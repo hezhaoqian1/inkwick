@@ -365,10 +365,10 @@ export interface CardEnginePort {
    */
   preview?(indices: readonly number[], ctx: CardCastContext): ScoreBreakdown | null;
   /**
-   * Reset/reshuffle deck at the start of a night, clearing per-night counters and applying
+   * Night-start lifecycle hook: reshuffle full deck, clear per-night counters, and apply
    * walker start-of-night draws (e.g. 寒江客 +2 frost cards, 无面伶 shadow draw weighting).
    */
-  resetForNight?(night: number, walkerId: WalkerId, rng: Rng): { drawn: Card[] };
+  startNight?(night: number, walkerId: WalkerId, rng: Rng): { drawn: Card[] };
   /**
    * Process combat events (player_dashed, enemy_killed, damage_dealt crit, etc.) inside
    * the card/wick engine so wicks like 夜行/拾遗/影随 stay encapsulated.

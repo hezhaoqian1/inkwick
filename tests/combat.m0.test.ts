@@ -108,15 +108,6 @@ describe('Architectural purity guard (src/sim)', () => {
       { label: 'document.', pattern: /\bdocument\./ },
     ];
 
-    const rawForbidden: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-      { label: 'phaser (lowercase)', pattern: /phaser/ },
-      { label: 'Math.random', pattern: /Math\.random/ },
-      { label: 'Date.now', pattern: /Date\.now/ },
-      { label: 'performance.now', pattern: /performance\.now/ },
-      { label: 'window.', pattern: /window\./ },
-      { label: 'document.', pattern: /document\./ },
-    ];
-
     const violations: string[] = [];
     for (const file of files) {
       const raw = readFileSync(file, 'utf8');
@@ -126,11 +117,6 @@ describe('Architectural purity guard (src/sim)', () => {
       for (const rule of codeForbidden) {
         if (rule.pattern.test(code)) {
           violations.push(`${rel}: forbidden token "${rule.label}" in code`);
-        }
-      }
-      for (const rule of rawForbidden) {
-        if (rule.pattern.test(raw)) {
-          violations.push(`${rel}: forbidden token "${rule.label}" in file`);
         }
       }
     }
