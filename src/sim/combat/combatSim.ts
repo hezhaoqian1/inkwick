@@ -3,12 +3,14 @@ import {
   FUSION_META,
   HAND_BASE_STATS,
   SECTS,
+  WALKERS_BY_ID,
   WICKS_BY_ID,
 } from '../../data';
 import { CardEngine, createInitialDeck, evaluateHand } from '../cards';
 import {
   FIXED_DT,
   MAX_NIGHTS,
+  MAX_WICK_SLOTS,
   type Card,
   type CardCastContext,
   type CardEnginePort,
@@ -26,6 +28,7 @@ import {
   type WickState,
 } from '../contracts';
 import { SeededRng, SimEventBus } from '../core';
+import type { ShopPlayerSnapshot } from '../shop/types';
 import { SpatialHash } from './spatialHash';
 import {
   computeMitigatedDamage,
@@ -181,6 +184,14 @@ export class CombatSim {
   private cardEngine: CardEnginePort;
   private wicks: WickState[];
   private manualLevels: ManualLevelMap;
+  private masterDeck: Card[] = [];
+  private deckModifiedByShop = false;
+  private ownedItemIds: string[] = [];
+  private totalAddCardCount = 0;
+  private totalIncinerateCount = 0;
+  private totalApplySealCount = 0;
+  private nextCardSeq = 1;
+  private maxWeaponSlots: number;
 
   private readonly enemies: EnemyEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
@@ -216,6 +227,8 @@ export class CombatSim {
 
     this.wicks = this.createInitialWicks();
     this.manualLevels = createDefaultManualLevels(this.initialManualLevels);
+    this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
+    this.masterDeck = createInitialDeck();
     this.player = this.createInitialPlayer();
 
     if (options.cardEngine) {
@@ -231,13 +244,16 @@ export class CombatSim {
   }
 
   private createDefaultCardEngine(): CardEngine {
-    return new CardEngine({
-      deck: createInitialDeck(),
+    const engine = new CardEngine({
+      deck: this.masterDeck,
       rng: this.rng,
+      walkerId: this.player.walkerId,
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
       handStatsTable: HAND_BASE_STATS,
     });
+    engine.setEquippedWicks(this.wicks);
+    return engine;
   }
 
   private createInitialWicks(): WickState[] {
@@ -279,7 +295,31 @@ export class CombatSim {
   private initCardsForNight(reshuffleDeck: boolean): void {
     const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
 
-    if (this.cardEngine.startNight) {
+    if (this.cardEngine instanceof CardEngine) {
+      this.cardEngine.setEquippedWicks(this.wicks);
+      const startOptions =
+        reshuffleDeck && this.deckModifiedByShop
+          ? { deck: this.masterDeck, handLimit }
+          : { handLimit };
+      const startRes = this.cardEngine.startNight(
+        this.night,
+        this.player.walkerId,
+        this.rng,
+        startOptions,
+      );
+      this.deckModifiedByShop = false;
+      if (startRes.drawn.length > 0) {
+        const handSize = this.cardEngine.getHand().length;
+        for (let i = 0; i < startRes.drawn.length; i++) {
+          this.events.emit({
+            type: 'card_drawn',
+            tick: this.tick,
+            card: startRes.drawn[i],
+            handSize,
+          });
+        }
+      }
+    } else if (this.cardEngine.startNight) {
       const startRes = this.cardEngine.startNight(
         this.night,
         this.player.walkerId,
@@ -296,9 +336,6 @@ export class CombatSim {
           });
         }
       }
-    } else if (reshuffleDeck && this.cardEngine instanceof CardEngine) {
-      const deckToUse = this.cardEngine.getState().masterDeck;
-      this.cardEngine.resetForNight(deckToUse, this.rng);
     }
 
     const targetStartHand = Math.min(STARTING_HAND_SIZE, handLimit);
@@ -489,6 +526,14 @@ export class CombatSim {
 
     this.wicks = this.createInitialWicks();
     this.manualLevels = createDefaultManualLevels(this.initialManualLevels);
+    this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
+    this.masterDeck = createInitialDeck();
+    this.deckModifiedByShop = false;
+    this.ownedItemIds = [];
+    this.totalAddCardCount = 0;
+    this.totalIncinerateCount = 0;
+    this.totalApplySealCount = 0;
+    this.nextCardSeq = 1;
     this.player = this.createInitialPlayer();
 
     if (!this.externalCardEngine) {
@@ -575,10 +620,113 @@ export class CombatSim {
       discardPileCount: this.cardEngine.getDiscardPileCount(),
       castCooldownRemaining: this.cardEngine.getCastCooldownRemaining(),
       drawProgress: this.cardEngine.getDrawProgress(),
-      handLimit: this.player.stats.handLimit,
+      handLimit: this.getEffectiveHandLimit(),
       castsThisNight: this.castsThisNight,
       castsThisRun: this.castsThisRun,
     };
+  }
+
+  /** Current surviving deck cards (reflecting shop edits & shattered glaze removals). */
+  getDeck(): readonly Card[] {
+    if (!this.deckModifiedByShop && this.cardEngine instanceof CardEngine) {
+      const st = this.cardEngine.getState();
+      return [...st.drawPile, ...st.hand, ...st.discardPile];
+    }
+    return this.masterDeck;
+  }
+
+  getWicks(): readonly WickState[] {
+    return this.wicks;
+  }
+
+  getManualLevels(): Readonly<ManualLevelMap> {
+    return this.manualLevels;
+  }
+
+  getBurnedThisNight(): number {
+    return this.cardEngine instanceof CardEngine
+      ? this.cardEngine.getState().burnedCountThisNight
+      : 0;
+  }
+
+  getDashesRecently(): number {
+    return this.dashHistoryTicks.length;
+  }
+
+  getRecentThunderChains(): number {
+    return this.recentThunderChains;
+  }
+
+  getFrozenTargetCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].hp > 0 && this.enemies[i].frozenTimer > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  getCastCooldownTotal(): number {
+    return this.cardEngine instanceof CardEngine
+      ? this.cardEngine.getPassiveRuleModifiers().effectiveCastCooldown
+      : 1.0;
+  }
+
+  getEffectiveHandLimit(): number {
+    const base = Math.max(1, Math.floor(this.player.stats.handLimit));
+    const delta =
+      this.cardEngine instanceof CardEngine
+        ? this.cardEngine.getPassiveRuleModifiers().maxHandSizeDelta
+        : 0;
+    return Math.max(1, base + delta);
+  }
+
+  /** Build a pure immutable snapshot of player build state for the Night Market ShopEngine. */
+  getShopPlayerSnapshot(): ShopPlayerSnapshot {
+    return {
+      walkerId: this.player.walkerId,
+      inkDrops: this.inkDrops,
+      stats: { ...this.player.stats },
+      weapons: this.player.weapons.map((w) => ({ ...w })),
+      maxWeaponSlots: this.maxWeaponSlots,
+      wicks: this.wicks.map((w) => ({ ...w })),
+      maxWickSlots: MAX_WICK_SLOTS,
+      deck: this.getDeck().map((c) => ({ ...c })),
+      manualLevels: { ...this.manualLevels },
+      ownedItemIds: [...this.ownedItemIds],
+      totalAddCardCount: this.totalAddCardCount,
+      totalIncinerateCount: this.totalIncinerateCount,
+      totalApplySealCount: this.totalApplySealCount,
+      nextCardSeq: this.nextCardSeq,
+    };
+  }
+
+  /** Apply Night Market purchases/merges/seals/wick reordering back into CombatSim before startNextNight(). */
+  applyShopSnapshot(shopPlayer: ShopPlayerSnapshot): void {
+    this.inkDrops = Math.max(0, Math.floor(shopPlayer.inkDrops));
+    this.player.stats = { ...shopPlayer.stats };
+    this.player.maxHp = Math.max(1, Math.round(shopPlayer.stats.maxHp));
+    this.player.hp = clamp(this.player.hp, 1, this.player.maxHp);
+    this.maxWeaponSlots = Math.max(1, Math.floor(shopPlayer.maxWeaponSlots));
+    this.player.weapons = shopPlayer.weapons.map((w) => ({
+      id: w.id,
+      tier: w.tier,
+      cooldownRemaining: 0,
+    }));
+    this.wicks = shopPlayer.wicks.slice(0, MAX_WICK_SLOTS).map((w) => ({ ...w }));
+    this.manualLevels = { ...shopPlayer.manualLevels };
+    this.masterDeck = shopPlayer.deck.map((c) => ({ ...c }));
+    this.deckModifiedByShop = true;
+    this.ownedItemIds = shopPlayer.ownedItemIds ? [...shopPlayer.ownedItemIds] : [];
+    this.totalAddCardCount = shopPlayer.totalAddCardCount ?? this.totalAddCardCount;
+    this.totalIncinerateCount = shopPlayer.totalIncinerateCount ?? this.totalIncinerateCount;
+    this.totalApplySealCount = shopPlayer.totalApplySealCount ?? this.totalApplySealCount;
+    this.nextCardSeq = shopPlayer.nextCardSeq ?? this.nextCardSeq;
+
+    if (this.cardEngine instanceof CardEngine) {
+      this.cardEngine.setEquippedWicks(this.wicks);
+    }
   }
 
   /** Pure zero-side-effect cast preview for live bottom-hand UI. */

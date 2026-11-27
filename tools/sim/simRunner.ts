@@ -1,14 +1,43 @@
 import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MAX_NIGHTS, type WalkerId } from '../../src/sim/contracts';
-import { CombatSim } from '../../src/sim/combat';
+import { HAND_BASE_STATS, SECTS, WICKS_BY_ID } from '../../src/data';
+import { CardEngine } from '../../src/sim/cards';
+import {
+  ELEMENTS,
+  FIXED_DT,
+  MAX_NIGHTS,
+  type ElementType,
+  type FusionType,
+  type HandType,
+  type WalkerId,
+} from '../../src/sim/contracts';
+import { SeededRng, SimEventBus } from '../../src/sim/core';
+import {
+  CombatSim,
+  createStarterWeapons,
+  INTEREST_DIVISOR,
+  MAX_INTEREST_PER_NIGHT,
+} from '../../src/sim/combat';
+import { createInitialShopPlayer, type ShopPlayerSnapshot } from '../../src/sim/shop';
 import {
   BOT_POLICY_NAMES,
   createBotPolicy,
+  runGreedyNightShop,
   type BotPolicy,
   type BotPolicyName,
 } from './bot';
+
+export type CastElementKey = ElementType | FusionType;
+
+export const ALL_FUSION_TYPES: readonly FusionType[] = [
+  'ember_frost',
+  'ember_thunder',
+  'ember_shadow',
+  'frost_thunder',
+  'frost_shadow',
+  'thunder_shadow',
+] as const;
 
 export interface SimRunnerConfig {
   runs: number;
@@ -16,6 +45,7 @@ export interface SimRunnerConfig {
   policies: readonly BotPolicyName[];
   seedPrefix: string;
   walkerId: WalkerId;
+  shop: boolean;
   json: boolean;
 }
 
@@ -23,13 +53,46 @@ export interface PolicySummary {
   policy: BotPolicyName;
   runs: number;
   targetNights: number;
+  shopEnabled: boolean;
   wins: number;
   winRatePct: number;
   avgSurvivalNight: number;
   avgKills: number;
   avgInkDrops: number;
+  avgInkSpent: number;
+  avgWicksAcquired: number;
+  avgShopPurchases: number;
   avgFinalHp: number;
   avgDashes: number;
+  totalCasts: number;
+  totalDrawn: number;
+  totalBurnedOut: number;
+  totalDamage: number;
+  totalSpellDamage: number;
+  totalWeaponDamage: number;
+  /** Average total damage dealt (weapons + spells) per full night survived. */
+  avgDmgPerNight: number;
+  /** Average spell damage (`isSpell === true`) dealt per full night survived. */
+  avgSpellDmgPerNight: number;
+  /** Average weapon damage (`isSpell === false`) dealt per full night survived. */
+  avgWeaponDmgPerNight: number;
+  /** Percentage of total damage contributed by spells. */
+  spellDmgSharePct: number;
+  /** Average spells cast per full night survived (GDD §6 acceptance target: 6–10). */
+  avgCastsPerNight: number;
+  /** Burned-out cards divided by total drawn cards in [0, 1] (acceptance target: < 0.25). */
+  burnoutRatio: number;
+  /** Share of casts that were `high_card` in [0, 100] (target: clearly < 50%). */
+  highCardPct: number;
+  /** Share of casts that were real poker hands (`pair` or better) in [0, 100]. */
+  realPokerPct: number;
+  /** Avg seconds from latest hand change / cooldown ready until `spell_cast` fires (target: <= 2.0s). */
+  avgSelectToCastSec: number;
+  /** Avg seconds between consecutive casts within the same night. */
+  avgInterCastSec: number;
+  handTypeCounts: Record<HandType, number>;
+  /** Distribution of primary elements (non-fusion casts) and fusions cast (sum === totalCasts). */
+  elementCounts: Record<CastElementKey, number>;
   msPerRun: number;
   totalRuntimeMs: number;
   nightSurvivalPct: number[];
@@ -46,91 +109,327 @@ const VALID_WALKERS: ReadonlySet<WalkerId> = new Set<WalkerId>([
 
 const MAX_TICKS_PER_NIGHT_GUARD = 60 * 120; // safety guard: 120s per night max
 
+function createEmptyHandTypeCounts(): Record<HandType, number> {
+  return {
+    high_card: 0,
+    pair: 0,
+    two_pair: 0,
+    three_of_a_kind: 0,
+    straight: 0,
+    flush: 0,
+    full_house: 0,
+    four_of_a_kind: 0,
+    straight_flush: 0,
+    five_of_a_kind: 0,
+  };
+}
+
+function createEmptyElementCounts(): Record<CastElementKey, number> {
+  return {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    ember_frost: 0,
+    ember_thunder: 0,
+    ember_shadow: 0,
+    frost_thunder: 0,
+    frost_shadow: 0,
+    thunder_shadow: 0,
+  };
+}
+
 /**
  * Execute `runs` deterministic headless runs for a single BotPolicy using streaming O(1)
  * aggregation (zero per-tick logs or historical snapshots retained in memory).
  */
 export function runPolicySimulation(
   policy: BotPolicy,
-  config: Pick<SimRunnerConfig, 'runs' | 'nights' | 'seedPrefix' | 'walkerId'>,
+  config: Pick<SimRunnerConfig, 'runs' | 'nights' | 'seedPrefix' | 'walkerId'> & {
+    shop?: boolean;
+  },
 ): PolicySummary {
   const { runs, nights, seedPrefix, walkerId } = config;
+  const shopEnabled = config.shop ?? nights > 1;
   const nightSurvivalCounts = new Uint32Array(nights);
+  const handTypeCounts = createEmptyHandTypeCounts();
+  const elementCounts = createEmptyElementCounts();
 
   let wins = 0;
   let sumSurvivalNight = 0;
   let sumKills = 0;
   let sumInkDrops = 0;
+  let sumInkSpent = 0;
+  let sumWicksAcquired = 0;
+  let sumShopPurchases = 0;
   let sumFinalHp = 0;
   let sumDashes = 0;
+  let totalCasts = 0;
+  let totalDrawn = 0;
+  let totalBurnedOut = 0;
+  let totalDamage = 0;
+  let totalSpellDamage = 0;
+  let totalWeaponDamage = 0;
+  let sumSelectToCastSec = 0;
+  let selectToCastSamples = 0;
+  let sumInterCastSec = 0;
+  let interCastSamples = 0;
 
   const tStart = performance.now();
 
   for (let runIdx = 0; runIdx < runs; runIdx++) {
     // Paired seeds across policies eliminate Monte Carlo variance when comparing strategies
     const seed = `${seedPrefix}-${runIdx}`;
-    const sim = new CombatSim({ seed, walkerId });
     policy.reset?.();
 
     let dashesUsed = 0;
-    sim.events.on('player_dashed', () => {
+    let drawnInRun = 0;
+    let burnedInRun = 0;
+    let castsInRun = 0;
+    let damageInRun = 0;
+    let spellDamageInRun = 0;
+    let weaponDamageInRun = 0;
+
+    // Per-night latency tracking (reset on each night start)
+    let lastHandChangeTick = 0;
+    let cooldownReadyTick = 0;
+    let wasOnCooldown = false;
+    let lastCastTickInNight = -1;
+
+    const resetNightCastTimers = (startTick: number): void => {
+      lastHandChangeTick = startTick;
+      cooldownReadyTick = startTick;
+      wasOnCooldown = false;
+      lastCastTickInNight = -1;
+    };
+
+    // Shared event bus captures opening 4-card draw, auto-draws, burnouts, dashes, damage & casts with zero allocations
+    const bus = new SimEventBus();
+    bus.on('player_dashed', () => {
       dashesUsed += 1;
+    });
+    bus.on('damage_dealt', (ev) => {
+      damageInRun += ev.amount;
+      if (ev.isSpell === true) {
+        spellDamageInRun += ev.amount;
+      } else {
+        weaponDamageInRun += ev.amount;
+      }
+    });
+    bus.on('card_drawn', (ev) => {
+      drawnInRun += 1;
+      lastHandChangeTick = ev.tick;
+    });
+    bus.on('card_burned_out', (ev) => {
+      burnedInRun += 1;
+      lastHandChangeTick = ev.tick;
+    });
+    bus.on('spell_cast', (ev) => {
+      castsInRun += 1;
+      handTypeCounts[ev.breakdown.handType] += 1;
+      const key: CastElementKey = ev.breakdown.fusionType ?? ev.breakdown.primaryElement;
+      elementCounts[key] += 1;
+
+      const readyTick = Math.max(lastHandChangeTick, cooldownReadyTick);
+      const decisionTicks = Math.max(0, ev.tick - readyTick);
+      sumSelectToCastSec += decisionTicks * FIXED_DT;
+      selectToCastSamples += 1;
+
+      if (lastCastTickInNight >= 0) {
+        sumInterCastSec += Math.max(0, ev.tick - lastCastTickInNight) * FIXED_DT;
+        interCastSamples += 1;
+      }
+      lastCastTickInNight = ev.tick;
     });
 
     let nightsCleared = 0;
     let failedNightProgress = 0;
+    let killsInRun = 0;
+    let finalInkInRun = 0;
+    let finalHpInRun = 0;
+    let defeated = false;
 
-    while (nightsCleared < nights) {
-      let nightTicks = 0;
-      while (
-        sim.getSnapshot().phase === 'combat' &&
-        nightTicks < MAX_TICKS_PER_NIGHT_GUARD
-      ) {
-        const input = policy.decide(sim);
-        sim.step(input);
-        nightTicks += 1;
+    if (!shopEnabled) {
+      const sim = new CombatSim({ seed, walkerId }, bus);
+      bus.clear();
+      resetNightCastTimers(sim.getSnapshot().tick);
 
-        // Periodically clear buffered events with zero allocations so frameQueue never grows
-        if ((nightTicks & 127) === 0) {
-          sim.events.clear();
+      while (nightsCleared < nights) {
+        let nightTicks = 0;
+        while (
+          sim.getSnapshot().phase === 'combat' &&
+          nightTicks < MAX_TICKS_PER_NIGHT_GUARD
+        ) {
+          sim.step(policy.decide(sim));
+          nightTicks += 1;
+
+          const onCooldown = sim.getCardState().castCooldownRemaining > 0;
+          if (wasOnCooldown && !onCooldown) {
+            cooldownReadyTick = sim.getSnapshot().tick;
+          }
+          wasOnCooldown = onCooldown;
+
+          if ((nightTicks & 127) === 0) {
+            bus.clear();
+          }
         }
-      }
-      sim.events.clear();
+        bus.clear();
 
-      const snap = sim.getSnapshot();
-      if (snap.phase === 'shop' || snap.phase === 'victory') {
-        nightsCleared += 1;
-        nightSurvivalCounts[nightsCleared - 1] += 1;
-
-        if (nightsCleared < nights && snap.phase === 'shop') {
-          sim.startNextNight();
-          sim.events.clear();
+        const snap = sim.getSnapshot();
+        if (snap.phase === 'shop' || snap.phase === 'victory') {
+          nightsCleared += 1;
+          nightSurvivalCounts[nightsCleared - 1] += 1;
+          if (nightsCleared < nights && snap.phase === 'shop') {
+            sim.startNextNight();
+            bus.clear();
+            resetNightCastTimers(sim.getSnapshot().tick);
+          } else {
+            break;
+          }
         } else {
+          const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
+          failedNightProgress = Math.max(
+            0,
+            Math.min(1, 1 - snap.nightTimeRemaining / dur),
+          );
+          defeated = true;
           break;
         }
-      } else {
-        // Player died during current night: record fractional progress within that night
-        const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
-        failedNightProgress = Math.max(
-          0,
-          Math.min(1, 1 - snap.nightTimeRemaining / dur),
-        );
-        break;
       }
+
+      const finalSnap = sim.getSnapshot();
+      killsInRun = finalSnap.killsThisRun;
+      finalInkInRun = finalSnap.inkDrops;
+      finalHpInRun = finalSnap.player.hp;
+      if (finalSnap.phase === 'defeat') defeated = true;
+    } else {
+      // Between-night ShopEngine loop carrying purchased wicks, weapons, stats, manuals & deck forward
+      const shopRng = new SeededRng(`${seed}-shop`);
+      let shopPlayer: ShopPlayerSnapshot = {
+        ...createInitialShopPlayer(walkerId, 0),
+        weapons: createStarterWeapons(),
+      };
+      let inkSpentInRun = 0;
+      let wicksAcquiredInRun = 0;
+      let shopPurchasesInRun = 0;
+
+      for (let nightNum = 1; nightNum <= nights; nightNum++) {
+        const nightSeed = nightNum === 1 ? seed : `${seed}-n${nightNum}`;
+        const deckInitRng = new SeededRng(`${nightSeed}-deck`);
+        const cardEngine = new CardEngine({
+          deck: shopPlayer.deck,
+          rng: deckInitRng,
+          walkerId,
+          wickCatalog: WICKS_BY_ID,
+          sectCatalog: SECTS,
+          handStatsTable: HAND_BASE_STATS,
+        });
+        cardEngine.setEquippedWicks(shopPlayer.wicks);
+
+        const sim = new CombatSim(
+          {
+            seed: nightSeed,
+            walkerId,
+            night: nightNum,
+            startingStats: shopPlayer.stats,
+            startingWeapons: shopPlayer.weapons,
+            startingWicks: shopPlayer.wicks,
+            startingManualLevels: shopPlayer.manualLevels,
+            cardEngine,
+          },
+          bus,
+        );
+        bus.clear();
+        resetNightCastTimers(sim.getSnapshot().tick);
+
+        let nightTicks = 0;
+        while (
+          sim.getSnapshot().phase === 'combat' &&
+          nightTicks < MAX_TICKS_PER_NIGHT_GUARD
+        ) {
+          sim.step(policy.decide(sim));
+          nightTicks += 1;
+
+          const onCooldown = sim.getCardState().castCooldownRemaining > 0;
+          if (wasOnCooldown && !onCooldown) {
+            cooldownReadyTick = sim.getSnapshot().tick;
+          }
+          wasOnCooldown = onCooldown;
+
+          if ((nightTicks & 127) === 0) {
+            bus.clear();
+          }
+        }
+        bus.clear();
+
+        const snap = sim.getSnapshot();
+        killsInRun += snap.killsThisNight;
+        finalHpInRun = snap.player.hp;
+
+        if (snap.phase === 'shop' || snap.phase === 'victory') {
+          nightsCleared += 1;
+          nightSurvivalCounts[nightsCleared - 1] += 1;
+
+          // Credit night combat ink + interest computed on full banked ink
+          const combatInkEarned = Math.max(0, snap.inkDrops - snap.lastInterestEarned);
+          const preInterestInk = shopPlayer.inkDrops + combatInkEarned;
+          const interest = Math.min(
+            MAX_INTEREST_PER_NIGHT,
+            Math.floor(preInterestInk / INTEREST_DIVISOR),
+          );
+          shopPlayer = {
+            ...shopPlayer,
+            inkDrops: preInterestInk + interest,
+          };
+
+          const shopRes = runGreedyNightShop(nightNum, shopPlayer, policy.name, shopRng);
+          shopPlayer = shopRes.player;
+          inkSpentInRun += shopRes.inkSpent;
+          wicksAcquiredInRun += shopRes.wicksAcquired;
+          shopPurchasesInRun +=
+            shopRes.wicksAcquired +
+            shopRes.weaponsBought +
+            shopRes.itemsBought +
+            shopRes.manualsBought +
+            shopRes.cardsAdded;
+
+          if (snap.phase === 'victory') {
+            break;
+          }
+        } else {
+          const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
+          failedNightProgress = Math.max(
+            0,
+            Math.min(1, 1 - snap.nightTimeRemaining / dur),
+          );
+          defeated = true;
+          break;
+        }
+      }
+
+      finalInkInRun = shopPlayer.inkDrops;
+      sumInkSpent += inkSpentInRun;
+      sumWicksAcquired += wicksAcquiredInRun;
+      sumShopPurchases += shopPurchasesInRun;
     }
 
-    const finalSnap = sim.getSnapshot();
-    const survivedAll = nightsCleared >= nights && finalSnap.phase !== 'defeat';
+    const survivedAll = nightsCleared >= nights && !defeated;
     if (survivedAll) {
       wins += 1;
     }
 
     const survivalNight = survivedAll ? nights : nightsCleared + failedNightProgress;
     sumSurvivalNight += survivalNight;
-    sumKills += finalSnap.killsThisRun;
-    sumInkDrops += finalSnap.inkDrops;
-    sumFinalHp += finalSnap.player.hp;
+    sumKills += killsInRun;
+    sumInkDrops += finalInkInRun;
+    sumFinalHp += finalHpInRun;
     sumDashes += dashesUsed;
+    totalCasts += castsInRun;
+    totalDrawn += drawnInRun;
+    totalBurnedOut += burnedInRun;
+    totalDamage += damageInRun;
+    totalSpellDamage += spellDamageInRun;
+    totalWeaponDamage += weaponDamageInRun;
   }
 
   const totalRuntimeMs = performance.now() - tStart;
@@ -140,17 +439,50 @@ export function runPolicySimulation(
     nightSurvivalPct.push((nightSurvivalCounts[i] / denom) * 100);
   }
 
+  const highCardPct = totalCasts > 0 ? (handTypeCounts.high_card / totalCasts) * 100 : 0;
+  const realPokerPct = totalCasts > 0 ? 100 - highCardPct : 0;
+  const avgSelectToCastSec =
+    selectToCastSamples > 0 ? sumSelectToCastSec / selectToCastSamples : 0;
+  const avgInterCastSec =
+    interCastSamples > 0 ? sumInterCastSec / interCastSamples : 0;
+  const avgDmgPerNight = sumSurvivalNight > 0 ? totalDamage / sumSurvivalNight : 0;
+  const avgSpellDmgPerNight = sumSurvivalNight > 0 ? totalSpellDamage / sumSurvivalNight : 0;
+  const avgWeaponDmgPerNight = sumSurvivalNight > 0 ? totalWeaponDamage / sumSurvivalNight : 0;
+  const spellDmgSharePct = totalDamage > 0 ? (totalSpellDamage / totalDamage) * 100 : 0;
+
   return {
     policy: policy.name,
     runs,
     targetNights: nights,
+    shopEnabled,
     wins,
     winRatePct: (wins / denom) * 100,
     avgSurvivalNight: sumSurvivalNight / denom,
     avgKills: sumKills / denom,
     avgInkDrops: sumInkDrops / denom,
+    avgInkSpent: sumInkSpent / denom,
+    avgWicksAcquired: sumWicksAcquired / denom,
+    avgShopPurchases: sumShopPurchases / denom,
     avgFinalHp: sumFinalHp / denom,
     avgDashes: sumDashes / denom,
+    totalCasts,
+    totalDrawn,
+    totalBurnedOut,
+    totalDamage,
+    totalSpellDamage,
+    totalWeaponDamage,
+    avgDmgPerNight,
+    avgSpellDmgPerNight,
+    avgWeaponDmgPerNight,
+    spellDmgSharePct,
+    avgCastsPerNight: sumSurvivalNight > 0 ? totalCasts / sumSurvivalNight : 0,
+    burnoutRatio: totalDrawn > 0 ? totalBurnedOut / totalDrawn : 0,
+    highCardPct,
+    realPokerPct,
+    avgSelectToCastSec,
+    avgInterCastSec,
+    handTypeCounts,
+    elementCounts,
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
     nightSurvivalPct,
@@ -166,6 +498,27 @@ export function runBatchSimulation(config: SimRunnerConfig): PolicySummary[] {
   return summaries;
 }
 
+function formatElementDistribution(s: PolicySummary): string {
+  if (s.totalCasts === 0) return '(none)';
+  const primaries = ELEMENTS.map(
+    (el) => `${el}:${((s.elementCounts[el] / s.totalCasts) * 100).toFixed(1)}%`,
+  ).join(' ');
+
+  let fusionTotal = 0;
+  const fusionParts: string[] = [];
+  for (const f of ALL_FUSION_TYPES) {
+    const c = s.elementCounts[f];
+    fusionTotal += c;
+    if (c > 0) {
+      fusionParts.push(`${f}:${((c / s.totalCasts) * 100).toFixed(1)}%`);
+    }
+  }
+  const fusionPct = ((fusionTotal / s.totalCasts) * 100).toFixed(1);
+  return fusionParts.length > 0
+    ? `${primaries} | fusions:${fusionPct}% (${fusionParts.join(' ')})`
+    : `${primaries} | fusions:0.0%`;
+}
+
 export function formatSummaryTable(
   config: SimRunnerConfig,
   summaries: readonly PolicySummary[],
@@ -174,26 +527,100 @@ export function formatSummaryTable(
   lines.push('');
   lines.push('Inkwick Headless Balance Simulator');
   lines.push(
-    `Config: runs=${config.runs} | nights=${config.nights} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
+    `Config: runs=${config.runs} | nights=${config.nights} | shop=${config.shop ? 'on' : 'off'} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
+  );
+  lines.push(
+    'Acceptance targets (GDD §6): Casts/Night 6-10 | HighCard <50% | Burnout <25% | Decision <=2.0s',
   );
   lines.push('');
-  lines.push(
-    '| Policy     | Win %  | Avg Night | Avg Kills | Avg Ink | Avg Final HP | Avg Dashes | ms/run |',
-  );
-  lines.push(
-    '|------------|-------:|----------:|----------:|--------:|-------------:|-----------:|-------:|',
-  );
 
-  for (const s of summaries) {
+  if (config.shop) {
     lines.push(
-      `| ${s.policy.padEnd(10)} | ${s.winRatePct.toFixed(1).padStart(5)}% | ${s.avgSurvivalNight
-        .toFixed(2)
-        .padStart(9)} | ${s.avgKills.toFixed(1).padStart(9)} | ${s.avgInkDrops
-        .toFixed(1)
-        .padStart(7)} | ${s.avgFinalHp.toFixed(1).padStart(12)} | ${s.avgDashes
-        .toFixed(1)
-        .padStart(10)} | ${s.msPerRun.toFixed(2).padStart(6)} |`,
+      '| Policy     | Win %  | Night | Dmg/N   | SpellDmg/N | Casts/N | HighCard | Poker % | Burnout | Decide | Kills |   Ink | Spent | Wicks |    HP | ms/run |',
     );
+    lines.push(
+      '|------------|-------:|------:|--------:|-----------:|--------:|---------:|--------:|--------:|-------:|------:|------:|------:|------:|------:|-------:|',
+    );
+    for (const s of summaries) {
+      lines.push(
+        `| ${s.policy.padEnd(10)} | ${s.winRatePct.toFixed(1).padStart(5)}% | ${s.avgSurvivalNight
+          .toFixed(2)
+          .padStart(5)} | ${s.avgDmgPerNight.toFixed(0).padStart(7)} | ${s.avgSpellDmgPerNight
+          .toFixed(0)
+          .padStart(10)} | ${s.avgCastsPerNight.toFixed(2).padStart(7)} | ${s.highCardPct
+          .toFixed(1)
+          .padStart(7)}% | ${s.realPokerPct.toFixed(1).padStart(6)}% | ${(
+          s.burnoutRatio * 100
+        )
+          .toFixed(1)
+          .padStart(6)}% | ${s.avgSelectToCastSec.toFixed(2).padStart(5)}s | ${s.avgKills
+          .toFixed(1)
+          .padStart(5)} | ${s.avgInkDrops.toFixed(1).padStart(5)} | ${s.avgInkSpent
+          .toFixed(1)
+          .padStart(5)} | ${s.avgWicksAcquired.toFixed(2).padStart(5)} | ${s.avgFinalHp
+          .toFixed(1)
+          .padStart(5)} | ${s.msPerRun.toFixed(2).padStart(6)} |`,
+      );
+    }
+  } else {
+    lines.push(
+      '| Policy     | Win %  | Night | Dmg/N   | SpellDmg/N | Casts/N | HighCard | Poker % | Burnout | Decide | InterCast | Kills |   Ink |    HP | ms/run |',
+    );
+    lines.push(
+      '|------------|-------:|------:|--------:|-----------:|--------:|---------:|--------:|--------:|-------:|----------:|------:|------:|------:|-------:|',
+    );
+    for (const s of summaries) {
+      lines.push(
+        `| ${s.policy.padEnd(10)} | ${s.winRatePct.toFixed(1).padStart(5)}% | ${s.avgSurvivalNight
+          .toFixed(2)
+          .padStart(5)} | ${s.avgDmgPerNight.toFixed(0).padStart(7)} | ${s.avgSpellDmgPerNight
+          .toFixed(0)
+          .padStart(10)} | ${s.avgCastsPerNight.toFixed(2).padStart(7)} | ${s.highCardPct
+          .toFixed(1)
+          .padStart(7)}% | ${s.realPokerPct.toFixed(1).padStart(6)}% | ${(
+          s.burnoutRatio * 100
+        )
+          .toFixed(1)
+          .padStart(6)}% | ${s.avgSelectToCastSec.toFixed(2).padStart(5)}s | ${s.avgInterCastSec
+          .toFixed(2)
+          .padStart(8)}s | ${s.avgKills.toFixed(1).padStart(5)} | ${s.avgInkDrops
+          .toFixed(1)
+          .padStart(5)} | ${s.avgFinalHp.toFixed(1).padStart(5)} | ${s.msPerRun
+          .toFixed(2)
+          .padStart(6)} |`,
+      );
+    }
+  }
+
+  // Full 10-hand-type distribution table
+  lines.push('');
+  lines.push('Spell Hand Distribution (% of casts):');
+  lines.push(
+    '| Policy     | high_card |  pair | two_pair | trips | straight | flush | full_house | quads | str_flush | five_kind |',
+  );
+  lines.push(
+    '|------------|----------:|------:|---------:|------:|---------:|------:|-----------:|------:|----------:|----------:|',
+  );
+  for (const s of summaries) {
+    const pct = (ht: HandType) =>
+      s.totalCasts > 0 ? `${((s.handTypeCounts[ht] / s.totalCasts) * 100).toFixed(1)}%` : '0.0%';
+    lines.push(
+      `| ${s.policy.padEnd(10)} | ${pct('high_card').padStart(9)} | ${pct('pair').padStart(5)} | ${pct(
+        'two_pair',
+      ).padStart(8)} | ${pct('three_of_a_kind').padStart(5)} | ${pct('straight').padStart(
+        8,
+      )} | ${pct('flush').padStart(5)} | ${pct('full_house').padStart(10)} | ${pct(
+        'four_of_a_kind',
+      ).padStart(5)} | ${pct('straight_flush').padStart(9)} | ${pct('five_of_a_kind').padStart(
+        9,
+      )} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push('Spell Element & Fusion Distribution:');
+  for (const s of summaries) {
+    lines.push(`  ${s.policy.padEnd(10)} ${formatElementDistribution(s)}`);
   }
 
   if (config.nights > 1) {
@@ -223,9 +650,11 @@ function printHelp(): void {
 Options:
   --runs <N>          Runs per policy (default: 30)
   --nights <N>        Target nights per run, 1..${MAX_NIGHTS} (default: 1)
-  --policy <name>     Bot policy: kite | aggressive | cautious | all (default: all)
+  --policy <list>     Bot policy (or comma list): ${BOT_POLICY_NAMES.join(' | ')} | all (default: all)
   --seed-prefix <s>   Seed prefix for deterministic paired runs (default: m1)
   --walker <id>       Walker ID (default: lantern_bearer)
+  --shop              Enable greedy ShopEngine pass after cleared nights (default: on when nights > 1)
+  --no-shop           Disable ShopEngine pass even when nights > 1
   --json              Output JSON instead of formatted table
   --help              Show this help message
 `);
@@ -237,6 +666,7 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
   let policies: readonly BotPolicyName[] = BOT_POLICY_NAMES;
   let seedPrefix = 'm1';
   let walkerId: WalkerId = 'lantern_bearer';
+  let shopExplicit: boolean | undefined;
   let json = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -247,6 +677,14 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--shop') {
+      shopExplicit = true;
+      continue;
+    }
+    if (arg === '--no-shop') {
+      shopExplicit = false;
       continue;
     }
 
@@ -272,12 +710,27 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
     } else if (arg === '--policy') {
       if (next === 'all') {
         policies = BOT_POLICY_NAMES;
-      } else if (BOT_POLICY_NAMES.includes(next as BotPolicyName)) {
-        policies = [next as BotPolicyName];
       } else {
-        throw new Error(
-          `Unknown --policy "${next}". Expected one of: ${BOT_POLICY_NAMES.join(', ')}, all`,
-        );
+        const parts = next
+          .split(',')
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0);
+        const resolved: BotPolicyName[] = [];
+        for (const part of parts) {
+          const normalized = part === 'poker_kite' ? 'patient' : part;
+          if (!BOT_POLICY_NAMES.includes(normalized as BotPolicyName)) {
+            throw new Error(
+              `Unknown --policy "${part}". Expected one of: ${BOT_POLICY_NAMES.join(', ')}, all`,
+            );
+          }
+          if (!resolved.includes(normalized as BotPolicyName)) {
+            resolved.push(normalized as BotPolicyName);
+          }
+        }
+        if (resolved.length === 0) {
+          throw new Error('--policy must specify at least one policy');
+        }
+        policies = resolved;
       }
       i += 1;
     } else if (arg === '--seed-prefix') {
@@ -297,7 +750,8 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
     }
   }
 
-  return { runs, nights, policies, seedPrefix, walkerId, json };
+  const shop = shopExplicit ?? nights > 1;
+  return { runs, nights, policies, seedPrefix, walkerId, shop, json };
 }
 
 function isDirectEntry(): boolean {

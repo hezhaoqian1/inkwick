@@ -344,8 +344,8 @@ export function parseReplay(json: string): ReplayRecording {
 
     const parsed: ReplayInputEntry = {
       tick: e.tick,
-      moveX: e.moveX,
-      moveY: e.moveY,
+      moveX: e.moveX === 0 ? 0 : e.moveX,
+      moveY: e.moveY === 0 ? 0 : e.moveY,
     };
     if (e.dash === true) {
       parsed.dash = true;
