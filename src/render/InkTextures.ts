@@ -1,20 +1,107 @@
 import Phaser from 'phaser';
-import { PALETTE_HEX } from '../sim/contracts';
+import { PALETTE_HEX, type EnemyId } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 
 export const TEXTURE_KEYS = {
   RICE_PAPER: 'rice-paper',
   ARENA_VIGNETTE: 'arena-vignette',
   VIEWPORT_VIGNETTE: 'viewport-vignette',
-  INK_SPIRIT: 'ink-spirit',
+  // Legacy alias kept for backward compatibility
+  INK_SPIRIT: 'enemy-ink_spirit',
+  // 8 unmistakable ink-wash enemy silhouettes
+  ENEMY_INK_SPIRIT: 'enemy-ink_spirit',
+  ENEMY_PAPER_KITE: 'enemy-paper_kite',
+  ENEMY_LANTERN_GHOST: 'enemy-lantern_ghost',
+  ENEMY_SHADOW_UMBRELLA: 'enemy-shadow_umbrella',
+  ENEMY_CROW_FLOCK: 'enemy-crow_flock',
+  ENEMY_INKSTONE_GOLEM: 'enemy-inkstone_golem',
+  ENEMY_TALISMAN_DOLL: 'enemy-talisman_doll',
+  ENEMY_NIGHT_WATCHMAN: 'enemy-night_watchman',
+  // Player & World VFX
   PLAYER_LANTERN: 'player-lantern',
   LANTERN_GLOW: 'lantern-glow',
   INK_DROP: 'ink-drop',
   INK_SPLAT: 'ink-splat',
   INK_STAIN: 'ink-stain',
+  // Weapons & Projectiles
+  WEAPON_PAPER_UMBRELLA: 'weapon-paper_umbrella',
+  PROJ_ENEMY_DANGER: 'proj-enemy-danger',
+  PROJ_TALISMAN_DART: 'proj-talisman_dart',
+  PROJ_LANTERN_FLAME: 'proj-lantern_flame',
+  PROJ_INK_BOLT: 'proj-ink_bolt',
+  PROJ_ABACUS_BEAD: 'proj-abacus_bead',
+  PROJ_REFLECTED: 'proj-reflected',
 } as const;
 
 export type InkTextureKey = (typeof TEXTURE_KEYS)[keyof typeof TEXTURE_KEYS];
+
+export interface EnemyVisualSpec {
+  readonly key: InkTextureKey;
+  readonly originX: number;
+  readonly originY: number;
+  /** Reference simulation radius this texture is authored at (scale = enemy.radius / refRadius) */
+  readonly refRadius: number;
+  readonly rotateMode: 'move' | 'facing' | 'upright';
+}
+
+export const ENEMY_VISUAL_SPECS: Readonly<Record<EnemyId, EnemyVisualSpec>> = {
+  ink_spirit: {
+    key: TEXTURE_KEYS.ENEMY_INK_SPIRIT,
+    originX: 0.61,
+    originY: 0.5,
+    refRadius: 17,
+    rotateMode: 'move',
+  },
+  paper_kite: {
+    key: TEXTURE_KEYS.ENEMY_PAPER_KITE,
+    originX: 0.54,
+    originY: 0.5,
+    refRadius: 17,
+    rotateMode: 'move',
+  },
+  lantern_ghost: {
+    key: TEXTURE_KEYS.ENEMY_LANTERN_GHOST,
+    originX: 0.5,
+    originY: 0.5,
+    refRadius: 16,
+    rotateMode: 'upright',
+  },
+  shadow_umbrella: {
+    key: TEXTURE_KEYS.ENEMY_SHADOW_UMBRELLA,
+    originX: 0.5,
+    originY: 0.5,
+    refRadius: 20,
+    rotateMode: 'facing',
+  },
+  crow_flock: {
+    key: TEXTURE_KEYS.ENEMY_CROW_FLOCK,
+    originX: 0.54,
+    originY: 0.5,
+    refRadius: 13,
+    rotateMode: 'move',
+  },
+  inkstone_golem: {
+    key: TEXTURE_KEYS.ENEMY_INKSTONE_GOLEM,
+    originX: 0.5,
+    originY: 0.5,
+    refRadius: 30,
+    rotateMode: 'upright',
+  },
+  talisman_doll: {
+    key: TEXTURE_KEYS.ENEMY_TALISMAN_DOLL,
+    originX: 0.5,
+    originY: 0.5,
+    refRadius: 16,
+    rotateMode: 'upright',
+  },
+  night_watchman: {
+    key: TEXTURE_KEYS.ENEMY_NIGHT_WATCHMAN,
+    originX: 0.5,
+    originY: 0.52,
+    refRadius: 19,
+    rotateMode: 'upright',
+  },
+};
 
 function createCanvas(
   scene: Phaser.Scene,
@@ -61,14 +148,13 @@ function drawWrapped(
  * Zero external image assets. Idempotent across scene restarts.
  */
 export function generateInkTextures(scene: Phaser.Scene): void {
-  const rng = new SeededRng('inkwick-textures-v3');
+  const rng = new SeededRng('inkwick-textures-v4');
 
   // 1. Tileable 512x512 handmade Xuan / Rice Paper texture (#E9E1CF base, gentle seamless grain)
   createCanvas(scene, TEXTURE_KEYS.RICE_PAPER, 512, 512, (ctx, w, h) => {
     ctx.fillStyle = PALETTE_HEX.ricePaper;
     ctx.fillRect(0, 0, w, h);
 
-    // Broad low-frequency warm paper clouding (eliminates noticeable repeat)
     for (let i = 0; i < 42; i++) {
       const cx = rng.nextFloat(0, w);
       const cy = rng.nextFloat(0, h);
@@ -90,7 +176,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       });
     }
 
-    // Gentle organic Xuan mulberry paper fibers (low contrast, handmade feel)
     for (let i = 0; i < 420; i++) {
       const x = rng.nextFloat(0, w);
       const y = rng.nextFloat(0, h);
@@ -115,7 +200,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       });
     }
 
-    // Subtle fine paper tooth speckles
     for (let i = 0; i < 900; i++) {
       const gx = rng.nextFloat(0, w);
       const gy = rng.nextFloat(0, h);
@@ -128,12 +212,10 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     }
   });
 
-  // 2. Arena Radial Vignette: bright center fading softly into <=0.44 alpha at playable corners
-  //    (Deep 0.86+ Night Ink is drawn strictly outside wallInset so corner enemies stay sharp!)
+  // 2. Arena Radial Vignette (<=0.44 alpha in playable corners)
   createCanvas(scene, TEXTURE_KEYS.ARENA_VIGNETTE, 512, 512, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
-    // Use corner distance (~0.707 * w) so even the 4 playable corners stay capped around ~0.44 alpha
     const outerR = w * 0.72;
     const grad = ctx.createRadialGradient(cx, cy, w * 0.2, cx, cy, outerR);
     grad.addColorStop(0.0, 'rgba(21, 18, 14, 0.0)');
@@ -158,8 +240,12 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fillRect(0, 0, w, h);
   });
 
-  // 4. Ink Spirit (墨灵) — Ink Black (#1A1714) round blot with unmistakable wispy tapered tail
-  createCanvas(scene, TEXTURE_KEYS.INK_SPIRIT, 72, 56, (ctx, _w, h) => {
+  // =========================================================================
+  // 8 UNMISTAKABLE INK-WASH ENEMY SILHOUETTES (instant 24px readability!)
+  // =========================================================================
+
+  // E1. Ink Spirit (墨灵) — Plump round ink blot + sweeping wispy tail + dual white eyes
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_INK_SPIRIT, 72, 56, (ctx, _w, h) => {
     const hx = 44;
     const hy = h * 0.5;
 
@@ -172,7 +258,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.arc(hx - 2, hy, 24, 0, Math.PI * 2);
     ctx.fill();
 
-    // Organic tapered wispy tail sweeping back to -X
     ctx.fillStyle = PALETTE_HEX.inkBlack;
     ctx.beginPath();
     ctx.moveTo(hx - 4, hy - 13.5);
@@ -195,7 +280,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.quadraticCurveTo(hx - 24, hy + 10, 15, hy + 7.5);
     ctx.stroke();
 
-    // Plump ink-black round head silhouette (readable at 24px!)
     ctx.fillStyle = PALETTE_HEX.inkBlack;
     ctx.beginPath();
     const steps = 32;
@@ -210,7 +294,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.closePath();
     ctx.fill();
 
-    // Trailing ink flecks near tail tip
     const flecks = [
       { x: 10, y: hy - 8, r: 1.7 },
       { x: 17, y: hy + 11, r: 1.5 },
@@ -223,7 +306,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       ctx.fill();
     }
 
-    // Crisp Xuan-paper glowing eyes facing forward (+X)
     const eyes = [
       { x: hx + 6.5, y: hy - 4.8 },
       { x: hx + 6.5, y: hy + 4.8 },
@@ -233,7 +315,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       ctx.beginPath();
       ctx.arc(eye.x, eye.y, 4.0, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.fillStyle = PALETTE_HEX.ricePaper;
       ctx.beginPath();
       ctx.ellipse(eye.x, eye.y, 2.3, 1.6, 0, 0, Math.PI * 2);
@@ -241,7 +322,454 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     }
   });
 
-  // 5. Player (提灯行者) — Crisp white paper lantern silhouette (#F8F4EA) + fine ink ribs + warm candle core
+  // E2. Paper Kite (纸鸢) — Sharp crisp diamond kite + crossed bamboo ribs + flowing dual ribbon tails
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_PAPER_KITE, 76, 60, (ctx, _w, h) => {
+    const cx = 42;
+    const cy = h * 0.5;
+
+    // Two long fluttering ink ribbon tails trailing back toward -X
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, cy - 2);
+    ctx.bezierCurveTo(cx - 28, cy - 11, 14, cy + 4, 4, cy - 7);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, cy + 2);
+    ctx.bezierCurveTo(cx - 26, cy + 12, 16, cy - 3, 6, cy + 10);
+    ctx.stroke();
+
+    // Small ink bows tied along the kite tail
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.fillRect(15, cy - 3.5, 4, 2.2);
+    ctx.fillRect(10, cy + 5.5, 3.8, 2);
+
+    // Crisp angular diamond kite body pointing forward (+X)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx + 24, cy); // razor nose
+    ctx.lineTo(cx + 2, cy - 22); // top wing tip
+    ctx.lineTo(cx - 19, cy); // tail notch
+    ctx.lineTo(cx + 2, cy + 22); // bottom wing tip
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner Xuan-paper inset panels so bamboo cross-ribs pop sharply
+    ctx.fillStyle = 'rgba(233, 225, 207, 0.22)';
+    ctx.beginPath();
+    ctx.moveTo(cx + 16, cy);
+    ctx.lineTo(cx + 2, cy - 14);
+    ctx.lineTo(cx - 11, cy);
+    ctx.lineTo(cx + 2, cy + 14);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crossed bamboo spar skeleton lines
+    ctx.strokeStyle = PALETTE_HEX.ricePaper;
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(cx - 17, cy);
+    ctx.lineTo(cx + 22, cy);
+    ctx.moveTo(cx + 2, cy - 20);
+    ctx.lineTo(cx + 2, cy + 20);
+    ctx.stroke();
+
+    // Crisp center kite eye
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.beginPath();
+    ctx.arc(cx + 7, cy, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // E3. Lantern Ghost (灯笼鬼) — Tall narrow octagonal paper lantern + pointed pagoda eaves + eerie vertical slit eye
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_LANTERN_GHOST, 56, 72, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // Hanging dark hook & top pagoda spire
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, 4);
+    ctx.lineTo(cx, 12);
+    ctx.stroke();
+
+    // Pointed top roof eaves
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx, 8);
+    ctx.lineTo(cx + 16, 17);
+    ctx.lineTo(cx - 16, 17);
+    ctx.closePath();
+    ctx.fill();
+
+    // Tall narrow octagonal lantern silhouette (very distinct vertical outline)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 10, 17);
+    ctx.lineTo(cx + 10, 17);
+    ctx.lineTo(cx + 14, 25);
+    ctx.lineTo(cx + 14, 47);
+    ctx.lineTo(cx + 10, 55);
+    ctx.lineTo(cx - 10, 55);
+    ctx.lineTo(cx - 14, 47);
+    ctx.lineTo(cx - 14, 25);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bottom spiked tassel & base rim
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, 55);
+    ctx.lineTo(cx + 12, 55);
+    ctx.lineTo(cx + 7, 60);
+    ctx.lineTo(cx - 7, 60);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, 60);
+    ctx.lineTo(cx, 69);
+    ctx.moveTo(cx - 4, 60);
+    ctx.lineTo(cx - 6, 66);
+    ctx.moveTo(cx + 4, 60);
+    ctx.lineTo(cx + 6, 66);
+    ctx.stroke();
+
+    // Subtle Xuan vertical bamboo ribs
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.34)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, 18);
+    ctx.lineTo(cx - 7, 54);
+    ctx.moveTo(cx + 6, 18);
+    ctx.lineTo(cx + 7, 54);
+    ctx.stroke();
+
+    // Eerie glowing vertical slit eye down the center
+    const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, 10);
+    glow.addColorStop(0, 'rgba(255, 243, 214, 0.95)');
+    glow.addColorStop(0.55, 'rgba(242, 179, 91, 0.55)');
+    glow.addColorStop(1, 'rgba(242, 179, 91, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 6.5, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF3D6';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 11);
+    ctx.quadraticCurveTo(cx + 4.2, cy, cx, cy + 11);
+    ctx.quadraticCurveTo(cx - 4.2, cy, cx, cy - 11);
+    ctx.closePath();
+    ctx.fill();
+
+    // Dark razor vertical pupil inside the eye
+    ctx.fillStyle = PALETTE_HEX.nightInk;
+    ctx.fillRect(cx - 0.9, cy - 7, 1.8, 14);
+  });
+
+  // E4. Shadow Umbrella (影伞) — Wide forward-facing domed ink oil-paper umbrella canopy + dark bearer behind
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_SHADOW_UMBRELLA, 72, 72, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // Dark hunched shadow silhouette tucked behind canopy (-X)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx - 10, cy, 11.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Handle shaft reaching forward
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - 16, cy);
+    ctx.lineTo(cx + 22, cy);
+    ctx.stroke();
+
+    // Large sweeping arched umbrella dome opening toward +X (visually matching 130° front shield!)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx - 4, cy, 26, -Math.PI * 0.47, Math.PI * 0.47, false);
+    ctx.quadraticCurveTo(cx + 6, cy + 12, cx + 2, cy);
+    ctx.quadraticCurveTo(cx + 6, cy - 12, cx - 4 + Math.cos(-Math.PI * 0.47) * 26, cy + Math.sin(-Math.PI * 0.47) * 26);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp radial Xuan-paper umbrella ribs across the forward dome
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.58)';
+    ctx.lineWidth = 1.4;
+    const ribs = [-0.72, -0.36, 0, 0.36, 0.72];
+    for (let i = 0; i < ribs.length; i++) {
+      const a = ribs[i];
+      ctx.beginPath();
+      ctx.moveTo(cx + 4, cy);
+      ctx.lineTo(cx - 4 + Math.cos(a) * 25, cy + Math.sin(a) * 25);
+      ctx.stroke();
+    }
+
+    // Umbrella tip finial pointing forward (+X)
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.beginPath();
+    ctx.moveTo(cx + 28, cy);
+    ctx.lineTo(cx + 21, cy - 3);
+    ctx.lineTo(cx + 21, cy + 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle peering eye behind the umbrella shoulder
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.beginPath();
+    ctx.arc(cx - 9, cy - 4, 2.0, 0, Math.PI * 2);
+    ctx.arc(cx - 9, cy + 4, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // E5. Crow Flock (群鸦) — Sharp swept-back angular V-wing diving crow (razor-clear even at 20px!)
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_CROW_FLOCK, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.54;
+    const cy = h * 0.5;
+
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    // Razor beak pointing +X
+    ctx.moveTo(cx + 23, cy);
+    // Upper head & swept angular wing
+    ctx.lineTo(cx + 10, cy - 4.5);
+    ctx.lineTo(cx - 2, cy - 26);
+    ctx.lineTo(cx - 12, cy - 22);
+    ctx.lineTo(cx - 4, cy - 7);
+    // Forked tail feathers (-X)
+    ctx.lineTo(cx - 23, cy - 6);
+    ctx.lineTo(cx - 17, cy);
+    ctx.lineTo(cx - 23, cy + 6);
+    // Lower swept angular wing
+    ctx.lineTo(cx - 4, cy + 7);
+    ctx.lineTo(cx - 12, cy + 22);
+    ctx.lineTo(cx - 2, cy + 26);
+    ctx.lineTo(cx + 10, cy + 4.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp dry-brush feather highlight streaks on both wings
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.45)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx + 4, cy - 6);
+    ctx.lineTo(cx - 5, cy - 20);
+    ctx.moveTo(cx + 4, cy + 6);
+    ctx.lineTo(cx - 5, cy + 20);
+    ctx.stroke();
+
+    // Piercing white bird eye
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.beginPath();
+    ctx.arc(cx + 10.5, cy - 1.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // E6. Inkstone Golem (砚台怪) — Massive broad carved square stone inkstone monolith + recessed dark ink pool
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_INKSTONE_GOLEM, 88, 88, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // Grounded heavy ink shadow
+    ctx.fillStyle = 'rgba(21, 18, 14, 0.25)';
+    ctx.fillRect(cx - 34, cy - 28, 68, 62);
+
+    // Broad chiseled stone slab body (distinct heavy rectangular silhouette!)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 28, cy - 32);
+    ctx.lineTo(cx + 28, cy - 32);
+    ctx.lineTo(cx + 36, cy - 22);
+    ctx.lineTo(cx + 36, cy + 24);
+    ctx.lineTo(cx + 27, cy + 33);
+    ctx.lineTo(cx - 27, cy + 33);
+    ctx.lineTo(cx - 36, cy + 24);
+    ctx.lineTo(cx - 36, cy - 22);
+    ctx.closePath();
+    ctx.fill();
+
+    // Carved inner bevel frame (ancient Duan inkstone ridge)
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.42)';
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(cx - 26, cy - 24, 52, 48);
+
+    // Recessed glossy dark ink-pool basin in upper-center
+    ctx.fillStyle = '#0A0807';
+    ctx.beginPath();
+    ctx.roundRect(cx - 20, cy - 18, 40, 26, 6);
+    ctx.fill();
+
+    // Liquid ink specular sheen inside basin
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.52)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, cy - 12);
+    ctx.lineTo(cx + 8, cy - 12);
+    ctx.stroke();
+
+    // Subtle carved stone crack veins
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.24)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 33, cy + 6);
+    ctx.lineTo(cx - 22, cy + 12);
+    ctx.lineTo(cx - 18, cy + 24);
+    ctx.moveTo(cx + 32, cy - 8);
+    ctx.lineTo(cx + 24, cy);
+    ctx.stroke();
+
+    // Twin heavy glowering carved slit eyes along lower stone brow
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.fillRect(cx - 14, cy + 13, 9, 4);
+    ctx.fillRect(cx + 5, cy + 13, 9, 4);
+  });
+
+  // E7. Talisman Doll (符纸人) — Slender upright paper-cut humanoid + drooping paper sleeves + bold Xuan chest talisman (NO red/orange outer glow!)
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_TALISMAN_DOLL, 56, 72, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+
+    // Paper-cut round head
+    ctx.beginPath();
+    ctx.arc(cx, cy - 21, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outstretched drooping paper-cut sleeves + slender torso + forked legs
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, cy - 11);
+    ctx.lineTo(cx - 23, cy - 6); // left sleeve tip
+    ctx.lineTo(cx - 20, cy + 6); // left drooping cuff
+    ctx.lineTo(cx - 9, cy + 2);
+    ctx.lineTo(cx - 12, cy + 28); // left paper leg
+    ctx.lineTo(cx - 4, cy + 28);
+    ctx.lineTo(cx, cy + 15); // center fork
+    ctx.lineTo(cx + 4, cy + 28);
+    ctx.lineTo(cx + 12, cy + 28); // right paper leg
+    ctx.lineTo(cx + 9, cy + 2);
+    ctx.lineTo(cx + 20, cy + 6); // right drooping cuff
+    ctx.lineTo(cx + 23, cy - 6); // right sleeve tip
+    ctx.lineTo(cx + 7, cy - 11);
+    ctx.closePath();
+    ctx.fill();
+
+    // Unmistakable bright Xuan-paper vertical talisman pasted down the chest
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.fillRect(cx - 4.8, cy - 11, 9.6, 23);
+
+    // Tiny ink calligraphy brush rune strokes on the talisman (pure ink black)
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.6, cy - 7.5);
+    ctx.lineTo(cx + 2.6, cy - 7.5);
+    ctx.moveTo(cx, cy - 9);
+    ctx.lineTo(cx, cy + 8.5);
+    ctx.moveTo(cx - 2.6, cy - 2);
+    ctx.lineTo(cx + 2.6, cy - 1);
+    ctx.moveTo(cx - 2.4, cy + 3.5);
+    ctx.lineTo(cx + 2.4, cy + 5.5);
+    ctx.stroke();
+
+    // Two sharp paper-cut eye dots on head
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.fillRect(cx - 4, cy - 22.5, 2.4, 2.2);
+    ctx.fillRect(cx + 1.6, cy - 22.5, 2.4, 2.2);
+  });
+
+  // E8. Night Watchman (更夫) — Tall hat + lean long robe + round bronze gong on one side + hanging lantern pole on other
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_NIGHT_WATCHMAN, 72, 76, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+
+    // Tall tapered watchman bamboo hat (distinct vertical crest!)
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, cy - 34);
+    ctx.lineTo(cx + 6, cy - 34);
+    ctx.lineTo(cx + 9, cy - 21);
+    ctx.lineTo(cx - 9, cy - 21);
+    ctx.closePath();
+    ctx.fill();
+    // Wide hat brim
+    ctx.fillRect(cx - 14, cy - 22, 28, 3.6);
+
+    // Lean long ink-black watchman robe
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, cy - 18);
+    ctx.lineTo(cx + 8, cy - 18);
+    ctx.lineTo(cx + 13, cy + 28);
+    ctx.lineTo(cx - 13, cy + 28);
+    ctx.closePath();
+    ctx.fill();
+
+    // Right arm holding large round bronze gong (+X side)
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx + 7, cy - 6);
+    ctx.lineTo(cx + 20, cy - 2);
+    ctx.stroke();
+
+    // Distinct round bronze gong disc
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx + 21, cy + 2, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#D9A72B';
+    ctx.beginPath();
+    ctx.arc(cx + 21, cy + 2, 8.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.arc(cx + 21, cy + 2, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left arm & thin hanging paper-lantern pole (-X side)
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, cy - 6);
+    ctx.lineTo(cx - 21, cy - 12);
+    ctx.lineTo(cx - 21, cy - 2);
+    ctx.stroke();
+
+    // Tiny hanging warm paper lantern at pole tip
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.ellipse(cx - 21, cy + 3, 4.5, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Subtle Xuan sash stripe & glowing eyes under hat brim
+    ctx.fillStyle = PALETTE_HEX.ricePaper;
+    ctx.fillRect(cx - 4.5, cy - 16, 2.5, 2.2);
+    ctx.fillRect(cx + 2, cy - 16, 2.5, 2.2);
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.4)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 9, cy + 4);
+    ctx.lineTo(cx + 9, cy + 4);
+    ctx.stroke();
+  });
+
+  // =========================================================================
+  // PLAYER, LANTERN GLOW, INK DROPS, SPLATS, FLOOR STAINS
+  // =========================================================================
+
+  // Player (提灯行者) — Crisp white paper lantern silhouette (#F8F4EA) + fine ink ribs + warm candle core
   createCanvas(scene, TEXTURE_KEYS.PLAYER_LANTERN, 64, 64, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.49;
@@ -255,14 +783,12 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.arc(cx, cy, 29, 0, Math.PI * 2);
     ctx.fill();
 
-    // Hanging cord & ring at top
     ctx.strokeStyle = PALETTE_HEX.inkBlack;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(cx, cy - 22.5, 2.8, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Warm golden silk tassel at bottom
     ctx.strokeStyle = PALETTE_HEX.lanternWarm;
     ctx.lineWidth = 2.6;
     ctx.lineCap = 'round';
@@ -331,7 +857,7 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fillRect(cx - 6.5, cy + ry - 1.6, 13, 4.0);
   });
 
-  // 6. Lantern Glow — Pure warm #F2B35B additive halo (zero vermilion)
+  // Lantern Glow — Pure warm #F2B35B additive halo
   createCanvas(scene, TEXTURE_KEYS.LANTERN_GLOW, 192, 192, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -345,12 +871,11 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fillRect(0, 0, w, h);
   });
 
-  // 7. Ink Drop (墨滴) — Glossy jet-black teardrop with bold white highlight & luminous #F2B35B rim
+  // Ink Drop (墨滴) — Glossy jet-black teardrop with luminous #F2B35B rim
   createCanvas(scene, TEXTURE_KEYS.INK_DROP, 28, 28, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.54;
 
-    // Subtle luminous warm #F2B35B outer halo rim so collectible drops pop instantly from stains
     const rimGlow = ctx.createRadialGradient(cx, cy + 0.5, 4, cx, cy + 0.5, 13.2);
     rimGlow.addColorStop(0.0, 'rgba(242, 179, 91, 0.58)');
     rimGlow.addColorStop(0.58, 'rgba(242, 179, 91, 0.42)');
@@ -361,7 +886,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.arc(cx, cy + 0.5, 13.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp glossy jet-black teardrop silhouette (#0F0D0B)
     ctx.beginPath();
     ctx.moveTo(cx, cy - 9.8);
     ctx.bezierCurveTo(cx + 7.4, cy - 1.8, cx + 7.6, cy + 7.4, cx, cy + 8.2);
@@ -375,12 +899,10 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Crisp luminous golden-ivory micro outline
     ctx.strokeStyle = 'rgba(242, 179, 91, 0.55)';
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
-    // Bold pure-white specular crescent highlight
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 2.0;
     ctx.lineCap = 'round';
@@ -388,14 +910,13 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.arc(cx - 0.6, cy + 1.3, 4.1, Math.PI * 1.04, Math.PI * 1.54);
     ctx.stroke();
 
-    // Bold pure-white specular highlight dot
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
     ctx.arc(cx + 2.2, cy + 3.9, 1.35, 0, Math.PI * 2);
     ctx.fill();
   });
 
-  // 8. Ink Splat — crisp organic flying splatter droplet (tintable white base)
+  // Ink Splat — crisp organic flying splatter droplet (tintable white base)
   createCanvas(scene, TEXTURE_KEYS.INK_SPLAT, 32, 32, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -427,9 +948,7 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     }
   });
 
-  // 9. Ink Stain (64x64) — Sumi-e asymmetric watercolor-bleed soaking stain
-  //    Features uneven organic lobes, translucent interior, slightly darker capillary outer ring,
-  //    and asymmetric off-center satellite ink droplets.
+  // Ink Stain (64x64) — Sumi-e asymmetric watercolor-bleed soaking stain
   createCanvas(scene, TEXTURE_KEYS.INK_STAIN, 64, 64, (ctx, w, h) => {
     const cx = w * 0.48;
     const cy = h * 0.51;
@@ -454,7 +973,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       ctx.closePath();
     };
 
-    // Soft outer feather bleed into Xuan paper fibers
     const feather = ctx.createRadialGradient(cx, cy, 8, cx, cy, 28);
     feather.addColorStop(0.0, 'rgba(26, 23, 20, 0.36)');
     feather.addColorStop(0.68, 'rgba(26, 23, 20, 0.24)');
@@ -464,7 +982,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     buildAsymLobePath(1.18, 0.5, -0.5);
     ctx.fill();
 
-    // Main asymmetric watercolor puddle (slightly lighter center, darker capillary pigment rim)
     const puddle = ctx.createRadialGradient(cx - 2, cy - 2, 2, cx, cy, 22);
     puddle.addColorStop(0.0, 'rgba(26, 23, 20, 0.50)');
     puddle.addColorStop(0.62, 'rgba(26, 23, 20, 0.62)');
@@ -474,18 +991,15 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     buildAsymLobePath(1.0, 0, 0);
     ctx.fill();
 
-    // Secondary off-center merged ink blotch for organic asymmetry
     ctx.fillStyle = 'rgba(26, 23, 20, 0.44)';
     buildAsymLobePath(0.56, 7.5, -5.5);
     ctx.fill();
 
-    // Subtle darker capillary edge ring (sumi-e water-line)
     ctx.strokeStyle = 'rgba(21, 18, 14, 0.52)';
     ctx.lineWidth = 1.4;
     buildAsymLobePath(0.99, 0, 0);
     ctx.stroke();
 
-    // Asymmetric off-center satellite splatters
     const drops = [
       { x: cx + 21, y: cy - 11, r: 2.8, a: 0.72 },
       { x: cx + 24, y: cy - 4, r: 1.5, a: 0.58 },
@@ -501,5 +1015,258 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       ctx.fill();
     }
+  });
+
+  // =========================================================================
+  // ENEMY DANGER PROJECTILE & 6 PLAYER WEAPON / PROJECTILE TEXTURES
+  // =========================================================================
+
+  // Enemy Danger Projectile (§1 Danger Color Iron Law: bold #C8412D vermilion outline + bright inner core)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_ENEMY_DANGER, 32, 32, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    const halo = ctx.createRadialGradient(cx, cy, 4, cx, cy, 15);
+    halo.addColorStop(0.0, 'rgba(200, 65, 45, 0.68)');
+    halo.addColorStop(0.55, 'rgba(200, 65, 45, 0.30)');
+    halo.addColorStop(1.0, 'rgba(200, 65, 45, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bright warm-white inner core with vivid cinnabar inner ring
+    const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, 8.2);
+    core.addColorStop(0.0, '#FFFDF7');
+    core.addColorStop(0.52, '#FFE0C2');
+    core.addColorStop(0.85, '#E2553C');
+    core.addColorStop(1.0, '#C8412D');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bold reserved vermilion danger outline (#C8412D)
+    ctx.strokeStyle = '#C8412D';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8.6, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // Player Weapon: Spinning Paper Umbrella (纸伞 — Xuan canopy + jet-ink ribs + warm lantern-gold rim)
+  createCanvas(scene, TEXTURE_KEYS.WEAPON_PAPER_UMBRELLA, 56, 56, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const r = 21;
+
+    // Subtle soft drop shadow
+    ctx.fillStyle = 'rgba(21, 18, 14, 0.22)';
+    ctx.beginPath();
+    ctx.arc(cx + 1.5, cy + 2, r + 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 10-lobed oiled-paper umbrella canopy
+    const lobes = 10;
+    const buildCanopy = (rad: number) => {
+      ctx.beginPath();
+      for (let i = 0; i <= lobes * 4; i++) {
+        const a = (i / (lobes * 4)) * Math.PI * 2;
+        const scallop = Math.abs(Math.sin((a * lobes) * 0.5));
+        const cr = rad - 1.8 + scallop * 2.2;
+        const px = cx + Math.cos(a) * cr;
+        const py = cy + Math.sin(a) * cr;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
+    const canopyGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+    canopyGrad.addColorStop(0.0, '#FFFDF7');
+    canopyGrad.addColorStop(0.65, '#F4ECE0');
+    canopyGrad.addColorStop(1.0, '#DFD3BE');
+    ctx.fillStyle = canopyGrad;
+    buildCanopy(r);
+    ctx.fill();
+
+    // Warm lantern-gold decorative rim ring
+    ctx.strokeStyle = PALETTE_HEX.lanternWarm;
+    ctx.lineWidth = 2.8;
+    buildCanopy(r - 1.2);
+    ctx.stroke();
+
+    // Crisp outer ink outline
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.0;
+    buildCanopy(r);
+    ctx.stroke();
+
+    // 10 jet-ink radial bamboo ribs
+    ctx.strokeStyle = 'rgba(26, 23, 20, 0.72)';
+    ctx.lineWidth = 1.25;
+    for (let i = 0; i < lobes; i++) {
+      const a = (i / lobes) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a) * (r - 1.5), cy + Math.sin(a) * (r - 1.5));
+      ctx.stroke();
+    }
+
+    // Center dark bamboo finial hub with gold stud
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Player Projectile: Talisman Dart (符镖 — sleek sharp calligraphic paper dart pointing +X)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_TALISMAN_DART, 36, 18, (ctx, w, h) => {
+    const cy = h * 0.5;
+
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(w - 2, cy);
+    ctx.lineTo(14, cy - 6.5);
+    ctx.lineTo(3, cy - 3.5);
+    ctx.lineTo(8, cy);
+    ctx.lineTo(3, cy + 3.5);
+    ctx.lineTo(14, cy + 6.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pale Xuan talisman strip down the dart body
+    ctx.fillStyle = '#F7F1E3';
+    ctx.beginPath();
+    ctx.moveTo(w - 8, cy);
+    ctx.lineTo(14, cy - 3.4);
+    ctx.lineTo(10, cy);
+    ctx.lineTo(14, cy + 3.4);
+    ctx.closePath();
+    ctx.fill();
+
+    // Warm gold tip accent
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.arc(w - 11, cy, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Player Projectile: Lantern Flame (灯火 — warm gold/cinnabar filled flame orb, ZERO red/orange outline per §7!)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_LANTERN_FLAME, 36, 36, (ctx, w, h) => {
+    const cx = w * 0.56;
+    const cy = h * 0.5;
+
+    // Swept organic cinnabar flame tail pointing back (-X) — pure fill, zero stroke!
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.moveTo(cx + 10, cy);
+    ctx.bezierCurveTo(cx + 8, cy - 11, cx - 5, cy - 12, 3, cy - 3);
+    ctx.quadraticCurveTo(8, cy, 3, cy + 4);
+    ctx.bezierCurveTo(cx - 5, cy + 12, cx + 8, cy + 11, cx + 10, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner warm lantern-gold flame body
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.ellipse(cx - 1, cy, 8.2, 6.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hot ivory incandescent core
+    ctx.fillStyle = '#FFF5DC';
+    ctx.beginPath();
+    ctx.arc(cx + 1, cy, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Player Projectile: Ink Bolt (墨弹 — razor-slender calligraphy ink lance pointing +X)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_INK_BOLT, 44, 16, (ctx, w, h) => {
+    const cy = h * 0.5;
+
+    // Outer pale paper halo for instant legibility over dark edges
+    ctx.fillStyle = 'rgba(248, 244, 234, 0.72)';
+    ctx.beginPath();
+    ctx.moveTo(w - 1, cy);
+    ctx.quadraticCurveTo(w * 0.55, cy - 6.5, 2, cy);
+    ctx.quadraticCurveTo(w * 0.55, cy + 6.5, w - 1, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    // Jet-ink tapered needle core
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(w - 3, cy);
+    ctx.quadraticCurveTo(w * 0.58, cy - 4.6, 5, cy);
+    ctx.quadraticCurveTo(w * 0.58, cy + 4.6, w - 3, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    // Dry-brush "飞白" bright center spine
+    ctx.strokeStyle = '#F8F4EA';
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(14, cy);
+    ctx.lineTo(w - 9, cy);
+    ctx.stroke();
+  });
+
+  // Player Projectile: Abacus Bead (算盘珠 — warm polished bronze/copper bead with ink rim & glint)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_ABACUS_BEAD, 24, 24, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createRadialGradient(cx - 2.5, cy - 2.5, 1, cx, cy, 7.2);
+    grad.addColorStop(0.0, '#FFF2C8');
+    grad.addColorStop(0.42, PALETTE_HEX.lanternWarm);
+    grad.addColorStop(0.88, '#B37B22');
+    grad.addColorStop(1.0, '#6E4711');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 7.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Central abacus rod hole & crisp glint
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Player Projectile: Reflected Counter-Shot (纸伞反弹 — radiant warm lantern-gold comet)
+  createCanvas(scene, TEXTURE_KEYS.PROJ_REFLECTED, 36, 22, (ctx, w, h) => {
+    const cx = w * 0.66;
+    const cy = h * 0.5;
+
+    const tail = ctx.createLinearGradient(2, cy, cx + 6, cy);
+    tail.addColorStop(0.0, 'rgba(242, 179, 91, 0)');
+    tail.addColorStop(0.65, 'rgba(242, 179, 91, 0.72)');
+    tail.addColorStop(1.0, 'rgba(255, 248, 220, 0.96)');
+    ctx.fillStyle = tail;
+    ctx.beginPath();
+    ctx.moveTo(cx + 8, cy);
+    ctx.lineTo(cx - 2, cy - 8);
+    ctx.lineTo(2, cy);
+    ctx.lineTo(cx - 2, cy + 8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF8E0';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.lanternWarm;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
   });
 }

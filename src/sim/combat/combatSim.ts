@@ -6,7 +6,13 @@ import {
   WALKERS_BY_ID,
   WICKS_BY_ID,
 } from '../../data';
-import { CardEngine, createInitialDeck, evaluateHand } from '../cards';
+import {
+  CardEngine,
+  createInitialDeck,
+  DEFAULT_DRAW_INTERVAL,
+  DEFAULT_OPENING_DRAW_COUNT,
+  evaluateHand,
+} from '../cards';
 import {
   FIXED_DT,
   MAX_NIGHTS,
@@ -15,6 +21,7 @@ import {
   type CardCastContext,
   type CardEnginePort,
   type ElementType,
+  type EnemyAffix,
   type EnemyId,
   type GamePhase,
   type InputFrame,
@@ -24,13 +31,18 @@ import {
   type SimEvent,
   type Vec2,
   type WalkerId,
+  type WeaponId,
   type WeaponInstance,
+  type WeaponTier,
   type WickState,
 } from '../contracts';
 import { SeededRng, SimEventBus } from '../core';
 import type { ShopPlayerSnapshot } from '../shop/types';
 import { SpatialHash } from './spatialHash';
 import {
+  ABACUS_BEAD_BOUNCE_RANGE_PX,
+  ABACUS_BEAD_BOUNCES_BY_TIER,
+  BRONZE_BELL_RADIUS_BY_TIER,
   computeMitigatedDamage,
   createBasePlayerStats,
   createStarterWeapons,
@@ -40,15 +52,27 @@ import {
   DASH_RECHARGE_SEC,
   DASH_SPEED,
   DODGE_CAP,
+  getEnemyDamageScale,
   getEnemyDef,
+  getEnemyHpScale,
+  getEnemySpeedScale,
   getNightDurationSec,
   getWeaponDef,
   HURT_FLASH_SEC,
   HURT_INVULN_SEC,
+  INCENSE_DURATION_SEC,
+  INCENSE_RADIUS_BY_TIER,
+  INCENSE_SLOW_FACTOR,
+  INCENSE_TICK_INTERVAL_SEC,
+  INK_BOLT_PIERCE_BY_TIER,
   INTEREST_DIVISOR,
+  LANTERN_FLAME_AOE_BY_TIER,
+  MAX_EFFECTIVE_DRAW_SPEED,
   MAX_INTEREST_PER_NIGHT,
+  PAPER_UMBRELLA_SPEC_BY_TIER,
   PLAYER_RADIUS,
   SLASH_EFFECT_DURATION_SEC,
+  TALISMAN_DART_COUNT_BY_TIER,
 } from './stats';
 import {
   DEFAULT_ARENA_CONFIG,
@@ -56,27 +80,94 @@ import {
   type CardStateSnapshot,
   type CombatSimOptions,
   type CombatSnapshot,
+  type EnemyAiState,
   type EnemyEntity,
+  type HazardEntity,
   type InkDropEntity,
+  type OrbitalEntity,
   type PlayerState,
   type ProjectileEntity,
+  type ShockwaveEffect,
+  type ShockwaveKind,
   type SlashEffect,
+  type SpawnEnemyOptions,
   type SpellVisualEffect,
 } from './types';
+import {
+  getNightWaveSpec,
+  isBossNightNumber,
+  MAX_ACTIVE_ENEMIES,
+  pickWaveSpawnBatch,
+} from './waves';
 
 const TWO_PI = Math.PI * 2;
 const TIMER_EPS = 1e-6;
 const KNOCKBACK_DECAY = Math.exp(-12 * FIXED_DT);
 const DROP_POP_FRICTION = Math.exp(-7 * FIXED_DT);
-const MAX_ACTIVE_ENEMIES = 500;
 const MIN_SPAWN_DIST_PX = 330;
 const IDEAL_SPAWN_MIN_PX = 420;
 const IDEAL_SPAWN_MAX_PX = 620;
-const STARTING_HAND_SIZE = 4;
 const RECENT_DASH_WINDOW_TICKS = 180; // 3.0s @ 60Hz
 const BURN_TICK_INTERVAL_SEC = 0.25;
 const SPELL_SCORE_DAMAGE_SCALE = 0.55;
 const SPELL_CRIT_MULT = 1.75;
+const MAX_ACTIVE_HAZARDS = 12;
+const MAX_ACTIVE_PROJECTILES = 300;
+const ORBITAL_HIT_COOLDOWN_SEC = 0.35;
+
+/** Shadow Umbrella frontal shield half-angle: 130° cone => ±65° = 1.134464 rad */
+const SHADOW_UMBRELLA_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
+const SHADOW_UMBRELLA_TURN_RATE = 2.6; // rad/s so player can dash behind it
+const SHADOW_UMBRELLA_SHIELD_DAMAGE_MULT = 0.3;
+
+const LANTERN_GHOST_FUSE_TRIGGER_DIST = 95;
+const LANTERN_GHOST_FUSE_SEC = 0.75;
+const LANTERN_GHOST_BLAST_RADIUS = 108;
+
+const CROW_TELEGRAPH_RANGE = 290;
+const CROW_TELEGRAPH_SEC = 0.35;
+const CROW_CHARGE_SEC = 0.85;
+const CROW_CHARGE_SPEED_MULT = 2.15;
+const CROW_COOLDOWN_SEC = 1.1;
+
+const INKSTONE_SLAM_TRIGGER_RANGE = 190;
+const INKSTONE_SLAM_TELEGRAPH_SEC = 0.85;
+const INKSTONE_SLAM_RADIUS = 135;
+const INKSTONE_SLAM_COOLDOWN_SEC = 4.0;
+
+const WATCHMAN_GONG_COOLDOWN_SEC = 3.5;
+const WATCHMAN_GONG_TELEGRAPH_SEC = 0.35;
+const WATCHMAN_GONG_RADIUS = 240;
+const WATCHMAN_HASTE_DURATION_SEC = 2.6;
+const WATCHMAN_HASTE_SPEED_MULT = 1.45;
+
+const REFLECTING_HIT_THRESHOLD = 3;
+const REFLECTING_COOLDOWN_SEC = 1.5;
+
+interface DamageEnemyOpts {
+  readonly crit: boolean;
+  readonly element?: ElementType;
+  readonly isSpell: boolean;
+  readonly directional: boolean;
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly knockback: number;
+  readonly fromProjectile?: boolean;
+  readonly isReflectedProjectile?: boolean;
+}
+
+interface PendingSplitSpawn {
+  readonly kind: EnemyId;
+  readonly x: number;
+  readonly y: number;
+  readonly count: number;
+  readonly parentMaxHp: number;
+  readonly hpFrac: number;
+  readonly radius: number;
+  readonly speedMult: number;
+  readonly contactDmgMult: number;
+  readonly scatterSpeed: number;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -130,6 +221,21 @@ function phaseToCode(phase: GamePhase): number {
   }
 }
 
+function aiStateToCode(state: EnemyAiState): number {
+  switch (state) {
+    case 'chase':
+      return 1;
+    case 'telegraph':
+      return 2;
+    case 'charge':
+      return 3;
+    case 'fuse':
+      return 4;
+    case 'cooldown':
+      return 5;
+  }
+}
+
 function createDefaultManualLevels(
   overrides?: Partial<ManualLevelMap>,
 ): ManualLevelMap {
@@ -168,6 +274,7 @@ export class CombatSim {
   private nextEntityId = 1;
   private swingToggle: 1 | -1 = 1;
   private spawnTimer = 0.45;
+  private spawnedVanguardMask = 0;
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
 
@@ -178,6 +285,7 @@ export class CombatSim {
   private readonly initialWicks?: readonly WickState[];
   private readonly initialManualLevels?: Partial<ManualLevelMap>;
   private readonly initialNightDurationOverride?: number;
+  private readonly openingDrawCount: number;
   private readonly externalCardEngine: boolean;
 
   private player: PlayerState;
@@ -196,12 +304,23 @@ export class CombatSim {
   private readonly enemies: EnemyEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
   private readonly slashes: SlashEffect[] = [];
+  private readonly shockwaves: ShockwaveEffect[] = [];
+  private readonly orbitals: OrbitalEntity[] = [];
+  private readonly orbitalHitMaps = new Map<number, Map<number, number>>();
+  private readonly hazards: HazardEntity[] = [];
   private readonly spellEffects: SpellVisualEffect[] = [];
   private readonly drops: InkDropEntity[] = [];
 
+  // Reused scratch buffers to keep hot loops zero-allocation
   private readonly enemyHash = new SpatialHash<EnemyEntity>(96);
   private readonly queryBuf: EnemyEntity[] = [];
   private readonly sepBuf: EnemyEntity[] = [];
+  private readonly splitScratch: PendingSplitSpawn[] = [];
+  private readonly reflectedProjBuf: Array<{
+    x: number;
+    y: number;
+    damage: number;
+  }> = [];
 
   constructor(options: CombatSimOptions = {}, eventBus?: SimEventBus) {
     this.events = eventBus ?? new SimEventBus();
@@ -219,6 +338,10 @@ export class CombatSim {
     this.initialWicks = options.startingWicks;
     this.initialManualLevels = options.startingManualLevels;
     this.initialNightDurationOverride = options.nightDurationSec;
+    this.openingDrawCount = Math.max(
+      0,
+      Math.floor(options.openingDrawCount ?? DEFAULT_OPENING_DRAW_COUNT),
+    );
 
     this.night = Math.max(1, options.night ?? 1);
     this.nightDurationSec =
@@ -230,6 +353,7 @@ export class CombatSim {
     this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
     this.masterDeck = createInitialDeck();
     this.player = this.createInitialPlayer();
+    this.syncOrbitals();
 
     if (options.cardEngine) {
       this.externalCardEngine = true;
@@ -248,6 +372,8 @@ export class CombatSim {
       deck: this.masterDeck,
       rng: this.rng,
       walkerId: this.player.walkerId,
+      config: { drawInterval: DEFAULT_DRAW_INTERVAL },
+      openingDrawCount: this.openingDrawCount,
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
       handStatsTable: HAND_BASE_STATS,
@@ -297,10 +423,11 @@ export class CombatSim {
 
     if (this.cardEngine instanceof CardEngine) {
       this.cardEngine.setEquippedWicks(this.wicks);
-      const startOptions =
-        reshuffleDeck && this.deckModifiedByShop
-          ? { deck: this.masterDeck, handLimit }
-          : { handLimit };
+      const startOptions = {
+        ...(reshuffleDeck && this.deckModifiedByShop ? { deck: this.masterDeck } : {}),
+        handLimit,
+        openingDrawCount: this.openingDrawCount,
+      };
       const startRes = this.cardEngine.startNight(
         this.night,
         this.player.walkerId,
@@ -319,7 +446,10 @@ export class CombatSim {
           });
         }
       }
-    } else if (this.cardEngine.startNight) {
+      return;
+    }
+
+    if (this.cardEngine.startNight) {
       const startRes = this.cardEngine.startNight(
         this.night,
         this.player.walkerId,
@@ -338,22 +468,24 @@ export class CombatSim {
       }
     }
 
-    const targetStartHand = Math.min(STARTING_HAND_SIZE, handLimit);
-    const need = targetStartHand - this.cardEngine.getHand().length;
-    if (need > 0) {
-      const res = this.cardEngine.drawCards(need, handLimit, this.rng);
-      this.emitCardDrawResults(res.drawn, res.burnedOut);
+    // For external custom CardEnginePort mocks: preserve pre-populated hands; top up only if empty
+    if (!this.externalCardEngine || this.cardEngine.getHand().length === 0) {
+      const targetStartHand = Math.min(this.openingDrawCount, handLimit);
+      const need = targetStartHand - this.cardEngine.getHand().length;
+      if (need > 0) {
+        const res = this.cardEngine.drawCards(need, handLimit, this.rng);
+        this.emitCardDrawResults(res.drawn, res.burnedOut);
+      }
     }
   }
 
   private emitNightStarted(): void {
-    const isBossNight = this.night === 7 || this.night === 14 || this.night === 20;
     this.events.emit({
       type: 'night_started',
       tick: this.tick,
       night: this.night,
       durationSec: this.nightDurationSec,
-      isBossNight,
+      isBossNight: isBossNightNumber(this.night),
     });
   }
 
@@ -424,7 +556,10 @@ export class CombatSim {
     this.updateCardDeckTick(dt);
     this.updatePlayerMovement(input, dt);
 
+    // Orbitals update before projectiles so paper_umbrella parries incoming enemy bullets cleanly
+    this.updateOrbitals(dt);
     this.updateWeapons(dt);
+    this.updateHazards(dt);
     this.updateProjectiles(dt);
     if (this.phase !== 'combat') {
       return;
@@ -432,22 +567,59 @@ export class CombatSim {
 
     this.updateEnemyBurnDot(dt);
     this.processEnemyDeaths();
-    this.updateEnemies(dt);
+    const hadSelfDestruct = this.updateEnemies(dt);
+    if (hadSelfDestruct) {
+      this.processEnemyDeaths();
+    }
 
-    // Player may have died from contact damage
+    // Player may have died from contact, slam, or detonation damage
     if (this.phase !== 'combat') {
       return;
     }
 
     this.updateSlashes(dt);
+    this.updateShockwaves(dt);
     this.updateSpellEffects(dt);
     this.updateDrops(dt);
     this.updateNightTimer(dt);
   }
 
   /**
+   * Add a weapon to player's arsenal or cascade-merge matching (id, tier) up to T4,
+   * respecting maxWeaponSlots.
+   */
+  addOrMergeWeapon(
+    id: WeaponId,
+    tier: WeaponTier = 1,
+  ): { readonly ok: boolean; readonly merged: boolean; readonly tier: WeaponTier } {
+    const weapons = this.player.weapons;
+    let currentTier: WeaponTier = tier;
+    let merged = false;
+
+    const working = weapons.map((w) => ({ ...w }));
+    while (currentTier < 4) {
+      const idx = working.findIndex(
+        (w) => w.id === id && w.tier === currentTier,
+      );
+      if (idx === -1) break;
+      working.splice(idx, 1);
+      currentTier = (currentTier + 1) as WeaponTier;
+      merged = true;
+    }
+
+    if (!merged && working.length >= this.maxWeaponSlots) {
+      return { ok: false, merged: false, tier };
+    }
+
+    working.push({ id, tier: currentTier, cooldownRemaining: 0 });
+    this.player.weapons = working;
+    this.syncOrbitals();
+    return { ok: true, merged, tier: currentTier };
+  }
+
+  /**
    * Transition from shop/intermission into the next night.
-   * Restores player HP, dash charges, centers player, reshuffles deck & draws 4 starting cards.
+   * Restores player HP, dash charges, centers player, reshuffles deck & draws opening hand.
    */
   startNextNight(): void {
     if (this.night >= MAX_NIGHTS) {
@@ -462,14 +634,19 @@ export class CombatSim {
     this.castsThisNight = 0;
     this.lastInterestEarned = 0;
     this.spawnTimer = 0.45;
+    this.spawnedVanguardMask = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
     this.slashes.length = 0;
+    this.shockwaves.length = 0;
+    this.hazards.length = 0;
     this.spellEffects.length = 0;
     this.drops.length = 0;
+    this.reflectedProjBuf.length = 0;
+    this.splitScratch.length = 0;
     this.enemyHash.clear();
 
     const p = this.player;
@@ -477,7 +654,7 @@ export class CombatSim {
     p.y = this.arena.height * 0.5;
     p.vx = 0;
     p.vy = 0;
-    p.maxHp = p.stats.maxHp;
+    p.maxHp = Math.max(1, Math.round(p.stats.maxHp));
     p.hp = p.maxHp;
     p.dashCharges = p.maxDashCharges;
     p.dashRechargeTimer = 0;
@@ -489,6 +666,7 @@ export class CombatSim {
       p.weapons[i].cooldownRemaining = 0;
     }
 
+    this.syncOrbitals();
     this.initCardsForNight(true);
     this.emitNightStarted();
   }
@@ -513,14 +691,21 @@ export class CombatSim {
     this.nextEntityId = 1;
     this.swingToggle = 1;
     this.spawnTimer = 0.45;
+    this.spawnedVanguardMask = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
     this.slashes.length = 0;
+    this.shockwaves.length = 0;
+    this.orbitals.length = 0;
+    this.orbitalHitMaps.clear();
+    this.hazards.length = 0;
     this.spellEffects.length = 0;
     this.drops.length = 0;
+    this.reflectedProjBuf.length = 0;
+    this.splitScratch.length = 0;
     this.enemyHash.clear();
     this.events.clear();
 
@@ -535,6 +720,7 @@ export class CombatSim {
     this.totalApplySealCount = 0;
     this.nextCardSeq = 1;
     this.player = this.createInitialPlayer();
+    this.syncOrbitals();
 
     if (!this.externalCardEngine) {
       this.cardEngine = this.createDefaultCardEngine();
@@ -546,25 +732,82 @@ export class CombatSim {
     this.emitNightStarted();
   }
 
-  /** Directly spawn an enemy at (x, y) — useful for wave scripting and deterministic tests. */
-  spawnEnemy(kind: EnemyId, x: number, y: number, elite = false): EnemyEntity {
+  /**
+   * Directly spawn an enemy at (x, y) — supports both legacy boolean `elite` and rich
+   * `SpawnEnemyOptions` (elite, affixes, split children, vanguard scaling) for wave director & tests.
+   */
+  spawnEnemy(
+    kind: EnemyId,
+    x: number,
+    y: number,
+    eliteOrOpts: boolean | SpawnEnemyOptions = false,
+  ): EnemyEntity {
+    const opts: SpawnEnemyOptions =
+      typeof eliteOrOpts === 'boolean' ? { elite: eliteOrOpts } : eliteOrOpts;
+    const elite = opts.elite === true;
+    const isSplitChild = opts.isSplitChild === true;
+    const affixes: EnemyAffix[] = opts.affixes ? [...opts.affixes] : [];
+
+    const hasSwift = affixes.includes('swift');
+    const hasResilient = affixes.includes('resilient');
+
     const def = getEnemyDef(kind);
-    const hpScale = Math.pow(1.22, this.night - 1) * (elite ? 2.4 : 1);
+    const hpScale =
+      getEnemyHpScale(this.night) *
+      (elite ? 2.4 : 1) *
+      (hasResilient ? 1.8 : 1) *
+      (opts.hpMult ?? 1);
     const speedScale =
-      1 + Math.min(0.4, (this.night - 1) * 0.025) + (elite ? 0.08 : 0);
+      (getEnemySpeedScale(this.night) + (elite ? 0.08 : 0)) *
+      (hasSwift ? 1.4 : 1) *
+      (opts.speedMult ?? 1);
     const maxHp = Math.max(1, Math.round(def.baseHp * hpScale));
 
-    const radius = elite ? Math.round(def.radius * 1.25) : def.radius;
+    const radius =
+      opts.radiusOverride ?? (elite ? Math.round(def.radius * 1.25) : def.radius);
     const minX = this.arena.wallInset + radius;
     const maxX = this.arena.width - this.arena.wallInset - radius;
     const minY = this.arena.wallInset + radius;
     const maxY = this.arena.height - this.arena.wallInset - radius;
+    const clampedX = clamp(x, minX, maxX);
+    const clampedY = clamp(y, minY, maxY);
 
+    const facingAngle =
+      opts.facingAngle ??
+      Math.atan2(this.player.y - clampedY, this.player.x - clampedX);
+
+    const cdMult = hasSwift ? 0.75 : 1.0;
+    const kiteDelayScale = this.night <= 1 ? 1.0 : Math.max(0.55, 1 - (this.night - 1) * 0.05);
+    let initialAiTimer = 0;
+    if (opts.aiTimerOverride !== undefined) {
+      initialAiTimer = opts.aiTimerOverride;
+    } else if (kind === 'paper_kite') {
+      initialAiTimer = this.rng.nextFloat(1.3, 2.1) * kiteDelayScale * cdMult;
+    } else if (kind === 'inkstone_golem') {
+      initialAiTimer = this.rng.nextFloat(1.4, 2.2) * cdMult;
+    } else if (kind === 'night_watchman') {
+      initialAiTimer = this.rng.nextFloat(1.0, 1.7) * cdMult;
+    } else if (kind === 'crow_flock') {
+      initialAiTimer = 0.2 * cdMult;
+    }
+
+    const eliteDmgMult = elite && this.night > 1 ? 1.25 : 1.0;
+    const contactDamage = Math.max(
+      1,
+      Math.round(
+        def.baseContactDamage *
+          getEnemyDamageScale(this.night) *
+          eliteDmgMult *
+          (opts.contactDamageMult ?? 1),
+      ),
+    );
+
+    const isVanguard = opts.isVanguard === true;
     const entity: EnemyEntity = {
       id: this.nextEntityId++,
       kind,
-      x: clamp(x, minX, maxX),
-      y: clamp(y, minY, maxY),
+      x: clampedX,
+      y: clampedY,
       vx: 0,
       vy: 0,
       knockVx: 0,
@@ -573,9 +816,9 @@ export class CombatSim {
       hp: maxHp,
       maxHp,
       speed: def.baseSpeed * speedScale,
-      contactDamage: def.baseContactDamage,
+      contactDamage,
       elite,
-      affixes: [],
+      affixes,
       hitFlashTimer: 0,
       slowTimer: 0,
       slowFactor: 1.0,
@@ -585,19 +828,33 @@ export class CombatSim {
       burnTickAccum: 0,
       contagiousBurn: false,
       wobblePhase: this.rng.nextFloat(0, TWO_PI),
-      inkMin: elite ? def.inkMin * 2 : def.inkMin,
-      inkMax: elite ? def.inkMax * 3 : def.inkMax,
+      inkMin: isSplitChild ? 0 : elite ? def.inkMin * 2 : def.inkMin,
+      inkMax: isSplitChild ? 1 : elite ? def.inkMax * 3 : def.inkMax,
       attackCooldown: 0,
+      facingAngle,
+      aiState: 'chase',
+      aiTimer: initialAiTimer,
+      telegraphRadius: 0,
+      chargeDirX: Math.cos(facingAngle),
+      chargeDirY: Math.sin(facingAngle),
+      hasteTimer: 0,
+      isSplitChild,
+      reflectHitCount: 0,
+      reflectCooldown: 0,
+      ...(isVanguard ? { isVanguard: true, barrageCooldown: 2.0 } : {}),
     };
 
     this.enemies.push(entity);
     return entity;
   }
 
-  /** Spawn a projectile (foundation for M1 ranged weapons & enemy bullets). */
+  /** Spawn a projectile (ranged player weapons & enemy vermilion danger bullets; hard-capped at 300). */
   spawnProjectile(
     params: Omit<ProjectileEntity, 'id' | 'hitIds'>,
   ): ProjectileEntity {
+    if (this.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
+      this.projectiles.shift();
+    }
     const proj: ProjectileEntity = {
       ...params,
       id: this.nextEntityId++,
@@ -720,10 +977,13 @@ export class CombatSim {
     this.deckModifiedByShop = true;
     this.ownedItemIds = shopPlayer.ownedItemIds ? [...shopPlayer.ownedItemIds] : [];
     this.totalAddCardCount = shopPlayer.totalAddCardCount ?? this.totalAddCardCount;
-    this.totalIncinerateCount = shopPlayer.totalIncinerateCount ?? this.totalIncinerateCount;
-    this.totalApplySealCount = shopPlayer.totalApplySealCount ?? this.totalApplySealCount;
+    this.totalIncinerateCount =
+      shopPlayer.totalIncinerateCount ?? this.totalIncinerateCount;
+    this.totalApplySealCount =
+      shopPlayer.totalApplySealCount ?? this.totalApplySealCount;
     this.nextCardSeq = shopPlayer.nextCardSeq ?? this.nextCardSeq;
 
+    this.syncOrbitals();
     if (this.cardEngine instanceof CardEngine) {
       this.cardEngine.setEquippedWicks(this.wicks);
     }
@@ -797,6 +1057,9 @@ export class CombatSim {
       enemies: this.enemies,
       projectiles: this.projectiles,
       slashes: this.slashes,
+      shockwaves: this.shockwaves,
+      orbitals: this.orbitals,
+      hazards: this.hazards,
       spellEffects: this.spellEffects,
       drops: this.drops,
       cards: this.getCardState(),
@@ -813,6 +1076,7 @@ export class CombatSim {
     h = fnvMixInt32(h, this.tick);
     h = fnvMixInt32(h, phaseToCode(this.phase));
     h = fnvMixInt32(h, this.night);
+    h = fnvMixInt32(h, this.spawnedVanguardMask);
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
     h = fnvMixInt32(h, this.rng.getState());
 
@@ -848,14 +1112,47 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.x * 100));
       h = fnvMixInt32(h, Math.round(e.y * 100));
       h = fnvMixInt32(h, Math.round(e.hp * 100));
+      h = fnvMixInt32(h, aiStateToCode(e.aiState));
+      h = fnvMixInt32(h, Math.round(e.aiTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.facingAngle * 100));
+      h = fnvMixInt32(h, Math.round(e.hasteTimer * 100));
+      h = fnvMixInt32(h, e.reflectHitCount);
+      if (e.isVanguard) {
+        h = fnvMixInt32(h, 1);
+        h = fnvMixInt32(h, Math.round((e.barrageCooldown ?? 0) * 100));
+      }
     }
 
     h = fnvMixInt32(h, this.projectiles.length);
     for (let i = 0; i < this.projectiles.length; i++) {
       const proj = this.projectiles[i];
       h = fnvMixInt32(h, proj.id);
+      h = fnvMixInt32(h, proj.owner === 'player' ? 1 : 2);
       h = fnvMixInt32(h, Math.round(proj.x * 100));
       h = fnvMixInt32(h, Math.round(proj.y * 100));
+      h = fnvMixInt32(h, proj.bouncesLeft);
+      h = fnvMixInt32(h, proj.pierceLeft);
+    }
+
+    h = fnvMixInt32(h, this.orbitals.length);
+    for (let i = 0; i < this.orbitals.length; i++) {
+      const orb = this.orbitals[i];
+      h = fnvMixInt32(h, orb.id);
+      h = fnvMixInt32(h, Math.round(orb.angle * 1000));
+    }
+
+    h = fnvMixInt32(h, this.hazards.length);
+    for (let i = 0; i < this.hazards.length; i++) {
+      const hz = this.hazards[i];
+      h = fnvMixInt32(h, hz.id);
+      h = fnvMixInt32(h, Math.round(hz.timer * 100));
+    }
+
+    h = fnvMixInt32(h, this.shockwaves.length);
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      const sw = this.shockwaves[i];
+      h = fnvMixInt32(h, sw.id);
+      h = fnvMixInt32(h, Math.round(sw.timer * 100));
     }
 
     h = fnvMixInt32(h, this.drops.length);
@@ -885,9 +1182,15 @@ export class CombatSim {
 
   private updateCardDeckTick(dt: number): void {
     const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
+    // Clamp effective drawSpeed to BALANCE.md §9.2 ceiling (<= 2.0)
+    const effectiveDrawSpeed = clamp(
+      this.player.stats.drawSpeed,
+      0.1,
+      MAX_EFFECTIVE_DRAW_SPEED,
+    );
     const res = this.cardEngine.tick(
       dt,
-      this.player.stats.drawSpeed,
+      effectiveDrawSpeed,
       handLimit,
       this.rng,
     );
@@ -911,12 +1214,6 @@ export class CombatSim {
   }
 
   private buildCardCastContext(): CardCastContext {
-    let frozenTargetCount = 0;
-    for (let i = 0; i < this.enemies.length; i++) {
-      if (this.enemies[i].hp > 0 && this.enemies[i].frozenTimer > 0) {
-        frozenTargetCount += 1;
-      }
-    }
     return {
       night: this.night,
       inkDrops: this.inkDrops,
@@ -924,7 +1221,7 @@ export class CombatSim {
       walkerId: this.player.walkerId,
       wicks: this.wicks,
       manualLevels: this.manualLevels,
-      frozenTargetCount,
+      frozenTargetCount: this.getFrozenTargetCount(),
       dashesRecently: this.dashHistoryTicks.length,
       thunderChainsContext: this.recentThunderChains,
     };
@@ -1013,24 +1310,44 @@ export class CombatSim {
       const element = breakdown.primaryElement;
 
       if (fusion === 'ember_frost') {
-        // 蒸汽爆: huge steam-shatter AoE, ×1.5 on frozen targets, heavy knockback + slow + scald burn
         const radius = 230 * aoeMult;
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
           const isFrozen = e.frozenTimer > 0;
           const mult = isFrozen ? 1.5 * frozenMult : 1.0;
-          this.dealSpellDamage(e, baseDamage * mult, p.stats.critChance + critBonus, 'ember', anchorX, anchorY, 340);
+          this.dealSpellDamage(
+            e,
+            baseDamage * mult,
+            p.stats.critChance + critBonus,
+            'ember',
+            anchorX,
+            anchorY,
+            340,
+          );
           if (isFrozen) {
             e.frozenTimer = 0;
           }
           e.slowTimer = Math.max(e.slowTimer, 3.0);
           e.slowFactor = Math.min(e.slowFactor, 0.5);
-          this.applyBurnToEnemy(e, 2.5 + burnBonus, Math.max(4, baseDamage * 0.24), false);
+          this.applyBurnToEnemy(
+            e,
+            2.5 + burnBonus,
+            Math.max(4, baseDamage * 0.24),
+            false,
+          );
         }
-        this.pushSpellVisual(breakdown, anchorX, anchorY, anchorX, anchorY, radius, [], 0.58);
+        this.pushSpellVisual(
+          breakdown,
+          anchorX,
+          anchorY,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.58,
+        );
       } else if (fusion === 'ember_thunder') {
-        // 雷火劫: chain lightning + fiery mini-AoE burn blast on each chained hop
         const maxHops = 3 + chainBonus;
         const hopRadius = 110 * aoeMult;
         const chain = this.runThunderChain(
@@ -1042,7 +1359,11 @@ export class CombatSim {
           breakdown.finalChips,
           'thunder',
           (struck, hopDmg) => {
-            const blastHits = this.querySortedLiveEnemies(struck.x, struck.y, hopRadius);
+            const blastHits = this.querySortedLiveEnemies(
+              struck.x,
+              struck.y,
+              hopRadius,
+            );
             for (let b = 0; b < blastHits.length; b++) {
               const target = blastHits[b];
               if (target.id !== struck.id) {
@@ -1076,20 +1397,40 @@ export class CombatSim {
           0.52,
         );
       } else if (fusion === 'ember_shadow') {
-        // 冥烬: high-crit dark fire AoE + contagious burn + lifesteal
         const radius = 185 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
         lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
-          const dealt = this.dealSpellDamage(e, baseDamage, critChance, 'ember', anchorX, anchorY, 210);
+          const dealt = this.dealSpellDamage(
+            e,
+            baseDamage,
+            critChance,
+            'ember',
+            anchorX,
+            anchorY,
+            210,
+          );
           totalLifestealDamage += dealt;
-          this.applyBurnToEnemy(e, 3.5 + burnBonus, Math.max(5, baseDamage * 0.3), true);
+          this.applyBurnToEnemy(
+            e,
+            3.5 + burnBonus,
+            Math.max(5, baseDamage * 0.3),
+            true,
+          );
         }
-        this.pushSpellVisual(breakdown, anchorX, anchorY, anchorX, anchorY, radius, [], 0.56);
+        this.pushSpellVisual(
+          breakdown,
+          anchorX,
+          anchorY,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.56,
+        );
       } else if (fusion === 'frost_thunder') {
-        // 霜雷破: freezing chain lightning with shatter bonus on frozen targets
         const maxHops = 3 + chainBonus;
         const chain = this.runThunderChain(
           maxHops,
@@ -1117,7 +1458,6 @@ export class CombatSim {
           0.52,
         );
       } else if (fusion === 'frost_shadow') {
-        // 寒影缚: high-crit frost nova + deep freeze + lifesteal
         const radius = 215 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
         lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
@@ -1125,15 +1465,31 @@ export class CombatSim {
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
           const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(e, baseDamage * mult, critChance, 'shadow', p.x, p.y, 190);
+          const dealt = this.dealSpellDamage(
+            e,
+            baseDamage * mult,
+            critChance,
+            'shadow',
+            p.x,
+            p.y,
+            190,
+          );
           totalLifestealDamage += dealt;
           e.slowTimer = Math.max(e.slowTimer, 3.5);
           e.slowFactor = Math.min(e.slowFactor, 0.45);
           e.frozenTimer = Math.max(e.frozenTimer, 2.0);
         }
-        this.pushSpellVisual(breakdown, p.x, p.y, anchorX, anchorY, radius, [], 0.58);
+        this.pushSpellVisual(
+          breakdown,
+          p.x,
+          p.y,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.58,
+        );
       } else if (fusion === 'thunder_shadow') {
-        // 暗雷: high-crit lifesteal chain lightning
         const maxHops = 3 + chainBonus;
         const critChance = clamp(p.stats.critChance + 0.3 + critBonus, 0, 1);
         lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
@@ -1158,30 +1514,66 @@ export class CombatSim {
           0.5,
         );
       } else if (element === 'ember') {
-        // 烬 · 焚纸燎原: fiery AoE burst + burn DoT
         const radius = 175 * aoeMult;
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
-          this.dealSpellDamage(e, baseDamage, p.stats.critChance + critBonus, 'ember', anchorX, anchorY, 220);
-          this.applyBurnToEnemy(e, 3.0 + burnBonus, Math.max(4, baseDamage * 0.28), false);
+          this.dealSpellDamage(
+            e,
+            baseDamage,
+            p.stats.critChance + critBonus,
+            'ember',
+            anchorX,
+            anchorY,
+            220,
+          );
+          this.applyBurnToEnemy(
+            e,
+            3.0 + burnBonus,
+            Math.max(4, baseDamage * 0.28),
+            false,
+          );
         }
-        this.pushSpellVisual(breakdown, anchorX, anchorY, anchorX, anchorY, radius, [], 0.54);
+        this.pushSpellVisual(
+          breakdown,
+          anchorX,
+          anchorY,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.54,
+        );
       } else if (element === 'frost') {
-        // 霜 · 凝水成冰: wide frost wave, frozen bonus damage, slow + freeze
         const radius = 215 * aoeMult;
         const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
           const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          this.dealSpellDamage(e, baseDamage * mult, p.stats.critChance + critBonus, 'frost', p.x, p.y, 170);
+          this.dealSpellDamage(
+            e,
+            baseDamage * mult,
+            p.stats.critChance + critBonus,
+            'frost',
+            p.x,
+            p.y,
+            170,
+          );
           e.slowTimer = Math.max(e.slowTimer, 3.5);
           e.slowFactor = Math.min(e.slowFactor, 0.45);
           e.frozenTimer = Math.max(e.frozenTimer, 1.6);
         }
-        this.pushSpellVisual(breakdown, p.x, p.y, anchorX, anchorY, radius, [], 0.58);
+        this.pushSpellVisual(
+          breakdown,
+          p.x,
+          p.y,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.58,
+        );
       } else if (element === 'thunder') {
-        // 雷 · 天鼓惊雷: chain lightning hopping across distinct enemies
         const maxHops = 3 + chainBonus;
         const chain = this.runThunderChain(
           maxHops,
@@ -1203,17 +1595,33 @@ export class CombatSim {
           0.48,
         );
       } else {
-        // 影 · 剪影噬魂: focused high-crit dark crescent burst + lifesteal
         const radius = 165 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
         lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
-          const dealt = this.dealSpellDamage(e, baseDamage, critChance, 'shadow', anchorX, anchorY, 210);
+          const dealt = this.dealSpellDamage(
+            e,
+            baseDamage,
+            critChance,
+            'shadow',
+            anchorX,
+            anchorY,
+            210,
+          );
           totalLifestealDamage += dealt;
         }
-        this.pushSpellVisual(breakdown, anchorX, anchorY, anchorX, anchorY, radius, [], 0.52);
+        this.pushSpellVisual(
+          breakdown,
+          anchorX,
+          anchorY,
+          anchorX,
+          anchorY,
+          radius,
+          [],
+          0.52,
+        );
       }
     }
 
@@ -1240,6 +1648,133 @@ export class CombatSim {
     return live;
   }
 
+  /**
+   * Unified damage pipeline handling:
+   * - shadow_umbrella 130° frontal directional shield (70% reduction => 0.30x; bypassed by flanking & non-directional AoE/spells)
+   * - resilient elite affix (non-crit damage ×0.75, +0.45 knockback resist)
+   * - reflecting elite affix (counter-fires enemy projectile every 3 player projectile hits)
+   */
+  private applyDamageToEnemy(
+    enemy: EnemyEntity,
+    rawDamage: number,
+    opts: DamageEnemyOpts,
+  ): number {
+    if (enemy.hp <= 0) return 0;
+
+    let dmg = rawDamage;
+
+    // 1. Shadow Umbrella frontal 130° shield blocks directional hits from its front cone
+    if (opts.directional && enemy.kind === 'shadow_umbrella') {
+      const incomingAngle = Math.atan2(opts.fromY - enemy.y, opts.fromX - enemy.x);
+      const diff = Math.abs(normalizeAngle(incomingAngle - enemy.facingAngle));
+      if (diff <= SHADOW_UMBRELLA_SHIELD_HALF_RAD) {
+        dmg *= SHADOW_UMBRELLA_SHIELD_DAMAGE_MULT;
+      }
+    }
+
+    // 2. Resilient elite affix reduces non-critical incoming damage by 25%
+    const isResilient = enemy.affixes.includes('resilient');
+    if (!opts.crit && isResilient) {
+      dmg *= 0.75;
+    }
+
+    const amount = Math.max(1, Math.round(dmg));
+    enemy.hp -= amount;
+    enemy.hitFlashTimer = 0.11;
+
+    if (opts.knockback > 0) {
+      const enemyDef = getEnemyDef(enemy.kind as EnemyId);
+      const resist = clamp(
+        enemyDef.knockbackResist + (isResilient ? 0.45 : 0),
+        0,
+        0.95,
+      );
+      const strength = opts.knockback * (1 - resist);
+      if (strength > 0) {
+        const dx = enemy.x - opts.fromX;
+        const dy = enemy.y - opts.fromY;
+        const dist = Math.hypot(dx, dy);
+        const nx = dist > 1e-4 ? dx / dist : this.player.facingX;
+        const ny = dist > 1e-4 ? dy / dist : this.player.facingY;
+        enemy.knockVx += nx * strength;
+        enemy.knockVy += ny * strength;
+      }
+    }
+
+    const dmgEv: SimEvent = {
+      type: 'damage_dealt',
+      tick: this.tick,
+      enemyId: enemy.id,
+      x: enemy.x,
+      y: enemy.y,
+      amount,
+      crit: opts.crit,
+      element: opts.element,
+      isSpell: opts.isSpell,
+    };
+    this.events.emit(dmgEv);
+    this.forwardCombatEventToCards(dmgEv);
+
+    // 3. Reflecting elite affix: every 3rd player projectile hit fires a counter bullet at player
+    if (
+      opts.fromProjectile &&
+      !opts.isReflectedProjectile &&
+      enemy.hp > 0 &&
+      enemy.affixes.includes('reflecting')
+    ) {
+      enemy.reflectHitCount += 1;
+      if (
+        enemy.reflectHitCount >= REFLECTING_HIT_THRESHOLD &&
+        enemy.reflectCooldown <= 0
+      ) {
+        enemy.reflectHitCount = 0;
+        enemy.reflectCooldown = REFLECTING_COOLDOWN_SEC;
+        this.reflectedProjBuf.push({
+          x: enemy.x,
+          y: enemy.y,
+          damage: Math.max(8, Math.round(enemy.contactDamage * 0.95)),
+        });
+      }
+    }
+
+    return amount;
+  }
+
+  private flushReflectedProjectiles(): void {
+    if (this.reflectedProjBuf.length === 0) return;
+    if (this.phase !== 'combat') {
+      this.reflectedProjBuf.length = 0;
+      return;
+    }
+    const p = this.player;
+    for (let i = 0; i < this.reflectedProjBuf.length; i++) {
+      const item = this.reflectedProjBuf[i];
+      const dx = p.x - item.x;
+      const dy = p.y - item.y;
+      const dist = Math.hypot(dx, dy);
+      const nx = dist > 1e-4 ? dx / dist : 1;
+      const ny = dist > 1e-4 ? dy / dist : 0;
+      const speed = 275;
+      this.spawnProjectile({
+        owner: 'enemy',
+        x: item.x,
+        y: item.y,
+        vx: nx * speed,
+        vy: ny * speed,
+        radius: 7,
+        damage: item.damage,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 2.2,
+        maxLifetime: 2.2,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+    }
+    this.reflectedProjBuf.length = 0;
+  }
+
   private dealSpellDamage(
     enemy: EnemyEntity,
     rawDamage: number,
@@ -1250,43 +1785,18 @@ export class CombatSim {
     knockback: number,
   ): number {
     if (enemy.hp <= 0) return 0;
-
     const crit = this.rng.chance(clamp(critChance, 0, 1));
-    const amount = Math.max(
-      1,
-      Math.round(rawDamage * (crit ? SPELL_CRIT_MULT : 1)),
-    );
-    enemy.hp -= amount;
-    enemy.hitFlashTimer = 0.11;
-
-    if (knockback > 0) {
-      const enemyDef = getEnemyDef(enemy.kind as EnemyId);
-      const strength = knockback * (1 - enemyDef.knockbackResist);
-      if (strength > 0) {
-        const dx = enemy.x - fromX;
-        const dy = enemy.y - fromY;
-        const dist = Math.hypot(dx, dy);
-        const nx = dist > 1e-4 ? dx / dist : this.player.facingX;
-        const ny = dist > 1e-4 ? dy / dist : this.player.facingY;
-        enemy.knockVx += nx * strength;
-        enemy.knockVy += ny * strength;
-      }
-    }
-
-    const dmgEvent: SimEvent = {
-      type: 'damage_dealt',
-      tick: this.tick,
-      enemyId: enemy.id,
-      x: enemy.x,
-      y: enemy.y,
-      amount,
+    const scaled = rawDamage * (crit ? SPELL_CRIT_MULT : 1);
+    // Spells are AoE / chain arcane effects that pierce shadow_umbrella's physical frontal shield
+    return this.applyDamageToEnemy(enemy, scaled, {
       crit,
       element,
       isSpell: true,
-    };
-    this.events.emit(dmgEvent);
-    this.forwardCombatEventToCards(dmgEvent);
-    return amount;
+      directional: false,
+      fromX,
+      fromY,
+      knockback,
+    });
   }
 
   private applyBurnToEnemy(
@@ -1361,7 +1871,6 @@ export class CombatSim {
       hopsExecuted += 1;
     }
 
-    // If no enemies were in range, project an atmospheric bolt ahead of facing direction
     if (points.length === 1) {
       const endX = clamp(
         p.x + p.facingX * 190,
@@ -1411,6 +1920,26 @@ export class CombatSim {
     });
   }
 
+  private pushShockwave(
+    kind: ShockwaveKind,
+    x: number,
+    y: number,
+    radius: number,
+    duration: number,
+    element?: ElementType,
+  ): void {
+    this.shockwaves.push({
+      id: this.nextEntityId++,
+      kind,
+      x,
+      y,
+      radius,
+      timer: duration,
+      duration,
+      element,
+    });
+  }
+
   private updateEnemyBurnDot(dt: number): void {
     const list = this.enemies;
     for (let i = 0; i < list.length; i++) {
@@ -1424,7 +1953,11 @@ export class CombatSim {
         const elapsed = e.burnTickAccum;
         e.burnTickAccum = 0;
         if (e.burnDps > 0 && elapsed > 0) {
-          const amount = Math.max(1, Math.round(e.burnDps * elapsed));
+          const raw = e.burnDps * elapsed;
+          const amount = Math.max(
+            1,
+            Math.round(e.affixes.includes('resilient') ? raw * 0.75 : raw),
+          );
           e.hp -= amount;
           e.hitFlashTimer = Math.max(e.hitFlashTimer, 0.05);
           const ev: SimEvent = {
@@ -1560,43 +2093,79 @@ export class CombatSim {
   }
 
   private updateSpawning(dt: number): void {
-    this.spawnTimer -= dt;
-    if (this.spawnTimer > 0) return;
-
+    const spec = getNightWaveSpec(this.night);
     const progress =
       this.nightDurationSec > 0
         ? clamp(1 - this.nightTimeRemaining / this.nightDurationSec, 0, 1)
         : 1;
 
-    // Night 1 steady ramp: gentle intro -> lively mid-wave -> brisk finale
-    const nightRateBoost = 1 + (this.night - 1) * 0.1;
-    const baseInterval = (1.18 - progress * 0.68) / nightRateBoost;
-    this.spawnTimer = Math.max(0.18, baseInterval);
+    // 1. Boss-night Vanguard Commanders (Nights 7, 14, 20)
+    for (let v = 0; v < spec.vanguards.length; v++) {
+      const bit = 1 << v;
+      if ((this.spawnedVanguardMask & bit) !== 0) continue;
+      const vanguard = spec.vanguards[v];
+      if (progress >= vanguard.triggerProgress && this.enemies.length < MAX_ACTIVE_ENEMIES) {
+        this.spawnedVanguardMask |= bit;
+        const anchor = this.pickSafeSpawnPoint();
+        this.spawnEnemy(vanguard.kind, anchor.x, anchor.y, {
+          elite: true,
+          isVanguard: true,
+          affixes: vanguard.affixes,
+          hpMult: vanguard.hpMult,
+        });
+      }
+    }
 
-    const nightCap = Math.min(MAX_ACTIVE_ENEMIES, 100 + (this.night - 1) * 25);
-    if (this.enemies.length >= nightCap) {
+    // 2. Rhythmic wave packs via Wave Director
+    this.spawnTimer -= dt;
+    if (this.spawnTimer > 0) return;
+
+    const batch = pickWaveSpawnBatch(spec, progress, this.enemies.length, this.rng);
+    if (!batch) {
+      this.spawnTimer = 0.25;
       return;
     }
 
-    // Small organic packs as the night deepens
-    let packSize = 1;
-    if (progress > 0.25 && this.rng.chance(0.28 + progress * 0.35)) {
-      packSize = 2;
-    }
-    if (progress > 0.68 && this.rng.chance(0.25 + (progress - 0.68) * 0.6)) {
-      packSize = 3;
-    }
-
-    const slotsLeft = nightCap - this.enemies.length;
-    const count = Math.min(packSize, slotsLeft);
-
+    this.spawnTimer = batch.nextIntervalSec;
     const anchor = this.pickSafeSpawnPoint();
-    for (let i = 0; i < count; i++) {
+
+    if (batch.isFormation && batch.kind === 'crow_flock') {
+      // Spawn cohesive 3-5 bird V-formation pointing toward player, trailing away so all birds stay safe-distance
+      const p = this.player;
+      const toOutX = anchor.x - p.x;
+      const toOutY = anchor.y - p.y;
+      const outDist = Math.hypot(toOutX, toOutY);
+      const backX = outDist > 1e-4 ? toOutX / outDist : 1;
+      const backY = outDist > 1e-4 ? toOutY / outDist : 0;
+      const perpX = -backY;
+      const perpY = backX;
+
+      for (let i = 0; i < batch.count; i++) {
+        let sx = anchor.x;
+        let sy = anchor.y;
+        if (i > 0) {
+          const rank = Math.ceil(i / 2);
+          const side = i % 2 === 1 ? 1 : -1;
+          sx = anchor.x + backX * (rank * 22) + perpX * (side * rank * 24);
+          sy = anchor.y + backY * (rank * 22) + perpY * (side * rank * 24);
+        }
+        this.spawnEnemy('crow_flock', sx, sy, {
+          elite: false,
+          aiTimerOverride: 0.22 + i * 0.04,
+        });
+      }
+      return;
+    }
+
+    for (let i = 0; i < batch.count; i++) {
       const jitterAngle = this.rng.nextFloat(0, TWO_PI);
       const jitterRadius = i === 0 ? 0 : this.rng.nextFloat(22, 54);
       const sx = anchor.x + Math.cos(jitterAngle) * jitterRadius;
       const sy = anchor.y + Math.sin(jitterAngle) * jitterRadius;
-      this.spawnEnemy('ink_spirit', sx, sy, false);
+      this.spawnEnemy(batch.kind, sx, sy, {
+        elite: batch.elite,
+        affixes: batch.affixes,
+      });
     }
   }
 
@@ -1657,20 +2226,210 @@ export class CombatSim {
     }
   }
 
+  // --- Orbiting Paper Umbrellas (paper_umbrella) ---
+
+  private syncOrbitals(): void {
+    this.orbitals.length = 0;
+    this.orbitalHitMaps.clear();
+
+    const p = this.player;
+    const weapons = p.weapons;
+    const rangeScale = clamp(p.stats.range, 0.5, 2.2);
+
+    for (let wIdx = 0; wIdx < weapons.length; wIdx++) {
+      const w = weapons[wIdx];
+      if (w.id !== 'paper_umbrella') continue;
+
+      const def = getWeaponDef('paper_umbrella');
+      const spec = PAPER_UMBRELLA_SPEC_BY_TIER[w.tier];
+      const baseDmg = def.baseDamage * def.tierDamageScale[w.tier] * p.stats.damagePct;
+      const orbitR = spec.orbitRadius * rangeScale;
+      const phaseOffset = wIdx * 0.65;
+
+      for (let k = 0; k < spec.count; k++) {
+        const angle = (phaseOffset + (k / spec.count) * TWO_PI) % TWO_PI;
+        const id = this.nextEntityId++;
+        this.orbitals.push({
+          id,
+          weaponIndex: wIdx,
+          weaponId: 'paper_umbrella',
+          tier: w.tier,
+          angle,
+          orbitRadius: spec.orbitRadius,
+          angularSpeed: spec.angularSpeed,
+          x: p.x + Math.cos(angle) * orbitR,
+          y: p.y + Math.sin(angle) * orbitR,
+          radius: spec.orbiterRadius,
+          damage: baseDmg,
+          knockback: def.knockback,
+        });
+        this.orbitalHitMaps.set(id, new Map<number, number>());
+      }
+    }
+  }
+
+  private updateOrbitals(dt: number): void {
+    if (this.orbitals.length === 0) return;
+
+    const p = this.player;
+    const def = getWeaponDef('paper_umbrella');
+    const rangeScale = clamp(p.stats.range, 0.5, 2.2);
+    const atkSpeedScale = Math.max(0.25, p.stats.attackSpeed);
+
+    for (let i = 0; i < this.orbitals.length; i++) {
+      const orb = this.orbitals[i];
+      orb.angle = (orb.angle + orb.angularSpeed * atkSpeedScale * dt) % TWO_PI;
+      const r = orb.orbitRadius * rangeScale;
+      orb.x = p.x + Math.cos(orb.angle) * r;
+      orb.y = p.y + Math.sin(orb.angle) * r;
+
+      const tierScale = def.tierDamageScale[orb.tier];
+      const currentDmg = def.baseDamage * tierScale * p.stats.damagePct;
+      orb.damage = currentDmg;
+
+      // Decay per-enemy hit cooldowns for this umbrella
+      let hitMap = this.orbitalHitMaps.get(orb.id);
+      if (!hitMap) {
+        hitMap = new Map<number, number>();
+        this.orbitalHitMaps.set(orb.id, hitMap);
+      }
+      for (const [enemyId, cd] of hitMap) {
+        const nextCd = tickDownTimer(cd, dt);
+        if (nextCd === 0) {
+          hitMap.delete(enemyId);
+        } else {
+          hitMap.set(enemyId, nextCd);
+        }
+      }
+
+      // 1. Contact damage against enemies (with 0.35s per-enemy cooldown)
+      const candidates = this.enemyHash.queryCircle(
+        orb.x,
+        orb.y,
+        orb.radius,
+        this.queryBuf,
+        true,
+      );
+      if (candidates.length > 1) {
+        candidates.sort((a, b) => a.id - b.id);
+      }
+      for (let j = 0; j < candidates.length; j++) {
+        const e = candidates[j];
+        if (e.hp <= 0 || hitMap.has(e.id)) continue;
+
+        hitMap.set(e.id, ORBITAL_HIT_COOLDOWN_SEC);
+        const crit = this.rng.chance(p.stats.critChance);
+        const raw = currentDmg * (crit ? def.critMult : 1);
+        this.applyDamageToEnemy(e, raw, {
+          crit,
+          element: def.element,
+          isSpell: false,
+          directional: true,
+          fromX: orb.x,
+          fromY: orb.y,
+          knockback: orb.knockback,
+        });
+      }
+
+      // 2. Signature mechanic: parry & reflect enemy danger projectiles into high-damage counter shots!
+      for (let k = 0; k < this.projectiles.length; k++) {
+        const proj = this.projectiles[k];
+        if (proj.owner !== 'enemy') continue;
+        const dx = proj.x - orb.x;
+        const dy = proj.y - orb.y;
+        const parryR = orb.radius + proj.radius + 4;
+        if (dx * dx + dy * dy > parryR * parryR) continue;
+
+        const baseSpeed = Math.hypot(proj.vx, proj.vy);
+        const counterSpeed = Math.max(380, baseSpeed * 1.35);
+
+        const target = this.enemyHash.queryNearest(
+          proj.x,
+          proj.y,
+          460,
+          true,
+          (e) => e.hp > 0,
+        );
+        let dirX: number;
+        let dirY: number;
+        if (target) {
+          const tx = target.x - proj.x;
+          const ty = target.y - proj.y;
+          const td = Math.hypot(tx, ty);
+          dirX = td > 1e-4 ? tx / td : -proj.vx / Math.max(1, baseSpeed);
+          dirY = td > 1e-4 ? ty / td : -proj.vy / Math.max(1, baseSpeed);
+        } else if (baseSpeed > 1e-4) {
+          dirX = -proj.vx / baseSpeed;
+          dirY = -proj.vy / baseSpeed;
+        } else {
+          dirX = Math.cos(orb.angle);
+          dirY = Math.sin(orb.angle);
+        }
+
+        proj.owner = 'player';
+        proj.weaponId = 'paper_umbrella';
+        proj.reflected = true;
+        proj.vx = dirX * counterSpeed;
+        proj.vy = dirY * counterSpeed;
+        proj.damage = Math.max(
+          14,
+          Math.round(def.baseDamage * tierScale * 1.45 * p.stats.damagePct),
+        );
+        proj.lifetime = 1.6;
+        proj.maxLifetime = 1.6;
+        proj.pierceLeft = 1;
+        proj.knockback = 180;
+        proj.critChance = p.stats.critChance;
+        proj.critMult = def.critMult;
+        proj.hitIds.length = 0;
+
+        this.events.emit({
+          type: 'weapon_fired',
+          tick: this.tick,
+          weaponId: 'paper_umbrella',
+          x: orb.x,
+          y: orb.y,
+          targetX: proj.x + dirX * 120,
+          targetY: proj.y + dirY * 120,
+        });
+      }
+    }
+  }
+
+  // --- All 8 Active Weapons ---
+
   private updateWeapons(dt: number): void {
     const p = this.player;
     const weapons = p.weapons;
+    const rangeMult = Math.max(0.25, p.stats.range);
+    const atkSpeed = Math.max(0.2, p.stats.attackSpeed);
 
     for (let i = 0; i < weapons.length; i++) {
       const weapon = weapons[i];
+      const def = getWeaponDef(weapon.id);
+      if (def.kind === 'orbit') continue;
+
       if (weapon.cooldownRemaining > 0) {
         weapon.cooldownRemaining = tickDownTimer(weapon.cooldownRemaining, dt);
       }
       if (weapon.cooldownRemaining > 0) continue;
 
-      const def = getWeaponDef(weapon.id);
-      const effectiveRange = def.rangePx * Math.max(0.25, p.stats.range);
+      if (weapon.id === 'bronze_bell') {
+        const bellRadius = BRONZE_BELL_RADIUS_BY_TIER[weapon.tier] * rangeMult;
+        const target = this.enemyHash.queryNearest(
+          p.x,
+          p.y,
+          bellRadius,
+          true,
+          (e) => e.hp > 0,
+        );
+        if (!target) continue;
+        this.fireBronzeBell(weapon, bellRadius);
+        weapon.cooldownRemaining = def.cooldownSec / atkSpeed;
+        continue;
+      }
 
+      const effectiveRange = def.rangePx * rangeMult;
       const target = this.enemyHash.queryNearest(
         p.x,
         p.y,
@@ -1680,12 +2439,31 @@ export class CombatSim {
       );
       if (!target) continue;
 
-      if (def.kind === 'melee_arc') {
-        this.fireMeleeArc(weapon, target, effectiveRange);
+      switch (weapon.id) {
+        case 'brush_edge':
+          this.fireMeleeArc(weapon, target, effectiveRange);
+          break;
+        case 'talisman_dart':
+          this.fireTalismanDart(weapon, target, effectiveRange);
+          break;
+        case 'lantern_flame':
+          this.fireLanternFlame(weapon, target, effectiveRange);
+          break;
+        case 'ink_bolt':
+          this.fireInkBolt(weapon, target, effectiveRange);
+          break;
+        case 'abacus_bead':
+          this.fireAbacusBead(weapon, target, effectiveRange);
+          break;
+        case 'incense_burner':
+          this.fireIncenseBurner(weapon, target, rangeMult);
+          break;
+        default:
+          this.fireMeleeArc(weapon, target, effectiveRange);
+          break;
       }
 
-      weapon.cooldownRemaining =
-        def.cooldownSec / Math.max(0.2, p.stats.attackSpeed);
+      weapon.cooldownRemaining = def.cooldownSec / atkSpeed;
     }
   }
 
@@ -1751,33 +2529,16 @@ export class CombatSim {
         tierScale *
         p.stats.damagePct *
         (crit ? def.critMult : 1);
-      const amount = Math.max(1, Math.round(rawDmg));
 
-      e.hp -= amount;
-      e.hitFlashTimer = 0.11;
-
-      const enemyDef = getEnemyDef(e.kind as EnemyId);
-      const knockStrength = def.knockback * (1 - enemyDef.knockbackResist);
-      if (knockStrength > 0) {
-        const nx = dist > 1e-4 ? dx / dist : Math.cos(aimAngle);
-        const ny = dist > 1e-4 ? dy / dist : Math.sin(aimAngle);
-        e.knockVx += nx * knockStrength;
-        e.knockVy += ny * knockStrength;
-      }
-
-      const dmgEv: SimEvent = {
-        type: 'damage_dealt',
-        tick: this.tick,
-        enemyId: e.id,
-        x: e.x,
-        y: e.y,
-        amount,
+      this.applyDamageToEnemy(e, rawDmg, {
         crit,
         element: def.element,
         isSpell: false,
-      };
-      this.events.emit(dmgEv);
-      this.forwardCombatEventToCards(dmgEv);
+        directional: true,
+        fromX: p.x,
+        fromY: p.y,
+        knockback: def.knockback,
+      });
     }
 
     this.slashes.push({
@@ -1797,6 +2558,435 @@ export class CombatSim {
     this.swingToggle = this.swingToggle === 1 ? -1 : 1;
   }
 
+  private fireTalismanDart(
+    weapon: WeaponInstance,
+    target: EnemyEntity,
+    effectiveRange: number,
+  ): void {
+    const p = this.player;
+    const def = getWeaponDef('talisman_dart');
+    const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
+    const speed = def.projectileSpeed ?? 620;
+    const lifetime = Math.max(0.25, effectiveRange / speed);
+    const count = TALISMAN_DART_COUNT_BY_TIER[weapon.tier];
+    const spreadStep = count === 2 ? 0.11 : 0.13; // ~6.3° / 7.5° crisp fan
+    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'talisman_dart',
+      x: p.x,
+      y: p.y,
+      targetX: target.x,
+      targetY: target.y,
+    });
+
+    for (let i = 0; i < count; i++) {
+      const offset = count > 1 ? (i - (count - 1) * 0.5) * spreadStep : 0;
+      const a = aimAngle + offset;
+      this.spawnProjectile({
+        owner: 'player',
+        weaponId: 'talisman_dart',
+        x: p.x + Math.cos(a) * (p.radius + 4),
+        y: p.y + Math.sin(a) * (p.radius + 4),
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        radius: def.projectileRadius ?? 6,
+        damage: dmg,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime,
+        maxLifetime: lifetime,
+        knockback: def.knockback,
+        critChance: p.stats.critChance,
+        critMult: def.critMult,
+      });
+    }
+  }
+
+  private fireLanternFlame(
+    weapon: WeaponInstance,
+    target: EnemyEntity,
+    effectiveRange: number,
+  ): void {
+    const p = this.player;
+    const def = getWeaponDef('lantern_flame');
+    const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
+    const speed = def.projectileSpeed ?? 330;
+    const lifetime = Math.max(0.3, effectiveRange / speed);
+    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const explodeRadius =
+      LANTERN_FLAME_AOE_BY_TIER[weapon.tier] * clamp(p.stats.range, 0.5, 2.0);
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'lantern_flame',
+      x: p.x,
+      y: p.y,
+      targetX: target.x,
+      targetY: target.y,
+    });
+
+    this.spawnProjectile({
+      owner: 'player',
+      weaponId: 'lantern_flame',
+      x: p.x + Math.cos(aimAngle) * (p.radius + 6),
+      y: p.y + Math.sin(aimAngle) * (p.radius + 6),
+      vx: Math.cos(aimAngle) * speed,
+      vy: Math.sin(aimAngle) * speed,
+      radius: def.projectileRadius ?? 10,
+      damage: dmg,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime,
+      maxLifetime: lifetime,
+      knockback: def.knockback,
+      critChance: p.stats.critChance,
+      critMult: def.critMult,
+      element: 'ember',
+      explodeRadius,
+      burnDuration: 3.0,
+      burnDps: Math.max(4, dmg * 0.28),
+    });
+  }
+
+  private fireInkBolt(
+    weapon: WeaponInstance,
+    target: EnemyEntity,
+    effectiveRange: number,
+  ): void {
+    const p = this.player;
+    const def = getWeaponDef('ink_bolt');
+    const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
+    const speed = def.projectileSpeed ?? 680;
+    const lifetime = Math.max(0.35, effectiveRange / speed);
+    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const pierceLeft = INK_BOLT_PIERCE_BY_TIER[weapon.tier];
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'ink_bolt',
+      x: p.x,
+      y: p.y,
+      targetX: target.x,
+      targetY: target.y,
+    });
+
+    this.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: p.x + Math.cos(aimAngle) * (p.radius + 5),
+      y: p.y + Math.sin(aimAngle) * (p.radius + 5),
+      vx: Math.cos(aimAngle) * speed,
+      vy: Math.sin(aimAngle) * speed,
+      radius: def.projectileRadius ?? 7,
+      damage: dmg,
+      pierceLeft,
+      bouncesLeft: 0,
+      lifetime,
+      maxLifetime: lifetime,
+      knockback: def.knockback,
+      critChance: p.stats.critChance,
+      critMult: def.critMult,
+    });
+  }
+
+  private fireBronzeBell(weapon: WeaponInstance, effectiveRadius: number): void {
+    const p = this.player;
+    const def = getWeaponDef('bronze_bell');
+    const tierScale = def.tierDamageScale[weapon.tier];
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'bronze_bell',
+      x: p.x,
+      y: p.y,
+      targetX: p.x,
+      targetY: p.y,
+    });
+
+    const hits = this.querySortedLiveEnemies(p.x, p.y, effectiveRadius);
+    for (let i = 0; i < hits.length; i++) {
+      const e = hits[i];
+      const crit = this.rng.chance(p.stats.critChance);
+      const rawDmg =
+        def.baseDamage *
+        tierScale *
+        p.stats.damagePct *
+        (crit ? def.critMult : 1);
+      // Sonic shockwave is omnidirectional AoE — bypasses shadow_umbrella frontal shield
+      this.applyDamageToEnemy(e, rawDmg, {
+        crit,
+        element: def.element,
+        isSpell: false,
+        directional: false,
+        fromX: p.x,
+        fromY: p.y,
+        knockback: def.knockback,
+      });
+    }
+
+    this.pushShockwave('bronze_bell', p.x, p.y, effectiveRadius, 0.36);
+  }
+
+  private fireAbacusBead(
+    weapon: WeaponInstance,
+    target: EnemyEntity,
+    effectiveRange: number,
+  ): void {
+    const p = this.player;
+    const def = getWeaponDef('abacus_bead');
+    const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
+    const speed = def.projectileSpeed ?? 560;
+    const lifetime = Math.max(0.45, effectiveRange / speed);
+    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const bouncesLeft = ABACUS_BEAD_BOUNCES_BY_TIER[weapon.tier];
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'abacus_bead',
+      x: p.x,
+      y: p.y,
+      targetX: target.x,
+      targetY: target.y,
+    });
+
+    this.spawnProjectile({
+      owner: 'player',
+      weaponId: 'abacus_bead',
+      x: p.x + Math.cos(aimAngle) * (p.radius + 5),
+      y: p.y + Math.sin(aimAngle) * (p.radius + 5),
+      vx: Math.cos(aimAngle) * speed,
+      vy: Math.sin(aimAngle) * speed,
+      radius: def.projectileRadius ?? 7,
+      damage: dmg,
+      pierceLeft: 0,
+      bouncesLeft,
+      bounceRange: ABACUS_BEAD_BOUNCE_RANGE_PX,
+      lifetime,
+      maxLifetime: lifetime,
+      knockback: def.knockback,
+      critChance: p.stats.critChance,
+      critMult: def.critMult,
+    });
+  }
+
+  private fireIncenseBurner(
+    weapon: WeaponInstance,
+    target: EnemyEntity,
+    rangeMult: number,
+  ): void {
+    const p = this.player;
+    const def = getWeaponDef('incense_burner');
+    const smokeRadius =
+      INCENSE_RADIUS_BY_TIER[weapon.tier] * clamp(rangeMult, 0.4, 2.0);
+    const dmgPerTick =
+      def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+
+    this.events.emit({
+      type: 'weapon_fired',
+      tick: this.tick,
+      weaponId: 'incense_burner',
+      x: p.x,
+      y: p.y,
+      targetX: target.x,
+      targetY: target.y,
+    });
+
+    if (this.hazards.length >= MAX_ACTIVE_HAZARDS) {
+      this.hazards.shift();
+    }
+
+    this.hazards.push({
+      id: this.nextEntityId++,
+      kind: 'incense_smoke',
+      weaponId: 'incense_burner',
+      x: clamp(
+        target.x,
+        this.arena.wallInset + 20,
+        this.arena.width - this.arena.wallInset - 20,
+      ),
+      y: clamp(
+        target.y,
+        this.arena.wallInset + 20,
+        this.arena.height - this.arena.wallInset - 20,
+      ),
+      radius: smokeRadius,
+      timer: INCENSE_DURATION_SEC,
+      duration: INCENSE_DURATION_SEC,
+      tickInterval: INCENSE_TICK_INTERVAL_SEC,
+      tickAccum: INCENSE_TICK_INTERVAL_SEC, // Trigger initial smoke burn immediately on drop
+      damagePerTick: dmgPerTick,
+      slowFactor: INCENSE_SLOW_FACTOR,
+      critChance: p.stats.critChance,
+      critMult: def.critMult,
+      element: 'ember',
+    });
+  }
+
+  private updateHazards(dt: number): void {
+    const list = this.hazards;
+    if (list.length === 0) return;
+
+    let write = 0;
+    for (let i = 0; i < list.length; i++) {
+      const h = list[i];
+      h.timer = tickDownTimer(h.timer, dt);
+      h.tickAccum += dt;
+
+      const doDamageTick = h.tickAccum + TIMER_EPS >= h.tickInterval;
+      if (doDamageTick) {
+        h.tickAccum = Math.max(0, h.tickAccum - h.tickInterval);
+      }
+
+      const candidates = this.enemyHash.queryCircle(
+        h.x,
+        h.y,
+        h.radius,
+        this.queryBuf,
+        true,
+      );
+      if (doDamageTick && candidates.length > 1) {
+        candidates.sort((a, b) => a.id - b.id);
+      }
+
+      for (let j = 0; j < candidates.length; j++) {
+        const e = candidates[j];
+        if (e.hp <= 0) continue;
+
+        // Continuous 35% smoke slow while standing inside the incense field
+        e.slowTimer = Math.max(e.slowTimer, 0.25);
+        e.slowFactor = Math.min(e.slowFactor, h.slowFactor);
+
+        if (doDamageTick) {
+          const crit = this.rng.chance(h.critChance);
+          const raw = h.damagePerTick * (crit ? h.critMult : 1);
+          // Incense smoke is omnidirectional AoE — bypasses shadow_umbrella frontal shield
+          this.applyDamageToEnemy(e, raw, {
+            crit,
+            element: h.element,
+            isSpell: false,
+            directional: false,
+            fromX: h.x,
+            fromY: h.y,
+            knockback: 0,
+          });
+        }
+      }
+
+      if (h.timer > 0) {
+        list[write++] = h;
+      }
+    }
+    list.length = write;
+  }
+
+  private detonateLanternFlame(proj: ProjectileEntity): void {
+    const radius = proj.explodeRadius ?? 78;
+    const hits = this.querySortedLiveEnemies(proj.x, proj.y, radius);
+    const burnDur = proj.burnDuration ?? 3.0;
+    const burnDps = proj.burnDps ?? Math.max(4, proj.damage * 0.28);
+
+    for (let i = 0; i < hits.length; i++) {
+      const e = hits[i];
+      const crit = this.rng.chance(proj.critChance);
+      const raw = proj.damage * (crit ? proj.critMult : 1);
+      // Fireball explosion is omnidirectional AoE — bypasses shadow_umbrella shield
+      this.applyDamageToEnemy(e, raw, {
+        crit,
+        element: 'ember',
+        isSpell: false,
+        directional: false,
+        fromX: proj.x,
+        fromY: proj.y,
+        knockback: proj.knockback,
+        fromProjectile: true,
+        isReflectedProjectile: proj.reflected,
+      });
+      this.applyBurnToEnemy(e, burnDur, burnDps, false);
+    }
+
+    this.pushShockwave('ember_blast', proj.x, proj.y, radius, 0.32, 'ember');
+  }
+
+  /**
+   * Redirect an abacus_bead projectile to the nearest unhit live enemy within bounceRange
+   * (falling back to nearest other live enemy for 2-enemy ping-pong).
+   */
+  private tryRicochetProjectile(
+    proj: ProjectileEntity,
+    currentEnemy: EnemyEntity,
+  ): boolean {
+    if (proj.bouncesLeft <= 0 || !proj.bounceRange) return false;
+
+    const searchR = proj.bounceRange;
+    const candidates = this.enemyHash.queryCircle(
+      currentEnemy.x,
+      currentEnemy.y,
+      searchR,
+      this.queryBuf,
+      true,
+    );
+
+    let bestUnhit: EnemyEntity | null = null;
+    let bestUnhitDistSq = Infinity;
+    let bestAnyOther: EnemyEntity | null = null;
+    let bestAnyOtherDistSq = Infinity;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      if (cand.hp <= 0 || cand.id === currentEnemy.id) continue;
+      const dx = cand.x - currentEnemy.x;
+      const dy = cand.y - currentEnemy.y;
+      const dSq = dx * dx + dy * dy;
+
+      const alreadyHit = proj.hitIds.includes(cand.id);
+      if (!alreadyHit) {
+        if (
+          dSq < bestUnhitDistSq ||
+          (dSq === bestUnhitDistSq && bestUnhit && cand.id < bestUnhit.id)
+        ) {
+          bestUnhitDistSq = dSq;
+          bestUnhit = cand;
+        }
+      }
+      if (
+        dSq < bestAnyOtherDistSq ||
+        (dSq === bestAnyOtherDistSq && bestAnyOther && cand.id < bestAnyOther.id)
+      ) {
+        bestAnyOtherDistSq = dSq;
+        bestAnyOther = cand;
+      }
+    }
+
+    const nextTarget = bestUnhit ?? bestAnyOther;
+    if (!nextTarget) return false;
+
+    // If bouncing back to an already-hit enemy (e.g. 2-enemy duel), allow re-hitting it while locking currentEnemy
+    if (!bestUnhit) {
+      proj.hitIds.length = 0;
+      proj.hitIds.push(currentEnemy.id);
+    }
+
+    const speed = Math.max(360, Math.hypot(proj.vx, proj.vy));
+    const dx = nextTarget.x - proj.x;
+    const dy = nextTarget.y - proj.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 1e-4) {
+      proj.vx = (dx / dist) * speed;
+      proj.vy = (dy / dist) * speed;
+    }
+
+    proj.bouncesLeft -= 1;
+    proj.lifetime = Math.max(proj.lifetime, 0.75);
+    return true;
+  }
+
   private updateProjectiles(dt: number): void {
     const list = this.projectiles;
     if (list.length === 0) return;
@@ -1811,7 +3001,14 @@ export class CombatSim {
     for (let i = 0; i < list.length; i++) {
       const proj = list[i];
       proj.lifetime -= dt;
-      if (proj.lifetime <= 0) continue;
+
+      if (proj.lifetime <= 0) {
+        // lantern_flame explodes at max range even if it didn't directly strike an enemy
+        if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
+          this.detonateLanternFlame(proj);
+        }
+        continue;
+      }
 
       proj.x += proj.vx * dt;
       proj.y += proj.vy * dt;
@@ -1836,7 +3033,14 @@ export class CombatSim {
         }
       }
 
-      if (!expired && proj.owner === 'player') {
+      if (expired) {
+        if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
+          this.detonateLanternFlame(proj);
+        }
+        continue;
+      }
+
+      if (proj.owner === 'player') {
         const hits = this.enemyHash.queryCircle(
           proj.x,
           proj.y,
@@ -1851,36 +3055,42 @@ export class CombatSim {
           const e = hits[j];
           if (e.hp <= 0 || proj.hitIds.includes(e.id)) continue;
 
-          proj.hitIds.push(e.id);
-          const crit = this.rng.chance(proj.critChance);
-          const amount = Math.max(
-            1,
-            Math.round(proj.damage * (crit ? proj.critMult : 1)),
-          );
-          e.hp -= amount;
-          e.hitFlashTimer = 0.11;
-
-          const enemyDef = getEnemyDef(e.kind as EnemyId);
-          const knockStrength = proj.knockback * (1 - enemyDef.knockbackResist);
-          const speed = Math.hypot(proj.vx, proj.vy);
-          if (knockStrength > 0 && speed > 1e-4) {
-            e.knockVx += (proj.vx / speed) * knockStrength;
-            e.knockVy += (proj.vy / speed) * knockStrength;
+          // Lantern Flame detonates immediately on first hit (handles damage + burn + shockwave)
+          if (proj.explodeRadius && proj.explodeRadius > 0) {
+            this.detonateLanternFlame(proj);
+            expired = true;
+            break;
           }
 
-          const dmgEv: SimEvent = {
-            type: 'damage_dealt',
-            tick: this.tick,
-            enemyId: e.id,
-            x: e.x,
-            y: e.y,
-            amount,
+          proj.hitIds.push(e.id);
+          const crit = this.rng.chance(proj.critChance);
+          const rawDmg = proj.damage * (crit ? proj.critMult : 1);
+
+          // Determine incoming origin behind projectile velocity so directional shield angle is exact
+          const spd = Math.hypot(proj.vx, proj.vy);
+          const fromX = spd > 1e-4 ? e.x - (proj.vx / spd) * 40 : proj.x;
+          const fromY = spd > 1e-4 ? e.y - (proj.vy / spd) * 40 : proj.y;
+
+          this.applyDamageToEnemy(e, rawDmg, {
             crit,
             element: proj.element,
             isSpell: false,
-          };
-          this.events.emit(dmgEv);
-          this.forwardCombatEventToCards(dmgEv);
+            directional: true,
+            fromX,
+            fromY,
+            knockback: proj.knockback,
+            fromProjectile: true,
+            isReflectedProjectile: proj.reflected,
+          });
+
+          // Abacus bead ricochets deterministically to next nearby enemy
+          if (proj.bounceRange && proj.bouncesLeft > 0) {
+            if (this.tryRicochetProjectile(proj, e)) {
+              break;
+            }
+            expired = true;
+            break;
+          }
 
           if (proj.pierceLeft > 0) {
             proj.pierceLeft -= 1;
@@ -1889,7 +3099,7 @@ export class CombatSim {
             break;
           }
         }
-      } else if (!expired && proj.owner === 'enemy') {
+      } else if (proj.owner === 'enemy') {
         const dx = proj.x - p.x;
         const dy = proj.y - p.y;
         const hitR = proj.radius + p.radius - 2;
@@ -1908,16 +3118,25 @@ export class CombatSim {
       }
     }
     list.length = write;
+
+    // Flush any counter-shots queued by reflecting elites during this tick
+    this.flushReflectedProjectiles();
   }
 
   private processEnemyDeaths(): void {
     const list = this.enemies;
+    this.splitScratch.length = 0;
     let write = 0;
 
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (e.hp > 0) {
         list[write++] = e;
+        continue;
+      }
+
+      // Self-destructed lantern_ghost does not grant kill credit, ink drops, or death splits
+      if (e.selfDestructed) {
         continue;
       }
 
@@ -1933,7 +3152,39 @@ export class CombatSim {
         }
       }
 
-      const dropCount = this.rng.nextInt(e.inkMin, e.inkMax);
+      // Queue death-splits (only when !isSplitChild to prevent infinite recursion!)
+      if (!e.isSplitChild) {
+        if (e.kind === 'talisman_doll') {
+          this.splitScratch.push({
+            kind: 'talisman_doll',
+            x: e.x,
+            y: e.y,
+            count: e.elite ? 3 : 2,
+            parentMaxHp: e.maxHp,
+            hpFrac: 0.38,
+            radius: 11,
+            speedMult: 1.35,
+            contactDmgMult: 0.7,
+            scatterSpeed: 210,
+          });
+        } else if (e.affixes.includes('splitting')) {
+          this.splitScratch.push({
+            kind: e.kind as EnemyId,
+            x: e.x,
+            y: e.y,
+            count: 2,
+            parentMaxHp: e.maxHp,
+            hpFrac: 0.4,
+            radius: Math.max(10, Math.round(e.radius * 0.72)),
+            speedMult: 1.15,
+            contactDmgMult: 0.75,
+            scatterSpeed: 195,
+          });
+        }
+      }
+
+      const dropCount =
+        e.inkMax > 0 ? this.rng.nextInt(e.inkMin, e.inkMax) : 0;
       for (let d = 0; d < dropCount; d++) {
         const angle = this.rng.nextFloat(0, TWO_PI);
         const popSpeed = this.rng.nextFloat(45, 115);
@@ -1963,17 +3214,50 @@ export class CombatSim {
     }
 
     list.length = write;
+
+    // Spawn queued split children safely after compacting enemies array
+    for (let s = 0; s < this.splitScratch.length; s++) {
+      const sp = this.splitScratch[s];
+      const baseAngle = Math.atan2(this.player.y - sp.y, this.player.x - sp.x) + Math.PI * 0.5;
+      const def = getEnemyDef(sp.kind);
+      const nightBaseHp = def.baseHp * getEnemyHpScale(this.night);
+      const desiredHp = Math.max(1, Math.round(sp.parentMaxHp * sp.hpFrac));
+      const hpMult = nightBaseHp > 0 ? desiredHp / nightBaseHp : sp.hpFrac;
+
+      for (let k = 0; k < sp.count && this.enemies.length < MAX_ACTIVE_ENEMIES; k++) {
+        const spreadAngle =
+          sp.count === 2
+            ? baseAngle + k * Math.PI
+            : baseAngle + (k / sp.count) * TWO_PI;
+        const offsetX = Math.cos(spreadAngle) * 16;
+        const offsetY = Math.sin(spreadAngle) * 16;
+        const child = this.spawnEnemy(sp.kind, sp.x + offsetX, sp.y + offsetY, {
+          elite: false,
+          isSplitChild: true,
+          hpMult,
+          speedMult: sp.speedMult,
+          radiusOverride: sp.radius,
+          contactDamageMult: sp.contactDmgMult,
+        });
+        child.knockVx = Math.cos(spreadAngle) * sp.scatterSpeed;
+        child.knockVy = Math.sin(spreadAngle) * sp.scatterSpeed;
+      }
+    }
+    this.splitScratch.length = 0;
   }
 
-  private updateEnemies(dt: number): void {
+  /** Returns true if any enemy self-destructed during this update pass. */
+  private updateEnemies(dt: number): boolean {
     const list = this.enemies;
     const p = this.player;
     const minWall = this.arena.wallInset;
     const maxWallX = this.arena.width - this.arena.wallInset;
     const maxWallY = this.arena.height - this.arena.wallInset;
+    let hadSelfDestruct = false;
 
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
+      if (e.hp <= 0) continue;
 
       if (e.hitFlashTimer > 0) e.hitFlashTimer = tickDownTimer(e.hitFlashTimer, dt);
       if (e.slowTimer > 0) {
@@ -1984,22 +3268,358 @@ export class CombatSim {
       }
       if (e.frozenTimer > 0) e.frozenTimer = tickDownTimer(e.frozenTimer, dt);
       if (e.attackCooldown > 0) e.attackCooldown = tickDownTimer(e.attackCooldown, dt);
+      if (e.hasteTimer > 0) e.hasteTimer = tickDownTimer(e.hasteTimer, dt);
+      if (e.reflectCooldown > 0) e.reflectCooldown = tickDownTimer(e.reflectCooldown, dt);
+      if (e.barrageCooldown !== undefined && e.barrageCooldown > 0) {
+        e.barrageCooldown = tickDownTimer(e.barrageCooldown, dt);
+      }
 
-      // Chase vector toward player
       const toPx = p.x - e.x;
       const toPy = p.y - e.y;
       const distToPlayer = Math.hypot(toPx, toPy);
+      const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 1;
+      const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 0;
+      const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
 
-      let chaseVx = 0;
-      let chaseVy = 0;
-      if (e.frozenTimer <= 0 && distToPlayer > 1e-4) {
-        const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
-        const spd = e.speed * slowFactor;
-        chaseVx = (toPx / distToPlayer) * spd;
-        chaseVy = (toPy / distToPlayer) * spd;
+      const isFrozen = e.frozenTimer > 0;
+      const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
+      const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
+      const effSpeed = e.speed * slowFactor * hasteFactor;
+      const cdMult = e.affixes.includes('swift') ? 0.75 : 1.0;
+
+      // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
+      if (
+        !isFrozen &&
+        e.isVanguard &&
+        e.barrageCooldown !== undefined &&
+        e.barrageCooldown === 0 &&
+        distToPlayer <= 560
+      ) {
+        const fanCount = 5;
+        const spreadRad = 0.24; // ~13.7° between adjacent bullets
+        const bSpeed = Math.min(350, 260 + (this.night - 1) * 5);
+        const bDmg = Math.max(10, Math.round(e.contactDamage * 0.85));
+        for (let b = 0; b < fanCount; b++) {
+          const a = angleToPlayer + (b - 2) * spreadRad;
+          this.spawnProjectile({
+            owner: 'enemy',
+            x: e.x + Math.cos(a) * (e.radius + 5),
+            y: e.y + Math.sin(a) * (e.radius + 5),
+            vx: Math.cos(a) * bSpeed,
+            vy: Math.sin(a) * bSpeed,
+            radius: 7.5,
+            damage: bDmg,
+            pierceLeft: 0,
+            bouncesLeft: 0,
+            lifetime: 2.5,
+            maxLifetime: 2.5,
+            knockback: 0,
+            critChance: 0,
+            critMult: 1,
+          });
+        }
+        e.barrageCooldown = Math.max(
+          2.4,
+          (3.2 - (this.night - 7) * 0.06) * cdMult,
+        );
       }
 
-      // Soft separation using spatial hash (includeItemRadius=true for mixed enemy sizes)
+      let moveVx = 0;
+      let moveVy = 0;
+
+      if (!isFrozen) {
+        switch (e.kind) {
+          case 'paper_kite': {
+            e.facingAngle = angleToPlayer;
+            if (e.aiState === 'telegraph') {
+              // Brief hover telegraph before firing vermilion danger bullet(s)
+              moveVx = dirToPlayerX * effSpeed * 0.1;
+              moveVy = dirToPlayerY * effSpeed * 0.1;
+              e.chargeDirX = dirToPlayerX;
+              e.chargeDirY = dirToPlayerY;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                const bulletSpeed =
+                  this.night <= 1 ? 260 : Math.min(350, 260 + (this.night - 1) * 9);
+                const dmg = Math.max(6, Math.round(e.contactDamage * 1.05));
+                const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
+                const shotCount = e.elite && this.night >= 4 ? 3 : 1;
+                const spreadStep = 0.24; // ~13.7° elite fan
+                for (let s = 0; s < shotCount; s++) {
+                  const a =
+                    shotCount > 1
+                      ? baseAim + (s - (shotCount - 1) * 0.5) * spreadStep
+                      : baseAim;
+                  const sx = Math.cos(a);
+                  const sy = Math.sin(a);
+                  this.spawnProjectile({
+                    owner: 'enemy',
+                    x: e.x + sx * (e.radius + 4),
+                    y: e.y + sy * (e.radius + 4),
+                    vx: sx * bulletSpeed,
+                    vy: sy * bulletSpeed,
+                    radius: 7,
+                    damage: dmg,
+                    pierceLeft: 0,
+                    bouncesLeft: 0,
+                    lifetime: 2.4,
+                    maxLifetime: 2.4,
+                    knockback: 0,
+                    critChance: 0,
+                    critMult: 1,
+                  });
+                }
+                const kiteBaseCd =
+                  this.night <= 1 ? 2.6 : Math.max(1.55, 2.6 - (this.night - 1) * 0.11);
+                e.aiState = 'chase';
+                e.aiTimer = kiteBaseCd * cdMult;
+              }
+            } else {
+              // Maintain 260-340px mid-range harassment band
+              if (distToPlayer > 340) {
+                moveVx = dirToPlayerX * effSpeed;
+                moveVy = dirToPlayerY * effSpeed;
+              } else if (distToPlayer < 240) {
+                moveVx = -dirToPlayerX * effSpeed * 0.85;
+                moveVy = -dirToPlayerY * effSpeed * 0.85;
+              } else {
+                const strafeDir = e.id % 2 === 0 ? 1 : -1;
+                moveVx = -dirToPlayerY * effSpeed * 0.45 * strafeDir;
+                moveVy = dirToPlayerX * effSpeed * 0.45 * strafeDir;
+              }
+              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0 && distToPlayer <= 480) {
+                e.aiState = 'telegraph';
+                e.aiTimer = 0.45;
+                e.chargeDirX = dirToPlayerX;
+                e.chargeDirY = dirToPlayerY;
+              }
+            }
+            break;
+          }
+
+          case 'lantern_ghost': {
+            e.facingAngle = angleToPlayer;
+            if (e.aiState === 'fuse') {
+              // Swelling fuse: creeps slowly, detonates at 0 unless killed first!
+              e.telegraphRadius = LANTERN_GHOST_BLAST_RADIUS;
+              moveVx = dirToPlayerX * effSpeed * 0.25;
+              moveVy = dirToPlayerY * effSpeed * 0.25;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                this.pushShockwave(
+                  'lantern_blast',
+                  e.x,
+                  e.y,
+                  LANTERN_GHOST_BLAST_RADIUS,
+                  0.38,
+                  'ember',
+                );
+                const blastR = LANTERN_GHOST_BLAST_RADIUS + p.radius;
+                if (distToPlayer <= blastR) {
+                  const died = this.applyDamageToPlayer(
+                    Math.round(e.contactDamage * 2.2),
+                  );
+                  e.selfDestructed = true;
+                  e.hp = 0;
+                  hadSelfDestruct = true;
+                  if (died) return true;
+                } else {
+                  e.selfDestructed = true;
+                  e.hp = 0;
+                  hadSelfDestruct = true;
+                }
+                continue;
+              }
+            } else {
+              moveVx = dirToPlayerX * effSpeed;
+              moveVy = dirToPlayerY * effSpeed;
+              if (distToPlayer <= LANTERN_GHOST_FUSE_TRIGGER_DIST) {
+                e.aiState = 'fuse';
+                e.aiTimer = LANTERN_GHOST_FUSE_SEC;
+                e.telegraphRadius = LANTERN_GHOST_BLAST_RADIUS;
+              }
+            }
+            break;
+          }
+
+          case 'shadow_umbrella': {
+            // Limited turn speed lets agile players dash behind its 130° front shield!
+            const angleDiff = normalizeAngle(angleToPlayer - e.facingAngle);
+            const maxTurn = SHADOW_UMBRELLA_TURN_RATE * dt;
+            e.facingAngle = normalizeAngle(
+              e.facingAngle + clamp(angleDiff, -maxTurn, maxTurn),
+            );
+            moveVx = dirToPlayerX * effSpeed;
+            moveVy = dirToPlayerY * effSpeed;
+            break;
+          }
+
+          case 'crow_flock': {
+            if (e.aiState === 'telegraph') {
+              moveVx = e.chargeDirX * effSpeed * 0.1;
+              moveVy = e.chargeDirY * effSpeed * 0.1;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                e.aiState = 'charge';
+                e.aiTimer = CROW_CHARGE_SEC;
+              }
+            } else if (e.aiState === 'charge') {
+              const diveSpeed = effSpeed * CROW_CHARGE_SPEED_MULT;
+              moveVx = e.chargeDirX * diveSpeed;
+              moveVy = e.chargeDirY * diveSpeed;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              const nextX = e.x + moveVx * dt;
+              const nextY = e.y + moveVy * dt;
+              const hitWall =
+                nextX <= minWall + e.radius + 1 ||
+                nextX >= maxWallX - e.radius - 1 ||
+                nextY <= minWall + e.radius + 1 ||
+                nextY >= maxWallY - e.radius - 1;
+              if (e.aiTimer === 0 || hitWall) {
+                e.aiState = 'cooldown';
+                e.aiTimer = CROW_COOLDOWN_SEC * cdMult;
+              }
+            } else if (e.aiState === 'cooldown') {
+              e.facingAngle = angleToPlayer;
+              moveVx = dirToPlayerX * effSpeed * 0.72;
+              moveVy = dirToPlayerY * effSpeed * 0.72;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                e.aiState = 'chase';
+                e.aiTimer = 0.25 * cdMult;
+              }
+            } else {
+              e.facingAngle = angleToPlayer;
+              moveVx = dirToPlayerX * effSpeed;
+              moveVy = dirToPlayerY * effSpeed;
+              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0 && distToPlayer <= CROW_TELEGRAPH_RANGE) {
+                e.aiState = 'telegraph';
+                e.aiTimer = CROW_TELEGRAPH_SEC;
+                e.chargeDirX = dirToPlayerX;
+                e.chargeDirY = dirToPlayerY;
+                e.facingAngle = angleToPlayer;
+              }
+            }
+            break;
+          }
+
+          case 'inkstone_golem': {
+            e.facingAngle = angleToPlayer;
+            if (e.aiState === 'telegraph') {
+              // Heavy slam wind-up: stationary with clear 135px warning ring
+              e.telegraphRadius = INKSTONE_SLAM_RADIUS;
+              moveVx = 0;
+              moveVy = 0;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                this.pushShockwave(
+                  'inkstone_slam',
+                  e.x,
+                  e.y,
+                  INKSTONE_SLAM_RADIUS,
+                  0.42,
+                );
+                if (distToPlayer <= INKSTONE_SLAM_RADIUS + p.radius) {
+                  const died = this.applyDamageToPlayer(
+                    Math.round(e.contactDamage * 1.5),
+                  );
+                  if (died) return hadSelfDestruct;
+                }
+                e.aiState = 'chase';
+                e.aiTimer = INKSTONE_SLAM_COOLDOWN_SEC * cdMult;
+                e.telegraphRadius = 0;
+              }
+            } else {
+              moveVx = dirToPlayerX * effSpeed;
+              moveVy = dirToPlayerY * effSpeed;
+              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0 && distToPlayer <= INKSTONE_SLAM_TRIGGER_RANGE) {
+                e.aiState = 'telegraph';
+                e.aiTimer = INKSTONE_SLAM_TELEGRAPH_SEC;
+                e.telegraphRadius = INKSTONE_SLAM_RADIUS;
+              }
+            }
+            break;
+          }
+
+          case 'night_watchman': {
+            e.facingAngle = angleToPlayer;
+            if (e.aiState === 'telegraph') {
+              // Raising watchman gong before ringing haste aura
+              e.telegraphRadius = WATCHMAN_GONG_RADIUS;
+              moveVx = dirToPlayerX * effSpeed * 0.15;
+              moveVy = dirToPlayerY * effSpeed * 0.15;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                this.pushShockwave(
+                  'gong_pulse',
+                  e.x,
+                  e.y,
+                  WATCHMAN_GONG_RADIUS,
+                  0.45,
+                );
+                const allies = this.enemyHash.queryCircle(
+                  e.x,
+                  e.y,
+                  WATCHMAN_GONG_RADIUS,
+                  this.queryBuf,
+                  true,
+                );
+                for (let a = 0; a < allies.length; a++) {
+                  const ally = allies[a];
+                  if (ally.hp > 0) {
+                    ally.hasteTimer = Math.max(
+                      ally.hasteTimer,
+                      WATCHMAN_HASTE_DURATION_SEC,
+                    );
+                  }
+                }
+                e.aiState = 'chase';
+                const watchmanCd =
+                  this.night <= 1
+                    ? WATCHMAN_GONG_COOLDOWN_SEC
+                    : Math.max(2.6, WATCHMAN_GONG_COOLDOWN_SEC - (this.night - 1) * 0.06);
+                e.aiTimer = watchmanCd * cdMult;
+                e.telegraphRadius = 0;
+              }
+            } else {
+              // Maintain 200-270px mid-range support spacing
+              if (distToPlayer > 270) {
+                moveVx = dirToPlayerX * effSpeed;
+                moveVy = dirToPlayerY * effSpeed;
+              } else if (distToPlayer < 185) {
+                moveVx = -dirToPlayerX * effSpeed * 0.8;
+                moveVy = -dirToPlayerY * effSpeed * 0.8;
+              } else {
+                const strafeDir = e.id % 2 === 0 ? 1 : -1;
+                moveVx = -dirToPlayerY * effSpeed * 0.35 * strafeDir;
+                moveVy = dirToPlayerX * effSpeed * 0.35 * strafeDir;
+              }
+              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                e.aiState = 'telegraph';
+                e.aiTimer = WATCHMAN_GONG_TELEGRAPH_SEC;
+                e.telegraphRadius = WATCHMAN_GONG_RADIUS;
+              }
+            }
+            break;
+          }
+
+          default: {
+            // ink_spirit & talisman_doll: direct relentless pursuit
+            e.facingAngle = angleToPlayer;
+            if (distToPlayer > 1e-4) {
+              moveVx = dirToPlayerX * effSpeed;
+              moveVy = dirToPlayerY * effSpeed;
+            }
+            break;
+          }
+        }
+      }
+
+      // Soft separation using spatial hash (reduced during crow dive so V-flock holds crisp lines)
       let sepX = 0;
       let sepY = 0;
       const neighbors = this.enemyHash.queryCircle(
@@ -2030,9 +3650,13 @@ export class CombatSim {
         }
       }
 
-      const sepStrength = e.frozenTimer > 0 ? 45 : 135;
-      e.vx = chaseVx + sepX * sepStrength + e.knockVx;
-      e.vy = chaseVy + sepY * sepStrength + e.knockVy;
+      const sepStrength = isFrozen
+        ? 45
+        : e.kind === 'crow_flock' && e.aiState === 'charge'
+          ? 55
+          : 135;
+      e.vx = moveVx + sepX * sepStrength + e.knockVx;
+      e.vy = moveVy + sepY * sepStrength + e.knockVy;
 
       e.knockVx *= KNOCKBACK_DECAY;
       e.knockVy *= KNOCKBACK_DECAY;
@@ -2055,14 +3679,18 @@ export class CombatSim {
         const died = this.applyDamageToPlayer(e.contactDamage);
         const cdist = Math.hypot(cdx, cdy);
         if (cdist > 1e-4) {
-          e.knockVx -= (cdx / cdist) * 140;
-          e.knockVy -= (cdy / cdist) * 140;
+          const enemyDef = getEnemyDef(e.kind as EnemyId);
+          const bounce = 140 * (1 - enemyDef.knockbackResist * 0.6);
+          e.knockVx -= (cdx / cdist) * bounce;
+          e.knockVy -= (cdy / cdist) * bounce;
         }
         if (died) {
-          return;
+          return hadSelfDestruct;
         }
       }
     }
+
+    return hadSelfDestruct;
   }
 
   /** Returns true if player died from this hit. */
@@ -2119,6 +3747,19 @@ export class CombatSim {
       s.timer -= dt;
       if (s.timer > 0) {
         list[write++] = s;
+      }
+    }
+    list.length = write;
+  }
+
+  private updateShockwaves(dt: number): void {
+    const list = this.shockwaves;
+    let write = 0;
+    for (let i = 0; i < list.length; i++) {
+      const sw = list[i];
+      sw.timer -= dt;
+      if (sw.timer > 0) {
+        list[write++] = sw;
       }
     }
     list.length = write;
@@ -2199,9 +3840,7 @@ export class CombatSim {
 
   private updateNightTimer(dt: number): void {
     this.nightTimeRemaining = tickDownTimer(this.nightTimeRemaining, dt);
-    if (this.nightTimeRemaining > 0) {
-      return;
-    }
+    if (this.nightTimeRemaining > 0) return;
 
     const interestEarned = Math.min(
       MAX_INTEREST_PER_NIGHT,
@@ -2209,8 +3848,8 @@ export class CombatSim {
     );
     this.inkDrops += interestEarned;
     this.lastInterestEarned = interestEarned;
-    this.phase = this.night >= MAX_NIGHTS ? 'victory' : 'shop';
 
+    this.phase = this.night >= MAX_NIGHTS ? 'victory' : 'shop';
     this.events.emit({
       type: 'night_cleared',
       tick: this.tick,

@@ -5,12 +5,16 @@ import { ArenaRenderer, DebugOverlay } from '../render';
 import {
   MAX_CAST_CARDS,
   MAX_NIGHTS,
+  MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
   type GamePhase,
   type InputFrame,
+  type WeaponId,
+  type WeaponInstance,
+  type WeaponTier,
   type WickState,
 } from '../sim/contracts';
-import { CombatSim } from '../sim/combat';
+import { CombatSim, WEAPON_DEFS } from '../sim/combat';
 import {
   FixedStepClock,
   parseReplay,
@@ -62,6 +66,7 @@ export interface InkwickDebugSnapshot {
   activeSpellCount: number;
   wickCount: number;
   shopOpen: boolean;
+  handThreatOccluded: boolean;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -93,14 +98,24 @@ interface MoveKeys {
 
 const DEFAULT_SEED = 'inkwick-m0';
 const PHASE_LOCKOUT_SEC = 0.45;
+const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
+const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
+const HAND_DOCK_THREAT_PAD_PX = 18;
 
 function readUrlParams(): {
   seed: string;
   debug: boolean;
+  night?: number;
+  startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
 } {
   if (typeof window === 'undefined' || !window.location) {
-    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
+    return {
+      seed: DEFAULT_SEED,
+      debug: false,
+      startingWeapons: [],
+      startingWicks: [],
+    };
   }
   try {
     const params = new URLSearchParams(window.location.search);
@@ -108,6 +123,33 @@ function readUrlParams(): {
     const seed = rawSeed && rawSeed.length > 0 ? rawSeed : DEFAULT_SEED;
     const rawDebug = params.get('debug')?.trim().toLowerCase();
     const debug = rawDebug === '1' || rawDebug === 'true';
+
+    let night: number | undefined;
+    const rawNight = params.get('night')?.trim();
+    if (rawNight && rawNight.length > 0) {
+      const parsed = Math.floor(Number(rawNight));
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        night = Math.min(MAX_NIGHTS, parsed);
+      }
+    }
+
+    const startingWeapons: WeaponInstance[] = [];
+    const rawWeapons = params.get('weapons')?.trim();
+    if (rawWeapons) {
+      const tokens = rawWeapons
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (let i = 0; i < tokens.length && startingWeapons.length < MAX_WEAPON_SLOTS; i++) {
+        const [rawId, rawTier] = tokens[i].split(':');
+        const id = rawId.trim() as WeaponId;
+        if (!(id in WEAPON_DEFS)) continue;
+        const parsedTier = rawTier ? Math.floor(Number(rawTier)) : 1;
+        const tier: WeaponTier =
+          parsedTier === 2 || parsedTier === 3 || parsedTier === 4 ? parsedTier : 1;
+        startingWeapons.push({ id, tier, cooldownRemaining: 0 });
+      }
+    }
 
     const startingWicks: WickState[] = [];
     const rawWicks = params.get('wicks')?.trim();
@@ -128,9 +170,20 @@ function readUrlParams(): {
       }
     }
 
-    return { seed, debug, startingWicks };
+    return {
+      seed,
+      debug,
+      ...(night !== undefined ? { night } : {}),
+      startingWeapons,
+      startingWicks,
+    };
   } catch {
-    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
+    return {
+      seed: DEFAULT_SEED,
+      debug: false,
+      startingWeapons: [],
+      startingWicks: [],
+    };
   }
 }
 
@@ -149,6 +202,9 @@ export class ArenaScene extends Phaser.Scene {
   // Cards Team DOM/SVG overlays mounted onto #ui-root
   private uiRoot: HTMLElement | null = null;
   private combatOverlay: InkwickCombatOverlay | null = null;
+  private handDockEl: HTMLElement | null = null;
+  private handThreatOccluded = false;
+  private lastAppliedHandDockOpacity = '';
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
@@ -292,10 +348,12 @@ export class ArenaScene extends Phaser.Scene {
     this.expectedReplayHash = null;
     this.replayStatus = '';
 
-    const { seed, debug, startingWicks } = readUrlParams();
+    const { seed, debug, night, startingWeapons, startingWicks } = readUrlParams();
     this.currentSeed = seed;
     this.sim = new CombatSim({
       seed,
+      ...(night !== undefined ? { night } : {}),
+      ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
     });
     this.clock = new FixedStepClock();
@@ -355,6 +413,7 @@ export class ArenaScene extends Phaser.Scene {
       this.selectedCardIds = [];
       this.pendingOverlayCastIds = [];
       this.combatOverlay?.hand.clearSelection();
+      this.resetHandDockOcclusion();
     }
     this.lastObservedPhase = currentSnapshot.phase;
 
@@ -458,6 +517,7 @@ export class ArenaScene extends Phaser.Scene {
           this.selectedCardIds = [];
           this.pendingOverlayCastIds = [];
           this.combatOverlay?.hand.clearSelection();
+          this.resetHandDockOcclusion();
           this.lastObservedPhase = afterPhase;
           if (afterPhase === 'shop' && this.uiRoot !== null && this.shopUI === null) {
             this.openNightMarket();
@@ -503,6 +563,7 @@ export class ArenaScene extends Phaser.Scene {
     });
     overlay.mount(uiRoot);
     this.combatOverlay = overlay;
+    this.resolveHandDockEl();
 
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
@@ -598,18 +659,137 @@ export class ArenaScene extends Phaser.Scene {
         inline: false,
       },
     });
+
+    this.syncHandThreatOcclusion(snap);
   }
 
-  private getAboveHandScoreAnchor(): { x: number; y: number } {
-    if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
-      return {
-        x: window.innerWidth * 0.5,
-        y: Math.max(210, window.innerHeight - 195),
-      };
+  private resolveHandDockEl(): HTMLElement | null {
+    if (this.handDockEl && this.handDockEl.isConnected) {
+      return this.handDockEl;
     }
+    if (!this.uiRoot) {
+      this.handDockEl = null;
+      return null;
+    }
+    const dock = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
+    if (dock) {
+      dock.style.transition = 'opacity 140ms ease';
+      this.handDockEl = dock;
+    } else {
+      this.handDockEl = null;
+    }
+    return this.handDockEl;
+  }
+
+  private resetHandDockOcclusion(): void {
+    const hadState =
+      this.handThreatOccluded || this.lastAppliedHandDockOpacity !== '';
+    this.handThreatOccluded = false;
+    this.lastAppliedHandDockOpacity = '';
+    if (!hadState) return;
+    const dock = this.resolveHandDockEl();
+    if (dock) {
+      dock.classList.remove('is-threat-occluded');
+      dock.style.opacity = '';
+    }
+  }
+
+  /**
+   * Fade the bottom `.iw-hand-dock` when any live enemy or enemy projectile enters
+   * the screen-space hand zone during combat so threats are never hidden by cards.
+   */
+  private syncHandThreatOcclusion(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+  ): void {
+    if (
+      snap.phase !== 'combat' ||
+      this.shopUI !== null ||
+      this.combatOverlay === null
+    ) {
+      this.resetHandDockOcclusion();
+      return;
+    }
+
+    const cam = this.cameras?.main;
+    if (!cam) return;
+
+    const viewW = cam.width;
+    const viewH = cam.height;
+    const scrollX = cam.scrollX;
+    const scrollY = cam.scrollY;
+    const zoom = cam.zoom;
+    const centerX = viewW * 0.5;
+    const dockTopY = viewH - HAND_DOCK_OCCLUDE_HEIGHT_PX;
+    const maxVisibleY = viewH + 16;
+
+    let occluded = false;
+
+    const enemies = snap.enemies;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const pad = e.radius + HAND_DOCK_THREAT_PAD_PX;
+      const sy = (e.y - scrollY) * zoom;
+      if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+        const sx = (e.x - scrollX) * zoom;
+        if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+          occluded = true;
+          break;
+        }
+      }
+    }
+
+    if (!occluded) {
+      const projectiles = snap.projectiles;
+      for (let i = 0; i < projectiles.length; i++) {
+        const pr = projectiles[i];
+        if (pr.owner !== 'enemy') continue;
+        const pad = pr.radius + HAND_DOCK_THREAT_PAD_PX;
+        const sy = (pr.y - scrollY) * zoom;
+        if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+          const sx = (pr.x - scrollX) * zoom;
+          if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+            occluded = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const selectedCount = occluded
+      ? this.combatOverlay.hand.getSelectedHandIndices().length
+      : 0;
+    const nextOpacity = occluded ? (selectedCount > 0 ? '0.52' : '0.30') : '';
+
+    if (
+      occluded !== this.handThreatOccluded ||
+      nextOpacity !== this.lastAppliedHandDockOpacity
+    ) {
+      this.handThreatOccluded = occluded;
+      this.lastAppliedHandDockOpacity = nextOpacity;
+      const dock = this.resolveHandDockEl();
+      if (dock) {
+        dock.classList.toggle('is-threat-occluded', occluded);
+        dock.style.opacity = nextOpacity;
+      }
+    }
+  }
+
+  /** Project player's world coordinates (p.x, p.y) via cameras.main to viewport pixels for ScoreAnimationUI. */
+  private getPlayerScreenPoint(): { x: number; y: number } | undefined {
+    const cam = this.cameras?.main;
+    const canvas = this.game?.canvas;
+    if (!cam || !canvas) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || cam.width <= 0 || cam.height <= 0) {
+      return undefined;
+    }
+    const p = this.sim.getSnapshot().player;
+    const gameX = (p.x - cam.scrollX) * cam.zoom;
+    const gameY = (p.y - cam.scrollY) * cam.zoom;
     return {
-      x: this.scale.width * 0.5,
-      y: Math.max(210, this.scale.height - 195),
+      x: rect.left + (gameX / cam.width) * rect.width,
+      y: rect.top + (gameY / cam.height) * rect.height,
     };
   }
 
@@ -627,6 +807,7 @@ export class ArenaScene extends Phaser.Scene {
       { wickPoolMode: 'full' },
     );
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
 
     const ui = new ShopUI({
       onBuySlot: (slotIndex) => {
@@ -786,6 +967,7 @@ export class ArenaScene extends Phaser.Scene {
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.audio.resetTransient();
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(nextSnap);
   }
@@ -884,6 +1066,7 @@ export class ArenaScene extends Phaser.Scene {
           this.drainAndDispatchEvents();
           preSnap = this.sim.getSnapshot();
           this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
+          this.audio.resetTransient();
         }
 
         if (
@@ -908,6 +1091,7 @@ export class ArenaScene extends Phaser.Scene {
           this.drainAndDispatchEvents();
           postSnap = this.sim.getSnapshot();
           this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
+          this.audio.resetTransient();
         }
 
         if (
@@ -968,11 +1152,13 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
 
     const snap = this.sim.getSnapshot();
     this.lastObservedPhase = snap.phase;
     this.arenaRenderer.resetTransientVfx(snap.player.x, snap.player.y);
+    this.audio.resetTransient();
     this.arenaRenderer.setReplayMode(true, 0, recording.totalTicks);
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(snap);
@@ -1068,11 +1254,13 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.audio.resetTransient();
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(nextSnap);
   }
@@ -1134,6 +1322,8 @@ export class ArenaScene extends Phaser.Scene {
 
   private drainAndDispatchEvents(): void {
     const events = this.sim.events.drain();
+    const snap = this.sim.getSnapshot();
+    this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return;
 
     this.arenaRenderer.onSimEvents(events);
@@ -1143,8 +1333,11 @@ export class ArenaScene extends Phaser.Scene {
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         if (ev.type === 'spell_cast') {
+          const playerPt = this.getPlayerScreenPoint();
           this.combatOverlay.playScoreBreakdown(ev.breakdown, {
-            anchor: this.getAboveHandScoreAnchor(),
+            anchor: playerPt,
+            floatingAnchor: playerPt,
+            placement: 'above-hand',
             callbacks: {
               onStepTick: (_frame, idx) => {
                 this.audio.playScoreStep(idx);
@@ -1215,6 +1408,7 @@ export class ArenaScene extends Phaser.Scene {
         activeSpellCount: snap.spellEffects.length,
         wickCount: snap.wicks.length,
         shopOpen: this.shopUI !== null,
+        handThreatOccluded: this.handThreatOccluded,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),
@@ -1255,8 +1449,10 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this.closeNightMarket();
+    this.resetHandDockOcclusion();
     this.combatOverlay?.destroy();
     this.combatOverlay = null;
+    this.handDockEl = null;
     this.uiRoot = null;
 
     this.debugOverlay?.destroy();

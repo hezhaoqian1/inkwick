@@ -9,6 +9,8 @@ import {
   PALETTE_HEX,
   type Card,
   type ElementType,
+  type EnemyAffix,
+  type EnemyId,
   type GamePhase,
   type ScoreBreakdown,
   type SectType,
@@ -21,13 +23,20 @@ import type {
   ArenaConfig,
   CombatSnapshot,
   EnemyEntity,
+  HazardEntity,
   InkDropEntity,
+  OrbitalEntity,
   PlayerState,
   ProjectileEntity,
+  ShockwaveEffect,
   SlashEffect,
   SpellVisualEffect,
 } from '../sim/combat';
-import { generateInkTextures, TEXTURE_KEYS } from './InkTextures';
+import {
+  ENEMY_VISUAL_SPECS,
+  generateInkTextures,
+  TEXTURE_KEYS,
+} from './InkTextures';
 
 interface CornerLantern {
   x: number;
@@ -114,10 +123,28 @@ const FONT_MONO =
 const HAND_CARD_W = 64;
 const HAND_CARD_H = 88;
 const MAX_HAND_SLOTS = 8;
-/** Extra south-edge camera margin so the player stays above the bottom hand fan near the south wall. */
-const CAMERA_BOTTOM_MARGIN_PX = 110;
+/** Downward camera offset so the Lantern Walker sits slightly above screen center (~42% height), opening visibility below. */
+const CAMERA_PLAYER_OFFSET_Y = 56;
+/** Extra north-edge camera margin so hugging the north wall never clips under the top 5-slot wick bar. */
+const CAMERA_TOP_MARGIN_PX = 48;
+/** Extra south-edge camera margin so the player stays clear of the bottom 8-card hand dock near the south wall. */
+const CAMERA_BOTTOM_MARGIN_PX = 148;
 /** Reserved cinnabar fill color for Ember spells (zero red-orange outer strokes per ART_UI_DIRECTION §7). */
 const EMBER_CINNABAR_FILL = 0xc8412d;
+/** Reserved vermilion danger telegraph color for enemy attacks/projectiles (§1 & §7). */
+const DANGER_VERMILION = 0xc8412d;
+/** Warm scorched-orange strictly for enemy Ember / burn damage popups (keeps pure cinnabar #C8412D exclusive to player -HP). */
+const EMBER_DAMAGE_NUM_HEX = '#D96B27';
+/** Pure cinnabar red strictly reserved for player damage-taken "-N" floating popups. */
+const PLAYER_HURT_NUM_HEX = '#C8412D';
+const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
+
+const AFFIX_BADGE: Readonly<Record<EnemyAffix, string>> = {
+  swift: '疾',
+  resilient: '韧',
+  splitting: '裂',
+  reflecting: '反',
+};
 
 const ELEMENT_BADGE: Readonly<Record<ElementType, { label: string; glyph: string }>> = {
   ember: { label: '烬', glyph: '火' },
@@ -179,6 +206,7 @@ export class ArenaRenderer {
   private readonly floorTile: Phaser.GameObjects.TileSprite;
   private readonly courtyardGraphics: Phaser.GameObjects.Graphics;
   private readonly arenaVignette: Phaser.GameObjects.Image;
+  private readonly hazardGraphics: Phaser.GameObjects.Graphics;
   private readonly diegeticGraphics: Phaser.GameObjects.Graphics;
   private readonly hpBarGraphics: Phaser.GameObjects.Graphics;
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
@@ -200,6 +228,18 @@ export class ArenaRenderer {
   private readonly enemyRadii = new Map<number, number>();
   private readonly enemyPool: Phaser.GameObjects.Image[] = [];
   private readonly seenEnemyIds = new Set<number>();
+
+  private readonly eliteLabelSprites = new Map<number, Phaser.GameObjects.Text>();
+  private readonly eliteLabelPool: Phaser.GameObjects.Text[] = [];
+  private readonly seenEliteLabelIds = new Set<number>();
+
+  private readonly orbitalSprites = new Map<number, Phaser.GameObjects.Image>();
+  private readonly orbitalPool: Phaser.GameObjects.Image[] = [];
+  private readonly seenOrbitalIds = new Set<number>();
+
+  private readonly projectileSprites = new Map<number, Phaser.GameObjects.Image>();
+  private readonly projectilePool: Phaser.GameObjects.Image[] = [];
+  private readonly seenProjectileIds = new Set<number>();
 
   private readonly dropSprites = new Map<number, Phaser.GameObjects.Image>();
   private readonly dropPool: Phaser.GameObjects.Image[] = [];
@@ -350,6 +390,7 @@ export class ArenaRenderer {
     this.createCornerLanterns();
 
     // Dynamic world graphics layers
+    this.hazardGraphics = scene.add.graphics().setDepth(5.5);
     this.diegeticGraphics = scene.add.graphics().setDepth(9);
     this.hpBarGraphics = scene.add.graphics().setDepth(11);
     this.fxGraphics = scene.add.graphics().setDepth(15);
@@ -387,13 +428,13 @@ export class ArenaRenderer {
     this.initSplatPool(120);
     this.initFloatingNumberPool(44);
 
-    // Camera setup with slack for trauma shake near walls + south margin for bottom hand HUD
+    // Camera setup with slack for trauma shake near walls + north/south HUD clearance margins
     const cam = scene.cameras.main;
     cam.setBounds(
       -28,
-      -28,
+      -28 - CAMERA_TOP_MARGIN_PX,
       arena.width + 56,
-      arena.height + 56 + CAMERA_BOTTOM_MARGIN_PX,
+      arena.height + 56 + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX,
     );
     this.applyCameraPosition(0);
 
@@ -815,6 +856,24 @@ export class ArenaRenderer {
     this.enemyRadii.clear();
     this.hurtRingTimer = 0;
 
+    for (const [, lbl] of this.eliteLabelSprites) {
+      lbl.setVisible(false);
+      this.eliteLabelPool.push(lbl);
+    }
+    this.eliteLabelSprites.clear();
+
+    for (const [, orb] of this.orbitalSprites) {
+      orb.setVisible(false);
+      this.orbitalPool.push(orb);
+    }
+    this.orbitalSprites.clear();
+
+    for (const [, proj] of this.projectileSprites) {
+      proj.setVisible(false);
+      this.projectilePool.push(proj);
+    }
+    this.projectileSprites.clear();
+
     this.trauma = 0;
     this.hitstopTimer = 0;
     this.hitstopNormalCooldown = 0;
@@ -822,6 +881,7 @@ export class ArenaRenderer {
     this.afterimageCooldown = 0;
     this.walkPhase = 0;
     this.playerSway = 0;
+    this.hazardGraphics.clear();
     this.fxGraphics.clear();
     this.hpBarGraphics.clear();
     this.diegeticGraphics.clear();
@@ -845,7 +905,14 @@ export class ArenaRenderer {
           break;
 
         case 'weapon_fired':
-          this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
+          if (ev.weaponId === 'brush_edge') {
+            this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
+          } else if (ev.weaponId === 'paper_umbrella') {
+            this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.lanternWarm, 170, 0.55);
+            this.addTrauma(0.1);
+          } else if (ev.weaponId === 'bronze_bell') {
+            this.addTrauma(0.14);
+          }
           break;
 
         case 'wick_triggered':
@@ -854,33 +921,9 @@ export class ArenaRenderer {
 
         case 'spell_cast': {
           const b = ev.breakdown;
-          if (this.externalScoreAnimActive) {
-            // §7 v1.1: Crisp single final-score number directly above player's head (0.8s fade, size & brightness scale with score)
-            const logScore = Math.log10(Math.max(10, b.finalScore));
-            const fontPx = Math.round(clamp(22 + (logScore - 1.3) * 10, 22, 42));
-            const highScore = b.finalScore >= 300 || b.fusionType !== null;
-            const epicScore = b.finalScore >= 800;
-            const popColor = epicScore
-              ? '#FFE58F'
-              : highScore
-                ? PALETTE_HEX.lanternWarm
-                : ELEMENT_HEX[b.primaryElement];
-
-            this.castCalloutX = this.playerSprite.x;
-            this.castCalloutY = this.playerSprite.y - 46;
-            this.castCalloutMaxLife = 0.8;
-            this.castCalloutTimer = this.castCalloutMaxLife;
-            this.castCalloutText
-              .setFontFamily(FONT_MONO)
-              .setFontSize(fontPx)
-              .setStroke(PALETTE_HEX.nightInk, epicScore ? 6 : 5)
-              .setText(`${b.finalScore}`)
-              .setColor(popColor)
-              .setPosition(this.castCalloutX, this.castCalloutY)
-              .setScale(1.38)
-              .setAlpha(1)
-              .setVisible(true);
-          } else {
+          // When Cards Team's DOM ScoreAnimationUI is mounted, it owns both the above-hand
+          // breakdown bar AND the 0.8s player-overhead floating final score — zero duplicate numbers!
+          if (!this.externalScoreAnimActive) {
             const handName = HAND_BASE_STATS[b.handType]?.name ?? b.handType;
             const fusionTag = b.fusionType
               ? `【${FUSION_META[b.fusionType].name}】`
@@ -912,6 +955,10 @@ export class ArenaRenderer {
           this.triggerHitstop(b.fusionType !== null ? 0.062 : 0.045, true);
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
+          const isEmberCast =
+            b.primaryElement === 'ember' ||
+            b.fusionType === 'ember_frost' ||
+            b.fusionType === 'ember_thunder';
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
@@ -919,6 +966,7 @@ export class ArenaRenderer {
             elemColor,
             190,
             0.85,
+            isEmberCast ? 16 : 0,
           );
           break;
         }
@@ -948,18 +996,32 @@ export class ArenaRenderer {
             }
           }
           if (this.showDamageNumbers) {
+            const isSmallDot = !ev.crit && ev.amount <= 3;
             const numColor = ev.crit
               ? ELEMENT_HEX.thunder
-              : ev.element
-                ? ELEMENT_HEX[ev.element]
-                : PALETTE_HEX.inkBlack;
+              : ev.element === 'ember'
+                ? EMBER_DAMAGE_NUM_HEX
+                : ev.element
+                  ? ELEMENT_HEX[ev.element]
+                  : PALETTE_HEX.inkBlack;
             const targetRadius = this.enemyRadii.get(ev.enemyId) ?? 17;
+            const dotSlot = ev.enemyId % 3;
+            const dotOffsetX = isSmallDot
+              ? dotSlot === 0
+                ? -15
+                : dotSlot === 1
+                  ? 15
+                  : -10
+              : 0;
+            const dotOffsetY = isSmallDot ? (dotSlot === 2 ? 9 : 5) : 0;
             this.spawnFloatingText(
-              ev.x,
-              ev.y - targetRadius - 26,
+              ev.x + dotOffsetX,
+              ev.y - targetRadius - 26 + dotOffsetY,
               ev.crit ? `${ev.amount}!` : `${ev.amount}`,
               numColor,
               ev.crit,
+              isSmallDot ? 0.74 : 1.0,
+              isSmallDot,
             );
           }
           break;
@@ -1006,7 +1068,7 @@ export class ArenaRenderer {
                 this.playerSprite.x,
                 this.playerSprite.y - 26,
                 `-${ev.amount}`,
-                ELEMENT_HEX.ember,
+                PLAYER_HURT_NUM_HEX,
                 true,
               );
             }
@@ -1057,12 +1119,17 @@ export class ArenaRenderer {
     this.renderTime += dt;
 
     this.syncPlayer(snapshot.player, dt);
+    this.drawGroundLayers(snapshot.hazards, snapshot.enemies);
     this.syncEnemies(snapshot.enemies, snapshot.player);
     this.syncDrops(snapshot.drops);
+    this.syncOrbitals(snapshot.orbitals);
+    this.syncProjectiles(snapshot.projectiles);
     this.drawDiegeticPlayerHud(snapshot.player);
     this.drawDynamicFx(
       snapshot.slashes,
+      snapshot.shockwaves,
       snapshot.spellEffects,
+      snapshot.orbitals,
       snapshot.projectiles,
       snapshot.drops,
       snapshot.player,
@@ -1081,6 +1148,7 @@ export class ArenaRenderer {
     this.floorTile.destroy();
     this.courtyardGraphics.destroy();
     this.arenaVignette.destroy();
+    this.hazardGraphics.destroy();
     this.diegeticGraphics.destroy();
     this.hpBarGraphics.destroy();
     this.fxGraphics.destroy();
@@ -1113,6 +1181,12 @@ export class ArenaRenderer {
     for (const l of this.cornerLanterns) l.glow.destroy();
     for (const s of this.enemySprites.values()) s.destroy();
     for (const s of this.enemyPool) s.destroy();
+    for (const l of this.eliteLabelSprites.values()) l.destroy();
+    for (const l of this.eliteLabelPool) l.destroy();
+    for (const o of this.orbitalSprites.values()) o.destroy();
+    for (const o of this.orbitalPool) o.destroy();
+    for (const p of this.projectileSprites.values()) p.destroy();
+    for (const p of this.projectilePool) p.destroy();
     for (const s of this.dropSprites.values()) s.destroy();
     for (const s of this.dropPool) s.destroy();
     for (const p of this.splatPool) p.sprite.destroy();
@@ -1437,6 +1511,7 @@ export class ArenaRenderer {
     tint: number,
     maxSpeed: number,
     scaleMult: number,
+    spawnRingRadius = 0,
   ): void {
     let spawned = 0;
     for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
@@ -1445,9 +1520,13 @@ export class ArenaRenderer {
 
       const angle = this.vfxRng.nextFloat(0, Math.PI * 2);
       const speed = this.vfxRng.nextFloat(maxSpeed * 0.28, maxSpeed);
+      const spawnDist =
+        spawnRingRadius > 0
+          ? spawnRingRadius + this.vfxRng.nextFloat(0, 5)
+          : this.vfxRng.nextFloat(0, 6);
       p.active = true;
-      p.x = x + Math.cos(angle) * this.vfxRng.nextFloat(0, 6);
-      p.y = y + Math.sin(angle) * this.vfxRng.nextFloat(0, 6);
+      p.x = x + Math.cos(angle) * spawnDist;
+      p.y = y + Math.sin(angle) * spawnDist;
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
       p.drag = this.vfxRng.nextFloat(4.5, 7.5);
@@ -1474,25 +1553,36 @@ export class ArenaRenderer {
     label: string,
     color: string,
     isCrit: boolean,
+    scaleMult = 1.0,
+    tightJitter = false,
   ): void {
     for (let i = 0; i < this.floatingNumbers.length; i++) {
       const fn = this.floatingNumbers[i];
       if (fn.active) continue;
 
       fn.active = true;
-      fn.x = x + this.vfxRng.nextFloat(-10, 10);
+      fn.x =
+        x +
+        (tightJitter
+          ? this.vfxRng.nextFloat(-3, 3)
+          : this.vfxRng.nextFloat(-10, 10));
       fn.y = y;
-      fn.vx = this.vfxRng.nextFloat(-16, 16);
-      fn.vy = isCrit ? -68 : -46;
-      fn.maxLife = isCrit ? 0.72 : 0.56;
+      fn.vx = tightJitter
+        ? this.vfxRng.nextFloat(-8, 8)
+        : this.vfxRng.nextFloat(-16, 16);
+      fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
+      fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.46 : 0.56;
       fn.life = fn.maxLife;
       fn.isCrit = isCrit;
-      fn.baseScale = isCrit ? 1.32 : 0.94;
+      fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
 
       fn.text
         .setText(label)
         .setColor(color)
-        .setStroke(isCrit ? PALETTE_HEX.nightInk : '#F8F4EA', isCrit ? 4 : 3)
+        .setStroke(
+          isCrit ? PALETTE_HEX.nightInk : '#F8F4EA',
+          isCrit ? 4 : scaleMult < 0.85 ? 2 : 3,
+        )
         .setPosition(fn.x, fn.y)
         .setScale(fn.baseScale * (isCrit ? 1.35 : 1.0))
         .setAlpha(1)
@@ -1561,11 +1651,168 @@ export class ArenaRenderer {
       .setAlpha(0.42 + Math.sin(this.renderTime * 8.4) * 0.045);
   }
 
+  /**
+   * Draw floor-level hazards (incense_smoke) & grounded enemy telegraphs / shield arcs / elite crowns
+   * at depth 5.5 so silhouettes and projectiles remain razor-clear above them.
+   */
+  private drawGroundLayers(
+    hazards: readonly HazardEntity[],
+    enemies: readonly EnemyEntity[],
+  ): void {
+    const g = this.hazardGraphics;
+    g.clear();
+
+    // 1. Incense Burner persistent ink-smoke fields (soft blue-charcoal slow/burn zones)
+    for (let i = 0; i < hazards.length; i++) {
+      const h = hazards[i];
+      const lifeRatio = h.duration > 0 ? clamp(h.timer / h.duration, 0, 1) : 1;
+      const fade = lifeRatio < 0.2 ? lifeRatio / 0.2 : 1;
+      const rot = this.renderTime * 0.7 + h.id * 1.3;
+
+      g.fillStyle(0x2d383d, 0.14 * fade);
+      g.fillCircle(h.x, h.y, h.radius);
+      g.fillStyle(PALETTE.inkBlack, 0.08 * fade);
+      g.fillCircle(h.x, h.y, h.radius * 0.64);
+
+      // Gently swirling ink-smoke wisps along perimeter
+      for (let w = 0; w < 4; w++) {
+        const a = rot + (w / 4) * Math.PI * 2;
+        const wx = h.x + Math.cos(a) * (h.radius * 0.45);
+        const wy = h.y + Math.sin(a) * (h.radius * 0.45);
+        g.fillStyle(0x3a474c, 0.13 * fade);
+        g.fillCircle(wx, wy, h.radius * 0.34);
+
+        g.lineStyle(2.0, PALETTE.inkBlack, 0.24 * fade);
+        g.beginPath();
+        g.arc(h.x, h.y, h.radius * 0.96, a, a + 0.85, false);
+        g.strokePath();
+      }
+
+      // Small central bronze incense-burner seal dot
+      g.fillStyle(PALETTE.inkBlack, 0.85 * fade);
+      g.fillCircle(h.x, h.y, 7);
+      g.fillStyle(PALETTE.lanternWarm, 0.82 * fade);
+      g.fillCircle(h.x, h.y, 3.6);
+    }
+
+    // 2. Grounded enemy telegraphs, shadow_umbrella 130° shield arc, haste winds & elite crowns
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+
+      // Elite double ink-gold crown ring around base
+      if (e.elite) {
+        const er = e.radius + 6;
+        g.lineStyle(2.2, PALETTE.inkBlack, 0.78);
+        g.strokeCircle(e.x, e.y, er + 2.5);
+        g.lineStyle(1.8, PALETTE.lanternWarm, 0.92);
+        g.strokeCircle(e.x, e.y, er);
+      }
+
+      // Hasted enemies buffed by night_watchman gong: subtle golden ink-wind halo & wake chevron
+      if (e.hasteTimer > 0) {
+        const pulse = 0.45 + Math.sin(this.renderTime * 16 + e.id) * 0.2;
+        g.lineStyle(1.8, PALETTE.lanternWarm, pulse);
+        g.strokeCircle(e.x, e.y, e.radius + 4);
+        const spd = Math.hypot(e.vx, e.vy);
+        if (spd > 35) {
+          const nx = e.vx / spd;
+          const ny = e.vy / spd;
+          const bx = e.x - nx * (e.radius + 8);
+          const by = e.y - ny * (e.radius + 8);
+          g.lineStyle(1.8, PALETTE.lanternWarm, 0.55);
+          g.lineBetween(bx - ny * 6, by + nx * 6, bx - nx * 9, by - ny * 9);
+          g.lineBetween(bx + ny * 6, by - nx * 6, bx - nx * 9, by - ny * 9);
+        }
+      }
+
+      // Shadow Umbrella: crisp 130° front dark ink-paper oil-umbrella shield arc (back stays visibly open!)
+      if (e.kind === 'shadow_umbrella') {
+        const shieldR = e.radius + 7;
+        const a0 = e.facingAngle - SHADOW_SHIELD_HALF_RAD;
+        const a1 = e.facingAngle + SHADOW_SHIELD_HALF_RAD;
+        g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
+        g.beginPath();
+        g.arc(e.x, e.y, shieldR, a0, a1, false);
+        g.strokePath();
+        g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
+        g.beginPath();
+        g.arc(e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, false);
+        g.strokePath();
+      }
+
+      // Lantern Ghost fuse: unmistakable vermilion-outlined danger blast ring filling as fuse counts down!
+      if (e.kind === 'lantern_ghost' && e.aiState === 'fuse' && e.telegraphRadius > 0) {
+        const pct = clamp(1 - e.aiTimer / 0.75, 0, 1);
+        const blink = 0.72 + Math.sin(this.renderTime * 36) * 0.26;
+        g.fillStyle(DANGER_VERMILION, 0.08 + pct * 0.16);
+        g.fillCircle(e.x, e.y, e.telegraphRadius * (0.2 + pct * 0.8));
+        g.lineStyle(2.6, DANGER_VERMILION, blink);
+        g.strokeCircle(e.x, e.y, e.telegraphRadius);
+        g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
+        g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.2 + pct * 0.8));
+      }
+
+      // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring
+      if (e.kind === 'inkstone_golem' && e.aiState === 'telegraph' && e.telegraphRadius > 0) {
+        const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
+        g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
+        g.fillCircle(e.x, e.y, e.telegraphRadius * (0.25 + pct * 0.75));
+        g.lineStyle(3.0, DANGER_VERMILION, 0.9);
+        g.strokeCircle(e.x, e.y, e.telegraphRadius);
+        g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
+        g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.25 + pct * 0.75));
+      }
+
+      // Paper Kite aim telegraph: converging vermilion aiming gleam before firing danger bullet
+      if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
+        const pct = clamp(1 - e.aiTimer / 0.45, 0, 1);
+        const ax = e.x + e.chargeDirX * (e.radius + 9);
+        const ay = e.y + e.chargeDirY * (e.radius + 9);
+        const ringR = Math.max(3, 14 * (1 - pct));
+        g.lineStyle(2.0, DANGER_VERMILION, 0.92);
+        g.strokeCircle(ax, ay, ringR);
+        g.fillStyle(0xffe7c8, 0.95);
+        g.fillCircle(ax, ay, 3.2);
+      }
+
+      // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
+      if (e.kind === 'crow_flock' && e.aiState === 'telegraph') {
+        const dashCount = 6;
+        const step = 28;
+        g.lineStyle(2.0, PALETTE.inkBlack, 0.42);
+        for (let d = 0; d < dashCount; d++) {
+          const s0 = e.radius + 6 + d * step;
+          const s1 = s0 + 14;
+          g.lineBetween(
+            e.x + e.chargeDirX * s0,
+            e.y + e.chargeDirY * s0,
+            e.x + e.chargeDirX * s1,
+            e.y + e.chargeDirY * s1,
+          );
+        }
+      }
+
+      // Night Watchman: gentle bronze-gold rhythmic ring (+ 240px gong preview during telegraph)
+      if (e.kind === 'night_watchman') {
+        const breath = 0.25 + Math.sin(this.renderTime * 4.5 + e.id) * 0.1;
+        g.lineStyle(1.6, 0xd9a72b, breath);
+        g.strokeCircle(e.x, e.y, e.radius + 9);
+        if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
+          const pct = clamp(1 - e.aiTimer / 0.35, 0, 1);
+          g.lineStyle(2.0, PALETTE.lanternWarm, 0.55);
+          g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.4 + pct * 0.6));
+        }
+      }
+    }
+  }
+
   private syncEnemies(
     enemies: readonly EnemyEntity[],
     player: Readonly<PlayerState>,
   ): void {
     this.seenEnemyIds.clear();
+    this.seenEliteLabelIds.clear();
     const hpG = this.hpBarGraphics;
     hpG.clear();
 
@@ -1574,18 +1821,28 @@ export class ArenaRenderer {
       this.seenEnemyIds.add(e.id);
       this.enemyRadii.set(e.id, e.radius);
 
+      const spec =
+        ENEMY_VISUAL_SPECS[e.kind as EnemyId] ?? ENEMY_VISUAL_SPECS.ink_spirit;
+
       let sprite = this.enemySprites.get(e.id);
       if (!sprite) {
         sprite = this.enemyPool.pop();
         if (!sprite) {
           sprite = this.scene.add
-            .image(e.x, e.y, TEXTURE_KEYS.INK_SPIRIT)
-            .setOrigin(0.61, 0.5)
+            .image(e.x, e.y, spec.key)
+            .setOrigin(spec.originX, spec.originY)
             .setDepth(10);
         } else {
-          sprite.setVisible(true).clearTint().setAlpha(1);
+          sprite
+            .setTexture(spec.key)
+            .setOrigin(spec.originX, spec.originY)
+            .setVisible(true)
+            .clearTint()
+            .setAlpha(1);
         }
         this.enemySprites.set(e.id, sprite);
+      } else if (sprite.texture.key !== spec.key) {
+        sprite.setTexture(spec.key).setOrigin(spec.originX, spec.originY);
       }
 
       const speedSq = e.vx * e.vx + e.vy * e.vy;
@@ -1593,32 +1850,65 @@ export class ArenaRenderer {
         speedSq > 64
           ? Math.atan2(e.vy, e.vx)
           : Math.atan2(player.y - e.y, player.x - e.x);
-      const tailWag =
-        e.frozenTimer > 0
-          ? 0
-          : Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.09;
 
       const wobble =
         e.frozenTimer > 0
           ? 0
-          : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.055;
-      const baseScale = (e.radius / 17) * (e.elite ? 1.08 : 1.0);
-      sprite.setPosition(e.x, e.y);
-      sprite.setScale(baseScale * (1 + wobble), baseScale * (1 - wobble));
-      sprite.setRotation(moveAngle + tailWag);
+          : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.05;
+      const baseScale = e.radius / spec.refRadius;
 
-      // Crisp 1-frame white hit flash; frost tint when frozen; subtle ember glow when burning
+      let scaleX = baseScale * (1 + wobble);
+      let scaleY = baseScale * (1 - wobble);
+      let rotation = 0;
+
+      if (spec.rotateMode === 'facing') {
+        rotation = e.facingAngle;
+      } else if (spec.rotateMode === 'move') {
+        if (e.kind === 'crow_flock' && e.aiState === 'charge') {
+          rotation = Math.atan2(e.chargeDirY, e.chargeDirX);
+          scaleX = baseScale * 1.24;
+          scaleY = baseScale * 0.8;
+        } else {
+          const tailWag =
+            e.frozenTimer > 0
+              ? 0
+              : Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.08;
+          rotation = moveAngle + tailWag;
+        }
+      } else {
+        // Upright iconic silhouettes (lantern_ghost, inkstone_golem, talisman_doll, night_watchman)
+        const sway =
+          e.frozenTimer > 0
+            ? 0
+            : Math.sin(this.renderTime * 5.2 + e.wobblePhase) * 0.08;
+        rotation = sway;
+        if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
+          const swell = 1.08 + Math.sin(this.renderTime * 34) * 0.14;
+          scaleX = baseScale * swell;
+          scaleY = baseScale * swell;
+        }
+      }
+
+      sprite.setPosition(e.x, e.y);
+      sprite.setScale(scaleX, scaleY);
+      sprite.setRotation(rotation);
+
+      // Crisp 1-frame white hit flash; lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
       if (e.hitFlashTimer > 0.088) {
         sprite.setTintFill(0xffffff);
+      } else if (
+        e.kind === 'lantern_ghost' &&
+        e.aiState === 'fuse' &&
+        Math.floor(this.renderTime * 22) % 2 === 0
+      ) {
+        sprite.setTint(PALETTE.lanternWarm);
       } else if (e.frozenTimer > 0) {
         sprite.setTint(ELEMENT_COLORS.frost);
-      } else if (e.burnTimer > 0) {
-        sprite.setTint(0x4a1d17);
       } else {
         sprite.clearTint();
       }
 
-      // Status overlays (frost crystal diamond or burning ember spark)
+      // Status overlays (frost crystal diamond or filled cinnabar burn sparks — zero red stroke ring per §7!)
       if (e.frozenTimer > 0) {
         const cr = e.radius + 5;
         hpG.lineStyle(1.6, ELEMENT_COLORS.frost, 0.85);
@@ -1630,9 +1920,14 @@ export class ArenaRenderer {
         hpG.closePath();
         hpG.strokePath();
       } else if (e.burnTimer > 0) {
-        const pulse = 0.65 + Math.sin(this.renderTime * 14 + e.id) * 0.25;
-        hpG.lineStyle(1.5, ELEMENT_COLORS.ember, pulse);
-        hpG.strokeCircle(e.x, e.y, e.radius + 3);
+        const sparkR = e.radius + 3;
+        for (let b = 0; b < 3; b++) {
+          const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
+          const bx = e.x + Math.cos(ba) * sparkR;
+          const by = e.y + Math.sin(ba) * sparkR - 3;
+          hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
+          hpG.fillCircle(bx, by, b === 0 ? 2.4 : 2.9);
+        }
       }
 
       // Batched mini HP bar for damaged enemies
@@ -1650,6 +1945,35 @@ export class ArenaRenderer {
         hpG.fillStyle(e.elite ? PALETTE.lanternWarm : PALETTE.inkBlack, 0.95);
         hpG.fillRect(bx, by, barW * ratio, barH);
       }
+
+      // Compact pooled elite affix tag (疾 / 韧 / 裂 / 反)
+      if (e.elite && e.affixes.length > 0) {
+        this.seenEliteLabelIds.add(e.id);
+        let label = this.eliteLabelSprites.get(e.id);
+        if (!label) {
+          label = this.eliteLabelPool.pop();
+          if (!label) {
+            label = this.scene.add
+              .text(e.x, e.y, '', {
+                fontFamily: FONT_SERIF,
+                fontSize: '11px',
+                fontStyle: 'bold',
+                color: PALETTE_HEX.lanternWarm,
+                stroke: PALETTE_HEX.nightInk,
+                strokeThickness: 3,
+              })
+              .setOrigin(0.5, 1)
+              .setDepth(12.5);
+          } else {
+            label.setVisible(true);
+          }
+          const badge = e.affixes.map((a) => AFFIX_BADGE[a]).join('·');
+          label.setText(badge);
+          this.eliteLabelSprites.set(e.id, label);
+        }
+        const yOff = e.hp < e.maxHp ? e.radius + 17 : e.radius + 9;
+        label.setPosition(e.x, e.y - yOff);
+      }
     }
 
     for (const [id, sprite] of this.enemySprites) {
@@ -1658,6 +1982,123 @@ export class ArenaRenderer {
         this.enemySprites.delete(id);
         this.enemyRadii.delete(id);
         this.enemyPool.push(sprite);
+      }
+    }
+
+    for (const [id, label] of this.eliteLabelSprites) {
+      if (!this.seenEliteLabelIds.has(id)) {
+        label.setVisible(false);
+        this.eliteLabelSprites.delete(id);
+        this.eliteLabelPool.push(label);
+      }
+    }
+  }
+
+  private syncOrbitals(orbitals: readonly OrbitalEntity[]): void {
+    this.seenOrbitalIds.clear();
+
+    for (let i = 0; i < orbitals.length; i++) {
+      const orb = orbitals[i];
+      this.seenOrbitalIds.add(orb.id);
+
+      let sprite = this.orbitalSprites.get(orb.id);
+      if (!sprite) {
+        sprite = this.orbitalPool.pop();
+        if (!sprite) {
+          sprite = this.scene.add
+            .image(orb.x, orb.y, TEXTURE_KEYS.WEAPON_PAPER_UMBRELLA)
+            .setDepth(13.2);
+        } else {
+          sprite.setVisible(true).setAlpha(1);
+        }
+        this.orbitalSprites.set(orb.id, sprite);
+      }
+
+      const scale = orb.radius / 20;
+      sprite
+        .setPosition(orb.x, orb.y)
+        .setScale(scale)
+        .setRotation(this.renderTime * 10.5 + orb.angle);
+    }
+
+    for (const [id, sprite] of this.orbitalSprites) {
+      if (!this.seenOrbitalIds.has(id)) {
+        sprite.setVisible(false);
+        this.orbitalSprites.delete(id);
+        this.orbitalPool.push(sprite);
+      }
+    }
+  }
+
+  private getProjectileTextureKey(proj: ProjectileEntity): string {
+    if (proj.owner === 'enemy') {
+      return TEXTURE_KEYS.PROJ_ENEMY_DANGER;
+    }
+    if (proj.reflected) {
+      return TEXTURE_KEYS.PROJ_REFLECTED;
+    }
+    switch (proj.weaponId) {
+      case 'talisman_dart':
+        return TEXTURE_KEYS.PROJ_TALISMAN_DART;
+      case 'lantern_flame':
+        return TEXTURE_KEYS.PROJ_LANTERN_FLAME;
+      case 'ink_bolt':
+        return TEXTURE_KEYS.PROJ_INK_BOLT;
+      case 'abacus_bead':
+        return TEXTURE_KEYS.PROJ_ABACUS_BEAD;
+      default:
+        return TEXTURE_KEYS.PROJ_INK_BOLT;
+    }
+  }
+
+  private syncProjectiles(projectiles: readonly ProjectileEntity[]): void {
+    this.seenProjectileIds.clear();
+
+    for (let i = 0; i < projectiles.length; i++) {
+      const proj = projectiles[i];
+      this.seenProjectileIds.add(proj.id);
+
+      const texKey = this.getProjectileTextureKey(proj);
+      let sprite = this.projectileSprites.get(proj.id);
+      if (!sprite) {
+        sprite = this.projectilePool.pop();
+        if (!sprite) {
+          sprite = this.scene.add
+            .image(proj.x, proj.y, texKey)
+            .setDepth(14);
+        } else {
+          sprite.setTexture(texKey).setVisible(true).setAlpha(1);
+        }
+        this.projectileSprites.set(proj.id, sprite);
+      } else if (sprite.texture.key !== texKey) {
+        sprite.setTexture(texKey);
+      }
+
+      const angle = Math.atan2(proj.vy, proj.vx);
+      const scale =
+        proj.owner === 'enemy'
+          ? Math.max(0.82, proj.radius / 8.5)
+          : proj.weaponId === 'lantern_flame'
+            ? 1.02 + Math.sin(this.renderTime * 18 + proj.id) * 0.08
+            : proj.weaponId === 'abacus_bead'
+              ? 0.95
+              : 1.0;
+
+      sprite
+        .setPosition(proj.x, proj.y)
+        .setScale(scale)
+        .setRotation(
+          proj.owner === 'enemy' || proj.weaponId === 'abacus_bead'
+            ? this.renderTime * 8 + proj.id
+            : angle,
+        );
+    }
+
+    for (const [id, sprite] of this.projectileSprites) {
+      if (!this.seenProjectileIds.has(id)) {
+        sprite.setVisible(false);
+        this.projectileSprites.delete(id);
+        this.projectilePool.push(sprite);
       }
     }
   }
@@ -1753,7 +2194,9 @@ export class ArenaRenderer {
 
   private drawDynamicFx(
     slashes: readonly SlashEffect[],
+    shockwaves: readonly ShockwaveEffect[],
     spellEffects: readonly SpellVisualEffect[],
+    orbitals: readonly OrbitalEntity[],
     projectiles: readonly ProjectileEntity[],
     drops: readonly InkDropEntity[],
     player: Readonly<PlayerState>,
@@ -1784,6 +2227,26 @@ export class ArenaRenderer {
       );
     }
 
+    // Subtle warm golden wind orbit trails for paper_umbrella orbitals
+    for (let i = 0; i < orbitals.length; i++) {
+      const orb = orbitals[i];
+      const orbitR = Math.hypot(orb.x - player.x, orb.y - player.y);
+      if (orbitR > 8) {
+        g.lineStyle(1.8, PALETTE.lanternWarm, 0.42);
+        g.beginPath();
+        g.arc(player.x, player.y, orbitR, orb.angle - 0.62, orb.angle, false);
+        g.strokePath();
+        g.lineStyle(1.1, PALETTE.inkBlack, 0.25);
+        g.beginPath();
+        g.arc(player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, false);
+        g.strokePath();
+      }
+    }
+
+    for (let i = 0; i < shockwaves.length; i++) {
+      this.drawShockwave(g, shockwaves[i]);
+    }
+
     for (let i = 0; i < spellEffects.length; i++) {
       this.drawSpellEffect(g, spellEffects[i]);
     }
@@ -1797,28 +2260,85 @@ export class ArenaRenderer {
       const t = clamp(1 - this.hurtRingTimer / this.hurtRingDuration, 0, 1);
       const fade = 1 - t;
       const pulseR = player.radius + 7 + t * 28;
-      g.lineStyle(4.2 * fade + 1.2, 0xc8412d, fade * 0.96);
+      g.lineStyle(4.2 * fade + 1.2, DANGER_VERMILION, fade * 0.96);
       g.strokeCircle(player.x, player.y, pulseR);
       g.lineStyle(1.8 * fade + 0.6, 0xffe4d8, fade * 0.72);
       g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
     }
 
-    // Enemy projectiles strictly use reserved danger style (vermilion outline + inner glow).
+    // Lightweight projectile wake trails (actual crisp sprites rendered via pooled projectileSprites)
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
-      if (proj.owner === 'enemy') {
-        g.fillStyle(ELEMENT_COLORS.ember, 0.28);
-        g.fillCircle(proj.x, proj.y, proj.radius + 5);
-        g.fillStyle(0xffe7c8, 0.95);
-        g.fillCircle(proj.x, proj.y, proj.radius);
-        g.lineStyle(2.4, ELEMENT_COLORS.ember, 1);
-        g.strokeCircle(proj.x, proj.y, proj.radius);
-      } else {
-        const fill = proj.element ? ELEMENT_COLORS[proj.element] : PALETTE.inkBlack;
-        g.fillStyle(PALETTE.ricePaper, 0.75);
-        g.fillCircle(proj.x, proj.y, proj.radius + 2);
-        g.fillStyle(fill, 0.95);
-        g.fillCircle(proj.x, proj.y, proj.radius);
+      const spd = Math.hypot(proj.vx, proj.vy);
+      if (spd < 40) continue;
+      const nx = proj.vx / spd;
+      const ny = proj.vy / spd;
+
+      if (proj.reflected) {
+        g.lineStyle(4.5, PALETTE.lanternWarm, 0.65);
+        g.lineBetween(proj.x - nx * 26, proj.y - ny * 26, proj.x, proj.y);
+        g.lineStyle(1.8, 0xfff8df, 0.9);
+        g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+      } else if (proj.owner === 'player' && proj.weaponId === 'ink_bolt') {
+        g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
+        g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
+      } else if (proj.owner === 'player' && proj.weaponId === 'abacus_bead') {
+        g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
+        g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+      }
+    }
+  }
+
+  private drawShockwave(
+    g: Phaser.GameObjects.Graphics,
+    sw: ShockwaveEffect,
+  ): void {
+    const t = sw.duration > 0 ? clamp(1 - sw.timer / sw.duration, 0, 1) : 1;
+    const fade = Math.pow(1 - t, 1.25);
+    if (fade <= 0.01) return;
+
+    const ease = 1 - (1 - t) * (1 - t);
+    const curR = sw.radius * (0.2 + 0.8 * ease);
+
+    switch (sw.kind) {
+      case 'bronze_bell': {
+        // Expanding double warm bronze-gold harmonic sonic rings + crisp ink inner ripple
+        g.fillStyle(PALETTE.lanternWarm, fade * 0.1);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(4.8 * fade + 1.2, 0xd9a72b, fade * 0.94);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.2 * fade + 0.8, PALETTE.lanternWarm, fade * 0.85);
+        g.strokeCircle(sw.x, sw.y, curR * 0.8);
+        g.lineStyle(1.4, PALETTE.inkBlack, fade * 0.55);
+        g.strokeCircle(sw.x, sw.y, curR * 0.64);
+        break;
+      }
+
+      case 'ember_blast': {
+        // §7 compliant pure filled cinnabar flame blossom (ZERO red/orange outer stroke ring!)
+        this.drawEmberFlameBurst(g, sw.x, sw.y, sw.radius, t, fade, sw.id);
+        break;
+      }
+
+      case 'lantern_blast':
+      case 'inkstone_slam': {
+        // Enemy danger shockwave: bold vermilion danger ring + ink shockwave dust
+        g.fillStyle(DANGER_VERMILION, fade * 0.18);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(5.2 * fade + 1.4, DANGER_VERMILION, fade * 0.96);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
+        g.strokeCircle(sw.x, sw.y, curR * 0.76);
+        break;
+      }
+
+      case 'gong_pulse': {
+        // Watchman haste gong wave: pale warm gold + ink harmonic double ring
+        g.lineStyle(3.2 * fade + 1.0, 0xd9a72b, fade * 0.78);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(1.6, PALETTE.inkBlack, fade * 0.42);
+        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        break;
       }
     }
   }
@@ -2448,7 +2968,7 @@ export class ArenaRenderer {
     const viewH = cam.height;
 
     let cx = this.camAnchorX;
-    let cy = this.camAnchorY;
+    let cy = this.camAnchorY + CAMERA_PLAYER_OFFSET_Y;
 
     const halfW = viewW * 0.5;
     const halfH = viewH * 0.5;
@@ -2457,11 +2977,18 @@ export class ArenaRenderer {
     } else {
       cx = this.arena.width * 0.5;
     }
-    const effectiveArenaH = this.arena.height + CAMERA_BOTTOM_MARGIN_PX;
+    const effectiveArenaH =
+      this.arena.height + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX;
     if (effectiveArenaH > viewH) {
-      cy = clamp(cy, halfH, effectiveArenaH - halfH);
+      cy = clamp(
+        cy,
+        halfH - CAMERA_TOP_MARGIN_PX,
+        this.arena.height + CAMERA_BOTTOM_MARGIN_PX - halfH,
+      );
     } else {
-      cy = this.arena.height * 0.5;
+      cy =
+        (this.arena.height + CAMERA_BOTTOM_MARGIN_PX - CAMERA_TOP_MARGIN_PX) *
+        0.5;
     }
 
     const maxShake = 10;

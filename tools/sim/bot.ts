@@ -6,6 +6,7 @@ import {
   type HandType,
   type InputFrame,
   type Rng,
+  type WeaponId,
 } from '../../src/sim/contracts';
 import { evaluateHand } from '../../src/sim/cards';
 import type { CombatSim, CombatSnapshot } from '../../src/sim/combat';
@@ -58,7 +59,15 @@ interface LocalScan {
   nearestDropDy: number;
   wallX: number;
   wallY: number;
+  /** Lateral evasion vector perpendicular to incoming enemy projectile trajectories */
+  bulletDodgeX: number;
+  bulletDodgeY: number;
+  /** True when an enemy projectile is projected to hit player within 0.25s */
+  imminentBulletHit: boolean;
 }
+
+const BULLET_EVADE_HORIZON_SEC = 0.85;
+const BULLET_DASH_HORIZON_SEC = 0.25;
 
 function createEmptyScan(): LocalScan {
   return {
@@ -75,6 +84,9 @@ function createEmptyScan(): LocalScan {
     nearestDropDy: 0,
     wallX: 0,
     wallY: 0,
+    bulletDodgeX: 0,
+    bulletDodgeY: 0,
+    imminentBulletHit: false,
   };
 }
 
@@ -176,19 +188,75 @@ function scanArena(
     wallY -= f * f * 2.4;
   }
 
+  // Single-pass enemy projectile lateral evasion & 0.25s imminent-impact detection
+  let bulletDodgeX = 0;
+  let bulletDodgeY = 0;
+  let imminentBulletHit = false;
+  const projectiles = snap.projectiles;
+  const centerX = snap.arena.width * 0.5;
+  const centerY = snap.arena.height * 0.5;
+
+  for (let i = 0; i < projectiles.length; i++) {
+    const proj = projectiles[i];
+    if (proj.owner !== 'enemy') continue;
+    const vx = proj.vx;
+    const vy = proj.vy;
+    const vSq = vx * vx + vy * vy;
+    if (vSq <= 1e-4) continue;
+
+    const rx = px - proj.x;
+    const ry = py - proj.y;
+    const tClosest = (rx * vx + ry * vy) / vSq;
+    if (tClosest < -0.02 || tClosest > BULLET_EVADE_HORIZON_SEC) continue;
+
+    const tClamped = tClosest < 0 ? 0 : tClosest;
+    const perpX = rx - vx * tClamped;
+    const perpY = ry - vy * tClamped;
+    const perpDist = Math.hypot(perpX, perpY);
+    const hitRadius = p.radius + proj.radius + 4;
+    const evadeBand = hitRadius + 32;
+    if (perpDist >= evadeBand) continue;
+
+    // Lateral unit normal perpendicular to projectile velocity
+    const vLen = Math.sqrt(vSq);
+    let nx = -vy / vLen;
+    let ny = vx / vLen;
+    const sideDot =
+      perpDist > 1e-3
+        ? perpX * nx + perpY * ny
+        : (centerX - px) * nx + (centerY - py) * ny;
+    if (sideDot < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const timeUrgency = 1 - tClamped / BULLET_EVADE_HORIZON_SEC;
+    const distUrgency = 1 - perpDist / evadeBand;
+    const weight = (0.4 + 1.6 * timeUrgency) * distUrgency;
+    bulletDodgeX += nx * weight;
+    bulletDodgeY += ny * weight;
+
+    if (tClamped <= BULLET_DASH_HORIZON_SEC && perpDist <= hitRadius) {
+      imminentBulletHit = true;
+    }
+  }
+
   out.nearestEnemyDist = nearestEnemyDistSq < Infinity ? Math.sqrt(nearestEnemyDistSq) : Infinity;
   out.nearestEnemyDx = nearestEnemyDx;
   out.nearestEnemyDy = nearestEnemyDy;
   out.threatX = threatX;
   out.threatY = threatY;
-  out.enemyCentroidX = aliveCount > 0 ? sumEx / aliveCount : snap.arena.width * 0.5;
-  out.enemyCentroidY = aliveCount > 0 ? sumEy / aliveCount : snap.arena.height * 0.5;
+  out.enemyCentroidX = aliveCount > 0 ? sumEx / aliveCount : centerX;
+  out.enemyCentroidY = aliveCount > 0 ? sumEy / aliveCount : centerY;
   out.enemyCount = aliveCount;
   out.nearestDropDist = nearestDropDistSq < Infinity ? Math.sqrt(nearestDropDistSq) : Infinity;
   out.nearestDropDx = nearestDropDx;
   out.nearestDropDy = nearestDropDy;
   out.wallX = wallX;
   out.wallY = wallY;
+  out.bulletDodgeX = bulletDodgeX;
+  out.bulletDodgeY = bulletDodgeY;
+  out.imminentBulletHit = imminentBulletHit;
   return out;
 }
 
@@ -431,7 +499,7 @@ function maybeCastSpell(
   if (hand.length === 0) {
     return undefined;
   }
-  const handLimit = snap.player.stats.handLimit;
+  const handLimit = snap.cards.handLimit;
   const key = buildCastCacheKey(hand, handLimit, minHandType, urgentCast);
   if (cache.key === key) {
     return cache.indices;
@@ -510,9 +578,13 @@ export class KiteBotPolicy implements BotPolicy {
       sy += s.nearestDropDy * invD * 0.85;
     }
 
+    // Lateral sidestep away from incoming enemy projectiles
+    sx += s.bulletDodgeX * 2.4;
+    sy += s.bulletDodgeY * 2.4;
+
     const dir = normalizePair(sx, sy);
     const dash =
-      s.nearestEnemyDist < 90 &&
+      (s.nearestEnemyDist < 90 || s.imminentBulletHit) &&
       p.dashCharges > 0 &&
       p.dashActiveTimer <= 0;
 
@@ -592,11 +664,15 @@ export class AggressiveBotPolicy implements BotPolicy {
       sy += s.nearestDropDy * invD * dropWeight;
     }
 
+    sx += s.bulletDodgeX * 1.9;
+    sy += s.bulletDodgeY * 1.9;
+
     const dir = normalizePair(sx, sy);
     const canDash = p.dashCharges > 0 && p.dashActiveTimer <= 0;
     const dash =
       canDash &&
-      ((hasSweepDrop && s.nearestDropDist > 45) ||
+      (s.imminentBulletHit ||
+        (hasSweepDrop && s.nearestDropDist > 45) ||
         s.nearestEnemyDist < 72 ||
         (s.nearestEnemyDist < Infinity &&
           s.nearestEnemyDist > 130 &&
@@ -675,9 +751,13 @@ export class CautiousBotPolicy implements BotPolicy {
       sy += s.nearestDropDy * invD * 0.7;
     }
 
+    // Strong lateral sidestep away from incoming enemy projectiles
+    sx += s.bulletDodgeX * 2.8;
+    sy += s.bulletDodgeY * 2.8;
+
     const dir = normalizePair(sx, sy);
     const dash =
-      s.nearestEnemyDist < 65 &&
+      (s.nearestEnemyDist < 65 || s.imminentBulletHit) &&
       p.dashCharges > 0 &&
       p.dashActiveTimer <= 0;
 
@@ -755,9 +835,13 @@ function computeBalancedKiteSteering(
     sy += s.nearestDropDy * invD * 0.9;
   }
 
+  // Lateral sidestep perpendicular to incoming enemy projectiles (e.g. paper_kite / night_watchman / bosses)
+  sx += s.bulletDodgeX * 2.5;
+  sy += s.bulletDodgeY * 2.5;
+
   const dir = normalizePair(sx, sy);
   const dash =
-    s.nearestEnemyDist < 85 &&
+    (s.nearestEnemyDist < 85 || s.imminentBulletHit) &&
     p.dashCharges > 0 &&
     p.dashActiveTimer <= 0;
   return { moveX: dir.moveX, moveY: dir.moveY, dash, nextOrbitSign };
@@ -825,8 +909,7 @@ export class PatientBotPolicy implements BotPolicy {
     const n = hand.length;
     if (n === 0) return undefined;
 
-    const p = snap.player;
-    const handLimit = p.stats.handLimit;
+    const handLimit = snap.cards.handLimit;
     const crisis = isGenuineCrisis(snap, s);
     const nearPressure = s.nearestEnemyDist < 95;
     const modeFlag =
@@ -905,6 +988,8 @@ export interface ShopPassResult {
   readonly inkSpent: number;
   readonly wicksAcquired: number;
   readonly weaponsBought: number;
+  readonly weaponMerges: number;
+  readonly weaponsPurchasedIds: readonly WeaponId[];
   readonly itemsBought: number;
   readonly manualsBought: number;
   readonly cardsAdded: number;
@@ -954,10 +1039,25 @@ function scoreShelfItemForBot(
         (w) => w.id === item.weaponId && w.tier === item.tier && w.tier < 4,
       );
       if (canMerge) {
-        return policyName === 'aggressive' ? 96 : 86;
+        const tierBonus = (item.tier - 1) * 6;
+        return (policyName === 'aggressive' ? 96 : 90) + tierBonus;
       }
       if (player.weapons.length >= player.maxWeaponSlots) return -1;
-      return policyName === 'aggressive' ? 68 : policyName === 'kite' ? 54 : 44;
+      // Actively fill weapon slots across all 8 weapon kinds (no single-weapon bias),
+      // encouraging diverse loadouts early and merge candidates once 3+ distinct kinds are equipped.
+      const distinctKinds = new Set(player.weapons.map((w) => w.id));
+      const ownsKind = distinctKinds.has(item.weaponId);
+      const base =
+        player.weapons.length < 4
+          ? policyName === 'aggressive'
+            ? 78
+            : 74
+          : policyName === 'aggressive'
+            ? 72
+            : 68;
+      const diversityBonus = !ownsKind && distinctKinds.size < 4 ? 6 : ownsKind ? 4 : 0;
+      const tierBonus = (item.tier - 1) * 5;
+      return base + diversityBonus + tierBonus;
     }
     case 'manual': {
       const base = FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
@@ -991,6 +1091,8 @@ export function runGreedyNightShop(
   let inkSpent = 0;
   let wicksAcquired = 0;
   let weaponsBought = 0;
+  let weaponMerges = 0;
+  const weaponsPurchasedIds: WeaponId[] = [];
   let itemsBought = 0;
   let manualsBought = 0;
   let cardsAdded = 0;
@@ -1040,6 +1142,10 @@ export function runGreedyNightShop(
           break;
         case 'weapon':
           weaponsBought += 1;
+          weaponsPurchasedIds.push(buyRes.purchased.weaponId);
+          if (buyRes.mergedToTier !== undefined) {
+            weaponMerges += 1;
+          }
           break;
         case 'item':
           itemsBought += 1;
@@ -1113,6 +1219,8 @@ export function runGreedyNightShop(
     inkSpent,
     wicksAcquired,
     weaponsBought,
+    weaponMerges,
+    weaponsPurchasedIds,
     itemsBought,
     manualsBought,
     cardsAdded,

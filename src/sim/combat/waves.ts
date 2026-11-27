@@ -1,0 +1,353 @@
+import { MAX_NIGHTS, type EnemyAffix, type EnemyId, type Rng } from '../contracts';
+import { ALL_ENEMY_AFFIXES, getNightDurationSec } from './stats';
+
+export const MAX_ACTIVE_ENEMIES = 500;
+
+export interface WeightedEnemyEntry {
+  readonly kind: EnemyId;
+  readonly weight: number;
+  /** Minimum normalized night progress [0..1] before this enemy enters the pool */
+  readonly minProgress?: number;
+}
+
+export interface VanguardSpawnSpec {
+  readonly triggerProgress: number;
+  readonly kind: EnemyId;
+  readonly affixes: readonly EnemyAffix[];
+  readonly hpMult: number;
+}
+
+export interface NightWaveSpec {
+  readonly night: number;
+  readonly isBossNight: boolean;
+  readonly durationSec: number;
+  readonly maxActiveEnemies: number;
+  readonly spawnIntervalStart: number;
+  readonly spawnIntervalEnd: number;
+  readonly minPackSize: number;
+  readonly maxPackSize: number;
+  readonly eliteChance: number;
+  readonly maxAffixes: number;
+  readonly enemyPool: readonly WeightedEnemyEntry[];
+  readonly vanguards: readonly VanguardSpawnSpec[];
+}
+
+export interface WaveSpawnBatch {
+  readonly kind: EnemyId;
+  readonly count: number;
+  readonly elite: boolean;
+  readonly affixes: EnemyAffix[];
+  readonly isFormation: boolean;
+  readonly nextIntervalSec: number;
+}
+
+export function isBossNightNumber(night: number): boolean {
+  return night === 7 || night === 14 || night === 20;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Deterministic 20-night progressive Wave Director spec (M1.2c difficulty calibration):
+ * - Night 1: friendly onboarding (ink_spirit + late-half 3-crow V-packs)
+ * - Night 2: + paper_kite crossfire ramp
+ * - Night 3: + talisman_doll & lantern_ghost (impatient spam starts bleeding out!)
+ * - Night 4: + shadow_umbrella & steady elites (punishes unfocused low-tier single-target spam)
+ * - Night 5: + inkstone_golem (patient builds begin feeling genuine survival pressure)
+ * - Night 6: + night_watchman haste packs (full 8-species roster before Boss Night 7!)
+ * - Nights 7 / 14 / 20: Boss Nights with high-HP barrage-firing Elite Vanguard Commanders
+ * - Nights 8–20: tight spawn cadence, dual-affix elites & horde scaling capped <= MAX_ACTIVE_ENEMIES (500)
+ */
+export function getNightWaveSpec(nightInput: number): NightWaveSpec {
+  const night = clamp(Math.floor(nightInput), 1, MAX_NIGHTS);
+  const isBossNight = isBossNightNumber(night);
+  const durationSec = getNightDurationSec(night);
+  const maxActiveEnemies = Math.min(MAX_ACTIVE_ENEMIES, 100 + (night - 1) * 28);
+
+  const pool: WeightedEnemyEntry[] = [];
+  let spawnIntervalStart: number;
+  let spawnIntervalEnd: number;
+  let minPackSize: number;
+  let maxPackSize: number;
+  let eliteChance = 0;
+  let maxAffixes = 0;
+
+  if (night === 1) {
+    // Keep Night 1 welcoming and faithful to M0/M1 onboarding baseline
+    pool.push(
+      { kind: 'ink_spirit', weight: 82 },
+      { kind: 'crow_flock', weight: 18, minProgress: 0.45 },
+    );
+    spawnIntervalStart = 1.1;
+    spawnIntervalEnd = 0.5;
+    minPackSize = 1;
+    maxPackSize = 2;
+  } else if (night === 2) {
+    pool.push(
+      { kind: 'ink_spirit', weight: 46 },
+      { kind: 'paper_kite', weight: 30 },
+      { kind: 'crow_flock', weight: 24, minProgress: 0.18 },
+    );
+    spawnIntervalStart = 0.86;
+    spawnIntervalEnd = 0.35;
+    minPackSize = 2;
+    maxPackSize = 3;
+  } else if (night === 3) {
+    pool.push(
+      { kind: 'ink_spirit', weight: 18 },
+      { kind: 'paper_kite', weight: 24 },
+      { kind: 'lantern_ghost', weight: 22, minProgress: 0.05 },
+      { kind: 'talisman_doll', weight: 17 },
+      { kind: 'crow_flock', weight: 19, minProgress: 0.08 },
+    );
+    spawnIntervalStart = 0.67;
+    spawnIntervalEnd = 0.26;
+    minPackSize = 2;
+    maxPackSize = 4;
+  } else if (night === 4) {
+    pool.push(
+      { kind: 'ink_spirit', weight: 13 },
+      { kind: 'paper_kite', weight: 20 },
+      { kind: 'lantern_ghost', weight: 20 },
+      { kind: 'talisman_doll', weight: 15 },
+      { kind: 'shadow_umbrella', weight: 16 },
+      { kind: 'crow_flock', weight: 16 },
+    );
+    spawnIntervalStart = 0.58;
+    spawnIntervalEnd = 0.22;
+    minPackSize = 2;
+    maxPackSize = 4;
+    eliteChance = 0.14;
+    maxAffixes = 1;
+  } else if (night === 5) {
+    pool.push(
+      { kind: 'ink_spirit', weight: 12 },
+      { kind: 'paper_kite', weight: 16 },
+      { kind: 'lantern_ghost', weight: 17 },
+      { kind: 'talisman_doll', weight: 14 },
+      { kind: 'shadow_umbrella', weight: 15 },
+      { kind: 'inkstone_golem', weight: 14, minProgress: 0.05 },
+      { kind: 'crow_flock', weight: 12 },
+    );
+    spawnIntervalStart = 0.54;
+    spawnIntervalEnd = 0.21;
+    minPackSize = 3;
+    maxPackSize = 5;
+    eliteChance = 0.15;
+    maxAffixes = 1;
+  } else {
+    // Nights 6..20: full 8-species tactical war with playable, kiteable late-game pressure
+    const lateShift = clamp((night - 6) / 14, 0, 1);
+    pool.push(
+      { kind: 'ink_spirit', weight: Math.round(14 - lateShift * 6) },
+      { kind: 'paper_kite', weight: Math.round(13 + lateShift * 2) },
+      { kind: 'talisman_doll', weight: 12 },
+      { kind: 'lantern_ghost', weight: Math.round(14 + lateShift * 2) },
+      { kind: 'shadow_umbrella', weight: Math.round(13 + lateShift * 2) },
+      { kind: 'inkstone_golem', weight: Math.round(11 + lateShift * 4) },
+      { kind: 'night_watchman', weight: Math.round(11 + lateShift * 2) },
+      { kind: 'crow_flock', weight: Math.round(12 - lateShift * 2) },
+    );
+
+    spawnIntervalStart = Math.max(0.3, 0.5 - lateShift * 0.2);
+    spawnIntervalEnd = Math.max(0.15, 0.2 - lateShift * 0.05);
+    minPackSize = night >= 14 ? 4 : 3;
+    maxPackSize = Math.min(6, 5 + (night >= 12 ? 1 : 0));
+    eliteChance = clamp(
+      0.16 + (night - 6) * 0.011 + (isBossNight ? 0.03 : 0),
+      0.16,
+      0.32,
+    );
+    maxAffixes = night >= 8 || isBossNight ? 2 : 1;
+  }
+
+  // Boss-night Vanguard Commanders (high-HP multi-affix barrage leaders until M2 Bosses arrive)
+  const vanguards: VanguardSpawnSpec[] = [];
+  if (night === 7) {
+    vanguards.push(
+      {
+        triggerProgress: 0.22,
+        kind: 'inkstone_golem',
+        affixes: ['resilient', 'reflecting'],
+        hpMult: 2.8,
+      },
+      {
+        triggerProgress: 0.58,
+        kind: 'shadow_umbrella',
+        affixes: ['swift', 'reflecting'],
+        hpMult: 2.3,
+      },
+    );
+  } else if (night === 14) {
+    vanguards.push(
+      {
+        triggerProgress: 0.18,
+        kind: 'shadow_umbrella',
+        affixes: ['swift', 'reflecting'],
+        hpMult: 3.1,
+      },
+      {
+        triggerProgress: 0.55,
+        kind: 'inkstone_golem',
+        affixes: ['resilient', 'splitting'],
+        hpMult: 3.5,
+      },
+    );
+  } else if (night === 20) {
+    vanguards.push(
+      {
+        triggerProgress: 0.14,
+        kind: 'night_watchman',
+        affixes: ['swift', 'reflecting'],
+        hpMult: 3.6,
+      },
+      {
+        triggerProgress: 0.44,
+        kind: 'shadow_umbrella',
+        affixes: ['resilient', 'reflecting'],
+        hpMult: 4.0,
+      },
+      {
+        triggerProgress: 0.7,
+        kind: 'inkstone_golem',
+        affixes: ['resilient', 'swift'],
+        hpMult: 4.5,
+      },
+    );
+  }
+
+  return {
+    night,
+    isBossNight,
+    durationSec,
+    maxActiveEnemies,
+    spawnIntervalStart,
+    spawnIntervalEnd,
+    minPackSize,
+    maxPackSize,
+    eliteChance,
+    maxAffixes,
+    enemyPool: pool,
+    vanguards,
+  };
+}
+
+/** Deterministically select 1..count distinct affixes appropriate for the enemy kind. */
+export function rollEliteAffixes(
+  kind: EnemyId,
+  maxAffixes: number,
+  rng: Rng,
+): EnemyAffix[] {
+  const targetCount = Math.max(1, Math.min(2, Math.floor(maxAffixes)));
+  const available: EnemyAffix[] = [];
+  for (let i = 0; i < ALL_ENEMY_AFFIXES.length; i++) {
+    const a = ALL_ENEMY_AFFIXES[i];
+    if (kind === 'talisman_doll' && a === 'splitting') continue;
+    available.push(a);
+  }
+
+  const picked: EnemyAffix[] = [];
+  for (let i = 0; i < targetCount && available.length > 0; i++) {
+    const idx = rng.nextInt(0, available.length - 1);
+    picked.push(available[idx]);
+    available.splice(idx, 1);
+  }
+  return picked;
+}
+
+/** Pick the next deterministic enemy spawn batch and inter-spawn interval for the active night. */
+export function pickWaveSpawnBatch(
+  spec: NightWaveSpec,
+  progress: number,
+  activeEnemyCount: number,
+  rng: Rng,
+): WaveSpawnBatch | null {
+  const p = clamp(progress, 0, 1);
+  const nextIntervalSec =
+    spec.spawnIntervalStart + (spec.spawnIntervalEnd - spec.spawnIntervalStart) * p;
+
+  const slotsLeft = spec.maxActiveEnemies - activeEnemyCount;
+  if (slotsLeft <= 0) {
+    return null;
+  }
+
+  let totalWeight = 0;
+  for (let i = 0; i < spec.enemyPool.length; i++) {
+    const entry = spec.enemyPool[i];
+    if (entry.minProgress !== undefined && p < entry.minProgress) continue;
+    totalWeight += entry.weight;
+  }
+
+  let kind: EnemyId = 'ink_spirit';
+  if (totalWeight > 0) {
+    let roll = rng.next() * totalWeight;
+    for (let i = 0; i < spec.enemyPool.length; i++) {
+      const entry = spec.enemyPool[i];
+      if (entry.minProgress !== undefined && p < entry.minProgress) continue;
+      roll -= entry.weight;
+      if (roll <= 0) {
+        kind = entry.kind;
+        break;
+      }
+    }
+  }
+
+  // Crow flocks always arrive in cohesive 3-5 bird V-formations
+  if (kind === 'crow_flock') {
+    const desiredFlock =
+      spec.night <= 1
+        ? 3
+        : spec.night <= 4
+          ? rng.nextInt(3, 4)
+          : rng.nextInt(4, 5);
+    const count = Math.min(desiredFlock, slotsLeft);
+    return {
+      kind,
+      count,
+      elite: false,
+      affixes: [],
+      isFormation: true,
+      nextIntervalSec,
+    };
+  }
+
+  // Elite roll (starts reliably at Night 4+ from early-mid wave onward)
+  const canElite = spec.eliteChance > 0 && p >= 0.08;
+  if (canElite && rng.chance(spec.eliteChance)) {
+    const affixCount =
+      spec.maxAffixes >= 2 &&
+      rng.chance(clamp(0.32 + (spec.night - 7) * 0.05, 0.32, 0.85))
+        ? 2
+        : 1;
+    const affixes = rollEliteAffixes(kind, affixCount, rng);
+    return {
+      kind,
+      count: 1,
+      elite: true,
+      affixes,
+      isFormation: false,
+      nextIntervalSec,
+    };
+  }
+
+  let desiredPack = spec.minPackSize;
+  if (kind === 'inkstone_golem' || kind === 'night_watchman') {
+    desiredPack = spec.night >= 9 && rng.chance(0.4) ? 2 : 1;
+  } else {
+    const extraSpan = Math.max(0, spec.maxPackSize - spec.minPackSize);
+    if (extraSpan > 0 && p > 0.15 && rng.chance(0.38 + p * 0.48)) {
+      desiredPack = spec.minPackSize + rng.nextInt(1, extraSpan);
+    }
+  }
+
+  return {
+    kind,
+    count: Math.min(Math.max(1, desiredPack), slotsLeft),
+    elite: false,
+    affixes: [],
+    isFormation: false,
+    nextIntervalSec,
+  };
+}
