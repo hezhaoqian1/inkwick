@@ -9,6 +9,7 @@ import {
   InkSealBurnEffect,
   InkSealTriggerReason,
   MAX_WICK_SLOTS,
+  ScoreBreakdown,
   ScoreStep,
   ScoringContext,
   ScoringResult,
@@ -46,18 +47,18 @@ export const INK_SEAL_BURST_CHIPS = 35;
 /** 墨封触发额外摸牌数 */
 export const INK_SEAL_BONUS_DRAWS = 1;
 
-/** 内置兜底牌型基础数值表（当 context.handStatsTable 未传入时使用） */
+/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐） */
 export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
-  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 8, multPerLevel: 1 },
-  pair: { handType: 'pair', baseChips: 14, baseMult: 2, chipsPerLevel: 12, multPerLevel: 1 },
-  two_pair: { handType: 'two_pair', baseChips: 24, baseMult: 2, chipsPerLevel: 16, multPerLevel: 1 },
-  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 32, baseMult: 3, chipsPerLevel: 18, multPerLevel: 2 },
-  straight: { handType: 'straight', baseChips: 36, baseMult: 4, chipsPerLevel: 24, multPerLevel: 2 },
-  flush: { handType: 'flush', baseChips: 40, baseMult: 4, chipsPerLevel: 20, multPerLevel: 2 },
-  full_house: { handType: 'full_house', baseChips: 48, baseMult: 5, chipsPerLevel: 24, multPerLevel: 3 },
-  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 64, baseMult: 7, chipsPerLevel: 28, multPerLevel: 3 },
-  straight_flush: { handType: 'straight_flush', baseChips: 100, baseMult: 8, chipsPerLevel: 40, multPerLevel: 4 },
-  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 120, baseMult: 10, chipsPerLevel: 45, multPerLevel: 4 },
+  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1 },
+  pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 16, multPerLevel: 1 },
+  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 22, multPerLevel: 2 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 24, multPerLevel: 2 },
+  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 18, multPerLevel: 2 },
+  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 28, multPerLevel: 3 },
+  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 30, multPerLevel: 3 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 35, multPerLevel: 4 },
+  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 45, multPerLevel: 5 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 50, multPerLevel: 6 },
 };
 
 interface MutableSpellModifiers {
@@ -984,4 +985,52 @@ export function scoreHand(
     activeSectBonuses,
     inkSealEffects,
   };
+}
+
+/**
+ * 将一次施放的计分流水格式化为紧凑易读的纯文本（供调试日志、无头模拟器与 CLI 沙盒使用）。
+ */
+export function formatScoreBreakdown(result: ScoreBreakdown): string {
+  const spellTag = result.fusionType
+    ? `fusion:${result.fusionType} (主:${result.primaryElement})`
+    : `element:${result.primaryElement}`;
+
+  const extras: string[] = [];
+  if (result.retriggerCount > 0) {
+    extras.push(`额外施放+${result.retriggerCount}`);
+  }
+  if (result.bonusDrawCount > 0) {
+    extras.push(`补摸+${result.bonusDrawCount}`);
+  }
+  if (result.shatteredCardIds.length > 0) {
+    extras.push(`碎裂:${result.shatteredCardIds.join(',')}`);
+  }
+  const extraSuffix = extras.length > 0 ? ` | ${extras.join(' ')}` : '';
+
+  const lines: string[] = [
+    `[${result.handType}] ${spellTag} => ${result.finalChips} × ${result.finalMult} = ${result.finalScore}${extraSuffix}`,
+  ];
+
+  for (let i = 0; i < result.steps.length; i++) {
+    const step = result.steps[i]!;
+    const deltas: string[] = [];
+    if (step.chipsDelta !== undefined) {
+      deltas.push(`${step.chipsDelta >= 0 ? '+' : ''}${step.chipsDelta}筹`);
+    }
+    if (step.multDelta !== undefined) {
+      deltas.push(`${step.multDelta >= 0 ? '+' : ''}${step.multDelta}倍`);
+    }
+    if (step.xMult !== undefined) {
+      deltas.push(`×${step.xMult}倍`);
+    }
+
+    const deltaPart = deltas.length > 0 ? ` ${deltas.join(' ')}` : '';
+    const tail =
+      step.sourceType === 'status' && step.sourceId === 'final_multiply'
+        ? ` -> ${step.chipsAfter} × ${step.multAfter} = ${result.finalScore}`
+        : ` -> ${step.chipsAfter} × ${step.multAfter}`;
+    lines.push(`  ${i + 1}. [${step.sourceType}] ${step.label}:${deltaPart}${tail}`);
+  }
+
+  return lines.join('\n');
 }

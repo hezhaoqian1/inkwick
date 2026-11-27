@@ -6,6 +6,7 @@ import {
   DEFAULT_HAND_BASE_STATS,
   evaluateHand,
   evaluateInkSealBurn,
+  formatScoreBreakdown,
   getWickSects,
   GLAZE_MULT_FACTOR,
   GOLD_WAX_CHIPS,
@@ -28,6 +29,7 @@ import type {
   WickState,
 } from '../../src/sim/cards';
 import { ELEMENTS, HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
+import { HAND_BASE_STATS } from '../../src/data/hands';
 import { SeededRng } from '../../src/sim/core/rng';
 
 function makeCard(
@@ -419,13 +421,13 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
       heldCards: [],
       rng,
     });
-    // pair 基础: 14 筹码, 2 倍率
+    // pair 基础: 16 筹码, 2 倍率
     // c1 (ember 5): +5 筹, 余烬 +4 倍, 逆纸(奇) +15 筹
     // c2 (frost 5): +5 筹, 逆纸(奇) +15 筹
-    // 总计: chips = 14 + 5 + 15 + 5 + 15 = 54, mult = 2 + 4 = 6, score = 324
-    expect(res1.finalChips).toBe(54);
+    // 总计: chips = 16 + 5 + 15 + 5 + 15 = 56, mult = 2 + 4 = 6, score = 336
+    expect(res1.finalChips).toBe(56);
     expect(res1.finalMult).toBe(6);
-    expect(res1.finalScore).toBe(324);
+    expect(res1.finalScore).toBe(336);
     assertStepsReplayConsistent(res1);
 
     // 偶数点验证逆纸 -5 筹码
@@ -487,10 +489,10 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
       thunderChainsContext: 4,
       rng,
     });
-    // pair 基础: 14 筹, 2 倍; 两张 8 -> +16 筹; 拾遗 +7 倍 -> 9; 雷鸣 +40 筹 -> 70
-    expect(resCombo.finalChips).toBe(70);
+    // pair 基础: 16 筹, 2 倍; 两张 8 -> +16 筹; 拾遗 +7 倍 -> 9; 雷鸣 +40 筹 -> 72
+    expect(resCombo.finalChips).toBe(72);
     expect(resCombo.finalMult).toBe(9);
-    expect(resCombo.finalScore).toBe(630);
+    expect(resCombo.finalScore).toBe(648);
     expect(resCombo.extraCasts).toBe(1);
     expect(resCombo.retriggerCount).toBe(1);
     expect(resCombo.spellModifiers.frozenTargetDamageMult).toBeCloseTo(1.5, 6);
@@ -538,14 +540,14 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
       totalDeckSize: 40,
       rng: new SeededRng(77),
     });
-    // three_of_a_kind 基础: 32 筹, 3 倍
+    // three_of_a_kind 基础: 34 筹, 3 倍
     // g1 (ember 8, gold_wax): +8 筹, 焚书生 +4 筹, 金蜡 +30 筹 -> +42 筹
     // c1 (ember 8, cinnabar): +8 筹, 焚书生 +4 筹, 朱砂 +4 倍 -> +12 筹, mult=7
     // z1 (frost 8, glaze): +8 筹, 琉璃 ×1.5 -> mult = 10.5
-    // total chips = 32 + 42 + 12 + 8 = 94, mult = 10.5, score = Math.round(94 * 10.5) = 987
-    expect(res.finalChips).toBe(32 + 8 + 4 + GOLD_WAX_CHIPS + 8 + 4 + 8);
+    // total chips = 34 + 42 + 12 + 8 = 96, mult = 10.5, score = Math.round(96 * 10.5) = 1008
+    expect(res.finalChips).toBe(34 + 8 + 4 + GOLD_WAX_CHIPS + 8 + 4 + 8);
     expect(res.finalMult).toBe((3 + CINNABAR_MULT) * GLAZE_MULT_FACTOR);
-    expect(res.finalScore).toBe(987);
+    expect(res.finalScore).toBe(1008);
     assertStepsReplayConsistent(res);
   });
 
@@ -658,8 +660,8 @@ describe('scoring — 琉璃防死锁（全牌组 <= 5 免疫碎裂）与墨封�
       rng: new SeededRng(5),
     });
 
-    // pair 基础 14 + p1(7) + p2(7) + 2 张伴随墨封 (35 * 2 = 70) = 98 筹码, 2 倍
-    expect(res.finalChips).toBe(14 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
+    // pair 基础 16 + p1(7) + p2(7) + 2 张伴随墨封 (35 * 2 = 70) = 100 筹码, 2 倍
+    expect(res.finalChips).toBe(16 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
     expect(res.finalMult).toBe(2);
     expect(res.bonusDrawCount).toBe(INK_SEAL_BONUS_DRAWS * 2);
     expect(res.inkSealEffects).toHaveLength(2);
@@ -696,7 +698,7 @@ describe('scoring — 琉璃防死锁（全牌组 <= 5 免疫碎裂）与墨封�
       ],
       rng: new SeededRng(6),
     });
-    expect(resLimitedSpace.finalChips).toBe(14 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
+    expect(resLimitedSpace.finalChips).toBe(16 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
     expect(resLimitedSpace.bonusDrawCount).toBe(1);
     expect(resLimitedSpace.inkSealEffects.map((e) => e.drawCards)).toEqual([1, 0]);
     assertStepsReplayConsistent(resLimitedSpace);
@@ -758,9 +760,9 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       'ember:5',
       'frost:2',
     ]);
-    // two_pair 基础 24 筹, 2 倍; 牌点 5+5+8+8=26; 2霜 +35 筹 -> 85 筹; 5烬 (+16)*1.6 -> (2+16)*1.6=28.8 倍
-    expect(resDual.finalChips).toBe(24 + 26 + 35);
-    expect(resDual.finalMult).toBeCloseTo(28.8, 4);
+    // two_pair 基础 26 筹, 3 倍; 牌点 5+5+8+8=26; 2霜 +35 筹 -> 87 筹; 5烬 (+16)*1.6 -> (3+16)*1.6=30.4 倍
+    expect(resDual.finalChips).toBe(26 + 26 + 35);
+    expect(resDual.finalMult).toBeCloseTo(30.4, 4);
     expect(resDual.spellModifiers.burnDurationBonus).toBe(3);
     expect(resDual.spellModifiers.frozenTargetDamageMult).toBeCloseTo(1.2, 6);
     expect(resDual.steps.some((s) => s.sourceType === 'fusion' && s.sourceId === 'ember_frost')).toBe(
@@ -858,7 +860,7 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       heldCards: [],
       rng: new SeededRng(1),
     });
-    expect(resWrongFusion.finalMult).toBe(2); // 未触发 ×1.8
+    expect(resWrongFusion.finalMult).toBe(3); // two_pair 基础 3 倍，未触发 ×1.8
 
     const steamTwoPair = evaluateHand([
       makeCard('e4', 'ember', 4),
@@ -872,7 +874,7 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       heldCards: [],
       rng: new SeededRng(1),
     });
-    expect(resRightFusion.finalMult).toBeCloseTo(3.6, 4); // 2 * 1.8
+    expect(resRightFusion.finalMult).toBeCloseTo(5.4, 4); // 3 * 1.8
 
     // 2. scoringContainsElement：伴随弃置霜牌不白嫖，成牌含霜才触发
     const pairWithUnscoredFrost = evaluateHand([
@@ -928,6 +930,33 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
     });
     expect(resCapped.finalMult).toBe(3);
     assertStepsReplayConsistent(resCapped);
+  });
+
+  it('DEFAULT_HAND_BASE_STATS 与 src/data/hands.ts 数值 100% 一致，且 formatScoreBreakdown 输出可读流水', () => {
+    for (const ht of HAND_TYPES_ASCENDING) {
+      expect(DEFAULT_HAND_BASE_STATS[ht]).toEqual({
+        handType: HAND_BASE_STATS[ht].handType,
+        baseChips: HAND_BASE_STATS[ht].baseChips,
+        baseMult: HAND_BASE_STATS[ht].baseMult,
+        chipsPerLevel: HAND_BASE_STATS[ht].chipsPerLevel,
+        multPerLevel: HAND_BASE_STATS[ht].multPerLevel,
+      });
+    }
+
+    const res = scoreHand(
+      evaluateHand([makeCard('e5', 'ember', 5, 'gold_wax'), makeCard('f5', 'frost', 5, 'glaze')]),
+      {
+        wicks: [{ id: 'wick_ember_remnant', sect: 'ember', stacks: 0 }],
+        wickCatalog: TEST_WICK_CATALOG,
+        heldCards: [],
+        rng: new SeededRng(77),
+      },
+    );
+    const formatted = formatScoreBreakdown(res);
+    expect(formatted).toContain('[pair]');
+    expect(formatted).toContain('最终相乘');
+    expect(formatted).toContain(`= ${res.finalScore}`);
+    expect(formatted.split('\n').length).toBe(res.steps.length + 1);
   });
 
   it('防 Bug 红线：单件灯芯若 secondarySect === sect，严格去重只计 1 次，绝不计两次', () => {
