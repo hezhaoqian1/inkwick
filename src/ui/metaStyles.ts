@@ -78,13 +78,13 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-walker-card {
   position: relative;
+  overflow: hidden;
   cursor: pointer;
   text-align: left;
-  padding: 11px 12px;
+  padding: 11px 12px 11px 15px;
   border-radius: 8px;
   background: rgba(233, 225, 207, 0.05);
   border: 1.5px solid rgba(233, 225, 207, 0.2);
-  border-left: 4px solid var(--w-accent, ${UI_THEME.lanternWarm});
   color: ${UI_THEME.inkText};
   font-family: inherit;
   display: flex;
@@ -92,6 +92,16 @@ const INKWICK_META_UI_CSS = `
   justify-content: space-between;
   gap: 6px;
   transition: transform 130ms ease, border-color 130ms ease, background 130ms ease;
+}
+.iw-walker-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: var(--w-accent, ${UI_THEME.lanternWarm});
+  pointer-events: none;
 }
 .iw-walker-card:hover {
   background: rgba(233, 225, 207, 0.09);

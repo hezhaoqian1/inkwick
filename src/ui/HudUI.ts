@@ -87,8 +87,8 @@ export class HudUI {
     injectInkwickStyles(container.ownerDocument);
     const doc = container.ownerDocument;
 
-    // 1. 左上角：生命条 + 冲刺次数
-    const tl = createEl(doc, 'div', 'iw-panel iw-hud-tl');
+    // 1. 左上角：生命条 + 冲刺次数（浅色宣纸墨线）
+    const tl = createEl(doc, 'div', 'iw-paper-panel iw-hud-tl');
 
     const hpWrap = createEl(doc, 'div', 'iw-hp-wrap');
     const hpBar = createEl(doc, 'div', 'iw-hp-bar');
@@ -108,8 +108,8 @@ export class HudUI {
 
     tl.append(hpWrap, dashRow);
 
-    // 2. 右上角：第几夜/20、倒计时、墨滴数量 + 构筑速览
-    const tr = createEl(doc, 'div', 'iw-panel iw-hud-tr');
+    // 2. 右上角：第几夜/20、倒计时、墨滴数量 + 构筑速览（浅色宣纸墨线）
+    const tr = createEl(doc, 'div', 'iw-paper-panel iw-hud-tr');
 
     const nightRow = createEl(doc, 'div', 'iw-hud-night-row');
     const nightTitle = createEl(doc, 'div', 'iw-night-title');
@@ -134,8 +134,8 @@ export class HudUI {
 
     tr.append(nightRow, econRow, footer);
 
-    // 3. 2 秒构筑速览抽屉
-    const drawer = createEl(doc, 'div', 'iw-panel iw-build-drawer');
+    // 3. 2 秒构筑速览抽屉（宣纸卷轴）
+    const drawer = createEl(doc, 'div', 'iw-paper-panel iw-build-drawer');
 
     container.append(tl, tr, drawer);
 

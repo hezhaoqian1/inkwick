@@ -110,12 +110,17 @@ export class InkwickCombatOverlay {
   }
 
   /**
-   * 播放一次真实施放计分动画，并自动将每个 wick step 联动到顶部 5 槽灯芯栏脉冲点亮。
+   * 播放一次真实施放计分动画（§7 双通道联动）：
+   * - 默认在底部手牌正上方播放筹码×倍率逐项飞入与相乘爆开，绝不遮挡画面中央敌人；
+   * - 自动将每个 wick step 联动到顶部宣纸 5 槽灯芯栏脉冲由暗转亮；
+   * - 乘算爆开瞬间在玩家头顶 `anchor` 仅弹一个 0.8 秒上飘淡出的分级最终大字。
    */
   playScoreBreakdown(
     breakdown: ScoreBreakdown,
     options: {
       readonly anchor?: ScoreAnchorPoint;
+      readonly floatingAnchor?: ScoreAnchorPoint;
+      readonly placement?: 'above-hand' | 'above' | 'below';
       readonly callbacks?: ScoreAnimationCallbacks;
       readonly holdAfterBurstMs?: number;
     } = {},
@@ -123,6 +128,8 @@ export class InkwickCombatOverlay {
     this.scoreAnim.play(breakdown, {
       equippedWicks: this.latestWicks,
       anchor: options.anchor,
+      floatingAnchor: options.floatingAnchor,
+      placement: options.placement ?? 'above-hand',
       holdAfterBurstMs: options.holdAfterBurstMs,
       callbacks: {
         onStepTick: (frame, idx) => {
@@ -135,6 +142,11 @@ export class InkwickCombatOverlay {
         onComplete: options.callbacks?.onComplete,
       },
     });
+  }
+
+  /** 在玩家头顶单独弹出一个 0.8 秒上飘淡出的轻量化最终得分数字 */
+  playFloatingFinalScore(score: number, anchor?: ScoreAnchorPoint): void {
+    this.scoreAnim.playFloatingFinalScore(score, anchor);
   }
 
   destroy(): void {

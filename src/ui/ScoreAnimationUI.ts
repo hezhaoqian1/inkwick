@@ -7,7 +7,9 @@ import {
   renderElementSvg,
 } from './styles';
 import {
+  computeFloatingScoreTier,
   computeScoreAnimationPlan,
+  formatScoreStepLabel,
   type ScoreAnimationStepFrame,
 } from './viewModels';
 
@@ -24,14 +26,18 @@ export interface ScoreAnimationCallbacks {
   readonly onComplete?: (breakdown: ScoreBreakdown) => void;
 }
 
+export type ScoreAnimationPlacement = 'above-hand' | 'above' | 'below';
+
 /**
- * 宣纸墨印计分爆开动画组件（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 规范）：
- * - 支持传入玩家屏幕坐标 `anchor`，在玩家头顶弹出（自动防出界夹取），未传时退回顶中下方安全区
- * - 逐项飞入 `ScoreBreakdown.steps` 筹码/倍率并触发 `onStepTick`（同步点亮灯芯栏 & 上扬音高）
- * - 严格保证所有步进帧在最终印章前完成，总时长 ≤ 1.35s
+ * 宣纸墨印双通道计分动画组件（严格遵循 ART_UI_DIRECTION.md §7 v1.1 与纯 DOM API 规范）：
+ * 1. 手牌上方计分条（默认 `'above-hand'`）：筹码/倍率逐项飞入、同步从左到右点亮宣纸灯芯栏并相乘爆开，绝不遮挡画面中央敌人；
+ * 2. 玩家头顶轻量化最终数字（`playFloatingFinalScore`）：乘算爆开瞬间仅弹一个干净的大字最终总分，0.8 秒内轻盈上飘淡出，
+ *    分数越高字号越大、暖光越亮（<100 / 100–999 / 1,000–9,999 / 10,000+ 四档）；
+ * 3. 计分沙盒试播模式（`placement: 'below'`）：保持锚定在沙盒 5 槽灯芯栏正下方。
  */
 export class ScoreAnimationUI {
   private stageEl: HTMLDivElement | null = null;
+  private floatLayerEl: HTMLDivElement | null = null;
   private headerEl: HTMLDivElement | null = null;
   private chipsBoxEl: HTMLDivElement | null = null;
   private multBoxEl: HTMLDivElement | null = null;
@@ -40,6 +46,7 @@ export class ScoreAnimationUI {
   private subtagsEl: HTMLDivElement | null = null;
 
   private readonly timers = new Set<number>();
+  private readonly floatTimers = new Set<number>();
 
   mount(container: HTMLElement): void {
     this.destroy();
@@ -62,9 +69,12 @@ export class ScoreAnimationUI {
 
     card.append(header, eq, flyZone, finalStamp, subtags);
     stage.appendChild(card);
-    container.appendChild(stage);
+
+    const floatLayer = createEl(doc, 'div', 'iw-score-float-layer');
+    container.append(stage, floatLayer);
 
     this.stageEl = stage;
+    this.floatLayerEl = floatLayer;
     this.headerEl = header;
     this.chipsBoxEl = chipsBox;
     this.multBoxEl = multBox;
@@ -73,13 +83,60 @@ export class ScoreAnimationUI {
     this.subtagsEl = subtags;
   }
 
+  /**
+   * 在玩家头顶轻量化弹出最终总分数字（仅文字，无底框，0.8 秒上飘淡出；分数越高字越大越亮）。
+   */
+  playFloatingFinalScore(score: number, anchor?: ScoreAnchorPoint): void {
+    if (!this.floatLayerEl) return;
+    const doc = this.floatLayerEl.ownerDocument;
+    const win = doc.defaultView;
+
+    const spec = computeFloatingScoreTier(score);
+    const el = createEl(
+      doc,
+      'div',
+      `iw-floating-final-score tier-${spec.tier}`,
+      spec.displayText,
+    );
+    el.style.fontSize = `${spec.fontSizePx}px`;
+    el.style.color = spec.color;
+
+    if (anchor && win) {
+      const clampedX = Math.max(90, Math.min(win.innerWidth - 90, anchor.x));
+      const clampedY = Math.max(88, Math.min(win.innerHeight - 180, anchor.y - 24));
+      el.style.left = `${Math.round(clampedX)}px`;
+      el.style.top = `${Math.round(clampedY)}px`;
+    } else if (win) {
+      el.style.left = `${Math.round(win.innerWidth / 2)}px`;
+      el.style.top = `${Math.round(win.innerHeight * 0.42)}px`;
+    } else {
+      el.style.left = '50%';
+      el.style.top = '42%';
+    }
+
+    this.floatLayerEl.appendChild(el);
+
+    if (win) {
+      const t = win.setTimeout(() => {
+        this.floatTimers.delete(t);
+        el.remove();
+      }, spec.durationMs + 40);
+      this.floatTimers.add(t);
+    }
+  }
+
   play(
     breakdown: ScoreBreakdown,
     options: {
       readonly equippedWicks?: readonly WickState[];
+      /** 玩家头顶坐标（`'above-hand'` 模式下用于头顶轻量化最终数字弹出；`'above'`/`'below'` 模式下用于锚定计分卡） */
       readonly anchor?: ScoreAnchorPoint;
-      /** 'above' 弹在锚点上方（战斗玩家头顶）；'below' 弹在锚点下方（如沙盒灯芯栏正下方） */
-      readonly placement?: 'above' | 'below';
+      /** 可选独立指定头顶最终数字坐标（默认回退至 `anchor`） */
+      readonly floatingAnchor?: ScoreAnchorPoint;
+      /** 默认 `'above-hand'`（贴合手牌正上方不挡敌人）；沙盒试播用 `'below'` */
+      readonly placement?: ScoreAnimationPlacement;
+      /** 是否在乘算爆开瞬间自动在玩家头顶弹最终大字（`'above-hand'` 默认 true，`'below'` 默认 false） */
+      readonly emitOverheadNumber?: boolean;
       readonly callbacks?: ScoreAnimationCallbacks;
       /** 最终印章停留后自动淡出时间（毫秒，默认 780ms） */
       readonly holdAfterBurstMs?: number;
@@ -101,10 +158,21 @@ export class ScoreAnimationUI {
     const win = doc.defaultView;
     this.clearTimers();
 
-    this.stageEl.classList.remove('is-anchored', 'is-anchored-below');
-    if (options.anchor && win) {
+    const placement: ScoreAnimationPlacement = options.placement ?? 'above-hand';
+    const shouldEmitOverhead =
+      options.emitOverheadNumber ?? (placement === 'above-hand');
+    const overheadAnchor = options.floatingAnchor ?? options.anchor;
+
+    this.stageEl.classList.remove('is-anchored', 'is-anchored-below', 'is-above-hand');
+    this.stageEl.style.left = '';
+    this.stageEl.style.top = '';
+    this.stageEl.style.bottom = '';
+
+    if (placement === 'above-hand') {
+      this.stageEl.classList.add('is-above-hand');
+    } else if (options.anchor && win) {
       const clampedX = Math.max(170, Math.min(win.innerWidth - 170, options.anchor.x));
-      if (options.placement === 'below') {
+      if (placement === 'below') {
         const clampedY = Math.max(120, Math.min(win.innerHeight - 190, options.anchor.y));
         this.stageEl.classList.add('is-anchored-below');
         this.stageEl.style.left = `${Math.round(clampedX)}px`;
@@ -148,7 +216,7 @@ export class ScoreAnimationUI {
     const plan = computeScoreAnimationPlan(breakdown, options.equippedWicks ?? []);
 
     if (!win) {
-      this.applyFinalBurst(breakdown, options.callbacks);
+      this.applyFinalBurst(breakdown, shouldEmitOverhead, overheadAnchor, options.callbacks);
       return;
     }
 
@@ -163,7 +231,7 @@ export class ScoreAnimationUI {
 
     const burstTimer = win.setTimeout(() => {
       this.timers.delete(burstTimer);
-      this.applyFinalBurst(breakdown, options.callbacks);
+      this.applyFinalBurst(breakdown, shouldEmitOverhead, overheadAnchor, options.callbacks);
     }, plan.finalStampDelayMs);
     this.timers.add(burstTimer);
 
@@ -195,17 +263,22 @@ export class ScoreAnimationUI {
       this.popBox(this.multBoxEl);
     }
 
+    const displayLabel = formatScoreStepLabel(step);
+    const pillText =
+      frame.badgeText === displayLabel ? displayLabel : `${displayLabel} ${frame.badgeText}`;
     const pill = createEl(
       this.flyZoneEl.ownerDocument,
       'div',
       `iw-score-fly-pill tone-${frame.tone}`,
-      `${step.label} ${frame.badgeText}`,
+      pillText,
     );
     this.flyZoneEl.replaceChildren(pill);
   }
 
   private applyFinalBurst(
     breakdown: ScoreBreakdown,
+    shouldEmitOverhead: boolean,
+    overheadAnchor?: ScoreAnchorPoint,
     callbacks?: ScoreAnimationCallbacks,
   ): void {
     if (!this.chipsBoxEl || !this.multBoxEl || !this.finalStampEl || !this.subtagsEl) return;
@@ -216,7 +289,7 @@ export class ScoreAnimationUI {
     this.popBox(this.chipsBoxEl);
     this.popBox(this.multBoxEl);
 
-    this.finalStampEl.textContent = `${breakdown.finalScore}`;
+    this.finalStampEl.textContent = `${breakdown.finalScore.toLocaleString('en-US')}`;
     this.finalStampEl.classList.remove('is-visible');
     void this.finalStampEl.offsetWidth;
     this.finalStampEl.classList.add('is-visible');
@@ -238,6 +311,10 @@ export class ScoreAnimationUI {
     this.subtagsEl.replaceChildren(
       ...tags.map((tag) => createEl(doc, 'span', 'iw-score-subtag', tag)),
     );
+
+    if (shouldEmitOverhead) {
+      this.playFloatingFinalScore(breakdown.finalScore, overheadAnchor);
+    }
 
     callbacks?.onFinalBurst?.(breakdown);
   }
@@ -264,10 +341,23 @@ export class ScoreAnimationUI {
     this.timers.clear();
   }
 
+  private clearFloatTimers(): void {
+    const win = this.floatLayerEl?.ownerDocument.defaultView;
+    if (win) {
+      for (const id of this.floatTimers) {
+        win.clearTimeout(id);
+      }
+    }
+    this.floatTimers.clear();
+  }
+
   destroy(): void {
     this.clearTimers();
+    this.clearFloatTimers();
     this.stageEl?.remove();
+    this.floatLayerEl?.remove();
     this.stageEl = null;
+    this.floatLayerEl = null;
     this.headerEl = null;
     this.chipsBoxEl = null;
     this.multBoxEl = null;

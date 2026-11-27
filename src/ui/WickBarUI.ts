@@ -62,7 +62,7 @@ export class WickBarUI {
     const doc = container.ownerDocument;
     const zone = createEl(doc, 'div', 'iw-wick-zone');
     const row = createEl(doc, 'div', 'iw-wick-row');
-    const bar = createEl(doc, 'div', 'iw-panel iw-wick-bar');
+    const bar = createEl(doc, 'div', 'iw-paper-panel iw-wick-bar');
     row.appendChild(bar);
 
     const sectStrip = createEl(doc, 'div', 'iw-sect-strip');
@@ -195,6 +195,9 @@ export class WickBarUI {
           slotEl.draggable = true;
         }
 
+        // 顶部 3px 纯色门派细条（内部纯填充，绝不用于边框）
+        slotEl.appendChild(createEl(doc, 'div', 'iw-wick-color-bar'));
+
         if (secondarySect) {
           const dualBadge = createIconSpan(
             doc,
@@ -223,7 +226,7 @@ export class WickBarUI {
           slotEl.appendChild(createEl(doc, 'span', 'iw-wick-stack-badge', `×${wick.stacks}`));
         }
 
-        // 纯 DOM API 构建 2 秒可读悬浮卡
+        // 纯 DOM API 构建 2 秒可读悬浮卡（绝不使用红橙边框）
         const tooltip = createEl(doc, 'div', 'iw-wick-tooltip');
         const tipHead = createEl(doc, 'div', 'iw-tip-head');
         tipHead.append(
@@ -232,15 +235,21 @@ export class WickBarUI {
         );
 
         const tipTags = createEl(doc, 'div', 'iw-tip-tags');
-        const sectTag = createEl(
-          doc,
-          'span',
-          'iw-tip-pill',
-          secondarySect
-            ? `并蒂 · ${sectCatalog[primarySect].name} + ${sectCatalog[secondarySect].name}`
-            : sectCatalog[primarySect].name,
+        const sectTag = createEl(doc, 'span', 'iw-tip-pill');
+        sectTag.style.display = 'inline-flex';
+        sectTag.style.alignItems = 'center';
+        sectTag.style.gap = '3px';
+        sectTag.append(
+          createIconSpan(doc, renderSectSvg(primarySect, 11)),
+          createEl(
+            doc,
+            'span',
+            undefined,
+            secondarySect
+              ? `并蒂 · ${sectCatalog[primarySect].name} + ${sectCatalog[secondarySect].name}`
+              : sectCatalog[primarySect].name,
+          ),
         );
-        sectTag.style.borderColor = primaryColor;
         tipTags.append(
           sectTag,
           createEl(doc, 'span', 'iw-tip-pill', def ? RARITY_LABELS[def.rarity] : '灯芯'),

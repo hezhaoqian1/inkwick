@@ -528,7 +528,8 @@ export class ShopUI {
     );
 
     const wickMount = createEl(doc, 'div');
-    wickMount.style.overflowX = 'auto';
+    wickMount.style.width = '100%';
+    wickMount.style.overflow = 'visible';
     wickBlock.appendChild(wickMount);
 
     this.wickBar.mount(wickMount);
@@ -677,21 +678,25 @@ export class ShopUI {
       cardBtn.style.width = '96px';
       cardBtn.style.height = '136px';
 
+      const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
+
       const topRow = createEl(doc, 'div', 'iw-card-top');
       topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
       if (card.seal !== 'none') {
-        const sealSpan = createEl(doc, 'span', 'iw-card-seal');
+        const sealMeta = WAX_SEALS[card.seal];
+        const sealSpan = createEl(doc, 'span', `iw-card-seal is-seal-${card.seal}`);
+        sealSpan.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
         sealSpan.append(
           createIconSpan(doc, renderSealSvg(card.seal, 11)),
-          createEl(doc, 'span', undefined, WAX_SEALS[card.seal].name),
+          createEl(doc, 'span', undefined, sealMeta.name.slice(0, 1)),
         );
         topRow.appendChild(sealSpan);
       }
 
       const center = createEl(doc, 'div', 'iw-card-center');
       center.append(
-        createIconSpan(doc, renderElementSvg(card.element, 32)),
-        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}符`),
+        createIconSpan(doc, renderElementSvg(card.element, 34)),
+        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}`),
       );
 
       const bottom = createEl(doc, 'div', 'iw-card-bottom');
@@ -700,7 +705,7 @@ export class ShopUI {
       pickTag.style.textAlign = 'center';
       bottom.appendChild(pickTag);
 
-      cardBtn.append(topRow, center, bottom);
+      cardBtn.append(ribbon, topRow, center, bottom);
       cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
       choicesEl.appendChild(cardBtn);
     });

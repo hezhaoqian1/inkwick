@@ -12,8 +12,9 @@ export const UI_STYLE_ELEMENT_ID = 'inkwick-ui-styles';
  */
 export const UI_THEME = {
   xuanPaper: INK_PALETTE.xuanPaper,
-  xuanPaperLight: '#F3ECE0',
+  xuanPaperLight: '#F3ECDD',
   xuanPaperDeep: '#DDD2BC',
+  xuanPaperSurface: 'rgba(243, 236, 221, 0.93)',
   nightInk: INK_PALETTE.nightInk,
   inkBlack: INK_PALETTE.inkBlack,
   inkSurface: 'rgba(21, 18, 14, 0.88)',
@@ -22,6 +23,7 @@ export const UI_THEME = {
   inkText: '#F2EBD9',
   inkMuted: '#B8AC97',
   inkDarkText: INK_PALETTE.inkBlack,
+  inkDarkMuted: '#5A4F43',
   borderSubtle: 'rgba(233, 225, 207, 0.22)',
   borderStrong: 'rgba(233, 225, 207, 0.48)',
   miscColor: INK_PALETTE.miscInk,
@@ -116,12 +118,12 @@ export function renderWickGlyphSvg(
   secondaryColor?: string,
   size = 24,
 ): string {
-  const accent = secondaryColor ?? UI_THEME.xuanPaper;
+  const accent = secondaryColor ?? UI_THEME.inkBlack;
   switch (category) {
     case 'chips':
       return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" aria-hidden="true">
         <polygon points="14,3 24,9 24,19 14,25 4,19 4,9" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="1.8"/>
-        <circle cx="14" cy="14" r="4.5" fill="${color}" stroke="${accent}" stroke-width="1.3"/>
+        <circle cx="14" cy="14" r="4.5" fill="${color}" stroke="${accent}" stroke-width="1.4"/>
       </svg>`;
     case 'add_mult':
       return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" aria-hidden="true">
@@ -158,22 +160,22 @@ export function renderWickGlyphSvg(
   }
 }
 
-/** 纸灯充能点 SVG（用于左上冲刺充能显示） */
+/** 纸灯充能点 SVG（用于左上冲刺充能显示，宣纸/夜墨双背景均高可读） */
 export function renderLanternSvg(active: boolean, size = 18): string {
-  const body = active ? UI_THEME.lanternWarm : '#36302A';
-  const glow = active ? '#FFF5D6' : '#6A6158';
+  const body = active ? UI_THEME.lanternWarm : '#D2C8B5';
+  const glow = active ? '#FFF9E6' : '#9B907E';
   return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-    <path d="M7.5 3H12.5M7.5 17H12.5" stroke="#D7CCB8" stroke-width="1.6" stroke-linecap="round"/>
-    <rect x="5" y="4.5" width="10" height="11" rx="4.5" fill="${body}" stroke="#E9E1CF" stroke-width="1.1"/>
-    <ellipse cx="10" cy="10" rx="2.4" ry="3.5" fill="${glow}" opacity="${active ? '0.94' : '0.32'}"/>
+    <path d="M7.5 3H12.5M7.5 17H12.5" stroke="#1A1714" stroke-width="1.6" stroke-linecap="round"/>
+    <rect x="5" y="4.5" width="10" height="11" rx="4.5" fill="${body}" stroke="#1A1714" stroke-width="1.35"/>
+    <ellipse cx="10" cy="10" rx="2.4" ry="3.5" fill="${glow}" opacity="${active ? '0.95' : '0.45'}"/>
   </svg>`;
 }
 
 /** 墨滴货币 SVG（小而亮的黑色水滴带暖光高光） */
 export function renderInkDropSvg(size = 16): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-    <path d="M10 2.2C10 2.2 15.8 8.7 15.8 12.6C15.8 15.8 13.2 18.2 10 18.2C6.8 18.2 4.2 15.8 4.2 12.6C4.2 8.7 10 2.2 10 2.2Z" fill="${UI_THEME.inkBlack}" stroke="${UI_THEME.xuanPaper}" stroke-width="1.4"/>
-    <path d="M7.8 12.8C7.8 14.2 8.8 15.3 10.2 15.4" stroke="${UI_THEME.lanternWarm}" stroke-width="1.4" stroke-linecap="round"/>
+    <path d="M10 2.2C10 2.2 15.8 8.7 15.8 12.6C15.8 15.8 13.2 18.2 10 18.2C6.8 18.2 4.2 15.8 4.2 12.6C4.2 8.7 10 2.2 10 2.2Z" fill="${UI_THEME.inkBlack}" stroke="#6B6257" stroke-width="1.2"/>
+    <path d="M7.8 12.8C7.8 14.2 8.8 15.3 10.2 15.4" stroke="${UI_THEME.lanternWarm}" stroke-width="1.6" stroke-linecap="round"/>
   </svg>`;
 }
 
@@ -213,39 +215,50 @@ const INKWICK_UI_CSS = `
   backdrop-filter: blur(4px);
 }
 
-/* --------------------- HUD Top-Left (生命条 + 冲刺次数) --------------------- */
+/* 浅色宣纸墨线面板（严守 ART_UI_DIRECTION.md §7 v1.1：战斗 HUD / 灯芯栏 / 预估条 / 抽屉统一宣纸风） */
+.iw-paper-panel {
+  pointer-events: auto;
+  background-color: ${UI_THEME.xuanPaperSurface};
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(180deg, rgba(248, 243, 232, 0.95) 0%, rgba(239, 231, 214, 0.93) 100%);
+  color: ${UI_THEME.inkDarkText};
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  border-radius: 7px;
+  box-shadow: 0 4px 14px rgba(26, 23, 20, 0.16), inset 0 1px 0 rgba(255, 252, 245, 0.72);
+}
+
+/* --------------------- HUD Top-Left (生命条 + 冲刺次数，宣纸墨线) --------------------- */
 .iw-hud-tl {
   position: absolute;
   top: 12px;
   left: 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   min-width: 204px;
-  padding: 10px 12px;
+  padding: 9px 11px;
 }
 
 .iw-hp-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 .iw-hp-bar {
   position: relative;
   flex: 1;
-  height: 16px;
-  border-radius: 6px;
-  background: rgba(233, 225, 207, 0.1);
-  border: 1px solid rgba(233, 225, 207, 0.28);
+  height: 17px;
+  border-radius: 5px;
+  background: rgba(26, 23, 20, 0.14);
+  border: 1.5px solid ${UI_THEME.inkBlack};
   overflow: hidden;
 }
 .iw-hp-fill {
   height: 100%;
-  background: linear-gradient(90deg, #8F3224, ${UI_THEME.elements.ember});
+  background: linear-gradient(90deg, #9C3121, ${UI_THEME.elements.ember});
   transition: width 140ms ease-out;
 }
 .iw-hp-fill.is-low {
-  background: linear-gradient(90deg, #A33322, #D95338);
+  background: linear-gradient(90deg, #A33322, ${UI_THEME.elements.ember});
 }
 .iw-hp-text {
   position: absolute;
@@ -254,26 +267,26 @@ const INKWICK_UI_CSS = `
   align-items: center;
   justify-content: center;
   font-size: 11px;
-  font-weight: 700;
-  color: #F7F1E4;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+  font-weight: 800;
+  color: #FFFDF8;
+  text-shadow: 0 1px 2px rgba(21, 18, 14, 0.92);
   font-variant-numeric: tabular-nums;
 }
 .iw-armor-badge {
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 800;
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(233, 225, 207, 0.15);
-  border: 1px solid rgba(233, 225, 207, 0.34);
-  color: ${UI_THEME.xuanPaper};
+  background: rgba(26, 23, 20, 0.08);
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkDarkText};
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .iw-armor-badge.is-negative {
-  background: rgba(21, 18, 14, 0.72);
-  border-color: rgba(242, 179, 91, 0.52);
-  color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.25);
+  border-color: ${UI_THEME.inkBlack};
+  color: #5C3908;
 }
 
 .iw-dash-row {
@@ -282,7 +295,8 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: ${UI_THEME.inkMuted};
+  font-weight: 700;
+  color: ${UI_THEME.inkDarkMuted};
 }
 .iw-dash-pips {
   display: flex;
@@ -297,18 +311,18 @@ const INKWICK_UI_CSS = `
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: rgba(233, 225, 207, 0.05);
+  background: rgba(26, 23, 20, 0.06);
 }
 .iw-dash-pip.is-ready {
-  filter: drop-shadow(0 0 6px rgba(242, 179, 91, 0.72));
+  filter: drop-shadow(0 0 5px rgba(242, 179, 91, 0.78));
 }
 .iw-dash-refill-bar {
   position: absolute;
   bottom: -2px;
   left: 2px;
   right: 2px;
-  height: 2px;
-  background: rgba(233, 225, 207, 0.15);
+  height: 2.5px;
+  background: rgba(26, 23, 20, 0.16);
   border-radius: 1px;
   overflow: hidden;
 }
@@ -317,7 +331,7 @@ const INKWICK_UI_CSS = `
   background: ${UI_THEME.lanternWarm};
 }
 
-/* --------------------- HUD Top-Right (第几夜/20、倒计时、墨滴) --------------------- */
+/* --------------------- HUD Top-Right (第几夜/20、倒计时、墨滴，宣纸墨线) --------------------- */
 .iw-hud-tr {
   position: absolute;
   top: 12px;
@@ -325,8 +339,8 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 7px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 9px 11px;
   min-width: 214px;
 }
 
@@ -338,11 +352,12 @@ const INKWICK_UI_CSS = `
 }
 .iw-night-title {
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 900;
   letter-spacing: 0.05em;
   display: flex;
   align-items: center;
   gap: 6px;
+  color: ${UI_THEME.inkDarkText};
   font-variant-numeric: tabular-nums;
 }
 .iw-boss-tag {
@@ -350,19 +365,19 @@ const INKWICK_UI_CSS = `
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(242, 179, 91, 0.2);
-  border: 1px solid ${UI_THEME.lanternWarm};
-  color: #FFE7B8;
+  background: ${UI_THEME.lanternWarm};
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
   letter-spacing: 0.04em;
 }
 .iw-night-timer {
   font-variant-numeric: tabular-nums;
   font-size: 16px;
-  font-weight: 800;
-  color: ${UI_THEME.xuanPaper};
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-night-timer.is-urgent {
-  color: ${UI_THEME.lanternWarm};
+  color: #7D4A04;
   animation: iw-urgent-pulse 0.65s ease-in-out infinite alternate;
 }
 
@@ -381,8 +396,13 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.xuanPaper};
   font-variant-numeric: tabular-nums;
 }
+.iw-paper-panel .iw-ink-balance {
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
+}
 .iw-interest-pill {
   font-size: 11px;
+  font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(242, 179, 91, 0.14);
@@ -395,6 +415,17 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.28);
   border-color: ${UI_THEME.lanternWarm};
   color: #FFF4D2;
+  font-weight: 800;
+}
+.iw-paper-panel .iw-interest-pill {
+  background: rgba(242, 179, 91, 0.24);
+  border: 1px solid rgba(26, 23, 20, 0.36);
+  color: #4A3310;
+}
+.iw-paper-panel .iw-interest-pill.is-max {
+  background: ${UI_THEME.lanternWarm};
+  border-color: ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
 }
 
 .iw-tr-footer {
@@ -403,18 +434,33 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
   gap: 8px;
   font-size: 11px;
-  color: ${UI_THEME.inkMuted};
+  color: ${UI_THEME.inkDarkMuted};
 }
 .iw-walker-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1px 7px;
+  padding: 2px 7px;
   border-radius: 4px;
   font-weight: 700;
   color: ${UI_THEME.xuanPaper};
   background: rgba(233, 225, 207, 0.08);
-  border-left: 3px solid var(--walker-accent, ${UI_THEME.lanternWarm});
+  border: 1px solid rgba(233, 225, 207, 0.24);
+}
+.iw-paper-panel .iw-walker-chip {
+  font-weight: 800;
+  color: ${UI_THEME.inkDarkText};
+  background: rgba(26, 23, 20, 0.06);
+  border: 1px solid rgba(26, 23, 20, 0.28);
+}
+.iw-walker-chip::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--walker-accent, ${UI_THEME.lanternWarm});
+  flex: 0 0 auto;
 }
 
 .iw-btn-ghost {
@@ -443,10 +489,31 @@ const INKWICK_UI_CSS = `
   cursor: not-allowed;
 }
 
-/* --------------------- Build Quick-Peek Drawer --------------------- */
+/* 宣纸浅色按钮变体（用于 HUD / 手牌栏控制区） */
+.iw-paper-panel .iw-btn-ghost,
+.iw-hand-controls .iw-btn-ghost {
+  background: rgba(247, 242, 230, 0.92);
+  border: 1px solid rgba(26, 23, 20, 0.42);
+  color: ${UI_THEME.inkDarkText};
+  font-weight: 700;
+}
+.iw-paper-panel .iw-btn-ghost:hover,
+.iw-hand-controls .iw-btn-ghost:hover {
+  background: #FAF5E8;
+  border-color: ${UI_THEME.inkBlack};
+}
+.iw-paper-panel .iw-btn-ghost.is-active,
+.iw-hand-controls .iw-btn-ghost.is-active {
+  background: ${UI_THEME.lanternWarm};
+  border-color: ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+  font-weight: 800;
+}
+
+/* --------------------- Build Quick-Peek Drawer (宣纸卷轴) --------------------- */
 .iw-build-drawer {
   position: absolute;
-  top: 120px;
+  top: 118px;
   right: 14px;
   width: 300px;
   max-height: calc(100vh - 300px);
@@ -463,12 +530,17 @@ const INKWICK_UI_CSS = `
 }
 .iw-drawer-section-title {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 800;
   color: ${UI_THEME.lanternWarm};
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
   padding-bottom: 3px;
   margin-bottom: 5px;
   letter-spacing: 0.06em;
+}
+.iw-paper-panel .iw-drawer-section-title {
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
+  border-bottom: 1.5px solid rgba(26, 23, 20, 0.22);
 }
 .iw-drawer-list {
   display: flex;
@@ -486,8 +558,14 @@ const INKWICK_UI_CSS = `
 .iw-drawer-row-muted {
   color: ${UI_THEME.inkMuted};
 }
+.iw-paper-panel .iw-drawer-row {
+  color: ${UI_THEME.inkDarkText};
+}
+.iw-paper-panel .iw-drawer-row-muted {
+  color: ${UI_THEME.inkDarkMuted};
+}
 
-/* --------------------- Top-Center 5-Slot Wick Bar + Sect Counts --------------------- */
+/* --------------------- Top-Center 5-Slot Wick Bar + Sect Counts (宣纸墨线) --------------------- */
 .iw-wick-zone {
   position: absolute;
   top: 10px;
@@ -516,13 +594,13 @@ const INKWICK_UI_CSS = `
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 7px 10px;
+  padding: 6px 9px;
 }
 
 .iw-wick-arrow {
   font-size: 13px;
-  color: rgba(233, 225, 207, 0.5);
-  font-weight: 700;
+  color: rgba(26, 23, 20, 0.5);
+  font-weight: 800;
   padding: 0 1px;
   pointer-events: none;
 }
@@ -531,32 +609,50 @@ const INKWICK_UI_CSS = `
   position: relative;
   width: 78px;
   height: 70px;
-  border-radius: 7px;
-  border: 1px dashed rgba(233, 225, 207, 0.24);
-  background: rgba(233, 225, 207, 0.03);
+  border-radius: 6px;
+  border: 1.5px dashed rgba(26, 23, 20, 0.32);
+  background: rgba(243, 236, 221, 0.55);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 4px;
-  transition: transform 150ms cubic-bezier(0.22, 1.4, 0.36, 1), border-color 140ms ease, box-shadow 140ms ease;
+  padding: 6px 4px 4px;
+  transition: transform 150ms cubic-bezier(0.22, 1.4, 0.36, 1), border-color 140ms ease, box-shadow 140ms ease, background 140ms ease, opacity 140ms ease, filter 140ms ease;
 }
 
 .iw-wick-slot.is-filled {
   border-style: solid;
-  border-color: var(--wick-color, ${UI_THEME.borderStrong});
-  background: linear-gradient(180deg, rgba(33, 29, 25, 0.94), rgba(21, 18, 14, 0.96));
+  border-color: ${UI_THEME.inkBlack};
+  background-color: #EFE7D6;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(180deg, #F6F0E3 0%, #EAE0CC 100%);
+  opacity: 0.9;
+  filter: saturate(0.86);
   cursor: default;
 }
 
+.iw-wick-slot.is-filled:hover {
+  opacity: 1;
+  filter: saturate(1.04);
+}
+
+.iw-wick-color-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3.5px;
+  border-radius: 4.5px 4.5px 0 0;
+  background: var(--wick-color, ${UI_THEME.miscColor});
+  pointer-events: none;
+}
+
+.iw-wick-slot.is-filled.is-dual .iw-wick-color-bar {
+  background: linear-gradient(90deg, var(--wick-color) 0%, var(--wick-color) 50%, var(--wick-secondary) 50%, var(--wick-secondary) 100%);
+}
+
 .iw-wick-slot.is-filled.is-dual {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--wick-color) 25%, #1A1714),
-    color-mix(in srgb, var(--wick-secondary) 25%, #1A1714)
-  );
-  box-shadow: inset 0 0 0 1px rgba(242, 179, 91, 0.28);
+  box-shadow: inset 0 -1px 0 rgba(242, 179, 91, 0.45);
 }
 
 .iw-wick-slot.is-temporary {
@@ -571,21 +667,25 @@ const INKWICK_UI_CSS = `
 }
 .iw-wick-slot.is-drop-target {
   border-color: ${UI_THEME.lanternWarm};
-  box-shadow: 0 0 0 2px rgba(242, 179, 91, 0.65);
+  box-shadow: 0 0 0 2px rgba(242, 179, 91, 0.72);
   transform: translateY(-3px);
 }
 .iw-wick-slot.is-pulsing {
   animation: iw-wick-pulse 400ms cubic-bezier(0.22, 1.4, 0.36, 1);
+  opacity: 1;
+  filter: saturate(1.18);
+  background: #FFF9EB;
   border-color: ${UI_THEME.lanternWarm};
-  box-shadow: 0 0 16px rgba(242, 179, 91, 0.65);
+  box-shadow: 0 0 0 1.5px ${UI_THEME.lanternWarm}, 0 0 18px rgba(242, 179, 91, 0.76);
 }
 
 .iw-wick-order-num {
   position: absolute;
-  top: 2px;
+  top: 4px;
   left: 4px;
   font-size: 9px;
-  color: rgba(233, 225, 207, 0.5);
+  font-weight: 700;
+  color: rgba(26, 23, 20, 0.48);
   font-variant-numeric: tabular-nums;
 }
 
@@ -599,14 +699,14 @@ const INKWICK_UI_CSS = `
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: ${UI_THEME.inkBlack};
-  border: 1px solid ${UI_THEME.lanternWarm};
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  background: #F6F0E3;
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  box-shadow: 0 2px 5px rgba(26, 23, 20, 0.25);
 }
 
 .iw-wick-sect-dot {
   position: absolute;
-  top: 3px;
+  top: 5px;
   right: 4px;
   display: inline-flex;
 }
@@ -616,21 +716,21 @@ const INKWICK_UI_CSS = `
   bottom: 2px;
   right: 3px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
   padding: 0 4px;
   border-radius: 4px;
-  background: rgba(242, 179, 91, 0.22);
-  border: 1px solid rgba(242, 179, 91, 0.55);
-  color: #FFF1C2;
+  background: ${UI_THEME.lanternWarm};
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
   font-variant-numeric: tabular-nums;
 }
 
 .iw-wick-name {
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 800;
   line-height: 1.15;
   text-align: center;
-  color: ${UI_THEME.xuanPaper};
+  color: ${UI_THEME.inkDarkText};
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -638,7 +738,8 @@ const INKWICK_UI_CSS = `
 }
 .iw-wick-empty-label {
   font-size: 11px;
-  color: rgba(233, 225, 207, 0.34);
+  font-weight: 700;
+  color: rgba(26, 23, 20, 0.36);
 }
 
 .iw-wick-pulse-float {
@@ -652,11 +753,11 @@ const INKWICK_UI_CSS = `
   font-weight: 800;
   white-space: nowrap;
   background: ${UI_THEME.inkBlack};
-  border: 1px solid ${UI_THEME.lanternWarm};
+  border: 1.5px solid ${UI_THEME.lanternWarm};
   color: #FFF4D6;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 3px 10px rgba(26, 23, 20, 0.42);
   animation: iw-float-down 620ms ease-out forwards;
   z-index: 48;
 }
@@ -666,18 +767,20 @@ const INKWICK_UI_CSS = `
   top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
-  width: 232px;
+  width: 236px;
   padding: 9px 11px;
   border-radius: 7px;
-  background: ${UI_THEME.inkSurfaceStrong};
-  border: 1px solid ${UI_THEME.borderStrong};
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+  background-color: #F6F0E3;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(180deg, #F9F4E9 0%, #EFE7D6 100%);
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  box-shadow: 0 10px 26px rgba(26, 23, 20, 0.34);
   display: none;
   flex-direction: column;
   gap: 5px;
   pointer-events: none;
   z-index: 45;
   text-align: left;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-wick-slot:hover .iw-wick-tooltip {
   display: flex;
@@ -690,8 +793,8 @@ const INKWICK_UI_CSS = `
 }
 .iw-tip-title {
   font-size: 13px;
-  font-weight: 700;
-  color: #FFF5E2;
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-tip-tags {
   display: flex;
@@ -700,30 +803,39 @@ const INKWICK_UI_CSS = `
 }
 .iw-tip-pill {
   font-size: 10px;
+  font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
-  border: 1px solid rgba(233, 225, 207, 0.25);
+  border: 1px solid rgba(233, 225, 207, 0.26);
   background: rgba(233, 225, 207, 0.08);
   color: ${UI_THEME.xuanPaper};
   font-variant-numeric: tabular-nums;
 }
+.iw-wick-tooltip .iw-tip-pill {
+  border: 1px solid rgba(26, 23, 20, 0.28);
+  background: rgba(26, 23, 20, 0.06);
+  color: ${UI_THEME.inkDarkText};
+}
 .iw-tip-short {
   font-size: 12px;
-  font-weight: 700;
-  color: ${UI_THEME.lanternWarm};
+  font-weight: 800;
+  color: #7A4B06;
 }
 .iw-tip-desc {
   font-size: 11px;
   line-height: 1.45;
-  color: #D7CBB8;
+  color: #362E26;
 }
 .iw-tip-flavor {
   font-size: 10px;
   font-style: italic;
-  color: #9E917E;
+  color: ${UI_THEME.inkMuted};
+}
+.iw-wick-tooltip .iw-tip-flavor {
+  color: #6B5E50;
 }
 
-/* --------------------- Sect 2/3/5 Resonance Strip --------------------- */
+/* --------------------- Sect 2/3/5 Resonance Strip (宣纸墨线轻徽章) --------------------- */
 .iw-sect-strip {
   display: flex;
   flex-wrap: wrap;
@@ -736,22 +848,25 @@ const INKWICK_UI_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 2.5px 9px;
   border-radius: 999px;
   font-size: 11px;
-  background: rgba(21, 18, 14, 0.86);
-  border: 1px solid rgba(233, 225, 207, 0.22);
-  color: #CFC3AF;
+  font-weight: 700;
+  background: rgba(243, 236, 221, 0.9);
+  border: 1px solid rgba(26, 23, 20, 0.32);
+  color: #3B332A;
   font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(26, 23, 20, 0.12);
 }
 .iw-sect-pill.is-active {
-  border-color: var(--sect-color);
-  background: color-mix(in srgb, var(--sect-color) 24%, #15120E);
-  color: #FFF5E4;
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  background: #FAF5E8;
+  color: ${UI_THEME.inkDarkText};
+  box-shadow: 0 2px 8px rgba(26, 23, 20, 0.18);
 }
 .iw-sect-progress {
-  font-weight: 800;
-  color: ${UI_THEME.xuanPaper};
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-sect-dots {
   display: inline-flex;
@@ -760,17 +875,17 @@ const INKWICK_UI_CSS = `
 }
 .iw-sect-step {
   font-size: 10px;
-  padding: 0 3px;
+  padding: 0 4px;
   border-radius: 3px;
-  color: rgba(233, 225, 207, 0.42);
+  color: rgba(26, 23, 20, 0.42);
 }
 .iw-sect-step.is-reached {
   background: var(--sect-color);
-  color: #15120E;
+  color: #FFFDF8;
   font-weight: 800;
 }
 
-/* --------------------- Score Explosion (Player Overhead Anchorable) --------------------- */
+/* --------------------- Score Explosion (§7 双通道：手牌上方计分条 + 头顶 0.8s 最终大字) --------------------- */
 .iw-score-stage {
   position: absolute;
   top: 132px;
@@ -790,10 +905,97 @@ const INKWICK_UI_CSS = `
 .iw-score-stage.is-anchored-below {
   transform: translate(-50%, 0);
 }
+.iw-score-stage.is-above-hand {
+  top: auto;
+  bottom: 162px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 0;
+}
+.iw-score-stage.is-above-hand .iw-score-card {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  min-width: 0;
+  max-width: min(820px, calc(100vw - 48px));
+  border-width: 1.5px;
+  box-shadow: 0 8px 20px rgba(26, 23, 20, 0.28), 0 0 14px rgba(242, 179, 91, 0.28);
+}
+.iw-score-stage.is-above-hand .iw-score-box {
+  min-width: 58px;
+  padding: 2px 8px;
+  font-size: 17px;
+}
+.iw-score-stage.is-above-hand .iw-score-times {
+  font-size: 15px;
+}
+.iw-score-stage.is-above-hand .iw-score-fly-zone {
+  width: auto;
+  min-width: 120px;
+  height: 22px;
+}
+.iw-score-stage.is-above-hand .iw-score-final-stamp {
+  padding: 2px 11px;
+  font-size: 19px;
+}
 .iw-score-stage.is-hidden {
   opacity: 0;
   visibility: hidden;
   transition: opacity 200ms ease;
+}
+
+/* 玩家头顶轻量化最终总分飘字层（无底框，0.8 秒淡出，分数越高字越大越亮） */
+.iw-score-float-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 36;
+  overflow: visible;
+}
+.iw-floating-final-score {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: iw-final-float-800 800ms cubic-bezier(0.18, 0.9, 0.32, 1) forwards;
+}
+.iw-floating-final-score.tier-low {
+  text-shadow: 0 1px 0 rgba(243, 236, 221, 0.95), 0 2px 6px rgba(26, 23, 20, 0.22);
+}
+.iw-floating-final-score.tier-medium {
+  text-shadow:
+    -1px -1px 0 rgba(243, 236, 221, 0.92),
+    1px -1px 0 rgba(243, 236, 221, 0.92),
+    -1px 1px 0 rgba(243, 236, 221, 0.92),
+    1px 1px 0 rgba(243, 236, 221, 0.92),
+    0 0 12px rgba(242, 179, 91, 0.72);
+}
+.iw-floating-final-score.tier-high {
+  text-shadow:
+    -1.5px -1.5px 0 ${UI_THEME.inkBlack},
+    1.5px -1.5px 0 ${UI_THEME.inkBlack},
+    -1.5px 1.5px 0 ${UI_THEME.inkBlack},
+    1.5px 1.5px 0 ${UI_THEME.inkBlack},
+    0 3px 10px rgba(26, 23, 20, 0.45),
+    0 0 18px rgba(242, 179, 91, 0.85);
+}
+.iw-floating-final-score.tier-mega {
+  text-shadow:
+    -2px -2px 0 ${UI_THEME.inkBlack},
+    2px -2px 0 ${UI_THEME.inkBlack},
+    -2px 2px 0 ${UI_THEME.inkBlack},
+    2px 2px 0 ${UI_THEME.inkBlack},
+    0 4px 14px rgba(26, 23, 20, 0.55),
+    0 0 26px rgba(242, 179, 91, 0.96);
+  animation: iw-final-float-mega-800 800ms cubic-bezier(0.18, 0.9, 0.32, 1) forwards;
 }
 
 .iw-score-card {
@@ -937,7 +1139,7 @@ const INKWICK_UI_CSS = `
   font-variant-numeric: tabular-nums;
 }
 
-/* --------------------- Bottom-Center Hand & Cast Bar --------------------- */
+/* --------------------- Bottom-Center Hand & Cast Bar (§7 宣纸通透版) --------------------- */
 .iw-hand-dock {
   position: absolute;
   bottom: 10px;
@@ -946,7 +1148,7 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   max-width: calc(100vw - 24px);
   z-index: 18;
 }
@@ -956,11 +1158,10 @@ const INKWICK_UI_CSS = `
   align-items: center;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 10px;
-  padding: 7px 15px;
-  min-height: 38px;
+  gap: 9px;
+  padding: 6px 14px;
+  min-height: 36px;
   font-size: 13px;
-  border-color: rgba(242, 179, 91, 0.38);
   transition: opacity 130ms ease, transform 130ms ease;
 }
 .iw-preview-ribbon.is-empty {
@@ -971,12 +1172,13 @@ const INKWICK_UI_CSS = `
 
 .iw-preview-hand-name {
   font-size: 15px;
-  font-weight: 800;
-  color: #FFF4DD;
+  font-weight: 900;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-preview-lv {
   font-size: 11px;
-  color: ${UI_THEME.lanternWarm};
+  font-weight: 800;
+  color: #7A4B06;
   margin-left: 3px;
   font-variant-numeric: tabular-nums;
 }
@@ -986,25 +1188,37 @@ const INKWICK_UI_CSS = `
   gap: 5px;
   font-variant-numeric: tabular-nums;
   font-weight: 800;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-chip-badge {
   padding: 1px 7px;
   border-radius: 5px;
-  background: rgba(62, 124, 140, 0.28);
-  border: 1px solid ${UI_THEME.elements.frost};
-  color: #CFEFF5;
+  background: rgba(62, 124, 140, 0.26);
+  border: 1px solid rgba(111, 186, 204, 0.55);
+  color: #C7ECF2;
 }
 .iw-mult-badge {
   padding: 1px 7px;
   border-radius: 5px;
-  background: rgba(242, 179, 91, 0.18);
+  background: rgba(242, 179, 91, 0.24);
   border: 1px solid rgba(242, 179, 91, 0.55);
-  color: #FFE8BC;
+  color: #FFEBB8;
+}
+.iw-paper-panel .iw-chip-badge {
+  background: rgba(62, 124, 140, 0.16);
+  border: 1px solid ${UI_THEME.elements.frost};
+  color: #1A4E5A;
+}
+.iw-paper-panel .iw-mult-badge {
+  background: rgba(242, 179, 91, 0.28);
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: #5C3A06;
 }
 .iw-approx-score {
   padding: 2px 9px;
   border-radius: 5px;
   background: ${UI_THEME.lanternWarm};
+  border: 1.5px solid ${UI_THEME.inkBlack};
   color: ${UI_THEME.inkBlack};
   font-size: 14px;
   font-weight: 900;
@@ -1017,25 +1231,78 @@ const INKWICK_UI_CSS = `
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 800;
   color: #FFFDF8;
   background: var(--spell-bg, #4A4038);
+  border: 1px solid ${UI_THEME.inkBlack};
+}
+.iw-preview-extra-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(242, 179, 91, 0.34);
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+}
+.iw-preview-risk-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(62, 124, 140, 0.14);
+  border: 1px solid rgba(26, 23, 20, 0.35);
+  color: #214B56;
+}
+.iw-preview-cycle-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(26, 23, 20, 0.06);
+  border: 1px solid rgba(26, 23, 20, 0.34);
+  color: ${UI_THEME.inkDarkMuted};
+  font-variant-numeric: tabular-nums;
 }
 .iw-ink-trigger-badge {
   padding: 2px 7px;
   border-radius: 4px;
   font-size: 11px;
-  font-weight: 700;
-  background: rgba(107, 74, 138, 0.32);
-  border: 1px solid #B292CF;
-  color: #EFE2FF;
+  font-weight: 800;
+  background: rgba(107, 74, 138, 0.18);
+  border: 1px solid ${UI_THEME.elements.shadow};
+  color: #462B61;
 }
 
+/* 严守 §7：去掉整块深色底板，最多保留一条极淡的墨色托底 */
 .iw-hand-stage {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 4px 12px 6px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  pointer-events: auto;
+}
+.iw-hand-stage::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(26, 23, 20, 0.08) 18%,
+    rgba(26, 23, 20, 0.14) 50%,
+    rgba(26, 23, 20, 0.08) 82%,
+    transparent 100%
+  );
+  pointer-events: none;
 }
 
 .iw-hand-cards {
@@ -1043,11 +1310,12 @@ const INKWICK_UI_CSS = `
   align-items: flex-end;
   justify-content: center;
   gap: 6px;
-  min-height: 132px;
+  min-height: 126px;
   min-width: 320px;
-  padding: 12px 6px 4px;
+  padding: 10px 6px 2px;
 }
 
+/* §7 宣纸符牌牌面：#F3ECDD + 1.5px 墨线 + 细元素色带 + 大号墨色等宽点数 + 中央大图标 + 牌角小印章 */
 .iw-card {
   --card-accent: ${UI_THEME.lanternWarm};
   --tilt-x: 0deg;
@@ -1055,44 +1323,58 @@ const INKWICK_UI_CSS = `
   --fan-rot: 0deg;
   --fan-y: 0px;
   position: relative;
-  width: 76px;
-  height: 112px;
-  border-radius: 8px;
-  background-color: ${UI_THEME.xuanPaper};
-  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(165deg, ${UI_THEME.xuanPaperLight} 0%, ${UI_THEME.xuanPaper} 65%, ${UI_THEME.xuanPaperDeep} 100%);
+  width: 78px;
+  height: 114px;
+  border-radius: 7px;
+  background-color: #F3ECDD;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(170deg, #F8F3E8 0%, #F3ECDD 66%, #E9DFC9 100%);
   color: ${UI_THEME.inkBlack};
-  border: 2px solid ${UI_THEME.inkBlack};
-  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.45);
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  box-shadow: 0 5px 12px rgba(26, 23, 20, 0.22);
   cursor: pointer;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 6px;
+  padding: 8px 6px 5px;
   transform: perspective(420px) translateY(var(--fan-y)) rotate(var(--fan-rot)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
   transition: transform 170ms cubic-bezier(0.22, 1.45, 0.36, 1), box-shadow 150ms ease, opacity 140ms ease, border-color 140ms ease;
   user-select: none;
 }
+.iw-card-ribbon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 5.5px 5.5px 0 0;
+  background: var(--card-accent);
+  pointer-events: none;
+}
 .iw-card:hover {
-  transform: perspective(420px) translateY(-12px) scale(1.05) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
-  box-shadow: 0 14px 22px rgba(0, 0, 0, 0.55), 0 0 0 2px ${UI_THEME.lanternWarm};
+  transform: perspective(420px) translateY(-10px) scale(1.04) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+  box-shadow: 0 10px 18px rgba(26, 23, 20, 0.26), 0 0 0 1.5px ${UI_THEME.lanternWarm};
   z-index: 6;
 }
 .iw-card.is-selected {
-  transform: perspective(420px) translateY(-24px) scale(1.06) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
-  border-color: ${UI_THEME.lanternWarm};
-  box-shadow: 0 16px 26px rgba(0, 0, 0, 0.6), 0 0 12px rgba(242, 179, 91, 0.55);
+  transform: perspective(420px) translateY(-16px) scale(1.05) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+  border: 2px solid ${UI_THEME.lanternWarm};
+  box-shadow: 0 12px 20px rgba(26, 23, 20, 0.28), 0 0 0 1px ${UI_THEME.lanternWarm}, 0 0 12px rgba(242, 179, 91, 0.55);
   z-index: 8;
 }
 .iw-card.is-role-discard_plain {
   opacity: 0.72;
   border-style: dashed;
+  border-color: ${UI_THEME.inkBlack};
 }
 .iw-card.is-role-discard_ink_seal {
   border-color: ${UI_THEME.elements.shadow};
-  box-shadow: 0 14px 22px rgba(0, 0, 0, 0.56), 0 0 12px rgba(107, 74, 138, 0.65);
+  box-shadow: 0 12px 18px rgba(26, 23, 20, 0.24), 0 0 10px rgba(107, 74, 138, 0.45);
 }
 .iw-card.is-burning-soon {
   animation: iw-burn-shake 0.75s ease-in-out infinite;
+}
+.iw-card.is-burning-soon.is-selected {
+  animation: none;
 }
 
 .iw-card-top {
@@ -1101,34 +1383,58 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
 }
 .iw-card-rank {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 900;
   line-height: 1;
-  color: var(--card-accent);
+  color: ${UI_THEME.inkBlack};
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
+/* 蜡封传统牌角小印章 */
 .iw-card-seal {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 1px 4px;
-  border-radius: 4px;
+  border-radius: 3px;
   font-size: 9px;
-  font-weight: 800;
-  background: rgba(26, 23, 20, 0.9);
-  color: ${UI_THEME.xuanPaper};
+  font-weight: 900;
+  line-height: 1.1;
+  background: rgba(243, 236, 221, 0.94);
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+  box-shadow: inset 0 0 0 0.5px rgba(26, 23, 20, 0.22);
 }
+.iw-card-seal.is-seal-gold_wax {
+  background: #F9E6B2;
+  color: #4D3204;
+}
+.iw-card-seal.is-seal-cinnabar {
+  background: ${UI_THEME.elements.ember};
+  color: #FFF9EE;
+}
+.iw-card-seal.is-seal-glaze {
+  background: #D9EFF3;
+  color: #174550;
+}
+.iw-card-seal.is-seal-ink_seal {
+  background: #2B2430;
+  color: #EFE4FA;
+}
+
 .iw-card-center {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 1px;
+  margin-top: -2px;
 }
 .iw-card-el-name {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 800;
-  color: #362E27;
+  color: #4A4036;
+  line-height: 1;
 }
 .iw-card-bottom {
   display: flex;
@@ -1136,11 +1442,11 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
 }
 .iw-card-hotkey {
-  width: 17px;
-  height: 17px;
-  border-radius: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 3.5px;
   background: ${UI_THEME.inkBlack};
-  color: ${UI_THEME.xuanPaper};
+  color: #F3ECDD;
   font-size: 10px;
   font-weight: 800;
   display: inline-flex;
@@ -1153,7 +1459,7 @@ const INKWICK_UI_CSS = `
   font-weight: 800;
   padding: 1px 4px;
   border-radius: 3px;
-  background: rgba(26, 23, 20, 0.14);
+  background: rgba(26, 23, 20, 0.12);
   color: #362C24;
 }
 .iw-card-role-tag.is-scoring {
@@ -1167,7 +1473,7 @@ const INKWICK_UI_CSS = `
 
 .iw-burn-gauge {
   position: absolute;
-  top: -19px;
+  top: -22px;
   left: 2px;
   right: 2px;
   display: flex;
@@ -1177,20 +1483,25 @@ const INKWICK_UI_CSS = `
 }
 .iw-burn-label {
   font-size: 9px;
-  font-weight: 800;
+  font-weight: 900;
   text-align: center;
-  color: ${UI_THEME.lanternWarm};
-  text-shadow: 0 1px 3px #000;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(243, 236, 221, 0.94);
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
   white-space: nowrap;
 }
 .iw-burn-label.is-ink-seal {
-  color: #DFC2FF;
+  background: #EFE4FA;
+  border-color: ${UI_THEME.elements.shadow};
+  color: #462B61;
 }
 .iw-burn-track {
   height: 4px;
   border-radius: 2px;
-  background: rgba(21, 18, 14, 0.88);
-  border: 1px solid rgba(242, 179, 91, 0.55);
+  background: rgba(243, 236, 221, 0.92);
+  border: 1px solid ${UI_THEME.inkBlack};
   overflow: hidden;
 }
 .iw-burn-fill {
@@ -1198,14 +1509,14 @@ const INKWICK_UI_CSS = `
   background: linear-gradient(90deg, ${UI_THEME.lanternWarm}, ${UI_THEME.elements.thunder});
 }
 .iw-burn-fill.is-ink-seal {
-  background: linear-gradient(90deg, ${UI_THEME.elements.shadow}, #D2B6EB);
+  background: linear-gradient(90deg, ${UI_THEME.elements.shadow}, #A580C7);
 }
 
-/* --------------------- Hand Side Controls --------------------- */
+/* --------------------- Hand Side Controls (轻盈宣纸墨线) --------------------- */
 .iw-hand-controls {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   width: 152px;
 }
 .iw-cast-btn {
@@ -1213,39 +1524,48 @@ const INKWICK_UI_CSS = `
   overflow: hidden;
   pointer-events: auto;
   cursor: pointer;
-  border: 1.5px solid ${UI_THEME.lanternWarm};
+  border: 1.5px solid ${UI_THEME.inkBlack};
   border-radius: 7px;
-  padding: 9px 10px;
-  background: linear-gradient(180deg, #342B22, #1D1813);
-  color: #FFF5E0;
+  padding: 8px 10px;
+  background: linear-gradient(180deg, #F8E0A8 0%, ${UI_THEME.lanternWarm} 100%);
+  color: ${UI_THEME.inkBlack};
   font-family: inherit;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 900;
   letter-spacing: 0.05em;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  transition: transform 120ms ease, background 120ms ease, opacity 120ms ease;
+  box-shadow: 0 4px 10px rgba(26, 23, 20, 0.2);
+  transition: transform 120ms ease, filter 120ms ease, opacity 120ms ease;
 }
 .iw-cast-btn:hover:not(:disabled) {
-  background: linear-gradient(180deg, #473A2C, #272019);
+  filter: brightness(1.04);
   transform: translateY(-1px);
+}
+.iw-cast-btn > span:not(.iw-cast-cd-overlay) {
+  position: relative;
+  z-index: 2;
 }
 .iw-cast-btn:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
-  border-color: rgba(233, 225, 207, 0.24);
+  opacity: 0.88;
+  background: rgba(243, 236, 221, 0.94);
+  border-color: rgba(26, 23, 20, 0.56);
+  color: ${UI_THEME.inkBlack};
+  box-shadow: none;
 }
 .iw-cast-btn-sub {
   font-size: 10px;
-  font-weight: 600;
-  color: ${UI_THEME.lanternWarm};
+  font-weight: 700;
+  color: #4F3710;
 }
 .iw-cast-cd-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(15, 12, 10, 0.68);
+  z-index: 1;
+  background: rgba(242, 179, 91, 0.26);
   transform-origin: left center;
   pointer-events: none;
 }
@@ -1254,23 +1574,28 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(243, 236, 221, 0.88);
+  border: 1px solid rgba(26, 23, 20, 0.32);
 }
 .iw-draw-meta {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
-  color: ${UI_THEME.inkMuted};
+  font-weight: 700;
+  color: ${UI_THEME.inkDarkMuted};
   font-variant-numeric: tabular-nums;
 }
 .iw-draw-track {
   height: 5px;
   border-radius: 3px;
-  background: rgba(233, 225, 207, 0.12);
+  background: rgba(26, 23, 20, 0.14);
   overflow: hidden;
 }
 .iw-draw-fill {
   height: 100%;
-  background: linear-gradient(90deg, #9C8E7A, ${UI_THEME.lanternWarm});
+  background: linear-gradient(90deg, ${UI_THEME.inkBlack}, ${UI_THEME.lanternWarm});
 }
 .iw-sort-row {
   display: flex;
@@ -1352,15 +1677,27 @@ const INKWICK_UI_CSS = `
   gap: 5px;
 }
 .iw-sb-card-editor {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 5px 7px;
+  padding: 5px 7px 5px 10px;
   border-radius: 6px;
   background: rgba(233, 225, 207, 0.08);
-  border-left: 3px solid var(--c-accent, ${UI_THEME.lanternWarm});
+  border: 1px solid rgba(233, 225, 207, 0.16);
   font-size: 12px;
+}
+.iw-sb-card-editor::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--c-accent, ${UI_THEME.lanternWarm});
+  pointer-events: none;
 }
 .iw-sb-select, .iw-sb-input {
   background: #1D1915;
@@ -1388,18 +1725,29 @@ const INKWICK_UI_CSS = `
   padding-right: 2px;
 }
 .iw-sb-wick-item {
+  position: relative;
+  overflow: hidden;
   cursor: pointer;
   text-align: left;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 11px;
   border-radius: 6px;
   background: rgba(21, 18, 14, 0.85);
   border: 1px solid rgba(233, 225, 207, 0.2);
-  border-left: 3px solid var(--w-accent, ${UI_THEME.miscColor});
   color: ${UI_THEME.xuanPaper};
   font-family: inherit;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.iw-sb-wick-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--w-accent, ${UI_THEME.miscColor});
+  pointer-events: none;
 }
 .iw-sb-wick-item:hover {
   border-color: ${UI_THEME.lanternWarm};
@@ -1552,8 +1900,8 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 12px;
-  gap: 10px;
+  padding: 9px 10px;
+  gap: 7px;
 }
 .iw-shop-col-head {
   display: flex;
@@ -1561,7 +1909,7 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
   gap: 8px;
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 6px;
+  padding-bottom: 4px;
 }
 .iw-shop-col-title {
   font-size: 14px;
@@ -1575,7 +1923,7 @@ const INKWICK_UI_CSS = `
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding-right: 2px;
 }
 
@@ -1583,20 +1931,30 @@ const INKWICK_UI_CSS = `
 .iw-shelf-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 .iw-shelf-card {
   position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
-  padding: 9px 10px;
+  gap: 4px;
+  padding: 8px 9px 7px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.2);
-  border-top: 3px solid var(--shelf-accent, ${UI_THEME.lanternWarm});
   transition: border-color 130ms ease, background 130ms ease, transform 130ms ease;
+}
+.iw-shelf-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--shelf-accent, ${UI_THEME.lanternWarm});
+  pointer-events: none;
 }
 .iw-shelf-card:hover:not(.is-sold) {
   background: rgba(233, 225, 207, 0.09);
@@ -1804,11 +2162,83 @@ const INKWICK_UI_CSS = `
 .iw-overview-block {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 9px;
+  gap: 4px;
+  padding: 6px 8px;
   border-radius: 6px;
   background: rgba(233, 225, 207, 0.04);
   border: 1px solid rgba(233, 225, 207, 0.14);
+}
+.iw-shop-col .iw-wick-zone.is-inline,
+.iw-sandbox-col .iw-wick-zone.is-inline {
+  width: 100%;
+  max-width: 100%;
+  align-items: stretch;
+}
+.iw-shop-col .iw-wick-row,
+.iw-sandbox-col .iw-wick-row {
+  width: 100%;
+  max-width: 100%;
+  gap: 0;
+}
+.iw-shop-col .iw-wick-bar {
+  width: 100%;
+  max-width: 100%;
+  padding: 6px 4px;
+  gap: 2px;
+  justify-content: space-between;
+}
+.iw-shop-col .iw-wick-slot {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: 64px;
+  padding: 6px 2px 4px;
+  gap: 1px;
+}
+.iw-shop-col .iw-wick-slot > span:not(.iw-wick-sect-dot):not(.iw-wick-dual-badge) svg {
+  width: 22px;
+  height: 22px;
+}
+.iw-shop-col .iw-wick-arrow {
+  flex: 0 0 auto;
+  font-size: 10px;
+  padding: 0;
+  line-height: 1;
+}
+.iw-shop-col .iw-wick-name {
+  font-size: 10px;
+}
+.iw-shop-col .iw-wick-order-num {
+  top: 2px;
+  left: 3px;
+  font-size: 8px;
+}
+.iw-shop-col .iw-wick-sect-dot {
+  top: 2px;
+  right: 2px;
+}
+.iw-shop-col .iw-wick-slot:first-child .iw-wick-tooltip {
+  left: 0;
+  transform: none;
+}
+.iw-shop-col .iw-wick-slot:last-child .iw-wick-tooltip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.iw-sandbox-col .iw-wick-bar {
+  width: 100%;
+  max-width: 100%;
+  padding: 6px 6px;
+  gap: 3px;
+  justify-content: center;
+}
+.iw-sandbox-col .iw-wick-slot {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: 78px;
 }
 .iw-overview-subtitle {
   font-size: 11px;
@@ -1875,7 +2305,7 @@ const INKWICK_UI_CSS = `
 .iw-stats-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
+  gap: 2px 10px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -1918,7 +2348,7 @@ const INKWICK_UI_CSS = `
 .iw-preview-arena-bg {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 48%, ${UI_THEME.xuanPaper} 0%, #D9CEB8 38%, #6D6255 68%, ${UI_THEME.nightInk} 92%);
+  background-color: ${UI_THEME.nightInk};
   background-image:
     radial-gradient(circle at 50% 48%, rgba(242, 179, 91, 0.24) 0%, rgba(233, 225, 207, 0.88) 34%, rgba(21, 18, 14, 0.94) 84%),
     url("${XUAN_PAPER_GRAIN_URI}");
@@ -1952,18 +2382,28 @@ const INKWICK_UI_CSS = `
   gap: 5px;
   padding: 6px 8px;
   z-index: 95;
-  max-width: 244px;
+  max-width: 212px;
 }
 .iw-preview-switcher.is-compact {
   flex-direction: row;
   align-items: center;
   max-width: none;
   padding: 5px 8px;
+  gap: 6px;
 }
 .iw-preview-switcher-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.iw-preview-switcher-divider {
+  display: none;
+}
+.iw-preview-switcher.is-compact .iw-preview-switcher-divider {
+  display: block;
+  width: 1px;
+  height: 16px;
+  background: rgba(233, 225, 207, 0.24);
 }
 
 /* --------------------- Keyframes --------------------- */
@@ -2007,6 +2447,21 @@ const INKWICK_UI_CSS = `
 @keyframes iw-burn-shake {
   0%, 100% { transform: perspective(420px) translateY(var(--fan-y)) rotate(var(--fan-rot)); }
   50% { transform: perspective(420px) translateY(calc(var(--fan-y) - 3px)) rotate(var(--fan-rot)); }
+}
+@keyframes iw-final-float-800 {
+  0% { opacity: 0; transform: translate(-50%, -22%) scale(0.72); }
+  16% { opacity: 1; transform: translate(-50%, -56%) scale(1.1); }
+  30% { opacity: 1; transform: translate(-50%, -62%) scale(1); }
+  74% { opacity: 1; transform: translate(-50%, -86%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -118%) scale(0.94); }
+}
+@keyframes iw-final-float-mega-800 {
+  0% { opacity: 0; transform: translate(-50%, -18%) scale(0.68) rotate(-3deg); }
+  14% { opacity: 1; transform: translate(-50%, -58%) scale(1.18) rotate(2deg); }
+  22% { opacity: 1; transform: translate(-50%, -62%) scale(1.06) rotate(-1.5deg); }
+  32% { opacity: 1; transform: translate(-50%, -68%) scale(1.03) rotate(0deg); }
+  74% { opacity: 1; transform: translate(-50%, -94%) scale(1.02) rotate(0deg); }
+  100% { opacity: 0; transform: translate(-50%, -128%) scale(0.95) rotate(0deg); }
 }
 `;
 
