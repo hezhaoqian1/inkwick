@@ -3,7 +3,10 @@ import {
   applySealToCard,
   countTwinWicks,
   createInitialDeck,
+  duplicateCardInDeck,
+  dyeCardElement,
   incinerateCardFromDeck,
+  tuneCardRank,
 } from '../cards';
 import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
 import {
@@ -23,6 +26,7 @@ import {
 } from '../contracts';
 import { HAND_BASE_STATS, HAND_MANUAL_LIST } from '../../data/hands';
 import { WAX_SEAL_ORDER, WAX_SEALS } from '../../data/seals';
+import { SECTS } from '../../data/sects';
 import {
   calculateShopInterest,
   DECK_SERVICE_PRICING,
@@ -77,6 +81,38 @@ const WEAPON_TIER_PRICE_MULT: Readonly<Record<WeaponTier, number>> = {
 };
 
 const NON_MISC_ELEMENTS: readonly ElementType[] = ELEMENTS;
+
+/** 秘籍卷轴（3 选 1 诀谱包）与三项夜市改牌服务定稿基准参数（单一数据源对齐 DECK_SERVICE_PRICING） */
+export const MANUAL_PACK_BASE_PRICE = DECK_SERVICE_PRICING.manualPackPrice;
+export const MANUAL_PACK_OFFER_COUNT = 3;
+export const MANUAL_PACK_PICK_COUNT = 1;
+
+export const DYE_CARD_BASE_PRICE = DECK_SERVICE_PRICING.dyeBasePrice;
+export const DYE_CARD_INCREMENT = DECK_SERVICE_PRICING.dyeIncrement;
+export const DYE_PER_NIGHT_LIMIT = DECK_SERVICE_PRICING.dyePerNightLimit;
+
+export const TUNE_RANK_BASE_PRICE = DECK_SERVICE_PRICING.tuneBasePrice;
+export const TUNE_RANK_INCREMENT = DECK_SERVICE_PRICING.tuneIncrement;
+export const TUNE_PER_NIGHT_LIMIT = DECK_SERVICE_PRICING.tunePerNightLimit;
+
+export const DUPLICATE_CARD_BASE_PRICE = DECK_SERVICE_PRICING.duplicateBasePrice;
+export const DUPLICATE_CARD_INCREMENT = DECK_SERVICE_PRICING.duplicateIncrement;
+export const DUPLICATE_PER_NIGHT_LIMIT = DECK_SERVICE_PRICING.duplicatePerNightLimit;
+
+/** 牌组防膨胀硬上限 & 同元素同点数副本硬上限 */
+export const MAX_DECK_SIZE = DECK_SERVICE_PRICING.maxDeckSize;
+export const MAX_SAME_ELEMENT_RANK_COPIES = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
+
+/** 符牌包首张候选受已装备非杂家灯芯主元素亲和触发概率（叠加 25% 均匀分布后总命中约 66.25%，整包温和亲和） */
+const CARD_PACK_ELEMENT_AFFINITY_CHANCE = 0.55;
+
+const SECT_SIGNATURE_HAND_TYPES: Readonly<Record<SectType, readonly HandType[]>> = {
+  ember: ['high_card', 'two_pair'],
+  frost: ['flush', 'straight_flush'],
+  thunder: ['straight', 'straight_flush'],
+  shadow: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+  misc: ['two_pair', 'full_house'],
+};
 
 /** 按 SHOP_SHELF_CONFIG 展开的固定 8 槽类别顺序 */
 export const SHELF_SLOT_CATEGORIES: readonly ShopShelfCategory[] = [
@@ -139,6 +175,22 @@ export function getApplySealPrice(state: ShopState, seal: ActiveWaxSeal): number
   return applyPriceMultiplier(raw, state.priceMult);
 }
 
+export function getDyeCardPrice(state: ShopState): number {
+  const raw = DYE_CARD_BASE_PRICE + state.dyeCountThisRun * DYE_CARD_INCREMENT;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
+export function getTuneCardRankPrice(state: ShopState): number {
+  const raw = TUNE_RANK_BASE_PRICE + state.tuneCountThisRun * TUNE_RANK_INCREMENT;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
+export function getDuplicateCardPrice(state: ShopState): number {
+  const raw =
+    DUPLICATE_CARD_BASE_PRICE + state.duplicateCountThisRun * DUPLICATE_CARD_INCREMENT;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
 /** 创建指定行者的默认起始商店快照（自动应用行者武器槽上限与初始属性修正） */
 export function createInitialShopPlayer(
   walkerId: WalkerId,
@@ -172,13 +224,16 @@ export function createInitialShopPlayer(
     totalAddCardCount: 0,
     totalIncinerateCount: 0,
     totalApplySealCount: 0,
+    dyeCountThisRun: 0,
+    tuneCountThisRun: 0,
+    duplicateCountThisRun: 0,
     nextCardSeq: 1,
   };
 }
 
-/** 是否允许离开夜市（开启符牌包且尚未选牌/跳过时返回 false，防 UI 误关丢牌） */
+/** 是否允许离开夜市（开启符牌包或秘籍卷轴且尚未选完/跳过时返回 false，防 UI 误关丢奖励） */
 export function canLeaveShop(state: ShopState): boolean {
-  return state.pendingCardPack === null;
+  return state.pendingCardPack === null && state.pendingManualPack === null;
 }
 
 /**
@@ -443,42 +498,259 @@ function generateCardPackSlot(
   };
 }
 
-function generateManualSlot(
-  slotIndex: number,
+function collectEligibleManualHandTypes(
   night: number,
   player: ShopPlayerSnapshot,
-  priceMult: number,
-  rng: Rng,
-): ManualShelfItem {
-  // 统计牌组内是否存在 5+ 张同点数（决定前期是否开放五条诀谱）
+): HandType[] {
   const rankCounts = new Map<number, number>();
   let hasFiveSameRank = false;
-  for (const card of player.deck) {
-    const next = (rankCounts.get(card.rank) ?? 0) + 1;
-    rankCounts.set(card.rank, next);
+  for (let i = 0; i < player.deck.length; i++) {
+    const rank = player.deck[i]!.rank;
+    const next = (rankCounts.get(rank) ?? 0) + 1;
+    rankCounts.set(rank, next);
     if (next >= 5) {
       hasFiveSameRank = true;
     }
   }
 
   const eligible = HAND_MANUAL_LIST.filter(
-    (entry) =>
-      entry.handType !== 'five_of_a_kind' || night >= 10 || hasFiveSameRank,
-  );
-  const chosen = rng.pick(eligible.length > 0 ? eligible : HAND_MANUAL_LIST);
+    (entry) => entry.handType !== 'five_of_a_kind' || night >= 10 || hasFiveSameRank,
+  ).map((entry) => entry.handType);
 
+  return eligible.length > 0 ? eligible : HAND_MANUAL_LIST.map((entry) => entry.handType);
+}
+
+/**
+ * 统计当前玩家构筑对各牌型诀谱的亲和权重（已装备灯芯条件/规则修正 > 门派招牌牌型 > 当前最高等级诀谱）。
+ */
+function collectManualAffinityWeights(
+  eligible: readonly HandType[],
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): Map<HandType, number> {
+  const eligibleSet = new Set<HandType>(eligible);
+  const weights = new Map<HandType, number>();
+  const addWeight = (ht: HandType, delta: number): void => {
+    if (!eligibleSet.has(ht) || delta <= 0) return;
+    weights.set(ht, (weights.get(ht) ?? 0) + delta);
+  };
+
+  // 1. 已装备灯芯的牌型倾向与门派招牌牌型
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickLookup[wick.id];
+
+    // 1a. 灯芯计分规则显式指向的牌型
+    if (def?.scoringRules) {
+      for (let r = 0; r < def.scoringRules.length; r++) {
+        const rule = def.scoringRules[r]!;
+        const cond = rule.condition;
+        if (cond?.handTypes) {
+          for (let h = 0; h < cond.handTypes.length; h++) {
+            addWeight(cond.handTypes[h]!, 5);
+          }
+        }
+        if (cond?.requiresFusion || (cond?.fusionTypes && cond.fusionTypes.length > 0)) {
+          addWeight('two_pair', 3);
+          addWeight('full_house', 3);
+        }
+        if (
+          (cond?.minNonScoringCards !== undefined && cond.minNonScoringCards > 0) ||
+          rule.dynamic?.kind === 'per_non_scoring_card'
+        ) {
+          addWeight('high_card', 3);
+          addWeight('three_of_a_kind', 3);
+        }
+      }
+    }
+
+    // 1b. 灯芯规则修正（四张顺 / 四张同素 / 跳顺 / 对子融合 / 全牌计分）
+    const mod = def?.ruleModifiers;
+    if (mod) {
+      if (mod.straightMinCards !== undefined || mod.straightMaxGap !== undefined) {
+        addWeight('straight', 6);
+        addWeight('straight_flush', 3);
+      }
+      if (mod.flushMinCards !== undefined) {
+        addWeight('flush', 6);
+        addWeight('straight_flush', 3);
+      }
+      if (mod.allowPairFusion) {
+        addWeight('pair', 3);
+        addWeight('two_pair', 4);
+        addWeight('full_house', 3);
+      }
+      if (mod.allCardsScore) {
+        addWeight('high_card', 3);
+        addWeight('three_of_a_kind', 3);
+      }
+    }
+
+    // 1c. 门派招牌牌型（优先读取 SECTS.tiers[].handTypeBonus，同时叠加默认门派签名表）
+    const sects: SectType[] = [wick.sect];
+    const sec = wick.secondarySect ?? def?.secondarySect;
+    if (sec && sec !== wick.sect) {
+      sects.push(sec);
+    }
+    for (let s = 0; s < sects.length; s++) {
+      const sectId = sects[s]!;
+      const sectDef = SECTS[sectId];
+      const sectHandTypes = new Set<HandType>();
+      if (sectDef) {
+        for (let t = 0; t < sectDef.tiers.length; t++) {
+          const htb = sectDef.tiers[t]!.handTypeBonus;
+          if (htb && htb.handTypes.length > 0) {
+            for (let h = 0; h < htb.handTypes.length; h++) {
+              sectHandTypes.add(htb.handTypes[h]!);
+            }
+          }
+        }
+      }
+      if (sectHandTypes.size === 0) {
+        const sigs = SECT_SIGNATURE_HAND_TYPES[sectId];
+        for (let h = 0; h < sigs.length; h++) {
+          sectHandTypes.add(sigs[h]!);
+        }
+      }
+      for (const ht of sectHandTypes) {
+        const weight = ht === 'straight_flush' || ht === 'five_of_a_kind' ? 1 : 4;
+        addWeight(ht, weight);
+      }
+    }
+  }
+
+  // 2. 当前最高等级诀谱倾斜（鼓励玩家继续深挖已投入的牌型路线）
+  let maxLevel = 1;
+  for (let i = 0; i < eligible.length; i++) {
+    const lv = player.manualLevels[eligible[i]!] ?? 1;
+    if (lv > maxLevel) {
+      maxLevel = lv;
+    }
+  }
+  if (maxLevel > 1) {
+    for (let i = 0; i < eligible.length; i++) {
+      const ht = eligible[i]!;
+      const lv = player.manualLevels[ht] ?? 1;
+      if (lv === maxLevel) {
+        addWeight(ht, (lv - 1) * 4);
+      }
+    }
+  }
+
+  return weights;
+}
+
+/**
+ * 为「秘籍卷轴（3 选 1 诀谱包）」生成 3 本互不重复的诀谱：
+ * 第 1 本保底定向亲和（灯芯牌型倾向 / 门派招牌牌型 / 当前最高等级诀谱），另 2 本随机。
+ */
+function rollManualPackChoices(
+  night: number,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  rng: Rng,
+): HandType[] {
+  const eligible = collectEligibleManualHandTypes(night, player);
+  const affinityWeights = collectManualAffinityWeights(eligible, player, wickLookup);
+
+  const chosen: HandType[] = [];
+  if (affinityWeights.size > 0) {
+    const weightedEntries = eligible
+      .filter((ht) => (affinityWeights.get(ht) ?? 0) > 0)
+      .map((ht) => ({ value: ht, weight: affinityWeights.get(ht)! }));
+    chosen.push(weightedPick(weightedEntries, rng));
+  } else {
+    chosen.push(rng.pick(eligible));
+  }
+
+  while (chosen.length < MANUAL_PACK_OFFER_COUNT && chosen.length < eligible.length) {
+    const remaining = eligible.filter((ht) => !chosen.includes(ht));
+    if (remaining.length === 0) break;
+    chosen.push(rng.pick(remaining));
+  }
+
+  return chosen;
+}
+
+/**
+ * 从玩家已装备的非杂家灯芯中统计主元素亲和（无非杂家灯芯时返回 null）。
+ */
+function resolveDominantWickElement(
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  rng: Rng,
+): ElementType | null {
+  const counts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  let total = 0;
+
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickLookup[wick.id];
+    const primary = wick.sect;
+    if (primary !== 'misc') {
+      counts[primary] += 1;
+      total += 1;
+    }
+    const sec = wick.secondarySect ?? def?.secondarySect;
+    if (sec !== undefined && sec !== 'misc' && sec !== primary) {
+      counts[sec] += 1;
+      total += 1;
+    }
+  }
+
+  if (total === 0) {
+    return null;
+  }
+
+  let maxCount = 0;
+  for (let i = 0; i < ELEMENTS.length; i++) {
+    const c = counts[ELEMENTS[i]!];
+    if (c > maxCount) maxCount = c;
+  }
+  const topElements = ELEMENTS.filter((el) => counts[el] === maxCount);
+  return topElements.length === 1 ? topElements[0]! : rng.pick(topElements);
+}
+
+function generateManualSlot(
+  slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): ManualShelfItem {
+  const eligible = collectEligibleManualHandTypes(night, player);
+  const affinityWeights = collectManualAffinityWeights(eligible, player, wickLookup);
+  let featuredHandType: HandType = eligible[0] ?? 'pair';
+  let bestWeight = -1;
+  for (let i = 0; i < eligible.length; i++) {
+    const ht = eligible[i]!;
+    const w = affinityWeights.get(ht) ?? 0;
+    if (w > bestWeight) {
+      bestWeight = w;
+      featuredHandType = ht;
+    }
+  }
+
+  const basePrice = MANUAL_PACK_BASE_PRICE;
   return {
     slotIndex,
     category: 'manual',
-    id: `manual_${chosen.handType}`,
-    handType: chosen.handType,
-    manualName: chosen.manualName,
-    name: chosen.manualName,
-    basePrice: chosen.manualPrice,
-    price: applyPriceMultiplier(chosen.manualPrice, priceMult),
+    id: 'shop_manual_pack',
+    handType: featuredHandType,
+    manualName: '秘籍卷轴',
+    name: '秘籍卷轴',
+    basePrice,
+    price: applyPriceMultiplier(basePrice, priceMult),
     locked: false,
     sold: false,
-    shortEffect: chosen.manualDescription,
+    offerCount: MANUAL_PACK_OFFER_COUNT,
+    pickCount: MANUAL_PACK_PICK_COUNT,
+    shortEffect: `开启后从 ${MANUAL_PACK_OFFER_COUNT} 本不重复诀谱中任选 ${MANUAL_PACK_PICK_COUNT} 本升 1 级（含 1 本构筑亲和）`,
   };
 }
 
@@ -562,7 +834,7 @@ function generateShelfSlots(
         slots.push(generateCardPackSlot(slotIndex, priceMult));
         break;
       case 'manual':
-        slots.push(generateManualSlot(slotIndex, night, player, priceMult, rng));
+        slots.push(generateManualSlot(slotIndex, night, player, priceMult, buildWickLookup(config)));
         break;
     }
   }
@@ -620,8 +892,15 @@ export function openNightShop(
     totalIncinerateCount: player.totalIncinerateCount ?? 0,
     totalAddCardCount: player.totalAddCardCount ?? 0,
     totalApplySealCount: player.totalApplySealCount ?? 0,
+    dyeCountThisNight: 0,
+    tuneCountThisNight: 0,
+    duplicateCountThisNight: 0,
+    dyeCountThisRun: player.dyeCountThisRun ?? 0,
+    tuneCountThisRun: player.tuneCountThisRun ?? 0,
+    duplicateCountThisRun: player.duplicateCountThisRun ?? 0,
     priceMult,
     pendingCardPack: null,
+    pendingManualPack: null,
   };
 }
 
@@ -666,6 +945,29 @@ function failAction(
   return { ok: false, error, reason, state, player };
 }
 
+function guardNoPendingPack(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+): ReturnType<typeof failAction> | null {
+  if (state.pendingCardPack !== null) {
+    return failAction(
+      'PENDING_CARD_PACK',
+      '请先完成或跳过当前符牌包选择',
+      state,
+      player,
+    );
+  }
+  if (state.pendingManualPack !== null) {
+    return failAction(
+      'PENDING_MANUAL_PACK',
+      '请先完成或跳过当前秘籍卷轴选择',
+      state,
+      player,
+    );
+  }
+  return null;
+}
+
 /**
  * 刷新夜市货架：按递增刷新价扣墨滴，保留所有已锁定未售槽位（维持 locked: true），重刷其余槽位。
  */
@@ -675,13 +977,9 @@ export function rerollShop(
   rng: Rng,
   config?: ShopConfig,
 ): ShopActionResult<{ readonly cost: number }> {
-  if (state.pendingCardPack !== null) {
-    return failAction(
-      'PENDING_CARD_PACK',
-      '请先完成或跳过当前符牌包选择再刷新夜市',
-      state,
-      player,
-    );
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
   }
 
   const syncedState = syncShopPriceMult(state, player, config);
@@ -800,8 +1098,12 @@ function generatePackCard(
   seq: number,
   rng: Rng,
   idPrefix: string,
+  preferredElement?: ElementType | null,
 ): Card {
-  const element = rng.pick(ELEMENTS);
+  const element =
+    preferredElement && rng.chance(CARD_PACK_ELEMENT_AFFINITY_CHANCE)
+      ? preferredElement
+      : rng.pick(ELEMENTS);
   const rank = rng.nextInt(1, 10);
   // 夜数越高或幸运越高，开出带蜡封好牌的概率略微提升（基准 8%，上限 45%）
   const sealChance = Math.min(
@@ -830,7 +1132,7 @@ function resolveUniqueCardId(deck: readonly Card[], baseId: string): string {
 }
 
 /**
- * 购买指定货架槽位的商品（支持武器合成、灯芯 5 槽与双并蒂红线、道具属性、符牌包与诀谱升级）。
+ * 购买指定货架槽位的商品（支持武器合成、灯芯 5 槽与双并蒂红线、道具属性、符牌包与秘籍卷轴 3 选 1）。
  */
 export function buyShelfItem(
   state: ShopState,
@@ -842,13 +1144,9 @@ export function buyShelfItem(
   readonly purchased: ShopShelfItem;
   readonly mergedToTier?: WeaponTier;
 }> {
-  if (state.pendingCardPack !== null) {
-    return failAction(
-      'PENDING_CARD_PACK',
-      '请先完成或跳过当前符牌包选择',
-      state,
-      player,
-    );
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
   }
   if (
     !Number.isInteger(slotIndex) ||
@@ -1004,14 +1302,18 @@ export function buyShelfItem(
 
     case 'card_pack': {
       let seq = player.nextCardSeq ?? 1;
+      const wickLookup = buildWickLookup(config);
+      const affinityElement = resolveDominantWickElement(player, wickLookup, rng);
       const choices: Card[] = [];
       for (let i = 0; i < item.offerCount; i++) {
+        // 3 张候选中第 1 张按已装备非杂家灯芯主元素温和亲和，其余 2 张全元素均匀随机
         const candidate = generatePackCard(
           syncedState.night,
           player.stats.luck,
           seq,
           rng,
           'card_pack',
+          i === 0 ? affinityElement : null,
         );
         seq += 1;
         choices.push({
@@ -1040,19 +1342,21 @@ export function buyShelfItem(
     }
 
     case 'manual': {
-      const handType: HandType = item.handType;
-      const currentLevel = player.manualLevels[handType] ?? 1;
-      const nextManualLevels: ManualLevelMap = {
-        ...player.manualLevels,
-        [handType]: currentLevel + 1,
-      };
+      const wickLookup = buildWickLookup(config);
+      const choices = rollManualPackChoices(syncedState.night, player, wickLookup, rng);
       return {
         ok: true,
-        state: { ...syncedState, slots: markSold() },
+        state: {
+          ...syncedState,
+          slots: markSold(),
+          pendingManualPack: {
+            slotIndex,
+            choices,
+          },
+        },
         player: {
           ...player,
           inkDrops: player.inkDrops - item.price,
-          manualLevels: nextManualLevels,
         },
         purchased: item,
       };
@@ -1130,6 +1434,73 @@ export function skipCardPack(
     state: {
       ...state,
       pendingCardPack: null,
+    },
+    player,
+  };
+}
+
+/**
+ * 从当前开启的秘籍卷轴（3 选 1 诀谱包）中选定 1 本升级对应牌型等级。
+ */
+export function pickManualFromPack(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  choiceIndex: number,
+): ShopActionResult<{ readonly handType: HandType; readonly newLevel: number }> {
+  const pending = state.pendingManualPack;
+  if (!pending) {
+    return failAction('NO_PENDING_MANUAL_PACK', '当前没有待开启的秘籍卷轴', state, player);
+  }
+  if (
+    !Number.isInteger(choiceIndex) ||
+    choiceIndex < 0 ||
+    choiceIndex >= pending.choices.length
+  ) {
+    return failAction(
+      'INVALID_PACK_CHOICE',
+      `无效秘籍卷轴选项索引: ${choiceIndex}`,
+      state,
+      player,
+    );
+  }
+
+  const chosenHandType = pending.choices[choiceIndex]!;
+  const newLevel = (player.manualLevels[chosenHandType] ?? 1) + 1;
+  const nextManualLevels: ManualLevelMap = {
+    ...player.manualLevels,
+    [chosenHandType]: newLevel,
+  };
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      pendingManualPack: null,
+    },
+    player: {
+      ...player,
+      manualLevels: nextManualLevels,
+    },
+    handType: chosenHandType,
+    newLevel,
+  };
+}
+
+/**
+ * 跳过当前秘籍卷轴选择。
+ */
+export function skipManualPack(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+): ShopActionResult {
+  if (!state.pendingManualPack) {
+    return failAction('NO_PENDING_MANUAL_PACK', '当前没有待开启的秘籍卷轴', state, player);
+  }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      pendingManualPack: null,
     },
     player,
   };
@@ -1323,8 +1694,9 @@ export function buyAddCard(
   explicitSpec?: { readonly element: ElementType; readonly rank: number; readonly seal?: ActiveWaxSeal | 'none' },
   config?: ShopConfig,
 ): ShopActionResult<{ readonly addedCard: Card; readonly cost: number }> {
-  if (state.pendingCardPack !== null) {
-    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
   }
   if (
     explicitSpec !== undefined &&
@@ -1393,8 +1765,9 @@ export function buyIncinerateCard(
   cardId: string,
   config?: ShopConfig,
 ): ShopActionResult<{ readonly removedCard: Card; readonly cost: number }> {
-  if (state.pendingCardPack !== null) {
-    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
   }
   const syncedState = syncShopPriceMult(state, player, config);
   if (syncedState.incinerateCountThisNight >= DECK_SERVICE_PRICING.incineratePerNightLimit) {
@@ -1458,8 +1831,9 @@ export function buyApplyWaxSeal(
   seal: ActiveWaxSeal,
   config?: ShopConfig,
 ): ShopActionResult<{ readonly updatedCard: Card; readonly cost: number }> {
-  if (state.pendingCardPack !== null) {
-    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
   }
   const syncedState = syncShopPriceMult(state, player, config);
   if (!player.deck.some((c) => c.id === cardId)) {
@@ -1492,6 +1866,237 @@ export function buyApplyWaxSeal(
       totalApplySealCount: nextTotalSeal,
     },
     updatedCard,
+    cost,
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 染色（改变单张牌元素，保留点数与蜡封）：
+ * 基准 12 墨、每次 +4（按整局次数递增）、每夜限 1 次、禁止染成当前元素。
+ */
+export function buyDyeCardElement(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  cardId: string,
+  targetElement: ElementType,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly updatedCard: Card; readonly cost: number }> {
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
+  }
+  const syncedState = syncShopPriceMult(state, player, config);
+  if (syncedState.dyeCountThisNight >= DYE_PER_NIGHT_LIMIT) {
+    return failAction(
+      'DYE_NIGHT_LIMIT_REACHED',
+      `每夜最多染色 ${DYE_PER_NIGHT_LIMIT} 次`,
+      syncedState,
+      player,
+    );
+  }
+  const original = player.deck.find((c) => c.id === cardId);
+  if (!original) {
+    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+  }
+  if (original.element === targetElement) {
+    return failAction(
+      'SAME_ELEMENT',
+      `卡牌 "${cardId}" 已经是 ${targetElement} 元素，无法重复染色`,
+      syncedState,
+      player,
+    );
+  }
+
+  const cost = getDyeCardPrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `染色需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const nextDeck = dyeCardElement(player.deck, cardId, targetElement);
+  if (!nextDeck) {
+    return failAction('SAME_ELEMENT', `卡牌 "${cardId}" 染色失败`, syncedState, player);
+  }
+  const updatedCard = nextDeck.find((c) => c.id === cardId)!;
+  const nextRunCount = syncedState.dyeCountThisRun + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      dyeCountThisNight: syncedState.dyeCountThisNight + 1,
+      dyeCountThisRun: nextRunCount,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      dyeCountThisRun: nextRunCount,
+    },
+    updatedCard,
+    cost,
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 调点（将单张牌点数 +1 或 -1，保留元素与蜡封）：
+ * 基准 10 墨、每次 +3（按整局次数递增）、每夜限 1 次、严限 1..10。
+ */
+export function buyTuneCardRank(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  cardId: string,
+  delta: 1 | -1,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly updatedCard: Card; readonly cost: number }> {
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
+  }
+  const syncedState = syncShopPriceMult(state, player, config);
+  if (syncedState.tuneCountThisNight >= TUNE_PER_NIGHT_LIMIT) {
+    return failAction(
+      'TUNE_NIGHT_LIMIT_REACHED',
+      `每夜最多调点 ${TUNE_PER_NIGHT_LIMIT} 次`,
+      syncedState,
+      player,
+    );
+  }
+  const original = player.deck.find((c) => c.id === cardId);
+  if (!original) {
+    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+  }
+  const nextRank = original.rank + delta;
+  if ((delta !== 1 && delta !== -1) || !Number.isInteger(nextRank) || nextRank < 1 || nextRank > 10) {
+    return failAction(
+      'RANK_OUT_OF_RANGE',
+      `调点后点数 ${nextRank} 超出 1..10 范围`,
+      syncedState,
+      player,
+    );
+  }
+
+  const cost = getTuneCardRankPrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `调点需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const nextDeck = tuneCardRank(player.deck, cardId, delta);
+  if (!nextDeck) {
+    return failAction('RANK_OUT_OF_RANGE', `卡牌 "${cardId}" 调点失败`, syncedState, player);
+  }
+  const updatedCard = nextDeck.find((c) => c.id === cardId)!;
+  const nextRunCount = syncedState.tuneCountThisRun + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      tuneCountThisNight: syncedState.tuneCountThisNight + 1,
+      tuneCountThisRun: nextRunCount,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      tuneCountThisRun: nextRunCount,
+    },
+    updatedCard,
+    cost,
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 复制（保留元素、点数与蜡封，生成唯一 ID 副本）：
+ * 基准 18 墨、每次 +6（按整局次数递增）、每夜限 1 次、牌组硬上限 <= 52、同元素同点数副本 <= 6。
+ */
+export function buyDuplicateCard(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  cardId: string,
+  _rng: Rng,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly duplicatedCard: Card; readonly cost: number }> {
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
+  }
+  const syncedState = syncShopPriceMult(state, player, config);
+  if (syncedState.duplicateCountThisNight >= DUPLICATE_PER_NIGHT_LIMIT) {
+    return failAction(
+      'DUPLICATE_NIGHT_LIMIT_REACHED',
+      `每夜最多复制 ${DUPLICATE_PER_NIGHT_LIMIT} 次`,
+      syncedState,
+      player,
+    );
+  }
+  if (player.deck.length >= MAX_DECK_SIZE) {
+    return failAction(
+      'MAX_DECK_SIZE_REACHED',
+      `牌组已达上限（${MAX_DECK_SIZE} 张），无法继续复制`,
+      syncedState,
+      player,
+    );
+  }
+  const source = player.deck.find((c) => c.id === cardId);
+  if (!source) {
+    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+  }
+  let sameSignatureCount = 0;
+  for (let i = 0; i < player.deck.length; i++) {
+    const c = player.deck[i]!;
+    if (c.element === source.element && c.rank === source.rank) {
+      sameSignatureCount += 1;
+    }
+  }
+  if (sameSignatureCount >= MAX_SAME_ELEMENT_RANK_COPIES) {
+    return failAction(
+      'CARD_COPY_LIMIT_REACHED',
+      `同元素同点数（${source.element} ${source.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张`,
+      syncedState,
+      player,
+    );
+  }
+
+  const cost = getDuplicateCardPrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `复制需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const seq = player.nextCardSeq ?? 1;
+  const newId = resolveUniqueCardId(player.deck, `${source.id}_dup_n${syncedState.night}_${seq}`);
+  const { deck: nextDeck, duplicatedCard } = duplicateCardInDeck(player.deck, cardId, newId);
+  const nextRunCount = syncedState.duplicateCountThisRun + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      duplicateCountThisNight: syncedState.duplicateCountThisNight + 1,
+      duplicateCountThisRun: nextRunCount,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      duplicateCountThisRun: nextRunCount,
+      nextCardSeq: seq + 1,
+    },
+    duplicatedCard,
     cost,
   };
 }
