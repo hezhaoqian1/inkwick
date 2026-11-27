@@ -114,6 +114,10 @@ const FONT_MONO =
 const HAND_CARD_W = 64;
 const HAND_CARD_H = 88;
 const MAX_HAND_SLOTS = 8;
+/** Extra south-edge camera margin so the player stays above the bottom hand fan near the south wall. */
+const CAMERA_BOTTOM_MARGIN_PX = 110;
+/** Reserved cinnabar fill color for Ember spells (zero red-orange outer strokes per ART_UI_DIRECTION §7). */
+const EMBER_CINNABAR_FILL = 0xc8412d;
 
 const ELEMENT_BADGE: Readonly<Record<ElementType, { label: string; glyph: string }>> = {
   ember: { label: '烬', glyph: '火' },
@@ -193,6 +197,7 @@ export class ArenaRenderer {
 
   // Pooled synced world sprites
   private readonly enemySprites = new Map<number, Phaser.GameObjects.Image>();
+  private readonly enemyRadii = new Map<number, number>();
   private readonly enemyPool: Phaser.GameObjects.Image[] = [];
   private readonly seenEnemyIds = new Set<number>();
 
@@ -227,10 +232,14 @@ export class ArenaRenderer {
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
   private displayHpRatio = 1;
+  private hurtRingTimer = 0;
+  private readonly hurtRingDuration = 0.26;
   private muted = false;
   private cornerHudVisible = true;
   private handHudVisible = true;
   private wickHudVisible = true;
+  private externalShopActive = false;
+  private externalScoreAnimActive = false;
 
   // Smooth procedural viewport edge vignette (replaces stepped strokeRect rings)
   private readonly viewportVignette: Phaser.GameObjects.Image;
@@ -378,9 +387,14 @@ export class ArenaRenderer {
     this.initSplatPool(120);
     this.initFloatingNumberPool(44);
 
-    // Camera setup with slack for trauma shake near walls
+    // Camera setup with slack for trauma shake near walls + south margin for bottom hand HUD
     const cam = scene.cameras.main;
-    cam.setBounds(-28, -28, arena.width + 56, arena.height + 56);
+    cam.setBounds(
+      -28,
+      -28,
+      arena.width + 56,
+      arena.height + 56 + CAMERA_BOTTOM_MARGIN_PX,
+    );
     this.applyCameraPosition(0);
 
     const { width, height } = scene.scale;
@@ -707,6 +721,23 @@ export class ArenaRenderer {
     return this.wickHudVisible;
   }
 
+  /** Hide Phaser's interim shop banner when Cards Team's DOM ShopUI handles Night Market. */
+  setExternalShopActive(active: boolean): void {
+    this.externalShopActive = active;
+    if (active && this.lastBannerPhase === 'shop') {
+      this.overlayContainer.setVisible(false);
+    }
+  }
+
+  /** Suppress Phaser's world-space cast callout when DOM ScoreAnimationUI drives spell popups. */
+  setExternalScoreAnimActive(active: boolean): void {
+    this.externalScoreAnimActive = active;
+    if (active) {
+      this.castCalloutTimer = 0;
+      this.castCalloutText.setVisible(false);
+    }
+  }
+
   /** Hit-test screen-space pointer coordinates against the fanned interim hand cards. */
   hitTestHandCard(screenX: number, screenY: number): number {
     if (!this.handHudVisible || this.activeHandCount === 0) return -1;
@@ -777,6 +808,13 @@ export class ArenaRenderer {
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
 
+    for (let i = 0; i < this.wickSlots.length; i++) {
+      this.wickSlots[i].flashTimer = 0;
+      this.wickSlots[i].lastKey = '';
+    }
+    this.enemyRadii.clear();
+    this.hurtRingTimer = 0;
+
     this.trauma = 0;
     this.hitstopTimer = 0;
     this.hitstopNormalCooldown = 0;
@@ -816,26 +854,57 @@ export class ArenaRenderer {
 
         case 'spell_cast': {
           const b = ev.breakdown;
-          const handName = HAND_BASE_STATS[b.handType]?.name ?? b.handType;
-          const fusionTag = b.fusionType
-            ? `【${FUSION_META[b.fusionType].name}】`
-            : '';
-          const accent = b.fusionType
-            ? FUSION_META[b.fusionType].primaryColor
-            : ELEMENT_HEX[b.primaryElement];
-          const label = `${handName}${fusionTag}\n${b.finalChips} × ${b.finalMult} = ${b.finalScore}`;
+          if (this.externalScoreAnimActive) {
+            // §7 v1.1: Crisp single final-score number directly above player's head (0.8s fade, size & brightness scale with score)
+            const logScore = Math.log10(Math.max(10, b.finalScore));
+            const fontPx = Math.round(clamp(22 + (logScore - 1.3) * 10, 22, 42));
+            const highScore = b.finalScore >= 300 || b.fusionType !== null;
+            const epicScore = b.finalScore >= 800;
+            const popColor = epicScore
+              ? '#FFE58F'
+              : highScore
+                ? PALETTE_HEX.lanternWarm
+                : ELEMENT_HEX[b.primaryElement];
 
-          this.castCalloutX = this.playerSprite.x;
-          this.castCalloutY = this.playerSprite.y - 44;
-          this.castCalloutMaxLife = 1.3;
-          this.castCalloutTimer = this.castCalloutMaxLife;
-          this.castCalloutText
-            .setText(label)
-            .setColor(accent)
-            .setPosition(this.castCalloutX, this.castCalloutY)
-            .setScale(1.22)
-            .setAlpha(1)
-            .setVisible(true);
+            this.castCalloutX = this.playerSprite.x;
+            this.castCalloutY = this.playerSprite.y - 46;
+            this.castCalloutMaxLife = 0.8;
+            this.castCalloutTimer = this.castCalloutMaxLife;
+            this.castCalloutText
+              .setFontFamily(FONT_MONO)
+              .setFontSize(fontPx)
+              .setStroke(PALETTE_HEX.nightInk, epicScore ? 6 : 5)
+              .setText(`${b.finalScore}`)
+              .setColor(popColor)
+              .setPosition(this.castCalloutX, this.castCalloutY)
+              .setScale(1.38)
+              .setAlpha(1)
+              .setVisible(true);
+          } else {
+            const handName = HAND_BASE_STATS[b.handType]?.name ?? b.handType;
+            const fusionTag = b.fusionType
+              ? `【${FUSION_META[b.fusionType].name}】`
+              : '';
+            const accent = b.fusionType
+              ? FUSION_META[b.fusionType].primaryColor
+              : ELEMENT_HEX[b.primaryElement];
+            const label = `${handName}${fusionTag}\n${b.finalChips} × ${b.finalMult} = ${b.finalScore}`;
+
+            this.castCalloutX = this.playerSprite.x;
+            this.castCalloutY = this.playerSprite.y - 44;
+            this.castCalloutMaxLife = 1.3;
+            this.castCalloutTimer = this.castCalloutMaxLife;
+            this.castCalloutText
+              .setFontFamily(FONT_SERIF)
+              .setFontSize(18)
+              .setStroke(PALETTE_HEX.nightInk, 4)
+              .setText(label)
+              .setColor(accent)
+              .setPosition(this.castCalloutX, this.castCalloutY)
+              .setScale(1.22)
+              .setAlpha(1)
+              .setVisible(true);
+          }
 
           // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
           // (dedicated uiCamera zoom push deferred cleanly to M2).
@@ -884,9 +953,10 @@ export class ArenaRenderer {
               : ev.element
                 ? ELEMENT_HEX[ev.element]
                 : PALETTE_HEX.inkBlack;
+            const targetRadius = this.enemyRadii.get(ev.enemyId) ?? 17;
             this.spawnFloatingText(
               ev.x,
-              ev.y - 14,
+              ev.y - targetRadius - 26,
               ev.crit ? `${ev.amount}!` : `${ev.amount}`,
               numColor,
               ev.crit,
@@ -921,6 +991,7 @@ export class ArenaRenderer {
               );
             }
           } else {
+            this.hurtRingTimer = this.hurtRingDuration;
             this.addTrauma(0.46);
             this.spawnInkBurst(
               this.playerSprite.x,
@@ -1057,24 +1128,24 @@ export class ArenaRenderer {
     const { width, height, wallInset } = this.arena;
     g.clear();
 
-    // Delicate organic Xuan-paper fold creases (宣纸折痕) — zero regular grid look
-    const vCreases = [0.27, 0.515, 0.765];
-    const hCreases = [0.32, 0.67];
-    const foldPad = wallInset + 18;
+    // Ultra-subtle handmade Xuan-paper fold creases (1 vertical + 1 horizontal, barely-there relief)
+    const vCreases = [0.51];
+    const hCreases = [0.49];
+    const foldPad = wallInset + 22;
 
     for (let i = 0; i < vCreases.length; i++) {
       const x = Math.round(width * vCreases[i]);
-      g.lineStyle(1.3, 0x6b5c49, 0.075);
+      g.lineStyle(1.1, 0x6b5c49, 0.025);
       g.lineBetween(x, foldPad, x, height - foldPad);
-      g.lineStyle(1, 0xfdf9ee, 0.23);
+      g.lineStyle(1, 0xfdf9ee, 0.065);
       g.lineBetween(x + 1.5, foldPad, x + 1.5, height - foldPad);
     }
 
     for (let i = 0; i < hCreases.length; i++) {
       const y = Math.round(height * hCreases[i]);
-      g.lineStyle(1.3, 0x6b5c49, 0.075);
+      g.lineStyle(1.1, 0x6b5c49, 0.025);
       g.lineBetween(foldPad, y, width - foldPad, y);
-      g.lineStyle(1, 0xfdf9ee, 0.23);
+      g.lineStyle(1, 0xfdf9ee, 0.065);
       g.lineBetween(foldPad, y + 1.5, width - foldPad, y + 1.5);
     }
 
@@ -1297,7 +1368,7 @@ export class ArenaRenderer {
       .setVisible(true);
   }
 
-  /** Fling 5-6 crisp jet-ink droplets along the brush_edge swing arc on every slash. */
+  /** Fling rich jet-ink & lantern-gold droplets along the full ~110px 120° brush_edge swing arc. */
   private spawnSwingArcDroplets(
     x: number,
     y: number,
@@ -1305,29 +1376,29 @@ export class ArenaRenderer {
     targetY: number,
   ): void {
     const aim = Math.atan2(targetY - y, targetX - x);
-    const count = 6;
+    const count = 10;
     let spawned = 0;
     for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
       const p = this.splatPool[i];
       if (p.active) continue;
 
       const u = count > 1 ? spawned / (count - 1) - 0.5 : 0; // -0.5..0.5
-      const a = aim + u * 1.9 + this.vfxRng.nextFloat(-0.14, 0.14);
-      const radius = this.vfxRng.nextFloat(68, 122);
+      const a = aim + u * 2.05 + this.vfxRng.nextFloat(-0.12, 0.12);
+      const radius = this.vfxRng.nextFloat(90, 126);
       const tangent = a + Math.PI * 0.5;
-      const outSpeed = this.vfxRng.nextFloat(65, 145);
+      const outSpeed = this.vfxRng.nextFloat(80, 175);
 
       p.active = true;
       p.x = x + Math.cos(a) * radius;
       p.y = y + Math.sin(a) * radius;
-      p.vx = Math.cos(a) * outSpeed + Math.cos(tangent) * 55;
-      p.vy = Math.sin(a) * outSpeed + Math.sin(tangent) * 55;
-      p.drag = this.vfxRng.nextFloat(5.2, 7.8);
-      p.maxLife = this.vfxRng.nextFloat(0.2, 0.34);
+      p.vx = Math.cos(a) * outSpeed + Math.cos(tangent) * 68;
+      p.vy = Math.sin(a) * outSpeed + Math.sin(tangent) * 68;
+      p.drag = this.vfxRng.nextFloat(4.8, 7.2);
+      p.maxLife = this.vfxRng.nextFloat(0.24, 0.38);
       p.life = p.maxLife;
-      p.startScale = this.vfxRng.nextFloat(0.22, 0.44);
-      p.endScale = p.startScale * 0.18;
-      p.startAlpha = 0.9;
+      p.startScale = this.vfxRng.nextFloat(0.26, 0.52);
+      p.endScale = p.startScale * 0.16;
+      p.startAlpha = 0.94;
 
       p.sprite
         .setPosition(p.x, p.y)
@@ -1501,6 +1572,7 @@ export class ArenaRenderer {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       this.seenEnemyIds.add(e.id);
+      this.enemyRadii.set(e.id, e.radius);
 
       let sprite = this.enemySprites.get(e.id);
       if (!sprite) {
@@ -1584,6 +1656,7 @@ export class ArenaRenderer {
       if (!this.seenEnemyIds.has(id)) {
         sprite.setVisible(false).clearTint();
         this.enemySprites.delete(id);
+        this.enemyRadii.delete(id);
         this.enemyPool.push(sprite);
       }
     }
@@ -1716,7 +1789,18 @@ export class ArenaRenderer {
     }
 
     for (let i = 0; i < slashes.length; i++) {
-      this.drawCalligraphicSlash(g, slashes[i]);
+      this.drawCalligraphicSlash(g, slashes[i], player);
+    }
+
+    // Crisp vermilion (#C8412D) contact-damage pulse ring around the white lantern player
+    if (this.hurtRingTimer > 0) {
+      const t = clamp(1 - this.hurtRingTimer / this.hurtRingDuration, 0, 1);
+      const fade = 1 - t;
+      const pulseR = player.radius + 7 + t * 28;
+      g.lineStyle(4.2 * fade + 1.2, 0xc8412d, fade * 0.96);
+      g.strokeCircle(player.x, player.y, pulseR);
+      g.lineStyle(1.8 * fade + 0.6, 0xffe4d8, fade * 0.72);
+      g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
     }
 
     // Enemy projectiles strictly use reserved danger style (vermilion outline + inner glow).
@@ -1791,6 +1875,10 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Sumi-e cinnabar flame burst (§7 compliant: pure filled vermilion flame tongues, warm lantern
+   * core flash, soft ink-smoke wash, and outward soot/spark flecks — ZERO red/orange outer rings).
+   */
   private drawEmberFlameBurst(
     g: Phaser.GameObjects.Graphics,
     cx: number,
@@ -1800,27 +1888,150 @@ export class ArenaRenderer {
     fade: number,
     seed: number,
   ): void {
-    const expand = 0.25 + 0.75 * (1 - (1 - t) * (1 - t));
-    const r = maxR * expand;
+    const easeOut = 1 - (1 - t) * (1 - t);
+    const r = maxR * (0.28 + 0.72 * easeOut);
 
-    g.fillStyle(ELEMENT_COLORS.ember, fade * 0.16);
-    g.fillCircle(cx, cy, r);
+    // 1. Soft warm ink-smoke wash (irregular overlapping ink-soot halos, zero stroke)
+    g.fillStyle(0x2b1c17, fade * 0.14);
+    g.fillCircle(cx, cy, r * 0.94);
+    for (let s = 0; s < 3; s++) {
+      const sa = seed * 1.13 + (s / 3) * Math.PI * 2 + t * 0.25;
+      const sx = cx + Math.cos(sa) * (r * 0.22);
+      const sy = cy + Math.sin(sa) * (r * 0.22);
+      g.fillStyle(0x3a241b, fade * 0.1);
+      g.fillCircle(sx, sy, r * (0.68 + (s % 2) * 0.14));
+    }
 
-    g.lineStyle(4.5, ELEMENT_COLORS.ember, fade * 0.88);
-    g.strokeCircle(cx, cy, r);
+    // Helper: draw an organic filled calligraphic flame tongue polygon (no strokes)
+    const drawFlameTongue = (
+      angle: number,
+      length: number,
+      halfWidth: number,
+      swirl: number,
+      baseOffset: number,
+      color: number,
+      alpha: number,
+    ) => {
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const perpX = -sin;
+      const perpY = cos;
 
-    g.lineStyle(2, PALETTE.lanternWarm, fade * 0.7);
-    g.strokeCircle(cx, cy, r * 0.76);
+      const bx = cx + cos * baseOffset;
+      const by = cy + sin * baseOffset;
+      const midDist = baseOffset + length * 0.44;
+      const shoulderDist = baseOffset + length * 0.74;
+      const tipDist = baseOffset + length;
+      const swayMid = length * swirl * 0.45;
+      const swayTip = length * swirl;
 
-    // Calligraphic flame brush tongues licking outward
-    const tongues = 7;
-    for (let i = 0; i < tongues; i++) {
-      const a = (i / tongues) * Math.PI * 2 + seed * 0.7 + t * 0.65;
-      const arcSpan = 0.42;
-      g.lineStyle(5.5 * fade, ELEMENT_COLORS.ember, fade * 0.82);
+      const mx = cx + cos * midDist + perpX * swayMid;
+      const my = cy + sin * midDist + perpY * swayMid;
+      const sx = cx + cos * shoulderDist + perpX * (swayTip * 0.78);
+      const sy = cy + sin * shoulderDist + perpY * (swayTip * 0.78);
+      const tx = cx + cos * tipDist + perpX * swayTip;
+      const ty = cy + sin * tipDist + perpY * swayTip;
+
+      g.fillStyle(color, alpha);
       g.beginPath();
-      g.arc(cx, cy, r * (0.86 + (i % 2) * 0.12), a, a + arcSpan, false);
-      g.strokePath();
+      g.moveTo(bx + perpX * (halfWidth * 0.55), by + perpY * (halfWidth * 0.55));
+      g.lineTo(mx + perpX * halfWidth, my + perpY * halfWidth);
+      g.lineTo(sx + perpX * (halfWidth * 0.42), sy + perpY * (halfWidth * 0.42));
+      g.lineTo(tx, ty);
+      g.lineTo(sx - perpX * (halfWidth * 0.36), sy - perpY * (halfWidth * 0.36));
+      g.lineTo(mx - perpX * (halfWidth * 0.88), my - perpY * (halfWidth * 0.88));
+      g.lineTo(bx - perpX * (halfWidth * 0.55), by - perpY * (halfWidth * 0.55));
+      g.closePath();
+      g.fillPath();
+    };
+
+    // 2. Outer irregular cinnabar (#C8412D) sumi-e flame tongues licking outward
+    const outerTongues = 7;
+    for (let i = 0; i < outerTongues; i++) {
+      const jitter = Math.sin(seed * 3.1 + i * 2.37) * 0.16;
+      const angle = (i / outerTongues) * Math.PI * 2 + seed * 0.67 + jitter + t * 0.24;
+      const lenScale = 0.82 + ((i * 3 + seed) % 4) * 0.085;
+      const swirl = (i % 2 === 0 ? 1 : -1) * (0.14 + (i % 3) * 0.045);
+      drawFlameTongue(
+        angle,
+        r * lenScale,
+        r * (0.17 + (i % 2) * 0.04),
+        swirl,
+        r * 0.08,
+        EMBER_CINNABAR_FILL,
+        fade * (0.76 + (i % 2) * 0.1),
+      );
+    }
+
+    // 3. Secondary inner deep-vermilion flame petals for layered ink-brush volume
+    const innerTongues = 5;
+    for (let i = 0; i < innerTongues; i++) {
+      const angle =
+        (i / innerTongues) * Math.PI * 2 + seed * 1.19 + 0.38 - t * 0.18;
+      const lenScale = 0.56 + ((i * 5 + seed) % 3) * 0.1;
+      const swirl = (i % 2 === 0 ? -1 : 1) * 0.18;
+      drawFlameTongue(
+        angle,
+        r * lenScale,
+        r * 0.15,
+        swirl,
+        r * 0.04,
+        i % 2 === 0 ? 0xd94e34 : 0xa93020,
+        fade * 0.84,
+      );
+    }
+
+    // 4. Incandescent warm lantern core (#F2B35B / #FFF3D6)
+    const coreTongues = 5;
+    for (let i = 0; i < coreTongues; i++) {
+      const angle = (i / coreTongues) * Math.PI * 2 + seed * 0.53 + t * 0.32;
+      drawFlameTongue(
+        angle,
+        r * (0.34 + (i % 2) * 0.09),
+        r * 0.11,
+        (i % 2 === 0 ? 1 : -1) * 0.12,
+        0,
+        PALETTE.lanternWarm,
+        fade * 0.88,
+      );
+    }
+
+    const coreFlashR = r * clamp(0.29 - t * 0.12, 0.11, 0.29);
+    g.fillStyle(PALETTE.lanternWarm, fade * 0.62);
+    g.fillCircle(cx, cy, coreFlashR * 1.45);
+    g.fillStyle(0xfff3d6, fade * 0.95);
+    g.fillCircle(cx, cy, coreFlashR);
+
+    // 5. Outward-flung jet-ink smoke dots & "飞白" pale spark embers (12 deterministic particles)
+    const particleCount = 12;
+    for (let i = 0; i < particleCount; i++) {
+      const a = seed * 1.73 + i * 2.39996 + t * (i % 2 === 0 ? 0.2 : -0.15);
+      const speedVar = 0.68 + ((i * 7 + seed) % 5) * 0.13;
+      const dist = r * (0.52 + easeOut * 0.66 * speedVar);
+      const px = cx + Math.cos(a) * dist;
+      const py = cy + Math.sin(a) * dist;
+      const size = Math.max(2.2, r * (0.028 + (i % 3) * 0.012) * (1 - t * 0.45));
+
+      if (i % 2 === 0) {
+        // Ink-black soot flecks
+        g.fillStyle(PALETTE.inkBlack, fade * 0.72);
+        g.fillCircle(px, py, size * 1.15);
+      } else {
+        // Dry-brush pale spark & lantern-gold ember flecks
+        const sparkColor = i % 4 === 1 ? 0xfff3d6 : PALETTE.lanternWarm;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const perpX = -sin;
+        const perpY = cos;
+        g.fillStyle(sparkColor, fade * 0.92);
+        g.beginPath();
+        g.moveTo(px + cos * size * 1.9, py + sin * size * 1.9);
+        g.lineTo(px + perpX * size * 0.75, py + perpY * size * 0.75);
+        g.lineTo(px - cos * size * 1.1, py - sin * size * 1.1);
+        g.lineTo(px - perpX * size * 0.75, py - perpY * size * 0.75);
+        g.closePath();
+        g.fillPath();
+      }
     }
   }
 
@@ -1967,31 +2178,31 @@ export class ArenaRenderer {
   private drawCalligraphicSlash(
     g: Phaser.GameObjects.Graphics,
     slash: SlashEffect,
+    player: Readonly<PlayerState>,
   ): void {
     const progress = clamp(1 - slash.timer / slash.duration, 0, 1);
-    // Hold peak boldness across the first ~4-5 frames (progress < 0.34) before tapering cleanly
-    let fade: number;
-    if (progress < 0.1) {
-      fade = 0.65 + (progress / 0.1) * 0.35;
-    } else if (progress < 0.36) {
-      fade = 1.0;
-    } else {
-      fade = Math.pow(1 - (progress - 0.36) / 0.64, 1.25);
-    }
+    // Sustain 100% peak visibility across the first ~4-5 frames (progress < 0.38) before tapering
+    const fade =
+      progress < 0.38
+        ? 1.0
+        : Math.pow(1 - (progress - 0.38) / 0.62, 1.2);
     if (fade <= 0.01) return;
 
+    // Anchor grand calligraphic crescent directly on the player with full ~108-125px outer reach
+    const cx = player.x;
+    const cy = player.y;
     const halfArc = slash.arcRad * 0.5;
     const startA = slash.angle - halfArc * slash.swingDir;
     const endA = slash.angle + halfArc * slash.swingDir;
 
-    // Whip swiftly across the full 120° arc and hold crisp calligraphic crescent
-    const headT = clamp(progress * 3.1, 0.25, 1);
-    const tailT = clamp((progress - 0.26) / 0.74, 0, 0.88);
+    // Sweep nearly the full 120° cone immediately on frame 0 (0.90 -> 1.0) so every hit reads grandly
+    const headT = clamp(0.9 + progress * 1.4, 0.9, 1.0);
+    const tailT = clamp((progress - 0.22) / 0.78, 0, 0.84);
     if (headT - tailT <= 0.04) return;
 
-    const segs = 16;
-    const rBase = slash.radius * 0.92;
-    const maxThickness = Math.min(34, Math.max(26, slash.radius * 0.25));
+    const segs = 22;
+    const rBase = Math.max(106, slash.radius * 0.92); // ~115px midline -> ~124px outer blade rim!
+    const maxThickness = clamp(slash.radius * 0.21, 22, 28); // Bold 22-28px belly tapering to razor tips
 
     const outerX = this.ribbonOuterX;
     const outerY = this.ribbonOuterY;
@@ -2013,16 +2224,17 @@ export class ArenaRenderer {
         const u = s / segs;
         const t = tailT + (headT - tailT) * u;
         const a = startA + (endA - startA) * t;
-        const taper = Math.sin(u * Math.PI) * (0.58 + 0.42 * u);
+        // Bold calligraphic belly tapering cleanly to razor ink-brush tips
+        const taper = Math.pow(Math.sin(u * Math.PI), 0.78) * (0.42 + 0.58 * u);
         const thickness = maxThickness * thickMult * taper;
-        const rOut = rBase + radiusOffset + thickness * 0.42;
-        const rIn = Math.max(14, rBase + radiusOffset - thickness * 0.72);
+        const rOut = rBase + radiusOffset + thickness * 0.36;
+        const rIn = Math.max(24, rBase + radiusOffset - thickness * 0.68);
         const cos = Math.cos(a);
         const sin = Math.sin(a);
-        outerX.push(slash.x + cos * rOut);
-        outerY.push(slash.y + sin * rOut);
-        innerX.push(slash.x + cos * rIn);
-        innerY.push(slash.y + sin * rIn);
+        outerX.push(cx + cos * rOut);
+        outerY.push(cy + sin * rOut);
+        innerX.push(cx + cos * rIn);
+        innerY.push(cy + sin * rIn);
       }
 
       g.fillStyle(color, alpha);
@@ -2038,33 +2250,64 @@ export class ArenaRenderer {
       g.fillPath();
     };
 
-    // Pass 1: warm outer paper/lantern glow outline for immediate figure-ground pop
-    drawRibbon(1.36, 4, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.65 : 0.42));
-    // Pass 2: bold jet-ink (#1A1714) main calligraphy crescent core (~26-30px peak width)
-    drawRibbon(1.06, 0, PALETTE.inkBlack, fade * 0.98);
-    // Pass 3: crisp pale-paper dry-brush "飞白" inner bristle streak (#F8F4EA)
-    drawRibbon(0.32, 3, 0xf8f4ea, fade * 0.88);
-    // Pass 4: sharp warm lantern edge blade glint (#F2B35B) along the outer sweep edge
-    drawRibbon(0.22, 9, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.98 : 0.84));
+    // Pass 1: warm lantern outer aura for immediate figure-ground pop on Xuan paper
+    drawRibbon(1.24, 3.5, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.62 : 0.38));
+    // Pass 2: grand bold jet-ink (#1A1714) calligraphy crescent core (22-28px belly)
+    drawRibbon(1.0, 0, PALETTE.inkBlack, fade * 0.98);
+    // Pass 3: vivid ivory dry-brush "飞白" inner bristle streak (#F8F4EA)
+    drawRibbon(0.27, 2, 0xf8f4ea, fade * 0.92);
+    // Pass 4: sharp warm lantern gold highlight edge (#F2B35B) sweeping the full outer blade
+    drawRibbon(0.21, 7.5, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.98 : 0.9));
 
     if (slash.hadCrit) {
-      drawRibbon(0.14, 11, 0xfff8df, fade * 0.96);
+      drawRibbon(0.14, 9.5, 0xfff8df, fade * 0.96);
     }
 
-    // Crisp dry-brush outer & inner bristle filaments ("飞白" hairline scratches)
+    // Vivid dry-brush "飞白" wispy outer & inner bristle arcs across the full ~110-126px arc
     const a0 = startA + (endA - startA) * tailT;
     const a1 = startA + (endA - startA) * headT;
     const arcStart = Math.min(a0, a1);
     const arcEnd = Math.max(a0, a1);
 
-    g.lineStyle(2.2, PALETTE.inkBlack, fade * 0.72);
+    g.lineStyle(2.4, PALETTE.inkBlack, fade * 0.78);
     g.beginPath();
-    g.arc(slash.x, slash.y, rBase + 13, arcStart, arcEnd, false);
+    g.arc(cx, cy, rBase + 13, arcStart, arcEnd, false);
     g.strokePath();
 
-    g.lineStyle(1.6, 0xf8f4ea, fade * 0.82);
+    g.lineStyle(1.9, 0xf8f4ea, fade * 0.9);
     g.beginPath();
-    g.arc(slash.x, slash.y, rBase - 6, arcStart + 0.08, Math.max(arcStart + 0.09, arcEnd - 0.1), false);
+    g.arc(
+      cx,
+      cy,
+      rBase + 9,
+      arcStart + 0.03,
+      Math.max(arcStart + 0.04, arcEnd - 0.04),
+      false,
+    );
+    g.strokePath();
+
+    g.lineStyle(1.6, 0xf8f4ea, fade * 0.84);
+    g.beginPath();
+    g.arc(
+      cx,
+      cy,
+      rBase - 7,
+      arcStart + 0.07,
+      Math.max(arcStart + 0.08, arcEnd - 0.08),
+      false,
+    );
+    g.strokePath();
+
+    g.lineStyle(1.3, PALETTE.inkBlack, fade * 0.5);
+    g.beginPath();
+    g.arc(
+      cx,
+      cy,
+      rBase - 14,
+      arcStart + 0.12,
+      Math.max(arcStart + 0.13, arcEnd - 0.12),
+      false,
+    );
     g.strokePath();
   }
 
@@ -2162,7 +2405,12 @@ export class ArenaRenderer {
         .setAlpha(alpha);
     }
 
-    // Overhead cast callout animation
+    // Vermilion contact-damage pulse ring around player
+    if (this.hurtRingTimer > 0) {
+      this.hurtRingTimer = Math.max(0, this.hurtRingTimer - dt);
+    }
+
+    // Overhead cast callout / final-score number animation
     if (this.castCalloutTimer > 0) {
       this.castCalloutTimer -= dt;
       if (this.castCalloutTimer <= 0) {
@@ -2170,9 +2418,10 @@ export class ArenaRenderer {
         this.castCalloutText.setVisible(false);
       } else {
         const t = 1 - this.castCalloutTimer / this.castCalloutMaxLife;
-        this.castCalloutY -= dt * 22;
-        const scale = t < 0.14 ? 1.24 - t * 1.7 : 1.0;
-        const alpha = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
+        this.castCalloutY -= dt * (this.externalScoreAnimActive ? 36 : 22);
+        const popPeak = this.externalScoreAnimActive ? 1.38 : 1.24;
+        const scale = t < 0.16 ? popPeak - (t / 0.16) * (popPeak - 1.0) : 1.0;
+        const alpha = t > 0.62 ? 1 - (t - 0.62) / 0.38 : 1;
         this.castCalloutText
           .setPosition(this.castCalloutX, this.castCalloutY)
           .setScale(scale)
@@ -2208,8 +2457,9 @@ export class ArenaRenderer {
     } else {
       cx = this.arena.width * 0.5;
     }
-    if (this.arena.height > viewH) {
-      cy = clamp(cy, halfH, this.arena.height - halfH);
+    const effectiveArenaH = this.arena.height + CAMERA_BOTTOM_MARGIN_PX;
+    if (effectiveArenaH > viewH) {
+      cy = clamp(cy, halfH, effectiveArenaH - halfH);
     } else {
       cy = this.arena.height * 0.5;
     }
@@ -2918,6 +3168,14 @@ export class ArenaRenderer {
         this.overlayContainer.setVisible(false);
         this.lastBannerPhase = 'combat';
       }
+      return;
+    }
+
+    if (snapshot.phase === 'shop' && this.externalShopActive) {
+      if (this.overlayContainer.visible) {
+        this.overlayContainer.setVisible(false);
+      }
+      this.lastBannerPhase = 'shop';
       return;
     }
 

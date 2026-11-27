@@ -25,6 +25,7 @@ export class SynthAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private unavailable = false;
+  private externalScoreAudio = false;
 
   // Rate limiting (in AudioContext seconds) to keep dense crowds crisp
   private lastSlashAt = -1;
@@ -60,6 +61,15 @@ export class SynthAudio {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  /**
+   * When true, `handleEvents` skips auto-playing `playSpellCast` so an external
+   * visual score animation (`ScoreAnimationUI`) can drive `playScoreStep` / `playScoreBurst`
+   * in exact audio-visual sync without double-playing.
+   */
+  setExternalScoreAudio(enabled: boolean): void {
+    this.externalScoreAudio = enabled;
   }
 
   /** Convenience helper to dispatch a batch of drained simulation events to synth cues. */
@@ -114,7 +124,9 @@ export class SynthAudio {
     if (pickupCount > 0) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (sawClear) this.playNightClear();
-    if (spellCastBreakdown) this.playSpellCast(spellCastBreakdown);
+    if (spellCastBreakdown && !this.externalScoreAudio) {
+      this.playSpellCast(spellCastBreakdown);
+    }
   }
 
   /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
@@ -416,6 +428,38 @@ export class SynthAudio {
   }
 
   /**
+   * Single rising Chinese D-major pentatonic guzheng/bell pluck synced to each
+   * scoring step in `ScoreAnimationUI.onStepTick`.
+   */
+  playScoreStep(stepIndex: number): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    const clampedIdx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(stepIndex)));
+    const freq = PENTATONIC_HZ[clampedIdx];
+    const amp = 0.13 + (clampedIdx / Math.max(1, PENTATONIC_HZ.length - 1)) * 0.08;
+    this.schedulePentatonicPluck(ctx, this.masterGain, now, freq, amp);
+  }
+
+  /**
+   * Resonant deep bass + cast-bronze gong climax scaled to `finalScore`,
+   * synced to `ScoreAnimationUI.onFinalBurst`.
+   */
+  playScoreBurst(finalScore: number, isFusion = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    this.scheduleScoreGongClimax(
+      ctx,
+      this.masterGain,
+      ctx.currentTime,
+      finalScore,
+      isFusion,
+    );
+  }
+
+  /**
    * Rising Chinese pentatonic guzheng/bell arpeggio (one step per score step, capped at 8)
    * culminating in a resonant bass + bronze gong impact scaled to finalScore.
    */
@@ -432,33 +476,60 @@ export class SynthAudio {
     for (let i = 0; i < noteCount; i++) {
       const t = now + i * stepSpacing;
       const freq = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, i)];
-
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t);
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(freq * 4.2, t);
-      filter.frequency.exponentialRampToValueAtTime(freq * 1.4, t + 0.16);
-
-      const gain = ctx.createGain();
       const noteAmp = 0.12 + (i / noteCount) * 0.08;
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.linearRampToValueAtTime(noteAmp, t + 0.006);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 0.22);
+      this.schedulePentatonicPluck(ctx, this.masterGain, t, freq, noteAmp);
     }
 
     // 2. Climax resonant gong + bass impact scaled to finalScore
     const impactAt = now + noteCount * stepSpacing + 0.015;
-    const scoreMag = Math.min(1, Math.max(0.25, (Math.log10(Math.max(10, breakdown.finalScore)) - 0.8) / 2.4));
-    const isFusion = breakdown.fusionType !== null;
+    this.scheduleScoreGongClimax(
+      ctx,
+      this.masterGain,
+      impactAt,
+      breakdown.finalScore,
+      breakdown.fusionType !== null,
+    );
+  }
+
+  private schedulePentatonicPluck(
+    ctx: AudioContext,
+    dest: GainNode,
+    startTime: number,
+    freq: number,
+    noteAmp: number,
+  ): void {
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, startTime);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(freq * 4.2, startTime);
+    filter.frequency.exponentialRampToValueAtTime(freq * 1.4, startTime + 0.16);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(noteAmp, startTime + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.2);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    osc.start(startTime);
+    osc.stop(startTime + 0.22);
+  }
+
+  private scheduleScoreGongClimax(
+    ctx: AudioContext,
+    dest: GainNode,
+    impactAt: number,
+    finalScore: number,
+    isFusion: boolean,
+  ): void {
+    const scoreMag = Math.min(
+      1,
+      Math.max(0.25, (Math.log10(Math.max(10, finalScore)) - 0.8) / 2.4),
+    );
 
     // Deep resonant strike
     const sub = ctx.createOscillator();
@@ -472,7 +543,7 @@ export class SynthAudio {
     subGain.gain.exponentialRampToValueAtTime(0.0001, impactAt + 0.42);
 
     sub.connect(subGain);
-    subGain.connect(this.masterGain);
+    subGain.connect(dest);
     sub.start(impactAt);
     sub.stop(impactAt + 0.45);
 
@@ -494,7 +565,7 @@ export class SynthAudio {
       g.gain.exponentialRampToValueAtTime(0.0001, impactAt + decay);
 
       osc.connect(g);
-      g.connect(this.masterGain);
+      g.connect(dest);
       osc.start(impactAt);
       osc.stop(impactAt + decay + 0.04);
     }

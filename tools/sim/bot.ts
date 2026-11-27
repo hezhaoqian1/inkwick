@@ -5,16 +5,30 @@ import {
   type CardEnginePort,
   type HandType,
   type InputFrame,
+  type Rng,
 } from '../../src/sim/contracts';
 import { evaluateHand } from '../../src/sim/cards';
 import type { CombatSim, CombatSnapshot } from '../../src/sim/combat';
+import {
+  buyShelfItem,
+  canLeaveShop,
+  openNightShop,
+  pickCardFromPack,
+  rerollShop,
+  skipCardPack,
+  type ShopConfig,
+  type ShopPlayerSnapshot,
+  type ShopShelfItem,
+} from '../../src/sim/shop';
 
-export type BotPolicyName = 'kite' | 'aggressive' | 'cautious';
+export type BotPolicyName = 'kite' | 'aggressive' | 'cautious' | 'impatient' | 'patient';
 
 export const BOT_POLICY_NAMES: readonly BotPolicyName[] = [
   'kite',
   'aggressive',
   'cautious',
+  'impatient',
+  'patient',
 ] as const;
 
 export interface BotPolicy {
@@ -24,15 +38,6 @@ export interface BotPolicy {
   reset?(): void;
   /** Compute a deterministic InputFrame from current CombatSim state. */
   decide(sim: CombatSim): InputFrame;
-}
-
-/**
- * Forward-compatible duck-typed interface so bots automatically begin casting optimal
- * poker hands as soon as M1.1 attaches a CardEnginePort to CombatSim.
- */
-interface CardAwareSim {
-  readonly cardEngine?: CardEnginePort;
-  getCardEngine?: () => CardEnginePort | undefined;
 }
 
 const HAND_RANK_INDEX: Readonly<Record<HandType, number>> = Object.fromEntries(
@@ -195,12 +200,8 @@ function normalizePair(x: number, y: number): { moveX: number; moveY: number } {
   return { moveX: x / len, moveY: y / len };
 }
 
-function getOptionalCardEngine(sim: CombatSim): CardEnginePort | undefined {
-  const aware = sim as unknown as CardAwareSim;
-  if (typeof aware.getCardEngine === 'function') {
-    return aware.getCardEngine();
-  }
-  return aware.cardEngine;
+function getOptionalCardEngine(sim: CombatSim): CardEnginePort {
+  return sim.getCardEngine();
 }
 
 /**
@@ -304,6 +305,116 @@ function buildCastCacheKey(
   return key;
 }
 
+/**
+ * Choose up to `cycleCount` (default 4) low-synergy singletons to flush in ONE single
+ * `high_card` cast when a full hand has no poker hand yet — avoiding the 1-card singleton
+ * lock loop while preserving dominant-element flush & connected-rank straight candidates.
+ * Gives index 0 (oldest card, next to burn out) a strong discard priority.
+ */
+function selectSingletonCycleIndices(hand: readonly Card[], cycleCount = 4): number[] {
+  const n = hand.length;
+  const pick = Math.min(MAX_CAST_CARDS, Math.min(cycleCount, n));
+  if (pick <= 0) return [];
+
+  const elemCounts: Record<Card['element'], number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  for (let i = 0; i < n; i++) {
+    elemCounts[hand[i].element] += 1;
+  }
+
+  // Score each card's "keep value" (flush potential + straight neighbor adjacency; oldest index 0 discounted)
+  const keepScores = hand.map((card, index) => {
+    let neighborScore = 0;
+    for (let j = 0; j < n; j++) {
+      if (j === index) continue;
+      const diff = Math.abs(hand[j].rank - card.rank);
+      if (diff === 1) neighborScore += 3;
+      else if (diff === 2) neighborScore += 1;
+    }
+    const flushScore = elemCounts[card.element] * 4;
+    const sealBonus = card.seal !== 'none' ? 10 : 0;
+    const burnoutDiscount = index === 0 ? -6 : index === 1 ? -2 : 0;
+    return {
+      index,
+      keep: flushScore + neighborScore + sealBonus + burnoutDiscount,
+      rank: card.rank,
+    };
+  });
+
+  // Sort ascending by keep value so we cycle out the weakest-synergy / oldest cards
+  keepScores.sort((a, b) => a.keep - b.keep || a.rank - b.rank || a.index - b.index);
+  return keepScores
+    .slice(0, pick)
+    .map((x) => x.index)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * When `hand.length >= handLimit - 1` (near burnout), opportunistically cycle oldest low-rank
+ * non-scoring dead cards alongside the selected cast (zero penalty on flushing index 0),
+ * or flush 4 dead singletons when forced into a full-hand `high_card` cast.
+ */
+function applyNearBurnoutCompanionCycle(
+  hand: readonly Card[],
+  chosen: number[],
+  handLimit: number,
+): number[] {
+  const n = hand.length;
+  if (n < handLimit - 1 || chosen.length === 0 || chosen.length >= MAX_CAST_CARDS) {
+    return chosen;
+  }
+
+  const baseCards = chosen.map((idx) => hand[idx]);
+  const baseEval = evaluateHand(baseCards);
+
+  // Full-hand high_card escape: flush 4 low-synergy singletons in 1 cast instead of 1-card lock
+  if (baseEval.handType === 'high_card') {
+    return n >= handLimit ? selectSingletonCycleIndices(hand, 4) : chosen;
+  }
+
+  // Real poker hand near burnout: attach oldest low-rank unsealed singleton(s) from front of hand
+  const selectedSet = new Set<number>(chosen);
+  const rankCounts = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    if (selectedSet.has(i)) continue;
+    const r = hand[i].rank;
+    rankCounts.set(r, (rankCounts.get(r) ?? 0) + 1);
+  }
+
+  const result = chosen.slice();
+  const maxExtras = Math.min(2, MAX_CAST_CARDS - result.length);
+  let added = 0;
+  const frontScan = Math.min(3, n);
+
+  for (let idx = 0; idx < frontScan && added < maxExtras; idx++) {
+    if (selectedSet.has(idx)) continue;
+    const card = hand[idx];
+    // Prefer flushing oldest index 0 (up to rank 7) or low-rank front cards (<= 5), never discarding sealed cards or remaining pairs
+    const maxRankAllowed = idx === 0 ? 7 : 5;
+    if (card.seal !== 'none' || card.rank > maxRankAllowed) continue;
+    if ((rankCounts.get(card.rank) ?? 0) > 1) continue;
+
+    const trialCards = [...result.map((i) => hand[i]), card];
+    const trialEval = evaluateHand(trialCards);
+    if (
+      trialEval.handType === baseEval.handType &&
+      trialEval.primaryElement === baseEval.primaryElement &&
+      trialEval.fusionType === baseEval.fusionType
+    ) {
+      result.push(idx);
+      selectedSet.add(idx);
+      added += 1;
+    }
+  }
+
+  if (added === 0) return chosen;
+  return result.sort((a, b) => a - b);
+}
+
 function maybeCastSpell(
   sim: CombatSim,
   snap: CombatSnapshot,
@@ -325,7 +436,10 @@ function maybeCastSpell(
   if (cache.key === key) {
     return cache.indices;
   }
-  const indices = selectOptimalCastIndices(hand, handLimit, minHandType, urgentCast);
+  const baseIndices = selectOptimalCastIndices(hand, handLimit, minHandType, urgentCast);
+  const indices = baseIndices
+    ? applyNearBurnoutCompanionCycle(hand, baseIndices, handLimit)
+    : undefined;
   cache.key = key;
   cache.indices = indices;
   return indices;
@@ -406,7 +520,7 @@ export class KiteBotPolicy implements BotPolicy {
       sim,
       snap,
       'pair',
-      s.nearestEnemyDist < 100,
+      isGenuineCrisis(snap, s),
       this.castCache,
     );
     return castIndices
@@ -491,8 +605,8 @@ export class AggressiveBotPolicy implements BotPolicy {
     const castIndices = maybeCastSpell(
       sim,
       snap,
-      'high_card',
-      s.enemyCount >= 5,
+      'pair',
+      isGenuineCrisis(snap, s),
       this.castCache,
     );
     return castIndices
@@ -570,8 +684,8 @@ export class CautiousBotPolicy implements BotPolicy {
     const castIndices = maybeCastSpell(
       sim,
       snap,
-      'three_of_a_kind',
-      s.nearestEnemyDist < 95,
+      'two_pair',
+      isGenuineCrisis(snap, s),
       this.castCache,
     );
     return castIndices
@@ -579,6 +693,197 @@ export class CautiousBotPolicy implements BotPolicy {
       : { moveX: dir.moveX, moveY: dir.moveY, dash };
   }
 }
+
+/**
+ * Shared genuine-crisis check: enemies inside close danger (< 55px) with 0 dash charges
+ * AND either low HP (<= 55%) or imminent contact overlap (< 40px).
+ */
+function isGenuineCrisis(snap: CombatSnapshot, s: LocalScan): boolean {
+  const p = snap.player;
+  return (
+    s.nearestEnemyDist < 55 &&
+    p.dashCharges === 0 &&
+    (p.hp <= p.maxHp * 0.55 || s.nearestEnemyDist < 40)
+  );
+}
+
+/**
+ * Shared balanced kiting steering used identically by `impatient` and `patient` policies
+ * so head-to-head A/B runs isolate card-casting discipline cleanly.
+ */
+function computeBalancedKiteSteering(
+  snap: CombatSnapshot,
+  s: LocalScan,
+  orbitSign: 1 | -1,
+): { moveX: number; moveY: number; dash: boolean; nextOrbitSign: 1 | -1 } {
+  const p = snap.player;
+  let nextOrbitSign = orbitSign;
+  let sx = s.wallX * 1.65;
+  let sy = s.wallY * 1.65;
+
+  const threatMag = Math.hypot(s.threatX, s.threatY);
+  if (threatMag > 1e-4) {
+    const tx = s.threatX / threatMag;
+    const ty = s.threatY / threatMag;
+
+    const tangX = -ty * nextOrbitSign;
+    const tangY = tx * nextOrbitSign;
+    if (tangX * s.wallX + tangY * s.wallY < -0.65) {
+      nextOrbitSign = nextOrbitSign === 1 ? -1 : 1;
+    }
+
+    const ox = -ty * nextOrbitSign;
+    const oy = tx * nextOrbitSign;
+    sx += tx * 1.45 + ox * 1.1;
+    sy += ty * 1.45 + oy * 1.1;
+  } else if (s.nearestEnemyDist < Infinity && s.nearestEnemyDist > 150) {
+    sx += (s.nearestEnemyDx / s.nearestEnemyDist) * 0.72;
+    sy += (s.nearestEnemyDy / s.nearestEnemyDist) * 0.72;
+  } else {
+    const cx = snap.arena.width * 0.5 - p.x;
+    const cy = snap.arena.height * 0.5 - p.y;
+    const cDist = Math.hypot(cx, cy);
+    if (cDist > 180) {
+      sx += (cx / cDist) * 0.6;
+      sy += (cy / cDist) * 0.6;
+    }
+  }
+
+  if (s.nearestDropDist < 250 && s.nearestEnemyDist > 115) {
+    const invD = 1 / Math.max(1, s.nearestDropDist);
+    sx += s.nearestDropDx * invD * 0.9;
+    sy += s.nearestDropDy * invD * 0.9;
+  }
+
+  const dir = normalizePair(sx, sy);
+  const dash =
+    s.nearestEnemyDist < 85 &&
+    p.dashCharges > 0 &&
+    p.dashActiveTimer <= 0;
+  return { moveX: dir.moveX, moveY: dir.moveY, dash, nextOrbitSign };
+}
+
+/**
+ * `impatient` (急躁型): casts immediately whenever cards are available on cooldown
+ * (plays best available subset without waiting for pairs; shares identical steering/dash
+ * with `patient` for controlled A/B balance comparison).
+ */
+export class ImpatientBotPolicy implements BotPolicy {
+  readonly name = 'impatient' as const;
+  readonly description =
+    'Impatient caster: immediately casts best available subset on cooldown without waiting for poker hands.';
+
+  private readonly scan = createEmptyScan();
+  private readonly castCache = createCastCache();
+  private orbitSign: 1 | -1 = 1;
+
+  reset(): void {
+    this.orbitSign = 1;
+    resetCastCache(this.castCache);
+  }
+
+  decide(sim: CombatSim): InputFrame {
+    const snap = sim.getSnapshot();
+    const s = scanArena(snap, 260, 170, this.scan);
+    const steer = computeBalancedKiteSteering(snap, s, this.orbitSign);
+    this.orbitSign = steer.nextOrbitSign;
+
+    const castIndices = maybeCastSpell(sim, snap, 'high_card', true, this.castCache);
+    return castIndices
+      ? { moveX: steer.moveX, moveY: steer.moveY, dash: steer.dash, castIndices }
+      : { moveX: steer.moveX, moveY: steer.moveY, dash: steer.dash };
+  }
+}
+
+/**
+ * `patient` (耐心型): human-like poker strategy sharing identical steering/dash with `impatient`.
+ * - Waits for real poker hands (`two_pair+` immediately; `pair` once 6+ cards or pressured < 95px).
+ * - Near burnout (`handLimit - 1`), cycles oldest low-rank dead singletons alongside poker casts,
+ *   or flushes 4 mismatched singletons at 8/8 instead of spamming 1-card high cards.
+ * - Only falls back to single High Card on genuine crisis (< 55px, 0 dashes, low HP or < 40px).
+ */
+export class PatientBotPolicy implements BotPolicy {
+  readonly name = 'patient' as const;
+  readonly description =
+    'Patient poker-focused kiter: waits for Pair+/Two-Pair+ hands and cycles dead singletons cleanly at 7-8/8.';
+
+  private readonly scan = createEmptyScan();
+  private readonly castCache = createCastCache();
+  private orbitSign: 1 | -1 = 1;
+
+  reset(): void {
+    this.orbitSign = 1;
+    resetCastCache(this.castCache);
+  }
+
+  private decidePokerCast(sim: CombatSim, snap: CombatSnapshot, s: LocalScan): number[] | undefined {
+    const engine = getOptionalCardEngine(sim);
+    if (snap.enemies.length === 0 || engine.getCastCooldownRemaining() > 0) {
+      return undefined;
+    }
+    const hand = engine.getHand();
+    const n = hand.length;
+    if (n === 0) return undefined;
+
+    const p = snap.player;
+    const handLimit = p.stats.handLimit;
+    const crisis = isGenuineCrisis(snap, s);
+    const nearPressure = s.nearestEnemyDist < 95;
+    const modeFlag =
+      (nearPressure ? 4 : 0) |
+      (crisis ? 2 : 0) |
+      (n >= handLimit ? 1 : 0);
+
+    let key = `pt:${handLimit}:${modeFlag}`;
+    for (let i = 0; i < n; i++) {
+      key += `,${hand[i].id}`;
+    }
+    if (this.castCache.key === key) {
+      return this.castCache.indices;
+    }
+
+    let chosen: number[] | undefined;
+
+    // 1) Immediate cast for strong poker hands (two_pair, trips, straight, flush, full_house+)
+    const strong = selectOptimalCastIndices(hand, handLimit + 99, 'two_pair', false);
+    if (strong) {
+      chosen = applyNearBurnoutCompanionCycle(hand, strong, handLimit);
+    } else {
+      // 2) Cast Pair once hand has 6+ cards or enemy pressures < 95px (holds 4-5 card Pair to fish for Two Pair / Trips / Full House)
+      const pair = selectOptimalCastIndices(hand, handLimit + 99, 'pair', false);
+      if (pair && (n >= 6 || nearPressure || crisis)) {
+        chosen = applyNearBurnoutCompanionCycle(hand, pair, handLimit);
+      } else if (n >= handLimit) {
+        // 3) Full 8/8 hand with no Pair+: cycle 4 mismatched singletons in 1 cast instead of 1-card lock
+        chosen = selectSingletonCycleIndices(hand, 4);
+      } else if (n >= handLimit - 1 && crisis) {
+        // 4) 7/8 hand under genuine crisis: cycle 4 mismatched singletons cleanly
+        chosen = selectSingletonCycleIndices(hand, 4);
+      } else if (crisis) {
+        // 5) Genuine crisis (< 55px, 0 dashes, low HP or < 40px): fire strongest single card
+        chosen = selectOptimalCastIndices(hand, handLimit, 'high_card', true);
+      }
+    }
+
+    this.castCache.key = key;
+    this.castCache.indices = chosen;
+    return chosen;
+  }
+
+  decide(sim: CombatSim): InputFrame {
+    const snap = sim.getSnapshot();
+    const s = scanArena(snap, 260, 170, this.scan);
+    const steer = computeBalancedKiteSteering(snap, s, this.orbitSign);
+    this.orbitSign = steer.nextOrbitSign;
+
+    const castIndices = this.decidePokerCast(sim, snap, s);
+    return castIndices
+      ? { moveX: steer.moveX, moveY: steer.moveY, dash: steer.dash, castIndices }
+      : { moveX: steer.moveX, moveY: steer.moveY, dash: steer.dash };
+  }
+}
+
+export const PokerKiteBotPolicy = PatientBotPolicy;
 
 export function createBotPolicy(name: BotPolicyName): BotPolicy {
   switch (name) {
@@ -588,5 +893,229 @@ export function createBotPolicy(name: BotPolicyName): BotPolicy {
       return new AggressiveBotPolicy();
     case 'cautious':
       return new CautiousBotPolicy();
+    case 'impatient':
+      return new ImpatientBotPolicy();
+    case 'patient':
+      return new PatientBotPolicy();
   }
+}
+
+export interface ShopPassResult {
+  readonly player: ShopPlayerSnapshot;
+  readonly inkSpent: number;
+  readonly wicksAcquired: number;
+  readonly weaponsBought: number;
+  readonly itemsBought: number;
+  readonly manualsBought: number;
+  readonly cardsAdded: number;
+  readonly rerolls: number;
+}
+
+const RARITY_SCORE: Readonly<Record<string, number>> = {
+  common: 0,
+  uncommon: 12,
+  rare: 26,
+  legendary: 45,
+};
+
+const FREQUENT_MANUALS: ReadonlySet<HandType> = new Set<HandType>([
+  'pair',
+  'two_pair',
+  'three_of_a_kind',
+  'straight',
+  'flush',
+]);
+
+function scoreShelfItemForBot(
+  item: ShopShelfItem,
+  player: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+): number {
+  if (item.sold || item.price > player.inkDrops) {
+    return -1;
+  }
+
+  switch (item.category) {
+    case 'wick': {
+      if (player.wicks.length >= player.maxWickSlots) return -1;
+      if (player.wicks.some((w) => w.id === item.wickId)) return -1;
+      let score = 72 + (RARITY_SCORE[item.rarity] ?? 0);
+      // Synergy bonus if matching an already-equipped sect
+      if (
+        item.sect !== 'misc' &&
+        player.wicks.some((w) => w.sect === item.sect || w.secondarySect === item.sect)
+      ) {
+        score += 18;
+      }
+      return score;
+    }
+    case 'weapon': {
+      const canMerge = player.weapons.some(
+        (w) => w.id === item.weaponId && w.tier === item.tier && w.tier < 4,
+      );
+      if (canMerge) {
+        return policyName === 'aggressive' ? 96 : 86;
+      }
+      if (player.weapons.length >= player.maxWeaponSlots) return -1;
+      return policyName === 'aggressive' ? 68 : policyName === 'kite' ? 54 : 44;
+    }
+    case 'manual': {
+      const base = FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
+      return policyName === 'cautious' ? base + 8 : base;
+    }
+    case 'item': {
+      return 50 + (RARITY_SCORE[item.rarity] ?? 0);
+    }
+    case 'card_pack': {
+      if (player.deck.length >= 46) return -1;
+      return 38;
+    }
+  }
+}
+
+/**
+ * Deterministic greedy shopping pass between cleared nights using the real `ShopEngine`.
+ * Prioritizes wicks, weapon merges, frequent-hand manuals, stat items, and sealed pack cards,
+ * while optionally preserving interest reserve (25 ink) on lower-priority purchases.
+ */
+export function runGreedyNightShop(
+  night: number,
+  initialPlayer: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+  rng: Rng,
+  config: ShopConfig = { wickPoolMode: 'm1_core' },
+): ShopPassResult {
+  let state = openNightShop(night, initialPlayer, [], rng, config);
+  let player = initialPlayer;
+
+  let inkSpent = 0;
+  let wicksAcquired = 0;
+  let weaponsBought = 0;
+  let itemsBought = 0;
+  let manualsBought = 0;
+  let cardsAdded = 0;
+  let rerolls = 0;
+
+  // Keep 25 ink reserve for +1 interest on low-priority items (unless buying high-impact wicks/merges)
+  const interestReserve = policyName === 'aggressive' ? 0 : 25;
+  const maxRerolls = policyName === 'aggressive' ? 2 : 1;
+
+  for (let pass = 0; pass <= maxRerolls; pass++) {
+    let boughtInPass = true;
+    while (boughtInPass) {
+      boughtInPass = false;
+      let bestSlot = -1;
+      let bestScore = -1;
+
+      for (let i = 0; i < state.slots.length; i++) {
+        const slot = state.slots[i];
+        const score = scoreShelfItemForBot(slot, player, policyName);
+        if (score <= bestScore) continue;
+
+        // Enforce interest reserve only for lower-priority buys (items/packs/off-hand manuals)
+        const inkAfter = player.inkDrops - slot.price;
+        if (score < 68 && inkAfter < interestReserve && player.inkDrops >= interestReserve) {
+          continue;
+        }
+        bestScore = score;
+        bestSlot = i;
+      }
+
+      if (bestSlot === -1) break;
+
+      const priceBefore = state.slots[bestSlot].price;
+      const buyRes = buyShelfItem(state, player, bestSlot, rng, config);
+      if (!buyRes.ok) {
+        break;
+      }
+
+      state = buyRes.state;
+      player = buyRes.player;
+      inkSpent += priceBefore;
+      boughtInPass = true;
+
+      switch (buyRes.purchased.category) {
+        case 'wick':
+          wicksAcquired += 1;
+          break;
+        case 'weapon':
+          weaponsBought += 1;
+          break;
+        case 'item':
+          itemsBought += 1;
+          break;
+        case 'manual':
+          manualsBought += 1;
+          break;
+        case 'card_pack': {
+          // Pick highest-value card (wax seal bonus + rank) or skip if weak
+          while (state.pendingCardPack !== null) {
+            const choices = state.pendingCardPack.choices;
+            let bestChoiceIdx = -1;
+            let bestCardScore = -1;
+            for (let c = 0; c < choices.length; c++) {
+              const card = choices[c];
+              const cardScore = card.rank + (card.seal !== 'none' ? 8 : 0);
+              if (cardScore > bestCardScore) {
+                bestCardScore = cardScore;
+                bestChoiceIdx = c;
+              }
+            }
+            if (bestChoiceIdx >= 0 && bestCardScore >= 7) {
+              const pickRes = pickCardFromPack(state, player, bestChoiceIdx);
+              if (pickRes.ok) {
+                state = pickRes.state;
+                player = pickRes.player;
+                cardsAdded += 1;
+              } else {
+                const skipRes = skipCardPack(state, player);
+                state = skipRes.state;
+                player = skipRes.player;
+              }
+            } else {
+              const skipRes = skipCardPack(state, player);
+              state = skipRes.state;
+              player = skipRes.player;
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // Reroll once if we still have healthy surplus ink and open wick/weapon slots
+    const wantsMore =
+      player.wicks.length < player.maxWickSlots ||
+      player.weapons.length < player.maxWeaponSlots;
+    const minInkToReroll = interestReserve + 22;
+    if (pass < maxRerolls && wantsMore && player.inkDrops >= minInkToReroll) {
+      const rr = rerollShop(state, player, rng, config);
+      if (rr.ok) {
+        state = rr.state;
+        player = rr.player;
+        inkSpent += rr.cost;
+        rerolls += 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  // Guarantee shop is in a valid leavable state
+  if (!canLeaveShop(state)) {
+    const skipRes = skipCardPack(state, player);
+    state = skipRes.state;
+    player = skipRes.player;
+  }
+
+  return {
+    player,
+    inkSpent,
+    wicksAcquired,
+    weaponsBought,
+    itemsBought,
+    manualsBought,
+    cardsAdded,
+    rerolls,
+  };
 }
