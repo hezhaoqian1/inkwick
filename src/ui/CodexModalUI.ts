@@ -4,6 +4,7 @@ import {
   buildHandCodexEntries,
   buildSectAndSealCodex,
   filterWickCodexEntries,
+  formatSectSignatureHands,
   type CodexTabId,
   type WickCodexPoolFilter,
   type WickCodexSectFilter,
@@ -502,10 +503,14 @@ export class CodexModalUI {
       leftTitle.style.gap = '6px';
       const nameEl = createEl(doc, 'strong', undefined, entry.name);
       nameEl.style.fontSize = '15px';
+      const powerPill = createEl(doc, 'span', 'iw-tip-pill', entry.handPowerBadgeText);
+      powerPill.style.borderColor = '#F2B35B';
+      powerPill.style.color = '#FFE8B8';
       leftTitle.append(
         nameEl,
         createEl(doc, 'span', 'iw-tip-pill', `Lv.${entry.level}`),
         createEl(doc, 'span', 'iw-tip-pill', `成牌 ${entry.scoringCardCount} 张`),
+        powerPill,
       );
 
       const mathEl = createEl(doc, 'div');
@@ -678,7 +683,17 @@ export class CodexModalUI {
       desc.style.fontSize = '11px';
       desc.style.color = '#C9BFA9';
 
-      card.append(head, desc);
+      const sigPill = createEl(
+        doc,
+        'div',
+        'iw-tip-pill',
+        `招牌牌型专精：${formatSectSignatureHands(sect)}`,
+      );
+      sigPill.style.alignSelf = 'flex-start';
+      sigPill.style.borderColor = '#F2B35B';
+      sigPill.style.color = '#FFE8B8';
+
+      card.append(head, desc, sigPill);
       for (const tier of sect.tiers) {
         const tierRow = createEl(doc, 'div');
         tierRow.style.fontSize = '11px';

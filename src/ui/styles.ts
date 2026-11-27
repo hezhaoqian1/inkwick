@@ -248,7 +248,7 @@ const INKWICK_UI_CSS = `
   flex: 1;
   height: 17px;
   border-radius: 5px;
-  background: rgba(26, 23, 20, 0.14);
+  background: #3A322B;
   border: 1.5px solid ${UI_THEME.inkBlack};
   overflow: hidden;
 }
@@ -1151,6 +1151,26 @@ const INKWICK_UI_CSS = `
   gap: 7px;
   max-width: calc(100vw - 24px);
   z-index: 18;
+  transition: opacity 150ms ease;
+}
+/* 斗场公平性透视态：敌人或朱红弹幕进入手牌背后时平滑半透明，零布局重排 */
+.iw-hand-dock.is-threat-occluded .iw-card {
+  opacity: 0.38;
+}
+.iw-hand-dock.is-threat-occluded .iw-card.is-role-discard_plain {
+  opacity: 0.32;
+}
+.iw-hand-dock.is-threat-occluded .iw-card.is-selected {
+  opacity: 0.62;
+}
+.iw-hand-dock.is-threat-occluded .iw-hand-controls {
+  opacity: 0.38;
+}
+.iw-hand-dock.is-threat-occluded .iw-preview-ribbon:not(.is-empty) {
+  opacity: 0.62;
+}
+.iw-hand-dock.is-threat-occluded .iw-hand-stage::after {
+  opacity: 0.38;
 }
 
 .iw-preview-ribbon {
@@ -1236,6 +1256,12 @@ const INKWICK_UI_CSS = `
   background: var(--spell-bg, #4A4038);
   border: 1px solid ${UI_THEME.inkBlack};
 }
+.iw-spell-badge.is-thunder-tone {
+  color: #1A1510;
+}
+.iw-spell-badge.is-thunder-tone svg path {
+  fill: #1A1510;
+}
 .iw-preview-extra-pill {
   padding: 1px 6px;
   border-radius: 4px;
@@ -1303,6 +1329,7 @@ const INKWICK_UI_CSS = `
     transparent 100%
   );
   pointer-events: none;
+  transition: opacity 150ms ease;
 }
 
 .iw-hand-cards {
@@ -1313,6 +1340,16 @@ const INKWICK_UI_CSS = `
   min-height: 126px;
   min-width: 320px;
   padding: 10px 6px 2px;
+  transform-origin: bottom center;
+  transition: transform 160ms ease;
+}
+/* 未选牌且未满手燃尽时温和缩小下沉，释放底部斗场视野；悬停或 1–8 选牌即刻回弹至 100% */
+.iw-hand-cards.is-idle-tucked {
+  transform: translateY(7px) scale(0.92);
+}
+.iw-hand-stage:hover .iw-hand-cards.is-idle-tucked,
+.iw-hand-cards.is-idle-tucked:hover {
+  transform: translateY(0) scale(1);
 }
 
 /* §7 宣纸符牌牌面：#F3ECDD + 1.5px 墨线 + 细元素色带 + 大号墨色等宽点数 + 中央大图标 + 牌角小印章 */
@@ -1466,6 +1503,9 @@ const INKWICK_UI_CSS = `
   background: var(--card-accent);
   color: #FFFDF8;
 }
+.iw-card-role-tag.is-scoring.is-thunder-tone {
+  color: #1A1510;
+}
 .iw-card-role-tag.is-ink-burst {
   background: ${UI_THEME.elements.shadow};
   color: #F7EBFF;
@@ -1518,6 +1558,7 @@ const INKWICK_UI_CSS = `
   flex-direction: column;
   gap: 5px;
   width: 152px;
+  transition: opacity 150ms ease;
 }
 .iw-cast-btn {
   position: relative;
@@ -2076,12 +2117,12 @@ const INKWICK_UI_CSS = `
   white-space: nowrap;
 }
 
-/* Center Column: Deck & Wax Seals */
+/* Center Column: Deck & Wax Seals (compact 3-row services for 720p) */
 .iw-deck-services {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: 4px;
+  padding: 6px 7px;
   border-radius: 6px;
   background: rgba(233, 225, 207, 0.04);
   border: 1px solid rgba(233, 225, 207, 0.14);
@@ -2089,12 +2130,16 @@ const INKWICK_UI_CSS = `
 .iw-service-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
+}
+.iw-service-row .iw-btn-ghost {
+  padding: 2.5px 6px;
+  font-size: 10.5px;
 }
 .iw-deck-mode-banner {
-  padding: 5px 8px;
+  padding: 4px 7px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(242, 179, 91, 0.48);
@@ -2110,12 +2155,12 @@ const INKWICK_UI_CSS = `
 }
 .iw-deck-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 5px;
 }
 .iw-deck-card {
   position: relative;
-  padding: 6px 5px;
+  padding: 5px 4px;
   border-radius: 6px;
   background: linear-gradient(170deg, ${UI_THEME.xuanPaperLight}, ${UI_THEME.xuanPaper});
   color: ${UI_THEME.inkBlack};
@@ -2123,9 +2168,9 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2.5px;
   cursor: default;
-  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 .iw-deck-card.is-selectable {
   cursor: pointer;
@@ -2134,6 +2179,11 @@ const INKWICK_UI_CSS = `
   transform: translateY(-3px);
   border-color: ${UI_THEME.lanternWarm};
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.45), 0 0 0 1.5px ${UI_THEME.lanternWarm};
+}
+.iw-deck-card.is-ineligible {
+  opacity: 0.34;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
 }
 .iw-deck-card-top {
   width: 100%;
@@ -2342,6 +2392,107 @@ const INKWICK_UI_CSS = `
 .iw-pack-choices {
   display: flex;
   gap: 14px;
+}
+.iw-manual-pack-box {
+  max-width: min(760px, 94vw);
+}
+.iw-manual-pack-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(180px, 224px));
+  gap: 12px;
+}
+.iw-manual-scroll-card {
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 12px 13px;
+  border-radius: 8px;
+  background-color: #F3ECDD;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(170deg, #F8F3E8 0%, #F3ECDD 68%, #EAE0CC 100%);
+  color: ${UI_THEME.inkBlack};
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  font-family: inherit;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+  transition: transform 140ms cubic-bezier(0.22, 1.4, 0.36, 1), border-color 140ms ease, box-shadow 140ms ease;
+}
+.iw-manual-scroll-card:hover {
+  transform: translateY(-4px);
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.48), 0 0 0 1.5px ${UI_THEME.lanternWarm};
+}
+.iw-manual-scroll-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.iw-manual-scroll-hand {
+  font-size: 16px;
+  font-weight: 900;
+  color: ${UI_THEME.inkBlack};
+}
+.iw-manual-scroll-lv {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: ${UI_THEME.lanternWarm};
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.iw-manual-scroll-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #6B4408;
+}
+.iw-manual-scroll-math {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(26, 23, 20, 0.06);
+  border: 1px solid rgba(26, 23, 20, 0.2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-manual-scroll-row {
+  color: ${UI_THEME.inkDarkMuted};
+}
+.iw-manual-scroll-next {
+  font-weight: 900;
+  color: ${UI_THEME.inkBlack};
+}
+.iw-manual-scroll-growth {
+  font-size: 12px;
+  font-weight: 900;
+  color: #1A4E5A;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(62, 124, 140, 0.16);
+  border: 1px solid ${UI_THEME.elements.frost};
+  align-self: flex-start;
+  font-variant-numeric: tabular-nums;
+}
+.iw-manual-scroll-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #3E352C;
+}
+.iw-manual-scroll-cta {
+  text-align: center;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #F8E0A8, ${UI_THEME.lanternWarm});
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+  font-size: 12px;
+  font-weight: 900;
 }
 
 /* --------------------- Preview Stage (独立试玩工作台) --------------------- */

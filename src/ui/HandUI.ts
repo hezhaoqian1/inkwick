@@ -18,6 +18,7 @@ import {
 import {
   buildSortedHandView,
   computeHandPreview,
+  shouldTuckHandIdle,
   type HandPreviewModel,
   type HandSortMode,
   type SortedHandEntry,
@@ -252,6 +253,11 @@ export class HandUI {
     }
   }
 
+  /** 斗场敌人或弹幕进入手牌区背后时切换半透明透视态（同步挂载 `.is-threat-occluded` 于 `.iw-hand-dock`） */
+  setThreatOccluded(occluded: boolean): void {
+    this.root?.classList.toggle('is-threat-occluded', occluded);
+  }
+
   update(state: HandUIState): void {
     this.lastState = state;
     if (!this.root) return;
@@ -313,6 +319,12 @@ export class HandUI {
     }
 
     // 60fps 轻量热更新
+    if (this.cardsWrapEl) {
+      this.cardsWrapEl.classList.toggle(
+        'is-idle-tucked',
+        shouldTuckHandIdle(selectedIndices.length, state.hand.length, handLimit),
+      );
+    }
     const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
     if (this.drawFillEl) {
       this.drawFillEl.style.width = `${drawPct.toFixed(1)}%`;
@@ -389,7 +401,12 @@ export class HandUI {
     const spellBg = preview.isFusion
       ? `linear-gradient(90deg, ${preview.spellColor}, ${preview.spellSecondaryColor})`
       : preview.spellColor;
-    const spellBadge = createEl(doc, 'span', 'iw-spell-badge');
+    const isThunderSpell = !preview.isFusion && preview.primaryElement === 'thunder';
+    const spellBadge = createEl(
+      doc,
+      'span',
+      `iw-spell-badge${isThunderSpell ? ' is-thunder-tone' : ''}`,
+    );
     spellBadge.style.setProperty('--spell-bg', spellBg);
     if (preview.isFusion) {
       spellBadge.appendChild(createEl(doc, 'span', undefined, '✦'));
@@ -485,7 +502,8 @@ export class HandUI {
       const bottomRow = createEl(doc, 'div', 'iw-card-bottom');
       bottomRow.appendChild(createEl(doc, 'span', 'iw-card-hotkey', String(entry.hotkey)));
       if (entry.scoreRole === 'scoring') {
-        bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-scoring', '成牌'));
+        const cls = `iw-card-role-tag is-scoring${card.element === 'thunder' ? ' is-thunder-tone' : ''}`;
+        bottomRow.appendChild(createEl(doc, 'span', cls, '成牌'));
       } else if (entry.scoreRole === 'discard_ink_seal') {
         bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-ink-burst', '墨爆'));
       } else if (entry.scoreRole === 'discard_plain') {

@@ -455,12 +455,30 @@ export function computeSectResonanceView(
 
 const CARD_STEP_LABEL_PATTERN = /^(ember|frost|thunder|shadow)_(\d+)$/;
 const WALKER_EL_LABEL_PATTERN = /^walker_(ember|frost|thunder|shadow)$/;
+const ASCII_ENUM_PATTERN = /[a-zA-Z_]/;
 
 /**
- * 将引擎原始计分步 `label` 映射为纯中文展示名（彻底杜绝 `pair`、`high_card`、`ember_8`、`glaze`、`ember_frost` 等英文枚举外露）。
+ * 将引擎原始计分步 `label` 映射为纯中文展示名（彻底杜绝 `pair`、`high_card`、`high_card_power`、`ember_8`、`glaze`、`ember_frost` 等英文枚举外露）。
  */
 export function formatScoreStepLabel(step: ScoreStep): string {
   const raw = step.label;
+  if (step.sourceId.endsWith('_power') || raw.endsWith('_power')) {
+    if (!ASCII_ENUM_PATTERN.test(raw)) {
+      return raw;
+    }
+    const candidateHand = (
+      raw.endsWith('_power')
+        ? raw.slice(0, -'_power'.length)
+        : step.sourceId.slice(0, -'_power'.length)
+    ) as HandType;
+    if (candidateHand === 'high_card') {
+      return '孤符力微';
+    }
+    const handMeta = HAND_BASE_STATS[candidateHand];
+    if (handMeta) {
+      return `${handMeta.name}威能`;
+    }
+  }
   if (step.sourceType === 'hand_base' || raw in HAND_BASE_STATS) {
     const handMeta = HAND_BASE_STATS[raw as HandType] ?? HAND_BASE_STATS[step.sourceId as HandType];
     if (handMeta) return handMeta.name;
@@ -695,4 +713,17 @@ export function computeFloatingScoreTier(score: number): FloatingScoreTierStyle 
     displayText: formatted,
     durationMs: FLOATING_SCORE_DURATION_MS,
   };
+}
+
+/**
+ * 判断手牌区是否应进入温和下沉收敛态（`.is-idle-tucked`）：
+ * - 仅当未选牌（selectedCount === 0）且未满手进入燃尽倒计时（handCount < handLimit）时收敛，
+ *   释放底部斗场视野；一旦悬停、选牌或满手燃尽预警立即回弹至 100% 完整扇形展开。
+ */
+export function shouldTuckHandIdle(
+  selectedCount: number,
+  handCount: number,
+  handLimit: number,
+): boolean {
+  return selectedCount === 0 && handCount < handLimit;
 }
