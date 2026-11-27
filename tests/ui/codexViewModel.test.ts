@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
+import {
+  buildElementAndFusionCodex,
+  buildHandCodexEntries,
+  buildSectAndSealCodex,
+  filterWickCodexEntries,
+} from '../../src/ui/codexViewModel';
+
+describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
+  it('builds all 10 hand codex entries in ascending order with level-adjusted chips/mult and mini example cards', () => {
+    const entries = buildHandCodexEntries({ pair: 3, straight: 2 });
+    expect(entries).toHaveLength(10);
+    expect(entries.map((e) => e.handType)).toEqual([...HAND_TYPES_ASCENDING]);
+
+    const pair = entries.find((e) => e.handType === 'pair')!;
+    // pair base 16x2, +16/+1 per level -> Lv.3 = 48x4
+    expect(pair.level).toBe(3);
+    expect(pair.currentChips).toBe(48);
+    expect(pair.currentMult).toBe(4);
+    expect(pair.scoringCardCount).toBe(2);
+    expect(pair.exampleCards.filter((c) => c.isScoring)).toHaveLength(2);
+    expect(pair.exampleCards.some((c) => !c.isScoring)).toBe(true);
+
+    const straight = entries.find((e) => e.handType === 'straight')!;
+    // straight base 48x5, +28/+3 -> Lv.2 = 76x8
+    expect(straight.currentChips).toBe(76);
+    expect(straight.currentMult).toBe(8);
+  });
+
+  it('builds 4 elements and 6 fusions cross-linked to all 6 exclusive Dual-Sect wicks', () => {
+    const codex = buildElementAndFusionCodex();
+    expect(codex.elements).toHaveLength(4);
+    expect(codex.elements.map((e) => e.symbolLabel)).toEqual(['火苗', '雪花', '闪电', '弯月']);
+    expect(codex.fusions).toHaveLength(6);
+
+    for (const fusion of codex.fusions) {
+      expect(fusion.exclusiveDualWickName).not.toBeNull();
+      expect(fusion.exclusiveDualWickName).toContain('并蒂');
+    }
+
+    const steam = codex.fusions.find((f) => f.id === 'ember_frost')!;
+    expect(steam.name).toBe('蒸汽爆');
+    expect(steam.exclusiveDualWickName).toBe('并蒂·冰火盏');
+  });
+
+  it('builds 5 sects (2/3/5 tiers) and 4 active wax seals with concise dual-sect rule summary', () => {
+    const codex = buildSectAndSealCodex();
+    expect(codex.sects).toHaveLength(5);
+    for (const s of codex.sects) {
+      expect(s.tiers.map((t) => t.requiredCount)).toEqual([2, 3, 5]);
+    }
+    expect(codex.seals).toHaveLength(4);
+    expect(codex.seals.map((s) => s.name)).toEqual(['金蜡', '朱砂', '琉璃', '墨封']);
+    expect(codex.dualSectRuleSummary).toContain('最多同时装备 2 个');
+  });
+
+  it('filters all 40 wicks by pool (all/m1/dual), sect (including dual secondarySect), keyword, and unlock set', () => {
+    const allRes = filterWickCodexEntries();
+    expect(allRes.entries).toHaveLength(40);
+    expect(allRes.m1Count).toBe(10);
+    expect(allRes.dualCount).toBe(6);
+
+    const m1Res = filterWickCodexEntries({ pool: 'm1' });
+    expect(m1Res.entries).toHaveLength(10);
+
+    const dualRes = filterWickCodexEntries({ pool: 'dual' });
+    expect(dualRes.entries).toHaveLength(6);
+
+    // 筛选霜门时应包含主属霜门(8) + 副属霜门的「并蒂·冰火盏」(1) = 9
+    const frostRes = filterWickCodexEntries({ sect: 'frost' });
+    expect(frostRes.entries).toHaveLength(9);
+    expect(frostRes.entries.some((e) => e.wick.id === 'wick_dual_ember_frost')).toBe(true);
+
+    // 关键字搜索
+    const searchRes = filterWickCodexEntries({ query: '蒸汽爆' });
+    expect(searchRes.entries.map((e) => e.wick.id)).toContain('wick_dual_ember_frost');
+
+    // 解锁集合为空时，仅带 unlockCondition 的 5 个绝品灯芯显示未解锁，其余 35 个默认已解锁
+    const lockedRes = filterWickCodexEntries({ unlockedWickIds: new Set<string>() });
+    expect(lockedRes.unlockedTotal).toBe(35);
+    const lotus = lockedRes.entries.find((e) => e.wick.id === 'wick_crimson_lotus')!;
+    expect(lotus.unlocked).toBe(false);
+    const ember = lockedRes.entries.find((e) => e.wick.id === 'wick_remnant_ember')!;
+    expect(ember.unlocked).toBe(true);
+  });
+});

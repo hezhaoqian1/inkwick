@@ -1,0 +1,453 @@
+import { HAND_BASE_STATS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import {
+  HAND_TYPES_ASCENDING,
+  MAX_NIGHTS,
+  type ManualLevelMap,
+  type PlayerStats,
+  type WalkerId,
+  type WickState,
+} from '../sim/contracts';
+import {
+  createEl,
+  createIconSpan,
+  injectInkwickStyles,
+  renderInkDropSvg,
+  renderLanternSvg,
+} from './styles';
+import {
+  computeSectResonanceView,
+  formatNightTimer,
+  getBossNightLabel,
+  getInterestPreview,
+} from './viewModels';
+
+export interface HudUIState {
+  readonly night: number;
+  readonly maxNights?: number;
+  readonly remainingSeconds: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly armor?: number;
+  /** 冲刺当前可用充能数（0..maxDashCharges） */
+  readonly dashCharges: number;
+  /** 最大冲刺层数（默认 2） */
+  readonly maxDashCharges?: number;
+  /** 当前恢复中那一层冲刺的 0..1 进度 */
+  readonly dashRefillProgress?: number;
+  readonly inkDrops: number;
+  readonly kills?: number;
+  readonly walkerId: WalkerId;
+  readonly wicks?: readonly WickState[];
+  readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
+  readonly stats?: Readonly<Partial<PlayerStats>>;
+  /** 是否显示左上/右上角 HUD（方便与斗场组无缝衔接防重叠，默认 true） */
+  readonly showCornerHud?: boolean;
+}
+
+export interface HudUICallbacks {
+  readonly onBuildDrawerToggle?: (open: boolean) => void;
+}
+
+/**
+ * 战斗 HUD 四角信息与 2 秒构筑速览抽屉（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 规范）：
+ * - 左上角：生命条（+ 含正/负值护甲） + 冲刺次数（仅此两项）
+ * - 右上角：第几夜 / 20（7/14/20 夜带灯魇 Boss 标）、倒计时、墨滴数量（含下夜利息预览）+ 构筑速览 [Tab]
+ */
+export class HudUI {
+  private tlPanel: HTMLDivElement | null = null;
+  private trPanel: HTMLDivElement | null = null;
+  private drawerEl: HTMLDivElement | null = null;
+
+  private hpFillEl: HTMLDivElement | null = null;
+  private hpTextEl: HTMLDivElement | null = null;
+  private armorBadgeEl: HTMLSpanElement | null = null;
+  private dashPipsEl: HTMLDivElement | null = null;
+
+  private nightTitleEl: HTMLDivElement | null = null;
+  private timerEl: HTMLSpanElement | null = null;
+  private inkValEl: HTMLSpanElement | null = null;
+  private interestEl: HTMLSpanElement | null = null;
+  private walkerChipEl: HTMLSpanElement | null = null;
+  private drawerToggleBtn: HTMLButtonElement | null = null;
+
+  private drawerOpen = false;
+  private lastState: HudUIState | null = null;
+  private lastDashKey = '';
+  private lastNightKey = '';
+  private lastDrawerKey = '';
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private readonly callbacks: HudUICallbacks;
+
+  constructor(callbacks: HudUICallbacks = {}) {
+    this.callbacks = callbacks;
+  }
+
+  mount(container: HTMLElement): void {
+    this.destroy();
+    injectInkwickStyles(container.ownerDocument);
+    const doc = container.ownerDocument;
+
+    // 1. 左上角：生命条 + 冲刺次数
+    const tl = createEl(doc, 'div', 'iw-panel iw-hud-tl');
+
+    const hpWrap = createEl(doc, 'div', 'iw-hp-wrap');
+    const hpBar = createEl(doc, 'div', 'iw-hp-bar');
+    const hpFill = createEl(doc, 'div', 'iw-hp-fill');
+    hpFill.style.width = '100%';
+    const hpText = createEl(doc, 'div', 'iw-hp-text', '100 / 100');
+    hpBar.append(hpFill, hpText);
+
+    const armorBadge = createEl(doc, 'span', 'iw-armor-badge');
+    armorBadge.style.display = 'none';
+    hpWrap.append(hpBar, armorBadge);
+
+    const dashRow = createEl(doc, 'div', 'iw-dash-row');
+    dashRow.appendChild(createEl(doc, 'span', undefined, '冲刺 [Space]'));
+    const dashPips = createEl(doc, 'div', 'iw-dash-pips');
+    dashRow.appendChild(dashPips);
+
+    tl.append(hpWrap, dashRow);
+
+    // 2. 右上角：第几夜/20、倒计时、墨滴数量 + 构筑速览
+    const tr = createEl(doc, 'div', 'iw-panel iw-hud-tr');
+
+    const nightRow = createEl(doc, 'div', 'iw-hud-night-row');
+    const nightTitle = createEl(doc, 'div', 'iw-night-title');
+    const timer = createEl(doc, 'span', 'iw-night-timer', '00:45');
+    nightRow.append(nightTitle, timer);
+
+    const econRow = createEl(doc, 'div', 'iw-econ-row');
+    const inkWrap = createEl(doc, 'div', 'iw-ink-balance');
+    inkWrap.appendChild(createIconSpan(doc, renderInkDropSvg(16)));
+    const inkVal = createEl(doc, 'span', undefined, '0');
+    inkWrap.appendChild(inkVal);
+
+    const interest = createEl(doc, 'span', 'iw-interest-pill', '下夜利息 +0');
+    econRow.append(inkWrap, interest);
+
+    const footer = createEl(doc, 'div', 'iw-tr-footer');
+    const walkerChip = createEl(doc, 'span', 'iw-walker-chip', '提灯人');
+    const drawerBtn = createEl(doc, 'button', 'iw-btn-ghost', '构筑速览 [Tab]');
+    drawerBtn.type = 'button';
+    drawerBtn.addEventListener('click', () => this.toggleBuildDrawer());
+    footer.append(walkerChip, drawerBtn);
+
+    tr.append(nightRow, econRow, footer);
+
+    // 3. 2 秒构筑速览抽屉
+    const drawer = createEl(doc, 'div', 'iw-panel iw-build-drawer');
+
+    container.append(tl, tr, drawer);
+
+    this.tlPanel = tl;
+    this.trPanel = tr;
+    this.drawerEl = drawer;
+    this.hpFillEl = hpFill;
+    this.hpTextEl = hpText;
+    this.armorBadgeEl = armorBadge;
+    this.dashPipsEl = dashPips;
+    this.nightTitleEl = nightTitle;
+    this.timerEl = timer;
+    this.inkValEl = inkVal;
+    this.interestEl = interest;
+    this.walkerChipEl = walkerChip;
+    this.drawerToggleBtn = drawerBtn;
+
+    const win = doc.defaultView;
+    if (win) {
+      this.keydownHandler = (e: KeyboardEvent) => {
+        if (e.key === 'Tab') {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+          ) {
+            return;
+          }
+          e.preventDefault();
+          this.toggleBuildDrawer();
+        }
+      };
+      win.addEventListener('keydown', this.keydownHandler);
+    }
+  }
+
+  toggleBuildDrawer(force?: boolean): void {
+    const next = force ?? !this.drawerOpen;
+    if (next === this.drawerOpen) return;
+    this.drawerOpen = next;
+    this.drawerEl?.classList.toggle('is-open', next);
+    this.drawerToggleBtn?.classList.toggle('is-active', next);
+    if (next && this.lastState) {
+      this.lastDrawerKey = '';
+      this.renderBuildDrawer(this.lastState);
+    }
+    this.callbacks.onBuildDrawerToggle?.(next);
+  }
+
+  isBuildDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  update(state: HudUIState): void {
+    this.lastState = state;
+    if (!this.tlPanel || !this.trPanel) return;
+
+    const showCorner = state.showCornerHud !== false;
+    this.tlPanel.style.display = showCorner ? '' : 'none';
+    this.trPanel.style.display = showCorner ? '' : 'none';
+
+    if (showCorner) {
+      const maxHp = Math.max(1, Math.round(state.maxHp));
+      const hp = Math.max(0, Math.min(maxHp, Math.round(state.hp)));
+      const hpPct = (hp / maxHp) * 100;
+      if (this.hpFillEl) {
+        this.hpFillEl.style.width = `${hpPct.toFixed(1)}%`;
+        this.hpFillEl.classList.toggle('is-low', hpPct <= 30);
+      }
+      if (this.hpTextEl) {
+        this.hpTextEl.textContent = `${hp} / ${maxHp}`;
+      }
+      if (this.armorBadgeEl) {
+        const armor = Math.round(state.armor ?? state.stats?.armor ?? 0);
+        if (armor !== 0) {
+          this.armorBadgeEl.style.display = '';
+          this.armorBadgeEl.textContent = `甲 ${armor}`;
+          this.armorBadgeEl.classList.toggle('is-negative', armor < 0);
+        } else {
+          this.armorBadgeEl.style.display = 'none';
+        }
+      }
+
+      const maxCharges = Math.max(1, state.maxDashCharges ?? 2);
+      const charges = Math.max(0, Math.min(maxCharges, Math.floor(state.dashCharges)));
+      const refillPct = Math.round(Math.max(0, Math.min(1, state.dashRefillProgress ?? 0)) * 100);
+      const dashKey = `${charges}/${maxCharges}/${refillPct}`;
+      if (dashKey !== this.lastDashKey && this.dashPipsEl) {
+        this.lastDashKey = dashKey;
+        this.renderDashPips(charges, maxCharges, refillPct);
+      }
+
+      const maxNights = state.maxNights ?? MAX_NIGHTS;
+      const nightKey = `${state.night}/${maxNights}`;
+      if (nightKey !== this.lastNightKey && this.nightTitleEl) {
+        this.lastNightKey = nightKey;
+        const doc = this.nightTitleEl.ownerDocument;
+        const bossLabel = getBossNightLabel(state.night);
+        this.nightTitleEl.replaceChildren();
+        if (bossLabel) {
+          this.nightTitleEl.append(
+            createEl(doc, 'span', undefined, `第 ${state.night}/${maxNights} 夜`),
+            createEl(doc, 'span', 'iw-boss-tag', bossLabel),
+          );
+        } else {
+          this.nightTitleEl.appendChild(
+            createEl(doc, 'span', undefined, `第 ${state.night} / ${maxNights} 夜`),
+          );
+        }
+      }
+
+      if (this.timerEl) {
+        this.timerEl.textContent = formatNightTimer(state.remainingSeconds);
+        this.timerEl.classList.toggle(
+          'is-urgent',
+          state.remainingSeconds > 0 && state.remainingSeconds <= 10,
+        );
+      }
+      if (this.inkValEl) {
+        this.inkValEl.textContent = `${Math.max(0, Math.floor(state.inkDrops))}`;
+      }
+      if (this.interestEl) {
+        const preview = getInterestPreview(state.inkDrops);
+        this.interestEl.textContent = `下夜利息 +${preview.interest}`;
+        this.interestEl.classList.toggle('is-max', preview.isMaxed);
+      }
+      if (this.walkerChipEl) {
+        const walker = WALKERS_BY_ID[state.walkerId];
+        this.walkerChipEl.textContent = walker.name;
+        this.walkerChipEl.style.setProperty('--walker-accent', walker.accentColor);
+      }
+    }
+
+    if (this.drawerOpen) {
+      this.renderBuildDrawer(state);
+    }
+  }
+
+  private renderDashPips(charges: number, maxCharges: number, refillPct: number): void {
+    if (!this.dashPipsEl) return;
+    const doc = this.dashPipsEl.ownerDocument;
+    this.dashPipsEl.replaceChildren();
+
+    for (let i = 0; i < maxCharges; i++) {
+      const ready = i < charges;
+      const isRecharging = i === charges;
+      const pip = createEl(doc, 'div', `iw-dash-pip${ready ? ' is-ready' : ''}`);
+      pip.appendChild(createIconSpan(doc, renderLanternSvg(ready, 18)));
+
+      if (isRecharging && refillPct > 0) {
+        const bar = createEl(doc, 'div', 'iw-dash-refill-bar');
+        const fill = createEl(doc, 'div', 'iw-dash-refill-fill');
+        fill.style.width = `${refillPct}%`;
+        bar.appendChild(fill);
+        pip.appendChild(bar);
+      }
+      this.dashPipsEl.appendChild(pip);
+    }
+  }
+
+  private renderBuildDrawer(state: HudUIState): void {
+    if (!this.drawerEl) return;
+    const wicks = state.wicks ?? [];
+    const key = [
+      state.walkerId,
+      state.kills ?? 0,
+      wicks.map((w) => `${w.id}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
+      JSON.stringify(state.manualLevels ?? {}),
+      JSON.stringify(state.stats ?? {}),
+    ].join('|');
+
+    if (key === this.lastDrawerKey) return;
+    this.lastDrawerKey = key;
+
+    const doc = this.drawerEl.ownerDocument;
+    this.drawerEl.replaceChildren();
+
+    const walker = WALKERS_BY_ID[state.walkerId];
+    const resonances = computeSectResonanceView(wicks, WICKS_BY_ID, SECTS);
+
+    const makeSection = (titleText: string): HTMLDivElement => {
+      const sec = createEl(doc, 'div');
+      sec.appendChild(createEl(doc, 'div', 'iw-drawer-section-title', titleText));
+      return sec;
+    };
+
+    // 1. 行者与属性
+    const walkerSec = makeSection(`行者 · ${walker.name}（斩墨 ${state.kills ?? 0}）`);
+    const walkerList = createEl(doc, 'div', 'iw-drawer-list');
+    for (const p of walker.pros) {
+      const row = createEl(doc, 'div', 'iw-drawer-row');
+      row.appendChild(createEl(doc, 'span', undefined, `+ ${p}`));
+      walkerList.appendChild(row);
+    }
+    for (const c of walker.cons) {
+      walkerList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', `- ${c}`));
+    }
+    if (state.stats) {
+      const s = state.stats;
+      const addStatRow = (label: string, val: string) => {
+        const r = createEl(doc, 'div', 'iw-drawer-row');
+        r.append(createEl(doc, 'span', undefined, label), createEl(doc, 'span', undefined, val));
+        walkerList.appendChild(r);
+      };
+      addStatRow(
+        '伤害倍率 / 攻速',
+        `${Math.round((s.damagePct ?? 1) * 100)}% / ${Math.round((s.attackSpeed ?? 1) * 100)}%`,
+      );
+      addStatRow(
+        '暴击 / 闪避',
+        `${Math.round((s.critChance ?? 0.05) * 100)}% / ${Math.round((s.dodge ?? 0) * 100)}%`,
+      );
+      addStatRow(
+        '摸牌速度 / 手牌上限',
+        `${Math.round((s.drawSpeed ?? 1) * 100)}% / ${s.handLimit ?? 8}`,
+      );
+    }
+    walkerSec.appendChild(walkerList);
+
+    // 2. 灯芯顺序
+    const wickSec = makeSection('灯芯触发顺序（左 → 右）');
+    const wickList = createEl(doc, 'div', 'iw-drawer-list');
+    if (wicks.length === 0) {
+      wickList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '尚未装备灯芯'));
+    } else {
+      wicks.forEach((w, idx) => {
+        const def = WICKS_BY_ID[w.id];
+        const r = createEl(doc, 'div', 'iw-drawer-row');
+        r.append(
+          createEl(doc, 'span', undefined, `#${idx + 1} ${def?.name ?? w.id}`),
+          createEl(doc, 'span', 'iw-drawer-row-muted', def?.shortEffect ?? ''),
+        );
+        wickList.appendChild(r);
+      });
+    }
+    wickSec.appendChild(wickList);
+
+    // 3. 门派共鸣
+    const sectSec = makeSection('门派 2 / 3 / 5 共鸣');
+    const sectList = createEl(doc, 'div', 'iw-drawer-list');
+    if (resonances.length === 0) {
+      sectList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '暂无门派进度'));
+    } else {
+      for (const r of resonances) {
+        const row = createEl(doc, 'div', 'iw-drawer-row');
+        const left = createEl(doc, 'span', undefined, r.progressLabel);
+        left.style.color = r.color;
+        left.style.fontWeight = '700';
+        const right = createEl(
+          doc,
+          'span',
+          'iw-drawer-row-muted',
+          r.activeTier ? r.activeTier.label : `还差 ${r.neededForNext} 件激活`,
+        );
+        row.append(left, right);
+        sectList.appendChild(row);
+      }
+    }
+    sectSec.appendChild(sectList);
+
+    // 4. 已升级诀谱
+    const manualSec = makeSection('已升级诀谱');
+    const manualList = createEl(doc, 'div', 'iw-drawer-list');
+    const upgradedHands = HAND_TYPES_ASCENDING.filter((h) => (state.manualLevels?.[h] ?? 1) > 1);
+    if (upgradedHands.length === 0) {
+      manualList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '全部牌型均为 Lv.1'));
+    } else {
+      for (const h of upgradedHands) {
+        const entry = HAND_BASE_STATS[h];
+        const lv = state.manualLevels?.[h] ?? 1;
+        const row = createEl(doc, 'div', 'iw-drawer-row');
+        row.append(
+          createEl(doc, 'span', undefined, `${entry.name} Lv.${lv}`),
+          createEl(
+            doc,
+            'span',
+            'iw-drawer-row-muted',
+            `${entry.baseChips + (lv - 1) * entry.chipsPerLevel}×${entry.baseMult + (lv - 1) * entry.multPerLevel}`,
+          ),
+        );
+        manualList.appendChild(row);
+      }
+    }
+    manualSec.appendChild(manualList);
+
+    this.drawerEl.append(walkerSec, wickSec, sectSec, manualSec);
+  }
+
+  destroy(): void {
+    if (this.keydownHandler && this.tlPanel?.ownerDocument.defaultView) {
+      this.tlPanel.ownerDocument.defaultView.removeEventListener('keydown', this.keydownHandler);
+    }
+    this.keydownHandler = null;
+    this.tlPanel?.remove();
+    this.trPanel?.remove();
+    this.drawerEl?.remove();
+    this.tlPanel = null;
+    this.trPanel = null;
+    this.drawerEl = null;
+    this.hpFillEl = null;
+    this.hpTextEl = null;
+    this.armorBadgeEl = null;
+    this.dashPipsEl = null;
+    this.nightTitleEl = null;
+    this.timerEl = null;
+    this.inkValEl = null;
+    this.interestEl = null;
+    this.walkerChipEl = null;
+    this.drawerToggleBtn = null;
+    this.lastDashKey = '';
+    this.lastNightKey = '';
+    this.lastDrawerKey = '';
+    this.drawerOpen = false;
+  }
+}
