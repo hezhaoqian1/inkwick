@@ -66,6 +66,7 @@ export interface InkwickDebugSnapshot {
   activeSpellCount: number;
   wickCount: number;
   shopOpen: boolean;
+  handThreatOccluded: boolean;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -97,6 +98,9 @@ interface MoveKeys {
 
 const DEFAULT_SEED = 'inkwick-m0';
 const PHASE_LOCKOUT_SEC = 0.45;
+const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
+const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
+const HAND_DOCK_THREAT_PAD_PX = 18;
 
 function readUrlParams(): {
   seed: string;
@@ -198,6 +202,9 @@ export class ArenaScene extends Phaser.Scene {
   // Cards Team DOM/SVG overlays mounted onto #ui-root
   private uiRoot: HTMLElement | null = null;
   private combatOverlay: InkwickCombatOverlay | null = null;
+  private handDockEl: HTMLElement | null = null;
+  private handThreatOccluded = false;
+  private lastAppliedHandDockOpacity = '';
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
@@ -406,6 +413,7 @@ export class ArenaScene extends Phaser.Scene {
       this.selectedCardIds = [];
       this.pendingOverlayCastIds = [];
       this.combatOverlay?.hand.clearSelection();
+      this.resetHandDockOcclusion();
     }
     this.lastObservedPhase = currentSnapshot.phase;
 
@@ -509,6 +517,7 @@ export class ArenaScene extends Phaser.Scene {
           this.selectedCardIds = [];
           this.pendingOverlayCastIds = [];
           this.combatOverlay?.hand.clearSelection();
+          this.resetHandDockOcclusion();
           this.lastObservedPhase = afterPhase;
           if (afterPhase === 'shop' && this.uiRoot !== null && this.shopUI === null) {
             this.openNightMarket();
@@ -554,6 +563,7 @@ export class ArenaScene extends Phaser.Scene {
     });
     overlay.mount(uiRoot);
     this.combatOverlay = overlay;
+    this.resolveHandDockEl();
 
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
@@ -649,6 +659,120 @@ export class ArenaScene extends Phaser.Scene {
         inline: false,
       },
     });
+
+    this.syncHandThreatOcclusion(snap);
+  }
+
+  private resolveHandDockEl(): HTMLElement | null {
+    if (this.handDockEl && this.handDockEl.isConnected) {
+      return this.handDockEl;
+    }
+    if (!this.uiRoot) {
+      this.handDockEl = null;
+      return null;
+    }
+    const dock = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
+    if (dock) {
+      dock.style.transition = 'opacity 140ms ease';
+      this.handDockEl = dock;
+    } else {
+      this.handDockEl = null;
+    }
+    return this.handDockEl;
+  }
+
+  private resetHandDockOcclusion(): void {
+    const hadState =
+      this.handThreatOccluded || this.lastAppliedHandDockOpacity !== '';
+    this.handThreatOccluded = false;
+    this.lastAppliedHandDockOpacity = '';
+    if (!hadState) return;
+    const dock = this.resolveHandDockEl();
+    if (dock) {
+      dock.classList.remove('is-threat-occluded');
+      dock.style.opacity = '';
+    }
+  }
+
+  /**
+   * Fade the bottom `.iw-hand-dock` when any live enemy or enemy projectile enters
+   * the screen-space hand zone during combat so threats are never hidden by cards.
+   */
+  private syncHandThreatOcclusion(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+  ): void {
+    if (
+      snap.phase !== 'combat' ||
+      this.shopUI !== null ||
+      this.combatOverlay === null
+    ) {
+      this.resetHandDockOcclusion();
+      return;
+    }
+
+    const cam = this.cameras?.main;
+    if (!cam) return;
+
+    const viewW = cam.width;
+    const viewH = cam.height;
+    const scrollX = cam.scrollX;
+    const scrollY = cam.scrollY;
+    const zoom = cam.zoom;
+    const centerX = viewW * 0.5;
+    const dockTopY = viewH - HAND_DOCK_OCCLUDE_HEIGHT_PX;
+    const maxVisibleY = viewH + 16;
+
+    let occluded = false;
+
+    const enemies = snap.enemies;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const pad = e.radius + HAND_DOCK_THREAT_PAD_PX;
+      const sy = (e.y - scrollY) * zoom;
+      if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+        const sx = (e.x - scrollX) * zoom;
+        if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+          occluded = true;
+          break;
+        }
+      }
+    }
+
+    if (!occluded) {
+      const projectiles = snap.projectiles;
+      for (let i = 0; i < projectiles.length; i++) {
+        const pr = projectiles[i];
+        if (pr.owner !== 'enemy') continue;
+        const pad = pr.radius + HAND_DOCK_THREAT_PAD_PX;
+        const sy = (pr.y - scrollY) * zoom;
+        if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+          const sx = (pr.x - scrollX) * zoom;
+          if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+            occluded = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const selectedCount = occluded
+      ? this.combatOverlay.hand.getSelectedHandIndices().length
+      : 0;
+    const nextOpacity = occluded ? (selectedCount > 0 ? '0.52' : '0.30') : '';
+
+    if (
+      occluded !== this.handThreatOccluded ||
+      nextOpacity !== this.lastAppliedHandDockOpacity
+    ) {
+      this.handThreatOccluded = occluded;
+      this.lastAppliedHandDockOpacity = nextOpacity;
+      const dock = this.resolveHandDockEl();
+      if (dock) {
+        dock.classList.toggle('is-threat-occluded', occluded);
+        dock.style.opacity = nextOpacity;
+      }
+    }
   }
 
   /** Project player's world coordinates (p.x, p.y) via cameras.main to viewport pixels for ScoreAnimationUI. */
@@ -683,6 +807,7 @@ export class ArenaScene extends Phaser.Scene {
       { wickPoolMode: 'full' },
     );
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
 
     const ui = new ShopUI({
       onBuySlot: (slotIndex) => {
@@ -941,6 +1066,7 @@ export class ArenaScene extends Phaser.Scene {
           this.drainAndDispatchEvents();
           preSnap = this.sim.getSnapshot();
           this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
+          this.audio.resetTransient();
         }
 
         if (
@@ -965,6 +1091,7 @@ export class ArenaScene extends Phaser.Scene {
           this.drainAndDispatchEvents();
           postSnap = this.sim.getSnapshot();
           this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
+          this.audio.resetTransient();
         }
 
         if (
@@ -1025,6 +1152,7 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
 
     const snap = this.sim.getSnapshot();
@@ -1126,6 +1254,7 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
@@ -1279,6 +1408,7 @@ export class ArenaScene extends Phaser.Scene {
         activeSpellCount: snap.spellEffects.length,
         wickCount: snap.wicks.length,
         shopOpen: this.shopUI !== null,
+        handThreatOccluded: this.handThreatOccluded,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),
@@ -1319,8 +1449,10 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this.closeNightMarket();
+    this.resetHandDockOcclusion();
     this.combatOverlay?.destroy();
     this.combatOverlay = null;
+    this.handDockEl = null;
     this.uiRoot = null;
 
     this.debugOverlay?.destroy();

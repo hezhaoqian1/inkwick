@@ -123,12 +123,20 @@ const FONT_MONO =
 const HAND_CARD_W = 64;
 const HAND_CARD_H = 88;
 const MAX_HAND_SLOTS = 8;
-/** Extra south-edge camera margin so the player stays above the bottom hand fan near the south wall. */
-const CAMERA_BOTTOM_MARGIN_PX = 110;
+/** Downward camera offset so the Lantern Walker sits slightly above screen center (~42% height), opening visibility below. */
+const CAMERA_PLAYER_OFFSET_Y = 56;
+/** Extra north-edge camera margin so hugging the north wall never clips under the top 5-slot wick bar. */
+const CAMERA_TOP_MARGIN_PX = 48;
+/** Extra south-edge camera margin so the player stays clear of the bottom 8-card hand dock near the south wall. */
+const CAMERA_BOTTOM_MARGIN_PX = 148;
 /** Reserved cinnabar fill color for Ember spells (zero red-orange outer strokes per ART_UI_DIRECTION §7). */
 const EMBER_CINNABAR_FILL = 0xc8412d;
 /** Reserved vermilion danger telegraph color for enemy attacks/projectiles (§1 & §7). */
 const DANGER_VERMILION = 0xc8412d;
+/** Warm scorched-orange strictly for enemy Ember / burn damage popups (keeps pure cinnabar #C8412D exclusive to player -HP). */
+const EMBER_DAMAGE_NUM_HEX = '#D96B27';
+/** Pure cinnabar red strictly reserved for player damage-taken "-N" floating popups. */
+const PLAYER_HURT_NUM_HEX = '#C8412D';
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
 
 const AFFIX_BADGE: Readonly<Record<EnemyAffix, string>> = {
@@ -420,13 +428,13 @@ export class ArenaRenderer {
     this.initSplatPool(120);
     this.initFloatingNumberPool(44);
 
-    // Camera setup with slack for trauma shake near walls + south margin for bottom hand HUD
+    // Camera setup with slack for trauma shake near walls + north/south HUD clearance margins
     const cam = scene.cameras.main;
     cam.setBounds(
       -28,
-      -28,
+      -28 - CAMERA_TOP_MARGIN_PX,
       arena.width + 56,
-      arena.height + 56 + CAMERA_BOTTOM_MARGIN_PX,
+      arena.height + 56 + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX,
     );
     this.applyCameraPosition(0);
 
@@ -947,6 +955,10 @@ export class ArenaRenderer {
           this.triggerHitstop(b.fusionType !== null ? 0.062 : 0.045, true);
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
+          const isEmberCast =
+            b.primaryElement === 'ember' ||
+            b.fusionType === 'ember_frost' ||
+            b.fusionType === 'ember_thunder';
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
@@ -954,6 +966,7 @@ export class ArenaRenderer {
             elemColor,
             190,
             0.85,
+            isEmberCast ? 16 : 0,
           );
           break;
         }
@@ -983,18 +996,32 @@ export class ArenaRenderer {
             }
           }
           if (this.showDamageNumbers) {
+            const isSmallDot = !ev.crit && ev.amount <= 3;
             const numColor = ev.crit
               ? ELEMENT_HEX.thunder
-              : ev.element
-                ? ELEMENT_HEX[ev.element]
-                : PALETTE_HEX.inkBlack;
+              : ev.element === 'ember'
+                ? EMBER_DAMAGE_NUM_HEX
+                : ev.element
+                  ? ELEMENT_HEX[ev.element]
+                  : PALETTE_HEX.inkBlack;
             const targetRadius = this.enemyRadii.get(ev.enemyId) ?? 17;
+            const dotSlot = ev.enemyId % 3;
+            const dotOffsetX = isSmallDot
+              ? dotSlot === 0
+                ? -15
+                : dotSlot === 1
+                  ? 15
+                  : -10
+              : 0;
+            const dotOffsetY = isSmallDot ? (dotSlot === 2 ? 9 : 5) : 0;
             this.spawnFloatingText(
-              ev.x,
-              ev.y - targetRadius - 26,
+              ev.x + dotOffsetX,
+              ev.y - targetRadius - 26 + dotOffsetY,
               ev.crit ? `${ev.amount}!` : `${ev.amount}`,
               numColor,
               ev.crit,
+              isSmallDot ? 0.74 : 1.0,
+              isSmallDot,
             );
           }
           break;
@@ -1041,7 +1068,7 @@ export class ArenaRenderer {
                 this.playerSprite.x,
                 this.playerSprite.y - 26,
                 `-${ev.amount}`,
-                ELEMENT_HEX.ember,
+                PLAYER_HURT_NUM_HEX,
                 true,
               );
             }
@@ -1484,6 +1511,7 @@ export class ArenaRenderer {
     tint: number,
     maxSpeed: number,
     scaleMult: number,
+    spawnRingRadius = 0,
   ): void {
     let spawned = 0;
     for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
@@ -1492,9 +1520,13 @@ export class ArenaRenderer {
 
       const angle = this.vfxRng.nextFloat(0, Math.PI * 2);
       const speed = this.vfxRng.nextFloat(maxSpeed * 0.28, maxSpeed);
+      const spawnDist =
+        spawnRingRadius > 0
+          ? spawnRingRadius + this.vfxRng.nextFloat(0, 5)
+          : this.vfxRng.nextFloat(0, 6);
       p.active = true;
-      p.x = x + Math.cos(angle) * this.vfxRng.nextFloat(0, 6);
-      p.y = y + Math.sin(angle) * this.vfxRng.nextFloat(0, 6);
+      p.x = x + Math.cos(angle) * spawnDist;
+      p.y = y + Math.sin(angle) * spawnDist;
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
       p.drag = this.vfxRng.nextFloat(4.5, 7.5);
@@ -1521,25 +1553,36 @@ export class ArenaRenderer {
     label: string,
     color: string,
     isCrit: boolean,
+    scaleMult = 1.0,
+    tightJitter = false,
   ): void {
     for (let i = 0; i < this.floatingNumbers.length; i++) {
       const fn = this.floatingNumbers[i];
       if (fn.active) continue;
 
       fn.active = true;
-      fn.x = x + this.vfxRng.nextFloat(-10, 10);
+      fn.x =
+        x +
+        (tightJitter
+          ? this.vfxRng.nextFloat(-3, 3)
+          : this.vfxRng.nextFloat(-10, 10));
       fn.y = y;
-      fn.vx = this.vfxRng.nextFloat(-16, 16);
-      fn.vy = isCrit ? -68 : -46;
-      fn.maxLife = isCrit ? 0.72 : 0.56;
+      fn.vx = tightJitter
+        ? this.vfxRng.nextFloat(-8, 8)
+        : this.vfxRng.nextFloat(-16, 16);
+      fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
+      fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.46 : 0.56;
       fn.life = fn.maxLife;
       fn.isCrit = isCrit;
-      fn.baseScale = isCrit ? 1.32 : 0.94;
+      fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
 
       fn.text
         .setText(label)
         .setColor(color)
-        .setStroke(isCrit ? PALETTE_HEX.nightInk : '#F8F4EA', isCrit ? 4 : 3)
+        .setStroke(
+          isCrit ? PALETTE_HEX.nightInk : '#F8F4EA',
+          isCrit ? 4 : scaleMult < 0.85 ? 2 : 3,
+        )
         .setPosition(fn.x, fn.y)
         .setScale(fn.baseScale * (isCrit ? 1.35 : 1.0))
         .setAlpha(1)
@@ -1850,7 +1893,7 @@ export class ArenaRenderer {
       sprite.setScale(scaleX, scaleY);
       sprite.setRotation(rotation);
 
-      // Crisp 1-frame white hit flash; lantern_ghost fuse flash; frost/burn status tints
+      // Crisp 1-frame white hit flash; lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
       if (e.hitFlashTimer > 0.088) {
         sprite.setTintFill(0xffffff);
       } else if (
@@ -1861,8 +1904,6 @@ export class ArenaRenderer {
         sprite.setTint(PALETTE.lanternWarm);
       } else if (e.frozenTimer > 0) {
         sprite.setTint(ELEMENT_COLORS.frost);
-      } else if (e.burnTimer > 0) {
-        sprite.setTint(0x4a1d17);
       } else {
         sprite.clearTint();
       }
@@ -2927,7 +2968,7 @@ export class ArenaRenderer {
     const viewH = cam.height;
 
     let cx = this.camAnchorX;
-    let cy = this.camAnchorY;
+    let cy = this.camAnchorY + CAMERA_PLAYER_OFFSET_Y;
 
     const halfW = viewW * 0.5;
     const halfH = viewH * 0.5;
@@ -2936,11 +2977,18 @@ export class ArenaRenderer {
     } else {
       cx = this.arena.width * 0.5;
     }
-    const effectiveArenaH = this.arena.height + CAMERA_BOTTOM_MARGIN_PX;
+    const effectiveArenaH =
+      this.arena.height + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX;
     if (effectiveArenaH > viewH) {
-      cy = clamp(cy, halfH, effectiveArenaH - halfH);
+      cy = clamp(
+        cy,
+        halfH - CAMERA_TOP_MARGIN_PX,
+        this.arena.height + CAMERA_BOTTOM_MARGIN_PX - halfH,
+      );
     } else {
-      cy = this.arena.height * 0.5;
+      cy =
+        (this.arena.height + CAMERA_BOTTOM_MARGIN_PX - CAMERA_TOP_MARGIN_PX) *
+        0.5;
     }
 
     const maxShake = 10;
