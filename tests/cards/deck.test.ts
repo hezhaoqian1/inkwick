@@ -174,23 +174,23 @@ describe('deck — 摸牌、重洗、燃尽墨封、空牌堆防死锁与 60Hz �
     expect(noOpStep.state.hand.map((c) => c.id)).toEqual(beforeHandIds);
   });
 
-  it('固定 60Hz 步长推进：每 2.5s 自动摸 1 张，1.0s 精确解除施放公共冷却，drawSpeed 加速生效', () => {
+  it('固定 60Hz 步长推进：每 2.2s 自动摸 1 张，1.0s 精确解除施放公共冷却，drawSpeed 加速生效', () => {
     const rng = new SeededRng(88);
     let state = createDeckState(createInitialDeck(), rng);
     expect(state.maxHandSize).toBe(DEFAULT_MAX_HAND_SIZE);
     expect(state.drawInterval).toBe(DEFAULT_DRAW_INTERVAL);
     expect(state.castCooldownDuration).toBe(DEFAULT_CAST_COOLDOWN);
 
-    // 149 帧 (2.4833s) 尚未摸牌
-    for (let i = 0; i < 149; i++) {
+    // 131 帧 (2.1833s) 尚未摸牌
+    for (let i = 0; i < 131; i++) {
       const r = stepDeckTimers(state, FIXED_DT, rng);
       expect(r.drawnCards).toHaveLength(0);
       state = r.state;
     }
-    // 第 150 帧 (2.5s) 精确摸出第 1 张牌
-    const tick150 = stepDeckTimers(state, FIXED_DT, rng);
-    expect(tick150.drawnCards).toHaveLength(1);
-    state = tick150.state;
+    // 第 132 帧 (2.2s) 精确摸出第 1 张牌
+    const tick132 = stepDeckTimers(state, FIXED_DT, rng);
+    expect(tick132.drawnCards).toHaveLength(1);
+    state = tick132.state;
     expect(state.hand).toHaveLength(1);
 
     // 施放该牌进入 1.0s 公共冷却
@@ -209,11 +209,11 @@ describe('deck — 摸牌、重洗、燃尽墨封、空牌堆防死锁与 60Hz �
     state = stepDeckTimers(state, FIXED_DT, rng).state;
     expect(state.castCooldownRemaining).toBe(0);
 
-    // drawSpeed = 2.0 时，1.25s（75 帧）即可摸出 1 张牌
+    // drawSpeed = 2.0 时，1.1s（66 帧）即可摸出 1 张牌
     const fresh = createDeckState(createInitialDeck(), new SeededRng(89));
     let fastState = fresh;
     let totalFastDraws = 0;
-    for (let i = 0; i < 75; i++) {
+    for (let i = 0; i < 66; i++) {
       const res = stepDeckTimers(fastState, FIXED_DT, rng, 2.0);
       totalFastDraws += res.drawnCards.length;
       fastState = res.state;
@@ -330,13 +330,13 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(port.getDiscardPileCount()).toBe(0);
     expect(port.getDrawProgress()).toBe(0);
 
-    // 推进 1.25 秒（半个周期）-> drawProgress === 0.5，不摸牌
-    const halfTick = port.tick(1.25, 1.0, 8, rng);
+    // 推进 1.1 秒（半个周期）-> drawProgress === 0.5，不摸牌
+    const halfTick = port.tick(1.1, 1.0, 8, rng);
     expect(halfTick.drawn).toBeUndefined();
     expect(port.getDrawProgress()).toBeCloseTo(0.5, 6);
 
-    // 再推进 1.25 秒 -> 摸到第 1 张牌
-    const fullTick = port.tick(1.25, 1.0, 8, rng);
+    // 再推进 1.1 秒 -> 摸到第 1 张牌
+    const fullTick = port.tick(1.1, 1.0, 8, rng);
     expect(fullTick.drawn).toBeDefined();
     expect(port.getHand()).toHaveLength(1);
     expect(port.getDrawProgress()).toBe(0);
@@ -460,13 +460,13 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(clamped.drawIntervalMult).toBe(0.5);
     expect(clamped.maxHandSizeDelta).toBe(2);
 
-    // 在 CardEngine 中实际生效：沉墨芯使冷却变为 1.4s，极速芯使 1.25s 摸 1 张且手牌上限 +2
+    // 在 CardEngine 中实际生效：沉墨芯使冷却变为 1.4s，极速芯使 1.1s 摸 1 张且手牌上限 +2
     const rng = new SeededRng('passive-mods');
     const engine = createCardEngine({ rng, wickCatalog: customCatalog });
     engine.syncWicks([{ id: 'w_hyper_cd', sect: 'thunder', stacks: 0 }]);
 
-    // drawIntervalMult = 0.5 -> drawSpeed=1.0 下只需 1.25s 即可摸牌
-    const tickRes = engine.tick(1.25, 1.0, 8, rng);
+    // drawIntervalMult = 0.5 -> drawSpeed=1.0 下只需 1.1s 即可摸牌
+    const tickRes = engine.tick(1.1, 1.0, 8, rng);
     expect(tickRes.drawn).toBeDefined();
 
     // 手牌上限 8 + 2 = 10：再摸 9 张应满 10 张且 0 燃尽

@@ -222,6 +222,15 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     // 双响绑定 pair/two_pair
     const doubleEcho = WICKS_BY_ID.wick_double_echo!;
     expect(doubleEcho.scoringRules?.[0]?.condition?.handTypes).toEqual(['pair', 'two_pair']);
+
+    // 青瓷脆蒙特卡洛定调：单张琉璃牌 ×1.15、价格 24 墨（压制 3+3 玻璃大炮终局防溢出）
+    const celadonGlaze = WICKS_BY_ID.wick_celadon_glaze!;
+    expect(celadonGlaze.price).toBe(24);
+    expect(celadonGlaze.scoringRules?.[0]).toMatchObject({
+      phase: 'on_card_scored',
+      condition: { cardSeals: ['glaze'] },
+      mulMult: 1.15,
+    });
   });
 
   it('defines 5 sects locked at 2/3/5 tiers aligned with ART_UI_DIRECTION palette and non-colliding labels', () => {
@@ -357,7 +366,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { dodge: 0.95, drawSpeed: 5.0, critChance: 1.5, damagePct: -2.0 },
     ]);
     expect(extreme.dodge).toBe(0.6);
-    expect(extreme.drawSpeed).toBe(3.0);
+    expect(extreme.drawSpeed).toBe(2.0);
     expect(extreme.critChance).toBe(1.0);
     expect(extreme.damagePct).toBe(0.2);
   });

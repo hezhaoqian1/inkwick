@@ -53,7 +53,7 @@ export const PLAYER_STAT_BOUNDS = {
   minMoveSpeed: 60,
   minMultiplierStat: 0.2,
   minDrawSpeed: 0.25,
-  maxDrawSpeed: 3.0,
+  maxDrawSpeed: 2.0,
   minPickupRange: 20,
   minHandLimit: 1,
   maxHandLimit: 12,
