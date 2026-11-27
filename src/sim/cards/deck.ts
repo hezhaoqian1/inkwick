@@ -1,0 +1,510 @@
+import { evaluateInkSealBurn } from './scoring';
+import {
+  Card,
+  DEFAULT_HAND_LIMIT,
+  ELEMENTS,
+  InkSealBurnEffect,
+  MAX_CAST_CARDS,
+  RANKS,
+  Rng,
+  WaxSealType,
+} from './types';
+
+export const DEFAULT_MAX_HAND_SIZE = DEFAULT_HAND_LIMIT;
+export const DEFAULT_DRAW_INTERVAL = 2.5;
+export const DEFAULT_CAST_COOLDOWN = 1.0;
+
+const TIMER_EPSILON = 1e-12;
+
+export interface DeckConfig {
+  readonly maxHandSize?: number;
+  readonly drawInterval?: number;
+  readonly castCooldown?: number;
+}
+
+export interface DeckState {
+  readonly masterDeck: readonly Card[];
+  readonly drawPile: readonly Card[];
+  readonly hand: readonly Card[];
+  readonly discardPile: readonly Card[];
+  readonly destroyedPile: readonly Card[];
+  readonly maxHandSize: number;
+  readonly drawInterval: number;
+  readonly drawTimer: number;
+  readonly castCooldownDuration: number;
+  readonly castCooldownRemaining: number;
+  readonly burnedCountThisNight: number;
+  readonly reshuffleCount: number;
+}
+
+export interface BurnedCardEvent {
+  readonly card: Card;
+  readonly inkSealEffect: InkSealBurnEffect | null;
+}
+
+export interface DrawCardsResult {
+  readonly state: DeckState;
+  readonly drawnCards: readonly Card[];
+  readonly burnedCards: readonly BurnedCardEvent[];
+  readonly reshuffled: boolean;
+}
+
+export type StepDeckTimersResult = DrawCardsResult;
+
+export interface CommitCastResult {
+  readonly state: DeckState;
+  readonly playedCards: readonly Card[];
+  readonly shatteredCards: readonly Card[];
+  readonly returnedCards: readonly Card[];
+}
+
+/**
+ * 生成标准 40 张初始牌组（4 元素 × 点数 1–10，默认 seal: 'none'），具备确定性 ID。
+ */
+export function createInitialDeck(): Card[] {
+  const deck: Card[] = [];
+  for (let e = 0; e < ELEMENTS.length; e++) {
+    const element = ELEMENTS[e]!;
+    for (let r = 0; r < RANKS.length; r++) {
+      const rank = RANKS[r]!;
+      deck.push({
+        id: `card_${element}_${rank}`,
+        element,
+        rank,
+        seal: 'none',
+      });
+    }
+  }
+  return deck;
+}
+
+/**
+ * 纯函数确定性 Fisher-Yates 洗牌（不修改入参数组，委托给 contracts.Rng.shuffle）。
+ */
+export function shuffleCards<T>(items: readonly T[], rng: Rng): T[] {
+  const copy = items.slice();
+  return rng.shuffle(copy);
+}
+
+/**
+ * 初始化单夜牌局状态：将牌组洗入抽牌堆，空手牌、空弃牌堆、空销毁堆。
+ */
+export function createDeckState(
+  deck: readonly Card[],
+  rng: Rng,
+  config?: DeckConfig,
+): DeckState {
+  const maxHandSize = Math.floor(config?.maxHandSize ?? DEFAULT_MAX_HAND_SIZE);
+  const drawInterval = config?.drawInterval ?? DEFAULT_DRAW_INTERVAL;
+  const castCooldownDuration = config?.castCooldown ?? DEFAULT_CAST_COOLDOWN;
+
+  if (maxHandSize < 1) {
+    throw new RangeError(`createDeckState: maxHandSize must be >= 1, got ${maxHandSize}`);
+  }
+  if (!Number.isFinite(drawInterval) || drawInterval <= 0) {
+    throw new RangeError(`createDeckState: drawInterval must be > 0, got ${drawInterval}`);
+  }
+  if (!Number.isFinite(castCooldownDuration) || castCooldownDuration < 0) {
+    throw new RangeError(
+      `createDeckState: castCooldown must be >= 0, got ${castCooldownDuration}`,
+    );
+  }
+
+  const masterCopy = deck.slice();
+  const shuffledDrawPile = shuffleCards(masterCopy, rng);
+
+  return {
+    masterDeck: masterCopy,
+    drawPile: shuffledDrawPile,
+    hand: [],
+    discardPile: [],
+    destroyedPile: [],
+    maxHandSize,
+    drawInterval,
+    drawTimer: drawInterval,
+    castCooldownDuration,
+    castCooldownRemaining: 0,
+    burnedCountThisNight: 0,
+    reshuffleCount: 0,
+  };
+}
+
+/**
+ * 计算当前存活总牌数（抽牌堆 + 手牌 + 弃牌堆，不含已销毁的碎裂牌）。
+ */
+export function getActiveDeckSize(state: DeckState): number {
+  return state.drawPile.length + state.hand.length + state.discardPile.length;
+}
+
+/**
+ * 逐张摸牌（纯函数状态转移）。
+ * - 抽牌堆为空时，将弃牌堆确定性洗回抽牌堆。
+ * - 防死锁：当抽牌堆与弃牌堆均为空时，静默跳过，绝不燃尽现有手牌。
+ * - 若摸牌时手牌已达 handLimit，自动燃尽 hand[0]（最旧的一张），
+ *   将其移入弃牌堆并在 burnedCards 中附带 ink_seal 触发结果。
+ */
+export function drawCards(
+  state: DeckState,
+  count: number,
+  rng: Rng,
+  handLimitOverride?: number,
+): DrawCardsResult {
+  const effectiveMaxHandSize = Math.max(
+    1,
+    Math.floor(handLimitOverride ?? state.maxHandSize),
+  );
+  const drawCount = Math.floor(count);
+  if (drawCount <= 0) {
+    return {
+      state:
+        effectiveMaxHandSize === state.maxHandSize
+          ? state
+          : { ...state, maxHandSize: effectiveMaxHandSize },
+      drawnCards: [],
+      burnedCards: [],
+      reshuffled: false,
+    };
+  }
+
+  let drawPile = state.drawPile.slice();
+  const hand = state.hand.slice();
+  let discardPile = state.discardPile.slice();
+  let burnedCountThisNight = state.burnedCountThisNight;
+  let reshuffleCount = state.reshuffleCount;
+
+  const drawnCards: Card[] = [];
+  const burnedCards: BurnedCardEvent[] = [];
+  let reshuffled = false;
+
+  for (let i = 0; i < drawCount; i++) {
+    if (drawPile.length === 0) {
+      if (discardPile.length === 0) {
+        // 抽牌堆与弃牌堆均空：静默跳过，绝不燃尽现有手牌
+        break;
+      }
+      drawPile = shuffleCards(discardPile, rng);
+      discardPile = [];
+      reshuffled = true;
+      reshuffleCount += 1;
+    }
+
+    const nextCard = drawPile.shift()!;
+
+    if (hand.length >= effectiveMaxHandSize) {
+      const oldest = hand.shift()!;
+      discardPile.push(oldest);
+      burnedCountThisNight += 1;
+      burnedCards.push({
+        card: oldest,
+        inkSealEffect: evaluateInkSealBurn(oldest, 'overflow_burn'),
+      });
+    }
+
+    hand.push(nextCard);
+    drawnCards.push(nextCard);
+  }
+
+  return {
+    state: {
+      ...state,
+      drawPile,
+      hand,
+      discardPile,
+      maxHandSize: effectiveMaxHandSize,
+      burnedCountThisNight,
+      reshuffleCount,
+    },
+    drawnCards,
+    burnedCards,
+    reshuffled,
+  };
+}
+
+/**
+ * 按固定时间步长推进施放公共冷却与自动摸牌计时器。
+ * - drawSpeed 为摸牌速率倍率（默认 1.0，2.0 表示每 1.25 秒摸 1 张）。
+ * - 抽牌堆与弃牌堆均为空时静默跳过摸牌，不燃尽手牌。
+ */
+export function stepDeckTimers(
+  state: DeckState,
+  dt: number,
+  rng: Rng,
+  drawSpeed = 1.0,
+  handLimitOverride?: number,
+): StepDeckTimersResult {
+  if (!Number.isFinite(dt) || dt < 0) {
+    throw new RangeError(`stepDeckTimers: dt must be a finite number >= 0, got ${dt}`);
+  }
+  if (!Number.isFinite(drawSpeed) || drawSpeed < 0) {
+    throw new RangeError(
+      `stepDeckTimers: drawSpeed must be a finite number >= 0, got ${drawSpeed}`,
+    );
+  }
+
+  const effectiveMaxHandSize = Math.max(
+    1,
+    Math.floor(handLimitOverride ?? state.maxHandSize),
+  );
+
+  if (dt === 0) {
+    return {
+      state:
+        effectiveMaxHandSize === state.maxHandSize
+          ? state
+          : { ...state, maxHandSize: effectiveMaxHandSize },
+      drawnCards: [],
+      burnedCards: [],
+      reshuffled: false,
+    };
+  }
+
+  const rawCooldown = state.castCooldownRemaining - dt;
+  const castCooldownRemaining = rawCooldown <= TIMER_EPSILON ? 0 : rawCooldown;
+
+  let drawTimer = state.drawTimer - dt * drawSpeed;
+  let drawsTriggered = 0;
+  if (drawSpeed > 0) {
+    while (drawTimer <= TIMER_EPSILON) {
+      drawsTriggered += 1;
+      drawTimer += state.drawInterval;
+    }
+  }
+
+  const timerUpdatedState: DeckState = {
+    ...state,
+    maxHandSize: effectiveMaxHandSize,
+    castCooldownRemaining,
+    drawTimer,
+  };
+
+  if (drawsTriggered === 0) {
+    return {
+      state: timerUpdatedState,
+      drawnCards: [],
+      burnedCards: [],
+      reshuffled: false,
+    };
+  }
+
+  return drawCards(timerUpdatedState, drawsTriggered, rng, effectiveMaxHandSize);
+}
+
+/**
+ * 提交一次施放：
+ * - 校验公共冷却为 0，且 1–5 张打出牌均在当前手牌中、无重复 ID。
+ * - 碎裂的琉璃牌（shatteredCardIds）移入 destroyedPile（优先级高于 returnedCardIds）。
+ * - 指定放回手牌的牌（returnedCardIds，且未碎裂）放回手牌末尾。
+ * - 其余打出的牌移入 discardPile，并启动施放公共冷却。
+ */
+export function commitCast(
+  state: DeckState,
+  playedCardIds: readonly string[],
+  shatteredCardIds: readonly string[] = [],
+  returnedCardIds: readonly string[] = [],
+): CommitCastResult {
+  if (state.castCooldownRemaining > 0) {
+    throw new Error(
+      `commitCast: cast is on cooldown (${state.castCooldownRemaining.toFixed(3)}s remaining)`,
+    );
+  }
+  if (playedCardIds.length < 1 || playedCardIds.length > MAX_CAST_CARDS) {
+    throw new Error(
+      `commitCast: must play between 1 and ${MAX_CAST_CARDS} cards, received ${playedCardIds.length}`,
+    );
+  }
+
+  const playedSet = new Set<string>();
+  for (let i = 0; i < playedCardIds.length; i++) {
+    const id = playedCardIds[i]!;
+    if (playedSet.has(id)) {
+      throw new Error(`commitCast: duplicate card id "${id}" in playedCardIds`);
+    }
+    playedSet.add(id);
+  }
+
+  const handById = new Map<string, Card>();
+  for (let i = 0; i < state.hand.length; i++) {
+    const card = state.hand[i]!;
+    handById.set(card.id, card);
+  }
+
+  const playedCards: Card[] = [];
+  for (let i = 0; i < playedCardIds.length; i++) {
+    const id = playedCardIds[i]!;
+    const found = handById.get(id);
+    if (!found) {
+      throw new Error(`commitCast: card "${id}" is not currently in hand`);
+    }
+    playedCards.push(found);
+  }
+
+  const shatteredSet = new Set<string>();
+  for (let i = 0; i < shatteredCardIds.length; i++) {
+    const id = shatteredCardIds[i]!;
+    if (!playedSet.has(id)) {
+      throw new Error(`commitCast: shattered card "${id}" was not part of playedCardIds`);
+    }
+    shatteredSet.add(id);
+  }
+
+  const returnedSet = new Set<string>();
+  for (let i = 0; i < returnedCardIds.length; i++) {
+    const id = returnedCardIds[i]!;
+    if (!playedSet.has(id)) {
+      throw new Error(`commitCast: returned card "${id}" was not part of playedCardIds`);
+    }
+    if (!shatteredSet.has(id)) {
+      returnedSet.add(id);
+    }
+  }
+
+  const remainingHand: Card[] = [];
+  for (let i = 0; i < state.hand.length; i++) {
+    const card = state.hand[i]!;
+    if (!playedSet.has(card.id)) {
+      remainingHand.push(card);
+    }
+  }
+
+  const discardPile = state.discardPile.slice();
+  const destroyedPile = state.destroyedPile.slice();
+  const shatteredCards: Card[] = [];
+  const returnedCards: Card[] = [];
+
+  for (let i = 0; i < playedCards.length; i++) {
+    const card = playedCards[i]!;
+    if (shatteredSet.has(card.id)) {
+      destroyedPile.push(card);
+      shatteredCards.push(card);
+    } else if (returnedSet.has(card.id)) {
+      remainingHand.push(card);
+      returnedCards.push(card);
+    } else {
+      discardPile.push(card);
+    }
+  }
+
+  return {
+    state: {
+      ...state,
+      hand: remainingHand,
+      discardPile,
+      destroyedPile,
+      castCooldownRemaining: state.castCooldownDuration,
+    },
+    playedCards,
+    shatteredCards,
+    returnedCards,
+  };
+}
+
+// ============================================================================
+// 夜市牌组操作纯函数（不可变，绝不修改入参数组或 Card 对象）
+// ============================================================================
+
+/**
+ * 向牌组加入一张新牌，校验 ID 唯一性。
+ */
+export function addCardToDeck(deck: readonly Card[], card: Card): Card[] {
+  if (deck.some((c) => c.id === card.id)) {
+    throw new Error(`addCardToDeck: card id "${card.id}" already exists in deck`);
+  }
+  return [...deck, { ...card }];
+}
+
+/**
+ * 复制牌组中的指定牌（保留元素、点数、蜡封），分配唯一确定性 ID。
+ */
+export function duplicateCardInDeck(
+  deck: readonly Card[],
+  sourceCardId: string,
+  newCardId?: string,
+): { readonly deck: Card[]; readonly duplicatedCard: Card } {
+  const source = deck.find((c) => c.id === sourceCardId);
+  if (!source) {
+    throw new Error(`duplicateCardInDeck: card "${sourceCardId}" not found in deck`);
+  }
+
+  const existingIds = new Set(deck.map((c) => c.id));
+  let resolvedId: string;
+  if (newCardId !== undefined) {
+    if (existingIds.has(newCardId)) {
+      throw new Error(`duplicateCardInDeck: target id "${newCardId}" already exists in deck`);
+    }
+    resolvedId = newCardId;
+  } else {
+    let copyIndex = 1;
+    do {
+      resolvedId = `${sourceCardId}_copy_${copyIndex}`;
+      copyIndex += 1;
+    } while (existingIds.has(resolvedId));
+  }
+
+  const duplicatedCard: Card = {
+    ...source,
+    id: resolvedId,
+  };
+
+  return {
+    deck: [...deck, duplicatedCard],
+    duplicatedCard,
+  };
+}
+
+/**
+ * 焚化（永久删除）牌组中的指定牌。
+ */
+export function incinerateCardFromDeck(
+  deck: readonly Card[],
+  cardId: string,
+): { readonly deck: Card[]; readonly removedCard: Card } {
+  const idx = deck.findIndex((c) => c.id === cardId);
+  if (idx === -1) {
+    throw new Error(`incinerateCardFromDeck: card "${cardId}" not found in deck`);
+  }
+  const removedCard = deck[idx]!;
+  const nextDeck = [...deck.slice(0, idx), ...deck.slice(idx + 1)];
+  return {
+    deck: nextDeck,
+    removedCard,
+  };
+}
+
+/**
+ * 为牌组中的指定牌施加蜡封（支持覆盖为新蜡封或 'none'）。
+ */
+export function applySealToCard(
+  deck: readonly Card[],
+  cardId: string,
+  seal: WaxSealType,
+): { readonly deck: Card[]; readonly updatedCard: Card } {
+  const idx = deck.findIndex((c) => c.id === cardId);
+  if (idx === -1) {
+    throw new Error(`applySealToCard: card "${cardId}" not found in deck`);
+  }
+  const original = deck[idx]!;
+  const updatedCard: Card = {
+    ...original,
+    seal,
+  };
+  const nextDeck = deck.slice();
+  nextDeck[idx] = updatedCard;
+  return {
+    deck: nextDeck,
+    updatedCard,
+  };
+}
+
+/**
+ * 按 ID 列表批量移除牌（例如夜晚结束后将碎裂的琉璃牌从主牌组永久移除）。
+ */
+export function removeCardsFromDeck(
+  deck: readonly Card[],
+  cardIds: readonly string[],
+): Card[] {
+  if (cardIds.length === 0) {
+    return deck.slice();
+  }
+  const removeSet = new Set(cardIds);
+  return deck.filter((c) => !removeSet.has(c.id));
+}

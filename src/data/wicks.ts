@@ -1,0 +1,939 @@
+import type { WickDefinition } from '../sim/cards/types';
+
+/**
+ * 《墨烛牌局》(Inkwick) 完整 40 个原创灯芯数据表（已按 designer M0 审校全量修订）
+ *
+ * 分布与平衡制衡（严格对齐 `docs/BALANCE.md` v0.1）：
+ * - 主门派均衡：烬门 8 / 霜门 8 / 雷门 8 / 影门 8 / 杂家 8（共 40 个）
+ * - 严守 5 槽铁律：所有灯芯均不增加额外灯芯槽位
+ * - M1 核心首批：10 个（`inM1: true`），完整覆盖设计文档第 5 节原型灯芯
+ * - 专属「并蒂」(Dual-Sect) 灯芯：精确 6 个，覆盖全部 6 组互异双元素组合，
+ *   均通过 `fusionTypes` 精准绑定各自单一融合技，高稀有度、定价 1.4×–1.5×、
+ *   本体倍率折减至 ×1.35–×1.40；严禁元素+杂家并蒂或同门双写
+ * - 永久乘区封顶：成长型乘算灯芯（红莲灯芯、无面灯芯）硬上限额外 +2.5×（最高 ×3.5）
+ * - 排序策略：+筹码 / +倍率灯芯宜靠左，×倍率与终结技灯芯宜靠右
+ */
+export const WICKS: readonly WickDefinition[] = [
+  // =========================================================================
+  // 烬门 (ember) — 8 个（含 2 个专属并蒂：烬+霜、烬+雷）
+  // =========================================================================
+  {
+    id: 'wick_remnant_ember',
+    name: '余烬',
+    sect: 'ember',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 14,
+    inM1: true,
+    shortEffect: '每张计分烬牌 +4 倍率',
+    description: '每有一张烬牌作为成牌计分，当前倍率 +4。宜置于乘算灯芯左侧以放大收益。',
+    flavor: '“纸尽火未绝，一点残红便可燎起整局风声。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardElements: ['ember'] },
+        addMult: 4,
+      },
+    ],
+  },
+  {
+    id: 'wick_snapped_string',
+    name: '断弦',
+    sect: 'ember',
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 28,
+    inM1: true,
+    shortEffect: '成牌≥2且清空手牌 ×2.5',
+    description: '本次打出至少 2 张成牌且施放后手牌完全清空时，总倍率 ×2.5。破釜沉舟的清手终结技。',
+    flavor: '“弦断刹那声最裂，牌尽之时火最凶。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          minScoringCards: 2,
+          maxHandSizeAfterCast: 0,
+        },
+        mulMult: 2.5,
+      },
+    ],
+  },
+  {
+    id: 'wick_ash_kiln',
+    name: '燃灰窑',
+    sect: 'ember',
+    rarity: 'uncommon',
+    category: 'scaling',
+    price: 20,
+    shortEffect: '本夜每燃尽 1 牌 +2 倍率',
+    description: '本夜每因手牌满额燃尽 1 张牌，本次施放获得 +2 倍率（单夜上限 +30）。',
+    flavor: '“满手溢出不是浪费，原是替火窑添柴。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_burned_this_night',
+          addMult: 2,
+          max: 30,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_cinnabar_furnace',
+    name: '朱砂炉',
+    sect: 'ember',
+    rarity: 'common',
+    category: 'chips',
+    price: 14,
+    shortEffect: '牌组每张烬牌 +4 筹码',
+    description: '当前牌组中每持有 1 张烬牌，施放法术时便提供 +4 筹码。鼓励在夜市持续收集烬牌。',
+    flavor: '“炉内朱砂越厚，泼出去的火浪越沉。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_element_in_deck',
+          element: 'ember',
+          addChips: 4,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_scorch_seal',
+    name: '烙印',
+    sect: 'ember',
+    rarity: 'uncommon',
+    category: 'conditional',
+    price: 22,
+    shortEffect: '朱砂蜡封牌重触发 1 次',
+    description: '所有带有「朱砂」蜡封的成牌都会额外重触发 1 次，重复结算点数、蜡封与逐牌灯芯。',
+    flavor: '“烫印入骨，一张符纸便能烧出双倍火候。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardSeals: ['cinnabar'] },
+        retriggerCard: 1,
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_ember_frost',
+    name: '并蒂·冰火盏',
+    sect: 'ember',
+    secondarySect: 'frost',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 40,
+    shortEffect: '并蒂烬霜：蒸汽爆×1.4',
+    description:
+      '【并蒂：同时计入烬门与霜门】精准触发「蒸汽爆」（烬+霜）融合技时，总倍率 ×1.4 且法术范围 ×1.15。',
+    flavor: '“半盏滚油半盏冰，并蒂双焰最难调和，成则震彻全街。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['ember_frost'],
+        },
+        mulMult: 1.4,
+        spellModifier: { aoeRadiusMult: 1.15 },
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_ember_thunder',
+    name: '并蒂·雷火炉',
+    sect: 'ember',
+    secondarySect: 'thunder',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 42,
+    shortEffect: '并蒂烬雷：雷火劫×1.38',
+    description:
+      '【并蒂：同时计入烬门与雷门】精准触发「雷火劫」（烬+雷）融合技时，+20 筹码、总倍率 ×1.38 且雷连锁 +1。',
+    flavor: '“铜炉引天电，火星顺弧跃过半城灯棚。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['ember_thunder'],
+        },
+        addChips: 20,
+        mulMult: 1.38,
+        spellModifier: { chainBonus: 1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_crimson_lotus',
+    name: '红莲灯芯',
+    sect: 'ember',
+    rarity: 'legendary',
+    category: 'mul_mult',
+    price: 42,
+    shortEffect: '燃尽+0.06×(限×3.5)',
+    description: '摸牌间隔缩短 15%；整局每有 1 张牌燃尽，永久叠加 +0.06× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+    flavor: '“焚尽万卷方见红莲，一瓣一倍，烧穿长夜。”',
+    unlockCondition: '单局内累计燃尽至少 12 张符牌',
+    ruleModifiers: {
+      drawIntervalMult: 0.85,
+    },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_stack',
+          mulMultStep: 0.06,
+          max: 2.5,
+        },
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_burn',
+        effect: 'gain_stack',
+        params: { stacks: 1 },
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 霜门 (frost) — 8 个（含 2 个专属并蒂：霜+雷、霜+影）
+  // =========================================================================
+  {
+    id: 'wick_ice_crack',
+    name: '冰裂',
+    sect: 'frost',
+    rarity: 'uncommon',
+    category: 'conditional',
+    price: 20,
+    inM1: true,
+    shortEffect: '成牌含霜，冻敌受×1.5伤',
+    description: '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）。',
+    flavor: '“釉面细纹初响时，冰下之躯已先碎三分。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { scoringContainsElement: 'frost' },
+        spellModifier: { frozenTargetDamageMult: 1.5 },
+      },
+    ],
+  },
+  {
+    id: 'wick_winter_ink',
+    name: '寒砚',
+    sect: 'frost',
+    rarity: 'common',
+    category: 'chips',
+    price: 14,
+    shortEffect: '每张计分霜牌 +22 筹码',
+    description: '每有一张霜牌作为成牌计分，直接提供 +22 筹码，为霜门奠定扎实底数。',
+    flavor: '“冬夜研墨，笔尖未落，砚池先凝半寸霜。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardElements: ['frost'] },
+        addChips: 22,
+      },
+    ],
+  },
+  {
+    id: 'wick_frozen_sleeve',
+    name: '藏霜袖',
+    sect: 'frost',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 16,
+    shortEffect: '手牌每留 1 张霜牌 +3 倍率',
+    description: '施放后，留在手牌中的每 1 张霜牌都为本次施放提供 +3 倍率。',
+    flavor: '“袖中留寒不轻出，借静气养出满盘锋芒。”',
+    scoringRules: [
+      {
+        phase: 'on_held_card',
+        condition: { cardElements: ['frost'] },
+        addMult: 3,
+      },
+    ],
+  },
+  {
+    id: 'wick_celadon_glaze',
+    name: '青瓷脆',
+    sect: 'frost',
+    rarity: 'uncommon',
+    category: 'economy',
+    price: 22,
+    shortEffect: '琉璃牌×1.25，碎裂+25墨',
+    description: '带「琉璃」蜡封的成牌计分时额外 ×1.25 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
+    flavor: '“碎玉之声既清脆，碎瓷之时更值千金。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardSeals: ['glaze'] },
+        mulMult: 1.25,
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_card_shatter',
+        effect: 'gain_ink',
+        params: { amount: 25 },
+      },
+    ],
+  },
+  {
+    id: 'wick_snow_bridge',
+    name: '断桥雪',
+    sect: 'frost',
+    rarity: 'uncommon',
+    category: 'rule_changer',
+    price: 24,
+    shortEffect: '4 张同元素即可成同元素',
+    description: '仅需 4 张同元素符牌即可构成「同元素」或「同元素顺子」，且触发时额外 +25 筹码。',
+    flavor: '“桥虽断去一节，满江飞雪却自成一色。”',
+    ruleModifiers: {
+      flushMinCards: 4,
+    },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['flush', 'straight_flush'] },
+        addChips: 25,
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_frost_thunder',
+    name: '并蒂·霜电铃',
+    sect: 'frost',
+    secondarySect: 'thunder',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 40,
+    shortEffect: '并蒂霜雷：霜雷破×1.35',
+    description:
+      '【并蒂：同时计入霜门与雷门】精准触发「霜雷破」（霜+雷）融合技时，总倍率 ×1.35、雷连锁 +1 且对冻结敌人 ×1.25 伤。',
+    flavor: '“霜丝缠铜铃，寒音未落，金弧已顺冰面疾走。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['frost_thunder'],
+        },
+        mulMult: 1.35,
+        spellModifier: {
+          frozenTargetDamageMult: 1.25,
+          chainBonus: 1,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_frost_shadow',
+    name: '并蒂·寒影镜',
+    sect: 'frost',
+    secondarySect: 'shadow',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 40,
+    shortEffect: '并蒂霜影：寒影缚×1.38',
+    description:
+      '【并蒂：同时计入霜门与影门】精准触发「寒影缚」（霜+影）融合技时，总倍率 ×1.38、+8% 暴击率与 +2% 吸血。',
+    flavor: '“冰面照不出活人容颜，却将暗影牢牢锁在镜底。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['frost_shadow'],
+        },
+        mulMult: 1.38,
+        spellModifier: {
+          critChanceBonus: 0.08,
+          lifestealBonus: 0.02,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_eternal_rime',
+    name: '玄冰魄',
+    sect: 'frost',
+    rarity: 'legendary',
+    category: 'mul_mult',
+    price: 42,
+    shortEffect: '手牌+1，每留霜牌 ×1.25',
+    description: '手牌上限 +1；施放后留在手中的每 1 张霜牌都使本次总倍率 ×1.25。',
+    flavor: '“握霜不发，却令满城墨灵寸步难行。”',
+    unlockCondition: '单次施放时手中同时保留至少 4 张霜牌',
+    ruleModifiers: {
+      maxHandSizeDelta: 1,
+    },
+    scoringRules: [
+      {
+        phase: 'on_held_card',
+        condition: { cardElements: ['frost'] },
+        mulMult: 1.25,
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 雷门 (thunder) — 8 个（含 1 个专属并蒂：雷+影）
+  // =========================================================================
+  {
+    id: 'wick_thunder_roar',
+    name: '雷鸣',
+    sect: 'thunder',
+    rarity: 'common',
+    category: 'chips',
+    price: 15,
+    inM1: true,
+    shortEffect: '雷每连锁一次 +10 筹码',
+    description: '施放雷法术或雷系融合时，按本次连锁次数每跳 +10 筹码（单一计分口结算，不重复叠加）。',
+    flavor: '“一响震瓦，二响惊街，十响之后漫天皆白。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { spellElements: ['thunder'] },
+        dynamic: {
+          kind: 'per_thunder_chain',
+          addChips: 10,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_copper_bell',
+    name: '惊蛰铃',
+    sect: 'thunder',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 15,
+    shortEffect: '雷法术连锁 +1，+3 倍率',
+    description: '施放含雷元素的法术时，+3 倍率且雷连锁弹跳次数 +1。',
+    flavor: '“夜市旧铃轻晃，先引细电，再催急雷。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { spellElements: ['thunder'] },
+        addMult: 3,
+        spellModifier: { chainBonus: 1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_step_lightning',
+    name: '步雷诀',
+    sect: 'thunder',
+    rarity: 'common',
+    category: 'chips',
+    price: 16,
+    shortEffect: '冲刺后施放 +45 筹、+4 倍',
+    description: '刚完成冲刺后的短时间内施放法术，本次计分 +45 筹码、+4 倍率。',
+    flavor: '“身随电走，脚底未停，符已先落。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { minDashesRecently: 1 },
+        addChips: 45,
+        addMult: 4,
+      },
+    ],
+  },
+  {
+    id: 'wick_sky_bridge',
+    name: '跳电弧',
+    sect: 'thunder',
+    rarity: 'uncommon',
+    category: 'rule_changer',
+    price: 24,
+    shortEffect: '顺子允许跳 1 点，+6 倍率',
+    description: '顺子相邻牌之间允许跳过 1 个点数（如 2-4-5-7-8 亦算顺子），且顺子牌型 +6 倍率。',
+    flavor: '“电光本不循规矩，隔空一跃便连成天桥。”',
+    ruleModifiers: {
+      straightMaxGap: 1,
+    },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['straight', 'straight_flush'] },
+        addMult: 6,
+      },
+    ],
+  },
+  {
+    id: 'wick_quick_draw',
+    name: '疾风符',
+    sect: 'thunder',
+    rarity: 'uncommon',
+    category: 'rule_changer',
+    price: 22,
+    shortEffect: '摸牌+25%，冷却-0.25秒',
+    description: '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒，显著加快整局出牌频率。',
+    flavor: '“急鼓催更，片刻之间已换三轮手牌。”',
+    ruleModifiers: {
+      drawIntervalMult: 0.75,
+      castCooldownDelta: -0.25,
+    },
+  },
+  {
+    id: 'wick_coil_lantern',
+    name: '盘龙电灯',
+    sect: 'thunder',
+    rarity: 'uncommon',
+    category: 'scaling',
+    price: 21,
+    shortEffect: '每10次雷连锁永久+12筹',
+    description: '整局中雷法术每累计触发 10 次连锁弹跳，此灯芯永久获得 +12 筹码。',
+    flavor: '“铜丝绕骨蓄余电，越到深夜底气越足。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_stack',
+          addChips: 12,
+        },
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_chain',
+        effect: 'gain_stack_every_n',
+        params: { every: 10, stacks: 1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_thunder_shadow',
+    name: '并蒂·暗雷芯',
+    sect: 'thunder',
+    secondarySect: 'shadow',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 42,
+    shortEffect: '并蒂雷影：暗雷×1.38',
+    description:
+      '【并蒂：同时计入雷门与影门】精准触发「暗雷」（雷+影）融合技时，总倍率 ×1.38、雷连锁 +1 且 +10% 暴击率。',
+    flavor: '“无声紫电藏进灯影，未闻雷鸣，人已倒下。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['thunder_shadow'],
+        },
+        mulMult: 1.38,
+        spellModifier: {
+          chainBonus: 1,
+          critChanceBonus: 0.1,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_heaven_drum',
+    name: '天鼓芯',
+    sect: 'thunder',
+    rarity: 'legendary',
+    category: 'mul_mult',
+    price: 42,
+    shortEffect: '顺子重放1次且×1.25倍',
+    description: '施放「顺子」或「同元素顺子」时额外再施放 1 次，且总倍率 ×1.25、雷连锁 +2（合计等效约 ×2.5）。',
+    flavor: '“鼓声未散，第二道金雷已劈开云墨。”',
+    unlockCondition: '单局内累计施放 8 次顺子或同元素顺子',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['straight', 'straight_flush'] },
+        extraCasts: 1,
+        mulMult: 1.25,
+        spellModifier: { chainBonus: 2 },
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 影门 (shadow) — 8 个（含 1 个专属并蒂：影+烬）
+  // =========================================================================
+  {
+    id: 'wick_night_walker',
+    name: '夜行',
+    sect: 'shadow',
+    rarity: 'uncommon',
+    category: 'rule_changer',
+    price: 18,
+    inM1: true,
+    shortEffect: '每次冲刺摸 1 张牌',
+    description: '每次施展冲刺时立即额外摸 1 张牌，将走位机动转化为高速过牌引擎。',
+    flavor: '“穿巷避锋之际，袖里已顺手抽好下一张符。”',
+    eventHooks: [
+      {
+        event: 'on_dash',
+        effect: 'draw_cards',
+        params: { count: 1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_shadow_follow',
+    name: '影随',
+    sect: 'shadow',
+    rarity: 'uncommon',
+    category: 'conditional',
+    price: 20,
+    inM1: true,
+    shortEffect: '暴击 25% 回手 1 张影牌',
+    description: '造成暴击时有 25% 概率将 1 张影牌从弃牌堆或牌组直接放回手牌。',
+    flavor: '“影子从来不会真正离开，只等你出手见血。”',
+    eventHooks: [
+      {
+        event: 'on_crit',
+        effect: 'return_element_card_to_hand',
+        params: { element: 'shadow', chance: 0.25 },
+      },
+    ],
+  },
+  {
+    id: 'wick_ghost_needle',
+    name: '暗针',
+    sect: 'shadow',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 14,
+    shortEffect: '1–3 点牌计分时 +5 倍率',
+    description: '每张点数为 1、2 或 3 的成牌参与计分时 +5 倍率，令小点牌化身杀招。',
+    flavor: '“越细的绣针越难防，越小的点数越毒辣。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardRanks: [1, 2, 3] },
+        addMult: 5,
+      },
+    ],
+  },
+  {
+    id: 'wick_paper_mask',
+    name: '纸面具',
+    sect: 'shadow',
+    rarity: 'common',
+    category: 'conditional',
+    price: 16,
+    shortEffect: '影牌+12筹，影法+10%暴击',
+    description: '每张计分影牌 +12 筹码；施放含影元素的法术时额外获得 +10% 暴击率。',
+    flavor: '“戴上素面，无人知晓哪一剑藏着杀意。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardElements: ['shadow'] },
+        addChips: 12,
+      },
+      {
+        phase: 'on_score',
+        condition: { spellElements: ['shadow'] },
+        spellModifier: { critChanceBonus: 0.1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_hollow_lantern',
+    name: '空壳灯',
+    sect: 'shadow',
+    rarity: 'uncommon',
+    category: 'mul_mult',
+    price: 24,
+    shortEffect: '每空1灯芯槽 +0.6×倍率',
+    description: '每保留 1 个未装备灯芯的空槽，便获得 +0.6× 乘算倍率（空 2 槽 ×2.2，空 3 槽 ×2.8）。',
+    flavor: '“灯笼里空无一物，偏偏照出最深重的暗影。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_empty_wick_slot',
+          mulMultStep: 0.6,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_boss_shears',
+    name: '剪灯煞',
+    sect: 'shadow',
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 26,
+    shortEffect: '奇×1.4/偶+25筹/魇×2',
+    description:
+      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码；第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击。',
+    flavor: '“专为大妖备下的铁剪，专挑灯火最盛处下手。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { isBossNight: false, nightParity: 'odd' },
+        mulMult: 1.4,
+      },
+      {
+        phase: 'on_score',
+        condition: { isBossNight: false, nightParity: 'even' },
+        addChips: 25,
+      },
+      {
+        phase: 'on_score',
+        condition: { isBossNight: true },
+        mulMult: 2,
+        spellModifier: { critChanceBonus: 0.15 },
+      },
+    ],
+  },
+  {
+    id: 'wick_dual_ember_shadow',
+    name: '并蒂·冥烬烛',
+    sect: 'shadow',
+    secondarySect: 'ember',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 42,
+    shortEffect: '并蒂影烬：冥烬×1.38',
+    description:
+      '【并蒂：同时计入影门与烬门】精准触发「冥烬」（烬+影）融合技时，总倍率 ×1.38、灼烧 +1 秒且 +8% 暴击率。',
+    flavor: '“幽火烧不亮纸灯，却把影子一并燃成朱砂灰。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: true,
+          fusionTypes: ['ember_shadow'],
+        },
+        mulMult: 1.38,
+        spellModifier: {
+          burnDurationBonus: 1,
+          critChanceBonus: 0.08,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_faceless_wick',
+    name: '无面灯芯',
+    sect: 'shadow',
+    rarity: 'legendary',
+    category: 'scaling',
+    price: 44,
+    shortEffect: '12次法术暴击+0.15×',
+    description:
+      '提供 +12% 暴击率与 +4% 吸血；整局每造成 12 次法术暴击，永久叠加 +0.15× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+    flavor: '“千面皆墨，万影归锋，越杀越看不清它的真身。”',
+    unlockCondition: '单局累计触发 80 次暴击',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_stack',
+          mulMultStep: 0.15,
+          max: 2.5,
+        },
+        spellModifier: {
+          critChanceBonus: 0.12,
+          lifestealBonus: 0.04,
+        },
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_crit',
+        effect: 'gain_stack_every_n',
+        params: { every: 12, stacks: 1, spellOnly: true },
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 杂家 (misc) — 8 个（严禁携带并蒂）
+  // =========================================================================
+  {
+    id: 'wick_double_echo',
+    name: '双响',
+    sect: 'misc',
+    rarity: 'rare',
+    category: 'rule_changer',
+    price: 28,
+    inM1: true,
+    shortEffect: '对子/两对额外再施放 1 次',
+    description: '施放「对子」或「两对」牌型时，法术会立即额外再施放 1 次。',
+    flavor: '“夜市花炮讲究成双，头响探路，二响掀棚。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['pair', 'two_pair'] },
+        extraCasts: 1,
+      },
+    ],
+  },
+  {
+    id: 'wick_miser_lamp',
+    name: '守财灯',
+    sect: 'misc',
+    rarity: 'common',
+    category: 'economy',
+    price: 15,
+    inM1: true,
+    shortEffect: '每10墨+1倍(上限+20)',
+    description: '每持有 10 墨滴，施放时便获得 +1 倍率（最高 +20 倍率）。与利息经济天然共振。',
+    flavor: '“钱罐子捂得越紧，灯火反而照得越旺。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_ink_drops',
+          per: 10,
+          addMult: 1,
+          max: 20,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_gleaner',
+    name: '拾遗',
+    sect: 'misc',
+    rarity: 'uncommon',
+    category: 'scaling',
+    price: 20,
+    inM1: true,
+    shortEffect: '每击杀 50 敌永久 +1 倍率',
+    description: '每累计击杀 50 名敌人，此灯芯永久获得 +1 倍率。适配中后期密集波次的稳定成长。',
+    flavor: '“战后扫街捡墨屑，积少成多终成气候。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_stack',
+          addMult: 1,
+        },
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_kill',
+        effect: 'gain_stack_every_n',
+        params: { every: 50, stacks: 1 },
+      },
+    ],
+  },
+  {
+    id: 'wick_reverse_paper',
+    name: '逆纸',
+    sect: 'misc',
+    rarity: 'common',
+    category: 'chips',
+    price: 14,
+    inM1: true,
+    shortEffect: '奇点 +15 筹，偶点 -5 筹',
+    description: '奇数点（1/3/5/7/9）成牌 +15 筹码，偶数点（2/4/6/8/10）成牌 -5 筹码。引导鲜明的牌库修剪。',
+    flavor: '“反裁宣纸不合常理，却偏偏极旺单数。”',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardParity: 'odd' },
+        addChips: 15,
+      },
+      {
+        phase: 'on_card_scored',
+        condition: { cardParity: 'even' },
+        addChips: -5,
+      },
+    ],
+  },
+  {
+    id: 'wick_all_in_ink',
+    name: '泼墨全收',
+    sect: 'misc',
+    rarity: 'rare',
+    category: 'rule_changer',
+    price: 30,
+    shortEffect: '全牌计分，冷却+0.4秒',
+    description: '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；代价是施放冷却 +0.4 秒。',
+    flavor: '“大笔一挥不问主次，墨迹浓重，收笔也更耗气力。”',
+    ruleModifiers: {
+      allCardsScore: true,
+      castCooldownDelta: 0.4,
+    },
+  },
+  {
+    id: 'wick_twin_channel',
+    name: '双引',
+    sect: 'misc',
+    rarity: 'rare',
+    category: 'rule_changer',
+    price: 28,
+    shortEffect: '对子1+1可融合，×1.15',
+    description:
+      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.15。',
+    flavor: '“一纸引火，一纸引霜，不必五张齐备也能点亮双色灯焰。”',
+    ruleModifiers: {
+      allowPairFusion: true,
+    },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { requiresFusion: true },
+        mulMult: 1.15,
+      },
+    ],
+  },
+  {
+    id: 'wick_night_peddler',
+    name: '夜市商灯',
+    sect: 'misc',
+    rarity: 'common',
+    category: 'economy',
+    price: 16,
+    shortEffect: '夜市八五折，夜末 +8 墨滴',
+    description: '夜市全部商品与服务享受 85 折优惠，且每夜存活结束时额外获得 8 墨滴。',
+    flavor: '“挂上行商字号，摊主见了自然先让三分利。”',
+    ruleModifiers: {
+      shopPriceMult: 0.85,
+    },
+    eventHooks: [
+      {
+        event: 'on_night_end',
+        effect: 'gain_ink',
+        params: { amount: 8 },
+      },
+    ],
+  },
+  {
+    id: 'wick_hundred_schools',
+    name: '百家灯',
+    sect: 'misc',
+    rarity: 'legendary',
+    category: 'mul_mult',
+    price: 44,
+    shortEffect: '5槽内每门派 +0.35×',
+    description: '坚守 5 槽上限；已装备灯芯中每存在 1 个不同门派，便提供 +0.35× 乘算倍率（5 门齐聚即 ×2.75）。',
+    flavor: '“不拘一门之见，五派齐聚自成通天灯塔。”',
+    unlockCondition: '同时装备至少 4 个不同门派的灯芯赢得一夜',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_distinct_sect',
+          mulMultStep: 0.35,
+        },
+      },
+    ],
+  },
+];
+
+export const WICKS_BY_ID: Readonly<Record<string, WickDefinition>> = Object.fromEntries(
+  WICKS.map((wick) => [wick.id, wick]),
+);
+
+export const M1_WICKS: readonly WickDefinition[] = WICKS.filter((wick) => wick.inM1 === true);
+
+export const DUAL_SECT_WICKS: readonly WickDefinition[] = WICKS.filter(
+  (wick) => wick.secondarySect !== undefined,
+);
