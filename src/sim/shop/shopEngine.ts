@@ -1,0 +1,1528 @@
+import {
+  addCardToDeck,
+  applySealToCard,
+  countTwinWicks,
+  createInitialDeck,
+  incinerateCardFromDeck,
+} from '../cards';
+import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
+import {
+  ELEMENTS,
+  MAX_WICK_SLOTS,
+  type Card,
+  type ElementType,
+  type HandType,
+  type ManualLevelMap,
+  type Rng,
+  type SectType,
+  type WalkerId,
+  type WeaponId,
+  type WeaponInstance,
+  type WeaponTier,
+  type WickState,
+} from '../contracts';
+import { HAND_BASE_STATS, HAND_MANUAL_LIST } from '../../data/hands';
+import { WAX_SEAL_ORDER, WAX_SEALS } from '../../data/seals';
+import {
+  calculateShopInterest,
+  DECK_SERVICE_PRICING,
+  DUAL_SECT_SHOP_CONFIG,
+  getShopRerollPrice,
+  SHOP_ITEMS,
+  SHOP_SHELF_CONFIG,
+  WICK_RARITY_WEIGHTS_BY_PHASE,
+  type ShopItemDefinition,
+} from '../../data/shop';
+import {
+  applyStatModifiers,
+  BASE_PLAYER_STATS,
+  WALKERS_BY_ID,
+} from '../../data/walkers';
+import { M1_WICKS, WICKS, WICKS_BY_ID } from '../../data/wicks';
+import type {
+  CardPackShelfItem,
+  ManualShelfItem,
+  NightEconomySettlement,
+  PlayerWickActionResult,
+  ShopActionErrorCode,
+  ShopActionResult,
+  ShopConfig,
+  ShopPlayerSnapshot,
+  ShopShelfCategory,
+  ShopShelfItem,
+  ShopState,
+  ShopWeaponEntry,
+  StatItemShelfItem,
+  WeaponShelfItem,
+  WickShelfItem,
+} from './types';
+
+/** 8 种原创水墨夜市武器默认商店目录（可由 ShopConfig.weaponCatalog 覆盖） */
+export const SHOP_WEAPON_CATALOG: readonly ShopWeaponEntry[] = [
+  { id: 'brush_edge', name: '笔锋', basePrice: 12, shortEffect: '近战水墨横扫，击退近身墨灵' },
+  { id: 'talisman_dart', name: '符镖', basePrice: 12, shortEffect: '高速连射符纸飞镖，锁定最近目标' },
+  { id: 'lantern_flame', name: '灯火', basePrice: 14, shortEffect: '抛出纸灯火球，附带持续灼烧' },
+  { id: 'ink_bolt', name: '墨弹', basePrice: 13, shortEffect: '穿透直线墨弹，清理纵列敌群' },
+  { id: 'bronze_bell', name: '铜铃', basePrice: 15, shortEffect: '周期震荡音波，大范围击退周身敌人' },
+  { id: 'paper_umbrella', name: '纸伞', basePrice: 16, shortEffect: '旋伞格挡并反弹敌方弹幕' },
+  { id: 'abacus_bead', name: '算盘珠', basePrice: 15, shortEffect: '高机动弹射铜珠，在敌群间连续反弹' },
+  { id: 'incense_burner', name: '香炉', basePrice: 14, shortEffect: '落炉凝烟，持续减速并灼伤区域敌人' },
+];
+
+const WEAPON_TIER_PRICE_MULT: Readonly<Record<WeaponTier, number>> = {
+  1: 1,
+  2: 2,
+  3: 3.6,
+  4: 6,
+};
+
+const NON_MISC_ELEMENTS: readonly ElementType[] = ELEMENTS;
+
+/** 按 SHOP_SHELF_CONFIG 展开的固定 8 槽类别顺序 */
+export const SHELF_SLOT_CATEGORIES: readonly ShopShelfCategory[] = [
+  ...Array<ShopShelfCategory>(SHOP_SHELF_CONFIG.weapons).fill('weapon'),
+  ...Array<ShopShelfCategory>(SHOP_SHELF_CONFIG.wicks).fill('wick'),
+  ...Array<ShopShelfCategory>(SHOP_SHELF_CONFIG.items).fill('item'),
+  ...Array<ShopShelfCategory>(SHOP_SHELF_CONFIG.cardPacks).fill('card_pack'),
+  ...Array<ShopShelfCategory>(SHOP_SHELF_CONFIG.manuals).fill('manual'),
+];
+
+type ShopPhase = 'early' | 'mid' | 'late';
+
+function getShopPhase(night: number): ShopPhase {
+  if (night <= 6) return 'early';
+  if (night <= 13) return 'mid';
+  return 'late';
+}
+
+export function applyPriceMultiplier(basePrice: number, priceMult: number): number {
+  return Math.max(1, Math.round(basePrice * priceMult));
+}
+
+export function computeShopPriceMult(
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): number {
+  let mult = WALKERS_BY_ID[player.walkerId].shopPriceMult;
+  for (let i = 0; i < player.wicks.length; i++) {
+    const def = wickCatalog[player.wicks[i]!.id];
+    const wickMult = def?.ruleModifiers?.shopPriceMult;
+    if (wickMult !== undefined && wickMult > 0) {
+      mult *= wickMult;
+    }
+  }
+  return Number(mult.toFixed(4));
+}
+
+export function getCurrentRerollPrice(state: ShopState): number {
+  return getShopRerollPrice(state.night, state.rerollCount, state.priceMult);
+}
+
+export function getAddCardPrice(state: ShopState): number {
+  const raw =
+    DECK_SERVICE_PRICING.addCardBasePrice +
+    state.totalAddCardCount * DECK_SERVICE_PRICING.addCardIncrement;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
+export function getIncineratePrice(state: ShopState): number {
+  const raw =
+    DECK_SERVICE_PRICING.incinerateBasePrice +
+    state.totalIncinerateCount * DECK_SERVICE_PRICING.incinerateIncrement;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
+export function getApplySealPrice(state: ShopState, seal: ActiveWaxSeal): number {
+  const baseSealPrice = WAX_SEALS[seal].price;
+  const raw =
+    baseSealPrice + state.totalApplySealCount * DECK_SERVICE_PRICING.applySealIncrement;
+  return applyPriceMultiplier(raw, state.priceMult);
+}
+
+/** 创建指定行者的默认起始商店快照（自动应用行者武器槽上限与初始属性修正） */
+export function createInitialShopPlayer(
+  walkerId: WalkerId,
+  startingInk = 0,
+): ShopPlayerSnapshot {
+  const walker = WALKERS_BY_ID[walkerId];
+  const stats = applyStatModifiers(BASE_PLAYER_STATS, [walker.statModifiers]);
+  const manualLevels: ManualLevelMap = {
+    high_card: 1,
+    pair: 1,
+    two_pair: 1,
+    three_of_a_kind: 1,
+    straight: 1,
+    flush: 1,
+    full_house: 1,
+    four_of_a_kind: 1,
+    straight_flush: 1,
+    five_of_a_kind: 1,
+  };
+  return {
+    walkerId,
+    inkDrops: startingInk,
+    stats,
+    weapons: [],
+    maxWeaponSlots: walker.weaponSlots,
+    wicks: [],
+    maxWickSlots: MAX_WICK_SLOTS,
+    deck: createInitialDeck(),
+    manualLevels,
+    ownedItemIds: [],
+    totalAddCardCount: 0,
+    totalIncinerateCount: 0,
+    totalApplySealCount: 0,
+    nextCardSeq: 1,
+  };
+}
+
+/** 是否允许离开夜市（开启符牌包且尚未选牌/跳过时返回 false，防 UI 误关丢牌） */
+export function canLeaveShop(state: ShopState): boolean {
+  return state.pendingCardPack === null;
+}
+
+/**
+ * 实时同步夜市物价倍率并重算所有未售出货架槽价格（B1：防买/卖商灯当夜套利）。
+ */
+export function syncShopPriceMult(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  config?: ShopConfig,
+): ShopState {
+  const wickLookup = buildWickLookup(config);
+  const nextPriceMult = computeShopPriceMult(player, wickLookup);
+  const nextSlots = state.slots.map((slot) =>
+    slot.sold
+      ? slot
+      : {
+          ...slot,
+          price: applyPriceMultiplier(slot.basePrice, nextPriceMult),
+        },
+  );
+  return {
+    ...state,
+    priceMult: nextPriceMult,
+    slots: nextSlots,
+  };
+}
+
+function buildWickLookup(config?: ShopConfig): Readonly<Record<string, WickDefinition>> {
+  if (!config?.wickCatalog) {
+    return WICKS_BY_ID;
+  }
+  const map: Record<string, WickDefinition> = { ...WICKS_BY_ID };
+  for (const w of config.wickCatalog) {
+    map[w.id] = w;
+  }
+  return map;
+}
+
+function resolveWickPool(config?: ShopConfig): readonly WickDefinition[] {
+  const basePool =
+    config?.wickCatalog ??
+    (config?.wickPoolMode === 'm1_core' ? M1_WICKS : WICKS);
+
+  if (!config?.unlockedWickIds) {
+    return basePool;
+  }
+  const filtered = basePool.filter((w) => config.unlockedWickIds!.has(w.id));
+  return filtered.length > 0 ? filtered : basePool;
+}
+
+function resolveItemPool(config?: ShopConfig): readonly ShopItemDefinition[] {
+  return config?.itemCatalog ?? SHOP_ITEMS;
+}
+
+function resolveWeaponPool(config?: ShopConfig): readonly ShopWeaponEntry[] {
+  const base = config?.weaponCatalog ?? SHOP_WEAPON_CATALOG;
+  if (!config?.unlockedWeaponIds) {
+    return base;
+  }
+  const filtered = base.filter((w) => config.unlockedWeaponIds!.has(w.id));
+  return filtered.length > 0 ? filtered : base;
+}
+
+function weightedPick<T>(
+  entries: readonly { readonly value: T; readonly weight: number }[],
+  rng: Rng,
+): T {
+  let total = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const w = entries[i]!.weight;
+    if (w > 0) total += w;
+  }
+  if (total <= 0) {
+    return entries[0]!.value;
+  }
+  let roll = rng.next() * total;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.weight <= 0) continue;
+    roll -= entry.weight;
+    if (roll <= 0) {
+      return entry.value;
+    }
+  }
+  return entries[entries.length - 1]!.value;
+}
+
+function pickRarityWeight(
+  rarity: WickRarity,
+  night: number,
+  luck: number,
+): number {
+  const phase = getShopPhase(night);
+  const base = WICK_RARITY_WEIGHTS_BY_PHASE[phase][rarity];
+  if (luck <= 0) {
+    return base;
+  }
+  // 正幸运温和倾斜高稀有度权重（确保确定性且单调不越界）
+  const luckScale = Math.min(1.5, luck * 0.02);
+  if (rarity === 'rare') return base * (1 + luckScale * 0.6);
+  if (rarity === 'legendary') return base * (1 + luckScale);
+  if (rarity === 'uncommon') return base * (1 + luckScale * 0.25);
+  return base;
+}
+
+function rollWeaponTier(night: number, luck: number, rng: Rng): WeaponTier {
+  const luckBonus = Math.max(0, Math.min(0.2, luck * 0.004));
+  if (night <= 5) {
+    return 1;
+  }
+  if (night <= 12) {
+    return rng.chance(0.18 + luckBonus) ? 2 : 1;
+  }
+  const r = rng.next();
+  const t3Chance = 0.08 + luckBonus * 0.5;
+  const t2Chance = 0.34 + luckBonus;
+  if (r < t3Chance) return 3;
+  if (r < t3Chance + t2Chance) return 2;
+  return 1;
+}
+
+function generateWeaponSlot(
+  slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  usedWeaponIds: Set<WeaponId>,
+  pool: readonly ShopWeaponEntry[],
+  rng: Rng,
+): WeaponShelfItem {
+  const unused = pool.filter((w) => !usedWeaponIds.has(w.id));
+  const candidates = unused.length > 0 ? unused : pool;
+  const chosen = rng.pick(candidates);
+  usedWeaponIds.add(chosen.id);
+
+  const tier = rollWeaponTier(night, player.stats.luck, rng);
+  const basePrice = Math.round(chosen.basePrice * WEAPON_TIER_PRICE_MULT[tier]);
+
+  return {
+    slotIndex,
+    category: 'weapon',
+    id: `weapon_${chosen.id}_t${tier}`,
+    weaponId: chosen.id,
+    tier,
+    name: tier > 1 ? `${chosen.name} · T${tier}` : chosen.name,
+    basePrice,
+    price: applyPriceMultiplier(basePrice, priceMult),
+    locked: false,
+    sold: false,
+    shortEffect: chosen.shortEffect,
+  };
+}
+
+function generateWickSlot(
+  slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  excludedWickIds: Set<string>,
+  pool: readonly WickDefinition[],
+  rng: Rng,
+): WickShelfItem {
+  const available = pool.filter((w) => !excludedWickIds.has(w.id));
+  const candidates = available.length > 0 ? available : pool;
+
+  const weighted = candidates.map((w) => ({
+    value: w,
+    weight: pickRarityWeight(w.rarity, night, player.stats.luck),
+  }));
+  const chosen = weightedPick(weighted, rng);
+  excludedWickIds.add(chosen.id);
+
+  let secondarySect: SectType | undefined =
+    chosen.secondarySect !== undefined && chosen.secondarySect !== chosen.sect
+      ? chosen.secondarySect
+      : undefined;
+  let basePrice = chosen.price;
+
+  // 若未来开启随机并蒂词条，严格遵守 DUAL_SECT_SHOP_CONFIG 红线（禁止杂家/同门）
+  const phase = getShopPhase(night);
+  const randomTwinChance = DUAL_SECT_SHOP_CONFIG.randomAffixChanceByPhase[phase];
+  if (
+    secondarySect === undefined &&
+    randomTwinChance > 0 &&
+    chosen.sect !== 'misc' &&
+    rng.chance(randomTwinChance)
+  ) {
+    const otherElements = NON_MISC_ELEMENTS.filter((el) => el !== chosen.sect);
+    secondarySect = rng.pick(otherElements);
+    basePrice = Math.round(basePrice * DUAL_SECT_SHOP_CONFIG.randomAffixPriceMult);
+  }
+
+  return {
+    slotIndex,
+    category: 'wick',
+    id: chosen.id,
+    wickId: chosen.id,
+    sect: chosen.sect,
+    ...(secondarySect !== undefined ? { secondarySect } : {}),
+    rarity: chosen.rarity,
+    isTwin: secondarySect !== undefined,
+    name: chosen.name,
+    basePrice,
+    price: applyPriceMultiplier(basePrice, priceMult),
+    locked: false,
+    sold: false,
+    shortEffect: chosen.shortEffect,
+  };
+}
+
+function generateStatItemSlot(
+  slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  usedItemIds: Set<string>,
+  pool: readonly ShopItemDefinition[],
+  rng: Rng,
+): StatItemShelfItem {
+  const unused = pool.filter((i) => !usedItemIds.has(i.id));
+  const candidates = unused.length > 0 ? unused : pool;
+
+  const weighted = candidates.map((item) => ({
+    value: item,
+    weight: pickRarityWeight(item.rarity, night, player.stats.luck),
+  }));
+  const chosen = weightedPick(weighted, rng);
+  usedItemIds.add(chosen.id);
+
+  return {
+    slotIndex,
+    category: 'item',
+    id: chosen.id,
+    itemId: chosen.id,
+    rarity: chosen.rarity,
+    name: chosen.name,
+    basePrice: chosen.price,
+    price: applyPriceMultiplier(chosen.price, priceMult),
+    locked: false,
+    sold: false,
+    shortEffect: chosen.shortEffect,
+  };
+}
+
+function generateCardPackSlot(
+  slotIndex: number,
+  priceMult: number,
+): CardPackShelfItem {
+  const basePrice = DECK_SERVICE_PRICING.cardPackPrice;
+  return {
+    slotIndex,
+    category: 'card_pack',
+    id: 'shop_card_pack',
+    name: '夜市符牌包',
+    basePrice,
+    price: applyPriceMultiplier(basePrice, priceMult),
+    locked: false,
+    sold: false,
+    offerCount: DECK_SERVICE_PRICING.cardPackOfferCount,
+    pickCount: DECK_SERVICE_PRICING.cardPackPickCount,
+    shortEffect: `开启后从 ${DECK_SERVICE_PRICING.cardPackOfferCount} 张符牌中任选 ${DECK_SERVICE_PRICING.cardPackPickCount} 张加入牌组`,
+  };
+}
+
+function generateManualSlot(
+  slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  rng: Rng,
+): ManualShelfItem {
+  // 统计牌组内是否存在 5+ 张同点数（决定前期是否开放五条诀谱）
+  const rankCounts = new Map<number, number>();
+  let hasFiveSameRank = false;
+  for (const card of player.deck) {
+    const next = (rankCounts.get(card.rank) ?? 0) + 1;
+    rankCounts.set(card.rank, next);
+    if (next >= 5) {
+      hasFiveSameRank = true;
+    }
+  }
+
+  const eligible = HAND_MANUAL_LIST.filter(
+    (entry) =>
+      entry.handType !== 'five_of_a_kind' || night >= 10 || hasFiveSameRank,
+  );
+  const chosen = rng.pick(eligible.length > 0 ? eligible : HAND_MANUAL_LIST);
+
+  return {
+    slotIndex,
+    category: 'manual',
+    id: `manual_${chosen.handType}`,
+    handType: chosen.handType,
+    manualName: chosen.manualName,
+    name: chosen.manualName,
+    basePrice: chosen.manualPrice,
+    price: applyPriceMultiplier(chosen.manualPrice, priceMult),
+    locked: false,
+    sold: false,
+    shortEffect: chosen.manualDescription,
+  };
+}
+
+function generateShelfSlots(
+  night: number,
+  player: ShopPlayerSnapshot,
+  priceMult: number,
+  preservedBySlot: ReadonlyMap<number, ShopShelfItem>,
+  rng: Rng,
+  config?: ShopConfig,
+): ShopShelfItem[] {
+  const weaponPool = resolveWeaponPool(config);
+  const wickPool = resolveWickPool(config);
+  const itemPool = resolveItemPool(config);
+
+  const usedWeaponIds = new Set<WeaponId>();
+  const excludedWickIds = new Set<string>(player.wicks.map((w) => w.id));
+  const usedItemIds = new Set<string>();
+
+  // 先登记所有保留槽位的已占用 ID，避免新生成的槽位与之重名
+  for (const preserved of preservedBySlot.values()) {
+    if (preserved.category === 'weapon') {
+      usedWeaponIds.add(preserved.weaponId);
+    } else if (preserved.category === 'wick') {
+      excludedWickIds.add(preserved.wickId);
+    } else if (preserved.category === 'item') {
+      usedItemIds.add(preserved.itemId);
+    }
+  }
+
+  const slots: ShopShelfItem[] = [];
+  for (let slotIndex = 0; slotIndex < SHELF_SLOT_CATEGORIES.length; slotIndex++) {
+    const preserved = preservedBySlot.get(slotIndex);
+    if (preserved) {
+      slots.push(preserved);
+      continue;
+    }
+
+    const category = SHELF_SLOT_CATEGORIES[slotIndex]!;
+    switch (category) {
+      case 'weapon':
+        slots.push(
+          generateWeaponSlot(
+            slotIndex,
+            night,
+            player,
+            priceMult,
+            usedWeaponIds,
+            weaponPool,
+            rng,
+          ),
+        );
+        break;
+      case 'wick':
+        slots.push(
+          generateWickSlot(
+            slotIndex,
+            night,
+            player,
+            priceMult,
+            excludedWickIds,
+            wickPool,
+            rng,
+          ),
+        );
+        break;
+      case 'item':
+        slots.push(
+          generateStatItemSlot(
+            slotIndex,
+            night,
+            player,
+            priceMult,
+            usedItemIds,
+            itemPool,
+            rng,
+          ),
+        );
+        break;
+      case 'card_pack':
+        slots.push(generateCardPackSlot(slotIndex, priceMult));
+        break;
+      case 'manual':
+        slots.push(generateManualSlot(slotIndex, night, player, priceMult, rng));
+        break;
+    }
+  }
+
+  return slots;
+}
+
+/**
+ * 开启第 night 夜后的夜市，生成精确 8 格货架（武器×2、灯芯×2、道具×2、符牌包×1、诀谱×1）。
+ * - 跨夜保留 previousLockedSlots 中未售出且锁定的有效商品到原槽位（跨夜兑现后重置 locked: false）。
+ * - 若跨夜锁定的灯芯已被玩家装备，则自动丢弃并重刷，避免死槽。
+ */
+export function openNightShop(
+  night: number,
+  player: ShopPlayerSnapshot,
+  previousLockedSlots: readonly ShopShelfItem[],
+  rng: Rng,
+  config?: ShopConfig,
+): ShopState {
+  const safeNight = Math.max(1, Math.floor(night));
+  const wickLookup = buildWickLookup(config);
+  const priceMult = computeShopPriceMult(player, wickLookup);
+  const equippedWickIds = new Set(player.wicks.map((w) => w.id));
+
+  const preservedBySlot = new Map<number, ShopShelfItem>();
+  for (let i = 0; i < previousLockedSlots.length; i++) {
+    const prev = previousLockedSlots[i]!;
+    if (!prev.locked || prev.sold) continue;
+    if (prev.slotIndex < 0 || prev.slotIndex >= SHELF_SLOT_CATEGORIES.length) continue;
+    if (SHELF_SLOT_CATEGORIES[prev.slotIndex] !== prev.category) continue;
+    if (prev.category === 'wick' && equippedWickIds.has(prev.wickId)) continue;
+
+    preservedBySlot.set(prev.slotIndex, {
+      ...prev,
+      price: applyPriceMultiplier(prev.basePrice, priceMult),
+      locked: false,
+      sold: false,
+    });
+  }
+
+  const slots = generateShelfSlots(
+    safeNight,
+    player,
+    priceMult,
+    preservedBySlot,
+    rng,
+    config,
+  );
+
+  return {
+    night: safeNight,
+    slots,
+    rerollCount: 0,
+    incinerateCountThisNight: 0,
+    totalIncinerateCount: player.totalIncinerateCount ?? 0,
+    totalAddCardCount: player.totalAddCardCount ?? 0,
+    totalApplySealCount: player.totalApplySealCount ?? 0,
+    priceMult,
+    pendingCardPack: null,
+  };
+}
+
+/**
+ * 切换指定货架槽位的锁定状态（已售出或越界槽位保持不变）。
+ */
+export function toggleLockSlot(state: ShopState, slotIndex: number): ShopState {
+  if (
+    !Number.isInteger(slotIndex) ||
+    slotIndex < 0 ||
+    slotIndex >= state.slots.length
+  ) {
+    return state;
+  }
+  const target = state.slots[slotIndex]!;
+  if (target.sold) {
+    return state;
+  }
+  const nextSlots = state.slots.slice();
+  nextSlots[slotIndex] = {
+    ...target,
+    locked: !target.locked,
+  };
+  return {
+    ...state,
+    slots: nextSlots,
+  };
+}
+
+function failAction(
+  error: ShopActionErrorCode,
+  reason: string,
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+): {
+  readonly ok: false;
+  readonly error: ShopActionErrorCode;
+  readonly reason: string;
+  readonly state: ShopState;
+  readonly player: ShopPlayerSnapshot;
+} {
+  return { ok: false, error, reason, state, player };
+}
+
+/**
+ * 刷新夜市货架：按递增刷新价扣墨滴，保留所有已锁定未售槽位（维持 locked: true），重刷其余槽位。
+ */
+export function rerollShop(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  rng: Rng,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly cost: number }> {
+  if (state.pendingCardPack !== null) {
+    return failAction(
+      'PENDING_CARD_PACK',
+      '请先完成或跳过当前符牌包选择再刷新夜市',
+      state,
+      player,
+    );
+  }
+
+  const syncedState = syncShopPriceMult(state, player, config);
+  const cost = getCurrentRerollPrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `刷新需要 ${cost} 墨滴，当前仅持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const preservedBySlot = new Map<number, ShopShelfItem>();
+  for (let i = 0; i < syncedState.slots.length; i++) {
+    const slot = syncedState.slots[i]!;
+    if (slot.locked && !slot.sold) {
+      preservedBySlot.set(slot.slotIndex, slot);
+    }
+  }
+
+  const nextSlots = generateShelfSlots(
+    syncedState.night,
+    player,
+    syncedState.priceMult,
+    preservedBySlot,
+    rng,
+    config,
+  );
+
+  const nextState: ShopState = {
+    ...syncedState,
+    slots: nextSlots,
+    rerollCount: syncedState.rerollCount + 1,
+  };
+  const nextPlayer: ShopPlayerSnapshot = {
+    ...player,
+    inkDrops: player.inkDrops - cost,
+  };
+
+  return {
+    ok: true,
+    state: nextState,
+    player: nextPlayer,
+    cost,
+  };
+}
+
+/**
+ * 尝试向武器栏加入武器或触发同名同阶 T1→T4 级联合成升阶。
+ * 满槽时若能与栏内同名同阶武器合成，依然允许购买并升阶。
+ */
+export function tryAddOrMergeWeapon(
+  weapons: readonly WeaponInstance[],
+  incoming: WeaponInstance,
+  maxWeaponSlots: number,
+): {
+  readonly ok: true;
+  readonly weapons: WeaponInstance[];
+  readonly merged: boolean;
+  readonly resultingTier: WeaponTier;
+} | {
+  readonly ok: false;
+} {
+  const next = weapons.map((w) => ({ ...w }));
+  let currentTier: WeaponTier = incoming.tier;
+  let merged = false;
+
+  // 先尝试与已有同名同阶（< 4）武器合成，并支持合成后的级联升阶（例如 T1+T1 -> T2，若已有 T2 则再合成 T3）
+  while (currentTier < 4) {
+    const matchIdx = next.findIndex(
+      (w) => w.id === incoming.id && w.tier === currentTier,
+    );
+    if (matchIdx === -1) {
+      break;
+    }
+    next.splice(matchIdx, 1);
+    currentTier = (currentTier + 1) as WeaponTier;
+    merged = true;
+  }
+
+  if (merged) {
+    next.push({
+      id: incoming.id,
+      tier: currentTier,
+      cooldownRemaining: 0,
+    });
+    return {
+      ok: true,
+      weapons: next,
+      merged: true,
+      resultingTier: currentTier,
+    };
+  }
+
+  if (next.length >= maxWeaponSlots) {
+    return { ok: false };
+  }
+
+  next.push({
+    id: incoming.id,
+    tier: incoming.tier,
+    cooldownRemaining: 0,
+  });
+  return {
+    ok: true,
+    weapons: next,
+    merged: false,
+    resultingTier: incoming.tier,
+  };
+}
+
+function generatePackCard(
+  night: number,
+  luck: number,
+  seq: number,
+  rng: Rng,
+  idPrefix: string,
+): Card {
+  const element = rng.pick(ELEMENTS);
+  const rank = rng.nextInt(1, 10);
+  // 夜数越高或幸运越高，开出带蜡封好牌的概率略微提升（基准 8%，上限 45%）
+  const sealChance = Math.min(
+    0.45,
+    0.08 + Math.max(0, night - 1) * 0.012 + Math.max(0, luck) * 0.005,
+  );
+  const seal = rng.chance(sealChance) ? rng.pick(WAX_SEAL_ORDER) : 'none';
+  return {
+    id: `${idPrefix}_n${night}_${seq}`,
+    element,
+    rank,
+    seal,
+  };
+}
+
+function resolveUniqueCardId(deck: readonly Card[], baseId: string): string {
+  const existing = new Set(deck.map((c) => c.id));
+  if (!existing.has(baseId)) {
+    return baseId;
+  }
+  let suffix = 1;
+  while (existing.has(`${baseId}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${baseId}_${suffix}`;
+}
+
+/**
+ * 购买指定货架槽位的商品（支持武器合成、灯芯 5 槽与双并蒂红线、道具属性、符牌包与诀谱升级）。
+ */
+export function buyShelfItem(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  rng: Rng,
+  config?: ShopConfig,
+): ShopActionResult<{
+  readonly purchased: ShopShelfItem;
+  readonly mergedToTier?: WeaponTier;
+}> {
+  if (state.pendingCardPack !== null) {
+    return failAction(
+      'PENDING_CARD_PACK',
+      '请先完成或跳过当前符牌包选择',
+      state,
+      player,
+    );
+  }
+  if (
+    !Number.isInteger(slotIndex) ||
+    slotIndex < 0 ||
+    slotIndex >= state.slots.length
+  ) {
+    return failAction('INVALID_SLOT', `无效货架槽位: ${slotIndex}`, state, player);
+  }
+
+  const syncedState = syncShopPriceMult(state, player, config);
+  const item = syncedState.slots[slotIndex]!;
+  if (item.sold) {
+    return failAction('ALREADY_SOLD', '该商品已售罄', syncedState, player);
+  }
+  if (player.inkDrops < item.price) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `购买「${item.name}」需要 ${item.price} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const markSold = (): ShopShelfItem[] => {
+    const next = syncedState.slots.slice();
+    next[slotIndex] = { ...item, sold: true, locked: false };
+    return next;
+  };
+
+  switch (item.category) {
+    case 'weapon': {
+      const mergeResult = tryAddOrMergeWeapon(
+        player.weapons,
+        { id: item.weaponId, tier: item.tier, cooldownRemaining: 0 },
+        player.maxWeaponSlots,
+      );
+      if (!mergeResult.ok) {
+        return failAction(
+          'WEAPON_SLOTS_FULL',
+          `武器栏已满（上限 ${player.maxWeaponSlots} 槽）且无可合成的同名同阶武器`,
+          syncedState,
+          player,
+        );
+      }
+      return {
+        ok: true,
+        state: { ...syncedState, slots: markSold() },
+        player: {
+          ...player,
+          inkDrops: player.inkDrops - item.price,
+          weapons: mergeResult.weapons,
+        },
+        purchased: item,
+        ...(mergeResult.merged ? { mergedToTier: mergeResult.resultingTier } : {}),
+      };
+    }
+
+    case 'wick': {
+      if (player.wicks.some((w) => w.id === item.wickId)) {
+        return failAction(
+          'DUPLICATE_WICK',
+          `已装备同名灯芯「${item.name}」`,
+          syncedState,
+          player,
+        );
+      }
+      if (player.wicks.length >= player.maxWickSlots) {
+        return failAction(
+          'WICK_SLOTS_FULL',
+          `灯芯槽已满（上限 ${player.maxWickSlots} 槽）`,
+          syncedState,
+          player,
+        );
+      }
+      const wickLookup = buildWickLookup(config);
+      const effectiveSecondary =
+        item.secondarySect !== undefined && item.secondarySect !== item.sect
+          ? item.secondarySect
+          : undefined;
+      if (
+        effectiveSecondary !== undefined &&
+        countTwinWicks(player.wicks, wickLookup) >=
+          DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks
+      ) {
+        return failAction(
+          'DUAL_SECT_LIMIT_REACHED',
+          `槽内「并蒂」灯芯已达上限（最多 ${DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks} 个）`,
+          syncedState,
+          player,
+        );
+      }
+
+      const newWick: WickState = {
+        id: item.wickId,
+        sect: item.sect,
+        ...(effectiveSecondary !== undefined ? { secondarySect: effectiveSecondary } : {}),
+        stacks: 0,
+      };
+      const nextPlayer: ShopPlayerSnapshot = {
+        ...player,
+        inkDrops: player.inkDrops - item.price,
+        wicks: [...player.wicks, newWick],
+      };
+      // 购买灯芯后立即重算 priceMult 与剩余未售货架价格（如「夜市商灯」当夜立刻生效）
+      const nextState = syncShopPriceMult(
+        { ...syncedState, slots: markSold() },
+        nextPlayer,
+        config,
+      );
+      return {
+        ok: true,
+        state: nextState,
+        player: nextPlayer,
+        purchased: item,
+      };
+    }
+
+    case 'item': {
+      const itemPool = resolveItemPool(config);
+      const def = itemPool.find((d) => d.id === item.itemId);
+      if (!def) {
+        return failAction('UNKNOWN_ITEM', `未知道具 ID: ${item.itemId}`, syncedState, player);
+      }
+      let nextStats;
+      let nextOwnedItemIds: readonly string[] | undefined;
+      if (player.ownedItemIds !== undefined) {
+        nextOwnedItemIds = [...player.ownedItemIds, def.id];
+        const walkerMods = WALKERS_BY_ID[player.walkerId].statModifiers;
+        const itemMods = nextOwnedItemIds
+          .map((id) => itemPool.find((d) => d.id === id)?.statModifiers)
+          .filter((m): m is NonNullable<typeof m> => m !== undefined);
+        // 从基准属性一次性全量重算，彻底消除百分比复利与 Clamp 截断棘轮
+        nextStats = applyStatModifiers(BASE_PLAYER_STATS, [walkerMods, ...itemMods]);
+      } else {
+        nextStats = applyStatModifiers(player.stats, [def.statModifiers]);
+      }
+      return {
+        ok: true,
+        state: { ...syncedState, slots: markSold() },
+        player: {
+          ...player,
+          inkDrops: player.inkDrops - item.price,
+          stats: nextStats,
+          ...(nextOwnedItemIds !== undefined ? { ownedItemIds: nextOwnedItemIds } : {}),
+        },
+        purchased: item,
+      };
+    }
+
+    case 'card_pack': {
+      let seq = player.nextCardSeq ?? 1;
+      const choices: Card[] = [];
+      for (let i = 0; i < item.offerCount; i++) {
+        const candidate = generatePackCard(
+          syncedState.night,
+          player.stats.luck,
+          seq,
+          rng,
+          'card_pack',
+        );
+        seq += 1;
+        choices.push({
+          ...candidate,
+          id: resolveUniqueCardId(player.deck, candidate.id),
+        });
+      }
+      return {
+        ok: true,
+        state: {
+          ...syncedState,
+          slots: markSold(),
+          pendingCardPack: {
+            sourceSlotIndex: slotIndex,
+            choices,
+            remainingPicks: item.pickCount,
+          },
+        },
+        player: {
+          ...player,
+          inkDrops: player.inkDrops - item.price,
+          nextCardSeq: seq,
+        },
+        purchased: item,
+      };
+    }
+
+    case 'manual': {
+      const handType: HandType = item.handType;
+      const currentLevel = player.manualLevels[handType] ?? 1;
+      const nextManualLevels: ManualLevelMap = {
+        ...player.manualLevels,
+        [handType]: currentLevel + 1,
+      };
+      return {
+        ok: true,
+        state: { ...syncedState, slots: markSold() },
+        player: {
+          ...player,
+          inkDrops: player.inkDrops - item.price,
+          manualLevels: nextManualLevels,
+        },
+        purchased: item,
+      };
+    }
+  }
+}
+
+/**
+ * 从当前开启的符牌包中选定一张牌加入牌组。
+ */
+export function pickCardFromPack(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  choiceIndex: number,
+): ShopActionResult<{ readonly pickedCard: Card }> {
+  const pending = state.pendingCardPack;
+  if (!pending) {
+    return failAction('NO_PENDING_CARD_PACK', '当前没有待开启的符牌包', state, player);
+  }
+  if (
+    !Number.isInteger(choiceIndex) ||
+    choiceIndex < 0 ||
+    choiceIndex >= pending.choices.length
+  ) {
+    return failAction(
+      'INVALID_PACK_CHOICE',
+      `无效符牌包选项索引: ${choiceIndex}`,
+      state,
+      player,
+    );
+  }
+
+  const chosen = pending.choices[choiceIndex]!;
+  const safeCard: Card = {
+    ...chosen,
+    id: resolveUniqueCardId(player.deck, chosen.id),
+  };
+  const nextDeck = addCardToDeck(player.deck, safeCard);
+  const remainingPicks = pending.remainingPicks - 1;
+  const remainingChoices = pending.choices.filter((_, idx) => idx !== choiceIndex);
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      pendingCardPack:
+        remainingPicks > 0 && remainingChoices.length > 0
+          ? {
+              ...pending,
+              choices: remainingChoices,
+              remainingPicks,
+            }
+          : null,
+    },
+    player: {
+      ...player,
+      deck: nextDeck,
+    },
+    pickedCard: safeCard,
+  };
+}
+
+/**
+ * 跳过当前符牌包剩余选牌（不污染精简牌组）。
+ */
+export function skipCardPack(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+): ShopActionResult {
+  if (!state.pendingCardPack) {
+    return failAction('NO_PENDING_CARD_PACK', '当前没有待开启的符牌包', state, player);
+  }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      pendingCardPack: null,
+    },
+    player,
+  };
+}
+
+/**
+ * 出售已装备的灯芯：返还基础售价 50% 的墨滴（临时灯芯返还 0 墨滴，防止赌客套现白嫖）。
+ */
+export function sellWick(
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): PlayerWickActionResult<{ readonly soldWick: WickState; readonly refund: number }> {
+  if (
+    !Number.isInteger(slotIndex) ||
+    slotIndex < 0 ||
+    slotIndex >= player.wicks.length
+  ) {
+    return {
+      ok: false,
+      error: 'INVALID_WICK_INDEX',
+      reason: `无效灯芯槽位: ${slotIndex}`,
+      player,
+    };
+  }
+
+  const target = player.wicks[slotIndex]!;
+  const def = wickCatalog[target.id];
+  const basePrice = def?.price ?? 12;
+  const refund = target.temporary
+    ? 0
+    : Math.max(1, Math.floor(basePrice * DECK_SERVICE_PRICING.wickSellRefundRate));
+
+  const nextWicks = [
+    ...player.wicks.slice(0, slotIndex),
+    ...player.wicks.slice(slotIndex + 1),
+  ];
+
+  return {
+    ok: true,
+    player: {
+      ...player,
+      inkDrops: player.inkDrops + refund,
+      wicks: nextWicks,
+    },
+    soldWick: target,
+    refund,
+  };
+}
+
+/**
+ * 在夜市上下文内出售灯芯，并立即同步 `priceMult` 与全部未售货架价格（防卖「夜市商灯」后白嫖旧折扣）。
+ */
+export function sellWickInShop(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly soldWick: WickState; readonly refund: number }> {
+  const wickLookup = buildWickLookup(config);
+  const res = sellWick(player, slotIndex, wickLookup);
+  if (!res.ok) {
+    return failAction(res.error, res.reason, state, player);
+  }
+  const nextState = syncShopPriceMult(state, res.player, config);
+  return {
+    ok: true,
+    state: nextState,
+    player: res.player,
+    soldWick: res.soldWick,
+    refund: res.refund,
+  };
+}
+
+/**
+ * 出售已装备武器（防止满槽死锁）：
+ * - 返还 `Math.max(1, Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[tier] * 0.5))` 墨滴；
+ * - 仅剩最后 1 把武器时禁止卖出（返回 CANNOT_SELL_LAST_WEAPON）。
+ */
+export function sellWeapon(
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  weaponCatalog: readonly ShopWeaponEntry[] = SHOP_WEAPON_CATALOG,
+): PlayerWickActionResult<{ readonly soldWeapon: WeaponInstance; readonly refund: number }> {
+  if (
+    !Number.isInteger(slotIndex) ||
+    slotIndex < 0 ||
+    slotIndex >= player.weapons.length
+  ) {
+    return {
+      ok: false,
+      error: 'INVALID_WEAPON_INDEX',
+      reason: `无效武器槽位: ${slotIndex}`,
+      player,
+    };
+  }
+  if (player.weapons.length <= 1) {
+    return {
+      ok: false,
+      error: 'CANNOT_SELL_LAST_WEAPON',
+      reason: '至少需保留 1 把防身武器，无法出售最后一把武器',
+      player,
+    };
+  }
+
+  const target = player.weapons[slotIndex]!;
+  const def = weaponCatalog.find((w) => w.id === target.id);
+  const basePrice = def?.basePrice ?? 12;
+  const refund = Math.max(
+    1,
+    Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[target.tier] * 0.5),
+  );
+
+  const nextWeapons = [
+    ...player.weapons.slice(0, slotIndex),
+    ...player.weapons.slice(slotIndex + 1),
+  ];
+
+  return {
+    ok: true,
+    player: {
+      ...player,
+      inkDrops: player.inkDrops + refund,
+      weapons: nextWeapons,
+    },
+    soldWeapon: target,
+    refund,
+  };
+}
+
+/**
+ * 拖拽调整灯芯从左到右的触发顺序（直接影响 +mult 与 ×mult 的乘算管线）。
+ */
+export function reorderWicks(
+  player: ShopPlayerSnapshot,
+  fromIndex: number,
+  toIndex: number,
+): PlayerWickActionResult {
+  const len = player.wicks.length;
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    fromIndex >= len ||
+    toIndex < 0 ||
+    toIndex >= len
+  ) {
+    return {
+      ok: false,
+      error: 'INVALID_WICK_INDEX',
+      reason: `灯芯重排索引越界: from=${fromIndex}, to=${toIndex}, len=${len}`,
+      player,
+    };
+  }
+  if (fromIndex === toIndex) {
+    return { ok: true, player };
+  }
+
+  const nextWicks = player.wicks.slice();
+  const [moved] = nextWicks.splice(fromIndex, 1);
+  nextWicks.splice(toIndex, 0, moved!);
+
+  return {
+    ok: true,
+    player: {
+      ...player,
+      wicks: nextWicks,
+    },
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 加牌（确定性随机生成或按指定牌面添加，价格逐次递增）。
+ *
+ * 注意：
+ * - `explicitSpec.rank` 必须是 1..10 整数，非法返回 `INVALID_CARD_RANK`；
+ * - `explicitSpec.seal` 仅供测试或特殊事件脚本使用，常规夜市 UI 严禁暴露给玩家自选蜡封。
+ */
+export function buyAddCard(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  rng: Rng,
+  explicitSpec?: { readonly element: ElementType; readonly rank: number; readonly seal?: ActiveWaxSeal | 'none' },
+  config?: ShopConfig,
+): ShopActionResult<{ readonly addedCard: Card; readonly cost: number }> {
+  if (state.pendingCardPack !== null) {
+    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  }
+  if (
+    explicitSpec !== undefined &&
+    (!Number.isInteger(explicitSpec.rank) || explicitSpec.rank < 1 || explicitSpec.rank > 10)
+  ) {
+    return failAction(
+      'INVALID_CARD_RANK',
+      `非法牌面点数: ${explicitSpec.rank}（必须为 1..10 整数）`,
+      state,
+      player,
+    );
+  }
+
+  const syncedState = syncShopPriceMult(state, player, config);
+  const cost = getAddCardPrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `加牌需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const seq = player.nextCardSeq ?? 1;
+  const generated = explicitSpec
+    ? {
+        id: resolveUniqueCardId(player.deck, `card_shop_n${syncedState.night}_${seq}`),
+        element: explicitSpec.element,
+        rank: explicitSpec.rank,
+        seal: explicitSpec.seal ?? ('none' as const),
+      }
+    : {
+        ...generatePackCard(syncedState.night, player.stats.luck, seq, rng, 'card_shop'),
+        id: resolveUniqueCardId(player.deck, `card_shop_n${syncedState.night}_${seq}`),
+      };
+
+  const nextDeck = addCardToDeck(player.deck, generated);
+  const nextTotalAdd = syncedState.totalAddCardCount + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      totalAddCardCount: nextTotalAdd,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      totalAddCardCount: nextTotalAdd,
+      nextCardSeq: seq + 1,
+    },
+    addedCard: generated,
+    cost,
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 焚化（永久删牌）：
+ * 严格执行三道红线：每夜限 1 次、牌组硬下限 >= 15 张、跨夜递增定价。
+ */
+export function buyIncinerateCard(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  cardId: string,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly removedCard: Card; readonly cost: number }> {
+  if (state.pendingCardPack !== null) {
+    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  }
+  const syncedState = syncShopPriceMult(state, player, config);
+  if (syncedState.incinerateCountThisNight >= DECK_SERVICE_PRICING.incineratePerNightLimit) {
+    return failAction(
+      'INCINERATE_NIGHT_LIMIT_REACHED',
+      `每夜最多焚化 ${DECK_SERVICE_PRICING.incineratePerNightLimit} 张牌`,
+      syncedState,
+      player,
+    );
+  }
+  if (player.deck.length <= DECK_SERVICE_PRICING.minDeckSize) {
+    return failAction(
+      'MIN_DECK_SIZE_REACHED',
+      `牌组已达最低下限（${DECK_SERVICE_PRICING.minDeckSize} 张），无法继续焚化`,
+      syncedState,
+      player,
+    );
+  }
+  if (!player.deck.some((c) => c.id === cardId)) {
+    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+  }
+
+  const cost = getIncineratePrice(syncedState);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `焚化需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const { deck: nextDeck, removedCard } = incinerateCardFromDeck(player.deck, cardId);
+  const nextTotalIncinerate = syncedState.totalIncinerateCount + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      incinerateCountThisNight: syncedState.incinerateCountThisNight + 1,
+      totalIncinerateCount: nextTotalIncinerate,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      totalIncinerateCount: nextTotalIncinerate,
+    },
+    removedCard,
+    cost,
+  };
+}
+
+/**
+ * 夜市牌组服务 —— 给指定牌施加或覆盖蜡封（金蜡 / 朱砂 / 琉璃 / 墨封）。
+ */
+export function buyApplyWaxSeal(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  cardId: string,
+  seal: ActiveWaxSeal,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly updatedCard: Card; readonly cost: number }> {
+  if (state.pendingCardPack !== null) {
+    return failAction('PENDING_CARD_PACK', '请先处理当前符牌包', state, player);
+  }
+  const syncedState = syncShopPriceMult(state, player, config);
+  if (!player.deck.some((c) => c.id === cardId)) {
+    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+  }
+
+  const cost = getApplySealPrice(syncedState, seal);
+  if (player.inkDrops < cost) {
+    return failAction(
+      'INSUFFICIENT_INK',
+      `施加「${WAX_SEALS[seal].name}」需要 ${cost} 墨滴，当前持有 ${player.inkDrops} 墨滴`,
+      syncedState,
+      player,
+    );
+  }
+
+  const { deck: nextDeck, updatedCard } = applySealToCard(player.deck, cardId, seal);
+  const nextTotalSeal = syncedState.totalApplySealCount + 1;
+
+  return {
+    ok: true,
+    state: {
+      ...syncedState,
+      totalApplySealCount: nextTotalSeal,
+    },
+    player: {
+      ...player,
+      inkDrops: player.inkDrops - cost,
+      deck: nextDeck,
+      totalApplySealCount: nextTotalSeal,
+    },
+    updatedCard,
+    cost,
+  };
+}
+
+/**
+ * 计算夜末/下夜开始的墨滴利息（每 25 墨滴 +1，上限 +5）。
+ */
+export function computeNightInterest(
+  inkDrops: number,
+  _walkerId?: WalkerId,
+): number {
+  return calculateShopInterest(inkDrops);
+}
+
+/**
+ * 夜末经济结算：
+ * 1. 先执行行者夜末经济负面规则（如无面伶持有墨滴 > 0 时至少流失 1 墨滴，向上取整 `ceil(ink * 3%)`，堵死低存款逃税）；
+ * 2. 再按留存墨滴计算下夜利息（每 25 墨滴 +1，上限 +5）。
+ */
+export function settleNightEndEconomy(
+  inkDrops: number,
+  night: number,
+  walkerId: WalkerId,
+): NightEconomySettlement {
+  const safeInk = Math.max(0, Math.floor(inkDrops));
+  const lossRate = WALKERS_BY_ID[walkerId].nightEndInkLossRate;
+  const walkerInkLoss =
+    lossRate > 0 && safeInk > 0
+      ? Math.max(1, Math.ceil(safeInk * lossRate))
+      : 0;
+  const inkAfterLoss = Math.max(0, safeInk - walkerInkLoss);
+  const interestEarned = computeNightInterest(inkAfterLoss, walkerId);
+
+  return {
+    night: Math.max(1, Math.floor(night)),
+    inkBefore: safeInk,
+    walkerInkLoss,
+    interestEarned,
+    inkAfter: inkAfterLoss + interestEarned,
+  };
+}
+
+/** 便于 UI 快速查询某牌型当前诀谱信息的辅助函数 */
+export function getHandManualCatalogEntry(handType: HandType) {
+  return HAND_BASE_STATS[handType];
+}
