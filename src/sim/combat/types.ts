@@ -1,14 +1,21 @@
 import type {
   BossId,
+  Card,
+  CardEnginePort,
   ElementType,
   EnemyAffix,
   EnemyId,
+  FusionType,
   GamePhase,
+  HandType,
+  ManualLevelMap,
   PlayerStats,
+  Vec2,
   WalkerId,
   WeaponId,
   WeaponInstance,
   WeaponTier,
+  WickState,
 } from '../contracts';
 
 export interface ArenaConfig {
@@ -74,9 +81,15 @@ export interface EnemyEntity {
   affixes: EnemyAffix[];
   /** Visual hit flash countdown in seconds */
   hitFlashTimer: number;
-  /** Crowd-control timers prepared for M1 spells/weapons */
+  /** Crowd-control & DoT status timers */
   slowTimer: number;
+  slowFactor: number;
   frozenTimer: number;
+  burnTimer: number;
+  burnDps: number;
+  burnTickAccum: number;
+  /** Set by ember_shadow fusion so burn spreads to nearby enemies on death */
+  contagiousBurn: boolean;
   /** Deterministic phase offset for idle ink-blot wobble */
   wobblePhase: number;
   inkMin: number;
@@ -103,6 +116,25 @@ export interface SlashEffect {
   swingDir: 1 | -1;
   element?: ElementType;
   hadCrit: boolean;
+}
+
+export interface SpellVisualEffect {
+  id: number;
+  element: ElementType;
+  fusionType: FusionType | null;
+  handType: HandType;
+  finalChips: number;
+  finalMult: number;
+  finalScore: number;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  radius: number;
+  /** Ordered polyline points for Thunder chain lightning arcs */
+  chainPoints: Vec2[];
+  timer: number;
+  duration: number;
 }
 
 export interface ProjectileEntity {
@@ -136,6 +168,17 @@ export interface InkDropEntity {
   value: number;
   magnetized: boolean;
   age: number;
+}
+
+export interface CardStateSnapshot {
+  readonly hand: readonly Card[];
+  readonly drawPileCount: number;
+  readonly discardPileCount: number;
+  readonly castCooldownRemaining: number;
+  readonly drawProgress: number;
+  readonly handLimit: number;
+  readonly castsThisNight: number;
+  readonly castsThisRun: number;
 }
 
 export interface WeaponDef {
@@ -182,7 +225,10 @@ export interface CombatSnapshot {
   readonly enemies: readonly EnemyEntity[];
   readonly projectiles: readonly ProjectileEntity[];
   readonly slashes: readonly SlashEffect[];
+  readonly spellEffects: readonly SpellVisualEffect[];
   readonly drops: readonly InkDropEntity[];
+  readonly cards: CardStateSnapshot;
+  readonly wicks: readonly WickState[];
 }
 
 export interface CombatSimOptions {
@@ -191,6 +237,9 @@ export interface CombatSimOptions {
   walkerId?: WalkerId;
   startingStats?: Partial<PlayerStats>;
   startingWeapons?: readonly WeaponInstance[];
+  startingWicks?: readonly WickState[];
+  startingManualLevels?: Partial<ManualLevelMap>;
+  cardEngine?: CardEnginePort;
   night?: number;
   nightDurationSec?: number;
 }

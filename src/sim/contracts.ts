@@ -340,6 +340,8 @@ export interface CardCombatEventResult {
   burnedOut: Card[];
   returnedCardIds: string[];
   wickTriggers: { wickId: string; trigger: WickTrigger }[];
+  /** Optional updated wick stack snapshots so top wick bar badges refresh in real time */
+  updatedWickStacks?: readonly WickState[];
 }
 
 export interface CardEnginePort {

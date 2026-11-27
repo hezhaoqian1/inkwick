@@ -79,8 +79,10 @@ export class ReplayRecorder {
   }
 
   record(tick: number, input: InputFrame): void {
-    const mx = Number.isFinite(input.moveX) ? input.moveX : 0;
-    const my = Number.isFinite(input.moveY) ? input.moveY : 0;
+    const rawMx = Number.isFinite(input.moveX) ? input.moveX : 0;
+    const rawMy = Number.isFinite(input.moveY) ? input.moveY : 0;
+    const mx = rawMx === 0 ? 0 : rawMx;
+    const my = rawMy === 0 ? 0 : rawMy;
     const hasDash = input.dash === true;
     const hasCast = Boolean(input.castIndices && input.castIndices.length > 0);
     const axisChanged = mx !== this.lastMoveX || my !== this.lastMoveY;

@@ -1,7 +1,14 @@
 import Phaser from 'phaser';
 import { SynthAudio } from '../audio';
+import { WICKS_BY_ID } from '../data';
 import { ArenaRenderer, DebugOverlay } from '../render';
-import type { GamePhase, InputFrame } from '../sim/contracts';
+import {
+  MAX_CAST_CARDS,
+  MAX_WICK_SLOTS,
+  type GamePhase,
+  type InputFrame,
+  type WickState,
+} from '../sim/contracts';
 import { CombatSim } from '../sim/combat';
 import {
   FixedStepClock,
@@ -26,6 +33,13 @@ export interface InkwickDebugSnapshot {
   dropCount: number;
   kills: number;
   inkDrops: number;
+  handSize: number;
+  selectedCount: number;
+  castCooldown: number;
+  castsCount: number;
+  activeSlashCount: number;
+  activeSpellCount: number;
+  wickCount: number;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -44,7 +58,7 @@ interface InkwickDebugWindow extends Window {
   __INKWICK_REPLAY__?: InkwickReplayApi;
 }
 
-interface ArenaKeys {
+interface MoveKeys {
   w: Phaser.Input.Keyboard.Key;
   a: Phaser.Input.Keyboard.Key;
   s: Phaser.Input.Keyboard.Key;
@@ -53,20 +67,18 @@ interface ArenaKeys {
   down: Phaser.Input.Keyboard.Key;
   left: Phaser.Input.Keyboard.Key;
   right: Phaser.Input.Keyboard.Key;
-  space: Phaser.Input.Keyboard.Key;
-  m: Phaser.Input.Keyboard.Key;
-  r: Phaser.Input.Keyboard.Key;
-  enter: Phaser.Input.Keyboard.Key;
-  f3: Phaser.Input.Keyboard.Key;
-  f9: Phaser.Input.Keyboard.Key;
 }
 
 const DEFAULT_SEED = 'inkwick-m0';
 const PHASE_LOCKOUT_SEC = 0.45;
 
-function readUrlParams(): { seed: string; debug: boolean } {
+function readUrlParams(): {
+  seed: string;
+  debug: boolean;
+  startingWicks: WickState[];
+} {
   if (typeof window === 'undefined' || !window.location) {
-    return { seed: DEFAULT_SEED, debug: false };
+    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
   }
   try {
     const params = new URLSearchParams(window.location.search);
@@ -74,9 +86,29 @@ function readUrlParams(): { seed: string; debug: boolean } {
     const seed = rawSeed && rawSeed.length > 0 ? rawSeed : DEFAULT_SEED;
     const rawDebug = params.get('debug')?.trim().toLowerCase();
     const debug = rawDebug === '1' || rawDebug === 'true';
-    return { seed, debug };
+
+    const startingWicks: WickState[] = [];
+    const rawWicks = params.get('wicks')?.trim();
+    if (rawWicks) {
+      const ids = rawWicks
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (let i = 0; i < ids.length && startingWicks.length < MAX_WICK_SLOTS; i++) {
+        const def = WICKS_BY_ID[ids[i]];
+        if (!def) continue;
+        startingWicks.push({
+          id: def.id,
+          sect: def.sect,
+          ...(def.secondarySect ? { secondarySect: def.secondarySect } : {}),
+          stacks: 0,
+        });
+      }
+    }
+
+    return { seed, debug, startingWicks };
   } catch {
-    return { seed: DEFAULT_SEED, debug: false };
+    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
   }
 }
 
@@ -90,7 +122,7 @@ export class ArenaScene extends Phaser.Scene {
   private arenaRenderer!: ArenaRenderer;
   private debugOverlay!: DebugOverlay;
   private audio!: SynthAudio;
-  private keys: ArenaKeys | null = null;
+  private moveKeys: MoveKeys | null = null;
 
   private currentSeed = DEFAULT_SEED;
   private recorder!: ReplayRecorder;
@@ -98,15 +130,100 @@ export class ArenaScene extends Phaser.Scene {
   private expectedReplayHash: number | null = null;
   private replayStatus = '';
 
-  /** Edge-triggered dash latched until consumed by the next fixed 60Hz sim tick. */
+  /** Card selection tracked by Card.id so hand shifts on burnout never corrupt selection. */
+  private selectedCardIds: string[] = [];
+
+  /** Event-latched discrete triggers (never dropped on fast taps or high-Hz monitors). */
   private pendingDash = false;
+  private pendingCast = false;
+  private pendingShopAdvance = false;
+  private pendingConfirm = false;
+  private pendingReset = false;
+  private pendingReplayToggle = false;
+
   /** Brief input lockout after leaving combat to prevent accidental banner dismissal. */
   private phaseLockoutTimer = 0;
   private lastObservedPhase: GamePhase = 'combat';
   private cleanedUp = false;
 
-  private readonly handleAudioUnlock = (): void => {
+  private readonly handleKeyDown = (event: KeyboardEvent): void => {
     this.audio.unlock();
+    if (event.repeat) return;
+
+    const code = event.code;
+    if (code === 'Space') {
+      const phase = this.sim.getSnapshot().phase;
+      if (phase === 'combat' && !this.replayPlayer) {
+        this.pendingDash = true;
+      } else if (phase === 'shop' && !this.replayPlayer) {
+        this.pendingShopAdvance = true;
+      }
+      return;
+    }
+
+    if (code === 'Enter' || code === 'NumpadEnter') {
+      this.pendingConfirm = true;
+      return;
+    }
+
+    if (code === 'KeyR') {
+      this.pendingReset = true;
+      return;
+    }
+
+    if (code === 'KeyM') {
+      const muted = this.audio.toggleMute();
+      this.arenaRenderer.setMuted(muted);
+      return;
+    }
+
+    if (code === 'F3') {
+      event.preventDefault();
+      this.debugOverlay.toggle();
+      return;
+    }
+
+    if (code === 'F9') {
+      event.preventDefault();
+      this.pendingReplayToggle = true;
+      return;
+    }
+
+    // Combat card controls (ignored while replaying or outside combat)
+    if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
+      return;
+    }
+
+    if (code === 'KeyE') {
+      this.queueCastSelected();
+      return;
+    }
+
+    if (code.startsWith('Digit')) {
+      const digit = Number(code.slice(5));
+      if (Number.isInteger(digit) && digit >= 1 && digit <= 8) {
+        this.toggleCardByIndex(digit - 1);
+      }
+    }
+  };
+
+  private readonly handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
+    this.audio.unlock();
+    if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
+      return;
+    }
+
+    if (pointer.rightButtonDown()) {
+      this.queueCastSelected();
+      return;
+    }
+
+    if (pointer.leftButtonDown() && this.arenaRenderer.isHandHudVisible()) {
+      const hitIdx = this.arenaRenderer.hitTestHandCard(pointer.x, pointer.y);
+      if (hitIdx >= 0) {
+        this.toggleCardByIndex(hitIdx);
+      }
+    }
   };
 
   constructor() {
@@ -115,16 +232,20 @@ export class ArenaScene extends Phaser.Scene {
 
   create(): void {
     this.cleanedUp = false;
-    this.pendingDash = false;
+    this.clearPendingInputs();
+    this.selectedCardIds = [];
     this.phaseLockoutTimer = 0;
     this.lastObservedPhase = 'combat';
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.replayStatus = '';
 
-    const { seed, debug } = readUrlParams();
+    const { seed, debug, startingWicks } = readUrlParams();
     this.currentSeed = seed;
-    this.sim = new CombatSim({ seed });
+    this.sim = new CombatSim({
+      seed,
+      ...(startingWicks.length > 0 ? { startingWicks } : {}),
+    });
     this.clock = new FixedStepClock();
     this.recorder = new ReplayRecorder(seed, 'lantern_bearer');
 
@@ -135,7 +256,7 @@ export class ArenaScene extends Phaser.Scene {
     this.setupInput();
     this.registerWindowHooks();
 
-    // Drain initial night_started event cleanly
+    // Drain initial card_drawn / night_started events cleanly
     const initialEvents = this.sim.events.drain();
     if (initialEvents.length > 0) {
       this.arenaRenderer.onSimEvents(initialEvents);
@@ -143,7 +264,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     const initialSnap = this.sim.getSnapshot();
-    this.arenaRenderer.render(initialSnap, 0);
+    this.arenaRenderer.render(initialSnap, 0, [], null);
     this.updateDebugPanel(initialSnap, 0);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
@@ -153,41 +274,22 @@ export class ArenaScene extends Phaser.Scene {
   update(_time: number, deltaMs: number): void {
     const dt = Math.min(Math.max(0, deltaMs / 1000), 0.25);
 
-    const spacePressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.space)
-      : false;
-    const enterPressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.enter)
-      : false;
-    const rPressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.r)
-      : false;
-    const mPressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.m)
-      : false;
-    const f3Pressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.f3)
-      : false;
-    const f9Pressed = this.keys
-      ? Phaser.Input.Keyboard.JustDown(this.keys.f9)
-      : false;
+    const replayToggle = this.pendingReplayToggle;
+    const resetPressed = this.pendingReset;
+    const confirmPressed = this.pendingConfirm;
+    const shopAdvancePressed = this.pendingShopAdvance;
+    this.pendingReplayToggle = false;
+    this.pendingReset = false;
+    this.pendingConfirm = false;
+    this.pendingShopAdvance = false;
 
-    if (f3Pressed) {
-      this.debugOverlay.toggle();
-    }
-
-    if (mPressed) {
-      const muted = this.audio.toggleMute();
-      this.arenaRenderer.setMuted(muted);
-    }
-
-    if (f9Pressed) {
+    if (replayToggle) {
       if (this.replayPlayer) {
         this.cancelReplayToLive(false);
       } else {
         this.replayCurrentRecording();
       }
-    } else if (rPressed && this.replayPlayer) {
+    } else if (resetPressed && this.replayPlayer) {
       this.cancelReplayToLive(true);
     }
 
@@ -198,6 +300,8 @@ export class ArenaScene extends Phaser.Scene {
     ) {
       this.phaseLockoutTimer = PHASE_LOCKOUT_SEC;
       this.pendingDash = false;
+      this.pendingCast = false;
+      this.selectedCardIds = [];
     }
     this.lastObservedPhase = currentSnapshot.phase;
 
@@ -206,16 +310,18 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
-    // Live phase-transition actions for M0 (guarded by brief lockout against accidental Space-skip)
+    // Live phase-transition actions (guarded by 0.45s lockout against accidental Space-skip)
     if (currentSnapshot.phase === 'shop') {
       this.pendingDash = false;
+      this.pendingCast = false;
       if (this.phaseLockoutTimer > 0) {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
-      } else if (enterPressed || spacePressed) {
+      } else if (confirmPressed || shopAdvancePressed) {
         this.recorder.recordNextNight(currentSnapshot.tick);
         this.sim.startNextNight();
         this.clock.reset();
-        this.pendingDash = false;
+        this.clearPendingInputs();
+        this.selectedCardIds = [];
         this.phaseLockoutTimer = 0;
         const nextSnap = this.sim.getSnapshot();
         this.lastObservedPhase = nextSnap.phase;
@@ -227,17 +333,14 @@ export class ArenaScene extends Phaser.Scene {
       currentSnapshot.phase === 'victory'
     ) {
       this.pendingDash = false;
+      this.pendingCast = false;
       if (this.phaseLockoutTimer > 0) {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
-      } else if (rPressed || enterPressed) {
+      } else if (resetPressed || confirmPressed) {
         this.resetLiveRun();
       }
     } else {
-      // Live combat phase: latch edge-triggered dash so 144Hz / hitstop frames never drop input
-      if (spacePressed) {
-        this.pendingDash = true;
-      }
-
+      // Live combat phase
       const simDt = this.arenaRenderer.consumeHitstop(dt);
       if (simDt > 0) {
         const move = this.readMoveAxes();
@@ -245,14 +348,29 @@ export class ArenaScene extends Phaser.Scene {
           const preSnap = this.sim.getSnapshot();
           if (preSnap.phase !== 'combat') {
             this.pendingDash = false;
+            this.pendingCast = false;
             return;
           }
+
+          let castIndices: number[] | undefined;
+          if (this.pendingCast) {
+            this.pendingCast = false;
+            if (preSnap.cards.castCooldownRemaining <= 0) {
+              const resolved = this.resolveSelectedIndices(preSnap.cards.hand);
+              if (resolved.length > 0) {
+                castIndices = resolved;
+                this.selectedCardIds = [];
+              }
+            }
+          }
+
           const input: InputFrame = {
             moveX: move.x,
             moveY: move.y,
             dash: this.pendingDash,
+            ...(castIndices ? { castIndices } : {}),
           };
-          // Consume dash on first fixed tick so multi-substep frames never double-dash
+          // Consume discrete actions on first fixed tick so multi-substep frames never double-fire
           this.pendingDash = false;
           this.recorder.record(preSnap.tick + 1, input);
           this.sim.step(input);
@@ -263,20 +381,80 @@ export class ArenaScene extends Phaser.Scene {
         if (afterPhase !== 'combat') {
           this.phaseLockoutTimer = PHASE_LOCKOUT_SEC;
           this.pendingDash = false;
+          this.pendingCast = false;
+          this.selectedCardIds = [];
           this.lastObservedPhase = afterPhase;
         }
       }
 
       const visualDt = simDt > 0 ? dt : dt * 0.35;
       const snap = this.sim.getSnapshot();
-      this.arenaRenderer.render(snap, visualDt);
+      const selectedIndices = this.resolveSelectedIndices(snap.cards.hand);
+      const preview =
+        selectedIndices.length > 0 ? this.sim.previewCast(selectedIndices) : null;
+      this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
       this.updateDebugPanel(snap, dt);
       return;
     }
 
     const snap = this.sim.getSnapshot();
-    this.arenaRenderer.render(snap, dt);
+    this.arenaRenderer.render(snap, dt, [], null);
     this.updateDebugPanel(snap, dt);
+  }
+
+  private clearPendingInputs(): void {
+    this.pendingDash = false;
+    this.pendingCast = false;
+    this.pendingShopAdvance = false;
+    this.pendingConfirm = false;
+    this.pendingReset = false;
+    this.pendingReplayToggle = false;
+  }
+
+  private toggleCardByIndex(index: number): void {
+    const hand = this.sim.getCardState().hand;
+    if (index < 0 || index >= hand.length) return;
+    const cardId = hand[index].id;
+    const existing = this.selectedCardIds.indexOf(cardId);
+    if (existing >= 0) {
+      this.selectedCardIds.splice(existing, 1);
+      return;
+    }
+    // Prune stale IDs before enforcing MAX_CAST_CARDS = 5 limit
+    this.resolveSelectedIndices(hand);
+    if (this.selectedCardIds.length >= MAX_CAST_CARDS) {
+      return;
+    }
+    this.selectedCardIds.push(cardId);
+  }
+
+  private resolveSelectedIndices(
+    hand: readonly { readonly id: string }[],
+  ): number[] {
+    if (this.selectedCardIds.length === 0) return [];
+    const indices: number[] = [];
+    const keptIds: string[] = [];
+
+    for (let i = 0; i < this.selectedCardIds.length; i++) {
+      const id = this.selectedCardIds[i];
+      const idx = hand.findIndex((c) => c.id === id);
+      if (idx >= 0 && !indices.includes(idx)) {
+        keptIds.push(id);
+        indices.push(idx);
+      }
+    }
+
+    if (keptIds.length !== this.selectedCardIds.length) {
+      this.selectedCardIds = keptIds;
+    }
+    return indices;
+  }
+
+  private queueCastSelected(): void {
+    const cardState = this.sim.getCardState();
+    if (cardState.castCooldownRemaining > 0) return;
+    if (this.resolveSelectedIndices(cardState.hand).length === 0) return;
+    this.pendingCast = true;
   }
 
   private updateReplayFrame(dt: number): void {
@@ -347,7 +525,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     const visualDt = simDt > 0 ? dt : dt * 0.35;
-    this.arenaRenderer.render(snap, visualDt);
+    this.arenaRenderer.render(snap, visualDt, [], null);
     this.updateDebugPanel(snap, dt);
   }
 
@@ -375,7 +553,8 @@ export class ArenaScene extends Phaser.Scene {
 
     this.sim.reset(recording.seed);
     this.clock.reset();
-    this.pendingDash = false;
+    this.clearPendingInputs();
+    this.selectedCardIds = [];
     this.phaseLockoutTimer = 0;
 
     const snap = this.sim.getSnapshot();
@@ -413,7 +592,6 @@ export class ArenaScene extends Phaser.Scene {
     this.replayPlayer = null;
     this.expectedReplayHash = null;
 
-    // Truncate preserved recording cleanly to the actual played tick
     const preservedEntries = recording.entries.filter((e) => e.tick <= snap.tick);
     const preservedNextNights = recording.nextNightTicks?.filter(
       (t) => t <= snap.tick,
@@ -446,7 +624,6 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
-    // Preserve played prefix up to current tick so live play remains deterministically replayable
     if (player) {
       const curTick = this.sim.getSnapshot().tick;
       const src = player.getRecording();
@@ -463,14 +640,15 @@ export class ArenaScene extends Phaser.Scene {
       });
     }
     this.replayStatus = 'LIVE RESUMED';
-    this.pendingDash = false;
+    this.clearPendingInputs();
   }
 
   private resetLiveRun(): void {
     this.sim.reset(this.currentSeed);
     this.clock.reset();
     this.recorder.reset(this.currentSeed, 'lantern_bearer');
-    this.pendingDash = false;
+    this.clearPendingInputs();
+    this.selectedCardIds = [];
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
@@ -480,6 +658,8 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private setupInput(): void {
+    this.input.mouse?.disableContextMenu();
+
     const kb = this.input.keyboard;
     if (kb) {
       const KeyCodes = Phaser.Input.Keyboard.KeyCodes;
@@ -493,7 +673,8 @@ export class ArenaScene extends Phaser.Scene {
         KeyCodes.F9,
       ]);
 
-      this.keys = {
+      // Continuous directional movement keys only; discrete presses use event-driven keydown
+      this.moveKeys = {
         w: kb.addKey(KeyCodes.W, false),
         a: kb.addKey(KeyCodes.A, false),
         s: kb.addKey(KeyCodes.S, false),
@@ -502,27 +683,21 @@ export class ArenaScene extends Phaser.Scene {
         down: kb.addKey(KeyCodes.DOWN, true),
         left: kb.addKey(KeyCodes.LEFT, true),
         right: kb.addKey(KeyCodes.RIGHT, true),
-        space: kb.addKey(KeyCodes.SPACE, true),
-        m: kb.addKey(KeyCodes.M, false),
-        r: kb.addKey(KeyCodes.R, false),
-        enter: kb.addKey(KeyCodes.ENTER, false),
-        f3: kb.addKey(KeyCodes.F3, true),
-        f9: kb.addKey(KeyCodes.F9, true),
       };
 
-      kb.on('keydown', this.handleAudioUnlock);
+      kb.on('keydown', this.handleKeyDown);
     }
 
-    this.input.on('pointerdown', this.handleAudioUnlock);
+    this.input.on('pointerdown', this.handlePointerDown);
   }
 
   private readMoveAxes(): { x: number; y: number } {
-    if (!this.keys) return { x: 0, y: 0 };
+    if (!this.moveKeys) return { x: 0, y: 0 };
 
-    const left = this.keys.a.isDown || this.keys.left.isDown;
-    const right = this.keys.d.isDown || this.keys.right.isDown;
-    const up = this.keys.w.isDown || this.keys.up.isDown;
-    const down = this.keys.s.isDown || this.keys.down.isDown;
+    const left = this.moveKeys.a.isDown || this.moveKeys.left.isDown;
+    const right = this.moveKeys.d.isDown || this.moveKeys.right.isDown;
+    const up = this.moveKeys.w.isDown || this.moveKeys.up.isDown;
+    const down = this.moveKeys.s.isDown || this.moveKeys.down.isDown;
 
     return {
       x: (right ? 1 : 0) - (left ? 1 : 0),
@@ -565,6 +740,7 @@ export class ArenaScene extends Phaser.Scene {
 
     win.__INKWICK_DEBUG__ = (): InkwickDebugSnapshot => {
       const snap = this.sim.getSnapshot();
+      const selected = this.resolveSelectedIndices(snap.cards.hand);
       return {
         tick: snap.tick,
         phase: snap.phase,
@@ -579,6 +755,13 @@ export class ArenaScene extends Phaser.Scene {
         dropCount: snap.drops.length,
         kills: snap.killsThisRun,
         inkDrops: snap.inkDrops,
+        handSize: snap.cards.hand.length,
+        selectedCount: selected.length,
+        castCooldown: Number(snap.cards.castCooldownRemaining.toFixed(3)),
+        castsCount: snap.cards.castsThisRun,
+        activeSlashCount: snap.slashes.length,
+        activeSpellCount: snap.spellEffects.length,
+        wickCount: snap.wicks.length,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),
@@ -607,9 +790,9 @@ export class ArenaScene extends Phaser.Scene {
 
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
-    this.input.keyboard?.off('keydown', this.handleAudioUnlock);
-    this.input.off('pointerdown', this.handleAudioUnlock);
-    this.keys = null;
+    this.input.keyboard?.off('keydown', this.handleKeyDown);
+    this.input.off('pointerdown', this.handlePointerDown);
+    this.moveKeys = null;
 
     if (typeof window !== 'undefined') {
       const win = window as InkwickDebugWindow;

@@ -5,11 +5,13 @@ import { SeededRng } from '../sim/core';
 export const TEXTURE_KEYS = {
   RICE_PAPER: 'rice-paper',
   ARENA_VIGNETTE: 'arena-vignette',
+  VIEWPORT_VIGNETTE: 'viewport-vignette',
   INK_SPIRIT: 'ink-spirit',
   PLAYER_LANTERN: 'player-lantern',
   LANTERN_GLOW: 'lantern-glow',
   INK_DROP: 'ink-drop',
   INK_SPLAT: 'ink-splat',
+  INK_STAIN: 'ink-stain',
 } as const;
 
 export type InkTextureKey = (typeof TEXTURE_KEYS)[keyof typeof TEXTURE_KEYS];
@@ -31,7 +33,7 @@ function createCanvas(
 }
 
 /**
- * Repeat draw callback across wrapped tile offsets so 256x256 texture tiles seamlessly.
+ * Repeat draw callback across wrapped tile offsets so tileable textures have zero seams.
  */
 function drawWrapped(
   size: number,
@@ -55,30 +57,30 @@ function drawWrapped(
 }
 
 /**
- * Procedurally generate all M0 Chinese ink-wash textures aligned to docs/ART_UI_DIRECTION.md.
+ * Procedurally generate all Chinese ink-wash textures aligned to docs/ART_UI_DIRECTION.md.
  * Zero external image assets. Idempotent across scene restarts.
  */
 export function generateInkTextures(scene: Phaser.Scene): void {
-  const rng = new SeededRng('inkwick-textures-v2');
+  const rng = new SeededRng('inkwick-textures-v3');
 
-  // 1. Tileable 256x256 Xuan / Rice Paper texture (#E9E1CF base)
-  createCanvas(scene, TEXTURE_KEYS.RICE_PAPER, 256, 256, (ctx, w, h) => {
+  // 1. Tileable 512x512 handmade Xuan / Rice Paper texture (#E9E1CF base, gentle seamless grain)
+  createCanvas(scene, TEXTURE_KEYS.RICE_PAPER, 512, 512, (ctx, w, h) => {
     ctx.fillStyle = PALETTE_HEX.ricePaper;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle tileable tea-wash & warm paper clouding
-    for (let i = 0; i < 24; i++) {
+    // Broad low-frequency warm paper clouding (eliminates noticeable repeat)
+    for (let i = 0; i < 42; i++) {
       const cx = rng.nextFloat(0, w);
       const cy = rng.nextFloat(0, h);
-      const r = rng.nextFloat(30, 74);
-      const warm = rng.chance(0.7);
-      const alpha = rng.nextFloat(0.018, 0.045);
+      const r = rng.nextFloat(68, 156);
+      const warm = rng.chance(0.72);
+      const alpha = rng.nextFloat(0.012, 0.028);
       const color = warm
-        ? `rgba(186, 165, 132, ${alpha})`
-        : `rgba(82, 74, 64, ${alpha * 0.65})`;
+        ? `rgba(186, 165, 134, ${alpha})`
+        : `rgba(104, 94, 80, ${alpha * 0.6})`;
 
       drawWrapped(w, cx, cy, r, (wx, wy) => {
-        const grad = ctx.createRadialGradient(wx, wy, 2, wx, wy, r);
+        const grad = ctx.createRadialGradient(wx, wy, 4, wx, wy, r);
         grad.addColorStop(0, color);
         grad.addColorStop(1, 'rgba(233, 225, 207, 0)');
         ctx.fillStyle = grad;
@@ -88,20 +90,20 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       });
     }
 
-    // Organic Xuan paper mulberry fibers (short wispy curved strokes)
-    for (let i = 0; i < 185; i++) {
+    // Gentle organic Xuan mulberry paper fibers (low contrast, handmade feel)
+    for (let i = 0; i < 420; i++) {
       const x = rng.nextFloat(0, w);
       const y = rng.nextFloat(0, h);
       const angle = rng.nextFloat(0, Math.PI * 2);
-      const len = rng.nextFloat(6, 20);
-      const bend = rng.nextFloat(-5, 5);
-      const light = rng.chance(0.48);
+      const len = rng.nextFloat(8, 28);
+      const bend = rng.nextFloat(-6, 6);
+      const light = rng.chance(0.5);
       ctx.strokeStyle = light
-        ? `rgba(250, 244, 232, ${rng.nextFloat(0.22, 0.4)})`
-        : `rgba(174, 156, 128, ${rng.nextFloat(0.12, 0.24)})`;
-      ctx.lineWidth = rng.nextFloat(0.5, 1.1);
+        ? `rgba(250, 245, 234, ${rng.nextFloat(0.11, 0.21)})`
+        : `rgba(170, 152, 126, ${rng.nextFloat(0.07, 0.145)})`;
+      ctx.lineWidth = rng.nextFloat(0.45, 0.95);
 
-      drawWrapped(w, x, y, len + 4, (wx, wy) => {
+      drawWrapped(w, x, y, len + 5, (wx, wy) => {
         const ex = wx + Math.cos(angle) * len;
         const ey = wy + Math.sin(angle) * len;
         const mx = (wx + ex) * 0.5 - Math.sin(angle) * bend;
@@ -113,44 +115,57 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       });
     }
 
-    // Fine mineral paper grain speckles
-    for (let i = 0; i < 420; i++) {
+    // Subtle fine paper tooth speckles
+    for (let i = 0; i < 900; i++) {
       const gx = rng.nextFloat(0, w);
       const gy = rng.nextFloat(0, h);
       const dark = rng.chance(0.55);
       ctx.fillStyle = dark
-        ? `rgba(88, 76, 62, ${rng.nextFloat(0.025, 0.068)})`
-        : `rgba(255, 251, 242, ${rng.nextFloat(0.05, 0.11)})`;
-      const sz = rng.nextFloat(0.7, 1.4);
+        ? `rgba(92, 80, 66, ${rng.nextFloat(0.015, 0.042)})`
+        : `rgba(255, 251, 242, ${rng.nextFloat(0.03, 0.075)})`;
+      const sz = rng.nextFloat(0.7, 1.35);
       ctx.fillRect(gx, gy, sz, sz);
     }
   });
 
-  // 2. Arena Radial Vignette: bright lantern-lit center fading into Night Ink (#15120E) edges
+  // 2. Arena Radial Vignette: bright center fading softly into <=0.44 alpha at playable corners
+  //    (Deep 0.86+ Night Ink is drawn strictly outside wallInset so corner enemies stay sharp!)
   createCanvas(scene, TEXTURE_KEYS.ARENA_VIGNETTE, 512, 512, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const outerR = w * 0.54;
-    const grad = ctx.createRadialGradient(cx, cy, w * 0.18, cx, cy, outerR);
+    // Use corner distance (~0.707 * w) so even the 4 playable corners stay capped around ~0.44 alpha
+    const outerR = w * 0.72;
+    const grad = ctx.createRadialGradient(cx, cy, w * 0.2, cx, cy, outerR);
     grad.addColorStop(0.0, 'rgba(21, 18, 14, 0.0)');
-    grad.addColorStop(0.52, 'rgba(21, 18, 14, 0.04)');
-    grad.addColorStop(0.74, 'rgba(21, 18, 14, 0.30)');
-    grad.addColorStop(0.89, 'rgba(21, 18, 14, 0.68)');
-    grad.addColorStop(1.0, 'rgba(21, 18, 14, 0.90)');
+    grad.addColorStop(0.5, 'rgba(21, 18, 14, 0.04)');
+    grad.addColorStop(0.74, 'rgba(21, 18, 14, 0.18)');
+    grad.addColorStop(0.9, 'rgba(21, 18, 14, 0.34)');
+    grad.addColorStop(1.0, 'rgba(21, 18, 14, 0.44)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
   });
 
-  // 3. Ink Spirit (墨灵) — Ink Black (#1A1714) round blot with unmistakable wispy tapered tail
-  //    Head sits around (44, 28) facing +X; tail streams back toward -X so velocity rotation aligns naturally.
+  // 3. Smooth Viewport Edge Vignette (single continuous gradient — ZERO stepped stripes!)
+  createCanvas(scene, TEXTURE_KEYS.VIEWPORT_VIGNETTE, 256, 256, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const radial = ctx.createRadialGradient(cx, cy, w * 0.32, cx, cy, w * 0.72);
+    radial.addColorStop(0.0, 'rgba(21, 18, 14, 0.0)');
+    radial.addColorStop(0.62, 'rgba(21, 18, 14, 0.02)');
+    radial.addColorStop(0.84, 'rgba(21, 18, 14, 0.14)');
+    radial.addColorStop(1.0, 'rgba(21, 18, 14, 0.28)');
+    ctx.fillStyle = radial;
+    ctx.fillRect(0, 0, w, h);
+  });
+
+  // 4. Ink Spirit (墨灵) — Ink Black (#1A1714) round blot with unmistakable wispy tapered tail
   createCanvas(scene, TEXTURE_KEYS.INK_SPIRIT, 72, 56, (ctx, _w, h) => {
     const hx = 44;
     const hy = h * 0.5;
 
-    // Soft ink soak halo behind body
     const bleed = ctx.createRadialGradient(hx - 2, hy, 8, hx - 2, hy, 24);
-    bleed.addColorStop(0, 'rgba(26, 23, 20, 0.38)');
-    bleed.addColorStop(0.65, 'rgba(26, 23, 20, 0.14)');
+    bleed.addColorStop(0, 'rgba(26, 23, 20, 0.36)');
+    bleed.addColorStop(0.65, 'rgba(26, 23, 20, 0.13)');
     bleed.addColorStop(1, 'rgba(26, 23, 20, 0)');
     ctx.fillStyle = bleed;
     ctx.beginPath();
@@ -167,7 +182,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.closePath();
     ctx.fill();
 
-    // Secondary dry-brush upper/lower wispy tail filaments
     ctx.strokeStyle = 'rgba(26, 23, 20, 0.65)';
     ctx.lineWidth = 1.6;
     ctx.lineCap = 'round';
@@ -215,7 +229,7 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       { x: hx + 6.5, y: hy + 4.8 },
     ];
     for (const eye of eyes) {
-      ctx.fillStyle = 'rgba(233, 225, 207, 0.38)';
+      ctx.fillStyle = 'rgba(233, 225, 207, 0.42)';
       ctx.beginPath();
       ctx.arc(eye.x, eye.y, 4.0, 0, Math.PI * 2);
       ctx.fill();
@@ -227,15 +241,13 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     }
   });
 
-  // 4. Player (提灯行者) — Crisp white paper lantern silhouette (#F8F4EA) + fine ink ribs + warm candle core
-  //    Centered at (32, 32) so origin (0.5, 0.5) pivots cleanly for walking sway.
+  // 5. Player (提灯行者) — Crisp white paper lantern silhouette (#F8F4EA) + fine ink ribs + warm candle core
   createCanvas(scene, TEXTURE_KEYS.PLAYER_LANTERN, 64, 64, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.49;
 
-    // Subtle warm outer glow hugging the paper silhouette
     const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
-    halo.addColorStop(0, 'rgba(242, 179, 91, 0.42)');
+    halo.addColorStop(0, 'rgba(242, 179, 91, 0.44)');
     halo.addColorStop(0.65, 'rgba(242, 179, 91, 0.14)');
     halo.addColorStop(1, 'rgba(242, 179, 91, 0)');
     ctx.fillStyle = halo;
@@ -267,7 +279,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.lineTo(cx + 2.3, cy + 26);
     ctx.stroke();
 
-    // White oval paper lantern body (#F8F4EA with warm candlelit core)
     const rx = 14.5;
     const ry = 17.5;
     const bodyGrad = ctx.createRadialGradient(cx, cy - 1, 2, cx, cy, ry + 2);
@@ -281,7 +292,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle warm candlelight core inside translucent paper
     const core = ctx.createRadialGradient(cx, cy + 1, 1, cx, cy + 1, 11.5);
     core.addColorStop(0, 'rgba(242, 179, 91, 0.58)');
     core.addColorStop(0.65, 'rgba(242, 179, 91, 0.16)');
@@ -291,7 +301,6 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.ellipse(cx, cy, rx - 1, ry - 1, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Fine vertical bamboo lantern ribs inside the oval
     ctx.save();
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
@@ -311,94 +320,92 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.stroke();
     ctx.restore();
 
-    // Bold Ink Black (#1A1714) silhouette outline for unmistakable contrast at 24px
     ctx.strokeStyle = PALETTE_HEX.inkBlack;
     ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Top & bottom dark wooden lantern caps
     ctx.fillStyle = PALETTE_HEX.inkBlack;
     ctx.fillRect(cx - 7.5, cy - ry - 2.5, 15, 4.4);
     ctx.fillRect(cx - 6.5, cy + ry - 1.6, 13, 4.0);
   });
 
-  // 5. Lantern Glow — Pure warm #F2B35B additive halo (zero vermilion)
+  // 6. Lantern Glow — Pure warm #F2B35B additive halo (zero vermilion)
   createCanvas(scene, TEXTURE_KEYS.LANTERN_GLOW, 192, 192, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
     const r = w * 0.5;
     const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
     grad.addColorStop(0.0, 'rgba(255, 242, 206, 0.62)');
-    grad.addColorStop(0.30, 'rgba(242, 179, 91, 0.34)');
+    grad.addColorStop(0.3, 'rgba(242, 179, 91, 0.34)');
     grad.addColorStop(0.68, 'rgba(242, 179, 91, 0.09)');
     grad.addColorStop(1.0, 'rgba(242, 179, 91, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
   });
 
-  // 6. Ink Drop (墨滴) — small bright-edged black droplet with white crescent highlight
-  createCanvas(scene, TEXTURE_KEYS.INK_DROP, 24, 24, (ctx, w, h) => {
+  // 7. Ink Drop (墨滴) — Glossy jet-black teardrop with bold white highlight & luminous #F2B35B rim
+  createCanvas(scene, TEXTURE_KEYS.INK_DROP, 28, 28, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.54;
 
-    const halo = ctx.createRadialGradient(cx, cy, 3, cx, cy, 11);
-    halo.addColorStop(0, 'rgba(248, 244, 234, 0.85)');
-    halo.addColorStop(0.65, 'rgba(233, 225, 207, 0.28)');
-    halo.addColorStop(1, 'rgba(233, 225, 207, 0)');
-    ctx.fillStyle = halo;
+    // Subtle luminous warm #F2B35B outer halo rim so collectible drops pop instantly from stains
+    const rimGlow = ctx.createRadialGradient(cx, cy + 0.5, 4, cx, cy + 0.5, 13.2);
+    rimGlow.addColorStop(0.0, 'rgba(242, 179, 91, 0.58)');
+    rimGlow.addColorStop(0.58, 'rgba(242, 179, 91, 0.42)');
+    rimGlow.addColorStop(0.84, 'rgba(242, 179, 91, 0.14)');
+    rimGlow.addColorStop(1.0, 'rgba(242, 179, 91, 0.0)');
+    ctx.fillStyle = rimGlow;
     ctx.beginPath();
-    ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+    ctx.arc(cx, cy + 0.5, 13.2, 0, Math.PI * 2);
     ctx.fill();
 
+    // Crisp glossy jet-black teardrop silhouette (#0F0D0B)
     ctx.beginPath();
-    ctx.moveTo(cx, cy - 8.5);
-    ctx.bezierCurveTo(cx + 6.5, cy - 1.5, cx + 6.8, cy + 6.5, cx, cy + 7.2);
-    ctx.bezierCurveTo(cx - 6.8, cy + 6.5, cx - 6.5, cy - 1.5, cx, cy - 8.5);
+    ctx.moveTo(cx, cy - 9.8);
+    ctx.bezierCurveTo(cx + 7.4, cy - 1.8, cx + 7.6, cy + 7.4, cx, cy + 8.2);
+    ctx.bezierCurveTo(cx - 7.6, cy + 7.4, cx - 7.4, cy - 1.8, cx, cy - 9.8);
     ctx.closePath();
 
-    const grad = ctx.createRadialGradient(cx - 2, cy, 1, cx, cy + 1, 8);
-    grad.addColorStop(0, '#332E2A');
-    grad.addColorStop(0.45, PALETTE_HEX.inkBlack);
-    grad.addColorStop(1, '#0C0A09');
+    const grad = ctx.createRadialGradient(cx - 2.2, cy - 0.5, 1, cx, cy + 1, 9);
+    grad.addColorStop(0, '#2B2622');
+    grad.addColorStop(0.4, '#0F0D0B');
+    grad.addColorStop(1, '#070605');
     ctx.fillStyle = grad;
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255, 252, 244, 0.94)';
-    ctx.lineWidth = 1.65;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(cx - 0.5, cy + 1.2, 3.6, Math.PI * 1.05, Math.PI * 1.52);
+    // Crisp luminous golden-ivory micro outline
+    ctx.strokeStyle = 'rgba(242, 179, 91, 0.55)';
+    ctx.lineWidth = 1.1;
     ctx.stroke();
 
-    ctx.fillStyle = '#FFFDF7';
+    // Bold pure-white specular crescent highlight
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(cx + 1.8, cy + 3.6, 0.95, 0, Math.PI * 2);
+    ctx.arc(cx - 0.6, cy + 1.3, 4.1, Math.PI * 1.04, Math.PI * 1.54);
+    ctx.stroke();
+
+    // Bold pure-white specular highlight dot
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx + 2.2, cy + 3.9, 1.35, 0, Math.PI * 2);
     ctx.fill();
   });
 
-  // 7. Ink Splat — organic white-with-alpha ink blotch for tintable splatters & soaking death stains
+  // 8. Ink Splat — crisp organic flying splatter droplet (tintable white base)
   createCanvas(scene, TEXTURE_KEYS.INK_SPLAT, 32, 32, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;
-
-    // Soft outer ink bleed ring
-    const soft = ctx.createRadialGradient(cx, cy, 4, cx, cy, 13.5);
-    soft.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-    soft.addColorStop(0.62, 'rgba(255, 255, 255, 0.58)');
-    soft.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = soft;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 13.5, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
     const steps = 20;
     for (let i = 0; i <= steps; i++) {
       const a = (i / steps) * Math.PI * 2;
-      const r = 6.8 + Math.sin(a * 3 + 0.5) * 1.9 + Math.cos(a * 5) * 1.1;
+      const r = 6.5 + Math.sin(a * 3 + 0.5) * 1.9 + Math.cos(a * 5) * 1.1;
       const px = cx + Math.cos(a) * r;
       const py = cy + Math.sin(a) * r;
       if (i === 0) ctx.moveTo(px, py);
@@ -412,11 +419,86 @@ export function generateInkTextures(scene: Phaser.Scene): void {
       { x: cx - 10, y: cy + 5.5, r: 1.8 },
       { x: cx + 6, y: cy + 10.5, r: 1.5 },
       { x: cx - 7, y: cy - 9.5, r: 1.6 },
-      { x: cx + 12, y: cy + 3, r: 1.1 },
     ];
     for (const f of flecks) {
       ctx.beginPath();
       ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // 9. Ink Stain (64x64) — Sumi-e asymmetric watercolor-bleed soaking stain
+  //    Features uneven organic lobes, translucent interior, slightly darker capillary outer ring,
+  //    and asymmetric off-center satellite ink droplets.
+  createCanvas(scene, TEXTURE_KEYS.INK_STAIN, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.48;
+    const cy = h * 0.51;
+
+    const buildAsymLobePath = (scale: number, ox: number, oy: number) => {
+      ctx.beginPath();
+      const steps = 44;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const r =
+          scale *
+          (15.5 +
+            Math.cos(a - 0.5) * 2.8 +
+            Math.sin(a * 2 + 1.1) * 2.4 +
+            Math.cos(a * 3 - 0.4) * 1.9 +
+            Math.sin(a * 5 + 0.7) * 1.15);
+        const px = cx + ox + Math.cos(a) * r;
+        const py = cy + oy + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
+    // Soft outer feather bleed into Xuan paper fibers
+    const feather = ctx.createRadialGradient(cx, cy, 8, cx, cy, 28);
+    feather.addColorStop(0.0, 'rgba(26, 23, 20, 0.36)');
+    feather.addColorStop(0.68, 'rgba(26, 23, 20, 0.24)');
+    feather.addColorStop(0.88, 'rgba(26, 23, 20, 0.10)');
+    feather.addColorStop(1.0, 'rgba(26, 23, 20, 0.0)');
+    ctx.fillStyle = feather;
+    buildAsymLobePath(1.18, 0.5, -0.5);
+    ctx.fill();
+
+    // Main asymmetric watercolor puddle (slightly lighter center, darker capillary pigment rim)
+    const puddle = ctx.createRadialGradient(cx - 2, cy - 2, 2, cx, cy, 22);
+    puddle.addColorStop(0.0, 'rgba(26, 23, 20, 0.50)');
+    puddle.addColorStop(0.62, 'rgba(26, 23, 20, 0.62)');
+    puddle.addColorStop(0.86, 'rgba(26, 23, 20, 0.88)');
+    puddle.addColorStop(1.0, 'rgba(26, 23, 20, 0.30)');
+    ctx.fillStyle = puddle;
+    buildAsymLobePath(1.0, 0, 0);
+    ctx.fill();
+
+    // Secondary off-center merged ink blotch for organic asymmetry
+    ctx.fillStyle = 'rgba(26, 23, 20, 0.44)';
+    buildAsymLobePath(0.56, 7.5, -5.5);
+    ctx.fill();
+
+    // Subtle darker capillary edge ring (sumi-e water-line)
+    ctx.strokeStyle = 'rgba(21, 18, 14, 0.52)';
+    ctx.lineWidth = 1.4;
+    buildAsymLobePath(0.99, 0, 0);
+    ctx.stroke();
+
+    // Asymmetric off-center satellite splatters
+    const drops = [
+      { x: cx + 21, y: cy - 11, r: 2.8, a: 0.72 },
+      { x: cx + 24, y: cy - 4, r: 1.5, a: 0.58 },
+      { x: cx - 19, y: cy + 12, r: 2.3, a: 0.66 },
+      { x: cx - 23, y: cy + 6, r: 1.2, a: 0.5 },
+      { x: cx + 8, y: cy + 20, r: 2.1, a: 0.64 },
+      { x: cx - 9, y: cy - 20, r: 1.7, a: 0.56 },
+      { x: cx + 16, y: cy + 15, r: 1.3, a: 0.52 },
+    ];
+    for (const d of drops) {
+      ctx.fillStyle = `rgba(26, 23, 20, ${d.a})`;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
       ctx.fill();
     }
   });

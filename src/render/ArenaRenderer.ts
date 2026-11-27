@@ -1,12 +1,20 @@
 import Phaser from 'phaser';
+import { FUSION_META, HAND_BASE_STATS, WICKS_BY_ID } from '../data';
 import {
   ELEMENT_COLORS,
   ELEMENT_HEX,
   MAX_NIGHTS,
+  MAX_WICK_SLOTS,
   PALETTE,
   PALETTE_HEX,
+  type Card,
+  type ElementType,
   type GamePhase,
+  type ScoreBreakdown,
+  type SectType,
   type SimEvent,
+  type Vec2,
+  type WickState,
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 import type {
@@ -17,6 +25,7 @@ import type {
   PlayerState,
   ProjectileEntity,
   SlashEffect,
+  SpellVisualEffect,
 } from '../sim/combat';
 import { generateInkTextures, TEXTURE_KEYS } from './InkTextures';
 
@@ -73,10 +82,77 @@ interface FloatingNumber {
   isCrit: boolean;
 }
 
+interface HandCardSlot {
+  container: Phaser.GameObjects.Container;
+  bg: Phaser.GameObjects.Graphics;
+  keyBadge: Phaser.GameObjects.Text;
+  elemLabel: Phaser.GameObjects.Text;
+  rankLabel: Phaser.GameObjects.Text;
+  sealLabel: Phaser.GameObjects.Text;
+  hitX: number;
+  hitY: number;
+  lastKey: string;
+}
+
+interface WickSlotView {
+  bg: Phaser.GameObjects.Graphics;
+  nameText: Phaser.GameObjects.Text;
+  metaText: Phaser.GameObjects.Text;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  lastKey: string;
+  flashTimer: number;
+}
+
 const FONT_SERIF =
   '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Microsoft YaHei", serif';
 const FONT_MONO =
   'ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", monospace';
+
+const HAND_CARD_W = 64;
+const HAND_CARD_H = 88;
+const MAX_HAND_SLOTS = 8;
+
+const ELEMENT_BADGE: Readonly<Record<ElementType, { label: string; glyph: string }>> = {
+  ember: { label: '烬', glyph: '火' },
+  frost: { label: '霜', glyph: '雪' },
+  thunder: { label: '雷', glyph: '电' },
+  shadow: { label: '影', glyph: '月' },
+};
+
+/** High-contrast dark-surface tints strictly for text rendered on the #15120E preview pill. */
+const PREVIEW_DARK_ELEMENT_HEX: Readonly<Record<ElementType, string>> = {
+  ember: '#F26B54',
+  frost: '#74C7D9',
+  thunder: '#F2C957',
+  shadow: '#C69AE8',
+};
+
+const SECT_COLORS: Readonly<Record<SectType, number>> = {
+  ember: ELEMENT_COLORS.ember,
+  frost: ELEMENT_COLORS.frost,
+  thunder: ELEMENT_COLORS.thunder,
+  shadow: ELEMENT_COLORS.shadow,
+  misc: 0x7c6d5c,
+};
+
+const SECT_SHORT_LABEL: Readonly<Record<SectType, string>> = {
+  ember: '烬',
+  frost: '霜',
+  thunder: '雷',
+  shadow: '影',
+  misc: '杂',
+};
+
+const SEAL_SHORT: Readonly<Record<Card['seal'], string>> = {
+  none: '',
+  gold_wax: '金蜡',
+  cinnabar: '朱砂',
+  glaze: '琉璃',
+  ink_seal: '墨封',
+};
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -92,7 +168,7 @@ function formatClock(seconds: number): string {
 export class ArenaRenderer {
   private readonly scene: Phaser.Scene;
   private readonly arena: ArenaConfig;
-  private readonly vfxRng = new SeededRng('inkwick-vfx-v2');
+  private readonly vfxRng = new SeededRng('inkwick-vfx-v3');
 
   // World layers
   private readonly voidBg: Phaser.GameObjects.Rectangle;
@@ -107,6 +183,13 @@ export class ArenaRenderer {
   private readonly playerSprite: Phaser.GameObjects.Image;
   private readonly playerLanternGlow: Phaser.GameObjects.Image;
   private readonly cornerLanterns: CornerLantern[] = [];
+
+  // Overhead spell cast callout (world space)
+  private readonly castCalloutText: Phaser.GameObjects.Text;
+  private castCalloutTimer = 0;
+  private castCalloutMaxLife = 1.25;
+  private castCalloutX = 0;
+  private castCalloutY = 0;
 
   // Pooled synced world sprites
   private readonly enemySprites = new Map<number, Phaser.GameObjects.Image>();
@@ -146,10 +229,20 @@ export class ArenaRenderer {
   private displayHpRatio = 1;
   private muted = false;
   private cornerHudVisible = true;
+  private handHudVisible = true;
+  private wickHudVisible = true;
 
-  // HUD elements (scrollFactor 0 — STRICTLY top-left, top-right, bottom-left only!)
-  // Top-center (Wick Bar) and Bottom-center (Hand + Cast Preview) remain 100% clear.
-  private readonly screenVignetteGraphics: Phaser.GameObjects.Graphics;
+  // Smooth procedural viewport edge vignette (replaces stepped strokeRect rings)
+  private readonly viewportVignette: Phaser.GameObjects.Image;
+
+  // Top-center toggleable 5-slot Wick Bar + Sect Counter
+  private readonly wickBarContainer: Phaser.GameObjects.Container;
+  private readonly wickSlots: WickSlotView[] = [];
+  private readonly wickSectText: Phaser.GameObjects.Text;
+  private lastWickSectStr = '';
+  private lastWicksSnapshot: readonly WickState[] = [];
+
+  // Corner HUD elements (scrollFactor 0 — Top-center stays 100% clear for Cards Team's Wick Bar!)
   private readonly hudBgGraphics: Phaser.GameObjects.Graphics;
   private readonly hudDynamicGraphics: Phaser.GameObjects.Graphics;
   private readonly hpTitleText: Phaser.GameObjects.Text;
@@ -163,6 +256,17 @@ export class ArenaRenderer {
   private readonly killLabelText: Phaser.GameObjects.Text;
   private readonly killValueText: Phaser.GameObjects.Text;
   private readonly legendText: Phaser.GameObjects.Text;
+
+  // Interim toggleable Bottom-Center Hand & Cast Preview HUD
+  private readonly handPreviewBg: Phaser.GameObjects.Graphics;
+  private readonly handPreviewText: Phaser.GameObjects.Text;
+  private readonly handMetaGraphics: Phaser.GameObjects.Graphics;
+  private readonly handDeckText: Phaser.GameObjects.Text;
+  private readonly handSlots: HandCardSlot[] = [];
+  private activeHandCount = 0;
+  private lastPreviewStr = '';
+  private lastPreviewColor: string = PALETTE_HEX.ricePaper;
+  private lastDeckStr = '';
 
   // Subtle replay indicator tucked below top-right HUD card
   private readonly replayBadgeContainer: Phaser.GameObjects.Container;
@@ -205,7 +309,7 @@ export class ArenaRenderer {
       )
       .setDepth(-2);
 
-    // Tiled Xuan / rice-paper courtyard floor (#E9E1CF)
+    // Seamless 512x512 tiled Xuan / rice-paper courtyard floor (#E9E1CF)
     this.floorTile = scene.add
       .tileSprite(
         arena.width * 0.5,
@@ -216,14 +320,14 @@ export class ArenaRenderer {
       )
       .setDepth(0);
 
-    // Static brushed-ink courtyard floor markings & perimeter walls
+    // Static brushed-ink courtyard markings (+ stone joints) & deep Night-Ink outer border
     this.courtyardGraphics = scene.add.graphics().setDepth(2);
     this.drawCourtyardArchitecture();
 
-    // Expanding/soaking death ink stains on the Xuan paper
+    // Expanding/soaking sumi-e death ink stains on the Xuan paper
     this.initFloorStainPool(40);
 
-    // Radial Night-Ink perimeter vignette: bright lantern-lit center, dark ink edges
+    // Soft radial vignette inside courtyard (capped <=0.44 alpha so corner enemies stay sharp!)
     this.arenaVignette = scene.add
       .image(
         arena.width * 0.5,
@@ -254,6 +358,21 @@ export class ArenaRenderer {
       .setScale(1.05)
       .setAlpha(0.42);
 
+    // Overhead cast callout floating above player on spell cast
+    this.castCalloutText = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5 - 48, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '18px',
+        fontStyle: 'bold',
+        color: PALETTE_HEX.lanternWarm,
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 4,
+        align: 'center',
+      })
+      .setOrigin(0.5)
+      .setDepth(21)
+      .setVisible(false);
+
     // Pre-allocate VFX pools
     this.initAfterimagePool(12);
     this.initSplatPool(120);
@@ -264,19 +383,22 @@ export class ArenaRenderer {
     cam.setBounds(-28, -28, arena.width + 56, arena.height + 56);
     this.applyCameraPosition(0);
 
-    // Screen-space vignette + HUD (strict ART_UI_DIRECTION.md §4 quadrant layout)
-    this.screenVignetteGraphics = scene.add
-      .graphics()
+    const { width, height } = scene.scale;
+
+    // Smooth single-image viewport edge vignette (eliminates P1 stepped edge striping)
+    this.viewportVignette = scene.add
+      .image(width * 0.5, height * 0.5, TEXTURE_KEYS.VIEWPORT_VIGNETTE)
+      .setDisplaySize(width, height)
+      .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(24);
+
     this.hudBgGraphics = scene.add.graphics().setScrollFactor(0).setDepth(30);
     this.hudDynamicGraphics = scene.add
       .graphics()
       .setScrollFactor(0)
       .setDepth(31);
-
-    const { width, height } = scene.scale;
-    this.drawVignetteAndStaticHud(width, height);
+    this.drawStaticHud(width, height);
 
     // --- TOP-LEFT: HP Bar + Dash Charges ---
     this.hpTitleText = scene.add
@@ -406,22 +528,49 @@ export class ArenaRenderer {
       .setDepth(34)
       .setVisible(false);
 
-    // --- BOTTOM-LEFT: Subtle control legend (Bottom-center left 100% clear for Cards UI!) ---
+    // --- BOTTOM-LEFT: Compact control legend (stays clear of bottom-center hand fan) ---
     this.legendText = scene.add
-      .text(
-        24,
-        height - 22,
-        'WASD 移动 · Space 冲刺 · F3 调试 · F9 重放 · M 静音',
-        {
-          fontFamily: FONT_SERIF,
-          fontSize: '11.5px',
-          color: PALETTE_HEX.ricePaper,
-        },
-      )
+      .text(22, height - 22, 'WASD 移动 · Space 冲刺 · 1-8/E 出牌 · F3/F9 · M 静音', {
+        fontFamily: FONT_SERIF,
+        fontSize: '11px',
+        color: PALETTE_HEX.ricePaper,
+      })
       .setOrigin(0, 0.5)
       .setAlpha(0.88)
       .setScrollFactor(0)
       .setDepth(32);
+
+    // --- INTERIM BOTTOM-CENTER HAND & CAST PREVIEW HUD (toggleable via setHandHudVisible) ---
+    this.handPreviewBg = scene.add.graphics().setScrollFactor(0).setDepth(32);
+    this.handPreviewText = scene.add
+      .text(width * 0.5, height - 147, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: PALETTE_HEX.ricePaper,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(33);
+
+    this.handMetaGraphics = scene.add.graphics().setScrollFactor(0).setDepth(32);
+    this.handDeckText = scene.add
+      .text(width - 22, height - 22, '牌库 36 · 弃牌 0', {
+        fontFamily: FONT_MONO,
+        fontSize: '11.5px',
+        color: PALETTE_HEX.ricePaper,
+      })
+      .setOrigin(1, 0.5)
+      .setAlpha(0.85)
+      .setScrollFactor(0)
+      .setDepth(33);
+
+    this.initHandSlots();
+
+    // --- TOP-CENTER 5-SLOT WICK BAR + SECT COUNTER (toggleable via setWickHudVisible) ---
+    const wickBar = this.createWickBarHud(width);
+    this.wickBarContainer = wickBar.container;
+    this.wickSectText = wickBar.sectText;
 
     // Night Clear / Defeat / Victory banner overlay
     const overlay = this.createOverlayBanner(width, height);
@@ -501,8 +650,7 @@ export class ArenaRenderer {
   }
 
   /**
-   * Show or hide the Phaser corner HUD cards (top-left HP/Dash, top-right Night/Ink/Kills,
-   * bottom-left legend) so an external DOM/SVG HUD can mount cleanly in M1 without overlap.
+   * Show or hide the Phaser corner HUD cards so an external DOM/SVG HUD can mount cleanly.
    */
   setCornerHudVisible(visible: boolean): void {
     this.cornerHudVisible = visible;
@@ -525,10 +673,66 @@ export class ArenaRenderer {
     return this.cornerHudVisible;
   }
 
+  /**
+   * Toggle the interim bottom-center Phaser fanned hand & cast preview bar
+   * (flip `false` when Cards Team's `#ui-root` DOM overlay mounts!).
+   */
+  setHandHudVisible(visible: boolean): void {
+    this.handHudVisible = visible;
+    this.handPreviewBg.setVisible(visible);
+    this.handPreviewText.setVisible(visible);
+    this.handMetaGraphics.setVisible(visible);
+    this.handDeckText.setVisible(visible);
+    if (!visible) {
+      for (let i = 0; i < this.handSlots.length; i++) {
+        this.handSlots[i].container.setVisible(false);
+      }
+    }
+  }
+
+  isHandHudVisible(): boolean {
+    return this.handHudVisible;
+  }
+
+  /**
+   * Toggle the top-center 5-slot Wick Bar & Sect counter
+   * (flip `false` when Cards Team's `#ui-root` DOM overlay mounts!).
+   */
+  setWickHudVisible(visible: boolean): void {
+    this.wickHudVisible = visible;
+    this.wickBarContainer.setVisible(visible);
+  }
+
+  isWickHudVisible(): boolean {
+    return this.wickHudVisible;
+  }
+
+  /** Hit-test screen-space pointer coordinates against the fanned interim hand cards. */
+  hitTestHandCard(screenX: number, screenY: number): number {
+    if (!this.handHudVisible || this.activeHandCount === 0) return -1;
+    // Check right-to-left so cards overlapping on the right win naturally
+    const halfW = HAND_CARD_W * 0.52;
+    const halfH = HAND_CARD_H * 0.52;
+    for (let i = this.activeHandCount - 1; i >= 0; i--) {
+      const slot = this.handSlots[i];
+      if (!slot.container.visible) continue;
+      if (
+        Math.abs(screenX - slot.hitX) <= halfW &&
+        Math.abs(screenY - slot.hitY) <= halfH
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   setReplayMode(active: boolean, currentTick = 0, totalTicks = 0): void {
     this.replayBadgeContainer.setVisible(active);
     if (active) {
-      const pct = totalTicks > 0 ? Math.min(100, Math.round((currentTick / totalTicks) * 100)) : 0;
+      const pct =
+        totalTicks > 0
+          ? Math.min(100, Math.round((currentTick / totalTicks) * 100))
+          : 0;
       const label = `回放中 ${pct}%`;
       if (label !== this.lastReplayBadgeStr) {
         this.lastReplayBadgeStr = label;
@@ -570,6 +774,9 @@ export class ArenaRenderer {
       fn.text.setVisible(false);
     }
 
+    this.castCalloutTimer = 0;
+    this.castCalloutText.setVisible(false);
+
     this.trauma = 0;
     this.hitstopTimer = 0;
     this.hitstopNormalCooldown = 0;
@@ -588,7 +795,7 @@ export class ArenaRenderer {
 
   /**
    * Feed drained simulation events to trigger ink splatters, floating numbers,
-   * screen shake trauma, and visual hitstop (40-65ms).
+   * spell callouts, screen shake trauma, zoom pulse, and visual hitstop.
    */
   onSimEvents(events: readonly SimEvent[]): void {
     for (let i = 0; i < events.length; i++) {
@@ -599,8 +806,56 @@ export class ArenaRenderer {
           this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.inkBlack, 130, 0.72);
           break;
 
+        case 'weapon_fired':
+          this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
+          break;
+
+        case 'wick_triggered':
+          this.flashWickById(ev.wickId);
+          break;
+
+        case 'spell_cast': {
+          const b = ev.breakdown;
+          const handName = HAND_BASE_STATS[b.handType]?.name ?? b.handType;
+          const fusionTag = b.fusionType
+            ? `【${FUSION_META[b.fusionType].name}】`
+            : '';
+          const accent = b.fusionType
+            ? FUSION_META[b.fusionType].primaryColor
+            : ELEMENT_HEX[b.primaryElement];
+          const label = `${handName}${fusionTag}\n${b.finalChips} × ${b.finalMult} = ${b.finalScore}`;
+
+          this.castCalloutX = this.playerSprite.x;
+          this.castCalloutY = this.playerSprite.y - 44;
+          this.castCalloutMaxLife = 1.3;
+          this.castCalloutTimer = this.castCalloutMaxLife;
+          this.castCalloutText
+            .setText(label)
+            .setColor(accent)
+            .setPosition(this.castCalloutX, this.castCalloutY)
+            .setScale(1.22)
+            .setAlpha(1)
+            .setVisible(true);
+
+          // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
+          // (dedicated uiCamera zoom push deferred cleanly to M2).
+          this.addTrauma(b.fusionType !== null ? 0.38 : 0.24);
+          this.triggerHitstop(b.fusionType !== null ? 0.062 : 0.045, true);
+
+          const elemColor = ELEMENT_COLORS[b.primaryElement];
+          this.spawnInkBurst(
+            this.playerSprite.x,
+            this.playerSprite.y,
+            10,
+            elemColor,
+            190,
+            0.85,
+          );
+          break;
+        }
+
         case 'damage_dealt': {
-          const color = ev.element
+          const elemColor = ev.element
             ? ELEMENT_COLORS[ev.element]
             : ev.crit
               ? PALETTE.lanternWarm
@@ -608,25 +863,32 @@ export class ArenaRenderer {
           this.spawnInkBurst(
             ev.x,
             ev.y,
-            ev.crit ? 8 : 5,
-            PALETTE.inkBlack,
-            ev.crit ? 195 : 125,
+            ev.crit ? 8 : ev.isSpell ? 6 : 5,
+            ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
+            ev.crit ? 195 : 130,
             ev.crit ? 0.92 : 0.65,
           );
           if (ev.crit) {
-            this.spawnInkBurst(ev.x, ev.y, 4, color, 155, 0.68);
-            this.addTrauma(0.24);
+            this.spawnInkBurst(ev.x, ev.y, 4, elemColor, 155, 0.68);
+            this.addTrauma(0.22);
             this.triggerHitstop(0.06, true);
           } else {
-            this.addTrauma(0.08);
-            this.triggerHitstop(0.04, false);
+            this.addTrauma(ev.isSpell ? 0.06 : 0.08);
+            if (!ev.isSpell) {
+              this.triggerHitstop(0.04, false);
+            }
           }
           if (this.showDamageNumbers) {
+            const numColor = ev.crit
+              ? ELEMENT_HEX.thunder
+              : ev.element
+                ? ELEMENT_HEX[ev.element]
+                : PALETTE_HEX.inkBlack;
             this.spawnFloatingText(
               ev.x,
               ev.y - 14,
               ev.crit ? `${ev.amount}!` : `${ev.amount}`,
-              ev.crit ? ELEMENT_HEX.thunder : PALETTE_HEX.inkBlack,
+              numColor,
               ev.crit,
             );
           }
@@ -713,8 +975,13 @@ export class ArenaRenderer {
     }
   }
 
-  /** Synchronize all visual layers, VFX, camera, and HUD with the latest CombatSnapshot. */
-  render(snapshot: CombatSnapshot, deltaSec: number): void {
+  /** Synchronize all visual layers, spell VFX, camera, corner HUD, and optional interim hand HUD. */
+  render(
+    snapshot: CombatSnapshot,
+    deltaSec: number,
+    selectedCardIndices: readonly number[] = [],
+    castPreview: ScoreBreakdown | null = null,
+  ): void {
     const dt = clamp(deltaSec, 0, 0.1);
     this.renderTime += dt;
 
@@ -722,11 +989,19 @@ export class ArenaRenderer {
     this.syncEnemies(snapshot.enemies, snapshot.player);
     this.syncDrops(snapshot.drops);
     this.drawDiegeticPlayerHud(snapshot.player);
-    this.drawDynamicFx(snapshot.slashes, snapshot.projectiles);
+    this.drawDynamicFx(
+      snapshot.slashes,
+      snapshot.spellEffects,
+      snapshot.projectiles,
+      snapshot.drops,
+      snapshot.player,
+    );
     this.updateCornerLanterns();
     this.updateVfxPools(dt);
     this.updateCamera(snapshot.player, dt);
     this.updateHud(snapshot, dt);
+    this.updateWickBarHud(snapshot.wicks, dt);
+    this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     this.updateOverlayBanner(snapshot);
   }
 
@@ -740,7 +1015,8 @@ export class ArenaRenderer {
     this.fxGraphics.destroy();
     this.playerSprite.destroy();
     this.playerLanternGlow.destroy();
-    this.screenVignetteGraphics.destroy();
+    this.castCalloutText.destroy();
+    this.viewportVignette.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
     this.hpTitleText.destroy();
@@ -754,6 +1030,12 @@ export class ArenaRenderer {
     this.killLabelText.destroy();
     this.killValueText.destroy();
     this.legendText.destroy();
+    this.handPreviewBg.destroy();
+    this.handPreviewText.destroy();
+    this.handMetaGraphics.destroy();
+    this.handDeckText.destroy();
+    for (const slot of this.handSlots) slot.container.destroy(true);
+    this.wickBarContainer.destroy(true);
     this.replayBadgeContainer.destroy(true);
     this.overlayContainer.destroy(true);
 
@@ -775,22 +1057,33 @@ export class ArenaRenderer {
     const { width, height, wallInset } = this.arena;
     g.clear();
 
-    // Subtle stone courtyard tile grid for motion reference
-    g.lineStyle(1, 0x877763, 0.13);
-    const tileStep = 160;
-    for (let x = wallInset + tileStep; x < width - wallInset; x += tileStep) {
-      g.lineBetween(x, wallInset, x, height - wallInset);
+    // Delicate organic Xuan-paper fold creases (宣纸折痕) — zero regular grid look
+    const vCreases = [0.27, 0.515, 0.765];
+    const hCreases = [0.32, 0.67];
+    const foldPad = wallInset + 18;
+
+    for (let i = 0; i < vCreases.length; i++) {
+      const x = Math.round(width * vCreases[i]);
+      g.lineStyle(1.3, 0x6b5c49, 0.075);
+      g.lineBetween(x, foldPad, x, height - foldPad);
+      g.lineStyle(1, 0xfdf9ee, 0.23);
+      g.lineBetween(x + 1.5, foldPad, x + 1.5, height - foldPad);
     }
-    for (let y = wallInset + tileStep; y < height - wallInset; y += tileStep) {
-      g.lineBetween(wallInset, y, width - wallInset, y);
+
+    for (let i = 0; i < hCreases.length; i++) {
+      const y = Math.round(height * hCreases[i]);
+      g.lineStyle(1.3, 0x6b5c49, 0.075);
+      g.lineBetween(foldPad, y, width - foldPad, y);
+      g.lineStyle(1, 0xfdf9ee, 0.23);
+      g.lineBetween(foldPad, y + 1.5, width - foldPad, y + 1.5);
     }
 
     // Center calligraphy compass mark
     const cx = width * 0.5;
     const cy = height * 0.5;
-    g.lineStyle(2, PALETTE.inkBlack, 0.14);
+    g.lineStyle(2, PALETTE.inkBlack, 0.13);
     g.strokeCircle(cx, cy, 132);
-    g.lineStyle(1.1, PALETTE.inkBlack, 0.1);
+    g.lineStyle(1.1, PALETTE.inkBlack, 0.09);
     g.strokeCircle(cx, cy, 148);
     g.strokeCircle(cx, cy, 38);
 
@@ -806,8 +1099,8 @@ export class ArenaRenderer {
       );
     }
 
-    // Outer courtyard Night-Ink margin
-    g.fillStyle(PALETTE.nightInk, 0.55);
+    // Deep Night-Ink margin strictly OUTSIDE wallInset (keeps playable corners crisp & readable!)
+    g.fillStyle(PALETTE.nightInk, 0.88);
     g.fillRect(0, 0, width, wallInset);
     g.fillRect(0, height - wallInset, width, wallInset);
     g.fillRect(0, wallInset, wallInset, height - wallInset * 2);
@@ -822,7 +1115,7 @@ export class ArenaRenderer {
       height - wallInset * 2,
     );
 
-    g.lineStyle(1.6, 0x3b332c, 0.5);
+    g.lineStyle(1.6, 0x3b332c, 0.55);
     g.strokeRect(
       wallInset - 9,
       wallInset - 9,
@@ -845,7 +1138,7 @@ export class ArenaRenderer {
       { x: wallInset, y: height - wallInset, sx: 1, sy: -1 },
       { x: width - wallInset, y: height - wallInset, sx: -1, sy: -1 },
     ];
-    g.lineStyle(2.4, PALETTE.inkBlack, 0.8);
+    g.lineStyle(2.4, PALETTE.inkBlack, 0.78);
     for (const c of corners) {
       g.strokeRect(
         c.sx > 0 ? c.x + 8 : c.x - 8 - cornerSize,
@@ -902,18 +1195,17 @@ export class ArenaRenderer {
   private initFloorStainPool(count: number): void {
     for (let i = 0; i < count; i++) {
       const sprite = this.scene.add
-        .image(0, 0, TEXTURE_KEYS.INK_SPLAT)
+        .image(0, 0, TEXTURE_KEYS.INK_STAIN)
         .setDepth(3)
-        .setTint(PALETTE.inkBlack)
         .setVisible(false);
       this.floorStains.push({
         sprite,
         active: false,
         life: 0,
         maxLife: 1,
-        startScale: 0.45,
-        endScale: 1.35,
-        baseAlpha: 0.34,
+        startScale: 0.42,
+        endScale: 1.15,
+        baseAlpha: 0.42,
       });
     }
   }
@@ -991,17 +1283,61 @@ export class ArenaRenderer {
     const slot = this.floorStains[this.floorStainCursor];
     this.floorStainCursor = (this.floorStainCursor + 1) % this.floorStains.length;
     slot.active = true;
-    slot.maxLife = 9.5;
+    slot.maxLife = 6.5;
     slot.life = slot.maxLife;
-    slot.startScale = 0.45 * scaleMult;
-    slot.endScale = this.vfxRng.nextFloat(1.25, 1.48) * scaleMult;
-    slot.baseAlpha = 0.36;
+    slot.startScale = 0.48 * scaleMult;
+    slot.endScale = this.vfxRng.nextFloat(1.22, 1.45) * scaleMult;
+    // Soft soaked-ink alpha so death stains never resemble glossy collectible ink drops
+    slot.baseAlpha = 0.23;
     slot.sprite
       .setPosition(x, y)
       .setRotation(this.vfxRng.nextFloat(0, Math.PI * 2))
       .setScale(slot.startScale)
       .setAlpha(slot.baseAlpha)
       .setVisible(true);
+  }
+
+  /** Fling 5-6 crisp jet-ink droplets along the brush_edge swing arc on every slash. */
+  private spawnSwingArcDroplets(
+    x: number,
+    y: number,
+    targetX: number,
+    targetY: number,
+  ): void {
+    const aim = Math.atan2(targetY - y, targetX - x);
+    const count = 6;
+    let spawned = 0;
+    for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
+      const p = this.splatPool[i];
+      if (p.active) continue;
+
+      const u = count > 1 ? spawned / (count - 1) - 0.5 : 0; // -0.5..0.5
+      const a = aim + u * 1.9 + this.vfxRng.nextFloat(-0.14, 0.14);
+      const radius = this.vfxRng.nextFloat(68, 122);
+      const tangent = a + Math.PI * 0.5;
+      const outSpeed = this.vfxRng.nextFloat(65, 145);
+
+      p.active = true;
+      p.x = x + Math.cos(a) * radius;
+      p.y = y + Math.sin(a) * radius;
+      p.vx = Math.cos(a) * outSpeed + Math.cos(tangent) * 55;
+      p.vy = Math.sin(a) * outSpeed + Math.sin(tangent) * 55;
+      p.drag = this.vfxRng.nextFloat(5.2, 7.8);
+      p.maxLife = this.vfxRng.nextFloat(0.2, 0.34);
+      p.life = p.maxLife;
+      p.startScale = this.vfxRng.nextFloat(0.22, 0.44);
+      p.endScale = p.startScale * 0.18;
+      p.startAlpha = 0.9;
+
+      p.sprite
+        .setPosition(p.x, p.y)
+        .setRotation(a)
+        .setTint(spawned % 3 === 0 ? PALETTE.lanternWarm : PALETTE.inkBlack)
+        .setScale(p.startScale)
+        .setAlpha(p.startAlpha)
+        .setVisible(true);
+      spawned += 1;
+    }
   }
 
   private spawnAfterimage(x: number, y: number, rotation: number): void {
@@ -1128,7 +1464,6 @@ export class ArenaRenderer {
       .setPosition(player.x, player.y)
       .setRotation(this.playerSway);
 
-    // Hurt blink feedback
     if (player.hurtTimer > 0) {
       const blinkOn = Math.floor(this.renderTime * 26) % 2 === 0;
       this.playerSprite.setAlpha(blinkOn ? 0.5 : 1);
@@ -1145,7 +1480,6 @@ export class ArenaRenderer {
       this.playerSprite.setAlpha(1);
     }
 
-    // Centered warm #F2B35B additive halo directly illuminating the white paper lantern
     const flicker =
       1 +
       Math.sin(this.renderTime * 6.8) * 0.055 +
@@ -1182,30 +1516,54 @@ export class ArenaRenderer {
         this.enemySprites.set(e.id, sprite);
       }
 
-      // Orient ink spirit head toward movement velocity so wispy tail trails behind
       const speedSq = e.vx * e.vx + e.vy * e.vy;
       const moveAngle =
         speedSq > 64
           ? Math.atan2(e.vy, e.vx)
           : Math.atan2(player.y - e.y, player.x - e.x);
-      const tailWag = Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.09;
+      const tailWag =
+        e.frozenTimer > 0
+          ? 0
+          : Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.09;
 
-      const wobble = Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.055;
+      const wobble =
+        e.frozenTimer > 0
+          ? 0
+          : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.055;
       const baseScale = (e.radius / 17) * (e.elite ? 1.08 : 1.0);
       sprite.setPosition(e.x, e.y);
       sprite.setScale(baseScale * (1 + wobble), baseScale * (1 - wobble));
       sprite.setRotation(moveAngle + tailWag);
 
-      // Crisp 1-frame pure white hit flash (hitFlashTimer starts at 0.11s -> >0.088s is ~1-2 frames)
+      // Crisp 1-frame white hit flash; frost tint when frozen; subtle ember glow when burning
       if (e.hitFlashTimer > 0.088) {
         sprite.setTintFill(0xffffff);
       } else if (e.frozenTimer > 0) {
         sprite.setTint(ELEMENT_COLORS.frost);
+      } else if (e.burnTimer > 0) {
+        sprite.setTint(0x4a1d17);
       } else {
         sprite.clearTint();
       }
 
-      // Batched mini HP bar for damaged enemies (1 draw call for all 500 enemies!)
+      // Status overlays (frost crystal diamond or burning ember spark)
+      if (e.frozenTimer > 0) {
+        const cr = e.radius + 5;
+        hpG.lineStyle(1.6, ELEMENT_COLORS.frost, 0.85);
+        hpG.beginPath();
+        hpG.moveTo(e.x, e.y - cr);
+        hpG.lineTo(e.x + cr * 0.85, e.y);
+        hpG.lineTo(e.x, e.y + cr);
+        hpG.lineTo(e.x - cr * 0.85, e.y);
+        hpG.closePath();
+        hpG.strokePath();
+      } else if (e.burnTimer > 0) {
+        const pulse = 0.65 + Math.sin(this.renderTime * 14 + e.id) * 0.25;
+        hpG.lineStyle(1.5, ELEMENT_COLORS.ember, pulse);
+        hpG.strokeCircle(e.x, e.y, e.radius + 3);
+      }
+
+      // Batched mini HP bar for damaged enemies
       if (e.hp < e.maxHp && e.hp > 0) {
         const barW = Math.max(24, e.radius * 1.7);
         const barH = 4;
@@ -1222,7 +1580,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Recycle removed enemy sprites into pool
     for (const [id, sprite] of this.enemySprites) {
       if (!this.seenEnemyIds.has(id)) {
         sprite.setVisible(false).clearTint();
@@ -1276,7 +1633,6 @@ export class ArenaRenderer {
     const py = player.y;
     const facingAngle = Math.atan2(player.facingY, player.facingX);
 
-    // Subtle ink compass ring + facing arc around feet
     const ringR = player.radius + 9;
     g.lineStyle(1.3, PALETTE.inkBlack, 0.24);
     g.strokeCircle(px, py, ringR);
@@ -1286,7 +1642,6 @@ export class ArenaRenderer {
     g.arc(px, py, ringR, facingAngle - 0.34, facingAngle + 0.34, false);
     g.strokePath();
 
-    // Diegetic dash pips beneath feet
     const pipY = py + player.radius + 17;
     const spacing = 12;
     const totalW = (player.maxDashCharges - 1) * spacing;
@@ -1325,16 +1680,45 @@ export class ArenaRenderer {
 
   private drawDynamicFx(
     slashes: readonly SlashEffect[],
+    spellEffects: readonly SpellVisualEffect[],
     projectiles: readonly ProjectileEntity[],
+    drops: readonly InkDropEntity[],
+    player: Readonly<PlayerState>,
   ): void {
     const g = this.fxGraphics;
     g.clear();
+
+    // Stretching swoosh magnet trails on magnetized ink drops pulling into the player
+    for (let i = 0; i < drops.length; i++) {
+      const d = drops[i];
+      if (!d.magnetized) continue;
+      const spd = Math.hypot(d.vx, d.vy);
+      if (spd < 35) continue;
+      const nx = d.vx / spd;
+      const ny = d.vy / spd;
+      const trailLen = clamp(spd * 0.065, 10, 32);
+      const tx = d.x - nx * trailLen;
+      const ty = d.y - ny * trailLen;
+
+      g.lineStyle(4.2, PALETTE.inkBlack, 0.48);
+      g.lineBetween(tx, ty, d.x, d.y);
+      g.lineStyle(1.6, PALETTE.lanternWarm, 0.72);
+      g.lineBetween(
+        d.x - nx * (trailLen * 0.75),
+        d.y - ny * (trailLen * 0.75),
+        d.x + (player.x - d.x) * 0.08,
+        d.y + (player.y - d.y) * 0.08,
+      );
+    }
+
+    for (let i = 0; i < spellEffects.length; i++) {
+      this.drawSpellEffect(g, spellEffects[i]);
+    }
 
     for (let i = 0; i < slashes.length; i++) {
       this.drawCalligraphicSlash(g, slashes[i]);
     }
 
-    // M1-ready projectile rendering:
     // Enemy projectiles strictly use reserved danger style (vermilion outline + inner glow).
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
@@ -1355,28 +1739,259 @@ export class ArenaRenderer {
     }
   }
 
+  private drawSpellEffect(
+    g: Phaser.GameObjects.Graphics,
+    fx: SpellVisualEffect,
+  ): void {
+    const t = clamp(1 - fx.timer / fx.duration, 0, 1);
+    const fade = Math.pow(1 - t, 1.35);
+    if (fade <= 0.01) return;
+
+    const elements: readonly ElementType[] = fx.fusionType
+      ? FUSION_META[fx.fusionType].elements
+      : [fx.element];
+
+    const hasEmber = elements.includes('ember');
+    const hasFrost = elements.includes('frost');
+    const hasThunder = elements.includes('thunder');
+    const hasShadow = elements.includes('shadow');
+
+    // 1. Thunder: jagged calligraphic lightning polyline connecting chained targets
+    if (hasThunder && fx.chainPoints.length >= 2) {
+      const boltColor = hasShadow ? ELEMENT_COLORS.shadow : ELEMENT_COLORS.thunder;
+      this.drawCalligraphicLightning(g, fx.chainPoints, fx.id, boltColor, fade);
+
+      // Per-hop fusion bursts (ember_thunder fire rings / frost_thunder ice bursts)
+      for (let i = 1; i < fx.chainPoints.length; i++) {
+        const pt = fx.chainPoints[i];
+        const hopR = Math.max(42, fx.radius * (0.35 + t * 0.65));
+        if (hasEmber) {
+          this.drawEmberFlameBurst(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
+        }
+        if (hasFrost) {
+          this.drawFrostWeb(g, pt.x, pt.y, hopR * 0.85, t, fade * 0.9, fx.id + i);
+        }
+      }
+      return;
+    }
+
+    // 2. Ember: vermilion calligraphic flame brush arcs + expanding ember ring
+    if (hasEmber) {
+      this.drawEmberFlameBurst(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+    }
+
+    // 3. Frost: stone-blue radiating crystalline ice-crack web
+    if (hasFrost) {
+      this.drawFrostWeb(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+    }
+
+    // 4. Shadow: purple swirling calligraphic smoke & dark crescent sweep
+    if (hasShadow) {
+      this.drawShadowVortex(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+    }
+  }
+
+  private drawEmberFlameBurst(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    maxR: number,
+    t: number,
+    fade: number,
+    seed: number,
+  ): void {
+    const expand = 0.25 + 0.75 * (1 - (1 - t) * (1 - t));
+    const r = maxR * expand;
+
+    g.fillStyle(ELEMENT_COLORS.ember, fade * 0.16);
+    g.fillCircle(cx, cy, r);
+
+    g.lineStyle(4.5, ELEMENT_COLORS.ember, fade * 0.88);
+    g.strokeCircle(cx, cy, r);
+
+    g.lineStyle(2, PALETTE.lanternWarm, fade * 0.7);
+    g.strokeCircle(cx, cy, r * 0.76);
+
+    // Calligraphic flame brush tongues licking outward
+    const tongues = 7;
+    for (let i = 0; i < tongues; i++) {
+      const a = (i / tongues) * Math.PI * 2 + seed * 0.7 + t * 0.65;
+      const arcSpan = 0.42;
+      g.lineStyle(5.5 * fade, ELEMENT_COLORS.ember, fade * 0.82);
+      g.beginPath();
+      g.arc(cx, cy, r * (0.86 + (i % 2) * 0.12), a, a + arcSpan, false);
+      g.strokePath();
+    }
+  }
+
+  private drawFrostWeb(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    maxR: number,
+    t: number,
+    fade: number,
+    seed: number,
+  ): void {
+    const expand = 0.28 + 0.72 * (1 - (1 - t) * (1 - t));
+    const r = maxR * expand;
+
+    g.fillStyle(ELEMENT_COLORS.frost, fade * 0.14);
+    g.fillCircle(cx, cy, r);
+
+    g.lineStyle(2.6, ELEMENT_COLORS.frost, fade * 0.88);
+    g.strokeCircle(cx, cy, r);
+
+    // Hexagonal frost crystal web + branching ice cracks
+    const spokes = 6;
+    const baseRot = (seed % 6) * 0.25;
+    g.lineStyle(2, 0xd8f1f6, fade * 0.75);
+    for (let i = 0; i < spokes; i++) {
+      const a = baseRot + (i / spokes) * Math.PI * 2;
+      const ex = cx + Math.cos(a) * r;
+      const ey = cy + Math.sin(a) * r;
+      g.lineBetween(cx, cy, ex, ey);
+
+      // Forked ice crystal barbs
+      const midX = cx + Math.cos(a) * (r * 0.6);
+      const midY = cy + Math.sin(a) * (r * 0.6);
+      const barbLen = r * 0.24;
+      g.lineBetween(
+        midX,
+        midY,
+        midX + Math.cos(a + 0.55) * barbLen,
+        midY + Math.sin(a + 0.55) * barbLen,
+      );
+      g.lineBetween(
+        midX,
+        midY,
+        midX + Math.cos(a - 0.55) * barbLen,
+        midY + Math.sin(a - 0.55) * barbLen,
+      );
+    }
+
+    // Inner hexagonal ring
+    g.lineStyle(1.8, ELEMENT_COLORS.frost, fade * 0.75);
+    g.beginPath();
+    for (let i = 0; i <= spokes; i++) {
+      const a = baseRot + (i / spokes) * Math.PI * 2;
+      const px = cx + Math.cos(a) * (r * 0.52);
+      const py = cy + Math.sin(a) * (r * 0.52);
+      if (i === 0) g.moveTo(px, py);
+      else g.lineTo(px, py);
+    }
+    g.strokePath();
+  }
+
+  private drawCalligraphicLightning(
+    g: Phaser.GameObjects.Graphics,
+    points: readonly Vec2[],
+    seed: number,
+    outerColor: number,
+    fade: number,
+  ): void {
+    const drawBoltPass = (width: number, color: number, alpha: number) => {
+      g.lineStyle(width, color, alpha);
+      for (let p = 0; p < points.length - 1; p++) {
+        const a = points[p];
+        const b = points[p + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1) continue;
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const segs = Math.max(3, Math.min(7, Math.floor(dist / 36)));
+
+        g.beginPath();
+        g.moveTo(a.x, a.y);
+        for (let s = 1; s < segs; s++) {
+          const u = s / segs;
+          const jitter =
+            Math.sin(seed * 13.7 + p * 7.3 + s * 5.9 + this.renderTime * 22) *
+            Math.min(20, dist * 0.14);
+          g.lineTo(a.x + dx * u + nx * jitter, a.y + dy * u + ny * jitter);
+        }
+        g.lineTo(b.x, b.y);
+        g.strokePath();
+      }
+    };
+
+    // Outer rattan-gold calligraphic stroke + crisp bright white inner lightning spine
+    drawBoltPass(7.5, outerColor, fade * 0.35);
+    drawBoltPass(3.8, outerColor, fade * 0.95);
+    drawBoltPass(1.6, 0xfff8dc, fade * 0.95);
+
+    // Impact sparks at each struck chain node
+    for (let i = 1; i < points.length; i++) {
+      const pt = points[i];
+      g.fillStyle(outerColor, fade * 0.4);
+      g.fillCircle(pt.x, pt.y, 16);
+      g.fillStyle(0xfff8dc, fade * 0.9);
+      g.fillCircle(pt.x, pt.y, 5);
+    }
+  }
+
+  private drawShadowVortex(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    maxR: number,
+    t: number,
+    fade: number,
+    seed: number,
+  ): void {
+    const expand = 0.3 + 0.7 * (1 - (1 - t) * (1 - t));
+    const r = maxR * expand;
+
+    g.fillStyle(ELEMENT_COLORS.shadow, fade * 0.18);
+    g.fillCircle(cx, cy, r);
+
+    // Swirling ink-purple smoke crescents
+    const wisps = 4;
+    for (let i = 0; i < wisps; i++) {
+      const start = seed * 0.9 + (i / wisps) * Math.PI * 2 + t * 2.2;
+      const rad = r * (0.55 + (i % 2) * 0.35);
+      g.lineStyle(7 * fade, ELEMENT_COLORS.shadow, fade * 0.78);
+      g.beginPath();
+      g.arc(cx, cy, rad, start, start + 1.35, false);
+      g.strokePath();
+
+      g.lineStyle(2.5 * fade, PALETTE.inkBlack, fade * 0.72);
+      g.beginPath();
+      g.arc(cx, cy, rad - 4, start + 0.15, start + 1.25, false);
+      g.strokePath();
+    }
+  }
+
   private drawCalligraphicSlash(
     g: Phaser.GameObjects.Graphics,
     slash: SlashEffect,
   ): void {
     const progress = clamp(1 - slash.timer / slash.duration, 0, 1);
-    const fade =
-      progress < 0.22
-        ? progress / 0.22
-        : Math.pow(1 - (progress - 0.22) / 0.78, 1.35);
+    // Hold peak boldness across the first ~4-5 frames (progress < 0.34) before tapering cleanly
+    let fade: number;
+    if (progress < 0.1) {
+      fade = 0.65 + (progress / 0.1) * 0.35;
+    } else if (progress < 0.36) {
+      fade = 1.0;
+    } else {
+      fade = Math.pow(1 - (progress - 0.36) / 0.64, 1.25);
+    }
     if (fade <= 0.01) return;
 
     const halfArc = slash.arcRad * 0.5;
     const startA = slash.angle - halfArc * slash.swingDir;
     const endA = slash.angle + halfArc * slash.swingDir;
 
-    const headT = clamp(progress * 2.35, 0, 1);
-    const tailT = clamp((progress - 0.16) / 0.84, 0, 0.92);
-    if (headT - tailT <= 0.03) return;
+    // Whip swiftly across the full 120° arc and hold crisp calligraphic crescent
+    const headT = clamp(progress * 3.1, 0.25, 1);
+    const tailT = clamp((progress - 0.26) / 0.74, 0, 0.88);
+    if (headT - tailT <= 0.04) return;
 
-    const segs = 14;
-    const rBase = slash.radius * 0.94;
-    const maxThickness = Math.min(34, slash.radius * 0.26);
+    const segs = 16;
+    const rBase = slash.radius * 0.92;
+    const maxThickness = Math.min(34, Math.max(26, slash.radius * 0.25));
 
     const outerX = this.ribbonOuterX;
     const outerY = this.ribbonOuterY;
@@ -1398,10 +2013,10 @@ export class ArenaRenderer {
         const u = s / segs;
         const t = tailT + (headT - tailT) * u;
         const a = startA + (endA - startA) * t;
-        const taper = Math.sin(u * Math.PI) * (0.55 + 0.45 * u);
+        const taper = Math.sin(u * Math.PI) * (0.58 + 0.42 * u);
         const thickness = maxThickness * thickMult * taper;
-        const rOut = rBase + radiusOffset + thickness * 0.35;
-        const rIn = Math.max(14, rBase + radiusOffset - thickness * 0.78);
+        const rOut = rBase + radiusOffset + thickness * 0.42;
+        const rIn = Math.max(14, rBase + radiusOffset - thickness * 0.72);
         const cos = Math.cos(a);
         const sin = Math.sin(a);
         outerX.push(slash.x + cos * rOut);
@@ -1423,34 +2038,33 @@ export class ArenaRenderer {
       g.fillPath();
     };
 
-    // Pass 1: diluted sumi-e ink wash halo
-    drawRibbon(1.38, 2, 0x3a332c, fade * 0.24);
-    // Pass 2: rich Ink-Black main calligraphy crescent
-    drawRibbon(1.0, 0, PALETTE.inkBlack, fade * 0.94);
-    // Pass 3: crisp inner blade sheen (warm lantern gold on crit, Xuan paper glint otherwise)
-    drawRibbon(
-      0.34,
-      5,
-      slash.hadCrit ? PALETTE.lanternWarm : PALETTE.ricePaper,
-      fade * (slash.hadCrit ? 0.9 : 0.62),
-    );
+    // Pass 1: warm outer paper/lantern glow outline for immediate figure-ground pop
+    drawRibbon(1.36, 4, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.65 : 0.42));
+    // Pass 2: bold jet-ink (#1A1714) main calligraphy crescent core (~26-30px peak width)
+    drawRibbon(1.06, 0, PALETTE.inkBlack, fade * 0.98);
+    // Pass 3: crisp pale-paper dry-brush "飞白" inner bristle streak (#F8F4EA)
+    drawRibbon(0.32, 3, 0xf8f4ea, fade * 0.88);
+    // Pass 4: sharp warm lantern edge blade glint (#F2B35B) along the outer sweep edge
+    drawRibbon(0.22, 9, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.98 : 0.84));
 
     if (slash.hadCrit) {
-      drawRibbon(0.16, 7, 0xfff4d6, fade * 0.92);
+      drawRibbon(0.14, 11, 0xfff8df, fade * 0.96);
     }
 
-    // Dry-brush trailing ink filament along outer arc
-    g.lineStyle(1.6, PALETTE.inkBlack, fade * 0.48);
-    const arcStart = Math.min(
-      startA + (endA - startA) * tailT,
-      startA + (endA - startA) * headT,
-    );
-    const arcEnd = Math.max(
-      startA + (endA - startA) * tailT,
-      startA + (endA - startA) * headT,
-    );
+    // Crisp dry-brush outer & inner bristle filaments ("飞白" hairline scratches)
+    const a0 = startA + (endA - startA) * tailT;
+    const a1 = startA + (endA - startA) * headT;
+    const arcStart = Math.min(a0, a1);
+    const arcEnd = Math.max(a0, a1);
+
+    g.lineStyle(2.2, PALETTE.inkBlack, fade * 0.72);
     g.beginPath();
-    g.arc(slash.x, slash.y, rBase + 10, arcStart, arcEnd, false);
+    g.arc(slash.x, slash.y, rBase + 13, arcStart, arcEnd, false);
+    g.strokePath();
+
+    g.lineStyle(1.6, 0xf8f4ea, fade * 0.82);
+    g.beginPath();
+    g.arc(slash.x, slash.y, rBase - 6, arcStart + 0.08, Math.max(arcStart + 0.09, arcEnd - 0.1), false);
     g.strokePath();
   }
 
@@ -1504,7 +2118,7 @@ export class ArenaRenderer {
       a.sprite.setAlpha(ratio * 0.48).setScale(0.86 + ratio * 0.12);
     }
 
-    // Expanding & soaking death ink stains on the Xuan paper
+    // Expanding & soaking sumi-e death ink stains
     for (let i = 0; i < this.floorStains.length; i++) {
       const f = this.floorStains[i];
       if (!f.active) continue;
@@ -1515,8 +2129,7 @@ export class ArenaRenderer {
         continue;
       }
       const t = 1 - f.life / f.maxLife;
-      // Bleed/soak expansion rapidly over the first ~1.7s, then slowly ease out alpha
-      const soakProgress = clamp(t / 0.18, 0, 1);
+      const soakProgress = clamp(t / 0.16, 0, 1);
       const soakEase = 1 - (1 - soakProgress) * (1 - soakProgress);
       const scale = f.startScale + (f.endScale - f.startScale) * soakEase;
       const alpha = f.baseAlpha * Math.pow(1 - t, 1.35);
@@ -1547,6 +2160,24 @@ export class ArenaRenderer {
         .setPosition(fn.x, fn.y)
         .setScale(scalePunch)
         .setAlpha(alpha);
+    }
+
+    // Overhead cast callout animation
+    if (this.castCalloutTimer > 0) {
+      this.castCalloutTimer -= dt;
+      if (this.castCalloutTimer <= 0) {
+        this.castCalloutTimer = 0;
+        this.castCalloutText.setVisible(false);
+      } else {
+        const t = 1 - this.castCalloutTimer / this.castCalloutMaxLife;
+        this.castCalloutY -= dt * 22;
+        const scale = t < 0.14 ? 1.24 - t * 1.7 : 1.0;
+        const alpha = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
+        this.castCalloutText
+          .setPosition(this.castCalloutX, this.castCalloutY)
+          .setScale(scale)
+          .setAlpha(alpha);
+      }
     }
   }
 
@@ -1597,24 +2228,13 @@ export class ArenaRenderer {
     cam.scrollY = cy - halfH + shakeY;
   }
 
-  // --- Ink-Wash HUD (STRICTLY ART_UI_DIRECTION.md §4 Layout) ---
+  // --- Corner HUD ---
 
-  private drawVignetteAndStaticHud(width: number, height: number): void {
-    // Subtle Night-Ink screen-edge atmospheric framing
-    const v = this.screenVignetteGraphics;
-    v.clear();
-    const edgeSteps = 7;
-    for (let i = 0; i < edgeSteps; i++) {
-      const inset = i * 10;
-      const alpha = (1 - i / edgeSteps) * 0.13;
-      v.lineStyle(12, PALETTE.nightInk, alpha);
-      v.strokeRect(inset, inset, width - inset * 2, height - inset * 2);
-    }
-
+  private drawStaticHud(width: number, height: number): void {
     const bg = this.hudBgGraphics;
     bg.clear();
 
-    // TOP-LEFT card: HP bar + Dash charges (Night-Ink #15120E backing, crisp Xuan border)
+    // TOP-LEFT card: HP bar + Dash charges
     bg.fillStyle(PALETTE.nightInk, 0.86);
     bg.fillRoundedRect(16, 12, 236, 88, 6);
     bg.lineStyle(1.5, PALETTE.ricePaper, 0.34);
@@ -1629,17 +2249,16 @@ export class ArenaRenderer {
     bg.lineStyle(1, PALETTE.ricePaper, 0.16);
     bg.lineBetween(rightX + 12, 50, rightX + 224, 50);
 
-    // BOTTOM-LEFT subtle control hint pill (bottom-center left 100% clear for Cards UI!)
+    // BOTTOM-LEFT compact control hint pill
     bg.fillStyle(PALETTE.nightInk, 0.78);
-    bg.fillRoundedRect(16, height - 34, 376, 24, 5);
+    bg.fillRoundedRect(14, height - 34, 344, 24, 5);
     bg.lineStyle(1.1, PALETTE.ricePaper, 0.24);
-    bg.strokeRoundedRect(16, height - 34, 376, 24, 5);
+    bg.strokeRoundedRect(14, height - 34, 344, 24, 5);
   }
 
   private updateHud(snapshot: CombatSnapshot, dt: number): void {
     const p = snapshot.player;
 
-    // Trailing damage bar ratio stays synced even if corner HUD is hidden
     const hpRatio = p.maxHp > 0 ? clamp(p.hp / p.maxHp, 0, 1) : 0;
     if (this.displayHpRatio > hpRatio) {
       this.displayHpRatio = Math.max(hpRatio, this.displayHpRatio - dt * 1.4);
@@ -1666,14 +2285,19 @@ export class ArenaRenderer {
 
     if (this.displayHpRatio > hpRatio) {
       g.fillStyle(PALETTE.lanternWarm, 0.88);
-      g.fillRoundedRect(barX + 1, barY + 1, (barW - 2) * this.displayHpRatio, barH - 2, 2);
+      g.fillRoundedRect(
+        barX + 1,
+        barY + 1,
+        (barW - 2) * this.displayHpRatio,
+        barH - 2,
+        2,
+      );
     }
     if (hpRatio > 0) {
       g.fillStyle(hpRatio < 0.3 ? ELEMENT_COLORS.ember : 0xa83628, 1);
       g.fillRoundedRect(barX + 1, barY + 1, (barW - 2) * hpRatio, barH - 2, 2);
     }
 
-    // Dash charge pips right below HP bar inside TOP-LEFT card
     const pipY = 74;
     const pipStartX = 82;
     const pipGap = 30;
@@ -1708,7 +2332,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Dirty-checked HUD text & style updates
     const nightStr = `第 ${snapshot.night} / ${MAX_NIGHTS} 夜`;
     if (nightStr !== this.lastNightStr) {
       this.lastNightStr = nightStr;
@@ -1750,11 +2373,451 @@ export class ArenaRenderer {
     }
 
     const legendStr = this.muted
-      ? 'WASD 移动 · Space 冲刺 · F3 调试 · F9 重放 · M 静音 [已静音]'
-      : 'WASD 移动 · Space 冲刺 · F3 调试 · F9 重放 · M 静音';
+      ? 'WASD 移动 · Space 冲刺 · 1-8/E 出牌 · F3/F9 · [静音]'
+      : 'WASD 移动 · Space 冲刺 · 1-8/E 出牌 · F3/F9 · M 静音';
     if (legendStr !== this.lastLegendStr) {
       this.lastLegendStr = legendStr;
       this.legendText.setText(legendStr);
+    }
+  }
+
+  // --- Top-Center Toggleable 5-Slot Wick Bar & Sect Counter ---
+
+  private createWickBarHud(width: number): {
+    container: Phaser.GameObjects.Container;
+    sectText: Phaser.GameObjects.Text;
+  } {
+    const slotW = 54;
+    const slotH = 44;
+    const arrowGap = 16;
+    const slotsTotalW = MAX_WICK_SLOTS * slotW + (MAX_WICK_SLOTS - 1) * arrowGap;
+    const sectW = 136;
+    const sectGap = 10;
+    const totalW = slotsTotalW + sectGap + sectW;
+
+    const startX = Math.round(width * 0.5 - totalW * 0.5);
+    const topY = 12;
+
+    const children: Phaser.GameObjects.GameObject[] = [];
+
+    for (let i = 0; i < MAX_WICK_SLOTS; i++) {
+      const sx = startX + i * (slotW + arrowGap);
+      const bg = this.scene.add.graphics();
+
+      const nameText = this.scene.add
+        .text(sx + slotW * 0.5, topY + 18, `${i + 1}`, {
+          fontFamily: FONT_SERIF,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#766A5C',
+        })
+        .setOrigin(0.5);
+
+      const metaText = this.scene.add
+        .text(sx + slotW * 0.5, topY + 34, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '10px',
+          color: PALETTE_HEX.lanternWarm,
+        })
+        .setOrigin(0.5);
+
+      children.push(bg, nameText, metaText);
+
+      this.wickSlots.push({
+        bg,
+        nameText,
+        metaText,
+        x: sx,
+        y: topY,
+        w: slotW,
+        h: slotH,
+        lastKey: '',
+        flashTimer: 0,
+      });
+
+      if (i < MAX_WICK_SLOTS - 1) {
+        const arrow = this.scene.add
+          .text(sx + slotW + arrowGap * 0.5, topY + slotH * 0.5, '→', {
+            fontFamily: FONT_MONO,
+            fontSize: '13px',
+            fontStyle: 'bold',
+            color: PALETTE_HEX.lanternWarm,
+          })
+          .setOrigin(0.5)
+          .setAlpha(0.72);
+        children.push(arrow);
+      }
+    }
+
+    const sectX = startX + slotsTotalW + sectGap;
+    const sectBg = this.scene.add.graphics();
+    sectBg.fillStyle(PALETTE.nightInk, 0.84);
+    sectBg.fillRoundedRect(sectX, topY, sectW, slotH, 6);
+    sectBg.lineStyle(1.3, PALETTE.ricePaper, 0.3);
+    sectBg.strokeRoundedRect(sectX, topY, sectW, slotH, 6);
+
+    const sectText = this.scene.add
+      .text(sectX + sectW * 0.5, topY + slotH * 0.5, '灯芯 0/5', {
+        fontFamily: FONT_SERIF,
+        fontSize: '11.5px',
+        color: '#B8AC99',
+        align: 'center',
+      })
+      .setOrigin(0.5);
+
+    children.push(sectBg, sectText);
+
+    const container = this.scene.add
+      .container(0, 0, children)
+      .setScrollFactor(0)
+      .setDepth(32)
+      .setVisible(this.wickHudVisible);
+
+    return { container, sectText };
+  }
+
+  private flashWickById(wickId: string): void {
+    for (let i = 0; i < this.lastWicksSnapshot.length && i < this.wickSlots.length; i++) {
+      if (this.lastWicksSnapshot[i].id === wickId) {
+        this.wickSlots[i].flashTimer = 0.45;
+      }
+    }
+  }
+
+  private updateWickBarHud(wicks: readonly WickState[], dt: number): void {
+    this.lastWicksSnapshot = wicks;
+    if (!this.wickHudVisible) return;
+
+    const sectCounts: Record<SectType, number> = {
+      ember: 0,
+      frost: 0,
+      thunder: 0,
+      shadow: 0,
+      misc: 0,
+    };
+
+    for (let i = 0; i < MAX_WICK_SLOTS; i++) {
+      const slot = this.wickSlots[i];
+      if (slot.flashTimer > 0) {
+        slot.flashTimer = Math.max(0, slot.flashTimer - dt);
+      }
+
+      const wick = i < wicks.length ? wicks[i] : null;
+      if (wick) {
+        sectCounts[wick.sect] += 1;
+        if (wick.secondarySect) {
+          sectCounts[wick.secondarySect] += 1;
+        }
+      }
+
+      const flashing = slot.flashTimer > 0;
+      const key = wick
+        ? `${wick.id}|${wick.stacks}|${flashing ? 1 : 0}`
+        : `empty|${i}|${flashing ? 1 : 0}`;
+
+      if (key !== slot.lastKey) {
+        slot.lastKey = key;
+        const bg = slot.bg;
+        bg.clear();
+
+        bg.fillStyle(PALETTE.nightInk, wick ? 0.9 : 0.72);
+        bg.fillRoundedRect(slot.x, slot.y, slot.w, slot.h, 6);
+
+        if (wick) {
+          const accent = SECT_COLORS[wick.sect];
+          bg.fillStyle(accent, 0.95);
+          bg.fillRoundedRect(slot.x + 2, slot.y + 2, slot.w - 4, 4, 2);
+          if (wick.secondarySect) {
+            bg.fillStyle(SECT_COLORS[wick.secondarySect], 0.95);
+            bg.fillRoundedRect(
+              slot.x + slot.w * 0.5,
+              slot.y + 2,
+              slot.w * 0.5 - 2,
+              4,
+              2,
+            );
+          }
+
+          const def = WICKS_BY_ID[wick.id];
+          const displayName = def ? def.name.slice(0, 3) : wick.id.slice(0, 4);
+          slot.nameText.setText(displayName).setColor(PALETTE_HEX.ricePaper);
+          const sectTag = wick.secondarySect
+            ? `${SECT_SHORT_LABEL[wick.sect]}·${SECT_SHORT_LABEL[wick.secondarySect]}`
+            : SECT_SHORT_LABEL[wick.sect];
+          const stackTag = wick.stacks > 0 ? ` ×${wick.stacks}` : '';
+          slot.metaText.setText(`${sectTag}${stackTag}`);
+        } else {
+          slot.nameText.setText(`${i + 1}`).setColor('#766A5C');
+          slot.metaText.setText('');
+        }
+
+        bg.lineStyle(
+          flashing ? 2.4 : 1.3,
+          flashing ? PALETTE.lanternWarm : PALETTE.ricePaper,
+          flashing ? 1.0 : wick ? 0.45 : 0.22,
+        );
+        bg.strokeRoundedRect(slot.x, slot.y, slot.w, slot.h, 6);
+      }
+    }
+
+    // Build compact Sect count summary (threshold progression 2 / 3 / 5)
+    const activeParts: string[] = [];
+    const order: readonly SectType[] = ['ember', 'frost', 'thunder', 'shadow', 'misc'];
+    for (let i = 0; i < order.length; i++) {
+      const s = order[i];
+      const count = sectCounts[s];
+      if (count > 0) {
+        const nextTier = count < 2 ? 2 : count < 3 ? 3 : 5;
+        activeParts.push(`${SECT_SHORT_LABEL[s]} ${count}/${nextTier}`);
+      }
+    }
+
+    const sectStr =
+      activeParts.length > 0
+        ? activeParts.slice(0, 3).join(' · ')
+        : `灯芯 ${wicks.length}/${MAX_WICK_SLOTS}`;
+
+    if (sectStr !== this.lastWickSectStr) {
+      this.lastWickSectStr = sectStr;
+      this.wickSectText
+        .setText(sectStr)
+        .setColor(activeParts.length > 0 ? PALETTE_HEX.lanternWarm : '#B8AC99');
+    }
+  }
+
+  // --- Interim Bottom-Center Fanned Hand & Cast Preview HUD ---
+
+  private initHandSlots(): void {
+    for (let i = 0; i < MAX_HAND_SLOTS; i++) {
+      const bg = this.scene.add.graphics();
+
+      const keyBadge = this.scene.add
+        .text(-HAND_CARD_W * 0.5 + 6, -HAND_CARD_H * 0.5 + 5, `${i + 1}`, {
+          fontFamily: FONT_MONO,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: '#6E6051',
+        })
+        .setOrigin(0, 0);
+
+      const elemLabel = this.scene.add
+        .text(0, -18, '', {
+          fontFamily: FONT_SERIF,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: PALETTE_HEX.inkBlack,
+        })
+        .setOrigin(0.5);
+
+      const rankLabel = this.scene.add
+        .text(0, 10, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '25px',
+          fontStyle: 'bold',
+          color: PALETTE_HEX.inkBlack,
+        })
+        .setOrigin(0.5);
+
+      const sealLabel = this.scene.add
+        .text(0, 32, '', {
+          fontFamily: FONT_SERIF,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: PALETTE_HEX.lanternWarm,
+        })
+        .setOrigin(0.5);
+
+      const container = this.scene.add
+        .container(0, 0, [bg, keyBadge, elemLabel, rankLabel, sealLabel])
+        .setScrollFactor(0)
+        .setDepth(33)
+        .setVisible(false);
+
+      this.handSlots.push({
+        container,
+        bg,
+        keyBadge,
+        elemLabel,
+        rankLabel,
+        sealLabel,
+        hitX: 0,
+        hitY: 0,
+        lastKey: '',
+      });
+    }
+  }
+
+  private updateHandHud(
+    snapshot: CombatSnapshot,
+    selectedIndices: readonly number[],
+    castPreview: ScoreBreakdown | null,
+  ): void {
+    if (!this.handHudVisible) return;
+
+    const { width, height } = this.scene.scale;
+    const cards = snapshot.cards;
+    const hand = cards.hand;
+    const count = Math.min(MAX_HAND_SLOTS, hand.length);
+    this.activeHandCount = count;
+
+    // 1. Live cast preview pill directly above the fanned hand
+    let previewStr: string;
+    let previewColor: string = PALETTE_HEX.ricePaper;
+    const onCd = cards.castCooldownRemaining > 0.01;
+
+    if (castPreview) {
+      const handName = HAND_BASE_STATS[castPreview.handType]?.name ?? castPreview.handType;
+      const fusionTag = castPreview.fusionType
+        ? `【${FUSION_META[castPreview.fusionType].name}】`
+        : '';
+      const suffix = onCd
+        ? ` · 冷却 ${cards.castCooldownRemaining.toFixed(1)}s`
+        : ' · [E / 右键施放]';
+      previewStr = `${handName}${fusionTag} · 筹码 ${castPreview.finalChips} × 倍率 ${castPreview.finalMult} ≈ ${castPreview.finalScore}${suffix}`;
+      previewColor = onCd
+        ? '#B8AC99'
+        : castPreview.fusionType
+          ? PALETTE_HEX.lanternWarm
+          : PREVIEW_DARK_ELEMENT_HEX[castPreview.primaryElement];
+    } else if (count > 0) {
+      previewStr = onCd
+        ? `施放冷却 ${cards.castCooldownRemaining.toFixed(1)}s · 按 1–${count} 预选符牌`
+        : `按 1–${count} 选牌（最多 5 张）· E / 右键施放法术`;
+      previewColor = PALETTE_HEX.ricePaper;
+    } else {
+      previewStr = '摸牌中…';
+      previewColor = '#B8AC99';
+    }
+
+    if (previewStr !== this.lastPreviewStr) {
+      this.lastPreviewStr = previewStr;
+      this.handPreviewText.setText(previewStr);
+      const pillW = Math.max(250, Math.min(640, this.handPreviewText.width + 28));
+      const pillX = width * 0.5 - pillW * 0.5;
+      const pillY = height - 160;
+      this.handPreviewBg.clear();
+      this.handPreviewBg.fillStyle(PALETTE.nightInk, 0.88);
+      this.handPreviewBg.fillRoundedRect(pillX, pillY, pillW, 26, 6);
+      this.handPreviewBg.lineStyle(1.3, PALETTE.ricePaper, 0.34);
+      this.handPreviewBg.strokeRoundedRect(pillX, pillY, pillW, 26, 6);
+    }
+    if (previewColor !== this.lastPreviewColor) {
+      this.lastPreviewColor = previewColor;
+      this.handPreviewText.setColor(previewColor);
+    }
+
+    // 2. Slim draw-progress bar & bottom-right deck/discard count
+    const metaG = this.handMetaGraphics;
+    metaG.clear();
+    const progW = 220;
+    const progX = width * 0.5 - progW * 0.5;
+    const progY = height - 10;
+    metaG.fillStyle(PALETTE.nightInk, 0.8);
+    metaG.fillRoundedRect(progX, progY, progW, 5, 2.5);
+    metaG.fillStyle(PALETTE.lanternWarm, 0.9);
+    metaG.fillRoundedRect(
+      progX + 1,
+      progY + 1,
+      (progW - 2) * clamp(cards.drawProgress, 0, 1),
+      3,
+      1.5,
+    );
+
+    const deckStr = `牌库 ${cards.drawPileCount} · 弃牌 ${cards.discardPileCount}`;
+    if (deckStr !== this.lastDeckStr) {
+      this.lastDeckStr = deckStr;
+      this.handDeckText.setText(deckStr);
+    }
+    const deckPillW = Math.max(128, this.handDeckText.width + 20);
+    metaG.fillStyle(PALETTE.nightInk, 0.78);
+    metaG.fillRoundedRect(width - 14 - deckPillW, height - 34, deckPillW, 24, 5);
+    metaG.lineStyle(1.1, PALETTE.ricePaper, 0.24);
+    metaG.strokeRoundedRect(width - 14 - deckPillW, height - 34, deckPillW, 24, 5);
+
+    // 3. Fanned Xuan-paper cards at bottom-center
+    const spacing = count > 6 ? 60 : 66;
+    const totalW = (count - 1) * spacing;
+    const centerX = width * 0.5;
+    const baseY = height - 60;
+
+    for (let i = 0; i < MAX_HAND_SLOTS; i++) {
+      const slot = this.handSlots[i];
+      if (i >= count) {
+        slot.container.setVisible(false);
+        slot.lastKey = '';
+        continue;
+      }
+
+      const card = hand[i];
+      const selected = selectedIndices.includes(i);
+      const offsetRatio = count > 1 ? (i / (count - 1)) * 2 - 1 : 0; // -1..1
+      const x = centerX - totalW * 0.5 + i * spacing;
+      const archY = Math.abs(offsetRatio) * Math.abs(offsetRatio) * 8;
+      const y = baseY + archY - (selected ? 18 : 0);
+      const rot = offsetRatio * 0.085;
+
+      slot.hitX = x;
+      slot.hitY = y;
+      slot.container
+        .setPosition(x, y)
+        .setRotation(rot)
+        .setDepth(selected ? 35 : 33)
+        .setVisible(true);
+
+      const renderKey = `${card.id}|${card.seal}|${selected ? 1 : 0}`;
+      if (renderKey !== slot.lastKey) {
+        slot.lastKey = renderKey;
+        const elemHex = ELEMENT_HEX[card.element];
+        const elemNum = ELEMENT_COLORS[card.element];
+        const badge = ELEMENT_BADGE[card.element];
+
+        const bg = slot.bg;
+        bg.clear();
+        // Drop shadow
+        bg.fillStyle(PALETTE.nightInk, 0.35);
+        bg.fillRoundedRect(
+          -HAND_CARD_W * 0.5 + 2,
+          -HAND_CARD_H * 0.5 + 3,
+          HAND_CARD_W,
+          HAND_CARD_H,
+          6,
+        );
+        // Xuan paper body
+        bg.fillStyle(selected ? 0xfaf5e8 : PALETTE.ricePaper, 0.98);
+        bg.fillRoundedRect(
+          -HAND_CARD_W * 0.5,
+          -HAND_CARD_H * 0.5,
+          HAND_CARD_W,
+          HAND_CARD_H,
+          6,
+        );
+        // Element accent top bar
+        bg.fillStyle(elemNum, 0.95);
+        bg.fillRoundedRect(
+          -HAND_CARD_W * 0.5 + 2,
+          -HAND_CARD_H * 0.5 + 2,
+          HAND_CARD_W - 4,
+          6,
+          3,
+        );
+        // Border (warm lantern highlight when selected, Ink Black otherwise)
+        bg.lineStyle(
+          selected ? 2.6 : 1.6,
+          selected ? PALETTE.lanternWarm : PALETTE.inkBlack,
+          0.95,
+        );
+        bg.strokeRoundedRect(
+          -HAND_CARD_W * 0.5,
+          -HAND_CARD_H * 0.5,
+          HAND_CARD_W,
+          HAND_CARD_H,
+          6,
+        );
+
+        slot.elemLabel.setText(`${badge.label}·${badge.glyph}`).setColor(elemHex);
+        slot.rankLabel.setText(`${card.rank}`).setColor(PALETTE_HEX.inkBlack);
+        slot.sealLabel.setText(SEAL_SHORT[card.seal]);
+      }
     }
   }
 
@@ -1871,8 +2934,8 @@ export class ArenaRenderer {
         .setColor(PALETTE_HEX.inkBlack);
       this.overlaySubtitle.setText('纸灯尚明，夜市开张');
       this.overlayStats.setText(
-        `本夜斩墨: ${snapshot.killsThisNight}   持有墨滴: ${snapshot.inkDrops}\n` +
-          `夜市利息: +${snapshot.lastInterestEarned} 墨滴`,
+        `本夜斩墨: ${snapshot.killsThisNight}   施放法术: ${snapshot.cards.castsThisNight}\n` +
+          `持有墨滴: ${snapshot.inkDrops}   夜市利息: +${snapshot.lastInterestEarned}`,
       );
       this.overlayHint.setText('按 Enter / Space 进入下一夜');
     } else if (snapshot.phase === 'victory') {
@@ -1881,14 +2944,16 @@ export class ArenaRenderer {
         .setColor(ELEMENT_HEX.thunder);
       this.overlaySubtitle.setText('墨海退散，灯火长存');
       this.overlayStats.setText(
-        `累计斩墨: ${snapshot.killsThisRun}   剩余墨滴: ${snapshot.inkDrops}`,
+        `累计斩墨: ${snapshot.killsThisRun}   施放法术: ${snapshot.cards.castsThisRun}\n` +
+          `剩余墨滴: ${snapshot.inkDrops}`,
       );
       this.overlayHint.setText('按 R / Enter 开启新一局');
     } else {
       this.overlayTitle.setText('灯火熄灭').setColor(ELEMENT_HEX.ember);
       this.overlaySubtitle.setText(`止步于第 ${snapshot.night} 夜`);
       this.overlayStats.setText(
-        `本局斩墨: ${snapshot.killsThisRun}   收集墨滴: ${snapshot.inkDrops}`,
+        `本局斩墨: ${snapshot.killsThisRun}   施放法术: ${snapshot.cards.castsThisRun}\n` +
+          `收集墨滴: ${snapshot.inkDrops}`,
       );
       this.overlayHint.setText('按 R / Enter 重新点亮纸灯');
     }

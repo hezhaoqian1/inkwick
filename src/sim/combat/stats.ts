@@ -13,7 +13,7 @@ export const HURT_INVULN_SEC = 0.4;
 export const HURT_FLASH_SEC = 0.32;
 export const DODGE_CAP = 0.65;
 
-export const SLASH_EFFECT_DURATION_SEC = 0.16;
+export const SLASH_EFFECT_DURATION_SEC = 0.22;
 export const NIGHT_1_DURATION_SEC = 45;
 export const INTEREST_DIVISOR = 25;
 export const MAX_INTEREST_PER_NIGHT = 5;

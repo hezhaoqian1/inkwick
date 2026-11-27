@@ -411,4 +411,207 @@ describe('ReplayRecorder, ReplayPlayer & Serialization', () => {
     expect(replaySim.getSnapshot()).toEqual(liveSnap);
     expect(replayEvents).toEqual(liveEvents);
   });
+
+  it('rejects duplicate entry ticks, out-of-range entry ticks, and non-monotonic/invalid nextNightTicks in parseReplay()', () => {
+    const base = {
+      version: 1,
+      seed: 'neg-validation-seed',
+      walkerId: 'lantern_bearer',
+      totalTicks: 100,
+      entries: [{ tick: 10, moveX: 1, moveY: 0 }],
+    };
+
+    // Duplicate entry ticks
+    expect(() =>
+      parseReplay(
+        JSON.stringify({
+          ...base,
+          entries: [
+            { tick: 10, moveX: 1, moveY: 0 },
+            { tick: 10, moveX: 0, moveY: 1 },
+          ],
+        }),
+      ),
+    ).toThrow(/Invalid replay entry tick/);
+
+    // Out-of-range entry.tick > totalTicks
+    expect(() =>
+      parseReplay(
+        JSON.stringify({
+          ...base,
+          totalTicks: 50,
+          entries: [{ tick: 51, moveX: 1, moveY: 0 }],
+        }),
+      ),
+    ).toThrow(/Invalid replay entry tick/);
+
+    // Non-monotonic nextNightTicks (decreasing)
+    expect(() =>
+      parseReplay(
+        JSON.stringify({
+          ...base,
+          nextNightTicks: [80, 40],
+        }),
+      ),
+    ).toThrow(/Invalid replay nextNightTicks/);
+
+    // Non-monotonic nextNightTicks (duplicate)
+    expect(() =>
+      parseReplay(
+        JSON.stringify({
+          ...base,
+          nextNightTicks: [50, 50],
+        }),
+      ),
+    ).toThrow(/Invalid replay nextNightTicks/);
+
+    // Out-of-range nextNightTicks > totalTicks
+    expect(() =>
+      parseReplay(
+        JSON.stringify({
+          ...base,
+          totalTicks: 100,
+          nextNightTicks: [101],
+        }),
+      ),
+    ).toThrow(/Invalid replay nextNightTicks/);
+
+    // Non-array, negative, and non-integer nextNightTicks
+    expect(() =>
+      parseReplay(JSON.stringify({ ...base, nextNightTicks: '50' })),
+    ).toThrow(/nextNightTicks must be an array/);
+    expect(() =>
+      parseReplay(JSON.stringify({ ...base, nextNightTicks: [-1] })),
+    ).toThrow(/Invalid replay nextNightTicks/);
+    expect(() =>
+      parseReplay(JSON.stringify({ ...base, nextNightTicks: [12.5] })),
+    ).toThrow(/Invalid replay nextNightTicks/);
+  });
+
+  it('round-trips multi-night recordNextNight() + shouldAdvanceNight() across Night 1 -> Night 2 with identical Night 2 stateHash', () => {
+    const seed = 'multi-night-replay-seed';
+    const walkerId = 'lantern_bearer' as const;
+    const simOpts = {
+      seed,
+      walkerId,
+      startingStats: { maxHp: 1000 },
+    };
+
+    const night2DurationTicks = 600; // 10 seconds of Night 2 combat
+    const dirs: ReadonlyArray<readonly [number, number]> = [
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+      [0, -1],
+    ];
+    const inputForTick = (tick: number): InputFrame => {
+      const [moveX, moveY] = dirs[Math.floor((tick - 1) / 60) % dirs.length];
+      return { moveX, moveY, dash: tick % 110 === 0 };
+    };
+
+    // 1) Live multi-night run: complete full Night 1 (2700 ticks) -> transition -> 600 ticks of Night 2
+    const liveSim = new CombatSim(simOpts);
+    const recorder = new ReplayRecorder(seed, walkerId);
+    const liveEvents: SimEvent[] = [...liveSim.events.drain()];
+
+    let tick = 0;
+    while (liveSim.getSnapshot().phase === 'combat' && tick < 3000) {
+      tick += 1;
+      const input = inputForTick(tick);
+      recorder.record(tick, input);
+      liveSim.step(input);
+      if (tick % 60 === 0) {
+        liveEvents.push(...liveSim.events.drain());
+      }
+    }
+    liveEvents.push(...liveSim.events.drain());
+
+    expect(liveSim.getSnapshot().phase).toBe('shop');
+    expect(liveSim.getSnapshot().night).toBe(1);
+    const transitionTick = liveSim.getSnapshot().tick;
+    expect(transitionTick).toBe(2700);
+    const liveNight1EndHash = liveSim.getStateHash();
+
+    // Record inter-night transition and advance live sim to Night 2
+    recorder.recordNextNight(transitionTick);
+    liveSim.startNextNight();
+    liveEvents.push(...liveSim.events.drain());
+
+    expect(liveSim.getSnapshot().night).toBe(2);
+    expect(liveSim.getSnapshot().phase).toBe('combat');
+    const liveNight2StartHash = liveSim.getStateHash();
+
+    // Run 600 ticks of Night 2
+    for (let i = 0; i < night2DurationTicks; i++) {
+      tick += 1;
+      const input = inputForTick(tick);
+      recorder.record(tick, input);
+      liveSim.step(input);
+      if (tick % 60 === 0) {
+        liveEvents.push(...liveSim.events.drain());
+      }
+    }
+    liveEvents.push(...liveSim.events.drain());
+
+    const liveNight2EndHash = liveSim.getStateHash();
+    const liveNight2Snap = liveSim.getSnapshot();
+    const recording = recorder.snapshot();
+
+    expect(recording.totalTicks).toBe(transitionTick + night2DurationTicks);
+    expect(recording.nextNightTicks).toEqual([transitionTick]);
+
+    // 2) Serialize -> Parse -> verify fromRecording() preserves nextNightTicks
+    const parsed = parseReplay(serializeReplay(recording));
+    expect(parsed).toEqual(recording);
+    expect(ReplayRecorder.fromRecording(parsed).snapshot()).toEqual(parsed);
+
+    // 3) Replay via ReplayPlayer on a brand-new CombatSim
+    const player = new ReplayPlayer(parsed);
+    const replaySim = new CombatSim(simOpts);
+    const replayEvents: SimEvent[] = [...replaySim.events.drain()];
+
+    let replayNight1EndHash = 0;
+    let replayNight2StartHash = 0;
+
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      const input = player.getInputForTick(t);
+      replaySim.step(input);
+
+      if (t % 60 === 0) {
+        replayEvents.push(...replaySim.events.drain());
+      }
+
+      if (t < transitionTick) {
+        expect(player.hasPendingNextNight(t)).toBe(false);
+        expect(player.shouldAdvanceNight(t)).toBe(false);
+      }
+
+      if (replaySim.getSnapshot().phase === 'shop') {
+        expect(player.hasPendingNextNight(t)).toBe(true);
+        replayNight1EndHash = replaySim.getStateHash();
+        expect(player.shouldAdvanceNight(t)).toBe(true);
+        // Consumed: second query at the same tick must return false
+        expect(player.shouldAdvanceNight(t)).toBe(false);
+
+        replaySim.startNextNight();
+        replayEvents.push(...replaySim.events.drain());
+        replayNight2StartHash = replaySim.getStateHash();
+      }
+    }
+    replayEvents.push(...replaySim.events.drain());
+
+    expect(player.isComplete(parsed.totalTicks)).toBe(true);
+    expect(replayNight1EndHash).toBe(liveNight1EndHash);
+    expect(replayNight2StartHash).toBe(liveNight2StartHash);
+    expect(replaySim.getSnapshot().night).toBe(2);
+    expect(replaySim.getStateHash()).toBe(liveNight2EndHash);
+    expect(replaySim.rng.getState()).toBe(liveSim.rng.getState());
+    expect(replaySim.getSnapshot()).toEqual(liveNight2Snap);
+    expect(replayEvents).toEqual(liveEvents);
+
+    // Rewinding before transitionTick restores nextNightCursor
+    player.getInputForTick(100);
+    expect(player.hasPendingNextNight(100)).toBe(false);
+    expect(player.hasPendingNextNight(transitionTick)).toBe(true);
+  });
 });

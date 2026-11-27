@@ -1,4 +1,4 @@
-import type { SimEvent } from '../sim/contracts';
+import type { ScoreBreakdown, SimEvent } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 
 /** Chinese pentatonic scale (D major pentatonic across 2 octaves) for rising chimes. */
@@ -72,6 +72,7 @@ export class SynthAudio {
     let sawHurt = false;
     let sawClear = false;
     let pickupCount = 0;
+    let spellCastBreakdown: ScoreBreakdown | null = null;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -98,6 +99,9 @@ export class SynthAudio {
         case 'night_cleared':
           sawClear = true;
           break;
+        case 'spell_cast':
+          spellCastBreakdown = ev.breakdown;
+          break;
         default:
           break;
       }
@@ -110,6 +114,7 @@ export class SynthAudio {
     if (pickupCount > 0) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (sawClear) this.playNightClear();
+    if (spellCastBreakdown) this.playSpellCast(spellCastBreakdown);
   }
 
   /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
@@ -407,6 +412,91 @@ export class SynthAudio {
       gain.connect(this.masterGain);
       osc.start(now);
       osc.stop(now + p.decay + 0.04);
+    }
+  }
+
+  /**
+   * Rising Chinese pentatonic guzheng/bell arpeggio (one step per score step, capped at 8)
+   * culminating in a resonant bass + bronze gong impact scaled to finalScore.
+   */
+  playSpellCast(breakdown: ScoreBreakdown): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    const rawSteps = breakdown.steps.length > 0 ? breakdown.steps.length : 3;
+    const noteCount = Math.max(2, Math.min(8, rawSteps));
+    const stepSpacing = 0.044;
+
+    // 1. Rising pentatonic guzheng pluck + bell shimmer
+    for (let i = 0; i < noteCount; i++) {
+      const t = now + i * stepSpacing;
+      const freq = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, i)];
+
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(freq * 4.2, t);
+      filter.frequency.exponentialRampToValueAtTime(freq * 1.4, t + 0.16);
+
+      const gain = ctx.createGain();
+      const noteAmp = 0.12 + (i / noteCount) * 0.08;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(noteAmp, t + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    }
+
+    // 2. Climax resonant gong + bass impact scaled to finalScore
+    const impactAt = now + noteCount * stepSpacing + 0.015;
+    const scoreMag = Math.min(1, Math.max(0.25, (Math.log10(Math.max(10, breakdown.finalScore)) - 0.8) / 2.4));
+    const isFusion = breakdown.fusionType !== null;
+
+    // Deep resonant strike
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(isFusion ? 165 : 146.83, impactAt);
+    sub.frequency.exponentialRampToValueAtTime(55, impactAt + 0.34);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, impactAt);
+    subGain.gain.linearRampToValueAtTime(0.26 + scoreMag * 0.16, impactAt + 0.01);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, impactAt + 0.42);
+
+    sub.connect(subGain);
+    subGain.connect(this.masterGain);
+    sub.start(impactAt);
+    sub.stop(impactAt + 0.45);
+
+    // Cast-bronze gong shimmering partials
+    const gongPartials = isFusion
+      ? [293.66, 295.4, 440.0, 587.33, 880.0]
+      : [293.66, 295.2, 587.33];
+    const decay = 0.48 + scoreMag * 0.48;
+
+    for (let p = 0; p < gongPartials.length; p++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(gongPartials[p], impactAt);
+
+      const g = ctx.createGain();
+      const amp = (0.14 / (p + 1)) * (0.7 + scoreMag * 0.5);
+      g.gain.setValueAtTime(0.0001, impactAt);
+      g.gain.linearRampToValueAtTime(amp, impactAt + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, impactAt + decay);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(impactAt);
+      osc.stop(impactAt + decay + 0.04);
     }
   }
 
