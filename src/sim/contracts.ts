@@ -23,18 +23,32 @@ export type ElementType = 'ember' | 'frost' | 'thunder' | 'shadow';
 
 export const ELEMENTS: readonly ElementType[] = ['ember', 'frost', 'thunder', 'shadow'] as const;
 
+export const PALETTE = {
+  ricePaper: 0xe9e1cf,
+  nightInk: 0x15120e,
+  inkBlack: 0x1a1714,
+  lanternWarm: 0xf2b35b,
+} as const;
+
+export const PALETTE_HEX = {
+  ricePaper: '#E9E1CF',
+  nightInk: '#15120E',
+  inkBlack: '#1A1714',
+  lanternWarm: '#F2B35B',
+} as const;
+
 export const ELEMENT_COLORS: Record<ElementType, number> = {
-  ember: 0xe04832,
-  frost: 0x3ba8b8,
-  thunder: 0xe5b83b,
-  shadow: 0x8a4fbf,
+  ember: 0xc8412d,
+  frost: 0x3e7c8c,
+  thunder: 0xd9a72b,
+  shadow: 0x6b4a8a,
 };
 
 export const ELEMENT_HEX: Record<ElementType, string> = {
-  ember: '#E04832',
-  frost: '#3BA8B8',
-  thunder: '#E5B83B',
-  shadow: '#8A4FBF',
+  ember: '#C8412D',
+  frost: '#3E7C8C',
+  thunder: '#D9A72B',
+  shadow: '#6B4A8A',
 };
 
 export type WaxSealType = 'none' | 'gold_wax' | 'cinnabar' | 'glaze' | 'ink_seal';
@@ -118,6 +132,23 @@ export interface ScoreStep {
   multAfter: number;
 }
 
+export interface SpellModifiers {
+  /** Multiplier applied against frozen enemies (e.g. 1.5 for 冰裂) */
+  frozenTargetDamageMult?: number;
+  /** Extra chain lightning jumps (e.g. +2 for 雷公徒) */
+  chainBonus?: number;
+  /** Additional burn duration in seconds */
+  burnDurationBonus?: number;
+  /** Additive crit chance bonus in [0, 1] for this cast */
+  critChanceBonus?: number;
+  /** Additive lifesteal fraction in [0, 1] for this cast */
+  lifestealBonus?: number;
+  /** AoE radius multiplier (1.0 = base) */
+  aoeRadiusMult?: number;
+  /** Bonus chips/damage scaling per chain jump (e.g. +10 for 雷鸣) */
+  chipsPerChain?: number;
+}
+
 export interface ScoreBreakdown {
   handType: HandType;
   playedCardIds: string[];
@@ -128,18 +159,29 @@ export interface ScoreBreakdown {
   finalMult: number;
   finalScore: number;
   /**
-   * Dominant element among played cards.
-   * Tie-break rule (including 50/50 fusions): first in canonical ELEMENTS order
-   * ('ember' > 'frost' > 'thunder' > 'shadow').
+   * Dominant element among scoring cards.
+   * Tie-break rule: highest rank-sum of that element among scoring cards,
+   * then leftmost selected card order.
    */
   primaryElement: ElementType;
+  /**
+   * Triggered when two distinct elements each have >= 2 cards among scoring cards
+   * (unique under MAX_CAST_CARDS = 5).
+   */
   fusionType: FusionType | null;
   steps: ScoreStep[];
   retriggerCount: number;
   shatteredCardIds: string[];
   returnedCardIds: string[];
+  /**
+   * Single-owner contract: CardEngine.cast() ONLY computes and reports bonusDrawCount
+   * without mutating the hand; CombatSim calls cardEngine.drawCards(bonusDrawCount, ...)
+   * and emits card_drawn / card_burned_out events.
+   */
   bonusDrawCount: number;
   inkDropDelta: number;
+  /** Optional combat-facing spell modifiers supplied by wicks/sects/walkers. */
+  spellModifiers?: SpellModifiers;
 }
 
 // --- Combat Entities & Stats ---
@@ -151,11 +193,15 @@ export interface ScoreBreakdown {
 export interface PlayerStats {
   /** Maximum health points (flat HP; baseline: 100) */
   maxHp: number;
-  /** Passive health regeneration in HP per second (flat/sec; baseline: 0) */
+  /** Passive health regeneration in HP per second (values <= 0 grant 0 regen without self-damage; baseline: 0) */
   hpRegen: number;
-  /** Flat damage reduction applied per hit, min 1 damage on hit (flat; baseline: 0) */
+  /**
+   * Armor rating with hyperbolic damage mitigation:
+   * armor >= 0 -> multiplier 15 / (15 + armor); armor < 0 -> 1 + min(1, |armor| / 15), min 1 dmg on hit.
+   * (baseline: 0)
+   */
   armor: number;
-  /** Dodge probability as fraction in [0, 0.75] (e.g. 0.15 = 15%; baseline: 0) */
+  /** Dodge probability as fraction capped at [0, 0.65] (e.g. 0.15 = 15%; baseline: 0) */
   dodge: number;
   /** Movement speed in pixels per second (px/s; baseline: 240) */
   moveSpeed: number;
@@ -259,7 +305,7 @@ export type SimEvent =
   | { type: 'player_damaged'; tick: number; amount: number; dodged: boolean; hpAfter: number }
   | { type: 'player_died'; tick: number; night: number }
   | { type: 'weapon_fired'; tick: number; weaponId: WeaponId; x: number; y: number; targetX: number; targetY: number }
-  | { type: 'damage_dealt'; tick: number; enemyId: number; x: number; y: number; amount: number; crit: boolean; element?: ElementType }
+  | { type: 'damage_dealt'; tick: number; enemyId: number; x: number; y: number; amount: number; crit: boolean; element?: ElementType; isSpell?: boolean }
   | { type: 'enemy_killed'; tick: number; enemyId: number; kind: EnemyId | BossId; x: number; y: number; elite: boolean }
   | { type: 'ink_collected'; tick: number; amount: number; totalInk: number }
   | { type: 'card_drawn'; tick: number; card: Card; handSize: number }
@@ -283,6 +329,17 @@ export interface CardCastContext {
   wicks: readonly WickState[];
   manualLevels: Readonly<ManualLevelMap>;
   frozenTargetCount: number;
+  /** Optional count of player dashes in recent window (e.g. for 步雷诀) */
+  dashesRecently?: number;
+  /** Optional accumulated thunder chain jumps in recent window/cast (e.g. for 雷鸣) */
+  thunderChainsContext?: number;
+}
+
+export interface CardCombatEventResult {
+  drawn: Card[];
+  burnedOut: Card[];
+  returnedCardIds: string[];
+  wickTriggers: { wickId: string; trigger: WickTrigger }[];
 }
 
 export interface CardEnginePort {
@@ -302,6 +359,25 @@ export interface CardEnginePort {
     drawn: Card[];
     burnedOut: Card[];
   };
-  /** Cast selected 0-based hand indices (1..MAX_CAST_CARDS); returns null if invalid or on cooldown */
+  /**
+   * Pure preview with zero side-effects (does NOT consume RNG or shatter glaze cards).
+   * Returns real-time ScoreBreakdown for bottom hand cast preview.
+   */
+  preview?(indices: readonly number[], ctx: CardCastContext): ScoreBreakdown | null;
+  /**
+   * Reset/reshuffle deck at the start of a night, clearing per-night counters and applying
+   * walker start-of-night draws (e.g. 寒江客 +2 frost cards, 无面伶 shadow draw weighting).
+   */
+  resetForNight?(night: number, walkerId: WalkerId, rng: Rng): { drawn: Card[] };
+  /**
+   * Process combat events (player_dashed, enemy_killed, damage_dealt crit, etc.) inside
+   * the card/wick engine so wicks like 夜行/拾遗/影随 stay encapsulated.
+   */
+  onCombatEvent?(event: SimEvent, handLimit: number, rng: Rng): CardCombatEventResult;
+  /**
+   * Cast selected 0-based hand indices (1..MAX_CAST_CARDS); returns null if invalid or on cooldown.
+   * Single-owner draw contract: do NOT execute bonusDrawCount internally; report it in
+   * ScoreBreakdown.bonusDrawCount so CombatSim performs the draws and emits events once.
+   */
   cast(indices: readonly number[], ctx: CardCastContext, rng: Rng): ScoreBreakdown | null;
 }

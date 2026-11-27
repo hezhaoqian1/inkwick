@@ -105,4 +105,44 @@ describe('sim/core scaffold', () => {
     bus.emit({ type: 'player_dashed', tick: 3, x: 0, y: 0, dirX: 1, dirY: 0 });
     expect(seen).toHaveLength(5);
   });
+
+  it('guards against cyclic infinite-emit loops via maxDispatchPerCycle and recovers cleanly', () => {
+    const bus = new SimEventBus(64, 16);
+    let cycleCalls = 0;
+
+    const unsubCyclic = bus.on('wick_triggered', (e) => {
+      cycleCalls += 1;
+      bus.emit({
+        type: 'wick_triggered',
+        tick: e.tick,
+        wickId: e.wickId,
+        trigger: e.trigger,
+      });
+    });
+
+    expect(() =>
+      bus.emit({
+        type: 'wick_triggered',
+        tick: 1,
+        wickId: 'loop_wick',
+        trigger: 'on_dash',
+      }),
+    ).toThrow(/maxDispatchPerCycle \(16\)/);
+
+    // Exactly 16 events were dispatched before the 17th tripped the guard
+    expect(cycleCalls).toBe(16);
+
+    // Unsubscribe the runaway listener and verify the bus recovered cleanly (dispatching=false, queue cleared)
+    unsubCyclic();
+    bus.clear();
+
+    const recovered: number[] = [];
+    bus.on('player_dashed', (e) => recovered.push(e.tick));
+    bus.emit({ type: 'player_dashed', tick: 99, x: 10, y: 20, dirX: 1, dirY: 0 });
+
+    expect(recovered).toEqual([99]);
+    const drained = bus.drain();
+    expect(drained).toHaveLength(1);
+    expect(drained[0].type).toBe('player_dashed');
+  });
 });
