@@ -825,8 +825,9 @@ export class CodexModalUI {
 
       card.append(head, tags, shortEl, descEl);
 
-      if (!item.unlocked && wick.unlockCondition) {
-        const lockNote = createEl(doc, 'div', undefined, `解锁条件：${wick.unlockCondition}`);
+      if (!item.unlocked) {
+        const hint = wick.unlockCondition ?? '首次触发元素融合解锁';
+        const lockNote = createEl(doc, 'div', undefined, `解锁条件：${hint}`);
         lockNote.style.fontSize = '10px';
         lockNote.style.color = '#F2B35B';
         card.appendChild(lockNote);

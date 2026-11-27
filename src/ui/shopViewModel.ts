@@ -23,6 +23,7 @@ import {
   getAddCardPrice,
   getApplySealPrice,
   getIncineratePrice,
+  getWeaponSellRefund,
   tryAddOrMergeWeapon,
 } from '../sim/shop/shopEngine';
 import type {
@@ -93,13 +94,6 @@ export function computeHyperbolicArmorReduction(armor: number): number {
   return armor / (15 + armor);
 }
 
-const WEAPON_TIER_PRICE_MULT: Readonly<Record<WeaponTier, number>> = {
-  1: 1,
-  2: 2,
-  3: 3.6,
-  4: 6,
-};
-
 /** 计算单个已装备灯芯卖出返还墨滴与展示文案（临时灯芯恒返 0 墨） */
 export function computeWickSellRefund(
   wick: { readonly id: string; readonly temporary?: boolean },
@@ -113,14 +107,12 @@ export function computeWickSellRefund(
   return { refund, label: `卖出 +${refund} 墨` };
 }
 
-/** 计算单个已装备武器卖出返还墨滴（对齐 shopEngine.sellWeapon 公式） */
+/** 计算单个已装备武器卖出返还墨滴（直接复用 shopEngine.getWeaponSellRefund 单一真相源） */
 export function computeWeaponSellRefund(
   weapon: Pick<WeaponInstance, 'id' | 'tier'>,
   weaponCatalog: readonly ShopWeaponEntry[] = SHOP_WEAPON_CATALOG,
 ): { readonly refund: number; readonly label: string } {
-  const def = weaponCatalog.find((w) => w.id === weapon.id);
-  const basePrice = def?.basePrice ?? 12;
-  const refund = Math.max(1, Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[weapon.tier] * 0.5));
+  const refund = getWeaponSellRefund(weapon.id, weapon.tier, weaponCatalog);
   return { refund, label: `卖+${refund}墨` };
 }
 

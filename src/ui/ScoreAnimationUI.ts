@@ -78,6 +78,8 @@ export class ScoreAnimationUI {
     options: {
       readonly equippedWicks?: readonly WickState[];
       readonly anchor?: ScoreAnchorPoint;
+      /** 'above' 弹在锚点上方（战斗玩家头顶）；'below' 弹在锚点下方（如沙盒灯芯栏正下方） */
+      readonly placement?: 'above' | 'below';
       readonly callbacks?: ScoreAnimationCallbacks;
       /** 最终印章停留后自动淡出时间（毫秒，默认 780ms） */
       readonly holdAfterBurstMs?: number;
@@ -99,14 +101,21 @@ export class ScoreAnimationUI {
     const win = doc.defaultView;
     this.clearTimers();
 
+    this.stageEl.classList.remove('is-anchored', 'is-anchored-below');
     if (options.anchor && win) {
       const clampedX = Math.max(170, Math.min(win.innerWidth - 170, options.anchor.x));
-      const clampedY = Math.max(210, Math.min(win.innerHeight - 230, options.anchor.y - 34));
-      this.stageEl.classList.add('is-anchored');
-      this.stageEl.style.left = `${Math.round(clampedX)}px`;
-      this.stageEl.style.top = `${Math.round(clampedY)}px`;
+      if (options.placement === 'below') {
+        const clampedY = Math.max(120, Math.min(win.innerHeight - 190, options.anchor.y));
+        this.stageEl.classList.add('is-anchored-below');
+        this.stageEl.style.left = `${Math.round(clampedX)}px`;
+        this.stageEl.style.top = `${Math.round(clampedY)}px`;
+      } else {
+        const clampedY = Math.max(210, Math.min(win.innerHeight - 230, options.anchor.y - 34));
+        this.stageEl.classList.add('is-anchored');
+        this.stageEl.style.left = `${Math.round(clampedX)}px`;
+        this.stageEl.style.top = `${Math.round(clampedY)}px`;
+      }
     } else {
-      this.stageEl.classList.remove('is-anchored');
       this.stageEl.style.left = '50%';
       this.stageEl.style.top = '132px';
     }

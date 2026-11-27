@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
+import { INITIAL_UNLOCKED_WICKS } from '../../src/sim/meta';
 import {
   buildElementAndFusionCodex,
   buildHandCodexEntries,
@@ -76,12 +77,15 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     const searchRes = filterWickCodexEntries({ query: '蒸汽爆' });
     expect(searchRes.entries.map((e) => e.wick.id)).toContain('wick_dual_ember_frost');
 
-    // 解锁集合为空时，仅带 unlockCondition 的 5 个绝品灯芯显示未解锁，其余 35 个默认已解锁
-    const lockedRes = filterWickCodexEntries({ unlockedWickIds: new Set<string>() });
-    expect(lockedRes.unlockedTotal).toBe(35);
-    const lotus = lockedRes.entries.find((e) => e.wick.id === 'wick_crimson_lotus')!;
+    // 传入 INITIAL_UNLOCKED_WICKS 时，直接按 unlockedSet.has(wick.id) 精确对齐 32/40！
+    const initialPoolRes = filterWickCodexEntries({
+      unlockedWickIds: new Set(INITIAL_UNLOCKED_WICKS),
+    });
+    expect(initialPoolRes.unlockedTotal).toBe(INITIAL_UNLOCKED_WICKS.length);
+    expect(initialPoolRes.unlockedTotal).toBe(32);
+    const lotus = initialPoolRes.entries.find((e) => e.wick.id === 'wick_crimson_lotus')!;
     expect(lotus.unlocked).toBe(false);
-    const ember = lockedRes.entries.find((e) => e.wick.id === 'wick_remnant_ember')!;
+    const ember = initialPoolRes.entries.find((e) => e.wick.id === 'wick_remnant_ember')!;
     expect(ember.unlocked).toBe(true);
   });
 });

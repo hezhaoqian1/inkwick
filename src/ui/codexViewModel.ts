@@ -251,7 +251,7 @@ export function filterWickCodexEntries(options: {
   const unlockedSet = options.unlockedWickIds;
 
   const isWickUnlocked = (wick: WickDefinition): boolean => {
-    if (!wick.unlockCondition || !unlockedSet) return true;
+    if (!unlockedSet) return true;
     return unlockedSet.has(wick.id);
   };
 
