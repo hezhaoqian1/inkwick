@@ -12,6 +12,7 @@ import {
   DEFAULT_MAX_HAND_SIZE,
   drawCards,
   duplicateCardInDeck,
+  dyeCardElement,
   getActiveDeckSize,
   incinerateCardFromDeck,
   INK_SEAL_BURST_CHIPS,
@@ -19,6 +20,7 @@ import {
   removeCardsFromDeck,
   shuffleCards,
   stepDeckTimers,
+  tuneCardRank,
 } from '../../src/sim/cards';
 import type {
   Card,
@@ -775,5 +777,50 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
       frozenTargetCount: 0,
     });
     expect(previewWithHandPlus!.bonusDrawCount).toBe(1);
+  });
+
+  it('M2 牌组雕琢纯函数：dyeCardElement 染色、tuneCardRank 调点、duplicateCardInDeck 保留蜡封且全不可变', () => {
+    const initial = createInitialDeck();
+    const sealed = applySealToCard(initial, 'card_ember_1', 'glaze').deck;
+    const snapBefore = JSON.stringify(sealed);
+
+    // 1. dyeCardElement：合法染色保留点数/ID/蜡封；找不到牌或染同色返回 null
+    const dyed = dyeCardElement(sealed, 'card_ember_1', 'frost');
+    expect(dyed).not.toBeNull();
+    const dyedCard = dyed!.find((c) => c.id === 'card_ember_1')!;
+    expect(dyedCard).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 1,
+      seal: 'glaze',
+    });
+    expect(dyeCardElement(sealed, 'card_ember_1', 'ember')).toBeNull();
+    expect(dyeCardElement(sealed, 'nonexistent_card', 'thunder')).toBeNull();
+
+    // 2. tuneCardRank：+1 / -1 保留元素/ID/蜡封；越界 (1-1=0 / 10+1=11) 或找不着返回 null
+    const tunedUp = tuneCardRank(dyed!, 'card_ember_1', 1);
+    expect(tunedUp).not.toBeNull();
+    expect(tunedUp!.find((c) => c.id === 'card_ember_1')).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 2,
+      seal: 'glaze',
+    });
+    const tunedBack = tuneCardRank(tunedUp!, 'card_ember_1', -1);
+    expect(tunedBack!.find((c) => c.id === 'card_ember_1')!.rank).toBe(1);
+    expect(tuneCardRank(dyed!, 'card_ember_1', -1)).toBeNull();
+    expect(tuneCardRank(sealed, 'card_ember_10', 1)).toBeNull();
+    expect(tuneCardRank(sealed, 'nonexistent_card', 1)).toBeNull();
+
+    // 3. duplicateCardInDeck：保留原牌元素/点数/蜡封并生成唯一 ID
+    const dup = duplicateCardInDeck(tunedUp!, 'card_ember_1');
+    expect(dup.deck).toHaveLength(tunedUp!.length + 1);
+    expect(dup.duplicatedCard.id).not.toBe('card_ember_1');
+    expect(dup.duplicatedCard.element).toBe('frost');
+    expect(dup.duplicatedCard.rank).toBe(2);
+    expect(dup.duplicatedCard.seal).toBe('glaze');
+
+    // 原牌组严格不可变
+    expect(JSON.stringify(sealed)).toBe(snapBefore);
   });
 });

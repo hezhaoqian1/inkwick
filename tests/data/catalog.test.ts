@@ -187,13 +187,18 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMult: 1.25,
     });
 
-    // 泼墨全收 rare/30/+0.4s CD
+    // 泼墨全收 rare/30/+0.25s CD + 散牌 ×1.8
     const allInInk = WICKS_BY_ID.wick_all_in_ink!;
     expect(allInInk.rarity).toBe('rare');
     expect(allInInk.price).toBe(30);
     expect(allInInk.ruleModifiers).toMatchObject({
       allCardsScore: true,
-      castCooldownDelta: 0.4,
+      castCooldownDelta: 0.25,
+    });
+    expect(allInInk.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['high_card'] },
+      mulMult: 1.8,
     });
 
     // 空壳灯 +0.60x per empty slot
@@ -203,9 +208,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMultStep: 0.6,
     });
 
-    // 剪灯煞 奇/偶/Boss 互斥
+    // 剪灯煞 奇/偶/Boss 互斥 + 独立三条系 ×1.45
     const bossShears = WICKS_BY_ID.wick_boss_shears!;
-    expect(bossShears.scoringRules).toHaveLength(3);
+    expect(bossShears.scoringRules).toHaveLength(4);
     expect(bossShears.scoringRules?.[0]?.condition).toEqual({
       isBossNight: false,
       nightParity: 'odd',
@@ -218,10 +223,86 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       condition: { isBossNight: true },
       mulMult: 2,
     });
+    expect(bossShears.scoringRules?.[3]).toMatchObject({
+      phase: 'on_score',
+      condition: {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+      },
+      mulMult: 1.45,
+    });
 
-    // 双响绑定 pair/two_pair
+    // 双响 M2：两对/葫芦 extraCasts=1，对子 +5 倍
     const doubleEcho = WICKS_BY_ID.wick_double_echo!;
-    expect(doubleEcho.scoringRules?.[0]?.condition?.handTypes).toEqual(['pair', 'two_pair']);
+    expect(doubleEcho.scoringRules).toHaveLength(2);
+    expect(doubleEcho.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['two_pair', 'full_house'] },
+      extraCasts: 1,
+    });
+    expect(doubleEcho.scoringRules?.[1]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['pair'] },
+      addMult: 5,
+    });
+
+    // 断桥雪 4张成同素 +40筹 ×1.35；冰裂额外同素 +4倍
+    const snowBridge = WICKS_BY_ID.wick_snow_bridge!;
+    expect(snowBridge.ruleModifiers?.flushMinCards).toBe(4);
+    expect(snowBridge.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['flush', 'straight_flush'] },
+      addChips: 40,
+      mulMult: 1.35,
+    });
+    expect(iceCrack.scoringRules?.[1]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['flush', 'straight_flush'] },
+      addMult: 4,
+    });
+
+    // 步雷诀 4张成顺 (uncommon 20 墨) + 冲刺加成
+    const stepLightning = WICKS_BY_ID.wick_step_lightning!;
+    expect(stepLightning.rarity).toBe('uncommon');
+    expect(stepLightning.price).toBe(20);
+    expect(stepLightning.ruleModifiers?.straightMinCards).toBe(4);
+    expect(stepLightning.scoringRules?.[0]).toMatchObject({
+      condition: { minDashesRecently: 1 },
+      addChips: 45,
+      addMult: 4,
+    });
+
+    // 暗针 & 纸面具追加三条系加成
+    const ghostNeedle = WICKS_BY_ID.wick_ghost_needle!;
+    expect(ghostNeedle.scoringRules?.[1]).toMatchObject({
+      phase: 'on_score',
+      condition: {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+      },
+      addChips: 35,
+    });
+    const paperMask = WICKS_BY_ID.wick_paper_mask!;
+    expect(paperMask.scoringRules?.[2]).toMatchObject({
+      phase: 'on_score',
+      condition: {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+      },
+      addMult: 5,
+      spellModifier: { critChanceBonus: 0.12 },
+    });
+
+    // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +25筹+3倍 + 散牌伴弃>=2 ×1.5
+    const ashKiln = WICKS_BY_ID.wick_ash_kiln!;
+    expect(ashKiln.scoringRules).toHaveLength(3);
+    expect(ashKiln.scoringRules?.[1]?.dynamic).toEqual({
+      kind: 'per_non_scoring_card',
+      addChips: 25,
+      addMult: 3,
+    });
+    expect(ashKiln.scoringRules?.[2]).toMatchObject({
+      phase: 'on_score',
+      condition: { handTypes: ['high_card'], minNonScoringCards: 2 },
+      mulMult: 1.5,
+    });
 
     // 青瓷脆蒙特卡洛定调：单张琉璃牌 ×1.15、价格 24 墨（压制 3+3 玻璃大炮终局防溢出）
     const celadonGlaze = WICKS_BY_ID.wick_celadon_glaze!;
@@ -233,7 +314,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
   });
 
-  it('defines 5 sects locked at 2/3/5 tiers aligned with ART_UI_DIRECTION palette and non-colliding labels', () => {
+  it('defines 5 sects locked at 2/3/5 tiers aligned with ART_UI_DIRECTION palette and M2 handTypeBonus specializations', () => {
     expect(INK_PALETTE.xuanPaper).toBe('#E9E1CF');
     expect(INK_PALETTE.nightInk).toBe('#15120E');
     expect(INK_PALETTE.inkBlack).toBe('#1A1714');
@@ -259,48 +340,116 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
 
     for (const sect of Object.values(SECTS)) {
       expect(sect.tiers.map((t) => t.requiredCount)).toEqual([2, 3, 5]);
+      for (const tier of sect.tiers) {
+        expect(tier.handTypeBonus).toBeDefined();
+      }
     }
+
+    expect(SECTS.ember.tiers.map((t) => t.handTypeBonus)).toEqual([
+      { handTypes: ['high_card', 'two_pair'], addMult: 4, addChipsPerNonScoringCard: 15 },
+      { handTypes: ['high_card', 'two_pair'], addMult: 10, addChipsPerNonScoringCard: 15 },
+      { handTypes: ['high_card', 'two_pair'], addMult: 20, addChipsPerNonScoringCard: 15 },
+    ]);
+    expect(SECTS.frost.tiers.map((t) => t.handTypeBonus)).toEqual([
+      { handTypes: ['flush', 'straight_flush'], mulMult: 1.2 },
+      { handTypes: ['flush', 'straight_flush'], mulMult: 1.35 },
+      { handTypes: ['flush', 'straight_flush'], mulMult: 1.5 },
+    ]);
+    expect(SECTS.thunder.tiers.map((t) => t.handTypeBonus)).toEqual([
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.25 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.4 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.6 },
+    ]);
+    expect(SECTS.shadow.tiers.map((t) => t.handTypeBonus)).toEqual([
+      {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        mulMult: 1.25,
+      },
+      {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        mulMult: 1.4,
+      },
+      {
+        handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        mulMult: 1.6,
+      },
+    ]);
+    expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.15 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.3 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.45 },
+    ]);
   });
 
-  it('aligns all 10 hands with contracts.HAND_TYPES_ASCENDING and docs/BALANCE.md v0.1 anchors', () => {
+  it('keeps all 10 hands Lv.1 base stats unchanged while enforcing M2 differentiated manual growth slopes', () => {
     for (const handType of HAND_TYPES_ASCENDING) {
       expect(HAND_BASE_STATS[handType].handType).toBe(handType);
     }
     expect(HAND_BASE_STATS.high_card).toMatchObject({
       baseChips: 8,
       baseMult: 1,
-      chipsPerLevel: 12,
-      multPerLevel: 1,
+      chipsPerLevel: 15,
+      multPerLevel: 2,
     });
     expect(HAND_BASE_STATS.pair).toMatchObject({
       baseChips: 16,
       baseMult: 2,
-      chipsPerLevel: 16,
+      chipsPerLevel: 14,
       multPerLevel: 1,
+    });
+    expect(HAND_BASE_STATS.two_pair).toMatchObject({
+      baseChips: 26,
+      baseMult: 3,
+      chipsPerLevel: 28,
+      multPerLevel: 3,
+    });
+    expect(HAND_BASE_STATS.three_of_a_kind).toMatchObject({
+      baseChips: 34,
+      baseMult: 3,
+      chipsPerLevel: 30,
+      multPerLevel: 3,
     });
     expect(HAND_BASE_STATS.flush).toMatchObject({
       baseChips: 38,
       baseMult: 4,
-      chipsPerLevel: 18,
-      multPerLevel: 2,
+      chipsPerLevel: 32,
+      multPerLevel: 3,
     });
     expect(HAND_BASE_STATS.straight).toMatchObject({
       baseChips: 48,
       baseMult: 5,
-      chipsPerLevel: 28,
-      multPerLevel: 3,
+      chipsPerLevel: 38,
+      multPerLevel: 4,
+    });
+    expect(HAND_BASE_STATS.full_house).toMatchObject({
+      baseChips: 62,
+      baseMult: 6,
+      chipsPerLevel: 40,
+      multPerLevel: 4,
+    });
+    expect(HAND_BASE_STATS.four_of_a_kind).toMatchObject({
+      baseChips: 78,
+      baseMult: 8,
+      chipsPerLevel: 45,
+      multPerLevel: 5,
+    });
+    expect(HAND_BASE_STATS.straight_flush).toMatchObject({
+      baseChips: 105,
+      baseMult: 10,
+      chipsPerLevel: 55,
+      multPerLevel: 6,
+    });
+    expect(HAND_BASE_STATS.five_of_a_kind).toMatchObject({
+      baseChips: 125,
+      baseMult: 12,
+      chipsPerLevel: 60,
+      multPerLevel: 7,
     });
     expect(HAND_BASE_STATS.straight.baseChips).toBeGreaterThan(HAND_BASE_STATS.flush.baseChips);
     expect(HAND_BASE_STATS.straight.baseMult).toBeGreaterThan(HAND_BASE_STATS.flush.baseMult);
     expect(HAND_BASE_STATS.straight.chipsPerLevel).toBeGreaterThan(
       HAND_BASE_STATS.flush.chipsPerLevel,
     );
-    expect(HAND_BASE_STATS.five_of_a_kind).toMatchObject({
-      baseChips: 125,
-      baseMult: 12,
-      chipsPerLevel: 50,
-      multPerLevel: 6,
-    });
   });
 
   it('defines 4 elements, 6 fusions (using thunder_shadow), and symmetric resolveFusionType', () => {
@@ -392,6 +541,18 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       incinerateIncrement: 6,
       incineratePerNightLimit: 1,
       minDeckSize: 15,
+      dyeBasePrice: 12,
+      dyeIncrement: 4,
+      dyePerNightLimit: 1,
+      tuneBasePrice: 10,
+      tuneIncrement: 3,
+      tunePerNightLimit: 1,
+      duplicateBasePrice: 18,
+      duplicateIncrement: 6,
+      duplicatePerNightLimit: 1,
+      maxDeckSize: 52,
+      maxCopiesPerRankElement: 6,
+      manualPackPrice: 16,
     });
 
     expect(calculateShopInterest(0)).toBe(0);

@@ -14,6 +14,7 @@ import {
   ScoringContext,
   ScoringResult,
   SECT_IDS,
+  SectHandTypeBonus,
   SectType,
   SpellModifierPatch,
   WickCondition,
@@ -47,18 +48,18 @@ export const INK_SEAL_BURST_CHIPS = 35;
 /** 墨封触发额外摸牌数 */
 export const INK_SEAL_BONUS_DRAWS = 1;
 
-/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐） */
+/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐；Lv.1 基值不变，M2 强化大牌成长斜率） */
 export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
-  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1 },
-  pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 16, multPerLevel: 1 },
-  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 22, multPerLevel: 2 },
-  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 24, multPerLevel: 2 },
-  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 18, multPerLevel: 2 },
-  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 28, multPerLevel: 3 },
-  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 30, multPerLevel: 3 },
-  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 35, multPerLevel: 4 },
-  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 45, multPerLevel: 5 },
-  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 50, multPerLevel: 6 },
+  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 15, multPerLevel: 2 },
+  pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 14, multPerLevel: 1 },
+  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 28, multPerLevel: 3 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3 },
+  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3 },
+  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4 },
+  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5 },
+  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7 },
 };
 
 interface MutableSpellModifiers {
@@ -200,6 +201,7 @@ function countUniqueElements(cards: readonly Card[]): number {
 
 interface DerivedContextMetrics {
   readonly handSizeBeforeCast: number;
+  readonly nonScoringCardCount: number;
   readonly uniqueElementsInHand: number;
   readonly uniqueElementsScored: number;
   readonly nightNumber: number;
@@ -262,6 +264,7 @@ function deriveMetrics(
 
   return {
     handSizeBeforeCast,
+    nonScoringCardCount: evaluation.nonScoringCards.length,
     uniqueElementsInHand,
     uniqueElementsScored,
     nightNumber,
@@ -364,6 +367,11 @@ function matchesCondition(
   }
   if (condition.maxScoringCards !== undefined) {
     if (evaluation.scoringCards.length > condition.maxScoringCards) {
+      return false;
+    }
+  }
+  if (condition.minNonScoringCards !== undefined) {
+    if (evaluation.nonScoringCards.length < condition.minNonScoringCards) {
       return false;
     }
   }
@@ -517,7 +525,77 @@ function resolveDynamicScaling(
       const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
       return { deltaChips: 0, deltaMult, mulMult };
     }
+    case 'per_non_scoring_card': {
+      const units = metrics.nonScoringCardCount;
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * dynamic.addChips, dynamic.max)
+        : 0;
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * dynamic.addMult, dynamic.max)
+        : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+    }
   }
+}
+
+const HAND_TYPE_SHORT_ZH: Readonly<Record<HandType, string>> = {
+  high_card: '散牌',
+  pair: '对子',
+  two_pair: '两对',
+  three_of_a_kind: '三条',
+  straight: '顺子',
+  flush: '同素',
+  full_house: '葫芦',
+  four_of_a_kind: '四条',
+  straight_flush: '同素顺',
+  five_of_a_kind: '五条',
+};
+
+function matchesSectHandTypeBonus(
+  bonus: SectHandTypeBonus,
+  evaluation: HandEvaluation,
+): boolean {
+  if (
+    bonus.minNonScoringCards !== undefined &&
+    evaluation.nonScoringCards.length < bonus.minNonScoringCards
+  ) {
+    return false;
+  }
+
+  const hasHandTypes = bonus.handTypes.length > 0;
+  const matchesHandType = hasHandTypes && bonus.handTypes.includes(evaluation.handType);
+  const hasFusion = evaluation.fusionType !== null;
+
+  if (bonus.requiresFusion === true) {
+    // 杂家「两对/葫芦/双元融合」语义：指定牌型或任意双元融合均可命中；若 handTypes 为空则严格要求融合
+    return hasHandTypes ? matchesHandType || hasFusion : hasFusion;
+  }
+  if (bonus.requiresFusion === false) {
+    return (!hasHandTypes || matchesHandType) && !hasFusion;
+  }
+  return !hasHandTypes || matchesHandType;
+}
+
+function formatSectSpecialtySuffix(
+  bonus: SectHandTypeBonus,
+  evaluation: HandEvaluation,
+): string {
+  if (bonus.requiresFusion) {
+    return '融合专精';
+  }
+  if (bonus.minNonScoringCards !== undefined && bonus.minNonScoringCards > 0) {
+    return '祭牌专精';
+  }
+  if (bonus.handTypes.includes('flush') && !bonus.handTypes.includes('straight')) {
+    return '同素专精';
+  }
+  if (bonus.handTypes.includes('straight') && !bonus.handTypes.includes('flush')) {
+    return '顺子专精';
+  }
+  return `${HAND_TYPE_SHORT_ZH[evaluation.handType]}专精`;
 }
 
 /**
@@ -929,6 +1007,40 @@ export function scoreHand(
           chipsAfter: chips,
           multAfter: mult,
         });
+      }
+
+      // 门派招牌牌型专精加成（M2 构筑驱动牌型分化）
+      const handTypeBonus = bestTier.handTypeBonus;
+      if (handTypeBonus && matchesSectHandTypeBonus(handTypeBonus, evaluation)) {
+        const nonScoringCount = evaluation.nonScoringCards.length;
+        const specChips =
+          (handTypeBonus.addChips ?? 0) +
+          (handTypeBonus.addChipsPerNonScoringCard ?? 0) * nonScoringCount;
+        const specMult = handTypeBonus.addMult ?? 0;
+        const specMulMult = handTypeBonus.mulMult ?? 1;
+
+        if (specChips !== 0) {
+          chips += specChips;
+        }
+        if (specMult !== 0) {
+          mult += specMult;
+        }
+        if (specMulMult !== 1) {
+          mult *= specMulMult;
+        }
+
+        if (specChips !== 0 || specMult !== 0 || specMulMult !== 1) {
+          steps.push({
+            sourceType: 'sect',
+            sourceId: `${sectId}_specialty`,
+            label: `${sectDef.name}·${formatSectSpecialtySuffix(handTypeBonus, evaluation)}`,
+            ...(specChips !== 0 ? { chipsDelta: specChips } : {}),
+            ...(specMult !== 0 ? { multDelta: specMult } : {}),
+            ...(specMulMult !== 1 ? { xMult: specMulMult } : {}),
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
       }
     }
   }

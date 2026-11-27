@@ -156,6 +156,8 @@ export interface WickCondition {
   readonly scoringContainsElement?: ElementType;
   readonly minScoringCards?: number;
   readonly maxScoringCards?: number;
+  /** 本次打出中至少包含多少张伴随非成牌（nonScoringCards.length >= minNonScoringCards） */
+  readonly minNonScoringCards?: number;
   /** 施放前手牌张数上限 */
   readonly maxHandSizeBeforeCast?: number;
   readonly minHandSizeAfterCast?: number;
@@ -169,6 +171,9 @@ export interface WickCondition {
   readonly nightParity?: 'odd' | 'even';
   readonly isBossNight?: boolean;
 }
+
+/** 语义别名，兼容灯芯数据表命名约定 */
+export type WickTriggerCondition = WickCondition;
 
 export type WickDynamicScaling =
   | {
@@ -225,6 +230,13 @@ export type WickDynamicScaling =
       readonly kind: 'per_distinct_sect';
       readonly addMult?: number;
       readonly mulMultStep?: number;
+    }
+  | {
+      readonly kind: 'per_non_scoring_card';
+      readonly addChips?: number;
+      readonly addMult?: number;
+      readonly mulMultStep?: number;
+      readonly max?: number;
     };
 
 export interface SpellModifierPatch {
@@ -293,6 +305,16 @@ export interface WickDefinition {
   readonly unlockCondition?: string;
 }
 
+export interface SectHandTypeBonus {
+  readonly handTypes: readonly HandType[];
+  readonly requiresFusion?: boolean;
+  readonly minNonScoringCards?: number;
+  readonly addChips?: number;
+  readonly addChipsPerNonScoringCard?: number;
+  readonly addMult?: number;
+  readonly mulMult?: number;
+}
+
 export interface SectTierBonus {
   readonly requiredCount: number;
   readonly label: string;
@@ -301,6 +323,7 @@ export interface SectTierBonus {
   readonly addMult?: number;
   readonly mulMult?: number;
   readonly spellModifier?: SpellModifierPatch;
+  readonly handTypeBonus?: SectHandTypeBonus;
 }
 
 export interface SectDefinition {

@@ -46,6 +46,22 @@ export interface DeckServicePricing {
   readonly cardPackPickCount: number;
   /** 出售已有灯芯的墨滴返还比例 */
   readonly wickSellRefundRate: number;
+  /** M2 染墨（改元素）基础价、递增与单夜限次 */
+  readonly dyeBasePrice: number;
+  readonly dyeIncrement: number;
+  readonly dyePerNightLimit: number;
+  /** M2 调点（点数 ±1）基础价、递增与单夜限次 */
+  readonly tuneBasePrice: number;
+  readonly tuneIncrement: number;
+  readonly tunePerNightLimit: number;
+  /** M2 拓印（复制符牌）基础价、递增、单夜限次、牌库上限与同点同色上限 */
+  readonly duplicateBasePrice: number;
+  readonly duplicateIncrement: number;
+  readonly duplicatePerNightLimit: number;
+  readonly maxDeckSize: number;
+  readonly maxCopiesPerRankElement: number;
+  /** M2 秘籍卷轴包（3 选 1 升牌型诀谱）价格 */
+  readonly manualPackPrice: number;
 }
 
 /**
@@ -119,6 +135,18 @@ export const DECK_SERVICE_PRICING: DeckServicePricing = {
   cardPackOfferCount: 3,
   cardPackPickCount: 1,
   wickSellRefundRate: 0.5,
+  dyeBasePrice: 12,
+  dyeIncrement: 4,
+  dyePerNightLimit: 1,
+  tuneBasePrice: 10,
+  tuneIncrement: 3,
+  tunePerNightLimit: 1,
+  duplicateBasePrice: 18,
+  duplicateIncrement: 6,
+  duplicatePerNightLimit: 1,
+  maxDeckSize: 52,
+  maxCopiesPerRankElement: 6,
+  manualPackPrice: 16,
 };
 
 /** 稀有属性「并蒂」夜市与构筑规则常量（M0/M1 仅投放 6 个专属并蒂，随机并蒂词条暂关） */
