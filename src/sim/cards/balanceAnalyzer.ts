@@ -8,6 +8,8 @@
  * 3. M1 10 核心 & 全 40 灯芯单槽等效提升倍数（自动标出超模 >4.0× / 过弱 <1.08× 异常）
  * 4. 5 纯门 vs 3+3 (1 并蒂) vs 3+2+2 (2 并蒂) 第 20 夜终局防膨胀横评
  * 5. 牌局决策张力与参数矩阵扫描（起手牌数 × 摸牌间隔 × 手牌上限 × 3 策略 + 冷却/燃尽敏感性）
+ * 6. M2 构筑驱动牌型分化验收套件（5 构筑路线 × 10 夜含完整夜市闭环机器人蒙特卡洛）
+ * 7. 10 夜急躁型 vs 耐心型总伤拉差与前 3 夜存活探针（验证 `handPowerMult` 威能阶梯与保底 1 倍机制）
  */
 
 import { HAND_BASE_STATS } from '../../data/hands';
@@ -18,20 +20,43 @@ import {
   ELEMENTS,
   HAND_TYPES_ASCENDING,
   type Card,
+  type CardCastContext,
   type ElementType,
   type FusionType,
   type HandType,
   type ManualLevelMap,
+  type Rng,
   type WalkerId,
   type WaxSealType,
   type WickState,
 } from '../contracts';
 import { SeededRng } from '../core/rng';
-import { createCardEngine } from './cardEngine';
-import { createInitialDeck } from './deck';
+import { createCardEngine, DEFAULT_OPENING_DRAW_COUNT } from './cardEngine';
+import { createInitialDeck, DEFAULT_DRAW_INTERVAL, removeCardsFromDeck } from './deck';
 import { collectHandEvalOptions, evaluateHand } from './handEvaluator';
-import { scoreHand } from './scoring';
-import type { WickDefinition } from './types';
+import { resolveHandPowerMult, scoreHand } from './scoring';
+import type { HandEvalOptions, WickDefinition } from './types';
+import {
+  buyApplyWaxSeal,
+  buyDuplicateCard,
+  buyDyeCardElement,
+  buyIncinerateCard,
+  buyShelfItem,
+  buyTuneCardRank,
+  createInitialShopPlayer,
+  getCurrentRerollPrice,
+  openNightShop,
+  pickCardFromPack,
+  pickManualFromPack,
+  reorderWicks,
+  rerollShop,
+  sellWickInShop,
+  settleNightEndEconomy,
+  skipCardPack,
+  skipManualPack,
+  toggleLockSlot,
+} from '../shop/shopEngine';
+import type { ShopPlayerSnapshot, ShopShelfItem, ShopState } from '../shop/types';
 
 export type RhythmBotStrategy = 'fast_pair' | 'greedy_big' | 'balanced';
 
@@ -2062,7 +2087,13 @@ function scoreChoiceFast(
   }
 
   const stats = HAND_BASE_STATS[choice.handType];
-  const castScore = (stats.baseChips + rankSum) * stats.baseMult;
+  const powerMult = resolveHandPowerMult(
+    choice.handType,
+    choice.removeIndices.length,
+    stats.handPowerMult,
+  );
+  const effectiveMult = Math.max(1, stats.baseMult * powerMult);
+  const castScore = Math.round((stats.baseChips + rankSum) * effectiveMult);
 
   if (fusionElA && fusionElB) {
     const fusion = resolveFusionType(fusionElA, fusionElB)!;
@@ -2771,6 +2802,2811 @@ export function formatDecisionTensionMarkdown(report: DecisionTensionReport): st
         `| ${s.label} | ${p.avgCastsPerNight.toFixed(1)} / ${pct(p.burnoutRate)} / ${pct(p.bigHandRate)} / ${p.avgEffectiveDps.toFixed(1)} | ${w.avgCastsPerNight.toFixed(1)} / ${pct(w.burnoutRate)} / ${pct(w.bigHandRate)} / ${pct(w.fusionRate)} / ${w.avgEffectiveDps.toFixed(1)} | ${s.waitVsPairDamageRatio.toFixed(2)}× | ${s.waitVsPairBurnoutDelta >= 0 ? '+' : ''}${pct(s.waitVsPairBurnoutDelta)} |`,
       );
     }
+  }
+
+  return lines.join('\n');
+}
+
+// ============================================================================
+// 6. M2 构筑驱动牌型分化验收套件（5 构筑路线 × 10 夜完整夜市+战斗闭环）
+// ============================================================================
+
+export type BuildArchetypeId =
+  | 'frost_flush'
+  | 'thunder_straight'
+  | 'shadow_heavy_rank'
+  | 'ember_frost_fusion'
+  | 'ember_high_card_cycle';
+
+export interface BuildDifferentiationOptions {
+  /** 每条构筑路线模拟局数（默认 40；单测可传 20 控制耗时） */
+  readonly runsPerArchetype?: number;
+  /** 每局模拟夜数（默认 10） */
+  readonly nightsPerRun?: number;
+  /** 成型期起始夜（默认 6，即第 6–10 夜） */
+  readonly matureStartNight?: number;
+  /** 随机种子 */
+  readonly seed?: string | number;
+}
+
+export interface BuildArchetypeMetrics {
+  readonly id: BuildArchetypeId;
+  readonly name: string;
+  readonly walkerId: WalkerId;
+  readonly runsSimulated: number;
+  readonly fullRunHandDist: Readonly<Record<HandType, number>>;
+  readonly matureHandDist: Readonly<Record<HandType, number>>;
+  /** 成型期主力牌型占比（验收硬指标 >= 40%） */
+  readonly matureSignatureRate: number;
+  readonly signatureLabel: string;
+  readonly matureTopHandType: HandType;
+  readonly matureFusionRate: number;
+  readonly matureAvgPlayedCardsPerCast: number;
+  readonly matureAvgCastsPerNight: number;
+  readonly matureBurnoutRate: number;
+  /** 第 10 夜均单夜等效伤害（含 extraCasts 与 ELEMENT_META / FUSION_META 法术倍率） */
+  readonly night10AvgEffectiveDamage: number;
+  /** 相对 5 路线第 10 夜中位数伤害之比（健康区间 0.55×–1.85×） */
+  readonly night10RatioVsMedian: number;
+  /** 第 10 夜平均主力诀谱等级 */
+  readonly night10AvgSignatureManualLevel: number;
+  /** 第 10 夜平均成型牌组张数 */
+  readonly night10AvgDeckSize: number;
+  /** 第 10 夜最常装备的前 4 个灯芯 ID */
+  readonly topEquippedWickIds: readonly string[];
+  readonly passedSignatureGoal: boolean;
+}
+
+export interface BuildDifferentiationReport {
+  readonly seed: string | number;
+  readonly runsPerArchetype: number;
+  readonly nightsPerRun: number;
+  readonly matureStartNight: number;
+  readonly archetypes: readonly BuildArchetypeMetrics[];
+  readonly crossBuildFullRunHandDist: Readonly<Record<HandType, number>>;
+  readonly crossBuildMatureHandDist: Readonly<Record<HandType, number>>;
+  readonly maxCrossBuildFullRunShare: number;
+  readonly maxCrossBuildFullRunHandType: HandType;
+  readonly maxCrossBuildMatureShare: number;
+  readonly maxCrossBuildMatureHandType: HandType;
+  readonly night10MedianDamage: number;
+  readonly guardrails: {
+    readonly allArchetypesPassedSignature: boolean;
+    readonly noMonopolyFullRun: boolean;
+    readonly noMonopolyMature: boolean;
+    readonly healthyNight10PowerSpread: boolean;
+    readonly allPassed: boolean;
+    readonly failures: readonly string[];
+  };
+}
+
+interface BuildArchetypeBlueprint {
+  readonly id: BuildArchetypeId;
+  readonly name: string;
+  readonly walkerId: WalkerId;
+  readonly signatureLabel: string;
+  readonly signatureHandTypes: readonly HandType[];
+  readonly primaryManual: HandType;
+  readonly manualPriority: readonly HandType[];
+  /** 核心目标灯芯（按优先级降序，均经 WICKS_BY_ID 校验） */
+  readonly primaryWicks: readonly string[];
+  /** 次级过渡/补位灯芯 */
+  readonly secondaryWicks: readonly string[];
+  /** 互斥反协同灯芯对（避免买到互相抵消的组合，如燃灰窑与泼墨全收） */
+  readonly antiSynergyWickIds?: readonly string[];
+}
+
+export const BUILD_ARCHETYPE_BLUEPRINTS: readonly BuildArchetypeBlueprint[] = [
+  {
+    id: 'frost_flush',
+    name: '霜釉同素流',
+    walkerId: 'frost_wanderer',
+    signatureLabel: '同元素(含同素顺)',
+    signatureHandTypes: ['flush', 'straight_flush'],
+    primaryManual: 'flush',
+    manualPriority: ['flush', 'straight_flush', 'full_house', 'three_of_a_kind', 'two_pair'],
+    primaryWicks: [
+      'wick_snow_bridge',
+      'wick_winter_ink',
+      'wick_ice_crack',
+      'wick_frozen_sleeve',
+      'wick_eternal_rime',
+    ],
+    secondaryWicks: ['wick_celadon_glaze', 'wick_night_peddler', 'wick_miser_lamp'],
+  },
+  {
+    id: 'thunder_straight',
+    name: '惊雷顺子流',
+    walkerId: 'thunder_disciple',
+    signatureLabel: '顺子(含同素顺)',
+    signatureHandTypes: ['straight', 'straight_flush'],
+    primaryManual: 'straight',
+    manualPriority: ['straight', 'straight_flush', 'full_house', 'three_of_a_kind', 'two_pair'],
+    primaryWicks: [
+      'wick_step_lightning',
+      'wick_sky_bridge',
+      'wick_heaven_drum',
+      'wick_copper_bell',
+      'wick_quick_draw',
+    ],
+    secondaryWicks: ['wick_thunder_roar', 'wick_coil_lantern', 'wick_night_peddler'],
+  },
+  {
+    id: 'shadow_heavy_rank',
+    name: '影刻重牌流',
+    walkerId: 'faceless_actor',
+    signatureLabel: '三条/葫芦/四条/五条',
+    signatureHandTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+    primaryManual: 'three_of_a_kind',
+    manualPriority: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind', 'two_pair'],
+    primaryWicks: [
+      'wick_ghost_needle',
+      'wick_paper_mask',
+      'wick_boss_shears',
+      'wick_night_walker',
+      'wick_shadow_follow',
+    ],
+    secondaryWicks: ['wick_faceless_wick', 'wick_miser_lamp', 'wick_gleaner'],
+  },
+  {
+    id: 'ember_frost_fusion',
+    name: '并蒂融合两对流',
+    walkerId: 'lantern_bearer',
+    signatureLabel: '两对/葫芦 + 融合',
+    signatureHandTypes: ['two_pair', 'full_house'],
+    primaryManual: 'two_pair',
+    manualPriority: ['two_pair', 'full_house', 'three_of_a_kind', 'flush', 'pair'],
+    primaryWicks: [
+      'wick_dual_ember_frost',
+      'wick_double_echo',
+      'wick_remnant_ember',
+      'wick_winter_ink',
+      'wick_twin_channel',
+    ],
+    secondaryWicks: [
+      'wick_miser_lamp',
+      'wick_night_peddler',
+      'wick_frozen_sleeve',
+      'wick_cinnabar_furnace',
+      'wick_gleaner',
+    ],
+  },
+  {
+    id: 'ember_high_card_cycle',
+    name: '孤烛伴随换牌流',
+    walkerId: 'book_burner',
+    signatureLabel: '散牌(伴弃≥3.2张)',
+    signatureHandTypes: ['high_card'],
+    primaryManual: 'high_card',
+    manualPriority: ['high_card', 'two_pair', 'three_of_a_kind', 'full_house', 'pair'],
+    primaryWicks: [
+      'wick_ash_kiln',
+      'wick_remnant_ember',
+      'wick_cinnabar_furnace',
+      'wick_crimson_lotus',
+      'wick_scorch_seal',
+    ],
+    secondaryWicks: ['wick_snapped_string', 'wick_miser_lamp', 'wick_gleaner', 'wick_night_peddler'],
+    // 泼墨全收(allCardsScore=true)会清空 nonScoringCards，与燃灰窑/墨封伴随弃置路线互斥
+    antiSynergyWickIds: ['wick_all_in_ink'],
+  },
+];
+
+const WICK_SORT_ORDER_BY_CATEGORY: Readonly<Record<string, number>> = {
+  chips: 0,
+  add_mult: 1,
+  economy: 2,
+  scaling: 3,
+  rule_changer: 4,
+  conditional: 5,
+  mul_mult: 6,
+};
+
+function getBuildNightDurationSec(night: number): number {
+  if (night <= 1) return 45;
+  return Math.min(60, 45 + Math.floor((night - 1) * 0.8));
+}
+
+function getWickPriorityRank(blueprint: BuildArchetypeBlueprint, wickId: string): number {
+  const pIdx = blueprint.primaryWicks.indexOf(wickId);
+  if (pIdx !== -1) return pIdx;
+  const sIdx = blueprint.secondaryWicks.indexOf(wickId);
+  if (sIdx !== -1) return 20 + sIdx;
+  return 999;
+}
+
+/** 将玩家灯芯按 +筹码/+倍率靠左、×倍率靠右重排（调用真实 reorderWicks） */
+function optimizeWickOrder(player: ShopPlayerSnapshot): ShopPlayerSnapshot {
+  let cur = player;
+  for (let i = 0; i < cur.wicks.length; i++) {
+    let bestIdx = i;
+    let bestKey = 99;
+    for (let j = i; j < cur.wicks.length; j++) {
+      const def = WICKS_BY_ID[cur.wicks[j]!.id];
+      const key = def ? (WICK_SORT_ORDER_BY_CATEGORY[def.category] ?? 4) : 4;
+      if (key < bestKey) {
+        bestKey = key;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx !== i) {
+      const res = reorderWicks(cur, bestIdx, i);
+      if (res.ok) cur = res.player;
+    }
+  }
+  return cur;
+}
+
+/**
+ * 寻找一组顺子（支持 straightMinCards=4 与 straightMaxGap=1），可优先包含指定元素或触发融合。
+ */
+function findRuleAwareStraight(
+  hand: readonly Card[],
+  minLen: number,
+  maxGap: number,
+  preferElement?: ElementType,
+  preferFusion?: boolean,
+): number[] | null {
+  const byRank: number[][] = Array.from({ length: 11 }, () => []);
+  for (let i = 0; i < hand.length; i++) {
+    byRank[hand[i]!.rank]!.push(i);
+  }
+  const presentRanks: number[] = [];
+  for (let r = 1; r <= 10; r++) {
+    if (byRank[r]!.length > 0) presentRanks.push(r);
+  }
+  if (presentRanks.length < minLen) return null;
+
+  const maxStep = 1 + maxGap;
+  let bestRanks: number[] | null = null;
+  let chain: number[] = [presentRanks[0]!];
+  const considerChain = (ch: readonly number[]): void => {
+    if (ch.length < minLen) return;
+    // 取高点数窗口（长度 min(5, ch.length)）
+    const takeLen = Math.min(5, ch.length);
+    const slice = ch.slice(ch.length - takeLen);
+    if (
+      bestRanks === null ||
+      slice.length > bestRanks.length ||
+      (slice.length === bestRanks.length && slice[slice.length - 1]! > bestRanks[bestRanks.length - 1]!)
+    ) {
+      bestRanks = slice;
+    }
+  };
+
+  for (let i = 1; i < presentRanks.length; i++) {
+    if (presentRanks[i]! - presentRanks[i - 1]! <= maxStep) {
+      chain.push(presentRanks[i]!);
+    } else {
+      considerChain(chain);
+      chain = [presentRanks[i]!];
+    }
+  }
+  considerChain(chain);
+  const chosenRanks = bestRanks as number[] | null;
+  if (!chosenRanks) return null;
+
+  const picked: number[] = [];
+  const elCounts: Record<ElementType, number> = { ember: 0, frost: 0, thunder: 0, shadow: 0 };
+  for (let i = 0; i < chosenRanks.length; i++) {
+    const cands = byRank[chosenRanks[i]!]!;
+    let bestIdx = cands[0]!;
+    let bestW = -1;
+    for (let j = 0; j < cands.length; j++) {
+      const idx = cands[j]!;
+      const card = hand[idx]!;
+      let w = card.seal !== 'none' ? 10 : 0;
+      if (preferElement && card.element === preferElement) w += 50;
+      if (preferFusion) {
+        if (elCounts[card.element] === 1) w += 40;
+        else if (card.element === 'ember' || card.element === 'frost') w += 20;
+      }
+      if (w > bestW) {
+        bestW = w;
+        bestIdx = idx;
+      }
+    }
+    picked.push(bestIdx);
+    elCounts[hand[bestIdx]!.element] += 1;
+  }
+  return picked.sort((a, b) => a - b);
+}
+
+/**
+ * 构建 4–5 张「伴随弃置散牌」候选（优先留最高点烬牌计分 + 尽量塞满 ink_seal 与低点杂牌，且严格不误凑对子/顺子/同素）。
+ */
+function buildCompanionHighCardCandidate(
+  hand: readonly Card[],
+  evalOpts: HandEvalOptions,
+  targetSize: number,
+): number[] | null {
+  if (hand.length === 0) return null;
+  const maxSize = Math.min(5, targetSize, hand.length);
+
+  // 1. 先选主计分牌：优先高点烬牌（享焚书生 +50% 与烬门共鸣），其次最高点
+  let leadIdx = 0;
+  let bestLeadScore = -1;
+  for (let i = 0; i < hand.length; i++) {
+    const c = hand[i]!;
+    const score =
+      c.rank * 10 +
+      (c.element === 'ember' ? 35 : 0) +
+      (c.seal === 'cinnabar' || c.seal === 'glaze' || c.seal === 'gold_wax' ? 25 : 0) -
+      (c.seal === 'ink_seal' ? 40 : 0);
+    if (score > bestLeadScore) {
+      bestLeadScore = score;
+      leadIdx = i;
+    }
+  }
+
+  // 2. 其余牌按伴随弃置价值排序：ink_seal 最高优先，其次低点数非烬杂牌
+  const others: number[] = [];
+  for (let i = 0; i < hand.length; i++) {
+    if (i !== leadIdx) others.push(i);
+  }
+  others.sort((a, b) => {
+    const ca = hand[a]!;
+    const cb = hand[b]!;
+    const wa = (ca.seal === 'ink_seal' ? 100 : 0) - ca.rank * 3 - (ca.element === 'ember' ? 4 : 0);
+    const wb = (cb.seal === 'ink_seal' ? 100 : 0) - cb.rank * 3 - (cb.element === 'ember' ? 4 : 0);
+    return wb - wa;
+  });
+
+  const chosen: number[] = [leadIdx];
+  const usedRanks = new Set<number>([hand[leadIdx]!.rank]);
+  for (let i = 0; i < others.length && chosen.length < maxSize; i++) {
+    const idx = others[i]!;
+    const c = hand[idx]!;
+    if (usedRanks.has(c.rank)) continue;
+    const trial = [...chosen, idx].sort((a, b) => a - b);
+    const trialCards = trial.map((k) => hand[k]!);
+    if (evaluateHand(trialCards, evalOpts).handType === 'high_card') {
+      chosen.push(idx);
+      usedRanks.add(c.rank);
+    }
+  }
+
+  return chosen.sort((a, b) => a - b);
+}
+
+/**
+ * 为当前手牌生成构筑感知的高质量候选出牌集合（10–16 个不重复合法子集），供真实 scoreHand 评估。
+ */
+function generateBuildCandidates(
+  hand: readonly Card[],
+  evalOpts: HandEvalOptions,
+  archetypeId: BuildArchetypeId,
+): number[][] {
+  const n = hand.length;
+  if (n === 0) return [];
+
+  const seen = new Set<string>();
+  const out: number[][] = [];
+  const pushUnique = (indices: readonly number[] | null | undefined): void => {
+    if (!indices || indices.length === 0 || indices.length > 5) return;
+    const sorted = indices.slice().sort((a, b) => a - b);
+    const key = sorted.join(',');
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(sorted);
+    }
+  };
+
+  const byRank: number[][] = Array.from({ length: 11 }, () => []);
+  const byElement: Record<ElementType, number[]> = {
+    ember: [],
+    frost: [],
+    thunder: [],
+    shadow: [],
+  };
+  for (let i = 0; i < n; i++) {
+    const c = hand[i]!;
+    byRank[c.rank]!.push(i);
+    byElement[c.element].push(i);
+  }
+
+  const flushMin = evalOpts.flushMinCards ?? 5;
+  const straightMin = evalOpts.straightMinCards ?? 5;
+  const straightGap = evalOpts.straightMaxGap ?? 0;
+
+  // 1. 规则感知同元素（各元素分别尝试，确保霜门优先找到霜同素）
+  for (let e = 0; e < ELEMENTS.length; e++) {
+    const el = ELEMENTS[e]!;
+    const idxs = byElement[el];
+    if (idxs.length >= flushMin) {
+      const sortedByVal = idxs
+        .slice()
+        .sort((a, b) => {
+          const ca = hand[a]!;
+          const cb = hand[b]!;
+          return cb.rank + (cb.seal !== 'none' ? 8 : 0) - (ca.rank + (ca.seal !== 'none' ? 8 : 0));
+        });
+      // 既尝试 5 张满编同素，也尝试 flushMin 张（如断桥雪 4 张同素可多留 1 张霜在手触发藏霜袖/玄冰魄！）
+      if (sortedByVal.length >= 5) {
+        pushUnique(sortedByVal.slice(0, 5));
+      }
+      if (flushMin < 5) {
+        pushUnique(sortedByVal.slice(0, flushMin));
+      }
+    }
+  }
+
+  // 2. 规则感知顺子（支持 4 张顺 & 跳 1 点顺，并分别尝试雷优先与融合优先）
+  pushUnique(
+    findRuleAwareStraight(
+      hand,
+      straightMin,
+      straightGap,
+      archetypeId === 'thunder_straight' ? 'thunder' : undefined,
+      archetypeId === 'ember_frost_fusion',
+    ),
+  );
+  if (straightMin === 4) {
+    // 若同时能凑 5 张顺也加入对比
+    pushUnique(findRuleAwareStraight(hand, 5, straightGap, 'thunder', false));
+  }
+
+  // 3. 重牌系：五条 / 四条 / 葫芦 / 三条
+  const tripleRanks: number[] = [];
+  const pairRanks: number[] = [];
+  for (let r = 10; r >= 1; r--) {
+    const len = byRank[r]!.length;
+    if (len >= 5) pushUnique(byRank[r]!.slice(0, 5));
+    if (len >= 4) pushUnique(byRank[r]!.slice(0, 4));
+    if (len >= 3) {
+      tripleRanks.push(r);
+      pushUnique(byRank[r]!.slice(0, 3));
+    } else if (len >= 2) {
+      pairRanks.push(r);
+    }
+  }
+  // 葫芦候选（覆盖全部三条+对子组合中的最佳，含融合优先与核心小点优先）
+  for (let ti = 0; ti < Math.min(2, tripleRanks.length); ti++) {
+    const tRank = tripleRanks[ti]!;
+    const tCards = byRank[tRank]!.slice(0, 3);
+    const otherPairSources = [
+      ...pairRanks,
+      ...tripleRanks.filter((r) => r !== tRank),
+    ];
+    for (let pi = 0; pi < Math.min(3, otherPairSources.length); pi++) {
+      const pCards = byRank[otherPairSources[pi]!]!.slice(0, 2);
+      pushUnique([...tCards, ...pCards]);
+    }
+  }
+
+  // 4. 两对候选（显式枚举所有对子及同点多卡组合，确保不漏掉任何可触发 2+2 双元融合的两对！）
+  const allPairGroups = [...pairRanks, ...tripleRanks];
+  if (allPairGroups.length >= 2) {
+    let fusionTwoPairPushed = false;
+    const pairSubsetsOf = (arr: readonly number[]): number[][] => {
+      const res: number[][] = [];
+      for (let a = 0; a < arr.length; a++) {
+        for (let b = a + 1; b < arr.length; b++) {
+          res.push([arr[a]!, arr[b]!]);
+        }
+      }
+      return res;
+    };
+    for (let i = 0; i < allPairGroups.length; i++) {
+      const sub1 = pairSubsetsOf(byRank[allPairGroups[i]!]!);
+      for (let j = i + 1; j < allPairGroups.length; j++) {
+        const sub2 = pairSubsetsOf(byRank[allPairGroups[j]!]!);
+        let pushedForPairRanks = false;
+        for (let a = 0; a < sub1.length; a++) {
+          for (let b = 0; b < sub2.length; b++) {
+            const cand = [...sub1[a]!, ...sub2[b]!];
+            if (indicesTriggerFusion(hand, cand)) {
+              pushUnique(cand);
+              fusionTwoPairPushed = true;
+              pushedForPairRanks = true;
+              break;
+            }
+          }
+          if (pushedForPairRanks) break;
+        }
+        if (!pushedForPairRanks && !fusionTwoPairPushed && out.length < 18) {
+          pushUnique([...sub1[0]!, ...sub2[0]!]);
+        }
+      }
+    }
+  }
+
+  // 5. 常规最高候选 + 对子候选
+  const defaultBest = findBestCandidateFusionAware(hand);
+  if (defaultBest) {
+    pushUnique(defaultBest.indices);
+  }
+  if (allPairGroups.length >= 1) {
+    const topGroup = byRank[allPairGroups[0]!]!;
+    const topPair = topGroup.slice(0, 2);
+    pushUnique(topPair);
+    if (evalOpts.allowPairFusion) {
+      // 双引生效时优先尝试异色对子触发 1+1 融合
+      for (let g = 0; g < allPairGroups.length; g++) {
+        const grp = byRank[allPairGroups[g]!]!;
+        for (let a = 0; a < grp.length; a++) {
+          for (let b = a + 1; b < grp.length; b++) {
+            if (hand[grp[a]!]!.element !== hand[grp[b]!]!.element) {
+              pushUnique([grp[a]!, grp[b]!]);
+              g = allPairGroups.length;
+              a = grp.length;
+              break;
+            }
+          }
+        }
+      }
+    }
+    // 烬门对子/两对伴随弃置候选（若手上有 ink_seal 或多余杂牌）
+    if (archetypeId === 'ember_high_card_cycle' && n >= 4) {
+      pushUnique(padWithOldestJunk(n, topPair, Math.min(5, n)));
+    }
+  }
+
+  // 6. 伴随弃置散牌候选（4–5 张与单张高牌）
+  pushUnique(buildCompanionHighCardCandidate(hand, evalOpts, 5));
+  if (n >= 4) {
+    pushUnique(buildCompanionHighCardCandidate(hand, evalOpts, 4));
+  }
+  let maxRankIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if (hand[i]!.rank > hand[maxRankIdx]!.rank) maxRankIdx = i;
+  }
+  pushUnique([maxRankIdx]);
+
+  return out;
+}
+
+/**
+ * 满手临界时，按构筑保留核心组件并丢弃 2–3 张废牌以加速过牌循环。
+ */
+function buildCorePreservingCycleCast(
+  hand: readonly Card[],
+  archetypeId: BuildArchetypeId,
+  evalOpts: HandEvalOptions,
+): number[] | null {
+  const n = hand.length;
+  if (n === 0) return null;
+
+  const keep = new Set<number>();
+  if (archetypeId === 'frost_flush') {
+    for (let i = 0; i < n; i++) {
+      if (hand[i]!.element === 'frost') keep.add(i);
+    }
+  } else if (archetypeId === 'thunder_straight') {
+    // 保留处于最长连续/跳点窗口内的不重复点数（每个点数保留 1 张，优先雷牌）
+    const byRank: number[][] = Array.from({ length: 11 }, () => []);
+    for (let i = 0; i < n; i++) byRank[hand[i]!.rank]!.push(i);
+    const maxStep = 1 + (evalOpts.straightMaxGap ?? 0);
+    const ranks: number[] = [];
+    for (let r = 1; r <= 10; r++) if (byRank[r]!.length > 0) ranks.push(r);
+    let bestChain: number[] = [];
+    let cur: number[] = ranks.length > 0 ? [ranks[0]!] : [];
+    for (let i = 1; i < ranks.length; i++) {
+      if (ranks[i]! - ranks[i - 1]! <= maxStep) cur.push(ranks[i]!);
+      else {
+        if (cur.length > bestChain.length) bestChain = cur;
+        cur = [ranks[i]!];
+      }
+    }
+    if (cur.length > bestChain.length) bestChain = cur;
+    for (let i = 0; i < bestChain.length; i++) {
+      const idxs = byRank[bestChain[i]!]!;
+      const thunderIdx = idxs.find((k) => hand[k]!.element === 'thunder');
+      keep.add(thunderIdx ?? idxs[0]!);
+    }
+  } else if (archetypeId === 'shadow_heavy_rank') {
+    // 保留所有已成对子与核心点数 2/3
+    const rankCnt: number[] = Array(11).fill(0);
+    for (let i = 0; i < n; i++) rankCnt[hand[i]!.rank]! += 1;
+    for (let i = 0; i < n; i++) {
+      const r = hand[i]!.rank;
+      if (rankCnt[r]! >= 2 || r === 2 || r === 3) keep.add(i);
+    }
+  } else if (archetypeId === 'ember_frost_fusion') {
+    // 保留已成对子以及烬/霜核心牌（优先弃置雷/影杂牌）
+    const rankCnt: number[] = Array(11).fill(0);
+    for (let i = 0; i < n; i++) rankCnt[hand[i]!.rank]! += 1;
+    for (let i = 0; i < n; i++) {
+      if (rankCnt[hand[i]!.rank]! >= 2) keep.add(i);
+    }
+  } else {
+    return buildCompanionHighCardCandidate(hand, evalOpts, Math.min(5, n));
+  }
+
+  const discardables: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (!keep.has(i)) discardables.push(i);
+  }
+  if (discardables.length === 0) return null;
+  // 一次清 2–4 张废牌（最多 4 张，防把核心牌全清空）
+  return discardables.slice(0, Math.min(4, discardables.length));
+}
+
+function isListeningForArchetype(
+  hand: readonly Card[],
+  blueprint: BuildArchetypeBlueprint,
+  evalOpts: HandEvalOptions,
+): boolean {
+  const n = hand.length;
+  switch (blueprint.id) {
+    case 'frost_flush': {
+      const flushMin = evalOpts.flushMinCards ?? 5;
+      let frostCount = 0;
+      for (let i = 0; i < n; i++) {
+        if (hand[i]!.element === 'frost') frostCount += 1;
+      }
+      return frostCount >= flushMin - 2;
+    }
+    case 'thunder_straight': {
+      const straightMin = evalOpts.straightMinCards ?? 5;
+      const maxStep = 1 + (evalOpts.straightMaxGap ?? 0);
+      const mask: boolean[] = Array(11).fill(false);
+      for (let i = 0; i < n; i++) mask[hand[i]!.rank] = true;
+      let longest = 0;
+      let cur = 0;
+      let prev = -99;
+      for (let r = 1; r <= 10; r++) {
+        if (!mask[r]) continue;
+        if (r - prev <= maxStep) cur += 1;
+        else cur = 1;
+        prev = r;
+        if (cur > longest) longest = cur;
+      }
+      return longest >= straightMin - 1;
+    }
+    case 'shadow_heavy_rank': {
+      const counts: number[] = Array(11).fill(0);
+      for (let i = 0; i < n; i++) counts[hand[i]!.rank]! += 1;
+      for (let r = 1; r <= 10; r++) {
+        if (counts[r]! >= 2) return true;
+      }
+      return false;
+    }
+    case 'ember_frost_fusion': {
+      const counts: number[] = Array(11).fill(0);
+      for (let i = 0; i < n; i++) counts[hand[i]!.rank]! += 1;
+      let pairs = 0;
+      for (let r = 1; r <= 10; r++) if (counts[r]! >= 2) pairs += 1;
+      return pairs >= 1;
+    }
+    case 'ember_high_card_cycle': {
+      // 凑满 4–5 张牌打伴随弃置散牌
+      return n < 5;
+    }
+  }
+}
+
+const PREVIEW_SILENT_RNG: Rng = {
+  next: () => 0.999999,
+  nextInt: (min) => Math.ceil(min),
+  nextFloat: (min) => min,
+  chance: () => false,
+  pick: <T>(arr: readonly T[]) => arr[0]!,
+  shuffle: <T>(arr: T[]) => arr,
+  getState: () => 1,
+  setState: () => {},
+};
+
+function chooseCombatCastForArchetype(
+  hand: readonly Card[],
+  handLimit: number,
+  blueprint: BuildArchetypeBlueprint,
+  evalOpts: HandEvalOptions,
+  player: ShopPlayerSnapshot,
+  night: number,
+  burnedThisNight: number,
+  dashesRecently: number,
+  thunderChainsContext: number,
+  frozenTargetCount: number,
+): number[] | null {
+  if (hand.length === 0) return null;
+
+  const candidates = generateBuildCandidates(hand, evalOpts, blueprint.id);
+  if (candidates.length === 0) return null;
+
+  let bestAny: { indices: number[]; handType: HandType; ev: number; isSig: boolean } | null = null;
+  let bestSig: { indices: number[]; handType: HandType; ev: number } | null = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const indices = candidates[i]!;
+    const idxSet = new Set(indices);
+    const played: Card[] = [];
+    const held: Card[] = [];
+    for (let k = 0; k < hand.length; k++) {
+      if (idxSet.has(k)) played.push(hand[k]!);
+      else held.push(hand[k]!);
+    }
+
+    const evaluation = evaluateHand(played, evalOpts);
+    const res = scoreHand(evaluation, {
+      handLevels: player.manualLevels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: player.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: handLimit,
+      heldCards: held,
+      handSizeBeforeCast: hand.length,
+      totalDeckSize: player.deck.length,
+      deckCards: player.deck,
+      walkerId: player.walkerId,
+      inkDrops: player.inkDrops,
+      burnedThisNight,
+      dashesRecently,
+      thunderChainsContext,
+      frozenTargetCount,
+      nightNumber: night,
+      isBossNight: night === 7 || night === 14 || night === 20,
+      rng: PREVIEW_SILENT_RNG,
+    });
+
+    const spellMult = res.fusionType
+      ? FUSION_META[res.fusionType].spellMultiplier
+      : ELEMENT_META[res.primaryElement].spellMultiplier;
+    const freezeBoost =
+      frozenTargetCount > 0 ? Math.min(1.6, 1 + (res.spellModifiers.frozenTargetDamageMult - 1) * 0.4) : 1;
+    // 等效收益 = 真实计分 × (1 + 重放次数) × 法术倍率 × 冻伤折算 + 墨封补摸收益
+    let ev = res.finalScore * (1 + res.extraCasts) * spellMult * freezeBoost;
+    if (res.bonusDrawCount > 0) {
+      ev *= 1 + res.bonusDrawCount * 0.12;
+    }
+
+    const isSig =
+      blueprint.signatureHandTypes.includes(res.handType) &&
+      (blueprint.id !== 'ember_high_card_cycle' || played.length >= 4) &&
+      (blueprint.id !== 'ember_frost_fusion' ||
+        res.fusionType !== null ||
+        hand.length >= handLimit - 1);
+
+    if (!bestAny || ev > bestAny.ev) {
+      bestAny = { indices, handType: res.handType, ev, isSig };
+    }
+    if (isSig && (!bestSig || ev > bestSig.ev)) {
+      bestSig = { indices, handType: res.handType, ev };
+    }
+  }
+
+  if (!bestAny) return null;
+
+  // 1. 若当前手牌已凑出本构筑主力牌型，且其收益具竞争力（或直接就是最高 EV），立即打出！
+  if (bestSig && bestSig.ev >= bestAny.ev * 0.82) {
+    return bestSig.indices;
+  }
+
+  // 2. 若手牌出现超高自然牌型（葫芦/四条/同素顺/五条）且收益显著碾压，果断打出
+  if (HAND_PRIORITY[bestAny.handType] >= HAND_PRIORITY.full_house) {
+    return bestAny.indices;
+  }
+
+  // 3. 若手牌尚未达到上限（freeSlots >= 1），继续蓄力等待下一张摸牌凑主力牌型（不提前拆核打弱牌！）
+  const freeSlots = handLimit - hand.length;
+  if (freeSlots >= 1) {
+    // 孤烛流只要已有 4+ 张即可打高 EV，不必非等满手；其余构筑若未听牌且仅剩 1 空位也可打高 EV 两对+
+    if (blueprint.id === 'ember_high_card_cycle' && hand.length >= 4) {
+      return bestAny.indices;
+    }
+    if (isListeningForArchetype(hand, blueprint, evalOpts)) {
+      return null;
+    }
+    // 霜流/顺子流/重牌流/两对流在有 >= 2 空位时耐心蓄力，避免 5–6 张手牌匆忙打散牌/单对子
+    if (freeSlots >= 2) {
+      return null;
+    }
+    // 仅剩 1 空位且完全无听牌线索：允许打两对/三条，否则再看最后 1 张（第 8 张）
+    if (
+      blueprint.id !== 'frost_flush' &&
+      blueprint.id !== 'thunder_straight' &&
+      HAND_PRIORITY[bestAny.handType] >= HAND_PRIORITY.three_of_a_kind
+    ) {
+      return bestAny.indices;
+    }
+    return null;
+  }
+
+  // 4. 到达满手临界（hand.length >= handLimit）仍未凑出主力牌型：
+  // 霜流/顺子流/重牌流优先保留核心组件并弃 2–3 张废牌换牌（不拆半成品）；若无废牌则打最高 EV 牌型
+  if (
+    blueprint.id === 'frost_flush' ||
+    blueprint.id === 'thunder_straight' ||
+    blueprint.id === 'shadow_heavy_rank'
+  ) {
+    const cycleCast = buildCorePreservingCycleCast(hand, blueprint.id, evalOpts);
+    if (cycleCast && cycleCast.length >= 2) {
+      // 若循环弃牌全是低价值散牌而手中已有较高 EV（如对子+非核牌），仅在保核张数足够有希望凑大牌时才弃废牌
+      if (isListeningForArchetype(hand, blueprint, evalOpts)) {
+        return cycleCast;
+      }
+    }
+  }
+  return bestAny.indices;
+}
+
+/**
+ * 夜市机器人：严格通过真实 shopEngine API 执行买灯芯、开秘籍卷轴、改牌服务（染/调/复/焚/封蜡）、刷店与跨夜锁槽。
+ */
+function runShopNightForArchetype(
+  night: number,
+  playerIn: ShopPlayerSnapshot,
+  prevLocked: readonly ShopShelfItem[],
+  blueprint: BuildArchetypeBlueprint,
+  rng: Rng,
+): { readonly player: ShopPlayerSnapshot; readonly lockedForNextNight: readonly ShopShelfItem[] } {
+  let player = playerIn;
+  let shop: ShopState = openNightShop(night, player, prevLocked, rng, { wickPoolMode: 'full' });
+
+  const hasAntiSynergy = (wickId: string): boolean => {
+    if (!blueprint.antiSynergyWickIds) return false;
+    return blueprint.antiSynergyWickIds.includes(wickId);
+  };
+
+  // Helper：扫描当前货架上符合构筑清单的灯芯（优先核心，满槽时可卖掉低优先级过渡灯芯换核心）
+  const buyWishlistedWicksOnShelf = (): void => {
+    for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+      const slot = shop.slots[slotIdx];
+      if (!slot || slot.sold || slot.category !== 'wick') continue;
+      if (hasAntiSynergy(slot.wickId)) continue;
+      const priority = getWickPriorityRank(blueprint, slot.wickId);
+      if (priority >= 999) continue;
+
+      // 满槽时若新灯芯优先级高于已装备最弱灯芯，先卖旧换新
+      if (player.wicks.length >= player.maxWickSlots) {
+        let worstIdx = -1;
+        let worstRank = priority;
+        for (let w = 0; w < player.wicks.length; w++) {
+          const r = getWickPriorityRank(blueprint, player.wicks[w]!.id);
+          if (r > worstRank) {
+            worstRank = r;
+            worstIdx = w;
+          }
+        }
+        if (worstIdx !== -1) {
+          const sellRes = sellWickInShop(shop, player, worstIdx);
+          if (sellRes.ok) {
+            shop = sellRes.state;
+            player = sellRes.player;
+          }
+        }
+      }
+
+      if (player.inkDrops >= slot.price && player.wicks.length < player.maxWickSlots) {
+        const res = buyShelfItem(shop, player, slotIdx, rng, { wickPoolMode: 'full' });
+        if (res.ok) {
+          shop = res.state;
+          player = optimizeWickOrder(res.player);
+        }
+      } else if (priority < 5 && !slot.locked) {
+        // 买不起的核心灯芯立刻锁定，防止后续刷新把核心引擎刷没！
+        shop = toggleLockSlot(shop, slotIdx);
+      }
+    }
+  };
+
+  // 1. 首轮扫描心愿单灯芯（买得起立刻买，买不起的核心灯芯先锁定）
+  buyWishlistedWicksOnShelf();
+
+  // 2. 若货架上已锁着买不起的高价核心灯芯（如 40 墨并蒂·冰火盏 / 28 墨双响），记录攒钱阈值，防止服务把钱花光下夜仍买不起
+  let reservedInkForLockedCore = 0;
+  for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+    const slot = shop.slots[slotIdx];
+    if (slot && !slot.sold && slot.locked && slot.category === 'wick') {
+      reservedInkForLockedCore = Math.max(reservedInkForLockedCore, Math.max(0, slot.price - 36));
+    }
+  }
+
+  // 3. 每夜优先购买 7 号位「秘籍卷轴（3 选 1 诀谱包）」定向拉高核心牌型等级
+  const manualSlot = shop.slots[7];
+  if (
+    manualSlot &&
+    !manualSlot.sold &&
+    player.inkDrops >= manualSlot.price + reservedInkForLockedCore
+  ) {
+    const buyM = buyShelfItem(shop, player, 7, rng, { wickPoolMode: 'full' });
+    if (buyM.ok && buyM.state.pendingManualPack) {
+      shop = buyM.state;
+      player = buyM.player;
+      const choices = shop.pendingManualPack!.choices;
+      let bestChoiceIdx = 0;
+      let bestRank = 999;
+      for (let i = 0; i < choices.length; i++) {
+        const r = blueprint.manualPriority.indexOf(choices[i]!);
+        const effRank = r === -1 ? 500 : r;
+        if (effRank < bestRank) {
+          bestRank = effRank;
+          bestChoiceIdx = i;
+        }
+      }
+      const picked = pickManualFromPack(shop, player, bestChoiceIdx);
+      if (picked.ok) {
+        shop = picked.state;
+        player = picked.player;
+      } else {
+        const skipped = skipManualPack(shop, player);
+        if (skipped.ok) {
+          shop = skipped.state;
+          player = skipped.player;
+        }
+      }
+    }
+  }
+
+  // 4. 在花光余墨做可选服务前，若仍缺少前 2 名核心改规则/引擎灯芯（如断桥雪 / 步雷诀 / 跳电弧 / 冰火盏 / 双响 / 燃灰窑），
+  // 主动刷新 1–2 次寻找关键核心灯芯（已锁定的买不起核心会自动保留不被刷掉）
+  const missingKeyEnabler =
+    !player.wicks.some((w) => w.id === blueprint.primaryWicks[0]) &&
+    (blueprint.id !== 'thunder_straight' ||
+      !player.wicks.some((w) => w.id === blueprint.primaryWicks[1])) &&
+    (blueprint.id !== 'ember_frost_fusion' ||
+      !player.wicks.some((w) => w.id === blueprint.primaryWicks[1]));
+  if (missingKeyEnabler && reservedInkForLockedCore === 0) {
+    const reserveAfterReroll = blueprint.id === 'ember_frost_fusion' ? 28 : 24;
+    for (let rr = 0; rr < 2; rr++) {
+      const rrCost = getCurrentRerollPrice(shop);
+      if (player.inkDrops < rrCost + reserveAfterReroll) break;
+      const rrRes = rerollShop(shop, player, rng, { wickPoolMode: 'full' });
+      if (!rrRes.ok) break;
+      shop = rrRes.state;
+      player = rrRes.player;
+      buyWishlistedWicksOnShelf();
+      if (player.wicks.some((w) => w.id === blueprint.primaryWicks[0])) break;
+    }
+  }
+
+  // 5. 按构筑执行每夜专属牌组雕琢（染色 / 调点 / 复制 / 焚化 / 封蜡 / 符牌包）
+  switch (blueprint.id) {
+    case 'frost_flush': {
+      // 染 1 张非霜高点牌 -> 霜
+      const dyeTarget = player.deck
+        .filter((c) => c.element !== 'frost')
+        .sort((a, b) => b.rank - a.rank)[0];
+      if (dyeTarget) {
+        const r = buyDyeCardElement(shop, player, dyeTarget.id, 'frost');
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 焚化 1 张非霜低点牌（控制牌组 >= 20）
+      if (player.deck.length > 20) {
+        const incTarget = player.deck
+          .filter((c) => c.element !== 'frost')
+          .sort((a, b) => a.rank - b.rank)[0];
+        if (incTarget) {
+          const r = buyIncinerateCard(shop, player, incTarget.id);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      // 若有余墨且已找到断桥雪或中后期，开符牌包挑霜牌
+      const packSlot = shop.slots[6];
+      if (packSlot && !packSlot.sold && player.inkDrops >= packSlot.price + 20) {
+        const openP = buyShelfItem(shop, player, 6, rng, { wickPoolMode: 'full' });
+        if (openP.ok && openP.state.pendingCardPack) {
+          shop = openP.state;
+          player = openP.player;
+          const frostIdx = shop.pendingCardPack!.choices.findIndex((c) => c.element === 'frost');
+          const res =
+            frostIdx !== -1
+              ? pickCardFromPack(shop, player, frostIdx)
+              : skipCardPack(shop, player);
+          if (res.ok) {
+            shop = res.state;
+            player = res.player;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'thunder_straight': {
+      // 调点：优先把 2 -> 3 与 9 -> 8 一步收束入 3–8 核心顺子带，其次把 1 -> 2 / 10 -> 9
+      const rank2 = player.deck.find((c) => c.rank === 2);
+      const rank9 = player.deck.find((c) => c.rank === 9);
+      const rank1 = player.deck.find((c) => c.rank === 1);
+      const rank10 = player.deck.find((c) => c.rank === 10);
+      if (rank2) {
+        const r = buyTuneCardRank(shop, player, rank2.id, 1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      } else if (rank9) {
+        const r = buyTuneCardRank(shop, player, rank9.id, -1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      } else if (rank1) {
+        const r = buyTuneCardRank(shop, player, rank1.id, 1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      } else if (rank10) {
+        const r = buyTuneCardRank(shop, player, rank10.id, -1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 焚化极端边缘点数 1 或 10（离核心带最远，直接删掉压缩牌库）
+      if (player.deck.length > 22) {
+        const incTarget =
+          player.deck.find((c) => (c.rank === 1 || c.rank === 10) && c.element !== 'thunder') ??
+          player.deck.find((c) => c.rank === 1 || c.rank === 10);
+        if (incTarget) {
+          const r = buyIncinerateCard(shop, player, incTarget.id);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      // 染核心带 3..8 的非雷牌 -> 雷（保障顺子几乎必含雷触发雷门共鸣）
+      const thunderCount = player.deck.filter((c) => c.element === 'thunder').length;
+      if (thunderCount < 16) {
+        const dyeTarget = player.deck.find(
+          (c) => c.element !== 'thunder' && c.rank >= 3 && c.rank <= 8,
+        );
+        if (dyeTarget) {
+          const r = buyDyeCardElement(shop, player, dyeTarget.id, 'thunder');
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'shadow_heavy_rank': {
+      // 复制核心点 2 或 3 的影牌（堆高三条/葫芦/四条密度，同步吃满暗针+纸面具+影门）
+      const dupTarget =
+        player.deck.find((c) => c.element === 'shadow' && (c.rank === 2 || c.rank === 3)) ??
+        player.deck.find((c) => c.rank === 2 || c.rank === 3);
+      if (dupTarget) {
+        const r = buyDuplicateCard(shop, player, dupTarget.id, rng);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 调点：把 1 -> 2 或 4 -> 3，向核心重牌点数汇聚
+      const r1 = player.deck.find((c) => c.rank === 1);
+      const r4 = player.deck.find((c) => c.rank === 4);
+      if (r1) {
+        const r = buyTuneCardRank(shop, player, r1.id, 1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      } else if (r4) {
+        const r = buyTuneCardRank(shop, player, r4.id, -1);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 染核心点 2/3 非影牌 -> 影
+      const dyeTarget = player.deck.find(
+        (c) => c.element !== 'shadow' && (c.rank === 2 || c.rank === 3),
+      );
+      if (dyeTarget) {
+        const r = buyDyeCardElement(shop, player, dyeTarget.id, 'shadow');
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 焚化远离核心点的高点杂牌（5..10 非影优先）
+      if (player.deck.length > 22) {
+        const incTarget =
+          player.deck.find((c) => c.rank >= 5 && c.element !== 'shadow') ??
+          player.deck.find((c) => c.rank >= 5);
+        if (incTarget) {
+          const r = buyIncinerateCard(shop, player, incTarget.id);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'ember_frost_fusion': {
+      // 染雷/影牌为烬或霜中较稀缺者，提纯 50/50 烬霜双色牌库
+      const emberCnt = player.deck.filter((c) => c.element === 'ember').length;
+      const frostCnt = player.deck.filter((c) => c.element === 'frost').length;
+      const targetEl: ElementType = emberCnt <= frostCnt ? 'ember' : 'frost';
+      const dyeTarget = player.deck.find(
+        (c) => c.element === 'thunder' || c.element === 'shadow',
+      );
+      if (dyeTarget) {
+        const r = buyDyeCardElement(shop, player, dyeTarget.id, targetEl);
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      // 焚化雷/影杂牌（保留锁定核心灯芯的预留墨滴）
+      if (player.deck.length > 22 && player.inkDrops >= reservedInkForLockedCore + 16) {
+        const incTarget = player.deck.find(
+          (c) => c.element === 'thunder' || c.element === 'shadow',
+        );
+        if (incTarget) {
+          const r = buyIncinerateCard(shop, player, incTarget.id);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      // 余墨充裕且已装核心并蒂/双响或无锁定核心时，复制中段烬/霜牌增加对子与两对密度
+      if (player.inkDrops >= Math.max(40, reservedInkForLockedCore + 24)) {
+        const dupTarget = player.deck.find(
+          (c) => c.element === targetEl && c.rank >= 5 && c.rank <= 9,
+        );
+        if (dupTarget) {
+          const r = buyDuplicateCard(shop, player, dupTarget.id, rng);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'ember_high_card_cycle': {
+      // 优先给低点杂牌盖「墨封」实现伴随弃置墨爆 + 免费补摸循环，给高点烬牌盖「朱砂」
+      const inkSealCount = player.deck.filter((c) => c.seal === 'ink_seal').length;
+      if (inkSealCount < 6) {
+        const sealTarget = player.deck
+          .filter((c) => c.seal === 'none' && c.rank <= 5)
+          .sort((a, b) => a.rank - b.rank)[0];
+        if (sealTarget) {
+          const r = buyApplyWaxSeal(shop, player, sealTarget.id, 'ink_seal');
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      } else {
+        const cinTarget = player.deck
+          .filter((c) => c.seal === 'none' && c.element === 'ember' && c.rank >= 8)
+          .sort((a, b) => b.rank - a.rank)[0];
+        if (cinTarget) {
+          const r = buyApplyWaxSeal(shop, player, cinTarget.id, 'cinnabar');
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
+      // 染高点非烬牌 -> 烬（吃满焚书生 +50% 与余烬）
+      const dyeTarget = player.deck
+        .filter((c) => c.element !== 'ember' && c.rank >= 7)
+        .sort((a, b) => b.rank - a.rank)[0];
+      if (dyeTarget) {
+        const r = buyDyeCardElement(shop, player, dyeTarget.id, 'ember');
+        if (r.ok) {
+          shop = r.state;
+          player = r.player;
+        }
+      }
+      break;
+    }
+  }
+
+  // 6. 刷店寻找未齐核心灯芯（最多 2 次刷新，保留基础资金避免空囊）
+  const maxRerolls = player.wicks.length < 4 ? 2 : 1;
+  for (let rr = 0; rr < maxRerolls; rr++) {
+    const hasCoreWick = player.wicks.some((w) => w.id === blueprint.primaryWicks[0]);
+    if (player.wicks.length >= 5 && hasCoreWick) break;
+    const rrCost = getCurrentRerollPrice(shop);
+    if (player.inkDrops < rrCost + 18) break;
+    const rrRes = rerollShop(shop, player, rng, { wickPoolMode: 'full' });
+    if (!rrRes.ok) break;
+    shop = rrRes.state;
+    player = rrRes.player;
+    buyWishlistedWicksOnShelf();
+  }
+
+  // 7. 若货架上刷出了买不起且尚未锁定的核心灯芯，锁定带到下一夜！
+  for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+    const slot = shop.slots[slotIdx];
+    if (
+      slot &&
+      !slot.sold &&
+      !slot.locked &&
+      slot.category === 'wick' &&
+      !hasAntiSynergy(slot.wickId) &&
+      getWickPriorityRank(blueprint, slot.wickId) < 5
+    ) {
+      shop = toggleLockSlot(shop, slotIdx);
+    }
+  }
+
+  return {
+    player: optimizeWickOrder(player),
+    lockedForNextNight: shop.slots,
+  };
+}
+
+/**
+ * 6. M2 构筑驱动牌型分化验收套件：
+ * 5 条构筑路线 × 10 夜完整含夜市闭环蒙特卡洛（全部真实 CardEngine + 真实 ShopEngine + 真实经济），
+ * 验证各路线成型期（第 6–10 夜）主力牌型占比 >= 40%、无单一牌型垄断（<= 60%）与第 10 夜强度均衡（0.55×–1.85×）。
+ */
+export function runBuildDifferentiationSuite(
+  options: BuildDifferentiationOptions = {},
+): BuildDifferentiationReport {
+  const runsPerArchetype = Math.max(5, Math.floor(options.runsPerArchetype ?? 40));
+  const nightsPerRun = Math.max(6, Math.floor(options.nightsPerRun ?? 10));
+  const matureStartNight = Math.max(
+    1,
+    Math.min(nightsPerRun, Math.floor(options.matureStartNight ?? 6)),
+  );
+  const seed = options.seed ?? 'inkwick-m2-build-diff-v1';
+
+  // 防回归校验：所有路线心愿单灯芯必须真实存在于 WICKS_BY_ID
+  for (const bp of BUILD_ARCHETYPE_BLUEPRINTS) {
+    for (const id of [...bp.primaryWicks, ...bp.secondaryWicks, ...(bp.antiSynergyWickIds ?? [])]) {
+      if (!WICKS_BY_ID[id]) {
+        throw new Error(`runBuildDifferentiationSuite: unknown wick id "${id}" in "${bp.id}"`);
+      }
+    }
+  }
+
+  interface RawArchetypeAccum {
+    readonly blueprint: BuildArchetypeBlueprint;
+    readonly fullHandCounts: Record<HandType, number>;
+    readonly matureHandCounts: Record<HandType, number>;
+    fullCasts: number;
+    matureCasts: number;
+    matureFusions: number;
+    maturePlayedCards: number;
+    matureDrawn: number;
+    matureBurned: number;
+    matureNightsCount: number;
+    night10DamageSum: number;
+    night10ManualLevelSum: number;
+    night10DeckSizeSum: number;
+    readonly wickFreq: Map<string, number>;
+  }
+
+  const rawResults: RawArchetypeAccum[] = [];
+
+  for (let bi = 0; bi < BUILD_ARCHETYPE_BLUEPRINTS.length; bi++) {
+    const bp = BUILD_ARCHETYPE_BLUEPRINTS[bi]!;
+    const acc: RawArchetypeAccum = {
+      blueprint: bp,
+      fullHandCounts: emptyHandRecord(),
+      matureHandCounts: emptyHandRecord(),
+      fullCasts: 0,
+      matureCasts: 0,
+      matureFusions: 0,
+      maturePlayedCards: 0,
+      matureDrawn: 0,
+      matureBurned: 0,
+      matureNightsCount: 0,
+      night10DamageSum: 0,
+      night10ManualLevelSum: 0,
+      night10DeckSizeSum: 0,
+      wickFreq: new Map<string, number>(),
+    };
+
+    for (let runIdx = 0; runIdx < runsPerArchetype; runIdx++) {
+      const rng = new SeededRng(`${seed}:${bp.id}:run:${runIdx}`);
+      let player: ShopPlayerSnapshot = {
+        ...createInitialShopPlayer(bp.walkerId, 0),
+        weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      };
+      let lockedSlots: readonly ShopShelfItem[] = [];
+      let killsThisRun = 0;
+
+      const engine = createCardEngine({
+        deck: player.deck,
+        rng,
+        walkerId: bp.walkerId,
+        openingDrawCount: DEFAULT_OPENING_DRAW_COUNT,
+        config: { drawInterval: DEFAULT_DRAW_INTERVAL },
+        handStatsTable: HAND_BASE_STATS,
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+      });
+
+      for (let night = 1; night <= nightsPerRun; night++) {
+        engine.setEquippedWicks(player.wicks);
+        const startRes = engine.startNight(night, player.walkerId, rng, {
+          deck: player.deck,
+          handLimit: player.stats.handLimit,
+          openingDrawCount: DEFAULT_OPENING_DRAW_COUNT,
+        });
+
+        const isMature = night >= matureStartNight;
+        if (isMature) {
+          acc.matureNightsCount += 1;
+          acc.matureDrawn += startRes.drawn.length;
+        }
+
+        const evalOpts = collectHandEvalOptions(player.wicks, WICKS_BY_ID);
+        const passiveHandDelta = player.wicks.reduce(
+          (sum, w) => sum + (WICKS_BY_ID[w.id]?.ruleModifiers?.maxHandSizeDelta ?? 0),
+          0,
+        );
+        const effectiveHandLimit = Math.max(1, player.stats.handLimit + passiveHandDelta);
+        const durationSec = getBuildNightDurationSec(night);
+        const dt = 0.2;
+        const totalSteps = Math.round(durationSec / dt);
+
+        let nightEffectiveDamage = 0;
+        let nightBonusInk = 0;
+        let burnedThisNight = 0;
+        let recentDashSteps = 0;
+        let handDirty = true;
+
+        for (let step = 0; step < totalSteps; step++) {
+          // 模拟约每 4.4s 一次常规走位冲刺（驱动夜行摸牌 & 步雷诀冲刺增伤）
+          if (step > 0 && step % 22 === 0) {
+            recentDashSteps = 15; // 3.0s 窗口
+            const dashRes = engine.onCombatEvent(
+              { type: 'player_dashed', tick: step, x: 0, y: 0, dirX: 1, dirY: 0 },
+              player.stats.handLimit,
+              rng,
+            );
+            if (isMature) {
+              acc.matureDrawn += dashRes.drawn.length;
+              acc.matureBurned += dashRes.burnedOut.length;
+            }
+            burnedThisNight += dashRes.burnedOut.length;
+            if (dashRes.drawn.length > 0 || dashRes.burnedOut.length > 0) {
+              handDirty = true;
+            }
+          } else if (recentDashSteps > 0) {
+            recentDashSteps -= 1;
+          }
+
+          if (
+            handDirty &&
+            engine.getCastCooldownRemaining() <= 0 &&
+            engine.getHand().length > 0
+          ) {
+            handDirty = false;
+            const thunderChainsContext = bp.id === 'thunder_straight' ? 3 : 0;
+            const frozenTargetCount = bp.id === 'frost_flush' ? 2 : 0;
+            const chosen = chooseCombatCastForArchetype(
+              engine.getHand(),
+              effectiveHandLimit,
+              bp,
+              evalOpts,
+              player,
+              night,
+              burnedThisNight,
+              recentDashSteps > 0 ? 1 : 0,
+              thunderChainsContext,
+              frozenTargetCount,
+            );
+            if (chosen && chosen.length > 0) {
+              const castCtx: CardCastContext = {
+                night,
+                inkDrops: player.inkDrops,
+                killsThisRun,
+                walkerId: player.walkerId,
+                wicks: player.wicks,
+                manualLevels: player.manualLevels,
+                frozenTargetCount,
+                dashesRecently: recentDashSteps > 0 ? 1 : 0,
+                thunderChainsContext,
+              };
+              const breakdown = engine.cast(chosen, castCtx, rng);
+              if (breakdown) {
+                handDirty = true;
+                const spellMult = breakdown.fusionType
+                  ? FUSION_META[breakdown.fusionType].spellMultiplier
+                  : ELEMENT_META[breakdown.primaryElement].spellMultiplier;
+                const freezeBoost =
+                  frozenTargetCount > 0
+                    ? Math.min(
+                        1.6,
+                        1 + (breakdown.spellModifiers.frozenTargetDamageMult - 1) * 0.4,
+                      )
+                    : 1;
+                const critChance = Math.min(
+                  0.95,
+                  player.stats.critChance + breakdown.spellModifiers.critChanceBonus,
+                );
+                const critExpectedMult = 1 + critChance * 0.75;
+                const castDamage =
+                  breakdown.finalScore *
+                  (1 + breakdown.retriggerCount) *
+                  spellMult *
+                  freezeBoost *
+                  critExpectedMult;
+
+                nightEffectiveDamage += castDamage;
+                nightBonusInk += breakdown.inkDropDelta;
+
+                acc.fullCasts += 1;
+                acc.fullHandCounts[breakdown.handType] += 1;
+                if (isMature) {
+                  acc.matureCasts += 1;
+                  acc.matureHandCounts[breakdown.handType] += 1;
+                  acc.maturePlayedCards += breakdown.playedCardIds.length;
+                  if (breakdown.fusionType !== null) {
+                    acc.matureFusions += 1;
+                  }
+                }
+
+                // 单一所有权补摸（墨封伴随弃置等）
+                if (breakdown.bonusDrawCount > 0) {
+                  const bonusRes = engine.drawCards(
+                    breakdown.bonusDrawCount,
+                    player.stats.handLimit,
+                    rng,
+                  );
+                  if (isMature) {
+                    acc.matureDrawn += bonusRes.drawn.length;
+                    acc.matureBurned += bonusRes.burnedOut.length;
+                  }
+                  burnedThisNight += bonusRes.burnedOut.length;
+                }
+
+                // 模拟法术击杀与法术暴击事件（驱动拾遗 / 影随 / 无面灯芯）
+                for (let k = 0; k < 4; k++) {
+                  killsThisRun += 1;
+                  engine.onCombatEvent(
+                    {
+                      type: 'enemy_killed',
+                      tick: step,
+                      enemyId: killsThisRun,
+                      kind: 'ink_spirit',
+                      elite: false,
+                      x: 0,
+                      y: 0,
+                    },
+                    player.stats.handLimit,
+                    rng,
+                  );
+                }
+                if (rng.chance(critChance)) {
+                  const critRes = engine.onCombatEvent(
+                    {
+                      type: 'damage_dealt',
+                      tick: step,
+                      enemyId: 1,
+                      x: 0,
+                      y: 0,
+                      amount: Math.round(castDamage),
+                      crit: true,
+                      element: breakdown.primaryElement,
+                      isSpell: true,
+                    },
+                    player.stats.handLimit,
+                    rng,
+                  );
+                  if (isMature) {
+                    acc.matureDrawn += critRes.drawn.length;
+                    acc.matureBurned += critRes.burnedOut.length;
+                  }
+                }
+                // 青瓷脆琉璃碎裂返 25 墨滴
+                if (
+                  breakdown.shatteredCardIds.length > 0 &&
+                  player.wicks.some((w) => w.id === 'wick_celadon_glaze')
+                ) {
+                  nightBonusInk += breakdown.shatteredCardIds.length * 25;
+                }
+              }
+            }
+          }
+
+          const prevCd = engine.getCastCooldownRemaining();
+          const tickRes = engine.tick(dt, player.stats.drawSpeed, player.stats.handLimit, rng);
+          if (tickRes.drawn) {
+            handDirty = true;
+            if (isMature) acc.matureDrawn += 1;
+          }
+          if (tickRes.burnedOut) {
+            handDirty = true;
+            burnedThisNight += 1;
+            if (isMature) acc.matureBurned += 1;
+            engine.onCombatEvent(
+              { type: 'card_burned_out', tick: step, card: tickRes.burnedOut },
+              player.stats.handLimit,
+              rng,
+            );
+          }
+          if (prevCd > 0 && engine.getCastCooldownRemaining() <= 0) {
+            handDirty = true;
+          }
+        }
+
+        // 夜末结算：移除碎裂琉璃牌 + 同步成长层数 + 夜市商灯夜末 +8 墨 + 利息结算
+        const shatteredIds = engine.getDestroyedPile().map((c) => c.id);
+        if (shatteredIds.length > 0) {
+          player = { ...player, deck: removeCardsFromDeck(player.deck, shatteredIds) };
+        }
+        player = { ...player, wicks: engine.getEquippedWicks() };
+        if (player.wicks.some((w) => w.id === 'wick_night_peddler')) {
+          nightBonusInk += 8;
+        }
+
+        if (night === nightsPerRun) {
+          acc.night10DamageSum += nightEffectiveDamage;
+          acc.night10ManualLevelSum += player.manualLevels[bp.primaryManual] ?? 1;
+          acc.night10DeckSizeSum += player.deck.length;
+          for (let w = 0; w < player.wicks.length; w++) {
+            const wid = player.wicks[w]!.id;
+            acc.wickFreq.set(wid, (acc.wickFreq.get(wid) ?? 0) + 1);
+          }
+        } else {
+          const dropInk = 38 + night * 4 + nightBonusInk;
+          const settlement = settleNightEndEconomy(
+            player.inkDrops + dropInk,
+            night,
+            player.walkerId,
+          );
+          player = { ...player, inkDrops: settlement.inkAfter };
+
+          const shopOutcome = runShopNightForArchetype(night, player, lockedSlots, bp, rng);
+          player = shopOutcome.player;
+          lockedSlots = shopOutcome.lockedForNextNight;
+        }
+      }
+    }
+
+    rawResults.push(acc);
+  }
+
+  // 计算第 10 夜 5 路线伤害中位数
+  const night10Damages = rawResults
+    .map((r) => Math.round(r.night10DamageSum / runsPerArchetype))
+    .sort((a, b) => a - b);
+  const mid = Math.floor(night10Damages.length / 2);
+  const night10MedianDamage =
+    night10Damages.length % 2 === 1
+      ? night10Damages[mid]!
+      : Math.round((night10Damages[mid - 1]! + night10Damages[mid]!) / 2);
+
+  const normalizeDist = (counts: Record<HandType, number>, total: number): Record<HandType, number> => {
+    const out = emptyHandRecord();
+    for (const ht of HAND_TYPES_ASCENDING) {
+      out[ht] = total > 0 ? roundNum(counts[ht] / total) : 0;
+    }
+    return out;
+  };
+
+  const archetypes: BuildArchetypeMetrics[] = rawResults.map((acc) => {
+    const bp = acc.blueprint;
+    const fullRunHandDist = normalizeDist(acc.fullHandCounts, acc.fullCasts);
+    const matureHandDist = normalizeDist(acc.matureHandCounts, acc.matureCasts);
+
+    let matureSigCount = 0;
+    for (const ht of bp.signatureHandTypes) {
+      matureSigCount += acc.matureHandCounts[ht];
+    }
+    const matureSignatureRate = acc.matureCasts > 0 ? roundNum(matureSigCount / acc.matureCasts) : 0;
+
+    let matureTopHandType: HandType = 'high_card';
+    let topShare = -1;
+    for (const ht of HAND_TYPES_ASCENDING) {
+      if (matureHandDist[ht] > topShare) {
+        topShare = matureHandDist[ht];
+        matureTopHandType = ht;
+      }
+    }
+
+    const matureFusionRate = acc.matureCasts > 0 ? roundNum(acc.matureFusions / acc.matureCasts) : 0;
+    const matureAvgPlayedCardsPerCast =
+      acc.matureCasts > 0 ? roundNum(acc.maturePlayedCards / acc.matureCasts, 2) : 0;
+    const matureAvgCastsPerNight =
+      acc.matureNightsCount > 0 ? roundNum(acc.matureCasts / acc.matureNightsCount, 2) : 0;
+    const matureBurnoutRate =
+      acc.matureDrawn > 0 ? roundNum(acc.matureBurned / acc.matureDrawn) : 0;
+    const night10AvgEffectiveDamage = Math.round(acc.night10DamageSum / runsPerArchetype);
+    const night10RatioVsMedian =
+      night10MedianDamage > 0 ? roundNum(night10AvgEffectiveDamage / night10MedianDamage, 2) : 1;
+
+    const topEquippedWickIds = Array.from(acc.wickFreq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([id]) => id);
+
+    // 严格按制作人与 designer 验收红线判定各路线是否达标
+    let passedSignatureGoal = false;
+    switch (bp.id) {
+      case 'frost_flush':
+        passedSignatureGoal =
+          matureHandDist.flush >= 0.4 && matureTopHandType === 'flush';
+        break;
+      case 'thunder_straight':
+        passedSignatureGoal =
+          matureHandDist.straight >= 0.4 && matureTopHandType === 'straight';
+        break;
+      case 'shadow_heavy_rank':
+        passedSignatureGoal =
+          matureSignatureRate >= 0.4 && matureSignatureRate > matureHandDist.pair;
+        break;
+      case 'ember_frost_fusion':
+        passedSignatureGoal = matureSignatureRate >= 0.4 && matureFusionRate >= 0.25;
+        break;
+      case 'ember_high_card_cycle':
+        passedSignatureGoal =
+          matureHandDist.high_card >= 0.4 && matureAvgPlayedCardsPerCast >= 3.2;
+        break;
+    }
+
+    return {
+      id: bp.id,
+      name: bp.name,
+      walkerId: bp.walkerId,
+      runsSimulated: runsPerArchetype,
+      fullRunHandDist,
+      matureHandDist,
+      matureSignatureRate,
+      signatureLabel: bp.signatureLabel,
+      matureTopHandType,
+      matureFusionRate,
+      matureAvgPlayedCardsPerCast,
+      matureAvgCastsPerNight,
+      matureBurnoutRate,
+      night10AvgEffectiveDamage,
+      night10RatioVsMedian,
+      night10AvgSignatureManualLevel: roundNum(acc.night10ManualLevelSum / runsPerArchetype, 2),
+      night10AvgDeckSize: roundNum(acc.night10DeckSizeSum / runsPerArchetype, 1),
+      topEquippedWickIds,
+      passedSignatureGoal,
+    };
+  });
+
+  // 5 路线跨构筑均值分布
+  const crossBuildFullRunHandDist = emptyHandRecord();
+  const crossBuildMatureHandDist = emptyHandRecord();
+  for (const ht of HAND_TYPES_ASCENDING) {
+    let sumFull = 0;
+    let sumMature = 0;
+    for (const a of archetypes) {
+      sumFull += a.fullRunHandDist[ht];
+      sumMature += a.matureHandDist[ht];
+    }
+    crossBuildFullRunHandDist[ht] = roundNum(sumFull / archetypes.length);
+    crossBuildMatureHandDist[ht] = roundNum(sumMature / archetypes.length);
+  }
+
+  let maxCrossBuildFullRunShare = 0;
+  let maxCrossBuildFullRunHandType: HandType = 'high_card';
+  let maxCrossBuildMatureShare = 0;
+  let maxCrossBuildMatureHandType: HandType = 'high_card';
+  for (const ht of HAND_TYPES_ASCENDING) {
+    if (crossBuildFullRunHandDist[ht] > maxCrossBuildFullRunShare) {
+      maxCrossBuildFullRunShare = crossBuildFullRunHandDist[ht];
+      maxCrossBuildFullRunHandType = ht;
+    }
+    if (crossBuildMatureHandDist[ht] > maxCrossBuildMatureShare) {
+      maxCrossBuildMatureShare = crossBuildMatureHandDist[ht];
+      maxCrossBuildMatureHandType = ht;
+    }
+  }
+
+  const failures: string[] = [];
+  for (const a of archetypes) {
+    if (!a.passedSignatureGoal) {
+      failures.push(
+        `${a.name} (${a.id}) 未达主力分化红线：主力占比 ${(a.matureSignatureRate * 100).toFixed(1)}%, top=${a.matureTopHandType}, fusion=${(a.matureFusionRate * 100).toFixed(1)}%, avgCards=${a.matureAvgPlayedCardsPerCast}`,
+      );
+    }
+    if (a.night10RatioVsMedian < 0.55 || a.night10RatioVsMedian > 1.85) {
+      failures.push(
+        `${a.name} (${a.id}) 第10夜强度越界：${a.night10RatioVsMedian.toFixed(2)}× (需 0.55×–1.85×)`,
+      );
+    }
+  }
+  if (maxCrossBuildFullRunShare > 0.6) {
+    failures.push(
+      `全期跨构筑单一牌型垄断：${maxCrossBuildFullRunHandType} 占 ${(maxCrossBuildFullRunShare * 100).toFixed(1)}% (> 60%)`,
+    );
+  }
+  if (maxCrossBuildMatureShare > 0.6) {
+    failures.push(
+      `成型期跨构筑单一牌型垄断：${maxCrossBuildMatureHandType} 占 ${(maxCrossBuildMatureShare * 100).toFixed(1)}% (> 60%)`,
+    );
+  }
+
+  const allArchetypesPassedSignature = archetypes.every((a) => a.passedSignatureGoal);
+  const noMonopolyFullRun = maxCrossBuildFullRunShare <= 0.6;
+  const noMonopolyMature = maxCrossBuildMatureShare <= 0.6;
+  const healthyNight10PowerSpread = archetypes.every(
+    (a) => a.night10RatioVsMedian >= 0.55 && a.night10RatioVsMedian <= 1.85,
+  );
+
+  return {
+    seed,
+    runsPerArchetype,
+    nightsPerRun,
+    matureStartNight,
+    archetypes,
+    crossBuildFullRunHandDist,
+    crossBuildMatureHandDist,
+    maxCrossBuildFullRunShare,
+    maxCrossBuildFullRunHandType,
+    maxCrossBuildMatureShare,
+    maxCrossBuildMatureHandType,
+    night10MedianDamage,
+    guardrails: {
+      allArchetypesPassedSignature,
+      noMonopolyFullRun,
+      noMonopolyMature,
+      healthyNight10PowerSpread,
+      allPassed:
+        allArchetypesPassedSignature &&
+        noMonopolyFullRun &&
+        noMonopolyMature &&
+        healthyNight10PowerSpread,
+      failures,
+    },
+  };
+}
+
+/**
+ * 将 M2 构筑驱动牌型分化验收报告格式化为 Markdown 表格（可直接贴入 `docs/BALANCE.md` §11）。
+ */
+export function formatBuildDifferentiationMarkdown(report: BuildDifferentiationReport): string {
+  const lines: string[] = [];
+  const pct = (v: number): string => `${(v * 100).toFixed(1)}%`;
+
+  lines.push(
+    `# 《墨烛牌局》M2 构筑驱动牌型分化验收报告（5 路线 × ${report.nightsPerRun} 夜 × ${report.runsPerArchetype} 局/路线）`,
+  );
+  lines.push('');
+  lines.push(`## 1. 各路线成型期（第 ${report.matureStartNight}–${report.nightsPerRun} 夜）主力牌型分化与第 10 夜强度`);
+  lines.push('');
+  lines.push(
+    '| 构筑路线 | 行者 | 达标 | 主力指标 | 主力占比 | #1 牌型 | 对子占比 | 融合率 | 均张/发 | 均发/夜 | 燃尽率 | 第10夜均伤 | 相对中位 | 主诀Lv | 牌组张 |',
+  );
+  lines.push('|---|---|:---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
+  for (const a of report.archetypes) {
+    lines.push(
+      `| ${a.name} | \`${a.walkerId}\` | ${a.passedSignatureGoal ? '✅' : '❌'} | ${a.signatureLabel} | **${pct(a.matureSignatureRate)}** | \`${a.matureTopHandType}\` | ${pct(a.matureHandDist.pair)} | ${pct(a.matureFusionRate)} | ${a.matureAvgPlayedCardsPerCast.toFixed(2)} | ${a.matureAvgCastsPerNight.toFixed(1)} | ${pct(a.matureBurnoutRate)} | ${a.night10AvgEffectiveDamage.toLocaleString('en-US')} | ${a.night10RatioVsMedian.toFixed(2)}× | Lv.${a.night10AvgSignatureManualLevel.toFixed(1)} | ${a.night10AvgDeckSize.toFixed(1)} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push(`## 2. 成型期（第 ${report.matureStartNight}–${report.nightsPerRun} 夜）各路线详细牌型分布`);
+  lines.push('');
+  lines.push(
+    '| 构筑路线 | 散牌 | 对子 | 两对 | 三条 | 顺子 | 同素 | 葫芦 | 四条 | 同顺 | 五条 | 常见核心灯芯 |',
+  );
+  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|');
+  for (const a of report.archetypes) {
+    const d = a.matureHandDist;
+    lines.push(
+      `| ${a.name} | ${pct(d.high_card)} | ${pct(d.pair)} | ${pct(d.two_pair)} | ${pct(d.three_of_a_kind)} | ${pct(d.straight)} | ${pct(d.flush)} | ${pct(d.full_house)} | ${pct(d.four_of_a_kind)} | ${pct(d.straight_flush)} | ${pct(d.five_of_a_kind)} | ${a.topEquippedWickIds.map((id) => `\`${id}\``).join(', ')} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push('## 3. 跨构筑均值反垄断校验（红线：单一牌型 ≤ 60%，成型期目标 < 35%）');
+  lines.push('');
+  lines.push('| 统计口径 | 散牌 | 对子 | 两对 | 三条 | 顺子 | 同素 | 葫芦 | 四条+ | 单一最高占比 | 判定 |');
+  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|');
+  const df = report.crossBuildFullRunHandDist;
+  const dm = report.crossBuildMatureHandDist;
+  lines.push(
+    `| 全期（1–${report.nightsPerRun}夜） | ${pct(df.high_card)} | ${pct(df.pair)} | ${pct(df.two_pair)} | ${pct(df.three_of_a_kind)} | ${pct(df.straight)} | ${pct(df.flush)} | ${pct(df.full_house)} | ${pct(df.four_of_a_kind + df.straight_flush + df.five_of_a_kind)} | \`${report.maxCrossBuildFullRunHandType}\` ${pct(report.maxCrossBuildFullRunShare)} | ${report.guardrails.noMonopolyFullRun ? '✅' : '❌'} |`,
+  );
+  lines.push(
+    `| 成型期（${report.matureStartNight}–${report.nightsPerRun}夜） | ${pct(dm.high_card)} | ${pct(dm.pair)} | ${pct(dm.two_pair)} | ${pct(dm.three_of_a_kind)} | ${pct(dm.straight)} | ${pct(dm.flush)} | ${pct(dm.full_house)} | ${pct(dm.four_of_a_kind + dm.straight_flush + dm.five_of_a_kind)} | \`${report.maxCrossBuildMatureHandType}\` ${pct(report.maxCrossBuildMatureShare)} | ${report.guardrails.noMonopolyMature ? '✅' : '❌'} |`,
+  );
+
+  lines.push('');
+  lines.push('## 4. 总验收结论');
+  lines.push('');
+  lines.push(`- 全部红线通过：${report.guardrails.allPassed ? '✅ PASS' : '❌ NEEDS TUNING'}`);
+  if (report.guardrails.failures.length > 0) {
+    for (const f of report.guardrails.failures) {
+      lines.push(`- ⚠️ ${f}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+// ============================================================================
+// 7. 10 夜急躁型 vs 耐心型总伤拉差与前 3 夜存活探针（handPowerMult 验收）
+// ============================================================================
+
+export type ImpatientPatientStyle = 'impatient' | 'patient';
+
+export interface ImpatientVsPatientOptions {
+  /** 模拟局数（默认 40） */
+  readonly runs?: number;
+  /** 模拟夜数（默认 10） */
+  readonly nights?: number;
+  /** 对照斗场武器 10 夜累计总伤档位（默认 [25_000, 35_000, 45_000]） */
+  readonly weaponDamageBenchmarks?: readonly number[];
+  /** 行者（默认 'lantern_bearer'） */
+  readonly walkerId?: WalkerId;
+  /** 确定性种子 */
+  readonly seed?: string | number;
+}
+
+export interface ImpatientVsPatientNightRow {
+  readonly night: number;
+  readonly durationSec: number;
+  readonly impatientAvgSpellDamage: number;
+  readonly patientAvgSpellDamage: number;
+  readonly spellRatio: number;
+  readonly impatientAvgCasts: number;
+  readonly patientAvgCasts: number;
+  readonly impatientHighCardRate: number;
+  readonly patientHighCardRate: number;
+  readonly impatientBigHandRate: number;
+  readonly patientBigHandRate: number;
+  readonly patientFusionRate: number;
+  readonly impatientAvgCardsPerCast: number;
+  readonly patientAvgCardsPerCast: number;
+  readonly patientBurnoutRate: number;
+}
+
+export interface ImpatientVsPatientWeaponSpreadRow {
+  readonly weaponTotalDamage: number;
+  readonly impatientTotalDamage: number;
+  readonly patientTotalDamage: number;
+  readonly totalDamageRatio: number;
+  readonly meetsRedline: boolean;
+}
+
+export interface ImpatientVsPatientReport {
+  readonly seed: string | number;
+  readonly walkerId: WalkerId;
+  readonly runsSimulated: number;
+  readonly nightsSimulated: number;
+  readonly generalistWickWishlist: readonly string[];
+  readonly nightRows: readonly ImpatientVsPatientNightRow[];
+  readonly earlyNights: {
+    readonly night1ImpatientSpellDamage: number;
+    readonly night1PatientSpellDamage: number;
+    readonly night1To3ImpatientSpellDamage: number;
+    readonly night1To3PatientSpellDamage: number;
+    readonly night1To3SpellRatio: number;
+    readonly night1ImpatientAvgCasts: number;
+  };
+  readonly cumulativeImpatientSpellDamage: number;
+  readonly cumulativePatientSpellDamage: number;
+  readonly pureSpellRatio: number;
+  readonly weaponSpread: readonly ImpatientVsPatientWeaponSpreadRow[];
+  readonly summary: {
+    readonly impatientHighCardRate: number;
+    readonly patientHighCardRate: number;
+    readonly impatientBigHandRate: number;
+    readonly patientBigHandRate: number;
+    readonly impatientAvgCastsPerNight: number;
+    readonly patientAvgCastsPerNight: number;
+    readonly impatientAvgCardsPerCast: number;
+    readonly patientAvgCardsPerCast: number;
+    readonly patientBurnoutRate: number;
+    readonly impatientNight10AvgWicks: number;
+    readonly patientNight10AvgWicks: number;
+  };
+  readonly guardrails: {
+    /** 10 夜累计纯法术比值 >= 2.5× */
+    readonly pureSpellRatioPassed: boolean;
+    /** 全部武器总伤档位（25k/35k/45k）含武器总伤比值 >= 1.60× */
+    readonly weaponInclusiveRatioPassed: boolean;
+    /** 急躁型第 1–3 夜存活不崩盘（第 1 夜纯法术均伤 >= 300，前 3 夜累计 >= 1,400） */
+    readonly earlySurvivalPassed: boolean;
+    readonly allPassed: boolean;
+    readonly failures: readonly string[];
+  };
+}
+
+/**
+ * 急躁型与耐心型完全共享的通用泛用灯芯心愿单（不偏向任何单一特化牌型，全部经 WICKS_BY_ID 校验）。
+ */
+export const GENERALIST_WICK_WISHLIST: readonly string[] = [
+  'wick_hundred_schools',
+  'wick_boss_shears',
+  'wick_faceless_wick',
+  'wick_double_echo',
+  'wick_miser_lamp',
+  'wick_gleaner',
+  'wick_remnant_ember',
+  'wick_winter_ink',
+  'wick_paper_mask',
+  'wick_ghost_needle',
+  'wick_cinnabar_furnace',
+  'wick_reverse_paper',
+  'wick_frozen_sleeve',
+  'wick_step_lightning',
+  'wick_quick_draw',
+  'wick_night_walker',
+  'wick_night_peddler',
+  'wick_eternal_rime',
+];
+
+const IMPATIENT_MANUAL_PRIORITY: readonly HandType[] = [
+  'high_card',
+  'pair',
+  'two_pair',
+  'three_of_a_kind',
+  'full_house',
+  'flush',
+  'straight',
+  'four_of_a_kind',
+  'straight_flush',
+  'five_of_a_kind',
+];
+
+const PATIENT_MANUAL_PRIORITY: readonly HandType[] = [
+  'full_house',
+  'straight',
+  'flush',
+  'three_of_a_kind',
+  'two_pair',
+  'four_of_a_kind',
+  'straight_flush',
+  'five_of_a_kind',
+  'pair',
+  'high_card',
+];
+
+function generatePatientGeneralistCandidates(
+  hand: readonly Card[],
+  evalOpts: HandEvalOptions,
+): number[][] {
+  const n = hand.length;
+  if (n === 0) return [];
+  const out: number[][] = [];
+  const seen = new Set<string>();
+  const pushUnique = (indices: readonly number[] | null): void => {
+    if (!indices || indices.length === 0 || indices.length > 5) return;
+    const sorted = indices.slice().sort((a, b) => a - b);
+    const key = sorted.join(',');
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(sorted);
+    }
+  };
+
+  const byRank: number[][] = Array.from({ length: 11 }, () => []);
+  const byElement: Record<ElementType, number[]> = {
+    ember: [],
+    frost: [],
+    thunder: [],
+    shadow: [],
+  };
+  for (let i = 0; i < n; i++) {
+    const c = hand[i]!;
+    byRank[c.rank]!.push(i);
+    byElement[c.element].push(i);
+  }
+
+  const flushMin = evalOpts.flushMinCards ?? 5;
+  const straightMin = evalOpts.straightMinCards ?? 5;
+  const straightGap = evalOpts.straightMaxGap ?? 0;
+
+  for (let e = 0; e < ELEMENTS.length; e++) {
+    const idxs = byElement[ELEMENTS[e]!];
+    if (idxs.length >= flushMin) {
+      const sortedByVal = idxs
+        .slice()
+        .sort((a, b) => hand[b]!.rank - hand[a]!.rank);
+      if (sortedByVal.length >= 5) pushUnique(sortedByVal.slice(0, 5));
+      if (flushMin < 5) pushUnique(sortedByVal.slice(0, flushMin));
+    }
+  }
+
+  pushUnique(findRuleAwareStraight(hand, straightMin, straightGap, undefined, true));
+  pushUnique(findRuleAwareStraight(hand, straightMin, straightGap, undefined, false));
+  if (straightMin === 4) {
+    pushUnique(findRuleAwareStraight(hand, 5, straightGap, undefined, false));
+  }
+
+  const tripleRanks: number[] = [];
+  const pairRanks: number[] = [];
+  for (let r = 10; r >= 1; r--) {
+    const len = byRank[r]!.length;
+    if (len >= 5) pushUnique(byRank[r]!.slice(0, 5));
+    if (len >= 4) pushUnique(byRank[r]!.slice(0, 4));
+    if (len >= 3) {
+      tripleRanks.push(r);
+      pushUnique(byRank[r]!.slice(0, 3));
+    } else if (len >= 2) {
+      pairRanks.push(r);
+    }
+  }
+  for (let ti = 0; ti < Math.min(2, tripleRanks.length); ti++) {
+    const tRank = tripleRanks[ti]!;
+    const tCards = byRank[tRank]!.slice(0, 3);
+    const otherPairSources = [...pairRanks, ...tripleRanks.filter((r) => r !== tRank)];
+    for (let pi = 0; pi < Math.min(3, otherPairSources.length); pi++) {
+      pushUnique([...tCards, ...byRank[otherPairSources[pi]!]!.slice(0, 2)]);
+    }
+  }
+
+  const allPairGroups = [...pairRanks, ...tripleRanks];
+  if (allPairGroups.length >= 2) {
+    const pairSubsetsOf = (arr: readonly number[]): number[][] => {
+      const res: number[][] = [];
+      for (let a = 0; a < arr.length; a++) {
+        for (let b = a + 1; b < arr.length; b++) {
+          res.push([arr[a]!, arr[b]!]);
+        }
+      }
+      return res;
+    };
+    for (let i = 0; i < Math.min(3, allPairGroups.length); i++) {
+      const sub1 = pairSubsetsOf(byRank[allPairGroups[i]!]!);
+      for (let j = i + 1; j < Math.min(4, allPairGroups.length); j++) {
+        const sub2 = pairSubsetsOf(byRank[allPairGroups[j]!]!);
+        let pushedFusion = false;
+        for (let a = 0; a < sub1.length && !pushedFusion; a++) {
+          for (let b = 0; b < sub2.length && !pushedFusion; b++) {
+            const cand = [...sub1[a]!, ...sub2[b]!];
+            if (indicesTriggerFusion(hand, cand)) {
+              pushUnique(cand);
+              pushedFusion = true;
+            }
+          }
+        }
+        if (!pushedFusion) {
+          pushUnique([...sub1[0]!, ...sub2[0]!]);
+        }
+      }
+    }
+  }
+
+  const defaultBest = findBestCandidateFusionAware(hand);
+  if (defaultBest) pushUnique(defaultBest.indices);
+  if (allPairGroups.length >= 1) {
+    pushUnique(byRank[allPairGroups[0]!]!.slice(0, 2));
+  }
+
+  let maxRankIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if (hand[i]!.rank > hand[maxRankIdx]!.rank) maxRankIdx = i;
+  }
+  pushUnique([maxRankIdx]);
+  if (n >= 3) {
+    pushUnique(padOldestJunkFast(n, maxRankIdx, Math.min(3, n)));
+  }
+
+  return out;
+}
+
+function chooseImpatientOrPatientCast(
+  style: ImpatientPatientStyle,
+  hand: readonly Card[],
+  handLimit: number,
+  evalOpts: HandEvalOptions,
+  player: ShopPlayerSnapshot,
+  night: number,
+  burnedThisNight: number,
+  dashesRecently: number,
+): number[] | null {
+  if (hand.length === 0) return null;
+
+  if (style === 'impatient') {
+    // 急躁型：冷却一好立刻出当前能打的最佳即时牌；无对子直接打最高点数单张散牌，绝不等待蓄力
+    const best = findBestCandidateFusionAware(hand);
+    if (!best) return null;
+    if (best.priority >= HAND_PRIORITY.pair) {
+      return best.indices.slice();
+    }
+    return [best.indices[0]!];
+  }
+
+  // 耐心型：用真实 scoreHand 评估全部合法候选，绝不主动打 1 张散牌，有空位时蓄力凑大牌
+  const candidates = generatePatientGeneralistCandidates(hand, evalOpts);
+  if (candidates.length === 0) return null;
+
+  let bestAny: {
+    indices: number[];
+    handType: HandType;
+    priority: number;
+    hasFusion: boolean;
+    ev: number;
+  } | null = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const indices = candidates[i]!;
+    const idxSet = new Set(indices);
+    const played: Card[] = [];
+    const held: Card[] = [];
+    for (let k = 0; k < hand.length; k++) {
+      if (idxSet.has(k)) played.push(hand[k]!);
+      else held.push(hand[k]!);
+    }
+
+    const evaluation = evaluateHand(played, evalOpts);
+    const res = scoreHand(evaluation, {
+      handLevels: player.manualLevels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: player.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: handLimit,
+      heldCards: held,
+      handSizeBeforeCast: hand.length,
+      totalDeckSize: player.deck.length,
+      deckCards: player.deck,
+      walkerId: player.walkerId,
+      inkDrops: player.inkDrops,
+      burnedThisNight,
+      dashesRecently,
+      thunderChainsContext: 0,
+      frozenTargetCount: 0,
+      nightNumber: night,
+      isBossNight: night === 7 || night === 14 || night === 20,
+      rng: PREVIEW_SILENT_RNG,
+    });
+
+    const spellMult = res.fusionType
+      ? FUSION_META[res.fusionType].spellMultiplier
+      : ELEMENT_META[res.primaryElement].spellMultiplier;
+    const ev = res.finalScore * (1 + res.extraCasts) * spellMult;
+
+    if (!bestAny || ev > bestAny.ev) {
+      bestAny = {
+        indices,
+        handType: res.handType,
+        priority: HAND_PRIORITY[res.handType],
+        hasFusion: res.fusionType !== null,
+        ev,
+      };
+    }
+  }
+
+  if (!bestAny) return null;
+
+  const freeSlots = handLimit - hand.length;
+
+  // 三条 / 同素 / 顺子 / 葫芦 / 四条 / 同顺 / 五条：直接出手
+  if (bestAny.priority >= HAND_PRIORITY.three_of_a_kind) {
+    return bestAny.indices;
+  }
+  // 两对：触发融合或剩余空位 <= 1 时果断出手，否则再看 1–2 张搏葫芦/同素/顺子
+  if (bestAny.handType === 'two_pair') {
+    if (bestAny.hasFusion || freeSlots <= 1) {
+      return bestAny.indices;
+    }
+    return null;
+  }
+  // 单对子：剩余空位 >= 2 耐心蓄力；剩 1 空位若正听 4 张大牌也赌最后一张，否则果断出对子避免燃尽
+  if (bestAny.handType === 'pair') {
+    if (freeSlots >= 2) return null;
+    if (freeSlots === 1 && hasFourToBigDraw(hand)) return null;
+    return bestAny.indices;
+  }
+  // 散牌：绝不主动打 1 张散牌；仅满手卡死时携 2 张最旧杂牌清手 3 张（吃 0.65× 而非 0.30×）
+  if (hand.length >= handLimit) {
+    let maxRankIdx = 0;
+    for (let i = 1; i < hand.length; i++) {
+      if (hand[i]!.rank > hand[maxRankIdx]!.rank) maxRankIdx = i;
+    }
+    return padOldestJunkFast(hand.length, maxRankIdx, Math.min(3, hand.length));
+  }
+  return null;
+}
+
+function runGeneralistShopNight(
+  night: number,
+  playerIn: ShopPlayerSnapshot,
+  prevLocked: readonly ShopShelfItem[],
+  style: ImpatientPatientStyle,
+  rng: Rng,
+): { readonly player: ShopPlayerSnapshot; readonly lockedForNextNight: readonly ShopShelfItem[] } {
+  let player = playerIn;
+  let shop: ShopState = openNightShop(night, player, prevLocked, rng, { wickPoolMode: 'full' });
+  const manualPriority =
+    style === 'impatient' ? IMPATIENT_MANUAL_PRIORITY : PATIENT_MANUAL_PRIORITY;
+
+  const getRank = (wickId: string): number => {
+    const idx = GENERALIST_WICK_WISHLIST.indexOf(wickId);
+    return idx === -1 ? 999 : idx;
+  };
+
+  const buyWishlistedWicks = (): void => {
+    for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+      const slot = shop.slots[slotIdx];
+      if (!slot || slot.sold || slot.category !== 'wick') continue;
+      const priority = getRank(slot.wickId);
+      if (priority >= 999) continue;
+
+      if (player.wicks.length >= player.maxWickSlots) {
+        let worstIdx = -1;
+        let worstRank = priority;
+        for (let w = 0; w < player.wicks.length; w++) {
+          const r = getRank(player.wicks[w]!.id);
+          if (r > worstRank) {
+            worstRank = r;
+            worstIdx = w;
+          }
+        }
+        if (worstIdx !== -1) {
+          const sellRes = sellWickInShop(shop, player, worstIdx);
+          if (sellRes.ok) {
+            shop = sellRes.state;
+            player = sellRes.player;
+          }
+        }
+      }
+
+      if (player.inkDrops >= slot.price && player.wicks.length < player.maxWickSlots) {
+        const res = buyShelfItem(shop, player, slotIdx, rng, { wickPoolMode: 'full' });
+        if (res.ok) {
+          shop = res.state;
+          player = optimizeWickOrder(res.player);
+        }
+      } else if (priority < 6 && !slot.locked) {
+        shop = toggleLockSlot(shop, slotIdx);
+      }
+    }
+  };
+
+  // 1. 优先买通用泛用灯芯
+  buyWishlistedWicks();
+
+  // 2. 计算已锁定高价灯芯的预留墨滴
+  let reservedInk = 0;
+  for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+    const slot = shop.slots[slotIdx];
+    if (slot && !slot.sold && slot.locked && slot.category === 'wick') {
+      reservedInk = Math.max(reservedInk, Math.max(0, slot.price - 36));
+    }
+  }
+
+  // 3. 每夜买 7 号位「秘籍卷轴」并按流派选诀谱
+  const manualSlot = shop.slots[7];
+  if (manualSlot && !manualSlot.sold && player.inkDrops >= manualSlot.price + reservedInk) {
+    const buyM = buyShelfItem(shop, player, 7, rng, { wickPoolMode: 'full' });
+    if (buyM.ok && buyM.state.pendingManualPack) {
+      shop = buyM.state;
+      player = buyM.player;
+      const choices = shop.pendingManualPack!.choices;
+      let bestChoiceIdx = 0;
+      let bestRank = 999;
+      for (let i = 0; i < choices.length; i++) {
+        const r = manualPriority.indexOf(choices[i]!);
+        const effRank = r === -1 ? 500 : r;
+        if (effRank < bestRank) {
+          bestRank = effRank;
+          bestChoiceIdx = i;
+        }
+      }
+      const picked = pickManualFromPack(shop, player, bestChoiceIdx);
+      if (picked.ok) {
+        shop = picked.state;
+        player = picked.player;
+      } else {
+        const skipped = skipManualPack(shop, player);
+        if (skipped.ok) {
+          shop = skipped.state;
+          player = skipped.player;
+        }
+      }
+    }
+  }
+
+  // 4. 若灯芯槽未满且资金充裕，最多刷新 2 次搜寻泛用灯芯
+  const maxRerolls = player.wicks.length < 5 ? 2 : 1;
+  for (let rr = 0; rr < maxRerolls; rr++) {
+    if (player.wicks.length >= 5) break;
+    const rrCost = getCurrentRerollPrice(shop);
+    if (player.inkDrops < rrCost + Math.max(22, reservedInk + 16)) break;
+    const rrRes = rerollShop(shop, player, rng, { wickPoolMode: 'full' });
+    if (!rrRes.ok) break;
+    shop = rrRes.state;
+    player = rrRes.player;
+    buyWishlistedWicks();
+  }
+
+  // 5. 若仍有富余墨滴，给牌组最高点无蜡封牌加 1 枚朱砂蜡封（双方完全一致的通用提升）
+  if (player.inkDrops >= reservedInk + 26) {
+    const sealTarget = player.deck
+      .filter((c) => c.seal === 'none')
+      .sort((a, b) => b.rank - a.rank)[0];
+    if (sealTarget) {
+      const r = buyApplyWaxSeal(shop, player, sealTarget.id, 'cinnabar');
+      if (r.ok) {
+        shop = r.state;
+        player = r.player;
+      }
+    }
+  }
+
+  // 6. 锁定买不起的高优先级泛用灯芯带入下夜
+  for (let slotIdx = 2; slotIdx <= 3; slotIdx++) {
+    const slot = shop.slots[slotIdx];
+    if (
+      slot &&
+      !slot.sold &&
+      !slot.locked &&
+      slot.category === 'wick' &&
+      getRank(slot.wickId) < 6
+    ) {
+      shop = toggleLockSlot(shop, slotIdx);
+    }
+  }
+
+  return {
+    player: optimizeWickOrder(player),
+    lockedForNextNight: shop.slots,
+  };
+}
+
+/**
+ * 7. 10 夜急躁型 vs 耐心型总伤拉差与前 3 夜存活探针：
+ * 配对随机种子 + 真实 CardEngine (`openingDrawCount=5`, `drawInterval=2.2s`, `handLimit=8`, `castCooldown=1.0s`)
+ * + 真实 ShopEngine + 共享通用泛用灯芯池，验证 `handPowerMult`（及散牌保底 1 倍）：
+ * - 急躁型第 1–3 夜不崩盘；
+ * - 10 夜累计纯法术比值 >= 2.5×；
+ * - 折算斗场武器伤害 W ∈ {25k, 35k, 45k} 后 10 夜总伤比值均 >= 1.60×。
+ */
+export function runImpatientVsPatientSuite(
+  options: ImpatientVsPatientOptions = {},
+): ImpatientVsPatientReport {
+  const runs = Math.max(5, Math.floor(options.runs ?? 40));
+  const nights = Math.max(3, Math.floor(options.nights ?? 10));
+  const walkerId: WalkerId = options.walkerId ?? 'lantern_bearer';
+  const weaponBenchmarks = options.weaponDamageBenchmarks ?? [25_000, 35_000, 45_000];
+  const seed = options.seed ?? 'inkwick-impatient-vs-patient-v1';
+
+  for (const wid of GENERALIST_WICK_WISHLIST) {
+    if (!WICKS_BY_ID[wid]) {
+      throw new Error(`runImpatientVsPatientSuite: unknown generalist wick id "${wid}"`);
+    }
+  }
+
+  interface NightAccum {
+    spellDamage: number;
+    casts: number;
+    highCards: number;
+    bigHands: number;
+    fusions: number;
+    playedCards: number;
+    drawn: number;
+    burned: number;
+  }
+
+  const makeAccums = (): NightAccum[] =>
+    Array.from({ length: nights }, () => ({
+      spellDamage: 0,
+      casts: 0,
+      highCards: 0,
+      bigHands: 0,
+      fusions: 0,
+      playedCards: 0,
+      drawn: 0,
+      burned: 0,
+    }));
+
+  const impAcc = makeAccums();
+  const patAcc = makeAccums();
+  let impNight10WicksSum = 0;
+  let patNight10WicksSum = 0;
+
+  const simulateStyleRun = (style: ImpatientPatientStyle, runIdx: number): void => {
+    const accs = style === 'impatient' ? impAcc : patAcc;
+    let player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer(walkerId, 0),
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    let lockedSlots: readonly ShopShelfItem[] = [];
+    let killsThisRun = 0;
+
+    const initRng = new SeededRng(`${seed}:run:${runIdx}:init`);
+    const engine = createCardEngine({
+      deck: player.deck,
+      rng: initRng,
+      walkerId,
+      openingDrawCount: DEFAULT_OPENING_DRAW_COUNT,
+      config: { drawInterval: DEFAULT_DRAW_INTERVAL },
+      handStatsTable: HAND_BASE_STATS,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+    });
+
+    for (let night = 1; night <= nights; night++) {
+      // 配对种子：同局同夜双方共享 100% 相同的洗牌与发牌起点及初始货架
+      const combatRng = new SeededRng(`${seed}:run:${runIdx}:night:${night}:combat`);
+      const shopRng = new SeededRng(`${seed}:run:${runIdx}:night:${night}:shop`);
+      const acc = accs[night - 1]!;
+
+      engine.setEquippedWicks(player.wicks);
+      const startRes = engine.startNight(night, player.walkerId, combatRng, {
+        deck: player.deck,
+        handLimit: player.stats.handLimit,
+        openingDrawCount: DEFAULT_OPENING_DRAW_COUNT,
+      });
+      acc.drawn += startRes.drawn.length;
+
+      const evalOpts = collectHandEvalOptions(player.wicks, WICKS_BY_ID);
+      const passiveHandDelta = player.wicks.reduce(
+        (sum, w) => sum + (WICKS_BY_ID[w.id]?.ruleModifiers?.maxHandSizeDelta ?? 0),
+        0,
+      );
+      const effectiveHandLimit = Math.max(1, player.stats.handLimit + passiveHandDelta);
+      const durationSec = getBuildNightDurationSec(night);
+      const dt = 0.2;
+      const totalSteps = Math.round(durationSec / dt);
+
+      let nightBonusInk = 0;
+      let burnedThisNight = 0;
+      let recentDashSteps = 0;
+      let handDirty = true;
+
+      for (let step = 0; step < totalSteps; step++) {
+        if (step > 0 && step % 22 === 0) {
+          recentDashSteps = 15;
+          const dashRes = engine.onCombatEvent(
+            { type: 'player_dashed', tick: step, x: 0, y: 0, dirX: 1, dirY: 0 },
+            player.stats.handLimit,
+            combatRng,
+          );
+          acc.drawn += dashRes.drawn.length;
+          acc.burned += dashRes.burnedOut.length;
+          burnedThisNight += dashRes.burnedOut.length;
+          if (dashRes.drawn.length > 0 || dashRes.burnedOut.length > 0) {
+            handDirty = true;
+          }
+        } else if (recentDashSteps > 0) {
+          recentDashSteps -= 1;
+        }
+
+        if (
+          handDirty &&
+          engine.getCastCooldownRemaining() <= 0 &&
+          engine.getHand().length > 0
+        ) {
+          handDirty = false;
+          const chosen = chooseImpatientOrPatientCast(
+            style,
+            engine.getHand(),
+            effectiveHandLimit,
+            evalOpts,
+            player,
+            night,
+            burnedThisNight,
+            recentDashSteps > 0 ? 1 : 0,
+          );
+          if (chosen && chosen.length > 0) {
+            const castCtx: CardCastContext = {
+              night,
+              inkDrops: player.inkDrops,
+              killsThisRun,
+              walkerId: player.walkerId,
+              wicks: player.wicks,
+              manualLevels: player.manualLevels,
+              frozenTargetCount: 0,
+              dashesRecently: recentDashSteps > 0 ? 1 : 0,
+              thunderChainsContext: 0,
+            };
+            const breakdown = engine.cast(chosen, castCtx, combatRng);
+            if (breakdown) {
+              handDirty = true;
+              const spellMult = breakdown.fusionType
+                ? FUSION_META[breakdown.fusionType].spellMultiplier
+                : ELEMENT_META[breakdown.primaryElement].spellMultiplier;
+              const critChance = Math.min(
+                0.95,
+                player.stats.critChance + breakdown.spellModifiers.critChanceBonus,
+              );
+              const critExpectedMult = 1 + critChance * 0.75;
+              const castDamage =
+                breakdown.finalScore *
+                (1 + breakdown.retriggerCount) *
+                spellMult *
+                critExpectedMult;
+
+              acc.spellDamage += castDamage;
+              acc.casts += 1;
+              acc.playedCards += breakdown.playedCardIds.length;
+              if (breakdown.handType === 'high_card') acc.highCards += 1;
+              if (HAND_PRIORITY[breakdown.handType] >= HAND_PRIORITY.two_pair) {
+                acc.bigHands += 1;
+              }
+              if (breakdown.fusionType !== null) acc.fusions += 1;
+              nightBonusInk += breakdown.inkDropDelta;
+
+              if (breakdown.bonusDrawCount > 0) {
+                const bonusRes = engine.drawCards(
+                  breakdown.bonusDrawCount,
+                  player.stats.handLimit,
+                  combatRng,
+                );
+                acc.drawn += bonusRes.drawn.length;
+                acc.burned += bonusRes.burnedOut.length;
+                burnedThisNight += bonusRes.burnedOut.length;
+              }
+
+              // 同等基础击杀节奏（按夜推进而非按出牌次数偏袒任一方）
+              if (combatRng.chance(critChance)) {
+                const critRes = engine.onCombatEvent(
+                  {
+                    type: 'damage_dealt',
+                    tick: step,
+                    enemyId: 1,
+                    x: 0,
+                    y: 0,
+                    amount: Math.round(castDamage),
+                    crit: true,
+                    element: breakdown.primaryElement,
+                    isSpell: true,
+                  },
+                  player.stats.handLimit,
+                  combatRng,
+                );
+                acc.drawn += critRes.drawn.length;
+                acc.burned += critRes.burnedOut.length;
+              }
+            }
+          }
+        }
+
+        // 每 1.5s 固定节奏推进 1 次常规清怪击杀（对急躁型与耐心型完全对等，不按点击频率白送拾遗层数）
+        if (step > 0 && step % 8 === 0) {
+          killsThisRun += 1;
+          engine.onCombatEvent(
+            {
+              type: 'enemy_killed',
+              tick: step,
+              enemyId: killsThisRun,
+              kind: 'ink_spirit',
+              elite: false,
+              x: 0,
+              y: 0,
+            },
+            player.stats.handLimit,
+            combatRng,
+          );
+        }
+
+        const prevCd = engine.getCastCooldownRemaining();
+        const tickRes = engine.tick(dt, player.stats.drawSpeed, player.stats.handLimit, combatRng);
+        if (tickRes.drawn) {
+          handDirty = true;
+          acc.drawn += 1;
+        }
+        if (tickRes.burnedOut) {
+          handDirty = true;
+          burnedThisNight += 1;
+          acc.burned += 1;
+          engine.onCombatEvent(
+            { type: 'card_burned_out', tick: step, card: tickRes.burnedOut },
+            player.stats.handLimit,
+            combatRng,
+          );
+        }
+        if (prevCd > 0 && engine.getCastCooldownRemaining() <= 0) {
+          handDirty = true;
+        }
+      }
+
+      const shatteredIds = engine.getDestroyedPile().map((c) => c.id);
+      if (shatteredIds.length > 0) {
+        player = { ...player, deck: removeCardsFromDeck(player.deck, shatteredIds) };
+      }
+      player = { ...player, wicks: engine.getEquippedWicks() };
+      if (player.wicks.some((w) => w.id === 'wick_night_peddler')) {
+        nightBonusInk += 8;
+      }
+
+      if (night === nights) {
+        if (style === 'impatient') impNight10WicksSum += player.wicks.length;
+        else patNight10WicksSum += player.wicks.length;
+      } else {
+        const dropInk = 38 + night * 4 + nightBonusInk;
+        const settlement = settleNightEndEconomy(
+          player.inkDrops + dropInk,
+          night,
+          player.walkerId,
+        );
+        player = { ...player, inkDrops: settlement.inkAfter };
+
+        const shopOut = runGeneralistShopNight(night, player, lockedSlots, style, shopRng);
+        player = shopOut.player;
+        lockedSlots = shopOut.lockedForNextNight;
+      }
+    }
+  };
+
+  for (let runIdx = 0; runIdx < runs; runIdx++) {
+    simulateStyleRun('impatient', runIdx);
+    simulateStyleRun('patient', runIdx);
+  }
+
+  const nightRows: ImpatientVsPatientNightRow[] = [];
+  let cumImpDmg = 0;
+  let cumPatDmg = 0;
+  let earlyImpDmg = 0;
+  let earlyPatDmg = 0;
+
+  let totImpCasts = 0;
+  let totPatCasts = 0;
+  let totImpHigh = 0;
+  let totPatHigh = 0;
+  let totImpBig = 0;
+  let totPatBig = 0;
+  let totImpCards = 0;
+  let totPatCards = 0;
+  let totPatDrawn = 0;
+  let totPatBurned = 0;
+
+  for (let n = 0; n < nights; n++) {
+    const nightNum = n + 1;
+    const ia = impAcc[n]!;
+    const pa = patAcc[n]!;
+
+    const impAvgDmg = Math.round(ia.spellDamage / runs);
+    const patAvgDmg = Math.round(pa.spellDamage / runs);
+    cumImpDmg += impAvgDmg;
+    cumPatDmg += patAvgDmg;
+    if (nightNum <= 3) {
+      earlyImpDmg += impAvgDmg;
+      earlyPatDmg += patAvgDmg;
+    }
+
+    totImpCasts += ia.casts;
+    totPatCasts += pa.casts;
+    totImpHigh += ia.highCards;
+    totPatHigh += pa.highCards;
+    totImpBig += ia.bigHands;
+    totPatBig += pa.bigHands;
+    totImpCards += ia.playedCards;
+    totPatCards += pa.playedCards;
+    totPatDrawn += pa.drawn;
+    totPatBurned += pa.burned;
+
+    nightRows.push({
+      night: nightNum,
+      durationSec: getBuildNightDurationSec(nightNum),
+      impatientAvgSpellDamage: impAvgDmg,
+      patientAvgSpellDamage: patAvgDmg,
+      spellRatio: impAvgDmg > 0 ? roundNum(patAvgDmg / impAvgDmg, 2) : 0,
+      impatientAvgCasts: roundNum(ia.casts / runs, 2),
+      patientAvgCasts: roundNum(pa.casts / runs, 2),
+      impatientHighCardRate: ia.casts > 0 ? roundNum(ia.highCards / ia.casts) : 0,
+      patientHighCardRate: pa.casts > 0 ? roundNum(pa.highCards / pa.casts) : 0,
+      impatientBigHandRate: ia.casts > 0 ? roundNum(ia.bigHands / ia.casts) : 0,
+      patientBigHandRate: pa.casts > 0 ? roundNum(pa.bigHands / pa.casts) : 0,
+      patientFusionRate: pa.casts > 0 ? roundNum(pa.fusions / pa.casts) : 0,
+      impatientAvgCardsPerCast: ia.casts > 0 ? roundNum(ia.playedCards / ia.casts, 2) : 0,
+      patientAvgCardsPerCast: pa.casts > 0 ? roundNum(pa.playedCards / pa.casts, 2) : 0,
+      patientBurnoutRate: pa.drawn > 0 ? roundNum(pa.burned / pa.drawn) : 0,
+    });
+  }
+
+  const pureSpellRatio = cumImpDmg > 0 ? roundNum(cumPatDmg / cumImpDmg, 2) : 0;
+  const weaponSpread: ImpatientVsPatientWeaponSpreadRow[] = weaponBenchmarks.map((w) => {
+    const impTotal = cumImpDmg + w;
+    const patTotal = cumPatDmg + w;
+    const ratio = impTotal > 0 ? roundNum(patTotal / impTotal, 2) : 0;
+    return {
+      weaponTotalDamage: w,
+      impatientTotalDamage: impTotal,
+      patientTotalDamage: patTotal,
+      totalDamageRatio: ratio,
+      meetsRedline: ratio >= 1.6,
+    };
+  });
+
+  const night1Row = nightRows[0]!;
+  const earlySurvivalPassed =
+    night1Row.impatientAvgSpellDamage >= 300 && earlyImpDmg >= 1400;
+  const pureSpellRatioPassed = pureSpellRatio >= 2.5;
+  const weaponInclusiveRatioPassed = weaponSpread.every((row) => row.meetsRedline);
+
+  const failures: string[] = [];
+  if (!pureSpellRatioPassed) {
+    failures.push(`10 夜累计纯法术比值 ${pureSpellRatio.toFixed(2)}× < 2.50× 红线`);
+  }
+  for (const row of weaponSpread) {
+    if (!row.meetsRedline) {
+      failures.push(
+        `武器总伤 W=${row.weaponTotalDamage.toLocaleString('en-US')} 时总伤比值 ${row.totalDamageRatio.toFixed(2)}× < 1.60× 红线`,
+      );
+    }
+  }
+  if (!earlySurvivalPassed) {
+    failures.push(
+      `急躁型前 3 夜法术伤过低：第 1 夜 ${night1Row.impatientAvgSpellDamage}（需 >=300），第 1–3 夜累计 ${earlyImpDmg}（需 >=1400）`,
+    );
+  }
+
+  return {
+    seed,
+    walkerId,
+    runsSimulated: runs,
+    nightsSimulated: nights,
+    generalistWickWishlist: GENERALIST_WICK_WISHLIST,
+    nightRows,
+    earlyNights: {
+      night1ImpatientSpellDamage: night1Row.impatientAvgSpellDamage,
+      night1PatientSpellDamage: night1Row.patientAvgSpellDamage,
+      night1To3ImpatientSpellDamage: earlyImpDmg,
+      night1To3PatientSpellDamage: earlyPatDmg,
+      night1To3SpellRatio: earlyImpDmg > 0 ? roundNum(earlyPatDmg / earlyImpDmg, 2) : 0,
+      night1ImpatientAvgCasts: night1Row.impatientAvgCasts,
+    },
+    cumulativeImpatientSpellDamage: cumImpDmg,
+    cumulativePatientSpellDamage: cumPatDmg,
+    pureSpellRatio,
+    weaponSpread,
+    summary: {
+      impatientHighCardRate: totImpCasts > 0 ? roundNum(totImpHigh / totImpCasts) : 0,
+      patientHighCardRate: totPatCasts > 0 ? roundNum(totPatHigh / totPatCasts) : 0,
+      impatientBigHandRate: totImpCasts > 0 ? roundNum(totImpBig / totImpCasts) : 0,
+      patientBigHandRate: totPatCasts > 0 ? roundNum(totPatBig / totPatCasts) : 0,
+      impatientAvgCastsPerNight: roundNum(totImpCasts / (runs * nights), 2),
+      patientAvgCastsPerNight: roundNum(totPatCasts / (runs * nights), 2),
+      impatientAvgCardsPerCast: totImpCasts > 0 ? roundNum(totImpCards / totImpCasts, 2) : 0,
+      patientAvgCardsPerCast: totPatCasts > 0 ? roundNum(totPatCards / totPatCasts, 2) : 0,
+      patientBurnoutRate: totPatDrawn > 0 ? roundNum(totPatBurned / totPatDrawn) : 0,
+      impatientNight10AvgWicks: roundNum(impNight10WicksSum / runs, 2),
+      patientNight10AvgWicks: roundNum(patNight10WicksSum / runs, 2),
+    },
+    guardrails: {
+      pureSpellRatioPassed,
+      weaponInclusiveRatioPassed,
+      earlySurvivalPassed,
+      allPassed: pureSpellRatioPassed && weaponInclusiveRatioPassed && earlySurvivalPassed,
+      failures,
+    },
+  };
+}
+
+/**
+ * 将 10 夜急躁型 vs 耐心型总伤拉差探针结果格式化为 Markdown 表格。
+ */
+export function formatImpatientVsPatientMarkdown(report: ImpatientVsPatientReport): string {
+  const lines: string[] = [];
+  const pct = (v: number): string => `${(v * 100).toFixed(1)}%`;
+
+  lines.push(
+    `# 《墨烛牌局》10 夜急躁型 vs 耐心型总伤拉差与前 3 夜存活探针（\`${report.walkerId}\` × ${report.nightsSimulated} 夜 × ${report.runsSimulated} 局配对种子）`,
+  );
+  lines.push('');
+  lines.push('## 1. 逐夜法术总伤与出牌行为对照');
+  lines.push('');
+  lines.push(
+    '| 夜数 | 时长 | 急躁均法术伤 | 耐心均法术伤 | 逐夜法术比 | 急躁发/夜 | 耐心发/夜 | 急躁散牌率 | 耐心大牌率 | 耐心融合率 | 急躁均张 | 耐心均张 | 耐心燃尽率 |',
+  );
+  lines.push('|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
+  for (const r of report.nightRows) {
+    lines.push(
+      `| N${r.night} | ${r.durationSec}s | ${r.impatientAvgSpellDamage.toLocaleString('en-US')} | ${r.patientAvgSpellDamage.toLocaleString('en-US')} | **${r.spellRatio.toFixed(2)}×** | ${r.impatientAvgCasts.toFixed(1)} | ${r.patientAvgCasts.toFixed(1)} | ${pct(r.impatientHighCardRate)} | ${pct(r.patientBigHandRate)} | ${pct(r.patientFusionRate)} | ${r.impatientAvgCardsPerCast.toFixed(2)} | ${r.patientAvgCardsPerCast.toFixed(2)} | ${pct(r.patientBurnoutRate)} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push('## 2. 10 夜累计总伤折算（含不同斗场武器总伤 W 档位，红线 ≥ 1.60×）');
+  lines.push('');
+  lines.push(
+    `- **10 夜累计纯法术**：急躁型 **${report.cumulativeImpatientSpellDamage.toLocaleString('en-US')}** vs 耐心型 **${report.cumulativePatientSpellDamage.toLocaleString('en-US')}** → 纯法术比值 **${report.pureSpellRatio.toFixed(2)}×**（红线 ≥ 2.50×：${report.guardrails.pureSpellRatioPassed ? '✅' : '❌'}）`,
+  );
+  lines.push(
+    `- **第 1–3 夜急躁型存活**：第 1 夜纯法术 **${report.earlyNights.night1ImpatientSpellDamage.toLocaleString('en-US')}**（${report.earlyNights.night1ImpatientAvgCasts.toFixed(1)} 发），前 3 夜累计 **${report.earlyNights.night1To3ImpatientSpellDamage.toLocaleString('en-US')}** vs 耐心型 **${report.earlyNights.night1To3PatientSpellDamage.toLocaleString('en-US')}**（比值 ${report.earlyNights.night1To3SpellRatio.toFixed(2)}×，保底 1 倍生效：${report.guardrails.earlySurvivalPassed ? '✅' : '❌'}）`,
+  );
+  lines.push(
+    `- **全 10 夜行为摘要**：急躁散牌率 ${pct(report.summary.impatientHighCardRate)}（均 ${report.summary.impatientAvgCardsPerCast.toFixed(2)} 张/发，第10夜均 ${report.summary.impatientNight10AvgWicks.toFixed(1)} 灯芯）vs 耐心大牌率 ${pct(report.summary.patientBigHandRate)}（散牌 ${pct(report.summary.patientHighCardRate)}，均 ${report.summary.patientAvgCardsPerCast.toFixed(2)} 张/发，燃尽 ${pct(report.summary.patientBurnoutRate)}，第10夜均 ${report.summary.patientNight10AvgWicks.toFixed(1)} 灯芯）`,
+  );
+  lines.push('');
+  lines.push('| 斗场武器10夜总伤 W | 急躁型综合总伤 | 耐心型综合总伤 | 综合总伤比值 | 红线 (≥1.60×) |');
+  lines.push('|---:|---:|---:|---:|:---:|');
+  for (const row of report.weaponSpread) {
+    lines.push(
+      `| ${row.weaponTotalDamage.toLocaleString('en-US')} | ${row.impatientTotalDamage.toLocaleString('en-US')} | ${row.patientTotalDamage.toLocaleString('en-US')} | **${row.totalDamageRatio.toFixed(2)}×** | ${row.meetsRedline ? '✅' : '❌'} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push(`- 全部红线判定：${report.guardrails.allPassed ? '✅ PASS' : '❌ NEEDS TUNING'}`);
+  for (const f of report.guardrails.failures) {
+    lines.push(`- ⚠️ ${f}`);
   }
 
   return lines.join('\n');
