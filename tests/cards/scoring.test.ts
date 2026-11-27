@@ -1,0 +1,1083 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CINNABAR_MULT,
+  countEquippedSects,
+  countTwinWicks,
+  DEFAULT_HAND_BASE_STATS,
+  evaluateHand,
+  evaluateInkSealBurn,
+  getWickSects,
+  GLAZE_MULT_FACTOR,
+  GOLD_WAX_CHIPS,
+  INK_SEAL_BONUS_DRAWS,
+  INK_SEAL_BURST_CHIPS,
+  MAX_CARD_RETRIGGERS,
+  MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+  scoreHand,
+} from '../../src/sim/cards';
+import type {
+  Card,
+  ElementType,
+  ManualLevelMap,
+  Rank,
+  ScoreBreakdown,
+  SectDefinition,
+  SectType,
+  WaxSealType,
+  WickDefinition,
+  WickState,
+} from '../../src/sim/cards';
+import { ELEMENTS, HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
+import { SeededRng } from '../../src/sim/core/rng';
+
+function makeCard(
+  id: string,
+  element: ElementType,
+  rank: Rank,
+  seal: WaxSealType = 'none',
+): Card {
+  return { id, element, rank, seal };
+}
+
+/** 构造贴合 docs/GAME_DESIGN.md 第 5 节的原型灯芯测试目录 */
+const TEST_WICK_CATALOG: Readonly<Record<string, WickDefinition>> = {
+  wick_ember_remnant: {
+    id: 'wick_ember_remnant',
+    name: '余烬',
+    sect: 'ember',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 14,
+    shortEffect: '每张烬牌 +4 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardElements: ['ember'] },
+        addMult: 4,
+      },
+    ],
+  },
+  wick_ice_crack: {
+    id: 'wick_ice_crack',
+    name: '冰裂',
+    sect: 'frost',
+    rarity: 'uncommon',
+    category: 'conditional',
+    price: 20,
+    shortEffect: '含霜牌时，对冻结目标 ×1.5 伤害',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { playedContainsElement: 'frost' },
+        spellModifier: { frozenTargetDamageMult: 1.5 },
+      },
+    ],
+  },
+  wick_double_echo: {
+    id: 'wick_double_echo',
+    name: '双响',
+    sect: 'thunder',
+    rarity: 'rare',
+    category: 'conditional',
+    price: 26,
+    shortEffect: '对子类牌型额外施放一次',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['pair', 'two_pair'] },
+        extraCasts: 1,
+      },
+    ],
+  },
+  wick_miser_lamp: {
+    id: 'wick_miser_lamp',
+    name: '守财灯',
+    sect: 'misc',
+    rarity: 'common',
+    category: 'economy',
+    price: 16,
+    shortEffect: '每 10 墨滴 +1 倍率（上限 +20）',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_ink_drops',
+          per: 10,
+          addMult: 1,
+          max: 20,
+        },
+      },
+    ],
+  },
+  wick_snapped_string: {
+    id: 'wick_snapped_string',
+    name: '断弦',
+    sect: 'ember',
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 28,
+    shortEffect: '手里只剩 1 张牌时施放，×3 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { maxHandSizeBeforeCast: 1 },
+        mulMult: 3,
+      },
+    ],
+  },
+  wick_thunder_roar: {
+    id: 'wick_thunder_roar',
+    name: '雷鸣',
+    sect: 'thunder',
+    rarity: 'uncommon',
+    category: 'chips',
+    price: 18,
+    shortEffect: '雷法术每连锁一次 +10 筹码',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { spellElements: ['thunder'] },
+        dynamic: { kind: 'per_thunder_chain', addChips: 10 },
+        spellModifier: { chipsPerChain: 10 },
+      },
+    ],
+  },
+  wick_gleaner: {
+    id: 'wick_gleaner',
+    name: '拾遗',
+    sect: 'shadow',
+    rarity: 'uncommon',
+    category: 'scaling',
+    price: 20,
+    shortEffect: '每层成长 +1 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: { kind: 'per_stack', addMult: 1 },
+      },
+    ],
+  },
+  wick_reverse_paper: {
+    id: 'wick_reverse_paper',
+    name: '逆纸',
+    sect: 'misc',
+    rarity: 'common',
+    category: 'chips',
+    price: 14,
+    shortEffect: '奇数点牌 +15 筹码，偶数点牌 -5 筹码',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        condition: { cardParity: 'odd' },
+        addChips: 15,
+      },
+      {
+        phase: 'on_card_scored',
+        condition: { cardParity: 'even' },
+        addChips: -5,
+      },
+    ],
+  },
+  wick_flat_add_mult: {
+    id: 'wick_flat_add_mult',
+    name: '加倍灯',
+    sect: 'ember',
+    rarity: 'common',
+    category: 'add_mult',
+    price: 12,
+    shortEffect: '+10 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [{ phase: 'on_score', addMult: 10 }],
+  },
+  wick_flat_mul_mult: {
+    id: 'wick_flat_mul_mult',
+    name: '乘倍灯',
+    sect: 'shadow',
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 28,
+    shortEffect: '×2 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [{ phase: 'on_score', mulMult: 2 }],
+  },
+  wick_held_frost: {
+    id: 'wick_held_frost',
+    name: '留寒盏',
+    sect: 'frost',
+    rarity: 'uncommon',
+    category: 'chips',
+    price: 18,
+    shortEffect: '手牌中每留 1 张霜牌 +12 筹码',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_held_card',
+        condition: { cardElements: ['frost'] },
+        addChips: 12,
+      },
+    ],
+  },
+  wick_retrigger_wild: {
+    id: 'wick_retrigger_wild',
+    name: '回响轴',
+    sect: 'thunder',
+    rarity: 'legendary',
+    category: 'conditional',
+    price: 40,
+    shortEffect: '每张计分牌重触发 5 次',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_card_scored',
+        retriggerCard: 5,
+      },
+    ],
+  },
+  wick_empty_slot_zen: {
+    id: 'wick_empty_slot_zen',
+    name: '空明灯',
+    sect: 'misc',
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 24,
+    shortEffect: '每个空槽位 ×0.5 倍率增量',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: { kind: 'per_empty_wick_slot', mulMultStep: 0.5 },
+      },
+    ],
+  },
+  wick_distinct_sect_banner: {
+    id: 'wick_distinct_sect_banner',
+    name: '百家旗',
+    sect: 'misc',
+    rarity: 'rare',
+    category: 'scaling',
+    price: 24,
+    shortEffect: '每个不同门派 +3 倍率',
+    description: '',
+    flavor: '',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        dynamic: { kind: 'per_distinct_sect', addMult: 3 },
+      },
+    ],
+  },
+};
+
+/** 门派 2 / 3 / 5 档位配置（四元素绑定本元素，杂家 boundElement: null） */
+const TEST_SECT_CATALOG: Readonly<Record<SectType, SectDefinition>> = {
+  ember: {
+    id: 'ember',
+    name: '烬门',
+    color: '#e04832',
+    boundElement: 'ember',
+    description: '',
+    tiers: [
+      { requiredCount: 2, label: '2烬', description: '', addMult: 4, spellModifier: { burnDurationBonus: 1 } },
+      { requiredCount: 3, label: '3烬', description: '', addMult: 10, spellModifier: { burnDurationBonus: 2 } },
+      { requiredCount: 5, label: '5烬', description: '', addMult: 16, mulMult: 1.6, spellModifier: { burnDurationBonus: 3 } },
+    ],
+  },
+  frost: {
+    id: 'frost',
+    name: '霜门',
+    color: '#3ba8b8',
+    boundElement: 'frost',
+    description: '',
+    tiers: [
+      { requiredCount: 2, label: '2霜', description: '', addChips: 35, spellModifier: { frozenTargetDamageMult: 1.2 } },
+      { requiredCount: 3, label: '3霜', description: '', addChips: 80, spellModifier: { frozenTargetDamageMult: 1.45 } },
+      { requiredCount: 5, label: '5霜', description: '', addChips: 160, mulMult: 1.4, spellModifier: { frozenTargetDamageMult: 1.85 } },
+    ],
+  },
+  thunder: {
+    id: 'thunder',
+    name: '雷门',
+    color: '#e5b83b',
+    boundElement: 'thunder',
+    description: '',
+    tiers: [
+      { requiredCount: 2, label: '2雷', description: '', addChips: 25, spellModifier: { chainBonus: 1 } },
+      { requiredCount: 3, label: '3雷', description: '', addChips: 55, addMult: 6, spellModifier: { chainBonus: 2 } },
+      { requiredCount: 5, label: '5雷', description: '', addChips: 110, mulMult: 1.5, spellModifier: { chainBonus: 4 } },
+    ],
+  },
+  shadow: {
+    id: 'shadow',
+    name: '影门',
+    color: '#8a4fbf',
+    boundElement: 'shadow',
+    description: '',
+    tiers: [
+      { requiredCount: 2, label: '2影', description: '', mulMult: 1.15, spellModifier: { critChanceBonus: 0.08 } },
+      { requiredCount: 3, label: '3影', description: '', mulMult: 1.35, spellModifier: { critChanceBonus: 0.16 } },
+      { requiredCount: 5, label: '5影', description: '', mulMult: 1.75, spellModifier: { critChanceBonus: 0.3 } },
+    ],
+  },
+  misc: {
+    id: 'misc',
+    name: '杂家',
+    color: '#888888',
+    boundElement: null,
+    description: '',
+    tiers: [
+      { requiredCount: 2, label: '2杂', description: '', addChips: 20, addMult: 2 },
+      { requiredCount: 3, label: '3杂', description: '', addChips: 45, addMult: 5 },
+      { requiredCount: 5, label: '5杂', description: '', addChips: 90, mulMult: 1.5 },
+    ],
+  },
+};
+
+/** 校验 steps 逐步重放与 ScoreBreakdown 最终数值 100% 一致（含最终相乘步） */
+function assertStepsReplayConsistent(result: ScoreBreakdown): void {
+  expect(result.steps.length).toBeGreaterThanOrEqual(2);
+  expect(result.steps[0]!.sourceType).toBe('hand_base');
+  const lastStep = result.steps[result.steps.length - 1]!;
+  expect(lastStep.sourceType).toBe('status');
+  expect(lastStep.sourceId).toBe('final_multiply');
+
+  let c = 0;
+  let m = 0;
+  for (let i = 0; i < result.steps.length; i++) {
+    const step = result.steps[i]!;
+    if (step.sourceType === 'status' && step.sourceId === 'final_multiply') {
+      const clampedChips = Math.max(1, Math.round(c));
+      const clampedMult = Math.max(1, Number(m.toFixed(4)));
+      expect(step.chipsAfter).toBe(clampedChips);
+      expect(step.multAfter).toBe(clampedMult);
+      c = clampedChips;
+      m = clampedMult;
+      continue;
+    }
+
+    if (step.chipsDelta !== undefined) {
+      c += step.chipsDelta;
+    }
+    if (step.multDelta !== undefined) {
+      m += step.multDelta;
+    }
+    if (step.xMult !== undefined) {
+      m *= step.xMult;
+    }
+    expect(Number.isFinite(step.chipsAfter)).toBe(true);
+    expect(Number.isFinite(step.multAfter)).toBe(true);
+    expect(step.chipsAfter).toBeCloseTo(c, 8);
+    expect(step.multAfter).toBeCloseTo(m, 8);
+  }
+
+  expect(result.finalChips).toBe(c);
+  expect(result.finalMult).toBe(m);
+  expect(result.finalScore).toBe(
+    Math.max(1, Math.round(result.finalChips * result.finalMult)),
+  );
+  expect(result.finalChips).toBeGreaterThanOrEqual(1);
+  expect(result.finalMult).toBeGreaterThanOrEqual(1);
+  expect(result.finalScore).toBeGreaterThanOrEqual(1);
+}
+
+describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () => {
+  it('余烬、逆纸、守财灯、断弦、拾遗、雷鸣、冰裂、双响 各自精确结算', () => {
+    const rng = new SeededRng(42);
+
+    // 1. 余烬（每张烬牌 +4 倍率）+ 逆纸（奇数 +15 筹，偶数 -5 筹）
+    const pairCards = [
+      makeCard('c1', 'ember', 5),
+      makeCard('c2', 'frost', 5),
+    ];
+    const evalPair = evaluateHand(pairCards);
+    const res1 = scoreHand(evalPair, {
+      wicks: [
+        { id: 'wick_ember_remnant', sect: 'ember', stacks: 0 },
+        { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      ],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng,
+    });
+    // pair 基础: 14 筹码, 2 倍率
+    // c1 (ember 5): +5 筹, 余烬 +4 倍, 逆纸(奇) +15 筹
+    // c2 (frost 5): +5 筹, 逆纸(奇) +15 筹
+    // 总计: chips = 14 + 5 + 15 + 5 + 15 = 54, mult = 2 + 4 = 6, score = 324
+    expect(res1.finalChips).toBe(54);
+    expect(res1.finalMult).toBe(6);
+    expect(res1.finalScore).toBe(324);
+    assertStepsReplayConsistent(res1);
+
+    // 偶数点验证逆纸 -5 筹码
+    const evenCard = [makeCard('ce', 'frost', 2)];
+    const resEven = scoreHand(evaluateHand(evenCard), {
+      wicks: [{ id: 'wick_reverse_paper', sect: 'misc', stacks: 0 }],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng,
+    });
+    // high_card: 8 筹 + 2 - 5 = 5 筹, 1 倍 -> 5
+    expect(resEven.finalChips).toBe(5);
+    expect(resEven.finalMult).toBe(1);
+    assertStepsReplayConsistent(resEven);
+
+    // 2. 守财灯上限 +20（持有 350 墨滴 -> 35*1 钳位到 +20）+ 断弦（剩 1 张手牌施放 ×3）
+    const soloCard = [makeCard('cs', 'ember', 10)];
+    const resSolo = scoreHand(evaluateHand(soloCard), {
+      wicks: [
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
+      ],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      handSizeBeforeCast: 1,
+      inkDrops: 350,
+      rng,
+    });
+    // chips = 8 + 10 = 18; mult = (1 + 20) * 3 = 63; score = 1134
+    expect(resSolo.finalChips).toBe(18);
+    expect(resSolo.finalMult).toBe(63);
+    expect(resSolo.finalScore).toBe(1134);
+    assertStepsReplayConsistent(resSolo);
+
+    // 手里原本有 2 张牌只打出 1 张时，断弦不触发
+    const resNotSolo = scoreHand(evaluateHand(soloCard), {
+      wicks: [{ id: 'wick_snapped_string', sect: 'ember', stacks: 0 }],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [makeCard('h1', 'frost', 3)],
+      rng,
+    });
+    expect(resNotSolo.finalMult).toBe(1);
+
+    // 3. 拾遗（stacks=7 -> +7 倍率）+ 雷鸣（雷法术 4 次连锁 -> +40 筹码）+ 冰裂（含霜 -> frozenTargetDamageMult=1.5）+ 双响（对子 -> extraCasts=1）
+    const thunderPairWithFrost = [
+      makeCard('t1', 'thunder', 8),
+      makeCard('t2', 'thunder', 8),
+      makeCard('f1', 'frost', 2),
+    ];
+    const resCombo = scoreHand(evaluateHand(thunderPairWithFrost), {
+      wicks: [
+        { id: 'wick_gleaner', sect: 'shadow', stacks: 7 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      thunderChainsContext: 4,
+      rng,
+    });
+    // pair 基础: 14 筹, 2 倍; 两张 8 -> +16 筹; 拾遗 +7 倍 -> 9; 雷鸣 +40 筹 -> 70
+    expect(resCombo.finalChips).toBe(70);
+    expect(resCombo.finalMult).toBe(9);
+    expect(resCombo.finalScore).toBe(630);
+    expect(resCombo.extraCasts).toBe(1);
+    expect(resCombo.retriggerCount).toBe(1);
+    expect(resCombo.spellModifiers.frozenTargetDamageMult).toBeCloseTo(1.5, 6);
+    expect(resCombo.spellModifiers.chipsPerChain).toBe(10);
+    assertStepsReplayConsistent(resCombo);
+  });
+
+  it('灯芯严格从左到右触发：+mult 在左、×mult 在右严格优于反序', () => {
+    const ev = evaluateHand([makeCard('c1', 'ember', 10)]);
+    const addWick: WickState = { id: 'wick_flat_add_mult', sect: 'ember', stacks: 0 };
+    const mulWick: WickState = { id: 'wick_flat_mul_mult', sect: 'shadow', stacks: 0 };
+
+    const leftAddRightMul = scoreHand(ev, {
+      wicks: [addWick, mulWick],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(1),
+    });
+    const leftMulRightAdd = scoreHand(ev, {
+      wicks: [mulWick, addWick],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(1),
+    });
+
+    // (1 + 10) * 2 = 22 vs (1 * 2) + 10 = 12
+    expect(leftAddRightMul.finalMult).toBe(22);
+    expect(leftMulRightAdd.finalMult).toBe(12);
+    expect(leftAddRightMul.finalScore).toBeGreaterThan(leftMulRightAdd.finalScore);
+    assertStepsReplayConsistent(leftAddRightMul);
+    assertStepsReplayConsistent(leftMulRightAdd);
+  });
+
+  it('金蜡 (+30 筹)、朱砂 (+4 倍)、琉璃 (×1.5 倍) 与焚书生 (烬牌筹码 +50%) 精确叠加', () => {
+    const cards = [
+      makeCard('g1', 'ember', 8, 'gold_wax'),
+      makeCard('c1', 'ember', 8, 'cinnabar'),
+      makeCard('z1', 'frost', 8, 'glaze'),
+    ];
+    const res = scoreHand(evaluateHand(cards), {
+      wicks: [],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      walkerId: 'book_burner',
+      totalDeckSize: 40,
+      rng: new SeededRng(77),
+    });
+    // three_of_a_kind 基础: 32 筹, 3 倍
+    // g1 (ember 8, gold_wax): +8 筹, 焚书生 +4 筹, 金蜡 +30 筹 -> +42 筹
+    // c1 (ember 8, cinnabar): +8 筹, 焚书生 +4 筹, 朱砂 +4 倍 -> +12 筹, mult=7
+    // z1 (frost 8, glaze): +8 筹, 琉璃 ×1.5 -> mult = 10.5
+    // total chips = 32 + 42 + 12 + 8 = 94, mult = 10.5, score = Math.round(94 * 10.5) = 987
+    expect(res.finalChips).toBe(32 + 8 + 4 + GOLD_WAX_CHIPS + 8 + 4 + 8);
+    expect(res.finalMult).toBe((3 + CINNABAR_MULT) * GLAZE_MULT_FACTOR);
+    expect(res.finalScore).toBe(987);
+    assertStepsReplayConsistent(res);
+  });
+
+  it('单牌重触发上限受 MAX_CARD_RETRIGGERS = 8 保护，防止死循环', () => {
+    const ev = evaluateHand([makeCard('r1', 'thunder', 5)]);
+    // 放 3 个各 +5 次重触发的灯芯（总计 15），必须钳位至 8（总计执行 1 + 8 = 9 次）
+    const res = scoreHand(ev, {
+      wicks: [
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(3),
+    });
+    const cardSteps = res.steps.filter((s) => s.sourceType === 'card');
+    expect(cardSteps).toHaveLength(1 + MAX_CARD_RETRIGGERS);
+    expect(res.finalChips).toBe(DEFAULT_HAND_BASE_STATS.high_card.baseChips + 5 * 9);
+    assertStepsReplayConsistent(res);
+  });
+});
+
+describe('scoring — 琉璃防死锁（全牌组 <= 5 免疫碎裂）与墨封伴随弃置触发', () => {
+  it('全牌组总张数 <= 5 时，琉璃依然享受 ×1.5 倍率但 100% 免疫碎裂', () => {
+    const ev = evaluateHand([makeCard('glaze_1', 'ember', 9, 'glaze')]);
+    const rng = new SeededRng(2026);
+    let shatteredCount = 0;
+
+    for (let i = 0; i < 1000; i++) {
+      const res = scoreHand(ev, {
+        wicks: [],
+        wickCatalog: {},
+        heldCards: [],
+        totalDeckSize: MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+        rng,
+      });
+      expect(res.finalMult).toBe(GLAZE_MULT_FACTOR);
+      shatteredCount += res.shatteredCardIds.length;
+    }
+    expect(shatteredCount).toBe(0);
+  });
+
+  it('全牌组 6 张同时打出 3 张琉璃牌时，实时递减保护确保最多碎 1 张（永不跌破 5 张）', () => {
+    const ev = evaluateHand([
+      makeCard('gz_1', 'ember', 6, 'glaze'),
+      makeCard('gz_2', 'frost', 6, 'glaze'),
+      makeCard('gz_3', 'thunder', 6, 'glaze'),
+    ]);
+    const rng = new SeededRng(999);
+    let maxShatteredInSingleCast = 0;
+    let totalShattered = 0;
+
+    for (let i = 0; i < 500; i++) {
+      const res = scoreHand(ev, {
+        wicks: [],
+        wickCatalog: {},
+        heldCards: [],
+        totalDeckSize: 6,
+        rng,
+      });
+      if (res.shatteredCardIds.length > maxShatteredInSingleCast) {
+        maxShatteredInSingleCast = res.shatteredCardIds.length;
+      }
+      totalShattered += res.shatteredCardIds.length;
+    }
+
+    expect(totalShattered).toBeGreaterThan(0);
+    expect(maxShatteredInSingleCast).toBe(1);
+  });
+
+  it('琉璃碎裂统计概率在 10,000 次独立采样下接近 20%', () => {
+    const ev = evaluateHand([makeCard('gz_stat', 'frost', 7, 'glaze')]);
+    const rng = new SeededRng('glaze-stat-seed');
+    const trials = 10_000;
+    let shatters = 0;
+
+    for (let i = 0; i < trials; i++) {
+      const res = scoreHand(ev, {
+        wicks: [],
+        wickCatalog: {},
+        heldCards: [],
+        totalDeckSize: 40,
+        rng,
+      });
+      shatters += res.shatteredCardIds.length;
+    }
+
+    const rate = shatters / trials;
+    expect(rate).toBeGreaterThan(0.185);
+    expect(rate).toBeLessThan(0.215);
+  });
+
+  it('伴随弃置牌（unscoredCards）带 ink_seal 时触发墨爆筹码与额外摸牌；计分牌带 ink_seal 不触发', () => {
+    // 场景 A：对子 2 张普通牌 + 2 张带墨封的非计分伴随弃置牌
+    const cardsWithUnscoredInk = [
+      makeCard('p1', 'ember', 7, 'ink_seal'), // 计分牌上的墨封不触发
+      makeCard('p2', 'frost', 7, 'none'),
+      makeCard('u1', 'shadow', 2, 'ink_seal'), // 非计分伴随弃置牌 -> 触发墨封！
+      makeCard('u2', 'thunder', 4, 'ink_seal'), // 非计分伴随弃置牌 -> 触发墨封！
+    ];
+    const ev = evaluateHand(cardsWithUnscoredInk);
+    expect(ev.handType).toBe('pair');
+    expect(ev.nonScoringCards).toHaveLength(2);
+
+    const res = scoreHand(ev, {
+      wicks: [],
+      wickCatalog: {},
+      heldCards: [],
+      rng: new SeededRng(5),
+    });
+
+    // pair 基础 14 + p1(7) + p2(7) + 2 张伴随墨封 (35 * 2 = 70) = 98 筹码, 2 倍
+    expect(res.finalChips).toBe(14 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
+    expect(res.finalMult).toBe(2);
+    expect(res.bonusDrawCount).toBe(INK_SEAL_BONUS_DRAWS * 2);
+    expect(res.inkSealEffects).toHaveLength(2);
+    expect(res.inkSealEffects.map((e) => e.cardId)).toEqual(['u1', 'u2']);
+    assertStepsReplayConsistent(res);
+
+    // 独立验证 evaluateInkSealBurn：区分伴随弃置（补摸 1 张）与满手溢出燃尽（0 补摸防链式自燃）
+    expect(evaluateInkSealBurn(cardsWithUnscoredInk[1]!)).toBeNull();
+    expect(evaluateInkSealBurn(cardsWithUnscoredInk[2]!, 'unscored_discard')).toMatchObject({
+      triggered: true,
+      reason: 'unscored_discard',
+      cardId: 'u1',
+      inkBurstChips: INK_SEAL_BURST_CHIPS,
+      drawCards: INK_SEAL_BONUS_DRAWS,
+    });
+    expect(evaluateInkSealBurn(cardsWithUnscoredInk[2]!, 'overflow_burn')).toMatchObject({
+      triggered: true,
+      reason: 'overflow_burn',
+      cardId: 'u1',
+      inkBurstChips: INK_SEAL_BURST_CHIPS,
+      drawCards: 0,
+    });
+
+    // 手牌只剩 1 格空位时（maxHandSize=5, heldCards=4），伴随弃置 2 张墨封牌均爆筹码但最多补摸 1 张
+    const resLimitedSpace = scoreHand(ev, {
+      wicks: [],
+      wickCatalog: {},
+      maxHandSize: 5,
+      heldCards: [
+        makeCard('h1', 'ember', 1),
+        makeCard('h2', 'frost', 2),
+        makeCard('h3', 'thunder', 3),
+        makeCard('h4', 'shadow', 4),
+      ],
+      rng: new SeededRng(6),
+    });
+    expect(resLimitedSpace.finalChips).toBe(14 + 7 + 7 + INK_SEAL_BURST_CHIPS * 2);
+    expect(resLimitedSpace.bonusDrawCount).toBe(1);
+    expect(resLimitedSpace.inkSealEffects.map((e) => e.drawCards)).toEqual([1, 0]);
+    assertStepsReplayConsistent(resLimitedSpace);
+  });
+});
+
+describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并蒂」红线验证', () => {
+  it('并蒂 + boundElement 防白嫖：纯烬牌型不触发异色霜门，含霜牌型方可同时激活 5烬 + 2霜 双共鸣', () => {
+    const wicks: WickState[] = [
+      { id: 'w_e1', sect: 'ember', stacks: 0 },
+      { id: 'w_e2', sect: 'ember', stacks: 0 },
+      { id: 'w_e3', sect: 'ember', stacks: 0 },
+      { id: 'w_e4', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      { id: 'w_e5', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+    ];
+
+    const counts = countEquippedSects(wicks);
+    expect(counts).toEqual({
+      ember: 5,
+      frost: 2,
+      thunder: 0,
+      shadow: 0,
+      misc: 0,
+    });
+    expect(countTwinWicks(wicks)).toBe(2);
+
+    // 1. 纯烬散牌：仅激活 5烬，boundElement='frost' 严格拦截霜门白嫖！
+    const pureEmber = evaluateHand([makeCard('c1', 'ember', 10)]);
+    const resPure = scoreHand(pureEmber, {
+      wicks,
+      wickCatalog: {},
+      sectCatalog: TEST_SECT_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(101),
+    });
+    expect(resPure.activeSectBonuses.map((b) => `${b.sectId}:${b.tier.requiredCount}`)).toEqual([
+      'ember:5',
+    ]);
+    expect(resPure.finalChips).toBe(18); // 无霜门 +35 筹码
+    expect(resPure.finalMult).toBeCloseTo(27.2, 4);
+    expect(resPure.spellModifiers.frozenTargetDamageMult).toBe(1);
+    assertStepsReplayConsistent(resPure);
+
+    // 2. 含烬与霜成牌（烬+霜两对触发 ember_frost 融合）：同时激活 5烬 + 2霜！
+    const steamTwoPair = evaluateHand([
+      makeCard('e5', 'ember', 5),
+      makeCard('f5', 'frost', 5),
+      makeCard('e8', 'ember', 8),
+      makeCard('f8', 'frost', 8),
+    ]);
+    const resDual = scoreHand(steamTwoPair, {
+      wicks,
+      wickCatalog: {},
+      sectCatalog: TEST_SECT_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(101),
+    });
+    expect(resDual.activeSectBonuses.map((b) => `${b.sectId}:${b.tier.requiredCount}`)).toEqual([
+      'ember:5',
+      'frost:2',
+    ]);
+    // two_pair 基础 24 筹, 2 倍; 牌点 5+5+8+8=26; 2霜 +35 筹 -> 85 筹; 5烬 (+16)*1.6 -> (2+16)*1.6=28.8 倍
+    expect(resDual.finalChips).toBe(24 + 26 + 35);
+    expect(resDual.finalMult).toBeCloseTo(28.8, 4);
+    expect(resDual.spellModifiers.burnDurationBonus).toBe(3);
+    expect(resDual.spellModifiers.frozenTargetDamageMult).toBeCloseTo(1.2, 6);
+    expect(resDual.steps.some((s) => s.sourceType === 'fusion' && s.sourceId === 'ember_frost')).toBe(
+      true,
+    );
+    assertStepsReplayConsistent(resDual);
+  });
+
+  it('精准条件补丁：fusionTypes / scoringContainsElement / maxHandSizeAfterCast / per_stack.max 硬上限', () => {
+    const patchCatalog: Record<string, WickDefinition> = {
+      w_steam_twin: {
+        id: 'w_steam_twin',
+        name: '沸霜并蒂',
+        sect: 'ember',
+        secondarySect: 'frost',
+        rarity: 'rare',
+        category: 'mul_mult',
+        price: 36,
+        shortEffect: '仅触发蒸汽爆(ember_frost)时 ×1.8',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            condition: { fusionTypes: ['ember_frost'] },
+            mulMult: 1.8,
+          },
+        ],
+      },
+      w_strict_ice_crack: {
+        id: 'w_strict_ice_crack',
+        name: '严苛冰裂',
+        sect: 'frost',
+        rarity: 'uncommon',
+        category: 'conditional',
+        price: 20,
+        shortEffect: '仅成牌含霜时对冻结 ×1.5',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            condition: { scoringContainsElement: 'frost' },
+            spellModifier: { frozenTargetDamageMult: 1.5 },
+          },
+        ],
+      },
+      w_strict_snapped: {
+        id: 'w_strict_snapped',
+        name: '严苛断弦',
+        sect: 'ember',
+        rarity: 'rare',
+        category: 'mul_mult',
+        price: 28,
+        shortEffect: '成牌 >= 2 张且打空手牌时 ×3',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            condition: { minScoringCards: 2, maxHandSizeAfterCast: 0 },
+            mulMult: 3,
+          },
+        ],
+      },
+      w_capped_lotus: {
+        id: 'w_capped_lotus',
+        name: '封顶红莲',
+        sect: 'ember',
+        rarity: 'legendary',
+        category: 'scaling',
+        price: 40,
+        shortEffect: '每层 +0.15×（增量上限 +2.0，总上限 ×3.0）',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            dynamic: { kind: 'per_stack', mulMultStep: 0.15, max: 2.0 },
+          },
+        ],
+      },
+    };
+
+    // 1. fusionTypes：对 ember_thunder 不触发，对 ember_frost 触发
+    const thunderEmberTwoPair = evaluateHand([
+      makeCard('e4', 'ember', 4),
+      makeCard('t4', 'thunder', 4),
+      makeCard('e7', 'ember', 7),
+      makeCard('t7', 'thunder', 7),
+    ]);
+    const resWrongFusion = scoreHand(thunderEmberTwoPair, {
+      wicks: [{ id: 'w_steam_twin', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+      wickCatalog: patchCatalog,
+      heldCards: [],
+      rng: new SeededRng(1),
+    });
+    expect(resWrongFusion.finalMult).toBe(2); // 未触发 ×1.8
+
+    const steamTwoPair = evaluateHand([
+      makeCard('e4', 'ember', 4),
+      makeCard('f4', 'frost', 4),
+      makeCard('e7', 'ember', 7),
+      makeCard('f7', 'frost', 7),
+    ]);
+    const resRightFusion = scoreHand(steamTwoPair, {
+      wicks: [{ id: 'w_steam_twin', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+      wickCatalog: patchCatalog,
+      heldCards: [],
+      rng: new SeededRng(1),
+    });
+    expect(resRightFusion.finalMult).toBeCloseTo(3.6, 4); // 2 * 1.8
+
+    // 2. scoringContainsElement：伴随弃置霜牌不白嫖，成牌含霜才触发
+    const pairWithUnscoredFrost = evaluateHand([
+      makeCard('e5a', 'ember', 5),
+      makeCard('e5b', 'ember', 5),
+      makeCard('f2', 'frost', 2), // 非成牌
+    ]);
+    const resNoFreeload = scoreHand(pairWithUnscoredFrost, {
+      wicks: [{ id: 'w_strict_ice_crack', sect: 'frost', stacks: 0 }],
+      wickCatalog: patchCatalog,
+      heldCards: [],
+      rng: new SeededRng(2),
+    });
+    expect(resNoFreeload.spellModifiers.frozenTargetDamageMult).toBe(1);
+
+    // 3. maxHandSizeAfterCast + minScoringCards：单张散牌打空不触发，2 张对子打空触发，留 1 张手牌不触发
+    const soloEmpty = scoreHand(evaluateHand([makeCard('e9', 'ember', 9)]), {
+      wicks: [{ id: 'w_strict_snapped', sect: 'ember', stacks: 0 }],
+      wickCatalog: patchCatalog,
+      heldCards: [],
+      rng: new SeededRng(3),
+    });
+    expect(soloEmpty.finalMult).toBe(1); // 仅 1 张成牌，拦截 1+E 散牌永动
+
+    const pairEmpty = scoreHand(
+      evaluateHand([makeCard('e6', 'ember', 6), makeCard('f6', 'frost', 6)]),
+      {
+        wicks: [{ id: 'w_strict_snapped', sect: 'ember', stacks: 0 }],
+        wickCatalog: patchCatalog,
+        heldCards: [],
+        rng: new SeededRng(3),
+      },
+    );
+    expect(pairEmpty.finalMult).toBe(6); // 2 * 3 = 6
+
+    const pairWithLeftover = scoreHand(
+      evaluateHand([makeCard('e6', 'ember', 6), makeCard('f6', 'frost', 6)]),
+      {
+        wicks: [{ id: 'w_strict_snapped', sect: 'ember', stacks: 0 }],
+        wickCatalog: patchCatalog,
+        heldCards: [makeCard('left', 'shadow', 3)],
+        rng: new SeededRng(3),
+      },
+    );
+    expect(pairWithLeftover.finalMult).toBe(2); // 手牌未清空，不触发
+
+    // 4. per_stack.max 硬上限：stacks=500 严格封顶为 1 + 2.0 = ×3.0
+    const resCapped = scoreHand(evaluateHand([makeCard('e10', 'ember', 10)]), {
+      wicks: [{ id: 'w_capped_lotus', sect: 'ember', stacks: 500 }],
+      wickCatalog: patchCatalog,
+      heldCards: [],
+      rng: new SeededRng(4),
+    });
+    expect(resCapped.finalMult).toBe(3);
+    assertStepsReplayConsistent(resCapped);
+  });
+
+  it('防 Bug 红线：单件灯芯若 secondarySect === sect，严格去重只计 1 次，绝不计两次', () => {
+    const badTwin: WickState = {
+      id: 'w_bad',
+      sect: 'ember',
+      secondarySect: 'ember',
+      stacks: 0,
+    };
+
+    expect(getWickSects(badTwin)).toEqual(['ember']);
+    expect(countTwinWicks([badTwin])).toBe(0);
+    expect(countEquippedSects([badTwin]).ember).toBe(1);
+
+    // 只装 1 件自反并蒂烬灯芯，绝不能激活 2 烬门派共鸣！
+    const res = scoreHand(evaluateHand([makeCard('c1', 'ember', 5)]), {
+      wicks: [badTwin],
+      wickCatalog: {},
+      sectCatalog: TEST_SECT_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(102),
+    });
+    expect(res.activeSectBonuses).toHaveLength(0);
+    expect(res.finalMult).toBe(1);
+  });
+
+  it('并蒂副门派同样计入 per_distinct_sect 动态规则', () => {
+    // 1 件杂家灯芯带上并蒂影门 -> 共覆盖 2 个不同门派 (misc, shadow) -> +6 倍率
+    const wicks: WickState[] = [
+      { id: 'wick_distinct_sect_banner', sect: 'misc', secondarySect: 'shadow', stacks: 0 },
+    ];
+    const res = scoreHand(evaluateHand([makeCard('c1', 'ember', 5)]), {
+      wicks,
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(103),
+    });
+    expect(res.finalMult).toBe(1 + 2 * 3);
+    assertStepsReplayConsistent(res);
+  });
+});
+
+describe('scoring — 3,000 局确定性随机属性测试 (Property-Based Testing)', () => {
+  const SEALS: readonly WaxSealType[] = ['none', 'gold_wax', 'cinnabar', 'glaze', 'ink_seal'];
+  const SECTS: readonly SectType[] = ['ember', 'frost', 'thunder', 'shadow', 'misc'];
+  const WICK_IDS = Object.keys(TEST_WICK_CATALOG);
+
+  it('3,000 组随机牌局、灯芯排列、并蒂、蜡封与诀谱等级全部满足核心不变量', () => {
+    const genRng = new SeededRng('scoring-pbt-2026');
+
+    for (let trial = 0; trial < 3000; trial++) {
+      const playedCount = genRng.nextInt(1, 5);
+      const playedCards: Card[] = [];
+      for (let i = 0; i < playedCount; i++) {
+        playedCards.push({
+          id: `p_${trial}_${i}`,
+          element: genRng.pick(ELEMENTS),
+          rank: genRng.nextInt(1, 10) as Rank,
+          seal: genRng.chance(0.45) ? genRng.pick(SEALS) : 'none',
+        });
+      }
+
+      const heldCount = genRng.nextInt(0, 4);
+      const heldCards: Card[] = [];
+      for (let i = 0; i < heldCount; i++) {
+        heldCards.push({
+          id: `h_${trial}_${i}`,
+          element: genRng.pick(ELEMENTS),
+          rank: genRng.nextInt(1, 10) as Rank,
+          seal: 'none',
+        });
+      }
+
+      const wickCount = genRng.nextInt(0, 5);
+      const wicks: WickState[] = [];
+      for (let i = 0; i < wickCount; i++) {
+        const id = genRng.pick(WICK_IDS);
+        const def = TEST_WICK_CATALOG[id]!;
+        const hasTwin = genRng.chance(0.25);
+        wicks.push({
+          id,
+          sect: def.sect,
+          ...(hasTwin ? { secondarySect: genRng.pick(SECTS) } : {}),
+          stacks: genRng.nextInt(0, 12),
+        });
+      }
+
+      const levels = {} as ManualLevelMap;
+      for (const ht of HAND_TYPES_ASCENDING) {
+        levels[ht] = genRng.nextInt(1, 8);
+      }
+
+      const evaluation = evaluateHand(playedCards);
+      const totalDeckSize = genRng.nextInt(4, 45);
+      const snapshotCards = JSON.stringify(playedCards);
+      const snapshotWicks = JSON.stringify(wicks);
+
+      const seed = trial * 7919 + 13;
+      const ctx = {
+        handLevels: levels,
+        wicks,
+        wickCatalog: TEST_WICK_CATALOG,
+        sectCatalog: TEST_SECT_CATALOG,
+        heldCards,
+        totalDeckSize,
+        inkDrops: genRng.nextInt(0, 300),
+        burnedThisNight: genRng.nextInt(0, 10),
+        thunderChainsContext: genRng.nextInt(0, 8),
+        missingHpPct: genRng.nextInt(0, 90),
+        nightNumber: genRng.nextInt(1, 20),
+        isBossNight: genRng.chance(0.15),
+        walkerId: genRng.chance(0.25) ? ('book_burner' as const) : ('lantern_bearer' as const),
+      };
+
+      // 不变量 1：确定性
+      const r1 = scoreHand(evaluation, { ...ctx, rng: new SeededRng(seed) });
+      const r2 = scoreHand(evaluation, { ...ctx, rng: new SeededRng(seed) });
+      expect(r1).toEqual(r2);
+
+      // 不变量 2：steps 逐步重放一致性 + 下界保护与有限性
+      assertStepsReplayConsistent(r1);
+      expect(Number.isFinite(r1.spellDamage)).toBe(true);
+      expect(r1.spellDamage).toBeGreaterThanOrEqual(1);
+
+      // 不变量 3：入参不可变
+      expect(JSON.stringify(playedCards)).toBe(snapshotCards);
+      expect(JSON.stringify(wicks)).toBe(snapshotWicks);
+
+      // 不变量 4：琉璃防死锁，剩余总牌数绝不因碎裂跌破 5（当初始 >= 5）
+      if (totalDeckSize <= MIN_DECK_SIZE_FOR_GLAZE_SHATTER) {
+        expect(r1.shatteredCardIds).toHaveLength(0);
+      } else {
+        expect(totalDeckSize - r1.shatteredCardIds.length).toBeGreaterThanOrEqual(
+          MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+        );
+      }
+
+      // 不变量 5：单调性（抽样每 10 局检验提升当前牌型诀谱等级 1 级绝不降分）
+      if (trial % 10 === 0) {
+        const higherLevels: ManualLevelMap = {
+          ...levels,
+          [evaluation.handType]: levels[evaluation.handType] + 1,
+        };
+        const rHigher = scoreHand(evaluation, {
+          ...ctx,
+          handLevels: higherLevels,
+          rng: new SeededRng(seed),
+        });
+        expect(rHigher.finalScore).toBeGreaterThanOrEqual(r1.finalScore);
+      }
+    }
+  });
+});

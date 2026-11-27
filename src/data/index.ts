@@ -1,0 +1,237 @@
+import { HAND_TYPE_ORDER, SECT_IDS } from '../sim/cards/types';
+import type { ElementType, FusionType, SectType, WalkerId } from '../sim/contracts';
+import { HAND_BASE_STATS } from './hands';
+import { WAX_SEALS, WAX_SEAL_ORDER } from './seals';
+import { SECTS } from './sects';
+import { SHOP_ITEMS } from './shop';
+import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
+import { WALKERS, WALKERS_BY_ID } from './walkers';
+import { DUAL_SECT_WICKS, M1_WICKS, WICKS, WICKS_BY_ID } from './wicks';
+
+export * from './hands';
+export * from './spells';
+export * from './seals';
+export * from './sects';
+export * from './wicks';
+export * from './walkers';
+export * from './shop';
+
+export interface CatalogValidationReport {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly stats: {
+    readonly wickCount: number;
+    readonly m1WickCount: number;
+    readonly dualSectWickCount: number;
+    readonly wicksPerSect: Readonly<Record<SectType, number>>;
+    readonly walkerCount: number;
+    readonly handCount: number;
+    readonly fusionCount: number;
+    readonly sealCount: number;
+    readonly shopItemCount: number;
+  };
+}
+
+const EXPECTED_WALKER_IDS: readonly WalkerId[] = [
+  'lantern_bearer',
+  'book_burner',
+  'frost_wanderer',
+  'thunder_disciple',
+  'faceless_actor',
+  'gambler',
+];
+
+const ELEMENT_SET = new Set<string>(ELEMENT_ORDER);
+
+/**
+ * 纯函数数据完整性校验器：
+ * 校验 40 灯芯唯一性、每主门派 8 个、M1 首批 10 个、6 个互异双元素「并蒂」灯芯（严禁杂家/同门并蒂）、
+ * 6 行者完整覆盖 `contracts.WalkerId`、10 牌型、6 融合、4 蜡封、5 门派 2/3/5 档位与 16 属性道具。
+ */
+export function validateCatalogIntegrity(): CatalogValidationReport {
+  const errors: string[] = [];
+
+  // 1. 40 个灯芯 & ID 唯一性 & 门派分布
+  if (WICKS.length !== 40) {
+    errors.push(`Expected 40 wicks, got ${WICKS.length}`);
+  }
+
+  const wickIds = new Set<string>();
+  const wickNames = new Set<string>();
+  const wicksPerSect: Record<SectType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    misc: 0,
+  };
+
+  for (const wick of WICKS) {
+    if (wickIds.has(wick.id)) {
+      errors.push(`Duplicate wick id: ${wick.id}`);
+    }
+    wickIds.add(wick.id);
+
+    if (wickNames.has(wick.name)) {
+      errors.push(`Duplicate wick name: ${wick.name}`);
+    }
+    wickNames.add(wick.name);
+
+    if (!WICKS_BY_ID[wick.id]) {
+      errors.push(`WICKS_BY_ID missing wick: ${wick.id}`);
+    }
+
+    if (wick.shortEffect.length > 16) {
+      errors.push(`Wick "${wick.name}" shortEffect exceeds 16 chars (${wick.shortEffect.length}): "${wick.shortEffect}"`);
+    }
+
+    if (wick.price <= 0) {
+      errors.push(`Wick "${wick.id}" must have positive price`);
+    }
+
+    if ((wick.ruleModifiers?.extraWickSlots ?? 0) !== 0) {
+      errors.push(`Wick "${wick.id}" violates 5-slot invariant via extraWickSlots`);
+    }
+
+    wicksPerSect[wick.sect] += 1;
+  }
+
+  for (const sect of SECT_IDS) {
+    if (wicksPerSect[sect] !== 8) {
+      errors.push(`Sect "${sect}" expected 8 primary wicks, got ${wicksPerSect[sect]}`);
+    }
+  }
+
+  // 2. M1 数量 = 10
+  if (M1_WICKS.length !== 10) {
+    errors.push(`Expected 10 M1 wicks, got ${M1_WICKS.length}`);
+  }
+
+  // 3. 6 个互异双元素「并蒂」灯芯校验
+  if (DUAL_SECT_WICKS.length !== 6) {
+    errors.push(`Expected 6 exclusive dual-sect wicks, got ${DUAL_SECT_WICKS.length}`);
+  }
+
+  const dualPairs = new Set<FusionType>();
+  for (const wick of DUAL_SECT_WICKS) {
+    const secondary = wick.secondarySect;
+    if (!secondary) continue;
+
+    if (wick.sect === secondary) {
+      errors.push(`Dual-sect wick "${wick.id}" cannot repeat same sect "${wick.sect}"`);
+    }
+    if (wick.sect === 'misc' || secondary === 'misc') {
+      errors.push(`Dual-sect wick "${wick.id}" must not involve "misc" sect`);
+    }
+    if (!ELEMENT_SET.has(wick.sect) || !ELEMENT_SET.has(secondary)) {
+      errors.push(`Dual-sect wick "${wick.id}" must pair two elements`);
+      continue;
+    }
+
+    const pairKey = resolveFusionType(wick.sect as ElementType, secondary as ElementType);
+    if (!pairKey) {
+      errors.push(`Dual-sect wick "${wick.id}" could not resolve fusion pair`);
+    } else if (dualPairs.has(pairKey)) {
+      errors.push(`Duplicate dual-sect element pair "${pairKey}" on wick "${wick.id}"`);
+    } else {
+      dualPairs.add(pairKey);
+    }
+
+    if (wick.rarity !== 'rare' && wick.rarity !== 'legendary') {
+      errors.push(`Dual-sect wick "${wick.id}" should be rare or legendary, got "${wick.rarity}"`);
+    }
+
+    const boundFusions = wick.scoringRules?.[0]?.condition?.fusionTypes;
+    if (!pairKey || !boundFusions || boundFusions.length !== 1 || boundFusions[0] !== pairKey) {
+      errors.push(
+        `Dual-sect wick "${wick.id}" must strictly bind single fusionType "${pairKey ?? 'unknown'}"`,
+      );
+    }
+  }
+
+  if (dualPairs.size !== 6) {
+    errors.push(`Dual-sect wicks must cover all 6 unique element pairs, got ${dualPairs.size}`);
+  }
+
+  // 4. 5 门派 & 2/3/5 档位
+  for (const sectId of SECT_IDS) {
+    const sect = SECTS[sectId];
+    if (!sect) {
+      errors.push(`Missing sect definition: ${sectId}`);
+      continue;
+    }
+    const counts = sect.tiers.map((t) => t.requiredCount);
+    if (counts.join('/') !== '2/3/5') {
+      errors.push(`Sect "${sectId}" expected tier thresholds 2/3/5, got ${counts.join('/')}`);
+    }
+  }
+
+  // 5. 6 行者覆盖 contracts.WalkerId
+  if (WALKERS.length !== 6) {
+    errors.push(`Expected 6 walkers, got ${WALKERS.length}`);
+  }
+  const walkerIdSet = new Set(WALKERS.map((w) => w.id));
+  for (const expectedId of EXPECTED_WALKER_IDS) {
+    if (!walkerIdSet.has(expectedId) || !WALKERS_BY_ID[expectedId]) {
+      errors.push(`Missing walker definition for WalkerId "${expectedId}"`);
+    }
+  }
+
+  // 6. 10 牌型
+  const handKeys = Object.keys(HAND_BASE_STATS);
+  if (handKeys.length !== 10) {
+    errors.push(`Expected 10 hand types, got ${handKeys.length}`);
+  }
+  for (const handType of HAND_TYPE_ORDER) {
+    const entry = HAND_BASE_STATS[handType];
+    if (!entry || entry.handType !== handType) {
+      errors.push(`Missing or mismatched hand entry for "${handType}"`);
+    }
+  }
+
+  // 7. 4 元素 & 6 融合
+  if (Object.keys(ELEMENT_META).length !== 4) {
+    errors.push(`Expected 4 elements, got ${Object.keys(ELEMENT_META).length}`);
+  }
+  if (Object.keys(FUSION_META).length !== 6) {
+    errors.push(`Expected 6 fusions, got ${Object.keys(FUSION_META).length}`);
+  }
+  for (const fusionId of FUSION_ORDER) {
+    if (!FUSION_META[fusionId]) {
+      errors.push(`Missing fusion meta for "${fusionId}"`);
+    }
+  }
+
+  // 8. 4 蜡封
+  if (WAX_SEAL_ORDER.length !== 4 || Object.keys(WAX_SEALS).length !== 4) {
+    errors.push(`Expected 4 active wax seals, got ${Object.keys(WAX_SEALS).length}`);
+  }
+
+  // 9. 16 夜市道具唯一性
+  const itemIds = new Set<string>();
+  for (const item of SHOP_ITEMS) {
+    if (itemIds.has(item.id)) {
+      errors.push(`Duplicate shop item id: ${item.id}`);
+    }
+    itemIds.add(item.id);
+  }
+  if (SHOP_ITEMS.length !== 16) {
+    errors.push(`Expected 16 shop items, got ${SHOP_ITEMS.length}`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    stats: {
+      wickCount: WICKS.length,
+      m1WickCount: M1_WICKS.length,
+      dualSectWickCount: DUAL_SECT_WICKS.length,
+      wicksPerSect,
+      walkerCount: WALKERS.length,
+      handCount: handKeys.length,
+      fusionCount: Object.keys(FUSION_META).length,
+      sealCount: Object.keys(WAX_SEALS).length,
+      shopItemCount: SHOP_ITEMS.length,
+    },
+  };
+}

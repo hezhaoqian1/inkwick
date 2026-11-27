@@ -1,0 +1,987 @@
+import {
+  ActiveSectBonus,
+  Card,
+  DEFAULT_HAND_LIMIT,
+  ElementType,
+  HandBaseStats,
+  HandEvaluation,
+  HandType,
+  InkSealBurnEffect,
+  InkSealTriggerReason,
+  MAX_WICK_SLOTS,
+  ScoreStep,
+  ScoringContext,
+  ScoringResult,
+  SECT_IDS,
+  SectType,
+  SpellModifierPatch,
+  WickCondition,
+  WickDefinition,
+  WickDynamicScaling,
+  WickScoringRule,
+  WickState,
+} from './types';
+
+/** 单张计分牌最多允许额外重触发的次数（防止灯芯组合死循环） */
+export const MAX_CARD_RETRIGGERS = 8;
+
+/** 琉璃蜡封每次计分打出的碎裂概率 (1/5) */
+export const GLAZE_SHATTER_CHANCE = 0.2;
+
+/** 全牌组张数 <= 该阈值时，琉璃蜡封免疫碎裂以防牌组死锁 */
+export const MIN_DECK_SIZE_FOR_GLAZE_SHATTER = 5;
+
+/** 金蜡筹码加成 */
+export const GOLD_WAX_CHIPS = 30;
+
+/** 朱砂倍率加成 */
+export const CINNABAR_MULT = 4;
+
+/** 琉璃倍率乘算 */
+export const GLAZE_MULT_FACTOR = 1.5;
+
+/** 墨封触发墨爆附加筹码 / 脉冲基值 */
+export const INK_SEAL_BURST_CHIPS = 35;
+
+/** 墨封触发额外摸牌数 */
+export const INK_SEAL_BONUS_DRAWS = 1;
+
+/** 内置兜底牌型基础数值表（当 context.handStatsTable 未传入时使用） */
+export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
+  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 8, multPerLevel: 1 },
+  pair: { handType: 'pair', baseChips: 14, baseMult: 2, chipsPerLevel: 12, multPerLevel: 1 },
+  two_pair: { handType: 'two_pair', baseChips: 24, baseMult: 2, chipsPerLevel: 16, multPerLevel: 1 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 32, baseMult: 3, chipsPerLevel: 18, multPerLevel: 2 },
+  straight: { handType: 'straight', baseChips: 36, baseMult: 4, chipsPerLevel: 24, multPerLevel: 2 },
+  flush: { handType: 'flush', baseChips: 40, baseMult: 4, chipsPerLevel: 20, multPerLevel: 2 },
+  full_house: { handType: 'full_house', baseChips: 48, baseMult: 5, chipsPerLevel: 24, multPerLevel: 3 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 64, baseMult: 7, chipsPerLevel: 28, multPerLevel: 3 },
+  straight_flush: { handType: 'straight_flush', baseChips: 100, baseMult: 8, chipsPerLevel: 40, multPerLevel: 4 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 120, baseMult: 10, chipsPerLevel: 45, multPerLevel: 4 },
+};
+
+interface MutableSpellModifiers {
+  frozenTargetDamageMult: number;
+  burnDurationBonus: number;
+  chainBonus: number;
+  critChanceBonus: number;
+  lifestealBonus: number;
+  aoeRadiusMult: number;
+  chipsPerChain: number;
+}
+
+function createDefaultSpellModifiers(): MutableSpellModifiers {
+  return {
+    frozenTargetDamageMult: 1,
+    burnDurationBonus: 0,
+    chainBonus: 0,
+    critChanceBonus: 0,
+    lifestealBonus: 0,
+    aoeRadiusMult: 1,
+    chipsPerChain: 0,
+  };
+}
+
+function mergeSpellModifier(
+  target: MutableSpellModifiers,
+  patch: SpellModifierPatch | undefined,
+): boolean {
+  if (!patch) {
+    return false;
+  }
+  let changed = false;
+  if (patch.frozenTargetDamageMult !== undefined && patch.frozenTargetDamageMult !== 1) {
+    target.frozenTargetDamageMult *= patch.frozenTargetDamageMult;
+    changed = true;
+  }
+  if (patch.burnDurationBonus !== undefined && patch.burnDurationBonus !== 0) {
+    target.burnDurationBonus += patch.burnDurationBonus;
+    changed = true;
+  }
+  if (patch.chainBonus !== undefined && patch.chainBonus !== 0) {
+    target.chainBonus += patch.chainBonus;
+    changed = true;
+  }
+  if (patch.critChanceBonus !== undefined && patch.critChanceBonus !== 0) {
+    target.critChanceBonus += patch.critChanceBonus;
+    changed = true;
+  }
+  if (patch.lifestealBonus !== undefined && patch.lifestealBonus !== 0) {
+    target.lifestealBonus += patch.lifestealBonus;
+    changed = true;
+  }
+  if (patch.aoeRadiusMult !== undefined && patch.aoeRadiusMult !== 1) {
+    target.aoeRadiusMult *= patch.aoeRadiusMult;
+    changed = true;
+  }
+  if (patch.chipsPerChain !== undefined && patch.chipsPerChain !== 0) {
+    target.chipsPerChain += patch.chipsPerChain;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * 返回某灯芯计入的去重门派列表（支持「并蒂」Dual-Sect 双门派）。
+ * 红线：绝不允许 secondarySect === sect 重复计两次。
+ */
+export function getWickSects(
+  wick: WickState,
+  definition?: WickDefinition,
+): readonly SectType[] {
+  const primary = wick.sect;
+  const secondary = wick.secondarySect ?? definition?.secondarySect;
+  if (secondary !== undefined && secondary !== primary) {
+    return [primary, secondary];
+  }
+  return [primary];
+}
+
+/**
+ * 统计当前槽位中有效「并蒂」（双门派）灯芯的个数，便于夜市上限校验。
+ */
+export function countTwinWicks(
+  wicks: readonly WickState[],
+  wickCatalog?: Readonly<Record<string, WickDefinition>>,
+): number {
+  let count = 0;
+  for (let i = 0; i < wicks.length; i++) {
+    const wick = wicks[i]!;
+    const def = wickCatalog?.[wick.id];
+    if (getWickSects(wick, def).length === 2) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * 统计已装备灯芯在各门派的计数（支持「并蒂」双门派同时计入，单件严格去重）。
+ */
+export function countEquippedSects(
+  wicks: readonly WickState[],
+  wickCatalog?: Readonly<Record<string, WickDefinition>>,
+): Record<SectType, number> {
+  const counts: Record<SectType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    misc: 0,
+  };
+  for (let i = 0; i < wicks.length; i++) {
+    const wick = wicks[i]!;
+    const def = wickCatalog?.[wick.id];
+    const sects = getWickSects(wick, def);
+    for (let j = 0; j < sects.length; j++) {
+      counts[sects[j]!] += 1;
+    }
+  }
+  return counts;
+}
+
+function countUniqueElements(cards: readonly Card[]): number {
+  let mask = 0;
+  for (let i = 0; i < cards.length; i++) {
+    const el = cards[i]!.element;
+    if (el === 'ember') mask |= 1;
+    else if (el === 'frost') mask |= 2;
+    else if (el === 'thunder') mask |= 4;
+    else mask |= 8;
+  }
+  let count = 0;
+  while (mask !== 0) {
+    count += mask & 1;
+    mask >>>= 1;
+  }
+  return count;
+}
+
+interface DerivedContextMetrics {
+  readonly handSizeBeforeCast: number;
+  readonly uniqueElementsInHand: number;
+  readonly uniqueElementsScored: number;
+  readonly nightNumber: number;
+  readonly effectiveMaxWickSlots: number;
+  readonly distinctSectCount: number;
+  readonly deckElementCounts: Readonly<Record<ElementType, number>>;
+  readonly heldElementCounts: Readonly<Record<ElementType, number>>;
+}
+
+function deriveMetrics(
+  evaluation: HandEvaluation,
+  context: ScoringContext,
+  equippedDefs: readonly (WickDefinition | undefined)[],
+): DerivedContextMetrics {
+  const handSizeBeforeCast =
+    context.handSizeBeforeCast ?? context.heldCards.length + evaluation.playedCards.length;
+  const uniqueElementsInHand = countUniqueElements(context.heldCards);
+  const uniqueElementsScored = countUniqueElements(evaluation.scoringCards);
+  const nightNumber = context.nightNumber ?? 1;
+
+  let extraSlots = 0;
+  const sectsSeen = new Set<SectType>();
+  for (let i = 0; i < context.wicks.length; i++) {
+    const wick = context.wicks[i]!;
+    const def = equippedDefs[i];
+    const sects = getWickSects(wick, def);
+    for (let j = 0; j < sects.length; j++) {
+      sectsSeen.add(sects[j]!);
+    }
+    if (def?.ruleModifiers?.extraWickSlots) {
+      extraSlots += def.ruleModifiers.extraWickSlots;
+    }
+  }
+  const effectiveMaxWickSlots = Math.max(
+    0,
+    (context.maxWickSlots ?? MAX_WICK_SLOTS) + extraSlots,
+  );
+
+  const deckElementCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  if (context.deckCards) {
+    for (let i = 0; i < context.deckCards.length; i++) {
+      deckElementCounts[context.deckCards[i]!.element] += 1;
+    }
+  }
+
+  const heldElementCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  for (let i = 0; i < context.heldCards.length; i++) {
+    heldElementCounts[context.heldCards[i]!.element] += 1;
+  }
+
+  return {
+    handSizeBeforeCast,
+    uniqueElementsInHand,
+    uniqueElementsScored,
+    nightNumber,
+    effectiveMaxWickSlots,
+    distinctSectCount: sectsSeen.size,
+    deckElementCounts,
+    heldElementCounts,
+  };
+}
+
+function matchesCondition(
+  condition: WickCondition | undefined,
+  evaluation: HandEvaluation,
+  context: ScoringContext,
+  metrics: DerivedContextMetrics,
+  card?: Card,
+): boolean {
+  if (!condition) {
+    return true;
+  }
+
+  // 卡牌维度条件
+  if (condition.cardElements !== undefined) {
+    if (!card || !condition.cardElements.includes(card.element)) {
+      return false;
+    }
+  }
+  if (condition.cardParity !== undefined) {
+    if (!card) {
+      return false;
+    }
+    const isOdd = card.rank % 2 === 1;
+    if (condition.cardParity === 'odd' && !isOdd) {
+      return false;
+    }
+    if (condition.cardParity === 'even' && isOdd) {
+      return false;
+    }
+  }
+  if (condition.cardRanks !== undefined) {
+    if (!card || !condition.cardRanks.includes(card.rank as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10)) {
+      return false;
+    }
+  }
+  if (condition.cardHasSeal !== undefined) {
+    if (!card || (card.seal !== 'none') !== condition.cardHasSeal) {
+      return false;
+    }
+  }
+  if (condition.cardSeals !== undefined) {
+    if (!card || card.seal === 'none' || !condition.cardSeals.includes(card.seal)) {
+      return false;
+    }
+  }
+
+  // 牌型与法术维度条件
+  if (condition.handTypes !== undefined) {
+    if (!condition.handTypes.includes(evaluation.handType)) {
+      return false;
+    }
+  }
+  if (condition.spellElements !== undefined) {
+    const spell = evaluation.spell;
+    const matched =
+      spell.mode === 'single'
+        ? condition.spellElements.includes(spell.element)
+        : condition.spellElements.some((el) => spell.elements.includes(el));
+    if (!matched) {
+      return false;
+    }
+  }
+  if (condition.requiresFusion !== undefined) {
+    if ((evaluation.fusionType !== null) !== condition.requiresFusion) {
+      return false;
+    }
+  }
+  if (condition.fusionTypes !== undefined) {
+    if (
+      evaluation.fusionType === null ||
+      !condition.fusionTypes.includes(evaluation.fusionType)
+    ) {
+      return false;
+    }
+  }
+  if (condition.playedContainsElement !== undefined) {
+    const targetEl = condition.playedContainsElement;
+    if (!evaluation.playedCards.some((c) => c.element === targetEl)) {
+      return false;
+    }
+  }
+  if (condition.scoringContainsElement !== undefined) {
+    if (evaluation.elementCounts[condition.scoringContainsElement] <= 0) {
+      return false;
+    }
+  }
+  if (condition.minScoringCards !== undefined) {
+    if (evaluation.scoringCards.length < condition.minScoringCards) {
+      return false;
+    }
+  }
+  if (condition.maxScoringCards !== undefined) {
+    if (evaluation.scoringCards.length > condition.maxScoringCards) {
+      return false;
+    }
+  }
+
+  // 手牌与对局状态维度条件
+  if (condition.maxHandSizeBeforeCast !== undefined) {
+    if (metrics.handSizeBeforeCast > condition.maxHandSizeBeforeCast) {
+      return false;
+    }
+  }
+  if (condition.minHandSizeAfterCast !== undefined) {
+    if (context.heldCards.length < condition.minHandSizeAfterCast) {
+      return false;
+    }
+  }
+  if (condition.maxHandSizeAfterCast !== undefined) {
+    if (context.heldCards.length > condition.maxHandSizeAfterCast) {
+      return false;
+    }
+  }
+  if (condition.minBurnedThisNight !== undefined) {
+    if ((context.burnedThisNight ?? 0) < condition.minBurnedThisNight) {
+      return false;
+    }
+  }
+  if (condition.minDashesRecently !== undefined) {
+    if ((context.dashesRecently ?? 0) < condition.minDashesRecently) {
+      return false;
+    }
+  }
+  if (condition.minInkDrops !== undefined) {
+    if ((context.inkDrops ?? 0) < condition.minInkDrops) {
+      return false;
+    }
+  }
+  if (condition.minUniqueElementsInHand !== undefined) {
+    if (metrics.uniqueElementsInHand < condition.minUniqueElementsInHand) {
+      return false;
+    }
+  }
+  if (condition.exactUniqueElementsScored !== undefined) {
+    if (metrics.uniqueElementsScored !== condition.exactUniqueElementsScored) {
+      return false;
+    }
+  }
+  if (condition.nightParity !== undefined) {
+    const isOddNight = metrics.nightNumber % 2 === 1;
+    if (condition.nightParity === 'odd' && !isOddNight) {
+      return false;
+    }
+    if (condition.nightParity === 'even' && isOddNight) {
+      return false;
+    }
+  }
+  if (condition.isBossNight !== undefined) {
+    if (Boolean(context.isBossNight) !== condition.isBossNight) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+interface DynamicDelta {
+  readonly deltaChips: number;
+  readonly deltaMult: number;
+  readonly mulMult: number;
+}
+
+function capContribution(raw: number, max: number | undefined): number {
+  if (max === undefined) {
+    return raw;
+  }
+  const bound = Math.max(0, max);
+  return raw >= 0 ? Math.min(raw, bound) : Math.max(raw, -bound);
+}
+
+function resolveDynamicScaling(
+  dynamic: WickDynamicScaling | undefined,
+  wickState: WickState,
+  context: ScoringContext,
+  metrics: DerivedContextMetrics,
+): DynamicDelta {
+  if (!dynamic) {
+    return { deltaChips: 0, deltaMult: 0, mulMult: 1 };
+  }
+
+  switch (dynamic.kind) {
+    case 'per_ink_drops': {
+      const per = dynamic.per > 0 ? dynamic.per : 1;
+      const units = Math.floor(Math.max(0, context.inkDrops ?? 0) / per);
+      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
+      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+    }
+    case 'per_stack': {
+      const units = Math.max(0, wickState.stacks);
+      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
+      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+    }
+    case 'per_burned_this_night': {
+      const units = Math.max(0, context.burnedThisNight ?? 0);
+      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
+      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      return { deltaChips, deltaMult, mulMult: 1 };
+    }
+    case 'per_element_in_deck': {
+      const units = metrics.deckElementCounts[dynamic.element];
+      const deltaChips = (dynamic.addChips ?? 0) * units;
+      const deltaMult = (dynamic.addMult ?? 0) * units;
+      return { deltaChips, deltaMult, mulMult: 1 };
+    }
+    case 'per_empty_wick_slot': {
+      const units = Math.max(0, metrics.effectiveMaxWickSlots - context.wicks.length);
+      const deltaMult = (dynamic.addMult ?? 0) * units;
+      const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
+      return { deltaChips: 0, deltaMult, mulMult };
+    }
+    case 'per_thunder_chain': {
+      const units = Math.max(0, context.thunderChainsContext ?? 0);
+      const deltaChips = (dynamic.addChips ?? 0) * units;
+      const deltaMult = (dynamic.addMult ?? 0) * units;
+      return { deltaChips, deltaMult, mulMult: 1 };
+    }
+    case 'per_held_card': {
+      const units =
+        dynamic.element !== undefined
+          ? metrics.heldElementCounts[dynamic.element]
+          : context.heldCards.length;
+      const deltaChips = (dynamic.addChips ?? 0) * units;
+      const deltaMult = (dynamic.addMult ?? 0) * units;
+      return { deltaChips, deltaMult, mulMult: 1 };
+    }
+    case 'per_missing_hp_pct': {
+      const perPct = dynamic.perPct > 0 ? dynamic.perPct : 1;
+      const clampedPct = Math.max(0, Math.min(100, context.missingHpPct ?? 0));
+      const units = Math.floor(clampedPct / perPct);
+      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      return { deltaChips: 0, deltaMult, mulMult: 1 };
+    }
+    case 'per_distinct_sect': {
+      const units = metrics.distinctSectCount;
+      const deltaMult = (dynamic.addMult ?? 0) * units;
+      const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
+      return { deltaChips: 0, deltaMult, mulMult };
+    }
+  }
+}
+
+/**
+ * 评估带有「墨封」(ink_seal) 的牌在伴随弃置或满手溢出燃尽时触发的纯确定性效果。
+ * - reason === 'unscored_discard'：作为伴随非成牌弃置，可补摸 1 张（受手牌未满上限约束）。
+ * - reason === 'overflow_burn'：满手溢出燃尽，仅触发墨爆，不额外补摸牌（防链式多米诺自燃）。
+ * 若该牌不含墨封，返回 null。
+ */
+export function evaluateInkSealBurn(
+  card: Card,
+  reason: InkSealTriggerReason = 'overflow_burn',
+): InkSealBurnEffect | null {
+  if (card.seal !== 'ink_seal') {
+    return null;
+  }
+  return {
+    triggered: true,
+    reason,
+    cardId: card.id,
+    element: card.element,
+    rank: card.rank,
+    inkBurstChips: INK_SEAL_BURST_CHIPS,
+    drawCards: reason === 'unscored_discard' ? INK_SEAL_BONUS_DRAWS : 0,
+    pulseDamage: INK_SEAL_BURST_CHIPS,
+    bonusInkDrops: 0,
+  };
+}
+
+function resolveWalkerCardChipMult(
+  context: ScoringContext,
+): Readonly<Partial<Record<ElementType, number>>> | undefined {
+  if (context.walkerCardChipMult) {
+    return context.walkerCardChipMult;
+  }
+  if (context.walkerId === 'book_burner') {
+    return { ember: 1.5 };
+  }
+  return undefined;
+}
+
+/**
+ * 严格确定性、从左到右的符牌计分管线。
+ *
+ * 结算顺序：
+ * 1. hand_base（牌型基础 + 诀谱等级）
+ * 2. scoringCards 从左到右逐张结算（点数+bonusChips -> 行者元素倍率 -> 蜡封 -> on_card_scored 灯芯，支持重触发；
+ *    琉璃先乘 ×1.5，再在全牌组总张数 > 5 时以 20% 概率判定碎裂并实时递减剩余牌数）
+ * 3. nonScoringCards（伴随弃置牌）从左到右检查 ink_seal（墨封），触发墨爆筹码与额外摸牌
+ * 4. heldCards 从左到右触发 on_held_card 灯芯
+ * 5. 槽位 0..N-1 从左到右触发 on_score 灯芯
+ * 6. sect_bonus（按已装备灯芯统计各门派最高激活档位，支持「并蒂」双门派且严格去重）
+ * 7. 最终下界保护与得分/法术伤害计算
+ */
+export function scoreHand(
+  evaluation: HandEvaluation,
+  context: ScoringContext,
+): ScoringResult {
+  const statsTable = context.handStatsTable ?? DEFAULT_HAND_BASE_STATS;
+  const handStats = statsTable[evaluation.handType] ?? DEFAULT_HAND_BASE_STATS[evaluation.handType];
+  const rawLevel = context.handLevels?.[evaluation.handType] ?? 1;
+  const levelOffset = Math.max(0, Math.floor(rawLevel) - 1);
+
+  const equippedDefs: (WickDefinition | undefined)[] = context.wicks.map(
+    (wick) => context.wickCatalog[wick.id],
+  );
+  const metrics = deriveMetrics(evaluation, context, equippedDefs);
+  const walkerChipMult = resolveWalkerCardChipMult(context);
+
+  const steps: ScoreStep[] = [];
+  const shatteredCardIds: string[] = [];
+  const returnedCardIds: string[] = [];
+  const inkSealEffects: InkSealBurnEffect[] = [];
+  const spellModifiers = createDefaultSpellModifiers();
+  const activeSectBonuses: ActiveSectBonus[] = [];
+  let extraCasts = 0;
+  let bonusDrawCount = 0;
+  let inkDropDelta = 0;
+
+  // 跟踪全牌组剩余张数以执行琉璃 <= 5 张免疫碎裂防死锁
+  let remainingDeckSize: number | undefined =
+    context.totalDeckSize ?? context.deckCards?.length;
+
+  // 1. 牌型基础 + 诀谱等级
+  const baseChips = handStats.baseChips + levelOffset * handStats.chipsPerLevel;
+  const baseMult = handStats.baseMult + levelOffset * handStats.multPerLevel;
+  let chips = baseChips;
+  let mult = baseMult;
+
+  steps.push({
+    sourceType: 'hand_base',
+    sourceId: evaluation.handType,
+    label: evaluation.handType,
+    chipsDelta: baseChips,
+    multDelta: baseMult,
+    chipsAfter: chips,
+    multAfter: mult,
+  });
+
+  const applyWickRule = (
+    rule: WickScoringRule,
+    wickState: WickState,
+    wickDef: WickDefinition,
+  ): void => {
+    const dyn = resolveDynamicScaling(rule.dynamic, wickState, context, metrics);
+    const totalDeltaChips = (rule.addChips ?? 0) + dyn.deltaChips;
+    const totalDeltaMult = (rule.addMult ?? 0) + dyn.deltaMult;
+    const totalMulMult = (rule.mulMult ?? 1) * dyn.mulMult;
+
+    let hasEffect = false;
+
+    if (rule.extraCasts && rule.extraCasts > 0) {
+      extraCasts += Math.floor(rule.extraCasts);
+      hasEffect = true;
+    }
+    if (mergeSpellModifier(spellModifiers, rule.spellModifier)) {
+      hasEffect = true;
+    }
+
+    const hasNumericChange =
+      totalDeltaChips !== 0 || totalDeltaMult !== 0 || totalMulMult !== 1;
+
+    if (hasNumericChange) {
+      if (totalDeltaChips !== 0) {
+        chips += totalDeltaChips;
+      }
+      if (totalDeltaMult !== 0) {
+        mult += totalDeltaMult;
+      }
+      if (totalMulMult !== 1) {
+        mult *= totalMulMult;
+      }
+      hasEffect = true;
+    }
+
+    if (hasEffect) {
+      steps.push({
+        sourceType: 'wick',
+        sourceId: wickDef.id,
+        label: wickDef.name,
+        ...(totalDeltaChips !== 0 ? { chipsDelta: totalDeltaChips } : {}),
+        ...(totalDeltaMult !== 0 ? { multDelta: totalDeltaMult } : {}),
+        ...(totalMulMult !== 1 ? { xMult: totalMulMult } : {}),
+        chipsAfter: chips,
+        multAfter: mult,
+      });
+    }
+  };
+
+  // 2. scoringCards 从左到右逐张结算
+  for (let cIdx = 0; cIdx < evaluation.scoringCards.length; cIdx++) {
+    const card = evaluation.scoringCards[cIdx]!;
+
+    // 先收集该牌的额外重触发次数（带安全上限防死循环）
+    let extraRetriggers = 0;
+    for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+      const def = equippedDefs[sIdx];
+      if (!def?.scoringRules) {
+        continue;
+      }
+      for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+        const rule = def.scoringRules[rIdx]!;
+        if (
+          rule.phase === 'on_card_scored' &&
+          rule.retriggerCard &&
+          rule.retriggerCard > 0 &&
+          matchesCondition(rule.condition, evaluation, context, metrics, card)
+        ) {
+          extraRetriggers += Math.floor(rule.retriggerCard);
+        }
+      }
+    }
+    const totalTriggers = 1 + Math.min(MAX_CARD_RETRIGGERS, Math.max(0, extraRetriggers));
+
+    for (let trigger = 0; trigger < totalTriggers; trigger++) {
+      // 2a. 牌面点数 + 可选附加筹码
+      const extraBonus = context.cardBonusChips?.[card.id] ?? 0;
+      const baseCardChips = card.rank + extraBonus;
+      chips += baseCardChips;
+      steps.push({
+        sourceType: 'card',
+        sourceId: card.id,
+        label: `${card.element}_${card.rank}`,
+        chipsDelta: baseCardChips,
+        chipsAfter: chips,
+        multAfter: mult,
+      });
+
+      // 2b. 行者元素筹码倍率（例如焚书生烬牌筹码 +50%）
+      const elementMult = walkerChipMult?.[card.element];
+      if (elementMult !== undefined && elementMult !== 1) {
+        const bonus = Math.round(baseCardChips * (elementMult - 1));
+        if (bonus !== 0) {
+          chips += bonus;
+          steps.push({
+            sourceType: 'walker',
+            sourceId: context.walkerId ?? `walker_${card.element}`,
+            label: `walker_${card.element}`,
+            chipsDelta: bonus,
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
+      }
+
+      // 2c. 蜡封触发（计分牌上的 ink_seal 打牌时不触发，仅在伴随弃置/燃尽时触发）
+      if (card.seal === 'gold_wax') {
+        chips += GOLD_WAX_CHIPS;
+        steps.push({
+          sourceType: 'seal',
+          sourceId: 'gold_wax',
+          label: 'gold_wax',
+          chipsDelta: GOLD_WAX_CHIPS,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      } else if (card.seal === 'cinnabar') {
+        mult += CINNABAR_MULT;
+        steps.push({
+          sourceType: 'seal',
+          sourceId: 'cinnabar',
+          label: 'cinnabar',
+          multDelta: CINNABAR_MULT,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      } else if (card.seal === 'glaze') {
+        mult *= GLAZE_MULT_FACTOR;
+        steps.push({
+          sourceType: 'seal',
+          sourceId: 'glaze',
+          label: 'glaze',
+          xMult: GLAZE_MULT_FACTOR,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      }
+
+      // 2d. 槽位 0..N-1 中 phase === 'on_card_scored' 的灯芯规则
+      for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+        const wick = context.wicks[sIdx]!;
+        const def = equippedDefs[sIdx];
+        if (!def?.scoringRules) {
+          continue;
+        }
+        for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+          const rule = def.scoringRules[rIdx]!;
+          if (
+            rule.phase === 'on_card_scored' &&
+            matchesCondition(rule.condition, evaluation, context, metrics, card)
+          ) {
+            applyWickRule(rule, wick, def);
+          }
+        }
+      }
+    }
+
+    // 琉璃碎裂判定：先乘 ×1.5 后每张计分琉璃牌判定一次；全牌组总张数 <= 5 时免疫碎裂！
+    if (card.seal === 'glaze') {
+      const canShatter =
+        remainingDeckSize === undefined || remainingDeckSize > MIN_DECK_SIZE_FOR_GLAZE_SHATTER;
+      if (canShatter && context.rng.chance(GLAZE_SHATTER_CHANCE)) {
+        shatteredCardIds.push(card.id);
+        if (remainingDeckSize !== undefined) {
+          remainingDeckSize -= 1;
+        }
+      }
+    }
+  }
+
+  // 3. nonScoringCards（伴随弃置牌）从左到右检查 ink_seal（墨封，仅在手牌未满时可补摸以防链式自燃）
+  const effectiveMaxHandSize = Math.max(
+    1,
+    Math.floor(context.maxHandSize ?? DEFAULT_HAND_LIMIT),
+  );
+  let remainingHandCapacity = Math.max(0, effectiveMaxHandSize - context.heldCards.length);
+
+  for (let uIdx = 0; uIdx < evaluation.nonScoringCards.length; uIdx++) {
+    const unscoredCard = evaluation.nonScoringCards[uIdx]!;
+    const rawInkEffect = evaluateInkSealBurn(unscoredCard, 'unscored_discard');
+    if (rawInkEffect) {
+      const grantedDraws = Math.min(rawInkEffect.drawCards, remainingHandCapacity);
+      remainingHandCapacity -= grantedDraws;
+      const effectiveInkEffect: InkSealBurnEffect = {
+        ...rawInkEffect,
+        drawCards: grantedDraws,
+      };
+      inkSealEffects.push(effectiveInkEffect);
+      bonusDrawCount += grantedDraws;
+      inkDropDelta += effectiveInkEffect.bonusInkDrops;
+      if (effectiveInkEffect.inkBurstChips !== 0) {
+        chips += effectiveInkEffect.inkBurstChips;
+        steps.push({
+          sourceType: 'seal',
+          sourceId: 'ink_seal',
+          label: 'ink_seal',
+          chipsDelta: effectiveInkEffect.inkBurstChips,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      }
+    }
+  }
+
+  // 4. heldCards 从左到右触发 phase === 'on_held_card' 的灯芯规则
+  for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
+    const heldCard = context.heldCards[hIdx]!;
+    for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+      const wick = context.wicks[sIdx]!;
+      const def = equippedDefs[sIdx];
+      if (!def?.scoringRules) {
+        continue;
+      }
+      for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+        const rule = def.scoringRules[rIdx]!;
+        if (
+          rule.phase === 'on_held_card' &&
+          matchesCondition(rule.condition, evaluation, context, metrics, heldCard)
+        ) {
+          applyWickRule(rule, wick, def);
+        }
+      }
+    }
+  }
+
+  // 5. 槽位 0..N-1 从左到右触发 phase === 'on_score' 的灯芯规则
+  for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+    const wick = context.wicks[sIdx]!;
+    const def = equippedDefs[sIdx];
+    if (!def?.scoringRules) {
+      continue;
+    }
+    for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+      const rule = def.scoringRules[rIdx]!;
+      if (
+        rule.phase === 'on_score' &&
+        matchesCondition(rule.condition, evaluation, context, metrics)
+      ) {
+        applyWickRule(rule, wick, def);
+      }
+    }
+  }
+
+  // 6. 门派共鸣（支持「并蒂」双门派同时计入且单件严格去重，档位数据驱动 2 / 3 / 5）
+  if (context.sectCatalog) {
+    const sectCounts = countEquippedSects(context.wicks, context.wickCatalog);
+
+    for (let i = 0; i < SECT_IDS.length; i++) {
+      const sectId = SECT_IDS[i]!;
+      const count = sectCounts[sectId];
+      if (count <= 0) {
+        continue;
+      }
+      const sectDef = context.sectCatalog[sectId];
+      if (!sectDef || sectDef.tiers.length === 0) {
+        continue;
+      }
+
+      // 绑定元素门派校验：boundElement != null 时，仅当成牌/主元素/融合包含该元素才触发，防止纯色强插异色并蒂白嫖
+      const boundElement = sectDef.boundElement;
+      if (boundElement !== undefined && boundElement !== null) {
+        const matchesBoundElement =
+          evaluation.elementCounts[boundElement] > 0 ||
+          evaluation.primaryElement === boundElement ||
+          (evaluation.spell.mode === 'fusion' && evaluation.spell.elements.includes(boundElement));
+        if (!matchesBoundElement) {
+          continue;
+        }
+      }
+
+      let bestTier = undefined;
+      for (let t = 0; t < sectDef.tiers.length; t++) {
+        const tier = sectDef.tiers[t]!;
+        if (count >= tier.requiredCount) {
+          if (!bestTier || tier.requiredCount > bestTier.requiredCount) {
+            bestTier = tier;
+          }
+        }
+      }
+
+      if (!bestTier) {
+        continue;
+      }
+
+      activeSectBonuses.push({ sectId, count, tier: bestTier });
+
+      const deltaChips = bestTier.addChips ?? 0;
+      const deltaMult = bestTier.addMult ?? 0;
+      const mulMult = bestTier.mulMult ?? 1;
+      const modChanged = mergeSpellModifier(spellModifiers, bestTier.spellModifier);
+
+      if (deltaChips !== 0) {
+        chips += deltaChips;
+      }
+      if (deltaMult !== 0) {
+        mult += deltaMult;
+      }
+      if (mulMult !== 1) {
+        mult *= mulMult;
+      }
+
+      if (deltaChips !== 0 || deltaMult !== 0 || mulMult !== 1 || modChanged) {
+        steps.push({
+          sourceType: 'sect',
+          sourceId: sectId,
+          label: `${sectDef.name}·${bestTier.label}`,
+          ...(deltaChips !== 0 ? { chipsDelta: deltaChips } : {}),
+          ...(deltaMult !== 0 ? { multDelta: deltaMult } : {}),
+          ...(mulMult !== 1 ? { xMult: mulMult } : {}),
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      }
+    }
+  }
+
+  // 7. 融合标记（供 UI 动画回放）与最终相乘收尾步（1:1 计分动画数据源）
+  if (evaluation.fusionType !== null) {
+    steps.push({
+      sourceType: 'fusion',
+      sourceId: evaluation.fusionType,
+      label: evaluation.fusionType,
+      chipsAfter: chips,
+      multAfter: mult,
+    });
+  }
+
+  const finalChips = Math.max(1, Math.round(chips));
+  const finalMult = Math.max(1, Number(mult.toFixed(4)));
+  const finalScore = Math.max(1, Math.round(finalChips * finalMult));
+  const spellCoefficient = context.spellCoefficient ?? 1;
+  const spellDamage = Math.max(1, Math.round(finalScore * spellCoefficient));
+
+  steps.push({
+    sourceType: 'status',
+    sourceId: 'final_multiply',
+    label: '最终相乘',
+    chipsAfter: finalChips,
+    multAfter: finalMult,
+  });
+
+  return {
+    // ScoreBreakdown 标准字段
+    handType: evaluation.handType,
+    playedCardIds: evaluation.playedCards.map((c) => c.id),
+    scoringCardIds: evaluation.scoringCards.map((c) => c.id),
+    baseChips,
+    baseMult,
+    finalChips,
+    finalMult,
+    finalScore,
+    primaryElement: evaluation.primaryElement,
+    fusionType: evaluation.fusionType,
+    steps,
+    retriggerCount: extraCasts,
+    shatteredCardIds,
+    returnedCardIds,
+    bonusDrawCount,
+    inkDropDelta,
+    // 扩展明细字段
+    evaluation,
+    unscoredCardIds: evaluation.nonScoringCards.map((c) => c.id),
+    spellDamage,
+    extraCasts,
+    spellModifiers,
+    activeSectBonuses,
+    inkSealEffects,
+  };
+}
