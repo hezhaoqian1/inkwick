@@ -123,6 +123,46 @@ export interface EnemyEntity {
   isVanguard?: boolean;
   /** Boss-Night Vanguard aimed danger barrage cooldown in seconds */
   barrageCooldown?: number;
+  /** True for dedicated multi-phase Boss entities (e.g. Night 7 Paper Judge) */
+  isBoss?: boolean;
+  /** Current Boss phase (1..maxPhases) */
+  bossPhase?: number;
+  /** Deterministic Boss attack pattern index */
+  bossPatternIdx?: number;
+  /** True once Boss has triggered its 50% HP Phase 2 lock transition */
+  bossPhaseLockUsed?: boolean;
+  /** Accumulated Boss animation timer in seconds */
+  bossAnimTime?: number;
+}
+
+export type BossAttackKind =
+  | 'none'
+  | 'fan_barrage'
+  | 'summon_minions'
+  | 'ink_verdict_ring'
+  | 'phase_transition';
+
+export interface BossTelemetryLine {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  /** Normalized telegraph progress in [0, 1] */
+  readonly progress: number;
+}
+
+export interface BossStateSnapshot {
+  readonly enemyId: number;
+  readonly bossId: BossId;
+  readonly nameZh: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly phase: number;
+  readonly maxPhases: number;
+  readonly phaseTransitionTimer: number;
+  readonly attackKind: BossAttackKind;
+  readonly attackTelegraphProgress: number;
+  readonly aimLines: readonly BossTelemetryLine[];
 }
 
 export interface SpawnEnemyOptions {
@@ -164,7 +204,9 @@ export type ShockwaveKind =
   | 'ember_blast'
   | 'lantern_blast'
   | 'inkstone_slam'
-  | 'gong_pulse';
+  | 'gong_pulse'
+  | 'boss_verdict_ring'
+  | 'boss_phase_burst';
 
 export interface ShockwaveEffect {
   id: number;
@@ -337,6 +379,8 @@ export interface CombatSnapshot {
   readonly drops: readonly InkDropEntity[];
   readonly cards: CardStateSnapshot;
   readonly wicks: readonly WickState[];
+  /** Active Boss fight snapshot (null on non-Boss nights or when Boss is absent/defeated) */
+  readonly boss: BossStateSnapshot | null;
 }
 
 export interface CombatSimOptions {

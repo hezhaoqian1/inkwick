@@ -1,4 +1,10 @@
-import { MAX_NIGHTS, type EnemyAffix, type EnemyId, type Rng } from '../contracts';
+import {
+  MAX_NIGHTS,
+  type BossId,
+  type EnemyAffix,
+  type EnemyId,
+  type Rng,
+} from '../contracts';
 import { ALL_ENEMY_AFFIXES, getNightDurationSec } from './stats';
 
 export const MAX_ACTIVE_ENEMIES = 500;
@@ -20,6 +26,8 @@ export interface VanguardSpawnSpec {
 export interface NightWaveSpec {
   readonly night: number;
   readonly isBossNight: boolean;
+  /** Dedicated multi-part Boss spawned on this night (supersedes placeholder Vanguards in CombatSim) */
+  readonly bossId?: BossId;
   readonly durationSec: number;
   readonly maxActiveEnemies: number;
   readonly spawnIntervalStart: number;
@@ -63,8 +71,9 @@ function clamp(v: number, min: number, max: number): number {
 export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   const night = clamp(Math.floor(nightInput), 1, MAX_NIGHTS);
   const isBossNight = isBossNightNumber(night);
+  const bossId: BossId | undefined = night === 7 ? 'paper_judge' : undefined;
   const durationSec = getNightDurationSec(night);
-  const maxActiveEnemies = Math.min(MAX_ACTIVE_ENEMIES, 100 + (night - 1) * 28);
+  let maxActiveEnemies = Math.min(MAX_ACTIVE_ENEMIES, 100 + (night - 1) * 28);
 
   const pool: WeightedEnemyEntry[] = [];
   let spawnIntervalStart: number;
@@ -137,6 +146,21 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxPackSize = 5;
     eliteChance = 0.15;
     maxAffixes = 1;
+  } else if (night === 7) {
+    // Night 7 dedicated Boss Fight (纸面判官): gentle thematic escort waves maintain combat cadence
+    pool.push(
+      { kind: 'ink_spirit', weight: 36 },
+      { kind: 'paper_kite', weight: 24 },
+      { kind: 'talisman_doll', weight: 24 },
+      { kind: 'crow_flock', weight: 16 },
+    );
+    spawnIntervalStart = 2.6;
+    spawnIntervalEnd = 1.65;
+    minPackSize = 1;
+    maxPackSize = 2;
+    eliteChance = 0.05;
+    maxAffixes = 1;
+    maxActiveEnemies = 28;
   } else {
     // Nights 6..20: full 8-species tactical war with playable, kiteable late-game pressure
     const lateShift = clamp((night - 6) / 14, 0, 1);
@@ -221,6 +245,7 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   return {
     night,
     isBossNight,
+    ...(bossId ? { bossId } : {}),
     durationSec,
     maxActiveEnemies,
     spawnIntervalStart,

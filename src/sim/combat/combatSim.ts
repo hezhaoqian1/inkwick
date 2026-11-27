@@ -17,6 +17,7 @@ import {
   FIXED_DT,
   MAX_NIGHTS,
   MAX_WICK_SLOTS,
+  type BossId,
   type Card,
   type CardCastContext,
   type CardEnginePort,
@@ -99,6 +100,19 @@ import {
   MAX_ACTIVE_ENEMIES,
   pickWaveSpawnBatch,
 } from './waves';
+import {
+  buildBossSnapshot,
+  createEmptyBossRuntime,
+  createPaperJudgeEntity,
+  PAPER_JUDGE_ID,
+  PAPER_JUDGE_KNOCKBACK_RESIST,
+  PAPER_JUDGE_SPAWN_TICK,
+  PAPER_JUDGE_VICTORY_BUFFER_SEC,
+  resetBossRuntime,
+  resolveBossIncomingDamage,
+  stepPaperJudgeBoss,
+  type BossRuntimeState,
+} from './bosses';
 
 const TWO_PI = Math.PI * 2;
 const TIMER_EPS = 1e-6;
@@ -275,6 +289,10 @@ export class CombatSim {
   private swingToggle: 1 | -1 = 1;
   private spawnTimer = 0.45;
   private spawnedVanguardMask = 0;
+  private nightElapsedTicks = 0;
+  private bossSpawnedThisNight = false;
+  private bossKillClearTimer = 0;
+  private readonly bossRuntime: BossRuntimeState = createEmptyBossRuntime();
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
 
@@ -321,6 +339,55 @@ export class CombatSim {
     y: number;
     damage: number;
   }> = [];
+  private readonly bossStepCallbacks = {
+    spawnEnemyBullet: (
+      x: number,
+      y: number,
+      vx: number,
+      vy: number,
+      radius: number,
+      damage: number,
+      lifetime: number,
+    ) => {
+      this.spawnProjectile({
+        owner: 'enemy',
+        x,
+        y,
+        vx,
+        vy,
+        radius,
+        damage,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime,
+        maxLifetime: lifetime,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+    },
+    spawnEscortMinion: (kind: EnemyId, x: number, y: number) => {
+      this.spawnEnemy(kind, x, y, { elite: false });
+    },
+    getEscortMinionCount: () => {
+      let count = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const en = this.enemies[i];
+        if (!en.isBoss && en.hp > 0) count += 1;
+      }
+      return count;
+    },
+    pushShockwave: (
+      kind: ShockwaveKind,
+      x: number,
+      y: number,
+      radius: number,
+      duration: number,
+    ) => {
+      this.pushShockwave(kind, x, y, radius, duration);
+    },
+    damagePlayer: (rawDamage: number) => this.applyDamageToPlayer(rawDamage),
+  };
 
   constructor(options: CombatSimOptions = {}, eventBus?: SimEventBus) {
     this.events = eventBus ?? new SimEventBus();
@@ -541,6 +608,7 @@ export class CombatSim {
 
     const dt = FIXED_DT;
     this.tick += 1;
+    this.nightElapsedTicks += 1;
 
     this.pruneRecentDashes();
     this.updatePlayerTimers(dt);
@@ -635,6 +703,10 @@ export class CombatSim {
     this.lastInterestEarned = 0;
     this.spawnTimer = 0.45;
     this.spawnedVanguardMask = 0;
+    this.nightElapsedTicks = 0;
+    this.bossSpawnedThisNight = false;
+    this.bossKillClearTimer = 0;
+    resetBossRuntime(this.bossRuntime);
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -692,6 +764,10 @@ export class CombatSim {
     this.swingToggle = 1;
     this.spawnTimer = 0.45;
     this.spawnedVanguardMask = 0;
+    this.nightElapsedTicks = 0;
+    this.bossSpawnedThisNight = false;
+    this.bossKillClearTimer = 0;
+    resetBossRuntime(this.bossRuntime);
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -846,6 +922,41 @@ export class CombatSim {
 
     this.enemies.push(entity);
     return entity;
+  }
+
+  /**
+   * Spawn a dedicated multi-phase Boss entity (currently Night 7 Paper Judge).
+   * Binds `bossRuntime` to the spawned Boss and marks the night's Boss as active.
+   */
+  spawnBoss(
+    bossId: BossId = PAPER_JUDGE_ID,
+    x?: number,
+    y?: number,
+  ): EnemyEntity {
+    const entity = createPaperJudgeEntity(
+      this.nextEntityId++,
+      this.arena,
+      this.player,
+      x,
+      y,
+    );
+    resetBossRuntime(this.bossRuntime);
+    this.bossRuntime.enemyId = entity.id;
+    this.bossRuntime.bossId = bossId;
+    this.bossSpawnedThisNight = true;
+    this.enemies.push(entity);
+    return entity;
+  }
+
+  private findActiveBoss(): EnemyEntity | null {
+    if (this.bossRuntime.enemyId < 0) return null;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.id === this.bossRuntime.enemyId && e.isBoss && e.hp > 0) {
+        return e;
+      }
+    }
+    return null;
   }
 
   /** Spawn a projectile (ranged player weapons & enemy vermilion danger bullets; hard-capped at 300). */
@@ -1064,6 +1175,7 @@ export class CombatSim {
       drops: this.drops,
       cards: this.getCardState(),
       wicks: this.wicks,
+      boss: buildBossSnapshot(this.findActiveBoss(), this.bossRuntime),
     };
   }
 
@@ -1077,6 +1189,10 @@ export class CombatSim {
     h = fnvMixInt32(h, phaseToCode(this.phase));
     h = fnvMixInt32(h, this.night);
     h = fnvMixInt32(h, this.spawnedVanguardMask);
+    if (this.bossSpawnedThisNight || this.bossKillClearTimer > 0) {
+      h = fnvMixInt32(h, this.bossSpawnedThisNight ? 1 : 0);
+      h = fnvMixInt32(h, Math.round(this.bossKillClearTimer * 100));
+    }
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
     h = fnvMixInt32(h, this.rng.getState());
 
@@ -1120,6 +1236,15 @@ export class CombatSim {
       if (e.isVanguard) {
         h = fnvMixInt32(h, 1);
         h = fnvMixInt32(h, Math.round((e.barrageCooldown ?? 0) * 100));
+      }
+      if (e.isBoss) {
+        h = fnvMixInt32(h, e.bossPhase ?? 0);
+        h = fnvMixInt32(h, e.bossPatternIdx ?? 0);
+        h = fnvMixInt32(h, e.bossPhaseLockUsed ? 1 : 0);
+        h = fnvMixInt32(h, Math.round((e.bossAnimTime ?? 0) * 100));
+        h = fnvMixInt32(h, Math.round(this.bossRuntime.phaseTransitionTimer * 100));
+        h = fnvMixInt32(h, Math.round(this.bossRuntime.secondWaveTimer * 100));
+        h = fnvMixInt32(h, this.bossRuntime.aimLines.length);
       }
     }
 
@@ -1328,8 +1453,7 @@ export class CombatSim {
           if (isFrozen) {
             e.frozenTimer = 0;
           }
-          e.slowTimer = Math.max(e.slowTimer, 3.0);
-          e.slowFactor = Math.min(e.slowFactor, 0.5);
+          this.applySlowToEnemy(e, 3.0, 0.5);
           this.applyBurnToEnemy(
             e,
             2.5 + burnBonus,
@@ -1441,9 +1565,8 @@ export class CombatSim {
           breakdown.finalChips,
           'frost',
           (struck) => {
-            struck.slowTimer = Math.max(struck.slowTimer, 3.5);
-            struck.slowFactor = Math.min(struck.slowFactor, 0.45);
-            struck.frozenTimer = Math.max(struck.frozenTimer, 1.8);
+            this.applySlowToEnemy(struck, 3.5, 0.45);
+            this.applyFreezeToEnemy(struck, 1.8);
           },
           1.35 * frozenMult,
         );
@@ -1475,9 +1598,8 @@ export class CombatSim {
             190,
           );
           totalLifestealDamage += dealt;
-          e.slowTimer = Math.max(e.slowTimer, 3.5);
-          e.slowFactor = Math.min(e.slowFactor, 0.45);
-          e.frozenTimer = Math.max(e.frozenTimer, 2.0);
+          this.applySlowToEnemy(e, 3.5, 0.45);
+          this.applyFreezeToEnemy(e, 2.0);
         }
         this.pushSpellVisual(
           breakdown,
@@ -1559,9 +1681,8 @@ export class CombatSim {
             p.y,
             170,
           );
-          e.slowTimer = Math.max(e.slowTimer, 3.5);
-          e.slowFactor = Math.min(e.slowFactor, 0.45);
-          e.frozenTimer = Math.max(e.frozenTimer, 1.6);
+          this.applySlowToEnemy(e, 3.5, 0.45);
+          this.applyFreezeToEnemy(e, 1.6);
         }
         this.pushSpellVisual(
           breakdown,
@@ -1678,17 +1799,31 @@ export class CombatSim {
       dmg *= 0.75;
     }
 
-    const amount = Math.max(1, Math.round(dmg));
-    enemy.hp -= amount;
-    enemy.hitFlashTimer = 0.11;
+    let amount: number;
+    let triggeredBossPhase2 = false;
+    if (enemy.isBoss) {
+      const bossRes = resolveBossIncomingDamage(enemy, this.bossRuntime, dmg);
+      if (bossRes.appliedDamage === 0 && !bossRes.triggeredPhase2) {
+        return 0;
+      }
+      amount = bossRes.appliedDamage;
+      triggeredBossPhase2 = bossRes.triggeredPhase2;
+      enemy.hitFlashTimer = 0.11;
+    } else {
+      amount = Math.max(1, Math.round(dmg));
+      enemy.hp -= amount;
+      enemy.hitFlashTimer = 0.11;
+    }
 
     if (opts.knockback > 0) {
-      const enemyDef = getEnemyDef(enemy.kind as EnemyId);
-      const resist = clamp(
-        enemyDef.knockbackResist + (isResilient ? 0.45 : 0),
-        0,
-        0.95,
-      );
+      const resist = enemy.isBoss
+        ? PAPER_JUDGE_KNOCKBACK_RESIST
+        : clamp(
+            getEnemyDef(enemy.kind as EnemyId).knockbackResist +
+              (isResilient ? 0.45 : 0),
+            0,
+            0.95,
+          );
       const strength = opts.knockback * (1 - resist);
       if (strength > 0) {
         const dx = enemy.x - opts.fromX;
@@ -1701,19 +1836,25 @@ export class CombatSim {
       }
     }
 
-    const dmgEv: SimEvent = {
-      type: 'damage_dealt',
-      tick: this.tick,
-      enemyId: enemy.id,
-      x: enemy.x,
-      y: enemy.y,
-      amount,
-      crit: opts.crit,
-      element: opts.element,
-      isSpell: opts.isSpell,
-    };
-    this.events.emit(dmgEv);
-    this.forwardCombatEventToCards(dmgEv);
+    if (amount > 0) {
+      const dmgEv: SimEvent = {
+        type: 'damage_dealt',
+        tick: this.tick,
+        enemyId: enemy.id,
+        x: enemy.x,
+        y: enemy.y,
+        amount,
+        crit: opts.crit,
+        element: opts.element,
+        isSpell: opts.isSpell,
+      };
+      this.events.emit(dmgEv);
+      this.forwardCombatEventToCards(dmgEv);
+    }
+
+    if (triggeredBossPhase2) {
+      this.emitBossPhaseChanged(enemy, 2);
+    }
 
     // 3. Reflecting elite affix: every 3rd player projectile hit fires a counter bullet at player
     if (
@@ -1799,12 +1940,50 @@ export class CombatSim {
     });
   }
 
+  private canApplyStatusToEnemy(enemy: EnemyEntity): boolean {
+    if (enemy.hp <= 0) return false;
+    if (
+      enemy.isBoss &&
+      enemy.id === this.bossRuntime.enemyId &&
+      this.bossRuntime.phaseTransitionTimer > 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private applySlowToEnemy(
+    enemy: EnemyEntity,
+    durationSec: number,
+    factor: number,
+  ): void {
+    if (!this.canApplyStatusToEnemy(enemy)) return;
+    enemy.slowTimer = Math.max(enemy.slowTimer, durationSec);
+    enemy.slowFactor = Math.min(enemy.slowFactor, factor);
+  }
+
+  private applyFreezeToEnemy(enemy: EnemyEntity, durationSec: number): void {
+    if (!this.canApplyStatusToEnemy(enemy)) return;
+    const capped = enemy.isBoss ? Math.min(durationSec, 0.35) : durationSec;
+    enemy.frozenTimer = Math.max(enemy.frozenTimer, capped);
+  }
+
   private applyBurnToEnemy(
     enemy: EnemyEntity,
     durationSec: number,
     dps: number,
     contagious: boolean,
   ): void {
+    // Allow contagious ember_shadow burn to tag a just-slain non-boss carrier so processEnemyDeaths() spreads it
+    const allowSlainContagious = contagious && !enemy.isBoss;
+    if (!allowSlainContagious && !this.canApplyStatusToEnemy(enemy)) return;
+    if (
+      enemy.isBoss &&
+      enemy.id === this.bossRuntime.enemyId &&
+      this.bossRuntime.phaseTransitionTimer > 0
+    ) {
+      return;
+    }
     enemy.burnTimer = Math.max(enemy.burnTimer, durationSec);
     enemy.burnDps = Math.max(enemy.burnDps, dps);
     if (contagious) {
@@ -1940,6 +2119,18 @@ export class CombatSim {
     });
   }
 
+  private emitBossPhaseChanged(boss: EnemyEntity, phase: number): void {
+    this.pushShockwave('boss_phase_burst', boss.x, boss.y, 240, 0.65);
+    const phaseEv: SimEvent = {
+      type: 'boss_phase_changed',
+      tick: this.tick,
+      bossId: this.bossRuntime.bossId,
+      phase,
+    };
+    this.events.emit(phaseEv);
+    this.forwardCombatEventToCards(phaseEv);
+  }
+
   private updateEnemyBurnDot(dt: number): void {
     const list = this.enemies;
     for (let i = 0; i < list.length; i++) {
@@ -1954,25 +2145,36 @@ export class CombatSim {
         e.burnTickAccum = 0;
         if (e.burnDps > 0 && elapsed > 0) {
           const raw = e.burnDps * elapsed;
-          const amount = Math.max(
-            1,
-            Math.round(e.affixes.includes('resilient') ? raw * 0.75 : raw),
-          );
-          e.hp -= amount;
-          e.hitFlashTimer = Math.max(e.hitFlashTimer, 0.05);
-          const ev: SimEvent = {
-            type: 'damage_dealt',
-            tick: this.tick,
-            enemyId: e.id,
-            x: e.x,
-            y: e.y,
-            amount,
-            crit: false,
-            element: 'ember',
-            isSpell: true,
-          };
-          this.events.emit(ev);
-          this.forwardCombatEventToCards(ev);
+          const scaledRaw = e.affixes.includes('resilient') ? raw * 0.75 : raw;
+          let amount = 0;
+          let triggeredBossPhase2 = false;
+          if (e.isBoss) {
+            const bossRes = resolveBossIncomingDamage(e, this.bossRuntime, scaledRaw);
+            amount = bossRes.appliedDamage;
+            triggeredBossPhase2 = bossRes.triggeredPhase2;
+          } else {
+            amount = Math.max(1, Math.round(scaledRaw));
+            e.hp -= amount;
+          }
+          if (amount > 0) {
+            e.hitFlashTimer = Math.max(e.hitFlashTimer, 0.05);
+            const ev: SimEvent = {
+              type: 'damage_dealt',
+              tick: this.tick,
+              enemyId: e.id,
+              x: e.x,
+              y: e.y,
+              amount,
+              crit: false,
+              element: 'ember',
+              isSpell: true,
+            };
+            this.events.emit(ev);
+            this.forwardCombatEventToCards(ev);
+          }
+          if (triggeredBossPhase2) {
+            this.emitBossPhaseChanged(e, 2);
+          }
         }
         if (e.burnTimer === 0 && e.hp > 0) {
           e.burnDps = 0;
@@ -2093,26 +2295,42 @@ export class CombatSim {
   }
 
   private updateSpawning(dt: number): void {
+    if (this.bossKillClearTimer > 0) {
+      return;
+    }
+
     const spec = getNightWaveSpec(this.night);
     const progress =
       this.nightDurationSec > 0
         ? clamp(1 - this.nightTimeRemaining / this.nightDurationSec, 0, 1)
         : 1;
 
-    // 1. Boss-night Vanguard Commanders (Nights 7, 14, 20)
-    for (let v = 0; v < spec.vanguards.length; v++) {
-      const bit = 1 << v;
-      if ((this.spawnedVanguardMask & bit) !== 0) continue;
-      const vanguard = spec.vanguards[v];
-      if (progress >= vanguard.triggerProgress && this.enemies.length < MAX_ACTIVE_ENEMIES) {
-        this.spawnedVanguardMask |= bit;
-        const anchor = this.pickSafeSpawnPoint();
-        this.spawnEnemy(vanguard.kind, anchor.x, anchor.y, {
-          elite: true,
-          isVanguard: true,
-          affixes: vanguard.affixes,
-          hpMult: vanguard.hpMult,
-        });
+    // 1. Dedicated Multi-Part Boss (Night 7 Paper Judge) OR Boss-night Vanguard Commanders (Nights 14/20)
+    if (spec.bossId) {
+      if (
+        !this.bossSpawnedThisNight &&
+        this.nightElapsedTicks >= PAPER_JUDGE_SPAWN_TICK
+      ) {
+        this.spawnBoss(spec.bossId);
+      }
+    } else {
+      for (let v = 0; v < spec.vanguards.length; v++) {
+        const bit = 1 << v;
+        if ((this.spawnedVanguardMask & bit) !== 0) continue;
+        const vanguard = spec.vanguards[v];
+        if (
+          progress >= vanguard.triggerProgress &&
+          this.enemies.length < MAX_ACTIVE_ENEMIES
+        ) {
+          this.spawnedVanguardMask |= bit;
+          const anchor = this.pickSafeSpawnPoint();
+          this.spawnEnemy(vanguard.kind, anchor.x, anchor.y, {
+            elite: true,
+            isVanguard: true,
+            affixes: vanguard.affixes,
+            hpMult: vanguard.hpMult,
+          });
+        }
       }
     }
 
@@ -2860,8 +3078,7 @@ export class CombatSim {
         if (e.hp <= 0) continue;
 
         // Continuous 35% smoke slow while standing inside the incense field
-        e.slowTimer = Math.max(e.slowTimer, 0.25);
-        e.slowFactor = Math.min(e.slowFactor, h.slowFactor);
+        this.applySlowToEnemy(e, 0.25, h.slowFactor);
 
         if (doDamageTick) {
           const crit = this.rng.chance(h.critChance);
@@ -3186,8 +3403,12 @@ export class CombatSim {
       const dropCount =
         e.inkMax > 0 ? this.rng.nextInt(e.inkMin, e.inkMax) : 0;
       for (let d = 0; d < dropCount; d++) {
-        const angle = this.rng.nextFloat(0, TWO_PI);
-        const popSpeed = this.rng.nextFloat(45, 115);
+        const angle = e.isBoss
+          ? (d / Math.max(1, dropCount)) * TWO_PI + this.rng.nextFloat(-0.08, 0.08)
+          : this.rng.nextFloat(0, TWO_PI);
+        const popSpeed = e.isBoss
+          ? this.rng.nextFloat(120, 230)
+          : this.rng.nextFloat(45, 115);
         this.drops.push({
           id: this.nextEntityId++,
           x: e.x,
@@ -3195,9 +3416,30 @@ export class CombatSim {
           vx: Math.cos(angle) * popSpeed,
           vy: Math.sin(angle) * popSpeed,
           value: 1,
-          magnetized: false,
+          magnetized: e.isBoss === true,
           age: 0,
         });
+      }
+
+      if (e.isBoss && e.id === this.bossRuntime.enemyId) {
+        resetBossRuntime(this.bossRuntime);
+        this.bossKillClearTimer = PAPER_JUDGE_VICTORY_BUFFER_SEC;
+        this.player.invulnTimer = Math.max(
+          this.player.invulnTimer,
+          PAPER_JUDGE_VICTORY_BUFFER_SEC,
+        );
+        // Magnetize ALL drops in the arena so the player never loses Boss spoils
+        for (let di = 0; di < this.drops.length; di++) {
+          this.drops[di].magnetized = true;
+        }
+        // Clear hostile enemy bullets so player cannot die unfairly during victory loot vacuum
+        let pWrite = 0;
+        for (let pi = 0; pi < this.projectiles.length; pi++) {
+          if (this.projectiles[pi].owner !== 'enemy') {
+            this.projectiles[pWrite++] = this.projectiles[pi];
+          }
+        }
+        this.projectiles.length = pWrite;
       }
 
       const killEv: SimEvent = {
@@ -3266,7 +3508,12 @@ export class CombatSim {
           e.slowFactor = 1.0;
         }
       }
-      if (e.frozenTimer > 0) e.frozenTimer = tickDownTimer(e.frozenTimer, dt);
+      if (e.frozenTimer > 0) {
+        if (e.isBoss && e.frozenTimer > 0.35) {
+          e.frozenTimer = 0.35;
+        }
+        e.frozenTimer = tickDownTimer(e.frozenTimer, dt);
+      }
       if (e.attackCooldown > 0) e.attackCooldown = tickDownTimer(e.attackCooldown, dt);
       if (e.hasteTimer > 0) e.hasteTimer = tickDownTimer(e.hasteTimer, dt);
       if (e.reflectCooldown > 0) e.reflectCooldown = tickDownTimer(e.reflectCooldown, dt);
@@ -3287,47 +3534,64 @@ export class CombatSim {
       const effSpeed = e.speed * slowFactor * hasteFactor;
       const cdMult = e.affixes.includes('swift') ? 0.75 : 1.0;
 
-      // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
-      if (
-        !isFrozen &&
-        e.isVanguard &&
-        e.barrageCooldown !== undefined &&
-        e.barrageCooldown === 0 &&
-        distToPlayer <= 560
-      ) {
-        const fanCount = 5;
-        const spreadRad = 0.24; // ~13.7° between adjacent bullets
-        const bSpeed = Math.min(350, 260 + (this.night - 1) * 5);
-        const bDmg = Math.max(10, Math.round(e.contactDamage * 0.85));
-        for (let b = 0; b < fanCount; b++) {
-          const a = angleToPlayer + (b - 2) * spreadRad;
-          this.spawnProjectile({
-            owner: 'enemy',
-            x: e.x + Math.cos(a) * (e.radius + 5),
-            y: e.y + Math.sin(a) * (e.radius + 5),
-            vx: Math.cos(a) * bSpeed,
-            vy: Math.sin(a) * bSpeed,
-            radius: 7.5,
-            damage: bDmg,
-            pierceLeft: 0,
-            bouncesLeft: 0,
-            lifetime: 2.5,
-            maxLifetime: 2.5,
-            knockback: 0,
-            critChance: 0,
-            critMult: 1,
-          });
-        }
-        e.barrageCooldown = Math.max(
-          2.4,
-          (3.2 - (this.night - 7) * 0.06) * cdMult,
-        );
-      }
-
       let moveVx = 0;
       let moveVy = 0;
 
-      if (!isFrozen) {
+      if (e.isBoss && e.id === this.bossRuntime.enemyId) {
+        const bossStep = stepPaperJudgeBoss(
+          e,
+          this.bossRuntime,
+          p,
+          this.arena,
+          effSpeed,
+          isFrozen,
+          dt,
+          this.bossStepCallbacks,
+        );
+        if (bossStep.playerDied) {
+          return hadSelfDestruct;
+        }
+        moveVx = bossStep.moveVx;
+        moveVy = bossStep.moveVy;
+      } else {
+        // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
+        if (
+          !isFrozen &&
+          e.isVanguard &&
+          e.barrageCooldown !== undefined &&
+          e.barrageCooldown === 0 &&
+          distToPlayer <= 560
+        ) {
+          const fanCount = 5;
+          const spreadRad = 0.24; // ~13.7° between adjacent bullets
+          const bSpeed = Math.min(350, 260 + (this.night - 1) * 5);
+          const bDmg = Math.max(10, Math.round(e.contactDamage * 0.85));
+          for (let b = 0; b < fanCount; b++) {
+            const a = angleToPlayer + (b - 2) * spreadRad;
+            this.spawnProjectile({
+              owner: 'enemy',
+              x: e.x + Math.cos(a) * (e.radius + 5),
+              y: e.y + Math.sin(a) * (e.radius + 5),
+              vx: Math.cos(a) * bSpeed,
+              vy: Math.sin(a) * bSpeed,
+              radius: 7.5,
+              damage: bDmg,
+              pierceLeft: 0,
+              bouncesLeft: 0,
+              lifetime: 2.5,
+              maxLifetime: 2.5,
+              knockback: 0,
+              critChance: 0,
+              critMult: 1,
+            });
+          }
+          e.barrageCooldown = Math.max(
+            2.4,
+            (3.2 - (this.night - 7) * 0.06) * cdMult,
+          );
+        }
+
+        if (!isFrozen) {
         switch (e.kind) {
           case 'paper_kite': {
             e.facingAngle = angleToPlayer;
@@ -3617,9 +3881,10 @@ export class CombatSim {
             break;
           }
         }
+        }
       }
 
-      // Soft separation using spatial hash (reduced during crow dive so V-flock holds crisp lines)
+      // Soft separation using spatial hash (reduced for Boss & diving crow flocks)
       let sepX = 0;
       let sepY = 0;
       const neighbors = this.enemyHash.queryCircle(
@@ -3650,11 +3915,13 @@ export class CombatSim {
         }
       }
 
-      const sepStrength = isFrozen
-        ? 45
-        : e.kind === 'crow_flock' && e.aiState === 'charge'
-          ? 55
-          : 135;
+      const sepStrength = e.isBoss
+        ? 15
+        : isFrozen
+          ? 45
+          : e.kind === 'crow_flock' && e.aiState === 'charge'
+            ? 55
+            : 135;
       e.vx = moveVx + sepX * sepStrength + e.knockVx;
       e.vy = moveVy + sepY * sepStrength + e.knockVy;
 
@@ -3666,11 +3933,16 @@ export class CombatSim {
       e.x = clamp(e.x + e.vx * dt, minWall + e.radius, maxWallX - e.radius);
       e.y = clamp(e.y + e.vy * dt, minWall + e.radius, maxWallY - e.radius);
 
-      // Contact damage check
+      // Contact damage check (suppressed during Boss invulnerable phase transition)
+      const isBossInTransition =
+        e.isBoss &&
+        e.id === this.bossRuntime.enemyId &&
+        this.bossRuntime.phaseTransitionTimer > 0;
       const cdx = p.x - e.x;
       const cdy = p.y - e.y;
       const contactR = p.radius + e.radius - 2;
       if (
+        !isBossInTransition &&
         e.attackCooldown <= 0 &&
         p.invulnTimer <= 0 &&
         cdx * cdx + cdy * cdy <= contactR * contactR
@@ -3679,8 +3951,10 @@ export class CombatSim {
         const died = this.applyDamageToPlayer(e.contactDamage);
         const cdist = Math.hypot(cdx, cdy);
         if (cdist > 1e-4) {
-          const enemyDef = getEnemyDef(e.kind as EnemyId);
-          const bounce = 140 * (1 - enemyDef.knockbackResist * 0.6);
+          const kbResist = e.isBoss
+            ? PAPER_JUDGE_KNOCKBACK_RESIST
+            : getEnemyDef(e.kind as EnemyId).knockbackResist;
+          const bounce = 140 * (1 - kbResist * 0.6);
           e.knockVx -= (cdx / cdist) * bounce;
           e.knockVy -= (cdy / cdist) * bounce;
         }
@@ -3806,10 +4080,11 @@ export class CombatSim {
 
       if (d.magnetized && distSq > 1e-4) {
         const dist = Math.sqrt(distSq);
-        const pullSpeed = Math.min(540, 260 + d.age * 220);
+        const basePull = Math.min(540, 260 + d.age * 220);
+        const pullSpeed = this.bossKillClearTimer > 0 ? Math.max(820, basePull) : basePull;
         const targetVx = (dx / dist) * pullSpeed;
         const targetVy = (dy / dist) * pullSpeed;
-        const blend = Math.min(1, dt * 14);
+        const blend = Math.min(1, dt * (this.bossKillClearTimer > 0 ? 22 : 14));
         d.vx += (targetVx - d.vx) * blend;
         d.vy += (targetVy - d.vy) * blend;
       } else {
@@ -3838,10 +4113,23 @@ export class CombatSim {
     list.length = write;
   }
 
-  private updateNightTimer(dt: number): void {
-    this.nightTimeRemaining = tickDownTimer(this.nightTimeRemaining, dt);
-    if (this.nightTimeRemaining > 0) return;
+  private collectAllRemainingDrops(): void {
+    const list = this.drops;
+    if (list.length === 0) return;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      this.inkDrops += d.value;
+      this.events.emit({
+        type: 'ink_collected',
+        tick: this.tick,
+        amount: d.value,
+        totalInk: this.inkDrops,
+      });
+    }
+    list.length = 0;
+  }
 
+  private completeNight(): void {
     const interestEarned = Math.min(
       MAX_INTEREST_PER_NIGHT,
       Math.floor(this.inkDrops / INTEREST_DIVISOR),
@@ -3856,5 +4144,26 @@ export class CombatSim {
       night: this.night,
       interestEarned,
     });
+  }
+
+  private updateNightTimer(dt: number): void {
+    if (this.bossKillClearTimer > 0) {
+      this.bossKillClearTimer = tickDownTimer(this.bossKillClearTimer, dt);
+      if (this.bossKillClearTimer === 0) {
+        // Ensure zero Boss drops are ever lost on early victory transition
+        this.collectAllRemainingDrops();
+        this.completeNight();
+        return;
+      }
+    }
+
+    this.nightTimeRemaining = tickDownTimer(this.nightTimeRemaining, dt);
+    if (this.nightTimeRemaining > 0) return;
+
+    if (this.bossKillClearTimer > 0) {
+      this.bossKillClearTimer = 0;
+      this.collectAllRemainingDrops();
+    }
+    this.completeNight();
   }
 }

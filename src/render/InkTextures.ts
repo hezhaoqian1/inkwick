@@ -31,6 +31,10 @@ export const TEXTURE_KEYS = {
   PROJ_INK_BOLT: 'proj-ink_bolt',
   PROJ_ABACUS_BEAD: 'proj-abacus_bead',
   PROJ_REFLECTED: 'proj-reflected',
+  // Night 7 Multi-Part Boss: Paper Judge (纸面判官)
+  BOSS_PAPER_JUDGE_BODY: 'boss-paper_judge-body',
+  BOSS_PAPER_JUDGE_BRUSH: 'boss-paper_judge-brush',
+  BOSS_PAPER_JUDGE_TABLET: 'boss-paper_judge-tablet',
 } as const;
 
 export type InkTextureKey = (typeof TEXTURE_KEYS)[keyof typeof TEXTURE_KEYS];
@@ -1268,5 +1272,362 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.strokeStyle = PALETTE_HEX.lanternWarm;
     ctx.lineWidth = 2.2;
     ctx.stroke();
+  });
+
+  // =========================================================================
+  // Night 7 Multi-Part Boss: Paper Judge (纸面判官) — 3 independent animated parts
+  // =========================================================================
+
+  // Boss Part 1: Body (136x156) — Official winged gauze hat + layered ink paper robes + pale 「判」 mask
+  createCanvas(scene, TEXTURE_KEYS.BOSS_PAPER_JUDGE_BODY, 136, 156, (ctx, w) => {
+    const cx = w * 0.5;
+
+    // 1. Subtle Xuan-paper contour rim under robes for unmistakable legibility over dark edges
+    ctx.save();
+    ctx.fillStyle = 'rgba(243, 236, 221, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx, 66);
+    ctx.lineTo(14, 96);
+    ctx.lineTo(24, 144);
+    ctx.lineTo(cx, 154);
+    ctx.lineTo(w - 24, 144);
+    ctx.lineTo(w - 14, 96);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Layered origami ink-wash magistrate paper robes (outer dark cloak + wide flared sleeves)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 24, 68);
+    ctx.lineTo(12, 92);
+    ctx.lineTo(18, 128);
+    ctx.lineTo(35, 118);
+    ctx.lineTo(28, 145);
+    ctx.lineTo(48, 137);
+    ctx.lineTo(cx, 152);
+    ctx.lineTo(w - 48, 137);
+    ctx.lineTo(w - 28, 145);
+    ctx.lineTo(w - 35, 118);
+    ctx.lineTo(w - 18, 128);
+    ctx.lineTo(w - 12, 92);
+    ctx.lineTo(cx + 24, 68);
+    ctx.closePath();
+    ctx.fill();
+
+    // Secondary inner layered paper mantle (deep charcoal fold depth)
+    ctx.fillStyle = '#2B251F';
+    ctx.beginPath();
+    ctx.moveTo(cx - 22, 74);
+    ctx.lineTo(24, 98);
+    ctx.lineTo(34, 134);
+    ctx.lineTo(cx, 144);
+    ctx.lineTo(w - 34, 134);
+    ctx.lineTo(w - 24, 98);
+    ctx.lineTo(cx + 22, 74);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp dry-brush "飞白" pale paper folds on sleeves & lapels
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.52)';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 19, 76);
+    ctx.lineTo(20, 96);
+    ctx.lineTo(24, 122);
+    ctx.moveTo(cx + 19, 76);
+    ctx.lineTo(w - 20, 96);
+    ctx.lineTo(w - 24, 122);
+    // Crossed magistrate V-collar lapel
+    ctx.moveTo(cx - 16, 72);
+    ctx.lineTo(cx + 4, 96);
+    ctx.moveTo(cx + 16, 72);
+    ctx.lineTo(cx - 4, 96);
+    ctx.stroke();
+
+    // Ceremonial lantern-gold chest plaque & belt sash
+    ctx.fillStyle = '#B88424';
+    ctx.fillRect(cx - 24, 102, 48, 8);
+    ctx.strokeStyle = PALETTE_HEX.lanternWarm;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(cx - 24, 102, 48, 8);
+
+    // Ornate central square rank badge (补子) on chest
+    ctx.fillStyle = PALETTE_HEX.nightInk;
+    ctx.fillRect(cx - 13, 84, 26, 17);
+    ctx.strokeStyle = PALETTE_HEX.lanternWarm;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(cx - 13, 84, 26, 17);
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.arc(cx, 92.5, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hanging pale paper sash strip down center skirt
+    ctx.fillStyle = '#EFE7D6';
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, 110);
+    ctx.lineTo(cx + 6, 110);
+    ctx.lineTo(cx + 4, 140);
+    ctx.lineTo(cx, 146);
+    ctx.lineTo(cx - 4, 140);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // 3. Tall official winged gauze hat (乌纱展脚帽) — iconic wide silhouette!
+    // Left & right rigid horizontal hat wings (展脚)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, 25);
+    ctx.lineTo(8, 21);
+    ctx.quadraticCurveTo(4, 26, 10, 31);
+    ctx.lineTo(cx - 18, 32);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 18, 25);
+    ctx.lineTo(w - 8, 21);
+    ctx.quadraticCurveTo(w - 4, 26, w - 10, 31);
+    ctx.lineTo(cx + 18, 32);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp Xuan-paper rim highlight along the hat wings
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(10, 22.5);
+    ctx.lineTo(cx - 18, 26);
+    ctx.moveTo(w - 10, 22.5);
+    ctx.lineTo(cx + 18, 26);
+    ctx.stroke();
+
+    // Two-tiered stepped hat crown
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 16, 12);
+    ctx.lineTo(cx + 16, 12);
+    ctx.lineTo(cx + 21, 28);
+    ctx.lineTo(cx + 24, 41);
+    ctx.lineTo(cx - 24, 41);
+    ctx.lineTo(cx - 21, 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.55)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Hat front gold brow band & jewel
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.fillRect(cx - 22, 36, 44, 4);
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.arc(cx, 30, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. Pale bone-white paper magistrate mask (惨白判官面具)
+    ctx.fillStyle = '#F6F0E4';
+    ctx.beginPath();
+    ctx.ellipse(cx, 57, 19.5, 22.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Forehead bold calligraphic ink seal 「判」
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.font =
+      '900 13px "Noto Serif SC", "Songti SC", "SimSun", "STSong", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('判', cx, 47.5);
+
+    // Stern ink brow ridges
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, 55);
+    ctx.lineTo(cx - 4, 58);
+    ctx.moveTo(cx + 13, 55);
+    ctx.lineTo(cx + 4, 58);
+    ctx.stroke();
+
+    // Piercing slanted eye slits with cold lantern-gold pupils
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.ellipse(cx - 8, 61, 4.6, 2.2, 0.16, 0, Math.PI * 2);
+    ctx.ellipse(cx + 8, 61, 4.6, 2.2, -0.16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.arc(cx - 7.8, 61, 1.4, 0, Math.PI * 2);
+    ctx.arc(cx + 7.8, 61, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Austere thin ink mouth line & stylized paper beard tuft
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, 70);
+    ctx.quadraticCurveTo(cx, 67.5, cx + 6, 70);
+    ctx.stroke();
+  });
+
+  // Boss Part 2: Giant Floating Cinnabar Judge's Brush (44x132, bristle tip pointing UP)
+  createCanvas(scene, TEXTURE_KEYS.BOSS_PAPER_JUDGE_BRUSH, 44, 132, (ctx, w) => {
+    const cx = w * 0.5;
+
+    // Pale Xuan-paper silhouette halo
+    ctx.fillStyle = 'rgba(243, 236, 221, 0.62)';
+    ctx.beginPath();
+    ctx.moveTo(cx, 3);
+    ctx.bezierCurveTo(cx + 15, 22, cx + 14, 42, cx + 8, 52);
+    ctx.lineTo(cx + 7, 123);
+    ctx.lineTo(cx - 7, 123);
+    ctx.lineTo(cx - 8, 52);
+    ctx.bezierCurveTo(cx - 14, 42, cx - 15, 22, cx, 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Jet-ink bamboo shaft
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, 48);
+    ctx.lineTo(cx + 6, 48);
+    ctx.lineTo(cx + 4.5, 121);
+    ctx.lineTo(cx - 4.5, 121);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pale dry-brush bamboo highlight streak
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.36)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.2, 54);
+    ctx.lineTo(cx - 1.8, 116);
+    ctx.stroke();
+
+    // Bamboo joint nodes & bronze ferrule collar (笔箍)
+    ctx.fillStyle = '#D9A72B';
+    ctx.fillRect(cx - 7.5, 45, 15, 6);
+    ctx.fillRect(cx - 6, 74, 12, 3);
+    ctx.fillRect(cx - 5.5, 98, 11, 3);
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.fillRect(cx - 6, 118, 12, 4);
+
+    // Pommel tassel cord
+    ctx.strokeStyle = '#C8412D';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(cx, 125.5, 3.6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Plump tapered wolf-hair brush head (base ink-black, upper tip dipped in cinnabar fill #C8412D)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx, 6);
+    ctx.bezierCurveTo(cx + 12.5, 22, cx + 11.5, 39, cx + 7, 46);
+    ctx.lineTo(cx - 7, 46);
+    ctx.bezierCurveTo(cx - 11.5, 39, cx - 12.5, 22, cx, 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Deep cinnabar ink soak at the upper brush point (pure fill, zero red outer stroke!)
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.moveTo(cx, 6);
+    ctx.bezierCurveTo(cx + 10.5, 19, cx + 10, 31, cx + 7.5, 36);
+    ctx.quadraticCurveTo(cx, 32, cx - 7.5, 36);
+    ctx.bezierCurveTo(cx - 10, 31, cx - 10.5, 19, cx, 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp bristle striations
+    ctx.strokeStyle = 'rgba(248, 244, 234, 0.55)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2, 16);
+    ctx.lineTo(cx - 4, 38);
+    ctx.moveTo(cx + 2.2, 18);
+    ctx.lineTo(cx + 3.5, 36);
+    ctx.stroke();
+  });
+
+  // Boss Part 3: Floating Judgement Tablet (68x104) — Xuan-paper & ink-framed 「生死判牍」木牌
+  createCanvas(scene, TEXTURE_KEYS.BOSS_PAPER_JUDGE_TABLET, 68, 104, (ctx, w, h) => {
+    const cx = w * 0.5;
+
+    // Top golden ring finial
+    ctx.strokeStyle = PALETTE_HEX.lanternWarm;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(cx, 9, 5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Outer jet-ink wooden tally silhouette with stepped cloud-scroll crown
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, 13);
+    ctx.lineTo(cx + 12, 13);
+    ctx.lineTo(cx + 18, 20);
+    ctx.lineTo(w - 8, 22);
+    ctx.lineTo(w - 11, h - 8);
+    ctx.lineTo(11, h - 8);
+    ctx.lineTo(8, 22);
+    ctx.lineTo(cx - 18, 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp Xuan-paper outer edge highlight
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Warm Xuan-paper plaque interior face (#F3ECDD)
+    ctx.fillStyle = '#F3ECDD';
+    ctx.fillRect(14, 26, w - 28, h - 40);
+
+    // Double dark-ink inner ruling frame
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(16.5, 28.5, w - 33, h - 45);
+
+    // Bold top calligraphy character 「判」
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.font =
+      '900 20px "Noto Serif SC", "Songti SC", "SimSun", "STSong", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('判', cx, 45);
+
+    // Vertical Book-of-Life-and-Death ledger tally strokes
+    ctx.strokeStyle = 'rgba(26, 23, 20, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    // Right column strokes
+    ctx.moveTo(cx + 8, 60);
+    ctx.lineTo(cx + 8, 82);
+    ctx.moveTo(cx + 4, 65);
+    ctx.lineTo(cx + 11, 65);
+    ctx.moveTo(cx + 4, 73);
+    ctx.lineTo(cx + 11, 73);
+    // Center divider rule
+    ctx.moveTo(cx, 58);
+    ctx.lineTo(cx, 84);
+    ctx.stroke();
+
+    // Stamped cinnabar magistrate square seal in bottom-left corner
+    ctx.fillStyle = '#C8412D';
+    ctx.fillRect(20, 70, 11, 12);
+    ctx.strokeStyle = '#F3ECDD';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(22.2, 72.2, 6.6, 7.6);
   });
 }
