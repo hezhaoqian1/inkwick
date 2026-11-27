@@ -18,6 +18,7 @@ import {
   CombatSim,
   createStarterWeapons,
   INTEREST_DIVISOR,
+  isBossNightNumber,
   MAX_INTEREST_PER_NIGHT,
 } from '../../src/sim/combat';
 import { createInitialShopPlayer, type ShopPlayerSnapshot } from '../../src/sim/shop';
@@ -114,6 +115,12 @@ export interface PolicySummary {
   msPerRun: number;
   totalRuntimeMs: number;
   nightSurvivalPct: number[];
+  /** Number of runs that entered each night (index i = Night i + 1). */
+  nightReachedCounts: number[];
+  /** Average end-of-night remaining HP among runs that cleared Night i + 1 (null if 0 cleared). */
+  nightEndHpAvg: (number | null)[];
+  /** Average non-dodged player damage taken during Night i + 1 among runs entering it (null if 0 entered). */
+  nightDmgTakenAvg: (number | null)[];
 }
 
 const VALID_WALKERS: ReadonlySet<WalkerId> = new Set<WalkerId>([
@@ -183,6 +190,9 @@ export function runPolicySimulation(
   const { runs, nights, seedPrefix, walkerId } = config;
   const shopEnabled = config.shop ?? nights > 1;
   const nightSurvivalCounts = new Uint32Array(nights);
+  const nightReachedCounts = new Uint32Array(nights);
+  const nightEndHpSum = new Float64Array(nights);
+  const nightDmgTakenSum = new Float64Array(nights);
   const handTypeCounts = createEmptyHandTypeCounts();
   const elementCounts = createEmptyElementCounts();
   const weaponPickCounts = createEmptyWeaponCounts();
@@ -224,6 +234,7 @@ export function runPolicySimulation(
     let damageInRun = 0;
     let spellDamageInRun = 0;
     let weaponDamageInRun = 0;
+    let playerDmgTakenThisNight = 0;
 
     // Per-night latency tracking (reset on each night start)
     let lastHandChangeTick = 0;
@@ -236,12 +247,18 @@ export function runPolicySimulation(
       cooldownReadyTick = startTick;
       wasOnCooldown = false;
       lastCastTickInNight = -1;
+      playerDmgTakenThisNight = 0;
     };
 
-    // Shared event bus captures opening 4-card draw, auto-draws, burnouts, dashes, weapon fires, damage & casts with zero allocations
+    // Shared event bus captures opening 5-card draw, auto-draws, burnouts, dashes, weapon fires, damage & casts with zero allocations
     const bus = new SimEventBus();
     bus.on('player_dashed', () => {
       dashesUsed += 1;
+    });
+    bus.on('player_damaged', (ev) => {
+      if (!ev.dodged) {
+        playerDmgTakenThisNight += ev.amount;
+      }
     });
     bus.on('weapon_fired', (ev) => {
       weaponFireCounts[ev.weaponId] += 1;
@@ -313,10 +330,15 @@ export function runPolicySimulation(
         }
         bus.clear();
 
+        const nightIdx = nightsCleared;
+        nightReachedCounts[nightIdx] += 1;
+        nightDmgTakenSum[nightIdx] += playerDmgTakenThisNight;
+
         const snap = sim.getSnapshot();
         if (snap.phase === 'shop' || snap.phase === 'victory') {
           nightsCleared += 1;
-          nightSurvivalCounts[nightsCleared - 1] += 1;
+          nightSurvivalCounts[nightIdx] += 1;
+          nightEndHpSum[nightIdx] += snap.player.hp;
           if (nightsCleared < nights && snap.phase === 'shop') {
             sim.startNextNight();
             bus.clear();
@@ -402,13 +424,18 @@ export function runPolicySimulation(
         }
         bus.clear();
 
+        const nightIdx = nightNum - 1;
+        nightReachedCounts[nightIdx] += 1;
+        nightDmgTakenSum[nightIdx] += playerDmgTakenThisNight;
+
         const snap = sim.getSnapshot();
         killsInRun += snap.killsThisNight;
         finalHpInRun = snap.player.hp;
 
         if (snap.phase === 'shop' || snap.phase === 'victory') {
           nightsCleared += 1;
-          nightSurvivalCounts[nightsCleared - 1] += 1;
+          nightSurvivalCounts[nightIdx] += 1;
+          nightEndHpSum[nightIdx] += snap.player.hp;
 
           // Credit night combat ink + interest computed on full banked ink
           const combatInkEarned = Math.max(0, snap.inkDrops - snap.lastInterestEarned);
@@ -482,8 +509,16 @@ export function runPolicySimulation(
   const totalRuntimeMs = performance.now() - tStart;
   const denom = Math.max(1, runs);
   const nightSurvivalPct: number[] = [];
+  const nightReachedArr: number[] = [];
+  const nightEndHpAvg: (number | null)[] = [];
+  const nightDmgTakenAvg: (number | null)[] = [];
   for (let i = 0; i < nights; i++) {
-    nightSurvivalPct.push((nightSurvivalCounts[i] / denom) * 100);
+    const survived = nightSurvivalCounts[i];
+    const reached = nightReachedCounts[i];
+    nightSurvivalPct.push((survived / denom) * 100);
+    nightReachedArr.push(reached);
+    nightEndHpAvg.push(survived > 0 ? nightEndHpSum[i] / survived : null);
+    nightDmgTakenAvg.push(reached > 0 ? nightDmgTakenSum[i] / reached : null);
   }
 
   const highCardPct = totalCasts > 0 ? (handTypeCounts.high_card / totalCasts) * 100 : 0;
@@ -537,6 +572,9 @@ export function runPolicySimulation(
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
     nightSurvivalPct,
+    nightReachedCounts: nightReachedArr,
+    nightEndHpAvg,
+    nightDmgTakenAvg,
   };
 }
 
@@ -697,13 +735,62 @@ export function formatSummaryTable(
 
   if (config.nights > 1) {
     lines.push('');
-    lines.push('Night Survival Curve (% clearing each night):');
-    for (const s of summaries) {
-      const curve = s.nightSurvivalPct
-        .map((pct, i) => `N${i + 1}:${pct.toFixed(0)}%`)
-        .join(' -> ');
-      lines.push(`  ${s.policy.padEnd(10)} ${curve}`);
+    lines.push('Night Survival Curve & HP Telemetry (* = Boss Night):');
+    const colSpecs = summaries.map((s) => ({
+      survHeader: `${s.policy} Surv%`,
+      hpHeader: `${s.policy} EndHP`,
+      dmgHeader: `${s.policy} DmgTkn`,
+    }));
+    const headerCells = ['Night '];
+    const sepCells = ['-----:'];
+    for (const c of colSpecs) {
+      headerCells.push(c.survHeader, c.hpHeader, c.dmgHeader);
+      sepCells.push(
+        `${'-'.repeat(Math.max(6, c.survHeader.length - 1))}:`,
+        `${'-'.repeat(Math.max(6, c.hpHeader.length - 1))}:`,
+        `${'-'.repeat(Math.max(6, c.dmgHeader.length - 1))}:`,
+      );
     }
+    lines.push(`| ${headerCells.join(' | ')} |`);
+    lines.push(`| ${sepCells.join(' | ')} |`);
+
+    for (let i = 0; i < config.nights; i++) {
+      const nightNum = i + 1;
+      const nightLabel = `${isBossNightNumber(nightNum) ? `N${nightNum}*` : `N${nightNum}`}`.padStart(6);
+      const rowCells = [nightLabel];
+      for (let p = 0; p < summaries.length; p++) {
+        const s = summaries[p];
+        const c = colSpecs[p];
+        const survText = `${s.nightSurvivalPct[i].toFixed(1)}%`.padStart(
+          Math.max(7, c.survHeader.length),
+        );
+        const endHp = s.nightEndHpAvg[i];
+        const hpText = (endHp === null ? '—' : endHp.toFixed(1)).padStart(
+          Math.max(7, c.hpHeader.length),
+        );
+        const dmgTkn = s.nightDmgTakenAvg[i];
+        const dmgText = (dmgTkn === null ? '—' : dmgTkn.toFixed(1)).padStart(
+          Math.max(7, c.dmgHeader.length),
+        );
+        rowCells.push(survText, hpText, dmgText);
+      }
+      lines.push(`| ${rowCells.join(' | ')} |`);
+    }
+
+    const avgCells = ['Avg   '];
+    for (let p = 0; p < summaries.length; p++) {
+      const s = summaries[p];
+      const c = colSpecs[p];
+      avgCells.push(
+        `${s.winRatePct.toFixed(1)}%`.padStart(Math.max(7, c.survHeader.length)),
+        `${s.avgFinalHp.toFixed(1)}`.padStart(Math.max(7, c.hpHeader.length)),
+        `${s.avgSurvivalNight.toFixed(2)}N`.padStart(Math.max(7, c.dmgHeader.length)),
+      );
+    }
+    lines.push(`| ${avgCells.join(' | ')} |`);
+    lines.push(
+      '*(EndHP = avg remaining HP of runs clearing that night; DmgTkn = avg non-dodged damage taken by runs entering that night; Avg row shows Win% / FinalHP / AvgSurvivalNight)*',
+    );
   }
 
   const totalMs = summaries.reduce((acc, s) => acc + s.totalRuntimeMs, 0);

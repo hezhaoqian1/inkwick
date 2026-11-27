@@ -119,12 +119,17 @@ export interface EnemyEntity {
   reflectCooldown: number;
   /** Internal flag: true when lantern_ghost self-destructed via fuse detonation */
   selfDestructed?: boolean;
+  /** True for Boss-Night Elite Vanguard Commanders (Nights 7/14/20) */
+  isVanguard?: boolean;
+  /** Boss-Night Vanguard aimed danger barrage cooldown in seconds */
+  barrageCooldown?: number;
 }
 
 export interface SpawnEnemyOptions {
   readonly elite?: boolean;
   readonly affixes?: readonly EnemyAffix[];
   readonly isSplitChild?: boolean;
+  readonly isVanguard?: boolean;
   /** Optional HP multiplier override (e.g. for boss-night vanguard or split children) */
   readonly hpMult?: number;
   readonly speedMult?: number;

@@ -210,7 +210,7 @@ describe('M1.2 Weapon Merging & All 8 Weapons', () => {
     sim.events.drain();
     const hpAfterBlast = e1.hp;
 
-    // Burn ticks every 0.5s; stepping 70 ticks (> 1.15s) guarantees >= 2 burn ticks
+    // Burn ticks every 0.25s; stepping 70 ticks (> 1.15s) guarantees >= 2 burn ticks
     const dotEvents = stepAndCollect(sim, 70);
     const burnHits = dotEvents.filter(
       (e) =>
@@ -537,6 +537,26 @@ describe('M1.2 All 8 Enemies Tactical AI & Mechanics', () => {
         .getSnapshot()
         .shockwaves.some((sw) => sw.kind === 'lantern_blast'),
     ).toBe(false);
+
+    // Case C (regression): Lethal lantern_ghost detonation ends run in defeat AND leaves zero hp <= 0 entities
+    const simLethal = new CombatSim({
+      seed: 'm12-lantern-lethal',
+      startingWeapons: [],
+      startingStats: { maxHp: 20, dodge: 0, armor: 0 },
+    });
+    simLethal.events.drain();
+    const p3 = simLethal.getSnapshot().player;
+    simLethal.spawnEnemy('lantern_ghost', p3.x + 82, p3.y);
+
+    for (let t = 0; t < 60; t++) {
+      simLethal.step(IDLE);
+      if (simLethal.getSnapshot().phase === 'defeat') break;
+    }
+
+    const lethalSnap = simLethal.getSnapshot();
+    expect(lethalSnap.phase).toBe('defeat');
+    expect(lethalSnap.player.hp).toBe(0);
+    expect(lethalSnap.enemies.some((e) => e.hp <= 0)).toBe(false);
   });
 
   it('shadow_umbrella (影伞) blocks 70% of directional frontal hits while taking 100% from rear & AoE', () => {

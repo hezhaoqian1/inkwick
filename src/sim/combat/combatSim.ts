@@ -52,8 +52,10 @@ import {
   DASH_RECHARGE_SEC,
   DASH_SPEED,
   DODGE_CAP,
+  getEnemyDamageScale,
   getEnemyDef,
   getEnemyHpScale,
+  getEnemySpeedScale,
   getNightDurationSec,
   getWeaponDef,
   HURT_FLASH_SEC,
@@ -756,7 +758,7 @@ export class CombatSim {
       (hasResilient ? 1.8 : 1) *
       (opts.hpMult ?? 1);
     const speedScale =
-      (1 + Math.min(0.4, (this.night - 1) * 0.025) + (elite ? 0.08 : 0)) *
+      (getEnemySpeedScale(this.night) + (elite ? 0.08 : 0)) *
       (hasSwift ? 1.4 : 1) *
       (opts.speedMult ?? 1);
     const maxHp = Math.max(1, Math.round(def.baseHp * hpScale));
@@ -775,24 +777,32 @@ export class CombatSim {
       Math.atan2(this.player.y - clampedY, this.player.x - clampedX);
 
     const cdMult = hasSwift ? 0.75 : 1.0;
+    const kiteDelayScale = this.night <= 1 ? 1.0 : Math.max(0.55, 1 - (this.night - 1) * 0.05);
     let initialAiTimer = 0;
     if (opts.aiTimerOverride !== undefined) {
       initialAiTimer = opts.aiTimerOverride;
     } else if (kind === 'paper_kite') {
-      initialAiTimer = this.rng.nextFloat(1.3, 2.1) * cdMult;
+      initialAiTimer = this.rng.nextFloat(1.3, 2.1) * kiteDelayScale * cdMult;
     } else if (kind === 'inkstone_golem') {
-      initialAiTimer = this.rng.nextFloat(1.6, 2.5) * cdMult;
+      initialAiTimer = this.rng.nextFloat(1.4, 2.2) * cdMult;
     } else if (kind === 'night_watchman') {
-      initialAiTimer = this.rng.nextFloat(1.1, 1.9) * cdMult;
+      initialAiTimer = this.rng.nextFloat(1.0, 1.7) * cdMult;
     } else if (kind === 'crow_flock') {
       initialAiTimer = 0.2 * cdMult;
     }
 
+    const eliteDmgMult = elite && this.night > 1 ? 1.25 : 1.0;
     const contactDamage = Math.max(
       1,
-      Math.round(def.baseContactDamage * (opts.contactDamageMult ?? 1)),
+      Math.round(
+        def.baseContactDamage *
+          getEnemyDamageScale(this.night) *
+          eliteDmgMult *
+          (opts.contactDamageMult ?? 1),
+      ),
     );
 
+    const isVanguard = opts.isVanguard === true;
     const entity: EnemyEntity = {
       id: this.nextEntityId++,
       kind,
@@ -831,6 +841,7 @@ export class CombatSim {
       isSplitChild,
       reflectHitCount: 0,
       reflectCooldown: 0,
+      ...(isVanguard ? { isVanguard: true, barrageCooldown: 2.0 } : {}),
     };
 
     this.enemies.push(entity);
@@ -1106,6 +1117,10 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.facingAngle * 100));
       h = fnvMixInt32(h, Math.round(e.hasteTimer * 100));
       h = fnvMixInt32(h, e.reflectHitCount);
+      if (e.isVanguard) {
+        h = fnvMixInt32(h, 1);
+        h = fnvMixInt32(h, Math.round((e.barrageCooldown ?? 0) * 100));
+      }
     }
 
     h = fnvMixInt32(h, this.projectiles.length);
@@ -2094,6 +2109,7 @@ export class CombatSim {
         const anchor = this.pickSafeSpawnPoint();
         this.spawnEnemy(vanguard.kind, anchor.x, anchor.y, {
           elite: true,
+          isVanguard: true,
           affixes: vanguard.affixes,
           hpMult: vanguard.hpMult,
         });
@@ -3254,6 +3270,9 @@ export class CombatSim {
       if (e.attackCooldown > 0) e.attackCooldown = tickDownTimer(e.attackCooldown, dt);
       if (e.hasteTimer > 0) e.hasteTimer = tickDownTimer(e.hasteTimer, dt);
       if (e.reflectCooldown > 0) e.reflectCooldown = tickDownTimer(e.reflectCooldown, dt);
+      if (e.barrageCooldown !== undefined && e.barrageCooldown > 0) {
+        e.barrageCooldown = tickDownTimer(e.barrageCooldown, dt);
+      }
 
       const toPx = p.x - e.x;
       const toPy = p.y - e.y;
@@ -3268,6 +3287,43 @@ export class CombatSim {
       const effSpeed = e.speed * slowFactor * hasteFactor;
       const cdMult = e.affixes.includes('swift') ? 0.75 : 1.0;
 
+      // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
+      if (
+        !isFrozen &&
+        e.isVanguard &&
+        e.barrageCooldown !== undefined &&
+        e.barrageCooldown === 0 &&
+        distToPlayer <= 560
+      ) {
+        const fanCount = 5;
+        const spreadRad = 0.24; // ~13.7° between adjacent bullets
+        const bSpeed = Math.min(350, 260 + (this.night - 1) * 5);
+        const bDmg = Math.max(10, Math.round(e.contactDamage * 0.85));
+        for (let b = 0; b < fanCount; b++) {
+          const a = angleToPlayer + (b - 2) * spreadRad;
+          this.spawnProjectile({
+            owner: 'enemy',
+            x: e.x + Math.cos(a) * (e.radius + 5),
+            y: e.y + Math.sin(a) * (e.radius + 5),
+            vx: Math.cos(a) * bSpeed,
+            vy: Math.sin(a) * bSpeed,
+            radius: 7.5,
+            damage: bDmg,
+            pierceLeft: 0,
+            bouncesLeft: 0,
+            lifetime: 2.5,
+            maxLifetime: 2.5,
+            knockback: 0,
+            critChance: 0,
+            critMult: 1,
+          });
+        }
+        e.barrageCooldown = Math.max(
+          2.4,
+          (3.2 - (this.night - 7) * 0.06) * cdMult,
+        );
+      }
+
       let moveVx = 0;
       let moveVy = 0;
 
@@ -3276,36 +3332,47 @@ export class CombatSim {
           case 'paper_kite': {
             e.facingAngle = angleToPlayer;
             if (e.aiState === 'telegraph') {
-              // Brief hover telegraph before firing vermilion danger bullet
+              // Brief hover telegraph before firing vermilion danger bullet(s)
               moveVx = dirToPlayerX * effSpeed * 0.1;
               moveVy = dirToPlayerY * effSpeed * 0.1;
               e.chargeDirX = dirToPlayerX;
               e.chargeDirY = dirToPlayerY;
               e.aiTimer = tickDownTimer(e.aiTimer, dt);
               if (e.aiTimer === 0) {
-                const bulletSpeed = 260;
-                const dmg = Math.max(
-                  6,
-                  Math.round(e.contactDamage * (1 + (this.night - 1) * 0.03)),
-                );
-                this.spawnProjectile({
-                  owner: 'enemy',
-                  x: e.x + e.chargeDirX * (e.radius + 4),
-                  y: e.y + e.chargeDirY * (e.radius + 4),
-                  vx: e.chargeDirX * bulletSpeed,
-                  vy: e.chargeDirY * bulletSpeed,
-                  radius: 7,
-                  damage: dmg,
-                  pierceLeft: 0,
-                  bouncesLeft: 0,
-                  lifetime: 2.2,
-                  maxLifetime: 2.2,
-                  knockback: 0,
-                  critChance: 0,
-                  critMult: 1,
-                });
+                const bulletSpeed =
+                  this.night <= 1 ? 260 : Math.min(350, 260 + (this.night - 1) * 9);
+                const dmg = Math.max(6, Math.round(e.contactDamage * 1.05));
+                const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
+                const shotCount = e.elite && this.night >= 4 ? 3 : 1;
+                const spreadStep = 0.24; // ~13.7° elite fan
+                for (let s = 0; s < shotCount; s++) {
+                  const a =
+                    shotCount > 1
+                      ? baseAim + (s - (shotCount - 1) * 0.5) * spreadStep
+                      : baseAim;
+                  const sx = Math.cos(a);
+                  const sy = Math.sin(a);
+                  this.spawnProjectile({
+                    owner: 'enemy',
+                    x: e.x + sx * (e.radius + 4),
+                    y: e.y + sy * (e.radius + 4),
+                    vx: sx * bulletSpeed,
+                    vy: sy * bulletSpeed,
+                    radius: 7,
+                    damage: dmg,
+                    pierceLeft: 0,
+                    bouncesLeft: 0,
+                    lifetime: 2.4,
+                    maxLifetime: 2.4,
+                    knockback: 0,
+                    critChance: 0,
+                    critMult: 1,
+                  });
+                }
+                const kiteBaseCd =
+                  this.night <= 1 ? 2.6 : Math.max(1.55, 2.6 - (this.night - 1) * 0.11);
                 e.aiState = 'chase';
-                e.aiTimer = 2.6 * cdMult;
+                e.aiTimer = kiteBaseCd * cdMult;
               }
             } else {
               // Maintain 260-340px mid-range harassment band
@@ -3321,7 +3388,7 @@ export class CombatSim {
                 moveVy = dirToPlayerX * effSpeed * 0.45 * strafeDir;
               }
               if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
-              if (e.aiTimer === 0 && distToPlayer <= 450) {
+              if (e.aiTimer === 0 && distToPlayer <= 480) {
                 e.aiState = 'telegraph';
                 e.aiTimer = 0.45;
                 e.chargeDirX = dirToPlayerX;
@@ -3510,7 +3577,11 @@ export class CombatSim {
                   }
                 }
                 e.aiState = 'chase';
-                e.aiTimer = WATCHMAN_GONG_COOLDOWN_SEC * cdMult;
+                const watchmanCd =
+                  this.night <= 1
+                    ? WATCHMAN_GONG_COOLDOWN_SEC
+                    : Math.max(2.6, WATCHMAN_GONG_COOLDOWN_SEC - (this.night - 1) * 0.06);
+                e.aiTimer = watchmanCd * cdMult;
                 e.telegraphRadius = 0;
               }
             } else {

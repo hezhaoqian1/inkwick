@@ -373,6 +373,33 @@ export function getEnemyHpScale(night: number): number {
 }
 
 /**
+ * Per-night enemy damage scaling (contact, projectiles, detonations, slams):
+ * - Night 1: exact 1.00x (friendly onboarding & M0/M1 unit baseline)
+ * - Nights 2–5: steep early ramp (1.22x -> 1.42x -> 1.62x -> 1.78x) punishing impatient high-card play
+ * - Nights 6–20: gentle capped late scaling (1.83x -> 2.55x) so 150+ HP players can absorb 3–5 hits and kite
+ */
+export function getEnemyDamageScale(night: number): number {
+  const n = Math.max(0, Math.floor(night) - 1);
+  if (n === 0) return 1.0;
+  if (n <= 4) {
+    return Math.min(1.78, 1.02 + n * 0.2);
+  }
+  return Math.min(2.55, 1.78 + (n - 4) * 0.052);
+}
+
+/**
+ * Per-night enemy movement speed scaling:
+ * - Night 1: exact 1.00x
+ * - Nights 2–20: +2.2%/night capped at 1.34x (N5 1.09x -> N10 1.20x -> N17+ 1.34x)
+ *   preserving crisp kiting feel all the way to Night 20
+ */
+export function getEnemySpeedScale(night: number): number {
+  const n = Math.max(0, Math.floor(night) - 1);
+  if (n === 0) return 1.0;
+  return 1 + Math.min(0.34, n * 0.022);
+}
+
+/**
  * Night duration curve: Night 1 is 45s, scaling up toward 60s in late nights.
  */
 export function getNightDurationSec(night: number): number {
