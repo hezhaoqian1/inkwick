@@ -8,8 +8,10 @@ import {
 } from '../data';
 import type { ActiveWaxSeal } from '../sim/cards/types';
 import {
+  ELEMENTS,
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
+  type ElementType,
   type WeaponId,
 } from '../sim/contracts';
 import {
@@ -22,11 +24,14 @@ import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { WickBarUI } from './WickBarUI';
 import {
   buildDeckOverviewViewModel,
+  buildManualPackChoicesViewModel,
   buildShopShelfViewModels,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
   formatPlayerStatsView,
+  getDeckCardActionEligibility,
+  type DeckServiceInteractMode,
 } from './shopViewModel';
 import {
   createEl,
@@ -39,7 +44,7 @@ import {
 } from './styles';
 import { getBossNightLabel } from './viewModels';
 
-export type DeckInteractMode = 'browse' | 'incinerate' | 'apply_seal';
+export type DeckInteractMode = DeckServiceInteractMode;
 
 export interface ShopUICallbacks {
   readonly onBuySlot?: (slotIndex: number) => void;
@@ -47,9 +52,14 @@ export interface ShopUICallbacks {
   readonly onReroll?: () => void;
   readonly onPickPackCard?: (choiceIndex: number) => void;
   readonly onSkipPack?: () => void;
+  readonly onPickManual?: (choiceIndex: number) => void;
+  readonly onSkipManual?: () => void;
   readonly onAddCard?: () => void;
   readonly onIncinerateCard?: (cardId: string) => void;
   readonly onApplySeal?: (cardId: string, seal: ActiveWaxSeal) => void;
+  readonly onDyeCard?: (cardId: string, targetElement: ElementType) => void;
+  readonly onTuneCardRank?: (cardId: string, delta: 1 | -1) => void;
+  readonly onDuplicateCard?: (cardId: string) => void;
   readonly onReorderWicks?: (fromIndex: number, toIndex: number) => void;
   readonly onSellWick?: (slotIndex: number) => void;
   readonly onSellWeapon?: (slotIndex: number) => void;
@@ -62,8 +72,8 @@ const WEAPON_NAME_MAP: Readonly<Record<WeaponId, string>> = Object.fromEntries(
 
 /**
  * 《墨烛牌局》三栏水墨夜市界面（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 安全规范）：
- * - 左栏：8 格货架（武器×2、灯芯×2、道具×2、符牌包×1、诀谱×1）+ 武器合成升阶高亮 + 锁定 + 递增刷新
- * - 中栏：完整牌组（每张牌蜡封一眼看清）+ 加牌 / 焚化删牌（每夜 1 次 & ≥15 保护） / 四色封蜡服务
+ * - 左栏：8 格货架（武器×2、灯芯×2、道具×2、符牌包×1、秘籍卷轴×1）+ 武器合成升阶高亮 + 锁定 + 递增刷新
+ * - 中栏：完整牌组（每张牌蜡封一眼看清）+ 加牌 / 焚化 / 染墨 / 调点 ±1 / 拓印 / 四色封蜡服务
  * - 右栏：2 秒构筑总览（嵌入式可拖拽 5 槽 WickBarUI + 门派 2/3/5 共鸣 + 卖出返还 + 武器槽 + 10 诀谱 + 13 属性）
  */
 export class ShopUI {
@@ -81,10 +91,11 @@ export class ShopUI {
 
   private deckMode: DeckInteractMode = 'browse';
   private selectedSeal: ActiveWaxSeal = 'gold_wax';
+  private selectedDyeElement: ElementType = 'ember';
   private hoveredMergeWeaponId: WeaponId | null = null;
   private hoveredMergeTier: number | null = null;
   private weaponSlotEls: { readonly el: HTMLDivElement; readonly id: WeaponId; readonly tier: number }[] = [];
-  private toastMessage = '提示：拖拽右栏灯芯可调换左→右触发顺序；悬停武器可预览合成升阶。';
+  private toastMessage = '拖拽右栏灯芯调序；悬停兵刃预览合成';
 
   private lastState: ShopState | null = null;
   private lastPlayer: ShopPlayerSnapshot | null = null;
@@ -121,7 +132,7 @@ export class ShopUI {
     // 中栏：牌组与封蜡
     const midCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
     const deckBody = createEl(doc, 'div', 'iw-shop-scroll');
-    midCol.append(makeColHead('牌组与蜡封', '加牌 / 焚化 / 四色封蜡'), deckBody);
+    midCol.append(makeColHead('牌组与蜡封', '加牌 / 焚化 / 染墨调点拓印 / 封蜡'), deckBody);
 
     // 右栏：2 秒构筑总览
     const rightCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
@@ -158,13 +169,19 @@ export class ShopUI {
     this.hoveredMergeWeaponId = null;
     this.hoveredMergeTier = null;
 
+    const hasPendingPack = state.pendingCardPack !== null || state.pendingManualPack !== null;
     const deckVm = buildDeckOverviewViewModel(state, player);
-    if (this.deckMode === 'incinerate' && !deckVm.canIncinerate) {
+    if (hasPendingPack) {
       this.deckMode = 'browse';
-    } else if (
-      this.deckMode === 'apply_seal' &&
-      (state.pendingCardPack !== null || player.inkDrops < deckVm.sealPrices[this.selectedSeal])
-    ) {
+    } else if (this.deckMode === 'incinerate' && !deckVm.canIncinerate) {
+      this.deckMode = 'browse';
+    } else if (this.deckMode === 'apply_seal' && player.inkDrops < deckVm.sealPrices[this.selectedSeal]) {
+      this.deckMode = 'browse';
+    } else if (this.deckMode === 'dye' && !deckVm.canDye) {
+      this.deckMode = 'browse';
+    } else if ((this.deckMode === 'tune_up' || this.deckMode === 'tune_down') && !deckVm.canTune) {
+      this.deckMode = 'browse';
+    } else if (this.deckMode === 'duplicate' && !deckVm.canDuplicate) {
       this.deckMode = 'browse';
     }
 
@@ -173,7 +190,7 @@ export class ShopUI {
     this.renderShelfFooter(state, player);
     this.renderDeckCol(state, player);
     this.renderOverviewCol(player);
-    this.renderPackModal(state);
+    this.renderPackModal(state, player);
   }
 
   private syncWeaponMergeHighlight(): void {
@@ -235,7 +252,10 @@ export class ShopUI {
     nextBtn.type = 'button';
     nextBtn.disabled = !canLeaveShop(state);
     if (!canLeaveShop(state)) {
-      nextBtn.title = '请先完成或跳过当前符牌包选择';
+      nextBtn.title =
+        state.pendingManualPack !== null
+          ? '请先完成或跳过秘籍卷轴'
+          : '请先完成或跳过当前符牌包选择';
     }
     nextBtn.addEventListener('click', () => this.callbacks.onNextNight?.());
 
@@ -353,7 +373,8 @@ export class ShopUI {
     if (!this.shelfFooterEl) return;
     const doc = this.shelfFooterEl.ownerDocument;
     const rerollPrice = getCurrentRerollPrice(state);
-    const canReroll = state.pendingCardPack === null && player.inkDrops >= rerollPrice;
+    const hasPending = state.pendingCardPack !== null || state.pendingManualPack !== null;
+    const canReroll = !hasPending && player.inkDrops >= rerollPrice;
 
     this.shelfFooterEl.replaceChildren();
 
@@ -372,40 +393,105 @@ export class ShopUI {
     if (!this.deckColBodyEl) return;
     const doc = this.deckColBodyEl.ownerDocument;
     const vm = buildDeckOverviewViewModel(state, player);
+    const hasPending = state.pendingCardPack !== null || state.pendingManualPack !== null;
 
     this.deckColBodyEl.replaceChildren();
 
     const services = createEl(doc, 'div', 'iw-deck-services');
 
+    // 第 1 行：加牌 / 焚化删牌 / 拓印
     const row1 = createEl(doc, 'div', 'iw-service-row');
-    const addBtn = createEl(doc, 'button', 'iw-btn-ghost', `+ 加牌 · ${vm.addCardPrice} 墨`);
+    const addBtn = createEl(doc, 'button', 'iw-btn-ghost', `+ 加牌 ${vm.addCardPrice}墨`);
     addBtn.type = 'button';
-    addBtn.disabled = state.pendingCardPack !== null || player.inkDrops < vm.addCardPrice;
+    addBtn.disabled = hasPending || player.inkDrops < vm.addCardPrice;
+    addBtn.title = `花费 ${vm.addCardPrice} 墨滴随机加入 1 张新符牌`;
     addBtn.addEventListener('click', () => this.callbacks.onAddCard?.());
 
     const incBtn = createEl(
       doc,
       'button',
       `iw-btn-ghost${this.deckMode === 'incinerate' ? ' is-active' : ''}`,
-      `焚化删牌 · ${vm.incineratePrice} 墨（剩 ${vm.incinerateRemainingThisNight}/${vm.incinerateMaxPerNight}）`,
+      `焚化 ${vm.incineratePrice}墨 (${vm.incinerateRemainingThisNight}/${vm.incinerateMaxPerNight})`,
     );
     incBtn.type = 'button';
     incBtn.disabled = !vm.canIncinerate;
-    incBtn.title = vm.incinerateDisabledReason ?? `牌组 ≥${vm.minDeckSize} 保护`;
+    incBtn.title = vm.incinerateDisabledReason ?? `销毁 1 张符牌（牌组 ≥${vm.minDeckSize} 保护）`;
     incBtn.addEventListener('click', () => {
       this.deckMode = this.deckMode === 'incinerate' ? 'browse' : 'incinerate';
       this.renderDeckCol(state, player);
     });
-    row1.append(addBtn, incBtn);
 
+    const dupBtn = createEl(
+      doc,
+      'button',
+      `iw-btn-ghost${this.deckMode === 'duplicate' ? ' is-active' : ''}`,
+      `拓印 ${vm.duplicatePrice}墨 (${vm.duplicateRemainingThisNight}/${vm.duplicateMaxPerNight})`,
+    );
+    dupBtn.type = 'button';
+    dupBtn.disabled = !vm.canDuplicate;
+    dupBtn.title =
+      vm.duplicateDisabledReason ??
+      `复制 1 张符牌含蜡封（牌库 ≤${vm.maxDeckSize} 张，同点同色 ≤${vm.maxCopiesPerRankElement} 份）`;
+    dupBtn.addEventListener('click', () => {
+      this.deckMode = this.deckMode === 'duplicate' ? 'browse' : 'duplicate';
+      this.renderDeckCol(state, player);
+    });
+    row1.append(addBtn, incBtn, dupBtn);
+
+    // 第 2 行：染墨 / 调点 +1 / 调点 -1
     const row2 = createEl(doc, 'div', 'iw-service-row');
+    const dyeBtn = createEl(
+      doc,
+      'button',
+      `iw-btn-ghost${this.deckMode === 'dye' ? ' is-active' : ''}`,
+      `染墨 ${vm.dyePrice}墨 (${vm.dyeRemainingThisNight}/${vm.dyeMaxPerNight})`,
+    );
+    dyeBtn.type = 'button';
+    dyeBtn.disabled = !vm.canDye;
+    dyeBtn.title = vm.dyeDisabledReason ?? '选择目标元素后点牌染色（保留点数与蜡封，禁点同色牌）';
+    dyeBtn.addEventListener('click', () => {
+      this.deckMode = this.deckMode === 'dye' ? 'browse' : 'dye';
+      this.renderDeckCol(state, player);
+    });
+
+    const tuneUpBtn = createEl(
+      doc,
+      'button',
+      `iw-btn-ghost${this.deckMode === 'tune_up' ? ' is-active' : ''}`,
+      `调点 +1 · ${vm.tunePrice}墨 (${vm.tuneRemainingThisNight}/${vm.tuneMaxPerNight})`,
+    );
+    tuneUpBtn.type = 'button';
+    tuneUpBtn.disabled = !vm.canTune;
+    tuneUpBtn.title = vm.tuneDisabledReason ?? '点击下方符牌使点数 +1（10 点不可再升）';
+    tuneUpBtn.addEventListener('click', () => {
+      this.deckMode = this.deckMode === 'tune_up' ? 'browse' : 'tune_up';
+      this.renderDeckCol(state, player);
+    });
+
+    const tuneDownBtn = createEl(
+      doc,
+      'button',
+      `iw-btn-ghost${this.deckMode === 'tune_down' ? ' is-active' : ''}`,
+      `调点 -1`,
+    );
+    tuneDownBtn.type = 'button';
+    tuneDownBtn.disabled = !vm.canTune;
+    tuneDownBtn.title = vm.tuneDisabledReason ?? `点击下方符牌使点数 -1（花费 ${vm.tunePrice} 墨，1 点不可再降）`;
+    tuneDownBtn.addEventListener('click', () => {
+      this.deckMode = this.deckMode === 'tune_down' ? 'browse' : 'tune_down';
+      this.renderDeckCol(state, player);
+    });
+    row2.append(dyeBtn, tuneUpBtn, tuneDownBtn);
+
+    // 第 3 行：四色封蜡
+    const row3 = createEl(doc, 'div', 'iw-service-row');
     for (const sealId of WAX_SEAL_ORDER) {
       const sealDef = WAX_SEALS[sealId];
       const price = vm.sealPrices[sealId];
       const active = this.deckMode === 'apply_seal' && this.selectedSeal === sealId;
       const btn = createEl(doc, 'button', `iw-btn-ghost${active ? ' is-active' : ''}`);
       btn.type = 'button';
-      btn.disabled = state.pendingCardPack !== null || player.inkDrops < price;
+      btn.disabled = hasPending || player.inkDrops < price;
       btn.title = `${sealDef.shortEffect}（点击后任选牌组中一张牌施印）`;
       btn.append(
         createIconSpan(doc, renderSealSvg(sealId, 11)),
@@ -420,27 +506,71 @@ export class ShopUI {
         }
         this.renderDeckCol(state, player);
       });
-      row2.appendChild(btn);
+      row3.appendChild(btn);
     }
-    services.append(row1, row2);
+    services.append(row1, row2, row3);
 
     if (this.deckMode !== 'browse') {
-      const bannerText =
-        this.deckMode === 'incinerate'
-          ? `【焚化模式】点击下方任意一张符牌永久销毁（花费 ${vm.incineratePrice} 墨，牌组下限 ${vm.minDeckSize} 张）`
-          : `【封蜡模式 · ${WAX_SEALS[this.selectedSeal].name}】点击下方任意符牌施印（${WAX_SEALS[this.selectedSeal].shortEffect}，花费 ${vm.sealPrices[this.selectedSeal]} 墨）`;
       const banner = createEl(doc, 'div', 'iw-deck-mode-banner');
       banner.style.display = 'flex';
+      banner.style.flexWrap = 'wrap';
       banner.style.alignItems = 'center';
       banner.style.justifyContent = 'space-between';
-      banner.style.gap = '8px';
-      const exitBtn = createEl(doc, 'button', 'iw-btn-ghost', '退出');
+      banner.style.gap = '6px';
+
+      let bannerText = '';
+      if (this.deckMode === 'incinerate') {
+        bannerText = `【焚化】点牌永久销毁（${vm.incineratePrice} 墨，下限 ${vm.minDeckSize} 张）`;
+      } else if (this.deckMode === 'apply_seal') {
+        bannerText = `【封蜡 · ${WAX_SEALS[this.selectedSeal].name}】点牌施印（${vm.sealPrices[this.selectedSeal]} 墨）`;
+      } else if (this.deckMode === 'dye') {
+        bannerText = `【染墨 → ${ELEMENT_META[this.selectedDyeElement].name}】选目标元素后点异色牌染色（${vm.dyePrice} 墨）`;
+      } else if (this.deckMode === 'tune_up') {
+        bannerText = `【调点 +1】点牌点数 +1（${vm.tunePrice} 墨，10 点禁选）`;
+      } else if (this.deckMode === 'tune_down') {
+        bannerText = `【调点 -1】点牌点数 -1（${vm.tunePrice} 墨，1 点禁选）`;
+      } else if (this.deckMode === 'duplicate') {
+        bannerText = `【拓印】点牌复制含蜡封（${vm.duplicatePrice} 墨，上限 ${vm.maxDeckSize} 张 / 单张 ${vm.maxCopiesPerRankElement} 份）`;
+      }
+
+      const leftGroup = createEl(doc, 'div');
+      leftGroup.style.display = 'flex';
+      leftGroup.style.flexWrap = 'wrap';
+      leftGroup.style.alignItems = 'center';
+      leftGroup.style.gap = '5px';
+      leftGroup.appendChild(createEl(doc, 'span', undefined, bannerText));
+
+      if (this.deckMode === 'dye') {
+        for (const elId of ELEMENTS) {
+          const elMeta = ELEMENT_META[elId];
+          const elBtn = createEl(
+            doc,
+            'button',
+            `iw-btn-ghost${this.selectedDyeElement === elId ? ' is-active' : ''}`,
+          );
+          elBtn.type = 'button';
+          elBtn.style.display = 'inline-flex';
+          elBtn.style.alignItems = 'center';
+          elBtn.style.gap = '3px';
+          elBtn.append(
+            createIconSpan(doc, renderElementSvg(elId, 11)),
+            createEl(doc, 'span', undefined, elMeta.name),
+          );
+          elBtn.addEventListener('click', () => {
+            this.selectedDyeElement = elId;
+            this.renderDeckCol(state, player);
+          });
+          leftGroup.appendChild(elBtn);
+        }
+      }
+
+      const exitBtn = createEl(doc, 'button', 'iw-btn-ghost', '取消');
       exitBtn.type = 'button';
       exitBtn.addEventListener('click', () => {
         this.deckMode = 'browse';
         this.renderDeckCol(state, player);
       });
-      banner.append(createEl(doc, 'span', undefined, bannerText), exitBtn);
+      banner.append(leftGroup, exitBtn);
       services.appendChild(banner);
     }
 
@@ -448,7 +578,7 @@ export class ShopUI {
     const totalSpan = createEl(doc, 'span');
     totalSpan.append(
       createEl(doc, 'span', undefined, '共 '),
-      createEl(doc, 'strong', undefined, String(vm.totalCards)),
+      createEl(doc, 'strong', undefined, `${vm.totalCards}/${vm.maxDeckSize}`),
       createEl(doc, 'span', undefined, ' 张'),
     );
     statsStrip.append(
@@ -463,15 +593,24 @@ export class ShopUI {
     );
 
     const grid = createEl(doc, 'div', 'iw-deck-grid');
-    const selectable = this.deckMode !== 'browse';
+    const inActionMode = this.deckMode !== 'browse';
 
     for (const card of vm.sortedCards) {
       const elMeta = ELEMENT_META[card.element];
-      const cell = createEl(doc, 'div', `iw-deck-card${selectable ? ' is-selectable' : ''}`);
-      cell.title =
+      const check = getDeckCardActionEligibility(card, this.deckMode, vm, {
+        dyeTargetElement: this.selectedDyeElement,
+      });
+      const cls = inActionMode
+        ? check.eligible
+          ? 'iw-deck-card is-selectable'
+          : 'iw-deck-card is-ineligible'
+        : 'iw-deck-card';
+      const cell = createEl(doc, 'div', cls);
+      const baseTitle =
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
           : `${elMeta.name} ${card.rank}（无蜡封）`;
+      cell.title = check.reason ? `${baseTitle}｜${check.reason}` : baseTitle;
 
       const topRow = createEl(doc, 'div', 'iw-deck-card-top');
       const rankSpan = createEl(doc, 'span', undefined, String(card.rank));
@@ -494,12 +633,20 @@ export class ShopUI {
         cell.appendChild(plain);
       }
 
-      if (selectable) {
+      if (inActionMode && check.eligible) {
         cell.addEventListener('click', () => {
           if (this.deckMode === 'incinerate') {
             this.callbacks.onIncinerateCard?.(card.id);
           } else if (this.deckMode === 'apply_seal') {
             this.callbacks.onApplySeal?.(card.id, this.selectedSeal);
+          } else if (this.deckMode === 'dye') {
+            this.callbacks.onDyeCard?.(card.id, this.selectedDyeElement);
+          } else if (this.deckMode === 'tune_up') {
+            this.callbacks.onTuneCardRank?.(card.id, 1);
+          } else if (this.deckMode === 'tune_down') {
+            this.callbacks.onTuneCardRank?.(card.id, -1);
+          } else if (this.deckMode === 'duplicate') {
+            this.callbacks.onDuplicateCard?.(card.id);
           }
         });
       }
@@ -641,78 +788,150 @@ export class ShopUI {
     this.overviewBodyEl.append(wickBlock, weaponBlock, manualBlock, statsBlock);
   }
 
-  private renderPackModal(state: ShopState): void {
+  private renderPackModal(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.packModalHostEl) return;
     this.packModalHostEl.replaceChildren();
 
-    const pending = state.pendingCardPack;
-    if (!pending) return;
-
     const doc = this.packModalHostEl.ownerDocument;
+    const pendingCard = state.pendingCardPack;
+    if (pendingCard) {
+      const modal = createEl(doc, 'div', 'iw-pack-modal');
+      const box = createEl(doc, 'div', 'iw-panel iw-pack-box');
+
+      const head = createEl(doc, 'div');
+      head.style.textAlign = 'center';
+      const headTitle = createEl(
+        doc,
+        'div',
+        undefined,
+        `开启符牌包（任选 ${pendingCard.remainingPicks} 张加入牌组）`,
+      );
+      headTitle.style.fontSize = '17px';
+      headTitle.style.fontWeight = '900';
+      headTitle.style.color = '#F2B35B';
+      const headSub = createEl(doc, 'div', undefined, '点击下方符牌入库，或跳过以维持精简牌组');
+      headSub.style.fontSize = '12px';
+      headSub.style.color = '#B8AC97';
+      headSub.style.marginTop = '3px';
+      head.append(headTitle, headSub);
+
+      const choicesEl = createEl(doc, 'div', 'iw-pack-choices');
+
+      pendingCard.choices.forEach((card, idx) => {
+        const elMeta = ELEMENT_META[card.element];
+        const cardBtn = createEl(doc, 'div', 'iw-card');
+        cardBtn.style.setProperty('--card-accent', elMeta.primaryColor);
+        cardBtn.style.width = '96px';
+        cardBtn.style.height = '136px';
+
+        const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
+
+        const topRow = createEl(doc, 'div', 'iw-card-top');
+        topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
+        if (card.seal !== 'none') {
+          const sealMeta = WAX_SEALS[card.seal];
+          const sealSpan = createEl(doc, 'span', `iw-card-seal is-seal-${card.seal}`);
+          sealSpan.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
+          sealSpan.append(
+            createIconSpan(doc, renderSealSvg(card.seal, 11)),
+            createEl(doc, 'span', undefined, sealMeta.name.slice(0, 1)),
+          );
+          topRow.appendChild(sealSpan);
+        }
+
+        const center = createEl(doc, 'div', 'iw-card-center');
+        center.append(
+          createIconSpan(doc, renderElementSvg(card.element, 34)),
+          createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}`),
+        );
+
+        const bottom = createEl(doc, 'div', 'iw-card-bottom');
+        const pickTag = createEl(
+          doc,
+          'span',
+          `iw-card-role-tag is-scoring${card.element === 'thunder' ? ' is-thunder-tone' : ''}`,
+          '选入牌组',
+        );
+        pickTag.style.width = '100%';
+        pickTag.style.textAlign = 'center';
+        bottom.appendChild(pickTag);
+
+        cardBtn.append(ribbon, topRow, center, bottom);
+        cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
+        choicesEl.appendChild(cardBtn);
+      });
+
+      const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不选（不污染牌组）');
+      skipBtn.type = 'button';
+      skipBtn.addEventListener('click', () => this.callbacks.onSkipPack?.());
+
+      box.append(head, choicesEl, skipBtn);
+      modal.appendChild(box);
+      this.packModalHostEl.appendChild(modal);
+      return;
+    }
+
+    const pendingManual = state.pendingManualPack;
+    if (!pendingManual) return;
+
     const modal = createEl(doc, 'div', 'iw-pack-modal');
-    const box = createEl(doc, 'div', 'iw-panel iw-pack-box');
+    const box = createEl(doc, 'div', 'iw-panel iw-pack-box iw-manual-pack-box');
 
     const head = createEl(doc, 'div');
     head.style.textAlign = 'center';
-    const headTitle = createEl(
-      doc,
-      'div',
-      undefined,
-      `开启符牌包（任选 ${pending.remainingPicks} 张加入牌组）`,
-    );
+    const headTitle = createEl(doc, 'div', undefined, '开启秘籍卷轴 · 3 选 1 诀谱');
     headTitle.style.fontSize = '17px';
     headTitle.style.fontWeight = '900';
     headTitle.style.color = '#F2B35B';
-    const headSub = createEl(doc, 'div', undefined, '点击下方符牌入库，或跳过以维持精简牌组');
+    const headSub = createEl(
+      doc,
+      'div',
+      undefined,
+      '任选 1 本诀谱永久升 1 级（含 1 本构筑亲和诀谱），或跳过不学',
+    );
     headSub.style.fontSize = '12px';
     headSub.style.color = '#B8AC97';
     headSub.style.marginTop = '3px';
     head.append(headTitle, headSub);
 
-    const choicesEl = createEl(doc, 'div', 'iw-pack-choices');
+    const choicesEl = createEl(doc, 'div', 'iw-manual-pack-choices');
+    const choiceVms = buildManualPackChoicesViewModel(pendingManual, player.manualLevels);
 
-    pending.choices.forEach((card, idx) => {
-      const elMeta = ELEMENT_META[card.element];
-      const cardBtn = createEl(doc, 'div', 'iw-card');
-      cardBtn.style.setProperty('--card-accent', elMeta.primaryColor);
-      cardBtn.style.width = '96px';
-      cardBtn.style.height = '136px';
+    for (const choice of choiceVms) {
+      const cardBtn = createEl(doc, 'button', 'iw-manual-scroll-card');
+      cardBtn.type = 'button';
 
-      const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
-
-      const topRow = createEl(doc, 'div', 'iw-card-top');
-      topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
-      if (card.seal !== 'none') {
-        const sealMeta = WAX_SEALS[card.seal];
-        const sealSpan = createEl(doc, 'span', `iw-card-seal is-seal-${card.seal}`);
-        sealSpan.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
-        sealSpan.append(
-          createIconSpan(doc, renderSealSvg(card.seal, 11)),
-          createEl(doc, 'span', undefined, sealMeta.name.slice(0, 1)),
-        );
-        topRow.appendChild(sealSpan);
-      }
-
-      const center = createEl(doc, 'div', 'iw-card-center');
-      center.append(
-        createIconSpan(doc, renderElementSvg(card.element, 34)),
-        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}`),
+      const cardHead = createEl(doc, 'div', 'iw-manual-scroll-head');
+      cardHead.append(
+        createEl(doc, 'span', 'iw-manual-scroll-hand', choice.handName),
+        createEl(
+          doc,
+          'span',
+          'iw-manual-scroll-lv',
+          `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`,
+        ),
       );
 
-      const bottom = createEl(doc, 'div', 'iw-card-bottom');
-      const pickTag = createEl(doc, 'span', 'iw-card-role-tag is-scoring', '选入牌组');
-      pickTag.style.width = '100%';
-      pickTag.style.textAlign = 'center';
-      bottom.appendChild(pickTag);
+      const titleEl = createEl(doc, 'div', 'iw-manual-scroll-title', choice.manualName);
 
-      cardBtn.append(ribbon, topRow, center, bottom);
-      cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
+      const mathBox = createEl(doc, 'div', 'iw-manual-scroll-math');
+      mathBox.append(
+        createEl(doc, 'div', 'iw-manual-scroll-row', `当前：${choice.currentChips} 筹 × ${choice.currentMult} 倍`),
+        createEl(doc, 'div', 'iw-manual-scroll-next', `升级：${choice.nextChips} 筹 × ${choice.nextMult} 倍`),
+      );
+
+      const growthPill = createEl(doc, 'div', 'iw-manual-scroll-growth', choice.growthText);
+      const descEl = createEl(doc, 'div', 'iw-manual-scroll-desc', choice.description);
+      const ctaEl = createEl(doc, 'div', 'iw-manual-scroll-cta', '研习此诀');
+
+      cardBtn.append(cardHead, titleEl, mathBox, growthPill, descEl, ctaEl);
+      cardBtn.addEventListener('click', () => this.callbacks.onPickManual?.(choice.choiceIndex));
       choicesEl.appendChild(cardBtn);
-    });
+    }
 
-    const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不选（不污染牌组）');
+    const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不学');
     skipBtn.type = 'button';
-    skipBtn.addEventListener('click', () => this.callbacks.onSkipPack?.());
+    skipBtn.addEventListener('click', () => this.callbacks.onSkipManual?.());
 
     box.append(head, choicesEl, skipBtn);
     modal.appendChild(box);

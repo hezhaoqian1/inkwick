@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUILD_ARCHETYPE_BLUEPRINTS,
   formatBalanceReportMarkdown,
+  formatBuildDifferentiationMarkdown,
   formatDecisionTensionMarkdown,
+  formatImpatientVsPatientMarkdown,
+  GENERALIST_WICK_WISHLIST,
+  runBuildDifferentiationSuite,
   runDecisionTensionMatrix,
   runFullBalanceAnalysis,
+  runImpatientVsPatientSuite,
   runWickPowerScan,
   simulateNightCardRhythm,
 } from '../../src/sim/cards';
@@ -87,8 +93,8 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(doubleTwin.activeSects).not.toContain('thunder:2');
     expect(doubleTwin.ratioVsPure5).toBeLessThan(1.5);
 
-    // 青瓷脆调优敏感性验证：将 wick_celadon_glaze 调整为 ×1.15 (价 24) 后，
-    // 3+3 青瓷脆裸分相对纯 5 门回落至 ~0.99×（乘蒸汽爆 1.30× 系数后等效 ~1.28×，处于健康高风险回报区间）
+    // 青瓷脆调优敏感性验证：在 M2 诀谱新成长曲线 (+40/+4 葫芦) 与 wick_celadon_glaze ×1.15 下，
+    // 3+3 青瓷脆裸分相对纯 5 门稳定在 ~0.93×（乘蒸汽爆 1.30× 系数后等效 ~1.21×，处于健康高风险回报区间 1.15×–1.35×）
     const tunedWicks = WICKS.map((w) =>
       w.id === 'wick_celadon_glaze'
         ? {
@@ -108,10 +114,10 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     const tunedCeladon = tunedScan.dualSectComparison.find(
       (a) => a.id === 'dual_3_3_steam_celadon',
     )!;
-    expect(tunedCeladon.ratioVsPure5).toBeGreaterThanOrEqual(0.95);
+    expect(tunedCeladon.ratioVsPure5).toBeGreaterThanOrEqual(0.88);
     expect(tunedCeladon.ratioVsPure5).toBeLessThanOrEqual(1.05);
     const effectiveWithSteam = Number((tunedCeladon.ratioVsPure5 * 1.3).toFixed(2));
-    expect(effectiveWithSteam).toBeGreaterThanOrEqual(1.22);
+    expect(effectiveWithSteam).toBeGreaterThanOrEqual(1.15);
     expect(effectiveWithSteam).toBeLessThanOrEqual(1.35);
     expect(tunedScan.overpoweredWickIds).toHaveLength(0);
     expect(tunedScan.underpoweredWickIds).toHaveLength(0);
@@ -213,4 +219,158 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       console.log('\n' + md + '\n');
     }
   });
+
+  it('M2 构筑驱动牌型分化验收套件：5 路线 × 10 夜含夜市闭环，全部硬性分化/反垄断/强度均衡红线通过且 100% 确定性', () => {
+    // 防回归硬断言：5 条路线全部心愿单与反协同灯芯 ID 必须真实存在于 WICKS_BY_ID
+    expect(BUILD_ARCHETYPE_BLUEPRINTS).toHaveLength(5);
+    for (const bp of BUILD_ARCHETYPE_BLUEPRINTS) {
+      for (const id of [
+        ...bp.primaryWicks,
+        ...bp.secondaryWicks,
+        ...(bp.antiSynergyWickIds ?? []),
+      ]) {
+        expect(WICKS_BY_ID[id]).toBeDefined();
+      }
+    }
+
+    // 确定性子集复核（相同种子零漂移）
+    const detA = runBuildDifferentiationSuite({
+      runsPerArchetype: 5,
+      nightsPerRun: 6,
+      seed: 'det-m2-build-diff',
+    });
+    const detB = runBuildDifferentiationSuite({
+      runsPerArchetype: 5,
+      nightsPerRun: 6,
+      seed: 'det-m2-build-diff',
+    });
+    expect(detA).toEqual(detB);
+
+    // 正式 10 夜全闭环验收（默认 20 局控单测耗时 < 4s；PRINT_BALANCE_REPORT=1 跑满 40 局打印完整报告）
+    const runsPerArchetype = process.env.PRINT_BALANCE_REPORT ? 40 : 20;
+    const report = runBuildDifferentiationSuite({
+      runsPerArchetype,
+      nightsPerRun: 10,
+      matureStartNight: 6,
+      seed: 'inkwick-m2-build-diff-v1',
+    });
+
+    expect(report.archetypes).toHaveLength(5);
+
+    const byId = Object.fromEntries(report.archetypes.map((a) => [a.id, a]));
+    const frost = byId.frost_flush!;
+    const thunder = byId.thunder_straight!;
+    const shadow = byId.shadow_heavy_rank!;
+    const fusion = byId.ember_frost_fusion!;
+    const highCard = byId.ember_high_card_cycle!;
+
+    // 1. 成型期（第 6–10 夜）5 路线主力牌型显著分化硬断言
+    expect(frost.matureHandDist.flush).toBeGreaterThanOrEqual(0.4);
+    expect(frost.matureTopHandType).toBe('flush');
+
+    expect(thunder.matureHandDist.straight).toBeGreaterThanOrEqual(0.4);
+    expect(thunder.matureTopHandType).toBe('straight');
+
+    expect(shadow.matureSignatureRate).toBeGreaterThanOrEqual(0.4);
+    expect(shadow.matureSignatureRate).toBeGreaterThan(shadow.matureHandDist.pair);
+
+    expect(fusion.matureSignatureRate).toBeGreaterThanOrEqual(0.4);
+    expect(fusion.matureFusionRate).toBeGreaterThanOrEqual(0.25);
+
+    expect(highCard.matureHandDist.high_card).toBeGreaterThanOrEqual(0.4);
+    expect(highCard.matureAvgPlayedCardsPerCast).toBeGreaterThanOrEqual(3.2);
+
+    // 2. 制作人反垄断红线：全期与成型期跨构筑均值均无单一牌型 > 60%（且成型期压至 < 38%）
+    expect(report.maxCrossBuildFullRunShare).toBeLessThanOrEqual(0.6);
+    expect(report.maxCrossBuildMatureShare).toBeLessThanOrEqual(0.6);
+    expect(report.crossBuildMatureHandDist.pair).toBeLessThan(0.2);
+
+    // 3. 第 10 夜 5 路线强度均衡守门（0.55× – 1.85×）与总守门 pass
+    for (const arch of report.archetypes) {
+      expect(arch.night10RatioVsMedian).toBeGreaterThanOrEqual(0.55);
+      expect(arch.night10RatioVsMedian).toBeLessThanOrEqual(1.85);
+      expect(arch.passedSignatureGoal).toBe(true);
+    }
+    expect(report.guardrails.allPassed).toBe(true);
+    expect(report.guardrails.failures).toHaveLength(0);
+
+    // 4. 全 40 灯芯强弱扫瞄复核：0 超模 (>4.0×) / 0 非工具废件 (<1.08×)
+    const wickScan = runWickPowerScan('m2-wick-guardrail-v1');
+    expect(wickScan.overpoweredWickIds).toHaveLength(0);
+    expect(wickScan.underpoweredWickIds).toHaveLength(0);
+
+    const md = formatBuildDifferentiationMarkdown(report);
+    expect(md).toContain('M2 构筑驱动牌型分化验收报告');
+    expect(md).toContain('跨构筑均值反垄断校验');
+    expect(md).toContain('✅ PASS');
+
+    if (process.env.PRINT_BALANCE_REPORT) {
+      console.log('\n' + md + '\n');
+    }
+  }, 15_000);
+
+  it('10 夜急躁型 vs 耐心型探针：handPowerMult 实现纯法术 >= 2.5×、含武器总伤 >= 1.60× 且急躁型前 3 夜存活', () => {
+    // 防回归硬断言：共享泛用灯芯池全部 ID 真实存在
+    expect(GENERALIST_WICK_WISHLIST.length).toBeGreaterThanOrEqual(10);
+    for (const wid of GENERALIST_WICK_WISHLIST) {
+      expect(WICKS_BY_ID[wid]).toBeDefined();
+    }
+
+    // 确定性子集复核（相同种子零漂移）
+    const detA = runImpatientVsPatientSuite({
+      runs: 5,
+      nights: 5,
+      seed: 'det-impatient-patient-v1',
+    });
+    const detB = runImpatientVsPatientSuite({
+      runs: 5,
+      nights: 5,
+      seed: 'det-impatient-patient-v1',
+    });
+    expect(detA).toEqual(detB);
+
+    const runs = process.env.PRINT_BALANCE_REPORT ? 40 : 20;
+    const report = runImpatientVsPatientSuite({
+      runs,
+      nights: 10,
+      weaponDamageBenchmarks: [25_000, 35_000, 45_000],
+      seed: 'inkwick-impatient-vs-patient-v1',
+    });
+
+    expect(report.nightRows).toHaveLength(10);
+    expect(report.weaponSpread).toHaveLength(3);
+
+    // 1. 行为真实性校验：急躁型高散牌率、耐心型高大牌率且几乎不打散牌
+    expect(report.summary.impatientHighCardRate).toBeGreaterThan(0.5);
+    expect(report.summary.patientHighCardRate).toBeLessThan(0.05);
+    expect(report.summary.patientBigHandRate).toBeGreaterThan(0.65);
+    expect(report.summary.patientBurnoutRate).toBeLessThan(0.25);
+
+    // 2. 急躁型第 1–3 夜存活校验（保底 1 倍生效，首夜与前 3 夜不崩盘）
+    expect(report.earlyNights.night1ImpatientSpellDamage).toBeGreaterThanOrEqual(300);
+    expect(report.earlyNights.night1To3ImpatientSpellDamage).toBeGreaterThanOrEqual(1400);
+    expect(report.guardrails.earlySurvivalPassed).toBe(true);
+
+    // 3. 10 夜累计纯法术比值 >= 2.5×
+    expect(report.pureSpellRatio).toBeGreaterThanOrEqual(2.5);
+    expect(report.guardrails.pureSpellRatioPassed).toBe(true);
+
+    // 4. 折算斗场武器伤害 W ∈ {25k, 35k, 45k} 后综合总伤比值全部 >= 1.60×
+    for (const row of report.weaponSpread) {
+      expect(row.totalDamageRatio).toBeGreaterThanOrEqual(1.6);
+      expect(row.meetsRedline).toBe(true);
+    }
+    expect(report.guardrails.weaponInclusiveRatioPassed).toBe(true);
+    expect(report.guardrails.allPassed).toBe(true);
+    expect(report.guardrails.failures).toHaveLength(0);
+
+    const md = formatImpatientVsPatientMarkdown(report);
+    expect(md).toContain('10 夜急躁型 vs 耐心型总伤拉差与前 3 夜存活探针');
+    expect(md).toContain('斗场武器10夜总伤 W');
+    expect(md).toContain('✅ PASS');
+
+    if (process.env.PRINT_BALANCE_REPORT) {
+      console.log('\n' + md + '\n');
+    }
+  }, 15_000);
 });

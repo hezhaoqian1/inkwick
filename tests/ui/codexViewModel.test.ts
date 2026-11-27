@@ -6,27 +6,40 @@ import {
   buildHandCodexEntries,
   buildSectAndSealCodex,
   filterWickCodexEntries,
+  formatSectSignatureHands,
 } from '../../src/ui/codexViewModel';
 
 describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
-  it('builds all 10 hand codex entries in ascending order with level-adjusted chips/mult and mini example cards', () => {
-    const entries = buildHandCodexEntries({ pair: 3, straight: 2 });
+  it('builds all 10 hand codex entries in ascending order with M2 level-adjusted chips/mult and mini example cards', () => {
+    const entries = buildHandCodexEntries({ pair: 3, straight: 2, flush: 2 });
     expect(entries).toHaveLength(10);
     expect(entries.map((e) => e.handType)).toEqual([...HAND_TYPES_ASCENDING]);
 
     const pair = entries.find((e) => e.handType === 'pair')!;
-    // pair base 16x2, +16/+1 per level -> Lv.3 = 48x4
+    // pair base 16x2, M2 +14/+1 per level -> Lv.3 = 44x4
     expect(pair.level).toBe(3);
-    expect(pair.currentChips).toBe(48);
+    expect(pair.currentChips).toBe(44);
     expect(pair.currentMult).toBe(4);
     expect(pair.scoringCardCount).toBe(2);
     expect(pair.exampleCards.filter((c) => c.isScoring)).toHaveLength(2);
     expect(pair.exampleCards.some((c) => !c.isScoring)).toBe(true);
 
+    const flush = entries.find((e) => e.handType === 'flush')!;
+    // flush base 38x4, M2 +32/+3 -> Lv.2 = 70x7
+    expect(flush.currentChips).toBe(70);
+    expect(flush.currentMult).toBe(7);
+
     const straight = entries.find((e) => e.handType === 'straight')!;
-    // straight base 48x5, +28/+3 -> Lv.2 = 76x8
-    expect(straight.currentChips).toBe(76);
-    expect(straight.currentMult).toBe(8);
+    // straight base 48x5, M2 +38/+4 -> Lv.2 = 86x9
+    expect(straight.currentChips).toBe(86);
+    expect(straight.currentMult).toBe(9);
+    expect(straight.handPowerBadgeText).toBe('威能 ×1.5');
+
+    const highCard = entries.find((e) => e.handType === 'high_card')!;
+    expect(highCard.handPowerBadgeText).toBe('威能 1张×0.3→5张×1.0');
+    expect(pair.handPowerBadgeText).toBe('威能 ×1.1');
+    const fiveKind = entries.find((e) => e.handType === 'five_of_a_kind')!;
+    expect(fiveKind.handPowerBadgeText).toBe('威能 ×2.0');
   });
 
   it('builds 4 elements and 6 fusions cross-linked to all 6 exclusive Dual-Sect wicks', () => {
@@ -50,7 +63,14 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(codex.sects).toHaveLength(5);
     for (const s of codex.sects) {
       expect(s.tiers.map((t) => t.requiredCount)).toEqual([2, 3, 5]);
+      expect(formatSectSignatureHands(s).length).toBeGreaterThan(0);
     }
+    const bySect = Object.fromEntries(codex.sects.map((s) => [s.id, formatSectSignatureHands(s)]));
+    expect(bySect.ember).toBe('散牌 / 两对');
+    expect(bySect.frost).toBe('同元素 / 同元素顺子');
+    expect(bySect.thunder).toBe('顺子 / 同元素顺子');
+    expect(bySect.shadow).toBe('三条 / 葫芦 / 四条 / 五条');
+    expect(bySect.misc).toBe('两对 / 葫芦 / 元素融合');
     expect(codex.seals).toHaveLength(4);
     expect(codex.seals.map((s) => s.name)).toEqual(['金蜡', '朱砂', '琉璃', '墨封']);
     expect(codex.dualSectRuleSummary).toContain('最多同时装备 2 个');

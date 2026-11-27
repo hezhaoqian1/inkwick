@@ -13,6 +13,7 @@ import {
   getCurrentRerollPrice,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   reorderWicks,
   sellWick,
   settleNightEndEconomy,
@@ -271,12 +272,19 @@ function simulateFull20NightStandardRun(seed: string) {
         carriedLockedSlots = [];
       }
 
-      // 第 2 夜：买诀谱 + 封琉璃蜡封 + 焚化 1 张杂牌
+      // 第 2 夜：买秘籍卷轴（3 选 1 诀谱包）+ 封琉璃蜡封 + 焚化 1 张杂牌
       if (night === 2) {
         const buyManual = buyShelfItem(shop, player, 7, rng, setup.shopConfig);
         if (buyManual.ok) {
-          shop = buyManual.state;
-          player = buyManual.player;
+          expect(buyManual.state.pendingManualPack).not.toBeNull();
+          expect(canLeaveShop(buyManual.state)).toBe(false);
+          const pickedManual = pickManualFromPack(buyManual.state, buyManual.player, 0);
+          expect(pickedManual.ok).toBe(true);
+          if (pickedManual.ok) {
+            expect(canLeaveShop(pickedManual.state)).toBe(true);
+            shop = pickedManual.state;
+            player = pickedManual.player;
+          }
         }
         const sealRes = buyApplyWaxSeal(shop, player, player.deck[0]!.id, 'glaze', setup.shopConfig);
         expect(sealRes.ok).toBe(true);

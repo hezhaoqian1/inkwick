@@ -65,9 +65,10 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'scaling',
     price: 20,
-    shortEffect: '本夜每燃尽 1 牌 +2 倍率',
-    description: '本夜每因手牌满额燃尽 1 张牌，本次施放获得 +2 倍率（单夜上限 +30）。',
-    flavor: '“满手溢出不是浪费，原是替火窑添柴。”',
+    shortEffect: '燃尽/伴弃增幅，散牌×1.65',
+    description:
+      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +25 筹码、+3 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×1.65。',
+    flavor: '“满手溢出不是浪费，伴弃杂符亦是替火窑添柴。”',
     scoringRules: [
       {
         phase: 'on_score',
@@ -76,6 +77,22 @@ export const WICKS: readonly WickDefinition[] = [
           addMult: 2,
           max: 30,
         },
+      },
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_non_scoring_card',
+          addChips: 25,
+          addMult: 3,
+        },
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          handTypes: ['high_card'],
+          minNonScoringCards: 2,
+        },
+        mulMult: 1.65,
       },
     ],
   },
@@ -211,14 +228,20 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '成牌含霜，冻敌受×1.5伤',
-    description: '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）。',
+    shortEffect: '含霜冻伤×1.5，同素+4倍',
+    description:
+      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +4 倍率。',
     flavor: '“釉面细纹初响时，冰下之躯已先碎三分。”',
     scoringRules: [
       {
         phase: 'on_score',
         condition: { scoringContainsElement: 'frost' },
         spellModifier: { frozenTargetDamageMult: 1.5 },
+      },
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['flush', 'straight_flush'] },
+        addMult: 4,
       },
     ],
   },
@@ -290,8 +313,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 24,
-    shortEffect: '4 张同元素即可成同元素',
-    description: '仅需 4 张同元素符牌即可构成「同元素」或「同元素顺子」，且触发时额外 +25 筹码。',
+    shortEffect: '4张成同素，+40筹×1.35',
+    description: '仅需 4 张同元素符牌即可构成「同元素」或「同元素顺子」，且触发时额外 +40 筹码、总倍率 ×1.35。',
     flavor: '“桥虽断去一节，满江飞雪却自成一色。”',
     ruleModifiers: {
       flushMinCards: 4,
@@ -300,7 +323,8 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addChips: 25,
+        addChips: 40,
+        mulMult: 1.35,
       },
     ],
   },
@@ -429,12 +453,15 @@ export const WICKS: readonly WickDefinition[] = [
     id: 'wick_step_lightning',
     name: '步雷诀',
     sect: 'thunder',
-    rarity: 'common',
-    category: 'chips',
-    price: 16,
-    shortEffect: '冲刺后施放 +45 筹、+4 倍',
-    description: '刚完成冲刺后的短时间内施放法术，本次计分 +45 筹码、+4 倍率。',
-    flavor: '“身随电走，脚底未停，符已先落。”',
+    rarity: 'uncommon',
+    category: 'rule_changer',
+    price: 20,
+    shortEffect: '4张成顺，冲刺后+45筹+4倍',
+    description: '仅需 4 张点数连续的符牌即可构成「顺子」或「同元素顺子」；刚完成冲刺后的短时间内施放法术，额外 +45 筹码、+4 倍率。',
+    flavor: '“身随电走，四步成云，脚底未停符已先落。”',
+    ruleModifiers: {
+      straightMinCards: 4,
+    },
     scoringRules: [
       {
         phase: 'on_score',
@@ -586,14 +613,21 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '暴击 25% 回手 1 张影牌',
-    description: '造成暴击时有 25% 概率将 1 张影牌从弃牌堆或牌组直接放回手牌。',
+    shortEffect: '法术暴击35%回影(2.5秒)',
+    description:
+      '法术造成暴击时有 35% 概率将 1 张影牌从弃牌堆或牌组放回手牌（单次施放至多判定 1 次，触发后 2.5 秒冷却；手牌已满时不触发）。',
     flavor: '“影子从来不会真正离开，只等你出手见血。”',
     eventHooks: [
       {
         event: 'on_crit',
         effect: 'return_element_card_to_hand',
-        params: { element: 'shadow', chance: 0.25 },
+        params: {
+          element: 'shadow',
+          chance: 0.35,
+          spellOnly: true,
+          cooldownSec: 2.5,
+          maxAttemptsPerTick: 1,
+        },
       },
     ],
   },
@@ -604,14 +638,22 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 14,
-    shortEffect: '1–3 点牌计分时 +5 倍率',
-    description: '每张点数为 1、2 或 3 的成牌参与计分时 +5 倍率，令小点牌化身杀招。',
-    flavor: '“越细的绣针越难防，越小的点数越毒辣。”',
+    shortEffect: '小点+5倍，三条系+35筹',
+    description:
+      '每张点数为 1、2 或 3 的成牌参与计分时 +5 倍率；施放「三条 / 葫芦 / 四条 / 五条」时额外 +35 筹码。',
+    flavor: '“越细的绣针越难防，聚成同点更见毒辣。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardRanks: [1, 2, 3] },
         addMult: 5,
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        },
+        addChips: 35,
       },
     ],
   },
@@ -622,9 +664,10 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'conditional',
     price: 16,
-    shortEffect: '影牌+12筹，影法+10%暴击',
-    description: '每张计分影牌 +12 筹码；施放含影元素的法术时额外获得 +10% 暴击率。',
-    flavor: '“戴上素面，无人知晓哪一剑藏着杀意。”',
+    shortEffect: '影牌+12筹，三条系+5倍暴',
+    description:
+      '每张计分影牌 +12 筹码；含影法术 +10% 暴击率；施放「三条 / 葫芦 / 四条 / 五条」再 +5 倍率与 +12% 暴击率。',
+    flavor: '“戴上素面，无人知晓三张同点之下藏着何等杀意。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
@@ -635,6 +678,14 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         condition: { spellElements: ['shadow'] },
         spellModifier: { critChanceBonus: 0.1 },
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        },
+        addMult: 5,
+        spellModifier: { critChanceBonus: 0.12 },
       },
     ],
   },
@@ -665,10 +716,10 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'mul_mult',
     price: 26,
-    shortEffect: '奇×1.4/偶+25筹/魇×2',
+    shortEffect: '奇/偶/魇增伤，三条系×1.45',
     description:
-      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码；第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击。',
-    flavor: '“专为大妖备下的铁剪，专挑灯火最盛处下手。”',
+      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.45 倍率。',
+    flavor: '“专为大妖备下的铁剪，同点聚齐时更是一剪封喉。”',
     scoringRules: [
       {
         phase: 'on_score',
@@ -685,6 +736,13 @@ export const WICKS: readonly WickDefinition[] = [
         condition: { isBossNight: true },
         mulMult: 2,
         spellModifier: { critChanceBonus: 0.15 },
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+        },
+        mulMult: 1.45,
       },
     ],
   },
@@ -724,7 +782,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 44,
     shortEffect: '12次法术暴击+0.15×',
     description:
-      '提供 +12% 暴击率与 +4% 吸血；整局每造成 12 次法术暴击，永久叠加 +0.15× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+      '提供 +12% 暴击率与 +4% 吸血；整局每造成 12 次法术暴击（同次施放至多计 2 次），永久叠加 +0.15× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
     flavor: '“千面皆墨，万影归锋，越杀越看不清它的真身。”',
     unlockCondition: '单局累计触发 80 次暴击',
     scoringRules: [
@@ -745,7 +803,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         event: 'on_crit',
         effect: 'gain_stack_every_n',
-        params: { every: 12, stacks: 1, spellOnly: true },
+        params: { every: 12, stacks: 1, spellOnly: true, maxPerTick: 2 },
       },
     ],
   },
@@ -761,14 +819,19 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'rule_changer',
     price: 28,
     inM1: true,
-    shortEffect: '对子/两对额外再施放 1 次',
-    description: '施放「对子」或「两对」牌型时，法术会立即额外再施放 1 次。',
-    flavor: '“夜市花炮讲究成双，头响探路，二响掀棚。”',
+    shortEffect: '两对/葫芦连放，对子+5倍',
+    description: '施放「两对」或「葫芦」牌型时，法术会立即额外再施放 1 次；施放「对子」时改为 +5 倍率。',
+    flavor: '“夜市花炮讲究成双成对，两对掀棚，葫芦震街。”',
     scoringRules: [
       {
         phase: 'on_score',
-        condition: { handTypes: ['pair', 'two_pair'] },
+        condition: { handTypes: ['two_pair', 'full_house'] },
         extraCasts: 1,
+      },
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['pair'] },
+        addMult: 5,
       },
     ],
   },
@@ -854,24 +917,32 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'rule_changer',
     price: 30,
-    shortEffect: '全牌计分，冷却+0.4秒',
-    description: '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；代价是施放冷却 +0.4 秒。',
-    flavor: '“大笔一挥不问主次，墨迹浓重，收笔也更耗气力。”',
+    shortEffect: '全牌计分，散牌×1.8倍',
+    description:
+      '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出「散牌」时总倍率 ×1.8；代价是施放冷却 +0.25 秒。',
+    flavor: '“大笔一挥不问主次，散墨亦可泼出满纸浓势。”',
     ruleModifiers: {
       allCardsScore: true,
-      castCooldownDelta: 0.4,
+      castCooldownDelta: 0.25,
     },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['high_card'] },
+        mulMult: 1.8,
+      },
+    ],
   },
   {
     id: 'wick_twin_channel',
     name: '双引',
     sect: 'misc',
-    rarity: 'rare',
+    rarity: 'uncommon',
     category: 'rule_changer',
-    price: 28,
-    shortEffect: '对子1+1可融合，×1.15',
+    price: 22,
+    shortEffect: '对子1+1可融合，×1.25',
     description:
-      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.15。',
+      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.25。',
     flavor: '“一纸引火，一纸引霜，不必五张齐备也能点亮双色灯焰。”',
     ruleModifiers: {
       allowPairFusion: true,
@@ -880,7 +951,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { requiresFusion: true },
-        mulMult: 1.15,
+        mulMult: 1.25,
       },
     ],
   },

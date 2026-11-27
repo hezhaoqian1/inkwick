@@ -1,4 +1,5 @@
 import {
+  ELEMENT_META,
   HAND_BASE_STATS,
   SECTS,
   WALKERS_BY_ID,
@@ -17,18 +18,23 @@ import {
 import {
   buyAddCard,
   buyApplyWaxSeal,
+  buyDuplicateCard,
+  buyDyeCardElement,
   buyIncinerateCard,
   buyShelfItem,
+  buyTuneCardRank,
   canLeaveShop,
   createInitialShopPlayer,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   reorderWicks,
   rerollShop,
   sellWeapon,
   sellWickInShop,
   settleNightEndEconomy,
   skipCardPack,
+  skipManualPack,
   toggleLockSlot,
 } from '../sim/shop/shopEngine';
 import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
@@ -348,6 +354,24 @@ export function mountCardsPreviewStage(
       shopUI.setToast('已跳过符牌包，保持精简牌组');
       shopUI.update(shopState, player);
     },
+    onPickManual: (choiceIdx) => {
+      const res = pickManualFromPack(shopState, player, choiceIdx);
+      shopState = res.state;
+      player = res.player;
+      shopUI.setToast(
+        res.ok
+          ? `已研习「${HAND_BASE_STATS[res.handType].manualName}」：${HAND_BASE_STATS[res.handType].name} 升至 Lv.${res.newLevel}！`
+          : res.reason,
+      );
+      shopUI.update(shopState, player);
+    },
+    onSkipManual: () => {
+      const res = skipManualPack(shopState, player);
+      shopState = res.state;
+      player = res.player;
+      shopUI.setToast('已跳过当前秘籍卷轴');
+      shopUI.update(shopState, player);
+    },
     onAddCard: () => {
       const res = buyAddCard(shopState, player, rng);
       shopState = res.state;
@@ -367,6 +391,39 @@ export function mountCardsPreviewStage(
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `封蜡成功（消耗 ${res.cost} 墨）` : res.reason);
+      shopUI.update(shopState, player);
+    },
+    onDyeCard: (cardId, targetElement) => {
+      const res = buyDyeCardElement(shopState, player, cardId, targetElement);
+      shopState = res.state;
+      player = res.player;
+      shopUI.setToast(
+        res.ok
+          ? `已染墨为「${ELEMENT_META[res.updatedCard.element].name}${res.updatedCard.rank}」（消耗 ${res.cost} 墨）`
+          : res.reason,
+      );
+      shopUI.update(shopState, player);
+    },
+    onTuneCardRank: (cardId, delta) => {
+      const res = buyTuneCardRank(shopState, player, cardId, delta);
+      shopState = res.state;
+      player = res.player;
+      shopUI.setToast(
+        res.ok
+          ? `已调点为「${ELEMENT_META[res.updatedCard.element].name}${res.updatedCard.rank}」（消耗 ${res.cost} 墨）`
+          : res.reason,
+      );
+      shopUI.update(shopState, player);
+    },
+    onDuplicateCard: (cardId) => {
+      const res = buyDuplicateCard(shopState, player, cardId, rng);
+      shopState = res.state;
+      player = res.player;
+      shopUI.setToast(
+        res.ok
+          ? `已拓印「${ELEMENT_META[res.duplicatedCard.element].name}${res.duplicatedCard.rank}」入牌组（消耗 ${res.cost} 墨）`
+          : res.reason,
+      );
       shopUI.update(shopState, player);
     },
     onReorderWicks: (from, to) => {
@@ -390,7 +447,11 @@ export function mountCardsPreviewStage(
     },
     onNextNight: () => {
       if (!canLeaveShop(shopState)) {
-        shopUI.setToast('请先完成或跳过当前符牌包选择');
+        shopUI.setToast(
+          shopState.pendingManualPack !== null
+            ? '请先完成或跳过当前秘籍卷轴选择'
+            : '请先完成或跳过当前符牌包选择',
+        );
         return;
       }
       const settlement = settleNightEndEconomy(player.inkDrops, night, player.walkerId);

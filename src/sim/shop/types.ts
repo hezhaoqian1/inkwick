@@ -73,6 +73,8 @@ export interface ManualShelfItem extends ShopShelfItemBase {
   readonly category: 'manual';
   readonly handType: HandType;
   readonly manualName: string;
+  readonly offerCount?: number;
+  readonly pickCount?: number;
 }
 
 export type ShopShelfItem =
@@ -86,6 +88,11 @@ export interface PendingCardPack {
   readonly sourceSlotIndex: number;
   readonly choices: readonly Card[];
   readonly remainingPicks: number;
+}
+
+export interface PendingManualPack {
+  readonly slotIndex: number;
+  readonly choices: readonly HandType[];
 }
 
 export interface ShopConfig {
@@ -116,6 +123,10 @@ export interface ShopPlayerSnapshot {
   readonly totalAddCardCount?: number;
   readonly totalIncinerateCount?: number;
   readonly totalApplySealCount?: number;
+  /** 整局累计染色 / 调点 / 复制次数（用于跨夜递增定价，默认 0 向后兼容） */
+  readonly dyeCountThisRun?: number;
+  readonly tuneCountThisRun?: number;
+  readonly duplicateCountThisRun?: number;
   /** 确定性自增发牌编号，确保夜市生成的卡牌 ID 全局不冲突 */
   readonly nextCardSeq?: number;
 }
@@ -128,8 +139,15 @@ export interface ShopState {
   readonly totalIncinerateCount: number;
   readonly totalAddCardCount: number;
   readonly totalApplySealCount: number;
+  readonly dyeCountThisNight: number;
+  readonly tuneCountThisNight: number;
+  readonly duplicateCountThisNight: number;
+  readonly dyeCountThisRun: number;
+  readonly tuneCountThisRun: number;
+  readonly duplicateCountThisRun: number;
   readonly priceMult: number;
   readonly pendingCardPack: PendingCardPack | null;
+  readonly pendingManualPack: PendingManualPack | null;
 }
 
 export type ShopActionErrorCode =
@@ -138,6 +156,8 @@ export type ShopActionErrorCode =
   | 'ALREADY_SOLD'
   | 'PENDING_CARD_PACK'
   | 'NO_PENDING_CARD_PACK'
+  | 'PENDING_MANUAL_PACK'
+  | 'NO_PENDING_MANUAL_PACK'
   | 'INVALID_PACK_CHOICE'
   | 'WEAPON_SLOTS_FULL'
   | 'INVALID_WEAPON_INDEX'
@@ -147,6 +167,13 @@ export type ShopActionErrorCode =
   | 'DUAL_SECT_LIMIT_REACHED'
   | 'INCINERATE_NIGHT_LIMIT_REACHED'
   | 'MIN_DECK_SIZE_REACHED'
+  | 'DYE_NIGHT_LIMIT_REACHED'
+  | 'SAME_ELEMENT'
+  | 'TUNE_NIGHT_LIMIT_REACHED'
+  | 'RANK_OUT_OF_RANGE'
+  | 'DUPLICATE_NIGHT_LIMIT_REACHED'
+  | 'MAX_DECK_SIZE_REACHED'
+  | 'CARD_COPY_LIMIT_REACHED'
   | 'CARD_NOT_FOUND'
   | 'INVALID_CARD_RANK'
   | 'INVALID_WICK_INDEX'

@@ -179,7 +179,13 @@ function resolveEventHooksForWick(
       {
         event: 'on_crit',
         effect: 'return_element_card_to_hand',
-        params: { element: 'shadow', chance: 0.25 },
+        params: {
+          element: 'shadow',
+          chance: 0.35,
+          spellOnly: true,
+          cooldownSec: 2.5,
+          maxAttemptsPerTick: 1,
+        },
       },
     ];
   }
@@ -207,6 +213,13 @@ export class CardEngine implements CardEnginePort {
   private passiveMods: PassiveRuleModifiers;
   /** 每个灯芯事件计数器的累计进度（例如拾遗每 50 杀、无面每 12 次法术暴击） */
   private readonly hookCounters = new Map<string, number>();
+  /** 事件钩子内置冷却（ICD，按 tick(dt) 确定性递减，防止高频/AOE 暴击刷爆） */
+  private readonly hookCooldowns = new Map<string, number>();
+  /** 同一 tick 内钩子判定/累计次数配额（防止单发 AOE 命中数十怪连掷骰子或单发叠满层） */
+  private readonly hookTickCounts = new Map<string, { tick: number; count: number }>();
+  /** 同 tick 内部冲刺溢出燃尽去重记录（防止 CombatSim 二次转发 card_burned_out 双计红莲层数） */
+  private lastInternalBurnTick = -1;
+  private readonly internalBurnedCardIds = new Set<string>();
 
   constructor(options: CardEngineOptions) {
     const initialDeck = options.deck ?? createInitialDeck();
@@ -298,6 +311,10 @@ export class CardEngine implements CardEnginePort {
     this.dashesRecently = 0;
     this.thunderChainsContext = 0;
     this.lastResult = null;
+    this.hookCooldowns.clear();
+    this.hookTickCounts.clear();
+    this.lastInternalBurnTick = -1;
+    this.internalBurnedCardIds.clear();
 
     const effectiveLimit = Math.max(1, maxHandSize + this.passiveMods.maxHandSizeDelta);
     const openingDrawCount = Math.max(
@@ -358,6 +375,10 @@ export class CardEngine implements CardEnginePort {
       this.dashesRecently = 0;
       this.thunderChainsContext = 0;
       this.lastResult = null;
+      this.hookCooldowns.clear();
+      this.hookTickCounts.clear();
+      this.lastInternalBurnTick = -1;
+      this.internalBurnedCardIds.clear();
       return { drawn: [] };
     }
 
@@ -402,6 +423,17 @@ export class CardEngine implements CardEnginePort {
     handLimit: number,
     rng: Rng,
   ): { drawn?: Card; burnedOut?: Card } {
+    if (Number.isFinite(dt) && dt > 0 && this.hookCooldowns.size > 0) {
+      for (const [key, remaining] of this.hookCooldowns.entries()) {
+        const next = remaining - dt;
+        if (next <= 1e-6) {
+          this.hookCooldowns.delete(key);
+        } else {
+          this.hookCooldowns.set(key, next);
+        }
+      }
+    }
+
     const effectiveDrawSpeed = drawSpeed / this.passiveMods.drawIntervalMult;
     const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
@@ -510,6 +542,13 @@ export class CardEngine implements CardEnginePort {
                 burnedOut.push(...newlyBurned);
                 wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
                 if (newlyBurned.length > 0) {
+                  if (event.tick !== this.lastInternalBurnTick) {
+                    this.internalBurnedCardIds.clear();
+                    this.lastInternalBurnTick = event.tick;
+                  }
+                  for (const burnedCard of newlyBurned) {
+                    this.internalBurnedCardIds.add(burnedCard.id);
+                  }
                   triggerBurnHooks(newlyBurned.length);
                 }
               }
@@ -552,8 +591,18 @@ export class CardEngine implements CardEnginePort {
           const hooks = resolveEventHooksForWick(wick.id, 'on_crit', this.wickCatalog);
           for (const hook of hooks) {
             if (hook.effect === 'return_element_card_to_hand') {
+              // P0：严守 spellOnly 门禁，杜绝高频武器普攻暴击无限捞牌
+              const spellOnly = Boolean(hook.params?.spellOnly);
+              if (spellOnly && event.isSpell !== true) {
+                continue;
+              }
+              const cooldownSec = Math.max(0, Number(hook.params?.cooldownSec ?? 0));
+              const cdKey = `on_crit:${wick.id}:${hook.effect}`;
+              if (cooldownSec > 0 && (this.hookCooldowns.get(cdKey) ?? 0) > 1e-6) {
+                continue;
+              }
               const targetElement = (hook.params?.element as ElementType | undefined) ?? 'shadow';
-              const chance = Number(hook.params?.chance ?? 0.25);
+              const chance = Number(hook.params?.chance ?? 0.35);
               if (this.state.hand.length >= effectiveHandLimit) {
                 continue;
               }
@@ -564,8 +613,32 @@ export class CardEngine implements CardEnginePort {
                   discardMatches.push(d);
                 }
               }
-              if (discardMatches.length > 0) {
-                if (rng.chance(chance)) {
+              const drawMatches: number[] = [];
+              if (discardMatches.length === 0) {
+                for (let d = 0; d < this.state.drawPile.length; d++) {
+                  if (this.state.drawPile[d]!.element === targetElement) {
+                    drawMatches.push(d);
+                  }
+                }
+              }
+              if (discardMatches.length === 0 && drawMatches.length === 0) {
+                continue;
+              }
+              // 同 tick 判定配额：防止单发 AOE 法术暴击 N 怪连掷 N 次骰子
+              const maxAttemptsPerTick = Math.max(
+                0,
+                Math.floor(Number(hook.params?.maxAttemptsPerTick ?? 0)),
+              );
+              if (maxAttemptsPerTick > 0) {
+                const prev = this.hookTickCounts.get(cdKey);
+                const used = prev && prev.tick === event.tick ? prev.count : 0;
+                if (used >= maxAttemptsPerTick) {
+                  continue;
+                }
+                this.hookTickCounts.set(cdKey, { tick: event.tick, count: used + 1 });
+              }
+              if (rng.chance(chance)) {
+                if (discardMatches.length > 0) {
                   const pickedDiscardIdx = rng.pick(discardMatches);
                   const nextDiscard = this.state.discardPile.slice();
                   const [returned] = nextDiscard.splice(pickedDiscardIdx, 1);
@@ -575,16 +648,7 @@ export class CardEngine implements CardEnginePort {
                     hand: [...this.state.hand, returned!],
                   };
                   returnedCardIds.push(returned!.id);
-                  wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
-                }
-              } else {
-                const drawMatches: number[] = [];
-                for (let d = 0; d < this.state.drawPile.length; d++) {
-                  if (this.state.drawPile[d]!.element === targetElement) {
-                    drawMatches.push(d);
-                  }
-                }
-                if (drawMatches.length > 0 && rng.chance(chance)) {
+                } else {
                   const pickedDrawIdx = rng.pick(drawMatches);
                   const nextDraw = this.state.drawPile.slice();
                   const [returned] = nextDraw.splice(pickedDrawIdx, 1);
@@ -594,8 +658,11 @@ export class CardEngine implements CardEnginePort {
                     hand: [...this.state.hand, returned!],
                   };
                   returnedCardIds.push(returned!.id);
-                  wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
                 }
+                if (cooldownSec > 0) {
+                  this.hookCooldowns.set(cdKey, cooldownSec);
+                }
+                wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
               }
             } else if (hook.effect === 'gain_stack_every_n') {
               // C2：严格以 event.isSpell === true 判定法术暴击，防止元素武器普攻（isSpell 为 undefined）误计
@@ -603,6 +670,17 @@ export class CardEngine implements CardEnginePort {
               const isSpellDamage = event.isSpell === true;
               if (spellOnly && !isSpellDamage) {
                 continue;
+              }
+              // P1：同 tick 计数上限，防止密波 AOE 单发暴击 20+ 怪瞬间吃满成长上限
+              const maxPerTick = Math.max(0, Math.floor(Number(hook.params?.maxPerTick ?? 0)));
+              if (maxPerTick > 0) {
+                const tickKey = `crit_tick:${wick.id}`;
+                const prev = this.hookTickCounts.get(tickKey);
+                const used = prev && prev.tick === event.tick ? prev.count : 0;
+                if (used >= maxPerTick) {
+                  continue;
+                }
+                this.hookTickCounts.set(tickKey, { tick: event.tick, count: used + 1 });
               }
               const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 12)));
               const gain = Math.max(1, Math.floor(Number(hook.params?.stacks ?? 1)));
@@ -623,6 +701,10 @@ export class CardEngine implements CardEnginePort {
       }
 
       case 'card_burned_out': {
+        // P1：若该燃尽牌已于同 tick 在 player_dashed 内部结算过，自动去重，避免 CombatSim 二次转发双计红莲层数
+        if (event.tick === this.lastInternalBurnTick && this.internalBurnedCardIds.delete(event.card.id)) {
+          break;
+        }
         triggerBurnHooks(1);
         break;
       }

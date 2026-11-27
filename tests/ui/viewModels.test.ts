@@ -9,8 +9,10 @@ import {
   computeSectResonanceView,
   formatNightTimer,
   formatScoreStepBadge,
+  formatScoreStepLabel,
   getBossNightLabel,
   getInterestPreview,
+  shouldTuckHandIdle,
 } from '../../src/ui/viewModels';
 import { shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
 
@@ -89,10 +91,10 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     );
 
     // Pair base 16 + 8 + 8 + gold_wax 30 + ink_seal burst 35 = 97 chips
-    // Base mult 2 + cinnabar 4 + 余烬(2 ember cards * 4) = 14 mult -> 97 * 14 = 1358
+    // Base mult 2 + cinnabar 4 + 余烬(2 ember cards * 4) = 14, × pair handPowerMult 1.1 = 15.4 -> 97 * 15.4 = 1494
     expect(preview!.estimatedChips).toBe(97);
-    expect(preview!.estimatedMult).toBe(14);
-    expect(preview!.estimatedScore).toBe(1358);
+    expect(preview!.estimatedMult).toBe(15.4);
+    expect(preview!.estimatedScore).toBe(1494);
 
     // Role classification in sorted hand view highlights scoring vs ink_seal discard
     const sorted = buildSortedHandView(SAMPLE_HAND, [1, 3, 0], 'draw_order', 8, preview);
@@ -120,9 +122,9 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
       ],
     })!;
-    // (2 + 10) * 2.5 = 30 vs (2 * 2.5) + 10 = 15
-    expect(addBeforeMul.estimatedMult).toBe(30);
-    expect(mulBeforeAdd.estimatedMult).toBe(15);
+    // ((2 + 10) * 2.5) * 1.1 = 33 vs ((2 * 2.5) + 10) * 1.1 = 16.5
+    expect(addBeforeMul.estimatedMult).toBe(33);
+    expect(mulBeforeAdd.estimatedMult).toBe(16.5);
     expect(addBeforeMul.estimatedScore).toBeGreaterThan(mulBeforeAdd.estimatedScore);
   });
 
@@ -262,8 +264,8 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     const preview = computeHandPreview(glazePair, [0, 1], { maxHandSize: 8 })!;
     expect(preview.hasGlazeRisk).toBe(true);
     expect(preview.scoringResult.shatteredCardIds).toEqual([]);
-    // Base pair 16 + 14 = 30 chips; mult 2 * 1.5 * 1.5 = 4.5 -> 135
-    expect(preview.estimatedScore).toBe(135);
+    // Base pair 16 + 14 = 30 chips; mult 2 * 1.5 * 1.5 * 1.1(pair handPowerMult) = 4.95 -> 149
+    expect(preview.estimatedScore).toBe(149);
   });
 
   it('forwards maxHandSize=10 to scoreHand so accompanied ink_seal discard draws when heldCards=8 < 10 (UI-M1-B1)', () => {
@@ -352,5 +354,87 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(preview.handType).toBe('pair');
     expect(preview.nonScoringCardIds).toHaveLength(2);
     expect(preview.inkSealDiscardCardIds).toEqual([]);
+  });
+
+  it('localizes all English score step enums including *_power steps to Chinese', () => {
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'hand_base',
+        sourceId: 'pair',
+        label: 'pair',
+        chipsAfter: 16,
+        multAfter: 2,
+      }),
+    ).toBe('对子');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'status',
+        sourceId: 'high_card_power',
+        label: 'high_card_power',
+        xMult: 0.4,
+        chipsAfter: 20,
+        multAfter: 0.4,
+      }),
+    ).toBe('孤符力微');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'status',
+        sourceId: 'high_card_power',
+        label: '孤符力微',
+        xMult: 0.4,
+        chipsAfter: 20,
+        multAfter: 0.4,
+      }),
+    ).toBe('孤符力微');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'status',
+        sourceId: 'flush_power',
+        label: 'flush_power',
+        xMult: 1.4,
+        chipsAfter: 60,
+        multAfter: 5.6,
+      }),
+    ).toBe('同元素威能');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'card',
+        sourceId: 'c1',
+        label: 'ember_8',
+        chipsDelta: 8,
+        chipsAfter: 24,
+        multAfter: 2,
+      }),
+    ).toBe('烬8');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'seal',
+        sourceId: 'glaze',
+        label: 'glaze',
+        xMult: 1.5,
+        chipsAfter: 24,
+        multAfter: 3,
+      }),
+    ).toBe('琉璃');
+    expect(
+      formatScoreStepLabel({
+        sourceType: 'fusion',
+        sourceId: 'ember_frost',
+        label: 'ember_frost',
+        chipsAfter: 60,
+        multAfter: 6,
+      }),
+    ).toBe('融合·蒸汽爆');
+  });
+
+  it('tucks idle hand softly only when nothing is selected and hand is below burnout limit', () => {
+    expect(shouldTuckHandIdle(0, 5, 8)).toBe(true);
+    expect(shouldTuckHandIdle(0, 7, 8)).toBe(true);
+    // Any selected card immediately expands the hand
+    expect(shouldTuckHandIdle(1, 5, 8)).toBe(false);
+    expect(shouldTuckHandIdle(2, 7, 8)).toBe(false);
+    // Full-hand burnout warning expands the hand to surface burn gauge clearly
+    expect(shouldTuckHandIdle(0, 8, 8)).toBe(false);
+    expect(shouldTuckHandIdle(0, 9, 8)).toBe(false);
   });
 });

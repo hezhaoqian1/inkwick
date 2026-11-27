@@ -14,6 +14,7 @@ import {
   ScoringContext,
   ScoringResult,
   SECT_IDS,
+  SectHandTypeBonus,
   SectType,
   SpellModifierPatch,
   WickCondition,
@@ -47,19 +48,41 @@ export const INK_SEAL_BURST_CHIPS = 35;
 /** 墨封触发额外摸牌数 */
 export const INK_SEAL_BONUS_DRAWS = 1;
 
-/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐） */
+/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐；Lv.1 基值不变，M2 强化大牌成长斜率与终乘威能系数） */
 export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
-  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1 },
-  pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 16, multPerLevel: 1 },
-  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 22, multPerLevel: 2 },
-  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 24, multPerLevel: 2 },
-  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 18, multPerLevel: 2 },
-  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 28, multPerLevel: 3 },
-  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 30, multPerLevel: 3 },
-  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 35, multPerLevel: 4 },
-  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 45, multPerLevel: 5 },
-  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 50, multPerLevel: 6 },
+  high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1, handPowerMult: 0.3 },
+  pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 14, multPerLevel: 1, handPowerMult: 1.1 },
+  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 28, multPerLevel: 3, handPowerMult: 1.35 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.38 },
+  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.4 },
+  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.5 },
+  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.55 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.65 },
+  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 1.8 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.0 },
 };
+
+/** 散牌按打出总张数阶梯解封威能的每张增量步长（1..5 张：0.30 / 0.475 / 0.65 / 0.825 / 1.00） */
+export const HIGH_CARD_POWER_STEP_PER_EXTRA_CARD = 0.175;
+
+/**
+ * 解析本次出牌的牌型终乘威能系数（第 6.5 步）：
+ * - 散牌（high_card）按本次打出总张数（含伴随弃置牌与全计牌）阶梯解封：
+ *   1 张 0.30、2 张 0.475、3 张 0.65、4 张 0.825、5 张 1.00（上限 1.00）；
+ * - 其余牌型直接返回配置的 handPowerMult（未传时回退 DEFAULT_HAND_BASE_STATS，兜底 1）。
+ */
+export function resolveHandPowerMult(
+  handType: HandType,
+  playedCardCount: number,
+  basePowerMult?: number,
+): number {
+  const base = basePowerMult ?? DEFAULT_HAND_BASE_STATS[handType].handPowerMult ?? 1;
+  if (handType === 'high_card') {
+    const extraCards = Math.max(0, Math.floor(playedCardCount) - 1);
+    return Number(Math.min(1, base + HIGH_CARD_POWER_STEP_PER_EXTRA_CARD * extraCards).toFixed(4));
+  }
+  return base;
+}
 
 interface MutableSpellModifiers {
   frozenTargetDamageMult: number;
@@ -200,6 +223,7 @@ function countUniqueElements(cards: readonly Card[]): number {
 
 interface DerivedContextMetrics {
   readonly handSizeBeforeCast: number;
+  readonly nonScoringCardCount: number;
   readonly uniqueElementsInHand: number;
   readonly uniqueElementsScored: number;
   readonly nightNumber: number;
@@ -262,6 +286,7 @@ function deriveMetrics(
 
   return {
     handSizeBeforeCast,
+    nonScoringCardCount: evaluation.nonScoringCards.length,
     uniqueElementsInHand,
     uniqueElementsScored,
     nightNumber,
@@ -364,6 +389,11 @@ function matchesCondition(
   }
   if (condition.maxScoringCards !== undefined) {
     if (evaluation.scoringCards.length > condition.maxScoringCards) {
+      return false;
+    }
+  }
+  if (condition.minNonScoringCards !== undefined) {
+    if (evaluation.nonScoringCards.length < condition.minNonScoringCards) {
       return false;
     }
   }
@@ -517,7 +547,90 @@ function resolveDynamicScaling(
       const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
       return { deltaChips: 0, deltaMult, mulMult };
     }
+    case 'per_non_scoring_card': {
+      const units = metrics.nonScoringCardCount;
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * dynamic.addChips, dynamic.max)
+        : 0;
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * dynamic.addMult, dynamic.max)
+        : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+    }
   }
+}
+
+const HAND_TYPE_SHORT_ZH: Readonly<Record<HandType, string>> = {
+  high_card: '散牌',
+  pair: '对子',
+  two_pair: '两对',
+  three_of_a_kind: '三条',
+  straight: '顺子',
+  flush: '同素',
+  full_house: '葫芦',
+  four_of_a_kind: '四条',
+  straight_flush: '同素顺',
+  five_of_a_kind: '五条',
+};
+
+const HAND_TYPE_POWER_LABEL_ZH: Readonly<Record<HandType, string>> = {
+  high_card: '散牌',
+  pair: '对子',
+  two_pair: '两对',
+  three_of_a_kind: '三条',
+  straight: '顺子',
+  flush: '同元素',
+  full_house: '葫芦',
+  four_of_a_kind: '四条',
+  straight_flush: '同元素顺子',
+  five_of_a_kind: '五条',
+};
+
+function matchesSectHandTypeBonus(
+  bonus: SectHandTypeBonus,
+  evaluation: HandEvaluation,
+): boolean {
+  if (
+    bonus.minNonScoringCards !== undefined &&
+    evaluation.nonScoringCards.length < bonus.minNonScoringCards
+  ) {
+    return false;
+  }
+
+  const hasHandTypes = bonus.handTypes.length > 0;
+  const matchesHandType = hasHandTypes && bonus.handTypes.includes(evaluation.handType);
+  const hasFusion = evaluation.fusionType !== null;
+
+  if (bonus.requiresFusion === true) {
+    // 杂家「两对/葫芦/双元融合」语义：指定牌型或任意双元融合均可命中；若 handTypes 为空则严格要求融合
+    return hasHandTypes ? matchesHandType || hasFusion : hasFusion;
+  }
+  if (bonus.requiresFusion === false) {
+    return (!hasHandTypes || matchesHandType) && !hasFusion;
+  }
+  return !hasHandTypes || matchesHandType;
+}
+
+function formatSectSpecialtySuffix(
+  bonus: SectHandTypeBonus,
+  evaluation: HandEvaluation,
+): string {
+  if (bonus.requiresFusion) {
+    return '融合专精';
+  }
+  if (bonus.minNonScoringCards !== undefined && bonus.minNonScoringCards > 0) {
+    return '祭牌专精';
+  }
+  if (bonus.handTypes.includes('flush') && !bonus.handTypes.includes('straight')) {
+    return '同素专精';
+  }
+  if (bonus.handTypes.includes('straight') && !bonus.handTypes.includes('flush')) {
+    return '顺子专精';
+  }
+  return `${HAND_TYPE_SHORT_ZH[evaluation.handType]}专精`;
 }
 
 /**
@@ -930,7 +1043,68 @@ export function scoreHand(
           multAfter: mult,
         });
       }
+
+      // 门派招牌牌型专精加成（M2 构筑驱动牌型分化）
+      const handTypeBonus = bestTier.handTypeBonus;
+      if (handTypeBonus && matchesSectHandTypeBonus(handTypeBonus, evaluation)) {
+        const nonScoringCount = evaluation.nonScoringCards.length;
+        const specChips =
+          (handTypeBonus.addChips ?? 0) +
+          (handTypeBonus.addChipsPerNonScoringCard ?? 0) * nonScoringCount;
+        const specMult = handTypeBonus.addMult ?? 0;
+        const specMulMult = handTypeBonus.mulMult ?? 1;
+
+        if (specChips !== 0) {
+          chips += specChips;
+        }
+        if (specMult !== 0) {
+          mult += specMult;
+        }
+        if (specMulMult !== 1) {
+          mult *= specMulMult;
+        }
+
+        if (specChips !== 0 || specMult !== 0 || specMulMult !== 1) {
+          steps.push({
+            sourceType: 'sect',
+            sourceId: `${sectId}_specialty`,
+            label: `${sectDef.name}·${formatSectSpecialtySuffix(handTypeBonus, evaluation)}`,
+            ...(specChips !== 0 ? { chipsDelta: specChips } : {}),
+            ...(specMult !== 0 ? { multDelta: specMult } : {}),
+            ...(specMulMult !== 1 ? { xMult: specMulMult } : {}),
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
+      }
     }
+  }
+
+  // 6.5 牌型终乘威能系数（handPowerMult）：在 on_score 灯芯与门派共鸣之后、最终相乘之前结算，
+  // 严格保底 Math.max(1, mult * handPowerMult)，确保前 1–3 夜零灯芯散牌不被压成小数仍能活下来
+  const handPowerMult = resolveHandPowerMult(
+    evaluation.handType,
+    evaluation.playedCards.length,
+    handStats.handPowerMult ?? DEFAULT_HAND_BASE_STATS[evaluation.handType].handPowerMult,
+  );
+  if (handPowerMult !== 1) {
+    const rawAfterPower = mult * handPowerMult;
+    const nextMult = Math.max(1, rawAfterPower);
+    mult = nextMult;
+    const powerLabel =
+      evaluation.handType === 'high_card'
+        ? nextMult === 1 && rawAfterPower < 1
+          ? '孤符力微(保底1倍)'
+          : '孤符力微'
+        : `${HAND_TYPE_POWER_LABEL_ZH[evaluation.handType]}威能`;
+    steps.push({
+      sourceType: 'hand_base',
+      sourceId: `${evaluation.handType}_power`,
+      label: powerLabel,
+      xMult: handPowerMult,
+      chipsAfter: chips,
+      multAfter: mult,
+    });
   }
 
   // 7. 融合标记（供 UI 动画回放）与最终相乘收尾步（1:1 计分动画数据源）

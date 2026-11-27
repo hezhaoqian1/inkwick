@@ -2,18 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
   buyAddCard,
   buyApplyWaxSeal,
+  buyDuplicateCard,
+  buyDyeCardElement,
   buyIncinerateCard,
   buyShelfItem,
+  buyTuneCardRank,
   canLeaveShop,
   computeNightInterest,
   createInitialShopPlayer,
   getAddCardPrice,
   getApplySealPrice,
   getCurrentRerollPrice,
+  getDuplicateCardPrice,
+  getDyeCardPrice,
   getIncineratePrice,
+  getTuneCardRankPrice,
   getWeaponSellRefund,
+  MANUAL_PACK_BASE_PRICE,
+  MAX_DECK_SIZE,
+  MAX_SAME_ELEMENT_RANK_COPIES,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   reorderWicks,
   rerollShop,
   sellWeapon,
@@ -22,6 +32,7 @@ import {
   settleNightEndEconomy,
   SHELF_SLOT_CATEGORIES,
   skipCardPack,
+  skipManualPack,
   syncShopPriceMult,
   toggleLockSlot,
   tryAddOrMergeWeapon,
@@ -378,16 +389,33 @@ describe('shop — 道具属性边界、符牌包 3 选 1、诀谱升级与赌�
     if (!boughtItem.ok) return;
     expect(boughtItem.player.stats.dodge).toBeLessThanOrEqual(PLAYER_STAT_BOUNDS.maxDodge);
 
-    // 买诀谱槽 7：对应牌型等级从 1 升至 2
+    // 买秘籍卷轴槽 7（3 选 1 诀谱包，定价 16 墨）：进入 pendingManualPack -> 选第 1 本升至 Lv.2
     const manualSlot = boughtItem.state.slots[7]!;
     expect(manualSlot.category).toBe('manual');
+    expect(manualSlot.basePrice).toBe(MANUAL_PACK_BASE_PRICE);
     const boughtManual = buyShelfItem(boughtItem.state, boughtItem.player, 7, rng);
     expect(boughtManual.ok).toBe(true);
     if (!boughtManual.ok || manualSlot.category !== 'manual') return;
-    expect(boughtManual.player.manualLevels[manualSlot.handType]).toBe(2);
+    expect(boughtManual.state.pendingManualPack).not.toBeNull();
+    expect(boughtManual.state.pendingManualPack!.choices).toHaveLength(3);
+    expect(new Set(boughtManual.state.pendingManualPack!.choices).size).toBe(3);
+    expect(canLeaveShop(boughtManual.state)).toBe(false);
+
+    // 未选完秘籍卷轴时禁止刷新或购买其他槽位
+    const blockedByManual = rerollShop(boughtManual.state, boughtManual.player, rng);
+    expect(blockedByManual.ok).toBe(false);
+    if (!blockedByManual.ok) expect(blockedByManual.error).toBe('PENDING_MANUAL_PACK');
+
+    const pickedManual = pickManualFromPack(boughtManual.state, boughtManual.player, 0);
+    expect(pickedManual.ok).toBe(true);
+    if (!pickedManual.ok) return;
+    expect(pickedManual.state.pendingManualPack).toBeNull();
+    expect(canLeaveShop(pickedManual.state)).toBe(true);
+    expect(pickedManual.newLevel).toBe(2);
+    expect(pickedManual.player.manualLevels[pickedManual.handType]).toBe(2);
 
     // 买符牌包槽 6 -> 进入 pendingCardPack (3 选 1)
-    const boughtPack = buyShelfItem(boughtManual.state, boughtManual.player, 6, rng);
+    const boughtPack = buyShelfItem(pickedManual.state, pickedManual.player, 6, rng);
     expect(boughtPack.ok).toBe(true);
     if (!boughtPack.ok) return;
     expect(boughtPack.state.pendingCardPack).not.toBeNull();
@@ -708,5 +736,214 @@ describe('shop — designer 审校红线 (B1 商灯实时调价 / B2 卖武器 /
     if (!buy2.ok) return;
     expect(buy2.player.ownedItemIds).toEqual(['bamboo_sandals', 'bamboo_sandals']);
     expect(buy2.player.stats.moveSpeed).toBe(Math.round(240 * 1.24)); // 298，非复利 301
+  });
+});
+
+describe('shop — M2 秘籍卷轴 3 选 1 亲和、符牌包主元素亲和与三项改牌服务', () => {
+  it('秘籍卷轴 3 选 1：保底 1 本构筑亲和诀谱、3 本互不重复、支持跳过且锁定 canLeaveShop', () => {
+    // 装备霜门灯芯 + 将 flush 升到 Lv.4 -> 亲和候选必命中同元素/同素顺
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 300),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ],
+      manualLevels: {
+        ...createInitialShopPlayer('lantern_bearer', 300).manualLevels,
+        flush: 4,
+      },
+    };
+
+    const rng = new SeededRng('m2-manual-pack-affinity');
+    let flushHitCount = 0;
+    const trials = 60;
+    for (let i = 0; i < trials; i++) {
+      const shop = openNightShop(5, frostPlayer, [], rng);
+      const opened = buyShelfItem(shop, frostPlayer, 7, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const choices = opened.state.pendingManualPack!.choices;
+      expect(choices).toHaveLength(3);
+      expect(new Set(choices).size).toBe(3);
+      // 第 1 本由构筑亲和产出：霜门 + Lv.4 同素时必落在 flush / straight_flush 中
+      expect(['flush', 'straight_flush']).toContain(choices[0]);
+      if (choices.includes('flush')) {
+        flushHitCount += 1;
+      }
+    }
+    expect(flushHitCount).toBeGreaterThanOrEqual(45);
+
+    // 验证 skipManualPack 恢复 canLeaveShop === true 且不修改诀谱等级
+    const s0 = openNightShop(2, frostPlayer, [], new SeededRng('m2-manual-skip'));
+    const o0 = buyShelfItem(s0, frostPlayer, 7, new SeededRng('m2-manual-skip-buy'));
+    expect(o0.ok).toBe(true);
+    if (!o0.ok) return;
+    expect(canLeaveShop(o0.state)).toBe(false);
+    // 越界选项拦截
+    const badPick = pickManualFromPack(o0.state, o0.player, 5);
+    expect(badPick.ok).toBe(false);
+    if (!badPick.ok) expect(badPick.error).toBe('INVALID_PACK_CHOICE');
+    const skipped = skipManualPack(o0.state, o0.player);
+    expect(skipped.ok).toBe(true);
+    if (!skipped.ok) return;
+    expect(canLeaveShop(skipped.state)).toBe(true);
+    expect(skipped.player.manualLevels).toEqual(frostPlayer.manualLevels);
+  });
+
+  it('符牌包 3 选 1：第 1 张按已装备非杂家灯芯主元素温和亲和（显著高于 25% 均匀基线）', () => {
+    const thunderPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 5000),
+      wicks: [
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      ],
+    };
+
+    const rng = new SeededRng('m2-card-pack-affinity');
+    let slot0Thunder = 0;
+    const trials = 200;
+    for (let i = 0; i < trials; i++) {
+      const shop = openNightShop(3, thunderPlayer, [], rng);
+      const res = buyShelfItem(shop, thunderPlayer, 6, rng);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      if (res.state.pendingCardPack!.choices[0]!.element === 'thunder') {
+        slot0Thunder += 1;
+      }
+    }
+    // 预期 ~66.25%（55% + 45%*25%），远高于 25% 均匀分布，且非 100% 硬锁
+    expect(slot0Thunder).toBeGreaterThan(100);
+    expect(slot0Thunder).toBeLessThan(175);
+  });
+
+  it('三项改牌服务（染色 / 调点 / 复制）：递增价、每夜限 1 次、边界护栏（同色 / 1..10 / ≤52 张 / 同素同点 ≤6）与赌客物价', () => {
+    const rng = new SeededRng('m2-deck-sculpt');
+    let player = createInitialShopPlayer('lantern_bearer', 1000);
+    // 先给 card_ember_1 盖上金蜡，验证三项服务均完整保留蜡封
+    let shop = openNightShop(1, player, [], rng);
+    const sealed = buyApplyWaxSeal(shop, player, 'card_ember_1', 'gold_wax');
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    shop = sealed.state;
+    player = sealed.player;
+
+    // 1. 染色（12 -> 16）：禁止染成当前元素；每夜限 1 次；跨夜递增
+    expect(getDyeCardPrice(shop)).toBe(12);
+    const sameElFail = buyDyeCardElement(shop, player, 'card_ember_1', 'ember');
+    expect(sameElFail.ok).toBe(false);
+    if (!sameElFail.ok) expect(sameElFail.error).toBe('SAME_ELEMENT');
+
+    const dye1 = buyDyeCardElement(shop, player, 'card_ember_1', 'frost');
+    expect(dye1.ok).toBe(true);
+    if (!dye1.ok) return;
+    expect(dye1.cost).toBe(12);
+    expect(dye1.updatedCard).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 1,
+      seal: 'gold_wax',
+    });
+    expect(dye1.state.dyeCountThisNight).toBe(1);
+    expect(dye1.player.dyeCountThisRun).toBe(1);
+    expect(getDyeCardPrice(dye1.state)).toBe(16);
+
+    const dyeSameNightFail = buyDyeCardElement(dye1.state, dye1.player, 'card_ember_2', 'frost');
+    expect(dyeSameNightFail.ok).toBe(false);
+    if (!dyeSameNightFail.ok) expect(dyeSameNightFail.error).toBe('DYE_NIGHT_LIMIT_REACHED');
+
+    // 2. 调点（10 -> 13）：严限 1..10；每夜限 1 次；保留元素与蜡封
+    shop = dye1.state;
+    player = dye1.player;
+    expect(getTuneCardRankPrice(shop)).toBe(10);
+    const lowFail = buyTuneCardRank(shop, player, 'card_ember_1', -1);
+    expect(lowFail.ok).toBe(false);
+    if (!lowFail.ok) expect(lowFail.error).toBe('RANK_OUT_OF_RANGE');
+    const highFail = buyTuneCardRank(shop, player, 'card_ember_10', 1);
+    expect(highFail.ok).toBe(false);
+    if (!highFail.ok) expect(highFail.error).toBe('RANK_OUT_OF_RANGE');
+
+    const tune1 = buyTuneCardRank(shop, player, 'card_ember_1', 1);
+    expect(tune1.ok).toBe(true);
+    if (!tune1.ok) return;
+    expect(tune1.cost).toBe(10);
+    expect(tune1.updatedCard).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 2,
+      seal: 'gold_wax',
+    });
+    expect(tune1.state.tuneCountThisNight).toBe(1);
+    expect(tune1.player.tuneCountThisRun).toBe(1);
+    expect(getTuneCardRankPrice(tune1.state)).toBe(13);
+
+    const tuneSameNightFail = buyTuneCardRank(tune1.state, tune1.player, 'card_ember_2', 1);
+    expect(tuneSameNightFail.ok).toBe(false);
+    if (!tuneSameNightFail.ok) expect(tuneSameNightFail.error).toBe('TUNE_NIGHT_LIMIT_REACHED');
+
+    // 3. 复制（18 -> 24）：保留元素/点数/蜡封；每夜限 1 次；跨夜递增
+    shop = tune1.state;
+    player = tune1.player;
+    expect(getDuplicateCardPrice(shop)).toBe(18);
+    const dup1 = buyDuplicateCard(shop, player, 'card_ember_1', rng);
+    expect(dup1.ok).toBe(true);
+    if (!dup1.ok) return;
+    expect(dup1.cost).toBe(18);
+    expect(dup1.duplicatedCard.id).not.toBe('card_ember_1');
+    expect(dup1.duplicatedCard.element).toBe('frost');
+    expect(dup1.duplicatedCard.rank).toBe(2);
+    expect(dup1.duplicatedCard.seal).toBe('gold_wax');
+    expect(dup1.player.deck).toHaveLength(41);
+    expect(dup1.state.duplicateCountThisNight).toBe(1);
+    expect(dup1.player.duplicateCountThisRun).toBe(1);
+    expect(getDuplicateCardPrice(dup1.state)).toBe(24);
+
+    const dupSameNightFail = buyDuplicateCard(dup1.state, dup1.player, 'card_ember_2', rng);
+    expect(dupSameNightFail.ok).toBe(false);
+    if (!dupSameNightFail.ok) expect(dupSameNightFail.error).toBe('DUPLICATE_NIGHT_LIMIT_REACHED');
+
+    // 4. 跨夜重置单夜计数，但整局递增价格延续（16 / 13 / 24）
+    const night2Shop = openNightShop(2, dup1.player, [], rng);
+    expect(night2Shop.dyeCountThisNight).toBe(0);
+    expect(night2Shop.tuneCountThisNight).toBe(0);
+    expect(night2Shop.duplicateCountThisNight).toBe(0);
+    expect(getDyeCardPrice(night2Shop)).toBe(16);
+    expect(getTuneCardRankPrice(night2Shop)).toBe(13);
+    expect(getDuplicateCardPrice(night2Shop)).toBe(24);
+
+    // 5. 复制硬上限护栏：同元素同点数 <= 6；总牌组 <= 52
+    const sixCopiesDeck = [
+      ...Array.from({ length: MAX_SAME_ELEMENT_RANK_COPIES }, (_, idx) => ({
+        id: `dup_e9_${idx}`,
+        element: 'ember' as const,
+        rank: 9,
+        seal: 'none' as const,
+      })),
+      ...player.deck.slice(0, 20),
+    ];
+    const pSixCopies: ShopPlayerSnapshot = { ...player, deck: sixCopiesDeck };
+    const sSixCopies = openNightShop(3, pSixCopies, [], rng);
+    const copyLimitFail = buyDuplicateCard(sSixCopies, pSixCopies, 'dup_e9_0', rng);
+    expect(copyLimitFail.ok).toBe(false);
+    if (!copyLimitFail.ok) expect(copyLimitFail.error).toBe('CARD_COPY_LIMIT_REACHED');
+
+    const fullDeck52 = Array.from({ length: MAX_DECK_SIZE }, (_, idx) => ({
+      id: `full_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: (idx % 10) + 1,
+      seal: 'none' as const,
+    }));
+    const pFull52: ShopPlayerSnapshot = { ...player, deck: fullDeck52 };
+    const sFull52 = openNightShop(4, pFull52, [], rng);
+    const deckLimitFail = buyDuplicateCard(sFull52, pFull52, 'full_0', rng);
+    expect(deckLimitFail.ok).toBe(false);
+    if (!deckLimitFail.ok) expect(deckLimitFail.error).toBe('MAX_DECK_SIZE_REACHED');
+
+    // 6. 赌客 +15% 物价同步作用于秘籍卷轴与三项改牌服务
+    const gambler = createInitialShopPlayer('gambler', 500);
+    const sGambler = openNightShop(1, gambler, [], rng);
+    expect(sGambler.slots[7]!.price).toBe(Math.round(MANUAL_PACK_BASE_PRICE * 1.15)); // 18
+    expect(getDyeCardPrice(sGambler)).toBe(Math.round(12 * 1.15)); // 14
+    expect(getTuneCardRankPrice(sGambler)).toBe(Math.round(10 * 1.15)); // 12
+    expect(getDuplicateCardPrice(sGambler)).toBe(Math.round(18 * 1.15)); // 21
   });
 });

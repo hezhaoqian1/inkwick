@@ -48,6 +48,8 @@ export interface HandCodexEntry {
   readonly currentMult: number;
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
+  readonly handPowerMult: number;
+  readonly handPowerBadgeText: string;
   readonly manualName: string;
   readonly manualPrice: number;
   readonly nextLevelGrowthText: string;
@@ -181,6 +183,14 @@ export function buildHandCodexEntries(
     const level = Math.max(1, Math.floor(manualLevels?.[handType] ?? 1));
     const currentChips = base.baseChips + (level - 1) * base.chipsPerLevel;
     const currentMult = base.baseMult + (level - 1) * base.multPerLevel;
+    const powerNumStr =
+      base.handPowerMult === Math.floor(base.handPowerMult)
+        ? base.handPowerMult.toFixed(1)
+        : String(Number(base.handPowerMult.toFixed(2)));
+    const handPowerBadgeText =
+      handType === 'high_card'
+        ? `威能 1张×${powerNumStr}→5张×1.0`
+        : `威能 ×${powerNumStr}`;
 
     return {
       handType,
@@ -193,6 +203,8 @@ export function buildHandCodexEntries(
       currentMult,
       chipsPerLevel: base.chipsPerLevel,
       multPerLevel: base.multPerLevel,
+      handPowerMult: base.handPowerMult,
+      handPowerBadgeText,
       manualName: base.manualName,
       manualPrice: base.manualPrice,
       nextLevelGrowthText: `+${base.chipsPerLevel}筹 / +${base.multPerLevel}倍`,
@@ -225,6 +237,17 @@ export function buildElementAndFusionCodex(): ElementAndFusionCodex {
     fusionRuleSummary:
       '成牌中任意两种元素各至少 2 张（双元 ≥ 2）时触发唯一融合技；装备杂家规则灯芯「双引」后，对子 1+1 亦可解锁融合。',
   };
+}
+
+/** 格式化门派的 M2 招牌牌型专精纯中文文案（供图鉴与构筑速查 2 秒速读） */
+export function formatSectSignatureHands(sect: SectCatalogEntry): string {
+  const bonus = sect.tiers[0]?.handTypeBonus;
+  if (!bonus) return '全牌型';
+  const names = bonus.handTypes.map((ht) => HAND_BASE_STATS[ht].name);
+  if (bonus.requiresFusion) {
+    names.push('元素融合');
+  }
+  return names.join(' / ');
 }
 
 /** 3. 构建 5 大门派 2/3/5 共鸣与 4 枚蜡封图鉴 */

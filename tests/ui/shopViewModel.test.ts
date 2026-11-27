@@ -9,12 +9,14 @@ import {
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
 import {
   buildDeckOverviewViewModel,
+  buildManualPackChoicesViewModel,
   buildShopShelfViewModels,
   computeHyperbolicArmorReduction,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
   formatPlayerStatsView,
+  getDeckCardActionEligibility,
 } from '../../src/ui/shopViewModel';
 
 describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
@@ -189,9 +191,10 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(models[6]!.canBuy).toBe(false);
     expect(models[6]!.disabledReason).toBe('已售罄');
 
-    // 槽 7：诀谱副标题展示 Lv.1 → Lv.2
+    // 槽 7：M2 秘籍卷轴 · 3 选 1 诀谱展示
     expect(models[7]!.canBuy).toBe(true);
-    expect(models[7]!.subtitle).toBe('对子 Lv.1 → Lv.2');
+    expect(models[7]!.categoryLabel).toBe('秘籍卷轴 · 3 选 1 诀谱');
+    expect(models[7]!.subtitle).toBe('开启后从 3 本诀谱中任选 1 本升级，含 1 本构筑亲和');
 
     // 灯芯 5 槽满拦截
     const fullWickPlayer: ShopPlayerSnapshot = {
@@ -313,7 +316,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       critChance: 1.0,
       luck: 15,
       pickupRange: 130,
-      drawSpeed: 3.0,
+      drawSpeed: 2.0,
       handLimit: 10,
     };
 
@@ -326,7 +329,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(byKey.dodge!.tone).toBe('capped');
     expect(byKey.critChance!.valueText).toBe('100% (满)');
     expect(byKey.critChance!.tone).toBe('capped');
-    expect(byKey.drawSpeed!.valueText).toBe('300% (顶)');
+    expect(byKey.drawSpeed!.valueText).toBe('200% (顶)');
+    expect(byKey.drawSpeed!.tone).toBe('capped');
     expect(byKey.damagePct!.valueText).toBe('125%');
     expect(byKey.attackSpeed!.valueText).toBe('115%');
     expect(byKey.moveSpeed!.tone).toBe('negative');
@@ -348,5 +352,136 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       refund: 12,
       label: '卖+12墨',
     });
+  });
+
+  it('formats M2 3-pick-1 manual scroll pack choices and locks shelf while pendingManualPack is open', () => {
+    const rng = new SeededRng(2026);
+    const player = createInitialShopPlayer('frost_wanderer', 120);
+    const state = openNightShop(3, player, [], rng);
+
+    const choices = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['flush', 'straight', 'full_house'] },
+      { flush: 2, straight: 1, full_house: 1 },
+    );
+    expect(choices).toHaveLength(3);
+    expect(choices[0]).toMatchObject({
+      choiceIndex: 0,
+      handType: 'flush',
+      handName: '同元素',
+      manualName: '《一色诀》',
+      currentLevel: 2,
+      nextLevel: 3,
+      currentChips: 70, // 38 + 32
+      currentMult: 7, // 4 + 3
+      nextChips: 102,
+      nextMult: 10,
+      growthText: '+32 筹码 / +3 倍率',
+    });
+    expect(choices[1]).toMatchObject({
+      handName: '顺子',
+      currentLevel: 1,
+      nextLevel: 2,
+      nextChips: 86, // 48 + 38
+      nextMult: 9, // 5 + 4
+    });
+
+    const pendingManualState: ShopState = {
+      ...state,
+      pendingManualPack: { slotIndex: 7, choices: ['flush', 'straight', 'full_house'] },
+    };
+    const shelfVms = buildShopShelfViewModels(pendingManualState, player);
+    expect(shelfVms[0]!.canBuy).toBe(false);
+    expect(shelfVms[0]!.disabledReason).toContain('秘籍卷轴');
+  });
+
+  it('tracks M2 dye / tune / duplicate pricing, per-night caps, 52-card cap, and per-card eligibility', () => {
+    const rng = new SeededRng(3030);
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 80);
+    const sixEmberNines: Card[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `e9_${i}`,
+      element: 'ember',
+      rank: 9,
+      seal: 'none',
+    }));
+    const player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: [
+        ...sixEmberNines,
+        { id: 'f1', element: 'frost', rank: 1, seal: 'none' },
+        { id: 't10', element: 'thunder', rank: 10, seal: 'glaze' },
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `s_${i}`,
+          element: 'shadow' as const,
+          rank: (i % 8) + 2,
+          seal: 'none' as const,
+        })),
+      ],
+    };
+    const state = openNightShop(4, player, [], rng);
+
+    const vm = buildDeckOverviewViewModel(state, player);
+    expect(vm.dyePrice).toBe(12);
+    expect(vm.dyeRemainingThisNight).toBe(1);
+    expect(vm.canDye).toBe(true);
+    expect(vm.tunePrice).toBe(10);
+    expect(vm.tuneRemainingThisNight).toBe(1);
+    expect(vm.canTune).toBe(true);
+    expect(vm.duplicatePrice).toBe(18);
+    expect(vm.duplicateRemainingThisNight).toBe(1);
+    expect(vm.maxDeckSize).toBe(52);
+    expect(vm.maxCopiesPerRankElement).toBe(6);
+    expect(vm.canDuplicate).toBe(true);
+
+    // 单牌可选性校验：染墨禁同色 / 调点禁 10 & 1 边界 / 拓印禁 6 份上限
+    expect(
+      getDeckCardActionEligibility(sixEmberNines[0]!, 'dye', vm, { dyeTargetElement: 'ember' }),
+    ).toMatchObject({ eligible: false });
+    expect(
+      getDeckCardActionEligibility(sixEmberNines[0]!, 'dye', vm, { dyeTargetElement: 'frost' }),
+    ).toMatchObject({ eligible: true });
+    expect(
+      getDeckCardActionEligibility({ id: 't10', element: 'thunder', rank: 10, seal: 'glaze' }, 'tune_up', vm),
+    ).toMatchObject({ eligible: false });
+    expect(
+      getDeckCardActionEligibility({ id: 'f1', element: 'frost', rank: 1, seal: 'none' }, 'tune_down', vm),
+    ).toMatchObject({ eligible: false });
+    expect(
+      getDeckCardActionEligibility(sixEmberNines[0]!, 'duplicate', vm),
+    ).toMatchObject({ eligible: false });
+    expect(
+      getDeckCardActionEligibility({ id: 'f1', element: 'frost', rank: 1, seal: 'none' }, 'duplicate', vm),
+    ).toMatchObject({ eligible: true });
+
+    // 递增定价 & 本夜限次耗尽校验
+    const escalated = buildDeckOverviewViewModel(
+      {
+        ...state,
+        dyeCountThisNight: 1,
+        dyeCountThisRun: 2,
+        tuneCountThisNight: 1,
+        tuneCountThisRun: 3,
+        duplicateCountThisNight: 1,
+        duplicateCountThisRun: 1,
+      },
+      player,
+    );
+    expect(escalated.dyePrice).toBe(20); // 12 + 2*4
+    expect(escalated.canDye).toBe(false);
+    expect(escalated.dyeDisabledReason).toContain('染墨次数已用尽');
+    expect(escalated.tunePrice).toBe(19); // 10 + 3*3
+    expect(escalated.canTune).toBe(false);
+    expect(escalated.duplicatePrice).toBe(24); // 18 + 1*6
+    expect(escalated.canDuplicate).toBe(false);
+
+    // 52 张上限锁定拓印
+    const fullDeck = Array.from({ length: 52 }, (_, i) => ({
+      id: `full_${i}`,
+      element: 'frost' as const,
+      rank: (i % 10) + 1,
+      seal: 'none' as const,
+    }));
+    const fullVm = buildDeckOverviewViewModel(state, { ...player, deck: fullDeck });
+    expect(fullVm.canDuplicate).toBe(false);
+    expect(fullVm.duplicateDisabledReason).toContain('52张');
   });
 });

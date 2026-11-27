@@ -661,4 +661,51 @@ describe('handEvaluator — 融合（双元各 >= 2 张）与主元素平局裁�
     expect(s4.fusionType).toBeNull();
     expect(s4.primaryElement).toBe('shadow');
   });
+
+  it('M2 规则修正 straightMinCards: 4（四张顺 / 4+1 伴随弃置 / 兼容 straightMaxGap: 1 跳顺 / 同素四张顺）', () => {
+    // 1. 4 张连续牌在默认规则下为散牌，开启 straightMinCards: 4 准确判为顺子
+    const fourConsec = [
+      makeCard('ember', 4),
+      makeCard('frost', 5),
+      makeCard('thunder', 6),
+      makeCard('shadow', 7),
+    ];
+    expect(evaluateHand(fourConsec).handType).toBe('high_card');
+    const straight4 = evaluateHand(fourConsec, { straightMinCards: 4 });
+    expect(straight4.handType).toBe('straight');
+    expect(straight4.scoringCards).toHaveLength(4);
+    expect(straight4.nonScoringCards).toHaveLength(0);
+
+    // 2. 4 张连续牌 + 1 张杂牌（共 5 张）-> 判为顺子，杂牌进入 nonScoringCards
+    const junk = makeCard('ember', 10);
+    const straight4PlusJunk = evaluateHand([...fourConsec, junk], { straightMinCards: 4 });
+    expect(straight4PlusJunk.handType).toBe('straight');
+    expect(straight4PlusJunk.scoringCards).toHaveLength(4);
+    expect(straight4PlusJunk.nonScoringCards.map((c) => c.id)).toEqual([junk.id]);
+
+    // 3. straightMinCards: 4 兼容 straightMaxGap: 1（允许相邻跳 1 点）
+    const gapped4 = [
+      makeCard('ember', 2),
+      makeCard('frost', 4),
+      makeCard('thunder', 5),
+      makeCard('shadow', 7),
+    ];
+    expect(evaluateHand(gapped4, { straightMinCards: 4 }).handType).toBe('high_card');
+    const gappedStraight = evaluateHand(gapped4, { straightMinCards: 4, straightMaxGap: 1 });
+    expect(gappedStraight.handType).toBe('straight');
+    expect(gappedStraight.scoringCards).toHaveLength(4);
+
+    // 4. 同时开启 straightMinCards: 4 与 flushMinCards: 4 时，4 张同元素连续牌判为 straight_flush
+    const sf4 = evaluateHand(
+      [
+        makeCard('thunder', 3),
+        makeCard('thunder', 4),
+        makeCard('thunder', 5),
+        makeCard('thunder', 6),
+      ],
+      { straightMinCards: 4, flushMinCards: 4 },
+    );
+    expect(sf4.handType).toBe('straight_flush');
+    expect(sf4.scoringCards).toHaveLength(4);
+  });
 });

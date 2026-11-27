@@ -4,6 +4,7 @@ import {
   DUAL_SECT_SHOP_CONFIG,
   ELEMENT_META,
   HAND_BASE_STATS,
+  PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS_BY_ID,
   WICKS_BY_ID,
@@ -14,6 +15,8 @@ import {
   ELEMENTS,
   type Card,
   type ElementType,
+  type HandType,
+  type ManualLevelMap,
   type PlayerStats,
   type WeaponInstance,
   type WeaponTier,
@@ -22,17 +25,30 @@ import {
   SHOP_WEAPON_CATALOG,
   getAddCardPrice,
   getApplySealPrice,
+  getDuplicateCardPrice,
+  getDyeCardPrice,
   getIncineratePrice,
+  getTuneCardRankPrice,
   getWeaponSellRefund,
   tryAddOrMergeWeapon,
 } from '../sim/shop/shopEngine';
 import type {
+  PendingManualPack,
   ShopPlayerSnapshot,
   ShopShelfItem,
   ShopState,
   ShopWeaponEntry,
 } from '../sim/shop/types';
 import { getSectColor, UI_THEME } from './styles';
+
+export type DeckServiceInteractMode =
+  | 'browse'
+  | 'incinerate'
+  | 'apply_seal'
+  | 'dye'
+  | 'tune_up'
+  | 'tune_down'
+  | 'duplicate';
 
 export interface ShelfCardViewModel {
   readonly item: ShopShelfItem;
@@ -49,6 +65,23 @@ export interface ShelfCardViewModel {
   readonly cons: readonly string[];
 }
 
+export interface ManualPackChoiceViewModel {
+  readonly choiceIndex: number;
+  readonly handType: HandType;
+  readonly handName: string;
+  readonly manualName: string;
+  readonly description: string;
+  readonly currentLevel: number;
+  readonly nextLevel: number;
+  readonly currentChips: number;
+  readonly currentMult: number;
+  readonly nextChips: number;
+  readonly nextMult: number;
+  readonly chipsPerLevel: number;
+  readonly multPerLevel: number;
+  readonly growthText: string;
+}
+
 export interface DeckOverviewViewModel {
   readonly totalCards: number;
   readonly sortedCards: readonly Card[];
@@ -62,6 +95,25 @@ export interface DeckOverviewViewModel {
   readonly minDeckSize: number;
   readonly canIncinerate: boolean;
   readonly incinerateDisabledReason: string | null;
+  readonly dyePrice: number;
+  readonly dyeRemainingThisNight: number;
+  readonly dyeMaxPerNight: number;
+  readonly canDye: boolean;
+  readonly dyeDisabledReason: string | null;
+  readonly tunePrice: number;
+  readonly tuneRemainingThisNight: number;
+  readonly tuneMaxPerNight: number;
+  readonly canTune: boolean;
+  readonly tuneDisabledReason: string | null;
+  readonly duplicatePrice: number;
+  readonly duplicateRemainingThisNight: number;
+  readonly duplicateMaxPerNight: number;
+  readonly maxDeckSize: number;
+  readonly maxCopiesPerRankElement: number;
+  readonly canDuplicate: boolean;
+  readonly duplicateDisabledReason: string | null;
+  /** 按 `${element}:${rank}` 统计同点同色副本数，用于拓印 6 份上限校验 */
+  readonly cardCopyCounts: Readonly<Record<string, number>>;
   readonly sealPrices: Readonly<Record<ActiveWaxSeal, number>>;
 }
 
@@ -126,7 +178,8 @@ export function buildShopShelfViewModels(
   player: ShopPlayerSnapshot,
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
 ): readonly ShelfCardViewModel[] {
-  const hasPendingPack = state.pendingCardPack !== null;
+  const hasPendingCardPack = state.pendingCardPack !== null;
+  const hasPendingManualPack = state.pendingManualPack !== null;
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
   const currentTwinCount = countTwinWicks(player.wicks, wickCatalog);
 
@@ -143,8 +196,10 @@ export function buildShopShelfViewModels(
 
     if (item.sold) {
       disabledReason = '已售罄';
-    } else if (hasPendingPack) {
+    } else if (hasPendingCardPack) {
       disabledReason = '请先完成符牌包选牌';
+    } else if (hasPendingManualPack) {
+      disabledReason = '请先完成秘籍卷轴选诀';
     } else if (!canAfford) {
       disabledReason = `墨滴不足（差 ${item.price - player.inkDrops}）`;
     }
@@ -210,10 +265,10 @@ export function buildShopShelfViewModels(
       }
 
       case 'manual': {
-        categoryLabel = '诀谱';
-        const curLv = player.manualLevels[item.handType] ?? 1;
-        const handMeta = HAND_BASE_STATS[item.handType];
-        subtitle = `${handMeta.name} Lv.${curLv} → Lv.${curLv + 1}`;
+        const offerCount = item.offerCount ?? 3;
+        const pickCount = item.pickCount ?? 1;
+        categoryLabel = `秘籍卷轴 · ${offerCount} 选 ${pickCount} 诀谱`;
+        subtitle = `开启后从 ${offerCount} 本诀谱中任选 ${pickCount} 本升级，含 1 本构筑亲和`;
         accentColor = UI_THEME.elements.thunder;
         break;
       }
@@ -236,7 +291,109 @@ export function buildShopShelfViewModels(
 }
 
 /**
- * 构建中栏牌组排序、元素与蜡封统计、牌组服务定价与可用态视图模型。
+ * 构建秘籍卷轴（3 选 1 诀谱）浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁）。
+ */
+export function buildManualPackChoicesViewModel(
+  pending: PendingManualPack,
+  manualLevels: Readonly<Partial<ManualLevelMap>>,
+): readonly ManualPackChoiceViewModel[] {
+  return pending.choices.map((handType, choiceIndex) => {
+    const base = HAND_BASE_STATS[handType];
+    const currentLevel = Math.max(1, Math.floor(manualLevels[handType] ?? 1));
+    const nextLevel = currentLevel + 1;
+    const currentChips = base.baseChips + (currentLevel - 1) * base.chipsPerLevel;
+    const currentMult = base.baseMult + (currentLevel - 1) * base.multPerLevel;
+    const nextChips = currentChips + base.chipsPerLevel;
+    const nextMult = currentMult + base.multPerLevel;
+
+    return {
+      choiceIndex,
+      handType,
+      handName: base.name,
+      manualName: base.manualName,
+      description: base.description,
+      currentLevel,
+      nextLevel,
+      currentChips,
+      currentMult,
+      nextChips,
+      nextMult,
+      chipsPerLevel: base.chipsPerLevel,
+      multPerLevel: base.multPerLevel,
+      growthText: `+${base.chipsPerLevel} 筹码 / +${base.multPerLevel} 倍率`,
+    };
+  });
+}
+
+/**
+ * 校验中栏单张符牌在当前交互模式下的可选性（如染墨禁点同色、调点禁越界、拓印禁满 6 份）。
+ */
+export function getDeckCardActionEligibility(
+  card: Card,
+  mode: DeckServiceInteractMode,
+  deckVm: DeckOverviewViewModel,
+  options: { readonly dyeTargetElement?: ElementType } = {},
+): { readonly eligible: boolean; readonly reason: string | null } {
+  if (mode === 'browse') {
+    return { eligible: false, reason: null };
+  }
+  if (mode === 'incinerate') {
+    return deckVm.canIncinerate
+      ? { eligible: true, reason: null }
+      : { eligible: false, reason: deckVm.incinerateDisabledReason };
+  }
+  if (mode === 'apply_seal') {
+    return { eligible: true, reason: null };
+  }
+  if (mode === 'dye') {
+    if (!deckVm.canDye) {
+      return { eligible: false, reason: deckVm.dyeDisabledReason };
+    }
+    const target = options.dyeTargetElement ?? 'ember';
+    if (card.element === target) {
+      return {
+        eligible: false,
+        reason: `已是${ELEMENT_META[target].name}元素，无法重复染墨`,
+      };
+    }
+    return { eligible: true, reason: null };
+  }
+  if (mode === 'tune_up') {
+    if (!deckVm.canTune) {
+      return { eligible: false, reason: deckVm.tuneDisabledReason };
+    }
+    if (card.rank >= 10) {
+      return { eligible: false, reason: '已达最高 10 点，无法 +1' };
+    }
+    return { eligible: true, reason: null };
+  }
+  if (mode === 'tune_down') {
+    if (!deckVm.canTune) {
+      return { eligible: false, reason: deckVm.tuneDisabledReason };
+    }
+    if (card.rank <= 1) {
+      return { eligible: false, reason: '已达最低 1 点，无法 -1' };
+    }
+    return { eligible: true, reason: null };
+  }
+  if (mode === 'duplicate') {
+    if (!deckVm.canDuplicate) {
+      return { eligible: false, reason: deckVm.duplicateDisabledReason };
+    }
+    const copies = deckVm.cardCopyCounts[`${card.element}:${card.rank}`] ?? 0;
+    if (copies >= deckVm.maxCopiesPerRankElement) {
+      return {
+        eligible: false,
+        reason: `同点同色已达 ${deckVm.maxCopiesPerRankElement} 份上限`,
+      };
+    }
+    return { eligible: true, reason: null };
+  }
+  return { eligible: false, reason: null };
+}
+
+/**
+ * 构建中栏牌组排序、元素与蜡封统计、全部牌组服务（加牌/焚化/染墨/调点/拓印/封蜡）定价与可用态视图模型。
  */
 export function buildDeckOverviewViewModel(
   state: ShopState,
@@ -254,10 +411,13 @@ export function buildDeckOverviewViewModel(
     glaze: 0,
     ink_seal: 0,
   };
+  const cardCopyCounts: Record<string, number> = {};
   let unsealedCount = 0;
 
   for (const card of player.deck) {
     elementCounts[card.element] += 1;
+    const sig = `${card.element}:${card.rank}`;
+    cardCopyCounts[sig] = (cardCopyCounts[sig] ?? 0) + 1;
     if (card.seal === 'none') {
       unsealedCount += 1;
     } else {
@@ -272,6 +432,13 @@ export function buildDeckOverviewViewModel(
     return a.id.localeCompare(b.id);
   });
 
+  const pendingBlockReason =
+    state.pendingCardPack !== null
+      ? '请先处理符牌包'
+      : state.pendingManualPack !== null
+        ? '请先处理秘籍卷轴'
+        : null;
+
   const addCardPrice = getAddCardPrice(state);
   const incineratePrice = getIncineratePrice(state);
   const incinerateMaxPerNight = DECK_SERVICE_PRICING.incineratePerNightLimit;
@@ -281,15 +448,58 @@ export function buildDeckOverviewViewModel(
   );
   const minDeckSize = DECK_SERVICE_PRICING.minDeckSize;
 
-  let incinerateDisabledReason: string | null = null;
-  if (state.pendingCardPack !== null) {
-    incinerateDisabledReason = '请先处理符牌包';
-  } else if (incinerateRemainingThisNight <= 0) {
-    incinerateDisabledReason = `本夜焚化次数已用尽 (0/${incinerateMaxPerNight})`;
-  } else if (player.deck.length <= minDeckSize) {
-    incinerateDisabledReason = `牌组达最低保护下限 (${minDeckSize}张)`;
-  } else if (player.inkDrops < incineratePrice) {
-    incinerateDisabledReason = `墨滴不足（需 ${incineratePrice}）`;
+  let incinerateDisabledReason: string | null = pendingBlockReason;
+  if (!incinerateDisabledReason) {
+    if (incinerateRemainingThisNight <= 0) {
+      incinerateDisabledReason = `本夜焚化次数已用尽 (0/${incinerateMaxPerNight})`;
+    } else if (player.deck.length <= minDeckSize) {
+      incinerateDisabledReason = `牌组达最低保护下限 (${minDeckSize}张)`;
+    } else if (player.inkDrops < incineratePrice) {
+      incinerateDisabledReason = `墨滴不足（需 ${incineratePrice}）`;
+    }
+  }
+
+  const dyePrice = getDyeCardPrice(state);
+  const dyeMaxPerNight = DECK_SERVICE_PRICING.dyePerNightLimit;
+  const dyeRemainingThisNight = Math.max(0, dyeMaxPerNight - state.dyeCountThisNight);
+  let dyeDisabledReason: string | null = pendingBlockReason;
+  if (!dyeDisabledReason) {
+    if (dyeRemainingThisNight <= 0) {
+      dyeDisabledReason = `本夜染墨次数已用尽 (0/${dyeMaxPerNight})`;
+    } else if (player.inkDrops < dyePrice) {
+      dyeDisabledReason = `墨滴不足（需 ${dyePrice}）`;
+    }
+  }
+
+  const tunePrice = getTuneCardRankPrice(state);
+  const tuneMaxPerNight = DECK_SERVICE_PRICING.tunePerNightLimit;
+  const tuneRemainingThisNight = Math.max(0, tuneMaxPerNight - state.tuneCountThisNight);
+  let tuneDisabledReason: string | null = pendingBlockReason;
+  if (!tuneDisabledReason) {
+    if (tuneRemainingThisNight <= 0) {
+      tuneDisabledReason = `本夜调点次数已用尽 (0/${tuneMaxPerNight})`;
+    } else if (player.inkDrops < tunePrice) {
+      tuneDisabledReason = `墨滴不足（需 ${tunePrice}）`;
+    }
+  }
+
+  const duplicatePrice = getDuplicateCardPrice(state);
+  const duplicateMaxPerNight = DECK_SERVICE_PRICING.duplicatePerNightLimit;
+  const duplicateRemainingThisNight = Math.max(
+    0,
+    duplicateMaxPerNight - state.duplicateCountThisNight,
+  );
+  const maxDeckSize = DECK_SERVICE_PRICING.maxDeckSize;
+  const maxCopiesPerRankElement = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
+  let duplicateDisabledReason: string | null = pendingBlockReason;
+  if (!duplicateDisabledReason) {
+    if (duplicateRemainingThisNight <= 0) {
+      duplicateDisabledReason = `本夜拓印次数已用尽 (0/${duplicateMaxPerNight})`;
+    } else if (player.deck.length >= maxDeckSize) {
+      duplicateDisabledReason = `牌组已达上限 (${maxDeckSize}张)`;
+    } else if (player.inkDrops < duplicatePrice) {
+      duplicateDisabledReason = `墨滴不足（需 ${duplicatePrice}）`;
+    }
   }
 
   const sealPrices: Record<ActiveWaxSeal, number> = {
@@ -312,6 +522,24 @@ export function buildDeckOverviewViewModel(
     minDeckSize,
     canIncinerate: incinerateDisabledReason === null,
     incinerateDisabledReason,
+    dyePrice,
+    dyeRemainingThisNight,
+    dyeMaxPerNight,
+    canDye: dyeDisabledReason === null,
+    dyeDisabledReason,
+    tunePrice,
+    tuneRemainingThisNight,
+    tuneMaxPerNight,
+    canTune: tuneDisabledReason === null,
+    tuneDisabledReason,
+    duplicatePrice,
+    duplicateRemainingThisNight,
+    duplicateMaxPerNight,
+    maxDeckSize,
+    maxCopiesPerRankElement,
+    canDuplicate: duplicateDisabledReason === null,
+    duplicateDisabledReason,
+    cardCopyCounts,
     sealPrices,
   };
 }
@@ -450,9 +678,12 @@ export function formatPlayerStatsView(stats: PlayerStats): readonly StatDisplayE
     {
       key: 'drawSpeed',
       label: '摸牌速度',
-      valueText: stats.drawSpeed >= 3 ? `${pct(stats.drawSpeed)} (顶)` : pct(stats.drawSpeed),
+      valueText:
+        stats.drawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
+          ? `${pct(stats.drawSpeed)} (顶)`
+          : pct(stats.drawSpeed),
       tone:
-        stats.drawSpeed >= 3
+        stats.drawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
           ? 'capped'
           : stats.drawSpeed > BASE_PLAYER_STATS.drawSpeed
             ? 'positive'

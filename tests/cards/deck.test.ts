@@ -12,6 +12,7 @@ import {
   DEFAULT_MAX_HAND_SIZE,
   drawCards,
   duplicateCardInDeck,
+  dyeCardElement,
   getActiveDeckSize,
   incinerateCardFromDeck,
   INK_SEAL_BURST_CHIPS,
@@ -19,6 +20,7 @@ import {
   removeCardsFromDeck,
   shuffleCards,
   stepDeckTimers,
+  tuneCardRank,
 } from '../../src/sim/cards';
 import type {
   Card,
@@ -356,7 +358,10 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     const preview1 = engine.preview([0], baseCtx);
     expect(preview1).not.toBeNull();
     expect(preview1!.handType).toBe('high_card');
-    expect(preview1!.finalMult).toBeGreaterThanOrEqual(3);
+    expect(
+      preview1!.steps.some((s) => s.sourceId === 'wick_snapped_string' && s.xMult === 3),
+    ).toBe(true);
+    expect(preview1!.finalMult).toBe(1); // 1 × 3 (断弦) × 0.30 (单张散牌威能) = 0.9 -> 保底 1 倍
     expect(preview1!.shatteredCardIds).toHaveLength(0);
     expect(rng.getState()).toBe(rngStateBeforePreview); // 预览绝不消耗真实 RNG
     expect(port.getHand()).toHaveLength(1);
@@ -593,10 +598,26 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(castOut).not.toBeNull();
     expect(engine.getDiscardPileCount()).toBeGreaterThanOrEqual(1);
 
+    // 3a. 影随防刷爆前置验证：武器普攻暴击（isSpell: false / undefined）绝不触发回影
+    for (let w = 0; w < 20; w++) {
+      const weaponUndef = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 70 + w, enemyId: 1, x: 0, y: 0, amount: 30, crit: true, element: 'shadow' },
+        8,
+        rng,
+      );
+      expect(weaponUndef.returnedCardIds).toEqual([]);
+      const weaponFalse = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 90 + w, enemyId: 1, x: 0, y: 0, amount: 30, crit: true, element: 'shadow', isSpell: false },
+        8,
+        rng,
+      );
+      expect(weaponFalse.returnedCardIds).toEqual([]);
+    }
+
     let shadowReturned = false;
     for (let c = 0; c < 40; c++) {
       const critRes = engine.onCombatEvent(
-        { type: 'damage_dealt', tick: 100 + c, enemyId: 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow' },
+        { type: 'damage_dealt', tick: 120 + c, enemyId: 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
         8,
         rng,
       );
@@ -661,26 +682,27 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
   it('C1 & N1 & N2 & N3：成长层数防清零、preview 局部手牌上限、影随抽牌堆回退与 startNight 起手摸牌', () => {
     const rng = new SeededRng('c1-n1-n2-n3');
 
-    // C1：3 参 onCombatEvent 触发 50 杀令 wick_gleaner 叠到 1 层后，
-    // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 1 计分且绝不回退！
+    // C1：3 参 onCombatEvent 触发 150 杀令 wick_gleaner 叠到 3 层后，
+    // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 3 计分且绝不回退！
+    // （注：单张散牌 handPowerMult = 0.30 且最低保底 1 倍，3 层时 (1 + 3) × 0.30 = 1.2，与过期 0 层保底 1.0 明确区分）
     const c1Engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
     c1Engine.startNight(1, 'lantern_bearer', rng, { openingDrawCount: 4 });
     expect(c1Engine.getHand()).toHaveLength(4); // N3：openingDrawCount = 4
 
     c1Engine.setEquippedWicks([{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }]);
-    for (let k = 1; k <= 50; k++) {
+    for (let k = 1; k <= 150; k++) {
       c1Engine.onCombatEvent(
         { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
         8,
         rng,
       );
     }
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3);
 
     const staleZeroStackCtx: CardCastContext = {
       night: 1,
       inkDrops: 0,
-      killsThisRun: 50,
+      killsThisRun: 150,
       walkerId: 'lantern_bearer',
       wicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }], // 刻意传入过期的 stacks: 0
       manualLevels: createBaseLevels(),
@@ -689,13 +711,13 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
 
     const previewRes = c1Engine.preview([0], staleZeroStackCtx);
     expect(previewRes).not.toBeNull();
-    expect(previewRes!.finalMult).toBe(2); // high_card 基础 1 + 拾遗 1 层 (+1) = 2
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+    expect(previewRes!.finalMult).toBeCloseTo(1.2, 5); // (high_card 基础 1 + 拾遗 3 层) × 0.30 = 1.2
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3);
 
     const castRes = c1Engine.cast([0], staleZeroStackCtx, rng);
     expect(castRes).not.toBeNull();
-    expect(castRes!.finalMult).toBe(2); // 同样按 stacks = 1 计分
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1); // 层数绝不回退清零！
+    expect(castRes!.finalMult).toBeCloseTo(1.2, 5); // 同样按 stacks = 3 计分
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3); // 层数绝不回退清零！
 
     // N3：寒江客 + openingDrawCount: 4 -> 开局摸 4 + 2 霜 = 6 张起手牌
     const frostStart = c1Engine.startNight(2, 'frost_wanderer', rng, { openingDrawCount: 4 });
@@ -775,5 +797,168 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
       frozenTargetCount: 0,
     });
     expect(previewWithHandPlus!.bonusDrawCount).toBe(1);
+  });
+
+  it('M2 牌组雕琢纯函数：dyeCardElement 染色、tuneCardRank 调点、duplicateCardInDeck 保留蜡封且全不可变', () => {
+    const initial = createInitialDeck();
+    const sealed = applySealToCard(initial, 'card_ember_1', 'glaze').deck;
+    const snapBefore = JSON.stringify(sealed);
+
+    // 1. dyeCardElement：合法染色保留点数/ID/蜡封；找不到牌或染同色返回 null
+    const dyed = dyeCardElement(sealed, 'card_ember_1', 'frost');
+    expect(dyed).not.toBeNull();
+    const dyedCard = dyed!.find((c) => c.id === 'card_ember_1')!;
+    expect(dyedCard).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 1,
+      seal: 'glaze',
+    });
+    expect(dyeCardElement(sealed, 'card_ember_1', 'ember')).toBeNull();
+    expect(dyeCardElement(sealed, 'nonexistent_card', 'thunder')).toBeNull();
+
+    // 2. tuneCardRank：+1 / -1 保留元素/ID/蜡封；越界 (1-1=0 / 10+1=11) 或找不着返回 null
+    const tunedUp = tuneCardRank(dyed!, 'card_ember_1', 1);
+    expect(tunedUp).not.toBeNull();
+    expect(tunedUp!.find((c) => c.id === 'card_ember_1')).toEqual({
+      id: 'card_ember_1',
+      element: 'frost',
+      rank: 2,
+      seal: 'glaze',
+    });
+    const tunedBack = tuneCardRank(tunedUp!, 'card_ember_1', -1);
+    expect(tunedBack!.find((c) => c.id === 'card_ember_1')!.rank).toBe(1);
+    expect(tuneCardRank(dyed!, 'card_ember_1', -1)).toBeNull();
+    expect(tuneCardRank(sealed, 'card_ember_10', 1)).toBeNull();
+    expect(tuneCardRank(sealed, 'nonexistent_card', 1)).toBeNull();
+
+    // 3. duplicateCardInDeck：保留原牌元素/点数/蜡封并生成唯一 ID
+    const dup = duplicateCardInDeck(tunedUp!, 'card_ember_1');
+    expect(dup.deck).toHaveLength(tunedUp!.length + 1);
+    expect(dup.duplicatedCard.id).not.toBe('card_ember_1');
+    expect(dup.duplicatedCard.element).toBe('frost');
+    expect(dup.duplicatedCard.rank).toBe(2);
+    expect(dup.duplicatedCard.seal).toBe('glaze');
+
+    // 原牌组严格不可变
+    expect(JSON.stringify(sealed)).toBe(snapBefore);
+  });
+
+  it('eventHooks 防刷爆与跨层去重：影随仅法术暴击 + 同 tick 单次判定 + 2.5s ICD + 满手不燃尽，无面单 tick 上限 2，夜行冲刺溢出不双计红莲', () => {
+    const rng = new SeededRng(20261128);
+    const engine = createCardEngine({
+      deck: createInitialDeck(),
+      rng,
+      wickCatalog: WICKS_BY_ID,
+    });
+    const wicks: WickState[] = [
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ];
+    engine.setEquippedWicks(wicks);
+    engine.startNight(1, 'lantern_bearer', rng);
+    engine.drawCards(3, 8, rng);
+
+    // 1. 武器暴击（isSpell: false / undefined）连打 40 次均绝不回影
+    for (let i = 0; i < 40; i++) {
+      const r1 = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 10 + i, enemyId: i, x: 0, y: 0, amount: 20, crit: true, element: 'shadow', isSpell: false },
+        8,
+        rng,
+      );
+      expect(r1.returnedCardIds).toEqual([]);
+      const r2 = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 60 + i, enemyId: i, x: 0, y: 0, amount: 20, crit: true, element: 'shadow' },
+        8,
+        rng,
+      );
+      expect(r2.returnedCardIds).toEqual([]);
+    }
+
+    // 2. 同 tick 连发 30 次法术暴击：影随至多判定 1 次（至多回 1 张），无面至多累计 2 次（绝不 +2 层）
+    let sameTickReturned = 0;
+    let latestWicks: readonly WickState[] = engine.getEquippedWicks();
+    for (let i = 0; i < 30; i++) {
+      const res = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 500, enemyId: i, x: 0, y: 0, amount: 90, crit: true, element: 'shadow', isSpell: true },
+        8,
+        rng,
+      );
+      sameTickReturned += res.returnedCardIds.length;
+      latestWicks = res.updatedWickStacks;
+    }
+    expect(sameTickReturned).toBeLessThanOrEqual(1);
+    expect(latestWicks[1]!.stacks).toBe(0); // 同 tick 仅计 2 次，远未到 12 次门槛
+
+    // 若 tick=500 未命中，继续用不同 tick 触发一次成功回影，然后验证 2.5s ICD 内绝不再触发，推进 2.5s 后恢复
+    let triggerTick = 500;
+    if (sameTickReturned === 0) {
+      for (let t = 501; t < 560; t++) {
+        const res = engine.onCombatEvent(
+          { type: 'damage_dealt', tick: t, enemyId: 1, x: 0, y: 0, amount: 90, crit: true, element: 'shadow', isSpell: true },
+          8,
+          rng,
+        );
+        if (res.returnedCardIds.length === 1) {
+          triggerTick = t;
+          break;
+        }
+      }
+    }
+    // ICD 期内（已过 1.0s < 2.5s）即使再连发 30 个不同 tick 的法术暴击，回影必为 0
+    engine.tick(1.0, 0.01, 8, rng);
+    for (let k = 1; k <= 30; k++) {
+      const blocked = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: triggerTick + k, enemyId: 1, x: 0, y: 0, amount: 90, crit: true, element: 'shadow', isSpell: true },
+        8,
+        rng,
+      );
+      expect(blocked.returnedCardIds).toEqual([]);
+    }
+    // 再推进 1.5s（总计 2.5s）ICD 解除，可再次触发回影
+    engine.tick(1.5, 0.01, 8, rng);
+    let recovered = false;
+    for (let k = 1; k <= 40; k++) {
+      const afterCd = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: triggerTick + 100 + k, enemyId: 1, x: 0, y: 0, amount: 90, crit: true, element: 'shadow', isSpell: true },
+        8,
+        rng,
+      );
+      if (afterCd.returnedCardIds.length === 1) {
+        recovered = true;
+        break;
+      }
+    }
+    expect(recovered).toBe(true);
+
+    // 3. 满手 8/8 时影随跳过且绝不顶爆燃尽；随后满手冲刺溢出 1 张并转发同 tick card_burned_out，红莲层数精确为 1（绝不双计为 2）
+    engine.tick(3.0, 0.01, 8, rng);
+    const needToFill = Math.max(0, 8 - engine.getHand().length);
+    if (needToFill > 0) {
+      engine.drawCards(needToFill, 8, rng);
+    }
+    expect(engine.getHand().length).toBe(8);
+    const fullHandCrit = engine.onCombatEvent(
+      { type: 'damage_dealt', tick: 900, enemyId: 1, x: 0, y: 0, amount: 90, crit: true, element: 'shadow', isSpell: true },
+      8,
+      rng,
+    );
+    expect(fullHandCrit.returnedCardIds).toEqual([]);
+    expect(fullHandCrit.burnedOut).toEqual([]);
+
+    const lotusBefore = engine.getEquippedWicks()[3]!.stacks;
+    const dashRes = engine.onCombatEvent({ type: 'player_dashed', tick: 950, x: 0, y: 0, dirX: 1, dirY: 0 }, 8, rng);
+    expect(dashRes.burnedOut).toHaveLength(1);
+    expect(dashRes.updatedWickStacks[3]!.stacks).toBe(lotusBefore + 1);
+
+    // 模拟 CombatSim 同 tick 二次转发 card_burned_out
+    const forwardedBurn = engine.onCombatEvent(
+      { type: 'card_burned_out', tick: 950, card: dashRes.burnedOut[0]! },
+      8,
+      rng,
+    );
+    expect(forwardedBurn.updatedWickStacks[3]!.stacks).toBe(lotusBefore + 1);
   });
 });

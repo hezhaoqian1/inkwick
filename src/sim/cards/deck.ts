@@ -602,3 +602,57 @@ export function removeCardsFromDeck(
   const removeSet = new Set(cardIds);
   return deck.filter((c) => !removeSet.has(c.id));
 }
+
+/**
+ * 染色：将牌组中指定牌的元素改为 targetElement（保留点数、ID 与蜡封）。
+ * 若找不到指定牌或该牌已是 targetElement，返回 null。
+ */
+export function dyeCardElement(
+  deck: readonly Card[],
+  cardId: string,
+  targetElement: ElementType,
+): readonly Card[] | null {
+  const idx = deck.findIndex((c) => c.id === cardId);
+  if (idx === -1) {
+    return null;
+  }
+  const original = deck[idx]!;
+  if (original.element === targetElement) {
+    return null;
+  }
+  const nextDeck = deck.slice();
+  nextDeck[idx] = {
+    ...original,
+    element: targetElement,
+  };
+  return nextDeck;
+}
+
+/**
+ * 调点：将牌组中指定牌的点数微调 +1 或 -1（严格限制在 1..10，保留元素、ID 与蜡封）。
+ * 若找不到指定牌或调整后越出 1..10，返回 null。
+ */
+export function tuneCardRank(
+  deck: readonly Card[],
+  cardId: string,
+  delta: 1 | -1,
+): readonly Card[] | null {
+  if (delta !== 1 && delta !== -1) {
+    return null;
+  }
+  const idx = deck.findIndex((c) => c.id === cardId);
+  if (idx === -1) {
+    return null;
+  }
+  const original = deck[idx]!;
+  const nextRank = original.rank + delta;
+  if (!Number.isInteger(nextRank) || nextRank < 1 || nextRank > 10) {
+    return null;
+  }
+  const nextDeck = deck.slice();
+  nextDeck[idx] = {
+    ...original,
+    rank: nextRank,
+  };
+  return nextDeck;
+}
