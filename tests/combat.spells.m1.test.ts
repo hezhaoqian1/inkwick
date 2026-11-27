@@ -18,7 +18,8 @@ import {
   ReplayRecorder,
   serializeReplay,
 } from '../src/sim/core';
-import { CombatSim } from '../src/sim/combat';
+import { DEFAULT_DRAW_INTERVAL } from '../src/sim/cards';
+import { CombatSim, MAX_EFFECTIVE_DRAW_SPEED } from '../src/sim/combat';
 import { KiteBotPolicy, selectOptimalCastIndices } from '../tools/sim/bot';
 
 const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
@@ -181,8 +182,8 @@ function woundPlayer(sim: CombatSim, hits = 4): void {
 }
 
 describe('M1.1 Hand Draw, drawSpeed Scaling & Burnout', () => {
-  it('draws 4 starting cards on Night 1, scales periodic auto-draw with drawSpeed, and burns oldest card at handLimit', () => {
-    // 1) Initial draw of 4 cards on Night 1 start
+  it('draws 5 starting cards on Night 1, scales periodic auto-draw with drawSpeed (capped at 2.0), and burns oldest card at handLimit', () => {
+    // 1) Initial draw of 5 cards on Night 1 start (aligned with BALANCE.md §9.2 / 5bc6ee8)
     const simBase = new CombatSim({
       seed: 'm1-draw-base',
       startingWeapons: [],
@@ -192,13 +193,13 @@ describe('M1.1 Hand Draw, drawSpeed Scaling & Burnout', () => {
     const initDrawn = initEvents.filter((e) => e.type === 'card_drawn');
 
     const initCards = simBase.getCardState();
-    expect(initCards.hand).toHaveLength(4);
-    expect(initCards.drawPileCount).toBe(36);
+    expect(initCards.hand).toHaveLength(5);
+    expect(initCards.drawPileCount).toBe(35);
     expect(initCards.discardPileCount).toBe(0);
     expect(initCards.castCooldownRemaining).toBe(0);
     expect(initCards.castsThisNight).toBe(0);
     expect(initCards.castsThisRun).toBe(0);
-    expect(initDrawn).toHaveLength(4);
+    expect(initDrawn).toHaveLength(5);
 
     // 2) Auto-draw scales with stats.drawSpeed (2.0 draws twice as fast as 1.0 over 300 ticks = 5s)
     const simFast = new CombatSim({
@@ -208,8 +209,8 @@ describe('M1.1 Hand Draw, drawSpeed Scaling & Burnout', () => {
     });
     simFast.events.drain();
 
-    // Base draw interval is 2.5s (150 ticks) at drawSpeed=1.0 -> 2 draws in 300 ticks
-    // At drawSpeed=2.0 -> 1.25s (75 ticks) -> 4 draws in 300 ticks
+    // Base draw interval is 2.2s (132 ticks) at drawSpeed=1.0 -> 2 draws in 300 ticks (ticks 132, 264)
+    // At drawSpeed=2.0 -> 1.1s (66 ticks) -> 4 draws in 300 ticks (ticks 66, 132, 198, 264)
     let baseDraws = 0;
     let fastDraws = 0;
     let sawMidProgress = false;
@@ -232,10 +233,11 @@ describe('M1.1 Hand Draw, drawSpeed Scaling & Burnout', () => {
     expect(sawMidProgress).toBe(true);
     expect(baseDraws).toBe(2);
     expect(fastDraws).toBe(4);
-    expect(simBase.getCardState().hand).toHaveLength(6);
-    expect(simFast.getCardState().hand).toHaveLength(8);
+    expect(simBase.getCardState().hand).toHaveLength(7);
+    expect(simFast.getCardState().hand).toHaveLength(9);
 
-    // 3) Hand-full burnout emits card_burned_out for the oldest card and caps hand at handLimit
+    // 3) Hand-full burnout respects MAX_EFFECTIVE_DRAW_SPEED (2.0 -> 66 ticks) and burns oldest card
+    expect(MAX_EFFECTIVE_DRAW_SPEED).toBe(2.0);
     const simBurn = new CombatSim({
       seed: 'm1-burnout',
       startingWeapons: [],
@@ -243,18 +245,21 @@ describe('M1.1 Hand Draw, drawSpeed Scaling & Burnout', () => {
     });
     simBurn.events.drain();
     const oldestCardId = simBurn.getCardState().hand[0].id;
-    expect(simBurn.getCardState().hand).toHaveLength(4);
+    expect(simBurn.getCardState().hand).toHaveLength(5);
 
-    // At drawSpeed=4.0, draw interval is 0.625s (~37.5 ticks):
-    // 1st draw fills hand 4 -> 5; 2nd draw burns hand[0] (oldestCardId) and draws a new card
-    const burnEvents: SimEvent[] = [];
-    for (let t = 0; t < 90; t++) {
+    // Even with drawSpeed=4.0, effective drawSpeed is capped at 2.0 (2.2s / 2.0 = 1.1s = 66 ticks):
+    // Opening hand is already 5/5 full; ticks 1..65 produce 0 burnout, and tick 66 burns hand[0].
+    const preBurnEvents: SimEvent[] = [];
+    for (let t = 0; t < 65; t++) {
       simBurn.step(IDLE);
-      burnEvents.push(...simBurn.events.drain());
+      preBurnEvents.push(...simBurn.events.drain());
     }
+    expect(preBurnEvents.filter((e) => e.type === 'card_burned_out')).toHaveLength(0);
 
+    simBurn.step(IDLE); // Tick 66: first auto-draw triggers burnout
+    const burnEvents = simBurn.events.drain();
     const burnedOut = burnEvents.filter((e) => e.type === 'card_burned_out');
-    expect(burnedOut.length).toBeGreaterThanOrEqual(1);
+    expect(burnedOut).toHaveLength(1);
     expect(burnedOut[0].card.id).toBe(oldestCardId);
     expect(simBurn.getCardState().hand).toHaveLength(5);
     expect(simBurn.getCardState().hand.some((c) => c.id === oldestCardId)).toBe(false);
@@ -356,7 +361,7 @@ describe('M1.1 Cast Mechanics, Cooldown, Economy, Single-Owner Bonus Draw & isSp
   });
 
   it('resolves clutch cast on an 8/8 full hand BEFORE same-tick auto-draw, casting intended cards and avoiding card 0 burnout', () => {
-    const drawSpeed = 2.0; // 1.25s = 75 ticks per draw
+    const drawSpeed = 2.0; // 2.2s / 2.0 = 1.1s = 66 ticks per draw
     const sim = new CombatSim({
       seed: 'm1-clutch-cast-no-burnout',
       startingWeapons: [],
@@ -364,7 +369,7 @@ describe('M1.1 Cast Mechanics, Cooldown, Economy, Single-Owner Bonus Draw & isSp
     });
     sim.events.drain();
 
-    // Advance until hand reaches full 8/8 (4 starting + 4 auto-draws = 300 ticks)
+    // Advance until hand reaches full 8/8 (5 starting + 3 auto-draws = 198 ticks)
     let guard = 0;
     while (sim.getCardState().hand.length < 8 && guard < 400) {
       sim.step(IDLE);
@@ -373,8 +378,8 @@ describe('M1.1 Cast Mechanics, Cooldown, Economy, Single-Owner Bonus Draw & isSp
     }
     expect(sim.getCardState().hand).toHaveLength(8);
 
-    // Advance to the exact tick immediately BEFORE the next auto-draw (74/75 progress)
-    const progressPerTick = (FIXED_DT * drawSpeed) / 2.5;
+    // Advance to the exact tick immediately BEFORE the next auto-draw (65/66 progress)
+    const progressPerTick = (FIXED_DT * drawSpeed) / DEFAULT_DRAW_INTERVAL;
     let waitGuard = 0;
     while (1 - sim.getCardState().drawProgress > progressPerTick * 1.5 && waitGuard < 100) {
       sim.step(IDLE);

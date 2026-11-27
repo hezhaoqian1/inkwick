@@ -5,12 +5,16 @@ import { ArenaRenderer, DebugOverlay } from '../render';
 import {
   MAX_CAST_CARDS,
   MAX_NIGHTS,
+  MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
   type GamePhase,
   type InputFrame,
+  type WeaponId,
+  type WeaponInstance,
+  type WeaponTier,
   type WickState,
 } from '../sim/contracts';
-import { CombatSim } from '../sim/combat';
+import { CombatSim, WEAPON_DEFS } from '../sim/combat';
 import {
   FixedStepClock,
   parseReplay,
@@ -97,10 +101,17 @@ const PHASE_LOCKOUT_SEC = 0.45;
 function readUrlParams(): {
   seed: string;
   debug: boolean;
+  night?: number;
+  startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
 } {
   if (typeof window === 'undefined' || !window.location) {
-    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
+    return {
+      seed: DEFAULT_SEED,
+      debug: false,
+      startingWeapons: [],
+      startingWicks: [],
+    };
   }
   try {
     const params = new URLSearchParams(window.location.search);
@@ -108,6 +119,33 @@ function readUrlParams(): {
     const seed = rawSeed && rawSeed.length > 0 ? rawSeed : DEFAULT_SEED;
     const rawDebug = params.get('debug')?.trim().toLowerCase();
     const debug = rawDebug === '1' || rawDebug === 'true';
+
+    let night: number | undefined;
+    const rawNight = params.get('night')?.trim();
+    if (rawNight && rawNight.length > 0) {
+      const parsed = Math.floor(Number(rawNight));
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        night = Math.min(MAX_NIGHTS, parsed);
+      }
+    }
+
+    const startingWeapons: WeaponInstance[] = [];
+    const rawWeapons = params.get('weapons')?.trim();
+    if (rawWeapons) {
+      const tokens = rawWeapons
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (let i = 0; i < tokens.length && startingWeapons.length < MAX_WEAPON_SLOTS; i++) {
+        const [rawId, rawTier] = tokens[i].split(':');
+        const id = rawId.trim() as WeaponId;
+        if (!(id in WEAPON_DEFS)) continue;
+        const parsedTier = rawTier ? Math.floor(Number(rawTier)) : 1;
+        const tier: WeaponTier =
+          parsedTier === 2 || parsedTier === 3 || parsedTier === 4 ? parsedTier : 1;
+        startingWeapons.push({ id, tier, cooldownRemaining: 0 });
+      }
+    }
 
     const startingWicks: WickState[] = [];
     const rawWicks = params.get('wicks')?.trim();
@@ -128,9 +166,20 @@ function readUrlParams(): {
       }
     }
 
-    return { seed, debug, startingWicks };
+    return {
+      seed,
+      debug,
+      ...(night !== undefined ? { night } : {}),
+      startingWeapons,
+      startingWicks,
+    };
   } catch {
-    return { seed: DEFAULT_SEED, debug: false, startingWicks: [] };
+    return {
+      seed: DEFAULT_SEED,
+      debug: false,
+      startingWeapons: [],
+      startingWicks: [],
+    };
   }
 }
 
@@ -292,10 +341,12 @@ export class ArenaScene extends Phaser.Scene {
     this.expectedReplayHash = null;
     this.replayStatus = '';
 
-    const { seed, debug, startingWicks } = readUrlParams();
+    const { seed, debug, night, startingWeapons, startingWicks } = readUrlParams();
     this.currentSeed = seed;
     this.sim = new CombatSim({
       seed,
+      ...(night !== undefined ? { night } : {}),
+      ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
     });
     this.clock = new FixedStepClock();
@@ -600,16 +651,21 @@ export class ArenaScene extends Phaser.Scene {
     });
   }
 
-  private getAboveHandScoreAnchor(): { x: number; y: number } {
-    if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
-      return {
-        x: window.innerWidth * 0.5,
-        y: Math.max(210, window.innerHeight - 195),
-      };
+  /** Project player's world coordinates (p.x, p.y) via cameras.main to viewport pixels for ScoreAnimationUI. */
+  private getPlayerScreenPoint(): { x: number; y: number } | undefined {
+    const cam = this.cameras?.main;
+    const canvas = this.game?.canvas;
+    if (!cam || !canvas) return undefined;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || cam.width <= 0 || cam.height <= 0) {
+      return undefined;
     }
+    const p = this.sim.getSnapshot().player;
+    const gameX = (p.x - cam.scrollX) * cam.zoom;
+    const gameY = (p.y - cam.scrollY) * cam.zoom;
     return {
-      x: this.scale.width * 0.5,
-      y: Math.max(210, this.scale.height - 195),
+      x: rect.left + (gameX / cam.width) * rect.width,
+      y: rect.top + (gameY / cam.height) * rect.height,
     };
   }
 
@@ -786,6 +842,7 @@ export class ArenaScene extends Phaser.Scene {
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.audio.resetTransient();
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(nextSnap);
   }
@@ -973,6 +1030,7 @@ export class ArenaScene extends Phaser.Scene {
     const snap = this.sim.getSnapshot();
     this.lastObservedPhase = snap.phase;
     this.arenaRenderer.resetTransientVfx(snap.player.x, snap.player.y);
+    this.audio.resetTransient();
     this.arenaRenderer.setReplayMode(true, 0, recording.totalTicks);
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(snap);
@@ -1073,6 +1131,7 @@ export class ArenaScene extends Phaser.Scene {
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.audio.resetTransient();
     this.drainAndDispatchEvents();
     this.syncCombatOverlay(nextSnap);
   }
@@ -1134,6 +1193,8 @@ export class ArenaScene extends Phaser.Scene {
 
   private drainAndDispatchEvents(): void {
     const events = this.sim.events.drain();
+    const snap = this.sim.getSnapshot();
+    this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return;
 
     this.arenaRenderer.onSimEvents(events);
@@ -1143,8 +1204,11 @@ export class ArenaScene extends Phaser.Scene {
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         if (ev.type === 'spell_cast') {
+          const playerPt = this.getPlayerScreenPoint();
           this.combatOverlay.playScoreBreakdown(ev.breakdown, {
-            anchor: this.getAboveHandScoreAnchor(),
+            anchor: playerPt,
+            floatingAnchor: playerPt,
+            placement: 'above-hand',
             callbacks: {
               onStepTick: (_frame, idx) => {
                 this.audio.playScoreStep(idx);

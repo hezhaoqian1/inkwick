@@ -11,6 +11,7 @@ import {
   type FusionType,
   type HandType,
   type WalkerId,
+  type WeaponId,
 } from '../../src/sim/contracts';
 import { SeededRng, SimEventBus } from '../../src/sim/core';
 import {
@@ -39,6 +40,17 @@ export const ALL_FUSION_TYPES: readonly FusionType[] = [
   'thunder_shadow',
 ] as const;
 
+export const ALL_WEAPON_IDS: readonly WeaponId[] = [
+  'brush_edge',
+  'talisman_dart',
+  'lantern_flame',
+  'ink_bolt',
+  'bronze_bell',
+  'paper_umbrella',
+  'abacus_bead',
+  'incense_burner',
+] as const;
+
 export interface SimRunnerConfig {
   runs: number;
   nights: number;
@@ -62,6 +74,8 @@ export interface PolicySummary {
   avgInkSpent: number;
   avgWicksAcquired: number;
   avgShopPurchases: number;
+  avgWeaponsEquipped: number;
+  avgWeaponMerges: number;
   avgFinalHp: number;
   avgDashes: number;
   totalCasts: number;
@@ -93,6 +107,10 @@ export interface PolicySummary {
   handTypeCounts: Record<HandType, number>;
   /** Distribution of primary elements (non-fusion casts) and fusions cast (sum === totalCasts). */
   elementCounts: Record<CastElementKey, number>;
+  /** Shop purchase counts per weapon ID across all runs (for M1.2/M3 pick-rate analysis). */
+  weaponPickCounts: Record<WeaponId, number>;
+  /** Combat `weapon_fired` counts per weapon ID across all runs. */
+  weaponFireCounts: Record<WeaponId, number>;
   msPerRun: number;
   totalRuntimeMs: number;
   nightSurvivalPct: number[];
@@ -139,6 +157,19 @@ function createEmptyElementCounts(): Record<CastElementKey, number> {
   };
 }
 
+function createEmptyWeaponCounts(): Record<WeaponId, number> {
+  return {
+    brush_edge: 0,
+    talisman_dart: 0,
+    lantern_flame: 0,
+    ink_bolt: 0,
+    bronze_bell: 0,
+    paper_umbrella: 0,
+    abacus_bead: 0,
+    incense_burner: 0,
+  };
+}
+
 /**
  * Execute `runs` deterministic headless runs for a single BotPolicy using streaming O(1)
  * aggregation (zero per-tick logs or historical snapshots retained in memory).
@@ -154,6 +185,8 @@ export function runPolicySimulation(
   const nightSurvivalCounts = new Uint32Array(nights);
   const handTypeCounts = createEmptyHandTypeCounts();
   const elementCounts = createEmptyElementCounts();
+  const weaponPickCounts = createEmptyWeaponCounts();
+  const weaponFireCounts = createEmptyWeaponCounts();
 
   let wins = 0;
   let sumSurvivalNight = 0;
@@ -162,6 +195,8 @@ export function runPolicySimulation(
   let sumInkSpent = 0;
   let sumWicksAcquired = 0;
   let sumShopPurchases = 0;
+  let sumWeaponsEquipped = 0;
+  let sumWeaponMerges = 0;
   let sumFinalHp = 0;
   let sumDashes = 0;
   let totalCasts = 0;
@@ -203,10 +238,13 @@ export function runPolicySimulation(
       lastCastTickInNight = -1;
     };
 
-    // Shared event bus captures opening 4-card draw, auto-draws, burnouts, dashes, damage & casts with zero allocations
+    // Shared event bus captures opening 4-card draw, auto-draws, burnouts, dashes, weapon fires, damage & casts with zero allocations
     const bus = new SimEventBus();
     bus.on('player_dashed', () => {
       dashesUsed += 1;
+    });
+    bus.on('weapon_fired', (ev) => {
+      weaponFireCounts[ev.weaponId] += 1;
     });
     bus.on('damage_dealt', (ev) => {
       damageInRun += ev.amount;
@@ -301,6 +339,7 @@ export function runPolicySimulation(
       killsInRun = finalSnap.killsThisRun;
       finalInkInRun = finalSnap.inkDrops;
       finalHpInRun = finalSnap.player.hp;
+      sumWeaponsEquipped += finalSnap.player.weapons.length;
       if (finalSnap.phase === 'defeat') defeated = true;
     } else {
       // Between-night ShopEngine loop carrying purchased wicks, weapons, stats, manuals & deck forward
@@ -312,6 +351,7 @@ export function runPolicySimulation(
       let inkSpentInRun = 0;
       let wicksAcquiredInRun = 0;
       let shopPurchasesInRun = 0;
+      let weaponMergesInRun = 0;
 
       for (let nightNum = 1; nightNum <= nights; nightNum++) {
         const nightSeed = nightNum === 1 ? seed : `${seed}-n${nightNum}`;
@@ -382,18 +422,23 @@ export function runPolicySimulation(
             inkDrops: preInterestInk + interest,
           };
 
-          const shopRes = runGreedyNightShop(nightNum, shopPlayer, policy.name, shopRng);
-          shopPlayer = shopRes.player;
-          inkSpentInRun += shopRes.inkSpent;
-          wicksAcquiredInRun += shopRes.wicksAcquired;
-          shopPurchasesInRun +=
-            shopRes.wicksAcquired +
-            shopRes.weaponsBought +
-            shopRes.itemsBought +
-            shopRes.manualsBought +
-            shopRes.cardsAdded;
-
-          if (snap.phase === 'victory') {
+          // Only enter night shop when phase === 'shop' (never run an extra shop pass after Night 20 victory)
+          if (snap.phase === 'shop') {
+            const shopRes = runGreedyNightShop(nightNum, shopPlayer, policy.name, shopRng);
+            shopPlayer = shopRes.player;
+            inkSpentInRun += shopRes.inkSpent;
+            wicksAcquiredInRun += shopRes.wicksAcquired;
+            weaponMergesInRun += shopRes.weaponMerges;
+            for (let w = 0; w < shopRes.weaponsPurchasedIds.length; w++) {
+              weaponPickCounts[shopRes.weaponsPurchasedIds[w]] += 1;
+            }
+            shopPurchasesInRun +=
+              shopRes.wicksAcquired +
+              shopRes.weaponsBought +
+              shopRes.itemsBought +
+              shopRes.manualsBought +
+              shopRes.cardsAdded;
+          } else {
             break;
           }
         } else {
@@ -411,6 +456,8 @@ export function runPolicySimulation(
       sumInkSpent += inkSpentInRun;
       sumWicksAcquired += wicksAcquiredInRun;
       sumShopPurchases += shopPurchasesInRun;
+      sumWeaponsEquipped += shopPlayer.weapons.length;
+      sumWeaponMerges += weaponMergesInRun;
     }
 
     const survivedAll = nightsCleared >= nights && !defeated;
@@ -463,6 +510,8 @@ export function runPolicySimulation(
     avgInkSpent: sumInkSpent / denom,
     avgWicksAcquired: sumWicksAcquired / denom,
     avgShopPurchases: sumShopPurchases / denom,
+    avgWeaponsEquipped: sumWeaponsEquipped / denom,
+    avgWeaponMerges: sumWeaponMerges / denom,
     avgFinalHp: sumFinalHp / denom,
     avgDashes: sumDashes / denom,
     totalCasts,
@@ -483,6 +532,8 @@ export function runPolicySimulation(
     avgInterCastSec,
     handTypeCounts,
     elementCounts,
+    weaponPickCounts,
+    weaponFireCounts,
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
     nightSurvivalPct,
@@ -621,6 +672,27 @@ export function formatSummaryTable(
   lines.push('Spell Element & Fusion Distribution:');
   for (const s of summaries) {
     lines.push(`  ${s.policy.padEnd(10)} ${formatElementDistribution(s)}`);
+  }
+
+  if (config.shop) {
+    lines.push('');
+    lines.push('Weapon Shop Picks & Merges:');
+    for (const s of summaries) {
+      let totalPicks = 0;
+      for (const wid of ALL_WEAPON_IDS) {
+        totalPicks += s.weaponPickCounts[wid];
+      }
+      const picksText =
+        totalPicks > 0
+          ? ALL_WEAPON_IDS.filter((wid) => s.weaponPickCounts[wid] > 0)
+              .sort((a, b) => s.weaponPickCounts[b] - s.weaponPickCounts[a])
+              .map((wid) => `${wid}:${s.weaponPickCounts[wid]}`)
+              .join(' ')
+          : '(none)';
+      lines.push(
+        `  ${s.policy.padEnd(10)} slots:${s.avgWeaponsEquipped.toFixed(1)} merges:${s.avgWeaponMerges.toFixed(2)}/run | ${picksText}`,
+      );
+    }
   }
 
   if (config.nights > 1) {

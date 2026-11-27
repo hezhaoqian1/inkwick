@@ -1,5 +1,8 @@
-import type { ScoreBreakdown, SimEvent } from '../sim/contracts';
+import type { ScoreBreakdown, SimEvent, WeaponId } from '../sim/contracts';
+import type { ShockwaveEffect } from '../sim/combat';
 import { SeededRng } from '../sim/core';
+
+const MAX_CONCURRENT_VOICES = 14;
 
 /** Chinese pentatonic scale (D major pentatonic across 2 octaves) for rising chimes. */
 const PENTATONIC_HZ: readonly number[] = [
@@ -27,11 +30,23 @@ export class SynthAudio {
   private unavailable = false;
   private externalScoreAudio = false;
 
-  // Rate limiting (in AudioContext seconds) to keep dense crowds crisp
+  // Rate limiting & voice-budget tracking (in AudioContext seconds) to keep dense crowds crisp
+  private readonly voiceEndTimes: number[] = [];
+  private readonly seenShockwaveIds = new Set<number>();
+  private readonly activeShockwaveIds = new Set<number>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
   private lastKillAt = -1;
   private lastPickupAt = -1;
+  private lastDartAt = -1;
+  private lastFlameAt = -1;
+  private lastBoltAt = -1;
+  private lastBellAt = -1;
+  private lastParryAt = -1;
+  private lastBeadAt = -1;
+  private lastIncenseAt = -1;
+  private lastGongAt = -1;
+  private lastBlastAt = -1;
   private autoPickupStreak = 0;
 
   /**
@@ -77,18 +92,18 @@ export class SynthAudio {
     let sawHit = false;
     let sawCrit = false;
     let sawKill = false;
-    let sawSlash = false;
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
     let pickupCount = 0;
     let spellCastBreakdown: ScoreBreakdown | null = null;
+    const firedWeapons = new Set<WeaponId>();
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
         case 'weapon_fired':
-          sawSlash = true;
+          firedWeapons.add(ev.weaponId);
           break;
         case 'damage_dealt':
           sawHit = true;
@@ -118,7 +133,34 @@ export class SynthAudio {
     }
 
     if (sawDash) this.playDash();
-    if (sawSlash) this.playBrushSlash();
+    for (const wId of firedWeapons) {
+      switch (wId) {
+        case 'brush_edge':
+          this.playBrushSlash();
+          break;
+        case 'talisman_dart':
+          this.playTalismanDart();
+          break;
+        case 'lantern_flame':
+          this.playLanternFlame();
+          break;
+        case 'ink_bolt':
+          this.playInkBolt();
+          break;
+        case 'bronze_bell':
+          this.playBronzeBell();
+          break;
+        case 'paper_umbrella':
+          this.playUmbrellaParry();
+          break;
+        case 'abacus_bead':
+          this.playAbacusBead();
+          break;
+        case 'incense_burner':
+          this.playIncenseDrop();
+          break;
+      }
+    }
     if (sawHit) this.playHit(sawCrit);
     if (sawKill) this.playEnemyKill();
     if (pickupCount > 0) this.playInkPickup();
@@ -129,6 +171,40 @@ export class SynthAudio {
     }
   }
 
+  /** Trigger enemy mechanism cues (watchman gong, heavy blasts) once per newly spawned shockwave. */
+  handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
+    this.activeShockwaveIds.clear();
+    let sawGong = false;
+    let sawBlast = false;
+
+    for (let i = 0; i < shockwaves.length; i++) {
+      const sw = shockwaves[i];
+      this.activeShockwaveIds.add(sw.id);
+      if (this.seenShockwaveIds.has(sw.id)) continue;
+      this.seenShockwaveIds.add(sw.id);
+
+      if (sw.kind === 'gong_pulse') {
+        sawGong = true;
+      } else if (sw.kind === 'lantern_blast' || sw.kind === 'inkstone_slam') {
+        sawBlast = true;
+      }
+    }
+
+    for (const id of this.seenShockwaveIds) {
+      if (!this.activeShockwaveIds.has(id)) {
+        this.seenShockwaveIds.delete(id);
+      }
+    }
+
+    if (sawGong) this.playWatchmanGong();
+    if (sawBlast) this.playHeavyBlast();
+  }
+
+  resetTransient(): void {
+    this.seenShockwaveIds.clear();
+    this.activeShockwaveIds.clear();
+  }
+
   /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
   playBrushSlash(): void {
     const ctx = this.getReadyContext();
@@ -136,6 +212,7 @@ export class SynthAudio {
 
     const now = ctx.currentTime;
     if (now - this.lastSlashAt < 0.045) return;
+    if (!this.reserveVoice(now, 0.16)) return;
     this.lastSlashAt = now;
 
     const src = ctx.createBufferSource();
@@ -167,6 +244,7 @@ export class SynthAudio {
 
     const now = ctx.currentTime;
     if (!crit && now - this.lastHitAt < 0.032) return;
+    if (!this.reserveVoice(now, crit ? 0.19 : 0.09, crit)) return;
     this.lastHitAt = now;
 
     // Punchy low ink-impact body
@@ -225,6 +303,7 @@ export class SynthAudio {
 
     const now = ctx.currentTime;
     if (now - this.lastKillAt < 0.035) return;
+    if (!this.reserveVoice(now, 0.12)) return;
     this.lastKillAt = now;
 
     // Liquid bubble pop
@@ -571,6 +650,297 @@ export class SynthAudio {
     }
   }
 
+  /** Crisp high-pass paper-snap flick for Talisman Dart (符镖). */
+  playTalismanDart(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    if (now - this.lastDartAt < 0.055) return;
+    if (!this.reserveVoice(now, 0.08)) return;
+    this.lastDartAt = now;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(2200, now);
+    filter.frequency.exponentialRampToValueAtTime(950, now + 0.065);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now, 0.05, 0.08);
+    src.stop(now + 0.085);
+  }
+
+  /** Warm soft ember whoosh bloom for Lantern Flame (灯火). */
+  playLanternFlame(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    if (now - this.lastFlameAt < 0.08) return;
+    if (!this.reserveVoice(now, 0.18)) return;
+    this.lastFlameAt = now;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.4, now);
+    filter.frequency.setValueAtTime(520, now);
+    filter.frequency.exponentialRampToValueAtTime(210, now + 0.16);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.19, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now, 0.18, 0.18);
+    src.stop(now + 0.19);
+  }
+
+  /** Piercing calligraphy ink-needle zip for Ink Bolt (墨弹). */
+  playInkBolt(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBoltAt < 0.06) return;
+    if (!this.reserveVoice(now, 0.1)) return;
+    this.lastBoltAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(760, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.085);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.007);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Clear resonant high bronze-bell shimmer for Bronze Bell (铜铃). */
+  playBronzeBell(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBellAt < 0.14) return;
+    if (!this.reserveVoice(now, 0.55, true)) return;
+    this.lastBellAt = now;
+
+    const partials = [
+      { freq: 587.33, amp: 0.17, decay: 0.52 },
+      { freq: 590.8, amp: 0.12, decay: 0.46 },
+      { freq: 1174.66, amp: 0.075, decay: 0.34 },
+      { freq: 1760.0, amp: 0.04, decay: 0.22 },
+    ];
+    for (let i = 0; i < partials.length; i++) {
+      const p = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.freq, now);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(p.amp, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.decay);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + p.decay + 0.03);
+    }
+  }
+
+  /** Bright crisp metallic/bamboo deflect "ding!" when Paper Umbrella (纸伞) parries a bullet. */
+  playUmbrellaParry(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastParryAt < 0.05) return;
+    if (!this.reserveVoice(now, 0.22, true)) return;
+    this.lastParryAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, now);
+    osc.frequency.exponentialRampToValueAtTime(1567.98, now + 0.035);
+
+    const overtone = ctx.createOscillator();
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(2093.0, now);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.2, now + 0.005);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, now);
+    g2.gain.linearRampToValueAtTime(0.07, now + 0.005);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    osc.connect(g1);
+    overtone.connect(g2);
+    g1.connect(this.masterGain);
+    g2.connect(this.masterGain);
+    osc.start(now);
+    overtone.start(now);
+    osc.stop(now + 0.22);
+    overtone.stop(now + 0.13);
+  }
+
+  /** Crisp hardwood-copper clack for Abacus Bead (算盘珠). */
+  playAbacusBead(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBeadAt < 0.045) return;
+    if (!this.reserveVoice(now, 0.065)) return;
+    this.lastBeadAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.038);
+
+    const click = ctx.createOscillator();
+    click.type = 'sine';
+    click.frequency.setValueAtTime(1880, now);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.18, now + 0.003);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, now);
+    g2.gain.linearRampToValueAtTime(0.08, now + 0.002);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+
+    osc.connect(g1);
+    click.connect(g2);
+    g1.connect(this.masterGain);
+    g2.connect(this.masterGain);
+    osc.start(now);
+    click.start(now);
+    osc.stop(now + 0.055);
+    click.stop(now + 0.035);
+  }
+
+  /** Low muted ceramic censer drop + soft smoke hiss for Incense Burner (香炉). */
+  playIncenseDrop(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastIncenseAt < 0.14) return;
+    if (!this.reserveVoice(now, 0.22)) return;
+    this.lastIncenseAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(175, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.11);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.19, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(680, now);
+      lp.frequency.exponentialRampToValueAtTime(240, now + 0.2);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.35, 0.22);
+      src.stop(now + 0.23);
+    }
+  }
+
+  /** Deep resonant bronze watchman gong (更夫敲锣) announcing enemy haste aura. */
+  playWatchmanGong(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastGongAt < 0.3) return;
+    if (!this.reserveVoice(now, 0.65, true)) return;
+    this.lastGongAt = now;
+
+    const partials = [
+      { freq: 196.0, amp: 0.16, decay: 0.62 },
+      { freq: 198.4, amp: 0.12, decay: 0.56 },
+      { freq: 392.0, amp: 0.065, decay: 0.38 },
+    ];
+    for (let i = 0; i < partials.length; i++) {
+      const p = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.freq, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(p.amp, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.decay);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + p.decay + 0.03);
+    }
+  }
+
+  /** Deep muffled percussion thump for Lantern Ghost detonations & Inkstone Golem slams. */
+  playHeavyBlast(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBlastAt < 0.14) return;
+    if (!this.reserveVoice(now, 0.26, true)) return;
+    this.lastBlastAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.22);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -578,14 +948,47 @@ export class SynthAudio {
       this.masterGain = null;
       this.noiseBuffer = null;
     }
+    this.voiceEndTimes.length = 0;
+    this.seenShockwaveIds.clear();
+    this.activeShockwaveIds.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
     this.lastKillAt = -1;
     this.lastPickupAt = -1;
+    this.lastDartAt = -1;
+    this.lastFlameAt = -1;
+    this.lastBoltAt = -1;
+    this.lastBellAt = -1;
+    this.lastParryAt = -1;
+    this.lastBeadAt = -1;
+    this.lastIncenseAt = -1;
+    this.lastGongAt = -1;
+    this.lastBlastAt = -1;
     this.autoPickupStreak = 0;
   }
 
-  // --- Internal AudioContext lifecycle ---
+  // --- Internal AudioContext lifecycle & voice budget ---
+
+  private reserveVoice(
+    now: number,
+    durationSec: number,
+    priority = false,
+  ): boolean {
+    let write = 0;
+    for (let i = 0; i < this.voiceEndTimes.length; i++) {
+      if (this.voiceEndTimes[i] > now) {
+        this.voiceEndTimes[write++] = this.voiceEndTimes[i];
+      }
+    }
+    this.voiceEndTimes.length = write;
+
+    const limit = priority ? MAX_CONCURRENT_VOICES + 4 : MAX_CONCURRENT_VOICES;
+    if (this.voiceEndTimes.length >= limit) {
+      return false;
+    }
+    this.voiceEndTimes.push(now + durationSec);
+    return true;
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.unavailable) return null;

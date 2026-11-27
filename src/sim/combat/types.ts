@@ -62,6 +62,8 @@ export interface PlayerState {
   weapons: WeaponInstance[];
 }
 
+export type EnemyAiState = 'chase' | 'telegraph' | 'charge' | 'fuse' | 'cooldown';
+
 export interface EnemyEntity {
   id: number;
   kind: EnemyId | BossId;
@@ -96,6 +98,40 @@ export interface EnemyEntity {
   inkMax: number;
   /** Per-enemy contact cooldown in seconds */
   attackCooldown: number;
+  // --- M1.2 Tactical Enemy AI & Affix State ---
+  /** Facing angle in radians (used by shadow_umbrella directional shield & dive visuals) */
+  facingAngle: number;
+  aiState: EnemyAiState;
+  /** State/ability countdown timer in seconds */
+  aiTimer: number;
+  /** Active telegraph warning radius in px (0 when none) */
+  telegraphRadius: number;
+  /** Locked dive / shot unit direction */
+  chargeDirX: number;
+  chargeDirY: number;
+  /** Watchman gong speed-buff remaining seconds (+45% move speed) */
+  hasteTimer: number;
+  /** True for split offspring (talisman_doll / splitting affix) — prevents recursive splitting */
+  isSplitChild: boolean;
+  /** Reflecting affix: player projectile hits accumulated toward next counter-shot */
+  reflectHitCount: number;
+  /** Reflecting affix: internal cooldown remaining in seconds */
+  reflectCooldown: number;
+  /** Internal flag: true when lantern_ghost self-destructed via fuse detonation */
+  selfDestructed?: boolean;
+}
+
+export interface SpawnEnemyOptions {
+  readonly elite?: boolean;
+  readonly affixes?: readonly EnemyAffix[];
+  readonly isSplitChild?: boolean;
+  /** Optional HP multiplier override (e.g. for boss-night vanguard or split children) */
+  readonly hpMult?: number;
+  readonly speedMult?: number;
+  readonly radiusOverride?: number;
+  readonly contactDamageMult?: number;
+  readonly facingAngle?: number;
+  readonly aiTimerOverride?: number;
 }
 
 export interface SlashEffect {
@@ -116,6 +152,59 @@ export interface SlashEffect {
   swingDir: 1 | -1;
   element?: ElementType;
   hadCrit: boolean;
+}
+
+export type ShockwaveKind =
+  | 'bronze_bell'
+  | 'ember_blast'
+  | 'lantern_blast'
+  | 'inkstone_slam'
+  | 'gong_pulse';
+
+export interface ShockwaveEffect {
+  id: number;
+  kind: ShockwaveKind;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  duration: number;
+  element?: ElementType;
+}
+
+export interface OrbitalEntity {
+  id: number;
+  weaponIndex: number;
+  weaponId: WeaponId;
+  tier: WeaponTier;
+  angle: number;
+  orbitRadius: number;
+  angularSpeed: number;
+  x: number;
+  y: number;
+  radius: number;
+  damage: number;
+  knockback: number;
+}
+
+export type HazardKind = 'incense_smoke';
+
+export interface HazardEntity {
+  id: number;
+  kind: HazardKind;
+  weaponId: WeaponId;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  duration: number;
+  tickInterval: number;
+  tickAccum: number;
+  damagePerTick: number;
+  slowFactor: number;
+  critChance: number;
+  critMult: number;
+  element?: ElementType;
 }
 
 export interface SpellVisualEffect {
@@ -155,8 +244,17 @@ export interface ProjectileEntity {
   critChance: number;
   critMult: number;
   element?: ElementType;
-  /** IDs of enemies already hit by this projectile (for piercing) */
+  /** IDs of enemies already hit by this projectile (for piercing / ricochet) */
   hitIds: number[];
+  /** Optional detonation AoE radius (used by lantern_flame fireball) */
+  explodeRadius?: number;
+  /** Optional burn DoT applied on detonation */
+  burnDuration?: number;
+  burnDps?: number;
+  /** Optional enemy-to-enemy ricochet search radius (used by abacus_bead) */
+  bounceRange?: number;
+  /** True when parried & reflected back by paper_umbrella */
+  reflected?: boolean;
 }
 
 export interface InkDropEntity {
@@ -185,13 +283,15 @@ export interface WeaponDef {
   readonly id: WeaponId;
   readonly nameZh: string;
   readonly nameEn: string;
-  readonly kind: 'melee_arc' | 'projectile' | 'aura' | 'orbit';
+  readonly kind: 'melee_arc' | 'projectile' | 'aura' | 'orbit' | 'hazard';
   readonly baseDamage: number;
   readonly cooldownSec: number;
   readonly rangePx: number;
   readonly arcDeg: number;
   readonly knockback: number;
   readonly critMult: number;
+  readonly projectileSpeed?: number;
+  readonly projectileRadius?: number;
   readonly element?: ElementType;
   readonly tierDamageScale: Readonly<Record<WeaponTier, number>>;
 }
@@ -225,6 +325,9 @@ export interface CombatSnapshot {
   readonly enemies: readonly EnemyEntity[];
   readonly projectiles: readonly ProjectileEntity[];
   readonly slashes: readonly SlashEffect[];
+  readonly shockwaves: readonly ShockwaveEffect[];
+  readonly orbitals: readonly OrbitalEntity[];
+  readonly hazards: readonly HazardEntity[];
   readonly spellEffects: readonly SpellVisualEffect[];
   readonly drops: readonly InkDropEntity[];
   readonly cards: CardStateSnapshot;
@@ -242,4 +345,6 @@ export interface CombatSimOptions {
   cardEngine?: CardEnginePort;
   night?: number;
   nightDurationSec?: number;
+  /** Optional override for opening hand draw count (defaults to DEFAULT_OPENING_DRAW_COUNT = 5) */
+  openingDrawCount?: number;
 }
