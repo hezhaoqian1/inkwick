@@ -184,12 +184,12 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMult: 2.5,
     });
 
-    // 双引 rare/28/×1.15 + allowPairFusion
+    // 双引 uncommon/22/×1.25 + allowPairFusion（平滑并蒂融合两对流前中期过渡）
     const twinChannel = WICKS_BY_ID.wick_twin_channel!;
-    expect(twinChannel.rarity).toBe('rare');
-    expect(twinChannel.price).toBe(28);
+    expect(twinChannel.rarity).toBe('uncommon');
+    expect(twinChannel.price).toBe(22);
     expect(twinChannel.ruleModifiers?.allowPairFusion).toBe(true);
-    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.15);
+    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.25);
 
     // 天鼓芯 ×1.25 + extraCasts=1
     const heavenDrum = WICKS_BY_ID.wick_heaven_drum!;
@@ -301,7 +301,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       spellModifier: { critChanceBonus: 0.12 },
     });
 
-    // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +25筹+3倍 + 散牌伴弃>=2 ×1.5
+    // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +25筹+3倍 + 散牌伴弃>=2 ×1.65
     const ashKiln = WICKS_BY_ID.wick_ash_kiln!;
     expect(ashKiln.scoringRules).toHaveLength(3);
     expect(ashKiln.scoringRules?.[1]?.dynamic).toEqual({
@@ -312,7 +312,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(ashKiln.scoringRules?.[2]).toMatchObject({
       phase: 'on_score',
       condition: { handTypes: ['high_card'], minNonScoringCards: 2 },
-      mulMult: 1.5,
+      mulMult: 1.65,
     });
 
     // 青瓷脆蒙特卡洛定调：单张琉璃牌 ×1.15、价格 24 墨（压制 3+3 玻璃大炮终局防溢出）
@@ -386,9 +386,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       },
     ]);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.15 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.3 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.45 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.25 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.4 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
     ]);
   });
 
@@ -399,8 +399,8 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(HAND_BASE_STATS.high_card).toMatchObject({
       baseChips: 8,
       baseMult: 1,
-      chipsPerLevel: 15,
-      multPerLevel: 2,
+      chipsPerLevel: 12,
+      multPerLevel: 1,
     });
     expect(HAND_BASE_STATS.pair).toMatchObject({
       baseChips: 16,
@@ -461,6 +461,23 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(HAND_BASE_STATS.straight.chipsPerLevel).toBeGreaterThan(
       HAND_BASE_STATS.flush.chipsPerLevel,
     );
+
+    // 牌型终乘威能阶梯（0.30 -> 2.00）
+    const expectedHandPowerMults = {
+      high_card: 0.3,
+      pair: 1.1,
+      two_pair: 1.35,
+      three_of_a_kind: 1.38,
+      flush: 1.4,
+      straight: 1.5,
+      full_house: 1.55,
+      four_of_a_kind: 1.65,
+      straight_flush: 1.8,
+      five_of_a_kind: 2.0,
+    };
+    for (const handType of HAND_TYPES_ASCENDING) {
+      expect(HAND_BASE_STATS[handType].handPowerMult).toBe(expectedHandPowerMults[handType]);
+    }
   });
 
   it('defines 4 elements, 6 fusions (using thunder_shadow), and symmetric resolveFusionType', () => {

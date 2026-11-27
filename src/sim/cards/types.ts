@@ -125,6 +125,8 @@ export interface HandBaseStats {
   readonly baseMult: number;
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
+  /** 牌型终乘威能系数（第 6.5 步结算；散牌按打出总张数 1..5 阶梯解封 0.40→1.00，保底最终倍率 >= 1） */
+  readonly handPowerMult?: number;
 }
 
 export type WickRarity = 'common' | 'uncommon' | 'rare' | 'legendary';

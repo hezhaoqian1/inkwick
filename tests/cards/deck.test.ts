@@ -358,7 +358,10 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     const preview1 = engine.preview([0], baseCtx);
     expect(preview1).not.toBeNull();
     expect(preview1!.handType).toBe('high_card');
-    expect(preview1!.finalMult).toBeGreaterThanOrEqual(3);
+    expect(
+      preview1!.steps.some((s) => s.sourceId === 'wick_snapped_string' && s.xMult === 3),
+    ).toBe(true);
+    expect(preview1!.finalMult).toBe(1); // 1 × 3 (断弦) × 0.30 (单张散牌威能) = 0.9 -> 保底 1 倍
     expect(preview1!.shatteredCardIds).toHaveLength(0);
     expect(rng.getState()).toBe(rngStateBeforePreview); // 预览绝不消耗真实 RNG
     expect(port.getHand()).toHaveLength(1);
@@ -679,26 +682,27 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
   it('C1 & N1 & N2 & N3：成长层数防清零、preview 局部手牌上限、影随抽牌堆回退与 startNight 起手摸牌', () => {
     const rng = new SeededRng('c1-n1-n2-n3');
 
-    // C1：3 参 onCombatEvent 触发 50 杀令 wick_gleaner 叠到 1 层后，
-    // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 1 计分且绝不回退！
+    // C1：3 参 onCombatEvent 触发 150 杀令 wick_gleaner 叠到 3 层后，
+    // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 3 计分且绝不回退！
+    // （注：单张散牌 handPowerMult = 0.30 且最低保底 1 倍，3 层时 (1 + 3) × 0.30 = 1.2，与过期 0 层保底 1.0 明确区分）
     const c1Engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
     c1Engine.startNight(1, 'lantern_bearer', rng, { openingDrawCount: 4 });
     expect(c1Engine.getHand()).toHaveLength(4); // N3：openingDrawCount = 4
 
     c1Engine.setEquippedWicks([{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }]);
-    for (let k = 1; k <= 50; k++) {
+    for (let k = 1; k <= 150; k++) {
       c1Engine.onCombatEvent(
         { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
         8,
         rng,
       );
     }
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3);
 
     const staleZeroStackCtx: CardCastContext = {
       night: 1,
       inkDrops: 0,
-      killsThisRun: 50,
+      killsThisRun: 150,
       walkerId: 'lantern_bearer',
       wicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }], // 刻意传入过期的 stacks: 0
       manualLevels: createBaseLevels(),
@@ -707,13 +711,13 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
 
     const previewRes = c1Engine.preview([0], staleZeroStackCtx);
     expect(previewRes).not.toBeNull();
-    expect(previewRes!.finalMult).toBe(2); // high_card 基础 1 + 拾遗 1 层 (+1) = 2
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+    expect(previewRes!.finalMult).toBeCloseTo(1.2, 5); // (high_card 基础 1 + 拾遗 3 层) × 0.30 = 1.2
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3);
 
     const castRes = c1Engine.cast([0], staleZeroStackCtx, rng);
     expect(castRes).not.toBeNull();
-    expect(castRes!.finalMult).toBe(2); // 同样按 stacks = 1 计分
-    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1); // 层数绝不回退清零！
+    expect(castRes!.finalMult).toBeCloseTo(1.2, 5); // 同样按 stacks = 3 计分
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(3); // 层数绝不回退清零！
 
     // N3：寒江客 + openingDrawCount: 4 -> 开局摸 4 + 2 霜 = 6 张起手牌
     const frostStart = c1Engine.startNight(2, 'frost_wanderer', rng, { openingDrawCount: 4 });
