@@ -30,7 +30,7 @@ import {
 import { ScoreAnimationUI } from './ScoreAnimationUI';
 import { WickBarUI } from './WickBarUI';
 import { createEl, getSectColor, injectInkwickStyles } from './styles';
-import { formatScoreStepBadge } from './viewModels';
+import { formatScoreStepBadge, formatScoreStepLabel } from './viewModels';
 
 type CatalogFilterTab = 'm1' | 'all' | 'dual';
 type SectFilter = 'all' | SectType;
@@ -826,7 +826,7 @@ export class ScoringSandbox {
       tr.append(
         createEl(doc, 'td', undefined, String(idx + 1)),
         createEl(doc, 'td', undefined, SOURCE_TYPE_LABELS[step.sourceType] ?? step.sourceType),
-        createEl(doc, 'td', undefined, step.label),
+        createEl(doc, 'td', undefined, formatScoreStepLabel(step)),
         createEl(doc, 'td', undefined, badgeText),
         createEl(doc, 'td', undefined, `${Math.round(step.chipsAfter)} × ${Number(step.multAfter.toFixed(2))}`),
       );

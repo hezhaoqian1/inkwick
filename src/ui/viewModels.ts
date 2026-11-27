@@ -3,6 +3,8 @@ import {
   FUSION_META,
   HAND_BASE_STATS,
   SECTS,
+  WALKERS_BY_ID,
+  WAX_SEALS,
   WICKS_BY_ID,
   calculateShopInterest,
   type SectCatalogEntry,
@@ -451,6 +453,49 @@ export function computeSectResonanceView(
   return items;
 }
 
+const CARD_STEP_LABEL_PATTERN = /^(ember|frost|thunder|shadow)_(\d+)$/;
+const WALKER_EL_LABEL_PATTERN = /^walker_(ember|frost|thunder|shadow)$/;
+
+/**
+ * 将引擎原始计分步 `label` 映射为纯中文展示名（彻底杜绝 `pair`、`high_card`、`ember_8`、`glaze`、`ember_frost` 等英文枚举外露）。
+ */
+export function formatScoreStepLabel(step: ScoreStep): string {
+  const raw = step.label;
+  if (step.sourceType === 'hand_base' || raw in HAND_BASE_STATS) {
+    const handMeta = HAND_BASE_STATS[raw as HandType] ?? HAND_BASE_STATS[step.sourceId as HandType];
+    if (handMeta) return handMeta.name;
+  }
+  if (step.sourceType === 'seal' || raw in WAX_SEALS) {
+    const sealMeta =
+      WAX_SEALS[raw as keyof typeof WAX_SEALS] ??
+      WAX_SEALS[step.sourceId as keyof typeof WAX_SEALS];
+    if (sealMeta) return sealMeta.name;
+  }
+  if (step.sourceType === 'fusion' || raw in FUSION_META) {
+    const fusionMeta =
+      FUSION_META[raw as keyof typeof FUSION_META] ??
+      FUSION_META[step.sourceId as keyof typeof FUSION_META];
+    if (fusionMeta) return `融合·${fusionMeta.name}`;
+  }
+  if (step.sourceType === 'card') {
+    const m = CARD_STEP_LABEL_PATTERN.exec(raw);
+    if (m) {
+      const el = m[1] as ElementType;
+      return `${ELEMENT_META[el].name}${m[2]}`;
+    }
+  }
+  if (step.sourceType === 'walker') {
+    const walkerMeta = WALKERS_BY_ID[step.sourceId as WalkerId];
+    if (walkerMeta) return walkerMeta.name;
+    const m = WALKER_EL_LABEL_PATTERN.exec(raw);
+    if (m) {
+      const el = m[1] as ElementType;
+      return `行者·${ELEMENT_META[el].name}`;
+    }
+  }
+  return raw;
+}
+
 /** 格式化单步计分飞入文案与视觉色调 */
 export function formatScoreStepBadge(step: ScoreStep): {
   readonly badgeText: string;
@@ -474,7 +519,7 @@ export function formatScoreStepBadge(step: ScoreStep): {
   }
 
   if (parts.length === 0) {
-    return { badgeText: step.label, tone: 'neutral' };
+    return { badgeText: formatScoreStepLabel(step), tone: 'neutral' };
   }
   return { badgeText: parts.join(' '), tone };
 }
@@ -585,4 +630,69 @@ export function getInterestPreview(inkDrops: number): {
 } {
   const interest = calculateShopInterest(inkDrops);
   return { interest, isMaxed: interest >= 5 };
+}
+
+export type FloatingScoreTier = 'low' | 'medium' | 'high' | 'mega';
+
+export interface FloatingScoreTierStyle {
+  readonly tier: FloatingScoreTier;
+  readonly fontSizePx: number;
+  readonly color: string;
+  readonly glowStrength: number;
+  readonly displayText: string;
+  readonly durationMs: number;
+}
+
+/** 玩家头顶轻量化最终总分飘字时长（严格遵循 ART_UI_DIRECTION.md §7：0.8 秒内淡出） */
+export const FLOATING_SCORE_DURATION_MS = 800;
+
+/**
+ * 计算玩家头顶轻量化最终总分飘字分级样式（分数越高，字号越大、暖光越亮）：
+ * - `< 100`: 22px 墨黑
+ * - `100–999`: 28px 墨黑带微金暖晕
+ * - `1,000–9,999`: 36px 灯火暖光 `#F2B35B`
+ * - `10,000+`: 46px 炽金爆发带轻微墨印震动
+ */
+export function computeFloatingScoreTier(score: number): FloatingScoreTierStyle {
+  const safe = Math.max(0, Math.round(Number.isFinite(score) ? score : 0));
+  const formatted = safe.toLocaleString('en-US');
+
+  if (safe >= 10_000) {
+    return {
+      tier: 'mega',
+      fontSizePx: 46,
+      color: '#FFE394',
+      glowStrength: 1,
+      displayText: `✦ ${formatted}`,
+      durationMs: FLOATING_SCORE_DURATION_MS,
+    };
+  }
+  if (safe >= 1_000) {
+    return {
+      tier: 'high',
+      fontSizePx: 36,
+      color: '#F2B35B',
+      glowStrength: 0.8,
+      displayText: `✦ ${formatted}`,
+      durationMs: FLOATING_SCORE_DURATION_MS,
+    };
+  }
+  if (safe >= 100) {
+    return {
+      tier: 'medium',
+      fontSizePx: 28,
+      color: '#1A1714',
+      glowStrength: 0.45,
+      displayText: formatted,
+      durationMs: FLOATING_SCORE_DURATION_MS,
+    };
+  }
+  return {
+    tier: 'low',
+    fontSizePx: 22,
+    color: '#1A1714',
+    glowStrength: 0,
+    displayText: formatted,
+    durationMs: FLOATING_SCORE_DURATION_MS,
+  };
 }

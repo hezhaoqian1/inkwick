@@ -119,12 +119,12 @@ export class HandUI {
     const doc = container.ownerDocument;
     const dock = createEl(doc, 'div', 'iw-hand-dock');
 
-    // 1. 实时完整预估分数条
-    const previewEl = createEl(doc, 'div', 'iw-panel iw-preview-ribbon is-empty');
+    // 1. 实时完整预估分数条（浅色宣纸墨线）
+    const previewEl = createEl(doc, 'div', 'iw-paper-panel iw-preview-ribbon is-empty');
     dock.appendChild(previewEl);
 
-    // 2. 主手牌扇形区 + 右侧控制区
-    const stage = createEl(doc, 'div', 'iw-panel iw-hand-stage');
+    // 2. 主手牌扇形区 + 右侧控制区（严守 §7：去掉整块深色底板，通透融入宣纸斗场）
+    const stage = createEl(doc, 'div', 'iw-hand-stage');
     stage.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       this.tryCast();
@@ -139,7 +139,7 @@ export class HandUI {
     castBtn.type = 'button';
     castBtn.disabled = true;
 
-    const castTitle = createEl(doc, 'span', undefined, '施放法术 [E]');
+    const castTitle = createEl(doc, 'span', 'iw-cast-btn-title', '施放法术 [E]');
     const castSub = createEl(doc, 'span', 'iw-cast-btn-sub', '选 1–5 张 · 右键快施');
     const castCd = createEl(doc, 'div', 'iw-cast-cd-overlay');
     castCd.style.transform = 'scaleX(0)';
@@ -335,6 +335,7 @@ export class HandUI {
 
     if (this.castBtnEl) {
       this.castBtnEl.disabled = !canCast;
+      this.castBtnEl.classList.toggle('is-cooldown', cdRem > 0.02);
     }
     if (this.castCdEl) {
       this.castCdEl.style.transform = `scaleX(${cdRatio.toFixed(3)})`;
@@ -345,7 +346,12 @@ export class HandUI {
         this.castBtnSubEl.textContent = '1 秒公共冷却';
       } else if (this.lastPreview) {
         this.castBtnTitleEl.textContent = `施放 ${this.lastPreview.handName} [E]`;
-        this.castBtnSubEl.textContent = `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+        this.castBtnSubEl.textContent =
+          this.lastPreview.handType === 'high_card' &&
+          selectedIndices.length === 1 &&
+          state.hand.length >= 4
+            ? '可多选杂牌顺手换牌'
+            : `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
       } else {
         this.castBtnTitleEl.textContent = '施放法术 [E]';
         this.castBtnSubEl.textContent = '选 1–5 张 · 右键快施';
@@ -395,10 +401,9 @@ export class HandUI {
     this.previewEl.append(nameSpan, mathWrap, spellBadge);
 
     if (preview.extraCasts > 0) {
-      const extraPill = createEl(doc, 'span', 'iw-tip-pill', `连放 ×${preview.extraCasts + 1}`);
-      extraPill.style.borderColor = '#F2B35B';
-      extraPill.style.color = '#FFE7B3';
-      this.previewEl.appendChild(extraPill);
+      this.previewEl.appendChild(
+        createEl(doc, 'span', 'iw-preview-extra-pill', `连放 ×${preview.extraCasts + 1}`),
+      );
     }
 
     if (preview.inkSealDiscardCardIds.length > 0) {
@@ -413,7 +418,18 @@ export class HandUI {
     }
 
     if (preview.hasGlazeRisk) {
-      this.previewEl.appendChild(createEl(doc, 'span', 'iw-tip-pill', '琉璃 1/5 碎裂'));
+      this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-risk-pill', '琉璃 1/5 碎裂'));
+    }
+
+    if (preview.nonScoringCardIds.length > 0 && preview.inkSealDiscardCardIds.length === 0) {
+      this.previewEl.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-preview-cycle-pill',
+          `顺手换 ${preview.nonScoringCardIds.length} 牌`,
+        ),
+      );
     }
   }
 
@@ -444,23 +460,26 @@ export class HandUI {
       if (entry.scoreRole !== 'none') cardEl.classList.add(`is-role-${entry.scoreRole}`);
       if (entry.isOldestBurnCandidate) cardEl.classList.add('is-burning-soon');
 
+      // 顶部 3.5px 细元素色带（纯色填充，零描边/外发光）
+      const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
+
       const topRow = createEl(doc, 'div', 'iw-card-top');
       topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
       if (card.seal !== 'none') {
         const sealMeta = WAX_SEALS[card.seal];
-        const sealBadge = createEl(doc, 'span', 'iw-card-seal');
-        sealBadge.title = sealMeta.shortEffect;
-        sealBadge.append(
+        const sealStamp = createEl(doc, 'span', `iw-card-seal is-seal-${card.seal}`);
+        sealStamp.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
+        sealStamp.append(
           createIconSpan(doc, renderSealSvg(card.seal, 11)),
-          createEl(doc, 'span', undefined, sealMeta.name),
+          createEl(doc, 'span', undefined, sealMeta.name.slice(0, 1)),
         );
-        topRow.appendChild(sealBadge);
+        topRow.appendChild(sealStamp);
       }
 
       const center = createEl(doc, 'div', 'iw-card-center');
       center.append(
-        createIconSpan(doc, renderElementSvg(card.element, 26)),
-        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}符`),
+        createIconSpan(doc, renderElementSvg(card.element, 34)),
+        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}`),
       );
 
       const bottomRow = createEl(doc, 'div', 'iw-card-bottom');
@@ -473,7 +492,7 @@ export class HandUI {
         bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag', '弃置'));
       }
 
-      cardEl.append(topRow, center, bottomRow);
+      cardEl.append(ribbon, topRow, center, bottomRow);
 
       if (entry.isOldestBurnCandidate) {
         const isInkSeal = card.seal === 'ink_seal';

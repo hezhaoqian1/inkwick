@@ -160,15 +160,26 @@ const INKWICK_CODEX_CSS = `
   gap: 9px;
 }
 .iw-codex-el-card {
-  padding: 10px 11px;
+  position: relative;
+  overflow: hidden;
+  padding: 12px 11px 10px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.18);
-  border-top: 3px solid var(--el-c, ${UI_THEME.lanternWarm});
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 12px;
+}
+.iw-codex-el-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--el-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
 }
 .iw-codex-fusion-grid {
   display: grid;
@@ -176,17 +187,27 @@ const INKWICK_CODEX_CSS = `
   gap: 9px;
 }
 .iw-codex-fusion-card {
-  padding: 10px 12px;
+  position: relative;
+  overflow: hidden;
+  padding: 12px 12px 10px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.18);
-  border-left: 4px solid var(--f-c1);
-  border-right: 4px solid var(--f-c2);
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.iw-codex-fusion-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3.5px;
+  background: linear-gradient(90deg, var(--f-c1) 0%, var(--f-c1) 50%, var(--f-c2) 50%, var(--f-c2) 100%);
+  pointer-events: none;
 }
 
 /* Tab 3: Sects & Seals */
@@ -196,15 +217,26 @@ const INKWICK_CODEX_CSS = `
   gap: 9px;
 }
 .iw-codex-sect-card {
-  padding: 10px 12px;
+  position: relative;
+  overflow: hidden;
+  padding: 10px 12px 10px 15px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.18);
-  border-left: 4px solid var(--sect-c);
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 12px;
+}
+.iw-codex-sect-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--sect-c);
+  pointer-events: none;
 }
 .iw-codex-seal-grid {
   display: grid;
@@ -237,16 +269,27 @@ const INKWICK_CODEX_CSS = `
   gap: 9px;
 }
 .iw-codex-wick-card {
-  padding: 10px 11px;
+  position: relative;
+  overflow: hidden;
+  padding: 10px 11px 10px 14px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.18);
-  border-left: 3.5px solid var(--w-c);
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.iw-codex-wick-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--w-c);
+  pointer-events: none;
 }
 .iw-codex-wick-card.is-locked {
   opacity: 0.56;

@@ -43,6 +43,7 @@ export interface RunStartPayload {
 export interface WalkerSelectUICallbacks {
   readonly onStartRun?: (payload: RunStartPayload) => void;
   readonly onOpenSettings?: () => void;
+  readonly onClose?: () => void;
 }
 
 /**
@@ -75,6 +76,13 @@ export class WalkerSelectUI {
     const doc = container.ownerDocument;
 
     const backdrop = createEl(doc, 'div', 'iw-meta-backdrop');
+    if (this.callbacks.onClose) {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) {
+          this.callbacks.onClose?.();
+        }
+      });
+    }
     const shell = createEl(doc, 'div', 'iw-panel iw-walker-shell');
 
     const header = createEl(doc, 'div', 'iw-meta-header');
@@ -98,10 +106,17 @@ export class WalkerSelectUI {
     rightControls.appendChild(modeTabs);
 
     if (this.callbacks.onOpenSettings) {
-      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost', '音效与无障碍 [Esc]');
+      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost', '音效与无障碍');
       settingsBtn.type = 'button';
       settingsBtn.addEventListener('click', () => this.callbacks.onOpenSettings?.());
       rightControls.appendChild(settingsBtn);
+    }
+
+    if (this.callbacks.onClose) {
+      const closeBtn = createEl(doc, 'button', 'iw-btn-ghost', '关闭 [Esc]');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => this.callbacks.onClose?.());
+      rightControls.appendChild(closeBtn);
     }
 
     header.append(titleWrap, rightControls);

@@ -1,16 +1,19 @@
 import {
-  BASE_PLAYER_STATS,
   HAND_BASE_STATS,
   SECTS,
-  SHOP_ITEMS_BY_ID,
-  WALKERS,
   WALKERS_BY_ID,
   WICKS_BY_ID,
-  applyStatModifiers,
 } from '../data';
-import { CardEngine } from '../sim/cards/cardEngine';
+import { CardEngine, DEFAULT_OPENING_DRAW_COUNT } from '../sim/cards';
 import { SeededRng } from '../sim/core/rng';
-import type { Card, WalkerId, WickState } from '../sim/contracts';
+import { MAX_WICK_SLOTS, type Card, type WalkerId, type WickState } from '../sim/contracts';
+import {
+  DEFAULT_META_SETTINGS,
+  INITIAL_UNLOCKED_WICKS,
+  formatUtcDateKey,
+  generateDailyChallenge,
+  type MetaSettings,
+} from '../sim/meta';
 import {
   buyAddCard,
   buyApplyWaxSeal,
@@ -29,12 +32,16 @@ import {
   toggleLockSlot,
 } from '../sim/shop/shopEngine';
 import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
+import { CodexModalUI } from './CodexModalUI';
 import { HandUI } from './HandUI';
 import { HudUI } from './HudUI';
 import { ScoreAnimationUI } from './ScoreAnimationUI';
 import { ScoringSandbox } from './ScoringSandbox';
+import { SettingsModalUI } from './SettingsModalUI';
 import { ShopUI } from './ShopUI';
+import { WalkerSelectUI, type RunStartPayload } from './WalkerSelectUI';
 import { WickBarUI } from './WickBarUI';
+import type { DailyChallengeViewInfo } from './metaUiViewModel';
 import { injectInkwickStyles } from './styles';
 
 export type PreviewStageMode = 'combat' | 'sandbox' | 'shop';
@@ -43,20 +50,43 @@ export interface PreviewStageOptions {
   readonly initialMode?: PreviewStageMode;
   readonly seed?: number;
   readonly walkerId?: WalkerId;
+  /** 严守 ART_UI_DIRECTION.md §7：开发工具条默认隐藏在 F 键后（default: false） */
+  readonly showDevBarInitially?: boolean;
 }
 
 export interface CardsPreviewStageHandle {
   setMode(mode: PreviewStageMode): void;
   getMode(): PreviewStageMode;
+  toggleDevBar(force?: boolean): boolean;
+  isDevBarVisible(): boolean;
+  openWalkerModal(): void;
+  openCodexModal(): void;
+  openSettingsModal(): void;
   destroy(): void;
+}
+
+/** 纯逻辑判断键盘事件是否应切换左下角开发工具条显隐（F 键，忽略输入框与组合修饰键） */
+export function shouldToggleDevBarKey(ev: {
+  readonly key: string;
+  readonly ctrlKey?: boolean;
+  readonly altKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly targetTagName?: string | null;
+}): boolean {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+  if (ev.key !== 'f' && ev.key !== 'F') return false;
+  const tag = (ev.targetTagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+  return true;
 }
 
 /**
  * 牌局组独立交互试玩与截图工作台（挂载于 `#ui-root`，绝不修改 `src/main.ts` 或 `index.html`）：
  * - `[实战出牌手感]`：真实 `CardEngine` 60fps 驱动（2.5s 自动摸牌、满手最旧牌燃尽倒计时、1–8 选牌、
- *   手牌上方完整预估分数、E/右键施放、玩家头顶计分爆开动画、从左到右点亮灯芯、Space 冲刺触发夜行摸牌）
+ *   手牌上方完整预估分数、E/右键施放、手牌上方计分条 + 玩家头顶 0.8s 分级最终大字、宣纸 5 槽灯芯逐一点亮）
  * - `[计分沙盒]`：完整打开 `ScoringSandbox`，随时实验 40 灯芯排序与事件流水
  * - `[三栏夜市]`：完整接入 `shopEngine`，买武器合成/买灯芯/拖拽排序/加牌/焚化/封蜡后直接带回下一夜出战！
+ * - 开发工具条默认隐藏，按 `F` 键或调用 `handle.toggleDevBar()` 切显隐
  */
 export function mountCardsPreviewStage(
   container: HTMLElement,
@@ -66,36 +96,62 @@ export function mountCardsPreviewStage(
   const doc = container.ownerDocument;
   const win = doc.defaultView;
 
-  const rng = new SeededRng(options.seed ?? 20261127);
+  const baseSeed = options.seed ?? 20261127;
+  let rng = new SeededRng(baseSeed);
   let mode: PreviewStageMode = options.initialMode ?? 'combat';
+  let devBarVisible = options.showDevBarInitially === true;
+  let currentLampRank = 1;
+  let currentRunMode: 'standard' | 'daily' = 'standard';
+  let currentSeedText = String(baseSeed);
+  let runCounter = 0;
 
-  // 初始化一套带 M1 代表性灯芯与样例蜡封的试玩局状态
-  const basePlayer = createInitialShopPlayer(options.walkerId ?? 'lantern_bearer', 115);
-  const starterDeck: Card[] = basePlayer.deck.map((card, idx) => {
-    if (idx === 6) return { ...card, seal: 'cinnabar' };
-    if (idx === 16) return { ...card, seal: 'gold_wax' };
-    if (idx === 26) return { ...card, seal: 'glaze' };
-    if (idx === 31) return { ...card, seal: 'ink_seal' };
-    return card;
-  });
+  const buildPreviewPlayer = (
+    walkerId: WalkerId,
+    blessedWickId?: string,
+  ): ShopPlayerSnapshot => {
+    const basePlayer = createInitialShopPlayer(walkerId, 115);
+    const starterDeck: Card[] = basePlayer.deck.map((card, idx) => {
+      if (idx === 6) return { ...card, seal: 'cinnabar' };
+      if (idx === 16) return { ...card, seal: 'gold_wax' };
+      if (idx === 26) return { ...card, seal: 'glaze' };
+      if (idx === 31) return { ...card, seal: 'ink_seal' };
+      return card;
+    });
 
-  const starterWicks: WickState[] = [
-    { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
-    { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
-    { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
-    { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
-    { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
-  ];
+    const baseWicks: WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+    ];
 
-  let player: ShopPlayerSnapshot = {
-    ...basePlayer,
-    deck: starterDeck,
-    wicks: starterWicks,
-    weapons: [
-      { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
-      { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
-    ],
+    let wicks = baseWicks;
+    if (blessedWickId && WICKS_BY_ID[blessedWickId]) {
+      const def = WICKS_BY_ID[blessedWickId]!;
+      const blessed: WickState = {
+        id: def.id,
+        sect: def.sect,
+        secondarySect: def.secondarySect,
+        stacks: 0,
+      };
+      wicks = [blessed, ...baseWicks.filter((w) => w.id !== def.id)].slice(0, MAX_WICK_SLOTS);
+    }
+
+    const starterWeapons = [
+      { id: 'brush_edge' as const, tier: 1 as const, cooldownRemaining: 0 },
+      { id: 'talisman_dart' as const, tier: 1 as const, cooldownRemaining: 0 },
+    ].slice(0, basePlayer.maxWeaponSlots);
+
+    return {
+      ...basePlayer,
+      deck: starterDeck,
+      wicks,
+      weapons: starterWeapons,
+    };
   };
+
+  let player: ShopPlayerSnapshot = buildPreviewPlayer(options.walkerId ?? 'lantern_bearer');
 
   let night = 1;
   let simTick = 0;
@@ -105,19 +161,25 @@ export function mountCardsPreviewStage(
   let dashCharges = 2;
   let dashRefillTimer = 0;
   const DASH_REFILL_SEC = 1.2;
-  const ownedItemIds: string[] = [];
 
-  const cardEngine = new CardEngine({
-    deck: player.deck,
-    rng,
-    walkerId: player.walkerId,
-    wickCatalog: WICKS_BY_ID,
-    sectCatalog: SECTS,
-    handStatsTable: HAND_BASE_STATS,
-  });
-  cardEngine.setEquippedWicks(player.wicks);
-  cardEngine.drawCards(5, player.stats.handLimit, rng);
+  const createPreviewCardEngine = (
+    targetPlayer: ShopPlayerSnapshot,
+    targetRng: SeededRng,
+  ): CardEngine => {
+    const engine = new CardEngine({
+      deck: targetPlayer.deck,
+      rng: targetRng,
+      walkerId: targetPlayer.walkerId,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    engine.setEquippedWicks(targetPlayer.wicks);
+    engine.drawCards(DEFAULT_OPENING_DRAW_COUNT, targetPlayer.stats.handLimit, targetRng);
+    return engine;
+  };
 
+  let cardEngine = createPreviewCardEngine(player, rng);
   let shopState: ShopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
   let shopOpenedForNight = night;
 
@@ -152,7 +214,25 @@ export function mountCardsPreviewStage(
   const sandboxLayer = doc.createElement('div');
   sandboxLayer.className = 'iw-layer';
 
-  layer.append(combatLayer, shopLayer, sandboxLayer);
+  const walkerModalLayer = doc.createElement('div');
+  walkerModalLayer.className = 'iw-layer';
+  walkerModalLayer.style.display = 'none';
+  walkerModalLayer.style.zIndex = '68';
+
+  const codexLayer = doc.createElement('div');
+  codexLayer.className = 'iw-layer';
+
+  const settingsLayer = doc.createElement('div');
+  settingsLayer.className = 'iw-layer';
+
+  layer.append(
+    combatLayer,
+    shopLayer,
+    sandboxLayer,
+    walkerModalLayer,
+    codexLayer,
+    settingsLayer,
+  );
   container.appendChild(layer);
 
   // 战斗 UI 实例
@@ -204,6 +284,7 @@ export function mountCardsPreviewStage(
       scoreAnim.play(breakdown, {
         equippedWicks: player.wicks,
         anchor,
+        placement: 'above-hand',
         callbacks: {
           onStepTick: (frame) => {
             if (frame.wickSlotIndex !== null) {
@@ -233,9 +314,6 @@ export function mountCardsPreviewStage(
       const res = buyShelfItem(shopState, player, slotIndex, rng, { wickPoolMode: 'full' });
       shopState = res.state;
       player = res.player;
-      if (res.ok && res.purchased.category === 'item') {
-        ownedItemIds.push(res.purchased.itemId);
-      }
       shopUI.setToast(
         res.ok
           ? res.mergedToTier
@@ -324,15 +402,206 @@ export function mountCardsPreviewStage(
       cardEngine.resetForNight(player.deck, rng, {
         maxHandSize: player.stats.handLimit,
       });
-      cardEngine.drawCards(5, player.stats.handLimit, rng);
+      cardEngine.drawCards(DEFAULT_OPENING_DRAW_COUNT, player.stats.handLimit, rng);
       setMode('combat');
     },
   });
   shopUI.mount(shopLayer);
 
-  // 左下角迷你试玩工作台控制条（不与顶栏、手牌冲突）
+  // 局外三大便携浮窗：行者/灯阶/每日挑战、墨烛图鉴、音效与无障碍设置
+  const dailyCfg = generateDailyChallenge(formatUtcDateKey(new Date()));
+  const dailyViewInfo: DailyChallengeViewInfo = {
+    dateUtc: dailyCfg.dateKey,
+    seed: String(dailyCfg.runSeed),
+    walkerId: dailyCfg.walkerId,
+    lampRank: dailyCfg.lampTier,
+    blessedWickId: dailyCfg.blessingWickId,
+    anomalyTitle: dailyCfg.anomaly.name,
+    anomalyDescription: dailyCfg.anomaly.description,
+    attemptedToday: false,
+    clearedToday: false,
+    firstRunScore: null,
+    bestScore: null,
+  };
+
+  const previewUnlockedWalkers = new Set<WalkerId>([
+    'lantern_bearer',
+    'book_burner',
+    'frost_wanderer',
+    'thunder_disciple',
+  ]);
+  const previewHighestLampByWalker: Partial<Record<WalkerId, number>> = {
+    lantern_bearer: 9,
+    book_burner: 4,
+    frost_wanderer: 3,
+    thunder_disciple: 2,
+  };
+
+  let walkerModalOpen = false;
+  let metaSettings: MetaSettings = { ...DEFAULT_META_SETTINGS };
+
+  const walkerSelectUI = new WalkerSelectUI({
+    onStartRun: (payload) => applyRunStart(payload),
+    onOpenSettings: () => openSettingsModal(),
+    onClose: () => closeWalkerModal(),
+  });
+  walkerSelectUI.mount(walkerModalLayer);
+
+  const codexUI = new CodexModalUI({
+    onClose: () => {
+      syncModalButtons();
+      syncCombatUI();
+    },
+  });
+  codexUI.mount(codexLayer);
+
+  const settingsUI = new SettingsModalUI(metaSettings, {
+    onChange: (next) => {
+      metaSettings = next;
+    },
+    onClose: () => {
+      syncModalButtons();
+      syncCombatUI();
+    },
+  });
+  settingsUI.mount(settingsLayer);
+
+  function isAnyModalOpen(): boolean {
+    return walkerModalOpen || codexUI.isOpen() || settingsUI.isOpen();
+  }
+
+  function closeWalkerModal(): void {
+    if (!walkerModalOpen) return;
+    walkerModalOpen = false;
+    walkerModalLayer.style.display = 'none';
+    syncModalButtons();
+    syncCombatUI();
+  }
+
+  function closeAllModals(): void {
+    if (walkerModalOpen) {
+      walkerModalOpen = false;
+      walkerModalLayer.style.display = 'none';
+    }
+    if (codexUI.isOpen()) {
+      codexUI.close();
+    }
+    if (settingsUI.isOpen()) {
+      settingsUI.close();
+    }
+    syncModalButtons();
+  }
+
+  function openWalkerModal(): void {
+    if (walkerModalOpen) {
+      closeWalkerModal();
+      return;
+    }
+    if (codexUI.isOpen()) codexUI.close();
+    if (settingsUI.isOpen()) settingsUI.close();
+    walkerModalOpen = true;
+    walkerModalLayer.style.display = '';
+    walkerSelectUI.update({
+      unlockedWalkerIds: previewUnlockedWalkers,
+      highestClearedLampByWalker: previewHighestLampByWalker,
+      dailyChallenge: dailyViewInfo,
+      initialWalkerId: player.walkerId,
+      initialMode: currentRunMode,
+      initialLampRank: currentLampRank,
+      initialSeed: currentSeedText,
+    });
+    syncModalButtons();
+    syncCombatUI();
+  }
+
+  function openCodexModal(): void {
+    if (codexUI.isOpen()) {
+      codexUI.close();
+      return;
+    }
+    if (walkerModalOpen) {
+      walkerModalOpen = false;
+      walkerModalLayer.style.display = 'none';
+    }
+    if (settingsUI.isOpen()) settingsUI.close();
+    const unlockedSet = new Set<string>([
+      ...INITIAL_UNLOCKED_WICKS,
+      ...player.wicks.map((w) => w.id),
+    ]);
+    codexUI.update({
+      manualLevels: player.manualLevels,
+      unlockedWickIds: unlockedSet,
+    });
+    codexUI.open();
+    syncModalButtons();
+    syncCombatUI();
+  }
+
+  function openSettingsModal(): void {
+    if (settingsUI.isOpen()) {
+      settingsUI.close();
+      return;
+    }
+    if (walkerModalOpen) {
+      walkerModalOpen = false;
+      walkerModalLayer.style.display = 'none';
+    }
+    if (codexUI.isOpen()) codexUI.close();
+    settingsUI.open();
+    syncModalButtons();
+    syncCombatUI();
+  }
+
+  function applyRunStart(payload: RunStartPayload): void {
+    currentRunMode = payload.mode;
+    currentLampRank = payload.lampRank;
+    const effectiveSeed =
+      payload.customSeed ??
+      (payload.mode === 'daily'
+        ? String(dailyCfg.runSeed)
+        : String(baseSeed + ++runCounter * 997));
+    currentSeedText = effectiveSeed;
+
+    rng = new SeededRng(effectiveSeed);
+    player = buildPreviewPlayer(
+      payload.walkerId,
+      payload.mode === 'daily' ? dailyCfg.blessingWickId : undefined,
+    );
+    night = 1;
+    simTick = 0;
+    remainingSeconds = 45;
+    hp = player.stats.maxHp;
+    kills = 0;
+    dashCharges = 2;
+    dashRefillTimer = 0;
+
+    cardEngine = createPreviewCardEngine(player, rng);
+    shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
+    shopOpenedForNight = night;
+
+    const walkerName = WALKERS_BY_ID[payload.walkerId].name;
+    const modeSuffix = payload.mode === 'daily' ? ' · 每日挑战' : '';
+    shopUI.setToast(`已启程「${walkerName}」· 灯阶 ${payload.lampRank}${modeSuffix}`);
+
+    closeWalkerModal();
+    if (mode === 'shop') {
+      shopUI.update(shopState, player);
+    } else {
+      syncCombatUI();
+    }
+  }
+
+  // 左下角迷你试玩工作台控制条（§7：默认隐藏在 F 键后，按 F 键显隐；显出时同步浅色宣纸墨线风）
   const switcher = doc.createElement('div');
-  switcher.className = 'iw-panel iw-preview-switcher';
+  switcher.className = 'iw-paper-panel iw-preview-switcher';
+  switcher.style.display = devBarVisible ? '' : 'none';
+
+  function toggleDevBar(force?: boolean): boolean {
+    const next = force ?? !devBarVisible;
+    devBarVisible = next;
+    switcher.style.display = devBarVisible ? '' : 'none';
+    return devBarVisible;
+  }
 
   const modeRow = doc.createElement('div');
   modeRow.className = 'iw-preview-switcher-row';
@@ -351,6 +620,48 @@ export function mountCardsPreviewStage(
     btn.addEventListener('click', () => setMode(m));
     modeButtons.set(m, btn);
     modeRow.appendChild(btn);
+  }
+
+  const dividerEl = doc.createElement('div');
+  dividerEl.className = 'iw-preview-switcher-divider';
+
+  const modalRow = doc.createElement('div');
+  modalRow.className = 'iw-preview-switcher-row';
+
+  const walkerModalBtn = doc.createElement('button');
+  walkerModalBtn.type = 'button';
+  walkerModalBtn.className = 'iw-btn-ghost';
+  walkerModalBtn.textContent = '行者';
+  walkerModalBtn.title = '行者、灯阶 1–10 与每日挑战';
+  walkerModalBtn.addEventListener('click', () => openWalkerModal());
+
+  const codexModalBtn = doc.createElement('button');
+  codexModalBtn.type = 'button';
+  codexModalBtn.className = 'iw-btn-ghost';
+  codexModalBtn.textContent = '图鉴';
+  codexModalBtn.title = '牌型、融合、门派、蜡封与 40 灯芯速查';
+  codexModalBtn.addEventListener('click', () => openCodexModal());
+
+  const settingsModalBtn = doc.createElement('button');
+  settingsModalBtn.type = 'button';
+  settingsModalBtn.className = 'iw-btn-ghost';
+  settingsModalBtn.textContent = '设置';
+  settingsModalBtn.title = '音效、无障碍与键鼠速查';
+  settingsModalBtn.addEventListener('click', () => openSettingsModal());
+
+  modalRow.append(walkerModalBtn, codexModalBtn, settingsModalBtn);
+
+  function syncSwitcherLayout(): void {
+    const compact = mode !== 'combat' || isAnyModalOpen();
+    simRow.style.display = compact ? 'none' : 'flex';
+    switcher.classList.toggle('is-compact', compact);
+  }
+
+  function syncModalButtons(): void {
+    walkerModalBtn.classList.toggle('is-active', walkerModalOpen);
+    codexModalBtn.classList.toggle('is-active', codexUI.isOpen());
+    settingsModalBtn.classList.toggle('is-active', settingsUI.isOpen());
+    syncSwitcherLayout();
   }
 
   const simRow = doc.createElement('div');
@@ -387,40 +698,12 @@ export function mountCardsPreviewStage(
     syncCombatUI();
   });
 
-  const walkerBtn = doc.createElement('button');
-  walkerBtn.type = 'button';
-  walkerBtn.className = 'iw-btn-ghost';
-  walkerBtn.textContent = '切换行者';
-  walkerBtn.addEventListener('click', () => {
-    const idx = WALKERS.findIndex((w) => w.id === player.walkerId);
-    const nextWalker = WALKERS[(idx + 1) % WALKERS.length]!;
-    const itemMods = ownedItemIds
-      .map((id) => SHOP_ITEMS_BY_ID[id]?.statModifiers)
-      .filter((m): m is NonNullable<typeof m> => m !== undefined);
-    const recomputedStats = applyStatModifiers(BASE_PLAYER_STATS, [
-      WALKERS_BY_ID[nextWalker.id].statModifiers,
-      ...itemMods,
-    ]);
-    player = {
-      ...player,
-      walkerId: nextWalker.id,
-      stats: recomputedStats,
-      maxWeaponSlots: nextWalker.weaponSlots,
-      weapons: player.weapons.slice(0, nextWalker.weaponSlots),
-    };
-    hp = Math.min(hp, player.stats.maxHp);
-    syncCombatUI();
-    if (mode === 'shop') {
-      shopUI.update(shopState, player);
-    }
-  });
-
-  simRow.append(dashBtn, drawBtn, killBtn, walkerBtn);
-  switcher.append(modeRow, simRow);
+  simRow.append(dashBtn, drawBtn, killBtn);
+  switcher.append(modeRow, dividerEl, modalRow, simRow);
   layer.appendChild(switcher);
 
   function triggerDash(): void {
-    if (mode !== 'combat' || dashCharges <= 0) return;
+    if (mode !== 'combat' || isAnyModalOpen() || dashCharges <= 0) return;
     dashCharges -= 1;
     const reaction = cardEngine.onCombatEvent(
       { type: 'player_dashed', tick: simTick, x: 0, y: 0, dirX: 1, dirY: 0 },
@@ -479,11 +762,12 @@ export function mountCardsPreviewStage(
       deckCards: player.deck,
       nightNumber: night,
       isBossNight: night === 7 || night === 14 || night === 20,
-      interactive: mode === 'combat',
+      interactive: mode === 'combat' && !isAnyModalOpen(),
     });
   }
 
   function setMode(nextMode: PreviewStageMode): void {
+    closeAllModals();
     mode = nextMode;
     for (const [m, btn] of modeButtons.entries()) {
       btn.classList.toggle('is-active', m === mode);
@@ -491,8 +775,7 @@ export function mountCardsPreviewStage(
 
     combatLayer.style.display = mode === 'combat' ? '' : 'none';
     shopLayer.style.display = mode === 'shop' ? '' : 'none';
-    simRow.style.display = mode === 'combat' ? 'flex' : 'none';
-    switcher.classList.toggle('is-compact', mode !== 'combat');
+    syncSwitcherLayout();
 
     if (mode === 'sandbox') {
       sandbox.open();
@@ -521,10 +804,28 @@ export function mountCardsPreviewStage(
     }
   }
 
-  // Space 快捷冲刺测试
+  // F 键显隐开发工具条 / Space 快捷冲刺测试 / Esc 关闭行者浮窗
   const keyHandler = (e: KeyboardEvent) => {
-    if (e.code === 'Space' && mode === 'combat') {
-      const target = e.target as HTMLElement | null;
+    const target = e.target as HTMLElement | null;
+    if (
+      shouldToggleDevBarKey({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        targetTagName: target?.tagName ?? null,
+      })
+    ) {
+      e.preventDefault();
+      toggleDevBar();
+      return;
+    }
+    if (e.key === 'Escape' && walkerModalOpen && !codexUI.isOpen() && !settingsUI.isOpen()) {
+      e.preventDefault();
+      closeWalkerModal();
+      return;
+    }
+    if (e.code === 'Space' && mode === 'combat' && !isAnyModalOpen()) {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
       }
@@ -534,7 +835,7 @@ export function mountCardsPreviewStage(
   };
   win?.addEventListener('keydown', keyHandler);
 
-  // 60fps 实时模拟循环（驱动自动摸牌、满手燃尽、冷却与冲刺回充）
+  // 60fps 实时模拟循环（驱动自动摸牌、满手燃尽、冷却与冲刺回充；打开浮窗时自动暂停）
   let rafId = 0;
   let lastTs = 0;
   let destroyed = false;
@@ -544,7 +845,7 @@ export function mountCardsPreviewStage(
     const dt = lastTs === 0 ? 0.016 : Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
 
-    if (mode === 'combat') {
+    if (mode === 'combat' && !isAnyModalOpen()) {
       simTick += 1;
       cardEngine.tick(dt, player.stats.drawSpeed, player.stats.handLimit, rng);
       remainingSeconds = Math.max(0, remainingSeconds - dt);
@@ -568,15 +869,28 @@ export function mountCardsPreviewStage(
     rafId = win.requestAnimationFrame(tickLoop);
   }
 
-  return {
+  type PreviewWindow = Window & { __inkwickPreview?: CardsPreviewStageHandle };
+  const handle: CardsPreviewStageHandle = {
     setMode,
     getMode: () => mode,
+    toggleDevBar,
+    isDevBarVisible: () => devBarVisible,
+    openWalkerModal,
+    openCodexModal,
+    openSettingsModal,
     destroy: () => {
       destroyed = true;
       if (win) {
         win.cancelAnimationFrame(rafId);
         win.removeEventListener('keydown', keyHandler);
+        const pw = win as PreviewWindow;
+        if (pw.__inkwickPreview === handle) {
+          delete pw.__inkwickPreview;
+        }
       }
+      walkerSelectUI.destroy();
+      codexUI.destroy();
+      settingsUI.destroy();
       hud.destroy();
       wickBar.destroy();
       scoreAnim.destroy();
@@ -586,4 +900,10 @@ export function mountCardsPreviewStage(
       layer.remove();
     },
   };
+
+  if (win) {
+    (win as PreviewWindow).__inkwickPreview = handle;
+  }
+
+  return handle;
 }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
 import {
+  FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
+  computeFloatingScoreTier,
   computeHandPreview,
   computeScoreAnimationPlan,
   computeSectResonanceView,
@@ -10,6 +12,7 @@ import {
   getBossNightLabel,
   getInterestPreview,
 } from '../../src/ui/viewModels';
+import { shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
 
 const SAMPLE_HAND: readonly Card[] = [
   { id: 'c_oldest', element: 'shadow', rank: 2, seal: 'ink_seal' },
@@ -300,5 +303,54 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(getInterestPreview(50)).toEqual({ interest: 2, isMaxed: false });
     expect(getInterestPreview(125)).toEqual({ interest: 5, isMaxed: true });
     expect(getInterestPreview(999)).toEqual({ interest: 5, isMaxed: true });
+  });
+
+  it('scales overhead floating final score font size & glow across 4 tiers within 0.8s (ART §7 v1.1)', () => {
+    expect(FLOATING_SCORE_DURATION_MS).toBe(800);
+
+    const low = computeFloatingScoreTier(64);
+    const medium = computeFloatingScoreTier(420);
+    const high = computeFloatingScoreTier(2788);
+    const mega = computeFloatingScoreTier(14620);
+
+    expect(low.tier).toBe('low');
+    expect(low.displayText).toBe('64');
+    expect(low.durationMs).toBe(800);
+
+    expect(medium.tier).toBe('medium');
+    expect(medium.displayText).toBe('420');
+    expect(medium.fontSizePx).toBeGreaterThan(low.fontSizePx);
+    expect(medium.glowStrength).toBeGreaterThan(low.glowStrength);
+
+    expect(high.tier).toBe('high');
+    expect(high.displayText).toBe('✦ 2,788');
+    expect(high.color).toBe('#F2B35B');
+    expect(high.fontSizePx).toBeGreaterThan(medium.fontSizePx);
+    expect(high.glowStrength).toBeGreaterThan(medium.glowStrength);
+
+    expect(mega.tier).toBe('mega');
+    expect(mega.displayText).toBe('✦ 14,620');
+    expect(mega.fontSizePx).toBeGreaterThan(high.fontSizePx);
+    expect(mega.glowStrength).toBeGreaterThan(high.glowStrength);
+  });
+
+  it('toggles dev toolbar strictly on bare F key outside text inputs (ART §7 v1.1)', () => {
+    expect(shouldToggleDevBarKey({ key: 'f' })).toBe(true);
+    expect(shouldToggleDevBarKey({ key: 'F' })).toBe(true);
+    expect(shouldToggleDevBarKey({ key: 'f', ctrlKey: true })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'f', altKey: true })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'f', metaKey: true })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'f', targetTagName: 'INPUT' })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'f', targetTagName: 'TEXTAREA' })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'f', targetTagName: 'SELECT' })).toBe(false);
+    expect(shouldToggleDevBarKey({ key: 'e' })).toBe(false);
+  });
+
+  it('detects plain non-scoring cards for cycling badge without ink_seal collision', () => {
+    // 选择 8+8 对子 + 2 张无墨封杂牌（index 1, 3, 2, 5）
+    const preview = computeHandPreview(SAMPLE_HAND, [1, 3, 2, 5])!;
+    expect(preview.handType).toBe('pair');
+    expect(preview.nonScoringCardIds).toHaveLength(2);
+    expect(preview.inkSealDiscardCardIds).toEqual([]);
   });
 });

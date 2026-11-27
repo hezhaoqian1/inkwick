@@ -90,7 +90,6 @@ export class SettingsModalUI {
     for (const el of ELEMENTS) {
       const meta = ELEMENT_META[el];
       const pill = createEl(doc, 'div', 'iw-legend-pill');
-      pill.style.borderLeft = `3px solid ${meta.primaryColor}`;
       pill.append(
         createIconSpan(doc, renderElementSvg(el, 18)),
         createEl(doc, 'span', undefined, `${meta.name} · ${meta.symbolLabel}（${meta.spellName}）`),
