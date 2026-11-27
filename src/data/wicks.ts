@@ -613,14 +613,21 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '暴击 25% 回手 1 张影牌',
-    description: '造成暴击时有 25% 概率将 1 张影牌从弃牌堆或牌组直接放回手牌。',
+    shortEffect: '法术暴击35%回影(2.5秒)',
+    description:
+      '法术造成暴击时有 35% 概率将 1 张影牌从弃牌堆或牌组放回手牌（单次施放至多判定 1 次，触发后 2.5 秒冷却；手牌已满时不触发）。',
     flavor: '“影子从来不会真正离开，只等你出手见血。”',
     eventHooks: [
       {
         event: 'on_crit',
         effect: 'return_element_card_to_hand',
-        params: { element: 'shadow', chance: 0.25 },
+        params: {
+          element: 'shadow',
+          chance: 0.35,
+          spellOnly: true,
+          cooldownSec: 2.5,
+          maxAttemptsPerTick: 1,
+        },
       },
     ],
   },
@@ -775,7 +782,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 44,
     shortEffect: '12次法术暴击+0.15×',
     description:
-      '提供 +12% 暴击率与 +4% 吸血；整局每造成 12 次法术暴击，永久叠加 +0.15× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+      '提供 +12% 暴击率与 +4% 吸血；整局每造成 12 次法术暴击（同次施放至多计 2 次），永久叠加 +0.15× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
     flavor: '“千面皆墨，万影归锋，越杀越看不清它的真身。”',
     unlockCondition: '单局累计触发 80 次暴击',
     scoringRules: [
@@ -796,7 +803,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         event: 'on_crit',
         effect: 'gain_stack_every_n',
-        params: { every: 12, stacks: 1, spellOnly: true },
+        params: { every: 12, stacks: 1, spellOnly: true, maxPerTick: 2 },
       },
     ],
   },

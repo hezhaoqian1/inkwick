@@ -150,6 +150,17 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       every: 12,
       stacks: 1,
       spellOnly: true,
+      maxPerTick: 2,
+    });
+
+    // P0 防刷爆锁：影随严守仅法术暴击 + 2.5s 内置冷却 + 单 tick 至多 1 次判定
+    const shadowFollow = WICKS_BY_ID.wick_shadow_follow!;
+    expect(shadowFollow.eventHooks?.[0]?.params).toMatchObject({
+      element: 'shadow',
+      chance: 0.35,
+      spellOnly: true,
+      cooldownSec: 2.5,
+      maxAttemptsPerTick: 1,
     });
 
     // B4: 雷鸣单一结算口，无重复 spellModifier.chipsPerChain
