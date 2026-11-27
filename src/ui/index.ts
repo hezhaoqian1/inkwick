@@ -1,0 +1,150 @@
+import type { ScoreBreakdown, WickState } from '../sim/contracts';
+import { HandUI, type HandUICallbacks, type HandUIState } from './HandUI';
+import { HudUI, type HudUICallbacks, type HudUIState } from './HudUI';
+import {
+  ScoreAnimationUI,
+  type ScoreAnchorPoint,
+  type ScoreAnimationCallbacks,
+} from './ScoreAnimationUI';
+import { ScoringSandbox } from './ScoringSandbox';
+import { injectInkwickStyles } from './styles';
+import { WickBarUI, type WickBarUICallbacks, type WickBarUIState } from './WickBarUI';
+
+export * from './styles';
+export * from './viewModels';
+export * from './shopViewModel';
+export * from './metaUiViewModel';
+export * from './metaStyles';
+export * from './codexViewModel';
+export * from './HandUI';
+export * from './WickBarUI';
+export * from './HudUI';
+export * from './ScoreAnimationUI';
+export * from './ScoringSandbox';
+export * from './ShopUI';
+export * from './PreviewStage';
+export * from './WalkerSelectUI';
+export * from './RunResultUI';
+export * from './SettingsModalUI';
+export * from './CodexModalUI';
+
+export interface CombatOverlayOptions {
+  readonly hand?: HandUICallbacks;
+  readonly wickBar?: WickBarUICallbacks;
+  readonly hud?: HudUICallbacks;
+  /** 是否显示左上/右上角 HUD（默认 true；若斗场组接管四角可设为 false 避免重叠） */
+  readonly showCornerHud?: boolean;
+  /** 是否挂载开发/调优用计分沙盒面板（默认 false，可按需开启） */
+  readonly enableScoringSandbox?: boolean;
+}
+
+export interface CombatOverlayState {
+  readonly hud: HudUIState;
+  readonly hand: HandUIState;
+  readonly wickBar: WickBarUIState;
+}
+
+/**
+ * 一键挂载战斗全套水墨 UI 层到 `#ui-root` 的门面类：
+ * - 自动联动 `ScoreAnimationUI` 与 `WickBarUI.pulseSlot()`，出牌计分时从左到右逐一点亮灯芯槽
+ * - 支持传入玩家屏幕坐标 `anchor`，将计分动画精准弹在玩家头顶
+ * - 支持 `showCornerHud?: boolean` 无缝衔接斗场组四角 HUD
+ */
+export class InkwickCombatOverlay {
+  private layerEl: HTMLDivElement | null = null;
+  readonly hud: HudUI;
+  readonly wickBar: WickBarUI;
+  readonly hand: HandUI;
+  readonly scoreAnim: ScoreAnimationUI;
+  readonly sandbox: ScoringSandbox;
+
+  private readonly defaultShowCornerHud: boolean;
+  private readonly enableSandbox: boolean;
+  private latestWicks: readonly WickState[] = [];
+
+  constructor(options: CombatOverlayOptions = {}) {
+    this.defaultShowCornerHud = options.showCornerHud ?? true;
+    this.enableSandbox = options.enableScoringSandbox ?? false;
+    this.hud = new HudUI(options.hud);
+    this.wickBar = new WickBarUI(options.wickBar);
+    this.hand = new HandUI(options.hand);
+    this.scoreAnim = new ScoreAnimationUI();
+    this.sandbox = new ScoringSandbox();
+  }
+
+  mount(container: HTMLElement): void {
+    this.destroy();
+    injectInkwickStyles(container.ownerDocument);
+
+    const layer = container.ownerDocument.createElement('div');
+    layer.className = 'iw-layer';
+    container.appendChild(layer);
+    this.layerEl = layer;
+
+    this.hud.mount(layer);
+    this.wickBar.mount(layer);
+    this.scoreAnim.mount(layer);
+    this.hand.mount(layer);
+
+    if (this.enableSandbox) {
+      this.sandbox.mount(layer);
+    }
+  }
+
+  update(state: CombatOverlayState): void {
+    this.latestWicks = state.wickBar.wicks;
+    this.hud.update({
+      ...state.hud,
+      showCornerHud: state.hud.showCornerHud ?? this.defaultShowCornerHud,
+      wicks: state.hud.wicks ?? state.wickBar.wicks,
+      manualLevels: state.hud.manualLevels ?? state.hand.manualLevels,
+    });
+    this.wickBar.update(state.wickBar);
+    this.hand.update({
+      ...state.hand,
+      wicks: state.hand.wicks ?? state.wickBar.wicks,
+      walkerId: state.hand.walkerId ?? state.hud.walkerId,
+      inkDrops: state.hand.inkDrops ?? state.hud.inkDrops,
+      nightNumber: state.hand.nightNumber ?? state.hud.night,
+    });
+  }
+
+  /**
+   * 播放一次真实施放计分动画，并自动将每个 wick step 联动到顶部 5 槽灯芯栏脉冲点亮。
+   */
+  playScoreBreakdown(
+    breakdown: ScoreBreakdown,
+    options: {
+      readonly anchor?: ScoreAnchorPoint;
+      readonly callbacks?: ScoreAnimationCallbacks;
+      readonly holdAfterBurstMs?: number;
+    } = {},
+  ): void {
+    this.scoreAnim.play(breakdown, {
+      equippedWicks: this.latestWicks,
+      anchor: options.anchor,
+      holdAfterBurstMs: options.holdAfterBurstMs,
+      callbacks: {
+        onStepTick: (frame, idx) => {
+          if (frame.wickSlotIndex !== null) {
+            this.wickBar.pulseSlot(frame.wickSlotIndex, frame.badgeText);
+          }
+          options.callbacks?.onStepTick?.(frame, idx);
+        },
+        onFinalBurst: options.callbacks?.onFinalBurst,
+        onComplete: options.callbacks?.onComplete,
+      },
+    });
+  }
+
+  destroy(): void {
+    this.sandbox.destroy();
+    this.hand.destroy();
+    this.scoreAnim.destroy();
+    this.wickBar.destroy();
+    this.hud.destroy();
+    this.layerEl?.remove();
+    this.layerEl = null;
+    this.latestWicks = [];
+  }
+}

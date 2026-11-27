@@ -3,12 +3,15 @@ import {
   Card,
   DEFAULT_HAND_LIMIT,
   ELEMENTS,
+  ElementType,
   InkSealBurnEffect,
   MAX_CAST_CARDS,
   RANKS,
   Rng,
   WaxSealType,
 } from './types';
+
+export type ElementDrawWeights = Readonly<Partial<Record<ElementType, number>>>;
 
 export const DEFAULT_MAX_HAND_SIZE = DEFAULT_HAND_LIMIT;
 export const DEFAULT_DRAW_INTERVAL = 2.5;
@@ -136,18 +139,57 @@ export function getActiveDeckSize(state: DeckState): number {
   return state.drawPile.length + state.hand.length + state.discardPile.length;
 }
 
+function pickNextFromDrawPile(
+  drawPile: Card[],
+  rng: Rng,
+  drawWeightByElement?: ElementDrawWeights,
+): Card {
+  if (!drawWeightByElement || drawPile.length <= 1) {
+    return drawPile.shift()!;
+  }
+
+  let hasCustomWeight = false;
+  let totalWeight = 0;
+  for (let i = 0; i < drawPile.length; i++) {
+    const w = drawWeightByElement[drawPile[i]!.element];
+    const effective = w !== undefined && w > 0 ? w : 1;
+    if (effective !== 1) {
+      hasCustomWeight = true;
+    }
+    totalWeight += effective;
+  }
+
+  if (!hasCustomWeight || totalWeight <= 0) {
+    return drawPile.shift()!;
+  }
+
+  let roll = rng.next() * totalWeight;
+  for (let i = 0; i < drawPile.length; i++) {
+    const w = drawWeightByElement[drawPile[i]!.element];
+    const effective = w !== undefined && w > 0 ? w : 1;
+    roll -= effective;
+    if (roll <= 0) {
+      return drawPile.splice(i, 1)[0]!;
+    }
+  }
+
+  return drawPile.pop()!;
+}
+
 /**
  * 逐张摸牌（纯函数状态转移）。
  * - 抽牌堆为空时，将弃牌堆确定性洗回抽牌堆。
  * - 防死锁：当抽牌堆与弃牌堆均为空时，静默跳过，绝不燃尽现有手牌。
  * - 若摸牌时手牌已达 handLimit，自动燃尽 hand[0]（最旧的一张），
- *   将其移入弃牌堆并在 burnedCards 中附带 ink_seal 触发结果。
+ *   将其移入弃牌堆并在 burnedCards 中附带 ink_seal 触发结果（overflow_burn 不补摸）。
+ * - 支持可选 drawWeightByElement（如无面伶 { shadow: 2 } 影牌权重翻倍）。
  */
 export function drawCards(
   state: DeckState,
   count: number,
   rng: Rng,
   handLimitOverride?: number,
+  drawWeightByElement?: ElementDrawWeights,
 ): DrawCardsResult {
   const effectiveMaxHandSize = Math.max(
     1,
@@ -188,7 +230,7 @@ export function drawCards(
       reshuffleCount += 1;
     }
 
-    const nextCard = drawPile.shift()!;
+    const nextCard = pickNextFromDrawPile(drawPile, rng, drawWeightByElement);
 
     if (hand.length >= effectiveMaxHandSize) {
       const oldest = hand.shift()!;
@@ -221,6 +263,50 @@ export function drawCards(
 }
 
 /**
+ * 从抽牌堆定向取出最多 count 张指定元素牌加入手牌（供寒江客开夜起手摸 2 张霜牌等机制使用）。
+ * 仅在手牌未满时加入，绝不触发溢出燃尽。
+ */
+export function drawSpecificElementCards(
+  state: DeckState,
+  element: ElementType,
+  count: number,
+  handLimitOverride?: number,
+): { readonly state: DeckState; readonly drawnCards: readonly Card[] } {
+  const effectiveMaxHandSize = Math.max(
+    1,
+    Math.floor(handLimitOverride ?? state.maxHandSize),
+  );
+  const want = Math.max(0, Math.floor(count));
+  if (want === 0 || state.hand.length >= effectiveMaxHandSize) {
+    return { state, drawnCards: [] };
+  }
+
+  const drawPile = state.drawPile.slice();
+  const hand = state.hand.slice();
+  const drawnCards: Card[] = [];
+
+  for (let i = 0; i < want && hand.length < effectiveMaxHandSize; i++) {
+    const idx = drawPile.findIndex((c) => c.element === element);
+    if (idx === -1) {
+      break;
+    }
+    const [card] = drawPile.splice(idx, 1);
+    hand.push(card!);
+    drawnCards.push(card!);
+  }
+
+  return {
+    state: {
+      ...state,
+      drawPile,
+      hand,
+      maxHandSize: effectiveMaxHandSize,
+    },
+    drawnCards,
+  };
+}
+
+/**
  * 按固定时间步长推进施放公共冷却与自动摸牌计时器。
  * - drawSpeed 为摸牌速率倍率（默认 1.0，2.0 表示每 1.25 秒摸 1 张）。
  * - 抽牌堆与弃牌堆均为空时静默跳过摸牌，不燃尽手牌。
@@ -231,6 +317,7 @@ export function stepDeckTimers(
   rng: Rng,
   drawSpeed = 1.0,
   handLimitOverride?: number,
+  drawWeightByElement?: ElementDrawWeights,
 ): StepDeckTimersResult {
   if (!Number.isFinite(dt) || dt < 0) {
     throw new RangeError(`stepDeckTimers: dt must be a finite number >= 0, got ${dt}`);
@@ -286,7 +373,13 @@ export function stepDeckTimers(
     };
   }
 
-  return drawCards(timerUpdatedState, drawsTriggered, rng, effectiveMaxHandSize);
+  return drawCards(
+    timerUpdatedState,
+    drawsTriggered,
+    rng,
+    effectiveMaxHandSize,
+    drawWeightByElement,
+  );
 }
 
 /**

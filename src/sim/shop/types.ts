@@ -1,0 +1,189 @@
+/**
+ * 《墨烛牌局》(Inkwick) 夜市模拟层核心类型定义
+ *
+ * 纯 TypeScript 确定性模拟层：严禁依赖 Phaser、DOM、Window 或 Math.random()。
+ */
+
+import type {
+  Card,
+  HandType,
+  ManualLevelMap,
+  PlayerStats,
+  SectType,
+  WalkerId,
+  WeaponId,
+  WeaponInstance,
+  WeaponTier,
+  WickState,
+} from '../contracts';
+import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
+import type { ShopItemDefinition } from '../../data/shop';
+import type { StatModifierSet } from '../../data/walkers';
+
+export type ShopShelfCategory = 'weapon' | 'wick' | 'item' | 'card_pack' | 'manual';
+
+export type ShopWickPoolMode = 'm1_core' | 'full';
+
+export interface ShopWeaponEntry {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly basePrice: number;
+  readonly shortEffect: string;
+}
+
+interface ShopShelfItemBase {
+  readonly slotIndex: number;
+  readonly id: string;
+  readonly name: string;
+  readonly basePrice: number;
+  readonly price: number;
+  readonly locked: boolean;
+  readonly sold: boolean;
+  readonly shortEffect: string;
+}
+
+export interface WeaponShelfItem extends ShopShelfItemBase {
+  readonly category: 'weapon';
+  readonly weaponId: WeaponId;
+  readonly tier: WeaponTier;
+}
+
+export interface WickShelfItem extends ShopShelfItemBase {
+  readonly category: 'wick';
+  readonly wickId: string;
+  readonly sect: SectType;
+  readonly secondarySect?: SectType;
+  readonly rarity: WickRarity;
+  readonly isTwin: boolean;
+}
+
+export interface StatItemShelfItem extends ShopShelfItemBase {
+  readonly category: 'item';
+  readonly itemId: string;
+  readonly rarity: Exclude<WickRarity, 'legendary'>;
+}
+
+export interface CardPackShelfItem extends ShopShelfItemBase {
+  readonly category: 'card_pack';
+  readonly offerCount: number;
+  readonly pickCount: number;
+}
+
+export interface ManualShelfItem extends ShopShelfItemBase {
+  readonly category: 'manual';
+  readonly handType: HandType;
+  readonly manualName: string;
+}
+
+export type ShopShelfItem =
+  | WeaponShelfItem
+  | WickShelfItem
+  | StatItemShelfItem
+  | CardPackShelfItem
+  | ManualShelfItem;
+
+export interface PendingCardPack {
+  readonly sourceSlotIndex: number;
+  readonly choices: readonly Card[];
+  readonly remainingPicks: number;
+}
+
+export interface ShopConfig {
+  /** 'm1_core' 仅从 M1 10 个核心灯芯池抽取；'full' 从全部 40 灯芯抽取（默认 'full'） */
+  readonly wickPoolMode?: ShopWickPoolMode;
+  readonly wickCatalog?: readonly WickDefinition[];
+  readonly itemCatalog?: readonly ShopItemDefinition[];
+  readonly weaponCatalog?: readonly ShopWeaponEntry[];
+  /** 可选局外解锁白名单（未传表示全部可用） */
+  readonly unlockedWickIds?: ReadonlySet<string>;
+  readonly unlockedWeaponIds?: ReadonlySet<WeaponId>;
+}
+
+export interface ShopPlayerSnapshot {
+  readonly walkerId: WalkerId;
+  readonly inkDrops: number;
+  readonly stats: PlayerStats;
+  readonly weapons: readonly WeaponInstance[];
+  readonly maxWeaponSlots: number;
+  readonly wicks: readonly WickState[];
+  readonly maxWickSlots: number;
+  readonly deck: readonly Card[];
+  readonly manualLevels: ManualLevelMap;
+  /** 已购道具 ID 列表：提供时买道具按基准属性一次性纯重算，防止百分比复利与 Clamp 截断棘轮 */
+  readonly ownedItemIds?: readonly string[];
+  /** 来自灯阶 1–10 / 每日异象的永久附加属性修正，确保买道具重算时绝不洗白高难度减益 */
+  readonly extraStatModifiers?: readonly StatModifierSet[];
+  readonly totalAddCardCount?: number;
+  readonly totalIncinerateCount?: number;
+  readonly totalApplySealCount?: number;
+  /** 确定性自增发牌编号，确保夜市生成的卡牌 ID 全局不冲突 */
+  readonly nextCardSeq?: number;
+}
+
+export interface ShopState {
+  readonly night: number;
+  readonly slots: readonly ShopShelfItem[];
+  readonly rerollCount: number;
+  readonly incinerateCountThisNight: number;
+  readonly totalIncinerateCount: number;
+  readonly totalAddCardCount: number;
+  readonly totalApplySealCount: number;
+  readonly priceMult: number;
+  readonly pendingCardPack: PendingCardPack | null;
+}
+
+export type ShopActionErrorCode =
+  | 'INSUFFICIENT_INK'
+  | 'INVALID_SLOT'
+  | 'ALREADY_SOLD'
+  | 'PENDING_CARD_PACK'
+  | 'NO_PENDING_CARD_PACK'
+  | 'INVALID_PACK_CHOICE'
+  | 'WEAPON_SLOTS_FULL'
+  | 'INVALID_WEAPON_INDEX'
+  | 'CANNOT_SELL_LAST_WEAPON'
+  | 'WICK_SLOTS_FULL'
+  | 'DUPLICATE_WICK'
+  | 'DUAL_SECT_LIMIT_REACHED'
+  | 'INCINERATE_NIGHT_LIMIT_REACHED'
+  | 'MIN_DECK_SIZE_REACHED'
+  | 'CARD_NOT_FOUND'
+  | 'INVALID_CARD_RANK'
+  | 'INVALID_WICK_INDEX'
+  | 'UNKNOWN_ITEM';
+
+export type ShopActionResult<T extends object = object> =
+  | ({
+      readonly ok: true;
+      readonly state: ShopState;
+      readonly player: ShopPlayerSnapshot;
+    } & T)
+  | {
+      readonly ok: false;
+      readonly error: ShopActionErrorCode;
+      readonly reason: string;
+      readonly state: ShopState;
+      readonly player: ShopPlayerSnapshot;
+    };
+
+export type PlayerWickActionResult<T extends object = object> =
+  | ({
+      readonly ok: true;
+      readonly player: ShopPlayerSnapshot;
+    } & T)
+  | {
+      readonly ok: false;
+      readonly error: ShopActionErrorCode;
+      readonly reason: string;
+      readonly player: ShopPlayerSnapshot;
+    };
+
+export interface NightEconomySettlement {
+  readonly night: number;
+  readonly inkBefore: number;
+  readonly walkerInkLoss: number;
+  readonly interestEarned: number;
+  readonly inkAfter: number;
+}
+
+export type { ActiveWaxSeal };

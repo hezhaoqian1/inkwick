@@ -622,6 +622,17 @@ describe('handEvaluator — 融合（双元各 >= 2 张）与主元素平局裁�
     expect(withWick.handType).toBe('pair');
     expect(withWick.fusionType).toBe('thunder_shadow');
     expect(withWick.primaryElement).toBe('shadow');
+
+    // NIT #3：双引(allowPairFusion) + 泼墨全收(allCardsScore) 打 2 张异点异色散牌绝不误触发融合
+    const highCardTwoDiff = [makeCard('ember', 3), makeCard('frost', 8)];
+    const noFalseFusion = evaluateHand(highCardTwoDiff, {
+      allowPairFusion: true,
+      allCardsScore: true,
+    });
+    expect(noFalseFusion.handType).toBe('high_card');
+    expect(noFalseFusion.scoringCards).toHaveLength(2);
+    expect(noFalseFusion.fusionType).toBeNull();
+    expect(noFalseFusion.primaryElement).toBe('frost'); // 点数之和 8 > 3
   });
 
   it('非融合平局（如 1+1+1 三条或顺子）严格按：点数之和优先 -> 玩家选牌最左优先（不偏袒 ember）', () => {

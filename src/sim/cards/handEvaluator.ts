@@ -249,11 +249,12 @@ export function resolveSpellKind(
     };
   }
 
-  // 2. 专属灯芯规则：允许 1+1 对子触发融合
+  // 2. 专属灯芯规则：仅当 2 张计分牌确实构成对子（同点数异元素）时，允许 1+1 触发融合
+  // （防止「双引」+「泼墨全收」打出 2 张异点异色散牌时误触发融合）
   if (options?.allowPairFusion && scoringCards.length === 2) {
     const c0 = scoringCards[0]!;
     const c1 = scoringCards[1]!;
-    if (c0.element !== c1.element) {
+    if (c0.rank === c1.rank && c0.element !== c1.element) {
       const { fusion, elements } = toFusionType(c0.element, c1.element);
       const primaryElement = pickPrimaryElement(elements, stats);
       return {

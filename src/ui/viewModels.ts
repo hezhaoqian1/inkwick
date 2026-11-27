@@ -1,0 +1,588 @@
+import {
+  ELEMENT_META,
+  FUSION_META,
+  HAND_BASE_STATS,
+  SECTS,
+  WICKS_BY_ID,
+  calculateShopInterest,
+  type SectCatalogEntry,
+} from '../data';
+import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
+import { scoreHand } from '../sim/cards/scoring';
+import {
+  SECT_IDS,
+  type HandEvaluation,
+  type ScoringResult,
+  type SectTierBonus,
+  type WickDefinition,
+} from '../sim/cards/types';
+import {
+  MAX_CAST_CARDS,
+  type Card,
+  type ElementType,
+  type FusionType,
+  type HandType,
+  type ManualLevelMap,
+  type Rng,
+  type ScoreBreakdown,
+  type ScoreStep,
+  type SectType,
+  type WalkerId,
+  type WickState,
+} from '../sim/contracts';
+
+export type HandSortMode = 'draw_order' | 'rank' | 'element';
+
+export type CardScoreRole = 'none' | 'scoring' | 'discard_plain' | 'discard_ink_seal';
+
+export interface SortedHandEntry {
+  readonly card: Card;
+  /** 在权威手牌数组（入牌序）中的下标，用于提交给 CardEnginePort.cast */
+  readonly handIndex: number;
+  /** 排序后的界面展示位置（0..N-1） */
+  readonly displayIndex: number;
+  /** 对应的快捷键数字 1..N */
+  readonly hotkey: number;
+  /** 当手牌达到上限时，该牌是否为最旧待燃尽牌（权威入牌序下标 0） */
+  readonly isOldestBurnCandidate: boolean;
+  readonly isSelected: boolean;
+  readonly scoreRole: CardScoreRole;
+}
+
+export interface HandPreviewContext {
+  readonly wicks?: readonly WickState[];
+  readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
+  readonly wickCatalog?: Readonly<Record<string, WickDefinition>>;
+  readonly sectCatalog?: Readonly<Record<SectType, SectCatalogEntry>>;
+  readonly walkerId?: WalkerId;
+  readonly inkDrops?: number;
+  readonly burnedThisNight?: number;
+  readonly dashesRecently?: number;
+  readonly thunderChainsContext?: number;
+  readonly frozenTargetCount?: number;
+  readonly missingHpPct?: number;
+  readonly nightNumber?: number;
+  readonly isBossNight?: boolean;
+  readonly deckCards?: readonly Card[];
+  /** 可选手牌上限透传（与战斗态同步） */
+  readonly maxHandSize?: number;
+}
+
+export interface HandPreviewModel {
+  readonly evaluation: HandEvaluation;
+  readonly scoringResult: ScoringResult;
+  readonly handType: HandType;
+  readonly handName: string;
+  readonly handShortName: string;
+  readonly level: number;
+  readonly baseChips: number;
+  readonly baseMult: number;
+  /** 经真实无副作用计分引擎结算后的完整预估筹码 / 倍率 / 分数（零心算！） */
+  readonly estimatedChips: number;
+  readonly estimatedMult: number;
+  readonly estimatedScore: number;
+  readonly estimatedSpellDamage: number;
+  /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
+  readonly previewHeadline: string;
+  readonly extraCasts: number;
+  readonly hasGlazeRisk: boolean;
+  readonly isFusion: boolean;
+  readonly primaryElement: ElementType;
+  readonly fusionType: FusionType | null;
+  readonly spellLabel: string;
+  readonly spellShortEffect: string;
+  readonly spellColor: string;
+  readonly spellSecondaryColor: string;
+  readonly spellCoefficient: number;
+  readonly scoringCardIds: readonly string[];
+  readonly nonScoringCardIds: readonly string[];
+  /** 伴随弃置且带墨封的牌 ID：打出时会主动引爆墨封效果 */
+  readonly inkSealDiscardCardIds: readonly string[];
+}
+
+export interface SectResonanceItem {
+  readonly sectId: SectType;
+  readonly name: string;
+  readonly color: string;
+  readonly count: number;
+  readonly thresholds: readonly number[];
+  readonly activeTier: SectTierBonus | null;
+  readonly nextTier: SectTierBonus | null;
+  readonly neededForNext: number;
+  readonly isMaxed: boolean;
+  /** 顶部简洁进度文案，如「烬 2/3」「霜 3/5」「雷 5/5」 */
+  readonly progressLabel: string;
+  /** 其中通过「并蒂」副门派贡献的件数 */
+  readonly dualContributedCount: number;
+}
+
+export type ScoreStepTone = 'chips' | 'add_mult' | 'mul_mult' | 'neutral';
+
+export interface ScoreAnimationStepFrame {
+  readonly index: number;
+  readonly step: ScoreStep;
+  readonly delayMs: number;
+  readonly badgeText: string;
+  readonly tone: ScoreStepTone;
+  /** 若该步由某已装备灯芯触发，记录其槽位索引（用于点亮 WickBarUI） */
+  readonly wickSlotIndex: number | null;
+  /** 递增音阶索引（供 Web Audio 五声音阶计分音高上扬） */
+  readonly pitchStep: number;
+}
+
+export interface ScoreAnimationPlan {
+  readonly stepDurationMs: number;
+  readonly finalStampDelayMs: number;
+  readonly totalDurationMs: number;
+  readonly frames: readonly ScoreAnimationStepFrame[];
+}
+
+const ELEMENT_SORT_ORDER: Readonly<Record<ElementType, number>> = {
+  ember: 0,
+  frost: 1,
+  thunder: 2,
+  shadow: 3,
+};
+
+/** 无副作用确定性预览占位 RNG（与 CardEngine.preview() 严格对齐：绝不触发琉璃碎裂或概率分支） */
+function createPreviewRng(): Rng {
+  return {
+    next: () => 0.999999,
+    nextInt: (min: number) => Math.ceil(min),
+    nextFloat: (min: number) => min,
+    chance: () => false,
+    pick: <T>(items: readonly T[]) => items[0]!,
+    shuffle: <T>(items: T[]) => items,
+    getState: () => 0,
+    setState: () => undefined,
+  };
+}
+
+/**
+ * 实时完整预估分数计算（纯函数，调用真实 `evaluateHand` + `scoreHand`）：
+ * 返回 `对子 · 筹码 32 × 倍率 4 ≈ 128` 等即读文案，确保动作节奏下玩家零心算。
+ */
+export function computeHandPreview(
+  hand: readonly Card[],
+  selectedHandIndices: readonly number[],
+  ctx: HandPreviewContext = {},
+): HandPreviewModel | null {
+  if (selectedHandIndices.length === 0) {
+    return null;
+  }
+
+  const wicks = ctx.wicks ?? [];
+  const wickCatalog = ctx.wickCatalog ?? WICKS_BY_ID;
+  const sectCatalog = ctx.sectCatalog ?? SECTS;
+
+  const seen = new Set<number>();
+  const playedCards: Card[] = [];
+  for (const idx of selectedHandIndices) {
+    if (idx < 0 || idx >= hand.length || seen.has(idx)) continue;
+    seen.add(idx);
+    playedCards.push(hand[idx]!);
+    if (playedCards.length >= MAX_CAST_CARDS) break;
+  }
+
+  if (playedCards.length === 0) {
+    return null;
+  }
+
+  const heldCards = hand.filter((_, idx) => !seen.has(idx));
+  const effectiveMaxHand = ctx.maxHandSize ?? Math.max(8, hand.length);
+  const clampedHeldCards = heldCards.slice(0, effectiveMaxHand);
+  const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
+  const evaluation = evaluateHand(playedCards, evalOptions);
+  const handStats = HAND_BASE_STATS[evaluation.handType];
+  const level = Math.max(1, Math.floor(ctx.manualLevels?.[evaluation.handType] ?? 1));
+  const baseChips = handStats.baseChips + (level - 1) * handStats.chipsPerLevel;
+  const baseMult = handStats.baseMult + (level - 1) * handStats.multPerLevel;
+
+  const spellCoefficient =
+    evaluation.fusionType !== null
+      ? FUSION_META[evaluation.fusionType].spellMultiplier
+      : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
+
+  const scoringResult = scoreHand(evaluation, {
+    handLevels: ctx.manualLevels,
+    handStatsTable: HAND_BASE_STATS,
+    wicks,
+    wickCatalog,
+    sectCatalog,
+    maxHandSize: effectiveMaxHand,
+    heldCards: clampedHeldCards,
+    handSizeBeforeCast: hand.length,
+    totalDeckSize: ctx.deckCards?.length,
+    walkerId: ctx.walkerId,
+    inkDrops: ctx.inkDrops,
+    burnedThisNight: ctx.burnedThisNight,
+    dashesRecently: ctx.dashesRecently,
+    thunderChainsContext: ctx.thunderChainsContext,
+    frozenTargetCount: ctx.frozenTargetCount,
+    missingHpPct: ctx.missingHpPct,
+    nightNumber: ctx.nightNumber,
+    isBossNight: ctx.isBossNight,
+    deckCards: ctx.deckCards,
+    spellCoefficient,
+    rng: createPreviewRng(),
+  });
+
+  const scoringCardIds = evaluation.scoringCards.map((c) => c.id);
+  const nonScoringCardIds = evaluation.nonScoringCards.map((c) => c.id);
+  const inkSealDiscardCardIds = evaluation.nonScoringCards
+    .filter((c) => c.seal === 'ink_seal')
+    .map((c) => c.id);
+  const hasGlazeRisk = evaluation.scoringCards.some((c) => c.seal === 'glaze');
+
+  const estimatedMultDisplay = Number(scoringResult.finalMult.toFixed(2));
+  const previewHeadline = `${handStats.name} · 筹码 ${scoringResult.finalChips} × 倍率 ${estimatedMultDisplay} ≈ ${scoringResult.finalScore}`;
+
+  if (evaluation.fusionType !== null) {
+    const fusion = FUSION_META[evaluation.fusionType];
+    return {
+      evaluation,
+      scoringResult,
+      handType: evaluation.handType,
+      handName: handStats.name,
+      handShortName: handStats.shortName,
+      level,
+      baseChips,
+      baseMult,
+      estimatedChips: scoringResult.finalChips,
+      estimatedMult: estimatedMultDisplay,
+      estimatedScore: scoringResult.finalScore,
+      estimatedSpellDamage: scoringResult.spellDamage,
+      previewHeadline,
+      extraCasts: scoringResult.extraCasts,
+      hasGlazeRisk,
+      isFusion: true,
+      primaryElement: evaluation.primaryElement,
+      fusionType: evaluation.fusionType,
+      spellLabel: `融合 · ${fusion.name}`,
+      spellShortEffect: fusion.shortEffect,
+      spellColor: fusion.primaryColor,
+      spellSecondaryColor: fusion.secondaryColor,
+      spellCoefficient,
+      scoringCardIds,
+      nonScoringCardIds,
+      inkSealDiscardCardIds,
+    };
+  }
+
+  const elementMeta = ELEMENT_META[evaluation.primaryElement];
+  return {
+    evaluation,
+    scoringResult,
+    handType: evaluation.handType,
+    handName: handStats.name,
+    handShortName: handStats.shortName,
+    level,
+    baseChips,
+    baseMult,
+    estimatedChips: scoringResult.finalChips,
+    estimatedMult: estimatedMultDisplay,
+    estimatedScore: scoringResult.finalScore,
+    estimatedSpellDamage: scoringResult.spellDamage,
+    previewHeadline,
+    extraCasts: scoringResult.extraCasts,
+    hasGlazeRisk,
+    isFusion: false,
+    primaryElement: evaluation.primaryElement,
+    fusionType: null,
+    spellLabel: `${elementMeta.name} · ${elementMeta.spellName}`,
+    spellShortEffect: elementMeta.shortEffect,
+    spellColor: elementMeta.primaryColor,
+    spellSecondaryColor: elementMeta.secondaryColor,
+    spellCoefficient,
+    scoringCardIds,
+    nonScoringCardIds,
+    inkSealDiscardCardIds,
+  };
+}
+
+/**
+ * 手牌排序并追踪「最旧待燃尽牌」（永远锚定权威入牌序下标 0）：
+ * 无论玩家切到按点数还是按元素排序，最旧那张牌都准确带上 `isOldestBurnCandidate` 标识。
+ */
+export function buildSortedHandView(
+  hand: readonly Card[],
+  selectedHandIndices: readonly number[],
+  sortMode: HandSortMode,
+  handLimit: number,
+  preview: HandPreviewModel | null,
+): readonly SortedHandEntry[] {
+  const selectedSet = new Set(selectedHandIndices);
+  const scoringSet = new Set(preview?.scoringCardIds ?? []);
+  const nonScoringSet = new Set(preview?.nonScoringCardIds ?? []);
+  const inkDiscardSet = new Set(preview?.inkSealDiscardCardIds ?? []);
+  const isAtOrOverLimit = hand.length >= Math.max(1, handLimit);
+
+  const indexed = hand.map((card, handIndex) => ({ card, handIndex }));
+
+  if (sortMode === 'rank') {
+    indexed.sort((a, b) => {
+      if (b.card.rank !== a.card.rank) return b.card.rank - a.card.rank;
+      const elDiff = ELEMENT_SORT_ORDER[a.card.element] - ELEMENT_SORT_ORDER[b.card.element];
+      return elDiff !== 0 ? elDiff : a.handIndex - b.handIndex;
+    });
+  } else if (sortMode === 'element') {
+    indexed.sort((a, b) => {
+      const elDiff = ELEMENT_SORT_ORDER[a.card.element] - ELEMENT_SORT_ORDER[b.card.element];
+      if (elDiff !== 0) return elDiff;
+      if (b.card.rank !== a.card.rank) return b.card.rank - a.card.rank;
+      return a.handIndex - b.handIndex;
+    });
+  }
+
+  return indexed.map(({ card, handIndex }, displayIndex) => {
+    const isSelected = selectedSet.has(handIndex);
+    let scoreRole: CardScoreRole = 'none';
+    if (isSelected && preview) {
+      if (scoringSet.has(card.id)) {
+        scoreRole = 'scoring';
+      } else if (inkDiscardSet.has(card.id)) {
+        scoreRole = 'discard_ink_seal';
+      } else if (nonScoringSet.has(card.id)) {
+        scoreRole = 'discard_plain';
+      }
+    }
+
+    return {
+      card,
+      handIndex,
+      displayIndex,
+      hotkey: displayIndex + 1,
+      isOldestBurnCandidate: isAtOrOverLimit && handIndex === 0,
+      isSelected,
+      scoreRole,
+    };
+  });
+}
+
+/**
+ * 计算 5 槽灯芯对应的门派 2 / 3 / 5 共鸣视图模型：
+ * - 支持「并蒂」(Dual-Sect)：读取 `wick.secondarySect ?? def?.secondarySect`；
+ * - 严格去重（严禁同门双写，严禁 misc 并蒂）与 docs/BALANCE.md §1.3 保持一致；
+ * - 生成总纲风格短标如 `烬 2/3`、`霜 3/5`、`雷 5/5`。
+ */
+export function computeSectResonanceView(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): readonly SectResonanceItem[] {
+  const counts: Record<SectType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    misc: 0,
+  };
+  const dualContributed: Record<SectType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    misc: 0,
+  };
+
+  for (const wick of wicks) {
+    const def = wickCatalog[wick.id];
+    const primary: SectType = wick.sect ?? def?.sect ?? 'misc';
+    counts[primary] += 1;
+
+    const secondary = wick.secondarySect ?? def?.secondarySect;
+    if (
+      secondary &&
+      secondary !== primary &&
+      primary !== 'misc' &&
+      secondary !== 'misc'
+    ) {
+      counts[secondary] += 1;
+      dualContributed[secondary] += 1;
+    }
+  }
+
+  const items: SectResonanceItem[] = [];
+  for (const sectId of SECT_IDS) {
+    const count = counts[sectId];
+    if (count <= 0) continue;
+
+    const sectDef = sectCatalog[sectId];
+    const sortedTiers = [...sectDef.tiers].sort((a, b) => a.requiredCount - b.requiredCount);
+    const thresholds = sortedTiers.map((t) => t.requiredCount);
+
+    let activeTier: SectTierBonus | null = null;
+    let nextTier: SectTierBonus | null = null;
+    for (const tier of sortedTiers) {
+      if (count >= tier.requiredCount) {
+        activeTier = tier;
+      } else if (!nextTier) {
+        nextTier = tier;
+      }
+    }
+
+    const shortSectChar = sectDef.name.slice(0, 1);
+    const targetCount = nextTier ? nextTier.requiredCount : thresholds[thresholds.length - 1] ?? 5;
+    const progressLabel = `${shortSectChar} ${count}/${targetCount}`;
+
+    items.push({
+      sectId,
+      name: sectDef.name,
+      color: sectDef.color,
+      count,
+      thresholds,
+      activeTier,
+      nextTier,
+      neededForNext: nextTier ? Math.max(0, nextTier.requiredCount - count) : 0,
+      isMaxed: nextTier === null && activeTier !== null,
+      progressLabel,
+      dualContributedCount: dualContributed[sectId],
+    });
+  }
+
+  items.sort((a, b) => {
+    const aTier = a.activeTier?.requiredCount ?? 0;
+    const bTier = b.activeTier?.requiredCount ?? 0;
+    if (bTier !== aTier) return bTier - aTier;
+    if (b.count !== a.count) return b.count - a.count;
+    return SECT_IDS.indexOf(a.sectId) - SECT_IDS.indexOf(b.sectId);
+  });
+
+  return items;
+}
+
+/** 格式化单步计分飞入文案与视觉色调 */
+export function formatScoreStepBadge(step: ScoreStep): {
+  readonly badgeText: string;
+  readonly tone: ScoreStepTone;
+} {
+  const parts: string[] = [];
+  let tone: ScoreStepTone = 'neutral';
+
+  if (step.chipsDelta !== undefined && step.chipsDelta !== 0) {
+    parts.push(`${step.chipsDelta > 0 ? '+' : ''}${step.chipsDelta}筹`);
+    tone = 'chips';
+  }
+  if (step.multDelta !== undefined && step.multDelta !== 0) {
+    parts.push(`${step.multDelta > 0 ? '+' : ''}${step.multDelta}倍`);
+    tone = 'add_mult';
+  }
+  if (step.xMult !== undefined && step.xMult !== 1) {
+    const formatted = Number(step.xMult.toFixed(2));
+    parts.push(`×${formatted}`);
+    tone = 'mul_mult';
+  }
+
+  if (parts.length === 0) {
+    return { badgeText: step.label, tone: 'neutral' };
+  }
+  return { badgeText: parts.join(' '), tone };
+}
+
+/**
+ * 计分动画步进动态压缩算法：
+ * - 步数少时每步 ~110ms，清晰展现逐项筹码/倍率飞入与音高递升；
+ * - 步数多时（即使 50+ 步超长重触发链）按 `floor(index * MAX_STEPS_BUDGET_MS / count)` 均匀压缩，
+ *   严格保证不变量：所有 `frame.delayMs < finalStampDelayMs <= 1030ms` 且 `totalDurationMs <= 1350ms`。
+ */
+export function computeScoreAnimationPlan(
+  breakdown: ScoreBreakdown,
+  equippedWicks: readonly WickState[] = [],
+): ScoreAnimationPlan {
+  const MAX_TOTAL_MS = 1350;
+  const FINAL_STAMP_TAIL_MS = 320;
+  const MAX_STEPS_BUDGET_MS = MAX_TOTAL_MS - FINAL_STAMP_TAIL_MS; // 1030ms
+  const DEFAULT_STEP_MS = 110;
+
+  const visibleSteps = breakdown.steps.filter((s, idx) => {
+    if (idx === 0 || s.sourceType === 'hand_base') return true;
+    return (
+      (s.chipsDelta !== undefined && s.chipsDelta !== 0) ||
+      (s.multDelta !== undefined && s.multDelta !== 0) ||
+      (s.xMult !== undefined && s.xMult !== 1)
+    );
+  });
+
+  const count = visibleSteps.length;
+  const isCompressed = count > 0 && count * DEFAULT_STEP_MS > MAX_STEPS_BUDGET_MS;
+  const stepDurationMs =
+    count <= 1
+      ? DEFAULT_STEP_MS
+      : isCompressed
+        ? Math.max(1, Math.floor(MAX_STEPS_BUDGET_MS / count))
+        : DEFAULT_STEP_MS;
+  const finalStampDelayMs =
+    count === 0
+      ? 0
+      : isCompressed
+        ? MAX_STEPS_BUDGET_MS
+        : count * DEFAULT_STEP_MS;
+
+  const wickSlotsById = new Map<string, number[]>();
+  equippedWicks.forEach((w, idx) => {
+    const arr = wickSlotsById.get(w.id) ?? [];
+    arr.push(idx);
+    wickSlotsById.set(w.id, arr);
+  });
+  const wickCursor = new Map<string, number>();
+
+  const frames: ScoreAnimationStepFrame[] = visibleSteps.map((step, index) => {
+    const { badgeText, tone } = formatScoreStepBadge(step);
+    let wickSlotIndex: number | null = null;
+    if (step.sourceType === 'wick') {
+      const slots = wickSlotsById.get(step.sourceId);
+      if (slots && slots.length > 0) {
+        const cursor = wickCursor.get(step.sourceId) ?? 0;
+        wickSlotIndex = slots[cursor % slots.length]!;
+        wickCursor.set(step.sourceId, cursor + 1);
+      }
+    }
+    const delayMs = isCompressed
+      ? Math.floor((index * MAX_STEPS_BUDGET_MS) / count)
+      : index * stepDurationMs;
+
+    return {
+      index,
+      step,
+      delayMs,
+      badgeText,
+      tone,
+      wickSlotIndex,
+      pitchStep: index,
+    };
+  });
+
+  const totalDurationMs = Math.min(MAX_TOTAL_MS, finalStampDelayMs + FINAL_STAMP_TAIL_MS);
+
+  return {
+    stepDurationMs,
+    finalStampDelayMs,
+    totalDurationMs,
+    frames,
+  };
+}
+
+/** 格式化夜晚倒计时 MM:SS */
+export function formatNightTimer(remainingSeconds: number): string {
+  const clamped = Math.max(0, Math.ceil(remainingSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/** 获取指定夜数是否为灯魇 Boss 夜及其名称 */
+export function getBossNightLabel(night: number): string | null {
+  if (night === 7) return '灯魇 · 纸面判官';
+  if (night === 14) return '灯魇 · 千灯阁';
+  if (night === 20) return '灯魇 · 墨海之主';
+  return null;
+}
+
+/** 预览下夜利息墨滴 */
+export function getInterestPreview(inkDrops: number): {
+  readonly interest: number;
+  readonly isMaxed: boolean;
+} {
+  const interest = calculateShopInterest(inkDrops);
+  return { interest, isMaxed: interest >= 5 };
+}

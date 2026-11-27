@@ -8,6 +8,7 @@
 import type {
   Card,
   CardCastContext,
+  CardCombatEventResult,
   CardEnginePort,
   ElementType,
   FusionType,
@@ -35,6 +36,7 @@ import {
 export type {
   Card,
   CardCastContext,
+  CardCombatEventResult,
   CardEnginePort,
   ElementType,
   FusionType,

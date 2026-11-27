@@ -2,9 +2,12 @@ import {
   commitCast,
   createDeckState,
   createInitialDeck,
+  DEFAULT_CAST_COOLDOWN,
   DeckConfig,
   DeckState,
   drawCards as drawCardsPure,
+  drawSpecificElementCards,
+  ElementDrawWeights,
   getActiveDeckSize,
   stepDeckTimers,
 } from './deck';
@@ -13,7 +16,9 @@ import { scoreHand } from './scoring';
 import {
   Card,
   CardCastContext,
+  CardCombatEventResult,
   CardEnginePort,
+  ElementType,
   HandBaseStats,
   HandType,
   MAX_CAST_CARDS,
@@ -22,18 +27,62 @@ import {
   ScoringResult,
   SectDefinition,
   SectType,
+  SpellModifiers,
+  WalkerId,
   WickDefinition,
+  WickEventHook,
+  WickState,
+  WickTrigger,
 } from './types';
+import type { SimEvent } from '../contracts';
+
+/** 施放公共冷却硬下限（秒）：防止减冷却灯芯叠加出负冷却或零 CD 连发 */
+export const MIN_CAST_COOLDOWN = 0.25;
+
+/** 摸牌间隔倍率硬下限：防止摸牌周期塌陷为 0 */
+export const MIN_DRAW_INTERVAL_MULT = 0.25;
+
+export interface PassiveRuleModifiers {
+  readonly effectiveCastCooldown: number;
+  readonly drawIntervalMult: number;
+  readonly maxHandSizeDelta: number;
+  readonly shopPriceMult: number;
+}
 
 export interface CardEngineOptions {
   readonly deck?: readonly Card[];
   readonly rng: Rng;
   readonly config?: DeckConfig;
+  readonly walkerId?: WalkerId;
+  /** 默认每夜开局起手摸牌数（默认 0；设为 4 可在真机试玩时实现 0 秒起手 4 牌、寒江客 4+2 霜） */
+  readonly openingDrawCount?: number;
   readonly wickCatalog?: Readonly<Record<string, WickDefinition>>;
   readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
   readonly cardBonusChips?: Readonly<Record<string, number>>;
 }
+
+export interface ResetForNightOptions {
+  readonly deck?: readonly Card[];
+  readonly config?: DeckConfig;
+  readonly handLimit?: number;
+  /** 可选覆盖本夜开局起手摸牌数（未传则回退 CardEngineOptions.openingDrawCount ?? 0） */
+  readonly openingDrawCount?: number;
+}
+
+export interface ResetForNightResult {
+  drawn: Card[];
+}
+
+export interface CardCombatEventReaction extends CardCombatEventResult {
+  /** 扩展字段：事件结算后的灯芯不可变新状态快照（绝不修改调用方传入数组） */
+  readonly updatedWickStacks: readonly WickState[];
+  readonly inkDelta: number;
+}
+
+export type CardCastBreakdown = ScoreBreakdown & {
+  readonly spellModifiers: SpellModifiers;
+};
 
 const BOSS_NIGHTS = new Set([7, 14, 20]);
 
@@ -55,24 +104,123 @@ const PREVIEW_NO_SHATTER_RNG: Rng = {
 };
 
 /**
- * `contracts.CardEnginePort` 的纯确定性实现。
- * 斗场组可直接注入此实例驱动战斗中的自动摸牌、满手燃尽、施放计分与 1s 公共冷却。
+ * 聚合所有已装备灯芯的被动 `ruleModifiers`：
+ * - `effectiveCastCooldown = Math.max(0.25, baseCooldown + sum(castCooldownDelta))`
+ * - `drawIntervalMult = Math.max(0.25, prod(drawIntervalMult))`
+ * - `maxHandSizeDelta = sum(maxHandSizeDelta)`
+ * - `shopPriceMult = prod(shopPriceMult)`
+ */
+export function collectPassiveRuleModifiers(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  baseCastCooldown = DEFAULT_CAST_COOLDOWN,
+): PassiveRuleModifiers {
+  let castCooldownDelta = 0;
+  let drawIntervalMult = 1;
+  let maxHandSizeDelta = 0;
+  let shopPriceMult = 1;
+
+  for (let i = 0; i < wicks.length; i++) {
+    const mod = wickCatalog[wicks[i]!.id]?.ruleModifiers;
+    if (!mod) continue;
+    if (mod.castCooldownDelta !== undefined && Number.isFinite(mod.castCooldownDelta)) {
+      castCooldownDelta += mod.castCooldownDelta;
+    }
+    if (mod.drawIntervalMult !== undefined && Number.isFinite(mod.drawIntervalMult) && mod.drawIntervalMult > 0) {
+      drawIntervalMult *= mod.drawIntervalMult;
+    }
+    if (mod.maxHandSizeDelta !== undefined && Number.isFinite(mod.maxHandSizeDelta)) {
+      maxHandSizeDelta += Math.trunc(mod.maxHandSizeDelta);
+    }
+    if (mod.shopPriceMult !== undefined && Number.isFinite(mod.shopPriceMult) && mod.shopPriceMult > 0) {
+      shopPriceMult *= mod.shopPriceMult;
+    }
+  }
+
+  return {
+    effectiveCastCooldown: Math.max(
+      MIN_CAST_COOLDOWN,
+      Number((baseCastCooldown + castCooldownDelta).toFixed(4)),
+    ),
+    drawIntervalMult: Math.max(MIN_DRAW_INTERVAL_MULT, Number(drawIntervalMult.toFixed(4))),
+    maxHandSizeDelta,
+    shopPriceMult: Number(shopPriceMult.toFixed(4)),
+  };
+}
+
+function resolveWalkerDrawWeights(walkerId: WalkerId): ElementDrawWeights | undefined {
+  if (walkerId === 'faceless_actor') {
+    return { shadow: 2 };
+  }
+  return undefined;
+}
+
+/** 获取某灯芯在指定事件上的钩子列表（优先数据驱动 catalog，未注册时兜底支持 M1 原型灯芯 ID） */
+function resolveEventHooksForWick(
+  wickId: string,
+  eventName: WickEventHook['event'],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): readonly WickEventHook[] {
+  const def = wickCatalog[wickId];
+  if (def?.eventHooks) {
+    return def.eventHooks.filter((h) => h.event === eventName);
+  }
+  if (eventName === 'on_dash' && wickId === 'wick_night_walker') {
+    return [{ event: 'on_dash', effect: 'draw_cards', params: { count: 1 } }];
+  }
+  if (eventName === 'on_kill' && (wickId === 'wick_gleaner' || wickId === 'wick_scavenger')) {
+    return [{ event: 'on_kill', effect: 'gain_stack_every_n', params: { every: 50, stacks: 1 } }];
+  }
+  if (eventName === 'on_crit' && wickId === 'wick_shadow_follow') {
+    return [
+      {
+        event: 'on_crit',
+        effect: 'return_element_card_to_hand',
+        params: { element: 'shadow', chance: 0.25 },
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * `contracts.CardEnginePort` 的纯确定性实现（含 M1 战斗闭环 `resetForNight`、`onCombatEvent` 与 `preview`）。
  */
 export class CardEngine implements CardEnginePort {
   private state: DeckState;
+  private readonly baseCastCooldown: number;
+  private readonly defaultOpeningDrawCount: number;
   private readonly wickCatalog: Readonly<Record<string, WickDefinition>>;
   private readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   private readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
   private readonly cardBonusChips?: Readonly<Record<string, number>>;
   private lastResult: ScoringResult | null = null;
 
+  private currentWalkerId: WalkerId;
+  private currentNight = 1;
+  private dashesRecently = 0;
+  private thunderChainsContext = 0;
+  private equippedWicks: WickState[] = [];
+  private passiveMods: PassiveRuleModifiers;
+  /** 每个灯芯事件计数器的累计进度（例如拾遗每 50 杀、无面每 12 次法术暴击） */
+  private readonly hookCounters = new Map<string, number>();
+
   constructor(options: CardEngineOptions) {
     const initialDeck = options.deck ?? createInitialDeck();
     this.state = createDeckState(initialDeck, options.rng, options.config);
+    this.baseCastCooldown = this.state.castCooldownDuration;
+    this.defaultOpeningDrawCount = Math.max(0, Math.floor(options.openingDrawCount ?? 0));
+    this.currentWalkerId = options.walkerId ?? 'lantern_bearer';
     this.wickCatalog = options.wickCatalog ?? {};
     this.sectCatalog = options.sectCatalog;
     this.handStatsTable = options.handStatsTable;
     this.cardBonusChips = options.cardBonusChips;
+    this.passiveMods = {
+      effectiveCastCooldown: Math.max(MIN_CAST_COOLDOWN, this.baseCastCooldown),
+      drawIntervalMult: 1,
+      maxHandSizeDelta: 0,
+      shopPriceMult: 1,
+    };
   }
 
   getState(): DeckState {
@@ -87,13 +235,135 @@ export class CardEngine implements CardEnginePort {
     return this.state.destroyedPile;
   }
 
-  resetForNight(deck: readonly Card[], rng: Rng, config?: DeckConfig): void {
-    this.state = createDeckState(deck, rng, {
-      maxHandSize: config?.maxHandSize ?? this.state.maxHandSize,
-      drawInterval: config?.drawInterval ?? this.state.drawInterval,
-      castCooldown: config?.castCooldown ?? this.state.castCooldownDuration,
+  getPassiveRuleModifiers(): PassiveRuleModifiers {
+    return this.passiveMods;
+  }
+
+  getDashesRecently(): number {
+    return this.dashesRecently;
+  }
+
+  getEquippedWicks(): readonly WickState[] {
+    return this.equippedWicks;
+  }
+
+  /** 设置/同步当前已装备灯芯（复制一份独立快照，绝不变异入参），同时刷新被动 ruleModifiers */
+  setEquippedWicks(wicks: readonly WickState[]): PassiveRuleModifiers {
+    this.equippedWicks = wicks.map((w) => ({ ...w }));
+    this.passiveMods = collectPassiveRuleModifiers(
+      this.equippedWicks,
+      this.wickCatalog,
+      this.baseCastCooldown,
+    );
+    return this.passiveMods;
+  }
+
+  /** `setEquippedWicks` 的别名，保持向后兼容 */
+  syncWicks(wicks: readonly WickState[]): PassiveRuleModifiers {
+    return this.setEquippedWicks(wicks);
+  }
+
+  /**
+   * 夜晚开始生命周期钩子（严格对齐 contracts.CardEnginePort.startNight）：
+   * - 将存活牌组重洗回抽牌堆、清空手牌与当夜计数器（burnedThisNight / dashesRecently / 冷却）；
+   * - 寒江客（frost_wanderer）：每夜开局从抽牌堆定向摸 2 张霜牌入初始手牌；
+   * - 无面伶（faceless_actor）：开启常规摸牌影牌权重 ×2。
+   */
+  startNight(
+    night: number,
+    walkerId: WalkerId,
+    rng: Rng,
+    options?: ResetForNightOptions,
+  ): ResetForNightResult {
+    const safeNight = Math.max(1, Math.floor(night));
+    const survivingDeck = options?.deck ?? [
+      ...this.state.drawPile,
+      ...this.state.hand,
+      ...this.state.discardPile,
+    ];
+    const deckToShuffle = survivingDeck.length > 0 ? survivingDeck : this.state.masterDeck;
+
+    const maxHandSize = options?.handLimit ?? options?.config?.maxHandSize ?? this.state.maxHandSize;
+    this.state = createDeckState(deckToShuffle, rng, {
+      maxHandSize,
+      drawInterval: options?.config?.drawInterval ?? this.state.drawInterval,
+      castCooldown: options?.config?.castCooldown ?? this.baseCastCooldown,
     });
+
+    this.currentNight = safeNight;
+    this.currentWalkerId = walkerId;
+    this.dashesRecently = 0;
+    this.thunderChainsContext = 0;
     this.lastResult = null;
+
+    const effectiveLimit = Math.max(1, maxHandSize + this.passiveMods.maxHandSizeDelta);
+    const openingDrawCount = Math.max(
+      0,
+      Math.floor(options?.openingDrawCount ?? this.defaultOpeningDrawCount),
+    );
+    const drawn: Card[] = [];
+
+    // N3：支持可选开局起手摸牌（如 4 张，遵循无面伶影牌权重 ×2）
+    if (openingDrawCount > 0) {
+      const drawWeights = resolveWalkerDrawWeights(walkerId);
+      const opening = drawCardsPure(this.state, openingDrawCount, rng, effectiveLimit, drawWeights);
+      this.state = opening.state;
+      drawn.push(...opening.drawnCards);
+    }
+
+    // 寒江客：每夜开局手里额外获得 2 张霜牌
+    if (walkerId === 'frost_wanderer') {
+      const frostDraw = drawSpecificElementCards(this.state, 'frost', 2, effectiveLimit);
+      this.state = frostDraw.state;
+      drawn.push(...frostDraw.drawnCards);
+    }
+
+    return { drawn };
+  }
+
+  /**
+   * 切夜重置牌局状态（向后兼容入口）：
+   * - `resetForNight(night, walkerId, rng, options?)` -> 委托 `startNight`
+   * - `resetForNight(deck, rng, config?)` -> 按指定牌组重置
+   */
+  resetForNight(
+    night: number,
+    walkerId: WalkerId,
+    rng: Rng,
+    options?: ResetForNightOptions,
+  ): ResetForNightResult;
+  resetForNight(
+    deck: readonly Card[],
+    rng: Rng,
+    config?: DeckConfig,
+  ): ResetForNightResult;
+  resetForNight(
+    nightOrDeck: number | readonly Card[],
+    walkerIdOrRng: WalkerId | Rng,
+    rngOrConfig?: Rng | DeckConfig,
+    options?: ResetForNightOptions,
+  ): ResetForNightResult {
+    if (Array.isArray(nightOrDeck)) {
+      const deck = nightOrDeck as readonly Card[];
+      const rng = walkerIdOrRng as Rng;
+      const config = rngOrConfig as DeckConfig | undefined;
+      this.state = createDeckState(deck, rng, {
+        maxHandSize: config?.maxHandSize ?? this.state.maxHandSize,
+        drawInterval: config?.drawInterval ?? this.state.drawInterval,
+        castCooldown: config?.castCooldown ?? this.baseCastCooldown,
+      });
+      this.dashesRecently = 0;
+      this.thunderChainsContext = 0;
+      this.lastResult = null;
+      return { drawn: [] };
+    }
+
+    return this.startNight(
+      nightOrDeck as number,
+      walkerIdOrRng as WalkerId,
+      rngOrConfig as Rng,
+      options,
+    );
   }
 
   getHand(): readonly Card[] {
@@ -129,7 +399,18 @@ export class CardEngine implements CardEnginePort {
     handLimit: number,
     rng: Rng,
   ): { drawn?: Card; burnedOut?: Card } {
-    const res = stepDeckTimers(this.state, dt, rng, drawSpeed, handLimit);
+    const effectiveDrawSpeed = drawSpeed / this.passiveMods.drawIntervalMult;
+    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
+
+    const res = stepDeckTimers(
+      this.state,
+      dt,
+      rng,
+      effectiveDrawSpeed,
+      effectiveHandLimit,
+      drawWeights,
+    );
     this.state = res.state;
 
     const drawn =
@@ -150,7 +431,9 @@ export class CardEngine implements CardEnginePort {
     handLimit: number,
     rng: Rng,
   ): { drawn: Card[]; burnedOut: Card[] } {
-    const res = drawCardsPure(this.state, count, rng, handLimit);
+    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
+    const res = drawCardsPure(this.state, count, rng, effectiveHandLimit, drawWeights);
     this.state = res.state;
     return {
       drawn: res.drawnCards.slice(),
@@ -159,39 +442,296 @@ export class CardEngine implements CardEnginePort {
   }
 
   /**
-   * 纯预览本次选牌的牌型与预估计分明细（供底部手牌 UI 实时展示与计分沙盒使用）。
-   * - 完全无副作用：不修改手牌、牌堆、冷却或 lastResult，不消耗真实 RNG，不触发琉璃碎裂。
-   * - 处于冷却期时亦可正常预览；仅在选牌索引非法（空、超上限、越界或重复）时返回 null。
+   * 处理战斗事件闭环（完全对齐 contracts.CardEnginePort.onCombatEvent 3 参签名，可选第 4 参覆盖灯芯列表）：
+   * - 3 参调用 `onCombatEvent(event, handLimit, rng)` 自动使用 `setEquippedWicks` / 最近一次 `cast` 记录的灯芯；
+   * - 严格确定性、绝不修改调用方传入的 `wicks` 数组或任何 `WickState` 元素。
    */
-  preview(indices: readonly number[], ctx: CardCastContext): ScoringResult | null {
-    return this.evaluateAndScoreSelection(indices, ctx, PREVIEW_NO_SHATTER_RNG);
+  onCombatEvent(
+    event: SimEvent,
+    handLimit: number,
+    rng: Rng,
+    wicks?: readonly WickState[],
+  ): CardCombatEventReaction {
+    const activeWicks = wicks ?? this.equippedWicks;
+    if (wicks !== undefined) {
+      this.setEquippedWicks(wicks);
+    }
+
+    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
+
+    const nextWicks: WickState[] = activeWicks.map((w) => ({ ...w }));
+    const drawn: Card[] = [];
+    const burnedOut: Card[] = [];
+    const returnedCardIds: string[] = [];
+    const wickTriggers: { wickId: string; trigger: WickTrigger }[] = [];
+    let inkDelta = 0;
+
+    const triggerBurnHooks = (burnCount: number): void => {
+      if (burnCount <= 0) return;
+      for (let i = 0; i < nextWicks.length; i++) {
+        const wick = nextWicks[i]!;
+        const hooks = resolveEventHooksForWick(wick.id, 'on_burn', this.wickCatalog);
+        for (const hook of hooks) {
+          if (hook.effect === 'gain_stack') {
+            const gain = Number(hook.params?.stacks ?? 1) * burnCount;
+            if (gain > 0) {
+              nextWicks[i] = { ...wick, stacks: wick.stacks + gain };
+              wickTriggers.push({ wickId: wick.id, trigger: 'on_burnout' });
+            }
+          }
+        }
+      }
+    };
+
+    switch (event.type) {
+      case 'player_dashed': {
+        this.dashesRecently += 1;
+        for (let i = 0; i < nextWicks.length; i++) {
+          const wick = nextWicks[i]!;
+          const hooks = resolveEventHooksForWick(wick.id, 'on_dash', this.wickCatalog);
+          for (const hook of hooks) {
+            if (hook.effect === 'draw_cards') {
+              const count = Math.max(0, Math.floor(Number(hook.params?.count ?? 1)));
+              if (count > 0) {
+                const res = drawCardsPure(
+                  this.state,
+                  count,
+                  rng,
+                  effectiveHandLimit,
+                  drawWeights,
+                );
+                this.state = res.state;
+                drawn.push(...res.drawnCards);
+                const newlyBurned = res.burnedCards.map((b) => b.card);
+                burnedOut.push(...newlyBurned);
+                wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
+                if (newlyBurned.length > 0) {
+                  triggerBurnHooks(newlyBurned.length);
+                }
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'enemy_killed': {
+        for (let i = 0; i < nextWicks.length; i++) {
+          const wick = nextWicks[i]!;
+          const hooks = resolveEventHooksForWick(wick.id, 'on_kill', this.wickCatalog);
+          for (const hook of hooks) {
+            if (hook.effect === 'gain_stack_every_n') {
+              const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 50)));
+              const gain = Math.max(1, Math.floor(Number(hook.params?.stacks ?? 1)));
+              const counterKey = `kill:${wick.id}`;
+              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+              if (nextCount >= every) {
+                const triggers = Math.floor(nextCount / every);
+                this.hookCounters.set(counterKey, nextCount % every);
+                nextWicks[i] = { ...wick, stacks: wick.stacks + triggers * gain };
+                wickTriggers.push({ wickId: wick.id, trigger: 'on_kill' });
+              } else {
+                this.hookCounters.set(counterKey, nextCount);
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'damage_dealt': {
+        if (!event.crit) {
+          break;
+        }
+        for (let i = 0; i < nextWicks.length; i++) {
+          const wick = nextWicks[i]!;
+          const hooks = resolveEventHooksForWick(wick.id, 'on_crit', this.wickCatalog);
+          for (const hook of hooks) {
+            if (hook.effect === 'return_element_card_to_hand') {
+              const targetElement = (hook.params?.element as ElementType | undefined) ?? 'shadow';
+              const chance = Number(hook.params?.chance ?? 0.25);
+              if (this.state.hand.length >= effectiveHandLimit) {
+                continue;
+              }
+              // N2：优先从弃牌堆捞回匹配元素牌，若弃牌堆无匹配则回退检索抽牌堆
+              const discardMatches: number[] = [];
+              for (let d = 0; d < this.state.discardPile.length; d++) {
+                if (this.state.discardPile[d]!.element === targetElement) {
+                  discardMatches.push(d);
+                }
+              }
+              if (discardMatches.length > 0) {
+                if (rng.chance(chance)) {
+                  const pickedDiscardIdx = rng.pick(discardMatches);
+                  const nextDiscard = this.state.discardPile.slice();
+                  const [returned] = nextDiscard.splice(pickedDiscardIdx, 1);
+                  this.state = {
+                    ...this.state,
+                    discardPile: nextDiscard,
+                    hand: [...this.state.hand, returned!],
+                  };
+                  returnedCardIds.push(returned!.id);
+                  wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
+                }
+              } else {
+                const drawMatches: number[] = [];
+                for (let d = 0; d < this.state.drawPile.length; d++) {
+                  if (this.state.drawPile[d]!.element === targetElement) {
+                    drawMatches.push(d);
+                  }
+                }
+                if (drawMatches.length > 0 && rng.chance(chance)) {
+                  const pickedDrawIdx = rng.pick(drawMatches);
+                  const nextDraw = this.state.drawPile.slice();
+                  const [returned] = nextDraw.splice(pickedDrawIdx, 1);
+                  this.state = {
+                    ...this.state,
+                    drawPile: nextDraw,
+                    hand: [...this.state.hand, returned!],
+                  };
+                  returnedCardIds.push(returned!.id);
+                  wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
+                }
+              }
+            } else if (hook.effect === 'gain_stack_every_n') {
+              // C2：严格以 event.isSpell === true 判定法术暴击，防止元素武器普攻（isSpell 为 undefined）误计
+              const spellOnly = Boolean(hook.params?.spellOnly);
+              const isSpellDamage = event.isSpell === true;
+              if (spellOnly && !isSpellDamage) {
+                continue;
+              }
+              const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 12)));
+              const gain = Math.max(1, Math.floor(Number(hook.params?.stacks ?? 1)));
+              const counterKey = `crit:${wick.id}`;
+              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+              if (nextCount >= every) {
+                const triggers = Math.floor(nextCount / every);
+                this.hookCounters.set(counterKey, nextCount % every);
+                nextWicks[i] = { ...wick, stacks: wick.stacks + triggers * gain };
+                wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
+              } else {
+                this.hookCounters.set(counterKey, nextCount);
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'card_burned_out': {
+        triggerBurnHooks(1);
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    // 同步内部灯芯层数快照，以便纯 3 参连续调用时层数累加持久生效
+    this.equippedWicks = nextWicks.map((w) => ({ ...w }));
+
+    return {
+      drawn,
+      burnedOut,
+      returnedCardIds,
+      wickTriggers,
+      updatedWickStacks: nextWicks,
+      inkDelta,
+    };
+  }
+
+  /**
+   * C1：将外部传入的 ctx.wicks 与内部经 onCombatEvent 累加的成长层数合并，
+   * 对仍在槽内的同 ID 灯芯取 Math.max(w.stacks, existing.stacks)，绝不将成长层数清零。
+   */
+  private mergeWithInternalWickStacks(ctxWicks: readonly WickState[]): WickState[] {
+    if (this.equippedWicks.length === 0) {
+      return ctxWicks.map((w) => ({ ...w }));
+    }
+    const internalStacksById = new Map<string, number>();
+    for (let i = 0; i < this.equippedWicks.length; i++) {
+      const existing = this.equippedWicks[i]!;
+      const prev = internalStacksById.get(existing.id) ?? 0;
+      if (existing.stacks > prev) {
+        internalStacksById.set(existing.id, existing.stacks);
+      }
+    }
+    return ctxWicks.map((w) => {
+      const internalStacks = internalStacksById.get(w.id);
+      if (internalStacks !== undefined && internalStacks > w.stacks) {
+        return { ...w, stacks: internalStacks };
+      }
+      return { ...w };
+    });
+  }
+
+  /**
+   * 纯预览本次选牌的牌型与预估计分明细（对齐 contracts.CardEnginePort.preview 返回 ScoreBreakdown | null）。
+   * - 完全无副作用：不修改手牌、牌堆、冷却、equippedWicks 或 lastResult，不消耗真实 RNG，不触发琉璃碎裂。
+   */
+  preview(indices: readonly number[], ctx: CardCastContext): CardCastBreakdown | null {
+    const mergedWicks = this.mergeWithInternalWickStacks(ctx.wicks);
+    const result = this.evaluateAndScoreSelection(
+      indices,
+      ctx,
+      PREVIEW_NO_SHATTER_RNG,
+      mergedWicks,
+    );
+    if (!result) {
+      return null;
+    }
+    return this.toBreakdown(result);
+  }
+
+  /**
+   * 扩展预览（返回含 evaluation / activeSectBonuses / inkSealEffects 的完整 ScoringResult，供计分沙盒使用）。
+   */
+  previewDetailed(indices: readonly number[], ctx: CardCastContext): ScoringResult | null {
+    const mergedWicks = this.mergeWithInternalWickStacks(ctx.wicks);
+    return this.evaluateAndScoreSelection(
+      indices,
+      ctx,
+      PREVIEW_NO_SHATTER_RNG,
+      mergedWicks,
+    );
   }
 
   cast(
     indices: readonly number[],
     ctx: CardCastContext,
     rng: Rng,
-  ): ScoreBreakdown | null {
+  ): CardCastBreakdown | null {
     if (this.state.castCooldownRemaining > 0) {
       return null;
     }
 
-    const result = this.evaluateAndScoreSelection(indices, ctx, rng);
+    const mergedWicks = this.mergeWithInternalWickStacks(ctx.wicks);
+    const result = this.evaluateAndScoreSelection(indices, ctx, rng, mergedWicks);
     if (!result) {
       return null;
     }
 
+    const passiveMods = this.setEquippedWicks(mergedWicks);
     const castCommit = commitCast(
       this.state,
       result.playedCardIds,
       result.shatteredCardIds,
       result.returnedCardIds,
     );
-    this.state = castCommit.state;
+    this.state = {
+      ...castCommit.state,
+      castCooldownDuration: passiveMods.effectiveCastCooldown,
+      castCooldownRemaining: passiveMods.effectiveCastCooldown,
+    };
     this.lastResult = result;
 
     // 契约约定：cast 不在内部隐式追摸 bonusDrawCount，仅如实回报数量，
     // 由调用方（CombatSim）统一调用 drawCards 并发出 card_drawn 事件，防止重复摸牌。
+    return this.toBreakdown(result);
+  }
+
+  private toBreakdown(result: ScoringResult): CardCastBreakdown {
     return {
       handType: result.handType,
       playedCardIds: result.playedCardIds,
@@ -209,6 +749,7 @@ export class CardEngine implements CardEnginePort {
       returnedCardIds: result.returnedCardIds,
       bonusDrawCount: result.bonusDrawCount,
       inkDropDelta: result.inkDropDelta,
+      spellModifiers: result.spellModifiers,
     };
   }
 
@@ -216,6 +757,7 @@ export class CardEngine implements CardEnginePort {
     indices: readonly number[],
     ctx: CardCastContext,
     rng: Rng,
+    effectiveWicks: readonly WickState[],
   ): ScoringResult | null {
     if (indices.length < 1 || indices.length > MAX_CAST_CARDS) {
       return null;
@@ -242,7 +784,7 @@ export class CardEngine implements CardEnginePort {
     }
 
     const handSizeBeforeCast = ctx.handSizeBeforeCast ?? hand.length;
-    const evalOptions = collectHandEvalOptions(ctx.wicks, this.wickCatalog);
+    const evalOptions = collectHandEvalOptions(effectiveWicks, this.wickCatalog);
     const evaluation = evaluateHand(playedCards, evalOptions);
 
     const activeDeckCards: Card[] = [
@@ -251,13 +793,25 @@ export class CardEngine implements CardEnginePort {
       ...this.state.discardPile,
     ];
 
+    const nightNumber = ctx.night || this.currentNight;
+    // N1：基于合并后的 effectiveWicks 局部计算被动修正，防止未先 setEquippedWicks 直接 preview 时漏算手牌上限增益
+    const localPassiveMods = collectPassiveRuleModifiers(
+      effectiveWicks,
+      this.wickCatalog,
+      this.baseCastCooldown,
+    );
+    const effectiveMaxHandSize = Math.max(
+      1,
+      this.state.maxHandSize + localPassiveMods.maxHandSizeDelta,
+    );
+
     return scoreHand(evaluation, {
       handLevels: ctx.manualLevels,
       handStatsTable: this.handStatsTable,
-      wicks: ctx.wicks,
+      wicks: effectiveWicks,
       wickCatalog: this.wickCatalog,
       sectCatalog: this.sectCatalog,
-      maxHandSize: this.state.maxHandSize,
+      maxHandSize: effectiveMaxHandSize,
       heldCards,
       handSizeBeforeCast,
       totalDeckSize: getActiveDeckSize(this.state),
@@ -266,9 +820,11 @@ export class CardEngine implements CardEnginePort {
       walkerId: ctx.walkerId,
       inkDrops: ctx.inkDrops,
       burnedThisNight: this.state.burnedCountThisNight,
+      dashesRecently: ctx.dashesRecently ?? this.dashesRecently,
+      thunderChainsContext: ctx.thunderChainsContext ?? this.thunderChainsContext,
       frozenTargetCount: ctx.frozenTargetCount,
-      nightNumber: ctx.night,
-      isBossNight: BOSS_NIGHTS.has(ctx.night),
+      nightNumber,
+      isBossNight: BOSS_NIGHTS.has(nightNumber),
       rng,
     });
   }

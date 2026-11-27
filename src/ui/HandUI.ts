@@ -1,0 +1,616 @@
+import { ELEMENT_META, WAX_SEALS, WICKS_BY_ID } from '../data';
+import {
+  DEFAULT_HAND_LIMIT,
+  MAX_CAST_CARDS,
+  type Card,
+  type ManualLevelMap,
+  type WalkerId,
+  type WickState,
+} from '../sim/contracts';
+import type { WickDefinition } from '../sim/cards/types';
+import {
+  createEl,
+  createIconSpan,
+  injectInkwickStyles,
+  renderElementSvg,
+  renderSealSvg,
+} from './styles';
+import {
+  buildSortedHandView,
+  computeHandPreview,
+  type HandPreviewModel,
+  type HandSortMode,
+  type SortedHandEntry,
+} from './viewModels';
+
+export interface HandUIState {
+  readonly hand: readonly Card[];
+  readonly handLimit?: number;
+  readonly drawPileCount: number;
+  readonly discardPileCount: number;
+  /** 0..1 自动摸牌进度 */
+  readonly drawProgress: number;
+  /** 剩余公共冷却（秒），0 表示可施放 */
+  readonly castCooldownRemaining: number;
+  /** 施放冷却总时长（默认 1.0 秒） */
+  readonly castCooldownTotal?: number;
+  readonly wicks?: readonly WickState[];
+  readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
+  readonly wickCatalog?: Readonly<Record<string, WickDefinition>>;
+  /** 以下可选战斗上下文用于驱动零心算真实预估分数 */
+  readonly walkerId?: WalkerId;
+  readonly inkDrops?: number;
+  readonly burnedThisNight?: number;
+  readonly dashesRecently?: number;
+  readonly thunderChainsContext?: number;
+  readonly frozenTargetCount?: number;
+  readonly missingHpPct?: number;
+  readonly nightNumber?: number;
+  readonly isBossNight?: boolean;
+  readonly deckCards?: readonly Card[];
+  /** 是否允许键鼠交互（暂停/商店阶段可设为 false） */
+  readonly interactive?: boolean;
+}
+
+export interface HandUICallbacks {
+  readonly onCast?: (handIndices: readonly number[], preview: HandPreviewModel | null) => void;
+  readonly onSelectionChange?: (handIndices: readonly number[], preview: HandPreviewModel | null) => void;
+  readonly onSortChange?: (sortMode: HandSortMode) => void;
+  /** 是否绑定全局窗口右键施放（默认 true，玩家在斗场走位时右键即可流畅出牌） */
+  readonly bindGlobalContextMenu?: boolean;
+}
+
+function summarizeDeckElements(deckCards?: readonly Card[]): string {
+  if (!deckCards || deckCards.length === 0) return '0';
+  let e = 0;
+  let f = 0;
+  let t = 0;
+  let s = 0;
+  for (let i = 0; i < deckCards.length; i++) {
+    const el = deckCards[i]!.element;
+    if (el === 'ember') e++;
+    else if (el === 'frost') f++;
+    else if (el === 'thunder') t++;
+    else s++;
+  }
+  return `${e}/${f}/${t}/${s}`;
+}
+
+/**
+ * 底部中间手牌扇形栏与实时预估施放区（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 安全规范）：
+ * - 最多展示 8 张宣纸符牌，扇形排开，选中弹性抬起，支持 1–8 选牌 / E 或全局右键施放 / Q 清空
+ * - 手牌上方调用真实无副作用计分引擎，直接展示完整预估分数：如「对子 · 筹码 32 × 倍率 4 ≈ 128」
+ * - 按 card.id 锚定选中态，自动摸牌或最旧牌燃尽时绝不丢选
+ * - 满手时最旧牌（权威入牌序 0）顶部亮起燃尽倒计时条
+ */
+export class HandUI {
+  private root: HTMLDivElement | null = null;
+  private previewEl: HTMLDivElement | null = null;
+  private cardsWrapEl: HTMLDivElement | null = null;
+  private castBtnEl: HTMLButtonElement | null = null;
+  private castBtnTitleEl: HTMLSpanElement | null = null;
+  private castBtnSubEl: HTMLSpanElement | null = null;
+  private castCdEl: HTMLDivElement | null = null;
+  private drawFillEl: HTMLDivElement | null = null;
+  private pileCountEl: HTMLSpanElement | null = null;
+  private handCapEl: HTMLSpanElement | null = null;
+  private sortButtons = new Map<HandSortMode, HTMLButtonElement>();
+  private burnFillEl: HTMLDivElement | null = null;
+
+  private sortMode: HandSortMode = 'draw_order';
+  private selectedCardIds: string[] = [];
+  private lastState: HandUIState | null = null;
+  private lastEntries: readonly SortedHandEntry[] = [];
+  private lastPreview: HandPreviewModel | null = null;
+  private lastStructuralKey = '';
+
+  private readonly callbacks: HandUICallbacks;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private globalContextMenuHandler: ((e: MouseEvent) => void) | null = null;
+
+  constructor(callbacks: HandUICallbacks = {}) {
+    this.callbacks = callbacks;
+  }
+
+  mount(container: HTMLElement): void {
+    this.destroy();
+    injectInkwickStyles(container.ownerDocument);
+
+    const doc = container.ownerDocument;
+    const dock = createEl(doc, 'div', 'iw-hand-dock');
+
+    // 1. 实时完整预估分数条
+    const previewEl = createEl(doc, 'div', 'iw-panel iw-preview-ribbon is-empty');
+    dock.appendChild(previewEl);
+
+    // 2. 主手牌扇形区 + 右侧控制区
+    const stage = createEl(doc, 'div', 'iw-panel iw-hand-stage');
+    stage.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.tryCast();
+    });
+
+    const cardsWrap = createEl(doc, 'div', 'iw-hand-cards');
+    stage.appendChild(cardsWrap);
+
+    const controls = createEl(doc, 'div', 'iw-hand-controls');
+
+    const castBtn = createEl(doc, 'button', 'iw-cast-btn');
+    castBtn.type = 'button';
+    castBtn.disabled = true;
+
+    const castTitle = createEl(doc, 'span', undefined, '施放法术 [E]');
+    const castSub = createEl(doc, 'span', 'iw-cast-btn-sub', '选 1–5 张 · 右键快施');
+    const castCd = createEl(doc, 'div', 'iw-cast-cd-overlay');
+    castCd.style.transform = 'scaleX(0)';
+
+    castBtn.append(castTitle, castSub, castCd);
+    castBtn.addEventListener('click', () => this.tryCast());
+    controls.appendChild(castBtn);
+
+    const drawWrap = createEl(doc, 'div', 'iw-draw-bar-wrap');
+    const drawMeta = createEl(doc, 'div', 'iw-draw-meta');
+    const pileCountEl = createEl(doc, 'span', undefined, '抽 0 / 弃 0');
+    const handCapEl = createEl(doc, 'span', undefined, '手牌 0/8');
+    drawMeta.append(pileCountEl, handCapEl);
+
+    const drawTrack = createEl(doc, 'div', 'iw-draw-track');
+    const drawFill = createEl(doc, 'div', 'iw-draw-fill');
+    drawFill.style.width = '0%';
+    drawTrack.appendChild(drawFill);
+    drawWrap.append(drawMeta, drawTrack);
+    controls.appendChild(drawWrap);
+
+    const sortRow = createEl(doc, 'div', 'iw-sort-row');
+    const sortDefs: readonly [HandSortMode, string][] = [
+      ['draw_order', '入牌序'],
+      ['rank', '点数'],
+      ['element', '元素'],
+    ];
+    for (const [mode, label] of sortDefs) {
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${mode === this.sortMode ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => this.setSortMode(mode));
+      this.sortButtons.set(mode, btn);
+      sortRow.appendChild(btn);
+    }
+    controls.appendChild(sortRow);
+
+    const clearBtn = createEl(doc, 'button', 'iw-btn-ghost', '清空选牌 [Q]');
+    clearBtn.type = 'button';
+    clearBtn.addEventListener('click', () => this.clearSelection());
+    controls.appendChild(clearBtn);
+
+    stage.appendChild(controls);
+    dock.appendChild(stage);
+    container.appendChild(dock);
+
+    this.root = dock;
+    this.previewEl = previewEl;
+    this.cardsWrapEl = cardsWrap;
+    this.castBtnEl = castBtn;
+    this.castBtnTitleEl = castTitle;
+    this.castBtnSubEl = castSub;
+    this.castCdEl = castCd;
+    this.drawFillEl = drawFill;
+    this.pileCountEl = pileCountEl;
+    this.handCapEl = handCapEl;
+
+    const win = doc.defaultView;
+    if (win) {
+      this.keydownHandler = (e: KeyboardEvent) => this.handleKeyDown(e);
+      win.addEventListener('keydown', this.keydownHandler);
+
+      if (this.callbacks.bindGlobalContextMenu !== false) {
+        this.globalContextMenuHandler = (e: MouseEvent) => this.handleGlobalContextMenu(e);
+        win.addEventListener('contextmenu', this.globalContextMenuHandler);
+      }
+    }
+  }
+
+  setSortMode(mode: HandSortMode): void {
+    if (this.sortMode === mode) return;
+    this.sortMode = mode;
+    for (const [m, btn] of this.sortButtons.entries()) {
+      btn.classList.toggle('is-active', m === mode);
+    }
+    this.callbacks.onSortChange?.(mode);
+    if (this.lastState) {
+      this.lastStructuralKey = '';
+      this.update(this.lastState);
+    }
+  }
+
+  getSortMode(): HandSortMode {
+    return this.sortMode;
+  }
+
+  getSelectedHandIndices(): readonly number[] {
+    if (!this.lastState) return [];
+    const indexById = new Map<string, number>();
+    this.lastState.hand.forEach((card, idx) => indexById.set(card.id, idx));
+    const result: number[] = [];
+    for (const id of this.selectedCardIds) {
+      const idx = indexById.get(id);
+      if (idx !== undefined) result.push(idx);
+    }
+    return result;
+  }
+
+  clearSelection(): void {
+    if (this.selectedCardIds.length === 0) return;
+    this.selectedCardIds = [];
+    this.callbacks.onSelectionChange?.([], null);
+    if (this.lastState) {
+      this.lastStructuralKey = '';
+      this.update(this.lastState);
+    }
+  }
+
+  update(state: HandUIState): void {
+    this.lastState = state;
+    if (!this.root) return;
+
+    const handLimit = Math.max(1, state.handLimit ?? DEFAULT_HAND_LIMIT);
+    const liveIds = new Set(state.hand.map((c) => c.id));
+    this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
+
+    const selectedIndices = this.getSelectedHandIndices();
+    const wicks = state.wicks ?? [];
+    const wickCatalog = state.wickCatalog ?? WICKS_BY_ID;
+
+    const structuralKey = [
+      this.sortMode,
+      handLimit,
+      state.hand.map((c) => `${c.id}:${c.element}:${c.rank}:${c.seal}`).join(','),
+      selectedIndices.join(','),
+      wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
+      state.walkerId ?? '',
+      state.inkDrops ?? 0,
+      state.burnedThisNight ?? 0,
+      state.dashesRecently ?? 0,
+      state.thunderChainsContext ?? 0,
+      state.frozenTargetCount ?? 0,
+      state.missingHpPct ?? 0,
+      summarizeDeckElements(state.deckCards),
+      state.nightNumber ?? 1,
+      state.isBossNight ? 1 : 0,
+      JSON.stringify(state.manualLevels ?? {}),
+    ].join('|');
+
+    if (structuralKey !== this.lastStructuralKey) {
+      this.lastStructuralKey = structuralKey;
+      this.lastPreview = computeHandPreview(state.hand, selectedIndices, {
+        wicks,
+        manualLevels: state.manualLevels,
+        wickCatalog,
+        walkerId: state.walkerId,
+        inkDrops: state.inkDrops,
+        burnedThisNight: state.burnedThisNight,
+        dashesRecently: state.dashesRecently,
+        thunderChainsContext: state.thunderChainsContext,
+        frozenTargetCount: state.frozenTargetCount,
+        missingHpPct: state.missingHpPct,
+        nightNumber: state.nightNumber,
+        isBossNight: state.isBossNight,
+        deckCards: state.deckCards,
+        maxHandSize: handLimit,
+      });
+      this.lastEntries = buildSortedHandView(
+        state.hand,
+        selectedIndices,
+        this.sortMode,
+        handLimit,
+        this.lastPreview,
+      );
+      this.renderCards(this.lastEntries, state.drawProgress);
+      this.renderPreview(this.lastPreview);
+    }
+
+    // 60fps 轻量热更新
+    const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
+    if (this.drawFillEl) {
+      this.drawFillEl.style.width = `${drawPct.toFixed(1)}%`;
+    }
+    if (this.burnFillEl) {
+      this.burnFillEl.style.width = `${drawPct.toFixed(1)}%`;
+    }
+    if (this.pileCountEl) {
+      this.pileCountEl.textContent = `抽 ${state.drawPileCount} / 弃 ${state.discardPileCount}`;
+    }
+    if (this.handCapEl) {
+      this.handCapEl.textContent = `手牌 ${state.hand.length}/${handLimit}`;
+    }
+
+    const cdTotal = Math.max(0.1, state.castCooldownTotal ?? 1.0);
+    const cdRem = Math.max(0, state.castCooldownRemaining);
+    const cdRatio = Math.min(1, cdRem / cdTotal);
+    const interactive = state.interactive !== false;
+    const canCast = interactive && selectedIndices.length > 0 && cdRem <= 0.001;
+
+    if (this.castBtnEl) {
+      this.castBtnEl.disabled = !canCast;
+    }
+    if (this.castCdEl) {
+      this.castCdEl.style.transform = `scaleX(${cdRatio.toFixed(3)})`;
+    }
+    if (this.castBtnTitleEl && this.castBtnSubEl) {
+      if (cdRem > 0.02) {
+        this.castBtnTitleEl.textContent = `调息中 ${cdRem.toFixed(1)}s`;
+        this.castBtnSubEl.textContent = '1 秒公共冷却';
+      } else if (this.lastPreview) {
+        this.castBtnTitleEl.textContent = `施放 ${this.lastPreview.handName} [E]`;
+        this.castBtnSubEl.textContent = `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+      } else {
+        this.castBtnTitleEl.textContent = '施放法术 [E]';
+        this.castBtnSubEl.textContent = '选 1–5 张 · 右键快施';
+      }
+    }
+  }
+
+  private renderPreview(preview: HandPreviewModel | null): void {
+    if (!this.previewEl) return;
+    const doc = this.previewEl.ownerDocument;
+    this.previewEl.replaceChildren();
+
+    if (!preview) {
+      this.previewEl.classList.add('is-empty');
+      return;
+    }
+
+    this.previewEl.classList.remove('is-empty');
+
+    const nameSpan = createEl(doc, 'span', 'iw-preview-hand-name', preview.handName);
+    const lvSpan = createEl(doc, 'span', 'iw-preview-lv', `Lv.${preview.level}`);
+    nameSpan.appendChild(lvSpan);
+
+    const mathWrap = createEl(doc, 'span', 'iw-preview-math');
+    mathWrap.append(
+      createEl(doc, 'span', undefined, '筹码'),
+      createEl(doc, 'span', 'iw-chip-badge', String(preview.estimatedChips)),
+      createEl(doc, 'span', undefined, '×'),
+      createEl(doc, 'span', undefined, '倍率'),
+      createEl(doc, 'span', 'iw-mult-badge', String(preview.estimatedMult)),
+      createEl(doc, 'span', undefined, '≈'),
+      createEl(doc, 'span', 'iw-approx-score', String(preview.estimatedScore)),
+    );
+
+    const spellBg = preview.isFusion
+      ? `linear-gradient(90deg, ${preview.spellColor}, ${preview.spellSecondaryColor})`
+      : preview.spellColor;
+    const spellBadge = createEl(doc, 'span', 'iw-spell-badge');
+    spellBadge.style.setProperty('--spell-bg', spellBg);
+    if (preview.isFusion) {
+      spellBadge.appendChild(createEl(doc, 'span', undefined, '✦'));
+    } else {
+      spellBadge.appendChild(createIconSpan(doc, renderElementSvg(preview.primaryElement, 14)));
+    }
+    spellBadge.appendChild(createEl(doc, 'span', undefined, preview.spellLabel));
+
+    this.previewEl.append(nameSpan, mathWrap, spellBadge);
+
+    if (preview.extraCasts > 0) {
+      const extraPill = createEl(doc, 'span', 'iw-tip-pill', `连放 ×${preview.extraCasts + 1}`);
+      extraPill.style.borderColor = '#F2B35B';
+      extraPill.style.color = '#FFE7B3';
+      this.previewEl.appendChild(extraPill);
+    }
+
+    if (preview.inkSealDiscardCardIds.length > 0) {
+      this.previewEl.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-ink-trigger-badge',
+          `墨封伴随引爆 ×${preview.inkSealDiscardCardIds.length}`,
+        ),
+      );
+    }
+
+    if (preview.hasGlazeRisk) {
+      this.previewEl.appendChild(createEl(doc, 'span', 'iw-tip-pill', '琉璃 1/5 碎裂'));
+    }
+  }
+
+  private renderCards(entries: readonly SortedHandEntry[], drawProgress: number): void {
+    if (!this.cardsWrapEl) return;
+    const doc = this.cardsWrapEl.ownerDocument;
+    this.cardsWrapEl.replaceChildren();
+    this.burnFillEl = null;
+
+    const total = entries.length;
+    const mid = (total - 1) / 2;
+
+    for (const entry of entries) {
+      const { card } = entry;
+      const elMeta = ELEMENT_META[card.element];
+      const fanRot = total > 1 ? ((entry.displayIndex - mid) * 1.5).toFixed(2) : '0';
+
+      const cardEl = createEl(doc, 'div', 'iw-card');
+      cardEl.style.setProperty('--card-accent', elMeta.primaryColor);
+      cardEl.style.setProperty('--fan-rot', `${fanRot}deg`);
+      cardEl.dataset.cardId = card.id;
+
+      if (entry.isSelected) cardEl.classList.add('is-selected');
+      if (entry.scoreRole !== 'none') cardEl.classList.add(`is-role-${entry.scoreRole}`);
+      if (entry.isOldestBurnCandidate) cardEl.classList.add('is-burning-soon');
+
+      const topRow = createEl(doc, 'div', 'iw-card-top');
+      topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
+      if (card.seal !== 'none') {
+        const sealMeta = WAX_SEALS[card.seal];
+        const sealBadge = createEl(doc, 'span', 'iw-card-seal');
+        sealBadge.title = sealMeta.shortEffect;
+        sealBadge.append(
+          createIconSpan(doc, renderSealSvg(card.seal, 11)),
+          createEl(doc, 'span', undefined, sealMeta.name),
+        );
+        topRow.appendChild(sealBadge);
+      }
+
+      const center = createEl(doc, 'div', 'iw-card-center');
+      center.append(
+        createIconSpan(doc, renderElementSvg(card.element, 26)),
+        createEl(doc, 'span', 'iw-card-el-name', `${elMeta.name}符`),
+      );
+
+      const bottomRow = createEl(doc, 'div', 'iw-card-bottom');
+      bottomRow.appendChild(createEl(doc, 'span', 'iw-card-hotkey', String(entry.hotkey)));
+      if (entry.scoreRole === 'scoring') {
+        bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-scoring', '成牌'));
+      } else if (entry.scoreRole === 'discard_ink_seal') {
+        bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-ink-burst', '墨爆'));
+      } else if (entry.scoreRole === 'discard_plain') {
+        bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag', '弃置'));
+      }
+
+      cardEl.append(topRow, center, bottomRow);
+
+      if (entry.isOldestBurnCandidate) {
+        const isInkSeal = card.seal === 'ink_seal';
+        const gauge = createEl(doc, 'div', 'iw-burn-gauge');
+        const label = createEl(
+          doc,
+          'div',
+          `iw-burn-label${isInkSeal ? ' is-ink-seal' : ''}`,
+          isInkSeal ? '燃尽墨爆' : '即将燃尽',
+        );
+        const track = createEl(doc, 'div', 'iw-burn-track');
+        const fill = createEl(doc, 'div', `iw-burn-fill${isInkSeal ? ' is-ink-seal' : ''}`);
+        fill.style.width = `${Math.max(0, Math.min(100, drawProgress * 100)).toFixed(1)}%`;
+        track.appendChild(fill);
+        gauge.append(label, track);
+        cardEl.appendChild(gauge);
+        this.burnFillEl = fill;
+      }
+
+      cardEl.addEventListener('pointermove', (ev) => {
+        const rect = cardEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const nx = (ev.clientX - rect.left) / rect.width - 0.5;
+        const ny = (ev.clientY - rect.top) / rect.height - 0.5;
+        cardEl.style.setProperty('--tilt-y', `${(nx * 14).toFixed(1)}deg`);
+        cardEl.style.setProperty('--tilt-x', `${(-ny * 12).toFixed(1)}deg`);
+      });
+      cardEl.addEventListener('pointerleave', () => {
+        cardEl.style.setProperty('--tilt-x', '0deg');
+        cardEl.style.setProperty('--tilt-y', '0deg');
+      });
+      cardEl.addEventListener('click', () => this.toggleCardById(card.id));
+
+      this.cardsWrapEl.appendChild(cardEl);
+    }
+  }
+
+  private toggleCardById(cardId: string): void {
+    if (!this.lastState || this.lastState.interactive === false) return;
+    const pos = this.selectedCardIds.indexOf(cardId);
+    if (pos >= 0) {
+      this.selectedCardIds.splice(pos, 1);
+    } else {
+      if (this.selectedCardIds.length >= MAX_CAST_CARDS) {
+        return;
+      }
+      this.selectedCardIds.push(cardId);
+    }
+
+    this.lastStructuralKey = '';
+    this.update(this.lastState);
+    this.callbacks.onSelectionChange?.(this.getSelectedHandIndices(), this.lastPreview);
+  }
+
+  private tryCast(): void {
+    if (!this.lastState || this.lastState.interactive === false) return;
+    if (this.lastState.castCooldownRemaining > 0.001) return;
+    const indices = this.getSelectedHandIndices();
+    if (indices.length === 0) return;
+
+    const preview = this.lastPreview;
+    this.selectedCardIds = [];
+    this.lastStructuralKey = '';
+    this.callbacks.onCast?.(indices, preview);
+  }
+
+  private handleGlobalContextMenu(e: MouseEvent): void {
+    if (!this.lastState || this.lastState.interactive === false) return;
+    if (this.selectedCardIds.length === 0) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.closest('.iw-hand-stage'))
+    ) {
+      return;
+    }
+    e.preventDefault();
+    this.tryCast();
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.lastState || this.lastState.interactive === false) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+    ) {
+      return;
+    }
+
+    if (e.key >= '1' && e.key <= '8') {
+      const displayIdx = Number(e.key) - 1;
+      const entry = this.lastEntries[displayIdx];
+      if (entry) {
+        e.preventDefault();
+        this.toggleCardById(entry.card.id);
+      }
+      return;
+    }
+
+    if (e.key === 'e' || e.key === 'E') {
+      e.preventDefault();
+      this.tryCast();
+      return;
+    }
+
+    if (e.key === 'q' || e.key === 'Q') {
+      e.preventDefault();
+      this.clearSelection();
+    }
+  }
+
+  destroy(): void {
+    const win = this.root?.ownerDocument.defaultView;
+    if (win) {
+      if (this.keydownHandler) {
+        win.removeEventListener('keydown', this.keydownHandler);
+      }
+      if (this.globalContextMenuHandler) {
+        win.removeEventListener('contextmenu', this.globalContextMenuHandler);
+      }
+    }
+    this.keydownHandler = null;
+    this.globalContextMenuHandler = null;
+    this.root?.remove();
+    this.root = null;
+    this.previewEl = null;
+    this.cardsWrapEl = null;
+    this.castBtnEl = null;
+    this.castBtnTitleEl = null;
+    this.castBtnSubEl = null;
+    this.castCdEl = null;
+    this.drawFillEl = null;
+    this.pileCountEl = null;
+    this.handCapEl = null;
+    this.burnFillEl = null;
+    this.sortButtons.clear();
+    this.selectedCardIds = [];
+    this.lastStructuralKey = '';
+  }
+}

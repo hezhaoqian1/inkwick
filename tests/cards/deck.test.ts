@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addCardToDeck,
   applySealToCard,
+  collectPassiveRuleModifiers,
   commitCast,
   createCardEngine,
   createDeckState,
@@ -14,6 +15,7 @@ import {
   getActiveDeckSize,
   incinerateCardFromDeck,
   INK_SEAL_BURST_CHIPS,
+  MIN_CAST_COOLDOWN,
   removeCardsFromDeck,
   shuffleCards,
   stepDeckTimers,
@@ -24,8 +26,10 @@ import type {
   CardEnginePort,
   ManualLevelMap,
   WickDefinition,
+  WickState,
 } from '../../src/sim/cards';
 import { ELEMENTS, FIXED_DT } from '../../src/sim/contracts';
+import { WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
 
 function createBaseLevels(): ManualLevelMap {
@@ -411,5 +415,365 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     const followUp = port.drawCards(castPairWithInk!.bonusDrawCount, 8, rng);
     expect(followUp.drawn).toHaveLength(1);
     expect(port.getHand()).toHaveLength(3);
+  });
+
+  it('NIT #2：collectPassiveRuleModifiers 正确聚合冷却(>=0.25s硬下限)、摸牌间隔倍率与手牌上限并在 CardEngine 中生效', () => {
+    const customCatalog: Record<string, WickDefinition> = {
+      w_hyper_cd: {
+        id: 'w_hyper_cd',
+        name: '极速芯',
+        sect: 'thunder',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 30,
+        shortEffect: '施放冷却 -1.5s，手牌上限 +2，摸牌间隔 ×0.5',
+        description: '',
+        flavor: '',
+        ruleModifiers: {
+          castCooldownDelta: -1.5,
+          maxHandSizeDelta: 2,
+          drawIntervalMult: 0.5,
+        },
+      },
+      w_heavy_ink: {
+        id: 'w_heavy_ink',
+        name: '沉墨芯',
+        sect: 'misc',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 30,
+        shortEffect: '施放冷却 +0.4s',
+        description: '',
+        flavor: '',
+        ruleModifiers: {
+          castCooldownDelta: 0.4,
+        },
+      },
+    };
+
+    // 单件 -1.5s 必须钳位至 MIN_CAST_COOLDOWN = 0.25s，绝不为负或 0
+    const clamped = collectPassiveRuleModifiers(
+      [{ id: 'w_hyper_cd', sect: 'thunder', stacks: 0 }],
+      customCatalog,
+    );
+    expect(clamped.effectiveCastCooldown).toBe(MIN_CAST_COOLDOWN);
+    expect(clamped.drawIntervalMult).toBe(0.5);
+    expect(clamped.maxHandSizeDelta).toBe(2);
+
+    // 在 CardEngine 中实际生效：沉墨芯使冷却变为 1.4s，极速芯使 1.25s 摸 1 张且手牌上限 +2
+    const rng = new SeededRng('passive-mods');
+    const engine = createCardEngine({ rng, wickCatalog: customCatalog });
+    engine.syncWicks([{ id: 'w_hyper_cd', sect: 'thunder', stacks: 0 }]);
+
+    // drawIntervalMult = 0.5 -> drawSpeed=1.0 下只需 1.25s 即可摸牌
+    const tickRes = engine.tick(1.25, 1.0, 8, rng);
+    expect(tickRes.drawn).toBeDefined();
+
+    // 手牌上限 8 + 2 = 10：再摸 9 张应满 10 张且 0 燃尽
+    const d9 = engine.drawCards(9, 8, rng);
+    expect(engine.getHand()).toHaveLength(10);
+    expect(d9.burnedOut).toHaveLength(0);
+
+    // 施放沉墨芯 (+0.4s) -> 冷却为 1.4s
+    const castHeavy = engine.cast(
+      [0],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'lantern_bearer',
+        wicks: [{ id: 'w_heavy_ink', sect: 'misc', stacks: 0 }],
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      rng,
+    );
+    expect(castHeavy).not.toBeNull();
+    expect(castHeavy!.spellModifiers).toBeDefined();
+    expect(engine.getCastCooldownRemaining()).toBeCloseTo(1.4, 4);
+  });
+
+  it('startNight（及 resetForNight 兼容）：寒江客每夜起手摸 2 张霜牌；无面伶常规摸牌影牌权重 ×2', () => {
+    const rngFrost = new SeededRng('frost-walker');
+    const frostEngine = createCardEngine({ rng: rngFrost, wickCatalog: WICKS_BY_ID });
+    const port: CardEnginePort = frostEngine;
+    const startRes = port.startNight!(1, 'frost_wanderer', rngFrost);
+    expect(startRes.drawn).toHaveLength(2);
+    expect(frostEngine.getHand()).toHaveLength(2);
+    expect(frostEngine.getHand().every((c) => c.element === 'frost')).toBe(true);
+    expect(frostEngine.getDrawPileCount()).toBe(38);
+
+    // 兼容 resetForNight 调用
+    const resetRes = frostEngine.resetForNight(2, 'frost_wanderer', rngFrost);
+    expect(resetRes.drawn).toHaveLength(2);
+
+    // 无面伶影牌权重 ×2 统计校验：标准 40 张中 10 张影牌，首抽影牌理论概率 = 20 / 50 = 40%（普通为 25%）
+    const statRng = new SeededRng('faceless-weight-stat');
+    let shadowHits = 0;
+    const trials = 1000;
+    for (let i = 0; i < trials; i++) {
+      const eng = createCardEngine({ rng: statRng, wickCatalog: WICKS_BY_ID });
+      eng.startNight(1, 'faceless_actor', statRng);
+      const first = eng.drawCards(1, 8, statRng).drawn[0]!;
+      if (first.element === 'shadow') shadowHits += 1;
+    }
+    const rate = shadowHits / trials;
+    expect(rate).toBeGreaterThan(0.34);
+    expect(rate).toBeLessThan(0.46);
+  });
+
+  it('onCombatEvent 完整闭环：夜行冲刺摸牌、拾遗每50杀成长、影随暴击回手影牌、无面仅法术暴击、燃尽联动且入参不可变', () => {
+    const rng = new SeededRng('combat-events');
+    const engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
+    engine.resetForNight(1, 'lantern_bearer', rng);
+
+    const wicks: WickState[] = [
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+    ];
+    const snapshotBefore = JSON.stringify(wicks);
+    engine.setEquippedWicks(wicks);
+
+    // 1. 纯 3 参调用：冲刺触发夜行摸 1 张牌，并累加 dashesRecently
+    const dashRes = engine.onCombatEvent(
+      { type: 'player_dashed', tick: 10, x: 0, y: 0, dirX: 1, dirY: 0 },
+      8,
+      rng,
+    );
+    expect(dashRes.drawn).toHaveLength(1);
+    expect(dashRes.wickTriggers).toContainEqual({
+      wickId: 'wick_night_walker',
+      trigger: 'on_dash',
+    });
+    expect(engine.getDashesRecently()).toBe(1);
+    expect(JSON.stringify(wicks)).toBe(snapshotBefore); // 绝不变异入参
+
+    // 2. 纯 3 参调用：击杀 49 次未升级，第 50 次拾遗 stacks +1
+    for (let k = 1; k <= 49; k++) {
+      const r = engine.onCombatEvent(
+        { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+        8,
+        rng,
+      );
+      expect(r.updatedWickStacks[1]!.stacks).toBe(0);
+    }
+    const kill50 = engine.onCombatEvent(
+      { type: 'enemy_killed', tick: 50, enemyId: 50, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+      8,
+      rng,
+    );
+    expect(kill50.updatedWickStacks[1]!.stacks).toBe(1);
+    expect(kill50.wickTriggers).toContainEqual({ wickId: 'wick_gleaner', trigger: 'on_kill' });
+    let curWicks: readonly WickState[] = kill50.updatedWickStacks;
+
+    // 3. 暴击触发影随（先把若干影牌打入弃牌堆，再反复触发暴击直至回手）
+    engine.drawCards(7, 8, rng); // 补满手牌
+    // 找一张影牌打出进弃牌堆
+    let shadowIdx = engine.getHand().findIndex((c) => c.element === 'shadow');
+    while (shadowIdx === -1) {
+      engine.drawCards(1, 8, rng);
+      shadowIdx = engine.getHand().findIndex((c) => c.element === 'shadow');
+    }
+    const castOut = engine.cast(
+      [shadowIdx],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 50,
+        walkerId: 'lantern_bearer',
+        wicks: curWicks,
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      rng,
+    );
+    expect(castOut).not.toBeNull();
+    expect(engine.getDiscardPileCount()).toBeGreaterThanOrEqual(1);
+
+    let shadowReturned = false;
+    for (let c = 0; c < 40; c++) {
+      const critRes = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 100 + c, enemyId: 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow' },
+        8,
+        rng,
+      );
+      curWicks = critRes.updatedWickStacks;
+      if (critRes.returnedCardIds.length > 0) {
+        shadowReturned = true;
+        expect(critRes.wickTriggers).toContainEqual({
+          wickId: 'wick_shadow_follow',
+          trigger: 'on_crit',
+        });
+        break;
+      }
+    }
+    expect(shadowReturned).toBe(true);
+
+    // 4. C2 验证无面灯芯（spellOnly: true）：带 element 但 isSpell 为 undefined 或 false 的武器暴击均绝不累计；仅 isSpell: true 满 12 次精确 +1 层
+    const beforeFacelessStacks = curWicks[4]!.stacks;
+    for (let w = 0; w < 15; w++) {
+      const weaponCritUndef = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 140 + w, enemyId: 1, x: 0, y: 0, amount: 20, crit: true, element: 'ember' },
+        8,
+        rng,
+      );
+      curWicks = weaponCritUndef.updatedWickStacks;
+      const weaponCritFalse = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 160 + w, enemyId: 1, x: 0, y: 0, amount: 20, crit: true, element: 'ember', isSpell: false },
+        8,
+        rng,
+      );
+      curWicks = weaponCritFalse.updatedWickStacks;
+    }
+    expect(curWicks[4]!.stacks).toBe(beforeFacelessStacks);
+
+    for (let s = 0; s < 12; s++) {
+      const spellCrit = engine.onCombatEvent(
+        { type: 'damage_dealt', tick: 180 + s, enemyId: 1, x: 0, y: 0, amount: 80, crit: true, element: 'ember', isSpell: true },
+        8,
+        rng,
+      );
+      curWicks = spellCrit.updatedWickStacks;
+    }
+    expect(curWicks[4]!.stacks).toBe(beforeFacelessStacks + 1);
+
+    // 5. 燃尽事件触发红莲灯芯层数 +1
+    const burnEvent = engine.onCombatEvent(
+      {
+        type: 'card_burned_out',
+        tick: 200,
+        card: { id: 'card_ember_1', element: 'ember', rank: 1, seal: 'none' },
+      },
+      8,
+      rng,
+      curWicks,
+    );
+    expect(burnEvent.updatedWickStacks[3]!.stacks).toBe(curWicks[3]!.stacks + 1);
+    expect(burnEvent.wickTriggers).toContainEqual({
+      wickId: 'wick_crimson_lotus',
+      trigger: 'on_burnout',
+    });
+  });
+
+  it('C1 & N1 & N2 & N3：成长层数防清零、preview 局部手牌上限、影随抽牌堆回退与 startNight 起手摸牌', () => {
+    const rng = new SeededRng('c1-n1-n2-n3');
+
+    // C1：3 参 onCombatEvent 触发 50 杀令 wick_gleaner 叠到 1 层后，
+    // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 1 计分且绝不回退！
+    const c1Engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
+    c1Engine.startNight(1, 'lantern_bearer', rng, { openingDrawCount: 4 });
+    expect(c1Engine.getHand()).toHaveLength(4); // N3：openingDrawCount = 4
+
+    c1Engine.setEquippedWicks([{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }]);
+    for (let k = 1; k <= 50; k++) {
+      c1Engine.onCombatEvent(
+        { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+        8,
+        rng,
+      );
+    }
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+
+    const staleZeroStackCtx: CardCastContext = {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 50,
+      walkerId: 'lantern_bearer',
+      wicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }], // 刻意传入过期的 stacks: 0
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+    };
+
+    const previewRes = c1Engine.preview([0], staleZeroStackCtx);
+    expect(previewRes).not.toBeNull();
+    expect(previewRes!.finalMult).toBe(2); // high_card 基础 1 + 拾遗 1 层 (+1) = 2
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1);
+
+    const castRes = c1Engine.cast([0], staleZeroStackCtx, rng);
+    expect(castRes).not.toBeNull();
+    expect(castRes!.finalMult).toBe(2); // 同样按 stacks = 1 计分
+    expect(c1Engine.getEquippedWicks()[0]!.stacks).toBe(1); // 层数绝不回退清零！
+
+    // N3：寒江客 + openingDrawCount: 4 -> 开局摸 4 + 2 霜 = 6 张起手牌
+    const frostStart = c1Engine.startNight(2, 'frost_wanderer', rng, { openingDrawCount: 4 });
+    expect(frostStart.drawn).toHaveLength(6);
+    expect(c1Engine.getHand()).toHaveLength(6);
+    expect(c1Engine.getHand().filter((c) => c.element === 'frost').length).toBeGreaterThanOrEqual(2);
+
+    // N2：弃牌堆为空（无影牌）时，影随暴击回退检索 drawPile 捞回 1 张影牌进手牌
+    const n2Engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
+    n2Engine.startNight(1, 'lantern_bearer', rng);
+    n2Engine.setEquippedWicks([{ id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 }]);
+    expect(n2Engine.getDiscardPileCount()).toBe(0);
+    let drewFromDrawPile = false;
+    for (let i = 0; i < 40; i++) {
+      const res = n2Engine.onCombatEvent(
+        { type: 'damage_dealt', tick: i, enemyId: 1, x: 0, y: 0, amount: 40, crit: true, isSpell: true },
+        8,
+        rng,
+      );
+      if (res.returnedCardIds.length > 0) {
+        drewFromDrawPile = true;
+        expect(n2Engine.getHand().some((c) => c.id === res.returnedCardIds[0] && c.element === 'shadow')).toBe(
+          true,
+        );
+        break;
+      }
+    }
+    expect(drewFromDrawPile).toBe(true);
+
+    // N1：未先调 setEquippedWicks 时直接传带 maxHandSizeDelta:+1 的灯芯做 preview，
+    // 伴随弃置墨封在 heldCards=4、maxHandSize=4(基础)+1=5 时依然能获得 bonusDrawCount = 1！
+    const customDeck: Card[] = [
+      { id: 'n1_a', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'n1_b', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'n1_ink', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      { id: 'n1_h1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'n1_h2', element: 'ember', rank: 2, seal: 'none' },
+      { id: 'n1_h3', element: 'ember', rank: 3, seal: 'none' },
+      { id: 'n1_h4', element: 'ember', rank: 4, seal: 'none' },
+    ];
+    const n1Engine = createCardEngine({
+      deck: customDeck,
+      rng: new SeededRng('n1-preview'),
+      config: { maxHandSize: 4 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    // 故意不调 setEquippedWicks，先强行把手牌装入 7 张（通过大 handLimit）使打 3 张后 heldCards=4 恰好触达基础上限 4
+    n1Engine.drawCards(7, 7, new SeededRng('n1-draw'));
+    // 把 maxHandSize 通过 0 抽回调为 4（手牌当前 7 张）
+    n1Engine.drawCards(0, 4, new SeededRng('n1-cap'));
+    const hand = n1Engine.getHand();
+    const iA = hand.findIndex((c) => c.id === 'n1_a');
+    const iB = hand.findIndex((c) => c.id === 'n1_b');
+    const iInk = hand.findIndex((c) => c.id === 'n1_ink');
+
+    // 无手牌上限灯芯时：打 3 剩 4，已满基础上限 4 -> bonusDrawCount = 0
+    const previewBase = n1Engine.preview([iA, iB, iInk], {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 0,
+      walkerId: 'lantern_bearer',
+      wicks: [],
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+    });
+    expect(previewBase!.bonusDrawCount).toBe(0);
+
+    // 传入玄冰魄 (wick_eternal_rime, maxHandSizeDelta: +1)，即使未先调 setEquippedWicks，
+    // preview 局部计算上限 4 + 1 = 5 > heldCards(4) -> bonusDrawCount = 1！
+    const previewWithHandPlus = n1Engine.preview([iA, iB, iInk], {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 0,
+      walkerId: 'lantern_bearer',
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+    });
+    expect(previewWithHandPlus!.bonusDrawCount).toBe(1);
   });
 });
