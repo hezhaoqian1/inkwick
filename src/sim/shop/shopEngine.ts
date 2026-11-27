@@ -980,8 +980,12 @@ export function buyShelfItem(
         const itemMods = nextOwnedItemIds
           .map((id) => itemPool.find((d) => d.id === id)?.statModifiers)
           .filter((m): m is NonNullable<typeof m> => m !== undefined);
-        // 从基准属性一次性全量重算，彻底消除百分比复利与 Clamp 截断棘轮
-        nextStats = applyStatModifiers(BASE_PLAYER_STATS, [walkerMods, ...itemMods]);
+        // 从基准属性一次性全量重算（保留行者 + 灯阶/每日异象减益 + 全部已购道具），防复利且绝不洗白高灯阶惩罚
+        nextStats = applyStatModifiers(BASE_PLAYER_STATS, [
+          walkerMods,
+          ...(player.extraStatModifiers ?? []),
+          ...itemMods,
+        ]);
       } else {
         nextStats = applyStatModifiers(player.stats, [def.statModifiers]);
       }
@@ -1201,8 +1205,21 @@ export function sellWickInShop(
 }
 
 /**
+ * 计算指定武器在对应阶位出售可返还的墨滴数（单一真相源，供夜市逻辑与 UI 共用）。
+ */
+export function getWeaponSellRefund(
+  weaponId: WeaponId,
+  tier: WeaponTier,
+  weaponCatalog: readonly ShopWeaponEntry[] = SHOP_WEAPON_CATALOG,
+): number {
+  const def = weaponCatalog.find((w) => w.id === weaponId);
+  const basePrice = def?.basePrice ?? 12;
+  return Math.max(1, Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[tier] * 0.5));
+}
+
+/**
  * 出售已装备武器（防止满槽死锁）：
- * - 返还 `Math.max(1, Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[tier] * 0.5))` 墨滴；
+ * - 返还 `getWeaponSellRefund(id, tier)`（对应阶位价 50%）；
  * - 仅剩最后 1 把武器时禁止卖出（返回 CANNOT_SELL_LAST_WEAPON）。
  */
 export function sellWeapon(
@@ -1232,12 +1249,7 @@ export function sellWeapon(
   }
 
   const target = player.weapons[slotIndex]!;
-  const def = weaponCatalog.find((w) => w.id === target.id);
-  const basePrice = def?.basePrice ?? 12;
-  const refund = Math.max(
-    1,
-    Math.floor(basePrice * WEAPON_TIER_PRICE_MULT[target.tier] * 0.5),
-  );
+  const refund = getWeaponSellRefund(target.id, target.tier, weaponCatalog);
 
   const nextWeapons = [
     ...player.weapons.slice(0, slotIndex),

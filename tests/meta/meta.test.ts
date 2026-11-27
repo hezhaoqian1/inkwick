@@ -123,10 +123,12 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
     expect(getCumulativeLampTierModifiers(-5).tier).toBe(1);
     expect(getCumulativeLampTierModifiers(99).tier).toBe(10);
 
-    // 湿墨废牌生成器
+    // 湿墨废牌生成器：不同低点数 [1, 2] 且异色，不白送对子或双奇数
     const junk = createWetInkJunkCards(t10.startingWetInkCards);
     expect(junk).toHaveLength(2);
-    expect(junk.every((c) => c.rank === 1 && c.seal === 'none')).toBe(true);
+    expect(junk.map((c) => c.rank)).toEqual([1, 2]);
+    expect(junk[0]!.element).not.toBe(junk[1]!.element);
+    expect(junk.every((c) => c.seal === 'none')).toBe(true);
     expect(new Set(junk.map((c) => c.id)).size).toBe(2);
   });
 });
@@ -297,6 +299,24 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
     expect(run3.save.unlockedWeapons).toHaveLength(8);
     expect(run3.save.unlockedWicks).toHaveLength(40);
     expect(getMaxSelectableLampTier(run3.save, 'lantern_bearer')).toBe(10);
+
+    // 防跳级红线：每日挑战周末灯阶 5 通关绝不推进标准模式该行者 maxClearedTierByWalker
+    const freshSave = createDefaultMetaSave();
+    const dailyWin = recordRunResult(
+      freshSave,
+      makeBaseRun({
+        walkerId: 'lantern_bearer',
+        lampTier: 5,
+        victory: true,
+        nightReached: 20,
+        nightsCleared: 20,
+        isDailyChallenge: true,
+        dailyDateKey: '2026-11-28',
+      }),
+    );
+    expect(dailyWin.newMaxClearedTier).toBeNull();
+    expect(dailyWin.save.maxClearedTierByWalker.lantern_bearer).toBe(0);
+    expect(getMaxSelectableLampTier(dailyWin.save, 'lantern_bearer')).toBe(1);
   });
 });
 
@@ -312,6 +332,8 @@ describe('meta/saveStore — 存档迁移、字段级清洗、损坏备份与 Qu
       dailyRecords: {
         '2026-11-27': { firstRunScore: 12000, bestScore: 15000, attempts: 2, cleared: true },
         'bad-date-key': { firstRunScore: 999 },
+        '2026-02-31': { firstRunScore: 8888, bestScore: 8888, attempts: 1, cleared: true },
+        '2026-02-29': { firstRunScore: 7777, bestScore: 7777, attempts: 1, cleared: true },
       },
     };
 
@@ -344,9 +366,11 @@ describe('meta/saveStore — 存档迁移、字段级清洗、损坏备份与 Qu
       showDamageNumbers: DEFAULT_META_SETTINGS.showDamageNumbers,
     });
 
-    // 合法每日记录保留，损坏键被清洗
+    // 合法每日记录保留，损坏键与伪造日历日期（2026-02-31 / 2026-02-29）均被清洗
     expect(res.data.dailyRecords['2026-11-27']?.firstRunScore).toBe(12000);
     expect(res.data.dailyRecords['bad-date-key']).toBeUndefined();
+    expect(res.data.dailyRecords['2026-02-31']).toBeUndefined();
+    expect(res.data.dailyRecords['2026-02-29']).toBeUndefined();
   });
 
   it('未来更高 schemaVersion 存档绝不抛错且保留合法进度与高版本号', () => {

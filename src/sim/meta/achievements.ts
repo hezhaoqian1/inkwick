@@ -306,7 +306,8 @@ export function recordRunResult(
   let newMaxClearedTier: number | null = null;
   let nextClearedMap = save.maxClearedTierByWalker;
 
-  if (run.victory && runTier > prevClearedTier) {
+  // 每日挑战通关不推进标准模式的行者灯阶进度（防止周末每日挑战跳过灯阶 1–4）
+  if (run.victory && !run.isDailyChallenge && runTier > prevClearedTier) {
     newMaxClearedTier = runTier;
     nextClearedMap = {
       ...save.maxClearedTierByWalker,

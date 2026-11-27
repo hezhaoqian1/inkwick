@@ -142,6 +142,10 @@ export interface RunSummaryInput {
   readonly highestSingleScore: number;
   readonly finalInkDrops?: number;
   readonly remainingHpPct?: number;
+  /** 是否为每日挑战局（每日挑战通关不推进该行者标准模式 maxClearedTierByWalker） */
+  readonly isDailyChallenge?: boolean;
+  /** 每日挑战 UTC 日期键 YYYY-MM-DD */
+  readonly dailyDateKey?: string;
 }
 
 export interface AchievementUnlockReward {

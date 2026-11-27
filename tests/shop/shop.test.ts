@@ -11,6 +11,7 @@ import {
   getApplySealPrice,
   getCurrentRerollPrice,
   getIncineratePrice,
+  getWeaponSellRefund,
   openNightShop,
   pickCardFromPack,
   reorderWicks,
@@ -610,10 +611,13 @@ describe('shop — designer 审校红线 (B1 商灯实时调价 / B2 卖武器 /
       ],
     };
 
+    expect(getWeaponSellRefund('brush_edge', 2)).toBe(12);
+    expect(getWeaponSellRefund('bronze_bell', 1)).toBe(7);
+
     const sellFirst = sellWeapon(player, 0);
     expect(sellFirst.ok).toBe(true);
     if (!sellFirst.ok) return;
-    expect(sellFirst.refund).toBe(12);
+    expect(sellFirst.refund).toBe(getWeaponSellRefund('brush_edge', 2));
     expect(sellFirst.player.inkDrops).toBe(32);
     expect(sellFirst.player.weapons).toHaveLength(1);
 

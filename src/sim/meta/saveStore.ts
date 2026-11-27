@@ -8,6 +8,7 @@ import {
   INITIAL_UNLOCKED_WEAPONS,
   INITIAL_UNLOCKED_WICKS,
 } from './achievements';
+import { isValidDateKey } from './dailyChallenge';
 import {
   CURRENT_META_SCHEMA_VERSION,
   MAX_LAMP_TIER,
@@ -44,7 +45,6 @@ export const DEFAULT_LIFETIME_STATS: Readonly<LifetimeStats> = {
 const VALID_WALKER_SET = new Set<string>(ALL_WALKER_IDS);
 const VALID_WEAPON_SET = new Set<string>(ALL_WEAPON_IDS);
 const VALID_WICK_SET = new Set<string>(ALL_WICK_IDS);
-const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function createDefaultClearedTiers(): Record<WalkerId, number> {
   return {
@@ -170,7 +170,7 @@ function sanitizeDailyRecords(
     return clean;
   }
   for (const [key, entry] of Object.entries(raw)) {
-    if (!DATE_KEY_PATTERN.test(key) || !isPlainObject(entry)) {
+    if (!isValidDateKey(key) || !isPlainObject(entry)) {
       continue;
     }
     const firstRunScore = readNonNegativeInt(entry.firstRunScore, -1);

@@ -1,0 +1,279 @@
+import { applySealToCard, createInitialDeck } from '../cards';
+import type { Card, WalkerId, WeaponId, WickState } from '../contracts';
+import { hashSeed, SeededRng } from '../core/rng';
+import { createInitialShopPlayer } from '../shop';
+import type { ShopConfig, ShopPlayerSnapshot, ShopWickPoolMode } from '../shop';
+import {
+  applyStatModifiers,
+  BASE_PLAYER_STATS,
+  WALKERS_BY_ID,
+  type StatModifierSet,
+} from '../../data/walkers';
+import { WICKS_BY_ID } from '../../data/wicks';
+import { getUnlockedPools, recordRunResult } from './achievements';
+import { computeDailyScore, generateDailyChallenge, recordDailyAttempt } from './dailyChallenge';
+import {
+  clampLampTier,
+  createWetInkJunkCards,
+  getCumulativeLampTierModifiers,
+} from './lampTiers';
+import { saveMetaSave } from './saveStore';
+import type {
+  CumulativeLampTierModifiers,
+  DailyChallengeConfig,
+  DailyRecord,
+  LampTierLevel,
+  MetaSaveData,
+  RunSummaryInput,
+  StorageLike,
+  UnlockedPools,
+} from './types';
+
+export interface RunSessionInitInput {
+  readonly walkerId?: WalkerId;
+  readonly lampTier?: number;
+  readonly seed?: string | number;
+  readonly isDailyChallenge?: boolean;
+  /** 每日挑战 UTC 日期键 YYYY-MM-DD（当 isDailyChallenge === true 时必填） */
+  readonly dateKey?: string;
+  readonly save: MetaSaveData;
+  readonly wickPoolMode?: ShopWickPoolMode;
+  /** 供无头平衡模拟器一键全解锁 */
+  readonly unlockAllOverride?: boolean;
+}
+
+export interface RunSessionSetup {
+  readonly isDailyChallenge: boolean;
+  readonly dailyConfig: DailyChallengeConfig | null;
+  readonly walkerId: WalkerId;
+  readonly lampTier: LampTierLevel;
+  readonly lampModifiers: CumulativeLampTierModifiers;
+  readonly runSeed: number;
+  readonly initialDeck: readonly Card[];
+  readonly initialPlayer: ShopPlayerSnapshot;
+  readonly shopConfig: ShopConfig;
+  /** 来自灯阶与每日异象的外部夜市物价倍率（可叠乘在行者/商灯物价倍率之上） */
+  readonly metaShopPriceMult: number;
+  /** 本局生效的牌组焚化硬下限（默认 15，灯阶 8 起 18） */
+  readonly minDeckSize: number;
+  readonly unlockedPools: UnlockedPools;
+}
+
+export interface FinalizeRunResult {
+  readonly save: MetaSaveData;
+  readonly newlyUnlockedAchievements: readonly string[];
+  readonly newlyUnlockedWalkers: readonly WalkerId[];
+  readonly newlyUnlockedWicks: readonly string[];
+  readonly newlyUnlockedWeapons: readonly WeaponId[];
+  readonly newMaxClearedTier: number | null;
+  readonly dailyScore: number | null;
+  readonly dailyRecord: DailyRecord | null;
+  readonly isDailyFirstRun: boolean;
+  readonly isDailyNewBest: boolean;
+  readonly savedToStorage: boolean;
+  readonly saveError?: string;
+}
+
+/**
+ * 纯确定性开局配置编排器：
+ * - 统一整合标准/种子开局与每日挑战（自动应用当日行者、灯阶、非临时赐福灯芯与异象修正）；
+ * - 生成初始牌组（含灯阶 10 的 2 张异点湿墨废牌与琉璃夜会开局封蜡）；
+ * - 生成应用行者 + 灯阶 1–10 + 每日异象累计属性修正后的初始 `ShopPlayerSnapshot`；
+ * - 按局外解锁池（或 `unlockAllOverride`）构造夜市 `ShopConfig`。
+ */
+export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSetup {
+  const isDailyChallenge = input.isDailyChallenge === true;
+  let dailyConfig: DailyChallengeConfig | null = null;
+  let walkerId: WalkerId;
+  let lampTier: LampTierLevel;
+  let runSeed: number;
+
+  if (isDailyChallenge) {
+    if (!input.dateKey) {
+      throw new Error('createRunSessionSetup: dateKey is required when isDailyChallenge is true');
+    }
+    dailyConfig = generateDailyChallenge(input.dateKey);
+    walkerId = dailyConfig.walkerId;
+    lampTier = dailyConfig.lampTier;
+    runSeed = dailyConfig.runSeed;
+  } else {
+    walkerId = input.walkerId ?? 'lantern_bearer';
+    lampTier = clampLampTier(input.lampTier ?? 1);
+    runSeed = hashSeed(input.seed ?? 'inkwick_standard_seed');
+  }
+
+  const lampModifiers = getCumulativeLampTierModifiers(lampTier);
+  const anomalyMods = dailyConfig?.anomaly.modifiers ?? {};
+
+  // 1. 构造初始牌组（标准 40 张 + 灯阶 10 湿墨废牌 + 每日琉璃夜会开局封蜡）
+  let deck: Card[] = createInitialDeck();
+  if (lampModifiers.startingWetInkCards > 0) {
+    deck = [...deck, ...createWetInkJunkCards(lampModifiers.startingWetInkCards)];
+  }
+  const startingGlazeCards = Number(anomalyMods.startingGlazeCards ?? 0);
+  if (startingGlazeCards > 0) {
+    const glazeRng = new SeededRng(`inkwick_daily_glaze:${runSeed}`);
+    const candidateIds = glazeRng.shuffle(deck.map((c) => c.id)).slice(0, startingGlazeCards);
+    for (const cardId of candidateIds) {
+      deck = applySealToCard(deck, cardId, 'glaze').deck;
+    }
+  }
+
+  // 2. 构造初始玩家快照（基准属性 + 行者修正 + 灯阶 1–10 修正 + 每日异象修正）
+  const startingInk = Number(anomalyMods.startingInkBonus ?? 0);
+  const basePlayer = createInitialShopPlayer(walkerId, startingInk);
+  const walkerDef = WALKERS_BY_ID[walkerId];
+
+  const extraStatModifiers: StatModifierSet[] = [];
+
+  // 灯阶 4 生命 -15% & 灯阶 6 手牌上限 -1
+  const lampStatMod: StatModifierSet = {
+    ...(lampModifiers.playerMaxHpMult !== 1
+      ? { maxHpPct: Number((lampModifiers.playerMaxHpMult - 1).toFixed(4)) }
+      : {}),
+    ...(lampModifiers.handLimitDelta !== 0 ? { handLimit: lampModifiers.handLimitDelta } : {}),
+  };
+  if (Object.keys(lampStatMod).length > 0) {
+    extraStatModifiers.push(lampStatMod);
+  }
+
+  // 每日异象属性修正（如急墨催卷、赤月焚纸）
+  if (dailyConfig) {
+    const anomalyHandDelta = Number(anomalyMods.handLimitDelta ?? 0);
+    const anomalyHpMult = Number(anomalyMods.playerMaxHpMult ?? 1);
+    const anomalyDrawIntervalMult = Number(anomalyMods.drawIntervalMult ?? 1);
+    const anomalyStatMod: StatModifierSet = {
+      ...(anomalyHandDelta !== 0 ? { handLimit: anomalyHandDelta } : {}),
+      ...(anomalyHpMult !== 1
+        ? { maxHpPct: Number((anomalyHpMult - 1).toFixed(4)) }
+        : {}),
+      ...(anomalyDrawIntervalMult !== 1 && anomalyDrawIntervalMult > 0
+        ? { drawSpeed: Number((1 / anomalyDrawIntervalMult - 1).toFixed(4)) }
+        : {}),
+    };
+    if (Object.keys(anomalyStatMod).length > 0) {
+      extraStatModifiers.push(anomalyStatMod);
+    }
+  }
+
+  const resolvedStats = applyStatModifiers(BASE_PLAYER_STATS, [
+    walkerDef.statModifiers,
+    ...extraStatModifiers,
+  ]);
+
+  // 3. 每日挑战起始非临时赐福灯芯注入
+  const initialWicks: WickState[] = [];
+  if (dailyConfig) {
+    const blessingDef = WICKS_BY_ID[dailyConfig.blessingWickId];
+    if (blessingDef) {
+      initialWicks.push({
+        id: blessingDef.id,
+        sect: blessingDef.sect,
+        ...(blessingDef.secondarySect && blessingDef.secondarySect !== blessingDef.sect
+          ? { secondarySect: blessingDef.secondarySect }
+          : {}),
+        stacks: 0,
+        temporary: false,
+      });
+    }
+  }
+
+  const initialPlayer: ShopPlayerSnapshot = {
+    ...basePlayer,
+    stats: resolvedStats,
+    wicks: initialWicks,
+    deck,
+    ...(extraStatModifiers.length > 0 ? { extraStatModifiers } : {}),
+  };
+
+  // 4. 构造解锁池与夜市配置
+  const unlockedPools = getUnlockedPools(input.save, {
+    unlockAllOverride: input.unlockAllOverride,
+  });
+  const shopConfig: ShopConfig = {
+    wickPoolMode: input.wickPoolMode ?? 'full',
+    unlockedWickIds: unlockedPools.wicks,
+    unlockedWeaponIds: unlockedPools.weapons,
+  };
+
+  const anomalyShopMult = Number(anomalyMods.shopPriceMult ?? 1);
+  const metaShopPriceMult = Number((lampModifiers.shopPriceMult * anomalyShopMult).toFixed(4));
+
+  return {
+    isDailyChallenge,
+    dailyConfig,
+    walkerId,
+    lampTier,
+    lampModifiers,
+    runSeed,
+    initialDeck: deck,
+    initialPlayer,
+    shopConfig,
+    metaShopPriceMult,
+    minDeckSize: lampModifiers.minDeckSize,
+    unlockedPools,
+  };
+}
+
+/**
+ * 单局结束一站式局外结算（供 RunResultUI 直接渲染与落盘）：
+ * 1. 累加生涯统计、判定 14 项成就解锁并发放奖励、推进标准模式灯阶（每日挑战不跳级）；
+ * 2. 若为每日挑战，计算确定性得分并双轨记录首局正式分与重玩最高分；
+ * 3. 安全持久化到 `storage`（遇 QuotaExceededError 绝不抛错）。
+ */
+export function finalizeRunWithMeta(
+  save: MetaSaveData,
+  runSummary: RunSummaryInput,
+  storage: StorageLike | null,
+  nowIso = '2026-01-01T00:00:00.000Z',
+): FinalizeRunResult {
+  const runOutcome = recordRunResult(save, runSummary, nowIso);
+  let nextSave = runOutcome.save;
+
+  let dailyScore: number | null = null;
+  let dailyRecord: DailyRecord | null = null;
+  let isDailyFirstRun = false;
+  let isDailyNewBest = false;
+
+  if (runSummary.isDailyChallenge && runSummary.dailyDateKey) {
+    dailyScore = computeDailyScore({
+      victory: runSummary.victory,
+      nightsCleared: runSummary.nightsCleared,
+      lampTier: runSummary.lampTier,
+      kills: runSummary.kills,
+      highestSingleScore: runSummary.highestSingleScore,
+      finalInkDrops: runSummary.finalInkDrops ?? 0,
+      remainingHpPct: runSummary.remainingHpPct ?? 0,
+    });
+    const dailyRes = recordDailyAttempt(
+      nextSave,
+      runSummary.dailyDateKey,
+      dailyScore,
+      runSummary.victory,
+      nowIso,
+    );
+    nextSave = dailyRes.save;
+    dailyRecord = dailyRes.record;
+    isDailyFirstRun = dailyRes.isFirstRun;
+    isDailyNewBest = dailyRes.isNewBest;
+  }
+
+  const persistRes = storage ? saveMetaSave(storage, nextSave) : { ok: false };
+
+  return {
+    save: nextSave,
+    newlyUnlockedAchievements: runOutcome.newlyUnlockedAchievements,
+    newlyUnlockedWalkers: runOutcome.newlyUnlockedWalkers,
+    newlyUnlockedWicks: runOutcome.newlyUnlockedWicks,
+    newlyUnlockedWeapons: runOutcome.newlyUnlockedWeapons,
+    newMaxClearedTier: runOutcome.newMaxClearedTier,
+    dailyScore,
+    dailyRecord,
+    isDailyFirstRun,
+    isDailyNewBest,
+    savedToStorage: persistRes.ok,
+    ...(!persistRes.ok && 'error' in persistRes && persistRes.error
+      ? { saveError: persistRes.error }
+      : {}),
+  };
+}

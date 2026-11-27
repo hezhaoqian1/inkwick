@@ -233,7 +233,8 @@ export function getMaxSelectableLampTier(
 }
 
 /**
- * 生成灯阶 10「墨海永夜」开局混入的湿墨废牌（1 点无蜡封杂色废牌，污染抽牌与顺子结构）。
+ * 生成灯阶 10「墨海永夜」开局混入的湿墨废牌（交替 1 点 / 2 点无蜡封异色废牌，
+ * 避免塞入 2 张同 1 点白送对子或双奇数增强暗针/逆纸）。
  */
 export function createWetInkJunkCards(count: number, idPrefix = 'card_wet_ink'): Card[] {
   const safeCount = Math.max(0, Math.floor(count));
@@ -242,7 +243,7 @@ export function createWetInkJunkCards(count: number, idPrefix = 'card_wet_ink'):
     cards.push({
       id: `${idPrefix}_${i + 1}`,
       element: ELEMENTS[i % ELEMENTS.length]!,
-      rank: 1,
+      rank: (i % 2) + 1,
       seal: 'none',
     });
   }

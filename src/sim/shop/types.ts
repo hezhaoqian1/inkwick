@@ -18,6 +18,7 @@ import type {
 } from '../contracts';
 import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
 import type { ShopItemDefinition } from '../../data/shop';
+import type { StatModifierSet } from '../../data/walkers';
 
 export type ShopShelfCategory = 'weapon' | 'wick' | 'item' | 'card_pack' | 'manual';
 
@@ -110,6 +111,8 @@ export interface ShopPlayerSnapshot {
   readonly manualLevels: ManualLevelMap;
   /** 已购道具 ID 列表：提供时买道具按基准属性一次性纯重算，防止百分比复利与 Clamp 截断棘轮 */
   readonly ownedItemIds?: readonly string[];
+  /** 来自灯阶 1–10 / 每日异象的永久附加属性修正，确保买道具重算时绝不洗白高难度减益 */
+  readonly extraStatModifiers?: readonly StatModifierSet[];
   readonly totalAddCardCount?: number;
   readonly totalIncinerateCount?: number;
   readonly totalApplySealCount?: number;
