@@ -429,11 +429,15 @@ export class HandUI {
     for (const entry of entries) {
       const { card } = entry;
       const elMeta = ELEMENT_META[card.element];
-      const fanRot = total > 1 ? ((entry.displayIndex - mid) * 1.5).toFixed(2) : '0';
+      const norm = total > 1 ? (entry.displayIndex - mid) / Math.max(1, mid) : 0;
+      const maxAngle = Math.min(5.2, total * 0.9);
+      const fanRot = (norm * maxAngle).toFixed(2);
+      const fanDropPx = (norm * norm * (total >= 5 ? 10 : 4)).toFixed(1);
 
       const cardEl = createEl(doc, 'div', 'iw-card');
       cardEl.style.setProperty('--card-accent', elMeta.primaryColor);
       cardEl.style.setProperty('--fan-rot', `${fanRot}deg`);
+      cardEl.style.setProperty('--fan-y', `${fanDropPx}px`);
       cardEl.dataset.cardId = card.id;
 
       if (entry.isSelected) cardEl.classList.add('is-selected');

@@ -36,6 +36,9 @@ import {
 } from './types';
 import type { SimEvent } from '../contracts';
 
+/** 牌局定稿标准实战开局起手张数（40 张牌库 0 秒对子+率 62.6%，寒江客起手 5+2 霜 = 7 张不爆手） */
+export const DEFAULT_OPENING_DRAW_COUNT = 5;
+
 /** 施放公共冷却硬下限（秒）：防止减冷却灯芯叠加出负冷却或零 CD 连发 */
 export const MIN_CAST_COOLDOWN = 0.25;
 
@@ -54,7 +57,7 @@ export interface CardEngineOptions {
   readonly rng: Rng;
   readonly config?: DeckConfig;
   readonly walkerId?: WalkerId;
-  /** 默认每夜开局起手摸牌数（默认 0；设为 4 可在真机试玩时实现 0 秒起手 4 牌、寒江客 4+2 霜） */
+  /** 默认每夜开局起手摸牌数（未传时回退 0 以兼容既有纯引擎单测；实战请显式传入 DEFAULT_OPENING_DRAW_COUNT = 5） */
   readonly openingDrawCount?: number;
   readonly wickCatalog?: Readonly<Record<string, WickDefinition>>;
   readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;

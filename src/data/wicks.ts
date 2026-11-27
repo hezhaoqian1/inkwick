@@ -264,15 +264,15 @@ export const WICKS: readonly WickDefinition[] = [
     sect: 'frost',
     rarity: 'uncommon',
     category: 'economy',
-    price: 22,
-    shortEffect: '琉璃牌×1.25，碎裂+25墨',
-    description: '带「琉璃」蜡封的成牌计分时额外 ×1.25 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
+    price: 24,
+    shortEffect: '琉璃牌×1.15，碎裂+25墨',
+    description: '带「琉璃」蜡封的成牌计分时额外 ×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
     flavor: '“碎玉之声既清脆，碎瓷之时更值千金。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardSeals: ['glaze'] },
-        mulMult: 1.25,
+        mulMult: 1.15,
       },
     ],
     eventHooks: [

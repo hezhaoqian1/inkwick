@@ -14,7 +14,8 @@ import {
 export type ElementDrawWeights = Readonly<Partial<Record<ElementType, number>>>;
 
 export const DEFAULT_MAX_HAND_SIZE = DEFAULT_HAND_LIMIT;
-export const DEFAULT_DRAW_INTERVAL = 2.5;
+/** 牌局定稿基础摸牌周期（秒）：60Hz 下恰好 132 整数帧，半周期 1.1s = 66 整数帧 */
+export const DEFAULT_DRAW_INTERVAL = 2.2;
 export const DEFAULT_CAST_COOLDOWN = 1.0;
 
 const TIMER_EPSILON = 1e-12;

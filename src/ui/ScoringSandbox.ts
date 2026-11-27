@@ -176,11 +176,13 @@ function createSandboxRng(): Rng {
 export class ScoringSandbox {
   private backdropEl: HTMLDivElement | null = null;
   private leftColEl: HTMLDivElement | null = null;
+  private wickMountEl: HTMLDivElement | null = null;
   private eqControlsEl: HTMLDivElement | null = null;
   private catalogTabsEl: HTMLDivElement | null = null;
   private catalogGridEl: HTMLDivElement | null = null;
   private summaryEl: HTMLDivElement | null = null;
   private logBodyEl: HTMLTableSectionElement | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private wickBar = new WickBarUI({
     onReorder: (from, to) => this.reorderWicks(from, to),
@@ -287,6 +289,7 @@ export class ScoringSandbox {
 
     this.backdropEl = backdrop;
     this.leftColEl = leftCol;
+    this.wickMountEl = wickMount;
     this.eqControlsEl = eqControls;
     this.catalogTabsEl = catTabs;
     this.catalogGridEl = catGrid;
@@ -295,6 +298,17 @@ export class ScoringSandbox {
 
     this.wickBar.mount(wickMount);
     this.animUI.mount(animHost);
+
+    const win = doc.defaultView;
+    if (win) {
+      this.keydownHandler = (e: KeyboardEvent) => {
+        if (e.key === 'Escape' && this.isOpenState) {
+          e.preventDefault();
+          this.close();
+        }
+      };
+      win.addEventListener('keydown', this.keydownHandler);
+    }
 
     if (this.isOpenState) {
       backdrop.classList.add('is-open');
@@ -308,11 +322,14 @@ export class ScoringSandbox {
     this.renderAll();
   }
 
-  close(): void {
+  close(options?: { readonly silent?: boolean }): void {
+    if (!this.isOpenState) return;
     this.isOpenState = false;
     this.animUI.clear();
     this.backdropEl?.classList.remove('is-open');
-    this.callbacks.onClose?.();
+    if (options?.silent !== true) {
+      this.callbacks.onClose?.();
+    }
   }
 
   toggle(): void {
@@ -824,8 +841,17 @@ export class ScoringSandbox {
       return;
     }
 
+    // 锚定在中栏 5 槽灯芯栏正下方，既能看清上方 5 槽灯芯逐一点亮，又绝不遮挡灯芯！
+    const rect = this.wickMountEl?.getBoundingClientRect();
+    const anchor =
+      rect && rect.width > 0
+        ? { x: rect.left + rect.width / 2, y: rect.bottom + 18 }
+        : undefined;
+
     this.animUI.play(this.lastResult, {
       equippedWicks: this.wicks,
+      anchor,
+      placement: 'below',
       callbacks: {
         onStepTick: (frame) => {
           if (frame.wickSlotIndex !== null) {
@@ -837,11 +863,16 @@ export class ScoringSandbox {
   }
 
   destroy(): void {
+    if (this.keydownHandler && this.backdropEl?.ownerDocument.defaultView) {
+      this.backdropEl.ownerDocument.defaultView.removeEventListener('keydown', this.keydownHandler);
+    }
+    this.keydownHandler = null;
     this.wickBar.destroy();
     this.animUI.destroy();
     this.backdropEl?.remove();
     this.backdropEl = null;
     this.leftColEl = null;
+    this.wickMountEl = null;
     this.eqControlsEl = null;
     this.catalogTabsEl = null;
     this.catalogGridEl = null;

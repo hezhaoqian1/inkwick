@@ -125,12 +125,21 @@ export function mountCardsPreviewStage(
   const layer = doc.createElement('div');
   layer.className = 'iw-layer';
 
+  // 若宿主页面已有 Phaser 真实斗场 canvas，则隐藏假背景与假灯笼避免出现双灯笼遮挡
+  const hasRealCanvas = Boolean(doc.querySelector('#game-root canvas, canvas'));
+
   const arenaBg = doc.createElement('div');
   arenaBg.className = 'iw-preview-arena-bg';
+  if (hasRealCanvas) {
+    arenaBg.style.display = 'none';
+  }
 
   const avatarEl = doc.createElement('div');
   avatarEl.className = 'iw-preview-walker-avatar';
   avatarEl.textContent = '灯';
+  if (hasRealCanvas) {
+    avatarEl.style.display = 'none';
+  }
 
   const combatLayer = doc.createElement('div');
   combatLayer.className = 'iw-layer';
@@ -183,12 +192,14 @@ export function mountCardsPreviewStage(
         cardEngine.drawCards(breakdown.bonusDrawCount, player.stats.handLimit, rng);
       }
 
-      // 计算玩家灯笼头像屏幕头顶坐标，精准锚定计分动画！
+      // 计算玩家头顶屏幕坐标：优先取占位灯笼位置，若由 Phaser 真实 canvas 渲染则锚定视口中上方
       const rect = avatarEl.getBoundingClientRect();
       const anchor =
         rect.width > 0
           ? { x: rect.left + rect.width / 2, y: rect.top }
-          : undefined;
+          : win
+            ? { x: win.innerWidth / 2, y: Math.round(win.innerHeight * 0.44) }
+            : undefined;
 
       scoreAnim.play(breakdown, {
         equippedWicks: player.wicks,
@@ -481,11 +492,13 @@ export function mountCardsPreviewStage(
     combatLayer.style.display = mode === 'combat' ? '' : 'none';
     shopLayer.style.display = mode === 'shop' ? '' : 'none';
     simRow.style.display = mode === 'combat' ? 'flex' : 'none';
+    switcher.classList.toggle('is-compact', mode !== 'combat');
 
     if (mode === 'sandbox') {
       sandbox.open();
     } else if (sandbox.isOpen()) {
-      sandbox.close();
+      // 静默关闭沙盒，避免触发 onClose 把刚点选的「三栏夜市」重置回 combat！
+      sandbox.close({ silent: true });
     }
 
     if (mode === 'shop') {
