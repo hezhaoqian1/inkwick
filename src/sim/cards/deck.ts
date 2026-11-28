@@ -102,8 +102,8 @@ export function createDeckState(
   const drawInterval = config?.drawInterval ?? DEFAULT_DRAW_INTERVAL;
   const castCooldownDuration = config?.castCooldown ?? DEFAULT_CAST_COOLDOWN;
 
-  if (maxHandSize < 1) {
-    throw new RangeError(`createDeckState: maxHandSize must be >= 1, got ${maxHandSize}`);
+  if (!Number.isFinite(maxHandSize) || maxHandSize < 1) {
+    throw new RangeError(`createDeckState: maxHandSize must be a finite number >= 1, got ${maxHandSize}`);
   }
   if (!Number.isFinite(drawInterval) || drawInterval <= 0) {
     throw new RangeError(`createDeckState: drawInterval must be > 0, got ${drawInterval}`);

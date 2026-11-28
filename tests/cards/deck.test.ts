@@ -1535,4 +1535,36 @@ describe('牌面状态机边界情况 — 洗牌、弃牌、燃尽与跨夜守�
     const runB = runFuzz('state-machine-fuzz-200');
     expect(runA).toBe(runB);
   });
+
+  it('审计复现 2.3 & 2.5：createDeckState/startNight 拦截 NaN/Infinity 上限防关闭燃尽，且 dashesRecently 随 tick 3s 窗口自然衰减', () => {
+    const rng = new SeededRng('audit-nan-and-dash-decay');
+    const deck = createInitialDeck();
+
+    // 2.3a: createDeckState 对 NaN / Infinity maxHandSize 必须抛 RangeError
+    expect(() => createDeckState(deck, rng, { maxHandSize: Number.NaN })).toThrow(RangeError);
+    expect(() => createDeckState(deck, rng, { maxHandSize: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError,
+    );
+
+    // 2.3b: startNight / resetForNight 传入 NaN 不得把 maxHandSize / openingDrawCount 污染为 NaN
+    const engine = createCardEngine({ deck, rng, config: { maxHandSize: 6 } });
+    engine.startNight(Number.NaN, 'lantern_bearer', rng, {
+      handLimit: Number.NaN,
+      openingDrawCount: Number.NaN,
+    });
+    expect(Number.isFinite(engine.getState().maxHandSize)).toBe(true);
+    expect(engine.getState().maxHandSize).toBe(6);
+
+    engine.resetForNight(deck, rng, { maxHandSize: Number.POSITIVE_INFINITY });
+    expect(Number.isFinite(engine.getState().maxHandSize)).toBe(true);
+    expect(engine.getState().maxHandSize).toBe(6);
+
+    // 2.5: 冲刺后 dashesRecently 在 3.0s 窗口内为 1，超过 3.0s 经 tick(dt) 自动衰减归 0（不整夜常驻步雷诀）
+    engine.onCombatEvent({ type: 'player_dashed', tick: 10, x: 0, y: 0, dirX: 1, dirY: 0 }, 6, rng);
+    expect(engine.getDashesRecently()).toBe(1);
+    engine.tick(1.5, 0.01, 6, rng);
+    expect(engine.getDashesRecently()).toBe(1);
+    engine.tick(1.6, 0.01, 6, rng);
+    expect(engine.getDashesRecently()).toBe(0);
+  });
 });
