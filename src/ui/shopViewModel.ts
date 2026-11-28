@@ -10,6 +10,7 @@ import {
   WAX_SEALS,
   WICKS_BY_ID,
 } from '../data';
+import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { countTwinWicks } from '../sim/cards/scoring';
 import type { ActiveWaxSeal, WickDefinition } from '../sim/cards/types';
 import {
@@ -21,6 +22,7 @@ import {
   type PlayerStats,
   type WeaponInstance,
   type WeaponTier,
+  type WickState,
 } from '../sim/contracts';
 import {
   SHOP_WEAPON_CATALOG,
@@ -573,11 +575,22 @@ export function buildDeckOverviewViewModel(
  * - 护甲同步展示双曲线等效减伤百分比 `armor / (15 + armor)`
  * - 闪避与暴击清晰提示硬上限
  */
-export function formatPlayerStatsView(stats: PlayerStats): readonly StatDisplayEntry[] {
+export function formatPlayerStatsView(
+  stats: PlayerStats,
+  wicks?: readonly WickState[],
+): readonly StatDisplayEntry[] {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const armorDrPct = Math.round(computeHyperbolicArmorReduction(stats.armor) * 100);
   const dodgePct = Math.round(stats.dodge * 100);
   const critPct = Math.round(stats.critChance * 100);
+  const passiveMods =
+    wicks && wicks.length > 0 ? collectPassiveRuleModifiers(wicks, WICKS_BY_ID) : null;
+  const effectiveDrawSpeed = passiveMods
+    ? stats.drawSpeed / passiveMods.drawIntervalMult
+    : stats.drawSpeed;
+  const effectiveHandLimit = passiveMods
+    ? Math.max(1, Math.round(stats.handLimit + passiveMods.maxHandSizeDelta))
+    : Math.round(stats.handLimit);
 
   return [
     {
@@ -702,26 +715,26 @@ export function formatPlayerStatsView(stats: PlayerStats): readonly StatDisplayE
       key: 'drawSpeed',
       label: '摸牌速度',
       valueText:
-        stats.drawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
-          ? `${pct(stats.drawSpeed)} (顶)`
-          : pct(stats.drawSpeed),
+        effectiveDrawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
+          ? `${pct(effectiveDrawSpeed)} (顶)`
+          : pct(effectiveDrawSpeed),
       tone:
-        stats.drawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
+        effectiveDrawSpeed >= PLAYER_STAT_BOUNDS.maxDrawSpeed
           ? 'capped'
-          : stats.drawSpeed > BASE_PLAYER_STATS.drawSpeed
+          : effectiveDrawSpeed > BASE_PLAYER_STATS.drawSpeed
             ? 'positive'
-            : stats.drawSpeed < BASE_PLAYER_STATS.drawSpeed
+            : effectiveDrawSpeed < BASE_PLAYER_STATS.drawSpeed
               ? 'negative'
               : 'neutral',
     },
     {
       key: 'handLimit',
       label: '手牌上限',
-      valueText: `${Math.round(stats.handLimit)} 张`,
+      valueText: `${effectiveHandLimit} 张`,
       tone:
-        stats.handLimit > BASE_PLAYER_STATS.handLimit
+        effectiveHandLimit > BASE_PLAYER_STATS.handLimit
           ? 'positive'
-          : stats.handLimit < BASE_PLAYER_STATS.handLimit
+          : effectiveHandLimit < BASE_PLAYER_STATS.handLimit
             ? 'negative'
             : 'neutral',
     },

@@ -809,6 +809,7 @@ export function mountCardsPreviewStage(
       manualLevels: player.manualLevels,
       stats: player.stats,
       showCornerHud: true,
+      interactive: mode === 'combat' && !isAnyModalOpen(),
     });
     wickBar.update({
       wicks: player.wicks,

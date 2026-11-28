@@ -775,7 +775,7 @@ export class ShopUI {
     const statsBlock = createEl(doc, 'div', 'iw-overview-block');
     statsBlock.appendChild(makeSubtitle('行者属性（13 项）', '护甲按双曲线减伤'));
     const statsGrid = createEl(doc, 'div', 'iw-stats-grid');
-    for (const entry of formatPlayerStatsView(player.stats)) {
+    for (const entry of formatPlayerStatsView(player.stats, player.wicks)) {
       const line = createEl(doc, 'div', 'iw-stat-line');
       const toneClass =
         entry.tone === 'positive'

@@ -1,4 +1,5 @@
 import { HAND_BASE_STATS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
@@ -7,6 +8,7 @@ import {
   type WalkerId,
   type WickState,
 } from '../sim/contracts';
+import { computeNightInterest, settleNightEndEconomy } from '../sim/shop/shopEngine';
 import {
   createEl,
   createIconSpan,
@@ -18,7 +20,6 @@ import {
   computeSectResonanceView,
   formatNightTimer,
   getBossNightLabel,
-  getInterestPreview,
 } from './viewModels';
 
 export interface HudUIState {
@@ -109,6 +110,7 @@ export class HudUI {
   private lastTimerUrgent: boolean | null = null;
   private lastInkText = '';
   private lastInterestText = '';
+  private lastInterestTitle = '';
   private lastInterestMaxed: boolean | null = null;
   private lastWalkerId: WalkerId | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -325,15 +327,33 @@ export class HudUI {
         this.inkValEl.textContent = inkText;
       }
       if (this.interestEl) {
-        const preview = getInterestPreview(state.inkDrops);
-        const interestText = `下夜利息 +${preview.interest}`;
+        const econ = settleNightEndEconomy(
+          state.inkDrops,
+          state.night,
+          state.walkerId,
+          state.wicks ?? [],
+        );
+        const interestCap = computeNightInterest(10_000, state.walkerId);
+        const interestText =
+          econ.wickBonusInk > 0
+            ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
+            : `下夜利息 +${econ.interestEarned}`;
         if (interestText !== this.lastInterestText) {
           this.lastInterestText = interestText;
           this.interestEl.textContent = interestText;
         }
-        if (preview.isMaxed !== this.lastInterestMaxed) {
-          this.lastInterestMaxed = preview.isMaxed;
-          this.interestEl.classList.toggle('is-max', preview.isMaxed);
+        const interestTitle =
+          econ.walkerInkLoss > 0
+            ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按余墨计息（上限 +${interestCap}）`
+            : `按当前墨滴每 25 墨 +1 利息（上限 +${interestCap}）`;
+        if (interestTitle !== this.lastInterestTitle) {
+          this.lastInterestTitle = interestTitle;
+          this.interestEl.title = interestTitle;
+        }
+        const isMaxed = econ.interestEarned >= interestCap;
+        if (isMaxed !== this.lastInterestMaxed) {
+          this.lastInterestMaxed = isMaxed;
+          this.interestEl.classList.toggle('is-max', isMaxed);
         }
       }
       if (this.walkerChipEl && state.walkerId !== this.lastWalkerId) {
@@ -449,6 +469,9 @@ export class HudUI {
     }
     if (state.stats) {
       const s = state.stats;
+      const passiveMods = collectPassiveRuleModifiers(wicks, WICKS_BY_ID);
+      const effectiveDrawSpeed = (s.drawSpeed ?? 1) / passiveMods.drawIntervalMult;
+      const effectiveHandLimit = Math.max(1, Math.round((s.handLimit ?? 8) + passiveMods.maxHandSizeDelta));
       const addStatRow = (label: string, val: string) => {
         const r = createEl(doc, 'div', 'iw-drawer-row');
         r.append(createEl(doc, 'span', undefined, label), createEl(doc, 'span', undefined, val));
@@ -464,7 +487,7 @@ export class HudUI {
       );
       addStatRow(
         '摸牌速度 / 手牌上限',
-        `${Math.round((s.drawSpeed ?? 1) * 100)}% / ${s.handLimit ?? 8}`,
+        `${Math.round(effectiveDrawSpeed * 100)}% / ${effectiveHandLimit}`,
       );
     }
     walkerSec.appendChild(walkerList);
@@ -573,6 +596,7 @@ export class HudUI {
     this.lastTimerUrgent = null;
     this.lastInkText = '';
     this.lastInterestText = '';
+    this.lastInterestTitle = '';
     this.lastInterestMaxed = null;
     this.lastWalkerId = null;
     this.drawerOpen = false;

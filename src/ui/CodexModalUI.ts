@@ -484,7 +484,7 @@ export class CodexModalUI {
         doc,
         'div',
         'iw-codex-rule-banner',
-        '计分规则：仅「成牌」参与点数、蜡封与逐牌灯芯结算（虚线示意牌为伴随弃置牌，可主动触发墨封）。在夜市购买对应诀谱即可永久提升该牌型的基础筹码与倍率。',
+        '计分规则：仅「成牌」参与点数、蜡封与逐牌灯芯结算（虚线示意牌为伴随弃置牌，可主动触发墨封）。在夜市购买「秘籍卷轴」（16 墨三选一）即可永久提升对应牌型的基础筹码与倍率。',
       ),
     );
 
@@ -506,11 +506,14 @@ export class CodexModalUI {
       const powerPill = createEl(doc, 'span', 'iw-tip-pill', entry.handPowerBadgeText);
       powerPill.style.borderColor = '#F2B35B';
       powerPill.style.color = '#FFE8B8';
+      const feelPill = createEl(doc, 'span', 'iw-tip-pill', entry.spellFeelBadgeText);
+      leftTitle.style.flexWrap = 'wrap';
       leftTitle.append(
         nameEl,
         createEl(doc, 'span', 'iw-tip-pill', `Lv.${entry.level}`),
         createEl(doc, 'span', 'iw-tip-pill', `成牌 ${entry.scoringCardCount} 张`),
         powerPill,
+        feelPill,
       );
 
       const mathEl = createEl(doc, 'div');
@@ -546,7 +549,7 @@ export class CodexModalUI {
       const manualInfo = createEl(doc, 'div');
       manualInfo.style.textAlign = 'right';
       manualInfo.style.fontSize = '11px';
-      const mName = createEl(doc, 'div', undefined, `${entry.manualName} · ${entry.manualPrice} 墨`);
+      const mName = createEl(doc, 'div', undefined, `${entry.manualName} · 秘籍卷轴`);
       mName.style.color = '#F2B35B';
       mName.style.fontWeight = '700';
       const mGrowth = createEl(doc, 'div', undefined, `每级 ${entry.nextLevelGrowthText}`);

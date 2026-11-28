@@ -295,7 +295,10 @@ export class CardEngine implements CardEnginePort {
     this.state = createDeckState(initialDeck, options.rng, options.config);
     this.baseMaxHandSize = this.state.maxHandSize;
     this.baseCastCooldown = this.state.castCooldownDuration;
-    this.defaultOpeningDrawCount = Math.max(0, Math.floor(options.openingDrawCount ?? 0));
+    this.defaultOpeningDrawCount =
+      options.openingDrawCount !== undefined && Number.isFinite(options.openingDrawCount)
+        ? Math.max(0, Math.floor(options.openingDrawCount))
+        : 0;
     this.currentWalkerId = options.walkerId ?? 'lantern_bearer';
     this.wickCatalog = options.wickCatalog ?? {};
     this.sectCatalog = options.sectCatalog;
