@@ -4,6 +4,7 @@ import {
   estimateMidGameStacks,
   evaluateHand,
   MAX_BURN_DRAW_CASCADES_PER_TICK,
+  MAX_CASCADE_CARDS_PER_EVENT,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
   MAX_DRAW_CASCADE_DEPTH,
   MAX_DRAW_CASCADES_PER_TICK,
@@ -2125,6 +2126,187 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       const st = eng.getState();
       expect(st.hand).toHaveLength(2);
       expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(16);
+    }
+  });
+
+  it('11. 连锁触发深度统一限制（player_dashed 批量合流 / 可配置 maxCascadeDepth 硬钳位 / 截断观测字段 / 单事件总抽牌封顶）', () => {
+    const draw1Wick: WickDefinition = {
+      id: 'w_depth_draw_1',
+      name: '深度连抽1',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌再抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const draw8Wick: WickDefinition = {
+      id: 'w_depth_draw_8',
+      name: '深度洪流抽8',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌再抽8',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 8 } }],
+    };
+    const burn8Wick: WickDefinition = {
+      id: 'w_depth_burn_8',
+      name: '深度洪流燃8',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '燃尽再抽8',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 8 } }],
+    };
+    const dashDrawB: WickDefinition = {
+      id: 'w_depth_dash_b',
+      name: '冲刺抽乙',
+      sect: 'shadow',
+      rarity: 'uncommon',
+      category: 'rule_changer',
+      price: 18,
+      shortEffect: '冲刺抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_dash', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const depthCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [draw1Wick.id]: draw1Wick,
+      [draw8Wick.id]: draw8Wick,
+      [burn8Wick.id]: burn8Wick,
+      [dashDrawB.id]: dashDrawB,
+    };
+
+    const makeDeck = (prefix: string, size: number): Card[] =>
+      Array.from({ length: size }, (_, idx) => ({
+        id: `${prefix}_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+
+    // 11a. 可配置 maxCascadeDepth：0 禁用连锁、1 精准停在深度 1、999/Infinity 硬钳位至 MAX_COMBAT_EVENT_CASCADE_DEPTH(3)
+    {
+      const rng0 = new SeededRng('depth-cfg-0');
+      const eng0 = createCardEngine({
+        deck: makeDeck('d0', 12),
+        rng: rng0,
+        config: { maxHandSize: 8 },
+        wickCatalog: depthCatalog,
+        maxCascadeDepth: 0,
+      });
+      eng0.setEquippedWicks([{ id: draw1Wick.id, sect: 'thunder', stacks: 0 }]);
+      const first0 = eng0.drawCards(1, 8, rng0).drawn[0]!;
+      const res0 = eng0.onCombatEvent(
+        { type: 'card_drawn', tick: 300, card: first0, handSize: 1 },
+        8,
+        rng0,
+      );
+      expect(res0.drawn).toEqual([]);
+      expect(res0.cascadeDepthReached).toBe(0);
+      expect(res0.cascadeTruncated).toBe(true);
+
+      const rng1 = new SeededRng('depth-cfg-1');
+      const eng1 = createCardEngine({
+        deck: makeDeck('d1', 12),
+        rng: rng1,
+        config: { maxHandSize: 8 },
+        wickCatalog: depthCatalog,
+        maxCascadeDepth: 1,
+      });
+      eng1.setEquippedWicks([{ id: draw1Wick.id, sect: 'thunder', stacks: 0 }]);
+      const first1 = eng1.drawCards(1, 8, rng1).drawn[0]!;
+      const res1 = eng1.onCombatEvent(
+        { type: 'card_drawn', tick: 301, card: first1, handSize: 1 },
+        8,
+        rng1,
+      );
+      expect(res1.drawn).toHaveLength(1);
+      expect(res1.cascadeDepthReached).toBe(1);
+      expect(res1.cascadeTruncated).toBe(true);
+
+      const rngHuge = new SeededRng('depth-cfg-huge');
+      const engHuge = createCardEngine({
+        deck: makeDeck('dh', 20),
+        rng: rngHuge,
+        config: { maxHandSize: 8 },
+        wickCatalog: depthCatalog,
+        maxCascadeDepth: 999,
+      });
+      engHuge.setEquippedWicks([{ id: draw1Wick.id, sect: 'thunder', stacks: 0 }]);
+      const firstHuge = engHuge.drawCards(1, 8, rngHuge).drawn[0]!;
+      const resHuge = engHuge.onCombatEvent(
+        { type: 'card_drawn', tick: 302, card: firstHuge, handSize: 1 },
+        8,
+        rngHuge,
+      );
+      expect(resHuge.drawn).toHaveLength(MAX_DRAW_CASCADE_DEPTH);
+      expect(resHuge.cascadeDepthReached).toBe(MAX_DRAW_CASCADE_DEPTH);
+      expect(resHuge.cascadeTruncated).toBe(true);
+    }
+
+    // 11b. player_dashed 双枚 on_dash 抽牌灯芯先全部执行 on_dash，再合流进入单次深度受限连锁（绝不每槽重置深度或交错触发）
+    {
+      const rng = new SeededRng('dash-batch-single-cascade');
+      const eng = createCardEngine({
+        deck: makeDeck('db', 16),
+        rng,
+        config: { maxHandSize: 8 },
+        wickCatalog: depthCatalog,
+        maxCascadeDepth: 1,
+      });
+      eng.setEquippedWicks([
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: dashDrawB.id, sect: 'shadow', stacks: 0 },
+        { id: draw1Wick.id, sect: 'thunder', stacks: 0 },
+      ]);
+      const dashRes = eng.onCombatEvent(
+        { type: 'player_dashed', tick: 310, x: 0, y: 0, dirX: 1, dirY: 0 },
+        8,
+        rng,
+      );
+      // 必须先完成两枚 on_dash 触发，再统一进入 on_draw 连锁（wickTriggers 前两条皆为 on_dash，而非 on_dash/passive 交替）
+      expect(dashRes.wickTriggers.slice(0, 2).map((t) => t.trigger)).toEqual(['on_dash', 'on_dash']);
+      // 2 张冲刺抽牌在 depth=0 各自触发 1 次 on_draw -> 共 2+2=4 张，depth=1 立即截停（不会重启深度）
+      expect(dashRes.drawn).toHaveLength(4);
+      expect(dashRes.cascadeDepthReached).toBe(1);
+      expect(dashRes.cascadeTruncated).toBe(true);
+    }
+
+    // 11c. 单事件连锁总抽牌硬上限 MAX_CASCADE_CARDS_PER_EVENT(16)：双洪流灯芯（count=8）满手互触发也不得单 tick 爆抽 64 张
+    {
+      const rng = new SeededRng('cascade-card-flood-cap');
+      const eng = createCardEngine({
+        deck: makeDeck('cf', 24),
+        rng,
+        config: { maxHandSize: 2 },
+        wickCatalog: depthCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: draw8Wick.id, sect: 'thunder', stacks: 0 },
+        { id: burn8Wick.id, sect: 'ember', stacks: 0 },
+      ]);
+      eng.drawCards(2, 2, rng);
+      const floodRes = eng.onCombatEvent(
+        { type: 'card_drawn', tick: 320, card: eng.getHand()[1]!, handSize: 2 },
+        2,
+        rng,
+      );
+      expect(floodRes.drawn.length).toBeGreaterThan(0);
+      expect(floodRes.drawn.length).toBeLessThanOrEqual(MAX_CASCADE_CARDS_PER_EVENT);
+      expect(floodRes.cascadeTruncated).toBe(true);
+      const st = eng.getState();
+      expect(st.hand).toHaveLength(2);
+      expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(24);
     }
   });
 });
