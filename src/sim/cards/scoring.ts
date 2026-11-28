@@ -30,6 +30,22 @@ export const MAX_CARD_RETRIGGERS = 8;
 /** 单次施放最多允许额外连放的次数（防止 on_card_scored 叠加 extraCasts 级联爆炸） */
 export const MAX_SPELL_RETRIGGERS = 6;
 
+/** 法术场域修正安全上下界（防 on_card_scored 重触发复乘爆炸与非有限毒化；所有合法 5 槽满门派构筑均在界内） */
+export const MIN_SPELL_AOE_RADIUS_MULT = 0.25;
+export const MAX_SPELL_AOE_RADIUS_MULT = 6;
+export const MIN_FROZEN_TARGET_DAMAGE_MULT = 0.1;
+export const MAX_FROZEN_TARGET_DAMAGE_MULT = 20;
+export const MIN_SPELL_CHAIN_BONUS = -8;
+export const MAX_SPELL_CHAIN_BONUS = 24;
+export const MIN_SPELL_BURN_DURATION_BONUS = -10;
+export const MAX_SPELL_BURN_DURATION_BONUS = 30;
+export const MIN_SPELL_CRIT_CHANCE_BONUS = -1;
+export const MAX_SPELL_CRIT_CHANCE_BONUS = 2;
+export const MIN_SPELL_LIFESTEAL_BONUS = -0.5;
+export const MAX_SPELL_LIFESTEAL_BONUS = 1;
+export const MIN_SPELL_CHIPS_PER_CHAIN = -100;
+export const MAX_SPELL_CHIPS_PER_CHAIN = 500;
+
 /** 琉璃蜡封每次计分打出的碎裂概率 (1/5) */
 export const GLAZE_SHATTER_CHANCE = 0.2;
 
@@ -186,6 +202,21 @@ function createDefaultSpellModifiers(): MutableSpellModifiers {
   };
 }
 
+function finiteOrZero(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) ? value : 0;
+}
+
+function finitePositiveMultOrOne(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function clampFinite(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return value > 0 ? max : min;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
 function mergeSpellModifier(
   target: MutableSpellModifiers,
   patch: SpellModifierPatch | undefined,
@@ -194,33 +225,112 @@ function mergeSpellModifier(
     return false;
   }
   let changed = false;
-  if (patch.frozenTargetDamageMult !== undefined && patch.frozenTargetDamageMult !== 1) {
-    target.frozenTargetDamageMult *= patch.frozenTargetDamageMult;
-    changed = true;
+  if (
+    patch.frozenTargetDamageMult !== undefined &&
+    Number.isFinite(patch.frozenTargetDamageMult) &&
+    patch.frozenTargetDamageMult > 0 &&
+    patch.frozenTargetDamageMult !== 1
+  ) {
+    const next = clampFinite(
+      target.frozenTargetDamageMult * patch.frozenTargetDamageMult,
+      MIN_FROZEN_TARGET_DAMAGE_MULT,
+      MAX_FROZEN_TARGET_DAMAGE_MULT,
+    );
+    if (next !== target.frozenTargetDamageMult) {
+      target.frozenTargetDamageMult = next;
+      changed = true;
+    }
   }
-  if (patch.burnDurationBonus !== undefined && patch.burnDurationBonus !== 0) {
-    target.burnDurationBonus += patch.burnDurationBonus;
-    changed = true;
+  if (
+    patch.burnDurationBonus !== undefined &&
+    Number.isFinite(patch.burnDurationBonus) &&
+    patch.burnDurationBonus !== 0
+  ) {
+    const next = clampFinite(
+      target.burnDurationBonus + patch.burnDurationBonus,
+      MIN_SPELL_BURN_DURATION_BONUS,
+      MAX_SPELL_BURN_DURATION_BONUS,
+    );
+    if (next !== target.burnDurationBonus) {
+      target.burnDurationBonus = next;
+      changed = true;
+    }
   }
-  if (patch.chainBonus !== undefined && patch.chainBonus !== 0) {
-    target.chainBonus += patch.chainBonus;
-    changed = true;
+  if (
+    patch.chainBonus !== undefined &&
+    Number.isFinite(patch.chainBonus) &&
+    patch.chainBonus !== 0
+  ) {
+    const next = clampFinite(
+      target.chainBonus + patch.chainBonus,
+      MIN_SPELL_CHAIN_BONUS,
+      MAX_SPELL_CHAIN_BONUS,
+    );
+    if (next !== target.chainBonus) {
+      target.chainBonus = next;
+      changed = true;
+    }
   }
-  if (patch.critChanceBonus !== undefined && patch.critChanceBonus !== 0) {
-    target.critChanceBonus += patch.critChanceBonus;
-    changed = true;
+  if (
+    patch.critChanceBonus !== undefined &&
+    Number.isFinite(patch.critChanceBonus) &&
+    patch.critChanceBonus !== 0
+  ) {
+    const next = clampFinite(
+      target.critChanceBonus + patch.critChanceBonus,
+      MIN_SPELL_CRIT_CHANCE_BONUS,
+      MAX_SPELL_CRIT_CHANCE_BONUS,
+    );
+    if (next !== target.critChanceBonus) {
+      target.critChanceBonus = next;
+      changed = true;
+    }
   }
-  if (patch.lifestealBonus !== undefined && patch.lifestealBonus !== 0) {
-    target.lifestealBonus += patch.lifestealBonus;
-    changed = true;
+  if (
+    patch.lifestealBonus !== undefined &&
+    Number.isFinite(patch.lifestealBonus) &&
+    patch.lifestealBonus !== 0
+  ) {
+    const next = clampFinite(
+      target.lifestealBonus + patch.lifestealBonus,
+      MIN_SPELL_LIFESTEAL_BONUS,
+      MAX_SPELL_LIFESTEAL_BONUS,
+    );
+    if (next !== target.lifestealBonus) {
+      target.lifestealBonus = next;
+      changed = true;
+    }
   }
-  if (patch.aoeRadiusMult !== undefined && patch.aoeRadiusMult !== 1) {
-    target.aoeRadiusMult *= patch.aoeRadiusMult;
-    changed = true;
+  if (
+    patch.aoeRadiusMult !== undefined &&
+    Number.isFinite(patch.aoeRadiusMult) &&
+    patch.aoeRadiusMult > 0 &&
+    patch.aoeRadiusMult !== 1
+  ) {
+    const next = clampFinite(
+      target.aoeRadiusMult * patch.aoeRadiusMult,
+      MIN_SPELL_AOE_RADIUS_MULT,
+      MAX_SPELL_AOE_RADIUS_MULT,
+    );
+    if (next !== target.aoeRadiusMult) {
+      target.aoeRadiusMult = next;
+      changed = true;
+    }
   }
-  if (patch.chipsPerChain !== undefined && patch.chipsPerChain !== 0) {
-    target.chipsPerChain += patch.chipsPerChain;
-    changed = true;
+  if (
+    patch.chipsPerChain !== undefined &&
+    Number.isFinite(patch.chipsPerChain) &&
+    patch.chipsPerChain !== 0
+  ) {
+    const next = clampFinite(
+      target.chipsPerChain + patch.chipsPerChain,
+      MIN_SPELL_CHIPS_PER_CHAIN,
+      MAX_SPELL_CHIPS_PER_CHAIN,
+    );
+    if (next !== target.chipsPerChain) {
+      target.chipsPerChain = next;
+      changed = true;
+    }
   }
   return changed;
 }
@@ -542,7 +652,10 @@ interface DynamicDelta {
 }
 
 function capContribution(raw: number, max: number | undefined): number {
-  if (max === undefined) {
+  if (!Number.isFinite(raw)) {
+    return 0;
+  }
+  if (max === undefined || !Number.isFinite(max)) {
     return raw;
   }
   const bound = Math.max(0, max);
@@ -561,40 +674,55 @@ function resolveDynamicScaling(
 
   switch (dynamic.kind) {
     case 'per_ink_drops': {
-      const per = dynamic.per > 0 ? dynamic.per : 1;
-      const units = Math.floor(Math.max(0, context.inkDrops ?? 0) / per);
-      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
-      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
-      const mulInc = dynamic.mulMultStep
-        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+      const per = Number.isFinite(dynamic.per) && dynamic.per > 0 ? dynamic.per : 1;
+      const safeInk = finiteOrZero(context.inkDrops);
+      const units = Math.floor(Math.max(0, safeInk) / per);
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
         : 0;
-      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
+        : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * finiteOrZero(dynamic.mulMultStep), dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: finitePositiveMultOrOne(1 + mulInc) };
     }
     case 'per_stack': {
-      const units = Math.max(0, wickState.stacks);
-      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
-      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
-      const mulInc = dynamic.mulMultStep
-        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+      const units = Math.max(0, finiteOrZero(wickState.stacks));
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
         : 0;
-      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
+        : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * finiteOrZero(dynamic.mulMultStep), dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: finitePositiveMultOrOne(1 + mulInc) };
     }
     case 'per_burned_this_night': {
-      const units = Math.max(0, context.burnedThisNight ?? 0);
-      const deltaChips = dynamic.addChips ? capContribution(units * dynamic.addChips, dynamic.max) : 0;
-      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      const units = Math.max(0, finiteOrZero(context.burnedThisNight));
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
+        : 0;
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
+        : 0;
       return { deltaChips, deltaMult, mulMult: 1 };
     }
     case 'per_element_in_deck': {
       const units = metrics.deckElementCounts[dynamic.element];
-      const deltaChips = (dynamic.addChips ?? 0) * units;
-      const deltaMult = (dynamic.addMult ?? 0) * units;
+      const deltaChips = finiteOrZero(dynamic.addChips) * units;
+      const deltaMult = finiteOrZero(dynamic.addMult) * units;
       return { deltaChips, deltaMult, mulMult: 1 };
     }
     case 'per_empty_wick_slot': {
       const units = Math.max(0, metrics.effectiveMaxWickSlots - context.wicks.length);
-      const deltaMult = (dynamic.addMult ?? 0) * units;
-      const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
+      const deltaMult = finiteOrZero(dynamic.addMult) * units;
+      const mulMult = dynamic.mulMultStep
+        ? finitePositiveMultOrOne(1 + units * finiteOrZero(dynamic.mulMultStep))
+        : 1;
       return { deltaChips: 0, deltaMult, mulMult };
     }
     case 'per_thunder_chain': {
@@ -603,8 +731,8 @@ function resolveDynamicScaling(
           ? context.thunderChainsContext
           : 0;
       const units = Math.max(0, rawChains);
-      const deltaChips = (dynamic.addChips ?? 0) * units;
-      const deltaMult = (dynamic.addMult ?? 0) * units;
+      const deltaChips = finiteOrZero(dynamic.addChips) * units;
+      const deltaMult = finiteOrZero(dynamic.addMult) * units;
       return { deltaChips, deltaMult, mulMult: 1 };
     }
     case 'per_held_card': {
@@ -612,39 +740,43 @@ function resolveDynamicScaling(
         dynamic.element !== undefined
           ? metrics.heldElementCounts[dynamic.element]
           : context.heldCards.length;
-      const deltaChips = (dynamic.addChips ?? 0) * units;
-      const deltaMult = (dynamic.addMult ?? 0) * units;
+      const deltaChips = finiteOrZero(dynamic.addChips) * units;
+      const deltaMult = finiteOrZero(dynamic.addMult) * units;
       return { deltaChips, deltaMult, mulMult: 1 };
     }
     case 'per_missing_hp_pct': {
-      const perPct = dynamic.perPct > 0 ? dynamic.perPct : 1;
+      const perPct = Number.isFinite(dynamic.perPct) && dynamic.perPct > 0 ? dynamic.perPct : 1;
       const rawPct =
         context.missingHpPct !== undefined && Number.isFinite(context.missingHpPct)
           ? context.missingHpPct
           : 0;
       const clampedPct = Math.max(0, Math.min(100, rawPct));
       const units = Math.floor(clampedPct / perPct);
-      const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
+        : 0;
       return { deltaChips: 0, deltaMult, mulMult: 1 };
     }
     case 'per_distinct_sect': {
       const units = metrics.distinctSectCount;
-      const deltaMult = (dynamic.addMult ?? 0) * units;
-      const mulMult = dynamic.mulMultStep ? 1 + units * dynamic.mulMultStep : 1;
+      const deltaMult = finiteOrZero(dynamic.addMult) * units;
+      const mulMult = dynamic.mulMultStep
+        ? finitePositiveMultOrOne(1 + units * finiteOrZero(dynamic.mulMultStep))
+        : 1;
       return { deltaChips: 0, deltaMult, mulMult };
     }
     case 'per_non_scoring_card': {
       const units = metrics.nonScoringCardCount;
       const deltaChips = dynamic.addChips
-        ? capContribution(units * dynamic.addChips, dynamic.max)
+        ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
         : 0;
       const deltaMult = dynamic.addMult
-        ? capContribution(units * dynamic.addMult, dynamic.max)
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
         : 0;
       const mulInc = dynamic.mulMultStep
-        ? capContribution(units * dynamic.mulMultStep, dynamic.max)
+        ? capContribution(units * finiteOrZero(dynamic.mulMultStep), dynamic.max)
         : 0;
-      return { deltaChips, deltaMult, mulMult: 1 + mulInc };
+      return { deltaChips, deltaMult, mulMult: finitePositiveMultOrOne(1 + mulInc) };
     }
   }
 }
@@ -785,7 +917,9 @@ export function scoreHand(
     countEquippedSects(context.wicks, context.wickCatalog).misc >= 5
       ? 1
       : 0;
-  const rawLevel = context.handLevels?.[evaluation.handType] ?? 1;
+  const rawLevelValue = context.handLevels?.[evaluation.handType];
+  const rawLevel =
+    rawLevelValue !== undefined && Number.isFinite(rawLevelValue) ? rawLevelValue : 1;
   const levelOffset = Math.max(0, Math.floor(rawLevel) - 1) + miscKeystoneLevelBonus;
   const metrics = deriveMetrics(evaluation, context, equippedDefs);
   const walkerChipMult = resolveWalkerCardChipMult(context);
@@ -826,9 +960,11 @@ export function scoreHand(
     wickDef: WickDefinition,
   ): void => {
     const dyn = resolveDynamicScaling(rule.dynamic, wickState, context, metrics);
-    const totalDeltaChips = (rule.addChips ?? 0) + dyn.deltaChips;
-    const totalDeltaMult = (rule.addMult ?? 0) + dyn.deltaMult;
-    const totalMulMult = (rule.mulMult ?? 1) * dyn.mulMult;
+    const totalDeltaChips = finiteOrZero(rule.addChips) + finiteOrZero(dyn.deltaChips);
+    const totalDeltaMult = finiteOrZero(rule.addMult) + finiteOrZero(dyn.deltaMult);
+    const rawMulMult =
+      finitePositiveMultOrOne(rule.mulMult) * finitePositiveMultOrOne(dyn.mulMult);
+    const totalMulMult = Number.isFinite(rawMulMult) && rawMulMult > 0 ? rawMulMult : 1;
 
     let hasEffect = false;
 
@@ -854,13 +990,13 @@ export function scoreHand(
       totalDeltaChips !== 0 || totalDeltaMult !== 0 || totalMulMult !== 1;
 
     if (hasNumericChange) {
-      if (totalDeltaChips !== 0) {
+      if (totalDeltaChips !== 0 && Number.isFinite(chips + totalDeltaChips)) {
         chips += totalDeltaChips;
       }
-      if (totalDeltaMult !== 0) {
+      if (totalDeltaMult !== 0 && Number.isFinite(mult + totalDeltaMult)) {
         mult += totalDeltaMult;
       }
-      if (totalMulMult !== 1) {
+      if (totalMulMult !== 1 && Number.isFinite(mult * totalMulMult)) {
         mult *= totalMulMult;
       }
       hasEffect = true;
@@ -908,7 +1044,7 @@ export function scoreHand(
 
     for (let trigger = 0; trigger < totalTriggers; trigger++) {
       // 2a. 牌面点数 + 可选附加筹码
-      const extraBonus = context.cardBonusChips?.[card.id] ?? 0;
+      const extraBonus = finiteOrZero(context.cardBonusChips?.[card.id]);
       const baseCardChips = card.rank + extraBonus;
       chips += baseCardChips;
       steps.push({
@@ -1256,11 +1392,23 @@ export function scoreHand(
     });
   }
 
-  const finalChips = Math.max(1, Math.round(chips));
-  const finalMult = Math.max(1, Number(mult.toFixed(4)));
-  const finalScore = Math.max(1, Math.round(finalChips * finalMult));
-  const spellCoefficient = context.spellCoefficient ?? 1;
-  const spellDamage = Math.max(1, Math.round(finalScore * spellCoefficient));
+  const safeChips = Number.isFinite(chips) ? chips : baseChips;
+  const safeMult = Number.isFinite(mult) ? mult : baseMult;
+  const finalChips = Math.max(1, Math.round(safeChips));
+  const finalMult = Math.max(1, Number(safeMult.toFixed(4)));
+  const rawFinalScore = Math.round(finalChips * finalMult);
+  const finalScore = Number.isFinite(rawFinalScore)
+    ? Math.max(1, rawFinalScore)
+    : Number.MAX_SAFE_INTEGER;
+  const rawSpellCoeff = context.spellCoefficient;
+  const spellCoefficient =
+    rawSpellCoeff !== undefined && Number.isFinite(rawSpellCoeff) && rawSpellCoeff > 0
+      ? rawSpellCoeff
+      : 1;
+  const rawSpellDamage = Math.round(finalScore * spellCoefficient);
+  const spellDamage = Number.isFinite(rawSpellDamage)
+    ? Math.max(1, rawSpellDamage)
+    : Number.MAX_SAFE_INTEGER;
 
   steps.push({
     sourceType: 'status',
