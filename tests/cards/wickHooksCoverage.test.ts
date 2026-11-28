@@ -2309,4 +2309,74 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(24);
     }
   });
+
+  it('12. 审校边界 2.4：tick() 上限收缩多燃尽与大 dt 多摸牌无损透传 burnedOutCards / drawnCards，防止上游漏发连锁触发', () => {
+    const rng = new SeededRng('tick-multi-burn-and-draw-cascade');
+    const deck16: Card[] = Array.from({ length: 16 }, (_, idx) => ({
+      id: `tm_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: ((idx % 10) + 1) as Card['rank'],
+      seal: idx === 0 ? 'ink_seal' : 'none',
+    }));
+    const onDrawStackWick: WickDefinition = {
+      id: 'w_tick_draw_stack',
+      name: '摸牌叠层灯',
+      sect: 'thunder',
+      rarity: 'common',
+      category: 'scaling',
+      price: 15,
+      shortEffect: '每次抽牌+1层',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'gain_stack', params: { stacks: 1 } }],
+    };
+    const eng = createCardEngine({
+      deck: deck16,
+      rng,
+      config: { maxHandSize: 8 },
+      wickCatalog: { ...WICKS_BY_ID, [onDrawStackWick.id]: onDrawStackWick },
+    });
+    eng.setEquippedWicks([
+      { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      { id: onDrawStackWick.id, sect: 'thunder', stacks: 0 },
+    ]);
+
+    // 1. 闲置帧零分配（0 摸 0 燃时 drawnCards / burnedOutCards 均为 undefined）
+    const idleTick = eng.tick(0.1, 1.0, 8, rng);
+    expect(idleTick.drawn).toBeUndefined();
+    expect(idleTick.drawnCards).toBeUndefined();
+    expect(idleTick.burnedOut).toBeUndefined();
+    expect(idleTick.burnedOutCards).toBeUndefined();
+
+    // 2. 先在有效上限 9 下摸满 9 张，随后将基础上限缩至 5（有效上限 6）并推进 1 次自然摸牌 -> FIFO 连续燃尽 4 张最旧牌！
+    eng.drawCards(9, 8, rng);
+    const oldestFourIds = eng.getHand().slice(0, 4).map((c) => c.id);
+    const shrinkTick = eng.tick(2.2, 1.0, 5, rng);
+    expect(shrinkTick.drawnCards).toHaveLength(1);
+    expect(shrinkTick.drawn).toEqual(shrinkTick.drawnCards![0]);
+    expect(shrinkTick.burnedOutCards?.map((c) => c.id)).toEqual(oldestFourIds);
+    expect(shrinkTick.burnedOut?.id).toBe(oldestFourIds[3]);
+    expect(eng.getHand()).toHaveLength(6);
+
+    // 逐张转发 burnedOutCards 后，红莲精准累加 +4 层（旧版只返最后 1 张会丢 3 层！）
+    for (const burnedCard of shrinkTick.burnedOutCards!) {
+      eng.onCombatEvent({ type: 'card_burned_out', tick: 400, card: burnedCard }, 5, rng);
+    }
+    expect(eng.getEquippedWicks()[1]!.stacks).toBe(4);
+
+    // 3. 大 dt 触发单 tick 连摸 2 张：drawnCards 完整保留 2 张，逐张转发 on_draw 使摸牌叠层灯精准 +2 层
+    eng.startNight(2, 'lantern_bearer', rng, { handLimit: 8, openingDrawCount: 0 });
+    const multiDrawTick = eng.tick(4.5, 1.0, 8, rng);
+    expect(multiDrawTick.drawnCards).toHaveLength(2);
+    expect(multiDrawTick.drawn?.id).toBe(multiDrawTick.drawnCards![1]!.id);
+    for (const drawnCard of multiDrawTick.drawnCards!) {
+      eng.onCombatEvent(
+        { type: 'card_drawn', tick: 410, card: drawnCard, handSize: eng.getHand().length },
+        8,
+        rng,
+      );
+    }
+    expect(eng.getEquippedWicks()[2]!.stacks).toBe(2);
+  });
 });
