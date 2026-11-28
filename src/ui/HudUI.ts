@@ -42,6 +42,19 @@ export interface HudUIState {
   readonly stats?: Readonly<Partial<PlayerStats>>;
   /** 是否显示左上/右上角 HUD（方便与斗场组无缝衔接防重叠，默认 true） */
   readonly showCornerHud?: boolean;
+  /** 是否允许键鼠交互（模态框打开时传 false 防背景 Tab 劫持构筑抽屉，默认 true） */
+  readonly interactive?: boolean;
+}
+
+interface DashPipNode {
+  readonly pip: HTMLDivElement;
+  readonly iconReady: HTMLSpanElement;
+  readonly iconEmpty: HTMLSpanElement;
+  readonly bar: HTMLDivElement;
+  readonly fill: HTMLDivElement;
+  lastReady: boolean | null;
+  lastShowBar: boolean | null;
+  lastFillWidth: string;
 }
 
 export interface HudUICallbacks {
@@ -82,6 +95,7 @@ export class HudUI {
 
   private drawerOpen = false;
   private lastState: HudUIState | null = null;
+  private dashPipNodes: DashPipNode[] = [];
   private lastDashKey = '';
   private lastNightKey = '';
   private lastDrawerKey = '';
@@ -151,7 +165,11 @@ export class HudUI {
     const walkerChip = createEl(doc, 'span', 'iw-walker-chip', '提灯人');
     const drawerBtn = createEl(doc, 'button', 'iw-btn-ghost', '构筑速览 [Tab]');
     drawerBtn.type = 'button';
-    drawerBtn.addEventListener('click', () => this.toggleBuildDrawer());
+    drawerBtn.addEventListener('click', () => {
+      drawerBtn.blur?.();
+      if (this.lastState?.interactive === false) return;
+      this.toggleBuildDrawer();
+    });
     footer.append(walkerChip, drawerBtn);
 
     tr.append(nightRow, econRow, footer);
@@ -179,6 +197,7 @@ export class HudUI {
     if (win) {
       this.keydownHandler = (e: KeyboardEvent) => {
         if (e.key === 'Tab') {
+          if (this.lastState?.interactive === false) return;
           const target = e.target as HTMLElement | null;
           if (
             target &&
@@ -187,6 +206,7 @@ export class HudUI {
             return;
           }
           e.preventDefault();
+          if (e.repeat) return;
           this.toggleBuildDrawer();
         }
       };
@@ -332,22 +352,61 @@ export class HudUI {
   private renderDashPips(charges: number, maxCharges: number, refillPct: number): void {
     if (!this.dashPipsEl) return;
     const doc = this.dashPipsEl.ownerDocument;
-    this.dashPipsEl.replaceChildren();
+
+    // 仅在最大冲刺层数变化时重建灯笼节点；60Hz 充能期间原地更新 class 与宽度，零 replaceChildren / 零 SVG 重解析
+    if (this.dashPipNodes.length !== maxCharges) {
+      this.dashPipsEl.replaceChildren();
+      this.dashPipNodes = [];
+      for (let i = 0; i < maxCharges; i++) {
+        const pip = createEl(doc, 'div', 'iw-dash-pip');
+        const iconReady = createIconSpan(doc, renderLanternSvg(true, 18));
+        const iconEmpty = createIconSpan(doc, renderLanternSvg(false, 18));
+        iconReady.style.display = 'none';
+        iconEmpty.style.display = '';
+
+        const bar = createEl(doc, 'div', 'iw-dash-refill-bar');
+        bar.style.display = 'none';
+        const fill = createEl(doc, 'div', 'iw-dash-refill-fill');
+        fill.style.width = '0%';
+        bar.appendChild(fill);
+
+        pip.append(iconReady, iconEmpty, bar);
+        this.dashPipsEl.appendChild(pip);
+        this.dashPipNodes.push({
+          pip,
+          iconReady,
+          iconEmpty,
+          bar,
+          fill,
+          lastReady: null,
+          lastShowBar: null,
+          lastFillWidth: '0%',
+        });
+      }
+    }
 
     for (let i = 0; i < maxCharges; i++) {
+      const node = this.dashPipNodes[i]!;
       const ready = i < charges;
-      const isRecharging = i === charges;
-      const pip = createEl(doc, 'div', `iw-dash-pip${ready ? ' is-ready' : ''}`);
-      pip.appendChild(createIconSpan(doc, renderLanternSvg(ready, 18)));
-
-      if (isRecharging && refillPct > 0) {
-        const bar = createEl(doc, 'div', 'iw-dash-refill-bar');
-        const fill = createEl(doc, 'div', 'iw-dash-refill-fill');
-        fill.style.width = `${refillPct}%`;
-        bar.appendChild(fill);
-        pip.appendChild(bar);
+      if (ready !== node.lastReady) {
+        node.lastReady = ready;
+        node.pip.classList.toggle('is-ready', ready);
+        node.iconReady.style.display = ready ? '' : 'none';
+        node.iconEmpty.style.display = ready ? 'none' : '';
       }
-      this.dashPipsEl.appendChild(pip);
+
+      const showBar = i === charges && refillPct > 0;
+      if (showBar !== node.lastShowBar) {
+        node.lastShowBar = showBar;
+        node.bar.style.display = showBar ? '' : 'none';
+      }
+      if (showBar) {
+        const nextWidth = `${refillPct}%`;
+        if (nextWidth !== node.lastFillWidth) {
+          node.lastFillWidth = nextWidth;
+          node.fill.style.width = nextWidth;
+        }
+      }
     }
   }
 
@@ -500,6 +559,8 @@ export class HudUI {
     this.interestEl = null;
     this.walkerChipEl = null;
     this.drawerToggleBtn = null;
+    this.lastState = null;
+    this.dashPipNodes = [];
     this.lastDashKey = '';
     this.lastNightKey = '';
     this.lastDrawerKey = '';
