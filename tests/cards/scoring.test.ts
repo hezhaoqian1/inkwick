@@ -32,6 +32,7 @@ import type {
 } from '../../src/sim/cards';
 import { ELEMENTS, HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
 import { HAND_BASE_STATS } from '../../src/data/hands';
+import { WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
 
 function makeCard(
@@ -1700,11 +1701,16 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(resStraight.finalMult).toBeCloseTo((5 + 10) * 1.62, 4);
     assertStepsReplayConsistent(resStraight);
 
-    // 5. 牌型法术场域手感修正 (resolveHandSpellModifiers)：1 张散牌收缩至 0.55× 范围 + -0.06 吸血，
-    // 2 张 0.775×，3..5 张散牌恢复 1.00× / 0 惩罚；对子+ 随品阶扩展范围 (1.32×→1.90×)、雷链 (+1→+3) 与吸血 (+0.05..+0.14)
+    // 5. 牌型法术场域手感修正 (resolveHandSpellModifiers)：
+    // - 省略元素参数（图鉴默认口径）与含影法术：1 张散牌 0.55× 范围 + -0.06 影吸，对子+ 随品阶递增 +0.05..+0.14 影吸；
+    // - 非影法术 (includesShadowSpell: false)：不写入牌型吸血增减，避免斗场全元素消费 lifestealBonus 时误给裸装非影对子白送吸血，
+    //   使非影法术的 lifestealBonus 严格只来源于无面灯芯等通用吸血灯芯
     expect(resolveHandSpellModifiers('high_card', 1)).toEqual({
       aoeRadiusMult: 0.55,
       lifestealBonus: -0.06,
+    });
+    expect(resolveHandSpellModifiers('high_card', 1, { includesShadowSpell: false })).toEqual({
+      aoeRadiusMult: 0.55,
     });
     expect(resolveHandSpellModifiers('high_card', 2)).toEqual({ aoeRadiusMult: 0.775 });
     expect(resolveHandSpellModifiers('high_card', 3)).toEqual({ aoeRadiusMult: 1 });
@@ -1713,22 +1719,83 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
       aoeRadiusMult: 1.32,
       lifestealBonus: 0.05,
     });
+    expect(resolveHandSpellModifiers('pair', 2, { includesShadowSpell: false })).toEqual({
+      aoeRadiusMult: 1.32,
+    });
     expect(resolveHandSpellModifiers('two_pair', 4)).toEqual({
       aoeRadiusMult: 1.48,
       chainBonus: 1,
       lifestealBonus: 0.08,
+    });
+    expect(resolveHandSpellModifiers('two_pair', 4, { includesShadowSpell: false })).toEqual({
+      aoeRadiusMult: 1.48,
+      chainBonus: 1,
     });
     expect(resolveHandSpellModifiers('five_of_a_kind', 5)).toEqual({
       aoeRadiusMult: 1.9,
       chainBonus: 3,
       lifestealBonus: 0.14,
     });
+
+    // 非影法术在 scoreHand 中不叠加牌型吸血（单烬散牌/主雷顺子均为 0）
     expect(resEarlySolo.spellModifiers.aoeRadiusMult).toBeCloseTo(0.55, 4);
-    expect(resEarlySolo.spellModifiers.lifestealBonus).toBeCloseTo(-0.06, 4);
+    expect(resEarlySolo.spellModifiers.lifestealBonus).toBeCloseTo(0, 4);
     expect(resMidFiveHigh.spellModifiers.aoeRadiusMult).toBeCloseTo(1.0, 4);
     expect(resMidFiveHigh.spellModifiers.lifestealBonus).toBeCloseTo(0, 4);
     expect(resStraight.spellModifiers.aoeRadiusMult).toBeCloseTo(1.62, 4);
     expect(resStraight.spellModifiers.chainBonus).toBe(2);
-    expect(resStraight.spellModifiers.lifestealBonus).toBeCloseTo(0.1, 4);
+    expect(resStraight.spellModifiers.lifestealBonus).toBeCloseTo(0, 4);
+
+    // 含影法术（单影散牌 -0.06、单影对子 +0.05、烬影融合两对 +0.08）仍准确获得牌型影吸
+    const resShadowSolo = scoreHand(evaluateHand([makeCard('s9', 'shadow', 9)]), {
+      wicks: [],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng('power-shadow-solo'),
+    });
+    expect(resShadowSolo.spellModifiers.aoeRadiusMult).toBeCloseTo(0.55, 4);
+    expect(resShadowSolo.spellModifiers.lifestealBonus).toBeCloseTo(-0.06, 4);
+
+    const resShadowPair = scoreHand(
+      evaluateHand([makeCard('s4', 'shadow', 4), makeCard('s4b', 'shadow', 4)]),
+      {
+        wicks: [],
+        wickCatalog: TEST_WICK_CATALOG,
+        heldCards: [],
+        rng: new SeededRng('power-shadow-pair'),
+      },
+    );
+    expect(resShadowPair.spellModifiers.lifestealBonus).toBeCloseTo(0.05, 4);
+
+    const resEmberShadowTwoPair = scoreHand(
+      evaluateHand([
+        makeCard('e5', 'ember', 5),
+        makeCard('e5b', 'ember', 5),
+        makeCard('s8', 'shadow', 8),
+        makeCard('s8b', 'shadow', 8),
+      ]),
+      {
+        wicks: [],
+        wickCatalog: TEST_WICK_CATALOG,
+        heldCards: [],
+        rng: new SeededRng('power-ember-shadow-twopair'),
+      },
+    );
+    expect(resEmberShadowTwoPair.fusionType).toBe('ember_shadow');
+    expect(resEmberShadowTwoPair.spellModifiers.lifestealBonus).toBeCloseTo(0.08, 4);
+
+    // 跨色通用吸血灯芯（如无面灯芯 +0.04）在纯烬对子上精确保留 +0.04，绝不混入牌型 +0.05
+    const resEmberPairWithFaceless = scoreHand(
+      evaluateHand([makeCard('e6', 'ember', 6), makeCard('e6b', 'ember', 6)]),
+      {
+        wicks: [{ id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 }],
+        wickCatalog: WICKS_BY_ID,
+        heldCards: [],
+        rng: new SeededRng('power-ember-pair-faceless'),
+      },
+    );
+    expect(resEmberPairWithFaceless.primaryElement).toBe('ember');
+    expect(resEmberPairWithFaceless.fusionType).toBeNull();
+    expect(resEmberPairWithFaceless.spellModifiers.lifestealBonus).toBeCloseTo(0.04, 4);
   });
 });

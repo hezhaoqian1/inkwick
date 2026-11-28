@@ -127,24 +127,37 @@ const HAND_SPELL_LIFESTEAL_BONUS: Readonly<Record<HandType, number>> = {
   five_of_a_kind: 0.14,
 };
 
+export interface ResolveHandSpellModifiersOptions {
+  /**
+   * 本次出牌是否属于含影法术（单元素影或含影融合）。
+   * - 传入 `false` 时不写入牌型吸血增减（`HAND_SPELL_LIFESTEAL_BONUS` 与单牌 `-0.06`），
+   *   避免斗场全元素消费 `lifestealBonus` 时误给裸装非影对子白送 +5%–14% 吸血，
+   *   使非影法术的 `lifestealBonus` 严格仅来源于无面灯芯等通用吸血灯芯；
+   * - 省略时默认 `true`（兼容图鉴展示「影吸+N%」与既有双参调用）。
+   */
+  readonly includesShadowSpell?: boolean;
+}
+
 /**
  * 解析本次出牌按牌型品阶赋予的战斗法术场域手感修正（第 6.5 步并入 `spellModifiers`）：
- * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）且影系吸血 `-0.06`（基础 8% → 2%），
+ * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）且含影法术吸血 `-0.06`（基础 8% → 2%），
  *   防止急躁型靠高频单牌满屏白嫖冰冻/击退/回血；2 张 `0.775×`，3–5 张主动伴弃换牌即解锁完整 `1.00×` 范围；
- * - 对子及以上成牌：随牌型品阶递增法术范围（`1.32× → 1.90×`）、雷连锁跳数（两对+ `+1 → +3` 跳）与吸血加成，
+ * - 对子及以上成牌：随牌型品阶递增法术范围（`1.32× → 1.90×`）、雷连锁跳数（两对+ `+1 → +3` 跳）与含影法术吸血加成，
  *   让“动脑凑大牌”在真实 20 夜斗场具备清晰的清怪覆盖与续航正反馈。
  */
 export function resolveHandSpellModifiers(
   handType: HandType,
   playedCardCount: number,
+  options?: ResolveHandSpellModifiersOptions,
 ): SpellModifierPatch {
   const safeCount = Math.max(1, Math.floor(playedCardCount));
+  const includesShadowSpell = options?.includesShadowSpell ?? true;
   if (handType === 'high_card') {
     const extraCards = Math.max(0, safeCount - 1);
     const aoeRadiusMult = Number(
       Math.min(1, HIGH_CARD_AOE_BASE + HIGH_CARD_AOE_STEP_PER_EXTRA_CARD * extraCards).toFixed(4),
     );
-    const lifestealBonus = safeCount === 1 ? -0.06 : 0;
+    const lifestealBonus = includesShadowSpell && safeCount === 1 ? -0.06 : 0;
     return {
       aoeRadiusMult,
       ...(lifestealBonus !== 0 ? { lifestealBonus } : {}),
@@ -153,11 +166,11 @@ export function resolveHandSpellModifiers(
 
   const aoeRadiusMult = HAND_SPELL_AOE_MULT[handType];
   const chainBonus = HAND_SPELL_CHAIN_BONUS[handType];
-  const lifestealBonus = HAND_SPELL_LIFESTEAL_BONUS[handType];
+  const lifestealBonus = includesShadowSpell ? HAND_SPELL_LIFESTEAL_BONUS[handType] : 0;
   return {
     aoeRadiusMult,
     ...(chainBonus !== 0 ? { chainBonus } : {}),
-    lifestealBonus,
+    ...(lifestealBonus !== 0 ? { lifestealBonus } : {}),
   };
 }
 
@@ -1376,9 +1389,15 @@ export function scoreHand(
       multAfter: mult,
     });
   }
+  const includesShadowSpell =
+    evaluation.spell.mode === 'single'
+      ? evaluation.spell.element === 'shadow'
+      : evaluation.spell.elements.includes('shadow');
   mergeSpellModifier(
     spellModifiers,
-    resolveHandSpellModifiers(evaluation.handType, evaluation.playedCards.length),
+    resolveHandSpellModifiers(evaluation.handType, evaluation.playedCards.length, {
+      includesShadowSpell,
+    }),
   );
 
   // 7. 融合标记（供 UI 动画回放）与最终相乘收尾步（1:1 计分动画数据源）

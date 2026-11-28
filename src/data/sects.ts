@@ -177,23 +177,23 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 2,
         label: '2影 · 灯下剪影',
-        description: '含影施放时 ×1.15 总倍率、+8% 暴击、+2% 吸血；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.25 倍率',
-        mulMult: 1.15,
+        description: '含影施放时 ×1.24 总倍率、+8% 暴击、+2% 吸血；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.32 倍率',
+        mulMult: 1.24,
         spellModifier: { critChanceBonus: 0.08, lifestealBonus: 0.02 },
         handTypeBonus: {
           handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-          mulMult: 1.25,
+          mulMult: 1.32,
         },
       },
       {
         requiredCount: 3,
         label: '3影 · 幽墨噬心',
-        description: '含影施放时 ×1.4 总倍率、+16% 暴击、+5% 吸血；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.40 倍率',
-        mulMult: 1.4,
+        description: '含影施放时 ×1.54 总倍率、+16% 暴击、+5% 吸血；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.48 倍率',
+        mulMult: 1.54,
         spellModifier: { critChanceBonus: 0.16, lifestealBonus: 0.05 },
         handTypeBonus: {
           handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-          mulMult: 1.4,
+          mulMult: 1.48,
         },
       },
       {

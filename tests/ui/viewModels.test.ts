@@ -1386,13 +1386,13 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     })!;
     expect(night7Boss.estimatedMult).toBe(4.4);
 
-    // 显式传 isBossNight: false 时尊重调用方覆盖（偶夜 +25 筹码 = 53）
+    // 显式传 isBossNight: false 时尊重调用方覆盖（偶夜 +40 筹码 = 68，+2 倍率 → (2+2)*1.1 = 4.4）
     const explicitNonBoss = computeHandPreview(pairHand, [0, 1], {
       wicks: shearsWick,
       nightNumber: 14,
       isBossNight: false,
     })!;
-    expect(explicitNonBoss.estimatedChips).toBe(53);
-    expect(explicitNonBoss.estimatedMult).toBe(2.2);
+    expect(explicitNonBoss.estimatedChips).toBe(68);
+    expect(explicitNonBoss.estimatedMult).toBe(4.4);
   });
 });
