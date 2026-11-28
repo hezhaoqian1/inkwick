@@ -51,6 +51,12 @@ export const MAX_COMBAT_EVENT_CASCADE_DEPTH = 3;
 /** 同一 tick 内允许由 on_burn 钩子触发补摸/连锁的最大总次数（同步封堵外部事件总线往复循环） */
 export const MAX_BURN_DRAW_CASCADES_PER_TICK = 4;
 
+/** 单次事件内「抽牌 -> 触发抽牌」连锁的最大迭代深度（与燃尽连锁共享深度计数，零递归防无限抽牌） */
+export const MAX_DRAW_CASCADE_DEPTH = 3;
+
+/** 同一 tick 内允许由 on_draw 钩子触发额外抽牌的最大总次数（防外部 card_drawn 往复循环） */
+export const MAX_DRAW_CASCADES_PER_TICK = 4;
+
 /** 单个事件钩子单次 draw_cards 允许的最大摸牌数（防异常配置/Infinity 拖死循环） */
 export const MAX_HOOK_DRAW_COUNT = 8;
 
@@ -271,6 +277,14 @@ export class CardEngine implements CardEnginePort {
   private lastBurnCascadeTick = -1;
   private burnDrawCascadesThisTick = 0;
   private readonly burnDrawCardIdsThisTick = new Set<string>();
+  /** 当前已装备灯芯是否含 on_draw 钩子（用于 60Hz card_drawn 零分配快路径） */
+  private hasEquippedOnDrawHook = false;
+  /** 同 tick 内部抽牌去重计数表与 on_draw 连锁配额/单卡周期锁（防“抽牌 -> 抽牌”及外部转发循环） */
+  private lastInternalDrawTick = -1;
+  private readonly internalDrawnCardCounts = new Map<string, number>();
+  private lastDrawCascadeTick = -1;
+  private drawCascadesThisTick = 0;
+  private readonly drawCascadeCardIdsThisTick = new Set<string>();
 
   constructor(options: CardEngineOptions) {
     const initialDeck = options.deck ?? createInitialDeck();
@@ -345,6 +359,9 @@ export class CardEngine implements CardEnginePort {
       this.wickCatalog,
       this.baseCastCooldown,
     );
+    this.hasEquippedOnDrawHook = this.equippedWicks.some(
+      (w) => resolveEventHooksForWick(w.id, 'on_draw', this.wickCatalog).length > 0,
+    );
     const effectiveHandLimit = Math.max(1, this.baseMaxHandSize + this.passiveMods.maxHandSizeDelta);
     if (
       this.state.maxHandSize !== effectiveHandLimit ||
@@ -408,6 +425,11 @@ export class CardEngine implements CardEnginePort {
     this.lastBurnCascadeTick = -1;
     this.burnDrawCascadesThisTick = 0;
     this.burnDrawCardIdsThisTick.clear();
+    this.lastInternalDrawTick = -1;
+    this.internalDrawnCardCounts.clear();
+    this.lastDrawCascadeTick = -1;
+    this.drawCascadesThisTick = 0;
+    this.drawCascadeCardIdsThisTick.clear();
 
     const openingDrawCount = Math.max(
       0,
@@ -490,6 +512,11 @@ export class CardEngine implements CardEnginePort {
       this.lastBurnCascadeTick = -1;
       this.burnDrawCascadesThisTick = 0;
       this.burnDrawCardIdsThisTick.clear();
+      this.lastInternalDrawTick = -1;
+      this.internalDrawnCardCounts.clear();
+      this.lastDrawCascadeTick = -1;
+      this.drawCascadesThisTick = 0;
+      this.drawCascadeCardIdsThisTick.clear();
       return { drawn: [] };
     }
 
@@ -632,6 +659,7 @@ export class CardEngine implements CardEnginePort {
       event.type === 'player_dashed' ||
       event.type === 'enemy_killed' ||
       event.type === 'card_burned_out' ||
+      (event.type === 'card_drawn' && this.hasEquippedOnDrawHook) ||
       (event.type === 'damage_dealt' && event.crit === true);
     if (!hasCardEventHandler) {
       return {
@@ -668,98 +696,214 @@ export class CardEngine implements CardEnginePort {
         }
       };
 
-      // 迭代式有界燃尽/弃牌连锁结算器（零调用栈递归）：
-      // 1) 单卡每 tick 最多触发一次 on_burn -> draw_cards（周期锁，彻底阻断小牌库 A->B->A 循环）；
-      // 2) 深度上限 MAX_COMBAT_EVENT_CASCADE_DEPTH；
-      // 3) 同 tick 总次数上限 MAX_BURN_DRAW_CASCADES_PER_TICK（同步封堵外部事件循环）；
-      // 4) 所有连锁溢出燃尽牌自动写入 internalBurnedCardCounts，防外部转发重复结算。
-      const resolveBurnCascade = (initialBurned: readonly Card[]): void => {
-        if (initialBurned.length === 0) return;
-        if (event.tick !== this.lastBurnCascadeTick) {
-          this.lastBurnCascadeTick = event.tick;
-          this.burnDrawCascadesThisTick = 0;
-          this.burnDrawCardIdsThisTick.clear();
+      const recordInternalDraws = (cards: readonly Card[]): void => {
+        if (cards.length === 0) return;
+        if (event.tick !== this.lastInternalDrawTick) {
+          this.internalDrawnCardCounts.clear();
+          this.lastInternalDrawTick = event.tick;
         }
+        for (let j = 0; j < cards.length; j++) {
+          const id = cards[j]!.id;
+          this.internalDrawnCardCounts.set(id, (this.internalDrawnCardCounts.get(id) ?? 0) + 1);
+        }
+      };
 
-        let wave: readonly Card[] = initialBurned;
+      // 统一迭代式有界连锁结算器（零调用栈递归，覆盖 on_burn 与 on_draw 以及 draw<->burn 互锁）：
+      // 1) 单卡每 tick 最多触发一次同类抽牌连锁（周期锁，阻断小牌库循环）；
+      // 2) 深度共享递增且分别受 MAX_COMBAT_EVENT_CASCADE_DEPTH / MAX_DRAW_CASCADE_DEPTH 封顶；
+      // 3) 同 tick 总次数受 MAX_BURN_DRAW_CASCADES_PER_TICK / MAX_DRAW_CASCADES_PER_TICK 封顶；
+      // 4) 所有连锁产生的抽牌与溢出燃尽均写入引用计数去重表，防外部转发重复结算。
+      const resolveCardCascades = (
+        initialDrawn: readonly Card[],
+        initialBurned: readonly Card[],
+      ): void => {
+        let drawnWave: readonly Card[] = this.hasEquippedOnDrawHook ? initialDrawn : [];
+        let burnedWave: readonly Card[] = initialBurned;
+        if (drawnWave.length === 0 && burnedWave.length === 0) return;
+
         let cascadeDepth = 0;
 
-        while (wave.length > 0) {
-          const waveCount = wave.length;
-          const nextWave: Card[] = [];
+        while (drawnWave.length > 0 || burnedWave.length > 0) {
+          const nextDrawn: Card[] = [];
+          const nextBurned: Card[] = [];
 
-          for (let i = 0; i < nextWicks.length; i++) {
-            const wick = nextWicks[i]!;
-            const hooks = resolveEventHooksForWick(wick.id, 'on_burn', this.wickCatalog);
-            if (hooks.length === 0) continue;
+          if (burnedWave.length > 0) {
+            if (event.tick !== this.lastBurnCascadeTick) {
+              this.lastBurnCascadeTick = event.tick;
+              this.burnDrawCascadesThisTick = 0;
+              this.burnDrawCardIdsThisTick.clear();
+            }
+            const waveCount = burnedWave.length;
 
-            let addedStacks = 0;
-            let addedInk = 0;
-            let drewCardsInWave = false;
+            for (let i = 0; i < nextWicks.length; i++) {
+              const wick = nextWicks[i]!;
+              const hooks = resolveEventHooksForWick(wick.id, 'on_burn', this.wickCatalog);
+              if (hooks.length === 0) continue;
 
-            for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
-              const hook = hooks[hIdx]!;
-              if (hook.effect === 'gain_stack') {
-                const perBurn = Number(hook.params?.stacks ?? 1);
-                const gain = Number.isFinite(perBurn) && perBurn > 0 ? perBurn * waveCount : 0;
-                if (gain > 0) {
-                  addedStacks += gain;
-                }
-              } else if (hook.effect === 'gain_ink') {
-                const perBurn = Number(hook.params?.amount ?? 0);
-                const gain =
-                  Number.isFinite(perBurn) && perBurn > 0 ? Math.floor(perBurn) * waveCount : 0;
-                if (gain > 0) {
-                  addedInk += gain;
-                }
-              } else if (hook.effect === 'draw_cards') {
-                const drawCount = toClampedHookDrawCount(hook.params?.count, 1);
-                if (drawCount <= 0) continue;
-                for (let bIdx = 0; bIdx < wave.length; bIdx++) {
-                  const burnedCard = wave[bIdx]!;
-                  if (
-                    cascadeDepth >= MAX_COMBAT_EVENT_CASCADE_DEPTH ||
-                    this.burnDrawCascadesThisTick >= MAX_BURN_DRAW_CASCADES_PER_TICK ||
-                    this.burnDrawCardIdsThisTick.has(burnedCard.id)
-                  ) {
-                    continue;
+              let addedStacks = 0;
+              let addedInk = 0;
+              let drewCardsInWave = false;
+
+              for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+                const hook = hooks[hIdx]!;
+                if (hook.effect === 'gain_stack') {
+                  const perBurn = Number(hook.params?.stacks ?? 1);
+                  const gain = Number.isFinite(perBurn) && perBurn > 0 ? perBurn * waveCount : 0;
+                  if (gain > 0) {
+                    addedStacks += gain;
                   }
-                  this.burnDrawCardIdsThisTick.add(burnedCard.id);
-                  this.burnDrawCascadesThisTick += 1;
-                  const res = drawCardsPure(
-                    this.state,
-                    drawCount,
-                    rng,
-                    effectiveHandLimit,
-                    drawWeights,
-                  );
-                  this.state = res.state;
-                  if (res.drawnCards.length > 0) {
-                    drawn.push(...res.drawnCards);
-                    drewCardsInWave = true;
+                } else if (hook.effect === 'gain_ink') {
+                  const perBurn = Number(hook.params?.amount ?? 0);
+                  const gain =
+                    Number.isFinite(perBurn) && perBurn > 0 ? Math.floor(perBurn) * waveCount : 0;
+                  if (gain > 0) {
+                    addedInk += gain;
                   }
-                  if (res.burnedCards.length > 0) {
-                    const cascadeBurned = res.burnedCards.map((b) => b.card);
-                    burnedOut.push(...cascadeBurned);
-                    recordInternalBurns(cascadeBurned);
-                    nextWave.push(...cascadeBurned);
+                } else if (hook.effect === 'draw_cards') {
+                  const drawCount = toClampedHookDrawCount(hook.params?.count, 1);
+                  if (drawCount <= 0) continue;
+                  for (let bIdx = 0; bIdx < burnedWave.length; bIdx++) {
+                    const burnedCard = burnedWave[bIdx]!;
+                    if (
+                      cascadeDepth >= MAX_COMBAT_EVENT_CASCADE_DEPTH ||
+                      this.burnDrawCascadesThisTick >= MAX_BURN_DRAW_CASCADES_PER_TICK ||
+                      this.burnDrawCardIdsThisTick.has(burnedCard.id)
+                    ) {
+                      continue;
+                    }
+                    this.burnDrawCardIdsThisTick.add(burnedCard.id);
+                    this.burnDrawCascadesThisTick += 1;
+                    const res = drawCardsPure(
+                      this.state,
+                      drawCount,
+                      rng,
+                      effectiveHandLimit,
+                      drawWeights,
+                    );
+                    this.state = res.state;
+                    if (res.drawnCards.length > 0) {
+                      drawn.push(...res.drawnCards);
+                      if (this.hasEquippedOnDrawHook) {
+                        recordInternalDraws(res.drawnCards);
+                        nextDrawn.push(...res.drawnCards);
+                      }
+                      drewCardsInWave = true;
+                    }
+                    if (res.burnedCards.length > 0) {
+                      const cascadeBurned = res.burnedCards.map((b) => b.card);
+                      burnedOut.push(...cascadeBurned);
+                      recordInternalBurns(cascadeBurned);
+                      nextBurned.push(...cascadeBurned);
+                    }
                   }
                 }
               }
-            }
 
-            if (addedStacks > 0) {
-              nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
-            }
-            if (addedInk > 0) {
-              inkDelta += addedInk;
-            }
-            if (addedStacks > 0 || addedInk > 0 || drewCardsInWave) {
-              wickTriggers.push({ wickId: wick.id, trigger: 'on_burnout' });
+              if (addedStacks > 0) {
+                nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+              }
+              if (addedInk > 0) {
+                inkDelta += addedInk;
+              }
+              if (addedStacks > 0 || addedInk > 0 || drewCardsInWave) {
+                wickTriggers.push({ wickId: wick.id, trigger: 'on_burnout' });
+              }
             }
           }
 
-          wave = nextWave;
+          if (this.hasEquippedOnDrawHook && drawnWave.length > 0) {
+            if (event.tick !== this.lastDrawCascadeTick) {
+              this.lastDrawCascadeTick = event.tick;
+              this.drawCascadesThisTick = 0;
+              this.drawCascadeCardIdsThisTick.clear();
+            }
+
+            for (let i = 0; i < nextWicks.length; i++) {
+              const wick = nextWicks[i]!;
+              const hooks = resolveEventHooksForWick(wick.id, 'on_draw', this.wickCatalog);
+              if (hooks.length === 0) continue;
+
+              let addedStacks = 0;
+              let addedInk = 0;
+              let drewCardsInWave = false;
+
+              for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+                const hook = hooks[hIdx]!;
+                const filterElement = hook.params?.element as ElementType | undefined;
+                if (hook.effect === 'gain_stack') {
+                  const perDraw = Number(hook.params?.stacks ?? 1);
+                  const matched = filterElement
+                    ? drawnWave.filter((c) => c.element === filterElement).length
+                    : drawnWave.length;
+                  const gain = Number.isFinite(perDraw) && perDraw > 0 ? perDraw * matched : 0;
+                  if (gain > 0) {
+                    addedStacks += gain;
+                  }
+                } else if (hook.effect === 'gain_ink') {
+                  const perDraw = Number(hook.params?.amount ?? 0);
+                  const matched = filterElement
+                    ? drawnWave.filter((c) => c.element === filterElement).length
+                    : drawnWave.length;
+                  const gain =
+                    Number.isFinite(perDraw) && perDraw > 0 ? Math.floor(perDraw) * matched : 0;
+                  if (gain > 0) {
+                    addedInk += gain;
+                  }
+                } else if (hook.effect === 'draw_cards') {
+                  const drawCount = toClampedHookDrawCount(hook.params?.count, 1);
+                  if (drawCount <= 0) continue;
+                  for (let dIdx = 0; dIdx < drawnWave.length; dIdx++) {
+                    const drawnCard = drawnWave[dIdx]!;
+                    if (filterElement && drawnCard.element !== filterElement) {
+                      continue;
+                    }
+                    if (
+                      cascadeDepth >= MAX_DRAW_CASCADE_DEPTH ||
+                      this.drawCascadesThisTick >= MAX_DRAW_CASCADES_PER_TICK ||
+                      this.drawCascadeCardIdsThisTick.has(drawnCard.id)
+                    ) {
+                      continue;
+                    }
+                    this.drawCascadeCardIdsThisTick.add(drawnCard.id);
+                    this.drawCascadesThisTick += 1;
+                    const res = drawCardsPure(
+                      this.state,
+                      drawCount,
+                      rng,
+                      effectiveHandLimit,
+                      drawWeights,
+                    );
+                    this.state = res.state;
+                    if (res.drawnCards.length > 0) {
+                      drawn.push(...res.drawnCards);
+                      recordInternalDraws(res.drawnCards);
+                      nextDrawn.push(...res.drawnCards);
+                      drewCardsInWave = true;
+                    }
+                    if (res.burnedCards.length > 0) {
+                      const cascadeBurned = res.burnedCards.map((b) => b.card);
+                      burnedOut.push(...cascadeBurned);
+                      recordInternalBurns(cascadeBurned);
+                      nextBurned.push(...cascadeBurned);
+                    }
+                  }
+                }
+              }
+
+              if (addedStacks > 0) {
+                nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+              }
+              if (addedInk > 0) {
+                inkDelta += addedInk;
+              }
+              if (addedStacks > 0 || addedInk > 0 || drewCardsInWave) {
+                wickTriggers.push({ wickId: wick.id, trigger: 'passive' });
+              }
+            }
+          }
+
+          drawnWave = nextDrawn;
+          burnedWave = nextBurned;
           cascadeDepth += 1;
         }
       };
@@ -788,10 +932,18 @@ export class CardEngine implements CardEnginePort {
                   // 仅当确实摸到牌时派发 on_dash 触发，防止空抽牌堆+空弃牌堆防死锁静默跳过时发幽灵灯芯脉冲
                   if (res.drawnCards.length > 0) {
                     wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
+                    if (this.hasEquippedOnDrawHook) {
+                      recordInternalDraws(res.drawnCards);
+                    }
                   }
                   if (newlyBurned.length > 0) {
                     recordInternalBurns(newlyBurned);
-                    resolveBurnCascade(newlyBurned);
+                  }
+                  if (newlyBurned.length > 0 || (this.hasEquippedOnDrawHook && res.drawnCards.length > 0)) {
+                    resolveCardCascades(
+                      this.hasEquippedOnDrawHook ? res.drawnCards : [],
+                      newlyBurned,
+                    );
                   }
                 }
               }
@@ -979,7 +1131,7 @@ export class CardEngine implements CardEnginePort {
       }
 
       case 'card_burned_out': {
-        // P1：若该燃尽牌已于同 tick 在 player_dashed / 燃尽连锁内部结算过，按引用计数精确扣减，避免双计或二次级联
+        // P1：若该燃尽牌已于同 tick 在 player_dashed / 连锁内部结算过，按引用计数精确扣减，避免双计或二次级联
         if (event.tick === this.lastInternalBurnTick) {
           const remaining = this.internalBurnedCardCounts.get(event.card.id) ?? 0;
           if (remaining > 0) {
@@ -991,7 +1143,24 @@ export class CardEngine implements CardEnginePort {
             break;
           }
         }
-        resolveBurnCascade([event.card]);
+        resolveCardCascades([], [event.card]);
+        break;
+      }
+
+      case 'card_drawn': {
+        // 若该抽牌已于同 tick 在内部连锁（player_dashed / on_burn / on_draw）结算过，按引用计数精确去重
+        if (event.tick === this.lastInternalDrawTick) {
+          const remaining = this.internalDrawnCardCounts.get(event.card.id) ?? 0;
+          if (remaining > 0) {
+            if (remaining === 1) {
+              this.internalDrawnCardCounts.delete(event.card.id);
+            } else {
+              this.internalDrawnCardCounts.set(event.card.id, remaining - 1);
+            }
+            break;
+          }
+        }
+        resolveCardCascades([event.card], []);
         break;
       }
 

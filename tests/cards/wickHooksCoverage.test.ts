@@ -5,6 +5,8 @@ import {
   evaluateHand,
   MAX_BURN_DRAW_CASCADES_PER_TICK,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
+  MAX_DRAW_CASCADE_DEPTH,
+  MAX_DRAW_CASCADES_PER_TICK,
   MAX_HOOK_DRAW_COUNT,
   MAX_SPELL_RETRIGGERS,
   scoreHand,
@@ -1794,5 +1796,125 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       expect(malformedRes.bonusDrawCount).toBe(1);
       expect(malformedRes.steps.filter((s) => s.sourceId === 'ink_seal')).toHaveLength(1);
     }
+  });
+
+  it('9. 抽牌触发抽牌边界（on_draw 深度上限 MAX_DRAW_CASCADE_DEPTH / 同 tick 配额 / 外部转发去重 / 零开销快路径）', () => {
+    const drawChainWick: WickDefinition = {
+      id: 'w_test_draw_chain',
+      name: '测试连抽灯',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌再抽1牌',
+      description: '测试用：每次抽牌触发再抽 1 张，用于验证抽牌触发抽牌的深度上限与去重收敛',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const drawTestCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [drawChainWick.id]: drawChainWick,
+    };
+
+    const rng = new SeededRng('draw-triggers-draw-depth-limit');
+    const deck12: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `dd_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: ((idx % 10) + 1) as Card['rank'],
+      seal: 'none',
+    }));
+    const eng = createCardEngine({
+      deck: deck12,
+      rng,
+      config: { maxHandSize: 8 },
+      wickCatalog: drawTestCatalog,
+    });
+    eng.setEquippedWicks([{ id: drawChainWick.id, sect: 'thunder', stacks: 0 }]);
+
+    // 先摸 1 张起手牌（余 7 空位、牌堆余 11 张，确保唯一截停条件是深度上限而非满手/空堆）
+    const initialDraw = eng.drawCards(1, 8, rng).drawn[0]!;
+    const res = eng.onCombatEvent(
+      { type: 'card_drawn', tick: 120, card: initialDraw, handSize: eng.getHand().length },
+      8,
+      rng,
+    );
+    expect(res.drawn).toHaveLength(MAX_DRAW_CASCADE_DEPTH);
+    expect(res.burnedOut).toEqual([]);
+    expect(eng.getHand()).toHaveLength(1 + MAX_DRAW_CASCADE_DEPTH);
+    const st = eng.getState();
+    expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(12);
+
+    // 模拟无界外部事件总线把本次连抽产出的 card_drawn 全部回灌 -> 内部引用计数精准去重，0 二次连抽
+    const fwdQueue: Card[] = [...res.drawn];
+    let fwdIterations = 0;
+    while (fwdQueue.length > 0 && fwdIterations < 30) {
+      const card = fwdQueue.shift()!;
+      fwdIterations++;
+      const fwdRes = eng.onCombatEvent(
+        { type: 'card_drawn', tick: 120, card, handSize: eng.getHand().length },
+        8,
+        rng,
+      );
+      expect(fwdRes.drawn).toEqual([]);
+      expect(fwdRes.burnedOut).toEqual([]);
+      fwdQueue.push(...fwdRes.drawn);
+    }
+    expect(fwdIterations).toBe(MAX_DRAW_CASCADE_DEPTH);
+    expect(eng.getHand()).toHaveLength(1 + MAX_DRAW_CASCADE_DEPTH);
+
+    // 同 tick=120 外部再进新抽牌：受 MAX_DRAW_CASCADES_PER_TICK(4) 约束仅剩 1 次额度，之后同 tick 归零；跨到 tick=121 恢复正常
+    const extraSameTick = eng.onCombatEvent(
+      {
+        type: 'card_drawn',
+        tick: 120,
+        card: { id: 'ext_draw_1', element: 'ember', rank: 3, seal: 'none' },
+        handSize: eng.getHand().length,
+      },
+      8,
+      rng,
+    );
+    expect(extraSameTick.drawn).toHaveLength(MAX_DRAW_CASCADES_PER_TICK - MAX_DRAW_CASCADE_DEPTH);
+
+    const cappedSameTick = eng.onCombatEvent(
+      {
+        type: 'card_drawn',
+        tick: 120,
+        card: { id: 'ext_draw_2', element: 'frost', rank: 4, seal: 'none' },
+        handSize: eng.getHand().length,
+      },
+      8,
+      rng,
+    );
+    expect(cappedSameTick.drawn).toEqual([]);
+
+    const nextTickRes = eng.onCombatEvent(
+      {
+        type: 'card_drawn',
+        tick: 121,
+        card: { id: 'ext_draw_next_tick', element: 'thunder', rank: 5, seal: 'none' },
+        handSize: eng.getHand().length,
+      },
+      8,
+      rng,
+    );
+    expect(nextTickRes.drawn).toHaveLength(MAX_DRAW_CASCADE_DEPTH);
+
+    // 换成非 on_draw 灯芯后必须命中零分配快速短路：不仅 0 抽牌，且返回与内部灯芯数组引用严格相同（不触发慢路径 .map 克隆）
+    eng.setEquippedWicks([{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 }]);
+    const wicksBeforeFastPath = eng.getEquippedWicks();
+    const fastPathRes = eng.onCombatEvent(
+      {
+        type: 'card_drawn',
+        tick: 122,
+        card: { id: 'ext_draw_fastpath', element: 'shadow', rank: 6, seal: 'none' },
+        handSize: eng.getHand().length,
+      },
+      8,
+      rng,
+    );
+    expect(fastPathRes.drawn).toEqual([]);
+    expect(fastPathRes.wickTriggers).toEqual([]);
+    expect(fastPathRes.updatedWickStacks).toBe(wicksBeforeFastPath);
+    expect(eng.getEquippedWicks()).toBe(wicksBeforeFastPath);
   });
 });
