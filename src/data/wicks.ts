@@ -228,9 +228,9 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '含霜冻伤×1.5，同素+4倍',
+    shortEffect: '含霜冻伤×1.5，同素+6倍',
     description:
-      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +4 倍率。',
+      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +6 倍率。',
     flavor: '“釉面细纹初响时，冰下之躯已先碎三分。”',
     scoringRules: [
       {
@@ -241,7 +241,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addMult: 4,
+        addMult: 6,
       },
     ],
   },
@@ -252,14 +252,14 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'chips',
     price: 14,
-    shortEffect: '每张计分霜牌 +22 筹码',
-    description: '每有一张霜牌作为成牌计分，直接提供 +22 筹码，为霜门奠定扎实底数。',
+    shortEffect: '每张计分霜牌 +28 筹码',
+    description: '每有一张霜牌作为成牌计分，直接提供 +28 筹码，为霜门奠定扎实底数。',
     flavor: '“冬夜研墨，笔尖未落，砚池先凝半寸霜。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardElements: ['frost'] },
-        addChips: 22,
+        addChips: 28,
       },
     ],
   },
@@ -417,8 +417,8 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'chips',
     price: 15,
     inM1: true,
-    shortEffect: '雷每连锁一次 +10 筹码',
-    description: '施放雷法术或雷系融合时，按本次连锁次数每跳 +10 筹码（单一计分口结算，不重复叠加）。',
+    shortEffect: '雷每连锁一次 +14 筹码',
+    description: '施放雷法术或雷系融合时，按本次连锁次数每跳 +14 筹码（单一计分口结算，不重复叠加）。',
     flavor: '“一响震瓦，二响惊街，十响之后漫天皆白。”',
     scoringRules: [
       {
@@ -426,7 +426,7 @@ export const WICKS: readonly WickDefinition[] = [
         condition: { spellElements: ['thunder'] },
         dynamic: {
           kind: 'per_thunder_chain',
-          addChips: 10,
+          addChips: 14,
         },
       },
     ],
@@ -640,15 +640,15 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 14,
-    shortEffect: '小点+5倍，三条系+35筹',
+    shortEffect: '小点+3倍，三条系+35筹',
     description:
-      '每张点数为 1、2 或 3 的成牌参与计分时 +5 倍率；施放「三条 / 葫芦 / 四条 / 五条」时额外 +35 筹码。',
+      '每张点数为 1、2 或 3 的成牌参与计分时 +3 倍率；施放「三条 / 葫芦 / 四条 / 五条」时额外 +35 筹码。',
     flavor: '“越细的绣针越难防，聚成同点更见毒辣。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardRanks: [1, 2, 3] },
-        addMult: 5,
+        addMult: 3,
       },
       {
         phase: 'on_score',
@@ -718,9 +718,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'mul_mult',
     price: 26,
-    shortEffect: '奇/偶/魇增伤，三条系×1.45',
+    shortEffect: '奇/偶/魇增伤，三条系×1.25',
     description:
-      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.45 倍率。',
+      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.25 倍率。',
     flavor: '“专为大妖备下的铁剪，同点聚齐时更是一剪封喉。”',
     scoringRules: [
       {
@@ -744,7 +744,7 @@ export const WICKS: readonly WickDefinition[] = [
         condition: {
           handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
         },
-        mulMult: 1.45,
+        mulMult: 1.25,
       },
     ],
   },

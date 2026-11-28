@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   BUILD_ARCHETYPE_BLUEPRINTS,
+  collectHandEvalOptions,
+  evaluateHand,
   formatBalanceReportMarkdown,
   formatBuildDifferentiationMarkdown,
   formatDecisionTensionMarkdown,
@@ -11,8 +13,13 @@ import {
   runFullBalanceAnalysis,
   runImpatientVsPatientSuite,
   runWickPowerScan,
+  scoreHand,
   simulateNightCardRhythm,
 } from '../../src/sim/cards';
+import type { Card, ManualLevelMap, WalkerId, WickState } from '../../src/sim/contracts';
+import { SeededRng } from '../../src/sim/core';
+import { HAND_BASE_STATS } from '../../src/data/hands';
+import { SECTS } from '../../src/data/sects';
 import { WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 
 describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯强弱探针', () => {
@@ -373,4 +380,171 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       console.log('\n' + md + '\n');
     }
   }, 15_000);
+
+  it('三套成型牌组对照防回归：霜釉纯色 / 惊雷连号 / 影刻重牌（严守6份上限）第 10 夜理论极差 <= 1.65× 且普通件暗针/寒砚/雷鸣无超模或垫底', () => {
+    const manualsN10: ManualLevelMap = {
+      high_card: 1,
+      pair: 2,
+      two_pair: 3,
+      three_of_a_kind: 6,
+      flush: 6,
+      straight: 6,
+      full_house: 6,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 2,
+    };
+
+    const deckFrost: Card[] = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: `tf_${i}`,
+        element: 'frost' as const,
+        rank: (i % 10) + 1,
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        id: `tx_${i}`,
+        element: i % 2 === 0 ? ('ember' as const) : ('shadow' as const),
+        rank: (i % 8) + 2,
+        seal: 'none' as const,
+      })),
+    ];
+    const deckThunder: Card[] = Array.from({ length: 36 }, (_, i) => ({
+      id: `tt_${i}`,
+      element: (['thunder', 'thunder', 'thunder', 'ember', 'frost', 'shadow'] as const)[i % 6]!,
+      rank: 3 + (i % 6),
+      seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+    }));
+    const deckShadow: Card[] = [
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `ts2_${i}`, element: 'shadow' as const, rank: 2, seal: i < 2 ? ('cinnabar' as const) : ('none' as const) })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `ts3_${i}`, element: 'shadow' as const, rank: 3, seal: i === 0 ? ('cinnabar' as const) : ('none' as const) })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `ts9_${i}`, element: 'shadow' as const, rank: 9, seal: 'none' as const })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `te2_${i}`, element: 'ember' as const, rank: 2, seal: 'none' as const })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `tf3_${i}`, element: 'frost' as const, rank: 3, seal: 'none' as const })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `tt9_${i}`, element: 'thunder' as const, rank: 9, seal: 'none' as const })),
+    ];
+
+    const specs: readonly {
+      readonly id: string;
+      readonly walker: WalkerId;
+      readonly deck: readonly Card[];
+      readonly wicks: readonly WickState[];
+      readonly signatureHands: readonly string[];
+    }[] = [
+      {
+        id: 'frost_thin',
+        walker: 'frost_wanderer',
+        deck: deckFrost,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        ],
+        signatureHands: ['flush', 'straight_flush'],
+      },
+      {
+        id: 'thunder_straight',
+        walker: 'thunder_disciple',
+        deck: deckThunder,
+        wicks: [
+          { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+          { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+          { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+          { id: 'wick_coil_lantern', sect: 'thunder', stacks: 10 },
+          { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        ],
+        signatureHands: ['straight', 'straight_flush'],
+      },
+      {
+        id: 'shadow_heavy_rank',
+        walker: 'faceless_actor',
+        deck: deckShadow,
+        wicks: [
+          { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+          { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+          { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+          { id: 'wick_faceless_wick', sect: 'shadow', stacks: 10 },
+        ],
+        signatureHands: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+      },
+    ];
+
+    const TRIALS = 40;
+    const avgScores: number[] = [];
+    for (const spec of specs) {
+      const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
+      let sumEff = 0;
+      let sigHits = 0;
+      for (let t = 0; t < TRIALS; t++) {
+        const rng = new SeededRng(`3deck-guard-${spec.id}-${t}`);
+        const handSize = spec.wicks.some((w) => w.id === 'wick_eternal_rime') ? 9 : 8;
+        const hand = rng.shuffle(spec.deck.slice()).slice(0, handSize);
+        let bestEff = -1;
+        let bestType = 'high_card';
+        const chosen: Card[] = [];
+        const dfs = (start: number) => {
+          if (chosen.length >= 1) {
+            const ev = evaluateHand(chosen, evalOpts);
+            const chosenIds = new Set(chosen.map((c) => c.id));
+            const held = hand.filter((c) => !chosenIds.has(c.id));
+            const res = scoreHand(ev, {
+              handLevels: manualsN10,
+              handStatsTable: HAND_BASE_STATS,
+              wicks: spec.wicks,
+              wickCatalog: WICKS_BY_ID,
+              sectCatalog: SECTS,
+              heldCards: held,
+              handSizeBeforeCast: hand.length,
+              totalDeckSize: spec.deck.length,
+              deckCards: spec.deck,
+              walkerId: spec.walker,
+              inkDrops: 120,
+              burnedThisNight: 0,
+              dashesRecently: 1,
+              thunderChainsContext: 6,
+              frozenTargetCount: 3,
+              missingHpPct: 20,
+              nightNumber: 10,
+              isBossNight: false,
+              rng: new SeededRng(`3deck-sc-${t}-${chosen.length}`),
+            });
+            const eff = res.finalScore * (1 + res.extraCasts);
+            if (eff > bestEff) {
+              bestEff = eff;
+              bestType = res.handType;
+            }
+          }
+          if (chosen.length === 5) return;
+          for (let i = start; i < hand.length; i++) {
+            chosen.push(hand[i]!);
+            dfs(i + 1);
+            chosen.pop();
+          }
+        };
+        dfs(0);
+        sumEff += bestEff;
+        if (spec.signatureHands.includes(bestType)) {
+          sigHits += 1;
+        }
+      }
+      avgScores.push(sumEff / TRIALS);
+      // 每套成型牌组自身招牌牌型命中率必须 >= 80%
+      expect(sigHits / TRIALS).toBeGreaterThanOrEqual(0.8);
+    }
+
+    const maxAvg = Math.max(...avgScores);
+    const minAvg = Math.min(...avgScores);
+    // 校准前极差 2.63×，校准后锁定 <= 1.65×（实测 ~1.38×）
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.65);
+
+    // 同步守护单槽扫描：14 墨普通暗针 <= 2.25×（防打平 44 墨传说），寒砚/雷鸣 >= 1.28×（脱离垫底）
+    const scan = runWickPowerScan('3deck-wick-scan-guard');
+    const byId = Object.fromEntries(scan.allWickEntries.map((e) => [e.id, e]));
+    expect(byId.wick_ghost_needle!.liftRatio).toBeLessThanOrEqual(2.25);
+    expect(byId.wick_winter_ink!.liftRatio).toBeGreaterThanOrEqual(1.28);
+    expect(byId.wick_thunder_roar!.liftRatio).toBeGreaterThanOrEqual(1.28);
+  });
 });
