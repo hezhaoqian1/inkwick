@@ -1,0 +1,1250 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ONBOARDING_HAND_HIDDEN_CLASS,
+  ONBOARDING_HAND_MANAGED_CLASS,
+  ONBOARDING_STORAGE_KEY,
+  ONBOARDING_STYLE_ELEMENT_ID,
+  OnboardingGuideController,
+  OnboardingSlipUI,
+  injectOnboardingStyles,
+  readOnboardingCompleted,
+  resolveOnboardingEnabled,
+  writeOnboardingCompleted,
+  type OnboardingStorageLike,
+  type OnboardingUpdateContext,
+} from '../src/scenes/OnboardingGuide';
+
+function createMemoryStorage(initial: Record<string, string> = {}): OnboardingStorageLike & {
+  readonly data: Map<string, string>;
+} {
+  const data = new Map<string, string>(Object.entries(initial));
+  return {
+    data,
+    getItem(key: string): string | null {
+      return data.has(key) ? data.get(key)! : null;
+    },
+    setItem(key: string, value: string): void {
+      data.set(key, value);
+    },
+  };
+}
+
+function makeCtx(
+  overrides: Partial<OnboardingUpdateContext> = {},
+): OnboardingUpdateContext {
+  return {
+    phase: 'combat',
+    night: 1,
+    nightElapsedSec: 0,
+    dt: 0,
+    playerMovedDist: 0,
+    dashedCount: 0,
+    castsThisNight: 0,
+    lastCastHandType: null,
+    hasWicks: false,
+    modalOpen: false,
+    replaying: false,
+    ...overrides,
+  };
+}
+
+// --- Lightweight pure-Node DOM harness for OnboardingSlipUI tests ---
+
+interface FakeTextNode {
+  readonly nodeType: 3;
+  textContent: string;
+}
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+  mutationCount = 0;
+
+  setFromString(raw: string): void {
+    this.set.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token.length > 0) this.set.add(token);
+    }
+  }
+
+  toString(): string {
+    return Array.from(this.set).join(' ');
+  }
+
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+
+  add(...tokens: string[]): void {
+    for (const token of tokens) {
+      if (!this.set.has(token)) {
+        this.set.add(token);
+        this.mutationCount += 1;
+      }
+    }
+  }
+
+  remove(...tokens: string[]): void {
+    for (const token of tokens) {
+      if (this.set.delete(token)) {
+        this.mutationCount += 1;
+      }
+    }
+  }
+
+  toggle(token: string, force?: boolean): boolean {
+    const next = force === undefined ? !this.set.has(token) : force;
+    if (next) {
+      this.add(token);
+    } else {
+      this.remove(token);
+    }
+    return next;
+  }
+}
+
+class FakeElement {
+  readonly nodeType = 1;
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly classList = new FakeClassList();
+  readonly attributes = new Map<string, string>();
+  readonly children: (FakeElement | FakeTextNode)[] = [];
+  readonly listeners = new Map<
+    string,
+    ((e: { stopPropagation: () => void; preventDefault: () => void }) => void)[]
+  >();
+  parentNode: FakeElement | null = null;
+  id = '';
+  type = '';
+  tabIndex = 0;
+  blurCount = 0;
+  styleOpacityReads = 0;
+  styleOpacityWrites = 0;
+  private _opacity = '';
+  readonly style: { opacity: string };
+
+  private _textContent = '';
+  textWriteCount = 0;
+  attrWriteCount = 0;
+  replaceChildrenCount = 0;
+
+  constructor(doc: FakeDocument, tag: string) {
+    this.ownerDocument = doc;
+    this.tagName = tag.toUpperCase();
+    const self = this;
+    this.style = {
+      get opacity(): string {
+        self.styleOpacityReads += 1;
+        return self._opacity;
+      },
+      set opacity(v: string) {
+        self.styleOpacityWrites += 1;
+        self._opacity = v;
+      },
+    };
+  }
+
+  get innerHTML(): string {
+    throw new Error('innerHTML read is forbidden in OnboardingSlipUI');
+  }
+
+  set innerHTML(_value: string) {
+    throw new Error('innerHTML write is forbidden in OnboardingSlipUI');
+  }
+
+  get className(): string {
+    return this.classList.toString();
+  }
+
+  set className(value: string) {
+    this.classList.setFromString(value);
+  }
+
+  get textContent(): string {
+    if (this.children.length > 0) {
+      return this.children.map((c) => c.textContent).join('');
+    }
+    return this._textContent;
+  }
+
+  set textContent(value: string) {
+    this.textWriteCount += 1;
+    this.children.length = 0;
+    this._textContent = value;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrWriteCount += 1;
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  appendChild<T extends FakeElement | FakeTextNode>(child: T): T {
+    if (child.nodeType === 1) {
+      child.parentNode = this;
+    }
+    this.children.push(child);
+    return child;
+  }
+
+  append(...nodes: (FakeElement | FakeTextNode)[]): void {
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  replaceChildren(...nodes: (FakeElement | FakeTextNode)[]): void {
+    this.replaceChildrenCount += 1;
+    for (const c of this.children) {
+      if (c.nodeType === 1) c.parentNode = null;
+    }
+    this.children.length = 0;
+    this._textContent = '';
+    this.append(...nodes);
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) {
+      this.parentNode.children.splice(idx, 1);
+    }
+    this.parentNode = null;
+  }
+
+  blur(): void {
+    this.blurCount += 1;
+  }
+
+  addEventListener(
+    event: string,
+    handler: (e: { stopPropagation: () => void; preventDefault: () => void }) => void,
+  ): void {
+    const list = this.listeners.get(event) ?? [];
+    list.push(handler);
+    this.listeners.set(event, list);
+  }
+
+  dispatch(event: string): { stopped: boolean; prevented: boolean } {
+    let stopped = false;
+    let prevented = false;
+    const fakeEvent = {
+      stopPropagation: () => {
+        stopped = true;
+      },
+      preventDefault: () => {
+        prevented = true;
+      },
+    };
+    for (const fn of this.listeners.get(event) ?? []) {
+      fn(fakeEvent);
+    }
+    return { stopped, prevented };
+  }
+
+  findById(id: string): FakeElement | null {
+    if (this.id === id) return this;
+    for (const child of this.children) {
+      if (child.nodeType === 1) {
+        const found = child.findById(id);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  findByClass(cls: string): FakeElement | null {
+    if (this.classList.contains(cls)) return this;
+    for (const child of this.children) {
+      if (child.nodeType === 1) {
+        const found = child.findByClass(cls);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  collectMutationTotal(): number {
+    let total =
+      this.classList.mutationCount +
+      this.textWriteCount +
+      this.attrWriteCount +
+      this.replaceChildrenCount;
+    for (const child of this.children) {
+      if (child.nodeType === 1) {
+        total += child.collectMutationTotal();
+      }
+    }
+    return total;
+  }
+}
+
+class FakeDocument {
+  readonly documentElement: FakeElement;
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+
+  constructor() {
+    this.documentElement = new FakeElement(this, 'html');
+    this.head = new FakeElement(this, 'head');
+    this.body = new FakeElement(this, 'body');
+    this.documentElement.append(this.head, this.body);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(this, tag);
+  }
+
+  createTextNode(text: string): FakeTextNode {
+    return { nodeType: 3, textContent: text };
+  }
+
+  getElementById(id: string): FakeElement | null {
+    return this.documentElement.findById(id);
+  }
+}
+
+// =========================================================================
+// 1. Storage & Activation Rules
+// =========================================================================
+
+describe('Onboarding storage & activation resolution', () => {
+  it('enables for fresh newcomers without direct combat params and disables once completed', () => {
+    const storage = createMemoryStorage();
+    expect(
+      resolveOnboardingEnabled({
+        urlSearch: '',
+        storage,
+        hasDirectCombatParams: false,
+      }),
+    ).toBe(true);
+
+    expect(writeOnboardingCompleted(storage, true)).toBe(true);
+    expect(storage.getItem(ONBOARDING_STORAGE_KEY)).toBe('{"completed":true}');
+    expect(readOnboardingCompleted(storage)).toBe(true);
+
+    expect(
+      resolveOnboardingEnabled({
+        urlSearch: '',
+        storage,
+        hasDirectCombatParams: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('respects hasDirectCombatParams unless explicitly overridden by ?tutorial', () => {
+    const freshStorage = createMemoryStorage();
+    const completedStorage = createMemoryStorage({
+      [ONBOARDING_STORAGE_KEY]: JSON.stringify({ completed: true }),
+    });
+
+    // Direct combat params disable onboarding by default
+    expect(
+      resolveOnboardingEnabled({
+        urlSearch: '?seed=test&night=1',
+        storage: freshStorage,
+        hasDirectCombatParams: true,
+      }),
+    ).toBe(false);
+
+    // ?tutorial=1 / ?tutorial=true ALWAYS enable (even with completed=true & direct combat params)
+    for (const search of [
+      '?tutorial=1',
+      '?tutorial=true',
+      '?seed=abc&tutorial=TRUE',
+      'tutorial=1',
+      '?tutorial=%20true%20',
+    ]) {
+      expect(
+        resolveOnboardingEnabled({
+          urlSearch: search,
+          storage: completedStorage,
+          hasDirectCombatParams: true,
+        }),
+      ).toBe(true);
+    }
+
+    // ?tutorial=0 / ?tutorial=false ALWAYS disable (even for fresh newcomer)
+    for (const search of ['?tutorial=0', '?tutorial=false', '?tutorial=FALSE', 'tutorial=0']) {
+      expect(
+        resolveOnboardingEnabled({
+          urlSearch: search,
+          storage: freshStorage,
+          hasDirectCombatParams: false,
+        }),
+      ).toBe(false);
+    }
+
+    // Unknown tutorial value falls back to default rule
+    expect(
+      resolveOnboardingEnabled({
+        urlSearch: '?tutorial=maybe',
+        storage: freshStorage,
+        hasDirectCombatParams: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('safely tolerates malformed JSON, wrong types, missing storage, and throwing storage', () => {
+    expect(readOnboardingCompleted(null)).toBe(false);
+    expect(readOnboardingCompleted(undefined)).toBe(false);
+    expect(writeOnboardingCompleted(null, true)).toBe(false);
+
+    for (const badPayload of [
+      '{not-json',
+      'null',
+      '[]',
+      '"true"',
+      '{"completed":"true"}',
+      '{"completed":1}',
+      '{"completed":false}',
+    ]) {
+      const storage = createMemoryStorage({ [ONBOARDING_STORAGE_KEY]: badPayload });
+      expect(readOnboardingCompleted(storage)).toBe(false);
+    }
+
+    const throwingStorage: OnboardingStorageLike = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(readOnboardingCompleted(throwingStorage)).toBe(false);
+    expect(writeOnboardingCompleted(throwingStorage, true)).toBe(false);
+    expect(
+      resolveOnboardingEnabled({
+        urlSearch: '',
+        storage: throwingStorage,
+        hasDirectCombatParams: false,
+      }),
+    ).toBe(true);
+  });
+});
+
+// =========================================================================
+// 2. Full 3-Night Progressive State Machine
+// =========================================================================
+
+describe('OnboardingGuideController 3-night progression', () => {
+  it('progresses smoothly across Night 1 -> Shop 1 -> Night 2 -> Shop 2 -> Night 3 and persists completion', () => {
+    const storage = createMemoryStorage();
+    const ctrl = new OnboardingGuideController({ enabled: true, storage });
+
+    // --- Night 1: n1_move ---
+    let view = ctrl.update(makeCtx({ night: 1, phase: 'combat', nightElapsedSec: 0, dt: 0 }));
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_move');
+    expect(view.tag).toBe('初夜 · 身法');
+    expect(view.text).toContain('WASD');
+    expect(view.placement).toBe('combat-top');
+    expect(view.hideHandDock).toBe(true);
+    expect(view.handJustRevealed).toBe(false);
+    expect(view.offsetForWicks).toBe(false);
+
+    // Moving >= 65px early must wait until stageAge >= 2.2s
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 2.1, dt: 2.1, playerMovedDist: 120 }),
+    );
+    expect(view.stage).toBe('n1_move');
+    expect(view.hideHandDock).toBe(true);
+
+    // Reaching stageAge >= 2.2s advances to n1_dash
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 2.2, dt: 0.1, playerMovedDist: 120 }),
+    );
+    expect(view.stage).toBe('n1_dash');
+    expect(view.tag).toBe('初夜 · 冲刺');
+    expect(view.text).toContain('Space');
+    expect(view.hideHandDock).toBe(true);
+    expect(view.handJustRevealed).toBe(false);
+
+    // Dashing before nightElapsedSec >= 8.5s keeps hand hidden
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 8.4, dt: 6.2, playerMovedDist: 200, dashedCount: 1 }),
+    );
+    expect(view.stage).toBe('n1_dash');
+    expect(view.hideHandDock).toBe(true);
+    expect(view.handJustRevealed).toBe(false);
+
+    // Crossing nightElapsedSec >= 8.5s (with dashedCount > 0 and stageAge >= 1.8) reveals hand!
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 8.5, dt: 0.1, playerMovedDist: 210, dashedCount: 1 }),
+    );
+    expect(view.stage).toBe('n1_hand_reveal');
+    expect(view.tag).toBe('初夜 · 符牌初现');
+    expect(view.text).toContain('1–8');
+    expect(view.text).toContain('E');
+    expect(view.visible).toBe(true);
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(true);
+
+    // Next frame: handJustRevealed is strictly single-frame edge pulse
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 8.6, dt: 0.1, dashedCount: 1, castsThisNight: 0 }),
+    );
+    expect(view.stage).toBe('n1_hand_reveal');
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(false);
+
+    // Casting a card in Night 1 immediately fades n1_hand_reveal
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 10.0,
+        dt: 1.4,
+        dashedCount: 1,
+        castsThisNight: 1,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+    expect(view.completed).toBe(false);
+
+    // Remains hidden for the rest of Night 1 combat (does not loop)
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 25.0, dt: 15.0, castsThisNight: 2 }));
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+
+    // --- Night 1 -> Night 2 Shop ---
+    view = ctrl.update(makeCtx({ phase: 'shop', night: 1, dt: 0.5 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_shop');
+    expect(view.tag).toBe('初入夜市');
+    expect(view.placement).toBe('shop-bottom');
+    expect(view.offsetForWicks).toBe(false);
+    expect(view.text).toContain('右上角');
+
+    // --- Night 2 Combat: n2_cast -> n2_feedback (made hand) ---
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 2, nightElapsedSec: 0, dt: 0.1 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n2_cast');
+    expect(view.tag).toBe('次夜 · 出牌施法');
+    expect(view.text).toContain('凑对子伤害更高');
+    expect(view.placement).toBe('combat-top');
+    expect(view.hideHandDock).toBe(false);
+
+    // Casting a pair triggers positive feedback
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        nightElapsedSec: 3.0,
+        dt: 2.9,
+        castsThisNight: 1,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.stage).toBe('n2_feedback');
+    expect(view.tag).toBe('成牌增威');
+    expect(view.text).toBe('漂亮！成牌威力远胜散牌；满 8 张手牌时最左牌会燃尽');
+
+    // Still visible at 7.4s, auto-fades at 7.5s
+    view = ctrl.update(
+      makeCtx({ phase: 'combat', night: 2, nightElapsedSec: 10.4, dt: 7.4, castsThisNight: 1, lastCastHandType: 'pair' }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n2_feedback');
+
+    view = ctrl.update(
+      makeCtx({ phase: 'combat', night: 2, nightElapsedSec: 10.5, dt: 0.1, castsThisNight: 1, lastCastHandType: 'pair' }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.active).toBe(true);
+
+    // --- Night 2 -> Night 3 Shop ---
+    view = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.5 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n2_shop_wicks');
+    expect(view.tag).toBe('三夜将至 · 灯芯与夜市');
+    expect(view.text).toContain('2 / 3 / 5');
+    expect(view.placement).toBe('shop-bottom');
+
+    // --- Night 3 Combat: n3_wicks (with wicks -> offsetForWicks: true) ---
+    view = ctrl.update(
+      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 0, dt: 0.1, hasWicks: true }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n3_wicks');
+    expect(view.tag).toBe('三夜 · 灯芯联动');
+    expect(view.text).toContain('从左到右');
+    expect(view.placement).toBe('combat-top');
+    expect(view.offsetForWicks).toBe(true);
+    expect(view.completed).toBe(false);
+
+    // Still visible at 10.4s
+    view = ctrl.update(
+      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 10.4, dt: 10.3, hasWicks: true }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.completed).toBe(false);
+
+    // Completes cleanly at 10.5s and persists completion
+    view = ctrl.update(
+      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 10.5, dt: 0.1, hasWicks: true }),
+    );
+    expect(view.active).toBe(false);
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.completed).toBe(true);
+    expect(readOnboardingCompleted(storage)).toBe(true);
+  });
+
+  it('handles 60Hz fixed-step passive/timeout fallbacks across Night 1 and Night 2', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+    const dt = 1 / 60;
+    let elapsed = 0;
+
+    // Step Night 1 with ZERO movement, ZERO dashes, ZERO casts
+    const stagesSeen: string[] = [];
+    let revealFrames = 0;
+
+    for (let tick = 0; tick < 60 * 24; tick++) {
+      const view = ctrl.update(
+        makeCtx({
+          phase: 'combat',
+          night: 1,
+          nightElapsedSec: elapsed,
+          dt,
+        }),
+      );
+      if (view.stage && stagesSeen[stagesSeen.length - 1] !== view.stage) {
+        stagesSeen.push(view.stage);
+      }
+      if (view.handJustRevealed) {
+        revealFrames += 1;
+        // Must reveal at ~14.0s timeout
+        expect(elapsed).toBeGreaterThanOrEqual(13.95);
+        expect(elapsed).toBeLessThanOrEqual(14.1);
+      }
+      elapsed += dt;
+    }
+
+    expect(stagesSeen).toEqual(['n1_move', 'n1_dash', 'n1_hand_reveal']);
+    expect(revealFrames).toBe(1);
+    expect(ctrl.getViewState().visible).toBe(false);
+    expect(ctrl.getViewState().hideHandDock).toBe(false);
+
+    // Night 2: passive player never casts -> times out at 16.0s into tip feedback, fades 7.5s later
+    let n2Elapsed = 0;
+    let enteredFeedbackAt: number | null = null;
+    let fadedAt: number | null = null;
+
+    for (let tick = 0; tick < 60 * 26; tick++) {
+      const view = ctrl.update(
+        makeCtx({
+          phase: 'combat',
+          night: 2,
+          nightElapsedSec: n2Elapsed,
+          dt,
+          castsThisNight: 0,
+          lastCastHandType: null,
+        }),
+      );
+      if (view.stage === 'n2_feedback' && enteredFeedbackAt === null) {
+        enteredFeedbackAt = n2Elapsed;
+        expect(view.tag).toBe('凑牌诀窍');
+        expect(view.text).toContain('凑对子伤害更高');
+      }
+      if (enteredFeedbackAt !== null && !view.visible && fadedAt === null) {
+        fadedAt = n2Elapsed;
+      }
+      n2Elapsed += dt;
+    }
+
+    expect(enteredFeedbackAt).not.toBeNull();
+    expect(enteredFeedbackAt!).toBeGreaterThanOrEqual(15.95);
+    expect(enteredFeedbackAt!).toBeLessThanOrEqual(16.05);
+    expect(fadedAt).not.toBeNull();
+    expect(fadedAt! - enteredFeedbackAt!).toBeGreaterThanOrEqual(7.45);
+    expect(fadedAt! - enteredFeedbackAt!).toBeLessThanOrEqual(7.55);
+  });
+
+  it('enforces n1_dash stageAge >= 1.8s gate even when nightElapsedSec >= 8.5s', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Timeout n1_move at 7.5s -> enters n1_dash at stageAge = 0
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    let view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 7.5, dt: 7.5 }));
+    expect(view.stage).toBe('n1_dash');
+
+    // Player dashes at 8.6s (nightElapsedSec >= 8.5, but stageAge is only 1.1 < 1.8)
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 8.6, dt: 1.1, dashedCount: 1 }));
+    expect(view.stage).toBe('n1_dash');
+    expect(view.hideHandDock).toBe(true);
+
+    // At 9.3s (stageAge = 1.8, nightElapsedSec = 9.3 >= 8.5) -> reveals hand!
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.3, dt: 0.7, dashedCount: 1 }));
+    expect(view.stage).toBe('n1_hand_reveal');
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(true);
+  });
+
+  it('handles Night 2 high_card tip and upgrades feedback once a made hand is cast', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    ctrl.update(makeCtx({ phase: 'combat', night: 2, dt: 0.5 }));
+    let view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 1,
+        lastCastHandType: 'high_card',
+      }),
+    );
+    expect(view.stage).toBe('n2_feedback');
+    expect(view.tag).toBe('凑牌诀窍');
+    expect(view.text).toBe('挑 2 张相同点数凑对子伤害更高；满 8 张手牌时最左牌会燃尽');
+
+    // Casting a made hand while feedback is visible upgrades to praise, never downgrades back
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 2,
+        lastCastHandType: 'straight',
+      }),
+    );
+    expect(view.tag).toBe('成牌增威');
+
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 3,
+        lastCastHandType: 'high_card',
+      }),
+    );
+    expect(view.tag).toBe('成牌增威');
+  });
+
+  it('hides cleanly during modalOpen and replaying without advancing stage timers', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    let view = ctrl.update(makeCtx({ night: 1, dt: 1.0, playerMovedDist: 0 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_move');
+
+    // Modal open for 60s must hide slip and NOT expire n1_move
+    view = ctrl.update(makeCtx({ night: 1, dt: 60.0, modalOpen: true }));
+    expect(view.visible).toBe(false);
+    expect(view.hideHandDock).toBe(true);
+
+    // Replaying for 60s must hide slip, NOT expire n1_move, and NOT hide hand dock
+    view = ctrl.update(makeCtx({ night: 1, dt: 60.0, replaying: true }));
+    expect(view.visible).toBe(false);
+    expect(view.hideHandDock).toBe(false);
+
+    // Resuming live combat resumes n1_move with timer intact (stageAge = 1.0 + 1.0 = 2.0 < 7.5)
+    view = ctrl.update(makeCtx({ night: 1, dt: 1.0, modalOpen: false, replaying: false }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_move');
+    expect(view.hideHandDock).toBe(true);
+  });
+
+  it('handles dismissCurrent, dismissAll (with hidden hand release), defeat, night >= 4, and resetForNewRun', () => {
+    const storage = createMemoryStorage();
+    const ctrl = new OnboardingGuideController({ enabled: true, storage });
+
+    // Start Night 1: n1_move hides hand dock
+    let view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0.5, dt: 0.5 }));
+    expect(view.stage).toBe('n1_move');
+    expect(view.hideHandDock).toBe(true);
+
+    // dismissCurrent hides n1_move slip immediately, but progression still reveals hand on schedule
+    ctrl.dismissCurrent();
+    expect(ctrl.getViewState().visible).toBe(false);
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 1.0, dt: 0.5 }));
+    expect(view.visible).toBe(false);
+    expect(view.hideHandDock).toBe(true);
+
+    // Advancing to n1_dash shows the next stage normally
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 7.5, dt: 6.5 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_dash');
+
+    // Defeat in Night 1 hides slip WITHOUT marking completed; resetForNewRun restarts from n1_move
+    view = ctrl.update(makeCtx({ phase: 'defeat', night: 1, dt: 0.5 }));
+    expect(view.visible).toBe(false);
+    expect(view.completed).toBe(false);
+    expect(readOnboardingCompleted(storage)).toBe(false);
+
+    ctrl.resetForNewRun();
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 1, nightElapsedSec: 0, dt: 0.1 }));
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_move');
+    expect(view.hideHandDock).toBe(true);
+
+    // dismissAll while hand is hidden MUST emit single-frame handJustRevealed: true so scene unlocks hand!
+    ctrl.dismissAll();
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(readOnboardingCompleted(storage)).toBe(true);
+
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 1, nightElapsedSec: 1.0, dt: 0.9 }));
+    expect(view.active).toBe(false);
+    expect(view.visible).toBe(false);
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(true);
+    expect(view.completed).toBe(true);
+
+    // Next update must clear the one-frame reveal pulse
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 1, nightElapsedSec: 1.1, dt: 0.1 }));
+    expect(view.handJustRevealed).toBe(false);
+
+    // resetForNewRun() without explicit override stays completed
+    ctrl.resetForNewRun();
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 1, nightElapsedSec: 0, dt: 0.1 }));
+    expect(view.active).toBe(false);
+    expect(view.completed).toBe(true);
+
+    // resetForNewRun(true) explicitly restarts onboarding (e.g. ?tutorial=1)
+    ctrl.resetForNewRun(true);
+    view = ctrl.update(makeCtx({ phase: 'combat', night: 1, nightElapsedSec: 0, dt: 0.1 }));
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_move');
+
+    // Entering Night 4 directly marks completed = true and releases hidden hand
+    const storage2 = createMemoryStorage();
+    const ctrl2 = new OnboardingGuideController({ enabled: true, storage: storage2 });
+    ctrl2.update(makeCtx({ phase: 'combat', night: 1, dt: 0.1 }));
+    const n4View = ctrl2.update(makeCtx({ phase: 'combat', night: 4, dt: 0.1 }));
+    expect(n4View.active).toBe(false);
+    expect(n4View.completed).toBe(true);
+    expect(n4View.hideHandDock).toBe(false);
+    expect(n4View.handJustRevealed).toBe(true);
+    expect(readOnboardingCompleted(storage2)).toBe(true);
+  });
+
+  it('guards against negative/NaN inputs, throwing storage on completion, victory, night 3 shop, and n3 dismissCurrent', () => {
+    const disabled = new OnboardingGuideController({ enabled: false });
+    const vDisabled = disabled.update(makeCtx({ night: 1, dt: 1.0 }));
+    expect(vDisabled.active).toBe(false);
+    expect(vDisabled.visible).toBe(false);
+    expect(vDisabled.hideHandDock).toBe(false);
+    expect(vDisabled.handJustRevealed).toBe(false);
+
+    const throwingStorage: OnboardingStorageLike = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    const active = new OnboardingGuideController({
+      enabled: true,
+      storage: throwingStorage,
+    });
+    const vBad = active.update(
+      makeCtx({
+        night: 1,
+        dt: Number.NaN,
+        nightElapsedSec: -10,
+        playerMovedDist: Number.POSITIVE_INFINITY,
+        dashedCount: -3,
+        castsThisNight: Number.NaN,
+      }),
+    );
+    expect(vBad.visible).toBe(true);
+    expect(vBad.stage).toBe('n1_move');
+    expect(vBad.hideHandDock).toBe(true);
+
+    // Reaching Night 3 and dismissing current completes cleanly without throwing on storage error
+    const vN3 = active.update(makeCtx({ phase: 'combat', night: 3, dt: 0.2, hasWicks: false }));
+    expect(vN3.stage).toBe('n3_wicks');
+    expect(vN3.offsetForWicks).toBe(false);
+    expect(vN3.handJustRevealed).toBe(true);
+
+    expect(() => active.dismissCurrent()).not.toThrow();
+    expect(active.isCompleted()).toBe(true);
+    expect(active.isActive()).toBe(false);
+    expect(active.getViewState().visible).toBe(false);
+
+    // Entering Night 3 shop or victory also completes onboarding and persists
+    const storageN3Shop = createMemoryStorage();
+    const ctrlShop3 = new OnboardingGuideController({ enabled: true, storage: storageN3Shop });
+    const vShop3 = ctrlShop3.update(makeCtx({ phase: 'shop', night: 3, dt: 0.1 }));
+    expect(vShop3.completed).toBe(true);
+    expect(vShop3.active).toBe(false);
+    expect(readOnboardingCompleted(storageN3Shop)).toBe(true);
+
+    const storageVic = createMemoryStorage();
+    const ctrlVic = new OnboardingGuideController({ enabled: true, storage: storageVic });
+    const vVic = ctrlVic.update(makeCtx({ phase: 'victory', night: 20, dt: 0.1 }));
+    expect(vVic.completed).toBe(true);
+    expect(vVic.active).toBe(false);
+    expect(readOnboardingCompleted(storageVic)).toBe(true);
+  });
+
+  it('does not falsely praise in Night 2 when castsThisNight === 0 despite stale lastCastHandType from Night 1', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Enter Night 2 with stale lastCastHandType: 'pair' carried over from Night 1, but 0 casts in Night 2
+    let view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 0.1,
+        castsThisNight: 0,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.stage).toBe('n2_cast');
+
+    // Timing out at 16.0s with castsThisNight === 0 MUST show tip copy, NOT made-hand praise
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 16.0,
+        castsThisNight: 0,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.stage).toBe('n2_feedback');
+    expect(view.tag).toBe('凑牌诀窍');
+    expect(view.text).toContain('凑对子伤害更高');
+
+    // Staying at castsThisNight === 0 during n2_feedback must STILL not upgrade to praise
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 0,
+        lastCastHandType: 'full_house',
+      }),
+    );
+    expect(view.tag).toBe('凑牌诀窍');
+
+    // Once the player actually casts a made hand in Night 2 (castsThisNight >= 1), praise activates
+    view = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 1,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.tag).toBe('成牌增威');
+  });
+
+  it('protects storage on disabled dismissAll, ignores dismissCurrent while hidden, tracks modalOpen hand hide, and guards invalid night', () => {
+    // 1. Disabled controller calling dismissAll() must NOT write completed=true to storage
+    const freshStorage = createMemoryStorage();
+    const disabledCtrl = new OnboardingGuideController({
+      enabled: false,
+      storage: freshStorage,
+    });
+    disabledCtrl.dismissAll();
+    expect(readOnboardingCompleted(freshStorage)).toBe(false);
+    expect(disabledCtrl.isCompleted()).toBe(false);
+
+    // 2. dismissCurrent() while slip is hidden by modalOpen/replaying must NOT dismiss or complete n3_wicks
+    const modalStorage = createMemoryStorage();
+    const ctrlModal = new OnboardingGuideController({ enabled: true, storage: modalStorage });
+    ctrlModal.update(makeCtx({ phase: 'combat', night: 3, dt: 0.1 }));
+    expect(ctrlModal.getViewState().stage).toBe('n3_wicks');
+    expect(ctrlModal.getViewState().visible).toBe(true);
+
+    ctrlModal.update(makeCtx({ phase: 'combat', night: 3, dt: 0.5, modalOpen: true }));
+    expect(ctrlModal.getViewState().visible).toBe(false);
+    ctrlModal.dismissCurrent();
+    expect(ctrlModal.isCompleted()).toBe(false);
+    expect(readOnboardingCompleted(modalStorage)).toBe(false);
+
+    const resumedN3 = ctrlModal.update(
+      makeCtx({ phase: 'combat', night: 3, dt: 0.1, modalOpen: false }),
+    );
+    expect(resumedN3.visible).toBe(true);
+    expect(resumedN3.stage).toBe('n3_wicks');
+
+    // 3. Starting Night 1 behind WalkerSelectUI (modalOpen: true) hides hand dock and records wasHandHidden,
+    //    so dismissAll() still releases the hidden hand with single-frame handJustRevealed: true
+    const ctrlEarlyModal = new OnboardingGuideController({ enabled: true });
+    const vBehindModal = ctrlEarlyModal.update(
+      makeCtx({ phase: 'combat', night: 1, dt: 0.1, modalOpen: true }),
+    );
+    expect(vBehindModal.visible).toBe(false);
+    expect(vBehindModal.hideHandDock).toBe(true);
+
+    ctrlEarlyModal.dismissAll();
+    const vAfterDismiss = ctrlEarlyModal.update(
+      makeCtx({ phase: 'combat', night: 1, dt: 0.1, modalOpen: false }),
+    );
+    expect(vAfterDismiss.active).toBe(false);
+    expect(vAfterDismiss.hideHandDock).toBe(false);
+    expect(vAfterDismiss.handJustRevealed).toBe(true);
+
+    // 4. Invalid night (0, -1, NaN) hides stale stage cleanly and releases hidden hand
+    const ctrlInvalidNight = new OnboardingGuideController({ enabled: true });
+    const vN1 = ctrlInvalidNight.update(makeCtx({ phase: 'combat', night: 1, dt: 0.1 }));
+    expect(vN1.visible).toBe(true);
+    expect(vN1.hideHandDock).toBe(true);
+
+    for (const badNight of [0, -2, Number.NaN]) {
+      const vBadNight = ctrlInvalidNight.update(
+        makeCtx({ phase: 'combat', night: badNight, dt: 0.1 }),
+      );
+      expect(vBadNight.visible).toBe(false);
+      expect(vBadNight.hideHandDock).toBe(false);
+    }
+  });
+});
+
+// =========================================================================
+// 3. DOM Xuan-Paper Slip Renderer (OnboardingSlipUI)
+// =========================================================================
+
+describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock integration', () => {
+  it('injects stylesheet idempotently, uses zero .innerHTML, and obeys Xuan-paper + no-red-glow rules', () => {
+    const sourceCode = readFileSync(
+      resolve(process.cwd(), 'src/scenes/OnboardingGuide.ts'),
+      'utf8',
+    );
+    expect(sourceCode).not.toMatch(/\.innerHTML\b/);
+
+    const doc = new FakeDocument();
+    const uiRoot = doc.createElement('div');
+    doc.body.appendChild(uiRoot);
+
+    const ui = new OnboardingSlipUI();
+    ui.mount(uiRoot as unknown as HTMLElement);
+    injectOnboardingStyles(doc as unknown as Document);
+
+    // Style tag injected strictly once
+    const styleTags = doc.head.children.filter(
+      (n) => n.nodeType === 1 && n.id === ONBOARDING_STYLE_ELEMENT_ID,
+    );
+    expect(styleTags).toHaveLength(1);
+
+    const css = (styleTags[0] as FakeElement).textContent;
+    expect(css).toContain('#F3ECDD');
+    expect(css).toContain('#EAE0CB');
+    expect(css).toContain('#1A1714');
+    expect(css).toContain('#C8412D');
+    expect(css).toContain('pointer-events: none');
+    expect(css).toContain('.iw-onboarding-slip.is-visible .iw-onboarding-dismiss');
+    expect(css).toContain('pointer-events: auto');
+    expect(css).toContain('top: 102px');
+    expect(css).toContain('top: 130px');
+    expect(css).toContain('z-index: 44');
+    // Shop slip uses compact two-row right-column width constraint so it never covers center deck cards at 1280x720
+    expect(css).toContain('flex-wrap: wrap');
+    expect(css).toContain('0.322');
+    // Slip must not transition transform (prevents horizontal -50% -> 0 swoosh between combat and shop)
+    expect(css).not.toMatch(/\.iw-onboarding-slip\s*\{[^}]*transform\s+\d+ms/);
+    expect(css).toContain(`.${ONBOARDING_HAND_HIDDEN_CLASS}`);
+    expect(css).toContain('visibility: hidden');
+    expect(css).toContain('translate(-50%, 150px)');
+    // Managed hand dock transition MUST use !important to beat ArenaScene's inline dock.style.transition
+    expect(css).toMatch(
+      new RegExp(
+        `\\.iw-hand-dock\\.${ONBOARDING_HAND_MANAGED_CLASS}[\\s\\S]*?opacity 140ms ease[\\s\\S]*?transform 380ms[\\s\\S]*?!important`,
+      ),
+    );
+    // Never use red-glow danger shadow on decorative UI
+    expect(css).not.toMatch(/rgba\(\s*200,\s*65,\s*45/);
+
+    ui.destroy();
+    expect(uiRoot.children).toHaveLength(0);
+  });
+
+  it('renders keycaps as <kbd> without false matches, dirty-checks 60Hz updates, and fires onDismissAll', () => {
+    const doc = new FakeDocument();
+    const uiRoot = doc.createElement('div');
+    doc.body.appendChild(uiRoot);
+
+    const onDismissAll = vi.fn();
+    const ui = new OnboardingSlipUI({ onDismissAll });
+    ui.mount(uiRoot as unknown as HTMLElement);
+
+    const ctrl = new OnboardingGuideController({ enabled: true });
+    const root = ui.getRootElement() as unknown as FakeElement;
+    const textEl = root.findByClass('iw-onboarding-text')!;
+    const dismissBtn = ui.getDismissButton() as unknown as FakeElement;
+
+    // Stage 1: n1_move -> renders WASD as <kbd>
+    const vMove = ctrl.update(makeCtx({ night: 1, dt: 0 }));
+    ui.update(vMove);
+
+    expect(root.classList.contains('is-visible')).toBe(true);
+    expect(root.classList.contains('is-combat')).toBe(true);
+    expect(root.classList.contains('is-offset-wicks')).toBe(false);
+    expect(root.getAttribute('data-stage')).toBe('n1_move');
+    expect(textEl.textContent).toBe(vMove.text);
+
+    const kbdsMove = textEl.children
+      .filter((c): c is FakeElement => c.nodeType === 1 && c.tagName === 'KBD')
+      .map((k) => k.textContent);
+    expect(kbdsMove).toEqual(['WASD']);
+
+    // 120 identical 60Hz updates MUST perform ZERO DOM mutations
+    const baselineMutations = root.collectMutationTotal();
+    for (let i = 0; i < 120; i++) {
+      ui.update(vMove);
+    }
+    expect(root.collectMutationTotal()).toBe(baselineMutations);
+
+    // Stage 2: n1_dash -> renders Space as <kbd>
+    const vDash = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 2.5, dt: 2.5, playerMovedDist: 80 }),
+    );
+    ui.update(vDash);
+    const kbdsDash = textEl.children
+      .filter((c): c is FakeElement => c.nodeType === 1 && c.tagName === 'KBD')
+      .map((k) => k.textContent);
+    expect(kbdsDash).toEqual(['Space']);
+
+    // Stage: n2_cast -> renders both 1–8 and E as <kbd>
+    const vN2 = ctrl.update(makeCtx({ phase: 'combat', night: 2, dt: 0.1, hasWicks: true }));
+    ui.update(vN2);
+    expect(root.classList.contains('is-offset-wicks')).toBe(true);
+    const kbdsN2 = textEl.children
+      .filter((c): c is FakeElement => c.nodeType === 1 && c.tagName === 'KBD')
+      .map((k) => k.textContent);
+    expect(kbdsN2).toEqual(['1–8', 'E']);
+
+    // Stage: n2_shop_wicks -> switches placement to is-shop, numbers 2/3/5 are NOT false-matched as <kbd>
+    const vShop2 = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.1 }));
+    ui.update(vShop2);
+    expect(root.classList.contains('is-shop')).toBe(true);
+    expect(root.classList.contains('is-combat')).toBe(false);
+    expect(root.classList.contains('is-offset-wicks')).toBe(false);
+    const kbdsShop2 = textEl.children.filter(
+      (c): c is FakeElement => c.nodeType === 1 && c.tagName === 'KBD',
+    );
+    expect(kbdsShop2).toHaveLength(0);
+
+    // Dismiss button must not trap Space-dash focus, prevents focus on pointerdown, stops propagation, and blurs on click
+    expect(dismissBtn.tabIndex).toBe(-1);
+    const pdResult = dismissBtn.dispatch('pointerdown');
+    expect(pdResult.stopped).toBe(true);
+    expect(pdResult.prevented).toBe(true);
+    const clickResult = dismissBtn.dispatch('click');
+    expect(clickResult.stopped).toBe(true);
+    expect(dismissBtn.blurCount).toBe(1);
+    expect(onDismissAll).toHaveBeenCalledTimes(1);
+
+    // Keycap boundary check: ASCII 1-8 matches while digits inside 11–80 do NOT false-match
+    ui.update({
+      ...vN2,
+      text: '按 1-8 选牌，数值范围 11–80 不应误判',
+    });
+    const kbdsBoundary = textEl.children
+      .filter((c): c is FakeElement => c.nodeType === 1 && c.tagName === 'KBD')
+      .map((k) => k.textContent);
+    expect(kbdsBoundary).toEqual(['1-8']);
+    expect(textEl.textContent).toBe('按 1-8 选牌，数值范围 11–80 不应误判');
+
+    // Restore shop view before hiding to verify fade-out text preservation
+    ui.update(vShop2);
+
+    // Hiding removes is-visible and sets aria-hidden="true" while preserving text for fade-out
+    ctrl.dismissAll();
+    const vHidden = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.1 }));
+    ui.update(vHidden);
+    expect(root.classList.contains('is-visible')).toBe(false);
+    expect(root.getAttribute('aria-hidden')).toBe('true');
+    expect(textEl.textContent).toBe(vShop2.text);
+
+    // Repeated hidden updates also perform ZERO DOM mutations
+    const hiddenBaseline = root.collectMutationTotal();
+    for (let i = 0; i < 60; i++) {
+      ui.update(vHidden);
+    }
+    expect(root.collectMutationTotal()).toBe(hiddenBaseline);
+
+    ui.destroy();
+  });
+
+  it('hides/reveals .iw-hand-dock via CSS class without ever touching dock.style.opacity', () => {
+    const doc = new FakeDocument();
+    const handDock = doc.createElement('div');
+    handDock.className = 'iw-hand-dock is-threat-occluded';
+    handDock.style.opacity = '0.30';
+    // Reset counters after initial threat-occlusion setup
+    handDock.styleOpacityReads = 0;
+    handDock.styleOpacityWrites = 0;
+
+    const ui = new OnboardingSlipUI();
+
+    // Veteran/disabled path: applyHandDockVisibility(dock, false) on an unhidden dock does ZERO DOM mutations
+    const veteranDoc = new FakeDocument();
+    const veteranDock = veteranDoc.createElement('div');
+    veteranDock.className = 'iw-hand-dock';
+    const vetUi = new OnboardingSlipUI();
+    vetUi.applyHandDockVisibility(veteranDock as unknown as HTMLElement, false);
+    expect(veteranDock.classList.mutationCount).toBe(0);
+    expect(veteranDock.classList.contains(ONBOARDING_HAND_MANAGED_CLASS)).toBe(false);
+    expect(veteranDoc.getElementById(ONBOARDING_STYLE_ELEMENT_ID)).toBeNull();
+    vetUi.destroy();
+
+    ui.applyHandDockVisibility(handDock as unknown as HTMLElement, true);
+    expect(handDock.classList.contains(ONBOARDING_HAND_MANAGED_CLASS)).toBe(true);
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(true);
+    expect(handDock.styleOpacityReads).toBe(0);
+    expect(handDock.styleOpacityWrites).toBe(0);
+
+    // Repeated identical calls do zero class mutations
+    const mutAfterHide = handDock.classList.mutationCount;
+    for (let i = 0; i < 60; i++) {
+      ui.applyHandDockVisibility(handDock as unknown as HTMLElement, true);
+    }
+    expect(handDock.classList.mutationCount).toBe(mutAfterHide);
+
+    // Reveal removes hidden class, still zero opacity writes
+    ui.applyHandDockVisibility(handDock as unknown as HTMLElement, false);
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(false);
+    expect(handDock.styleOpacityReads).toBe(0);
+    expect(handDock.styleOpacityWrites).toBe(0);
+
+    // Re-hide then switch handDockEl (e.g. overlay remount): old dock MUST be released cleanly
+    ui.applyHandDockVisibility(handDock as unknown as HTMLElement, true);
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(true);
+
+    const handDock2 = doc.createElement('div');
+    handDock2.className = 'iw-hand-dock';
+    ui.applyHandDockVisibility(handDock2 as unknown as HTMLElement, true);
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(false);
+    expect(handDock2.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(true);
+
+    // Passing null releases tracked dock cleanly
+    ui.applyHandDockVisibility(null, false);
+    expect(handDock2.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(false);
+
+    // Re-hide then destroy(): destroy MUST release hand dock so it is never left hidden
+    ui.applyHandDockVisibility(handDock as unknown as HTMLElement, true);
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(true);
+    ui.destroy();
+    expect(handDock.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)).toBe(false);
+    expect(handDock.classList.contains(ONBOARDING_HAND_MANAGED_CLASS)).toBe(false);
+    expect(handDock.styleOpacityWrites).toBe(0);
+
+    // Remounting replaces previous slip cleanly without leaking duplicate DOM nodes
+    const uiRoot = doc.createElement('div');
+    doc.body.appendChild(uiRoot);
+    ui.mount(uiRoot as unknown as HTMLElement);
+    ui.mount(uiRoot as unknown as HTMLElement);
+    expect(uiRoot.children).toHaveLength(1);
+    ui.destroy();
+    expect(uiRoot.children).toHaveLength(0);
+  });
+});
