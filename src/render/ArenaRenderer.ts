@@ -732,28 +732,22 @@ export class ArenaRenderer {
    */
   consumeHitstop(deltaSec: number): number {
     if (deltaSec <= 0) return 0;
+    let liveDt = deltaSec;
     if (this.hitstopTimer > 0) {
       if (deltaSec <= this.hitstopTimer) {
         this.hitstopTimer -= deltaSec;
         return 0;
       }
-      const leftover = deltaSec - this.hitstopTimer;
+      liveDt = deltaSec - this.hitstopTimer;
       this.hitstopTimer = 0;
-      if (this.hitstopNormalCooldown > 0) {
-        this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - leftover);
-      }
-      if (this.hitstopHeavyCooldown > 0) {
-        this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - leftover);
-      }
-      return leftover;
     }
     if (this.hitstopNormalCooldown > 0) {
-      this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - deltaSec);
+      this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - liveDt);
     }
     if (this.hitstopHeavyCooldown > 0) {
-      this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - deltaSec);
+      this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - liveDt);
     }
-    return deltaSec;
+    return liveDt;
   }
 
   triggerHitstop(durationSec: number, heavy = false, force = false): void {
@@ -2230,83 +2224,104 @@ export class ArenaRenderer {
         }
       }
 
-      // Shadow Umbrella: crisp 130° front dark ink-paper oil-umbrella shield arc (back stays visibly open!)
-      if (e.kind === 'shadow_umbrella') {
-        const shieldR = e.radius + 7;
-        const a0 = e.facingAngle - SHADOW_SHIELD_HALF_RAD;
-        const a1 = e.facingAngle + SHADOW_SHIELD_HALF_RAD;
-        g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
-        g.beginPath();
-        g.arc(e.x, e.y, shieldR, a0, a1, false);
-        g.strokePath();
-        g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
-        g.beginPath();
-        g.arc(e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, false);
-        g.strokePath();
-      }
-
-      // Lantern Ghost fuse: unmistakable vermilion-outlined danger blast ring filling as fuse counts down!
-      if (e.kind === 'lantern_ghost' && e.aiState === 'fuse' && e.telegraphRadius > 0) {
-        const pct = clamp(1 - e.aiTimer / 0.75, 0, 1);
-        const blink = 0.72 + Math.sin(this.renderTime * 36) * 0.26;
-        g.fillStyle(DANGER_VERMILION, 0.08 + pct * 0.16);
-        g.fillCircle(e.x, e.y, e.telegraphRadius * (0.2 + pct * 0.8));
-        g.lineStyle(2.6, DANGER_VERMILION, blink);
-        g.strokeCircle(e.x, e.y, e.telegraphRadius);
-        g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
-        g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.2 + pct * 0.8));
-      }
-
-      // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring
-      if (e.kind === 'inkstone_golem' && e.aiState === 'telegraph' && e.telegraphRadius > 0) {
-        const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
-        g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
-        g.fillCircle(e.x, e.y, e.telegraphRadius * (0.25 + pct * 0.75));
-        g.lineStyle(3.0, DANGER_VERMILION, 0.9);
-        g.strokeCircle(e.x, e.y, e.telegraphRadius);
-        g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
-        g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.25 + pct * 0.75));
-      }
-
-      // Paper Kite aim telegraph: converging vermilion aiming gleam before firing danger bullet
-      if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
-        const pct = clamp(1 - e.aiTimer / 0.45, 0, 1);
-        const ax = e.x + e.chargeDirX * (e.radius + 9);
-        const ay = e.y + e.chargeDirY * (e.radius + 9);
-        const ringR = Math.max(3, 14 * (1 - pct));
-        g.lineStyle(2.0, DANGER_VERMILION, 0.92);
-        g.strokeCircle(ax, ay, ringR);
-        g.fillStyle(0xffe7c8, 0.95);
-        g.fillCircle(ax, ay, 3.2);
-      }
-
-      // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
-      if (e.kind === 'crow_flock' && e.aiState === 'telegraph') {
-        const dashCount = 6;
-        const step = 28;
-        g.lineStyle(2.0, PALETTE.inkBlack, 0.42);
-        for (let d = 0; d < dashCount; d++) {
-          const s0 = e.radius + 6 + d * step;
-          const s1 = s0 + 14;
-          g.lineBetween(
-            e.x + e.chargeDirX * s0,
-            e.y + e.chargeDirY * s0,
-            e.x + e.chargeDirX * s1,
-            e.y + e.chargeDirY * s1,
-          );
+      switch (e.kind) {
+        case 'shadow_umbrella': {
+          // Crisp 130° front dark ink-paper oil-umbrella shield arc (back stays visibly open!)
+          const shieldR = e.radius + 7;
+          const a0 = e.facingAngle - SHADOW_SHIELD_HALF_RAD;
+          const a1 = e.facingAngle + SHADOW_SHIELD_HALF_RAD;
+          g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
+          g.beginPath();
+          g.arc(e.x, e.y, shieldR, a0, a1, false);
+          g.strokePath();
+          g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
+          g.beginPath();
+          g.arc(e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, false);
+          g.strokePath();
+          break;
         }
-      }
 
-      // Night Watchman: gentle bronze-gold rhythmic ring (+ 240px gong preview during telegraph)
-      if (e.kind === 'night_watchman') {
-        const breath = 0.25 + Math.sin(this.renderTime * 4.5 + e.id) * 0.1;
-        g.lineStyle(1.6, 0xd9a72b, breath);
-        g.strokeCircle(e.x, e.y, e.radius + 9);
-        if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
-          const pct = clamp(1 - e.aiTimer / 0.35, 0, 1);
-          g.lineStyle(2.0, PALETTE.lanternWarm, 0.55);
-          g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.4 + pct * 0.6));
+        case 'lantern_ghost': {
+          // Lantern Ghost fuse: unmistakable vermilion-outlined danger blast ring filling as fuse counts down!
+          if (e.aiState === 'fuse' && e.telegraphRadius > 0) {
+            const pct = clamp(1 - e.aiTimer / 0.75, 0, 1);
+            const blink = 0.72 + Math.sin(this.renderTime * 36) * 0.26;
+            const fillR = e.telegraphRadius * (0.2 + pct * 0.8);
+            g.fillStyle(DANGER_VERMILION, 0.08 + pct * 0.16);
+            g.fillCircle(e.x, e.y, fillR);
+            g.lineStyle(2.6, DANGER_VERMILION, blink);
+            g.strokeCircle(e.x, e.y, e.telegraphRadius);
+            g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
+            g.strokeCircle(e.x, e.y, fillR);
+          }
+          break;
         }
+
+        case 'inkstone_golem': {
+          // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring
+          if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
+            const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
+            const fillR = e.telegraphRadius * (0.25 + pct * 0.75);
+            g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
+            g.fillCircle(e.x, e.y, fillR);
+            g.lineStyle(3.0, DANGER_VERMILION, 0.9);
+            g.strokeCircle(e.x, e.y, e.telegraphRadius);
+            g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
+            g.strokeCircle(e.x, e.y, fillR);
+          }
+          break;
+        }
+
+        case 'paper_kite': {
+          // Paper Kite aim telegraph: converging vermilion aiming gleam before firing danger bullet
+          if (e.aiState === 'telegraph') {
+            const pct = clamp(1 - e.aiTimer / 0.45, 0, 1);
+            const ax = e.x + e.chargeDirX * (e.radius + 9);
+            const ay = e.y + e.chargeDirY * (e.radius + 9);
+            const ringR = Math.max(3, 14 * (1 - pct));
+            g.lineStyle(2.0, DANGER_VERMILION, 0.92);
+            g.strokeCircle(ax, ay, ringR);
+            g.fillStyle(0xffe7c8, 0.95);
+            g.fillCircle(ax, ay, 3.2);
+          }
+          break;
+        }
+
+        case 'crow_flock': {
+          // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
+          if (e.aiState === 'telegraph') {
+            const dashCount = 6;
+            const step = 28;
+            g.lineStyle(2.0, PALETTE.inkBlack, 0.42);
+            for (let d = 0; d < dashCount; d++) {
+              const s0 = e.radius + 6 + d * step;
+              const s1 = s0 + 14;
+              g.lineBetween(
+                e.x + e.chargeDirX * s0,
+                e.y + e.chargeDirY * s0,
+                e.x + e.chargeDirX * s1,
+                e.y + e.chargeDirY * s1,
+              );
+            }
+          }
+          break;
+        }
+
+        case 'night_watchman': {
+          // Night Watchman: gentle bronze-gold rhythmic ring (+ 240px gong preview during telegraph)
+          const breath = 0.25 + Math.sin(this.renderTime * 4.5 + e.id) * 0.1;
+          g.lineStyle(1.6, 0xd9a72b, breath);
+          g.strokeCircle(e.x, e.y, e.radius + 9);
+          if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
+            const pct = clamp(1 - e.aiTimer / 0.35, 0, 1);
+            g.lineStyle(2.0, PALETTE.lanternWarm, 0.55);
+            g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.4 + pct * 0.6));
+          }
+          break;
+        }
+
+        default:
+          break;
       }
     }
 
@@ -2382,6 +2397,7 @@ export class ArenaRenderer {
     this.seenEliteLabelIds.clear();
     const hpG = this.hpBarGraphics;
     hpG.clear();
+    const fuseFlashOn = Math.floor(this.renderTime * 22) % 2 === 0;
     let bossEntity: EnemyEntity | null = null;
 
     for (let i = 0; i < enemies.length; i++) {
@@ -2418,16 +2434,11 @@ export class ArenaRenderer {
         sprite.setTexture(spec.key).setOrigin(spec.originX, spec.originY);
       }
 
-      const speedSq = e.vx * e.vx + e.vy * e.vy;
-      const moveAngle =
-        speedSq > 64
-          ? Math.atan2(e.vy, e.vx)
-          : Math.atan2(player.y - e.y, player.x - e.x);
-
-      const wobble =
-        e.frozenTimer > 0
-          ? 0
-          : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.05;
+      const isFrozen = e.frozenTimer > 0;
+      const isFusingGhost = e.kind === 'lantern_ghost' && e.aiState === 'fuse';
+      const wobble = isFrozen
+        ? 0
+        : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.05;
       const baseScale = e.radius / spec.refRadius;
 
       let scaleX = baseScale * (1 + wobble);
@@ -2442,20 +2453,22 @@ export class ArenaRenderer {
           scaleX = baseScale * 1.24;
           scaleY = baseScale * 0.8;
         } else {
-          const tailWag =
-            e.frozenTimer > 0
-              ? 0
-              : Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.08;
+          const speedSq = e.vx * e.vx + e.vy * e.vy;
+          const moveAngle =
+            speedSq > 64
+              ? Math.atan2(e.vy, e.vx)
+              : Math.atan2(player.y - e.y, player.x - e.x);
+          const tailWag = isFrozen
+            ? 0
+            : Math.sin(this.renderTime * 7.2 + e.wobblePhase) * 0.08;
           rotation = moveAngle + tailWag;
         }
       } else {
         // Upright iconic silhouettes (lantern_ghost, inkstone_golem, talisman_doll, night_watchman)
-        const sway =
-          e.frozenTimer > 0
-            ? 0
-            : Math.sin(this.renderTime * 5.2 + e.wobblePhase) * 0.08;
-        rotation = sway;
-        if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
+        rotation = isFrozen
+          ? 0
+          : Math.sin(this.renderTime * 5.2 + e.wobblePhase) * 0.08;
+        if (isFusingGhost) {
           const swell = 1.08 + Math.sin(this.renderTime * 34) * 0.14;
           scaleX = baseScale * swell;
           scaleY = baseScale * swell;
@@ -2469,20 +2482,16 @@ export class ArenaRenderer {
       // Crisp 1-frame white hit flash; lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
       if (e.hitFlashTimer > 0.088) {
         sprite.setTintFill(0xffffff);
-      } else if (
-        e.kind === 'lantern_ghost' &&
-        e.aiState === 'fuse' &&
-        Math.floor(this.renderTime * 22) % 2 === 0
-      ) {
+      } else if (isFusingGhost && fuseFlashOn) {
         sprite.setTint(PALETTE.lanternWarm);
-      } else if (e.frozenTimer > 0) {
+      } else if (isFrozen) {
         sprite.setTint(ELEMENT_COLORS.frost);
       } else {
         sprite.clearTint();
       }
 
       // Status overlays (frost crystal diamond or filled cinnabar burn sparks — zero red stroke ring per §7!)
-      if (e.frozenTimer > 0) {
+      if (isFrozen) {
         const cr = e.radius + 5;
         hpG.lineStyle(1.6, ELEMENT_COLORS.frost, 0.85);
         hpG.beginPath();
@@ -3710,29 +3719,31 @@ export class ArenaRenderer {
   }
 
   private updateVfxPools(dt: number): void {
-    // Ink splatter particles
-    for (let i = 0; i < this.splatPool.length; i++) {
-      const p = this.splatPool[i];
-      if (!p.active) continue;
+    // Ink splatter particles (fast-skip scan when pool has 0 active splats)
+    if (this.activeSplatCount > 0) {
+      for (let i = 0; i < this.splatPool.length; i++) {
+        const p = this.splatPool[i];
+        if (!p.active) continue;
 
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        this.activeSplatCount = Math.max(0, this.activeSplatCount - 1);
-        p.sprite.setVisible(false);
-        continue;
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.active = false;
+          this.activeSplatCount = Math.max(0, this.activeSplatCount - 1);
+          p.sprite.setVisible(false);
+          continue;
+        }
+
+        const damping = Math.exp(-p.drag * dt);
+        p.vx *= damping;
+        p.vy *= damping;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+
+        const t = 1 - p.life / p.maxLife;
+        const scale = p.startScale + (p.endScale - p.startScale) * t;
+        const alpha = p.startAlpha * (1 - t * t);
+        p.sprite.setPosition(p.x, p.y).setScale(scale).setAlpha(alpha);
       }
-
-      const damping = Math.exp(-p.drag * dt);
-      p.vx *= damping;
-      p.vy *= damping;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-
-      const t = 1 - p.life / p.maxLife;
-      const scale = p.startScale + (p.endScale - p.startScale) * t;
-      const alpha = p.startAlpha * (1 - t * t);
-      p.sprite.setPosition(p.x, p.y).setScale(scale).setAlpha(alpha);
     }
 
     // Ink-black dash afterimages
@@ -3768,6 +3779,7 @@ export class ArenaRenderer {
     }
 
     // Floating damage numbers
+    const floatVyDamp = Math.exp(-3.5 * dt);
     for (let i = 0; i < this.floatingNumbers.length; i++) {
       const fn = this.floatingNumbers[i];
       if (!fn.active) continue;
@@ -3787,7 +3799,7 @@ export class ArenaRenderer {
       const t = 1 - fn.life / fn.maxLife;
       fn.x += fn.vx * dt;
       fn.y += fn.vy * dt;
-      fn.vy *= Math.exp(-3.5 * dt);
+      fn.vy *= floatVyDamp;
 
       const scalePunch =
         fn.isCrit && t < 0.2
@@ -3888,15 +3900,13 @@ export class ArenaRenderer {
         0.5;
     }
 
-    const maxShake = 10;
-    const shakeX =
-      shakeIntensity > 0.001
-        ? Math.sin(this.renderTime * 57.3) * maxShake * shakeIntensity
-        : 0;
-    const shakeY =
-      shakeIntensity > 0.001
-        ? Math.cos(this.renderTime * 68.9) * maxShake * shakeIntensity
-        : 0;
+    let shakeX = 0;
+    let shakeY = 0;
+    if (shakeIntensity > 0.001) {
+      const amp = 10 * shakeIntensity;
+      shakeX = Math.sin(this.renderTime * 57.3) * amp;
+      shakeY = Math.cos(this.renderTime * 68.9) * amp;
+    }
 
     cam.scrollX = cx - halfW + shakeX;
     cam.scrollY = cy - halfH + shakeY;
@@ -4771,38 +4781,23 @@ export class ArenaRenderer {
   }
 
   private updateOverlayBanner(snapshot: CombatSnapshot): void {
-    if (snapshot.phase === 'combat') {
-      if (this.lastBannerPhase !== 'combat') {
-        this.overlayContainer.setVisible(false);
-        this.lastBannerPhase = 'combat';
-      }
-      return;
-    }
-
-    if (snapshot.phase === 'shop' && this.externalShopActive) {
+    const phase = snapshot.phase;
+    const suppressed =
+      phase === 'combat' ||
+      (phase === 'shop' ? this.externalShopActive : this.externalResultActive);
+    if (suppressed) {
       if (this.overlayContainer.visible) {
         this.overlayContainer.setVisible(false);
       }
-      this.lastBannerPhase = 'shop';
+      this.lastBannerPhase = phase;
       return;
     }
 
-    if (
-      (snapshot.phase === 'victory' || snapshot.phase === 'defeat') &&
-      this.externalResultActive
-    ) {
-      if (this.overlayContainer.visible) {
-        this.overlayContainer.setVisible(false);
-      }
-      this.lastBannerPhase = snapshot.phase;
+    if (phase === this.lastBannerPhase) {
       return;
     }
 
-    if (snapshot.phase === this.lastBannerPhase) {
-      return;
-    }
-
-    this.lastBannerPhase = snapshot.phase;
+    this.lastBannerPhase = phase;
     this.overlayContainer.setVisible(true);
 
     if (snapshot.phase === 'shop') {
