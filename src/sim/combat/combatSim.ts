@@ -720,9 +720,9 @@ export class CombatSim {
       return;
     }
 
-    this.updateSlashes(dt);
-    this.updateShockwaves(dt);
-    this.updateSpellEffects(dt);
+    this.tickDownTimedList(this.slashes, dt);
+    this.tickDownTimedList(this.shockwaves, dt);
+    this.tickDownTimedList(this.spellEffects, dt);
     this.updateDrops(dt);
     this.updateNightTimer(dt);
   }
@@ -2863,25 +2863,13 @@ export class CombatSim {
 
       if (weapon.cooldownRemaining > 0) {
         weapon.cooldownRemaining = tickDownTimer(weapon.cooldownRemaining, dt);
-      }
-      if (weapon.cooldownRemaining > 0) continue;
-
-      if (weapon.id === 'bronze_bell') {
-        const bellRadius = BRONZE_BELL_RADIUS_BY_TIER[weapon.tier] * rangeMult;
-        const target = this.enemyHash.queryNearest(
-          p.x,
-          p.y,
-          bellRadius,
-          true,
-          isLiveEnemy,
-        );
-        if (!target) continue;
-        this.fireBronzeBell(weapon, bellRadius);
-        weapon.cooldownRemaining = def.cooldownSec / atkSpeed;
-        continue;
+        if (weapon.cooldownRemaining > 0) continue;
       }
 
-      const effectiveRange = def.rangePx * rangeMult;
+      const effectiveRange =
+        weapon.id === 'bronze_bell'
+          ? BRONZE_BELL_RADIUS_BY_TIER[weapon.tier] * rangeMult
+          : def.rangePx * rangeMult;
       const target = this.enemyHash.queryNearest(
         p.x,
         p.y,
@@ -2892,6 +2880,9 @@ export class CombatSim {
       if (!target) continue;
 
       switch (weapon.id) {
+        case 'bronze_bell':
+          this.fireBronzeBell(weapon, effectiveRange);
+          break;
         case 'brush_edge':
           this.fireMeleeArc(weapon, target, effectiveRange);
           break;
@@ -3466,40 +3457,34 @@ export class CombatSim {
       const proj = list[i];
       proj.lifetime -= dt;
 
-      if (proj.lifetime <= 0) {
-        this.bossProjectileIds.delete(proj.id);
-        // lantern_flame explodes at max range even if it didn't directly strike an enemy
-        if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
-          this.detonateLanternFlame(proj);
-        }
-        continue;
-      }
+      let expired = proj.lifetime <= 0;
+      if (!expired) {
+        proj.x += proj.vx * dt;
+        proj.y += proj.vy * dt;
 
-      proj.x += proj.vx * dt;
-      proj.y += proj.vy * dt;
-
-      let expired = false;
-      if (proj.x < minX || proj.x > maxX) {
-        if (proj.bouncesLeft > 0) {
-          proj.vx = -proj.vx;
-          proj.x = clamp(proj.x, minX, maxX);
-          proj.bouncesLeft -= 1;
-        } else {
-          expired = true;
+        if (proj.x < minX || proj.x > maxX) {
+          if (proj.bouncesLeft > 0) {
+            proj.vx = -proj.vx;
+            proj.x = clamp(proj.x, minX, maxX);
+            proj.bouncesLeft -= 1;
+          } else {
+            expired = true;
+          }
         }
-      }
-      if (!expired && (proj.y < minY || proj.y > maxY)) {
-        if (proj.bouncesLeft > 0) {
-          proj.vy = -proj.vy;
-          proj.y = clamp(proj.y, minY, maxY);
-          proj.bouncesLeft -= 1;
-        } else {
-          expired = true;
+        if (!expired && (proj.y < minY || proj.y > maxY)) {
+          if (proj.bouncesLeft > 0) {
+            proj.vy = -proj.vy;
+            proj.y = clamp(proj.y, minY, maxY);
+            proj.bouncesLeft -= 1;
+          } else {
+            expired = true;
+          }
         }
       }
 
       if (expired) {
         this.bossProjectileIds.delete(proj.id);
+        // lantern_flame explodes at max range or wall impact even without a direct enemy hit
         if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
           this.detonateLanternFlame(proj);
         }
@@ -3565,17 +3550,15 @@ export class CombatSim {
             break;
           }
         }
-      } else if (proj.owner === 'enemy') {
-        const dx = proj.x - p.x;
-        const dy = proj.y - p.y;
-        const hitR = proj.radius + p.radius - 2;
-        if (
-          this.phase === 'combat' &&
-          p.invulnTimer <= 0 &&
-          dx * dx + dy * dy <= hitR * hitR
-        ) {
-          this.applyDamageToPlayer(proj.damage);
-          expired = true;
+      } else {
+        if (p.invulnTimer <= 0 && this.phase === 'combat') {
+          const dx = proj.x - p.x;
+          const dy = proj.y - p.y;
+          const hitR = proj.radius + p.radius - 2;
+          if (dx * dx + dy * dy <= hitR * hitR) {
+            this.applyDamageToPlayer(proj.damage);
+            expired = true;
+          }
         }
       }
 
@@ -3747,6 +3730,7 @@ export class CombatSim {
     const minWall = this.arena.wallInset;
     const maxWallX = this.arena.width - this.arena.wallInset;
     const maxWallY = this.arena.height - this.arena.wallInset;
+    const activeBossId = this.bossRuntime.enemyId;
     let hadSelfDestruct = false;
 
     for (let i = 0; i < list.length; i++) {
@@ -3784,12 +3768,12 @@ export class CombatSim {
       const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
       const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
       const effSpeed = e.speed * slowFactor * hasteFactor;
-      const cdMult = e.affixes.includes('swift') ? 0.75 : 1.0;
+      const isActiveBoss = e.isBoss === true && e.id === activeBossId;
 
       let moveVx = 0;
       let moveVy = 0;
 
-      if (e.isBoss && e.id === this.bossRuntime.enemyId) {
+      if (isActiveBoss) {
         const bossStep = stepPaperJudgeBoss(
           e,
           this.bossRuntime,
@@ -3805,12 +3789,10 @@ export class CombatSim {
         }
         moveVx = bossStep.moveVx;
         moveVy = bossStep.moveVy;
-      } else {
+      } else if (!isFrozen) {
         // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
         if (
-          !isFrozen &&
           e.isVanguard &&
-          e.barrageCooldown !== undefined &&
           e.barrageCooldown === 0 &&
           distToPlayer <= 560
         ) {
@@ -3837,13 +3819,14 @@ export class CombatSim {
               critMult: 1,
             });
           }
+          const cdMult =
+            e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
           e.barrageCooldown = Math.max(
             2.4,
             (3.2 - (this.night - 7) * 0.06) * cdMult,
           );
         }
 
-        if (!isFrozen) {
         switch (e.kind) {
           case 'paper_kite': {
             e.facingAngle = angleToPlayer;
@@ -3887,6 +3870,8 @@ export class CombatSim {
                 }
                 const kiteBaseCd =
                   this.night <= 1 ? 2.6 : Math.max(1.55, 2.6 - (this.night - 1) * 0.11);
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiState = 'chase';
                 e.aiTimer = kiteBaseCd * cdMult;
               }
@@ -3932,19 +3917,13 @@ export class CombatSim {
                   'ember',
                 );
                 const blastR = LANTERN_GHOST_BLAST_RADIUS + p.radius;
-                if (distToPlayer <= blastR) {
-                  const died = this.applyDamageToPlayer(
-                    Math.round(e.contactDamage * 2.2),
-                  );
-                  e.selfDestructed = true;
-                  e.hp = 0;
-                  hadSelfDestruct = true;
-                  if (died) return true;
-                } else {
-                  e.selfDestructed = true;
-                  e.hp = 0;
-                  hadSelfDestruct = true;
-                }
+                const died =
+                  distToPlayer <= blastR &&
+                  this.applyDamageToPlayer(Math.round(e.contactDamage * 2.2));
+                e.selfDestructed = true;
+                e.hp = 0;
+                hadSelfDestruct = true;
+                if (died) return true;
                 continue;
               }
             } else {
@@ -3993,6 +3972,8 @@ export class CombatSim {
                 nextY <= minWall + e.radius + 1 ||
                 nextY >= maxWallY - e.radius - 1;
               if (e.aiTimer === 0 || hitWall) {
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiState = 'cooldown';
                 e.aiTimer = CROW_COOLDOWN_SEC * cdMult;
               }
@@ -4002,6 +3983,8 @@ export class CombatSim {
               moveVy = dirToPlayerY * effSpeed * 0.72;
               e.aiTimer = tickDownTimer(e.aiTimer, dt);
               if (e.aiTimer === 0) {
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiState = 'chase';
                 e.aiTimer = 0.25 * cdMult;
               }
@@ -4043,6 +4026,8 @@ export class CombatSim {
                   );
                   if (died) return hadSelfDestruct;
                 }
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiState = 'chase';
                 e.aiTimer = INKSTONE_SLAM_COOLDOWN_SEC * cdMult;
                 e.telegraphRadius = 0;
@@ -4097,6 +4082,8 @@ export class CombatSim {
                   this.night <= 1
                     ? WATCHMAN_GONG_COOLDOWN_SEC
                     : Math.max(2.6, WATCHMAN_GONG_COOLDOWN_SEC - (this.night - 1) * 0.06);
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiTimer = watchmanCd * cdMult;
                 e.telegraphRadius = 0;
               }
@@ -4132,7 +4119,6 @@ export class CombatSim {
             }
             break;
           }
-        }
         }
       }
 
@@ -4185,33 +4171,30 @@ export class CombatSim {
       e.x = clamp(e.x + e.vx * dt, minWall + e.radius, maxWallX - e.radius);
       e.y = clamp(e.y + e.vy * dt, minWall + e.radius, maxWallY - e.radius);
 
-      // Contact damage check (suppressed during Boss invulnerable phase transition)
-      const isBossInTransition =
-        e.isBoss &&
-        e.id === this.bossRuntime.enemyId &&
-        this.bossRuntime.phaseTransitionTimer > 0;
-      const cdx = p.x - e.x;
-      const cdy = p.y - e.y;
-      const contactR = p.radius + e.radius - 2;
+      // Contact damage check (fast-skipped while player is invuln, enemy on cooldown, or Boss transitioning)
       if (
-        !isBossInTransition &&
-        e.attackCooldown <= 0 &&
         p.invulnTimer <= 0 &&
-        cdx * cdx + cdy * cdy <= contactR * contactR
+        e.attackCooldown <= 0 &&
+        !(isActiveBoss && this.bossRuntime.phaseTransitionTimer > 0)
       ) {
-        e.attackCooldown = 0.4;
-        const died = this.applyDamageToPlayer(e.contactDamage);
-        const cdist = Math.hypot(cdx, cdy);
-        if (cdist > 1e-4) {
-          const kbResist = e.isBoss
-            ? PAPER_JUDGE_KNOCKBACK_RESIST
-            : getEnemyDef(e.kind as EnemyId).knockbackResist;
-          const bounce = 140 * (1 - kbResist * 0.6);
-          e.knockVx -= (cdx / cdist) * bounce;
-          e.knockVy -= (cdy / cdist) * bounce;
-        }
-        if (died) {
-          return hadSelfDestruct;
+        const cdx = p.x - e.x;
+        const cdy = p.y - e.y;
+        const contactR = p.radius + e.radius - 2;
+        if (cdx * cdx + cdy * cdy <= contactR * contactR) {
+          e.attackCooldown = 0.4;
+          const died = this.applyDamageToPlayer(e.contactDamage);
+          const cdist = Math.hypot(cdx, cdy);
+          if (cdist > 1e-4) {
+            const kbResist = e.isBoss
+              ? PAPER_JUDGE_KNOCKBACK_RESIST
+              : getEnemyDef(e.kind as EnemyId).knockbackResist;
+            const bounce = 140 * (1 - kbResist * 0.6);
+            e.knockVx -= (cdx / cdist) * bounce;
+            e.knockVy -= (cdy / cdist) * bounce;
+          }
+          if (died) {
+            return hadSelfDestruct;
+          }
         }
       }
     }
@@ -4269,40 +4252,14 @@ export class CombatSim {
     return false;
   }
 
-  private updateSlashes(dt: number): void {
-    const list = this.slashes;
+  private tickDownTimedList(list: { timer: number }[], dt: number): void {
+    if (list.length === 0) return;
     let write = 0;
     for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      s.timer -= dt;
-      if (s.timer > 0) {
-        list[write++] = s;
-      }
-    }
-    list.length = write;
-  }
-
-  private updateShockwaves(dt: number): void {
-    const list = this.shockwaves;
-    let write = 0;
-    for (let i = 0; i < list.length; i++) {
-      const sw = list[i];
-      sw.timer -= dt;
-      if (sw.timer > 0) {
-        list[write++] = sw;
-      }
-    }
-    list.length = write;
-  }
-
-  private updateSpellEffects(dt: number): void {
-    const list = this.spellEffects;
-    let write = 0;
-    for (let i = 0; i < list.length; i++) {
-      const fx = list[i];
-      fx.timer -= dt;
-      if (fx.timer > 0) {
-        list[write++] = fx;
+      const item = list[i];
+      item.timer -= dt;
+      if (item.timer > 0) {
+        list[write++] = item;
       }
     }
     list.length = write;
@@ -4321,6 +4278,8 @@ export class CombatSim {
     const maxX = this.arena.width - this.arena.wallInset - 8;
     const minY = this.arena.wallInset + 8;
     const maxY = this.arena.height - this.arena.wallInset - 8;
+    const fastVacuum = this.bossKillClearTimer > 0;
+    const pullBlend = Math.min(1, dt * (fastVacuum ? 22 : 14));
 
     let write = 0;
     for (let i = 0; i < list.length; i++) {
@@ -4338,12 +4297,11 @@ export class CombatSim {
       if (d.magnetized && distSq > 1e-4) {
         const dist = Math.sqrt(distSq);
         const basePull = Math.min(540, 260 + d.age * 220);
-        const pullSpeed = this.bossKillClearTimer > 0 ? Math.max(820, basePull) : basePull;
+        const pullSpeed = fastVacuum ? Math.max(820, basePull) : basePull;
         const targetVx = (dx / dist) * pullSpeed;
         const targetVy = (dy / dist) * pullSpeed;
-        const blend = Math.min(1, dt * (this.bossKillClearTimer > 0 ? 22 : 14));
-        d.vx += (targetVx - d.vx) * blend;
-        d.vy += (targetVy - d.vy) * blend;
+        d.vx += (targetVx - d.vx) * pullBlend;
+        d.vy += (targetVy - d.vy) * pullBlend;
       } else {
         d.vx *= DROP_POP_FRICTION;
         d.vy *= DROP_POP_FRICTION;

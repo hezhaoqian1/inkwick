@@ -464,12 +464,7 @@ export class ArenaScene extends Phaser.Scene {
   private readonly handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
     this.audio.unlock();
     // When Cards Team's DOM HandUI / ShopUI / Meta modals are mounted, they own pointer input
-    if (
-      this.combatOverlay !== null ||
-      this.shopUI !== null ||
-      this.walkerSelectUI !== null ||
-      this.runResultUI !== null
-    ) {
+    if (this.combatOverlay !== null || this.hasOpenModal()) {
       return;
     }
     if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
@@ -809,12 +804,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private handleOverlayCast(indices: readonly number[]): void {
     this.audio.unlock();
-    if (
-      this.replayPlayer ||
-      this.shopUI !== null ||
-      this.walkerSelectUI !== null ||
-      this.runResultUI !== null
-    ) {
+    if (this.replayPlayer || this.hasOpenModal()) {
       return;
     }
     const snap = this.sim.getSnapshot();
@@ -1410,17 +1400,12 @@ export class ArenaScene extends Phaser.Scene {
   private syncModalKeyboardCapture(): void {
     const kb = this.input?.keyboard;
     if (!kb || this.cleanedUp) return;
-    const modalActive =
-      this.walkerSelectUI !== null ||
-      this.shopUI !== null ||
-      this.runResultUI !== null;
-    if (modalActive) {
+    if (this.hasOpenModal()) {
       kb.disableGlobalCapture();
-      kb.resetKeys();
     } else {
       kb.enableGlobalCapture();
-      kb.resetKeys();
     }
+    kb.resetKeys();
   }
 
   private isWalkerUnlocked(walkerId: WalkerId): boolean {
@@ -1879,15 +1864,12 @@ export class ArenaScene extends Phaser.Scene {
 
         const nextTick = preSnap.tick + 1;
         const input = this.replayPlayer.getInputForTick(nextTick);
-        let preCastHeldFrost = 0;
-        if (input.castIndices && input.castIndices.length > 0) {
-          preCastHeldFrost = this.countHeldFrostCards(
-            preSnap.cards.hand,
-            input.castIndices,
-          );
-        }
+        const hasCast = Boolean(input.castIndices && input.castIndices.length > 0);
+        const preCastHeldFrost = hasCast
+          ? this.countHeldFrostCards(preSnap.cards.hand, input.castIndices!)
+          : 0;
         this.sim.step(input);
-        if (input.castIndices && input.castIndices.length > 0) {
+        if (hasCast) {
           this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
         }
         this.drainAndDispatchEvents();
@@ -1931,9 +1913,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     const visualDt = simDt > 0 ? dt : dt * 0.35;
-    this.arenaRenderer.render(snap, visualDt, [], null);
-    this.syncCombatOverlay(snap);
-    this.updateDebugPanel(snap, dt);
+    this.renderAndSyncFrame(snap, visualDt, dt, [], null);
   }
 
   private replayCurrentRecording(): boolean {
