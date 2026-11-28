@@ -195,18 +195,18 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMult: 2.5,
     });
 
-    // 双引 uncommon/22/×1.48 + allowPairFusion（平滑并蒂融合两对流中后期强度）
+    // 双引 uncommon/22/×1.65 + allowPairFusion（抬升并蒂融合两对流中后期强度）
     const twinChannel = WICKS_BY_ID.wick_twin_channel!;
     expect(twinChannel.rarity).toBe('uncommon');
     expect(twinChannel.price).toBe(22);
     expect(twinChannel.ruleModifiers?.allowPairFusion).toBe(true);
-    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.48);
+    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.65);
 
-    // 天鼓芯 ×1.25 + extraCasts=1
+    // 天鼓芯 ×1.12 + extraCasts=1（温和压平惊雷顺子领跑）
     const heavenDrum = WICKS_BY_ID.wick_heaven_drum!;
     expect(heavenDrum.scoringRules?.[0]).toMatchObject({
       extraCasts: 1,
-      mulMult: 1.25,
+      mulMult: 1.12,
     });
 
     // 泼墨全收 rare/30/+0.25s CD + 散牌 ×1.8
@@ -322,18 +322,23 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       spellModifier: { critChanceBonus: 0.12 },
     });
 
-    // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +35筹+4倍 + 散牌伴弃>=2 ×2.1（0 泄露给 1 张散牌急躁型）
+    // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +45筹+5倍 + 散牌伴弃>=2 ×2.65（0 泄露给 1 张散牌急躁型）；朱砂炉每烬牌 +5筹
     const ashKiln = WICKS_BY_ID.wick_ash_kiln!;
     expect(ashKiln.scoringRules).toHaveLength(3);
     expect(ashKiln.scoringRules?.[1]?.dynamic).toEqual({
       kind: 'per_non_scoring_card',
-      addChips: 35,
-      addMult: 4,
+      addChips: 45,
+      addMult: 5,
     });
     expect(ashKiln.scoringRules?.[2]).toMatchObject({
       phase: 'on_score',
       condition: { handTypes: ['high_card'], minNonScoringCards: 2 },
-      mulMult: 2.1,
+      mulMult: 2.65,
+    });
+    expect(WICKS_BY_ID.wick_cinnabar_furnace?.scoringRules?.[0]?.dynamic).toEqual({
+      kind: 'per_element_in_deck',
+      element: 'ember',
+      addChips: 5,
     });
 
     // 青瓷脆蒙特卡洛定调：单张琉璃牌 ×1.15、价格 24 墨（压制 3+3 玻璃大炮终局防溢出）
@@ -388,9 +393,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.5 },
     ]);
     expect(SECTS.thunder.tiers.map((t) => t.handTypeBonus)).toEqual([
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.25 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.4 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.6 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.2 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.32 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.45 },
     ]);
     expect(SECTS.shadow.tiers.map((t) => t.handTypeBonus)).toEqual([
       {
@@ -410,9 +415,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
     expect(SECTS.shadow.tiers[2]!.mulMult).toBe(2.0);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.32 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.48 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.65 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.35 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.7 },
     ]);
   });
 

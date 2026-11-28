@@ -65,9 +65,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'scaling',
     price: 20,
-    shortEffect: '燃尽/伴弃增幅，散牌×2.1',
+    shortEffect: '燃尽/伴弃增幅，散牌×2.65',
     description:
-      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +35 筹码、+4 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×2.1。',
+      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +45 筹码、+5 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×2.65。',
     flavor: '“满手溢出不是浪费，伴弃杂符亦是替火窑添柴。”',
     scoringRules: [
       {
@@ -82,8 +82,8 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         dynamic: {
           kind: 'per_non_scoring_card',
-          addChips: 35,
-          addMult: 4,
+          addChips: 45,
+          addMult: 5,
         },
       },
       {
@@ -92,7 +92,7 @@ export const WICKS: readonly WickDefinition[] = [
           handTypes: ['high_card'],
           minNonScoringCards: 2,
         },
-        mulMult: 2.1,
+        mulMult: 2.65,
       },
     ],
   },
@@ -103,8 +103,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'chips',
     price: 14,
-    shortEffect: '牌组每张烬牌 +4 筹码',
-    description: '当前牌组中每持有 1 张烬牌，施放法术时便提供 +4 筹码。鼓励在夜市持续收集烬牌。',
+    shortEffect: '牌组每张烬牌 +5 筹码',
+    description: '当前牌组中每持有 1 张烬牌，施放法术时便提供 +5 筹码。鼓励在夜市持续收集烬牌。',
     flavor: '“炉内朱砂越厚，泼出去的火浪越沉。”',
     scoringRules: [
       {
@@ -112,7 +112,7 @@ export const WICKS: readonly WickDefinition[] = [
         dynamic: {
           kind: 'per_element_in_deck',
           element: 'ember',
-          addChips: 4,
+          addChips: 5,
         },
       },
     ],
@@ -570,8 +570,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'legendary',
     category: 'mul_mult',
     price: 42,
-    shortEffect: '顺子重放1次且×1.25倍',
-    description: '施放「顺子」或「同元素顺子」时额外再施放 1 次，且总倍率 ×1.25、雷连锁 +2（合计等效约 ×2.5）。',
+    shortEffect: '顺子重放1次且×1.12倍',
+    description: '施放「顺子」或「同元素顺子」时额外再施放 1 次，且总倍率 ×1.12、雷连锁 +2（合计等效约 ×2.24）。',
     flavor: '“鼓声未散，第二道金雷已劈开云墨。”',
     unlockCondition: '单局内累计施放 8 次顺子或同元素顺子',
     scoringRules: [
@@ -579,7 +579,7 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         condition: { handTypes: ['straight', 'straight_flush'] },
         extraCasts: 1,
-        mulMult: 1.25,
+        mulMult: 1.12,
         spellModifier: { chainBonus: 2 },
       },
     ],
@@ -942,9 +942,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '对子1+1可融合，×1.48',
+    shortEffect: '对子1+1可融合，×1.65',
     description:
-      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.48。',
+      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.65。',
     flavor: '“一纸引火，一纸引霜，不必五张齐备也能点亮双色灯焰。”',
     ruleModifiers: {
       allowPairFusion: true,
@@ -953,7 +953,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { requiresFusion: true },
-        mulMult: 1.48,
+        mulMult: 1.65,
       },
     ],
   },
