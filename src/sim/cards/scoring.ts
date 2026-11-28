@@ -65,6 +65,83 @@ export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> 
 /** 散牌按打出总张数阶梯解封威能的每张增量步长（1..5 张：0.30 / 0.475 / 0.65 / 0.825 / 1.00） */
 export const HIGH_CARD_POWER_STEP_PER_EXTRA_CARD = 0.175;
 
+/** 散牌按打出总张数阶梯解封法术范围的起点与步长（1 张 0.55、2 张 0.775、3..5 张满额 1.00） */
+export const HIGH_CARD_AOE_BASE = 0.55;
+export const HIGH_CARD_AOE_STEP_PER_EXTRA_CARD = 0.225;
+
+const HAND_SPELL_AOE_MULT: Readonly<Record<HandType, number>> = {
+  high_card: HIGH_CARD_AOE_BASE,
+  pair: 1.32,
+  two_pair: 1.48,
+  three_of_a_kind: 1.48,
+  flush: 1.62,
+  straight: 1.62,
+  full_house: 1.75,
+  four_of_a_kind: 1.75,
+  straight_flush: 1.9,
+  five_of_a_kind: 1.9,
+};
+
+const HAND_SPELL_CHAIN_BONUS: Readonly<Record<HandType, number>> = {
+  high_card: 0,
+  pair: 0,
+  two_pair: 1,
+  three_of_a_kind: 1,
+  flush: 2,
+  straight: 2,
+  full_house: 3,
+  four_of_a_kind: 3,
+  straight_flush: 3,
+  five_of_a_kind: 3,
+};
+
+const HAND_SPELL_LIFESTEAL_BONUS: Readonly<Record<HandType, number>> = {
+  high_card: 0,
+  pair: 0.05,
+  two_pair: 0.08,
+  three_of_a_kind: 0.08,
+  flush: 0.1,
+  straight: 0.1,
+  full_house: 0.12,
+  four_of_a_kind: 0.12,
+  straight_flush: 0.14,
+  five_of_a_kind: 0.14,
+};
+
+/**
+ * 解析本次出牌按牌型品阶赋予的战斗法术场域手感修正（第 6.5 步并入 `spellModifiers`）：
+ * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）且影系吸血 `-0.06`（基础 8% → 2%），
+ *   防止急躁型靠高频单牌满屏白嫖冰冻/击退/回血；2 张 `0.775×`，3–5 张主动伴弃换牌即解锁完整 `1.00×` 范围；
+ * - 对子及以上成牌：随牌型品阶递增法术范围（`1.32× → 1.90×`）、雷连锁跳数（两对+ `+1 → +3` 跳）与吸血加成，
+ *   让“动脑凑大牌”在真实 20 夜斗场具备清晰的清怪覆盖与续航正反馈。
+ */
+export function resolveHandSpellModifiers(
+  handType: HandType,
+  playedCardCount: number,
+): SpellModifierPatch {
+  const safeCount = Math.max(1, Math.floor(playedCardCount));
+  if (handType === 'high_card') {
+    const extraCards = Math.max(0, safeCount - 1);
+    const aoeRadiusMult = Number(
+      Math.min(1, HIGH_CARD_AOE_BASE + HIGH_CARD_AOE_STEP_PER_EXTRA_CARD * extraCards).toFixed(4),
+    );
+    const lifestealBonus = safeCount === 1 ? -0.06 : 0;
+    return {
+      aoeRadiusMult,
+      ...(lifestealBonus !== 0 ? { lifestealBonus } : {}),
+    };
+  }
+
+  const aoeRadiusMult = HAND_SPELL_AOE_MULT[handType];
+  const chainBonus = HAND_SPELL_CHAIN_BONUS[handType];
+  const lifestealBonus = HAND_SPELL_LIFESTEAL_BONUS[handType];
+  return {
+    aoeRadiusMult,
+    ...(chainBonus !== 0 ? { chainBonus } : {}),
+    lifestealBonus,
+  };
+}
+
 /**
  * 解析本次出牌的牌型终乘威能系数（第 6.5 步）：
  * - 散牌（high_card）按本次打出总张数（含伴随弃置牌与全计牌）阶梯解封：
@@ -1131,6 +1208,10 @@ export function scoreHand(
       multAfter: mult,
     });
   }
+  mergeSpellModifier(
+    spellModifiers,
+    resolveHandSpellModifiers(evaluation.handType, evaluation.playedCards.length),
+  );
 
   // 7. 融合标记（供 UI 动画回放）与最终相乘收尾步（1:1 计分动画数据源）
   if (evaluation.fusionType !== null) {

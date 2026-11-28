@@ -15,6 +15,7 @@ import {
   MAX_CARD_RETRIGGERS,
   MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
   resolveHandPowerMult,
+  resolveHandSpellModifiers,
   scoreHand,
 } from '../../src/sim/cards';
 import type {
@@ -1698,5 +1699,36 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(straightStep!.xMult).toBe(1.62);
     expect(resStraight.finalMult).toBeCloseTo((5 + 10) * 1.62, 4);
     assertStepsReplayConsistent(resStraight);
+
+    // 5. 牌型法术场域手感修正 (resolveHandSpellModifiers)：1 张散牌收缩至 0.55× 范围 + -0.06 吸血，
+    // 2 张 0.775×，3..5 张散牌恢复 1.00× / 0 惩罚；对子+ 随品阶扩展范围 (1.32×→1.90×)、雷链 (+1→+3) 与吸血 (+0.05..+0.14)
+    expect(resolveHandSpellModifiers('high_card', 1)).toEqual({
+      aoeRadiusMult: 0.55,
+      lifestealBonus: -0.06,
+    });
+    expect(resolveHandSpellModifiers('high_card', 2)).toEqual({ aoeRadiusMult: 0.775 });
+    expect(resolveHandSpellModifiers('high_card', 3)).toEqual({ aoeRadiusMult: 1 });
+    expect(resolveHandSpellModifiers('high_card', 5)).toEqual({ aoeRadiusMult: 1 });
+    expect(resolveHandSpellModifiers('pair', 2)).toEqual({
+      aoeRadiusMult: 1.32,
+      lifestealBonus: 0.05,
+    });
+    expect(resolveHandSpellModifiers('two_pair', 4)).toEqual({
+      aoeRadiusMult: 1.48,
+      chainBonus: 1,
+      lifestealBonus: 0.08,
+    });
+    expect(resolveHandSpellModifiers('five_of_a_kind', 5)).toEqual({
+      aoeRadiusMult: 1.9,
+      chainBonus: 3,
+      lifestealBonus: 0.14,
+    });
+    expect(resEarlySolo.spellModifiers.aoeRadiusMult).toBeCloseTo(0.55, 4);
+    expect(resEarlySolo.spellModifiers.lifestealBonus).toBeCloseTo(-0.06, 4);
+    expect(resMidFiveHigh.spellModifiers.aoeRadiusMult).toBeCloseTo(1.0, 4);
+    expect(resMidFiveHigh.spellModifiers.lifestealBonus).toBeCloseTo(0, 4);
+    expect(resStraight.spellModifiers.aoeRadiusMult).toBeCloseTo(1.62, 4);
+    expect(resStraight.spellModifiers.chainBonus).toBe(2);
+    expect(resStraight.spellModifiers.lifestealBonus).toBeCloseTo(0.1, 4);
   });
 });
