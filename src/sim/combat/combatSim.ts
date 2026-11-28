@@ -1613,7 +1613,8 @@ export class CombatSim {
     const mods = breakdown.spellModifiers;
     const aoeMult = mods?.aoeRadiusMult ?? 1.0;
     const frozenMult = mods?.frozenTargetDamageMult ?? 1.0;
-    const chainBonus = mods?.chainBonus ?? 0;
+    const chainBonus =
+      (mods?.chainBonus ?? 0) + (WALKERS_BY_ID[p.walkerId]?.thunderChainBonus ?? 0);
     const burnBonus = mods?.burnDurationBonus ?? 0;
     const critBonus = mods?.critChanceBonus ?? 0;
     const lifestealBonus = mods?.lifestealBonus ?? 0;

@@ -536,25 +536,19 @@ describe('Audit Regression 2: CombatSim Burn DoT, non-crit filtering, Cards Team
       e.maxHp = 50_000;
     }
 
-    // Cast 1: recentThunderChains=0 -> derived 5 chains (counter=5); spell lands 3 hops -> recentThunderChains=3
+    // Cast 1: thunder_disciple (+2 walker bonus -> 5 chains) -> counter=5; spell lands 5 hops -> recentThunderChains=5
     sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(sim.getSnapshot().cards.castsThisNight).toBe(1);
+    expect(sim.getRecentThunderChains()).toBe(5);
     expect(sim.getWicks()[0]?.stacks).toBe(0);
 
     // Wait out 1.0s cast cooldown (62 ticks)
     for (let t = 0; t < 62; t++) sim.step(IDLE);
 
-    // Cast 2: +3 chains -> counter=8 (< 10)
+    // Cast 2: +5 chains -> counter=10 (>= 10) -> wick_coil_lantern stacks MUST increment to 1 and sync!
     sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(sim.getSnapshot().cards.castsThisNight).toBe(2);
-    expect(sim.getWicks()[0]?.stacks).toBe(0);
-
-    // Wait out 1.0s cast cooldown again (62 ticks)
-    for (let t = 0; t < 62; t++) sim.step(IDLE);
-
-    // Cast 3: +3 chains -> counter=11 (>= 10) -> wick_coil_lantern stacks MUST increment to 1 and sync!
-    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
-    expect(sim.getSnapshot().cards.castsThisNight).toBe(3);
+    expect(sim.getRecentThunderChains()).toBe(5);
     expect(sim.getWicks()[0]?.stacks).toBe(1);
     expect(sim.getSnapshot().wicks[0]?.stacks).toBe(1);
 
@@ -564,6 +558,34 @@ describe('Audit Regression 2: CombatSim Burn DoT, non-crit filtering, Cards Team
     sim.applyShopSnapshot(shopSnap);
     sim.startNextNight();
     expect(sim.getWicks()[0]?.stacks).toBe(1);
+  });
+
+  it('consumes CardCombatEventResult.inkDelta from forwardCombatEventToCards (e.g. celadon shatter +25 ink)', () => {
+    const spyEngine: CardEnginePort = {
+      getHand: () => [makeCard('c1', 'ember', 5)],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => null,
+      onCombatEvent: (ev) => ({
+        drawn: [],
+        burnedOut: [],
+        returnedCardIds: [],
+        wickTriggers: [],
+        inkDelta: ev.type === 'player_dashed' ? 25 : 0,
+      }),
+    };
+    const sim = new CombatSim({
+      seed: 'ink-delta-event-hook',
+      startingWeapons: [],
+      cardEngine: spyEngine,
+    });
+    expect(sim.getSnapshot().inkDrops).toBe(0);
+    sim.step({ moveX: 1, moveY: 0, dash: true });
+    expect(sim.getSnapshot().inkDrops).toBe(25);
   });
 
   it('awards wick_night_peddler +8 ink at night end via settleNightEndEconomy', () => {
