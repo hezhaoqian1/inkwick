@@ -205,6 +205,7 @@ export type ShockwaveKind =
   | 'lantern_blast'
   | 'inkstone_slam'
   | 'gong_pulse'
+  | 'ink_seal_pulse'
   | 'boss_verdict_ring'
   | 'boss_phase_burst';
 

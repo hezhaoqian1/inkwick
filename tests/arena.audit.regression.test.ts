@@ -1938,3 +1938,186 @@ describe('Audit Regression 8: Unified cascade depth & lossless CardEngine.tick()
     expect(forwardedBurns).toEqual(['leg_b']);
   });
 });
+
+// =========================================================================
+// 9. Wax Seal Overflow Pulse: ink_seal full-hand burnout 35 AoE ink burst
+// =========================================================================
+
+describe('Audit Regression 9: ink_seal full-hand overflow burnout 35 AoE ink burst', () => {
+  it('deals 35 * damagePct omnidirectional AoE damage, emits ink_seal_pulse shockwave, kills low-HP enemies same tick, and skips non-ink_seal cards', () => {
+    const inkCard: Card = { ...makeCard('ink_0', 'shadow', 7), seal: 'ink_seal' };
+    const plainCard: Card = { ...makeCard('plain_0', 'ember', 4), seal: 'none' };
+    let burnQueue: Card[] = [plainCard, inkCard];
+
+    const mockEngine: CardEnginePort = {
+      getHand: () => [],
+      getDrawPileCount: () => 20,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () => {
+        const next = burnQueue.shift();
+        return next ? { burnedOut: next, burnedOutCards: [next] } : {};
+      },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => null,
+    };
+
+    const sim = new CombatSim({
+      seed: 'ink-seal-overflow-basic',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, damagePct: 1.2 },
+      cardEngine: mockEngine,
+    });
+    sim.events.drain();
+
+    const p = sim.getSnapshot().player;
+    const nearTank = sim.spawnEnemy('inkstone_golem', p.x + 110, p.y, false);
+    nearTank.hp = 200;
+    nearTank.maxHp = 200;
+    const nearTrash = sim.spawnEnemy('ink_spirit', p.x - 95, p.y, false);
+    nearTrash.hp = 30; // <= 35 * 1.2 = 42 -> must die in the same tick!
+    nearTrash.maxHp = 30;
+    const farEnemy = sim.spawnEnemy('inkstone_golem', p.x + 360, p.y, false);
+    farEnemy.hp = 200;
+    farEnemy.maxHp = 200;
+
+    // Tick 1: plainCard overflows -> zero pulse damage, zero ink_seal_pulse shockwave
+    sim.step(IDLE);
+    const plainEvs = sim.events.drain();
+    expect(plainEvs.filter((e) => e.type === 'card_burned_out')).toHaveLength(1);
+    expect(plainEvs.filter((e) => e.type === 'damage_dealt')).toHaveLength(0);
+    expect(sim.getSnapshot().shockwaves.filter((s) => s.kind === 'ink_seal_pulse')).toHaveLength(0);
+    expect(nearTank.hp).toBe(200);
+    expect(nearTrash.hp).toBe(30);
+    expect(farEnemy.hp).toBe(200);
+
+    // Tick 2: inkCard (seal: 'ink_seal') overflows -> 35 * 1.2 = 42 AoE damage within 180px!
+    sim.step(IDLE);
+    const inkEvs = sim.events.drain();
+    const dmgEvs = inkEvs.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> => e.type === 'damage_dealt',
+    );
+    expect(dmgEvs).toHaveLength(2);
+    for (const d of dmgEvs) {
+      expect(d.amount).toBeCloseTo(42, 5);
+      expect(d.isSpell).toBe(true);
+      expect(d.element).toBe('shadow');
+      expect(d.crit).toBe(false);
+    }
+    expect(nearTank.hp).toBeCloseTo(158, 5);
+    expect(farEnemy.hp).toBe(200); // Out of 180px pulse radius
+    // nearTrash died in the exact same tick via processEnemyDeaths()
+    expect(sim.getSnapshot().killsThisRun).toBe(1);
+    expect(
+      inkEvs.filter((e) => e.type === 'enemy_killed'),
+    ).toHaveLength(1);
+    const pulses = sim.getSnapshot().shockwaves.filter((s) => s.kind === 'ink_seal_pulse');
+    expect(pulses).toHaveLength(1);
+    expect(pulses[0]?.radius).toBe(180);
+    expect(pulses[0]?.element).toBe('shadow');
+  });
+
+  it('fires ink_seal overflow pulse for every burned ink_seal card in multi-burn ticks and exactly once on player_dashed full-hand overflow', () => {
+    // 1) Multi-burn tick (2 ink_seal cards burned in 1 tick via burnedOutCards): 2 pulses = 70 damage, dead enemy not double-hit
+    const b1: Card = { ...makeCard('mb_1', 'ember', 5), seal: 'ink_seal' };
+    const b2: Card = { ...makeCard('mb_2', 'frost', 6), seal: 'ink_seal' };
+    let fired = false;
+    const multiMock: CardEnginePort = {
+      getHand: () => [],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () => {
+        if (fired) return {};
+        fired = true;
+        return { burnedOut: b2, burnedOutCards: [b1, b2] };
+      },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => null,
+    };
+    const simMulti = new CombatSim({
+      seed: 'ink-seal-multi-burn',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, damagePct: 1.0 },
+      cardEngine: multiMock,
+    });
+    simMulti.events.drain();
+    const pm = simMulti.getSnapshot().player;
+    const tank = simMulti.spawnEnemy('inkstone_golem', pm.x + 80, pm.y, false);
+    tank.hp = 200;
+    tank.maxHp = 200;
+    const fragile = simMulti.spawnEnemy('ink_spirit', pm.x - 80, pm.y, false);
+    fragile.hp = 25; // Dies on pulse #1 -> MUST NOT be hit again by pulse #2!
+    fragile.maxHp = 25;
+
+    simMulti.step(IDLE);
+    const multiEvs = simMulti.events.drain();
+    const tankHits = multiEvs.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.enemyId === tank.id,
+    );
+    const fragileHits = multiEvs.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.enemyId === fragile.id,
+    );
+    expect(tankHits).toHaveLength(2);
+    expect(tank.hp).toBeCloseTo(130, 5); // 200 - 35 - 35
+    expect(fragileHits).toHaveLength(1);
+    expect(simMulti.getSnapshot().killsThisRun).toBe(1);
+    expect(
+      simMulti.getSnapshot().shockwaves.filter((s) => s.kind === 'ink_seal_pulse'),
+    ).toHaveLength(2);
+
+    // 2) Real CardEngine player_dashed full-hand overflow of an ink_seal card -> fires EXACTLY ONCE (zero double-pulse)
+    const deck: Card[] = Array.from({ length: 16 }, (_, idx) => ({
+      ...makeCard(`dash_ink_${idx}`, 'thunder', (idx % 10) + 1),
+      seal: 'ink_seal' as const,
+    }));
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng('dash-ink-seal-once'),
+      config: { maxHandSize: 4, drawInterval: 99, castCooldown: 1 },
+      openingDrawCount: 4,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const wicks: WickState[] = [
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ];
+    engine.setEquippedWicks(wicks);
+
+    const simDash = new CombatSim({
+      seed: 'dash-ink-seal-sim',
+      openingDrawCount: 4,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, handLimit: 4, damagePct: 1.0 },
+      startingWicks: wicks,
+      cardEngine: engine,
+    });
+    simDash.events.drain();
+    const pd = simDash.getSnapshot().player;
+    const dummy = simDash.spawnEnemy('inkstone_golem', pd.x + 100, pd.y, false);
+    dummy.hp = 200;
+    dummy.maxHp = 200;
+
+    simDash.step({ moveX: 1, moveY: 0, dash: true });
+    const dashEvs = simDash.events.drain();
+    const dashDmg = dashEvs.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.enemyId === dummy.id,
+    );
+    expect(dashDmg).toHaveLength(1);
+    expect(dashDmg[0]?.amount).toBeCloseTo(35, 5);
+    expect(dummy.hp).toBeCloseTo(165, 5);
+    expect(
+      simDash.getSnapshot().shockwaves.filter((s) => s.kind === 'ink_seal_pulse'),
+    ).toHaveLength(1);
+    expect(
+      simDash.getWicks().find((w) => w.id === 'wick_crimson_lotus')?.stacks,
+    ).toBe(1);
+  });
+});

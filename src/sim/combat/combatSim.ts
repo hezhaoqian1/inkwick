@@ -13,6 +13,7 @@ import {
   DEFAULT_DRAW_INTERVAL,
   DEFAULT_OPENING_DRAW_COUNT,
   evaluateHand,
+  evaluateInkSealBurn,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
 } from '../cards';
 import {
@@ -129,6 +130,9 @@ const SPELL_CRIT_MULT = 1.75;
 const MAX_ACTIVE_HAZARDS = 12;
 const MAX_ACTIVE_PROJECTILES = 300;
 const ORBITAL_HIT_COOLDOWN_SEC = 0.35;
+const INK_SEAL_PULSE_RADIUS_PX = 180;
+const INK_SEAL_PULSE_KNOCKBACK = 95;
+const INK_SEAL_PULSE_DURATION_SEC = 0.36;
 
 /** Shadow Umbrella frontal shield half-angle: 130° cone => ±65° = 1.134464 rad */
 const SHADOW_UMBRELLA_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
@@ -622,19 +626,68 @@ export class CombatSim {
     });
   }
 
+  private triggerInkSealOverflowPulse(card: Card): void {
+    if (card.seal !== 'ink_seal' || this.phase !== 'combat') {
+      return;
+    }
+    const effect = evaluateInkSealBurn(card, 'overflow_burn');
+    if (!effect || !effect.triggered) {
+      return;
+    }
+    if (effect.bonusInkDrops > 0) {
+      this.inkDrops = Math.max(0, this.inkDrops + effect.bonusInkDrops);
+    }
+    if (!(effect.pulseDamage > 0)) {
+      return;
+    }
+    const p = this.player;
+    const rawDmg = effect.pulseDamage * clampDamagePct(p.stats.damagePct);
+    if (this.enemies.length > 0) {
+      const hits = this.querySortedLiveEnemies(
+        p.x,
+        p.y,
+        INK_SEAL_PULSE_RADIUS_PX,
+      );
+      for (let i = 0; i < hits.length; i++) {
+        this.applyDamageToEnemy(hits[i], rawDmg, {
+          crit: false,
+          element: effect.element,
+          isSpell: true,
+          directional: false,
+          fromX: p.x,
+          fromY: p.y,
+          knockback: INK_SEAL_PULSE_KNOCKBACK,
+        });
+      }
+    }
+    this.pushShockwave(
+      'ink_seal_pulse',
+      p.x,
+      p.y,
+      INK_SEAL_PULSE_RADIUS_PX,
+      INK_SEAL_PULSE_DURATION_SEC,
+      effect.element,
+    );
+  }
+
+  private handleCardBurnedOut(card: Card, eventDepth: number): void {
+    const burnEv: SimEvent = {
+      type: 'card_burned_out',
+      tick: this.tick,
+      card,
+    };
+    this.events.emit(burnEv);
+    this.triggerInkSealOverflowPulse(card);
+    this.forwardCombatEventToCards(burnEv, eventDepth);
+  }
+
   private emitCardDrawResults(
     drawn: readonly Card[],
     burnedOut: readonly Card[],
     eventDepth = 0,
   ): void {
     for (let i = 0; i < burnedOut.length; i++) {
-      const burnEv: SimEvent = {
-        type: 'card_burned_out',
-        tick: this.tick,
-        card: burnedOut[i],
-      };
-      this.events.emit(burnEv);
-      this.forwardCombatEventToCards(burnEv, eventDepth);
+      this.handleCardBurnedOut(burnedOut[i], eventDepth);
     }
     const handSize = this.cardEngine.getHand().length;
     for (let i = 0; i < drawn.length; i++) {
@@ -1572,22 +1625,10 @@ export class CombatSim {
     this.deckCacheDirty = true;
     if (hasBurnedArray) {
       for (let i = 0; i < burnedCards.length; i++) {
-        const burnEv: SimEvent = {
-          type: 'card_burned_out',
-          tick: this.tick,
-          card: burnedCards[i],
-        };
-        this.events.emit(burnEv);
-        this.forwardCombatEventToCards(burnEv, 0);
+        this.handleCardBurnedOut(burnedCards[i], 0);
       }
     } else if (res.burnedOut) {
-      const burnEv: SimEvent = {
-        type: 'card_burned_out',
-        tick: this.tick,
-        card: res.burnedOut,
-      };
-      this.events.emit(burnEv);
-      this.forwardCombatEventToCards(burnEv, 0);
+      this.handleCardBurnedOut(res.burnedOut, 0);
     }
     if (hasDrawnArray) {
       const handSize = this.cardEngine.getHand().length;
