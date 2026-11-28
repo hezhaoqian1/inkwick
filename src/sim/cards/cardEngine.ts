@@ -221,6 +221,7 @@ function extractWickIdFromHookKey(key: string): string | null {
  */
 export class CardEngine implements CardEnginePort {
   private state: DeckState;
+  private baseMaxHandSize: number;
   private readonly baseCastCooldown: number;
   private readonly defaultOpeningDrawCount: number;
   private readonly wickCatalog: Readonly<Record<string, WickDefinition>>;
@@ -241,13 +242,14 @@ export class CardEngine implements CardEnginePort {
   private readonly hookCooldowns = new Map<string, number>();
   /** 同一 tick 内钩子判定/累计次数配额（防止单发 AOE 命中数十怪连掷骰子或单发叠满层） */
   private readonly hookTickCounts = new Map<string, { tick: number; count: number }>();
-  /** 同 tick 内部冲刺溢出燃尽去重记录（防止 CombatSim 二次转发 card_burned_out 双计红莲层数） */
+  /** 同 tick 内部冲刺溢出燃尽去重计数表（按 cardId 引用计数，防小牌库同 tick 循环燃尽同一张牌时双计或漏计） */
   private lastInternalBurnTick = -1;
-  private readonly internalBurnedCardIds = new Set<string>();
+  private readonly internalBurnedCardCounts = new Map<string, number>();
 
   constructor(options: CardEngineOptions) {
     const initialDeck = options.deck ?? createInitialDeck();
     this.state = createDeckState(initialDeck, options.rng, options.config);
+    this.baseMaxHandSize = this.state.maxHandSize;
     this.baseCastCooldown = this.state.castCooldownDuration;
     this.defaultOpeningDrawCount = Math.max(0, Math.floor(options.openingDrawCount ?? 0));
     this.currentWalkerId = options.walkerId ?? 'lantern_bearer';
@@ -317,6 +319,17 @@ export class CardEngine implements CardEnginePort {
       this.wickCatalog,
       this.baseCastCooldown,
     );
+    const effectiveHandLimit = Math.max(1, this.baseMaxHandSize + this.passiveMods.maxHandSizeDelta);
+    if (
+      this.state.maxHandSize !== effectiveHandLimit ||
+      this.state.castCooldownDuration !== this.passiveMods.effectiveCastCooldown
+    ) {
+      this.state = {
+        ...this.state,
+        maxHandSize: effectiveHandLimit,
+        castCooldownDuration: this.passiveMods.effectiveCastCooldown,
+      };
+    }
     return this.passiveMods;
   }
 
@@ -345,11 +358,16 @@ export class CardEngine implements CardEnginePort {
     ];
     const deckToShuffle = survivingDeck.length > 0 ? survivingDeck : this.state.masterDeck;
 
-    const maxHandSize = options?.handLimit ?? options?.config?.maxHandSize ?? this.state.maxHandSize;
+    const baseLimit = Math.max(
+      1,
+      Math.floor(options?.handLimit ?? options?.config?.maxHandSize ?? this.baseMaxHandSize),
+    );
+    this.baseMaxHandSize = baseLimit;
+    const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
     this.state = createDeckState(deckToShuffle, rng, {
-      maxHandSize,
+      maxHandSize: effectiveLimit,
       drawInterval: options?.config?.drawInterval ?? this.state.drawInterval,
-      castCooldown: options?.config?.castCooldown ?? this.baseCastCooldown,
+      castCooldown: options?.config?.castCooldown ?? this.passiveMods.effectiveCastCooldown,
     });
 
     this.currentNight = safeNight;
@@ -360,26 +378,38 @@ export class CardEngine implements CardEnginePort {
     this.hookCooldowns.clear();
     this.hookTickCounts.clear();
     this.lastInternalBurnTick = -1;
-    this.internalBurnedCardIds.clear();
+    this.internalBurnedCardCounts.clear();
 
-    const effectiveLimit = Math.max(1, maxHandSize + this.passiveMods.maxHandSizeDelta);
     const openingDrawCount = Math.max(
       0,
       Math.floor(options?.openingDrawCount ?? this.defaultOpeningDrawCount),
     );
     const drawn: Card[] = [];
 
-    // N3：支持可选开局起手摸牌（如 4 张，遵循无面伶影牌权重 ×2）
-    if (openingDrawCount > 0) {
+    // 寒江客在手牌上限被压缩（effectiveLimit < openingDrawCount + 2）时预留 2 个霜牌位，
+    // 正常上限 >= 7 时与既有 5 + 2 摸牌序及 RNG 流 100% 一致
+    const regularOpeningCount =
+      walkerId === 'frost_wanderer' && openingDrawCount + 2 > effectiveLimit
+        ? Math.min(openingDrawCount, Math.max(0, effectiveLimit - 2))
+        : openingDrawCount;
+
+    // N3：支持可选开局起手摸牌（如 5 张，遵循无面伶影牌权重 ×2）
+    if (regularOpeningCount > 0) {
       const drawWeights = resolveWalkerDrawWeights(walkerId);
-      const opening = drawCardsPure(this.state, openingDrawCount, rng, effectiveLimit, drawWeights);
+      const opening = drawCardsPure(
+        this.state,
+        regularOpeningCount,
+        rng,
+        effectiveLimit,
+        drawWeights,
+      );
       this.state = opening.state;
       drawn.push(...opening.drawnCards);
     }
 
     // 寒江客：每夜开局手里额外获得 2 张霜牌
     if (walkerId === 'frost_wanderer') {
-      const frostDraw = drawSpecificElementCards(this.state, 'frost', 2, effectiveLimit);
+      const frostDraw = drawSpecificElementCards(this.state, 'frost', 2, effectiveLimit, rng);
       this.state = frostDraw.state;
       drawn.push(...frostDraw.drawnCards);
     }
@@ -413,10 +443,13 @@ export class CardEngine implements CardEnginePort {
       const deck = nightOrDeck as readonly Card[];
       const rng = walkerIdOrRng as Rng;
       const config = rngOrConfig as DeckConfig | undefined;
+      const baseLimit = Math.max(1, Math.floor(config?.maxHandSize ?? this.baseMaxHandSize));
+      this.baseMaxHandSize = baseLimit;
+      const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
       this.state = createDeckState(deck, rng, {
-        maxHandSize: config?.maxHandSize ?? this.state.maxHandSize,
+        maxHandSize: effectiveLimit,
         drawInterval: config?.drawInterval ?? this.state.drawInterval,
-        castCooldown: config?.castCooldown ?? this.baseCastCooldown,
+        castCooldown: config?.castCooldown ?? this.passiveMods.effectiveCastCooldown,
       });
       this.dashesRecently = 0;
       this.thunderChainsContext = 0;
@@ -424,7 +457,7 @@ export class CardEngine implements CardEnginePort {
       this.hookCooldowns.clear();
       this.hookTickCounts.clear();
       this.lastInternalBurnTick = -1;
-      this.internalBurnedCardIds.clear();
+      this.internalBurnedCardCounts.clear();
       return { drawn: [] };
     }
 
@@ -480,8 +513,10 @@ export class CardEngine implements CardEnginePort {
       }
     }
 
+    const safeBaseLimit = Math.max(1, Math.floor(handLimit));
+    this.baseMaxHandSize = safeBaseLimit;
     const effectiveDrawSpeed = drawSpeed / this.passiveMods.drawIntervalMult;
-    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
     const res = stepDeckTimers(
@@ -512,7 +547,9 @@ export class CardEngine implements CardEnginePort {
     handLimit: number,
     rng: Rng,
   ): { drawn: Card[]; burnedOut: Card[] } {
-    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const safeBaseLimit = Math.max(1, Math.floor(handLimit));
+    this.baseMaxHandSize = safeBaseLimit;
+    const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
     const res = drawCardsPure(this.state, count, rng, effectiveHandLimit, drawWeights);
     this.state = res.state;
@@ -533,12 +570,14 @@ export class CardEngine implements CardEnginePort {
     rng: Rng,
     wicks?: readonly WickState[],
   ): CardCombatEventReaction {
+    const safeBaseLimit = Math.max(1, Math.floor(handLimit));
+    this.baseMaxHandSize = safeBaseLimit;
     const activeWicks = wicks ?? this.equippedWicks;
     if (wicks !== undefined) {
       this.setEquippedWicks(wicks);
     }
 
-    const effectiveHandLimit = Math.max(1, handLimit + this.passiveMods.maxHandSizeDelta);
+    const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
     const nextWicks: WickState[] = activeWicks.map((w) => ({ ...w }));
@@ -594,11 +633,14 @@ export class CardEngine implements CardEnginePort {
                 wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
                 if (newlyBurned.length > 0) {
                   if (event.tick !== this.lastInternalBurnTick) {
-                    this.internalBurnedCardIds.clear();
+                    this.internalBurnedCardCounts.clear();
                     this.lastInternalBurnTick = event.tick;
                   }
                   for (const burnedCard of newlyBurned) {
-                    this.internalBurnedCardIds.add(burnedCard.id);
+                    this.internalBurnedCardCounts.set(
+                      burnedCard.id,
+                      (this.internalBurnedCardCounts.get(burnedCard.id) ?? 0) + 1,
+                    );
                   }
                   triggerBurnHooks(newlyBurned.length);
                 }
@@ -788,9 +830,17 @@ export class CardEngine implements CardEnginePort {
       }
 
       case 'card_burned_out': {
-        // P1：若该燃尽牌已于同 tick 在 player_dashed 内部结算过，自动去重，避免 CombatSim 二次转发双计红莲层数
-        if (event.tick === this.lastInternalBurnTick && this.internalBurnedCardIds.delete(event.card.id)) {
-          break;
+        // P1：若该燃尽牌已于同 tick 在 player_dashed 内部结算过，按引用计数精确扣减，避免双计或漏计红莲层数
+        if (event.tick === this.lastInternalBurnTick) {
+          const remaining = this.internalBurnedCardCounts.get(event.card.id) ?? 0;
+          if (remaining > 0) {
+            if (remaining === 1) {
+              this.internalBurnedCardCounts.delete(event.card.id);
+            } else {
+              this.internalBurnedCardCounts.set(event.card.id, remaining - 1);
+            }
+            break;
+          }
         }
         triggerBurnHooks(1);
         break;
@@ -1042,7 +1092,7 @@ export class CardEngine implements CardEnginePort {
     );
     const effectiveMaxHandSize = Math.max(
       1,
-      this.state.maxHandSize + localPassiveMods.maxHandSizeDelta,
+      this.baseMaxHandSize + localPassiveMods.maxHandSizeDelta,
     );
 
     return scoreHand(evaluation, {

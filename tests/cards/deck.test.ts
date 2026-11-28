@@ -11,6 +11,7 @@ import {
   DEFAULT_DRAW_INTERVAL,
   DEFAULT_MAX_HAND_SIZE,
   drawCards,
+  drawSpecificElementCards,
   duplicateCardInDeck,
   dyeCardElement,
   getActiveDeckSize,
@@ -27,6 +28,7 @@ import type {
   CardCastContext,
   CardEnginePort,
   ManualLevelMap,
+  Rng,
   WickDefinition,
   WickState,
 } from '../../src/sim/cards';
@@ -1004,5 +1006,533 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(preview!.steps.some((s) => s.sourceId === 'wick_blood_lantern' && s.multDelta === 10)).toBe(true);
     expect(cast!.finalMult).toBe(preview!.finalMult);
     expect(cast!.finalScore).toBe(preview!.finalScore);
+  });
+});
+
+describe('牌面状态机边界情况 — 洗牌、弃牌、燃尽与跨夜守恒时序', () => {
+  function assertPartitionInvariant(state: ReturnType<typeof createDeckState>): void {
+    const allPiles = [
+      ...state.drawPile,
+      ...state.hand,
+      ...state.discardPile,
+      ...state.destroyedPile,
+    ];
+    const allIds = allPiles.map((c) => c.id);
+    expect(new Set(allIds).size).toBe(allIds.length);
+    const masterIds = new Set(state.masterDeck.map((c) => c.id));
+    expect(allIds.length).toBe(masterIds.size);
+    for (const id of allIds) {
+      expect(masterIds.has(id)).toBe(true);
+    }
+  }
+
+  it('洗牌 × 满手燃尽时序：先重洗弃牌堆抽新牌，再燃尽最旧手牌进弃牌堆（绝不回抽刚燃尽之牌）', () => {
+    const cards: Card[] = [
+      { id: 'h0', element: 'ember', rank: 1, seal: 'ink_seal' },
+      { id: 'h1', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'h2', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'h3', element: 'shadow', rank: 4, seal: 'none' },
+      { id: 'd1', element: 'ember', rank: 9, seal: 'none' },
+    ];
+    const base = createDeckState(cards, new SeededRng('burn-reshuffle-order'), { maxHandSize: 4 });
+    // 构造精确边界：抽牌堆空、手牌已满 [h0..h3]、弃牌堆仅有 [d1]
+    const edgeState = {
+      ...base,
+      drawPile: [],
+      hand: [cards[0]!, cards[1]!, cards[2]!, cards[3]!],
+      discardPile: [cards[4]!],
+    };
+    assertPartitionInvariant(edgeState);
+
+    // 多次不同种子验证：摸 1 张时，必先洗弃牌堆抽出 d1，再将 h0 燃尽入弃牌堆；绝不能把 h0 洗回再抽到自己
+    for (let seed = 1; seed <= 20; seed++) {
+      const res = drawCards(edgeState, 1, new SeededRng(`order-${seed}`));
+      expect(res.reshuffled).toBe(true);
+      expect(res.state.reshuffleCount).toBe(1);
+      expect(res.drawnCards.map((c) => c.id)).toEqual(['d1']);
+      expect(res.burnedCards.map((b) => b.card.id)).toEqual(['h0']);
+      expect(res.burnedCards[0]!.inkSealEffect?.reason).toBe('overflow_burn');
+      expect(res.burnedCards[0]!.inkSealEffect?.drawCards).toBe(0);
+      expect(res.state.hand.map((c) => c.id)).toEqual(['h1', 'h2', 'h3', 'd1']);
+      expect(res.state.discardPile.map((c) => c.id)).toEqual(['h0']);
+      expect(res.state.drawPile).toHaveLength(0);
+      assertPartitionInvariant(res.state);
+    }
+  });
+
+  it('手牌上限收缩时 drawCards 按 FIFO 燃尽多余最旧牌确保 hand.length <= maxHandSize，且空堆不误燃', () => {
+    const cards: Card[] = Array.from({ length: 8 }, (_, idx) => ({
+      id: `c_${idx}`,
+      element: ELEMENTS[idx % 4]!,
+      rank: (idx % 10) + 1,
+      seal: 'none',
+    }));
+    const s0 = createDeckState(cards, new SeededRng('shrink-limit'), { maxHandSize: 6 });
+    const ordered = {
+      ...s0,
+      drawPile: [cards[6]!, cards[7]!],
+      hand: cards.slice(0, 6),
+      discardPile: [],
+    };
+    assertPartitionInvariant(ordered);
+
+    // 上限由 6 缩至 4，再摸 1 张 -> FIFO 依次燃尽 c_0, c_1, c_2 进弃牌堆，c_6 入手，最终手牌严格为 4 张
+    const shrunk = drawCards(ordered, 1, new SeededRng('shrink-draw'), 4);
+    expect(shrunk.drawnCards.map((c) => c.id)).toEqual(['c_6']);
+    expect(shrunk.burnedCards.map((b) => b.card.id)).toEqual(['c_0', 'c_1', 'c_2']);
+    expect(shrunk.state.burnedCountThisNight).toBe(3);
+    expect(shrunk.state.hand.map((c) => c.id)).toEqual(['c_3', 'c_4', 'c_5', 'c_6']);
+    expect(shrunk.state.discardPile.map((c) => c.id)).toEqual(['c_0', 'c_1', 'c_2']);
+    expect(shrunk.state.maxHandSize).toBe(4);
+    assertPartitionInvariant(shrunk.state);
+
+    // 若抽牌堆与弃牌堆都空，即便当前手牌超出新上限也不触发摸牌与误燃
+    const emptyPiles = {
+      ...s0,
+      drawPile: [],
+      hand: cards.slice(0, 6),
+      discardPile: [],
+      destroyedPile: cards.slice(6),
+    };
+    const noBurn = drawCards(emptyPiles, 2, new SeededRng('shrink-empty'), 4);
+    expect(noBurn.drawnCards).toHaveLength(0);
+    expect(noBurn.burnedCards).toHaveLength(0);
+    expect(noBurn.state.hand).toHaveLength(6);
+    assertPartitionInvariant(noBurn.state);
+  });
+
+  it('commitCast + 双墨封伴随弃置补摸时序：先消耗残余抽牌堆，耗尽后才重洗弃牌堆，且碎裂琉璃跨夜永不复活', () => {
+    const cards: Card[] = [
+      { id: 'p7a', element: 'ember', rank: 7, seal: 'glaze' },
+      { id: 'p7b', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'ink_a', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      { id: 'ink_b', element: 'thunder', rank: 3, seal: 'ink_seal' },
+      { id: 'hold_1', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'rem_draw', element: 'frost', rank: 10, seal: 'none' },
+      { id: 'old_disc', element: 'thunder', rank: 5, seal: 'none' },
+    ];
+    const base = createDeckState(cards, new SeededRng('cast-discard-timing'), { maxHandSize: 8 });
+    const state = {
+      ...base,
+      drawPile: [cards[5]!], // 抽牌堆仅剩 1 张 rem_draw
+      hand: [cards[0]!, cards[1]!, cards[2]!, cards[3]!, cards[4]!],
+      discardPile: [cards[6]!], // 弃牌堆已有 1 张 old_disc
+    };
+    assertPartitionInvariant(state);
+
+    // 打出 [p7a(碎裂), p7b, ink_a, ink_b]：p7a 入 destroyedPile，其余按打出顺序进 discardPile 末尾
+    const castRes = commitCast(
+      state,
+      ['p7a', 'p7b', 'ink_a', 'ink_b'],
+      ['p7a', 'p7a'], // 重复 ID 传入也能安全去重
+      [],
+    );
+    expect(castRes.state.destroyedPile.map((c) => c.id)).toEqual(['p7a']);
+    expect(castRes.state.discardPile.map((c) => c.id)).toEqual(['old_disc', 'p7b', 'ink_a', 'ink_b']);
+    expect(castRes.state.hand.map((c) => c.id)).toEqual(['hold_1']);
+    assertPartitionInvariant(castRes.state);
+
+    // 紧接着按双墨封 bonusDrawCount = 2 追摸：
+    // 第 1 张必先取走抽牌堆剩余的 rem_draw（不提前洗牌）；第 2 张才触发重洗弃牌堆且绝不摸到碎裂的 p7a
+    const followDraw = drawCards(castRes.state, 2, new SeededRng('follow-2'));
+    expect(followDraw.drawnCards).toHaveLength(2);
+    expect(followDraw.drawnCards[0]!.id).toBe('rem_draw');
+    expect(['old_disc', 'p7b', 'ink_a', 'ink_b']).toContain(followDraw.drawnCards[1]!.id);
+    expect(followDraw.drawnCards.some((c) => c.id === 'p7a')).toBe(false);
+    expect(followDraw.reshuffled).toBe(true);
+    expect(followDraw.state.reshuffleCount).toBe(1);
+    assertPartitionInvariant(followDraw.state);
+
+    // 在 CardEngine 中验证碎裂牌跨夜 startNight()（无外部 deck 参数）永不复活
+    const engRng = new SeededRng('shatter-persist');
+    const engine = createCardEngine({ deck: cards, rng: engRng, wickCatalog: WICKS_BY_ID });
+    engine.drawCards(7, 8, engRng);
+    // 找一张 glaze 牌反复用可控低值 RNG 确保碎裂（总牌数 7 > 5 可碎裂）
+    const glazeIdx = engine.getHand().findIndex((c) => c.seal === 'glaze');
+    const forceShatterRng: Rng = {
+      next: () => 0.01,
+      nextInt: (min: number) => min,
+      nextFloat: (min: number) => min,
+      chance: () => true,
+      pick: <T>(items: readonly T[]) => items[0]!,
+      shuffle: <T>(items: T[]) => items,
+      getState: () => 0,
+      setState: () => {},
+    };
+    const shatteredCast = engine.cast(
+      [glazeIdx],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'lantern_bearer',
+        wicks: [],
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      forceShatterRng,
+    );
+    expect(shatteredCast!.shatteredCardIds).toEqual(['p7a']);
+    expect(engine.getDestroyedPile().map((c) => c.id)).toEqual(['p7a']);
+
+    // 进入第 2 夜（不传 options.deck）：存活牌组严格剩 6 张，p7a 永不复活
+    engine.startNight(2, 'lantern_bearer', engRng, { openingDrawCount: 5 });
+    const night2State = engine.getState();
+    expect(getActiveDeckSize(night2State)).toBe(6);
+    expect(night2State.masterDeck.some((c) => c.id === 'p7a')).toBe(false);
+    assertPartitionInvariant(night2State);
+  });
+
+  it('CardEngine baseMaxHandSize 防双算与跨夜漂移：装玄冰魄 (+1) 历经 tick/preview/cast/5次startNight 恒为 9', () => {
+    const rng = new SeededRng('no-handlimit-drift');
+    const engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
+    const rimeWicks: WickState[] = [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }];
+    engine.setEquippedWicks(rimeWicks);
+    expect(engine.getState().maxHandSize).toBe(9);
+
+    // 连续 5 次 3 参 startNight（不传 options.handLimit）+ tick + preview + cast：maxHandSize 必须恒为 9，绝不漂移成 10/11/12/13/14
+    for (let night = 1; night <= 5; night++) {
+      engine.startNight(night, 'lantern_bearer', rng, { openingDrawCount: 5 });
+      expect(engine.getState().maxHandSize).toBe(9);
+
+      engine.tick(0.5, 1.0, 8, rng);
+      expect(engine.getState().maxHandSize).toBe(9);
+
+      // 摸满 9 张：最后 1 张绝不提前燃尽；第 10 张才精确燃尽 1 张
+      const fill = engine.drawCards(4, 8, rng);
+      expect(engine.getHand()).toHaveLength(9);
+      expect(fill.burnedOut).toHaveLength(0);
+
+      const overflow = engine.drawCards(1, 8, rng);
+      expect(engine.getHand()).toHaveLength(9);
+      expect(overflow.burnedOut).toHaveLength(1);
+
+      // 即使当前手牌已满 9 张，打出 1 对 + 1 墨封（剩 6 张 held），或剩 8 张 held 时：
+      // preview/cast 计算 effectiveMaxHandSize 必须是 9 而非 10！
+      const prev = engine.preview([0], {
+        night,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'lantern_bearer',
+        wicks: rimeWicks,
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      });
+      expect(prev).not.toBeNull();
+      expect(engine.getState().maxHandSize).toBe(9);
+    }
+
+    // 卸下玄冰魄后立刻还原为 8
+    engine.setEquippedWicks([]);
+    expect(engine.getState().maxHandSize).toBe(8);
+
+    // 真实回归断言：装备玄冰魄（base=4 + 1 = 5）后，若 heldCards.length === 5 且打出对子 + 伴随墨封，
+    // preview() 与 cast() 均按 effectiveMaxHandSize = 5 计算（bonusDrawCount === 0），绝不双算成 6 错给 1！
+    const doubleAddDeck: Card[] = [
+      { id: 'da_p1', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'da_p2', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'da_ink', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      { id: 'da_h1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'da_h2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'da_h3', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'da_h4', element: 'shadow', rank: 4, seal: 'none' },
+      { id: 'da_h5', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'da_extra', element: 'frost', rank: 9, seal: 'none' },
+    ];
+    const daRng = new SeededRng('no-double-add-preview-cast');
+    const daEng = createCardEngine({
+      deck: doubleAddDeck,
+      rng: daRng,
+      config: { maxHandSize: 4 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    daEng.setEquippedWicks(rimeWicks);
+    expect(daEng.getState().maxHandSize).toBe(5);
+    // 先借较大 handLimit 摸 8 张，再以 0 张摸牌把 base 回调至 4（effective=5，手牌保留 8 张以便打 3 剩 5）
+    daEng.drawCards(8, 8, daRng);
+    daEng.drawCards(0, 4, daRng);
+    expect(daEng.getState().maxHandSize).toBe(5);
+    const daHand = daEng.getHand();
+    const idxP1 = daHand.findIndex((c) => c.id === 'da_p1');
+    const idxP2 = daHand.findIndex((c) => c.id === 'da_p2');
+    const idxInk = daHand.findIndex((c) => c.id === 'da_ink');
+    const daCtx: CardCastContext = {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 0,
+      walkerId: 'lantern_bearer',
+      wicks: rimeWicks,
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+    };
+    const daPreview = daEng.preview([idxP1, idxP2, idxInk], daCtx);
+    expect(daPreview).not.toBeNull();
+    expect(daPreview!.bonusDrawCount).toBe(0);
+    const daCast = daEng.cast([idxP1, idxP2, idxInk], daCtx, daRng);
+    expect(daCast).not.toBeNull();
+    expect(daCast!.bonusDrawCount).toBe(0);
+
+    // 验证 setEquippedWicks 与 startNight 同步 state.castCooldownDuration（如泼墨全收 +0.25s -> 1.25s）
+    const cdWicks: WickState[] = [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }];
+    engine.setEquippedWicks(cdWicks);
+    expect(engine.getState().castCooldownDuration).toBeCloseTo(1.25, 4);
+    expect(engine.getState().castCooldownDuration).toBe(
+      engine.getPassiveRuleModifiers().effectiveCastCooldown,
+    );
+    engine.startNight(6, 'lantern_bearer', rng, { openingDrawCount: 5 });
+    expect(engine.getState().castCooldownDuration).toBeCloseTo(1.25, 4);
+    engine.setEquippedWicks([]);
+    expect(engine.getState().castCooldownDuration).toBeCloseTo(1.0, 4);
+  });
+
+  it('边界防御：重复牌 ID 拒绝初始化、Infinity/溢出权重防呆退回牌顶、drawSpecificElementCards 空抽牌堆重洗、寒江客低上限预留 2 霜', () => {
+    const dupDeck: Card[] = [
+      { id: 'dup_1', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'dup_1', element: 'frost', rank: 6, seal: 'none' },
+    ];
+    expect(() => createDeckState(dupDeck, new SeededRng('dup'))).toThrow(/duplicate card id/i);
+
+    // Infinity 与 totalWeight 溢出防呆：含 shadow 与 ember 的牌组下必须安全回退牌顶 shift() 顺序且不消耗 rng
+    const mixedForInf: Card[] = [
+      { id: 'w_e1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'w_s2', element: 'shadow', rank: 2, seal: 'none' },
+      { id: 'w_f3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'w_t4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'w_s5', element: 'shadow', rank: 5, seal: 'none' },
+      { id: 'w_e6', element: 'ember', rank: 6, seal: 'none' },
+    ];
+    const sInf = createDeckState(mixedForInf, new SeededRng('inf-weight'));
+    const expectedTop3 = sInf.drawPile.slice(0, 3).map((c) => c.id);
+
+    const rngInf = new SeededRng('inf-draw');
+    const rngInfStateBefore = rngInf.getState();
+    const dInf = drawCards(sInf, 3, rngInf, 8, {
+      shadow: Number.POSITIVE_INFINITY,
+      ember: Number.NaN,
+    });
+    expect(dInf.drawnCards.map((c) => c.id)).toEqual(expectedTop3);
+    expect(rngInf.getState()).toBe(rngInfStateBefore);
+    assertPartitionInvariant(dInf.state);
+
+    const rngOverflow = new SeededRng('overflow-weight-draw');
+    const rngOverflowBefore = rngOverflow.getState();
+    const dOverflow = drawCards(sInf, 3, rngOverflow, 8, {
+      ember: 1e308,
+      shadow: 1e308,
+    });
+    expect(dOverflow.drawnCards.map((c) => c.id)).toEqual(expectedTop3);
+    expect(rngOverflow.getState()).toBe(rngOverflowBefore);
+    assertPartitionInvariant(dOverflow.state);
+
+    // drawSpecificElementCards：抽牌堆空、弃牌堆有霜牌且传入 rng 时自动重洗并抽出霜牌
+    const mix: Card[] = [
+      { id: 'e1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'f2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'f3', element: 'frost', rank: 3, seal: 'none' },
+    ];
+    const emptyDrawState = {
+      ...createDeckState(mix, new SeededRng('spec-1'), { maxHandSize: 4 }),
+      drawPile: [],
+      hand: [mix[0]!],
+      discardPile: [mix[1]!, mix[2]!],
+    };
+    const specRes = drawSpecificElementCards(
+      emptyDrawState,
+      'frost',
+      2,
+      4,
+      new SeededRng('spec-reshuffle'),
+    );
+    expect(specRes.reshuffled).toBe(true);
+    expect(specRes.state.reshuffleCount).toBe(1);
+    expect(specRes.drawnCards).toHaveLength(2);
+    expect(specRes.drawnCards.every((c) => c.element === 'frost')).toBe(true);
+    assertPartitionInvariant(specRes.state);
+
+    // 寒江客在手牌上限被压缩到 5 时（openingDrawCount = 5），仍能保底获得 2 张霜牌且 0 燃尽
+    const frostRng = new SeededRng('frost-low-limit');
+    const frostEngine = createCardEngine({ rng: frostRng, wickCatalog: WICKS_BY_ID });
+    const startRes = frostEngine.startNight(1, 'frost_wanderer', frostRng, {
+      handLimit: 5,
+      openingDrawCount: 5,
+    });
+    expect(startRes.drawn).toHaveLength(5);
+    expect(frostEngine.getHand()).toHaveLength(5);
+    expect(frostEngine.getState().burnedCountThisNight).toBe(0);
+    expect(frostEngine.getHand().filter((c) => c.element === 'frost').length).toBeGreaterThanOrEqual(2);
+    assertPartitionInvariant(frostEngine.getState());
+  });
+
+  it('小牌库同 tick 循环燃尽去重引用计数 + 200 步高密度随机状态机模糊测试（全步分区守恒 & 100% 确定性）', () => {
+    // 1. 引用计数去重：2 张牌 + maxHandSize: 1 + 冲刺抽 3 张，必在同一 tick 内将同一张卡 ID 燃尽 2 次（[A, B, A]）；
+    // 逐次转发这 3 条 card_burned_out 均必须去重（旧 Set 会在第 2 次 A 处误加至 4），再补发第 4 次外部真燃尽才升至 4
+    const tiny2: Card[] = [
+      { id: 't0', element: 'ember', rank: 1, seal: 'none' },
+      { id: 't1', element: 'frost', rank: 2, seal: 'none' },
+    ];
+    const dash3Catalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      w_dash_draw_3: {
+        id: 'w_dash_draw_3',
+        name: '急步灯',
+        sect: 'shadow',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 25,
+        shortEffect: '冲刺摸 3 张牌',
+        description: '',
+        flavor: '',
+        eventHooks: [{ event: 'on_dash', effect: 'draw_cards', params: { count: 3 } }],
+      },
+    };
+    const dedupRng = new SeededRng('refcount-dedup');
+    const dedupEng = createCardEngine({
+      deck: tiny2,
+      rng: dedupRng,
+      config: { maxHandSize: 1 },
+      wickCatalog: dash3Catalog,
+    });
+    dedupEng.setEquippedWicks([
+      { id: 'w_dash_draw_3', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ]);
+    dedupEng.drawCards(1, 1, dedupRng);
+    const dashBurn = dedupEng.onCombatEvent(
+      { type: 'player_dashed', tick: 77, x: 0, y: 0, dirX: 1, dirY: 0 },
+      1,
+      dedupRng,
+    );
+    expect(dashBurn.burnedOut).toHaveLength(3);
+    // 验证确实出现了同一张 card.id 在同 tick 被燃尽 2 次（[A, B, A]）
+    expect(dashBurn.burnedOut[0]!.id).toBe(dashBurn.burnedOut[2]!.id);
+    expect(dashBurn.burnedOut[0]!.id).not.toBe(dashBurn.burnedOut[1]!.id);
+    expect(dashBurn.updatedWickStacks[1]!.stacks).toBe(3);
+    // 逐次转发全部 3 条已结算燃尽事件：必须精确去重，红莲层数恒为 3（旧 Set 会错算成 4）
+    for (const bc of dashBurn.burnedOut) {
+      const dup = dedupEng.onCombatEvent(
+        { type: 'card_burned_out', tick: 77, card: bc },
+        1,
+        dedupRng,
+      );
+      expect(dup.updatedWickStacks[1]!.stacks).toBe(3);
+    }
+    // 同一 tick 再来一次外部真实燃尽（即使 card.id 与 A 相同）：引用计数已清零，正常 +1 变成 4！
+    const extraRealBurn = dedupEng.onCombatEvent(
+      { type: 'card_burned_out', tick: 77, card: dashBurn.burnedOut[0]! },
+      1,
+      dedupRng,
+    );
+    expect(extraRealBurn.updatedWickStacks[1]!.stacks).toBe(4);
+
+    // 2. 200 步高密度随机状态机模糊测试（两次同种子完全确定性一致）
+    const runFuzz = (seed: string): string => {
+      const rng = new SeededRng(seed);
+      const fuzzDeck: Card[] = [
+        { id: 'f0', element: 'ember', rank: 2, seal: 'ink_seal' },
+        { id: 'f1', element: 'frost', rank: 2, seal: 'glaze' },
+        { id: 'f2', element: 'shadow', rank: 5, seal: 'none' },
+        { id: 'f3', element: 'shadow', rank: 5, seal: 'cinnabar' },
+        { id: 'f4', element: 'thunder', rank: 7, seal: 'gold_wax' },
+        { id: 'f5', element: 'ember', rank: 8, seal: 'glaze' },
+        { id: 'f6', element: 'frost', rank: 9, seal: 'ink_seal' },
+        { id: 'f7', element: 'shadow', rank: 10, seal: 'none' },
+        { id: 'f8', element: 'thunder', rank: 4, seal: 'none' },
+      ];
+      const engine = createCardEngine({
+        deck: fuzzDeck,
+        rng,
+        config: { maxHandSize: 5 },
+        walkerId: 'faceless_actor',
+        openingDrawCount: 4,
+        wickCatalog: WICKS_BY_ID,
+      });
+      const wicks: WickState[] = [
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+      ];
+      engine.setEquippedWicks(wicks);
+      engine.startNight(1, 'faceless_actor', rng, { handLimit: 5, openingDrawCount: 4 });
+      assertPartitionInvariant(engine.getState());
+
+      let night = 1;
+      for (let step = 1; step <= 200; step++) {
+        const action = rng.nextInt(0, 5);
+        const handLimit = step % 37 === 0 ? 4 : 5;
+        if (action === 0) {
+          engine.tick(0.6, 1.5, handLimit, rng);
+        } else if (action === 1) {
+          engine.drawCards(rng.nextInt(1, 3), handLimit, rng);
+        } else if (action === 2) {
+          const hand = engine.getHand();
+          if (hand.length > 0 && engine.getCastCooldownRemaining() === 0) {
+            const k = Math.min(hand.length, rng.nextInt(1, 4));
+            const indices = Array.from({ length: k }, (_, idx) => idx);
+            const bd = engine.cast(
+              indices,
+              {
+                night,
+                inkDrops: 50,
+                killsThisRun: step,
+                walkerId: 'faceless_actor',
+                wicks: engine.getEquippedWicks(),
+                manualLevels: createBaseLevels(),
+                frozenTargetCount: 1,
+              },
+              rng,
+            );
+            if (bd && bd.bonusDrawCount > 0) {
+              engine.drawCards(bd.bonusDrawCount, handLimit, rng);
+            }
+          }
+        } else if (action === 3) {
+          engine.onCombatEvent(
+            { type: 'player_dashed', tick: step, x: 0, y: 0, dirX: 1, dirY: 0 },
+            handLimit,
+            rng,
+          );
+        } else if (action === 4) {
+          engine.onCombatEvent(
+            {
+              type: 'damage_dealt',
+              tick: step,
+              enemyId: 1,
+              x: 0,
+              y: 0,
+              amount: 100,
+              crit: true,
+              element: 'shadow',
+              isSpell: true,
+            },
+            handLimit,
+            rng,
+          );
+        } else if (step % 45 === 0) {
+          night += 1;
+          engine.startNight(night, 'faceless_actor', rng, { handLimit, openingDrawCount: 4 });
+        }
+
+        const st = engine.getState();
+        assertPartitionInvariant(st);
+        expect(st.hand.length).toBeLessThanOrEqual(st.maxHandSize);
+        expect(getActiveDeckSize(st)).toBeGreaterThanOrEqual(5);
+      }
+
+      const finalSt = engine.getState();
+      return JSON.stringify({
+        draw: finalSt.drawPile.map((c) => c.id),
+        hand: finalSt.hand.map((c) => c.id),
+        discard: finalSt.discardPile.map((c) => c.id),
+        destroyed: finalSt.destroyedPile.map((c) => c.id),
+        reshuffleCount: finalSt.reshuffleCount,
+        burned: finalSt.burnedCountThisNight,
+        wicks: engine.getEquippedWicks(),
+      });
+    };
+
+    const runA = runFuzz('state-machine-fuzz-200');
+    const runB = runFuzz('state-machine-fuzz-200');
+    expect(runA).toBe(runB);
   });
 });

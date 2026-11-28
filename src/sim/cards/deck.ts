@@ -114,6 +114,15 @@ export function createDeckState(
     );
   }
 
+  const seenIds = new Set<string>();
+  for (let i = 0; i < deck.length; i++) {
+    const id = deck[i]!.id;
+    if (seenIds.has(id)) {
+      throw new Error(`createDeckState: duplicate card id "${id}" in deck`);
+    }
+    seenIds.add(id);
+  }
+
   const masterCopy = deck.slice();
   const shuffledDrawPile = shuffleCards(masterCopy, rng);
 
@@ -153,21 +162,21 @@ function pickNextFromDrawPile(
   let totalWeight = 0;
   for (let i = 0; i < drawPile.length; i++) {
     const w = drawWeightByElement[drawPile[i]!.element];
-    const effective = w !== undefined && w > 0 ? w : 1;
+    const effective = w !== undefined && Number.isFinite(w) && w > 0 ? w : 1;
     if (effective !== 1) {
       hasCustomWeight = true;
     }
     totalWeight += effective;
   }
 
-  if (!hasCustomWeight || totalWeight <= 0) {
+  if (!hasCustomWeight || !Number.isFinite(totalWeight) || totalWeight <= 0) {
     return drawPile.shift()!;
   }
 
   let roll = rng.next() * totalWeight;
   for (let i = 0; i < drawPile.length; i++) {
     const w = drawWeightByElement[drawPile[i]!.element];
-    const effective = w !== undefined && w > 0 ? w : 1;
+    const effective = w !== undefined && Number.isFinite(w) && w > 0 ? w : 1;
     roll -= effective;
     if (roll <= 0) {
       return drawPile.splice(i, 1)[0]!;
@@ -233,7 +242,10 @@ export function drawCards(
 
     const nextCard = pickNextFromDrawPile(drawPile, rng, drawWeightByElement);
 
-    if (hand.length >= effectiveMaxHandSize) {
+    // 严格在重洗并抽出 nextCard 之后再执行满手 FIFO 燃尽：
+    // 1) 刚燃尽进弃牌堆的旧牌绝不会被混入同一张摸牌触发的重洗中立刻摸回；
+    // 2) 若手牌上限因卸下灯芯/道具下调而使当前手牌超过新上限，while 循环保证摸入新牌后严格 <= effectiveMaxHandSize。
+    while (hand.length >= effectiveMaxHandSize) {
       const oldest = hand.shift()!;
       discardPile.push(oldest);
       burnedCountThisNight += 1;
@@ -265,28 +277,39 @@ export function drawCards(
 
 /**
  * 从抽牌堆定向取出最多 count 张指定元素牌加入手牌（供寒江客开夜起手摸 2 张霜牌等机制使用）。
- * 仅在手牌未满时加入，绝不触发溢出燃尽。
+ * - 仅在手牌未满时加入，绝不触发溢出燃尽；
+ * - 若抽牌堆已空且传入了 rng、弃牌堆非空，则按标准牌堆规则将弃牌堆确定性洗回抽牌堆后再检索。
  */
 export function drawSpecificElementCards(
   state: DeckState,
   element: ElementType,
   count: number,
   handLimitOverride?: number,
-): { readonly state: DeckState; readonly drawnCards: readonly Card[] } {
+  rng?: Rng,
+): { readonly state: DeckState; readonly drawnCards: readonly Card[]; readonly reshuffled: boolean } {
   const effectiveMaxHandSize = Math.max(
     1,
     Math.floor(handLimitOverride ?? state.maxHandSize),
   );
   const want = Math.max(0, Math.floor(count));
   if (want === 0 || state.hand.length >= effectiveMaxHandSize) {
-    return { state, drawnCards: [] };
+    return { state, drawnCards: [], reshuffled: false };
   }
 
-  const drawPile = state.drawPile.slice();
+  let drawPile = state.drawPile.slice();
+  let discardPile = state.discardPile.slice();
+  let reshuffleCount = state.reshuffleCount;
+  let reshuffled = false;
   const hand = state.hand.slice();
   const drawnCards: Card[] = [];
 
   for (let i = 0; i < want && hand.length < effectiveMaxHandSize; i++) {
+    if (drawPile.length === 0 && discardPile.length > 0 && rng) {
+      drawPile = shuffleCards(discardPile, rng);
+      discardPile = [];
+      reshuffled = true;
+      reshuffleCount += 1;
+    }
     const idx = drawPile.findIndex((c) => c.element === element);
     if (idx === -1) {
       break;
@@ -300,10 +323,13 @@ export function drawSpecificElementCards(
     state: {
       ...state,
       drawPile,
+      discardPile,
       hand,
       maxHandSize: effectiveMaxHandSize,
+      reshuffleCount,
     },
     drawnCards,
+    reshuffled,
   };
 }
 

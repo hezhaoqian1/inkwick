@@ -2,7 +2,7 @@ import type { HandType } from '../sim/contracts';
 import type { HandBaseStats } from '../sim/cards/types';
 
 export interface HandCatalogEntry extends HandBaseStats {
-  /** 牌型终乘威能系数（散牌 1张 0.30 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.00） */
+  /** 牌型终乘威能系数（散牌 1张 0.30 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.20） */
   readonly handPowerMult: number;
   readonly name: string;
   readonly shortName: string;
@@ -15,9 +15,9 @@ export interface HandCatalogEntry extends HandBaseStats {
 /**
  * 10 种牌型基础数值与原创诀谱定义（严格对齐 `docs/BALANCE.md` 与 `src/sim/contracts.ts`）：
  * - Lv.1 基础筹码与倍率全部保持稳定；
- * - M2 诀谱成长曲线按牌型成型难度梯度拉开差距（散牌 +12/+1、对子 +14/+1、两对 +28/+3、三条 +30/+3、
+ * - M2.2 诀谱成长曲线按牌型成型难度梯度拉开差距（散牌 +12/+1、对子 +14/+1、两对 +32/+3、三条 +30/+3、
  *   同元素 +32/+3、顺子 +38/+4、葫芦 +40/+4、四条 +45/+5、同元素顺子 +55/+6、五条 +60/+7）；
- * - `handPowerMult` 牌型终乘威能阶梯（0.30 → 2.00）在乘区末尾按牌型品阶放大高阶大牌爆发。
+ * - `handPowerMult` 牌型终乘威能阶梯（0.30 → 2.20）在乘区末尾按牌型品阶放大两对及以上高阶大牌爆发，拉开动脑与乱按差距。
  */
 export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
   high_card: {
@@ -52,14 +52,14 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     handType: 'two_pair',
     baseChips: 26,
     baseMult: 3,
-    chipsPerLevel: 28,
+    chipsPerLevel: 32,
     multPerLevel: 3,
-    handPowerMult: 1.35,
+    handPowerMult: 1.48,
     name: '两对',
     shortName: '两对',
     description: '包含两组不同点数的对子，是触发双元素融合（2+2）的最低门槛。',
     manualName: '《双联诀》',
-    manualDescription: '提升「两对」等级：+28 筹码，+3 倍率。',
+    manualDescription: '提升「两对」等级：+32 筹码，+3 倍率。',
     manualPrice: 16,
   },
   three_of_a_kind: {
@@ -68,7 +68,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 3,
     chipsPerLevel: 30,
     multPerLevel: 3,
-    handPowerMult: 1.38,
+    handPowerMult: 1.5,
     name: '三条',
     shortName: '三条',
     description: '包含 3 张点数相同的符牌，单卡效率高、便于控牌留手。',
@@ -82,7 +82,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 4,
     chipsPerLevel: 32,
     multPerLevel: 3,
-    handPowerMult: 1.4,
+    handPowerMult: 1.52,
     name: '同元素',
     shortName: '同素',
     description: '5 张相同元素的符牌，天然契合纯色门派与单元素灯芯。',
@@ -96,7 +96,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 5,
     chipsPerLevel: 38,
     multPerLevel: 4,
-    handPowerMult: 1.5,
+    handPowerMult: 1.62,
     name: '顺子',
     shortName: '顺',
     description: '5 张点数连续的符牌，高眼算难度带来更丰厚的基础倍率与诀谱成长。',
@@ -110,7 +110,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 6,
     chipsPerLevel: 40,
     multPerLevel: 4,
-    handPowerMult: 1.55,
+    handPowerMult: 1.72,
     name: '葫芦',
     shortName: '葫芦',
     description: '由一组三条与一组对子构成，全 5 张成牌，双色融合（3+2）主力牌型。',
@@ -124,7 +124,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 8,
     chipsPerLevel: 45,
     multPerLevel: 5,
-    handPowerMult: 1.65,
+    handPowerMult: 1.85,
     name: '四条',
     shortName: '四条',
     description: '4 张相同点数的符牌，高基础倍率适配压缩/复制牌组爆发。',
@@ -138,7 +138,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 10,
     chipsPerLevel: 55,
     multPerLevel: 6,
-    handPowerMult: 1.8,
+    handPowerMult: 2.0,
     name: '同元素顺子',
     shortName: '同顺',
     description: '5 张同元素且点数连续的符牌，可遇不可求的清屏绝技。',
@@ -152,7 +152,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     baseMult: 12,
     chipsPerLevel: 60,
     multPerLevel: 7,
-    handPowerMult: 2.0,
+    handPowerMult: 2.2,
     name: '五条',
     shortName: '五条',
     description: '5 张相同点数的符牌（需在夜市复制或加牌达成），牌局至高绝唱。',

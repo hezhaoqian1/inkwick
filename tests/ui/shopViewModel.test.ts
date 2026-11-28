@@ -181,7 +181,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
 
     // 槽 4：属性道具带 pros/cons 速览标签
     expect(models[4]!.canBuy).toBe(true);
-    expect(models[4]!.pros).toContain('+18 最大生命');
+    expect(models[4]!.pros).toContain('+24 最大生命');
     expect(models[4]!.cons).toContain('-4% 移速');
 
     // 槽 5：墨滴不足提示差额

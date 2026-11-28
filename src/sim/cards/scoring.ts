@@ -48,22 +48,99 @@ export const INK_SEAL_BURST_CHIPS = 35;
 /** 墨封触发额外摸牌数 */
 export const INK_SEAL_BONUS_DRAWS = 1;
 
-/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐；Lv.1 基值不变，M2 强化大牌成长斜率与终乘威能系数） */
+/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2/§14 严格对齐；Lv.1 基值不变，M2.2 强化两对+成长斜率与终乘威能系数 0.30→2.20） */
 export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
   high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1, handPowerMult: 0.3 },
   pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 14, multPerLevel: 1, handPowerMult: 1.1 },
-  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 28, multPerLevel: 3, handPowerMult: 1.35 },
-  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.38 },
-  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.4 },
-  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.5 },
-  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.55 },
-  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.65 },
-  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 1.8 },
-  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.0 },
+  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.48 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.5 },
+  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.52 },
+  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.62 },
+  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.72 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.85 },
+  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 2.0 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.2 },
 };
 
 /** 散牌按打出总张数阶梯解封威能的每张增量步长（1..5 张：0.30 / 0.475 / 0.65 / 0.825 / 1.00） */
 export const HIGH_CARD_POWER_STEP_PER_EXTRA_CARD = 0.175;
+
+/** 散牌按打出总张数阶梯解封法术范围的起点与步长（1 张 0.55、2 张 0.775、3..5 张满额 1.00） */
+export const HIGH_CARD_AOE_BASE = 0.55;
+export const HIGH_CARD_AOE_STEP_PER_EXTRA_CARD = 0.225;
+
+const HAND_SPELL_AOE_MULT: Readonly<Record<HandType, number>> = {
+  high_card: HIGH_CARD_AOE_BASE,
+  pair: 1.32,
+  two_pair: 1.48,
+  three_of_a_kind: 1.48,
+  flush: 1.62,
+  straight: 1.62,
+  full_house: 1.75,
+  four_of_a_kind: 1.75,
+  straight_flush: 1.9,
+  five_of_a_kind: 1.9,
+};
+
+const HAND_SPELL_CHAIN_BONUS: Readonly<Record<HandType, number>> = {
+  high_card: 0,
+  pair: 0,
+  two_pair: 1,
+  three_of_a_kind: 1,
+  flush: 2,
+  straight: 2,
+  full_house: 3,
+  four_of_a_kind: 3,
+  straight_flush: 3,
+  five_of_a_kind: 3,
+};
+
+const HAND_SPELL_LIFESTEAL_BONUS: Readonly<Record<HandType, number>> = {
+  high_card: 0,
+  pair: 0.05,
+  two_pair: 0.08,
+  three_of_a_kind: 0.08,
+  flush: 0.1,
+  straight: 0.1,
+  full_house: 0.12,
+  four_of_a_kind: 0.12,
+  straight_flush: 0.14,
+  five_of_a_kind: 0.14,
+};
+
+/**
+ * 解析本次出牌按牌型品阶赋予的战斗法术场域手感修正（第 6.5 步并入 `spellModifiers`）：
+ * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）且影系吸血 `-0.06`（基础 8% → 2%），
+ *   防止急躁型靠高频单牌满屏白嫖冰冻/击退/回血；2 张 `0.775×`，3–5 张主动伴弃换牌即解锁完整 `1.00×` 范围；
+ * - 对子及以上成牌：随牌型品阶递增法术范围（`1.32× → 1.90×`）、雷连锁跳数（两对+ `+1 → +3` 跳）与吸血加成，
+ *   让“动脑凑大牌”在真实 20 夜斗场具备清晰的清怪覆盖与续航正反馈。
+ */
+export function resolveHandSpellModifiers(
+  handType: HandType,
+  playedCardCount: number,
+): SpellModifierPatch {
+  const safeCount = Math.max(1, Math.floor(playedCardCount));
+  if (handType === 'high_card') {
+    const extraCards = Math.max(0, safeCount - 1);
+    const aoeRadiusMult = Number(
+      Math.min(1, HIGH_CARD_AOE_BASE + HIGH_CARD_AOE_STEP_PER_EXTRA_CARD * extraCards).toFixed(4),
+    );
+    const lifestealBonus = safeCount === 1 ? -0.06 : 0;
+    return {
+      aoeRadiusMult,
+      ...(lifestealBonus !== 0 ? { lifestealBonus } : {}),
+    };
+  }
+
+  const aoeRadiusMult = HAND_SPELL_AOE_MULT[handType];
+  const chainBonus = HAND_SPELL_CHAIN_BONUS[handType];
+  const lifestealBonus = HAND_SPELL_LIFESTEAL_BONUS[handType];
+  return {
+    aoeRadiusMult,
+    ...(chainBonus !== 0 ? { chainBonus } : {}),
+    lifestealBonus,
+  };
+}
 
 /**
  * 解析本次出牌的牌型终乘威能系数（第 6.5 步）：
@@ -1131,6 +1208,10 @@ export function scoreHand(
       multAfter: mult,
     });
   }
+  mergeSpellModifier(
+    spellModifiers,
+    resolveHandSpellModifiers(evaluation.handType, evaluation.playedCards.length),
+  );
 
   // 7. 融合标记（供 UI 动画回放）与最终相乘收尾步（1:1 计分动画数据源）
   if (evaluation.fusionType !== null) {

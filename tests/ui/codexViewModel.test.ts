@@ -33,13 +33,13 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     // straight base 48x5, M2 +38/+4 -> Lv.2 = 86x9
     expect(straight.currentChips).toBe(86);
     expect(straight.currentMult).toBe(9);
-    expect(straight.handPowerBadgeText).toBe('威能 ×1.5');
+    expect(straight.handPowerBadgeText).toBe('威能 ×1.62');
 
     const highCard = entries.find((e) => e.handType === 'high_card')!;
     expect(highCard.handPowerBadgeText).toBe('威能 1张×0.3→5张×1.0');
     expect(pair.handPowerBadgeText).toBe('威能 ×1.1');
     const fiveKind = entries.find((e) => e.handType === 'five_of_a_kind')!;
-    expect(fiveKind.handPowerBadgeText).toBe('威能 ×2.0');
+    expect(fiveKind.handPowerBadgeText).toBe('威能 ×2.2');
   });
 
   it('builds 4 elements and 6 fusions cross-linked to all 6 exclusive Dual-Sect wicks', () => {
