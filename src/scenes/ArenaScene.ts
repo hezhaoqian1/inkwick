@@ -138,6 +138,7 @@ const PHASE_LOCKOUT_SEC = 0.45;
 const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
 const HAND_DOCK_THREAT_PAD_PX = 18;
+const EMPTY_INDICES: readonly number[] = [];
 
 const SHOP_WEAPON_NAME_BY_ID: Readonly<Record<string, string>> = Object.fromEntries(
   SHOP_WEAPON_CATALOG.map((w) => [w.id, w.name]),
@@ -597,18 +598,18 @@ export class ArenaScene extends Phaser.Scene {
       this.cancelReplayToLive(true);
     }
 
-    let snap = this.sim.getSnapshot();
-    if (this.lastObservedPhase === 'combat' && snap.phase !== 'combat') {
-      this.exitCombatPhase(snap.phase);
+    const currentPhase = this.sim.getPhase();
+    if (this.lastObservedPhase === 'combat' && currentPhase !== 'combat') {
+      this.exitCombatPhase(currentPhase);
     } else {
-      this.lastObservedPhase = snap.phase;
+      this.lastObservedPhase = currentPhase;
     }
 
     // Pause simulation cleanly while the 6-Walker Selection modal is open
     if (this.walkerSelectUI !== null) {
       this.pendingDash = false;
       this.pendingCast = false;
-      this.renderAndSyncFrame(snap, dt, dt, [], null);
+      this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, EMPTY_INDICES, null);
       return;
     }
 
@@ -618,17 +619,17 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     // Live combat vs non-combat phases (shop / victory / defeat)
-    if (snap.phase === 'combat') {
+    if (currentPhase === 'combat') {
       if (this.shopUI !== null) {
         this.closeNightMarket();
       }
 
       const simDt = this.arenaRenderer.consumeHitstop(dt);
+      let snap: ReturnType<CombatSim['getSnapshot']>;
       if (simDt > 0) {
         const move = this.readMoveAxes();
         this.clock.advance(simDt, () => {
-          const preSnap = this.sim.getSnapshot();
-          if (preSnap.phase !== 'combat') {
+          if (this.sim.getPhase() !== 'combat') {
             this.pendingDash = false;
             this.pendingCast = false;
             this.pendingOverlayCastIds = [];
@@ -636,18 +637,23 @@ export class ArenaScene extends Phaser.Scene {
           }
 
           let castIndices: number[] | undefined;
+          let preCastRuns = 0;
+          let preCastHeldFrost = 0;
           if (this.pendingCast) {
             this.pendingCast = false;
             const useOverlay = this.combatOverlay !== null;
-            if (preSnap.cards.castCooldownRemaining <= 0) {
+            const cardState = this.sim.getCardState();
+            if (cardState.castCooldownRemaining <= 0) {
               const resolved = useOverlay
                 ? this.resolveCardIdsToIndices(
                     this.pendingOverlayCastIds,
-                    preSnap.cards.hand,
+                    cardState.hand,
                   )
-                : this.resolveSelectedIndices(preSnap.cards.hand);
+                : this.resolveSelectedIndices(cardState.hand);
               if (resolved.length > 0) {
                 castIndices = resolved;
+                preCastRuns = cardState.castsThisRun;
+                preCastHeldFrost = this.countHeldFrostCards(cardState.hand, resolved);
                 if (!useOverlay) {
                   this.selectedCardIds = [];
                 }
@@ -658,23 +664,25 @@ export class ArenaScene extends Phaser.Scene {
             }
           }
 
-          const hasCast = castIndices !== undefined && castIndices.length > 0;
-          const preCastHeldFrost = hasCast
-            ? this.countHeldFrostCards(preSnap.cards.hand, castIndices!)
-            : 0;
-
-          const input: InputFrame = {
-            moveX: move.x,
-            moveY: move.y,
-            dash: this.pendingDash,
-            ...(hasCast ? { castIndices } : {}),
-          };
+          const hasCast = castIndices !== undefined;
+          const input: InputFrame = hasCast
+            ? {
+                moveX: move.x,
+                moveY: move.y,
+                dash: this.pendingDash,
+                castIndices,
+              }
+            : {
+                moveX: move.x,
+                moveY: move.y,
+                dash: this.pendingDash,
+              };
           // Consume discrete actions on first fixed tick so multi-substep frames never double-fire
           this.pendingDash = false;
-          this.recorder.record(preSnap.tick + 1, input);
+          this.recorder.record(this.sim.getTick() + 1, input);
           this.sim.step(input);
           if (hasCast) {
-            this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
+            this.recordPostCastTelemetry(preCastRuns, preCastHeldFrost);
           }
         });
         snap = this.drainAndDispatchEvents();
@@ -691,12 +699,14 @@ export class ArenaScene extends Phaser.Scene {
             }
           }
         }
+      } else {
+        snap = this.sim.getSnapshot();
       }
 
       const visualDt = simDt > 0 ? dt : dt * 0.35;
       const selectedIndices =
         this.combatOverlay !== null
-          ? []
+          ? EMPTY_INDICES
           : this.resolveSelectedIndices(snap.cards.hand);
       const preview =
         selectedIndices.length > 0 ? this.sim.previewCast(selectedIndices) : null;
@@ -708,6 +718,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingDash = false;
     this.pendingCast = false;
 
+    let snap = this.sim.getSnapshot();
     if (snap.phase === 'shop') {
       if (this.uiRoot !== null) {
         if (this.shopUI === null) {
@@ -717,6 +728,7 @@ export class ArenaScene extends Phaser.Scene {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
       } else if (confirmPressed || shopAdvancePressed) {
         this.advanceToNextNightDirect();
+        snap = this.sim.getSnapshot();
       }
     } else {
       if (this.shopUI !== null) {
@@ -730,10 +742,11 @@ export class ArenaScene extends Phaser.Scene {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
       } else if (resetPressed || confirmPressed) {
         this.resetLiveRun();
+        snap = this.sim.getSnapshot();
       }
     }
 
-    this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, [], null);
+    this.renderAndSyncFrame(snap, dt, dt, EMPTY_INDICES, null);
   }
 
   private hasOpenModal(): boolean {
@@ -1834,44 +1847,48 @@ export class ArenaScene extends Phaser.Scene {
 
     const simDt = this.arenaRenderer.consumeHitstop(dt);
     let completed = false;
+    let lastSnap: ReturnType<CombatSim['getSnapshot']> | null = null;
 
     if (simDt > 0) {
       this.clock.advance(simDt, () => {
         if (!this.replayPlayer) return;
-        let preSnap = this.sim.getSnapshot();
+        let phase = this.sim.getPhase();
+        let tick = this.sim.getTick();
 
-        if (preSnap.phase === 'shop') {
-          const transition = this.replayPlayer.consumeNightTransition(
-            preSnap.tick,
-          );
+        if (phase === 'shop') {
+          const transition = this.replayPlayer.consumeNightTransition(tick);
           if (transition.advance) {
             if (transition.shopSnapshot) {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
-            preSnap = this.drainAndDispatchEvents();
-            this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
+            const nextSnap = this.drainAndDispatchEvents();
+            lastSnap = nextSnap;
+            phase = nextSnap.phase;
+            tick = nextSnap.tick;
+            this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
             this.audio.resetTransient();
           }
         }
 
-        if (
-          preSnap.phase !== 'combat' ||
-          this.replayPlayer.isComplete(preSnap.tick)
-        ) {
+        if (phase !== 'combat' || this.replayPlayer.isComplete(tick)) {
           completed = true;
           return;
         }
 
-        const nextTick = preSnap.tick + 1;
+        const nextTick = tick + 1;
         const input = this.replayPlayer.getInputForTick(nextTick);
         const hasCast = Boolean(input.castIndices && input.castIndices.length > 0);
-        const preCastHeldFrost = hasCast
-          ? this.countHeldFrostCards(preSnap.cards.hand, input.castIndices!)
-          : 0;
+        let preCastRuns = 0;
+        let preCastHeldFrost = 0;
+        if (hasCast) {
+          const preCards = this.sim.getCardState();
+          preCastRuns = preCards.castsThisRun;
+          preCastHeldFrost = this.countHeldFrostCards(preCards.hand, input.castIndices!);
+        }
         this.sim.step(input);
         if (hasCast) {
-          this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
+          this.recordPostCastTelemetry(preCastRuns, preCastHeldFrost);
         }
 
         let postSnap = this.drainAndDispatchEvents();
@@ -1889,6 +1906,7 @@ export class ArenaScene extends Phaser.Scene {
             this.audio.resetTransient();
           }
         }
+        lastSnap = postSnap;
 
         if (
           this.replayPlayer.isComplete(postSnap.tick) ||
@@ -1900,7 +1918,7 @@ export class ArenaScene extends Phaser.Scene {
       });
     }
 
-    const snap = this.sim.getSnapshot();
+    const snap = lastSnap ?? this.sim.getSnapshot();
     this.arenaRenderer.setReplayMode(true, snap.tick, player.getTotalTicks());
 
     if (
@@ -1912,7 +1930,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     const visualDt = simDt > 0 ? dt : dt * 0.35;
-    this.renderAndSyncFrame(snap, visualDt, dt, [], null);
+    this.renderAndSyncFrame(snap, visualDt, dt, EMPTY_INDICES, null);
   }
 
   private replayCurrentRecording(): boolean {

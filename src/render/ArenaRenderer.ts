@@ -1097,7 +1097,9 @@ export class ArenaRenderer {
           break;
 
         case 'wick_triggered':
-          this.flashWickById(ev.wickId);
+          if (this.wickHudVisible) {
+            this.flashWickById(ev.wickId);
+          }
           break;
 
         case 'spell_cast': {
@@ -1350,10 +1352,16 @@ export class ArenaRenderer {
     this.bossHudActive = activeBoss !== null && activeBoss.hp > 0;
     this.syncCameraBounds();
     this.updateCamera(snapshot.player, dt);
-    this.updateHud(snapshot, dt);
+    if (this.cornerHudVisible) {
+      this.updateHud(snapshot, dt);
+    }
     this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
-    this.updateWickBarHud(snapshot.wicks, dt);
-    this.updateHandHud(snapshot, selectedCardIndices, castPreview);
+    if (this.wickHudVisible) {
+      this.updateWickBarHud(snapshot.wicks, dt);
+    }
+    if (this.handHudVisible) {
+      this.updateHandHud(snapshot, selectedCardIndices, castPreview);
+    }
     this.updateOverlayBanner(snapshot);
   }
 
@@ -2215,10 +2223,11 @@ export class ArenaRenderer {
         const pulse = 0.45 + Math.sin(this.renderTime * 16 + e.id) * 0.2;
         g.lineStyle(1.8, PALETTE.lanternWarm, pulse);
         g.strokeCircle(e.x, e.y, e.radius + 4);
-        const spd = Math.hypot(e.vx, e.vy);
-        if (spd > 35) {
-          const nx = e.vx / spd;
-          const ny = e.vy / spd;
+        const spdSq = e.vx * e.vx + e.vy * e.vy;
+        if (spdSq > 1225) {
+          const invSpd = 1 / Math.sqrt(spdSq);
+          const nx = e.vx * invSpd;
+          const ny = e.vy * invSpd;
           const bx = e.x - nx * (e.radius + 8);
           const by = e.y - ny * (e.radius + 8);
           g.lineStyle(1.8, PALETTE.lanternWarm, 0.55);
@@ -2348,7 +2357,7 @@ export class ArenaRenderer {
         }
       }
 
-      // B. Ink Verdict Ring expanding vermilion danger circle
+      // B. Ink Verdict Ring expanding vermilion danger circle / C. Summon Minions talisman seal halo (mutually exclusive)
       if (boss.attackKind === 'ink_verdict_ring' && bossEntity.telegraphRadius > 0) {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const r = bossEntity.telegraphRadius;
@@ -2362,10 +2371,7 @@ export class ArenaRenderer {
         g.strokeCircle(bossEntity.x, bossEntity.y, innerR);
         g.lineStyle(1.4, 0xffe4d6, pulse * 0.75);
         g.strokeCircle(bossEntity.x, bossEntity.y, r - 3);
-      }
-
-      // C. Summon Minions talisman seal halo
-      if (boss.attackKind === 'summon_minions') {
+      } else if (boss.attackKind === 'summon_minions') {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const sealR = 72 + p * 44;
         g.fillStyle(PALETTE.lanternWarm, 0.07 + p * 0.12);
@@ -2397,7 +2403,9 @@ export class ArenaRenderer {
     dt: number,
   ): void {
     this.seenEnemyIds.clear();
-    this.seenEliteLabelIds.clear();
+    if (this.seenEliteLabelIds.size > 0) {
+      this.seenEliteLabelIds.clear();
+    }
     const hpG = this.hpBarGraphics;
     hpG.clear();
     const fuseFlashOn = Math.floor(this.renderTime * 22) % 2 === 0;
@@ -2439,13 +2447,18 @@ export class ArenaRenderer {
 
       const isFrozen = e.frozenTimer > 0;
       const isFusingGhost = e.kind === 'lantern_ghost' && e.aiState === 'fuse';
-      const wobble = isFrozen
-        ? 0
-        : Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.05;
       const baseScale = e.radius / spec.refRadius;
 
-      let scaleX = baseScale * (1 + wobble);
-      let scaleY = baseScale * (1 - wobble);
+      let scaleX: number;
+      let scaleY: number;
+      if (isFrozen) {
+        scaleX = baseScale;
+        scaleY = baseScale;
+      } else {
+        const wobble = Math.sin(this.renderTime * 6.5 + e.wobblePhase) * 0.05;
+        scaleX = baseScale * (1 + wobble);
+        scaleY = baseScale * (1 - wobble);
+      }
       let rotation = 0;
 
       if (spec.rotateMode === 'facing') {
@@ -2571,11 +2584,13 @@ export class ArenaRenderer {
       }
     }
 
-    for (const [id, label] of this.eliteLabelSprites) {
-      if (!this.seenEliteLabelIds.has(id)) {
-        label.setVisible(false);
-        this.eliteLabelSprites.delete(id);
-        this.eliteLabelPool.push(label);
+    if (this.eliteLabelSprites.size > 0) {
+      for (const [id, label] of this.eliteLabelSprites) {
+        if (!this.seenEliteLabelIds.has(id)) {
+          label.setVisible(false);
+          this.eliteLabelSprites.delete(id);
+          this.eliteLabelPool.push(label);
+        }
       }
     }
 
@@ -2594,6 +2609,9 @@ export class ArenaRenderer {
     dt: number,
   ): void {
     if (!bossEntity || !boss || bossEntity.hp <= 0) {
+      if (this.lastBossEnemyId < 0 && !this.bossBodySprite.visible) {
+        return;
+      }
       if (this.lastBossEnemyId >= 0) {
         this.enemyRadii.delete(this.lastBossEnemyId);
         this.suppressedDotTotals.delete(this.lastBossEnemyId);
@@ -2847,6 +2865,9 @@ export class ArenaRenderer {
     if (drops.length === 0 && this.dropSprites.size === 0) return;
     this.seenDropIds.clear();
 
+    const t5 = this.renderTime * 5;
+    const t4 = this.renderTime * 4;
+
     for (let i = 0; i < drops.length; i++) {
       const d = drops[i];
       this.seenDropIds.add(d.id);
@@ -2864,10 +2885,10 @@ export class ArenaRenderer {
         this.dropSprites.set(d.id, sprite);
       }
 
-      const bob = Math.sin(this.renderTime * 5 + d.id * 0.9) * 1.8;
+      const bob = Math.sin(t5 + d.id * 0.9) * 1.8;
       const scale = d.magnetized
         ? 1.08
-        : 0.92 + Math.sin(this.renderTime * 4 + d.id) * 0.05;
+        : 0.92 + Math.sin(t4 + d.id) * 0.05;
       sprite.setPosition(d.x, d.y + bob).setScale(scale);
     }
 
@@ -3986,6 +4007,10 @@ export class ArenaRenderer {
   }
 
   private updateHud(snapshot: CombatSnapshot, dt: number): void {
+    if (!this.cornerHudVisible) {
+      return;
+    }
+
     const p = snapshot.player;
 
     const hpRatio = p.maxHp > 0 ? clamp(p.hp / p.maxHp, 0, 1) : 0;
@@ -3993,10 +4018,6 @@ export class ArenaRenderer {
       this.displayHpRatio = Math.max(hpRatio, this.displayHpRatio - dt * 1.4);
     } else {
       this.displayHpRatio = hpRatio;
-    }
-
-    if (!this.cornerHudVisible) {
-      return;
     }
 
     const g = this.hudDynamicGraphics;

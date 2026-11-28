@@ -1092,6 +1092,16 @@ export class CombatSim {
     return this.cardEngine;
   }
 
+  /** O(1) zero-allocation combat phase accessor for 60Hz scene & replay loops. */
+  getPhase(): GamePhase {
+    return this.phase;
+  }
+
+  /** O(1) zero-allocation simulation tick accessor for 60Hz scene & replay loops. */
+  getTick(): number {
+    return this.tick;
+  }
+
   /** Read-only snapshot of live card/hand/draw/cooldown state for HUD & UI overlays. */
   getCardState(): CardStateSnapshot {
     return {
@@ -3333,6 +3343,8 @@ export class CombatSim {
         candidates.sort(compareEnemyById);
       }
 
+      const effCritChance = doDamageTick ? clampCritChance(h.critChance) : 0;
+
       for (let j = 0; j < candidates.length; j++) {
         const e = candidates[j];
         if (e.hp <= 0) continue;
@@ -3341,7 +3353,7 @@ export class CombatSim {
         this.applySlowToEnemy(e, 0.25, h.slowFactor);
 
         if (doDamageTick) {
-          const crit = this.rng.chance(clampCritChance(h.critChance));
+          const crit = this.rng.chance(effCritChance);
           const raw = h.damagePerTick * (crit ? h.critMult : 1);
           // Incense smoke is omnidirectional AoE — bypasses shadow_umbrella frontal shield
           this.applyDamageToEnemy(e, raw, {
@@ -3473,6 +3485,7 @@ export class CombatSim {
     const minY = this.arena.wallInset;
     const maxY = this.arena.height - this.arena.wallInset;
     const p = this.player;
+    let canHitPlayer = p.invulnTimer <= 0 && this.phase === 'combat';
 
     let write = 0;
     for (let i = 0; i < list.length; i++) {
@@ -3505,7 +3518,9 @@ export class CombatSim {
       }
 
       if (expired) {
-        this.bossProjectileIds.delete(proj.id);
+        if (this.bossProjectileIds.size > 0) {
+          this.bossProjectileIds.delete(proj.id);
+        }
         // lantern_flame explodes at max range or wall impact even without a direct enemy hit
         if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
           this.detonateLanternFlame(proj);
@@ -3526,7 +3541,7 @@ export class CombatSim {
         }
         for (let j = 0; j < hits.length; j++) {
           const e = hits[j];
-          if (e.hp <= 0 || proj.hitIds.includes(e.id)) continue;
+          if (e.hp <= 0 || (proj.hitIds.length > 0 && proj.hitIds.includes(e.id))) continue;
 
           // Lantern Flame detonates immediately on first hit (handles damage + burn + shockwave)
           if (proj.explodeRadius && proj.explodeRadius > 0) {
@@ -3572,21 +3587,20 @@ export class CombatSim {
             break;
           }
         }
-      } else {
-        if (p.invulnTimer <= 0 && this.phase === 'combat') {
-          const dx = proj.x - p.x;
-          const dy = proj.y - p.y;
-          const hitR = proj.radius + p.radius - 2;
-          if (dx * dx + dy * dy <= hitR * hitR) {
-            this.applyDamageToPlayer(proj.damage);
-            expired = true;
-          }
+      } else if (canHitPlayer) {
+        const dx = proj.x - p.x;
+        const dy = proj.y - p.y;
+        const hitR = proj.radius + p.radius - 2;
+        if (dx * dx + dy * dy <= hitR * hitR) {
+          this.applyDamageToPlayer(proj.damage);
+          canHitPlayer = p.invulnTimer <= 0 && this.phase === 'combat';
+          expired = true;
         }
       }
 
       if (!expired) {
         list[write++] = proj;
-      } else {
+      } else if (this.bossProjectileIds.size > 0) {
         this.bossProjectileIds.delete(proj.id);
       }
     }
@@ -3640,7 +3654,7 @@ export class CombatSim {
             contactDmgMult: 0.7,
             scatterSpeed: 210,
           });
-        } else if (e.affixes.includes('splitting')) {
+        } else if (e.affixes.length > 0 && e.affixes.includes('splitting')) {
           this.splitScratch.push({
             kind: e.kind as EnemyId,
             x: e.x,
@@ -3715,34 +3729,36 @@ export class CombatSim {
     list.length = write;
 
     // Spawn queued split children safely after compacting enemies array
-    for (let s = 0; s < this.splitScratch.length; s++) {
-      const sp = this.splitScratch[s];
-      const baseAngle = Math.atan2(this.player.y - sp.y, this.player.x - sp.x) + Math.PI * 0.5;
-      const def = getEnemyDef(sp.kind);
-      const nightBaseHp = def.baseHp * getEnemyHpScale(this.night);
-      const desiredHp = Math.max(1, Math.round(sp.parentMaxHp * sp.hpFrac));
-      const hpMult = nightBaseHp > 0 ? desiredHp / nightBaseHp : sp.hpFrac;
+    if (this.splitScratch.length > 0) {
+      for (let s = 0; s < this.splitScratch.length; s++) {
+        const sp = this.splitScratch[s];
+        const baseAngle = Math.atan2(this.player.y - sp.y, this.player.x - sp.x) + Math.PI * 0.5;
+        const def = getEnemyDef(sp.kind);
+        const nightBaseHp = def.baseHp * getEnemyHpScale(this.night);
+        const desiredHp = Math.max(1, Math.round(sp.parentMaxHp * sp.hpFrac));
+        const hpMult = nightBaseHp > 0 ? desiredHp / nightBaseHp : sp.hpFrac;
 
-      for (let k = 0; k < sp.count && this.enemies.length < MAX_ACTIVE_ENEMIES; k++) {
-        const spreadAngle =
-          sp.count === 2
-            ? baseAngle + k * Math.PI
-            : baseAngle + (k / sp.count) * TWO_PI;
-        const offsetX = Math.cos(spreadAngle) * 16;
-        const offsetY = Math.sin(spreadAngle) * 16;
-        const child = this.spawnEnemy(sp.kind, sp.x + offsetX, sp.y + offsetY, {
-          elite: false,
-          isSplitChild: true,
-          hpMult,
-          speedMult: sp.speedMult,
-          radiusOverride: sp.radius,
-          contactDamageMult: sp.contactDmgMult,
-        });
-        child.knockVx = Math.cos(spreadAngle) * sp.scatterSpeed;
-        child.knockVy = Math.sin(spreadAngle) * sp.scatterSpeed;
+        for (let k = 0; k < sp.count && this.enemies.length < MAX_ACTIVE_ENEMIES; k++) {
+          const spreadAngle =
+            sp.count === 2
+              ? baseAngle + k * Math.PI
+              : baseAngle + (k / sp.count) * TWO_PI;
+          const offsetX = Math.cos(spreadAngle) * 16;
+          const offsetY = Math.sin(spreadAngle) * 16;
+          const child = this.spawnEnemy(sp.kind, sp.x + offsetX, sp.y + offsetY, {
+            elite: false,
+            isSplitChild: true,
+            hpMult,
+            speedMult: sp.speedMult,
+            radiusOverride: sp.radius,
+            contactDamageMult: sp.contactDmgMult,
+          });
+          child.knockVx = Math.cos(spreadAngle) * sp.scatterSpeed;
+          child.knockVy = Math.sin(spreadAngle) * sp.scatterSpeed;
+        }
       }
+      this.splitScratch.length = 0;
     }
-    this.splitScratch.length = 0;
   }
 
   /** Returns true if any enemy self-destructed during this update pass. */
@@ -4328,8 +4344,7 @@ export class CombatSim {
 
       if (d.magnetized && distSq > 1e-4) {
         const dist = Math.sqrt(distSq);
-        const basePull = Math.min(540, 260 + d.age * 220);
-        const pullSpeed = fastVacuum ? Math.max(820, basePull) : basePull;
+        const pullSpeed = fastVacuum ? 820 : Math.min(540, 260 + d.age * 220);
         const targetVx = (dx / dist) * pullSpeed;
         const targetVy = (dy / dist) * pullSpeed;
         d.vx += (targetVx - d.vx) * pullBlend;
