@@ -8,4 +8,9 @@ export {
   serializeReplay,
   parseReplay,
 } from './replay';
-export type { ReplayInputEntry, ReplayRecording } from './replay';
+export type {
+  ReplayInitialSetup,
+  ReplayInputEntry,
+  ReplayRecording,
+  ReplayShopTransition,
+} from './replay';

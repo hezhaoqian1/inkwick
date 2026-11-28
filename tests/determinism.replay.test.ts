@@ -1,12 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import type { InputFrame, SimEvent } from '../src/sim/contracts';
+import type {
+  ElementType,
+  InputFrame,
+  SimEvent,
+  WeaponInstance,
+  WickState,
+} from '../src/sim/contracts';
 import {
   parseReplay,
   ReplayPlayer,
   ReplayRecorder,
+  SeededRng,
   serializeReplay,
 } from '../src/sim/core';
-import { CombatSim } from '../src/sim/combat';
+import type { ReplayInitialSetup } from '../src/sim/core/replay';
+import { CombatSim, getNightDurationSec } from '../src/sim/combat';
+import {
+  buyDuplicateCard,
+  buyDyeCardElement,
+  buyShelfItem,
+  buyTuneCardRank,
+  openNightShop,
+  pickCardFromPack,
+  pickManualFromPack,
+  reorderWicks,
+  type ShopPlayerSnapshot,
+} from '../src/sim/shop';
 
 const REPLAY_TICKS = 1800; // 30 seconds @ 60Hz
 
@@ -613,5 +632,683 @@ describe('ReplayRecorder, ReplayPlayer & Serialization', () => {
     player.getInputForTick(100);
     expect(player.hasPendingNextNight(100)).toBe(false);
     expect(player.hasPendingNextNight(transitionTick)).toBe(true);
+  });
+
+  it('replays Night 1 -> Night 2 -> Night 3 with real ShopEngine purchases, wick reorder, dye/tune/duplicate & consumeNightTransition bit-identically', () => {
+    const seed = 'multi-night-shop-replay-2026';
+    const walkerId = 'lantern_bearer' as const;
+    const initialSetup: ReplayInitialSetup = {
+      night: 1,
+      startingStats: {
+        maxHp: 2000,
+        pickupRange: 420,
+        damagePct: 2.2,
+      },
+      startingWeapons: [
+        { id: 'brush_edge', tier: 2, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+      ],
+      startingWicks: [
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      ],
+    };
+
+    const dirs: ReadonlyArray<readonly [number, number]> = [
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [-1, 1],
+      [-1, 0],
+      [-1, -1],
+      [0, -1],
+      [0, 0],
+    ];
+    const buildInput = (sim: CombatSim, tick: number): InputFrame => {
+      const [moveX, moveY] = dirs[Math.floor((tick - 1) / 45) % dirs.length];
+      const dash = tick % 95 === 0;
+      const cards = sim.getCardState();
+      // Periodically cast 2-3 cards when ready so deck edits & wick order genuinely affect combat RNG/damage
+      const shouldCast =
+        tick % 120 === 0 &&
+        cards.castCooldownRemaining <= 0 &&
+        cards.hand.length >= 3;
+      return shouldCast
+        ? { moveX, moveY, dash, castIndices: [0, 1, 2] }
+        : { moveX, moveY, dash };
+    };
+
+    // Helper: execute real Night Market actions via ShopEngine and return final ShopPlayerSnapshot
+    const runNightMarketSession = (
+      night: number,
+      playerStart: ShopPlayerSnapshot,
+      doDuplicate: boolean,
+    ): ShopPlayerSnapshot => {
+      const shopRng = new SeededRng(`${seed}:shop:n${night}`);
+      let shopState = openNightShop(night, playerStart, [], shopRng);
+      let player = playerStart;
+
+      // 1) Buy at least one weapon, one wick, and one stat item from shelf via real buyShelfItem
+      const wantedCategories = ['weapon', 'wick', 'item', 'card_pack', 'manual'] as const;
+      let shelfPurchases = 0;
+      for (const cat of wantedCategories) {
+        const slot = shopState.slots.find((s) => !s.sold && s.category === cat);
+        if (!slot) continue;
+        const buyRes = buyShelfItem(shopState, player, slot.slotIndex, shopRng);
+        if (!buyRes.ok) continue;
+        shopState = buyRes.state;
+        player = buyRes.player;
+        shelfPurchases += 1;
+
+        if (shopState.pendingCardPack) {
+          const pickRes = pickCardFromPack(shopState, player, 0);
+          expect(pickRes.ok).toBe(true);
+          shopState = pickRes.state;
+          player = pickRes.player;
+        }
+        if (shopState.pendingManualPack) {
+          const pickRes = pickManualFromPack(shopState, player, 0);
+          expect(pickRes.ok).toBe(true);
+          shopState = pickRes.state;
+          player = pickRes.player;
+        }
+      }
+      expect(shelfPurchases).toBeGreaterThanOrEqual(2);
+
+      // 2) Reorder equipped wicks (changes left-to-right scoring pipeline order)
+      expect(player.wicks.length).toBeGreaterThanOrEqual(2);
+      const reorderRes = reorderWicks(player, 0, player.wicks.length - 1);
+      expect(reorderRes.ok).toBe(true);
+      player = reorderRes.player;
+
+      // 3) Dye a deck card to a different element (exercises dyeCountThisRun persistence)
+      const dyeTarget = player.deck[0]!;
+      const nextElement: ElementType =
+        dyeTarget.element === 'ember' ? 'frost' : 'ember';
+      const dyeRes = buyDyeCardElement(shopState, player, dyeTarget.id, nextElement);
+      expect(dyeRes.ok).toBe(true);
+      shopState = dyeRes.state;
+      player = dyeRes.player;
+
+      // 4) Tune a deck card rank by +1 or -1 (exercises tuneCountThisRun persistence)
+      const tuneTarget = player.deck[1]!;
+      const delta: 1 | -1 = tuneTarget.rank < 10 ? 1 : -1;
+      const tuneRes = buyTuneCardRank(shopState, player, tuneTarget.id, delta);
+      expect(tuneRes.ok).toBe(true);
+      shopState = tuneRes.state;
+      player = tuneRes.player;
+
+      // 5) On Night 2, also duplicate a card (exercises duplicateCountThisRun + nextCardSeq)
+      if (doDuplicate) {
+        const dupTarget = player.deck[2]!;
+        const dupRes = buyDuplicateCard(shopState, player, dupTarget.id, shopRng);
+        expect(dupRes.ok).toBe(true);
+        shopState = dupRes.state;
+        player = dupRes.player;
+      }
+
+      return player;
+    };
+
+    // --- 1) Live multi-night run: Night 1 -> Shop 1 -> Night 2 -> Shop 2 -> Night 3 (600 ticks) ---
+    const liveSim = new CombatSim({
+      seed,
+      walkerId,
+      night: initialSetup.night,
+      startingStats: initialSetup.startingStats,
+      startingWeapons: initialSetup.startingWeapons,
+      startingWicks: initialSetup.startingWicks,
+    });
+    const recorder = new ReplayRecorder(seed, walkerId, initialSetup);
+    const liveEvents: SimEvent[] = [...liveSim.events.drain()];
+    const liveBoundaryHashes: number[] = [];
+
+    let tick = 0;
+
+    // Night 1 full combat
+    while (liveSim.getSnapshot().phase === 'combat' && tick < 4000) {
+      tick += 1;
+      const input = buildInput(liveSim, tick);
+      recorder.record(tick, input);
+      liveSim.step(input);
+      if (tick % 60 === 0) liveEvents.push(...liveSim.events.drain());
+    }
+    liveEvents.push(...liveSim.events.drain());
+    expect(liveSim.getSnapshot().phase).toBe('shop');
+    expect(liveSim.getSnapshot().night).toBe(1);
+    const night1EndTick = liveSim.getSnapshot().tick;
+    liveBoundaryHashes.push(liveSim.getStateHash());
+
+    // Night 1 Market
+    const preShop1 = liveSim.getShopPlayerSnapshot();
+    expect(preShop1.inkDrops).toBeGreaterThan(80);
+    const postShop1 = runNightMarketSession(1, preShop1, false);
+    expect(postShop1.dyeCountThisRun).toBe(1);
+    expect(postShop1.tuneCountThisRun).toBe(1);
+    liveSim.applyShopSnapshot(postShop1);
+    recorder.recordNextNight(night1EndTick, postShop1);
+    liveSim.startNextNight();
+    liveEvents.push(...liveSim.events.drain());
+    expect(liveSim.getSnapshot().night).toBe(2);
+    liveBoundaryHashes.push(liveSim.getStateHash());
+
+    // Night 2 full combat
+    while (liveSim.getSnapshot().phase === 'combat' && tick < 8000) {
+      tick += 1;
+      const input = buildInput(liveSim, tick);
+      recorder.record(tick, input);
+      liveSim.step(input);
+      if (tick % 60 === 0) liveEvents.push(...liveSim.events.drain());
+    }
+    liveEvents.push(...liveSim.events.drain());
+    expect(liveSim.getSnapshot().phase).toBe('shop');
+    expect(liveSim.getSnapshot().night).toBe(2);
+    const night2EndTick = liveSim.getSnapshot().tick;
+    liveBoundaryHashes.push(liveSim.getStateHash());
+
+    // Night 2 Market: verify CombatSim persisted Night 1 dye/tune counts losslessly
+    const preShop2 = liveSim.getShopPlayerSnapshot();
+    expect(preShop2.dyeCountThisRun).toBe(1);
+    expect(preShop2.tuneCountThisRun).toBe(1);
+    expect(preShop2.duplicateCountThisRun).toBe(0);
+    const postShop2 = runNightMarketSession(2, preShop2, true);
+    expect(postShop2.dyeCountThisRun).toBe(2);
+    expect(postShop2.tuneCountThisRun).toBe(2);
+    expect(postShop2.duplicateCountThisRun).toBe(1);
+    liveSim.applyShopSnapshot(postShop2);
+    recorder.recordNextNight(night2EndTick, postShop2);
+    liveSim.startNextNight();
+    liveEvents.push(...liveSim.events.drain());
+    expect(liveSim.getSnapshot().night).toBe(3);
+    liveBoundaryHashes.push(liveSim.getStateHash());
+
+    // Night 3: 600 ticks (10s) of combat with mutated build, deck, and wicks
+    const night3Ticks = 600;
+    for (let i = 0; i < night3Ticks; i++) {
+      tick += 1;
+      const input = buildInput(liveSim, tick);
+      recorder.record(tick, input);
+      liveSim.step(input);
+      if (tick % 60 === 0) liveEvents.push(...liveSim.events.drain());
+    }
+    liveEvents.push(...liveSim.events.drain());
+
+    const liveFinalHash = liveSim.getStateHash();
+    const liveFinalRng = liveSim.rng.getState();
+    const liveFinalSnap = liveSim.getSnapshot();
+    const liveFinalShopSnap = liveSim.getShopPlayerSnapshot();
+    const recording = recorder.snapshot();
+
+    expect(recording.nextNightTicks).toEqual([night1EndTick, night2EndTick]);
+    expect(recording.shopTransitions).toHaveLength(2);
+    expect(recording.shopTransitions?.map((t) => t.tick)).toEqual([
+      night1EndTick,
+      night2EndTick,
+    ]);
+    expect(liveFinalSnap.cards.castsThisRun).toBeGreaterThan(5);
+    expect(liveFinalShopSnap.deck.length).toBeGreaterThanOrEqual(41);
+    expect(liveFinalShopSnap.dyeCountThisRun).toBe(2);
+    expect(liveFinalShopSnap.tuneCountThisRun).toBe(2);
+    expect(liveFinalShopSnap.duplicateCountThisRun).toBe(1);
+
+    // --- 2) Serialize -> Parse JSON -> Verify fromRecording() round-trip ---
+    const json = serializeReplay(recording);
+    const parsed = parseReplay(json);
+    expect(parsed).toEqual(recording);
+    expect(ReplayRecorder.fromRecording(parsed).snapshot()).toEqual(parsed);
+
+    // --- 3) Replay from tick 0 on a brand-new CombatSim using consumeNightTransition() ---
+    const player = new ReplayPlayer(parsed);
+    const setup = player.getInitialSetup();
+    expect(setup).toEqual(initialSetup);
+
+    const replaySim = new CombatSim({
+      seed: parsed.seed,
+      walkerId: parsed.walkerId,
+      night: setup?.night,
+      startingStats: setup?.startingStats,
+      startingWeapons: setup?.startingWeapons,
+      startingWicks: setup?.startingWicks,
+    });
+    const replayEvents: SimEvent[] = [...replaySim.events.drain()];
+    const replayBoundaryHashes: number[] = [];
+
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      const input = player.getInputForTick(t);
+      replaySim.step(input);
+      if (t % 60 === 0) replayEvents.push(...replaySim.events.drain());
+
+      if (replaySim.getSnapshot().phase === 'shop') {
+        replayBoundaryHashes.push(replaySim.getStateHash());
+        const transition = player.consumeNightTransition(t);
+        expect(transition.advance).toBe(true);
+        expect(transition.shopSnapshot).toBeDefined();
+        // Consumed atomically: immediate second query returns advance=false
+        expect(player.consumeNightTransition(t)).toEqual({ advance: false });
+
+        replaySim.applyShopSnapshot(transition.shopSnapshot!);
+        replaySim.startNextNight();
+        replayEvents.push(...replaySim.events.drain());
+        replayBoundaryHashes.push(replaySim.getStateHash());
+      }
+    }
+    replayEvents.push(...replaySim.events.drain());
+
+    // Bit-identical verification across all boundaries and final Night 3 state
+    expect(player.isComplete(parsed.totalTicks)).toBe(true);
+    expect(replayBoundaryHashes).toEqual(liveBoundaryHashes);
+    expect(replaySim.getStateHash()).toBe(liveFinalHash);
+    expect(replaySim.rng.getState()).toBe(liveFinalRng);
+    expect(replaySim.getSnapshot().night).toBe(3);
+    expect(replaySim.getSnapshot().player.stats).toEqual(liveFinalSnap.player.stats);
+    expect(replaySim.getSnapshot().player.weapons).toEqual(liveFinalSnap.player.weapons);
+    expect(replaySim.getSnapshot().wicks).toEqual(liveFinalSnap.wicks);
+    expect(replaySim.getDeck()).toEqual(liveSim.getDeck());
+    expect(replaySim.getSnapshot().inkDrops).toBe(liveFinalSnap.inkDrops);
+    expect(replaySim.getShopPlayerSnapshot()).toEqual(liveFinalShopSnap);
+    expect(replaySim.getSnapshot().enemies).toEqual(liveFinalSnap.enemies);
+    expect(replayEvents).toEqual(liveEvents);
+
+    // --- 4) Also verify liveSim.reset() clears dye/tune/duplicate counts & reproduces the same replay ---
+    liveSim.reset();
+    expect(liveSim.getShopPlayerSnapshot().dyeCountThisRun).toBe(0);
+    expect(liveSim.getShopPlayerSnapshot().tuneCountThisRun).toBe(0);
+    expect(liveSim.getShopPlayerSnapshot().duplicateCountThisRun).toBe(0);
+    player.reset();
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      liveSim.step(player.getInputForTick(t));
+      if (liveSim.getSnapshot().phase === 'shop') {
+        const tr = player.consumeNightTransition(t);
+        expect(tr.advance).toBe(true);
+        if (tr.shopSnapshot) liveSim.applyShopSnapshot(tr.shopSnapshot);
+        liveSim.startNextNight();
+      }
+    }
+    expect(liveSim.getStateHash()).toBe(liveFinalHash);
+    expect(liveSim.rng.getState()).toBe(liveFinalRng);
+
+    // Rewinding via getInputForTick restores nextNightCursor & yields fresh cloned shopSnapshot
+    player.getInputForTick(100);
+    const rewound = player.consumeNightTransition(night1EndTick);
+    expect(rewound.advance).toBe(true);
+    expect(rewound.shopSnapshot).toEqual(postShop1);
+    // Mutating returned snapshot must not corrupt internal replay state
+    (rewound.shopSnapshot!.weapons as WeaponInstance[]).push({
+      id: 'bronze_bell',
+      tier: 4,
+      cooldownRemaining: 0,
+    });
+    player.getInputForTick(50);
+    expect(player.consumeNightTransition(night1EndTick).shopSnapshot).toEqual(postShop1);
+  });
+
+  it('preserves initial night=7 on CombatSim.reset() and reproduces bit-identical Night 7 Boss replay hash', () => {
+    const seed = 'night7-boss-reset-replay';
+    const walkerId = 'book_burner' as const;
+    const startingWeapons: WeaponInstance[] = [
+      { id: 'brush_edge', tier: 3, cooldownRemaining: 0 },
+      { id: 'paper_umbrella', tier: 2, cooldownRemaining: 0 },
+      { id: 'lantern_flame', tier: 2, cooldownRemaining: 0 },
+    ];
+    const startingWicks: WickState[] = [
+      { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 4 },
+      {
+        id: 'wick_dual_ember_frost',
+        sect: 'ember',
+        secondarySect: 'frost',
+        stacks: 2,
+      },
+    ];
+    const initialSetup: ReplayInitialSetup = {
+      night: 7,
+      startingStats: { maxHp: 1500, damagePct: 1.5 },
+      startingWeapons,
+      startingWicks,
+    };
+
+    const sim = new CombatSim({
+      seed,
+      walkerId,
+      night: 7,
+      startingStats: initialSetup.startingStats,
+      startingWeapons,
+      startingWicks,
+    });
+    const recorder = new ReplayRecorder(seed, walkerId, initialSetup);
+
+    // Mutate caller's input arrays after construction to verify defensive deep cloning
+    startingWeapons[0]!.tier = 1;
+    startingWeapons.push({ id: 'ink_bolt', tier: 4, cooldownRemaining: 0 });
+    startingWicks[0]!.stacks = 999;
+
+    const totalTicks = 900; // 15s: crosses Boss spawn at tick 180 and exercises Boss attacks
+    const liveEvents: SimEvent[] = [...sim.events.drain()];
+    const liveCheckpoints: number[] = [];
+
+    for (let tick = 1; tick <= totalTicks; tick++) {
+      const angle = (tick / 60) * 1.6;
+      const cards = sim.getCardState();
+      const input: InputFrame = {
+        moveX: Math.cos(angle),
+        moveY: Math.sin(angle),
+        dash: tick % 90 === 0,
+        ...(tick % 150 === 0 &&
+        cards.castCooldownRemaining <= 0 &&
+        cards.hand.length >= 2
+          ? { castIndices: [0, 1] }
+          : {}),
+      };
+      recorder.record(tick, input);
+      sim.step(input);
+      if (tick % 60 === 0) liveEvents.push(...sim.events.drain());
+      if (tick % 300 === 0) liveCheckpoints.push(sim.getStateHash());
+    }
+    liveEvents.push(...sim.events.drain());
+
+    const liveSnap = sim.getSnapshot();
+    const liveHash = sim.getStateHash();
+    const liveRng = sim.rng.getState();
+
+    expect(liveSnap.night).toBe(7);
+    expect(liveSnap.boss).not.toBeNull();
+    expect(liveSnap.boss?.bossId).toBe('paper_judge');
+
+    // 1) sim.reset() MUST restore night === 7 and Night 7 duration (not hardcode Night 1)
+    sim.reset();
+    const afterResetSnap = sim.getSnapshot();
+    expect(afterResetSnap.night).toBe(7);
+    expect(afterResetSnap.nightDurationSec).toBe(getNightDurationSec(7));
+    expect(afterResetSnap.player.weapons).toHaveLength(3);
+    expect(afterResetSnap.player.weapons[0]?.tier).toBe(3);
+    expect(afterResetSnap.wicks[0]?.stacks).toBe(4);
+
+    // 2) Replay through parsed JSON on the reset sim -> bit-identical Night 7 Boss replay
+    const parsed = parseReplay(serializeReplay(recorder.snapshot()));
+    const player = new ReplayPlayer(parsed);
+    expect(player.getInitialSetup()).toEqual({
+      night: 7,
+      startingStats: { maxHp: 1500, damagePct: 1.5 },
+      startingWeapons: [
+        { id: 'brush_edge', tier: 3, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 2, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 2, cooldownRemaining: 0 },
+      ],
+      startingWicks: [
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 4 },
+        {
+          id: 'wick_dual_ember_frost',
+          sect: 'ember',
+          secondarySect: 'frost',
+          stacks: 2,
+        },
+      ],
+    });
+
+    const resetEvents: SimEvent[] = [...sim.events.drain()];
+    const resetCheckpoints: number[] = [];
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      sim.step(player.getInputForTick(t));
+      if (t % 60 === 0) resetEvents.push(...sim.events.drain());
+      if (t % 300 === 0) resetCheckpoints.push(sim.getStateHash());
+    }
+    resetEvents.push(...sim.events.drain());
+
+    expect(resetCheckpoints).toEqual(liveCheckpoints);
+    expect(sim.getStateHash()).toBe(liveHash);
+    expect(sim.rng.getState()).toBe(liveRng);
+    expect(sim.getSnapshot()).toEqual(liveSnap);
+    expect(resetEvents).toEqual(liveEvents);
+  });
+
+  it('round-trips initialSetup & shopTransitions, supports v1 backward compatibility, reset modes, and rejects malformed payloads', () => {
+    const sampleSim = new CombatSim({ seed: 'schema-sample', walkerId: 'frost_wanderer' });
+    const sampleShopSnap: ShopPlayerSnapshot = {
+      ...sampleSim.getShopPlayerSnapshot(),
+      inkDrops: 77,
+      ownedItemIds: ['item_ink_stone'],
+      extraStatModifiers: [{ maxHp: -10, damagePct: 0.15 }],
+      totalAddCardCount: 2,
+      totalIncinerateCount: 1,
+      totalApplySealCount: 1,
+      dyeCountThisRun: 2,
+      tuneCountThisRun: 3,
+      duplicateCountThisRun: 1,
+      nextCardSeq: 9,
+    };
+    const initialSetup: ReplayInitialSetup = {
+      night: 5,
+      startingStats: { maxHp: 180, moveSpeed: 280, critChance: 0.2 },
+      startingWeapons: [{ id: 'bronze_bell', tier: 2, cooldownRemaining: 0 }],
+      startingWicks: [
+        {
+          id: 'wick_dual_ember_frost',
+          sect: 'ember',
+          secondarySect: 'frost',
+          stacks: 3,
+          temporary: true,
+        },
+      ],
+    };
+
+    const recorder = new ReplayRecorder('roundtrip-ext', 'frost_wanderer', initialSetup);
+    recorder.record(1, { moveX: 1, moveY: 0, dash: false });
+    // Out-of-order + replacement recordNextNight calls must sort & deduplicate cleanly
+    recorder.recordNextNight(100, sampleShopSnap);
+    recorder.recordNextNight(50, { ...sampleShopSnap, inkDrops: 30 });
+    recorder.recordNextNight(100, { ...sampleShopSnap, inkDrops: 88 });
+
+    const original = recorder.snapshot();
+    expect(original.nextNightTicks).toEqual([50, 100]);
+    expect(original.shopTransitions?.map((t) => t.tick)).toEqual([50, 100]);
+    expect(original.shopTransitions?.[1]?.snapshot.inkDrops).toBe(88);
+
+    // JSON round-trip & fromRecording fidelity
+    const parsed = parseReplay(serializeReplay(original));
+    expect(parsed).toEqual(original);
+    expect(ReplayRecorder.fromRecording(parsed).snapshot()).toEqual(original);
+
+    // ReplayRecorder.reset() 3 initialSetup modes: undefined (keep), null (clear), object (replace)
+    recorder.reset();
+    expect(recorder.snapshot().initialSetup).toEqual(initialSetup);
+    expect(recorder.snapshot().shopTransitions).toBeUndefined();
+    expect(recorder.snapshot().nextNightTicks).toBeUndefined();
+
+    recorder.reset(undefined, undefined, null);
+    expect(recorder.snapshot().initialSetup).toBeUndefined();
+
+    recorder.setInitialSetup({ night: 3 });
+    expect(recorder.snapshot().initialSetup).toEqual({ night: 3 });
+    recorder.reset('new-seed', 'gambler', { night: 9 });
+    expect(recorder.snapshot().seed).toBe('new-seed');
+    expect(recorder.snapshot().walkerId).toBe('gambler');
+    expect(recorder.snapshot().initialSetup).toEqual({ night: 9 });
+
+    // Backward compatibility: legacy v1 JSON omitting initialSetup & shopTransitions
+    const legacyV1Json = JSON.stringify({
+      version: 1,
+      seed: 'legacy-v1-seed',
+      walkerId: 'lantern_bearer',
+      totalTicks: 120,
+      entries: [{ tick: 1, moveX: 1, moveY: 0 }],
+      nextNightTicks: [60],
+    });
+    const parsedLegacy = parseReplay(legacyV1Json);
+    expect(parsedLegacy.initialSetup).toBeUndefined();
+    expect(parsedLegacy.shopTransitions).toBeUndefined();
+    const legacyPlayer = new ReplayPlayer(parsedLegacy);
+    expect(legacyPlayer.getInitialSetup()).toBeUndefined();
+    expect(legacyPlayer.consumeNightTransition(59)).toEqual({ advance: false });
+    expect(legacyPlayer.consumeNightTransition(60)).toEqual({ advance: true });
+    expect(legacyPlayer.consumeNightTransition(60)).toEqual({ advance: false });
+
+    // Edge case: shopTransitions-only recording (without nextNightTicks) still replays via consumeNightTransition
+    const shopOnlyRec = parseReplay(
+      JSON.stringify({
+        version: 1,
+        seed: 'shop-only-seed',
+        walkerId: 'frost_wanderer',
+        totalTicks: 100,
+        entries: [],
+        shopTransitions: [{ tick: 50, snapshot: sampleShopSnap }],
+      }),
+    );
+    const shopOnlyPlayer = new ReplayPlayer(shopOnlyRec);
+    expect(shopOnlyPlayer.hasPendingNextNight(49)).toBe(false);
+    expect(shopOnlyPlayer.hasPendingNextNight(50)).toBe(true);
+    expect(shopOnlyPlayer.consumeNightTransition(50)).toEqual({
+      advance: true,
+      shopSnapshot: sampleShopSnap,
+    });
+    expect(shopOnlyPlayer.consumeNightTransition(50)).toEqual({ advance: false });
+
+    // Edge case: explicit empty startingWeapons/startingWicks arrays are preserved; empty initialSetup {} is omitted
+    const emptyArraysParsed = parseReplay(
+      JSON.stringify({
+        version: 1,
+        seed: 'empty-arrays',
+        walkerId: 'lantern_bearer',
+        totalTicks: 10,
+        entries: [],
+        initialSetup: { startingWeapons: [], startingWicks: [] },
+      }),
+    );
+    expect(emptyArraysParsed.initialSetup).toEqual({
+      startingWeapons: [],
+      startingWicks: [],
+    });
+    const emptySetupParsed = parseReplay(
+      JSON.stringify({
+        version: 1,
+        seed: 'empty-setup',
+        walkerId: 'lantern_bearer',
+        totalTicks: 10,
+        entries: [],
+        initialSetup: {},
+      }),
+    );
+    expect(emptySetupParsed.initialSetup).toBeUndefined();
+
+    // Malformed initialSetup payloads must throw clear Errors
+    const base = {
+      version: 1,
+      seed: 'validate-ext-seed',
+      walkerId: 'lantern_bearer',
+      totalTicks: 100,
+      entries: [{ tick: 1, moveX: 1, moveY: 0 }],
+    };
+
+    const invalidInitialSetups: readonly unknown[] = [
+      null,
+      [],
+      'bad',
+      { night: 0 },
+      { night: -2 },
+      { night: 21 },
+      { night: 3.5 },
+      { night: '7' },
+      { startingStats: 'bad' },
+      { startingStats: { maxHp: '100' } },
+      { startingStats: { maxHp: null } },
+      { startingStats: { unknownStatKey: 5 } },
+      { startingWeapons: 'not-array' },
+      { startingWeapons: [{ id: 'unknown_weapon', tier: 1, cooldownRemaining: 0 }] },
+      { startingWeapons: [{ id: 'brush_edge', tier: 5, cooldownRemaining: 0 }] },
+      { startingWeapons: [{ id: 'brush_edge', tier: 1.5, cooldownRemaining: 0 }] },
+      { startingWeapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: -1 }] },
+      { startingWicks: 'not-array' },
+      { startingWicks: [{ id: '', sect: 'ember', stacks: 0 }] },
+      { startingWicks: [{ id: 'w1', sect: 'bad_sect', stacks: 0 }] },
+      { startingWicks: [{ id: 'w1', sect: 'ember', secondarySect: 'bad', stacks: 0 }] },
+      { startingWicks: [{ id: 'w1', sect: 'ember', stacks: -1 }] },
+      { startingWicks: [{ id: 'w1', sect: 'ember', stacks: 0, temporary: 'yes' }] },
+    ];
+
+    for (const badSetup of invalidInitialSetups) {
+      expect(() =>
+        parseReplay(JSON.stringify({ ...base, initialSetup: badSetup })),
+      ).toThrow(/Invalid replay/);
+    }
+
+    // Malformed shopTransitions payloads must throw clear Errors
+    const invalidShopTransitions: readonly unknown[] = [
+      'not-array',
+      {},
+      [null],
+      [{ tick: -1, snapshot: sampleShopSnap }],
+      [{ tick: 101, snapshot: sampleShopSnap }],
+      [{ tick: 12.5, snapshot: sampleShopSnap }],
+      [
+        { tick: 60, snapshot: sampleShopSnap },
+        { tick: 40, snapshot: sampleShopSnap },
+      ],
+      [
+        { tick: 50, snapshot: sampleShopSnap },
+        { tick: 50, snapshot: sampleShopSnap },
+      ],
+      [{ tick: 50, snapshot: null }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, walkerId: 'bad_walker' } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, inkDrops: -5 } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, inkDrops: 12.5 } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, stats: { maxHp: 100 } } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, weapons: 'bad' } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, maxWeaponSlots: 0 } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, wicks: [{ id: 'x', sect: 'invalid', stacks: 0 }] } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, maxWickSlots: 0 } }],
+      [
+        {
+          tick: 50,
+          snapshot: {
+            ...sampleShopSnap,
+            deck: [{ id: 'c1', element: 'ember', rank: 11, seal: 'none' }],
+          },
+        },
+      ],
+      [
+        {
+          tick: 50,
+          snapshot: {
+            ...sampleShopSnap,
+            deck: [{ id: 'c1', element: 'ember', rank: 5, seal: 'bad_seal' }],
+          },
+        },
+      ],
+      [
+        {
+          tick: 50,
+          snapshot: {
+            ...sampleShopSnap,
+            manualLevels: { ...sampleShopSnap.manualLevels, pair: 0 },
+          },
+        },
+      ],
+      [
+        {
+          tick: 50,
+          snapshot: {
+            ...sampleShopSnap,
+            ownedItemIds: ['valid', ''],
+          },
+        },
+      ],
+      [
+        {
+          tick: 50,
+          snapshot: {
+            ...sampleShopSnap,
+            extraStatModifiers: [{ unknownMod: 1 }],
+          },
+        },
+      ],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, dyeCountThisRun: -1 } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, tuneCountThisRun: 1.5 } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, duplicateCountThisRun: '1' } }],
+      [{ tick: 50, snapshot: { ...sampleShopSnap, nextCardSeq: -1 } }],
+    ];
+
+    for (const badTransitions of invalidShopTransitions) {
+      expect(() =>
+        parseReplay(JSON.stringify({ ...base, shopTransitions: badTransitions })),
+      ).toThrow(/Invalid replay/);
+    }
   });
 });

@@ -31,6 +31,7 @@ import {
   ReplayRecorder,
   SeededRng,
   serializeReplay,
+  type ReplayInitialSetup,
   type ReplayRecording,
 } from '../sim/core';
 import {
@@ -533,6 +534,17 @@ export class ArenaScene extends Phaser.Scene {
       startingWeapons.length > 0 ||
       startingWicks.length > 0;
 
+    const initialSetup: ReplayInitialSetup | undefined =
+      night !== undefined ||
+      startingWeapons.length > 0 ||
+      startingWicks.length > 0
+        ? {
+            ...(night !== undefined ? { night } : {}),
+            ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
+            ...(startingWicks.length > 0 ? { startingWicks } : {}),
+          }
+        : undefined;
+
     this.sim = new CombatSim({
       seed,
       walkerId: this.currentWalkerId,
@@ -541,7 +553,11 @@ export class ArenaScene extends Phaser.Scene {
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
     });
     this.clock = new FixedStepClock();
-    this.recorder = new ReplayRecorder(seed, this.currentWalkerId);
+    this.recorder = new ReplayRecorder(
+      seed,
+      this.currentWalkerId,
+      initialSetup,
+    );
     this.shopRng = new SeededRng(`${seed}-shop`);
 
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
@@ -1477,6 +1493,11 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
+    const initialSetup: ReplayInitialSetup = {
+      startingStats,
+      ...(startingWicks.length > 0 ? { startingWicks } : {}),
+    };
+
     this.sim = new CombatSim({
       seed,
       walkerId,
@@ -1484,7 +1505,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
     });
     this.clock.reset();
-    this.recorder = new ReplayRecorder(seed, walkerId);
+    this.recorder = new ReplayRecorder(seed, walkerId, initialSetup);
     this.shopRng = new SeededRng(`${seed}-shop`);
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -1671,14 +1692,15 @@ export class ArenaScene extends Phaser.Scene {
     );
 
     // Sync purchases/merges/deck edits/wicks into CombatSim (interest was already awarded on night end)
-    this.sim.applyShopSnapshot(this.shopPlayer);
+    const appliedShopSnapshot = this.shopPlayer;
+    this.sim.applyShopSnapshot(appliedShopSnapshot);
     this.closeNightMarket();
-    this.advanceToNextNightDirect();
+    this.advanceToNextNightDirect(appliedShopSnapshot);
   }
 
-  private advanceToNextNightDirect(): void {
+  private advanceToNextNightDirect(shopSnapshot?: ShopPlayerSnapshot): void {
     const preSnap = this.sim.getSnapshot();
-    this.recorder.recordNextNight(preSnap.tick);
+    this.recorder.recordNextNight(preSnap.tick, shopSnapshot);
     this.sim.startNextNight();
     this.clock.reset();
     this.clearPendingInputs();
@@ -1780,15 +1802,20 @@ export class ArenaScene extends Phaser.Scene {
         if (!this.replayPlayer) return;
         let preSnap = this.sim.getSnapshot();
 
-        if (
-          preSnap.phase === 'shop' &&
-          this.replayPlayer.shouldAdvanceNight(preSnap.tick)
-        ) {
-          this.sim.startNextNight();
-          this.drainAndDispatchEvents();
-          preSnap = this.sim.getSnapshot();
-          this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
-          this.audio.resetTransient();
+        if (preSnap.phase === 'shop') {
+          const transition = this.replayPlayer.consumeNightTransition(
+            preSnap.tick,
+          );
+          if (transition.advance) {
+            if (transition.shopSnapshot) {
+              this.sim.applyShopSnapshot(transition.shopSnapshot);
+            }
+            this.sim.startNextNight();
+            this.drainAndDispatchEvents();
+            preSnap = this.sim.getSnapshot();
+            this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
+            this.audio.resetTransient();
+          }
         }
 
         if (
@@ -1815,15 +1842,20 @@ export class ArenaScene extends Phaser.Scene {
         this.drainAndDispatchEvents();
 
         let postSnap = this.sim.getSnapshot();
-        if (
-          postSnap.phase === 'shop' &&
-          this.replayPlayer.shouldAdvanceNight(postSnap.tick)
-        ) {
-          this.sim.startNextNight();
-          this.drainAndDispatchEvents();
-          postSnap = this.sim.getSnapshot();
-          this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
-          this.audio.resetTransient();
+        if (postSnap.phase === 'shop') {
+          const transition = this.replayPlayer.consumeNightTransition(
+            postSnap.tick,
+          );
+          if (transition.advance) {
+            if (transition.shopSnapshot) {
+              this.sim.applyShopSnapshot(transition.shopSnapshot);
+            }
+            this.sim.startNextNight();
+            this.drainAndDispatchEvents();
+            postSnap = this.sim.getSnapshot();
+            this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
+            this.audio.resetTransient();
+          }
         }
 
         if (
@@ -1883,6 +1915,7 @@ export class ArenaScene extends Phaser.Scene {
     this.expectedReplayHash = expectedHash;
     this.replayStatus = '';
 
+    const initialSetup = this.replayPlayer.getInitialSetup();
     if (recording.walkerId !== this.currentWalkerId || expectedHash === null) {
       this.currentWalkerId = recording.walkerId;
       if (expectedHash === null) {
@@ -1892,13 +1925,21 @@ export class ArenaScene extends Phaser.Scene {
       }
       const walkerDef =
         WALKERS_BY_ID[recording.walkerId] ?? WALKERS_BY_ID.lantern_bearer;
-      const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+      const defaultStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
       ]);
+      const startingStats = initialSetup?.startingStats ?? defaultStats;
       this.sim = new CombatSim({
         seed: recording.seed,
         walkerId: recording.walkerId,
         startingStats,
+        ...(initialSetup?.night !== undefined ? { night: initialSetup.night } : {}),
+        ...(initialSetup?.startingWeapons
+          ? { startingWeapons: initialSetup.startingWeapons }
+          : {}),
+        ...(initialSetup?.startingWicks
+          ? { startingWicks: initialSetup.startingWicks }
+          : {}),
       });
     } else {
       this.sim.reset(recording.seed);
@@ -1960,6 +2001,9 @@ export class ArenaScene extends Phaser.Scene {
     const preservedNextNights = recording.nextNightTicks?.filter(
       (t) => t <= snap.tick,
     );
+    const preservedShopTransitions = recording.shopTransitions?.filter(
+      (tr) => tr.tick <= snap.tick,
+    );
     this.recorder = ReplayRecorder.fromRecording({
       ...recording,
       totalTicks: snap.tick,
@@ -1967,6 +2011,9 @@ export class ArenaScene extends Phaser.Scene {
       ...(preservedNextNights && preservedNextNights.length > 0
         ? { nextNightTicks: preservedNextNights }
         : { nextNightTicks: undefined }),
+      ...(preservedShopTransitions && preservedShopTransitions.length > 0
+        ? { shopTransitions: preservedShopTransitions }
+        : { shopTransitions: undefined }),
     });
     this.arenaRenderer.setReplayMode(false);
 
@@ -2004,6 +2051,9 @@ export class ArenaScene extends Phaser.Scene {
       const preservedNextNights = src.nextNightTicks?.filter(
         (t) => t <= curTick,
       );
+      const preservedShopTransitions = src.shopTransitions?.filter(
+        (tr) => tr.tick <= curTick,
+      );
       this.recorder = ReplayRecorder.fromRecording({
         ...src,
         totalTicks: curTick,
@@ -2011,6 +2061,9 @@ export class ArenaScene extends Phaser.Scene {
         ...(preservedNextNights && preservedNextNights.length > 0
           ? { nextNightTicks: preservedNextNights }
           : { nextNightTicks: undefined }),
+        ...(preservedShopTransitions && preservedShopTransitions.length > 0
+          ? { shopTransitions: preservedShopTransitions }
+          : { shopTransitions: undefined }),
       });
     }
     this.replayStatus = 'LIVE RESUMED';
@@ -2025,6 +2078,7 @@ export class ArenaScene extends Phaser.Scene {
     this.shopRng = new SeededRng(`${this.currentSeed}-shop`);
     this.lockedShopSlots = [];
     this.resetRunTelemetry();
+    let resetInitialSetup: ReplayInitialSetup | undefined;
     if (
       !this.isDailyChallengeRun &&
       !this.isWalkerUnlocked(this.currentWalkerId)
@@ -2035,6 +2089,7 @@ export class ArenaScene extends Phaser.Scene {
       const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
       ]);
+      resetInitialSetup = { startingStats };
       this.sim = new CombatSim({
         seed: this.currentSeed,
         walkerId: this.currentWalkerId,
@@ -2044,7 +2099,11 @@ export class ArenaScene extends Phaser.Scene {
       this.sim.reset(this.currentSeed);
     }
     this.clock.reset();
-    this.recorder.reset(this.currentSeed, this.currentWalkerId);
+    this.recorder.reset(
+      this.currentSeed,
+      this.currentWalkerId,
+      resetInitialSetup,
+    );
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
