@@ -350,7 +350,7 @@ export function collectHandEvalOptions(
  *
  * 牌型优先级从高到低：
  * five_of_a_kind > straight_flush > four_of_a_kind > full_house >
- * flush > straight > three_of_a_kind > two_pair > pair > high_card
+ * straight > flush > three_of_a_kind > two_pair > pair > high_card
  */
 export function evaluateHand(
   playedCards: readonly Card[],
@@ -422,10 +422,9 @@ export function evaluateHand(
         straightMinCards,
         straightMaxGap,
       );
-      if (sfStraight !== null) {
-        const sfIndices = sfStraight.length >= flushMinCards ? sfStraight : elemIndices;
-        if (isBetterSubset(playedCards, sfIndices, bestStraightFlushIndices)) {
-          bestStraightFlushIndices = sfIndices;
+      if (sfStraight !== null && sfStraight.length >= flushMinCards) {
+        if (isBetterSubset(playedCards, sfStraight, bestStraightFlushIndices)) {
+          bestStraightFlushIndices = sfStraight;
         }
       }
     }
@@ -451,9 +450,6 @@ export function evaluateHand(
   } else if (threeRank > 0 && pairRanks.length > 0) {
     handType = 'full_house';
     scoringIndices = allIndices;
-  } else if (bestFlushIndices !== null) {
-    handType = 'flush';
-    scoringIndices = bestFlushIndices;
   } else {
     const straightIndices = findBestStraightIndices(
       playedCards,
@@ -464,6 +460,9 @@ export function evaluateHand(
     if (straightIndices !== null) {
       handType = 'straight';
       scoringIndices = straightIndices;
+    } else if (bestFlushIndices !== null) {
+      handType = 'flush';
+      scoringIndices = bestFlushIndices;
     } else if (threeRank > 0) {
       handType = 'three_of_a_kind';
       scoringIndices = [];

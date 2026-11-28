@@ -249,10 +249,8 @@ function deriveMetrics(
   for (let i = 0; i < context.wicks.length; i++) {
     const wick = context.wicks[i]!;
     const def = equippedDefs[i];
-    const sects = getWickSects(wick, def);
-    for (let j = 0; j < sects.length; j++) {
-      sectsSeen.add(sects[j]!);
-    }
+    // 仅统计每枚灯芯的主门派 wick.sect，防止借助并蒂副门派 3 槽白嫖「百家灯」5 门派满额倍率
+    sectsSeen.add(wick.sect);
     if (def?.ruleModifiers?.extraWickSlots) {
       extraSlots += def.ruleModifiers.extraWickSlots;
     }
@@ -520,7 +518,11 @@ function resolveDynamicScaling(
       return { deltaChips: 0, deltaMult, mulMult };
     }
     case 'per_thunder_chain': {
-      const units = Math.max(0, context.thunderChainsContext ?? 0);
+      const rawChains =
+        context.thunderChainsContext !== undefined && Number.isFinite(context.thunderChainsContext)
+          ? context.thunderChainsContext
+          : 0;
+      const units = Math.max(0, rawChains);
       const deltaChips = (dynamic.addChips ?? 0) * units;
       const deltaMult = (dynamic.addMult ?? 0) * units;
       return { deltaChips, deltaMult, mulMult: 1 };
@@ -536,7 +538,11 @@ function resolveDynamicScaling(
     }
     case 'per_missing_hp_pct': {
       const perPct = dynamic.perPct > 0 ? dynamic.perPct : 1;
-      const clampedPct = Math.max(0, Math.min(100, context.missingHpPct ?? 0));
+      const rawPct =
+        context.missingHpPct !== undefined && Number.isFinite(context.missingHpPct)
+          ? context.missingHpPct
+          : 0;
+      const clampedPct = Math.max(0, Math.min(100, rawPct));
       const units = Math.floor(clampedPct / perPct);
       const deltaMult = dynamic.addMult ? capContribution(units * dynamic.addMult, dynamic.max) : 0;
       return { deltaChips: 0, deltaMult, mulMult: 1 };
@@ -690,12 +696,17 @@ export function scoreHand(
 ): ScoringResult {
   const statsTable = context.handStatsTable ?? DEFAULT_HAND_BASE_STATS;
   const handStats = statsTable[evaluation.handType] ?? DEFAULT_HAND_BASE_STATS[evaluation.handType];
-  const rawLevel = context.handLevels?.[evaluation.handType] ?? 1;
-  const levelOffset = Math.max(0, Math.floor(rawLevel) - 1);
-
   const equippedDefs: (WickDefinition | undefined)[] = context.wicks.map(
     (wick) => context.wickCatalog[wick.id],
   );
+  // 5 杂门派基石「墨海通玄」：所有牌型临时等级 +1
+  const miscKeystoneLevelBonus =
+    (context.sectCatalog?.misc?.tiers.some((t) => t.requiredCount === 5) ?? false) &&
+    countEquippedSects(context.wicks, context.wickCatalog).misc >= 5
+      ? 1
+      : 0;
+  const rawLevel = context.handLevels?.[evaluation.handType] ?? 1;
+  const levelOffset = Math.max(0, Math.floor(rawLevel) - 1) + miscKeystoneLevelBonus;
   const metrics = deriveMetrics(evaluation, context, equippedDefs);
   const walkerChipMult = resolveWalkerCardChipMult(context);
 
@@ -895,6 +906,20 @@ export function scoreHand(
         shatteredCardIds.push(card.id);
         if (remainingDeckSize !== undefined) {
           remainingDeckSize -= 1;
+        }
+        // 数据驱动 on_card_shatter 钩子（如「青瓷脆」琉璃碎裂立刻返还 +25 墨滴）
+        for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+          const def = equippedDefs[sIdx];
+          if (!def?.eventHooks) continue;
+          for (let hIdx = 0; hIdx < def.eventHooks.length; hIdx++) {
+            const hook = def.eventHooks[hIdx]!;
+            if (hook.event === 'on_card_shatter' && hook.effect === 'gain_ink') {
+              const amount = Math.max(0, Math.floor(Number(hook.params?.amount ?? 25)));
+              if (amount > 0) {
+                inkDropDelta += amount;
+              }
+            }
+          }
         }
       }
     }

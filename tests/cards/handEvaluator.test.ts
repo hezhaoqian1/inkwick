@@ -309,6 +309,15 @@ describe('handEvaluator — 输入校验、复制牌与特殊牌型', () => {
     expect(evalFlushFive.handType).toBe('five_of_a_kind');
     expect(evalFlushFive.scoringCards).toHaveLength(5);
     expect(evalFlushFive.primaryElement).toBe('frost');
+
+    // 即便叠加极限短顺/短同素规则修正，同元素五条仍严格优先判为 five_of_a_kind
+    const evalFlushFiveWithMods = evaluateHand(flushFive, {
+      straightMinCards: 2,
+      flushMinCards: 2,
+      straightMaxGap: 1,
+    });
+    expect(evalFlushFiveWithMods.handType).toBe('five_of_a_kind');
+    expect(evalFlushFiveWithMods.scoringCards).toHaveLength(5);
   });
 
   it('顺子不循环接 10-1（7-8-9-10-1 判散牌，且只计点数 10）', () => {
@@ -439,13 +448,37 @@ describe('handEvaluator — 规则改变型选项（灯芯修正）', () => {
       straightMinCards: 4,
       flushMinCards: 4,
     });
-    expect(resCross.handType).toBe('flush');
-    expect(resCross.scoringCards).toEqual([
-      crossHand[0],
-      crossHand[1],
-      crossHand[2],
-      crossHand[4],
-    ]);
+    // 顺子 (48×5, ×1.50) 优先级严格高于同元素 (38×4, ×1.40)，交叉非共集必须判为 4 张 straight！
+    expect(resCross.handType).toBe('straight');
+    expect(resCross.scoringCards).toEqual(crossHand.slice(0, 4));
+  });
+
+  it('P0-2 回归：straight 严格优先于 flush（flushMinCards=4 与 straightMinCards=4 交叉边界）', () => {
+    // 1. flushMinCards: 4 下打 [霜3, 霜4, 霜5, 霜6, 烬7] -> 必须判为 5 张全计分 straight，绝不降级成 4 张 flush
+    const fiveStraightWith4Frost = [
+      makeCard('frost', 3),
+      makeCard('frost', 4),
+      makeCard('frost', 5),
+      makeCard('frost', 6),
+      makeCard('ember', 7),
+    ];
+    const res1 = evaluateHand(fiveStraightWith4Frost, { flushMinCards: 4 });
+    expect(res1.handType).toBe('straight');
+    expect(res1.scoringCards).toEqual(fiveStraightWith4Frost);
+    expect(res1.nonScoringCards).toHaveLength(0);
+
+    // 2. straightMinCards: 4 下打 [霜1, 霜2, 霜3, 霜4, 霜9] -> 仅 4 张连续、不足 5 张同顺，且顺子优先于同素 -> 判为 4 张 straight
+    const fourStraightAllFrost = [
+      makeCard('frost', 1),
+      makeCard('frost', 2),
+      makeCard('frost', 3),
+      makeCard('frost', 4),
+      makeCard('frost', 9),
+    ];
+    const res2 = evaluateHand(fourStraightAllFrost, { straightMinCards: 4 });
+    expect(res2.handType).toBe('straight');
+    expect(res2.scoringCards).toEqual(fourStraightAllFrost.slice(0, 4));
+    expect(res2.nonScoringCards).toEqual([fourStraightAllFrost[4]]);
   });
 
   it('straightMaxGap = 1 允许相邻牌跳 1 点成顺（拒绝跳 2 点）', () => {

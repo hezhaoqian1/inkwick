@@ -896,15 +896,21 @@ function estimateEffectiveCombatDamage(
   return effective;
 }
 
-/** 为成长型灯芯赋予第 10 夜中期的合理预期层数 */
-function estimateMidGameStacks(def: WickDefinition): number {
-  const hook = def.eventHooks?.[0];
-  if (!hook) return 0;
-  if (hook.event === 'on_kill') return 12; // ~600 击杀 / 50 = 12 层
-  if (hook.event === 'on_burn') return 15; // 前 10 夜累计燃尽 ~15 张
-  if (hook.event === 'on_crit') return 10; // 前 10 夜 ~120 次法术暴击 / 12 = 10 层
-  if (hook.event === 'on_chain') return 10; // ~100 次连锁 / 10 = 10 层
-  return 0;
+/** 为成长型灯芯赋予第 10 夜中期的合理预期层数（全部由真实 eventHooks 参数驱动，过滤非堆叠型钩子） */
+export function estimateMidGameStacks(def: WickDefinition): number {
+  let totalStacks = 0;
+  for (const hook of def.eventHooks ?? []) {
+    if (hook.effect !== 'gain_stack_every_n' && hook.effect !== 'gain_stack') continue;
+    const rawEvery = hook.effect === 'gain_stack' ? 1 : Number(hook.params?.every ?? 1);
+    const every = Number.isFinite(rawEvery) ? Math.max(1, rawEvery) : 1;
+    const rawGain = Number(hook.params?.stacks ?? 1);
+    const gain = Number.isFinite(rawGain) ? Math.max(1, rawGain) : 1;
+    if (hook.event === 'on_kill') totalStacks += Math.round(600 / every) * gain; // ~600 击杀按真实 every 折算
+    else if (hook.event === 'on_burn') totalStacks += Math.round(15 / every) * gain; // 前 10 夜累计燃尽 ~15 张
+    else if (hook.event === 'on_crit') totalStacks += Math.round(120 / every) * gain; // 前 10 夜 ~120 次法术暴击
+    else if (hook.event === 'on_chain') totalStacks += Math.round(100 / every) * gain; // 前 10 夜 ~100 次雷连锁（CardEngine.cast 实时自闭环驱动）
+  }
+  return totalStacks;
 }
 
 function isPureUtilityOrEconomyWick(def: WickDefinition): boolean {
@@ -4292,13 +4298,6 @@ export function runBuildDifferentiationSuite(
                     acc.matureBurned += critRes.burnedOut.length;
                   }
                 }
-                // 青瓷脆琉璃碎裂返 25 墨滴
-                if (
-                  breakdown.shatteredCardIds.length > 0 &&
-                  player.wicks.some((w) => w.id === 'wick_celadon_glaze')
-                ) {
-                  nightBonusInk += breakdown.shatteredCardIds.length * 25;
-                }
               }
             }
           }
@@ -4324,15 +4323,12 @@ export function runBuildDifferentiationSuite(
           }
         }
 
-        // 夜末结算：移除碎裂琉璃牌 + 同步成长层数 + 夜市商灯夜末 +8 墨 + 利息结算
+        // 夜末结算：移除碎裂琉璃牌 + 同步成长层数 + 透传 player.wicks 给 settleNightEndEconomy 结算灯芯夜末收益与利息
         const shatteredIds = engine.getDestroyedPile().map((c) => c.id);
         if (shatteredIds.length > 0) {
           player = { ...player, deck: removeCardsFromDeck(player.deck, shatteredIds) };
         }
         player = { ...player, wicks: engine.getEquippedWicks() };
-        if (player.wicks.some((w) => w.id === 'wick_night_peddler')) {
-          nightBonusInk += 8;
-        }
 
         if (night === nightsPerRun) {
           acc.night10DamageSum += nightEffectiveDamage;
@@ -4348,6 +4344,7 @@ export function runBuildDifferentiationSuite(
             player.inkDrops + dropInk,
             night,
             player.walkerId,
+            player.wicks,
           );
           player = { ...player, inkDrops: settlement.inkAfter };
 
@@ -5391,9 +5388,6 @@ export function runImpatientVsPatientSuite(
         player = { ...player, deck: removeCardsFromDeck(player.deck, shatteredIds) };
       }
       player = { ...player, wicks: engine.getEquippedWicks() };
-      if (player.wicks.some((w) => w.id === 'wick_night_peddler')) {
-        nightBonusInk += 8;
-      }
 
       if (night === nights) {
         if (style === 'impatient') impNight10WicksSum += player.wicks.length;
@@ -5404,6 +5398,7 @@ export function runImpatientVsPatientSuite(
           player.inkDrops + dropInk,
           night,
           player.walkerId,
+          player.wicks,
         );
         player = { ...player, inkDrops: settlement.inkAfter };
 

@@ -556,8 +556,8 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(engine.getDashesRecently()).toBe(1);
     expect(JSON.stringify(wicks)).toBe(snapshotBefore); // 绝不变异入参
 
-    // 2. 纯 3 参调用：击杀 49 次未升级，第 50 次拾遗 stacks +1
-    for (let k = 1; k <= 49; k++) {
+    // 2. 纯 3 参调用：击杀 39 次未升级，第 40 次拾遗 stacks +1（数据驱动读取 wick_gleaner.eventHooks.every = 40）
+    for (let k = 1; k <= 39; k++) {
       const r = engine.onCombatEvent(
         { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
         8,
@@ -565,14 +565,14 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
       );
       expect(r.updatedWickStacks[1]!.stacks).toBe(0);
     }
-    const kill50 = engine.onCombatEvent(
-      { type: 'enemy_killed', tick: 50, enemyId: 50, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+    const kill40 = engine.onCombatEvent(
+      { type: 'enemy_killed', tick: 40, enemyId: 40, kind: 'ink_spirit', x: 0, y: 0, elite: false },
       8,
       rng,
     );
-    expect(kill50.updatedWickStacks[1]!.stacks).toBe(1);
-    expect(kill50.wickTriggers).toContainEqual({ wickId: 'wick_gleaner', trigger: 'on_kill' });
-    let curWicks: readonly WickState[] = kill50.updatedWickStacks;
+    expect(kill40.updatedWickStacks[1]!.stacks).toBe(1);
+    expect(kill40.wickTriggers).toContainEqual({ wickId: 'wick_gleaner', trigger: 'on_kill' });
+    let curWicks: readonly WickState[] = kill40.updatedWickStacks;
 
     // 3. 暴击触发影随（先把若干影牌打入弃牌堆，再反复触发暴击直至回手）
     engine.drawCards(7, 8, rng); // 补满手牌
@@ -682,7 +682,7 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
   it('C1 & N1 & N2 & N3：成长层数防清零、preview 局部手牌上限、影随抽牌堆回退与 startNight 起手摸牌', () => {
     const rng = new SeededRng('c1-n1-n2-n3');
 
-    // C1：3 参 onCombatEvent 触发 150 杀令 wick_gleaner 叠到 3 层后，
+    // C1：3 参 onCombatEvent 触发 120 杀令 wick_gleaner 叠到 3 层后（every: 40），
     // 刻意传入 stacks: 0 的 ctx.wicks 调 preview() 与 cast()，均按 stacks = 3 计分且绝不回退！
     // （注：单张散牌 handPowerMult = 0.30 且最低保底 1 倍，3 层时 (1 + 3) × 0.30 = 1.2，与过期 0 层保底 1.0 明确区分）
     const c1Engine = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
@@ -690,7 +690,7 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     expect(c1Engine.getHand()).toHaveLength(4); // N3：openingDrawCount = 4
 
     c1Engine.setEquippedWicks([{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }]);
-    for (let k = 1; k <= 150; k++) {
+    for (let k = 1; k <= 120; k++) {
       c1Engine.onCombatEvent(
         { type: 'enemy_killed', tick: k, enemyId: k, kind: 'ink_spirit', x: 0, y: 0, elite: false },
         8,
@@ -702,7 +702,7 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
     const staleZeroStackCtx: CardCastContext = {
       night: 1,
       inkDrops: 0,
-      killsThisRun: 150,
+      killsThisRun: 120,
       walkerId: 'lantern_bearer',
       wicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }], // 刻意传入过期的 stacks: 0
       manualLevels: createBaseLevels(),
@@ -960,5 +960,49 @@ describe('CardEngine — contracts.CardEnginePort 完整集成验证', () => {
       rng,
     );
     expect(forwardedBurn.updatedWickStacks[3]!.stacks).toBe(lotusBefore + 1);
+  });
+
+  it('CardEngine.preview() 与 cast() 透明透传 ctx.missingHpPct 至 scoreHand（对齐斗场残血接口）', () => {
+    const rng = new SeededRng('missing-hp-passthrough');
+    const hpWickCatalog: Readonly<Record<string, WickDefinition>> = {
+      wick_blood_lantern: {
+        id: 'wick_blood_lantern',
+        name: '残血灯',
+        sect: 'ember',
+        rarity: 'uncommon',
+        category: 'add_mult',
+        price: 20,
+        shortEffect: '每损失 10% 生命 +2 倍率',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            dynamic: { kind: 'per_missing_hp_pct', perPct: 10, addMult: 2 },
+          },
+        ],
+      },
+    };
+    const engine = createCardEngine({ rng, wickCatalog: hpWickCatalog });
+    engine.startNight(1, 'lantern_bearer', rng, { openingDrawCount: 5 });
+
+    const hpCtx = {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 0,
+      walkerId: 'lantern_bearer' as const,
+      wicks: [{ id: 'wick_blood_lantern', sect: 'ember' as const, stacks: 0 }],
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+      missingHpPct: 50, // 50 / 10 * 2 = +10 倍率
+    } as CardCastContext;
+
+    const preview = engine.preview([0], hpCtx);
+    const cast = engine.cast([0], hpCtx, rng);
+    expect(preview).not.toBeNull();
+    expect(cast).not.toBeNull();
+    expect(preview!.steps.some((s) => s.sourceId === 'wick_blood_lantern' && s.multDelta === 10)).toBe(true);
+    expect(cast!.finalMult).toBe(preview!.finalMult);
+    expect(cast!.finalScore).toBe(preview!.finalScore);
   });
 });

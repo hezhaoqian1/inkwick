@@ -455,9 +455,9 @@ export const WICKS: readonly WickDefinition[] = [
     sect: 'thunder',
     rarity: 'uncommon',
     category: 'rule_changer',
-    price: 20,
-    shortEffect: '4张成顺，冲刺后+45筹+4倍',
-    description: '仅需 4 张点数连续的符牌即可构成「顺子」或「同元素顺子」；刚完成冲刺后的短时间内施放法术，额外 +45 筹码、+4 倍率。',
+    price: 22,
+    shortEffect: '4张成顺，冲刺顺子+40筹+4倍',
+    description: '仅需 4 张点数连续的符牌即可构成「顺子」或「同元素顺子」；刚完成冲刺后的短时间内打出顺子/同元素顺子，额外 +40 筹码、+4 倍率。',
     flavor: '“身随电走，四步成云，脚底未停符已先落。”',
     ruleModifiers: {
       straightMinCards: 4,
@@ -465,8 +465,8 @@ export const WICKS: readonly WickDefinition[] = [
     scoringRules: [
       {
         phase: 'on_score',
-        condition: { minDashesRecently: 1 },
-        addChips: 45,
+        condition: { minDashesRecently: 1, handTypes: ['straight', 'straight_flush'] },
+        addChips: 40,
         addMult: 4,
       },
     ],
@@ -839,21 +839,21 @@ export const WICKS: readonly WickDefinition[] = [
     id: 'wick_miser_lamp',
     name: '守财灯',
     sect: 'misc',
-    rarity: 'common',
+    rarity: 'uncommon',
     category: 'economy',
-    price: 15,
+    price: 22,
     inM1: true,
-    shortEffect: '每10墨+1倍(上限+20)',
-    description: '每持有 10 墨滴，施放时便获得 +1 倍率（最高 +20 倍率）。与利息经济天然共振。',
+    shortEffect: '每15墨+1倍率(上限+14)',
+    description: '每持有 15 墨滴，施放时便获得 +1 倍率（最高 +14 倍率）。与利息经济天然共振，中期稳底。',
     flavor: '“钱罐子捂得越紧，灯火反而照得越旺。”',
     scoringRules: [
       {
         phase: 'on_score',
         dynamic: {
           kind: 'per_ink_drops',
-          per: 10,
+          per: 15,
           addMult: 1,
-          max: 20,
+          max: 14,
         },
       },
     ],
@@ -866,8 +866,8 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'scaling',
     price: 20,
     inM1: true,
-    shortEffect: '每击杀 50 敌永久 +1 倍率',
-    description: '每累计击杀 50 名敌人，此灯芯永久获得 +1 倍率。适配中后期密集波次的稳定成长。',
+    shortEffect: '每击杀 40 敌永久 +1 倍率',
+    description: '每累计击杀 40 名敌人，此灯芯永久获得 +1 倍率（无上限）。适配中后期密集波次的长期成长。',
     flavor: '“战后扫街捡墨屑，积少成多终成气候。”',
     scoringRules: [
       {
@@ -882,7 +882,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         event: 'on_kill',
         effect: 'gain_stack_every_n',
-        params: { every: 50, stacks: 1 },
+        params: { every: 40, stacks: 1 },
       },
     ],
   },
@@ -984,7 +984,8 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'mul_mult',
     price: 44,
     shortEffect: '5槽内每门派 +0.35×',
-    description: '坚守 5 槽上限；已装备灯芯中每存在 1 个不同门派，便提供 +0.35× 乘算倍率（5 门齐聚即 ×2.75）。',
+    description:
+      '坚守 5 槽上限；已装备灯芯中每存在 1 个不同门派，便提供 +0.35× 乘算倍率，5 门齐聚即 ×2.75（仅计各灯芯主门派，不含并蒂副门派）。',
     flavor: '“不拘一门之见，五派齐聚自成通天灯塔。”',
     unlockCondition: '同时装备至少 4 个不同门派的灯芯赢得一夜',
     scoringRules: [

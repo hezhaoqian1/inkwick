@@ -172,7 +172,10 @@ function resolveEventHooksForWick(
     return [{ event: 'on_dash', effect: 'draw_cards', params: { count: 1 } }];
   }
   if (eventName === 'on_kill' && (wickId === 'wick_gleaner' || wickId === 'wick_scavenger')) {
-    return [{ event: 'on_kill', effect: 'gain_stack_every_n', params: { every: 50, stacks: 1 } }];
+    return [{ event: 'on_kill', effect: 'gain_stack_every_n', params: { every: 40, stacks: 1 } }];
+  }
+  if (eventName === 'on_chain' && wickId === 'wick_coil_lantern') {
+    return [{ event: 'on_chain', effect: 'gain_stack_every_n', params: { every: 10, stacks: 1 } }];
   }
   if (eventName === 'on_crit' && wickId === 'wick_shadow_follow') {
     return [
@@ -190,6 +193,27 @@ function resolveEventHooksForWick(
     ];
   }
   return [];
+}
+
+function toPositiveInt(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.max(1, Math.floor(num));
+}
+
+function extractWickIdFromHookKey(key: string): string | null {
+  const firstColon = key.indexOf(':');
+  if (firstColon === -1) {
+    return null;
+  }
+  const afterFirst = key.slice(firstColon + 1);
+  const nextColon = afterFirst.indexOf(':');
+  const segment = nextColon === -1 ? afterFirst : afterFirst.slice(0, nextColon);
+  const hashIdx = segment.indexOf('#');
+  const wickId = hashIdx === -1 ? segment : segment.slice(0, hashIdx);
+  return wickId.length > 0 ? wickId : null;
 }
 
 /**
@@ -211,7 +235,7 @@ export class CardEngine implements CardEnginePort {
   private thunderChainsContext = 0;
   private equippedWicks: WickState[] = [];
   private passiveMods: PassiveRuleModifiers;
-  /** 每个灯芯事件计数器的累计进度（例如拾遗每 50 杀、无面每 12 次法术暴击） */
+  /** 每个灯芯事件计数器的累计进度（例如拾遗每 40 杀、无面每 12 次法术暴击） */
   private readonly hookCounters = new Map<string, number>();
   /** 事件钩子内置冷却（ICD，按 tick(dt) 确定性递减，防止高频/AOE 暴击刷爆） */
   private readonly hookCooldowns = new Map<string, number>();
@@ -263,9 +287,31 @@ export class CardEngine implements CardEnginePort {
     return this.equippedWicks;
   }
 
-  /** 设置/同步当前已装备灯芯（复制一份独立快照，绝不变异入参），同时刷新被动 ruleModifiers */
+  /** 设置/同步当前已装备灯芯（复制一份独立快照，绝不变异入参），清理已卸下灯芯计数/冷却/配额残留并刷新被动 ruleModifiers */
   setEquippedWicks(wicks: readonly WickState[]): PassiveRuleModifiers {
     this.equippedWicks = wicks.map((w) => ({ ...w }));
+    const activeWickIds = new Set<string>();
+    for (let i = 0; i < this.equippedWicks.length; i++) {
+      activeWickIds.add(this.equippedWicks[i]!.id);
+    }
+    for (const key of this.hookCounters.keys()) {
+      const wickId = extractWickIdFromHookKey(key);
+      if (wickId !== null && !activeWickIds.has(wickId)) {
+        this.hookCounters.delete(key);
+      }
+    }
+    for (const key of this.hookCooldowns.keys()) {
+      const wickId = extractWickIdFromHookKey(key);
+      if (wickId !== null && !activeWickIds.has(wickId)) {
+        this.hookCooldowns.delete(key);
+      }
+    }
+    for (const key of this.hookTickCounts.keys()) {
+      const wickId = extractWickIdFromHookKey(key);
+      if (wickId !== null && !activeWickIds.has(wickId)) {
+        this.hookTickCounts.delete(key);
+      }
+    }
     this.passiveMods = collectPassiveRuleModifiers(
       this.equippedWicks,
       this.wickCatalog,
@@ -507,14 +553,19 @@ export class CardEngine implements CardEnginePort {
       for (let i = 0; i < nextWicks.length; i++) {
         const wick = nextWicks[i]!;
         const hooks = resolveEventHooksForWick(wick.id, 'on_burn', this.wickCatalog);
+        let addedStacks = 0;
         for (const hook of hooks) {
           if (hook.effect === 'gain_stack') {
-            const gain = Number(hook.params?.stacks ?? 1) * burnCount;
+            const perBurn = Number(hook.params?.stacks ?? 1);
+            const gain = Number.isFinite(perBurn) && perBurn > 0 ? perBurn * burnCount : 0;
             if (gain > 0) {
-              nextWicks[i] = { ...wick, stacks: wick.stacks + gain };
-              wickTriggers.push({ wickId: wick.id, trigger: 'on_burnout' });
+              addedStacks += gain;
             }
           }
+        }
+        if (addedStacks > 0) {
+          nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+          wickTriggers.push({ wickId: wick.id, trigger: 'on_burnout' });
         }
       }
     };
@@ -559,24 +610,35 @@ export class CardEngine implements CardEnginePort {
       }
 
       case 'enemy_killed': {
+        // 同 ID 灯芯在单次击杀事件内仅推进一次计数器，防止同 ID 多枚共享计数翻倍刷层
+        const addedStacksByWickId = new Map<string, number>();
         for (let i = 0; i < nextWicks.length; i++) {
           const wick = nextWicks[i]!;
-          const hooks = resolveEventHooksForWick(wick.id, 'on_kill', this.wickCatalog);
-          for (const hook of hooks) {
-            if (hook.effect === 'gain_stack_every_n') {
-              const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 50)));
-              const gain = Math.max(1, Math.floor(Number(hook.params?.stacks ?? 1)));
-              const counterKey = `kill:${wick.id}`;
-              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
-              if (nextCount >= every) {
-                const triggers = Math.floor(nextCount / every);
-                this.hookCounters.set(counterKey, nextCount % every);
-                nextWicks[i] = { ...wick, stacks: wick.stacks + triggers * gain };
-                wickTriggers.push({ wickId: wick.id, trigger: 'on_kill' });
-              } else {
-                this.hookCounters.set(counterKey, nextCount);
+          let addedStacks = addedStacksByWickId.get(wick.id);
+          if (addedStacks === undefined) {
+            const hooks = resolveEventHooksForWick(wick.id, 'on_kill', this.wickCatalog);
+            addedStacks = 0;
+            for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+              const hook = hooks[hIdx]!;
+              if (hook.effect === 'gain_stack_every_n') {
+                const every = toPositiveInt(hook.params?.every, 40);
+                const gain = toPositiveInt(hook.params?.stacks, 1);
+                const counterKey = hIdx === 0 ? `kill:${wick.id}` : `kill:${wick.id}#${hIdx}`;
+                const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+                if (nextCount >= every) {
+                  const triggers = Math.floor(nextCount / every);
+                  this.hookCounters.set(counterKey, nextCount % every);
+                  addedStacks += triggers * gain;
+                } else {
+                  this.hookCounters.set(counterKey, nextCount);
+                }
               }
             }
+            addedStacksByWickId.set(wick.id, addedStacks);
+          }
+          if (addedStacks > 0) {
+            nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+            wickTriggers.push({ wickId: wick.id, trigger: 'on_kill' });
           }
         }
         break;
@@ -586,10 +648,14 @@ export class CardEngine implements CardEnginePort {
         if (!event.crit) {
           break;
         }
+        // 同 ID 暴击成长灯芯在单次暴击事件内仅推进一次计数与同 tick 配额，杜绝同 ID 多枚共享翻倍刷层
+        const critAddedStacksByWickId = new Map<string, number>();
         for (let i = 0; i < nextWicks.length; i++) {
           const wick = nextWicks[i]!;
           const hooks = resolveEventHooksForWick(wick.id, 'on_crit', this.wickCatalog);
-          for (const hook of hooks) {
+          let hasGainStackHook = false;
+          for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+            const hook = hooks[hIdx]!;
             if (hook.effect === 'return_element_card_to_hand') {
               // P0：严守 spellOnly 门禁，杜绝高频武器普攻暴击无限捞牌
               const spellOnly = Boolean(hook.params?.spellOnly);
@@ -665,35 +731,56 @@ export class CardEngine implements CardEnginePort {
                 wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
               }
             } else if (hook.effect === 'gain_stack_every_n') {
-              // C2：严格以 event.isSpell === true 判定法术暴击，防止元素武器普攻（isSpell 为 undefined）误计
-              const spellOnly = Boolean(hook.params?.spellOnly);
-              const isSpellDamage = event.isSpell === true;
-              if (spellOnly && !isSpellDamage) {
-                continue;
-              }
-              // P1：同 tick 计数上限，防止密波 AOE 单发暴击 20+ 怪瞬间吃满成长上限
-              const maxPerTick = Math.max(0, Math.floor(Number(hook.params?.maxPerTick ?? 0)));
-              if (maxPerTick > 0) {
-                const tickKey = `crit_tick:${wick.id}`;
-                const prev = this.hookTickCounts.get(tickKey);
-                const used = prev && prev.tick === event.tick ? prev.count : 0;
-                if (used >= maxPerTick) {
+              hasGainStackHook = true;
+            }
+          }
+          if (hasGainStackHook) {
+            let addedStacks = critAddedStacksByWickId.get(wick.id);
+            if (addedStacks === undefined) {
+              addedStacks = 0;
+              for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+                const hook = hooks[hIdx]!;
+                if (hook.effect !== 'gain_stack_every_n') {
                   continue;
                 }
-                this.hookTickCounts.set(tickKey, { tick: event.tick, count: used + 1 });
+                // C2：严格以 event.isSpell === true 判定法术暴击，防止元素武器普攻（isSpell 为 undefined）误计
+                const spellOnly = Boolean(hook.params?.spellOnly);
+                const isSpellDamage = event.isSpell === true;
+                if (spellOnly && !isSpellDamage) {
+                  continue;
+                }
+                // P1：同 tick 计数上限，防止密波 AOE 单发暴击 20+ 怪瞬间吃满成长上限
+                const rawMaxPerTick = Number(hook.params?.maxPerTick ?? 0);
+                const maxPerTick = Number.isFinite(rawMaxPerTick)
+                  ? Math.max(0, Math.floor(rawMaxPerTick))
+                  : 0;
+                if (maxPerTick > 0) {
+                  const tickKey =
+                    hIdx === 0 ? `crit_tick:${wick.id}` : `crit_tick:${wick.id}#${hIdx}`;
+                  const prev = this.hookTickCounts.get(tickKey);
+                  const used = prev && prev.tick === event.tick ? prev.count : 0;
+                  if (used >= maxPerTick) {
+                    continue;
+                  }
+                  this.hookTickCounts.set(tickKey, { tick: event.tick, count: used + 1 });
+                }
+                const every = toPositiveInt(hook.params?.every, 12);
+                const gain = toPositiveInt(hook.params?.stacks, 1);
+                const counterKey = hIdx === 0 ? `crit:${wick.id}` : `crit:${wick.id}#${hIdx}`;
+                const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+                if (nextCount >= every) {
+                  const triggers = Math.floor(nextCount / every);
+                  this.hookCounters.set(counterKey, nextCount % every);
+                  addedStacks += triggers * gain;
+                } else {
+                  this.hookCounters.set(counterKey, nextCount);
+                }
               }
-              const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 12)));
-              const gain = Math.max(1, Math.floor(Number(hook.params?.stacks ?? 1)));
-              const counterKey = `crit:${wick.id}`;
-              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
-              if (nextCount >= every) {
-                const triggers = Math.floor(nextCount / every);
-                this.hookCounters.set(counterKey, nextCount % every);
-                nextWicks[i] = { ...wick, stacks: wick.stacks + triggers * gain };
-                wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
-              } else {
-                this.hookCounters.set(counterKey, nextCount);
-              }
+              critAddedStacksByWickId.set(wick.id, addedStacks);
+            }
+            if (addedStacks > 0) {
+              nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+              wickTriggers.push({ wickId: wick.id, trigger: 'on_crit' });
             }
           }
         }
@@ -727,25 +814,36 @@ export class CardEngine implements CardEnginePort {
   }
 
   /**
-   * C1：将外部传入的 ctx.wicks 与内部经 onCombatEvent 累加的成长层数合并，
-   * 对仍在槽内的同 ID 灯芯取 Math.max(w.stacks, existing.stacks)，绝不将成长层数清零。
+   * C1：将外部传入的 ctx.wicks 与内部经 onCombatEvent / cast 累加的成长层数合并：
+   * 按同 ID 出现次序逐枚对齐取 Math.max(w.stacks, existing.stacks)，既绝不将成长层数清零，
+   * 也避免同 ID 多枚灯芯（如旧高叠层 + 新 0 层副本）互相克隆层数。
    */
   private mergeWithInternalWickStacks(ctxWicks: readonly WickState[]): WickState[] {
     if (this.equippedWicks.length === 0) {
       return ctxWicks.map((w) => ({ ...w }));
     }
-    const internalStacksById = new Map<string, number>();
+    const internalStacksQueue = new Map<string, number[]>();
     for (let i = 0; i < this.equippedWicks.length; i++) {
       const existing = this.equippedWicks[i]!;
-      const prev = internalStacksById.get(existing.id) ?? 0;
-      if (existing.stacks > prev) {
-        internalStacksById.set(existing.id, existing.stacks);
+      let queue = internalStacksQueue.get(existing.id);
+      if (!queue) {
+        queue = [];
+        internalStacksQueue.set(existing.id, queue);
       }
+      queue.push(existing.stacks);
     }
+    const consumedById = new Map<string, number>();
     return ctxWicks.map((w) => {
-      const internalStacks = internalStacksById.get(w.id);
-      if (internalStacks !== undefined && internalStacks > w.stacks) {
-        return { ...w, stacks: internalStacks };
+      const queue = internalStacksQueue.get(w.id);
+      if (queue) {
+        const occIdx = consumedById.get(w.id) ?? 0;
+        if (occIdx < queue.length) {
+          consumedById.set(w.id, occIdx + 1);
+          const internalStacks = queue[occIdx]!;
+          if (internalStacks > w.stacks) {
+            return { ...w, stacks: internalStacks };
+          }
+        }
       }
       return { ...w };
     });
@@ -797,7 +895,64 @@ export class CardEngine implements CardEnginePort {
       return null;
     }
 
-    const passiveMods = this.setEquippedWicks(mergedWicks);
+    // 自闭环 on_chain 成长（如「盘龙电灯」每累计 10 次雷连锁永久 +1 层 / +12 筹），整局跨夜保留进度
+    let postCastWicks = mergedWicks;
+    const hasThunderSpell =
+      result.primaryElement === 'thunder' ||
+      result.fusionType === 'ember_thunder' ||
+      result.fusionType === 'frost_thunder' ||
+      result.fusionType === 'thunder_shadow';
+    if (hasThunderSpell) {
+      const derivedChains =
+        3 +
+        (ctx.walkerId === 'thunder_disciple' ? 2 : 0) +
+        (result.spellModifiers?.chainBonus ?? 0);
+      const rawChains =
+        ctx.thunderChainsContext !== undefined &&
+        Number.isFinite(ctx.thunderChainsContext) &&
+        ctx.thunderChainsContext > 0
+          ? ctx.thunderChainsContext
+          : derivedChains;
+      const baseChains = Math.max(1, Math.floor(rawChains));
+      const totalChains = baseChains * (1 + result.retriggerCount);
+      let stacksChanged = false;
+      // 同 ID 灯芯在单次 cast() 内只推进一次计数器，杜绝同 ID 多枚共享计数翻倍刷层
+      const addedStacksByWickId = new Map<string, number>();
+      const updatedWicks = mergedWicks.map((wick) => {
+        let addedStacks = addedStacksByWickId.get(wick.id);
+        if (addedStacks === undefined) {
+          const hooks = resolveEventHooksForWick(wick.id, 'on_chain', this.wickCatalog);
+          addedStacks = 0;
+          for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+            const hook = hooks[hIdx]!;
+            if (hook.effect === 'gain_stack_every_n') {
+              const every = toPositiveInt(hook.params?.every, 10);
+              const gain = toPositiveInt(hook.params?.stacks, 1);
+              const counterKey = hIdx === 0 ? `chain:${wick.id}` : `chain:${wick.id}#${hIdx}`;
+              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + totalChains;
+              if (nextCount >= every) {
+                const triggers = Math.floor(nextCount / every);
+                this.hookCounters.set(counterKey, nextCount % every);
+                addedStacks += triggers * gain;
+              } else {
+                this.hookCounters.set(counterKey, nextCount);
+              }
+            }
+          }
+          addedStacksByWickId.set(wick.id, addedStacks);
+        }
+        if (addedStacks > 0) {
+          stacksChanged = true;
+          return { ...wick, stacks: wick.stacks + addedStacks };
+        }
+        return wick;
+      });
+      if (stacksChanged) {
+        postCastWicks = updatedWicks;
+      }
+    }
+
+    const passiveMods = this.setEquippedWicks(postCastWicks);
     const castCommit = commitCast(
       this.state,
       result.playedCardIds,
@@ -908,6 +1063,7 @@ export class CardEngine implements CardEnginePort {
       dashesRecently: ctx.dashesRecently ?? this.dashesRecently,
       thunderChainsContext: ctx.thunderChainsContext ?? this.thunderChainsContext,
       frozenTargetCount: ctx.frozenTargetCount,
+      missingHpPct: (ctx as { readonly missingHpPct?: number }).missingHpPct ?? 0,
       nightNumber,
       isBossNight: BOSS_NIGHTS.has(nightNumber),
       rng,

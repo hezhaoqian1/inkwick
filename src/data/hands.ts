@@ -2,7 +2,7 @@ import type { HandType } from '../sim/contracts';
 import type { HandBaseStats } from '../sim/cards/types';
 
 export interface HandCatalogEntry extends HandBaseStats {
-  /** 牌型终乘威能系数（散牌 1张 0.40 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.00） */
+  /** 牌型终乘威能系数（散牌 1张 0.30 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.00） */
   readonly handPowerMult: number;
   readonly name: string;
   readonly shortName: string;
@@ -15,9 +15,9 @@ export interface HandCatalogEntry extends HandBaseStats {
 /**
  * 10 种牌型基础数值与原创诀谱定义（严格对齐 `docs/BALANCE.md` 与 `src/sim/contracts.ts`）：
  * - Lv.1 基础筹码与倍率全部保持稳定；
- * - M2 诀谱成长曲线按牌型成型难度梯度拉开差距（散牌 +15/+2、对子 +14/+1、两对 +28/+3、三条 +30/+3、
+ * - M2 诀谱成长曲线按牌型成型难度梯度拉开差距（散牌 +12/+1、对子 +14/+1、两对 +28/+3、三条 +30/+3、
  *   同元素 +32/+3、顺子 +38/+4、葫芦 +40/+4、四条 +45/+5、同元素顺子 +55/+6、五条 +60/+7）；
- * - `handPowerMult` 牌型终乘威能阶梯（0.40 → 2.00）在乘区末尾按牌型品阶放大高阶大牌爆发。
+ * - `handPowerMult` 牌型终乘威能阶梯（0.30 → 2.00）在乘区末尾按牌型品阶放大高阶大牌爆发。
  */
 export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
   high_card: {

@@ -125,7 +125,7 @@ export interface HandBaseStats {
   readonly baseMult: number;
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
-  /** 牌型终乘威能系数（第 6.5 步结算；散牌按打出总张数 1..5 阶梯解封 0.40→1.00，保底最终倍率 >= 1） */
+  /** 牌型终乘威能系数（第 6.5 步结算；散牌按打出总张数 1..5 阶梯解封 0.30→1.00，保底最终倍率 >= 1） */
   readonly handPowerMult?: number;
 }
 
@@ -400,6 +400,7 @@ export interface ScoringContext {
   readonly dashesRecently?: number;
   readonly thunderChainsContext?: number;
   readonly frozenTargetCount?: number;
+  /** 已损失生命百分比，量纲为 `0..100` 百分数（例如半血为 `50`，与 `scoring.ts` `per_missing_hp_pct` 对齐） */
   readonly missingHpPct?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;

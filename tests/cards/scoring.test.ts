@@ -994,8 +994,8 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
     expect(res.finalMult).toBe(1);
   });
 
-  it('并蒂副门派同样计入 per_distinct_sect 动态规则', () => {
-    // 1 件杂家灯芯带上并蒂影门 -> 共覆盖 2 个不同门派 (misc, shadow) -> +6 倍率
+  it('P1-3 防白嫖：per_distinct_sect 仅统计灯芯主门派 wick.sect，禁止借并蒂 3 槽白嫖百家灯 5 门派', () => {
+    // 1 件杂家灯芯带上并蒂影门 -> 仅统计主门派 misc (1 个门派，+3 倍率)，不把副门派 shadow 算作第 2 门派
     const wicks: WickState[] = [
       { id: 'wick_distinct_sect_banner', sect: 'misc', secondarySect: 'shadow', stacks: 0 },
     ];
@@ -1005,8 +1005,201 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       heldCards: [],
       rng: new SeededRng(103),
     });
-    expect(res.finalMult).toBeCloseTo((1 + 2 * 3) * 0.3, 4);
+    expect(res.finalMult).toBeCloseTo((1 + 1 * 3) * 0.3, 4);
     assertStepsReplayConsistent(res);
+
+    // 实战「百家灯」回归：1 百家灯 (misc) + 2 互斥并蒂 (ember+frost, thunder+shadow) 只计 3 门派，必须真 5 槽异门才吃满 5 门派！
+    const hundredCatalog: Readonly<Record<string, WickDefinition>> = {
+      wick_hundred_schools: {
+        id: 'wick_hundred_schools',
+        name: '百家灯',
+        sect: 'misc',
+        rarity: 'legendary',
+        category: 'mul_mult',
+        price: 44,
+        shortEffect: '5槽内每门派 +0.35×',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            dynamic: { kind: 'per_distinct_sect', mulMultStep: 0.35 },
+          },
+        ],
+      },
+    };
+    const pairEv = evaluateHand([makeCard('p1', 'ember', 6), makeCard('p2', 'frost', 6)]);
+    const threeSlotsTwoTwins = scoreHand(pairEv, {
+      wicks: [
+        { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      ],
+      wickCatalog: hundredCatalog,
+      heldCards: [],
+      rng: new SeededRng(104),
+    });
+    const hsStep3 = threeSlotsTwoTwins.steps.find((s) => s.sourceId === 'wick_hundred_schools');
+    expect(hsStep3?.xMult).toBeCloseTo(1 + 3 * 0.35, 6); // 仅 3 门派 (×2.05)，绝非 5 门派 (×2.75)
+    assertStepsReplayConsistent(threeSlotsTwoTwins);
+
+    const fiveDistinctPrimary = scoreHand(pairEv, {
+      wicks: [
+        { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+        { id: 'w_e', sect: 'ember', stacks: 0 },
+        { id: 'w_f', sect: 'frost', stacks: 0 },
+        { id: 'w_t', sect: 'thunder', stacks: 0 },
+        { id: 'w_s', sect: 'shadow', stacks: 0 },
+      ],
+      wickCatalog: hundredCatalog,
+      heldCards: [],
+      rng: new SeededRng(104),
+    });
+    const hsStep5 = fiveDistinctPrimary.steps.find((s) => s.sourceId === 'wick_hundred_schools');
+    expect(hsStep5?.xMult).toBeCloseTo(1 + 5 * 0.35, 6); // 真 5 门派吃满 ×2.75
+    assertStepsReplayConsistent(fiveDistinctPrimary);
+  });
+
+  it('P0-1 闭环：青瓷脆 on_card_shatter 碎裂即加 +25 墨滴进 inkDropDelta；5 杂基石令全牌型临时等级 +1', () => {
+    // 1. 青瓷脆 on_card_shatter：构造强制碎裂 RNG（chance -> true）验证每碎 1 张琉璃牌 inkDropDelta +25
+    const celadonCatalog: Readonly<Record<string, WickDefinition>> = {
+      wick_celadon_glaze: {
+        id: 'wick_celadon_glaze',
+        name: '青瓷脆',
+        sect: 'frost',
+        rarity: 'uncommon',
+        category: 'economy',
+        price: 24,
+        shortEffect: '琉璃牌×1.15，碎裂+25墨',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_card_scored',
+            condition: { cardSeals: ['glaze'] },
+            mulMult: 1.15,
+          },
+        ],
+        eventHooks: [
+          {
+            event: 'on_card_shatter',
+            effect: 'gain_ink',
+            params: { amount: 25 },
+          },
+        ],
+      },
+    };
+    const alwaysShatterRng = {
+      ...new SeededRng(1),
+      next: () => 0,
+      nextInt: (min: number) => min,
+      nextFloat: (min: number) => min,
+      chance: () => true,
+      pick: <T>(arr: readonly T[]) => arr[0]!,
+      shuffle: <T>(arr: T[]) => arr,
+      getState: () => 1,
+      setState: () => {},
+    };
+    const glazePair = evaluateHand([
+      makeCard('gz1', 'frost', 7, 'glaze'),
+      makeCard('gz2', 'ember', 7, 'glaze'),
+    ]);
+    const resShatter = scoreHand(glazePair, {
+      wicks: [{ id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 }],
+      wickCatalog: celadonCatalog,
+      heldCards: [],
+      totalDeckSize: 40,
+      rng: alwaysShatterRng,
+    });
+    expect(resShatter.shatteredCardIds).toEqual(['gz1', 'gz2']);
+    expect(resShatter.inkDropDelta).toBe(50); // 2 张琉璃碎裂 × 25 墨滴
+    assertStepsReplayConsistent(resShatter);
+
+    // 牌组 <= 5 免疫碎裂时，inkDropDelta 必须为 0
+    const resSafe = scoreHand(glazePair, {
+      wicks: [{ id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 }],
+      wickCatalog: celadonCatalog,
+      heldCards: [],
+      totalDeckSize: MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+      rng: alwaysShatterRng,
+    });
+    expect(resSafe.shatteredCardIds).toHaveLength(0);
+    expect(resSafe.inkDropDelta).toBe(0);
+
+    // 2. 5 杂基石「墨海通玄」：5 件杂家灯芯在 scoreHand 中为任意牌型临时 +1 级
+    const straightEv = evaluateHand([
+      makeCard('s2', 'ember', 2),
+      makeCard('s3', 'frost', 3),
+      makeCard('s4', 'thunder', 4),
+      makeCard('s5', 'shadow', 5),
+      makeCard('s6', 'ember', 6),
+    ]);
+    const fourMiscWicks: WickState[] = [
+      { id: 'm1', sect: 'misc', stacks: 0 },
+      { id: 'm2', sect: 'misc', stacks: 0 },
+      { id: 'm3', sect: 'misc', stacks: 0 },
+      { id: 'm4', sect: 'misc', stacks: 0 },
+    ];
+    const fiveMiscWicks: WickState[] = [
+      ...fourMiscWicks,
+      { id: 'm5', sect: 'misc', stacks: 0 },
+    ];
+    const res4Misc = scoreHand(straightEv, {
+      wicks: fourMiscWicks,
+      wickCatalog: {},
+      sectCatalog: TEST_SECT_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(501),
+    });
+    const res5Misc = scoreHand(straightEv, {
+      wicks: fiveMiscWicks,
+      wickCatalog: {},
+      sectCatalog: TEST_SECT_CATALOG,
+      heldCards: [],
+      rng: new SeededRng(501),
+    });
+    // Lv.1 straight = 48 筹 / 5 倍；5 杂 +1 级后 = (48+38=86) 筹 / (5+4=9) 倍
+    expect(res4Misc.baseChips).toBe(DEFAULT_HAND_BASE_STATS.straight.baseChips);
+    expect(res4Misc.baseMult).toBe(DEFAULT_HAND_BASE_STATS.straight.baseMult);
+    expect(res5Misc.baseChips).toBe(
+      DEFAULT_HAND_BASE_STATS.straight.baseChips + DEFAULT_HAND_BASE_STATS.straight.chipsPerLevel,
+    );
+    expect(res5Misc.baseMult).toBe(
+      DEFAULT_HAND_BASE_STATS.straight.baseMult + DEFAULT_HAND_BASE_STATS.straight.multPerLevel,
+    );
+    assertStepsReplayConsistent(res5Misc);
+
+    // P2-2 对齐 viewModels：若 sectCatalog.misc 未定义 5 档（requiredCount === 5），5 杂灯芯不触发临时 +1 级
+    const sectCatalogWithoutMiscTier5: Readonly<Record<SectType, SectDefinition>> = {
+      ...TEST_SECT_CATALOG,
+      misc: {
+        ...TEST_SECT_CATALOG.misc,
+        tiers: TEST_SECT_CATALOG.misc.tiers.filter((t) => t.requiredCount !== 5),
+      },
+    };
+    const res5MiscNoTier5 = scoreHand(straightEv, {
+      wicks: fiveMiscWicks,
+      wickCatalog: {},
+      sectCatalog: sectCatalogWithoutMiscTier5,
+      heldCards: [],
+      rng: new SeededRng(501),
+    });
+    expect(res5MiscNoTier5.baseChips).toBe(DEFAULT_HAND_BASE_STATS.straight.baseChips);
+    expect(res5MiscNoTier5.baseMult).toBe(DEFAULT_HAND_BASE_STATS.straight.baseMult);
+    assertStepsReplayConsistent(res5MiscNoTier5);
+
+    // 未传入 sectCatalog 时同样不触发 5 杂临时 +1 级，且 NaN missingHpPct 不污染最终得分
+    const res5MiscNoCatalog = scoreHand(straightEv, {
+      wicks: fiveMiscWicks,
+      wickCatalog: {},
+      heldCards: [],
+      missingHpPct: Number.NaN,
+      rng: new SeededRng(501),
+    });
+    expect(res5MiscNoCatalog.baseChips).toBe(DEFAULT_HAND_BASE_STATS.straight.baseChips);
+    expect(res5MiscNoCatalog.baseMult).toBe(DEFAULT_HAND_BASE_STATS.straight.baseMult);
+    expect(Number.isFinite(res5MiscNoCatalog.finalScore)).toBe(true);
+    assertStepsReplayConsistent(res5MiscNoCatalog);
   });
 });
 

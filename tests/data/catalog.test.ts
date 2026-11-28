@@ -129,9 +129,20 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMultStep: 0.35,
     });
 
-    // B2: 拾遗 every=50
+    // 拾遗回调至 every=40，拉开守财灯中期稳底 vs 拾遗长夜无限成长张力
     const gleaner = WICKS_BY_ID.wick_gleaner!;
-    expect(gleaner.eventHooks?.[0]?.params?.every).toBe(50);
+    expect(gleaner.eventHooks?.[0]?.params?.every).toBe(40);
+
+    // 守财灯升格 uncommon/22 墨，每 15 墨 +1 倍率（上限 +14）
+    const miserLamp = WICKS_BY_ID.wick_miser_lamp!;
+    expect(miserLamp.rarity).toBe('uncommon');
+    expect(miserLamp.price).toBe(22);
+    expect(miserLamp.scoringRules?.[0]?.dynamic).toEqual({
+      kind: 'per_ink_drops',
+      per: 15,
+      addMult: 1,
+      max: 14,
+    });
 
     // B3: 红莲灯芯 & 无面灯芯永久乘区封顶 max=2.5 (最高 ×3.5)
     const crimsonLotus = WICKS_BY_ID.wick_crimson_lotus!;
@@ -271,14 +282,14 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addMult: 4,
     });
 
-    // 步雷诀 4张成顺 (uncommon 20 墨) + 冲刺加成
+    // 步雷诀 4张成顺 (uncommon 22 墨) + 冲刺顺子/同元素顺子 +40筹+4倍
     const stepLightning = WICKS_BY_ID.wick_step_lightning!;
     expect(stepLightning.rarity).toBe('uncommon');
-    expect(stepLightning.price).toBe(20);
+    expect(stepLightning.price).toBe(22);
     expect(stepLightning.ruleModifiers?.straightMinCards).toBe(4);
     expect(stepLightning.scoringRules?.[0]).toMatchObject({
-      condition: { minDashesRecently: 1 },
-      addChips: 45,
+      condition: { minDashesRecently: 1, handTypes: ['straight', 'straight_flush'] },
+      addChips: 40,
       addMult: 4,
     });
 
