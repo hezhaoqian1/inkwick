@@ -100,6 +100,15 @@ export interface ResetForNightResult {
   drawn: Card[];
 }
 
+export interface CardTickResult {
+  drawn?: Card;
+  burnedOut?: Card;
+  /** 本次 tick 按抽牌序抽出的全部符牌（仅当 >= 1 张时返回，0 摸帧零分配；防大 dt 多摸漏发 on_draw 连锁） */
+  readonly drawnCards?: readonly Card[];
+  /** 本次 tick 按 FIFO 燃尽的全部最旧符牌（仅当 >= 1 张时返回，0 燃帧零分配；防上限收缩多燃漏发 on_burn 连锁） */
+  readonly burnedOutCards?: readonly Card[];
+}
+
 export interface CardCombatEventReaction extends CardCombatEventResult {
   /** 扩展字段：事件结算后的灯芯不可变新状态快照（绝不修改调用方传入数组） */
   readonly updatedWickStacks: readonly WickState[];
@@ -593,7 +602,7 @@ export class CardEngine implements CardEnginePort {
     drawSpeed: number,
     handLimit: number,
     rng: Rng,
-  ): { drawn?: Card; burnedOut?: Card } {
+  ): CardTickResult {
     if (Number.isFinite(dt) && dt > 0) {
       if (this.hookCooldowns.size > 0) {
         for (const [key, remaining] of this.hookCooldowns.entries()) {
@@ -636,16 +645,15 @@ export class CardEngine implements CardEnginePort {
     );
     this.state = res.state;
 
-    const drawn =
-      res.drawnCards.length > 0 ? res.drawnCards[res.drawnCards.length - 1] : undefined;
-    const burnedOut =
-      res.burnedCards.length > 0
-        ? res.burnedCards[res.burnedCards.length - 1]!.card
-        : undefined;
+    const drawnCards = res.drawnCards.length > 0 ? res.drawnCards.slice() : undefined;
+    const burnedOutCards =
+      res.burnedCards.length > 0 ? res.burnedCards.map((b) => b.card) : undefined;
+    const drawn = drawnCards ? drawnCards[drawnCards.length - 1] : undefined;
+    const burnedOut = burnedOutCards ? burnedOutCards[burnedOutCards.length - 1] : undefined;
 
     return {
-      ...(drawn ? { drawn } : {}),
-      ...(burnedOut ? { burnedOut } : {}),
+      ...(drawn ? { drawn, drawnCards } : {}),
+      ...(burnedOut ? { burnedOut, burnedOutCards } : {}),
     };
   }
 
