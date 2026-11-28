@@ -2853,4 +2853,147 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       expect(nanChanceRes.wickTriggers).toEqual([]);
     }
   });
+
+  it('15. 计分重触发级联边界：on_card_scored × spellModifier 复乘封顶与饱和步去重 + 非有限 stacks/规则/倍率防毒化', () => {
+    const retrigger8Wick: WickDefinition = {
+      id: 'w_score_retrigger_8',
+      name: '八重回响灯',
+      sect: 'misc',
+      rarity: 'legendary',
+      category: 'rule_changer',
+      price: 40,
+      shortEffect: '成牌重触发8次',
+      description: '测试用',
+      flavor: '测试',
+      scoringRules: [{ phase: 'on_card_scored', retriggerCard: 8 }],
+    };
+    const modCascadeWick: WickDefinition = {
+      id: 'w_score_mod_cascade',
+      name: '逐牌场域复乘灯',
+      sect: 'frost',
+      rarity: 'legendary',
+      category: 'conditional',
+      price: 40,
+      shortEffect: '逐牌叠场域修正',
+      description: '测试用',
+      flavor: '测试',
+      scoringRules: [
+        {
+          phase: 'on_card_scored',
+          spellModifier: {
+            aoeRadiusMult: 1.5,
+            frozenTargetDamageMult: 1.5,
+            chainBonus: 3,
+            lifestealBonus: 0.2,
+          },
+        },
+      ],
+    };
+    const poisonWick: WickDefinition = {
+      id: 'w_score_nan_poison',
+      name: '畸形参数毒化灯',
+      sect: 'misc',
+      rarity: 'common',
+      category: 'conditional',
+      price: 10,
+      shortEffect: '测试非有限防毒化',
+      description: '测试用',
+      flavor: '测试',
+      scoringRules: [
+        {
+          phase: 'on_score',
+          addChips: Number.NaN,
+          addMult: Number.POSITIVE_INFINITY,
+          mulMult: Number.NaN,
+          spellModifier: {
+            aoeRadiusMult: Number.NaN,
+            frozenTargetDamageMult: -2,
+            chainBonus: Number.POSITIVE_INFINITY,
+            lifestealBonus: Number.NaN,
+            critChanceBonus: Number.NEGATIVE_INFINITY,
+            burnDurationBonus: Number.NaN,
+            chipsPerChain: Number.POSITIVE_INFINITY,
+          },
+        },
+        {
+          phase: 'on_score',
+          mulMult: 0,
+        },
+      ],
+    };
+    const scoringCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [retrigger8Wick.id]: retrigger8Wick,
+      [modCascadeWick.id]: modCascadeWick,
+      [poisonWick.id]: poisonWick,
+    };
+
+    // 15a. 5 张同元素 × (1 + MAX_CARD_RETRIGGERS=8) = 45 次逐牌触发：spellModifiers 严格受安全上限封顶，且饱和后不刷多余空步骤
+    const flush5 = evaluateHand([
+      { id: 'sc_f1', element: 'frost', rank: 1, seal: 'none' },
+      { id: 'sc_f2', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'sc_f3', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'sc_f4', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'sc_f5', element: 'frost', rank: 9, seal: 'none' },
+    ]);
+    const cascadeRes = scoreHand(flush5, {
+      wicks: [
+        { id: retrigger8Wick.id, sect: 'misc', stacks: 0 },
+        { id: modCascadeWick.id, sect: 'frost', stacks: 0 },
+      ],
+      wickCatalog: scoringCatalog,
+      heldCards: [],
+      rng: new SeededRng('score-retrigger-spellmod-cap'),
+    });
+    expect(Number.isFinite(cascadeRes.spellModifiers.aoeRadiusMult)).toBe(true);
+    expect(cascadeRes.spellModifiers.aoeRadiusMult).toBeLessThanOrEqual(6);
+    expect(cascadeRes.spellModifiers.aoeRadiusMult).toBeGreaterThanOrEqual(1.5);
+    expect(Number.isFinite(cascadeRes.spellModifiers.frozenTargetDamageMult)).toBe(true);
+    expect(cascadeRes.spellModifiers.frozenTargetDamageMult).toBeLessThanOrEqual(20);
+    expect(cascadeRes.spellModifiers.frozenTargetDamageMult).toBeGreaterThanOrEqual(1.5);
+    expect(cascadeRes.spellModifiers.chainBonus).toBeLessThanOrEqual(24);
+    expect(cascadeRes.spellModifiers.lifestealBonus).toBeLessThanOrEqual(1);
+    // 饱和去重：5×9=45 次逐牌调用中，所有修正项在第 8 次即全部封顶，绝不应刷出 45 条重复饱和步骤
+    const modSteps = cascadeRes.steps.filter((s) => s.sourceId === modCascadeWick.id);
+    expect(modSteps.length).toBeGreaterThan(0);
+    expect(modSteps.length).toBeLessThanOrEqual(10);
+
+    // 15b. 非有限 stacks / inkDrops / burnedThisNight / 规则参数 / spellModifier / spellCoefficient 绝不将最终得分或场域修正毒化为 NaN / Infinity / <=0
+    const pair2 = evaluateHand([
+      { id: 'np_1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'np_2', element: 'frost', rank: 6, seal: 'none' },
+    ]);
+    const poisonRes = scoreHand(pair2, {
+      wicks: [
+        { id: 'wick_gleaner', sect: 'misc', stacks: Number.NaN },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: Number.POSITIVE_INFINITY },
+        { id: poisonWick.id, sect: 'misc', stacks: 0 },
+      ],
+      wickCatalog: scoringCatalog,
+      heldCards: [],
+      inkDrops: Number.POSITIVE_INFINITY,
+      burnedThisNight: Number.NaN,
+      spellCoefficient: Number.NaN,
+      rng: new SeededRng('score-nonfinite-poison-guard'),
+    });
+    expect(Number.isFinite(poisonRes.finalChips)).toBe(true);
+    expect(poisonRes.finalChips).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(poisonRes.finalMult)).toBe(true);
+    expect(poisonRes.finalMult).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(poisonRes.finalScore)).toBe(true);
+    expect(poisonRes.finalScore).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(poisonRes.spellDamage)).toBe(true);
+    expect(poisonRes.spellDamage).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(poisonRes.spellModifiers.aoeRadiusMult)).toBe(true);
+    expect(poisonRes.spellModifiers.aoeRadiusMult).toBeGreaterThan(0);
+    expect(Number.isFinite(poisonRes.spellModifiers.frozenTargetDamageMult)).toBe(true);
+    expect(poisonRes.spellModifiers.frozenTargetDamageMult).toBeGreaterThan(0);
+    expect(Number.isFinite(poisonRes.spellModifiers.chainBonus)).toBe(true);
+    expect(Number.isFinite(poisonRes.spellModifiers.lifestealBonus)).toBe(true);
+    expect(Number.isFinite(poisonRes.spellModifiers.critChanceBonus)).toBe(true);
+    expect(Number.isFinite(poisonRes.spellModifiers.burnDurationBonus)).toBe(true);
+    expect(Number.isFinite(poisonRes.spellModifiers.chipsPerChain)).toBe(true);
+    // 畸形灯芯未造成任何有效变更时不应发出幽灵 ScoreStep
+    expect(poisonRes.steps.filter((s) => s.sourceId === poisonWick.id)).toEqual([]);
+  });
 });
