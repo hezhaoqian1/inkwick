@@ -3,6 +3,7 @@ import {
   createCardEngine,
   estimateMidGameStacks,
   evaluateHand,
+  MAX_SPELL_RETRIGGERS,
   scoreHand,
 } from '../../src/sim/cards';
 import type {
@@ -857,5 +858,578 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_night_walker']!)).toBe(0);
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_celadon_glaze']!)).toBe(0);
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_night_peddler']!)).toBe(0);
+  });
+});
+
+describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
+  it('1. MAX_SPELL_RETRIGGERS 硬上限与 Infinity/NaN extraCasts 防呆：阻止 on_card_scored 叠加连放级联爆炸', () => {
+    const cascadeCatalog: Record<string, WickDefinition> = {
+      w_retrigger_card_4: {
+        id: 'w_retrigger_card_4',
+        name: '四重回响',
+        sect: 'thunder',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 30,
+        shortEffect: '计分牌重触发4次',
+        description: '',
+        flavor: '',
+        scoringRules: [{ phase: 'on_card_scored', retriggerCard: 4 }],
+      },
+      w_card_extra_cast: {
+        id: 'w_card_extra_cast',
+        name: '连放引子',
+        sect: 'misc',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 30,
+        shortEffect: '每张计分牌连放+3',
+        description: '',
+        flavor: '',
+        scoringRules: [{ phase: 'on_card_scored', extraCasts: 3 }],
+      },
+      w_inf_extra_cast: {
+        id: 'w_inf_extra_cast',
+        name: '异常连放',
+        sect: 'misc',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 30,
+        shortEffect: '异常值防呆测试',
+        description: '',
+        flavor: '',
+        scoringRules: [
+          { phase: 'on_score', extraCasts: Number.POSITIVE_INFINITY },
+          { phase: 'on_score', extraCasts: Number.NaN },
+        ],
+      },
+    };
+    const ev = evaluateHand([
+      { id: 'c1', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'c2', element: 'frost', rank: 7, seal: 'none' },
+    ]);
+    // 1a. 仅装备异常 Infinity/NaN extraCasts 灯芯时，必须彻底拦截且不发出多余空步
+    const resInfOnly = scoreHand(ev, {
+      wicks: [{ id: 'w_inf_extra_cast', sect: 'misc', stacks: 0 }],
+      wickCatalog: cascadeCatalog,
+      heldCards: [],
+      rng: new SeededRng('cascade-inf-only'),
+    });
+    expect(resInfOnly.retriggerCount).toBe(0);
+    expect(resInfOnly.extraCasts).toBe(0);
+    expect(resInfOnly.steps.some((s) => s.sourceId === 'w_inf_extra_cast')).toBe(false);
+
+    // 1b. 2 张成牌 × (1+4) 触发 × 3 连放 = 30，叠加 Infinity/NaN，必须严格钳位于 MAX_SPELL_RETRIGGERS (6)，
+    // 且 w_card_extra_cast 仅在 0->3 与 3->6 两步生效，饱和后不再发出空 ScoreStep
+    const res = scoreHand(ev, {
+      wicks: [
+        { id: 'w_retrigger_card_4', sect: 'thunder', stacks: 0 },
+        { id: 'w_card_extra_cast', sect: 'misc', stacks: 0 },
+        { id: 'w_inf_extra_cast', sect: 'misc', stacks: 0 },
+      ],
+      wickCatalog: cascadeCatalog,
+      heldCards: [],
+      rng: new SeededRng('cascade-max-retriggers'),
+    });
+    expect(res.retriggerCount).toBe(MAX_SPELL_RETRIGGERS);
+    expect(res.extraCasts).toBe(MAX_SPELL_RETRIGGERS);
+    expect(res.steps.filter((s) => s.sourceId === 'w_card_extra_cast')).toHaveLength(2);
+    expect(res.steps.some((s) => s.sourceId === 'w_inf_extra_cast')).toBe(false);
+    expect(Number.isFinite(res.finalScore)).toBe(true);
+  });
+
+  it('2. 单牌重触发 × 琉璃碎裂 × 青瓷脆 on_card_shatter 级联：单卡仅碎1次、6张牌库保护仅赔1份墨、Infinity 墨量防呆', () => {
+    const forcedRng = makeForcedChanceRng(true);
+    const catalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      w_retrigger_3: {
+        id: 'w_retrigger_3',
+        name: '三重折光',
+        sect: 'frost',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 28,
+        shortEffect: '计分牌重触发3次',
+        description: '',
+        flavor: '',
+        scoringRules: [{ phase: 'on_card_scored', retriggerCard: 3 }],
+      },
+      w_bad_shatter_ink: {
+        id: 'w_bad_shatter_ink',
+        name: '破墨测试',
+        sect: 'frost',
+        rarity: 'common',
+        category: 'economy',
+        price: 10,
+        shortEffect: '异常碎裂返墨防呆',
+        description: '',
+        flavor: '',
+        eventHooks: [
+          { event: 'on_card_shatter', effect: 'gain_ink', params: { amount: Number.POSITIVE_INFINITY } },
+          { event: 'on_card_shatter', effect: 'gain_ink', params: { amount: Number.NaN } },
+        ],
+      },
+    };
+
+    // 2a. 单张琉璃牌重触发 3 次（计分 4 次），仍仅碎裂 1 次、青瓷脆仅给 +25 墨，Infinity/NaN 钩子绝不污染 inkDropDelta
+    const singleGlaze = evaluateHand([{ id: 'g_solo', element: 'frost', rank: 8, seal: 'glaze' }]);
+    const resSolo = scoreHand(singleGlaze, {
+      wicks: [
+        { id: 'w_retrigger_3', sect: 'frost', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+        { id: 'w_bad_shatter_ink', sect: 'frost', stacks: 0 },
+      ],
+      wickCatalog: catalog,
+      heldCards: [],
+      totalDeckSize: 20,
+      rng: forcedRng,
+    });
+    expect(resSolo.shatteredCardIds).toEqual(['g_solo']);
+    expect(resSolo.inkDropDelta).toBe(25);
+    expect(Number.isFinite(resSolo.inkDropDelta)).toBe(true);
+
+    // 2b. totalDeckSize = 6 打出 3 张琉璃三条，实时递减保护（6 -> 5 免疫）仅碎第 1 张、仅返 1 份 +25 墨
+    const tripsGlaze = evaluateHand([
+      { id: 'g1', element: 'frost', rank: 6, seal: 'glaze' },
+      { id: 'g2', element: 'ember', rank: 6, seal: 'glaze' },
+      { id: 'g3', element: 'shadow', rank: 6, seal: 'glaze' },
+    ]);
+    const resDeck6 = scoreHand(tripsGlaze, {
+      wicks: [{ id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 }],
+      wickCatalog: catalog,
+      heldCards: [],
+      totalDeckSize: 6,
+      rng: forcedRng,
+    });
+    expect(resDeck6.shatteredCardIds).toEqual(['g1']);
+    expect(resDeck6.inkDropDelta).toBe(25);
+  });
+
+  it('3. 冲刺摸牌 → 满手燃尽 → 墨封反链式自燃 + 红莲叠加 + 空堆零幽灵脉冲级联', () => {
+    // 3a. 5 张牌全在手牌（抽牌堆=0、弃牌堆=0）：冲刺触发夜行必须 0 摸牌、0 燃尽、0 幽灵 wickTriggers
+    const deck5: Card[] = [
+      { id: 'e1', element: 'ember', rank: 1, seal: 'ink_seal' },
+      { id: 'f2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 't3', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 's4', element: 'shadow', rank: 4, seal: 'none' },
+      { id: 'e5', element: 'ember', rank: 5, seal: 'none' },
+    ];
+    const rngEmpty = new SeededRng('dash-empty-piles');
+    const emptyEng = createCardEngine({
+      deck: deck5,
+      rng: rngEmpty,
+      config: { maxHandSize: 5 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    emptyEng.setEquippedWicks([
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ]);
+    emptyEng.drawCards(5, 5, rngEmpty);
+    expect(emptyEng.getDrawPileCount()).toBe(0);
+    expect(emptyEng.getDiscardPileCount()).toBe(0);
+
+    const noOpDash = emptyEng.onCombatEvent(
+      { type: 'player_dashed', tick: 10, x: 0, y: 0, dirX: 1, dirY: 0 },
+      5,
+      rngEmpty,
+    );
+    expect(noOpDash.drawn).toHaveLength(0);
+    expect(noOpDash.burnedOut).toHaveLength(0);
+    expect(noOpDash.wickTriggers).toEqual([]);
+    expect(noOpDash.updatedWickStacks[1]!.stacks).toBe(0);
+
+    // 3b. 满手且全牌带 ink_seal（确保洗牌后 hand[0] 与 hand[1] 必为 ink_seal）：
+    // 冲刺 -> 摸 1 张 + 仅燃尽 1 张 hand[0]（墨封不补摸、绝不链式燃尽 hand[1]）+ 红莲精准 +1 层
+    const deck7AllInk: Card[] = (
+      [
+        ...deck5,
+        { id: 'f6', element: 'frost', rank: 6, seal: 'ink_seal' },
+        { id: 't7', element: 'thunder', rank: 7, seal: 'ink_seal' },
+      ] satisfies Card[]
+    ).map((c) => ({ ...c, seal: 'ink_seal' as const }));
+    const rngBurn = new SeededRng('dash-ink-seal-burn');
+    const burnEng = createCardEngine({
+      deck: deck7AllInk,
+      rng: rngBurn,
+      config: { maxHandSize: 5 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    burnEng.setEquippedWicks([
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ]);
+    burnEng.drawCards(5, 5, rngBurn);
+    const oldestBefore = burnEng.getHand()[0]!;
+    const secondBefore = burnEng.getHand()[1]!;
+    expect(oldestBefore.seal).toBe('ink_seal');
+    expect(secondBefore.seal).toBe('ink_seal');
+
+    const dashBurn = burnEng.onCombatEvent(
+      { type: 'player_dashed', tick: 20, x: 0, y: 0, dirX: 1, dirY: 0 },
+      5,
+      rngBurn,
+    );
+    expect(dashBurn.drawn).toHaveLength(1);
+    expect(dashBurn.burnedOut.map((c) => c.id)).toEqual([oldestBefore.id]);
+    expect(burnEng.getHand()).toHaveLength(5);
+    expect(burnEng.getHand()[0]!.id).toBe(secondBefore.id); // hand[1] 完好无损成为新 hand[0]，无链式自燃
+    expect(dashBurn.updatedWickStacks[1]!.stacks).toBe(1);
+    expect(dashBurn.wickTriggers).toEqual([
+      { wickId: 'wick_night_walker', trigger: 'on_dash' },
+      { wickId: 'wick_crimson_lotus', trigger: 'on_burnout' },
+    ]);
+  });
+
+  it('4. 单 tick AOE 暴击 15 怪级联门禁 + 双回手灯芯贴近手牌上限时绝不溢出', () => {
+    const forcedRng = makeForcedChanceRng(true);
+    const multiReturnCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      w_alt_shadow_return: {
+        id: 'w_alt_shadow_return',
+        name: '副影回灯',
+        sect: 'shadow',
+        rarity: 'rare',
+        category: 'rule_changer',
+        price: 26,
+        shortEffect: '法术暴击回收影牌',
+        description: '',
+        flavor: '',
+        eventHooks: [
+          {
+            event: 'on_crit',
+            effect: 'return_element_card_to_hand',
+            params: { element: 'shadow', chance: 1, spellOnly: true, cooldownSec: 2.5, maxAttemptsPerTick: 1 },
+          },
+        ],
+      },
+    };
+
+    const eng = createCardEngine({
+      rng: new SeededRng('aoe-crit-cascade'),
+      config: { maxHandSize: 4 },
+      wickCatalog: multiReturnCatalog,
+    });
+    eng.setEquippedWicks([
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      { id: 'w_alt_shadow_return', sect: 'shadow', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+    ]);
+    // 手牌装 3/4 张（仅剩 1 空位）
+    eng.drawCards(3, 4, new SeededRng('aoe-crit-draw'));
+    expect(eng.getHand()).toHaveLength(3);
+
+    // 同一 tick=50 连续 15 次法术暴击：
+    // - 两个不同 ID 回手灯芯合计至多回收 1 张（补满 4/4 后第 2 枚跳过，绝不突破上限 4）；
+    // - 无面灯芯受 maxPerTick=2 限制，本 tick 仅累计 2 次（远未满 12 次，stacks 保持 0）
+    let totalReturned = 0;
+    for (let hit = 0; hit < 15; hit++) {
+      const res = eng.onCombatEvent(
+        { type: 'damage_dealt', tick: 50, enemyId: hit + 1, x: 0, y: 0, amount: 120, crit: true, element: 'shadow', isSpell: true },
+        4,
+        forcedRng,
+      );
+      totalReturned += res.returnedCardIds.length;
+      expect(eng.getHand().length).toBeLessThanOrEqual(4);
+      expect(res.burnedOut).toHaveLength(0);
+    }
+    expect(totalReturned).toBe(1);
+    expect(eng.getHand()).toHaveLength(4);
+    expect(eng.getEquippedWicks()[2]!.stacks).toBe(0);
+
+    // 再推进 5 个独立 tick 各暴击 2 次（累计 2 + 10 = 12 次）-> 无面灯芯精确在满 12 次时升至 1 层
+    for (let t = 51; t <= 55; t++) {
+      for (let h = 0; h < 4; h++) {
+        eng.onCombatEvent(
+          { type: 'damage_dealt', tick: t, enemyId: h + 1, x: 0, y: 0, amount: 120, crit: true, element: 'shadow', isSpell: true },
+          4,
+          forcedRng,
+        );
+      }
+    }
+    expect(eng.getEquippedWicks()[2]!.stacks).toBe(1);
+  });
+
+  it('5. onCombatEvent 非暴击/无钩子高频事件零分配快速短路，不克隆 equippedWicks', () => {
+    const rng = new SeededRng('fast-path-zero-alloc');
+    const eng = createCardEngine({ rng, wickCatalog: WICKS_BY_ID });
+    eng.setEquippedWicks([
+      { id: 'wick_gleaner', sect: 'misc', stacks: 2 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 1 },
+    ]);
+    const refBefore = eng.getEquippedWicks();
+
+    const nonCrit = eng.onCombatEvent(
+      { type: 'damage_dealt', tick: 1, enemyId: 1, x: 0, y: 0, amount: 12, crit: false, element: 'ember', isSpell: true },
+      8,
+      rng,
+    );
+    expect(nonCrit.updatedWickStacks).toBe(refBefore);
+    expect(nonCrit.wickTriggers).toEqual([]);
+    expect(nonCrit.inkDelta).toBe(0);
+
+    const weaponFired = eng.onCombatEvent(
+      { type: 'weapon_fired', tick: 2, weaponId: 'brush_edge', x: 0, y: 0, targetX: 10, targetY: 0 },
+      8,
+      rng,
+    );
+    expect(weaponFired.updatedWickStacks).toBe(refBefore);
+    expect(weaponFired.drawn).toEqual([]);
+  });
+
+  it('6. 天鼓芯重放 × 同元素顺子雷链 +3 × 盘龙电灯跨夜精确余数累计级联', () => {
+    const rng = new SeededRng('multi-retrigger-coil-carryover');
+    const deck: Card[] = [
+      { id: 't3', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 't4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 't5', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 't6', element: 'thunder', rank: 6, seal: 'none' },
+      { id: 't7', element: 'thunder', rank: 7, seal: 'none' },
+      { id: 't10', element: 'thunder', rank: 10, seal: 'none' },
+    ];
+    const eng = createCardEngine({
+      deck,
+      rng,
+      walkerId: 'thunder_disciple',
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const wicks: WickState[] = [
+      { id: 'wick_coil_lantern', sect: 'thunder', stacks: 0 },
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+    ];
+    eng.setEquippedWicks(wicks);
+    eng.drawCards(6, 8, rng);
+
+    const hand = eng.getHand();
+    const sfIndices = [3, 4, 5, 6, 7].map((r) => hand.findIndex((c) => c.rank === r));
+
+    // 同元素顺子 (chainBonus: +3) + 天鼓芯 (chainBonus: +2, extraCasts: 1) + 2雷 (+1) + 雷公徒 (+2) + 基础 3 = 11 跳/轮；
+    // 共 (1 + 1 重放) × 11 = 22 跳 -> 立刻升 2 层，精确保留余数 2 跳
+    const cast1 = eng.cast(
+      sfIndices,
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'thunder_disciple',
+        wicks,
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+        thunderChainsContext: 0,
+      },
+      rng,
+    );
+    expect(cast1).not.toBeNull();
+    expect(cast1!.handType).toBe('straight_flush');
+    expect(cast1!.retriggerCount).toBe(1);
+    expect(cast1!.spellModifiers.chainBonus).toBe(6); // 3 (牌型) + 2 (天鼓芯) + 1 (2雷)
+    expect(eng.getEquippedWicks()[0]!.stacks).toBe(2);
+
+    // 跨入第 2 夜（保留余数 2 跳）：打第 1 张雷散牌（3 + 2 雷公徒 + 1 2雷 = 6 跳 -> 2 + 6 = 8 < 10，仍为 2 层）
+    eng.startNight(2, 'thunder_disciple', rng, { openingDrawCount: 4 });
+    const cast2 = eng.cast(
+      [0],
+      {
+        night: 2,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'thunder_disciple',
+        wicks: eng.getEquippedWicks(),
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+        thunderChainsContext: 0,
+      },
+      rng,
+    );
+    expect(cast2).not.toBeNull();
+    expect(eng.getEquippedWicks()[0]!.stacks).toBe(2);
+
+    // 冷却结束后打第 2 张雷散牌（+6 跳 -> 8 + 6 = 14 >= 10 -> 升至 3 层，余 4 跳）
+    eng.tick(1.5, 0.01, 8, rng);
+    const cast3 = eng.cast(
+      [0],
+      {
+        night: 2,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'thunder_disciple',
+        wicks: eng.getEquippedWicks(),
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+        thunderChainsContext: 0,
+      },
+      rng,
+    );
+    expect(cast3).not.toBeNull();
+    expect(eng.getEquippedWicks()[0]!.stacks).toBe(3);
+
+    // 严格证伪验证：再打第 3 张雷散牌（+6 跳）：
+    // 若跨夜保留余数 2 -> 当前余 4 + 6 = 10 -> 升至 4 层；若跨夜误清零余数 -> 余 2 + 6 = 8 -> 停在 3 层！
+    eng.tick(1.5, 0.01, 8, rng);
+    const cast4 = eng.cast(
+      [0],
+      {
+        night: 2,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'thunder_disciple',
+        wicks: eng.getEquippedWicks(),
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+        thunderChainsContext: 0,
+      },
+      rng,
+    );
+    expect(cast4).not.toBeNull();
+    expect(eng.getEquippedWicks()[0]!.stacks).toBe(4);
+  });
+
+  it('7. 弃牌触发再触发边界（伴弃墨封 × 双响连放 / 泼墨全收 / 满手容差钳位 / 同tick混燃不重不漏）', () => {
+    // 7a. 两对 + 1 张伴随弃置墨封 + 双响（retriggerCount = 1）：
+    // 物理只弃置 1 次，墨封只触发 1 次（+35 筹、bonusDrawCount = 1），绝不随法术连放二次触发
+    const twoPairPlusInk = evaluateHand([
+      { id: 'tp_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'tp_f4', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'tp_e7', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'tp_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'tp_ink', element: 'shadow', rank: 2, seal: 'ink_seal' },
+    ]);
+    const echoRes = scoreHand(twoPairPlusInk, {
+      wicks: [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      maxHandSize: 8,
+      rng: new SeededRng('discard-retrigger-once'),
+    });
+    expect(echoRes.retriggerCount).toBe(1);
+    expect(echoRes.inkSealEffects).toHaveLength(1);
+    expect(echoRes.bonusDrawCount).toBe(1);
+    expect(echoRes.steps.filter((s) => s.sourceId === 'ink_seal')).toHaveLength(1);
+
+    // 7b. 泼墨全收（allCardsScore: true）下所有牌均为成牌，墨封伴随弃置严格 0 触发
+    const allScoreEval = evaluateHand(
+      [
+        { id: 'ai_1', element: 'ember', rank: 9, seal: 'ink_seal' },
+        { id: 'ai_2', element: 'frost', rank: 4, seal: 'ink_seal' },
+        { id: 'ai_3', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      ],
+      { allCardsScore: true },
+    );
+    const allScoreRes = scoreHand(allScoreEval, {
+      wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      maxHandSize: 8,
+      rng: new SeededRng('all-in-ink-no-discard'),
+    });
+    expect(allScoreRes.unscoredCardIds).toEqual([]);
+    expect(allScoreRes.inkSealEffects).toEqual([]);
+    expect(allScoreRes.bonusDrawCount).toBe(0);
+
+    // 7c. 3 张伴随弃置墨封 + 6 张留手牌（maxHandSize = 8 仅余 2 空位）：
+    // 3 张均正常给 +35 筹（共 3 步 +105 筹），但 bonusDrawCount 严守剩余容量钳位为 2，
+    // 紧接 drawCards(bonusDrawCount) 精确补满至 8 张、burnedOut === []，杜绝“伴弃追摸 -> 溢出燃尽”链式自燃！
+    const deck14: Card[] = [
+      { id: 'm_hi', element: 'ember', rank: 10, seal: 'none' },
+      { id: 'm_ink1', element: 'frost', rank: 1, seal: 'ink_seal' },
+      { id: 'm_ink2', element: 'thunder', rank: 3, seal: 'ink_seal' },
+      { id: 'm_ink3', element: 'shadow', rank: 5, seal: 'ink_seal' },
+      { id: 'm_h1', element: 'ember', rank: 2, seal: 'none' },
+      { id: 'm_h2', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'm_h3', element: 'thunder', rank: 6, seal: 'none' },
+      { id: 'm_h4', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 'm_h5', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'm_h6', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'm_d1', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'm_d2', element: 'shadow', rank: 4, seal: 'none' },
+      { id: 'm_d3', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'm_d4', element: 'frost', rank: 8, seal: 'none' },
+    ];
+    const capRng = new SeededRng('triple-ink-cap');
+    const capEng = createCardEngine({
+      deck: deck14,
+      rng: capRng,
+      config: { maxHandSize: 8 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    // 先把前 10 张装入暂扩上限，再缩回 base=8（使打 4 张后 heldCards=6，仅留 2 空位）
+    capEng.drawCards(10, 10, capRng);
+    capEng.drawCards(0, 8, capRng);
+    const capHand = capEng.getHand();
+    const castIdx = ['m_hi', 'm_ink1', 'm_ink2', 'm_ink3'].map((id) =>
+      capHand.findIndex((c) => c.id === id),
+    );
+    expect(castIdx.every((i) => i >= 0)).toBe(true);
+    const capCast = capEng.cast(
+      castIdx,
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'lantern_bearer',
+        wicks: [],
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      capRng,
+    );
+    expect(capCast).not.toBeNull();
+    expect(capCast!.handType).toBe('high_card');
+    expect(capCast!.steps.filter((s) => s.sourceId === 'ink_seal')).toHaveLength(3);
+    expect(capCast!.bonusDrawCount).toBe(2);
+    expect(capEng.getHand()).toHaveLength(6);
+
+    const followUp = capEng.drawCards(capCast!.bonusDrawCount, 8, capRng);
+    expect(followUp.drawn).toHaveLength(2);
+    expect(followUp.burnedOut).toEqual([]); // 严格 0 链式自燃！
+    expect(capEng.getHand()).toHaveLength(8);
+
+    // 7d. 同 tick 混合燃尽时序：tick() 自然满手燃尽(转发) + player_dashed 夜行燃尽(内置结算+转发去重) -> 红莲精准 +2
+    const mixRng = new SeededRng('same-tick-mixed-burn');
+    const mixDeck: Card[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `mb_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: ((idx % 10) + 1) as Card['rank'],
+      seal: 'ink_seal',
+    }));
+    const mixEng = createCardEngine({
+      deck: mixDeck,
+      rng: mixRng,
+      config: { maxHandSize: 4 },
+      wickCatalog: WICKS_BY_ID,
+    });
+    mixEng.setEquippedWicks([
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ]);
+    mixEng.drawCards(4, 4, mixRng);
+
+    // tick=100 自然摸牌触发溢出燃尽 -> 模拟 CombatSim 转发 card_burned_out -> 红莲 0 -> 1
+    const tRes = mixEng.tick(2.2, 1.0, 4, mixRng);
+    expect(tRes.burnedOut).toBeDefined();
+    expect(tRes.burnedOut!.seal).toBe('ink_seal');
+    const afterTickBurn = mixEng.onCombatEvent(
+      { type: 'card_burned_out', tick: 100, card: tRes.burnedOut! },
+      4,
+      mixRng,
+    );
+    expect(afterTickBurn.updatedWickStacks[1]!.stacks).toBe(1);
+
+    // 同 tick=100 玩家冲刺触发夜行摸牌再燃尽 -> 内部结算红莲 1 -> 2，随后 CombatSim 二次转发严格去重保持 2
+    const dRes = mixEng.onCombatEvent(
+      { type: 'player_dashed', tick: 100, x: 0, y: 0, dirX: 1, dirY: 0 },
+      4,
+      mixRng,
+    );
+    expect(dRes.burnedOut).toHaveLength(1);
+    expect(dRes.updatedWickStacks[1]!.stacks).toBe(2);
+    const dedupAfterDash = mixEng.onCombatEvent(
+      { type: 'card_burned_out', tick: 100, card: dRes.burnedOut[0]! },
+      4,
+      mixRng,
+    );
+    expect(dedupAfterDash.updatedWickStacks[1]!.stacks).toBe(2);
   });
 });

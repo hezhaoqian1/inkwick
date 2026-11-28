@@ -27,6 +27,9 @@ import {
 /** 单张计分牌最多允许额外重触发的次数（防止灯芯组合死循环） */
 export const MAX_CARD_RETRIGGERS = 8;
 
+/** 单次施放最多允许额外连放的次数（防止 on_card_scored 叠加 extraCasts 级联爆炸） */
+export const MAX_SPELL_RETRIGGERS = 6;
+
 /** 琉璃蜡封每次计分打出的碎裂概率 (1/5) */
 export const GLAZE_SHATTER_CHANCE = 0.2;
 
@@ -829,9 +832,19 @@ export function scoreHand(
 
     let hasEffect = false;
 
-    if (rule.extraCasts && rule.extraCasts > 0) {
-      extraCasts += Math.floor(rule.extraCasts);
-      hasEffect = true;
+    if (
+      rule.extraCasts !== undefined &&
+      Number.isFinite(rule.extraCasts) &&
+      rule.extraCasts > 0
+    ) {
+      const addedCasts = Math.floor(rule.extraCasts);
+      if (addedCasts > 0) {
+        const nextCasts = Math.min(MAX_SPELL_RETRIGGERS, extraCasts + addedCasts);
+        if (nextCasts > extraCasts) {
+          extraCasts = nextCasts;
+          hasEffect = true;
+        }
+      }
     }
     if (mergeSpellModifier(spellModifiers, rule.spellModifier)) {
       hasEffect = true;
@@ -991,7 +1004,8 @@ export function scoreHand(
           for (let hIdx = 0; hIdx < def.eventHooks.length; hIdx++) {
             const hook = def.eventHooks[hIdx]!;
             if (hook.event === 'on_card_shatter' && hook.effect === 'gain_ink') {
-              const amount = Math.max(0, Math.floor(Number(hook.params?.amount ?? 25)));
+              const rawAmount = Number(hook.params?.amount ?? 25);
+              const amount = Number.isFinite(rawAmount) ? Math.max(0, Math.floor(rawAmount)) : 0;
               if (amount > 0) {
                 inkDropDelta += amount;
               }
@@ -1002,12 +1016,16 @@ export function scoreHand(
     }
   }
 
-  // 3. nonScoringCards（伴随弃置牌）从左到右检查 ink_seal（墨封，仅在手牌未满时可补摸以防链式自燃）
+  // 3. nonScoringCards（伴随弃置牌）从左到右检查 ink_seal（墨封，仅在手牌未满时可补摸以防链式自燃；
+  // 扣除同发中已计入 returnedCardIds 的回手牌占槽，杜绝“回手 + 墨封补摸”级联溢出燃尽）
   const effectiveMaxHandSize = Math.max(
     1,
     Math.floor(context.maxHandSize ?? DEFAULT_HAND_LIMIT),
   );
-  let remainingHandCapacity = Math.max(0, effectiveMaxHandSize - context.heldCards.length);
+  let remainingHandCapacity = Math.max(
+    0,
+    effectiveMaxHandSize - context.heldCards.length - returnedCardIds.length,
+  );
 
   for (let uIdx = 0; uIdx < evaluation.nonScoringCards.length; uIdx++) {
     const unscoredCard = evaluation.nonScoringCards[uIdx]!;

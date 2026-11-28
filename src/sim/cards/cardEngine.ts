@@ -577,6 +577,23 @@ export class CardEngine implements CardEnginePort {
       this.setEquippedWicks(wicks);
     }
 
+    // 零分配快速短路：非暴击 damage_dealt 或与牌局无钩子的高频战斗事件直接返回，避免无谓克隆整组灯芯
+    const hasCardEventHandler =
+      event.type === 'player_dashed' ||
+      event.type === 'enemy_killed' ||
+      event.type === 'card_burned_out' ||
+      (event.type === 'damage_dealt' && event.crit === true);
+    if (!hasCardEventHandler) {
+      return {
+        drawn: [],
+        burnedOut: [],
+        returnedCardIds: [],
+        wickTriggers: [],
+        updatedWickStacks: this.equippedWicks,
+        inkDelta: 0,
+      };
+    }
+
     const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
@@ -630,7 +647,10 @@ export class CardEngine implements CardEnginePort {
                 drawn.push(...res.drawnCards);
                 const newlyBurned = res.burnedCards.map((b) => b.card);
                 burnedOut.push(...newlyBurned);
-                wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
+                // 仅当确实摸到牌时派发 on_dash 触发，防止空抽牌堆+空弃牌堆防死锁静默跳过时发幽灵灯芯脉冲
+                if (res.drawnCards.length > 0) {
+                  wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
+                }
                 if (newlyBurned.length > 0) {
                   if (event.tick !== this.lastInternalBurnTick) {
                     this.internalBurnedCardCounts.clear();
