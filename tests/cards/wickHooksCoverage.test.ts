@@ -3,6 +3,9 @@ import {
   createCardEngine,
   estimateMidGameStacks,
   evaluateHand,
+  MAX_BURN_DRAW_CASCADES_PER_TICK,
+  MAX_COMBAT_EVENT_CASCADE_DEPTH,
+  MAX_HOOK_DRAW_COUNT,
   MAX_SPELL_RETRIGGERS,
   scoreHand,
 } from '../../src/sim/cards';
@@ -1431,5 +1434,365 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       mixRng,
     );
     expect(dedupAfterDash.updatedWickStacks[1]!.stacks).toBe(2);
+  });
+
+  it('8. 弃牌/燃尽触发再触发防递归守卫（深度封顶 / 小牌库周期锁 / 同tick总配额 / 同步重入锁 / 异常解锁 / 非有限参数）', () => {
+    const burnDrawWick: WickDefinition = {
+      id: 'w_test_burn_draw',
+      name: '测试燃尽追摸灯',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '燃尽摸1牌',
+      description: '测试用：满手燃尽时触发抽 1 张牌，用于检验弃牌再触发防递归边界',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const burnInkWick: WickDefinition = {
+      id: 'w_test_burn_ink',
+      name: '测试燃尽产墨灯',
+      sect: 'misc',
+      rarity: 'common',
+      category: 'economy',
+      price: 15,
+      shortEffect: '燃尽+5墨',
+      description: '测试用：燃尽时产出 5 墨滴',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'gain_ink', params: { amount: 5 } }],
+    };
+    const infDrawWick: WickDefinition = {
+      id: 'w_test_inf_draw',
+      name: '测试非有限摸牌灯',
+      sect: 'misc',
+      rarity: 'common',
+      category: 'rule_changer',
+      price: 10,
+      shortEffect: '非有限数测试',
+      description: '测试用：包含 Infinity 与 NaN 的异常摸牌数',
+      flavor: '测试',
+      eventHooks: [
+        { event: 'on_dash', effect: 'draw_cards', params: { count: Number.POSITIVE_INFINITY } },
+        { event: 'on_burn', effect: 'draw_cards', params: { count: Number.NaN } },
+      ],
+    };
+    const hugeDrawWick: WickDefinition = {
+      id: 'w_test_huge_draw',
+      name: '测试超大摸牌灯',
+      sect: 'misc',
+      rarity: 'common',
+      category: 'rule_changer',
+      price: 10,
+      shortEffect: '超大数钳位测试',
+      description: '测试用：count=999 应被钳位至 MAX_HOOK_DRAW_COUNT',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_dash', effect: 'draw_cards', params: { count: 999 } }],
+    };
+    const testCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [burnDrawWick.id]: burnDrawWick,
+      [burnInkWick.id]: burnInkWick,
+      [infDrawWick.id]: infDrawWick,
+      [hugeDrawWick.id]: hugeDrawWick,
+    };
+
+    // 8a. 满手 on_burn -> draw_cards 连锁深度封顶（MAX_COMBAT_EVENT_CASCADE_DEPTH=3）+ 外部无界转发循环自动收敛
+    {
+      const rng = new SeededRng('burn-cascade-depth-cap');
+      const deck12: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+        id: `bc_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck12,
+        rng,
+        config: { maxHandSize: 2 },
+        wickCatalog: testCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: burnDrawWick.id, sect: 'ember', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+        { id: burnInkWick.id, sect: 'misc', stacks: 0 },
+      ]);
+      // 满手 2/2 后自然摸 1 张触发初始燃尽（外部事件入口）
+      eng.drawCards(2, 2, rng);
+      const firstBurn = eng.drawCards(1, 2, rng).burnedOut[0]!;
+      expect(firstBurn).toBeDefined();
+
+      const res = eng.onCombatEvent(
+        { type: 'card_burned_out', tick: 50, card: firstBurn },
+        2,
+        rng,
+      );
+      expect(res.drawn).toHaveLength(MAX_COMBAT_EVENT_CASCADE_DEPTH);
+      expect(res.burnedOut).toHaveLength(MAX_COMBAT_EVENT_CASCADE_DEPTH);
+      expect(res.updatedWickStacks[1]!.stacks).toBe(1 + MAX_COMBAT_EVENT_CASCADE_DEPTH);
+      expect(res.inkDelta).toBe(5 * (1 + MAX_COMBAT_EVENT_CASCADE_DEPTH));
+      const st = eng.getState();
+      expect(st.hand).toHaveLength(2);
+      expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(12);
+
+      // 模拟无 depth 守卫的外部事件总线把 res.burnedOut 全部往复回灌 -> 内部引用计数全部去重，0 二次摸牌/加层/死循环
+      const queue: Card[] = [...res.burnedOut];
+      let iterations = 0;
+      while (queue.length > 0 && iterations < 50) {
+        const nextBurn = queue.shift()!;
+        iterations++;
+        const fwd = eng.onCombatEvent(
+          { type: 'card_burned_out', tick: 50, card: nextBurn },
+          2,
+          rng,
+        );
+        expect(fwd.drawn).toEqual([]);
+        expect(fwd.burnedOut).toEqual([]);
+        expect(fwd.inkDelta).toBe(0);
+        queue.push(...fwd.burnedOut);
+      }
+      expect(iterations).toBe(MAX_COMBAT_EVENT_CASCADE_DEPTH);
+      expect(eng.getEquippedWicks()[1]!.stacks).toBe(1 + MAX_COMBAT_EVENT_CASCADE_DEPTH);
+    }
+
+    // 8b. 2 张小牌库周期锁：A -> 抽 B 燃 B -> 抽 A 燃 A 时，第 2 次遇到 A 必须由单卡周期锁提前阻断（2 次 < 深度上限 3）
+    {
+      const rng = new SeededRng('burn-cascade-cycle-lock');
+      const tiny2: Card[] = [
+        { id: 'cy_A', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'cy_B', element: 'frost', rank: 6, seal: 'none' },
+      ];
+      const eng = createCardEngine({
+        deck: tiny2,
+        rng,
+        config: { maxHandSize: 1 },
+        wickCatalog: testCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: burnDrawWick.id, sect: 'ember', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      ]);
+      eng.drawCards(1, 1, rng);
+      const initialBurn = eng.drawCards(1, 1, rng).burnedOut[0]!;
+      const initialHandCard = eng.getHand()[0]!;
+      expect(initialBurn.id).not.toBe(initialHandCard.id);
+
+      const cycRes = eng.onCombatEvent(
+        { type: 'card_burned_out', tick: 60, card: initialBurn },
+        1,
+        rng,
+      );
+      // 仅抽 2 次（depth 0 处理 initialBurn、depth 1 处理 initialHandCard，depth 2 再次见到 initialBurn 被周期锁直接截停！）
+      expect(cycRes.drawn).toHaveLength(2);
+      expect(cycRes.burnedOut.map((c) => c.id)).toEqual([initialHandCard.id, initialBurn.id]);
+      expect(cycRes.updatedWickStacks[1]!.stacks).toBe(3);
+      const st = eng.getState();
+      expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(2);
+    }
+
+    // 8c. 同 tick 外部事件循环总配额（MAX_BURN_DRAW_CASCADES_PER_TICK=4）封顶 + 跨 tick 自动重置
+    {
+      const rng = new SeededRng('burn-cascade-tick-budget');
+      const deck20: Card[] = Array.from({ length: 20 }, (_, idx) => ({
+        id: `tb_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck20,
+        rng,
+        config: { maxHandSize: 4 },
+        wickCatalog: testCatalog,
+      });
+      eng.setEquippedWicks([{ id: burnDrawWick.id, sect: 'ember', stacks: 0 }]);
+      eng.drawCards(4, 4, rng);
+
+      let totalDrawnOnTick70 = 0;
+      for (let k = 0; k < 6; k++) {
+        const synthBurn: Card = { id: `ext_burn_${k}`, element: 'ember', rank: 1, seal: 'none' };
+        const r = eng.onCombatEvent({ type: 'card_burned_out', tick: 70, card: synthBurn }, 4, rng);
+        totalDrawnOnTick70 += r.drawn.length;
+        if (k >= 2) {
+          expect(r.drawn).toEqual([]);
+          expect(r.burnedOut).toEqual([]);
+        }
+      }
+      expect(totalDrawnOnTick70).toBe(MAX_BURN_DRAW_CASCADES_PER_TICK);
+
+      // 切到下一 tick=71，配额清零恢复正常触发
+      const nextTickRes = eng.onCombatEvent(
+        { type: 'card_burned_out', tick: 71, card: { id: 'ext_burn_next', element: 'frost', rank: 2, seal: 'none' } },
+        4,
+        rng,
+      );
+      expect(nextTickRes.drawn).toHaveLength(MAX_COMBAT_EVENT_CASCADE_DEPTH);
+    }
+
+    // 8d. 同步调用栈重入守卫（activeEventDepth > 0）防递归与防外层快照覆盖 + 异常后 finally 自动解锁
+    {
+      const baseRng = new SeededRng('reentry-guard');
+      const deck6: Card[] = Array.from({ length: 6 }, (_, idx) => ({
+        id: `re_${idx}`,
+        element: 'shadow',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck6,
+        rng: baseRng,
+        config: { maxHandSize: 2 },
+        wickCatalog: testCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      ]);
+      // 先放 2 张满手 + 4 张进弃牌堆，使冲刺抽牌必然触发 shuffle（进入自定义 rng.shuffle 回调重入）
+      eng.drawCards(2, 2, baseRng);
+      // 打空 drawPile 全部进入 discardPile：抽 4 次（每次燃尽 1 张进弃牌堆），此时 drawPile 空、discardPile=4
+      eng.drawCards(4, 2, baseRng);
+      expect(eng.getDrawPileCount()).toBe(0);
+      expect(eng.getDiscardPileCount()).toBe(4);
+
+      let reentryAttempted = false;
+      let reentryRes: ReturnType<typeof eng.onCombatEvent> | null = null;
+      const reentrantRng: Rng = {
+        next: () => baseRng.next(),
+        nextInt: (min, max) => baseRng.nextInt(min, max),
+        nextFloat: (min, max) => baseRng.nextFloat(min, max),
+        chance: (p) => baseRng.chance(p),
+        pick: (items) => baseRng.pick(items),
+        shuffle: <T>(items: T[]): T[] => {
+          if (!reentryAttempted) {
+            reentryAttempted = true;
+            // 在外层 player_dashed 执行栈尚未退出时同步递归重入 onCombatEvent！
+            reentryRes = eng.onCombatEvent(
+              {
+                type: 'card_burned_out',
+                tick: 80,
+                card: { id: 'synth_reentrant', element: 'ember', rank: 1, seal: 'none' },
+              },
+              2,
+              baseRng,
+            );
+          }
+          return baseRng.shuffle(items);
+        },
+        getState: () => baseRng.getState(),
+        setState: (s) => baseRng.setState(s),
+      };
+
+      const outerDash = eng.onCombatEvent(
+        { type: 'player_dashed', tick: 80, x: 0, y: 0, dirX: 1, dirY: 0 },
+        2,
+        reentrantRng,
+      );
+      expect(reentryAttempted).toBe(true);
+      expect(reentryRes).not.toBeNull();
+      expect(reentryRes!.drawn).toEqual([]);
+      expect(reentryRes!.burnedOut).toEqual([]);
+      expect(reentryRes!.wickTriggers).toEqual([]);
+      // 外层冲刺溢出燃尽 1 张正常结算，红莲精准 +1（未被重入加歪或覆盖）
+      expect(outerDash.burnedOut).toHaveLength(1);
+      expect(outerDash.updatedWickStacks[1]!.stacks).toBe(1);
+
+      // 异常解锁验证：若回调抛错，finally 必须恢复 activeEventDepth=0，后续事件不得永久死锁
+      const throwingRng: Rng = {
+        ...baseRng,
+        next: () => {
+          throw new Error('injected_rng_fault');
+        },
+        nextInt: (min, max) => baseRng.nextInt(min, max),
+        nextFloat: (min, max) => baseRng.nextFloat(min, max),
+        chance: () => {
+          throw new Error('injected_rng_fault');
+        },
+        pick: (items) => baseRng.pick(items),
+        shuffle: () => {
+          throw new Error('injected_rng_fault');
+        },
+        getState: () => baseRng.getState(),
+        setState: (s) => baseRng.setState(s),
+      };
+      // 让 drawPile 为空以触发 shuffle 抛错
+      eng.drawCards(eng.getDrawPileCount(), 2, baseRng);
+      expect(() =>
+        eng.onCombatEvent(
+          { type: 'player_dashed', tick: 81, x: 0, y: 0, dirX: 1, dirY: 0 },
+          2,
+          throwingRng,
+        ),
+      ).toThrow('injected_rng_fault');
+
+      // 抛错之后下一次正常事件必须仍能正常执行（红莲 1 -> 2）
+      const afterFault = eng.onCombatEvent(
+        { type: 'card_burned_out', tick: 82, card: { id: 'post_fault', element: 'ember', rank: 1, seal: 'none' } },
+        2,
+        baseRng,
+      );
+      expect(afterFault.updatedWickStacks[1]!.stacks).toBe(2);
+    }
+
+    // 8e. 非有限参数（Infinity / NaN）不死循环不污染 maxHandSize + 畸形重复/重叠伴弃墨封去重
+    {
+      const rng = new SeededRng('nonfinite-and-dup-discard');
+      const deck12: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+        id: `nf_${idx}`,
+        element: 'ember',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck12,
+        rng,
+        config: { maxHandSize: 4 },
+        wickCatalog: testCatalog,
+      });
+
+      // drawCards / tick 传入 Infinity 与 NaN 不挂死、不污染 maxHandSize
+      const infDraw = eng.drawCards(Number.POSITIVE_INFINITY, Number.NaN, rng);
+      expect(infDraw.drawn).toEqual([]);
+      expect(eng.getState().maxHandSize).toBe(4);
+      eng.tick(0.1, 1.0, Number.NaN, rng);
+      expect(eng.getState().maxHandSize).toBe(4);
+
+      // 钩子 params.count 为 Infinity / NaN 安全跳过；count=999 钳位至 MAX_HOOK_DRAW_COUNT(8)
+      eng.setEquippedWicks([{ id: infDrawWick.id, sect: 'misc', stacks: 0 }]);
+      const infHookRes = eng.onCombatEvent(
+        { type: 'player_dashed', tick: 90, x: 0, y: 0, dirX: 1, dirY: 0 },
+        4,
+        rng,
+      );
+      expect(infHookRes.drawn).toEqual([]);
+
+      eng.setEquippedWicks([{ id: hugeDrawWick.id, sect: 'misc', stacks: 0 }]);
+      const hugeHookRes = eng.onCombatEvent(
+        { type: 'player_dashed', tick: 91, x: 0, y: 0, dirX: 1, dirY: 0 },
+        4,
+        rng,
+      );
+      expect(hugeHookRes.drawn).toHaveLength(MAX_HOOK_DRAW_COUNT);
+
+      // scoreHand 传入 NaN maxHandSize + 畸形重复/重叠 nonScoringCards 墨封牌 -> 严格去重不双触发、bonusDrawCount 有限
+      const scoreCard: Card = { id: 'sc_ink', element: 'ember', rank: 9, seal: 'ink_seal' };
+      const dupDiscardCard: Card = { id: 'dc_ink', element: 'shadow', rank: 2, seal: 'ink_seal' };
+      const baseEval = evaluateHand([scoreCard, dupDiscardCard]);
+      const malformedEval = {
+        ...baseEval,
+        nonScoringCards: [dupDiscardCard, dupDiscardCard, scoreCard],
+      };
+      const malformedRes = scoreHand(malformedEval, {
+        wicks: [],
+        wickCatalog: testCatalog,
+        heldCards: [],
+        maxHandSize: Number.NaN,
+        rng: new SeededRng('malformed-discard-dedup'),
+      });
+      expect(malformedRes.inkSealEffects).toHaveLength(1);
+      expect(malformedRes.inkSealEffects[0]!.cardId).toBe('dc_ink');
+      expect(Number.isFinite(malformedRes.bonusDrawCount)).toBe(true);
+      expect(malformedRes.bonusDrawCount).toBe(1);
+      expect(malformedRes.steps.filter((s) => s.sourceId === 'ink_seal')).toHaveLength(1);
+    }
   });
 });

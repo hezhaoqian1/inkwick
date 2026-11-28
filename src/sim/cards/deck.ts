@@ -201,11 +201,12 @@ export function drawCards(
   handLimitOverride?: number,
   drawWeightByElement?: ElementDrawWeights,
 ): DrawCardsResult {
-  const effectiveMaxHandSize = Math.max(
-    1,
-    Math.floor(handLimitOverride ?? state.maxHandSize),
-  );
-  const drawCount = Math.floor(count);
+  const rawMaxHandSize =
+    handLimitOverride !== undefined && Number.isFinite(handLimitOverride)
+      ? handLimitOverride
+      : state.maxHandSize;
+  const effectiveMaxHandSize = Math.max(1, Math.floor(rawMaxHandSize));
+  const drawCount = Number.isFinite(count) ? Math.floor(count) : 0;
   if (drawCount <= 0) {
     return {
       state:
@@ -287,11 +288,12 @@ export function drawSpecificElementCards(
   handLimitOverride?: number,
   rng?: Rng,
 ): { readonly state: DeckState; readonly drawnCards: readonly Card[]; readonly reshuffled: boolean } {
-  const effectiveMaxHandSize = Math.max(
-    1,
-    Math.floor(handLimitOverride ?? state.maxHandSize),
-  );
-  const want = Math.max(0, Math.floor(count));
+  const rawMaxHandSize =
+    handLimitOverride !== undefined && Number.isFinite(handLimitOverride)
+      ? handLimitOverride
+      : state.maxHandSize;
+  const effectiveMaxHandSize = Math.max(1, Math.floor(rawMaxHandSize));
+  const want = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   if (want === 0 || state.hand.length >= effectiveMaxHandSize) {
     return { state, drawnCards: [], reshuffled: false };
   }
@@ -355,10 +357,11 @@ export function stepDeckTimers(
     );
   }
 
-  const effectiveMaxHandSize = Math.max(
-    1,
-    Math.floor(handLimitOverride ?? state.maxHandSize),
-  );
+  const rawMaxHandSize =
+    handLimitOverride !== undefined && Number.isFinite(handLimitOverride)
+      ? handLimitOverride
+      : state.maxHandSize;
+  const effectiveMaxHandSize = Math.max(1, Math.floor(rawMaxHandSize));
 
   if (dt === 0) {
     return {

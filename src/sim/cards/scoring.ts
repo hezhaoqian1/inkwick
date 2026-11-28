@@ -895,7 +895,8 @@ export function scoreHand(
         const rule = def.scoringRules[rIdx]!;
         if (
           rule.phase === 'on_card_scored' &&
-          rule.retriggerCard &&
+          rule.retriggerCard !== undefined &&
+          Number.isFinite(rule.retriggerCard) &&
           rule.retriggerCard > 0 &&
           matchesCondition(rule.condition, evaluation, context, metrics, card)
         ) {
@@ -1017,20 +1018,33 @@ export function scoreHand(
   }
 
   // 3. nonScoringCards（伴随弃置牌）从左到右检查 ink_seal（墨封，仅在手牌未满时可补摸以防链式自燃；
-  // 扣除同发中已计入 returnedCardIds 的回手牌占槽，杜绝“回手 + 墨封补摸”级联溢出燃尽）
-  const effectiveMaxHandSize = Math.max(
-    1,
-    Math.floor(context.maxHandSize ?? DEFAULT_HAND_LIMIT),
-  );
+  // 扣除同发中已计入 returnedCardIds 的回手牌占槽，并对 cardId 去重且排除已计分成牌，杜绝任何畸形输入引发伴弃重触发）
+  const rawMaxHandSize =
+    context.maxHandSize !== undefined && Number.isFinite(context.maxHandSize)
+      ? context.maxHandSize
+      : DEFAULT_HAND_LIMIT;
+  const effectiveMaxHandSize = Math.max(1, Math.floor(rawMaxHandSize));
   let remainingHandCapacity = Math.max(
     0,
     effectiveMaxHandSize - context.heldCards.length - returnedCardIds.length,
   );
+  const scoringCardIdSet = new Set<string>();
+  for (let i = 0; i < evaluation.scoringCards.length; i++) {
+    scoringCardIdSet.add(evaluation.scoringCards[i]!.id);
+  }
+  const triggeredDiscardInkSealIds = new Set<string>();
 
   for (let uIdx = 0; uIdx < evaluation.nonScoringCards.length; uIdx++) {
     const unscoredCard = evaluation.nonScoringCards[uIdx]!;
+    if (
+      scoringCardIdSet.has(unscoredCard.id) ||
+      triggeredDiscardInkSealIds.has(unscoredCard.id)
+    ) {
+      continue;
+    }
     const rawInkEffect = evaluateInkSealBurn(unscoredCard, 'unscored_discard');
     if (rawInkEffect) {
+      triggeredDiscardInkSealIds.add(unscoredCard.id);
       const grantedDraws = Math.min(rawInkEffect.drawCards, remainingHandCapacity);
       remainingHandCapacity -= grantedDraws;
       const effectiveInkEffect: InkSealBurnEffect = {
