@@ -60,6 +60,9 @@ export const MAX_DRAW_CASCADES_PER_TICK = 4;
 /** 单个事件钩子单次 draw_cards 允许的最大摸牌数（防异常配置/Infinity 拖死循环） */
 export const MAX_HOOK_DRAW_COUNT = 8;
 
+/** 单次战斗事件内由连锁钩子（on_burn / on_draw）合计允许抽牌的硬上限（防多枚高 count 洪流在单 tick 爆刷数十张） */
+export const MAX_CASCADE_CARDS_PER_EVENT = 16;
+
 /** 独立 CardEngine 内部“近期冲刺”窗口时长（秒，与 CombatSim RECENT_DASH_WINDOW_TICKS = 180 对齐） */
 export const RECENT_DASH_WINDOW_SEC = 3.0;
 
@@ -81,6 +84,8 @@ export interface CardEngineOptions {
   readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
   readonly cardBonusChips?: Readonly<Record<string, number>>;
+  /** 可选自定义事件连锁深度上限（硬钳位在 [0, MAX_COMBAT_EVENT_CASCADE_DEPTH]，默认 3） */
+  readonly maxCascadeDepth?: number;
 }
 
 export interface ResetForNightOptions {
@@ -99,6 +104,10 @@ export interface CardCombatEventReaction extends CardCombatEventResult {
   /** 扩展字段：事件结算后的灯芯不可变新状态快照（绝不修改调用方传入数组） */
   readonly updatedWickStacks: readonly WickState[];
   readonly inkDelta: number;
+  /** 本次事件内连锁抽牌实际抵达的最大深度（0 表示未发生连锁抽牌，<= maxCascadeDepth） */
+  readonly cascadeDepthReached: number;
+  /** 本次事件内是否存在连锁抽牌因深度上限、同 tick 配额或单事件总抽牌封顶而被截断 */
+  readonly cascadeTruncated: boolean;
 }
 
 export type CardCastBreakdown = ScoreBreakdown & {
@@ -257,6 +266,7 @@ export class CardEngine implements CardEnginePort {
   private readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   private readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
   private readonly cardBonusChips?: Readonly<Record<string, number>>;
+  private readonly maxCascadeDepth: number;
   private lastResult: ScoringResult | null = null;
 
   private currentWalkerId: WalkerId;
@@ -304,6 +314,10 @@ export class CardEngine implements CardEnginePort {
     this.sectCatalog = options.sectCatalog;
     this.handStatsTable = options.handStatsTable;
     this.cardBonusChips = options.cardBonusChips;
+    this.maxCascadeDepth =
+      options.maxCascadeDepth !== undefined && Number.isFinite(options.maxCascadeDepth)
+        ? Math.max(0, Math.min(MAX_COMBAT_EVENT_CASCADE_DEPTH, Math.floor(options.maxCascadeDepth)))
+        : MAX_COMBAT_EVENT_CASCADE_DEPTH;
     this.passiveMods = {
       effectiveCastCooldown: Math.max(MIN_CAST_COOLDOWN, this.baseCastCooldown),
       drawIntervalMult: 1,
@@ -322,6 +336,10 @@ export class CardEngine implements CardEnginePort {
 
   getDestroyedPile(): readonly Card[] {
     return this.state.destroyedPile;
+  }
+
+  getMaxCascadeDepth(): number {
+    return this.maxCascadeDepth;
   }
 
   getPassiveRuleModifiers(): PassiveRuleModifiers {
@@ -670,6 +688,8 @@ export class CardEngine implements CardEnginePort {
         wickTriggers: [],
         updatedWickStacks: this.equippedWicks,
         inkDelta: 0,
+        cascadeDepthReached: 0,
+        cascadeTruncated: true,
       };
     }
 
@@ -697,6 +717,8 @@ export class CardEngine implements CardEnginePort {
         wickTriggers: [],
         updatedWickStacks: this.equippedWicks,
         inkDelta: 0,
+        cascadeDepthReached: 0,
+        cascadeTruncated: false,
       };
     }
 
@@ -711,6 +733,11 @@ export class CardEngine implements CardEnginePort {
       const returnedCardIds: string[] = [];
       const wickTriggers: { wickId: string; trigger: WickTrigger }[] = [];
       let inkDelta = 0;
+      let cascadeDepthReached = 0;
+      let cascadeTruncated = false;
+      let cascadeCardsDrawnInEvent = 0;
+      const effectiveBurnDepthLimit = Math.min(this.maxCascadeDepth, MAX_COMBAT_EVENT_CASCADE_DEPTH);
+      const effectiveDrawDepthLimit = Math.min(this.maxCascadeDepth, MAX_DRAW_CASCADE_DEPTH);
 
       const recordInternalBurns = (cards: readonly Card[]): void => {
         if (cards.length === 0) return;
@@ -794,16 +821,27 @@ export class CardEngine implements CardEnginePort {
                     const burnedCard = burnedWave[bIdx]!;
                     const burnLockKey = `${i}:${hIdx}:${burnedCard.id}`;
                     if (
-                      cascadeDepth >= MAX_COMBAT_EVENT_CASCADE_DEPTH ||
-                      this.burnDrawCascadesThisTick >= MAX_BURN_DRAW_CASCADES_PER_TICK ||
                       this.burnDrawCardIdsThisTick.has(burnLockKey) ||
                       this.state.drawPile.length + this.state.discardPile.length === 0
                     ) {
                       continue;
                     }
+                    const remainingCardBudget = MAX_CASCADE_CARDS_PER_EVENT - cascadeCardsDrawnInEvent;
+                    if (
+                      cascadeDepth >= effectiveBurnDepthLimit ||
+                      this.burnDrawCascadesThisTick >= MAX_BURN_DRAW_CASCADES_PER_TICK ||
+                      remainingCardBudget <= 0
+                    ) {
+                      cascadeTruncated = true;
+                      continue;
+                    }
+                    const effectiveDrawCount = Math.min(drawCount, remainingCardBudget);
+                    if (effectiveDrawCount < drawCount) {
+                      cascadeTruncated = true;
+                    }
                     const res = drawCardsPure(
                       this.state,
-                      drawCount,
+                      effectiveDrawCount,
                       rng,
                       effectiveHandLimit,
                       drawWeights,
@@ -812,6 +850,10 @@ export class CardEngine implements CardEnginePort {
                     if (res.drawnCards.length > 0) {
                       this.burnDrawCardIdsThisTick.add(burnLockKey);
                       this.burnDrawCascadesThisTick += 1;
+                      cascadeCardsDrawnInEvent += res.drawnCards.length;
+                      if (cascadeDepth + 1 > cascadeDepthReached) {
+                        cascadeDepthReached = cascadeDepth + 1;
+                      }
                       drawn.push(...res.drawnCards);
                       if (this.hasEquippedOnDrawHook) {
                         recordInternalDraws(res.drawnCards);
@@ -889,16 +931,27 @@ export class CardEngine implements CardEnginePort {
                     }
                     const drawLockKey = `${i}:${hIdx}:${drawnCard.id}`;
                     if (
-                      cascadeDepth >= MAX_DRAW_CASCADE_DEPTH ||
-                      this.drawCascadesThisTick >= MAX_DRAW_CASCADES_PER_TICK ||
                       this.drawCascadeCardIdsThisTick.has(drawLockKey) ||
                       this.state.drawPile.length + this.state.discardPile.length === 0
                     ) {
                       continue;
                     }
+                    const remainingCardBudget = MAX_CASCADE_CARDS_PER_EVENT - cascadeCardsDrawnInEvent;
+                    if (
+                      cascadeDepth >= effectiveDrawDepthLimit ||
+                      this.drawCascadesThisTick >= MAX_DRAW_CASCADES_PER_TICK ||
+                      remainingCardBudget <= 0
+                    ) {
+                      cascadeTruncated = true;
+                      continue;
+                    }
+                    const effectiveDrawCount = Math.min(drawCount, remainingCardBudget);
+                    if (effectiveDrawCount < drawCount) {
+                      cascadeTruncated = true;
+                    }
                     const res = drawCardsPure(
                       this.state,
-                      drawCount,
+                      effectiveDrawCount,
                       rng,
                       effectiveHandLimit,
                       drawWeights,
@@ -907,6 +960,10 @@ export class CardEngine implements CardEnginePort {
                     if (res.drawnCards.length > 0) {
                       this.drawCascadeCardIdsThisTick.add(drawLockKey);
                       this.drawCascadesThisTick += 1;
+                      cascadeCardsDrawnInEvent += res.drawnCards.length;
+                      if (cascadeDepth + 1 > cascadeDepthReached) {
+                        cascadeDepthReached = cascadeDepth + 1;
+                      }
                       drawn.push(...res.drawnCards);
                       recordInternalDraws(res.drawnCards);
                       nextDrawn.push(...res.drawnCards);
@@ -944,6 +1001,9 @@ export class CardEngine implements CardEnginePort {
         case 'player_dashed': {
           this.dashExpiryTimers.push(RECENT_DASH_WINDOW_SEC);
           this.dashesRecently = this.dashExpiryTimers.length;
+          // 先顺序完成所有 on_dash 抽牌，再统一合流进单次深度受限的 resolveCardCascades，避免每槽重启 depth=0 或交错触发
+          const dashDrawn: Card[] = [];
+          const dashBurned: Card[] = [];
           for (let i = 0; i < nextWicks.length; i++) {
             const wick = nextWicks[i]!;
             const hooks = resolveEventHooksForWick(wick.id, 'on_dash', this.wickCatalog);
@@ -967,20 +1027,19 @@ export class CardEngine implements CardEnginePort {
                     wickTriggers.push({ wickId: wick.id, trigger: 'on_dash' });
                     if (this.hasEquippedOnDrawHook) {
                       recordInternalDraws(res.drawnCards);
+                      dashDrawn.push(...res.drawnCards);
                     }
                   }
                   if (newlyBurned.length > 0) {
                     recordInternalBurns(newlyBurned);
-                  }
-                  if (newlyBurned.length > 0 || (this.hasEquippedOnDrawHook && res.drawnCards.length > 0)) {
-                    resolveCardCascades(
-                      this.hasEquippedOnDrawHook ? res.drawnCards : [],
-                      newlyBurned,
-                    );
+                    dashBurned.push(...newlyBurned);
                   }
                 }
               }
             }
+          }
+          if (dashBurned.length > 0 || (this.hasEquippedOnDrawHook && dashDrawn.length > 0)) {
+            resolveCardCascades(this.hasEquippedOnDrawHook ? dashDrawn : [], dashBurned);
           }
           break;
         }
@@ -1211,6 +1270,8 @@ export class CardEngine implements CardEnginePort {
         wickTriggers,
         updatedWickStacks: nextWicks,
         inkDelta,
+        cascadeDepthReached,
+        cascadeTruncated,
       };
     } finally {
       this.activeEventDepth -= 1;
