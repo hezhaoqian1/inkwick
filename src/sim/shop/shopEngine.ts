@@ -1120,6 +1120,21 @@ export function tryAddOrMergeWeapon(
   };
 }
 
+function countSameSignatureCopies(
+  deck: readonly Card[],
+  element: ElementType,
+  rank: number,
+): number {
+  let count = 0;
+  for (let i = 0; i < deck.length; i++) {
+    const c = deck[i]!;
+    if (c.element === element && c.rank === rank) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function generatePackCard(
   night: number,
   luck: number,
@@ -1127,12 +1142,45 @@ function generatePackCard(
   rng: Rng,
   idPrefix: string,
   preferredElement?: ElementType | null,
+  deck?: readonly Card[],
 ): Card {
-  const element =
+  let element =
     preferredElement && rng.chance(CARD_PACK_ELEMENT_AFFINITY_CHANCE)
       ? preferredElement
       : rng.pick(ELEMENTS);
-  const rank = rng.nextInt(1, 10);
+  let rank = rng.nextInt(1, 10);
+
+  // 若随机结果撞到已满 6 张同色同点上限，仅在该分支内确定性回退到未满上限候选（普通牌组零额外 RNG 消耗）
+  if (
+    deck !== undefined &&
+    countSameSignatureCopies(deck, element, rank) >= MAX_SAME_ELEMENT_RANK_COPIES
+  ) {
+    const sameElementUncappedRanks: number[] = [];
+    for (let r = 1; r <= 10; r++) {
+      if (countSameSignatureCopies(deck, element, r) < MAX_SAME_ELEMENT_RANK_COPIES) {
+        sameElementUncappedRanks.push(r);
+      }
+    }
+    if (sameElementUncappedRanks.length > 0) {
+      rank = rng.pick(sameElementUncappedRanks);
+    } else {
+      const anyUncapped: { readonly element: ElementType; readonly rank: number }[] = [];
+      for (let eIdx = 0; eIdx < ELEMENTS.length; eIdx++) {
+        const el = ELEMENTS[eIdx]!;
+        for (let r = 1; r <= 10; r++) {
+          if (countSameSignatureCopies(deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES) {
+            anyUncapped.push({ element: el, rank: r });
+          }
+        }
+      }
+      if (anyUncapped.length > 0) {
+        const fallback = rng.pick(anyUncapped);
+        element = fallback.element;
+        rank = fallback.rank;
+      }
+    }
+  }
+
   // 夜数越高或幸运越高，开出带蜡封好牌的概率略微提升（基准 8%，上限 45%）
   const sealChance = Math.min(
     0.45,
@@ -1350,6 +1398,7 @@ export function buyShelfItem(
           rng,
           'card_pack',
           i === 0 ? affinityElement : null,
+          player.deck,
         );
         seq += 1;
         choices.push({
@@ -1434,6 +1483,17 @@ export function pickCardFromPack(
   }
 
   const chosen = pending.choices[choiceIndex]!;
+  if (
+    countSameSignatureCopies(player.deck, chosen.element, chosen.rank) >=
+    MAX_SAME_ELEMENT_RANK_COPIES
+  ) {
+    return failAction(
+      'CARD_COPY_LIMIT_REACHED',
+      `同元素同点数（${ELEMENT_NAME_ZH[chosen.element]} ${chosen.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张，无法继续加入`,
+      state,
+      player,
+    );
+  }
   const safeCard: Card = {
     ...chosen,
     id: resolveUniqueCardId(player.deck, chosen.id),
@@ -1761,6 +1821,18 @@ export function buyAddCard(
       player,
     );
   }
+  if (
+    explicitSpec !== undefined &&
+    countSameSignatureCopies(player.deck, explicitSpec.element, explicitSpec.rank) >=
+      MAX_SAME_ELEMENT_RANK_COPIES
+  ) {
+    return failAction(
+      'CARD_COPY_LIMIT_REACHED',
+      `同元素同点数（${ELEMENT_NAME_ZH[explicitSpec.element]} ${explicitSpec.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张，无法继续加牌`,
+      state,
+      player,
+    );
+  }
 
   const syncedState = syncShopPriceMult(state, player, config);
   const cost = getAddCardPrice(syncedState);
@@ -1782,7 +1854,15 @@ export function buyAddCard(
         seal: explicitSpec.seal ?? ('none' as const),
       }
     : {
-        ...generatePackCard(syncedState.night, player.stats.luck, seq, rng, 'card_shop'),
+        ...generatePackCard(
+          syncedState.night,
+          player.stats.luck,
+          seq,
+          rng,
+          'card_shop',
+          null,
+          player.deck,
+        ),
         id: resolveUniqueCardId(player.deck, `card_shop_n${syncedState.night}_${seq}`),
       };
 
@@ -1967,6 +2047,17 @@ export function buyDyeCardElement(
       player,
     );
   }
+  if (
+    countSameSignatureCopies(player.deck, targetElement, original.rank) >=
+    MAX_SAME_ELEMENT_RANK_COPIES
+  ) {
+    return failAction(
+      'CARD_COPY_LIMIT_REACHED',
+      `同元素同点数（${ELEMENT_NAME_ZH[targetElement]} ${original.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张，无法染墨为该目标`,
+      syncedState,
+      player,
+    );
+  }
 
   const cost = getDyeCardPrice(syncedState);
   if (player.inkDrops < cost) {
@@ -2036,6 +2127,17 @@ export function buyTuneCardRank(
     return failAction(
       'RANK_OUT_OF_RANGE',
       `调点后点数 ${nextRank} 超出 1..10 范围`,
+      syncedState,
+      player,
+    );
+  }
+  if (
+    countSameSignatureCopies(player.deck, original.element, nextRank) >=
+    MAX_SAME_ELEMENT_RANK_COPIES
+  ) {
+    return failAction(
+      'CARD_COPY_LIMIT_REACHED',
+      `同元素同点数（${ELEMENT_NAME_ZH[original.element]} ${nextRank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张，无法调点至该目标`,
       syncedState,
       player,
     );
@@ -2112,13 +2214,7 @@ export function buyDuplicateCard(
   if (!source) {
     return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
-  let sameSignatureCount = 0;
-  for (let i = 0; i < player.deck.length; i++) {
-    const c = player.deck[i]!;
-    if (c.element === source.element && c.rank === source.rank) {
-      sameSignatureCount += 1;
-    }
-  }
+  const sameSignatureCount = countSameSignatureCopies(player.deck, source.element, source.rank);
   if (sameSignatureCount >= MAX_SAME_ELEMENT_RANK_COPIES) {
     return failAction(
       'CARD_COPY_LIMIT_REACHED',

@@ -710,4 +710,52 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     const handLimitEntry = statsWithWick.find((s) => s.key === 'handLimit')!;
     expect(handLimitEntry.valueText).toBe('9 张');
   });
+
+  it('平衡漏洞封堵：目标同色同点已满 6 份时，getDeckCardActionEligibility 置灰拦截染墨与调点 ±1', () => {
+    const rng = new SeededRng('vm-6-copy-cap-dye-tune');
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const ember10: Card = { id: 'vm_e10', element: 'ember', rank: 10, seal: 'none' };
+    const shadow9: Card = { id: 'vm_s9', element: 'shadow', rank: 9, seal: 'none' };
+    const cappedPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: [
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `vm_s10_${i}`,
+          element: 'shadow' as const,
+          rank: 10,
+          seal: 'none' as const,
+        })),
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `vm_s8_${i}`,
+          element: 'shadow' as const,
+          rank: 8,
+          seal: 'none' as const,
+        })),
+        ember10,
+        shadow9,
+      ],
+    };
+    const shop = openNightShop(3, cappedPlayer, [], rng);
+    const deckVm = buildDeckOverviewViewModel(shop, cappedPlayer);
+
+    const dyeBlocked = getDeckCardActionEligibility(ember10, 'dye', deckVm, {
+      dyeTargetElement: 'shadow',
+    });
+    expect(dyeBlocked.eligible).toBe(false);
+    expect(dyeBlocked.reason).toContain('影 10');
+    expect(dyeBlocked.reason).toContain('6');
+
+    const dyeAllowed = getDeckCardActionEligibility(ember10, 'dye', deckVm, {
+      dyeTargetElement: 'frost',
+    });
+    expect(dyeAllowed.eligible).toBe(true);
+
+    const tuneUpBlocked = getDeckCardActionEligibility(shadow9, 'tune_up', deckVm);
+    expect(tuneUpBlocked.eligible).toBe(false);
+    expect(tuneUpBlocked.reason).toContain('影 10');
+
+    const tuneDownBlocked = getDeckCardActionEligibility(shadow9, 'tune_down', deckVm);
+    expect(tuneDownBlocked.eligible).toBe(false);
+    expect(tuneDownBlocked.reason).toContain('影 8');
+  });
 });

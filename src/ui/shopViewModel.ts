@@ -370,6 +370,13 @@ export function getDeckCardActionEligibility(
         reason: `已是${ELEMENT_META[target].name}元素，无法重复染墨`,
       };
     }
+    const targetCopies = deckVm.cardCopyCounts[`${target}:${card.rank}`] ?? 0;
+    if (targetCopies >= deckVm.maxCopiesPerRankElement) {
+      return {
+        eligible: false,
+        reason: `目标「${ELEMENT_META[target].name} ${card.rank}」已达 ${deckVm.maxCopiesPerRankElement} 份上限`,
+      };
+    }
     return { eligible: true, reason: null };
   }
   if (mode === 'tune_up') {
@@ -379,6 +386,13 @@ export function getDeckCardActionEligibility(
     if (card.rank >= 10) {
       return { eligible: false, reason: '已达最高 10 点，无法 +1' };
     }
+    const targetCopies = deckVm.cardCopyCounts[`${card.element}:${card.rank + 1}`] ?? 0;
+    if (targetCopies >= deckVm.maxCopiesPerRankElement) {
+      return {
+        eligible: false,
+        reason: `目标「${ELEMENT_META[card.element].name} ${card.rank + 1}」已达 ${deckVm.maxCopiesPerRankElement} 份上限`,
+      };
+    }
     return { eligible: true, reason: null };
   }
   if (mode === 'tune_down') {
@@ -387,6 +401,13 @@ export function getDeckCardActionEligibility(
     }
     if (card.rank <= 1) {
       return { eligible: false, reason: '已达最低 1 点，无法 -1' };
+    }
+    const targetCopies = deckVm.cardCopyCounts[`${card.element}:${card.rank - 1}`] ?? 0;
+    if (targetCopies >= deckVm.maxCopiesPerRankElement) {
+      return {
+        eligible: false,
+        reason: `目标「${ELEMENT_META[card.element].name} ${card.rank - 1}」已达 ${deckVm.maxCopiesPerRankElement} 份上限`,
+      };
     }
     return { eligible: true, reason: null };
   }

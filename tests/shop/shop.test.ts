@@ -37,6 +37,7 @@ import {
   toggleLockSlot,
   tryAddOrMergeWeapon,
 } from '../../src/sim/shop';
+import type { Card } from '../../src/sim/contracts';
 import type { ShopPlayerSnapshot, ShopState, WeaponShelfItem, WickShelfItem } from '../../src/sim/shop';
 import type { WeaponInstance, WickState } from '../../src/sim/contracts';
 import { DECK_SERVICE_PRICING, DUAL_SECT_SHOP_CONFIG, SHOP_SHELF_CONFIG } from '../../src/data/shop';
@@ -1120,6 +1121,122 @@ describe('shop — M2 秘籍卷轴 3 选 1 亲和、符牌包主元素亲和与�
     expect(diffSeal.ok).toBe(true);
     if (diffSeal.ok) {
       expect(diffSeal.updatedCard.seal).toBe('cinnabar');
+    }
+  });
+
+  it('平衡漏洞封堵：同元素同点数 6 张副本上限全入口生效（染墨/调点±1/指定加牌/符牌包选牌均不得绕过堆出 7+ 张五条逃课）', () => {
+    const rng = new SeededRng('balance-6-copy-cap-all-entries');
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const cappedDeck: Card[] = [
+      // 影 10 已满 6 张，影 8 已满 6 张
+      ...Array.from({ length: MAX_SAME_ELEMENT_RANK_COPIES }, (_, i) => ({
+        id: `cap_s10_${i}`,
+        element: 'shadow' as const,
+        rank: 10,
+        seal: 'none' as const,
+      })),
+      ...Array.from({ length: MAX_SAME_ELEMENT_RANK_COPIES }, (_, i) => ({
+        id: `cap_s8_${i}`,
+        element: 'shadow' as const,
+        rank: 8,
+        seal: 'none' as const,
+      })),
+      { id: 'probe_e10', element: 'ember', rank: 10, seal: 'none' },
+      { id: 'probe_s9', element: 'shadow', rank: 9, seal: 'none' },
+      { id: 'probe_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'probe_t3', element: 'thunder', rank: 3, seal: 'none' },
+    ];
+    const player: ShopPlayerSnapshot = { ...base, deck: cappedDeck };
+    const shop = openNightShop(4, player, [], rng);
+
+    // 1. 染墨绕过拦截：将 烬 10 染成 影 10 必须被 CARD_COPY_LIMIT_REACHED 拒绝（0 扣墨、不耗次）；染成未满上限的 霜 10 仍放行
+    const dyeBlocked = buyDyeCardElement(shop, player, 'probe_e10', 'shadow');
+    expect(dyeBlocked.ok).toBe(false);
+    if (!dyeBlocked.ok) {
+      expect(dyeBlocked.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(dyeBlocked.reason).toContain('影 10');
+      expect(dyeBlocked.reason).not.toMatch(/shadow|ember|probe_/i);
+      expect(dyeBlocked.player.inkDrops).toBe(500);
+      expect(dyeBlocked.state.dyeCountThisNight).toBe(0);
+    }
+    const dyeAllowed = buyDyeCardElement(shop, player, 'probe_e10', 'frost');
+    expect(dyeAllowed.ok).toBe(true);
+
+    // 2. 调点绕过拦截：影 9 +1 变 影 10 与 -1 变 影 8 均必须拦截；霜 5 +1 变 霜 6 仍正常放行
+    const tuneUpBlocked = buyTuneCardRank(shop, player, 'probe_s9', 1);
+    expect(tuneUpBlocked.ok).toBe(false);
+    if (!tuneUpBlocked.ok) {
+      expect(tuneUpBlocked.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(tuneUpBlocked.reason).toContain('影 10');
+      expect(tuneUpBlocked.player.inkDrops).toBe(500);
+      expect(tuneUpBlocked.state.tuneCountThisNight).toBe(0);
+    }
+    const tuneDownBlocked = buyTuneCardRank(shop, player, 'probe_s9', -1);
+    expect(tuneDownBlocked.ok).toBe(false);
+    if (!tuneDownBlocked.ok) {
+      expect(tuneDownBlocked.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(tuneDownBlocked.reason).toContain('影 8');
+      expect(tuneDownBlocked.player.inkDrops).toBe(500);
+    }
+    const tuneAllowed = buyTuneCardRank(shop, player, 'probe_f5', 1);
+    expect(tuneAllowed.ok).toBe(true);
+
+    // 3. 指定加牌绕过拦截：显式添加 影 10 必须拦截；随机加牌绝不产出第 7 张已满签名牌
+    const addExplicitBlocked = buyAddCard(shop, player, rng, { element: 'shadow', rank: 10 });
+    expect(addExplicitBlocked.ok).toBe(false);
+    if (!addExplicitBlocked.ok) {
+      expect(addExplicitBlocked.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(addExplicitBlocked.player.inkDrops).toBe(500);
+    }
+    // 构造全影牌 1..10 中仅 10 满 6 张、其余未满，连买多次随机加牌绝不让影 10 超过 6 张
+    let curState = shop;
+    let curPlayer = { ...player, inkDrops: 2000 };
+    for (let i = 0; i < 12; i++) {
+      const added = buyAddCard(curState, curPlayer, rng);
+      expect(added.ok).toBe(true);
+      if (added.ok) {
+        curState = added.state;
+        curPlayer = added.player;
+      }
+    }
+    expect(curPlayer.deck.filter((c) => c.element === 'shadow' && c.rank === 10)).toHaveLength(
+      MAX_SAME_ELEMENT_RANK_COPIES,
+    );
+    expect(curPlayer.deck.filter((c) => c.element === 'shadow' && c.rank === 8)).toHaveLength(
+      MAX_SAME_ELEMENT_RANK_COPIES,
+    );
+
+    // 4. 符牌包防线：pendingCardPack 含已满签名牌时 pickCardFromPack 必须拦截，且新开符牌包不吐出已满签名候选
+    const packWithCappedChoice = {
+      ...shop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        choices: [{ id: 'pack_s10_over', element: 'shadow' as const, rank: 10, seal: 'none' as const }],
+        remainingPicks: 1,
+      },
+    };
+    const pickBlocked = pickCardFromPack(packWithCappedChoice, player, 0);
+    expect(pickBlocked.ok).toBe(false);
+    if (!pickBlocked.ok) {
+      expect(pickBlocked.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(pickBlocked.reason).toContain('影 10');
+    }
+
+    // 装备影门灯芯拉高影亲和后多次开符牌包，绝不生成已满 6 张的 影 10 或 影 8
+    const shadowAffinityPlayer: ShopPlayerSnapshot = {
+      ...player,
+      inkDrops: 1000,
+      wicks: [{ id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 }],
+    };
+    for (let trial = 0; trial < 10; trial++) {
+      const sPack = openNightShop(4 + trial, shadowAffinityPlayer, [], rng);
+      const buyPack = buyShelfItem(sPack, shadowAffinityPlayer, 6, rng);
+      expect(buyPack.ok).toBe(true);
+      if (buyPack.ok && buyPack.state.pendingCardPack) {
+        for (const ch of buyPack.state.pendingCardPack.choices) {
+          expect(ch.element === 'shadow' && (ch.rank === 10 || ch.rank === 8)).toBe(false);
+        }
+      }
     }
   });
 });
