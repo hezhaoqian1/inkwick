@@ -276,6 +276,7 @@ export interface WickRuleModifiers extends HandEvalOptions {
 export interface WickEventHook {
   readonly event:
     | 'on_dash'
+    | 'on_draw'
     | 'on_burn'
     | 'on_crit'
     | 'on_kill'
