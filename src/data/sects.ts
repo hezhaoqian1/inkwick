@@ -108,9 +108,9 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 5,
         label: '5霜 · 永冬青釉',
         description:
-          '含霜施放时 +140 筹码、×1.9 总倍率、冻伤 ×2.2 且碎冰溅射重冻；打出「同元素 / 同顺」额外 ×1.50 倍率',
+          '含霜施放时 +140 筹码、×2.05 总倍率、冻伤 ×2.2 且碎冰溅射重冻；打出「同元素 / 同顺」额外 ×1.50 倍率',
         addChips: 140,
-        mulMult: 1.9,
+        mulMult: 2.05,
         spellModifier: { frozenTargetDamageMult: 2.2 },
         handTypeBonus: {
           handTypes: ['flush', 'straight_flush'],
@@ -200,12 +200,12 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 5,
         label: '5影 · 百戏无面',
         description:
-          '含影施放时 ×2.25 总倍率、+30% 暴击、+10% 吸血且溢出暴击转暴伤；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.60 倍率',
-        mulMult: 2.25,
+          '含影施放时 ×2.0 总倍率、+30% 暴击、+10% 吸血且溢出暴击转暴伤；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.50 倍率',
+        mulMult: 2.0,
         spellModifier: { critChanceBonus: 0.3, lifestealBonus: 0.1 },
         handTypeBonus: {
           handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-          mulMult: 1.6,
+          mulMult: 1.5,
         },
       },
     ],

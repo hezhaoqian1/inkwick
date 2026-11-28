@@ -174,11 +174,11 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       maxAttemptsPerTick: 1,
     });
 
-    // B4: 雷鸣单一结算口，无重复 spellModifier.chipsPerChain
+    // B4: 雷鸣单一结算口，无重复 spellModifier.chipsPerChain（三套牌组校准后每跳 +14 筹码）
     const thunderRoar = WICKS_BY_ID.wick_thunder_roar!;
     expect(thunderRoar.scoringRules?.[0]?.dynamic).toEqual({
       kind: 'per_thunder_chain',
-      addChips: 10,
+      addChips: 14,
     });
     expect(thunderRoar.scoringRules?.[0]?.spellModifier).toBeUndefined();
 
@@ -230,7 +230,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMultStep: 0.6,
     });
 
-    // 剪灯煞 奇/偶/Boss 互斥 + 独立三条系 ×1.45
+    // 剪灯煞 奇/偶/Boss 互斥 + 独立三条系 ×1.25（校准 Boss 夜双乘区防 5× 碾压）
     const bossShears = WICKS_BY_ID.wick_boss_shears!;
     expect(bossShears.scoringRules).toHaveLength(4);
     expect(bossShears.scoringRules?.[0]?.condition).toEqual({
@@ -250,7 +250,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       condition: {
         handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
       },
-      mulMult: 1.45,
+      mulMult: 1.25,
     });
 
     // 双响 M2：两对/葫芦 extraCasts=1，对子 +5 倍
@@ -267,7 +267,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addMult: 5,
     });
 
-    // 断桥雪 4张成同素 +40筹 ×1.35；冰裂额外同素 +4倍
+    // 断桥雪 4张成同素 +40筹 ×1.35；冰裂额外同素 +6倍；寒砚每张霜牌 +28筹
     const snowBridge = WICKS_BY_ID.wick_snow_bridge!;
     expect(snowBridge.ruleModifiers?.flushMinCards).toBe(4);
     expect(snowBridge.scoringRules?.[0]).toMatchObject({
@@ -279,7 +279,12 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(iceCrack.scoringRules?.[1]).toMatchObject({
       phase: 'on_score',
       condition: { handTypes: ['flush', 'straight_flush'] },
-      addMult: 4,
+      addMult: 6,
+    });
+    expect(WICKS_BY_ID.wick_winter_ink?.scoringRules?.[0]).toMatchObject({
+      phase: 'on_card_scored',
+      condition: { cardElements: ['frost'] },
+      addChips: 28,
     });
 
     // 步雷诀 4张成顺 (uncommon 22 墨) + 冲刺顺子/同元素顺子 +40筹+4倍
@@ -293,8 +298,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addMult: 4,
     });
 
-    // 暗针 & 纸面具追加三条系加成
+    // 暗针（小点+3倍防14墨超模）& 纸面具追加三条系加成
     const ghostNeedle = WICKS_BY_ID.wick_ghost_needle!;
+    expect(ghostNeedle.scoringRules?.[0]).toMatchObject({
+      phase: 'on_card_scored',
+      condition: { cardRanks: [1, 2, 3] },
+      addMult: 3,
+    });
     expect(ghostNeedle.scoringRules?.[1]).toMatchObject({
       phase: 'on_score',
       condition: {
@@ -393,9 +403,12 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       },
       {
         handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-        mulMult: 1.6,
+        mulMult: 1.5,
       },
     ]);
+    // 校准后 5 霜 ×2.05 / 5 影 ×2.00 与 5 雷 ×2.00 三足鼎立
+    expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
+    expect(SECTS.shadow.tiers[2]!.mulMult).toBe(2.0);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.32 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.48 },
