@@ -327,8 +327,8 @@ export class ArenaScene extends Phaser.Scene {
   private walkerSelectUI: WalkerSelectUI | null = null;
   private runResultUI: RunResultUI | null = null;
   private handDockEl: HTMLElement | null = null;
+  private wickZoneEl: HTMLElement | null = null;
   private handThreatOccluded = false;
-  private lastAppliedHandDockOpacity = '';
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
@@ -409,7 +409,13 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     if (code === 'F9') {
-      if (this.walkerSelectUI !== null || this.runResultUI !== null) return;
+      if (
+        this.shopUI !== null ||
+        this.walkerSelectUI !== null ||
+        this.runResultUI !== null
+      ) {
+        return;
+      }
       event.preventDefault();
       this.pendingReplayToggle = true;
       return;
@@ -534,20 +540,22 @@ export class ArenaScene extends Phaser.Scene {
       startingWeapons.length > 0 ||
       startingWicks.length > 0;
 
-    const initialSetup: ReplayInitialSetup | undefined =
-      night !== undefined ||
-      startingWeapons.length > 0 ||
-      startingWicks.length > 0
-        ? {
-            ...(night !== undefined ? { night } : {}),
-            ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
-            ...(startingWicks.length > 0 ? { startingWicks } : {}),
-          }
-        : undefined;
+    const initialWalkerDef =
+      WALKERS_BY_ID[this.currentWalkerId] ?? WALKERS_BY_ID.lantern_bearer;
+    const initialStartingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+      initialWalkerDef.statModifiers,
+    ]);
+    const initialSetup: ReplayInitialSetup = {
+      startingStats: initialStartingStats,
+      ...(night !== undefined ? { night } : {}),
+      ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
+      ...(startingWicks.length > 0 ? { startingWicks } : {}),
+    };
 
     this.sim = new CombatSim({
       seed,
       walkerId: this.currentWalkerId,
+      startingStats: initialStartingStats,
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
@@ -801,6 +809,7 @@ export class ArenaScene extends Phaser.Scene {
     overlay.mount(uiRoot);
     this.combatOverlay = overlay;
     this.resolveHandDockEl();
+    this.resolveWickZoneEl();
 
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
@@ -845,13 +854,22 @@ export class ArenaScene extends Phaser.Scene {
 
   private syncCombatOverlay(snap: ReturnType<CombatSim['getSnapshot']>): void {
     if (!this.combatOverlay) return;
+
+    // Measure laid-out DOM rects BEFORE combatOverlay.update() mutates styles to avoid forced reflows
+    const canvas = this.game?.canvas;
+    const canvasRect = canvas ? canvas.getBoundingClientRect() : null;
+    const dockEl = this.resolveHandDockEl();
+    const dockRect = dockEl ? dockEl.getBoundingClientRect() : null;
+    const wickEl = this.resolveWickZoneEl();
+    const wickRect = wickEl ? wickEl.getBoundingClientRect() : null;
+
     const p = snap.player;
     const dashRefillProgress =
       p.dashRechargeTime > 0
         ? Math.max(0, Math.min(1, p.dashRechargeTimer / p.dashRechargeTime))
         : 0;
     const missingHpPct =
-      p.maxHp > 0 ? Math.max(0, Math.min(1, 1 - p.hp / p.maxHp)) : 0;
+      p.maxHp > 0 ? Math.max(0, Math.min(100, (1 - p.hp / p.maxHp) * 100)) : 0;
     const manualLevels = this.sim.getManualLevels();
 
     this.combatOverlay.update({
@@ -907,7 +925,8 @@ export class ArenaScene extends Phaser.Scene {
       },
     });
 
-    this.syncHandThreatOcclusion(snap);
+    this.syncBossHudTopY(canvasRect, wickRect);
+    this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
   }
 
   private resolveHandDockEl(): HTMLElement | null {
@@ -918,35 +937,57 @@ export class ArenaScene extends Phaser.Scene {
       this.handDockEl = null;
       return null;
     }
-    const dock = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
-    if (dock) {
-      dock.style.transition = 'opacity 140ms ease';
-      this.handDockEl = dock;
-    } else {
-      this.handDockEl = null;
-    }
+    this.handDockEl = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
     return this.handDockEl;
   }
 
-  private resetHandDockOcclusion(): void {
-    const hadState =
-      this.handThreatOccluded || this.lastAppliedHandDockOpacity !== '';
-    this.handThreatOccluded = false;
-    this.lastAppliedHandDockOpacity = '';
-    if (!hadState) return;
-    const dock = this.resolveHandDockEl();
-    if (dock) {
-      dock.classList.remove('is-threat-occluded');
-      dock.style.opacity = '';
+  private resolveWickZoneEl(): HTMLElement | null {
+    if (this.wickZoneEl && this.wickZoneEl.isConnected) {
+      return this.wickZoneEl;
     }
+    if (!this.uiRoot) {
+      this.wickZoneEl = null;
+      return null;
+    }
+    this.wickZoneEl = this.uiRoot.querySelector<HTMLElement>('.iw-wick-zone');
+    return this.wickZoneEl;
+  }
+
+  private syncBossHudTopY(
+    canvasRect: DOMRect | null,
+    wickRect: DOMRect | null,
+  ): void {
+    const cam = this.cameras?.main;
+    if (
+      !cam ||
+      !canvasRect ||
+      !wickRect ||
+      cam.height <= 0 ||
+      canvasRect.height <= 0 ||
+      wickRect.width <= 0 ||
+      wickRect.height <= 0
+    ) {
+      this.arenaRenderer.setBossHudTopY(null);
+      return;
+    }
+    const wickBottomGameY =
+      ((wickRect.bottom - canvasRect.top) / canvasRect.height) * cam.height;
+    this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
+  }
+
+  private resetHandDockOcclusion(): void {
+    this.handThreatOccluded = false;
+    this.combatOverlay?.hand.setThreatOccluded(false);
   }
 
   /**
-   * Fade the bottom `.iw-hand-dock` when any live enemy or enemy projectile enters
-   * the screen-space hand zone during combat so threats are never hidden by cards.
+   * Delegate bottom `.iw-hand-dock` threat translucency to `HandUI.setThreatOccluded()`
+   * using viewport-accurate DOM rect projection into Phaser camera space (with safe fallback).
    */
   private syncHandThreatOcclusion(
     snap: ReturnType<CombatSim['getSnapshot']>,
+    measuredCanvasRect?: DOMRect | null,
+    measuredDockRect?: DOMRect | null,
   ): void {
     if (
       snap.phase !== 'combat' ||
@@ -955,7 +996,9 @@ export class ArenaScene extends Phaser.Scene {
       this.runResultUI !== null ||
       this.combatOverlay === null
     ) {
-      this.resetHandDockOcclusion();
+      if (this.handThreatOccluded) {
+        this.resetHandDockOcclusion();
+      }
       return;
     }
 
@@ -967,9 +1010,44 @@ export class ArenaScene extends Phaser.Scene {
     const scrollX = cam.scrollX;
     const scrollY = cam.scrollY;
     const zoom = cam.zoom;
-    const centerX = viewW * 0.5;
-    const dockTopY = viewH - HAND_DOCK_OCCLUDE_HEIGHT_PX;
-    const maxVisibleY = viewH + 16;
+
+    const canvasRect =
+      measuredCanvasRect !== undefined
+        ? measuredCanvasRect
+        : this.game?.canvas?.getBoundingClientRect() ?? null;
+    const dockRect =
+      measuredDockRect !== undefined
+        ? measuredDockRect
+        : this.resolveHandDockEl()?.getBoundingClientRect() ?? null;
+
+    let dockLeftX: number;
+    let dockRightX: number;
+    let dockTopY: number;
+    let dockBottomY: number;
+
+    if (
+      canvasRect &&
+      dockRect &&
+      canvasRect.width > 0 &&
+      canvasRect.height > 0 &&
+      dockRect.width > 0 &&
+      dockRect.height > 0 &&
+      viewW > 0 &&
+      viewH > 0
+    ) {
+      const scaleX = viewW / canvasRect.width;
+      const scaleY = viewH / canvasRect.height;
+      dockLeftX = (dockRect.left - canvasRect.left) * scaleX;
+      dockRightX = (dockRect.right - canvasRect.left) * scaleX;
+      dockTopY = (dockRect.top - canvasRect.top) * scaleY;
+      dockBottomY = (dockRect.bottom - canvasRect.top) * scaleY;
+    } else {
+      const centerX = viewW * 0.5;
+      dockLeftX = centerX - HAND_DOCK_OCCLUDE_HALF_WIDTH_PX;
+      dockRightX = centerX + HAND_DOCK_OCCLUDE_HALF_WIDTH_PX;
+      dockTopY = viewH - HAND_DOCK_OCCLUDE_HEIGHT_PX;
+      dockBottomY = viewH + 16;
+    }
 
     let occluded = false;
 
@@ -977,11 +1055,11 @@ export class ArenaScene extends Phaser.Scene {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
-      const pad = e.radius + HAND_DOCK_THREAT_PAD_PX;
+      const pad = (e.radius + HAND_DOCK_THREAT_PAD_PX) * zoom;
       const sy = (e.y - scrollY) * zoom;
-      if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+      if (sy + pad >= dockTopY && sy - pad <= dockBottomY) {
         const sx = (e.x - scrollX) * zoom;
-        if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+        if (sx + pad >= dockLeftX && sx - pad <= dockRightX) {
           occluded = true;
           break;
         }
@@ -993,11 +1071,11 @@ export class ArenaScene extends Phaser.Scene {
       for (let i = 0; i < projectiles.length; i++) {
         const pr = projectiles[i];
         if (pr.owner !== 'enemy') continue;
-        const pad = pr.radius + HAND_DOCK_THREAT_PAD_PX;
+        const pad = (pr.radius + HAND_DOCK_THREAT_PAD_PX) * zoom;
         const sy = (pr.y - scrollY) * zoom;
-        if (sy + pad >= dockTopY && sy - pad <= maxVisibleY) {
+        if (sy + pad >= dockTopY && sy - pad <= dockBottomY) {
           const sx = (pr.x - scrollX) * zoom;
-          if (Math.abs(sx - centerX) <= HAND_DOCK_OCCLUDE_HALF_WIDTH_PX + pad) {
+          if (sx + pad >= dockLeftX && sx - pad <= dockRightX) {
             occluded = true;
             break;
           }
@@ -1005,22 +1083,9 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    const selectedCount = occluded
-      ? this.combatOverlay.hand.getSelectedHandIndices().length
-      : 0;
-    const nextOpacity = occluded ? (selectedCount > 0 ? '0.52' : '0.30') : '';
-
-    if (
-      occluded !== this.handThreatOccluded ||
-      nextOpacity !== this.lastAppliedHandDockOpacity
-    ) {
+    if (occluded !== this.handThreatOccluded) {
       this.handThreatOccluded = occluded;
-      this.lastAppliedHandDockOpacity = nextOpacity;
-      const dock = this.resolveHandDockEl();
-      if (dock) {
-        dock.classList.toggle('is-threat-occluded', occluded);
-        dock.style.opacity = nextOpacity;
-      }
+      this.combatOverlay.hand.setThreatOccluded(occluded);
     }
   }
 
@@ -1922,17 +1987,29 @@ export class ArenaScene extends Phaser.Scene {
         this.currentLampRank = 1;
         this.isDailyChallengeRun = false;
         this.dailyDateKey = null;
+        this.isDebugOverrideRun =
+          initialSetup !== undefined &&
+          ((initialSetup.night !== undefined && initialSetup.night !== 1) ||
+            initialSetup.startingWeapons !== undefined ||
+            initialSetup.startingWicks !== undefined ||
+            initialSetup.startingStats !== undefined);
       }
       const walkerDef =
         WALKERS_BY_ID[recording.walkerId] ?? WALKERS_BY_ID.lantern_bearer;
       const defaultStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
       ]);
-      const startingStats = initialSetup?.startingStats ?? defaultStats;
+      const startingStats = initialSetup?.startingStats
+        ? expectedHash === null
+          ? initialSetup.startingStats
+          : { ...defaultStats, ...initialSetup.startingStats }
+        : expectedHash === null
+          ? undefined
+          : defaultStats;
       this.sim = new CombatSim({
         seed: recording.seed,
         walkerId: recording.walkerId,
-        startingStats,
+        ...(startingStats ? { startingStats } : {}),
         ...(initialSetup?.night !== undefined ? { night: initialSetup.night } : {}),
         ...(initialSetup?.startingWeapons
           ? { startingWeapons: initialSetup.startingWeapons }
@@ -2085,6 +2162,7 @@ export class ArenaScene extends Phaser.Scene {
     ) {
       this.currentWalkerId = 'lantern_bearer';
       this.currentLampRank = 1;
+      this.isDebugOverrideRun = false;
       const walkerDef = WALKERS_BY_ID.lantern_bearer;
       const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
@@ -2396,6 +2474,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.destroy();
     this.combatOverlay = null;
     this.handDockEl = null;
+    this.wickZoneEl = null;
     this.uiRoot = null;
 
     this.debugOverlay?.destroy();

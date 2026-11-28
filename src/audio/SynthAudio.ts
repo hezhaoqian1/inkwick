@@ -37,6 +37,7 @@ export class SynthAudio {
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
+  private lastCritHitAt = -1;
   private lastKillAt = -1;
   private lastPickupAt = -1;
   private lastDartAt = -1;
@@ -109,6 +110,7 @@ export class SynthAudio {
           this.firedWeapons.add(ev.weaponId);
           break;
         case 'damage_dealt':
+          if (ev.isDot === true) break;
           sawHit = true;
           if (ev.crit) sawCrit = true;
           break;
@@ -257,8 +259,15 @@ export class SynthAudio {
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
-    if (!crit && now - this.lastHitAt < 0.032) return;
+    if (crit) {
+      if (now - this.lastCritHitAt < 0.055) return;
+    } else if (now - this.lastHitAt < 0.032) {
+      return;
+    }
     if (!this.reserveVoice(now, crit ? 0.19 : 0.09, crit)) return;
+    if (crit) {
+      this.lastCritHitAt = now;
+    }
     this.lastHitAt = now;
 
     // Punchy low ink-impact body
@@ -450,6 +459,8 @@ export class SynthAudio {
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
+    // Bypass voice-pool hard drop for critical player-damage cue while still tracking voice expiry
+    this.reserveVoice(now, 0.25, true, true);
 
     const osc = ctx.createOscillator();
     osc.type = 'sine';
@@ -963,7 +974,8 @@ export class SynthAudio {
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
     if (now - this.lastBossGongAt < 0.3) return;
-    if (!this.reserveVoice(now, 1.05, true)) return;
+    // Bypass voice-pool hard drop for critical Boss phase transition cue while still tracking voice expiry
+    this.reserveVoice(now, 1.05, true, true);
     this.lastBossGongAt = now;
 
     // 1. Deep pentatonic brass gong fundamentals (D2 + A2 + D3 + metallic overtones F#4 / A4)
@@ -1028,6 +1040,7 @@ export class SynthAudio {
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
+    this.lastCritHitAt = -1;
     this.lastKillAt = -1;
     this.lastPickupAt = -1;
     this.lastDartAt = -1;
@@ -1049,6 +1062,7 @@ export class SynthAudio {
     now: number,
     durationSec: number,
     priority = false,
+    force = false,
   ): boolean {
     let write = 0;
     for (let i = 0; i < this.voiceEndTimes.length; i++) {
@@ -1059,7 +1073,7 @@ export class SynthAudio {
     this.voiceEndTimes.length = write;
 
     const limit = priority ? MAX_CONCURRENT_VOICES + 4 : MAX_CONCURRENT_VOICES;
-    if (this.voiceEndTimes.length >= limit) {
+    if (!force && this.voiceEndTimes.length >= limit) {
       return false;
     }
     this.voiceEndTimes.push(now + durationSec);

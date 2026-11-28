@@ -1,0 +1,1557 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  HAND_BASE_STATS,
+  SECTS,
+  WICKS_BY_ID,
+} from '../src/data';
+import {
+  PALETTE_HEX,
+  type Card,
+  type CardCastContext,
+  type CardEnginePort,
+  type ElementType,
+  type InputFrame,
+  type ScoreBreakdown,
+  type SimEvent,
+  type WickState,
+} from '../src/sim/contracts';
+import { CardEngine, createInitialDeck } from '../src/sim/cards';
+import type { WickDefinition } from '../src/sim/cards/types';
+import { SeededRng } from '../src/sim/core';
+import {
+  CombatSim,
+  DEFAULT_ARENA_CONFIG,
+  PAPER_JUDGE_ID,
+  PAPER_JUDGE_NIGHT,
+  PAPER_JUDGE_RADIUS,
+  SpatialHash,
+  type SpatialItem,
+} from '../src/sim/combat';
+import { createInitialShopPlayer } from '../src/sim/shop';
+import { runGreedyNightShop } from '../tools/sim/bot';
+import { SynthAudio } from '../src/audio/SynthAudio';
+
+vi.mock('phaser', () => ({
+  default: {
+    BlendModes: {
+      ADD: 1,
+    },
+  },
+}));
+
+vi.mock('../src/render/InkTextures', () => ({
+  TEXTURE_KEYS: {
+    RICE_PAPER: 'rice_paper',
+    ARENA_VIGNETTE: 'arena_vignette',
+    VIEWPORT_VIGNETTE: 'viewport_vignette',
+    PLAYER_LANTERN: 'player_lantern',
+    LANTERN_GLOW: 'lantern_glow',
+    BOSS_PAPER_JUDGE_BODY: 'boss_body',
+    BOSS_PAPER_JUDGE_TABLET: 'boss_tablet',
+    BOSS_PAPER_JUDGE_BRUSH: 'boss_brush',
+    INK_DROP: 'ink_drop',
+    INK_STAIN: 'ink_stain',
+    INK_SPLAT: 'ink_splat',
+    WEAPON_PAPER_UMBRELLA: 'paper_umbrella',
+    PROJ_ENEMY_DANGER: 'proj_enemy',
+    PROJ_REFLECTED: 'proj_reflected',
+    PROJ_TALISMAN_DART: 'proj_dart',
+    PROJ_LANTERN_FLAME: 'proj_flame',
+    PROJ_INK_BOLT: 'proj_bolt',
+    PROJ_ABACUS_BEAD: 'proj_bead',
+  },
+  ENEMY_VISUAL_SPECS: {
+    ink_spirit: { key: 'ink_spirit', refRadius: 17, originX: 0.5, originY: 0.5, rotateMode: 'move' },
+    paper_kite: { key: 'paper_kite', refRadius: 17, originX: 0.5, originY: 0.5, rotateMode: 'facing' },
+    lantern_ghost: { key: 'lantern_ghost', refRadius: 16, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
+    shadow_umbrella: { key: 'shadow_umbrella', refRadius: 20, originX: 0.5, originY: 0.5, rotateMode: 'facing' },
+    crow_flock: { key: 'crow_flock', refRadius: 13, originX: 0.5, originY: 0.5, rotateMode: 'move' },
+    inkstone_golem: { key: 'inkstone_golem', refRadius: 30, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
+    talisman_doll: { key: 'talisman_doll', refRadius: 16, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
+    night_watchman: { key: 'night_watchman', refRadius: 19, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
+  },
+  generateInkTextures: () => {},
+}));
+
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
+
+const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
+
+function makeCard(
+  id: string,
+  element: ElementType,
+  rank: number,
+  seal: Card['seal'] = 'none',
+): Card {
+  return { id, element, rank, seal };
+}
+
+function makeBreakdown(overrides: Partial<ScoreBreakdown> = {}): ScoreBreakdown {
+  return {
+    handType: 'pair',
+    playedCardIds: ['c1', 'c2'],
+    scoringCardIds: ['c1', 'c2'],
+    baseChips: 20,
+    baseMult: 2,
+    finalChips: 40,
+    finalMult: 2,
+    finalScore: 80,
+    primaryElement: 'ember',
+    fusionType: null,
+    steps: [],
+    retriggerCount: 0,
+    shatteredCardIds: [],
+    returnedCardIds: [],
+    bonusDrawCount: 0,
+    inkDropDelta: 0,
+    ...overrides,
+  };
+}
+
+// --- Minimal Instrumented Phaser Scene Stub for Deep ArenaRenderer Testing ---
+
+interface StubText {
+  x: number;
+  y: number;
+  depth: number;
+  text: string;
+  visible: boolean;
+  alpha: number;
+  scaleX: number;
+  scaleY: number;
+  width: number;
+  style: {
+    color: string;
+    stroke: string;
+    strokeThickness: number;
+    fontFamily?: string;
+    fontSize?: string;
+  };
+  uploadCount: number;
+  setText(v: string): StubText;
+  setColor(c: string): StubText;
+  setStroke(c: string, t: number): StubText;
+  updateText(): StubText;
+  setFontFamily(f: string): StubText;
+  setFontSize(s: number | string): StubText;
+  setOrigin(): StubText;
+  setDepth(d: number): StubText;
+  setScrollFactor(): StubText;
+  setVisible(v: boolean): StubText;
+  setPosition(x: number, y: number): StubText;
+  setScale(sx: number, sy?: number): StubText;
+  setAlpha(a: number): StubText;
+  destroy(): void;
+}
+
+interface StubGraphics {
+  clearCount: number;
+  visible: boolean;
+  clear(): StubGraphics;
+  setDepth(): StubGraphics;
+  setScrollFactor(): StubGraphics;
+  setVisible(v: boolean): StubGraphics;
+  fillStyle(): StubGraphics;
+  fillRect(): StubGraphics;
+  fillRoundedRect(): StubGraphics;
+  fillCircle(): StubGraphics;
+  fillEllipse(): StubGraphics;
+  fillTriangle(): StubGraphics;
+  lineStyle(): StubGraphics;
+  strokeRect(): StubGraphics;
+  strokeRoundedRect(): StubGraphics;
+  strokeCircle(): StubGraphics;
+  lineBetween(): StubGraphics;
+  beginPath(): StubGraphics;
+  moveTo(): StubGraphics;
+  lineTo(): StubGraphics;
+  arc(): StubGraphics;
+  closePath(): StubGraphics;
+  strokePath(): StubGraphics;
+  fillPath(): StubGraphics;
+  destroy(): void;
+}
+
+function createStubPhaserScene(width = 1280, height = 720) {
+  const texts: StubText[] = [];
+  const graphicsList: StubGraphics[] = [];
+  const cameraBoundsCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+  const makeImage = (x: number, y: number, key: string) => {
+    const img = {
+      x,
+      y,
+      visible: true,
+      alpha: 1,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+      tint: 0xffffff,
+      texture: { key },
+      setOrigin() { return img; },
+      setDepth() { return img; },
+      setBlendMode() { return img; },
+      setScale(sx: number, sy?: number) { img.scaleX = sx; img.scaleY = sy ?? sx; return img; },
+      setAlpha(a: number) { img.alpha = a; return img; },
+      setVisible(v: boolean) { img.visible = v; return img; },
+      setDisplaySize() { return img; },
+      setScrollFactor() { return img; },
+      setPosition(nx: number, ny: number) { img.x = nx; img.y = ny; return img; },
+      setRotation(r: number) { img.rotation = r; return img; },
+      setTint(t: number) { img.tint = t; return img; },
+      setTintFill(t: number) { img.tint = t; return img; },
+      clearTint() { img.tint = 0xffffff; return img; },
+      setTexture(k: string) { img.texture = { key: k }; return img; },
+      destroy() {},
+    };
+    return img;
+  };
+
+  const makeGraphics = (): StubGraphics => {
+    const g: StubGraphics = {
+      clearCount: 0,
+      visible: true,
+      clear() { g.clearCount += 1; return g; },
+      setDepth() { return g; },
+      setScrollFactor() { return g; },
+      setVisible(v: boolean) { g.visible = v; return g; },
+      fillStyle() { return g; },
+      fillRect() { return g; },
+      fillRoundedRect() { return g; },
+      fillCircle() { return g; },
+      fillEllipse() { return g; },
+      fillTriangle() { return g; },
+      lineStyle() { return g; },
+      strokeRect() { return g; },
+      strokeRoundedRect() { return g; },
+      strokeCircle() { return g; },
+      lineBetween() { return g; },
+      beginPath() { return g; },
+      moveTo() { return g; },
+      lineTo() { return g; },
+      arc() { return g; },
+      closePath() { return g; },
+      strokePath() { return g; },
+      fillPath() { return g; },
+      destroy() {},
+    };
+    graphicsList.push(g);
+    return g;
+  };
+
+  const makeText = (
+    x: number,
+    y: number,
+    text: string,
+    style: { color?: string; stroke?: string; strokeThickness?: number } = {},
+  ): StubText => {
+    const t: StubText = {
+      x,
+      y,
+      depth: 0,
+      text,
+      visible: true,
+      alpha: 1,
+      scaleX: 1,
+      scaleY: 1,
+      width: text.length * 10,
+      style: {
+        color: style.color ?? '#000000',
+        stroke: style.stroke ?? '#ffffff',
+        strokeThickness: style.strokeThickness ?? 0,
+      },
+      uploadCount: 0,
+      setText(v: string) {
+        t.text = v;
+        t.width = v.length * 10;
+        t.uploadCount += 1;
+        return t;
+      },
+      setColor(c: string) {
+        t.style.color = c;
+        t.uploadCount += 1;
+        return t;
+      },
+      setStroke(c: string, th: number) {
+        t.style.stroke = c;
+        t.style.strokeThickness = th;
+        t.uploadCount += 1;
+        return t;
+      },
+      updateText() {
+        t.uploadCount += 1;
+        return t;
+      },
+      setFontFamily(f: string) { t.style.fontFamily = f; return t; },
+      setFontSize(s: number | string) { t.style.fontSize = String(s); return t; },
+      setOrigin() { return t; },
+      setDepth(d: number) { t.depth = d; return t; },
+      setScrollFactor() { return t; },
+      setVisible(v: boolean) { t.visible = v; return t; },
+      setPosition(nx: number, ny: number) { t.x = nx; t.y = ny; return t; },
+      setScale(sx: number, sy?: number) { t.scaleX = sx; t.scaleY = sy ?? sx; return t; },
+      setAlpha(a: number) { t.alpha = a; return t; },
+      destroy() {},
+    };
+    texts.push(t);
+    return t;
+  };
+
+  const makeContainer = (x: number, y: number, children: unknown[] = []) => {
+    const c = {
+      x,
+      y,
+      visible: true,
+      children: [...children],
+      setScrollFactor() { return c; },
+      setDepth() { return c; },
+      setVisible(v: boolean) { c.visible = v; return c; },
+      setPosition(nx: number, ny: number) { c.x = nx; c.y = ny; return c; },
+      setRotation() { return c; },
+      setY(ny: number) { c.y = ny; return c; },
+      add(items: unknown[]) { c.children.push(...items); return c; },
+      destroy() {},
+    };
+    return c;
+  };
+
+  const mainCam = {
+    width,
+    height,
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+    setBounds(x: number, y: number, w: number, h: number) {
+      cameraBoundsCalls.push({ x, y, w, h });
+      return mainCam;
+    },
+  };
+
+  const scene = {
+    scale: { width, height },
+    cameras: { main: mainCam },
+    add: {
+      rectangle: (x: number, y: number) => makeImage(x, y, 'rect'),
+      tileSprite: (x: number, y: number, _w: number, _h: number, k: string) => makeImage(x, y, k),
+      image: (x: number, y: number, k: string) => makeImage(x, y, k),
+      graphics: () => makeGraphics(),
+      text: (x: number, y: number, txt: string, st?: { color?: string; stroke?: string; strokeThickness?: number }) =>
+        makeText(x, y, txt, st),
+      container: (x: number, y: number, ch?: unknown[]) => makeContainer(x, y, ch),
+    },
+  };
+
+  return { scene, texts, graphicsList, cameraBoundsCalls, mainCam };
+}
+
+// =========================================================================
+// 1. bot.ts runGreedyNightShop pendingManualPack regression
+// =========================================================================
+
+describe('Audit Regression 1: bot.ts runGreedyNightShop manual scroll pack unpacking', () => {
+  it('buys manual scroll packs and unpacks pendingManualPack via pickManualFromPack (raising manualLevels)', () => {
+    for (const policy of ['patient', 'impatient'] as const) {
+      const basePlayer = createInitialShopPlayer('lantern_bearer', 260);
+      // Fill weapon & wick slots so the bot buys & unpacks the shelf manual pack reliably
+      const primedPlayer = {
+        ...basePlayer,
+        weapons: [
+          { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+          { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+          { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+          { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+          { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+          { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+        ],
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember' as const, stacks: 0 },
+          { id: 'wick_winter_ink', sect: 'frost' as const, stacks: 0 },
+          { id: 'wick_thunder_roar', sect: 'thunder' as const, stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow' as const, stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc' as const, stacks: 0 },
+        ],
+      };
+
+      const levelSumBefore = Object.values(primedPlayer.manualLevels).reduce(
+        (sum, lv) => sum + lv,
+        0,
+      );
+      const rng = new SeededRng(`bot-manual-pack-${policy}`);
+      const res = runGreedyNightShop(2, primedPlayer, policy, rng, {
+        wickPoolMode: 'full',
+      });
+
+      const levelSumAfter = Object.values(res.player.manualLevels).reduce(
+        (sum, lv) => sum + lv,
+        0,
+      );
+
+      expect(res.manualsBought).toBeGreaterThanOrEqual(1);
+      expect(levelSumAfter).toBe(levelSumBefore + res.manualsBought);
+      expect(res.inkSpent).toBeGreaterThan(0);
+    }
+  });
+});
+
+// =========================================================================
+// 2. CombatSim: Burn DoT isDot, non-crit event filtering, Cards Team hooks & stat clamping
+// =========================================================================
+
+describe('Audit Regression 2: CombatSim Burn DoT, non-crit filtering, Cards Team hooks & stat clamping', () => {
+  it('emits isDot: true strictly on Burn DoT damage_dealt and skips cardEngine.onCombatEvent on non-crit damage', () => {
+    const receivedCombatEvents: SimEvent[] = [];
+    let nextBreakdown = makeBreakdown({ primaryElement: 'ember', finalScore: 100 });
+    let cd = 0;
+    const hand: Card[] = [
+      makeCard('e1', 'ember', 8),
+      makeCard('e2', 'ember', 8),
+    ];
+
+    const spyEngine: CardEnginePort = {
+      getHand: () => hand,
+      getDrawPileCount: () => 20,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => cd,
+      getDrawProgress: () => 0,
+      tick: (dt) => {
+        cd = Math.max(0, cd - dt);
+        return {};
+      },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: (indices) => {
+        if (cd > 0 || indices.length === 0) return null;
+        cd = 1.0;
+        return nextBreakdown;
+      },
+      onCombatEvent: (ev) => {
+        receivedCombatEvents.push(ev);
+        return { drawn: [], burnedOut: [], returnedCardIds: [], wickTriggers: [] };
+      },
+    };
+
+    // 1) Non-crit spell hit + subsequent Burn DoT ticks:
+    const sim = new CombatSim({
+      seed: 'audit-dot-filter',
+      startingWeapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      startingStats: { maxHp: 5000, critChance: 0 },
+      cardEngine: spyEngine,
+    });
+    sim.events.drain();
+
+    const p = sim.getSnapshot().player;
+    const target = sim.spawnEnemy('inkstone_golem', p.x + 80, p.y, false);
+    target.hp = 5000;
+    target.maxHp = 5000;
+
+    // Tick 1: cast Ember spell (direct hit + applies burn) AND brush_edge swings (non-crit)
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const tick1Dmg = sim.events
+      .drain()
+      .filter(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt',
+      );
+    expect(tick1Dmg.length).toBeGreaterThanOrEqual(2);
+    expect(tick1Dmg.some((e) => e.isSpell === true && e.isDot !== true)).toBe(true);
+    expect(tick1Dmg.some((e) => e.isSpell === false && e.isDot !== true)).toBe(true);
+
+    // Advance 20 ticks (> 0.25s burn tick interval) to trigger Burn DoT
+    const dotEvents: Array<Extract<SimEvent, { type: 'damage_dealt' }>> = [];
+    for (let t = 0; t < 20; t++) {
+      sim.step(IDLE);
+      for (const ev of sim.events.drain()) {
+        if (ev.type === 'damage_dealt' && ev.isDot === true) {
+          dotEvents.push(ev);
+        }
+      }
+    }
+
+    expect(dotEvents.length).toBeGreaterThanOrEqual(1);
+    for (const d of dotEvents) {
+      expect(d.isDot).toBe(true);
+      expect(d.isSpell).toBe(true);
+      expect(d.element).toBe('ember');
+      expect(d.crit).toBe(false);
+    }
+
+    // Zero non-crit damage_dealt events (weapon, direct spell, or Burn DoT) were forwarded to cardEngine.onCombatEvent!
+    expect(
+      receivedCombatEvents.filter((e) => e.type === 'damage_dealt'),
+    ).toHaveLength(0);
+
+    // 2) Guaranteed crit hit MUST still forward damage_dealt(crit: true) to cardEngine.onCombatEvent
+    const simCrit = new CombatSim({
+      seed: 'audit-crit-forward',
+      startingWeapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      startingStats: { maxHp: 5000, critChance: 1 },
+      cardEngine: spyEngine,
+    });
+    simCrit.events.drain();
+    receivedCombatEvents.length = 0;
+    const pc = simCrit.getSnapshot().player;
+    const critDummy = simCrit.spawnEnemy('inkstone_golem', pc.x + 70, pc.y, false);
+    critDummy.hp = 5000;
+    simCrit.step(IDLE);
+    simCrit.events.drain();
+
+    const forwardedCrits = receivedCombatEvents.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt',
+    );
+    expect(forwardedCrits.length).toBeGreaterThanOrEqual(1);
+    expect(forwardedCrits.every((e) => e.crit === true)).toBe(true);
+  });
+
+  it('persists wick_coil_lantern stacks from cast() into CombatSim wicks & getShopPlayerSnapshot()', () => {
+    const thunderDeck: Card[] = Array.from({ length: 24 }, (_, idx) =>
+      makeCard(`th_${idx}`, 'thunder', (idx % 10) + 1),
+    );
+    const engineRng = new SeededRng('coil-lantern-deck');
+    const engine = new CardEngine({
+      deck: thunderDeck,
+      rng: engineRng,
+      walkerId: 'thunder_disciple',
+      openingDrawCount: 6,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+
+    const sim = new CombatSim({
+      seed: 'coil-lantern-persist',
+      walkerId: 'thunder_disciple', // +2 derived chains on first cast
+      openingDrawCount: 6,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0 },
+      startingWicks: [{ id: 'wick_coil_lantern', sect: 'thunder', stacks: 0 }],
+      cardEngine: engine,
+    });
+    engine.setEquippedWicks(sim.getWicks());
+    sim.events.drain();
+
+    const p = sim.getSnapshot().player;
+    for (let i = 0; i < 6; i++) {
+      const e = sim.spawnEnemy('inkstone_golem', p.x + 80 + i * 25, p.y, false);
+      e.hp = 50_000;
+      e.maxHp = 50_000;
+    }
+
+    // Cast 1: recentThunderChains=0 -> derived 5 chains (counter=5); spell lands 3 hops -> recentThunderChains=3
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sim.getSnapshot().cards.castsThisNight).toBe(1);
+    expect(sim.getWicks()[0]?.stacks).toBe(0);
+
+    // Wait out 1.0s cast cooldown (62 ticks)
+    for (let t = 0; t < 62; t++) sim.step(IDLE);
+
+    // Cast 2: +3 chains -> counter=8 (< 10)
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sim.getSnapshot().cards.castsThisNight).toBe(2);
+    expect(sim.getWicks()[0]?.stacks).toBe(0);
+
+    // Wait out 1.0s cast cooldown again (62 ticks)
+    for (let t = 0; t < 62; t++) sim.step(IDLE);
+
+    // Cast 3: +3 chains -> counter=11 (>= 10) -> wick_coil_lantern stacks MUST increment to 1 and sync!
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sim.getSnapshot().cards.castsThisNight).toBe(3);
+    expect(sim.getWicks()[0]?.stacks).toBe(1);
+    expect(sim.getSnapshot().wicks[0]?.stacks).toBe(1);
+
+    // Persist through Shop snapshot -> applyShopSnapshot -> startNextNight
+    const shopSnap = sim.getShopPlayerSnapshot();
+    expect(shopSnap.wicks[0]?.stacks).toBe(1);
+    sim.applyShopSnapshot(shopSnap);
+    sim.startNextNight();
+    expect(sim.getWicks()[0]?.stacks).toBe(1);
+  });
+
+  it('awards wick_night_peddler +8 ink at night end via settleNightEndEconomy', () => {
+    const runNightEnd = (wicks: WickState[]) => {
+      const sim = new CombatSim({
+        seed: 'night-peddler-econ',
+        nightDurationSec: 0.1,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000 },
+        startingWicks: wicks,
+      });
+      for (let t = 0; t < 15 && sim.getSnapshot().phase === 'combat'; t++) {
+        sim.step(IDLE);
+      }
+      return sim.getSnapshot();
+    };
+
+    const baseline = runNightEnd([]);
+    const withPeddler = runNightEnd([
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+    ]);
+
+    expect(baseline.phase).toBe('shop');
+    expect(withPeddler.phase).toBe('shop');
+    expect(withPeddler.inkDrops - baseline.inkDrops).toBe(8);
+  });
+
+  it('passes missingHpPct (0..100 scale) into CardCastContext so a per_missing_hp_pct wick scores higher at low HP', () => {
+    const customWick: WickDefinition = {
+      id: 'wick_test_blood_flame',
+      name: '残血灯',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'add_mult',
+      price: 20,
+      shortEffect: '每损10%生命 +3 倍率',
+      description: '测试用残血灯芯',
+      flavor: '',
+      scoringRules: [
+        {
+          phase: 'on_score',
+          dynamic: {
+            kind: 'per_missing_hp_pct',
+            perPct: 10,
+            addMult: 3,
+          },
+        },
+      ],
+    };
+    const customCatalog: Readonly<Record<string, WickDefinition>> = {
+      ...WICKS_BY_ID,
+      [customWick.id]: customWick,
+    };
+
+    const makePairSim = (seed: string) => {
+      const deck: Card[] = Array.from({ length: 16 }, (_, idx) =>
+        makeCard(`bf_${idx}`, 'ember', 5),
+      );
+      const engine = new CardEngine({
+        deck,
+        rng: new SeededRng(`${seed}-cards`),
+        openingDrawCount: 4,
+        wickCatalog: customCatalog,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+      });
+      const sim = new CombatSim({
+        seed,
+        startingWeapons: [],
+        startingStats: { maxHp: 100, armor: 0, dodge: 0, critChance: 0 },
+        startingWicks: [{ id: customWick.id, sect: 'ember', stacks: 0 }],
+        cardEngine: engine,
+      });
+      engine.setEquippedWicks(sim.getWicks());
+      return sim;
+    };
+
+    // 1) Full HP (0% missing): preview & cast score at baseline
+    const fullHpSim = makePairSim('missing-hp-test');
+    const fullPreview = fullHpSim.previewCast([0, 1]);
+    expect(fullPreview).not.toBeNull();
+
+    // 2) Take 50 damage (50% missing -> 50 / 10 = 5 units -> +15 mult!)
+    const lowHpSim = makePairSim('missing-hp-test');
+    const p = lowHpSim.getSnapshot().player;
+    const hitter = lowHpSim.spawnEnemy('ink_spirit', p.x, p.y, false);
+    hitter.contactDamage = 50;
+    lowHpSim.step(IDLE);
+    expect(lowHpSim.getSnapshot().player.hp).toBe(50);
+
+    const lowPreview = lowHpSim.previewCast([0, 1]);
+    expect(lowPreview).not.toBeNull();
+    // 50% missing HP / 10% per unit = 5 units -> +15 mult before pair's 1.1x handPowerMult:
+    // full HP = 2 * 1.1 = 2.2; 50% HP = (2 + 15) * 1.1 = 18.7
+    const lowWickStep = lowPreview!.steps.find((s) => s.sourceId === customWick.id);
+    expect(lowWickStep?.multDelta).toBe(15);
+    expect(fullPreview!.steps.find((s) => s.sourceId === customWick.id)).toBeUndefined();
+    expect(lowPreview!.finalMult).toBeCloseTo(18.7, 4);
+    expect(lowPreview!.finalScore).toBeGreaterThan(fullPreview!.finalScore);
+
+    // Verify actual cast also receives missingHpPct === 50 (0..100 scale)
+    lowHpSim.events.drain();
+    lowHpSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const castEv = lowHpSim.events
+      .drain()
+      .find(
+        (e): e is Extract<SimEvent, { type: 'spell_cast' }> =>
+          e.type === 'spell_cast',
+      );
+    expect(castEv).toBeDefined();
+    expect(castEv!.breakdown.finalScore).toBe(lowPreview!.finalScore);
+
+    // Also inspect raw CardCastContext.missingHpPct directly via spy engine
+    const capturedCtx: CardCastContext[] = [];
+    const ctxSpy: CardEnginePort = {
+      getHand: () => [makeCard('k1', 'ember', 5)],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: (_idx, ctx) => {
+        capturedCtx.push(ctx);
+        return makeBreakdown();
+      },
+    };
+    const spySim = new CombatSim({
+      seed: 'ctx-missing-hp',
+      startingWeapons: [],
+      startingStats: { maxHp: 200, armor: 0, dodge: 0 },
+      cardEngine: ctxSpy,
+    });
+    const sp = spySim.getSnapshot().player;
+    const e = spySim.spawnEnemy('ink_spirit', sp.x, sp.y, false);
+    e.contactDamage = 80; // 80 / 200 = 40% missing
+    spySim.step(IDLE);
+    spySim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0] });
+    expect(capturedCtx).toHaveLength(1);
+    expect(capturedCtx[0]!.missingHpPct).toBeCloseTo(40, 5);
+  });
+
+  it('caches getDeck() in O(1) across unchanged ticks and clamps negative defensive/mobility stats safely', () => {
+    const sim = new CombatSim({
+      seed: 'cache-and-clamp',
+      startingWeapons: [{ id: 'talisman_dart', tier: 1, cooldownRemaining: 0 }],
+      startingStats: {
+        maxHp: 5000,
+        moveSpeed: -200,
+        pickupRange: -300,
+        attackSpeed: -5,
+        critChance: -2,
+        dodge: 0.99,
+      },
+    });
+
+    // O(1) deck cache returns identical array reference while no card draw/cast occurs
+    const deckRef1 = sim.getDeck();
+    sim.step({ moveX: 1, moveY: 0, dash: false });
+    const deckRef2 = sim.getDeck();
+    expect(deckRef2).toBe(deckRef1);
+
+    // Negative moveSpeed clamped >= 40 (player moves RIGHT, never reversed!)
+    const startX = sim.getSnapshot().player.x;
+    for (let t = 0; t < 30; t++) {
+      sim.step({ moveX: 1, moveY: 0, dash: false });
+    }
+    expect(sim.getSnapshot().player.x).toBeGreaterThan(startX + 18);
+
+    // Negative pickupRange (-300) clamped >= 16 so (-300)^2 NEVER turns into a 300px magnet!
+    const p = sim.getSnapshot().player;
+    const farEnemy = sim.spawnEnemy('ink_spirit', p.x + 120, p.y, false);
+    sim.spawnProjectile({
+      owner: 'player',
+      x: farEnemy.x,
+      y: farEnemy.y,
+      vx: 0,
+      vy: 0,
+      radius: 25,
+      damage: 500,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.1,
+      maxLifetime: 0.1,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    sim.step(IDLE);
+    expect(sim.getSnapshot().drops.length).toBeGreaterThan(0);
+    expect(sim.getSnapshot().drops.every((d) => !d.magnetized)).toBe(true);
+
+    // Negative attackSpeed clamped >= 0.1 -> weapon fires with finite positive cooldown
+    sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+    sim.step(IDLE);
+    const cd = sim.getSnapshot().player.weapons[0]!.cooldownRemaining;
+    expect(Number.isFinite(cd)).toBe(true);
+    expect(cd).toBeGreaterThan(0);
+
+    // Casting invalidates deck cache cleanly
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0] });
+    expect(sim.getDeck()).not.toBe(deckRef1);
+  });
+
+  it('evicts oldest player projectile first at 300-projectile cap instead of deleting Boss bullets', () => {
+    const sim = new CombatSim({
+      seed: 'proj-cap-boss-safe',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const p = sim.getSnapshot().player;
+    sim.spawnBoss(PAPER_JUDGE_ID, p.x, p.y - 240);
+
+    // Wait until Boss fires its first fan_barrage (7 Boss enemy bullets tracked in bossProjectileIds)
+    for (let t = 0; t < 180; t++) {
+      sim.step(IDLE);
+      if (sim.getSnapshot().projectiles.some((pr) => pr.owner === 'enemy')) {
+        break;
+      }
+    }
+    const bossBulletIds = sim
+      .getSnapshot()
+      .projectiles.filter((pr) => pr.owner === 'enemy')
+      .map((pr) => pr.id);
+    expect(bossBulletIds.length).toBeGreaterThanOrEqual(7);
+
+    // Flood 305 player projectiles on top of Boss bullets (exceeding 300 cap)
+    for (let i = 0; i < 305; i++) {
+      sim.spawnProjectile({
+        owner: 'player',
+        weaponId: 'talisman_dart',
+        x: p.x - 200,
+        y: p.y,
+        vx: 0,
+        vy: 0,
+        radius: 5,
+        damage: 10,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 5,
+        maxLifetime: 5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+    }
+
+    const remainingIds = new Set(sim.getSnapshot().projectiles.map((pr) => pr.id));
+    expect(sim.getSnapshot().projectiles.length).toBe(300);
+    for (const id of bossBulletIds) {
+      expect(remainingIds.has(id)).toBe(true);
+    }
+  });
+});
+
+// =========================================================================
+// 3. CombatSim.getStateHash() sensitivity & determinism
+// =========================================================================
+
+describe('Audit Regression 3: CombatSim.getStateHash() full-state sensitivity & determinism', () => {
+  it('stays bit-identical across identical runs while detecting card, wick, manual, stat & status mutations', () => {
+    const baseA = new CombatSim({ seed: 'hash-sense-1', startingWeapons: [] });
+    const baseB = new CombatSim({ seed: 'hash-sense-1', startingWeapons: [] });
+    for (let t = 0; t < 60; t++) {
+      baseA.step(IDLE);
+      baseB.step(IDLE);
+    }
+    expect(baseA.getStateHash()).toBe(baseB.getStateHash());
+
+    const baseHash = baseA.getStateHash();
+
+    // 1) Mutate hand card element, rank, and seal individually
+    const makeWithDeckMutation = (mutate: (deck: Card[]) => void) => {
+      const deck = createInitialDeck().map((c) => ({ ...c }));
+      mutate(deck);
+      const eng = new CardEngine({
+        deck,
+        rng: new SeededRng('hash-deck-test'),
+        openingDrawCount: 5,
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+      });
+      return new CombatSim({
+        seed: 'hash-deck-sim',
+        startingWeapons: [],
+        cardEngine: eng,
+      });
+    };
+
+    const simClean = makeWithDeckMutation(() => {});
+    const cleanHash = simClean.getStateHash();
+    const firstHandId = simClean.getCardState().hand[0]!.id;
+    const firstDrawId = (simClean.getCardEngine() as CardEngine).getState().drawPile[0]!.id;
+
+    const simDiffElement = makeWithDeckMutation((deck) => {
+      const c = deck.find((x) => x.id === firstHandId)!;
+      c.element = c.element === 'ember' ? 'frost' : 'ember';
+    });
+    const simDiffRank = makeWithDeckMutation((deck) => {
+      const c = deck.find((x) => x.id === firstHandId)!;
+      c.rank = c.rank === 10 ? 1 : c.rank + 1;
+    });
+    const simDiffSeal = makeWithDeckMutation((deck) => {
+      const c = deck.find((x) => x.id === firstHandId)!;
+      c.seal = 'gold_wax';
+    });
+    const simDiffDrawPile = makeWithDeckMutation((deck) => {
+      const c = deck.find((x) => x.id === firstDrawId)!;
+      c.seal = 'cinnabar';
+    });
+
+    expect(simDiffElement.getStateHash()).not.toBe(cleanHash);
+    expect(simDiffRank.getStateHash()).not.toBe(cleanHash);
+    expect(simDiffSeal.getStateHash()).not.toBe(cleanHash);
+    expect(simDiffDrawPile.getStateHash()).not.toBe(cleanHash);
+
+    // 2) Wick stacks change
+    const simWick0 = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingWicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }],
+    });
+    const simWick3 = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingWicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 3 }],
+    });
+    expect(simWick0.getStateHash()).not.toBe(simWick3.getStateHash());
+
+    // 3) manualLevels change
+    const simMan1 = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingManualLevels: { pair: 1 },
+    });
+    const simMan4 = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingManualLevels: { pair: 4 },
+    });
+    expect(simMan1.getStateHash()).not.toBe(simMan4.getStateHash());
+
+    // 4) player.stats change (even stats like armor / luck not directly affecting x/y/hp at tick 0)
+    const simStatBase = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingStats: { armor: 0, luck: 0 },
+    });
+    const simStatArmor = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingStats: { armor: 12, luck: 0 },
+    });
+    const simStatLuck = new CombatSim({
+      seed: 'hash-sense-1',
+      startingWeapons: [],
+      startingStats: { armor: 0, luck: 8 },
+    });
+    expect(simStatArmor.getStateHash()).not.toBe(simStatBase.getStateHash());
+    expect(simStatLuck.getStateHash()).not.toBe(simStatBase.getStateHash());
+
+    // 5) Enemy status timers change
+    const p = baseA.getSnapshot().player;
+    const en = baseA.spawnEnemy('ink_spirit', p.x + 250, p.y, false);
+    const hPreStatus = baseA.getStateHash();
+    expect(hPreStatus).not.toBe(baseHash);
+    en.frozenTimer = 1.2;
+    expect(baseA.getStateHash()).not.toBe(hPreStatus);
+  });
+});
+
+// =========================================================================
+// 4. bosses.ts: Phase 2 Wave 2 frozen pause & staggered aimLines preservation
+// =========================================================================
+
+describe('Audit Regression 4: Paper Judge Phase 2 Wave 2 freeze pause & staggered aimLines', () => {
+  it('pauses Wave 2 firing while frozen, preserves staggered Wave 2 aimLines between Wave 1 and Wave 2, and reuses aimLine objects in place', () => {
+    const sim = new CombatSim({
+      seed: 'boss-p2-wave2-freeze',
+      night: PAPER_JUDGE_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(PAPER_JUDGE_ID, p.x, p.y - 260);
+
+    // Push Boss cleanly into Phase 2 via two high-damage hits & wait out transition
+    for (let h = 0; h < 2; h++) {
+      sim.spawnProjectile({
+        owner: 'player',
+        weaponId: 'ink_bolt',
+        x: boss.x,
+        y: boss.y,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        damage: 9000,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 0.5,
+        maxLifetime: 0.5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+      sim.step(IDLE);
+      sim.events.drain();
+    }
+    for (let t = 0; t < 55; t++) {
+      sim.step(IDLE);
+      sim.events.drain();
+    }
+    expect(sim.getSnapshot().boss!.phase).toBe(2);
+    expect(sim.getSnapshot().boss!.phaseTransitionTimer).toBe(0);
+
+    // Step until fan_barrage telegraph starts, verify in-place object reuse across ticks
+    let firstAimLineRef: unknown = null;
+    let wave1Angle = 0;
+    let wave1Fired = false;
+
+    for (let t = 0; t < 160; t++) {
+      const prevAttack = sim.getSnapshot().boss?.attackKind ?? 'none';
+      const prevBullets = sim
+        .getSnapshot()
+        .projectiles.filter((pr) => pr.owner === 'enemy').length;
+
+      sim.step(IDLE);
+      sim.events.drain();
+
+      const bSnap = sim.getSnapshot().boss!;
+      if (bSnap.attackKind === 'fan_barrage' && bSnap.aimLines.length === 9) {
+        if (firstAimLineRef === null) {
+          firstAimLineRef = bSnap.aimLines[0];
+        } else {
+          // Same object reference mutated in place (zero per-tick allocation!)
+          expect(bSnap.aimLines[0]).toBe(firstAimLineRef);
+        }
+        const mid = bSnap.aimLines[4]!;
+        wave1Angle = Math.atan2(mid.y2 - mid.y1, mid.x2 - mid.x1);
+      }
+
+      const curBullets = sim
+        .getSnapshot()
+        .projectiles.filter((pr) => pr.owner === 'enemy').length;
+      if (
+        prevAttack === 'fan_barrage' &&
+        bSnap.attackKind === 'none' &&
+        curBullets - prevBullets >= 9
+      ) {
+        wave1Fired = true;
+        break;
+      }
+    }
+
+    expect(wave1Fired).toBe(true);
+
+    // Immediately after Wave 1 fires: staggered Wave 2 aimLines (9 lines!) MUST remain active and shifted!
+    const afterWave1Boss = sim.getSnapshot().boss!;
+    expect(afterWave1Boss.aimLines).toHaveLength(9);
+    const wave2Mid = afterWave1Boss.aimLines[4]!;
+    const wave2Angle = Math.atan2(wave2Mid.y2 - wave2Mid.y1, wave2Mid.x2 - wave2Mid.x1);
+    expect(Math.abs(wave2Angle - wave1Angle)).toBeGreaterThan(0.05);
+
+    const bulletsBeforeFreeze = sim
+      .getSnapshot()
+      .projectiles.filter((pr) => pr.owner === 'enemy').length;
+
+    // Freeze the Boss for 20 ticks (0.333s > 0.24s Wave 2 delay) by refreshing frozenTimer each tick:
+    // Wave 2 MUST NOT fire while Boss is frozen!
+    for (let t = 0; t < 20; t++) {
+      boss.frozenTimer = 0.35;
+      sim.step(IDLE);
+      sim.events.drain();
+      const curBullets = sim
+        .getSnapshot()
+        .projectiles.filter((pr) => pr.owner === 'enemy').length;
+      expect(curBullets).toBeLessThanOrEqual(bulletsBeforeFreeze);
+      expect(sim.getSnapshot().boss!.aimLines).toHaveLength(9);
+    }
+
+    // Clear freeze -> Wave 2 fires ~0.24s (14-16 ticks) later and clears aimLines immediately!
+    boss.frozenTimer = 0;
+    let wave2Fired = false;
+    for (let t = 0; t < 25; t++) {
+      const prevBullets = sim
+        .getSnapshot()
+        .projectiles.filter((pr) => pr.owner === 'enemy').length;
+      sim.step(IDLE);
+      sim.events.drain();
+      const curBullets = sim
+        .getSnapshot()
+        .projectiles.filter((pr) => pr.owner === 'enemy').length;
+      if (curBullets - prevBullets >= 9) {
+        wave2Fired = true;
+        expect(sim.getSnapshot().boss!.aimLines).toHaveLength(0);
+        break;
+      }
+    }
+    expect(wave2Fired).toBe(true);
+  });
+});
+
+// =========================================================================
+// 5. ArenaRenderer: Hitstop duty cycle, Burn DoT vs Physical damage numbers,
+//    0.35s merging, trauma cap, single GPU upload, Boss HUD dirty check & camera bounds
+// =========================================================================
+
+describe('Audit Regression 5: ArenaRenderer hitstop, trauma cap, damage numbers, GPU uploads & Boss HUD', () => {
+  it('does not decrement hitstop cooldowns during freeze, caps duty cycle well below 20%, and skips trash/non-crit hitstop', () => {
+    const { scene } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+
+    // 1) Ordinary trash kill and non-crit weapon hit trigger ZERO hitstop
+    renderer.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 10,
+        x: 500,
+        y: 500,
+        amount: 18,
+        crit: false,
+        isSpell: false,
+      },
+      {
+        type: 'enemy_killed',
+        tick: 1,
+        enemyId: 10,
+        kind: 'ink_spirit',
+        x: 500,
+        y: 500,
+        elite: false,
+      },
+    ]);
+    expect(renderer.consumeHitstop(0.016)).toBeCloseTo(0.016, 6);
+
+    // 2) Heavy hitstop freeze (0.055s): cooldown MUST NOT tick down during freeze frames!
+    renderer.triggerHitstop(0.055, true);
+    expect(renderer.consumeHitstop(0.02)).toBe(0);
+    expect(renderer.consumeHitstop(0.02)).toBe(0);
+    // Remaining freeze = 0.015s -> passing 0.02s leaves 0.005s live time (cooldown now 0.445s)
+    expect(renderer.consumeHitstop(0.02)).toBeCloseTo(0.005, 6);
+
+    // Immediately trying to re-trigger during cooldown (after only 0.40s live time < 0.45s) MUST be ignored!
+    expect(renderer.consumeHitstop(0.40)).toBeCloseTo(0.40, 6);
+    renderer.triggerHitstop(0.055, true);
+    expect(renderer.consumeHitstop(0.016)).toBeCloseTo(0.016, 6); // still blocked (0.405s < 0.45s)!
+
+    // After passing remaining cooldown (>= 0.45s live time), heavy hitstop works again
+    expect(renderer.consumeHitstop(0.06)).toBeCloseTo(0.06, 6);
+    renderer.triggerHitstop(0.04, true);
+    expect(renderer.consumeHitstop(0.016)).toBe(0);
+
+    // 3) Sustained 3-second continuous crit storm at 60Hz: duty cycle MUST stay <= 15% (never ~49%!)
+    const { scene: scene2 } = createStubPhaserScene();
+    const renderer2 = new ArenaRenderer(
+      scene2 as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    let frozenSec = 0;
+    const totalFrames = 180; // 3.0s @ 60Hz
+    const frameDt = 1 / 60;
+    for (let f = 0; f < totalFrames; f++) {
+      renderer2.onSimEvents([
+        {
+          type: 'damage_dealt',
+          tick: f + 1,
+          enemyId: 99,
+          x: 600,
+          y: 600,
+          amount: 120,
+          crit: true,
+          isSpell: false,
+        },
+      ]);
+      const liveDt = renderer2.consumeHitstop(frameDt);
+      frozenSec += frameDt - liveDt;
+    }
+    const dutyCycle = frozenSec / (totalFrames * frameDt);
+    expect(dutyCycle).toBeGreaterThan(0.04);
+    expect(dutyCycle).toBeLessThan(0.15);
+  });
+
+  it('merges same-target non-crit hits within 0.35s, suppresses Burn DoT <= 4 with 0 trauma, and never swallows physical <= 4 hits', () => {
+    const { scene, texts } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const sim = new CombatSim({ seed: 'renderer-dmg-test', startingWeapons: [] });
+    const snap = sim.getSnapshot();
+
+    const getVisibleFloating = () =>
+      texts.filter((t) => t.depth === 18 && t.visible);
+
+    // 1) Non-DoT low-damage physical hit (amount = 3, e.g. T1 dart vs shielded shadow_umbrella):
+    // MUST pop immediately in Ink Black (#1A1714), NEVER swallowed or tinted Ember orange!
+    renderer.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 101,
+        x: 500,
+        y: 500,
+        amount: 3,
+        crit: false,
+        isSpell: false,
+      },
+    ]);
+    let popups = getVisibleFloating();
+    expect(popups).toHaveLength(1);
+    expect(popups[0]!.text).toBe('3');
+    expect(popups[0]!.style.color).toBe(PALETTE_HEX.inkBlack);
+    expect(popups[0]!.alpha).toBeCloseTo(1.0, 5);
+    // Single GPU upload for text + style update!
+    expect(popups[0]!.uploadCount).toBe(1);
+
+    // 2) Same-target non-crit hit within 0.35s merges into the SAME popup (3 + 4 = 7)
+    renderer.render(snap, 0.15, [], null);
+    renderer.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 10,
+        enemyId: 101,
+        x: 502,
+        y: 500,
+        amount: 4,
+        crit: false,
+        isSpell: false,
+      },
+    ]);
+    popups = getVisibleFloating();
+    expect(popups).toHaveLength(1);
+    expect(popups[0]!.text).toBe('7');
+
+    // 3) Burn DoT (isDot: true, amount = 2) on another enemy:
+    // MUST add 0 trauma, suppress until >= 5, then emit ONE soft scorched-orange (#D96B27) popup!
+    const { scene: sceneDot, texts: dotTexts } = createStubPhaserScene();
+    const rendererDot = new ArenaRenderer(
+      sceneDot as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const getDotPopups = () =>
+      dotTexts.filter((t) => t.depth === 18 && t.visible);
+
+    rendererDot.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 20,
+        enemyId: 202,
+        x: 700,
+        y: 500,
+        amount: 2,
+        crit: false,
+        element: 'ember',
+        isSpell: true,
+        isDot: true,
+      },
+    ]);
+    expect(getDotPopups()).toHaveLength(0); // Suppressed (< 5)
+    // Verify 0 camera trauma from Burn DoT
+    expect((rendererDot as unknown as { trauma: number }).trauma).toBe(0);
+
+    // Also verify Burn DoT (isDot: true) on the EXACT SAME tick as an Ember spell_cast is STILL
+    // classified as Burn DoT (isDirectSpell = false, suppressed < 5, adds 0 extra trauma)!
+    rendererDot.onSimEvents([
+      {
+        type: 'spell_cast',
+        tick: 25,
+        breakdown: makeBreakdown({ primaryElement: 'ember', finalScore: 100 }),
+      },
+    ]);
+    const traumaAfterSpellCast = (rendererDot as unknown as { trauma: number }).trauma;
+    rendererDot.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 25,
+        enemyId: 203,
+        x: 710,
+        y: 500,
+        amount: 2,
+        crit: false,
+        element: 'ember',
+        isSpell: true,
+        isDot: true,
+      },
+    ]);
+    expect(getDotPopups()).toHaveLength(0); // Still suppressed even on Ember spell_cast tick!
+    expect((rendererDot as unknown as { trauma: number }).trauma).toBe(traumaAfterSpellCast);
+
+    // Reset trauma to 0 before checking second Burn DoT flush tick adds 0 trauma
+    (rendererDot as unknown as { trauma: number }).trauma = 0;
+
+    // Second Burn DoT tick (+3 -> total 5 >= DOT_SUPPRESS_THRESHOLD): pops softly in #D96B27, alpha 0.72, 0 trauma!
+    rendererDot.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 35,
+        enemyId: 202,
+        x: 700,
+        y: 500,
+        amount: 3,
+        crit: false,
+        element: 'ember',
+        isSpell: true,
+        isDot: true,
+      },
+    ]);
+    const flushedDot = getDotPopups();
+    expect(flushedDot).toHaveLength(1);
+    expect(flushedDot[0]!.text).toBe('5');
+    expect(flushedDot[0]!.style.color).toBe('#D96B27');
+    expect(flushedDot[0]!.alpha).toBeCloseTo(0.72, 4);
+    expect(flushedDot[0]!.uploadCount).toBe(1); // Single GPU upload even when text, color, AND strokeThickness changed!
+    expect((rendererDot as unknown as { trauma: number }).trauma).toBe(0);
+
+    // 4) Batch trauma cap <= 0.35 for non-boss bursts, uncapped for Boss climax
+    const burstEvents: SimEvent[] = Array.from({ length: 25 }, (_, i) => ({
+      type: 'damage_dealt',
+      tick: 50,
+      enemyId: 300 + i,
+      x: 400 + i * 5,
+      y: 400,
+      amount: 30,
+      crit: false,
+      isSpell: false,
+    }));
+    rendererDot.onSimEvents(burstEvents);
+    expect((rendererDot as unknown as { trauma: number }).trauma).toBeCloseTo(0.35, 5);
+
+    const { scene: sceneBoss } = createStubPhaserScene();
+    const rendererBoss = new ArenaRenderer(
+      sceneBoss as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    rendererBoss.onSimEvents([
+      { type: 'boss_phase_changed', tick: 60, bossId: PAPER_JUDGE_ID, phase: 2 },
+    ]);
+    expect((rendererBoss as unknown as { trauma: number }).trauma).toBeGreaterThan(0.5);
+  });
+
+  it('dirty-checks Boss HUD bar graphics, respects setBossHudTopY clamping, and expands camera top margin +44 when Boss is active', () => {
+    const { scene, cameraBoundsCalls } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+
+    // Initial camera bounds use raised CAMERA_TOP_MARGIN_PX = 108 (-28 - 108 = -136)
+    expect(cameraBoundsCalls[0]?.y).toBe(-136);
+
+    const sim = new CombatSim({
+      seed: 'boss-hud-dirty-check',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+    });
+    sim.spawnBoss(PAPER_JUDGE_ID);
+    const bossSnap = sim.getSnapshot();
+
+    // Custom measured top-Y (clamped to [104, 180])
+    renderer.setBossHudTopY(156);
+    renderer.render(bossSnap, 1 / 60, [], null);
+
+    // Camera bounds dynamically expanded by +44 (-28 - 152 = -180)
+    expect(cameraBoundsCalls[cameraBoundsCalls.length - 1]?.y).toBe(-180);
+
+    const bossHudContainer = (renderer as unknown as { bossHudContainer: { y: number } })
+      .bossHudContainer;
+    expect(bossHudContainer.y).toBe(156);
+
+    // Clamp bounds check: > 180 clamps to 180, < 104 clamps to 104
+    renderer.setBossHudTopY(240);
+    renderer.render(bossSnap, 1 / 60, [], null);
+    expect(bossHudContainer.y).toBe(180);
+    renderer.setBossHudTopY(40);
+    renderer.render(bossSnap, 1 / 60, [], null);
+    expect(bossHudContainer.y).toBe(104);
+
+    // Dirty check: steady Boss HP across 10 render frames does NOT repeatedly clear/redraw bossHudBarGraphics!
+    const bossBarGraphics = (
+      renderer as unknown as { bossHudBarGraphics: StubGraphics }
+    ).bossHudBarGraphics;
+    const clearsAfterFirst = bossBarGraphics.clearCount;
+    for (let f = 0; f < 10; f++) {
+      renderer.render(bossSnap, 1 / 60, [], null);
+    }
+    expect(bossBarGraphics.clearCount).toBe(clearsAfterFirst);
+  });
+});
+
+// =========================================================================
+// 6. SynthAudio: Burn DoT silence, crit rate limiting & critical cue bypass
+// =========================================================================
+
+describe('Audit Regression 6: SynthAudio Burn DoT silence, crit rate limit & priority cue bypass', () => {
+  function createStubAudioContext() {
+    let now = 1.0;
+    let oscStarts = 0;
+
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: () => {},
+      linearRampToValueAtTime: () => {},
+      exponentialRampToValueAtTime: () => {},
+      setTargetAtTime: () => {},
+    });
+
+    const ctx = {
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      get currentTime() {
+        return now;
+      },
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createGain: () => ({ gain: makeParam(), connect: () => {} }),
+      createBiquadFilter: () => ({
+        type: 'lowpass',
+        Q: makeParam(),
+        frequency: makeParam(),
+        connect: () => {},
+      }),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: makeParam(),
+        connect: () => {},
+        start: () => {
+          oscStarts += 1;
+        },
+        stop: () => {},
+      }),
+      createBuffer: (_ch: number, len: number) => ({
+        getChannelData: () => new Float32Array(len),
+      }),
+      createBufferSource: () => ({
+        buffer: null,
+        connect: () => {},
+        start: () => {},
+        stop: () => {},
+      }),
+    };
+
+    return {
+      ctx,
+      advance(sec: number) {
+        now += sec;
+      },
+      getOscStarts() {
+        return oscStarts;
+      },
+      resetOscStarts() {
+        oscStarts = 0;
+      },
+    };
+  }
+
+  it('ignores Burn DoT events, rate-limits dense crits (>= 0.055s), and never drops Boss phase gong or player hurt', () => {
+    const stub = createStubAudioContext();
+    const prevAudioCtx = (globalThis as Record<string, unknown>).AudioContext;
+    (globalThis as Record<string, unknown>).AudioContext = function () {
+      return stub.ctx;
+    };
+
+    try {
+      const audio = new SynthAudio();
+      audio.unlock();
+
+      // 1) Burn DoT events produce ZERO hit oscillators
+      audio.handleEvents([
+        {
+          type: 'damage_dealt',
+          tick: 1,
+          enemyId: 1,
+          x: 0,
+          y: 0,
+          amount: 4,
+          crit: false,
+          element: 'ember',
+          isSpell: true,
+          isDot: true,
+        },
+      ]);
+      expect(stub.getOscStarts()).toBe(0);
+
+      // 2) Rapid crits within 0.055s are rate-limited cleanly
+      audio.playHit(true);
+      const afterFirstCrit = stub.getOscStarts();
+      expect(afterFirstCrit).toBeGreaterThan(0);
+
+      stub.advance(0.02); // < 0.055s -> rate-limited!
+      audio.playHit(true);
+      expect(stub.getOscStarts()).toBe(afterFirstCrit);
+
+      stub.advance(0.04); // total 0.06s >= 0.055s -> plays again!
+      audio.playHit(true);
+      expect(stub.getOscStarts()).toBeGreaterThan(afterFirstCrit);
+
+      // 3) Saturate voice pool with 25 active voices: playBossPhaseGong & playPlayerHurt MUST still play!
+      const voiceEndTimes = (
+        audio as unknown as { voiceEndTimes: number[] }
+      ).voiceEndTimes;
+      voiceEndTimes.length = 0;
+      for (let i = 0; i < 25; i++) {
+        voiceEndTimes.push(stub.ctx.currentTime + 2.0);
+      }
+
+      stub.resetOscStarts();
+      audio.playPlayerHurt();
+      const afterHurt = stub.getOscStarts();
+      expect(afterHurt).toBeGreaterThan(0);
+      expect(voiceEndTimes.length).toBe(26); // Voice expiry tracked cleanly
+
+      audio.playBossPhaseGong();
+      expect(stub.getOscStarts()).toBeGreaterThan(afterHurt);
+      expect(voiceEndTimes.length).toBe(27);
+
+      audio.destroy();
+    } finally {
+      if (prevAudioCtx === undefined) {
+        delete (globalThis as Record<string, unknown>).AudioContext;
+      } else {
+        (globalThis as Record<string, unknown>).AudioContext = prevAudioCtx;
+      }
+    }
+  });
+});
+
+// =========================================================================
+// 7. SpatialHash: Large-item bucket determinism & query correctness
+// =========================================================================
+
+describe('Audit Regression 7: SpatialHash large-item bucket determinism & correctness', () => {
+  it('separates large items (56px Boss) from normal enemies (16px), bounds grid maxItemRadius, and keeps queries 100% deterministic', () => {
+    const hashA = new SpatialHash<SpatialItem>(96);
+    const hashB = new SpatialHash<SpatialItem>(96);
+
+    const boss: SpatialItem = { id: 1, x: 300, y: 300, radius: PAPER_JUDGE_RADIUS }; // 56 > 24 -> largeItems
+    const nearA: SpatialItem = { id: 2, x: 365, y: 300, radius: 16 }; // dist from (360,300) = 5
+    const nearB: SpatialItem = { id: 3, x: 355, y: 300, radius: 16 }; // dist from (360,300) = 5 (tie!)
+    const farEnemy: SpatialItem = { id: 4, x: 900, y: 900, radius: 16 };
+
+    for (const item of [boss, nearA, nearB, farEnemy]) {
+      hashA.insert(item);
+      hashB.insert(item);
+    }
+
+    // Normal grid maxItemRadius stays tightly bounded at 16 (NOT inflated to 56 by the Boss!)
+    expect((hashA as unknown as { maxItemRadius: number }).maxItemRadius).toBe(16);
+    expect((hashA as unknown as { largeItems: SpatialItem[] }).largeItems).toHaveLength(1);
+
+    // Circle query at (360, 300) radius 10: hits Boss (dist 60 <= 10 + 56 = 66), nearA (dist 5), nearB (dist 5); misses farEnemy!
+    const outA: SpatialItem[] = [];
+    const outB: SpatialItem[] = [];
+    hashA.queryCircle(360, 300, 10, outA, true);
+    hashB.queryCircle(360, 300, 10, outB, true);
+
+    expect(outA.map((i) => i.id)).toEqual(outB.map((i) => i.id));
+    expect(new Set(outA.map((i) => i.id))).toEqual(new Set([1, 2, 3]));
+    expect(outA).toHaveLength(3); // Zero duplicates!
+
+    // includeItemRadius = false excludes Boss (center dist 60 > 10)
+    const centerOnly = hashA.queryCircle(360, 300, 10, [], false);
+    expect(centerOnly.map((i) => i.id).sort((a, b) => a - b)).toEqual([2, 3]);
+
+    // Deterministic tie-breaking in queryNearest: nearA (id 2) wins tie with nearB (id 3)
+    const nearestTie = hashA.queryNearest(360, 300, 50, true);
+    expect(nearestTie?.id).toBe(2);
+
+    // queryNearest finds the 56px Boss when querying near its outer rim (dist 58, maxRadius 5 -> 5 + 56 = 61)
+    const nearestBoss = hashA.queryNearest(242, 300, 5, true);
+    expect(nearestBoss?.id).toBe(1);
+
+    // Negative radius edge case matches nothing (no negative^2 false positive!)
+    expect(hashA.queryCircle(300, 300, -100, [], false)).toHaveLength(0);
+    expect(hashA.queryNearest(300, 300, -100, false)).toBeNull();
+
+    // clear() empties both grid and largeItems cleanly
+    hashA.clear();
+    expect(hashA.queryCircle(300, 300, 1000, [], true)).toHaveLength(0);
+    expect((hashA as unknown as { largeItems: SpatialItem[] }).largeItems).toHaveLength(0);
+  });
+});

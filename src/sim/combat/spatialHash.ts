@@ -9,19 +9,24 @@ export interface SpatialItem {
  * Lightweight zero-churn uniform grid spatial hash for O(1) neighbor queries.
  * Designed for 500+ enemies and 300+ projectiles at 60Hz with minimal GC pressure.
  *
- * Each item is inserted into its center cell only (so queries never produce duplicate
- * entries), and queries expand cell bounds by the maximum inserted item radius.
+ * Normal-sized items are inserted into their center cell only (so queries never produce
+ * duplicate entries), while large items (`radius > cellSize * 0.25`, e.g. Bosses/Golems)
+ * are stored in a small deterministic `largeItems` list so `maxItemRadius` for normal grid
+ * queries stays tightly bounded without expanding cell traversal across the arena.
  */
 export class SpatialHash<T extends SpatialItem> {
   readonly cellSize: number;
   private readonly invCellSize: number;
+  private readonly largeRadiusThreshold: number;
   private readonly cells = new Map<number, T[]>();
   private readonly activeBuckets: T[][] = [];
+  private readonly largeItems: T[] = [];
   private maxItemRadius = 0;
 
   constructor(cellSize = 96) {
     this.cellSize = cellSize;
     this.invCellSize = 1 / cellSize;
+    this.largeRadiusThreshold = cellSize * 0.25;
   }
 
   private packKey(cx: number, cy: number): number {
@@ -35,10 +40,16 @@ export class SpatialHash<T extends SpatialItem> {
       active[i].length = 0;
     }
     active.length = 0;
+    this.largeItems.length = 0;
     this.maxItemRadius = 0;
   }
 
   insert(item: T): void {
+    if (item.radius > this.largeRadiusThreshold) {
+      this.largeItems.push(item);
+      return;
+    }
+
     const cx = Math.floor(item.x * this.invCellSize);
     const cy = Math.floor(item.y * this.invCellSize);
     const key = this.packKey(cx, cy);
@@ -61,7 +72,7 @@ export class SpatialHash<T extends SpatialItem> {
   /**
    * Populate `out` with all items whose distance to (x, y) is within `radius`
    * (or `radius + item.radius` when `includeItemRadius` is true).
-   * Reuses `out` to avoid per-query allocations.
+   * Reuses `out` to avoid per-query allocations; traversal order is 100% deterministic.
    */
   queryCircle(
     x: number,
@@ -74,27 +85,43 @@ export class SpatialHash<T extends SpatialItem> {
     const pad = includeItemRadius ? this.maxItemRadius : 0;
     const searchR = radius + pad;
 
-    const minCx = Math.floor((x - searchR) * this.invCellSize);
-    const maxCx = Math.floor((x + searchR) * this.invCellSize);
-    const minCy = Math.floor((y - searchR) * this.invCellSize);
-    const maxCy = Math.floor((y + searchR) * this.invCellSize);
+    if (searchR >= 0) {
+      const minCx = Math.floor((x - searchR) * this.invCellSize);
+      const maxCx = Math.floor((x + searchR) * this.invCellSize);
+      const minCy = Math.floor((y - searchR) * this.invCellSize);
+      const maxCy = Math.floor((y + searchR) * this.invCellSize);
 
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        const bucket = this.cells.get(this.packKey(cx, cy));
-        if (!bucket || bucket.length === 0) continue;
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const bucket = this.cells.get(this.packKey(cx, cy));
+          if (!bucket || bucket.length === 0) continue;
 
-        for (let i = 0; i < bucket.length; i++) {
-          const item = bucket[i];
-          const dx = item.x - x;
-          const dy = item.y - y;
-          const r = includeItemRadius ? radius + item.radius : radius;
-          if (dx * dx + dy * dy <= r * r) {
-            out.push(item);
+          for (let i = 0; i < bucket.length; i++) {
+            const item = bucket[i];
+            const r = includeItemRadius ? radius + item.radius : radius;
+            if (r < 0) continue;
+            const dx = item.x - x;
+            const dy = item.y - y;
+            if (dx * dx + dy * dy <= r * r) {
+              out.push(item);
+            }
           }
         }
       }
     }
+
+    const large = this.largeItems;
+    for (let i = 0; i < large.length; i++) {
+      const item = large[i];
+      const r = includeItemRadius ? radius + item.radius : radius;
+      if (r < 0) continue;
+      const dx = item.x - x;
+      const dy = item.y - y;
+      if (dx * dx + dy * dy <= r * r) {
+        out.push(item);
+      }
+    }
+
     return out;
   }
 
@@ -112,39 +139,64 @@ export class SpatialHash<T extends SpatialItem> {
     const pad = includeItemRadius ? this.maxItemRadius : 0;
     const searchR = maxRadius + pad;
 
-    const minCx = Math.floor((x - searchR) * this.invCellSize);
-    const maxCx = Math.floor((x + searchR) * this.invCellSize);
-    const minCy = Math.floor((y - searchR) * this.invCellSize);
-    const maxCy = Math.floor((y + searchR) * this.invCellSize);
-
     let best: T | null = null;
     let bestDistSq = Infinity;
 
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        const bucket = this.cells.get(this.packKey(cx, cy));
-        if (!bucket || bucket.length === 0) continue;
+    if (searchR >= 0) {
+      const minCx = Math.floor((x - searchR) * this.invCellSize);
+      const maxCx = Math.floor((x + searchR) * this.invCellSize);
+      const minCy = Math.floor((y - searchR) * this.invCellSize);
+      const maxCy = Math.floor((y + searchR) * this.invCellSize);
 
-        for (let i = 0; i < bucket.length; i++) {
-          const item = bucket[i];
-          if (predicate && !predicate(item)) continue;
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const bucket = this.cells.get(this.packKey(cx, cy));
+          if (!bucket || bucket.length === 0) continue;
 
-          const dx = item.x - x;
-          const dy = item.y - y;
-          const distSq = dx * dx + dy * dy;
-          const limit = includeItemRadius ? maxRadius + item.radius : maxRadius;
-          if (distSq > limit * limit) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const item = bucket[i];
+            if (predicate && !predicate(item)) continue;
 
-          if (
-            distSq < bestDistSq ||
-            (distSq === bestDistSq && best !== null && item.id < best.id)
-          ) {
-            bestDistSq = distSq;
-            best = item;
+            const limit = includeItemRadius ? maxRadius + item.radius : maxRadius;
+            if (limit < 0) continue;
+            const dx = item.x - x;
+            const dy = item.y - y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq > limit * limit) continue;
+
+            if (
+              distSq < bestDistSq ||
+              (distSq === bestDistSq && best !== null && item.id < best.id)
+            ) {
+              bestDistSq = distSq;
+              best = item;
+            }
           }
         }
       }
     }
+
+    const large = this.largeItems;
+    for (let i = 0; i < large.length; i++) {
+      const item = large[i];
+      if (predicate && !predicate(item)) continue;
+
+      const limit = includeItemRadius ? maxRadius + item.radius : maxRadius;
+      if (limit < 0) continue;
+      const dx = item.x - x;
+      const dy = item.y - y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > limit * limit) continue;
+
+      if (
+        distSq < bestDistSq ||
+        (distSq === bestDistSq && best !== null && item.id < best.id)
+      ) {
+        bestDistSq = distSq;
+        best = item;
+      }
+    }
+
     return best;
   }
 }

@@ -217,7 +217,7 @@ export interface PlayerStats {
   luck: number;
   /** Ink drop magnet pickup radius in pixels (px; baseline: 95) */
   pickupRange: number;
-  /** Card draw rate multiplier (1.0 = base 2.5s per draw, 2.0 = 1.25s per draw; baseline: 1.0) */
+  /** Card draw rate multiplier (1.0 = base 2.2s per draw, 2.0 = 1.1s per draw; baseline: 1.0) */
   drawSpeed: number;
   /** Maximum cards held in hand before oldest card burns out (integer; baseline: 8) */
   handLimit: number;
@@ -305,7 +305,7 @@ export type SimEvent =
   | { type: 'player_damaged'; tick: number; amount: number; dodged: boolean; hpAfter: number }
   | { type: 'player_died'; tick: number; night: number }
   | { type: 'weapon_fired'; tick: number; weaponId: WeaponId; x: number; y: number; targetX: number; targetY: number }
-  | { type: 'damage_dealt'; tick: number; enemyId: number; x: number; y: number; amount: number; crit: boolean; element?: ElementType; isSpell?: boolean }
+  | { type: 'damage_dealt'; tick: number; enemyId: number; x: number; y: number; amount: number; crit: boolean; element?: ElementType; isSpell?: boolean; readonly isDot?: boolean }
   | { type: 'enemy_killed'; tick: number; enemyId: number; kind: EnemyId | BossId; x: number; y: number; elite: boolean }
   | { type: 'ink_collected'; tick: number; amount: number; totalInk: number }
   | { type: 'card_drawn'; tick: number; card: Card; handSize: number }
@@ -333,6 +333,8 @@ export interface CardCastContext {
   dashesRecently?: number;
   /** Optional accumulated thunder chain jumps in recent window/cast (e.g. for 雷鸣) */
   thunderChainsContext?: number;
+  /** Optional player missing HP percentage in 0..100 scale (e.g. 50 = half HP lost, matching scoring.ts / CardEngine) */
+  readonly missingHpPct?: number;
 }
 
 export interface CardCombatEventResult {
@@ -342,6 +344,8 @@ export interface CardCombatEventResult {
   wickTriggers: { wickId: string; trigger: WickTrigger }[];
   /** Optional updated wick stack snapshots so top wick bar badges refresh in real time */
   updatedWickStacks?: readonly WickState[];
+  /** Optional ink drop delta produced by combat event hooks (e.g. celadon shatter +25 ink) */
+  readonly inkDelta?: number;
 }
 
 export interface CardEnginePort {
@@ -352,7 +356,7 @@ export interface CardEnginePort {
   getCastCooldownRemaining(): number;
   /** Normalized progress in [0, 1) toward next automatic card draw */
   getDrawProgress(): number;
-  /** Advance timers by dt seconds; drawSpeed is a rate multiplier (1.0 = 1 card per 2.5s) */
+  /** Advance timers by dt seconds; drawSpeed is a rate multiplier (1.0 = 1 card per 2.2s) */
   tick(dt: number, drawSpeed: number, handLimit: number, rng: Rng): {
     drawn?: Card;
     burnedOut?: Card;
