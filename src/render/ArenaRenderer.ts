@@ -3116,6 +3116,17 @@ export class ArenaRenderer {
         break;
       }
 
+      case 'ink_seal_pulse': {
+        // Ink Seal overflow burst: pine-soot dark ink wash + crisp ink-black & lavender-ink ripple (zero red danger cue)
+        g.fillStyle(0x353038, fade * 0.14);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(4.2 * fade + 1.2, PALETTE.inkBlack, fade * 0.88);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.2 * fade + 0.8, 0xb8a6c9, fade * 0.82);
+        g.strokeCircle(sw.x, sw.y, curR * 0.82);
+        break;
+      }
+
       case 'boss_verdict_ring': {
         // Paper Judge Ink Verdict shockwave: bold vermilion danger rim + heavy calligraphic ink ring & radial ticks
         g.fillStyle(DANGER_VERMILION, fade * 0.16);
