@@ -596,9 +596,17 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'rule_changer',
     price: 18,
     inM1: true,
-    shortEffect: '每次冲刺摸 1 张牌',
-    description: '每次施展冲刺时立即额外摸 1 张牌，将走位机动转化为高速过牌引擎。',
+    shortEffect: '冲刺摸牌，冲后+35筹+6倍',
+    description: '每次施展冲刺时立即额外摸 1 张牌；近期冲刺后施放法术再 +35 筹码、+6 倍率，将走位机动转化为过牌与爆发双引擎。',
     flavor: '“穿巷避锋之际，袖里已顺手抽好下一张符。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: { minDashesRecently: 1 },
+        addChips: 35,
+        addMult: 6,
+      },
+    ],
     eventHooks: [
       {
         event: 'on_dash',
@@ -666,15 +674,15 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'conditional',
     price: 16,
-    shortEffect: '影牌+12筹，三条系+5倍暴',
+    shortEffect: '影牌+14筹，三条系+5倍暴',
     description:
-      '每张计分影牌 +12 筹码；含影法术 +10% 暴击率；施放「三条 / 葫芦 / 四条 / 五条」再 +5 倍率与 +12% 暴击率。',
+      '每张计分影牌 +14 筹码；含影法术 +10% 暴击率；施放「三条 / 葫芦 / 四条 / 五条」再 +5 倍率与 +12% 暴击率。',
     flavor: '“戴上素面，无人知晓三张同点之下藏着何等杀意。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardElements: ['shadow'] },
-        addChips: 12,
+        addChips: 14,
       },
       {
         phase: 'on_score',
@@ -720,7 +728,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 26,
     shortEffect: '奇/偶/魇增伤，三条系×1.25',
     description:
-      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +25 筹码，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.25 倍率。',
+      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +40 筹码、+2 倍率，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.25 倍率。',
     flavor: '“专为大妖备下的铁剪，同点聚齐时更是一剪封喉。”',
     scoringRules: [
       {
@@ -731,7 +739,8 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { isBossNight: false, nightParity: 'even' },
-        addChips: 25,
+        addChips: 40,
+        addMult: 2,
       },
       {
         phase: 'on_score',

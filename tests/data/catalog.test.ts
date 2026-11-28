@@ -239,7 +239,8 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
     expect(bossShears.scoringRules?.[1]).toMatchObject({
       condition: { isBossNight: false, nightParity: 'even' },
-      addChips: 25,
+      addChips: 40,
+      addMult: 2,
     });
     expect(bossShears.scoringRules?.[2]).toMatchObject({
       condition: { isBossNight: true },
@@ -313,6 +314,11 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addChips: 35,
     });
     const paperMask = WICKS_BY_ID.wick_paper_mask!;
+    expect(paperMask.scoringRules?.[0]).toMatchObject({
+      phase: 'on_card_scored',
+      condition: { cardElements: ['shadow'] },
+      addChips: 14,
+    });
     expect(paperMask.scoringRules?.[2]).toMatchObject({
       phase: 'on_score',
       condition: {
@@ -320,6 +326,12 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       },
       addMult: 5,
       spellModifier: { critChanceBonus: 0.12 },
+    });
+    expect(WICKS_BY_ID.wick_night_walker?.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { minDashesRecently: 1 },
+      addChips: 35,
+      addMult: 6,
     });
 
     // 燃灰窑保留燃尽叠倍率 + 非成牌每张 +45筹+5倍 + 散牌伴弃>=2 ×2.65（0 泄露给 1 张散牌急躁型）；朱砂炉每烬牌 +5筹
@@ -400,20 +412,20 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(SECTS.shadow.tiers.map((t) => t.handTypeBonus)).toEqual([
       {
         handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-        mulMult: 1.25,
+        mulMult: 1.32,
       },
       {
         handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
-        mulMult: 1.4,
+        mulMult: 1.48,
       },
       {
         handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
         mulMult: 1.5,
       },
     ]);
-    // 校准后 5 霜 ×2.05 / 5 影 ×2.00 与 5 雷 ×2.00 三足鼎立
+    // 校准后 5 霜 ×2.05 / 5 影 ×2.00 与 5 雷 ×2.00 三足鼎立，2/3影平滑补强不抬升 5影终局天花板
     expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
-    expect(SECTS.shadow.tiers[2]!.mulMult).toBe(2.0);
+    expect(SECTS.shadow.tiers.map((t) => t.mulMult)).toEqual([1.24, 1.54, 2.0]);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.35 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
