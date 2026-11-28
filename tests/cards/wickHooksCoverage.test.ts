@@ -2595,4 +2595,262 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       expect(engCrit.getEquippedWicks()[0]!.stacks).toBe(0);
     }
   });
+
+  it('14. on_crit 暴击级联边界：单灯芯双回手钩子独立冷却/配额与卸载清理 + 非有限参数（Infinity冷却/NaN配额/NaN概率）防死锁与防穿防', () => {
+    const forcedRng = makeForcedChanceRng(true);
+    const dualReturnWick: WickDefinition = {
+      id: 'w_dual_crit_return',
+      name: '双影霜回灯',
+      sect: 'shadow',
+      rarity: 'legendary',
+      category: 'rule_changer',
+      price: 36,
+      shortEffect: '暴击回影+回霜',
+      description: '测试用：单灯芯挂两个 on_crit 回手钩子，验证 cdKey 按钩子序号隔离与卸载清理',
+      flavor: '测试',
+      eventHooks: [
+        {
+          event: 'on_crit',
+          effect: 'return_element_card_to_hand',
+          params: { element: 'shadow', chance: 1, spellOnly: true, cooldownSec: 2.5, maxAttemptsPerTick: 1 },
+        },
+        {
+          event: 'on_crit',
+          effect: 'return_element_card_to_hand',
+          params: { element: 'frost', chance: 1, spellOnly: true, cooldownSec: 2.5, maxAttemptsPerTick: 1 },
+        },
+      ],
+    };
+    const infCooldownWick: WickDefinition = {
+      id: 'w_crit_inf_cd',
+      name: '无穷冷却回手灯',
+      sect: 'shadow',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '测试无穷冷却',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [
+        {
+          event: 'on_crit',
+          effect: 'return_element_card_to_hand',
+          params: { element: 'shadow', chance: 1, spellOnly: true, cooldownSec: Number.POSITIVE_INFINITY, maxAttemptsPerTick: 1 },
+        },
+      ],
+    };
+    const nanGateWick: WickDefinition = {
+      id: 'w_crit_nan_gate',
+      name: 'NaN配额回手灯',
+      sect: 'shadow',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '测试NaN配额',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [
+        {
+          event: 'on_crit',
+          effect: 'return_element_card_to_hand',
+          params: { element: 'shadow', chance: 1, spellOnly: true, cooldownSec: 0, maxAttemptsPerTick: Number.NaN },
+        },
+      ],
+    };
+    const nanStackGateWick: WickDefinition = {
+      id: 'w_crit_nan_stack_gate',
+      name: 'NaN叠层限流灯',
+      sect: 'shadow',
+      rarity: 'rare',
+      category: 'scaling',
+      price: 20,
+      shortEffect: '测试NaN叠层限流',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [
+        {
+          event: 'on_crit',
+          effect: 'gain_stack_every_n',
+          params: { every: 2, stacks: 1, spellOnly: true, maxPerTick: Number.NaN },
+        },
+      ],
+    };
+    const nanChanceWick: WickDefinition = {
+      id: 'w_crit_nan_chance',
+      name: 'NaN概率回手灯',
+      sect: 'shadow',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '测试NaN概率',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [
+        {
+          event: 'on_crit',
+          effect: 'return_element_card_to_hand',
+          params: { element: 'shadow', chance: Number.NaN, spellOnly: true, cooldownSec: 0, maxAttemptsPerTick: 1 },
+        },
+      ],
+    };
+    const critCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [dualReturnWick.id]: dualReturnWick,
+      [infCooldownWick.id]: infCooldownWick,
+      [nanGateWick.id]: nanGateWick,
+      [nanStackGateWick.id]: nanStackGateWick,
+      [nanChanceWick.id]: nanChanceWick,
+    };
+
+    const makeElementDeck = (prefix: string): Card[] => [
+      { id: `${prefix}_e1`, element: 'ember', rank: 1, seal: 'none' },
+      { id: `${prefix}_e2`, element: 'ember', rank: 2, seal: 'none' },
+      { id: `${prefix}_s1`, element: 'shadow', rank: 3, seal: 'none' },
+      { id: `${prefix}_s2`, element: 'shadow', rank: 4, seal: 'none' },
+      { id: `${prefix}_s3`, element: 'shadow', rank: 5, seal: 'none' },
+      { id: `${prefix}_s4`, element: 'shadow', rank: 6, seal: 'none' },
+      { id: `${prefix}_f1`, element: 'frost', rank: 7, seal: 'none' },
+      { id: `${prefix}_f2`, element: 'frost', rank: 8, seal: 'none' },
+      { id: `${prefix}_f3`, element: 'frost', rank: 9, seal: 'none' },
+      { id: `${prefix}_f4`, element: 'frost', rank: 10, seal: 'none' },
+    ];
+
+    // 14a. 单灯芯双 on_crit 回手钩子（hIdx=0 影 + hIdx=1 霜）：首暴击双钩子互不饿死各自捞 1 张，同 tick / 冷却内拦截，卸载重装双键清空立即可再触发
+    {
+      const rng = new SeededRng('dual-crit-return-hook-isolation');
+      const eng = createCardEngine({
+        deck: makeElementDeck('dr'),
+        rng,
+        config: { maxHandSize: 8 },
+        wickCatalog: critCatalog,
+      });
+      eng.setEquippedWicks([{ id: dualReturnWick.id, sect: 'shadow', stacks: 0 }]);
+
+      const firstCrit = eng.onCombatEvent(
+        { type: 'damage_dealt', tick: 600, enemyId: 1, x: 0, y: 0, amount: 80, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(firstCrit.returnedCardIds).toHaveLength(2);
+      const returnedElements = eng
+        .getHand()
+        .filter((c) => firstCrit.returnedCardIds.includes(c.id))
+        .map((c) => c.element);
+      expect(returnedElements).toEqual(['shadow', 'frost']);
+
+      // 同 tick 二次暴击 + 冷却未满（仅推进 1.0s < 2.5s）均拦截
+      const sameTickSecond = eng.onCombatEvent(
+        { type: 'damage_dealt', tick: 600, enemyId: 2, x: 0, y: 0, amount: 80, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(sameTickSecond.returnedCardIds).toEqual([]);
+
+      eng.tick(1.0, 0.001, 8, rng);
+      const midCooldown = eng.onCombatEvent(
+        { type: 'damage_dealt', tick: 601, enemyId: 3, x: 0, y: 0, amount: 80, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(midCooldown.returnedCardIds).toEqual([]);
+
+      // 卸载再重装必须清空 #0 与 #1 两个钩子的冷却/配额键，立刻可再次双捞 2 张
+      eng.setEquippedWicks([]);
+      eng.setEquippedWicks([{ id: dualReturnWick.id, sect: 'shadow', stacks: 0 }]);
+      const afterReequip = eng.onCombatEvent(
+        { type: 'damage_dealt', tick: 602, enemyId: 4, x: 0, y: 0, amount: 80, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(afterReequip.returnedCardIds).toHaveLength(2);
+    }
+
+    // 14b. 非有限 on_crit 参数防死锁与防穿防（Infinity 冷却有界可恢复 / NaN 配额闭环 fail-closed=1 / NaN 概率不误触发）
+    {
+      // (i) cooldownSec = Infinity：触发 1 次后受 MAX_HOOK_COOLDOWN_SEC(60s) 有限冷却约束，10s 内拦截，60s 后正常解锁而非永久死锁
+      const rngInfCd = new SeededRng('crit-inf-cd-recover');
+      const engInfCd = createCardEngine({
+        deck: makeElementDeck('ic'),
+        rng: rngInfCd,
+        config: { maxHandSize: 8 },
+        wickCatalog: critCatalog,
+      });
+      engInfCd.setEquippedWicks([{ id: infCooldownWick.id, sect: 'shadow', stacks: 0 }]);
+      const hit1 = engInfCd.onCombatEvent(
+        { type: 'damage_dealt', tick: 610, enemyId: 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(hit1.returnedCardIds).toHaveLength(1);
+      engInfCd.tick(10, 0.0001, 8, rngInfCd);
+      const hitDuringCd = engInfCd.onCombatEvent(
+        { type: 'damage_dealt', tick: 611, enemyId: 2, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(hitDuringCd.returnedCardIds).toEqual([]);
+      engInfCd.tick(55, 0.0001, 8, rngInfCd);
+      const hitAfterRecover = engInfCd.onCombatEvent(
+        { type: 'damage_dealt', tick: 612, enemyId: 3, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(hitAfterRecover.returnedCardIds).toHaveLength(1);
+
+      // (ii) maxAttemptsPerTick = NaN：同 tick 10 连 AOE 暴击必须闭环 fail-closed 压到至多 1 次，绝不放空门禁连捞 4 张
+      const rngNanGate = new SeededRng('crit-nan-attempts-gate');
+      const engNanGate = createCardEngine({
+        deck: makeElementDeck('ng'),
+        rng: rngNanGate,
+        config: { maxHandSize: 8 },
+        wickCatalog: critCatalog,
+      });
+      engNanGate.setEquippedWicks([{ id: nanGateWick.id, sect: 'shadow', stacks: 0 }]);
+      let nanGateReturned = 0;
+      for (let k = 0; k < 10; k++) {
+        const res = engNanGate.onCombatEvent(
+          { type: 'damage_dealt', tick: 620, enemyId: k + 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+          8,
+          forcedRng,
+        );
+        nanGateReturned += res.returnedCardIds.length;
+      }
+      expect(nanGateReturned).toBe(1);
+
+      // (iii) gain_stack_every_n 的 maxPerTick = NaN：同 tick 10 连暴击必须闭环 fail-closed 仅计 1 次（every=2 -> 0 层，绝不刷出 5 层）
+      const rngNanStack = new SeededRng('crit-nan-stack-gate');
+      const engNanStack = createCardEngine({
+        deck: makeElementDeck('ns'),
+        rng: rngNanStack,
+        config: { maxHandSize: 8 },
+        wickCatalog: critCatalog,
+      });
+      engNanStack.setEquippedWicks([{ id: nanStackGateWick.id, sect: 'shadow', stacks: 0 }]);
+      for (let k = 0; k < 10; k++) {
+        engNanStack.onCombatEvent(
+          { type: 'damage_dealt', tick: 621, enemyId: k + 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+          8,
+          forcedRng,
+        );
+      }
+      expect(engNanStack.getEquippedWicks()[0]!.stacks).toBe(0);
+
+      // (iv) chance = NaN：即使在必中桩 RNG 下也必须直接跳过，0 回手 0 触发
+      const rngNanChance = new SeededRng('crit-nan-chance-skip');
+      const engNanChance = createCardEngine({
+        deck: makeElementDeck('nc2'),
+        rng: rngNanChance,
+        config: { maxHandSize: 8 },
+        wickCatalog: critCatalog,
+      });
+      engNanChance.setEquippedWicks([{ id: nanChanceWick.id, sect: 'shadow', stacks: 0 }]);
+      const nanChanceRes = engNanChance.onCombatEvent(
+        { type: 'damage_dealt', tick: 622, enemyId: 1, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+        8,
+        forcedRng,
+      );
+      expect(nanChanceRes.returnedCardIds).toEqual([]);
+      expect(nanChanceRes.wickTriggers).toEqual([]);
+    }
+  });
 });

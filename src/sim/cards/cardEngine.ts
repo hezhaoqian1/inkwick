@@ -63,6 +63,9 @@ export const MAX_HOOK_DRAW_COUNT = 8;
 /** 单次战斗事件内由连锁钩子（on_burn / on_draw）合计允许抽牌的硬上限（防多枚高 count 洪流在单 tick 爆刷数十张） */
 export const MAX_CASCADE_CARDS_PER_EVENT = 16;
 
+/** 事件钩子内置冷却（ICD）硬上限（秒）：防止 Infinity 或异常超长配置导致灯芯整夜永久死锁 */
+export const MAX_HOOK_COOLDOWN_SEC = 60;
+
 /** 独立 CardEngine 内部“近期冲刺”窗口时长（秒，与 CombatSim RECENT_DASH_WINDOW_TICKS = 180 对齐） */
 export const RECENT_DASH_WINDOW_SEC = 3.0;
 
@@ -248,6 +251,47 @@ function toClampedHookDrawCount(value: unknown, fallback = 1): number {
     return 0;
   }
   return Math.min(MAX_HOOK_DRAW_COUNT, Math.max(0, Math.floor(num)));
+}
+
+function toClampedHookCooldownSec(value: unknown): number {
+  if (value === undefined) {
+    return 0;
+  }
+  const num = Number(value);
+  if (Number.isFinite(num)) {
+    return Math.min(MAX_HOOK_COOLDOWN_SEC, Math.max(0, num));
+  }
+  if (num === Number.POSITIVE_INFINITY) {
+    return MAX_HOOK_COOLDOWN_SEC;
+  }
+  if (num === Number.NEGATIVE_INFINITY) {
+    return 0;
+  }
+  // 显式配置了冷却但为 NaN 时采取闭环 fail-closed（1s 有限冷却），既不取消冷却也不永久死锁
+  return 1;
+}
+
+function toClampedHookChance(value: unknown, fallback = 0.35): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, num));
+}
+
+function toClampedHookTickCap(value: unknown): number {
+  if (value === undefined) {
+    return 0;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    // 显式配置了同 tick 限流但为 NaN / ±Infinity 时闭环 fail-closed 压至 1，杜绝 AOE 穿防
+    return 1;
+  }
+  return Math.max(0, Math.floor(num));
 }
 
 function extractWickIdFromHookKey(key: string): string | null {
@@ -606,6 +650,10 @@ export class CardEngine implements CardEnginePort {
     if (Number.isFinite(dt) && dt > 0) {
       if (this.hookCooldowns.size > 0) {
         for (const [key, remaining] of this.hookCooldowns.entries()) {
+          if (!Number.isFinite(remaining)) {
+            this.hookCooldowns.delete(key);
+            continue;
+          }
           const next = remaining - dt;
           if (next <= 1e-6) {
             this.hookCooldowns.delete(key);
@@ -1109,14 +1157,17 @@ export class CardEngine implements CardEnginePort {
               if (spellOnly && event.isSpell !== true) {
                 continue;
               }
-              const cooldownSec = Math.max(0, Number(hook.params?.cooldownSec ?? 0));
-              const cdKey = `on_crit:${wick.id}:${hook.effect}`;
+              const cooldownSec = toClampedHookCooldownSec(hook.params?.cooldownSec);
+              const cdKey =
+                hIdx === 0
+                  ? `on_crit:${wick.id}:${hook.effect}`
+                  : `on_crit:${wick.id}:${hook.effect}#${hIdx}`;
               if (cooldownSec > 0 && (this.hookCooldowns.get(cdKey) ?? 0) > 1e-6) {
                 continue;
               }
               const targetElement = (hook.params?.element as ElementType | undefined) ?? 'shadow';
-              const chance = Number(hook.params?.chance ?? 0.35);
-              if (this.state.hand.length >= effectiveHandLimit) {
+              const chance = toClampedHookChance(hook.params?.chance, 0.35);
+              if (chance <= 0 || this.state.hand.length >= effectiveHandLimit) {
                 continue;
               }
               // N2：优先从弃牌堆捞回匹配元素牌，若弃牌堆无匹配则回退检索抽牌堆
@@ -1137,11 +1188,8 @@ export class CardEngine implements CardEnginePort {
               if (discardMatches.length === 0 && drawMatches.length === 0) {
                 continue;
               }
-              // 同 tick 判定配额：防止单发 AOE 法术暴击 N 怪连掷 N 次骰子
-              const maxAttemptsPerTick = Math.max(
-                0,
-                Math.floor(Number(hook.params?.maxAttemptsPerTick ?? 0)),
-              );
+              // 同 tick 判定配额：防止单发 AOE 法术暴击 N 怪连掷 N 次骰子（显式非有限参数 fail-closed 压至 1）
+              const maxAttemptsPerTick = toClampedHookTickCap(hook.params?.maxAttemptsPerTick);
               if (maxAttemptsPerTick > 0) {
                 const prev = this.hookTickCounts.get(cdKey);
                 const used = prev && prev.tick === safeTick ? prev.count : 0;
@@ -1196,11 +1244,8 @@ export class CardEngine implements CardEnginePort {
                 if (spellOnly && !isSpellDamage) {
                   continue;
                 }
-                // P1：同 tick 计数上限，防止密波 AOE 单发暴击 20+ 怪瞬间吃满成长上限
-                const rawMaxPerTick = Number(hook.params?.maxPerTick ?? 0);
-                const maxPerTick = Number.isFinite(rawMaxPerTick)
-                  ? Math.max(0, Math.floor(rawMaxPerTick))
-                  : 0;
+                // P1：同 tick 计数上限，防止密波 AOE 单发暴击 20+ 怪瞬间吃满成长上限（显式非有限参数 fail-closed 压至 1）
+                const maxPerTick = toClampedHookTickCap(hook.params?.maxPerTick);
                 if (maxPerTick > 0) {
                   const tickKey =
                     hIdx === 0 ? `crit_tick:${wick.id}` : `crit_tick:${wick.id}#${hIdx}`;
