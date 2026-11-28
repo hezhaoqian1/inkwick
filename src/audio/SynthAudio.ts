@@ -47,6 +47,7 @@ export class SynthAudio {
   private lastIncenseAt = -1;
   private lastGongAt = -1;
   private lastBlastAt = -1;
+  private lastBossGongAt = -1;
   private autoPickupStreak = 0;
 
   /**
@@ -95,6 +96,7 @@ export class SynthAudio {
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
+    let sawBossPhase = false;
     let pickupCount = 0;
     let spellCastBreakdown: ScoreBreakdown | null = null;
     const firedWeapons = new Set<WeaponId>();
@@ -126,6 +128,9 @@ export class SynthAudio {
           break;
         case 'spell_cast':
           spellCastBreakdown = ev.breakdown;
+          break;
+        case 'boss_phase_changed':
+          sawBossPhase = true;
           break;
         default:
           break;
@@ -165,6 +170,7 @@ export class SynthAudio {
     if (sawKill) this.playEnemyKill();
     if (pickupCount > 0) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
+    if (sawBossPhase) this.playBossPhaseGong();
     if (sawClear) this.playNightClear();
     if (spellCastBreakdown && !this.externalScoreAudio) {
       this.playSpellCast(spellCastBreakdown);
@@ -185,7 +191,11 @@ export class SynthAudio {
 
       if (sw.kind === 'gong_pulse') {
         sawGong = true;
-      } else if (sw.kind === 'lantern_blast' || sw.kind === 'inkstone_slam') {
+      } else if (
+        sw.kind === 'lantern_blast' ||
+        sw.kind === 'inkstone_slam' ||
+        sw.kind === 'boss_verdict_ring'
+      ) {
         sawBlast = true;
       }
     }
@@ -941,6 +951,66 @@ export class SynthAudio {
     osc.stop(now + 0.26);
   }
 
+  /**
+   * Deep resonant Chinese pentatonic judge's ceremonial gong + low tremor on Boss phase transition.
+   */
+  playBossPhaseGong(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossGongAt < 0.3) return;
+    if (!this.reserveVoice(now, 1.05, true)) return;
+    this.lastBossGongAt = now;
+
+    // 1. Deep pentatonic brass gong fundamentals (D2 + A2 + D3 + metallic overtones F#4 / A4)
+    const partials: readonly { freq: number; endFreq: number; gain: number; type: OscillatorType; dur: number }[] = [
+      { freq: 73.42, endFreq: 66.0, gain: 0.32, type: 'triangle', dur: 1.0 },
+      { freq: 110.0, endFreq: 106.0, gain: 0.22, type: 'sine', dur: 0.92 },
+      { freq: 146.83, endFreq: 144.0, gain: 0.16, type: 'sine', dur: 0.84 },
+      { freq: 369.99, endFreq: 362.0, gain: 0.09, type: 'sine', dur: 0.62 },
+      { freq: 448.0, endFreq: 438.0, gain: 0.06, type: 'sine', dur: 0.54 },
+    ];
+
+    for (let i = 0; i < partials.length; i++) {
+      const pt = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = pt.type;
+      osc.frequency.setValueAtTime(pt.freq, now);
+      osc.frequency.exponentialRampToValueAtTime(pt.endFreq, now + pt.dur);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(pt.gain, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + pt.dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + pt.dur + 0.03);
+    }
+
+    // 2. Mallet impact rumble burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+
+      src.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0, 0.28);
+      src.stop(now + 0.29);
+    }
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -964,6 +1034,7 @@ export class SynthAudio {
     this.lastIncenseAt = -1;
     this.lastGongAt = -1;
     this.lastBlastAt = -1;
+    this.lastBossGongAt = -1;
     this.autoPickupStreak = 0;
   }
 

@@ -400,10 +400,11 @@ export function getEnemySpeedScale(night: number): number {
 }
 
 /**
- * Night duration curve: Night 1 is 45s, scaling up toward 60s in late nights.
+ * Night duration curve: Night 1 is 45s, Night 7 Boss Fight is 60s, scaling up toward 60s in late nights.
  */
 export function getNightDurationSec(night: number): number {
   if (night <= 1) return NIGHT_1_DURATION_SEC;
+  if (night === 7) return 60;
   return Math.min(60, NIGHT_1_DURATION_SEC + Math.floor((night - 1) * 0.8));
 }
 

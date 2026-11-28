@@ -1,0 +1,621 @@
+import type { BossId, EnemyId } from '../contracts';
+import type {
+  ArenaConfig,
+  BossAttackKind,
+  BossStateSnapshot,
+  BossTelemetryLine,
+  EnemyEntity,
+  PlayerState,
+  ShockwaveKind,
+} from './types';
+
+export const PAPER_JUDGE_ID: BossId = 'paper_judge';
+export const PAPER_JUDGE_NAME_ZH = '纸面判官';
+export const PAPER_JUDGE_NIGHT = 7;
+export const PAPER_JUDGE_SPAWN_TICK = 30; // 0.5s at 60Hz
+export const PAPER_JUDGE_SPAWN_Y = 240;
+export const PAPER_JUDGE_MAX_HP = 13500;
+export const PAPER_JUDGE_MAX_PHASES = 2;
+export const PAPER_JUDGE_RADIUS = 56;
+export const PAPER_JUDGE_KNOCKBACK_RESIST = 0.96;
+export const PAPER_JUDGE_BASE_SPEED = 58;
+export const PAPER_JUDGE_CONTACT_DAMAGE = 22;
+export const PAPER_JUDGE_SINGLE_HIT_CAP_FRAC = 0.35;
+export const PAPER_JUDGE_PHASE2_HP_FRAC = 0.5;
+export const PAPER_JUDGE_PHASE_TRANSITION_SEC = 0.8;
+export const PAPER_JUDGE_PHASE_PUSH_RADIUS = 235;
+export const PAPER_JUDGE_KILL_INK_DROPS = 35;
+export const PAPER_JUDGE_VICTORY_BUFFER_SEC = 1.0;
+export const PAPER_JUDGE_MAX_ESCORT_MINIONS = 22;
+
+const PATTERN_ORDER: readonly BossAttackKind[] = [
+  'fan_barrage',
+  'summon_minions',
+  'ink_verdict_ring',
+] as const;
+
+const PHASE1_IDLE_COOLDOWN_SEC = 2.0;
+const PHASE2_COOLDOWN_MULT = 0.75; // 25% faster cadence in Phase 2
+const INITIAL_ATTACK_DELAY_SEC = 1.15;
+const POST_TRANSITION_DELAY_SEC = 0.65;
+
+const FAN_TELEGRAPH_P1_SEC = 0.65;
+const FAN_TELEGRAPH_P2_SEC = 0.6;
+const FAN_COUNT_P1 = 7;
+const FAN_COUNT_P2 = 9;
+const FAN_SPREAD_P1_RAD = 0.19;
+const FAN_SPREAD_P2_RAD = 0.165;
+const FAN_BULLET_SPEED_P1 = 295;
+const FAN_BULLET_SPEED_P2 = 310;
+const FAN_BULLET_DMG_P1 = 18;
+const FAN_BULLET_DMG_P2 = 20;
+const FAN_SECOND_WAVE_DELAY_SEC = 0.24;
+const FAN_AIM_LINE_LEN = 460;
+
+const SUMMON_TELEGRAPH_P1_SEC = 0.6;
+const SUMMON_TELEGRAPH_P2_SEC = 0.55;
+const SUMMON_SEAL_RADIUS = 92;
+
+const VERDICT_TELEGRAPH_P1_SEC = 0.75;
+const VERDICT_TELEGRAPH_P2_SEC = 0.7;
+const VERDICT_RADIUS_P1 = 170;
+const VERDICT_RADIUS_P2 = 205;
+const VERDICT_DAMAGE_P1 = 28;
+const VERDICT_DAMAGE_P2 = 32;
+const VERDICT_P2_RADIAL_COUNT = 6;
+const VERDICT_P2_RADIAL_SPEED = 275;
+const VERDICT_P2_RADIAL_DMG = 18;
+
+const TWO_PI = Math.PI * 2;
+const TIMER_EPS = 1e-6;
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function tickDown(v: number, dt: number): number {
+  const next = v - dt;
+  return next <= TIMER_EPS ? 0 : next;
+}
+
+export interface BossRuntimeState {
+  enemyId: number;
+  bossId: BossId;
+  phaseTransitionTimer: number;
+  attackKind: BossAttackKind;
+  attackTelegraphTotal: number;
+  attackTelegraphProgress: number;
+  lockedAimAngle: number;
+  secondWaveTimer: number;
+  secondWaveAngle: number;
+  secondWaveCount: number;
+  secondWaveSpread: number;
+  secondWaveSpeed: number;
+  secondWaveDamage: number;
+  aimLines: BossTelemetryLine[];
+}
+
+export function createEmptyBossRuntime(): BossRuntimeState {
+  return {
+    enemyId: -1,
+    bossId: PAPER_JUDGE_ID,
+    phaseTransitionTimer: 0,
+    attackKind: 'none',
+    attackTelegraphTotal: 0,
+    attackTelegraphProgress: 0,
+    lockedAimAngle: Math.PI * 0.5,
+    secondWaveTimer: 0,
+    secondWaveAngle: Math.PI * 0.5,
+    secondWaveCount: 0,
+    secondWaveSpread: 0,
+    secondWaveSpeed: 0,
+    secondWaveDamage: 0,
+    aimLines: [],
+  };
+}
+
+export function resetBossRuntime(rt: BossRuntimeState): void {
+  rt.enemyId = -1;
+  rt.bossId = PAPER_JUDGE_ID;
+  rt.phaseTransitionTimer = 0;
+  rt.attackKind = 'none';
+  rt.attackTelegraphTotal = 0;
+  rt.attackTelegraphProgress = 0;
+  rt.lockedAimAngle = Math.PI * 0.5;
+  rt.secondWaveTimer = 0;
+  rt.secondWaveAngle = Math.PI * 0.5;
+  rt.secondWaveCount = 0;
+  rt.secondWaveSpread = 0;
+  rt.secondWaveSpeed = 0;
+  rt.secondWaveDamage = 0;
+  rt.aimLines.length = 0;
+}
+
+export function createPaperJudgeEntity(
+  id: number,
+  arena: ArenaConfig,
+  player: Readonly<PlayerState>,
+  xOverride?: number,
+  yOverride?: number,
+): EnemyEntity {
+  const minX = arena.wallInset + PAPER_JUDGE_RADIUS;
+  const maxX = arena.width - arena.wallInset - PAPER_JUDGE_RADIUS;
+  const minY = arena.wallInset + PAPER_JUDGE_RADIUS;
+  const maxY = arena.height - arena.wallInset - PAPER_JUDGE_RADIUS;
+  const x = clamp(xOverride ?? arena.width * 0.5, minX, maxX);
+  const y = clamp(yOverride ?? PAPER_JUDGE_SPAWN_Y, minY, maxY);
+  const facingAngle = Math.atan2(player.y - y, player.x - x);
+
+  return {
+    id,
+    kind: PAPER_JUDGE_ID,
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    knockVx: 0,
+    knockVy: 0,
+    radius: PAPER_JUDGE_RADIUS,
+    hp: PAPER_JUDGE_MAX_HP,
+    maxHp: PAPER_JUDGE_MAX_HP,
+    speed: PAPER_JUDGE_BASE_SPEED,
+    contactDamage: PAPER_JUDGE_CONTACT_DAMAGE,
+    elite: true,
+    affixes: [],
+    hitFlashTimer: 0,
+    slowTimer: 0,
+    slowFactor: 1.0,
+    frozenTimer: 0,
+    burnTimer: 0,
+    burnDps: 0,
+    burnTickAccum: 0,
+    contagiousBurn: false,
+    wobblePhase: 0,
+    inkMin: PAPER_JUDGE_KILL_INK_DROPS,
+    inkMax: PAPER_JUDGE_KILL_INK_DROPS,
+    attackCooldown: 0,
+    facingAngle,
+    aiState: 'chase',
+    aiTimer: INITIAL_ATTACK_DELAY_SEC,
+    telegraphRadius: 0,
+    chargeDirX: Math.cos(facingAngle),
+    chargeDirY: Math.sin(facingAngle),
+    hasteTimer: 0,
+    isSplitChild: false,
+    reflectHitCount: 0,
+    reflectCooldown: 0,
+    isBoss: true,
+    bossPhase: 1,
+    bossPatternIdx: 0,
+    bossPhaseLockUsed: false,
+    bossAnimTime: 0,
+  };
+}
+
+export interface BossDamageCheckResult {
+  /** Final HP actually removed from the Boss (0 while invulnerable in phase transition). */
+  readonly appliedDamage: number;
+  /** True when this hit triggered the Phase 1 -> Phase 2 lock transition. */
+  readonly triggeredPhase2: boolean;
+}
+
+/**
+ * Enforce anti-phase-skipping rules for Paper Judge:
+ * 1. Invulnerable during phase-transition shockwave (0 damage).
+ * 2. Single hit capped at 35% of maxHp (preserves explosive high-roll thrill without skipping phases).
+ * 3. First hit reaching <= 50% maxHp locks HP at exactly 50% and enters Phase 2 transition.
+ */
+export function resolveBossIncomingDamage(
+  boss: EnemyEntity,
+  rt: BossRuntimeState,
+  proposedDamage: number,
+): BossDamageCheckResult {
+  if (boss.hp <= 0 || !Number.isFinite(proposedDamage) || proposedDamage <= 0) {
+    return { appliedDamage: 0, triggeredPhase2: false };
+  }
+  if (rt.enemyId === boss.id && rt.phaseTransitionTimer > 0) {
+    return { appliedDamage: 0, triggeredPhase2: false };
+  }
+
+  const singleHitCap = Math.max(
+    1,
+    Math.floor(boss.maxHp * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC),
+  );
+  const cappedDamage = Math.min(Math.max(1, Math.round(proposedDamage)), singleHitCap);
+
+  const phase2Floor = Math.ceil(boss.maxHp * PAPER_JUDGE_PHASE2_HP_FRAC);
+  if (!boss.bossPhaseLockUsed && boss.hp - cappedDamage <= phase2Floor) {
+    const applied = Math.max(0, boss.hp - phase2Floor);
+    boss.hp = phase2Floor;
+    boss.bossPhaseLockUsed = true;
+    boss.bossPhase = 2;
+    boss.bossPatternIdx = 0;
+    boss.aiState = 'telegraph';
+    boss.aiTimer = PAPER_JUDGE_PHASE_TRANSITION_SEC;
+    boss.telegraphRadius = 0;
+    boss.frozenTimer = 0;
+    boss.slowTimer = 0;
+    boss.slowFactor = 1.0;
+
+    if (rt.enemyId === boss.id) {
+      rt.phaseTransitionTimer = PAPER_JUDGE_PHASE_TRANSITION_SEC;
+      rt.attackKind = 'phase_transition';
+      rt.attackTelegraphTotal = PAPER_JUDGE_PHASE_TRANSITION_SEC;
+      rt.attackTelegraphProgress = 0;
+      rt.secondWaveTimer = 0;
+      rt.aimLines.length = 0;
+    }
+
+    return { appliedDamage: applied, triggeredPhase2: true };
+  }
+
+  boss.hp = Math.max(0, boss.hp - cappedDamage);
+  return { appliedDamage: cappedDamage, triggeredPhase2: false };
+}
+
+export interface BossStepCallbacks {
+  readonly spawnEnemyBullet: (
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radius: number,
+    damage: number,
+    lifetime: number,
+  ) => void;
+  readonly spawnEscortMinion: (kind: EnemyId, x: number, y: number) => void;
+  readonly getEscortMinionCount: () => number;
+  readonly pushShockwave: (
+    kind: ShockwaveKind,
+    x: number,
+    y: number,
+    radius: number,
+    duration: number,
+  ) => void;
+  readonly damagePlayer: (rawDamage: number) => boolean;
+}
+
+/**
+ * Deterministic 60Hz update step for Paper Judge (Night 7 multi-phase Boss).
+ * Returns desired `(moveVx, moveVy)` velocity and whether player died from a Boss shockwave.
+ */
+export function stepPaperJudgeBoss(
+  boss: EnemyEntity,
+  rt: BossRuntimeState,
+  player: PlayerState,
+  arena: ArenaConfig,
+  effSpeed: number,
+  isFrozen: boolean,
+  dt: number,
+  cb: BossStepCallbacks,
+): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
+  boss.bossAnimTime = (boss.bossAnimTime ?? 0) + dt;
+
+  const toPx = player.x - boss.x;
+  const toPy = player.y - boss.y;
+  const distToPlayer = Math.hypot(toPx, toPy);
+  const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 0;
+  const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 1;
+  const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
+  boss.facingAngle = angleToPlayer;
+
+  const phase = boss.bossPhase ?? 1;
+  const isPhase2 = phase >= 2;
+
+  // 1. Invulnerable Phase 2 Transition Shockwave (0.8s, pushes nearby player safely away)
+  if (rt.phaseTransitionTimer > 0) {
+    rt.phaseTransitionTimer = tickDown(rt.phaseTransitionTimer, dt);
+    rt.attackKind = 'phase_transition';
+    rt.attackTelegraphProgress = clamp(
+      1 - rt.phaseTransitionTimer / PAPER_JUDGE_PHASE_TRANSITION_SEC,
+      0,
+      1,
+    );
+    boss.telegraphRadius = 0;
+    rt.aimLines.length = 0;
+
+    // Push player outward if crowding close during the phase-2 tremor
+    if (distToPlayer < PAPER_JUDGE_PHASE_PUSH_RADIUS) {
+      const pushDirX = distToPlayer > 1e-4 ? toPx / distToPlayer : 0;
+      const pushDirY = distToPlayer > 1e-4 ? toPy / distToPlayer : 1;
+      const pushSpeed = 340;
+      const minX = arena.wallInset + player.radius;
+      const maxX = arena.width - arena.wallInset - player.radius;
+      const minY = arena.wallInset + player.radius;
+      const maxY = arena.height - arena.wallInset - player.radius;
+      player.x = clamp(player.x + pushDirX * pushSpeed * dt, minX, maxX);
+      player.y = clamp(player.y + pushDirY * pushSpeed * dt, minY, maxY);
+    }
+
+    if (rt.phaseTransitionTimer === 0) {
+      boss.aiState = 'chase';
+      boss.aiTimer = POST_TRANSITION_DELAY_SEC;
+      rt.attackKind = 'none';
+      rt.attackTelegraphTotal = 0;
+      rt.attackTelegraphProgress = 0;
+    }
+
+    return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
+
+  // 2. Phase 2 staggered second bullet wave (0.24s after Wave 1)
+  if (rt.secondWaveTimer > 0) {
+    rt.secondWaveTimer = tickDown(rt.secondWaveTimer, dt);
+    if (rt.secondWaveTimer === 0 && rt.secondWaveCount > 0) {
+      fireFanBullets(
+        boss,
+        rt.secondWaveAngle,
+        rt.secondWaveCount,
+        rt.secondWaveSpread,
+        rt.secondWaveSpeed,
+        rt.secondWaveDamage,
+        cb,
+      );
+      rt.secondWaveCount = 0;
+    }
+  }
+
+  if (isFrozen) {
+    return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
+
+  // 3. Telegraphing & Executing active Boss move
+  if (boss.aiState === 'telegraph') {
+    boss.aiTimer = tickDown(boss.aiTimer, dt);
+    const total = Math.max(0.05, rt.attackTelegraphTotal);
+    const progress = clamp(1 - boss.aiTimer / total, 0, 1);
+    rt.attackTelegraphProgress = progress;
+
+    // Gentle drift during telegraph so the Judge keeps solemn presence without unfair lunges
+    const moveVx = dirToPlayerX * effSpeed * 0.16;
+    const moveVy = dirToPlayerY * effSpeed * 0.16;
+
+    if (rt.attackKind === 'fan_barrage') {
+      // Track player during first 60% of windup, then lock aim lines solid for crisp dodging
+      if (progress < 0.6) {
+        rt.lockedAimAngle = angleToPlayer;
+        boss.chargeDirX = dirToPlayerX;
+        boss.chargeDirY = dirToPlayerY;
+      }
+      const fanCount = isPhase2 ? FAN_COUNT_P2 : FAN_COUNT_P1;
+      const spread = isPhase2 ? FAN_SPREAD_P2_RAD : FAN_SPREAD_P1_RAD;
+      rebuildAimLines(rt.aimLines, boss, rt.lockedAimAngle, fanCount, spread, progress);
+
+      if (boss.aiTimer === 0) {
+        const bSpeed = isPhase2 ? FAN_BULLET_SPEED_P2 : FAN_BULLET_SPEED_P1;
+        const bDmg = isPhase2 ? FAN_BULLET_DMG_P2 : FAN_BULLET_DMG_P1;
+        fireFanBullets(boss, rt.lockedAimAngle, fanCount, spread, bSpeed, bDmg, cb);
+
+        if (isPhase2) {
+          // Schedule Wave 2 staggered by +half-step (0.24s later)
+          rt.secondWaveTimer = FAN_SECOND_WAVE_DELAY_SEC;
+          rt.secondWaveAngle = rt.lockedAimAngle + spread * 0.5;
+          rt.secondWaveCount = FAN_COUNT_P2;
+          rt.secondWaveSpread = FAN_SPREAD_P2_RAD;
+          rt.secondWaveSpeed = FAN_BULLET_SPEED_P2;
+          rt.secondWaveDamage = FAN_BULLET_DMG_P2;
+        }
+
+        finishBossMove(boss, rt, isPhase2);
+      }
+      return { moveVx, moveVy, playerDied: false };
+    }
+
+    if (rt.attackKind === 'summon_minions') {
+      boss.telegraphRadius = SUMMON_SEAL_RADIUS;
+      if (boss.aiTimer === 0) {
+        const roster: readonly EnemyId[] = isPhase2
+          ? ['shadow_umbrella', 'talisman_doll', 'paper_kite', 'talisman_doll']
+          : ['talisman_doll', 'paper_kite', 'talisman_doll'];
+        const activeEscorts = cb.getEscortMinionCount();
+        const slotsLeft = Math.max(0, PAPER_JUDGE_MAX_ESCORT_MINIONS - activeEscorts);
+        const toSpawn = Math.min(roster.length, slotsLeft);
+        for (let m = 0; m < toSpawn; m++) {
+          const offsetAngle =
+            angleToPlayer +
+            Math.PI * 0.5 +
+            ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.15;
+          const sx = boss.x + Math.cos(offsetAngle) * (boss.radius + 42);
+          const sy = boss.y + Math.sin(offsetAngle) * (boss.radius + 42);
+          cb.spawnEscortMinion(roster[m], sx, sy);
+        }
+        cb.pushShockwave('gong_pulse', boss.x, boss.y, 130, 0.42);
+        finishBossMove(boss, rt, isPhase2);
+      }
+      return { moveVx, moveVy, playerDied: false };
+    }
+
+    if (rt.attackKind === 'ink_verdict_ring') {
+      const verdictR = isPhase2 ? VERDICT_RADIUS_P2 : VERDICT_RADIUS_P1;
+      boss.telegraphRadius = verdictR;
+      let playerDied = false;
+      if (boss.aiTimer === 0) {
+        cb.pushShockwave('boss_verdict_ring', boss.x, boss.y, verdictR, 0.48);
+        if (distToPlayer <= verdictR + player.radius) {
+          playerDied = cb.damagePlayer(
+            isPhase2 ? VERDICT_DAMAGE_P2 : VERDICT_DAMAGE_P1,
+          );
+        }
+        if (isPhase2 && !playerDied) {
+          // Phase 2 Verdict Ring also unleashes 6 radial vermilion danger bolts
+          const baseRad = angleToPlayer + Math.PI / VERDICT_P2_RADIAL_COUNT;
+          for (let k = 0; k < VERDICT_P2_RADIAL_COUNT; k++) {
+            const a = baseRad + (k / VERDICT_P2_RADIAL_COUNT) * TWO_PI;
+            const cx = Math.cos(a);
+            const cy = Math.sin(a);
+            cb.spawnEnemyBullet(
+              boss.x + cx * (boss.radius + 8),
+              boss.y + cy * (boss.radius + 8),
+              cx * VERDICT_P2_RADIAL_SPEED,
+              cy * VERDICT_P2_RADIAL_SPEED,
+              7.5,
+              VERDICT_P2_RADIAL_DMG,
+              2.6,
+            );
+          }
+        }
+        finishBossMove(boss, rt, isPhase2);
+      }
+      return { moveVx, moveVy, playerDied };
+    }
+
+    // Safety fallback if attackKind was unset
+    finishBossMove(boss, rt, isPhase2);
+    return { moveVx, moveVy, playerDied: false };
+  }
+
+  // 4. Majestic stalking movement between attacks (preferred 250..340px band)
+  let moveVx = 0;
+  let moveVy = 0;
+  if (distToPlayer > 330) {
+    moveVx = dirToPlayerX * effSpeed;
+    moveVy = dirToPlayerY * effSpeed;
+  } else if (distToPlayer < 210) {
+    moveVx = -dirToPlayerX * effSpeed * 0.55;
+    moveVy = -dirToPlayerY * effSpeed * 0.55;
+  } else {
+    // Solemn lateral floating strafe
+    const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.7) >= 0 ? 1 : -1;
+    moveVx = -dirToPlayerY * effSpeed * 0.65 * strafeSign;
+    moveVy = dirToPlayerX * effSpeed * 0.65 * strafeSign;
+  }
+
+  if (boss.aiTimer > 0) {
+    boss.aiTimer = tickDown(boss.aiTimer, dt);
+  }
+  if (boss.aiTimer === 0) {
+    startNextBossMove(boss, rt, angleToPlayer, dirToPlayerX, dirToPlayerY, isPhase2);
+  }
+
+  return { moveVx, moveVy, playerDied: false };
+}
+
+function startNextBossMove(
+  boss: EnemyEntity,
+  rt: BossRuntimeState,
+  angleToPlayer: number,
+  dirX: number,
+  dirY: number,
+  isPhase2: boolean,
+): void {
+  const idx = (boss.bossPatternIdx ?? 0) % PATTERN_ORDER.length;
+  const move = PATTERN_ORDER[idx];
+  boss.bossPatternIdx = (idx + 1) % PATTERN_ORDER.length;
+
+  boss.aiState = 'telegraph';
+  rt.attackKind = move;
+  rt.attackTelegraphProgress = 0;
+  rt.aimLines.length = 0;
+
+  if (move === 'fan_barrage') {
+    const dur = isPhase2 ? FAN_TELEGRAPH_P2_SEC : FAN_TELEGRAPH_P1_SEC;
+    boss.aiTimer = dur;
+    boss.telegraphRadius = 0;
+    boss.chargeDirX = dirX;
+    boss.chargeDirY = dirY;
+    rt.attackTelegraphTotal = dur;
+    rt.lockedAimAngle = angleToPlayer;
+    const fanCount = isPhase2 ? FAN_COUNT_P2 : FAN_COUNT_P1;
+    const spread = isPhase2 ? FAN_SPREAD_P2_RAD : FAN_SPREAD_P1_RAD;
+    rebuildAimLines(rt.aimLines, boss, angleToPlayer, fanCount, spread, 0);
+  } else if (move === 'summon_minions') {
+    const dur = isPhase2 ? SUMMON_TELEGRAPH_P2_SEC : SUMMON_TELEGRAPH_P1_SEC;
+    boss.aiTimer = dur;
+    boss.telegraphRadius = SUMMON_SEAL_RADIUS;
+    rt.attackTelegraphTotal = dur;
+  } else {
+    const dur = isPhase2 ? VERDICT_TELEGRAPH_P2_SEC : VERDICT_TELEGRAPH_P1_SEC;
+    boss.aiTimer = dur;
+    boss.telegraphRadius = isPhase2 ? VERDICT_RADIUS_P2 : VERDICT_RADIUS_P1;
+    rt.attackTelegraphTotal = dur;
+  }
+}
+
+function finishBossMove(
+  boss: EnemyEntity,
+  rt: BossRuntimeState,
+  isPhase2: boolean,
+): void {
+  boss.aiState = 'chase';
+  boss.aiTimer = PHASE1_IDLE_COOLDOWN_SEC * (isPhase2 ? PHASE2_COOLDOWN_MULT : 1.0);
+  boss.telegraphRadius = 0;
+  rt.attackKind = 'none';
+  rt.attackTelegraphTotal = 0;
+  rt.attackTelegraphProgress = 0;
+  rt.aimLines.length = 0;
+}
+
+function rebuildAimLines(
+  out: BossTelemetryLine[],
+  boss: EnemyEntity,
+  centerAngle: number,
+  count: number,
+  spreadRad: number,
+  progress: number,
+): void {
+  out.length = 0;
+  const halfSpan = (count - 1) * 0.5;
+  const startR = boss.radius + 10;
+  const endR = startR + FAN_AIM_LINE_LEN;
+  for (let i = 0; i < count; i++) {
+    const a = centerAngle + (i - halfSpan) * spreadRad;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    out.push({
+      x1: boss.x + cos * startR,
+      y1: boss.y + sin * startR,
+      x2: boss.x + cos * endR,
+      y2: boss.y + sin * endR,
+      progress,
+    });
+  }
+}
+
+function fireFanBullets(
+  boss: EnemyEntity,
+  centerAngle: number,
+  count: number,
+  spreadRad: number,
+  speed: number,
+  damage: number,
+  cb: BossStepCallbacks,
+): void {
+  const halfSpan = (count - 1) * 0.5;
+  const spawnR = boss.radius + 10;
+  for (let i = 0; i < count; i++) {
+    const a = centerAngle + (i - halfSpan) * spreadRad;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    cb.spawnEnemyBullet(
+      boss.x + cos * spawnR,
+      boss.y + sin * spawnR,
+      cos * speed,
+      sin * speed,
+      8,
+      damage,
+      2.8,
+    );
+  }
+}
+
+export function buildBossSnapshot(
+  boss: EnemyEntity | null,
+  rt: BossRuntimeState,
+): BossStateSnapshot | null {
+  if (!boss || boss.hp <= 0 || rt.enemyId !== boss.id) {
+    return null;
+  }
+  return {
+    enemyId: boss.id,
+    bossId: rt.bossId,
+    nameZh: PAPER_JUDGE_NAME_ZH,
+    hp: boss.hp,
+    maxHp: boss.maxHp,
+    phase: boss.bossPhase ?? 1,
+    maxPhases: PAPER_JUDGE_MAX_PHASES,
+    phaseTransitionTimer: rt.phaseTransitionTimer,
+    attackKind: rt.attackKind,
+    attackTelegraphProgress: rt.attackTelegraphProgress,
+    aimLines: rt.aimLines,
+  };
+}
