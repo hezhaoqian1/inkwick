@@ -2550,10 +2550,7 @@ export class CombatSim {
     }
 
     const spec = getNightWaveSpec(this.night);
-    const progress =
-      this.nightDurationSec > 0
-        ? clamp(1 - this.nightTimeRemaining / this.nightDurationSec, 0, 1)
-        : 1;
+    let progress = -1;
 
     // 1. Dedicated Multi-Part Boss (Night 7 Paper Judge) OR Boss-night Vanguard Commanders (Nights 14/20)
     if (spec.bossId) {
@@ -2567,6 +2564,10 @@ export class CombatSim {
       spec.vanguards.length > 0 &&
       this.spawnedVanguardMask !== (1 << spec.vanguards.length) - 1
     ) {
+      progress =
+        this.nightDurationSec > 0
+          ? clamp(1 - this.nightTimeRemaining / this.nightDurationSec, 0, 1)
+          : 1;
       for (let v = 0; v < spec.vanguards.length; v++) {
         const bit = 1 << v;
         if ((this.spawnedVanguardMask & bit) !== 0) continue;
@@ -2590,6 +2591,13 @@ export class CombatSim {
     // 2. Rhythmic wave packs via Wave Director
     this.spawnTimer -= dt;
     if (this.spawnTimer > 0) return;
+
+    if (progress < 0) {
+      progress =
+        this.nightDurationSec > 0
+          ? clamp(1 - this.nightTimeRemaining / this.nightDurationSec, 0, 1)
+          : 1;
+    }
 
     const batch = pickWaveSpawnBatch(spec, progress, this.enemies.length, this.rng);
     if (!batch) {
@@ -2775,12 +2783,14 @@ export class CombatSim {
         hitMap = new Map<number, number>();
         this.orbitalHitMaps.set(orb.id, hitMap);
       }
-      for (const [enemyId, cd] of hitMap) {
-        const nextCd = tickDownTimer(cd, dt);
-        if (nextCd === 0) {
-          hitMap.delete(enemyId);
-        } else {
-          hitMap.set(enemyId, nextCd);
+      if (hitMap.size > 0) {
+        for (const [enemyId, cd] of hitMap) {
+          const nextCd = tickDownTimer(cd, dt);
+          if (nextCd === 0) {
+            hitMap.delete(enemyId);
+          } else {
+            hitMap.set(enemyId, nextCd);
+          }
         }
       }
 
@@ -2797,7 +2807,7 @@ export class CombatSim {
       }
       for (let j = 0; j < candidates.length; j++) {
         const e = candidates[j];
-        if (e.hp <= 0 || hitMap.has(e.id)) continue;
+        if (e.hp <= 0 || (hitMap.size > 0 && hitMap.has(e.id))) continue;
 
         hitMap.set(e.id, ORBITAL_HIT_COOLDOWN_SEC);
         const crit = this.rng.chance(critChance);
@@ -2849,7 +2859,9 @@ export class CombatSim {
           dirY = Math.sin(orb.angle);
         }
 
-        this.bossProjectileIds.delete(proj.id);
+        if (this.bossProjectileIds.size > 0) {
+          this.bossProjectileIds.delete(proj.id);
+        }
         proj.owner = 'player';
         proj.weaponId = 'paper_umbrella';
         proj.reflected = true;
@@ -3791,27 +3803,20 @@ export class CombatSim {
       if (e.attackCooldown > 0) e.attackCooldown = tickDownTimer(e.attackCooldown, dt);
       if (e.hasteTimer > 0) e.hasteTimer = tickDownTimer(e.hasteTimer, dt);
       if (e.reflectCooldown > 0) e.reflectCooldown = tickDownTimer(e.reflectCooldown, dt);
-      if (e.barrageCooldown !== undefined && e.barrageCooldown > 0) {
+      if (e.barrageCooldown && e.barrageCooldown > 0) {
         e.barrageCooldown = tickDownTimer(e.barrageCooldown, dt);
       }
 
-      const toPx = p.x - e.x;
-      const toPy = p.y - e.y;
-      const distToPlayer = Math.hypot(toPx, toPy);
-      const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 1;
-      const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 0;
-      const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
-
       const isFrozen = e.frozenTimer > 0;
-      const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
-      const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
-      const effSpeed = e.speed * slowFactor * hasteFactor;
       const isActiveBoss = e.isBoss === true && e.id === activeBossId;
 
       let moveVx = 0;
       let moveVy = 0;
 
       if (isActiveBoss) {
+        const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
+        const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
+        const effSpeed = e.speed * slowFactor * hasteFactor;
         const bossStep = stepPaperJudgeBoss(
           e,
           this.bossRuntime,
@@ -3828,6 +3833,15 @@ export class CombatSim {
         moveVx = bossStep.moveVx;
         moveVy = bossStep.moveVy;
       } else if (!isFrozen) {
+        const toPx = p.x - e.x;
+        const toPy = p.y - e.y;
+        const distToPlayer = Math.hypot(toPx, toPy);
+        const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 1;
+        const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 0;
+        const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
+        const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
+        const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
+        const effSpeed = e.speed * slowFactor * hasteFactor;
         // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
         if (
           e.isVanguard &&
@@ -4201,20 +4215,27 @@ export class CombatSim {
         }
       }
 
-      const sepStrength = e.isBoss
-        ? 15
-        : isFrozen
-          ? 45
-          : e.kind === 'crow_flock' && e.aiState === 'charge'
-            ? 55
-            : 135;
-      e.vx = moveVx + sepX * sepStrength + e.knockVx;
-      e.vy = moveVy + sepY * sepStrength + e.knockVy;
+      if (sepX !== 0 || sepY !== 0) {
+        const sepStrength = e.isBoss
+          ? 15
+          : isFrozen
+            ? 45
+            : e.kind === 'crow_flock' && e.aiState === 'charge'
+              ? 55
+              : 135;
+        e.vx = moveVx + sepX * sepStrength + e.knockVx;
+        e.vy = moveVy + sepY * sepStrength + e.knockVy;
+      } else {
+        e.vx = moveVx + e.knockVx;
+        e.vy = moveVy + e.knockVy;
+      }
 
-      e.knockVx *= KNOCKBACK_DECAY;
-      e.knockVy *= KNOCKBACK_DECAY;
-      if (Math.abs(e.knockVx) < 1) e.knockVx = 0;
-      if (Math.abs(e.knockVy) < 1) e.knockVy = 0;
+      if (e.knockVx !== 0 || e.knockVy !== 0) {
+        e.knockVx *= KNOCKBACK_DECAY;
+        e.knockVy *= KNOCKBACK_DECAY;
+        if (Math.abs(e.knockVx) < 1) e.knockVx = 0;
+        if (Math.abs(e.knockVy) < 1) e.knockVy = 0;
+      }
 
       e.x = clamp(e.x + e.vx * dt, minWall + e.radius, maxWallX - e.radius);
       e.y = clamp(e.y + e.vy * dt, minWall + e.radius, maxWallY - e.radius);

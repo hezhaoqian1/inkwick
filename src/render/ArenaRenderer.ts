@@ -2755,6 +2755,7 @@ export class ArenaRenderer {
   private syncOrbitals(orbitals: readonly OrbitalEntity[]): void {
     if (orbitals.length === 0 && this.orbitalSprites.size === 0) return;
     this.seenOrbitalIds.clear();
+    const orbSpin = this.renderTime * 10.5;
 
     for (let i = 0; i < orbitals.length; i++) {
       const orb = orbitals[i];
@@ -2777,7 +2778,7 @@ export class ArenaRenderer {
       sprite
         .setPosition(orb.x, orb.y)
         .setScale(scale)
-        .setRotation(this.renderTime * 10.5 + orb.angle);
+        .setRotation(orbSpin + orb.angle);
     }
 
     for (const [id, sprite] of this.orbitalSprites) {
@@ -2813,6 +2814,8 @@ export class ArenaRenderer {
   private syncProjectiles(projectiles: readonly ProjectileEntity[]): void {
     if (projectiles.length === 0 && this.projectileSprites.size === 0) return;
     this.seenProjectileIds.clear();
+    const spinRot = this.renderTime * 8;
+    const flameTime = this.renderTime * 18;
 
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
@@ -2838,13 +2841,13 @@ export class ArenaRenderer {
       let rotation: number;
       if (proj.owner === 'enemy') {
         scale = Math.max(0.82, proj.radius / 8.5);
-        rotation = this.renderTime * 8 + proj.id;
+        rotation = spinRot + proj.id;
       } else if (proj.weaponId === 'abacus_bead') {
         scale = 0.95;
-        rotation = this.renderTime * 8 + proj.id;
+        rotation = spinRot + proj.id;
       } else {
         if (proj.weaponId === 'lantern_flame') {
-          scale = 1.02 + Math.sin(this.renderTime * 18 + proj.id) * 0.08;
+          scale = 1.02 + Math.sin(flameTime + proj.id) * 0.08;
         }
         rotation = Math.atan2(proj.vy, proj.vx);
       }

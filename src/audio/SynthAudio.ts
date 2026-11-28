@@ -101,9 +101,11 @@ export class SynthAudio {
     let sawHurt = false;
     let sawClear = false;
     let sawBossPhase = false;
-    let pickupCount = 0;
+    let sawPickup = false;
     let spellCastBreakdown: ScoreBreakdown | null = null;
-    this.firedWeapons.clear();
+    if (this.firedWeapons.size > 0) {
+      this.firedWeapons.clear();
+    }
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -123,7 +125,7 @@ export class SynthAudio {
           sawDash = true;
           break;
         case 'ink_collected':
-          pickupCount += 1;
+          sawPickup = true;
           break;
         case 'player_damaged':
           if (!ev.dodged) sawHurt = true;
@@ -143,37 +145,40 @@ export class SynthAudio {
     }
 
     if (sawDash) this.playDash();
-    for (const wId of this.firedWeapons) {
-      switch (wId) {
-        case 'brush_edge':
-          this.playBrushSlash();
-          break;
-        case 'talisman_dart':
-          this.playTalismanDart();
-          break;
-        case 'lantern_flame':
-          this.playLanternFlame();
-          break;
-        case 'ink_bolt':
-          this.playInkBolt();
-          break;
-        case 'bronze_bell':
-          this.playBronzeBell();
-          break;
-        case 'paper_umbrella':
-          this.playUmbrellaParry();
-          break;
-        case 'abacus_bead':
-          this.playAbacusBead();
-          break;
-        case 'incense_burner':
-          this.playIncenseDrop();
-          break;
+    if (this.firedWeapons.size > 0) {
+      for (const wId of this.firedWeapons) {
+        switch (wId) {
+          case 'brush_edge':
+            this.playBrushSlash();
+            break;
+          case 'talisman_dart':
+            this.playTalismanDart();
+            break;
+          case 'lantern_flame':
+            this.playLanternFlame();
+            break;
+          case 'ink_bolt':
+            this.playInkBolt();
+            break;
+          case 'bronze_bell':
+            this.playBronzeBell();
+            break;
+          case 'paper_umbrella':
+            this.playUmbrellaParry();
+            break;
+          case 'abacus_bead':
+            this.playAbacusBead();
+            break;
+          case 'incense_burner':
+            this.playIncenseDrop();
+            break;
+        }
       }
+      this.firedWeapons.clear();
     }
     if (sawHit) this.playHit(sawCrit);
     if (sawKill) this.playEnemyKill();
-    if (pickupCount > 0) this.playInkPickup();
+    if (sawPickup) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (sawBossPhase) this.playBossPhaseGong();
     if (sawClear) this.playNightClear();
@@ -184,7 +189,12 @@ export class SynthAudio {
 
   /** Trigger enemy mechanism cues (watchman gong, heavy blasts) once per newly spawned shockwave. */
   handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
-    if (shockwaves.length === 0 && this.seenShockwaveIds.size === 0) return;
+    if (shockwaves.length === 0) {
+      if (this.seenShockwaveIds.size > 0) {
+        this.seenShockwaveIds.clear();
+      }
+      return;
+    }
     this.activeShockwaveIds.clear();
     let sawGong = false;
     let sawBlast = false;
