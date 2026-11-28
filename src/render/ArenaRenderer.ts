@@ -318,8 +318,11 @@ export class ArenaRenderer {
   private readonly splatPool: SplatParticle[] = [];
   private activeSplatCount = 0;
   private readonly afterimagePool: DashAfterimage[] = [];
+  private activeAfterimageCount = 0;
   private readonly floorStains: FloorStain[] = [];
+  private activeFloorStainCount = 0;
   private readonly floatingNumbers: FloatingNumber[] = [];
+  private activeFloatingCount = 0;
   private floorStainCursor = 0;
 
   // Hoisted scratch buffers for calligraphic slash ribbon tessellation (zero per-frame allocs)
@@ -804,6 +807,7 @@ export class ArenaRenderer {
         fn.life = 0;
         fn.text.setVisible(false);
       }
+      this.activeFloatingCount = 0;
       this.suppressedDotTotals.clear();
     }
   }
@@ -954,6 +958,7 @@ export class ArenaRenderer {
       a.life = 0;
       a.sprite.setVisible(false);
     }
+    this.activeAfterimageCount = 0;
 
     for (let i = 0; i < this.floorStains.length; i++) {
       const f = this.floorStains[i];
@@ -961,6 +966,7 @@ export class ArenaRenderer {
       f.life = 0;
       f.sprite.setVisible(false);
     }
+    this.activeFloorStainCount = 0;
     this.floorStainCursor = 0;
 
     for (let i = 0; i < this.floatingNumbers.length; i++) {
@@ -976,6 +982,7 @@ export class ArenaRenderer {
       fn.life = 0;
       fn.text.setVisible(false);
     }
+    this.activeFloatingCount = 0;
     this.suppressedDotTotals.clear();
 
     this.castCalloutTimer = 0;
@@ -1649,7 +1656,10 @@ export class ArenaRenderer {
   private spawnFloorStain(x: number, y: number, scaleMult: number): void {
     const slot = this.floorStains[this.floorStainCursor];
     this.floorStainCursor = (this.floorStainCursor + 1) % this.floorStains.length;
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeFloorStainCount += 1;
+    }
     slot.maxLife = 6.5;
     slot.life = slot.maxLife;
     slot.startScale = 0.48 * scaleMult;
@@ -1713,6 +1723,7 @@ export class ArenaRenderer {
       const slot = this.afterimagePool[i];
       if (!slot.active) {
         slot.active = true;
+        this.activeAfterimageCount += 1;
         slot.maxLife = 0.24;
         slot.life = slot.maxLife;
         slot.sprite
@@ -1819,49 +1830,51 @@ export class ArenaRenderer {
     }
 
     // 2. Check for an active mergeable (non-major) floating number on the same target within 0.35s & 1.6s chain cap
-    for (let i = 0; i < this.floatingNumbers.length; i++) {
-      const fn = this.floatingNumbers[i];
-      if (
-        fn.active &&
-        !fn.isMajor &&
-        fn.enemyId === enemyId &&
-        fn.mergeAge <= DAMAGE_MERGE_WINDOW_SEC &&
-        fn.chainAge <= DAMAGE_MERGE_MAX_CHAIN_SEC
-      ) {
-        const pending = this.consumeSuppressedDot(enemyId);
-        fn.accumulatedAmount += amount + pending;
-        fn.mergeAge = 0;
-        fn.life = fn.maxLife;
-        fn.popTimer = DAMAGE_MERGE_POP_SEC;
-        fn.vy = -22;
-        fn.x += (ex - fn.x) * 0.25;
-        fn.y = clamp(fn.y, anchorY - 22, anchorY + 4);
-        if (!isTinyDot && !isBurnDot && fn.baseAlpha < 1) {
-          fn.baseAlpha = 1;
-          fn.baseScale = 0.94;
-          fn.maxLife = 0.56;
-          fn.life = 0.56;
-          this.applyFloatingTextStyleAndLabel(
-            fn,
-            `${fn.accumulatedAmount}`,
-            numColor,
-            numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
-            3,
-          );
-        } else {
-          this.applyFloatingTextStyleAndLabel(
-            fn,
-            `${fn.accumulatedAmount}`,
-            fn.lastColor,
-            fn.lastStroke,
-            fn.lastStrokeThickness,
-          );
+    if (this.activeFloatingCount > 0) {
+      for (let i = 0; i < this.floatingNumbers.length; i++) {
+        const fn = this.floatingNumbers[i];
+        if (
+          fn.active &&
+          !fn.isMajor &&
+          fn.enemyId === enemyId &&
+          fn.mergeAge <= DAMAGE_MERGE_WINDOW_SEC &&
+          fn.chainAge <= DAMAGE_MERGE_MAX_CHAIN_SEC
+        ) {
+          const pending = this.consumeSuppressedDot(enemyId);
+          fn.accumulatedAmount += amount + pending;
+          fn.mergeAge = 0;
+          fn.life = fn.maxLife;
+          fn.popTimer = DAMAGE_MERGE_POP_SEC;
+          fn.vy = -22;
+          fn.x += (ex - fn.x) * 0.25;
+          fn.y = clamp(fn.y, anchorY - 22, anchorY + 4);
+          if (!isTinyDot && !isBurnDot && fn.baseAlpha < 1) {
+            fn.baseAlpha = 1;
+            fn.baseScale = 0.94;
+            fn.maxLife = 0.56;
+            fn.life = 0.56;
+            this.applyFloatingTextStyleAndLabel(
+              fn,
+              `${fn.accumulatedAmount}`,
+              numColor,
+              numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
+              3,
+            );
+          } else {
+            this.applyFloatingTextStyleAndLabel(
+              fn,
+              `${fn.accumulatedAmount}`,
+              fn.lastColor,
+              fn.lastStroke,
+              fn.lastStrokeThickness,
+            );
+          }
+          fn.text
+            .setPosition(fn.x, fn.y)
+            .setScale(fn.baseScale * 1.16)
+            .setAlpha(fn.baseAlpha);
+          return;
         }
-        fn.text
-          .setPosition(fn.x, fn.y)
-          .setScale(fn.baseScale * 1.16)
-          .setAlpha(fn.baseAlpha);
-        return;
       }
     }
 
@@ -1950,42 +1963,42 @@ export class ArenaRenderer {
     const incomingIsMajor = meta?.isMajor ?? true;
     const incomingEnemyId = meta?.enemyId ?? -1;
 
+    // Single pass: prefer first inactive slot; if pool is full and incoming is major, track eviction candidates
     let fn: FloatingNumber | null = null;
+    let bestNonMajor: FloatingNumber | null = null;
+    let bestAny: FloatingNumber | null = null;
+    const trackEviction = incomingIsMajor;
+    const trackAny = trackEviction && incomingEnemyId === -1;
+
     for (let i = 0; i < this.floatingNumbers.length; i++) {
-      if (!this.floatingNumbers[i].active) {
-        fn = this.floatingNumbers[i];
+      const candidate = this.floatingNumbers[i];
+      if (!candidate.active) {
+        fn = candidate;
         break;
       }
-    }
-
-    if (!fn && incomingIsMajor) {
-      let bestNonMajor: FloatingNumber | null = null;
-      for (let i = 0; i < this.floatingNumbers.length; i++) {
-        const candidate = this.floatingNumbers[i];
+      if (trackEviction) {
         if (
           !candidate.isMajor &&
           (!bestNonMajor || candidate.life < bestNonMajor.life)
         ) {
           bestNonMajor = candidate;
         }
-      }
-      fn = bestNonMajor;
-
-      if (!fn && incomingEnemyId === -1) {
-        let bestAny: FloatingNumber | null = null;
-        for (let i = 0; i < this.floatingNumbers.length; i++) {
-          const candidate = this.floatingNumbers[i];
-          if (!bestAny || candidate.life < bestAny.life) {
-            bestAny = candidate;
-          }
+        if (trackAny && (!bestAny || candidate.life < bestAny.life)) {
+          bestAny = candidate;
         }
-        fn = bestAny;
       }
+    }
+
+    if (!fn && trackEviction) {
+      fn = bestNonMajor ?? bestAny;
     }
 
     if (!fn) return;
 
-    fn.active = true;
+    if (!fn.active) {
+      fn.active = true;
+      this.activeFloatingCount += 1;
+    }
     fn.enemyId = incomingEnemyId;
     fn.accumulatedAmount = meta?.amount ?? 0;
     fn.mergeAge = 0;
@@ -3769,72 +3782,81 @@ export class ArenaRenderer {
       }
     }
 
-    // Ink-black dash afterimages
-    for (let i = 0; i < this.afterimagePool.length; i++) {
-      const a = this.afterimagePool[i];
-      if (!a.active) continue;
-      a.life -= dt;
-      if (a.life <= 0) {
-        a.active = false;
-        a.sprite.setVisible(false);
-        continue;
+    // Ink-black dash afterimages (fast-skip when 0 active)
+    if (this.activeAfterimageCount > 0) {
+      for (let i = 0; i < this.afterimagePool.length; i++) {
+        const a = this.afterimagePool[i];
+        if (!a.active) continue;
+        a.life -= dt;
+        if (a.life <= 0) {
+          a.active = false;
+          this.activeAfterimageCount = Math.max(0, this.activeAfterimageCount - 1);
+          a.sprite.setVisible(false);
+          continue;
+        }
+        const ratio = a.life / a.maxLife;
+        a.sprite.setAlpha(ratio * 0.48).setScale(0.86 + ratio * 0.12);
       }
-      const ratio = a.life / a.maxLife;
-      a.sprite.setAlpha(ratio * 0.48).setScale(0.86 + ratio * 0.12);
     }
 
-    // Expanding & soaking sumi-e death ink stains
-    for (let i = 0; i < this.floorStains.length; i++) {
-      const f = this.floorStains[i];
-      if (!f.active) continue;
-      f.life -= dt;
-      if (f.life <= 0) {
-        f.active = false;
-        f.sprite.setVisible(false);
-        continue;
+    // Expanding & soaking sumi-e death ink stains (fast-skip when 0 active)
+    if (this.activeFloorStainCount > 0) {
+      for (let i = 0; i < this.floorStains.length; i++) {
+        const f = this.floorStains[i];
+        if (!f.active) continue;
+        f.life -= dt;
+        if (f.life <= 0) {
+          f.active = false;
+          this.activeFloorStainCount = Math.max(0, this.activeFloorStainCount - 1);
+          f.sprite.setVisible(false);
+          continue;
+        }
+        const t = 1 - f.life / f.maxLife;
+        const soakProgress = clamp(t / 0.16, 0, 1);
+        const soakEase = 1 - (1 - soakProgress) * (1 - soakProgress);
+        const scale = f.startScale + (f.endScale - f.startScale) * soakEase;
+        const alpha = f.baseAlpha * Math.pow(1 - t, 1.35);
+        f.sprite.setScale(scale).setAlpha(alpha);
       }
-      const t = 1 - f.life / f.maxLife;
-      const soakProgress = clamp(t / 0.16, 0, 1);
-      const soakEase = 1 - (1 - soakProgress) * (1 - soakProgress);
-      const scale = f.startScale + (f.endScale - f.startScale) * soakEase;
-      const alpha = f.baseAlpha * Math.pow(1 - t, 1.35);
-      f.sprite.setScale(scale).setAlpha(alpha);
     }
 
-    // Floating damage numbers
-    const floatVyDamp = Math.exp(-3.5 * dt);
-    for (let i = 0; i < this.floatingNumbers.length; i++) {
-      const fn = this.floatingNumbers[i];
-      if (!fn.active) continue;
-      fn.life -= dt;
-      fn.mergeAge += dt;
-      fn.chainAge += dt;
-      if (fn.popTimer > 0) {
-        fn.popTimer = Math.max(0, fn.popTimer - dt);
-      }
-      if (fn.life <= 0) {
-        fn.active = false;
-        fn.enemyId = -1;
-        fn.chainAge = 0;
-        fn.text.setVisible(false);
-        continue;
-      }
-      const t = 1 - fn.life / fn.maxLife;
-      fn.x += fn.vx * dt;
-      fn.y += fn.vy * dt;
-      fn.vy *= floatVyDamp;
+    // Floating damage numbers (fast-skip when 0 active)
+    if (this.activeFloatingCount > 0) {
+      const floatVyDamp = Math.exp(-3.5 * dt);
+      for (let i = 0; i < this.floatingNumbers.length; i++) {
+        const fn = this.floatingNumbers[i];
+        if (!fn.active) continue;
+        fn.life -= dt;
+        fn.mergeAge += dt;
+        fn.chainAge += dt;
+        if (fn.popTimer > 0) {
+          fn.popTimer = Math.max(0, fn.popTimer - dt);
+        }
+        if (fn.life <= 0) {
+          fn.active = false;
+          this.activeFloatingCount = Math.max(0, this.activeFloatingCount - 1);
+          fn.enemyId = -1;
+          fn.chainAge = 0;
+          fn.text.setVisible(false);
+          continue;
+        }
+        const t = 1 - fn.life / fn.maxLife;
+        fn.x += fn.vx * dt;
+        fn.y += fn.vy * dt;
+        fn.vy *= floatVyDamp;
 
-      const scalePunch =
-        fn.isCrit && t < 0.2
-          ? fn.baseScale * (1.35 - t * 1.75)
-          : fn.popTimer > 0
-            ? fn.baseScale * (1 + 0.16 * (fn.popTimer / DAMAGE_MERGE_POP_SEC))
-            : fn.baseScale;
-      const alpha = fn.baseAlpha * (t > 0.55 ? 1 - (t - 0.55) / 0.45 : 1);
-      fn.text
-        .setPosition(fn.x, fn.y)
-        .setScale(scalePunch)
-        .setAlpha(alpha);
+        const scalePunch =
+          fn.isCrit && t < 0.2
+            ? fn.baseScale * (1.35 - t * 1.75)
+            : fn.popTimer > 0
+              ? fn.baseScale * (1 + 0.16 * (fn.popTimer / DAMAGE_MERGE_POP_SEC))
+              : fn.baseScale;
+        const alpha = fn.baseAlpha * (t > 0.55 ? 1 - (t - 0.55) / 0.45 : 1);
+        fn.text
+          .setPosition(fn.x, fn.y)
+          .setScale(scalePunch)
+          .setAlpha(alpha);
+      }
     }
 
     // Vermilion contact-damage pulse ring around player

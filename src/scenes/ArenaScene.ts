@@ -903,7 +903,11 @@ export class ArenaScene extends Phaser.Scene {
     if (hasActiveBoss) {
       this.syncBossHudTopY(canvasRect, wickRect);
     }
-    this.syncHandThreatOcclusion(snap, inActiveCombat, canvasRect, dockRect);
+    if (inActiveCombat) {
+      this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
+    } else if (this.handThreatOccluded) {
+      this.resetHandDockOcclusion();
+    }
   }
 
   private resolveHandDockEl(): HTMLElement | null {
@@ -963,25 +967,19 @@ export class ArenaScene extends Phaser.Scene {
    */
   private syncHandThreatOcclusion(
     snap: ReturnType<CombatSim['getSnapshot']>,
-    inActiveCombat: boolean,
     measuredCanvasRect?: DOMRect | null,
     measuredDockRect?: DOMRect | null,
   ): void {
-    if (!inActiveCombat || this.combatOverlay === null) {
-      if (this.handThreatOccluded) {
-        this.resetHandDockOcclusion();
-      }
-      return;
-    }
+    if (this.combatOverlay === null) return;
 
     const cam = this.cameras?.main;
-    if (!cam) return;
+    if (!cam || cam.zoom <= 0) return;
 
     const viewW = cam.width;
     const viewH = cam.height;
     const scrollX = cam.scrollX;
     const scrollY = cam.scrollY;
-    const zoom = cam.zoom;
+    const invZoom = 1 / cam.zoom;
 
     const canvasRect =
       measuredCanvasRect !== undefined
@@ -1021,20 +1019,26 @@ export class ArenaScene extends Phaser.Scene {
       dockBottomY = viewH + 16;
     }
 
+    // Transform dock AABB into world space ONCE so entity checks need zero per-entity scroll/zoom math
+    const worldLeft = dockLeftX * invZoom + scrollX - HAND_DOCK_THREAT_PAD_PX;
+    const worldRight = dockRightX * invZoom + scrollX + HAND_DOCK_THREAT_PAD_PX;
+    const worldTop = dockTopY * invZoom + scrollY - HAND_DOCK_THREAT_PAD_PX;
+    const worldBottom = dockBottomY * invZoom + scrollY + HAND_DOCK_THREAT_PAD_PX;
+
     let occluded = false;
 
     const enemies = snap.enemies;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
-      const pad = (e.radius + HAND_DOCK_THREAT_PAD_PX) * zoom;
-      const sy = (e.y - scrollY) * zoom;
-      if (sy + pad >= dockTopY && sy - pad <= dockBottomY) {
-        const sx = (e.x - scrollX) * zoom;
-        if (sx + pad >= dockLeftX && sx - pad <= dockRightX) {
-          occluded = true;
-          break;
-        }
+      if (
+        e.y + e.radius >= worldTop &&
+        e.y - e.radius <= worldBottom &&
+        e.x + e.radius >= worldLeft &&
+        e.x - e.radius <= worldRight
+      ) {
+        occluded = true;
+        break;
       }
     }
 
@@ -1043,14 +1047,14 @@ export class ArenaScene extends Phaser.Scene {
       for (let i = 0; i < projectiles.length; i++) {
         const pr = projectiles[i];
         if (pr.owner !== 'enemy') continue;
-        const pad = (pr.radius + HAND_DOCK_THREAT_PAD_PX) * zoom;
-        const sy = (pr.y - scrollY) * zoom;
-        if (sy + pad >= dockTopY && sy - pad <= dockBottomY) {
-          const sx = (pr.x - scrollX) * zoom;
-          if (sx + pad >= dockLeftX && sx - pad <= dockRightX) {
-            occluded = true;
-            break;
-          }
+        if (
+          pr.y + pr.radius >= worldTop &&
+          pr.y - pr.radius <= worldBottom &&
+          pr.x + pr.radius >= worldLeft &&
+          pr.x - pr.radius <= worldRight
+        ) {
+          occluded = true;
+          break;
         }
       }
     }
@@ -1062,7 +1066,9 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   /** Project player's world coordinates (p.x, p.y) via cameras.main to viewport pixels for ScoreAnimationUI. */
-  private getPlayerScreenPoint(): { x: number; y: number } | undefined {
+  private getPlayerScreenPoint(
+    playerPos?: { readonly x: number; readonly y: number },
+  ): { x: number; y: number } | undefined {
     const cam = this.cameras?.main;
     const canvas = this.game?.canvas;
     if (!cam || !canvas) return undefined;
@@ -1070,7 +1076,7 @@ export class ArenaScene extends Phaser.Scene {
     if (rect.width <= 0 || rect.height <= 0 || cam.width <= 0 || cam.height <= 0) {
       return undefined;
     }
-    const p = this.sim.getSnapshot().player;
+    const p = playerPos ?? this.sim.getSnapshot().player;
     const gameX = (p.x - cam.scrollX) * cam.zoom;
     const gameY = (p.y - cam.scrollY) * cam.zoom;
     return {
@@ -2283,7 +2289,7 @@ export class ArenaScene extends Phaser.Scene {
             }
           }
           if (this.combatOverlay) {
-            const playerPt = this.getPlayerScreenPoint();
+            const playerPt = this.getPlayerScreenPoint(snap.player);
             this.combatOverlay.playScoreBreakdown(b, {
               anchor: playerPt,
               floatingAnchor: playerPt,

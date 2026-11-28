@@ -1151,8 +1151,10 @@ export class CombatSim {
 
   getFrozenTargetCount(): number {
     let count = 0;
-    for (let i = 0; i < this.enemies.length; i++) {
-      if (this.enemies[i].hp > 0 && this.enemies[i].frozenTimer > 0) {
+    const list = this.enemies;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.frozenTimer > 0 && e.hp > 0) {
         count += 1;
       }
     }
@@ -2024,7 +2026,8 @@ export class CombatSim {
     }
 
     // 2. Resilient elite affix reduces non-critical incoming damage by 25%
-    const isResilient = enemy.affixes.includes('resilient');
+    const hasAffixes = enemy.affixes.length > 0;
+    const isResilient = hasAffixes && enemy.affixes.includes('resilient');
     if (!opts.crit && isResilient) {
       dmg *= 0.75;
     }
@@ -2038,12 +2041,11 @@ export class CombatSim {
       }
       amount = bossRes.appliedDamage;
       triggeredBossPhase2 = bossRes.triggeredPhase2;
-      enemy.hitFlashTimer = 0.11;
     } else {
       amount = Math.max(1, Math.round(dmg));
       enemy.hp -= amount;
-      enemy.hitFlashTimer = 0.11;
     }
+    enemy.hitFlashTimer = 0.11;
 
     if (opts.knockback > 0) {
       const resist = enemy.isBoss
@@ -2092,6 +2094,7 @@ export class CombatSim {
     if (
       opts.fromProjectile &&
       !opts.isReflectedProjectile &&
+      hasAffixes &&
       enemy.hp > 0 &&
       enemy.affixes.includes('reflecting')
     ) {
@@ -2367,7 +2370,7 @@ export class CombatSim {
     const list = this.enemies;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
-      if (e.hp <= 0 || e.burnTimer <= 0) continue;
+      if (e.burnTimer <= 0 || e.hp <= 0) continue;
 
       e.burnTimer = tickDownTimer(e.burnTimer, dt);
       e.burnTickAccum += dt;
@@ -2378,7 +2381,10 @@ export class CombatSim {
         e.burnTickAccum = 0;
         if (e.burnDps > 0 && elapsed > 0) {
           const raw = e.burnDps * elapsed;
-          const scaledRaw = e.affixes.includes('resilient') ? raw * 0.75 : raw;
+          const scaledRaw =
+            e.affixes.length > 0 && e.affixes.includes('resilient')
+              ? raw * 0.75
+              : raw;
           let amount = 0;
           let triggeredBossPhase2 = false;
           if (e.isBoss) {
