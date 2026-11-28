@@ -12,8 +12,8 @@ import {
   ReplayRecorder,
   SeededRng,
   serializeReplay,
+  type ReplayInitialSetup,
 } from '../src/sim/core';
-import type { ReplayInitialSetup } from '../src/sim/core/replay';
 import { CombatSim, getNightDurationSec } from '../src/sim/combat';
 import {
   buyDuplicateCard,

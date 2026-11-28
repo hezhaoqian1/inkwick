@@ -3,11 +3,18 @@ import type {
   ArenaConfig,
   BossAttackKind,
   BossStateSnapshot,
-  BossTelemetryLine,
   EnemyEntity,
   PlayerState,
   ShockwaveKind,
 } from './types';
+
+interface MutableBossTelemetryLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  progress: number;
+}
 
 export const PAPER_JUDGE_ID: BossId = 'paper_judge';
 export const PAPER_JUDGE_NAME_ZH = '纸面判官';
@@ -92,7 +99,7 @@ export interface BossRuntimeState {
   secondWaveSpread: number;
   secondWaveSpeed: number;
   secondWaveDamage: number;
-  aimLines: BossTelemetryLine[];
+  aimLines: MutableBossTelemetryLine[];
 }
 
 export function createEmptyBossRuntime(): BossRuntimeState {
@@ -243,6 +250,7 @@ export function resolveBossIncomingDamage(
       rt.attackTelegraphTotal = PAPER_JUDGE_PHASE_TRANSITION_SEC;
       rt.attackTelegraphProgress = 0;
       rt.secondWaveTimer = 0;
+      rt.secondWaveCount = 0;
       rt.aimLines.length = 0;
     }
 
@@ -338,6 +346,10 @@ export function stepPaperJudgeBoss(
     return { moveVx: 0, moveVy: 0, playerDied: false };
   }
 
+  if (isFrozen) {
+    return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
+
   // 2. Phase 2 staggered second bullet wave (0.24s after Wave 1)
   if (rt.secondWaveTimer > 0) {
     rt.secondWaveTimer = tickDown(rt.secondWaveTimer, dt);
@@ -352,11 +364,22 @@ export function stepPaperJudgeBoss(
         cb,
       );
       rt.secondWaveCount = 0;
+      rt.aimLines.length = 0;
+    } else if (rt.secondWaveCount > 0) {
+      const wave2Progress = clamp(
+        1 - rt.secondWaveTimer / FAN_SECOND_WAVE_DELAY_SEC,
+        0,
+        1,
+      );
+      rebuildAimLines(
+        rt.aimLines,
+        boss,
+        rt.secondWaveAngle,
+        rt.secondWaveCount,
+        rt.secondWaveSpread,
+        wave2Progress,
+      );
     }
-  }
-
-  if (isFrozen) {
-    return { moveVx: 0, moveVy: 0, playerDied: false };
   }
 
   // 3. Telegraphing & Executing active Boss move
@@ -387,13 +410,21 @@ export function stepPaperJudgeBoss(
         fireFanBullets(boss, rt.lockedAimAngle, fanCount, spread, bSpeed, bDmg, cb);
 
         if (isPhase2) {
-          // Schedule Wave 2 staggered by +half-step (0.24s later)
+          // Schedule Wave 2 staggered by +half-step (0.24s later) and immediately show Wave 2 aim lines
           rt.secondWaveTimer = FAN_SECOND_WAVE_DELAY_SEC;
           rt.secondWaveAngle = rt.lockedAimAngle + spread * 0.5;
           rt.secondWaveCount = FAN_COUNT_P2;
           rt.secondWaveSpread = FAN_SPREAD_P2_RAD;
           rt.secondWaveSpeed = FAN_BULLET_SPEED_P2;
           rt.secondWaveDamage = FAN_BULLET_DMG_P2;
+          rebuildAimLines(
+            rt.aimLines,
+            boss,
+            rt.secondWaveAngle,
+            rt.secondWaveCount,
+            rt.secondWaveSpread,
+            0,
+          );
         }
 
         finishBossMove(boss, rt, isPhase2);
@@ -542,18 +573,19 @@ function finishBossMove(
   rt.attackKind = 'none';
   rt.attackTelegraphTotal = 0;
   rt.attackTelegraphProgress = 0;
-  rt.aimLines.length = 0;
+  if (rt.secondWaveCount <= 0) {
+    rt.aimLines.length = 0;
+  }
 }
 
 function rebuildAimLines(
-  out: BossTelemetryLine[],
+  out: MutableBossTelemetryLine[],
   boss: EnemyEntity,
   centerAngle: number,
   count: number,
   spreadRad: number,
   progress: number,
 ): void {
-  out.length = 0;
   const halfSpan = (count - 1) * 0.5;
   const startR = boss.radius + 10;
   const endR = startR + FAN_AIM_LINE_LEN;
@@ -561,14 +593,22 @@ function rebuildAimLines(
     const a = centerAngle + (i - halfSpan) * spreadRad;
     const cos = Math.cos(a);
     const sin = Math.sin(a);
-    out.push({
-      x1: boss.x + cos * startR,
-      y1: boss.y + sin * startR,
-      x2: boss.x + cos * endR,
-      y2: boss.y + sin * endR,
-      progress,
-    });
+    const x1 = boss.x + cos * startR;
+    const y1 = boss.y + sin * startR;
+    const x2 = boss.x + cos * endR;
+    const y2 = boss.y + sin * endR;
+    if (i < out.length) {
+      const line = out[i];
+      line.x1 = x1;
+      line.y1 = y1;
+      line.x2 = x2;
+      line.y2 = y2;
+      line.progress = progress;
+    } else {
+      out.push({ x1, y1, x2, y2, progress });
+    }
   }
+  out.length = count;
 }
 
 function fireFanBullets(

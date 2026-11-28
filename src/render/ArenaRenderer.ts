@@ -7,6 +7,7 @@ import {
   MAX_WICK_SLOTS,
   PALETTE,
   PALETTE_HEX,
+  type BossId,
   type Card,
   type ElementType,
   type EnemyAffix,
@@ -105,6 +106,10 @@ interface FloatingNumber {
   maxLife: number;
   baseScale: number;
   isCrit: boolean;
+  lastText: string;
+  lastColor: string;
+  lastStroke: string;
+  lastStrokeThickness: number;
 }
 
 interface HandCardSlot {
@@ -141,8 +146,10 @@ const HAND_CARD_H = 88;
 const MAX_HAND_SLOTS = 8;
 /** Downward camera offset so the Lantern Walker sits slightly above screen center (~42% height), opening visibility below. */
 const CAMERA_PLAYER_OFFSET_Y = 56;
-/** Extra north-edge camera margin so hugging the north wall never clips under the top 5-slot wick bar. */
-const CAMERA_TOP_MARGIN_PX = 48;
+/** Extra north-edge camera margin so hugging the north wall never clips under the top wick bar & sect strip. */
+const CAMERA_TOP_MARGIN_PX = 108;
+/** Additional north-edge camera clearance added dynamically while the Boss HP bar is active. */
+const CAMERA_BOSS_TOP_EXTRA_PX = 44;
 /** Extra south-edge camera margin so the player stays clear of the bottom 8-card hand dock near the south wall. */
 const CAMERA_BOTTOM_MARGIN_PX = 148;
 /** Reserved cinnabar fill color for Ember spells (zero red-orange outer strokes per ART_UI_DIRECTION §7). */
@@ -216,6 +223,14 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+function isBossKind(kind: EnemyId | BossId): boolean {
+  return (
+    kind === 'paper_judge' ||
+    kind === 'thousand_lantern_pavilion' ||
+    kind === 'ink_sea_lord'
+  );
+}
+
 function formatClock(seconds: number): string {
   const total = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(total / 60);
@@ -279,8 +294,6 @@ export class ArenaRenderer {
   private lastBossEnemyId = -1;
   private bossBrushSweepTimer = 0;
   private lastBossAttackKind: BossAttackKind = 'none';
-  private lastSpellCastTick = -1;
-  private lastSpellCastCanDealEmber = false;
   private readonly suppressedDotTotals = new Map<
     number,
     { amount: number; lastTime: number }
@@ -292,9 +305,18 @@ export class ArenaRenderer {
   private bossDisplayHpRatio = 1;
   private lastBossTitleStr = '';
   private lastBossHpStr = '';
+  private externalBossHudTopY: number | null = null;
+  private bossHudActive = false;
+  private lastCameraTopMargin = -1;
+  private lastBossBarRatio = -1;
+  private lastBossBarDisplayRatio = -1;
+  private lastBossBarInTransition = false;
+  private lastBossBarPhase = -1;
+  private lastBossBarVisible = false;
 
   // VFX pools
   private readonly splatPool: SplatParticle[] = [];
+  private activeSplatCount = 0;
   private readonly afterimagePool: DashAfterimage[] = [];
   private readonly floorStains: FloorStain[] = [];
   private readonly floatingNumbers: FloatingNumber[] = [];
@@ -495,13 +517,7 @@ export class ArenaRenderer {
     this.initFloatingNumberPool(44);
 
     // Camera setup with slack for trauma shake near walls + north/south HUD clearance margins
-    const cam = scene.cameras.main;
-    cam.setBounds(
-      -28,
-      -28 - CAMERA_TOP_MARGIN_PX,
-      arena.width + 56,
-      arena.height + 56 + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX,
-    );
+    this.syncCameraBounds();
     this.applyCameraPosition(0);
 
     const { width, height } = scene.scale;
@@ -710,16 +726,12 @@ export class ArenaRenderer {
   }
 
   /**
-   * Consume visual hitstop (40-65ms freeze on hits/crits/kills) purely in the render
-   * accumulator so FixedStepClock simulation remains 100% deterministic.
+   * Consume visual hitstop purely in the render accumulator so FixedStepClock remains
+   * 100% deterministic. Cooldowns tick down ONLY during un-frozen live time (never during
+   * freeze frames), preventing freeze chaining into a high duty cycle.
    */
   consumeHitstop(deltaSec: number): number {
-    if (this.hitstopNormalCooldown > 0) {
-      this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - deltaSec);
-    }
-    if (this.hitstopHeavyCooldown > 0) {
-      this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - deltaSec);
-    }
+    if (deltaSec <= 0) return 0;
     if (this.hitstopTimer > 0) {
       if (deltaSec <= this.hitstopTimer) {
         this.hitstopTimer -= deltaSec;
@@ -727,22 +739,47 @@ export class ArenaRenderer {
       }
       const leftover = deltaSec - this.hitstopTimer;
       this.hitstopTimer = 0;
+      if (this.hitstopNormalCooldown > 0) {
+        this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - leftover);
+      }
+      if (this.hitstopHeavyCooldown > 0) {
+        this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - leftover);
+      }
       return leftover;
+    }
+    if (this.hitstopNormalCooldown > 0) {
+      this.hitstopNormalCooldown = Math.max(0, this.hitstopNormalCooldown - deltaSec);
+    }
+    if (this.hitstopHeavyCooldown > 0) {
+      this.hitstopHeavyCooldown = Math.max(0, this.hitstopHeavyCooldown - deltaSec);
     }
     return deltaSec;
   }
 
-  triggerHitstop(durationSec: number, heavy = false): void {
+  triggerHitstop(durationSec: number, heavy = false, force = false): void {
+    if (durationSec <= 0) return;
     if (heavy) {
-      if (this.hitstopHeavyCooldown > 0) return;
+      if (!force && this.hitstopHeavyCooldown > 0) return;
       this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
-      this.hitstopHeavyCooldown = 0.13;
-      this.hitstopNormalCooldown = Math.max(this.hitstopNormalCooldown, 0.16);
+      this.hitstopHeavyCooldown = 0.45;
+      this.hitstopNormalCooldown = Math.max(this.hitstopNormalCooldown, 0.45);
     } else {
-      if (this.hitstopNormalCooldown > 0) return;
+      if (!force && this.hitstopNormalCooldown > 0) return;
       this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
-      this.hitstopNormalCooldown = 0.2;
+      this.hitstopNormalCooldown = 0.45;
     }
+  }
+
+  /**
+   * Allow ArenaScene to supply a measured top-Y (in Phaser game coordinates) safely below
+   * DOM `.iw-wick-zone` + `.iw-sect-strip` so the Boss HP bar never overlaps on < 720p screens.
+   */
+  setBossHudTopY(gameY: number | null): void {
+    if (gameY === null || !Number.isFinite(gameY)) {
+      this.externalBossHudTopY = null;
+      return;
+    }
+    this.externalBossHudTopY = Math.round(clamp(gameY, 104, 180));
   }
 
   addTrauma(amount: number): void {
@@ -915,6 +952,7 @@ export class ArenaRenderer {
       p.life = 0;
       p.sprite.setVisible(false);
     }
+    this.activeSplatCount = 0;
 
     for (let i = 0; i < this.afterimagePool.length; i++) {
       const a = this.afterimagePool[i];
@@ -945,8 +983,6 @@ export class ArenaRenderer {
       fn.text.setVisible(false);
     }
     this.suppressedDotTotals.clear();
-    this.lastSpellCastTick = -1;
-    this.lastSpellCastCanDealEmber = false;
 
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
@@ -964,6 +1000,8 @@ export class ArenaRenderer {
     this.bossBrushSweepTimer = 0;
     this.lastBossAttackKind = 'none';
     this.bossDisplayHpRatio = 1;
+    this.bossHudActive = false;
+    this.lastBossBarVisible = false;
     this.bossHudContainer.setVisible(false);
 
     for (const [, sprite] of this.enemySprites) {
@@ -1024,6 +1062,7 @@ export class ArenaRenderer {
 
     this.camAnchorX = playerX;
     this.camAnchorY = playerY;
+    this.syncCameraBounds();
     this.applyCameraPosition(0);
   }
 
@@ -1032,30 +1071,36 @@ export class ArenaRenderer {
    * spell callouts, screen shake trauma, zoom pulse, and visual hitstop.
    */
   onSimEvents(events: readonly SimEvent[]): void {
+    let batchHasBossClimax = false;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (
+        ev.type === 'boss_phase_changed' ||
+        (ev.type === 'enemy_killed' && isBossKind(ev.kind))
+      ) {
+        batchHasBossClimax = true;
+        break;
+      }
+    }
+
+    let batchTrauma = 0;
+
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
         case 'player_dashed':
-          if (ev.tick === this.lastSpellCastTick) {
-            this.lastSpellCastTick = -1;
-            this.lastSpellCastCanDealEmber = false;
-          }
-          this.addTrauma(0.16);
+          batchTrauma += 0.16;
           this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.inkBlack, 130, 0.72);
           break;
 
         case 'weapon_fired':
-          if (ev.tick === this.lastSpellCastTick) {
-            this.lastSpellCastTick = -1;
-            this.lastSpellCastCanDealEmber = false;
-          }
           if (ev.weaponId === 'brush_edge') {
             this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
           } else if (ev.weaponId === 'paper_umbrella') {
             this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.lanternWarm, 170, 0.55);
-            this.addTrauma(0.1);
+            batchTrauma += 0.1;
           } else if (ev.weaponId === 'bronze_bell') {
-            this.addTrauma(0.14);
+            batchTrauma += 0.14;
           }
           break;
 
@@ -1070,8 +1115,6 @@ export class ArenaRenderer {
             b.fusionType === 'ember_frost' ||
             b.fusionType === 'ember_thunder' ||
             b.fusionType === 'ember_shadow';
-          this.lastSpellCastTick = ev.tick;
-          this.lastSpellCastCanDealEmber = isEmberCast;
           // When Cards Team's DOM ScoreAnimationUI is mounted, it owns both the above-hand
           // breakdown bar AND the 0.8s player-overhead floating final score — zero duplicate numbers!
           if (!this.externalScoreAnimActive) {
@@ -1102,8 +1145,10 @@ export class ArenaRenderer {
 
           // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
           // (dedicated uiCamera zoom push deferred cleanly to M2).
-          this.addTrauma(b.fusionType !== null ? 0.38 : 0.24);
-          this.triggerHitstop(b.fusionType !== null ? 0.062 : 0.045, true);
+          batchTrauma += b.fusionType !== null ? 0.35 : 0.24;
+          if (b.fusionType !== null) {
+            this.triggerHitstop(0.055, true);
+          }
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
           this.spawnInkBurst(
@@ -1119,39 +1164,38 @@ export class ArenaRenderer {
         }
 
         case 'damage_dealt': {
-          if (!ev.isSpell && ev.tick === this.lastSpellCastTick) {
-            this.lastSpellCastTick = -1;
-            this.lastSpellCastCanDealEmber = false;
-          }
-          const elemColor = ev.element
-            ? ELEMENT_COLORS[ev.element]
-            : ev.crit
-              ? PALETTE.lanternWarm
-              : PALETTE.inkBlack;
-          this.spawnInkBurst(
-            ev.x,
-            ev.y,
-            ev.crit ? 8 : ev.isSpell ? 6 : 5,
-            ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
-            ev.crit ? 195 : 130,
-            ev.crit ? 0.92 : 0.65,
-          );
-          if (ev.crit) {
-            this.spawnInkBurst(ev.x, ev.y, 4, elemColor, 155, 0.68);
-            this.addTrauma(0.22);
-            this.triggerHitstop(0.06, true);
+          const isBurnDot = ev.isDot === true;
+
+          if (isBurnDot) {
+            // Burn DoT: 0 trauma & no heavy splat burst (at most 1 subtle ember spark when pool < 60%)
+            if (this.activeSplatCount < this.splatPool.length * 0.6) {
+              this.spawnInkBurst(ev.x, ev.y, 1, EMBER_CINNABAR_FILL, 65, 0.36);
+            }
           } else {
-            this.addTrauma(ev.isSpell ? 0.06 : 0.08);
-            if (!ev.isSpell) {
-              this.triggerHitstop(0.04, false);
+            const elemColor = ev.element
+              ? ELEMENT_COLORS[ev.element]
+              : ev.crit
+                ? PALETTE.lanternWarm
+                : PALETTE.inkBlack;
+            this.spawnInkBurst(
+              ev.x,
+              ev.y,
+              ev.crit ? 8 : ev.isSpell ? 6 : 5,
+              ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
+              ev.crit ? 195 : 130,
+              ev.crit ? 0.92 : 0.65,
+            );
+            if (ev.crit) {
+              this.spawnInkBurst(ev.x, ev.y, 4, elemColor, 155, 0.68);
+              batchTrauma += 0.22;
+              this.triggerHitstop(0.04, true);
+            } else {
+              batchTrauma += ev.isSpell ? 0.06 : 0.08;
             }
           }
+
           if (this.showDamageNumbers) {
-            const isDirectSpell =
-              ev.isSpell === true &&
-              ev.tick === this.lastSpellCastTick &&
-              (ev.element !== 'ember' || this.lastSpellCastCanDealEmber);
-            const isBurnDot = ev.isSpell === true && !isDirectSpell;
+            const isDirectSpell = ev.isSpell === true && !isBurnDot;
             this.recordEnemyDamageNumber(
               ev.enemyId,
               ev.x,
@@ -1168,7 +1212,7 @@ export class ArenaRenderer {
 
         case 'enemy_killed': {
           this.suppressedDotTotals.delete(ev.enemyId);
-          const isBossKill = ev.kind === 'paper_judge';
+          const isBossKill = isBossKind(ev.kind);
           if (isBossKill) {
             this.enemyRadii.delete(ev.enemyId);
           }
@@ -1184,14 +1228,18 @@ export class ArenaRenderer {
             this.spawnInkBurst(ev.x, ev.y, 14, PALETTE.lanternWarm, 240, 1.05, 18);
           }
           this.spawnFloorStain(ev.x, ev.y, isBossKill ? 2.1 : ev.elite ? 1.45 : 1.0);
-          this.addTrauma(isBossKill ? 0.58 : ev.elite ? 0.42 : 0.22);
-          this.triggerHitstop(isBossKill ? 0.085 : 0.064, true);
+          batchTrauma += isBossKill ? 0.58 : ev.elite ? 0.35 : 0.22;
+          if (isBossKill) {
+            this.triggerHitstop(0.085, true, true);
+          } else if (ev.elite) {
+            this.triggerHitstop(0.055, true);
+          }
           break;
         }
 
         case 'boss_phase_changed': {
-          this.addTrauma(0.55);
-          this.triggerHitstop(0.08, true);
+          batchTrauma += 0.55;
+          this.triggerHitstop(0.08, true, true);
           const bx = this.bossBodySprite.visible
             ? this.bossBodySprite.x
             : this.playerSprite.x;
@@ -1204,10 +1252,6 @@ export class ArenaRenderer {
         }
 
         case 'player_damaged':
-          if (ev.tick === this.lastSpellCastTick) {
-            this.lastSpellCastTick = -1;
-            this.lastSpellCastCanDealEmber = false;
-          }
           if (ev.dodged) {
             if (this.showDamageNumbers) {
               this.spawnFloatingText(
@@ -1220,7 +1264,7 @@ export class ArenaRenderer {
             }
           } else {
             this.hurtRingTimer = this.hurtRingDuration;
-            this.addTrauma(0.46);
+            batchTrauma += 0.35;
             this.spawnInkBurst(
               this.playerSprite.x,
               this.playerSprite.y,
@@ -1253,11 +1297,11 @@ export class ArenaRenderer {
           break;
 
         case 'night_cleared':
-          this.addTrauma(0.14);
+          batchTrauma += 0.14;
           break;
 
         case 'player_died':
-          this.addTrauma(0.62);
+          batchTrauma += 0.35;
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
@@ -1271,6 +1315,10 @@ export class ArenaRenderer {
         default:
           break;
       }
+    }
+
+    if (batchTrauma > 0) {
+      this.addTrauma(batchHasBossClimax ? batchTrauma : Math.min(0.35, batchTrauma));
     }
   }
 
@@ -1302,13 +1350,12 @@ export class ArenaRenderer {
     );
     this.updateCornerLanterns();
     this.updateVfxPools(dt);
+    const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
+    this.bossHudActive = activeBoss !== null && activeBoss.hp > 0;
+    this.syncCameraBounds();
     this.updateCamera(snapshot.player, dt);
     this.updateHud(snapshot, dt);
-    this.updateBossHud(
-      snapshot.phase === 'combat' ? snapshot.boss : null,
-      snapshot.wicks.length > 0,
-      dt,
-    );
+    this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
     this.updateWickBarHud(snapshot.wicks, dt);
     this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     this.updateOverlayBanner(snapshot);
@@ -1602,6 +1649,10 @@ export class ArenaRenderer {
         maxLife: 0.6,
         baseScale: 1,
         isCrit: false,
+        lastText: '',
+        lastColor: PALETTE_HEX.inkBlack,
+        lastStroke: '#F8F4EA',
+        lastStrokeThickness: 3,
       });
     }
   }
@@ -1645,6 +1696,7 @@ export class ArenaRenderer {
       const outSpeed = this.vfxRng.nextFloat(80, 175);
 
       p.active = true;
+      this.activeSplatCount += 1;
       p.x = x + Math.cos(a) * radius;
       p.y = y + Math.sin(a) * radius;
       p.vx = Math.cos(a) * outSpeed + Math.cos(tangent) * 68;
@@ -1707,6 +1759,7 @@ export class ArenaRenderer {
           ? spawnRingRadius + this.vfxRng.nextFloat(0, 5)
           : this.vfxRng.nextFloat(0, 6);
       p.active = true;
+      this.activeSplatCount += 1;
       p.x = x + Math.cos(angle) * spawnDist;
       p.y = y + Math.sin(angle) * spawnDist;
       p.vx = Math.cos(angle) * speed;
@@ -1752,7 +1805,7 @@ export class ArenaRenderer {
     const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
     const anchorY = ey - targetRadius - 26;
     const isMajor = crit || (isDirectSpell && amount > 4);
-    const isTinyDot = !crit && !isDirectSpell && amount <= 4;
+    const isTinyDot = isBurnDot && !crit && !isDirectSpell && amount < DOT_SUPPRESS_THRESHOLD;
     const numColor =
       element === 'ember'
         ? EMBER_DAMAGE_NUM_HEX
@@ -1799,15 +1852,23 @@ export class ArenaRenderer {
           fn.baseScale = 0.94;
           fn.maxLife = 0.56;
           fn.life = 0.56;
-          fn.text
-            .setColor(numColor)
-            .setStroke(
-              numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
-              3,
-            );
+          this.applyFloatingTextStyleAndLabel(
+            fn,
+            `${fn.accumulatedAmount}`,
+            numColor,
+            numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
+            3,
+          );
+        } else {
+          this.applyFloatingTextStyleAndLabel(
+            fn,
+            `${fn.accumulatedAmount}`,
+            fn.lastColor,
+            fn.lastStroke,
+            fn.lastStrokeThickness,
+          );
         }
         fn.text
-          .setText(`${fn.accumulatedAmount}`)
           .setPosition(fn.x, fn.y)
           .setScale(fn.baseScale * 1.16)
           .setAlpha(fn.baseAlpha);
@@ -1959,17 +2020,55 @@ export class ArenaRenderer {
     fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
 
     const darkStroke = isCrit || color === ELEMENT_HEX.thunder;
+    const strokeColor = darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA';
+    const strokeThickness = isCrit ? 4 : scaleMult < 0.85 ? 2 : 3;
+    this.applyFloatingTextStyleAndLabel(
+      fn,
+      label,
+      color,
+      strokeColor,
+      strokeThickness,
+    );
     fn.text
-      .setText(label)
-      .setColor(color)
-      .setStroke(
-        darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA',
-        isCrit ? 4 : scaleMult < 0.85 ? 2 : 3,
-      )
       .setPosition(fn.x, fn.y)
       .setScale(fn.baseScale * (isCrit ? 1.35 : 1.0))
       .setAlpha(fn.baseAlpha)
       .setVisible(true);
+  }
+
+  /**
+   * Mutate pooled Phaser.Text style fields directly before triggering at most ONE Canvas2D
+   * redraw & WebGL texture upload per popup update.
+   */
+  private applyFloatingTextStyleAndLabel(
+    fn: FloatingNumber,
+    label: string,
+    color: string,
+    stroke: string,
+    strokeThickness: number,
+  ): void {
+    let styleChanged = false;
+    if (fn.lastColor !== color) {
+      fn.lastColor = color;
+      fn.text.style.color = color;
+      styleChanged = true;
+    }
+    if (fn.lastStroke !== stroke) {
+      fn.lastStroke = stroke;
+      fn.text.style.stroke = stroke;
+      styleChanged = true;
+    }
+    if (fn.lastStrokeThickness !== strokeThickness) {
+      fn.lastStrokeThickness = strokeThickness;
+      fn.text.style.strokeThickness = strokeThickness;
+      styleChanged = true;
+    }
+    if (fn.lastText !== label) {
+      fn.lastText = label;
+      fn.text.setText(label);
+    } else if (styleChanged) {
+      fn.text.updateText();
+    }
   }
 
   // --- Frame Sync & Rendering ---
@@ -3087,49 +3186,6 @@ export class ArenaRenderer {
       g.fillCircle(sx, sy, r * (0.68 + (s % 2) * 0.14));
     }
 
-    // Helper: draw an organic filled calligraphic flame tongue polygon (no strokes)
-    const drawFlameTongue = (
-      angle: number,
-      length: number,
-      halfWidth: number,
-      swirl: number,
-      baseOffset: number,
-      color: number,
-      alpha: number,
-    ) => {
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      const perpX = -sin;
-      const perpY = cos;
-
-      const bx = cx + cos * baseOffset;
-      const by = cy + sin * baseOffset;
-      const midDist = baseOffset + length * 0.44;
-      const shoulderDist = baseOffset + length * 0.74;
-      const tipDist = baseOffset + length;
-      const swayMid = length * swirl * 0.45;
-      const swayTip = length * swirl;
-
-      const mx = cx + cos * midDist + perpX * swayMid;
-      const my = cy + sin * midDist + perpY * swayMid;
-      const sx = cx + cos * shoulderDist + perpX * (swayTip * 0.78);
-      const sy = cy + sin * shoulderDist + perpY * (swayTip * 0.78);
-      const tx = cx + cos * tipDist + perpX * swayTip;
-      const ty = cy + sin * tipDist + perpY * swayTip;
-
-      g.fillStyle(color, alpha);
-      g.beginPath();
-      g.moveTo(bx + perpX * (halfWidth * 0.55), by + perpY * (halfWidth * 0.55));
-      g.lineTo(mx + perpX * halfWidth, my + perpY * halfWidth);
-      g.lineTo(sx + perpX * (halfWidth * 0.42), sy + perpY * (halfWidth * 0.42));
-      g.lineTo(tx, ty);
-      g.lineTo(sx - perpX * (halfWidth * 0.36), sy - perpY * (halfWidth * 0.36));
-      g.lineTo(mx - perpX * (halfWidth * 0.88), my - perpY * (halfWidth * 0.88));
-      g.lineTo(bx - perpX * (halfWidth * 0.55), by - perpY * (halfWidth * 0.55));
-      g.closePath();
-      g.fillPath();
-    };
-
     // 2. Outer irregular cinnabar (#C8412D) sumi-e flame tongues licking outward
     const outerTongues = 7;
     for (let i = 0; i < outerTongues; i++) {
@@ -3137,7 +3193,10 @@ export class ArenaRenderer {
       const angle = (i / outerTongues) * Math.PI * 2 + seed * 0.67 + jitter + t * 0.24;
       const lenScale = 0.82 + ((i * 3 + seed) % 4) * 0.085;
       const swirl = (i % 2 === 0 ? 1 : -1) * (0.14 + (i % 3) * 0.045);
-      drawFlameTongue(
+      this.drawFlameTongue(
+        g,
+        cx,
+        cy,
         angle,
         r * lenScale,
         r * (0.17 + (i % 2) * 0.04),
@@ -3155,7 +3214,10 @@ export class ArenaRenderer {
         (i / innerTongues) * Math.PI * 2 + seed * 1.19 + 0.38 - t * 0.18;
       const lenScale = 0.56 + ((i * 5 + seed) % 3) * 0.1;
       const swirl = (i % 2 === 0 ? -1 : 1) * 0.18;
-      drawFlameTongue(
+      this.drawFlameTongue(
+        g,
+        cx,
+        cy,
         angle,
         r * lenScale,
         r * 0.15,
@@ -3170,7 +3232,10 @@ export class ArenaRenderer {
     const coreTongues = 5;
     for (let i = 0; i < coreTongues; i++) {
       const angle = (i / coreTongues) * Math.PI * 2 + seed * 0.53 + t * 0.32;
-      drawFlameTongue(
+      this.drawFlameTongue(
+        g,
+        cx,
+        cy,
         angle,
         r * (0.34 + (i % 2) * 0.09),
         r * 0.11,
@@ -3218,6 +3283,52 @@ export class ArenaRenderer {
         g.fillPath();
       }
     }
+  }
+
+  /** Hoisted helper: draw an organic filled calligraphic flame tongue polygon (zero strokes / zero closures). */
+  private drawFlameTongue(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    angle: number,
+    length: number,
+    halfWidth: number,
+    swirl: number,
+    baseOffset: number,
+    color: number,
+    alpha: number,
+  ): void {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
+
+    const bx = cx + cos * baseOffset;
+    const by = cy + sin * baseOffset;
+    const midDist = baseOffset + length * 0.44;
+    const shoulderDist = baseOffset + length * 0.74;
+    const tipDist = baseOffset + length;
+    const swayMid = length * swirl * 0.45;
+    const swayTip = length * swirl;
+
+    const mx = cx + cos * midDist + perpX * swayMid;
+    const my = cy + sin * midDist + perpY * swayMid;
+    const sx = cx + cos * shoulderDist + perpX * (swayTip * 0.78);
+    const sy = cy + sin * shoulderDist + perpY * (swayTip * 0.78);
+    const tx = cx + cos * tipDist + perpX * swayTip;
+    const ty = cy + sin * tipDist + perpY * swayTip;
+
+    g.fillStyle(color, alpha);
+    g.beginPath();
+    g.moveTo(bx + perpX * (halfWidth * 0.55), by + perpY * (halfWidth * 0.55));
+    g.lineTo(mx + perpX * halfWidth, my + perpY * halfWidth);
+    g.lineTo(sx + perpX * (halfWidth * 0.42), sy + perpY * (halfWidth * 0.42));
+    g.lineTo(tx, ty);
+    g.lineTo(sx - perpX * (halfWidth * 0.36), sy - perpY * (halfWidth * 0.36));
+    g.lineTo(mx - perpX * (halfWidth * 0.88), my - perpY * (halfWidth * 0.88));
+    g.lineTo(bx - perpX * (halfWidth * 0.55), by - perpY * (halfWidth * 0.55));
+    g.closePath();
+    g.fillPath();
   }
 
   private drawFrostWeb(
@@ -3286,37 +3397,10 @@ export class ArenaRenderer {
     outerColor: number,
     fade: number,
   ): void {
-    const drawBoltPass = (width: number, color: number, alpha: number) => {
-      g.lineStyle(width, color, alpha);
-      for (let p = 0; p < points.length - 1; p++) {
-        const a = points[p];
-        const b = points[p + 1];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 1) continue;
-        const nx = -dy / dist;
-        const ny = dx / dist;
-        const segs = Math.max(3, Math.min(7, Math.floor(dist / 36)));
-
-        g.beginPath();
-        g.moveTo(a.x, a.y);
-        for (let s = 1; s < segs; s++) {
-          const u = s / segs;
-          const jitter =
-            Math.sin(seed * 13.7 + p * 7.3 + s * 5.9 + this.renderTime * 22) *
-            Math.min(20, dist * 0.14);
-          g.lineTo(a.x + dx * u + nx * jitter, a.y + dy * u + ny * jitter);
-        }
-        g.lineTo(b.x, b.y);
-        g.strokePath();
-      }
-    };
-
     // Outer rattan-gold calligraphic stroke + crisp bright white inner lightning spine
-    drawBoltPass(7.5, outerColor, fade * 0.35);
-    drawBoltPass(3.8, outerColor, fade * 0.95);
-    drawBoltPass(1.6, 0xfff8dc, fade * 0.95);
+    this.drawBoltPass(g, points, seed, 7.5, outerColor, fade * 0.35);
+    this.drawBoltPass(g, points, seed, 3.8, outerColor, fade * 0.95);
+    this.drawBoltPass(g, points, seed, 1.6, 0xfff8dc, fade * 0.95);
 
     // Impact sparks at each struck chain node
     for (let i = 1; i < points.length; i++) {
@@ -3325,6 +3409,40 @@ export class ArenaRenderer {
       g.fillCircle(pt.x, pt.y, 16);
       g.fillStyle(0xfff8dc, fade * 0.9);
       g.fillCircle(pt.x, pt.y, 5);
+    }
+  }
+
+  private drawBoltPass(
+    g: Phaser.GameObjects.Graphics,
+    points: readonly Vec2[],
+    seed: number,
+    width: number,
+    color: number,
+    alpha: number,
+  ): void {
+    g.lineStyle(width, color, alpha);
+    for (let p = 0; p < points.length - 1; p++) {
+      const a = points[p];
+      const b = points[p + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1) continue;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const segs = Math.max(3, Math.min(7, Math.floor(dist / 36)));
+
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      for (let s = 1; s < segs; s++) {
+        const u = s / segs;
+        const jitter =
+          Math.sin(seed * 13.7 + p * 7.3 + s * 5.9 + this.renderTime * 22) *
+          Math.min(20, dist * 0.14);
+        g.lineTo(a.x + dx * u + nx * jitter, a.y + dy * u + ny * jitter);
+      }
+      g.lineTo(b.x, b.y);
+      g.strokePath();
     }
   }
 
@@ -3389,63 +3507,92 @@ export class ArenaRenderer {
     const rBase = Math.max(106, slash.radius * 0.92); // ~115px midline -> ~124px outer blade rim!
     const maxThickness = clamp(slash.radius * 0.21, 22, 28); // Bold 22-28px belly tapering to razor tips
 
-    const outerX = this.ribbonOuterX;
-    const outerY = this.ribbonOuterY;
-    const innerX = this.ribbonInnerX;
-    const innerY = this.ribbonInnerY;
-
-    const drawRibbon = (
-      thickMult: number,
-      radiusOffset: number,
-      color: number,
-      alpha: number,
-    ) => {
-      outerX.length = 0;
-      outerY.length = 0;
-      innerX.length = 0;
-      innerY.length = 0;
-
-      for (let s = 0; s <= segs; s++) {
-        const u = s / segs;
-        const t = tailT + (headT - tailT) * u;
-        const a = startA + (endA - startA) * t;
-        // Bold calligraphic belly tapering cleanly to razor ink-brush tips
-        const taper = Math.pow(Math.sin(u * Math.PI), 0.78) * (0.42 + 0.58 * u);
-        const thickness = maxThickness * thickMult * taper;
-        const rOut = rBase + radiusOffset + thickness * 0.36;
-        const rIn = Math.max(24, rBase + radiusOffset - thickness * 0.68);
-        const cos = Math.cos(a);
-        const sin = Math.sin(a);
-        outerX.push(cx + cos * rOut);
-        outerY.push(cy + sin * rOut);
-        innerX.push(cx + cos * rIn);
-        innerY.push(cy + sin * rIn);
-      }
-
-      g.fillStyle(color, alpha);
-      g.beginPath();
-      g.moveTo(outerX[0], outerY[0]);
-      for (let s = 1; s <= segs; s++) {
-        g.lineTo(outerX[s], outerY[s]);
-      }
-      for (let s = segs; s >= 0; s--) {
-        g.lineTo(innerX[s], innerY[s]);
-      }
-      g.closePath();
-      g.fillPath();
-    };
-
     // Pass 1: warm lantern outer aura for immediate figure-ground pop on Xuan paper
-    drawRibbon(1.24, 3.5, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.62 : 0.38));
+    this.drawSlashRibbon(
+      g,
+      cx,
+      cy,
+      startA,
+      endA,
+      tailT,
+      headT,
+      segs,
+      rBase,
+      maxThickness,
+      1.24,
+      3.5,
+      PALETTE.lanternWarm,
+      fade * (slash.hadCrit ? 0.62 : 0.38),
+    );
     // Pass 2: grand bold jet-ink (#1A1714) calligraphy crescent core (22-28px belly)
-    drawRibbon(1.0, 0, PALETTE.inkBlack, fade * 0.98);
+    this.drawSlashRibbon(
+      g,
+      cx,
+      cy,
+      startA,
+      endA,
+      tailT,
+      headT,
+      segs,
+      rBase,
+      maxThickness,
+      1.0,
+      0,
+      PALETTE.inkBlack,
+      fade * 0.98,
+    );
     // Pass 3: vivid ivory dry-brush "飞白" inner bristle streak (#F8F4EA)
-    drawRibbon(0.27, 2, 0xf8f4ea, fade * 0.92);
+    this.drawSlashRibbon(
+      g,
+      cx,
+      cy,
+      startA,
+      endA,
+      tailT,
+      headT,
+      segs,
+      rBase,
+      maxThickness,
+      0.27,
+      2,
+      0xf8f4ea,
+      fade * 0.92,
+    );
     // Pass 4: sharp warm lantern gold highlight edge (#F2B35B) sweeping the full outer blade
-    drawRibbon(0.21, 7.5, PALETTE.lanternWarm, fade * (slash.hadCrit ? 0.98 : 0.9));
+    this.drawSlashRibbon(
+      g,
+      cx,
+      cy,
+      startA,
+      endA,
+      tailT,
+      headT,
+      segs,
+      rBase,
+      maxThickness,
+      0.21,
+      7.5,
+      PALETTE.lanternWarm,
+      fade * (slash.hadCrit ? 0.98 : 0.9),
+    );
 
     if (slash.hadCrit) {
-      drawRibbon(0.14, 9.5, 0xfff8df, fade * 0.96);
+      this.drawSlashRibbon(
+        g,
+        cx,
+        cy,
+        startA,
+        endA,
+        tailT,
+        headT,
+        segs,
+        rBase,
+        maxThickness,
+        0.14,
+        9.5,
+        0xfff8df,
+        fade * 0.96,
+      );
     }
 
     // Vivid dry-brush "飞白" wispy outer & inner bristle arcs across the full ~110-126px arc
@@ -3496,6 +3643,61 @@ export class ArenaRenderer {
     g.strokePath();
   }
 
+  private drawSlashRibbon(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    startA: number,
+    endA: number,
+    tailT: number,
+    headT: number,
+    segs: number,
+    rBase: number,
+    maxThickness: number,
+    thickMult: number,
+    radiusOffset: number,
+    color: number,
+    alpha: number,
+  ): void {
+    const outerX = this.ribbonOuterX;
+    const outerY = this.ribbonOuterY;
+    const innerX = this.ribbonInnerX;
+    const innerY = this.ribbonInnerY;
+    outerX.length = 0;
+    outerY.length = 0;
+    innerX.length = 0;
+    innerY.length = 0;
+
+    for (let s = 0; s <= segs; s++) {
+      const u = s / segs;
+      const t = tailT + (headT - tailT) * u;
+      const a = startA + (endA - startA) * t;
+      // Bold calligraphic belly tapering cleanly to razor ink-brush tips
+      const taper = Math.pow(Math.sin(u * Math.PI), 0.78) * (0.42 + 0.58 * u);
+      const thickness = maxThickness * thickMult * taper;
+      const rOut = rBase + radiusOffset + thickness * 0.36;
+      const rIn = Math.max(24, rBase + radiusOffset - thickness * 0.68);
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      outerX.push(cx + cos * rOut);
+      outerY.push(cy + sin * rOut);
+      innerX.push(cx + cos * rIn);
+      innerY.push(cy + sin * rIn);
+    }
+
+    g.fillStyle(color, alpha);
+    g.beginPath();
+    g.moveTo(outerX[0], outerY[0]);
+    for (let s = 1; s <= segs; s++) {
+      g.lineTo(outerX[s], outerY[s]);
+    }
+    for (let s = segs; s >= 0; s--) {
+      g.lineTo(innerX[s], innerY[s]);
+    }
+    g.closePath();
+    g.fillPath();
+  }
+
   private updateCornerLanterns(): void {
     for (let i = 0; i < this.cornerLanterns.length; i++) {
       const l = this.cornerLanterns[i];
@@ -3516,6 +3718,7 @@ export class ArenaRenderer {
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
+        this.activeSplatCount = Math.max(0, this.activeSplatCount - 1);
         p.sprite.setVisible(false);
         continue;
       }
@@ -3636,6 +3839,25 @@ export class ArenaRenderer {
     this.applyCameraPosition(this.trauma * this.trauma * this.shakeScale);
   }
 
+  private getEffectiveCameraTopMargin(): number {
+    return (
+      CAMERA_TOP_MARGIN_PX + (this.bossHudActive ? CAMERA_BOSS_TOP_EXTRA_PX : 0)
+    );
+  }
+
+  private syncCameraBounds(): void {
+    const topMargin = this.getEffectiveCameraTopMargin();
+    if (topMargin === this.lastCameraTopMargin) return;
+    this.lastCameraTopMargin = topMargin;
+    const cam = this.scene.cameras.main;
+    cam.setBounds(
+      -28,
+      -28 - topMargin,
+      this.arena.width + 56,
+      this.arena.height + 56 + topMargin + CAMERA_BOTTOM_MARGIN_PX,
+    );
+  }
+
   private applyCameraPosition(shakeIntensity: number): void {
     const cam = this.scene.cameras.main;
     const viewW = cam.width;
@@ -3651,17 +3873,18 @@ export class ArenaRenderer {
     } else {
       cx = this.arena.width * 0.5;
     }
+    const topMargin = this.getEffectiveCameraTopMargin();
     const effectiveArenaH =
-      this.arena.height + CAMERA_TOP_MARGIN_PX + CAMERA_BOTTOM_MARGIN_PX;
+      this.arena.height + topMargin + CAMERA_BOTTOM_MARGIN_PX;
     if (effectiveArenaH > viewH) {
       cy = clamp(
         cy,
-        halfH - CAMERA_TOP_MARGIN_PX,
+        halfH - topMargin,
         this.arena.height + CAMERA_BOTTOM_MARGIN_PX - halfH,
       );
     } else {
       cy =
-        (this.arena.height + CAMERA_BOTTOM_MARGIN_PX - CAMERA_TOP_MARGIN_PX) *
+        (this.arena.height + CAMERA_BOTTOM_MARGIN_PX - topMargin) *
         0.5;
     }
 
@@ -4322,13 +4545,19 @@ export class ArenaRenderer {
     dt: number,
   ): void {
     if (!boss || boss.hp <= 0) {
+      this.lastBossBarVisible = false;
       if (this.bossHudContainer.visible) {
         this.bossHudContainer.setVisible(false);
       }
       return;
     }
 
-    const targetY = hasWicks ? 134 : 104;
+    const targetY =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : hasWicks
+          ? 134
+          : 104;
     if (this.bossHudContainer.y !== targetY) {
       this.bossHudContainer.setY(targetY);
     }
@@ -4363,6 +4592,24 @@ export class ArenaRenderer {
       this.bossHudHpText.setText(hpStr);
     }
 
+    const inTransition = boss.phaseTransitionTimer > 0;
+    const qRatio = Math.round(ratio * 2000);
+    const qDisplayRatio = Math.round(this.bossDisplayHpRatio * 2000);
+    if (
+      this.lastBossBarVisible &&
+      qRatio === this.lastBossBarRatio &&
+      qDisplayRatio === this.lastBossBarDisplayRatio &&
+      inTransition === this.lastBossBarInTransition &&
+      boss.phase === this.lastBossBarPhase
+    ) {
+      return;
+    }
+    this.lastBossBarVisible = true;
+    this.lastBossBarRatio = qRatio;
+    this.lastBossBarDisplayRatio = qDisplayRatio;
+    this.lastBossBarInTransition = inTransition;
+    this.lastBossBarPhase = boss.phase;
+
     const g = this.bossHudBarGraphics;
     g.clear();
 
@@ -4374,7 +4621,6 @@ export class ArenaRenderer {
     g.fillStyle(0xf3ecdd, 0.96);
     g.fillRoundedRect(left, top, panelW, panelH, 6);
 
-    const inTransition = boss.phaseTransitionTimer > 0;
     g.lineStyle(
       inTransition ? 2.2 : 1.5,
       inTransition ? PALETTE.lanternWarm : PALETTE.inkBlack,

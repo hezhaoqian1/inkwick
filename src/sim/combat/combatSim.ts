@@ -16,6 +16,7 @@ import {
 } from '../cards';
 import {
   FIXED_DT,
+  HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
   MAX_WICK_SLOTS,
   type BossId,
@@ -39,7 +40,7 @@ import {
   type WickState,
 } from '../contracts';
 import { SeededRng, SimEventBus } from '../core';
-import type { ShopPlayerSnapshot } from '../shop/types';
+import { settleNightEndEconomy, type ShopPlayerSnapshot } from '../shop';
 import { SpatialHash } from './spatialHash';
 import {
   ABACUS_BEAD_BOUNCE_RANGE_PX,
@@ -67,10 +68,8 @@ import {
   INCENSE_SLOW_FACTOR,
   INCENSE_TICK_INTERVAL_SEC,
   INK_BOLT_PIERCE_BY_TIER,
-  INTEREST_DIVISOR,
   LANTERN_FLAME_AOE_BY_TIER,
   MAX_EFFECTIVE_DRAW_SPEED,
-  MAX_INTEREST_PER_NIGHT,
   PAPER_UMBRELLA_SPEC_BY_TIER,
   PLAYER_RADIUS,
   SLASH_EFFECT_DURATION_SEC,
@@ -223,6 +222,37 @@ function fnvMixString(hash: number, text: string): number {
   return h;
 }
 
+function fnvMixCard(hash: number, card: Card): number {
+  let h = fnvMixString(hash, card.id);
+  h = fnvMixString(h, card.element);
+  h = fnvMixInt32(h, card.rank);
+  h = fnvMixString(h, card.seal);
+  return h;
+}
+
+const isLiveEnemy = (e: EnemyEntity): boolean => e.hp > 0;
+const compareEnemyById = (a: EnemyEntity, b: EnemyEntity): number => a.id - b.id;
+
+function clampCritChance(v: number): number {
+  return Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+}
+
+function clampDamagePct(v: number): number {
+  return Number.isFinite(v) ? Math.max(0.1, v) : 1.0;
+}
+
+function clampAttackSpeed(v: number): number {
+  return Number.isFinite(v) ? Math.max(0.1, v) : 1.0;
+}
+
+function clampMoveSpeed(v: number): number {
+  return Number.isFinite(v) ? Math.max(40, v) : 240;
+}
+
+function clampPickupRange(v: number): number {
+  return Number.isFinite(v) ? Math.max(16, v) : 95;
+}
+
 function phaseToCode(phase: GamePhase): number {
   switch (phase) {
     case 'combat':
@@ -314,6 +344,11 @@ export class CombatSim {
   private manualLevels: ManualLevelMap;
   private masterDeck: Card[] = [];
   private deckModifiedByShop = false;
+  private cachedDeck: Card[] = [];
+  private deckCacheDirty = true;
+  private cachedDeckDrawRef: readonly Card[] | null = null;
+  private cachedDeckHandRef: readonly Card[] | null = null;
+  private cachedDeckDiscardRef: readonly Card[] | null = null;
   private ownedItemIds: string[] = [];
   private extraStatModifiers?: StatModifierSet[];
   private totalAddCardCount = 0;
@@ -327,6 +362,7 @@ export class CombatSim {
 
   private readonly enemies: EnemyEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
+  private readonly bossProjectileIds = new Set<number>();
   private readonly slashes: SlashEffect[] = [];
   private readonly shockwaves: ShockwaveEffect[] = [];
   private readonly orbitals: OrbitalEntity[] = [];
@@ -338,8 +374,12 @@ export class CombatSim {
   // Reused scratch buffers to keep hot loops zero-allocation
   private readonly enemyHash = new SpatialHash<EnemyEntity>(96);
   private readonly queryBuf: EnemyEntity[] = [];
+  private readonly sortedLiveBuf: EnemyEntity[] = [];
   private readonly sepBuf: EnemyEntity[] = [];
   private readonly splitScratch: PendingSplitSpawn[] = [];
+  private readonly chainVisitedIds = new Set<number>();
+  private readonly isLiveUnvisitedEnemy = (e: EnemyEntity): boolean =>
+    e.hp > 0 && !this.chainVisitedIds.has(e.id);
   private readonly reflectedProjBuf: Array<{
     x: number;
     y: number;
@@ -355,7 +395,7 @@ export class CombatSim {
       damage: number,
       lifetime: number,
     ) => {
-      this.spawnProjectile({
+      const proj = this.spawnProjectile({
         owner: 'enemy',
         x,
         y,
@@ -371,6 +411,7 @@ export class CombatSim {
         critChance: 0,
         critMult: 1,
       });
+      this.bossProjectileIds.add(proj.id);
     },
     spawnEscortMinion: (kind: EnemyId, x: number, y: number) => {
       this.spawnEnemy(kind, x, y, { elite: false });
@@ -474,6 +515,10 @@ export class CombatSim {
 
   private createInitialPlayer(): PlayerState {
     const stats = createBasePlayerStats(this.initialStatsOverrides);
+    const maxHp = Math.max(
+      1,
+      Math.round(Number.isFinite(stats.maxHp) ? stats.maxHp : 100),
+    );
     const weapons: WeaponInstance[] = this.initialWeapons
       ? this.initialWeapons.map((w) => ({ ...w }))
       : createStarterWeapons();
@@ -486,8 +531,8 @@ export class CombatSim {
       radius: PLAYER_RADIUS,
       facingX: 1,
       facingY: 0,
-      hp: stats.maxHp,
-      maxHp: stats.maxHp,
+      hp: maxHp,
+      maxHp,
       dashCharges: DASH_MAX_CHARGES,
       maxDashCharges: DASH_MAX_CHARGES,
       dashRechargeTimer: 0,
@@ -505,6 +550,7 @@ export class CombatSim {
   }
 
   private initCardsForNight(reshuffleDeck: boolean): void {
+    this.deckCacheDirty = true;
     const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
 
     if (this.cardEngine instanceof CardEngine) {
@@ -604,8 +650,18 @@ export class CombatSim {
     if (!this.cardEngine.onCombatEvent || depth > 2) return;
     const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
     const res = this.cardEngine.onCombatEvent(event, handLimit, this.rng);
+    if (
+      res.drawn.length > 0 ||
+      res.burnedOut.length > 0 ||
+      res.returnedCardIds.length > 0
+    ) {
+      this.deckCacheDirty = true;
+    }
     if (res.updatedWickStacks) {
       this.wicks = res.updatedWickStacks.map((w) => ({ ...w }));
+    }
+    if (res.inkDelta && res.inkDelta !== 0) {
+      this.inkDrops = Math.max(0, this.inkDrops + res.inkDelta);
     }
     this.emitCardDrawResults(res.drawn, res.burnedOut, depth + 1);
     for (let i = 0; i < res.wickTriggers.length; i++) {
@@ -731,6 +787,7 @@ export class CombatSim {
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
+    this.bossProjectileIds.clear();
     this.slashes.length = 0;
     this.shockwaves.length = 0;
     this.hazards.length = 0;
@@ -738,14 +795,22 @@ export class CombatSim {
     this.drops.length = 0;
     this.reflectedProjBuf.length = 0;
     this.splitScratch.length = 0;
+    this.chainVisitedIds.clear();
     this.enemyHash.clear();
+    this.deckCacheDirty = true;
+    this.cachedDeckDrawRef = null;
+    this.cachedDeckHandRef = null;
+    this.cachedDeckDiscardRef = null;
 
     const p = this.player;
     p.x = this.arena.width * 0.5;
     p.y = this.arena.height * 0.5;
     p.vx = 0;
     p.vy = 0;
-    p.maxHp = Math.max(1, Math.round(p.stats.maxHp));
+    p.maxHp = Math.max(
+      1,
+      Math.round(Number.isFinite(p.stats.maxHp) ? p.stats.maxHp : 100),
+    );
     p.hp = p.maxHp;
     p.dashCharges = p.maxDashCharges;
     p.dashRechargeTimer = 0;
@@ -792,6 +857,7 @@ export class CombatSim {
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
+    this.bossProjectileIds.clear();
     this.slashes.length = 0;
     this.shockwaves.length = 0;
     this.orbitals.length = 0;
@@ -801,6 +867,7 @@ export class CombatSim {
     this.drops.length = 0;
     this.reflectedProjBuf.length = 0;
     this.splitScratch.length = 0;
+    this.chainVisitedIds.clear();
     this.enemyHash.clear();
     this.events.clear();
 
@@ -809,6 +876,10 @@ export class CombatSim {
     this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
     this.masterDeck = createInitialDeck();
     this.deckModifiedByShop = false;
+    this.deckCacheDirty = true;
+    this.cachedDeckDrawRef = null;
+    this.cachedDeckHandRef = null;
+    this.cachedDeckDiscardRef = null;
     this.ownedItemIds = [];
     this.extraStatModifiers = undefined;
     this.totalAddCardCount = 0;
@@ -987,7 +1058,25 @@ export class CombatSim {
     params: Omit<ProjectileEntity, 'id' | 'hitIds'>,
   ): ProjectileEntity {
     if (this.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
-      this.projectiles.shift();
+      let evictIdx = -1;
+      let fallbackNonBossIdx = -1;
+      for (let i = 0; i < this.projectiles.length; i++) {
+        const pr = this.projectiles[i];
+        if (pr.owner === 'player') {
+          evictIdx = i;
+          break;
+        }
+        if (fallbackNonBossIdx === -1 && !this.bossProjectileIds.has(pr.id)) {
+          fallbackNonBossIdx = i;
+        }
+      }
+      if (evictIdx === -1) {
+        evictIdx = fallbackNonBossIdx !== -1 ? fallbackNonBossIdx : 0;
+      }
+      const evicted = this.projectiles.splice(evictIdx, 1)[0];
+      if (evicted) {
+        this.bossProjectileIds.delete(evicted.id);
+      }
     }
     const proj: ProjectileEntity = {
       ...params,
@@ -1017,11 +1106,23 @@ export class CombatSim {
     };
   }
 
-  /** Current surviving deck cards (reflecting shop edits & shattered glaze removals). */
+  /** Current surviving deck cards (reflecting shop edits & shattered glaze removals; O(1) cached between deck changes). */
   getDeck(): readonly Card[] {
     if (!this.deckModifiedByShop && this.cardEngine instanceof CardEngine) {
       const st = this.cardEngine.getState();
-      return [...st.drawPile, ...st.hand, ...st.discardPile];
+      if (
+        this.deckCacheDirty ||
+        st.drawPile !== this.cachedDeckDrawRef ||
+        st.hand !== this.cachedDeckHandRef ||
+        st.discardPile !== this.cachedDeckDiscardRef
+      ) {
+        this.cachedDeck = [...st.drawPile, ...st.hand, ...st.discardPile];
+        this.cachedDeckDrawRef = st.drawPile;
+        this.cachedDeckHandRef = st.hand;
+        this.cachedDeckDiscardRef = st.discardPile;
+        this.deckCacheDirty = false;
+      }
+      return this.cachedDeck;
     }
     return this.masterDeck;
   }
@@ -1103,7 +1204,10 @@ export class CombatSim {
   applyShopSnapshot(shopPlayer: ShopPlayerSnapshot): void {
     this.inkDrops = Math.max(0, Math.floor(shopPlayer.inkDrops));
     this.player.stats = { ...shopPlayer.stats };
-    this.player.maxHp = Math.max(1, Math.round(shopPlayer.stats.maxHp));
+    this.player.maxHp = Math.max(
+      1,
+      Math.round(Number.isFinite(shopPlayer.stats.maxHp) ? shopPlayer.stats.maxHp : 100),
+    );
     this.player.hp = clamp(this.player.hp, 1, this.player.maxHp);
     this.maxWeaponSlots = Math.max(1, Math.floor(shopPlayer.maxWeaponSlots));
     this.player.weapons = shopPlayer.weapons.map((w) => ({
@@ -1115,6 +1219,10 @@ export class CombatSim {
     this.manualLevels = { ...shopPlayer.manualLevels };
     this.masterDeck = shopPlayer.deck.map((c) => ({ ...c }));
     this.deckModifiedByShop = true;
+    this.deckCacheDirty = true;
+    this.cachedDeckDrawRef = null;
+    this.cachedDeckHandRef = null;
+    this.cachedDeckDiscardRef = null;
     this.ownedItemIds = shopPlayer.ownedItemIds ? [...shopPlayer.ownedItemIds] : [];
     this.extraStatModifiers = shopPlayer.extraStatModifiers
       ? shopPlayer.extraStatModifiers.map((m) => ({ ...m }))
@@ -1224,6 +1332,8 @@ export class CombatSim {
     h = fnvMixInt32(h, this.tick);
     h = fnvMixInt32(h, phaseToCode(this.phase));
     h = fnvMixInt32(h, this.night);
+    h = fnvMixInt32(h, this.nextEntityId);
+    h = fnvMixInt32(h, Math.round(this.spawnTimer * 1000));
     h = fnvMixInt32(h, this.spawnedVanguardMask);
     if (this.bossSpawnedThisNight || this.bossKillClearTimer > 0) {
       h = fnvMixInt32(h, this.bossSpawnedThisNight ? 1 : 0);
@@ -1236,13 +1346,55 @@ export class CombatSim {
     h = fnvMixInt32(h, Math.round(p.x * 100));
     h = fnvMixInt32(h, Math.round(p.y * 100));
     h = fnvMixInt32(h, Math.round(p.hp * 100));
+    h = fnvMixInt32(h, Math.round(p.maxHp * 100));
+    h = fnvMixInt32(h, Math.round(p.invulnTimer * 1000));
+    h = fnvMixInt32(h, Math.round(p.regenCarry * 10000));
     h = fnvMixInt32(h, p.dashCharges);
     h = fnvMixInt32(h, Math.round(p.dashRechargeTimer * 100));
     h = fnvMixInt32(h, Math.round(p.dashActiveTimer * 100));
     h = fnvMixInt32(h, this.inkDrops);
     h = fnvMixInt32(h, this.killsThisRun);
 
-    // Card engine state
+    // All 13 player stats
+    const st = p.stats;
+    h = fnvMixInt32(h, Math.round(st.maxHp * 100));
+    h = fnvMixInt32(h, Math.round(st.hpRegen * 10000));
+    h = fnvMixInt32(h, Math.round(st.armor * 100));
+    h = fnvMixInt32(h, Math.round(st.dodge * 10000));
+    h = fnvMixInt32(h, Math.round(st.moveSpeed * 100));
+    h = fnvMixInt32(h, Math.round(st.damagePct * 10000));
+    h = fnvMixInt32(h, Math.round(st.attackSpeed * 10000));
+    h = fnvMixInt32(h, Math.round(st.range * 10000));
+    h = fnvMixInt32(h, Math.round(st.critChance * 10000));
+    h = fnvMixInt32(h, Math.round(st.luck * 100));
+    h = fnvMixInt32(h, Math.round(st.pickupRange * 100));
+    h = fnvMixInt32(h, Math.round(st.drawSpeed * 10000));
+    h = fnvMixInt32(h, Math.round(st.handLimit * 100));
+
+    // Equipped weapons
+    h = fnvMixInt32(h, p.weapons.length);
+    for (let i = 0; i < p.weapons.length; i++) {
+      const w = p.weapons[i];
+      h = fnvMixString(h, w.id);
+      h = fnvMixInt32(h, w.tier);
+      h = fnvMixInt32(h, Math.round(w.cooldownRemaining * 1000));
+    }
+
+    // Equipped wicks & stack progression
+    h = fnvMixInt32(h, this.wicks.length);
+    for (let i = 0; i < this.wicks.length; i++) {
+      const wk = this.wicks[i];
+      h = fnvMixString(h, wk.id);
+      h = fnvMixInt32(h, wk.stacks);
+      h = fnvMixString(h, wk.secondarySect ?? '');
+    }
+
+    // Hand manual levels (canonical ascending hand-type order)
+    for (let i = 0; i < HAND_TYPES_ASCENDING.length; i++) {
+      h = fnvMixInt32(h, this.manualLevels[HAND_TYPES_ASCENDING[i]] ?? 1);
+    }
+
+    // Card engine state (hand + drawPile + discardPile card metadata)
     const hand = this.cardEngine.getHand();
     h = fnvMixInt32(h, this.castsThisRun);
     h = fnvMixInt32(h, hand.length);
@@ -1254,13 +1406,23 @@ export class CombatSim {
     );
     h = fnvMixInt32(h, Math.round(this.cardEngine.getDrawProgress() * 1000));
     for (let i = 0; i < hand.length; i++) {
-      h = fnvMixString(h, hand[i].id);
+      h = fnvMixCard(h, hand[i]);
+    }
+    if (this.cardEngine instanceof CardEngine) {
+      const deckState = this.cardEngine.getState();
+      for (let i = 0; i < deckState.drawPile.length; i++) {
+        h = fnvMixCard(h, deckState.drawPile[i]);
+      }
+      for (let i = 0; i < deckState.discardPile.length; i++) {
+        h = fnvMixCard(h, deckState.discardPile[i]);
+      }
     }
 
     h = fnvMixInt32(h, this.enemies.length);
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       h = fnvMixInt32(h, e.id);
+      h = fnvMixString(h, e.kind);
       h = fnvMixInt32(h, Math.round(e.x * 100));
       h = fnvMixInt32(h, Math.round(e.y * 100));
       h = fnvMixInt32(h, Math.round(e.hp * 100));
@@ -1268,6 +1430,15 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.aiTimer * 100));
       h = fnvMixInt32(h, Math.round(e.facingAngle * 100));
       h = fnvMixInt32(h, Math.round(e.hasteTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.slowTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.frozenTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.burnTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.burnDps * 100));
+      h = fnvMixInt32(h, Math.round(e.knockVx * 100));
+      h = fnvMixInt32(h, Math.round(e.knockVy * 100));
+      h = fnvMixInt32(h, Math.round(e.telegraphRadius * 100));
+      h = fnvMixInt32(h, Math.round(e.chargeDirX * 1000));
+      h = fnvMixInt32(h, Math.round(e.chargeDirY * 1000));
       h = fnvMixInt32(h, e.reflectHitCount);
       if (e.isVanguard) {
         h = fnvMixInt32(h, 1);
@@ -1278,8 +1449,12 @@ export class CombatSim {
         h = fnvMixInt32(h, e.bossPatternIdx ?? 0);
         h = fnvMixInt32(h, e.bossPhaseLockUsed ? 1 : 0);
         h = fnvMixInt32(h, Math.round((e.bossAnimTime ?? 0) * 100));
+        h = fnvMixString(h, this.bossRuntime.attackKind);
+        h = fnvMixInt32(h, Math.round(this.bossRuntime.lockedAimAngle * 1000));
         h = fnvMixInt32(h, Math.round(this.bossRuntime.phaseTransitionTimer * 100));
         h = fnvMixInt32(h, Math.round(this.bossRuntime.secondWaveTimer * 100));
+        h = fnvMixInt32(h, this.bossRuntime.secondWaveCount);
+        h = fnvMixInt32(h, Math.round(this.bossRuntime.secondWaveAngle * 1000));
         h = fnvMixInt32(h, this.bossRuntime.aimLines.length);
       }
     }
@@ -1355,6 +1530,9 @@ export class CombatSim {
       handLimit,
       this.rng,
     );
+    if (res.burnedOut || res.drawn) {
+      this.deckCacheDirty = true;
+    }
     if (res.burnedOut) {
       const burnEv: SimEvent = {
         type: 'card_burned_out',
@@ -1375,16 +1553,20 @@ export class CombatSim {
   }
 
   private buildCardCastContext(): CardCastContext {
+    const p = this.player;
+    const missingHpPct =
+      p.maxHp > 0 ? clamp((1 - p.hp / p.maxHp) * 100, 0, 100) : 0;
     return {
       night: this.night,
       inkDrops: this.inkDrops,
       killsThisRun: this.killsThisRun,
-      walkerId: this.player.walkerId,
+      walkerId: p.walkerId,
       wicks: this.wicks,
       manualLevels: this.manualLevels,
       frozenTargetCount: this.getFrozenTargetCount(),
       dashesRecently: this.dashHistoryTicks.length,
       thunderChainsContext: this.recentThunderChains,
+      missingHpPct,
     };
   }
 
@@ -1392,6 +1574,11 @@ export class CombatSim {
     const ctx = this.buildCardCastContext();
     const breakdown = this.cardEngine.cast(indices, ctx, this.rng);
     if (!breakdown) return;
+
+    this.deckCacheDirty = true;
+    if (this.cardEngine instanceof CardEngine) {
+      this.wicks = this.cardEngine.getEquippedWicks().map((w) => ({ ...w }));
+    }
 
     this.castsThisNight += 1;
     this.castsThisRun += 1;
@@ -1414,6 +1601,7 @@ export class CombatSim {
         handLimit,
         this.rng,
       );
+      this.deckCacheDirty = true;
       this.emitCardDrawResults(drawnRes.drawn, drawnRes.burnedOut);
     }
 
@@ -1438,7 +1626,7 @@ export class CombatSim {
       breakdown.finalScore *
       SPELL_SCORE_DAMAGE_SCALE *
       metaMult *
-      p.stats.damagePct;
+      clampDamagePct(p.stats.damagePct);
 
     const triggers = 1 + Math.max(0, breakdown.retriggerCount);
     let totalLifestealDamage = 0;
@@ -1450,7 +1638,7 @@ export class CombatSim {
         p.y,
         460,
         true,
-        (e) => e.hp > 0,
+        isLiveEnemy,
       );
       const anchorX = nearest
         ? nearest.x
@@ -1792,17 +1980,19 @@ export class CombatSim {
   }
 
   private querySortedLiveEnemies(x: number, y: number, radius: number): EnemyEntity[] {
-    const raw = this.enemyHash.queryCircle(x, y, radius, this.queryBuf, true);
-    const live: EnemyEntity[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      if (raw[i].hp > 0) {
-        live.push(raw[i]);
+    const out = this.enemyHash.queryCircle(x, y, radius, this.sortedLiveBuf, true);
+    let write = 0;
+    for (let i = 0; i < out.length; i++) {
+      const e = out[i];
+      if (e.hp > 0) {
+        out[write++] = e;
       }
     }
-    if (live.length > 1) {
-      live.sort((a, b) => a.id - b.id);
+    out.length = write;
+    if (write > 1) {
+      out.sort(compareEnemyById);
     }
-    return live;
+    return out;
   }
 
   /**
@@ -1885,7 +2075,9 @@ export class CombatSim {
         isSpell: opts.isSpell,
       };
       this.events.emit(dmgEv);
-      this.forwardCombatEventToCards(dmgEv);
+      if (opts.crit) {
+        this.forwardCombatEventToCards(dmgEv);
+      }
     }
 
     if (triggeredBossPhase2) {
@@ -1962,7 +2154,7 @@ export class CombatSim {
     knockback: number,
   ): number {
     if (enemy.hp <= 0) return 0;
-    const crit = this.rng.chance(clamp(critChance, 0, 1));
+    const crit = this.rng.chance(clampCritChance(critChance));
     const scaled = rawDamage * (crit ? SPELL_CRIT_MULT : 1);
     // Spells are AoE / chain arcane effects that pierce shadow_umbrella's physical frontal shield
     return this.applyDamageToEnemy(enemy, scaled, {
@@ -2040,7 +2232,7 @@ export class CombatSim {
   ): { points: Vec2[]; totalDamage: number; lastX: number; lastY: number } {
     const p = this.player;
     const points: Vec2[] = [{ x: p.x, y: p.y }];
-    const visited = new Set<number>();
+    this.chainVisitedIds.clear();
 
     let curX = p.x;
     let curY = p.y;
@@ -2054,11 +2246,11 @@ export class CombatSim {
         curY,
         searchR,
         true,
-        (e) => e.hp > 0 && !visited.has(e.id),
+        this.isLiveUnvisitedEnemy,
       );
       if (!target) break;
 
-      visited.add(target.id);
+      this.chainVisitedIds.add(target.id);
       points.push({ x: target.x, y: target.y });
 
       const chainScale =
@@ -2204,9 +2396,9 @@ export class CombatSim {
               crit: false,
               element: 'ember',
               isSpell: true,
+              isDot: true,
             };
             this.events.emit(ev);
-            this.forwardCombatEventToCards(ev);
           }
           if (triggeredBossPhase2) {
             this.emitBossPhaseChanged(e, 2);
@@ -2314,8 +2506,9 @@ export class CombatSim {
       p.vx = p.dashDirX * DASH_SPEED;
       p.vy = p.dashDirY * DASH_SPEED;
     } else {
-      p.vx = mx * p.stats.moveSpeed;
-      p.vy = my * p.stats.moveSpeed;
+      const effMoveSpeed = clampMoveSpeed(p.stats.moveSpeed);
+      p.vx = mx * effMoveSpeed;
+      p.vy = my * effMoveSpeed;
     }
 
     p.x += p.vx * dt;
@@ -2489,6 +2682,7 @@ export class CombatSim {
     const p = this.player;
     const weapons = p.weapons;
     const rangeScale = clamp(p.stats.range, 0.5, 2.2);
+    const damagePct = clampDamagePct(p.stats.damagePct);
 
     for (let wIdx = 0; wIdx < weapons.length; wIdx++) {
       const w = weapons[wIdx];
@@ -2496,7 +2690,7 @@ export class CombatSim {
 
       const def = getWeaponDef('paper_umbrella');
       const spec = PAPER_UMBRELLA_SPEC_BY_TIER[w.tier];
-      const baseDmg = def.baseDamage * def.tierDamageScale[w.tier] * p.stats.damagePct;
+      const baseDmg = def.baseDamage * def.tierDamageScale[w.tier] * damagePct;
       const orbitR = spec.orbitRadius * rangeScale;
       const phaseOffset = wIdx * 0.65;
 
@@ -2528,7 +2722,9 @@ export class CombatSim {
     const p = this.player;
     const def = getWeaponDef('paper_umbrella');
     const rangeScale = clamp(p.stats.range, 0.5, 2.2);
-    const atkSpeedScale = Math.max(0.25, p.stats.attackSpeed);
+    const atkSpeedScale = clampAttackSpeed(p.stats.attackSpeed);
+    const damagePct = clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
 
     for (let i = 0; i < this.orbitals.length; i++) {
       const orb = this.orbitals[i];
@@ -2538,7 +2734,7 @@ export class CombatSim {
       orb.y = p.y + Math.sin(orb.angle) * r;
 
       const tierScale = def.tierDamageScale[orb.tier];
-      const currentDmg = def.baseDamage * tierScale * p.stats.damagePct;
+      const currentDmg = def.baseDamage * tierScale * damagePct;
       orb.damage = currentDmg;
 
       // Decay per-enemy hit cooldowns for this umbrella
@@ -2565,14 +2761,14 @@ export class CombatSim {
         true,
       );
       if (candidates.length > 1) {
-        candidates.sort((a, b) => a.id - b.id);
+        candidates.sort(compareEnemyById);
       }
       for (let j = 0; j < candidates.length; j++) {
         const e = candidates[j];
         if (e.hp <= 0 || hitMap.has(e.id)) continue;
 
         hitMap.set(e.id, ORBITAL_HIT_COOLDOWN_SEC);
-        const crit = this.rng.chance(p.stats.critChance);
+        const crit = this.rng.chance(critChance);
         const raw = currentDmg * (crit ? def.critMult : 1);
         this.applyDamageToEnemy(e, raw, {
           crit,
@@ -2602,7 +2798,7 @@ export class CombatSim {
           proj.y,
           460,
           true,
-          (e) => e.hp > 0,
+          isLiveEnemy,
         );
         let dirX: number;
         let dirY: number;
@@ -2620,6 +2816,7 @@ export class CombatSim {
           dirY = Math.sin(orb.angle);
         }
 
+        this.bossProjectileIds.delete(proj.id);
         proj.owner = 'player';
         proj.weaponId = 'paper_umbrella';
         proj.reflected = true;
@@ -2627,13 +2824,13 @@ export class CombatSim {
         proj.vy = dirY * counterSpeed;
         proj.damage = Math.max(
           14,
-          Math.round(def.baseDamage * tierScale * 1.45 * p.stats.damagePct),
+          Math.round(def.baseDamage * tierScale * 1.45 * damagePct),
         );
         proj.lifetime = 1.6;
         proj.maxLifetime = 1.6;
         proj.pierceLeft = 1;
         proj.knockback = 180;
-        proj.critChance = p.stats.critChance;
+        proj.critChance = critChance;
         proj.critMult = def.critMult;
         proj.hitIds.length = 0;
 
@@ -2656,7 +2853,7 @@ export class CombatSim {
     const p = this.player;
     const weapons = p.weapons;
     const rangeMult = Math.max(0.25, p.stats.range);
-    const atkSpeed = Math.max(0.2, p.stats.attackSpeed);
+    const atkSpeed = clampAttackSpeed(p.stats.attackSpeed);
 
     for (let i = 0; i < weapons.length; i++) {
       const weapon = weapons[i];
@@ -2675,7 +2872,7 @@ export class CombatSim {
           p.y,
           bellRadius,
           true,
-          (e) => e.hp > 0,
+          isLiveEnemy,
         );
         if (!target) continue;
         this.fireBronzeBell(weapon, bellRadius);
@@ -2689,7 +2886,7 @@ export class CombatSim {
         p.y,
         effectiveRange,
         true,
-        (e) => e.hp > 0,
+        isLiveEnemy,
       );
       if (!target) continue;
 
@@ -2751,10 +2948,12 @@ export class CombatSim {
     );
 
     if (candidates.length > 1) {
-      candidates.sort((a, b) => a.id - b.id);
+      candidates.sort(compareEnemyById);
     }
 
     const tierScale = def.tierDamageScale[weapon.tier];
+    const damagePct = clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
     let hadCrit = false;
 
     for (let i = 0; i < candidates.length; i++) {
@@ -2775,13 +2974,13 @@ export class CombatSim {
         }
       }
 
-      const crit = this.rng.chance(p.stats.critChance);
+      const crit = this.rng.chance(critChance);
       if (crit) hadCrit = true;
 
       const rawDmg =
         def.baseDamage *
         tierScale *
-        p.stats.damagePct *
+        damagePct *
         (crit ? def.critMult : 1);
 
       this.applyDamageToEnemy(e, rawDmg, {
@@ -2824,7 +3023,9 @@ export class CombatSim {
     const lifetime = Math.max(0.25, effectiveRange / speed);
     const count = TALISMAN_DART_COUNT_BY_TIER[weapon.tier];
     const spreadStep = count === 2 ? 0.11 : 0.13; // ~6.3° / 7.5° crisp fan
-    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const dmg =
+      def.baseDamage * def.tierDamageScale[weapon.tier] * clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
 
     this.events.emit({
       type: 'weapon_fired',
@@ -2853,7 +3054,7 @@ export class CombatSim {
         lifetime,
         maxLifetime: lifetime,
         knockback: def.knockback,
-        critChance: p.stats.critChance,
+        critChance,
         critMult: def.critMult,
       });
     }
@@ -2869,7 +3070,9 @@ export class CombatSim {
     const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
     const speed = def.projectileSpeed ?? 330;
     const lifetime = Math.max(0.3, effectiveRange / speed);
-    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const dmg =
+      def.baseDamage * def.tierDamageScale[weapon.tier] * clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
     const explodeRadius =
       LANTERN_FLAME_AOE_BY_TIER[weapon.tier] * clamp(p.stats.range, 0.5, 2.0);
 
@@ -2897,7 +3100,7 @@ export class CombatSim {
       lifetime,
       maxLifetime: lifetime,
       knockback: def.knockback,
-      critChance: p.stats.critChance,
+      critChance,
       critMult: def.critMult,
       element: 'ember',
       explodeRadius,
@@ -2916,7 +3119,9 @@ export class CombatSim {
     const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
     const speed = def.projectileSpeed ?? 680;
     const lifetime = Math.max(0.35, effectiveRange / speed);
-    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const dmg =
+      def.baseDamage * def.tierDamageScale[weapon.tier] * clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
     const pierceLeft = INK_BOLT_PIERCE_BY_TIER[weapon.tier];
 
     this.events.emit({
@@ -2943,7 +3148,7 @@ export class CombatSim {
       lifetime,
       maxLifetime: lifetime,
       knockback: def.knockback,
-      critChance: p.stats.critChance,
+      critChance,
       critMult: def.critMult,
     });
   }
@@ -2952,6 +3157,8 @@ export class CombatSim {
     const p = this.player;
     const def = getWeaponDef('bronze_bell');
     const tierScale = def.tierDamageScale[weapon.tier];
+    const damagePct = clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
 
     this.events.emit({
       type: 'weapon_fired',
@@ -2966,11 +3173,11 @@ export class CombatSim {
     const hits = this.querySortedLiveEnemies(p.x, p.y, effectiveRadius);
     for (let i = 0; i < hits.length; i++) {
       const e = hits[i];
-      const crit = this.rng.chance(p.stats.critChance);
+      const crit = this.rng.chance(critChance);
       const rawDmg =
         def.baseDamage *
         tierScale *
-        p.stats.damagePct *
+        damagePct *
         (crit ? def.critMult : 1);
       // Sonic shockwave is omnidirectional AoE — bypasses shadow_umbrella frontal shield
       this.applyDamageToEnemy(e, rawDmg, {
@@ -2997,7 +3204,9 @@ export class CombatSim {
     const aimAngle = Math.atan2(target.y - p.y, target.x - p.x);
     const speed = def.projectileSpeed ?? 560;
     const lifetime = Math.max(0.45, effectiveRange / speed);
-    const dmg = def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+    const dmg =
+      def.baseDamage * def.tierDamageScale[weapon.tier] * clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
     const bouncesLeft = ABACUS_BEAD_BOUNCES_BY_TIER[weapon.tier];
 
     this.events.emit({
@@ -3025,7 +3234,7 @@ export class CombatSim {
       lifetime,
       maxLifetime: lifetime,
       knockback: def.knockback,
-      critChance: p.stats.critChance,
+      critChance,
       critMult: def.critMult,
     });
   }
@@ -3040,7 +3249,8 @@ export class CombatSim {
     const smokeRadius =
       INCENSE_RADIUS_BY_TIER[weapon.tier] * clamp(rangeMult, 0.4, 2.0);
     const dmgPerTick =
-      def.baseDamage * def.tierDamageScale[weapon.tier] * p.stats.damagePct;
+      def.baseDamage * def.tierDamageScale[weapon.tier] * clampDamagePct(p.stats.damagePct);
+    const critChance = clampCritChance(p.stats.critChance);
 
     this.events.emit({
       type: 'weapon_fired',
@@ -3077,7 +3287,7 @@ export class CombatSim {
       tickAccum: INCENSE_TICK_INTERVAL_SEC, // Trigger initial smoke burn immediately on drop
       damagePerTick: dmgPerTick,
       slowFactor: INCENSE_SLOW_FACTOR,
-      critChance: p.stats.critChance,
+      critChance,
       critMult: def.critMult,
       element: 'ember',
     });
@@ -3106,7 +3316,7 @@ export class CombatSim {
         true,
       );
       if (doDamageTick && candidates.length > 1) {
-        candidates.sort((a, b) => a.id - b.id);
+        candidates.sort(compareEnemyById);
       }
 
       for (let j = 0; j < candidates.length; j++) {
@@ -3117,7 +3327,7 @@ export class CombatSim {
         this.applySlowToEnemy(e, 0.25, h.slowFactor);
 
         if (doDamageTick) {
-          const crit = this.rng.chance(h.critChance);
+          const crit = this.rng.chance(clampCritChance(h.critChance));
           const raw = h.damagePerTick * (crit ? h.critMult : 1);
           // Incense smoke is omnidirectional AoE — bypasses shadow_umbrella frontal shield
           this.applyDamageToEnemy(e, raw, {
@@ -3147,7 +3357,7 @@ export class CombatSim {
 
     for (let i = 0; i < hits.length; i++) {
       const e = hits[i];
-      const crit = this.rng.chance(proj.critChance);
+      const crit = this.rng.chance(clampCritChance(proj.critChance));
       const raw = proj.damage * (crit ? proj.critMult : 1);
       // Fireball explosion is omnidirectional AoE — bypasses shadow_umbrella shield
       this.applyDamageToEnemy(e, raw, {
@@ -3256,6 +3466,7 @@ export class CombatSim {
       proj.lifetime -= dt;
 
       if (proj.lifetime <= 0) {
+        this.bossProjectileIds.delete(proj.id);
         // lantern_flame explodes at max range even if it didn't directly strike an enemy
         if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
           this.detonateLanternFlame(proj);
@@ -3287,6 +3498,7 @@ export class CombatSim {
       }
 
       if (expired) {
+        this.bossProjectileIds.delete(proj.id);
         if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
           this.detonateLanternFlame(proj);
         }
@@ -3302,7 +3514,7 @@ export class CombatSim {
           true,
         );
         if (hits.length > 1) {
-          hits.sort((a, b) => a.id - b.id);
+          hits.sort(compareEnemyById);
         }
         for (let j = 0; j < hits.length; j++) {
           const e = hits[j];
@@ -3316,7 +3528,7 @@ export class CombatSim {
           }
 
           proj.hitIds.push(e.id);
-          const crit = this.rng.chance(proj.critChance);
+          const crit = this.rng.chance(clampCritChance(proj.critChance));
           const rawDmg = proj.damage * (crit ? proj.critMult : 1);
 
           // Determine incoming origin behind projectile velocity so directional shield angle is exact
@@ -3368,6 +3580,8 @@ export class CombatSim {
 
       if (!expired) {
         list[write++] = proj;
+      } else {
+        this.bossProjectileIds.delete(proj.id);
       }
     }
     list.length = write;
@@ -3476,6 +3690,7 @@ export class CombatSim {
           }
         }
         this.projectiles.length = pWrite;
+        this.bossProjectileIds.clear();
       }
 
       const killEv: SimEvent = {
@@ -4010,7 +4225,11 @@ export class CombatSim {
       return false;
     }
 
-    const dodgeChance = clamp(p.stats.dodge, 0, DODGE_CAP);
+    const dodgeChance = clamp(
+      Number.isFinite(p.stats.dodge) ? p.stats.dodge : 0,
+      0,
+      DODGE_CAP,
+    );
     if (dodgeChance > 0 && this.rng.chance(dodgeChance)) {
       p.invulnTimer = 0.2;
       this.events.emit({
@@ -4093,7 +4312,8 @@ export class CombatSim {
     if (list.length === 0) return;
 
     const p = this.player;
-    const pickupRangeSq = p.stats.pickupRange * p.stats.pickupRange;
+    const effPickupRange = clampPickupRange(p.stats.pickupRange);
+    const pickupRangeSq = effPickupRange * effPickupRange;
     const collectR = p.radius + 12;
     const collectRSq = collectR * collectR;
     const minX = this.arena.wallInset + 8;
@@ -4166,19 +4386,21 @@ export class CombatSim {
   }
 
   private completeNight(): void {
-    const interestEarned = Math.min(
-      MAX_INTEREST_PER_NIGHT,
-      Math.floor(this.inkDrops / INTEREST_DIVISOR),
+    const settlement = settleNightEndEconomy(
+      this.inkDrops,
+      this.night,
+      this.player.walkerId,
+      this.wicks,
     );
-    this.inkDrops += interestEarned;
-    this.lastInterestEarned = interestEarned;
+    this.inkDrops = settlement.inkAfter;
+    this.lastInterestEarned = settlement.interestEarned;
 
     this.phase = this.night >= MAX_NIGHTS ? 'victory' : 'shop';
     this.events.emit({
       type: 'night_cleared',
       tick: this.tick,
       night: this.night,
-      interestEarned,
+      interestEarned: settlement.interestEarned,
     });
   }
 
