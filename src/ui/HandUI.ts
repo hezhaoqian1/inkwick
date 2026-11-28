@@ -80,6 +80,22 @@ function summarizeDeckElements(deckCards?: readonly Card[]): string {
   return `${e}/${f}/${t}/${s}`;
 }
 
+function formatCardHotkeyLabel(displayIndex: number): string {
+  if (displayIndex >= 0 && displayIndex <= 8) return String(displayIndex + 1);
+  if (displayIndex === 9) return '0';
+  if (displayIndex === 10) return '-';
+  if (displayIndex === 11) return '=';
+  return '';
+}
+
+function resolveCardHotkeyIndex(key: string): number {
+  if (key >= '1' && key <= '9') return Number(key) - 1;
+  if (key === '0') return 9;
+  if (key === '-') return 10;
+  if (key === '=') return 11;
+  return -1;
+}
+
 function summarizeManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
   if (!levels) return '';
   return `${levels.high_card ?? 1},${levels.pair ?? 1},${levels.two_pair ?? 1},${levels.three_of_a_kind ?? 1},${levels.flush ?? 1},${levels.straight ?? 1},${levels.full_house ?? 1},${levels.four_of_a_kind ?? 1},${levels.straight_flush ?? 1},${levels.five_of_a_kind ?? 1}`;
@@ -325,7 +341,7 @@ export class HandUI {
       state.missingHpPct ?? 0,
       summarizeDeckElements(state.deckCards),
       state.nightNumber ?? 1,
-      state.isBossNight ? 1 : 0,
+      state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
       summarizeManualLevels(state.manualLevels),
     ].join('|');
 
@@ -527,6 +543,39 @@ export class HandUI {
       );
     }
 
+    const spellMods = preview.scoringResult.spellModifiers;
+    const hasThunderSpell =
+      preview.primaryElement === 'thunder' ||
+      preview.fusionType === 'ember_thunder' ||
+      preview.fusionType === 'frost_thunder' ||
+      preview.fusionType === 'thunder_shadow';
+    // 纯单元素雷链在斗场使用固定弹跳半径，仅 AoE 单元素与融合技消耗 aoeRadiusMult
+    const usesAoeRadius = !(!preview.isFusion && preview.primaryElement === 'thunder');
+    if (usesAoeRadius && spellMods.aoeRadiusMult < 0.999) {
+      this.previewEl.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-preview-power-pill is-nerf',
+          `范围 ×${Number(spellMods.aoeRadiusMult.toFixed(2))}`,
+        ),
+      );
+    } else if (usesAoeRadius && spellMods.aoeRadiusMult > 1.001) {
+      this.previewEl.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-preview-power-pill is-boost',
+          `范围 ×${Number(spellMods.aoeRadiusMult.toFixed(2))}`,
+        ),
+      );
+    }
+    if (hasThunderSpell && spellMods.chainBonus > 0) {
+      this.previewEl.appendChild(
+        createEl(doc, 'span', 'iw-preview-power-pill is-boost', `雷+${spellMods.chainBonus}跳`),
+      );
+    }
+
     if (preview.inkSealDiscardCardIds.length > 0) {
       this.previewEl.appendChild(
         createEl(
@@ -605,7 +654,9 @@ export class HandUI {
       );
 
       const bottomRow = createEl(doc, 'div', 'iw-card-bottom');
-      bottomRow.appendChild(createEl(doc, 'span', 'iw-card-hotkey', String(entry.hotkey)));
+      bottomRow.appendChild(
+        createEl(doc, 'span', 'iw-card-hotkey', formatCardHotkeyLabel(entry.displayIndex)),
+      );
       if (entry.scoreRole === 'scoring') {
         const cls = `iw-card-role-tag is-scoring${card.element === 'thunder' ? ' is-thunder-tone' : ''}`;
         bottomRow.appendChild(createEl(doc, 'span', cls, '成牌'));
@@ -715,8 +766,8 @@ export class HandUI {
       return;
     }
 
-    if (e.key >= '1' && e.key <= '9') {
-      const displayIdx = Number(e.key) - 1;
+    const displayIdx = resolveCardHotkeyIndex(e.key);
+    if (displayIdx >= 0) {
       const entry = this.lastEntries[displayIdx];
       if (entry) {
         e.preventDefault();

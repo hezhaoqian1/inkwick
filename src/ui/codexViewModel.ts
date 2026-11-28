@@ -17,6 +17,7 @@ import {
   type SectCatalogEntry,
   type WaxSealDefinition,
 } from '../data';
+import { resolveHandSpellModifiers } from '../sim/cards/scoring';
 import type { WickDefinition } from '../sim/cards/types';
 import {
   HAND_TYPES_ASCENDING,
@@ -50,6 +51,7 @@ export interface HandCodexEntry {
   readonly multPerLevel: number;
   readonly handPowerMult: number;
   readonly handPowerBadgeText: string;
+  readonly spellFeelBadgeText: string;
   readonly manualName: string;
   readonly manualPrice: number;
   readonly nextLevelGrowthText: string;
@@ -192,6 +194,26 @@ export function buildHandCodexEntries(
         ? `威能 1张×${powerNumStr}→5张×1.0`
         : `威能 ×${powerNumStr}`;
 
+    let spellFeelBadgeText: string;
+    if (handType === 'high_card') {
+      const m1 = resolveHandSpellModifiers('high_card', 1);
+      const m3 = resolveHandSpellModifiers('high_card', 3);
+      const aoe1 = Number((m1.aoeRadiusMult ?? 1).toFixed(2));
+      const aoe3 = (m3.aoeRadiusMult ?? 1).toFixed(1);
+      const ls1 = Math.round((m1.lifestealBonus ?? 0) * 100);
+      spellFeelBadgeText = `范围 1张${aoe1}×→3张${aoe3}× · 1张影吸${ls1}%`;
+    } else {
+      const mods = resolveHandSpellModifiers(handType, HAND_SCORING_CARD_COUNT[handType]);
+      const parts: string[] = [`范围 ${Number((mods.aoeRadiusMult ?? 1).toFixed(2))}×`];
+      if ((mods.chainBonus ?? 0) > 0) {
+        parts.push(`雷+${mods.chainBonus}跳`);
+      }
+      if ((mods.lifestealBonus ?? 0) > 0) {
+        parts.push(`影吸+${Math.round((mods.lifestealBonus ?? 0) * 100)}%`);
+      }
+      spellFeelBadgeText = parts.join(' · ');
+    }
+
     return {
       handType,
       name: base.name,
@@ -205,6 +227,7 @@ export function buildHandCodexEntries(
       multPerLevel: base.multPerLevel,
       handPowerMult: base.handPowerMult,
       handPowerBadgeText,
+      spellFeelBadgeText,
       manualName: base.manualName,
       manualPrice: base.manualPrice,
       nextLevelGrowthText: `+${base.chipsPerLevel}筹 / +${base.multPerLevel}倍`,

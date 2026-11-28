@@ -684,4 +684,30 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
 
     shopUI.destroy();
   });
+
+  it('审计复现 3.6 & 4.5：同蜡封在夜市选牌中置灰禁用，且 13 项属性速览叠加玄冰魄手牌上限', () => {
+    const rng = new SeededRng('audit-shop-vm-4-5');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 200);
+    const shop = openNightShop(1, basePlayer, [], rng);
+    const deckVm = buildDeckOverviewViewModel(shop, basePlayer);
+
+    const goldCard: Card = { id: 'g1', element: 'ember', rank: 5, seal: 'gold_wax' };
+    const sameSealCheck = getDeckCardActionEligibility(goldCard, 'apply_seal', deckVm, {
+      sealTarget: 'gold_wax',
+    });
+    expect(sameSealCheck.eligible).toBe(false);
+    expect(sameSealCheck.reason).toContain('金蜡');
+
+    const diffSealCheck = getDeckCardActionEligibility(goldCard, 'apply_seal', deckVm, {
+      sealTarget: 'cinnabar',
+    });
+    expect(diffSealCheck.eligible).toBe(true);
+
+    // 4.5: 携带玄冰魄 (+1 手牌上限) 时，13 项属性速览显示 9 张（与 HandUI 一致）
+    const statsWithWick = formatPlayerStatsView(basePlayer.stats, [
+      { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+    ]);
+    const handLimitEntry = statsWithWick.find((s) => s.key === 'handLimit')!;
+    expect(handLimitEntry.valueText).toBe('9 张');
+  });
 });

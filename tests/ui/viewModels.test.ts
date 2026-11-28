@@ -1252,6 +1252,115 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     } finally {
       overlay.destroy();
     }
+
+    // --- 6. 审计复现 4.1 / 4.3 / 4.5：HudUI 精确利息(含无面伶失墨+商灯)、抽屉叠加灯芯上限、HandUI 10–12 号键与场域徽标 ---
+    const auditWin = new MiniWin();
+    const auditDoc = new MiniDoc(auditWin);
+    const auditHudRoot = new MiniEl(auditDoc, 'div');
+    const auditHud = new HudUI();
+    auditHud.mount(auditHudRoot as unknown as HTMLElement);
+    auditHud.toggleBuildDrawer(true);
+    try {
+      // 4.3: 无面伶 125 墨夜末先失 4 墨 -> 余 121 墨 -> 利息 +4（未满 +5！）且显示商灯 +8
+      auditHud.update({
+        night: 3,
+        remainingSeconds: 20,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 125,
+        walkerId: 'faceless_actor',
+        wicks: [
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+          { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        ],
+        stats: { damagePct: 1, attackSpeed: 1, critChance: 0.05, dodge: 0, drawSpeed: 1, handLimit: 8 },
+      });
+      const interestPill = auditHudRoot.findByClass('iw-interest-pill')!;
+      expect(interestPill.textContent).toBe('下夜利息 +4 · 商灯 +8');
+      expect(interestPill.classList.contains('is-max')).toBe(false);
+
+      // 4.5: 构筑抽屉叠加玄冰魄 maxHandSizeDelta(+1) -> 显示 9 而非 8
+      const drawerEl = auditHudRoot.findByClass('iw-build-drawer')!;
+      expect(drawerEl.allText()).toContain('100% / 9');
+    } finally {
+      auditHud.destroy();
+    }
+
+    const auditHandRoot = new MiniEl(auditDoc, 'div');
+    const auditHand = new HandUI();
+    auditHand.mount(auditHandRoot as unknown as HTMLElement);
+    try {
+      const hand12: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+        id: `h12_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      auditHand.update({
+        hand: hand12,
+        handLimit: 12,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+      });
+
+      // 4.5: 第 10/11/12 张牌热键标为 0 / - / = 且按下对应按键可直接选中下标 9 / 10 / 11
+      const hotkeys = auditHandRoot.findAllByClass('iw-card-hotkey').map((el) => el.textContent);
+      expect(hotkeys.slice(9)).toEqual(['0', '-', '=']);
+      expect(auditWin.dispatchKey('0')).toBe(true);
+      expect(auditWin.dispatchKey('-')).toBe(true);
+      expect(auditWin.dispatchKey('=')).toBe(true);
+      expect(auditHand.getSelectedHandIndices()).toEqual([9, 10, 11]);
+
+      // 4.1: 单张烬散牌预览显示范围 ×0.55；纯烬两对仅显示范围 ×1.48（不误显雷+跳）；纯雷两对仅显示雷+1跳（不误显范围）；单张雷+惊蛰铃显示雷+1跳
+      auditHand.clearSelection();
+      auditWin.dispatchKey('1');
+      expect(auditHandRoot.findByClass('iw-preview-ribbon')!.allText()).toContain('范围 ×0.55');
+
+      const elemHand: Card[] = [
+        { id: 'e4a', element: 'ember', rank: 4, seal: 'none' },
+        { id: 'e4b', element: 'ember', rank: 4, seal: 'none' },
+        { id: 'e7a', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'e7b', element: 'ember', rank: 7, seal: 'none' },
+        { id: 't4a', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 't4b', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 't7a', element: 'thunder', rank: 7, seal: 'none' },
+        { id: 't7b', element: 'thunder', rank: 7, seal: 'none' },
+      ];
+      auditHand.clearSelection();
+      auditHand.update({
+        hand: elemHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_copper_bell', sect: 'thunder', stacks: 0 }],
+      });
+      // 纯烬两对 -> 显示范围 ×1.48，不显示雷跳
+      for (const k of ['1', '2', '3', '4']) auditWin.dispatchKey(k);
+      const emberTwoPairText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(emberTwoPairText).toContain('范围 ×1.48');
+      expect(emberTwoPairText).not.toContain('雷+');
+
+      // 纯雷两对（+1 牌型 +1 惊蛰铃 = +2 跳）-> 显示雷+2跳，不显示范围
+      auditHand.clearSelection();
+      for (const k of ['5', '6', '7', '8']) auditWin.dispatchKey(k);
+      const thunderTwoPairText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(thunderTwoPairText).toContain('雷+2跳');
+      expect(thunderTwoPairText).not.toContain('范围');
+
+      // 单张雷散牌 + 惊蛰铃 -> 仍正确显示雷+1跳（不被 aoeRadiusMult < 1 的分支吞掉）
+      auditHand.clearSelection();
+      auditWin.dispatchKey('5');
+      const thunderSingleText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(thunderSingleText).toContain('雷+1跳');
+      expect(thunderSingleText).not.toContain('范围');
+    } finally {
+      auditHand.destroy();
+    }
   });
 
   it('审计复现 1.2：computeHandPreview 按 nightNumber (7/14/20) 自动推导 isBossNight，与 CardEngine 剪灯煞 ×2.0 完全一致', () => {

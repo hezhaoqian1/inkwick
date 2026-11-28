@@ -108,4 +108,19 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     const ember = initialPoolRes.entries.find((e) => e.wick.id === 'wick_remnant_ember')!;
     expect(ember.unlocked).toBe(true);
   });
+
+  it('审计复现 4.1 & 4.2：牌型图鉴暴露手牌品阶法术场域缩放（spellFeelBadgeText），且 CodexModalUI 移除过时单本诀谱标价', () => {
+    const entries = buildHandCodexEntries();
+    const byType = Object.fromEntries(entries.map((e) => [e.handType, e]));
+
+    expect(byType.high_card!.spellFeelBadgeText).toContain('0.55×');
+    expect(byType.high_card!.spellFeelBadgeText).toContain('1.0×');
+    expect(byType.pair!.spellFeelBadgeText).toContain('1.32×');
+    expect(byType.pair!.spellFeelBadgeText).toContain('影吸+5%');
+    expect(byType.straight!.spellFeelBadgeText).toContain('1.62×');
+    expect(byType.straight!.spellFeelBadgeText).toContain('雷+2跳');
+    expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('1.9×');
+    expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('雷+3跳');
+    expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('影吸+14%');
+  });
 });
