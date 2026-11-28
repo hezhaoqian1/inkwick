@@ -34,6 +34,7 @@ export class SynthAudio {
   private readonly voiceEndTimes: number[] = [];
   private readonly seenShockwaveIds = new Set<number>();
   private readonly activeShockwaveIds = new Set<number>();
+  private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
   private lastKillAt = -1;
@@ -99,13 +100,13 @@ export class SynthAudio {
     let sawBossPhase = false;
     let pickupCount = 0;
     let spellCastBreakdown: ScoreBreakdown | null = null;
-    const firedWeapons = new Set<WeaponId>();
+    this.firedWeapons.clear();
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
         case 'weapon_fired':
-          firedWeapons.add(ev.weaponId);
+          this.firedWeapons.add(ev.weaponId);
           break;
         case 'damage_dealt':
           sawHit = true;
@@ -138,7 +139,7 @@ export class SynthAudio {
     }
 
     if (sawDash) this.playDash();
-    for (const wId of firedWeapons) {
+    for (const wId of this.firedWeapons) {
       switch (wId) {
         case 'brush_edge':
           this.playBrushSlash();
@@ -213,6 +214,9 @@ export class SynthAudio {
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
+    this.firedWeapons.clear();
+    this.autoPickupStreak = 0;
+    this.lastPickupAt = -1;
   }
 
   /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
@@ -1021,6 +1025,7 @@ export class SynthAudio {
     this.voiceEndTimes.length = 0;
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
+    this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
     this.lastKillAt = -1;

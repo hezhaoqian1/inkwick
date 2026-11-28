@@ -83,6 +83,20 @@ interface FloorStain {
 interface FloatingNumber {
   text: Phaser.GameObjects.Text;
   active: boolean;
+  /** Target enemy ID for 0.35s same-target damage merging (-1 for non-enemy text) */
+  enemyId: number;
+  /** Accumulated merged damage displayed by this popup */
+  accumulatedAmount: number;
+  /** Seconds elapsed since the most recent merge into this popup */
+  mergeAge: number;
+  /** Total seconds this popup has been alive across merges (caps sustained Boss DPS chains) */
+  chainAge: number;
+  /** Brief scale-bounce timer (0.14s: 1.16 -> 1.0) on same-target merge */
+  popTimer: number;
+  /** True for crits or major direct spell bursts (always standalone, never merged) */
+  isMajor: boolean;
+  /** Base alpha multiplier (0.72 for soft accumulated DoT numbers, 1.0 normal) */
+  baseAlpha: number;
   x: number;
   y: number;
   vx: number;
@@ -140,6 +154,17 @@ const EMBER_DAMAGE_NUM_HEX = '#D96B27';
 /** Pure cinnabar red strictly reserved for player damage-taken "-N" floating popups. */
 const PLAYER_HURT_NUM_HEX = '#C8412D';
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
+/** Same-target non-crit damage number merge window & DoT noise suppression thresholds. */
+const DAMAGE_MERGE_WINDOW_SEC = 0.35;
+const DAMAGE_MERGE_MAX_CHAIN_SEC = 1.6;
+const DAMAGE_MERGE_POP_SEC = 0.14;
+const DOT_SUPPRESS_THRESHOLD = 5;
+const DOT_ACCUM_EXPIRE_SEC = 1.1;
+/** High-watermark idle pool caps trimmed between nights to bound GPU texture memory. */
+const MAX_IDLE_ELITE_LABELS = 48;
+const MAX_IDLE_DROP_POOL = 160;
+const MAX_IDLE_ENEMY_POOL = 220;
+const MAX_IDLE_PROJECTILE_POOL = 180;
 
 const AFFIX_BADGE: Readonly<Record<EnemyAffix, string>> = {
   swift: '疾',
@@ -251,8 +276,15 @@ export class ArenaRenderer {
   private readonly bossBodySprite: Phaser.GameObjects.Image;
   private readonly bossBrushSprite: Phaser.GameObjects.Image;
   private readonly bossTabletSprite: Phaser.GameObjects.Image;
+  private lastBossEnemyId = -1;
   private bossBrushSweepTimer = 0;
   private lastBossAttackKind: BossAttackKind = 'none';
+  private lastSpellCastTick = -1;
+  private lastSpellCastCanDealEmber = false;
+  private readonly suppressedDotTotals = new Map<
+    number,
+    { amount: number; lastTime: number }
+  >();
   private readonly bossHudContainer: Phaser.GameObjects.Container;
   private readonly bossHudBarGraphics: Phaser.GameObjects.Graphics;
   private readonly bossHudTitleText: Phaser.GameObjects.Text;
@@ -295,6 +327,7 @@ export class ArenaRenderer {
   private handHudVisible = true;
   private wickHudVisible = true;
   private externalShopActive = false;
+  private externalResultActive = false;
   private externalScoreAnimActive = false;
 
   // Smooth procedural viewport edge vignette (replaces stepped strokeRect rings)
@@ -730,9 +763,17 @@ export class ArenaRenderer {
       for (let i = 0; i < this.floatingNumbers.length; i++) {
         const fn = this.floatingNumbers[i];
         fn.active = false;
+        fn.enemyId = -1;
+        fn.accumulatedAmount = 0;
+        fn.mergeAge = 0;
+        fn.chainAge = 0;
+        fn.popTimer = 0;
+        fn.isMajor = false;
+        fn.baseAlpha = 1;
         fn.life = 0;
         fn.text.setVisible(false);
       }
+      this.suppressedDotTotals.clear();
     }
   }
 
@@ -810,6 +851,17 @@ export class ArenaRenderer {
     }
   }
 
+  /** Hide Phaser's interim victory/defeat banner when Cards Team's DOM RunResultUI is mounted. */
+  setExternalResultActive(active: boolean): void {
+    this.externalResultActive = active;
+    if (
+      active &&
+      (this.lastBannerPhase === 'victory' || this.lastBannerPhase === 'defeat')
+    ) {
+      this.overlayContainer.setVisible(false);
+    }
+  }
+
   /** Suppress Phaser's world-space cast callout when DOM ScoreAnimationUI drives spell popups. */
   setExternalScoreAnimActive(active: boolean): void {
     this.externalScoreAnimActive = active;
@@ -882,9 +934,19 @@ export class ArenaRenderer {
     for (let i = 0; i < this.floatingNumbers.length; i++) {
       const fn = this.floatingNumbers[i];
       fn.active = false;
+      fn.enemyId = -1;
+      fn.accumulatedAmount = 0;
+      fn.mergeAge = 0;
+      fn.chainAge = 0;
+      fn.popTimer = 0;
+      fn.isMajor = false;
+      fn.baseAlpha = 1;
       fn.life = 0;
       fn.text.setVisible(false);
     }
+    this.suppressedDotTotals.clear();
+    this.lastSpellCastTick = -1;
+    this.lastSpellCastCanDealEmber = false;
 
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
@@ -898,10 +960,23 @@ export class ArenaRenderer {
     this.bossBodySprite.setVisible(false).clearTint();
     this.bossBrushSprite.setVisible(false).clearTint();
     this.bossTabletSprite.setVisible(false).clearTint();
+    this.lastBossEnemyId = -1;
     this.bossBrushSweepTimer = 0;
     this.lastBossAttackKind = 'none';
     this.bossDisplayHpRatio = 1;
     this.bossHudContainer.setVisible(false);
+
+    for (const [, sprite] of this.enemySprites) {
+      sprite.setVisible(false).clearTint();
+      this.enemyPool.push(sprite);
+    }
+    this.enemySprites.clear();
+
+    for (const [, drop] of this.dropSprites) {
+      drop.setVisible(false);
+      this.dropPool.push(drop);
+    }
+    this.dropSprites.clear();
 
     for (const [, lbl] of this.eliteLabelSprites) {
       lbl.setVisible(false);
@@ -920,6 +995,20 @@ export class ArenaRenderer {
       this.projectilePool.push(proj);
     }
     this.projectileSprites.clear();
+
+    // Trim idle pools back to high watermarks so 20-night sessions never accumulate excess GPU textures
+    while (this.eliteLabelPool.length > MAX_IDLE_ELITE_LABELS) {
+      this.eliteLabelPool.pop()?.destroy();
+    }
+    while (this.dropPool.length > MAX_IDLE_DROP_POOL) {
+      this.dropPool.pop()?.destroy();
+    }
+    while (this.enemyPool.length > MAX_IDLE_ENEMY_POOL) {
+      this.enemyPool.pop()?.destroy();
+    }
+    while (this.projectilePool.length > MAX_IDLE_PROJECTILE_POOL) {
+      this.projectilePool.pop()?.destroy();
+    }
 
     this.trauma = 0;
     this.hitstopTimer = 0;
@@ -947,11 +1036,19 @@ export class ArenaRenderer {
       const ev = events[i];
       switch (ev.type) {
         case 'player_dashed':
+          if (ev.tick === this.lastSpellCastTick) {
+            this.lastSpellCastTick = -1;
+            this.lastSpellCastCanDealEmber = false;
+          }
           this.addTrauma(0.16);
           this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.inkBlack, 130, 0.72);
           break;
 
         case 'weapon_fired':
+          if (ev.tick === this.lastSpellCastTick) {
+            this.lastSpellCastTick = -1;
+            this.lastSpellCastCanDealEmber = false;
+          }
           if (ev.weaponId === 'brush_edge') {
             this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
           } else if (ev.weaponId === 'paper_umbrella') {
@@ -968,6 +1065,13 @@ export class ArenaRenderer {
 
         case 'spell_cast': {
           const b = ev.breakdown;
+          const isEmberCast =
+            b.primaryElement === 'ember' ||
+            b.fusionType === 'ember_frost' ||
+            b.fusionType === 'ember_thunder' ||
+            b.fusionType === 'ember_shadow';
+          this.lastSpellCastTick = ev.tick;
+          this.lastSpellCastCanDealEmber = isEmberCast;
           // When Cards Team's DOM ScoreAnimationUI is mounted, it owns both the above-hand
           // breakdown bar AND the 0.8s player-overhead floating final score — zero duplicate numbers!
           if (!this.externalScoreAnimActive) {
@@ -1002,11 +1106,6 @@ export class ArenaRenderer {
           this.triggerHitstop(b.fusionType !== null ? 0.062 : 0.045, true);
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
-          const isEmberCast =
-            b.primaryElement === 'ember' ||
-            b.fusionType === 'ember_frost' ||
-            b.fusionType === 'ember_thunder' ||
-            b.fusionType === 'ember_shadow';
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
@@ -1020,6 +1119,10 @@ export class ArenaRenderer {
         }
 
         case 'damage_dealt': {
+          if (!ev.isSpell && ev.tick === this.lastSpellCastTick) {
+            this.lastSpellCastTick = -1;
+            this.lastSpellCastCanDealEmber = false;
+          }
           const elemColor = ev.element
             ? ELEMENT_COLORS[ev.element]
             : ev.crit
@@ -1044,39 +1147,31 @@ export class ArenaRenderer {
             }
           }
           if (this.showDamageNumbers) {
-            const isSmallDot = !ev.crit && ev.amount <= 3;
-            const numColor = ev.crit
-              ? ELEMENT_HEX.thunder
-              : ev.element === 'ember'
-                ? EMBER_DAMAGE_NUM_HEX
-                : ev.element
-                  ? ELEMENT_HEX[ev.element]
-                  : PALETTE_HEX.inkBlack;
-            const targetRadius = this.enemyRadii.get(ev.enemyId) ?? 17;
-            const dotSlot = ev.enemyId % 3;
-            const dotOffsetX = isSmallDot
-              ? dotSlot === 0
-                ? -15
-                : dotSlot === 1
-                  ? 15
-                  : -10
-              : 0;
-            const dotOffsetY = isSmallDot ? (dotSlot === 2 ? 9 : 5) : 0;
-            this.spawnFloatingText(
-              ev.x + dotOffsetX,
-              ev.y - targetRadius - 26 + dotOffsetY,
-              ev.crit ? `${ev.amount}!` : `${ev.amount}`,
-              numColor,
+            const isDirectSpell =
+              ev.isSpell === true &&
+              ev.tick === this.lastSpellCastTick &&
+              (ev.element !== 'ember' || this.lastSpellCastCanDealEmber);
+            const isBurnDot = ev.isSpell === true && !isDirectSpell;
+            this.recordEnemyDamageNumber(
+              ev.enemyId,
+              ev.x,
+              ev.y,
+              ev.amount,
               ev.crit,
-              isSmallDot ? 0.74 : 1.0,
-              isSmallDot,
+              isDirectSpell,
+              isBurnDot,
+              ev.element,
             );
           }
           break;
         }
 
         case 'enemy_killed': {
+          this.suppressedDotTotals.delete(ev.enemyId);
           const isBossKill = ev.kind === 'paper_judge';
+          if (isBossKill) {
+            this.enemyRadii.delete(ev.enemyId);
+          }
           this.spawnInkBurst(
             ev.x,
             ev.y,
@@ -1109,6 +1204,10 @@ export class ArenaRenderer {
         }
 
         case 'player_damaged':
+          if (ev.tick === this.lastSpellCastTick) {
+            this.lastSpellCastTick = -1;
+            this.lastSpellCastCanDealEmber = false;
+          }
           if (ev.dodged) {
             if (this.showDamageNumbers) {
               this.spawnFloatingText(
@@ -1488,6 +1587,13 @@ export class ArenaRenderer {
       this.floatingNumbers.push({
         text,
         active: false,
+        enemyId: -1,
+        accumulatedAmount: 0,
+        mergeAge: 0,
+        chainAge: 0,
+        popTimer: 0,
+        isMajor: false,
+        baseAlpha: 1,
         x: 0,
         y: 0,
         vx: 0,
@@ -1623,6 +1729,159 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Same-target 0.35s damage number merging (capped at 1.6s chain rollover) & burn DoT decluttering:
+   * - Crits & direct spell bursts (isMajor) always pop out prominently on their own
+   * - Burn DoTs of any magnitude never become isMajor; tiny hits (!crit && !isDirectSpell && amount <= 4)
+   *   silently merge into an active target popup, or wait until accumulated >= 5 before showing one
+   *   soft warm scorched-orange (#D96B27) popup
+   * - Sustained burn DoTs (>= 5) merge into active popups or spawn softly subdued (alpha 0.72, 0.80x)
+   * - Non-crit weapon hits merge into any active non-major popup for the same enemy within 0.35s
+   *   (and chainAge <= 1.6s) with bounded upward drift and a gentle scale bounce (1.16 -> 1.0)
+   */
+  private recordEnemyDamageNumber(
+    enemyId: number,
+    ex: number,
+    ey: number,
+    amount: number,
+    crit: boolean,
+    isDirectSpell: boolean,
+    isBurnDot: boolean,
+    element?: ElementType,
+  ): void {
+    const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
+    const anchorY = ey - targetRadius - 26;
+    const isMajor = crit || (isDirectSpell && amount > 4);
+    const isTinyDot = !crit && !isDirectSpell && amount <= 4;
+    const numColor =
+      element === 'ember'
+        ? EMBER_DAMAGE_NUM_HEX
+        : element
+          ? ELEMENT_HEX[element]
+          : PALETTE_HEX.inkBlack;
+
+    // 1. Crits & direct spell bursts always pop independently and vividly
+    if (isMajor) {
+      const color = crit ? ELEMENT_HEX.thunder : numColor;
+      this.spawnFloatingText(
+        ex,
+        anchorY,
+        crit ? `${amount}!` : `${amount}`,
+        color,
+        crit,
+        isDirectSpell && !crit ? 1.08 : 1.0,
+        false,
+        { enemyId, amount, isMajor: true, baseAlpha: 1.0 },
+      );
+      return;
+    }
+
+    // 2. Check for an active mergeable (non-major) floating number on the same target within 0.35s & 1.6s chain cap
+    for (let i = 0; i < this.floatingNumbers.length; i++) {
+      const fn = this.floatingNumbers[i];
+      if (
+        fn.active &&
+        !fn.isMajor &&
+        fn.enemyId === enemyId &&
+        fn.mergeAge <= DAMAGE_MERGE_WINDOW_SEC &&
+        fn.chainAge <= DAMAGE_MERGE_MAX_CHAIN_SEC
+      ) {
+        const pending = this.consumeSuppressedDot(enemyId);
+        fn.accumulatedAmount += amount + pending;
+        fn.mergeAge = 0;
+        fn.life = fn.maxLife;
+        fn.popTimer = DAMAGE_MERGE_POP_SEC;
+        fn.vy = -22;
+        fn.x += (ex - fn.x) * 0.25;
+        fn.y = clamp(fn.y, anchorY - 22, anchorY + 4);
+        if (!isTinyDot && !isBurnDot && fn.baseAlpha < 1) {
+          fn.baseAlpha = 1;
+          fn.baseScale = 0.94;
+          fn.maxLife = 0.56;
+          fn.life = 0.56;
+          fn.text
+            .setColor(numColor)
+            .setStroke(
+              numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
+              3,
+            );
+        }
+        fn.text
+          .setText(`${fn.accumulatedAmount}`)
+          .setPosition(fn.x, fn.y)
+          .setScale(fn.baseScale * 1.16)
+          .setAlpha(fn.baseAlpha);
+        return;
+      }
+    }
+
+    // 3. Tiny DoT suppression: accumulate silently until >= 5, then emit one soft scorched-orange number
+    if (isTinyDot) {
+      let bucket = this.suppressedDotTotals.get(enemyId);
+      if (!bucket || this.renderTime - bucket.lastTime > DOT_ACCUM_EXPIRE_SEC) {
+        bucket = { amount: 0, lastTime: this.renderTime };
+        this.suppressedDotTotals.set(enemyId, bucket);
+      }
+      bucket.amount += amount;
+      bucket.lastTime = this.renderTime;
+      if (bucket.amount < DOT_SUPPRESS_THRESHOLD) {
+        return;
+      }
+      const flushed = bucket.amount;
+      this.suppressedDotTotals.delete(enemyId);
+      const dotSlot = enemyId % 3;
+      const dotOffsetX = dotSlot === 0 ? -13 : dotSlot === 1 ? 13 : -8;
+      this.spawnFloatingText(
+        ex + dotOffsetX,
+        anchorY + 6,
+        `${flushed}`,
+        EMBER_DAMAGE_NUM_HEX,
+        false,
+        0.78,
+        true,
+        { enemyId, amount: flushed, isMajor: false, baseAlpha: 0.72 },
+      );
+      return;
+    }
+
+    // 4. Fresh non-major popup (absorbs any pending suppressed DoT ticks)
+    const totalAmount = amount + this.consumeSuppressedDot(enemyId);
+    if (isBurnDot) {
+      const dotSlot = enemyId % 3;
+      const dotOffsetX = dotSlot === 0 ? -13 : dotSlot === 1 ? 13 : -8;
+      this.spawnFloatingText(
+        ex + dotOffsetX,
+        anchorY + 6,
+        `${totalAmount}`,
+        EMBER_DAMAGE_NUM_HEX,
+        false,
+        0.80,
+        true,
+        { enemyId, amount: totalAmount, isMajor: false, baseAlpha: 0.72 },
+      );
+      return;
+    }
+
+    this.spawnFloatingText(
+      ex,
+      anchorY,
+      `${totalAmount}`,
+      numColor,
+      false,
+      1.0,
+      false,
+      { enemyId, amount: totalAmount, isMajor: false, baseAlpha: 1.0 },
+    );
+  }
+
+  private consumeSuppressedDot(enemyId: number): number {
+    const bucket = this.suppressedDotTotals.get(enemyId);
+    if (!bucket) return 0;
+    this.suppressedDotTotals.delete(enemyId);
+    if (this.renderTime - bucket.lastTime > DOT_ACCUM_EXPIRE_SEC) return 0;
+    return bucket.amount;
+  }
+
   private spawnFloatingText(
     x: number,
     y: number,
@@ -1631,40 +1890,86 @@ export class ArenaRenderer {
     isCrit: boolean,
     scaleMult = 1.0,
     tightJitter = false,
+    meta?: {
+      readonly enemyId: number;
+      readonly amount: number;
+      readonly isMajor: boolean;
+      readonly baseAlpha: number;
+    },
   ): void {
+    const incomingIsMajor = meta?.isMajor ?? true;
+    const incomingEnemyId = meta?.enemyId ?? -1;
+
+    let fn: FloatingNumber | null = null;
     for (let i = 0; i < this.floatingNumbers.length; i++) {
-      const fn = this.floatingNumbers[i];
-      if (fn.active) continue;
-
-      fn.active = true;
-      fn.x =
-        x +
-        (tightJitter
-          ? this.vfxRng.nextFloat(-3, 3)
-          : this.vfxRng.nextFloat(-10, 10));
-      fn.y = y;
-      fn.vx = tightJitter
-        ? this.vfxRng.nextFloat(-8, 8)
-        : this.vfxRng.nextFloat(-16, 16);
-      fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
-      fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.46 : 0.56;
-      fn.life = fn.maxLife;
-      fn.isCrit = isCrit;
-      fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
-
-      fn.text
-        .setText(label)
-        .setColor(color)
-        .setStroke(
-          isCrit ? PALETTE_HEX.nightInk : '#F8F4EA',
-          isCrit ? 4 : scaleMult < 0.85 ? 2 : 3,
-        )
-        .setPosition(fn.x, fn.y)
-        .setScale(fn.baseScale * (isCrit ? 1.35 : 1.0))
-        .setAlpha(1)
-        .setVisible(true);
-      return;
+      if (!this.floatingNumbers[i].active) {
+        fn = this.floatingNumbers[i];
+        break;
+      }
     }
+
+    if (!fn && incomingIsMajor) {
+      let bestNonMajor: FloatingNumber | null = null;
+      for (let i = 0; i < this.floatingNumbers.length; i++) {
+        const candidate = this.floatingNumbers[i];
+        if (
+          !candidate.isMajor &&
+          (!bestNonMajor || candidate.life < bestNonMajor.life)
+        ) {
+          bestNonMajor = candidate;
+        }
+      }
+      fn = bestNonMajor;
+
+      if (!fn && incomingEnemyId === -1) {
+        let bestAny: FloatingNumber | null = null;
+        for (let i = 0; i < this.floatingNumbers.length; i++) {
+          const candidate = this.floatingNumbers[i];
+          if (!bestAny || candidate.life < bestAny.life) {
+            bestAny = candidate;
+          }
+        }
+        fn = bestAny;
+      }
+    }
+
+    if (!fn) return;
+
+    fn.active = true;
+    fn.enemyId = incomingEnemyId;
+    fn.accumulatedAmount = meta?.amount ?? 0;
+    fn.mergeAge = 0;
+    fn.chainAge = 0;
+    fn.popTimer = 0;
+    fn.isMajor = incomingIsMajor;
+    fn.baseAlpha = meta?.baseAlpha ?? 1.0;
+    fn.x =
+      x +
+      (tightJitter
+        ? this.vfxRng.nextFloat(-3, 3)
+        : this.vfxRng.nextFloat(-10, 10));
+    fn.y = y;
+    fn.vx = tightJitter
+      ? this.vfxRng.nextFloat(-8, 8)
+      : this.vfxRng.nextFloat(-16, 16);
+    fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
+    fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.48 : 0.56;
+    fn.life = fn.maxLife;
+    fn.isCrit = isCrit;
+    fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
+
+    const darkStroke = isCrit || color === ELEMENT_HEX.thunder;
+    fn.text
+      .setText(label)
+      .setColor(color)
+      .setStroke(
+        darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA',
+        isCrit ? 4 : scaleMult < 0.85 ? 2 : 3,
+      )
+      .setPosition(fn.x, fn.y)
+      .setScale(fn.baseScale * (isCrit ? 1.35 : 1.0))
+      .setAlpha(fn.baseAlpha)
+      .setVisible(true);
   }
 
   // --- Frame Sync & Rendering ---
@@ -2150,6 +2455,7 @@ export class ArenaRenderer {
         sprite.setVisible(false).clearTint();
         this.enemySprites.delete(id);
         this.enemyRadii.delete(id);
+        this.suppressedDotTotals.delete(id);
         this.enemyPool.push(sprite);
       }
     }
@@ -2177,6 +2483,11 @@ export class ArenaRenderer {
     dt: number,
   ): void {
     if (!bossEntity || !boss || bossEntity.hp <= 0) {
+      if (this.lastBossEnemyId >= 0) {
+        this.enemyRadii.delete(this.lastBossEnemyId);
+        this.suppressedDotTotals.delete(this.lastBossEnemyId);
+        this.lastBossEnemyId = -1;
+      }
       this.bossBodySprite.setVisible(false).clearTint();
       this.bossBrushSprite.setVisible(false).clearTint();
       this.bossTabletSprite.setVisible(false).clearTint();
@@ -2184,6 +2495,7 @@ export class ArenaRenderer {
       this.bossBrushSweepTimer = 0;
       return;
     }
+    this.lastBossEnemyId = bossEntity.id;
 
     // Trigger crisp follow-through brush sweep immediately after fan_barrage finishes telegraph
     if (this.lastBossAttackKind === 'fan_barrage' && boss.attackKind !== 'fan_barrage') {
@@ -3257,8 +3569,15 @@ export class ArenaRenderer {
       const fn = this.floatingNumbers[i];
       if (!fn.active) continue;
       fn.life -= dt;
+      fn.mergeAge += dt;
+      fn.chainAge += dt;
+      if (fn.popTimer > 0) {
+        fn.popTimer = Math.max(0, fn.popTimer - dt);
+      }
       if (fn.life <= 0) {
         fn.active = false;
+        fn.enemyId = -1;
+        fn.chainAge = 0;
         fn.text.setVisible(false);
         continue;
       }
@@ -3270,8 +3589,10 @@ export class ArenaRenderer {
       const scalePunch =
         fn.isCrit && t < 0.2
           ? fn.baseScale * (1.35 - t * 1.75)
-          : fn.baseScale;
-      const alpha = t > 0.55 ? 1 - (t - 0.55) / 0.45 : 1;
+          : fn.popTimer > 0
+            ? fn.baseScale * (1 + 0.16 * (fn.popTimer / DAMAGE_MERGE_POP_SEC))
+            : fn.baseScale;
+      const alpha = fn.baseAlpha * (t > 0.55 ? 1 - (t - 0.55) / 0.45 : 1);
       fn.text
         .setPosition(fn.x, fn.y)
         .setScale(scalePunch)
@@ -3952,7 +4273,7 @@ export class ArenaRenderer {
   }
 
   /**
-   * Top-center Xuan-paper Boss HP Bar (y = 116px, cleanly below the 5-slot Wick Bar & Sect pills).
+   * Top-center Xuan-paper Boss HP Bar (y = 104/134px, dynamically clearing the 5-slot Wick Bar & Sect pills).
    * Styled strictly to ART_UI_DIRECTION.md §7: light rice paper #F3ECDD + 1.5px ink border + cinnabar bar + 50% Phase 2 notch.
    */
   private createBossHud(width: number): {
@@ -4217,6 +4538,17 @@ export class ArenaRenderer {
         this.overlayContainer.setVisible(false);
       }
       this.lastBannerPhase = 'shop';
+      return;
+    }
+
+    if (
+      (snapshot.phase === 'victory' || snapshot.phase === 'defeat') &&
+      this.externalResultActive
+    ) {
+      if (this.overlayContainer.visible) {
+        this.overlayContainer.setVisible(false);
+      }
+      this.lastBannerPhase = snapshot.phase;
       return;
     }
 
