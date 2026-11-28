@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DUAL_SECT_SHOP_CONFIG,
   HAND_BASE_STATS,
   SECTS,
   WICKS_BY_ID,
 } from '../src/data';
 import {
+  MAX_WICK_SLOTS,
   PALETTE_HEX,
   type Card,
   type CardCastContext,
@@ -13,15 +15,23 @@ import {
   type InputFrame,
   type ScoreBreakdown,
   type SimEvent,
+  type WalkerId,
   type WickState,
 } from '../src/sim/contracts';
 import {
   CardEngine,
+  countTwinWicks,
   createInitialDeck,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
 } from '../src/sim/cards';
 import type { WickDefinition } from '../src/sim/cards/types';
-import { SeededRng } from '../src/sim/core';
+import {
+  parseReplay,
+  ReplayPlayer,
+  ReplayRecorder,
+  SeededRng,
+  serializeReplay,
+} from '../src/sim/core';
 import {
   CombatSim,
   DEFAULT_ARENA_CONFIG,
@@ -31,7 +41,7 @@ import {
   SpatialHash,
   type SpatialItem,
 } from '../src/sim/combat';
-import { createInitialShopPlayer } from '../src/sim/shop';
+import { createInitialShopPlayer, openNightShop } from '../src/sim/shop';
 import { runGreedyNightShop } from '../tools/sim/bot';
 import { SynthAudio } from '../src/audio/SynthAudio';
 
@@ -2289,5 +2299,332 @@ describe('Audit Regression 10: Cross-element frozenTargetDamageMult consumption 
     expect(frozenHit?.amount).toBeGreaterThan(0);
     expect(dryHit?.amount).toBeGreaterThan(0);
     expect((frozenHit!.amount) / (dryHit!.amount)).toBeCloseTo(1.5, 1);
+  });
+});
+
+// =========================================================================
+// 11. Gambler nightStartRandomTempWick lifecycle & Replay determinism
+// =========================================================================
+
+describe('Audit Regression 11: Gambler night-start random temporary wick & night-end cleanup', () => {
+  it('grants 1 deterministic temporary wick to gambler on night start, applies passive ruleModifiers from tick 0, syncs reset(), and leaves all 5 non-gambler walkers untouched', () => {
+    const nonGamblers: readonly WalkerId[] = [
+      'lantern_bearer',
+      'book_burner',
+      'frost_wanderer',
+      'thunder_disciple',
+      'faceless_actor',
+    ];
+    for (const walkerId of nonGamblers) {
+      const sim = new CombatSim({
+        seed: `non-gambler-${walkerId}`,
+        walkerId,
+        startingWeapons: [],
+      });
+      expect(sim.getWicks()).toHaveLength(0);
+      sim.startNextNight();
+      expect(sim.getWicks()).toHaveLength(0);
+    }
+
+    const simA = new CombatSim({
+      seed: 'gambler-n1-seed',
+      walkerId: 'gambler',
+      startingWeapons: [],
+    });
+    const simB = new CombatSim({
+      seed: 'gambler-n1-seed',
+      walkerId: 'gambler',
+      startingWeapons: [],
+    });
+
+    const wicksA = simA.getWicks();
+    expect(wicksA).toHaveLength(1);
+    const temp = wicksA[0]!;
+    expect(temp.temporary).toBe(true);
+    expect(temp.stacks).toBe(0);
+    const def = WICKS_BY_ID[temp.id];
+    expect(def).toBeDefined();
+    expect(temp.sect).toBe(def!.sect);
+    expect(temp.secondarySect).toBe(def!.secondarySect);
+
+    // Deterministic across fresh construction, cross-night shop mutation, and reset()
+    expect(simB.getWicks()).toEqual(wicksA);
+    expect(simB.getStateHash()).toBe(simA.getStateHash());
+
+    const shopSnap = simA.getShopPlayerSnapshot();
+    simA.applyShopSnapshot({
+      ...shopSnap,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+    });
+    simA.startNextNight();
+    simA.step({ moveX: 1, moveY: 0, dash: false });
+    simA.reset('gambler-n1-seed');
+    expect(simA.getWicks()).toEqual(wicksA);
+    expect(simA.getStateHash()).toBe(simB.getStateHash());
+
+    // Passive ruleModifiers on temporary wicks apply from tick 0 and revert on shop entry
+    const rimeSim = new CombatSim({
+      seed: 'gambler-rime-rule',
+      walkerId: 'gambler',
+      nightDurationSec: 0.25,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+      startingWicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0, temporary: true }],
+    });
+    expect(rimeSim.getEffectiveHandLimit()).toBe(9);
+    for (let t = 0; t < 40 && rimeSim.getPhase() === 'combat'; t++) {
+      rimeSim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(rimeSim.getPhase()).toBe('shop');
+    expect(rimeSim.getEffectiveHandLimit()).toBe(8);
+
+    const quickSim = new CombatSim({
+      seed: 'gambler-quick-rule',
+      walkerId: 'gambler',
+      nightDurationSec: 0.25,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+      startingWicks: [{ id: 'wick_quick_draw', sect: 'thunder', stacks: 0, temporary: true }],
+    });
+    expect(quickSim.getCastCooldownTotal()).toBeCloseTo(0.75, 5);
+    for (let t = 0; t < 40 && quickSim.getPhase() === 'combat'; t++) {
+      quickSim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(quickSim.getPhase()).toBe('shop');
+    expect(quickSim.getCastCooldownTotal()).toBeCloseTo(1.0, 5);
+
+    // State hash distinguishes permanent vs temporary flag on identical wick ID
+    const permSim = new CombatSim({
+      seed: 'gambler-hash-flag',
+      walkerId: 'lantern_bearer',
+      startingWeapons: [],
+      startingWicks: [{ id: temp.id, sect: temp.sect, ...(temp.secondarySect ? { secondarySect: temp.secondarySect } : {}), stacks: 0 }],
+    });
+    const tempFlagSim = new CombatSim({
+      seed: 'gambler-hash-flag',
+      walkerId: 'lantern_bearer',
+      startingWeapons: [],
+      startingWicks: [{ id: temp.id, sect: temp.sect, ...(temp.secondarySect ? { secondarySect: temp.secondarySect } : {}), stacks: 0, temporary: true }],
+    });
+    expect(tempFlagSim.getStateHash()).not.toBe(permSim.getStateHash());
+  });
+
+  it('enforces dual-sect 2-wick hard cap (including B3 catalog lookup), settles night-end economy before shop expiry, keeps temp wick on Night 20 victory, and never overflows 5 slots', () => {
+    // Dual-sect hard cap (explicit secondarySect + B3 omitted secondarySect) across 200 seeds
+    const twoTwinsExplicit: WickState[] = [
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+    ];
+    const twoTwinsB3Omitted: WickState[] = [
+      { id: 'wick_dual_ember_frost', sect: 'ember', stacks: 0 },
+      { id: 'wick_dual_frost_thunder', sect: 'frost', stacks: 0 },
+    ];
+    for (let i = 0; i < 200; i++) {
+      const simExplicit = new CombatSim({
+        seed: `twin-cap-${i}`,
+        walkerId: 'gambler',
+        startingWeapons: [],
+        startingWicks: twoTwinsExplicit,
+      });
+      expect(simExplicit.getWicks()).toHaveLength(3);
+      expect(countTwinWicks(simExplicit.getWicks(), WICKS_BY_ID)).toBeLessThanOrEqual(
+        DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks,
+      );
+      expect(simExplicit.getWicks()[2]!.temporary).toBe(true);
+    }
+    for (let i = 0; i < 60; i++) {
+      const simB3 = new CombatSim({
+        seed: `twin-cap-${i}`,
+        walkerId: 'gambler',
+        startingWeapons: [],
+        startingWicks: twoTwinsB3Omitted,
+      });
+      expect(simB3.getWicks()).toHaveLength(3);
+      expect(countTwinWicks(simB3.getWicks(), WICKS_BY_ID)).toBeLessThanOrEqual(
+        DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks,
+      );
+    }
+
+    // Inject temporary wick_night_peddler on Night 1:
+    // (1) explicit temporary wick is preserved (no double-grant),
+    // (2) +8 ink settles at night end,
+    // (3) temp wick expires before entering shop (does not discount shop or clog slots),
+    // (4) startNextNight() rolls a fresh temporary wick avoiding owned permanent IDs.
+    const sim = new CombatSim({
+      seed: 'gambler-lifecycle-seed',
+      walkerId: 'gambler',
+      nightDurationSec: 0.5,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+      startingWicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 2 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0, temporary: true },
+      ],
+    });
+    expect(sim.getWicks()).toHaveLength(2);
+    expect(sim.getWicks()[1]!.temporary).toBe(true);
+
+    for (let t = 0; t < 60 && sim.getPhase() === 'combat'; t++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(sim.getPhase()).toBe('shop');
+    expect(sim.getSnapshot().inkDrops).toBeGreaterThanOrEqual(8);
+    expect(sim.getWicks()).toEqual([
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 2 },
+    ]);
+    const shopSnap = sim.getShopPlayerSnapshot();
+    expect(shopSnap.wicks).toHaveLength(1);
+    const shopState = openNightShop(1, shopSnap, [], new SeededRng('gambler-shop-check'));
+    expect(shopState.priceMult).toBeCloseTo(1.15, 5);
+
+    sim.startNextNight();
+    expect(sim.getPhase()).toBe('combat');
+    const n2Wicks = sim.getWicks();
+    expect(n2Wicks).toHaveLength(2);
+    expect(n2Wicks[0]).toEqual({ id: 'wick_winter_ink', sect: 'frost', stacks: 2 });
+    expect(n2Wicks[1]!.temporary).toBe(true);
+    expect(n2Wicks[1]!.id).not.toBe('wick_winter_ink');
+    expect(WICKS_BY_ID[n2Wicks[1]!.id]).toBeDefined();
+
+    // Night 20 victory keeps temporary wick visible for RunResultUI AND still settles +8 ink
+    const n20Sim = new CombatSim({
+      seed: 'gambler-n20-victory',
+      walkerId: 'gambler',
+      night: 20,
+      nightDurationSec: 0.25,
+      startingWeapons: [],
+      startingStats: { maxHp: 50000 },
+      startingWicks: [
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0, temporary: true },
+      ],
+    });
+    for (let t = 0; t < 40 && n20Sim.getPhase() === 'combat'; t++) {
+      n20Sim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(n20Sim.getPhase()).toBe('victory');
+    expect(n20Sim.getSnapshot().inkDrops).toBeGreaterThanOrEqual(8);
+    expect(n20Sim.getWicks()).toEqual([
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0, temporary: true },
+    ]);
+
+    // Never overflows MAX_WICK_SLOTS (5) when player owns 5 permanent wicks
+    const fullPermanent: WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+    ];
+    const fullSim = new CombatSim({
+      seed: 'gambler-full-slots',
+      walkerId: 'gambler',
+      nightDurationSec: 0.5,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+      startingWicks: fullPermanent,
+    });
+    expect(fullSim.getWicks()).toHaveLength(MAX_WICK_SLOTS);
+    expect(fullSim.getWicks().some((w) => w.temporary)).toBe(false);
+
+    for (let t = 0; t < 60 && fullSim.getPhase() === 'combat'; t++) {
+      fullSim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    fullSim.startNextNight();
+    expect(fullSim.getWicks()).toHaveLength(MAX_WICK_SLOTS);
+    expect(fullSim.getWicks().some((w) => w.temporary)).toBe(false);
+  });
+
+  it('maintains 100% bit-identical Replay determinism across JSON round-trip, real casts, Shop -> Night 2, and F9 reset() path for gambler', () => {
+    const seed = 'gambler-replay-n1-n2';
+    const recorder = new ReplayRecorder(seed, 'gambler', {
+      startingStats: { maxHp: 5000 },
+      startingWeapons: [],
+    });
+    const live = new CombatSim({
+      seed,
+      walkerId: 'gambler',
+      nightDurationSec: 0.5,
+      startingStats: { maxHp: 5000 },
+      startingWeapons: [],
+    });
+
+    const n1TempId = live.getWicks()[0]?.id;
+    expect(n1TempId).toBeDefined();
+
+    // Cast on tick 1 (verifying CardEngine.cast preserves temporary: true on this.wicks) then finish Night 1
+    let n1CastDone = false;
+    while (live.getPhase() === 'combat' && live.getTick() < 90) {
+      const inp: InputFrame = !n1CastDone
+        ? { moveX: 1, moveY: 0, dash: false, castIndices: [0, 1] }
+        : { moveX: 1, moveY: 0, dash: false };
+      n1CastDone = true;
+      recorder.record(live.getTick() + 1, inp);
+      live.step(inp);
+      if (live.getPhase() === 'combat') {
+        expect(live.getWicks()[0]!.temporary).toBe(true);
+      }
+    }
+    expect(live.getPhase()).toBe('shop');
+    expect(live.getWicks()).toHaveLength(0);
+
+    const shopSnap = live.getShopPlayerSnapshot();
+    const updatedShopSnap = {
+      ...shopSnap,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost' as const, stacks: 0 }],
+    };
+    live.applyShopSnapshot(updatedShopSnap);
+    recorder.recordNextNight(live.getTick(), updatedShopSnap);
+    live.startNextNight();
+    expect(live.getWicks()).toHaveLength(2);
+    expect(live.getWicks()[1]!.temporary).toBe(true);
+
+    // Run 30 ticks into Night 2 including a Night 2 cast
+    for (let i = 0; i < 30; i++) {
+      const inp: InputFrame =
+        i === 0
+          ? { moveX: 0, moveY: 1, dash: false, castIndices: [0, 1] }
+          : { moveX: 0, moveY: 1, dash: false };
+      recorder.record(live.getTick() + 1, inp);
+      live.step(inp);
+    }
+    expect(live.getWicks()[1]!.temporary).toBe(true);
+    const liveHash = live.getStateHash();
+    const liveWicks = live.getWicks().map((w) => ({ ...w }));
+
+    // JSON round-trip + fresh-instance replay
+    const rec = parseReplay(serializeReplay(recorder.snapshot()));
+    const runReplayOn = (target: CombatSim): void => {
+      const player = new ReplayPlayer(rec);
+      while (!player.isComplete(target.getTick())) {
+        if (target.getPhase() === 'shop') {
+          const tr = player.consumeNightTransition(target.getTick());
+          if (tr.advance) {
+            if (tr.shopSnapshot) target.applyShopSnapshot(tr.shopSnapshot);
+            target.startNextNight();
+          }
+        }
+        const nextTick = target.getTick() + 1;
+        target.step(player.getInputForTick(nextTick));
+      }
+    };
+
+    const freshReplay = new CombatSim({
+      seed: rec.seed,
+      walkerId: rec.walkerId,
+      nightDurationSec: 0.5,
+      startingStats: rec.initialSetup?.startingStats,
+      startingWeapons: rec.initialSetup?.startingWeapons,
+    });
+    expect(freshReplay.getWicks()[0]?.id).toBe(n1TempId);
+    runReplayOn(freshReplay);
+    expect(freshReplay.getWicks()).toEqual(liveWicks);
+    expect(freshReplay.getStateHash()).toBe(liveHash);
+
+    // F9 reset() path replay on the mutated live instance
+    live.reset(rec.seed);
+    expect(live.getWicks()[0]?.id).toBe(n1TempId);
+    runReplayOn(live);
+    expect(live.getWicks()).toEqual(liveWicks);
+    expect(live.getStateHash()).toBe(liveHash);
   });
 });

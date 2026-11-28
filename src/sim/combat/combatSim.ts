@@ -1,14 +1,17 @@
 import {
+  DUAL_SECT_SHOP_CONFIG,
   ELEMENT_META,
   FUSION_META,
   HAND_BASE_STATS,
   SECTS,
   WALKERS_BY_ID,
+  WICKS,
   WICKS_BY_ID,
   type StatModifierSet,
 } from '../../data';
 import {
   CardEngine,
+  countTwinWicks,
   createInitialDeck,
   DEFAULT_DRAW_INTERVAL,
   DEFAULT_OPENING_DRAW_COUNT,
@@ -485,6 +488,7 @@ export class CombatSim {
     this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
     this.masterDeck = createInitialDeck();
     this.player = this.createInitialPlayer();
+    this.grantNightStartTemporaryWick();
     this.syncOrbitals();
 
     if (options.cardEngine) {
@@ -516,6 +520,84 @@ export class CombatSim {
 
   private createInitialWicks(): WickState[] {
     return this.initialWicks ? this.initialWicks.map((w) => ({ ...w })) : [];
+  }
+
+  private stripTemporaryWicks(): boolean {
+    let hasTemp = false;
+    for (let i = 0; i < this.wicks.length; i++) {
+      if (this.wicks[i].temporary) {
+        hasTemp = true;
+        break;
+      }
+    }
+    if (!hasTemp) return false;
+    this.wicks = this.wicks.filter((w) => !w.temporary);
+    if (this.cardEngine instanceof CardEngine) {
+      this.cardEngine.setEquippedWicks(this.wicks);
+    }
+    return true;
+  }
+
+  private grantNightStartTemporaryWick(): void {
+    if (!WALKERS_BY_ID[this.player.walkerId]?.nightStartRandomTempWick) {
+      return;
+    }
+    if (this.wicks.length >= MAX_WICK_SLOTS || WICKS.length === 0) {
+      return;
+    }
+    // Preserve an explicitly injected temporary wick (e.g. ReplayInitialSetup or unit test)
+    for (let i = 0; i < this.wicks.length; i++) {
+      if (this.wicks[i].temporary) {
+        return;
+      }
+    }
+
+    const twinCapReached =
+      countTwinWicks(this.wicks, WICKS_BY_ID) >=
+      DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks;
+
+    let candidateCount = 0;
+    for (let i = 0; i < WICKS.length; i++) {
+      const candidate = WICKS[i];
+      const isDual =
+        candidate.secondarySect !== undefined &&
+        candidate.secondarySect !== candidate.sect;
+      if (twinCapReached && isDual) continue;
+      let owned = false;
+      for (let j = 0; j < this.wicks.length; j++) {
+        if (this.wicks[j].id === candidate.id) {
+          owned = true;
+          break;
+        }
+      }
+      if (!owned) candidateCount += 1;
+    }
+
+    if (candidateCount === 0) {
+      return;
+    }
+
+    const pool =
+      candidateCount === WICKS.length
+        ? WICKS
+        : WICKS.filter((w) => {
+            const isDual =
+              w.secondarySect !== undefined && w.secondarySect !== w.sect;
+            if (twinCapReached && isDual) return false;
+            return !this.wicks.some((eq) => eq.id === w.id);
+          });
+    const picked = this.rng.pick(pool);
+    if (!picked) return;
+
+    this.wicks.push({
+      id: picked.id,
+      sect: picked.sect,
+      ...(picked.secondarySect && picked.secondarySect !== picked.sect
+        ? { secondarySect: picked.secondarySect }
+        : {}),
+      stacks: 0,
+      temporary: true,
+    });
   }
 
   private createInitialPlayer(): PlayerState {
@@ -892,6 +974,8 @@ export class CombatSim {
       p.weapons[i].cooldownRemaining = 0;
     }
 
+    this.stripTemporaryWicks();
+    this.grantNightStartTemporaryWick();
     this.syncOrbitals();
     this.initCardsForNight(true);
     this.emitNightStarted();
@@ -960,6 +1044,7 @@ export class CombatSim {
     this.duplicateCountThisRun = 0;
     this.nextCardSeq = 1;
     this.player = this.createInitialPlayer();
+    this.grantNightStartTemporaryWick();
     this.syncOrbitals();
 
     if (!this.externalCardEngine) {
@@ -1469,6 +1554,7 @@ export class CombatSim {
       h = fnvMixString(h, wk.id);
       h = fnvMixInt32(h, wk.stacks);
       h = fnvMixString(h, wk.secondarySect ?? '');
+      h = fnvMixInt32(h, wk.temporary ? 1 : 0);
     }
 
     // Hand manual levels (canonical ascending hand-type order)
@@ -4522,6 +4608,9 @@ export class CombatSim {
     this.lastInterestEarned = settlement.interestEarned;
 
     this.phase = this.night >= MAX_NIGHTS ? 'victory' : 'shop';
+    if (this.phase === 'shop') {
+      this.stripTemporaryWicks();
+    }
     this.events.emit({
       type: 'night_cleared',
       tick: this.tick,
