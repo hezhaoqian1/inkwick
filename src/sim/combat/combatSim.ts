@@ -1710,7 +1710,13 @@ export class CombatSim {
     const p = this.player;
     const mods = breakdown.spellModifiers;
     const aoeMult = mods?.aoeRadiusMult ?? 1.0;
-    const frozenMult = mods?.frozenTargetDamageMult ?? 1.0;
+    const rawFrozenMult = mods?.frozenTargetDamageMult;
+    const frozenMult =
+      rawFrozenMult !== undefined &&
+      Number.isFinite(rawFrozenMult) &&
+      rawFrozenMult > 0
+        ? rawFrozenMult
+        : 1.0;
     const chainBonus =
       (mods?.chainBonus ?? 0) + (WALKERS_BY_ID[p.walkerId]?.thunderChainBonus ?? 0);
     const burnBonus = mods?.burnDurationBonus ?? 0;
@@ -1805,7 +1811,7 @@ export class CombatSim {
           chipsPerChain,
           breakdown.finalChips,
           'thunder',
-          (struck, hopDmg) => {
+          (struck, baseHopDmg) => {
             const blastHits = this.querySortedLiveEnemies(
               struck.x,
               struck.y,
@@ -1814,9 +1820,10 @@ export class CombatSim {
             for (let b = 0; b < blastHits.length; b++) {
               const target = blastHits[b];
               if (target.id !== struck.id) {
+                const splashMult = target.frozenTimer > 0 ? frozenMult : 1.0;
                 this.dealSpellDamage(
                   target,
-                  hopDmg * 0.55,
+                  baseHopDmg * 0.55 * splashMult,
                   p.stats.critChance + critBonus,
                   'ember',
                   struck.x,
@@ -1827,11 +1834,12 @@ export class CombatSim {
               this.applyBurnToEnemy(
                 target,
                 3.0 + burnBonus,
-                Math.max(4, hopDmg * 0.25),
+                Math.max(4, baseHopDmg * 0.25),
                 false,
               );
             }
           },
+          frozenMult,
         );
         this.pushSpellVisual(
           breakdown,
@@ -1850,9 +1858,10 @@ export class CombatSim {
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
+          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
           const dealt = this.dealSpellDamage(
             e,
-            baseDamage,
+            baseDamage * mult,
             critChance,
             'ember',
             anchorX,
@@ -1946,6 +1955,8 @@ export class CombatSim {
           chipsPerChain,
           breakdown.finalChips,
           'shadow',
+          undefined,
+          frozenMult,
         );
         totalLifestealDamage += chain.totalDamage;
         this.pushSpellVisual(
@@ -1963,9 +1974,10 @@ export class CombatSim {
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
+          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
           this.dealSpellDamage(
             e,
-            baseDamage,
+            baseDamage * mult,
             p.stats.critChance + critBonus,
             'ember',
             anchorX,
@@ -2027,6 +2039,8 @@ export class CombatSim {
           chipsPerChain,
           breakdown.finalChips,
           'thunder',
+          undefined,
+          frozenMult,
         );
         this.pushSpellVisual(
           breakdown,
@@ -2045,9 +2059,10 @@ export class CombatSim {
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
+          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
           const dealt = this.dealSpellDamage(
             e,
-            baseDamage,
+            baseDamage * mult,
             critChance,
             'shadow',
             anchorX,
@@ -2357,8 +2372,9 @@ export class CombatSim {
         chipsPerChain > 0
           ? 1 + (hop * chipsPerChain) / Math.max(1, finalChips)
           : 1;
+      const baseHopDmg = baseDamage * chainScale;
       const frozenScale = target.frozenTimer > 0 ? frozenBonusMult : 1.0;
-      const hopDmg = baseDamage * chainScale * frozenScale;
+      const hopDmg = baseHopDmg * frozenScale;
 
       totalDamage += this.dealSpellDamage(
         target,
@@ -2370,7 +2386,7 @@ export class CombatSim {
         140,
       );
       if (onEachHit) {
-        onEachHit(target, hopDmg);
+        onEachHit(target, baseHopDmg);
       }
 
       curX = target.x;

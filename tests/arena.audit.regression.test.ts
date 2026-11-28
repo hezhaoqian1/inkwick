@@ -2121,3 +2121,173 @@ describe('Audit Regression 9: ink_seal full-hand overflow burnout 35 AoE ink bur
     ).toBe(1);
   });
 });
+
+// =========================================================================
+// 10. Cross-Element frozenTargetDamageMult across all non-frost spell branches
+// =========================================================================
+
+describe('Audit Regression 10: Cross-element frozenTargetDamageMult consumption across all spell branches', () => {
+  it('applies frozenTargetDamageMult (1.5x) to frozen targets while keeping unfrozen targets at 1.0x across ember, thunder, shadow, ember_shadow, thunder_shadow & ember_thunder', () => {
+    const cases: Array<{
+      label: string;
+      primaryElement: ElementType;
+      fusionType: ScoreBreakdown['fusionType'];
+    }> = [
+      { label: 'ember', primaryElement: 'ember', fusionType: null },
+      { label: 'thunder', primaryElement: 'thunder', fusionType: null },
+      { label: 'shadow', primaryElement: 'shadow', fusionType: null },
+      { label: 'ember_shadow', primaryElement: 'ember', fusionType: 'ember_shadow' },
+      { label: 'thunder_shadow', primaryElement: 'thunder', fusionType: 'thunder_shadow' },
+      { label: 'ember_thunder', primaryElement: 'ember', fusionType: 'ember_thunder' },
+    ];
+
+    for (const tc of cases) {
+      const breakdown: ScoreBreakdown = {
+        handType: 'pair',
+        primaryElement: tc.primaryElement,
+        fusionType: tc.fusionType,
+        playedCardIds: ['c1', 'c2'],
+        scoringCardIds: ['c1', 'c2'],
+        baseChips: 100,
+        baseMult: 2,
+        steps: [],
+        finalChips: 100,
+        finalMult: 2,
+        finalScore: 200,
+        retriggerCount: 0,
+        bonusDrawCount: 0,
+        shatteredCardIds: [],
+        returnedCardIds: [],
+        inkDropDelta: 0,
+        spellModifiers: {
+          frozenTargetDamageMult: 1.5,
+          critChanceBonus: -10, // Guarantee deterministic non-crit across shadow branches
+        },
+      };
+
+      let castDone = false;
+      const stubEngine: CardEnginePort = {
+        getHand: () => [makeCard('c1', tc.primaryElement, 5), makeCard('c2', tc.primaryElement, 5)],
+        getDrawPileCount: () => 10,
+        getDiscardPileCount: () => 0,
+        getCastCooldownRemaining: () => (castDone ? 1 : 0),
+        getDrawProgress: () => 0,
+        tick: () => ({}),
+        drawCards: () => ({ drawn: [], burnedOut: [] }),
+        cast: () => {
+          castDone = true;
+          return breakdown;
+        },
+      };
+
+      const sim = new CombatSim({
+        seed: `cross-frozen-${tc.label}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stubEngine,
+      });
+      sim.events.drain();
+
+      const p = sim.getSnapshot().player;
+      const frozenTarget = sim.spawnEnemy('inkstone_golem', p.x + 90, p.y, false);
+      frozenTarget.hp = 5000;
+      frozenTarget.maxHp = 5000;
+      frozenTarget.frozenTimer = 3.0;
+
+      const normalTarget = sim.spawnEnemy('inkstone_golem', p.x + 125, p.y, false);
+      normalTarget.hp = 5000;
+      normalTarget.maxHp = 5000;
+      normalTarget.frozenTimer = 0;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const frozenDmg = evs
+        .filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.enemyId === frozenTarget.id && e.isDot !== true,
+        )
+        .reduce((acc, e) => acc + e.amount, 0);
+      const normalDmg = evs
+        .filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.enemyId === normalTarget.id && e.isDot !== true,
+        )
+        .reduce((acc, e) => acc + e.amount, 0);
+
+      expect(frozenDmg, `${tc.label} frozenDmg`).toBeGreaterThan(0);
+      expect(normalDmg, `${tc.label} normalDmg`).toBeGreaterThan(0);
+      // Both direct hits and ember_thunder splash must scale frozen target by 1.5x over unfrozen target!
+      expect(frozenDmg / normalDmg, `${tc.label} ratio`).toBeCloseTo(1.5, 1);
+    }
+  });
+
+  it('applies wick_ice_crack (1.5x frozen damage) on a real CardEngine mixed Ember+Frost hand whose primaryElement is ember', () => {
+    const deck: Card[] = [
+      makeCard('e8a', 'ember', 8),
+      makeCard('e8b', 'ember', 8),
+      makeCard('f8c', 'frost', 8),
+      makeCard('t2', 'thunder', 2),
+      makeCard('s3', 'shadow', 3),
+    ];
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng('ice-crack-cross-el'),
+      config: { maxHandSize: 8, drawInterval: 99, castCooldown: 1 },
+      openingDrawCount: 5,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const wicks: WickState[] = [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }];
+    engine.setEquippedWicks(wicks);
+
+    const sim = new CombatSim({
+      seed: 'ice-crack-cross-sim',
+      openingDrawCount: 5,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      startingWicks: wicks,
+      cardEngine: engine,
+    });
+    sim.events.drain();
+
+    // Find the 3 rank-8 cards (2 ember + 1 frost -> three_of_a_kind, primaryElement='ember', fusionType=null, contains frost -> wick_ice_crack activates 1.5x!)
+    const hand = sim.getCardState().hand;
+    const rank8Indices = hand
+      .map((c, idx) => (c.rank === 8 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(rank8Indices).toHaveLength(3);
+
+    const p = sim.getSnapshot().player;
+    const frozenGolem = sim.spawnEnemy('inkstone_golem', p.x + 85, p.y, false);
+    frozenGolem.hp = 5000;
+    frozenGolem.maxHp = 5000;
+    frozenGolem.frozenTimer = 3.0;
+
+    const dryGolem = sim.spawnEnemy('inkstone_golem', p.x + 110, p.y, false);
+    dryGolem.hp = 5000;
+    dryGolem.maxHp = 5000;
+    dryGolem.frozenTimer = 0;
+
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: rank8Indices });
+    const evs = sim.events.drain();
+    const castEv = evs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(castEv?.breakdown.primaryElement).toBe('ember');
+    expect(castEv?.breakdown.fusionType).toBeNull();
+    expect(castEv?.breakdown.spellModifiers?.frozenTargetDamageMult).toBeCloseTo(1.5, 5);
+
+    const frozenHit = evs.find(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.enemyId === frozenGolem.id && e.isDot !== true,
+    );
+    const dryHit = evs.find(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.enemyId === dryGolem.id && e.isDot !== true,
+    );
+    expect(frozenHit?.amount).toBeGreaterThan(0);
+    expect(dryHit?.amount).toBeGreaterThan(0);
+    expect((frozenHit!.amount) / (dryHit!.amount)).toBeCloseTo(1.5, 1);
+  });
+});
