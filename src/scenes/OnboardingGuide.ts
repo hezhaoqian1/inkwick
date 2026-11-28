@@ -1,0 +1,1138 @@
+import type { GamePhase, HandType } from '../sim/contracts';
+import type { StorageLike } from '../sim/meta';
+
+export const ONBOARDING_STORAGE_KEY = 'inkwick_onboarding_v1';
+export const ONBOARDING_STYLE_ELEMENT_ID = 'inkwick-onboarding-styles';
+export const ONBOARDING_HAND_HIDDEN_CLASS = 'iw-onboarding-hand-hidden';
+export const ONBOARDING_HAND_MANAGED_CLASS = 'iw-onboarding-hand-managed';
+
+/** Minimal storage surface needed for onboarding persistence (compatible with StorageLike & localStorage). */
+export type OnboardingStorageLike = Pick<StorageLike, 'getItem' | 'setItem'>;
+
+export type OnboardingStageId =
+  | 'n1_move'
+  | 'n1_dash'
+  | 'n1_hand_reveal'
+  | 'n1_shop'
+  | 'n2_cast'
+  | 'n2_feedback'
+  | 'n2_shop_wicks'
+  | 'n3_wicks';
+
+export type OnboardingPlacement = 'combat-top' | 'shop-bottom';
+
+export interface ResolveOnboardingOptions {
+  readonly urlSearch?: string | null;
+  readonly storage?: OnboardingStorageLike | null;
+  readonly hasDirectCombatParams?: boolean;
+}
+
+export interface OnboardingControllerOptions {
+  readonly enabled?: boolean;
+  readonly storage?: OnboardingStorageLike | null;
+}
+
+export interface OnboardingUpdateContext {
+  readonly phase: GamePhase;
+  readonly night: number;
+  readonly nightElapsedSec: number;
+  readonly dt: number;
+  readonly playerMovedDist: number;
+  readonly dashedCount: number;
+  readonly castsThisNight: number;
+  readonly lastCastHandType: HandType | null;
+  readonly hasWicks: boolean;
+  readonly modalOpen: boolean;
+  readonly replaying: boolean;
+}
+
+export interface OnboardingViewState {
+  readonly active: boolean;
+  readonly visible: boolean;
+  readonly stage: OnboardingStageId | null;
+  readonly tag: string;
+  readonly text: string;
+  readonly placement: OnboardingPlacement;
+  readonly offsetForWicks: boolean;
+  readonly hideHandDock: boolean;
+  readonly handJustRevealed: boolean;
+  readonly completed: boolean;
+}
+
+export interface OnboardingSlipUICallbacks {
+  /** Invoked when the player clicks the subtle "不再提示 ×" dismiss button on the slip. */
+  readonly onDismissAll?: () => void;
+}
+
+interface StageCopy {
+  readonly tag: string;
+  readonly text: string;
+  readonly placement: OnboardingPlacement;
+}
+
+const TIME_EPS = 1e-6;
+
+// Progression thresholds (seconds / pixels)
+const N1_MOVE_DIST_PX = 65;
+const N1_MOVE_MIN_SEC = 2.2;
+const N1_MOVE_TIMEOUT_SEC = 7.5;
+const N1_DASH_MIN_STAGE_SEC = 1.8;
+const N1_DASH_MIN_NIGHT_SEC = 8.5;
+const N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC = 14.0;
+const N1_HAND_REVEAL_HOLD_SEC = 8.0;
+const N2_CAST_TIMEOUT_SEC = 16.0;
+const N2_FEEDBACK_HOLD_SEC = 7.5;
+const N3_WICKS_HOLD_SEC = 10.5;
+
+const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, StageCopy>> = {
+  n1_move: {
+    tag: '初夜 · 身法',
+    text: '按 WASD 或方向键移动，手执兵刃会自动挥砍近身墨灵',
+    placement: 'combat-top',
+  },
+  n1_dash: {
+    tag: '初夜 · 冲刺',
+    text: '按 Space 向移动方向冲刺，穿过怪群时短暂无敌',
+    placement: 'combat-top',
+  },
+  n1_hand_reveal: {
+    tag: '初夜 · 符牌初现',
+    text: '下方符牌会自动摸入，本夜先稳住走位，也可按 1–8 选牌、E 试施',
+    placement: 'combat-top',
+  },
+  n1_shop: {
+    tag: '初入夜市',
+    text: '收集的墨滴可在此添置兵刃或秘籍；整备好后点右上角「继续出战」开启第 2 夜',
+    placement: 'shop-bottom',
+  },
+  n2_cast: {
+    tag: '次夜 · 出牌施法',
+    text: '按 1–8 或点击选牌，E 或右键出牌——凑对子伤害更高',
+    placement: 'combat-top',
+  },
+  n2_shop_wicks: {
+    tag: '三夜将至 · 灯芯与夜市',
+    text: '在夜市购入「灯芯」，凑齐同门派 2 / 3 / 5 枚可触发强力共鸣，右侧可拖拽调顺位',
+    placement: 'shop-bottom',
+  },
+  n3_wicks: {
+    tag: '三夜 · 灯芯联动',
+    text: '顶部灯芯在出牌时从左到右依次触发；每夜收官后可在夜市重排与构筑',
+    placement: 'combat-top',
+  },
+};
+
+const N2_FEEDBACK_MADE_HAND_COPY: StageCopy = {
+  tag: '成牌增威',
+  text: '漂亮！成牌威力远胜散牌；满 8 张手牌时最左牌会燃尽',
+  placement: 'combat-top',
+};
+
+const N2_FEEDBACK_TIP_COPY: StageCopy = {
+  tag: '凑牌诀窍',
+  text: '挑 2 张相同点数凑对子伤害更高；满 8 张手牌时最左牌会燃尽',
+  placement: 'combat-top',
+};
+
+const KEYCAP_TOKEN_PATTERN =
+  /(?:\b(?:WASD|Space|E)\b|(?<![0-9A-Za-z])1[–-]8(?![0-9A-Za-z]))/g;
+
+const XUAN_PAPER_GRAIN_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.065'/%3E%3C/svg%3E";
+
+function clampNonNegative(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value;
+}
+
+function isMadeHand(handType: HandType | null): boolean {
+  return handType !== null && handType !== 'high_card';
+}
+
+function createHiddenView(
+  active: boolean,
+  completed: boolean,
+  hideHandDock = false,
+  handJustRevealed = false,
+): OnboardingViewState {
+  return Object.freeze({
+    active,
+    visible: false,
+    stage: null,
+    tag: '',
+    text: '',
+    placement: 'combat-top' as const,
+    offsetForWicks: false,
+    hideHandDock,
+    handJustRevealed,
+    completed,
+  });
+}
+
+/** Safely reads `{ completed: boolean }` from persistent storage; never throws. */
+export function readOnboardingCompleted(
+  storage?: OnboardingStorageLike | null,
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    const raw = storage.getItem(ONBOARDING_STORAGE_KEY);
+    if (!raw) {
+      return false;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return false;
+    }
+    return (parsed as { completed?: unknown }).completed === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Safely persists `{ completed: boolean }` to storage; returns true on success. */
+export function writeOnboardingCompleted(
+  storage: OnboardingStorageLike | null | undefined,
+  completed: boolean,
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify({ completed }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves whether 3-night newcomer onboarding should run for the session:
+ * - `?tutorial=1` / `?tutorial=true` => ALWAYS enabled (ignores saved completion & direct combat params).
+ * - `?tutorial=0` / `?tutorial=false` => ALWAYS disabled.
+ * - Otherwise => enabled iff `!hasDirectCombatParams` AND saved `completed !== true`.
+ */
+export function resolveOnboardingEnabled(
+  options: ResolveOnboardingOptions = {},
+): boolean {
+  const rawSearch = options.urlSearch;
+  if (typeof rawSearch === 'string' && rawSearch.length > 0) {
+    try {
+      const params = new URLSearchParams(rawSearch);
+      const rawFlag = params.get('tutorial')?.trim().toLowerCase();
+      if (rawFlag === '1' || rawFlag === 'true') {
+        return true;
+      }
+      if (rawFlag === '0' || rawFlag === 'false') {
+        return false;
+      }
+    } catch {
+      // Fall through to default resolution when query string cannot be parsed.
+    }
+  }
+
+  if (options.hasDirectCombatParams === true) {
+    return false;
+  }
+
+  return !readOnboardingCompleted(options.storage);
+}
+
+/**
+ * Pure, deterministic, zero-DOM state machine for Inkwick's 3-night progressive newcomer guide.
+ * - Night 1: movement -> dash -> mid-night hand reveal (keeps bottom hand dock hidden until reveal).
+ * - Night 1 Shop: brief Night Market introduction.
+ * - Night 2: card casting ("凑对子伤害更高") -> post-cast feedback (made hand vs tip + 8-card burnout).
+ * - Night 2 Shop: Wicks + 2/3/5 sect resonance + right-column drag reorder.
+ * - Night 3: left-to-right wick trigger order -> auto-completes and persists completion.
+ */
+export class OnboardingGuideController {
+  private readonly storage: OnboardingStorageLike | null;
+  private enabled: boolean;
+  private completed = false;
+  private dismissedAll = false;
+
+  private currentStage: OnboardingStageId | null = null;
+  private stageAge = 0;
+  private stageDismissed = false;
+
+  private n1CombatDone = false;
+  private n2CombatDone = false;
+  private n2FeedbackMadeHand = false;
+
+  private wasHandHidden = false;
+  private handRevealed = false;
+  private pendingHandRevealSignal = false;
+
+  private lastView: OnboardingViewState;
+
+  constructor(options: OnboardingControllerOptions = {}) {
+    this.storage = options.storage ?? null;
+    this.enabled = options.enabled ?? true;
+    this.lastView = createHiddenView(this.isActive(), this.completed);
+  }
+
+  isActive(): boolean {
+    return this.enabled && !this.completed && !this.dismissedAll;
+  }
+
+  isCompleted(): boolean {
+    return this.completed;
+  }
+
+  getViewState(): OnboardingViewState {
+    return this.lastView;
+  }
+
+  /**
+   * Resets per-run onboarding stage progress for a fresh run.
+   * - Passing `enabled: true` explicitly starts a fresh active tutorial run (e.g. `?tutorial=1`).
+   * - Passing `enabled: false` disables onboarding for the run.
+   * - Omitting `enabled` preserves `completed` (stays off once completed; restarts from Night 1 if player died early).
+   */
+  resetForNewRun(enabled?: boolean): void {
+    if (enabled !== undefined) {
+      this.enabled = enabled;
+      if (enabled) {
+        this.completed = false;
+        this.dismissedAll = false;
+      }
+    }
+
+    this.currentStage = null;
+    this.stageAge = 0;
+    this.stageDismissed = false;
+    this.n1CombatDone = false;
+    this.n2CombatDone = false;
+    this.n2FeedbackMadeHand = false;
+    this.wasHandHidden = false;
+    this.handRevealed = false;
+    this.pendingHandRevealSignal = false;
+
+    this.lastView = createHiddenView(this.isActive(), this.completed);
+  }
+
+  /**
+   * Dismisses the currently visible slip without cancelling future stages.
+   * During Night 1 pre-reveal stages (`n1_move`, `n1_dash`), the slip hides immediately while
+   * progression still ensures `n1_hand_reveal` unlocks the hand dock on schedule.
+   */
+  dismissCurrent(): void {
+    if (!this.isActive() || this.currentStage === null || !this.lastView.visible) {
+      return;
+    }
+
+    if (this.currentStage === 'n3_wicks') {
+      this.markCompleted();
+      this.lastView = createHiddenView(false, true);
+      return;
+    }
+
+    if (this.currentStage === 'n1_hand_reveal') {
+      this.n1CombatDone = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      this.lastView = createHiddenView(true, false);
+      return;
+    }
+
+    if (this.currentStage === 'n2_feedback') {
+      this.n2CombatDone = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      this.lastView = createHiddenView(true, false);
+      return;
+    }
+
+    this.stageDismissed = true;
+    this.lastView = createHiddenView(
+      true,
+      false,
+      this.shouldHideHandDockNow(),
+      false,
+    );
+  }
+
+  /**
+   * Permanently dismisses onboarding for this run and persists `{ completed: true }`.
+   * If invoked while Night 1's hand dock was still hidden, queues a one-frame `handJustRevealed: true`
+   * signal on the next `update()` so the scene can release tutorial hand suppression immediately.
+   * Safe no-op when onboarding is not active (prevents disabled/direct-combat sessions from clobbering storage).
+   */
+  dismissAll(): void {
+    if (!this.isActive()) {
+      return;
+    }
+    this.dismissedAll = true;
+    const needsReveal = this.wasHandHidden && !this.handRevealed;
+    if (needsReveal) {
+      this.handRevealed = true;
+      this.pendingHandRevealSignal = true;
+    }
+    this.markCompleted();
+    this.lastView = createHiddenView(false, true, false, false);
+  }
+
+  /** Advances the onboarding state machine by one frame and returns an immutable view snapshot. */
+  update(ctx: OnboardingUpdateContext): OnboardingViewState {
+    // Emit queued reveal signal even if onboarding just became inactive via dismissAll().
+    if (!this.isActive()) {
+      const revealNow = this.consumePendingHandReveal();
+      this.lastView = createHiddenView(false, this.completed, false, revealNow);
+      return this.lastView;
+    }
+
+    // Hide during F9 replay without advancing timers or hiding the hand dock.
+    if (ctx.replaying) {
+      this.lastView = createHiddenView(true, false, false, false);
+      return this.lastView;
+    }
+
+    // Hide cleanly when WalkerSelectUI / RunResultUI / modal overlays are open, without advancing timers.
+    if (ctx.modalOpen) {
+      const keepHandHidden =
+        ctx.phase === 'combat' &&
+        ctx.night === 1 &&
+        !this.handRevealed &&
+        !this.n1CombatDone;
+      if (keepHandHidden) {
+        this.wasHandHidden = true;
+      }
+      this.lastView = createHiddenView(true, false, keepHandHidden, false);
+      return this.lastView;
+    }
+
+    // Victory completes onboarding; defeat hides without completing so newcomers keep the guide on retry.
+    if (ctx.phase === 'victory') {
+      const revealNow = this.releaseHiddenHandIfNeeded();
+      this.markCompleted();
+      this.lastView = createHiddenView(false, true, false, revealNow);
+      return this.lastView;
+    }
+
+    if (ctx.phase === 'defeat') {
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      this.lastView = createHiddenView(true, false, false, false);
+      return this.lastView;
+    }
+
+    // Guard invalid night values so stale stages never remain pinned on screen.
+    if (!Number.isFinite(ctx.night) || ctx.night < 1) {
+      const revealNow = this.releaseHiddenHandIfNeeded();
+      this.lastView = createHiddenView(true, false, false, revealNow);
+      return this.lastView;
+    }
+
+    // Entering Night 4+ (or clearing Night 3 into Night 3 shop) finishes 3-night onboarding.
+    if (ctx.night >= 4 || (ctx.night === 3 && ctx.phase === 'shop')) {
+      const revealNow = this.releaseHiddenHandIfNeeded();
+      this.markCompleted();
+      this.lastView = createHiddenView(false, true, false, revealNow);
+      return this.lastView;
+    }
+
+    const safeDt = clampNonNegative(ctx.dt);
+    const nightElapsed = clampNonNegative(ctx.nightElapsedSec);
+    const movedDist = clampNonNegative(ctx.playerMovedDist);
+    const dashedCount = clampNonNegative(ctx.dashedCount);
+    const castsThisNight = clampNonNegative(ctx.castsThisNight);
+
+    let handJustRevealed = this.consumePendingHandReveal();
+
+    if (ctx.night === 1 && ctx.phase === 'combat') {
+      handJustRevealed =
+        this.stepNight1Combat(
+          safeDt,
+          nightElapsed,
+          movedDist,
+          dashedCount,
+          castsThisNight,
+        ) || handJustRevealed;
+    } else if (ctx.night === 1 && ctx.phase === 'shop') {
+      handJustRevealed = this.releaseHiddenHandIfNeeded() || handJustRevealed;
+      if (this.currentStage !== 'n1_shop') {
+        this.enterStage('n1_shop');
+      } else {
+        this.stageAge += safeDt;
+      }
+    } else if (ctx.night === 2 && ctx.phase === 'combat') {
+      handJustRevealed = this.releaseHiddenHandIfNeeded() || handJustRevealed;
+      this.stepNight2Combat(safeDt, castsThisNight, ctx.lastCastHandType);
+    } else if (ctx.night === 2 && ctx.phase === 'shop') {
+      handJustRevealed = this.releaseHiddenHandIfNeeded() || handJustRevealed;
+      if (this.currentStage !== 'n2_shop_wicks') {
+        this.enterStage('n2_shop_wicks');
+      } else {
+        this.stageAge += safeDt;
+      }
+    } else if (ctx.night === 3 && ctx.phase === 'combat') {
+      handJustRevealed = this.releaseHiddenHandIfNeeded() || handJustRevealed;
+      this.stepNight3Combat(safeDt);
+    }
+
+    if (!this.isActive()) {
+      this.lastView = createHiddenView(false, this.completed, false, handJustRevealed);
+      return this.lastView;
+    }
+
+    const hideHandDock = this.shouldHideHandDockNow();
+    if (hideHandDock) {
+      this.wasHandHidden = true;
+    }
+
+    if (this.currentStage === null || this.stageDismissed) {
+      this.lastView = createHiddenView(true, false, hideHandDock, handJustRevealed);
+      return this.lastView;
+    }
+
+    const copy = this.resolveStageCopy(this.currentStage);
+    const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
+
+    this.lastView = Object.freeze({
+      active: true,
+      visible: true,
+      stage: this.currentStage,
+      tag: copy.tag,
+      text: copy.text,
+      placement: copy.placement,
+      offsetForWicks,
+      hideHandDock,
+      handJustRevealed,
+      completed: false,
+    });
+    return this.lastView;
+  }
+
+  private stepNight1Combat(
+    dt: number,
+    nightElapsedSec: number,
+    playerMovedDist: number,
+    dashedCount: number,
+    castsThisNight: number,
+  ): boolean {
+    if (this.n1CombatDone) {
+      this.currentStage = null;
+      return false;
+    }
+
+    if (
+      this.currentStage !== 'n1_move' &&
+      this.currentStage !== 'n1_dash' &&
+      this.currentStage !== 'n1_hand_reveal'
+    ) {
+      this.enterStage('n1_move');
+      this.wasHandHidden = true;
+    }
+
+    this.stageAge += dt;
+
+    if (this.currentStage === 'n1_move') {
+      this.wasHandHidden = true;
+      if (nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC) {
+        return this.transitionToHandReveal(castsThisNight);
+      }
+      if (
+        (playerMovedDist >= N1_MOVE_DIST_PX &&
+          this.stageAge + TIME_EPS >= N1_MOVE_MIN_SEC) ||
+        this.stageAge + TIME_EPS >= N1_MOVE_TIMEOUT_SEC
+      ) {
+        this.enterStage('n1_dash');
+      }
+      return false;
+    }
+
+    if (this.currentStage === 'n1_dash') {
+      this.wasHandHidden = true;
+      const dashReady =
+        dashedCount > 0 &&
+        this.stageAge + TIME_EPS >= N1_DASH_MIN_STAGE_SEC &&
+        nightElapsedSec + TIME_EPS >= N1_DASH_MIN_NIGHT_SEC;
+      const timedOut =
+        nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC;
+      if (dashReady || timedOut) {
+        return this.transitionToHandReveal(castsThisNight);
+      }
+      return false;
+    }
+
+    if (this.currentStage === 'n1_hand_reveal') {
+      if (
+        castsThisNight > 0 ||
+        this.stageAge + TIME_EPS >= N1_HAND_REVEAL_HOLD_SEC
+      ) {
+        this.n1CombatDone = true;
+        this.currentStage = null;
+        this.stageAge = 0;
+        this.stageDismissed = false;
+      }
+    }
+
+    return false;
+  }
+
+  private transitionToHandReveal(castsThisNight: number): boolean {
+    const justRevealed = !this.handRevealed;
+    this.handRevealed = true;
+    if (castsThisNight > 0) {
+      this.n1CombatDone = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      return justRevealed;
+    }
+    this.enterStage('n1_hand_reveal');
+    return justRevealed;
+  }
+
+  private stepNight2Combat(
+    dt: number,
+    castsThisNight: number,
+    lastCastHandType: HandType | null,
+  ): void {
+    if (this.n2CombatDone) {
+      this.currentStage = null;
+      return;
+    }
+
+    if (this.currentStage !== 'n2_cast' && this.currentStage !== 'n2_feedback') {
+      this.enterStage('n2_cast');
+      this.n2FeedbackMadeHand = false;
+    }
+
+    this.stageAge += dt;
+
+    if (this.currentStage === 'n2_cast') {
+      if (castsThisNight > 0 || this.stageAge + TIME_EPS >= N2_CAST_TIMEOUT_SEC) {
+        this.n2FeedbackMadeHand =
+          castsThisNight > 0 && isMadeHand(lastCastHandType);
+        this.enterStage('n2_feedback');
+      }
+      return;
+    }
+
+    if (this.currentStage === 'n2_feedback') {
+      if (
+        !this.n2FeedbackMadeHand &&
+        castsThisNight > 0 &&
+        isMadeHand(lastCastHandType)
+      ) {
+        this.n2FeedbackMadeHand = true;
+      }
+      if (this.stageAge + TIME_EPS >= N2_FEEDBACK_HOLD_SEC) {
+        this.n2CombatDone = true;
+        this.currentStage = null;
+        this.stageAge = 0;
+        this.stageDismissed = false;
+      }
+    }
+  }
+
+  private stepNight3Combat(dt: number): void {
+    if (this.currentStage !== 'n3_wicks') {
+      this.enterStage('n3_wicks');
+    }
+
+    this.stageAge += dt;
+
+    if (this.stageAge + TIME_EPS >= N3_WICKS_HOLD_SEC) {
+      this.markCompleted();
+    }
+  }
+
+  private enterStage(stage: OnboardingStageId): void {
+    this.currentStage = stage;
+    this.stageAge = 0;
+    this.stageDismissed = false;
+  }
+
+  private shouldHideHandDockNow(): boolean {
+    return (
+      !this.handRevealed &&
+      (this.currentStage === 'n1_move' || this.currentStage === 'n1_dash')
+    );
+  }
+
+  private releaseHiddenHandIfNeeded(): boolean {
+    if (this.wasHandHidden && !this.handRevealed) {
+      this.handRevealed = true;
+      return true;
+    }
+    return false;
+  }
+
+  private consumePendingHandReveal(): boolean {
+    if (!this.pendingHandRevealSignal) {
+      return false;
+    }
+    this.pendingHandRevealSignal = false;
+    return true;
+  }
+
+  private markCompleted(): void {
+    this.completed = true;
+    this.currentStage = null;
+    this.stageAge = 0;
+    this.stageDismissed = false;
+    writeOnboardingCompleted(this.storage, true);
+  }
+
+  private resolveStageCopy(stage: OnboardingStageId): StageCopy {
+    if (stage === 'n2_feedback') {
+      return this.n2FeedbackMadeHand
+        ? N2_FEEDBACK_MADE_HAND_COPY
+        : N2_FEEDBACK_TIP_COPY;
+    }
+    return STAGE_COPY[stage];
+  }
+}
+
+const ONBOARDING_SLIP_CSS = `
+/* =========================================================================
+   《墨烛牌局》三夜渐进式宣纸新手小纸条（严守 ART_UI_DIRECTION.md §7）
+   - 纯宣纸墨线（零「朱红描边 + 内发光」危险色装饰）
+   - 外框全程 pointer-events: none，绝不阻断移动/出牌/夜市点击
+   - 仅右侧极简「不再提示 ×」按钮启用 pointer-events: auto
+   ========================================================================= */
+.iw-onboarding-slip {
+  position: absolute;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 44px));
+  padding: 7px 10px 7px 14px;
+  border-radius: 6px;
+  background-color: #F3ECDD;
+  background-image:
+    url("${XUAN_PAPER_GRAIN_URI}"),
+    linear-gradient(180deg, #F3ECDD 0%, #EAE0CB 100%);
+  border: 1.5px solid #1A1714;
+  box-shadow:
+    0 4px 14px rgba(21, 18, 14, 0.22),
+    inset 0 1px 0 rgba(255, 252, 245, 0.72);
+  color: #1A1714;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Microsoft YaHei", serif;
+  box-sizing: border-box;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    top 180ms ease,
+    visibility 180ms ease;
+  user-select: none;
+}
+.iw-onboarding-slip *,
+.iw-onboarding-slip *::before,
+.iw-onboarding-slip *::after {
+  box-sizing: border-box;
+}
+
+/* 左侧 4px 朱砂印章色条（纯平色填充，严禁红描边或外发光） */
+.iw-onboarding-accent {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: #C8412D;
+  pointer-events: none;
+}
+
+/* 战斗中：位于顶部灯芯栏正下方（z-index: 14 低于灯芯栏 15，悬停灯芯提示始终浮于其上） */
+.iw-onboarding-slip.is-combat {
+  top: 102px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  z-index: 14;
+  transform: translateX(-50%);
+}
+.iw-onboarding-slip.is-combat.is-offset-wicks {
+  top: 130px;
+}
+.iw-onboarding-slip.is-combat.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 夜市中：紧凑两行宣纸贴条，严格约束在右栏构筑总览底部只读属性区（1280×720 宽约 393px <= 右栏 400px，
+   z-index: 44 高于夜市底板 40、低于弹窗 50；零遮挡左栏货架/刷新、中栏可点击牌组及右上角「继续出战」） */
+.iw-onboarding-slip.is-shop {
+  top: auto;
+  left: auto;
+  right: 24px;
+  bottom: 18px;
+  z-index: 44;
+  width: min(520px, calc(100vw - 44px), max(340px, calc((100vw - 60px) * 0.322)));
+  max-width: min(520px, calc(100vw - 44px));
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  padding: 7px 10px 8px 14px;
+  transform: none;
+}
+.iw-onboarding-slip.is-shop.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+.iw-onboarding-slip.is-shop .iw-onboarding-tag {
+  order: 1;
+}
+.iw-onboarding-slip.is-shop .iw-onboarding-dismiss {
+  order: 2;
+  margin-left: auto;
+}
+.iw-onboarding-slip.is-shop .iw-onboarding-text {
+  order: 3;
+  flex: 1 0 100%;
+  font-size: 12.5px;
+}
+
+.iw-onboarding-tag {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(26, 23, 20, 0.08);
+  border: 1px solid rgba(26, 23, 20, 0.28);
+  color: #1A1714;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.iw-onboarding-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #1A1714;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.iw-onboarding-kbd {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 3.5px;
+  background: #FAF5E8;
+  border: 1px solid #1A1714;
+  box-shadow: 0 1px 0 #1A1714;
+  color: #1A1714;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 900;
+  line-height: 1.35;
+  vertical-align: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+.iw-onboarding-dismiss {
+  flex: 0 0 auto;
+  pointer-events: none;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid rgba(26, 23, 20, 0.24);
+  color: #5A4F43;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.iw-onboarding-slip.is-visible .iw-onboarding-dismiss {
+  pointer-events: auto;
+}
+.iw-onboarding-dismiss:hover {
+  background: rgba(26, 23, 20, 0.08);
+  border-color: rgba(26, 23, 20, 0.55);
+  color: #1A1714;
+}
+
+/* 初夜前半段平滑隐藏底部手牌区：绝不触碰 dock.style.opacity（由斗场威胁透视独享）；
+   使用 !important 覆盖 ArenaScene.resolveHandDockEl 的内联 transition，保留 140ms opacity 透视过渡并恢复 380ms 滑入动效 */
+.iw-hand-dock.${ONBOARDING_HAND_MANAGED_CLASS} {
+  transition:
+    opacity 140ms ease,
+    transform 380ms cubic-bezier(0.22, 1.15, 0.36, 1),
+    visibility 0s linear !important;
+}
+.iw-hand-dock.${ONBOARDING_HAND_HIDDEN_CLASS} {
+  visibility: hidden;
+  transform: translate(-50%, 150px);
+  pointer-events: none;
+  transition: opacity 140ms ease !important;
+}
+.iw-hand-dock.${ONBOARDING_HAND_HIDDEN_CLASS} * {
+  pointer-events: none !important;
+}
+`;
+
+/** Idempotently injects `<style id="inkwick-onboarding-styles">` once per Document. */
+export function injectOnboardingStyles(doc: Document = document): void {
+  if (doc.getElementById(ONBOARDING_STYLE_ELEMENT_ID)) {
+    return;
+  }
+  const style = doc.createElement('style');
+  style.id = ONBOARDING_STYLE_ELEMENT_ID;
+  style.textContent = ONBOARDING_SLIP_CSS;
+  (doc.head ?? doc.documentElement).appendChild(style);
+}
+
+/**
+ * Pure safe DOM builder: splits body text around recognized keycap tokens (`WASD`, `Space`, `1–8`, `E`)
+ * using only `createTextNode` and `<kbd>` elements (never writes raw HTML markup).
+ */
+function renderSlipTextWithKeycaps(
+  doc: Document,
+  target: HTMLElement,
+  text: string,
+): void {
+  const nodes: Node[] = [];
+  let lastIndex = 0;
+  KEYCAP_TOKEN_PATTERN.lastIndex = 0;
+
+  let match: RegExpExecArray | null = KEYCAP_TOKEN_PATTERN.exec(text);
+  while (match !== null) {
+    const start = match.index;
+    const token = match[0];
+    if (start > lastIndex) {
+      nodes.push(doc.createTextNode(text.slice(lastIndex, start)));
+    }
+    const kbd = doc.createElement('kbd');
+    kbd.className = 'iw-onboarding-kbd';
+    kbd.textContent = token;
+    nodes.push(kbd);
+
+    lastIndex = start + token.length;
+    match = KEYCAP_TOKEN_PATTERN.exec(text);
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(doc.createTextNode(text.slice(lastIndex)));
+  }
+
+  target.replaceChildren(...nodes);
+}
+
+/**
+ * Xuan-paper onboarding slip renderer (pure DOM node APIs only, dirty-checked for 60Hz zero-churn updates).
+ * Mounts into `#ui-root` and floats without blocking gameplay or Night Market interactions.
+ */
+export class OnboardingSlipUI {
+  private readonly callbacks: OnboardingSlipUICallbacks;
+
+  private rootEl: HTMLDivElement | null = null;
+  private tagEl: HTMLSpanElement | null = null;
+  private textEl: HTMLSpanElement | null = null;
+  private dismissBtnEl: HTMLButtonElement | null = null;
+
+  private lastVisible: boolean | null = null;
+  private lastStage: OnboardingStageId | null = null;
+  private lastTag = '';
+  private lastText = '';
+  private lastPlacement: OnboardingPlacement | null = null;
+  private lastOffsetForWicks: boolean | null = null;
+
+  private lastHandDockEl: HTMLElement | null = null;
+  private lastHideHandDock: boolean | null = null;
+
+  constructor(callbacks: OnboardingSlipUICallbacks = {}) {
+    this.callbacks = callbacks;
+  }
+
+  mount(container: HTMLElement): void {
+    this.destroy();
+    const doc = container.ownerDocument;
+    injectOnboardingStyles(doc);
+
+    const root = doc.createElement('div');
+    root.className = 'iw-onboarding-slip is-combat';
+    root.setAttribute('role', 'status');
+    root.setAttribute('aria-live', 'polite');
+    root.setAttribute('aria-hidden', 'true');
+
+    const accent = doc.createElement('span');
+    accent.className = 'iw-onboarding-accent';
+    accent.setAttribute('aria-hidden', 'true');
+
+    const tag = doc.createElement('span');
+    tag.className = 'iw-onboarding-tag';
+
+    const text = doc.createElement('span');
+    text.className = 'iw-onboarding-text';
+
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.tabIndex = -1;
+    dismissBtn.className = 'iw-onboarding-dismiss';
+    dismissBtn.textContent = '不再提示 ×';
+    dismissBtn.setAttribute('aria-label', '关闭新手引导，不再提示');
+    dismissBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault?.();
+    });
+    dismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismissBtn.blur?.();
+      this.callbacks.onDismissAll?.();
+    });
+
+    root.append(accent, tag, text, dismissBtn);
+    container.appendChild(root);
+
+    this.rootEl = root;
+    this.tagEl = tag;
+    this.textEl = text;
+    this.dismissBtnEl = dismissBtn;
+
+    this.lastVisible = false;
+    this.lastStage = null;
+    this.lastTag = '';
+    this.lastText = '';
+    this.lastPlacement = 'combat-top';
+    this.lastOffsetForWicks = false;
+  }
+
+  /**
+   * Dirty-checked 60Hz update: performs ZERO DOM mutations when view fields are unchanged.
+   * Preserves previous text during fade-out so the slip fades out smoothly without blanking.
+   */
+  update(view: OnboardingViewState): void {
+    if (!this.rootEl || !this.tagEl || !this.textEl) {
+      return;
+    }
+
+    if (!view.visible) {
+      if (this.lastVisible !== false) {
+        this.rootEl.classList.remove('is-visible');
+        this.rootEl.setAttribute('aria-hidden', 'true');
+        this.lastVisible = false;
+      }
+      return;
+    }
+
+    if (view.placement !== this.lastPlacement) {
+      this.rootEl.classList.toggle('is-combat', view.placement === 'combat-top');
+      this.rootEl.classList.toggle('is-shop', view.placement === 'shop-bottom');
+      this.lastPlacement = view.placement;
+    }
+
+    if (view.offsetForWicks !== this.lastOffsetForWicks) {
+      this.rootEl.classList.toggle('is-offset-wicks', view.offsetForWicks);
+      this.lastOffsetForWicks = view.offsetForWicks;
+    }
+
+    if (view.stage !== this.lastStage) {
+      this.rootEl.setAttribute('data-stage', view.stage ?? '');
+      this.lastStage = view.stage;
+    }
+
+    if (view.tag !== this.lastTag) {
+      this.tagEl.textContent = view.tag;
+      this.lastTag = view.tag;
+    }
+
+    if (view.text !== this.lastText) {
+      renderSlipTextWithKeycaps(this.rootEl.ownerDocument, this.textEl, view.text);
+      this.lastText = view.text;
+    }
+
+    if (this.lastVisible !== true) {
+      this.rootEl.classList.add('is-visible');
+      this.rootEl.setAttribute('aria-hidden', 'false');
+      this.lastVisible = true;
+    }
+  }
+
+  /**
+   * Smoothly hides or reveals `.iw-hand-dock` via CSS class `.iw-onboarding-hand-hidden`.
+   * NEVER writes `handDockEl.style.opacity` so it never conflicts with threat occlusion.
+   */
+  applyHandDockVisibility(
+    handDockEl: HTMLElement | null,
+    hideHandDock: boolean,
+  ): void {
+    if (handDockEl === this.lastHandDockEl && hideHandDock === this.lastHideHandDock) {
+      return;
+    }
+
+    const prevHandDockEl = this.lastHandDockEl;
+    if (prevHandDockEl && prevHandDockEl !== handDockEl) {
+      prevHandDockEl.classList.remove(ONBOARDING_HAND_HIDDEN_CLASS);
+      prevHandDockEl.classList.remove(ONBOARDING_HAND_MANAGED_CLASS);
+    }
+
+    this.lastHandDockEl = handDockEl;
+    this.lastHideHandDock = hideHandDock;
+
+    if (!handDockEl) {
+      return;
+    }
+
+    // Zero DOM churn when onboarding is disabled / never hid this hand dock
+    if (
+      !hideHandDock &&
+      prevHandDockEl !== handDockEl &&
+      !handDockEl.classList.contains(ONBOARDING_HAND_HIDDEN_CLASS)
+    ) {
+      return;
+    }
+
+    if (handDockEl.ownerDocument) {
+      injectOnboardingStyles(handDockEl.ownerDocument);
+    }
+    if (hideHandDock) {
+      handDockEl.classList.add(ONBOARDING_HAND_MANAGED_CLASS);
+      handDockEl.classList.add(ONBOARDING_HAND_HIDDEN_CLASS);
+    } else {
+      handDockEl.classList.remove(ONBOARDING_HAND_HIDDEN_CLASS);
+    }
+  }
+
+  destroy(): void {
+    if (this.lastHandDockEl) {
+      this.lastHandDockEl.classList.remove(ONBOARDING_HAND_HIDDEN_CLASS);
+      this.lastHandDockEl.classList.remove(ONBOARDING_HAND_MANAGED_CLASS);
+      this.lastHandDockEl = null;
+      this.lastHideHandDock = null;
+    }
+
+    this.rootEl?.remove();
+    this.rootEl = null;
+    this.tagEl = null;
+    this.textEl = null;
+    this.dismissBtnEl = null;
+
+    this.lastVisible = null;
+    this.lastStage = null;
+    this.lastTag = '';
+    this.lastText = '';
+    this.lastPlacement = null;
+    this.lastOffsetForWicks = null;
+  }
+
+  /** Exposed strictly for tests/accessibility inspection without mutating layout. */
+  getRootElement(): HTMLDivElement | null {
+    return this.rootEl;
+  }
+
+  /** Exposed strictly for tests to verify the dismiss button's interactive semantics. */
+  getDismissButton(): HTMLButtonElement | null {
+    return this.dismissBtnEl;
+  }
+}

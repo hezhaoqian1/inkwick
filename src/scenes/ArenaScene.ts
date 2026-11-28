@@ -1,14 +1,23 @@
 import Phaser from 'phaser';
 import { SynthAudio } from '../audio';
-import { WICKS_BY_ID } from '../data';
+import {
+  applyStatModifiers,
+  BASE_PLAYER_STATS,
+  ELEMENT_META,
+  HAND_BASE_STATS,
+  WALKERS_BY_ID,
+  WICKS_BY_ID,
+} from '../data';
 import { ArenaRenderer, DebugOverlay } from '../render';
 import {
   MAX_CAST_CARDS,
   MAX_NIGHTS,
   MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
+  type ElementType,
   type GamePhase,
   type InputFrame,
+  type WalkerId,
   type WeaponId,
   type WeaponInstance,
   type WeaponTier,
@@ -25,24 +34,49 @@ import {
   type ReplayRecording,
 } from '../sim/core';
 import {
+  ACHIEVEMENTS_BY_ID,
+  finalizeRunWithMeta,
+  formatUtcDateKey,
+  generateDailyChallenge,
+  loadMetaSave,
+  type MetaSaveData,
+  type StorageLike,
+} from '../sim/meta';
+import {
   buyAddCard,
   buyApplyWaxSeal,
+  buyDuplicateCard,
+  buyDyeCardElement,
   buyIncinerateCard,
   buyShelfItem,
+  buyTuneCardRank,
   canLeaveShop,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   reorderWicks,
   rerollShop,
   sellWeapon,
   sellWickInShop,
+  SHOP_WEAPON_CATALOG,
   skipCardPack,
+  skipManualPack,
   toggleLockSlot,
+  type ShopActionErrorCode,
   type ShopPlayerSnapshot,
   type ShopShelfItem,
   type ShopState,
 } from '../sim/shop';
-import { InkwickCombatOverlay, ShopUI } from '../ui';
+import {
+  InkwickCombatOverlay,
+  RunResultUI,
+  ShopUI,
+  WalkerSelectUI,
+  type DailyChallengeViewInfo,
+  type RunResultSummary,
+  type RunStartPayload,
+  type RunUnlockReward,
+} from '../ui';
 
 export interface InkwickDebugSnapshot {
   tick: number;
@@ -66,6 +100,8 @@ export interface InkwickDebugSnapshot {
   activeSpellCount: number;
   wickCount: number;
   shopOpen: boolean;
+  walkerSelectOpen: boolean;
+  runResultOpen: boolean;
   handThreatOccluded: boolean;
   fps: number;
   muted: boolean;
@@ -102,9 +138,80 @@ const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
 const HAND_DOCK_THREAT_PAD_PX = 18;
 
+const SHOP_WEAPON_NAME_BY_ID: Readonly<Record<string, string>> = Object.fromEntries(
+  SHOP_WEAPON_CATALOG.map((w) => [w.id, w.name]),
+);
+
+const SHOP_ERROR_ZH_BY_CODE: Readonly<Record<ShopActionErrorCode, string>> = {
+  INSUFFICIENT_INK: '墨滴不足，无法完成操作',
+  INVALID_SLOT: '无效的货架槽位',
+  ALREADY_SOLD: '该商品已售罄',
+  PENDING_CARD_PACK: '请先完成或跳过当前符牌包选择',
+  NO_PENDING_CARD_PACK: '当前没有待开启的符牌包',
+  PENDING_MANUAL_PACK: '请先完成或跳过当前秘籍卷轴选择',
+  NO_PENDING_MANUAL_PACK: '当前没有待开启的秘籍卷轴',
+  INVALID_PACK_CHOICE: '无效的选项索引',
+  WEAPON_SLOTS_FULL: '兵刃栏已满且无可合成的同名同阶兵刃',
+  INVALID_WEAPON_INDEX: '无效的兵刃槽位',
+  CANNOT_SELL_LAST_WEAPON: '至少需保留 1 把防身兵刃，无法出售',
+  WICK_SLOTS_FULL: '灯芯槽位已满',
+  DUPLICATE_WICK: '已装备同名灯芯',
+  DUAL_SECT_LIMIT_REACHED: '槽内「并蒂」灯芯已达上限',
+  INCINERATE_NIGHT_LIMIT_REACHED: '本夜焚化次数已达上限',
+  MIN_DECK_SIZE_REACHED: '牌组已达最低下限，无法继续焚化',
+  DYE_NIGHT_LIMIT_REACHED: '本夜染墨次数已达上限',
+  SAME_ELEMENT: '该符牌已是目标元素，无法重复染墨',
+  TUNE_NIGHT_LIMIT_REACHED: '本夜调点次数已达上限',
+  RANK_OUT_OF_RANGE: '调点后点数超出 1–10 范围',
+  DUPLICATE_NIGHT_LIMIT_REACHED: '本夜拓印次数已达上限',
+  MAX_DECK_SIZE_REACHED: '牌组已达上限，无法继续拓印',
+  CARD_COPY_LIMIT_REACHED: '同元素同点数符牌副本已达上限，无法继续拓印',
+  CARD_NOT_FOUND: '牌组中未找到该符牌',
+  INVALID_CARD_RANK: '符牌点数必须为 1–10 整数',
+  INVALID_WICK_INDEX: '无效的灯芯槽位',
+  UNKNOWN_ITEM: '未知货品，无法购入',
+};
+
+/** Error codes whose raw `shopEngine` reason embeds English tokens / internal IDs and should use canonical Chinese copy. */
+const SHOP_ERROR_PREFER_CANONICAL_ZH: ReadonlySet<ShopActionErrorCode> = new Set([
+  'SAME_ELEMENT',
+  'RANK_OUT_OF_RANGE',
+  'CARD_COPY_LIMIT_REACHED',
+  'CARD_NOT_FOUND',
+  'INVALID_WICK_INDEX',
+  'UNKNOWN_ITEM',
+]);
+
+function formatShopFailureReason(
+  reason: string,
+  errorCode?: ShopActionErrorCode,
+): string {
+  const trimmed = reason.trim();
+  if (trimmed in SHOP_ERROR_ZH_BY_CODE) {
+    return SHOP_ERROR_ZH_BY_CODE[trimmed as ShopActionErrorCode];
+  }
+  if (errorCode && SHOP_ERROR_PREFER_CANONICAL_ZH.has(errorCode)) {
+    return SHOP_ERROR_ZH_BY_CODE[errorCode];
+  }
+  if (trimmed.length === 0) {
+    return errorCode ? SHOP_ERROR_ZH_BY_CODE[errorCode] : '操作失败';
+  }
+  if (
+    errorCode &&
+    (/[a-z]+_[a-z0-9_]+/i.test(trimmed) || /\b[A-Z_]{3,}\b/.test(trimmed))
+  ) {
+    return SHOP_ERROR_ZH_BY_CODE[errorCode];
+  }
+  return trimmed.replace(
+    /\b(ember|frost|thunder|shadow)\b/g,
+    (match) => ELEMENT_META[match as ElementType]?.name ?? match,
+  );
+}
+
 function readUrlParams(): {
   seed: string;
   debug: boolean;
+  showWalkerSelect: boolean;
   night?: number;
   startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
@@ -113,12 +220,24 @@ function readUrlParams(): {
     return {
       seed: DEFAULT_SEED,
       debug: false,
+      showWalkerSelect: false,
       startingWeapons: [],
       startingWicks: [],
     };
   }
   try {
     const params = new URLSearchParams(window.location.search);
+    const hasDirectCombatParams =
+      params.has('seed') ||
+      params.has('night') ||
+      params.has('weapons') ||
+      params.has('wicks');
+    const rawSelect = params.get('select')?.trim().toLowerCase();
+    const forceSelect = rawSelect === '1' || rawSelect === 'true';
+    const disableSelect = rawSelect === '0' || rawSelect === 'false';
+    const showWalkerSelect =
+      forceSelect || (!disableSelect && !hasDirectCombatParams);
+
     const rawSeed = params.get('seed')?.trim();
     const seed = rawSeed && rawSeed.length > 0 ? rawSeed : DEFAULT_SEED;
     const rawDebug = params.get('debug')?.trim().toLowerCase();
@@ -173,6 +292,7 @@ function readUrlParams(): {
     return {
       seed,
       debug,
+      showWalkerSelect,
       ...(night !== undefined ? { night } : {}),
       startingWeapons,
       startingWicks,
@@ -181,6 +301,7 @@ function readUrlParams(): {
     return {
       seed: DEFAULT_SEED,
       debug: false,
+      showWalkerSelect: false,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -202,6 +323,8 @@ export class ArenaScene extends Phaser.Scene {
   // Cards Team DOM/SVG overlays mounted onto #ui-root
   private uiRoot: HTMLElement | null = null;
   private combatOverlay: InkwickCombatOverlay | null = null;
+  private walkerSelectUI: WalkerSelectUI | null = null;
+  private runResultUI: RunResultUI | null = null;
   private handDockEl: HTMLElement | null = null;
   private handThreatOccluded = false;
   private lastAppliedHandDockOpacity = '';
@@ -211,7 +334,29 @@ export class ArenaScene extends Phaser.Scene {
   private shopRng!: SeededRng;
   private lockedShopSlots: ShopShelfItem[] = [];
 
+  // Run session & meta progression state
+  private metaSave!: MetaSaveData;
   private currentSeed = DEFAULT_SEED;
+  private currentWalkerId: WalkerId = 'lantern_bearer';
+  private currentLampRank = 1;
+  private isDailyChallengeRun = false;
+  private dailyDateKey: string | null = null;
+  private runMetaFinalized = false;
+  private isDebugOverrideRun = false;
+  private runLaunchSeq = 0;
+  private runCardsDrawn = 0;
+  private runCardsBurnedOut = 0;
+  private runHighestSingleScore = 0;
+  private runEmberPrimaryCasts = 0;
+  private runFusionsTriggered = 0;
+  private runStraightCasts = 0;
+  private runCritsTriggered = 0;
+  private runMaxFrostHeldOnCast = 0;
+  private runMaxThunderChain = 0;
+  private readonly runFrozenEnemyIds = new Set<number>();
+  private runBossDefeatedNights: number[] = [];
+  private runMaxDistinctSectsOnNightWin = 0;
+
   private recorder!: ReplayRecorder;
   private replayPlayer: ReplayPlayer | null = null;
   private expectedReplayHash: number | null = null;
@@ -243,6 +388,12 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.unlock();
     if (event.repeat) return;
 
+    // Never hijack keystrokes when typing inside form fields (e.g. custom seed input)
+    const targetTag = (event.target as HTMLElement | null)?.tagName;
+    if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') {
+      return;
+    }
+
     const code = event.code;
     if (code === 'KeyM') {
       const muted = this.audio.toggleMute();
@@ -257,13 +408,18 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     if (code === 'F9') {
+      if (this.walkerSelectUI !== null || this.runResultUI !== null) return;
       event.preventDefault();
       this.pendingReplayToggle = true;
       return;
     }
 
-    // While the DOM Night Market modal is open, ignore combat/banner hotkeys
-    if (this.shopUI !== null) {
+    // While any DOM modal (Walker Select, Night Market, Run Result) is open, ignore combat hotkeys
+    if (
+      this.shopUI !== null ||
+      this.walkerSelectUI !== null ||
+      this.runResultUI !== null
+    ) {
       return;
     }
 
@@ -311,8 +467,13 @@ export class ArenaScene extends Phaser.Scene {
 
   private readonly handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
     this.audio.unlock();
-    // When Cards Team's DOM HandUI / ShopUI is mounted, HandUI owns global right-click cast & card clicks
-    if (this.combatOverlay !== null || this.shopUI !== null) {
+    // When Cards Team's DOM HandUI / ShopUI / Meta modals are mounted, they own pointer input
+    if (
+      this.combatOverlay !== null ||
+      this.shopUI !== null ||
+      this.walkerSelectUI !== null ||
+      this.runResultUI !== null
+    ) {
       return;
     }
     if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
@@ -347,17 +508,40 @@ export class ArenaScene extends Phaser.Scene {
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.replayStatus = '';
+    this.resetRunTelemetry();
 
-    const { seed, debug, night, startingWeapons, startingWicks } = readUrlParams();
+    const {
+      seed,
+      debug,
+      showWalkerSelect,
+      night,
+      startingWeapons,
+      startingWicks,
+    } = readUrlParams();
+    this.metaSave = loadMetaSave(
+      this.getBrowserStorage(),
+      new Date().toISOString(),
+    ).data;
     this.currentSeed = seed;
+    this.currentWalkerId = 'lantern_bearer';
+    this.currentLampRank = 1;
+    this.isDailyChallengeRun = false;
+    this.dailyDateKey = null;
+    this.runMetaFinalized = false;
+    this.isDebugOverrideRun =
+      night !== undefined ||
+      startingWeapons.length > 0 ||
+      startingWicks.length > 0;
+
     this.sim = new CombatSim({
       seed,
+      walkerId: this.currentWalkerId,
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
     });
     this.clock = new FixedStepClock();
-    this.recorder = new ReplayRecorder(seed, 'lantern_bearer');
+    this.recorder = new ReplayRecorder(seed, this.currentWalkerId);
     this.shopRng = new SeededRng(`${seed}-shop`);
 
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
@@ -373,7 +557,12 @@ export class ArenaScene extends Phaser.Scene {
 
     const initialSnap = this.sim.getSnapshot();
     this.arenaRenderer.render(initialSnap, 0, [], null);
-    this.syncCombatOverlay(initialSnap);
+    // Default player landing on root URL (or ?select=1): open 6-Walker selection screen first
+    if (showWalkerSelect && this.uiRoot !== null) {
+      this.openWalkerSelect();
+    } else {
+      this.syncCombatOverlay(initialSnap);
+    }
     this.updateDebugPanel(initialSnap, 0);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
@@ -417,6 +606,17 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.lastObservedPhase = currentSnapshot.phase;
 
+    // Pause simulation cleanly while the 6-Walker Selection modal is open
+    if (this.walkerSelectUI !== null) {
+      this.pendingDash = false;
+      this.pendingCast = false;
+      const idleSnap = this.sim.getSnapshot();
+      this.arenaRenderer.render(idleSnap, dt, [], null);
+      this.syncCombatOverlay(idleSnap);
+      this.updateDebugPanel(idleSnap, dt);
+      return;
+    }
+
     if (this.replayPlayer) {
       this.updateReplayFrame(dt);
       return;
@@ -448,7 +648,11 @@ export class ArenaScene extends Phaser.Scene {
       }
       this.pendingDash = false;
       this.pendingCast = false;
-      if (this.phaseLockoutTimer > 0) {
+      if (this.uiRoot !== null) {
+        if (this.runResultUI === null) {
+          this.openRunResult(currentSnapshot);
+        }
+      } else if (this.phaseLockoutTimer > 0) {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
       } else if (resetPressed || confirmPressed) {
         this.resetLiveRun();
@@ -496,6 +700,14 @@ export class ArenaScene extends Phaser.Scene {
             }
           }
 
+          let preCastHeldFrost = 0;
+          if (castIndices && castIndices.length > 0) {
+            preCastHeldFrost = this.countHeldFrostCards(
+              preSnap.cards.hand,
+              castIndices,
+            );
+          }
+
           const input: InputFrame = {
             moveX: move.x,
             moveY: move.y,
@@ -506,6 +718,9 @@ export class ArenaScene extends Phaser.Scene {
           this.pendingDash = false;
           this.recorder.record(preSnap.tick + 1, input);
           this.sim.step(input);
+          if (castIndices && castIndices.length > 0) {
+            this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
+          }
         });
         this.drainAndDispatchEvents();
 
@@ -521,6 +736,12 @@ export class ArenaScene extends Phaser.Scene {
           this.lastObservedPhase = afterPhase;
           if (afterPhase === 'shop' && this.uiRoot !== null && this.shopUI === null) {
             this.openNightMarket();
+          } else if (
+            (afterPhase === 'defeat' || afterPhase === 'victory') &&
+            this.uiRoot !== null &&
+            this.runResultUI === null
+          ) {
+            this.openRunResult(this.sim.getSnapshot());
           }
         }
       }
@@ -571,12 +792,20 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.setWickHudVisible(false);
     this.arenaRenderer.setExternalScoreAnimActive(true);
     this.arenaRenderer.setExternalShopActive(true);
+    this.arenaRenderer.setExternalResultActive(true);
     this.audio.setExternalScoreAudio(true);
   }
 
   private handleOverlayCast(indices: readonly number[]): void {
     this.audio.unlock();
-    if (this.replayPlayer || this.shopUI !== null) return;
+    if (
+      this.replayPlayer ||
+      this.shopUI !== null ||
+      this.walkerSelectUI !== null ||
+      this.runResultUI !== null
+    ) {
+      return;
+    }
     const snap = this.sim.getSnapshot();
     if (snap.phase !== 'combat') return;
     if (snap.cards.castCooldownRemaining > 0) return;
@@ -651,7 +880,9 @@ export class ArenaScene extends Phaser.Scene {
         interactive:
           !this.replayPlayer &&
           snap.phase === 'combat' &&
-          this.shopUI === null,
+          this.shopUI === null &&
+          this.walkerSelectUI === null &&
+          this.runResultUI === null,
       },
       wickBar: {
         wicks: snap.wicks,
@@ -704,6 +935,8 @@ export class ArenaScene extends Phaser.Scene {
     if (
       snap.phase !== 'combat' ||
       this.shopUI !== null ||
+      this.walkerSelectUI !== null ||
+      this.runResultUI !== null ||
       this.combatOverlay === null
     ) {
       this.resetHandDockOcclusion();
@@ -807,6 +1040,8 @@ export class ArenaScene extends Phaser.Scene {
       { wickPoolMode: 'full' },
     );
     this.combatOverlay?.hand.clearSelection();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
     this.resetHandDockOcclusion();
 
     const ui = new ShopUI({
@@ -826,7 +1061,7 @@ export class ArenaScene extends Phaser.Scene {
             ? res.mergedToTier
               ? `购买「${res.purchased.name}」并合成升阶至 T${res.mergedToTier}！`
               : `已购入「${res.purchased.name}」`
-            : res.reason,
+            : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -845,7 +1080,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `已刷新货架（消耗 ${res.cost} 墨）` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `已刷新货架（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onPickPackCard: (choiceIndex) => {
@@ -853,7 +1092,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = pickCardFromPack(this.shopState, this.shopPlayer, choiceIndex);
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? '已将新符牌收入牌组' : res.reason);
+        ui.setToast(
+          res.ok
+            ? '已将新符牌收入牌组'
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onSkipPack: () => {
@@ -861,7 +1104,35 @@ export class ArenaScene extends Phaser.Scene {
         const res = skipCardPack(this.shopState, this.shopPlayer);
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast('已跳过符牌包，保持精简牌组');
+        ui.setToast(
+          res.ok
+            ? '已跳过符牌包，保持精简牌组'
+            : formatShopFailureReason(res.reason, res.error),
+        );
+        ui.update(this.shopState, this.shopPlayer);
+      },
+      onPickManual: (choiceIndex) => {
+        if (!this.shopState || !this.shopPlayer) return;
+        const res = pickManualFromPack(this.shopState, this.shopPlayer, choiceIndex);
+        this.shopState = res.state;
+        this.shopPlayer = res.player;
+        ui.setToast(
+          res.ok
+            ? `研习秘籍：「${HAND_BASE_STATS[res.handType]?.name ?? res.handType}」升至 Lv.${res.newLevel}！`
+            : formatShopFailureReason(res.reason, res.error),
+        );
+        ui.update(this.shopState, this.shopPlayer);
+      },
+      onSkipManual: () => {
+        if (!this.shopState || !this.shopPlayer) return;
+        const res = skipManualPack(this.shopState, this.shopPlayer);
+        this.shopState = res.state;
+        this.shopPlayer = res.player;
+        ui.setToast(
+          res.ok
+            ? '已跳过秘籍卷轴'
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onAddCard: () => {
@@ -869,7 +1140,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = buyAddCard(this.shopState, this.shopPlayer, this.shopRng);
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `已购入新符牌（消耗 ${res.cost} 墨）` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `已购入新符牌（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onIncinerateCard: (cardId) => {
@@ -877,7 +1152,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = buyIncinerateCard(this.shopState, this.shopPlayer, cardId);
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onApplySeal: (cardId, seal) => {
@@ -885,7 +1164,57 @@ export class ArenaScene extends Phaser.Scene {
         const res = buyApplyWaxSeal(this.shopState, this.shopPlayer, cardId, seal);
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `封蜡成功（消耗 ${res.cost} 墨）` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `封蜡成功（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
+        ui.update(this.shopState, this.shopPlayer);
+      },
+      onDyeCard: (cardId, targetElement) => {
+        if (!this.shopState || !this.shopPlayer) return;
+        const res = buyDyeCardElement(
+          this.shopState,
+          this.shopPlayer,
+          cardId,
+          targetElement,
+        );
+        this.shopState = res.state;
+        this.shopPlayer = res.player;
+        ui.setToast(
+          res.ok
+            ? `染墨成功：转为「${ELEMENT_META[targetElement]?.name ?? targetElement}」（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
+        ui.update(this.shopState, this.shopPlayer);
+      },
+      onTuneCardRank: (cardId, delta) => {
+        if (!this.shopState || !this.shopPlayer) return;
+        const res = buyTuneCardRank(this.shopState, this.shopPlayer, cardId, delta);
+        this.shopState = res.state;
+        this.shopPlayer = res.player;
+        ui.setToast(
+          res.ok
+            ? `调点成功：点数 ${delta > 0 ? '+1' : '-1'}（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
+        ui.update(this.shopState, this.shopPlayer);
+      },
+      onDuplicateCard: (cardId) => {
+        if (!this.shopState || !this.shopPlayer) return;
+        const res = buyDuplicateCard(
+          this.shopState,
+          this.shopPlayer,
+          cardId,
+          this.shopRng,
+        );
+        this.shopState = res.state;
+        this.shopPlayer = res.player;
+        ui.setToast(
+          res.ok
+            ? `拓印成功：牌组新增 1 张复制符牌（消耗 ${res.cost} 墨）`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onReorderWicks: (fromIndex, toIndex) => {
@@ -893,7 +1222,9 @@ export class ArenaScene extends Phaser.Scene {
         const res = reorderWicks(this.shopPlayer, fromIndex, toIndex);
         this.shopPlayer = res.player;
         ui.setToast(
-          res.ok ? `已调换灯芯顺位 #${fromIndex + 1} ↔ #${toIndex + 1}` : res.reason,
+          res.ok
+            ? `已调换灯芯顺位 #${fromIndex + 1} ↔ #${toIndex + 1}`
+            : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -907,14 +1238,22 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `已售出灯芯，返还 +${res.refund} 墨` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `已售出灯芯，返还 +${res.refund} 墨`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onSellWeapon: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
         const res = sellWeapon(this.shopPlayer, slotIndex);
         this.shopPlayer = res.player;
-        ui.setToast(res.ok ? `已售出兵刃，返还 +${res.refund} 墨` : res.reason);
+        ui.setToast(
+          res.ok
+            ? `已售出兵刃，返还 +${res.refund} 墨`
+            : formatShopFailureReason(res.reason, res.error),
+        );
         ui.update(this.shopState, this.shopPlayer);
       },
       onNextNight: () => {
@@ -925,6 +1264,7 @@ export class ArenaScene extends Phaser.Scene {
     ui.mount(this.uiRoot);
     ui.update(this.shopState, this.shopPlayer);
     this.shopUI = ui;
+    this.syncModalKeyboardCapture();
   }
 
   private closeNightMarket(): void {
@@ -934,12 +1274,394 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.shopState = null;
     this.shopPlayer = null;
+    this.syncModalKeyboardCapture();
+  }
+
+  // --- Meta Progression: WalkerSelectUI & RunResultUI ---
+
+  private getBrowserStorage(): StorageLike | null {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private resetRunTelemetry(): void {
+    this.runCardsDrawn = 0;
+    this.runCardsBurnedOut = 0;
+    this.runHighestSingleScore = 0;
+    this.runEmberPrimaryCasts = 0;
+    this.runFusionsTriggered = 0;
+    this.runStraightCasts = 0;
+    this.runCritsTriggered = 0;
+    this.runMaxFrostHeldOnCast = 0;
+    this.runMaxThunderChain = 0;
+    this.runFrozenEnemyIds.clear();
+    this.runBossDefeatedNights = [];
+    this.runMaxDistinctSectsOnNightWin = 0;
+  }
+
+  private countHeldFrostCards(
+    hand: readonly { readonly element: ElementType }[],
+    castIndices: readonly number[],
+  ): number {
+    let heldFrost = 0;
+    for (let i = 0; i < hand.length; i++) {
+      if (!castIndices.includes(i) && hand[i].element === 'frost') {
+        heldFrost += 1;
+      }
+    }
+    return heldFrost;
+  }
+
+  private recordPostCastTelemetry(
+    prevCastsThisRun: number,
+    preCastHeldFrost: number,
+  ): void {
+    const postSnap = this.sim.getSnapshot();
+    if (postSnap.cards.castsThisRun <= prevCastsThisRun) {
+      return;
+    }
+    if (preCastHeldFrost > this.runMaxFrostHeldOnCast) {
+      this.runMaxFrostHeldOnCast = preCastHeldFrost;
+    }
+    const chains = this.sim.getRecentThunderChains();
+    if (chains > this.runMaxThunderChain) {
+      this.runMaxThunderChain = chains;
+    }
+    const enemies = postSnap.enemies;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp > 0 && e.frozenTimer > 0) {
+        this.runFrozenEnemyIds.add(e.id);
+      }
+    }
+  }
+
+  private syncModalKeyboardCapture(): void {
+    const kb = this.input?.keyboard;
+    if (!kb || this.cleanedUp) return;
+    const modalActive =
+      this.walkerSelectUI !== null ||
+      this.shopUI !== null ||
+      this.runResultUI !== null;
+    if (modalActive) {
+      kb.disableGlobalCapture();
+      kb.resetKeys();
+    } else {
+      kb.enableGlobalCapture();
+      kb.resetKeys();
+    }
+  }
+
+  private isWalkerUnlocked(walkerId: WalkerId): boolean {
+    return (
+      walkerId === 'lantern_bearer' ||
+      this.metaSave.unlockedWalkers.includes(walkerId)
+    );
+  }
+
+  private buildDailyChallengeView(): DailyChallengeViewInfo | null {
+    try {
+      const dateUtc = formatUtcDateKey(new Date());
+      const cfg = generateDailyChallenge(dateUtc);
+      const rec = this.metaSave.dailyRecords[dateUtc];
+      return {
+        dateUtc,
+        seed: `inkwick_daily_run_v1:${dateUtc}`,
+        walkerId: cfg.walkerId,
+        lampRank: cfg.lampTier,
+        blessedWickId: cfg.blessingWickId,
+        anomalyTitle: cfg.anomaly.name,
+        anomalyDescription: cfg.anomaly.description,
+        attemptedToday: Boolean(rec && rec.attempts > 0),
+        clearedToday: Boolean(rec && rec.cleared),
+        firstRunScore: rec ? rec.firstRunScore : null,
+        bestScore: rec ? rec.bestScore : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private openWalkerSelect(): void {
+    if (!this.uiRoot || this.walkerSelectUI !== null) return;
+    this.closeNightMarket();
+    this.closeRunResult();
+    this.combatOverlay?.hand.clearSelection();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.resetHandDockOcclusion();
+    this.clearPendingInputs();
+
+    const unlocked = new Set<WalkerId>(['lantern_bearer']);
+    for (let i = 0; i < this.metaSave.unlockedWalkers.length; i++) {
+      unlocked.add(this.metaSave.unlockedWalkers[i]);
+    }
+
+    const ui = new WalkerSelectUI({
+      onStartRun: (payload) => this.startRunFromSelection(payload),
+    });
+    ui.mount(this.uiRoot);
+    ui.update({
+      unlockedWalkerIds: unlocked,
+      highestClearedLampByWalker: this.metaSave.maxClearedTierByWalker,
+      dailyChallenge: this.buildDailyChallengeView(),
+      initialMode: this.isDailyChallengeRun ? 'daily' : 'standard',
+      initialWalkerId: unlocked.has(this.currentWalkerId)
+        ? this.currentWalkerId
+        : 'lantern_bearer',
+      initialLampRank: this.currentLampRank,
+    });
+    this.walkerSelectUI = ui;
+    this.syncModalKeyboardCapture();
+    this.syncCombatOverlay(this.sim.getSnapshot());
+  }
+
+  private closeWalkerSelect(): void {
+    if (this.walkerSelectUI) {
+      this.walkerSelectUI.destroy();
+      this.walkerSelectUI = null;
+    }
+    this.syncModalKeyboardCapture();
+  }
+
+  private startRunFromSelection(payload: RunStartPayload): void {
+    this.audio.unlock();
+    this.closeWalkerSelect();
+    this.closeNightMarket();
+    this.closeRunResult();
+
+    const walkerId = payload.walkerId;
+    const walkerDef = WALKERS_BY_ID[walkerId] ?? WALKERS_BY_ID.lantern_bearer;
+    const seed =
+      payload.customSeed && payload.customSeed.trim().length > 0
+        ? payload.customSeed.trim()
+        : `inkwick-${walkerId}-${Date.now().toString(36)}-${++this.runLaunchSeq}`;
+
+    this.currentWalkerId = walkerId;
+    this.currentLampRank = payload.lampRank;
+    this.currentSeed = seed;
+    this.isDailyChallengeRun = payload.mode === 'daily';
+    this.dailyDateKey = payload.dailyChallengeDateUtc ?? null;
+    this.isDebugOverrideRun = false;
+    this.runMetaFinalized = false;
+    this.lockedShopSlots = [];
+    this.replayPlayer = null;
+    this.expectedReplayHash = null;
+    this.replayStatus = '';
+    this.resetRunTelemetry();
+
+    const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+      walkerDef.statModifiers,
+    ]);
+    const startingWicks: WickState[] = [];
+    if (this.isDailyChallengeRun && this.dailyDateKey) {
+      try {
+        const dailyCfg = generateDailyChallenge(this.dailyDateKey);
+        const blessedDef = WICKS_BY_ID[dailyCfg.blessingWickId];
+        if (blessedDef) {
+          startingWicks.push({
+            id: blessedDef.id,
+            sect: blessedDef.sect,
+            ...(blessedDef.secondarySect
+              ? { secondarySect: blessedDef.secondarySect }
+              : {}),
+            stacks: 0,
+          });
+        }
+      } catch {
+        // Ignore invalid daily date key fallback
+      }
+    }
+
+    this.sim = new CombatSim({
+      seed,
+      walkerId,
+      startingStats,
+      ...(startingWicks.length > 0 ? { startingWicks } : {}),
+    });
+    this.clock.reset();
+    this.recorder = new ReplayRecorder(seed, walkerId);
+    this.shopRng = new SeededRng(`${seed}-shop`);
+    this.clearPendingInputs();
+    this.selectedCardIds = [];
+    this.pendingOverlayCastIds = [];
+    this.combatOverlay?.hand.clearSelection();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.resetHandDockOcclusion();
+    this.phaseLockoutTimer = 0;
+
+    const nextSnap = this.sim.getSnapshot();
+    this.lastObservedPhase = nextSnap.phase;
+    this.arenaRenderer.setReplayMode(false);
+    this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.audio.resetTransient();
+    this.syncModalKeyboardCapture();
+    this.drainAndDispatchEvents();
+    this.arenaRenderer.render(nextSnap, 0, [], null);
+    this.syncCombatOverlay(nextSnap);
+    this.updateDebugPanel(nextSnap, 0);
+  }
+
+  private openRunResult(snap: ReturnType<CombatSim['getSnapshot']>): void {
+    if (!this.uiRoot || this.runResultUI !== null) return;
+    this.closeNightMarket();
+    this.combatOverlay?.hand.clearSelection();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.resetHandDockOcclusion();
+
+    const victory = snap.phase === 'victory';
+    const nightsCleared = victory
+      ? snap.night
+      : Math.max(0, snap.night - 1);
+    const remainingHpPct =
+      snap.player.maxHp > 0
+        ? Math.max(0, Math.min(1, snap.player.hp / snap.player.maxHp))
+        : 0;
+
+    const newUnlocks: RunUnlockReward[] = [];
+    if (!this.runMetaFinalized && !this.isDebugOverrideRun) {
+      this.runMetaFinalized = true;
+      const fin = finalizeRunWithMeta(
+        this.metaSave,
+        {
+          walkerId: snap.player.walkerId,
+          lampTier: this.currentLampRank,
+          victory,
+          nightReached: snap.night,
+          nightsCleared,
+          bossDefeatedNights: this.runBossDefeatedNights,
+          kills: snap.killsThisRun,
+          frozenEnemies: this.runFrozenEnemyIds.size,
+          cardsCast: snap.cards.castsThisRun,
+          emberPrimaryCasts: this.runEmberPrimaryCasts,
+          fusionsTriggered: this.runFusionsTriggered,
+          maxThunderChain: this.runMaxThunderChain,
+          cardsBurned: this.runCardsBurnedOut,
+          maxFrostHeldOnCast: this.runMaxFrostHeldOnCast,
+          straightCasts: this.runStraightCasts,
+          critsTriggered: this.runCritsTriggered,
+          maxDistinctSectsOnNightWin: this.runMaxDistinctSectsOnNightWin,
+          highestSingleScore: this.runHighestSingleScore,
+          finalInkDrops: snap.inkDrops,
+          remainingHpPct,
+          isDailyChallenge: this.isDailyChallengeRun,
+          ...(this.dailyDateKey ? { dailyDateKey: this.dailyDateKey } : {}),
+        },
+        this.getBrowserStorage(),
+        new Date().toISOString(),
+      );
+      this.metaSave = fin.save;
+
+      for (let i = 0; i < fin.newlyUnlockedAchievements.length; i++) {
+        const id = fin.newlyUnlockedAchievements[i];
+        const def = ACHIEVEMENTS_BY_ID[id];
+        newUnlocks.push({
+          kind: 'achievement',
+          id,
+          name: def?.name ?? id,
+          description: def?.description ?? '达成全新局外成就',
+        });
+      }
+      for (let i = 0; i < fin.newlyUnlockedWalkers.length; i++) {
+        const id = fin.newlyUnlockedWalkers[i];
+        const def = WALKERS_BY_ID[id];
+        newUnlocks.push({
+          kind: 'walker',
+          id,
+          name: def?.name ?? id,
+          description: def?.title ?? '新行者已加入行者名录',
+        });
+      }
+      for (let i = 0; i < fin.newlyUnlockedWicks.length; i++) {
+        const id = fin.newlyUnlockedWicks[i];
+        const def = WICKS_BY_ID[id];
+        newUnlocks.push({
+          kind: 'wick',
+          id,
+          name: def?.name ?? id,
+          description: def?.shortEffect ?? '新灯芯已加入夜市货架池',
+        });
+      }
+      for (let i = 0; i < fin.newlyUnlockedWeapons.length; i++) {
+        const id = fin.newlyUnlockedWeapons[i];
+        newUnlocks.push({
+          kind: 'weapon',
+          id,
+          name: SHOP_WEAPON_NAME_BY_ID[id] ?? id,
+          description: '新兵刃已加入夜市货架池',
+        });
+      }
+    } else {
+      this.runMetaFinalized = true;
+    }
+
+    const summary: RunResultSummary = {
+      victory,
+      reachedNight: snap.night,
+      maxNights: MAX_NIGHTS,
+      walkerId: snap.player.walkerId,
+      lampRank: this.currentLampRank,
+      seed: this.currentSeed,
+      isDailyChallenge: this.isDailyChallengeRun,
+      durationSeconds: snap.elapsedSec,
+      totalCasts: snap.cards.castsThisRun,
+      cardsDrawn: this.runCardsDrawn,
+      cardsBurnedOut: this.runCardsBurnedOut,
+      highestSingleScore: this.runHighestSingleScore,
+      totalKills: snap.killsThisRun,
+      wicks: snap.wicks,
+      weapons: snap.player.weapons,
+      manualLevels: this.sim.getManualLevels(),
+      newUnlocks,
+    };
+
+    const ui = new RunResultUI({
+      onPlayAgain: () => {
+        if (
+          !this.isDailyChallengeRun &&
+          !this.isWalkerUnlocked(this.currentWalkerId)
+        ) {
+          this.openWalkerSelect();
+          return;
+        }
+        this.startRunFromSelection({
+          mode: this.isDailyChallengeRun ? 'daily' : 'standard',
+          walkerId: this.currentWalkerId,
+          lampRank: this.currentLampRank,
+          customSeed: this.isDailyChallengeRun ? this.currentSeed : null,
+          ...(this.dailyDateKey
+            ? { dailyChallengeDateUtc: this.dailyDateKey }
+            : {}),
+        });
+      },
+      onReturnToWalkerSelect: () => {
+        this.openWalkerSelect();
+      },
+    });
+    ui.mount(this.uiRoot);
+    ui.update(summary);
+    this.runResultUI = ui;
+    this.syncModalKeyboardCapture();
+  }
+
+  private closeRunResult(): void {
+    if (this.runResultUI) {
+      this.runResultUI.destroy();
+      this.runResultUI = null;
+    }
+    this.syncModalKeyboardCapture();
   }
 
   private commitShopAndStartNextNight(): void {
     if (!this.shopState || !this.shopPlayer) return;
     if (!canLeaveShop(this.shopState)) {
-      this.shopUI?.setToast('请先完成或跳过当前符牌包选择');
+      this.shopUI?.setToast('请先完成或跳过当前符牌包或秘籍卷轴选择');
       return;
     }
 
@@ -1079,7 +1801,17 @@ export class ArenaScene extends Phaser.Scene {
 
         const nextTick = preSnap.tick + 1;
         const input = this.replayPlayer.getInputForTick(nextTick);
+        let preCastHeldFrost = 0;
+        if (input.castIndices && input.castIndices.length > 0) {
+          preCastHeldFrost = this.countHeldFrostCards(
+            preSnap.cards.hand,
+            input.castIndices,
+          );
+        }
         this.sim.step(input);
+        if (input.castIndices && input.castIndices.length > 0) {
+          this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
+        }
         this.drainAndDispatchEvents();
 
         let postSnap = this.sim.getSnapshot();
@@ -1138,7 +1870,12 @@ export class ArenaScene extends Phaser.Scene {
   ): boolean {
     if (recording.totalTicks <= 0) return false;
 
+    this.closeWalkerSelect();
+    this.closeRunResult();
     this.closeNightMarket();
+    this.resetRunTelemetry();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
     this.currentSeed = recording.seed;
     this.shopRng = new SeededRng(`${recording.seed}-shop`);
     this.lockedShopSlots = [];
@@ -1146,7 +1883,26 @@ export class ArenaScene extends Phaser.Scene {
     this.expectedReplayHash = expectedHash;
     this.replayStatus = '';
 
-    this.sim.reset(recording.seed);
+    if (recording.walkerId !== this.currentWalkerId || expectedHash === null) {
+      this.currentWalkerId = recording.walkerId;
+      if (expectedHash === null) {
+        this.currentLampRank = 1;
+        this.isDailyChallengeRun = false;
+        this.dailyDateKey = null;
+      }
+      const walkerDef =
+        WALKERS_BY_ID[recording.walkerId] ?? WALKERS_BY_ID.lantern_bearer;
+      const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+        walkerDef.statModifiers,
+      ]);
+      this.sim = new CombatSim({
+        seed: recording.seed,
+        walkerId: recording.walkerId,
+        startingStats,
+      });
+    } else {
+      this.sim.reset(recording.seed);
+    }
     this.clock.reset();
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -1169,6 +1925,7 @@ export class ArenaScene extends Phaser.Scene {
     const actualHash = this.sim.getStateHash();
     const recording = player.getRecording();
     const snap = this.sim.getSnapshot();
+    const wasExternalReplay = this.expectedReplayHash === null;
 
     if (this.expectedReplayHash !== null) {
       const matched = actualHash === this.expectedReplayHash;
@@ -1191,6 +1948,13 @@ export class ArenaScene extends Phaser.Scene {
 
     this.replayPlayer = null;
     this.expectedReplayHash = null;
+    if (
+      snap.phase === 'defeat' ||
+      snap.phase === 'victory' ||
+      wasExternalReplay
+    ) {
+      this.runMetaFinalized = true;
+    }
 
     const preservedEntries = recording.entries.filter((e) => e.tick <= snap.tick);
     const preservedNextNights = recording.nextNightTicks?.filter(
@@ -1214,14 +1978,24 @@ export class ArenaScene extends Phaser.Scene {
 
   private cancelReplayToLive(resetRun: boolean): void {
     const player = this.replayPlayer;
+    const wasExternalReplay = this.expectedReplayHash === null;
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.arenaRenderer.setReplayMode(false);
 
     if (resetRun) {
       this.replayStatus = '';
+      const lockedForeignWalker =
+        wasExternalReplay && !this.isWalkerUnlocked(this.currentWalkerId);
       this.resetLiveRun();
+      if (lockedForeignWalker && this.uiRoot !== null) {
+        this.openWalkerSelect();
+      }
       return;
+    }
+
+    if (wasExternalReplay) {
+      this.runMetaFinalized = true;
     }
 
     if (player) {
@@ -1245,20 +2019,44 @@ export class ArenaScene extends Phaser.Scene {
 
   private resetLiveRun(): void {
     this.closeNightMarket();
+    this.closeRunResult();
+    this.closeWalkerSelect();
+    this.runMetaFinalized = false;
     this.shopRng = new SeededRng(`${this.currentSeed}-shop`);
     this.lockedShopSlots = [];
-    this.sim.reset(this.currentSeed);
+    this.resetRunTelemetry();
+    if (
+      !this.isDailyChallengeRun &&
+      !this.isWalkerUnlocked(this.currentWalkerId)
+    ) {
+      this.currentWalkerId = 'lantern_bearer';
+      this.currentLampRank = 1;
+      const walkerDef = WALKERS_BY_ID.lantern_bearer;
+      const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+        walkerDef.statModifiers,
+      ]);
+      this.sim = new CombatSim({
+        seed: this.currentSeed,
+        walkerId: this.currentWalkerId,
+        startingStats,
+      });
+    } else {
+      this.sim.reset(this.currentSeed);
+    }
     this.clock.reset();
-    this.recorder.reset(this.currentSeed, 'lantern_bearer');
+    this.recorder.reset(this.currentSeed, this.currentWalkerId);
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.combatOverlay?.scoreAnim.clear();
+    this.combatOverlay?.hud.toggleBuildDrawer(false);
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
+    this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
@@ -1329,28 +2127,88 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.onSimEvents(events);
     this.audio.handleEvents(events);
 
-    if (this.combatOverlay) {
-      for (let i = 0; i < events.length; i++) {
-        const ev = events[i];
-        if (ev.type === 'spell_cast') {
-          const playerPt = this.getPlayerScreenPoint();
-          this.combatOverlay.playScoreBreakdown(ev.breakdown, {
-            anchor: playerPt,
-            floatingAnchor: playerPt,
-            placement: 'above-hand',
-            callbacks: {
-              onStepTick: (_frame, idx) => {
-                this.audio.playScoreStep(idx);
-              },
-              onFinalBurst: (breakdown) => {
-                this.audio.playScoreBurst(
-                  breakdown.finalScore,
-                  breakdown.fusionType !== null,
-                );
-              },
-            },
-          });
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      switch (ev.type) {
+        case 'card_drawn':
+          this.runCardsDrawn += 1;
+          break;
+        case 'card_burned_out':
+          this.runCardsBurnedOut += 1;
+          break;
+        case 'damage_dealt':
+          if (ev.crit) this.runCritsTriggered += 1;
+          break;
+        case 'enemy_killed':
+          if (
+            ev.kind === 'paper_judge' &&
+            !this.runBossDefeatedNights.includes(snap.night)
+          ) {
+            this.runBossDefeatedNights.push(snap.night);
+          }
+          break;
+        case 'night_cleared': {
+          const distinctSects = new Set<string>();
+          for (let wi = 0; wi < snap.wicks.length; wi++) {
+            const w = snap.wicks[wi];
+            distinctSects.add(w.sect);
+            const sec = w.secondarySect ?? WICKS_BY_ID[w.id]?.secondarySect;
+            if (sec) {
+              distinctSects.add(sec);
+            }
+          }
+          if (distinctSects.size > this.runMaxDistinctSectsOnNightWin) {
+            this.runMaxDistinctSectsOnNightWin = distinctSects.size;
+          }
+          break;
         }
+        case 'spell_cast': {
+          const b = ev.breakdown;
+          if (b.finalScore > this.runHighestSingleScore) {
+            this.runHighestSingleScore = b.finalScore;
+          }
+          if (b.primaryElement === 'ember') {
+            this.runEmberPrimaryCasts += 1;
+          }
+          if (b.fusionType !== null) {
+            this.runFusionsTriggered += 1;
+          }
+          if (b.handType === 'straight' || b.handType === 'straight_flush') {
+            this.runStraightCasts += 1;
+          }
+          const chains = this.sim.getRecentThunderChains();
+          if (chains > this.runMaxThunderChain) {
+            this.runMaxThunderChain = chains;
+          }
+          for (let ei = 0; ei < snap.enemies.length; ei++) {
+            const e = snap.enemies[ei];
+            if (e.hp > 0 && e.frozenTimer > 0) {
+              this.runFrozenEnemyIds.add(e.id);
+            }
+          }
+          if (this.combatOverlay) {
+            const playerPt = this.getPlayerScreenPoint();
+            this.combatOverlay.playScoreBreakdown(b, {
+              anchor: playerPt,
+              floatingAnchor: playerPt,
+              placement: 'above-hand',
+              callbacks: {
+                onStepTick: (_frame, idx) => {
+                  this.audio.playScoreStep(idx);
+                },
+                onFinalBurst: (breakdown) => {
+                  this.audio.playScoreBurst(
+                    breakdown.finalScore,
+                    breakdown.fusionType !== null,
+                  );
+                },
+              },
+            });
+          }
+          break;
+        }
+        default:
+          break;
       }
     }
   }
@@ -1359,6 +2217,7 @@ export class ArenaScene extends Phaser.Scene {
     snap: ReturnType<CombatSim['getSnapshot']>,
     dt: number,
   ): void {
+    if (!this.debugOverlay.isVisible()) return;
     this.debugOverlay.update(dt, () => ({
       fps: Math.round(this.game.loop.actualFps),
       tick: snap.tick,
@@ -1408,6 +2267,8 @@ export class ArenaScene extends Phaser.Scene {
         activeSpellCount: snap.spellEffects.length,
         wickCount: snap.wicks.length,
         shopOpen: this.shopUI !== null,
+        walkerSelectOpen: this.walkerSelectUI !== null,
+        runResultOpen: this.runResultUI !== null,
         handThreatOccluded: this.handThreatOccluded,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
@@ -1437,9 +2298,30 @@ export class ArenaScene extends Phaser.Scene {
 
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.cleanup, this);
-    this.input.keyboard?.off('keydown', this.handleKeyDown);
+    const kb = this.input.keyboard;
+    if (kb) {
+      kb.off('keydown', this.handleKeyDown);
+      const KeyCodes = Phaser.Input.Keyboard.KeyCodes;
+      kb.removeCapture([
+        KeyCodes.SPACE,
+        KeyCodes.UP,
+        KeyCodes.DOWN,
+        KeyCodes.LEFT,
+        KeyCodes.RIGHT,
+        KeyCodes.F3,
+        KeyCodes.F9,
+      ]);
+      if (this.moveKeys) {
+        const keys = Object.values(this.moveKeys) as Phaser.Input.Keyboard.Key[];
+        for (let i = 0; i < keys.length; i++) {
+          kb.removeKey(keys[i], true);
+        }
+      }
+      kb.enableGlobalCapture();
+    }
     this.input.off('pointerdown', this.handlePointerDown);
     this.moveKeys = null;
+    this.runFrozenEnemyIds.clear();
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this.handleWindowPointerDown);
@@ -1448,6 +2330,8 @@ export class ArenaScene extends Phaser.Scene {
       delete win.__INKWICK_REPLAY__;
     }
 
+    this.closeWalkerSelect();
+    this.closeRunResult();
     this.closeNightMarket();
     this.resetHandDockOcclusion();
     this.combatOverlay?.destroy();

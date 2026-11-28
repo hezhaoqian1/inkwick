@@ -15,8 +15,10 @@ import {
   canLeaveShop,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   rerollShop,
   skipCardPack,
+  skipManualPack,
   type ShopConfig,
   type ShopPlayerSnapshot,
   type ShopShelfItem,
@@ -1011,6 +1013,46 @@ const FREQUENT_MANUALS: ReadonlySet<HandType> = new Set<HandType>([
   'flush',
 ]);
 
+const PATIENT_MANUAL_PRIORITY: Readonly<Record<HandType, number>> = {
+  high_card: 18,
+  pair: 92,
+  two_pair: 90,
+  three_of_a_kind: 82,
+  straight: 86,
+  flush: 88,
+  full_house: 76,
+  four_of_a_kind: 64,
+  straight_flush: 70,
+  five_of_a_kind: 45,
+};
+
+const IMPATIENT_MANUAL_PRIORITY: Readonly<Record<HandType, number>> = {
+  high_card: 100,
+  pair: 85,
+  two_pair: 58,
+  three_of_a_kind: 50,
+  straight: 46,
+  flush: 54,
+  full_house: 40,
+  four_of_a_kind: 32,
+  straight_flush: 36,
+  five_of_a_kind: 20,
+};
+
+function scoreManualChoiceForBot(
+  handType: HandType,
+  player: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+): number {
+  const base =
+    policyName === 'impatient'
+      ? IMPATIENT_MANUAL_PRIORITY[handType]
+      : PATIENT_MANUAL_PRIORITY[handType];
+  const curLevel = player.manualLevels[handType] ?? 1;
+  const levelSynergy = Math.min(20, Math.max(0, curLevel - 1) * 4);
+  return base + levelSynergy;
+}
+
 function scoreShelfItemForBot(
   item: ShopShelfItem,
   player: ShopPlayerSnapshot,
@@ -1060,7 +1102,8 @@ function scoreShelfItemForBot(
       return base + diversityBonus + tierBonus;
     }
     case 'manual': {
-      const base = FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
+      const isScrollPack = (item.offerCount ?? 1) > 1;
+      const base = isScrollPack || FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
       return policyName === 'cautious' ? base + 8 : base;
     }
     case 'item': {
@@ -1150,9 +1193,33 @@ export function runGreedyNightShop(
         case 'item':
           itemsBought += 1;
           break;
-        case 'manual':
+        case 'manual': {
           manualsBought += 1;
+          // Unpack 3-choice manual scroll pack immediately so subsequent shop actions never lock
+          while (state.pendingManualPack !== null) {
+            const choices = state.pendingManualPack.choices;
+            let bestChoiceIdx = 0;
+            let bestChoiceScore = -Infinity;
+            for (let c = 0; c < choices.length; c++) {
+              const score = scoreManualChoiceForBot(choices[c], player, policyName);
+              if (score > bestChoiceScore) {
+                bestChoiceScore = score;
+                bestChoiceIdx = c;
+              }
+            }
+            const pickRes = pickManualFromPack(state, player, bestChoiceIdx);
+            if (pickRes.ok) {
+              state = pickRes.state;
+              player = pickRes.player;
+            } else {
+              const skipRes = skipManualPack(state, player);
+              state = skipRes.state;
+              player = skipRes.player;
+              break;
+            }
+          }
           break;
+        }
         case 'card_pack': {
           // Pick highest-value card (wax seal bonus + rank) or skip if weak
           while (state.pendingCardPack !== null) {
@@ -1207,11 +1274,24 @@ export function runGreedyNightShop(
     break;
   }
 
-  // Guarantee shop is in a valid leavable state
-  if (!canLeaveShop(state)) {
+  // Guarantee shop is in a valid leavable state (clear any pending card/manual packs)
+  if (state.pendingCardPack !== null) {
     const skipRes = skipCardPack(state, player);
     state = skipRes.state;
     player = skipRes.player;
+  }
+  if (state.pendingManualPack !== null) {
+    const skipRes = skipManualPack(state, player);
+    state = skipRes.state;
+    player = skipRes.player;
+  }
+  if (!canLeaveShop(state)) {
+    const skipCard = skipCardPack(state, player);
+    state = skipCard.state;
+    player = skipCard.player;
+    const skipManual = skipManualPack(state, player);
+    state = skipManual.state;
+    player = skipManual.player;
   }
 
   return {
