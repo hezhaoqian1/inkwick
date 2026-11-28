@@ -15,7 +15,11 @@ import {
   type SimEvent,
   type WickState,
 } from '../src/sim/contracts';
-import { CardEngine, createInitialDeck } from '../src/sim/cards';
+import {
+  CardEngine,
+  createInitialDeck,
+  MAX_COMBAT_EVENT_CASCADE_DEPTH,
+} from '../src/sim/cards';
 import type { WickDefinition } from '../src/sim/cards/types';
 import { SeededRng } from '../src/sim/core';
 import {
@@ -1575,5 +1579,362 @@ describe('Audit Regression 7: SpatialHash large-item bucket determinism & correc
     hashA.clear();
     expect(hashA.queryCircle(300, 300, 1000, [], true)).toHaveLength(0);
     expect((hashA as unknown as { largeItems: SpatialItem[] }).largeItems).toHaveLength(0);
+  });
+});
+
+// =========================================================================
+// 8. CardEngine <-> CombatSim Contract Alignment: Unified Cascade Depth & Lossless tick()
+// =========================================================================
+
+describe('Audit Regression 8: Unified cascade depth & lossless CardEngine.tick() alignment', () => {
+  it('aligns forwardCombatEventToCards depth ceiling with cardEngine.getMaxCascadeDepth() (including 0, 1, 2, 3, and clamped/NaN values)', () => {
+    const runMockCascade = (reportedDepth: number | undefined): number => {
+      let calls = 0;
+      let tickFired = false;
+      const mockEngine: CardEnginePort = {
+        getHand: () => [],
+        getDrawPileCount: () => 20,
+        getDiscardPileCount: () => 0,
+        getCastCooldownRemaining: () => 0,
+        getDrawProgress: () => 0,
+        tick: () => {
+          if (tickFired) return {};
+          tickFired = true;
+          return { burnedOut: makeCard('burn_root', 'ember', 1) };
+        },
+        drawCards: () => ({ drawn: [], burnedOut: [] }),
+        cast: () => null,
+        ...(reportedDepth !== undefined
+          ? { getMaxCascadeDepth: () => reportedDepth }
+          : {}),
+        onCombatEvent: () => {
+          calls += 1;
+          return {
+            drawn: [],
+            burnedOut: [makeCard(`burn_c${calls}`, 'ember', (calls % 10) + 1)],
+            returnedCardIds: [],
+            wickTriggers: [],
+          };
+        },
+      };
+
+      const sim = new CombatSim({
+        seed: `cascade-depth-${String(reportedDepth)}`,
+        startingWeapons: [],
+        cardEngine: mockEngine,
+      });
+      sim.events.drain();
+      sim.step(IDLE);
+      return calls;
+    };
+
+    // depth = 0 root event always runs; re-forwarding allows up to clamped maxCascadeDepth hops (total 1 + clampedDepth)
+    expect(runMockCascade(0)).toBe(1);
+    expect(runMockCascade(-5)).toBe(1);
+    expect(runMockCascade(1)).toBe(2);
+    expect(runMockCascade(1.9)).toBe(2);
+    expect(runMockCascade(2)).toBe(3);
+    expect(runMockCascade(3)).toBe(4);
+    // Out-of-range / non-finite values clamp safely to MAX_COMBAT_EVENT_CASCADE_DEPTH (3 -> 1 root + 3 hops = 4)
+    expect(runMockCascade(999)).toBe(MAX_COMBAT_EVENT_CASCADE_DEPTH + 1);
+    expect(runMockCascade(Number.POSITIVE_INFINITY)).toBe(
+      MAX_COMBAT_EVENT_CASCADE_DEPTH + 1,
+    );
+    expect(runMockCascade(Number.NEGATIVE_INFINITY)).toBe(
+      MAX_COMBAT_EVENT_CASCADE_DEPTH + 1,
+    );
+    expect(runMockCascade(Number.NaN)).toBe(MAX_COMBAT_EVENT_CASCADE_DEPTH + 1);
+    expect(runMockCascade(undefined)).toBe(MAX_COMBAT_EVENT_CASCADE_DEPTH + 1);
+
+    // player_dashed root event on stateless mock also maps 0/1/2/3 -> 1/2/3/4 (1 root dash + N burn re-forwards)
+    const runMockDash = (reportedDepth: number): string[] => {
+      const seen: string[] = [];
+      const mockEngine: CardEnginePort = {
+        getHand: () => [],
+        getDrawPileCount: () => 20,
+        getDiscardPileCount: () => 0,
+        getCastCooldownRemaining: () => 0,
+        getDrawProgress: () => 0,
+        tick: () => ({}),
+        drawCards: () => ({ drawn: [], burnedOut: [] }),
+        cast: () => null,
+        getMaxCascadeDepth: () => reportedDepth,
+        onCombatEvent: (ev) => {
+          seen.push(ev.type);
+          return {
+            drawn: [],
+            burnedOut: [makeCard(`dash_b${seen.length}`, 'ember', 1)],
+            returnedCardIds: [],
+            wickTriggers: [],
+          };
+        },
+      };
+      const sim = new CombatSim({
+        seed: `cascade-dash-${reportedDepth}`,
+        startingWeapons: [],
+        cardEngine: mockEngine,
+      });
+      sim.events.drain();
+      sim.step({ moveX: 1, moveY: 0, dash: true });
+      return seen;
+    };
+    expect(runMockDash(0)).toEqual(['player_dashed']);
+    expect(runMockDash(1)).toEqual(['player_dashed', 'card_burned_out']);
+    expect(runMockDash(2)).toEqual([
+      'player_dashed',
+      'card_burned_out',
+      'card_burned_out',
+    ]);
+    expect(runMockDash(3)).toEqual([
+      'player_dashed',
+      'card_burned_out',
+      'card_burned_out',
+      'card_burned_out',
+    ]);
+  });
+
+  it('respects real CardEngine maxCascadeDepth (0/1/2/3) end-to-end inside CombatSim and never leaks dedup counts on maxCascadeDepth=1 multi-burn', () => {
+    const burnCascadeWick: WickDefinition = {
+      id: 'wick_test_burn_draw',
+      name: '余烬续签',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'add_mult',
+      price: 20,
+      shortEffect: '燃尽补摸 1 张',
+      description: '测试用：燃尽时补摸 1 张牌',
+      flavor: '',
+      scoringRules: [],
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 1 } }],
+    };
+
+    const runRealCascade = (maxCascadeDepth: number) => {
+      const deck: Card[] = Array.from({ length: 24 }, (_, idx) =>
+        makeCard(`c_${idx}`, 'ember', (idx % 10) + 1),
+      );
+      const engine = new CardEngine({
+        deck,
+        rng: new SeededRng(`real-cascade-${maxCascadeDepth}`),
+        config: { maxHandSize: 4, drawInterval: 99, castCooldown: 1 },
+        openingDrawCount: 4,
+        maxCascadeDepth,
+        wickCatalog: {
+          ...WICKS_BY_ID,
+          [burnCascadeWick.id]: burnCascadeWick,
+        },
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+      });
+      const wicks: WickState[] = [
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: burnCascadeWick.id, sect: 'ember', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      ];
+      engine.setEquippedWicks(wicks);
+
+      const sim = new CombatSim({
+        seed: `sim-real-cascade-${maxCascadeDepth}`,
+        openingDrawCount: 4,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, handLimit: 4 },
+        startingWicks: wicks,
+        cardEngine: engine,
+      });
+      sim.events.drain();
+
+      sim.step({ moveX: 1, moveY: 0, dash: true });
+      const evs = sim.events.drain();
+      const burned = evs.filter((e) => e.type === 'card_burned_out');
+      const drawn = evs.filter((e) => e.type === 'card_drawn');
+      const lotusStacks =
+        sim.getWicks().find((w) => w.id === 'wick_crimson_lotus')?.stacks ?? 0;
+      return {
+        burnedCount: burned.length,
+        drawnCount: drawn.length,
+        lotusStacks,
+      };
+    };
+
+    // maxCascadeDepth=0: only dash's initial 1 draw + 1 burn; zero on_burn draw cascades; crimson_lotus still gets +1!
+    const r0 = runRealCascade(0);
+    expect(r0.drawnCount).toBe(1);
+    expect(r0.burnedCount).toBe(1);
+    expect(r0.lotusStacks).toBe(1);
+
+    // maxCascadeDepth=1: dash (1) + 1 cascade wave (1) = 2 draws & 2 burns
+    const r1 = runRealCascade(1);
+    expect(r1.drawnCount).toBe(2);
+    expect(r1.burnedCount).toBe(2);
+    expect(r1.lotusStacks).toBe(2);
+
+    // maxCascadeDepth=2: dash (1) + 2 cascade waves (2) = 3 draws & 3 burns
+    const r2 = runRealCascade(2);
+    expect(r2.drawnCount).toBe(3);
+    expect(r2.burnedCount).toBe(3);
+    expect(r2.lotusStacks).toBe(3);
+
+    // maxCascadeDepth=3: dash (1) + 3 cascade waves (3) = 4 draws & 4 burns
+    const r3 = runRealCascade(3);
+    expect(r3.drawnCount).toBe(4);
+    expect(r3.burnedCount).toBe(4);
+    expect(r3.lotusStacks).toBe(4);
+
+    // Regression against `depth >= maxDepth` off-by-1 bug:
+    // Under maxCascadeDepth=1, shrinking handLimit 4 -> 1 in a 5-card deck triggers 4 FIFO burns in 1 tick;
+    // depth=1 MUST re-forward to drain CardEngine.internalBurnedCardCounts so zero real burns are swallowed!
+    const smallDeck: Card[] = Array.from({ length: 5 }, (_, idx) =>
+      makeCard(`k_${idx}`, 'ember', (idx % 10) + 1),
+    );
+    const shrinkEngine = new CardEngine({
+      deck: smallDeck,
+      rng: new SeededRng('shrink-depth1-nodrop'),
+      config: { maxHandSize: 4, drawInterval: 0.01, castCooldown: 1 },
+      openingDrawCount: 4,
+      maxCascadeDepth: 1,
+      wickCatalog: {
+        ...WICKS_BY_ID,
+        [burnCascadeWick.id]: burnCascadeWick,
+      },
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const shrinkWicks: WickState[] = [
+      { id: burnCascadeWick.id, sect: 'ember', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+    ];
+    shrinkEngine.setEquippedWicks(shrinkWicks);
+    const shrinkSim = new CombatSim({
+      seed: 'shrink-depth1-sim',
+      openingDrawCount: 4,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, handLimit: 4 },
+      startingWicks: shrinkWicks,
+      cardEngine: shrinkEngine,
+    });
+    shrinkSim.events.drain();
+    (shrinkSim as unknown as { player: { stats: { handLimit: number } } }).player.stats.handLimit = 1;
+    shrinkSim.step(IDLE);
+    const shrinkBurned = shrinkSim.events
+      .drain()
+      .filter((e) => e.type === 'card_burned_out');
+    const shrinkLotus =
+      shrinkSim.getWicks().find((w) => w.id === 'wick_crimson_lotus')?.stacks ?? 0;
+    expect(shrinkBurned.length).toBeGreaterThanOrEqual(8);
+    expect(shrinkLotus).toBe(shrinkBurned.length);
+  });
+
+  it('consumes lossless CardEngine.tick() burnedOutCards & drawnCards in order and preserves legacy singular fallback', () => {
+    // 1) Real CardEngine multi-burn when handLimit shrinks mid-night (7 -> 4 = 4 FIFO burns + 1 draw in 1 tick)
+    const deck: Card[] = Array.from({ length: 20 }, (_, idx) =>
+      makeCard(`shrink_${idx}`, 'ember', (idx % 10) + 1),
+    );
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng('lossless-tick-shrink'),
+      config: { maxHandSize: 7, drawInterval: 0.01, castCooldown: 1 },
+      openingDrawCount: 7,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const wicks: WickState[] = [{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 }];
+    engine.setEquippedWicks(wicks);
+
+    const sim = new CombatSim({
+      seed: 'lossless-tick-sim',
+      openingDrawCount: 7,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, handLimit: 7 },
+      startingWicks: wicks,
+      cardEngine: engine,
+    });
+    const initialHandIds = engine.getHand().map((c) => c.id);
+    expect(initialHandIds).toHaveLength(7);
+    sim.events.drain();
+
+    // Simulate mid-night hand limit reduction from 7 to 4 before next tick draw (draws 1 -> 8 cards -> burns 4 oldest FIFO!)
+    (sim as unknown as { player: { stats: { handLimit: number } } }).player.stats.handLimit = 4;
+    sim.step(IDLE);
+    const evs = sim.events.drain();
+
+    const burnedEvents = evs.filter(
+      (e): e is Extract<SimEvent, { type: 'card_burned_out' }> =>
+        e.type === 'card_burned_out',
+    );
+    const drawnEvents = evs.filter(
+      (e): e is Extract<SimEvent, { type: 'card_drawn' }> =>
+        e.type === 'card_drawn',
+    );
+    expect(burnedEvents.map((e) => e.card.id)).toEqual(initialHandIds.slice(0, 4));
+    expect(drawnEvents).toHaveLength(1);
+    // All 4 FIFO burns forwarded to wick_crimson_lotus (+4 stacks, zero dropped burns!)
+    expect(sim.getWicks()[0]?.stacks).toBe(4);
+
+    // 2) Mock returning lossless drawnCards + burnedOutCards AND legacy singular-only fallback
+    let mode: 'array' | 'legacy' = 'array';
+    const d1 = makeCard('d_1', 'frost', 2);
+    const d2 = makeCard('d_2', 'frost', 3);
+    const b1 = makeCard('b_1', 'shadow', 4);
+    const b2 = makeCard('b_2', 'shadow', 5);
+    const legD = makeCard('leg_d', 'thunder', 6);
+    const legB = makeCard('leg_b', 'thunder', 7);
+    const forwardedBurns: string[] = [];
+
+    const dualMock: CardEnginePort = {
+      getHand: () => [d1, d2],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () =>
+        mode === 'array'
+          ? { drawn: d2, burnedOut: b2, drawnCards: [d1, d2], burnedOutCards: [b1, b2] }
+          : { drawn: legD, burnedOut: legB },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => null,
+      onCombatEvent: (ev) => {
+        if (ev.type === 'card_burned_out') forwardedBurns.push(ev.card.id);
+        return { drawn: [], burnedOut: [], returnedCardIds: [], wickTriggers: [] };
+      },
+    };
+
+    const simMock = new CombatSim({
+      seed: 'lossless-tick-mock',
+      startingWeapons: [],
+      cardEngine: dualMock,
+    });
+    simMock.events.drain();
+
+    // Array mode: emits & forwards ALL 2 burns + 2 draws in order
+    simMock.step(IDLE);
+    const arrEvs = simMock.events.drain();
+    expect(
+      arrEvs
+        .filter((e): e is Extract<SimEvent, { type: 'card_burned_out' }> => e.type === 'card_burned_out')
+        .map((e) => e.card.id),
+    ).toEqual(['b_1', 'b_2']);
+    expect(
+      arrEvs
+        .filter((e): e is Extract<SimEvent, { type: 'card_drawn' }> => e.type === 'card_drawn')
+        .map((e) => e.card.id),
+    ).toEqual(['d_1', 'd_2']);
+    expect(forwardedBurns).toEqual(['b_1', 'b_2']);
+
+    // Legacy singular fallback mode: still emits & forwards singular burn + draw
+    mode = 'legacy';
+    forwardedBurns.length = 0;
+    simMock.step(IDLE);
+    const legEvs = simMock.events.drain();
+    expect(
+      legEvs
+        .filter((e): e is Extract<SimEvent, { type: 'card_burned_out' }> => e.type === 'card_burned_out')
+        .map((e) => e.card.id),
+    ).toEqual(['leg_b']);
+    expect(
+      legEvs
+        .filter((e): e is Extract<SimEvent, { type: 'card_drawn' }> => e.type === 'card_drawn')
+        .map((e) => e.card.id),
+    ).toEqual(['leg_d']);
+    expect(forwardedBurns).toEqual(['leg_b']);
   });
 });

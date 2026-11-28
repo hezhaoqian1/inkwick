@@ -346,6 +346,10 @@ export interface CardCombatEventResult {
   updatedWickStacks?: readonly WickState[];
   /** Optional ink drop delta produced by combat event hooks (e.g. celadon shatter +25 ink) */
   readonly inkDelta?: number;
+  /** Optional maximum cascade depth reached during this event (0 = no cascade) */
+  readonly cascadeDepthReached?: number;
+  /** Optional flag indicating whether a cascade was truncated by depth, per-card cycle lock, per-tick, or per-event card caps */
+  readonly cascadeTruncated?: boolean;
 }
 
 export interface CardEnginePort {
@@ -360,6 +364,10 @@ export interface CardEnginePort {
   tick(dt: number, drawSpeed: number, handLimit: number, rng: Rng): {
     drawn?: Card;
     burnedOut?: Card;
+    /** Lossless ordered list of all cards drawn in this tick (omitted on 0-draw ticks) */
+    readonly drawnCards?: readonly Card[];
+    /** Lossless FIFO-ordered list of all cards burned out in this tick (omitted on 0-burn ticks) */
+    readonly burnedOutCards?: readonly Card[];
   };
   drawCards(count: number, handLimit: number, rng: Rng): {
     drawn: Card[];
@@ -375,6 +383,11 @@ export interface CardEnginePort {
    * walker start-of-night draws (e.g. 寒江客 +2 frost cards, 无面伶 shadow draw weighting).
    */
   startNight?(night: number, walkerId: WalkerId, rng: Rng): { drawn: Card[] };
+  /**
+   * Optional authoritative cascade depth ceiling (e.g. CardEngine maxCascadeDepth in [0, 3])
+   * so CombatSim and CardEngine share a single bounded cascade depth contract.
+   */
+  getMaxCascadeDepth?(): number;
   /**
    * Process combat events (player_dashed, enemy_killed, damage_dealt crit, etc.) inside
    * the card/wick engine so wicks like 夜行/拾遗/影随 stay encapsulated.

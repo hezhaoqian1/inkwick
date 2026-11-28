@@ -13,6 +13,7 @@ import {
   DEFAULT_DRAW_INTERVAL,
   DEFAULT_OPENING_DRAW_COUNT,
   evaluateHand,
+  MAX_COMBAT_EVENT_CASCADE_DEPTH,
 } from '../cards';
 import {
   FIXED_DT,
@@ -646,8 +647,24 @@ export class CombatSim {
     }
   }
 
+  private resolveMaxCascadeDepth(): number {
+    const raw = this.cardEngine.getMaxCascadeDepth?.();
+    if (raw === undefined || !Number.isFinite(raw)) {
+      return MAX_COMBAT_EVENT_CASCADE_DEPTH;
+    }
+    return Math.max(
+      0,
+      Math.min(MAX_COMBAT_EVENT_CASCADE_DEPTH, Math.floor(raw)),
+    );
+  }
+
   private forwardCombatEventToCards(event: SimEvent, depth = 0): void {
-    if (!this.cardEngine.onCombatEvent || depth > 2) return;
+    if (
+      !this.cardEngine.onCombatEvent ||
+      (depth > 0 && depth > this.resolveMaxCascadeDepth())
+    ) {
+      return;
+    }
     const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
     const res = this.cardEngine.onCombatEvent(event, handLimit, this.rng);
     if (
@@ -1545,10 +1562,25 @@ export class CombatSim {
       handLimit,
       this.rng,
     );
-    if (res.burnedOut || res.drawn) {
-      this.deckCacheDirty = true;
+    const burnedCards = res.burnedOutCards;
+    const drawnCards = res.drawnCards;
+    const hasBurnedArray = burnedCards !== undefined && burnedCards.length > 0;
+    const hasDrawnArray = drawnCards !== undefined && drawnCards.length > 0;
+    if (!hasBurnedArray && !res.burnedOut && !hasDrawnArray && !res.drawn) {
+      return;
     }
-    if (res.burnedOut) {
+    this.deckCacheDirty = true;
+    if (hasBurnedArray) {
+      for (let i = 0; i < burnedCards.length; i++) {
+        const burnEv: SimEvent = {
+          type: 'card_burned_out',
+          tick: this.tick,
+          card: burnedCards[i],
+        };
+        this.events.emit(burnEv);
+        this.forwardCombatEventToCards(burnEv, 0);
+      }
+    } else if (res.burnedOut) {
       const burnEv: SimEvent = {
         type: 'card_burned_out',
         tick: this.tick,
@@ -1557,7 +1589,17 @@ export class CombatSim {
       this.events.emit(burnEv);
       this.forwardCombatEventToCards(burnEv, 0);
     }
-    if (res.drawn) {
+    if (hasDrawnArray) {
+      const handSize = this.cardEngine.getHand().length;
+      for (let i = 0; i < drawnCards.length; i++) {
+        this.events.emit({
+          type: 'card_drawn',
+          tick: this.tick,
+          card: drawnCards[i],
+          handSize,
+        });
+      }
+    } else if (res.drawn) {
       this.events.emit({
         type: 'card_drawn',
         tick: this.tick,
