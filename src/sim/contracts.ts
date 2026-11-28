@@ -66,8 +66,8 @@ export type HandType =
   | 'pair'
   | 'two_pair'
   | 'three_of_a_kind'
-  | 'straight'
   | 'flush'
+  | 'straight'
   | 'full_house'
   | 'four_of_a_kind'
   | 'straight_flush'
@@ -78,8 +78,8 @@ export const HAND_TYPES_ASCENDING: readonly HandType[] = [
   'pair',
   'two_pair',
   'three_of_a_kind',
-  'straight',
   'flush',
+  'straight',
   'full_house',
   'four_of_a_kind',
   'straight_flush',
