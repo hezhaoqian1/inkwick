@@ -42,7 +42,9 @@ export class SpatialHash<T extends SpatialItem> {
       }
       active.length = 0;
     }
-    this.largeItems.length = 0;
+    if (this.largeItems.length > 0) {
+      this.largeItems.length = 0;
+    }
     this.maxItemRadius = 0;
   }
 
@@ -86,14 +88,15 @@ export class SpatialHash<T extends SpatialItem> {
     includeItemRadius = true,
   ): T[] {
     out.length = 0;
-    if (!includeItemRadius && radius < 0) {
+    const hasBuckets = this.activeBuckets.length > 0;
+    const large = this.largeItems;
+    if ((!hasBuckets && large.length === 0) || (!includeItemRadius && radius < 0)) {
       return out;
     }
-    const fixedRSq = radius * radius;
-    const pad = includeItemRadius ? this.maxItemRadius : 0;
-    const searchR = radius + pad;
+    const fixedRSq = includeItemRadius ? 0 : radius * radius;
+    const searchR = includeItemRadius ? radius + this.maxItemRadius : radius;
 
-    if (this.activeBuckets.length > 0 && searchR >= 0) {
+    if (hasBuckets && searchR >= 0) {
       const minCx = Math.floor((x - searchR) * this.invCellSize);
       const maxCx = Math.floor((x + searchR) * this.invCellSize);
       const minCy = Math.floor((y - searchR) * this.invCellSize);
@@ -129,16 +132,26 @@ export class SpatialHash<T extends SpatialItem> {
       }
     }
 
-    const large = this.largeItems;
     if (large.length > 0) {
-      for (let i = 0; i < large.length; i++) {
-        const item = large[i];
-        const r = includeItemRadius ? radius + item.radius : radius;
-        if (r < 0) continue;
-        const dx = item.x - x;
-        const dy = item.y - y;
-        if (dx * dx + dy * dy <= r * r) {
-          out.push(item);
+      if (includeItemRadius) {
+        for (let i = 0; i < large.length; i++) {
+          const item = large[i];
+          const r = radius + item.radius;
+          if (r < 0) continue;
+          const dx = item.x - x;
+          const dy = item.y - y;
+          if (dx * dx + dy * dy <= r * r) {
+            out.push(item);
+          }
+        }
+      } else {
+        for (let i = 0; i < large.length; i++) {
+          const item = large[i];
+          const dx = item.x - x;
+          const dy = item.y - y;
+          if (dx * dx + dy * dy <= fixedRSq) {
+            out.push(item);
+          }
         }
       }
     }
@@ -157,17 +170,18 @@ export class SpatialHash<T extends SpatialItem> {
     includeItemRadius = true,
     predicate?: (item: T) => boolean,
   ): T | null {
-    if (!includeItemRadius && maxRadius < 0) {
+    const hasBuckets = this.activeBuckets.length > 0;
+    const large = this.largeItems;
+    if ((!hasBuckets && large.length === 0) || (!includeItemRadius && maxRadius < 0)) {
       return null;
     }
-    const fixedLimitSq = maxRadius * maxRadius;
-    const pad = includeItemRadius ? this.maxItemRadius : 0;
-    const searchR = maxRadius + pad;
+    const fixedLimitSq = includeItemRadius ? 0 : maxRadius * maxRadius;
+    const searchR = includeItemRadius ? maxRadius + this.maxItemRadius : maxRadius;
 
     let best: T | null = null;
     let bestDistSq = Infinity;
 
-    if (this.activeBuckets.length > 0 && searchR >= 0) {
+    if (hasBuckets && searchR >= 0) {
       const minCx = Math.floor((x - searchR) * this.invCellSize);
       const maxCx = Math.floor((x + searchR) * this.invCellSize);
       const minCy = Math.floor((y - searchR) * this.invCellSize);
@@ -178,56 +192,83 @@ export class SpatialHash<T extends SpatialItem> {
           const bucket = this.cells.get(this.packKey(cx, cy));
           if (!bucket || bucket.length === 0) continue;
 
-          for (let i = 0; i < bucket.length; i++) {
-            const item = bucket[i];
-            if (predicate && !predicate(item)) continue;
-
-            let limitSq = fixedLimitSq;
-            if (includeItemRadius) {
+          if (includeItemRadius) {
+            for (let i = 0; i < bucket.length; i++) {
+              const item = bucket[i];
+              if (predicate && !predicate(item)) continue;
               const limit = maxRadius + item.radius;
               if (limit < 0) continue;
-              limitSq = limit * limit;
-            }
-            const dx = item.x - x;
-            const dy = item.y - y;
-            const distSq = dx * dx + dy * dy;
-            if (distSq > limitSq) continue;
+              const dx = item.x - x;
+              const dy = item.y - y;
+              const distSq = dx * dx + dy * dy;
+              if (distSq > limit * limit) continue;
 
-            if (
-              distSq < bestDistSq ||
-              (distSq === bestDistSq && best !== null && item.id < best.id)
-            ) {
-              bestDistSq = distSq;
-              best = item;
+              if (
+                distSq < bestDistSq ||
+                (distSq === bestDistSq && best !== null && item.id < best.id)
+              ) {
+                bestDistSq = distSq;
+                best = item;
+              }
+            }
+          } else {
+            for (let i = 0; i < bucket.length; i++) {
+              const item = bucket[i];
+              if (predicate && !predicate(item)) continue;
+              const dx = item.x - x;
+              const dy = item.y - y;
+              const distSq = dx * dx + dy * dy;
+              if (distSq > fixedLimitSq) continue;
+
+              if (
+                distSq < bestDistSq ||
+                (distSq === bestDistSq && best !== null && item.id < best.id)
+              ) {
+                bestDistSq = distSq;
+                best = item;
+              }
             }
           }
         }
       }
     }
 
-    const large = this.largeItems;
     if (large.length > 0) {
-      for (let i = 0; i < large.length; i++) {
-        const item = large[i];
-        if (predicate && !predicate(item)) continue;
-
-        let limitSq = fixedLimitSq;
-        if (includeItemRadius) {
+      if (includeItemRadius) {
+        for (let i = 0; i < large.length; i++) {
+          const item = large[i];
+          if (predicate && !predicate(item)) continue;
           const limit = maxRadius + item.radius;
           if (limit < 0) continue;
-          limitSq = limit * limit;
-        }
-        const dx = item.x - x;
-        const dy = item.y - y;
-        const distSq = dx * dx + dy * dy;
-        if (distSq > limitSq) continue;
+          const dx = item.x - x;
+          const dy = item.y - y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq > limit * limit) continue;
 
-        if (
-          distSq < bestDistSq ||
-          (distSq === bestDistSq && best !== null && item.id < best.id)
-        ) {
-          bestDistSq = distSq;
-          best = item;
+          if (
+            distSq < bestDistSq ||
+            (distSq === bestDistSq && best !== null && item.id < best.id)
+          ) {
+            bestDistSq = distSq;
+            best = item;
+          }
+        }
+      } else {
+        for (let i = 0; i < large.length; i++) {
+          const item = large[i];
+          if (predicate && !predicate(item)) continue;
+          const dx = item.x - x;
+          const dy = item.y - y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq > fixedLimitSq) continue;
+
+          if (
+            distSq < bestDistSq ||
+            (distSq === bestDistSq && best !== null && item.id < best.id)
+          ) {
+            bestDistSq = distSq;
+            best = item;
+          }
         }
       }
     }

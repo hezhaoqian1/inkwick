@@ -2097,8 +2097,9 @@ export class ArenaRenderer {
       this.afterimageCooldown = 0;
       if (player.vx * player.vx + player.vy * player.vy > 100) {
         this.walkPhase += dt * 11.5;
-        targetSway = Math.sin(this.walkPhase) * 0.14;
-        const bob = Math.abs(Math.sin(this.walkPhase)) * 0.04;
+        const walkSin = Math.sin(this.walkPhase);
+        targetSway = walkSin * 0.14;
+        const bob = Math.abs(walkSin) * 0.04;
         this.playerSprite.setScale(1 - bob * 0.5, 1 + bob);
       } else {
         const breathe = Math.sin(this.renderTime * 3.0) * 0.02;
@@ -3737,15 +3738,21 @@ export class ArenaRenderer {
     innerX.length = 0;
     innerY.length = 0;
 
+    const invSegs = 1 / segs;
+    const dtSpan = headT - tailT;
+    const daSpan = endA - startA;
+    const baseR = rBase + radiusOffset;
+    const scaledMaxThick = maxThickness * thickMult;
+
     for (let s = 0; s <= segs; s++) {
-      const u = s / segs;
-      const t = tailT + (headT - tailT) * u;
-      const a = startA + (endA - startA) * t;
+      const u = s * invSegs;
+      const t = tailT + dtSpan * u;
+      const a = startA + daSpan * t;
       // Bold calligraphic belly tapering cleanly to razor ink-brush tips
       const taper = Math.pow(Math.sin(u * Math.PI), 0.78) * (0.42 + 0.58 * u);
-      const thickness = maxThickness * thickMult * taper;
-      const rOut = rBase + radiusOffset + thickness * 0.36;
-      const rIn = Math.max(24, rBase + radiusOffset - thickness * 0.68);
+      const thickness = scaledMaxThick * taper;
+      const rOut = baseR + thickness * 0.36;
+      const rIn = Math.max(24, baseR - thickness * 0.68);
       const cos = Math.cos(a);
       const sin = Math.sin(a);
       outerX.push(cx + cos * rOut);

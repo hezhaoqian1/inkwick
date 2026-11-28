@@ -35,6 +35,19 @@ export class SimEventBus {
   }
 
   emit(event: SimEvent): void {
+    // Zero-listener fast path (common 60Hz sim path when consumers poll via drain()):
+    // skips dispatchQueue churn, try/finally frame, and 2 Map lookups per event.
+    if (
+      this.listenerArrays.size === 0 &&
+      !this.dispatching &&
+      this.maxDispatchPerCycle > 0
+    ) {
+      if (this.frameQueue.length < this.maxQueuedEvents) {
+        this.frameQueue.push(event);
+      }
+      return;
+    }
+
     this.dispatchQueue.push(event);
     if (this.dispatching) {
       return;
