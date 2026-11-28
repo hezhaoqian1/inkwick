@@ -65,9 +65,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'scaling',
     price: 20,
-    shortEffect: '燃尽/伴弃增幅，散牌×1.65',
+    shortEffect: '燃尽/伴弃增幅，散牌×2.1',
     description:
-      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +25 筹码、+3 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×1.65。',
+      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +35 筹码、+4 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×2.1。',
     flavor: '“满手溢出不是浪费，伴弃杂符亦是替火窑添柴。”',
     scoringRules: [
       {
@@ -82,8 +82,8 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         dynamic: {
           kind: 'per_non_scoring_card',
-          addChips: 25,
-          addMult: 3,
+          addChips: 35,
+          addMult: 4,
         },
       },
       {
@@ -92,7 +92,7 @@ export const WICKS: readonly WickDefinition[] = [
           handTypes: ['high_card'],
           minNonScoringCards: 2,
         },
-        mulMult: 1.65,
+        mulMult: 2.1,
       },
     ],
   },
@@ -940,9 +940,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '对子1+1可融合，×1.25',
+    shortEffect: '对子1+1可融合，×1.48',
     description:
-      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.25。',
+      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.48。',
     flavor: '“一纸引火，一纸引霜，不必五张齐备也能点亮双色灯焰。”',
     ruleModifiers: {
       allowPairFusion: true,
@@ -951,7 +951,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { requiresFusion: true },
-        mulMult: 1.25,
+        mulMult: 1.48,
       },
     ],
   },

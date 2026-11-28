@@ -548,10 +548,10 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
     // g1 (ember 8, gold_wax): +8 筹, 焚书生 +4 筹, 金蜡 +30 筹 -> +42 筹
     // c1 (ember 8, cinnabar): +8 筹, 焚书生 +4 筹, 朱砂 +4 倍 -> +12 筹, mult=7
     // z1 (frost 8, glaze): +8 筹, 琉璃 ×1.5 -> mult = 10.5
-    // total chips = 34 + 42 + 12 + 8 = 96, 终乘前 mult = 10.5, three_of_a_kind 威能 ×1.38 -> 14.49, score = Math.round(96 * 14.49) = 1391
+    // total chips = 34 + 42 + 12 + 8 = 96, 终乘前 mult = 10.5, three_of_a_kind 威能 ×1.5 -> 15.75, score = Math.round(96 * 15.75) = 1512
     expect(res.finalChips).toBe(34 + 8 + 4 + GOLD_WAX_CHIPS + 8 + 4 + 8);
-    expect(res.finalMult).toBeCloseTo((3 + CINNABAR_MULT) * GLAZE_MULT_FACTOR * 1.38, 4);
-    expect(res.finalScore).toBe(1391);
+    expect(res.finalMult).toBeCloseTo((3 + CINNABAR_MULT) * GLAZE_MULT_FACTOR * 1.5, 4);
+    expect(res.finalScore).toBe(1512);
     assertStepsReplayConsistent(res);
   });
 
@@ -766,9 +766,9 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       'ember:5',
       'frost:2',
     ]);
-    // two_pair 基础 26 筹, 3 倍; 牌点 5+5+8+8=26; 2霜 +35 筹 -> 87 筹; 5烬 (+16)*1.6=30.4 -> 两对威能 ×1.35 = 41.04 倍
+    // two_pair 基础 26 筹, 3 倍; 牌点 5+5+8+8=26; 2霜 +35 筹 -> 87 筹; 5烬 (+16)*1.6=30.4 -> 两对威能 ×1.48 = 44.992 倍
     expect(resDual.finalChips).toBe(26 + 26 + 35);
-    expect(resDual.finalMult).toBeCloseTo(30.4 * 1.35, 4);
+    expect(resDual.finalMult).toBeCloseTo(30.4 * 1.48, 4);
     expect(resDual.spellModifiers.burnDurationBonus).toBe(3);
     expect(resDual.spellModifiers.frozenTargetDamageMult).toBeCloseTo(1.2, 6);
     expect(resDual.steps.some((s) => s.sourceType === 'fusion' && s.sourceId === 'ember_frost')).toBe(
@@ -866,7 +866,7 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       heldCards: [],
       rng: new SeededRng(1),
     });
-    expect(resWrongFusion.finalMult).toBeCloseTo(3 * 1.35, 4); // two_pair 基础 3 倍 × 1.35 威能，未触发 ×1.8
+    expect(resWrongFusion.finalMult).toBeCloseTo(3 * 1.48, 4); // two_pair 基础 3 倍 × 1.48 威能，未触发 ×1.8
 
     const steamTwoPair = evaluateHand([
       makeCard('e4', 'ember', 4),
@@ -880,7 +880,7 @@ describe('scoring — 门派 2 / 3 / 5 档位、boundElement 防白嫖与「并�
       heldCards: [],
       rng: new SeededRng(1),
     });
-    expect(resRightFusion.finalMult).toBeCloseTo(3 * 1.8 * 1.35, 4); // 3 * 1.8 * 1.35
+    expect(resRightFusion.finalMult).toBeCloseTo(3 * 1.8 * 1.48, 4); // 3 * 1.8 * 1.48
 
     // 2. scoringContainsElement：伴随弃置霜牌不白嫖，成牌含霜才触发
     const pairWithUnscoredFrost = evaluateHand([
@@ -1595,18 +1595,18 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(res1.steps.some((s) => s.sourceId === 'w_sac_burner')).toBe(false);
   });
 
-  it('DEFAULT_HAND_BASE_STATS 严守全 10 牌型 Lv.1 基值不变，并生效 M2 大牌分化成长斜率', () => {
+  it('DEFAULT_HAND_BASE_STATS 严守全 10 牌型 Lv.1 基值不变，并生效 M2.2 大牌分化成长斜率', () => {
     // Lv.1 基值严格不变
     expect(DEFAULT_HAND_BASE_STATS.high_card).toMatchObject({ baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1, handPowerMult: 0.3 });
     expect(DEFAULT_HAND_BASE_STATS.pair).toMatchObject({ baseChips: 16, baseMult: 2, chipsPerLevel: 14, multPerLevel: 1, handPowerMult: 1.1 });
-    expect(DEFAULT_HAND_BASE_STATS.two_pair).toMatchObject({ baseChips: 26, baseMult: 3, chipsPerLevel: 28, multPerLevel: 3, handPowerMult: 1.35 });
-    expect(DEFAULT_HAND_BASE_STATS.three_of_a_kind).toMatchObject({ baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.38 });
-    expect(DEFAULT_HAND_BASE_STATS.flush).toMatchObject({ baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.4 });
-    expect(DEFAULT_HAND_BASE_STATS.straight).toMatchObject({ baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.5 });
-    expect(DEFAULT_HAND_BASE_STATS.full_house).toMatchObject({ baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.55 });
-    expect(DEFAULT_HAND_BASE_STATS.four_of_a_kind).toMatchObject({ baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.65 });
-    expect(DEFAULT_HAND_BASE_STATS.straight_flush).toMatchObject({ baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 1.8 });
-    expect(DEFAULT_HAND_BASE_STATS.five_of_a_kind).toMatchObject({ baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.0 });
+    expect(DEFAULT_HAND_BASE_STATS.two_pair).toMatchObject({ baseChips: 26, baseMult: 3, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.48 });
+    expect(DEFAULT_HAND_BASE_STATS.three_of_a_kind).toMatchObject({ baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.5 });
+    expect(DEFAULT_HAND_BASE_STATS.flush).toMatchObject({ baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.52 });
+    expect(DEFAULT_HAND_BASE_STATS.straight).toMatchObject({ baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.62 });
+    expect(DEFAULT_HAND_BASE_STATS.full_house).toMatchObject({ baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.72 });
+    expect(DEFAULT_HAND_BASE_STATS.four_of_a_kind).toMatchObject({ baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.85 });
+    expect(DEFAULT_HAND_BASE_STATS.straight_flush).toMatchObject({ baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 2.0 });
+    expect(DEFAULT_HAND_BASE_STATS.five_of_a_kind).toMatchObject({ baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.2 });
   });
 
   it('牌型终乘威能系数 (handPowerMult)：散牌按 1..5 张阶梯解封 0.30→1.00、零灯芯保底 1 倍、其余牌型输出中文威能 ScoreStep', () => {
@@ -1617,14 +1617,14 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(resolveHandPowerMult('high_card', 4)).toBe(0.825);
     expect(resolveHandPowerMult('high_card', 5)).toBe(1.0);
     expect(resolveHandPowerMult('pair', 2)).toBe(1.1);
-    expect(resolveHandPowerMult('two_pair', 4)).toBe(1.35);
-    expect(resolveHandPowerMult('three_of_a_kind', 3)).toBe(1.38);
-    expect(resolveHandPowerMult('flush', 5)).toBe(1.4);
-    expect(resolveHandPowerMult('straight', 5)).toBe(1.5);
-    expect(resolveHandPowerMult('full_house', 5)).toBe(1.55);
-    expect(resolveHandPowerMult('four_of_a_kind', 4)).toBe(1.65);
-    expect(resolveHandPowerMult('straight_flush', 5)).toBe(1.8);
-    expect(resolveHandPowerMult('five_of_a_kind', 5)).toBe(2.0);
+    expect(resolveHandPowerMult('two_pair', 4)).toBe(1.48);
+    expect(resolveHandPowerMult('three_of_a_kind', 3)).toBe(1.5);
+    expect(resolveHandPowerMult('flush', 5)).toBe(1.52);
+    expect(resolveHandPowerMult('straight', 5)).toBe(1.62);
+    expect(resolveHandPowerMult('full_house', 5)).toBe(1.72);
+    expect(resolveHandPowerMult('four_of_a_kind', 4)).toBe(1.85);
+    expect(resolveHandPowerMult('straight_flush', 5)).toBe(2.0);
+    expect(resolveHandPowerMult('five_of_a_kind', 5)).toBe(2.2);
 
     // 2. 第 1–3 夜零灯芯 1 张散牌：1 × 0.30 -> 严格保底 1 倍，label 为「孤符力微(保底1倍)」
     const resEarlySolo = scoreHand(evaluateHand([makeCard('e9', 'ember', 9)]), {
@@ -1676,7 +1676,7 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(resMidFiveHigh.finalMult).toBe(11);
     assertStepsReplayConsistent(resMidFiveHigh);
 
-    // 4. 顺子在灯芯 + 门派之后结算 ×1.50「顺子威能」
+    // 4. 顺子在灯芯 + 门派之后结算 ×1.62「顺子威能」
     const resStraight = scoreHand(
       evaluateHand([
         makeCard('e3', 'ember', 3),
@@ -1695,8 +1695,8 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     const straightStep = resStraight.steps.find((s) => s.sourceId === 'straight_power');
     expect(straightStep).toBeDefined();
     expect(straightStep!.label).toBe('顺子威能');
-    expect(straightStep!.xMult).toBe(1.5);
-    expect(resStraight.finalMult).toBeCloseTo((5 + 10) * 1.5, 4);
+    expect(straightStep!.xMult).toBe(1.62);
+    expect(resStraight.finalMult).toBeCloseTo((5 + 10) * 1.62, 4);
     assertStepsReplayConsistent(resStraight);
   });
 });

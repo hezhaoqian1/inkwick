@@ -48,18 +48,18 @@ export const INK_SEAL_BURST_CHIPS = 35;
 /** 墨封触发额外摸牌数 */
 export const INK_SEAL_BONUS_DRAWS = 1;
 
-/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2 严格对齐；Lv.1 基值不变，M2 强化大牌成长斜率与终乘威能系数） */
+/** 内置兜底牌型基础数值表（与 src/data/hands.ts 及 docs/BALANCE.md §2/§14 严格对齐；Lv.1 基值不变，M2.2 强化两对+成长斜率与终乘威能系数 0.30→2.20） */
 export const DEFAULT_HAND_BASE_STATS: Readonly<Record<HandType, HandBaseStats>> = {
   high_card: { handType: 'high_card', baseChips: 8, baseMult: 1, chipsPerLevel: 12, multPerLevel: 1, handPowerMult: 0.3 },
   pair: { handType: 'pair', baseChips: 16, baseMult: 2, chipsPerLevel: 14, multPerLevel: 1, handPowerMult: 1.1 },
-  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 28, multPerLevel: 3, handPowerMult: 1.35 },
-  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.38 },
-  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.4 },
-  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.5 },
-  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.55 },
-  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.65 },
-  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 1.8 },
-  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.0 },
+  two_pair: { handType: 'two_pair', baseChips: 26, baseMult: 3, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.48 },
+  three_of_a_kind: { handType: 'three_of_a_kind', baseChips: 34, baseMult: 3, chipsPerLevel: 30, multPerLevel: 3, handPowerMult: 1.5 },
+  flush: { handType: 'flush', baseChips: 38, baseMult: 4, chipsPerLevel: 32, multPerLevel: 3, handPowerMult: 1.52 },
+  straight: { handType: 'straight', baseChips: 48, baseMult: 5, chipsPerLevel: 38, multPerLevel: 4, handPowerMult: 1.62 },
+  full_house: { handType: 'full_house', baseChips: 62, baseMult: 6, chipsPerLevel: 40, multPerLevel: 4, handPowerMult: 1.72 },
+  four_of_a_kind: { handType: 'four_of_a_kind', baseChips: 78, baseMult: 8, chipsPerLevel: 45, multPerLevel: 5, handPowerMult: 1.85 },
+  straight_flush: { handType: 'straight_flush', baseChips: 105, baseMult: 10, chipsPerLevel: 55, multPerLevel: 6, handPowerMult: 2.0 },
+  five_of_a_kind: { handType: 'five_of_a_kind', baseChips: 125, baseMult: 12, chipsPerLevel: 60, multPerLevel: 7, handPowerMult: 2.2 },
 };
 
 /** 散牌按打出总张数阶梯解封威能的每张增量步长（1..5 张：0.30 / 0.475 / 0.65 / 0.825 / 1.00） */
