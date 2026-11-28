@@ -41,23 +41,23 @@ export function renderElementSvg(element: ElementType, size = 18): string {
   switch (element) {
     case 'ember':
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12.3 2.4C14.7 6.2 18.4 8.5 18.4 13.4C18.4 17.3 15.6 20.5 12 20.5C8.4 20.5 5.6 17.4 5.6 13.6C5.6 10.6 7.4 8.2 9.1 6.4C9.2 8.7 10.2 9.7 10.8 10.1C10.5 7.2 11.1 4.5 12.3 2.4Z" fill="${color}" stroke="#1A1714" stroke-width="1.25" stroke-linejoin="round"/>
-        <path d="M12 12.2C13.3 13.8 14.3 15.2 14.3 16.8C14.3 18.2 13.3 19.2 12 19.2C10.7 19.2 9.7 18.2 9.7 16.8C9.7 15.2 10.7 13.8 12 12.2Z" fill="#F3ECE0" opacity="0.9"/>
+        <path class="iw-el-glyph-fill" d="M12.3 2.4C14.7 6.2 18.4 8.5 18.4 13.4C18.4 17.3 15.6 20.5 12 20.5C8.4 20.5 5.6 17.4 5.6 13.6C5.6 10.6 7.4 8.2 9.1 6.4C9.2 8.7 10.2 9.7 10.8 10.1C10.5 7.2 11.1 4.5 12.3 2.4Z" fill="${color}" stroke="#1A1714" stroke-width="1.25" stroke-linejoin="round"/>
+        <path class="iw-el-glyph-cutout" d="M12 12.2C13.3 13.8 14.3 15.2 14.3 16.8C14.3 18.2 13.3 19.2 12 19.2C10.7 19.2 9.7 18.2 9.7 16.8C9.7 15.2 10.7 13.8 12 12.2Z" fill="#F3ECE0" opacity="0.9"/>
       </svg>`;
     case 'frost':
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 2.5V21.5M3.8 7.2L20.2 16.8M20.2 7.2L3.8 16.8" stroke="${color}" stroke-width="2.1" stroke-linecap="round"/>
-        <path d="M9.6 4.8L12 7.1L14.4 4.8M9.6 19.2L12 16.9L14.4 19.2M5.2 10.5L7.9 9.6L7.3 6.7M18.8 13.5L16.1 14.4L16.7 17.3" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="12" cy="12" r="2.6" fill="#E9F5F7" stroke="${color}" stroke-width="1.6"/>
+        <path class="iw-el-glyph-stroke" d="M12 2.5V21.5M3.8 7.2L20.2 16.8M20.2 7.2L3.8 16.8" stroke="${color}" stroke-width="2.1" stroke-linecap="round"/>
+        <path class="iw-el-glyph-stroke" d="M9.6 4.8L12 7.1L14.4 4.8M9.6 19.2L12 16.9L14.4 19.2M5.2 10.5L7.9 9.6L7.3 6.7M18.8 13.5L16.1 14.4L16.7 17.3" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle class="iw-el-glyph-stroke iw-el-glyph-core" cx="12" cy="12" r="2.6" fill="#E9F5F7" stroke="${color}" stroke-width="1.6"/>
       </svg>`;
     case 'thunder':
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M13.8 2.2L5.6 13.2H11.5L9.9 21.8L18.6 10.4H12.7L13.8 2.2Z" fill="${color}" stroke="#1A1714" stroke-width="1.2" stroke-linejoin="round"/>
+        <path class="iw-el-glyph-fill" d="M13.8 2.2L5.6 13.2H11.5L9.9 21.8L18.6 10.4H12.7L13.8 2.2Z" fill="${color}" stroke="#1A1714" stroke-width="1.2" stroke-linejoin="round"/>
       </svg>`;
     case 'shadow':
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M16.8 4.4C14.4 3.5 11.4 3.9 9.1 5.8C5.6 8.6 5.2 13.8 8.2 17.2C10.8 20.1 15.1 20.7 18.4 18.8C15.1 19 12.1 17 11.2 13.9C10.2 10.4 12.2 6.5 16.8 4.4Z" fill="${color}" stroke="#1A1714" stroke-width="1.2" stroke-linejoin="round"/>
-        <circle cx="16.4" cy="9.4" r="1.7" fill="#E9E1CF"/>
+        <path class="iw-el-glyph-fill" d="M16.8 4.4C14.4 3.5 11.4 3.9 9.1 5.8C5.6 8.6 5.2 13.8 8.2 17.2C10.8 20.1 15.1 20.7 18.4 18.8C15.1 19 12.1 17 11.2 13.9C10.2 10.4 12.2 6.5 16.8 4.4Z" fill="${color}" stroke="#1A1714" stroke-width="1.2" stroke-linejoin="round"/>
+        <circle class="iw-el-glyph-dot" cx="16.4" cy="9.4" r="1.7" fill="#E9E1CF"/>
       </svg>`;
   }
 }
@@ -907,7 +907,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-score-stage.is-above-hand {
   top: auto;
-  bottom: 162px;
+  bottom: 228px;
   left: 50%;
   transform: translateX(-50%);
   min-width: 0;
@@ -1105,6 +1105,11 @@ const INKWICK_UI_CSS = `
   border-color: ${UI_THEME.lanternWarm};
   color: #FFE49E;
 }
+.iw-score-fly-pill.tone-nerf_mult {
+  background: #2C2D32;
+  border-color: #777A84;
+  color: #D2D5DE;
+}
 
 .iw-score-final-stamp {
   display: none;
@@ -1154,14 +1159,17 @@ const INKWICK_UI_CSS = `
   transition: opacity 150ms ease;
 }
 /* 斗场公平性透视态：敌人或朱红弹幕进入手牌背后时平滑半透明，零布局重排 */
+.iw-hand-dock.is-threat-occluded {
+  opacity: 1 !important;
+}
 .iw-hand-dock.is-threat-occluded .iw-card {
   opacity: 0.38;
 }
-.iw-hand-dock.is-threat-occluded .iw-card.is-role-discard_plain {
-  opacity: 0.32;
-}
 .iw-hand-dock.is-threat-occluded .iw-card.is-selected {
   opacity: 0.62;
+}
+.iw-hand-dock.is-threat-occluded .iw-card.is-selected.is-role-discard_plain {
+  opacity: 0.32;
 }
 .iw-hand-dock.is-threat-occluded .iw-hand-controls {
   opacity: 0.38;
@@ -1256,11 +1264,52 @@ const INKWICK_UI_CSS = `
   background: var(--spell-bg, #4A4038);
   border: 1px solid ${UI_THEME.inkBlack};
 }
+/* 深色元素胶囊（烬/霜/影）内 SVG 图标反白至 #FFFDF8，精准区分 fill 与 stroke 避免雪花糊块 */
+.iw-spell-badge svg .iw-el-glyph-fill {
+  fill: #FFFDF8;
+  stroke: rgba(26, 23, 20, 0.48);
+}
+.iw-spell-badge svg .iw-el-glyph-cutout {
+  fill: var(--spell-bg, #C8412D);
+  opacity: 0.92;
+}
+.iw-spell-badge svg .iw-el-glyph-stroke {
+  stroke: #FFFDF8;
+}
+.iw-spell-badge svg .iw-el-glyph-core {
+  fill: #FFFDF8;
+  stroke: #FFFDF8;
+}
+.iw-spell-badge svg .iw-el-glyph-dot {
+  fill: #FFFDF8;
+  opacity: 0.95;
+}
 .iw-spell-badge.is-thunder-tone {
   color: #1A1510;
 }
-.iw-spell-badge.is-thunder-tone svg path {
+.iw-spell-badge.is-thunder-tone svg .iw-el-glyph-fill {
   fill: #1A1510;
+  stroke: #1A1510;
+}
+.iw-spell-badge.is-thunder-tone svg .iw-el-glyph-stroke {
+  stroke: #1A1510;
+}
+.iw-preview-power-pill {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.iw-preview-power-pill.is-nerf {
+  background: #363438;
+  border: 1px solid ${UI_THEME.inkBlack};
+  color: #D5D2D8;
+}
+.iw-preview-power-pill.is-boost {
+  background: rgba(242, 179, 91, 0.34);
+  border: 1px solid #96661C;
+  color: #4D3004;
 }
 .iw-preview-extra-pill {
   padding: 1px 6px;
@@ -1341,11 +1390,15 @@ const INKWICK_UI_CSS = `
   min-width: 320px;
   padding: 10px 6px 2px;
   transform-origin: bottom center;
-  transition: transform 160ms ease;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-/* 未选牌且未满手燃尽时温和缩小下沉，释放底部斗场视野；悬停或 1–8 选牌即刻回弹至 100% */
+/* 未选牌且未满手燃尽时清晰缩小下沉，释放底部斗场视野（底缘留安全边距绝不裁切）；悬停、1–9 选牌或满手预警即刻回弹至 100% */
 .iw-hand-cards.is-idle-tucked {
-  transform: translateY(7px) scale(0.92);
+  transform: translateY(14px) scale(0.86);
+}
+/* 收敛态同步收平外侧扇形落差，避免 5–9 张手牌最外侧牌角在 bottom 处溢出裁切；悬停/选牌立刻舒展回完整扇形 */
+.iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {
+  transform: perspective(420px) translateY(0px) rotate(calc(var(--fan-rot) * 0.35));
 }
 .iw-hand-stage:hover .iw-hand-cards.is-idle-tucked,
 .iw-hand-cards.is-idle-tucked:hover {

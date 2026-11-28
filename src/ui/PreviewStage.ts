@@ -175,6 +175,7 @@ export function mountCardsPreviewStage(
     const engine = new CardEngine({
       deck: targetPlayer.deck,
       rng: targetRng,
+      config: { maxHandSize: targetPlayer.stats.handLimit },
       walkerId: targetPlayer.walkerId,
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
@@ -262,21 +263,22 @@ export function mountCardsPreviewStage(
       );
       if (!breakdown) return;
 
-      // 同步牌局结算副作用：墨滴变化、琉璃碎裂移除与墨封补摸
-      if (breakdown.inkDropDelta !== 0 || breakdown.shatteredCardIds.length > 0) {
-        const shattered = new Set(breakdown.shatteredCardIds);
-        player = {
-          ...player,
-          inkDrops: Math.max(0, player.inkDrops + breakdown.inkDropDelta),
-          deck:
-            shattered.size > 0
-              ? player.deck.filter((c) => !shattered.has(c.id))
-              : player.deck,
-        };
-      }
+      // 同步牌局结算副作用：灯芯成长层数、墨滴变化、琉璃碎裂移除与墨封补摸
+      const syncedWicks = cardEngine.getEquippedWicks().map((w) => ({ ...w }));
+      const shattered =
+        breakdown.shatteredCardIds.length > 0 ? new Set(breakdown.shatteredCardIds) : null;
+      player = {
+        ...player,
+        wicks: syncedWicks,
+        inkDrops: Math.max(0, player.inkDrops + breakdown.inkDropDelta),
+        deck: shattered ? player.deck.filter((c) => !shattered.has(c.id)) : player.deck,
+      };
       if (breakdown.bonusDrawCount > 0) {
         cardEngine.drawCards(breakdown.bonusDrawCount, player.stats.handLimit, rng);
       }
+
+      // 先刷新战斗 UI（确保灯芯成长层数已重绘进 WickBarUI），再播放计分动画与灯芯脉冲，防止重绘清空脉冲计时器
+      syncCombatUI();
 
       // 计算玩家头顶屏幕坐标：优先取占位灯笼位置，若由 Phaser 真实 canvas 渲染则锚定视口中上方
       const rect = avatarEl.getBoundingClientRect();
@@ -299,7 +301,6 @@ export function mountCardsPreviewStage(
           },
         },
       });
-      syncCombatUI();
     },
   });
 
@@ -454,7 +455,12 @@ export function mountCardsPreviewStage(
         );
         return;
       }
-      const settlement = settleNightEndEconomy(player.inkDrops, night, player.walkerId);
+      const settlement = settleNightEndEconomy(
+        player.inkDrops,
+        shopState.night,
+        player.walkerId,
+        player.wicks,
+      );
       night = Math.min(20, night + 1);
       remainingSeconds = 45;
       player = { ...player, inkDrops: settlement.inkAfter };
@@ -808,17 +814,20 @@ export function mountCardsPreviewStage(
       wicks: player.wicks,
       reorderEnabled: false,
     });
+    const passiveMods = cardEngine.getPassiveRuleModifiers();
     handUI.update({
       hand: cardEngine.getHand(),
-      handLimit: player.stats.handLimit,
+      handLimit: Math.max(1, player.stats.handLimit + passiveMods.maxHandSizeDelta),
       drawPileCount: cardEngine.getDrawPileCount(),
       discardPileCount: cardEngine.getDiscardPileCount(),
       drawProgress: cardEngine.getDrawProgress(),
       castCooldownRemaining: cardEngine.getCastCooldownRemaining(),
+      castCooldownTotal: passiveMods.effectiveCastCooldown,
       wicks: player.wicks,
       manualLevels: player.manualLevels,
       walkerId: player.walkerId,
       inkDrops: player.inkDrops,
+      burnedThisNight: cardEngine.getState().burnedCountThisNight,
       dashesRecently: cardEngine.getDashesRecently(),
       deckCards: player.deck,
       nightNumber: night,

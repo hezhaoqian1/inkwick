@@ -9,8 +9,9 @@ import {
   calculateShopInterest,
   type SectCatalogEntry,
 } from '../data';
+import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
-import { scoreHand } from '../sim/cards/scoring';
+import { countEquippedSects, scoreHand } from '../sim/cards/scoring';
 import {
   SECT_IDS,
   type HandEvaluation,
@@ -19,6 +20,7 @@ import {
   type WickDefinition,
 } from '../sim/cards/types';
 import {
+  DEFAULT_HAND_LIMIT,
   MAX_CAST_CARDS,
   type Card,
   type ElementType,
@@ -62,12 +64,18 @@ export interface HandPreviewContext {
   readonly dashesRecently?: number;
   readonly thunderChainsContext?: number;
   readonly frozenTargetCount?: number;
+  /** 玩家已损失生命百分比（量纲 0..100，如损血一半传 50；与 ScoringContext.missingHpPct 一致） */
   readonly missingHpPct?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
   readonly deckCards?: readonly Card[];
-  /** 可选手牌上限透传（与战斗态同步） */
+  /** 可选基础手牌上限（未含灯芯 maxHandSizeDelta，内部会自动叠加被动修正） */
   readonly maxHandSize?: number;
+  /**
+   * 可选生效手牌上限（调用方若已把灯芯 maxHandSizeDelta 计入上限，如 CombatSim / HandUI，
+   * 传此字段将直接使用而不再二次相加；同时提供时优先于 maxHandSize）
+   */
+  readonly effectiveMaxHandSize?: number;
 }
 
 export interface HandPreviewModel {
@@ -84,6 +92,10 @@ export interface HandPreviewModel {
   readonly estimatedMult: number;
   readonly estimatedScore: number;
   readonly estimatedSpellDamage: number;
+  /** 第 6.5 步牌型终乘威能系数（1 表示无衰减/放大，<1 为孤符力微，>1 为牌型威能） */
+  readonly handPowerMult: number;
+  /** 散牌孤符力微乘算后是否触发保底 1× */
+  readonly isHandPowerFloored: boolean;
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
   readonly extraCasts: number;
@@ -118,7 +130,7 @@ export interface SectResonanceItem {
   readonly dualContributedCount: number;
 }
 
-export type ScoreStepTone = 'chips' | 'add_mult' | 'mul_mult' | 'neutral';
+export type ScoreStepTone = 'chips' | 'add_mult' | 'mul_mult' | 'nerf_mult' | 'neutral';
 
 export interface ScoreAnimationStepFrame {
   readonly index: number;
@@ -180,7 +192,7 @@ export function computeHandPreview(
   const seen = new Set<number>();
   const playedCards: Card[] = [];
   for (const idx of selectedHandIndices) {
-    if (idx < 0 || idx >= hand.length || seen.has(idx)) continue;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= hand.length || seen.has(idx)) continue;
     seen.add(idx);
     playedCards.push(hand[idx]!);
     if (playedCards.length >= MAX_CAST_CARDS) break;
@@ -191,14 +203,29 @@ export function computeHandPreview(
   }
 
   const heldCards = hand.filter((_, idx) => !seen.has(idx));
-  const effectiveMaxHand = ctx.maxHandSize ?? Math.max(8, hand.length);
-  const clampedHeldCards = heldCards.slice(0, effectiveMaxHand);
+  let effectiveMaxHand: number;
+  if (ctx.effectiveMaxHandSize !== undefined && Number.isFinite(ctx.effectiveMaxHandSize)) {
+    effectiveMaxHand = Math.max(1, Math.floor(ctx.effectiveMaxHandSize));
+  } else {
+    const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
+    effectiveMaxHand = Math.max(
+      1,
+      ctx.maxHandSize !== undefined && Number.isFinite(ctx.maxHandSize)
+        ? Math.floor(ctx.maxHandSize) + passiveMods.maxHandSizeDelta
+        : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, hand.length),
+    );
+  }
   const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
   const evaluation = evaluateHand(playedCards, evalOptions);
   const handStats = HAND_BASE_STATS[evaluation.handType];
-  const level = Math.max(1, Math.floor(ctx.manualLevels?.[evaluation.handType] ?? 1));
-  const baseChips = handStats.baseChips + (level - 1) * handStats.chipsPerLevel;
-  const baseMult = handStats.baseMult + (level - 1) * handStats.multPerLevel;
+  const sectCounts = countEquippedSects(wicks, wickCatalog);
+  const miscTier5Bonus =
+    sectCounts.misc >= 5 &&
+    (sectCatalog.misc?.tiers.some((t) => t.requiredCount === 5) ?? false)
+      ? 1
+      : 0;
+  const level =
+    Math.max(1, Math.floor(ctx.manualLevels?.[evaluation.handType] ?? 1)) + miscTier5Bonus;
 
   const spellCoefficient =
     evaluation.fusionType !== null
@@ -212,7 +239,7 @@ export function computeHandPreview(
     wickCatalog,
     sectCatalog,
     maxHandSize: effectiveMaxHand,
-    heldCards: clampedHeldCards,
+    heldCards,
     handSizeBeforeCast: hand.length,
     totalDeckSize: ctx.deckCards?.length,
     walkerId: ctx.walkerId,
@@ -228,6 +255,13 @@ export function computeHandPreview(
     spellCoefficient,
     rng: createPreviewRng(),
   });
+
+  const baseChips = scoringResult.baseChips;
+  const baseMult = scoringResult.baseMult;
+  const powerStepId = `${evaluation.handType}_power`;
+  const powerStep = scoringResult.steps.find((s) => s.sourceId === powerStepId);
+  const handPowerMult = powerStep?.xMult ?? 1;
+  const isHandPowerFloored = Boolean(powerStep && powerStep.label.includes('保底1倍'));
 
   const scoringCardIds = evaluation.scoringCards.map((c) => c.id);
   const nonScoringCardIds = evaluation.nonScoringCards.map((c) => c.id);
@@ -254,6 +288,8 @@ export function computeHandPreview(
       estimatedMult: estimatedMultDisplay,
       estimatedScore: scoringResult.finalScore,
       estimatedSpellDamage: scoringResult.spellDamage,
+      handPowerMult,
+      isHandPowerFloored,
       previewHeadline,
       extraCasts: scoringResult.extraCasts,
       hasGlazeRisk,
@@ -285,6 +321,8 @@ export function computeHandPreview(
     estimatedMult: estimatedMultDisplay,
     estimatedScore: scoringResult.finalScore,
     estimatedSpellDamage: scoringResult.spellDamage,
+    handPowerMult,
+    isHandPowerFloored,
     previewHeadline,
     extraCasts: scoringResult.extraCasts,
     hasGlazeRisk,
@@ -463,6 +501,9 @@ const ASCII_ENUM_PATTERN = /[a-zA-Z_]/;
 export function formatScoreStepLabel(step: ScoreStep): string {
   const raw = step.label;
   if (step.sourceId.endsWith('_power') || raw.endsWith('_power')) {
+    if (raw.includes('保底1倍')) {
+      return '孤符力微';
+    }
     if (!ASCII_ENUM_PATTERN.test(raw)) {
       return raw;
     }
@@ -519,6 +560,10 @@ export function formatScoreStepBadge(step: ScoreStep): {
   readonly badgeText: string;
   readonly tone: ScoreStepTone;
 } {
+  if (step.label.includes('保底1倍')) {
+    return { badgeText: '保底 1×', tone: 'nerf_mult' };
+  }
+
   const parts: string[] = [];
   let tone: ScoreStepTone = 'neutral';
 
@@ -531,9 +576,9 @@ export function formatScoreStepBadge(step: ScoreStep): {
     tone = 'add_mult';
   }
   if (step.xMult !== undefined && step.xMult !== 1) {
-    const formatted = Number(step.xMult.toFixed(2));
+    const formatted = Number(step.xMult.toFixed(3));
     parts.push(`×${formatted}`);
-    tone = 'mul_mult';
+    tone = step.xMult < 1 ? 'nerf_mult' : 'mul_mult';
   }
 
   if (parts.length === 0) {

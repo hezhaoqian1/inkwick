@@ -209,7 +209,12 @@ export class ShopUI {
     const walker = WALKERS_BY_ID[player.walkerId];
     const nextNight = Math.min(MAX_NIGHTS, state.night + 1);
     const nextBoss = getBossNightLabel(nextNight);
-    const economy = settleNightEndEconomy(player.inkDrops, state.night, player.walkerId);
+    const economy = settleNightEndEconomy(
+      player.inkDrops,
+      state.night,
+      player.walkerId,
+      player.wicks,
+    );
 
     this.topbarEl.replaceChildren();
 
@@ -236,11 +241,12 @@ export class ShopUI {
     );
 
     const lossNote = economy.walkerInkLoss > 0 ? `（无面伶失 ${economy.walkerInkLoss}）` : '';
+    const wickBonusNote = economy.wickBonusInk > 0 ? ` · 商灯 +${economy.wickBonusInk}` : '';
     const interestPill = createEl(
       doc,
       'span',
       `iw-interest-pill${economy.interestEarned >= 5 ? ' is-max' : ''}`,
-      `下夜利息 +${economy.interestEarned}${lossNote}`,
+      `下夜利息 +${economy.interestEarned}${lossNote}${wickBonusNote}`,
     );
 
     const nextBtn = createEl(
@@ -372,7 +378,7 @@ export class ShopUI {
   private renderShelfFooter(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.shelfFooterEl) return;
     const doc = this.shelfFooterEl.ownerDocument;
-    const rerollPrice = getCurrentRerollPrice(state);
+    const rerollPrice = getCurrentRerollPrice(state, player);
     const hasPending = state.pendingCardPack !== null || state.pendingManualPack !== null;
     const canReroll = !hasPending && player.inkDrops >= rerollPrice;
 
@@ -381,7 +387,8 @@ export class ShopUI {
     const toast = createEl(doc, 'div', 'iw-shop-toast', this.toastMessage);
     toast.title = this.toastMessage;
 
-    const rerollBtn = createEl(doc, 'button', 'iw-btn-ghost', `刷新货架 · ${rerollPrice} 墨`);
+    const rerollLabel = rerollPrice === 0 ? '免费首刷 (0 墨)' : `刷新货架 · ${rerollPrice} 墨`;
+    const rerollBtn = createEl(doc, 'button', 'iw-btn-ghost', rerollLabel);
     rerollBtn.type = 'button';
     rerollBtn.disabled = !canReroll;
     rerollBtn.addEventListener('click', () => this.callbacks.onReroll?.());
@@ -403,8 +410,8 @@ export class ShopUI {
     const row1 = createEl(doc, 'div', 'iw-service-row');
     const addBtn = createEl(doc, 'button', 'iw-btn-ghost', `+ 加牌 ${vm.addCardPrice}墨`);
     addBtn.type = 'button';
-    addBtn.disabled = hasPending || player.inkDrops < vm.addCardPrice;
-    addBtn.title = `花费 ${vm.addCardPrice} 墨滴随机加入 1 张新符牌`;
+    addBtn.disabled = !vm.canAddCard;
+    addBtn.title = vm.addCardDisabledReason ?? `花费 ${vm.addCardPrice} 墨滴随机加入 1 张新符牌`;
     addBtn.addEventListener('click', () => this.callbacks.onAddCard?.());
 
     const incBtn = createEl(

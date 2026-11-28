@@ -4,9 +4,11 @@ import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
 import {
   createInitialShopPlayer,
+  getCurrentRerollPrice,
   openNightShop,
 } from '../../src/sim/shop/shopEngine';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
+import { ShopUI } from '../../src/ui/ShopUI';
 import {
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
@@ -191,10 +193,10 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(models[6]!.canBuy).toBe(false);
     expect(models[6]!.disabledReason).toBe('已售罄');
 
-    // 槽 7：M2 秘籍卷轴 · 3 选 1 诀谱展示
+    // 槽 7：M2 秘籍卷轴 · 3 选 1 诀谱展示（精简 subtitle 不与 description 重复）
     expect(models[7]!.canBuy).toBe(true);
     expect(models[7]!.categoryLabel).toBe('秘籍卷轴 · 3 选 1 诀谱');
-    expect(models[7]!.subtitle).toBe('开启后从 3 本诀谱中任选 1 本升级，含 1 本构筑亲和');
+    expect(models[7]!.subtitle).toBe('3 选 1 诀谱（含 1 本亲和）');
 
     // 灯芯 5 槽满拦截
     const fullWickPlayer: ShopPlayerSnapshot = {
@@ -473,15 +475,213 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(escalated.duplicatePrice).toBe(24); // 18 + 1*6
     expect(escalated.canDuplicate).toBe(false);
 
-    // 52 张上限锁定拓印
+    // 52 张上限锁定拓印、加牌与符牌包货架
     const fullDeck = Array.from({ length: 52 }, (_, i) => ({
       id: `full_${i}`,
       element: 'frost' as const,
       rank: (i % 10) + 1,
       seal: 'none' as const,
     }));
-    const fullVm = buildDeckOverviewViewModel(state, { ...player, deck: fullDeck });
+    const fullPlayer = { ...player, deck: fullDeck };
+    const fullVm = buildDeckOverviewViewModel(state, fullPlayer);
     expect(fullVm.canDuplicate).toBe(false);
     expect(fullVm.duplicateDisabledReason).toContain('52张');
+    expect(fullVm.canAddCard).toBe(false);
+    expect(fullVm.addCardDisabledReason).toBe('牌组已达上限 (52/52)');
+
+    const cardPackState: ShopState = {
+      ...state,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'card_pack',
+          id: 'cp_cap',
+          offerCount: 3,
+          pickCount: 1,
+          name: '符牌包',
+          basePrice: 14,
+          price: 14,
+          locked: false,
+          sold: false,
+          shortEffect: '3 选 1',
+        },
+      ],
+    };
+    const cardPackVms = buildShopShelfViewModels(cardPackState, fullPlayer);
+    expect(cardPackVms[0]!.canBuy).toBe(false);
+    expect(cardPackVms[0]!.disabledReason).toBe('牌组已达上限 (52/52)');
+  });
+
+  it('renders ShopUI night-end merchant wick bonus (+8) in topbar and free first reroll label for 5-misc sect', () => {
+    class MockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      children: MockEl[] = [];
+      parent: MockEl | null = null;
+      ownerDocument: MockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: MockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: MockEl): MockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): MockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: MockEl) => boolean): MockEl[] {
+        const res: MockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+    }
+
+    class MockDoc {
+      defaultView = null;
+      head: MockEl;
+      private byId = new Map<string, MockEl>();
+      constructor() {
+        this.head = new MockEl(this, 'head');
+      }
+      getElementById(id: string): MockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MockEl {
+        const el = new MockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MockDoc();
+    const root = new MockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    const rng = new SeededRng(777);
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 50);
+
+    // 1. 普通构筑：无商灯加成，首刷付费
+    const normalState = openNightShop(2, basePlayer, [], rng);
+    shopUI.update(normalState, basePlayer);
+    const pillNormal = root.findByClass('iw-interest-pill')!;
+    expect(pillNormal.textContent).toBe('下夜利息 +2');
+    const footerNormal = root.findByClass('iw-shop-footer-bar')!;
+    const rerollBtnNormal = footerNormal.findAll((e) => e.tagName === 'BUTTON')[0]!;
+    expect(rerollBtnNormal.textContent).toBe(
+      `刷新货架 · ${getCurrentRerollPrice(normalState, basePlayer)} 墨`,
+    );
+
+    // 2. 装备夜市商灯（on_night_end +8）且 5 杂共鸣 + 0 墨滴：顶栏显示「· 商灯 +8」，首刷显示「免费首刷 (0 墨)」且可用
+    const fiveMiscWithPeddler: ShopPlayerSnapshot = {
+      ...basePlayer,
+      inkDrops: 0,
+      wicks: [
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+        { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ],
+    };
+    // 故意不依赖 state.freeFirstReroll，验证 ShopUI 传 2 参 getCurrentRerollPrice(state, player)
+    const unflaggedState: ShopState = { ...normalState, freeFirstReroll: undefined, rerollCount: 0 };
+    shopUI.update(unflaggedState, fiveMiscWithPeddler);
+
+    const pillPeddler = root.findByClass('iw-interest-pill')!;
+    expect(pillPeddler.textContent).toBe('下夜利息 +0 · 商灯 +8');
+    const footerFree = root.findByClass('iw-shop-footer-bar')!;
+    const rerollBtnFree = footerFree.findAll((e) => e.tagName === 'BUTTON')[0]!;
+    expect(rerollBtnFree.textContent).toBe('免费首刷 (0 墨)');
+    expect(rerollBtnFree.disabled).toBe(false);
+
+    // 3. 5 杂已用完首刷（rerollCount = 1）：切回付费文案且 0 墨时禁用
+    const afterFirstReroll: ShopState = { ...unflaggedState, rerollCount: 1 };
+    shopUI.update(afterFirstReroll, fiveMiscWithPeddler);
+    const footerPaid = root.findByClass('iw-shop-footer-bar')!;
+    const rerollBtnPaid = footerPaid.findAll((e) => e.tagName === 'BUTTON')[0]!;
+    const secondPrice = getCurrentRerollPrice(afterFirstReroll, fiveMiscWithPeddler);
+    expect(secondPrice).toBeGreaterThan(0);
+    expect(rerollBtnPaid.textContent).toBe(`刷新货架 · ${secondPrice} 墨`);
+    expect(rerollBtnPaid.disabled).toBe(true);
+
+    // 4. 无面伶 + 夜市商灯：同时展示失墨提示与商灯加成
+    const facelessWithPeddler: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('faceless_actor', 100),
+      wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+    };
+    shopUI.update(normalState, facelessWithPeddler);
+    const pillFaceless = root.findByClass('iw-interest-pill')!;
+    expect(pillFaceless.textContent).toContain('无面伶失');
+    expect(pillFaceless.textContent).toContain(' · 商灯 +8');
+
+    shopUI.destroy();
   });
 });

@@ -48,6 +48,16 @@ export interface HudUICallbacks {
   readonly onBuildDrawerToggle?: (open: boolean) => void;
 }
 
+function summarizeDrawerManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
+  if (!levels) return '';
+  return `${levels.high_card ?? 1},${levels.pair ?? 1},${levels.two_pair ?? 1},${levels.three_of_a_kind ?? 1},${levels.flush ?? 1},${levels.straight ?? 1},${levels.full_house ?? 1},${levels.four_of_a_kind ?? 1},${levels.straight_flush ?? 1},${levels.five_of_a_kind ?? 1}`;
+}
+
+function summarizeDrawerStats(stats?: Readonly<Partial<PlayerStats>>): string {
+  if (!stats) return 'none';
+  return `${Math.round((stats.damagePct ?? 1) * 100)},${Math.round((stats.attackSpeed ?? 1) * 100)},${Math.round((stats.critChance ?? 0.05) * 100)},${Math.round((stats.dodge ?? 0) * 100)},${Math.round((stats.drawSpeed ?? 1) * 100)},${stats.handLimit ?? 8}`;
+}
+
 /**
  * 战斗 HUD 四角信息与 2 秒构筑速览抽屉（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 规范）：
  * - 左上角：生命条（+ 含正/负值护甲） + 冲刺次数（仅此两项）
@@ -75,6 +85,18 @@ export class HudUI {
   private lastDashKey = '';
   private lastNightKey = '';
   private lastDrawerKey = '';
+  // 60Hz 热路径 DOM 脏值缓存（仅展示值或状态变化时写入 DOM）
+  private lastShowCorner: boolean | null = null;
+  private lastHpWidth = '';
+  private lastHpLow: boolean | null = null;
+  private lastHpText = '';
+  private lastArmorValue: number | null = null;
+  private lastTimerText = '';
+  private lastTimerUrgent: boolean | null = null;
+  private lastInkText = '';
+  private lastInterestText = '';
+  private lastInterestMaxed: boolean | null = null;
+  private lastWalkerId: WalkerId | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private readonly callbacks: HudUICallbacks;
 
@@ -194,28 +216,45 @@ export class HudUI {
     if (!this.tlPanel || !this.trPanel) return;
 
     const showCorner = state.showCornerHud !== false;
-    this.tlPanel.style.display = showCorner ? '' : 'none';
-    this.trPanel.style.display = showCorner ? '' : 'none';
+    if (showCorner !== this.lastShowCorner) {
+      this.lastShowCorner = showCorner;
+      const displayVal = showCorner ? '' : 'none';
+      this.tlPanel.style.display = displayVal;
+      this.trPanel.style.display = displayVal;
+    }
 
     if (showCorner) {
       const maxHp = Math.max(1, Math.round(state.maxHp));
       const hp = Math.max(0, Math.min(maxHp, Math.round(state.hp)));
       const hpPct = (hp / maxHp) * 100;
+      const hpWidth = `${hpPct.toFixed(1)}%`;
+      const hpLow = hpPct <= 30;
       if (this.hpFillEl) {
-        this.hpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-        this.hpFillEl.classList.toggle('is-low', hpPct <= 30);
+        if (hpWidth !== this.lastHpWidth) {
+          this.lastHpWidth = hpWidth;
+          this.hpFillEl.style.width = hpWidth;
+        }
+        if (hpLow !== this.lastHpLow) {
+          this.lastHpLow = hpLow;
+          this.hpFillEl.classList.toggle('is-low', hpLow);
+        }
       }
-      if (this.hpTextEl) {
-        this.hpTextEl.textContent = `${hp} / ${maxHp}`;
+      const hpText = `${hp} / ${maxHp}`;
+      if (this.hpTextEl && hpText !== this.lastHpText) {
+        this.lastHpText = hpText;
+        this.hpTextEl.textContent = hpText;
       }
       if (this.armorBadgeEl) {
         const armor = Math.round(state.armor ?? state.stats?.armor ?? 0);
-        if (armor !== 0) {
-          this.armorBadgeEl.style.display = '';
-          this.armorBadgeEl.textContent = `甲 ${armor}`;
-          this.armorBadgeEl.classList.toggle('is-negative', armor < 0);
-        } else {
-          this.armorBadgeEl.style.display = 'none';
+        if (armor !== this.lastArmorValue) {
+          this.lastArmorValue = armor;
+          if (armor !== 0) {
+            this.armorBadgeEl.style.display = '';
+            this.armorBadgeEl.textContent = `甲 ${armor}`;
+            this.armorBadgeEl.classList.toggle('is-negative', armor < 0);
+          } else {
+            this.armorBadgeEl.style.display = 'none';
+          }
         }
       }
 
@@ -248,21 +287,37 @@ export class HudUI {
       }
 
       if (this.timerEl) {
-        this.timerEl.textContent = formatNightTimer(state.remainingSeconds);
-        this.timerEl.classList.toggle(
-          'is-urgent',
-          state.remainingSeconds > 0 && state.remainingSeconds <= 10,
-        );
+        const timerText = formatNightTimer(state.remainingSeconds);
+        if (timerText !== this.lastTimerText) {
+          this.lastTimerText = timerText;
+          this.timerEl.textContent = timerText;
+        }
+        const isUrgent = state.remainingSeconds > 0 && state.remainingSeconds <= 10;
+        if (isUrgent !== this.lastTimerUrgent) {
+          this.lastTimerUrgent = isUrgent;
+          this.timerEl.classList.toggle('is-urgent', isUrgent);
+        }
       }
-      if (this.inkValEl) {
-        this.inkValEl.textContent = `${Math.max(0, Math.floor(state.inkDrops))}`;
+
+      const inkText = `${Math.max(0, Math.floor(state.inkDrops))}`;
+      if (this.inkValEl && inkText !== this.lastInkText) {
+        this.lastInkText = inkText;
+        this.inkValEl.textContent = inkText;
       }
       if (this.interestEl) {
         const preview = getInterestPreview(state.inkDrops);
-        this.interestEl.textContent = `下夜利息 +${preview.interest}`;
-        this.interestEl.classList.toggle('is-max', preview.isMaxed);
+        const interestText = `下夜利息 +${preview.interest}`;
+        if (interestText !== this.lastInterestText) {
+          this.lastInterestText = interestText;
+          this.interestEl.textContent = interestText;
+        }
+        if (preview.isMaxed !== this.lastInterestMaxed) {
+          this.lastInterestMaxed = preview.isMaxed;
+          this.interestEl.classList.toggle('is-max', preview.isMaxed);
+        }
       }
-      if (this.walkerChipEl) {
+      if (this.walkerChipEl && state.walkerId !== this.lastWalkerId) {
+        this.lastWalkerId = state.walkerId;
         const walker = WALKERS_BY_ID[state.walkerId];
         this.walkerChipEl.textContent = walker.name;
         this.walkerChipEl.style.setProperty('--walker-accent', walker.accentColor);
@@ -302,9 +357,9 @@ export class HudUI {
     const key = [
       state.walkerId,
       state.kills ?? 0,
-      wicks.map((w) => `${w.id}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
-      JSON.stringify(state.manualLevels ?? {}),
-      JSON.stringify(state.stats ?? {}),
+      wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
+      summarizeDrawerManualLevels(state.manualLevels),
+      summarizeDrawerStats(state.stats),
     ].join('|');
 
     if (key === this.lastDrawerKey) return;
@@ -448,6 +503,17 @@ export class HudUI {
     this.lastDashKey = '';
     this.lastNightKey = '';
     this.lastDrawerKey = '';
+    this.lastShowCorner = null;
+    this.lastHpWidth = '';
+    this.lastHpLow = null;
+    this.lastHpText = '';
+    this.lastArmorValue = null;
+    this.lastTimerText = '';
+    this.lastTimerUrgent = null;
+    this.lastInkText = '';
+    this.lastInterestText = '';
+    this.lastInterestMaxed = null;
+    this.lastWalkerId = null;
     this.drawerOpen = false;
   }
 }

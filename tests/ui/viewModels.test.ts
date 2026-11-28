@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
+import { HandUI } from '../../src/ui/HandUI';
+import { HudUI } from '../../src/ui/HudUI';
 import {
   FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
@@ -14,7 +16,8 @@ import {
   getInterestPreview,
   shouldTuckHandIdle,
 } from '../../src/ui/viewModels';
-import { shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
+import { mountCardsPreviewStage, shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
+import { injectInkwickStyles, renderElementSvg } from '../../src/ui/styles';
 
 const SAMPLE_HAND: readonly Card[] = [
   { id: 'c_oldest', element: 'shadow', rank: 2, seal: 'ink_seal' },
@@ -103,20 +106,20 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(sorted[3]!.scoreRole).toBe('scoring');
     expect(sorted[2]!.scoreRole).toBe('none');
 
-    // Left-to-right wick ordering test: 守财灯(+10 mult) BEFORE 断弦(×2.5) > 断弦 BEFORE 守财灯
+    // Left-to-right wick ordering test: 守财灯(+10 mult at 150 ink) BEFORE 断弦(×2.5) > 断弦 BEFORE 守财灯
     const twoCardHand: Card[] = [
       { id: 'p1', element: 'ember', rank: 6, seal: 'none' },
       { id: 'p2', element: 'ember', rank: 6, seal: 'none' },
     ];
     const addBeforeMul = computeHandPreview(twoCardHand, [0, 1], {
-      inkDrops: 100, // +10 mult from 守财灯
+      inkDrops: 150, // +10 mult from 守财灯 (per 15 ink, cap +14)
       wicks: [
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
         { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
       ],
     })!;
     const mulBeforeAdd = computeHandPreview(twoCardHand, [0, 1], {
-      inkDrops: 100,
+      inkDrops: 150,
       wicks: [
         { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
@@ -436,5 +439,617 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     // Full-hand burnout warning expands the hand to surface burn gauge clearly
     expect(shouldTuckHandIdle(0, 8, 8)).toBe(false);
     expect(shouldTuckHandIdle(0, 9, 8)).toBe(false);
+  });
+
+  it('exposes handPowerMult, floored nerf badge, 5-misc +1 level, and nerf_mult animation tone cleanly', () => {
+    const highCards: Card[] = [
+      { id: 'h1', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'h2', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'h3', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'h4', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'h5', element: 'ember', rank: 1, seal: 'none' },
+    ];
+
+    // 1张 Lv.1 散牌无倍率灯芯：1 × 0.3 保底为 1
+    const singleFloored = computeHandPreview(highCards, [0])!;
+    expect(singleFloored.handType).toBe('high_card');
+    expect(singleFloored.handPowerMult).toBe(0.3);
+    expect(singleFloored.isHandPowerFloored).toBe(true);
+
+    // 1张散牌带余烬(+4倍 -> 5 × 0.3 = 1.5)：不触保底
+    const singleUnfloored = computeHandPreview(highCards, [0], {
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    })!;
+    expect(singleUnfloored.handPowerMult).toBe(0.3);
+    expect(singleUnfloored.isHandPowerFloored).toBe(false);
+
+    // 2/3/4/5张散牌阶梯解封：0.475 / 0.65 / 0.825 / 1
+    expect(computeHandPreview(highCards, [0, 1])!.handPowerMult).toBe(0.475);
+    expect(computeHandPreview(highCards, [0, 1, 2])!.handPowerMult).toBe(0.65);
+    expect(computeHandPreview(highCards, [0, 1, 2, 3])!.handPowerMult).toBe(0.825);
+    expect(computeHandPreview(highCards, [0, 1, 2, 3, 4])!.handPowerMult).toBe(1);
+
+    // 对子威能 > 1
+    const pairPreview = computeHandPreview(SAMPLE_HAND, [1, 3])!;
+    expect(pairPreview.handPowerMult).toBe(1.1);
+    expect(pairPreview.isHandPowerFloored).toBe(false);
+
+    // 5 杂共鸣给 preview.level 同步 +1 级
+    const fiveMiscWicks: WickState[] = [
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+    ];
+    const fiveMiscPreview = computeHandPreview(SAMPLE_HAND, [1, 3], {
+      manualLevels: { pair: 2 },
+      wicks: fiveMiscWicks,
+    })!;
+    expect(fiveMiscPreview.level).toBe(3);
+
+    // 计分动画分级色调：保底1倍 -> '保底 1×' + 'nerf_mult'，且标签清洗为 '孤符力微'
+    const flooredStep = {
+      sourceType: 'hand_base' as const,
+      sourceId: 'high_card_power',
+      label: '孤符力微(保底1倍)',
+      xMult: 0.3,
+      chipsAfter: 17,
+      multAfter: 1,
+    };
+    expect(formatScoreStepLabel(flooredStep)).toBe('孤符力微');
+    expect(formatScoreStepBadge(flooredStep)).toEqual({
+      badgeText: '保底 1×',
+      tone: 'nerf_mult',
+    });
+
+    const unflooredStep = {
+      sourceType: 'hand_base' as const,
+      sourceId: 'high_card_power',
+      label: '孤符力微',
+      xMult: 0.3,
+      chipsAfter: 17,
+      multAfter: 1.5,
+    };
+    expect(formatScoreStepBadge(unflooredStep)).toEqual({
+      badgeText: '×0.3',
+      tone: 'nerf_mult',
+    });
+
+    const boostStep = {
+      sourceType: 'hand_base' as const,
+      sourceId: 'pair_power',
+      label: '对子威能',
+      xMult: 1.1,
+      chipsAfter: 32,
+      multAfter: 2.2,
+    };
+    expect(formatScoreStepBadge(boostStep)).toEqual({
+      badgeText: '×1.1',
+      tone: 'mul_mult',
+    });
+
+    // 3 位有效小数保留：2/4 张散牌精确显示 ×0.475 / ×0.825，常规倍数仍无多余尾零
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'hand_base',
+        sourceId: 'high_card_power',
+        label: '孤符力微',
+        xMult: 0.475,
+        chipsAfter: 20,
+        multAfter: 2.375,
+      }),
+    ).toEqual({ badgeText: '×0.475', tone: 'nerf_mult' });
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'hand_base',
+        sourceId: 'high_card_power',
+        label: '孤符力微',
+        xMult: 0.825,
+        chipsAfter: 20,
+        multAfter: 4.125,
+      }),
+    ).toEqual({ badgeText: '×0.825', tone: 'nerf_mult' });
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'hand_base',
+        sourceId: 'two_pair_power',
+        label: '两对威能',
+        xMult: 1.35,
+        chipsAfter: 40,
+        multAfter: 4.05,
+      }),
+    ).toEqual({ badgeText: '×1.35', tone: 'mul_mult' });
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'hand_base',
+        sourceId: 'five_of_a_kind_power',
+        label: '五同威能',
+        xMult: 2,
+        chipsAfter: 150,
+        multAfter: 24,
+      }),
+    ).toEqual({ badgeText: '×2', tone: 'mul_mult' });
+  });
+
+  it('respects wick_eternal_rime maxHandSizeDelta (+1) without double-counting effectiveMaxHandSize and renders semantic SVG/CSS rules', () => {
+    const eternalRimeWick: readonly WickState[] = [
+      { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+    ];
+
+    // ① 10 张手牌打出 1 张烬牌，全部 9 张留手霜牌都触发玄冰魄 ×1.25（绝不被截断）
+    const tenCardHand: Card[] = [
+      { id: 'play_e9', element: 'ember', rank: 9, seal: 'none' },
+      ...Array.from({ length: 9 }, (_, i) => ({
+        id: `held_f_${i}`,
+        element: 'frost' as const,
+        rank: i + 1,
+        seal: 'none' as const,
+      })),
+    ];
+    const tenCardWithBaseCap = computeHandPreview(tenCardHand, [0], {
+      maxHandSize: 8,
+      wicks: eternalRimeWick,
+    })!;
+    expect(
+      tenCardWithBaseCap.scoringResult.steps.filter((s) => s.sourceId === 'wick_eternal_rime'),
+    ).toHaveLength(9);
+
+    const tenCardWithEffectiveCap = computeHandPreview(tenCardHand, [0], {
+      effectiveMaxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(
+      tenCardWithEffectiveCap.scoringResult.steps.filter((s) => s.sourceId === 'wick_eternal_rime'),
+    ).toHaveLength(9);
+
+    // ② 精确边界验证：12 张手牌打出对子 + 1 张墨封伴弃后留手 9 张
+    // 传入已含 +1 的 effectiveMaxHandSize: 9 时上限严格为 9（不双算为 10），因此满手 9/9 不补摸！
+    const twelveCardBoundaryHand: Card[] = [
+      { id: 'p1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'p2', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'ink_disc', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      ...Array.from({ length: 9 }, (_, i) => ({
+        id: `held_b_${i}`,
+        element: 'frost' as const,
+        rank: i + 1,
+        seal: 'none' as const,
+      })),
+    ];
+    const noDoubleCount = computeHandPreview(twelveCardBoundaryHand, [0, 1, 2], {
+      effectiveMaxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(noDoubleCount.inkSealDiscardCardIds).toEqual(['ink_disc']);
+    expect(noDoubleCount.scoringResult.bonusDrawCount).toBe(0);
+
+    // effectiveMaxHandSize 与 maxHandSize 同时提供时优先取 effectiveMaxHandSize，不二次叠加
+    const effectiveWins = computeHandPreview(twelveCardBoundaryHand, [0, 1, 2], {
+      maxHandSize: 9,
+      effectiveMaxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(effectiveWins.scoringResult.bonusDrawCount).toBe(0);
+
+    // 仅传基础 maxHandSize: 9（未含灯芯增量）时叠加 +1 为 10，9 < 10 触发墨封补摸 1 张
+    const baseCapAddsDelta = computeHandPreview(twelveCardBoundaryHand, [0, 1, 2], {
+      maxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(baseCapAddsDelta.scoringResult.bonusDrawCount).toBe(1);
+
+    // 11 张手牌打出 3 张留手 8 张 + effectiveMaxHandSize: 9 -> 8 < 9 触发补摸 1 张（证明生效上限确实是 9 而非 8）
+    const elevenCardHand = twelveCardBoundaryHand.slice(0, 11);
+    const belowEffectiveCap = computeHandPreview(elevenCardHand, [0, 1, 2], {
+      effectiveMaxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(belowEffectiveCap.scoringResult.bonusDrawCount).toBe(1);
+
+    // 四元素 SVG 区分 fill 与 stroke 语义类，确保深色 .iw-spell-badge 中图标清晰且霜雪花不被填成实心块
+    const frostSvg = renderElementSvg('frost', 14);
+    expect(frostSvg).toContain('iw-el-glyph-stroke');
+    expect(frostSvg).toContain('fill="none"');
+    expect(renderElementSvg('ember', 14)).toContain('iw-el-glyph-fill');
+    expect(renderElementSvg('thunder', 14)).toContain('iw-el-glyph-fill');
+    expect(renderElementSvg('shadow', 14)).toContain('iw-el-glyph-fill');
+
+    // 验证 P1-1 样式护栏：防复乘 opacity: 1 !important、弃置牌半透明层叠顺序、下沉收敛与计分条间距
+    let injectedCss = '';
+    const fakeDoc = {
+      getElementById: () => null,
+      createElement: () => ({
+        id: '',
+        set textContent(v: string) {
+          injectedCss = v;
+        },
+      }),
+      head: { appendChild: () => undefined },
+    } as unknown as Document;
+    injectInkwickStyles(fakeDoc);
+
+    expect(injectedCss).toContain('.iw-hand-dock.is-threat-occluded {\n  opacity: 1 !important;\n}');
+    const selectedRuleIdx = injectedCss.indexOf(
+      '.iw-hand-dock.is-threat-occluded .iw-card.is-selected {',
+    );
+    const discardRuleIdx = injectedCss.indexOf(
+      '.iw-hand-dock.is-threat-occluded .iw-card.is-selected.is-role-discard_plain {',
+    );
+    expect(selectedRuleIdx).toBeGreaterThan(-1);
+    expect(discardRuleIdx).toBeGreaterThan(selectedRuleIdx);
+    expect(injectedCss).toContain('transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);');
+    expect(injectedCss).toContain(
+      '.iw-hand-cards.is-idle-tucked {\n  transform: translateY(14px) scale(0.86);\n}',
+    );
+    expect(injectedCss).toContain(
+      '.iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {',
+    );
+    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 228px;');
+
+    // 健壮性护栏：非整数 / NaN 下标与非有限上限绝不抛异常或产出 NaN 补摸
+    expect(computeHandPreview(SAMPLE_HAND, [Number.NaN, 1.5])).toBeNull();
+    const nanEffectiveCap = computeHandPreview(elevenCardHand, [0, 1, 2], {
+      effectiveMaxHandSize: Number.NaN,
+      maxHandSize: 9,
+      wicks: eternalRimeWick,
+    })!;
+    expect(Number.isFinite(nanEffectiveCap.scoringResult.bonusDrawCount)).toBe(true);
+    expect(nanEffectiveCap.scoringResult.bonusDrawCount).toBe(1);
+    const infCap = computeHandPreview(elevenCardHand, [0, 1, 2], {
+      effectiveMaxHandSize: Number.POSITIVE_INFINITY,
+      maxHandSize: Number.NaN,
+      wicks: eternalRimeWick,
+    })!;
+    expect(Number.isFinite(infCap.scoringResult.bonusDrawCount)).toBe(true);
+  });
+
+  it('verifies HandUI effectiveMaxHandSize + 3-decimal handPowerMult display and HudUI zero-JSON.stringify drawer updates', () => {
+    type Listener = (ev?: unknown) => void;
+    class MiniEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      value = '';
+      selected = false;
+      checked = false;
+      min = '';
+      max = '';
+      offsetWidth = 100;
+      dataset: Record<string, string> = {};
+      children: MiniEl[] = [];
+      parent: MiniEl | null = null;
+      ownerDocument: MiniDoc;
+      listeners = new Map<string, Listener[]>();
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: MiniDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      get lastChild(): MiniEl | null {
+        return this.children[this.children.length - 1] ?? null;
+      }
+      appendChild(child: MiniEl): MiniEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MiniEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MiniEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        return { left: 600, top: 300, width: 44, height: 54 };
+      }
+      closest(): MiniEl | null {
+        return null;
+      }
+      querySelector(): MiniEl | null {
+        return null;
+      }
+      findByClass(cls: string): MiniEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): MiniEl[] {
+        const res: MiniEl[] = [];
+        if (this.classList.contains(cls)) res.push(this);
+        for (const c of this.children) res.push(...c.findAllByClass(cls));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+
+    class MiniWin {
+      innerWidth = 1280;
+      innerHeight = 720;
+      listeners = new Map<string, Listener[]>();
+      addEventListener(type: string, fn: Listener): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      removeEventListener(type: string, fn: Listener): void {
+        const arr = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          arr.filter((x) => x !== fn),
+        );
+      }
+      dispatchKey(key: string, extra: Record<string, unknown> = {}): boolean {
+        let prevented = false;
+        const ev = {
+          key,
+          code: key === ' ' ? 'Space' : key,
+          ctrlKey: false,
+          altKey: false,
+          metaKey: false,
+          target: null,
+          preventDefault: () => {
+            prevented = true;
+          },
+          ...extra,
+        };
+        for (const fn of this.listeners.get('keydown') ?? []) fn(ev);
+        return prevented;
+      }
+      requestAnimationFrame(): number {
+        return 1;
+      }
+      cancelAnimationFrame(): void {}
+      setTimeout(): number {
+        return 1;
+      }
+      clearTimeout(): void {}
+    }
+
+    class MiniDoc {
+      defaultView: MiniWin | null;
+      head: MiniEl;
+      private byId = new Map<string, MiniEl>();
+      constructor(win: MiniWin | null = null) {
+        this.defaultView = win;
+        this.head = new MiniEl(this, 'head');
+      }
+      getElementById(id: string): MiniEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      querySelector(): MiniEl | null {
+        return null;
+      }
+      createElement(tag: string): MiniEl {
+        const el = new MiniEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    // --- 1. HandUI：3 位小数威能文案（×0.475 / ×0.825） + effectiveMaxHandSize 防双算 + 空闲下沉 + 9号键选牌 ---
+    const win = new MiniWin();
+    const doc = new MiniDoc(win);
+    const handRoot = new MiniEl(doc, 'div');
+    let latestBonusDraw: number | null = null;
+    const handUI = new HandUI({
+      onSelectionChange: (_indices, preview) => {
+        latestBonusDraw = preview?.scoringResult.bonusDrawCount ?? null;
+      },
+    });
+    handUI.mount(handRoot as unknown as HTMLElement);
+
+    const highHand: Card[] = [
+      { id: 'hc1', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'hc2', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'hc3', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'hc4', element: 'shadow', rank: 3, seal: 'none' },
+    ];
+    handUI.update({
+      hand: highHand,
+      handLimit: 8,
+      drawPileCount: 20,
+      discardPileCount: 0,
+      drawProgress: 0.2,
+      castCooldownRemaining: 0,
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    });
+
+    const cardsWrap = handRoot.findByClass('iw-hand-cards')!;
+    expect(cardsWrap.classList.contains('is-idle-tucked')).toBe(true);
+
+    // 选 2 张散牌 -> 精确展示 孤符力微 ×0.475 且立刻展开
+    handRoot.findAllByClass('iw-card')[0]!.click();
+    handRoot.findAllByClass('iw-card')[1]!.click();
+    expect(cardsWrap.classList.contains('is-idle-tucked')).toBe(false);
+    expect(handRoot.findByClass('iw-preview-power-pill')!.textContent).toBe('孤符力微 ×0.475');
+
+    // 再选 2 张构成 4 张散牌 -> 精确展示 孤符力微 ×0.825
+    handRoot.findAllByClass('iw-card')[2]!.click();
+    handRoot.findAllByClass('iw-card')[3]!.click();
+    expect(handRoot.findByClass('iw-preview-power-pill')!.textContent).toBe('孤符力微 ×0.825');
+
+    // 切到 12 张边界手牌（含 wick_eternal_rime 且 handLimit 已是生效上限 9）：选对子 + 墨封伴弃后剩 9 张不补摸
+    handUI.clearSelection();
+    const boundaryHand: Card[] = [
+      { id: 'bp1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'bp2', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'bink', element: 'shadow', rank: 2, seal: 'ink_seal' },
+      ...Array.from({ length: 9 }, (_, i) => ({
+        id: `bh_${i}`,
+        element: 'frost' as const,
+        rank: i + 1,
+        seal: 'none' as const,
+      })),
+    ];
+    handUI.update({
+      hand: boundaryHand,
+      handLimit: 9,
+      drawPileCount: 20,
+      discardPileCount: 0,
+      drawProgress: 0.4,
+      castCooldownRemaining: 0,
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+    });
+    expect(cardsWrap.classList.contains('is-idle-tucked')).toBe(false);
+    handRoot.findAllByClass('iw-card')[0]!.click();
+    handRoot.findAllByClass('iw-card')[1]!.click();
+    handRoot.findAllByClass('iw-card')[2]!.click();
+    expect(latestBonusDraw).toBe(0);
+
+    // 省略可选 handLimit 但携带 wick_eternal_rime 时自动按 8+1=9 显示上限，且按数字键 9 可直接选中第 9 张牌，Ctrl+1 组合键不误触
+    handUI.clearSelection();
+    handUI.update({
+      hand: boundaryHand.slice(0, 9),
+      drawPileCount: 20,
+      discardPileCount: 0,
+      drawProgress: 0.4,
+      castCooldownRemaining: 0,
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+    });
+    expect(handRoot.findByClass('iw-draw-meta')!.allText()).toContain('手牌 9/9');
+    expect(win.dispatchKey('1', { ctrlKey: true })).toBe(false);
+    expect(handUI.getSelectedHandIndices()).toEqual([]);
+    expect(win.dispatchKey('9')).toBe(true);
+    expect(handUI.getSelectedHandIndices()).toEqual([8]);
+    handUI.destroy();
+
+    // --- 2. HudUI：Tab 构筑抽屉零 JSON.stringify 且属性/诀谱变化即时刷新 ---
+    const hudRoot = new MiniEl(doc, 'div');
+    const hud = new HudUI();
+    hud.mount(hudRoot as unknown as HTMLElement);
+    hud.toggleBuildDrawer(true);
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      hud.update({
+        night: 1,
+        remainingSeconds: 45,
+        hp: 100,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 25,
+        walkerId: 'lantern_bearer',
+        wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+        manualLevels: { pair: 1 },
+      });
+      const drawer = hudRoot.findByClass('iw-build-drawer')!;
+      expect(drawer.allText()).toContain('全部牌型均为 Lv.1');
+      expect(drawer.allText()).not.toContain('伤害倍率 / 攻速');
+
+      // 更新 stats + 升级对子诀谱 -> 抽屉脏键命中并即时刷新，且零 JSON.stringify
+      hud.update({
+        night: 1,
+        remainingSeconds: 44,
+        hp: 100,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 25,
+        walkerId: 'lantern_bearer',
+        wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+        manualLevels: { pair: 3 },
+        stats: { damagePct: 1.25, attackSpeed: 1.1, critChance: 0.15, dodge: 0.1, drawSpeed: 1.2, handLimit: 9 },
+      });
+      expect(drawer.allText()).toContain('对子 Lv.3');
+      expect(drawer.allText()).toContain('125% / 110%');
+      expect(drawer.allText()).toContain('120% / 9');
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+      hud.destroy();
+    }
+
+    // --- 3. PreviewStage 运行时闭环验证：选牌施放 -> 同步 UI 再播动画 -> 切夜市 -> 继续出战下夜 ---
+    const stageWin = new MiniWin();
+    const stageDoc = new MiniDoc(stageWin);
+    const stageRoot = new MiniEl(stageDoc, 'div');
+    const stage = mountCardsPreviewStage(stageRoot as unknown as HTMLElement, {
+      initialMode: 'combat',
+      seed: 20261127,
+    });
+    try {
+      expect(stage.getMode()).toBe('combat');
+      expect(stageRoot.findByClass('iw-draw-meta')!.allText()).toContain('手牌 5/8');
+      expect(stageRoot.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(true);
+
+      // 选牌后展开并施放：立即进入冷却且手牌减少、计分舞台亮起
+      stageWin.dispatchKey('1');
+      expect(stageRoot.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(false);
+      stageWin.dispatchKey('e');
+      expect(stageRoot.findByClass('iw-draw-meta')!.allText()).toContain('手牌 4/8');
+      expect(stageRoot.findByClass('iw-score-stage')!.classList.contains('is-hidden')).toBe(false);
+
+      // 切夜市并点击继续出战进入第 2 夜（结算夜末经济：115 墨 -> 利息 +4 = 119 墨）
+      stage.setMode('shop');
+      expect(stage.getMode()).toBe('shop');
+      const nextNightBtn = stageRoot.findByClass('iw-shop-next-btn')!;
+      nextNightBtn.click();
+      expect(stage.getMode()).toBe('combat');
+      expect(stageRoot.findByClass('iw-night-title')!.allText()).toContain('第 2 / 20 夜');
+      expect(stageRoot.findByClass('iw-hud-tr')!.allText()).toContain('119');
+    } finally {
+      stage.destroy();
+    }
   });
 });

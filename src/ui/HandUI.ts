@@ -1,4 +1,5 @@
 import { ELEMENT_META, WAX_SEALS, WICKS_BY_ID } from '../data';
+import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import {
   DEFAULT_HAND_LIMIT,
   MAX_CAST_CARDS,
@@ -26,6 +27,7 @@ import {
 
 export interface HandUIState {
   readonly hand: readonly Card[];
+  /** 生效手牌上限（已含灯芯 maxHandSizeDelta，如 CombatSim / PreviewStage；未传时按默认上限叠加灯芯被动） */
   readonly handLimit?: number;
   readonly drawPileCount: number;
   readonly discardPileCount: number;
@@ -45,6 +47,7 @@ export interface HandUIState {
   readonly dashesRecently?: number;
   readonly thunderChainsContext?: number;
   readonly frozenTargetCount?: number;
+  /** 玩家已损失生命百分比（量纲 0..100，如损血一半传 50；与 ScoringContext.missingHpPct 一致） */
   readonly missingHpPct?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
@@ -77,6 +80,11 @@ function summarizeDeckElements(deckCards?: readonly Card[]): string {
   return `${e}/${f}/${t}/${s}`;
 }
 
+function summarizeManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
+  if (!levels) return '';
+  return `${levels.high_card ?? 1},${levels.pair ?? 1},${levels.two_pair ?? 1},${levels.three_of_a_kind ?? 1},${levels.flush ?? 1},${levels.straight ?? 1},${levels.full_house ?? 1},${levels.four_of_a_kind ?? 1},${levels.straight_flush ?? 1},${levels.five_of_a_kind ?? 1}`;
+}
+
 /**
  * 底部中间手牌扇形栏与实时预估施放区（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 安全规范）：
  * - 最多展示 8 张宣纸符牌，扇形排开，选中弹性抬起，支持 1–8 选牌 / E 或全局右键施放 / Q 清空
@@ -104,6 +112,18 @@ export class HandUI {
   private lastEntries: readonly SortedHandEntry[] = [];
   private lastPreview: HandPreviewModel | null = null;
   private lastStructuralKey = '';
+
+  // 60Hz 热路径 DOM 脏值缓存（仅值变化时写入 DOM）
+  private lastIdleTucked: boolean | null = null;
+  private lastDrawWidth = '';
+  private lastBurnWidth = '';
+  private lastPileText = '';
+  private lastHandCapText = '';
+  private lastCanCast: boolean | null = null;
+  private lastIsCooldown: boolean | null = null;
+  private lastCastCdTransform = '';
+  private lastCastTitle = '';
+  private lastCastSub = '';
 
   private readonly callbacks: HandUICallbacks;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -262,13 +282,19 @@ export class HandUI {
     this.lastState = state;
     if (!this.root) return;
 
-    const handLimit = Math.max(1, state.handLimit ?? DEFAULT_HAND_LIMIT);
+    const wicks = state.wicks ?? [];
+    const wickCatalog = state.wickCatalog ?? WICKS_BY_ID;
+    const handLimit =
+      state.handLimit !== undefined && Number.isFinite(state.handLimit)
+        ? Math.max(1, Math.floor(state.handLimit))
+        : Math.max(
+            1,
+            DEFAULT_HAND_LIMIT + collectPassiveRuleModifiers(wicks, wickCatalog).maxHandSizeDelta,
+          );
     const liveIds = new Set(state.hand.map((c) => c.id));
     this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
 
     const selectedIndices = this.getSelectedHandIndices();
-    const wicks = state.wicks ?? [];
-    const wickCatalog = state.wickCatalog ?? WICKS_BY_ID;
 
     const structuralKey = [
       this.sortMode,
@@ -286,7 +312,7 @@ export class HandUI {
       summarizeDeckElements(state.deckCards),
       state.nightNumber ?? 1,
       state.isBossNight ? 1 : 0,
-      JSON.stringify(state.manualLevels ?? {}),
+      summarizeManualLevels(state.manualLevels),
     ].join('|');
 
     if (structuralKey !== this.lastStructuralKey) {
@@ -305,7 +331,7 @@ export class HandUI {
         nightNumber: state.nightNumber,
         isBossNight: state.isBossNight,
         deckCards: state.deckCards,
-        maxHandSize: handLimit,
+        effectiveMaxHandSize: handLimit,
       });
       this.lastEntries = buildSortedHandView(
         state.hand,
@@ -318,55 +344,90 @@ export class HandUI {
       this.renderPreview(this.lastPreview);
     }
 
-    // 60fps 轻量热更新
-    if (this.cardsWrapEl) {
-      this.cardsWrapEl.classList.toggle(
-        'is-idle-tucked',
-        shouldTuckHandIdle(selectedIndices.length, state.hand.length, handLimit),
-      );
-    }
-    const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
-    if (this.drawFillEl) {
-      this.drawFillEl.style.width = `${drawPct.toFixed(1)}%`;
-    }
-    if (this.burnFillEl) {
-      this.burnFillEl.style.width = `${drawPct.toFixed(1)}%`;
-    }
-    if (this.pileCountEl) {
-      this.pileCountEl.textContent = `抽 ${state.drawPileCount} / 弃 ${state.discardPileCount}`;
-    }
-    if (this.handCapEl) {
-      this.handCapEl.textContent = `手牌 ${state.hand.length}/${handLimit}`;
+    // 60fps 轻量热更新（按脏值缓存按需写入 DOM，避免每帧无意义重绘/重排）
+    const nextIdleTucked = shouldTuckHandIdle(selectedIndices.length, state.hand.length, handLimit);
+    if (this.cardsWrapEl && nextIdleTucked !== this.lastIdleTucked) {
+      this.lastIdleTucked = nextIdleTucked;
+      this.cardsWrapEl.classList.toggle('is-idle-tucked', nextIdleTucked);
     }
 
-    const cdTotal = Math.max(0.1, state.castCooldownTotal ?? 1.0);
+    const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
+    const drawWidth = `${drawPct.toFixed(1)}%`;
+    if (this.drawFillEl && drawWidth !== this.lastDrawWidth) {
+      this.lastDrawWidth = drawWidth;
+      this.drawFillEl.style.width = drawWidth;
+    }
+    if (this.burnFillEl && drawWidth !== this.lastBurnWidth) {
+      this.lastBurnWidth = drawWidth;
+      this.burnFillEl.style.width = drawWidth;
+    }
+
+    const pileText = `抽 ${state.drawPileCount} / 弃 ${state.discardPileCount}`;
+    if (this.pileCountEl && pileText !== this.lastPileText) {
+      this.lastPileText = pileText;
+      this.pileCountEl.textContent = pileText;
+    }
+
+    const handCapText = `手牌 ${state.hand.length}/${handLimit}`;
+    if (this.handCapEl && handCapText !== this.lastHandCapText) {
+      this.lastHandCapText = handCapText;
+      this.handCapEl.textContent = handCapText;
+    }
+
+    const cdTotal = Math.max(
+      0.1,
+      state.castCooldownTotal !== undefined && Number.isFinite(state.castCooldownTotal)
+        ? state.castCooldownTotal
+        : 1.0,
+    );
     const cdRem = Math.max(0, state.castCooldownRemaining);
     const cdRatio = Math.min(1, cdRem / cdTotal);
     const interactive = state.interactive !== false;
     const canCast = interactive && selectedIndices.length > 0 && cdRem <= 0.001;
+    const isCooldown = cdRem > 0.02;
 
     if (this.castBtnEl) {
-      this.castBtnEl.disabled = !canCast;
-      this.castBtnEl.classList.toggle('is-cooldown', cdRem > 0.02);
+      if (canCast !== this.lastCanCast) {
+        this.lastCanCast = canCast;
+        this.castBtnEl.disabled = !canCast;
+      }
+      if (isCooldown !== this.lastIsCooldown) {
+        this.lastIsCooldown = isCooldown;
+        this.castBtnEl.classList.toggle('is-cooldown', isCooldown);
+      }
     }
-    if (this.castCdEl) {
-      this.castCdEl.style.transform = `scaleX(${cdRatio.toFixed(3)})`;
+
+    const cdTransform = `scaleX(${cdRatio.toFixed(3)})`;
+    if (this.castCdEl && cdTransform !== this.lastCastCdTransform) {
+      this.lastCastCdTransform = cdTransform;
+      this.castCdEl.style.transform = cdTransform;
     }
+
     if (this.castBtnTitleEl && this.castBtnSubEl) {
-      if (cdRem > 0.02) {
-        this.castBtnTitleEl.textContent = `调息中 ${cdRem.toFixed(1)}s`;
-        this.castBtnSubEl.textContent = '1 秒公共冷却';
+      let nextTitle: string;
+      let nextSub: string;
+      if (isCooldown) {
+        nextTitle = `调息中 ${cdRem.toFixed(1)}s`;
+        nextSub = `${Number(cdTotal.toFixed(2))} 秒公共冷却`;
       } else if (this.lastPreview) {
-        this.castBtnTitleEl.textContent = `施放 ${this.lastPreview.handName} [E]`;
-        this.castBtnSubEl.textContent =
+        nextTitle = `施放 ${this.lastPreview.handName} [E]`;
+        nextSub =
           this.lastPreview.handType === 'high_card' &&
           selectedIndices.length === 1 &&
           state.hand.length >= 4
             ? '可多选杂牌顺手换牌'
             : `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
       } else {
-        this.castBtnTitleEl.textContent = '施放法术 [E]';
-        this.castBtnSubEl.textContent = '选 1–5 张 · 右键快施';
+        nextTitle = '施放法术 [E]';
+        nextSub = '选 1–5 张 · 右键快施';
+      }
+      if (nextTitle !== this.lastCastTitle) {
+        this.lastCastTitle = nextTitle;
+        this.castBtnTitleEl.textContent = nextTitle;
+      }
+      if (nextSub !== this.lastCastSub) {
+        this.lastCastSub = nextSub;
+        this.castBtnSubEl.textContent = nextSub;
       }
     }
   }
@@ -417,6 +478,22 @@ export class HandUI {
 
     this.previewEl.append(nameSpan, mathWrap, spellBadge);
 
+    if (preview.handPowerMult < 1) {
+      const powerText = preview.isHandPowerFloored
+        ? '孤符保底 1×'
+        : `孤符力微 ×${Number(preview.handPowerMult.toFixed(3))}`;
+      this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-power-pill is-nerf', powerText));
+    } else if (preview.handPowerMult > 1) {
+      this.previewEl.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-preview-power-pill is-boost',
+          `威能 ×${Number(preview.handPowerMult.toFixed(3))}`,
+        ),
+      );
+    }
+
     if (preview.extraCasts > 0) {
       this.previewEl.appendChild(
         createEl(doc, 'span', 'iw-preview-extra-pill', `连放 ×${preview.extraCasts + 1}`),
@@ -455,6 +532,7 @@ export class HandUI {
     const doc = this.cardsWrapEl.ownerDocument;
     this.cardsWrapEl.replaceChildren();
     this.burnFillEl = null;
+    this.lastBurnWidth = '';
 
     const total = entries.length;
     const mid = (total - 1) / 2;
@@ -523,11 +601,13 @@ export class HandUI {
         );
         const track = createEl(doc, 'div', 'iw-burn-track');
         const fill = createEl(doc, 'div', `iw-burn-fill${isInkSeal ? ' is-ink-seal' : ''}`);
-        fill.style.width = `${Math.max(0, Math.min(100, drawProgress * 100)).toFixed(1)}%`;
+        const initialBurnWidth = `${Math.max(0, Math.min(100, drawProgress * 100)).toFixed(1)}%`;
+        fill.style.width = initialBurnWidth;
         track.appendChild(fill);
         gauge.append(label, track);
         cardEl.appendChild(gauge);
         this.burnFillEl = fill;
+        this.lastBurnWidth = initialBurnWidth;
       }
 
       cardEl.addEventListener('pointermove', (ev) => {
@@ -596,6 +676,7 @@ export class HandUI {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (!this.lastState || this.lastState.interactive === false) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     const target = e.target as HTMLElement | null;
     if (
       target &&
@@ -604,7 +685,7 @@ export class HandUI {
       return;
     }
 
-    if (e.key >= '1' && e.key <= '8') {
+    if (e.key >= '1' && e.key <= '9') {
       const displayIdx = Number(e.key) - 1;
       const entry = this.lastEntries[displayIdx];
       if (entry) {
@@ -653,5 +734,15 @@ export class HandUI {
     this.sortButtons.clear();
     this.selectedCardIds = [];
     this.lastStructuralKey = '';
+    this.lastIdleTucked = null;
+    this.lastDrawWidth = '';
+    this.lastBurnWidth = '';
+    this.lastPileText = '';
+    this.lastHandCapText = '';
+    this.lastCanCast = null;
+    this.lastIsCooldown = null;
+    this.lastCastCdTransform = '';
+    this.lastCastTitle = '';
+    this.lastCastSub = '';
   }
 }

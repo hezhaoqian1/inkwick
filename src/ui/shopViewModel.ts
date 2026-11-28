@@ -89,6 +89,8 @@ export interface DeckOverviewViewModel {
   readonly sealCounts: Readonly<Record<ActiveWaxSeal, number>>;
   readonly unsealedCount: number;
   readonly addCardPrice: number;
+  readonly canAddCard: boolean;
+  readonly addCardDisabledReason: string | null;
   readonly incineratePrice: number;
   readonly incinerateRemainingThisNight: number;
   readonly incinerateMaxPerNight: number;
@@ -261,6 +263,9 @@ export function buildShopShelfViewModels(
         categoryLabel = '符牌包';
         subtitle = `${item.offerCount} 选 ${item.pickCount}`;
         accentColor = UI_THEME.elements.shadow;
+        if (!disabledReason && player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
+          disabledReason = `牌组已达上限 (${player.deck.length}/${DECK_SERVICE_PRICING.maxDeckSize})`;
+        }
         break;
       }
 
@@ -268,7 +273,7 @@ export function buildShopShelfViewModels(
         const offerCount = item.offerCount ?? 3;
         const pickCount = item.pickCount ?? 1;
         categoryLabel = `秘籍卷轴 · ${offerCount} 选 ${pickCount} 诀谱`;
-        subtitle = `开启后从 ${offerCount} 本诀谱中任选 ${pickCount} 本升级，含 1 本构筑亲和`;
+        subtitle = `${offerCount} 选 ${pickCount} 诀谱（含 1 本亲和）`;
         accentColor = UI_THEME.elements.thunder;
         break;
       }
@@ -439,7 +444,17 @@ export function buildDeckOverviewViewModel(
         ? '请先处理秘籍卷轴'
         : null;
 
+  const maxDeckSize = DECK_SERVICE_PRICING.maxDeckSize;
   const addCardPrice = getAddCardPrice(state);
+  let addCardDisabledReason: string | null = pendingBlockReason;
+  if (!addCardDisabledReason) {
+    if (player.deck.length >= maxDeckSize) {
+      addCardDisabledReason = `牌组已达上限 (${player.deck.length}/${maxDeckSize})`;
+    } else if (player.inkDrops < addCardPrice) {
+      addCardDisabledReason = `墨滴不足（需 ${addCardPrice}）`;
+    }
+  }
+
   const incineratePrice = getIncineratePrice(state);
   const incinerateMaxPerNight = DECK_SERVICE_PRICING.incineratePerNightLimit;
   const incinerateRemainingThisNight = Math.max(
@@ -489,7 +504,6 @@ export function buildDeckOverviewViewModel(
     0,
     duplicateMaxPerNight - state.duplicateCountThisNight,
   );
-  const maxDeckSize = DECK_SERVICE_PRICING.maxDeckSize;
   const maxCopiesPerRankElement = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
   let duplicateDisabledReason: string | null = pendingBlockReason;
   if (!duplicateDisabledReason) {
@@ -516,6 +530,8 @@ export function buildDeckOverviewViewModel(
     sealCounts,
     unsealedCount,
     addCardPrice,
+    canAddCard: addCardDisabledReason === null,
+    addCardDisabledReason,
     incineratePrice,
     incinerateRemainingThisNight,
     incinerateMaxPerNight,

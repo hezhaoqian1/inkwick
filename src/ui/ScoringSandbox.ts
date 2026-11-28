@@ -821,13 +821,16 @@ export class ScoringSandbox {
 
     this.logBodyEl.replaceChildren();
     result.steps.forEach((step, idx) => {
-      const { badgeText } = formatScoreStepBadge(step);
+      const deltaText =
+        step.sourceId === 'final_multiply'
+          ? `= ${result.finalScore.toLocaleString('en-US')}`
+          : formatScoreStepBadge(step).badgeText;
       const tr = createEl(doc, 'tr');
       tr.append(
         createEl(doc, 'td', undefined, String(idx + 1)),
         createEl(doc, 'td', undefined, SOURCE_TYPE_LABELS[step.sourceType] ?? step.sourceType),
         createEl(doc, 'td', undefined, formatScoreStepLabel(step)),
-        createEl(doc, 'td', undefined, badgeText),
+        createEl(doc, 'td', undefined, deltaText),
         createEl(doc, 'td', undefined, `${Math.round(step.chipsAfter)} × ${Number(step.multAfter.toFixed(2))}`),
       );
       this.logBodyEl?.appendChild(tr);
