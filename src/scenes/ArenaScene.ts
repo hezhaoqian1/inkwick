@@ -560,10 +560,8 @@ export class ArenaScene extends Phaser.Scene {
     this.setupInput();
     this.registerWindowHooks();
 
-    // Drain initial card_drawn / night_started events cleanly
-    this.drainAndDispatchEvents();
-
-    const initialSnap = this.sim.getSnapshot();
+    // Drain initial card_drawn / night_started events cleanly and reuse the snapshot
+    const initialSnap = this.drainAndDispatchEvents();
     this.arenaRenderer.render(initialSnap, 0, [], null);
     // Default player landing on root URL (or ?select=1): open 6-Walker selection screen first
     if (showWalkerSelect && this.uiRoot !== null) {
@@ -679,9 +677,7 @@ export class ArenaScene extends Phaser.Scene {
             this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
           }
         });
-        this.drainAndDispatchEvents();
-
-        snap = this.sim.getSnapshot();
+        snap = this.drainAndDispatchEvents();
         if (snap.phase !== 'combat') {
           this.exitCombatPhase(snap.phase);
           if (this.uiRoot !== null) {
@@ -1847,8 +1843,7 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
-            this.drainAndDispatchEvents();
-            preSnap = this.sim.getSnapshot();
+            preSnap = this.drainAndDispatchEvents();
             this.arenaRenderer.resetTransientVfx(preSnap.player.x, preSnap.player.y);
             this.audio.resetTransient();
           }
@@ -1872,9 +1867,8 @@ export class ArenaScene extends Phaser.Scene {
         if (hasCast) {
           this.recordPostCastTelemetry(preSnap.cards.castsThisRun, preCastHeldFrost);
         }
-        this.drainAndDispatchEvents();
 
-        let postSnap = this.sim.getSnapshot();
+        let postSnap = this.drainAndDispatchEvents();
         if (postSnap.phase === 'shop') {
           const transition = this.replayPlayer.consumeNightTransition(
             postSnap.tick,
@@ -1884,8 +1878,7 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
-            this.drainAndDispatchEvents();
-            postSnap = this.sim.getSnapshot();
+            postSnap = this.drainAndDispatchEvents();
             this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
             this.audio.resetTransient();
           }
@@ -2221,11 +2214,11 @@ export class ArenaScene extends Phaser.Scene {
     };
   }
 
-  private drainAndDispatchEvents(): void {
+  private drainAndDispatchEvents(): ReturnType<CombatSim['getSnapshot']> {
     const events = this.sim.events.drain();
     const snap = this.sim.getSnapshot();
     this.audio.handleShockwaves(snap.shockwaves);
-    if (events.length === 0) return;
+    if (events.length === 0) return snap;
 
     this.arenaRenderer.onSimEvents(events);
     this.audio.handleEvents(events);
@@ -2314,6 +2307,7 @@ export class ArenaScene extends Phaser.Scene {
           break;
       }
     }
+    return snap;
   }
 
   private updateDebugPanel(

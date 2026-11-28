@@ -57,6 +57,10 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+const NIGHT_WAVE_SPEC_CACHE: Array<NightWaveSpec | undefined> = new Array(
+  MAX_NIGHTS + 1,
+);
+
 /**
  * Deterministic 20-night progressive Wave Director spec (M1.2c difficulty calibration):
  * - Night 1: friendly onboarding (ink_spirit + late-half 3-crow V-packs)
@@ -69,7 +73,14 @@ function clamp(v: number, min: number, max: number): number {
  * - Nights 8–20: tight spawn cadence, dual-affix elites & horde scaling capped <= MAX_ACTIVE_ENEMIES (500)
  */
 export function getNightWaveSpec(nightInput: number): NightWaveSpec {
-  const night = clamp(Math.floor(nightInput), 1, MAX_NIGHTS);
+  const night = Number.isFinite(nightInput)
+    ? clamp(Math.floor(nightInput), 1, MAX_NIGHTS)
+    : 1;
+  const cached = NIGHT_WAVE_SPEC_CACHE[night];
+  if (cached) {
+    return cached;
+  }
+
   const isBossNight = isBossNightNumber(night);
   const bossId: BossId | undefined = night === 7 ? 'paper_judge' : undefined;
   const durationSec = getNightDurationSec(night);
@@ -242,7 +253,7 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     );
   }
 
-  return {
+  const spec: NightWaveSpec = {
     night,
     isBossNight,
     ...(bossId ? { bossId } : {}),
@@ -257,6 +268,8 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     enemyPool: pool,
     vanguards,
   };
+  NIGHT_WAVE_SPEC_CACHE[night] = spec;
+  return spec;
 }
 
 /** Deterministically select 1..count distinct affixes appropriate for the enemy kind. */

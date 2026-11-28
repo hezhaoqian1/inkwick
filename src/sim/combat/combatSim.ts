@@ -1506,14 +1506,17 @@ export class CombatSim {
   // --- Internal Step Subsystems ---
 
   private pruneRecentDashes(): void {
+    const list = this.dashHistoryTicks;
+    if (list.length === 0) return;
     const cutoff = this.tick - RECENT_DASH_WINDOW_TICKS;
+    if (list[0] >= cutoff) return;
     let write = 0;
-    for (let i = 0; i < this.dashHistoryTicks.length; i++) {
-      if (this.dashHistoryTicks[i] >= cutoff) {
-        this.dashHistoryTicks[write++] = this.dashHistoryTicks[i];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] >= cutoff) {
+        list[write++] = list[i];
       }
     }
-    this.dashHistoryTicks.length = write;
+    list.length = write;
   }
 
   private updateCardDeckTick(dt: number): void {

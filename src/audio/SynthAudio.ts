@@ -92,6 +92,8 @@ export class SynthAudio {
 
   /** Convenience helper to dispatch a batch of drained simulation events to synth cues. */
   handleEvents(events: readonly SimEvent[]): void {
+    if (events.length === 0) return;
+
     let sawHit = false;
     let sawCrit = false;
     let sawKill = false;
@@ -182,6 +184,7 @@ export class SynthAudio {
 
   /** Trigger enemy mechanism cues (watchman gong, heavy blasts) once per newly spawned shockwave. */
   handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
+    if (shockwaves.length === 0 && this.seenShockwaveIds.size === 0) return;
     this.activeShockwaveIds.clear();
     let sawGong = false;
     let sawBlast = false;

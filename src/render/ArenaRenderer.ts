@@ -1065,18 +1065,9 @@ export class ArenaRenderer {
    * spell callouts, screen shake trauma, zoom pulse, and visual hitstop.
    */
   onSimEvents(events: readonly SimEvent[]): void {
-    let batchHasBossClimax = false;
-    for (let i = 0; i < events.length; i++) {
-      const ev = events[i];
-      if (
-        ev.type === 'boss_phase_changed' ||
-        (ev.type === 'enemy_killed' && isBossKind(ev.kind))
-      ) {
-        batchHasBossClimax = true;
-        break;
-      }
-    }
+    if (events.length === 0) return;
 
+    let batchHasBossClimax = false;
     let batchTrauma = 0;
 
     for (let i = 0; i < events.length; i++) {
@@ -1139,9 +1130,11 @@ export class ArenaRenderer {
 
           // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
           // (dedicated uiCamera zoom push deferred cleanly to M2).
-          batchTrauma += b.fusionType !== null ? 0.35 : 0.24;
           if (b.fusionType !== null) {
+            batchTrauma += 0.35;
             this.triggerHitstop(0.055, true);
+          } else {
+            batchTrauma += 0.24;
           }
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
@@ -1208,6 +1201,7 @@ export class ArenaRenderer {
           this.suppressedDotTotals.delete(ev.enemyId);
           const isBossKill = isBossKind(ev.kind);
           if (isBossKill) {
+            batchHasBossClimax = true;
             this.enemyRadii.delete(ev.enemyId);
           }
           this.spawnInkBurst(
@@ -1232,6 +1226,7 @@ export class ArenaRenderer {
         }
 
         case 'boss_phase_changed': {
+          batchHasBossClimax = true;
           batchTrauma += 0.55;
           this.triggerHitstop(0.08, true, true);
           const bx = this.bossBodySprite.visible
