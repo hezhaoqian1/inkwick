@@ -1888,8 +1888,17 @@ export function buyApplyWaxSeal(
     return pendingBlock;
   }
   const syncedState = syncShopPriceMult(state, player, config);
-  if (!player.deck.some((c) => c.id === cardId)) {
+  const targetCard = player.deck.find((c) => c.id === cardId);
+  if (!targetCard) {
     return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
+  }
+  if (targetCard.seal === seal) {
+    return failAction(
+      'ALREADY_SOLD',
+      `该符牌已带有「${WAX_SEALS[seal].name}」蜡封，无需重复施加`,
+      syncedState,
+      player,
+    );
   }
 
   const cost = getApplySealPrice(syncedState, seal);

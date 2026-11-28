@@ -314,7 +314,8 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'rule_changer',
     price: 24,
     shortEffect: '4张成同素，+40筹×1.35',
-    description: '仅需 4 张同元素符牌即可构成「同元素」或「同元素顺子」，且触发时额外 +40 筹码、总倍率 ×1.35。',
+    description:
+      '仅需 4 张同元素符牌即可构成「同元素」（与「步雷诀」联用时可 4 张成「同元素顺子」），且触发同元素/同元素顺子时额外 +40 筹码、总倍率 ×1.35。',
     flavor: '“桥虽断去一节，满江飞雪却自成一色。”',
     ruleModifiers: {
       flushMinCards: 4,
@@ -457,7 +458,8 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'rule_changer',
     price: 22,
     shortEffect: '4张成顺，冲刺顺子+40筹+4倍',
-    description: '仅需 4 张点数连续的符牌即可构成「顺子」或「同元素顺子」；刚完成冲刺后的短时间内打出顺子/同元素顺子，额外 +40 筹码、+4 倍率。',
+    description:
+      '仅需 4 张点数连续的符牌即可构成「顺子」（与「断桥雪」联用时可 4 张成「同元素顺子」）；刚完成冲刺后的短时间内打出顺子/同元素顺子，额外 +40 筹码、+4 倍率。',
     flavor: '“身随电走，四步成云，脚底未停符已先落。”',
     ruleModifiers: {
       straightMinCards: 4,

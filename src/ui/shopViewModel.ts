@@ -7,6 +7,7 @@ import {
   PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS_BY_ID,
+  WAX_SEALS,
   WICKS_BY_ID,
 } from '../data';
 import { countTwinWicks } from '../sim/cards/scoring';
@@ -337,7 +338,7 @@ export function getDeckCardActionEligibility(
   card: Card,
   mode: DeckServiceInteractMode,
   deckVm: DeckOverviewViewModel,
-  options: { readonly dyeTargetElement?: ElementType } = {},
+  options: { readonly dyeTargetElement?: ElementType; readonly sealTarget?: ActiveWaxSeal } = {},
 ): { readonly eligible: boolean; readonly reason: string | null } {
   if (mode === 'browse') {
     return { eligible: false, reason: null };
@@ -348,6 +349,12 @@ export function getDeckCardActionEligibility(
       : { eligible: false, reason: deckVm.incinerateDisabledReason };
   }
   if (mode === 'apply_seal') {
+    if (options.sealTarget && card.seal === options.sealTarget) {
+      return {
+        eligible: false,
+        reason: `已带有「${WAX_SEALS[options.sealTarget].name}」蜡封`,
+      };
+    }
     return { eligible: true, reason: null };
   }
   if (mode === 'dye') {

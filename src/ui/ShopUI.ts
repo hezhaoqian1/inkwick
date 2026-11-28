@@ -606,6 +606,7 @@ export class ShopUI {
       const elMeta = ELEMENT_META[card.element];
       const check = getDeckCardActionEligibility(card, this.deckMode, vm, {
         dyeTargetElement: this.selectedDyeElement,
+        sealTarget: this.selectedSeal,
       });
       const cls = inActionMode
         ? check.eligible

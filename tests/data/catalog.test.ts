@@ -629,5 +629,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     for (const stat of all13Stats) {
       expect(touchedStats.has(stat)).toBe(true);
     }
+
+    // 审计复现 3.4：断桥雪与步雷诀文案如实说明单件仅降同元素/顺子门槛，双件联用方可 4 张成同元素顺子
+    const snowBridgeDesc = WICKS_BY_ID.wick_snow_bridge!.description;
+    const stepLightningDesc = WICKS_BY_ID.wick_step_lightning!.description;
+    expect(snowBridgeDesc).not.toContain('「同元素」或「同元素顺子」');
+    expect(snowBridgeDesc).toContain('步雷诀');
+    expect(stepLightningDesc).not.toContain('「顺子」或「同元素顺子」');
+    expect(stepLightningDesc).toContain('断桥雪');
   });
 });

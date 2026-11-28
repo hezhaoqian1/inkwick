@@ -1253,4 +1253,37 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       overlay.destroy();
     }
   });
+
+  it('审计复现 1.2：computeHandPreview 按 nightNumber (7/14/20) 自动推导 isBossNight，与 CardEngine 剪灯煞 ×2.0 完全一致', () => {
+    const pairHand: Card[] = [
+      { id: 'bs1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'bs2', element: 'ember', rank: 6, seal: 'none' },
+    ];
+    const shearsWick: WickState[] = [{ id: 'wick_boss_shears', sect: 'misc', stacks: 0 }];
+
+    // 第 14 夜（Boss 夜）仅传 nightNumber 不传 isBossNight -> 必须触发 Boss ×2.0（而非偶夜 +25 筹码）
+    const night14Boss = computeHandPreview(pairHand, [0, 1], {
+      wicks: shearsWick,
+      nightNumber: 14,
+    })!;
+    // Pair base 16+6+6=28 chips, base mult 2 * 2.0 (shears boss) * 1.1 (pair power) = 4.4
+    expect(night14Boss.estimatedChips).toBe(28);
+    expect(night14Boss.estimatedMult).toBe(4.4);
+
+    // 第 7 夜（Boss 夜）仅传 nightNumber -> 触发 Boss ×2.0（而非奇夜 ×1.4）
+    const night7Boss = computeHandPreview(pairHand, [0, 1], {
+      wicks: shearsWick,
+      nightNumber: 7,
+    })!;
+    expect(night7Boss.estimatedMult).toBe(4.4);
+
+    // 显式传 isBossNight: false 时尊重调用方覆盖（偶夜 +25 筹码 = 53）
+    const explicitNonBoss = computeHandPreview(pairHand, [0, 1], {
+      wicks: shearsWick,
+      nightNumber: 14,
+      isBossNight: false,
+    })!;
+    expect(explicitNonBoss.estimatedChips).toBe(53);
+    expect(explicitNonBoss.estimatedMult).toBe(2.2);
+  });
 });
