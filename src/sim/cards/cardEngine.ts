@@ -60,6 +60,9 @@ export const MAX_DRAW_CASCADES_PER_TICK = 4;
 /** 单个事件钩子单次 draw_cards 允许的最大摸牌数（防异常配置/Infinity 拖死循环） */
 export const MAX_HOOK_DRAW_COUNT = 8;
 
+/** 独立 CardEngine 内部“近期冲刺”窗口时长（秒，与 CombatSim RECENT_DASH_WINDOW_TICKS = 180 对齐） */
+export const RECENT_DASH_WINDOW_SEC = 3.0;
+
 export interface PassiveRuleModifiers {
   readonly effectiveCastCooldown: number;
   readonly drawIntervalMult: number;
@@ -259,6 +262,7 @@ export class CardEngine implements CardEnginePort {
   private currentWalkerId: WalkerId;
   private currentNight = 1;
   private dashesRecently = 0;
+  private dashExpiryTimers: number[] = [];
   private thunderChainsContext = 0;
   private equippedWicks: WickState[] = [];
   private passiveMods: PassiveRuleModifiers;
@@ -393,7 +397,7 @@ export class CardEngine implements CardEnginePort {
     rng: Rng,
     options?: ResetForNightOptions,
   ): ResetForNightResult {
-    const safeNight = Math.max(1, Math.floor(night));
+    const safeNight = Number.isFinite(night) ? Math.max(1, Math.floor(night)) : this.currentNight;
     const survivingDeck = options?.deck ?? [
       ...this.state.drawPile,
       ...this.state.hand,
@@ -401,10 +405,11 @@ export class CardEngine implements CardEnginePort {
     ];
     const deckToShuffle = survivingDeck.length > 0 ? survivingDeck : this.state.masterDeck;
 
-    const baseLimit = Math.max(
-      1,
-      Math.floor(options?.handLimit ?? options?.config?.maxHandSize ?? this.baseMaxHandSize),
-    );
+    const rawBaseLimit = options?.handLimit ?? options?.config?.maxHandSize;
+    const baseLimit =
+      rawBaseLimit !== undefined && Number.isFinite(rawBaseLimit)
+        ? Math.max(1, Math.floor(rawBaseLimit))
+        : this.baseMaxHandSize;
     this.baseMaxHandSize = baseLimit;
     const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
     this.state = createDeckState(deckToShuffle, rng, {
@@ -416,6 +421,7 @@ export class CardEngine implements CardEnginePort {
     this.currentNight = safeNight;
     this.currentWalkerId = walkerId;
     this.dashesRecently = 0;
+    this.dashExpiryTimers = [];
     this.thunderChainsContext = 0;
     this.lastResult = null;
     this.hookCooldowns.clear();
@@ -431,10 +437,11 @@ export class CardEngine implements CardEnginePort {
     this.drawCascadesThisTick = 0;
     this.drawCascadeCardIdsThisTick.clear();
 
-    const openingDrawCount = Math.max(
-      0,
-      Math.floor(options?.openingDrawCount ?? this.defaultOpeningDrawCount),
-    );
+    const rawOpeningDraw = options?.openingDrawCount;
+    const openingDrawCount =
+      rawOpeningDraw !== undefined && Number.isFinite(rawOpeningDraw)
+        ? Math.max(0, Math.floor(rawOpeningDraw))
+        : this.defaultOpeningDrawCount;
     const drawn: Card[] = [];
 
     // 寒江客在手牌上限被压缩（effectiveLimit < openingDrawCount + 2）时预留 2 个霜牌位，
@@ -494,7 +501,11 @@ export class CardEngine implements CardEnginePort {
       const deck = nightOrDeck as readonly Card[];
       const rng = walkerIdOrRng as Rng;
       const config = rngOrConfig as DeckConfig | undefined;
-      const baseLimit = Math.max(1, Math.floor(config?.maxHandSize ?? this.baseMaxHandSize));
+      const rawBaseLimit = config?.maxHandSize;
+      const baseLimit =
+        rawBaseLimit !== undefined && Number.isFinite(rawBaseLimit)
+          ? Math.max(1, Math.floor(rawBaseLimit))
+          : this.baseMaxHandSize;
       this.baseMaxHandSize = baseLimit;
       const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
       this.state = createDeckState(deck, rng, {
@@ -503,6 +514,7 @@ export class CardEngine implements CardEnginePort {
         castCooldown: config?.castCooldown ?? this.passiveMods.effectiveCastCooldown,
       });
       this.dashesRecently = 0;
+      this.dashExpiryTimers = [];
       this.thunderChainsContext = 0;
       this.lastResult = null;
       this.hookCooldowns.clear();
@@ -561,14 +573,27 @@ export class CardEngine implements CardEnginePort {
     handLimit: number,
     rng: Rng,
   ): { drawn?: Card; burnedOut?: Card } {
-    if (Number.isFinite(dt) && dt > 0 && this.hookCooldowns.size > 0) {
-      for (const [key, remaining] of this.hookCooldowns.entries()) {
-        const next = remaining - dt;
-        if (next <= 1e-6) {
-          this.hookCooldowns.delete(key);
-        } else {
-          this.hookCooldowns.set(key, next);
+    if (Number.isFinite(dt) && dt > 0) {
+      if (this.hookCooldowns.size > 0) {
+        for (const [key, remaining] of this.hookCooldowns.entries()) {
+          const next = remaining - dt;
+          if (next <= 1e-6) {
+            this.hookCooldowns.delete(key);
+          } else {
+            this.hookCooldowns.set(key, next);
+          }
         }
+      }
+      if (this.dashExpiryTimers.length > 0) {
+        let write = 0;
+        for (let i = 0; i < this.dashExpiryTimers.length; i++) {
+          const rem = this.dashExpiryTimers[i]! - dt;
+          if (rem > 1e-6) {
+            this.dashExpiryTimers[write++] = rem;
+          }
+        }
+        this.dashExpiryTimers.length = write;
+        this.dashesRecently = write;
       }
     }
 
@@ -764,15 +789,15 @@ export class CardEngine implements CardEnginePort {
                   if (drawCount <= 0) continue;
                   for (let bIdx = 0; bIdx < burnedWave.length; bIdx++) {
                     const burnedCard = burnedWave[bIdx]!;
+                    const burnLockKey = `${i}:${hIdx}:${burnedCard.id}`;
                     if (
                       cascadeDepth >= MAX_COMBAT_EVENT_CASCADE_DEPTH ||
                       this.burnDrawCascadesThisTick >= MAX_BURN_DRAW_CASCADES_PER_TICK ||
-                      this.burnDrawCardIdsThisTick.has(burnedCard.id)
+                      this.burnDrawCardIdsThisTick.has(burnLockKey) ||
+                      this.state.drawPile.length + this.state.discardPile.length === 0
                     ) {
                       continue;
                     }
-                    this.burnDrawCardIdsThisTick.add(burnedCard.id);
-                    this.burnDrawCascadesThisTick += 1;
                     const res = drawCardsPure(
                       this.state,
                       drawCount,
@@ -782,6 +807,8 @@ export class CardEngine implements CardEnginePort {
                     );
                     this.state = res.state;
                     if (res.drawnCards.length > 0) {
+                      this.burnDrawCardIdsThisTick.add(burnLockKey);
+                      this.burnDrawCascadesThisTick += 1;
                       drawn.push(...res.drawnCards);
                       if (this.hasEquippedOnDrawHook) {
                         recordInternalDraws(res.drawnCards);
@@ -857,15 +884,15 @@ export class CardEngine implements CardEnginePort {
                     if (filterElement && drawnCard.element !== filterElement) {
                       continue;
                     }
+                    const drawLockKey = `${i}:${hIdx}:${drawnCard.id}`;
                     if (
                       cascadeDepth >= MAX_DRAW_CASCADE_DEPTH ||
                       this.drawCascadesThisTick >= MAX_DRAW_CASCADES_PER_TICK ||
-                      this.drawCascadeCardIdsThisTick.has(drawnCard.id)
+                      this.drawCascadeCardIdsThisTick.has(drawLockKey) ||
+                      this.state.drawPile.length + this.state.discardPile.length === 0
                     ) {
                       continue;
                     }
-                    this.drawCascadeCardIdsThisTick.add(drawnCard.id);
-                    this.drawCascadesThisTick += 1;
                     const res = drawCardsPure(
                       this.state,
                       drawCount,
@@ -875,6 +902,8 @@ export class CardEngine implements CardEnginePort {
                     );
                     this.state = res.state;
                     if (res.drawnCards.length > 0) {
+                      this.drawCascadeCardIdsThisTick.add(drawLockKey);
+                      this.drawCascadesThisTick += 1;
                       drawn.push(...res.drawnCards);
                       recordInternalDraws(res.drawnCards);
                       nextDrawn.push(...res.drawnCards);
@@ -910,7 +939,8 @@ export class CardEngine implements CardEnginePort {
 
       switch (event.type) {
         case 'player_dashed': {
-          this.dashesRecently += 1;
+          this.dashExpiryTimers.push(RECENT_DASH_WINDOW_SEC);
+          this.dashesRecently = this.dashExpiryTimers.length;
           for (let i = 0; i < nextWicks.length; i++) {
             const wick = nextWicks[i]!;
             const hooks = resolveEventHooksForWick(wick.id, 'on_dash', this.wickCatalog);

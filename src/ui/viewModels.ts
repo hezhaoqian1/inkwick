@@ -232,6 +232,10 @@ export function computeHandPreview(
       ? FUSION_META[evaluation.fusionType].spellMultiplier
       : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
 
+  const nightNumber = ctx.nightNumber ?? 1;
+  const isBossNight =
+    ctx.isBossNight ?? (nightNumber === 7 || nightNumber === 14 || nightNumber === 20);
+
   const scoringResult = scoreHand(evaluation, {
     handLevels: ctx.manualLevels,
     handStatsTable: HAND_BASE_STATS,
@@ -249,8 +253,8 @@ export function computeHandPreview(
     thunderChainsContext: ctx.thunderChainsContext,
     frozenTargetCount: ctx.frozenTargetCount,
     missingHpPct: ctx.missingHpPct,
-    nightNumber: ctx.nightNumber,
-    isBossNight: ctx.isBossNight,
+    nightNumber,
+    isBossNight,
     deckCards: ctx.deckCards,
     spellCoefficient,
     rng: createPreviewRng(),

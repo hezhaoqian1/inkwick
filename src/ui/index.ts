@@ -101,12 +101,16 @@ export class InkwickCombatOverlay {
       interactive: state.hud.interactive ?? state.hand.interactive,
     });
     this.wickBar.update(state.wickBar);
+    const resolvedNight = state.hand.nightNumber ?? state.hud.night;
     this.hand.update({
       ...state.hand,
       wicks: state.hand.wicks ?? state.wickBar.wicks,
       walkerId: state.hand.walkerId ?? state.hud.walkerId,
       inkDrops: state.hand.inkDrops ?? state.hud.inkDrops,
-      nightNumber: state.hand.nightNumber ?? state.hud.night,
+      nightNumber: resolvedNight,
+      isBossNight:
+        state.hand.isBossNight ??
+        (resolvedNight === 7 || resolvedNight === 14 || resolvedNight === 20),
     });
   }
 

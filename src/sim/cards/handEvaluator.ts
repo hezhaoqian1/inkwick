@@ -222,6 +222,8 @@ function isBetterSubset(
 export function resolveSpellKind(
   scoringCards: readonly Card[],
   options?: Pick<HandEvalOptions, 'allowPairFusion'>,
+  handType?: HandType,
+  baseScoringCards?: readonly Card[],
 ): SpellKind {
   if (scoringCards.length === 0) {
     throw new Error('resolveSpellKind: scoringCards must contain at least 1 card');
@@ -249,20 +251,24 @@ export function resolveSpellKind(
     };
   }
 
-  // 2. 专属灯芯规则：仅当 2 张计分牌确实构成对子（同点数异元素）时，允许 1+1 触发融合
-  // （防止「双引」+「泼墨全收」打出 2 张异点异色散牌时误触发融合）
-  if (options?.allowPairFusion && scoringCards.length === 2) {
-    const c0 = scoringCards[0]!;
-    const c1 = scoringCards[1]!;
-    if (c0.rank === c1.rank && c0.element !== c1.element) {
-      const { fusion, elements } = toFusionType(c0.element, c1.element);
-      const primaryElement = pickPrimaryElement(elements, stats);
-      return {
-        mode: 'fusion',
-        fusion,
-        elements,
-        primaryElement,
-      };
+  // 2. 专属灯芯规则：对子两张核心成牌同点数异元素时允许 1+1 触发融合
+  // （兼容「双引」+「泼墨全收」带伴随杂牌场景：以未扩充的 baseScoringCards 校验对子两张，同时防止非对子散牌误触融合）
+  if (options?.allowPairFusion && (handType === undefined || handType === 'pair')) {
+    const pairCards =
+      baseScoringCards && baseScoringCards.length === 2 ? baseScoringCards : scoringCards;
+    if (pairCards.length === 2) {
+      const c0 = pairCards[0]!;
+      const c1 = pairCards[1]!;
+      if (c0.rank === c1.rank && c0.element !== c1.element) {
+        const { fusion, elements } = toFusionType(c0.element, c1.element);
+        const primaryElement = pickPrimaryElement(elements, stats);
+        return {
+          mode: 'fusion',
+          fusion,
+          elements,
+          primaryElement,
+        };
+      }
     }
   }
 
@@ -503,6 +509,17 @@ export function evaluateHand(
     }
   }
 
+  const baseScoringCards: Card[] = [];
+  const isBaseScoring = [false, false, false, false, false];
+  for (let i = 0; i < scoringIndices.length; i++) {
+    isBaseScoring[scoringIndices[i]!] = true;
+  }
+  for (let i = 0; i < n; i++) {
+    if (isBaseScoring[i]) {
+      baseScoringCards.push(playedCards[i]!);
+    }
+  }
+
   let scoringCards: Card[];
   let nonScoringCards: Card[];
 
@@ -510,23 +527,17 @@ export function evaluateHand(
     scoringCards = playedCards.slice();
     nonScoringCards = [];
   } else {
-    const isScoring = [false, false, false, false, false];
-    for (let i = 0; i < scoringIndices.length; i++) {
-      isScoring[scoringIndices[i]!] = true;
-    }
-    scoringCards = [];
+    scoringCards = baseScoringCards;
     nonScoringCards = [];
     for (let i = 0; i < n; i++) {
-      if (isScoring[i]) {
-        scoringCards.push(playedCards[i]!);
-      } else {
+      if (!isBaseScoring[i]) {
         nonScoringCards.push(playedCards[i]!);
       }
     }
   }
 
   const stats = analyzeElements(scoringCards);
-  const spell = resolveSpellKind(scoringCards, options);
+  const spell = resolveSpellKind(scoringCards, options, handType, baseScoringCards);
   const primaryElement = spell.mode === 'single' ? spell.element : spell.primaryElement;
   const fusionType = spell.mode === 'fusion' ? spell.fusion : null;
 

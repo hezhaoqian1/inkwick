@@ -741,4 +741,31 @@ describe('handEvaluator — 融合（双元各 >= 2 张）与主元素平局裁�
     expect(sf4.handType).toBe('straight_flush');
     expect(sf4.scoringCards).toHaveLength(4);
   });
+
+  it('审计复现 1.3：双引 (allowPairFusion) + 泼墨全收 (allCardsScore) 对子带杂牌保留 1+1 融合，且异点散牌仍不误触融合', () => {
+    const pairPlusJunk = [
+      makeCard('ember', 7),
+      makeCard('frost', 7),
+      makeCard('shadow', 2),
+    ];
+    const soloTwin = evaluateHand(pairPlusJunk, { allowPairFusion: true });
+    expect(soloTwin.handType).toBe('pair');
+    expect(soloTwin.fusionType).toBe('ember_frost');
+
+    const twinPlusAllIn = evaluateHand(pairPlusJunk, {
+      allowPairFusion: true,
+      allCardsScore: true,
+    });
+    expect(twinPlusAllIn.handType).toBe('pair');
+    expect(twinPlusAllIn.scoringCards).toHaveLength(3);
+    expect(twinPlusAllIn.fusionType).toBe('ember_frost');
+
+    // 防误触：非对子散牌 [烬7, 霜9, 影2] 在双引 + 泼墨全收下绝不能误触融合
+    const highCardOnly = evaluateHand(
+      [makeCard('ember', 7), makeCard('frost', 9), makeCard('shadow', 2)],
+      { allowPairFusion: true, allCardsScore: true },
+    );
+    expect(highCardOnly.handType).toBe('high_card');
+    expect(highCardOnly.fusionType).toBeNull();
+  });
 });

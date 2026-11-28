@@ -1091,4 +1091,35 @@ describe('shop — M2 秘籍卷轴 3 选 1 亲和、符牌包主元素亲和与�
       expect(dupLimitFail.reason).not.toMatch(/ember|frost|thunder|shadow|copy_f7/i);
     }
   });
+
+  it('审计复现 3.6：buyApplyWaxSeal 禁止对已带相同蜡封的符牌重复付费覆盖，仅允许覆盖不同蜡封', () => {
+    const rng = new SeededRng('audit-3-6-same-seal');
+    const player0 = createInitialShopPlayer('lantern_bearer', 200);
+    const shop0 = openNightShop(1, player0, [], rng);
+    const cardId = player0.deck[0]!.id;
+
+    const firstSeal = buyApplyWaxSeal(shop0, player0, cardId, 'gold_wax');
+    expect(firstSeal.ok).toBe(true);
+    if (!firstSeal.ok) return;
+
+    const inkAfterFirst = firstSeal.player.inkDrops;
+    const countAfterFirst = firstSeal.state.totalApplySealCount;
+
+    // 重复施加相同蜡封 gold_wax -> 必须拦截（0 扣墨、不涨价、复用既有错误码保持 ArenaScene 穷尽映射兼容）
+    const sameSealFail = buyApplyWaxSeal(firstSeal.state, firstSeal.player, cardId, 'gold_wax');
+    expect(sameSealFail.ok).toBe(false);
+    if (!sameSealFail.ok) {
+      expect(sameSealFail.error).toBe('ALREADY_SOLD');
+      expect(sameSealFail.reason).toContain('金蜡');
+      expect(sameSealFail.player.inkDrops).toBe(inkAfterFirst);
+      expect(sameSealFail.state.totalApplySealCount).toBe(countAfterFirst);
+    }
+
+    // 覆盖为不同蜡封 cinnabar 仍正常成功
+    const diffSeal = buyApplyWaxSeal(firstSeal.state, firstSeal.player, cardId, 'cinnabar');
+    expect(diffSeal.ok).toBe(true);
+    if (diffSeal.ok) {
+      expect(diffSeal.updatedCard.seal).toBe('cinnabar');
+    }
+  });
 });

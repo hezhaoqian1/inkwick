@@ -1917,4 +1917,214 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(fastPathRes.updatedWickStacks).toBe(wicksBeforeFastPath);
     expect(eng.getEquippedWicks()).toBe(wicksBeforeFastPath);
   });
+
+  it('10. 审计复现 2.1：双枚同波 on_burn/on_draw 抽牌灯芯不互吞，且空牌堆零摸不误耗配额或锁死 cardId', () => {
+    const burnDrawA: WickDefinition = {
+      id: 'w_audit_burn_draw_a',
+      name: '燃尽抽甲',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '燃尽抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const burnDrawB: WickDefinition = {
+      id: 'w_audit_burn_draw_b',
+      name: '燃尽抽乙',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '燃尽抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const drawChainA: WickDefinition = {
+      id: 'w_audit_draw_a',
+      name: '连抽甲',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const drawChainB: WickDefinition = {
+      id: 'w_audit_draw_b',
+      name: '连抽乙',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const auditCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [burnDrawA.id]: burnDrawA,
+      [burnDrawB.id]: burnDrawB,
+      [drawChainA.id]: drawChainA,
+      [drawChainB.id]: drawChainB,
+    };
+
+    // 10a. 双枚 on_burn 抽牌灯芯对同一张燃尽牌在首波均应各自触发 1 次（手牌未满时不引发次生燃尽，精确共抽 2 张）
+    {
+      const rng = new SeededRng('audit-2-1-dual-burn-draw');
+      const deck10: Card[] = Array.from({ length: 10 }, (_, idx) => ({
+        id: `ab_${idx}`,
+        element: 'ember',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck10,
+        rng,
+        config: { maxHandSize: 8 },
+        wickCatalog: auditCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: burnDrawA.id, sect: 'ember', stacks: 0 },
+        { id: burnDrawB.id, sect: 'ember', stacks: 0 },
+      ]);
+      const res = eng.onCombatEvent(
+        { type: 'card_burned_out', tick: 200, card: { id: 'ext_b0', element: 'ember', rank: 1, seal: 'none' } },
+        8,
+        rng,
+      );
+      expect(res.drawn).toHaveLength(2);
+      expect(res.wickTriggers.map((t) => t.wickId)).toEqual([burnDrawA.id, burnDrawB.id]);
+    }
+
+    // 10b. 双枚 on_draw 抽牌灯芯对同一张抽牌均触发（同 tick 配额=4，槽0与槽1在 depth 0 均触发，绝不因共享 card.id 锁吞掉槽1）
+    {
+      const rng = new SeededRng('audit-2-1-dual-on-draw');
+      const deck12: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+        id: `ad_${idx}`,
+        element: 'thunder',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck12,
+        rng,
+        config: { maxHandSize: 8 },
+        wickCatalog: auditCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: drawChainA.id, sect: 'thunder', stacks: 0 },
+        { id: drawChainB.id, sect: 'thunder', stacks: 0 },
+      ]);
+      const res = eng.onCombatEvent(
+        {
+          type: 'card_drawn',
+          tick: 210,
+          card: { id: 'ext_d0', element: 'thunder', rank: 2, seal: 'none' },
+          handSize: 1,
+        },
+        8,
+        rng,
+      );
+      expect(res.wickTriggers.some((t) => t.wickId === drawChainA.id)).toBe(true);
+      expect(res.wickTriggers.some((t) => t.wickId === drawChainB.id)).toBe(true);
+      expect(res.drawn).toHaveLength(MAX_DRAW_CASCADES_PER_TICK);
+    }
+
+    // 10c. 抽牌堆与弃牌堆皆空时触发 on_burn/on_draw 不得误耗同 tick 配额或锁死 card.id
+    {
+      const rng = new SeededRng('audit-2-1-empty-pile-budget');
+      const deck4: Card[] = Array.from({ length: 4 }, (_, idx) => ({
+        id: `ep_${idx}`,
+        element: 'frost',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck4,
+        rng,
+        config: { maxHandSize: 8 },
+        wickCatalog: auditCatalog,
+      });
+      eng.setEquippedWicks([{ id: drawChainA.id, sect: 'thunder', stacks: 0 }]);
+      // 把 4 张全部摸入手牌，使 drawPile=0 & discardPile=0
+      eng.drawCards(4, 8, rng);
+      expect(eng.getDrawPileCount()).toBe(0);
+      expect(eng.getDiscardPileCount()).toBe(0);
+
+      // 空堆时对同一张卡连续发 5 次 card_drawn（超过配额 4），全部 0 摸且绝不耗配额
+      for (let k = 0; k < 5; k++) {
+        const emptyRes = eng.onCombatEvent(
+          { type: 'card_drawn', tick: 220, card: { id: 'reusable_id', element: 'frost', rank: 1, seal: 'none' }, handSize: 4 },
+          8,
+          rng,
+        );
+        expect(emptyRes.drawn).toEqual([]);
+      }
+
+      // 同 tick=220 打出 2 张牌进入弃牌堆，再以同一 card.id 触发 card_drawn -> 仍可正常触发（配额与周期锁均未被空堆污染）
+      const castRes = eng.cast(
+        [0, 1],
+        {
+          night: 1,
+          inkDrops: 0,
+          killsThisRun: 0,
+          walkerId: 'lantern_bearer',
+          wicks: eng.getEquippedWicks(),
+          manualLevels: createBaseLevels(),
+          frozenTargetCount: 0,
+        },
+        rng,
+      );
+      expect(castRes).not.toBeNull();
+      const afterRefill = eng.onCombatEvent(
+        { type: 'card_drawn', tick: 220, card: { id: 'reusable_id', element: 'frost', rank: 1, seal: 'none' }, handSize: 2 },
+        8,
+        rng,
+      );
+      expect(afterRefill.drawn).toHaveLength(2);
+    }
+
+    // 10d. 满手状态下 on_draw <-> on_burn 双向互触发深度共享封顶（绝不互重置深度造成无限乒乓）
+    {
+      const rng = new SeededRng('audit-2-1-draw-burn-pingpong');
+      const deck16: Card[] = Array.from({ length: 16 }, (_, idx) => ({
+        id: `pp_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const eng = createCardEngine({
+        deck: deck16,
+        rng,
+        config: { maxHandSize: 2 },
+        wickCatalog: auditCatalog,
+      });
+      eng.setEquippedWicks([
+        { id: drawChainA.id, sect: 'thunder', stacks: 0 },
+        { id: burnDrawA.id, sect: 'ember', stacks: 0 },
+      ]);
+      // 满手 2/2 后触发 1 次 card_drawn：每层同时产生新抽牌与溢出燃尽，受共享 cascadeDepth 与同 tick 配额严格有界收敛
+      eng.drawCards(2, 2, rng);
+      const pingPong = eng.onCombatEvent(
+        { type: 'card_drawn', tick: 230, card: eng.getHand()[1]!, handSize: 2 },
+        2,
+        rng,
+      );
+      expect(pingPong.drawn.length).toBeGreaterThan(0);
+      expect(pingPong.drawn.length).toBeLessThanOrEqual(
+        MAX_DRAW_CASCADES_PER_TICK + MAX_BURN_DRAW_CASCADES_PER_TICK,
+      );
+      expect(pingPong.burnedOut).toHaveLength(pingPong.drawn.length);
+      const st = eng.getState();
+      expect(st.hand).toHaveLength(2);
+      expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(16);
+    }
+  });
 });
