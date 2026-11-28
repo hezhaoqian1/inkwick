@@ -36,10 +36,12 @@ export class SpatialHash<T extends SpatialItem> {
   /** Clear all occupied cells while retaining bucket arrays for zero-allocation reuse. */
   clear(): void {
     const active = this.activeBuckets;
-    for (let i = 0; i < active.length; i++) {
-      active[i].length = 0;
+    if (active.length > 0) {
+      for (let i = 0; i < active.length; i++) {
+        active[i].length = 0;
+      }
+      active.length = 0;
     }
-    active.length = 0;
     this.largeItems.length = 0;
     this.maxItemRadius = 0;
   }
@@ -56,13 +58,15 @@ export class SpatialHash<T extends SpatialItem> {
 
     let bucket = this.cells.get(key);
     if (!bucket) {
-      bucket = [];
+      bucket = [item];
       this.cells.set(key, bucket);
-    }
-    if (bucket.length === 0) {
       this.activeBuckets.push(bucket);
+    } else {
+      if (bucket.length === 0) {
+        this.activeBuckets.push(bucket);
+      }
+      bucket.push(item);
     }
-    bucket.push(item);
 
     if (item.radius > this.maxItemRadius) {
       this.maxItemRadius = item.radius;
@@ -82,10 +86,14 @@ export class SpatialHash<T extends SpatialItem> {
     includeItemRadius = true,
   ): T[] {
     out.length = 0;
+    if (!includeItemRadius && radius < 0) {
+      return out;
+    }
+    const fixedRSq = radius * radius;
     const pad = includeItemRadius ? this.maxItemRadius : 0;
     const searchR = radius + pad;
 
-    if (searchR >= 0) {
+    if (this.activeBuckets.length > 0 && searchR >= 0) {
       const minCx = Math.floor((x - searchR) * this.invCellSize);
       const maxCx = Math.floor((x + searchR) * this.invCellSize);
       const minCy = Math.floor((y - searchR) * this.invCellSize);
@@ -96,14 +104,25 @@ export class SpatialHash<T extends SpatialItem> {
           const bucket = this.cells.get(this.packKey(cx, cy));
           if (!bucket || bucket.length === 0) continue;
 
-          for (let i = 0; i < bucket.length; i++) {
-            const item = bucket[i];
-            const r = includeItemRadius ? radius + item.radius : radius;
-            if (r < 0) continue;
-            const dx = item.x - x;
-            const dy = item.y - y;
-            if (dx * dx + dy * dy <= r * r) {
-              out.push(item);
+          if (includeItemRadius) {
+            for (let i = 0; i < bucket.length; i++) {
+              const item = bucket[i];
+              const r = radius + item.radius;
+              if (r < 0) continue;
+              const dx = item.x - x;
+              const dy = item.y - y;
+              if (dx * dx + dy * dy <= r * r) {
+                out.push(item);
+              }
+            }
+          } else {
+            for (let i = 0; i < bucket.length; i++) {
+              const item = bucket[i];
+              const dx = item.x - x;
+              const dy = item.y - y;
+              if (dx * dx + dy * dy <= fixedRSq) {
+                out.push(item);
+              }
             }
           }
         }
@@ -111,14 +130,16 @@ export class SpatialHash<T extends SpatialItem> {
     }
 
     const large = this.largeItems;
-    for (let i = 0; i < large.length; i++) {
-      const item = large[i];
-      const r = includeItemRadius ? radius + item.radius : radius;
-      if (r < 0) continue;
-      const dx = item.x - x;
-      const dy = item.y - y;
-      if (dx * dx + dy * dy <= r * r) {
-        out.push(item);
+    if (large.length > 0) {
+      for (let i = 0; i < large.length; i++) {
+        const item = large[i];
+        const r = includeItemRadius ? radius + item.radius : radius;
+        if (r < 0) continue;
+        const dx = item.x - x;
+        const dy = item.y - y;
+        if (dx * dx + dy * dy <= r * r) {
+          out.push(item);
+        }
       }
     }
 
@@ -136,13 +157,17 @@ export class SpatialHash<T extends SpatialItem> {
     includeItemRadius = true,
     predicate?: (item: T) => boolean,
   ): T | null {
+    if (!includeItemRadius && maxRadius < 0) {
+      return null;
+    }
+    const fixedLimitSq = maxRadius * maxRadius;
     const pad = includeItemRadius ? this.maxItemRadius : 0;
     const searchR = maxRadius + pad;
 
     let best: T | null = null;
     let bestDistSq = Infinity;
 
-    if (searchR >= 0) {
+    if (this.activeBuckets.length > 0 && searchR >= 0) {
       const minCx = Math.floor((x - searchR) * this.invCellSize);
       const maxCx = Math.floor((x + searchR) * this.invCellSize);
       const minCy = Math.floor((y - searchR) * this.invCellSize);
@@ -157,12 +182,16 @@ export class SpatialHash<T extends SpatialItem> {
             const item = bucket[i];
             if (predicate && !predicate(item)) continue;
 
-            const limit = includeItemRadius ? maxRadius + item.radius : maxRadius;
-            if (limit < 0) continue;
+            let limitSq = fixedLimitSq;
+            if (includeItemRadius) {
+              const limit = maxRadius + item.radius;
+              if (limit < 0) continue;
+              limitSq = limit * limit;
+            }
             const dx = item.x - x;
             const dy = item.y - y;
             const distSq = dx * dx + dy * dy;
-            if (distSq > limit * limit) continue;
+            if (distSq > limitSq) continue;
 
             if (
               distSq < bestDistSq ||
@@ -177,23 +206,29 @@ export class SpatialHash<T extends SpatialItem> {
     }
 
     const large = this.largeItems;
-    for (let i = 0; i < large.length; i++) {
-      const item = large[i];
-      if (predicate && !predicate(item)) continue;
+    if (large.length > 0) {
+      for (let i = 0; i < large.length; i++) {
+        const item = large[i];
+        if (predicate && !predicate(item)) continue;
 
-      const limit = includeItemRadius ? maxRadius + item.radius : maxRadius;
-      if (limit < 0) continue;
-      const dx = item.x - x;
-      const dy = item.y - y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq > limit * limit) continue;
+        let limitSq = fixedLimitSq;
+        if (includeItemRadius) {
+          const limit = maxRadius + item.radius;
+          if (limit < 0) continue;
+          limitSq = limit * limit;
+        }
+        const dx = item.x - x;
+        const dy = item.y - y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > limitSq) continue;
 
-      if (
-        distSq < bestDistSq ||
-        (distSq === bestDistSq && best !== null && item.id < best.id)
-      ) {
-        bestDistSq = distSq;
-        best = item;
+        if (
+          distSq < bestDistSq ||
+          (distSq === bestDistSq && best !== null && item.id < best.id)
+        ) {
+          bestDistSq = distSq;
+          best = item;
+        }
       }
     }
 

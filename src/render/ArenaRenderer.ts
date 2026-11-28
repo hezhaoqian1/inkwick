@@ -2068,9 +2068,6 @@ export class ArenaRenderer {
   // --- Frame Sync & Rendering ---
 
   private syncPlayer(player: Readonly<PlayerState>, dt: number): void {
-    const speed = Math.hypot(player.vx, player.vy);
-    const moving = speed > 10;
-
     let targetSway = 0;
     if (player.dashActiveTimer > 0) {
       targetSway = clamp(player.dashDirX * 0.2, -0.22, 0.22);
@@ -2080,16 +2077,17 @@ export class ArenaRenderer {
         this.afterimageCooldown = 0.026;
         this.spawnAfterimage(player.x, player.y, this.playerSway);
       }
-    } else if (moving) {
-      this.walkPhase += dt * 11.5;
-      targetSway = Math.sin(this.walkPhase) * 0.14;
-      const bob = Math.abs(Math.sin(this.walkPhase)) * 0.04;
-      this.playerSprite.setScale(1 - bob * 0.5, 1 + bob);
-      this.afterimageCooldown = 0;
     } else {
-      const breathe = Math.sin(this.renderTime * 3.0) * 0.02;
-      this.playerSprite.setScale(1 + breathe, 1 - breathe);
       this.afterimageCooldown = 0;
+      if (player.vx * player.vx + player.vy * player.vy > 100) {
+        this.walkPhase += dt * 11.5;
+        targetSway = Math.sin(this.walkPhase) * 0.14;
+        const bob = Math.abs(Math.sin(this.walkPhase)) * 0.04;
+        this.playerSprite.setScale(1 - bob * 0.5, 1 + bob);
+      } else {
+        const breathe = Math.sin(this.renderTime * 3.0) * 0.02;
+        this.playerSprite.setScale(1 + breathe, 1 - breathe);
+      }
     }
 
     const swayBlend = 1 - Math.exp(-14 * dt);
@@ -2107,12 +2105,9 @@ export class ArenaRenderer {
       } else {
         this.playerSprite.clearTint();
       }
-    } else if (player.invulnTimer > 0) {
-      this.playerSprite.clearTint();
-      this.playerSprite.setAlpha(0.8);
     } else {
       this.playerSprite.clearTint();
-      this.playerSprite.setAlpha(1);
+      this.playerSprite.setAlpha(player.invulnTimer > 0 ? 0.8 : 1);
     }
 
     const flicker =
@@ -2732,6 +2727,7 @@ export class ArenaRenderer {
   }
 
   private syncOrbitals(orbitals: readonly OrbitalEntity[]): void {
+    if (orbitals.length === 0 && this.orbitalSprites.size === 0) return;
     this.seenOrbitalIds.clear();
 
     for (let i = 0; i < orbitals.length; i++) {
@@ -2789,6 +2785,7 @@ export class ArenaRenderer {
   }
 
   private syncProjectiles(projectiles: readonly ProjectileEntity[]): void {
+    if (projectiles.length === 0 && this.projectileSprites.size === 0) return;
     this.seenProjectileIds.clear();
 
     for (let i = 0; i < projectiles.length; i++) {
@@ -2811,24 +2808,22 @@ export class ArenaRenderer {
         sprite.setTexture(texKey);
       }
 
-      const angle = Math.atan2(proj.vy, proj.vx);
-      const scale =
-        proj.owner === 'enemy'
-          ? Math.max(0.82, proj.radius / 8.5)
-          : proj.weaponId === 'lantern_flame'
-            ? 1.02 + Math.sin(this.renderTime * 18 + proj.id) * 0.08
-            : proj.weaponId === 'abacus_bead'
-              ? 0.95
-              : 1.0;
+      let scale = 1.0;
+      let rotation: number;
+      if (proj.owner === 'enemy') {
+        scale = Math.max(0.82, proj.radius / 8.5);
+        rotation = this.renderTime * 8 + proj.id;
+      } else if (proj.weaponId === 'abacus_bead') {
+        scale = 0.95;
+        rotation = this.renderTime * 8 + proj.id;
+      } else {
+        if (proj.weaponId === 'lantern_flame') {
+          scale = 1.02 + Math.sin(this.renderTime * 18 + proj.id) * 0.08;
+        }
+        rotation = Math.atan2(proj.vy, proj.vx);
+      }
 
-      sprite
-        .setPosition(proj.x, proj.y)
-        .setScale(scale)
-        .setRotation(
-          proj.owner === 'enemy' || proj.weaponId === 'abacus_bead'
-            ? this.renderTime * 8 + proj.id
-            : angle,
-        );
+      sprite.setPosition(proj.x, proj.y).setScale(scale).setRotation(rotation);
     }
 
     for (const [id, sprite] of this.projectileSprites) {
@@ -2841,6 +2836,7 @@ export class ArenaRenderer {
   }
 
   private syncDrops(drops: readonly InkDropEntity[]): void {
+    if (drops.length === 0 && this.dropSprites.size === 0) return;
     this.seenDropIds.clear();
 
     for (let i = 0; i < drops.length; i++) {
@@ -2945,8 +2941,9 @@ export class ArenaRenderer {
     for (let i = 0; i < drops.length; i++) {
       const d = drops[i];
       if (!d.magnetized) continue;
-      const spd = Math.hypot(d.vx, d.vy);
-      if (spd < 35) continue;
+      const spdSq = d.vx * d.vx + d.vy * d.vy;
+      if (spdSq < 1225) continue;
+      const spd = Math.sqrt(spdSq);
       const nx = d.vx / spd;
       const ny = d.vy / spd;
       const trailLen = clamp(spd * 0.065, 10, 32);
@@ -3003,23 +3000,31 @@ export class ArenaRenderer {
       g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
     }
 
-    // Lightweight projectile wake trails (actual crisp sprites rendered via pooled projectileSprites)
+    // Lightweight projectile wake trails (skip math completely for bullets without wake trails)
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
-      const spd = Math.hypot(proj.vx, proj.vy);
-      if (spd < 40) continue;
-      const nx = proj.vx / spd;
-      const ny = proj.vy / spd;
+      if (
+        !proj.reflected &&
+        (proj.owner !== 'player' ||
+          (proj.weaponId !== 'ink_bolt' && proj.weaponId !== 'abacus_bead'))
+      ) {
+        continue;
+      }
+      const spdSq = proj.vx * proj.vx + proj.vy * proj.vy;
+      if (spdSq < 1600) continue;
+      const invSpd = 1 / Math.sqrt(spdSq);
+      const nx = proj.vx * invSpd;
+      const ny = proj.vy * invSpd;
 
       if (proj.reflected) {
         g.lineStyle(4.5, PALETTE.lanternWarm, 0.65);
         g.lineBetween(proj.x - nx * 26, proj.y - ny * 26, proj.x, proj.y);
         g.lineStyle(1.8, 0xfff8df, 0.9);
         g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
-      } else if (proj.owner === 'player' && proj.weaponId === 'ink_bolt') {
+      } else if (proj.weaponId === 'ink_bolt') {
         g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
         g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
-      } else if (proj.owner === 'player' && proj.weaponId === 'abacus_bead') {
+      } else {
         g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
         g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
       }
@@ -3124,14 +3129,37 @@ export class ArenaRenderer {
     const fade = Math.pow(1 - t, 1.35);
     if (fade <= 0.01) return;
 
-    const elements: readonly ElementType[] = fx.fusionType
-      ? FUSION_META[fx.fusionType].elements
-      : [fx.element];
+    if (!fx.fusionType) {
+      switch (fx.element) {
+        case 'thunder':
+          if (fx.chainPoints.length >= 2) {
+            this.drawCalligraphicLightning(
+              g,
+              fx.chainPoints,
+              fx.id,
+              ELEMENT_COLORS.thunder,
+              fade,
+            );
+          }
+          break;
+        case 'ember':
+          this.drawEmberFlameBurst(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+          break;
+        case 'frost':
+          this.drawFrostWeb(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+          break;
+        case 'shadow':
+          this.drawShadowVortex(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+          break;
+      }
+      return;
+    }
 
-    const hasEmber = elements.includes('ember');
-    const hasFrost = elements.includes('frost');
-    const hasThunder = elements.includes('thunder');
-    const hasShadow = elements.includes('shadow');
+    const elements = FUSION_META[fx.fusionType].elements;
+    const hasEmber = elements[0] === 'ember' || elements[1] === 'ember';
+    const hasFrost = elements[0] === 'frost' || elements[1] === 'frost';
+    const hasThunder = elements[0] === 'thunder' || elements[1] === 'thunder';
+    const hasShadow = elements[0] === 'shadow' || elements[1] === 'shadow';
 
     // 1. Thunder: jagged calligraphic lightning polyline connecting chained targets
     if (hasThunder && fx.chainPoints.length >= 2) {

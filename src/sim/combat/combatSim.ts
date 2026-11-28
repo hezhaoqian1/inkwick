@@ -2368,8 +2368,9 @@ export class CombatSim {
 
       e.burnTimer = tickDownTimer(e.burnTimer, dt);
       e.burnTickAccum += dt;
+      const burnEnded = e.burnTimer === 0;
 
-      if (e.burnTickAccum + TIMER_EPS >= BURN_TICK_INTERVAL_SEC || e.burnTimer === 0) {
+      if (e.burnTickAccum + TIMER_EPS >= BURN_TICK_INTERVAL_SEC || burnEnded) {
         const elapsed = e.burnTickAccum;
         e.burnTickAccum = 0;
         if (e.burnDps > 0 && elapsed > 0) {
@@ -2405,7 +2406,7 @@ export class CombatSim {
             this.emitBossPhaseChanged(e, 2);
           }
         }
-        if (e.burnTimer === 0 && e.hp > 0) {
+        if (burnEnded && e.hp > 0) {
           e.burnDps = 0;
           e.contagiousBurn = false;
         }
@@ -2543,7 +2544,10 @@ export class CombatSim {
       ) {
         this.spawnBoss(spec.bossId);
       }
-    } else {
+    } else if (
+      spec.vanguards.length > 0 &&
+      this.spawnedVanguardMask !== (1 << spec.vanguards.length) - 1
+    ) {
       for (let v = 0; v < spec.vanguards.length; v++) {
         const bit = 1 << v;
         if ((this.spawnedVanguardMask & bit) !== 0) continue;
@@ -2727,6 +2731,14 @@ export class CombatSim {
     const damagePct = clampDamagePct(p.stats.damagePct);
     const critChance = clampCritChance(p.stats.critChance);
 
+    let hasEnemyProj = false;
+    for (let k = 0; k < this.projectiles.length; k++) {
+      if (this.projectiles[k].owner === 'enemy') {
+        hasEnemyProj = true;
+        break;
+      }
+    }
+
     for (let i = 0; i < this.orbitals.length; i++) {
       const orb = this.orbitals[i];
       orb.angle = (orb.angle + orb.angularSpeed * atkSpeedScale * dt) % TWO_PI;
@@ -2783,6 +2795,7 @@ export class CombatSim {
       }
 
       // 2. Signature mechanic: parry & reflect enemy danger projectiles into high-damage counter shots!
+      if (!hasEnemyProj) continue;
       for (let k = 0; k < this.projectiles.length; k++) {
         const proj = this.projectiles[k];
         if (proj.owner !== 'enemy') continue;
@@ -3888,8 +3901,11 @@ export class CombatSim {
                 moveVx = -dirToPlayerY * effSpeed * 0.45 * strafeDir;
                 moveVy = dirToPlayerX * effSpeed * 0.45 * strafeDir;
               }
-              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
-              if (e.aiTimer === 0 && distToPlayer <= 480) {
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+                if (e.aiTimer > 0) break;
+              }
+              if (distToPlayer <= 480) {
                 e.aiState = 'telegraph';
                 e.aiTimer = 0.45;
                 e.chargeDirX = dirToPlayerX;
@@ -3992,8 +4008,11 @@ export class CombatSim {
               e.facingAngle = angleToPlayer;
               moveVx = dirToPlayerX * effSpeed;
               moveVy = dirToPlayerY * effSpeed;
-              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
-              if (e.aiTimer === 0 && distToPlayer <= CROW_TELEGRAPH_RANGE) {
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+                if (e.aiTimer > 0) break;
+              }
+              if (distToPlayer <= CROW_TELEGRAPH_RANGE) {
                 e.aiState = 'telegraph';
                 e.aiTimer = CROW_TELEGRAPH_SEC;
                 e.chargeDirX = dirToPlayerX;
@@ -4035,8 +4054,11 @@ export class CombatSim {
             } else {
               moveVx = dirToPlayerX * effSpeed;
               moveVy = dirToPlayerY * effSpeed;
-              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
-              if (e.aiTimer === 0 && distToPlayer <= INKSTONE_SLAM_TRIGGER_RANGE) {
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+                if (e.aiTimer > 0) break;
+              }
+              if (distToPlayer <= INKSTONE_SLAM_TRIGGER_RANGE) {
                 e.aiState = 'telegraph';
                 e.aiTimer = INKSTONE_SLAM_TELEGRAPH_SEC;
                 e.telegraphRadius = INKSTONE_SLAM_RADIUS;
@@ -4100,12 +4122,13 @@ export class CombatSim {
                 moveVx = -dirToPlayerY * effSpeed * 0.35 * strafeDir;
                 moveVy = dirToPlayerX * effSpeed * 0.35 * strafeDir;
               }
-              if (e.aiTimer > 0) e.aiTimer = tickDownTimer(e.aiTimer, dt);
-              if (e.aiTimer === 0) {
-                e.aiState = 'telegraph';
-                e.aiTimer = WATCHMAN_GONG_TELEGRAPH_SEC;
-                e.telegraphRadius = WATCHMAN_GONG_RADIUS;
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+                if (e.aiTimer > 0) break;
               }
+              e.aiState = 'telegraph';
+              e.aiTimer = WATCHMAN_GONG_TELEGRAPH_SEC;
+              e.telegraphRadius = WATCHMAN_GONG_RADIUS;
             }
             break;
           }
