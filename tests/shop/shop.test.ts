@@ -345,6 +345,15 @@ describe('shop — 灯芯 5 槽上限、双并蒂红线、出售（临时 0 返�
       ],
     };
 
+    // 越界重排返回纯中文报错（不含英文参数键）且保持原状态不变
+    const outOfBounds = reorderWicks(player, -1, 99);
+    expect(outOfBounds.ok).toBe(false);
+    if (!outOfBounds.ok) {
+      expect(outOfBounds.error).toBe('INVALID_WICK_INDEX');
+      expect(outOfBounds.reason).not.toMatch(/[a-zA-Z]/);
+      expect(outOfBounds.player).toBe(player);
+    }
+
     // 拖拽重排：把槽 2 拖到槽 0
     const reordered = reorderWicks(player, 2, 0);
     expect(reordered.ok).toBe(true);
@@ -554,7 +563,21 @@ describe('shop — 牌组服务（加牌 / 焚化限次与15张下限 / 封蜡�
       inkBefore: 100,
       walkerInkLoss: 0,
       interestEarned: 4,
+      wickBonusInk: 0,
       inkAfter: 104,
+    });
+
+    // 装备「夜市商灯」(wick_night_peddler) 时，夜末自动触发 on_night_end +8 墨滴
+    const peddlerSettle = settleNightEndEconomy(100, 3, 'lantern_bearer', [
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+    ]);
+    expect(peddlerSettle).toEqual({
+      night: 3,
+      inkBefore: 100,
+      walkerInkLoss: 0,
+      interestEarned: 4,
+      wickBonusInk: 8,
+      inkAfter: 112,
     });
 
     // 无面伶持有 100 墨滴：先流失 ceil(100 * 0.03) = 3 -> 剩 97 -> 计息 floor(97 / 25) = 3 -> 结余 100
@@ -564,6 +587,7 @@ describe('shop — 牌组服务（加牌 / 焚化限次与15张下限 / 封蜡�
       inkBefore: 100,
       walkerInkLoss: 3,
       interestEarned: 3,
+      wickBonusInk: 0,
       inkAfter: 100,
     });
 
@@ -573,6 +597,7 @@ describe('shop — 牌组服务（加牌 / 焚化限次与15张下限 / 封蜡�
       inkBefore: 10,
       walkerInkLoss: 1,
       interestEarned: 0,
+      wickBonusInk: 0,
       inkAfter: 9,
     });
     expect(settleNightEndEconomy(0, 3, 'faceless_actor').walkerInkLoss).toBe(0);
@@ -945,5 +970,125 @@ describe('shop — M2 秘籍卷轴 3 选 1 亲和、符牌包主元素亲和与�
     expect(getDyeCardPrice(sGambler)).toBe(Math.round(12 * 1.15)); // 14
     expect(getTuneCardRankPrice(sGambler)).toBe(Math.round(10 * 1.15)); // 12
     expect(getDuplicateCardPrice(sGambler)).toBe(Math.round(18 * 1.15)); // 21
+  });
+
+  it('P0-1 5 杂基石首刷免费 + P1-2 MAX_DECK_SIZE(52) 全入口封堵 + P2-1 错误文案纯中文无英文枚举外露', () => {
+    const rng = new SeededRng('audit-p0-p1-p2-shop');
+
+    // 1. 5 杂基石「墨海通玄」：每夜首次刷新 0 墨滴（兼容 1 参 UI 查询与 2 参查询），第 2 次恢复正常递增价
+    const fiveMiscPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 0), // 故意设 0 墨滴验证免费首刷可执行！
+      wicks: [
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+        { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+        { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const miscShop = openNightShop(3, fiveMiscPlayer, [], rng);
+    expect(getCurrentRerollPrice(miscShop)).toBe(0);
+    expect(getCurrentRerollPrice(miscShop, fiveMiscPlayer)).toBe(0);
+
+    const freeReroll = rerollShop(miscShop, fiveMiscPlayer, rng);
+    expect(freeReroll.ok).toBe(true);
+    if (freeReroll.ok) {
+      expect(freeReroll.cost).toBe(0);
+      expect(freeReroll.player.inkDrops).toBe(0);
+      expect(freeReroll.state.rerollCount).toBe(1);
+      // 第 2 次刷新恢复收费且 0 墨滴无法再刷
+      expect(getCurrentRerollPrice(freeReroll.state, freeReroll.player)).toBeGreaterThan(0);
+      const secondReroll = rerollShop(freeReroll.state, freeReroll.player, rng);
+      expect(secondReroll.ok).toBe(false);
+    }
+
+    // 卖掉 1 枚杂家灯芯跌破 5 杂后，当夜立即失去首刷免费
+    const soldMisc = sellWickInShop(miscShop, fiveMiscPlayer, 0);
+    expect(soldMisc.ok).toBe(true);
+    if (soldMisc.ok) {
+      expect(getCurrentRerollPrice(soldMisc.state)).toBeGreaterThan(0);
+      expect(getCurrentRerollPrice(soldMisc.state, soldMisc.player)).toBeGreaterThan(0);
+    }
+
+    // 2. P1-2：MAX_DECK_SIZE (52) 全入口封堵（buyAddCard / buyShelfItem card_pack / pickCardFromPack）
+    const fullDeck52 = Array.from({ length: MAX_DECK_SIZE }, (_, idx) => ({
+      id: `deck52_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: (idx % 10) + 1,
+      seal: 'none' as const,
+    }));
+    const fullPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      deck: fullDeck52,
+    };
+    const fullShop = openNightShop(5, fullPlayer, [], rng);
+
+    const addFail = buyAddCard(fullShop, fullPlayer, rng);
+    expect(addFail.ok).toBe(false);
+    if (!addFail.ok) {
+      expect(addFail.error).toBe('MAX_DECK_SIZE_REACHED');
+      expect(addFail.reason).toBe('牌组已达上限（52/52），无法继续加牌');
+    }
+
+    const packFail = buyShelfItem(fullShop, fullPlayer, 6, rng);
+    expect(packFail.ok).toBe(false);
+    if (!packFail.ok) {
+      expect(packFail.error).toBe('MAX_DECK_SIZE_REACHED');
+      expect(packFail.reason).toBe('牌组已达上限（52/52），无法继续加牌');
+      expect(packFail.player.inkDrops).toBe(500); // 未扣费
+    }
+
+    // 51 张买符牌包后若牌组已达 52 张（例如被额外塞满），pickCardFromPack 也必须拦截
+    const shopWithPendingPack = {
+      ...fullShop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        choices: [{ id: 'pack_extra_1', element: 'ember' as const, rank: 8, seal: 'none' as const }],
+        remainingPicks: 1,
+      },
+    };
+    const pickFail = pickCardFromPack(shopWithPendingPack, fullPlayer, 0);
+    expect(pickFail.ok).toBe(false);
+    if (!pickFail.ok) {
+      expect(pickFail.error).toBe('MAX_DECK_SIZE_REACHED');
+      expect(pickFail.reason).toBe('牌组已达上限（52/52），无法继续加牌');
+    }
+
+    // 3. P2-1：错误文案 100% 纯中文，严禁裸露 ember/frost/thunder/shadow 或原始 cardId
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 500);
+    const baseShop = openNightShop(2, basePlayer, [], rng);
+    const emberCard = basePlayer.deck.find((c) => c.element === 'ember')!;
+    const sameElementFail = buyDyeCardElement(baseShop, basePlayer, emberCard.id, 'ember');
+    expect(sameElementFail.ok).toBe(false);
+    if (!sameElementFail.ok) {
+      expect(sameElementFail.reason).toContain('烬');
+      expect(sameElementFail.reason).not.toMatch(/ember|frost|thunder|shadow|card_/i);
+    }
+
+    const missingCardFail = buyDyeCardElement(baseShop, basePlayer, 'card_nonexistent_999', 'frost');
+    expect(missingCardFail.ok).toBe(false);
+    if (!missingCardFail.ok) {
+      expect(missingCardFail.reason).not.toMatch(/card_nonexistent/i);
+    }
+
+    const sixCopiesPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: [
+        ...Array.from({ length: MAX_SAME_ELEMENT_RANK_COPIES }, (_, i) => ({
+          id: `copy_f7_${i}`,
+          element: 'frost' as const,
+          rank: 7,
+          seal: 'none' as const,
+        })),
+        ...basePlayer.deck.slice(0, 20),
+      ],
+    };
+    const copyShop = openNightShop(2, sixCopiesPlayer, [], rng);
+    const dupLimitFail = buyDuplicateCard(copyShop, sixCopiesPlayer, 'copy_f7_0', rng);
+    expect(dupLimitFail.ok).toBe(false);
+    if (!dupLimitFail.ok) {
+      expect(dupLimitFail.reason).toContain('霜 7');
+      expect(dupLimitFail.reason).not.toMatch(/ember|frost|thunder|shadow|copy_f7/i);
+    }
   });
 });

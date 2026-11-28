@@ -146,6 +146,8 @@ export interface ShopState {
   readonly tuneCountThisRun: number;
   readonly duplicateCountThisRun: number;
   readonly priceMult: number;
+  /** 5 杂门派基石「墨海通玄」：每夜首次刷新免费（由 openNightShop / syncShopPriceMult 实时同步） */
+  readonly freeFirstReroll?: boolean;
   readonly pendingCardPack: PendingCardPack | null;
   readonly pendingManualPack: PendingManualPack | null;
 }
@@ -210,6 +212,7 @@ export interface NightEconomySettlement {
   readonly inkBefore: number;
   readonly walkerInkLoss: number;
   readonly interestEarned: number;
+  readonly wickBonusInk: number;
   readonly inkAfter: number;
 }
 

@@ -1,6 +1,7 @@
 import {
   addCardToDeck,
   applySealToCard,
+  countEquippedSects,
   countTwinWicks,
   createInitialDeck,
   duplicateCardInDeck,
@@ -82,6 +83,13 @@ const WEAPON_TIER_PRICE_MULT: Readonly<Record<WeaponTier, number>> = {
 
 const NON_MISC_ELEMENTS: readonly ElementType[] = ELEMENTS;
 
+const ELEMENT_NAME_ZH: Readonly<Record<ElementType, string>> = {
+  ember: '烬',
+  frost: '霜',
+  thunder: '雷',
+  shadow: '影',
+};
+
 /** 秘籍卷轴（3 选 1 诀谱包）与三项夜市改牌服务定稿基准参数（单一数据源对齐 DECK_SERVICE_PRICING） */
 export const MANUAL_PACK_BASE_PRICE = DECK_SERVICE_PRICING.manualPackPrice;
 export const MANUAL_PACK_OFFER_COUNT = 3;
@@ -150,7 +158,24 @@ export function computeShopPriceMult(
   return Number(mult.toFixed(4));
 }
 
-export function getCurrentRerollPrice(state: ShopState): number {
+export function getCurrentRerollPrice(
+  state: ShopState,
+  playerOrWicks?: ShopPlayerSnapshot | readonly WickState[],
+  config?: ShopConfig,
+): number {
+  if (state.rerollCount === 0) {
+    if (playerOrWicks !== undefined) {
+      const wicks = Array.isArray(playerOrWicks)
+        ? playerOrWicks
+        : (playerOrWicks as ShopPlayerSnapshot).wicks;
+      const wickLookup = buildWickLookup(config);
+      if (countEquippedSects(wicks, wickLookup).misc >= 5) {
+        return 0;
+      }
+    } else if (state.freeFirstReroll === true) {
+      return 0;
+    }
+  }
   return getShopRerollPrice(state.night, state.rerollCount, state.priceMult);
 }
 
@@ -246,6 +271,7 @@ export function syncShopPriceMult(
 ): ShopState {
   const wickLookup = buildWickLookup(config);
   const nextPriceMult = computeShopPriceMult(player, wickLookup);
+  const freeFirstReroll = countEquippedSects(player.wicks, wickLookup).misc >= 5;
   const nextSlots = state.slots.map((slot) =>
     slot.sold
       ? slot
@@ -257,6 +283,7 @@ export function syncShopPriceMult(
   return {
     ...state,
     priceMult: nextPriceMult,
+    freeFirstReroll,
     slots: nextSlots,
   };
 }
@@ -899,6 +926,7 @@ export function openNightShop(
     tuneCountThisRun: player.tuneCountThisRun ?? 0,
     duplicateCountThisRun: player.duplicateCountThisRun ?? 0,
     priceMult,
+    freeFirstReroll: countEquippedSects(player.wicks, wickLookup).misc >= 5,
     pendingCardPack: null,
     pendingManualPack: null,
   };
@@ -983,7 +1011,7 @@ export function rerollShop(
   }
 
   const syncedState = syncShopPriceMult(state, player, config);
-  const cost = getCurrentRerollPrice(syncedState);
+  const cost = getCurrentRerollPrice(syncedState, player, config);
   if (player.inkDrops < cost) {
     return failAction(
       'INSUFFICIENT_INK',
@@ -1268,7 +1296,7 @@ export function buyShelfItem(
       const itemPool = resolveItemPool(config);
       const def = itemPool.find((d) => d.id === item.itemId);
       if (!def) {
-        return failAction('UNKNOWN_ITEM', `未知道具 ID: ${item.itemId}`, syncedState, player);
+        return failAction('UNKNOWN_ITEM', '未找到对应的夜市道具', syncedState, player);
       }
       let nextStats;
       let nextOwnedItemIds: readonly string[] | undefined;
@@ -1301,6 +1329,14 @@ export function buyShelfItem(
     }
 
     case 'card_pack': {
+      if (player.deck.length >= MAX_DECK_SIZE) {
+        return failAction(
+          'MAX_DECK_SIZE_REACHED',
+          `牌组已达上限（${MAX_DECK_SIZE}/${MAX_DECK_SIZE}），无法继续加牌`,
+          syncedState,
+          player,
+        );
+      }
       let seq = player.nextCardSeq ?? 1;
       const wickLookup = buildWickLookup(config);
       const affinityElement = resolveDominantWickElement(player, wickLookup, rng);
@@ -1384,6 +1420,14 @@ export function pickCardFromPack(
     return failAction(
       'INVALID_PACK_CHOICE',
       `无效符牌包选项索引: ${choiceIndex}`,
+      state,
+      player,
+    );
+  }
+  if (player.deck.length >= MAX_DECK_SIZE) {
+    return failAction(
+      'MAX_DECK_SIZE_REACHED',
+      `牌组已达上限（${MAX_DECK_SIZE}/${MAX_DECK_SIZE}），无法继续加牌`,
       state,
       player,
     );
@@ -1659,7 +1703,7 @@ export function reorderWicks(
     return {
       ok: false,
       error: 'INVALID_WICK_INDEX',
-      reason: `灯芯重排索引越界: from=${fromIndex}, to=${toIndex}, len=${len}`,
+      reason: '灯芯槽位下标越界，无法调整顺序',
       player,
     };
   }
@@ -1697,6 +1741,14 @@ export function buyAddCard(
   const pendingBlock = guardNoPendingPack(state, player);
   if (pendingBlock) {
     return pendingBlock;
+  }
+  if (player.deck.length >= MAX_DECK_SIZE) {
+    return failAction(
+      'MAX_DECK_SIZE_REACHED',
+      `牌组已达上限（${MAX_DECK_SIZE}/${MAX_DECK_SIZE}），无法继续加牌`,
+      state,
+      player,
+    );
   }
   if (
     explicitSpec !== undefined &&
@@ -1787,7 +1839,7 @@ export function buyIncinerateCard(
     );
   }
   if (!player.deck.some((c) => c.id === cardId)) {
-    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+    return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
 
   const cost = getIncineratePrice(syncedState);
@@ -1837,7 +1889,7 @@ export function buyApplyWaxSeal(
   }
   const syncedState = syncShopPriceMult(state, player, config);
   if (!player.deck.some((c) => c.id === cardId)) {
-    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+    return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
 
   const cost = getApplySealPrice(syncedState, seal);
@@ -1896,12 +1948,12 @@ export function buyDyeCardElement(
   }
   const original = player.deck.find((c) => c.id === cardId);
   if (!original) {
-    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+    return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
   if (original.element === targetElement) {
     return failAction(
       'SAME_ELEMENT',
-      `卡牌 "${cardId}" 已经是 ${targetElement} 元素，无法重复染色`,
+      `该符牌已经是「${ELEMENT_NAME_ZH[targetElement]}」元素，无法重复染色`,
       syncedState,
       player,
     );
@@ -1919,7 +1971,7 @@ export function buyDyeCardElement(
 
   const nextDeck = dyeCardElement(player.deck, cardId, targetElement);
   if (!nextDeck) {
-    return failAction('SAME_ELEMENT', `卡牌 "${cardId}" 染色失败`, syncedState, player);
+    return failAction('SAME_ELEMENT', '该符牌染色失败', syncedState, player);
   }
   const updatedCard = nextDeck.find((c) => c.id === cardId)!;
   const nextRunCount = syncedState.dyeCountThisRun + 1;
@@ -1968,7 +2020,7 @@ export function buyTuneCardRank(
   }
   const original = player.deck.find((c) => c.id === cardId);
   if (!original) {
-    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+    return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
   const nextRank = original.rank + delta;
   if ((delta !== 1 && delta !== -1) || !Number.isInteger(nextRank) || nextRank < 1 || nextRank > 10) {
@@ -1992,7 +2044,7 @@ export function buyTuneCardRank(
 
   const nextDeck = tuneCardRank(player.deck, cardId, delta);
   if (!nextDeck) {
-    return failAction('RANK_OUT_OF_RANGE', `卡牌 "${cardId}" 调点失败`, syncedState, player);
+    return failAction('RANK_OUT_OF_RANGE', '该符牌调点失败', syncedState, player);
   }
   const updatedCard = nextDeck.find((c) => c.id === cardId)!;
   const nextRunCount = syncedState.tuneCountThisRun + 1;
@@ -2042,14 +2094,14 @@ export function buyDuplicateCard(
   if (player.deck.length >= MAX_DECK_SIZE) {
     return failAction(
       'MAX_DECK_SIZE_REACHED',
-      `牌组已达上限（${MAX_DECK_SIZE} 张），无法继续复制`,
+      `牌组已达上限（${MAX_DECK_SIZE}/${MAX_DECK_SIZE}），无法继续复制`,
       syncedState,
       player,
     );
   }
   const source = player.deck.find((c) => c.id === cardId);
   if (!source) {
-    return failAction('CARD_NOT_FOUND', `牌组中未找到卡牌 "${cardId}"`, syncedState, player);
+    return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
   let sameSignatureCount = 0;
   for (let i = 0; i < player.deck.length; i++) {
@@ -2061,7 +2113,7 @@ export function buyDuplicateCard(
   if (sameSignatureCount >= MAX_SAME_ELEMENT_RANK_COPIES) {
     return failAction(
       'CARD_COPY_LIMIT_REACHED',
-      `同元素同点数（${source.element} ${source.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张`,
+      `同元素同点数（${ELEMENT_NAME_ZH[source.element]} ${source.rank}）副本已达上限 ${MAX_SAME_ELEMENT_RANK_COPIES} 张`,
       syncedState,
       player,
     );
@@ -2114,12 +2166,15 @@ export function computeNightInterest(
 /**
  * 夜末经济结算：
  * 1. 先执行行者夜末经济负面规则（如无面伶持有墨滴 > 0 时至少流失 1 墨滴，向上取整 `ceil(ink * 3%)`，堵死低存款逃税）；
- * 2. 再按留存墨滴计算下夜利息（每 25 墨滴 +1，上限 +5）。
+ * 2. 再按留存墨滴计算下夜利息（每 25 墨滴 +1，上限 +5）；
+ * 3. 若传入已装备灯芯列表，扫描 `event === 'on_night_end' && effect === 'gain_ink'` 钩子累加 `wickBonusInk`（如夜市商灯 +8 墨滴）。
  */
 export function settleNightEndEconomy(
   inkDrops: number,
   night: number,
   walkerId: WalkerId,
+  wicks?: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
 ): NightEconomySettlement {
   const safeInk = Math.max(0, Math.floor(inkDrops));
   const lossRate = WALKERS_BY_ID[walkerId].nightEndInkLossRate;
@@ -2129,13 +2184,28 @@ export function settleNightEndEconomy(
       : 0;
   const inkAfterLoss = Math.max(0, safeInk - walkerInkLoss);
   const interestEarned = computeNightInterest(inkAfterLoss, walkerId);
+  let wickBonusInk = 0;
+  if (wicks && wicks.length > 0) {
+    for (let i = 0; i < wicks.length; i++) {
+      const def = wickCatalog[wicks[i]!.id];
+      if (!def?.eventHooks) continue;
+      for (let h = 0; h < def.eventHooks.length; h++) {
+        const hook = def.eventHooks[h]!;
+        if (hook.event === 'on_night_end' && hook.effect === 'gain_ink') {
+          const amount = Math.max(0, Math.floor(Number(hook.params?.amount ?? 0)));
+          wickBonusInk += amount;
+        }
+      }
+    }
+  }
 
   return {
     night: Math.max(1, Math.floor(night)),
     inkBefore: safeInk,
     walkerInkLoss,
     interestEarned,
-    inkAfter: inkAfterLoss + interestEarned,
+    wickBonusInk,
+    inkAfter: inkAfterLoss + interestEarned + wickBonusInk,
   };
 }
 
