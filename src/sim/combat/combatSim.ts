@@ -5,6 +5,7 @@ import {
   SECTS,
   WALKERS_BY_ID,
   WICKS_BY_ID,
+  type StatModifierSet,
 } from '../../data';
 import {
   CardEngine,
@@ -297,6 +298,7 @@ export class CombatSim {
   private readonly dashHistoryTicks: number[] = [];
 
   private readonly initialSeed: string | number;
+  private readonly initialNight: number;
   private readonly initialWalkerId: WalkerId;
   private readonly initialStatsOverrides?: Partial<PlayerStats>;
   private readonly initialWeapons?: readonly WeaponInstance[];
@@ -313,9 +315,13 @@ export class CombatSim {
   private masterDeck: Card[] = [];
   private deckModifiedByShop = false;
   private ownedItemIds: string[] = [];
+  private extraStatModifiers?: StatModifierSet[];
   private totalAddCardCount = 0;
   private totalIncinerateCount = 0;
   private totalApplySealCount = 0;
+  private dyeCountThisRun = 0;
+  private tuneCountThisRun = 0;
+  private duplicateCountThisRun = 0;
   private nextCardSeq = 1;
   private maxWeaponSlots: number;
 
@@ -400,19 +406,32 @@ export class CombatSim {
     };
 
     this.initialWalkerId = options.walkerId ?? 'lantern_bearer';
-    this.initialStatsOverrides = options.startingStats;
-    this.initialWeapons = options.startingWeapons;
-    this.initialWicks = options.startingWicks;
-    this.initialManualLevels = options.startingManualLevels;
+    this.initialStatsOverrides = options.startingStats
+      ? { ...options.startingStats }
+      : undefined;
+    this.initialWeapons = options.startingWeapons
+      ? options.startingWeapons.map((w) => ({ ...w }))
+      : undefined;
+    this.initialWicks = options.startingWicks
+      ? options.startingWicks.map((w) => ({ ...w }))
+      : undefined;
+    this.initialManualLevels = options.startingManualLevels
+      ? { ...options.startingManualLevels }
+      : undefined;
     this.initialNightDurationOverride = options.nightDurationSec;
     this.openingDrawCount = Math.max(
       0,
       Math.floor(options.openingDrawCount ?? DEFAULT_OPENING_DRAW_COUNT),
     );
 
-    this.night = Math.max(1, options.night ?? 1);
+    const rawNight = options.night ?? 1;
+    this.initialNight = Math.max(
+      1,
+      Math.min(MAX_NIGHTS, Number.isFinite(rawNight) ? Math.floor(rawNight) : 1),
+    );
+    this.night = this.initialNight;
     this.nightDurationSec =
-      options.nightDurationSec ?? getNightDurationSec(this.night);
+      this.initialNightDurationOverride ?? getNightDurationSec(this.initialNight);
     this.nightTimeRemaining = this.nightDurationSec;
 
     this.wicks = this.createInitialWicks();
@@ -743,16 +762,16 @@ export class CombatSim {
     this.emitNightStarted();
   }
 
-  /** Reset the entire run to Night 1 with the original or provided seed. */
+  /** Reset the entire run to its initial night with the original or provided seed. */
   reset(seed?: string | number): void {
     const nextRng = new SeededRng(seed ?? this.initialSeed);
     this.rng.setState(nextRng.getState());
 
     this.tick = 0;
     this.phase = 'combat';
-    this.night = 1;
+    this.night = this.initialNight;
     this.nightDurationSec =
-      this.initialNightDurationOverride ?? getNightDurationSec(1);
+      this.initialNightDurationOverride ?? getNightDurationSec(this.initialNight);
     this.nightTimeRemaining = this.nightDurationSec;
     this.inkDrops = 0;
     this.lastInterestEarned = 0;
@@ -791,9 +810,13 @@ export class CombatSim {
     this.masterDeck = createInitialDeck();
     this.deckModifiedByShop = false;
     this.ownedItemIds = [];
+    this.extraStatModifiers = undefined;
     this.totalAddCardCount = 0;
     this.totalIncinerateCount = 0;
     this.totalApplySealCount = 0;
+    this.dyeCountThisRun = 0;
+    this.tuneCountThisRun = 0;
+    this.duplicateCountThisRun = 0;
     this.nextCardSeq = 1;
     this.player = this.createInitialPlayer();
     this.syncOrbitals();
@@ -1063,9 +1086,15 @@ export class CombatSim {
       deck: this.getDeck().map((c) => ({ ...c })),
       manualLevels: { ...this.manualLevels },
       ownedItemIds: [...this.ownedItemIds],
+      ...(this.extraStatModifiers
+        ? { extraStatModifiers: this.extraStatModifiers.map((m) => ({ ...m })) }
+        : {}),
       totalAddCardCount: this.totalAddCardCount,
       totalIncinerateCount: this.totalIncinerateCount,
       totalApplySealCount: this.totalApplySealCount,
+      dyeCountThisRun: this.dyeCountThisRun,
+      tuneCountThisRun: this.tuneCountThisRun,
+      duplicateCountThisRun: this.duplicateCountThisRun,
       nextCardSeq: this.nextCardSeq,
     };
   }
@@ -1087,11 +1116,18 @@ export class CombatSim {
     this.masterDeck = shopPlayer.deck.map((c) => ({ ...c }));
     this.deckModifiedByShop = true;
     this.ownedItemIds = shopPlayer.ownedItemIds ? [...shopPlayer.ownedItemIds] : [];
+    this.extraStatModifiers = shopPlayer.extraStatModifiers
+      ? shopPlayer.extraStatModifiers.map((m) => ({ ...m }))
+      : undefined;
     this.totalAddCardCount = shopPlayer.totalAddCardCount ?? this.totalAddCardCount;
     this.totalIncinerateCount =
       shopPlayer.totalIncinerateCount ?? this.totalIncinerateCount;
     this.totalApplySealCount =
       shopPlayer.totalApplySealCount ?? this.totalApplySealCount;
+    this.dyeCountThisRun = shopPlayer.dyeCountThisRun ?? this.dyeCountThisRun;
+    this.tuneCountThisRun = shopPlayer.tuneCountThisRun ?? this.tuneCountThisRun;
+    this.duplicateCountThisRun =
+      shopPlayer.duplicateCountThisRun ?? this.duplicateCountThisRun;
     this.nextCardSeq = shopPlayer.nextCardSeq ?? this.nextCardSeq;
 
     this.syncOrbitals();
