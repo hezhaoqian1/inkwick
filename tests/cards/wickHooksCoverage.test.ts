@@ -2379,4 +2379,220 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     }
     expect(eng.getEquippedWicks()[2]!.stacks).toBe(2);
   });
+
+  it('13. 极小牌库单卡周期锁截断观测与非有限 event.tick（NaN/Infinity）连锁配额/去重防穿防', () => {
+    const cycleBurnDrawWick: WickDefinition = {
+      id: 'w_cycle_burn_draw',
+      name: '小牌库燃尽抽1',
+      sect: 'ember',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '燃尽抽1',
+      description: '测试用：燃尽抽 1 张，用于验证极小牌库单卡周期锁截断观测与非有限 tick 防穿防',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_burn', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const cycleDrawWick: WickDefinition = {
+      id: 'w_cycle_draw_1',
+      name: '小牌库抽牌抽1',
+      sect: 'thunder',
+      rarity: 'rare',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '抽牌抽1',
+      description: '测试用',
+      flavor: '测试',
+      eventHooks: [{ event: 'on_draw', effect: 'draw_cards', params: { count: 1 } }],
+    };
+    const cycleCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      [cycleBurnDrawWick.id]: cycleBurnDrawWick,
+      [cycleDrawWick.id]: cycleDrawWick,
+    };
+
+    const makeTinyDeck = (prefix: string, size: number): Card[] =>
+      Array.from({ length: size }, (_, idx) => ({
+        id: `${prefix}_${idx}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+
+    // 13a. 2 张极小牌库（handLimit=1）：on_dash 抽 1 燃 1 后，on_burn 在 depth=0/1 各轮转 1 次即撞单卡周期锁（未到 depth=3），必须准确报告 cascadeTruncated=true；空堆自然耗尽不得误报截断
+    {
+      const rng = new SeededRng('tiny-deck-cycle-lock-truncated');
+      const eng = createCardEngine({
+        deck: makeTinyDeck('cy', 2),
+        rng,
+        config: { maxHandSize: 1 },
+        wickCatalog: cycleCatalog,
+        maxCascadeDepth: 3,
+      });
+      eng.setEquippedWicks([
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: cycleBurnDrawWick.id, sect: 'ember', stacks: 0 },
+      ]);
+      // 起手 1 张满手，抽牌堆余 1 张
+      eng.drawCards(1, 1, rng);
+      const dashRes = eng.onCombatEvent(
+        { type: 'player_dashed', tick: 500, x: 0, y: 0, dirX: 1, dirY: 0 },
+        1,
+        rng,
+      );
+      // 1 次冲刺抽 + 2 次 on_burn 轮转（depth 0->1->2），depth=2 撞周期锁截停（早于 maxCascadeDepth=3）
+      expect(dashRes.drawn).toHaveLength(3);
+      expect(dashRes.burnedOut).toHaveLength(3);
+      expect(dashRes.cascadeDepthReached).toBe(2);
+      expect(dashRes.cascadeTruncated).toBe(true);
+      const st = eng.getState();
+      expect(st.hand).toHaveLength(1);
+      expect(st.drawPile.length + st.hand.length + st.discardPile.length).toBe(2);
+
+      // on_draw 对称校验：2 张极小牌库（handLimit=1）由 card_drawn 触发 2 轮轮转即撞 drawCascadeCardIdsThisTick 周期锁 -> cascadeTruncated=true
+      const rngDrawCycle = new SeededRng('tiny-deck-draw-cycle-lock-truncated');
+      const engDrawCycle = createCardEngine({
+        deck: makeTinyDeck('dc', 2),
+        rng: rngDrawCycle,
+        config: { maxHandSize: 1 },
+        wickCatalog: cycleCatalog,
+        maxCascadeDepth: 3,
+      });
+      engDrawCycle.setEquippedWicks([{ id: cycleDrawWick.id, sect: 'thunder', stacks: 0 }]);
+      const firstDrawCard = engDrawCycle.drawCards(1, 1, rngDrawCycle).drawn[0]!;
+      const drawCycleRes = engDrawCycle.onCombatEvent(
+        { type: 'card_drawn', tick: 500, card: firstDrawCard, handSize: 1 },
+        1,
+        rngDrawCycle,
+      );
+      expect(drawCycleRes.drawn).toHaveLength(2);
+      expect(drawCycleRes.cascadeDepthReached).toBe(2);
+      expect(drawCycleRes.cascadeTruncated).toBe(true);
+
+      // 空堆自然耗尽（全部牌都在手牌、draw+discard=0）不得误报 cascadeTruncated=true
+      const rngEmpty = new SeededRng('empty-pile-not-truncated');
+      const engEmpty = createCardEngine({
+        deck: makeTinyDeck('em', 2),
+        rng: rngEmpty,
+        config: { maxHandSize: 2 },
+        wickCatalog: cycleCatalog,
+      });
+      engEmpty.setEquippedWicks([{ id: cycleBurnDrawWick.id, sect: 'ember', stacks: 0 }]);
+      engEmpty.drawCards(2, 2, rngEmpty);
+      const emptyRes = engEmpty.onCombatEvent(
+        { type: 'card_burned_out', tick: 501, card: { id: 'ext_empty', element: 'ember', rank: 1, seal: 'none' } },
+        2,
+        rngEmpty,
+      );
+      expect(emptyRes.drawn).toEqual([]);
+      expect(emptyRes.cascadeTruncated).toBe(false);
+    }
+
+    // 13b. 非有限 event.tick（NaN / Infinity）不得击穿单卡周期锁、内部去重表、同 tick 连锁配额与暴击 maxPerTick，且切回正常 tick 后自动恢复
+    {
+      const rng = new SeededRng('nonfinite-tick-cascade-guards');
+      const eng = createCardEngine({
+        deck: makeTinyDeck('nt', 2),
+        rng,
+        config: { maxHandSize: 1 },
+        wickCatalog: cycleCatalog,
+        maxCascadeDepth: 3,
+      });
+      eng.setEquippedWicks([
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: cycleBurnDrawWick.id, sect: 'ember', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      ]);
+      eng.drawCards(1, 1, rng);
+
+      // (i) tick=NaN：绝不可每波重置周期锁导致越过 depth=2 继续抽到 depth=3
+      const nanDash = eng.onCombatEvent(
+        { type: 'player_dashed', tick: Number.NaN, x: 0, y: 0, dirX: 1, dirY: 0 },
+        1,
+        rng,
+      );
+      expect(nanDash.drawn).toHaveLength(3);
+      expect(nanDash.cascadeDepthReached).toBe(2);
+      expect(nanDash.cascadeTruncated).toBe(true);
+      expect(nanDash.updatedWickStacks[2]!.stacks).toBe(3);
+
+      // 外部以同样 tick=NaN 回灌本次 burnedOut：必须命中内部引用计数去重，0 二次抽牌、红莲不双计
+      for (const burned of nanDash.burnedOut) {
+        const dupRes = eng.onCombatEvent(
+          { type: 'card_burned_out', tick: Number.NaN, card: burned },
+          1,
+          rng,
+        );
+        expect(dupRes.drawn).toEqual([]);
+        expect(dupRes.burnedOut).toEqual([]);
+        expect(dupRes.wickTriggers).toEqual([]);
+      }
+      expect(eng.getEquippedWicks()[2]!.stacks).toBe(3);
+
+      // (ii) tick=Infinity 的 on_draw 连续外部触发受 MAX_DRAW_CASCADES_PER_TICK(4) 严格封顶，切回有限 tick=502 恢复
+      const rngInf = new SeededRng('inf-tick-draw-quota');
+      const engInf = createCardEngine({
+        deck: makeTinyDeck('ni', 16),
+        rng: rngInf,
+        config: { maxHandSize: 8 },
+        wickCatalog: cycleCatalog,
+        maxCascadeDepth: 1,
+      });
+      engInf.setEquippedWicks([{ id: cycleDrawWick.id, sect: 'thunder', stacks: 0 }]);
+      let infTotalDrawn = 0;
+      for (let k = 0; k < 6; k++) {
+        const resInf = engInf.onCombatEvent(
+          {
+            type: 'card_drawn',
+            tick: Number.POSITIVE_INFINITY,
+            card: { id: `inf_ext_${k}`, element: 'thunder', rank: 1, seal: 'none' },
+            handSize: 1,
+          },
+          8,
+          rngInf,
+        );
+        infTotalDrawn += resInf.drawn.length;
+      }
+      expect(infTotalDrawn).toBe(MAX_DRAW_CASCADES_PER_TICK);
+      const recoverFinite = engInf.onCombatEvent(
+        {
+          type: 'card_drawn',
+          tick: 502,
+          card: { id: 'finite_recover', element: 'thunder', rank: 2, seal: 'none' },
+          handSize: 1,
+        },
+        8,
+        rngInf,
+      );
+      expect(recoverFinite.drawn).toHaveLength(1);
+
+      // (iii) tick=NaN 的高频法术暴击仍受 wick_faceless_wick maxPerTick(2) 约束（24 连击仅计 2 次，不得绕过刷出 +2 层）
+      const rngCrit = new SeededRng('nan-tick-crit-max-per-tick');
+      const engCrit = createCardEngine({
+        deck: makeTinyDeck('nc', 8),
+        rng: rngCrit,
+        config: { maxHandSize: 8 },
+        wickCatalog: cycleCatalog,
+      });
+      engCrit.setEquippedWicks([{ id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 }]);
+      for (let k = 0; k < 24; k++) {
+        engCrit.onCombatEvent(
+          {
+            type: 'damage_dealt',
+            tick: Number.NaN,
+            enemyId: k + 1,
+            x: 0,
+            y: 0,
+            amount: 50,
+            crit: true,
+            element: 'shadow',
+            isSpell: true,
+          },
+          8,
+          rngCrit,
+        );
+      }
+      expect(engCrit.getEquippedWicks()[0]!.stacks).toBe(0);
+    }
+  });
 });

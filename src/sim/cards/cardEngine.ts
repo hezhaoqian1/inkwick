@@ -115,7 +115,7 @@ export interface CardCombatEventReaction extends CardCombatEventResult {
   readonly inkDelta: number;
   /** 本次事件内连锁抽牌实际抵达的最大深度（0 表示未发生连锁抽牌，<= maxCascadeDepth） */
   readonly cascadeDepthReached: number;
-  /** 本次事件内是否存在连锁抽牌因深度上限、同 tick 配额或单事件总抽牌封顶而被截断 */
+  /** 本次事件内是否存在连锁抽牌因深度上限、单卡周期锁、同 tick 配额或单事件总抽牌封顶而被截断 */
   readonly cascadeTruncated: boolean;
 }
 
@@ -292,20 +292,20 @@ export class CardEngine implements CardEnginePort {
   /** 同一 tick 内钩子判定/累计次数配额（防止单发 AOE 命中数十怪连掷骰子或单发叠满层） */
   private readonly hookTickCounts = new Map<string, { tick: number; count: number }>();
   /** 同 tick 内部冲刺/连锁溢出燃尽去重计数表（按 cardId 引用计数，防小牌库同 tick 循环燃尽同一张牌时双计或漏计） */
-  private lastInternalBurnTick = -1;
+  private lastInternalBurnTick: number | null = null;
   private readonly internalBurnedCardCounts = new Map<string, number>();
   /** 同步调用栈重入守卫（防监听回调/外部事件总线递归重入 onCombatEvent 覆盖灯芯或死循环） */
   private activeEventDepth = 0;
   /** 同 tick 弃牌/燃尽触发补摸连锁配额与单卡周期锁（防“燃尽 -> 抽牌 -> 溢出再燃尽”循环自燃） */
-  private lastBurnCascadeTick = -1;
+  private lastBurnCascadeTick: number | null = null;
   private burnDrawCascadesThisTick = 0;
   private readonly burnDrawCardIdsThisTick = new Set<string>();
   /** 当前已装备灯芯是否含 on_draw 钩子（用于 60Hz card_drawn 零分配快路径） */
   private hasEquippedOnDrawHook = false;
   /** 同 tick 内部抽牌去重计数表与 on_draw 连锁配额/单卡周期锁（防“抽牌 -> 抽牌”及外部转发循环） */
-  private lastInternalDrawTick = -1;
+  private lastInternalDrawTick: number | null = null;
   private readonly internalDrawnCardCounts = new Map<string, number>();
-  private lastDrawCascadeTick = -1;
+  private lastDrawCascadeTick: number | null = null;
   private drawCascadesThisTick = 0;
   private readonly drawCascadeCardIdsThisTick = new Set<string>();
 
@@ -456,14 +456,14 @@ export class CardEngine implements CardEnginePort {
     this.lastResult = null;
     this.hookCooldowns.clear();
     this.hookTickCounts.clear();
-    this.lastInternalBurnTick = -1;
+    this.lastInternalBurnTick = null;
     this.internalBurnedCardCounts.clear();
-    this.lastBurnCascadeTick = -1;
+    this.lastBurnCascadeTick = null;
     this.burnDrawCascadesThisTick = 0;
     this.burnDrawCardIdsThisTick.clear();
-    this.lastInternalDrawTick = -1;
+    this.lastInternalDrawTick = null;
     this.internalDrawnCardCounts.clear();
-    this.lastDrawCascadeTick = -1;
+    this.lastDrawCascadeTick = null;
     this.drawCascadesThisTick = 0;
     this.drawCascadeCardIdsThisTick.clear();
 
@@ -549,14 +549,14 @@ export class CardEngine implements CardEnginePort {
       this.lastResult = null;
       this.hookCooldowns.clear();
       this.hookTickCounts.clear();
-      this.lastInternalBurnTick = -1;
+      this.lastInternalBurnTick = null;
       this.internalBurnedCardCounts.clear();
-      this.lastBurnCascadeTick = -1;
+      this.lastBurnCascadeTick = null;
       this.burnDrawCascadesThisTick = 0;
       this.burnDrawCardIdsThisTick.clear();
-      this.lastInternalDrawTick = -1;
+      this.lastInternalDrawTick = null;
       this.internalDrawnCardCounts.clear();
-      this.lastDrawCascadeTick = -1;
+      this.lastDrawCascadeTick = null;
       this.drawCascadesThisTick = 0;
       this.drawCascadeCardIdsThisTick.clear();
       return { drawn: [] };
@@ -732,6 +732,8 @@ export class CardEngine implements CardEnginePort {
 
     this.activeEventDepth += 1;
     try {
+      // 规整事件 tick：将 NaN / ±Infinity 映射到确定性有限兜底桶，防止 NaN !== NaN 每波清零周期锁/配额或击穿同 tick 去重
+      const safeTick = Number.isFinite(event.tick) ? Math.floor(event.tick) : Number.MIN_SAFE_INTEGER;
       const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
       const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
@@ -749,9 +751,9 @@ export class CardEngine implements CardEnginePort {
 
       const recordInternalBurns = (cards: readonly Card[]): void => {
         if (cards.length === 0) return;
-        if (event.tick !== this.lastInternalBurnTick) {
+        if (safeTick !== this.lastInternalBurnTick) {
           this.internalBurnedCardCounts.clear();
-          this.lastInternalBurnTick = event.tick;
+          this.lastInternalBurnTick = safeTick;
         }
         for (let j = 0; j < cards.length; j++) {
           const id = cards[j]!.id;
@@ -761,9 +763,9 @@ export class CardEngine implements CardEnginePort {
 
       const recordInternalDraws = (cards: readonly Card[]): void => {
         if (cards.length === 0) return;
-        if (event.tick !== this.lastInternalDrawTick) {
+        if (safeTick !== this.lastInternalDrawTick) {
           this.internalDrawnCardCounts.clear();
-          this.lastInternalDrawTick = event.tick;
+          this.lastInternalDrawTick = safeTick;
         }
         for (let j = 0; j < cards.length; j++) {
           const id = cards[j]!.id;
@@ -772,7 +774,7 @@ export class CardEngine implements CardEnginePort {
       };
 
       // 统一迭代式有界连锁结算器（零调用栈递归，覆盖 on_burn 与 on_draw 以及 draw<->burn 互锁）：
-      // 1) 单卡每 tick 最多触发一次同类抽牌连锁（周期锁，阻断小牌库循环）；
+      // 1) 单卡每 tick 最多触发一次同类抽牌连锁（周期锁，阻断小牌库循环并标记 cascadeTruncated）；
       // 2) 深度共享递增且分别受 MAX_COMBAT_EVENT_CASCADE_DEPTH / MAX_DRAW_CASCADE_DEPTH 封顶；
       // 3) 同 tick 总次数受 MAX_BURN_DRAW_CASCADES_PER_TICK / MAX_DRAW_CASCADES_PER_TICK 封顶；
       // 4) 所有连锁产生的抽牌与溢出燃尽均写入引用计数去重表，防外部转发重复结算。
@@ -791,8 +793,8 @@ export class CardEngine implements CardEnginePort {
           const nextBurned: Card[] = [];
 
           if (burnedWave.length > 0) {
-            if (event.tick !== this.lastBurnCascadeTick) {
-              this.lastBurnCascadeTick = event.tick;
+            if (safeTick !== this.lastBurnCascadeTick) {
+              this.lastBurnCascadeTick = safeTick;
               this.burnDrawCascadesThisTick = 0;
               this.burnDrawCardIdsThisTick.clear();
             }
@@ -827,11 +829,12 @@ export class CardEngine implements CardEnginePort {
                   if (drawCount <= 0) continue;
                   for (let bIdx = 0; bIdx < burnedWave.length; bIdx++) {
                     const burnedCard = burnedWave[bIdx]!;
+                    if (this.state.drawPile.length + this.state.discardPile.length === 0) {
+                      continue;
+                    }
                     const burnLockKey = `${i}:${hIdx}:${burnedCard.id}`;
-                    if (
-                      this.burnDrawCardIdsThisTick.has(burnLockKey) ||
-                      this.state.drawPile.length + this.state.discardPile.length === 0
-                    ) {
+                    if (this.burnDrawCardIdsThisTick.has(burnLockKey)) {
+                      cascadeTruncated = true;
                       continue;
                     }
                     const remainingCardBudget = MAX_CASCADE_CARDS_PER_EVENT - cascadeCardsDrawnInEvent;
@@ -892,8 +895,8 @@ export class CardEngine implements CardEnginePort {
           }
 
           if (this.hasEquippedOnDrawHook && drawnWave.length > 0) {
-            if (event.tick !== this.lastDrawCascadeTick) {
-              this.lastDrawCascadeTick = event.tick;
+            if (safeTick !== this.lastDrawCascadeTick) {
+              this.lastDrawCascadeTick = safeTick;
               this.drawCascadesThisTick = 0;
               this.drawCascadeCardIdsThisTick.clear();
             }
@@ -937,11 +940,12 @@ export class CardEngine implements CardEnginePort {
                     if (filterElement && drawnCard.element !== filterElement) {
                       continue;
                     }
+                    if (this.state.drawPile.length + this.state.discardPile.length === 0) {
+                      continue;
+                    }
                     const drawLockKey = `${i}:${hIdx}:${drawnCard.id}`;
-                    if (
-                      this.drawCascadeCardIdsThisTick.has(drawLockKey) ||
-                      this.state.drawPile.length + this.state.discardPile.length === 0
-                    ) {
+                    if (this.drawCascadeCardIdsThisTick.has(drawLockKey)) {
+                      cascadeTruncated = true;
                       continue;
                     }
                     const remainingCardBudget = MAX_CASCADE_CARDS_PER_EVENT - cascadeCardsDrawnInEvent;
@@ -1140,11 +1144,11 @@ export class CardEngine implements CardEnginePort {
               );
               if (maxAttemptsPerTick > 0) {
                 const prev = this.hookTickCounts.get(cdKey);
-                const used = prev && prev.tick === event.tick ? prev.count : 0;
+                const used = prev && prev.tick === safeTick ? prev.count : 0;
                 if (used >= maxAttemptsPerTick) {
                   continue;
                 }
-                this.hookTickCounts.set(cdKey, { tick: event.tick, count: used + 1 });
+                this.hookTickCounts.set(cdKey, { tick: safeTick, count: used + 1 });
               }
               if (rng.chance(chance)) {
                 if (discardMatches.length > 0) {
@@ -1201,11 +1205,11 @@ export class CardEngine implements CardEnginePort {
                   const tickKey =
                     hIdx === 0 ? `crit_tick:${wick.id}` : `crit_tick:${wick.id}#${hIdx}`;
                   const prev = this.hookTickCounts.get(tickKey);
-                  const used = prev && prev.tick === event.tick ? prev.count : 0;
+                  const used = prev && prev.tick === safeTick ? prev.count : 0;
                   if (used >= maxPerTick) {
                     continue;
                   }
-                  this.hookTickCounts.set(tickKey, { tick: event.tick, count: used + 1 });
+                  this.hookTickCounts.set(tickKey, { tick: safeTick, count: used + 1 });
                 }
                 const every = toPositiveInt(hook.params?.every, 12);
                 const gain = toPositiveInt(hook.params?.stacks, 1);
@@ -1232,7 +1236,7 @@ export class CardEngine implements CardEnginePort {
 
       case 'card_burned_out': {
         // P1：若该燃尽牌已于同 tick 在 player_dashed / 连锁内部结算过，按引用计数精确扣减，避免双计或二次级联
-        if (event.tick === this.lastInternalBurnTick) {
+        if (safeTick === this.lastInternalBurnTick) {
           const remaining = this.internalBurnedCardCounts.get(event.card.id) ?? 0;
           if (remaining > 0) {
             if (remaining === 1) {
@@ -1249,7 +1253,7 @@ export class CardEngine implements CardEnginePort {
 
       case 'card_drawn': {
         // 若该抽牌已于同 tick 在内部连锁（player_dashed / on_burn / on_draw）结算过，按引用计数精确去重
-        if (event.tick === this.lastInternalDrawTick) {
+        if (safeTick === this.lastInternalDrawTick) {
           const remaining = this.internalDrawnCardCounts.get(event.card.id) ?? 0;
           if (remaining > 0) {
             if (remaining === 1) {
