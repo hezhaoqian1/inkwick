@@ -111,7 +111,8 @@ export class HandUI {
   private lastState: HandUIState | null = null;
   private lastEntries: readonly SortedHandEntry[] = [];
   private lastPreview: HandPreviewModel | null = null;
-  private lastStructuralKey = '';
+  private lastPreviewKey = '';
+  private lastCardsKey = '';
 
   // 60Hz 热路径 DOM 脏值缓存（仅值变化时写入 DOM）
   private lastIdleTucked: boolean | null = null;
@@ -166,7 +167,10 @@ export class HandUI {
     castCd.style.transform = 'scaleX(0)';
 
     castBtn.append(castTitle, castSub, castCd);
-    castBtn.addEventListener('click', () => this.tryCast());
+    castBtn.addEventListener('click', () => {
+      castBtn.blur?.();
+      this.tryCast();
+    });
     controls.appendChild(castBtn);
 
     const drawWrap = createEl(doc, 'div', 'iw-draw-bar-wrap');
@@ -196,7 +200,10 @@ export class HandUI {
         label,
       );
       btn.type = 'button';
-      btn.addEventListener('click', () => this.setSortMode(mode));
+      btn.addEventListener('click', () => {
+        btn.blur?.();
+        this.setSortMode(mode);
+      });
       this.sortButtons.set(mode, btn);
       sortRow.appendChild(btn);
     }
@@ -204,7 +211,10 @@ export class HandUI {
 
     const clearBtn = createEl(doc, 'button', 'iw-btn-ghost', '清空选牌 [Q]');
     clearBtn.type = 'button';
-    clearBtn.addEventListener('click', () => this.clearSelection());
+    clearBtn.addEventListener('click', () => {
+      clearBtn.blur?.();
+      this.clearSelection();
+    });
     controls.appendChild(clearBtn);
 
     stage.appendChild(controls);
@@ -242,7 +252,7 @@ export class HandUI {
     }
     this.callbacks.onSortChange?.(mode);
     if (this.lastState) {
-      this.lastStructuralKey = '';
+      this.lastCardsKey = '';
       this.update(this.lastState);
     }
   }
@@ -268,7 +278,8 @@ export class HandUI {
     this.selectedCardIds = [];
     this.callbacks.onSelectionChange?.([], null);
     if (this.lastState) {
-      this.lastStructuralKey = '';
+      this.lastPreviewKey = '';
+      this.lastCardsKey = '';
       this.update(this.lastState);
     }
   }
@@ -295,12 +306,15 @@ export class HandUI {
     this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
 
     const selectedIndices = this.getSelectedHandIndices();
+    const handSig = state.hand.map((c) => `${c.id}:${c.element}:${c.rank}:${c.seal}`).join(',');
+    const selectedSig = selectedIndices.join(',');
 
-    const structuralKey = [
-      this.sortMode,
+    // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
+    // 防止拾取墨滴或敌人冰冻等高频上下文变更触发整排手牌 DOM replaceChildren 重建
+    const previewKey = [
       handLimit,
-      state.hand.map((c) => `${c.id}:${c.element}:${c.rank}:${c.seal}`).join(','),
-      selectedIndices.join(','),
+      handSig,
+      selectedSig,
       wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
       state.walkerId ?? '',
       state.inkDrops ?? 0,
@@ -315,8 +329,8 @@ export class HandUI {
       summarizeManualLevels(state.manualLevels),
     ].join('|');
 
-    if (structuralKey !== this.lastStructuralKey) {
-      this.lastStructuralKey = structuralKey;
+    if (previewKey !== this.lastPreviewKey) {
+      this.lastPreviewKey = previewKey;
       this.lastPreview = computeHandPreview(state.hand, selectedIndices, {
         wicks,
         manualLevels: state.manualLevels,
@@ -333,6 +347,20 @@ export class HandUI {
         deckCards: state.deckCards,
         effectiveMaxHandSize: handLimit,
       });
+      this.renderPreview(this.lastPreview);
+    }
+
+    const cardsKey = [
+      this.sortMode,
+      handLimit,
+      handSig,
+      selectedSig,
+      this.lastPreview ? this.lastPreview.scoringCardIds.join(',') : '',
+      this.lastPreview ? this.lastPreview.inkSealDiscardCardIds.join(',') : '',
+    ].join('|');
+
+    if (cardsKey !== this.lastCardsKey) {
+      this.lastCardsKey = cardsKey;
       this.lastEntries = buildSortedHandView(
         state.hand,
         selectedIndices,
@@ -341,7 +369,6 @@ export class HandUI {
         this.lastPreview,
       );
       this.renderCards(this.lastEntries, state.drawProgress);
-      this.renderPreview(this.lastPreview);
     }
 
     // 60fps 轻量热更新（按脏值缓存按需写入 DOM，避免每帧无意义重绘/重排）
@@ -640,7 +667,8 @@ export class HandUI {
       this.selectedCardIds.push(cardId);
     }
 
-    this.lastStructuralKey = '';
+    this.lastPreviewKey = '';
+    this.lastCardsKey = '';
     this.update(this.lastState);
     this.callbacks.onSelectionChange?.(this.getSelectedHandIndices(), this.lastPreview);
   }
@@ -653,7 +681,8 @@ export class HandUI {
 
     const preview = this.lastPreview;
     this.selectedCardIds = [];
-    this.lastStructuralKey = '';
+    this.lastPreviewKey = '';
+    this.lastCardsKey = '';
     this.callbacks.onCast?.(indices, preview);
   }
 
@@ -676,6 +705,7 @@ export class HandUI {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (!this.lastState || this.lastState.interactive === false) return;
+    if (e.repeat) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const target = e.target as HTMLElement | null;
     if (
@@ -733,7 +763,11 @@ export class HandUI {
     this.burnFillEl = null;
     this.sortButtons.clear();
     this.selectedCardIds = [];
-    this.lastStructuralKey = '';
+    this.lastState = null;
+    this.lastEntries = [];
+    this.lastPreview = null;
+    this.lastPreviewKey = '';
+    this.lastCardsKey = '';
     this.lastIdleTucked = null;
     this.lastDrawWidth = '';
     this.lastBurnWidth = '';

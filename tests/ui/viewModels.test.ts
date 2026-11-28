@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
+import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
 import {
@@ -721,6 +722,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       min = '';
       max = '';
       offsetWidth = 100;
+      blurCount = 0;
       dataset: Record<string, string> = {};
       children: MiniEl[] = [];
       parent: MiniEl | null = null;
@@ -788,6 +790,9 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       click(): void {
         for (const fn of this.listeners.get('click') ?? []) fn({});
       }
+      blur(): void {
+        this.blurCount++;
+      }
       getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
         return { left: 600, top: 300, width: 44, height: 54 };
       }
@@ -837,6 +842,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         const ev = {
           key,
           code: key === ' ' ? 'Space' : key,
+          repeat: false,
           ctrlKey: false,
           altKey: false,
           metaKey: false,
@@ -1050,6 +1056,201 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(stageRoot.findByClass('iw-hud-tr')!.allText()).toContain('119');
     } finally {
       stage.destroy();
+    }
+
+    // --- 4. HandUI 60Hz 零重建（拆 previewKey / cardsKey）+ 长按 repeat 拦截 + 按钮 blur ---
+    const perfWin = new MiniWin();
+    const perfDoc = new MiniDoc(perfWin);
+    const perfHandRoot = new MiniEl(perfDoc, 'div');
+    let castCount = 0;
+    const perfHand = new HandUI({
+      onCast: () => {
+        castCount++;
+      },
+    });
+    perfHand.mount(perfHandRoot as unknown as HTMLElement);
+    try {
+      const perfCards: Card[] = [
+        { id: 'pc1', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'pc2', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'pc3', element: 'frost', rank: 4, seal: 'none' },
+      ];
+      const miserWicks: WickState[] = [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }];
+      perfHand.update({
+        hand: perfCards,
+        handLimit: 8,
+        drawPileCount: 18,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: miserWicks,
+        inkDrops: 0,
+        frozenTargetCount: 0,
+        missingHpPct: 0,
+      });
+
+      // 选中对子 + 1 张非计分杂牌，触发牌角标
+      perfHandRoot.findAllByClass('iw-card')[0]!.click();
+      perfHandRoot.findAllByClass('iw-card')[1]!.click();
+      perfHandRoot.findAllByClass('iw-card')[2]!.click();
+      const cardNodesBefore = perfHandRoot.findAllByClass('iw-card');
+      const scoreBefore = Number(perfHandRoot.findByClass('iw-approx-score')!.textContent);
+      expect(cardNodesBefore).toHaveLength(3);
+      expect(cardNodesBefore[2]!.allText()).toContain('弃置');
+
+      // 仅变更动态战斗上下文（墨滴/冰冻/损血）-> 预览分数刷新，但 3 张 .iw-card DOM 节点引用 100% 保留零重建
+      perfHand.update({
+        hand: perfCards,
+        handLimit: 8,
+        drawPileCount: 18,
+        discardPileCount: 0,
+        drawProgress: 0.55,
+        castCooldownRemaining: 0,
+        wicks: miserWicks,
+        inkDrops: 150,
+        frozenTargetCount: 3,
+        missingHpPct: 40,
+      });
+      const cardNodesAfterContext = perfHandRoot.findAllByClass('iw-card');
+      const scoreAfter = Number(perfHandRoot.findByClass('iw-approx-score')!.textContent);
+      expect(scoreAfter).toBeGreaterThan(scoreBefore);
+      expect(cardNodesAfterContext).toHaveLength(3);
+      for (let i = 0; i < 3; i++) {
+        expect(cardNodesAfterContext[i]).toBe(cardNodesBefore[i]);
+      }
+
+      // 换上规则改变型灯芯「泼墨全收」使第 3 张也变成计分牌 -> scoreRole 变更，必须重建牌角标为「成牌」
+      perfHand.update({
+        hand: perfCards,
+        handLimit: 8,
+        drawPileCount: 18,
+        discardPileCount: 0,
+        drawProgress: 0.6,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+        inkDrops: 150,
+      });
+      const cardNodesAfterRuleWick = perfHandRoot.findAllByClass('iw-card');
+      expect(cardNodesAfterRuleWick[2]).not.toBe(cardNodesBefore[2]);
+      expect(cardNodesAfterRuleWick[2]!.allText()).toContain('成牌');
+
+      // 长按 repeat 必须全部忽略（1 不取消选中、E 不施放、Q 不清空）
+      expect(perfWin.dispatchKey('1', { repeat: true })).toBe(false);
+      expect(perfHand.getSelectedHandIndices()).toEqual([0, 1, 2]);
+      expect(perfWin.dispatchKey('e', { repeat: true })).toBe(false);
+      expect(castCount).toBe(0);
+      expect(perfWin.dispatchKey('q', { repeat: true })).toBe(false);
+      expect(perfHand.getSelectedHandIndices()).toEqual([0, 1, 2]);
+
+      // 点击排序/清空/施放按钮后均调用 blur() 防 Enter 误触
+      const ghostBtns = perfHandRoot.findAllByClass('iw-btn-ghost');
+      ghostBtns[1]!.click();
+      expect(ghostBtns[1]!.blurCount).toBe(1);
+      const clearBtn = ghostBtns[ghostBtns.length - 1]!;
+      clearBtn.click();
+      expect(clearBtn.blurCount).toBe(1);
+      expect(perfHand.getSelectedHandIndices()).toEqual([]);
+
+      // 重新选中 1 张并点击施放按钮 -> 触发 blur() 且正常施放
+      perfHandRoot.findAllByClass('iw-card')[0]!.click();
+      const castBtn = perfHandRoot.findByClass('iw-cast-btn')!;
+      castBtn.click();
+      expect(castBtn.blurCount).toBe(1);
+      expect(castCount).toBe(1);
+    } finally {
+      perfHand.destroy();
+    }
+
+    // --- 5. HudUI 冲刺灯笼 60Hz 零重建 + Tab repeat/模态门控 + CombatOverlay 透传 interactive ---
+    const hudPerfWin = new MiniWin();
+    const hudPerfDoc = new MiniDoc(hudPerfWin);
+    const overlayRoot = new MiniEl(hudPerfDoc, 'div');
+    const overlay = new InkwickCombatOverlay();
+    overlay.mount(overlayRoot as unknown as HTMLElement);
+    try {
+      const baseHud = {
+        night: 2,
+        remainingSeconds: 40,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 1,
+        maxDashCharges: 2,
+        dashRefillProgress: 0.25,
+        inkDrops: 30,
+        walkerId: 'lantern_bearer' as const,
+      };
+      const baseHand = {
+        hand: [],
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0,
+        castCooldownRemaining: 0,
+        interactive: true,
+      };
+      overlay.update({ hud: baseHud, hand: baseHand, wickBar: { wicks: [] } });
+
+      const pipsBefore = overlayRoot.findAllByClass('iw-dash-pip');
+      expect(pipsBefore).toHaveLength(2);
+      expect(pipsBefore[0]!.classList.contains('is-ready')).toBe(true);
+      expect(pipsBefore[1]!.classList.contains('is-ready')).toBe(false);
+      const bar1 = pipsBefore[1]!.findByClass('iw-dash-refill-bar')!;
+      const fill1 = pipsBefore[1]!.findByClass('iw-dash-refill-fill')!;
+      expect(bar1.style.display).toBe('');
+      expect(fill1.style.width).toBe('25%');
+
+      // 60Hz 充能推进至 72% 再充满为 2 层 -> 节点引用严格不变，进度条原地更新并隐藏
+      overlay.update({
+        hud: { ...baseHud, dashCharges: 1, dashRefillProgress: 0.72 },
+        hand: baseHand,
+        wickBar: { wicks: [] },
+      });
+      const pipsMid = overlayRoot.findAllByClass('iw-dash-pip');
+      expect(pipsMid[0]).toBe(pipsBefore[0]);
+      expect(pipsMid[1]).toBe(pipsBefore[1]);
+      expect(fill1.style.width).toBe('72%');
+
+      overlay.update({
+        hud: { ...baseHud, dashCharges: 2, dashRefillProgress: 0 },
+        hand: baseHand,
+        wickBar: { wicks: [] },
+      });
+      const pipsFull = overlayRoot.findAllByClass('iw-dash-pip');
+      expect(pipsFull[0]).toBe(pipsBefore[0]);
+      expect(pipsFull[1]).toBe(pipsBefore[1]);
+      expect(pipsFull[1]!.classList.contains('is-ready')).toBe(true);
+      expect(bar1.style.display).toBe('none');
+
+      // 最大冲刺层数从 2 扩至 3 时才重建节点
+      overlay.update({
+        hud: { ...baseHud, dashCharges: 2, maxDashCharges: 3, dashRefillProgress: 0.5 },
+        hand: baseHand,
+        wickBar: { wicks: [] },
+      });
+      expect(overlayRoot.findAllByClass('iw-dash-pip')).toHaveLength(3);
+
+      // Tab 长按 repeat 阻止默认焦点切走但不抖动切换抽屉；正常 Tab 切换抽屉；模态打开（hand.interactive=false 自动透传）时 Tab 与按钮均拦截且不劫持
+      expect(hudPerfWin.dispatchKey('Tab', { repeat: true })).toBe(true);
+      expect(overlay.hud.isBuildDrawerOpen()).toBe(false);
+      expect(hudPerfWin.dispatchKey('Tab')).toBe(true);
+      expect(overlay.hud.isBuildDrawerOpen()).toBe(true);
+
+      const drawerBtn = overlayRoot.findByClass('iw-tr-footer')!.findByClass('iw-btn-ghost')!;
+      drawerBtn.click();
+      expect(drawerBtn.blurCount).toBe(1);
+      expect(overlay.hud.isBuildDrawerOpen()).toBe(false);
+
+      overlay.update({
+        hud: baseHud,
+        hand: { ...baseHand, interactive: false },
+        wickBar: { wicks: [] },
+      });
+      expect(hudPerfWin.dispatchKey('Tab')).toBe(false);
+      expect(overlay.hud.isBuildDrawerOpen()).toBe(false);
+      drawerBtn.click();
+      expect(overlay.hud.isBuildDrawerOpen()).toBe(false);
+    } finally {
+      overlay.destroy();
     }
   });
 });

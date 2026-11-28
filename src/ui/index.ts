@@ -98,6 +98,7 @@ export class InkwickCombatOverlay {
       showCornerHud: state.hud.showCornerHud ?? this.defaultShowCornerHud,
       wicks: state.hud.wicks ?? state.wickBar.wicks,
       manualLevels: state.hud.manualLevels ?? state.hand.manualLevels,
+      interactive: state.hud.interactive ?? state.hand.interactive,
     });
     this.wickBar.update(state.wickBar);
     this.hand.update({
