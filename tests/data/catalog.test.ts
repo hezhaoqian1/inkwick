@@ -211,13 +211,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       scoringContainsElement: 'frost',
     });
 
-    // 断弦防单牌永动 + 第八轮清手终结补强（+25筹 ×3.0 范围×1.25）
+    // 断弦防单牌永动 + 第八轮清手终结补强（+25筹 ×3.0 范围×1.35）
     const snapped = WICKS_BY_ID.wick_snapped_string!;
     expect(snapped.scoringRules?.[0]).toMatchObject({
       condition: { minScoringCards: 2, maxHandSizeAfterCast: 0 },
       addChips: 25,
       mulMult: 3,
-      spellModifier: { aoeRadiusMult: 1.25 },
+      spellModifier: { aoeRadiusMult: 1.35 },
     });
 
     // 疾风符：速摸快施 + 手牌≤4张成牌≥2增幅（回调至健康 22g 非凡速转定位，对 1 张散牌急躁型 0% 泄利）
@@ -399,14 +399,14 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addChips: 5,
     });
 
-    // 青瓷脆：严守单张琉璃 ×1.15 指数上限与 24 墨定价，第八轮补足单张基础筹码/倍率（+25筹 +4倍）
+    // 青瓷脆：严守单张琉璃 ×1.15 指数上限与 24 墨定价，第八轮补足高风险琉璃成牌基础筹码/倍率（+45筹 +7倍）
     const celadonGlaze = WICKS_BY_ID.wick_celadon_glaze!;
     expect(celadonGlaze.price).toBe(24);
     expect(celadonGlaze.scoringRules?.[0]).toMatchObject({
       phase: 'on_card_scored',
       condition: { cardSeals: ['glaze'] },
-      addChips: 25,
-      addMult: 4,
+      addChips: 45,
+      addMult: 7,
       mulMult: 1.15,
     });
   });
@@ -482,7 +482,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.35 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.7 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.6 },
     ]);
   });
 

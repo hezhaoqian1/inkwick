@@ -46,7 +46,7 @@ export const WICKS: readonly WickDefinition[] = [
     inM1: true,
     shortEffect: '清手成牌≥2：+25筹×3.0',
     description:
-      '本次打出至少 2 张成牌且施放后手牌完全清空时，+25 筹码、总倍率 ×3.0 且法术范围 ×1.25。破釜沉舟的清手终结技。',
+      '本次打出至少 2 张成牌且施放后手牌完全清空时，+25 筹码、总倍率 ×3.0 且法术范围 ×1.35。破釜沉舟的清手终结技。',
     flavor: '“弦断刹那声最裂，牌尽之时火最凶。”',
     scoringRules: [
       {
@@ -57,7 +57,7 @@ export const WICKS: readonly WickDefinition[] = [
         },
         addChips: 25,
         mulMult: 3,
-        spellModifier: { aoeRadiusMult: 1.25 },
+        spellModifier: { aoeRadiusMult: 1.35 },
       },
     ],
   },
@@ -291,16 +291,16 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'economy',
     price: 24,
-    shortEffect: '琉璃+25筹+4倍×1.15',
+    shortEffect: '琉璃+45筹+7倍×1.15',
     description:
-      '带「琉璃」蜡封的成牌计分时额外 +25 筹码、+4 倍率、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
+      '带「琉璃」蜡封的成牌计分时额外 +45 筹码、+7 倍率、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
     flavor: '“碎玉之声既清脆，碎瓷之时更值千金。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardSeals: ['glaze'] },
-        addChips: 25,
-        addMult: 4,
+        addChips: 45,
+        addMult: 7,
         mulMult: 1.15,
       },
     ],

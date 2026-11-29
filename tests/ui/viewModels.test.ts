@@ -4,6 +4,7 @@ import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
+import { ScoreAnimationUI } from '../../src/ui/ScoreAnimationUI';
 import { ScoringSandbox } from '../../src/ui/ScoringSandbox';
 import { WickBarUI, getWickPhaseLabels } from '../../src/ui/WickBarUI';
 import {
@@ -685,12 +686,12 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(discardRuleIdx).toBeGreaterThan(selectedRuleIdx);
     expect(injectedCss).toContain('transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);');
     expect(injectedCss).toContain(
-      '.iw-hand-cards.is-idle-tucked {\n  transform: translateY(14px) scale(0.86);\n}',
+      '.iw-hand-cards.is-idle-tucked {\n  transform: translateY(8px) scale(0.86);\n}',
     );
     expect(injectedCss).toContain(
       '.iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {',
     );
-    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 228px;');
+    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 236px;');
 
     // 健壮性护栏：非整数 / NaN 下标与非有限上限绝不抛异常或产出 NaN 补摸
     expect(computeHandPreview(SAMPLE_HAND, [Number.NaN, 1.5])).toBeNull();
@@ -2510,6 +2511,239 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       } finally {
         bar.destroy();
       }
+    }
+  });
+
+  it('斗场 765cea8 手感与 Scale.FIT 协同回归：冷却尾帧统一、onCast=false 保选牌、抽屉右键防误施与飘分容器夹取', () => {
+    const hand: readonly Card[] = [
+      { id: 'sf_e7', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'sf_f7', element: 'frost', rank: 7, seal: 'none' },
+    ];
+
+    class MiniEl {
+      readonly tagName: string;
+      readonly ownerDocument: MiniDoc;
+      className = '';
+      textContent = '';
+      disabled = false;
+      clientWidth = 0;
+      clientHeight = 0;
+      readonly style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string): void {
+            this[k] = v;
+          },
+        },
+      );
+      readonly dataset: Record<string, string> = {};
+      readonly children: MiniEl[] = [];
+      parentElement: MiniEl | null = null;
+      private readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          names.forEach((n) => set.add(n));
+          this.className = [...set].join(' ');
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          names.forEach((n) => set.delete(n));
+          this.className = [...set].join(' ');
+        },
+        toggle: (name: string, force?: boolean) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const has = set.has(name);
+          const next = force === undefined ? !has : force;
+          if (next) set.add(name);
+          else set.delete(name);
+          this.className = [...set].join(' ');
+          return next;
+        },
+        contains: (name: string) => this.className.split(/\s+/).includes(name),
+      };
+      constructor(doc: MiniDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(name: string, value: string): void {
+        if (name.startsWith('data-')) {
+          const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+          this.dataset[key] = value;
+        }
+      }
+      appendChild(child: MiniEl): MiniEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MiniEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MiniEl[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      closest(selector: string): MiniEl | null {
+        const classes = selector
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.startsWith('.'))
+          .map((s) => s.slice(1));
+        let cur: MiniEl | null = this;
+        while (cur) {
+          if (classes.some((c) => cur!.classList.contains(c))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      findByClass(cls: string): MiniEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string, out: MiniEl[] = []): MiniEl[] {
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) c.findAllByClass(cls, out);
+        return out;
+      }
+    }
+
+    class MiniDoc {
+      private readonly winListeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly head = { appendChild: () => undefined };
+      readonly defaultView = {
+        innerWidth: 960,
+        innerHeight: 540,
+        addEventListener: (type: string, fn: (ev: unknown) => void) => {
+          const list = this.winListeners.get(type) ?? [];
+          list.push(fn);
+          this.winListeners.set(type, list);
+        },
+        removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+          const list = this.winListeners.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        setTimeout: () => 1,
+        clearTimeout: () => undefined,
+      };
+      getElementById(): unknown {
+        return { id: 'inkwick-ui-styles' };
+      }
+      createElement(tag: string): MiniEl {
+        return new MiniEl(this, tag);
+      }
+      dispatchWindow(type: string, ev: unknown): void {
+        for (const fn of this.winListeners.get(type) ?? []) fn(ev);
+      }
+    }
+
+    // 1. HandUI：冷却尾帧 0.015s 必须保持 is-cooldown 与 disabled 一致；onCast 返回 false 保选牌；抽屉内右键不误施
+    const doc = new MiniDoc();
+    const root = new MiniEl(doc, 'div');
+    let allowCast = false;
+    let castAttempts = 0;
+    const handUI = new HandUI({
+      bindGlobalContextMenu: true,
+      onCast: () => {
+        castAttempts += 1;
+        return allowCast;
+      },
+    });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const baseState = {
+        hand,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0.015, // 尾帧（旧版 0.02 阈值会提前移除 is-cooldown 造成假就绪吞键）
+        castCooldownTotal: 1.0,
+        nightNumber: 2,
+      };
+      handUI.update(baseState);
+      // 未选牌且未满手时，.iw-hand-stage 与 .iw-hand-cards 同步挂上 is-idle-tucked
+      expect(root.findByClass('iw-hand-stage')!.classList.contains('is-idle-tucked')).toBe(true);
+      expect(root.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(true);
+
+      // 选中两张牌，在 cdRem=0.015 时仍处于冷却态（is-cooldown 且 disabled，按钮不呈现假就绪）
+      const cards = root.findAllByClass('iw-card');
+      cards[0]!.click();
+      cards[1]!.click();
+      expect(handUI.getSelectedHandIndices()).toEqual([0, 1]);
+      const castBtn = root.findByClass('iw-cast-btn')!;
+      expect(castBtn.classList.contains('is-cooldown')).toBe(true);
+      expect(castBtn.disabled).toBe(true);
+      expect(root.findByClass('iw-hand-stage')!.classList.contains('is-idle-tucked')).toBe(false);
+
+      // 冷却归位至 0.001（与 ArenaScene <= 0.001 严格对齐），按钮解锁；此时 onCast 返回 false 绝不蒸发选牌
+      handUI.update({ ...baseState, castCooldownRemaining: 0.001 });
+      expect(castBtn.classList.contains('is-cooldown')).toBe(false);
+      expect(castBtn.disabled).toBe(false);
+      castBtn.click();
+      expect(castAttempts).toBe(1);
+      expect(handUI.getSelectedHandIndices()).toEqual([0, 1]);
+
+      // 在 .iw-build-drawer / .iw-paper-panel 内右键绝不触发快施
+      allowCast = true;
+      const drawer = new MiniEl(doc, 'div');
+      drawer.classList.add('iw-build-drawer');
+      const drawerChild = new MiniEl(doc, 'span');
+      drawer.appendChild(drawerChild);
+      let prevented = false;
+      doc.dispatchWindow('contextmenu', {
+        target: drawerChild,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented).toBe(false);
+      expect(castAttempts).toBe(1);
+      expect(handUI.getSelectedHandIndices()).toEqual([0, 1]);
+
+      // 允许施放（返回 true）后清空选牌
+      castBtn.click();
+      expect(castAttempts).toBe(2);
+      expect(handUI.getSelectedHandIndices()).toEqual([]);
+    } finally {
+      handUI.destroy();
+    }
+
+    // 2. ScoreAnimationUI：在 960×540 窗口但 #ui-root 逻辑 1280×720 等比缩放时，头顶飘分按 floatLayerEl.clientWidth/Height 夹取不偏左
+    const scoreDoc = new MiniDoc();
+    const scoreRoot = new MiniEl(scoreDoc, 'div');
+    const scoreUI = new ScoreAnimationUI();
+    scoreUI.mount(scoreRoot as unknown as HTMLElement);
+    try {
+      const floatLayer = scoreRoot.findByClass('iw-score-float-layer')!;
+      floatLayer.clientWidth = 1280;
+      floatLayer.clientHeight = 720;
+      scoreUI.playFloatingFinalScore(1280, { x: 1120, y: 500 });
+      const floatEl = floatLayer.findByClass('iw-floating-final-score')!;
+      // 若误用 win.innerWidth(960) 会被夹成 870px，改用 clientWidth(1280) 正确保留 1120px
+      expect(floatEl.style.left).toBe('1120px');
+      expect(floatEl.style.top).toBe('476px');
+    } finally {
+      scoreUI.destroy();
     }
   });
 });

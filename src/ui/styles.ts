@@ -516,7 +516,7 @@ const INKWICK_UI_CSS = `
   top: 118px;
   right: 14px;
   width: 300px;
-  max-height: calc(100vh - 300px);
+  max-height: calc(100% - 300px);
   overflow-y: auto;
   padding: 12px 14px;
   display: none;
@@ -923,9 +923,10 @@ const INKWICK_UI_CSS = `
 }
 .iw-score-stage.is-above-hand {
   top: auto;
-  bottom: 228px;
+  bottom: 236px;
   left: 50%;
   transform: translateX(-50%);
+  width: calc(100% - 48px);
   min-width: 0;
 }
 .iw-score-stage.is-above-hand .iw-score-card {
@@ -936,7 +937,7 @@ const INKWICK_UI_CSS = `
   gap: 10px;
   padding: 7px 14px;
   min-width: 0;
-  max-width: min(820px, calc(100vw - 48px));
+  max-width: min(820px, 100%);
   border-width: 1.5px;
   box-shadow: 0 8px 20px rgba(26, 23, 20, 0.28), 0 0 14px rgba(242, 179, 91, 0.28);
 }
@@ -1170,7 +1171,8 @@ const INKWICK_UI_CSS = `
   flex-direction: column;
   align-items: center;
   gap: 7px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100% - 24px);
+  pointer-events: none;
   z-index: 18;
   transition: opacity 150ms ease;
 }
@@ -1205,7 +1207,7 @@ const INKWICK_UI_CSS = `
   gap: 7px;
   padding: 5px 12px;
   width: max-content;
-  max-width: min(96vw, 1120px);
+  max-width: min(100%, 1120px);
   min-height: 36px;
   font-size: 13px;
   transition: opacity 130ms ease, transform 130ms ease;
@@ -1441,7 +1443,10 @@ const INKWICK_UI_CSS = `
 }
 /* 未选牌且未满手燃尽时清晰缩小下沉，释放底部斗场视野（底缘留安全边距绝不裁切）；悬停、1–9 选牌或满手预警即刻回弹至 100% */
 .iw-hand-cards.is-idle-tucked {
-  transform: translateY(14px) scale(0.86);
+  transform: translateY(8px) scale(0.86);
+}
+.iw-hand-stage.is-idle-tucked:not(:hover)::after {
+  opacity: 0;
 }
 /* 收敛态同步收平外侧扇形落差，避免 5–9 张手牌最外侧牌角在 bottom 处溢出裁切；悬停/选牌立刻舒展回完整扇形 */
 .iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {
@@ -1764,8 +1769,8 @@ const INKWICK_UI_CSS = `
   display: flex;
 }
 .iw-sandbox-shell {
-  width: min(1240px, 96vw);
-  height: min(760px, 92vh);
+  width: min(1240px, 96%);
+  height: min(760px, 92%);
   display: flex;
   flex-direction: column;
   padding: 14px 16px;
@@ -2494,7 +2499,7 @@ const INKWICK_UI_CSS = `
   gap: 14px;
 }
 .iw-manual-pack-box {
-  max-width: min(760px, 94vw);
+  max-width: min(760px, 94%);
 }
 .iw-manual-pack-choices {
   display: grid;

@@ -29,8 +29,8 @@ const INKWICK_META_UI_CSS = `
 
 /* --------------------- Walker Select Screen --------------------- */
 .iw-walker-shell {
-  width: min(1200px, 96vw);
-  height: min(740px, 92vh);
+  width: min(1200px, 96%);
+  height: min(740px, 92%);
   display: flex;
   flex-direction: column;
   padding: 16px 20px;
@@ -280,8 +280,8 @@ const INKWICK_META_UI_CSS = `
 
 /* --------------------- Run Result Scroll Screen --------------------- */
 .iw-result-shell {
-  width: min(980px, 95vw);
-  max-height: 92vh;
+  width: min(980px, 95%);
+  max-height: 92%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -401,8 +401,8 @@ const INKWICK_META_UI_CSS = `
 
 /* --------------------- Accessibility & Audio Settings Modal --------------------- */
 .iw-settings-shell {
-  width: min(780px, 94vw);
-  max-height: 90vh;
+  width: min(780px, 94%);
+  max-height: 90%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

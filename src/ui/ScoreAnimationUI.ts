@@ -101,14 +101,16 @@ export class ScoreAnimationUI {
     el.style.fontSize = `${spec.fontSizePx}px`;
     el.style.color = spec.color;
 
-    if (anchor && win) {
-      const clampedX = Math.max(90, Math.min(win.innerWidth - 90, anchor.x));
-      const clampedY = Math.max(88, Math.min(win.innerHeight - 180, anchor.y - 24));
+    const stageWidth = this.floatLayerEl.clientWidth || (win ? win.innerWidth : 0);
+    const stageHeight = this.floatLayerEl.clientHeight || (win ? win.innerHeight : 0);
+    if (anchor && stageWidth > 0 && stageHeight > 0) {
+      const clampedX = Math.max(90, Math.min(stageWidth - 90, anchor.x));
+      const clampedY = Math.max(88, Math.min(stageHeight - 180, anchor.y - 24));
       el.style.left = `${Math.round(clampedX)}px`;
       el.style.top = `${Math.round(clampedY)}px`;
-    } else if (win) {
-      el.style.left = `${Math.round(win.innerWidth / 2)}px`;
-      el.style.top = `${Math.round(win.innerHeight * 0.42)}px`;
+    } else if (stageWidth > 0 && stageHeight > 0) {
+      el.style.left = `${Math.round(stageWidth / 2)}px`;
+      el.style.top = `${Math.round(stageHeight * 0.42)}px`;
     } else {
       el.style.left = '50%';
       el.style.top = '42%';
@@ -170,18 +172,25 @@ export class ScoreAnimationUI {
 
     if (placement === 'above-hand') {
       this.stageEl.classList.add('is-above-hand');
-    } else if (options.anchor && win) {
-      const clampedX = Math.max(170, Math.min(win.innerWidth - 170, options.anchor.x));
-      if (placement === 'below') {
-        const clampedY = Math.max(120, Math.min(win.innerHeight - 190, options.anchor.y));
-        this.stageEl.classList.add('is-anchored-below');
-        this.stageEl.style.left = `${Math.round(clampedX)}px`;
-        this.stageEl.style.top = `${Math.round(clampedY)}px`;
+    } else if (options.anchor) {
+      const stageWidth = this.floatLayerEl?.clientWidth || (win ? win.innerWidth : 0);
+      const stageHeight = this.floatLayerEl?.clientHeight || (win ? win.innerHeight : 0);
+      if (stageWidth > 0 && stageHeight > 0) {
+        const clampedX = Math.max(170, Math.min(stageWidth - 170, options.anchor.x));
+        if (placement === 'below') {
+          const clampedY = Math.max(120, Math.min(stageHeight - 190, options.anchor.y));
+          this.stageEl.classList.add('is-anchored-below');
+          this.stageEl.style.left = `${Math.round(clampedX)}px`;
+          this.stageEl.style.top = `${Math.round(clampedY)}px`;
+        } else {
+          const clampedY = Math.max(210, Math.min(stageHeight - 230, options.anchor.y - 34));
+          this.stageEl.classList.add('is-anchored');
+          this.stageEl.style.left = `${Math.round(clampedX)}px`;
+          this.stageEl.style.top = `${Math.round(clampedY)}px`;
+        }
       } else {
-        const clampedY = Math.max(210, Math.min(win.innerHeight - 230, options.anchor.y - 34));
-        this.stageEl.classList.add('is-anchored');
-        this.stageEl.style.left = `${Math.round(clampedX)}px`;
-        this.stageEl.style.top = `${Math.round(clampedY)}px`;
+        this.stageEl.style.left = '50%';
+        this.stageEl.style.top = '132px';
       }
     } else {
       this.stageEl.style.left = '50%';
