@@ -220,18 +220,17 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       spellModifier: { aoeRadiusMult: 1.25 },
     });
 
-    // 疾风符：速摸快施 + 手牌≤5张成牌≥2增幅（对 1 张散牌急躁型 0% 泄利）
+    // 疾风符：速摸快施 + 手牌≤4张成牌≥2增幅（回调至健康 22g 非凡速转定位，对 1 张散牌急躁型 0% 泄利）
     const quickDraw = WICKS_BY_ID.wick_quick_draw!;
     expect(quickDraw.ruleModifiers).toMatchObject({
       drawIntervalMult: 0.75,
       castCooldownDelta: -0.25,
     });
-    expect(quickDraw.scoringRules?.[0]).toMatchObject({
+    expect(quickDraw.scoringRules?.[0]).toEqual({
       phase: 'on_score',
-      condition: { minScoringCards: 2, maxHandSizeBeforeCast: 5 },
-      addChips: 45,
-      addMult: 8,
-      mulMult: 1.4,
+      condition: { minScoringCards: 2, maxHandSizeBeforeCast: 4 },
+      addChips: 20,
+      addMult: 4,
     });
 
     // 双引 uncommon/22/×1.65 + allowPairFusion（抬升并蒂融合两对流中后期强度）
@@ -448,6 +447,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['high_card', 'two_pair'], addMult: 10, addChipsPerNonScoringCard: 15 },
       { handTypes: ['high_card', 'two_pair'], addMult: 20, addChipsPerNonScoringCard: 15 },
     ]);
+    for (const tier of SECTS.ember.tiers) {
+      expect(tier.description).toContain('≥3张散牌 / 两对');
+    }
     expect(SECTS.frost.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.25 },
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.46 },

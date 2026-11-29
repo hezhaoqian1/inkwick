@@ -509,9 +509,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '速摸快施，少手成牌×1.4',
+    shortEffect: '速摸快施，手≤4时+20筹+4倍',
     description:
-      '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒；施放前手牌 ≤ 5 张且打出至少 2 张成牌时，额外 +45 筹码、+8 倍率且总倍率 ×1.4。',
+      '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒；施放前手牌 ≤ 4 张且打出至少 2 张成牌时，额外 +20 筹码、+4 倍率。',
     flavor: '“急鼓催更，片刻之间已换三轮手牌。”',
     ruleModifiers: {
       drawIntervalMult: 0.75,
@@ -522,11 +522,10 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         condition: {
           minScoringCards: 2,
-          maxHandSizeBeforeCast: 5,
+          maxHandSizeBeforeCast: 4,
         },
-        addChips: 45,
-        addMult: 8,
-        mulMult: 1.4,
+        addChips: 20,
+        addMult: 4,
       },
     ],
   },

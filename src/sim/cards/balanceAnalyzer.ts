@@ -768,6 +768,82 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
   const altEl: ElementType = el === 'ember' ? 'frost' : 'ember';
   const seal: WaxSealType = requiredSeal ?? 'none';
 
+  // 3b. 施放前手牌上限条件（如疾风符 maxHandSizeBeforeCast: 4 + minScoringCards: 2），
+  //     构造严格满足 played.length + held.length <= maxBefore 且成牌张数 >= minScoring 的压测样本，杜绝逃逸扫描
+  const maxBeforeRule = rules.find((r) => r.condition?.maxHandSizeBeforeCast !== undefined);
+  if (maxBeforeRule?.condition?.maxHandSizeBeforeCast !== undefined) {
+    const maxBefore = Math.max(1, Math.floor(maxBeforeRule.condition.maxHandSizeBeforeCast));
+    const minScoring = Math.max(1, Math.floor(maxBeforeRule.condition.minScoringCards ?? 1));
+    const lowHandScenarios: SampleHandScenario[] = [];
+    const buildHeld = (count: number, prefix: string): Card[] => {
+      const out: Card[] = [];
+      for (let i = 0; i < count; i++) {
+        out.push(makeSampleCard(`${prefix}_${i}`, i % 2 === 0 ? el : altEl, ((i * 2 + 3) % 10) + 1));
+      }
+      return out;
+    };
+
+    if (maxBefore === 1) {
+      lowHandScenarios.push({
+        played: [makeSampleCard('lh_hc1', el, 9, seal)],
+        held: [],
+        handSizeBeforeCast: 1,
+      });
+    } else {
+      if (minScoring <= 2 && maxBefore >= 2) {
+        const heldCount = Math.min(2, maxBefore - 2);
+        lowHandScenarios.push({
+          played: [
+            makeSampleCard('lh_p1', el, 7, seal),
+            makeSampleCard('lh_p2', el, 7, seal === 'none' ? 'none' : seal),
+          ],
+          held: buildHeld(heldCount, 'lh_hp'),
+          handSizeBeforeCast: 2 + heldCount,
+        });
+      }
+      if (minScoring <= 3 && maxBefore >= 3) {
+        const heldCount = Math.min(1, maxBefore - 3);
+        lowHandScenarios.push({
+          played: [
+            makeSampleCard('lh_t1', el, 9, seal),
+            makeSampleCard('lh_t2', el, 9),
+            makeSampleCard('lh_t3', altEl, 9),
+          ],
+          held: buildHeld(heldCount, 'lh_ht'),
+          handSizeBeforeCast: 3 + heldCount,
+        });
+      }
+      if (minScoring <= 4 && maxBefore >= 4) {
+        const heldCount = Math.min(1, maxBefore - 4);
+        lowHandScenarios.push({
+          played: [
+            makeSampleCard('lh_tp1', el, 5, seal),
+            makeSampleCard('lh_tp2', altEl, 5),
+            makeSampleCard('lh_tp3', el, 9, seal),
+            makeSampleCard('lh_tp4', altEl, 9),
+          ],
+          held: buildHeld(heldCount, 'lh_htp'),
+          handSizeBeforeCast: 4 + heldCount,
+        });
+      }
+      if (lowHandScenarios.length === 0) {
+        // 兜底：若 minScoring === 5 且 maxBefore >= 5，构造 5 张同元素满成牌
+        lowHandScenarios.push({
+          played: [
+            makeSampleCard('lh_f1', el, 2, seal),
+            makeSampleCard('lh_f2', el, 4),
+            makeSampleCard('lh_f3', el, 6),
+            makeSampleCard('lh_f4', el, 8),
+            makeSampleCard('lh_f5', el, 10),
+          ],
+          held: [],
+          handSizeBeforeCast: 5,
+        });
+      }
+    }
+    return lowHandScenarios;
+  }
+
   // 若灯芯指定了特定点数（如暗针 1–3 点），使用该点数池构造适配牌型
   if (requiredRanks && requiredRanks.length > 0) {
     const r0 = requiredRanks[0]!;

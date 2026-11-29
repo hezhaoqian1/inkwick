@@ -34,7 +34,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 2,
         label: '2烬 · 星火初燃',
-        description: '含烬施放时 +4 倍率、灼烧 +1 秒；打出「散牌 / 两对」再 +4 倍率且每伴随弃 1 牌 +15 筹码',
+        description: '含烬施放时 +4 倍率、灼烧 +1 秒；打出「≥3张散牌 / 两对」再 +4 倍率且每伴随弃 1 牌 +15 筹码',
         addMult: 4,
         spellModifier: { burnDurationBonus: 1 },
         handTypeBonus: {
@@ -47,7 +47,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 3,
         label: '3烬 · 烈焰焚街',
         description:
-          '含烬施放时 +8 倍率、×1.25 总倍率、灼烧 +2 秒、范围 ×1.2；打出「散牌 / 两对」再 +10 倍率且每伴随弃 1 牌 +15 筹码',
+          '含烬施放时 +8 倍率、×1.25 总倍率、灼烧 +2 秒、范围 ×1.2；打出「≥3张散牌 / 两对」再 +10 倍率且每伴随弃 1 牌 +15 筹码',
         addMult: 8,
         mulMult: 1.25,
         spellModifier: { burnDurationBonus: 2, aoeRadiusMult: 1.2 },
@@ -61,7 +61,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 5,
         label: '5烬 · 朱砂劫火',
         description:
-          '含烬施放时 +14 倍率、×2.1 总倍率、灼烧 +4 秒、范围 ×1.45 且引爆残焰；打出「散牌 / 两对」再 +20 倍率且每伴随弃 1 牌 +15 筹码',
+          '含烬施放时 +14 倍率、×2.1 总倍率、灼烧 +4 秒、范围 ×1.45 且引爆残焰；打出「≥3张散牌 / 两对」再 +20 倍率且每伴随弃 1 牌 +15 筹码',
         addMult: 14,
         mulMult: 2.1,
         spellModifier: { burnDurationBonus: 4, aoeRadiusMult: 1.45 },

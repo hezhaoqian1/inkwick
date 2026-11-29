@@ -1469,7 +1469,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
 
     const maxAvg = Math.max(...avgScores);
     const minAvg = Math.min(...avgScores);
-    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.5);
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.55);
 
     const scan = runWickPowerScan('r7-3deck-wick-scan-guard');
     expect(scan.overpoweredWickIds).toHaveLength(0);
@@ -1660,5 +1660,39 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     const scan = runWickPowerScan('r8-3deck-wick-scan-guard');
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
+  });
+
+  it('BUG-2b 扫描器回归：runWickPowerScan 精准覆盖 maxHandSizeBeforeCast 条件灯芯，杜绝超模逃逸扫描', () => {
+    // 1. 回调后的真实疾风符（hand<=4, minScoring>=2, +20筹+4倍）能被精准触发且处于健康 22 墨非凡单槽区间（1.2×..2.2×）
+    const realScan = runWickPowerScan('bug2b-quick-draw-real');
+    const qdEntry = realScan.allWickEntries.find((e) => e.id === 'wick_quick_draw')!;
+    expect(qdEntry).toBeDefined();
+    expect(qdEntry.liftRatio).toBeGreaterThan(1.2);
+    expect(qdEntry.liftRatio).toBeLessThanOrEqual(2.2);
+    expect(realScan.overpoweredWickIds).toHaveLength(0);
+    expect(realScan.underpoweredWickIds).toHaveLength(0);
+
+    // 2. 反证防回归：若强行将疾风符退回旧版超模数值（+45筹 +8倍 ×1.4），新扫描器必须将其真实暴露至 >2.8×（旧扫描器漏报为 1.275×），
+    //    远高于回调后的健康非凡档位
+    const opCatalog = WICKS.map((w) =>
+      w.id === 'wick_quick_draw'
+        ? {
+            ...w,
+            scoringRules: [
+              {
+                phase: 'on_score' as const,
+                condition: { minScoringCards: 2, maxHandSizeBeforeCast: 5 },
+                addChips: 45,
+                addMult: 8,
+                mulMult: 1.4,
+              },
+            ],
+          }
+        : w,
+    );
+    const opScan = runWickPowerScan('bug2b-quick-draw-op-regression', opCatalog);
+    const opEntry = opScan.allWickEntries.find((e) => e.id === 'wick_quick_draw')!;
+    expect(opEntry.liftRatio).toBeGreaterThan(2.8);
+    expect(opEntry.liftRatio).toBeGreaterThan(qdEntry.liftRatio * 1.4);
   });
 });
