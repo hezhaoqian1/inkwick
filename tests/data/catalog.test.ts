@@ -478,11 +478,11 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(SECTS.frost.tiers[1]!.mulMult).toBe(1.3);
     expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
     expect(SECTS.shadow.tiers.map((t) => t.mulMult)).toEqual([1.24, 1.54, 2.0]);
-    expect(SECTS.misc.tiers.map((t) => t.mulMult ?? 1)).toEqual([1, 1.2, 1.4]);
+    expect(SECTS.misc.tiers.map((t) => t.mulMult ?? 1)).toEqual([1, 1.2, 1.42]);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.35 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.58 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.6 },
     ]);
 
     // 5 门派终极基石接线（对齐 contracts.ts 7ab911b 4 个可选布尔字段，严守仅 5 档开启）
