@@ -1117,6 +1117,76 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(crowBatches).toBeGreaterThan(5);
   });
 
+  it('paces Night 3 in three smooth segments (0–18% opener -> 18–24% crow_flock -> >=24% lantern_ghost) protecting the 10.5s n3_wicks window', () => {
+    const spec2 = getNightWaveSpec(2);
+    const spec3 = getNightWaveSpec(3);
+    const spec4 = getNightWaveSpec(4);
+
+    // Smooth monotonic transition between Night 2 and Night 4
+    expect(spec3.maxActiveEnemies).toBe(124);
+    expect(spec3.spawnIntervalStart).toBe(0.72);
+    expect(spec3.spawnIntervalEnd).toBe(0.26);
+    expect(spec3.minPackSize).toBe(2);
+    expect(spec3.maxPackSize).toBe(4);
+    expect(spec3.eliteChance).toBe(0);
+    expect(spec3.spawnIntervalStart).toBeLessThan(spec2.spawnIntervalStart);
+    expect(spec3.spawnIntervalStart).toBeGreaterThan(spec4.spawnIntervalStart);
+    expect(spec3.spawnIntervalEnd).toBeLessThan(spec2.spawnIntervalEnd);
+    expect(spec3.spawnIntervalEnd).toBeGreaterThan(spec4.spawnIntervalEnd);
+    expect(spec3.maxActiveEnemies).toBeGreaterThan(spec2.maxActiveEnemies);
+    expect(spec3.maxActiveEnemies).toBeLessThan(spec4.maxActiveEnemies);
+
+    // Total enemy pool weights sum strictly to 100 and lantern_ghost gate (0.24) clears the 10.5s n3_wicks window
+    const weightSum = spec3.enemyPool.reduce((sum, entry) => sum + entry.weight, 0);
+    expect(weightSum).toBe(100);
+    expect(0.24 * spec3.durationSec).toBeGreaterThanOrEqual(10.5);
+
+    // Segment 1 (0%–18%): ink_spirit / paper_kite / talisman_doll only (NO crow_flock, NO lantern_ghost)
+    const rngEarly = new SeededRng('m12-n3-early');
+    const earlyKinds = new Set<EnemyId>();
+    for (let i = 0; i < 160; i++) {
+      const p = i % 2 === 0 ? 0.0 : 0.17;
+      const batch = pickWaveSpawnBatch(spec3, p, 0, rngEarly);
+      expect(batch).not.toBeNull();
+      earlyKinds.add(batch!.kind);
+    }
+    expect(earlyKinds.has('crow_flock')).toBe(false);
+    expect(earlyKinds.has('lantern_ghost')).toBe(false);
+    expect(earlyKinds).toEqual(new Set(['ink_spirit', 'paper_kite', 'talisman_doll']));
+
+    // Segment 2 (18%–24%): crow_flock enters while lantern_ghost stays gated out
+    const rngMid = new SeededRng('m12-n3-mid');
+    const midKinds = new Set<EnemyId>();
+    for (let i = 0; i < 180; i++) {
+      const p = i % 2 === 0 ? 0.18 : 0.23;
+      const batch = pickWaveSpawnBatch(spec3, p, 0, rngMid);
+      expect(batch).not.toBeNull();
+      midKinds.add(batch!.kind);
+    }
+    expect(midKinds.has('crow_flock')).toBe(true);
+    expect(midKinds.has('lantern_ghost')).toBe(false);
+
+    // Segment 3 (>= 24%): lantern_ghost joins the full 5-species Night 3 roster
+    const rngLate = new SeededRng('m12-n3-late');
+    const lateKinds = new Set<EnemyId>();
+    for (let i = 0; i < 200; i++) {
+      const p = i % 2 === 0 ? 0.24 : 0.65;
+      const batch = pickWaveSpawnBatch(spec3, p, 0, rngLate);
+      expect(batch).not.toBeNull();
+      lateKinds.add(batch!.kind);
+    }
+    expect(lateKinds.has('lantern_ghost')).toBe(true);
+    expect(lateKinds).toEqual(
+      new Set([
+        'ink_spirit',
+        'paper_kite',
+        'talisman_doll',
+        'crow_flock',
+        'lantern_ghost',
+      ]),
+    );
+  });
+
   it('produces bit-identical state hashes & event streams across two independent complex M1.2 runs', () => {
     const createComplexSim = () => {
       const sim = new CombatSim({
