@@ -179,7 +179,7 @@ export const FUSION_META: Readonly<Record<FusionType, FusionMeta>> = {
     name: '暗雷',
     primaryColor: INK_PALETTE.elements.thunder,
     secondaryColor: INK_PALETTE.elements.shadow,
-    spellMultiplier: 1.32,
+    spellMultiplier: 1.35,
     shortEffect: '高暴击隐雷连锁并汲取生机',
     description: '无声紫电隐于纸灯暗影之中，在敌阵间高速折射并大幅提升暴击率，每次弹跳皆吸取微弱生命。',
     combatKeywords: ['暗电连锁', '高额暴击', '吸血'],

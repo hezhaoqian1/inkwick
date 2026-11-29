@@ -1384,7 +1384,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       for (const k of ['1', '2', '3', '4']) auditWin.dispatchKey(k);
       const thunderShadowText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
       expect(thunderShadowText).toContain('暗雷');
-      expect(thunderShadowText).toContain('雷+2跳');
+      expect(thunderShadowText).toContain('雷+5跳');
       expect(thunderShadowText).not.toContain('范围');
 
       // 雷火劫融合（ember_thunder，两对 2雷+2烬）：斗场每跳爆环消费 aoeRadiusMult，同时显示范围 ×1.48 与雷+1跳

@@ -546,9 +546,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 42,
-    shortEffect: '并蒂雷影：暗雷×1.38',
+    shortEffect: '并蒂雷影：暗雷×1.4',
     description:
-      '【并蒂：同时计入雷门与影门】精准触发「暗雷」（雷+影）融合技时，总倍率 ×1.38、雷连锁 +1 且 +10% 暴击率。',
+      '【并蒂：同时计入雷门与影门】精准触发「暗雷」（雷+影）融合技时，+20 筹码、+3 倍率、总倍率 ×1.4、雷连锁 +4、+15% 暴击率与 +3% 吸血。',
     flavor: '“无声紫电藏进灯影，未闻雷鸣，人已倒下。”',
     scoringRules: [
       {
@@ -557,10 +557,13 @@ export const WICKS: readonly WickDefinition[] = [
           requiresFusion: true,
           fusionTypes: ['thunder_shadow'],
         },
-        mulMult: 1.38,
+        addChips: 20,
+        addMult: 3,
+        mulMult: 1.4,
         spellModifier: {
-          chainBonus: 1,
-          critChanceBonus: 0.1,
+          chainBonus: 4,
+          critChanceBonus: 0.15,
+          lifestealBonus: 0.03,
         },
       },
     ],
