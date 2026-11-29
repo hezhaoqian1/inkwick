@@ -14,7 +14,9 @@ import {
   ScoringContext,
   ScoringResult,
   SECT_IDS,
+  SectDefinition,
   SectHandTypeBonus,
+  SectTierBonus,
   SectType,
   SpellModifierPatch,
   WickCondition,
@@ -424,7 +426,7 @@ function countUniqueElements(cards: readonly Card[]): number {
   return count;
 }
 
-interface DerivedContextMetrics {
+export interface DerivedContextMetrics {
   readonly handSizeBeforeCast: number;
   readonly nonScoringCardCount: number;
   readonly uniqueElementsInHand: number;
@@ -675,10 +677,139 @@ function capContribution(raw: number, max: number | undefined): number {
   return raw >= 0 ? Math.min(raw, bound) : Math.max(raw, -bound);
 }
 
+interface ResolvedActiveSectEntry {
+  readonly sectId: SectType;
+  readonly count: number;
+  readonly sectDef: SectDefinition;
+  readonly tier: SectTierBonus;
+}
+
+function resolveActiveSectEntries(
+  evaluation: HandEvaluation,
+  context: ScoringContext,
+): ResolvedActiveSectEntry[] {
+  const entries: ResolvedActiveSectEntry[] = [];
+  if (!context.sectCatalog) {
+    return entries;
+  }
+  const sectCounts = countEquippedSects(context.wicks, context.wickCatalog);
+  for (let i = 0; i < SECT_IDS.length; i++) {
+    const sectId = SECT_IDS[i]!;
+    const count = sectCounts[sectId];
+    if (count <= 0) {
+      continue;
+    }
+    const sectDef = context.sectCatalog[sectId];
+    if (!sectDef || sectDef.tiers.length === 0) {
+      continue;
+    }
+
+    // 绑定元素门派校验：boundElement != null 时，仅当成牌/主元素/融合包含该元素才触发，防止纯色强插异色并蒂白嫖
+    const boundElement = sectDef.boundElement;
+    if (boundElement !== undefined && boundElement !== null) {
+      const matchesBoundElement =
+        evaluation.elementCounts[boundElement] > 0 ||
+        evaluation.primaryElement === boundElement ||
+        (evaluation.spell.mode === 'fusion' && evaluation.spell.elements.includes(boundElement));
+      if (!matchesBoundElement) {
+        continue;
+      }
+    }
+
+    let bestTier: SectTierBonus | undefined;
+    for (let t = 0; t < sectDef.tiers.length; t++) {
+      const tier = sectDef.tiers[t]!;
+      if (count >= tier.requiredCount) {
+        if (!bestTier || tier.requiredCount > bestTier.requiredCount) {
+          bestTier = tier;
+        }
+      }
+    }
+    if (bestTier) {
+      entries.push({ sectId, count, sectDef, tier: bestTier });
+    }
+  }
+  return entries;
+}
+
+/**
+ * 推导本次雷法术（或含雷融合）的预期雷连锁跳数（纯确定性，无副作用）：
+ * - 基础 3 跳 + 雷公徒(+2)
+ * - + 本次条件命中的全部已装灯芯 `spellModifier.chainBonus` 之和
+ * - + 本次激活且通过 `boundElement` 校验的门派共鸣 `bestTier.spellModifier?.chainBonus` 之和
+ * - + 牌型品阶附带雷连锁跳数加成（`HAND_SPELL_CHAIN_BONUS`），与 `cardEngine.ts` 和 `combatSim.ts` 口径一致。
+ */
+export function resolveExpectedThunderChains(
+  evaluation: HandEvaluation,
+  context: ScoringContext,
+  equippedDefs?: readonly (WickDefinition | undefined)[],
+  metrics?: DerivedContextMetrics,
+): number {
+  const defs =
+    equippedDefs ?? context.wicks.map((wick) => context.wickCatalog[wick.id]);
+  const derivedMetrics = metrics ?? deriveMetrics(evaluation, context, defs);
+
+  let chains = 3 + (context.walkerId === 'thunder_disciple' ? 2 : 0);
+
+  for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+    const def = defs[sIdx];
+    if (!def?.scoringRules) {
+      continue;
+    }
+    for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+      const rule = def.scoringRules[rIdx]!;
+      const bonus = rule.spellModifier?.chainBonus;
+      if (bonus === undefined || !Number.isFinite(bonus) || bonus === 0) {
+        continue;
+      }
+      if (rule.phase === 'on_score') {
+        if (matchesCondition(rule.condition, evaluation, context, derivedMetrics)) {
+          chains += bonus;
+        }
+      } else if (rule.phase === 'on_card_scored') {
+        for (let cIdx = 0; cIdx < evaluation.scoringCards.length; cIdx++) {
+          const card = evaluation.scoringCards[cIdx]!;
+          if (matchesCondition(rule.condition, evaluation, context, derivedMetrics, card)) {
+            chains += bonus;
+          }
+        }
+      } else if (rule.phase === 'on_held_card') {
+        for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
+          const heldCard = context.heldCards[hIdx]!;
+          if (matchesCondition(rule.condition, evaluation, context, derivedMetrics, heldCard)) {
+            chains += bonus;
+          }
+        }
+      }
+    }
+  }
+
+  const activeSects = resolveActiveSectEntries(evaluation, context);
+  for (let i = 0; i < activeSects.length; i++) {
+    const bonus = activeSects[i]!.tier.spellModifier?.chainBonus;
+    if (bonus !== undefined && Number.isFinite(bonus) && bonus !== 0) {
+      chains += bonus;
+    }
+  }
+
+  const handChainBonus = resolveHandSpellModifiers(
+    evaluation.handType,
+    evaluation.playedCards.length,
+    { includesShadowSpell: false },
+  ).chainBonus;
+  if (handChainBonus !== undefined && Number.isFinite(handChainBonus) && handChainBonus !== 0) {
+    chains += handChainBonus;
+  }
+
+  return Math.max(1, Math.floor(chains));
+}
+
 function resolveDynamicScaling(
   dynamic: WickDynamicScaling | undefined,
   wickState: WickState,
+  evaluation: HandEvaluation,
   context: ScoringContext,
+  equippedDefs: readonly (WickDefinition | undefined)[],
   metrics: DerivedContextMetrics,
 ): DynamicDelta {
   if (!dynamic) {
@@ -739,10 +870,13 @@ function resolveDynamicScaling(
       return { deltaChips: 0, deltaMult, mulMult };
     }
     case 'per_thunder_chain': {
-      const rawChains =
-        context.thunderChainsContext !== undefined && Number.isFinite(context.thunderChainsContext)
-          ? context.thunderChainsContext
-          : 0;
+      const hasExplicitChains =
+        context.thunderChainsContext !== undefined &&
+        Number.isFinite(context.thunderChainsContext) &&
+        context.thunderChainsContext > 0;
+      const rawChains = hasExplicitChains
+        ? context.thunderChainsContext!
+        : resolveExpectedThunderChains(evaluation, context, equippedDefs, metrics);
       const units = Math.max(0, rawChains);
       const deltaChips = finiteOrZero(dynamic.addChips) * units;
       const deltaMult = finiteOrZero(dynamic.addMult) * units;
@@ -827,6 +961,17 @@ function matchesSectHandTypeBonus(
   if (
     bonus.minNonScoringCards !== undefined &&
     evaluation.nonScoringCards.length < bonus.minNonScoringCards
+  ) {
+    return false;
+  }
+
+  // 祭牌型门派专精（带每张伴随弃牌加筹码）：散牌至少须打出 3 张牌（正常伴随弃置 >=2 张，或泼墨全收 3..5 张全计分），
+  // 防止 1 张单甩或 2 张浅层散牌白嫖 2烬/3烬/5烬 +4/+10/+20 专精倍率；两对等其他牌型不受此门槛限制
+  if (
+    bonus.addChipsPerNonScoringCard !== undefined &&
+    bonus.addChipsPerNonScoringCard > 0 &&
+    evaluation.handType === 'high_card' &&
+    evaluation.playedCards.length < 3
   ) {
     return false;
   }
@@ -972,7 +1117,14 @@ export function scoreHand(
     wickState: WickState,
     wickDef: WickDefinition,
   ): void => {
-    const dyn = resolveDynamicScaling(rule.dynamic, wickState, context, metrics);
+    const dyn = resolveDynamicScaling(
+      rule.dynamic,
+      wickState,
+      evaluation,
+      context,
+      equippedDefs,
+      metrics,
+    );
     const totalDeltaChips = finiteOrZero(rule.addChips) + finiteOrZero(dyn.deltaChips);
     const totalDeltaMult = finiteOrZero(rule.addMult) + finiteOrZero(dyn.deltaMult);
     const rawMulMult =
@@ -1239,15 +1391,16 @@ export function scoreHand(
     }
   }
 
-  // 4. heldCards 从左到右触发 phase === 'on_held_card' 的灯芯规则
-  for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
-    const heldCard = context.heldCards[hIdx]!;
-    for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
-      const wick = context.wicks[sIdx]!;
-      const def = equippedDefs[sIdx];
-      if (!def?.scoringRules) {
-        continue;
-      }
+  // 4. 槽位 0..N-1 从左到右依次对 heldCards 触发 phase === 'on_held_card' 的灯芯规则
+  //    确保左侧加法留手灯芯（如藏霜袖 +4 倍）完整结完全部留手牌后，右侧乘算留手灯芯（如玄冰魄 ×1.25）再连乘
+  for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+    const wick = context.wicks[sIdx]!;
+    const def = equippedDefs[sIdx];
+    if (!def?.scoringRules) {
+      continue;
+    }
+    for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
+      const heldCard = context.heldCards[hIdx]!;
       for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
         const rule = def.scoringRules[rIdx]!;
         if (
@@ -1279,78 +1432,104 @@ export function scoreHand(
   }
 
   // 6. 门派共鸣（支持「并蒂」双门派同时计入且单件严格去重，档位数据驱动 2 / 3 / 5）
+  //    两段式 Pass 保证所有激活门派的基础平加（如杂家 +3/+6/+12 倍）严格先于任意门派的乘算倍率（如影/霜/雷/烬 ×mulMult）结算，
+  //    避免按固定 SECT_IDS 枚举导致 misc 永远排在乘区之后损失倍率；单门派或无平加/乘区冲突时维持单 step 语义。
   if (context.sectCatalog) {
-    const sectCounts = countEquippedSects(context.wicks, context.wickCatalog);
+    const activeEntries = resolveActiveSectEntries(evaluation, context);
+    for (let i = 0; i < activeEntries.length; i++) {
+      const entry = activeEntries[i]!;
+      activeSectBonuses.push({ sectId: entry.sectId, count: entry.count, tier: entry.tier });
+    }
 
-    for (let i = 0; i < SECT_IDS.length; i++) {
-      const sectId = SECT_IDS[i]!;
-      const count = sectCounts[sectId];
-      if (count <= 0) {
-        continue;
-      }
-      const sectDef = context.sectCatalog[sectId];
-      if (!sectDef || sectDef.tiers.length === 0) {
-        continue;
-      }
+    // 判定是否存在多门派平加倍率与乘算倍率的跨门派冲突（需要拆分同门派平加与乘算以保证全平加先于全乘算）
+    const activeFlatMultCount = activeEntries.filter((e) => (e.tier.addMult ?? 0) !== 0).length;
+    const activeMulCount = activeEntries.filter((e) => (e.tier.mulMult ?? 1) !== 1).length;
+    const splitCombinedBaseSteps = activeFlatMultCount >= 2 && activeMulCount >= 1;
 
-      // 绑定元素门派校验：boundElement != null 时，仅当成牌/主元素/融合包含该元素才触发，防止纯色强插异色并蒂白嫖
-      const boundElement = sectDef.boundElement;
-      if (boundElement !== undefined && boundElement !== null) {
-        const matchesBoundElement =
-          evaluation.elementCounts[boundElement] > 0 ||
-          evaluation.primaryElement === boundElement ||
-          (evaluation.spell.mode === 'fusion' && evaluation.spell.elements.includes(boundElement));
-        if (!matchesBoundElement) {
-          continue;
+    // Pass 6a：先结算所有纯平加门派（mulMult === 1）的基础加成；若存在跨门派平加/乘区冲突，也一并先结算混合门派的平加部分
+    for (let i = 0; i < activeEntries.length; i++) {
+      const { sectId, sectDef, tier } = activeEntries[i]!;
+      const deltaChips = tier.addChips ?? 0;
+      const deltaMult = tier.addMult ?? 0;
+      const mulMult = tier.mulMult ?? 1;
+
+      if (mulMult === 1 || splitCombinedBaseSteps) {
+        const modChanged = mergeSpellModifier(spellModifiers, tier.spellModifier);
+        if (deltaChips !== 0) {
+          chips += deltaChips;
+        }
+        if (deltaMult !== 0) {
+          mult += deltaMult;
+        }
+        if (deltaChips !== 0 || deltaMult !== 0 || modChanged) {
+          steps.push({
+            sourceType: 'sect',
+            sourceId: sectId,
+            label: `${sectDef.name}·${tier.label}`,
+            ...(deltaChips !== 0 ? { chipsDelta: deltaChips } : {}),
+            ...(deltaMult !== 0 ? { multDelta: deltaMult } : {}),
+            chipsAfter: chips,
+            multAfter: mult,
+          });
         }
       }
+    }
 
-      let bestTier = undefined;
-      for (let t = 0; t < sectDef.tiers.length; t++) {
-        const tier = sectDef.tiers[t]!;
-        if (count >= tier.requiredCount) {
-          if (!bestTier || tier.requiredCount > bestTier.requiredCount) {
-            bestTier = tier;
-          }
-        }
-      }
-
-      if (!bestTier) {
+    // Pass 6b：再结算所有带乘算倍率（mulMult !== 1）的门派基础加成（未拆分时合并其自身平加+乘算为 1 step）
+    for (let i = 0; i < activeEntries.length; i++) {
+      const { sectId, sectDef, tier } = activeEntries[i]!;
+      const mulMult = tier.mulMult ?? 1;
+      if (mulMult === 1) {
         continue;
       }
-
-      activeSectBonuses.push({ sectId, count, tier: bestTier });
-
-      const deltaChips = bestTier.addChips ?? 0;
-      const deltaMult = bestTier.addMult ?? 0;
-      const mulMult = bestTier.mulMult ?? 1;
-      const modChanged = mergeSpellModifier(spellModifiers, bestTier.spellModifier);
-
-      if (deltaChips !== 0) {
-        chips += deltaChips;
-      }
-      if (deltaMult !== 0) {
-        mult += deltaMult;
-      }
-      if (mulMult !== 1) {
+      if (splitCombinedBaseSteps) {
         mult *= mulMult;
-      }
-
-      if (deltaChips !== 0 || deltaMult !== 0 || mulMult !== 1 || modChanged) {
         steps.push({
           sourceType: 'sect',
           sourceId: sectId,
-          label: `${sectDef.name}·${bestTier.label}`,
-          ...(deltaChips !== 0 ? { chipsDelta: deltaChips } : {}),
-          ...(deltaMult !== 0 ? { multDelta: deltaMult } : {}),
-          ...(mulMult !== 1 ? { xMult: mulMult } : {}),
+          label: `${sectDef.name}·${tier.label}`,
+          xMult: mulMult,
           chipsAfter: chips,
           multAfter: mult,
         });
+      } else {
+        const deltaChips = tier.addChips ?? 0;
+        const deltaMult = tier.addMult ?? 0;
+        const modChanged = mergeSpellModifier(spellModifiers, tier.spellModifier);
+        if (deltaChips !== 0) {
+          chips += deltaChips;
+        }
+        if (deltaMult !== 0) {
+          mult += deltaMult;
+        }
+        mult *= mulMult;
+        if (deltaChips !== 0 || deltaMult !== 0 || mulMult !== 1 || modChanged) {
+          steps.push({
+            sourceType: 'sect',
+            sourceId: sectId,
+            label: `${sectDef.name}·${tier.label}`,
+            ...(deltaChips !== 0 ? { chipsDelta: deltaChips } : {}),
+            ...(deltaMult !== 0 ? { multDelta: deltaMult } : {}),
+            xMult: mulMult,
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
       }
+    }
 
-      // 门派招牌牌型专精加成（M2 构筑驱动牌型分化）
-      const handTypeBonus = bestTier.handTypeBonus;
+    // Pass 6b 续：门派招牌牌型专精加成（M2 构筑驱动牌型分化，同样遵循纯平加专精先于乘算专精）
+    const matchedSpecialties: {
+      readonly sectId: SectType;
+      readonly sectDef: SectDefinition;
+      readonly bonus: SectHandTypeBonus;
+      readonly specChips: number;
+      readonly specMult: number;
+      readonly specMulMult: number;
+    }[] = [];
+    for (let i = 0; i < activeEntries.length; i++) {
+      const { sectId, sectDef, tier } = activeEntries[i]!;
+      const handTypeBonus = tier.handTypeBonus;
       if (handTypeBonus && matchesSectHandTypeBonus(handTypeBonus, evaluation)) {
         const nonScoringCount = evaluation.nonScoringCards.length;
         const specChips =
@@ -1358,29 +1537,68 @@ export function scoreHand(
           (handTypeBonus.addChipsPerNonScoringCard ?? 0) * nonScoringCount;
         const specMult = handTypeBonus.addMult ?? 0;
         const specMulMult = handTypeBonus.mulMult ?? 1;
-
-        if (specChips !== 0) {
-          chips += specChips;
-        }
-        if (specMult !== 0) {
-          mult += specMult;
-        }
-        if (specMulMult !== 1) {
-          mult *= specMulMult;
-        }
-
         if (specChips !== 0 || specMult !== 0 || specMulMult !== 1) {
+          matchedSpecialties.push({
+            sectId,
+            sectDef,
+            bonus: handTypeBonus,
+            specChips,
+            specMult,
+            specMulMult,
+          });
+        }
+      }
+    }
+
+    const specFlatMultCount = matchedSpecialties.filter((s) => s.specMult !== 0).length;
+    const specMulCount = matchedSpecialties.filter((s) => s.specMulMult !== 1).length;
+    const splitCombinedSpecSteps = specFlatMultCount >= 2 && specMulCount >= 1;
+
+    for (let i = 0; i < matchedSpecialties.length; i++) {
+      const s = matchedSpecialties[i]!;
+      if (s.specMulMult === 1 || splitCombinedSpecSteps) {
+        if (s.specChips !== 0) chips += s.specChips;
+        if (s.specMult !== 0) mult += s.specMult;
+        if (s.specChips !== 0 || s.specMult !== 0) {
           steps.push({
             sourceType: 'sect',
-            sourceId: `${sectId}_specialty`,
-            label: `${sectDef.name}·${formatSectSpecialtySuffix(handTypeBonus, evaluation)}`,
-            ...(specChips !== 0 ? { chipsDelta: specChips } : {}),
-            ...(specMult !== 0 ? { multDelta: specMult } : {}),
-            ...(specMulMult !== 1 ? { xMult: specMulMult } : {}),
+            sourceId: `${s.sectId}_specialty`,
+            label: `${s.sectDef.name}·${formatSectSpecialtySuffix(s.bonus, evaluation)}`,
+            ...(s.specChips !== 0 ? { chipsDelta: s.specChips } : {}),
+            ...(s.specMult !== 0 ? { multDelta: s.specMult } : {}),
             chipsAfter: chips,
             multAfter: mult,
           });
         }
+      }
+    }
+    for (let i = 0; i < matchedSpecialties.length; i++) {
+      const s = matchedSpecialties[i]!;
+      if (s.specMulMult === 1) continue;
+      if (splitCombinedSpecSteps) {
+        mult *= s.specMulMult;
+        steps.push({
+          sourceType: 'sect',
+          sourceId: `${s.sectId}_specialty`,
+          label: `${s.sectDef.name}·${formatSectSpecialtySuffix(s.bonus, evaluation)}`,
+          xMult: s.specMulMult,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
+      } else {
+        if (s.specChips !== 0) chips += s.specChips;
+        if (s.specMult !== 0) mult += s.specMult;
+        mult *= s.specMulMult;
+        steps.push({
+          sourceType: 'sect',
+          sourceId: `${s.sectId}_specialty`,
+          label: `${s.sectDef.name}·${formatSectSpecialtySuffix(s.bonus, evaluation)}`,
+          ...(s.specChips !== 0 ? { chipsDelta: s.specChips } : {}),
+          ...(s.specMult !== 0 ? { multDelta: s.specMult } : {}),
+          xMult: s.specMulMult,
+          chipsAfter: chips,
+          multAfter: mult,
+        });
       }
     }
   }

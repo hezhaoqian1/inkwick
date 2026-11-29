@@ -14,6 +14,7 @@ import {
   INK_SEAL_BURST_CHIPS,
   MAX_CARD_RETRIGGERS,
   MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+  resolveExpectedThunderChains,
   resolveHandPowerMult,
   resolveHandSpellModifiers,
   scoreHand,
@@ -32,6 +33,7 @@ import type {
 } from '../../src/sim/cards';
 import { ELEMENTS, HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
 import { HAND_BASE_STATS } from '../../src/data/hands';
+import { SECTS as REAL_SECTS } from '../../src/data/sects';
 import { WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
 
@@ -1838,5 +1840,249 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     });
     expect(saturated.steps.filter((s) => s.sourceId === 'wick_retrigger_wild')).toHaveLength(2);
     assertStepsReplayConsistent(saturated);
+  });
+});
+
+describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌门槛 / BUG-4b 门派两段顺序 / BUG-4c 留手槽位顺序', () => {
+  it('BUG-1：per_thunder_chain 在 thunderChainsContext 为 undefined/0 时自动推导预期雷链筹码，显式 >0 时严格保留精确值', () => {
+    const thunderPair = evaluateHand([
+      makeCard('tp1', 'thunder', 6),
+      makeCard('tp2', 'thunder', 6),
+    ]);
+    const thunderStraight = evaluateHand([
+      makeCard('ts1', 'thunder', 3),
+      makeCard('ts2', 'thunder', 4),
+      makeCard('ts3', 'ember', 5),
+      makeCard('ts4', 'thunder', 6),
+      makeCard('ts5', 'frost', 7),
+    ]);
+    // 3 雷：雷鸣(per_thunder_chain +14) + 惊蛰铃(chainBonus +1) + 盘龙电灯(凑 3雷 -> 3雷共鸣 chainBonus +2)
+    const threeThunderWicks: WickState[] = [
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      { id: 'wick_coil_lantern', sect: 'thunder', stacks: 0 },
+    ];
+
+    // 1. 雷公徒 + 3雷 + 惊蛰铃，对子(牌型 chainBonus=0)：基础3 + 雷公徒2 + 惊蛰铃1 + 3雷2 = 8 跳 -> 雷鸣 +112 筹码
+    const basePairCtx = {
+      wicks: threeThunderWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      walkerId: 'thunder_disciple' as const,
+      heldCards: [],
+      rng: new SeededRng('bug1-pair-undef'),
+    };
+    expect(resolveExpectedThunderChains(thunderPair, basePairCtx)).toBe(8);
+
+    const resUndef = scoreHand(thunderPair, basePairCtx);
+    const roarUndef = resUndef.steps.find((s) => s.sourceId === 'wick_thunder_roar');
+    expect(roarUndef?.chipsDelta).toBe(8 * 14);
+    assertStepsReplayConsistent(resUndef);
+
+    // 2. thunderChainsContext: 0（首施 / 实时预览 / 空发重触发重置）与 undefined 表现 100% 一致
+    const resZero = scoreHand(thunderPair, { ...basePairCtx, thunderChainsContext: 0 });
+    const roarZero = resZero.steps.find((s) => s.sourceId === 'wick_thunder_roar');
+    expect(roarZero?.chipsDelta).toBe(8 * 14);
+    expect(resZero.finalScore).toBe(resUndef.finalScore);
+    assertStepsReplayConsistent(resZero);
+
+    // 3. 雷顺子(牌型 chainBonus=+2) 与 cardEngine/combatSim 口径完全对齐：3 + 2(雷公徒) + 1(惊蛰铃) + 2(3雷) + 2(顺子) = 10 跳 -> +140 筹码
+    const straightCtx = { ...basePairCtx, thunderChainsContext: 0 };
+    expect(resolveExpectedThunderChains(thunderStraight, straightCtx)).toBe(10);
+    const resStraight = scoreHand(thunderStraight, straightCtx);
+    expect(resStraight.spellModifiers.chainBonus).toBe(1 + 2 + 2);
+    expect(resStraight.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+      10 * 14,
+    );
+    assertStepsReplayConsistent(resStraight);
+
+    // 4. 显式传入 thunderChainsContext: 4 时严格保留 4 跳（TEST_WICK_CATALOG 10/跳 -> +40；真实目录 14/跳 -> +56）
+    const resExplicit4 = scoreHand(thunderPair, { ...basePairCtx, thunderChainsContext: 4 });
+    expect(resExplicit4.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+      4 * 14,
+    );
+    const resLegacy4 = scoreHand(thunderPair, {
+      wicks: [{ id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 }],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      thunderChainsContext: 4,
+      rng: new SeededRng('bug1-legacy4'),
+    });
+    expect(resLegacy4.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(40);
+    assertStepsReplayConsistent(resLegacy4);
+  });
+
+  it('BUG-3a：SECTS.ember 2烬/3烬招牌专精屏蔽 1 张单甩与 2 张散牌，3 张祭牌(≥2弃牌)与两对正常触发', () => {
+    const twoEmberWicks: WickState[] = [
+      { id: 'w_e1', sect: 'ember', stacks: 0 },
+      { id: 'w_e2', sect: 'ember', stacks: 0 },
+    ];
+    const threeEmberWicks: WickState[] = [
+      ...twoEmberWicks,
+      { id: 'w_e3', sect: 'ember', stacks: 0 },
+    ];
+
+    const solo1 = evaluateHand([makeCard('e10', 'ember', 10)]);
+    const twoCardHigh = evaluateHand([makeCard('e10', 'ember', 10), makeCard('f2', 'frost', 2)]);
+    const threeCardSac = evaluateHand([
+      makeCard('e10', 'ember', 10),
+      makeCard('f2', 'frost', 2),
+      makeCard('t3', 'thunder', 3),
+    ]);
+    const emberTwoPair = evaluateHand([
+      makeCard('e5', 'ember', 5),
+      makeCard('f5', 'frost', 5),
+      makeCard('e8', 'ember', 8),
+      makeCard('f8', 'frost', 8),
+    ]);
+
+    for (const [label, wicks, expectedSpecMult] of [
+      ['2烬', twoEmberWicks, 4],
+      ['3烬', threeEmberWicks, 10],
+    ] as const) {
+      // 单出 1 张烬牌（0 弃牌）：绝不触发 ember_specialty
+      const r1 = scoreHand(solo1, {
+        wicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`bug3a-solo1-${label}`),
+      });
+      expect(r1.steps.some((s) => s.sourceId === 'ember_specialty')).toBe(false);
+      assertStepsReplayConsistent(r1);
+
+      // 2 张散牌（仅 1 张弃牌 < 2）：绝不触发 ember_specialty
+      const r2 = scoreHand(twoCardHigh, {
+        wicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`bug3a-2card-${label}`),
+      });
+      expect(r2.steps.some((s) => s.sourceId === 'ember_specialty')).toBe(false);
+      assertStepsReplayConsistent(r2);
+
+      // 3 张散牌（1 成牌 + 2 伴随弃牌 >= 2）：正常触发 ember_specialty (+expectedSpecMult 倍, +30 筹)
+      const r3 = scoreHand(threeCardSac, {
+        wicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`bug3a-3card-${label}`),
+      });
+      const sacStep = r3.steps.find((s) => s.sourceId === 'ember_specialty');
+      expect(sacStep).toBeDefined();
+      expect(sacStep!.multDelta).toBe(expectedSpecMult);
+      expect(sacStep!.chipsDelta).toBe(30);
+      assertStepsReplayConsistent(r3);
+
+      // 两对（0 非成牌）：不受伴随弃牌门槛限制，正常触发 ember_specialty (+expectedSpecMult 倍)
+      const rTp = scoreHand(emberTwoPair, {
+        wicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`bug3a-2p-${label}`),
+      });
+      const tpStep = rTp.steps.find((s) => s.sourceId === 'ember_specialty');
+      expect(tpStep).toBeDefined();
+      expect(tpStep!.multDelta).toBe(expectedSpecMult);
+      assertStepsReplayConsistent(rTp);
+    }
+  });
+
+  it('BUG-4b：门派共鸣两段式结算，2杂(+3倍) 严格先于 3影(×1.35) 结算，双混合门派全平加先于全乘算', () => {
+    const shadowPair = evaluateHand([
+      makeCard('s7a', 'shadow', 7),
+      makeCard('s7b', 'shadow', 7),
+    ]);
+    // 2杂(+20筹,+3倍) + 3影(×1.35)
+    const wicks2Misc3Shadow: WickState[] = [
+      { id: 'm1', sect: 'misc', stacks: 0 },
+      { id: 'm2', sect: 'misc', stacks: 0 },
+      { id: 'sh1', sect: 'shadow', stacks: 0 },
+      { id: 'sh2', sect: 'shadow', stacks: 0 },
+      { id: 'sh3', sect: 'shadow', stacks: 0 },
+    ];
+    const res = scoreHand(shadowPair, {
+      wicks: wicks2Misc3Shadow,
+      wickCatalog: {},
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bug4b-misc-shadow'),
+    });
+    const miscIdx = res.steps.findIndex((s) => s.sourceType === 'sect' && s.sourceId === 'misc');
+    const shadowIdx = res.steps.findIndex(
+      (s) => s.sourceType === 'sect' && s.sourceId === 'shadow',
+    );
+    expect(miscIdx).toBeGreaterThan(-1);
+    expect(shadowIdx).toBeGreaterThan(miscIdx);
+    // pair 基础 2 倍 -> 2杂 +3 = 5 -> 3影 ×1.54 = 7.7 -> 对子威能 ×1.10 = 8.47（若倒序则是 (2*1.54+3)*1.10 = 6.688）
+    expect(res.finalMult).toBeCloseTo((2 + 3) * 1.54 * 1.1, 4);
+    assertStepsReplayConsistent(res);
+
+    // 3烬(+8倍, ×1.25) + 3杂(+45筹, +6倍, ×1.2) 跨门派平加+乘区并存（仅靠自定义 6 槽测试）：
+    // 全平加 (2 + 8 + 6 = 16) 严格先于全乘区 (×1.25 × 1.2 = ×1.5) -> 24 -> 对子 ×1.1 = 26.4
+    const emberPair = evaluateHand([makeCard('e6a', 'ember', 6), makeCard('e6b', 'ember', 6)]);
+    const resBothHybrid = scoreHand(emberPair, {
+      wicks: [
+        { id: 'e1', sect: 'ember', stacks: 0 },
+        { id: 'e2', sect: 'ember', stacks: 0 },
+        { id: 'e3', sect: 'ember', stacks: 0 },
+        { id: 'm1', sect: 'misc', stacks: 0 },
+        { id: 'm2', sect: 'misc', stacks: 0 },
+        { id: 'm3', sect: 'misc', stacks: 0 },
+      ],
+      wickCatalog: {},
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bug4b-both-hybrid'),
+    });
+    expect(resBothHybrid.finalMult).toBeCloseTo((2 + 8 + 6) * 1.25 * 1.2 * 1.1, 4);
+    assertStepsReplayConsistent(resBothHybrid);
+  });
+
+  it('BUG-4c：on_held_card 按槽位 0..N-1 外层 × heldCards 内层结算，[藏霜袖, 玄冰魄] 严格优于反序', () => {
+    const pairEv = evaluateHand([makeCard('e5a', 'ember', 5), makeCard('e5b', 'ember', 5)]);
+    const twoHeldFrost = [makeCard('hf1', 'frost', 4), makeCard('hf2', 'frost', 8)];
+
+    // 藏霜袖：每留 1 霜 +4 倍；玄冰魄：每留 1 霜 ×1.25 倍
+    const sleeveLeft = scoreHand(pairEv, {
+      wicks: [
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+      ],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: twoHeldFrost,
+      rng: new SeededRng('bug4c-order-good'),
+    });
+    const rimeLeft = scoreHand(pairEv, {
+      wicks: [
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: twoHeldFrost,
+      rng: new SeededRng('bug4c-order-bad'),
+    });
+
+    // 正序 [藏霜袖, 玄冰魄]：先完结 2 张霜牌 (+4 +4 -> 2+8=10)，再连乘 2 次 ×1.25 (=15.625)，最后对子威能 ×1.10 (=17.1875)
+    expect(sleeveLeft.finalMult).toBeCloseTo((2 + 4 + 4) * 1.25 * 1.25 * 1.1, 4);
+    // 反序 [玄冰魄, 藏霜袖]：先连乘 (2 * 1.25 * 1.25 = 3.125)，再加 8 (=11.125)，最后对子威能 ×1.10 (=12.2375)
+    expect(rimeLeft.finalMult).toBeCloseTo((2 * 1.25 * 1.25 + 4 + 4) * 1.1, 4);
+    expect(sleeveLeft.finalScore).toBeGreaterThan(rimeLeft.finalScore);
+
+    // 验证步骤顺序：正序下所有藏霜袖步均在所有玄冰魄步之前
+    const sleeveIndices = sleeveLeft.steps
+      .map((s, idx) => (s.sourceId === 'wick_frozen_sleeve' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const rimeIndices = sleeveLeft.steps
+      .map((s, idx) => (s.sourceId === 'wick_eternal_rime' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(sleeveIndices).toHaveLength(2);
+    expect(rimeIndices).toHaveLength(2);
+    expect(Math.max(...sleeveIndices)).toBeLessThan(Math.min(...rimeIndices));
+    assertStepsReplayConsistent(sleeveLeft);
+    assertStepsReplayConsistent(rimeLeft);
   });
 });
