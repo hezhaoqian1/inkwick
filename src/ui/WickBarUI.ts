@@ -48,7 +48,10 @@ export class WickBarUI {
 
   private lastKey = '';
   private dragFromIndex: number | null = null;
-  private readonly pulseTimers = new Set<number>();
+  private readonly activePulses = new Map<
+    number,
+    { timerId: number | null; floatEl: HTMLDivElement | null }
+  >();
   private readonly callbacks: WickBarUICallbacks;
 
   constructor(callbacks: WickBarUICallbacks = {}) {
@@ -102,13 +105,23 @@ export class WickBarUI {
     this.renderSectStrip(clampedWicks, wickCatalog, sectCatalog);
   }
 
-  /** 计分动画触发某槽位灯芯时调用：弹跳暖光脉冲 + 飘字徽章 */
+  /** 计分动画触发某槽位灯芯时调用：弹跳暖光脉冲 + 飘字徽章（同槽连续触发自动替换旧飘字并续期防叠字） */
   pulseSlot(slotIndex: number, badgeText?: string): void {
     const slotEl = this.slotElements[slotIndex];
     if (!slotEl) return;
 
     const doc = slotEl.ownerDocument;
     const win = doc.defaultView;
+
+    const prev = this.activePulses.get(slotIndex);
+    if (prev) {
+      if (win && prev.timerId !== null) {
+        win.clearTimeout(prev.timerId);
+      }
+      prev.floatEl?.remove();
+      this.activePulses.delete(slotIndex);
+    }
+
     slotEl.classList.remove('is-pulsing');
     void slotEl.offsetWidth;
     slotEl.classList.add('is-pulsing');
@@ -120,23 +133,33 @@ export class WickBarUI {
     }
 
     if (win) {
+      const entry: { timerId: number | null; floatEl: HTMLDivElement | null } = {
+        timerId: null,
+        floatEl,
+      };
       const timerId = win.setTimeout(() => {
-        this.pulseTimers.delete(timerId);
-        slotEl.classList.remove('is-pulsing');
+        if (this.activePulses.get(slotIndex) === entry) {
+          this.activePulses.delete(slotIndex);
+          slotEl.classList.remove('is-pulsing');
+        }
         floatEl?.remove();
       }, 620);
-      this.pulseTimers.add(timerId);
+      entry.timerId = timerId;
+      this.activePulses.set(slotIndex, entry);
+    } else if (floatEl) {
+      this.activePulses.set(slotIndex, { timerId: null, floatEl });
     }
   }
 
   private clearPulseTimers(): void {
     const win = this.root?.ownerDocument.defaultView;
-    if (win) {
-      for (const timerId of this.pulseTimers) {
-        win.clearTimeout(timerId);
+    for (const entry of this.activePulses.values()) {
+      if (win && entry.timerId !== null) {
+        win.clearTimeout(entry.timerId);
       }
+      entry.floatEl?.remove();
     }
-    this.pulseTimers.clear();
+    this.activePulses.clear();
   }
 
   private renderSlots(

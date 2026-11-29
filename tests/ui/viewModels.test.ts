@@ -3,6 +3,8 @@ import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
+import { ScoringSandbox } from '../../src/ui/ScoringSandbox';
+import { WickBarUI } from '../../src/ui/WickBarUI';
 import {
   FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
@@ -10,6 +12,7 @@ import {
   computeHandPreview,
   computeScoreAnimationPlan,
   computeSectResonanceView,
+  doesSpellUseAoeRadius,
   formatNightTimer,
   formatScoreStepBadge,
   formatScoreStepLabel,
@@ -1358,6 +1361,39 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       const thunderSingleText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
       expect(thunderSingleText).toContain('雷+1跳');
       expect(thunderSingleText).not.toContain('范围');
+
+      // 暗雷融合（thunder_shadow，两对 2雷+2影）：斗场纯链弹不消费 aoeRadiusMult，不显示范围，仅显示雷跳
+      const fusionHand: Card[] = [
+        { id: 'ft_t5a', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'ft_t5b', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'ft_s8a', element: 'shadow', rank: 8, seal: 'none' },
+        { id: 'ft_s8b', element: 'shadow', rank: 8, seal: 'none' },
+        { id: 'ft_e8a', element: 'ember', rank: 8, seal: 'none' },
+        { id: 'ft_e8b', element: 'ember', rank: 8, seal: 'none' },
+      ];
+      auditHand.clearSelection();
+      auditHand.update({
+        hand: fusionHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 }],
+      });
+      for (const k of ['1', '2', '3', '4']) auditWin.dispatchKey(k);
+      const thunderShadowText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(thunderShadowText).toContain('暗雷');
+      expect(thunderShadowText).toContain('雷+2跳');
+      expect(thunderShadowText).not.toContain('范围');
+
+      // 雷火劫融合（ember_thunder，两对 2雷+2烬）：斗场每跳爆环消费 aoeRadiusMult，同时显示范围 ×1.48 与雷+1跳
+      auditHand.clearSelection();
+      for (const k of ['1', '2', '5', '6']) auditWin.dispatchKey(k);
+      const emberThunderText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(emberThunderText).toContain('雷火劫');
+      expect(emberThunderText).toContain('范围 ×1.48');
+      expect(emberThunderText).toContain('雷+1跳');
     } finally {
       auditHand.destroy();
     }
@@ -1394,5 +1430,289 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     })!;
     expect(explicitNonBoss.estimatedChips).toBe(68);
     expect(explicitNonBoss.estimatedMult).toBe(4.4);
+  });
+
+  it('审计复现 4.4 + thunder_shadow：非数值触发型灯芯槽位脉冲、WickBarUI 连续脉冲防叠字、ScoringSandbox 流水表去重与暗雷范围判定', () => {
+    // 1. doesSpellUseAoeRadius 完整 10 法术判定：仅纯雷与暗雷返回 false
+    expect(doesSpellUseAoeRadius('thunder', null)).toBe(false);
+    expect(doesSpellUseAoeRadius('thunder', 'thunder_shadow')).toBe(false);
+    expect(doesSpellUseAoeRadius('shadow', 'thunder_shadow')).toBe(false);
+    expect(doesSpellUseAoeRadius('ember', null)).toBe(true);
+    expect(doesSpellUseAoeRadius('frost', null)).toBe(true);
+    expect(doesSpellUseAoeRadius('shadow', null)).toBe(true);
+    expect(doesSpellUseAoeRadius('ember', 'ember_frost')).toBe(true);
+    expect(doesSpellUseAoeRadius('ember', 'ember_thunder')).toBe(true);
+    expect(doesSpellUseAoeRadius('ember', 'ember_shadow')).toBe(true);
+    expect(doesSpellUseAoeRadius('frost', 'frost_thunder')).toBe(true);
+    expect(doesSpellUseAoeRadius('frost', 'frost_shadow')).toBe(true);
+
+    // 2. 五枚非数值触发型灯芯（双响/冰裂/烙印/纸面具/无面灯芯0层）全部保留在动画计划并精准映射到各自槽位，且徽标去重语义清晰
+    const nonNumericWicks: readonly WickState[] = [
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+    ];
+    const frostShadowTwoPair: readonly Card[] = [
+      { id: 'fs_f6a', element: 'frost', rank: 6, seal: 'cinnabar' },
+      { id: 'fs_f6b', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'fs_s9a', element: 'shadow', rank: 9, seal: 'none' },
+      { id: 'fs_s9b', element: 'shadow', rank: 9, seal: 'none' },
+    ];
+    const preview = computeHandPreview(frostShadowTwoPair, [0, 1, 2, 3], {
+      wicks: nonNumericWicks,
+    })!;
+    const plan = computeScoreAnimationPlan(preview.scoringResult, nonNumericWicks);
+
+    const findWickFrames = (id: string) => plan.frames.filter((f) => f.step.sourceId === id);
+
+    // 槽 0 双响：两对触发 extraCasts=1 -> 映射 slot 0，徽标「连放 +1」
+    const doubleEchoFrames = findWickFrames('wick_double_echo');
+    expect(doubleEchoFrames).toHaveLength(1);
+    expect(doubleEchoFrames[0]!.wickSlotIndex).toBe(0);
+    expect(doubleEchoFrames[0]!.badgeText).toBe('连放 +1');
+
+    // 槽 1 冰裂：含霜非同素仅触发冻伤 ×1.5 -> 映射 slot 1，徽标「冻伤 ×1.5」
+    const iceCrackFrames = findWickFrames('wick_ice_crack');
+    expect(iceCrackFrames).toHaveLength(1);
+    expect(iceCrackFrames[0]!.wickSlotIndex).toBe(1);
+    expect(iceCrackFrames[0]!.badgeText).toBe('冻伤 ×1.5');
+
+    // 槽 2 烙印：朱砂霜 6 重触发 -> 映射 slot 2，徽标「重触发 +1」
+    const scorchFrames = findWickFrames('wick_scorch_seal');
+    expect(scorchFrames).toHaveLength(1);
+    expect(scorchFrames[0]!.wickSlotIndex).toBe(2);
+    expect(scorchFrames[0]!.badgeText).toBe('重触发 +1');
+
+    // 槽 3 纸面具：2 张影牌 +14筹 + on_score 含影法术暴击 +10% -> 全部映射 slot 3，含去重语义徽标「暴击 +10%」
+    const paperMaskFrames = findWickFrames('wick_paper_mask');
+    expect(paperMaskFrames.length).toBeGreaterThanOrEqual(3);
+    expect(paperMaskFrames.every((f) => f.wickSlotIndex === 3)).toBe(true);
+    expect(paperMaskFrames.some((f) => f.badgeText === '+14筹')).toBe(true);
+    expect(paperMaskFrames.some((f) => f.badgeText === '暴击 +10%')).toBe(true);
+
+    // 槽 4 无面灯芯（0层仅触发暴击+12% / 吸血+4%）-> 映射 slot 4，徽标「暴+12% 吸+4%」
+    const facelessFrames = findWickFrames('wick_faceless_wick');
+    expect(facelessFrames).toHaveLength(1);
+    expect(facelessFrames[0]!.wickSlotIndex).toBe(4);
+    expect(facelessFrames[0]!.badgeText).toBe('暴+12% 吸+4%');
+
+    // 融合标记步与门派非数值步均返回语义文案，绝不重复步骤标签名
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'fusion',
+        sourceId: 'frost_shadow',
+        label: 'frost_shadow',
+        chipsAfter: 100,
+        multAfter: 10,
+      }).badgeText,
+    ).toBe('融合触发');
+    expect(
+      formatScoreStepBadge({
+        sourceType: 'sect',
+        sourceId: 'shadow',
+        label: '影门·2影',
+        chipsAfter: 100,
+        multAfter: 10,
+      }).badgeText,
+    ).toBe('共鸣触发');
+
+    // 3. WickBarUI 同槽连续 pulseSlot：自动取消前次计时器并替换旧飘字，绝不叠字或提前移除 is-pulsing
+    const scheduled = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const clearedIds: number[] = [];
+
+    class PulseEl {
+      id = '';
+      tagName: string;
+      private _cls = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      value = '';
+      selected = false;
+      min = '';
+      max = '';
+      offsetWidth = 80;
+      dataset: Record<string, string> = {};
+      children: PulseEl[] = [];
+      parent: PulseEl | null = null;
+      ownerDocument: PulseDoc;
+      listeners = new Map<string, ((ev?: unknown) => void)[]>();
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.add(c);
+          this._cls = [...s].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.delete(c);
+          this._cls = [...s].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          const next = force ?? !s.has(c);
+          if (next) s.add(c);
+          else s.delete(c);
+          this._cls = [...s].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._cls.split(/\s+/).includes(c),
+      };
+      constructor(doc: PulseDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._cls;
+      }
+      set className(v: string) {
+        this._cls = v;
+      }
+      get lastChild(): PulseEl | null {
+        return this.children[this.children.length - 1] ?? null;
+      }
+      appendChild(c: PulseEl): PulseEl {
+        c.parent = this;
+        this.children.push(c);
+        return c;
+      }
+      append(...nodes: PulseEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: PulseEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (ev?: unknown) => void): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      getBoundingClientRect() {
+        return { left: 400, top: 20, width: 320, height: 60 };
+      }
+      findAllByClass(cls: string): PulseEl[] {
+        const out: PulseEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      findByTag(tag: string): PulseEl | null {
+        const upper = tag.toUpperCase();
+        if (this.tagName === upper) return this;
+        for (const c of this.children) {
+          const hit = c.findByTag(upper);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    }
+
+    const pulseWin = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      setTimeout: (cb: () => void) => {
+        const id = nextTimerId++;
+        scheduled.set(id, cb);
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        clearedIds.push(id);
+        scheduled.delete(id);
+      },
+    };
+    class PulseDoc {
+      defaultView = pulseWin;
+      head: PulseEl;
+      private styleEl: PulseEl | null = null;
+      constructor() {
+        this.head = new PulseEl(this, 'head');
+      }
+      getElementById(id: string): PulseEl | null {
+        return this.styleEl && this.styleEl.id === id ? this.styleEl : null;
+      }
+      createElement(tag: string): PulseEl {
+        const el = new PulseEl(this, tag);
+        if (tag === 'style') this.styleEl = el;
+        return el;
+      }
+    }
+
+    const pDoc = new PulseDoc();
+    const barRoot = new PulseEl(pDoc, 'div');
+    const wickBar = new WickBarUI();
+    wickBar.mount(barRoot as unknown as HTMLElement);
+    try {
+      wickBar.update({ wicks: nonNumericWicks });
+      const slots = barRoot.findAllByClass('iw-wick-slot');
+      expect(slots).toHaveLength(5);
+
+      wickBar.pulseSlot(3, '+14筹');
+      expect(slots[3]!.classList.contains('is-pulsing')).toBe(true);
+      expect(slots[3]!.findAllByClass('iw-wick-pulse-float').map((e) => e.textContent)).toEqual([
+        '+14筹',
+      ]);
+      const firstTimerId = [...scheduled.keys()][0]!;
+
+      // 连续二次脉冲同槽 -> 取消首个定时器、移除旧飘字、保留新飘字且持续保持 is-pulsing
+      wickBar.pulseSlot(3, '暴击 +10%');
+      expect(clearedIds).toContain(firstTimerId);
+      expect(slots[3]!.classList.contains('is-pulsing')).toBe(true);
+      expect(slots[3]!.findAllByClass('iw-wick-pulse-float').map((e) => e.textContent)).toEqual([
+        '暴击 +10%',
+      ]);
+
+      // 新定时器到期后才清理 is-pulsing 与飘字
+      const secondTimerId = [...scheduled.keys()][0]!;
+      scheduled.get(secondTimerId)!();
+      expect(slots[3]!.classList.contains('is-pulsing')).toBe(false);
+      expect(slots[3]!.findAllByClass('iw-wick-pulse-float')).toHaveLength(0);
+    } finally {
+      wickBar.destroy();
+    }
+
+    // 4. ScoringSandbox 计分流水表：切换含「蒸汽爆 · 并蒂」融合预设后，逐行检查第 3 列「标签」与第 4 列「筹/倍变动」绝不重复
+    const sbRoot = new PulseEl(pDoc, 'div');
+    const sandbox = new ScoringSandbox();
+    sandbox.mount(sbRoot as unknown as HTMLElement);
+    try {
+      const presetBtns = sbRoot.findAllByClass('iw-btn-ghost');
+      const steamPresetBtn = presetBtns.find((b) => b.textContent.includes('蒸汽爆'));
+      expect(steamPresetBtn).toBeDefined();
+      steamPresetBtn!.click();
+
+      const tbody = sbRoot.findByTag('tbody')!;
+      expect(tbody.children.length).toBeGreaterThan(3);
+      for (const tr of tbody.children) {
+        const labelCol = tr.children[2]!.textContent;
+        const deltaCol = tr.children[3]!.textContent;
+        expect(labelCol).not.toBe('');
+        expect(deltaCol).not.toBe('');
+        expect(deltaCol).not.toBe(labelCol);
+      }
+      const fusionRow = tbody.children.find((tr) => tr.children[1]!.textContent === '元素融合');
+      expect(fusionRow).toBeDefined();
+      expect(fusionRow!.children[2]!.textContent).toBe('融合·蒸汽爆');
+      expect(fusionRow!.children[3]!.textContent).toBe('融合触发');
+    } finally {
+      sandbox.destroy();
+    }
   });
 });

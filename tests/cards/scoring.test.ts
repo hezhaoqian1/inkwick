@@ -1798,4 +1798,45 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     expect(resEmberPairWithFaceless.fusionType).toBeNull();
     expect(resEmberPairWithFaceless.spellModifiers.lifestealBonus).toBeCloseTo(0.04, 4);
   });
+
+  it('烙印（retriggerCard）为每张朱砂成牌发出灯芯触发步，且达到 MAX_CARD_RETRIGGERS 饱和上限后不再发出冗余空步', () => {
+    const cinnabarPair = evaluateHand([
+      makeCard('c_cin', 'ember', 7, 'cinnabar'),
+      makeCard('c_plain', 'ember', 7, 'none'),
+    ]);
+    const res = scoreHand(cinnabarPair, {
+      wicks: [{ id: 'wick_scorch_seal', sect: 'ember', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('scorch-seal-step'),
+    });
+    const scorchSteps = res.steps.filter((s) => s.sourceId === 'wick_scorch_seal');
+    expect(scorchSteps).toHaveLength(1);
+    expect(scorchSteps[0]!.sourceType).toBe('wick');
+    expect(scorchSteps[0]!.label).toBe('烙印');
+    // 烙印步夹在朱砂牌首次计分与重触发计分之间
+    const cinCardStepIndices = res.steps
+      .map((s, idx) => (s.sourceType === 'card' && s.sourceId === 'c_cin' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const scorchIdx = res.steps.findIndex((s) => s.sourceId === 'wick_scorch_seal');
+    expect(cinCardStepIndices).toHaveLength(2);
+    expect(scorchIdx).toBeGreaterThan(cinCardStepIndices[0]!);
+    expect(scorchIdx).toBeLessThan(cinCardStepIndices[1]!);
+    assertStepsReplayConsistent(res);
+
+    // 3 张重触发上限饱和验证：MAX_CARD_RETRIGGERS = 8，第 1 张(0→5) 与第 2 张(5→8) 生效，第 3 张饱和后不发出空步
+    const singleCard = evaluateHand([makeCard('s_1', 'thunder', 6, 'none')]);
+    const saturated = scoreHand(singleCard, {
+      wicks: [
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+        { id: 'wick_retrigger_wild', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: TEST_WICK_CATALOG,
+      heldCards: [],
+      rng: new SeededRng('retrigger-cap-steps'),
+    });
+    expect(saturated.steps.filter((s) => s.sourceId === 'wick_retrigger_wild')).toHaveLength(2);
+    assertStepsReplayConsistent(saturated);
+  });
 });
