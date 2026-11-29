@@ -25,7 +25,7 @@ import {
   type WeaponTier,
   type WickState,
 } from '../sim/contracts';
-import { CombatSim, WEAPON_DEFS } from '../sim/combat';
+import { CombatSim, WEAPON_DEFS, type Night1LanternState } from '../sim/combat';
 import {
   FixedStepClock,
   parseReplay,
@@ -119,6 +119,8 @@ export interface InkwickDebugSnapshot {
   readonly onboardingStage: OnboardingStageId | null;
   readonly onboardingVisible: boolean;
   readonly onboardingHandHidden: boolean;
+  readonly night1Lantern: Night1LanternState | null;
+  readonly night1LanternsLit: number;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -3701,6 +3703,8 @@ export class ArenaScene extends Phaser.Scene {
         onboardingStage: onboardingView.stage,
         onboardingVisible: onboardingView.visible,
         onboardingHandHidden: this.onboardingHandHidden,
+        night1Lantern: snap.night1Lantern,
+        night1LanternsLit: snap.night1LanternsLit,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),

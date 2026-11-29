@@ -30,6 +30,7 @@ import type {
   EnemyEntity,
   HazardEntity,
   InkDropEntity,
+  Night1LanternState,
   OrbitalEntity,
   PlayerState,
   ProjectileEntity,
@@ -456,6 +457,11 @@ export class ArenaRenderer {
   private lastKillStr = '';
   private lastLegendStr = '';
 
+  // Night 1 dedicated Guiding Lantern world label & one-shot burst tracker
+  private readonly night1LanternLabel: Phaser.GameObjects.Text;
+  private lastNight1LanternLabelStr = '';
+  private readonly seenGuidingLanternBurstIds = new Set<number>();
+
   constructor(scene: Phaser.Scene, arena: ArenaConfig) {
     this.scene = scene;
     this.arena = arena;
@@ -567,6 +573,21 @@ export class ArenaRenderer {
       })
       .setOrigin(0.5)
       .setDepth(21)
+      .setVisible(false);
+
+    // Night 1 Guiding Lantern world label (hidden on Nights 2+ and when no lantern is active)
+    this.night1LanternLabel = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: PALETTE_HEX.lanternWarm,
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 3.5,
+        align: 'center',
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(16)
       .setVisible(false);
 
     // Pre-allocate VFX pools
@@ -1168,6 +1189,9 @@ export class ArenaRenderer {
     this.fxGraphics.clear();
     this.hpBarGraphics.clear();
     this.diegeticGraphics.clear();
+    this.night1LanternLabel.setVisible(false);
+    this.lastNight1LanternLabelStr = '';
+    this.seenGuidingLanternBurstIds.clear();
 
     this.camAnchorX = playerX;
     this.camAnchorY = playerY;
@@ -1523,7 +1547,13 @@ export class ArenaRenderer {
     this.renderTime += dt;
 
     this.syncPlayer(snapshot.player, dt);
-    this.drawGroundLayers(snapshot.hazards, snapshot.enemies, snapshot.boss);
+    this.drawGroundLayers(
+      snapshot.hazards,
+      snapshot.enemies,
+      snapshot.boss,
+      snapshot.phase === 'combat' ? snapshot.night1Lantern : null,
+      snapshot.player,
+    );
     this.syncEnemies(snapshot.enemies, snapshot.player, snapshot.boss, dt);
     this.syncDrops(snapshot.drops);
     this.syncOrbitals(snapshot.orbitals);
@@ -1575,6 +1605,7 @@ export class ArenaRenderer {
     this.bossInkSeaGraphics.destroy();
     this.bossHudContainer.destroy(true);
     this.castCalloutText.destroy();
+    this.night1LanternLabel.destroy();
     this.viewportVignette.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
@@ -2497,9 +2528,18 @@ export class ArenaRenderer {
     hazards: readonly HazardEntity[],
     enemies: readonly EnemyEntity[],
     boss: BossStateSnapshot | null,
+    night1Lantern: Night1LanternState | null = null,
+    player?: Readonly<PlayerState>,
   ): void {
     const g = this.hazardGraphics;
     g.clear();
+
+    // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
+    if (night1Lantern) {
+      this.drawNight1GuidingLantern(g, night1Lantern, player);
+    } else if (this.night1LanternLabel.visible) {
+      this.night1LanternLabel.setVisible(false);
+    }
 
     // 0. Night 20 Encroaching Ink Sea boundary (strictly on hazardGraphics depth 5.5 < player depth 12)
     if (
@@ -4479,6 +4519,113 @@ export class ArenaRenderer {
     }
   }
 
+  private drawNight1GuidingLantern(
+    g: Phaser.GameObjects.Graphics,
+    lantern: Night1LanternState,
+    player?: Readonly<PlayerState>,
+  ): void {
+    const { x, y, radius, timeRemaining, maxDuration, chargeSec, chargeRequired, playerInside } =
+      lantern;
+    const pulse = 0.5 + 0.5 * Math.sin(this.renderTime * 4.5);
+    const timeFrac = maxDuration > 0 ? clamp(timeRemaining / maxDuration, 0, 1) : 0;
+    const chargeFrac = chargeRequired > 0 ? clamp(chargeSec / chargeRequired, 0, 1) : 0;
+    const fadeIn = clamp((maxDuration - timeRemaining) / 0.35, 0, 1);
+    const fadeOut = clamp(timeRemaining / 0.9, 0, 1);
+    const visAlpha = Math.min(fadeIn, fadeOut);
+
+    // 1. Soft warm candle-gold inner fill (brighter while charging inside)
+    g.fillStyle(PALETTE.lanternWarm, (playerInside ? 0.22 : 0.11 + pulse * 0.04) * visAlpha);
+    g.fillCircle(x, y, radius);
+    g.fillStyle(PALETTE.lanternWarm, (0.16 + pulse * 0.08) * visAlpha);
+    g.fillCircle(x, y, 28 + pulse * 5);
+
+    // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)
+    g.lineStyle(3.0, PALETTE.inkBlack, 0.55 * visAlpha);
+    g.strokeCircle(x, y, radius + 2);
+    g.lineStyle(playerInside ? 3.2 : 2.2, PALETTE.lanternWarm, (playerInside ? 0.96 : 0.8) * visAlpha);
+    g.strokeCircle(x, y, radius);
+
+    // 3. Eight subtle rotating calligraphy tick marks around the perimeter
+    const rot = this.renderTime * 0.55;
+    g.lineStyle(1.8, PALETTE.inkBlack, 0.5 * visAlpha);
+    for (let k = 0; k < 8; k++) {
+      const a = rot + (k / 8) * Math.PI * 2;
+      g.lineBetween(
+        x + Math.cos(a) * (radius - 7),
+        y + Math.sin(a) * (radius - 7),
+        x + Math.cos(a) * (radius + 5),
+        y + Math.sin(a) * (radius + 5),
+      );
+    }
+
+    // 4. Outer remaining-time arc (subtle warm ink)
+    if (timeFrac > 0.01) {
+      g.lineStyle(2.0, 0x8c6324, 0.6 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * timeFrac, false);
+      g.strokePath();
+    }
+
+    // 5. Bold golden charge-fill arc when charging inside
+    if (chargeFrac > 0.01) {
+      g.lineStyle(5.0, PALETTE.lanternWarm, 0.96 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * chargeFrac, false);
+      g.strokePath();
+    }
+
+    // 6. Floating paper-lantern centerpiece silhouette (gently bobbing)
+    const bobY = y - 6 + Math.sin(this.renderTime * 3.8) * 3;
+    // Top & bottom ink caps
+    g.fillStyle(PALETTE.inkBlack, 0.92 * visAlpha);
+    g.fillRoundedRect(x - 8, bobY - 15, 16, 4, 2);
+    g.fillRoundedRect(x - 7, bobY + 11, 14, 4, 2);
+    // Warm paper lantern body
+    g.fillStyle(0xfdf3d8, 0.95 * visAlpha);
+    g.fillEllipse(x, bobY, 24, 24);
+    g.lineStyle(2.0, PALETTE.inkBlack, 0.86 * visAlpha);
+    g.strokeEllipse(x, bobY, 24, 24);
+    // Glowing candle wick inside
+    g.fillStyle(PALETTE.lanternWarm, (0.85 + pulse * 0.15) * visAlpha);
+    g.fillCircle(x, bobY, 6 + pulse * 1.5);
+    // Short tassel
+    g.lineStyle(1.8, 0xc7892b, 0.85 * visAlpha);
+    g.lineBetween(x, bobY + 15, x, bobY + 23);
+
+    // 7. Gentle directional pointer around player when lantern is far (> 210px)
+    if (player) {
+      const dx = x - player.x;
+      const dy = y - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 210) {
+        const ang = Math.atan2(dy, dx);
+        const px = player.x + Math.cos(ang) * 56;
+        const py = player.y + Math.sin(ang) * 56;
+        const tipX = player.x + Math.cos(ang) * 68;
+        const tipY = player.y + Math.sin(ang) * 68;
+        const perpX = -Math.sin(ang) * 7;
+        const perpY = Math.cos(ang) * 7;
+        g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
+        g.fillTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+        g.lineStyle(1.6, PALETTE.inkBlack, 0.82 * visAlpha);
+        g.strokeTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+      }
+    }
+
+    // 8. Crisp world-space Chinese prompt above ring
+    const nextLabel = playerInside
+      ? `初夜引灯 · 充能 ${Math.round(chargeFrac * 100)}%`
+      : `初夜引灯 · 入阵或出成牌 (${Math.ceil(timeRemaining)}s)`;
+    if (nextLabel !== this.lastNight1LanternLabelStr) {
+      this.night1LanternLabel.setText(nextLabel);
+      this.lastNight1LanternLabelStr = nextLabel;
+    }
+    this.night1LanternLabel
+      .setPosition(x, y - radius - 10)
+      .setAlpha(visAlpha)
+      .setVisible(true);
+  }
+
   private drawShockwave(
     g: Phaser.GameObjects.Graphics,
     sw: ShockwaveEffect,
@@ -4578,6 +4725,46 @@ export class ArenaRenderer {
           const r0 = curR * 0.7;
           const r1 = curR * 1.05;
           g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+          g.lineBetween(
+            sw.x + Math.cos(a) * r0,
+            sw.y + Math.sin(a) * r0,
+            sw.x + Math.cos(a) * r1,
+            sw.y + Math.sin(a) * r1,
+          );
+        }
+        break;
+      }
+
+      case 'guiding_lantern_burst': {
+        // Night 1 Guiding Lantern ignition shockwave: warm golden-amber calligraphic clear wave (zero red danger rim)
+        if (!this.seenGuidingLanternBurstIds.has(sw.id)) {
+          this.seenGuidingLanternBurstIds.add(sw.id);
+          if (this.seenGuidingLanternBurstIds.size > 16) {
+            this.seenGuidingLanternBurstIds.clear();
+            this.seenGuidingLanternBurstIds.add(sw.id);
+          }
+          this.addTrauma(0.24);
+          this.spawnInkBurst(sw.x, sw.y, 12, PALETTE.lanternWarm, 220, 0.72);
+          this.spawnFloatingText(
+            sw.x,
+            sw.y - 36,
+            '引灯点亮 · 清场 +6墨',
+            PALETTE_HEX.lanternWarm,
+            true,
+            1.16,
+          );
+        }
+        g.fillStyle(PALETTE.lanternWarm, fade * 0.2);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(5.2 * fade + 1.4, PALETTE.lanternWarm, fade * 0.96);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.8);
+        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + t * 0.5;
+          const r0 = curR * 0.72;
+          const r1 = curR * 1.04;
+          g.lineStyle(2.0 * fade + 0.5, PALETTE.lanternWarm, fade * 0.85);
           g.lineBetween(
             sw.x + Math.cos(a) * r0,
             sw.y + Math.sin(a) * r0,

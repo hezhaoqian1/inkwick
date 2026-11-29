@@ -228,6 +228,7 @@ export class SynthAudio {
     let sawBlast = false;
     let sawInkSealPulse = false;
     let sawInkTide = false;
+    let sawGuidingLantern = false;
 
     for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
@@ -241,6 +242,8 @@ export class SynthAudio {
         sawInkSealPulse = true;
       } else if (sw.kind === 'ink_tide_surge') {
         sawInkTide = true;
+      } else if (sw.kind === 'guiding_lantern_burst') {
+        sawGuidingLantern = true;
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'lantern_cinder_burst' ||
@@ -260,6 +263,7 @@ export class SynthAudio {
     if (sawGong) this.playWatchmanGong();
     if (sawInkSealPulse) this.playInkSealPulse();
     if (sawInkTide) this.playInkTideSurge();
+    if (sawGuidingLantern) this.playLanternIgnite();
     if (sawBlast) this.playHeavyBlast();
   }
 
@@ -1207,6 +1211,33 @@ export class SynthAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.26);
+  }
+
+  /** Warm pentatonic temple-bell chime when a Night 1 Guiding Lantern ignites. */
+  playLanternIgnite(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (!this.reserveVoice(now, 0.42, true)) return;
+
+    // Ascending pentatonic harmonic chime (D5 -> A5 -> D6)
+    const freqs = [587.33, 880.0, 1174.66];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.045;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.16 - i * 0.03, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    }
   }
 
   /** Heavy abyssal tide crash for Night 20 Ink Sea Lord `ink_tide_surge` eruptions. */

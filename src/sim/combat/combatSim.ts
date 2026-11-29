@@ -372,6 +372,29 @@ const INK_SUMMON_ROSTER: readonly EnemyId[] = [
   'night_watchman',
 ] as const;
 
+export const NIGHT1_LANTERN_SPAWN_TIMES_SEC: readonly number[] = [11.0, 27.0] as const;
+export const NIGHT1_LANTERN_DURATION_SEC = 12.0;
+export const NIGHT1_LANTERN_RADIUS_PX = 104;
+export const NIGHT1_LANTERN_CAST_RANGE_PX = 185;
+export const NIGHT1_LANTERN_CHARGE_SEC = 1.1;
+export const NIGHT1_LANTERN_CHARGE_DECAY_RATE = 0.45;
+export const NIGHT1_LANTERN_BURST_RADIUS_PX = 240;
+export const NIGHT1_LANTERN_BURST_DAMAGE = 52;
+export const NIGHT1_LANTERN_BURST_KNOCKBACK = 240;
+export const NIGHT1_LANTERN_BONUS_INK_DROPS = 6;
+
+interface MutableNight1Lantern {
+  index: number;
+  x: number;
+  y: number;
+  radius: number;
+  timeRemaining: number;
+  maxDuration: number;
+  chargeSec: number;
+  chargeRequired: number;
+  playerInside: boolean;
+}
+
 interface MutableBossLanternPillar {
   x: number;
   y: number;
@@ -639,6 +662,9 @@ export class CombatSim {
   private readonly inkSeaZonePool: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZoneTimers: number[] = [];
+  private night1Lantern: MutableNight1Lantern | null = null;
+  private night1LanternSpawnMask = 0;
+  private night1LanternsLit = 0;
   private readonly inkSeaZoneTotals: number[] = [];
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
@@ -1210,6 +1236,10 @@ export class CombatSim {
       return;
     }
 
+    if (this.night === 1) {
+      this.updateNight1Lantern(dt);
+    }
+
     this.tickDownTimedList(this.slashes, dt);
     this.tickDownTimedList(this.shockwaves, dt);
     this.tickDownTimedList(this.spellEffects, dt);
@@ -1274,6 +1304,7 @@ export class CombatSim {
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
     this.resetInkSeaBossState();
+    this.resetNight1LanternState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1363,6 +1394,7 @@ export class CombatSim {
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
     this.resetInkSeaBossState();
+    this.resetNight1LanternState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1883,6 +1915,21 @@ export class CombatSim {
       cards: this.getCardState(),
       wicks: this.wicks,
       boss: this.buildActiveBossSnapshot(),
+      night1Lantern: this.night1Lantern
+        ? {
+            index: this.night1Lantern.index,
+            x: this.night1Lantern.x,
+            y: this.night1Lantern.y,
+            radius: this.night1Lantern.radius,
+            timeRemaining: this.night1Lantern.timeRemaining,
+            maxDuration: this.night1Lantern.maxDuration,
+            chargeSec: this.night1Lantern.chargeSec,
+            chargeRequired: this.night1Lantern.chargeRequired,
+            playerInside: this.night1Lantern.playerInside,
+            litCount: this.night1LanternsLit,
+          }
+        : null,
+      night1LanternsLit: this.night1LanternsLit,
     };
   }
 
@@ -1945,6 +1992,25 @@ export class CombatSim {
     if (this.bossSpawnedThisNight || this.bossKillClearTimer > 0) {
       h = fnvMixInt32(h, this.bossSpawnedThisNight ? 1 : 0);
       h = fnvMixInt32(h, Math.round(this.bossKillClearTimer * 100));
+    }
+    if (
+      this.night1Lantern !== null ||
+      this.night1LanternSpawnMask !== 0 ||
+      this.night1LanternsLit !== 0
+    ) {
+      h = fnvMixInt32(h, this.night1LanternSpawnMask);
+      h = fnvMixInt32(h, this.night1LanternsLit);
+      if (this.night1Lantern !== null) {
+        const nl = this.night1Lantern;
+        h = fnvMixInt32(h, nl.index);
+        h = fnvMixInt32(h, Math.round(nl.x * 100));
+        h = fnvMixInt32(h, Math.round(nl.y * 100));
+        h = fnvMixInt32(h, Math.round(nl.timeRemaining * 1000));
+        h = fnvMixInt32(h, Math.round(nl.chargeSec * 1000));
+        h = fnvMixInt32(h, nl.playerInside ? 1 : 0);
+      } else {
+        h = fnvMixInt32(h, 0);
+      }
     }
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
     h = fnvMixInt32(h, this.rng.getState());
@@ -2360,6 +2426,19 @@ export class CombatSim {
     }
 
     this.executeSpellLanding(breakdown);
+
+    // Night 1 dedicated mechanic (Path B): casting any real poker hand (pair+) near a Guiding Lantern instantly ignites it
+    if (
+      this.night === 1 &&
+      this.night1Lantern !== null &&
+      breakdown.handType !== 'high_card'
+    ) {
+      const dx = this.player.x - this.night1Lantern.x;
+      const dy = this.player.y - this.night1Lantern.y;
+      if (dx * dx + dy * dy <= NIGHT1_LANTERN_CAST_RANGE_PX * NIGHT1_LANTERN_CAST_RANGE_PX) {
+        this.igniteNight1Lantern();
+      }
+    }
   }
 
   private executeSpellLanding(breakdown: ScoreBreakdown): void {
@@ -5811,6 +5890,159 @@ export class CombatSim {
   }
 
   // --- Night 14 Multi-Phase Arena-Hazard Boss: Thousand Lantern Pavilion (千灯阁) ---
+
+  private resetNight1LanternState(): void {
+    this.night1Lantern = null;
+    this.night1LanternSpawnMask = 0;
+    this.night1LanternsLit = 0;
+  }
+
+  private updateNight1Lantern(dt: number): void {
+    const elapsedSec = this.nightElapsedTicks * FIXED_DT;
+
+    if (this.night1Lantern === null) {
+      for (let i = 0; i < NIGHT1_LANTERN_SPAWN_TIMES_SEC.length; i++) {
+        const bit = 1 << i;
+        if ((this.night1LanternSpawnMask & bit) !== 0) continue;
+        if (elapsedSec < NIGHT1_LANTERN_SPAWN_TIMES_SEC[i]) continue;
+
+        this.night1LanternSpawnMask |= bit;
+        const minX = this.arena.wallInset + 170;
+        const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 170);
+        const minY = this.arena.wallInset + 165;
+        const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 220);
+
+        const ang = this.rng.nextFloat(0, TWO_PI);
+        let lx = clamp(this.player.x + Math.cos(ang) * 225, minX, maxX);
+        let ly = clamp(this.player.y + Math.sin(ang) * 225, minY, maxY);
+
+        // If wall clamping left the lantern too close to the player, place toward courtyard center
+        if (Math.hypot(lx - this.player.x, ly - this.player.y) < 120) {
+          const cx = this.arena.width * 0.5;
+          const cy = this.arena.height * 0.5;
+          const toCx = cx - this.player.x;
+          const toCy = cy - this.player.y;
+          const toLen = Math.hypot(toCx, toCy);
+          if (toLen > 1) {
+            lx = clamp(this.player.x + (toCx / toLen) * 225, minX, maxX);
+            ly = clamp(this.player.y + (toCy / toLen) * 225, minY, maxY);
+          } else {
+            lx = clamp(cx + 225, minX, maxX);
+            ly = clamp(cy, minY, maxY);
+          }
+        }
+
+        this.night1Lantern = {
+          index: i + 1,
+          x: lx,
+          y: ly,
+          radius: NIGHT1_LANTERN_RADIUS_PX,
+          timeRemaining: NIGHT1_LANTERN_DURATION_SEC,
+          maxDuration: NIGHT1_LANTERN_DURATION_SEC,
+          chargeSec: 0,
+          chargeRequired: NIGHT1_LANTERN_CHARGE_SEC,
+          playerInside: false,
+        };
+        break;
+      }
+      return;
+    }
+
+    const lantern = this.night1Lantern;
+    lantern.timeRemaining = Math.max(0, lantern.timeRemaining - dt);
+    const dx = this.player.x - lantern.x;
+    const dy = this.player.y - lantern.y;
+    const inside = dx * dx + dy * dy <= lantern.radius * lantern.radius;
+    lantern.playerInside = inside;
+
+    if (inside) {
+      lantern.chargeSec = Math.min(lantern.chargeRequired, lantern.chargeSec + dt);
+      if (lantern.chargeSec >= lantern.chargeRequired) {
+        this.igniteNight1Lantern();
+        return;
+      }
+    } else if (lantern.chargeSec > 0) {
+      lantern.chargeSec = Math.max(
+        0,
+        lantern.chargeSec - dt * NIGHT1_LANTERN_CHARGE_DECAY_RATE,
+      );
+    }
+
+    if (lantern.timeRemaining <= 0) {
+      this.night1Lantern = null;
+    }
+  }
+
+  private igniteNight1Lantern(): void {
+    const lantern = this.night1Lantern;
+    if (!lantern) return;
+    const lx = lantern.x;
+    const ly = lantern.y;
+    this.night1Lantern = null;
+    this.night1LanternsLit += 1;
+
+    this.pushShockwave(
+      'guiding_lantern_burst',
+      lx,
+      ly,
+      NIGHT1_LANTERN_BURST_RADIUS_PX,
+      0.48,
+    );
+
+    const burstRadiusSq = NIGHT1_LANTERN_BURST_RADIUS_PX * NIGHT1_LANTERN_BURST_RADIUS_PX;
+    let damagedAny = false;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x - lx;
+      const dy = e.y - ly;
+      const maxD = NIGHT1_LANTERN_BURST_RADIUS_PX + e.radius;
+      if (dx * dx + dy * dy <= maxD * maxD || dx * dx + dy * dy <= burstRadiusSq) {
+        this.applyDamageToEnemy(e, NIGHT1_LANTERN_BURST_DAMAGE, {
+          crit: false,
+          isSpell: false,
+          directional: true,
+          fromX: lx,
+          fromY: ly,
+          knockback: NIGHT1_LANTERN_BURST_KNOCKBACK,
+        });
+        damagedAny = true;
+      }
+    }
+    if (damagedAny) {
+      this.processEnemyDeaths();
+    }
+
+    const minX = this.arena.wallInset + 22;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 22);
+    const minY = this.arena.wallInset + 22;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 22);
+    for (let i = 0; i < NIGHT1_LANTERN_BONUS_INK_DROPS; i++) {
+      const a = (i / NIGHT1_LANTERN_BONUS_INK_DROPS) * TWO_PI;
+      this.drops.push({
+        id: this.nextEntityId++,
+        x: clamp(lx + Math.cos(a) * 44, minX, maxX),
+        y: clamp(ly + Math.sin(a) * 44, minY, maxY),
+        vx: Math.cos(a) * 90,
+        vy: Math.sin(a) * 90,
+        value: 1,
+        magnetized: true,
+        age: 0,
+      });
+    }
+
+    // Grant 1 bonus card draw only when hand has open space (zero accidental burnout)
+    const effectiveLimit = this.getEffectiveHandLimit();
+    if (this.cardEngine.getHand().length < effectiveLimit) {
+      const drawnRes = this.cardEngine.drawCards(
+        1,
+        this.getCardEngineBaseHandLimit(),
+        this.rng,
+      );
+      this.deckCacheDirty = true;
+      this.emitCardDrawResults(drawnRes.drawn, drawnRes.burnedOut);
+    }
+  }
 
   private resetLanternBossState(): void {
     this.lanternPillarAngle = LANTERN_PILLAR_INITIAL_ANGLE;

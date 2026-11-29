@@ -242,8 +242,27 @@ export type ShockwaveKind =
   | 'gong_pulse'
   | 'ink_seal_pulse'
   | 'ink_tide_surge'
+  | 'guiding_lantern_burst'
   | 'boss_verdict_ring'
   | 'boss_phase_burst';
+
+export interface Night1LanternState {
+  /** 1-based beacon index (1 or 2) spawned during Night 1 */
+  readonly index: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  /** Seconds remaining before this lantern fades peacefully without penalty */
+  readonly timeRemaining: number;
+  readonly maxDuration: number;
+  /** Accumulated stand-inside charge in seconds [0, chargeRequired] */
+  readonly chargeSec: number;
+  readonly chargeRequired: number;
+  /** True while the player stands inside the glowing lantern ring */
+  readonly playerInside: boolean;
+  /** Cumulative number of lanterns ignited so far during Night 1 */
+  readonly litCount: number;
+}
 
 export interface ShockwaveEffect {
   id: number;
@@ -418,6 +437,10 @@ export interface CombatSnapshot {
   readonly wicks: readonly WickState[];
   /** Active Boss fight snapshot (null on non-Boss nights or when Boss is absent/defeated) */
   readonly boss: BossStateSnapshot | null;
+  /** Active Night 1 dedicated non-numeric Guiding Lantern beacon (null on Nights 2+ or between beacons) */
+  readonly night1Lantern: Night1LanternState | null;
+  /** Number of Night 1 Guiding Lanterns ignited this night (0 on Nights 2+) */
+  readonly night1LanternsLit: number;
 }
 
 export interface CombatSimOptions {
