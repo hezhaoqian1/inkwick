@@ -2201,7 +2201,9 @@ export class ArenaScene extends Phaser.Scene {
           res.ok
             ? res.mergedToTier
               ? `购买「${res.purchased.name}」并合成升阶至 T${res.mergedToTier}！`
-              : `已购入「${res.purchased.name}」`
+              : res.purchased.category === 'card_pack' && res.state.pendingCardPack
+                ? `已开启「${res.purchased.name}」，请选 ${res.state.pendingCardPack.remainingPicks} 张符牌`
+                : `已购入「${res.purchased.name}」`
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
@@ -2234,9 +2236,14 @@ export class ArenaScene extends Phaser.Scene {
         const res = pickCardFromPack(this.shopState, this.shopPlayer, choiceIndex);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        const pickedLabel = res.ok
+          ? `${ELEMENT_META[res.pickedCard.element]?.name ?? res.pickedCard.element} ${res.pickedCard.rank}`
+          : '';
         ui.setToast(
           res.ok
-            ? '已将新符牌收入牌组'
+            ? res.state.pendingCardPack
+              ? `已收入「${pickedLabel}」，还可再选 ${res.state.pendingCardPack.remainingPicks} 张`
+              : `已将「${pickedLabel}」收入牌组`
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);

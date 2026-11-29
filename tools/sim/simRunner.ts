@@ -112,6 +112,8 @@ export interface PolicySummary {
   wickPickCounts: Record<string, number>;
   /** Shop purchase counts per stat item ID across all runs (Night Market item pool coverage). */
   itemPickCounts: Record<string, number>;
+  /** Shop purchase counts per specialized card pack ID across all runs (6-pack pool coverage). */
+  cardPackPickCounts: Record<string, number>;
   /** Average Night Market deck-editing services (seal / incinerate / dye) used per run. */
   avgDeckServicesUsed: number;
   msPerRun: number;
@@ -201,6 +203,7 @@ export function runPolicySimulation(
   const weaponFireCounts = createEmptyWeaponCounts();
   const wickPickCounts: Record<string, number> = {};
   const itemPickCounts: Record<string, number> = {};
+  const cardPackPickCounts: Record<string, number> = {};
 
   let wins = 0;
   let sumSurvivalNight = 0;
@@ -383,6 +386,10 @@ export function runPolicySimulation(
               const iid = shopRes.itemsPurchasedIds[ii];
               itemPickCounts[iid] = (itemPickCounts[iid] ?? 0) + 1;
             }
+            for (let pi = 0; pi < shopRes.cardPacksPurchasedIds.length; pi++) {
+              const pid = shopRes.cardPacksPurchasedIds[pi];
+              cardPackPickCounts[pid] = (cardPackPickCounts[pid] ?? 0) + 1;
+            }
             deckServicesUsedInRun += shopRes.deckServicesUsed;
             shopPurchasesInRun +=
               shopRes.wicksAcquired +
@@ -507,6 +514,7 @@ export function runPolicySimulation(
     weaponFireCounts,
     wickPickCounts,
     itemPickCounts,
+    cardPackPickCounts,
     avgDeckServicesUsed: sumDeckServicesUsed / denom,
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
@@ -681,6 +689,9 @@ export function formatSummaryTable(
       const itemEntries = Object.entries(s.itemPickCounts).sort(
         (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
       );
+      const packEntries = Object.entries(s.cardPackPickCounts).sort(
+        (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
+      );
       const topItems =
         itemEntries.length > 0
           ? itemEntries
@@ -689,7 +700,7 @@ export function formatSummaryTable(
               .join(' ')
           : '(none)';
       lines.push(
-        `  ${s.policy.padEnd(10)} distinctWicks:${wickEntries.length} distinctItems:${itemEntries.length} deckSvc:${s.avgDeckServicesUsed.toFixed(2)}/run | topItems: ${topItems}`,
+        `  ${s.policy.padEnd(10)} distinctWicks:${wickEntries.length} distinctItems:${itemEntries.length} distinctPacks:${packEntries.length} deckSvc:${s.avgDeckServicesUsed.toFixed(2)}/run | topItems: ${topItems}`,
       );
     }
   }

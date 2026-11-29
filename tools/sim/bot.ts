@@ -1,7 +1,9 @@
 import {
+  CARD_PACKS_BY_ID,
   DUAL_SECT_SHOP_CONFIG,
   SHOP_ITEMS_BY_ID,
   WICKS_BY_ID,
+  type CardPackDefinition,
   type ShopItemDefinition,
 } from '../../src/data';
 import {
@@ -25,6 +27,8 @@ import {
 } from '../../src/sim/cards';
 import type { CombatSim, CombatSnapshot } from '../../src/sim/combat';
 import {
+  MAX_DECK_SIZE,
+  MAX_SAME_ELEMENT_RANK_COPIES,
   buyApplyWaxSeal,
   buyDyeCardElement,
   buyIncinerateCard,
@@ -37,6 +41,7 @@ import {
   rerollShop,
   skipCardPack,
   skipManualPack,
+  type CardPackShelfItem,
   type ShopConfig,
   type ShopPlayerSnapshot,
   type ShopShelfItem,
@@ -1046,6 +1051,8 @@ export interface ShopPassResult {
   readonly weaponsPurchasedIds: readonly WeaponId[];
   readonly itemsBought: number;
   readonly itemsPurchasedIds: readonly string[];
+  readonly cardPacksBought: number;
+  readonly cardPacksPurchasedIds: readonly string[];
   readonly manualsBought: number;
   readonly cardsAdded: number;
   readonly deckServicesUsed: number;
@@ -1066,6 +1073,14 @@ const ITEM_RARITY_SCORE: Readonly<Record<string, number>> = {
   legendary: 26,
 };
 const MAX_STAT_ITEM_SCORE = 86;
+
+const CARD_PACK_RARITY_SCORE: Readonly<Record<string, number>> = {
+  common: 0,
+  uncommon: 8,
+  rare: 22,
+  legendary: 30,
+};
+const MAX_CARD_PACK_SCORE = 84;
 
 const FREQUENT_MANUALS: ReadonlySet<HandType> = new Set<HandType>([
   'pair',
@@ -1247,12 +1262,116 @@ function getDominantNonMiscElement(
   return bestCount >= 2 ? best : null;
 }
 
+export function scorePackCardChoiceForBot(
+  card: Card,
+  player: ShopPlayerSnapshot,
+  dominantEl: ElementType | null,
+  policyName: BotPolicyName,
+): number {
+  let sameSignatureCount = 0;
+  let sameRankCount = 0;
+  for (let i = 0; i < player.deck.length; i++) {
+    const existing = player.deck[i];
+    if (existing.rank === card.rank) {
+      sameRankCount += 1;
+      if (existing.element === card.element) {
+        sameSignatureCount += 1;
+      }
+    }
+  }
+  if (sameSignatureCount >= MAX_SAME_ELEMENT_RANK_COPIES) {
+    return -1;
+  }
+
+  let score = card.rank;
+  if (card.seal !== 'none') {
+    score += card.seal === 'cinnabar' || card.seal === 'gold_wax' ? 11 : 9;
+  }
+  if (dominantEl !== null && card.element === dominantEl) {
+    score += policyName === 'impatient' ? 4 : 7;
+  }
+  if (policyName !== 'impatient' && sameRankCount >= 3) {
+    score += 2;
+  }
+  return score;
+}
+
+function scoreCardPackForBot(
+  item: CardPackShelfItem,
+  player: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  cardPackCatalogMap?: ReadonlyMap<string, CardPackDefinition>,
+): number {
+  const remainingDeckRoom = MAX_DECK_SIZE - player.deck.length;
+  if (remainingDeckRoom <= 0) {
+    return -1;
+  }
+
+  const def =
+    (item.packId
+      ? cardPackCatalogMap?.get(item.packId) ?? CARD_PACKS_BY_ID[item.packId]
+      : undefined) ??
+    cardPackCatalogMap?.get(item.id) ??
+    CARD_PACKS_BY_ID[item.id];
+  const rarity = item.rarity ?? def?.rarity ?? 'common';
+  const guaranteedSeal = item.guaranteedSeal ?? def?.guaranteedSeal ?? false;
+  const pickCount = item.pickCount ?? def?.pickCount ?? 1;
+  const packKind = item.packKind ?? def?.kind ?? 'standard';
+  const effectivePicks = Math.min(pickCount, remainingDeckRoom);
+
+  // Guard against deck bloat for unsealed 1-pick packs; sealed rare/legendary packs remain eligible up to MAX_DECK_SIZE
+  if (!guaranteedSeal && effectivePicks <= 1 && player.deck.length >= 46) {
+    return -1;
+  }
+
+  const isCardFocused =
+    policyName === 'patient' || policyName === 'kite' || policyName === 'cautious';
+  let score = 38 + (CARD_PACK_RARITY_SCORE[rarity] ?? 0);
+
+  if (guaranteedSeal) {
+    score += isCardFocused ? 10 : 6;
+  }
+  if (effectivePicks > 1) {
+    score += (effectivePicks - 1) * 8;
+  } else if (pickCount > 1 && remainingDeckRoom === 1) {
+    // 51/52 auto-close: still valuable for guaranteed seal, slightly discounted vs full 2-pick value
+    score -= 4;
+  }
+
+  const dominantEl = getDominantNonMiscElement(player, wickLookup);
+  if (def?.affinitySects && def.affinitySects.length > 0 && player.wicks.length > 0) {
+    const matchesSect = player.wicks.some((w) => {
+      const sec = resolveWickSecondarySect(w, wickLookup);
+      return (
+        def.affinitySects!.includes(w.sect) ||
+        (sec !== undefined && def.affinitySects!.includes(sec))
+      );
+    });
+    if (matchesSect && isCardFocused) {
+      score += 5;
+    }
+  } else if (packKind === 'element_focused' && dominantEl && isCardFocused) {
+    score += 5;
+  }
+
+  if (packKind !== 'standard' && policyName === 'impatient') {
+    score -= 6;
+  }
+  if (player.deck.length >= 44) {
+    score -= guaranteedSeal ? 4 : 8;
+  }
+
+  return Math.min(MAX_CARD_PACK_SCORE, Math.max(16, score));
+}
+
 function scoreShelfItemForBot(
   item: ShopShelfItem,
   player: ShopPlayerSnapshot,
   policyName: BotPolicyName,
   wickLookup: Readonly<Record<string, WickDefinition>>,
   itemCatalogMap?: ReadonlyMap<string, ShopItemDefinition>,
+  cardPackCatalogMap?: ReadonlyMap<string, CardPackDefinition>,
 ): number {
   if (item.sold || item.price > player.inkDrops) {
     return -1;
@@ -1334,8 +1453,13 @@ function scoreShelfItemForBot(
       );
     }
     case 'card_pack': {
-      if (player.deck.length >= 46) return -1;
-      return 38;
+      return scoreCardPackForBot(
+        item,
+        player,
+        policyName,
+        wickLookup,
+        cardPackCatalogMap,
+      );
     }
   }
 }
@@ -1343,7 +1467,7 @@ function scoreShelfItemForBot(
 /**
  * Deterministic greedy shopping pass between cleared nights using the real `ShopEngine`.
  * Draws from the full Night Market pool by default (`wickPoolMode: 'full'`), respects twin-wick caps,
- * scores stat items by build synergy, and exercises late-night deck services with surplus ink.
+ * scores stat items & specialized card packs by build synergy, and exercises late-night deck services with surplus ink.
  */
 export function runGreedyNightShop(
   night: number,
@@ -1358,6 +1482,9 @@ export function runGreedyNightShop(
   const itemCatalogMap = effectiveConfig.itemCatalog
     ? new Map(effectiveConfig.itemCatalog.map((d) => [d.id, d] as const))
     : undefined;
+  const cardPackCatalogMap = effectiveConfig.cardPackCatalog
+    ? new Map(effectiveConfig.cardPackCatalog.map((d) => [d.id, d] as const))
+    : undefined;
 
   let state = openNightShop(night, initialPlayer, [], rng, effectiveConfig);
   let player = initialPlayer;
@@ -1370,6 +1497,8 @@ export function runGreedyNightShop(
   const weaponsPurchasedIds: WeaponId[] = [];
   let itemsBought = 0;
   const itemsPurchasedIds: string[] = [];
+  let cardPacksBought = 0;
+  const cardPacksPurchasedIds: string[] = [];
   let manualsBought = 0;
   let cardsAdded = 0;
   let deckServicesUsed = 0;
@@ -1390,7 +1519,14 @@ export function runGreedyNightShop(
       for (let i = 0; i < state.slots.length; i++) {
         if (failedSlots.has(i)) continue;
         const slot = state.slots[i];
-        const score = scoreShelfItemForBot(slot, player, policyName, wickLookup, itemCatalogMap);
+        const score = scoreShelfItemForBot(
+          slot,
+          player,
+          policyName,
+          wickLookup,
+          itemCatalogMap,
+          cardPackCatalogMap,
+        );
         if (score <= bestScore) continue;
 
         // Enforce interest reserve only for lower-priority buys (items/packs/off-hand manuals)
@@ -1461,34 +1597,59 @@ export function runGreedyNightShop(
           break;
         }
         case 'card_pack': {
-          // Pick highest-value card (wax seal bonus + rank) or skip if weak
-          while (state.pendingCardPack !== null) {
+          cardPacksBought += 1;
+          cardPacksPurchasedIds.push(buyRes.purchased.packId ?? buyRes.purchased.id);
+          const dominantEl = getDominantNonMiscElement(player, wickLookup);
+          const isSpecializedOrSealed =
+            buyRes.purchased.guaranteedSeal === true ||
+            (buyRes.purchased.packKind !== undefined && buyRes.purchased.packKind !== 'standard');
+          const minKeepScore = isSpecializedOrSealed ? 5 : 7;
+          let packPickGuard = 0;
+
+          // Pick highest-value valid card(s) (wax seal + dominant element + rank), retrying around 6-copy caps
+          while (state.pendingCardPack !== null && packPickGuard < 12) {
+            packPickGuard += 1;
             const choices = state.pendingCardPack.choices;
-            let bestChoiceIdx = -1;
-            let bestCardScore = -1;
-            for (let c = 0; c < choices.length; c++) {
-              const card = choices[c];
-              const cardScore = card.rank + (card.seal !== 'none' ? 8 : 0);
-              if (cardScore > bestCardScore) {
-                bestCardScore = cardScore;
-                bestChoiceIdx = c;
+            const rejectedChoiceIndices = new Set<number>();
+            let picked = false;
+
+            while (rejectedChoiceIndices.size < choices.length) {
+              let bestChoiceIdx = -1;
+              let bestCardScore = -1;
+              for (let c = 0; c < choices.length; c++) {
+                if (rejectedChoiceIndices.has(c)) continue;
+                const cardScore = scorePackCardChoiceForBot(
+                  choices[c],
+                  player,
+                  dominantEl,
+                  policyName,
+                );
+                if (cardScore > bestCardScore) {
+                  bestCardScore = cardScore;
+                  bestChoiceIdx = c;
+                }
               }
-            }
-            if (bestChoiceIdx >= 0 && bestCardScore >= 7) {
+
+              if (bestChoiceIdx < 0 || bestCardScore < minKeepScore) {
+                break;
+              }
+
               const pickRes = pickCardFromPack(state, player, bestChoiceIdx);
               if (pickRes.ok) {
                 state = pickRes.state;
                 player = pickRes.player;
                 cardsAdded += 1;
-              } else {
-                const skipRes = skipCardPack(state, player);
-                state = skipRes.state;
-                player = skipRes.player;
+                picked = true;
+                break;
               }
-            } else {
+              rejectedChoiceIndices.add(bestChoiceIdx);
+            }
+
+            if (!picked) {
               const skipRes = skipCardPack(state, player);
               state = skipRes.state;
               player = skipRes.player;
+              break;
             }
           }
           break;
@@ -1631,6 +1792,8 @@ export function runGreedyNightShop(
     weaponsPurchasedIds,
     itemsBought,
     itemsPurchasedIds,
+    cardPacksBought,
+    cardPacksPurchasedIds,
     manualsBought,
     cardsAdded,
     deckServicesUsed,

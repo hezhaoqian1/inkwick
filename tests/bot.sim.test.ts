@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CARD_PACKS_BY_ID,
   HAND_BASE_STATS,
   M1_WICKS,
   SECTS,
@@ -15,6 +16,7 @@ import {
   BOT_POLICY_NAMES,
   createBotPolicy,
   runGreedyNightShop,
+  scorePackCardChoiceForBot,
 } from '../tools/sim/bot';
 import {
   formatSummaryTable,
@@ -702,5 +704,208 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
     );
     expect(mergeRes.weaponMerges).toBeGreaterThanOrEqual(1);
     expect(mergeRes.itemsPurchasedIds).not.toContain('celestial_script_casket');
+  });
+
+  it('scores specialized sealed/4-pick-2 card packs dynamically, completes both picks, and respects weapon-merge priority', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const treasury = CARD_PACKS_BY_ID.pack_imperial_treasury;
+    const waxPack = CARD_PACKS_BY_ID.pack_wax_sealed;
+    expect(treasury).toBeDefined();
+    expect(treasury.pickCount).toBe(2);
+    expect(waxPack).toBeDefined();
+
+    // 1) Patient player with full wicks & T4 weapons and 50 ink (leaves < 25 reserve after buying 38-ink treasury):
+    //    legendary 4-pick-2 pack MUST clear the interest-reserve threshold (>= 68), record packId, and pick 2 sealed cards.
+    const latePlayer = {
+      ...base,
+      inkDrops: 50,
+      wicks: [
+        makeWick('wick_snow_bridge'),
+        makeWick('wick_ice_crack'),
+        makeWick('wick_winter_ink'),
+        makeWick('wick_frozen_sleeve'),
+        makeWick('wick_eternal_rime'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+      ],
+    };
+
+    const packRes = runGreedyNightShop(
+      12,
+      latePlayer,
+      'patient',
+      new SeededRng('bot-treasury-4pick2'),
+      {
+        wickPoolMode: 'full',
+        cardPackCatalog: [treasury],
+        itemCatalog: [
+          {
+            ...SHOP_ITEMS_BY_ID.bamboo_cane,
+            price: 99,
+          },
+        ],
+      },
+    );
+    expect(packRes.cardPacksBought).toBe(1);
+    expect(packRes.cardPacksPurchasedIds).toEqual(['pack_imperial_treasury']);
+    expect(packRes.cardsAdded).toBe(2);
+    expect(packRes.player.deck.length).toBe(latePlayer.deck.length + 2);
+    const addedCards = packRes.player.deck.slice(latePlayer.deck.length);
+    expect(addedCards.every((c) => c.seal !== 'none')).toBe(true);
+
+    // 2) T2+ weapon merge (90+) MUST still out-prioritize legendary 4-pick-2 pack (<= 84) when ink only affords one
+    const contestPlayer = {
+      ...latePlayer,
+      inkDrops: 42,
+      weapons: [
+        { id: 'brush_edge' as const, tier: 1 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 2 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 3 as const, cooldownRemaining: 0 },
+      ],
+    };
+    const contestRes = runGreedyNightShop(
+      12,
+      contestPlayer,
+      'patient',
+      new SeededRng('bot-treasury-vs-merge'),
+      {
+        wickPoolMode: 'full',
+        cardPackCatalog: [treasury],
+        itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+        weaponCatalog: [
+          { id: 'brush_edge', name: '笔锋', basePrice: 10, shortEffect: '近战横扫' },
+        ],
+      },
+    );
+    expect(contestRes.weaponMerges).toBeGreaterThanOrEqual(1);
+    expect(contestRes.cardPacksBought).toBe(0);
+  });
+
+  it('handles 51/52 auto-close on 4-pick-2 packs and skips card packs cleanly at 52/52 without aborting shelf buys', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const treasury = CARD_PACKS_BY_ID.pack_imperial_treasury;
+
+    // Build deterministic 51-card deck (max 2 copies per signature so picks succeed)
+    const extraCards: Card[] = [];
+    const elems: ElementType[] = ['ember', 'frost', 'thunder', 'shadow'];
+    let idx = 0;
+    while (base.deck.length + extraCards.length < 51) {
+      const el = elems[idx % elems.length];
+      const rank = (idx % 10) + 1;
+      extraCards.push({ id: `pad_51_${idx}`, element: el, rank, seal: 'none' });
+      idx += 1;
+    }
+    const deck51 = [...base.deck, ...extraCards];
+    expect(deck51).toHaveLength(51);
+
+    const player51 = {
+      ...base,
+      inkDrops: 60,
+      deck: deck51,
+      wicks: [
+        makeWick('wick_remnant_ember'),
+        makeWick('wick_cinnabar_furnace'),
+        makeWick('wick_crimson_lotus'),
+        makeWick('wick_ash_kiln'),
+        makeWick('wick_scorch_seal'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+      ],
+    };
+
+    const res51 = runGreedyNightShop(
+      12,
+      player51,
+      'patient',
+      new SeededRng('bot-pack-51-autoclose'),
+      {
+        wickPoolMode: 'full',
+        cardPackCatalog: [treasury],
+        itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+      },
+    );
+    expect(res51.cardPacksBought).toBe(1);
+    expect(res51.cardsAdded).toBe(1);
+    expect(res51.player.deck).toHaveLength(52);
+
+    // At 52/52 full deck, bot MUST skip card_pack cleanly and still purchase other shelf goods
+    const player52 = {
+      ...base,
+      inkDrops: 120,
+      deck: [...deck51, { id: 'pad_52', element: 'ember' as const, rank: 10, seal: 'none' as const }],
+    };
+    expect(player52.deck).toHaveLength(52);
+    const res52 = runGreedyNightShop(
+      12,
+      player52,
+      'patient',
+      new SeededRng('bot-pack-52-skip'),
+      {
+        wickPoolMode: 'full',
+        cardPackCatalog: [treasury],
+      },
+    );
+    expect(res52.cardPacksBought).toBe(0);
+    expect(res52.cardsAdded).toBe(0);
+    expect(res52.wicksAcquired + res52.weaponsBought + res52.itemsBought + res52.manualsBought).toBeGreaterThanOrEqual(2);
+  });
+
+  it('tracks cardPackPickCounts deterministically in runPolicySimulation and formats distinctPacks in summary table', () => {
+    const cfg = {
+      runs: 2,
+      nights: 3,
+      seedPrefix: 'bot-pack-telemetry',
+      walkerId: 'lantern_bearer' as const,
+      shop: true,
+    };
+    const a = runPolicySimulation(createBotPolicy('patient'), cfg);
+    const b = runPolicySimulation(createBotPolicy('patient'), cfg);
+
+    expect(stripTiming(a)).toEqual(stripTiming(b));
+    expect(a.cardPackPickCounts).toBeDefined();
+    expect(sumValues(a.cardPackPickCounts)).toBeGreaterThanOrEqual(0);
+
+    const table = formatSummaryTable({ ...cfg, policies: ['patient'], json: false }, [a]);
+    expect(table).toContain('distinctPacks:');
+  });
+
+  it('weights dominant-element & wax-seal pack choices and avoids 6-copy signature caps', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const frostCard: Card = { id: 'p_f7', element: 'frost', rank: 7, seal: 'none' };
+    const offElementCard: Card = { id: 'p_e9', element: 'ember', rank: 9, seal: 'none' };
+    const sealedCard: Card = { id: 'p_t6', element: 'thunder', rank: 6, seal: 'cinnabar' };
+
+    const frostScore = scorePackCardChoiceForBot(frostCard, base, 'frost', 'patient');
+    const offScore = scorePackCardChoiceForBot(offElementCard, base, 'frost', 'patient');
+    const sealedScore = scorePackCardChoiceForBot(sealedCard, base, 'frost', 'patient');
+
+    expect(frostScore).toBeGreaterThan(offScore);
+    expect(sealedScore).toBeGreaterThan(offScore);
+
+    // Card already at MAX_SAME_ELEMENT_RANK_COPIES (6) MUST return -1 so bot falls back to next valid option
+    const cappedDeck: Card[] = [
+      ...base.deck.filter((c) => !(c.element === 'frost' && c.rank === 7)),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `cap_f7_${i}`,
+        element: 'frost' as const,
+        rank: 7,
+        seal: 'none' as const,
+      })),
+    ];
+    const cappedPlayer = { ...base, deck: cappedDeck };
+    expect(scorePackCardChoiceForBot(frostCard, cappedPlayer, 'frost', 'patient')).toBe(-1);
+    expect(scorePackCardChoiceForBot(offElementCard, cappedPlayer, 'frost', 'patient')).toBeGreaterThan(0);
   });
 });
