@@ -10,6 +10,7 @@ import {
   canLeaveShop,
   computeNightInterest,
   computeShopPriceMult,
+  countOwnedItem,
   createInitialShopPlayer,
   getAddCardPrice,
   getApplySealPrice,
@@ -17,6 +18,7 @@ import {
   getDuplicateCardPrice,
   getDyeCardPrice,
   getIncineratePrice,
+  getShopPhaseInfo,
   getTuneCardRankPrice,
   getWeaponSellRefund,
   MANUAL_PACK_BASE_PRICE,
@@ -41,9 +43,20 @@ import {
   tryAddOrMergeWeapon,
 } from '../../src/sim/shop';
 import type { Card } from '../../src/sim/contracts';
-import type { ShopPlayerSnapshot, ShopState, WeaponShelfItem, WickShelfItem } from '../../src/sim/shop';
+import type {
+  ShopPlayerSnapshot,
+  ShopState,
+  StatItemShelfItem,
+  WeaponShelfItem,
+  WickShelfItem,
+} from '../../src/sim/shop';
 import type { WeaponInstance, WickState } from '../../src/sim/contracts';
-import { DECK_SERVICE_PRICING, DUAL_SECT_SHOP_CONFIG, SHOP_SHELF_CONFIG } from '../../src/data/shop';
+import {
+  DECK_SERVICE_PRICING,
+  DUAL_SECT_SHOP_CONFIG,
+  SHOP_ITEMS_BY_ID,
+  SHOP_SHELF_CONFIG,
+} from '../../src/data/shop';
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
@@ -1467,5 +1480,310 @@ describe('shop — [BUG-5] externalPriceMult / incineratePriceMult / minDeckSize
     const legacyBlocked = buyIncinerateCard(legacyState, player15, player15.deck[0]!.id);
     expect(legacyBlocked.ok).toBe(false);
     if (!legacyBlocked.ok) expect(legacyBlocked.error).toBe('MIN_DECK_SIZE_REACHED');
+  });
+});
+
+describe('shop — 32 道具池阶段解锁 (minNight)、稀有度权重、限持 (maxOwned) 与门派亲和', () => {
+  it('第 1–4 夜严守 minNight 与绝品封锁（含高幸运），第 14+ 夜解锁绝品且正幸运抬升珍品/绝品出现率', () => {
+    expect(getShopPhaseInfo(1)).toEqual({
+      phase: 'early',
+      label: '初夜货架',
+      poolSummary: '凡/良品为主，第 5 夜初现珍品',
+    });
+    expect(getShopPhaseInfo(6).phase).toBe('early');
+    expect(getShopPhaseInfo(7)).toEqual({
+      phase: 'mid',
+      label: '中夜秘市',
+      poolSummary: '珍品高率，第 9 夜解锁绝品器物',
+    });
+    expect(getShopPhaseInfo(13).phase).toBe('mid');
+    expect(getShopPhaseInfo(14)).toEqual({
+      phase: 'late',
+      label: '终夜藏珍',
+      poolSummary: '珍品与绝品器物高概率现世',
+    });
+    expect(getShopPhaseInfo(20).phase).toBe('late');
+
+    // 第 1–4 夜：即便携带 +50 幸运，绝不刷出 minNight > night 的道具，也绝不刷出 legendary
+    const luckyEarlyPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      stats: {
+        ...createInitialShopPlayer('lantern_bearer', 500).stats,
+        luck: 50,
+      },
+    };
+    const earlyRng = new SeededRng('item-early-gating');
+    for (let night = 1; night <= 4; night++) {
+      for (let trial = 0; trial < 40; trial++) {
+        const shop = openNightShop(night, luckyEarlyPlayer, [], earlyRng);
+        const items = shop.slots.filter((s): s is StatItemShelfItem => s.category === 'item');
+        expect(items).toHaveLength(2);
+        for (const slot of items) {
+          const def = SHOP_ITEMS_BY_ID[slot.itemId]!;
+          expect(def).toBeDefined();
+          expect(def.minNight ?? 1).toBeLessThanOrEqual(night);
+          expect(slot.rarity).not.toBe('legendary');
+        }
+      }
+    }
+
+    // 第 14+ 夜：正常刷出绝品，且高幸运（+60）显著抬升珍品+绝品总比例
+    const baseLatePlayer = createInitialShopPlayer('lantern_bearer', 500);
+    const highLuckLatePlayer: ShopPlayerSnapshot = {
+      ...baseLatePlayer,
+      stats: { ...baseLatePlayer.stats, luck: 60 },
+    };
+    const rngBase = new SeededRng('item-late-luck-base');
+    const rngLucky = new SeededRng('item-late-luck-high');
+    let baseHighTier = 0;
+    let baseLegendaries = 0;
+    let luckyHighTier = 0;
+    let luckyLegendaries = 0;
+    const trials = 300;
+
+    for (let i = 0; i < trials; i++) {
+      const sBase = openNightShop(14, baseLatePlayer, [], rngBase);
+      for (const slot of sBase.slots) {
+        if (slot.category !== 'item') continue;
+        if (slot.rarity === 'rare' || slot.rarity === 'legendary') baseHighTier += 1;
+        if (slot.rarity === 'legendary') baseLegendaries += 1;
+      }
+
+      const sLucky = openNightShop(14, highLuckLatePlayer, [], rngLucky);
+      for (const slot of sLucky.slots) {
+        if (slot.category !== 'item') continue;
+        if (slot.rarity === 'rare' || slot.rarity === 'legendary') luckyHighTier += 1;
+        if (slot.rarity === 'legendary') luckyLegendaries += 1;
+      }
+    }
+
+    expect(baseLegendaries).toBeGreaterThan(0);
+    expect(luckyLegendaries).toBeGreaterThan(0);
+    expect(luckyHighTier).toBeGreaterThan(baseHighTier);
+  });
+
+  it('maxOwned 唯一与多件限持：达上限后退出刷新池、买槽拦截 ALREADY_SOLD 且零副作用，兼容零权小目录回退', () => {
+    expect(countOwnedItem({ ownedItemIds: undefined }, 'celestial_script_casket')).toBe(0);
+    expect(countOwnedItem({ ownedItemIds: ['bamboo_sandals', 'bamboo_sandals'] }, 'bamboo_sandals')).toBe(2);
+
+    const casketDef = SHOP_ITEMS_BY_ID['celestial_script_casket']!;
+    expect(casketDef.maxOwned).toBe(1);
+
+    const rng = new SeededRng('item-max-owned');
+    const ownerPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      ownedItemIds: ['celestial_script_casket'],
+    };
+
+    // 持有唯一器物后，后续终夜刷新池不再出现该道具
+    for (let i = 0; i < 150; i++) {
+      const shop = openNightShop(15, ownerPlayer, [], rng);
+      for (const slot of shop.slots) {
+        if (slot.category === 'item') {
+          expect(slot.itemId).not.toBe('celestial_script_casket');
+        }
+      }
+    }
+
+    // 即便该唯一器物已被锁定在货架上，buyShelfItem 也必须返回 ALREADY_SOLD 且不扣墨、不改属性/槽位
+    const baseShop = openNightShop(15, ownerPlayer, [], rng);
+    const lockedSlots = baseShop.slots.slice();
+    lockedSlots[4] = {
+      slotIndex: 4,
+      category: 'item',
+      id: casketDef.id,
+      itemId: casketDef.id,
+      rarity: casketDef.rarity,
+      synergyTag: casketDef.synergyTag,
+      maxOwned: casketDef.maxOwned,
+      name: casketDef.name,
+      basePrice: casketDef.price,
+      price: casketDef.price,
+      locked: true,
+      sold: false,
+      shortEffect: casketDef.shortEffect,
+    };
+    const lockedShop: ShopState = { ...baseShop, slots: lockedSlots };
+
+    const blockedUnique = buyShelfItem(lockedShop, ownerPlayer, 4, rng);
+    expect(blockedUnique.ok).toBe(false);
+    if (!blockedUnique.ok) {
+      expect(blockedUnique.error).toBe('ALREADY_SOLD');
+      expect(blockedUnique.reason).toContain('唯一器物');
+      expect(blockedUnique.reason).toContain(casketDef.name);
+      expect(blockedUnique.player.inkDrops).toBe(500);
+      expect(blockedUnique.player.stats).toEqual(ownerPlayer.stats);
+      expect(blockedUnique.player.ownedItemIds).toEqual(['celestial_script_casket']);
+      expect(blockedUnique.state.slots[4]!.sold).toBe(false);
+      expect(blockedUnique.state.slots[4]!.locked).toBe(true);
+    }
+
+    // 跨夜开店时，若已持有达到 maxOwned 的锁定道具必须自动剔除重抽，不残留死槽
+    const carriedShop = openNightShop(16, ownerPlayer, [lockedSlots[4]!], rng);
+    const carriedSlot4 = carriedShop.slots[4]!;
+    expect(carriedSlot4.category).toBe('item');
+    if (carriedSlot4.category === 'item') {
+      expect(carriedSlot4.itemId).not.toBe('celestial_script_casket');
+    }
+
+    // maxOwned: 2 道具（玄龟墨甲）：允许买满 2 件，第 3 件被拦截并提示（2/2）
+    const armorDef = SHOP_ITEMS_BY_ID['tortoise_ink_armor']!;
+    expect(armorDef.maxOwned).toBe(2);
+    const makeArmorSlot = (slotIndex: number): StatItemShelfItem => ({
+      slotIndex,
+      category: 'item',
+      id: armorDef.id,
+      itemId: armorDef.id,
+      rarity: armorDef.rarity,
+      synergyTag: armorDef.synergyTag,
+      maxOwned: armorDef.maxOwned,
+      name: armorDef.name,
+      basePrice: armorDef.price,
+      price: armorDef.price,
+      locked: false,
+      sold: false,
+      shortEffect: armorDef.shortEffect,
+    });
+    const freshPlayer = createInitialShopPlayer('lantern_bearer', 300);
+    const sMultiBase = openNightShop(6, freshPlayer, [], rng);
+    const sMulti1: ShopState = {
+      ...sMultiBase,
+      slots: sMultiBase.slots.map((s, idx) => (idx === 4 || idx === 5 ? makeArmorSlot(idx) : s)),
+    };
+    const b1 = buyShelfItem(sMulti1, freshPlayer, 4, rng);
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) return;
+    expect(countOwnedItem(b1.player, armorDef.id)).toBe(1);
+
+    const b2 = buyShelfItem(b1.state, b1.player, 5, rng);
+    expect(b2.ok).toBe(true);
+    if (!b2.ok) return;
+    expect(countOwnedItem(b2.player, armorDef.id)).toBe(2);
+
+    const sMulti3: ShopState = {
+      ...b2.state,
+      slots: b2.state.slots.map((s, idx) => (idx === 4 ? makeArmorSlot(4) : s)),
+    };
+    const b3 = buyShelfItem(sMulti3, b2.player, 4, rng);
+    expect(b3.ok).toBe(false);
+    if (!b3.ok) {
+      expect(b3.error).toBe('ALREADY_SOLD');
+      expect(b3.reason).toContain('（2/2）');
+      expect(b3.player.inkDrops).toBe(b2.player.inkDrops);
+      expect(b3.player.stats).toEqual(b2.player.stats);
+    }
+
+    // 小目录仅含 1 件第 1 夜凡品 + 1 件第 9 夜绝品：第 1 夜两个道具槽均严守 minNight，绝不越界偷跑绝品
+    const mixedTinyCatalog = [
+      SHOP_ITEMS_BY_ID['xuan_paper_vest']!,
+      SHOP_ITEMS_BY_ID['celestial_script_casket']!,
+    ];
+    const mixedShop = openNightShop(1, freshPlayer, [], rng, { itemCatalog: mixedTinyCatalog });
+    for (const slot of mixedShop.slots) {
+      if (slot.category === 'item') {
+        expect(slot.itemId).toBe('xuan_paper_vest');
+      }
+    }
+
+    // 零权重自定义小目录（仅 2 件绝品在第 1 夜）：均匀随机回退，绝不恒定卡死在索引 0
+    const tinyCatalog = [
+      SHOP_ITEMS_BY_ID['celestial_script_casket']!,
+      SHOP_ITEMS_BY_ID['crimson_alchemy_furnace']!,
+    ];
+    const seenFirstSlot = new Set<string>();
+    const tinyRng = new SeededRng('zero-weight-uniform-fallback');
+    for (let i = 0; i < 30; i++) {
+      const tinyShop = openNightShop(1, freshPlayer, [], tinyRng, { itemCatalog: tinyCatalog });
+      const slot4 = tinyShop.slots[4]!;
+      expect(slot4.category).toBe('item');
+      if (slot4.category === 'item') {
+        seenFirstSlot.add(slot4.itemId);
+      }
+    }
+    expect(seenFirstSlot.size).toBe(2);
+  });
+
+  it('门派构筑亲和：装备 3 枚霜门灯芯较 3 枚烬门灯芯显著提高霜亲和道具刷新频次', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const emberPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ],
+    };
+
+    const isPureFrostAffinity = (itemId: string): boolean => {
+      const sects = SHOP_ITEMS_BY_ID[itemId]?.affinitySects ?? [];
+      return sects.includes('frost') && !sects.includes('ember');
+    };
+    const isPureEmberAffinity = (itemId: string): boolean => {
+      const sects = SHOP_ITEMS_BY_ID[itemId]?.affinitySects ?? [];
+      return sects.includes('ember') && !sects.includes('frost');
+    };
+
+    const rngFrost = new SeededRng('item-affinity-frost');
+    const rngEmber = new SeededRng('item-affinity-ember');
+    let frostItemsForFrostBuild = 0;
+    let frostItemsForEmberBuild = 0;
+    let emberItemsForEmberBuild = 0;
+    let emberItemsForFrostBuild = 0;
+
+    for (let i = 0; i < 400; i++) {
+      const sFrost = openNightShop(10, frostPlayer, [], rngFrost);
+      for (const slot of sFrost.slots) {
+        if (slot.category !== 'item') continue;
+        if (isPureFrostAffinity(slot.itemId)) frostItemsForFrostBuild += 1;
+        if (isPureEmberAffinity(slot.itemId)) emberItemsForFrostBuild += 1;
+      }
+
+      const sEmber = openNightShop(10, emberPlayer, [], rngEmber);
+      for (const slot of sEmber.slots) {
+        if (slot.category !== 'item') continue;
+        if (isPureFrostAffinity(slot.itemId)) frostItemsForEmberBuild += 1;
+        if (isPureEmberAffinity(slot.itemId)) emberItemsForEmberBuild += 1;
+      }
+    }
+
+    expect(frostItemsForFrostBuild).toBeGreaterThan(frostItemsForEmberBuild + 30);
+    expect(emberItemsForEmberBuild).toBeGreaterThan(emberItemsForFrostBuild + 30);
+  });
+
+  it('确定性开店：相同种子与玩家快照产出完全一致的 8 槽货架，且道具槽透传 synergyTag 与 maxOwned', () => {
+    const player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 300),
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+
+    const s1 = openNightShop(12, player, [], new SeededRng('item-determinism-n12'));
+    const s2 = openNightShop(12, player, [], new SeededRng('item-determinism-n12'));
+    expect(s1).toEqual(s2);
+    expect(s1.slots).toHaveLength(8);
+
+    // 验证透传字段与目录严格对齐，并确认能观测到带 maxOwned 的槽位
+    const probeRng = new SeededRng('item-metadata-passthrough');
+    let sawMaxOwned = false;
+    for (let i = 0; i < 40; i++) {
+      const s = openNightShop(14, player, [], probeRng);
+      const itemSlots = s.slots.filter((slot): slot is StatItemShelfItem => slot.category === 'item');
+      expect(itemSlots).toHaveLength(2);
+      for (const slot of itemSlots) {
+        const def = SHOP_ITEMS_BY_ID[slot.itemId]!;
+        expect(slot.synergyTag).toBe(def.synergyTag);
+        expect(slot.maxOwned).toBe(def.maxOwned);
+        if (slot.maxOwned !== undefined) {
+          sawMaxOwned = true;
+        }
+      }
+    }
+    expect(sawMaxOwned).toBe(true);
   });
 });

@@ -3,7 +3,7 @@ import type { ElementType, FusionType, SectType, WalkerId } from '../sim/contrac
 import { HAND_BASE_STATS } from './hands';
 import { WAX_SEALS, WAX_SEAL_ORDER } from './seals';
 import { SECTS } from './sects';
-import { SHOP_ITEMS } from './shop';
+import { SHOP_ITEMS, SHOP_ITEMS_BY_ID } from './shop';
 import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
 import { WALKERS, WALKERS_BY_ID } from './walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS, WICKS_BY_ID } from './wicks';
@@ -46,7 +46,7 @@ const ELEMENT_SET = new Set<string>(ELEMENT_ORDER);
 /**
  * 纯函数数据完整性校验器：
  * 校验 40 灯芯唯一性、每主门派 8 个、M1 首批 10 个、6 个互异双元素「并蒂」灯芯（严禁杂家/同门并蒂）、
- * 6 行者完整覆盖 `contracts.WalkerId`、10 牌型、6 融合、4 蜡封、5 门派 2/3/5 档位与 16 属性道具。
+ * 6 行者完整覆盖 `contracts.WalkerId`、10 牌型、6 融合、4 蜡封、5 门派 2/3/5 档位与 32 属性道具。
  */
 export function validateCatalogIntegrity(): CatalogValidationReport {
   const errors: string[] = [];
@@ -207,16 +207,56 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     errors.push(`Expected 4 active wax seals, got ${Object.keys(WAX_SEALS).length}`);
   }
 
-  // 9. 16 夜市道具唯一性
+  // 9. 32 夜市道具完整性（唯一 ID/名称、4 档稀有度齐全、价格/解锁夜数/持有上限/词条合法）
   const itemIds = new Set<string>();
+  const itemNames = new Set<string>();
+  const itemRarities = new Set<string>();
   for (const item of SHOP_ITEMS) {
     if (itemIds.has(item.id)) {
       errors.push(`Duplicate shop item id: ${item.id}`);
     }
     itemIds.add(item.id);
+
+    if (itemNames.has(item.name)) {
+      errors.push(`Duplicate shop item name: ${item.name}`);
+    }
+    itemNames.add(item.name);
+
+    if (!SHOP_ITEMS_BY_ID[item.id]) {
+      errors.push(`SHOP_ITEMS_BY_ID missing item: ${item.id}`);
+    }
+
+    itemRarities.add(item.rarity);
+
+    if (!Number.isInteger(item.price) || item.price <= 0) {
+      errors.push(`Shop item "${item.id}" must have positive integer price, got ${item.price}`);
+    }
+
+    if (
+      item.minNight !== undefined &&
+      (!Number.isInteger(item.minNight) || item.minNight < 1 || item.minNight > 20)
+    ) {
+      errors.push(`Shop item "${item.id}" has invalid minNight: ${item.minNight}`);
+    }
+
+    if (
+      item.maxOwned !== undefined &&
+      (!Number.isInteger(item.maxOwned) || item.maxOwned < 1)
+    ) {
+      errors.push(`Shop item "${item.id}" has invalid maxOwned: ${item.maxOwned}`);
+    }
+
+    if (item.pros.length === 0) {
+      errors.push(`Shop item "${item.id}" must have at least one pro entry`);
+    }
   }
-  if (SHOP_ITEMS.length !== 16) {
-    errors.push(`Expected 16 shop items, got ${SHOP_ITEMS.length}`);
+  if (SHOP_ITEMS.length !== 32) {
+    errors.push(`Expected 32 shop items, got ${SHOP_ITEMS.length}`);
+  }
+  for (const rarity of ['common', 'uncommon', 'rare', 'legendary'] as const) {
+    if (!itemRarities.has(rarity)) {
+      errors.push(`Missing shop item rarity tier: ${rarity}`);
+    }
   }
 
   return {

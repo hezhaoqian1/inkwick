@@ -1,4 +1,5 @@
 import type { WickRarity } from '../sim/cards/types';
+import type { SectType } from '../sim/contracts';
 import type { StatModifierSet } from './walkers';
 
 export interface ShopShelfConfig {
@@ -90,13 +91,17 @@ export interface DualSectShopConfig {
 export interface ShopItemDefinition {
   readonly id: string;
   readonly name: string;
-  readonly rarity: Exclude<WickRarity, 'legendary'>;
+  readonly rarity: WickRarity;
   readonly price: number;
   readonly statModifiers: StatModifierSet;
   readonly pros: readonly string[];
   readonly cons: readonly string[];
   readonly shortEffect: string;
   readonly flavor: string;
+  readonly minNight?: number;
+  readonly maxOwned?: number;
+  readonly synergyTag?: string;
+  readonly affinitySects?: readonly SectType[];
 }
 
 /** 夜市货架固定配比（总计 8 格） */
@@ -175,6 +180,17 @@ export const WICK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
   late: { common: 26, uncommon: 34, rare: 28, legendary: 12 },
 };
 
+/** 道具货架稀有度刷新权重（按前期 1–6 夜 / 中期 7–13 夜 / 后期 14–20 夜推进；单件按池容校正，前期绝品权重为 0） */
+export const ITEM_RARITY_WEIGHTS_BY_PHASE: Readonly<{
+  early: Readonly<Record<WickRarity, number>>;
+  mid: Readonly<Record<WickRarity, number>>;
+  late: Readonly<Record<WickRarity, number>>;
+}> = {
+  early: { common: 68, uncommon: 28, rare: 4, legendary: 0 },
+  mid: { common: 36, uncommon: 34, rare: 22, legendary: 12 },
+  late: { common: 18, uncommon: 26, rare: 34, legendary: 28 },
+};
+
 /** 计算第 night 夜、本夜已刷新 rerollCount 次时的下次刷新价格 */
 export function getShopRerollPrice(night: number, rerollCount: number, priceMult = 1): number {
   const safeNight = Math.max(1, night);
@@ -196,12 +212,15 @@ export function calculateShopInterest(currentInk: number): number {
 }
 
 /**
- * 16 个原创水墨夜市属性道具：
+ * 32 个原创水墨夜市属性道具（10 凡品 / 10 良品 / 8 珍品 / 4 绝品）：
  * - 严格对齐 src/sim/contracts.ts `PlayerStats` 全部 13 项属性及单位
  *   （`damagePct` / `attackSpeed` / `range` / `drawSpeed` 为 1.0 起步倍率增量；`dodge` / `critChance` 为 0..1 比例）
- * - 大量设计清晰的正负取舍，服务 2 秒一眼看懂的构筑决策。
+ * - 清晰的正负取舍 + `minNight` 阶段解锁 + `maxOwned` 限持防堆叠 + `affinitySects` 构筑亲和，服务 2 秒一眼看懂的夜市决策。
  */
 export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
+  // =========================================================================
+  // 凡品 (common) — 10 件
+  // =========================================================================
   {
     id: 'xuan_paper_vest',
     name: '宣纸夹袄',
@@ -212,6 +231,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-4% 移速'],
     shortEffect: '厚实保命，步履略沉',
     flavor: '“千层生宣浆洗缝就，刀剪难穿，只是沾露后沉了些。”',
+    synergyTag: '厚甲保命',
+    affinitySects: ['ember', 'frost'],
   },
   {
     id: 'cinnabar_tea',
@@ -223,6 +244,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: [],
     shortEffect: '稳健续航与气血',
     flavor: '“茶摊老叟半夜现煎，喝罢手不抖，出牌也稳。”',
+    synergyTag: '稳健续航',
+    affinitySects: ['ember', 'misc'],
   },
   {
     id: 'bamboo_sandals',
@@ -234,6 +257,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-1 护甲'],
     shortEffect: '轻身走位，护甲略薄',
     flavor: '“湿青竹篾编得贴脚，踩墨水不滑。”',
+    synergyTag: '轻身走位',
+    affinitySects: ['thunder', 'shadow'],
   },
   {
     id: 'wolf_hair_tip',
@@ -245,6 +270,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: [],
     shortEffect: '锋利增伤并提暴击',
     flavor: '“只取冬狼脊毫三钱，落笔见骨。”',
+    synergyTag: '锋利增伤',
+    affinitySects: ['ember', 'shadow'],
   },
   {
     id: 'brass_abacus',
@@ -256,6 +283,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-5% 射程'],
     shortEffect: '快节奏输出，射程微缩',
     flavor: '“珠落如雨，算得越快，下手越紧。”',
+    synergyTag: '疾速连击',
+    affinitySects: ['ember', 'thunder'],
   },
   {
     id: 'watchman_lantern',
@@ -267,6 +296,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: [],
     shortEffect: '照亮远敌与散落墨滴',
     flavor: '“灯挑高三尺，巷尾的墨灵与铜钱一览无余。”',
+    synergyTag: '远程拾墨',
+    affinitySects: ['frost', 'thunder'],
   },
   {
     id: 'ink_magnet_stone',
@@ -278,6 +309,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: [],
     shortEffect: '大范围吸墨并增幸运',
     flavor: '“旧石砚池自生吸力，满地碎墨顺流归槽。”',
+    synergyTag: '奇遇经济',
+    affinitySects: ['misc'],
   },
   {
     id: 'swift_page_turner',
@@ -289,7 +322,42 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-6 最大生命'],
     shortEffect: '加速摸牌轮转',
     flavor: '“细铜指套滑过宣纸边，连翻三页不停顿。”',
+    synergyTag: '速摸轮转',
+    affinitySects: ['thunder', 'frost'],
   },
+  {
+    id: 'folding_fan_sleeve',
+    name: '折扇锦囊',
+    rarity: 'common',
+    price: 13,
+    statModifiers: { handLimit: 1, drawSpeed: -0.05 },
+    pros: ['+1 手牌上限'],
+    cons: ['-5% 摸牌速度'],
+    shortEffect: '多藏一符凑大牌，摸牌略缓',
+    flavor: '“竹骨素扇暗缝双层锦囊，多留一张关键符牌，展开时自有章法。”',
+    minNight: 1,
+    maxOwned: 1,
+    synergyTag: '大牌蓄手',
+    affinitySects: ['frost', 'thunder', 'misc'],
+  },
+  {
+    id: 'copper_dice_cup',
+    name: '黄铜骰盅',
+    rarity: 'common',
+    price: 14,
+    statModifiers: { luck: 10, critChance: 0.04, attackSpeed: -0.06 },
+    pros: ['+10 幸运', '+4% 暴击'],
+    cons: ['-6% 攻速'],
+    shortEffect: '舍兵刃速换奇运与暴击',
+    flavor: '“铜盅敲桌三响，赌的是长夜里那一分偏财运。”',
+    minNight: 1,
+    synergyTag: '奇遇经济',
+    affinitySects: ['shadow', 'misc'],
+  },
+
+  // =========================================================================
+  // 良品 (uncommon) — 10 件
+  // =========================================================================
   {
     id: 'jade_dice',
     name: '青玉暗骰',
@@ -300,6 +368,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-2 护甲'],
     shortEffect: '高幸运高暴击，身板变脆',
     flavor: '“青玉雕就六面暗点，赌局越险越爱出彩。”',
+    synergyTag: '高运暴击',
+    affinitySects: ['shadow', 'misc'],
   },
   {
     id: 'paper_crane_charm',
@@ -311,6 +381,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-12 最大生命'],
     shortEffect: '高机动高闪避，减血量',
     flavor: '“薄纸折成双翼悬于腰间，风一吹便能滑出包围。”',
+    synergyTag: '轻身闪避',
+    affinitySects: ['shadow', 'thunder'],
   },
   {
     id: 'heavy_inkstone',
@@ -322,6 +394,8 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-10% 移速'],
     shortEffect: '重甲重击，代价是慢步',
     flavor: '“三斤端溪黑石压住宣角，任狂风骤雨纹丝不动。”',
+    synergyTag: '重甲强击',
+    affinitySects: ['ember', 'frost'],
   },
   {
     id: 'double_sleeve',
@@ -333,6 +407,9 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-6% 攻速'],
     shortEffect: '扩充手牌更易凑大牌型',
     flavor: '“袍袖宽大可多藏一符，只是挥刃时略嫌牵扯。”',
+    maxOwned: 1,
+    synergyTag: '大牌蓄手',
+    affinitySects: ['frost', 'thunder', 'misc'],
   },
   {
     id: 'ember_incense',
@@ -344,7 +421,84 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-2 生命回复/秒'],
     shortEffect: '激进双攻增益，削弱回复',
     flavor: '“闻之神思如电、杀意暴涨，久嗅却伤肺腑。”',
+    synergyTag: '烈焰双攻',
+    affinitySects: ['ember'],
   },
+  {
+    id: 'frost_jade_bracelet',
+    name: '寒玉手钏',
+    rarity: 'uncommon',
+    price: 21,
+    statModifiers: { handLimit: 1, armor: 3, moveSpeedPct: -0.06 },
+    pros: ['+1 手牌上限', '+3 护甲'],
+    cons: ['-6% 移速'],
+    shortEffect: '蓄手护体兼得，步履微寒',
+    flavor: '“寒玉浸井水三年方成钏，握符愈稳，唯霜气沁腕令步履稍缓。”',
+    minNight: 2,
+    maxOwned: 1,
+    synergyTag: '同素蓄手',
+    affinitySects: ['frost'],
+  },
+  {
+    id: 'thunder_drum_mallet',
+    name: '惊雷鼓槌',
+    rarity: 'uncommon',
+    price: 22,
+    statModifiers: { drawSpeed: 0.18, range: 0.15, attackSpeed: -0.08 },
+    pros: ['+18% 摸牌速度', '+15% 射程'],
+    cons: ['-8% 攻速'],
+    shortEffect: '急鼓催牌引雷，兵刃出招略缓',
+    flavor: '“枣木雷击槌落鼓如骤雨，催得符牌连番翻涌，腾不出手再疾舞兵刃。”',
+    minNight: 3,
+    synergyTag: '连号速转',
+    affinitySects: ['thunder'],
+  },
+  {
+    id: 'shadow_needle_case',
+    name: '暗影针匣',
+    rarity: 'uncommon',
+    price: 23,
+    statModifiers: { critChance: 0.14, damagePct: 0.12, moveSpeedPct: -0.06 },
+    pros: ['+14% 暴击', '+12% 伤害'],
+    cons: ['-6% 移速'],
+    shortEffect: '藏锋暗匣提暴增伤，缓步瞄准',
+    flavor: '“乌木暗匣藏九枚细银针，须凝神稳步方能挑中要害。”',
+    minNight: 3,
+    synergyTag: '重牌暴击',
+    affinitySects: ['shadow'],
+  },
+  {
+    id: 'cinder_brazier_pot',
+    name: '炭火暖炉',
+    rarity: 'uncommon',
+    price: 20,
+    statModifiers: { maxHp: 30, hpRegen: 3, damagePct: 0.15, dodge: -0.06 },
+    pros: ['+30 最大生命', '+3 生命回复/秒', '+15% 伤害'],
+    cons: ['-6% 闪避'],
+    shortEffect: '烘血回气硬扛增伤，难轻身避锋',
+    flavor: '“手炉里红炭长燃不熄，护得心脉滚烫，提在掌心便不愿再躲闪。”',
+    minNight: 2,
+    synergyTag: '灼烧硬扛',
+    affinitySects: ['ember'],
+  },
+  {
+    id: 'silk_ink_pouch',
+    name: '云锦墨囊',
+    rarity: 'uncommon',
+    price: 19,
+    statModifiers: { pickupRangePct: 0.4, luck: 12, hpRegen: 3, attackSpeed: -0.06 },
+    pros: ['+40% 拾取范围', '+12 幸运', '+3 生命回复/秒'],
+    cons: ['-6% 攻速'],
+    shortEffect: '收墨增运兼回血，出手略缓',
+    flavor: '“云锦织袋能敛十步碎墨，囊中熏药温润养气，只是垂腰略碍挥刃。”',
+    minNight: 2,
+    synergyTag: '奇遇经济',
+    affinitySects: ['misc'],
+  },
+
+  // =========================================================================
+  // 珍品 (rare) — 8 件
+  // =========================================================================
   {
     id: 'moonlight_mirror',
     name: '素面铜镜',
@@ -355,6 +509,10 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-10% 移速'],
     shortEffect: '远程狙杀暴击核心件',
     flavor: '“古镜照月亦照破绽，持镜者须凝神缓步。”',
+    minNight: 5,
+    maxOwned: 2,
+    synergyTag: '远程狙暴',
+    affinitySects: ['shadow', 'thunder'],
   },
   {
     id: 'soul_lantern_oil',
@@ -366,6 +524,10 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-8% 伤害'],
     shortEffect: '铁壁长续航，输出略降',
     flavor: '“古刹秘存灯油，燃尽一夜犹有余温护体。”',
+    minNight: 5,
+    maxOwned: 2,
+    synergyTag: '铁壁续航',
+    affinitySects: ['ember', 'frost', 'misc'],
   },
   {
     id: 'ghost_scroll_case',
@@ -377,6 +539,149 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
     cons: ['-15 最大生命', '-4% 闪避'],
     shortEffect: '牌局引擎顶配，身板极脆',
     flavor: '“背负一筒百卷符纸，满手好牌随取随打，却再难轻身避锋。”',
+    minNight: 6,
+    maxOwned: 1,
+    synergyTag: '大牌引擎',
+    affinitySects: ['frost', 'thunder', 'misc'],
+  },
+  {
+    id: 'vermilion_seal_box',
+    name: '朱红印泥匣',
+    rarity: 'rare',
+    price: 31,
+    statModifiers: { damagePct: 0.28, critChance: 0.1, range: 0.12, moveSpeedPct: -0.08 },
+    pros: ['+28% 伤害', '+10% 暴击', '+12% 射程'],
+    cons: ['-8% 移速'],
+    shortEffect: '朱印落纸猛烈增伤，沉稳缓步',
+    flavor: '“百年朱砂捣成赤泥，钤印之处火烈锋锐，唯携匣沉重行步略缓。”',
+    minNight: 5,
+    maxOwned: 2,
+    synergyTag: '爆燃增伤',
+    affinitySects: ['ember', 'shadow'],
+  },
+  {
+    id: 'glazed_hourglass',
+    name: '琉璃漏刻',
+    rarity: 'rare',
+    price: 33,
+    statModifiers: { drawSpeed: 0.28, handLimit: 1, hpRegen: 2, attackSpeed: -0.12 },
+    pros: ['+28% 摸牌速度', '+1 手牌上限', '+2 生命回复/秒'],
+    cons: ['-12% 攻速'],
+    shortEffect: '极速翻牌扩手兼调息，舍兵刃攻速',
+    flavor: '“琉璃盏中墨沙逆流，令牌局节拍骤疾，专精法术而不恃兵刃。”',
+    minNight: 6,
+    maxOwned: 1,
+    synergyTag: '大牌引擎',
+    affinitySects: ['thunder', 'frost', 'misc'],
+  },
+  {
+    id: 'tortoise_ink_armor',
+    name: '玄龟墨甲',
+    rarity: 'rare',
+    price: 32,
+    statModifiers: { armor: 10, maxHp: 35, hpRegen: 4, moveSpeedPct: -0.12 },
+    pros: ['+10 护甲', '+35 最大生命', '+4 生命回复/秒'],
+    cons: ['-12% 移速'],
+    shortEffect: '重甲高血缓步镇场，屹立难撼',
+    flavor: '“以黑漆浸革叠作龟纹护心，刀箭俱折，唯有踏步如负青石。”',
+    minNight: 6,
+    maxOwned: 2,
+    synergyTag: '铁壁护体',
+    affinitySects: ['ember', 'frost'],
+  },
+  {
+    id: 'phantom_opera_mask',
+    name: '戏台幽面',
+    rarity: 'rare',
+    price: 30,
+    statModifiers: { dodge: 0.16, critChance: 0.12, moveSpeedPct: 0.12, maxHp: -10 },
+    pros: ['+16% 闪避', '+12% 暴击', '+12% 移速'],
+    cons: ['-10 最大生命'],
+    shortEffect: '幽影步法高闪高暴，脆身走钢丝',
+    flavor: '“旧戏班遗落的素漆花脸，戴之身如纸影难捉，却稍忌硬吃重击。”',
+    minNight: 5,
+    maxOwned: 2,
+    synergyTag: '闪避暴击',
+    affinitySects: ['shadow', 'thunder'],
+  },
+  {
+    id: 'golden_scale_steelyard',
+    name: '金星戥子',
+    rarity: 'rare',
+    price: 29,
+    statModifiers: { luck: 25, pickupRangePct: 0.45, drawSpeed: 0.12, damagePct: -0.06 },
+    pros: ['+25 幸运', '+45% 拾取范围', '+12% 摸牌速度'],
+    cons: ['-6% 伤害'],
+    shortEffect: '极高幸运与吸墨轮转，略降直伤',
+    flavor: '“象牙杆嵌金星称量墨钱，毫厘不差，总能替掌柜称出意外奇珍。”',
+    minNight: 5,
+    maxOwned: 1,
+    synergyTag: '奇遇经济',
+    affinitySects: ['misc'],
+  },
+
+  // =========================================================================
+  // 绝品 (legendary) — 4 件（唯一持有，第 9–10 夜起现世）
+  // =========================================================================
+  {
+    id: 'celestial_script_casket',
+    name: '天书金匣',
+    rarity: 'legendary',
+    price: 46,
+    statModifiers: { handLimit: 2, drawSpeed: 0.3, luck: 15, attackSpeed: -0.1, moveSpeedPct: -0.06 },
+    pros: ['+2 手牌上限', '+30% 摸牌速度', '+15 幸运'],
+    cons: ['-10% 攻速', '-6% 移速'],
+    shortEffect: '终极扩手速摸与奇运，舍兵刃速与轻步',
+    flavor: '“金丝楠匣藏半卷无字天书，开匣则满手妙符生风，唯重逾千钧。”',
+    minNight: 9,
+    maxOwned: 1,
+    synergyTag: '终极大牌引擎',
+    affinitySects: ['frost', 'thunder', 'misc'],
+  },
+  {
+    id: 'crimson_alchemy_furnace',
+    name: '百劫丹炉',
+    rarity: 'legendary',
+    price: 44,
+    statModifiers: { damagePct: 0.38, attackSpeed: 0.12, critChance: 0.18, maxHp: -14 },
+    pros: ['+38% 伤害', '+12% 攻速', '+18% 暴击'],
+    cons: ['-14 最大生命'],
+    shortEffect: '烈焰暴击焚城丹炉，以血催火',
+    flavor: '“炉火历百劫不熄，丹气所过万符炽燃，唯炉温灼人难久安身。”',
+    minNight: 9,
+    maxOwned: 1,
+    synergyTag: '焚城极限爆发',
+    affinitySects: ['ember'],
+  },
+  {
+    id: 'jade_heart_pitcher',
+    name: '冰心玉壶',
+    rarity: 'legendary',
+    price: 45,
+    statModifiers: { maxHp: 60, hpRegen: 6, armor: 8, dodge: 0.08, damagePct: -0.08, attackSpeed: -0.06 },
+    pros: ['+60 最大生命', '+6 生命回复/秒', '+8 护甲', '+8% 闪避'],
+    cons: ['-8% 伤害', '-6% 攻速'],
+    shortEffect: '终夜铁壁四维防御，以守代攻',
+    flavor: '“一片冰心镇于素玉壶中，长夜百邪难侵，唯出招沉静收了锋芒。”',
+    minNight: 9,
+    maxOwned: 1,
+    synergyTag: '终夜铁壁长明',
+    affinitySects: ['frost', 'ember', 'misc'],
+  },
+  {
+    id: 'impermanence_mirror',
+    name: '无常玄镜',
+    rarity: 'legendary',
+    price: 48,
+    statModifiers: { critChance: 0.25, range: 0.28, dodge: 0.12, luck: 18, maxHp: -14 },
+    pros: ['+25% 暴击', '+28% 射程', '+12% 闪避', '+18 幸运'],
+    cons: ['-14 最大生命'],
+    shortEffect: '超远暴击狙杀绝品，轻血走锋刃',
+    flavor: '“黑白无常照魂古镜，映出敌人一切死穴，却也映薄了持镜者的气血。”',
+    minNight: 10,
+    maxOwned: 1,
+    synergyTag: '绝品暴击狙杀',
+    affinitySects: ['shadow', 'thunder'],
   },
 ];
 

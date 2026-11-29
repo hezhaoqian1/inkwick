@@ -33,6 +33,7 @@ import {
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   getShopRerollPrice,
+  ITEM_RARITY_WEIGHTS_BY_PHASE,
   SHOP_ITEMS,
   SHOP_SHELF_CONFIG,
   WICK_RARITY_WEIGHTS_BY_PHASE,
@@ -135,10 +136,58 @@ export const SHELF_SLOT_CATEGORIES: readonly ShopShelfCategory[] = [
 
 type ShopPhase = 'early' | 'mid' | 'late';
 
+export interface ShopPhaseInfo {
+  readonly phase: 'early' | 'mid' | 'late';
+  readonly label: string;
+  readonly poolSummary: string;
+}
+
 function getShopPhase(night: number): ShopPhase {
   if (night <= 6) return 'early';
   if (night <= 13) return 'mid';
   return 'late';
+}
+
+/** 统计玩家当前已持有的指定夜市道具件数（未传 ownedItemIds 时返回 0） */
+export function countOwnedItem(
+  player: Pick<ShopPlayerSnapshot, 'ownedItemIds'>,
+  itemId: string,
+): number {
+  const owned = player.ownedItemIds;
+  if (!owned || owned.length === 0) {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < owned.length; i++) {
+    if (owned[i] === itemId) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** 返回指定夜数对应的夜市阶段文案与货池解锁摘要（1–6 初夜 / 7–13 中夜 / 14–20 终夜） */
+export function getShopPhaseInfo(night: number): ShopPhaseInfo {
+  const phase = getShopPhase(night);
+  if (phase === 'early') {
+    return {
+      phase: 'early',
+      label: '初夜货架',
+      poolSummary: '凡/良品为主，第 5 夜初现珍品',
+    };
+  }
+  if (phase === 'mid') {
+    return {
+      phase: 'mid',
+      label: '中夜秘市',
+      poolSummary: '珍品高率，第 9 夜解锁绝品器物',
+    };
+  }
+  return {
+    phase: 'late',
+    label: '终夜藏珍',
+    poolSummary: '珍品与绝品器物高概率现世',
+  };
 }
 
 function isValidPositiveMult(value: number | undefined): value is number {
@@ -443,6 +492,51 @@ function pickRarityWeight(
   return base;
 }
 
+function pickItemRarityWeight(
+  rarity: WickRarity,
+  night: number,
+  luck: number,
+): number {
+  const phase = getShopPhase(night);
+  const base = ITEM_RARITY_WEIGHTS_BY_PHASE[phase][rarity];
+  if (base <= 0 || luck <= 0) {
+    return base;
+  }
+  // 正幸运仅对基础权重 > 0 的档位温和抬升（绝不在前期提前解锁绝品）
+  const luckScale = Math.min(1.5, luck * 0.02);
+  if (rarity === 'rare') return base * (1 + luckScale * 0.6);
+  if (rarity === 'legendary') return base * (1 + luckScale);
+  if (rarity === 'uncommon') return base * (1 + luckScale * 0.25);
+  return base;
+}
+
+function computeItemBuildAffinityMult(
+  item: ShopItemDefinition,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): number {
+  if (!item.affinitySects || item.affinitySects.length === 0 || player.wicks.length === 0) {
+    return 1;
+  }
+  let matchedWicks = 0;
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickLookup[wick.id];
+    const secondary = wick.secondarySect ?? def?.secondarySect;
+    const primaryMatch = item.affinitySects.includes(wick.sect);
+    const secondaryMatch =
+      secondary !== undefined &&
+      secondary !== wick.sect &&
+      item.affinitySects.includes(secondary);
+    if (primaryMatch || secondaryMatch) {
+      matchedWicks += 1;
+    }
+  }
+  if (matchedWicks >= 2) return 1.6;
+  if (matchedWicks === 1) return 1.35;
+  return 1;
+}
+
 function rollWeaponTier(night: number, luck: number, rng: Rng): WeaponTier {
   const luckBonus = Math.max(0, Math.min(0.2, luck * 0.004));
   if (night <= 5) {
@@ -555,16 +649,34 @@ function generateStatItemSlot(
   priceMult: number,
   usedItemIds: Set<string>,
   pool: readonly ShopItemDefinition[],
+  wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
 ): StatItemShelfItem {
+  const unlockedByNight = (i: ShopItemDefinition): boolean => (i.minNight ?? 1) <= night;
+  const underCap = (i: ShopItemDefinition): boolean =>
+    countOwnedItem(player, i.id) < (i.maxOwned ?? Number.POSITIVE_INFINITY);
+
+  const tier0 = pool.filter((i) => !usedItemIds.has(i.id) && unlockedByNight(i) && underCap(i));
+  const tier1 =
+    tier0.length > 0
+      ? tier0
+      : pool.filter((i) => unlockedByNight(i) && underCap(i));
+  const tier2 =
+    tier1.length > 0
+      ? tier1
+      : pool.filter((i) => !usedItemIds.has(i.id) && underCap(i));
   const unused = pool.filter((i) => !usedItemIds.has(i.id));
-  const candidates = unused.length > 0 ? unused : pool;
+  const candidates = tier2.length > 0 ? tier2 : unused.length > 0 ? unused : pool;
 
   const weighted = candidates.map((item) => ({
     value: item,
-    weight: pickRarityWeight(item.rarity, night, player.stats.luck),
+    weight:
+      pickItemRarityWeight(item.rarity, night, player.stats.luck) *
+      computeItemBuildAffinityMult(item, player, wickLookup),
   }));
-  const chosen = weightedPick(weighted, rng);
+  const chosen = weighted.every((e) => e.weight <= 0)
+    ? rng.pick(candidates)
+    : weightedPick(weighted, rng);
   usedItemIds.add(chosen.id);
 
   return {
@@ -573,6 +685,8 @@ function generateStatItemSlot(
     id: chosen.id,
     itemId: chosen.id,
     rarity: chosen.rarity,
+    ...(chosen.synergyTag !== undefined ? { synergyTag: chosen.synergyTag } : {}),
+    ...(chosen.maxOwned !== undefined ? { maxOwned: chosen.maxOwned } : {}),
     name: chosen.name,
     basePrice: chosen.price,
     price: applyPriceMultiplier(chosen.price, priceMult),
@@ -869,6 +983,7 @@ function generateShelfSlots(
   const weaponPool = resolveWeaponPool(config);
   const wickPool = resolveWickPool(config);
   const itemPool = resolveItemPool(config);
+  const wickLookup = buildWickLookup(config);
 
   const usedWeaponIds = new Set<WeaponId>();
   const excludedWickIds = new Set<string>(player.wicks.map((w) => w.id));
@@ -930,6 +1045,7 @@ function generateShelfSlots(
             priceMult,
             usedItemIds,
             itemPool,
+            wickLookup,
             rng,
           ),
         );
@@ -938,7 +1054,7 @@ function generateShelfSlots(
         slots.push(generateCardPackSlot(slotIndex, priceMult));
         break;
       case 'manual':
-        slots.push(generateManualSlot(slotIndex, night, player, priceMult, buildWickLookup(config)));
+        slots.push(generateManualSlot(slotIndex, night, player, priceMult, wickLookup));
         break;
     }
   }
@@ -965,6 +1081,8 @@ export function openNightShop(
   const minDeckSize = resolveMinDeckSize(config);
   const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
+  const itemPool = resolveItemPool(config);
+  const itemPoolById = new Map<string, ShopItemDefinition>(itemPool.map((item) => [item.id, item]));
 
   const preservedBySlot = new Map<number, ShopShelfItem>();
   for (let i = 0; i < previousLockedSlots.length; i++) {
@@ -973,6 +1091,12 @@ export function openNightShop(
     if (prev.slotIndex < 0 || prev.slotIndex >= SHELF_SLOT_CATEGORIES.length) continue;
     if (SHELF_SLOT_CATEGORIES[prev.slotIndex] !== prev.category) continue;
     if (prev.category === 'wick' && equippedWickIds.has(prev.wickId)) continue;
+    if (prev.category === 'item') {
+      const maxOwned = itemPoolById.get(prev.itemId)?.maxOwned ?? prev.maxOwned;
+      if (maxOwned !== undefined && countOwnedItem(player, prev.itemId) >= maxOwned) {
+        continue;
+      }
+    }
 
     preservedBySlot.set(prev.slotIndex, {
       ...prev,
@@ -1104,10 +1228,18 @@ export function rerollShop(
     );
   }
 
+  const itemPool = resolveItemPool(config);
+  const itemPoolById = new Map<string, ShopItemDefinition>(itemPool.map((item) => [item.id, item]));
   const preservedBySlot = new Map<number, ShopShelfItem>();
   for (let i = 0; i < syncedState.slots.length; i++) {
     const slot = syncedState.slots[i]!;
     if (slot.locked && !slot.sold) {
+      if (slot.category === 'item') {
+        const maxOwned = itemPoolById.get(slot.itemId)?.maxOwned ?? slot.maxOwned;
+        if (maxOwned !== undefined && countOwnedItem(player, slot.itemId) >= maxOwned) {
+          continue;
+        }
+      }
       preservedBySlot.set(slot.slotIndex, slot);
     }
   }
@@ -1428,6 +1560,19 @@ export function buyShelfItem(
       const def = itemPool.find((d) => d.id === item.itemId);
       if (!def) {
         return failAction('UNKNOWN_ITEM', '未找到对应的夜市道具', syncedState, player);
+      }
+      if (def.maxOwned !== undefined) {
+        const ownedCount = countOwnedItem(player, def.id);
+        if (ownedCount >= def.maxOwned) {
+          return failAction(
+            'ALREADY_SOLD',
+            def.maxOwned === 1
+              ? `唯一器物「${def.name}」仅可持有 1 件`
+              : `「${def.name}」已达持有上限（${ownedCount}/${def.maxOwned}）`,
+            syncedState,
+            player,
+          );
+        }
       }
       let nextStats;
       let nextOwnedItemIds: readonly string[] | undefined;
