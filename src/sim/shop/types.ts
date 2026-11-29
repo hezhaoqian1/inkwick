@@ -61,6 +61,7 @@ export interface WickShelfItem extends ShopShelfItemBase {
   readonly secondarySect?: SectType;
   readonly rarity: WickRarity;
   readonly isTwin: boolean;
+  readonly synergyTag?: string;
 }
 
 export interface StatItemShelfItem extends ShopShelfItemBase {

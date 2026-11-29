@@ -33,6 +33,7 @@ import {
   CARD_PACK_CATALOG,
   CARD_PACK_RARITY_WEIGHTS_BY_PHASE,
   DECK_SERVICE_PRICING,
+  deriveWickSynergyTag,
   DUAL_SECT_SHOP_CONFIG,
   getShopRerollPrice,
   ITEM_RARITY_WEIGHTS_BY_PHASE,
@@ -41,7 +42,9 @@ import {
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS,
   SHOP_SHELF_CONFIG,
+  WALKER_SIGNATURE_SECT,
   WICK_RARITY_WEIGHTS_BY_PHASE,
+  WICK_SHOP_AFFINITY_CONFIG,
   type CardPackDefinition,
   type CardPackKind,
   type ManualPackDefinition,
@@ -446,8 +449,11 @@ function buildWickLookup(config?: ShopConfig): Readonly<Record<string, WickDefin
 
 function resolveWickPool(config?: ShopConfig): readonly WickDefinition[] {
   const basePool =
-    config?.wickCatalog ??
-    (config?.wickPoolMode === 'm1_core' ? M1_WICKS : WICKS);
+    config?.wickCatalog && config.wickCatalog.length > 0
+      ? config.wickCatalog
+      : config?.wickPoolMode === 'm1_core'
+        ? M1_WICKS
+        : WICKS;
 
   if (!config?.unlockedWickIds) {
     return basePool;
@@ -511,8 +517,8 @@ function pickRarityWeight(
   luck: number,
 ): number {
   const phase = getShopPhase(night);
-  const base = WICK_RARITY_WEIGHTS_BY_PHASE[phase][rarity];
-  if (luck <= 0) {
+  const base = WICK_RARITY_WEIGHTS_BY_PHASE[phase][rarity] ?? 0;
+  if (base <= 0 || luck <= 0) {
     return base;
   }
   // 正幸运温和倾斜高稀有度权重（确保确定性且单调不越界）
@@ -521,6 +527,43 @@ function pickRarityWeight(
   if (rarity === 'legendary') return base * (1 + luckScale);
   if (rarity === 'uncommon') return base * (1 + luckScale * 0.25);
   return base;
+}
+
+function computeWickBuildAffinityMult(
+  wick: WickDefinition,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): number {
+  const candidateSects: SectType[] = [wick.sect];
+  if (wick.secondarySect !== undefined && wick.secondarySect !== wick.sect) {
+    candidateSects.push(wick.secondarySect);
+  }
+
+  if (player.wicks.length === 0) {
+    const sig = WALKER_SIGNATURE_SECT[player.walkerId];
+    return sig !== undefined && candidateSects.includes(sig)
+      ? WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult
+      : 1;
+  }
+
+  let matched = 0;
+  for (let i = 0; i < player.wicks.length; i++) {
+    const equipped = player.wicks[i]!;
+    const equippedSecondary =
+      equipped.secondarySect ?? wickLookup[equipped.id]?.secondarySect;
+    const primaryMatch = candidateSects.includes(equipped.sect);
+    const secondaryMatch =
+      equippedSecondary !== undefined &&
+      equippedSecondary !== equipped.sect &&
+      candidateSects.includes(equippedSecondary);
+    if (primaryMatch || secondaryMatch) {
+      matched += 1;
+    }
+  }
+
+  if (matched >= 2) return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
+  if (matched === 1) return WICK_SHOP_AFFINITY_CONFIG.singleMatchMult;
+  return 1;
 }
 
 function pickItemRarityWeight(
@@ -778,16 +821,32 @@ function generateWickSlot(
   priceMult: number,
   excludedWickIds: Set<string>,
   pool: readonly WickDefinition[],
+  wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
 ): WickShelfItem {
+  const twinCapped =
+    WICK_SHOP_AFFINITY_CONFIG.avoidUnbuyableTwinWhenCapped &&
+    countTwinWicks(player.wicks, wickLookup) >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks;
   const available = pool.filter((w) => !excludedWickIds.has(w.id));
-  const candidates = available.length > 0 ? available : pool;
+  const buyableAvailable = twinCapped
+    ? available.filter((w) => !(w.secondarySect !== undefined && w.secondarySect !== w.sect))
+    : available;
+  const candidates =
+    buyableAvailable.length > 0
+      ? buyableAvailable
+      : available.length > 0
+        ? available
+        : pool;
 
   const weighted = candidates.map((w) => ({
     value: w,
-    weight: pickRarityWeight(w.rarity, night, player.stats.luck),
+    weight:
+      pickRarityWeight(w.rarity, night, player.stats.luck) *
+      computeWickBuildAffinityMult(w, player, wickLookup),
   }));
-  const chosen = weightedPick(weighted, rng);
+  const chosen = weighted.every((e) => !Number.isFinite(e.weight) || e.weight <= 0)
+    ? rng.pick(candidates)
+    : weightedPick(weighted, rng);
   excludedWickIds.add(chosen.id);
 
   let secondarySect: SectType | undefined =
@@ -796,10 +855,11 @@ function generateWickSlot(
       : undefined;
   let basePrice = chosen.price;
 
-  // 若未来开启随机并蒂词条，严格遵守 DUAL_SECT_SHOP_CONFIG 红线（禁止杂家/同门）
+  // 若未来开启随机并蒂词条，严格遵守 DUAL_SECT_SHOP_CONFIG 红线（禁止杂家/同门，达双并蒂上限时不生成）
   const phase = getShopPhase(night);
   const randomTwinChance = DUAL_SECT_SHOP_CONFIG.randomAffixChanceByPhase[phase];
   if (
+    !twinCapped &&
     secondarySect === undefined &&
     randomTwinChance > 0 &&
     chosen.sect !== 'misc' &&
@@ -810,6 +870,11 @@ function generateWickSlot(
     basePrice = Math.round(basePrice * DUAL_SECT_SHOP_CONFIG.randomAffixPriceMult);
   }
 
+  const effectiveDef =
+    secondarySect !== undefined && secondarySect !== chosen.secondarySect
+      ? { ...chosen, secondarySect }
+      : chosen;
+
   return {
     slotIndex,
     category: 'wick',
@@ -819,6 +884,7 @@ function generateWickSlot(
     ...(secondarySect !== undefined ? { secondarySect } : {}),
     rarity: chosen.rarity,
     isTwin: secondarySect !== undefined,
+    synergyTag: deriveWickSynergyTag(effectiveDef),
     name: chosen.name,
     basePrice,
     price: applyPriceMultiplier(basePrice, priceMult),
@@ -1319,6 +1385,7 @@ function generateShelfSlots(
             priceMult,
             excludedWickIds,
             wickPool,
+            wickLookup,
             rng,
           ),
         );
@@ -1388,6 +1455,9 @@ export function openNightShop(
   const minDeckSize = resolveMinDeckSize(config);
   const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
+  const twinCapped =
+    WICK_SHOP_AFFINITY_CONFIG.avoidUnbuyableTwinWhenCapped &&
+    countTwinWicks(player.wicks, wickLookup) >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks;
   const itemPool = resolveItemPool(config);
   const itemPoolById = new Map<string, ShopItemDefinition>(itemPool.map((item) => [item.id, item]));
 
@@ -1397,7 +1467,25 @@ export function openNightShop(
     if (!prev.locked || prev.sold) continue;
     if (prev.slotIndex < 0 || prev.slotIndex >= SHELF_SLOT_CATEGORIES.length) continue;
     if (SHELF_SLOT_CATEGORIES[prev.slotIndex] !== prev.category) continue;
-    if (prev.category === 'wick' && equippedWickIds.has(prev.wickId)) continue;
+    if (prev.category === 'wick') {
+      const def = wickLookup[prev.wickId];
+      const isTwinSlot =
+        prev.isTwin ||
+        (prev.secondarySect !== undefined && prev.secondarySect !== prev.sect) ||
+        (def?.secondarySect !== undefined && def.secondarySect !== def.sect);
+      if (equippedWickIds.has(prev.wickId) || (twinCapped && isTwinSlot)) {
+        continue;
+      }
+      const synergyTag = prev.synergyTag ?? (def ? deriveWickSynergyTag(def) : undefined);
+      preservedBySlot.set(prev.slotIndex, {
+        ...prev,
+        ...(synergyTag !== undefined ? { synergyTag } : {}),
+        price: applyPriceMultiplier(prev.basePrice, priceMult),
+        locked: false,
+        sold: false,
+      });
+      continue;
+    }
     if (prev.category === 'item') {
       const maxOwned = itemPoolById.get(prev.itemId)?.maxOwned ?? prev.maxOwned;
       if (maxOwned !== undefined && countOwnedItem(player, prev.itemId) >= maxOwned) {
@@ -1535,12 +1623,27 @@ export function rerollShop(
     );
   }
 
+  const wickLookup = buildWickLookup(config);
+  const equippedWickIds = new Set(player.wicks.map((w) => w.id));
+  const twinCapped =
+    WICK_SHOP_AFFINITY_CONFIG.avoidUnbuyableTwinWhenCapped &&
+    countTwinWicks(player.wicks, wickLookup) >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks;
   const itemPool = resolveItemPool(config);
   const itemPoolById = new Map<string, ShopItemDefinition>(itemPool.map((item) => [item.id, item]));
   const preservedBySlot = new Map<number, ShopShelfItem>();
   for (let i = 0; i < syncedState.slots.length; i++) {
     const slot = syncedState.slots[i]!;
     if (slot.locked && !slot.sold) {
+      if (slot.category === 'wick') {
+        const def = wickLookup[slot.wickId];
+        const isTwinSlot =
+          slot.isTwin ||
+          (slot.secondarySect !== undefined && slot.secondarySect !== slot.sect) ||
+          (def?.secondarySect !== undefined && def.secondarySect !== def.sect);
+        if (equippedWickIds.has(slot.wickId) || (twinCapped && isTwinSlot)) {
+          continue;
+        }
+      }
       if (slot.category === 'item') {
         const maxOwned = itemPoolById.get(slot.itemId)?.maxOwned ?? slot.maxOwned;
         if (maxOwned !== undefined && countOwnedItem(player, slot.itemId) >= maxOwned) {
