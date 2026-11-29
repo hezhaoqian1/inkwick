@@ -30,6 +30,8 @@ import { WAX_SEAL_ORDER, WAX_SEALS } from '../../data/seals';
 import { SECTS } from '../../data/sects';
 import {
   calculateShopInterest,
+  CARD_PACK_CATALOG,
+  CARD_PACK_RARITY_WEIGHTS_BY_PHASE,
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   getShopRerollPrice,
@@ -37,6 +39,8 @@ import {
   SHOP_ITEMS,
   SHOP_SHELF_CONFIG,
   WICK_RARITY_WEIGHTS_BY_PHASE,
+  type CardPackDefinition,
+  type CardPackKind,
   type ShopItemDefinition,
 } from '../../data/shop';
 import {
@@ -441,6 +445,12 @@ function resolveItemPool(config?: ShopConfig): readonly ShopItemDefinition[] {
   return config?.itemCatalog ?? SHOP_ITEMS;
 }
 
+function resolveCardPackPool(config?: ShopConfig): readonly CardPackDefinition[] {
+  return config?.cardPackCatalog && config.cardPackCatalog.length > 0
+    ? config.cardPackCatalog
+    : CARD_PACK_CATALOG;
+}
+
 function resolveWeaponPool(config?: ShopConfig): readonly ShopWeaponEntry[] {
   const base = config?.weaponCatalog ?? SHOP_WEAPON_CATALOG;
   if (!config?.unlockedWeaponIds) {
@@ -528,6 +538,59 @@ function computeItemBuildAffinityMult(
       secondary !== undefined &&
       secondary !== wick.sect &&
       item.affinitySects.includes(secondary);
+    if (primaryMatch || secondaryMatch) {
+      matchedWicks += 1;
+    }
+  }
+  if (matchedWicks >= 2) return 1.6;
+  if (matchedWicks === 1) return 1.35;
+  return 1;
+}
+
+function pickCardPackRarityWeight(
+  rarity: WickRarity,
+  night: number,
+  luck: number,
+): number {
+  const phase = getShopPhase(night);
+  const base = CARD_PACK_RARITY_WEIGHTS_BY_PHASE[phase][rarity];
+  if (base <= 0 || luck <= 0) {
+    return base;
+  }
+  const luckScale = Math.min(1.5, luck * 0.02);
+  if (rarity === 'rare') return base * (1 + luckScale * 0.6);
+  if (rarity === 'legendary') return base * (1 + luckScale);
+  if (rarity === 'uncommon') return base * (1 + luckScale * 0.25);
+  return base;
+}
+
+function computeCardPackAffinityMult(
+  pack: CardPackDefinition,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): number {
+  if (
+    pack.kind === 'standard' ||
+    !pack.affinitySects ||
+    pack.affinitySects.length === 0 ||
+    player.wicks.length === 0
+  ) {
+    return 1;
+  }
+  const uniqueAffinity = new Set<SectType>(pack.affinitySects);
+  if (uniqueAffinity.size >= 5) {
+    return 1;
+  }
+  let matchedWicks = 0;
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickLookup[wick.id];
+    const secondary = wick.secondarySect ?? def?.secondarySect;
+    const primaryMatch = uniqueAffinity.has(wick.sect);
+    const secondaryMatch =
+      secondary !== undefined &&
+      secondary !== wick.sect &&
+      uniqueAffinity.has(secondary);
     if (primaryMatch || secondaryMatch) {
       matchedWicks += 1;
     }
@@ -698,21 +761,48 @@ function generateStatItemSlot(
 
 function generateCardPackSlot(
   slotIndex: number,
+  night: number,
+  player: ShopPlayerSnapshot,
   priceMult: number,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  pool: readonly CardPackDefinition[],
+  rng: Rng,
 ): CardPackShelfItem {
-  const basePrice = DECK_SERVICE_PRICING.cardPackPrice;
+  const unlocked = pool.filter((pack) => pack.minNight <= night);
+  const candidates = unlocked.length > 0 ? unlocked : pool;
+
+  let chosen: CardPackDefinition;
+  if (candidates.length === 1) {
+    chosen = candidates[0]!;
+  } else {
+    const weighted = candidates.map((pack) => ({
+      value: pack,
+      weight:
+        pickCardPackRarityWeight(pack.rarity, night, player.stats.luck) *
+        computeCardPackAffinityMult(pack, player, wickLookup),
+    }));
+    chosen = weighted.every((entry) => entry.weight <= 0)
+      ? rng.pick(candidates)
+      : weightedPick(weighted, rng);
+  }
+
   return {
     slotIndex,
     category: 'card_pack',
-    id: 'shop_card_pack',
-    name: '夜市符牌包',
-    basePrice,
-    price: applyPriceMultiplier(basePrice, priceMult),
+    id: chosen.id === 'pack_standard' ? 'shop_card_pack' : chosen.id,
+    packId: chosen.id,
+    packKind: chosen.kind,
+    rarity: chosen.rarity,
+    synergyTag: chosen.synergyTag,
+    guaranteedSeal: chosen.guaranteedSeal,
+    name: chosen.name,
+    basePrice: chosen.price,
+    price: applyPriceMultiplier(chosen.price, priceMult),
     locked: false,
     sold: false,
-    offerCount: DECK_SERVICE_PRICING.cardPackOfferCount,
-    pickCount: DECK_SERVICE_PRICING.cardPackPickCount,
-    shortEffect: `开启后从 ${DECK_SERVICE_PRICING.cardPackOfferCount} 张符牌中任选 ${DECK_SERVICE_PRICING.cardPackPickCount} 张加入牌组`,
+    offerCount: chosen.offerCount,
+    pickCount: chosen.pickCount,
+    shortEffect: chosen.shortEffect,
   };
 }
 
@@ -983,6 +1073,7 @@ function generateShelfSlots(
   const weaponPool = resolveWeaponPool(config);
   const wickPool = resolveWickPool(config);
   const itemPool = resolveItemPool(config);
+  const cardPackPool = resolveCardPackPool(config);
   const wickLookup = buildWickLookup(config);
 
   const usedWeaponIds = new Set<WeaponId>();
@@ -1051,7 +1142,17 @@ function generateShelfSlots(
         );
         break;
       case 'card_pack':
-        slots.push(generateCardPackSlot(slotIndex, priceMult));
+        slots.push(
+          generateCardPackSlot(
+            slotIndex,
+            night,
+            player,
+            priceMult,
+            wickLookup,
+            cardPackPool,
+            rng,
+          ),
+        );
         break;
       case 'manual':
         slots.push(generateManualSlot(slotIndex, night, player, priceMult, wickLookup));
@@ -1350,6 +1451,525 @@ function countSameSignatureCopies(
   return count;
 }
 
+function rollSealForPackCard(
+  night: number,
+  luck: number,
+  guaranteedSeal: boolean,
+  rng: Rng,
+): ActiveWaxSeal | 'none' {
+  if (guaranteedSeal) {
+    return rng.pick(WAX_SEAL_ORDER);
+  }
+  // 夜数越高或幸运越高，开出带蜡封好牌的概率略微提升（基准 8%，上限 45%）
+  const sealChance = Math.min(
+    0.45,
+    0.08 + Math.max(0, night - 1) * 0.012 + Math.max(0, luck) * 0.005,
+  );
+  return rng.chance(sealChance) ? rng.pick(WAX_SEAL_ORDER) : 'none';
+}
+
+interface RollCardConstraints {
+  readonly night: number;
+  readonly luck: number;
+  readonly seq: number;
+  readonly idPrefix: string;
+  readonly deck: readonly Card[];
+  readonly existingChoices: readonly Card[];
+  readonly forcedElement?: ElementType | null;
+  readonly preferredElement?: ElementType | null;
+  readonly forcedRank?: number | null;
+  readonly excludedElements?: ReadonlySet<ElementType>;
+  readonly excludedRanks?: ReadonlySet<number>;
+  readonly guaranteedSeal?: boolean;
+  /** 多选符牌包（如 4 选 2）下优先避免在候选池内叠满 6 张同色同点副本 */
+  readonly reserveChoiceCopies?: boolean;
+}
+
+function rollCardWithConstraints(
+  constraints: RollCardConstraints,
+  rng: Rng,
+): Card {
+  const {
+    night,
+    luck,
+    seq,
+    idPrefix,
+    deck,
+    existingChoices,
+    forcedElement = null,
+    preferredElement = null,
+    forcedRank = null,
+    excludedElements,
+    excludedRanks,
+    guaranteedSeal = false,
+    reserveChoiceCopies = false,
+  } = constraints;
+
+  const isUnderDeckCap = (el: ElementType, r: number): boolean =>
+    countSameSignatureCopies(deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES;
+
+  const isUnderEffectiveCap = (el: ElementType, r: number): boolean => {
+    const deckCount = countSameSignatureCopies(deck, el, r);
+    if (deckCount >= MAX_SAME_ELEMENT_RANK_COPIES) return false;
+    if (!reserveChoiceCopies) return true;
+    return (
+      deckCount + countSameSignatureCopies(existingChoices, el, r) <
+      MAX_SAME_ELEMENT_RANK_COPIES
+    );
+  };
+
+  const collectAnyUncapped = (
+    capFn: (el: ElementType, r: number) => boolean,
+    respectExclusions: boolean,
+  ): { readonly element: ElementType; readonly rank: number }[] => {
+    const pairs: { readonly element: ElementType; readonly rank: number }[] = [];
+    for (let eIdx = 0; eIdx < NON_MISC_ELEMENTS.length; eIdx++) {
+      const el = NON_MISC_ELEMENTS[eIdx]!;
+      if (respectExclusions && excludedElements?.has(el)) continue;
+      for (let r = 1; r <= 10; r++) {
+        if (respectExclusions && excludedRanks?.has(r)) continue;
+        if (capFn(el, r)) {
+          pairs.push({ element: el, rank: r });
+        }
+      }
+    }
+    return pairs;
+  };
+
+  let element: ElementType | null = null;
+  let rank: number | null = null;
+
+  if (forcedElement !== null && forcedRank !== null) {
+    if (isUnderEffectiveCap(forcedElement, forcedRank)) {
+      element = forcedElement;
+      rank = forcedRank;
+    } else if (isUnderDeckCap(forcedElement, forcedRank)) {
+      element = forcedElement;
+      rank = forcedRank;
+    } else {
+      const altEls = NON_MISC_ELEMENTS.filter(
+        (el) => !excludedElements?.has(el) && isUnderEffectiveCap(el, forcedRank),
+      );
+      if (altEls.length > 0) {
+        element = rng.pick(altEls);
+        rank = forcedRank;
+      } else {
+        const altElsDeck = NON_MISC_ELEMENTS.filter((el) => isUnderDeckCap(el, forcedRank));
+        if (altElsDeck.length > 0) {
+          element = rng.pick(altElsDeck);
+          rank = forcedRank;
+        }
+      }
+    }
+  } else if (forcedElement !== null) {
+    const strictRanks: number[] = [];
+    const relaxedRanks: number[] = [];
+    const deckOnlyRanks: number[] = [];
+    for (let r = 1; r <= 10; r++) {
+      if (isUnderEffectiveCap(forcedElement, r)) {
+        relaxedRanks.push(r);
+        if (!excludedRanks?.has(r)) {
+          strictRanks.push(r);
+        }
+      }
+      if (isUnderDeckCap(forcedElement, r)) {
+        deckOnlyRanks.push(r);
+      }
+    }
+    if (strictRanks.length > 0) {
+      element = forcedElement;
+      rank = rng.pick(strictRanks);
+    } else if (relaxedRanks.length > 0) {
+      element = forcedElement;
+      rank = rng.pick(relaxedRanks);
+    } else if (deckOnlyRanks.length > 0) {
+      element = forcedElement;
+      rank = rng.pick(deckOnlyRanks);
+    }
+  } else if (forcedRank !== null) {
+    const strictEls = NON_MISC_ELEMENTS.filter(
+      (el) => !excludedElements?.has(el) && isUnderEffectiveCap(el, forcedRank),
+    );
+    const relaxedEls = NON_MISC_ELEMENTS.filter((el) => isUnderEffectiveCap(el, forcedRank));
+    const deckOnlyEls = NON_MISC_ELEMENTS.filter((el) => isUnderDeckCap(el, forcedRank));
+    const chosenPool =
+      strictEls.length > 0 ? strictEls : relaxedEls.length > 0 ? relaxedEls : deckOnlyEls;
+    if (chosenPool.length > 0) {
+      element =
+        preferredElement !== null && chosenPool.includes(preferredElement)
+          ? preferredElement
+          : rng.pick(chosenPool);
+      rank = forcedRank;
+    }
+  } else {
+    const candidateEl =
+      preferredElement !== null && rng.chance(CARD_PACK_ELEMENT_AFFINITY_CHANCE)
+        ? preferredElement
+        : rng.pick(NON_MISC_ELEMENTS);
+    const candidateRank = rng.nextInt(1, 10);
+
+    if (
+      isUnderEffectiveCap(candidateEl, candidateRank) &&
+      !excludedElements?.has(candidateEl) &&
+      !excludedRanks?.has(candidateRank)
+    ) {
+      element = candidateEl;
+      rank = candidateRank;
+    } else if (!excludedElements?.has(candidateEl)) {
+      const sameElRanks: number[] = [];
+      for (let r = 1; r <= 10; r++) {
+        if (!excludedRanks?.has(r) && isUnderEffectiveCap(candidateEl, r)) {
+          sameElRanks.push(r);
+        }
+      }
+      if (sameElRanks.length > 0) {
+        element = candidateEl;
+        rank = rng.pick(sameElRanks);
+      }
+    }
+  }
+
+  if (element === null || rank === null) {
+    const fallbackPools = [
+      collectAnyUncapped(isUnderEffectiveCap, true),
+      collectAnyUncapped(isUnderEffectiveCap, false),
+      collectAnyUncapped(isUnderDeckCap, true),
+      collectAnyUncapped(isUnderDeckCap, false),
+    ];
+    const pool = fallbackPools.find((p) => p.length > 0);
+    if (pool && pool.length > 0) {
+      const picked = rng.pick(pool);
+      element = picked.element;
+      rank = picked.rank;
+    } else {
+      element = forcedElement ?? rng.pick(NON_MISC_ELEMENTS);
+      rank = forcedRank ?? rng.nextInt(1, 10);
+    }
+  }
+
+  const seal = rollSealForPackCard(night, luck, guaranteedSeal, rng);
+  const allExisting = existingChoices.length > 0 ? [...deck, ...existingChoices] : deck;
+  const id = resolveUniqueCardId(allExisting, `${idPrefix}_n${night}_${seq}`);
+
+  return {
+    id,
+    element,
+    rank,
+    seal,
+  };
+}
+
+function generateCardPackChoices(
+  packKind: CardPackKind,
+  offerCount: number,
+  pickCount: number,
+  guaranteedSeal: boolean,
+  night: number,
+  player: ShopPlayerSnapshot,
+  affinityElement: ElementType | null,
+  startSeq: number,
+  rng: Rng,
+): { readonly choices: Card[]; readonly nextSeq: number } {
+  const safeOfferCount = Math.max(1, offerCount);
+  const reserveChoiceCopies = pickCount > 1;
+  const choices: Card[] = [];
+  let seq = startSeq;
+
+  switch (packKind) {
+    case 'standard': {
+      for (let i = 0; i < safeOfferCount; i++) {
+        choices.push(
+          rollCardWithConstraints(
+            {
+              night,
+              luck: player.stats.luck,
+              seq,
+              idPrefix: 'card_pack',
+              deck: player.deck,
+              existingChoices: choices,
+              preferredElement: i === 0 ? affinityElement : null,
+              guaranteedSeal,
+              reserveChoiceCopies,
+            },
+            rng,
+          ),
+        );
+        seq += 1;
+      }
+      break;
+    }
+
+    case 'element_focused': {
+      let targetEl: ElementType = affinityElement ?? rng.pick(NON_MISC_ELEMENTS);
+      const countUncappedRanks = (el: ElementType): number => {
+        let count = 0;
+        for (let r = 1; r <= 10; r++) {
+          if (countSameSignatureCopies(player.deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES) {
+            count += 1;
+          }
+        }
+        return count;
+      };
+      if (countUncappedRanks(targetEl) === 0) {
+        let bestCount = -1;
+        let bestEls: ElementType[] = [];
+        for (let eIdx = 0; eIdx < NON_MISC_ELEMENTS.length; eIdx++) {
+          const el = NON_MISC_ELEMENTS[eIdx]!;
+          const c = countUncappedRanks(el);
+          if (c > bestCount) {
+            bestCount = c;
+            bestEls = [el];
+          } else if (c === bestCount) {
+            bestEls.push(el);
+          }
+        }
+        if (bestEls.length > 0 && bestCount > 0) {
+          targetEl = bestEls.length === 1 ? bestEls[0]! : rng.pick(bestEls);
+        }
+      }
+
+      const usedRanks = new Set<number>();
+      for (let i = 0; i < safeOfferCount; i++) {
+        const card = rollCardWithConstraints(
+          {
+            night,
+            luck: player.stats.luck,
+            seq,
+            idPrefix: 'card_pack',
+            deck: player.deck,
+            existingChoices: choices,
+            forcedElement: targetEl,
+            excludedRanks: usedRanks,
+            guaranteedSeal,
+            reserveChoiceCopies,
+          },
+          rng,
+        );
+        usedRanks.add(card.rank);
+        choices.push(card);
+        seq += 1;
+      }
+      break;
+    }
+
+    case 'straight_scroll': {
+      const windowLen = Math.min(safeOfferCount, 10);
+      const maxStart = 11 - windowLen;
+      const rankCounts = new Array<number>(11).fill(0);
+      for (let i = 0; i < player.deck.length; i++) {
+        const r = player.deck[i]!.rank;
+        if (r >= 1 && r <= 10) {
+          rankCounts[r] = (rankCounts[r] ?? 0) + 1;
+        }
+      }
+      const rankHasUncappedElement = (r: number): boolean =>
+        NON_MISC_ELEMENTS.some(
+          (el) => countSameSignatureCopies(player.deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES,
+        );
+
+      interface StraightWindow {
+        readonly start: number;
+        readonly missingCount: number;
+        readonly totalCopies: number;
+        readonly valid: boolean;
+      }
+
+      const allWindows: StraightWindow[] = [];
+      for (let start = 1; start <= maxStart; start++) {
+        let missingCount = 0;
+        let totalCopies = 0;
+        let valid = true;
+        for (let offset = 0; offset < windowLen; offset++) {
+          const r = start + offset;
+          const cnt = rankCounts[r] ?? 0;
+          if (cnt === 0) missingCount += 1;
+          totalCopies += cnt;
+          if (!rankHasUncappedElement(r)) {
+            valid = false;
+          }
+        }
+        allWindows.push({ start, missingCount, totalCopies, valid });
+      }
+
+      const validWindows = allWindows.filter((w) => w.valid);
+      const poolWindows = validWindows.length > 0 ? validWindows : allWindows;
+      let maxCopies = 0;
+      for (let i = 0; i < poolWindows.length; i++) {
+        if (poolWindows[i]!.totalCopies > maxCopies) {
+          maxCopies = poolWindows[i]!.totalCopies;
+        }
+      }
+      const weightedWindows = poolWindows.map((w) => ({
+        value: w.start,
+        weight: 1 + w.missingCount * 6 + Math.max(0, maxCopies - w.totalCopies) * 2,
+      }));
+      const chosenStart = weightedPick(weightedWindows, rng);
+
+      for (let i = 0; i < safeOfferCount; i++) {
+        const targetRank = chosenStart + (i % windowLen);
+        const canUseAffinity =
+          i === 0 &&
+          affinityElement !== null &&
+          countSameSignatureCopies(player.deck, affinityElement, targetRank) <
+            MAX_SAME_ELEMENT_RANK_COPIES;
+        choices.push(
+          rollCardWithConstraints(
+            {
+              night,
+              luck: player.stats.luck,
+              seq,
+              idPrefix: 'card_pack',
+              deck: player.deck,
+              existingChoices: choices,
+              forcedElement: canUseAffinity ? affinityElement : null,
+              forcedRank: targetRank,
+              guaranteedSeal,
+              reserveChoiceCopies,
+            },
+            rng,
+          ),
+        );
+        seq += 1;
+      }
+      break;
+    }
+
+    case 'heavy_rank': {
+      const targetDistinctEls = Math.min(safeOfferCount, NON_MISC_ELEMENTS.length);
+      interface RankCandidate {
+        readonly rank: number;
+        readonly deckCount: number;
+        readonly uncappedElCount: number;
+      }
+      const rankStats: RankCandidate[] = [];
+      for (let r = 1; r <= 10; r++) {
+        let deckCount = 0;
+        for (let i = 0; i < player.deck.length; i++) {
+          if (player.deck[i]!.rank === r) deckCount += 1;
+        }
+        let uncappedElCount = 0;
+        for (let eIdx = 0; eIdx < NON_MISC_ELEMENTS.length; eIdx++) {
+          if (
+            countSameSignatureCopies(player.deck, NON_MISC_ELEMENTS[eIdx]!, r) <
+            MAX_SAME_ELEMENT_RANK_COPIES
+          ) {
+            uncappedElCount += 1;
+          }
+        }
+        rankStats.push({ rank: r, deckCount, uncappedElCount });
+      }
+
+      const qualified = rankStats.filter((entry) => entry.uncappedElCount >= targetDistinctEls);
+      let candidatePool: RankCandidate[];
+      if (qualified.length > 0) {
+        let maxDeckCount = -1;
+        for (let i = 0; i < qualified.length; i++) {
+          if (qualified[i]!.deckCount > maxDeckCount) {
+            maxDeckCount = qualified[i]!.deckCount;
+          }
+        }
+        candidatePool = qualified.filter((entry) => entry.deckCount === maxDeckCount);
+      } else {
+        let maxUncapped = -1;
+        for (let i = 0; i < rankStats.length; i++) {
+          if (rankStats[i]!.uncappedElCount > maxUncapped) {
+            maxUncapped = rankStats[i]!.uncappedElCount;
+          }
+        }
+        const bestByCap = rankStats.filter((entry) => entry.uncappedElCount === maxUncapped);
+        let maxDeckCount = -1;
+        for (let i = 0; i < bestByCap.length; i++) {
+          if (bestByCap[i]!.deckCount > maxDeckCount) {
+            maxDeckCount = bestByCap[i]!.deckCount;
+          }
+        }
+        candidatePool = bestByCap.filter((entry) => entry.deckCount === maxDeckCount);
+      }
+
+      const chosenRank =
+        candidatePool.length === 1
+          ? candidatePool[0]!.rank
+          : rng.pick(candidatePool).rank;
+
+      const usedElements = new Set<ElementType>();
+      for (let i = 0; i < safeOfferCount; i++) {
+        const card = rollCardWithConstraints(
+          {
+            night,
+            luck: player.stats.luck,
+            seq,
+            idPrefix: 'card_pack',
+            deck: player.deck,
+            existingChoices: choices,
+            forcedRank: chosenRank,
+            excludedElements: usedElements,
+            guaranteedSeal,
+            reserveChoiceCopies,
+          },
+          rng,
+        );
+        usedElements.add(card.element);
+        choices.push(card);
+        seq += 1;
+      }
+      break;
+    }
+
+    case 'wax_sealed': {
+      for (let i = 0; i < safeOfferCount; i++) {
+        choices.push(
+          rollCardWithConstraints(
+            {
+              night,
+              luck: player.stats.luck,
+              seq,
+              idPrefix: 'card_pack',
+              deck: player.deck,
+              existingChoices: choices,
+              forcedElement: i === 0 ? affinityElement : null,
+              guaranteedSeal: true,
+              reserveChoiceCopies,
+            },
+            rng,
+          ),
+        );
+        seq += 1;
+      }
+      break;
+    }
+
+    case 'imperial_treasury': {
+      const affinityUsedRanks = new Set<number>();
+      for (let i = 0; i < safeOfferCount; i++) {
+        const useAffinity = i < 2 && affinityElement !== null;
+        const card = rollCardWithConstraints(
+          {
+            night,
+            luck: player.stats.luck,
+            seq,
+            idPrefix: 'card_pack',
+            deck: player.deck,
+            existingChoices: choices,
+            forcedElement: useAffinity ? affinityElement : null,
+            excludedRanks: useAffinity ? affinityUsedRanks : undefined,
+            guaranteedSeal: true,
+            reserveChoiceCopies: true,
+          },
+          rng,
+        );
+        if (useAffinity) {
+          affinityUsedRanks.add(card.rank);
+        }
+        choices.push(card);
+        seq += 1;
+      }
+      break;
+    }
+  }
+
+  return { choices, nextSeq: seq };
+}
+
 function generatePackCard(
   night: number,
   luck: number,
@@ -1359,55 +1979,18 @@ function generatePackCard(
   preferredElement?: ElementType | null,
   deck?: readonly Card[],
 ): Card {
-  let element =
-    preferredElement && rng.chance(CARD_PACK_ELEMENT_AFFINITY_CHANCE)
-      ? preferredElement
-      : rng.pick(ELEMENTS);
-  let rank = rng.nextInt(1, 10);
-
-  // 若随机结果撞到已满 6 张同色同点上限，仅在该分支内确定性回退到未满上限候选（普通牌组零额外 RNG 消耗）
-  if (
-    deck !== undefined &&
-    countSameSignatureCopies(deck, element, rank) >= MAX_SAME_ELEMENT_RANK_COPIES
-  ) {
-    const sameElementUncappedRanks: number[] = [];
-    for (let r = 1; r <= 10; r++) {
-      if (countSameSignatureCopies(deck, element, r) < MAX_SAME_ELEMENT_RANK_COPIES) {
-        sameElementUncappedRanks.push(r);
-      }
-    }
-    if (sameElementUncappedRanks.length > 0) {
-      rank = rng.pick(sameElementUncappedRanks);
-    } else {
-      const anyUncapped: { readonly element: ElementType; readonly rank: number }[] = [];
-      for (let eIdx = 0; eIdx < ELEMENTS.length; eIdx++) {
-        const el = ELEMENTS[eIdx]!;
-        for (let r = 1; r <= 10; r++) {
-          if (countSameSignatureCopies(deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES) {
-            anyUncapped.push({ element: el, rank: r });
-          }
-        }
-      }
-      if (anyUncapped.length > 0) {
-        const fallback = rng.pick(anyUncapped);
-        element = fallback.element;
-        rank = fallback.rank;
-      }
-    }
-  }
-
-  // 夜数越高或幸运越高，开出带蜡封好牌的概率略微提升（基准 8%，上限 45%）
-  const sealChance = Math.min(
-    0.45,
-    0.08 + Math.max(0, night - 1) * 0.012 + Math.max(0, luck) * 0.005,
+  return rollCardWithConstraints(
+    {
+      night,
+      luck,
+      seq,
+      idPrefix,
+      deck: deck ?? [],
+      existingChoices: [],
+      preferredElement: preferredElement ?? null,
+    },
+    rng,
   );
-  const seal = rng.chance(sealChance) ? rng.pick(WAX_SEAL_ORDER) : 'none';
-  return {
-    id: `${idPrefix}_n${night}_${seq}`,
-    element,
-    rank,
-    seal,
-  };
 }
 
 function resolveUniqueCardId(deck: readonly Card[], baseId: string): string {
@@ -1613,27 +2196,27 @@ export function buyShelfItem(
           player,
         );
       }
-      let seq = player.nextCardSeq ?? 1;
+      const startSeq = player.nextCardSeq ?? 1;
       const wickLookup = buildWickLookup(config);
       const affinityElement = resolveDominantWickElement(player, wickLookup, rng);
-      const choices: Card[] = [];
-      for (let i = 0; i < item.offerCount; i++) {
-        // 3 张候选中第 1 张按已装备非杂家灯芯主元素温和亲和，其余 2 张全元素均匀随机
-        const candidate = generatePackCard(
-          syncedState.night,
-          player.stats.luck,
-          seq,
-          rng,
-          'card_pack',
-          i === 0 ? affinityElement : null,
-          player.deck,
-        );
-        seq += 1;
-        choices.push({
-          ...candidate,
-          id: resolveUniqueCardId(player.deck, candidate.id),
-        });
-      }
+      const packKind: CardPackKind = item.packKind ?? 'standard';
+      const guaranteedSeal =
+        item.guaranteedSeal ?? (packKind === 'wax_sealed' || packKind === 'imperial_treasury');
+      const { choices, nextSeq } = generateCardPackChoices(
+        packKind,
+        item.offerCount,
+        item.pickCount,
+        guaranteedSeal,
+        syncedState.night,
+        player,
+        affinityElement,
+        startSeq,
+        rng,
+      );
+      const remainingPicks = Math.min(
+        item.pickCount,
+        Math.max(1, MAX_DECK_SIZE - player.deck.length),
+      );
       return {
         ok: true,
         state: {
@@ -1642,13 +2225,16 @@ export function buyShelfItem(
           pendingCardPack: {
             sourceSlotIndex: slotIndex,
             choices,
-            remainingPicks: item.pickCount,
+            remainingPicks,
+            ...(item.packId !== undefined ? { packId: item.packId } : {}),
+            packName: item.name,
+            ...(item.synergyTag !== undefined ? { packTag: item.synergyTag } : {}),
           },
         },
         player: {
           ...player,
           inkDrops: player.inkDrops - item.price,
-          nextCardSeq: seq,
+          nextCardSeq: nextSeq,
         },
         purchased: item,
       };
@@ -1735,7 +2321,9 @@ export function pickCardFromPack(
     state: {
       ...state,
       pendingCardPack:
-        remainingPicks > 0 && remainingChoices.length > 0
+        remainingPicks > 0 &&
+        remainingChoices.length > 0 &&
+        nextDeck.length < MAX_DECK_SIZE
           ? {
               ...pending,
               choices: remainingChoices,

@@ -44,6 +44,7 @@ import {
 } from '../../src/sim/shop';
 import type { Card } from '../../src/sim/contracts';
 import type {
+  CardPackShelfItem,
   ShopPlayerSnapshot,
   ShopState,
   StatItemShelfItem,
@@ -52,6 +53,7 @@ import type {
 } from '../../src/sim/shop';
 import type { WeaponInstance, WickState } from '../../src/sim/contracts';
 import {
+  CARD_PACKS_BY_ID,
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   SHOP_ITEMS_BY_ID,
@@ -1785,5 +1787,416 @@ describe('shop — 32 道具池阶段解锁 (minNight)、稀有度权重、限�
       }
     }
     expect(sawMaxOwned).toBe(true);
+  });
+});
+
+describe('shop — 夜市第 2 类：6 种符牌包池（阶段解锁 / 流派定向生牌 / 必带蜡封 / 4 选 2 绝品与满牌保护）', () => {
+  const makePackSlot = (packId: keyof typeof CARD_PACKS_BY_ID, slotIndex = 6): CardPackShelfItem => {
+    const def = CARD_PACKS_BY_ID[packId]!;
+    return {
+      slotIndex,
+      category: 'card_pack',
+      id: def.id === 'pack_standard' ? 'shop_card_pack' : def.id,
+      packId: def.id,
+      packKind: def.kind,
+      rarity: def.rarity,
+      synergyTag: def.synergyTag,
+      guaranteedSeal: def.guaranteedSeal,
+      name: def.name,
+      basePrice: def.price,
+      price: def.price,
+      locked: false,
+      sold: false,
+      offerCount: def.offerCount,
+      pickCount: def.pickCount,
+      shortEffect: def.shortEffect,
+    };
+  };
+
+  it('阶段解锁 (minNight)：第 1 夜必刷常规夜市符牌包，第 5 夜解锁御赐蜡封匣，第 9+ 夜解锁绝品 4 选 2 墨阁珍藏匣', () => {
+    const luckyPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      stats: {
+        ...createInitialShopPlayer('lantern_bearer', 500).stats,
+        luck: 40,
+      },
+    };
+
+    // 第 1 夜：即便携带 +40 幸运，仅 pack_standard (minNight=1) 解锁，且兼容旧 id 'shop_card_pack'
+    const rngN1 = new SeededRng('card-pack-gating-n1');
+    for (let i = 0; i < 40; i++) {
+      const shop = openNightShop(1, luckyPlayer, [], rngN1);
+      const packSlot = shop.slots[6] as CardPackShelfItem;
+      expect(packSlot.category).toBe('card_pack');
+      expect(packSlot.id).toBe('shop_card_pack');
+      expect(packSlot.packId).toBe('pack_standard');
+      expect(packSlot.packKind).toBe('standard');
+      expect(packSlot.rarity).toBe('common');
+      expect(packSlot.offerCount).toBe(3);
+      expect(packSlot.pickCount).toBe(1);
+    }
+
+    // 第 4 夜：严禁刷出 minNight >= 5 的御赐蜡封匣或绝品墨阁珍藏匣
+    const rngN4 = new SeededRng('card-pack-gating-n4');
+    const seenN4 = new Set<string>();
+    for (let i = 0; i < 120; i++) {
+      const shop = openNightShop(4, luckyPlayer, [], rngN4);
+      const packSlot = shop.slots[6] as CardPackShelfItem;
+      const def = CARD_PACKS_BY_ID[packSlot.packId!]!;
+      expect(def.minNight).toBeLessThanOrEqual(4);
+      expect(packSlot.packId).not.toBe('pack_wax_sealed');
+      expect(packSlot.packId).not.toBe('pack_imperial_treasury');
+      seenN4.add(packSlot.packId!);
+    }
+    expect(seenN4.has('pack_element_focused')).toBe(true);
+    expect(seenN4.has('pack_straight_scroll')).toBe(true);
+    expect(seenN4.has('pack_heavy_rank')).toBe(true);
+
+    // 第 5 夜：解锁御赐蜡封匣 (rare, 4选1)，仍封锁绝品墨阁珍藏匣 (minNight=9, early legendary=0)
+    const rngN5 = new SeededRng('card-pack-gating-n5');
+    let sawWaxSealedN5 = false;
+    for (let i = 0; i < 200; i++) {
+      const shop = openNightShop(5, luckyPlayer, [], rngN5);
+      const packSlot = shop.slots[6] as CardPackShelfItem;
+      expect(packSlot.packId).not.toBe('pack_imperial_treasury');
+      if (packSlot.packId === 'pack_wax_sealed') {
+        sawWaxSealedN5 = true;
+        expect(packSlot.offerCount).toBe(4);
+        expect(packSlot.pickCount).toBe(1);
+        expect(packSlot.guaranteedSeal).toBe(true);
+      }
+    }
+    expect(sawWaxSealedN5).toBe(true);
+
+    // 第 9+ 夜：解锁绝品墨阁珍藏匣 (legendary, 4选2)
+    const rngN9 = new SeededRng('card-pack-gating-n9');
+    let sawImperialN9 = false;
+    for (let i = 0; i < 200; i++) {
+      const shop = openNightShop(9, luckyPlayer, [], rngN9);
+      const packSlot = shop.slots[6] as CardPackShelfItem;
+      if (packSlot.packId === 'pack_imperial_treasury') {
+        sawImperialN9 = true;
+        expect(packSlot.rarity).toBe('legendary');
+        expect(packSlot.offerCount).toBe(4);
+        expect(packSlot.pickCount).toBe(2);
+        expect(packSlot.guaranteedSeal).toBe(true);
+      }
+    }
+    expect(sawImperialN9).toBe(true);
+  });
+
+  it('单色灵墨包 (element_focused)：3 张全部统一为已装备霜门灯芯主元素，且 3 张点数互异', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const rng = new SeededRng('pack-element-focused-frost');
+
+    for (let trial = 0; trial < 30; trial++) {
+      const baseShop = openNightShop(4, frostPlayer, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 6 ? makePackSlot('pack_element_focused') : s)),
+      };
+      const opened = buyShelfItem(shop, frostPlayer, 6, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingCardPack!;
+      expect(pending.packId).toBe('pack_element_focused');
+      expect(pending.packName).toBe('单色灵墨包');
+      expect(pending.packTag).toBe('同素纯色');
+      expect(pending.remainingPicks).toBe(1);
+      expect(pending.choices).toHaveLength(3);
+
+      const elements = new Set(pending.choices.map((c) => c.element));
+      const ranks = new Set(pending.choices.map((c) => c.rank));
+      const ids = new Set(pending.choices.map((c) => c.id));
+      expect(elements.size).toBe(1);
+      expect(elements.has('frost')).toBe(true);
+      expect(ranks.size).toBe(3);
+      expect(ids.size).toBe(3);
+    }
+  });
+
+  it('连号行云包 (straight_scroll)：生成 3 张连续点数 (r, r+1, r+2)，偏向补齐牌组缺口且首张契合主元素', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    // 移除牌组里全部 4/5/6 点牌制造明显顺子缺口，装备雷门灯芯检验首张元素亲和
+    const gapDeck = base.deck.filter((c) => c.rank !== 4 && c.rank !== 5 && c.rank !== 6);
+    const thunderPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: gapDeck,
+      wicks: [{ id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 }],
+    };
+
+    const rng = new SeededRng('pack-straight-scroll');
+    let hitGapWindow = 0;
+    const trials = 60;
+    for (let trial = 0; trial < trials; trial++) {
+      const baseShop = openNightShop(4, thunderPlayer, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 6 ? makePackSlot('pack_straight_scroll') : s)),
+      };
+      const opened = buyShelfItem(shop, thunderPlayer, 6, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingCardPack!;
+      expect(pending.packId).toBe('pack_straight_scroll');
+      expect(pending.choices).toHaveLength(3);
+
+      const ranks = pending.choices.map((c) => c.rank);
+      expect(ranks[0]).toBeGreaterThanOrEqual(1);
+      expect(ranks[0]).toBeLessThanOrEqual(8);
+      expect(ranks[1]).toBe(ranks[0]! + 1);
+      expect(ranks[2]).toBe(ranks[0]! + 2);
+      expect(pending.choices[0]!.element).toBe('thunder');
+
+      if (ranks[0] === 4) {
+        hitGapWindow += 1;
+      }
+    }
+    // 缺口窗口 [4,5,6] 权重显著高于其余窗口（均匀仅约 60/8 = 7.5 次）
+    expect(hitGapWindow).toBeGreaterThanOrEqual(15);
+  });
+
+  it('重影叠点包 (heavy_rank)：锁定牌组高频点数生成 3 张异元素同点牌，且严守同色同点 6 张上限', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    // 构造高频点数 7：影 7 已满 6 张上限 + 烬 7 2 张（总计 8 张为全场最高），其余点数各仅 2 张
+    const heavyDeck: Card[] = [
+      ...Array.from({ length: MAX_SAME_ELEMENT_RANK_COPIES }, (_, i) => ({
+        id: `heavy_s7_${i}`,
+        element: 'shadow' as const,
+        rank: 7,
+        seal: 'none' as const,
+      })),
+      { id: 'heavy_e7_0', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'heavy_e7_1', element: 'ember', rank: 7, seal: 'none' },
+      ...base.deck.filter((c) => c.rank !== 7).slice(0, 18),
+    ];
+    const shadowPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: heavyDeck,
+      wicks: [{ id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 }],
+    };
+
+    const rng = new SeededRng('pack-heavy-rank-cap');
+    for (let trial = 0; trial < 25; trial++) {
+      const baseShop = openNightShop(5, shadowPlayer, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 6 ? makePackSlot('pack_heavy_rank') : s)),
+      };
+      const opened = buyShelfItem(shop, shadowPlayer, 6, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingCardPack!;
+      expect(pending.packId).toBe('pack_heavy_rank');
+      expect(pending.choices).toHaveLength(3);
+
+      // 3 张均为高频点数 7、元素互不相同，且绝不生成已满 6 张上限的 shadow 7
+      for (const card of pending.choices) {
+        expect(card.rank).toBe(7);
+        expect(card.element).not.toBe('shadow');
+      }
+      expect(new Set(pending.choices.map((c) => c.element)).size).toBe(3);
+    }
+  });
+
+  it('御赐蜡封匣 (wax_sealed)：生成 4 张全部必带有效蜡封的符牌，且首张契合主元素', () => {
+    const emberPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    };
+    const rng = new SeededRng('pack-wax-sealed');
+
+    for (let trial = 0; trial < 25; trial++) {
+      const baseShop = openNightShop(6, emberPlayer, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 6 ? makePackSlot('pack_wax_sealed') : s)),
+      };
+      const opened = buyShelfItem(shop, emberPlayer, 6, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingCardPack!;
+      expect(pending.packId).toBe('pack_wax_sealed');
+      expect(pending.packName).toBe('御赐蜡封匣');
+      expect(pending.packTag).toBe('必带蜡封');
+      expect(pending.remainingPicks).toBe(1);
+      expect(pending.choices).toHaveLength(4);
+      expect(pending.choices[0]!.element).toBe('ember');
+      for (const card of pending.choices) {
+        expect(card.seal).not.toBe('none');
+      }
+    }
+  });
+
+  it('墨阁珍藏匣 (imperial_treasury)：4 选 2 全带蜡封（前 2 张契合主元素），连选 2 张后收口，且 51/52 牌组选完第 1 张自动收口防死锁', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+    const rng = new SeededRng('pack-imperial-treasury');
+
+    const baseShop = openNightShop(12, frostPlayer, [], rng);
+    const shop: ShopState = {
+      ...baseShop,
+      slots: baseShop.slots.map((s, idx) => (idx === 6 ? makePackSlot('pack_imperial_treasury') : s)),
+    };
+
+    const opened = buyShelfItem(shop, frostPlayer, 6, rng);
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const pending0 = opened.state.pendingCardPack!;
+    expect(pending0.packId).toBe('pack_imperial_treasury');
+    expect(pending0.packName).toBe('墨阁珍藏匣');
+    expect(pending0.packTag).toBe('绝品双选封蜡');
+    expect(pending0.choices).toHaveLength(4);
+    expect(pending0.remainingPicks).toBe(2);
+    expect(pending0.choices[0]!.element).toBe('frost');
+    expect(pending0.choices[1]!.element).toBe('frost');
+    expect(pending0.choices[0]!.rank).not.toBe(pending0.choices[1]!.rank);
+    for (const card of pending0.choices) {
+      expect(card.seal).not.toBe('none');
+    }
+    expect(canLeaveShop(opened.state)).toBe(false);
+
+    // 选第 1 张：remainingPicks 2 → 1，剩余 3 张候选，仍禁止离开商店
+    const pick1 = pickCardFromPack(opened.state, opened.player, 0);
+    expect(pick1.ok).toBe(true);
+    if (!pick1.ok) return;
+    expect(pick1.player.deck).toHaveLength(41);
+    expect(pick1.state.pendingCardPack).not.toBeNull();
+    expect(pick1.state.pendingCardPack!.remainingPicks).toBe(1);
+    expect(pick1.state.pendingCardPack!.choices).toHaveLength(3);
+    expect(pick1.state.pendingCardPack!.choices.some((c) => c.id === pick1.pickedCard.id)).toBe(false);
+    expect(canLeaveShop(pick1.state)).toBe(false);
+
+    // 选第 2 张：remainingPicks 1 → null，两张互异入库，允许离开商店
+    const pick2 = pickCardFromPack(pick1.state, pick1.player, 0);
+    expect(pick2.ok).toBe(true);
+    if (!pick2.ok) return;
+    expect(pick2.player.deck).toHaveLength(42);
+    expect(pick2.pickedCard.id).not.toBe(pick1.pickedCard.id);
+    expect(pick2.state.pendingCardPack).toBeNull();
+    expect(canLeaveShop(pick2.state)).toBe(true);
+
+    // 51/52 牌组购买 4 选 2 墨阁珍藏匣：remainingPicks 自动钳位为 1，选第 1 张后牌组达 52/52 并干净收口
+    const deck51: Card[] = Array.from({ length: MAX_DECK_SIZE - 1 }, (_, idx) => ({
+      id: `deck51_${idx}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[idx % 4]!,
+      rank: (idx % 10) + 1,
+      seal: 'none' as const,
+    }));
+    const player51: ShopPlayerSnapshot = {
+      ...frostPlayer,
+      deck: deck51,
+    };
+    const opened51 = buyShelfItem(shop, player51, 6, rng);
+    expect(opened51.ok).toBe(true);
+    if (!opened51.ok) return;
+    expect(opened51.state.pendingCardPack!.choices).toHaveLength(4);
+    expect(opened51.state.pendingCardPack!.remainingPicks).toBe(1);
+
+    const picked51 = pickCardFromPack(opened51.state, opened51.player, 0);
+    expect(picked51.ok).toBe(true);
+    if (!picked51.ok) return;
+    expect(picked51.player.deck).toHaveLength(MAX_DECK_SIZE);
+    expect(picked51.state.pendingCardPack).toBeNull();
+    expect(canLeaveShop(picked51.state)).toBe(true);
+
+    // 防御兜底：即便外部传入 remainingPicks=2 的待选包且当前 51/52，选完第 1 张满 52 时 pickCardFromPack 也自动收口为 null
+    const syntheticPendingState: ShopState = {
+      ...shop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        choices: [
+          { id: 'syn_1', element: 'frost', rank: 9, seal: 'gold_wax' },
+          { id: 'syn_2', element: 'ember', rank: 9, seal: 'cinnabar' },
+        ],
+        remainingPicks: 2,
+        packId: 'pack_imperial_treasury',
+        packName: '墨阁珍藏匣',
+        packTag: '绝品双选封蜡',
+      },
+    };
+    const pickedSynthetic = pickCardFromPack(syntheticPendingState, player51, 0);
+    expect(pickedSynthetic.ok).toBe(true);
+    if (!pickedSynthetic.ok) return;
+    expect(pickedSynthetic.player.deck).toHaveLength(MAX_DECK_SIZE);
+    expect(pickedSynthetic.state.pendingCardPack).toBeNull();
+    expect(canLeaveShop(pickedSynthetic.state)).toBe(true);
+  });
+
+  it('流派符牌包门派亲和：装备霜门灯芯较影门灯芯更常刷出单色灵墨包，影门灯芯更常刷出重影叠点包', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const shadowPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ],
+    };
+
+    const rngFrost = new SeededRng('card-pack-affinity-frost');
+    const rngShadow = new SeededRng('card-pack-affinity-shadow');
+    let frostElemPack = 0;
+    let shadowElemPack = 0;
+    let shadowHeavyPack = 0;
+    let frostHeavyPack = 0;
+    const trials = 800;
+
+    for (let i = 0; i < trials; i++) {
+      const sFrost = openNightShop(4, frostPlayer, [], rngFrost);
+      const pFrost = sFrost.slots[6] as CardPackShelfItem;
+      if (pFrost.packId === 'pack_element_focused') frostElemPack += 1;
+      if (pFrost.packId === 'pack_heavy_rank') frostHeavyPack += 1;
+
+      const sShadow = openNightShop(4, shadowPlayer, [], rngShadow);
+      const pShadow = sShadow.slots[6] as CardPackShelfItem;
+      if (pShadow.packId === 'pack_element_focused') shadowElemPack += 1;
+      if (pShadow.packId === 'pack_heavy_rank') shadowHeavyPack += 1;
+    }
+
+    expect(frostElemPack).toBeGreaterThan(shadowElemPack + 30);
+    expect(shadowHeavyPack).toBeGreaterThan(frostHeavyPack + 30);
+
+    // 跨夜锁定珍品/绝品符牌包完整保留元数据，且自定义零权目录均匀回退
+    const lockedTreasury = { ...makePackSlot('pack_imperial_treasury'), locked: true };
+    const carried = openNightShop(10, frostPlayer, [lockedTreasury], new SeededRng('pack-lock-carry'));
+    const carriedSlot6 = carried.slots[6] as CardPackShelfItem;
+    expect(carriedSlot6.packId).toBe('pack_imperial_treasury');
+    expect(carriedSlot6.packKind).toBe('imperial_treasury');
+    expect(carriedSlot6.offerCount).toBe(4);
+    expect(carriedSlot6.pickCount).toBe(2);
+    expect(carriedSlot6.locked).toBe(false);
+
+    const zeroWeightPacks = [
+      { ...CARD_PACKS_BY_ID.pack_imperial_treasury!, id: 'pack_leg_a', minNight: 1 },
+      { ...CARD_PACKS_BY_ID.pack_imperial_treasury!, id: 'pack_leg_b', minNight: 1 },
+    ];
+    const seenFallback = new Set<string>();
+    const fallbackRng = new SeededRng('pack-zero-weight-fallback');
+    for (let i = 0; i < 30; i++) {
+      const sFallback = openNightShop(1, frostPlayer, [], fallbackRng, {
+        cardPackCatalog: zeroWeightPacks,
+      });
+      seenFallback.add((sFallback.slots[6] as CardPackShelfItem).packId!);
+    }
+    expect(seenFallback.size).toBe(2);
   });
 });
