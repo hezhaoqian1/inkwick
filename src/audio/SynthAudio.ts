@@ -1,8 +1,17 @@
-import type { ScoreBreakdown, SimEvent, WeaponId } from '../sim/contracts';
+import type {
+  ElementType,
+  ScoreBreakdown,
+  SimEvent,
+  WeaponId,
+} from '../sim/contracts';
 import type { ShockwaveEffect } from '../sim/combat';
 import { SeededRng } from '../sim/core';
 
 const MAX_CONCURRENT_VOICES = 14;
+/** Subtle deterministic pitch cycle to keep rapid weapon impacts crisp and organic. */
+const HIT_PITCH_CYCLE: readonly number[] = [0.95, 1.0, 1.06, 0.98, 1.04] as const;
+/** Calm pentatonic jade double-chime frequencies (D5 -> A5) for spell lifesteal healing. */
+const SPELL_HEAL_NOTES_HZ: readonly number[] = [587.33, 880.0] as const;
 
 /** Chinese pentatonic scale (D major pentatonic across 2 octaves) for rising chimes. */
 const PENTATONIC_HZ: readonly number[] = [
@@ -50,6 +59,10 @@ export class SynthAudio {
   private lastGongAt = -1;
   private lastBlastAt = -1;
   private lastBossGongAt = -1;
+  private lastSpellImpactAt = -1;
+  private lastInkPulseAt = -1;
+  private lastHealAt = -1;
+  private hitPitchIdx = 0;
   private autoPickupStreak = 0;
 
   /**
@@ -96,7 +109,10 @@ export class SynthAudio {
 
     let sawHit = false;
     let sawCrit = false;
-    let sawKill = false;
+    let killCount = 0;
+    let spellImpactCount = 0;
+    let spellImpactElement: ElementType | null = null;
+    let spellImpactCrit = false;
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
@@ -115,11 +131,17 @@ export class SynthAudio {
           break;
         case 'damage_dealt':
           if (ev.isDot === true) break;
-          sawHit = true;
-          if (ev.crit) sawCrit = true;
+          if (ev.isSpell === true && ev.element) {
+            spellImpactCount += 1;
+            spellImpactElement = ev.element;
+            if (ev.crit) spellImpactCrit = true;
+          } else {
+            sawHit = true;
+            if (ev.crit) sawCrit = true;
+          }
           break;
         case 'enemy_killed':
-          sawKill = true;
+          killCount += 1;
           break;
         case 'player_dashed':
           sawDash = true;
@@ -177,7 +199,10 @@ export class SynthAudio {
       this.firedWeapons.clear();
     }
     if (sawHit) this.playHit(sawCrit);
-    if (sawKill) this.playEnemyKill();
+    if (spellImpactCount > 0 && spellImpactElement) {
+      this.playSpellImpact(spellImpactElement, spellImpactCount, spellImpactCrit);
+    }
+    if (killCount > 0) this.playEnemyKill(killCount);
     if (sawPickup) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (sawBossPhase) this.playBossPhaseGong();
@@ -187,7 +212,7 @@ export class SynthAudio {
     }
   }
 
-  /** Trigger enemy mechanism cues (watchman gong, heavy blasts) once per newly spawned shockwave. */
+  /** Trigger enemy mechanism & ink-seal cues once per newly spawned shockwave. */
   handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
     if (shockwaves.length === 0) {
       if (this.seenShockwaveIds.size > 0) {
@@ -198,6 +223,7 @@ export class SynthAudio {
     this.activeShockwaveIds.clear();
     let sawGong = false;
     let sawBlast = false;
+    let sawInkSealPulse = false;
 
     for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
@@ -207,6 +233,8 @@ export class SynthAudio {
 
       if (sw.kind === 'gong_pulse') {
         sawGong = true;
+      } else if (sw.kind === 'ink_seal_pulse') {
+        sawInkSealPulse = true;
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'inkstone_slam' ||
@@ -223,6 +251,7 @@ export class SynthAudio {
     }
 
     if (sawGong) this.playWatchmanGong();
+    if (sawInkSealPulse) this.playInkSealPulse();
     if (sawBlast) this.playHeavyBlast();
   }
 
@@ -232,6 +261,10 @@ export class SynthAudio {
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
+    this.lastSpellImpactAt = -1;
+    this.lastInkPulseAt = -1;
+    this.lastHealAt = -1;
+    this.hitPitchIdx = 0;
   }
 
   /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
@@ -266,7 +299,7 @@ export class SynthAudio {
     src.stop(now + 0.16);
   }
 
-  /** Crisp ink thud on hit, plus resonant high harmonic chime on crit. */
+  /** Crisp ink thud + subtle calligraphy snap transient on hit, plus resonant chime on crit. */
   playHit(crit: boolean): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
@@ -283,21 +316,46 @@ export class SynthAudio {
     }
     this.lastHitAt = now;
 
-    // Punchy low ink-impact body
+    const pitch = HIT_PITCH_CYCLE[this.hitPitchIdx % HIT_PITCH_CYCLE.length];
+    this.hitPitchIdx = (this.hitPitchIdx + 1) % HIT_PITCH_CYCLE.length;
+
+    // Punchy low ink-impact body with subtle organic pitch variation
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(crit ? 260 : 195, now);
+    osc.frequency.setValueAtTime((crit ? 265 : 200) * pitch, now);
     osc.frequency.exponentialRampToValueAtTime(68, now + 0.075);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(crit ? 0.3 : 0.2, now + 0.005);
+    gain.gain.linearRampToValueAtTime(crit ? 0.32 : 0.22, now + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.095);
+
+    // Crisp 22ms high-frequency ink-brush snap transient for unmistakable tactile contact
+    if (this.noiseBuffer) {
+      const snap = ctx.createBufferSource();
+      snap.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.Q.setValueAtTime(2.0, now);
+      hp.frequency.setValueAtTime((crit ? 2600 : 1950) * pitch, now);
+
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.0001, now);
+      sGain.gain.linearRampToValueAtTime(crit ? 0.14 : 0.09, now + 0.003);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+
+      snap.connect(hp);
+      hp.connect(sGain);
+      sGain.connect(this.masterGain);
+      snap.start(now, 0.05, 0.032);
+      snap.stop(now + 0.035);
+    }
 
     if (crit) {
       // Resonant metallic/cinnabar crit accent
@@ -332,32 +390,195 @@ export class SynthAudio {
     }
   }
 
-  /** Soft wet ink-splat pop when an ink spirit disperses. */
-  playEnemyKill(): void {
+  /** Layered elemental spell impact crunch (frost shatter, ember crackle, thunder crack, shadow slice). */
+  playSpellImpact(
+    element: ElementType,
+    hitCount = 1,
+    crit = false,
+  ): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastSpellImpactAt < 0.055) return;
+    if (!this.reserveVoice(now, 0.18, crit || hitCount >= 3)) return;
+    this.lastSpellImpactAt = now;
+
+    const scale = hitCount >= 3 ? 1.18 : 1.0;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    switch (element) {
+      case 'frost':
+        // Crystalline ice-crack ping
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(crit ? 1568 : 1318.5, now);
+        osc.frequency.exponentialRampToValueAtTime(740, now + 0.11);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.19 * scale, now + 0.005);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+        break;
+      case 'ember':
+        // Warm crackling punch
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(72, now + 0.13);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.16 * scale, now + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+        break;
+      case 'thunder':
+        // Snappy electric arc crack
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(crit ? 1175 : 988, now);
+        osc.frequency.exponentialRampToValueAtTime(294, now + 0.09);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.14 * scale, now + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+        break;
+      default:
+        // Deep resonant shadow ink-slice
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(310, now);
+        osc.frequency.exponentialRampToValueAtTime(98, now + 0.14);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.24 * scale, now + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        break;
+    }
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    if (crit) {
+      this.playHit(true);
+    }
+  }
+
+  /** Deep pine-soot ink pulse when an ink_seal card overflows and detonates (180px AoE). */
+  playInkSealPulse(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastInkPulseAt < 0.08) return;
+    if (!this.reserveVoice(now, 0.22, true)) return;
+    this.lastInkPulseAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.18);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.007);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.6, now);
+      bp.frequency.setValueAtTime(1150, now);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 0.16);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.15, 0.18);
+      src.stop(now + 0.19);
+    }
+  }
+
+  /** Soft pentatonic jade double-chime confirming spell lifesteal HP recovery. */
+  playSpellHeal(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastHealAt < 0.15) return;
+    if (!this.reserveVoice(now, 0.24)) return;
+    this.lastHealAt = now;
+
+    for (let i = 0; i < SPELL_HEAL_NOTES_HZ.length; i++) {
+      const t0 = now + i * 0.045;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(SPELL_HEAL_NOTES_HZ[i], t0);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(i === 0 ? 0.12 : 0.14, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.2);
+    }
+  }
+
+  /** Soft wet ink-splat pop when an ink spirit disperses, with harmonic accent on multi-kills. */
+  playEnemyKill(killCount = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
     if (now - this.lastKillAt < 0.035) return;
-    if (!this.reserveVoice(now, 0.12)) return;
+    const isMulti = killCount >= 2;
+    if (!this.reserveVoice(now, isMulti ? 0.17 : 0.12, isMulti)) return;
     this.lastKillAt = now;
 
     // Liquid bubble pop
     const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(280, now);
-    osc.frequency.exponentialRampToValueAtTime(510, now + 0.028);
+    osc.frequency.setValueAtTime(isMulti ? 320 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(isMulti ? 580 : 510, now + 0.028);
     osc.frequency.exponentialRampToValueAtTime(135, now + 0.1);
 
     const oscGain = ctx.createGain();
     oscGain.gain.setValueAtTime(0.0001, now);
-    oscGain.gain.linearRampToValueAtTime(0.22, now + 0.008);
+    oscGain.gain.linearRampToValueAtTime(isMulti ? 0.26 : 0.22, now + 0.008);
     oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
 
     osc.connect(oscGain);
     oscGain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.12);
+
+    if (isMulti) {
+      // Crisp pentatonic flourish rewarding multi-kills (e.g. frost_thunder splash / AoE cleave)
+      const chime = ctx.createOscillator();
+      chime.type = 'triangle';
+      const chimeHz = killCount >= 4 ? 1174.66 : 880.0;
+      chime.frequency.setValueAtTime(chimeHz, now + 0.01);
+      chime.frequency.exponentialRampToValueAtTime(chimeHz * 1.12, now + 0.09);
+
+      const cGain = ctx.createGain();
+      cGain.gain.setValueAtTime(0.0001, now + 0.01);
+      cGain.gain.linearRampToValueAtTime(0.11, now + 0.018);
+      cGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+
+      chime.connect(cGain);
+      cGain.connect(this.masterGain);
+      chime.start(now + 0.01);
+      chime.stop(now + 0.16);
+    }
 
     // Subtle soft splat noise tail
     if (this.noiseBuffer) {
@@ -1066,6 +1287,10 @@ export class SynthAudio {
     this.lastGongAt = -1;
     this.lastBlastAt = -1;
     this.lastBossGongAt = -1;
+    this.lastSpellImpactAt = -1;
+    this.lastInkPulseAt = -1;
+    this.lastHealAt = -1;
+    this.hitPitchIdx = 0;
     this.autoPickupStreak = 0;
   }
 
