@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BASE_PLAYER_STATS, SHOP_ITEMS_BY_ID } from '../../src/data';
+import { BASE_PLAYER_STATS, SHOP_ITEMS_BY_ID, applyStatModifiers } from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
 import {
+  buyShelfItem,
   createInitialShopPlayer,
   getCurrentRerollPrice,
   openNightShop,
@@ -21,6 +22,7 @@ import {
   formatPlayerStatsView,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
+  previewItemPurchaseStats,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
 
@@ -1256,6 +1258,491 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(phasePill.textContent).toBe('初夜货架 · 凡/良品');
     expect(phasePill.classList.contains('is-late')).toBe(false);
     expect(phasePill.classList.contains('is-mid')).toBe(false);
+
+    shopUI.destroy();
+  });
+
+  it('previewItemPurchaseStats matches buyShelfItem non-compounding math, detects over-cap waste and low-HP/neg-armor dangers', () => {
+    const rng = new SeededRng('track-1-preview-math');
+
+    // 1. 未知 itemId 返回 null
+    const initialLantern = createInitialShopPlayer('lantern_bearer', 300);
+    expect(previewItemPurchaseStats(initialLantern, 'nonexistent_item')).toBeNull();
+
+    // 2. 寒江客（移速 -10%）+ 高灯阶减益（maxHp -15, handLimit -1）+ 已持宣纸夹袄（移速 -4%）购入「天书金匣」：
+    //    与 shopEngine.buyShelfItem 严格同源非复利重算
+    const frostBase = createInitialShopPlayer('frost_wanderer', 300);
+    const extraMods = [{ maxHp: -15, handLimit: -1 }] as const;
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...frostBase,
+      extraStatModifiers: extraMods,
+      ownedItemIds: ['xuan_paper_vest'],
+      stats: applyStatModifiers(BASE_PLAYER_STATS, [
+        { moveSpeedPct: -0.1 },
+        ...extraMods,
+        SHOP_ITEMS_BY_ID.xuan_paper_vest!.statModifiers,
+      ]),
+    };
+    const openedFrost = openNightShop(10, frostPlayer, [], rng);
+    const casketState: ShopState = {
+      ...openedFrost,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'item',
+          id: 'it_casket',
+          itemId: 'celestial_script_casket',
+          rarity: 'legendary',
+          name: '天书金匣',
+          basePrice: 46,
+          price: 46,
+          locked: false,
+          sold: false,
+          shortEffect: '终极扩手速摸与奇运，舍兵刃速与轻步',
+          maxOwned: 1,
+        },
+        ...openedFrost.slots.slice(1),
+      ],
+    };
+
+    const casketPreview = previewItemPurchaseStats(frostPlayer, 'celestial_script_casket')!;
+    expect(casketPreview).not.toBeNull();
+    const casketBuy = buyShelfItem(casketState, frostPlayer, 0, rng);
+    expect(casketBuy.ok).toBe(true);
+    expect(casketPreview.projectedStats).toEqual(casketBuy.player.stats);
+    expect(casketPreview.dangerNote).toBeNull();
+    // 移速非复利校验：240 * (1 - 0.10 - 0.04) = 206 -> 240 * (1 - 0.10 - 0.04 - 0.06) = 192
+    const casketDeltaMap = Object.fromEntries(casketPreview.deltas.map((d) => [d.key, d]));
+    expect(casketDeltaMap.handLimit).toEqual({
+      key: 'handLimit',
+      beforeText: '7 张',
+      afterText: '9 张',
+      direction: 'up',
+    });
+    expect(casketDeltaMap.drawSpeed).toEqual({
+      key: 'drawSpeed',
+      beforeText: '100%',
+      afterText: '130%',
+      direction: 'up',
+    });
+    expect(casketDeltaMap.luck).toEqual({
+      key: 'luck',
+      beforeText: '+0',
+      afterText: '+15',
+      direction: 'up',
+    });
+    expect(casketDeltaMap.attackSpeed).toEqual({
+      key: 'attackSpeed',
+      beforeText: '100%',
+      afterText: '90%',
+      direction: 'down',
+    });
+    expect(casketDeltaMap.moveSpeed).toEqual({
+      key: 'moveSpeed',
+      beforeText: '206',
+      afterText: '192',
+      direction: 'down',
+    });
+    expect(casketDeltaMap.maxHp).toBeUndefined();
+
+    // 3. 青竹草履第二件：非复利移速 269 -> 298（绝非复利 301），且负护甲触发 danger + dangerNote
+    const openedSandals = openNightShop(3, initialLantern, [], rng);
+    const sandalsState: ShopState = {
+      ...openedSandals,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'item',
+          id: 'it_sandals_1',
+          itemId: 'bamboo_sandals',
+          rarity: 'common',
+          name: '青竹草履',
+          basePrice: 12,
+          price: 12,
+          locked: false,
+          sold: false,
+          shortEffect: '轻身走位，护甲略薄',
+        },
+        {
+          slotIndex: 1,
+          category: 'item',
+          id: 'it_sandals_2',
+          itemId: 'bamboo_sandals',
+          rarity: 'common',
+          name: '青竹草履',
+          basePrice: 12,
+          price: 12,
+          locked: false,
+          sold: false,
+          shortEffect: '轻身走位，护甲略薄',
+        },
+        ...openedSandals.slots.slice(2),
+      ],
+    };
+    const firstBuy = buyShelfItem(sandalsState, initialLantern, 0, rng);
+    expect(firstBuy.ok).toBe(true);
+    expect(firstBuy.player.stats.moveSpeed).toBe(269);
+    expect(firstBuy.player.stats.armor).toBe(-1);
+
+    const secondPreview = previewItemPurchaseStats(firstBuy.player, 'bamboo_sandals')!;
+    const secondBuy = buyShelfItem(firstBuy.state, firstBuy.player, 1, rng);
+    expect(secondBuy.ok).toBe(true);
+    expect(secondPreview.projectedStats).toEqual(secondBuy.player.stats);
+    expect(secondPreview.projectedStats.moveSpeed).toBe(298);
+    expect(secondPreview.dangerNote).toBe('购买后护甲为 -2，受击承伤加重');
+    const secondDeltaMap = Object.fromEntries(secondPreview.deltas.map((d) => [d.key, d]));
+    expect(secondDeltaMap.moveSpeed).toEqual({
+      key: 'moveSpeed',
+      beforeText: '269',
+      afterText: '298',
+      direction: 'up',
+    });
+    expect(secondDeltaMap.dodge).toEqual({
+      key: 'dodge',
+      beforeText: '6%',
+      afterText: '12%',
+      direction: 'up',
+    });
+    expect(secondDeltaMap.armor).toEqual({
+      key: 'armor',
+      beforeText: '-1 (承伤+7%)',
+      afterText: '-2 (承伤+13%)',
+      direction: 'danger',
+    });
+
+    // 4. 手牌上限已达 12 张硬上限时，再预览 +handLimit 器物必须标为 'capped' 并附「（已顶）」
+    const cappedHandOwned = ['folding_fan_sleeve', 'double_sleeve', 'ghost_scroll_case'] as const;
+    const cappedHandPlayer: ShopPlayerSnapshot = {
+      ...initialLantern,
+      ownedItemIds: cappedHandOwned,
+      stats: applyStatModifiers(
+        BASE_PLAYER_STATS,
+        cappedHandOwned.map((id) => SHOP_ITEMS_BY_ID[id]!.statModifiers),
+      ),
+    };
+    expect(cappedHandPlayer.stats.handLimit).toBe(12);
+    const cappedPreview = previewItemPurchaseStats(cappedHandPlayer, 'celestial_script_casket')!;
+    expect(cappedPreview.projectedStats.handLimit).toBe(12);
+    const cappedHandDelta = cappedPreview.deltas.find((d) => d.key === 'handLimit')!;
+    expect(cappedHandDelta).toEqual({
+      key: 'handLimit',
+      beforeText: '12 张',
+      afterText: '12 张（已顶）',
+      direction: 'capped',
+    });
+
+    // 4b. ownedItemIds 为 undefined 时走 player.stats 直接增量回退，且 60% 闪避已顶不重复叠字
+    const cappedDodgePlayer: ShopPlayerSnapshot = {
+      ...initialLantern,
+      ownedItemIds: undefined,
+      stats: { ...BASE_PLAYER_STATS, dodge: 0.6 },
+    };
+    const cappedDodgePreview = previewItemPurchaseStats(cappedDodgePlayer, 'bamboo_sandals')!;
+    const cappedDodgeDelta = cappedDodgePreview.deltas.find((d) => d.key === 'dodge')!;
+    expect(cappedDodgeDelta).toEqual({
+      key: 'dodge',
+      beforeText: '60% (顶)',
+      afterText: '60%（已顶）',
+      direction: 'capped',
+    });
+
+    // 5. 低生命警示：购买后 maxHp <= 35 标为 'danger' 并生成中文低血警示
+    const lowHpExtra = [{ maxHp: -58 }] as const;
+    const lowHpPlayer: ShopPlayerSnapshot = {
+      ...initialLantern,
+      extraStatModifiers: lowHpExtra,
+      stats: applyStatModifiers(BASE_PLAYER_STATS, [...lowHpExtra]),
+    };
+    expect(lowHpPlayer.stats.maxHp).toBe(42);
+    const furnacePreview = previewItemPurchaseStats(lowHpPlayer, 'crimson_alchemy_furnace')!;
+    expect(furnacePreview.projectedStats.maxHp).toBe(28);
+    expect(furnacePreview.dangerNote).toBe('购买后最大生命仅剩 28');
+    const hpDelta = furnacePreview.deltas.find((d) => d.key === 'maxHp')!;
+    expect(hpDelta).toEqual({
+      key: 'maxHp',
+      beforeText: '42',
+      afterText: '28',
+      direction: 'danger',
+    });
+  });
+
+  it('ShopUI supports live hover/focus item stat preview, danger banner, scroll preservation, and post-buy diff highlights without initial false flash', () => {
+    class InteractiveMockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: InteractiveMockEl[] = [];
+      parent: InteractiveMockEl | null = null;
+      ownerDocument: InteractiveMockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: InteractiveMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: InteractiveMockEl): InteractiveMockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: InteractiveMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: InteractiveMockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, handler: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(handler);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string): void {
+        const list = this.listeners.get(type) ?? [];
+        for (const fn of list) fn();
+      }
+      findByClass(cls: string): InteractiveMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: InteractiveMockEl) => boolean): InteractiveMockEl[] {
+        const res: InteractiveMockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+
+    class InteractiveMockDoc {
+      defaultView = null;
+      head: InteractiveMockEl;
+      private byId = new Map<string, InteractiveMockEl>();
+      constructor() {
+        this.head = new InteractiveMockEl(this, 'head');
+      }
+      getElementById(id: string): InteractiveMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): InteractiveMockEl {
+        const el = new InteractiveMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new InteractiveMockDoc();
+    const root = new InteractiveMockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    // 验证新增预览与入手反馈样式规则存在且全样式表零 vw/vh
+    const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+    expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+    expect(styleEl.textContent).toContain('.iw-stat-preview-banner');
+    expect(styleEl.textContent).toContain('.iw-stat-line.is-preview-up');
+    expect(styleEl.textContent).toContain('.iw-stat-line.is-preview-down');
+    expect(styleEl.textContent).toContain('.iw-stat-line.is-preview-capped');
+    expect(styleEl.textContent).toContain('.iw-stat-line.is-preview-danger');
+    expect(styleEl.textContent).toContain('.iw-stat-line.is-stat-changed');
+    expect(styleEl.textContent).toContain('.iw-owned-item-pill.is-just-bought');
+
+    const rng = new SeededRng('track-1-shop-ui-hover');
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const initialPlayer: ShopPlayerSnapshot = {
+      ...base,
+      ownedItemIds: ['wolf_hair_tip'],
+      stats: applyStatModifiers(BASE_PLAYER_STATS, [SHOP_ITEMS_BY_ID.wolf_hair_tip!.statModifiers]),
+    };
+
+    const opened = openNightShop(10, initialPlayer, [], rng);
+    const state: ShopState = {
+      ...opened,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'item',
+          id: 'it_casket_slot',
+          itemId: 'celestial_script_casket',
+          rarity: 'legendary',
+          name: '天书金匣',
+          basePrice: 46,
+          price: 46,
+          locked: false,
+          sold: false,
+          shortEffect: '终极扩手速摸与奇运，舍兵刃速与轻步',
+          maxOwned: 1,
+        },
+        {
+          slotIndex: 1,
+          category: 'item',
+          id: 'it_dice_slot',
+          itemId: 'jade_dice',
+          rarity: 'uncommon',
+          name: '青玉暗骰',
+          basePrice: 20,
+          price: 20,
+          locked: false,
+          sold: false,
+          shortEffect: '高幸运高暴击，身板变脆',
+        },
+        ...opened.slots.slice(2),
+      ],
+    };
+
+    // 1. 首次挂载与 update：已有器物与属性均不得误触发高亮闪烁
+    shopUI.update(state, initialPlayer);
+    expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
+    expect(root.findAll((e) => e.classList.contains('is-stat-changed'))).toHaveLength(0);
+
+    const banner = root.findByClass('iw-stat-preview-banner')!;
+    expect(banner.style.display).toBe('none');
+    expect(banner.classList.contains('is-visible')).toBe(false);
+
+    const findStatLine = (statKey: string): InteractiveMockEl =>
+      root.findAll((e) => e.classList.contains('iw-stat-line') && e.dataset.statKey === statKey)[0]!;
+
+    const shelfCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+    const casketCard = shelfCards[0]!;
+    const diceCard = shelfCards[1]!;
+
+    // 2. 鼠标悬停「天书金匣」：右栏就地呈现 before → after，不重建 DOM
+    const handLineBefore = findStatLine('handLimit');
+    const atkSpdLineBefore = findStatLine('attackSpeed');
+    const maxHpLineBefore = findStatLine('maxHp');
+    casketCard.dispatch('mouseenter');
+
+    expect(findStatLine('handLimit')).toBe(handLineBefore);
+    expect(banner.style.display).toBe('flex');
+    expect(banner.classList.contains('is-visible')).toBe(true);
+    expect(banner.classList.contains('is-danger')).toBe(false);
+    expect(banner.textContent).toBe('预览购入「天书金匣」属性变化');
+
+    expect(handLineBefore.classList.contains('is-preview-up')).toBe(true);
+    expect(handLineBefore.children[1]!.textContent).toBe('8 张 → 10 张');
+    expect(atkSpdLineBefore.classList.contains('is-preview-down')).toBe(true);
+    expect(atkSpdLineBefore.children[1]!.textContent).toBe('100% → 90%');
+    expect(maxHpLineBefore.classList.contains('is-preview-up')).toBe(false);
+    expect(maxHpLineBefore.children[1]!.textContent).toBe('100');
+
+    // 悬停预览态可见文本同样严守纯中文零英文枚举
+    expect(root.collectAllText()).not.toMatch(
+      /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|card_pack|gold_wax|cinnabar|glaze|ink_seal)\b/i,
+    );
+
+    // 3. 移出悬停：完整恢复原属性展示与 tone 类，横幅隐藏
+    casketCard.dispatch('mouseleave');
+    expect(banner.style.display).toBe('none');
+    expect(banner.classList.contains('is-visible')).toBe(false);
+    expect(handLineBefore.classList.contains('is-preview-up')).toBe(false);
+    expect(handLineBefore.children[1]!.textContent).toBe('8 张');
+    expect(atkSpdLineBefore.classList.contains('is-preview-down')).toBe(false);
+    expect(atkSpdLineBefore.children[1]!.textContent).toBe('100%');
+
+    // 4. 键盘 focusin 聚焦「青玉暗骰」购买按钮：触发负护甲 danger 预览与警示横幅，focusout 复原
+    const diceBuyBtn = diceCard.findByClass('iw-shelf-buy-btn')!;
+    const armorLine = findStatLine('armor');
+    diceBuyBtn.dispatch('focusin');
+    expect(banner.classList.contains('is-visible')).toBe(true);
+    expect(banner.classList.contains('is-danger')).toBe(true);
+    expect(banner.textContent).toContain('购买后护甲为 -2，受击承伤加重');
+    expect(armorLine.classList.contains('is-preview-danger')).toBe(true);
+    expect(armorLine.children[1]!.textContent).toBe('0 → -2 (承伤+13%)');
+
+    diceBuyBtn.dispatch('focusout');
+    expect(banner.style.display).toBe('none');
+    expect(banner.classList.contains('is-danger')).toBe(false);
+    expect(armorLine.classList.contains('is-preview-danger')).toBe(false);
+    expect(armorLine.children[1]!.textContent).toBe('0');
+
+    // 5. 购入「天书金匣」后刷新 ShopUI：保持右栏滚动位置 + 精准标出新入手器物与变动属性
+    const scrollContainers = root.findAll((e) => e.classList.contains('iw-shop-scroll'));
+    const overviewScroll = scrollContainers[2]!;
+    overviewScroll.scrollTop = 148;
+
+    const bought = buyShelfItem(state, initialPlayer, 0, rng);
+    expect(bought.ok).toBe(true);
+    shopUI.update(bought.state, bought.player);
+
+    expect(overviewScroll.scrollTop).toBe(148);
+
+    const ownedPills = root.findAll((e) => e.classList.contains('iw-owned-item-pill'));
+    const casketPill = ownedPills.find((p) => p.dataset.itemId === 'celestial_script_casket')!;
+    const wolfPill = ownedPills.find((p) => p.dataset.itemId === 'wolf_hair_tip')!;
+    expect(casketPill.classList.contains('is-just-bought')).toBe(true);
+    expect(wolfPill.classList.contains('is-just-bought')).toBe(false);
+
+    expect(findStatLine('handLimit').classList.contains('is-stat-changed')).toBe(true);
+    expect(findStatLine('drawSpeed').classList.contains('is-stat-changed')).toBe(true);
+    expect(findStatLine('luck').classList.contains('is-stat-changed')).toBe(true);
+    expect(findStatLine('attackSpeed').classList.contains('is-stat-changed')).toBe(true);
+    expect(findStatLine('moveSpeed').classList.contains('is-stat-changed')).toBe(true);
+    expect(findStatLine('maxHp').classList.contains('is-stat-changed')).toBe(false);
+    expect(findStatLine('armor').classList.contains('is-stat-changed')).toBe(false);
+
+    // 6. 后续无属性变动的 update（如锁定/刷新）清除一次性刚入手高亮
+    shopUI.update(bought.state, bought.player);
+    expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
+    expect(root.findAll((e) => e.classList.contains('is-stat-changed'))).toHaveLength(0);
 
     shopUI.destroy();
   });

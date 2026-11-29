@@ -1,6 +1,7 @@
 import {
   ELEMENT_META,
   HAND_BASE_STATS,
+  SHOP_ITEMS_BY_ID,
   WALKERS_BY_ID,
   WAX_SEALS,
   WAX_SEAL_ORDER,
@@ -12,6 +13,7 @@ import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
   type ElementType,
+  type PlayerStats,
   type WeaponId,
 } from '../sim/contracts';
 import {
@@ -33,7 +35,9 @@ import {
   formatPlayerStatsView,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
+  previewItemPurchaseStats,
   type DeckServiceInteractMode,
+  type StatPreviewDelta,
 } from './shopViewModel';
 import {
   createEl,
@@ -98,7 +102,22 @@ export class ShopUI {
   private hoveredMergeWeaponId: WeaponId | null = null;
   private hoveredMergeTier: number | null = null;
   private weaponSlotEls: { readonly el: HTMLDivElement; readonly id: WeaponId; readonly tier: number }[] = [];
-  private toastMessage = '拖拽右栏灯芯调序；悬停兵刃预览合成';
+  private hoveredItemId: string | null = null;
+  private statLineEls = new Map<
+    keyof PlayerStats,
+    {
+      readonly line: HTMLDivElement;
+      readonly valueEl: HTMLSpanElement;
+      readonly baseText: string;
+      readonly baseToneClass: string;
+    }
+  >();
+  private statPreviewBannerEl: HTMLDivElement | null = null;
+  private prevOwnedItemCounts = new Map<string, number>();
+  private recentlyBoughtItemIds = new Set<string>();
+  private prevStatsSnapshot: PlayerStats | null = null;
+  private recentlyChangedStats = new Set<keyof PlayerStats>();
+  private toastMessage = '拖拽灯芯调序；悬停兵刃看合成，悬停器物看属性';
 
   private lastState: ShopState | null = null;
   private lastPlayer: ShopPlayerSnapshot | null = null;
@@ -177,6 +196,38 @@ export class ShopUI {
 
     this.hoveredMergeWeaponId = null;
     this.hoveredMergeTier = null;
+    this.hoveredItemId = null;
+
+    const nextOwnedCounts = new Map<string, number>();
+    if (player.ownedItemIds) {
+      for (let i = 0; i < player.ownedItemIds.length; i++) {
+        const id = player.ownedItemIds[i]!;
+        nextOwnedCounts.set(id, (nextOwnedCounts.get(id) ?? 0) + 1);
+      }
+    }
+
+    this.recentlyBoughtItemIds.clear();
+    this.recentlyChangedStats.clear();
+
+    if (this.prevStatsSnapshot !== null) {
+      for (const [itemId, nextCount] of nextOwnedCounts.entries()) {
+        const prevCount = this.prevOwnedItemCounts.get(itemId) ?? 0;
+        if (nextCount > prevCount) {
+          this.recentlyBoughtItemIds.add(itemId);
+        }
+      }
+
+      const statKeys = Object.keys(player.stats) as (keyof PlayerStats)[];
+      for (let i = 0; i < statKeys.length; i++) {
+        const key = statKeys[i]!;
+        if (player.stats[key] !== this.prevStatsSnapshot[key]) {
+          this.recentlyChangedStats.add(key);
+        }
+      }
+    }
+
+    this.prevOwnedItemCounts = nextOwnedCounts;
+    this.prevStatsSnapshot = { ...player.stats };
 
     const hasPendingPack = state.pendingCardPack !== null || state.pendingManualPack !== null;
     const deckVm = buildDeckOverviewViewModel(state, player);
@@ -217,6 +268,56 @@ export class ShopUI {
         slot.id === this.hoveredMergeWeaponId &&
         slot.tier === this.hoveredMergeTier;
       slot.el.classList.toggle('is-merge-match', matched);
+    }
+  }
+
+  private syncItemHoverPreview(): void {
+    const preview =
+      this.lastPlayer && this.hoveredItemId
+        ? previewItemPurchaseStats(this.lastPlayer, this.hoveredItemId)
+        : null;
+
+    const deltaMap = new Map<keyof PlayerStats, StatPreviewDelta>();
+    if (preview) {
+      for (let i = 0; i < preview.deltas.length; i++) {
+        const d = preview.deltas[i]!;
+        deltaMap.set(d.key, d);
+      }
+    }
+
+    for (const [key, entry] of this.statLineEls.entries()) {
+      entry.line.classList.remove(
+        'is-preview-up',
+        'is-preview-down',
+        'is-preview-capped',
+        'is-preview-danger',
+      );
+      const delta = deltaMap.get(key);
+      if (delta) {
+        entry.line.classList.add(`is-preview-${delta.direction}`);
+        entry.valueEl.className = '';
+        entry.valueEl.textContent = `${delta.beforeText} → ${delta.afterText}`;
+      } else {
+        entry.valueEl.className = entry.baseToneClass;
+        entry.valueEl.textContent = entry.baseText;
+      }
+    }
+
+    if (this.statPreviewBannerEl) {
+      if (preview) {
+        const itemName = SHOP_ITEMS_BY_ID[preview.itemId]?.name ?? '夜市器物';
+        this.statPreviewBannerEl.classList.add('is-visible');
+        this.statPreviewBannerEl.classList.toggle('is-danger', preview.dangerNote !== null);
+        this.statPreviewBannerEl.textContent =
+          preview.dangerNote !== null
+            ? `⚠ 购入「${itemName}」：${preview.dangerNote}`
+            : `预览购入「${itemName}」属性变化`;
+        this.statPreviewBannerEl.style.display = 'flex';
+      } else {
+        this.statPreviewBannerEl.classList.remove('is-visible', 'is-danger');
+        this.statPreviewBannerEl.textContent = '';
+        this.statPreviewBannerEl.style.display = 'none';
+      }
     }
   }
 
@@ -403,6 +504,23 @@ export class ShopUI {
       buyBtn.disabled = !vm.canBuy;
       buyBtn.title = vm.disabledReason ?? `花费 ${item.price} 墨滴购买`;
       buyBtn.addEventListener('click', () => this.callbacks.onBuySlot?.(item.slotIndex));
+
+      if (item.category === 'item' && !item.sold) {
+        const activateItemPreview = () => {
+          this.hoveredItemId = item.itemId;
+          this.syncItemHoverPreview();
+        };
+        const clearItemPreview = () => {
+          if (this.hoveredItemId === item.itemId) {
+            this.hoveredItemId = null;
+            this.syncItemHoverPreview();
+          }
+        };
+        card.addEventListener('mouseenter', activateItemPreview);
+        card.addEventListener('mouseleave', clearItemPreview);
+        buyBtn.addEventListener('focusin', activateItemPreview);
+        buyBtn.addEventListener('focusout', clearItemPreview);
+      }
 
       const lockBtn = createEl(
         doc,
@@ -715,6 +833,7 @@ export class ShopUI {
 
   private renderOverviewCol(player: ShopPlayerSnapshot): void {
     if (!this.overviewBodyEl) return;
+    const prevScroll = this.overviewBodyEl.scrollTop ?? 0;
     const doc = this.overviewBodyEl.ownerDocument;
     this.overviewBodyEl.replaceChildren();
 
@@ -821,10 +940,21 @@ export class ShopUI {
 
     // 4. 13 项属性速览表
     const statsBlock = createEl(doc, 'div', 'iw-overview-block');
-    statsBlock.appendChild(makeSubtitle('行者属性（13 项）', '护甲按双曲线减伤'));
+    statsBlock.appendChild(makeSubtitle('行者属性（13 项）', '悬停器物预览 · 护甲双曲线减伤'));
+    const previewBanner = createEl(doc, 'div', 'iw-stat-preview-banner');
+    previewBanner.style.display = 'none';
+    this.statPreviewBannerEl = previewBanner;
+    statsBlock.appendChild(previewBanner);
+
+    this.statLineEls.clear();
     const statsGrid = createEl(doc, 'div', 'iw-stats-grid');
     for (const entry of formatPlayerStatsView(player.stats, player.wicks)) {
-      const line = createEl(doc, 'div', 'iw-stat-line');
+      const line = createEl(
+        doc,
+        'div',
+        `iw-stat-line${this.recentlyChangedStats.has(entry.key) ? ' is-stat-changed' : ''}`,
+      );
+      line.dataset.statKey = entry.key;
       const toneClass =
         entry.tone === 'positive'
           ? 'is-pos'
@@ -832,12 +962,16 @@ export class ShopUI {
             ? 'is-neg'
             : entry.tone === 'capped'
               ? 'is-cap'
-              : undefined;
-      line.append(
-        createEl(doc, 'span', undefined, entry.label),
-        createEl(doc, 'span', toneClass, entry.valueText),
-      );
+              : '';
+      const valueEl = createEl(doc, 'span', toneClass || undefined, entry.valueText);
+      line.append(createEl(doc, 'span', undefined, entry.label), valueEl);
       statsGrid.appendChild(line);
+      this.statLineEls.set(entry.key, {
+        line,
+        valueEl,
+        baseText: entry.valueText,
+        baseToneClass: toneClass,
+      });
     }
     statsBlock.appendChild(statsGrid);
 
@@ -852,12 +986,15 @@ export class ShopUI {
       const ownedWrap = createEl(doc, 'div', 'iw-owned-items-wrap');
       for (const entry of buildOwnedItemsSummary(player.ownedItemIds)) {
         const pillText = entry.count > 1 ? `${entry.name} ×${entry.count}` : entry.name;
-        const pill = createEl(
-          doc,
-          'span',
-          `iw-owned-item-pill${entry.rarity === 'legendary' ? ' is-legendary' : ''}`,
-          pillText,
-        );
+        const pillClass = [
+          'iw-owned-item-pill',
+          entry.rarity === 'legendary' ? 'is-legendary' : '',
+          this.recentlyBoughtItemIds.has(entry.itemId) ? 'is-just-bought' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const pill = createEl(doc, 'span', pillClass, pillText);
+        pill.dataset.itemId = entry.itemId;
         pill.style.setProperty('--item-accent', entry.accentColor);
         const tipLines: string[] = [
           `${entry.name}（${entry.rarityLabel}${entry.maxOwned === 1 ? ' · 唯一' : ''}${entry.count > 1 ? ` · ×${entry.count}` : ''}）`,
@@ -882,6 +1019,7 @@ export class ShopUI {
     }
 
     this.overviewBodyEl.append(...blocks);
+    this.overviewBodyEl.scrollTop = prevScroll;
   }
 
   private renderPackModal(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -1050,5 +1188,12 @@ export class ShopUI {
     this.hoveredMergeWeaponId = null;
     this.hoveredMergeTier = null;
     this.weaponSlotEls = [];
+    this.hoveredItemId = null;
+    this.statLineEls.clear();
+    this.statPreviewBannerEl = null;
+    this.prevOwnedItemCounts.clear();
+    this.recentlyBoughtItemIds.clear();
+    this.prevStatsSnapshot = null;
+    this.recentlyChangedStats.clear();
   }
 }
