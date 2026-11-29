@@ -23,12 +23,16 @@ import {
   SHOP_SHELF_CONFIG,
   WALKERS,
   WALKERS_BY_ID,
+  WALKER_SIGNATURE_SECT,
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS,
   WICKS_BY_ID,
+  WICK_ROLE_TAGS_BY_SECT,
+  WICK_SHOP_AFFINITY_CONFIG,
   applyStatModifiers,
   calculateShopInterest,
+  deriveWickSynergyTag,
   getShopRerollPrice,
   resolveFusionType,
   validateCatalogIntegrity,
@@ -985,5 +989,53 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       excludeHighCardUnlessBuild: true,
       synergyTag: '绝品宗师 +2级',
     });
+  });
+
+  it('defines wick shelf build-affinity config, walker signature sects, and concise Chinese synergy tags for all 40 wicks', () => {
+    expect(WICK_SHOP_AFFINITY_CONFIG).toEqual({
+      singleMatchMult: 1.35,
+      multiMatchMult: 1.65,
+      walkerSignatureMult: 1.25,
+      avoidUnbuyableTwinWhenCapped: true,
+    });
+    expect(WALKER_SIGNATURE_SECT).toEqual({
+      book_burner: 'ember',
+      frost_wanderer: 'frost',
+      thunder_disciple: 'thunder',
+      faceless_actor: 'shadow',
+    });
+    expect(WICK_ROLE_TAGS_BY_SECT).toEqual({
+      ember: '推散牌/两对',
+      frost: '推同素/同顺',
+      thunder: '推顺子/连锁',
+      shadow: '推三条/重牌',
+      misc: '杂家通用',
+    });
+
+    for (const wick of WICKS) {
+      const tag = deriveWickSynergyTag(wick);
+      expect(tag.trim().length).toBeGreaterThanOrEqual(2);
+      expect(tag.length).toBeLessThanOrEqual(8);
+      expect(tag).not.toMatch(/[a-zA-Z]/);
+    }
+
+    // 关键特化与规则改写灯芯定向抽检
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_night_peddler!)).toBe('全场85折');
+    for (const twin of DUAL_SECT_WICKS) {
+      expect(deriveWickSynergyTag(twin)).toBe('双门融合');
+    }
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_all_in_ink!)).toBe('全牌计分');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_step_lightning!)).toBe('改顺子规则');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_sky_bridge!)).toBe('改顺子规则');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_snow_bridge!)).toBe('改同素规则');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_twin_channel!)).toBe('对子可融合');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_ice_crack!)).toBe('推同素');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_heaven_drum!)).toBe('推顺子');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_ash_kiln!)).toBe('伴随弃牌');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_frozen_sleeve!)).toBe('留手增益');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_eternal_rime!)).toBe('留手增益');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_crimson_lotus!)).toBe('事件联动');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('推散牌/两对');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_miser_lamp!)).toBe('杂家通用');
   });
 });

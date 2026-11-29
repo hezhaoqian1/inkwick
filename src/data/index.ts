@@ -10,6 +10,8 @@ import {
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS,
   SHOP_ITEMS_BY_ID,
+  WICK_SHOP_AFFINITY_CONFIG,
+  deriveWickSynergyTag,
 } from './shop';
 import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
 import { WALKERS, WALKERS_BY_ID } from './walkers';
@@ -102,7 +104,39 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
       errors.push(`Wick "${wick.id}" violates 5-slot invariant via extraWickSlots`);
     }
 
+    const synergyTag = deriveWickSynergyTag(wick);
+    if (synergyTag.trim().length === 0) {
+      errors.push(`Wick "${wick.id}" derived empty synergyTag`);
+    } else if (/[a-zA-Z]{2,}/.test(synergyTag)) {
+      errors.push(`Wick "${wick.id}" synergyTag contains ASCII token: "${synergyTag}"`);
+    }
+
     wicksPerSect[wick.sect] += 1;
+  }
+
+  if (
+    !Number.isFinite(WICK_SHOP_AFFINITY_CONFIG.singleMatchMult) ||
+    WICK_SHOP_AFFINITY_CONFIG.singleMatchMult < 1
+  ) {
+    errors.push(
+      `WICK_SHOP_AFFINITY_CONFIG.singleMatchMult must be >= 1, got ${WICK_SHOP_AFFINITY_CONFIG.singleMatchMult}`,
+    );
+  }
+  if (
+    !Number.isFinite(WICK_SHOP_AFFINITY_CONFIG.multiMatchMult) ||
+    WICK_SHOP_AFFINITY_CONFIG.multiMatchMult < WICK_SHOP_AFFINITY_CONFIG.singleMatchMult
+  ) {
+    errors.push(
+      `WICK_SHOP_AFFINITY_CONFIG.multiMatchMult (${WICK_SHOP_AFFINITY_CONFIG.multiMatchMult}) must be >= singleMatchMult (${WICK_SHOP_AFFINITY_CONFIG.singleMatchMult})`,
+    );
+  }
+  if (
+    !Number.isFinite(WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult) ||
+    WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult < 1
+  ) {
+    errors.push(
+      `WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult must be >= 1, got ${WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult}`,
+    );
   }
 
   for (const sect of SECT_IDS) {
