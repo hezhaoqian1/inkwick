@@ -1807,12 +1807,28 @@ export class CombatSim {
       (mods?.chainBonus ?? 0) + (WALKERS_BY_ID[p.walkerId]?.thunderChainBonus ?? 0);
     const burnBonus = mods?.burnDurationBonus ?? 0;
     const critBonus = mods?.critChanceBonus ?? 0;
-    const lifestealBonus = mods?.lifestealBonus ?? 0;
+    const rawLifestealBonus = mods?.lifestealBonus;
+    const lifestealBonus =
+      rawLifestealBonus !== undefined && Number.isFinite(rawLifestealBonus)
+        ? rawLifestealBonus
+        : 0;
     const chipsPerChain = mods?.chipsPerChain ?? 0;
 
-    const metaMult = breakdown.fusionType
-      ? FUSION_META[breakdown.fusionType].spellMultiplier
-      : ELEMENT_META[breakdown.primaryElement].spellMultiplier;
+    const fusion = breakdown.fusionType;
+    const element = breakdown.primaryElement;
+    const includesShadowSpell =
+      fusion === 'ember_shadow' ||
+      fusion === 'frost_shadow' ||
+      fusion === 'thunder_shadow' ||
+      (!fusion && element === 'shadow');
+    const lifestealRate = Math.max(
+      0,
+      (includesShadowSpell ? 0.08 : 0) + lifestealBonus,
+    );
+
+    const metaMult = fusion
+      ? FUSION_META[fusion].spellMultiplier
+      : ELEMENT_META[element].spellMultiplier;
     const baseDamage =
       breakdown.finalScore *
       SPELL_SCORE_DAMAGE_SCALE *
@@ -1821,7 +1837,6 @@ export class CombatSim {
 
     const triggers = 1 + Math.max(0, breakdown.retriggerCount);
     let totalLifestealDamage = 0;
-    let lifestealRate = 0;
 
     for (let trig = 0; trig < triggers; trig++) {
       const nearest = this.enemyHash.queryNearest(
@@ -1846,9 +1861,6 @@ export class CombatSim {
             this.arena.height - this.arena.wallInset - 20,
           );
 
-      const fusion = breakdown.fusionType;
-      const element = breakdown.primaryElement;
-
       if (fusion === 'ember_frost') {
         const radius = 230 * aoeMult;
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
@@ -1856,7 +1868,7 @@ export class CombatSim {
           const e = hits[i];
           const isFrozen = e.frozenTimer > 0;
           const mult = isFrozen ? 1.5 * frozenMult : 1.0;
-          this.dealSpellDamage(
+          const dealt = this.dealSpellDamage(
             e,
             baseDamage * mult,
             p.stats.critChance + critBonus,
@@ -1865,6 +1877,7 @@ export class CombatSim {
             anchorY,
             340,
           );
+          totalLifestealDamage += dealt;
           if (isFrozen) {
             e.frozenTimer = 0;
           }
@@ -1907,7 +1920,7 @@ export class CombatSim {
               const target = blastHits[b];
               if (target.id !== struck.id) {
                 const splashMult = target.frozenTimer > 0 ? frozenMult : 1.0;
-                this.dealSpellDamage(
+                const dealt = this.dealSpellDamage(
                   target,
                   baseHopDmg * 0.55 * splashMult,
                   p.stats.critChance + critBonus,
@@ -1916,6 +1929,7 @@ export class CombatSim {
                   struck.y,
                   180,
                 );
+                totalLifestealDamage += dealt;
               }
               this.applyBurnToEnemy(
                 target,
@@ -1927,6 +1941,7 @@ export class CombatSim {
           },
           frozenMult,
         );
+        totalLifestealDamage += chain.totalDamage;
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -1940,7 +1955,6 @@ export class CombatSim {
       } else if (fusion === 'ember_shadow') {
         const radius = 185 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
@@ -1988,6 +2002,7 @@ export class CombatSim {
           },
           1.35 * frozenMult,
         );
+        totalLifestealDamage += chain.totalDamage;
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2001,7 +2016,6 @@ export class CombatSim {
       } else if (fusion === 'frost_shadow') {
         const radius = 215 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
@@ -2032,7 +2046,6 @@ export class CombatSim {
       } else if (fusion === 'thunder_shadow') {
         const maxHops = 3 + chainBonus;
         const critChance = clamp(p.stats.critChance + 0.3 + critBonus, 0, 1);
-        lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const chain = this.runThunderChain(
           maxHops,
           300,
@@ -2061,7 +2074,7 @@ export class CombatSim {
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
           const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          this.dealSpellDamage(
+          const dealt = this.dealSpellDamage(
             e,
             baseDamage * mult,
             p.stats.critChance + critBonus,
@@ -2070,6 +2083,7 @@ export class CombatSim {
             anchorY,
             220,
           );
+          totalLifestealDamage += dealt;
           this.applyBurnToEnemy(
             e,
             3.0 + burnBonus,
@@ -2093,7 +2107,7 @@ export class CombatSim {
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
           const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          this.dealSpellDamage(
+          const dealt = this.dealSpellDamage(
             e,
             baseDamage * mult,
             p.stats.critChance + critBonus,
@@ -2102,6 +2116,7 @@ export class CombatSim {
             p.y,
             170,
           );
+          totalLifestealDamage += dealt;
           this.applySlowToEnemy(e, 3.5, 0.45);
           this.applyFreezeToEnemy(e, 1.6);
         }
@@ -2128,6 +2143,7 @@ export class CombatSim {
           undefined,
           frozenMult,
         );
+        totalLifestealDamage += chain.totalDamage;
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2141,7 +2157,6 @@ export class CombatSim {
       } else {
         const radius = 165 * aoeMult;
         const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        lifestealRate = Math.max(lifestealRate, 0.08 + lifestealBonus);
         const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
         for (let i = 0; i < hits.length; i++) {
           const e = hits[i];
@@ -2428,7 +2443,7 @@ export class CombatSim {
     chipsPerChain: number,
     finalChips: number,
     element: ElementType,
-    onEachHit?: (enemy: EnemyEntity, hopDmg: number) => void,
+    onEachHit?: (enemy: EnemyEntity, baseHopDmg: number) => void,
     frozenBonusMult = 1.0,
   ): { points: Vec2[]; totalDamage: number; lastX: number; lastY: number } {
     const p = this.player;

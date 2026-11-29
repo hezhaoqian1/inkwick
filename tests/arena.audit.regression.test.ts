@@ -2628,3 +2628,978 @@ describe('Audit Regression 11: Gambler night-start random temporary wick & night
     expect(live.getStateHash()).toBe(liveHash);
   });
 });
+
+// =========================================================================
+// 12. Unified lifestealBonus consumption across all 10 spell branches
+// =========================================================================
+
+describe('Audit Regression 12: Unified lifestealBonus consumption across all 10 spell branches', () => {
+  interface SpellBranchSpec {
+    readonly label: string;
+    readonly primaryElement: ElementType;
+    readonly fusionType: ScoreBreakdown['fusionType'];
+  }
+
+  const NON_SHADOW_BRANCHES: readonly SpellBranchSpec[] = [
+    { label: 'ember', primaryElement: 'ember', fusionType: null },
+    { label: 'frost', primaryElement: 'frost', fusionType: null },
+    { label: 'thunder', primaryElement: 'thunder', fusionType: null },
+    { label: 'ember_frost', primaryElement: 'ember', fusionType: 'ember_frost' },
+    { label: 'ember_thunder', primaryElement: 'ember', fusionType: 'ember_thunder' },
+    { label: 'frost_thunder', primaryElement: 'frost', fusionType: 'frost_thunder' },
+  ];
+
+  const SHADOW_BRANCHES: readonly SpellBranchSpec[] = [
+    { label: 'shadow', primaryElement: 'shadow', fusionType: null },
+    { label: 'ember_shadow', primaryElement: 'ember', fusionType: 'ember_shadow' },
+    { label: 'frost_shadow', primaryElement: 'frost', fusionType: 'frost_shadow' },
+    { label: 'thunder_shadow', primaryElement: 'thunder', fusionType: 'thunder_shadow' },
+  ];
+
+  const ALL_REAL_NON_SHADOW_HANDS: ReadonlyArray<{
+    readonly label: string;
+    readonly expectedElement: ElementType;
+    readonly expectedFusion: ScoreBreakdown['fusionType'];
+    readonly cards: readonly Card[];
+    readonly castIndices: readonly number[];
+  }> = [
+    {
+      label: 'ember',
+      expectedElement: 'ember',
+      expectedFusion: null,
+      cards: [makeCard('re1', 'ember', 10), makeCard('re2', 'ember', 10)],
+      castIndices: [0, 1],
+    },
+    {
+      label: 'frost',
+      expectedElement: 'frost',
+      expectedFusion: null,
+      cards: [makeCard('rf1', 'frost', 10), makeCard('rf2', 'frost', 10)],
+      castIndices: [0, 1],
+    },
+    {
+      label: 'thunder',
+      expectedElement: 'thunder',
+      expectedFusion: null,
+      cards: [makeCard('rt1', 'thunder', 10), makeCard('rt2', 'thunder', 10)],
+      castIndices: [0, 1],
+    },
+    {
+      label: 'ember_frost',
+      expectedElement: 'ember',
+      expectedFusion: 'ember_frost',
+      cards: [
+        makeCard('ref1', 'ember', 10),
+        makeCard('ref2', 'ember', 10),
+        makeCard('ref3', 'frost', 8),
+        makeCard('ref4', 'frost', 8),
+      ],
+      castIndices: [0, 1, 2, 3],
+    },
+    {
+      label: 'ember_thunder',
+      expectedElement: 'ember',
+      expectedFusion: 'ember_thunder',
+      cards: [
+        makeCard('ret1', 'ember', 10),
+        makeCard('ret2', 'ember', 10),
+        makeCard('ret3', 'thunder', 8),
+        makeCard('ret4', 'thunder', 8),
+      ],
+      castIndices: [0, 1, 2, 3],
+    },
+    {
+      label: 'frost_thunder',
+      expectedElement: 'frost',
+      expectedFusion: 'frost_thunder',
+      cards: [
+        makeCard('rft1', 'frost', 10),
+        makeCard('rft2', 'frost', 10),
+        makeCard('rft3', 'thunder', 8),
+        makeCard('rft4', 'thunder', 8),
+      ],
+      castIndices: [0, 1, 2, 3],
+    },
+  ];
+
+  function createStubBranchSim(
+    seed: string,
+    branch: SpellBranchSpec,
+    opts: {
+      handType?: ScoreBreakdown['handType'];
+      finalScore?: number;
+      retriggerCount?: number;
+      spellModifiers?: ScoreBreakdown['spellModifiers'];
+      maxHp?: number;
+      damagePct?: number;
+    } = {},
+  ): CombatSim {
+    const breakdown = makeBreakdown({
+      handType: opts.handType ?? 'pair',
+      primaryElement: branch.primaryElement,
+      fusionType: branch.fusionType,
+      finalChips: 100,
+      finalMult: 2,
+      finalScore: opts.finalScore ?? 1200,
+      retriggerCount: opts.retriggerCount ?? 0,
+      spellModifiers: opts.spellModifiers,
+    });
+    let castDone = false;
+    const stubEngine: CardEnginePort = {
+      getHand: () => [
+        makeCard('s0', branch.primaryElement, 8),
+        makeCard('s1', branch.primaryElement, 8),
+      ],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => (castDone ? 1 : 0),
+      getDrawProgress: () => 0,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => {
+        if (castDone) return null;
+        castDone = true;
+        return breakdown;
+      },
+    };
+    const sim = new CombatSim({
+      seed,
+      startingWeapons: [],
+      startingStats: {
+        maxHp: opts.maxHp ?? 1000,
+        armor: 0,
+        dodge: 0,
+        critChance: 0,
+        damagePct: opts.damagePct ?? 1.0,
+      },
+      cardEngine: stubEngine,
+    });
+    sim.events.drain();
+    return sim;
+  }
+
+  function createRealEngineSim(
+    seed: string,
+    cards: readonly Card[],
+    wicks: WickState[],
+    opts: { maxHp?: number; damagePct?: number } = {},
+  ): CombatSim {
+    const deck = cards.map((c) => ({ ...c }));
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng(`${seed}-cards`),
+      config: { maxHandSize: 8, drawInterval: 99, castCooldown: 1 },
+      openingDrawCount: deck.length,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    engine.setEquippedWicks(wicks);
+    const sim = new CombatSim({
+      seed,
+      openingDrawCount: deck.length,
+      startingWeapons: [],
+      startingStats: {
+        maxHp: opts.maxHp ?? 1000,
+        armor: 0,
+        dodge: 0,
+        critChance: 0,
+        damagePct: opts.damagePct ?? 5.0,
+      },
+      startingWicks: wicks,
+      cardEngine: engine,
+    });
+    sim.events.drain();
+    return sim;
+  }
+
+  function woundPlayerCleanly(sim: CombatSim, hpLoss: number): number {
+    const p = sim.getSnapshot().player;
+    const attacker = sim.spawnEnemy('ink_spirit', p.x, p.y, false);
+    attacker.contactDamage = hpLoss;
+    sim.step(IDLE);
+    attacker.hp = 0;
+    sim.step(IDLE);
+    sim.events.drain();
+    return sim.getSnapshot().player.hp;
+  }
+
+  function spawnTargetCluster(sim: CombatSim, hp = 50_000): void {
+    const p = sim.getSnapshot().player;
+    const offsets: ReadonlyArray<readonly [number, number]> = [
+      [80, 0],
+      [140, 0],
+      [140, 55],
+    ];
+    for (const [dx, dy] of offsets) {
+      const e = sim.spawnEnemy('inkstone_golem', p.x + dx, p.y + dy, false);
+      e.hp = hp;
+      e.maxHp = hp;
+    }
+  }
+
+  function sumDirectSpellDamage(events: readonly SimEvent[]): number {
+    return events
+      .filter(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt' && e.isSpell === true && e.isDot !== true,
+      )
+      .reduce((acc, e) => acc + e.amount, 0);
+  }
+
+  it('guards bare non-shadow spells (all 6 branches, high_card/pair/retrigger & real CardEngine pairs/fusions) at strictly 0 heal when no lifesteal source is equipped', () => {
+    // 1) Stubbed checks across all 6 non-shadow branches for high_card, pair + retrigger, with undefined or 0 lifestealBonus
+    const variants: ReadonlyArray<{
+      name: string;
+      handType: ScoreBreakdown['handType'];
+      retriggerCount: number;
+      spellModifiers: ScoreBreakdown['spellModifiers'];
+    }> = [
+      { name: 'high_card_undef', handType: 'high_card', retriggerCount: 0, spellModifiers: undefined },
+      { name: 'pair_retrigger_zero', handType: 'pair', retriggerCount: 1, spellModifiers: { lifestealBonus: 0 } },
+    ];
+
+    for (const branch of NON_SHADOW_BRANCHES) {
+      for (const variant of variants) {
+        const sim = createStubBranchSim(`ls12-bare-${branch.label}-${variant.name}`, branch, {
+          handType: variant.handType,
+          finalScore: 1500,
+          retriggerCount: variant.retriggerCount,
+          spellModifiers: variant.spellModifiers,
+          maxHp: 1000,
+        });
+        const woundedHp = woundPlayerCleanly(sim, 400);
+        expect(woundedHp).toBe(600);
+        spawnTargetCluster(sim);
+
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+        const directDmg = sumDirectSpellDamage(sim.events.drain());
+        expect(directDmg, `${branch.label}/${variant.name} directDmg`).toBeGreaterThan(0);
+        expect(sim.getSnapshot().player.hp, `${branch.label}/${variant.name} hp`).toBe(600);
+      }
+    }
+
+    // 2) Real CardEngine bare pairs & fusions (no wicks): confirms resolveHandSpellModifiers writes 0 lifestealBonus and player HP never increases
+    for (const spec of ALL_REAL_NON_SHADOW_HANDS) {
+      const sim = createRealEngineSim(`ls12-real-bare-${spec.label}`, spec.cards, []);
+      const woundedHp = woundPlayerCleanly(sim, 400);
+      expect(woundedHp).toBe(600);
+      spawnTargetCluster(sim);
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [...spec.castIndices] });
+      const evs = sim.events.drain();
+      const castEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+      );
+      expect(castEv?.breakdown.primaryElement, `${spec.label} element`).toBe(spec.expectedElement);
+      expect(castEv?.breakdown.fusionType, `${spec.label} fusion`).toBe(spec.expectedFusion);
+      expect(castEv?.breakdown.spellModifiers?.lifestealBonus ?? 0, `${spec.label} bare bonus`).toBe(0);
+      expect(sumDirectSpellDamage(evs), `${spec.label} bare dmg`).toBeGreaterThan(0);
+      expect(sim.getSnapshot().player.hp, `${spec.label} bare hp`).toBe(600);
+    }
+
+    // 3) Real CardEngine bare 1-card non-shadow high_card & bare retriggered non-shadow two_pair (wick_double_echo, no lifesteal)
+    const bareSoloSim = createRealEngineSim('ls12-real-bare-solo-ember', [makeCard('bse1', 'ember', 10)], []);
+    expect(woundPlayerCleanly(bareSoloSim, 400)).toBe(600);
+    spawnTargetCluster(bareSoloSim);
+    bareSoloSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0] });
+    const bareSoloEvs = bareSoloSim.events.drain();
+    const bareSoloCast = bareSoloEvs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(bareSoloCast?.breakdown.handType).toBe('high_card');
+    expect(bareSoloCast?.breakdown.spellModifiers?.lifestealBonus ?? 0).toBe(0);
+    expect(sumDirectSpellDamage(bareSoloEvs)).toBeGreaterThan(0);
+    expect(bareSoloSim.getSnapshot().player.hp).toBe(600);
+
+    const bareEchoSim = createRealEngineSim(
+      'ls12-real-bare-echo-two-pair',
+      ALL_REAL_NON_SHADOW_HANDS[3]!.cards, // ember_frost two_pair
+      [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+    );
+    expect(woundPlayerCleanly(bareEchoSim, 400)).toBe(600);
+    spawnTargetCluster(bareEchoSim);
+    bareEchoSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1, 2, 3] });
+    const bareEchoEvs = bareEchoSim.events.drain();
+    const bareEchoCast = bareEchoEvs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(bareEchoCast?.breakdown.retriggerCount).toBeGreaterThanOrEqual(1);
+    expect(bareEchoCast?.breakdown.spellModifiers?.lifestealBonus ?? 0).toBe(0);
+    expect(sumDirectSpellDamage(bareEchoEvs)).toBeGreaterThan(0);
+    expect(bareEchoSim.getSnapshot().player.hp).toBe(600);
+  });
+
+  it('heals wounded player across all 6 non-shadow branches via lifestealBonus & real wick_faceless_wick / Shadow resonance, includes ember_thunder splash, excludes Burn DoT, and caps at 15% maxHp', () => {
+    const rate = 0.04;
+    const maxHp = 1000;
+    const woundedStart = 600;
+
+    // 1) Exact formula round(min(maxHp * 0.15, directSpellDmg * lifestealRate)) across all 6 non-shadow branches
+    for (const branch of NON_SHADOW_BRANCHES) {
+      const sim = createStubBranchSim(`ls12-cross-${branch.label}`, branch, {
+        finalScore: 400,
+        spellModifiers: { lifestealBonus: rate, critChanceBonus: -10 },
+        maxHp,
+      });
+      expect(woundPlayerCleanly(sim, maxHp - woundedStart)).toBe(woundedStart);
+      spawnTargetCluster(sim);
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const directDmg = sumDirectSpellDamage(evs);
+      expect(directDmg, `${branch.label} directDmg`).toBeGreaterThan(0);
+
+      const expectedHeal = Math.round(Math.min(maxHp * 0.15, directDmg * rate));
+      expect(expectedHeal, `${branch.label} expectedHeal`).toBeGreaterThan(0);
+      expect(expectedHeal, `${branch.label} below cap`).toBeLessThan(maxHp * 0.15);
+      expect(sim.getSnapshot().player.hp, `${branch.label} exact heal`).toBe(
+        woundedStart + expectedHeal,
+      );
+
+      // Verify ember_thunder includes BOTH main thunder chain AND ember splash hits, AND Burn DoT ticks never heal
+      if (branch.fusionType === 'ember_thunder') {
+        const directEvs = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.isSpell === true && e.isDot !== true,
+        );
+        const thunderChainDmg = directEvs
+          .filter((e) => e.element === 'thunder')
+          .reduce((acc, e) => acc + e.amount, 0);
+        const emberSplashDmg = directEvs
+          .filter((e) => e.element === 'ember')
+          .reduce((acc, e) => acc + e.amount, 0);
+        expect(thunderChainDmg).toBeGreaterThan(0);
+        expect(emberSplashDmg).toBeGreaterThan(0);
+        expect(thunderChainDmg + emberSplashDmg).toBe(directDmg);
+        // Heal strictly exceeds chain-only lifesteal, proving splash damage entered totalLifestealDamage
+        expect(expectedHeal).toBeGreaterThan(Math.round(thunderChainDmg * rate));
+      }
+
+      if (
+        branch.primaryElement === 'ember' ||
+        branch.fusionType === 'ember_frost' ||
+        branch.fusionType === 'ember_thunder'
+      ) {
+        const hpAfterDirect = sim.getSnapshot().player.hp;
+        const dotEvents: Array<Extract<SimEvent, { type: 'damage_dealt' }>> = [];
+        let playerDamagedDuringDot = false;
+        for (let t = 0; t < 20; t++) {
+          sim.step(IDLE);
+          for (const ev of sim.events.drain()) {
+            if (ev.type === 'damage_dealt' && ev.isDot === true) {
+              dotEvents.push(ev);
+            } else if (ev.type === 'player_damaged') {
+              playerDamagedDuringDot = true;
+            }
+          }
+        }
+        expect(playerDamagedDuringDot, `${branch.label} no masking contact damage during DoT`).toBe(
+          false,
+        );
+        expect(dotEvents.length, `${branch.label} burn DoT fired`).toBeGreaterThanOrEqual(1);
+        expect(sim.getSnapshot().player.hp, `${branch.label} burn DoT must not heal`).toBe(
+          hpAfterDirect,
+        );
+      }
+    }
+
+    // 2) Single-cast 15% maxHp hard cap (even with massive score + retrigger) across all 6 non-shadow branches
+    for (const branch of NON_SHADOW_BRANCHES) {
+      const capSim = createStubBranchSim(`ls12-cap-${branch.label}`, branch, {
+        finalScore: 50_000,
+        retriggerCount: 1,
+        spellModifiers: { lifestealBonus: 0.2, critChanceBonus: -10 },
+        maxHp: 1000,
+      });
+      expect(woundPlayerCleanly(capSim, 500)).toBe(500);
+      spawnTargetCluster(capSim, 200_000);
+
+      capSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const directDmg = sumDirectSpellDamage(capSim.events.drain());
+      expect(directDmg * 0.2).toBeGreaterThan(150);
+      expect(capSim.getSnapshot().player.hp, `${branch.label} 15% cap`).toBe(650);
+    }
+
+    // Full-HP & near-full-HP overheal clamp guard on non-shadow lifesteal
+    const fullHpSim = createStubBranchSim('ls12-full-hp-guard', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 400,
+      spellModifiers: { lifestealBonus: 0.1, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    spawnTargetCluster(fullHpSim);
+    fullHpSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(fullHpSim.getSnapshot().player.hp).toBe(1000);
+
+    const nearFullSim = createStubBranchSim('ls12-near-full-clamp', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 400,
+      spellModifiers: { lifestealBonus: 0.1, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    expect(woundPlayerCleanly(nearFullSim, 3)).toBe(997);
+    spawnTargetCluster(nearFullSim);
+    nearFullSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(nearFullSim.getSnapshot().player.hp).toBe(1000);
+
+    // Empty-air cast (no enemies hit -> totalLifestealDamage === 0) never heals even with high lifestealBonus
+    const emptyAirSim = createStubBranchSim('ls12-empty-air', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 1000,
+      spellModifiers: { lifestealBonus: 0.5, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    expect(woundPlayerCleanly(emptyAirSim, 400)).toBe(600);
+    emptyAirSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sumDirectSpellDamage(emptyAirSim.events.drain())).toBe(0);
+    expect(emptyAirSim.getSnapshot().player.hp).toBe(600);
+
+    // Uncapped retrigger sums direct damage across ALL triggers before applying lifestealRate
+    const singleTrigSim = createStubBranchSim('ls12-retrig-1x', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 200,
+      retriggerCount: 0,
+      spellModifiers: { lifestealBonus: 0.04, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    const doubleTrigSim = createStubBranchSim('ls12-retrig-2x', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 200,
+      retriggerCount: 1,
+      spellModifiers: { lifestealBonus: 0.04, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    expect(woundPlayerCleanly(singleTrigSim, 400)).toBe(600);
+    expect(woundPlayerCleanly(doubleTrigSim, 400)).toBe(600);
+    spawnTargetCluster(singleTrigSim);
+    spawnTargetCluster(doubleTrigSim);
+    singleTrigSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    doubleTrigSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const dmg1x = sumDirectSpellDamage(singleTrigSim.events.drain());
+    const dmg2x = sumDirectSpellDamage(doubleTrigSim.events.drain());
+    expect(dmg2x).toBe(dmg1x * 2);
+    const heal1x = singleTrigSim.getSnapshot().player.hp - 600;
+    const heal2x = doubleTrigSim.getSnapshot().player.hp - 600;
+    expect(heal1x).toBe(Math.round(dmg1x * 0.04));
+    expect(heal2x).toBe(Math.round(dmg2x * 0.04));
+    expect(heal2x).toBeGreaterThan(heal1x);
+
+    // 3) Real CardEngine.cast pipeline with wick_faceless_wick (+4% lifesteal) across all 6 non-shadow branches
+    const facelessWick: WickState[] = [{ id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 }];
+    for (const spec of ALL_REAL_NON_SHADOW_HANDS) {
+      const sim = createRealEngineSim(`ls12-real-faceless-${spec.label}`, spec.cards, facelessWick, {
+        maxHp: 1000,
+        damagePct: 2.0,
+      });
+      expect(woundPlayerCleanly(sim, 400)).toBe(600);
+      spawnTargetCluster(sim);
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [...spec.castIndices] });
+      const evs = sim.events.drain();
+      const castEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+      );
+      expect(castEv?.breakdown.primaryElement, `${spec.label} element`).toBe(spec.expectedElement);
+      expect(castEv?.breakdown.fusionType, `${spec.label} fusion`).toBe(spec.expectedFusion);
+      expect(castEv?.breakdown.spellModifiers?.lifestealBonus, `${spec.label} faceless bonus`).toBeCloseTo(
+        0.04,
+        5,
+      );
+      const directDmg = sumDirectSpellDamage(evs);
+      const expectedHeal = Math.round(Math.min(150, directDmg * 0.04));
+      expect(expectedHeal, `${spec.label} faceless heal > 0`).toBeGreaterThan(0);
+      expect(expectedHeal, `${spec.label} faceless below cap`).toBeLessThan(150);
+      expect(sim.getSnapshot().player.hp, `${spec.label} faceless hp`).toBe(600 + expectedHeal);
+    }
+
+    // 4) Real CardEngine.cast pipeline with Shadow 2-sect resonance (+2% lifesteal) on a mixed non-shadow Ember three_of_a_kind (2 Ember + 1 Shadow)
+    const shadow2ResonanceWicks: WickState[] = [
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+    ];
+    const mixedTripletCards: Card[] = [
+      makeCard('mt1', 'ember', 5),
+      makeCard('mt2', 'ember', 5),
+      makeCard('mt3', 'shadow', 5),
+    ];
+    const resSim = createRealEngineSim('ls12-real-shadow2-ember', mixedTripletCards, shadow2ResonanceWicks, {
+      maxHp: 1000,
+      damagePct: 1.0,
+    });
+    expect(woundPlayerCleanly(resSim, 400)).toBe(600);
+    spawnTargetCluster(resSim);
+
+    resSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1, 2] });
+    const resEvs = resSim.events.drain();
+    const resCast = resEvs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(resCast?.breakdown.primaryElement).toBe('ember');
+    expect(resCast?.breakdown.fusionType).toBeNull();
+    expect(resCast?.breakdown.spellModifiers?.lifestealBonus).toBeCloseTo(0.02, 5);
+    const resDirectDmg = sumDirectSpellDamage(resEvs);
+    const resExpectedHeal = Math.round(Math.min(150, resDirectDmg * 0.02));
+    expect(resExpectedHeal).toBeGreaterThan(0);
+    expect(resExpectedHeal).toBeLessThan(150);
+    expect(resSim.getSnapshot().player.hp).toBe(600 + resExpectedHeal);
+
+    // 5) Boss Phase-2 lock & transition invulnerability: lifesteal uses actual appliedDamage (never uncapped proposed damage, and 0 heal when invulnerable)
+    const bossLockSim = createStubBranchSim('ls12-boss-p2-lock-cap', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 2000,
+      retriggerCount: 1,
+      spellModifiers: { lifestealBonus: 0.04, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    expect(woundPlayerCleanly(bossLockSim, 400)).toBe(600);
+    const bp = bossLockSim.getSnapshot().player;
+    const boss = bossLockSim.spawnBoss(PAPER_JUDGE_ID, bp.x + 120, bp.y);
+    boss.maxHp = 1000;
+    boss.hp = 600; // Phase-2 floor = 500 -> trigger 0 applies 100 & enters invulnerability; trigger 1 deals 0
+    bossLockSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const bossLockEvs = bossLockSim.events.drain();
+    const bossAppliedDmg = sumDirectSpellDamage(bossLockEvs);
+    expect(bossAppliedDmg).toBe(100);
+    expect(bossLockSim.getSnapshot().boss?.phase).toBe(2);
+    expect(bossLockSim.getSnapshot().boss?.phaseTransitionTimer).toBeGreaterThan(0);
+    expect(bossLockSim.getSnapshot().player.hp).toBe(600 + Math.round(100 * 0.04));
+
+    // Pure invulnerable Boss cast (phaseTransitionTimer > 0): appliedDamage === 0 -> strictly 0 heal
+    const bossInvulnSim = createStubBranchSim('ls12-boss-invuln-zero', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 2000,
+      spellModifiers: { lifestealBonus: 0.1, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    expect(woundPlayerCleanly(bossInvulnSim, 400)).toBe(600);
+    const bip = bossInvulnSim.getSnapshot().player;
+    const invulnBoss = bossInvulnSim.spawnBoss(PAPER_JUDGE_ID, bip.x + 120, bip.y);
+    invulnBoss.maxHp = 1000;
+    invulnBoss.hp = 550;
+    // Push Boss into Phase 2 transition invulnerability first via a single player projectile
+    bossInvulnSim.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: invulnBoss.x,
+      y: invulnBoss.y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      damage: 200,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.5,
+      maxLifetime: 0.5,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    bossInvulnSim.step(IDLE);
+    bossInvulnSim.events.drain();
+    expect(bossInvulnSim.getSnapshot().boss?.phaseTransitionTimer).toBeGreaterThan(0);
+    const hpBeforeInvulnCast = bossInvulnSim.getSnapshot().player.hp;
+    bossInvulnSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sumDirectSpellDamage(bossInvulnSim.events.drain())).toBe(0);
+    expect(bossInvulnSim.getSnapshot().player.hp).toBe(hpBeforeInvulnCast);
+
+    // 6) Dead-player guard (p.hp <= 0): spell landing never resurrects a 0-HP player
+    const deadPlayerSim = createStubBranchSim('ls12-dead-player-guard', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 1000,
+      spellModifiers: { lifestealBonus: 0.1, critChanceBonus: -10 },
+      maxHp: 1000,
+    });
+    spawnTargetCluster(deadPlayerSim);
+    (deadPlayerSim as unknown as { player: { hp: number } }).player.hp = 0;
+    deadPlayerSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sumDirectSpellDamage(deadPlayerSim.events.drain())).toBeGreaterThan(0);
+    expect(deadPlayerSim.getSnapshot().player.hp).toBe(0);
+  });
+
+  it('preserves all 4 shadow branches (0.08 + lifestealBonus, solo -0.06 -> 0.02), clamps negative -0.5 without self-damage, and sanitizes NaN/±Infinity to 0', () => {
+    const maxHp = 1000;
+    const woundedStart = 600;
+
+    // 1) All 4 shadow branches: baseline (0.08), boosted (+0.04 -> 0.12), solo high_card (-0.06 -> 0.02), extreme negative (-0.5 -> 0, no self-damage)
+    for (const branch of SHADOW_BRANCHES) {
+      const rateCases: ReadonlyArray<{ bonus: number | undefined; expectedRate: number; tag: string }> = [
+        { bonus: undefined, expectedRate: 0.08, tag: 'base' },
+        { bonus: 0.04, expectedRate: 0.12, tag: 'boosted' },
+        { bonus: -0.06, expectedRate: 0.02, tag: 'solo_penalty' },
+        { bonus: -0.5, expectedRate: 0, tag: 'deep_negative' },
+      ];
+
+      const healedByTag: Record<string, number> = {};
+      for (const rc of rateCases) {
+        const sim = createStubBranchSim(`ls12-shadow-${branch.label}-${rc.tag}`, branch, {
+          finalScore: 400,
+          spellModifiers: {
+            critChanceBonus: -10, // disable crit variance for exact rate formula verification
+            ...(rc.bonus !== undefined ? { lifestealBonus: rc.bonus } : {}),
+          },
+          maxHp,
+        });
+        expect(woundPlayerCleanly(sim, maxHp - woundedStart)).toBe(woundedStart);
+        spawnTargetCluster(sim);
+
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+        const directDmg = sumDirectSpellDamage(sim.events.drain());
+        expect(directDmg, `${branch.label}/${rc.tag} directDmg`).toBeGreaterThan(0);
+
+        const expectedHeal =
+          rc.expectedRate > 0
+            ? Math.round(Math.min(maxHp * 0.15, directDmg * rc.expectedRate))
+            : 0;
+        if (rc.expectedRate > 0) {
+          expect(expectedHeal, `${branch.label}/${rc.tag} heal > 0`).toBeGreaterThan(0);
+          expect(expectedHeal, `${branch.label}/${rc.tag} below cap`).toBeLessThan(maxHp * 0.15);
+        }
+        expect(sim.getSnapshot().player.hp, `${branch.label}/${rc.tag} hp`).toBe(
+          woundedStart + expectedHeal,
+        );
+        healedByTag[rc.tag] = expectedHeal;
+      }
+      expect(healedByTag.boosted).toBeGreaterThan(healedByTag.base!);
+      expect(healedByTag.base).toBeGreaterThan(healedByTag.solo_penalty!);
+      expect(healedByTag.solo_penalty).toBeGreaterThan(0);
+      expect(healedByTag.deep_negative).toBe(0);
+    }
+
+    // 2) Real CardEngine single-card shadow high_card keeps 0.08 - 0.06 = 0.02 lifesteal rate
+    const soloShadowSim = createRealEngineSim(
+      'ls12-real-shadow-solo',
+      [makeCard('ss1', 'shadow', 10)],
+      [],
+      { maxHp: 1000, damagePct: 12.0 },
+    );
+    expect(woundPlayerCleanly(soloShadowSim, 400)).toBe(600);
+    spawnTargetCluster(soloShadowSim);
+
+    soloShadowSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0] });
+    const soloEvs = soloShadowSim.events.drain();
+    const soloCast = soloEvs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(soloCast?.breakdown.handType).toBe('high_card');
+    expect(soloCast?.breakdown.primaryElement).toBe('shadow');
+    expect(soloCast?.breakdown.spellModifiers?.lifestealBonus).toBeCloseTo(-0.06, 5);
+    const soloDirectDmg = sumDirectSpellDamage(soloEvs);
+    const soloExpectedHeal = Math.round(Math.min(150, soloDirectDmg * 0.02));
+    expect(soloExpectedHeal).toBeGreaterThan(0);
+    expect(soloExpectedHeal).toBeLessThan(150);
+    expect(soloShadowSim.getSnapshot().player.hp).toBe(600 + soloExpectedHeal);
+
+    // 3) Negative (-0.5) & non-finite (NaN / +Infinity / -Infinity) sanitization across all 10 branches
+    const badValues: ReadonlyArray<{ label: string; value: number }> = [
+      { label: 'neg05', value: -0.5 },
+      { label: 'nan', value: Number.NaN },
+      { label: 'posInf', value: Number.POSITIVE_INFINITY },
+      { label: 'negInf', value: Number.NEGATIVE_INFINITY },
+    ];
+
+    for (const branch of NON_SHADOW_BRANCHES) {
+      const refSeed = `ls12-bad-nonshadow-ref-${branch.label}`;
+      const refSim = createStubBranchSim(refSeed, branch, {
+        finalScore: 1200,
+        spellModifiers: { lifestealBonus: 0, critChanceBonus: -10 },
+        maxHp,
+      });
+      expect(woundPlayerCleanly(refSim, maxHp - woundedStart)).toBe(woundedStart);
+      spawnTargetCluster(refSim);
+      refSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const refHash = refSim.getStateHash();
+      const refRng = refSim.rng.getState();
+
+      for (const bad of badValues) {
+        const sim = createStubBranchSim(refSeed, branch, {
+          finalScore: 1200,
+          spellModifiers: { lifestealBonus: bad.value, critChanceBonus: -10 },
+          maxHp,
+        });
+        expect(woundPlayerCleanly(sim, maxHp - woundedStart)).toBe(woundedStart);
+        spawnTargetCluster(sim);
+
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+        expect(sumDirectSpellDamage(sim.events.drain())).toBeGreaterThan(0);
+        const hp = sim.getSnapshot().player.hp;
+        expect(Number.isFinite(hp), `${branch.label}/${bad.label} finite hp`).toBe(true);
+        expect(hp, `${branch.label}/${bad.label} strictly 0 heal`).toBe(woundedStart);
+        expect(sim.getStateHash(), `${branch.label}/${bad.label} hash matches 0`).toBe(refHash);
+        expect(sim.rng.getState(), `${branch.label}/${bad.label} rng matches 0`).toBe(refRng);
+      }
+    }
+
+    const nonFiniteValues: ReadonlyArray<{ label: string; value: number }> = [
+      { label: 'nan', value: Number.NaN },
+      { label: 'posInf', value: Number.POSITIVE_INFINITY },
+      { label: 'negInf', value: Number.NEGATIVE_INFINITY },
+    ];
+    for (const branch of SHADOW_BRANCHES) {
+      const refSim = createStubBranchSim(`ls12-bad-shadow-ref-${branch.label}`, branch, {
+        finalScore: 600,
+        spellModifiers: { lifestealBonus: 0, critChanceBonus: -10 },
+        maxHp,
+      });
+      expect(woundPlayerCleanly(refSim, maxHp - woundedStart)).toBe(woundedStart);
+      spawnTargetCluster(refSim);
+      refSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const refHp = refSim.getSnapshot().player.hp;
+      const refHash = refSim.getStateHash();
+      expect(refHp).toBeGreaterThan(woundedStart);
+
+      for (const bad of nonFiniteValues) {
+        const sim = createStubBranchSim(`ls12-bad-shadow-ref-${branch.label}`, branch, {
+          finalScore: 600,
+          spellModifiers: { lifestealBonus: bad.value, critChanceBonus: -10 },
+          maxHp,
+        });
+        expect(woundPlayerCleanly(sim, maxHp - woundedStart)).toBe(woundedStart);
+        spawnTargetCluster(sim);
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+        expect(sim.getSnapshot().player.hp, `${branch.label}/${bad.label} fallback 0.08`).toBe(refHp);
+        expect(sim.getStateHash(), `${branch.label}/${bad.label} hash matches 0`).toBe(refHash);
+      }
+    }
+
+    // 4) Boundary & runtime defense: shadow exact -0.08 zero boundary, finite Number.MAX_VALUE cap, and omitted fusionType (undefined) shadow fallback consistency
+    const zeroBoundShadowSim = createStubBranchSim('ls12-shadow-neg008', SHADOW_BRANCHES[0]!, {
+      finalScore: 600,
+      spellModifiers: { lifestealBonus: -0.08, critChanceBonus: -10 },
+      maxHp,
+    });
+    expect(woundPlayerCleanly(zeroBoundShadowSim, maxHp - woundedStart)).toBe(woundedStart);
+    spawnTargetCluster(zeroBoundShadowSim);
+    zeroBoundShadowSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sumDirectSpellDamage(zeroBoundShadowSim.events.drain())).toBeGreaterThan(0);
+    expect(zeroBoundShadowSim.getSnapshot().player.hp).toBe(woundedStart);
+
+    const hugeFiniteSim = createStubBranchSim('ls12-huge-finite-ls', NON_SHADOW_BRANCHES[0]!, {
+      finalScore: 400,
+      spellModifiers: { lifestealBonus: Number.MAX_VALUE, critChanceBonus: -10 },
+      maxHp,
+    });
+    expect(woundPlayerCleanly(hugeFiniteSim, maxHp - woundedStart)).toBe(woundedStart);
+    spawnTargetCluster(hugeFiniteSim);
+    hugeFiniteSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(Number.isFinite(hugeFiniteSim.getSnapshot().player.hp)).toBe(true);
+    expect(hugeFiniteSim.getSnapshot().player.hp).toBe(woundedStart + 150);
+
+    const undefFusionRefSim = createStubBranchSim('ls12-undef-fusion-shadow', SHADOW_BRANCHES[0]!, {
+      finalScore: 600,
+      spellModifiers: { lifestealBonus: 0, critChanceBonus: -10 },
+      maxHp,
+    });
+    const undefFusionShadowSim = createStubBranchSim(
+      'ls12-undef-fusion-shadow',
+      {
+        label: 'shadow_undef_fusion',
+        primaryElement: 'shadow',
+        fusionType: undefined as unknown as null,
+      },
+      {
+        finalScore: 600,
+        spellModifiers: { lifestealBonus: 0, critChanceBonus: -10 },
+        maxHp,
+      },
+    );
+    expect(woundPlayerCleanly(undefFusionRefSim, maxHp - woundedStart)).toBe(woundedStart);
+    expect(woundPlayerCleanly(undefFusionShadowSim, maxHp - woundedStart)).toBe(woundedStart);
+    spawnTargetCluster(undefFusionRefSim);
+    spawnTargetCluster(undefFusionShadowSim);
+    undefFusionRefSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    undefFusionShadowSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(undefFusionShadowSim.getSnapshot().player.hp).toBeGreaterThan(woundedStart);
+    expect(undefFusionShadowSim.getSnapshot().player.hp).toBe(
+      undefFusionRefSim.getSnapshot().player.hp,
+    );
+  });
+
+  it('preserves baseline stateHash & zero extra RNG consumption across all 6 non-shadow branches and maintains bit-identical Replay determinism with wick_faceless_wick cross-element lifesteal', () => {
+    // 1) Zero extra RNG consumption & baseline hash identity across all 6 non-shadow branches
+    for (const branch of NON_SHADOW_BRANCHES) {
+      const seed = `ls12-det-${branch.label}`;
+      const simOmitted = createStubBranchSim(seed, branch, {
+        finalScore: 1200,
+        spellModifiers: { critChanceBonus: 0 },
+        maxHp: 1000,
+      });
+      const simZero = createStubBranchSim(seed, branch, {
+        finalScore: 1200,
+        spellModifiers: { critChanceBonus: 0, lifestealBonus: 0 },
+        maxHp: 1000,
+      });
+      const simHealed = createStubBranchSim(seed, branch, {
+        finalScore: 1200,
+        spellModifiers: { critChanceBonus: 0, lifestealBonus: 0.04 },
+        maxHp: 1000,
+      });
+
+      for (const sim of [simOmitted, simZero, simHealed]) {
+        expect(woundPlayerCleanly(sim, 400)).toBe(600);
+        spawnTargetCluster(sim);
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      }
+
+      // lifestealBonus = 0 matches omitted baseline bit-for-bit
+      expect(simZero.getStateHash(), `${branch.label} zero vs omitted hash`).toBe(
+        simOmitted.getStateHash(),
+      );
+      expect(simZero.rng.getState(), `${branch.label} zero vs omitted rng`).toBe(
+        simOmitted.rng.getState(),
+      );
+      expect(simZero.getSnapshot().player.hp).toBe(600);
+
+      // Even when cross-element lifesteal actually heals HP, RNG state is strictly identical (0 extra RNG calls)
+      expect(simHealed.rng.getState(), `${branch.label} healed consumes 0 extra RNG`).toBe(
+        simOmitted.rng.getState(),
+      );
+      expect(simHealed.getSnapshot().player.hp, `${branch.label} healed hp > 600`).toBeGreaterThan(
+        600,
+      );
+    }
+
+    // 2) Full ReplayRecorder -> serializeReplay -> parseReplay -> ReplayPlayer determinism with live wick_faceless_wick cross-element lifesteal
+    const seed = 'ls12-faceless-replay-seed';
+    const walkerId: WalkerId = 'book_burner';
+    const initialSetup = {
+      startingStats: { maxHp: 500, armor: 0, dodge: 0, critChance: 0, damagePct: 6.0 },
+      startingWeapons: [],
+      startingWicks: [{ id: 'wick_faceless_wick', sect: 'shadow' as const, stacks: 0 }],
+    };
+
+    const recorder = new ReplayRecorder(seed, walkerId, initialSetup);
+    const live = new CombatSim({
+      seed,
+      walkerId,
+      startingStats: initialSetup.startingStats,
+      startingWeapons: initialSetup.startingWeapons,
+      startingWicks: initialSetup.startingWicks,
+    });
+    live.events.drain();
+
+    let crossElementHealCount = 0;
+    let exactFormulaHealCount = 0;
+    let totalCrossElementHealed = 0;
+    const totalTicks = 420;
+
+    for (let tick = 1; tick <= totalTicks; tick++) {
+      const snap = live.getSnapshot();
+      const cardState = live.getCardState();
+
+      // Move toward nearest enemy when full HP so the player gets wounded naturally, then cast non-shadow cards when wounded & enemy is in spell range
+      let moveX = 0;
+      let moveY = 0;
+      let nearestDist = Number.POSITIVE_INFINITY;
+      if (snap.enemies.length > 0) {
+        let best = snap.enemies[0]!;
+        for (const e of snap.enemies) {
+          const d = Math.hypot(e.x - snap.player.x, e.y - snap.player.y);
+          if (d < nearestDist) {
+            nearestDist = d;
+            best = e;
+          }
+        }
+        if (snap.player.hp >= snap.player.maxHp) {
+          const dx = best.x - snap.player.x;
+          const dy = best.y - snap.player.y;
+          const len = Math.hypot(dx, dy) || 1;
+          moveX = dx / len;
+          moveY = dy / len;
+        }
+      }
+
+      let castIndices: number[] | undefined;
+      if (
+        snap.player.hp < snap.player.maxHp &&
+        snap.player.hp > 0 &&
+        cardState.castCooldownRemaining <= 0 &&
+        nearestDist <= 220
+      ) {
+        const nonShadowIdx = cardState.hand
+          .map((c, idx) => (c.element !== 'shadow' ? idx : -1))
+          .filter((idx) => idx >= 0);
+        if (nonShadowIdx.length > 0) {
+          const candidate = nonShadowIdx.slice(0, Math.min(3, nonShadowIdx.length));
+          const preview = live.previewCast(candidate);
+          const isNonShadowSpell =
+            preview !== null &&
+            preview.fusionType !== 'ember_shadow' &&
+            preview.fusionType !== 'frost_shadow' &&
+            preview.fusionType !== 'thunder_shadow' &&
+            !(preview.fusionType === null && preview.primaryElement === 'shadow');
+          if (isNonShadowSpell) {
+            castIndices = candidate;
+          }
+        }
+      }
+
+      const hpBefore = snap.player.hp;
+      const frame: InputFrame = castIndices
+        ? { moveX, moveY, dash: false, castIndices }
+        : { moveX, moveY, dash: false };
+      recorder.record(tick, frame);
+      live.step(frame);
+
+      const evs = live.events.drain();
+      const hpAfter = live.getSnapshot().player.hp;
+      if (castIndices && hpAfter > hpBefore) {
+        const castEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+        );
+        expect(castEv).toBeDefined();
+        const b = castEv!.breakdown;
+        expect(
+          b.fusionType !== 'ember_shadow' &&
+            b.fusionType !== 'frost_shadow' &&
+            b.fusionType !== 'thunder_shadow' &&
+            !(b.fusionType === null && b.primaryElement === 'shadow'),
+        ).toBe(true);
+        expect(b.spellModifiers?.lifestealBonus).toBeCloseTo(0.04, 5);
+        const tookDamageThisTick = evs.some((e) => e.type === 'player_damaged');
+        if (!tookDamageThisTick) {
+          const directDmg = sumDirectSpellDamage(evs);
+          const expectedHeal = Math.min(
+            snap.player.maxHp - hpBefore,
+            Math.round(Math.min(snap.player.maxHp * 0.15, directDmg * 0.04)),
+          );
+          expect(hpAfter - hpBefore).toBe(expectedHeal);
+          exactFormulaHealCount += 1;
+        }
+        crossElementHealCount += 1;
+        totalCrossElementHealed += hpAfter - hpBefore;
+      }
+    }
+
+    // Confirm the recorded live session genuinely executed cross-element lifesteal healing via wick_faceless_wick
+    expect(crossElementHealCount).toBeGreaterThanOrEqual(1);
+    expect(exactFormulaHealCount).toBeGreaterThanOrEqual(1);
+    expect(totalCrossElementHealed).toBeGreaterThan(0);
+
+    const liveHash = live.getStateHash();
+    const liveRngState = live.rng.getState();
+    const liveHp = live.getSnapshot().player.hp;
+    const liveCasts = live.getCardState().castsThisRun;
+
+    // JSON round-trip + fresh-instance ReplayPlayer verification
+    const rec = parseReplay(serializeReplay(recorder.snapshot()));
+    const runRecordedReplay = (sim: CombatSim): void => {
+      const player = new ReplayPlayer(rec);
+      for (let tick = 1; tick <= player.getTotalTicks(); tick++) {
+        sim.step(player.getInputForTick(tick));
+      }
+    };
+
+    const replaySim = new CombatSim({
+      seed: rec.seed,
+      walkerId: rec.walkerId,
+      startingStats: rec.initialSetup?.startingStats,
+      startingWeapons: rec.initialSetup?.startingWeapons,
+      startingWicks: rec.initialSetup?.startingWicks,
+    });
+    runRecordedReplay(replaySim);
+    expect(replaySim.getStateHash()).toBe(liveHash);
+    expect(replaySim.rng.getState()).toBe(liveRngState);
+    expect(replaySim.getSnapshot().player.hp).toBe(liveHp);
+    expect(replaySim.getCardState().castsThisRun).toBe(liveCasts);
+
+    // reset() path replay verification on the live instance
+    live.reset(rec.seed);
+    runRecordedReplay(live);
+    expect(live.getStateHash()).toBe(liveHash);
+    expect(live.rng.getState()).toBe(liveRngState);
+    expect(live.getSnapshot().player.hp).toBe(liveHp);
+  });
+});
