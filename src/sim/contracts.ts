@@ -147,6 +147,14 @@ export interface SpellModifiers {
   aoeRadiusMult?: number;
   /** Bonus chips/damage scaling per chain jump (e.g. +10 for 雷鸣) */
   chipsPerChain?: number;
+  /** 5 烬基石：灼烧叠爆 + 倒下敌人残焰二次引爆 */
+  emberDetonateKeystone?: boolean;
+  /** 5 霜基石：冻结目标受击碎裂溅射寒片并重冻周围敌群 */
+  frostShatterKeystone?: boolean;
+  /** 5 雷基石：雷电连锁允许折返弹跳，单体首领亦可反复承雷 */
+  thunderBounceKeystone?: boolean;
+  /** 5 影基石：超出 100% 溢出暴击率按 1:1.5 转额外暴伤 */
+  shadowOvercritKeystone?: boolean;
 }
 
 export interface ScoreBreakdown {

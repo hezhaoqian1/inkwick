@@ -15,6 +15,7 @@ import {
   type InputFrame,
   type ScoreBreakdown,
   type SimEvent,
+  type SpellModifiers,
   type WalkerId,
   type WickState,
 } from '../src/sim/contracts';
@@ -36,8 +37,10 @@ import {
   CombatSim,
   DEFAULT_ARENA_CONFIG,
   PAPER_JUDGE_ID,
+  PAPER_JUDGE_MAX_HP,
   PAPER_JUDGE_NIGHT,
   PAPER_JUDGE_RADIUS,
+  PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
   SpatialHash,
   type SpatialItem,
 } from '../src/sim/combat';
@@ -5317,5 +5320,1351 @@ describe('Audit Regression 15: SpatialHash threshold/clamping, aoeRadiusMult upp
     }
     sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(sim.getRecentThunderChains()).toBe(0);
+  });
+});
+
+// =========================================================================
+// 16. Tier-5 Sect Keystones: 5-Ember / 5-Frost / 5-Thunder / 5-Shadow
+// =========================================================================
+
+describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost shatter, 5-Thunder bounce, 5-Shadow overcrit)', () => {
+  function createKeystoneStubEngine(
+    initialBreakdown: ScoreBreakdown,
+    handCards?: Card[],
+  ) {
+    let cd = 0;
+    let nextBreakdown = initialBreakdown;
+    const hand = handCards ?? [
+      makeCard('k1', initialBreakdown.primaryElement, 8),
+      makeCard('k2', initialBreakdown.primaryElement, 8),
+      makeCard('k3', 'frost', 7),
+      makeCard('k4', 'thunder', 7),
+      makeCard('k5', 'shadow', 7),
+    ];
+    const engine: CardEnginePort = {
+      getHand: () => hand,
+      getDrawPileCount: () => 20,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => cd,
+      getDrawProgress: () => 0,
+      tick: (dt) => {
+        cd = Math.max(0, cd - dt);
+        return {};
+      },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: (indices) => {
+        if (cd > 0 || indices.length === 0) return null;
+        cd = 1.0;
+        return nextBreakdown;
+      },
+    };
+    return {
+      engine,
+      setBreakdown(bd: ScoreBreakdown) {
+        nextBreakdown = bd;
+      },
+      resetCooldown() {
+        cd = 0;
+      },
+    };
+  }
+
+  it('5-Ember (emberDetonateKeystone): detonates pre-existing burn on ember spells (+Boss 35% cap & lifesteal), triggers non-recursive death blast, clears mark on burn expiry, and hashes deterministically', () => {
+    // 1) Immediate stack detonate: burnDps=40, burnTimer=2.5 -> bonus = 40 * 2.5 * 0.65 = 65; burnTimer=10 -> capped at 3.0s -> 78
+    const runStackDetonate = (
+      keystone: boolean,
+      burnTimer: number,
+      element: ElementType = 'ember',
+      fusionType: ScoreBreakdown['fusionType'] = null,
+      lifestealBonus = 0,
+    ) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: element,
+          fusionType,
+          finalScore: 100,
+          spellModifiers: {
+            emberDetonateKeystone: keystone,
+            critChanceBonus: -10,
+            lifestealBonus,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-ember-det-${keystone}-${burnTimer}-${element}-${fusionType}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 1000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      (sim as unknown as { player: { hp: number } }).player.hp = 500;
+      const target = sim.spawnEnemy('inkstone_golem', p.x + 90, p.y, false);
+      target.hp = 5000;
+      target.maxHp = 5000;
+      target.burnTimer = burnTimer;
+      target.burnDps = 40;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const spellHits = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt' && e.enemyId === target.id && e.isDot !== true,
+      );
+      return {
+        sim,
+        target,
+        spellHits,
+        totalSpellDmg: spellHits.reduce((sum, e) => sum + e.amount, 0),
+        hpAfter: sim.getSnapshot().player.hp,
+      };
+    };
+
+    const offEmber = runStackDetonate(false, 2.5, 'ember', null, 0.2);
+    const onEmber = runStackDetonate(true, 2.5, 'ember', null, 0.2);
+    expect(onEmber.spellHits.length).toBe(offEmber.spellHits.length + 1);
+    expect(onEmber.totalSpellDmg - offEmber.totalSpellDmg).toBe(65);
+    // Detonate damage feeds into totalLifestealDamage -> heals +13 more HP at 20% lifesteal
+    expect(onEmber.hpAfter - offEmber.hpAfter).toBe(13);
+
+    // Burn duration cap at 3.0s: burnTimer=10.0 yields 40 * 3.0 * 0.65 = 78 (not 260)
+    const onCapped = runStackDetonate(true, 10.0, 'ember', null, 0);
+    expect(onCapped.totalSpellDmg - offEmber.totalSpellDmg).toBe(78);
+
+    // Works across all 3 ember fusions (ember_frost, ember_thunder, ember_shadow)
+    for (const fusion of ['ember_frost', 'ember_thunder', 'ember_shadow'] as const) {
+      const fOff = runStackDetonate(false, 2.0, 'ember', fusion, 0);
+      const fOn = runStackDetonate(true, 2.0, 'ember', fusion, 0);
+      expect(fOn.totalSpellDmg - fOff.totalSpellDmg, fusion).toBe(Math.round(40 * 2.0 * 0.65));
+    }
+
+    // Non-ember spell (frost) MUST NOT trigger emberDetonateKeystone
+    const frostOff = runStackDetonate(false, 2.5, 'frost', null, 0);
+    const frostOn = runStackDetonate(true, 2.5, 'frost', null, 0);
+    expect(frostOn.totalSpellDmg).toBe(frostOff.totalSpellDmg);
+
+    // Burning Boss: stack detonate applies AND total single-cast Boss damage stays <= 35% maxHp
+    const bossCap = Math.floor(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC);
+    const bossStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'ember',
+        fusionType: null,
+        finalScore: 50_000,
+        spellModifiers: { emberDetonateKeystone: true, critChanceBonus: -10 },
+      }),
+    );
+    const bossSim = new CombatSim({
+      seed: 'k5-ember-boss-cap',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: bossStub.engine,
+    });
+    bossSim.events.drain();
+    const bp = bossSim.getSnapshot().player;
+    const boss = bossSim.spawnBoss(PAPER_JUDGE_ID, bp.x + 100, bp.y);
+    boss.burnTimer = 3.0;
+    boss.burnDps = 2000;
+    bossSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(PAPER_JUDGE_MAX_HP - boss.hp).toBeLessThanOrEqual(bossCap);
+    expect(boss.bossPhase).toBe(1);
+
+    // 2) Death residual flame AoE + hard anti-recursion lock (no chain detonation!)
+    // Layout: player at (800, 600), A at (890, 600) [anchorX=890, hp=10, dies to ember cast],
+    // B at (990, 600) [dist from A = 100 <= 115 & <= 175 -> marked emberDetonateOnDeath, survives cast (~58 dmg) at ~12hp, KILLED by A's 90-dmg residual blast!],
+    // C at (1095, 600) [dist from A = 205 > 175 + 16 (outside main cast & A's blast), dist from B = 105 <= 115 + 16 (inside B's radius if B recursively detonated!)].
+    const chainStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'ember',
+        fusionType: null,
+        finalScore: 100, // baseDamage = 100 * 0.55 * 1.05 = 57.75 -> ~58 dmg
+        spellModifiers: { emberDetonateKeystone: true, critChanceBonus: -10, aoeRadiusMult: 1.0 },
+      }),
+    );
+    const chainSim = new CombatSim({
+      seed: 'k5-ember-no-chain-recursion',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: chainStub.engine,
+    });
+    chainSim.events.drain();
+    const cp = chainSim.getSnapshot().player;
+    const enemyA = chainSim.spawnEnemy('ink_spirit', cp.x + 90, cp.y, false);
+    enemyA.hp = 10;
+    enemyA.maxHp = 200; // blast damage >= max(24, min(90, 220)) = 90!
+    const enemyB = chainSim.spawnEnemy('ink_spirit', cp.x + 190, cp.y, false);
+    enemyB.hp = 70; // survives ~58 main hit at ~12 HP (and gets marked!), then dies to A's 90-dmg residual blast!
+    enemyB.maxHp = 200;
+    const enemyC = chainSim.spawnEnemy('ink_spirit', cp.x + 295, cp.y, false);
+    enemyC.hp = 300;
+    enemyC.maxHp = 300;
+
+    chainSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const chainSnap = chainSim.getSnapshot();
+    const chainEvs = chainSim.events.drain();
+
+    // Both A and B died on this tick (A from cast, B from A's residual blast), while C MUST take 0 damage!
+    expect(chainSnap.killsThisRun).toBe(2);
+    expect(enemyC.hp).toBe(300);
+    expect(
+      chainEvs.filter((e) => e.type === 'damage_dealt' && e.enemyId === enemyC.id),
+    ).toHaveLength(0);
+    // Exactly 2 ember spellEffects: 1 main cast + 1 residual blast from A (ZERO secondary blast from B!)
+    const emberVfx = chainSnap.spellEffects.filter((fx) => fx.element === 'ember');
+    expect(emberVfx).toHaveLength(2);
+    expect(emberVfx.some((fx) => fx.radius === 115)).toBe(true);
+
+    // 2b) Residual ember blast NEVER tags an unmarked surviving bystander with emberDetonateOnDeath
+    const tagStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'ember',
+        fusionType: null,
+        finalScore: 40,
+        spellModifiers: { emberDetonateKeystone: true, critChanceBonus: -10, aoeRadiusMult: 1.0 },
+      }),
+    );
+    const tagSim = new CombatSim({
+      seed: 'k5-ember-blast-no-retag',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: tagStub.engine,
+    });
+    tagSim.events.drain();
+    const tp = tagSim.getSnapshot().player;
+    const srcA = tagSim.spawnEnemy('ink_spirit', tp.x + 90, tp.y, false);
+    srcA.hp = 300;
+    srcA.maxHp = 300;
+    // Mark srcA only
+    tagSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    tagSim.events.drain();
+    // Spawn unmarked victim B2 (within 115px of srcA, survives blast) & far bystander C2 (within 115px of B2)
+    const victimB2 = tagSim.spawnEnemy('ink_spirit', srcA.x + 90, srcA.y, false);
+    victimB2.hp = 500;
+    victimB2.maxHp = 500;
+    const farC2 = tagSim.spawnEnemy('ink_spirit', victimB2.x + 90, victimB2.y, false);
+    farC2.hp = 500;
+    farC2.maxHp = 500;
+    // Kill marked srcA while burning -> blasts victimB2 (damages it, MUST NOT tag it!)
+    srcA.hp = 0;
+    tagSim.step(IDLE);
+    expect(victimB2.hp).toBeLessThan(500);
+    expect(farC2.hp).toBe(500);
+    // Now kill victimB2 -> MUST NOT trigger any residual ember detonation onto farC2!
+    victimB2.hp = 0;
+    tagSim.step(IDLE);
+    expect(farC2.hp).toBe(500);
+
+    // 3) Burn expiry clears emberDetonateOnDeath mark & stateHash distinguishes marked vs unmarked
+    const expStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'ember',
+        fusionType: null,
+        finalScore: 40,
+        spellModifiers: { emberDetonateKeystone: true, critChanceBonus: -10 },
+      }),
+    );
+    const expSim = new CombatSim({
+      seed: 'k5-ember-burn-expiry',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: expStub.engine,
+    });
+    expSim.events.drain();
+    const ep = expSim.getSnapshot().player;
+    const carrier = expSim.spawnEnemy('inkstone_golem', ep.x + 90, ep.y, false);
+    carrier.hp = 500;
+    carrier.maxHp = 500;
+    const bystander = expSim.spawnEnemy('inkstone_golem', ep.x + 150, ep.y, false);
+    bystander.hp = 500;
+    bystander.maxHp = 500;
+
+    // Cast 5-Ember (marks carrier), shorten carrier.burnTimer so it expires cleanly on next tick
+    expSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expSim.events.drain();
+    carrier.burnTimer = 0.01;
+    bystander.burnTimer = 0;
+    expSim.step(IDLE);
+    expect(carrier.burnTimer).toBe(0);
+    expect(carrier.hp).toBeGreaterThan(0);
+
+    // Now kill carrier after burn expired -> MUST NOT trigger residual ember blast on bystander!
+    const bystanderHpBefore = bystander.hp;
+    carrier.hp = 0;
+    expSim.step(IDLE);
+    expect(bystander.hp).toBe(bystanderHpBefore);
+
+    // StateHash distinguishes marked vs unmarked enemies & reset() clears all marks
+    const hashSimA = new CombatSim({
+      seed: 'k5-ember-hash',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0 },
+      cardEngine: createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          finalScore: 40,
+          spellModifiers: { emberDetonateKeystone: false, critChanceBonus: -10 },
+        }),
+      ).engine,
+    });
+    const hashSimB = new CombatSim({
+      seed: 'k5-ember-hash',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0 },
+      cardEngine: createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          finalScore: 40,
+          spellModifiers: { emberDetonateKeystone: true, critChanceBonus: -10 },
+        }),
+      ).engine,
+    });
+    const hpA = hashSimA.getSnapshot().player;
+    const hpB = hashSimB.getSnapshot().player;
+    const ea = hashSimA.spawnEnemy('inkstone_golem', hpA.x + 90, hpA.y, false);
+    const eb = hashSimB.spawnEnemy('inkstone_golem', hpB.x + 90, hpB.y, false);
+    ea.hp = 500;
+    ea.maxHp = 500;
+    eb.hp = 500;
+    eb.maxHp = 500;
+    hashSimA.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    hashSimB.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    // Identical damage/HP/burn (neither was pre-burning), ONLY difference is emberDetonateOnDeath mark!
+    expect(ea.hp).toBe(eb.hp);
+    expect(hashSimB.getStateHash()).not.toBe(hashSimA.getStateHash());
+
+    hashSimB.reset('k5-ember-hash');
+    hashSimA.reset('k5-ember-hash');
+    expect(hashSimB.getStateHash()).toBe(hashSimA.getStateHash());
+  });
+
+  it('5-Frost (frostShatterKeystone): shatters pre-frozen targets into 0.45x splash + deferred 1.1s re-freeze, prevents recursion/same-cast self-shatter, and enforces Boss caps', () => {
+    // 1) Main frost AoE (r=215) hits pre-frozen A at +170px.
+    //    Unfrozen B at +270px (100px from A <= 125, outside 215+17=232 main AoE) takes 0.45x shatter splash + 1.1s re-freeze.
+    //    Pre-frozen C at +270px, y+20 (also hit ONLY by A's shatter splash) MUST NOT recursively shatter onto D at +380px!
+    const runFrostShatter = (keystone: boolean) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'frost',
+          fusionType: null,
+          finalScore: 200,
+          spellModifiers: {
+            frostShatterKeystone: keystone,
+            critChanceBonus: -10,
+            lifestealBonus: 0.2,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-frost-shatter-${keystone}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 1000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      (sim as unknown as { player: { hp: number } }).player.hp = 500;
+      const p = sim.getSnapshot().player;
+
+      const enemyA = sim.spawnEnemy('ink_spirit', p.x + 170, p.y, false);
+      enemyA.hp = 2000;
+      enemyA.maxHp = 2000;
+      enemyA.frozenTimer = 2.0;
+
+      const enemyB = sim.spawnEnemy('ink_spirit', p.x + 275, p.y - 15, false);
+      enemyB.hp = 2000;
+      enemyB.maxHp = 2000;
+      enemyB.frozenTimer = 0;
+
+      const enemyC = sim.spawnEnemy('ink_spirit', p.x + 275, p.y + 15, false);
+      enemyC.hp = 2000;
+      enemyC.maxHp = 2000;
+      enemyC.frozenTimer = 2.0;
+
+      const enemyD = sim.spawnEnemy('ink_spirit', p.x + 380, p.y + 15, false);
+      enemyD.hp = 2000;
+      enemyD.maxHp = 2000;
+      enemyD.frozenTimer = 0;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const dmgTo = (id: number) =>
+        evs
+          .filter(
+            (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+              e.type === 'damage_dealt' && e.enemyId === id,
+          )
+          .reduce((sum, e) => sum + e.amount, 0);
+
+      return {
+        dmgA: dmgTo(enemyA.id),
+        dmgB: dmgTo(enemyB.id),
+        dmgC: dmgTo(enemyC.id),
+        dmgD: dmgTo(enemyD.id),
+        enemyB,
+        enemyD,
+        hpAfter: sim.getSnapshot().player.hp,
+      };
+    };
+
+    const off = runFrostShatter(false);
+    const on = runFrostShatter(true);
+
+    expect(off.dmgA).toBeGreaterThan(0);
+    expect(off.dmgB).toBe(0);
+    expect(off.dmgC).toBe(0);
+    expect(off.dmgD).toBe(0);
+
+    // With 5-Frost ON: B and C take 0.45x of A's dealt damage; B is re-frozen ~1.1s; C does NOT recursively shatter onto D!
+    expect(on.dmgA).toBe(off.dmgA);
+    expect(on.dmgB).toBe(Math.max(1, Math.round(on.dmgA * 0.45)));
+    expect(on.dmgC).toBe(Math.max(1, Math.round(on.dmgA * 0.45)));
+    expect(on.dmgD).toBe(0);
+    expect(on.enemyB.frozenTimer).toBeGreaterThan(1.0);
+    expect(on.enemyB.frozenTimer).toBeLessThanOrEqual(1.1);
+    expect(on.enemyD.frozenTimer).toBe(0);
+    // Shatter splash damage feeds totalLifestealDamage -> heals player strictly more
+    expect(on.hpAfter).toBeGreaterThan(off.hpAfter);
+
+    // 2) Same-cast self-freeze prevention & once-per-cast cap under retriggerCount: 1
+    const retriggerStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'frost',
+        fusionType: null,
+        finalScore: 200,
+        retriggerCount: 1,
+        spellModifiers: { frostShatterKeystone: true, critChanceBonus: -10 },
+      }),
+    );
+    const rtSim = new CombatSim({
+      seed: 'k5-frost-retrigger-guard',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: retriggerStub.engine,
+    });
+    rtSim.events.drain();
+    const rp = rtSim.getSnapshot().player;
+    // Unfrozen E at -170px, neighbor F at -275px -> Trigger 0 freezes E, Trigger 1 hits E -> MUST NOT shatter onto F!
+    const unfrozenE = rtSim.spawnEnemy('ink_spirit', rp.x - 170, rp.y, false);
+    unfrozenE.hp = 2000;
+    unfrozenE.maxHp = 2000;
+    unfrozenE.frozenTimer = 0;
+    const neighborF = rtSim.spawnEnemy('ink_spirit', rp.x - 275, rp.y, false);
+    neighborF.hp = 2000;
+    neighborF.maxHp = 2000;
+
+    // Pre-frozen G at +170px, neighbor H at +275px -> G shatters AT MOST ONCE across both triggers!
+    const preFrozenG = rtSim.spawnEnemy('ink_spirit', rp.x + 170, rp.y, false);
+    preFrozenG.hp = 2000;
+    preFrozenG.maxHp = 2000;
+    preFrozenG.frozenTimer = 2.0;
+    const neighborH = rtSim.spawnEnemy('ink_spirit', rp.x + 275, rp.y, false);
+    neighborH.hp = 2000;
+    neighborH.maxHp = 2000;
+
+    rtSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const rtEvs = rtSim.events.drain();
+    const hitsOnF = rtEvs.filter(
+      (e) => e.type === 'damage_dealt' && e.enemyId === neighborF.id,
+    );
+    const hitsOnH = rtEvs.filter(
+      (e) => e.type === 'damage_dealt' && e.enemyId === neighborH.id,
+    );
+    expect(hitsOnF).toHaveLength(0);
+    expect(neighborF.frozenTimer).toBe(0);
+    expect(hitsOnH).toHaveLength(1);
+    expect(neighborH.frozenTimer).toBeGreaterThan(1.0);
+
+    // 3) Boss freeze cap (<= 0.35s) & Boss 35% single-cast damage guardrail when Boss is adjacent to multiple pre-frozen mobs
+    const bossCap = Math.floor(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC);
+    const bossStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'frost',
+        fusionType: null,
+        finalScore: 50_000,
+        spellModifiers: { frostShatterKeystone: true, critChanceBonus: -10 },
+      }),
+    );
+    const bossSim = new CombatSim({
+      seed: 'k5-frost-boss-guard',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: bossStub.engine,
+    });
+    bossSim.events.drain();
+    const bp = bossSim.getSnapshot().player;
+    const boss = bossSim.spawnBoss(PAPER_JUDGE_ID, bp.x + 150, bp.y);
+    for (let k = 0; k < 3; k++) {
+      const m = bossSim.spawnEnemy('inkstone_golem', bp.x + 110, bp.y + (k - 1) * 30, false);
+      m.hp = 50_000;
+      m.maxHp = 50_000;
+      m.frozenTimer = 2.0;
+    }
+    bossSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(PAPER_JUDGE_MAX_HP - boss.hp).toBeLessThanOrEqual(bossCap);
+    expect(boss.frozenTimer).toBeLessThanOrEqual(0.35);
+
+    // 4) All 3 frost fusions (ember_frost, frost_thunder, frost_shadow) trigger shatter; non-frost (ember) does NOT
+    for (const tc of [
+      { el: 'ember' as ElementType, fusion: 'ember_frost' as const, shouldShatter: true },
+      { el: 'thunder' as ElementType, fusion: 'frost_thunder' as const, shouldShatter: true },
+      { el: 'shadow' as ElementType, fusion: 'frost_shadow' as const, shouldShatter: true },
+      { el: 'ember' as ElementType, fusion: null, shouldShatter: false },
+    ]) {
+      const st = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: tc.el,
+          fusionType: tc.fusion,
+          finalScore: 150,
+          spellModifiers: { frostShatterKeystone: true, critChanceBonus: -10 },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-frost-branch-${tc.el}-${tc.fusion}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: st.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      const src = sim.spawnEnemy('ink_spirit', p.x + 160, p.y, false);
+      src.hp = 2000;
+      src.maxHp = 2000;
+      src.frozenTimer = 2.0;
+      // Place farB at +265px (105px from src -> inside 125px shatter, outside 215px/230px AoE/90px hopRadius!)
+      // Wait: for ember_frost (anchor=src at +160, radius=230), place farB at +270 relative to src? No, ember_frost centers on anchor!
+      // Instead check src.x + 100 for frost_shadow/frost_thunder, and for ember_frost verify shatter extra frost VFX!
+      const farB = sim.spawnEnemy(
+        'ink_spirit',
+        tc.fusion === 'ember_frost' ? p.x + 260 : p.x + 270,
+        p.y,
+        false,
+      );
+      farB.hp = 2000;
+      farB.maxHp = 2000;
+      farB.frozenTimer = 0;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const snap = sim.getSnapshot();
+      const shatterFrostVfx = snap.spellEffects.filter(
+        (fx) => fx.element === 'frost' && fx.fusionType === null && fx.radius === 125,
+      );
+      if (tc.shouldShatter) {
+        expect(shatterFrostVfx.length, `${tc.el}/${tc.fusion}`).toBeGreaterThanOrEqual(1);
+        expect(farB.frozenTimer, `${tc.el}/${tc.fusion} freeze`).toBeGreaterThan(1.0);
+      } else {
+        expect(shatterFrostVfx.length, `${tc.el}/${tc.fusion}`).toBe(0);
+        expect(farB.frozenTimer, `${tc.el}/${tc.fusion} freeze`).toBe(0);
+      }
+    }
+  });
+
+  it('5-Thunder (thunderBounceKeystone): ping-pongs across 2 foes, self-rebounces on lone Boss across all 4 thunder branches with 0.78x decay & chainCount cap, and enforces Boss 35% single-cast ceiling', () => {
+    // 1) 2-enemy ping-pong with maxHops = 6 (3 base + 3 chainBonus)
+    const pairStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'thunder',
+        fusionType: null,
+        finalScore: 200,
+        spellModifiers: {
+          thunderBounceKeystone: true,
+          chainBonus: 3,
+          critChanceBonus: -10,
+        },
+      }),
+    );
+    const pairSim = new CombatSim({
+      seed: 'k5-thunder-pair-pingpong',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: pairStub.engine,
+    });
+    pairSim.events.drain();
+    const pp = pairSim.getSnapshot().player;
+    const foeA = pairSim.spawnEnemy('inkstone_golem', pp.x + 90, pp.y, false);
+    foeA.hp = 5000;
+    foeA.maxHp = 5000;
+    const foeB = pairSim.spawnEnemy('inkstone_golem', pp.x + 190, pp.y, false);
+    foeB.hp = 5000;
+    foeB.maxHp = 5000;
+
+    pairSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const pairEvs = pairSim.events.drain();
+    const pairHits = pairEvs.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> => e.type === 'damage_dealt',
+    );
+    expect(pairHits).toHaveLength(6);
+    expect(pairHits.map((h) => h.enemyId)).toEqual([
+      foeA.id,
+      foeB.id,
+      foeA.id,
+      foeB.id,
+      foeA.id,
+      foeB.id,
+    ]);
+    // 0.78x progressive bounce attenuation on rebound hops (hop 2 = 0.78x of hop 0, hop 3 = 0.78^2x)
+    expect(pairHits[1]!.amount).toBe(pairHits[0]!.amount);
+    expect(pairHits[2]!.amount).toBe(Math.max(1, Math.round(pairHits[0]!.amount * 0.78)));
+    expect(pairHits[3]!.amount).toBe(Math.max(1, Math.round(pairHits[0]!.amount * 0.78 * 0.78)));
+    expect(pairSim.getRecentThunderChains()).toBe(6);
+    expect(pairSim.getSnapshot().spellEffects[0]!.chainPoints).toHaveLength(7);
+
+    // 2) Lone Boss across ALL 4 thunder branches: moderate score bounces maxHops times with visible arc points
+    for (const tc of [
+      { el: 'thunder' as ElementType, fusion: null },
+      { el: 'ember' as ElementType, fusion: 'ember_thunder' as const },
+      { el: 'frost' as ElementType, fusion: 'frost_thunder' as const },
+      { el: 'shadow' as ElementType, fusion: 'thunder_shadow' as const },
+    ]) {
+      const runLoneBoss = (bounce: boolean) => {
+        const st = createKeystoneStubEngine(
+          makeBreakdown({
+            primaryElement: tc.el,
+            fusionType: tc.fusion,
+            finalScore: 400,
+            spellModifiers: {
+              thunderBounceKeystone: bounce,
+              chainBonus: 3, // maxHops = 6
+              critChanceBonus: -10,
+            },
+          }),
+        );
+        const sim = new CombatSim({
+          seed: `k5-thunder-boss-${tc.fusion ?? tc.el}-${bounce}`,
+          night: PAPER_JUDGE_NIGHT,
+          startingWeapons: [],
+          startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+          cardEngine: st.engine,
+        });
+        sim.events.drain();
+        const p = sim.getSnapshot().player;
+        const boss = sim.spawnBoss(PAPER_JUDGE_ID, p.x + 150, p.y);
+        sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+        const evs = sim.events.drain();
+        const bossHits = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.enemyId === boss.id && e.isDot !== true,
+        );
+        return {
+          hits: bossHits.length,
+          hpLost: PAPER_JUDGE_MAX_HP - boss.hp,
+          chainPoints: sim.getSnapshot().spellEffects[0]!.chainPoints,
+          recentChains: sim.getRecentThunderChains(),
+        };
+      };
+
+      const bOff = runLoneBoss(false);
+      const bOn = runLoneBoss(true);
+      expect(bOff.hits, `${tc.fusion ?? tc.el} off`).toBe(1);
+      expect(bOn.hits, `${tc.fusion ?? tc.el} on`).toBe(6);
+      expect(bOn.hpLost, `${tc.fusion ?? tc.el} dmg`).toBeGreaterThan(bOff.hpLost * 2.5);
+      expect(bOn.recentChains, `${tc.fusion ?? tc.el} chains`).toBe(6);
+      expect(bOn.chainPoints, `${tc.fusion ?? tc.el} pts`).toHaveLength(7);
+      // Every consecutive chain segment has dist >= 1px so renderer draws visible rebound arcs!
+      for (let i = 0; i < bOn.chainPoints.length - 1; i++) {
+        const a = bOn.chainPoints[i]!;
+        const b = bOn.chainPoints[i + 1]!;
+        expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeGreaterThanOrEqual(1);
+      }
+    }
+
+    // 3) Extreme burst on lone Boss (Phase 1 full HP AND Phase 2 6750 HP): strictly <= 35% maxHp per single cast!
+    const bossCap = Math.floor(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC);
+    const nukeStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'thunder',
+        fusionType: null,
+        finalScore: 50_000,
+        retriggerCount: 1,
+        spellModifiers: {
+          thunderBounceKeystone: true,
+          chainBonus: 5, // 8 hops x 2 triggers = 16 strikes attempted!
+          critChanceBonus: -10,
+        },
+      }),
+    );
+    const nukeSim = new CombatSim({
+      seed: 'k5-thunder-boss-35pct-guard',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+      cardEngine: nukeStub.engine,
+    });
+    nukeSim.events.drain();
+    const np = nukeSim.getSnapshot().player;
+    const boss = nukeSim.spawnBoss(PAPER_JUDGE_ID, np.x + 140, np.y);
+
+    // Phase 1 cast: cannot exceed 4725 damage or trigger Phase 2 in 1 cast
+    nukeSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(PAPER_JUDGE_MAX_HP - boss.hp).toBe(bossCap);
+    expect(boss.bossPhase).toBe(1);
+
+    // Simulate Phase 2 at 6750 HP: another huge 8-hop bounce cast CANNOT one-shot Boss!
+    boss.bossPhase = 2;
+    boss.bossPhaseLockUsed = true;
+    boss.hp = 6750;
+    nukeStub.resetCooldown();
+    nukeSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(6750 - boss.hp).toBe(bossCap);
+    expect(boss.hp).toBe(6750 - bossCap);
+
+    // 4) Fragile lone enemy dies on Hop 0 -> breaks cleanly at 1 hop (never strikes dead target!)
+    const fragileStub = createKeystoneStubEngine(
+      makeBreakdown({
+        primaryElement: 'thunder',
+        finalScore: 500,
+        spellModifiers: { thunderBounceKeystone: true, chainBonus: 5, critChanceBonus: -10 },
+      }),
+    );
+    const fragileSim = new CombatSim({
+      seed: 'k5-thunder-dead-break',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0 },
+      cardEngine: fragileStub.engine,
+    });
+    fragileSim.events.drain();
+    const fp = fragileSim.getSnapshot().player;
+    const bug = fragileSim.spawnEnemy('ink_spirit', fp.x + 100, fp.y, false);
+    bug.hp = 1;
+    bug.maxHp = 1;
+    fragileSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const bugHits = fragileSim.events
+      .drain()
+      .filter((e) => e.type === 'damage_dealt' && e.enemyId === bug.id);
+    expect(bugHits).toHaveLength(1);
+    expect(fragileSim.getRecentThunderChains()).toBe(1);
+  });
+
+  it('5-Shadow (shadowOvercritKeystone): converts raw crit overflow >1.0 at 1:1.5 into extra crit mult before clamping, caps overflow at 2.0, and guards NaN/Infinity', () => {
+    const runCritCast = (opts: {
+      element: ElementType;
+      fusion: ScoreBreakdown['fusionType'];
+      statCrit: number;
+      critBonus: number;
+      keystone: boolean;
+    }) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: opts.element,
+          fusionType: opts.fusion,
+          finalScore: 200,
+          spellModifiers: {
+            shadowOvercritKeystone: opts.keystone,
+            critChanceBonus: opts.critBonus,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-shadow-${opts.element}-${opts.fusion}-${opts.statCrit}-${opts.critBonus}-${opts.keystone}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: opts.statCrit, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      const golem = sim.spawnEnemy('inkstone_golem', p.x + 90, p.y, false);
+      golem.hp = 5000;
+      golem.maxHp = 5000;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const hit = evs.find(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt' && e.enemyId === golem.id && e.isDot !== true,
+      );
+      return { hit, golemHp: golem.hp };
+    };
+
+    // 1) All 4 shadow branches (+0.25 built-in, +0.30 for thunder_shadow): rawCrit = 1.40 -> overflow = 0.40 -> mult = 1.75 + 0.60 = 2.35
+    const branches: Array<{ el: ElementType; fusion: ScoreBreakdown['fusionType']; builtin: number }> = [
+      { el: 'shadow', fusion: null, builtin: 0.25 },
+      { el: 'ember', fusion: 'ember_shadow', builtin: 0.25 },
+      { el: 'frost', fusion: 'frost_shadow', builtin: 0.25 },
+      { el: 'thunder', fusion: 'thunder_shadow', builtin: 0.3 },
+      { el: 'ember', fusion: null, builtin: 0 },
+    ];
+
+    for (const br of branches) {
+      const statCrit = 0.6;
+      const critBonus = 1.4 - statCrit - br.builtin; // Exact rawCritChance = 1.40
+      const baseCrit = runCritCast({
+        element: br.el,
+        fusion: br.fusion,
+        statCrit,
+        critBonus,
+        keystone: false,
+      });
+      const overCrit = runCritCast({
+        element: br.el,
+        fusion: br.fusion,
+        statCrit,
+        critBonus,
+        keystone: true,
+      });
+
+      expect(baseCrit.hit?.crit, `${br.fusion ?? br.el} base crit`).toBe(true);
+      expect(overCrit.hit?.crit, `${br.fusion ?? br.el} over crit`).toBe(true);
+      expect(overCrit.hit!.amount / baseCrit.hit!.amount, `${br.fusion ?? br.el} ratio`).toBeCloseTo(
+        (1.75 + 0.4 * 1.5) / 1.75,
+        2,
+      );
+    }
+
+    // 2) Overflow hard cap at 2.0 (rawCrit = 5.0 yields identical damage to rawCrit = 3.0 -> mult = 1.75 + 3.0 = 4.75)
+    const base100 = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.75,
+      critBonus: 0,
+      keystone: false,
+    });
+    const atCap3 = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.75,
+      critBonus: 2.0, // raw = 3.0 -> overflow = 2.0
+      keystone: true,
+    });
+    const aboveCap5 = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.75,
+      critBonus: 4.0, // raw = 5.0 -> capped at overflow = 2.0
+      keystone: true,
+    });
+    expect(aboveCap5.hit!.amount).toBe(atCap3.hit!.amount);
+    expect(atCap3.hit!.amount / base100.hit!.amount).toBeCloseTo(
+      (1.75 + 2.0 * 1.5) / 1.75,
+      2,
+    );
+
+    // 3) rawCrit <= 1.0 with keystone ON behaves identically to keystone OFF
+    const subOff = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.5,
+      critBonus: 0.25, // raw = 1.0
+      keystone: false,
+    });
+    const subOn = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.5,
+      critBonus: 0.25, // raw = 1.0
+      keystone: true,
+    });
+    expect(subOn.hit!.amount).toBe(subOff.hit!.amount);
+
+    // 4) NaN / Infinity / -Infinity sanitization (zero NaN/Infinity damage or HP poisoning!)
+    for (const poison of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const resBonus = runCritCast({
+        element: 'shadow',
+        fusion: null,
+        statCrit: 0.5,
+        critBonus: poison,
+        keystone: true,
+      });
+      expect(Number.isFinite(resBonus.hit!.amount)).toBe(true);
+      expect(Number.isFinite(resBonus.golemHp)).toBe(true);
+      expect(resBonus.hit!.crit).toBe(false);
+
+      const resStat = runCritCast({
+        element: 'shadow',
+        fusion: null,
+        statCrit: poison,
+        critBonus: 0.5,
+        keystone: true,
+      });
+      expect(Number.isFinite(resStat.hit!.amount)).toBe(true);
+      expect(Number.isFinite(resStat.golemHp)).toBe(true);
+      expect(resStat.hit!.crit).toBe(false);
+    }
+  });
+
+  it('preserves zero RNG/stateHash drift when all 4 keystones are undefined/false and stays 100% deterministic across replay & reset() when enabled', () => {
+    // 1) Baseline invariance: undefined keystones === explicit false keystones (bit-identical hash, RNG & events)
+    const runBaseline = (explicitFalse: boolean) => {
+      const mods: SpellModifiers = explicitFalse
+        ? {
+            aoeRadiusMult: 1.0,
+            emberDetonateKeystone: false,
+            frostShatterKeystone: false,
+            thunderBounceKeystone: false,
+            shadowOvercritKeystone: false,
+          }
+        : { aoeRadiusMult: 1.0 };
+
+      const casts: ScoreBreakdown[] = [
+        makeBreakdown({ primaryElement: 'ember', fusionType: null, finalScore: 90, spellModifiers: mods }),
+        makeBreakdown({ primaryElement: 'frost', fusionType: null, finalScore: 90, spellModifiers: mods }),
+        makeBreakdown({ primaryElement: 'thunder', fusionType: null, finalScore: 90, spellModifiers: mods }),
+        makeBreakdown({ primaryElement: 'shadow', fusionType: null, finalScore: 90, spellModifiers: mods }),
+      ];
+      let idx = 0;
+      const stub = createKeystoneStubEngine(casts[0]!);
+      const sim = new CombatSim({
+        seed: 'k5-baseline-zero-drift',
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0.25, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      const events: SimEvent[] = [...sim.events.drain()];
+      const p = sim.getSnapshot().player;
+      for (let k = 0; k < 4; k++) {
+        const e = sim.spawnEnemy('inkstone_golem', p.x + 80 + k * 25, p.y + (k % 2 === 0 ? 20 : -20), false);
+        e.hp = 1200;
+        e.maxHp = 1200;
+      }
+      for (let t = 0; t < 240; t++) {
+        const doCast = t % 65 === 5 && idx < casts.length;
+        if (doCast) {
+          stub.setBreakdown(casts[idx++]!);
+        }
+        sim.step({
+          moveX: t < 120 ? 0.2 : -0.2,
+          moveY: 0,
+          dash: false,
+          ...(doCast ? { castIndices: [0, 1] } : {}),
+        });
+        events.push(...sim.events.drain());
+      }
+      return { hash: sim.getStateHash(), rng: sim.rng.getState(), events };
+    };
+
+    const baseUndef = runBaseline(false);
+    const baseFalse = runBaseline(true);
+    expect(baseFalse.hash).toBe(baseUndef.hash);
+    expect(baseFalse.rng).toBe(baseUndef.rng);
+    // All combat/damage/kill/draw events match bit-for-bit (excluding raw spellModifiers echo on spell_cast)
+    expect(baseFalse.events.filter((e) => e.type !== 'spell_cast')).toEqual(
+      baseUndef.events.filter((e) => e.type !== 'spell_cast'),
+    );
+
+    // 2) Full 4-keystone determinism across independent instances AND sim.reset()
+    const allKeystones: SpellModifiers = {
+      emberDetonateKeystone: true,
+      frostShatterKeystone: true,
+      thunderBounceKeystone: true,
+      shadowOvercritKeystone: true,
+      chainBonus: 3,
+      critChanceBonus: 1.2,
+      aoeRadiusMult: 1.2,
+    };
+    const buildAllKeystoneRun = () => {
+      const casts: ScoreBreakdown[] = [
+        makeBreakdown({ primaryElement: 'ember', fusionType: 'ember_frost', finalScore: 160, spellModifiers: allKeystones }),
+        makeBreakdown({ primaryElement: 'frost', fusionType: 'frost_thunder', finalScore: 160, spellModifiers: allKeystones }),
+        makeBreakdown({ primaryElement: 'thunder', fusionType: 'thunder_shadow', finalScore: 160, spellModifiers: allKeystones }),
+        makeBreakdown({ primaryElement: 'ember', fusionType: 'ember_shadow', finalScore: 160, spellModifiers: allKeystones }),
+      ];
+      let castIdx = 0;
+      const stub = createKeystoneStubEngine(casts[0]!);
+      const sim = new CombatSim({
+        seed: 'k5-all-determinism',
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0.4, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      const runSequence = () => {
+        castIdx = 0;
+        stub.resetCooldown();
+        const evs: SimEvent[] = [...sim.events.drain()];
+        const p = sim.getSnapshot().player;
+        for (let k = 0; k < 5; k++) {
+          const e = sim.spawnEnemy('ink_spirit', p.x + 80 + k * 30, p.y + (k % 2 === 0 ? 15 : -15), false);
+          e.hp = k === 0 ? 40 : 1200;
+          e.maxHp = 1200;
+          if (k === 1) e.frozenTimer = 2.0;
+          if (k === 2) {
+            e.burnTimer = 2.5;
+            e.burnDps = 35;
+          }
+        }
+        for (let t = 0; t < 260; t++) {
+          const doCast = t % 65 === 5 && castIdx < casts.length;
+          if (doCast) {
+            stub.setBreakdown(casts[castIdx++]!);
+          }
+          sim.step({
+            moveX: 0,
+            moveY: 0,
+            dash: false,
+            ...(doCast ? { castIndices: [0, 1] } : {}),
+          });
+          evs.push(...sim.events.drain());
+        }
+        return { hash: sim.getStateHash(), rng: sim.rng.getState(), evs };
+      };
+      return { sim, runSequence };
+    };
+
+    const runA = buildAllKeystoneRun();
+    const runB = buildAllKeystoneRun();
+    const resA = runA.runSequence();
+    const resB = runB.runSequence();
+    expect(resA.hash).toBe(resB.hash);
+    expect(resA.rng).toBe(resB.rng);
+    expect(resA.evs).toEqual(resB.evs);
+
+    // Reset simA and re-run -> MUST match bit-for-bit!
+    runA.sim.reset('k5-all-determinism');
+    const resReset = runA.runSequence();
+    expect(resReset.hash).toBe(resA.hash);
+    expect(resReset.rng).toBe(resA.rng);
+    expect(resReset.evs).toEqual(resA.evs);
+  });
+
+  it('P1-1: shares a single per-tick 35% Boss damage budget across spell cast + same-tick 5-Ember death detonations (never one-shots Phase 2 Paper Judge)', () => {
+    const bossCap = Math.floor(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC);
+    expect(bossCap).toBe(4725);
+
+    const runBossCrowdNuke = (phase2Start: boolean) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          fusionType: null,
+          finalScore: 50_000,
+          spellModifiers: {
+            emberDetonateKeystone: true,
+            critChanceBonus: -10,
+            aoeRadiusMult: 1.0,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-p1-boss-crowd-${phase2Start}`,
+        night: PAPER_JUDGE_NIGHT,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      const boss = sim.spawnBoss(PAPER_JUDGE_ID, p.x + 110, p.y);
+      if (phase2Start) {
+        boss.bossPhase = 2;
+        boss.bossPhaseLockUsed = true;
+        boss.hp = 6750;
+      }
+      const startHp = boss.hp;
+
+      // Spawn 12 killable mobs tightly around the Boss (each has 220 blast damage -> 2640 total extra if uncapped!)
+      for (let i = 0; i < 12; i++) {
+        const angle = (i / 12) * Math.PI * 2;
+        const m = sim.spawnEnemy(
+          'ink_spirit',
+          boss.x + Math.cos(angle) * 55,
+          boss.y + Math.sin(angle) * 55,
+          false,
+        );
+        m.hp = 10;
+        m.maxHp = 600; // 0.45 * 600 = 270 -> clamped at 220 per blast
+      }
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const snap = sim.getSnapshot();
+      return { sim, stub, boss, startHp, hpLost: startHp - boss.hp, snap };
+    };
+
+    // 1) Phase 1 full HP (13500) + 12 exploding mobs: total drop in same tick <= 4725 and stays Phase 1!
+    const p1 = runBossCrowdNuke(false);
+    expect(p1.snap.killsThisRun).toBe(12);
+    expect(p1.hpLost).toBeLessThanOrEqual(bossCap);
+    expect(p1.boss.hp).toBe(PAPER_JUDGE_MAX_HP - bossCap);
+    expect(p1.boss.bossPhase).toBe(1);
+
+    // 2) Phase 2 (6750 HP) + 12 exploding mobs: total drop <= 4725 (2025 HP left) — MUST NEVER one-shot Boss!
+    const p2 = runBossCrowdNuke(true);
+    expect(p2.snap.killsThisRun).toBe(12);
+    expect(p2.hpLost).toBeLessThanOrEqual(bossCap);
+    expect(p2.boss.hp).toBe(6750 - bossCap);
+    expect(p2.snap.boss).not.toBeNull();
+
+    // 3) Next tick resets the per-tick Boss spell budget cleanly so subsequent cast deals normal damage
+    p2.stub.resetCooldown();
+    p2.sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(p2.boss.hp).toBe(0);
+  });
+
+  it('P1-2: snapshots pre-cast burn for 5-Ember so unburned foes never self-detonate same cast and pre-burning foes detonate at most once per cast', () => {
+    // 1) Unburned pack hit by ember_thunder (3 hops + splash): ZERO self-ignite stack detonate in same cast
+    const runUnburnedEmberThunder = (keystone: boolean) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          fusionType: 'ember_thunder',
+          finalScore: 120,
+          spellModifiers: {
+            emberDetonateKeystone: keystone,
+            critChanceBonus: -10,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-p1-ember-thunder-unburned-${keystone}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      for (let i = 0; i < 3; i++) {
+        const g = sim.spawnEnemy('inkstone_golem', p.x + 80 + i * 35, p.y, false);
+        g.hp = 5000;
+        g.maxHp = 5000;
+        g.burnTimer = 0;
+        g.burnDps = 0;
+      }
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const hits = sim.events
+        .drain()
+        .filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.isDot !== true,
+        );
+      return {
+        hitCount: hits.length,
+        totalDmg: hits.reduce((sum, h) => sum + h.amount, 0),
+      };
+    };
+
+    const etOff = runUnburnedEmberThunder(false);
+    const etOn = runUnburnedEmberThunder(true);
+    expect(etOn.hitCount).toBe(etOff.hitCount);
+    expect(etOn.totalDmg).toBe(etOff.totalDmg);
+
+    // 2) Unburned foe hit by ember with retriggerCount: 1 -> ZERO self-ignite detonate on Trigger 1
+    const runRetriggerEmber = (keystone: boolean, preBurnTimer: number) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          fusionType: null,
+          finalScore: 120,
+          retriggerCount: 1,
+          spellModifiers: {
+            emberDetonateKeystone: keystone,
+            critChanceBonus: -10,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-p1-ember-retrigger-${keystone}-${preBurnTimer}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      const g = sim.spawnEnemy('inkstone_golem', p.x + 90, p.y, false);
+      g.hp = 5000;
+      g.maxHp = 5000;
+      g.burnTimer = preBurnTimer;
+      g.burnDps = preBurnTimer > 0 ? 40 : 0;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const hits = sim.events
+        .drain()
+        .filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.enemyId === g.id && e.isDot !== true,
+        );
+      return {
+        hitCount: hits.length,
+        totalDmg: hits.reduce((sum, h) => sum + h.amount, 0),
+      };
+    };
+
+    const rtUnburnedOff = runRetriggerEmber(false, 0);
+    const rtUnburnedOn = runRetriggerEmber(true, 0);
+    expect(rtUnburnedOn.hitCount).toBe(rtUnburnedOff.hitCount);
+    expect(rtUnburnedOn.totalDmg).toBe(rtUnburnedOff.totalDmg);
+
+    // 3) Pre-burning foe hit by retriggerCount: 1 -> detonates EXACTLY ONCE (+65 dmg, +1 hit)
+    const rtBurnedOff = runRetriggerEmber(false, 2.5);
+    const rtBurnedOn = runRetriggerEmber(true, 2.5);
+    expect(rtBurnedOn.hitCount - rtBurnedOff.hitCount).toBe(1);
+    expect(rtBurnedOn.totalDmg - rtBurnedOff.totalDmg).toBe(Math.round(40 * 2.5 * 0.65));
+
+    // 4) Two pre-burning clustered foes hit by 5-hop bouncing ember_thunder -> EACH detonates AT MOST ONCE (+2 hits, +104 dmg)
+    const runPreBurnedEmberThunder = (keystone: boolean) => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          fusionType: 'ember_thunder',
+          finalScore: 100,
+          spellModifiers: {
+            emberDetonateKeystone: keystone,
+            thunderBounceKeystone: true,
+            chainBonus: 2, // 5 hops bouncing back and forth across the 2 golems!
+            critChanceBonus: -10,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: `k5-p1-ember-thunder-dedup-${keystone}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      for (let i = 0; i < 2; i++) {
+        const g = sim.spawnEnemy('inkstone_golem', p.x + 85 + i * 40, p.y, false);
+        g.hp = 5000;
+        g.maxHp = 5000;
+        g.burnTimer = 2.0;
+        g.burnDps = 40;
+      }
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const hits = sim.events
+        .drain()
+        .filter(
+          (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+            e.type === 'damage_dealt' && e.isDot !== true,
+        );
+      return {
+        hitCount: hits.length,
+        totalDmg: hits.reduce((sum, h) => sum + h.amount, 0),
+      };
+    };
+
+    const dedupOff = runPreBurnedEmberThunder(false);
+    const dedupOn = runPreBurnedEmberThunder(true);
+    expect(dedupOn.hitCount - dedupOff.hitCount).toBe(2);
+    expect(dedupOn.totalDmg - dedupOff.totalDmg).toBe(2 * Math.round(40 * 2.0 * 0.65));
+  });
+
+  it('P1-3: caps secondary keystone spellEffects at <= 8 per burst for both 20-mob 5-Frost shatter and 20-mob 5-Ember death blast while preserving 100% full damage & freeze', () => {
+    // 1) 20 pre-frozen mobs shatter simultaneously -> ALL 20 shatter hits + 1.1s re-freeze apply, secondary VFX strictly <= 8!
+    const runFrostSwarm = () => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'frost',
+          fusionType: null,
+          finalScore: 100,
+          spellModifiers: {
+            frostShatterKeystone: true,
+            critChanceBonus: -10,
+            aoeRadiusMult: 1.0,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: 'k5-p1-frost-vfx-cap-20',
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      for (let i = 0; i < 20; i++) {
+        const m = sim.spawnEnemy(
+          'ink_spirit',
+          p.x + 150 + (i % 5) * 4,
+          p.y + (Math.floor(i / 5) - 2) * 4,
+          false,
+        );
+        m.hp = 2000;
+        m.maxHp = 2000;
+        m.frozenTimer = 2.0;
+      }
+      // Tank bystander outside player's 215 + 30 = 245px main frost AoE, inside all 20 mobs' 125 + 30 = 155px shatter radius!
+      const tank = sim.spawnEnemy('inkstone_golem', p.x + 260, p.y, false);
+      tank.hp = 50_000;
+      tank.maxHp = 50_000;
+      tank.frozenTimer = 0;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const tankHits = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt' && e.enemyId === tank.id,
+      );
+      const secondaryFrostVfx = sim
+        .getSnapshot()
+        .spellEffects.filter((fx) => fx.element === 'frost' && fx.radius === 125);
+      return {
+        tankHitCount: tankHits.length,
+        tankFrozenTimer: tank.frozenTimer,
+        secondaryVfxCount: secondaryFrostVfx.length,
+        secondaryVfxCoords: secondaryFrostVfx.map((fx) => ({ id: fx.id, x: fx.x, y: fx.y })),
+        hash: sim.getStateHash(),
+      };
+    };
+
+    const frostA = runFrostSwarm();
+    const frostB = runFrostSwarm();
+    expect(frostA.tankHitCount).toBe(20);
+    expect(frostA.tankFrozenTimer).toBeGreaterThan(1.0);
+    expect(frostA.secondaryVfxCount).toBeGreaterThan(0);
+    expect(frostA.secondaryVfxCount).toBeLessThanOrEqual(8);
+    expect(frostA.secondaryVfxCount).toBe(8);
+    expect(frostB.hash).toBe(frostA.hash);
+    expect(frostB.secondaryVfxCoords).toEqual(frostA.secondaryVfxCoords);
+
+    // 2) 20 marked mobs die simultaneously in same tick -> ALL 20 residual blasts deal full damage, secondary VFX strictly <= 8!
+    const runEmberSwarm = () => {
+      const stub = createKeystoneStubEngine(
+        makeBreakdown({
+          primaryElement: 'ember',
+          fusionType: null,
+          finalScore: 100,
+          spellModifiers: {
+            emberDetonateKeystone: true,
+            critChanceBonus: -10,
+            aoeRadiusMult: 1.0,
+          },
+        }),
+      );
+      const sim = new CombatSim({
+        seed: 'k5-p1-ember-vfx-cap-20',
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0, damagePct: 1.0 },
+        cardEngine: stub.engine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      for (let i = 0; i < 20; i++) {
+        const m = sim.spawnEnemy(
+          'ink_spirit',
+          p.x + 90 + (i % 5) * 4,
+          p.y + (Math.floor(i / 5) - 2) * 4,
+          false,
+        );
+        m.hp = 10;
+        m.maxHp = 200; // Each residual blast deals 90 dmg
+      }
+      // Tank bystander within 115 + 30 = 145px of all 20 dying mobs (also hit once by main ember cast)
+      const tank = sim.spawnEnemy('inkstone_golem', p.x + 195, p.y, false);
+      tank.hp = 50_000;
+      tank.maxHp = 50_000;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      const tankHits = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+          e.type === 'damage_dealt' && e.enemyId === tank.id && e.isDot !== true,
+      );
+      const residualHits = tankHits.filter((h) => h.amount === 90);
+      const secondaryEmberVfx = sim
+        .getSnapshot()
+        .spellEffects.filter((fx) => fx.element === 'ember' && fx.radius === 115);
+      return {
+        kills: sim.getSnapshot().killsThisRun,
+        residualHitCount: residualHits.length,
+        secondaryVfxCount: secondaryEmberVfx.length,
+        secondaryVfxCoords: secondaryEmberVfx.map((fx) => ({ id: fx.id, x: fx.x, y: fx.y })),
+        hash: sim.getStateHash(),
+      };
+    };
+
+    const emberA = runEmberSwarm();
+    const emberB = runEmberSwarm();
+    expect(emberA.kills).toBe(20);
+    expect(emberA.residualHitCount).toBe(20);
+    expect(emberA.secondaryVfxCount).toBeGreaterThan(0);
+    expect(emberA.secondaryVfxCount).toBeLessThanOrEqual(8);
+    expect(emberA.secondaryVfxCount).toBe(8);
+    expect(emberB.hash).toBe(emberA.hash);
+    expect(emberB.secondaryVfxCoords).toEqual(emberA.secondaryVfxCoords);
   });
 });

@@ -112,6 +112,7 @@ import {
   createPaperJudgeEntity,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_KNOCKBACK_RESIST,
+  PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
   PAPER_JUDGE_SPAWN_TICK,
   PAPER_JUDGE_VICTORY_BUFFER_SEC,
   resetBossRuntime,
@@ -131,6 +132,18 @@ const RECENT_DASH_WINDOW_TICKS = 180; // 3.0s @ 60Hz
 const BURN_TICK_INTERVAL_SEC = 0.25;
 const SPELL_SCORE_DAMAGE_SCALE = 0.55;
 const SPELL_CRIT_MULT = 1.75;
+const EMBER_KEYSTONE_DETONATE_MAX_TIME_SEC = 3.0;
+const EMBER_KEYSTONE_DETONATE_RATIO = 0.65;
+const EMBER_KEYSTONE_DEATH_RADIUS_BASE = 115;
+const EMBER_KEYSTONE_DEATH_DMG_MIN = 24;
+const EMBER_KEYSTONE_DEATH_DMG_MAX = 220;
+const FROST_KEYSTONE_SHATTER_RADIUS_BASE = 125;
+const FROST_KEYSTONE_SHATTER_DMG_RATIO = 0.45;
+const FROST_KEYSTONE_SHATTER_FREEZE_SEC = 1.1;
+const THUNDER_KEYSTONE_BOUNCE_DECAY = 0.78;
+const SHADOW_KEYSTONE_OVERCRIT_RATIO = 1.5;
+const SHADOW_KEYSTONE_OVERCRIT_MAX_OVERFLOW = 2.0;
+const MAX_KEYSTONE_SECONDARY_VFX = 8;
 const MAX_ACTIVE_HAZARDS = 12;
 const MAX_ACTIVE_PROJECTILES = 300;
 const ORBITAL_HIT_COOLDOWN_SEC = 0.35;
@@ -192,6 +205,27 @@ interface PendingSplitSpawn {
   readonly scatterSpeed: number;
 }
 
+interface EmberDetonateMark {
+  radius: number;
+  damage: number;
+}
+
+interface PendingEmberDetonation {
+  readonly sourceId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly damage: number;
+}
+
+interface PendingFrostShatter {
+  readonly sourceId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly damage: number;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
@@ -244,6 +278,38 @@ const compareEnemyById = (a: EnemyEntity, b: EnemyEntity): number => a.id - b.id
 
 function clampCritChance(v: number): number {
   return Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+}
+
+function resolveSpellCritParams(
+  rawCritChance: number,
+  overcritKeystone: boolean,
+): { readonly effectiveCritChance: number; readonly critMult: number } {
+  if (!Number.isFinite(rawCritChance)) {
+    return { effectiveCritChance: 0, critMult: SPELL_CRIT_MULT };
+  }
+  const effectiveCritChance = clamp(rawCritChance, 0, 1);
+  if (!overcritKeystone || rawCritChance <= 1) {
+    return { effectiveCritChance, critMult: SPELL_CRIT_MULT };
+  }
+  const overflow = Math.min(
+    SHADOW_KEYSTONE_OVERCRIT_MAX_OVERFLOW,
+    Math.max(0, rawCritChance - 1.0),
+  );
+  return {
+    effectiveCritChance: 1,
+    critMult: SPELL_CRIT_MULT + overflow * SHADOW_KEYSTONE_OVERCRIT_RATIO,
+  };
+}
+
+function shouldEmitCappedKeystoneVfx(
+  index: number,
+  total: number,
+  cap: number,
+): boolean {
+  if (total <= cap) return true;
+  return (
+    Math.floor(((index + 1) * cap) / total) > Math.floor((index * cap) / total)
+  );
 }
 
 function clampDamagePct(v: number): number {
@@ -388,9 +454,27 @@ export class CombatSim {
   private readonly sepBuf: EnemyEntity[] = [];
   private readonly splitScratch: PendingSplitSpawn[] = [];
   private readonly deferredFrostSplashFreezeBuf: EnemyEntity[] = [];
+  private readonly emberDetonateMarks = new Map<number, EmberDetonateMark>();
+  private readonly preCastBurnMarks = new Map<
+    number,
+    { readonly timer: number; readonly dps: number }
+  >();
+  private readonly emberDetonatedIds = new Set<number>();
+  private readonly pendingEmberDetonations: PendingEmberDetonation[] = [];
+  private readonly emberDetonateBuf: EnemyEntity[] = [];
+  private readonly preCastFrozenIds = new Set<number>();
+  private readonly frostShatteredIds = new Set<number>();
+  private readonly pendingFrostShatters: PendingFrostShatter[] = [];
+  private readonly frostShatterQueryBuf: EnemyEntity[] = [];
+  private readonly deferredKeystoneFrostFreezeBuf: EnemyEntity[] = [];
+  private activeSpellCastBossCapActive = false;
+  private readonly activeSpellCastBossDamage = new Map<number, number>();
   private readonly chainVisitedIds = new Set<number>();
+  private chainLastHitId = -1;
   private readonly isLiveUnvisitedEnemy = (e: EnemyEntity): boolean =>
     e.hp > 0 && !this.chainVisitedIds.has(e.id);
+  private readonly isLiveNotLastChainEnemy = (e: EnemyEntity): boolean =>
+    e.hp > 0 && e.id !== this.chainLastHitId;
   private readonly reflectedProjBuf: Array<{
     x: number;
     y: number;
@@ -841,6 +925,10 @@ export class CombatSim {
       return;
     }
 
+    if (this.activeSpellCastBossDamage.size > 0) {
+      this.activeSpellCastBossDamage.clear();
+    }
+
     const dt = FIXED_DT;
     this.tick += 1;
     this.nightElapsedTicks += 1;
@@ -957,7 +1045,20 @@ export class CombatSim {
     this.splitScratch.length = 0;
     this.inkSealPulseBuf.length = 0;
     this.deferredFrostSplashFreezeBuf.length = 0;
+    this.emberDetonateMarks.clear();
+    this.preCastBurnMarks.clear();
+    this.emberDetonatedIds.clear();
+    this.pendingEmberDetonations.length = 0;
+    this.emberDetonateBuf.length = 0;
+    this.preCastFrozenIds.clear();
+    this.frostShatteredIds.clear();
+    this.pendingFrostShatters.length = 0;
+    this.frostShatterQueryBuf.length = 0;
+    this.deferredKeystoneFrostFreezeBuf.length = 0;
+    this.activeSpellCastBossCapActive = false;
+    this.activeSpellCastBossDamage.clear();
     this.chainVisitedIds.clear();
+    this.chainLastHitId = -1;
     this.enemyHash.clear();
     this.deckCacheDirty = true;
     this.cachedDeckDrawRef = null;
@@ -1033,7 +1134,20 @@ export class CombatSim {
     this.splitScratch.length = 0;
     this.inkSealPulseBuf.length = 0;
     this.deferredFrostSplashFreezeBuf.length = 0;
+    this.emberDetonateMarks.clear();
+    this.preCastBurnMarks.clear();
+    this.emberDetonatedIds.clear();
+    this.pendingEmberDetonations.length = 0;
+    this.emberDetonateBuf.length = 0;
+    this.preCastFrozenIds.clear();
+    this.frostShatteredIds.clear();
+    this.pendingFrostShatters.length = 0;
+    this.frostShatterQueryBuf.length = 0;
+    this.deferredKeystoneFrostFreezeBuf.length = 0;
+    this.activeSpellCastBossCapActive = false;
+    this.activeSpellCastBossDamage.clear();
     this.chainVisitedIds.clear();
+    this.chainLastHitId = -1;
     this.enemyHash.clear();
     this.events.clear();
 
@@ -1676,6 +1790,20 @@ export class CombatSim {
       }
     }
 
+    if (this.emberDetonateMarks.size > 0) {
+      const markedIds = Array.from(this.emberDetonateMarks.keys()).sort(
+        (a, b) => a - b,
+      );
+      h = fnvMixInt32(h, markedIds.length);
+      for (let i = 0; i < markedIds.length; i++) {
+        const eid = markedIds[i];
+        const mark = this.emberDetonateMarks.get(eid)!;
+        h = fnvMixInt32(h, eid);
+        h = fnvMixInt32(h, Math.round(mark.radius * 10));
+        h = fnvMixInt32(h, Math.round(mark.damage * 100));
+      }
+    }
+
     h = fnvMixInt32(h, this.projectiles.length);
     for (let i = 0; i < this.projectiles.length; i++) {
       const proj = this.projectiles[i];
@@ -1889,14 +2017,30 @@ export class CombatSim {
         ? rawLifestealBonus
         : 0;
     const chipsPerChain = mods?.chipsPerChain ?? 0;
+    const emberDetonateKeystone = mods?.emberDetonateKeystone === true;
+    const frostShatterKeystone = mods?.frostShatterKeystone === true;
+    const thunderBounceKeystone = mods?.thunderBounceKeystone === true;
+    const shadowOvercritKeystone = mods?.shadowOvercritKeystone === true;
 
     const fusion = breakdown.fusionType;
     const element = breakdown.primaryElement;
+    const includesEmberSpell =
+      fusion === 'ember_frost' ||
+      fusion === 'ember_thunder' ||
+      fusion === 'ember_shadow' ||
+      (!fusion && element === 'ember');
+    const includesFrostSpell =
+      fusion === 'ember_frost' ||
+      fusion === 'frost_thunder' ||
+      fusion === 'frost_shadow' ||
+      (!fusion && element === 'frost');
     const includesShadowSpell =
       fusion === 'ember_shadow' ||
       fusion === 'frost_shadow' ||
       fusion === 'thunder_shadow' ||
       (!fusion && element === 'shadow');
+    const emberDetonateActive = emberDetonateKeystone && includesEmberSpell;
+    const frostShatterActive = frostShatterKeystone && includesFrostSpell;
     const lifestealRate = Math.max(
       0,
       (includesShadowSpell ? 0.08 : 0) + lifestealBonus,
@@ -1915,410 +2059,555 @@ export class CombatSim {
     let totalLifestealDamage = 0;
     let maxThunderHopsThisCast = -1;
 
-    for (let trig = 0; trig < triggers; trig++) {
-      const nearest = this.enemyHash.queryNearest(
-        p.x,
-        p.y,
-        460,
-        true,
-        isLiveEnemy,
-      );
-      const anchorX = nearest
-        ? nearest.x
-        : clamp(
-            p.x + p.facingX * 125,
-            this.arena.wallInset + 20,
-            this.arena.width - this.arena.wallInset - 20,
-          );
-      const anchorY = nearest
-        ? nearest.y
-        : clamp(
-            p.y + p.facingY * 125,
-            this.arena.wallInset + 20,
-            this.arena.height - this.arena.wallInset - 20,
-          );
+    this.activeSpellCastBossCapActive = true;
+    this.preCastBurnMarks.clear();
+    this.emberDetonatedIds.clear();
+    this.preCastFrozenIds.clear();
+    this.frostShatteredIds.clear();
+    this.pendingFrostShatters.length = 0;
+    this.deferredKeystoneFrostFreezeBuf.length = 0;
+    if (emberDetonateActive || frostShatterActive) {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.hp <= 0) continue;
+        if (emberDetonateActive && e.burnTimer > 0 && e.burnDps > 0) {
+          this.preCastBurnMarks.set(e.id, {
+            timer: e.burnTimer,
+            dps: e.burnDps,
+          });
+        }
+        if (frostShatterActive && e.frozenTimer > 0) {
+          this.preCastFrozenIds.add(e.id);
+        }
+      }
+    }
 
-      if (fusion === 'ember_frost') {
-        const radius = 230 * aoeMult;
-        const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const isFrozen = e.frozenTimer > 0;
-          const mult = isFrozen ? 1.5 * frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            p.stats.critChance + critBonus,
-            'ember',
-            anchorX,
-            anchorY,
-            340,
-          );
-          totalLifestealDamage += dealt;
-          if (isFrozen) {
-            e.frozenTimer = 0;
-          }
-          this.applySlowToEnemy(e, 3.0, 0.5);
-          this.applyBurnToEnemy(
-            e,
-            2.5 + burnBonus,
-            Math.max(4, baseDamage * 0.24),
-            false,
-          );
-        }
-        this.pushSpellVisual(
-          breakdown,
-          anchorX,
-          anchorY,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.58,
-        );
-      } else if (fusion === 'ember_thunder') {
-        const maxHops = 3 + chainBonus;
-        const hopRadius = 110 * aoeMult;
-        const chain = this.runThunderChain(
-          maxHops,
-          280,
-          baseDamage * 0.9,
-          p.stats.critChance + critBonus,
-          chipsPerChain,
-          breakdown.finalChips,
-          'thunder',
-          (struck, baseHopDmg) => {
-            const blastHits = this.querySortedLiveEnemies(
-              struck.x,
-              struck.y,
-              hopRadius,
-            );
-            for (let b = 0; b < blastHits.length; b++) {
-              const target = blastHits[b];
-              if (target.id !== struck.id) {
-                const splashMult = target.frozenTimer > 0 ? frozenMult : 1.0;
-                const dealt = this.dealSpellDamage(
-                  target,
-                  baseHopDmg * 0.55 * splashMult,
-                  p.stats.critChance + critBonus,
-                  'ember',
-                  struck.x,
-                  struck.y,
-                  180,
-                );
-                totalLifestealDamage += dealt;
-              }
-              this.applyBurnToEnemy(
-                target,
-                3.0 + burnBonus,
-                Math.max(4, baseHopDmg * 0.25),
-                false,
-              );
-            }
-          },
-          frozenMult,
-        );
-        totalLifestealDamage += chain.totalDamage;
-        if (chain.hopsExecuted > maxThunderHopsThisCast) {
-          maxThunderHopsThisCast = chain.hopsExecuted;
-          this.recentThunderChains = maxThunderHopsThisCast;
-        }
-        this.pushSpellVisual(
-          breakdown,
+    try {
+      for (let trig = 0; trig < triggers; trig++) {
+        const nearest = this.enemyHash.queryNearest(
           p.x,
           p.y,
-          chain.lastX,
-          chain.lastY,
-          hopRadius,
-          chain.points,
-          0.52,
+          460,
+          true,
+          isLiveEnemy,
         );
-      } else if (fusion === 'ember_shadow') {
-        const radius = 185 * aoeMult;
-        const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            critChance,
-            'ember',
+        const anchorX = nearest
+          ? nearest.x
+          : clamp(
+              p.x + p.facingX * 125,
+              this.arena.wallInset + 20,
+              this.arena.width - this.arena.wallInset - 20,
+            );
+        const anchorY = nearest
+          ? nearest.y
+          : clamp(
+              p.y + p.facingY * 125,
+              this.arena.wallInset + 20,
+              this.arena.height - this.arena.wallInset - 20,
+            );
+
+        if (fusion === 'ember_frost') {
+          const radius = 230 * aoeMult;
+          const appliedBurnDps = Math.max(4, baseDamage * 0.24);
+          const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const isFrozen = e.frozenTimer > 0;
+            const preBurnDps = e.burnDps;
+            const mult = isFrozen ? 1.5 * frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              p.stats.critChance + critBonus,
+              'ember',
+              anchorX,
+              anchorY,
+              340,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+            if (frostShatterActive && dealt > 0) {
+              this.tryQueueFrostShatter(e, dealt, aoeMult);
+            }
+            if (emberDetonateActive && dealt > 0 && e.hp > 0) {
+              totalLifestealDamage += this.triggerEmberBurnDetonate(
+                e,
+                anchorX,
+                anchorY,
+              );
+            }
+            if (isFrozen) {
+              e.frozenTimer = 0;
+            }
+            this.applySlowToEnemy(e, 3.0, 0.5);
+            this.applyBurnToEnemy(
+              e,
+              2.5 + burnBonus,
+              appliedBurnDps,
+              false,
+            );
+            if (emberDetonateActive) {
+              this.markEmberDetonateOnDeath(e, aoeMult, preBurnDps, appliedBurnDps);
+            }
+          }
+          this.pushSpellVisual(
+            breakdown,
             anchorX,
             anchorY,
-            210,
+            anchorX,
+            anchorY,
+            radius,
+            [],
+            0.58,
           );
-          totalLifestealDamage += dealt;
-          this.applyBurnToEnemy(
-            e,
-            3.5 + burnBonus,
-            Math.max(5, baseDamage * 0.3),
-            true,
+        } else if (fusion === 'ember_thunder') {
+          const maxHops = 3 + chainBonus;
+          const hopRadius = 110 * aoeMult;
+          const chain = this.runThunderChain(
+            maxHops,
+            280,
+            baseDamage * 0.9,
+            p.stats.critChance + critBonus,
+            chipsPerChain,
+            breakdown.finalChips,
+            'thunder',
+            (struck, baseHopDmg, hopDealt) => {
+              const appliedBurnDps = Math.max(4, baseHopDmg * 0.25);
+              if (emberDetonateActive) {
+                const struckPreBurnDps = struck.burnDps;
+                if (hopDealt > 0 && struck.hp > 0) {
+                  totalLifestealDamage += this.triggerEmberBurnDetonate(
+                    struck,
+                    struck.x,
+                    struck.y,
+                  );
+                }
+                this.applyBurnToEnemy(
+                  struck,
+                  3.0 + burnBonus,
+                  appliedBurnDps,
+                  false,
+                );
+                this.markEmberDetonateOnDeath(
+                  struck,
+                  aoeMult,
+                  struckPreBurnDps,
+                  appliedBurnDps,
+                );
+              }
+              const blastHits = this.querySortedLiveEnemies(
+                struck.x,
+                struck.y,
+                hopRadius,
+              );
+              for (let b = 0; b < blastHits.length; b++) {
+                const target = blastHits[b];
+                let preBurnDps = 0;
+                if (target.id !== struck.id) {
+                  preBurnDps = target.burnDps;
+                  const splashMult = target.frozenTimer > 0 ? frozenMult : 1.0;
+                  const dealt = this.dealSpellDamage(
+                    target,
+                    baseHopDmg * 0.55 * splashMult,
+                    p.stats.critChance + critBonus,
+                    'ember',
+                    struck.x,
+                    struck.y,
+                    180,
+                    shadowOvercritKeystone,
+                  );
+                  totalLifestealDamage += dealt;
+                  if (emberDetonateActive && dealt > 0 && target.hp > 0) {
+                    totalLifestealDamage += this.triggerEmberBurnDetonate(
+                      target,
+                      struck.x,
+                      struck.y,
+                    );
+                  }
+                }
+                this.applyBurnToEnemy(
+                  target,
+                  3.0 + burnBonus,
+                  appliedBurnDps,
+                  false,
+                );
+                if (emberDetonateActive && target.id !== struck.id) {
+                  this.markEmberDetonateOnDeath(
+                    target,
+                    aoeMult,
+                    preBurnDps,
+                    appliedBurnDps,
+                  );
+                }
+              }
+            },
+            frozenMult,
+            thunderBounceKeystone,
+            shadowOvercritKeystone,
           );
-        }
-        this.pushSpellVisual(
-          breakdown,
-          anchorX,
-          anchorY,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.56,
-        );
-      } else if (fusion === 'frost_thunder') {
-        const maxHops = 3 + chainBonus;
-        const hopRadius = 90 * aoeMult;
-        this.deferredFrostSplashFreezeBuf.length = 0;
-        let chain: {
-          points: Vec2[];
-          totalDamage: number;
-          lastX: number;
-          lastY: number;
-          hopsExecuted: number;
-        };
-        try {
-          chain = this.runThunderChain(
+          totalLifestealDamage += chain.totalDamage;
+          if (chain.hopsExecuted > maxThunderHopsThisCast) {
+            maxThunderHopsThisCast = chain.hopsExecuted;
+            this.recentThunderChains = maxThunderHopsThisCast;
+          }
+          this.pushSpellVisual(
+            breakdown,
+            p.x,
+            p.y,
+            chain.lastX,
+            chain.lastY,
+            hopRadius,
+            chain.points,
+            0.52,
+          );
+        } else if (fusion === 'ember_shadow') {
+          const radius = 185 * aoeMult;
+          const rawCritChance = p.stats.critChance + 0.25 + critBonus;
+          const appliedBurnDps = Math.max(5, baseDamage * 0.3);
+          const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const preBurnDps = e.burnDps;
+            const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              rawCritChance,
+              'ember',
+              anchorX,
+              anchorY,
+              210,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+            if (emberDetonateActive && dealt > 0 && e.hp > 0) {
+              totalLifestealDamage += this.triggerEmberBurnDetonate(
+                e,
+                anchorX,
+                anchorY,
+              );
+            }
+            this.applyBurnToEnemy(
+              e,
+              3.5 + burnBonus,
+              appliedBurnDps,
+              true,
+            );
+            if (emberDetonateActive) {
+              this.markEmberDetonateOnDeath(e, aoeMult, preBurnDps, appliedBurnDps);
+            }
+          }
+          this.pushSpellVisual(
+            breakdown,
+            anchorX,
+            anchorY,
+            anchorX,
+            anchorY,
+            radius,
+            [],
+            0.56,
+          );
+        } else if (fusion === 'frost_thunder') {
+          const maxHops = 3 + chainBonus;
+          const hopRadius = 90 * aoeMult;
+          this.deferredFrostSplashFreezeBuf.length = 0;
+          let chain: {
+            points: Vec2[];
+            totalDamage: number;
+            lastX: number;
+            lastY: number;
+            hopsExecuted: number;
+          };
+          try {
+            chain = this.runThunderChain(
+              maxHops,
+              280,
+              baseDamage,
+              p.stats.critChance + critBonus,
+              chipsPerChain,
+              breakdown.finalChips,
+              'frost',
+              (struck, baseHopDmg, hopDealt) => {
+                if (frostShatterActive && hopDealt > 0) {
+                  this.tryQueueFrostShatter(struck, hopDealt, aoeMult);
+                }
+                this.applySlowToEnemy(struck, 3.5, 0.45);
+                this.applyFreezeToEnemy(struck, 1.8);
+                const splashHits = this.querySortedLiveEnemies(
+                  struck.x,
+                  struck.y,
+                  hopRadius,
+                );
+                for (let s = 0; s < splashHits.length; s++) {
+                  const target = splashHits[s];
+                  if (target.id === struck.id || target.hp <= 0) continue;
+                  const splashMult = target.frozenTimer > 0 ? 1.35 * frozenMult : 1.0;
+                  const dealt = this.dealSpellDamage(
+                    target,
+                    baseHopDmg * 0.45 * splashMult,
+                    p.stats.critChance + critBonus,
+                    'frost',
+                    struck.x,
+                    struck.y,
+                    110,
+                    shadowOvercritKeystone,
+                  );
+                  totalLifestealDamage += dealt;
+                  if (frostShatterActive && dealt > 0) {
+                    this.tryQueueFrostShatter(target, dealt, aoeMult);
+                  }
+                  this.applySlowToEnemy(target, 3.0, 0.45);
+                  if (target.hp > 0) {
+                    this.deferredFrostSplashFreezeBuf.push(target);
+                  }
+                }
+              },
+              1.35 * frozenMult,
+              thunderBounceKeystone,
+              shadowOvercritKeystone,
+            );
+            for (let i = 0; i < this.deferredFrostSplashFreezeBuf.length; i++) {
+              const t = this.deferredFrostSplashFreezeBuf[i];
+              if (t.hp > 0) {
+                this.applyFreezeToEnemy(t, 0.75);
+              }
+            }
+          } finally {
+            this.deferredFrostSplashFreezeBuf.length = 0;
+          }
+          totalLifestealDamage += chain.totalDamage;
+          if (chain.hopsExecuted > maxThunderHopsThisCast) {
+            maxThunderHopsThisCast = chain.hopsExecuted;
+            this.recentThunderChains = maxThunderHopsThisCast;
+          }
+          this.pushSpellVisual(
+            breakdown,
+            p.x,
+            p.y,
+            chain.lastX,
+            chain.lastY,
+            hopRadius,
+            chain.points,
+            0.52,
+          );
+        } else if (fusion === 'frost_shadow') {
+          const radius = 215 * aoeMult;
+          const rawCritChance = p.stats.critChance + 0.25 + critBonus;
+          const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              rawCritChance,
+              'shadow',
+              p.x,
+              p.y,
+              190,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+            if (frostShatterActive && dealt > 0) {
+              this.tryQueueFrostShatter(e, dealt, aoeMult);
+            }
+            this.applySlowToEnemy(e, 3.5, 0.45);
+            this.applyFreezeToEnemy(e, 2.0);
+          }
+          this.pushSpellVisual(
+            breakdown,
+            p.x,
+            p.y,
+            anchorX,
+            anchorY,
+            radius,
+            [],
+            0.58,
+          );
+        } else if (fusion === 'thunder_shadow') {
+          const maxHops = 3 + chainBonus;
+          const rawCritChance = p.stats.critChance + 0.3 + critBonus;
+          const chain = this.runThunderChain(
+            maxHops,
+            300,
+            baseDamage,
+            rawCritChance,
+            chipsPerChain,
+            breakdown.finalChips,
+            'shadow',
+            undefined,
+            frozenMult,
+            thunderBounceKeystone,
+            shadowOvercritKeystone,
+          );
+          totalLifestealDamage += chain.totalDamage;
+          if (chain.hopsExecuted > maxThunderHopsThisCast) {
+            maxThunderHopsThisCast = chain.hopsExecuted;
+            this.recentThunderChains = maxThunderHopsThisCast;
+          }
+          this.pushSpellVisual(
+            breakdown,
+            p.x,
+            p.y,
+            chain.lastX,
+            chain.lastY,
+            110,
+            chain.points,
+            0.5,
+          );
+        } else if (element === 'ember') {
+          const radius = 175 * aoeMult;
+          const appliedBurnDps = Math.max(4, baseDamage * 0.28);
+          const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const preBurnDps = e.burnDps;
+            const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              p.stats.critChance + critBonus,
+              'ember',
+              anchorX,
+              anchorY,
+              220,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+            if (emberDetonateActive && dealt > 0 && e.hp > 0) {
+              totalLifestealDamage += this.triggerEmberBurnDetonate(
+                e,
+                anchorX,
+                anchorY,
+              );
+            }
+            this.applyBurnToEnemy(
+              e,
+              3.0 + burnBonus,
+              appliedBurnDps,
+              false,
+            );
+            if (emberDetonateActive) {
+              this.markEmberDetonateOnDeath(e, aoeMult, preBurnDps, appliedBurnDps);
+            }
+          }
+          this.pushSpellVisual(
+            breakdown,
+            anchorX,
+            anchorY,
+            anchorX,
+            anchorY,
+            radius,
+            [],
+            0.54,
+          );
+        } else if (element === 'frost') {
+          const radius = 215 * aoeMult;
+          const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              p.stats.critChance + critBonus,
+              'frost',
+              p.x,
+              p.y,
+              170,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+            if (frostShatterActive && dealt > 0) {
+              this.tryQueueFrostShatter(e, dealt, aoeMult);
+            }
+            this.applySlowToEnemy(e, 3.5, 0.45);
+            this.applyFreezeToEnemy(e, 1.6);
+          }
+          this.pushSpellVisual(
+            breakdown,
+            p.x,
+            p.y,
+            anchorX,
+            anchorY,
+            radius,
+            [],
+            0.58,
+          );
+        } else if (element === 'thunder') {
+          const maxHops = 3 + chainBonus;
+          const chain = this.runThunderChain(
             maxHops,
             280,
             baseDamage,
             p.stats.critChance + critBonus,
             chipsPerChain,
             breakdown.finalChips,
-            'frost',
-            (struck, baseHopDmg) => {
-              this.applySlowToEnemy(struck, 3.5, 0.45);
-              this.applyFreezeToEnemy(struck, 1.8);
-              const splashHits = this.querySortedLiveEnemies(
-                struck.x,
-                struck.y,
-                hopRadius,
-              );
-              for (let s = 0; s < splashHits.length; s++) {
-                const target = splashHits[s];
-                if (target.id === struck.id || target.hp <= 0) continue;
-                const splashMult = target.frozenTimer > 0 ? 1.35 * frozenMult : 1.0;
-                const dealt = this.dealSpellDamage(
-                  target,
-                  baseHopDmg * 0.45 * splashMult,
-                  p.stats.critChance + critBonus,
-                  'frost',
-                  struck.x,
-                  struck.y,
-                  110,
-                );
-                totalLifestealDamage += dealt;
-                this.applySlowToEnemy(target, 3.0, 0.45);
-                if (target.hp > 0) {
-                  this.deferredFrostSplashFreezeBuf.push(target);
-                }
-              }
-            },
-            1.35 * frozenMult,
+            'thunder',
+            undefined,
+            frozenMult,
+            thunderBounceKeystone,
+            shadowOvercritKeystone,
           );
-          for (let i = 0; i < this.deferredFrostSplashFreezeBuf.length; i++) {
-            const t = this.deferredFrostSplashFreezeBuf[i];
-            if (t.hp > 0) {
-              this.applyFreezeToEnemy(t, 0.75);
-            }
+          totalLifestealDamage += chain.totalDamage;
+          if (chain.hopsExecuted > maxThunderHopsThisCast) {
+            maxThunderHopsThisCast = chain.hopsExecuted;
+            this.recentThunderChains = maxThunderHopsThisCast;
           }
-        } finally {
-          this.deferredFrostSplashFreezeBuf.length = 0;
-        }
-        totalLifestealDamage += chain.totalDamage;
-        if (chain.hopsExecuted > maxThunderHopsThisCast) {
-          maxThunderHopsThisCast = chain.hopsExecuted;
-          this.recentThunderChains = maxThunderHopsThisCast;
-        }
-        this.pushSpellVisual(
-          breakdown,
-          p.x,
-          p.y,
-          chain.lastX,
-          chain.lastY,
-          hopRadius,
-          chain.points,
-          0.52,
-        );
-      } else if (fusion === 'frost_shadow') {
-        const radius = 215 * aoeMult;
-        const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            critChance,
-            'shadow',
+          this.pushSpellVisual(
+            breakdown,
             p.x,
             p.y,
-            190,
+            chain.lastX,
+            chain.lastY,
+            100,
+            chain.points,
+            0.48,
           );
-          totalLifestealDamage += dealt;
-          this.applySlowToEnemy(e, 3.5, 0.45);
-          this.applyFreezeToEnemy(e, 2.0);
-        }
-        this.pushSpellVisual(
-          breakdown,
-          p.x,
-          p.y,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.58,
-        );
-      } else if (fusion === 'thunder_shadow') {
-        const maxHops = 3 + chainBonus;
-        const critChance = clamp(p.stats.critChance + 0.3 + critBonus, 0, 1);
-        const chain = this.runThunderChain(
-          maxHops,
-          300,
-          baseDamage,
-          critChance,
-          chipsPerChain,
-          breakdown.finalChips,
-          'shadow',
-          undefined,
-          frozenMult,
-        );
-        totalLifestealDamage += chain.totalDamage;
-        if (chain.hopsExecuted > maxThunderHopsThisCast) {
-          maxThunderHopsThisCast = chain.hopsExecuted;
-          this.recentThunderChains = maxThunderHopsThisCast;
-        }
-        this.pushSpellVisual(
-          breakdown,
-          p.x,
-          p.y,
-          chain.lastX,
-          chain.lastY,
-          110,
-          chain.points,
-          0.5,
-        );
-      } else if (element === 'ember') {
-        const radius = 175 * aoeMult;
-        const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            p.stats.critChance + critBonus,
-            'ember',
+        } else {
+          const radius = 165 * aoeMult;
+          const rawCritChance = p.stats.critChance + 0.25 + critBonus;
+          const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
+          for (let i = 0; i < hits.length; i++) {
+            const e = hits[i];
+            const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
+            const dealt = this.dealSpellDamage(
+              e,
+              baseDamage * mult,
+              rawCritChance,
+              'shadow',
+              anchorX,
+              anchorY,
+              210,
+              shadowOvercritKeystone,
+            );
+            totalLifestealDamage += dealt;
+          }
+          this.pushSpellVisual(
+            breakdown,
             anchorX,
             anchorY,
-            220,
-          );
-          totalLifestealDamage += dealt;
-          this.applyBurnToEnemy(
-            e,
-            3.0 + burnBonus,
-            Math.max(4, baseDamage * 0.28),
-            false,
-          );
-        }
-        this.pushSpellVisual(
-          breakdown,
-          anchorX,
-          anchorY,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.54,
-        );
-      } else if (element === 'frost') {
-        const radius = 215 * aoeMult;
-        const hits = this.querySortedLiveEnemies(p.x, p.y, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            p.stats.critChance + critBonus,
-            'frost',
-            p.x,
-            p.y,
-            170,
-          );
-          totalLifestealDamage += dealt;
-          this.applySlowToEnemy(e, 3.5, 0.45);
-          this.applyFreezeToEnemy(e, 1.6);
-        }
-        this.pushSpellVisual(
-          breakdown,
-          p.x,
-          p.y,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.58,
-        );
-      } else if (element === 'thunder') {
-        const maxHops = 3 + chainBonus;
-        const chain = this.runThunderChain(
-          maxHops,
-          280,
-          baseDamage,
-          p.stats.critChance + critBonus,
-          chipsPerChain,
-          breakdown.finalChips,
-          'thunder',
-          undefined,
-          frozenMult,
-        );
-        totalLifestealDamage += chain.totalDamage;
-        if (chain.hopsExecuted > maxThunderHopsThisCast) {
-          maxThunderHopsThisCast = chain.hopsExecuted;
-          this.recentThunderChains = maxThunderHopsThisCast;
-        }
-        this.pushSpellVisual(
-          breakdown,
-          p.x,
-          p.y,
-          chain.lastX,
-          chain.lastY,
-          100,
-          chain.points,
-          0.48,
-        );
-      } else {
-        const radius = 165 * aoeMult;
-        const critChance = clamp(p.stats.critChance + 0.25 + critBonus, 0, 1);
-        const hits = this.querySortedLiveEnemies(anchorX, anchorY, radius);
-        for (let i = 0; i < hits.length; i++) {
-          const e = hits[i];
-          const mult = e.frozenTimer > 0 ? frozenMult : 1.0;
-          const dealt = this.dealSpellDamage(
-            e,
-            baseDamage * mult,
-            critChance,
-            'shadow',
             anchorX,
             anchorY,
-            210,
+            radius,
+            [],
+            0.52,
           );
-          totalLifestealDamage += dealt;
         }
-        this.pushSpellVisual(
-          breakdown,
-          anchorX,
-          anchorY,
-          anchorX,
-          anchorY,
-          radius,
-          [],
-          0.52,
-        );
       }
+
+      if (this.pendingFrostShatters.length > 0) {
+        totalLifestealDamage += this.resolvePendingFrostShatters();
+      }
+    } finally {
+      this.activeSpellCastBossCapActive = false;
+      this.preCastBurnMarks.clear();
+      this.emberDetonatedIds.clear();
+      this.preCastFrozenIds.clear();
+      this.frostShatteredIds.clear();
+      this.pendingFrostShatters.length = 0;
+      this.frostShatterQueryBuf.length = 0;
+      this.deferredKeystoneFrostFreezeBuf.length = 0;
     }
 
     if (totalLifestealDamage > 0 && lifestealRate > 0 && p.hp > 0 && p.hp < p.maxHp) {
@@ -2385,12 +2674,33 @@ export class CombatSim {
     let amount: number;
     let triggeredBossPhase2 = false;
     if (enemy.isBoss) {
-      const bossRes = resolveBossIncomingDamage(enemy, this.bossRuntime, dmg);
+      let bossProposedDmg = dmg;
+      if (this.activeSpellCastBossCapActive) {
+        const singleCastCap = Math.max(
+          1,
+          Math.floor(enemy.maxHp * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC),
+        );
+        const dealtSoFar = this.activeSpellCastBossDamage.get(enemy.id) ?? 0;
+        const remainingBudget = singleCastCap - dealtSoFar;
+        if (remainingBudget <= 0) {
+          return 0;
+        }
+        bossProposedDmg = Math.min(dmg, remainingBudget);
+      }
+      const bossRes = resolveBossIncomingDamage(
+        enemy,
+        this.bossRuntime,
+        bossProposedDmg,
+      );
       if (bossRes.appliedDamage === 0 && !bossRes.triggeredPhase2) {
         return 0;
       }
       amount = bossRes.appliedDamage;
       triggeredBossPhase2 = bossRes.triggeredPhase2;
+      if (this.activeSpellCastBossCapActive && amount > 0) {
+        const prevDealt = this.activeSpellCastBossDamage.get(enemy.id) ?? 0;
+        this.activeSpellCastBossDamage.set(enemy.id, prevDealt + amount);
+      }
     } else {
       amount = Math.max(1, Math.round(dmg));
       enemy.hp -= amount;
@@ -2509,10 +2819,12 @@ export class CombatSim {
     fromX: number,
     fromY: number,
     knockback: number,
+    overcritKeystone = false,
   ): number {
     if (enemy.hp <= 0) return 0;
-    const crit = this.rng.chance(clampCritChance(critChance));
-    const scaled = rawDamage * (crit ? SPELL_CRIT_MULT : 1);
+    const critParams = resolveSpellCritParams(critChance, overcritKeystone);
+    const crit = this.rng.chance(critParams.effectiveCritChance);
+    const scaled = rawDamage * (crit ? critParams.critMult : 1);
     // Spells are AoE / chain arcane effects that pierce shadow_umbrella's physical frontal shield
     return this.applyDamageToEnemy(enemy, scaled, {
       crit,
@@ -2523,6 +2835,167 @@ export class CombatSim {
       fromY,
       knockback,
     });
+  }
+
+  private triggerEmberBurnDetonate(
+    enemy: EnemyEntity,
+    fromX: number,
+    fromY: number,
+  ): number {
+    if (enemy.hp <= 0 || this.emberDetonatedIds.has(enemy.id)) {
+      return 0;
+    }
+    const preBurn = this.preCastBurnMarks.get(enemy.id);
+    if (!preBurn || preBurn.timer <= 0 || preBurn.dps <= 0) {
+      return 0;
+    }
+    this.emberDetonatedIds.add(enemy.id);
+    const detonateRaw =
+      preBurn.dps *
+      Math.min(preBurn.timer, EMBER_KEYSTONE_DETONATE_MAX_TIME_SEC) *
+      EMBER_KEYSTONE_DETONATE_RATIO;
+    if (!Number.isFinite(detonateRaw) || detonateRaw <= 0) {
+      return 0;
+    }
+    return this.applyDamageToEnemy(enemy, detonateRaw, {
+      crit: false,
+      element: 'ember',
+      isSpell: true,
+      directional: false,
+      fromX,
+      fromY,
+      knockback: 0,
+    });
+  }
+
+  private markEmberDetonateOnDeath(
+    enemy: EnemyEntity,
+    aoeMult: number,
+    preBurnDps: number,
+    appliedBurnDps: number,
+  ): void {
+    if (enemy.isBoss || (enemy.hp > 0 && enemy.burnTimer <= 0)) return;
+    const blastRadius = EMBER_KEYSTONE_DEATH_RADIUS_BASE * aoeMult;
+    const burnStrength = Math.max(preBurnDps, enemy.burnDps, appliedBurnDps) * 1.25;
+    const blastDamage = clamp(
+      Math.max(enemy.maxHp * 0.45, burnStrength),
+      EMBER_KEYSTONE_DEATH_DMG_MIN,
+      EMBER_KEYSTONE_DEATH_DMG_MAX,
+    );
+    const existing = this.emberDetonateMarks.get(enemy.id);
+    if (existing) {
+      existing.radius = Math.min(
+        EMBER_KEYSTONE_DEATH_RADIUS_BASE * MAX_SPELL_AOE_RADIUS_MULT,
+        Math.max(existing.radius, blastRadius),
+      );
+      existing.damage = clamp(
+        Math.max(existing.damage, blastDamage),
+        EMBER_KEYSTONE_DEATH_DMG_MIN,
+        EMBER_KEYSTONE_DEATH_DMG_MAX,
+      );
+    } else {
+      this.emberDetonateMarks.set(enemy.id, {
+        radius: blastRadius,
+        damage: blastDamage,
+      });
+    }
+  }
+
+  private tryQueueFrostShatter(
+    enemy: EnemyEntity,
+    hitDamage: number,
+    aoeMult: number,
+  ): void {
+    if (
+      hitDamage <= 0 ||
+      !this.preCastFrozenIds.has(enemy.id) ||
+      this.frostShatteredIds.has(enemy.id)
+    ) {
+      return;
+    }
+    this.frostShatteredIds.add(enemy.id);
+    const shatterDamage = hitDamage * FROST_KEYSTONE_SHATTER_DMG_RATIO;
+    if (!Number.isFinite(shatterDamage) || shatterDamage <= 0) {
+      return;
+    }
+    this.pendingFrostShatters.push({
+      sourceId: enemy.id,
+      x: enemy.x,
+      y: enemy.y,
+      radius: FROST_KEYSTONE_SHATTER_RADIUS_BASE * aoeMult,
+      damage: shatterDamage,
+    });
+  }
+
+  private resolvePendingFrostShatters(): number {
+    let totalDealt = 0;
+    const shatters = this.pendingFrostShatters;
+    if (shatters.length > 1) {
+      shatters.sort((a, b) => a.sourceId - b.sourceId);
+    }
+    this.deferredKeystoneFrostFreezeBuf.length = 0;
+    for (let i = 0; i < shatters.length; i++) {
+      const sh = shatters[i];
+      const hits = this.querySortedLiveEnemies(
+        sh.x,
+        sh.y,
+        sh.radius,
+        this.frostShatterQueryBuf,
+      );
+      for (let j = 0; j < hits.length; j++) {
+        const target = hits[j];
+        if (target.id === sh.sourceId || target.hp <= 0) continue;
+        // Single-layer anti-recursion lock: shatter splash directly deals spell damage and never queues shatter
+        const dealt = this.applyDamageToEnemy(target, sh.damage, {
+          crit: false,
+          element: 'frost',
+          isSpell: true,
+          directional: false,
+          fromX: sh.x,
+          fromY: sh.y,
+          knockback: 90,
+        });
+        totalDealt += dealt;
+        if (target.hp > 0) {
+          this.deferredKeystoneFrostFreezeBuf.push(target);
+        }
+      }
+      if (
+        shouldEmitCappedKeystoneVfx(i, shatters.length, MAX_KEYSTONE_SECONDARY_VFX)
+      ) {
+        this.spellEffects.push({
+          id: this.nextEntityId++,
+          element: 'frost',
+          fusionType: null,
+          handType: 'high_card',
+          finalChips: Math.round(sh.damage),
+          finalMult: 1,
+          finalScore: Math.round(sh.damage),
+          x: sh.x,
+          y: sh.y,
+          targetX: sh.x,
+          targetY: sh.y,
+          radius: sh.radius,
+          chainPoints: [],
+          timer: 0.44,
+          duration: 0.44,
+        });
+      }
+    }
+    const toFreeze = this.deferredKeystoneFrostFreezeBuf;
+    if (toFreeze.length > 1) {
+      toFreeze.sort(compareEnemyById);
+    }
+    for (let i = 0; i < toFreeze.length; i++) {
+      const t = toFreeze[i];
+      if (t.hp > 0) {
+        this.applyFreezeToEnemy(t, FROST_KEYSTONE_SHATTER_FREEZE_SEC);
+      }
+    }
+    toFreeze.length = 0;
+    this.frostShatterQueryBuf.length = 0;
+    shatters.length = 0;
+    return totalDealt;
   }
 
   private canApplyStatusToEnemy(enemy: EnemyEntity): boolean {
@@ -2584,8 +3057,10 @@ export class CombatSim {
     chipsPerChain: number,
     finalChips: number,
     element: ElementType,
-    onEachHit?: (enemy: EnemyEntity, baseHopDmg: number) => void,
+    onEachHit?: (enemy: EnemyEntity, baseHopDmg: number, hopDealt: number) => void,
     frozenBonusMult = 1.0,
+    allowBounce = false,
+    overcritKeystone = false,
   ): {
     points: Vec2[];
     totalDamage: number;
@@ -2596,35 +3071,81 @@ export class CombatSim {
     const p = this.player;
     const points: Vec2[] = [{ x: p.x, y: p.y }];
     this.chainVisitedIds.clear();
+    this.chainLastHitId = -1;
+
+    const safeMaxHops = Number.isFinite(maxHops)
+      ? Math.max(0, Math.min(64, Math.floor(maxHops)))
+      : 0;
 
     let curX = p.x;
     let curY = p.y;
     let totalDamage = 0;
     let hopsExecuted = 0;
+    let lastHitId = -1;
+    let lastHitEnemy: EnemyEntity | null = null;
+    let bounceCount = 0;
+    let bounceMult = 1.0;
 
-    for (let hop = 0; hop < maxHops; hop++) {
+    for (let hop = 0; hop < safeMaxHops; hop++) {
       const searchR = hop === 0 ? Math.max(360, hopRange) : hopRange;
-      const target = this.enemyHash.queryNearest(
+      let target = this.enemyHash.queryNearest(
         curX,
         curY,
         searchR,
         true,
         this.isLiveUnvisitedEnemy,
       );
+      let isBounceHop = false;
+      let isSelfRebounce = false;
+
+      if (!target && allowBounce && hopsExecuted > 0) {
+        this.chainLastHitId = lastHitId;
+        target = this.enemyHash.queryNearest(
+          curX,
+          curY,
+          searchR,
+          true,
+          this.isLiveNotLastChainEnemy,
+        );
+        if (target) {
+          isBounceHop = true;
+        } else if (lastHitEnemy && lastHitEnemy.hp > 0) {
+          target = lastHitEnemy;
+          isBounceHop = true;
+          isSelfRebounce = true;
+        }
+      }
       if (!target) break;
 
+      if (isBounceHop) {
+        bounceCount += 1;
+        bounceMult *= THUNDER_KEYSTONE_BOUNCE_DECAY;
+      }
+
       this.chainVisitedIds.add(target.id);
-      points.push({ x: target.x, y: target.y });
+      lastHitId = target.id;
+      lastHitEnemy = target;
+
+      if (isSelfRebounce) {
+        const arcR = Math.min(28, Math.max(12, target.radius * 0.55));
+        const arcAngle = bounceCount * 2.0943951;
+        points.push({
+          x: target.x + Math.cos(arcAngle) * arcR,
+          y: target.y + Math.sin(arcAngle) * arcR,
+        });
+      } else {
+        points.push({ x: target.x, y: target.y });
+      }
 
       const chainScale =
         chipsPerChain > 0
           ? 1 + (hop * chipsPerChain) / Math.max(1, finalChips)
           : 1;
-      const baseHopDmg = baseDamage * chainScale;
+      const baseHopDmg = baseDamage * chainScale * bounceMult;
       const frozenScale = target.frozenTimer > 0 ? frozenBonusMult : 1.0;
       const hopDmg = baseHopDmg * frozenScale;
 
-      totalDamage += this.dealSpellDamage(
+      const dealt = this.dealSpellDamage(
         target,
         hopDmg,
         critChance,
@@ -2632,15 +3153,19 @@ export class CombatSim {
         curX,
         curY,
         140,
+        overcritKeystone,
       );
+      totalDamage += dealt;
       if (onEachHit) {
-        onEachHit(target, baseHopDmg);
+        onEachHit(target, baseHopDmg, dealt);
       }
 
       curX = target.x;
       curY = target.y;
       hopsExecuted += 1;
     }
+
+    this.chainLastHitId = -1;
 
     if (points.length === 1) {
       const endX = clamp(
@@ -2774,6 +3299,9 @@ export class CombatSim {
         if (burnEnded && e.hp > 0) {
           e.burnDps = 0;
           e.contagiousBurn = false;
+          if (this.emberDetonateMarks.size > 0) {
+            this.emberDetonateMarks.delete(e.id);
+          }
         }
       }
     }
@@ -3968,9 +4496,12 @@ export class CombatSim {
     this.flushReflectedProjectiles();
   }
 
-  private processEnemyDeaths(): void {
+  private processEnemyDeaths(allowEmberDetonate = true): void {
     const list = this.enemies;
-    this.splitScratch.length = 0;
+    if (allowEmberDetonate) {
+      this.splitScratch.length = 0;
+      this.pendingEmberDetonations.length = 0;
+    }
     let write = 0;
 
     for (let i = 0; i < list.length; i++) {
@@ -3980,13 +4511,32 @@ export class CombatSim {
         continue;
       }
 
-      // Self-destructed lantern_ghost does not grant kill credit, ink drops, or death splits
+      const emberMark =
+        this.emberDetonateMarks.size > 0
+          ? this.emberDetonateMarks.get(e.id)
+          : undefined;
+      if (emberMark !== undefined) {
+        this.emberDetonateMarks.delete(e.id);
+      }
+
+      // Self-destructed lantern_ghost does not grant kill credit, ink drops, death splits, or residual ember blasts
       if (e.selfDestructed) {
         continue;
       }
 
       this.killsThisNight += 1;
       this.killsThisRun += 1;
+
+      // Queue 5-Ember keystone residual death detonation (non-boss only, strictly disabled on secondary pass!)
+      if (allowEmberDetonate && emberMark !== undefined && !e.isBoss) {
+        this.pendingEmberDetonations.push({
+          sourceId: e.id,
+          x: e.x,
+          y: e.y,
+          radius: emberMark.radius,
+          damage: emberMark.damage,
+        });
+      }
 
       // Spread contagious burn (ember_shadow 冥烬) to nearby live enemies
       if (e.contagiousBurn && e.burnDps > 0) {
@@ -4086,8 +4636,80 @@ export class CombatSim {
 
     list.length = write;
 
-    // Spawn queued split children safely after compacting enemies array
-    if (this.splitScratch.length > 0) {
+    // Resolve queued 5-Ember death residual flame AoEs with strict single-layer anti-recursion lock
+    // and shared per-tick 35% Boss single-cast guardrail budget.
+    if (allowEmberDetonate && this.pendingEmberDetonations.length > 0) {
+      let anyKilledByDetonation = false;
+      const prevBossCapActive = this.activeSpellCastBossCapActive;
+      this.activeSpellCastBossCapActive = true;
+      try {
+        const dets = this.pendingEmberDetonations;
+        if (dets.length > 1) {
+          dets.sort((a, b) => a.sourceId - b.sourceId);
+        }
+        this.rebuildEnemyHash();
+        for (let i = 0; i < dets.length; i++) {
+          const det = dets[i];
+          const hits = this.querySortedLiveEnemies(
+            det.x,
+            det.y,
+            det.radius,
+            this.emberDetonateBuf,
+          );
+          for (let j = 0; j < hits.length; j++) {
+            const target = hits[j];
+            if (target.hp <= 0) continue;
+            // Residual detonation NEVER tags victims with emberDetonateOnDeath and NEVER chains!
+            this.applyDamageToEnemy(target, det.damage, {
+              crit: false,
+              element: 'ember',
+              isSpell: true,
+              directional: false,
+              fromX: det.x,
+              fromY: det.y,
+              knockback: 140,
+            });
+            if (target.hp <= 0) {
+              if (this.emberDetonateMarks.size > 0) {
+                this.emberDetonateMarks.delete(target.id);
+              }
+              anyKilledByDetonation = true;
+            }
+          }
+          if (
+            shouldEmitCappedKeystoneVfx(i, dets.length, MAX_KEYSTONE_SECONDARY_VFX)
+          ) {
+            this.spellEffects.push({
+              id: this.nextEntityId++,
+              element: 'ember',
+              fusionType: null,
+              handType: 'high_card',
+              finalChips: Math.round(det.damage),
+              finalMult: 1,
+              finalScore: Math.round(det.damage),
+              x: det.x,
+              y: det.y,
+              targetX: det.x,
+              targetY: det.y,
+              radius: det.radius,
+              chainPoints: [],
+              timer: 0.42,
+              duration: 0.42,
+            });
+          }
+        }
+      } finally {
+        this.activeSpellCastBossCapActive = prevBossCapActive;
+        this.pendingEmberDetonations.length = 0;
+        this.emberDetonateBuf.length = 0;
+      }
+      if (anyKilledByDetonation) {
+        this.processEnemyDeaths(false);
+      }
+    }
+
+    // Spawn queued split children safely after compacting enemies array (outer pass only)
+    if (allowEmberDetonate && this.splitScratch.length > 0) {
       for (let s = 0; s < this.splitScratch.length; s++) {
         const sp = this.splitScratch[s];
         const baseAngle = Math.atan2(this.player.y - sp.y, this.player.x - sp.x) + Math.PI * 0.5;
