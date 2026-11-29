@@ -1,11 +1,14 @@
-import type { ManualLevelMap } from '../sim/contracts';
+import type { ManualLevelMap, WeaponTier } from '../sim/contracts';
 import {
   buildElementAndFusionCodex,
   buildHandCodexEntries,
+  buildNightMarketCodex,
   buildSectAndSealCodex,
   filterWickCodexEntries,
   formatSectSignatureHands,
   type CodexTabId,
+  type MarketCodexSection,
+  type MarketItemRarityFilter,
   type WickCodexPoolFilter,
   type WickCodexSectFilter,
 } from './codexViewModel';
@@ -33,7 +36,7 @@ export interface CodexModalCallbacks {
   readonly onClose?: () => void;
 }
 
-const INKWICK_CODEX_CSS = `
+export const INKWICK_CODEX_CSS = `
 .iw-codex-backdrop {
   position: absolute;
   inset: 0;
@@ -306,7 +309,171 @@ const INKWICK_CODEX_CSS = `
   font-size: 12px;
   min-width: 170px;
 }
+
+/* Tab 5: Night Market Codex */
+.iw-codex-market-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.iw-codex-market-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.iw-codex-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(233, 225, 207, 0.14);
+}
+.iw-codex-market-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.iw-codex-market-card {
+  position: relative;
+  overflow: hidden;
+  padding: 10px 11px 10px 14px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-market-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--m-c, #7A8E96);
+  pointer-events: none;
+}
+.iw-codex-market-card.is-legendary {
+  border-color: rgba(242, 179, 91, 0.68);
+  background: rgba(242, 179, 91, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(242, 179, 91, 0.22);
+}
+.iw-codex-market-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-price-pill {
+  border-color: rgba(242, 179, 91, 0.45);
+  color: #FFE8B8;
+  white-space: nowrap;
+}
+.iw-codex-synergy-pill {
+  border-color: rgba(242, 179, 91, 0.5);
+  background: rgba(242, 179, 91, 0.14);
+  color: #FFEBB8;
+}
+.iw-codex-restrict-pill {
+  border-color: rgba(62, 124, 140, 0.55);
+  background: rgba(62, 124, 140, 0.18);
+  color: #C9EDF3;
+}
+.iw-codex-market-effect {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #F2D8A7;
+  line-height: 1.38;
+}
+.iw-codex-weapon-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.iw-codex-weapon-card {
+  position: relative;
+  overflow: hidden;
+  padding: 10px 12px 10px 15px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-weapon-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: linear-gradient(180deg, #BFA272 0%, ${UI_THEME.elements.frost} 34%, #9A6BB8 67%, ${UI_THEME.lanternWarm} 100%);
+  pointer-events: none;
+}
+.iw-codex-weapon-tiers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+.iw-codex-tier-cell {
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: rgba(21, 18, 14, 0.62);
+  border: 1px solid rgba(233, 225, 207, 0.16);
+  border-top: 2px solid var(--t-c, #BFA272);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-tier-cell.is-tier-4 {
+  background: rgba(242, 179, 91, 0.1);
+  border-color: rgba(242, 179, 91, 0.45);
+  border-top-color: ${UI_THEME.lanternWarm};
+}
+.iw-codex-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--t-c, #E9E1CF);
+}
+.iw-codex-tier-dmg {
+  font-size: 11px;
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-tier-cd {
+  font-size: 10px;
+  color: ${UI_THEME.inkMuted};
+}
+.iw-codex-tier-perk {
+  font-size: 10px;
+  line-height: 1.3;
+  color: #DFD5C2;
+}
+.iw-codex-market-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: ${UI_THEME.inkMuted};
+  border: 1px dashed rgba(233, 225, 207, 0.22);
+  border-radius: 7px;
+}
 `;
+
+const WEAPON_TIER_ACCENTS: Readonly<Record<WeaponTier, string>> = {
+  1: '#BFA272',
+  2: UI_THEME.elements.frost,
+  3: '#9A6BB8',
+  4: UI_THEME.lanternWarm,
+};
 
 function injectCodexStyles(doc: Document): void {
   injectInkwickStyles(doc);
@@ -318,11 +485,12 @@ function injectCodexStyles(doc: Document): void {
 }
 
 /**
- * 「墨烛图鉴与牌型速查」四标签页水墨浮窗（纯 DOM API 安全构建，零 `.innerHTML`）：
+ * 「墨烛图鉴与牌型速查」五标签页水墨浮窗（纯 DOM API 安全构建，零 `.innerHTML`）：
  * - 1. 牌型与诀谱（10 牌型 + 实时等级 + 迷你符牌构成示意）
  * - 2. 元素与六大融合（4 元素无障碍符号 + 6 融合 + 专属并蒂反链）
  * - 3. 门派 2/3/5 与四大蜡封（含并蒂双门派简明说明）
  * - 4. 灯芯图鉴（支持 M1 首批 10 / 6 专属并蒂 / 全部 40、门派与关键字筛选）
+ * - 5. 夜市图鉴（32 属性器物 + 8 兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条，支持分区/品阶/关键字筛选）
  */
 export class CodexModalUI {
   private backdropEl: HTMLDivElement | null = null;
@@ -333,6 +501,9 @@ export class CodexModalUI {
   private wickPool: WickCodexPoolFilter = 'all';
   private wickSect: WickCodexSectFilter = 'all';
   private wickQuery = '';
+  private marketSection: MarketCodexSection = 'all';
+  private marketRarity: MarketItemRarityFilter = 'all';
+  private marketQuery = '';
   private isOpenState = false;
   private state: CodexModalState = {};
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -424,6 +595,19 @@ export class CodexModalUI {
     this.render();
   }
 
+  setMarketFilter(filter: {
+    readonly section?: MarketCodexSection;
+    readonly rarity?: MarketItemRarityFilter;
+    readonly query?: string;
+  }): void {
+    if (filter.section !== undefined) this.marketSection = filter.section;
+    if (filter.rarity !== undefined) this.marketRarity = filter.rarity;
+    if (filter.query !== undefined) this.marketQuery = filter.query;
+    if (this.activeTab === 'market') {
+      this.renderMarketTabInPlace();
+    }
+  }
+
   isOpen(): boolean {
     return this.isOpenState;
   }
@@ -446,6 +630,9 @@ export class CodexModalUI {
       case 'wicks':
         this.renderWicksTab();
         break;
+      case 'market':
+        this.renderMarketTab();
+        break;
     }
   }
 
@@ -459,6 +646,7 @@ export class CodexModalUI {
       ['elements', '元素与六大融合'],
       ['sects_seals', '门派 2/3/5 与蜡封'],
       ['wicks', '灯芯图鉴 (40)'],
+      ['market', '夜市图鉴 (51)'],
     ];
 
     for (const [id, label] of defs) {
@@ -484,7 +672,7 @@ export class CodexModalUI {
         doc,
         'div',
         'iw-codex-rule-banner',
-        '计分规则：仅「成牌」参与点数、蜡封与逐牌灯芯结算（虚线示意牌为伴随弃置牌，可主动触发墨封）。在夜市购买「秘籍卷轴」（16 墨三选一）即可永久提升对应牌型的基础筹码与倍率。',
+        '计分规则：仅「成牌」参与点数、蜡封与逐牌灯芯结算（虚线示意牌为伴随弃置牌，可主动触发墨封）。在夜市购买「秘籍卷轴」「大牌秘典」「宗师孤本」等 5 种分品阶卷轴即可永久提升牌型基础筹码与倍率。',
       ),
     );
 
@@ -873,6 +1061,7 @@ export class CodexModalUI {
             : item.primarySectName,
         ),
         createEl(doc, 'span', 'iw-tip-pill', item.rarityLabel),
+        createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', item.synergyTag),
         createEl(doc, 'span', 'iw-tip-pill', item.unlocked ? '已解锁' : '未解锁'),
       );
 
@@ -895,6 +1084,369 @@ export class CodexModalUI {
       }
 
       grid.appendChild(card);
+    }
+  }
+
+  private renderMarketTab(): void {
+    if (!this.bodyEl) return;
+    const doc = this.bodyEl.ownerDocument;
+    const initial = buildNightMarketCodex({
+      section: this.marketSection,
+      rarity: this.marketRarity,
+      query: this.marketQuery,
+    });
+
+    this.bodyEl.appendChild(
+      createEl(doc, 'div', 'iw-codex-rule-banner', initial.phaseSummaryText),
+    );
+
+    const filtersWrap = createEl(doc, 'div', 'iw-codex-market-filters');
+
+    // Row 1: Section buttons + Search input
+    const row1 = createEl(doc, 'div', 'iw-codex-filter-bar');
+    const sectionGroup = createEl(doc, 'div', 'iw-sb-row');
+    const sections: readonly [MarketCodexSection, string][] = [
+      ['all', `全部 (${initial.totalEntries})`],
+      ['items', `属性器物 (${initial.totalItems})`],
+      ['weapons', `兵刃 T1–T4 (${initial.totalWeapons})`],
+      ['packs', `符牌包 (${initial.totalCardPacks})`],
+      ['manuals', `秘籍卷轴 (${initial.totalManualPacks})`],
+    ];
+    for (const [secId, label] of sections) {
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${this.marketSection === secId ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.dataset.marketSection = secId;
+      btn.addEventListener('click', () => {
+        this.marketSection = secId;
+        this.renderMarketTabInPlace();
+      });
+      sectionGroup.appendChild(btn);
+    }
+
+    const search = createEl(doc, 'input', 'iw-codex-search');
+    search.type = 'text';
+    search.placeholder = '搜器物/兵刃/符牌包/秘籍…';
+    search.value = this.marketQuery;
+    row1.append(sectionGroup, search);
+
+    // Row 2: Rarity pills + live count badge
+    const row2 = createEl(doc, 'div', 'iw-codex-filter-bar');
+    const rarityGroup = createEl(doc, 'div', 'iw-sb-row');
+    const rarities: readonly [MarketItemRarityFilter, string][] = [
+      ['all', '全品阶'],
+      ['legendary', '绝品'],
+      ['rare', '珍品'],
+      ['uncommon', '良品'],
+      ['common', '凡品'],
+    ];
+    for (const [rarityId, label] of rarities) {
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${this.marketRarity === rarityId ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.dataset.marketRarity = rarityId;
+      btn.addEventListener('click', () => {
+        this.marketRarity = rarityId;
+        this.renderMarketTabInPlace();
+      });
+      rarityGroup.appendChild(btn);
+    }
+
+    const countBadgeEl = createEl(
+      doc,
+      'span',
+      'iw-tip-pill iw-codex-market-count',
+      `显示 ${initial.matchedCount} / ${initial.totalEntries} 条`,
+    );
+    row2.append(rarityGroup, countBadgeEl);
+
+    filtersWrap.append(row1, row2);
+
+    const marketResultsEl = createEl(doc, 'div', 'iw-codex-market-results');
+    search.addEventListener('input', () => {
+      this.marketQuery = search.value;
+      this.populateMarketResults(marketResultsEl, countBadgeEl);
+    });
+
+    this.populateMarketResults(marketResultsEl, countBadgeEl);
+    this.bodyEl.append(filtersWrap, marketResultsEl);
+  }
+
+  private renderMarketTabInPlace(): void {
+    if (!this.bodyEl) return;
+    this.bodyEl.replaceChildren();
+    this.renderMarketTab();
+  }
+
+  private populateMarketResults(
+    resultsEl: HTMLDivElement,
+    countBadgeEl: HTMLSpanElement,
+  ): void {
+    const doc = resultsEl.ownerDocument;
+    const codex = buildNightMarketCodex({
+      section: this.marketSection,
+      rarity: this.marketRarity,
+      query: this.marketQuery,
+    });
+
+    countBadgeEl.textContent = `显示 ${codex.matchedCount} / ${codex.totalEntries} 条`;
+    resultsEl.replaceChildren();
+
+    if (codex.matchedCount === 0) {
+      resultsEl.appendChild(
+        createEl(doc, 'div', 'iw-codex-market-empty', '未找到匹配的夜市商品，请调整筛选条件。'),
+      );
+      return;
+    }
+
+    // 1. 属性器物（32）
+    if (codex.items.length > 0) {
+      const heading =
+        codex.items.length === codex.totalItems
+          ? `属性器物（${codex.totalItems}）`
+          : `属性器物（${codex.items.length} / ${codex.totalItems}）`;
+      resultsEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3 iw-codex-section-title', heading));
+
+      const grid = createEl(doc, 'div', 'iw-codex-market-grid');
+      for (const entry of codex.items) {
+        const { item } = entry;
+        const card = createEl(
+          doc,
+          'div',
+          `iw-codex-market-card${entry.isLegendary ? ' is-legendary' : ''}`,
+        );
+        card.style.setProperty('--m-c', entry.accentColor);
+
+        const head = createEl(doc, 'div', 'iw-codex-hand-top');
+        head.append(
+          createEl(doc, 'strong', 'iw-codex-market-name', item.name),
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-price-pill', `${item.price} 墨`),
+        );
+
+        const metaTags = createEl(doc, 'div', 'iw-tip-tags');
+        const rarityPill = createEl(doc, 'span', 'iw-tip-pill', entry.rarityLabel);
+        rarityPill.style.borderColor = entry.accentColor;
+        metaTags.append(
+          rarityPill,
+          createEl(doc, 'span', 'iw-tip-pill', entry.minNightLabel),
+          createEl(doc, 'span', 'iw-tip-pill', entry.limitLabel),
+        );
+
+        card.append(head, metaTags);
+
+        if (item.synergyTag || entry.affinitySectNames.length > 0) {
+          const synTags = createEl(doc, 'div', 'iw-tip-tags');
+          if (item.synergyTag) {
+            synTags.appendChild(
+              createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', item.synergyTag),
+            );
+          }
+          for (const sectName of entry.affinitySectNames) {
+            synTags.appendChild(createEl(doc, 'span', 'iw-tip-pill', sectName));
+          }
+          card.appendChild(synTags);
+        }
+
+        if (item.pros.length > 0 || item.cons.length > 0) {
+          const statsRow = createEl(doc, 'div', 'iw-shelf-stats');
+          for (const pro of item.pros) {
+            statsRow.appendChild(createEl(doc, 'span', 'iw-stat-pro', pro));
+          }
+          for (const con of item.cons) {
+            statsRow.appendChild(createEl(doc, 'span', 'iw-stat-con', con));
+          }
+          card.appendChild(statsRow);
+        }
+
+        card.append(
+          createEl(doc, 'div', 'iw-codex-market-effect', item.shortEffect),
+          createEl(doc, 'div', 'iw-tip-flavor', item.flavor),
+        );
+        grid.appendChild(card);
+      }
+      resultsEl.appendChild(grid);
+    }
+
+    // 2. 兵刃成长曲线 T1→T4（8）
+    if (codex.weapons.length > 0) {
+      const heading =
+        codex.weapons.length === codex.totalWeapons
+          ? `兵刃成长曲线 T1→T4（${codex.totalWeapons}）`
+          : `兵刃成长曲线 T1→T4（${codex.weapons.length} / ${codex.totalWeapons}）`;
+      resultsEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3 iw-codex-section-title', heading));
+
+      const grid = createEl(doc, 'div', 'iw-codex-weapon-grid');
+      for (const entry of codex.weapons) {
+        const { spec } = entry;
+        const card = createEl(doc, 'div', 'iw-codex-weapon-card');
+
+        const head = createEl(doc, 'div', 'iw-codex-hand-top');
+        const left = createEl(doc, 'div');
+        left.style.display = 'flex';
+        left.style.alignItems = 'center';
+        left.style.gap = '6px';
+        left.append(
+          createEl(doc, 'strong', 'iw-codex-market-name', spec.name),
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', spec.roleTag),
+        );
+        head.append(
+          left,
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-price-pill', `T1 起 ${spec.basePrice} 墨`),
+        );
+
+        card.appendChild(head);
+
+        if (entry.affinitySectNames.length > 0) {
+          const sectRow = createEl(doc, 'div', 'iw-tip-tags');
+          for (const sectName of entry.affinitySectNames) {
+            sectRow.appendChild(createEl(doc, 'span', 'iw-tip-pill', sectName));
+          }
+          card.appendChild(sectRow);
+        }
+
+        card.appendChild(createEl(doc, 'div', 'iw-codex-market-effect', spec.shortEffect));
+
+        const tiersGrid = createEl(doc, 'div', 'iw-codex-weapon-tiers');
+        for (const t of entry.tiers) {
+          const tierAccent = WEAPON_TIER_ACCENTS[t.tier];
+          const cell = createEl(doc, 'div', `iw-codex-tier-cell is-tier-${t.tier}`);
+          cell.style.setProperty('--t-c', tierAccent);
+
+          const tHead = createEl(doc, 'div', 'iw-codex-tier-head');
+          tHead.append(
+            createEl(doc, 'span', undefined, `T${t.tier}`),
+            createEl(doc, 'span', 'iw-codex-tier-cd', `${t.cooldownSec}s`),
+          );
+          cell.append(
+            tHead,
+            createEl(doc, 'div', 'iw-codex-tier-dmg', `${t.damage} 伤`),
+            createEl(doc, 'div', 'iw-codex-tier-perk', t.perk),
+          );
+          tiersGrid.appendChild(cell);
+        }
+        card.append(tiersGrid, createEl(doc, 'div', 'iw-tip-flavor', spec.flavor));
+        grid.appendChild(card);
+      }
+      resultsEl.appendChild(grid);
+    }
+
+    // 3. 专精符牌包（6）
+    if (codex.cardPacks.length > 0) {
+      const heading =
+        codex.cardPacks.length === codex.totalCardPacks
+          ? `专精符牌包（${codex.totalCardPacks}）`
+          : `专精符牌包（${codex.cardPacks.length} / ${codex.totalCardPacks}）`;
+      resultsEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3 iw-codex-section-title', heading));
+
+      const grid = createEl(doc, 'div', 'iw-codex-market-grid');
+      for (const entry of codex.cardPacks) {
+        const { pack } = entry;
+        const card = createEl(
+          doc,
+          'div',
+          `iw-codex-market-card${entry.isLegendary ? ' is-legendary' : ''}`,
+        );
+        card.style.setProperty('--m-c', entry.accentColor);
+
+        const head = createEl(doc, 'div', 'iw-codex-hand-top');
+        head.append(
+          createEl(doc, 'strong', 'iw-codex-market-name', pack.name),
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-price-pill', `${pack.price} 墨`),
+        );
+
+        const metaTags = createEl(doc, 'div', 'iw-tip-tags');
+        const rarityPill = createEl(doc, 'span', 'iw-tip-pill', entry.rarityLabel);
+        rarityPill.style.borderColor = entry.accentColor;
+        metaTags.append(
+          rarityPill,
+          createEl(doc, 'span', 'iw-tip-pill', entry.minNightLabel),
+          createEl(doc, 'span', 'iw-tip-pill', entry.pickSummary),
+        );
+
+        const synTags = createEl(doc, 'div', 'iw-tip-tags');
+        synTags.appendChild(
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', pack.synergyTag),
+        );
+        for (const sectName of entry.affinitySectNames) {
+          synTags.appendChild(createEl(doc, 'span', 'iw-tip-pill', sectName));
+        }
+
+        card.append(
+          head,
+          metaTags,
+          synTags,
+          createEl(doc, 'div', 'iw-codex-market-effect', pack.shortEffect),
+          createEl(doc, 'div', 'iw-tip-flavor', pack.flavor),
+        );
+        grid.appendChild(card);
+      }
+      resultsEl.appendChild(grid);
+    }
+
+    // 4. 秘籍卷轴（5）
+    if (codex.manualPacks.length > 0) {
+      const heading =
+        codex.manualPacks.length === codex.totalManualPacks
+          ? `秘籍卷轴（${codex.totalManualPacks}）`
+          : `秘籍卷轴（${codex.manualPacks.length} / ${codex.totalManualPacks}）`;
+      resultsEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3 iw-codex-section-title', heading));
+
+      const grid = createEl(doc, 'div', 'iw-codex-market-grid');
+      for (const entry of codex.manualPacks) {
+        const { pack } = entry;
+        const card = createEl(
+          doc,
+          'div',
+          `iw-codex-market-card${entry.isLegendary ? ' is-legendary' : ''}`,
+        );
+        card.style.setProperty('--m-c', entry.accentColor);
+
+        const head = createEl(doc, 'div', 'iw-codex-hand-top');
+        head.append(
+          createEl(doc, 'strong', 'iw-codex-market-name', pack.name),
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-price-pill', `${pack.price} 墨`),
+        );
+
+        const metaTags = createEl(doc, 'div', 'iw-tip-tags');
+        const rarityPill = createEl(doc, 'span', 'iw-tip-pill', entry.rarityLabel);
+        rarityPill.style.borderColor = entry.accentColor;
+        metaTags.append(
+          rarityPill,
+          createEl(doc, 'span', 'iw-tip-pill', entry.minNightLabel),
+          createEl(doc, 'span', 'iw-tip-pill', entry.pickSummary),
+        );
+
+        const synTags = createEl(doc, 'div', 'iw-tip-tags');
+        synTags.appendChild(
+          createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', pack.synergyTag),
+        );
+        if (entry.restrictionBadge) {
+          synTags.appendChild(
+            createEl(doc, 'span', 'iw-tip-pill iw-codex-restrict-pill', entry.restrictionBadge),
+          );
+        }
+        for (const sectName of entry.affinitySectNames) {
+          synTags.appendChild(createEl(doc, 'span', 'iw-tip-pill', sectName));
+        }
+
+        card.append(
+          head,
+          metaTags,
+          synTags,
+          createEl(doc, 'div', 'iw-codex-market-effect', pack.shortEffect),
+          createEl(doc, 'div', 'iw-tip-flavor', pack.flavor),
+        );
+        grid.appendChild(card);
+      }
+      resultsEl.appendChild(grid);
     }
   }
 

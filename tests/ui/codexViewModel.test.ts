@@ -1,13 +1,22 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
 import { INITIAL_UNLOCKED_WICKS } from '../../src/sim/meta';
 import {
+  CODEX_STYLE_ELEMENT_ID,
+  CodexModalUI,
+  INKWICK_CODEX_CSS,
+} from '../../src/ui/CodexModalUI';
+import {
   buildElementAndFusionCodex,
   buildHandCodexEntries,
+  buildNightMarketCodex,
   buildSectAndSealCodex,
   filterWickCodexEntries,
   formatSectSignatureHands,
 } from '../../src/ui/codexViewModel';
+import { UI_THEME } from '../../src/ui/styles';
 
 describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
   it('builds all 10 hand codex entries in ascending order with M2 level-adjusted chips/mult and mini example cards', () => {
@@ -122,5 +131,506 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('1.9×');
     expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('雷+3跳');
     expect(byType.five_of_a_kind!.spellFeelBadgeText).toContain('影吸+14%');
+  });
+
+  it('builds complete Night Market Codex (32 items + 8 weapons T1→T4 + 6 card packs + 5 manual packs = 51) with deterministic sorting', () => {
+    const codex = buildNightMarketCodex();
+    expect(codex.totalItems).toBe(32);
+    expect(codex.totalWeapons).toBe(8);
+    expect(codex.totalCardPacks).toBe(6);
+    expect(codex.totalManualPacks).toBe(5);
+    expect(codex.totalEntries).toBe(51);
+    expect(codex.matchedCount).toBe(51);
+
+    expect(codex.items).toHaveLength(32);
+    expect(codex.weapons).toHaveLength(8);
+    expect(codex.cardPacks).toHaveLength(6);
+    expect(codex.manualPacks).toHaveLength(5);
+    expect(codex.phaseSummaryText).toContain('初夜货架');
+    expect(codex.phaseSummaryText).toContain('中夜秘市');
+    expect(codex.phaseSummaryText).toContain('终夜藏珍');
+
+    // 属性器物按 绝品 → 珍品 → 良品 → 凡品 降序排列，且同品阶按 minNight 升序
+    const rarityOrder = { legendary: 0, rare: 1, uncommon: 2, common: 3 } as const;
+    for (let i = 1; i < codex.items.length; i++) {
+      const prev = codex.items[i - 1]!;
+      const curr = codex.items[i]!;
+      const prevRank = rarityOrder[prev.item.rarity];
+      const currRank = rarityOrder[curr.item.rarity];
+      expect(prevRank).toBeLessThanOrEqual(currRank);
+      if (prevRank === currRank) {
+        expect(prev.item.minNight ?? 1).toBeLessThanOrEqual(curr.item.minNight ?? 1);
+      }
+    }
+
+    // 前 4 件必为绝品，使用暖灯火金强调色与「唯一持有」
+    const topFour = codex.items.slice(0, 4);
+    expect(topFour.every((e) => e.isLegendary && e.rarityLabel === '绝品')).toBe(true);
+    expect(topFour.every((e) => e.accentColor === UI_THEME.lanternWarm)).toBe(true);
+    expect(topFour.every((e) => e.limitLabel === '唯一持有')).toBe(true);
+    expect(topFour[0]!.item.id).toBe('celestial_script_casket');
+    expect(topFour[0]!.minNightLabel).toBe('第 9 夜起');
+    expect(topFour[3]!.item.id).toBe('impermanence_mirror');
+    expect(topFour[3]!.minNightLabel).toBe('第 10 夜起');
+
+    // 验证四档品阶色值对齐 ShopUI
+    const rareItem = codex.items.find((e) => e.item.rarity === 'rare')!;
+    const uncommonItem = codex.items.find((e) => e.item.rarity === 'uncommon')!;
+    const commonItem = codex.items.find((e) => e.item.rarity === 'common')!;
+    expect(rareItem.accentColor).toBe('#9A6BB8');
+    expect(uncommonItem.accentColor).toBe(UI_THEME.elements.frost);
+    expect(commonItem.accentColor).toBe('#7A8E96');
+
+    // 限持与不限件数文案
+    const capped2 = codex.items.find((e) => e.item.maxOwned === 2)!;
+    const unlimited = codex.items.find((e) => e.item.maxOwned === undefined)!;
+    expect(capped2.limitLabel).toBe('限持 2 件');
+    expect(unlimited.limitLabel).toBe('不限件数');
+    expect(unlimited.minNightLabel).toBe('第 1 夜起');
+
+    // 符牌包与秘籍卷轴格式化字段
+    const treasury = codex.cardPacks.find((p) => p.pack.id === 'pack_imperial_treasury')!;
+    expect(treasury.isLegendary).toBe(true);
+    expect(treasury.pickSummary).toBe('4 选 2（全封蜡）');
+    expect(treasury.affinitySectNames).toEqual(['全门派']);
+    expect(treasury.minNightLabel).toBe('第 9 夜起');
+
+    const stdPack = codex.cardPacks.find((p) => p.pack.id === 'pack_standard')!;
+    expect(stdPack.pickSummary).toBe('3 选 1');
+    expect(stdPack.affinitySectNames).toEqual([]);
+
+    const highHandManual = codex.manualPacks.find((m) => m.pack.id === 'manual_high_hand')!;
+    expect(highHandManual.pickSummary).toBe('3 选 1 · 每本 +2 级');
+    expect(highHandManual.restrictionBadge).toBe('仅三条及以上大牌');
+    expect(highHandManual.affinitySectNames).toEqual(['霜门', '雷门', '影门']);
+
+    const doubleManual = codex.manualPacks.find((m) => m.pack.id === 'manual_double_scroll')!;
+    expect(doubleManual.pickSummary).toBe('4 选 2 · +1 级');
+    expect(doubleManual.restrictionBadge).toBe('非散牌构筑免散牌');
+    expect(doubleManual.affinitySectNames).toEqual(['全门派']);
+
+    const grandmaster = codex.manualPacks.find((m) => m.pack.id === 'manual_grandmaster_tome')!;
+    expect(grandmaster.isLegendary).toBe(true);
+    expect(grandmaster.pickSummary).toBe('4 选 2 · 每本 +2 级');
+    expect(grandmaster.restrictionBadge).toBe('非散牌构筑免散牌');
+  });
+
+  it('filters Night Market Codex cleanly by section, rarity (6 exact legendaries), and keyword across all pools & weapon perks', () => {
+    // 分区筛选
+    const onlyItems = buildNightMarketCodex({ section: 'items' });
+    expect(onlyItems.items).toHaveLength(32);
+    expect(onlyItems.weapons).toHaveLength(0);
+    expect(onlyItems.cardPacks).toHaveLength(0);
+    expect(onlyItems.manualPacks).toHaveLength(0);
+    expect(onlyItems.matchedCount).toBe(32);
+
+    const onlyWeapons = buildNightMarketCodex({ section: 'weapons' });
+    expect(onlyWeapons.items).toHaveLength(0);
+    expect(onlyWeapons.weapons).toHaveLength(8);
+    expect(onlyWeapons.cardPacks).toHaveLength(0);
+    expect(onlyWeapons.manualPacks).toHaveLength(0);
+    expect(onlyWeapons.matchedCount).toBe(8);
+
+    const onlyPacks = buildNightMarketCodex({ section: 'packs' });
+    expect(onlyPacks.cardPacks).toHaveLength(6);
+    expect(onlyPacks.matchedCount).toBe(6);
+
+    const onlyManuals = buildNightMarketCodex({ section: 'manuals' });
+    expect(onlyManuals.manualPacks).toHaveLength(5);
+    expect(onlyManuals.matchedCount).toBe(5);
+
+    // 全局绝品筛选：精确命中 6 件绝品（4 属性器物 + 墨阁珍藏匣 + 宗师孤本，自动隐藏多阶兵刃）
+    const allLegendaries = buildNightMarketCodex({ section: 'all', rarity: 'legendary' });
+    expect(allLegendaries.matchedCount).toBe(6);
+    expect(allLegendaries.items.map((e) => e.item.id)).toEqual([
+      'celestial_script_casket',
+      'crimson_alchemy_furnace',
+      'jade_heart_pitcher',
+      'impermanence_mirror',
+    ]);
+    expect(allLegendaries.weapons).toHaveLength(0);
+    expect(allLegendaries.cardPacks.map((e) => e.pack.id)).toEqual(['pack_imperial_treasury']);
+    expect(allLegendaries.manualPacks.map((e) => e.pack.id)).toEqual(['manual_grandmaster_tome']);
+
+    // 显式切到兵刃分区时，即使选择品阶也保留兵刃展示（因兵刃横跨 T1–T4）
+    const weaponsWithRarity = buildNightMarketCodex({ section: 'weapons', rarity: 'legendary' });
+    expect(weaponsWithRarity.weapons).toHaveLength(8);
+    expect(weaponsWithRarity.matchedCount).toBe(8);
+
+    // 关键字搜索覆盖器物、兵刃高阶词条、符牌包、秘籍卷轴
+    const qCasket = buildNightMarketCodex({ query: '天书金匣' });
+    expect(qCasket.matchedCount).toBe(1);
+    expect(qCasket.items[0]!.item.id).toBe('celestial_script_casket');
+
+    const qTripleDart = buildNightMarketCodex({ query: '三连镖' });
+    expect(qTripleDart.weapons.map((w) => w.spec.id)).toEqual(['talisman_dart']);
+    expect(qTripleDart.matchedCount).toBe(1);
+
+    const qTreasury = buildNightMarketCodex({ query: '墨阁珍藏匣' });
+    expect(qTreasury.cardPacks.map((p) => p.pack.id)).toEqual(['pack_imperial_treasury']);
+    expect(qTreasury.matchedCount).toBe(1);
+
+    const qGrandmaster = buildNightMarketCodex({ query: '宗师孤本' });
+    expect(qGrandmaster.manualPacks.map((m) => m.pack.id)).toEqual(['manual_grandmaster_tome']);
+    expect(qGrandmaster.matchedCount).toBe(1);
+
+    const qNone = buildNightMarketCodex({ query: '完全不存在的夜市关键字' });
+    expect(qNone.matchedCount).toBe(0);
+  });
+
+  it('enforces strictly monotonic T1→T4 weapon damage and zero English enum leaks across all 51 Night Market entries + 40 wick synergyTags', () => {
+    const codex = buildNightMarketCodex();
+    const forbiddenEnumPattern =
+      /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|melee|projectile|aura|orbit|hazard|standard|element_focused|straight_scroll|heavy_rank|wax_sealed|imperial_treasury|sect_codex|high_hand|double_scroll|grandmaster_tome|brush_edge|talisman_dart|lantern_flame|ink_bolt|bronze_bell|paper_umbrella|abacus_bead|incense_burner|high_card|two_pair|three_of_a_kind|full_house|four_of_a_kind|straight_flush|five_of_a_kind|gold_wax|cinnabar|glaze|ink_seal|undefined|null|NaN)\b/i;
+
+    // 8 把兵刃 T1→T4 伤害严格单调递增
+    expect(codex.weapons).toHaveLength(8);
+    for (const w of codex.weapons) {
+      expect(w.tiers.map((t) => t.tier)).toEqual([1, 2, 3, 4]);
+      for (let i = 1; i < w.tiers.length; i++) {
+        expect(w.tiers[i]!.damage).toBeGreaterThan(w.tiers[i - 1]!.damage);
+      }
+      for (const t of w.tiers) {
+        expect(t.cooldownSec).toBeGreaterThan(0);
+        expect(t.perk.trim().length).toBeGreaterThan(0);
+        expect(t.perk).not.toMatch(/[a-zA-Z]{2,}/);
+      }
+      const weaponTexts = [
+        w.spec.name,
+        w.spec.roleTag,
+        w.spec.shortEffect,
+        w.spec.flavor,
+        ...w.affinitySectNames,
+        ...w.tiers.map((t) => t.perk),
+      ];
+      for (const text of weaponTexts) {
+        expect(text).not.toMatch(forbiddenEnumPattern);
+      }
+    }
+
+    // 32 属性器物零英文枚举泄漏
+    for (const entry of codex.items) {
+      const texts = [
+        entry.item.name,
+        entry.item.synergyTag ?? '',
+        entry.item.shortEffect,
+        entry.item.flavor,
+        entry.rarityLabel,
+        entry.minNightLabel,
+        entry.limitLabel,
+        ...entry.affinitySectNames,
+        ...entry.item.pros,
+        ...entry.item.cons,
+      ];
+      for (const text of texts) {
+        expect(text).not.toMatch(forbiddenEnumPattern);
+        expect(text).not.toMatch(/[a-zA-Z]{2,}/);
+      }
+    }
+
+    // 6 符牌包零英文枚举泄漏
+    for (const entry of codex.cardPacks) {
+      const texts = [
+        entry.pack.name,
+        entry.pack.synergyTag,
+        entry.pack.shortEffect,
+        entry.pack.flavor,
+        entry.rarityLabel,
+        entry.minNightLabel,
+        entry.pickSummary,
+        ...entry.affinitySectNames,
+      ];
+      for (const text of texts) {
+        expect(text).not.toMatch(forbiddenEnumPattern);
+        expect(text).not.toMatch(/[a-zA-Z]{2,}/);
+      }
+    }
+
+    // 5 秘籍卷轴零英文枚举泄漏
+    for (const entry of codex.manualPacks) {
+      const texts = [
+        entry.pack.name,
+        entry.pack.synergyTag,
+        entry.pack.shortEffect,
+        entry.pack.flavor,
+        entry.rarityLabel,
+        entry.minNightLabel,
+        entry.pickSummary,
+        entry.restrictionBadge ?? '',
+        ...entry.affinitySectNames,
+      ];
+      for (const text of texts) {
+        expect(text).not.toMatch(forbiddenEnumPattern);
+        expect(text).not.toMatch(/[a-zA-Z]{2,}/);
+      }
+    }
+
+    expect(codex.phaseSummaryText).not.toMatch(forbiddenEnumPattern);
+
+    // 40 灯芯 synergyTag 全部非空且零英文枚举泄漏
+    const allWicks = filterWickCodexEntries();
+    expect(allWicks.entries).toHaveLength(40);
+    for (const entry of allWicks.entries) {
+      expect(entry.synergyTag.trim().length).toBeGreaterThan(0);
+      expect(entry.synergyTag).not.toMatch(forbiddenEnumPattern);
+      expect(entry.synergyTag).not.toMatch(/[a-zA-Z]{2,}/);
+    }
+  });
+
+  it('mounts CodexModalUI with 5 tabs, renders Tab #5 Market Codex with live filtering/search, zero vw/vh, zero innerHTML, and zero English enum text', () => {
+    class MockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      value = '';
+      placeholder = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      children: MockEl[] = [];
+      parent: MockEl | null = null;
+      ownerDocument: MockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, Array<(e: unknown) => void>>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: MockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      get firstChild(): MockEl | null {
+        return this.children[0] ?? null;
+      }
+      appendChild(child: MockEl): MockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, handler: (e: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(handler);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string, event: unknown = { target: this }): void {
+        for (const handler of this.listeners.get(type) ?? []) {
+          handler(event);
+        }
+      }
+      findByClass(cls: string): MockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: MockEl) => boolean): MockEl[] {
+        const res: MockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) {
+          const sub = c.collectText();
+          if (sub) parts.push(sub);
+        }
+        return parts.join(' ');
+      }
+    }
+
+    class MockDoc {
+      defaultView = null;
+      head: MockEl;
+      private byId = new Map<string, MockEl>();
+      constructor() {
+        this.head = new MockEl(this, 'head');
+      }
+      getElementById(id: string): MockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MockEl {
+        const el = new MockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MockDoc();
+    const root = new MockEl(doc, 'div');
+    const codexUI = new CodexModalUI();
+    codexUI.mount(root as unknown as HTMLElement);
+
+    // 1. 校验样式表零 vw / vh 单位 & 源码零 .innerHTML
+    const styleEl = doc.getElementById(CODEX_STYLE_ELEMENT_ID);
+    expect(styleEl).not.toBeNull();
+    expect(styleEl!.textContent).toBe(INKWICK_CODEX_CSS);
+    expect(INKWICK_CODEX_CSS).not.toMatch(/\d(?:\.\d+)?\s*(?:vw|vh)\b/i);
+
+    const codexSource = readFileSync(
+      resolve(process.cwd(), 'src/ui/CodexModalUI.ts'),
+      'utf8',
+    );
+    const codexCodeOnly = codexSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(codexCodeOnly).not.toMatch(/\.innerHTML\b/);
+
+    // 2. 校验 Tab #1 规则横幅更新为 5 种分品阶卷轴文案
+    codexUI.open('hands');
+    const handsBanner = root.findByClass('iw-codex-rule-banner')!;
+    expect(handsBanner.textContent).toContain('「秘籍卷轴」「大牌秘典」「宗师孤本」等 5 种分品阶卷轴');
+    expect(handsBanner.textContent).not.toContain('16 墨三选一');
+
+    // 3. 校验 5 个标签页完整渲染
+    const tabsContainer = root.findByClass('iw-codex-tabs')!;
+    const tabButtons = tabsContainer.findAll((el) => el.tagName === 'BUTTON');
+    expect(tabButtons.map((b) => b.textContent)).toEqual([
+      '牌型与诀谱 (10)',
+      '元素与六大融合',
+      '门派 2/3/5 与蜡封',
+      '灯芯图鉴 (40)',
+      '夜市图鉴 (51)',
+    ]);
+
+    // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标
+    codexUI.setTab('wicks');
+    const wickSynergyPills = root.findAll((el) => el.classList.contains('iw-codex-synergy-pill'));
+    expect(wickSynergyPills).toHaveLength(40);
+    expect(wickSynergyPills.some((p) => p.textContent === '全场85折')).toBe(true);
+    expect(wickSynergyPills.some((p) => p.textContent === '双门融合')).toBe(true);
+
+    // 5. 切入 Tab #5 「夜市图鉴 (51)」
+    codexUI.open('market');
+    const marketTabBtn = root
+      .findByClass('iw-codex-tabs')!
+      .findAll((el) => el.tagName === 'BUTTON')[4]!;
+    expect(marketTabBtn.classList.contains('is-active')).toBe(true);
+
+    const countBadge = root.findByClass('iw-codex-market-count')!;
+    expect(countBadge.textContent).toBe('显示 51 / 51 条');
+
+    const allMarketCards = root.findAll((el) => el.classList.contains('iw-codex-market-card'));
+    // 32 属性器物 + 6 符牌包 + 5 秘籍卷轴 = 43 张卡片
+    expect(allMarketCards).toHaveLength(43);
+    const allWeaponCards = root.findAll((el) => el.classList.contains('iw-codex-weapon-card'));
+    expect(allWeaponCards).toHaveLength(8);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-tier-cell'))).toHaveLength(32);
+
+    // 校验 Tab #5 渲染 DOM 文本中零英文枚举泄漏且零 innerHTML 写入
+    const marketBody = root.findByClass('iw-codex-body')!;
+    expect(marketBody.findAll((el) => el.innerHTML.length > 0)).toHaveLength(0);
+    const marketBodyText = marketBody.collectText();
+    expect(marketBodyText).not.toMatch(
+      /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|melee|projectile|aura|orbit|hazard|standard|element_focused|straight_scroll|heavy_rank|wax_sealed|imperial_treasury|sect_codex|high_hand|double_scroll|grandmaster_tome|brush_edge|talisman_dart|lantern_flame|ink_bolt|bronze_bell|paper_umbrella|abacus_bead|incense_burner|high_card|two_pair|three_of_a_kind|full_house|four_of_a_kind|straight_flush|five_of_a_kind|gold_wax|cinnabar|glaze|ink_seal|undefined|null|NaN)\b/i,
+    );
+
+    // 6. 点击「兵刃 T1–T4 (8)」分区筛选按钮
+    const weaponsBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.marketSection === 'weapons',
+    )[0]!;
+    weaponsBtn.dispatch('click');
+    expect(root.findByClass('iw-codex-market-count')!.textContent).toBe('显示 8 / 51 条');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-weapon-card'))).toHaveLength(8);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-tier-cell'))).toHaveLength(32);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-market-card'))).toHaveLength(0);
+
+    // 7. 切回「全部 (51)」并点击「绝品」品阶筛选按钮 -> 精确展示 6 件绝品
+    const allSecBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.marketSection === 'all',
+    )[0]!;
+    allSecBtn.dispatch('click');
+    const legendaryBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.marketRarity === 'legendary',
+    )[0]!;
+    legendaryBtn.dispatch('click');
+
+    expect(root.findByClass('iw-codex-market-count')!.textContent).toBe('显示 6 / 51 条');
+    const legendaryCards = root.findAll(
+      (el) =>
+        el.classList.contains('iw-codex-market-card') && el.classList.contains('is-legendary'),
+    );
+    expect(legendaryCards).toHaveLength(6);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-weapon-card'))).toHaveLength(0);
+    const legendaryText = root.findByClass('iw-codex-market-results')!.collectText();
+    for (const name of ['天书金匣', '百劫丹炉', '冰心玉壶', '无常玄镜', '墨阁珍藏匣', '宗师孤本']) {
+      expect(legendaryText).toContain(name);
+    }
+
+    // 8. 在搜索框输入关键字触发 input：保持同一个 input 节点实例不销毁，并实时更新结果与空状态
+    const allRarityBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.marketRarity === 'all',
+    )[0]!;
+    allRarityBtn.dispatch('click');
+    const searchInput = root.findByClass('iw-codex-search')!;
+    searchInput.value = '三连镖';
+    searchInput.dispatch('input');
+
+    // input DOM 引用保持不变（避免输入丢焦点）
+    expect(root.findByClass('iw-codex-search')).toBe(searchInput);
+    expect(root.findByClass('iw-codex-market-count')!.textContent).toBe('显示 1 / 51 条');
+    expect(root.findByClass('iw-codex-market-results')!.collectText()).toContain('符镖');
+
+    // 空结果提示
+    searchInput.value = '查无此物关键字';
+    searchInput.dispatch('input');
+    expect(root.findByClass('iw-codex-market-count')!.textContent).toBe('显示 0 / 51 条');
+    expect(root.findByClass('iw-codex-market-empty')!.textContent).toBe(
+      '未找到匹配的夜市商品，请调整筛选条件。',
+    );
+
+    codexUI.destroy();
   });
 });
