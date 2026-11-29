@@ -4995,7 +4995,8 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
     healApi.showPlayerHeal!(px, py, 14);
     const healPopup = texts.find((t) => t.visible && t.text === '+14');
     expect(healPopup).toBeDefined();
-    expect(healPopup!.style.color).toBe('#2E8B6E');
+    expect(healPopup!.style.color).toBe('#1B7A4A');
+    expect(healPopup!.x).toBeGreaterThanOrEqual(px + 14);
   });
 
   it('wires ink_seal_pulse shockwave audio, elemental spell-impact audio, multi-kill resonance, and spell heal chime safely', () => {

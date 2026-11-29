@@ -176,9 +176,11 @@ const DANGER_VERMILION = 0xc8412d;
 const EMBER_DAMAGE_NUM_HEX = '#D96B27';
 /** Pure cinnabar red strictly reserved for player damage-taken "-N" floating popups. */
 const PLAYER_HURT_NUM_HEX = '#C8412D';
-/** Calm pine-jade green strictly for player spell-lifesteal "+N" healing feedback. */
-const PLAYER_HEAL_NUM_HEX = '#2E8B6E';
-const PLAYER_HEAL_COLOR = 0x2e8b6e;
+/** Deep emerald-ink green strictly for player spell-lifesteal "+N" healing feedback (high contrast on xuan paper & warning rings). */
+const PLAYER_HEAL_NUM_HEX = '#1B7A4A';
+const PLAYER_HEAL_COLOR = 0x1b7a4a;
+const PLAYER_HEAL_OFFSET_X = 18;
+const PLAYER_HEAL_OFFSET_Y = -34;
 const IMPACT_SPARK_POOL_SIZE = 72;
 const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
@@ -831,12 +833,12 @@ export class ArenaRenderer {
     this.spawnImpactSpark('heal', x, y, 0, PLAYER_HEAL_COLOR, false);
     if (this.showDamageNumbers) {
       this.spawnFloatingText(
-        x,
-        y - 30,
+        x + PLAYER_HEAL_OFFSET_X,
+        y + PLAYER_HEAL_OFFSET_Y,
         `+${rounded}`,
         PLAYER_HEAL_NUM_HEX,
         false,
-        1.04,
+        1.08,
         true,
         { enemyId: -1, amount: rounded, isMajor: true, baseAlpha: 1.0 },
       );

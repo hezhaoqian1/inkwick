@@ -77,10 +77,10 @@ const TIME_EPS = 1e-6;
 // Progression thresholds (seconds / pixels)
 const N1_MOVE_DIST_PX = 65;
 const N1_MOVE_MIN_SEC = 2.2;
-const N1_MOVE_TIMEOUT_SEC = 7.5;
+const N1_MOVE_TIMEOUT_SEC = 5.0;
 const N1_DASH_MIN_STAGE_SEC = 1.8;
-const N1_DASH_MIN_NIGHT_SEC = 8.5;
-const N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC = 14.0;
+const N1_DASH_MIN_NIGHT_SEC = 5.2;
+const N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC = 9.5;
 const N1_HAND_REVEAL_HOLD_SEC = 8.0;
 const N2_CAST_TIMEOUT_SEC = 16.0;
 const N2_FEEDBACK_HOLD_SEC = 7.5;
@@ -104,7 +104,7 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
   },
   n1_shop: {
     tag: '初入夜市',
-    text: '收集的墨滴可在此添置兵刃或秘籍；整备好后点右上角「继续出战」开启第 2 夜',
+    text: '收集的墨滴可在此添置兵刃、器物或灯芯；整备好后点右上角「继续出战」开启第 2 夜',
     placement: 'shop-bottom',
   },
   n2_cast: {
@@ -133,6 +133,12 @@ const N2_FEEDBACK_MADE_HAND_COPY: StageCopy = {
 const N2_FEEDBACK_TIP_COPY: StageCopy = {
   tag: '凑牌诀窍',
   text: '挑 2 张相同点数凑对子伤害更高；满 8 张手牌时最左牌会燃尽',
+  placement: 'combat-top',
+};
+
+const N3_EMPTY_WICKS_COPY: StageCopy = {
+  tag: '三夜 · 夜市灯芯',
+  text: '顶部灯芯槽尚空！本夜收官后可在夜市购入「灯芯」，出牌时将从左到右联动增伤',
   placement: 'combat-top',
 };
 
@@ -494,7 +500,7 @@ export class OnboardingGuideController {
       return this.lastView;
     }
 
-    const copy = this.resolveStageCopy(this.currentStage);
+    const copy = this.resolveStageCopy(this.currentStage, ctx.hasWicks);
     const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
 
     this.lastView = Object.freeze({
@@ -685,11 +691,14 @@ export class OnboardingGuideController {
     writeOnboardingCompleted(this.storage, true);
   }
 
-  private resolveStageCopy(stage: OnboardingStageId): StageCopy {
+  private resolveStageCopy(stage: OnboardingStageId, hasWicks: boolean): StageCopy {
     if (stage === 'n2_feedback') {
       return this.n2FeedbackMadeHand
         ? N2_FEEDBACK_MADE_HAND_COPY
         : N2_FEEDBACK_TIP_COPY;
+    }
+    if (stage === 'n3_wicks' && !hasWicks) {
+      return N3_EMPTY_WICKS_COPY;
     }
     return STAGE_COPY[stage];
   }

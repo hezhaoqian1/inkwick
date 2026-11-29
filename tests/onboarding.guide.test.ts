@@ -509,17 +509,17 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(view.hideHandDock).toBe(true);
     expect(view.handJustRevealed).toBe(false);
 
-    // Dashing before nightElapsedSec >= 8.5s keeps hand hidden
+    // Dashing before nightElapsedSec >= 5.2s keeps hand hidden
     view = ctrl.update(
-      makeCtx({ night: 1, nightElapsedSec: 8.4, dt: 6.2, playerMovedDist: 200, dashedCount: 1 }),
+      makeCtx({ night: 1, nightElapsedSec: 5.1, dt: 2.9, playerMovedDist: 200, dashedCount: 1 }),
     );
     expect(view.stage).toBe('n1_dash');
     expect(view.hideHandDock).toBe(true);
     expect(view.handJustRevealed).toBe(false);
 
-    // Crossing nightElapsedSec >= 8.5s (with dashedCount > 0 and stageAge >= 1.8) reveals hand!
+    // Crossing nightElapsedSec >= 5.2s (with dashedCount > 0 and stageAge >= 1.8) reveals hand BEFORE 8/8 burnout!
     view = ctrl.update(
-      makeCtx({ night: 1, nightElapsedSec: 8.5, dt: 0.1, playerMovedDist: 210, dashedCount: 1 }),
+      makeCtx({ night: 1, nightElapsedSec: 5.2, dt: 0.1, playerMovedDist: 210, dashedCount: 1 }),
     );
     expect(view.stage).toBe('n1_hand_reveal');
     expect(view.tag).toBe('初夜 · 符牌初现');
@@ -614,9 +614,20 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(view.text).toContain('2 / 3 / 5');
     expect(view.placement).toBe('shop-bottom');
 
-    // --- Night 3 Combat: n3_wicks (with wicks -> offsetForWicks: true) ---
+    // --- Night 3 Combat: n3_wicks adapts copy when wick bar is empty vs equipped ---
+    const viewEmptyWicks = ctrl.update(
+      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 0, dt: 0.05, hasWicks: false }),
+    );
+    expect(viewEmptyWicks.visible).toBe(true);
+    expect(viewEmptyWicks.stage).toBe('n3_wicks');
+    expect(viewEmptyWicks.tag).toBe('三夜 · 夜市灯芯');
+    expect(viewEmptyWicks.text).toContain('空');
+    expect(viewEmptyWicks.text).toContain('夜市');
+    expect(viewEmptyWicks.offsetForWicks).toBe(false);
+
+    // With wicks equipped -> standard left-to-right trigger copy & offsetForWicks: true
     view = ctrl.update(
-      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 0, dt: 0.1, hasWicks: true }),
+      makeCtx({ phase: 'combat', night: 3, nightElapsedSec: 0.05, dt: 0.05, hasWicks: true }),
     );
     expect(view.visible).toBe(true);
     expect(view.stage).toBe('n3_wicks');
@@ -667,9 +678,9 @@ describe('OnboardingGuideController 3-night progression', () => {
       }
       if (view.handJustRevealed) {
         revealFrames += 1;
-        // Must reveal at ~14.0s timeout
-        expect(elapsed).toBeGreaterThanOrEqual(13.95);
-        expect(elapsed).toBeLessThanOrEqual(14.1);
+        // Must reveal at ~9.5s timeout (pre-late-burnout)
+        expect(elapsed).toBeGreaterThanOrEqual(9.45);
+        expect(elapsed).toBeLessThanOrEqual(9.6);
       }
       elapsed += dt;
     }
@@ -714,21 +725,21 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(fadedAt! - enteredFeedbackAt!).toBeLessThanOrEqual(7.55);
   });
 
-  it('enforces n1_dash stageAge >= 1.8s gate even when nightElapsedSec >= 8.5s', () => {
+  it('enforces n1_dash stageAge >= 1.8s gate even when nightElapsedSec >= 5.2s', () => {
     const ctrl = new OnboardingGuideController({ enabled: true });
 
-    // Timeout n1_move at 7.5s -> enters n1_dash at stageAge = 0
+    // Timeout n1_move at 5.0s -> enters n1_dash at stageAge = 0
     ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
-    let view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 7.5, dt: 7.5 }));
+    let view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 5.0, dt: 5.0 }));
     expect(view.stage).toBe('n1_dash');
 
-    // Player dashes at 8.6s (nightElapsedSec >= 8.5, but stageAge is only 1.1 < 1.8)
-    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 8.6, dt: 1.1, dashedCount: 1 }));
+    // Player dashes at 6.1s (nightElapsedSec >= 5.2, but stageAge is only 1.1 < 1.8)
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 6.1, dt: 1.1, dashedCount: 1 }));
     expect(view.stage).toBe('n1_dash');
     expect(view.hideHandDock).toBe(true);
 
-    // At 9.3s (stageAge = 1.8, nightElapsedSec = 9.3 >= 8.5) -> reveals hand!
-    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.3, dt: 0.7, dashedCount: 1 }));
+    // At 6.8s (stageAge = 1.8, nightElapsedSec = 6.8 >= 5.2) -> reveals hand!
+    view = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 6.8, dt: 0.7, dashedCount: 1 }));
     expect(view.stage).toBe('n1_hand_reveal');
     expect(view.hideHandDock).toBe(false);
     expect(view.handJustRevealed).toBe(true);
@@ -1088,15 +1099,15 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(vStandardN1.hideHandDock).toBe(true);
   });
 
-  it('keeps advancing Night 1 timers and unlocks hand dock on schedule at 14s when slipSuppressed hides the slip (Tab build drawer)', () => {
+  it('keeps advancing Night 1 timers and unlocks hand dock on schedule at 9.5s when slipSuppressed hides the slip (Tab build drawer)', () => {
     const ctrl = new OnboardingGuideController({ enabled: true });
     const dt = 1 / 60;
     let elapsed = 0;
     let revealFrames = 0;
     let revealElapsed = -1;
 
-    // Simulate Tab build drawer staying open for the first 14.5s of Night 1 (non-pausing overlay)
-    for (let tick = 0; tick < Math.round(60 * 14.5); tick++) {
+    // Simulate Tab build drawer staying open for the first 10.0s of Night 1 (non-pausing overlay)
+    for (let tick = 0; tick < Math.round(60 * 10.0); tick++) {
       const view = ctrl.update(
         makeCtx({
           phase: 'combat',
@@ -1108,7 +1119,7 @@ describe('OnboardingGuideController 3-night progression', () => {
         }),
       );
       expect(view.visible).toBe(false);
-      if (elapsed < 13.95) {
+      if (elapsed < 9.45) {
         expect(view.hideHandDock).toBe(true);
       }
       if (view.handJustRevealed) {
@@ -1120,8 +1131,8 @@ describe('OnboardingGuideController 3-night progression', () => {
     }
 
     expect(revealFrames).toBe(1);
-    expect(revealElapsed).toBeGreaterThanOrEqual(13.95);
-    expect(revealElapsed).toBeLessThanOrEqual(14.1);
+    expect(revealElapsed).toBeGreaterThanOrEqual(9.45);
+    expect(revealElapsed).toBeLessThanOrEqual(9.6);
     expect(ctrl.getViewState().hideHandDock).toBe(false);
 
     // dismissCurrent() while slip is suppressed must be safely ignored
@@ -1143,7 +1154,7 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(resumed.hideHandDock).toBe(false);
     expect(resumed.handJustRevealed).toBe(false);
 
-    // Active movement + dash with slipSuppressed still advances n1_move -> n1_dash -> hand reveal at 8.5s
+    // Active movement + dash with slipSuppressed still advances n1_move -> n1_dash -> hand reveal at 5.2s
     const ctrlActive = new OnboardingGuideController({ enabled: true });
     ctrlActive.update(
       makeCtx({ night: 1, nightElapsedSec: 0, dt: 0, slipSuppressed: true }),
@@ -1163,8 +1174,8 @@ describe('OnboardingGuideController 3-night progression', () => {
     const vRevealSuppressed = ctrlActive.update(
       makeCtx({
         night: 1,
-        nightElapsedSec: 8.5,
-        dt: 6.0,
+        nightElapsedSec: 5.2,
+        dt: 2.7,
         playerMovedDist: 200,
         dashedCount: 1,
         slipSuppressed: true,
