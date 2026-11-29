@@ -1063,6 +1063,60 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(evN7?.type === 'night_started' && evN7.isBossNight).toBe(true);
   });
 
+  it('paces Night 2 in three smooth segments (ink_spirit opening -> paper_kite mid -> 3-crow V-flock) between Night 1 and Night 3', () => {
+    const spec1 = getNightWaveSpec(1);
+    const spec2 = getNightWaveSpec(2);
+    const spec3 = getNightWaveSpec(3);
+
+    // Monotonic cadence bridge: Night 1 (slowest) -> Night 2 -> Night 3 (fastest)
+    expect(spec2.spawnIntervalStart).toBeLessThan(spec1.spawnIntervalStart);
+    expect(spec2.spawnIntervalStart).toBeGreaterThan(spec3.spawnIntervalStart);
+    expect(spec2.spawnIntervalEnd).toBeLessThan(spec1.spawnIntervalEnd);
+    expect(spec2.spawnIntervalEnd).toBeGreaterThan(spec3.spawnIntervalEnd);
+    expect(spec2.maxActiveEnemies).toBeLessThanOrEqual(96);
+    expect(spec2.maxActiveEnemies).toBeGreaterThanOrEqual(72);
+    expect(spec2.eliteChance).toBe(0);
+
+    // Early segment (p = 0.10): strictly ink_spirit only so newcomers can safely practice n2_cast
+    const rngEarly = new SeededRng('m12-n2-early');
+    for (let i = 0; i < 60; i++) {
+      const batch = pickWaveSpawnBatch(spec2, 0.1, 0, rngEarly);
+      expect(batch).not.toBeNull();
+      expect(batch!.kind).toBe('ink_spirit');
+      expect(batch!.count).toBe(1);
+    }
+
+    // Mid segment (p = 0.26): paper_kite joins, crow_flock still gated out
+    const rngMid = new SeededRng('m12-n2-mid');
+    const midKinds = new Set<EnemyId>();
+    for (let i = 0; i < 120; i++) {
+      const batch = pickWaveSpawnBatch(spec2, 0.26, 0, rngMid);
+      expect(batch).not.toBeNull();
+      midKinds.add(batch!.kind);
+      expect(batch!.count).toBeLessThanOrEqual(3);
+    }
+    expect(midKinds.has('ink_spirit')).toBe(true);
+    expect(midKinds.has('paper_kite')).toBe(true);
+    expect(midKinds.has('crow_flock')).toBe(false);
+
+    // Late segment (p = 0.65): crow_flock joins in cohesive 3-bird V-formations (never 4 on Night 2)
+    const rngLate = new SeededRng('m12-n2-late');
+    const lateKinds = new Set<EnemyId>();
+    let crowBatches = 0;
+    for (let i = 0; i < 160; i++) {
+      const batch = pickWaveSpawnBatch(spec2, 0.65, 0, rngLate);
+      expect(batch).not.toBeNull();
+      lateKinds.add(batch!.kind);
+      if (batch!.kind === 'crow_flock') {
+        crowBatches += 1;
+        expect(batch!.isFormation).toBe(true);
+        expect(batch!.count).toBe(3);
+      }
+    }
+    expect(lateKinds).toEqual(new Set(['ink_spirit', 'paper_kite', 'crow_flock']));
+    expect(crowBatches).toBeGreaterThan(5);
+  });
+
   it('produces bit-identical state hashes & event streams across two independent complex M1.2 runs', () => {
     const createComplexSim = () => {
       const sim = new CombatSim({

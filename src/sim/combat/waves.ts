@@ -105,15 +105,20 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     minPackSize = 1;
     maxPackSize = 2;
   } else if (night === 2) {
+    // Segmented Night 2 onboarding-to-combat curve (45s):
+    // 0%–22% (0–9.9s): ink_spirit-only opening window (1/batch through p <= 0.15) for n2_cast -> n2_feedback
+    // 22%–32% (9.9–14.4s): paper_kite ranged crossfire joins to reward spell AoE clearing
+    // 32%–100% (14.4–45s): 3-crow V-formations join with monotonic N1 < N2 < N3 cadence & capped 88 active enemies
     pool.push(
-      { kind: 'ink_spirit', weight: 46 },
-      { kind: 'paper_kite', weight: 30 },
-      { kind: 'crow_flock', weight: 24, minProgress: 0.18 },
+      { kind: 'ink_spirit', weight: 56 },
+      { kind: 'paper_kite', weight: 24, minProgress: 0.22 },
+      { kind: 'crow_flock', weight: 20, minProgress: 0.32 },
     );
-    spawnIntervalStart = 0.86;
-    spawnIntervalEnd = 0.35;
-    minPackSize = 2;
+    spawnIntervalStart = 0.88;
+    spawnIntervalEnd = 0.38;
+    minPackSize = 1;
     maxPackSize = 3;
+    maxActiveEnemies = 88;
   } else if (night === 3) {
     pool.push(
       { kind: 'ink_spirit', weight: 18 },
@@ -332,10 +337,10 @@ export function pickWaveSpawnBatch(
     }
   }
 
-  // Crow flocks always arrive in cohesive 3-5 bird V-formations
+  // Crow flocks always arrive in cohesive 3-5 bird V-formations (stay 3 birds through Night 2)
   if (kind === 'crow_flock') {
     const desiredFlock =
-      spec.night <= 1
+      spec.night <= 2
         ? 3
         : spec.night <= 4
           ? rng.nextInt(3, 4)

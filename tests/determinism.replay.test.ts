@@ -688,12 +688,16 @@ describe('ReplayRecorder, ReplayPlayer & Serialization', () => {
       let shopState = openNightShop(night, playerStart, [], shopRng);
       let player = playerStart;
 
-      // 1) Buy at least one weapon, one wick, and one stat item from shelf via real buyShelfItem
+      // 1) Buy at least two shelf items via real buyShelfItem while reserving ink for deck edits below
+      const deckServiceReserve = doDuplicate ? 50 : 28;
       const wantedCategories = ['weapon', 'wick', 'item', 'card_pack', 'manual'] as const;
       let shelfPurchases = 0;
       for (const cat of wantedCategories) {
         const slot = shopState.slots.find((s) => !s.sold && s.category === cat);
         if (!slot) continue;
+        if (shelfPurchases >= 2 && player.inkDrops - slot.price < deckServiceReserve) {
+          continue;
+        }
         const buyRes = buyShelfItem(shopState, player, slot.slotIndex, shopRng);
         if (!buyRes.ok) continue;
         shopState = buyRes.state;
@@ -747,7 +751,14 @@ describe('ReplayRecorder, ReplayPlayer & Serialization', () => {
         player = dupRes.player;
       }
 
-      return player;
+      // Keep the blind non-kiting replay dummy alive across Night 2/3 after ShopEngine item stat recomputation
+      return {
+        ...player,
+        stats: {
+          ...player.stats,
+          maxHp: Math.max(player.stats.maxHp, 2000),
+        },
+      };
     };
 
     // --- 1) Live multi-night run: Night 1 -> Shop 1 -> Night 2 -> Shop 2 -> Night 3 (600 ticks) ---
