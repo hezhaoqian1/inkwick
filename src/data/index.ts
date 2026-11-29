@@ -3,7 +3,14 @@ import type { ElementType, FusionType, SectType, WalkerId } from '../sim/contrac
 import { HAND_BASE_STATS } from './hands';
 import { WAX_SEALS, WAX_SEAL_ORDER } from './seals';
 import { SECTS } from './sects';
-import { CARD_PACK_CATALOG, CARD_PACKS_BY_ID, SHOP_ITEMS, SHOP_ITEMS_BY_ID } from './shop';
+import {
+  CARD_PACK_CATALOG,
+  CARD_PACKS_BY_ID,
+  MANUAL_PACK_CATALOG,
+  MANUAL_PACKS_BY_ID,
+  SHOP_ITEMS,
+  SHOP_ITEMS_BY_ID,
+} from './shop';
 import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
 import { WALKERS, WALKERS_BY_ID } from './walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS, WICKS_BY_ID } from './wicks';
@@ -30,6 +37,7 @@ export interface CatalogValidationReport {
     readonly sealCount: number;
     readonly shopItemCount: number;
     readonly cardPackCount: number;
+    readonly manualPackCount: number;
   };
 }
 
@@ -313,6 +321,79 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     }
   }
 
+  // 11. 5 夜市秘籍卷轴完整性（唯一 ID/名称、4 档稀有度齐全、价格/解锁夜数/选谱与升级参数合法）
+  const manualPackIds = new Set<string>();
+  const manualPackNames = new Set<string>();
+  const manualPackRarities = new Set<string>();
+  for (const pack of MANUAL_PACK_CATALOG) {
+    if (manualPackIds.has(pack.id)) {
+      errors.push(`Duplicate manual pack id: ${pack.id}`);
+    }
+    manualPackIds.add(pack.id);
+
+    if (manualPackNames.has(pack.name)) {
+      errors.push(`Duplicate manual pack name: ${pack.name}`);
+    }
+    manualPackNames.add(pack.name);
+
+    if (!MANUAL_PACKS_BY_ID[pack.id]) {
+      errors.push(`MANUAL_PACKS_BY_ID missing manual pack: ${pack.id}`);
+    }
+
+    manualPackRarities.add(pack.rarity);
+
+    if (!Number.isInteger(pack.price) || pack.price <= 0) {
+      errors.push(`Manual pack "${pack.id}" must have positive integer price, got ${pack.price}`);
+    }
+
+    if (!Number.isInteger(pack.minNight) || pack.minNight < 1 || pack.minNight > 20) {
+      errors.push(`Manual pack "${pack.id}" has invalid minNight: ${pack.minNight}`);
+    }
+
+    if (
+      !Number.isInteger(pack.offerCount) ||
+      !Number.isInteger(pack.pickCount) ||
+      pack.pickCount < 1 ||
+      pack.pickCount > pack.offerCount
+    ) {
+      errors.push(
+        `Manual pack "${pack.id}" has invalid offer/pick counts: ${pack.offerCount}/${pack.pickCount}`,
+      );
+    }
+
+    if (!Number.isInteger(pack.levelsPerPick) || pack.levelsPerPick < 1) {
+      errors.push(`Manual pack "${pack.id}" has invalid levelsPerPick: ${pack.levelsPerPick}`);
+    }
+
+    if (
+      !Number.isInteger(pack.guaranteedAffinityCount) ||
+      pack.guaranteedAffinityCount < 0 ||
+      pack.guaranteedAffinityCount > pack.offerCount
+    ) {
+      errors.push(
+        `Manual pack "${pack.id}" has invalid guaranteedAffinityCount: ${pack.guaranteedAffinityCount}`,
+      );
+    }
+
+    if (
+      pack.synergyTag.trim().length === 0 ||
+      pack.shortEffect.trim().length === 0 ||
+      pack.flavor.trim().length === 0
+    ) {
+      errors.push(
+        `Manual pack "${pack.id}" must have non-empty synergyTag, shortEffect, and flavor`,
+      );
+    }
+  }
+  if (MANUAL_PACK_CATALOG.length !== 5) {
+    errors.push(`Expected 5 manual packs, got ${MANUAL_PACK_CATALOG.length}`);
+  }
+  for (const rarity of ['common', 'uncommon', 'rare', 'legendary'] as const) {
+    if (!manualPackRarities.has(rarity)) {
+      errors.push(`Missing manual pack rarity tier: ${rarity}`);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -327,6 +408,7 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
       sealCount: Object.keys(WAX_SEALS).length,
       shopItemCount: SHOP_ITEMS.length,
       cardPackCount: CARD_PACK_CATALOG.length,
+      manualPackCount: MANUAL_PACK_CATALOG.length,
     },
   };
 }

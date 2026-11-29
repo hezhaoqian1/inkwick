@@ -128,6 +128,32 @@ export interface CardPackDefinition {
   readonly flavor: string;
 }
 
+export type ManualPackKind =
+  | 'standard'
+  | 'sect_codex'
+  | 'high_hand'
+  | 'double_scroll'
+  | 'grandmaster_tome';
+
+export interface ManualPackDefinition {
+  readonly id: string;
+  readonly kind: ManualPackKind;
+  readonly name: string;
+  readonly rarity: WickRarity;
+  readonly price: number;
+  readonly offerCount: number;
+  readonly pickCount: number;
+  readonly levelsPerPick: number;
+  readonly guaranteedAffinityCount: number;
+  readonly minNight: number;
+  readonly highHandOnly?: boolean;
+  readonly excludeHighCardUnlessBuild?: boolean;
+  readonly synergyTag: string;
+  readonly affinitySects?: readonly SectType[];
+  readonly shortEffect: string;
+  readonly flavor: string;
+}
+
 /** 夜市货架固定配比（总计 8 格） */
 export const SHOP_SHELF_CONFIG: ShopShelfConfig = {
   weapons: 2,
@@ -224,6 +250,17 @@ export const CARD_PACK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
   early: { common: 56, uncommon: 38, rare: 6, legendary: 0 },
   mid: { common: 26, uncommon: 38, rare: 26, legendary: 10 },
   late: { common: 14, uncommon: 26, rare: 36, legendary: 24 },
+};
+
+/** 秘籍卷轴货架稀有度刷新权重（按前期 1–6 夜 / 中期 7–13 夜 / 后期 14–20 夜推进；前期绝品权重为 0） */
+export const MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
+  early: Readonly<Record<WickRarity, number>>;
+  mid: Readonly<Record<WickRarity, number>>;
+  late: Readonly<Record<WickRarity, number>>;
+}> = {
+  early: { common: 58, uncommon: 36, rare: 6, legendary: 0 },
+  mid: { common: 26, uncommon: 34, rare: 30, legendary: 10 },
+  late: { common: 14, uncommon: 24, rare: 36, legendary: 26 },
 };
 
 /** 计算第 night 夜、本夜已刷新 rerollCount 次时的下次刷新价格 */
@@ -824,4 +861,99 @@ export const CARD_PACK_CATALOG: readonly CardPackDefinition[] = [
 
 export const CARD_PACKS_BY_ID: Readonly<Record<string, CardPackDefinition>> = Object.fromEntries(
   CARD_PACK_CATALOG.map((pack) => [pack.id, pack]),
+);
+
+/**
+ * 5 种原创水墨夜市秘籍卷轴（1 凡品 / 1 良品 / 2 珍品 / 1 绝品）：
+ * - 按 `minNight` 阶梯解锁（第 1 夜仅常规秘籍卷轴；第 2 夜解锁本门秘传卷；第 5–6 夜解锁大牌秘典与双卷并修册；第 9 夜解锁 4 选 2 直升 2 级宗师孤本）
+ * - 服务均衡研习、门派双亲和专精、大牌直冲 +2 级、双线并修与终局宗师孤本五类诀谱升级节奏。
+ */
+export const MANUAL_PACK_CATALOG: readonly ManualPackDefinition[] = [
+  {
+    id: 'manual_standard',
+    kind: 'standard',
+    name: '秘籍卷轴',
+    rarity: 'common',
+    price: DECK_SERVICE_PRICING.manualPackPrice,
+    offerCount: 3,
+    pickCount: 1,
+    levelsPerPick: 1,
+    guaranteedAffinityCount: 1,
+    minNight: 1,
+    synergyTag: '均衡研习',
+    shortEffect: '开启后从 3 本不重复诀谱中任选 1 本升 1 级（含 1 本构筑亲和）',
+    flavor: '“素纸装订的夜市抄本，墨迹犹湿，总有一卷恰合灯下路数。”',
+  },
+  {
+    id: 'manual_sect_codex',
+    kind: 'sect_codex',
+    name: '本门秘传卷',
+    rarity: 'uncommon',
+    price: 22,
+    offerCount: 3,
+    pickCount: 1,
+    levelsPerPick: 1,
+    guaranteedAffinityCount: 2,
+    minNight: 2,
+    excludeHighCardUnlessBuild: true,
+    synergyTag: '门派专精',
+    affinitySects: ['ember', 'frost', 'thunder', 'shadow', 'misc'],
+    shortEffect: '3 本不重复诀谱任选 1 本升 1 级（含 2 本门派/构筑亲和诀谱）',
+    flavor: '“以门中旧印封缄的真传残卷，展开便是本脉拿手牌路的心法。”',
+  },
+  {
+    id: 'manual_high_hand',
+    kind: 'high_hand',
+    name: '大牌秘典',
+    rarity: 'rare',
+    price: 28,
+    offerCount: 3,
+    pickCount: 1,
+    levelsPerPick: 2,
+    guaranteedAffinityCount: 1,
+    minNight: 5,
+    highHandOnly: true,
+    synergyTag: '大牌直冲 +2级',
+    affinitySects: ['frost', 'thunder', 'shadow'],
+    shortEffect: '3 选 1 直升 2 级，仅出三条及以上大牌诀谱（不含单牌/对子/两对）',
+    flavor: '“朱笔圈去琐碎散招，唯录三条以上的惊世大局，一朝悟透便进两重。”',
+  },
+  {
+    id: 'manual_double_scroll',
+    kind: 'double_scroll',
+    name: '双卷并修册',
+    rarity: 'rare',
+    price: 30,
+    offerCount: 4,
+    pickCount: 2,
+    levelsPerPick: 1,
+    guaranteedAffinityCount: 2,
+    minNight: 6,
+    excludeHighCardUnlessBuild: true,
+    synergyTag: '双诀并进',
+    affinitySects: ['ember', 'frost', 'thunder', 'shadow', 'misc'],
+    shortEffect: '4 本不重复诀谱任选 2 本各升 1 级（含 2 本构筑亲和），双线并修',
+    flavor: '“左右双轴合装一匣，一纸攻主路、一纸补奇招，双诀齐飞互为犄角。”',
+  },
+  {
+    id: 'manual_grandmaster_tome',
+    kind: 'grandmaster_tome',
+    name: '宗师孤本',
+    rarity: 'legendary',
+    price: 44,
+    offerCount: 4,
+    pickCount: 2,
+    levelsPerPick: 2,
+    guaranteedAffinityCount: 2,
+    minNight: 9,
+    excludeHighCardUnlessBuild: true,
+    synergyTag: '绝品宗师 +2级',
+    affinitySects: ['ember', 'frost', 'thunder', 'shadow', 'misc'],
+    shortEffect: '绝品 4 选 2 且每本直升 2 级（含 2 本构筑亲和），终夜冲榜孤本',
+    flavor: '“前朝执灯宗师临终手书的孤本墨卷，一夜连破四重关窍，直指终夜之巅。”',
+  },
+];
+
+export const MANUAL_PACKS_BY_ID: Readonly<Record<string, ManualPackDefinition>> = Object.fromEntries(
+  MANUAL_PACK_CATALOG.map((pack) => [pack.id, pack]),
 );

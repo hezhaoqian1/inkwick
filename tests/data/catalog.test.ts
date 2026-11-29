@@ -14,6 +14,9 @@ import {
   INK_PALETTE,
   ITEM_RARITY_WEIGHTS_BY_PHASE,
   M1_WICKS,
+  MANUAL_PACK_CATALOG,
+  MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE,
+  MANUAL_PACKS_BY_ID,
   SECTS,
   SHOP_ITEMS,
   SHOP_ITEMS_BY_ID,
@@ -59,6 +62,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       sealCount: 4,
       shopItemCount: 32,
       cardPackCount: 6,
+      manualPackCount: 5,
     });
   });
 
@@ -873,6 +877,113 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       pickCount: 2,
       minNight: 9,
       guaranteedSeal: true,
+    });
+  });
+
+  it('defines 5 curated night market manual scrolls across all 4 rarities with valid phase weights and lookup table', () => {
+    expect(MANUAL_PACK_CATALOG).toHaveLength(5);
+    expect(MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE).toEqual({
+      early: { common: 58, uncommon: 36, rare: 6, legendary: 0 },
+      mid: { common: 26, uncommon: 34, rare: 30, legendary: 10 },
+      late: { common: 14, uncommon: 24, rare: 36, legendary: 26 },
+    });
+
+    const rarityCounts = { common: 0, uncommon: 0, rare: 0, legendary: 0 };
+    const seenIds = new Set<string>();
+    const seenKinds = new Set<string>();
+    for (const pack of MANUAL_PACK_CATALOG) {
+      expect(MANUAL_PACKS_BY_ID[pack.id]).toBe(pack);
+      seenIds.add(pack.id);
+      seenKinds.add(pack.kind);
+      rarityCounts[pack.rarity] += 1;
+      expect(Number.isInteger(pack.price) && pack.price > 0).toBe(true);
+      expect(Number.isInteger(pack.minNight) && pack.minNight >= 1 && pack.minNight <= 20).toBe(true);
+      expect(Number.isInteger(pack.offerCount) && Number.isInteger(pack.pickCount)).toBe(true);
+      expect(pack.pickCount).toBeGreaterThanOrEqual(1);
+      expect(pack.pickCount).toBeLessThanOrEqual(pack.offerCount);
+      expect(Number.isInteger(pack.levelsPerPick) && pack.levelsPerPick >= 1).toBe(true);
+      expect(
+        Number.isInteger(pack.guaranteedAffinityCount) &&
+          pack.guaranteedAffinityCount >= 0 &&
+          pack.guaranteedAffinityCount <= pack.offerCount,
+      ).toBe(true);
+      expect(pack.synergyTag.trim().length).toBeGreaterThan(0);
+      expect(pack.shortEffect.trim().length).toBeGreaterThan(0);
+      expect(pack.flavor.trim().length).toBeGreaterThan(0);
+    }
+
+    expect(seenIds.size).toBe(5);
+    expect(seenKinds.size).toBe(5);
+    expect(rarityCounts).toEqual({
+      common: 1,
+      uncommon: 1,
+      rare: 2,
+      legendary: 1,
+    });
+
+    expect(MANUAL_PACKS_BY_ID.manual_standard).toMatchObject({
+      kind: 'standard',
+      name: '秘籍卷轴',
+      rarity: 'common',
+      price: DECK_SERVICE_PRICING.manualPackPrice,
+      offerCount: 3,
+      pickCount: 1,
+      levelsPerPick: 1,
+      guaranteedAffinityCount: 1,
+      minNight: 1,
+      synergyTag: '均衡研习',
+    });
+    expect(MANUAL_PACKS_BY_ID.manual_sect_codex).toMatchObject({
+      kind: 'sect_codex',
+      name: '本门秘传卷',
+      rarity: 'uncommon',
+      price: 22,
+      offerCount: 3,
+      pickCount: 1,
+      levelsPerPick: 1,
+      guaranteedAffinityCount: 2,
+      minNight: 2,
+      excludeHighCardUnlessBuild: true,
+      synergyTag: '门派专精',
+    });
+    expect(MANUAL_PACKS_BY_ID.manual_high_hand).toMatchObject({
+      kind: 'high_hand',
+      name: '大牌秘典',
+      rarity: 'rare',
+      price: 28,
+      offerCount: 3,
+      pickCount: 1,
+      levelsPerPick: 2,
+      guaranteedAffinityCount: 1,
+      minNight: 5,
+      highHandOnly: true,
+      synergyTag: '大牌直冲 +2级',
+    });
+    expect(MANUAL_PACKS_BY_ID.manual_double_scroll).toMatchObject({
+      kind: 'double_scroll',
+      name: '双卷并修册',
+      rarity: 'rare',
+      price: 30,
+      offerCount: 4,
+      pickCount: 2,
+      levelsPerPick: 1,
+      guaranteedAffinityCount: 2,
+      minNight: 6,
+      excludeHighCardUnlessBuild: true,
+      synergyTag: '双诀并进',
+    });
+    expect(MANUAL_PACKS_BY_ID.manual_grandmaster_tome).toMatchObject({
+      kind: 'grandmaster_tome',
+      name: '宗师孤本',
+      rarity: 'legendary',
+      price: 44,
+      offerCount: 4,
+      pickCount: 2,
+      levelsPerPick: 2,
+      guaranteedAffinityCount: 2,
+      minNight: 9,
+      excludeHighCardUnlessBuild: true,
+      synergyTag: '绝品宗师 +2级',
     });
   });
 });
