@@ -1,9 +1,15 @@
-import { WICKS_BY_ID } from '../../src/data';
+import {
+  DUAL_SECT_SHOP_CONFIG,
+  SHOP_ITEMS_BY_ID,
+  WICKS_BY_ID,
+  type ShopItemDefinition,
+} from '../../src/data';
 import {
   HAND_TYPES_ASCENDING,
   MAX_CAST_CARDS,
   type Card,
   type CardEnginePort,
+  type ElementType,
   type HandType,
   type InputFrame,
   type Rng,
@@ -11,11 +17,17 @@ import {
 } from '../../src/sim/contracts';
 import {
   collectHandEvalOptions,
+  countTwinWicks,
   evaluateHand,
+  type ActiveWaxSeal,
   type HandEvalOptions,
+  type WickDefinition,
 } from '../../src/sim/cards';
 import type { CombatSim, CombatSnapshot } from '../../src/sim/combat';
 import {
+  buyApplyWaxSeal,
+  buyDyeCardElement,
+  buyIncinerateCard,
   buyShelfItem,
   canLeaveShop,
   openNightShop,
@@ -1027,12 +1039,15 @@ export interface ShopPassResult {
   readonly player: ShopPlayerSnapshot;
   readonly inkSpent: number;
   readonly wicksAcquired: number;
+  readonly wicksPurchasedIds: readonly string[];
   readonly weaponsBought: number;
   readonly weaponMerges: number;
   readonly weaponsPurchasedIds: readonly WeaponId[];
   readonly itemsBought: number;
+  readonly itemsPurchasedIds: readonly string[];
   readonly manualsBought: number;
   readonly cardsAdded: number;
+  readonly deckServicesUsed: number;
   readonly rerolls: number;
 }
 
@@ -1091,10 +1106,138 @@ function scoreManualChoiceForBot(
   return base + levelSynergy;
 }
 
+function scoreStatItemForBot(
+  itemId: string,
+  rarity: string,
+  player: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+  itemCatalogMap?: ReadonlyMap<string, ShopItemDefinition>,
+): number {
+  let score = 50 + (RARITY_SCORE[rarity] ?? 0);
+  const def = itemCatalogMap?.get(itemId) ?? SHOP_ITEMS_BY_ID[itemId];
+  if (!def) return score;
+
+  const mod = def.statModifiers;
+  const isCardFocused = policyName === 'patient' || policyName === 'kite';
+  const isAggressive = policyName === 'aggressive' || policyName === 'impatient';
+  const lowHp = player.stats.maxHp < 130;
+
+  if (mod.handLimit) {
+    score += mod.handLimit * (isCardFocused ? 14 : 7);
+  }
+  if (mod.drawSpeed) {
+    score += mod.drawSpeed * (isCardFocused ? 34 : 20);
+  }
+  if (mod.damagePct) {
+    score += mod.damagePct * (isAggressive ? 42 : 30);
+  }
+  if (mod.attackSpeed) {
+    score += mod.attackSpeed * (isAggressive ? 34 : 24);
+  }
+  if (mod.critChance) {
+    score += mod.critChance * (isAggressive ? 40 : 28);
+  }
+  if (mod.maxHp) {
+    const hpWeight = lowHp || policyName === 'cautious' ? 0.36 : 0.2;
+    score += mod.maxHp * hpWeight;
+    if (mod.maxHp < 0 && player.stats.maxHp <= 85) {
+      score += mod.maxHp * 0.45;
+    }
+  }
+  if (mod.maxHpPct) {
+    const hpPctWeight = lowHp || policyName === 'cautious' ? 40 : 24;
+    score += mod.maxHpPct * hpPctWeight;
+    if (mod.maxHpPct < 0 && player.stats.maxHp <= 85) {
+      score += mod.maxHpPct * 40;
+    }
+  }
+  if (mod.armor) {
+    score += mod.armor * (lowHp || policyName === 'cautious' ? 2.4 : 1.4);
+  }
+  if (mod.hpRegen) {
+    score += mod.hpRegen * (lowHp || policyName === 'cautious' ? 1.8 : 1.0);
+  }
+  if (mod.dodge) {
+    score += mod.dodge * (policyName === 'kite' || policyName === 'cautious' ? 35 : 22);
+  }
+  if (mod.moveSpeed) {
+    score += mod.moveSpeed * (policyName === 'kite' ? 0.16 : 0.09);
+  }
+  if (mod.moveSpeedPct) {
+    score += mod.moveSpeedPct * (policyName === 'kite' ? 36 : 20);
+  }
+  if (mod.range) {
+    score += mod.range * 16;
+  }
+  if (mod.luck) {
+    score += mod.luck * 0.35;
+  }
+  if (mod.pickupRange) {
+    score += mod.pickupRange * 0.08;
+  }
+  if (mod.pickupRangePct) {
+    score += mod.pickupRangePct * 10;
+  }
+
+  return Math.max(12, score);
+}
+
+function buildBotWickLookup(config?: ShopConfig): Readonly<Record<string, WickDefinition>> {
+  if (!config?.wickCatalog || config.wickCatalog.length === 0) {
+    return WICKS_BY_ID;
+  }
+  const merged: Record<string, WickDefinition> = { ...WICKS_BY_ID };
+  for (let i = 0; i < config.wickCatalog.length; i++) {
+    const def = config.wickCatalog[i];
+    merged[def.id] = def;
+  }
+  return merged;
+}
+
+function resolveWickSecondarySect(
+  wick: ShopPlayerSnapshot['wicks'][number],
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): ShopPlayerSnapshot['wicks'][number]['secondarySect'] {
+  const sec = wick.secondarySect ?? wickLookup[wick.id]?.secondarySect;
+  if (!sec || sec === wick.sect || sec === 'misc') {
+    return undefined;
+  }
+  return sec;
+}
+
+function getDominantNonMiscElement(
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): ElementType | null {
+  const counts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  for (let i = 0; i < player.wicks.length; i++) {
+    const w = player.wicks[i];
+    if (w.sect !== 'misc') counts[w.sect] += 1;
+    const sec = resolveWickSecondarySect(w, wickLookup);
+    if (sec && sec !== 'misc') counts[sec] += 1;
+  }
+  let best: ElementType | null = null;
+  let bestCount = 0;
+  for (const el of ['ember', 'frost', 'thunder', 'shadow'] as const) {
+    if (counts[el] > bestCount) {
+      bestCount = counts[el];
+      best = el;
+    }
+  }
+  return bestCount >= 2 ? best : null;
+}
+
 function scoreShelfItemForBot(
   item: ShopShelfItem,
   player: ShopPlayerSnapshot,
   policyName: BotPolicyName,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  itemCatalogMap?: ReadonlyMap<string, ShopItemDefinition>,
 ): number {
   if (item.sold || item.price > player.inkDrops) {
     return -1;
@@ -1104,13 +1247,34 @@ function scoreShelfItemForBot(
     case 'wick': {
       if (player.wicks.length >= player.maxWickSlots) return -1;
       if (player.wicks.some((w) => w.id === item.wickId)) return -1;
+      if (
+        item.isTwin &&
+        countTwinWicks(player.wicks, wickLookup) >=
+          DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks
+      ) {
+        return -1;
+      }
       let score = 72 + (RARITY_SCORE[item.rarity] ?? 0);
-      // Synergy bonus if matching an already-equipped sect
+      // Synergy bonus if matching an already-equipped sect (primary or twin secondary)
       if (
         item.sect !== 'misc' &&
-        player.wicks.some((w) => w.sect === item.sect || w.secondarySect === item.sect)
+        player.wicks.some(
+          (w) => w.sect === item.sect || resolveWickSecondarySect(w, wickLookup) === item.sect,
+        )
       ) {
         score += 18;
+      }
+      if (
+        item.secondarySect &&
+        item.secondarySect !== 'misc' &&
+        item.secondarySect !== item.sect &&
+        player.wicks.some(
+          (w) =>
+            w.sect === item.secondarySect ||
+            resolveWickSecondarySect(w, wickLookup) === item.secondarySect,
+        )
+      ) {
+        score += 14;
       }
       return score;
     }
@@ -1145,7 +1309,7 @@ function scoreShelfItemForBot(
       return policyName === 'cautious' ? base + 8 : base;
     }
     case 'item': {
-      return 50 + (RARITY_SCORE[item.rarity] ?? 0);
+      return scoreStatItemForBot(item.itemId, item.rarity, player, policyName, itemCatalogMap);
     }
     case 'card_pack': {
       if (player.deck.length >= 46) return -1;
@@ -1156,27 +1320,37 @@ function scoreShelfItemForBot(
 
 /**
  * Deterministic greedy shopping pass between cleared nights using the real `ShopEngine`.
- * Prioritizes wicks, weapon merges, frequent-hand manuals, stat items, and sealed pack cards,
- * while optionally preserving interest reserve (25 ink) on lower-priority purchases.
+ * Draws from the full Night Market pool by default (`wickPoolMode: 'full'`), respects twin-wick caps,
+ * scores stat items by build synergy, and exercises late-night deck services with surplus ink.
  */
 export function runGreedyNightShop(
   night: number,
   initialPlayer: ShopPlayerSnapshot,
   policyName: BotPolicyName,
   rng: Rng,
-  config: ShopConfig = { wickPoolMode: 'm1_core' },
+  config: ShopConfig = { wickPoolMode: 'full' },
 ): ShopPassResult {
-  let state = openNightShop(night, initialPlayer, [], rng, config);
+  const effectiveConfig: ShopConfig =
+    config.wickPoolMode === undefined ? { ...config, wickPoolMode: 'full' } : config;
+  const wickLookup = buildBotWickLookup(effectiveConfig);
+  const itemCatalogMap = effectiveConfig.itemCatalog
+    ? new Map(effectiveConfig.itemCatalog.map((d) => [d.id, d] as const))
+    : undefined;
+
+  let state = openNightShop(night, initialPlayer, [], rng, effectiveConfig);
   let player = initialPlayer;
 
   let inkSpent = 0;
   let wicksAcquired = 0;
+  const wicksPurchasedIds: string[] = [];
   let weaponsBought = 0;
   let weaponMerges = 0;
   const weaponsPurchasedIds: WeaponId[] = [];
   let itemsBought = 0;
+  const itemsPurchasedIds: string[] = [];
   let manualsBought = 0;
   let cardsAdded = 0;
+  let deckServicesUsed = 0;
   let rerolls = 0;
 
   // Keep 25 ink reserve for +1 interest on low-priority items (unless buying high-impact wicks/merges)
@@ -1184,6 +1358,7 @@ export function runGreedyNightShop(
   const maxRerolls = policyName === 'aggressive' ? 2 : 1;
 
   for (let pass = 0; pass <= maxRerolls; pass++) {
+    const failedSlots = new Set<number>();
     let boughtInPass = true;
     while (boughtInPass) {
       boughtInPass = false;
@@ -1191,8 +1366,9 @@ export function runGreedyNightShop(
       let bestScore = -1;
 
       for (let i = 0; i < state.slots.length; i++) {
+        if (failedSlots.has(i)) continue;
         const slot = state.slots[i];
-        const score = scoreShelfItemForBot(slot, player, policyName);
+        const score = scoreShelfItemForBot(slot, player, policyName, wickLookup, itemCatalogMap);
         if (score <= bestScore) continue;
 
         // Enforce interest reserve only for lower-priority buys (items/packs/off-hand manuals)
@@ -1207,9 +1383,11 @@ export function runGreedyNightShop(
       if (bestSlot === -1) break;
 
       const priceBefore = state.slots[bestSlot].price;
-      const buyRes = buyShelfItem(state, player, bestSlot, rng, config);
+      const buyRes = buyShelfItem(state, player, bestSlot, rng, effectiveConfig);
       if (!buyRes.ok) {
-        break;
+        failedSlots.add(bestSlot);
+        boughtInPass = true;
+        continue;
       }
 
       state = buyRes.state;
@@ -1220,6 +1398,7 @@ export function runGreedyNightShop(
       switch (buyRes.purchased.category) {
         case 'wick':
           wicksAcquired += 1;
+          wicksPurchasedIds.push(buyRes.purchased.wickId);
           break;
         case 'weapon':
           weaponsBought += 1;
@@ -1230,6 +1409,7 @@ export function runGreedyNightShop(
           break;
         case 'item':
           itemsBought += 1;
+          itemsPurchasedIds.push(buyRes.purchased.itemId);
           break;
         case 'manual': {
           manualsBought += 1;
@@ -1300,7 +1480,7 @@ export function runGreedyNightShop(
       player.weapons.length < player.maxWeaponSlots;
     const minInkToReroll = interestReserve + 22;
     if (pass < maxRerolls && wantsMore && player.inkDrops >= minInkToReroll) {
-      const rr = rerollShop(state, player, rng, config);
+      const rr = rerollShop(state, player, rng, effectiveConfig);
       if (rr.ok) {
         state = rr.state;
         player = rr.player;
@@ -1310,6 +1490,93 @@ export function runGreedyNightShop(
       }
     }
     break;
+  }
+
+  // Late-night deterministic deck services (wax seal / incinerate / dye) when surplus ink remains
+  if (
+    night >= 3 &&
+    policyName !== 'impatient' &&
+    canLeaveShop(state) &&
+    player.inkDrops >= interestReserve + 24
+  ) {
+    const dominantEl = getDominantNonMiscElement(player, wickLookup);
+
+    // 1) Apply wax seal to highest-rank unsealed card (prefer matching dominant element)
+    let sealTarget: Card | null = null;
+    let sealTargetScore = -1;
+    for (let i = 0; i < player.deck.length; i++) {
+      const card = player.deck[i];
+      if (card.seal !== 'none') continue;
+      const s = card.rank * 2 + (dominantEl && card.element === dominantEl ? 12 : 0);
+      if (s > sealTargetScore) {
+        sealTargetScore = s;
+        sealTarget = card;
+      }
+    }
+    if (sealTarget) {
+      const preferredSeal: ActiveWaxSeal =
+        dominantEl === 'frost' ? 'glaze' : dominantEl ? 'cinnabar' : 'gold_wax';
+      const sealRes = buyApplyWaxSeal(state, player, sealTarget.id, preferredSeal, effectiveConfig);
+      if (sealRes.ok) {
+        state = sealRes.state;
+        player = sealRes.player;
+        inkSpent += sealRes.cost;
+        deckServicesUsed += 1;
+      }
+    }
+
+    // 2) Thin weakest off-element unsealed card for patient/cautious builds when deck > 22
+    const minThinFloor = Math.max(effectiveConfig.minDeckSize ?? 15, 22);
+    if (
+      (policyName === 'patient' || policyName === 'cautious') &&
+      player.deck.length > minThinFloor &&
+      player.inkDrops >= interestReserve + 24
+    ) {
+      let thinTarget: Card | null = null;
+      let thinScore = Infinity;
+      for (let i = 0; i < player.deck.length; i++) {
+        const card = player.deck[i];
+        if (card.seal !== 'none') continue;
+        const s = card.rank + (dominantEl && card.element === dominantEl ? 20 : 0);
+        if (s < thinScore) {
+          thinScore = s;
+          thinTarget = card;
+        }
+      }
+      if (thinTarget) {
+        const incRes = buyIncinerateCard(state, player, thinTarget.id, effectiveConfig);
+        if (incRes.ok) {
+          state = incRes.state;
+          player = incRes.player;
+          inkSpent += incRes.cost;
+          deckServicesUsed += 1;
+        }
+      }
+    }
+
+    // 3) Dye highest-rank off-element card into dominant sect element when surplus remains
+    if (dominantEl && player.inkDrops >= interestReserve + 24) {
+      let dyeTarget: Card | null = null;
+      let dyeScore = -1;
+      for (let i = 0; i < player.deck.length; i++) {
+        const card = player.deck[i];
+        if (card.element === dominantEl) continue;
+        const s = card.rank * 2 + (card.seal !== 'none' ? 10 : 0);
+        if (s > dyeScore) {
+          dyeScore = s;
+          dyeTarget = card;
+        }
+      }
+      if (dyeTarget) {
+        const dyeRes = buyDyeCardElement(state, player, dyeTarget.id, dominantEl, effectiveConfig);
+        if (dyeRes.ok) {
+          state = dyeRes.state;
+          player = dyeRes.player;
+          inkSpent += dyeRes.cost;
+          deckServicesUsed += 1;
+        }
+      }
+    }
   }
 
   // Guarantee shop is in a valid leavable state (clear any pending card/manual packs)
@@ -1336,12 +1603,15 @@ export function runGreedyNightShop(
     player,
     inkSpent,
     wicksAcquired,
+    wicksPurchasedIds,
     weaponsBought,
     weaponMerges,
     weaponsPurchasedIds,
     itemsBought,
+    itemsPurchasedIds,
     manualsBought,
     cardsAdded,
+    deckServicesUsed,
     rerolls,
   };
 }
