@@ -228,9 +228,9 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '含霜冻伤×1.5，同素+6倍',
+    shortEffect: '含霜冻伤×1.5，同素+12倍',
     description:
-      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +6 倍率。',
+      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +12 倍率。',
     flavor: '“釉面细纹初响时，冰下之躯已先碎三分。”',
     scoringRules: [
       {
@@ -241,7 +241,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addMult: 6,
+        addMult: 12,
       },
     ],
   },
@@ -270,14 +270,14 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 16,
-    shortEffect: '手牌每留 1 张霜牌 +3 倍率',
-    description: '施放后，留在手牌中的每 1 张霜牌都为本次施放提供 +3 倍率。',
+    shortEffect: '手牌每留 1 张霜牌 +4 倍率',
+    description: '施放后，留在手牌中的每 1 张霜牌都为本次施放提供 +4 倍率。',
     flavor: '“袖中留寒不轻出，借静气养出满盘锋芒。”',
     scoringRules: [
       {
         phase: 'on_held_card',
         condition: { cardElements: ['frost'] },
-        addMult: 3,
+        addMult: 4,
       },
     ],
   },
@@ -313,9 +313,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 24,
-    shortEffect: '4张成同素，+40筹×1.35',
+    shortEffect: '4张成同素，+50筹×1.42',
     description:
-      '仅需 4 张同元素符牌即可构成「同元素」（与「步雷诀」联用时可 4 张成「同元素顺子」），且触发同元素/同元素顺子时额外 +40 筹码、总倍率 ×1.35。',
+      '仅需 4 张同元素符牌即可构成「同元素」（与「步雷诀」联用时可 4 张成「同元素顺子」），且触发同元素/同元素顺子时额外 +50 筹码、总倍率 ×1.42。',
     flavor: '“桥虽断去一节，满江飞雪却自成一色。”',
     ruleModifiers: {
       flushMinCards: 4,
@@ -324,8 +324,8 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addChips: 40,
-        mulMult: 1.35,
+        addChips: 50,
+        mulMult: 1.42,
       },
     ],
   },

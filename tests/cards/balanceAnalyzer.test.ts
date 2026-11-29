@@ -870,4 +870,169 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
   });
+
+  it('第四轮零传说三套牌组对照防回归：霜釉同素（4霜1杂）/ 并蒂融合两对 / 孤烛伴随换牌第 10 夜理论极差 <= 2.00×（由 2.59× 收敛）且霜门单槽健康', () => {
+    const manualsN10: ManualLevelMap = {
+      high_card: 6,
+      pair: 2,
+      two_pair: 6,
+      three_of_a_kind: 4,
+      flush: 6,
+      straight: 4,
+      full_house: 6,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 2,
+    };
+
+    const deckFrostReal: Card[] = [
+      ...Array.from({ length: 22 }, (_, i) => ({
+        id: `r4fr_${i}`,
+        element: 'frost' as const,
+        rank: (i % 10) + 1,
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 14 }, (_, i) => ({
+        id: `r4fx_${i}`,
+        element: (['ember', 'thunder', 'shadow'] as const)[i % 3]!,
+        rank: (i % 8) + 2,
+        seal: 'none' as const,
+      })),
+    ];
+    const deckFusionReal: Card[] = Array.from({ length: 36 }, (_, i) => ({
+      id: `r4fu_${i}`,
+      element: i % 2 === 0 ? ('ember' as const) : ('frost' as const),
+      rank: 4 + (Math.floor(i / 2) % 6),
+      seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+    }));
+    const deckEmberReal: Card[] = [
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `r4em_${i}`,
+        element: 'ember' as const,
+        rank: (i % 10) + 1,
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 14 }, (_, i) => ({
+        id: `r4ex_${i}`,
+        element: (['frost', 'thunder', 'shadow'] as const)[i % 3]!,
+        rank: (i % 6) + 1,
+        seal: i < 3 ? ('ink_seal' as const) : ('none' as const),
+      })),
+    ];
+
+    const specs: readonly {
+      readonly id: string;
+      readonly walker: WalkerId;
+      readonly deck: readonly Card[];
+      readonly wicks: readonly WickState[];
+      readonly burnedThisNight: number;
+    }[] = [
+      {
+        id: 'frost_noleg',
+        walker: 'frost_wanderer',
+        deck: deckFrostReal,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        ],
+        burnedThisNight: 0,
+      },
+      {
+        id: 'fusion_noleg',
+        walker: 'lantern_bearer',
+        deck: deckFusionReal,
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+        burnedThisNight: 0,
+      },
+      {
+        id: 'ember_noleg',
+        walker: 'book_burner',
+        deck: deckEmberReal,
+        wicks: [
+          { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+          { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        ],
+        burnedThisNight: 2,
+      },
+    ];
+
+    const TRIALS = 60;
+    const avgScores: number[] = [];
+    for (const spec of specs) {
+      const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
+      let sumEff = 0;
+      for (let t = 0; t < TRIALS; t++) {
+        const rng = new SeededRng(`r4-3deck-guard-${spec.id}-${t}`);
+        const hand = rng.shuffle(spec.deck.slice()).slice(0, 8);
+        let bestEff = -1;
+        const chosen: Card[] = [];
+        const dfs = (start: number) => {
+          if (chosen.length >= 1) {
+            const ev = evaluateHand(chosen, evalOpts);
+            const chosenIds = new Set(chosen.map((c) => c.id));
+            const held = hand.filter((c) => !chosenIds.has(c.id));
+            const res = scoreHand(ev, {
+              handLevels: manualsN10,
+              handStatsTable: HAND_BASE_STATS,
+              wicks: spec.wicks,
+              wickCatalog: WICKS_BY_ID,
+              sectCatalog: SECTS,
+              heldCards: held,
+              handSizeBeforeCast: hand.length,
+              totalDeckSize: spec.deck.length,
+              deckCards: spec.deck,
+              walkerId: spec.walker,
+              inkDrops: 120,
+              burnedThisNight: spec.burnedThisNight,
+              dashesRecently: 1,
+              thunderChainsContext: 6,
+              frozenTargetCount: 3,
+              missingHpPct: 20,
+              nightNumber: 10,
+              isBossNight: false,
+              rng: new SeededRng(`r4-3deck-sc-${t}-${chosen.length}`),
+            });
+            const eff = res.finalScore * (1 + res.extraCasts);
+            if (eff > bestEff) {
+              bestEff = eff;
+            }
+          }
+          if (chosen.length === 5) return;
+          for (let i = start; i < hand.length; i++) {
+            chosen.push(hand[i]!);
+            dfs(i + 1);
+            chosen.pop();
+          }
+        };
+        dfs(0);
+        sumEff += bestEff;
+      }
+      avgScores.push(sumEff / TRIALS);
+    }
+
+    const maxAvg = Math.max(...avgScores);
+    const minAvg = Math.min(...avgScores);
+    // 校准前第 10 夜零传说霜釉仅 50.5k（极差 2.59×），校准后收敛至 <= 2.00×（120手实测 1.88×，霜釉与孤烛精准打平）
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(2.0);
+
+    const scan = runWickPowerScan('r4-3deck-wick-scan-guard');
+    const byId = Object.fromEntries(scan.allWickEntries.map((e) => [e.id, e]));
+    expect(byId.wick_snow_bridge!.liftRatio).toBeLessThanOrEqual(3.5);
+    expect(byId.wick_ice_crack!.liftRatio).toBeLessThanOrEqual(3.5);
+    expect(byId.wick_frozen_sleeve!.liftRatio).toBeGreaterThanOrEqual(1.3);
+    expect(scan.overpoweredWickIds).toHaveLength(0);
+    expect(scan.underpoweredWickIds).toHaveLength(0);
+  });
 });
