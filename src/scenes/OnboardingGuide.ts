@@ -43,6 +43,8 @@ export interface OnboardingUpdateContext {
   readonly lastCastHandType: HandType | null;
   readonly hasWicks: boolean;
   readonly modalOpen: boolean;
+  /** Non-pausing overlay (e.g. Tab build drawer) that hides the slip while allowing timers & hand unlock to advance. */
+  readonly slipSuppressed?: boolean;
   readonly replaying: boolean;
 }
 
@@ -497,7 +499,7 @@ export class OnboardingGuideController {
 
     this.lastView = Object.freeze({
       active: true,
-      visible: true,
+      visible: ctx.slipSuppressed !== true,
       stage: this.currentStage,
       tag: copy.tag,
       text: copy.text,
@@ -706,7 +708,7 @@ const ONBOARDING_SLIP_CSS = `
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(640px, calc(100vw - 44px));
+  max-width: min(640px, calc(100% - 44px));
   padding: 7px 10px 7px 14px;
   border-radius: 6px;
   background-color: #F3ECDD;
@@ -756,14 +758,14 @@ const ONBOARDING_SLIP_CSS = `
   transform: translateX(-50%);
 }
 .iw-onboarding-slip.is-combat.is-offset-wicks {
-  top: 130px;
+  top: var(--iw-onboarding-top, 130px);
 }
 .iw-onboarding-slip.is-combat.is-visible {
   opacity: 1;
   visibility: visible;
 }
 
-/* 夜市中：紧凑两行宣纸贴条，严格约束在右栏构筑总览底部只读属性区（1280×720 宽约 393px <= 右栏 400px，
+/* 夜市中：紧凑两行宣纸贴条，严格约束在右栏构筑总览底部只读属性区（1280×720 宽约 384px <= 右栏 400px，
    z-index: 44 高于夜市底板 40、低于弹窗 50；零遮挡左栏货架/刷新、中栏可点击牌组及右上角「继续出战」） */
 .iw-onboarding-slip.is-shop {
   top: auto;
@@ -771,8 +773,8 @@ const ONBOARDING_SLIP_CSS = `
   right: 24px;
   bottom: 18px;
   z-index: 44;
-  width: min(520px, calc(100vw - 44px), max(340px, calc((100vw - 60px) * 0.322)));
-  max-width: min(520px, calc(100vw - 44px));
+  width: min(520px, calc(100% - 44px), max(240px, calc((100% - 60px) * 0.315)));
+  max-width: min(520px, calc(100% - 44px));
   flex-wrap: wrap;
   row-gap: 4px;
   column-gap: 8px;

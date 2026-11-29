@@ -120,17 +120,22 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxPackSize = 3;
     maxActiveEnemies = 88;
   } else if (night === 3) {
+    // Segmented Night 2->3 newcomer transition (46s):
+    // 0%–18% (0–8.28s): ink_spirit + paper_kite + talisman_doll opener
+    // 18%–24% (8.28–11.04s): crow_flock joins while lantern_ghost stays gated past 10.5s n3_wicks window
+    // 24%–100% (11.04–46s): lantern_ghost joins with 124 active enemy cap bridging Night 2 (88) -> Night 4 (184)
     pool.push(
-      { kind: 'ink_spirit', weight: 18 },
-      { kind: 'paper_kite', weight: 24 },
-      { kind: 'lantern_ghost', weight: 22, minProgress: 0.05 },
-      { kind: 'talisman_doll', weight: 17 },
-      { kind: 'crow_flock', weight: 19, minProgress: 0.08 },
+      { kind: 'ink_spirit', weight: 22 },
+      { kind: 'paper_kite', weight: 22 },
+      { kind: 'talisman_doll', weight: 18 },
+      { kind: 'crow_flock', weight: 18, minProgress: 0.18 },
+      { kind: 'lantern_ghost', weight: 20, minProgress: 0.24 },
     );
-    spawnIntervalStart = 0.67;
+    spawnIntervalStart = 0.72;
     spawnIntervalEnd = 0.26;
     minPackSize = 2;
     maxPackSize = 4;
+    maxActiveEnemies = 124;
   } else if (night === 4) {
     pool.push(
       { kind: 'ink_spirit', weight: 13 },

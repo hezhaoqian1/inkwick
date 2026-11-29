@@ -1,6 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class {},
+    BlendModes: {
+      ADD: 1,
+    },
+  },
+}));
+
+import {
+  computeUiRootViewportTransform,
+  createWickLayoutFingerprint,
+  planOverlayRectMeasurements,
+  resolveDeferredOverlayCastIndices,
+  resolveReplayCancelShopState,
+  shouldResetOnboardingOnReplayCancel,
+  syncWickLayoutFingerprint,
+} from '../src/scenes/ArenaScene';
 import {
   ONBOARDING_HAND_HIDDEN_CLASS,
   ONBOARDING_HAND_MANAGED_CLASS,
@@ -1045,6 +1064,93 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(vStandardN1.stage).toBe('n1_move');
     expect(vStandardN1.hideHandDock).toBe(true);
   });
+
+  it('keeps advancing Night 1 timers and unlocks hand dock on schedule at 14s when slipSuppressed hides the slip (Tab build drawer)', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+    const dt = 1 / 60;
+    let elapsed = 0;
+    let revealFrames = 0;
+    let revealElapsed = -1;
+
+    // Simulate Tab build drawer staying open for the first 14.5s of Night 1 (non-pausing overlay)
+    for (let tick = 0; tick < Math.round(60 * 14.5); tick++) {
+      const view = ctrl.update(
+        makeCtx({
+          phase: 'combat',
+          night: 1,
+          nightElapsedSec: elapsed,
+          dt,
+          modalOpen: false,
+          slipSuppressed: true,
+        }),
+      );
+      expect(view.visible).toBe(false);
+      if (elapsed < 13.95) {
+        expect(view.hideHandDock).toBe(true);
+      }
+      if (view.handJustRevealed) {
+        revealFrames += 1;
+        revealElapsed = elapsed;
+        expect(view.hideHandDock).toBe(false);
+      }
+      elapsed += dt;
+    }
+
+    expect(revealFrames).toBe(1);
+    expect(revealElapsed).toBeGreaterThanOrEqual(13.95);
+    expect(revealElapsed).toBeLessThanOrEqual(14.1);
+    expect(ctrl.getViewState().hideHandDock).toBe(false);
+
+    // dismissCurrent() while slip is suppressed must be safely ignored
+    ctrl.dismissCurrent();
+
+    // Closing the Tab drawer immediately reveals the in-progress n1_hand_reveal slip
+    const resumed = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 1,
+        nightElapsedSec: elapsed,
+        dt: 0,
+        modalOpen: false,
+        slipSuppressed: false,
+      }),
+    );
+    expect(resumed.visible).toBe(true);
+    expect(resumed.stage).toBe('n1_hand_reveal');
+    expect(resumed.hideHandDock).toBe(false);
+    expect(resumed.handJustRevealed).toBe(false);
+
+    // Active movement + dash with slipSuppressed still advances n1_move -> n1_dash -> hand reveal at 8.5s
+    const ctrlActive = new OnboardingGuideController({ enabled: true });
+    ctrlActive.update(
+      makeCtx({ night: 1, nightElapsedSec: 0, dt: 0, slipSuppressed: true }),
+    );
+    const vDashSuppressed = ctrlActive.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 2.5,
+        dt: 2.5,
+        playerMovedDist: 100,
+        slipSuppressed: true,
+      }),
+    );
+    expect(vDashSuppressed.visible).toBe(false);
+    expect(vDashSuppressed.hideHandDock).toBe(true);
+
+    const vRevealSuppressed = ctrlActive.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 8.5,
+        dt: 6.0,
+        playerMovedDist: 200,
+        dashedCount: 1,
+        slipSuppressed: true,
+      }),
+    );
+    expect(vRevealSuppressed.visible).toBe(false);
+    expect(vRevealSuppressed.hideHandDock).toBe(false);
+    expect(vRevealSuppressed.handJustRevealed).toBe(true);
+  });
 });
 
 // =========================================================================
@@ -1082,11 +1188,12 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(css).toContain('.iw-onboarding-slip.is-visible .iw-onboarding-dismiss');
     expect(css).toContain('pointer-events: auto');
     expect(css).toContain('top: 102px');
-    expect(css).toContain('top: 130px');
+    expect(css).toContain('top: var(--iw-onboarding-top, 130px);');
+    expect(css).not.toContain('100vw');
     expect(css).toContain('z-index: 44');
     // Shop slip uses compact two-row right-column width constraint so it never covers center deck cards at 1280x720
     expect(css).toContain('flex-wrap: wrap');
-    expect(css).toContain('0.322');
+    expect(css).toContain('max(240px, calc((100% - 60px) * 0.315))');
     // Slip must not transition transform (prevents horizontal -50% -> 0 swoosh between combat and shop)
     expect(css).not.toMatch(/\.iw-onboarding-slip\s*\{[^}]*transform\s+\d+ms/);
     expect(css).toContain(`.${ONBOARDING_HAND_HIDDEN_CLASS}`);
@@ -1284,5 +1391,364 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(uiRoot.children).toHaveLength(1);
     ui.destroy();
     expect(uiRoot.children).toHaveLength(0);
+  });
+});
+
+// =========================================================================
+// 4. #ui-root 1280x720 Scale.FIT Viewport Transform Mapping
+// =========================================================================
+
+describe('computeUiRootViewportTransform (#ui-root Scale.FIT scaling)', () => {
+  it('maps 960x540, 1280x720, letterboxed ultrawide, offset parents, and rejects zero-sized rects', () => {
+    // 960x540 half-HD viewport -> exact 0.75 uniform scale
+    expect(
+      computeUiRootViewportTransform(
+        { left: 0, top: 0, width: 960, height: 540 },
+        { left: 0, top: 0, width: 960, height: 540 },
+      ),
+    ).toEqual({
+      left: 0,
+      top: 0,
+      scaleX: 0.75,
+      scaleY: 0.75,
+    });
+
+    // 1280x720 native viewport -> exact 1:1 scale (keeps fixed containing block uniform)
+    expect(
+      computeUiRootViewportTransform(
+        { left: 0, top: 0, width: 1280, height: 720 },
+        { left: 0, top: 0, width: 1280, height: 720 },
+      ),
+    ).toEqual({
+      left: 0,
+      top: 0,
+      scaleX: 1,
+      scaleY: 1,
+    });
+
+    // Ultrawide 2560x1080 letterboxed -> centered 1920x1080 canvas at left=320, scale=1.5
+    expect(
+      computeUiRootViewportTransform(
+        { left: 320, top: 0, width: 1920, height: 1080 },
+        { left: 0, top: 0, width: 2560, height: 1080 },
+      ),
+    ).toEqual({
+      left: 320,
+      top: 0,
+      scaleX: 1.5,
+      scaleY: 1.5,
+    });
+
+    // Offset parent subtracts parentLeft / parentTop cleanly
+    expect(
+      computeUiRootViewportTransform(
+        { left: 120, top: 56, width: 960, height: 540 },
+        { left: 20, top: 16, width: 1160, height: 620 },
+      ),
+    ).toEqual({
+      left: 100,
+      top: 40,
+      scaleX: 0.75,
+      scaleY: 0.75,
+    });
+
+    // Invalid / hidden / zero-sized canvas rects return null cleanly
+    expect(computeUiRootViewportTransform(null, null)).toBeNull();
+    expect(
+      computeUiRootViewportTransform({ left: 0, top: 0, width: 0, height: 540 }),
+    ).toBeNull();
+    expect(
+      computeUiRootViewportTransform({ left: 0, top: 0, width: 960, height: 0 }),
+    ).toBeNull();
+  });
+});
+
+// =========================================================================
+// 5. Commit 1 Audit Regression Helpers (Shop Rollback, Read-Before-Write,
+//    Slide-In Guard, Same-Night Replay Onboarding Reset, Deferred Cast Burn)
+// =========================================================================
+
+describe('ArenaScene audit regression helpers', () => {
+  it('rolls back shopRng, lockedShopSlots, and checkpoints accurately by night on F9 replay cancel', () => {
+    const slotN2 = {
+      slotIndex: 0,
+      category: 'weapon' as const,
+      id: 'w-brush-1',
+      name: '笔锋',
+      basePrice: 20,
+      price: 20,
+      locked: true,
+      sold: false,
+      shortEffect: '近战横斩',
+      weaponId: 'brush_edge' as const,
+      tier: 1 as const,
+    };
+    const slotN3 = {
+      slotIndex: 1,
+      category: 'weapon' as const,
+      id: 'w-dart-1',
+      name: '符镖',
+      basePrice: 24,
+      price: 24,
+      locked: true,
+      sold: false,
+      shortEffect: '远程扇形',
+      weaponId: 'talisman_dart' as const,
+      tier: 1 as const,
+    };
+
+    const checkpoints = [
+      { night: 1, rngState: 111, lockedSlots: [] },
+      { night: 2, rngState: 222, lockedSlots: [slotN2] },
+      { night: 3, rngState: 333, lockedSlots: [slotN3] },
+    ];
+
+    // Cancelling Night 3 F9 replay while playback is back in Night 1 must restore Night 1's initial RNG & empty locks
+    const backToN1 = resolveReplayCancelShopState({
+      liveNight: 1,
+      preReplayNight: 3,
+      preReplayRngState: 333,
+      preReplayLockedSlots: [slotN3],
+      checkpoints,
+      fallbackInitialRngState: 111,
+    });
+    expect(backToN1.rngState).toBe(111);
+    expect(backToN1.lockedSlots).toEqual([]);
+    expect(backToN1.checkpoints.map((cp) => cp.night)).toEqual([1]);
+
+    // Cancelling Night 3 F9 replay while playback is in Night 2 restores Night 2 checkpoint & truncates Night 3
+    const backToN2 = resolveReplayCancelShopState({
+      liveNight: 2,
+      preReplayNight: 3,
+      preReplayRngState: 333,
+      preReplayLockedSlots: [slotN3],
+      checkpoints,
+      fallbackInitialRngState: 111,
+    });
+    expect(backToN2.rngState).toBe(222);
+    expect(backToN2.lockedSlots).toEqual([slotN2]);
+    expect(backToN2.lockedSlots[0]).not.toBe(slotN2);
+    expect(backToN2.checkpoints.map((cp) => cp.night)).toEqual([1, 2]);
+
+    // Cancelling in the same Night 3 restores exact pre-replay state and preserves all checkpoints
+    const stayN3 = resolveReplayCancelShopState({
+      liveNight: 3,
+      preReplayNight: 3,
+      preReplayRngState: 399,
+      preReplayLockedSlots: [slotN3],
+      checkpoints,
+      fallbackInitialRngState: 111,
+    });
+    expect(stayN3.rngState).toBe(399);
+    expect(stayN3.lockedSlots).toEqual([slotN3]);
+    expect(stayN3.checkpoints.map((cp) => cp.night)).toEqual([1, 2, 3]);
+  });
+
+  it('enforces read-before-write scheduling, 420ms hand slide-in guard, and stack-agnostic wick layout fingerprinting', () => {
+    // 1. When viewportRectsDirty is true, NEVER measure dock or wick on the same frame as #ui-root rescale
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: true,
+        hasActiveBoss: true,
+        hasWicks: true,
+        viewportRectsDirty: true,
+        dockRectDirty: true,
+        wickRectDirty: true,
+        hasCachedCanvasRect: false,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: true,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: false,
+      measureWick: false,
+    });
+
+    // 2. During Night 1 420ms hand slide-in (dockRevealSettleTimer > 0), skip measuring .iw-hand-dock and clear cachedDockRect
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: true,
+        hasActiveBoss: false,
+        hasWicks: false,
+        viewportRectsDirty: false,
+        dockRectDirty: true,
+        wickRectDirty: false,
+        hasCachedCanvasRect: true,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0.25,
+      }),
+    ).toEqual({
+      syncViewport: false,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: true,
+      measureWick: false,
+    });
+
+    // 3. Once dockRevealSettleTimer settles to 0, read phase measures the settled dock once
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: true,
+        hasActiveBoss: false,
+        hasWicks: false,
+        viewportRectsDirty: false,
+        dockRectDirty: true,
+        wickRectDirty: false,
+        hasCachedCanvasRect: true,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: false,
+      measureCanvas: false,
+      measureDock: true,
+      clearCachedDock: false,
+      measureWick: false,
+    });
+
+    // 4. Steady-state 60Hz frame performs zero DOMRect reads
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: true,
+        hasActiveBoss: true,
+        hasWicks: true,
+        viewportRectsDirty: false,
+        dockRectDirty: false,
+        wickRectDirty: false,
+        hasCachedCanvasRect: true,
+        hasCachedDockRect: true,
+        hasCachedWickRect: true,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: false,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: false,
+      measureWick: false,
+    });
+
+    // 5. Wick layout fingerprint ignores new array refs & stack increments, triggers only on layout changes
+    const fp = createWickLayoutFingerprint();
+    const wicksV1 = [
+      { id: 'ember_hearth', sect: 'ember' as const, stacks: 0 },
+      {
+        id: 'twin_lotus',
+        sect: 'ember' as const,
+        secondarySect: 'frost' as const,
+        stacks: 2,
+      },
+    ];
+    expect(syncWickLayoutFingerprint(fp, 3, wicksV1)).toBe(true);
+
+    // Shallow-cloned array with updated stacks (CombatSim per-event pattern) MUST NOT mark dirty
+    const wicksStacksOnly = wicksV1.map((w) => ({ ...w, stacks: w.stacks + 7 }));
+    expect(wicksStacksOnly).not.toBe(wicksV1);
+    expect(syncWickLayoutFingerprint(fp, 3, wicksStacksOnly)).toBe(false);
+
+    // Reordering or adding/changing sect/id or night DOES mark dirty
+    expect(syncWickLayoutFingerprint(fp, 3, [wicksV1[1], wicksV1[0]])).toBe(true);
+    expect(syncWickLayoutFingerprint(fp, 3, [wicksV1[1], wicksV1[0]])).toBe(false);
+    expect(syncWickLayoutFingerprint(fp, 4, [wicksV1[1], wicksV1[0]])).toBe(true);
+  });
+
+  it('resets onboarding stage on same-night earlier-tick F9 cancel during Nights 1-3 while active', () => {
+    // Night 1 t=10s -> cancelled at Night 1 t=1s while active -> resets both trackers AND guide stage
+    expect(
+      shouldResetOnboardingOnReplayCancel({
+        wasExternalReplay: false,
+        liveNight: 1,
+        liveTick: 60,
+        preReplayNight: 1,
+        preReplayTick: 600,
+        onboardingActive: true,
+      }),
+    ).toEqual({ resetTrackers: true, resetGuide: true });
+
+    // Inactive onboarding on same-night earlier tick does NOT force guide re-enable
+    expect(
+      shouldResetOnboardingOnReplayCancel({
+        wasExternalReplay: false,
+        liveNight: 1,
+        liveTick: 60,
+        preReplayNight: 1,
+        preReplayTick: 600,
+        onboardingActive: false,
+      }),
+    ).toEqual({ resetTrackers: true, resetGuide: false });
+
+    // Night 4 same-night earlier tick does NOT reset onboarding guide
+    expect(
+      shouldResetOnboardingOnReplayCancel({
+        wasExternalReplay: false,
+        liveNight: 4,
+        liveTick: 120,
+        preReplayNight: 4,
+        preReplayTick: 900,
+        onboardingActive: true,
+      }),
+    ).toEqual({ resetTrackers: true, resetGuide: false });
+
+    // Earlier night (Night 2 -> Night 1) resets both trackers and guide
+    expect(
+      shouldResetOnboardingOnReplayCancel({
+        wasExternalReplay: false,
+        liveNight: 1,
+        liveTick: 60,
+        preReplayNight: 2,
+        preReplayTick: 2800,
+        onboardingActive: true,
+      }),
+    ).toEqual({ resetTrackers: true, resetGuide: true });
+
+    // Same night & same tick needs no reset
+    expect(
+      shouldResetOnboardingOnReplayCancel({
+        wasExternalReplay: false,
+        liveNight: 2,
+        liveTick: 500,
+        preReplayNight: 2,
+        preReplayTick: 500,
+        onboardingActive: true,
+      }),
+    ).toEqual({ resetTrackers: false, resetGuide: false });
+  });
+
+  it('aborts truncated deferred overlay casts if any selected card burned out during the 1-tick cooldown defer', () => {
+    // Card c1 burned out during 1-tick defer -> abort entire cast instead of firing partial c2
+    expect(
+      resolveDeferredOverlayCastIndices(
+        [{ id: 'c2' }, { id: 'c3' }, { id: 'c4' }],
+        ['c1', 'c2'],
+        true,
+      ),
+    ).toEqual([]);
+
+    // Non-selected c0 burned out so c1/c2 shifted indices [1,2] -> [0,1] -> still casts intact pair!
+    expect(
+      resolveDeferredOverlayCastIndices(
+        [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }],
+        ['c1', 'c2'],
+        true,
+      ),
+    ).toEqual([0, 1]);
+
+    // Non-deferred cast preserves fallback resolution
+    expect(
+      resolveDeferredOverlayCastIndices(
+        [{ id: 'c2' }, { id: 'c3' }],
+        ['c1', 'c2'],
+        false,
+      ),
+    ).toEqual([0]);
   });
 });

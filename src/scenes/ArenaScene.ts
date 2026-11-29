@@ -147,12 +147,361 @@ interface MoveKeys {
 }
 
 const DEFAULT_SEED = 'inkwick-m0';
+const UI_LOGICAL_WIDTH = 1280;
+const UI_LOGICAL_HEIGHT = 720;
 const CAST_COOLDOWN_EPSILON_SEC = 0.001;
 const PHASE_LOCKOUT_SEC = 0.45;
 const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
 const HAND_DOCK_THREAT_PAD_PX = 18;
 const EMPTY_INDICES: readonly number[] = [];
+
+export interface ViewportRectLike {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface UiRootViewportTransform {
+  readonly left: number;
+  readonly top: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+}
+
+/**
+ * Pure mapping from Phaser Scale.FIT canvas rect (relative to `#ui-root`'s offsetParent)
+ * to logical 1280x720 `#ui-root.iw-ui-scaled` positioning & scale factors.
+ */
+export function computeUiRootViewportTransform(
+  canvasRect: ViewportRectLike | null | undefined,
+  parentRect?: ViewportRectLike | null,
+  logicalWidth = UI_LOGICAL_WIDTH,
+  logicalHeight = UI_LOGICAL_HEIGHT,
+): UiRootViewportTransform | null {
+  if (
+    !canvasRect ||
+    !Number.isFinite(canvasRect.width) ||
+    !Number.isFinite(canvasRect.height) ||
+    canvasRect.width <= 0 ||
+    canvasRect.height <= 0 ||
+    !Number.isFinite(logicalWidth) ||
+    !Number.isFinite(logicalHeight) ||
+    logicalWidth <= 0 ||
+    logicalHeight <= 0
+  ) {
+    return null;
+  }
+  const parentLeft =
+    parentRect && Number.isFinite(parentRect.left) ? parentRect.left : 0;
+  const parentTop =
+    parentRect && Number.isFinite(parentRect.top) ? parentRect.top : 0;
+  const left = Number.isFinite(canvasRect.left)
+    ? canvasRect.left - parentLeft
+    : 0;
+  const top = Number.isFinite(canvasRect.top) ? canvasRect.top - parentTop : 0;
+  return {
+    left,
+    top,
+    scaleX: canvasRect.width / logicalWidth,
+    scaleY: canvasRect.height / logicalHeight,
+  };
+}
+
+export interface NightShopCheckpoint {
+  readonly night: number;
+  readonly rngState: number;
+  readonly lockedSlots: readonly ShopShelfItem[];
+}
+
+export interface ResolvedReplayCancelShopState {
+  readonly rngState: number | null;
+  readonly lockedSlots: ShopShelfItem[];
+  readonly checkpoints: NightShopCheckpoint[];
+}
+
+function cloneShopSlots(slots: readonly ShopShelfItem[]): ShopShelfItem[] {
+  const out: ShopShelfItem[] = [];
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s) out.push({ ...s });
+  }
+  return out;
+}
+
+function cloneShopCheckpoints(
+  checkpoints: readonly NightShopCheckpoint[],
+): NightShopCheckpoint[] {
+  const out: NightShopCheckpoint[] = [];
+  for (let i = 0; i < checkpoints.length; i++) {
+    const cp = checkpoints[i];
+    out.push({
+      night: cp.night,
+      rngState: cp.rngState,
+      lockedSlots: cloneShopSlots(cp.lockedSlots),
+    });
+  }
+  return out;
+}
+
+/**
+ * Pure rollback resolver for same-run F9 replay cancellation (`cancelReplayToLive(false)`):
+ * - Same night (`liveNight >= preReplayNight`): restores exact pre-replay RNG state, locked slots,
+ *   and full checkpoint stack.
+ * - Earlier night (`liveNight < preReplayNight`): restores the checkpoint captured at the start of
+ *   `liveNight` (falling back to the latest checkpoint <= `liveNight` or `fallbackInitialRngState` + `[]`)
+ *   and truncates all future checkpoints (`cp.night > liveNight`).
+ */
+export function resolveReplayCancelShopState(params: {
+  readonly liveNight: number;
+  readonly preReplayNight: number | null;
+  readonly preReplayRngState: number | null;
+  readonly preReplayLockedSlots: readonly ShopShelfItem[] | null;
+  readonly checkpoints: readonly NightShopCheckpoint[];
+  readonly fallbackInitialRngState: number;
+}): ResolvedReplayCancelShopState {
+  const {
+    liveNight,
+    preReplayNight,
+    preReplayRngState,
+    preReplayLockedSlots,
+    checkpoints,
+    fallbackInitialRngState,
+  } = params;
+
+  const stoppedEarlierNight =
+    preReplayNight !== null && liveNight < preReplayNight;
+
+  if (!stoppedEarlierNight) {
+    return {
+      rngState: preReplayRngState,
+      lockedSlots: preReplayLockedSlots
+        ? cloneShopSlots(preReplayLockedSlots)
+        : [],
+      checkpoints: cloneShopCheckpoints(checkpoints),
+    };
+  }
+
+  const kept: NightShopCheckpoint[] = [];
+  let matched: NightShopCheckpoint | null = null;
+  for (let i = 0; i < checkpoints.length; i++) {
+    const cp = checkpoints[i];
+    if (cp.night <= liveNight) {
+      const cloned: NightShopCheckpoint = {
+        night: cp.night,
+        rngState: cp.rngState,
+        lockedSlots: cloneShopSlots(cp.lockedSlots),
+      };
+      kept.push(cloned);
+      if (matched === null || cloned.night >= matched.night) {
+        matched = cloned;
+      }
+    }
+  }
+
+  if (matched !== null) {
+    return {
+      rngState: matched.rngState,
+      lockedSlots: cloneShopSlots(matched.lockedSlots),
+      checkpoints: kept,
+    };
+  }
+
+  return {
+    rngState: fallbackInitialRngState,
+    lockedSlots: [],
+    checkpoints: [
+      {
+        night: liveNight,
+        rngState: fallbackInitialRngState,
+        lockedSlots: [],
+      },
+    ],
+  };
+}
+
+export interface OverlayRectPlanInput {
+  readonly inActiveCombat: boolean;
+  readonly handVisibleInCombat: boolean;
+  readonly hasActiveBoss: boolean;
+  readonly hasWicks: boolean;
+  readonly viewportRectsDirty: boolean;
+  readonly dockRectDirty: boolean;
+  readonly wickRectDirty: boolean;
+  readonly hasCachedCanvasRect: boolean;
+  readonly hasCachedDockRect: boolean;
+  readonly hasCachedWickRect: boolean;
+  readonly dockRevealSettleTimer: number;
+}
+
+export interface OverlayRectMeasurementPlan {
+  readonly syncViewport: boolean;
+  readonly measureCanvas: boolean;
+  readonly measureDock: boolean;
+  readonly clearCachedDock: boolean;
+  readonly measureWick: boolean;
+}
+
+/**
+ * Pure read-before-write DOMRect scheduler for `ArenaScene.syncCombatOverlay()`:
+ * - Defers dock & wick measurements to the next frame whenever `viewportRectsDirty` is true so
+ *   `#ui-root` transform writes NEVER cause same-frame forced synchronous layout.
+ * - Skips `.iw-hand-dock` measurement and clears `cachedDockRect` while `dockRevealSettleTimer > 0`
+ *   (Night 1 380ms slide-in) so off-screen intermediate rects are never cached.
+ * - Steady-state 60Hz frames return all-false (0 `getBoundingClientRect()` calls).
+ */
+export function planOverlayRectMeasurements(
+  input: OverlayRectPlanInput,
+): OverlayRectMeasurementPlan {
+  const needsWickRect =
+    input.inActiveCombat && (input.hasActiveBoss || input.hasWicks);
+  const needsCanvasRect = input.handVisibleInCombat || needsWickRect;
+  const dockSettling = input.dockRevealSettleTimer > 0;
+
+  if (input.viewportRectsDirty) {
+    return {
+      syncViewport: true,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: dockSettling,
+      measureWick: false,
+    };
+  }
+
+  return {
+    syncViewport: false,
+    measureCanvas: needsCanvasRect && !input.hasCachedCanvasRect,
+    measureDock:
+      input.handVisibleInCombat &&
+      !dockSettling &&
+      (input.dockRectDirty || !input.hasCachedDockRect),
+    clearCachedDock: dockSettling,
+    measureWick:
+      needsWickRect && (input.wickRectDirty || !input.hasCachedWickRect),
+  };
+}
+
+export interface WickLayoutFingerprint {
+  night: number;
+  count: number;
+  readonly ids: (string | undefined)[];
+  readonly sects: (string | undefined)[];
+  readonly secondarySects: (string | undefined)[];
+}
+
+export function createWickLayoutFingerprint(): WickLayoutFingerprint {
+  return {
+    night: -1,
+    count: -1,
+    ids: new Array<string | undefined>(MAX_WICK_SLOTS),
+    sects: new Array<string | undefined>(MAX_WICK_SLOTS),
+    secondarySects: new Array<string | undefined>(MAX_WICK_SLOTS),
+  };
+}
+
+/**
+ * Zero-allocation WickBar layout change detector.
+ * Compares `night`, `wicks.length`, and up to `MAX_WICK_SLOTS` (5) layout-affecting fields
+ * (`id`, `sect`, `secondarySect`), intentionally ignoring `stacks` and array reference identity.
+ */
+export function syncWickLayoutFingerprint(
+  fp: WickLayoutFingerprint,
+  night: number,
+  wicks: readonly WickState[],
+): boolean {
+  const count = wicks.length;
+  const limit = count < MAX_WICK_SLOTS ? count : MAX_WICK_SLOTS;
+  let changed = fp.night !== night || fp.count !== count;
+
+  for (let i = 0; i < limit; i++) {
+    const w = wicks[i];
+    if (
+      fp.ids[i] !== w.id ||
+      fp.sects[i] !== w.sect ||
+      fp.secondarySects[i] !== w.secondarySect
+    ) {
+      changed = true;
+      fp.ids[i] = w.id;
+      fp.sects[i] = w.sect;
+      fp.secondarySects[i] = w.secondarySect;
+    }
+  }
+  for (let i = limit; i < MAX_WICK_SLOTS; i++) {
+    if (
+      fp.ids[i] !== undefined ||
+      fp.sects[i] !== undefined ||
+      fp.secondarySects[i] !== undefined
+    ) {
+      changed = true;
+      fp.ids[i] = undefined;
+      fp.sects[i] = undefined;
+      fp.secondarySects[i] = undefined;
+    }
+  }
+
+  if (changed) {
+    fp.night = night;
+    fp.count = count;
+  }
+  return changed;
+}
+
+/**
+ * Decide whether cancelling an F9 replay to live (`cancelReplayToLive(false)`) must reset
+ * onboarding trackers and/or onboarding stage progress (including same-night earlier-tick cancels
+ * during Nights 1-3 while onboarding is active).
+ */
+export function shouldResetOnboardingOnReplayCancel(params: {
+  readonly wasExternalReplay: boolean;
+  readonly liveNight: number;
+  readonly liveTick: number;
+  readonly preReplayNight: number | null;
+  readonly preReplayTick: number | null;
+  readonly onboardingActive: boolean;
+}): {
+  readonly resetTrackers: boolean;
+  readonly resetGuide: boolean;
+} {
+  if (params.wasExternalReplay) {
+    return { resetTrackers: true, resetGuide: true };
+  }
+  const stoppedEarlierNight =
+    params.preReplayNight !== null && params.liveNight < params.preReplayNight;
+  const stoppedEarlierTick =
+    params.preReplayTick !== null && params.liveTick < params.preReplayTick;
+  const resetTrackers = stoppedEarlierNight || stoppedEarlierTick;
+  const resetGuide =
+    stoppedEarlierNight ||
+    (stoppedEarlierTick && params.liveNight <= 3 && params.onboardingActive);
+  return { resetTrackers, resetGuide };
+}
+
+/**
+ * Resolve latched overlay cast card IDs into current hand indices.
+ * If the cast was deferred by 1 fixed tick due to sub-1ms residual cooldown and ANY selected
+ * card vanished in that tick (e.g. leftmost card burned out on full-hand draw), abort cleanly
+ * (`[]`) so the player never accidentally casts a truncated partial hand.
+ */
+export function resolveDeferredOverlayCastIndices(
+  hand: readonly { readonly id: string }[],
+  pendingIds: readonly string[],
+  wasDeferred: boolean,
+): number[] {
+  if (pendingIds.length === 0) return [];
+  const indices: number[] = [];
+  for (let i = 0; i < pendingIds.length; i++) {
+    const idx = hand.findIndex((c) => c.id === pendingIds[i]);
+    if (idx < 0) {
+      if (wasDeferred) return [];
+      continue;
+    }
+    if (!indices.includes(idx)) {
+      indices.push(idx);
+    }
+  }
+  return indices;
+}
 
 /**
  * Decide how a queued cast should be handled on the current fixed simulation tick.
@@ -490,12 +839,33 @@ export class ArenaScene extends Phaser.Scene {
   private runResultUI: RunResultUI | null = null;
   private handDockEl: HTMLElement | null = null;
   private wickZoneEl: HTMLElement | null = null;
+  private cachedCanvasRect: DOMRect | null = null;
+  private cachedDockRect: DOMRect | null = null;
+  private cachedWickRect: DOMRect | null = null;
+  private viewportRectsDirty = true;
+  private dockRectDirty = true;
+  private wickRectDirty = true;
+  private lastDockHandSize = -1;
+  private lastDockBurnedCount = -1;
+  private lastDockSelectedCount = -1;
+  private lastDockOnboardingHidden: boolean | null = null;
+  private overlaySelectedCount = 0;
+  private dockRevealSettleTimer = 0;
+  private wickLayoutFingerprint: WickLayoutFingerprint =
+    createWickLayoutFingerprint();
+  private lastAppliedOnboardingTopPx: number | null = null;
   private handThreatOccluded = false;
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
   private shopRng!: SeededRng;
   private lockedShopSlots: ShopShelfItem[] = [];
+  private nightStartShopCheckpoints: NightShopCheckpoint[] = [];
+  private preReplayShopRngState: number | null = null;
+  private preReplayLockedShopSlots: ShopShelfItem[] | null = null;
+  private preReplayShopCheckpoints: NightShopCheckpoint[] | null = null;
+  private preReplayNight: number | null = null;
+  private preReplayTick: number | null = null;
 
   // 3-night progressive newcomer onboarding guide
   private onboardingGuide!: OnboardingGuideController;
@@ -546,6 +916,7 @@ export class ArenaScene extends Phaser.Scene {
   /** Event-latched discrete triggers (never dropped on fast taps or high-Hz monitors). */
   private pendingDash = false;
   private pendingCast = false;
+  private pendingCastDeferred = false;
   private pendingShopAdvance = false;
   private pendingConfirm = false;
   private pendingReset = false;
@@ -560,6 +931,12 @@ export class ArenaScene extends Phaser.Scene {
 
   private readonly handleWindowPointerDown = (): void => {
     this.audio.unlock();
+  };
+
+  private readonly handleViewportResize = (): void => {
+    if (this.cleanedUp) return;
+    this.syncUiRootViewport();
+    this.markViewportRectsDirty();
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
@@ -679,6 +1056,9 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.lockedShopSlots = [];
+    this.nightStartShopCheckpoints = [];
+    this.clearPreReplayBackup();
+    this.resetViewportRectCache();
     this.phaseLockoutTimer = 0;
     this.lastObservedPhase = 'combat';
     this.replayPlayer = null;
@@ -752,6 +1132,7 @@ export class ArenaScene extends Phaser.Scene {
       initialSetup,
     );
     this.shopRng = new SeededRng(`${seed}-shop`);
+    this.recordNightStartShopCheckpoint(this.sim.getSnapshot().night);
 
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
     this.debugOverlay = new DebugOverlay(this, debug);
@@ -811,6 +1192,7 @@ export class ArenaScene extends Phaser.Scene {
     if (this.walkerSelectUI !== null) {
       this.pendingDash = false;
       this.pendingCast = false;
+      this.pendingCastDeferred = false;
       this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, dt, EMPTY_INDICES, null);
       return;
     }
@@ -834,6 +1216,7 @@ export class ArenaScene extends Phaser.Scene {
           if (this.sim.getPhase() !== 'combat') {
             this.pendingDash = false;
             this.pendingCast = false;
+            this.pendingCastDeferred = false;
             this.pendingOverlayCastIds = [];
             return;
           }
@@ -850,13 +1233,17 @@ export class ArenaScene extends Phaser.Scene {
             );
             if (action === 'defer') {
               // Wait 1 fixed tick so updateCardDeckTick(FIXED_DT) clears sub-1ms residual cooldown
+              this.pendingCastDeferred = true;
             } else {
+              const wasDeferred = this.pendingCastDeferred;
               this.pendingCast = false;
+              this.pendingCastDeferred = false;
               if (action === 'dispatch') {
                 const resolved = useOverlay
-                  ? this.resolveCardIdsToIndices(
-                      this.pendingOverlayCastIds,
+                  ? resolveDeferredOverlayCastIndices(
                       cardState.hand,
+                      this.pendingOverlayCastIds,
+                      wasDeferred,
                     )
                   : this.resolveSelectedIndices(cardState.hand);
                 if (resolved.length > 0) {
@@ -943,6 +1330,7 @@ export class ArenaScene extends Phaser.Scene {
     // Non-combat phase (shop / defeat / victory)
     this.pendingDash = false;
     this.pendingCast = false;
+    this.pendingCastDeferred = false;
 
     let snap = this.sim.getSnapshot();
     if (snap.phase === 'shop') {
@@ -987,8 +1375,11 @@ export class ArenaScene extends Phaser.Scene {
     this.phaseLockoutTimer = PHASE_LOCKOUT_SEC;
     this.pendingDash = false;
     this.pendingCast = false;
+    this.pendingCastDeferred = false;
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.hand.clearSelection();
     this.resetHandDockOcclusion();
     this.lastObservedPhase = nextPhase;
@@ -1036,6 +1427,20 @@ export class ArenaScene extends Phaser.Scene {
     return !readOnboardingCompleted(this.getBrowserStorage());
   }
 
+  private resolveCurrentRunOnboardingEnabled(): boolean {
+    if (this.tutorialUrlOverride !== null) {
+      return this.tutorialUrlOverride;
+    }
+    return (
+      !this.isDirectCombatLaunch &&
+      !this.isDebugOverrideRun &&
+      this.resolveRunOnboardingEnabled(
+        this.isDailyChallengeRun,
+        this.currentLampRank,
+      )
+    );
+  }
+
   private closeBuildDrawerSilently(): void {
     this.suppressBuildDrawerSync = true;
     try {
@@ -1056,8 +1461,8 @@ export class ArenaScene extends Phaser.Scene {
     const modalOpen =
       this.walkerSelectUI !== null ||
       this.runResultUI !== null ||
-      (this.combatOverlay?.hud.isBuildDrawerOpen() ?? false) ||
       hasPendingShopPack;
+    const slipSuppressed = this.combatOverlay?.hud.isBuildDrawerOpen() ?? false;
 
     const view = this.onboardingGuide.update({
       phase: snap.phase,
@@ -1070,6 +1475,7 @@ export class ArenaScene extends Phaser.Scene {
       lastCastHandType: this.onboardingLastCastHandType,
       hasWicks: snap.wicks.length > 0,
       modalOpen,
+      slipSuppressed,
       replaying: this.replayPlayer !== null,
     });
 
@@ -1082,13 +1488,88 @@ export class ArenaScene extends Phaser.Scene {
 
     if (view.handJustRevealed) {
       this.combatOverlay?.hand.clearSelection();
+      this.overlaySelectedCount = 0;
       this.selectedCardIds = [];
       this.pendingOverlayCastIds = [];
       this.pendingCast = false;
+      this.pendingCastDeferred = false;
+      this.dockRevealSettleTimer = 0.42;
+      this.cachedDockRect = null;
+      this.dockRectDirty = true;
+    } else if (this.dockRevealSettleTimer > 0 && dt > 0) {
+      this.dockRevealSettleTimer = Math.max(0, this.dockRevealSettleTimer - dt);
+      if (this.dockRevealSettleTimer === 0) {
+        this.dockRectDirty = true;
+      }
     }
   }
 
   // --- Cards Team #ui-root Combat Overlay & Night Market ---
+
+  private resetViewportRectCache(): void {
+    this.cachedCanvasRect = null;
+    this.cachedDockRect = null;
+    this.cachedWickRect = null;
+    this.viewportRectsDirty = true;
+    this.dockRectDirty = true;
+    this.wickRectDirty = true;
+    this.lastDockHandSize = -1;
+    this.lastDockBurnedCount = -1;
+    this.lastDockSelectedCount = -1;
+    this.lastDockOnboardingHidden = null;
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
+    this.wickLayoutFingerprint = createWickLayoutFingerprint();
+    this.lastAppliedOnboardingTopPx = null;
+  }
+
+  private markViewportRectsDirty(): void {
+    this.viewportRectsDirty = true;
+    this.dockRectDirty = true;
+    this.wickRectDirty = true;
+  }
+
+  private applyUiRootViewportTransform(xform: UiRootViewportTransform): void {
+    if (!this.uiRoot) return;
+    this.uiRoot.classList.add('iw-ui-scaled');
+    this.uiRoot.style.left = `${xform.left}px`;
+    this.uiRoot.style.top = `${xform.top}px`;
+    this.uiRoot.style.transform = `scale(${xform.scaleX}, ${xform.scaleY})`;
+  }
+
+  private syncUiRootViewport(): void {
+    if (!this.uiRoot || !this.game?.canvas) return;
+    const canvasRect = this.game.canvas.getBoundingClientRect();
+    this.viewportRectsDirty = false;
+    if (canvasRect.width <= 0 || canvasRect.height <= 0) {
+      this.cachedCanvasRect = null;
+      return;
+    }
+    this.cachedCanvasRect = canvasRect;
+    const parentEl = this.uiRoot.offsetParent as HTMLElement | null;
+    const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
+    const xform = computeUiRootViewportTransform(canvasRect, parentRect);
+    if (!xform) return;
+
+    this.dockRectDirty = true;
+    this.wickRectDirty = true;
+    this.applyUiRootViewportTransform(xform);
+  }
+
+  private getCachedCanvasRect(): DOMRect | null {
+    if (!this.viewportRectsDirty && this.cachedCanvasRect !== null) {
+      return this.cachedCanvasRect;
+    }
+    const canvas = this.game?.canvas;
+    if (!canvas) {
+      this.cachedCanvasRect = null;
+      this.viewportRectsDirty = false;
+      return null;
+    }
+    this.cachedCanvasRect = canvas.getBoundingClientRect();
+    this.viewportRectsDirty = false;
+    return this.cachedCanvasRect;
+  }
 
   private mountExternalUiOverlay(): void {
     if (typeof document === 'undefined') return;
@@ -1096,6 +1577,13 @@ export class ArenaScene extends Phaser.Scene {
     if (!uiRoot) return;
 
     this.uiRoot = uiRoot;
+    this.resetViewportRectCache();
+    this.syncUiRootViewport();
+    this.scale?.on('resize', this.handleViewportResize, this);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', this.handleViewportResize);
+    }
+
     const overlay = new InkwickCombatOverlay({
       showCornerHud: true,
       enableScoringSandbox: false,
@@ -1109,6 +1597,13 @@ export class ArenaScene extends Phaser.Scene {
       hand: {
         bindGlobalContextMenu: true,
         onCast: (indices) => this.handleOverlayCast(indices),
+        onSelectionChange: (indices) => {
+          const nextCount = indices.length;
+          if (nextCount !== this.overlaySelectedCount) {
+            this.overlaySelectedCount = nextCount;
+            this.dockRectDirty = true;
+          }
+        },
       },
     });
     overlay.mount(uiRoot);
@@ -1166,6 +1661,11 @@ export class ArenaScene extends Phaser.Scene {
 
     this.pendingOverlayCastIds = ids;
     this.pendingCast = true;
+    this.pendingCastDeferred = false;
+    if (this.overlaySelectedCount !== 0) {
+      this.overlaySelectedCount = 0;
+      this.dockRectDirty = true;
+    }
     return true;
   }
 
@@ -1175,19 +1675,74 @@ export class ArenaScene extends Phaser.Scene {
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
     const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const hasActiveBoss = inActiveCombat && snap.boss !== null && snap.boss.hp > 0;
+    const needsWickRect =
+      inActiveCombat && (hasActiveBoss || snap.wicks.length > 0);
+    const needsCanvasRect = handVisibleInCombat || needsWickRect;
 
-    // Measure ONLY needed laid-out DOM rects BEFORE combatOverlay.update() mutates styles
-    // (0 layout queries/frame in modals, 2 in normal combat, 3 only during active Boss fights)
-    const canvasRect =
-      (handVisibleInCombat || hasActiveBoss) && this.game?.canvas
-        ? this.game.canvas.getBoundingClientRect()
+    // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
+    const plan = planOverlayRectMeasurements({
+      inActiveCombat,
+      handVisibleInCombat,
+      hasActiveBoss,
+      hasWicks: snap.wicks.length > 0,
+      viewportRectsDirty: this.viewportRectsDirty,
+      dockRectDirty: this.dockRectDirty,
+      wickRectDirty: this.wickRectDirty,
+      hasCachedCanvasRect: this.cachedCanvasRect !== null,
+      hasCachedDockRect: this.cachedDockRect !== null,
+      hasCachedWickRect: this.cachedWickRect !== null,
+      dockRevealSettleTimer: this.dockRevealSettleTimer,
+    });
+
+    let pendingViewportXform: UiRootViewportTransform | null = null;
+    if (plan.syncViewport) {
+      this.viewportRectsDirty = false;
+      if (this.uiRoot && this.game?.canvas) {
+        const measuredCanvas = this.game.canvas.getBoundingClientRect();
+        if (measuredCanvas.width > 0 && measuredCanvas.height > 0) {
+          this.cachedCanvasRect = measuredCanvas;
+          const parentEl = this.uiRoot.offsetParent as HTMLElement | null;
+          const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
+          pendingViewportXform = computeUiRootViewportTransform(
+            measuredCanvas,
+            parentRect,
+          );
+        } else {
+          this.cachedCanvasRect = null;
+        }
+      }
+      // Defer dock/wick reads to the next frame's pre-write read phase (0 same-frame forced reflow)
+      this.dockRectDirty = true;
+      this.wickRectDirty = true;
+    } else if (plan.measureCanvas && this.game?.canvas) {
+      this.cachedCanvasRect = this.game.canvas.getBoundingClientRect();
+    }
+
+    if (plan.clearCachedDock) {
+      this.cachedDockRect = null;
+    } else if (plan.measureDock) {
+      this.cachedDockRect =
+        this.resolveHandDockEl()?.getBoundingClientRect() ?? null;
+      this.dockRectDirty = false;
+    }
+
+    if (plan.measureWick) {
+      this.cachedWickRect =
+        this.resolveWickZoneEl()?.getBoundingClientRect() ?? null;
+      this.wickRectDirty = false;
+    }
+
+    const canvasRect = needsCanvasRect ? this.cachedCanvasRect : null;
+    const dockRect =
+      handVisibleInCombat && this.dockRevealSettleTimer <= 0
+        ? this.cachedDockRect
         : null;
-    const dockRect = handVisibleInCombat
-      ? this.resolveHandDockEl()?.getBoundingClientRect() ?? null
-      : null;
-    const wickRect = hasActiveBoss
-      ? this.resolveWickZoneEl()?.getBoundingClientRect() ?? null
-      : null;
+    const wickRect = needsWickRect ? this.cachedWickRect : null;
+
+    // --- 2) STRICT WRITE PHASE (ZERO getBoundingClientRect calls below) ---
+    if (pendingViewportXform) {
+      this.applyUiRootViewportTransform(pendingViewportXform);
+    }
 
     const p = snap.player;
     const dashRefillProgress =
@@ -1197,6 +1752,7 @@ export class ArenaScene extends Phaser.Scene {
     const missingHpPct =
       p.maxHp > 0 ? Math.max(0, Math.min(100, (1 - p.hp / p.maxHp) * 100)) : 0;
     const manualLevels = this.sim.getManualLevels();
+    const burnedThisNight = this.sim.getBurnedThisNight();
 
     this.combatOverlay.update({
       hud: {
@@ -1230,7 +1786,7 @@ export class ArenaScene extends Phaser.Scene {
         manualLevels,
         walkerId: p.walkerId,
         inkDrops: snap.inkDrops,
-        burnedThisNight: this.sim.getBurnedThisNight(),
+        burnedThisNight,
         dashesRecently: this.sim.getDashesRecently(),
         thunderChainsContext: this.sim.getRecentThunderChains(),
         frozenTargetCount: this.sim.getFrozenTargetCount(),
@@ -1248,8 +1804,36 @@ export class ArenaScene extends Phaser.Scene {
       },
     });
 
-    if (hasActiveBoss) {
-      this.syncBossHudTopY(canvasRect, wickRect);
+    // Zero-alloc dirty flags: schedule NEXT frame's pre-write read phase if layout inputs changed
+    const handSize = snap.cards.hand.length;
+    if (
+      handSize !== this.lastDockHandSize ||
+      burnedThisNight !== this.lastDockBurnedCount ||
+      this.overlaySelectedCount !== this.lastDockSelectedCount ||
+      this.onboardingHandHidden !== this.lastDockOnboardingHidden
+    ) {
+      this.lastDockHandSize = handSize;
+      this.lastDockBurnedCount = burnedThisNight;
+      this.lastDockSelectedCount = this.overlaySelectedCount;
+      this.lastDockOnboardingHidden = this.onboardingHandHidden;
+      this.dockRectDirty = true;
+    }
+
+    if (
+      syncWickLayoutFingerprint(
+        this.wickLayoutFingerprint,
+        snap.night,
+        snap.wicks,
+      )
+    ) {
+      this.wickRectDirty = true;
+    }
+
+    if (needsWickRect) {
+      this.syncWickClearance(hasActiveBoss, canvasRect, wickRect);
+    } else if (this.lastAppliedOnboardingTopPx !== null) {
+      this.uiRoot?.style.removeProperty('--iw-onboarding-top');
+      this.lastAppliedOnboardingTopPx = null;
     }
     if (handVisibleInCombat) {
       this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
@@ -1262,11 +1846,16 @@ export class ArenaScene extends Phaser.Scene {
     if (this.handDockEl && this.handDockEl.isConnected) {
       return this.handDockEl;
     }
+    const prev = this.handDockEl;
     if (!this.uiRoot) {
       this.handDockEl = null;
-      return null;
+    } else {
+      this.handDockEl = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
     }
-    this.handDockEl = this.uiRoot.querySelector<HTMLElement>('.iw-hand-dock');
+    if (this.handDockEl !== prev) {
+      this.cachedDockRect = null;
+      this.dockRectDirty = true;
+    }
     return this.handDockEl;
   }
 
@@ -1274,15 +1863,21 @@ export class ArenaScene extends Phaser.Scene {
     if (this.wickZoneEl && this.wickZoneEl.isConnected) {
       return this.wickZoneEl;
     }
+    const prev = this.wickZoneEl;
     if (!this.uiRoot) {
       this.wickZoneEl = null;
-      return null;
+    } else {
+      this.wickZoneEl = this.uiRoot.querySelector<HTMLElement>('.iw-wick-zone');
     }
-    this.wickZoneEl = this.uiRoot.querySelector<HTMLElement>('.iw-wick-zone');
+    if (this.wickZoneEl !== prev) {
+      this.cachedWickRect = null;
+      this.wickRectDirty = true;
+    }
     return this.wickZoneEl;
   }
 
-  private syncBossHudTopY(
+  private syncWickClearance(
+    hasActiveBoss: boolean,
     canvasRect: DOMRect | null,
     wickRect: DOMRect | null,
   ): void {
@@ -1296,12 +1891,23 @@ export class ArenaScene extends Phaser.Scene {
       wickRect.width <= 0 ||
       wickRect.height <= 0
     ) {
-      this.arenaRenderer.setBossHudTopY(null);
+      if (hasActiveBoss) {
+        this.arenaRenderer.setBossHudTopY(null);
+      }
       return;
     }
     const wickBottomGameY =
       ((wickRect.bottom - canvasRect.top) / canvasRect.height) * cam.height;
-    this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
+    if (hasActiveBoss) {
+      this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
+    }
+    if (this.uiRoot) {
+      const nextTopPx = Math.max(130, Math.round(wickBottomGameY + 8));
+      if (nextTopPx !== this.lastAppliedOnboardingTopPx) {
+        this.uiRoot.style.setProperty('--iw-onboarding-top', `${nextTopPx}px`);
+        this.lastAppliedOnboardingTopPx = nextTopPx;
+      }
+    }
   }
 
   private resetHandDockOcclusion(): void {
@@ -1332,11 +1938,9 @@ export class ArenaScene extends Phaser.Scene {
     const canvasRect =
       measuredCanvasRect !== undefined
         ? measuredCanvasRect
-        : this.game?.canvas?.getBoundingClientRect() ?? null;
+        : this.getCachedCanvasRect();
     const dockRect =
-      measuredDockRect !== undefined
-        ? measuredDockRect
-        : this.resolveHandDockEl()?.getBoundingClientRect() ?? null;
+      measuredDockRect !== undefined ? measuredDockRect : this.cachedDockRect;
 
     let dockLeftX: number;
     let dockRightX: number;
@@ -1434,20 +2038,29 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
-  /** Project player's world coordinates (p.x, p.y) via cameras.main to viewport pixels for ScoreAnimationUI. */
+  /**
+   * Project player's world coordinates (p.x, p.y) via cameras.main to logical 1280x720 coordinates
+   * when `#ui-root` is `.iw-ui-scaled`, or cached viewport pixels otherwise, for ScoreAnimationUI.
+   */
   private getPlayerScreenPoint(
     playerPos?: { readonly x: number; readonly y: number },
   ): { x: number; y: number } | undefined {
     const cam = this.cameras?.main;
     const canvas = this.game?.canvas;
-    if (!cam || !canvas) return undefined;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || cam.width <= 0 || cam.height <= 0) {
-      return undefined;
-    }
+    if (!cam || !canvas || cam.width <= 0 || cam.height <= 0) return undefined;
     const p = playerPos ?? this.sim.getSnapshot().player;
     const gameX = (p.x - cam.scrollX) * cam.zoom;
     const gameY = (p.y - cam.scrollY) * cam.zoom;
+    if (this.uiRoot?.classList.contains('iw-ui-scaled')) {
+      return {
+        x: (gameX / cam.width) * UI_LOGICAL_WIDTH,
+        y: (gameY / cam.height) * UI_LOGICAL_HEIGHT,
+      };
+    }
+    const rect = this.getCachedCanvasRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return undefined;
+    }
     return {
       x: rect.left + (gameX / cam.width) * rect.width,
       y: rect.top + (gameY / cam.height) * rect.height,
@@ -1456,6 +2069,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private openNightMarket(): void {
     if (!this.uiRoot || this.shopUI !== null) return;
+    this.markViewportRectsDirty();
     const snap = this.sim.getSnapshot();
     const playerSnap = this.sim.getShopPlayerSnapshot();
 
@@ -1468,6 +2082,8 @@ export class ArenaScene extends Phaser.Scene {
       { wickPoolMode: 'full' },
     );
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
@@ -1707,6 +2323,7 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.shopState = null;
     this.shopPlayer = null;
+    this.markViewportRectsDirty();
     this.syncModalKeyboardCapture();
   }
 
@@ -1819,6 +2436,8 @@ export class ArenaScene extends Phaser.Scene {
     this.closeNightMarket();
     this.closeRunResult();
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
@@ -1880,6 +2499,9 @@ export class ArenaScene extends Phaser.Scene {
     this.isDirectCombatLaunch = false;
     this.runMetaFinalized = false;
     this.lockedShopSlots = [];
+    this.nightStartShopCheckpoints = [];
+    this.clearPreReplayBackup();
+    this.markViewportRectsDirty();
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.replayStatus = '';
@@ -1922,10 +2544,13 @@ export class ArenaScene extends Phaser.Scene {
     this.clock.reset();
     this.recorder = new ReplayRecorder(seed, walkerId, initialSetup);
     this.shopRng = new SeededRng(`${seed}-shop`);
+    this.recordNightStartShopCheckpoint(this.sim.getSnapshot().night);
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
@@ -1955,6 +2580,8 @@ export class ArenaScene extends Phaser.Scene {
     if (!this.uiRoot || this.runResultUI !== null) return;
     this.closeNightMarket();
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
@@ -2132,7 +2759,10 @@ export class ArenaScene extends Phaser.Scene {
     this.phaseLockoutTimer = 0;
 
     const nextSnap = this.sim.getSnapshot();
+    this.recordNightStartShopCheckpoint(nextSnap.night);
     this.lastObservedPhase = nextSnap.phase;
+    this.dockRevealSettleTimer = 0;
+    this.markViewportRectsDirty();
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
@@ -2146,6 +2776,7 @@ export class ArenaScene extends Phaser.Scene {
   private clearPendingInputs(): void {
     this.pendingDash = false;
     this.pendingCast = false;
+    this.pendingCastDeferred = false;
     this.pendingShopAdvance = false;
     this.pendingConfirm = false;
     this.pendingReset = false;
@@ -2167,21 +2798,6 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
     this.selectedCardIds.push(cardId);
-  }
-
-  private resolveCardIdsToIndices(
-    ids: readonly string[],
-    hand: readonly { readonly id: string }[],
-  ): number[] {
-    if (ids.length === 0) return [];
-    const indices: number[] = [];
-    for (let i = 0; i < ids.length; i++) {
-      const idx = hand.findIndex((c) => c.id === ids[i]);
-      if (idx >= 0 && !indices.includes(idx)) {
-        indices.push(idx);
-      }
-    }
-    return indices;
   }
 
   private resolveSelectedIndices(
@@ -2211,6 +2827,7 @@ export class ArenaScene extends Phaser.Scene {
     if (this.pendingCast || cardState.castCooldownRemaining > 0.001) return;
     if (this.resolveSelectedIndices(cardState.hand).length === 0) return;
     this.pendingCast = true;
+    this.pendingCastDeferred = false;
   }
 
   // --- Deterministic Replay ---
@@ -2318,21 +2935,57 @@ export class ArenaScene extends Phaser.Scene {
     return this.startReplay(recording, expectedHash);
   }
 
+  private recordNightStartShopCheckpoint(night: number): void {
+    const nextCp: NightShopCheckpoint = {
+      night,
+      rngState: this.shopRng.getState(),
+      lockedSlots: cloneShopSlots(this.lockedShopSlots),
+    };
+    const kept = this.nightStartShopCheckpoints.filter(
+      (cp) => cp.night < night,
+    );
+    kept.push(nextCp);
+    this.nightStartShopCheckpoints = kept;
+  }
+
+  private clearPreReplayBackup(): void {
+    this.preReplayShopRngState = null;
+    this.preReplayLockedShopSlots = null;
+    this.preReplayShopCheckpoints = null;
+    this.preReplayNight = null;
+    this.preReplayTick = null;
+  }
+
   private startReplay(
     recording: ReplayRecording,
     expectedHash: number | null,
   ): boolean {
     if (recording.totalTicks <= 0) return false;
 
+    if (expectedHash !== null) {
+      const preSnap = this.sim.getSnapshot();
+      this.preReplayNight = preSnap.night;
+      this.preReplayTick = preSnap.tick;
+      this.preReplayShopRngState = this.shopRng.getState();
+      this.preReplayLockedShopSlots = cloneShopSlots(this.lockedShopSlots);
+      this.preReplayShopCheckpoints = cloneShopCheckpoints(
+        this.nightStartShopCheckpoints,
+      );
+    } else {
+      this.clearPreReplayBackup();
+    }
+
     this.closeWalkerSelect();
     this.closeRunResult();
     this.closeNightMarket();
+    this.markViewportRectsDirty();
     this.resetRunTelemetry();
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.currentSeed = recording.seed;
     this.shopRng = new SeededRng(`${recording.seed}-shop`);
     this.lockedShopSlots = [];
+    this.nightStartShopCheckpoints = [];
     this.replayPlayer = new ReplayPlayer(recording);
     this.expectedReplayHash = expectedHash;
     this.replayStatus = '';
@@ -2383,10 +3036,15 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
 
     const snap = this.sim.getSnapshot();
+    if (expectedHash === null) {
+      this.recordNightStartShopCheckpoint(snap.night);
+    }
     this.lastObservedPhase = snap.phase;
     this.arenaRenderer.resetTransientVfx(snap.player.x, snap.player.y);
     this.audio.resetTransient();
@@ -2454,10 +3112,25 @@ export class ArenaScene extends Phaser.Scene {
     if (wasExternalReplay) {
       this.onboardingGuide.resetForNewRun(false);
       this.resetOnboardingNightTrackers(snap);
+      this.nightStartShopCheckpoints = [];
+      this.recordNightStartShopCheckpoint(snap.night);
     } else {
+      if (this.preReplayShopRngState !== null) {
+        this.shopRng.setState(this.preReplayShopRngState);
+      }
+      if (this.preReplayLockedShopSlots !== null) {
+        this.lockedShopSlots = cloneShopSlots(this.preReplayLockedShopSlots);
+      }
+      if (this.preReplayShopCheckpoints !== null) {
+        this.nightStartShopCheckpoints = cloneShopCheckpoints(
+          this.preReplayShopCheckpoints,
+        );
+      }
       this.onboardingLastPlayerX = snap.player.x;
       this.onboardingLastPlayerY = snap.player.y;
     }
+    this.clearPreReplayBackup();
+    this.markViewportRectsDirty();
 
     this.lastObservedPhase = snap.phase;
     if (snap.phase !== 'combat') {
@@ -2468,6 +3141,12 @@ export class ArenaScene extends Phaser.Scene {
   private cancelReplayToLive(resetRun: boolean): void {
     const player = this.replayPlayer;
     const wasExternalReplay = this.expectedReplayHash === null;
+    const preNight = this.preReplayNight;
+    const preTick = this.preReplayTick;
+    const preRngState = this.preReplayShopRngState;
+    const preLockedSlots = this.preReplayLockedShopSlots;
+    const preCheckpoints = this.preReplayShopCheckpoints;
+    this.clearPreReplayBackup();
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.arenaRenderer.setReplayMode(false);
@@ -2483,12 +3162,30 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
+    const liveSnap = this.sim.getSnapshot();
     if (wasExternalReplay) {
       this.runMetaFinalized = true;
       this.onboardingGuide.resetForNewRun(false);
+      this.nightStartShopCheckpoints = [];
+      this.recordNightStartShopCheckpoint(liveSnap.night);
+    } else {
+      const resolvedShop = resolveReplayCancelShopState({
+        liveNight: liveSnap.night,
+        preReplayNight: preNight,
+        preReplayRngState: preRngState,
+        preReplayLockedSlots: preLockedSlots,
+        checkpoints: preCheckpoints ?? [],
+        fallbackInitialRngState: new SeededRng(
+          `${this.currentSeed}-shop`,
+        ).getState(),
+      });
+      if (resolvedShop.rngState !== null) {
+        this.shopRng.setState(resolvedShop.rngState);
+      }
+      this.lockedShopSlots = resolvedShop.lockedSlots;
+      this.nightStartShopCheckpoints = resolvedShop.checkpoints;
     }
 
-    const liveSnap = this.sim.getSnapshot();
     if (player) {
       const curTick = liveSnap.tick;
       const src = player.getRecording();
@@ -2510,14 +3207,31 @@ export class ArenaScene extends Phaser.Scene {
           : { shopTransitions: undefined }),
       });
     }
-    if (wasExternalReplay) {
+
+    const onboardingReset = shouldResetOnboardingOnReplayCancel({
+      wasExternalReplay,
+      liveNight: liveSnap.night,
+      liveTick: liveSnap.tick,
+      preReplayNight: preNight,
+      preReplayTick: preTick,
+      onboardingActive: this.onboardingGuide.isActive(),
+    });
+    if (onboardingReset.resetTrackers) {
       this.resetOnboardingNightTrackers(liveSnap);
     } else {
       this.onboardingLastPlayerX = liveSnap.player.x;
       this.onboardingLastPlayerY = liveSnap.player.y;
     }
+    if (!wasExternalReplay && onboardingReset.resetGuide) {
+      this.onboardingGuide.resetForNewRun(
+        this.resolveCurrentRunOnboardingEnabled(),
+      );
+    }
+
     this.replayStatus = 'LIVE RESUMED';
+    this.dockRevealSettleTimer = 0;
     this.clearPendingInputs();
+    this.markViewportRectsDirty();
     this.syncOnboarding(liveSnap, 0);
   }
 
@@ -2528,6 +3242,9 @@ export class ArenaScene extends Phaser.Scene {
     this.runMetaFinalized = false;
     this.shopRng = new SeededRng(`${this.currentSeed}-shop`);
     this.lockedShopSlots = [];
+    this.nightStartShopCheckpoints = [];
+    this.clearPreReplayBackup();
+    this.markViewportRectsDirty();
     this.resetRunTelemetry();
     let resetInitialSetup: ReplayInitialSetup | undefined;
     if (
@@ -2560,27 +3277,23 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
+    this.overlaySelectedCount = 0;
+    this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
+    this.recordNightStartShopCheckpoint(nextSnap.night);
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
-    const onboardingEnabled =
-      this.tutorialUrlOverride !== null
-        ? this.tutorialUrlOverride
-        : !this.isDirectCombatLaunch &&
-          !this.isDebugOverrideRun &&
-          this.resolveRunOnboardingEnabled(
-            this.isDailyChallengeRun,
-            this.currentLampRank,
-          );
-    this.onboardingGuide.resetForNewRun(onboardingEnabled);
+    this.onboardingGuide.resetForNewRun(
+      this.resolveCurrentRunOnboardingEnabled(),
+    );
     this.resetOnboardingNightTrackers(nextSnap);
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
@@ -2882,11 +3595,13 @@ export class ArenaScene extends Phaser.Scene {
       kb.enableGlobalCapture();
     }
     this.input.off('pointerdown', this.handlePointerDown);
+    this.scale?.off('resize', this.handleViewportResize, this);
     this.moveKeys = null;
     this.runFrozenEnemyIds.clear();
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this.handleWindowPointerDown);
+      window.removeEventListener('resize', this.handleViewportResize);
       const win = window as InkwickDebugWindow;
       delete win.__INKWICK_DEBUG__;
       delete win.__INKWICK_REPLAY__;
@@ -2904,7 +3619,17 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay = null;
     this.handDockEl = null;
     this.wickZoneEl = null;
+    if (this.uiRoot) {
+      this.uiRoot.classList.remove('iw-ui-scaled');
+      this.uiRoot.style.left = '';
+      this.uiRoot.style.top = '';
+      this.uiRoot.style.transform = '';
+      this.uiRoot.style.removeProperty('--iw-onboarding-top');
+    }
     this.uiRoot = null;
+    this.resetViewportRectCache();
+    this.nightStartShopCheckpoints = [];
+    this.clearPreReplayBackup();
 
     this.debugOverlay?.destroy();
     this.arenaRenderer?.destroy();
