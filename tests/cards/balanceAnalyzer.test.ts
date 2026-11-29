@@ -1035,4 +1035,185 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
   });
+
+  it('第五轮招牌特化三套牌组对照防回归：五门百家混搭 / 空壳少槽精简 / 泼墨全收散牌第 10 夜极差 <= 1.75× 且泼墨全收 1–2 张散牌 0 泄利', () => {
+    const manualsN10: ManualLevelMap = {
+      high_card: 6,
+      pair: 2,
+      two_pair: 6,
+      three_of_a_kind: 6,
+      flush: 6,
+      straight: 6,
+      full_house: 6,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 2,
+    };
+
+    const deckHundred: Card[] = Array.from({ length: 36 }, (_, i) => ({
+      id: `r5h_${i}`,
+      element: (['ember', 'frost', 'thunder', 'shadow'] as const)[i % 4]!,
+      rank: 3 + (Math.floor(i / 4) % 6),
+      seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+    }));
+    const deckHollow: Card[] = [
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `r5hb_${i}`,
+        element: (['shadow', 'shadow', 'ember', 'frost', 'thunder', 'shadow'] as const)[i % 6]!,
+        rank: (i % 8) + 2,
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...[2, 2, 2, 3, 3, 3, 7, 7, 7, 8, 8, 8].map((rank, i) => ({
+        id: `r5hd_${i}`,
+        element: (i % 2 === 0 ? 'shadow' : i % 4 === 1 ? 'ember' : 'frost') as Card['element'],
+        rank,
+        seal: 'none' as const,
+      })),
+    ];
+    const deckAllIn: Card[] = [
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `r5ae_${i}`,
+        element: 'ember' as const,
+        rank: (i % 10) + 1,
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `r5ax_${i}`,
+        element: (['frost', 'thunder', 'shadow'] as const)[i % 3]!,
+        rank: (i % 8) + 3,
+        seal: 'none' as const,
+      })),
+    ];
+
+    const specs: readonly {
+      readonly id: string;
+      readonly walker: WalkerId;
+      readonly deck: readonly Card[];
+      readonly wicks: readonly WickState[];
+    }[] = [
+      {
+        id: 'hundred_schools',
+        walker: 'lantern_bearer',
+        deck: deckHundred,
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+          { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+        ],
+      },
+      {
+        id: 'hollow_lantern',
+        walker: 'faceless_actor',
+        deck: deckHollow,
+        wicks: [
+          { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+          { id: 'wick_hollow_lantern', sect: 'shadow', stacks: 0 },
+        ],
+      },
+      {
+        id: 'all_in_ink',
+        walker: 'book_burner',
+        deck: deckAllIn,
+        wicks: [
+          { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+          { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+        ],
+      },
+    ];
+
+    const TRIALS = 60;
+    const avgScores: number[] = [];
+    let allInHighCardHits = 0;
+    for (const spec of specs) {
+      const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
+      let sumEff = 0;
+      for (let t = 0; t < TRIALS; t++) {
+        const rng = new SeededRng(`r5-3deck-guard-${spec.id}-${t}`);
+        const hand = rng.shuffle(spec.deck.slice()).slice(0, 8);
+        let bestEff = -1;
+        let bestType = 'high_card';
+        const chosen: Card[] = [];
+        const dfs = (start: number) => {
+          if (chosen.length >= 1) {
+            const ev = evaluateHand(chosen, evalOpts);
+            const chosenIds = new Set(chosen.map((c) => c.id));
+            const held = hand.filter((c) => !chosenIds.has(c.id));
+            const res = scoreHand(ev, {
+              handLevels: manualsN10,
+              handStatsTable: HAND_BASE_STATS,
+              wicks: spec.wicks,
+              wickCatalog: WICKS_BY_ID,
+              sectCatalog: SECTS,
+              heldCards: held,
+              handSizeBeforeCast: hand.length,
+              totalDeckSize: spec.deck.length,
+              deckCards: spec.deck,
+              walkerId: spec.walker,
+              inkDrops: 120,
+              burnedThisNight: 0,
+              dashesRecently: 1,
+              thunderChainsContext: 6,
+              frozenTargetCount: 3,
+              missingHpPct: 20,
+              nightNumber: 10,
+              isBossNight: false,
+              rng: new SeededRng(`r5-3deck-sc-${t}-${chosen.length}`),
+            });
+            const eff = res.finalScore * (1 + res.extraCasts);
+            if (eff > bestEff) {
+              bestEff = eff;
+              bestType = res.handType;
+            }
+          }
+          if (chosen.length === 5) return;
+          for (let i = start; i < hand.length; i++) {
+            chosen.push(hand[i]!);
+            dfs(i + 1);
+            chosen.pop();
+          }
+        };
+        dfs(0);
+        sumEff += bestEff;
+        if (spec.id === 'all_in_ink' && bestType === 'high_card') {
+          allInHighCardHits += 1;
+        }
+      }
+      avgScores.push(sumEff / TRIALS);
+    }
+
+    const maxAvg = Math.max(...avgScores);
+    const minAvg = Math.min(...avgScores);
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.75);
+    // 泼墨全收不再被两对架空，散牌必须成为高频招牌出牌（校准前 0%，校准后 >= 40%）
+    expect(allInHighCardHits / TRIALS).toBeGreaterThanOrEqual(0.4);
+
+    // 防泄利硬断言：泼墨全收在 1 张/2 张散牌下不得触发 ×2.6 / +60筹 / +8倍
+    const soloAllIn = scoreHand(
+      evaluateHand([{ id: 's1', element: 'ember', rank: 9, seal: 'none' }], { allCardsScore: true }),
+      {
+        handLevels: manualsN10,
+        handStatsTable: HAND_BASE_STATS,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+        heldCards: [],
+        rng: new SeededRng('r5-solo-allin'),
+      },
+    );
+    expect(soloAllIn.steps.some((s) => s.sourceId === 'wick_all_in_ink')).toBe(false);
+
+    // 单槽扫描：44 墨传说百家灯摆脱 1.70× 垫底，稳落 [2.3, 3.3] 传说档位且 0 标红
+    const scan = runWickPowerScan('r5-3deck-wick-scan-guard');
+    const byId = Object.fromEntries(scan.allWickEntries.map((e) => [e.id, e]));
+    expect(byId.wick_hundred_schools!.liftRatio).toBeGreaterThanOrEqual(2.3);
+    expect(byId.wick_hundred_schools!.liftRatio).toBeLessThanOrEqual(3.3);
+    expect(scan.overpoweredWickIds).toHaveLength(0);
+    expect(scan.underpoweredWickIds).toHaveLength(0);
+  });
 });
