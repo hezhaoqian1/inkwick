@@ -1560,6 +1560,13 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     this.onboardingHandHidden = view.hideHandDock;
+    this.arenaRenderer?.setNightBannerSuppressed(
+      view.visible ||
+        slipSuppressed ||
+        this.walkerSelectUI !== null ||
+        this.shopUI !== null ||
+        this.runResultUI !== null,
+    );
     this.onboardingSlipUI?.update(view);
     this.onboardingSlipUI?.applyHandDockVisibility(
       this.resolveHandDockEl(),
@@ -2109,6 +2116,18 @@ export class ArenaScene extends Phaser.Scene {
           occluded = true;
           break;
         }
+      }
+    }
+
+    if (!occluded && snap.night1Lantern) {
+      const nl = snap.night1Lantern;
+      if (
+        nl.y + nl.radius >= worldTop &&
+        nl.y - nl.radius <= worldBottom &&
+        nl.x + nl.radius >= worldLeft &&
+        nl.x - nl.radius <= worldRight
+      ) {
+        occluded = true;
       }
     }
 

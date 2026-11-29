@@ -43,6 +43,11 @@ import {
   generateInkTextures,
   TEXTURE_KEYS,
 } from './InkTextures';
+import {
+  computeNightBannerAlpha,
+  formatNightBannerCopy,
+  NIGHT_BANNER_DURATION_SEC,
+} from './nightBannerCopy';
 
 interface CornerLantern {
   x: number;
@@ -462,6 +467,15 @@ export class ArenaRenderer {
   private lastNight1LanternLabelStr = '';
   private readonly seenGuidingLanternBurstIds = new Set<number>();
 
+  // Ceremonial calligraphic night-start ribbon banner (suppressed during active onboarding slips / modals)
+  private readonly nightBannerContainer: Phaser.GameObjects.Container;
+  private readonly nightBannerBg: Phaser.GameObjects.Graphics;
+  private readonly nightBannerTitle: Phaser.GameObjects.Text;
+  private readonly nightBannerSubtitle: Phaser.GameObjects.Text;
+  private nightBannerSuppressed = false;
+  private lastNightBannerNight = -1;
+  private lastNightBannerWidth = -1;
+
   constructor(scene: Phaser.Scene, arena: ArenaConfig) {
     this.scene = scene;
     this.arena = arena;
@@ -570,6 +584,7 @@ export class ArenaRenderer {
         stroke: PALETTE_HEX.nightInk,
         strokeThickness: 4,
         align: 'center',
+        resolution: 2,
       })
       .setOrigin(0.5)
       .setDepth(21)
@@ -585,6 +600,7 @@ export class ArenaRenderer {
         stroke: PALETTE_HEX.nightInk,
         strokeThickness: 3.5,
         align: 'center',
+        resolution: 2,
       })
       .setOrigin(0.5, 1)
       .setDepth(16)
@@ -803,6 +819,21 @@ export class ArenaRenderer {
     this.overlaySubtitle = overlay.subtitle;
     this.overlayStats = overlay.stats;
     this.overlayHint = overlay.hint;
+
+    // Ceremonial night-start calligraphic ink ribbon
+    const nightBanner = this.createNightBanner(width);
+    this.nightBannerContainer = nightBanner.container;
+    this.nightBannerBg = nightBanner.bg;
+    this.nightBannerTitle = nightBanner.title;
+    this.nightBannerSubtitle = nightBanner.subtitle;
+  }
+
+  /** Suppress the ceremonial night-start ribbon while onboarding slips or modal panels are visible. */
+  setNightBannerSuppressed(suppressed: boolean): void {
+    this.nightBannerSuppressed = suppressed;
+    if (suppressed && this.nightBannerContainer.visible) {
+      this.nightBannerContainer.setVisible(false);
+    }
   }
 
   /**
@@ -1192,6 +1223,8 @@ export class ArenaRenderer {
     this.night1LanternLabel.setVisible(false);
     this.lastNight1LanternLabelStr = '';
     this.seenGuidingLanternBurstIds.clear();
+    this.nightBannerContainer.setVisible(false);
+    this.lastNightBannerNight = -1;
 
     this.camAnchorX = playerX;
     this.camAnchorY = playerY;
@@ -1584,6 +1617,7 @@ export class ArenaRenderer {
     if (this.handHudVisible) {
       this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     }
+    this.updateNightBanner(snapshot);
     this.updateOverlayBanner(snapshot);
   }
 
@@ -1604,6 +1638,7 @@ export class ArenaRenderer {
     this.bossPavilionGraphics.destroy();
     this.bossInkSeaGraphics.destroy();
     this.bossHudContainer.destroy(true);
+    this.nightBannerContainer.destroy(true);
     this.castCalloutText.destroy();
     this.night1LanternLabel.destroy();
     this.viewportVignette.destroy();
@@ -1856,6 +1891,7 @@ export class ArenaRenderer {
           color: PALETTE_HEX.inkBlack,
           stroke: '#F8F4EA',
           strokeThickness: 3,
+          resolution: 2,
         })
         .setOrigin(0.5)
         .setDepth(18)
@@ -6584,6 +6620,114 @@ export class ArenaRenderer {
     container.add([scrim, panel, title, subtitle, stats, hint]);
 
     return { container, title, subtitle, stats, hint };
+  }
+
+  private createNightBanner(width: number): {
+    container: Phaser.GameObjects.Container;
+    bg: Phaser.GameObjects.Graphics;
+    title: Phaser.GameObjects.Text;
+    subtitle: Phaser.GameObjects.Text;
+  } {
+    const cx = Math.round(width * 0.5);
+    const container = this.scene.add
+      .container(cx, 152)
+      .setScrollFactor(0)
+      .setDepth(36)
+      .setVisible(false);
+
+    const bg = this.scene.add.graphics();
+    const title = this.scene.add
+      .text(0, -10, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: PALETTE_HEX.inkBlack,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5);
+    const subtitle = this.scene.add
+      .text(0, 14, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '12px',
+        color: '#5B4C3A',
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5);
+
+    container.add([bg, title, subtitle]);
+    return { container, bg, title, subtitle };
+  }
+
+  private updateNightBanner(snapshot: CombatSnapshot): void {
+    if (this.nightBannerSuppressed || snapshot.phase !== 'combat') {
+      if (this.nightBannerContainer.visible) {
+        this.nightBannerContainer.setVisible(false);
+      }
+      return;
+    }
+
+    const elapsedNightSec = Math.max(
+      0,
+      snapshot.nightDurationSec - snapshot.nightTimeRemaining,
+    );
+    const alpha = computeNightBannerAlpha(elapsedNightSec, NIGHT_BANNER_DURATION_SEC);
+    if (alpha <= 0.01) {
+      if (this.nightBannerContainer.visible) {
+        this.nightBannerContainer.setVisible(false);
+      }
+      return;
+    }
+
+    const scaleWidth = this.scene.scale?.width ?? 1280;
+    const cx = Math.round(scaleWidth * 0.5);
+    const baseTopY =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104;
+    const topY = this.bossHudActive ? baseTopY + 44 + 40 : baseTopY + 40;
+
+    if (
+      snapshot.night !== this.lastNightBannerNight ||
+      scaleWidth !== this.lastNightBannerWidth
+    ) {
+      const copy = formatNightBannerCopy(snapshot.night);
+      this.lastNightBannerNight = snapshot.night;
+      this.lastNightBannerWidth = scaleWidth;
+      this.nightBannerTitle.setText(copy.title);
+      this.nightBannerSubtitle.setText(copy.subtitle);
+      this.nightBannerTitle.setColor(
+        copy.isBoss ? '#9E2A1C' : PALETTE_HEX.inkBlack,
+      );
+
+      const panelW = Math.min(460, Math.max(300, Math.round(scaleWidth * 0.42)));
+      const panelH = 56;
+      const accentColor = copy.isBoss
+        ? DANGER_VERMILION
+        : copy.isNight1
+          ? PALETTE.lanternWarm
+          : 0x8c6d3f;
+
+      const g = this.nightBannerBg;
+      g.clear();
+      g.fillStyle(0xf5efe0, 0.92);
+      g.fillRoundedRect(-panelW * 0.5, -panelH * 0.5, panelW, panelH, 8);
+      g.lineStyle(1.6, PALETTE.inkBlack, 0.78);
+      g.strokeRoundedRect(-panelW * 0.5, -panelH * 0.5, panelW, panelH, 8);
+      g.fillStyle(accentColor, 0.92);
+      g.fillRoundedRect(-panelW * 0.5 + 3, -panelH * 0.5 + 6, 4, panelH - 12, 2);
+      g.fillRoundedRect(panelW * 0.5 - 7, -panelH * 0.5 + 6, 4, panelH - 12, 2);
+    }
+
+    const slideOffsetY = (1 - alpha) * -6;
+    this.nightBannerContainer.setPosition(cx, topY + slideOffsetY);
+    if (typeof this.nightBannerContainer.setAlpha === 'function') {
+      this.nightBannerContainer.setAlpha(alpha);
+    }
+    this.nightBannerContainer.setVisible(true);
   }
 
   private updateOverlayBanner(snapshot: CombatSnapshot): void {

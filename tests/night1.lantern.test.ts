@@ -13,6 +13,10 @@ import { CardEngine } from '../src/sim/cards';
 import { HAND_BASE_STATS, SECTS, WICKS_BY_ID } from '../src/data';
 import { ReplayPlayer, ReplayRecorder, SeededRng } from '../src/sim/core';
 import type { Card, InputFrame } from '../src/sim/contracts';
+import {
+  computeNightBannerAlpha,
+  formatNightBannerCopy,
+} from '../src/render/nightBannerCopy';
 
 const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
 
@@ -288,5 +292,48 @@ describe('Night 1 Dedicated Non-Numeric Mechanic — 初夜引灯 (Guiding Lante
     expect(liveSim.getSnapshot().night).toBe(2);
     expect(liveSim.getSnapshot().night1Lantern).toBeNull();
     expect(liveSim.getSnapshot().night1LanternsLit).toBe(0);
+  });
+
+  it('formats distinct Chinese ceremonial Night-Start banners for Night 1, Boss nights (N7/N14/N20), and normal nights with smooth alpha envelope', () => {
+    const n1 = formatNightBannerCopy(1);
+    expect(n1.isNight1).toBe(true);
+    expect(n1.isBoss).toBe(false);
+    expect(n1.title).toContain('初夜');
+    expect(n1.subtitle).toContain('引灯');
+
+    const n2 = formatNightBannerCopy(2);
+    expect(n2.isNight1).toBe(false);
+    expect(n2.isBoss).toBe(false);
+    expect(n2.title).toContain('第二夜');
+
+    for (const [bossNight, expectedName] of [
+      [7, '纸面判官'],
+      [14, '千灯阁'],
+      [20, '墨海之主'],
+    ] as const) {
+      const b = formatNightBannerCopy(bossNight);
+      expect(b.isBoss).toBe(true);
+      expect(b.title).toContain(expectedName);
+    }
+
+    // All 20 nights return crisp non-empty Chinese copy with zero English tokens
+    for (let n = 1; n <= 20; n++) {
+      const c = formatNightBannerCopy(n);
+      expect(c.title.length).toBeGreaterThan(0);
+      expect(c.subtitle.length).toBeGreaterThan(0);
+      expect(/[a-zA-Z]/.test(c.title)).toBe(false);
+      expect(/[a-zA-Z]/.test(c.subtitle)).toBe(false);
+    }
+
+    // Alpha envelope: 0 at negative/expired, smoothly ramps in, holds 1 at midpoint, fades out cleanly
+    expect(computeNightBannerAlpha(-0.1)).toBe(0);
+    expect(computeNightBannerAlpha(0)).toBe(0);
+    expect(computeNightBannerAlpha(0.14)).toBeGreaterThan(0.3);
+    expect(computeNightBannerAlpha(0.14)).toBeLessThan(0.7);
+    expect(computeNightBannerAlpha(1.0)).toBe(1);
+    expect(computeNightBannerAlpha(2.1)).toBeGreaterThan(0.2);
+    expect(computeNightBannerAlpha(2.1)).toBeLessThan(0.7);
+    expect(computeNightBannerAlpha(2.4)).toBe(0);
+    expect(computeNightBannerAlpha(5.0)).toBe(0);
   });
 });
