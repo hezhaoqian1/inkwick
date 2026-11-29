@@ -1,4 +1,4 @@
-import { ELEMENT_META, WAX_SEALS, WICKS_BY_ID } from '../data';
+import { ELEMENT_META, WALKERS_BY_ID, WAX_SEALS, WICKS_BY_ID } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import {
   DEFAULT_HAND_LIMIT,
@@ -18,6 +18,7 @@ import {
 } from './styles';
 import {
   buildSortedHandView,
+  compareCardsForSortMode,
   computeHandPreview,
   doesSpellUseAoeRadius,
   shouldTuckHandIdle,
@@ -280,14 +281,26 @@ export class HandUI {
 
   getSelectedHandIndices(): readonly number[] {
     if (!this.lastState) return [];
+    const hand = this.lastState.hand;
     const indexById = new Map<string, number>();
-    this.lastState.hand.forEach((card, idx) => indexById.set(card.id, idx));
-    const result: number[] = [];
+    hand.forEach((card, idx) => indexById.set(card.id, idx));
+
+    const selected: { readonly card: Card; readonly handIndex: number }[] = [];
+    const seenIdx = new Set<number>();
     for (const id of this.selectedCardIds) {
       const idx = indexById.get(id);
-      if (idx !== undefined) result.push(idx);
+      if (idx !== undefined && !seenIdx.has(idx)) {
+        seenIdx.add(idx);
+        selected.push({ card: hand[idx]!, handIndex: idx });
+      }
     }
-    return result;
+
+    // BUG-4a：按当前手牌视觉从左到右顺序返回（绝不依赖玩家历史点击顺序），
+    // 确保 scoringCards 结算顺序（如朱砂+4 先于 琉璃×1.5）与主元素平局判定和屏幕所见 1:1 对齐
+    selected.sort((a, b) =>
+      compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, this.sortMode),
+    );
+    return selected.map((entry) => entry.handIndex);
   }
 
   clearSelection(): void {
@@ -455,12 +468,21 @@ export class HandUI {
         nextSub = `${Number(cdTotal.toFixed(2))} 秒公共冷却`;
       } else if (this.lastPreview) {
         nextTitle = `施放 ${this.lastPreview.handName} [E]`;
-        nextSub =
+        if (this.lastPreview.betterHandHint) {
+          nextSub = this.lastPreview.isHandPowerFloored
+            ? `孤符保底 1× · 可凑「${this.lastPreview.betterHandHint.handName}」`
+            : `乱按衰减！可凑「${this.lastPreview.betterHandHint.handName}」`;
+        } else if (this.lastPreview.buildSynergyLabels.length > 0) {
+          nextSub = `✦ 契合构筑 ≈ ${this.lastPreview.estimatedScore}`;
+        } else if (
           this.lastPreview.handType === 'high_card' &&
           selectedIndices.length === 1 &&
           state.hand.length >= 4
-            ? '可多选杂牌顺手换牌'
-            : `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+        ) {
+          nextSub = '可多选杂牌顺手换牌';
+        } else {
+          nextSub = `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+        }
       } else {
         nextTitle = '施放法术 [E]';
         nextSub = '选 1–5 张 · 右键快施';
@@ -483,10 +505,19 @@ export class HandUI {
 
     if (!preview) {
       this.previewEl.classList.add('is-empty');
+      this.previewEl.classList.remove('is-synergy-hit', 'is-mash-warn');
       return;
     }
 
     this.previewEl.classList.remove('is-empty');
+    const isSynergyHit = preview.buildSynergyLabels.length > 0;
+    const isMashWarn =
+      preview.handType === 'high_card' &&
+      preview.handPowerMult < 1 &&
+      !preview.isHandPowerFloored &&
+      !isSynergyHit;
+    this.previewEl.classList.toggle('is-synergy-hit', isSynergyHit);
+    this.previewEl.classList.toggle('is-mash-warn', isMashWarn);
 
     const nameSpan = createEl(doc, 'span', 'iw-preview-hand-name', preview.handName);
     const lvSpan = createEl(doc, 'span', 'iw-preview-lv', `Lv.${preview.level}`);
@@ -522,6 +553,17 @@ export class HandUI {
 
     this.previewEl.append(nameSpan, mathWrap, spellBadge);
 
+    if (preview.buildSynergyLabels.length > 0) {
+      const synergyPill = createEl(
+        doc,
+        'span',
+        'iw-preview-synergy-pill',
+        `✦ 契合 · ${preview.buildSynergyLabels[0]}`,
+      );
+      synergyPill.title = preview.buildSynergyLabels.join(' ｜ ');
+      this.previewEl.appendChild(synergyPill);
+    }
+
     if (preview.handPowerMult < 1) {
       const powerText = preview.isHandPowerFloored
         ? '孤符保底 1×'
@@ -536,6 +578,17 @@ export class HandUI {
           `威能 ×${Number(preview.handPowerMult.toFixed(3))}`,
         ),
       );
+    }
+
+    if (preview.betterHandHint) {
+      const hint = preview.betterHandHint;
+      const hintTarget =
+        hint.isFusion && hint.fusionName ? `${hint.handName}·${hint.fusionName}` : hint.handName;
+      const hintText =
+        preview.isHandPowerFloored && hint.powerRatioVsCurrent < 1.2
+          ? `可凑「${hintTarget}」`
+          : `可凑「${hintTarget}」威能 ${hint.powerRatioVsCurrent}×`;
+      this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-hint-pill', hintText));
     }
 
     if (preview.extraCasts > 0) {
@@ -571,9 +624,14 @@ export class HandUI {
         ),
       );
     }
-    if (hasThunderSpell && spellMods.chainBonus > 0) {
+    // BUG-1 UI：仅在展示徽章处叠加行者额外雷链跳数（如雷公徒 +2），绝不篡改 scoringResult.spellModifiers.chainBonus
+    const walkerChainBonus = this.lastState?.walkerId
+      ? (WALKERS_BY_ID[this.lastState.walkerId]?.thunderChainBonus ?? 0)
+      : 0;
+    const displayChainBonus = spellMods.chainBonus + walkerChainBonus;
+    if (hasThunderSpell && displayChainBonus > 0) {
       this.previewEl.appendChild(
-        createEl(doc, 'span', 'iw-preview-power-pill is-boost', `雷+${spellMods.chainBonus}跳`),
+        createEl(doc, 'span', 'iw-preview-power-pill is-boost', `雷+${displayChainBonus}跳`),
       );
     }
 

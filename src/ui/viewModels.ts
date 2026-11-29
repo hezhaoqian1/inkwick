@@ -78,6 +78,30 @@ export interface HandPreviewContext {
   readonly effectiveMaxHandSize?: number;
 }
 
+export interface BetterHandHint {
+  readonly handType: HandType;
+  readonly handName: string;
+  readonly handPowerMult: number;
+  readonly isFusion: boolean;
+  readonly fusionName: string | null;
+  /** 凑出该牌型相比当前实际有效威能的倍率差（如 未保底 顺子 1.62 / 0.3 = 5.4；保底 1× 时 1.52 / 1.0 = 1.5） */
+  readonly powerRatioVsCurrent: number;
+}
+
+export interface PreferredSectRule {
+  readonly handTypes: ReadonlySet<HandType>;
+  readonly prefersFusion: boolean;
+  readonly boundElement: ElementType | null;
+}
+
+export type PreferredHandPreference =
+  | readonly PreferredSectRule[]
+  | {
+      readonly handTypes: ReadonlySet<HandType>;
+      readonly prefersFusion: boolean;
+      readonly boundElement?: ElementType | null;
+    };
+
 export interface HandPreviewModel {
   readonly evaluation: HandEvaluation;
   readonly scoringResult: ScoringResult;
@@ -96,6 +120,10 @@ export interface HandPreviewModel {
   readonly handPowerMult: number;
   /** 散牌孤符力微乘算后是否触发保底 1× */
   readonly isHandPowerFloored: boolean;
+  /** 当前选牌命中的构筑专精/招牌牌型协同标签（如「霜门·同素专精 ×1.46」「断桥雪 ×1.42」） */
+  readonly buildSynergyLabels: readonly string[];
+  /** 当玩家乱按弱散牌且当前手牌中已有更强真实牌型可凑时给出实时指路提示 */
+  readonly betterHandHint: BetterHandHint | null;
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
   readonly extraCasts: number;
@@ -126,6 +154,8 @@ export interface SectResonanceItem {
   readonly isMaxed: boolean;
   /** 顶部简洁进度文案，如「烬 2/3」「霜 3/5」「雷 5/5」 */
   readonly progressLabel: string;
+  /** 已激活门派的招牌推牌型短标（如「推同素」「推顺子」「推三条系」「推散/两对」「推两对/融合」） */
+  readonly specialtyTag: string | null;
   /** 其中通过「并蒂」副门派贡献的件数 */
   readonly dualContributedCount: number;
 }
@@ -158,6 +188,41 @@ const ELEMENT_SORT_ORDER: Readonly<Record<ElementType, number>> = {
   shadow: 3,
 };
 
+const ALL_ELEMENTS: readonly ElementType[] = ['ember', 'frost', 'thunder', 'shadow'];
+
+const ELEMENT_PAIRS: readonly (readonly [ElementType, ElementType])[] = [
+  ['ember', 'frost'],
+  ['ember', 'thunder'],
+  ['ember', 'shadow'],
+  ['frost', 'thunder'],
+  ['frost', 'shadow'],
+  ['thunder', 'shadow'],
+];
+
+/**
+ * 统一手牌视觉排序比较器（`draw_order` / `rank` / `element`），
+ * 供 `buildSortedHandView` 与 `HandUI.getSelectedHandIndices()` 共享单一真相源。
+ */
+export function compareCardsForSortMode(
+  aCard: Card,
+  aHandIndex: number,
+  bCard: Card,
+  bHandIndex: number,
+  sortMode: HandSortMode,
+): number {
+  if (sortMode === 'rank') {
+    if (bCard.rank !== aCard.rank) return bCard.rank - aCard.rank;
+    const elDiff = ELEMENT_SORT_ORDER[aCard.element] - ELEMENT_SORT_ORDER[bCard.element];
+    return elDiff !== 0 ? elDiff : aHandIndex - bHandIndex;
+  }
+  if (sortMode === 'element') {
+    const elDiff = ELEMENT_SORT_ORDER[aCard.element] - ELEMENT_SORT_ORDER[bCard.element];
+    if (elDiff !== 0) return elDiff;
+    if (bCard.rank !== aCard.rank) return bCard.rank - aCard.rank;
+    return aHandIndex - bHandIndex;
+  }
+  return aHandIndex - bHandIndex;
+}
 /** 无副作用确定性预览占位 RNG（与 CardEngine.preview() 严格对齐：绝不触发琉璃碎裂或概率分支） */
 function createPreviewRng(): Rng {
   return {
@@ -170,6 +235,581 @@ function createPreviewRng(): Rng {
     getState: () => 0,
     setState: () => undefined,
   };
+}
+
+const HAND_TYPE_STRENGTH_RANK: Readonly<Record<HandType, number>> = {
+  high_card: 0,
+  pair: 1,
+  two_pair: 2,
+  three_of_a_kind: 3,
+  flush: 4,
+  straight: 5,
+  full_house: 6,
+  four_of_a_kind: 7,
+  straight_flush: 8,
+  five_of_a_kind: 9,
+};
+
+const SIGNATURE_BUILD_WICK_IDS = new Set<string>([
+  'wick_snow_bridge',
+  'wick_step_lightning',
+  'wick_sky_bridge',
+  'wick_heaven_drum',
+  'wick_all_in_ink',
+  'wick_snapped_string',
+  'wick_twin_channel',
+  'wick_dual_ember_frost',
+  'wick_dual_ember_thunder',
+  'wick_dual_ember_shadow',
+  'wick_dual_frost_thunder',
+  'wick_dual_frost_shadow',
+  'wick_dual_thunder_shadow',
+]);
+
+function extractBuildSynergyLabels(
+  steps: readonly ScoreStep[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  evaluation?: HandEvaluation,
+): readonly string[] {
+  const sectLabels: string[] = [];
+  const wickLabels: string[] = [];
+  const seen = new Set<string>();
+  // BUG-3a 防御守卫：任何自定义 sectCatalog 下，浅层散牌（出牌不足 3 张）均禁止亮金专精标，
+  // 确保乱按 1–2 张烬牌绝不误亮「✦ 契合」，正常触发乱按警示与指路；同时保留 3–5 张伴随弃牌与泼墨全收合法散牌
+  const isShallowHighCard =
+    evaluation !== undefined &&
+    evaluation.handType === 'high_card' &&
+    evaluation.playedCards.length < 3;
+
+  for (const step of steps) {
+    if (step.sourceType === 'sect' && step.sourceId.endsWith('_specialty')) {
+      if (isShallowHighCard) {
+        continue;
+      }
+      const badge = formatScoreStepBadge(step, wickCatalog).badgeText;
+      const text = `${step.label} ${badge}`;
+      if (!seen.has(text)) {
+        seen.add(text);
+        sectLabels.push(text);
+      }
+      continue;
+    }
+
+    if (step.sourceType === 'wick') {
+      const isAshKilnScatterPayoff =
+        step.sourceId === 'wick_ash_kiln' && step.xMult !== undefined && step.xMult > 1;
+      if (SIGNATURE_BUILD_WICK_IDS.has(step.sourceId) || isAshKilnScatterPayoff) {
+        const badge = formatScoreStepBadge(step, wickCatalog).badgeText;
+        const label = formatScoreStepLabel(step);
+        const text = `${label} ${badge}`;
+        if (!seen.has(text)) {
+          seen.add(text);
+          wickLabels.push(text);
+        }
+      }
+    }
+  }
+
+  return [...sectLabels, ...wickLabels];
+}
+
+function collectActivePreferredHands(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>>,
+): readonly PreferredSectRule[] {
+  const rules: PreferredSectRule[] = [];
+  const items = computeSectResonanceView(wicks, wickCatalog, sectCatalog);
+  for (const item of items) {
+    const bonus = item.activeTier?.handTypeBonus;
+    if (!bonus) continue;
+    const handTypes = new Set<HandType>();
+    for (const ht of bonus.handTypes) {
+      if (ht !== 'high_card') handTypes.add(ht);
+    }
+    const prefersFusion = bonus.requiresFusion === true;
+    if (handTypes.size === 0 && !prefersFusion) continue;
+    const boundElement = sectCatalog[item.sectId]?.boundElement ?? null;
+    rules.push({ handTypes, prefersFusion, boundElement });
+  }
+  return rules;
+}
+
+function matchesBoundElement(ev: HandEvaluation, boundElement: ElementType | null): boolean {
+  if (boundElement === null) return true;
+  return (
+    ev.elementCounts[boundElement] > 0 ||
+    ev.primaryElement === boundElement ||
+    (ev.spell.mode === 'fusion' && ev.spell.elements.includes(boundElement))
+  );
+}
+
+function matchesAnyPreferredRule(
+  ev: HandEvaluation,
+  rules: readonly PreferredSectRule[],
+): boolean {
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]!;
+    if (!matchesBoundElement(ev, rule.boundElement)) continue;
+    if (rule.handTypes.has(ev.handType) || (rule.prefersFusion && ev.fusionType !== null)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findRankChains(
+  uniqueRanks: readonly number[],
+  targetLen: number,
+  maxGap: number,
+): number[][] {
+  const chains: number[][] = [];
+  if (uniqueRanks.length < targetLen || targetLen < 2) return chains;
+  const stepLimit = 1 + maxGap;
+  const buf: number[] = [];
+
+  const walk = (startIdx: number): void => {
+    if (buf.length === targetLen) {
+      chains.push(buf.slice());
+      return;
+    }
+    const need = targetLen - buf.length;
+    const lastRank = buf.length > 0 ? buf[buf.length - 1]! : -1;
+    for (let i = startIdx; i <= uniqueRanks.length - need; i++) {
+      const r = uniqueRanks[i]!;
+      if (lastRank !== -1 && r - lastRank > stepLimit) {
+        break;
+      }
+      buf.push(r);
+      walk(i + 1);
+      buf.pop();
+    }
+  };
+
+  walk(0);
+  return chains;
+}
+
+function buildPairRepsForRank(
+  cards: readonly Card[],
+  activeBoundElements: readonly ElementType[],
+): Card[][] {
+  const reps: Card[][] = [];
+  if (cards.length < 2) return reps;
+
+  const byEl = new Map<ElementType, Card[]>();
+  for (const c of cards) {
+    const arr = byEl.get(c.element) ?? [];
+    arr.push(c);
+    byEl.set(c.element, arr);
+  }
+
+  const seen = new Set<string>();
+  const addRep = (pair: Card[]): void => {
+    const sig = `${pair[0]!.id}|${pair[1]!.id}`;
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      reps.push(pair);
+    }
+  };
+
+  addRep([cards[0]!, cards[1]!]);
+
+  // 同元素对子代表（支撑 2+2 纯色组合融合，如 [烬,烬]+[霜,霜]）
+  for (const arr of byEl.values()) {
+    if (arr.length >= 2) {
+      addRep([arr[0]!, arr[1]!]);
+    }
+  }
+
+  // 跨元素对子代表（覆盖双引 1+1 融合、混色 2+2 融合与绑定元素偏好）
+  const presentEls = [...byEl.keys()];
+  for (let i = 0; i < presentEls.length; i++) {
+    for (let j = i + 1; j < presentEls.length; j++) {
+      addRep([byEl.get(presentEls[i]!)![0]!, byEl.get(presentEls[j]!)![0]!]);
+    }
+  }
+
+  // 兜底：若存在绑定元素，确保至少有一对含该元素
+  for (const be of activeBoundElements) {
+    const hit = byEl.get(be)?.[0];
+    if (hit) {
+      const other = cards.find((c) => c.id !== hit.id);
+      if (other) addRep([hit, other]);
+    }
+  }
+
+  return reps;
+}
+
+function buildGroupRepsOfSize(
+  cards: readonly Card[],
+  size: number,
+  activeBoundElements: readonly ElementType[],
+): Card[][] {
+  const reps: Card[][] = [];
+  if (cards.length < size) return reps;
+
+  const seen = new Set<string>();
+  const addRep = (pick: Card[]): void => {
+    if (pick.length !== size) return;
+    const sig = pick
+      .map((c) => c.id)
+      .sort()
+      .join('|');
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      reps.push(pick);
+    }
+  };
+
+  addRep(cards.slice(0, size));
+
+  if (cards.length > size) {
+    // 优先纳入每个活跃绑定元素
+    for (const be of activeBoundElements) {
+      const matching = cards.filter((c) => c.element === be);
+      if (matching.length > 0) {
+        const rest = cards.filter((c) => c.element !== be);
+        addRep([...matching, ...rest].slice(0, size));
+      }
+    }
+
+    // 若能凑出 2+2 / 3+2 融合元素配比（四条/五条），构造双元素融合候选
+    if (size >= 4) {
+      const byEl = new Map<ElementType, Card[]>();
+      for (const c of cards) {
+        const arr = byEl.get(c.element) ?? [];
+        arr.push(c);
+        byEl.set(c.element, arr);
+      }
+      for (const [e1, e2] of ELEMENT_PAIRS) {
+        const a1 = byEl.get(e1) ?? [];
+        const a2 = byEl.get(e2) ?? [];
+        if (a1.length >= 2 && a2.length >= 2 && a1.length + a2.length >= size) {
+          const take1 = Math.min(a1.length, size - 2);
+          const take2 = size - take1;
+          if (take1 >= 2 && take2 >= 2) {
+            addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+          }
+        }
+      }
+    }
+  }
+
+  return reps;
+}
+
+/**
+ * 覆盖全手牌（含扩手上限至 9–12+ 张，零盲区）的 O(N) 结构化候选生成器：
+ * 按点数/元素/顺子链枚举五条、同素顺子、四条、葫芦、同素、顺子（含跳顺）、三条、两对、对子及融合变体。
+ */
+function scanStructuredHandCandidates(
+  hand: readonly Card[],
+  evalOptions: ReturnType<typeof collectHandEvalOptions>,
+  activeBoundElements: readonly ElementType[],
+  prefersFusion: boolean,
+  consider: (candidate: readonly Card[]) => void,
+): void {
+  const flushMin = Math.min(MAX_CAST_CARDS, Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5)));
+  const straightMin = Math.min(
+    MAX_CAST_CARDS,
+    Math.max(2, Math.floor(evalOptions.straightMinCards ?? 5)),
+  );
+  const straightMaxGap = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
+
+  const byRank = new Map<number, Card[]>();
+  const byElement: Record<ElementType, Card[]> = {
+    ember: [],
+    frost: [],
+    thunder: [],
+    shadow: [],
+  };
+
+  for (let i = 0; i < hand.length; i++) {
+    const card = hand[i]!;
+    const rankList = byRank.get(card.rank) ?? [];
+    rankList.push(card);
+    byRank.set(card.rank, rankList);
+    byElement[card.element].push(card);
+  }
+
+  // 1. 按点数分组：五条 / 四条 / 三条 / 对子 / 两对 / 葫芦
+  const pairRanks: number[] = [];
+  const tripleRanks: number[] = [];
+  const pairRepsByRank = new Map<number, Card[][]>();
+  const tripleRepsByRank = new Map<number, Card[][]>();
+
+  for (const [rank, cards] of byRank.entries()) {
+    if (cards.length >= 5) {
+      for (const rep of buildGroupRepsOfSize(cards, 5, activeBoundElements)) {
+        consider(rep);
+      }
+    }
+    if (cards.length >= 4) {
+      for (const rep of buildGroupRepsOfSize(cards, 4, activeBoundElements)) {
+        consider(rep);
+      }
+    }
+    if (cards.length >= 3) {
+      tripleRanks.push(rank);
+      const tReps = buildGroupRepsOfSize(cards, 3, activeBoundElements);
+      tripleRepsByRank.set(rank, tReps);
+      for (const rep of tReps) {
+        consider(rep);
+      }
+    }
+    if (cards.length >= 2) {
+      pairRanks.push(rank);
+      const pReps = buildPairRepsForRank(cards, activeBoundElements);
+      pairRepsByRank.set(rank, pReps);
+      for (const rep of pReps) {
+        consider(rep);
+      }
+    }
+  }
+
+  // 葫芦（三条 + 不同点对子）
+  for (const r3 of tripleRanks) {
+    const tReps = tripleRepsByRank.get(r3)!;
+    for (const r2 of pairRanks) {
+      if (r2 === r3) continue;
+      const pReps = pairRepsByRank.get(r2)!;
+      for (const t of tReps) {
+        for (const p of pReps) {
+          consider([...t, ...p]);
+        }
+      }
+    }
+  }
+
+  // 两对（两组不同点对子）
+  for (let i = 0; i < pairRanks.length; i++) {
+    const r1 = pairRanks[i]!;
+    const p1Reps = pairRepsByRank.get(r1)!;
+    for (let j = i + 1; j < pairRanks.length; j++) {
+      const r2 = pairRanks[j]!;
+      const p2Reps = pairRepsByRank.get(r2)!;
+      for (const p1 of p1Reps) {
+        for (const p2 of p2Reps) {
+          consider([...p1, ...p2]);
+        }
+      }
+    }
+  }
+
+  // 2. 按元素分组：同元素 & 同元素顺子
+  for (const el of ALL_ELEMENTS) {
+    const elCards = byElement[el];
+    if (elCards.length < flushMin) continue;
+
+    // 同元素候选（高点优先，覆盖 flushMin 张与最多 5 张）
+    const sortedEl = [...elCards].sort((a, b) => b.rank - a.rank);
+    consider(sortedEl.slice(0, flushMin));
+    if (sortedEl.length > flushMin) {
+      consider(sortedEl.slice(0, Math.min(MAX_CAST_CARDS, sortedEl.length)));
+    }
+
+    // 同元素顺子候选（按该元素内部去重点数滑窗寻找顺子链）
+    const elByRank = new Map<number, Card>();
+    for (const c of elCards) {
+      if (!elByRank.has(c.rank)) elByRank.set(c.rank, c);
+    }
+    const elUniqueRanks = [...elByRank.keys()].sort((a, b) => a - b);
+    const sfChains = findRankChains(elUniqueRanks, straightMin, straightMaxGap);
+    const minSfSize = Math.max(flushMin, straightMin);
+    for (const chain of sfChains) {
+      const pick = chain.map((r) => elByRank.get(r)!);
+      if (pick.length < minSfSize) {
+        const pickedIds = new Set(pick.map((c) => c.id));
+        for (const extra of sortedEl) {
+          if (pick.length >= minSfSize) break;
+          if (!pickedIds.has(extra.id)) {
+            pick.push(extra);
+            pickedIds.add(extra.id);
+          }
+        }
+      }
+      consider(pick);
+    }
+  }
+
+  // 3. 按去重点数滑窗：顺子 / 跳顺（含绑定元素与融合变体）
+  const uniqueRanks = [...byRank.keys()].sort((a, b) => a - b);
+  const straightLengths =
+    prefersFusion && straightMin < MAX_CAST_CARDS && uniqueRanks.length >= MAX_CAST_CARDS
+      ? [straightMin, MAX_CAST_CARDS]
+      : [straightMin];
+
+  for (const chainLen of straightLengths) {
+    const chains = findRankChains(uniqueRanks, chainLen, straightMaxGap);
+    for (const chain of chains) {
+      // 默认代表
+      consider(chain.map((r) => byRank.get(r)![0]!));
+
+      // 绑定元素变体（确保 2 雷激活时顺子优先选中含雷牌）
+      for (const be of activeBoundElements) {
+        let hit = false;
+        const pick = chain.map((r) => {
+          const cardsAtRank = byRank.get(r)!;
+          const match = cardsAtRank.find((c) => c.element === be);
+          if (match) {
+            hit = true;
+            return match;
+          }
+          return cardsAtRank[0]!;
+        });
+        if (hit) consider(pick);
+      }
+
+      // 融合顺子变体（2+2 / 3+2 双元素覆盖）
+      if (prefersFusion && chainLen >= 4) {
+        for (const [e1, e2] of ELEMENT_PAIRS) {
+          let c1 = 0;
+          let c2 = 0;
+          const pick: Card[] = [];
+          for (const r of chain) {
+            const cardsAtRank = byRank.get(r)!;
+            const m1 = cardsAtRank.find((c) => c.element === e1);
+            const m2 = cardsAtRank.find((c) => c.element === e2);
+            if (m1 && m2) {
+              if (c1 <= c2) {
+                pick.push(m1);
+                c1++;
+              } else {
+                pick.push(m2);
+                c2++;
+              }
+            } else if (m1) {
+              pick.push(m1);
+              c1++;
+            } else if (m2) {
+              pick.push(m2);
+              c2++;
+            } else {
+              pick.push(cardsAtRank[0]!);
+            }
+          }
+          if (c1 >= 2 && c2 >= 2) {
+            consider(pick);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=8 张走精确 DFS，
+ * 9–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
+ * （仅对满足门派 `boundElement` 约束的招牌牌型附加优先级），让回报差一目了然。
+ */
+export function findBetterHandOpportunity(
+  hand: readonly Card[],
+  evalOptions: ReturnType<typeof collectHandEvalOptions>,
+  currentHandPowerMult: number,
+  preferred?: PreferredHandPreference,
+  ratioDenominator?: number,
+): BetterHandHint | null {
+  if (hand.length < 2 || currentHandPowerMult >= 1) {
+    return null;
+  }
+
+  const prefRules: readonly PreferredSectRule[] = !preferred
+    ? []
+    : 'handTypes' in preferred
+      ? [
+          {
+            handTypes: preferred.handTypes,
+            prefersFusion: preferred.prefersFusion,
+            boundElement: preferred.boundElement ?? null,
+          },
+        ]
+      : preferred;
+
+  let bestEval: HandEvaluation | null = null;
+  let bestPriority = currentHandPowerMult;
+  let bestPower = currentHandPowerMult;
+  let bestRank = 0;
+
+  const consider = (candidate: readonly Card[]): void => {
+    if (candidate.length < 2 || candidate.length > MAX_CAST_CARDS) return;
+    const ev = evaluateHand(candidate, evalOptions);
+    if (ev.handType === 'high_card') return;
+    const power = HAND_BASE_STATS[ev.handType].handPowerMult;
+    const matchesPref = matchesAnyPreferredRule(ev, prefRules);
+    const priority = power + (matchesPref ? 0.35 : 0);
+    const rank = HAND_TYPE_STRENGTH_RANK[ev.handType];
+    const isBetter =
+      bestEval === null ||
+      priority > bestPriority + 1e-6 ||
+      (Math.abs(priority - bestPriority) <= 1e-6 &&
+        ((ev.fusionType !== null && bestEval.fusionType === null) ||
+          (ev.fusionType === bestEval.fusionType && rank > bestRank)));
+    if (isBetter) {
+      bestEval = ev;
+      bestPriority = priority;
+      bestPower = power;
+      bestRank = rank;
+    }
+  };
+
+  if (hand.length <= 8) {
+    const maxSubset = Math.min(MAX_CAST_CARDS, hand.length);
+    const chosen: Card[] = [];
+    const dfs = (start: number): void => {
+      if (chosen.length >= 2) {
+        consider(chosen);
+      }
+      if (chosen.length === maxSubset) return;
+      for (let i = start; i < hand.length; i++) {
+        chosen.push(hand[i]!);
+        dfs(i + 1);
+        chosen.pop();
+      }
+    };
+    dfs(0);
+  } else {
+    const boundElementSet = new Set<ElementType>();
+    let prefersFusion = evalOptions.allowPairFusion === true;
+    for (const r of prefRules) {
+      if (r.boundElement !== null) boundElementSet.add(r.boundElement);
+      if (r.prefersFusion) prefersFusion = true;
+    }
+    scanStructuredHandCandidates(
+      hand,
+      evalOptions,
+      [...boundElementSet],
+      prefersFusion,
+      consider,
+    );
+  }
+
+  if (!bestEval) {
+    return null;
+  }
+
+  const resolved: HandEvaluation = bestEval;
+  const safeCurrent = Math.max(0.1, ratioDenominator ?? currentHandPowerMult);
+  return {
+    handType: resolved.handType,
+    handName: HAND_BASE_STATS[resolved.handType].name,
+    handPowerMult: bestPower,
+    isFusion: resolved.fusionType !== null,
+    fusionName: resolved.fusionType ? FUSION_META[resolved.fusionType].name : null,
+    powerRatioVsCurrent: Number((bestPower / safeCurrent).toFixed(1)),
+  };
+}
+
+function resolveSectSpecialtyTag(activeTier: SectTierBonus | null): string | null {
+  const bonus = activeTier?.handTypeBonus;
+  if (!bonus) return null;
+  if (bonus.requiresFusion) return '推两对/融合';
+  if ((bonus.addChipsPerNonScoringCard ?? 0) > 0) return '推散/两对';
+  if (bonus.handTypes.includes('flush') && !bonus.handTypes.includes('straight')) return '推同素';
+  if (bonus.handTypes.includes('straight') && !bonus.handTypes.includes('flush')) return '推顺子';
+  if (bonus.handTypes.includes('three_of_a_kind')) return '推三条系';
+  return null;
 }
 
 /**
@@ -266,6 +906,22 @@ export function computeHandPreview(
   const powerStep = scoringResult.steps.find((s) => s.sourceId === powerStepId);
   const handPowerMult = powerStep?.xMult ?? 1;
   const isHandPowerFloored = Boolean(powerStep && powerStep.label.includes('保底1倍'));
+  const buildSynergyLabels = extractBuildSynergyLabels(
+    scoringResult.steps,
+    wickCatalog,
+    evaluation,
+  );
+  const effectiveCurrentPower = isHandPowerFloored ? 1 : handPowerMult;
+  const betterHandHint =
+    evaluation.handType === 'high_card' && handPowerMult < 1 && buildSynergyLabels.length === 0
+      ? findBetterHandOpportunity(
+          hand,
+          evalOptions,
+          handPowerMult,
+          collectActivePreferredHands(wicks, wickCatalog, sectCatalog),
+          effectiveCurrentPower,
+        )
+      : null;
 
   const scoringCardIds = evaluation.scoringCards.map((c) => c.id);
   const nonScoringCardIds = evaluation.nonScoringCards.map((c) => c.id);
@@ -294,6 +950,8 @@ export function computeHandPreview(
       estimatedSpellDamage: scoringResult.spellDamage,
       handPowerMult,
       isHandPowerFloored,
+      buildSynergyLabels,
+      betterHandHint,
       previewHeadline,
       extraCasts: scoringResult.extraCasts,
       hasGlazeRisk,
@@ -327,6 +985,8 @@ export function computeHandPreview(
     estimatedSpellDamage: scoringResult.spellDamage,
     handPowerMult,
     isHandPowerFloored,
+    buildSynergyLabels,
+    betterHandHint,
     previewHeadline,
     extraCasts: scoringResult.extraCasts,
     hasGlazeRisk,
@@ -363,19 +1023,10 @@ export function buildSortedHandView(
 
   const indexed = hand.map((card, handIndex) => ({ card, handIndex }));
 
-  if (sortMode === 'rank') {
-    indexed.sort((a, b) => {
-      if (b.card.rank !== a.card.rank) return b.card.rank - a.card.rank;
-      const elDiff = ELEMENT_SORT_ORDER[a.card.element] - ELEMENT_SORT_ORDER[b.card.element];
-      return elDiff !== 0 ? elDiff : a.handIndex - b.handIndex;
-    });
-  } else if (sortMode === 'element') {
-    indexed.sort((a, b) => {
-      const elDiff = ELEMENT_SORT_ORDER[a.card.element] - ELEMENT_SORT_ORDER[b.card.element];
-      if (elDiff !== 0) return elDiff;
-      if (b.card.rank !== a.card.rank) return b.card.rank - a.card.rank;
-      return a.handIndex - b.handIndex;
-    });
+  if (sortMode !== 'draw_order') {
+    indexed.sort((a, b) =>
+      compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+    );
   }
 
   return indexed.map(({ card, handIndex }, displayIndex) => {
@@ -480,6 +1131,7 @@ export function computeSectResonanceView(
       neededForNext: nextTier ? Math.max(0, nextTier.requiredCount - count) : 0,
       isMaxed: nextTier === null && activeTier !== null,
       progressLabel,
+      specialtyTag: resolveSectSpecialtyTag(activeTier),
       dualContributedCount: dualContributed[sectId],
     });
   }

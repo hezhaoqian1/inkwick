@@ -104,6 +104,12 @@ export interface ShopConfig {
   /** 可选局外解锁白名单（未传表示全部可用） */
   readonly unlockedWickIds?: ReadonlySet<string>;
   readonly unlockedWeaponIds?: ReadonlySet<WeaponId>;
+  /** 外部夜市物价倍率（如灯阶 3+ ×1.1、每日异象「琉璃夜会」×1.15；默认 1，仅有限正数生效） */
+  readonly externalPriceMult?: number;
+  /** 焚化删牌额外定价倍率（如灯阶 8+ ×1.3；默认 1，仅有限正数生效） */
+  readonly incineratePriceMult?: number;
+  /** 牌组焚化硬下限张数（默认 15，灯阶 8+ 为 18；仅有限正整数生效，且不低于安全下界） */
+  readonly minDeckSize?: number;
 }
 
 export interface ShopPlayerSnapshot {
@@ -146,6 +152,12 @@ export interface ShopState {
   readonly tuneCountThisRun: number;
   readonly duplicateCountThisRun: number;
   readonly priceMult: number;
+  /** 外部夜市物价倍率（由 openNightShop / syncShopPriceMult 解析并持久化，默认 1） */
+  readonly externalPriceMult?: number;
+  /** 焚化删牌额外定价倍率（由 openNightShop / syncShopPriceMult 解析并持久化，默认 1） */
+  readonly incineratePriceMult?: number;
+  /** 本局生效的牌组焚化硬下限张数（默认 15，灯阶 8+ 为 18） */
+  readonly minDeckSize?: number;
   /** 5 杂门派基石「墨海通玄」：每夜首次刷新免费（由 openNightShop / syncShopPriceMult 实时同步） */
   readonly freeFirstReroll?: boolean;
   readonly pendingCardPack: PendingCardPack | null;

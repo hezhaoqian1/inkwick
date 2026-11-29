@@ -107,7 +107,9 @@ export const DUPLICATE_CARD_BASE_PRICE = DECK_SERVICE_PRICING.duplicateBasePrice
 export const DUPLICATE_CARD_INCREMENT = DECK_SERVICE_PRICING.duplicateIncrement;
 export const DUPLICATE_PER_NIGHT_LIMIT = DECK_SERVICE_PRICING.duplicatePerNightLimit;
 
-/** 牌组防膨胀硬上限 & 同元素同点数副本硬上限 */
+/** 牌组防膨胀硬上限、焚化硬下限默认/安全底线 & 同元素同点数副本硬上限 */
+export const MIN_DECK_SIZE = DECK_SERVICE_PRICING.minDeckSize;
+export const MIN_SAFE_DECK_SIZE = DECK_SERVICE_PRICING.glazeShatterMinDeckProtection;
 export const MAX_DECK_SIZE = DECK_SERVICE_PRICING.maxDeckSize;
 export const MAX_SAME_ELEMENT_RANK_COPIES = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
 
@@ -139,6 +141,53 @@ function getShopPhase(night: number): ShopPhase {
   return 'late';
 }
 
+function isValidPositiveMult(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0;
+}
+
+function isValidMinDeckSize(value: number | undefined): value is number {
+  return value !== undefined && Number.isInteger(value) && value > 0;
+}
+
+export function resolveExternalPriceMult(
+  config?: Pick<ShopConfig, 'externalPriceMult'>,
+  state?: Pick<ShopState, 'externalPriceMult'>,
+): number {
+  if (isValidPositiveMult(config?.externalPriceMult)) {
+    return config.externalPriceMult;
+  }
+  if (isValidPositiveMult(state?.externalPriceMult)) {
+    return state.externalPriceMult;
+  }
+  return 1;
+}
+
+export function resolveIncineratePriceMult(
+  config?: Pick<ShopConfig, 'incineratePriceMult'>,
+  state?: Pick<ShopState, 'incineratePriceMult'>,
+): number {
+  if (isValidPositiveMult(config?.incineratePriceMult)) {
+    return config.incineratePriceMult;
+  }
+  if (isValidPositiveMult(state?.incineratePriceMult)) {
+    return state.incineratePriceMult;
+  }
+  return 1;
+}
+
+export function resolveMinDeckSize(
+  config?: Pick<ShopConfig, 'minDeckSize'>,
+  state?: Pick<ShopState, 'minDeckSize'>,
+): number {
+  if (isValidMinDeckSize(config?.minDeckSize)) {
+    return Math.max(MIN_SAFE_DECK_SIZE, config.minDeckSize);
+  }
+  if (isValidMinDeckSize(state?.minDeckSize)) {
+    return Math.max(MIN_SAFE_DECK_SIZE, state.minDeckSize);
+  }
+  return MIN_DECK_SIZE;
+}
+
 export function applyPriceMultiplier(basePrice: number, priceMult: number): number {
   return Math.max(1, Math.round(basePrice * priceMult));
 }
@@ -146,6 +195,7 @@ export function applyPriceMultiplier(basePrice: number, priceMult: number): numb
 export function computeShopPriceMult(
   player: ShopPlayerSnapshot,
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  configOrExternalMult?: ShopConfig | number,
 ): number {
   let mult = WALKERS_BY_ID[player.walkerId].shopPriceMult;
   for (let i = 0; i < player.wicks.length; i++) {
@@ -155,7 +205,15 @@ export function computeShopPriceMult(
       mult *= wickMult;
     }
   }
-  return Number(mult.toFixed(4));
+  const rawExternal =
+    typeof configOrExternalMult === 'number'
+      ? configOrExternalMult
+      : configOrExternalMult?.externalPriceMult;
+  if (isValidPositiveMult(rawExternal)) {
+    mult *= rawExternal;
+  }
+  const rounded = Number(mult.toFixed(4));
+  return rounded > 0 ? rounded : mult;
 }
 
 export function getCurrentRerollPrice(
@@ -176,7 +234,13 @@ export function getCurrentRerollPrice(
       return 0;
     }
   }
-  return getShopRerollPrice(state.night, state.rerollCount, state.priceMult);
+  const baseExternal = resolveExternalPriceMult(undefined, state);
+  const effectiveExternal = resolveExternalPriceMult(config, state);
+  const effectivePriceMult =
+    effectiveExternal === baseExternal
+      ? state.priceMult
+      : state.priceMult * (effectiveExternal / baseExternal);
+  return getShopRerollPrice(state.night, state.rerollCount, effectivePriceMult);
 }
 
 export function getAddCardPrice(state: ShopState): number {
@@ -186,11 +250,18 @@ export function getAddCardPrice(state: ShopState): number {
   return applyPriceMultiplier(raw, state.priceMult);
 }
 
-export function getIncineratePrice(state: ShopState): number {
+export function getIncineratePrice(state: ShopState, config?: ShopConfig): number {
   const raw =
     DECK_SERVICE_PRICING.incinerateBasePrice +
     state.totalIncinerateCount * DECK_SERVICE_PRICING.incinerateIncrement;
-  return applyPriceMultiplier(raw, state.priceMult);
+  const incinerateMult = resolveIncineratePriceMult(config, state);
+  const baseExternal = resolveExternalPriceMult(undefined, state);
+  const effectiveExternal = resolveExternalPriceMult(config, state);
+  const effectivePriceMult =
+    effectiveExternal === baseExternal
+      ? state.priceMult
+      : state.priceMult * (effectiveExternal / baseExternal);
+  return applyPriceMultiplier(raw, effectivePriceMult * incinerateMult);
 }
 
 export function getApplySealPrice(state: ShopState, seal: ActiveWaxSeal): number {
@@ -270,7 +341,10 @@ export function syncShopPriceMult(
   config?: ShopConfig,
 ): ShopState {
   const wickLookup = buildWickLookup(config);
-  const nextPriceMult = computeShopPriceMult(player, wickLookup);
+  const externalPriceMult = resolveExternalPriceMult(config, state);
+  const incineratePriceMult = resolveIncineratePriceMult(config, state);
+  const minDeckSize = resolveMinDeckSize(config, state);
+  const nextPriceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const freeFirstReroll = countEquippedSects(player.wicks, wickLookup).misc >= 5;
   const nextSlots = state.slots.map((slot) =>
     slot.sold
@@ -283,6 +357,9 @@ export function syncShopPriceMult(
   return {
     ...state,
     priceMult: nextPriceMult,
+    externalPriceMult,
+    incineratePriceMult,
+    minDeckSize,
     freeFirstReroll,
     slots: nextSlots,
   };
@@ -883,7 +960,10 @@ export function openNightShop(
 ): ShopState {
   const safeNight = Math.max(1, Math.floor(night));
   const wickLookup = buildWickLookup(config);
-  const priceMult = computeShopPriceMult(player, wickLookup);
+  const externalPriceMult = resolveExternalPriceMult(config);
+  const incineratePriceMult = resolveIncineratePriceMult(config);
+  const minDeckSize = resolveMinDeckSize(config);
+  const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
 
   const preservedBySlot = new Map<number, ShopShelfItem>();
@@ -926,6 +1006,9 @@ export function openNightShop(
     tuneCountThisRun: player.tuneCountThisRun ?? 0,
     duplicateCountThisRun: player.duplicateCountThisRun ?? 0,
     priceMult,
+    externalPriceMult,
+    incineratePriceMult,
+    minDeckSize,
     freeFirstReroll: countEquippedSects(player.wicks, wickLookup).misc >= 5,
     pendingCardPack: null,
     pendingManualPack: null,
@@ -1889,7 +1972,7 @@ export function buyAddCard(
 
 /**
  * 夜市牌组服务 —— 焚化（永久删牌）：
- * 严格执行三道红线：每夜限 1 次、牌组硬下限 >= 15 张、跨夜递增定价。
+ * 严格执行三道红线：每夜限 1 次、牌组硬下限（默认 15 张，灯阶 8+ 为 18 张）、跨夜递增定价（叠乘 incineratePriceMult）。
  */
 export function buyIncinerateCard(
   state: ShopState,
@@ -1910,10 +1993,11 @@ export function buyIncinerateCard(
       player,
     );
   }
-  if (player.deck.length <= DECK_SERVICE_PRICING.minDeckSize) {
+  const minDeckSize = resolveMinDeckSize(config, syncedState);
+  if (player.deck.length <= minDeckSize) {
     return failAction(
       'MIN_DECK_SIZE_REACHED',
-      `牌组已达最低下限（${DECK_SERVICE_PRICING.minDeckSize} 张），无法继续焚化`,
+      `牌组已达最低下限（${minDeckSize} 张），无法继续焚化`,
       syncedState,
       player,
     );
@@ -1922,7 +2006,7 @@ export function buyIncinerateCard(
     return failAction('CARD_NOT_FOUND', '牌组中未找到指定符牌', syncedState, player);
   }
 
-  const cost = getIncineratePrice(syncedState);
+  const cost = getIncineratePrice(syncedState, config);
   if (player.inkDrops < cost) {
     return failAction(
       'INSUFFICIENT_INK',

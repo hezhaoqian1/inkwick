@@ -9,6 +9,7 @@ import {
   buyTuneCardRank,
   canLeaveShop,
   computeNightInterest,
+  computeShopPriceMult,
   createInitialShopPlayer,
   getAddCardPrice,
   getApplySealPrice,
@@ -21,6 +22,8 @@ import {
   MANUAL_PACK_BASE_PRICE,
   MAX_DECK_SIZE,
   MAX_SAME_ELEMENT_RANK_COPIES,
+  MIN_DECK_SIZE,
+  MIN_SAFE_DECK_SIZE,
   openNightShop,
   pickCardFromPack,
   pickManualFromPack,
@@ -44,6 +47,10 @@ import { DECK_SERVICE_PRICING, DUAL_SECT_SHOP_CONFIG, SHOP_SHELF_CONFIG } from '
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
+import {
+  buildDeckOverviewViewModel,
+  getDeckCardActionEligibility,
+} from '../../src/ui/shopViewModel';
 
 describe('shop — 确定性开店、8 槽配比与 m1_core / full 灯芯池', () => {
   it('相同种子生成完全一致的 8 槽货架（武器×2、灯芯×2、道具×2、符牌包×1、诀谱×1）', () => {
@@ -1238,5 +1245,227 @@ describe('shop — M2 秘籍卷轴 3 选 1 亲和、符牌包主元素亲和与�
         }
       }
     }
+  });
+});
+
+describe('shop — [BUG-5] externalPriceMult / incineratePriceMult / minDeckSize 贯通与默认回退', () => {
+  it('externalPriceMult 叠乘行者与灯芯物价倍率，统一作用于 8 格货架/刷新/全部牌组服务且跨操作不丢失', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 500);
+    const gamblerWithPeddler: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('gambler', 500),
+      wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+    };
+
+    // computeShopPriceMult 支持 ShopConfig 与数值两种传参，合法有限正数叠乘，非法值安全回退 1
+    expect(computeShopPriceMult(basePlayer)).toBe(1);
+    expect(computeShopPriceMult(basePlayer, WICKS_BY_ID, { externalPriceMult: 1.1 })).toBe(1.1);
+    expect(computeShopPriceMult(basePlayer, WICKS_BY_ID, 1.25)).toBe(1.25);
+    expect(
+      computeShopPriceMult(gamblerWithPeddler, WICKS_BY_ID, { externalPriceMult: 1.1 }),
+    ).toBe(Number((1.15 * 0.85 * 1.1).toFixed(4)));
+    for (const bad of [0, -1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(computeShopPriceMult(basePlayer, WICKS_BY_ID, { externalPriceMult: bad })).toBe(1);
+    }
+
+    // 同一随机种子对比默认 vs externalPriceMult: 1.1
+    const sBase = openNightShop(1, basePlayer, [], new SeededRng('bug5-ext-mult'));
+    const sTier3 = openNightShop(1, basePlayer, [], new SeededRng('bug5-ext-mult'), {
+      externalPriceMult: 1.1,
+    });
+
+    expect(sBase.priceMult).toBe(1);
+    expect(sBase.externalPriceMult).toBe(1);
+    expect(sBase.incineratePriceMult).toBe(1);
+    expect(sBase.minDeckSize).toBe(MIN_DECK_SIZE);
+
+    expect(sTier3.priceMult).toBe(1.1);
+    expect(sTier3.externalPriceMult).toBe(1.1);
+    for (let i = 0; i < 8; i++) {
+      expect(sTier3.slots[i]!.price).toBe(Math.max(1, Math.round(sBase.slots[i]!.basePrice * 1.1)));
+    }
+    // 刷新（第 1 夜首刷 4->4、二刷 6->7）与全部牌组服务价格一致按 1.1× 抬升
+    expect(getCurrentRerollPrice(sTier3)).toBe(Math.round(4 * 1.1));
+    expect(getCurrentRerollPrice({ ...sTier3, rerollCount: 1 })).toBe(Math.round(6 * 1.1));
+    expect(getAddCardPrice(sTier3)).toBe(Math.round(10 * 1.1)); // 11
+    expect(getIncineratePrice(sTier3)).toBe(Math.round(16 * 1.1)); // 18
+    expect(getApplySealPrice(sTier3, 'gold_wax')).toBe(Math.round(14 * 1.1)); // 15
+    expect(getDyeCardPrice(sTier3)).toBe(Math.round(12 * 1.1)); // 13
+    expect(getTuneCardRankPrice(sTier3)).toBe(Math.round(10 * 1.1)); // 11
+    expect(getDuplicateCardPrice(sTier3)).toBe(Math.round(18 * 1.1)); // 20
+
+    // 跨夜锁定保留槽从 basePrice 重算，绝不二次复利
+    const locked = toggleLockSlot(sTier3, 0);
+    const nextNight = openNightShop(2, basePlayer, locked.slots, new SeededRng('bug5-ext-n2'), {
+      externalPriceMult: 1.1,
+    });
+    expect(nextNight.slots[0]!.basePrice).toBe(sTier3.slots[0]!.basePrice);
+    expect(nextNight.slots[0]!.price).toBe(Math.max(1, Math.round(sTier3.slots[0]!.basePrice * 1.1)));
+
+    // 在带 externalPriceMult: 1.1 的商店内买/卖商灯（即使后续调用不传 config），externalPriceMult 依然持久生效
+    const peddlerDef = WICKS_BY_ID['wick_night_peddler']!;
+    const slotsWithPeddler = sTier3.slots.slice();
+    slotsWithPeddler[2] = {
+      slotIndex: 2,
+      category: 'wick',
+      id: peddlerDef.id,
+      wickId: peddlerDef.id,
+      sect: peddlerDef.sect,
+      rarity: peddlerDef.rarity,
+      isTwin: false,
+      name: peddlerDef.name,
+      basePrice: peddlerDef.price,
+      price: Math.max(1, Math.round(peddlerDef.price * 1.1)),
+      locked: false,
+      sold: false,
+      shortEffect: peddlerDef.shortEffect,
+    };
+    const boughtPeddler = buyShelfItem(
+      { ...sTier3, slots: slotsWithPeddler },
+      basePlayer,
+      2,
+      new SeededRng('bug5-peddler'),
+    );
+    expect(boughtPeddler.ok).toBe(true);
+    if (!boughtPeddler.ok) return;
+    expect(boughtPeddler.state.externalPriceMult).toBe(1.1);
+    expect(boughtPeddler.state.priceMult).toBe(Number((0.85 * 1.1).toFixed(4))); // 0.935
+
+    const soldPeddler = sellWickInShop(boughtPeddler.state, boughtPeddler.player, 0);
+    expect(soldPeddler.ok).toBe(true);
+    if (!soldPeddler.ok) return;
+    expect(soldPeddler.state.externalPriceMult).toBe(1.1);
+    expect(soldPeddler.state.priceMult).toBe(1.1);
+  });
+
+  it('incineratePriceMult 叠乘焚化定价并同步生效于 getIncineratePrice / buyIncinerateCard / UI 视图模型', () => {
+    const rng = new SeededRng('bug5-inc-mult');
+    const player = createInitialShopPlayer('lantern_bearer', 200);
+
+    // 仅开启 incineratePriceMult: 1.3 -> 16 * 1.3 = 20.8 -> 21
+    const shopIncOnly = openNightShop(1, player, [], rng, { incineratePriceMult: 1.3 });
+    expect(shopIncOnly.incineratePriceMult).toBe(1.3);
+    expect(getIncineratePrice(shopIncOnly)).toBe(21);
+
+    // 叠加 externalPriceMult: 1.1 与 incineratePriceMult: 1.3 -> 16 * 1.1 * 1.3 = 22.88 -> 23
+    const shopTier8 = openNightShop(1, player, [], rng, {
+      externalPriceMult: 1.1,
+      incineratePriceMult: 1.3,
+    });
+    expect(getIncineratePrice(shopTier8)).toBe(23);
+
+    // 精确边界：22 墨滴必须被 INSUFFICIENT_INK 拦截，23 墨滴精确成交且不传 config 也扣 23 墨
+    const poorPlayer: ShopPlayerSnapshot = { ...player, inkDrops: 22 };
+    const failPoor = buyIncinerateCard(shopTier8, poorPlayer, poorPlayer.deck[0]!.id);
+    expect(failPoor.ok).toBe(false);
+    if (!failPoor.ok) {
+      expect(failPoor.error).toBe('INSUFFICIENT_INK');
+      expect(failPoor.reason).toContain('23');
+    }
+
+    const exactPlayer: ShopPlayerSnapshot = { ...player, inkDrops: 23 };
+    const vmExact = buildDeckOverviewViewModel(shopTier8, exactPlayer);
+    expect(vmExact.incineratePrice).toBe(23);
+    expect(vmExact.canIncinerate).toBe(true);
+
+    const okInc = buyIncinerateCard(shopTier8, exactPlayer, exactPlayer.deck[0]!.id);
+    expect(okInc.ok).toBe(true);
+    if (!okInc.ok) return;
+    expect(okInc.cost).toBe(23);
+    expect(okInc.player.inkDrops).toBe(0);
+    // 第 2 次焚化（raw=22）：22 * 1.1 * 1.3 = 31.46 -> 31
+    expect(getIncineratePrice(okInc.state)).toBe(31);
+
+    // 非法 incineratePriceMult 安全回退 1
+    for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const sBad = openNightShop(1, player, [], rng, { incineratePriceMult: bad });
+      expect(sBad.incineratePriceMult).toBe(1);
+      expect(getIncineratePrice(sBad)).toBe(16);
+    }
+  });
+
+  it('minDeckSize 控制引擎与 UI 焚化下限，支持可选覆盖，且对非法值与过低值执行安全回退/钳位', () => {
+    const rng = new SeededRng('bug5-min-deck');
+    const base = createInitialShopPlayer('lantern_bearer', 300);
+    const deck19 = base.deck.slice(0, 19);
+    const player19: ShopPlayerSnapshot = { ...base, deck: deck19 };
+
+    // minDeckSize: 18 -> 19 张可焚至 18 张，18 张即被拒（不传 config 亦遵循 state.minDeckSize）
+    const shop18 = openNightShop(1, player19, [], rng, { minDeckSize: 18 });
+    expect(shop18.minDeckSize).toBe(18);
+
+    const vm19 = buildDeckOverviewViewModel(shop18, player19);
+    expect(vm19.minDeckSize).toBe(18);
+    expect(vm19.canIncinerate).toBe(true);
+
+    const burnedTo18 = buyIncinerateCard(shop18, player19, deck19[0]!.id);
+    expect(burnedTo18.ok).toBe(true);
+    if (!burnedTo18.ok) return;
+    expect(burnedTo18.player.deck).toHaveLength(18);
+
+    // 下一夜重置每夜限次后，18 张牌仍被 MIN_DECK_SIZE_REACHED 拦截，且 UI 视图与单牌可选性 100% 同步
+    const shop18Night2 = openNightShop(2, burnedTo18.player, [], rng, { minDeckSize: 18 });
+    const blocked18 = buyIncinerateCard(shop18Night2, burnedTo18.player, burnedTo18.player.deck[0]!.id);
+    expect(blocked18.ok).toBe(false);
+    if (!blocked18.ok) {
+      expect(blocked18.error).toBe('MIN_DECK_SIZE_REACHED');
+      expect(blocked18.reason).toContain('18 张');
+    }
+
+    const vm18 = buildDeckOverviewViewModel(shop18Night2, burnedTo18.player);
+    expect(vm18.minDeckSize).toBe(18);
+    expect(vm18.canIncinerate).toBe(false);
+    expect(vm18.incinerateDisabledReason).toBe('牌组达最低保护下限 (18张)');
+    expect(getDeckCardActionEligibility(burnedTo18.player.deck[0]!, 'incinerate', vm18)).toEqual({
+      eligible: false,
+      reason: '牌组达最低保护下限 (18张)',
+    });
+
+    // buildDeckOverviewViewModel 可选参数覆盖（数值与 ShopConfig 两种写法）
+    const defaultShop = openNightShop(2, player19, [], rng);
+    const vmOverrideNum = buildDeckOverviewViewModel(defaultShop, player19, 20);
+    expect(vmOverrideNum.minDeckSize).toBe(20);
+    expect(vmOverrideNum.canIncinerate).toBe(false);
+    expect(vmOverrideNum.incinerateDisabledReason).toBe('牌组达最低保护下限 (20张)');
+
+    const vmOverrideCfg = buildDeckOverviewViewModel(defaultShop, player19, {
+      minDeckSize: 18,
+      incineratePriceMult: 1.3,
+    });
+    expect(vmOverrideCfg.minDeckSize).toBe(18);
+    expect(vmOverrideCfg.incineratePrice).toBe(21);
+    expect(vmOverrideCfg.canIncinerate).toBe(true);
+
+    // 非法 minDeckSize（0 / 负数 / 小数 / NaN / Infinity）安全回退默认 MIN_DECK_SIZE(15)
+    for (const badMin of [0, -5, 18.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const sBad = openNightShop(1, base, [], rng, { minDeckSize: badMin });
+      expect(sBad.minDeckSize).toBe(MIN_DECK_SIZE);
+    }
+
+    // 过低正整数（如 2）钳位至安全下界 MIN_SAFE_DECK_SIZE(5)
+    const shopLowFloor = openNightShop(1, base, [], rng, { minDeckSize: 2 });
+    expect(shopLowFloor.minDeckSize).toBe(MIN_SAFE_DECK_SIZE);
+    const player5: ShopPlayerSnapshot = { ...base, deck: base.deck.slice(0, MIN_SAFE_DECK_SIZE) };
+    const blocked5 = buyIncinerateCard(shopLowFloor, player5, player5.deck[0]!.id);
+    expect(blocked5.ok).toBe(false);
+    if (!blocked5.ok) {
+      expect(blocked5.error).toBe('MIN_DECK_SIZE_REACHED');
+      expect(blocked5.reason).toContain(`${MIN_SAFE_DECK_SIZE} 张`);
+    }
+
+    // 兼容旧版未带可选字段的 ShopState：安全回退 1 / 1 / 15
+    const legacyState: ShopState = {
+      ...defaultShop,
+      externalPriceMult: undefined,
+      incineratePriceMult: undefined,
+      minDeckSize: undefined,
+    };
+    const player15: ShopPlayerSnapshot = { ...base, deck: base.deck.slice(0, MIN_DECK_SIZE) };
+    const legacyVm = buildDeckOverviewViewModel(legacyState, player15);
+    expect(legacyVm.minDeckSize).toBe(MIN_DECK_SIZE);
+    expect(legacyVm.incineratePrice).toBe(16);
+    expect(legacyVm.canIncinerate).toBe(false);
+    const legacyBlocked = buyIncinerateCard(legacyState, player15, player15.deck[0]!.id);
+    expect(legacyBlocked.ok).toBe(false);
+    if (!legacyBlocked.ok) expect(legacyBlocked.error).toBe('MIN_DECK_SIZE_REACHED');
   });
 });

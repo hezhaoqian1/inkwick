@@ -35,6 +35,40 @@ const RARITY_LABELS: Readonly<Record<WickDefinition['rarity'], string>> = {
 };
 
 /**
+ * 提炼灯芯在计分与战斗中的触发阶段短标签（去重、按结算顺序排列），
+ * 让玩家悬停灯芯时一眼分清「逐牌 / 留手 / 总分 / 事件 / 改规则」触发时机与槽位排序价值。
+ */
+export function getWickPhaseLabels(def: WickDefinition | undefined): readonly string[] {
+  if (!def) return [];
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  const push = (label: string): void => {
+    if (!seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  };
+
+  if (def.scoringRules) {
+    for (const rule of def.scoringRules) {
+      if (rule.phase === 'on_card_scored') push('逐牌结算');
+      else if (rule.phase === 'on_held_card') push('留手结算');
+      else if (rule.phase === 'on_score') push('总分结算');
+    }
+  }
+  if (def.eventHooks && def.eventHooks.length > 0) {
+    push('事件触发');
+  }
+  if (
+    def.ruleModifiers &&
+    Object.values(def.ruleModifiers).some((v) => v !== undefined && v !== false)
+  ) {
+    push('改规则');
+  }
+  return labels;
+}
+
+/**
  * 顶部中间严格 5 槽灯芯栏 + 门派 2/3/5 实时共鸣计数栏（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 规范）：
  * - 严格 5 个槽位，槽间绘有清晰的 `→` 箭头强调从左到右依次触发
  * - 支持「并蒂」(Dual-Sect) 双色并蒂莲徽与双门派同时计数
@@ -277,6 +311,9 @@ export class WickBarUI {
           sectTag,
           createEl(doc, 'span', 'iw-tip-pill', def ? RARITY_LABELS[def.rarity] : '灯芯'),
         );
+        for (const phaseLabel of getWickPhaseLabels(def)) {
+          tipTags.appendChild(createEl(doc, 'span', 'iw-tip-pill iw-tip-phase-pill', phaseLabel));
+        }
         if (wick.temporary) {
           const tempTag = createEl(doc, 'span', 'iw-tip-pill', '本夜临时');
           tempTag.style.borderColor = '#F2B35B';
@@ -388,8 +425,11 @@ export class WickBarUI {
       pill.append(
         createIconSpan(doc, renderSectSvg(item.sectId, 13)),
         createEl(doc, 'span', 'iw-sect-progress', item.progressLabel),
-        dotsWrap,
       );
+      if (item.activeTier && item.specialtyTag) {
+        pill.appendChild(createEl(doc, 'span', 'iw-sect-specialty', item.specialtyTag));
+      }
+      pill.appendChild(dotsWrap);
       this.sectStripEl.appendChild(pill);
     }
   }

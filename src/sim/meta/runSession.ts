@@ -190,14 +190,22 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
   const unlockedPools = getUnlockedPools(input.save, {
     unlockAllOverride: input.unlockAllOverride,
   });
+
+  const rawAnomalyShopMult = Number(anomalyMods.shopPriceMult ?? 1);
+  const anomalyShopMult =
+    Number.isFinite(rawAnomalyShopMult) && rawAnomalyShopMult > 0 ? rawAnomalyShopMult : 1;
+  const metaShopPriceMult = Number((lampModifiers.shopPriceMult * anomalyShopMult).toFixed(4));
+  const incineratePriceMult = lampModifiers.incineratePriceMult;
+  const minDeckSize = lampModifiers.minDeckSize;
+
   const shopConfig: ShopConfig = {
     wickPoolMode: input.wickPoolMode ?? 'full',
     unlockedWickIds: unlockedPools.wicks,
     unlockedWeaponIds: unlockedPools.weapons,
+    externalPriceMult: metaShopPriceMult,
+    incineratePriceMult,
+    minDeckSize,
   };
-
-  const anomalyShopMult = Number(anomalyMods.shopPriceMult ?? 1);
-  const metaShopPriceMult = Number((lampModifiers.shopPriceMult * anomalyShopMult).toFixed(4));
 
   return {
     isDailyChallenge,
@@ -210,7 +218,7 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     initialPlayer,
     shopConfig,
     metaShopPriceMult,
-    minDeckSize: lampModifiers.minDeckSize,
+    minDeckSize,
     unlockedPools,
   };
 }

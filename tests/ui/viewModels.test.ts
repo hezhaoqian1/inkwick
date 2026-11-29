@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SECTS, WICKS_BY_ID } from '../../src/data';
 import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
 import { ScoringSandbox } from '../../src/ui/ScoringSandbox';
-import { WickBarUI } from '../../src/ui/WickBarUI';
+import { WickBarUI, getWickPhaseLabels } from '../../src/ui/WickBarUI';
 import {
   FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
@@ -13,6 +14,7 @@ import {
   computeScoreAnimationPlan,
   computeSectResonanceView,
   doesSpellUseAoeRadius,
+  findBetterHandOpportunity,
   formatNightTimer,
   formatScoreStepBadge,
   formatScoreStepLabel,
@@ -1713,6 +1715,801 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(fusionRow!.children[3]!.textContent).toBe('融合触发');
     } finally {
       sandbox.destroy();
+    }
+  });
+
+  it('构筑推牌型明示与反乱按指路：顶部共鸣条显示推牌型短标，乱按散牌提示手中更优牌型，凑出构筑招牌牌型亮起契合高光', () => {
+    // 1. 顶部 5 大门派共鸣 specialtyTag 映射：激活显示推牌型，未激活返回 null
+    const allFiveRes = [
+      ...computeSectResonanceView([
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      ]),
+      ...computeSectResonanceView([
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ]),
+      ...computeSectResonanceView([
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ]),
+    ];
+    const tagOf = (sect: string, active: boolean) =>
+      allFiveRes.find((r) => r.sectId === sect && Boolean(r.activeTier) === active)?.specialtyTag;
+
+    expect(tagOf('ember', true)).toBe('推散/两对');
+    expect(tagOf('frost', true)).toBe('推同素');
+    expect(tagOf('thunder', true)).toBe('推顺子');
+    expect(tagOf('shadow', true)).toBe('推三条系');
+    expect(tagOf('misc', true)).toBe('推两对/融合');
+    expect(tagOf('shadow', false)).toBeNull();
+
+    // 2. 霜门同素构筑（中期带藏霜袖，留手霜牌提供正倍率 -> 非保底真实 ×0.3 衰减）：
+    //    同一手牌「乱按 1 张」vs「凑 4 张霜同素」形成鲜明视觉与收益反差
+    const frostWicks: readonly WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+    const frostTestHand: readonly Card[] = [
+      { id: 'ff_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'ff_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'ff_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'ff_f8', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'ff_f9', element: 'frost', rank: 9, seal: 'cinnabar' },
+      { id: 'ff_s2', element: 'shadow', rank: 2, seal: 'none' },
+    ];
+
+    const mashed = computeHandPreview(frostTestHand, [0], {
+      wicks: frostWicks,
+      manualLevels: { flush: 4 },
+    })!;
+    expect(mashed.handType).toBe('high_card');
+    expect(mashed.handPowerMult).toBe(0.3);
+    expect(mashed.isHandPowerFloored).toBe(false);
+    expect(mashed.buildSynergyLabels).toEqual([]);
+    expect(mashed.betterHandHint).not.toBeNull();
+    expect(mashed.betterHandHint!.handType).toBe('flush');
+    expect(mashed.betterHandHint!.handName).toBe('同元素');
+    expect(mashed.betterHandHint!.powerRatioVsCurrent).toBe(5.1);
+
+    const thoughtful = computeHandPreview(frostTestHand, [1, 2, 3, 4], {
+      wicks: frostWicks,
+      manualLevels: { flush: 4 },
+    })!;
+    expect(thoughtful.handType).toBe('flush');
+    expect(thoughtful.betterHandHint).toBeNull();
+    expect(thoughtful.buildSynergyLabels.some((s) => s.includes('霜门·同素专精'))).toBe(true);
+    expect(thoughtful.estimatedScore).toBeGreaterThan(mashed.estimatedScore * 20);
+
+    // 3. 雷门跳点 4 张顺子构筑：findBetterHandOpportunity 尊重规则灯芯（步雷诀+跳电弧），乱按时精准提示「顺子 5.4×」
+    const thunderWicks: readonly WickState[] = [
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+    ];
+    const gappedStraightHand: readonly Card[] = [
+      { id: 'ts_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'ts_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'ts_t5', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'ts_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'ts_s10', element: 'shadow', rank: 10, seal: 'none' },
+    ];
+    const thunderMash = computeHandPreview(gappedStraightHand, [4], {
+      wicks: thunderWicks,
+      manualLevels: { high_card: 4 },
+    })!;
+    expect(thunderMash.isHandPowerFloored).toBe(false);
+    expect(thunderMash.betterHandHint?.handType).toBe('straight');
+    expect(thunderMash.betterHandHint?.powerRatioVsCurrent).toBe(5.4);
+    expect(
+      findBetterHandOpportunity(
+        [
+          { id: 'h1', element: 'ember', rank: 1, seal: 'none' },
+          { id: 'h2', element: 'frost', rank: 4, seal: 'none' },
+          { id: 'h3', element: 'shadow', rank: 9, seal: 'none' },
+        ],
+        {},
+        0.3,
+      ),
+    ).toBeNull();
+
+    // 4. 燃灰窑伴弃散牌构筑：故意打 1 张高点 + 2 张伴弃杂牌属于正向构筑契合，绝不误报乱按警告
+    const ashKilnPreview = computeHandPreview(frostTestHand, [0, 1, 5], {
+      wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+    })!;
+    expect(ashKilnPreview.handType).toBe('high_card');
+    expect(ashKilnPreview.buildSynergyLabels.some((s) => s.includes('燃灰窑'))).toBe(true);
+    expect(ashKilnPreview.betterHandHint).toBeNull();
+
+    // 5. DOM 实测：WickBarUI 渲染 .iw-sect-specialty，HandUI 在乱按与凑成招牌牌型间切换 .is-mash-warn / .is-synergy-hit
+    class TinyEl {
+      id = '';
+      tagName: string;
+      private _cls = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      offsetWidth = 60;
+      dataset: Record<string, string> = {};
+      children: TinyEl[] = [];
+      parent: TinyEl | null = null;
+      ownerDocument: TinyDoc;
+      listeners = new Map<string, ((ev?: unknown) => void)[]>();
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.add(c);
+          this._cls = [...s].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.delete(c);
+          this._cls = [...s].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          const next = force ?? !s.has(c);
+          if (next) s.add(c);
+          else s.delete(c);
+          this._cls = [...s].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._cls.split(/\s+/).includes(c),
+      };
+      constructor(doc: TinyDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._cls;
+      }
+      set className(v: string) {
+        this._cls = v;
+      }
+      get lastChild(): TinyEl | null {
+        return this.children[this.children.length - 1] ?? null;
+      }
+      appendChild(c: TinyEl): TinyEl {
+        c.parent = this;
+        this.children.push(c);
+        return c;
+      }
+      append(...nodes: TinyEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: TinyEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (ev?: unknown) => void): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      blur(): void {}
+      findByClass(cls: string): TinyEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): TinyEl[] {
+        const out: TinyEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class TinyDoc {
+      defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        setTimeout: () => 1,
+        clearTimeout: () => undefined,
+      };
+      head: TinyEl;
+      private styleEl: TinyEl | null = null;
+      constructor() {
+        this.head = new TinyEl(this, 'head');
+      }
+      getElementById(id: string): TinyEl | null {
+        return this.styleEl && this.styleEl.id === id ? this.styleEl : null;
+      }
+      createElement(tag: string): TinyEl {
+        const el = new TinyEl(this, tag);
+        if (tag === 'style') this.styleEl = el;
+        return el;
+      }
+    }
+
+    const tDoc = new TinyDoc();
+    const wRoot = new TinyEl(tDoc, 'div');
+    const bar = new WickBarUI();
+    bar.mount(wRoot as unknown as HTMLElement);
+    try {
+      bar.update({ wicks: frostWicks });
+      const specTags = wRoot.findAllByClass('iw-sect-specialty').map((e) => e.textContent);
+      expect(specTags).toEqual(['推同素']);
+    } finally {
+      bar.destroy();
+    }
+
+    const hRoot = new TinyEl(tDoc, 'div');
+    const hand = new HandUI();
+    hand.mount(hRoot as unknown as HTMLElement);
+    try {
+      hand.update({
+        hand: frostTestHand,
+        handLimit: 8,
+        drawPileCount: 16,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: frostWicks,
+        manualLevels: { flush: 4 },
+      });
+      const cards = hRoot.findAllByClass('iw-card');
+      // 乱按第 1 张散牌 -> 出现 .is-mash-warn、指路徽标与施放键警示
+      cards[0]!.click();
+      const ribbon = hRoot.findByClass('iw-preview-ribbon')!;
+      expect(ribbon.classList.contains('is-mash-warn')).toBe(true);
+      expect(ribbon.classList.contains('is-synergy-hit')).toBe(false);
+      expect(hRoot.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「同元素」威能 5.1×');
+      expect(hRoot.findByClass('iw-cast-btn-sub')!.textContent).toBe('乱按衰减！可凑「同元素」');
+
+      // 改选 4 张霜牌 -> 切换为 .is-synergy-hit、契合构筑徽标，不再显示乱按指路
+      hand.clearSelection();
+      const refreshedCards = hRoot.findAllByClass('iw-card');
+      for (const idx of [1, 2, 3, 4]) refreshedCards[idx]!.click();
+      expect(ribbon.classList.contains('is-synergy-hit')).toBe(true);
+      expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
+      expect(hRoot.findByClass('iw-preview-hint-pill')).toBeNull();
+      expect(hRoot.findByClass('iw-preview-synergy-pill')!.textContent).toContain('✦ 契合 · 霜门·同素专精');
+      expect(hRoot.findByClass('iw-cast-btn-sub')!.textContent).toContain('✦ 契合构筑');
+    } finally {
+      hand.destroy();
+    }
+  });
+
+  it('Track C 回归：BUG-1 雷公徒预览+2跳、BUG-3a/3b/3c/3d 构筑推牌守卫与 12 牌零盲区、BUG-4a 左到右选牌序、BUG-4c 灯芯阶段标签', () => {
+    class CEl {
+      id = '';
+      tagName: string;
+      private _cls = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      offsetWidth = 60;
+      dataset: Record<string, string> = {};
+      children: CEl[] = [];
+      parent: CEl | null = null;
+      ownerDocument: CDoc;
+      listeners = new Map<string, ((ev?: unknown) => void)[]>();
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.add(c);
+          this._cls = [...s].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.delete(c);
+          this._cls = [...s].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const s = new Set(this._cls.split(/\s+/).filter(Boolean));
+          const next = force ?? !s.has(c);
+          if (next) s.add(c);
+          else s.delete(c);
+          this._cls = [...s].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._cls.split(/\s+/).includes(c),
+      };
+      constructor(doc: CDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._cls;
+      }
+      set className(v: string) {
+        this._cls = v;
+      }
+      get lastChild(): CEl | null {
+        return this.children[this.children.length - 1] ?? null;
+      }
+      appendChild(c: CEl): CEl {
+        c.parent = this;
+        this.children.push(c);
+        return c;
+      }
+      append(...nodes: CEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: CEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (ev?: unknown) => void): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      blur(): void {}
+      findByClass(cls: string): CEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): CEl[] {
+        const out: CEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class CDoc {
+      defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        setTimeout: () => 1,
+        clearTimeout: () => undefined,
+      };
+      head: CEl;
+      private styleEl: CEl | null = null;
+      constructor() {
+        this.head = new CEl(this, 'head');
+      }
+      getElementById(id: string): CEl | null {
+        return this.styleEl && this.styleEl.id === id ? this.styleEl : null;
+      }
+      createElement(tag: string): CEl {
+        const el = new CEl(this, tag);
+        if (tag === 'style') this.styleEl = el;
+        return el;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. BUG-1 UI：thunder_disciple 在 HandUI 预览徽章含 +2 行者雷链跳数，且绝不篡改 scoringResult.spellModifiers.chainBonus
+    // -----------------------------------------------------------------------
+    {
+      const doc = new CDoc();
+      const root = new CEl(doc, 'div');
+      let lastObservedChainBonus = -1;
+      const handUI = new HandUI({
+        onSelectionChange: (_indices, preview) => {
+          lastObservedChainBonus = preview?.scoringResult.spellModifiers.chainBonus ?? -1;
+        },
+      });
+      handUI.mount(root as unknown as HTMLElement);
+      try {
+        const thunderHand: readonly Card[] = [
+          { id: 'td_t6', element: 'thunder', rank: 6, seal: 'none' },
+          { id: 'td_t6b', element: 'thunder', rank: 6, seal: 'none' },
+          { id: 'td_e5', element: 'ember', rank: 5, seal: 'none' },
+        ];
+        const thunderWicks: readonly WickState[] = [
+          { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+          { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+        ];
+        handUI.update({
+          hand: thunderHand,
+          handLimit: 8,
+          drawPileCount: 12,
+          discardPileCount: 0,
+          drawProgress: 0.1,
+          castCooldownRemaining: 0,
+          walkerId: 'thunder_disciple',
+          wicks: thunderWicks,
+        });
+        const cards = root.findAllByClass('iw-card');
+        cards[0]!.click();
+        cards[1]!.click();
+
+        // 铜铃(+1) + 2雷(+1) = 引擎 chainBonus 2；HandUI 预览叠加雷公徒(+2) 显示「雷+4跳」
+        expect(lastObservedChainBonus).toBe(2);
+        const ribbonText = root.findByClass('iw-preview-ribbon')!.allText();
+        expect(ribbonText).toContain('雷+4跳');
+
+        // 仅单选烬牌时，不显示雷链跳数徽章
+        handUI.clearSelection();
+        root.findAllByClass('iw-card')[2]!.click();
+        expect(root.findByClass('iw-preview-ribbon')!.allText()).not.toContain('跳');
+
+        // 零灯芯雷公徒打单张雷牌也正确显示「雷+2跳」，且引擎 chainBonus 保持 0
+        handUI.clearSelection();
+        handUI.update({
+          hand: thunderHand,
+          handLimit: 8,
+          drawPileCount: 12,
+          discardPileCount: 0,
+          drawProgress: 0.1,
+          castCooldownRemaining: 0,
+          walkerId: 'thunder_disciple',
+          wicks: [],
+        });
+        root.findAllByClass('iw-card')[0]!.click();
+        expect(lastObservedChainBonus).toBe(0);
+        expect(root.findByClass('iw-preview-ribbon')!.allText()).toContain('雷+2跳');
+      } finally {
+        handUI.destroy();
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. BUG-3a：2 烬下单出 1 张烬牌（即便在自定义无 minNonScoringCards 的 sectCatalog 下）绝不亮 ✦ 契合，正常报 .is-mash-warn + betterHandHint
+    // -----------------------------------------------------------------------
+    {
+      const emberWicks: readonly WickState[] = [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+      ];
+      const emberHand: readonly Card[] = [
+        { id: 'e3a_1', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'e3a_2', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'e3a_3', element: 'frost', rank: 6, seal: 'none' },
+        { id: 'e3a_4', element: 'thunder', rank: 4, seal: 'none' },
+      ];
+      // 构造自定义 sectCatalog，刻意去掉 minNonScoringCards，检验 UI 侧防御守卫
+      const customSects = {
+        ...SECTS,
+        ember: {
+          ...SECTS.ember,
+          tiers: SECTS.ember.tiers.map((t) => ({
+            ...t,
+            handTypeBonus: t.handTypeBonus
+              ? { ...t.handTypeBonus, minNonScoringCards: 0 }
+              : undefined,
+          })),
+        },
+      };
+
+      const singleEmberPreview = computeHandPreview(emberHand, [0], {
+        wicks: emberWicks,
+        sectCatalog: customSects,
+      })!;
+      expect(singleEmberPreview.handType).toBe('high_card');
+      expect(singleEmberPreview.isHandPowerFloored).toBe(false);
+      expect(singleEmberPreview.buildSynergyLabels).toEqual([]);
+      expect(singleEmberPreview.betterHandHint?.handType).toBe('pair');
+
+      const doc = new CDoc();
+      const root = new CEl(doc, 'div');
+      const handUI = new HandUI();
+      handUI.mount(root as unknown as HTMLElement);
+      try {
+        handUI.update({
+          hand: emberHand,
+          handLimit: 8,
+          drawPileCount: 12,
+          discardPileCount: 0,
+          drawProgress: 0.1,
+          castCooldownRemaining: 0,
+          wicks: emberWicks,
+        });
+        root.findAllByClass('iw-card')[0]!.click();
+        const ribbon = root.findByClass('iw-preview-ribbon')!;
+        expect(ribbon.classList.contains('is-synergy-hit')).toBe(false);
+        expect(ribbon.classList.contains('is-mash-warn')).toBe(true);
+        expect(root.findByClass('iw-preview-synergy-pill')).toBeNull();
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「对子」威能 3.7×');
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('乱按衰减！可凑「对子」');
+      } finally {
+        handUI.destroy();
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. BUG-3b：首夜裸装 isHandPowerFloored === true 不显示自相矛盾的「乱按衰减！」与「威能 3.7×」
+    // -----------------------------------------------------------------------
+    {
+      const night1PairHand: readonly Card[] = [
+        { id: 'n1_e9', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'n1_f5', element: 'frost', rank: 5, seal: 'none' },
+        { id: 'n1_t5', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'n1_s2', element: 'shadow', rank: 2, seal: 'none' },
+      ];
+      const pairFloored = computeHandPreview(night1PairHand, [0], { wicks: [] })!;
+      expect(pairFloored.isHandPowerFloored).toBe(true);
+      expect(pairFloored.betterHandHint?.handType).toBe('pair');
+      // 有效分母为保底 1.0：1.1 / 1.0 = 1.1（绝非 1.1 / 0.3 = 3.7！）
+      expect(pairFloored.betterHandHint?.powerRatioVsCurrent).toBe(1.1);
+
+      const doc = new CDoc();
+      const root = new CEl(doc, 'div');
+      const handUI = new HandUI();
+      handUI.mount(root as unknown as HTMLElement);
+      try {
+        handUI.update({
+          hand: night1PairHand,
+          handLimit: 8,
+          drawPileCount: 20,
+          discardPileCount: 0,
+          drawProgress: 0.2,
+          castCooldownRemaining: 0,
+          wicks: [],
+        });
+        root.findAllByClass('iw-card')[0]!.click();
+        const ribbon = root.findByClass('iw-preview-ribbon')!;
+        expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
+        expect(root.findByClass('iw-preview-power-pill')!.textContent).toBe('孤符保底 1×');
+        // 1.1 < 1.2 -> 仅显示温和「可凑「对子」」，不出现 3.7× 或「乱按衰减！」
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「对子」');
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('孤符保底 1× · 可凑「对子」');
+        expect(ribbon.allText()).not.toContain('3.7');
+        expect(root.allText()).not.toContain('乱按衰减');
+
+        // 同素（1.52 / 1.0 = 1.5 >= 1.2）时显示真实有效「威能 1.5×」且仍不标「乱按衰减！」
+        const night1FlushHand: readonly Card[] = [
+          { id: 'nf_e9', element: 'ember', rank: 9, seal: 'none' },
+          { id: 'nf_f1', element: 'frost', rank: 1, seal: 'none' },
+          { id: 'nf_f3', element: 'frost', rank: 3, seal: 'none' },
+          { id: 'nf_f5', element: 'frost', rank: 5, seal: 'none' },
+          { id: 'nf_f7', element: 'frost', rank: 7, seal: 'none' },
+          { id: 'nf_f10', element: 'frost', rank: 10, seal: 'none' },
+        ];
+        handUI.clearSelection();
+        handUI.update({
+          hand: night1FlushHand,
+          handLimit: 8,
+          drawPileCount: 20,
+          discardPileCount: 0,
+          drawProgress: 0.2,
+          castCooldownRemaining: 0,
+          wicks: [],
+        });
+        root.findAllByClass('iw-card')[0]!.click();
+        expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「同元素」威能 1.5×');
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('孤符保底 1× · 可凑「同元素」');
+      } finally {
+        handUI.destroy();
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. BUG-3c：2 霜激活（boundElement='frost'）时，手牌含「烬同素 vs 霜四条」绝不误把异色烬同素排在霜四条前面
+    // -----------------------------------------------------------------------
+    {
+      const twoFrostWicks: readonly WickState[] = [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ];
+      // 5 张烬牌凑烬同素（1.52，异色不吃霜门专精）+ 4 张霜 8 凑霜四条（1.85）
+      const crossElemHand: readonly Card[] = [
+        { id: 'ce_e1', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'ce_e3', element: 'ember', rank: 3, seal: 'none' },
+        { id: 'ce_e5', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'ce_e7', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'ce_e10', element: 'ember', rank: 10, seal: 'none' },
+        { id: 'ce_f8a', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'ce_f8b', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'ce_f8c', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'ce_f8d', element: 'frost', rank: 8, seal: 'none' },
+      ];
+      const crossPreview = computeHandPreview(crossElemHand, [0], {
+        wicks: twoFrostWicks,
+        effectiveMaxHandSize: 10,
+      })!;
+      expect(crossPreview.betterHandHint?.handType).toBe('four_of_a_kind');
+
+      // 反例验证：若同素本身是霜同素（满足 boundElement='frost'），则 1.52 + 0.35 = 1.87 > 1.85，正确推荐霜同素
+      const matchingElemHand: readonly Card[] = [
+        { id: 'me_f1', element: 'frost', rank: 1, seal: 'none' },
+        { id: 'me_f3', element: 'frost', rank: 3, seal: 'none' },
+        { id: 'me_f5', element: 'frost', rank: 5, seal: 'none' },
+        { id: 'me_f7', element: 'frost', rank: 7, seal: 'none' },
+        { id: 'me_f10', element: 'frost', rank: 10, seal: 'none' },
+        { id: 'me_e8a', element: 'ember', rank: 8, seal: 'none' },
+        { id: 'me_e8b', element: 'ember', rank: 8, seal: 'none' },
+        { id: 'me_e8c', element: 'ember', rank: 8, seal: 'none' },
+        { id: 'me_e8d', element: 'ember', rank: 8, seal: 'none' },
+      ];
+      const matchPreview = computeHandPreview(matchingElemHand, [5], {
+        wicks: twoFrostWicks,
+        effectiveMaxHandSize: 10,
+      })!;
+      expect(matchPreview.betterHandHint?.handType).toBe('flush');
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. BUG-3d：10–12 张扩手牌中，第 9–12 张组成的四条 / 同素 / 顺子均能被精准发现（零截断盲区）
+    // -----------------------------------------------------------------------
+    {
+      const filler8: readonly Card[] = [
+        { id: 'fl_0', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'fl_1', element: 'frost', rank: 2, seal: 'none' },
+        { id: 'fl_2', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 'fl_3', element: 'shadow', rank: 5, seal: 'none' },
+        { id: 'fl_4', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'fl_5', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'fl_6', element: 'thunder', rank: 10, seal: 'none' },
+        { id: 'fl_7', element: 'shadow', rank: 1, seal: 'none' },
+      ];
+
+      // 12 张牌：第 9–12 张（下标 8..11）凑成四条 9
+      const twelveFourKind: readonly Card[] = [
+        ...filler8,
+        { id: 'fk_0', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'fk_1', element: 'frost', rank: 9, seal: 'none' },
+        { id: 'fk_2', element: 'thunder', rank: 9, seal: 'none' },
+        { id: 'fk_3', element: 'shadow', rank: 9, seal: 'none' },
+      ];
+      expect(findBetterHandOpportunity(twelveFourKind, {}, 0.3)?.handType).toBe('four_of_a_kind');
+
+      // 12 张牌：第 9–12 张全霜牌 + 下标 5 的霜 8 凑成 5 张霜同素（前 8 张仅有 1 张霜且全手无顺子/三条，截断时绝无同素）
+      const twelveFlush: readonly Card[] = [
+        { id: 'ff0', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'ff1', element: 'thunder', rank: 2, seal: 'none' },
+        { id: 'ff2', element: 'shadow', rank: 4, seal: 'none' },
+        { id: 'ff3', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'ff4', element: 'thunder', rank: 7, seal: 'none' },
+        { id: 'ff5', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'ff6', element: 'shadow', rank: 10, seal: 'none' },
+        { id: 'ff7', element: 'ember', rank: 2, seal: 'none' },
+        { id: 'ff8', element: 'frost', rank: 1, seal: 'none' },
+        { id: 'ff9', element: 'frost', rank: 4, seal: 'none' },
+        { id: 'ff10', element: 'frost', rank: 7, seal: 'none' },
+        { id: 'ff11', element: 'frost', rank: 10, seal: 'none' },
+      ];
+      expect(findBetterHandOpportunity(twelveFlush, {}, 0.3)?.handType).toBe('flush');
+
+      // 11 张牌：第 9–11 张补齐 5-6-7-8-9 / 6-7-8-9-10 顺子（前 8 张最大仅 2 连且全手无三条/同素，截断时绝无顺子）
+      const elevenStraight: readonly Card[] = [
+        { id: 'st0', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'st1', element: 'frost', rank: 1, seal: 'none' },
+        { id: 'st2', element: 'thunder', rank: 3, seal: 'none' },
+        { id: 'st3', element: 'shadow', rank: 3, seal: 'none' },
+        { id: 'st4', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'st5', element: 'frost', rank: 6, seal: 'none' },
+        { id: 'st6', element: 'thunder', rank: 10, seal: 'none' },
+        { id: 'st7', element: 'shadow', rank: 10, seal: 'none' },
+        { id: 'st8', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'st9', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'st10', element: 'thunder', rank: 9, seal: 'none' },
+      ];
+      expect(findBetterHandOpportunity(elevenStraight, {}, 0.3)?.handType).toBe('straight');
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. BUG-4a：HandUI 先点右侧牌再点左侧牌，getSelectedHandIndices() 与 onCast 严格按视觉从左到右顺序返回
+    // -----------------------------------------------------------------------
+    {
+      const doc = new CDoc();
+      const root = new CEl(doc, 'div');
+      let castedIndices: readonly number[] = [];
+      let castedScore = 0;
+      const handUI = new HandUI({
+        onCast: (indices, preview) => {
+          castedIndices = indices;
+          castedScore = preview?.estimatedScore ?? 0;
+        },
+      });
+      handUI.mount(root as unknown as HTMLElement);
+      try {
+        const orderHand: readonly Card[] = [
+          { id: 'ord_frost_glaze', element: 'frost', rank: 7, seal: 'glaze' },
+          { id: 'ord_ember_cinnabar', element: 'ember', rank: 7, seal: 'cinnabar' },
+        ];
+        handUI.update({
+          hand: orderHand,
+          handLimit: 8,
+          drawPileCount: 10,
+          discardPileCount: 0,
+          drawProgress: 0.1,
+          castCooldownRemaining: 0,
+        });
+
+        // 入牌序下：屏幕从左到右为 [0:霜7(琉璃), 1:烬7(朱砂)]
+        // 故意先点右侧 [1]，再点左侧 [0] -> 必须按视觉左到右返回 [0, 1]！
+        const drawCards = root.findAllByClass('iw-card');
+        drawCards[1]!.click();
+        drawCards[0]!.click();
+        expect(handUI.getSelectedHandIndices()).toEqual([0, 1]);
+
+        // 切到按元素排序：视觉从左到右变为 [1:烬7(朱砂), 0:霜7(琉璃)]
+        // 选牌顺序自动跟随视觉左→右变为 [1, 0]（朱砂+4 先于 琉璃×1.5，倍率 9.9 > 7.7！）
+        handUI.setSortMode('element');
+        expect(handUI.getSelectedHandIndices()).toEqual([1, 0]);
+
+        // 清空后在按元素排序下故意先点右侧(霜7)再点左侧(烬7)，仍严格返回视觉左到右 [1, 0]
+        handUI.clearSelection();
+        const elemCards = root.findAllByClass('iw-card');
+        expect(elemCards[0]!.dataset.cardId).toBe('ord_ember_cinnabar');
+        expect(elemCards[1]!.dataset.cardId).toBe('ord_frost_glaze');
+        elemCards[1]!.click();
+        elemCards[0]!.click();
+        expect(handUI.getSelectedHandIndices()).toEqual([1, 0]);
+
+        // 点击施放按钮，onCast 收到 [1, 0] 且预览分数为 (16+7+7) * ((2+4)*1.5*1.1) = 30 * 9.9 = 297
+        root.findByClass('iw-cast-btn')!.click();
+        expect(castedIndices).toEqual([1, 0]);
+        expect(castedScore).toBe(297);
+      } finally {
+        handUI.destroy();
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. BUG-4c UI：WickBarUI 悬停提示展示灯芯触发阶段标签（逐牌 / 留手 / 总分 / 事件 / 改规则）
+    // -----------------------------------------------------------------------
+    {
+      expect(getWickPhaseLabels(WICKS_BY_ID.wick_frozen_sleeve)).toEqual(['留手结算']);
+      expect(getWickPhaseLabels(WICKS_BY_ID.wick_eternal_rime)).toEqual(['留手结算', '改规则']);
+      expect(getWickPhaseLabels(WICKS_BY_ID.wick_remnant_ember)).toEqual(['逐牌结算']);
+      expect(getWickPhaseLabels(WICKS_BY_ID.wick_gleaner)).toEqual(['总分结算', '事件触发']);
+      expect(getWickPhaseLabels(WICKS_BY_ID.wick_shadow_follow)).toEqual(['事件触发']);
+
+      const doc = new CDoc();
+      const root = new CEl(doc, 'div');
+      const bar = new WickBarUI();
+      bar.mount(root as unknown as HTMLElement);
+      try {
+        bar.update({
+          wicks: [
+            { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+            { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+            { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+            { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+          ],
+        });
+        const slots = root.findAllByClass('iw-wick-slot');
+        const phaseTextsOf = (slotIdx: number) =>
+          slots[slotIdx]!.findAllByClass('iw-tip-phase-pill').map((el) => el.textContent);
+
+        expect(phaseTextsOf(0)).toEqual(['留手结算']);
+        expect(phaseTextsOf(1)).toEqual(['留手结算', '改规则']);
+        expect(phaseTextsOf(2)).toEqual(['逐牌结算']);
+        expect(phaseTextsOf(3)).toEqual(['总分结算', '事件触发']);
+      } finally {
+        bar.destroy();
+      }
     }
   });
 });

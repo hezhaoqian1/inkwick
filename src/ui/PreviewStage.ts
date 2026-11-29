@@ -52,10 +52,19 @@ import { injectInkwickStyles } from './styles';
 
 export type PreviewStageMode = 'combat' | 'sandbox' | 'shop';
 
+export type PreviewBuildPresetId =
+  | 'default'
+  | 'frost_flush'
+  | 'thunder_straight'
+  | 'shadow_trips'
+  | 'dual_fusion';
+
 export interface PreviewStageOptions {
   readonly initialMode?: PreviewStageMode;
   readonly seed?: number;
   readonly walkerId?: WalkerId;
+  /** 可选直接加载流派试玩预设（霜门同素 / 雷门顺子 / 影门三条 / 并蒂融合） */
+  readonly initialPreset?: PreviewBuildPresetId;
   /** 严守 ART_UI_DIRECTION.md §7：开发工具条默认隐藏在 F 键后（default: false） */
   readonly showDevBarInitially?: boolean;
 }
@@ -63,6 +72,7 @@ export interface PreviewStageOptions {
 export interface CardsPreviewStageHandle {
   setMode(mode: PreviewStageMode): void;
   getMode(): PreviewStageMode;
+  loadBuildPreset(presetId: PreviewBuildPresetId): void;
   toggleDevBar(force?: boolean): boolean;
   isDevBarVisible(): boolean;
   openWalkerModal(): void;
@@ -157,6 +167,171 @@ export function mountCardsPreviewStage(
     };
   };
 
+  const buildPresetSnapshot = (
+    presetId: PreviewBuildPresetId,
+  ): {
+    readonly player: ShopPlayerSnapshot;
+    readonly night: number;
+    readonly seed: number;
+    readonly openingDraw: number;
+  } => {
+    if (presetId === 'frost_flush') {
+      const base = createInitialShopPlayer('frost_wanderer', 145);
+      const deck: Card[] = [
+        ...Array.from({ length: 24 }, (_, i) => ({
+          id: `pf_f_${i}`,
+          element: 'frost' as const,
+          rank: 4 + (i % 6),
+          seal: i < 3 ? ('glaze' as const) : i < 5 ? ('cinnabar' as const) : ('none' as const),
+        })),
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `pf_o_${i}`,
+          element: i % 2 === 0 ? ('ember' as const) : ('shadow' as const),
+          rank: 3 + (i % 6),
+          seal: i === 0 ? ('ink_seal' as const) : ('none' as const),
+        })),
+      ];
+      return {
+        night: 6,
+        seed: 202611291,
+        openingDraw: 7,
+        player: {
+          ...base,
+          deck,
+          manualLevels: { ...base.manualLevels, flush: 4, straight_flush: 3 },
+          wicks: [
+            { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+            { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+            { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+            { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+            { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+          ],
+          weapons: [
+            { id: 'brush_edge', tier: 2, cooldownRemaining: 0 },
+            { id: 'bronze_bell', tier: 2, cooldownRemaining: 0 },
+          ],
+        },
+      };
+    }
+
+    if (presetId === 'thunder_straight') {
+      const base = createInitialShopPlayer('thunder_disciple', 145);
+      const deck: Card[] = [
+        ...Array.from({ length: 24 }, (_, i) => ({
+          id: `pt_t_${i}`,
+          element: 'thunder' as const,
+          rank: 2 + (i % 8),
+          seal: i < 3 ? ('cinnabar' as const) : i < 5 ? ('gold_wax' as const) : ('none' as const),
+        })),
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `pt_o_${i}`,
+          element: i % 2 === 0 ? ('ember' as const) : ('frost' as const),
+          rank: 3 + (i % 6),
+          seal: 'none' as const,
+        })),
+      ];
+      return {
+        night: 6,
+        seed: 202611292,
+        openingDraw: 7,
+        player: {
+          ...base,
+          deck,
+          manualLevels: { ...base.manualLevels, straight: 4, straight_flush: 3 },
+          wicks: [
+            { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+            { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+            { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+            { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+            { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+          ],
+          weapons: [
+            { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+            { id: 'bronze_bell', tier: 2, cooldownRemaining: 0 },
+          ],
+        },
+      };
+    }
+
+    if (presetId === 'shadow_trips') {
+      const base = createInitialShopPlayer('faceless_actor', 145);
+      const targetRanks = [2, 3, 7, 8];
+      const deck: Card[] = [
+        ...Array.from({ length: 24 }, (_, i) => ({
+          id: `ps_s_${i}`,
+          element: 'shadow' as const,
+          rank: targetRanks[i % targetRanks.length]!,
+          seal: i < 3 ? ('cinnabar' as const) : i < 5 ? ('glaze' as const) : ('none' as const),
+        })),
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `ps_o_${i}`,
+          element: i % 2 === 0 ? ('ember' as const) : ('frost' as const),
+          rank: targetRanks[i % targetRanks.length]!,
+          seal: 'none' as const,
+        })),
+      ];
+      return {
+        night: 7,
+        seed: 202611293,
+        openingDraw: 7,
+        player: {
+          ...base,
+          deck,
+          manualLevels: { ...base.manualLevels, three_of_a_kind: 4, full_house: 4 },
+          wicks: [
+            { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+            { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+            { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+            { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+            { id: 'wick_faceless_wick', sect: 'shadow', stacks: 4 },
+          ],
+          weapons: [
+            { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+            { id: 'paper_umbrella', tier: 2, cooldownRemaining: 0 },
+          ],
+        },
+      };
+    }
+
+    if (presetId === 'dual_fusion') {
+      const base = createInitialShopPlayer('lantern_bearer', 145);
+      const deck: Card[] = Array.from({ length: 36 }, (_, i) => ({
+        id: `pd_ef_${i}`,
+        element: i % 2 === 0 ? ('ember' as const) : ('frost' as const),
+        rank: 4 + (Math.floor(i / 2) % 6),
+        seal: i < 3 ? ('cinnabar' as const) : i === 4 ? ('gold_wax' as const) : ('none' as const),
+      }));
+      return {
+        night: 6,
+        seed: 202611294,
+        openingDraw: 7,
+        player: {
+          ...base,
+          deck,
+          manualLevels: { ...base.manualLevels, two_pair: 4, full_house: 4 },
+          wicks: [
+            { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+            { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+            { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+            { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+            { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+          ],
+          weapons: [
+            { id: 'brush_edge', tier: 2, cooldownRemaining: 0 },
+            { id: 'lantern_flame', tier: 2, cooldownRemaining: 0 },
+          ],
+        },
+      };
+    }
+
+    return {
+      night: 1,
+      seed: baseSeed,
+      openingDraw: DEFAULT_OPENING_DRAW_COUNT,
+      player: buildPreviewPlayer(options.walkerId ?? 'lantern_bearer'),
+    };
+  };
+
   let player: ShopPlayerSnapshot = buildPreviewPlayer(options.walkerId ?? 'lantern_bearer');
 
   let night = 1;
@@ -171,6 +346,7 @@ export function mountCardsPreviewStage(
   const createPreviewCardEngine = (
     targetPlayer: ShopPlayerSnapshot,
     targetRng: SeededRng,
+    openingDrawCount: number = DEFAULT_OPENING_DRAW_COUNT,
   ): CardEngine => {
     const engine = new CardEngine({
       deck: targetPlayer.deck,
@@ -182,7 +358,7 @@ export function mountCardsPreviewStage(
       handStatsTable: HAND_BASE_STATS,
     });
     engine.setEquippedWicks(targetPlayer.wicks);
-    engine.drawCards(DEFAULT_OPENING_DRAW_COUNT, targetPlayer.stats.handLimit, targetRng);
+    engine.drawCards(openingDrawCount, targetPlayer.stats.handLimit, targetRng);
     return engine;
   };
 
@@ -765,9 +941,46 @@ export function mountCardsPreviewStage(
     syncCombatUI();
   });
 
+  const presetDefs: readonly [PreviewBuildPresetId, string][] = [
+    ['frost_flush', '霜同素'],
+    ['thunder_straight', '雷顺子'],
+    ['shadow_trips', '影三条'],
+    ['dual_fusion', '并蒂爆'],
+  ];
+  for (const [pid, label] of presetDefs) {
+    const pBtn = doc.createElement('button');
+    pBtn.type = 'button';
+    pBtn.className = 'iw-btn-ghost';
+    pBtn.textContent = label;
+    pBtn.addEventListener('click', () => loadBuildPreset(pid));
+    simRow.appendChild(pBtn);
+  }
+
   simRow.append(dashBtn, drawBtn, killBtn);
   switcher.append(modeRow, dividerEl, modalRow, simRow);
   layer.appendChild(switcher);
+
+  function loadBuildPreset(presetId: PreviewBuildPresetId): void {
+    const snap = buildPresetSnapshot(presetId);
+    rng = new SeededRng(snap.seed);
+    player = snap.player;
+    night = snap.night;
+    remainingSeconds = 45;
+    hp = player.stats.maxHp;
+    kills = presetId === 'default' ? 0 : 88;
+    dashCharges = 2;
+    dashRefillTimer = 0;
+    cardEngine = createPreviewCardEngine(player, rng, snap.openingDraw);
+    shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
+    shopOpenedForNight = night;
+    avatarEl.textContent = WALKERS_BY_ID[player.walkerId].name.slice(0, 1);
+    handUI.clearSelection();
+    scoreAnim.clear();
+    syncCombatUI();
+    if (mode === 'shop') {
+      shopUI.update(shopState, player);
+    }
+  }
 
   function triggerDash(): void {
     if (mode !== 'combat' || isAnyModalOpen() || dashCharges <= 0) return;
@@ -935,6 +1148,29 @@ export function mountCardsPreviewStage(
     }
   };
 
+  const resolveUrlPreset = (): PreviewBuildPresetId | null => {
+    if (!win?.location?.search) return null;
+    try {
+      const raw = new URLSearchParams(win.location.search).get('preset')?.trim();
+      if (
+        raw === 'frost_flush' ||
+        raw === 'thunder_straight' ||
+        raw === 'shadow_trips' ||
+        raw === 'dual_fusion'
+      ) {
+        return raw;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const initialPreset = options.initialPreset ?? resolveUrlPreset();
+  if (initialPreset && initialPreset !== 'default') {
+    loadBuildPreset(initialPreset);
+  }
+
   setMode(mode);
   if (win) {
     rafId = win.requestAnimationFrame(tickLoop);
@@ -944,6 +1180,7 @@ export function mountCardsPreviewStage(
   const handle: CardsPreviewStageHandle = {
     setMode,
     getMode: () => mode,
+    loadBuildPreset,
     toggleDevBar,
     isDevBarVisible: () => devBarVisible,
     openWalkerModal,

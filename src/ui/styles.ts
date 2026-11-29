@@ -713,10 +713,11 @@ const INKWICK_UI_CSS = `
 
 .iw-wick-stack-badge {
   position: absolute;
-  bottom: 2px;
+  bottom: 20px;
   right: 3px;
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 800;
+  line-height: 1.2;
   padding: 0 4px;
   border-radius: 4px;
   background: ${UI_THEME.lanternWarm};
@@ -816,6 +817,11 @@ const INKWICK_UI_CSS = `
   background: rgba(26, 23, 20, 0.06);
   color: ${UI_THEME.inkDarkText};
 }
+.iw-wick-tooltip .iw-tip-phase-pill {
+  border-color: rgba(62, 124, 140, 0.55);
+  background: rgba(62, 124, 140, 0.14);
+  color: #1A4E5A;
+}
 .iw-tip-short {
   font-size: 12px;
   font-weight: 800;
@@ -867,6 +873,16 @@ const INKWICK_UI_CSS = `
 .iw-sect-progress {
   font-weight: 900;
   color: ${UI_THEME.inkDarkText};
+}
+.iw-sect-specialty {
+  padding: 0.5px 5px;
+  border-radius: 3px;
+  background: rgba(242, 179, 91, 0.28);
+  border: 1px solid rgba(150, 102, 28, 0.45);
+  color: #4D3004;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
 }
 .iw-sect-dots {
   display: inline-flex;
@@ -1186,8 +1202,10 @@ const INKWICK_UI_CSS = `
   align-items: center;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 9px;
-  padding: 6px 14px;
+  gap: 7px;
+  padding: 5px 12px;
+  width: max-content;
+  max-width: min(96vw, 1120px);
   min-height: 36px;
   font-size: 13px;
   transition: opacity 130ms ease, transform 130ms ease;
@@ -1196,6 +1214,15 @@ const INKWICK_UI_CSS = `
   opacity: 0;
   transform: translateY(6px);
   pointer-events: none;
+}
+.iw-preview-ribbon.is-synergy-hit {
+  background: #FBF4E2;
+  border-color: #96661C;
+  box-shadow: 0 4px 14px rgba(150, 102, 28, 0.22);
+}
+.iw-preview-ribbon.is-mash-warn {
+  background: #EAE5DC;
+  border-color: #5A575E;
 }
 
 .iw-preview-hand-name {
@@ -1310,6 +1337,26 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.34);
   border: 1px solid #96661C;
   color: #4D3004;
+}
+.iw-preview-synergy-pill {
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #2C2111;
+  border: 1px solid #C48A28;
+  color: #FFE5A3;
+  font-variant-numeric: tabular-nums;
+}
+.iw-preview-hint-pill {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(242, 179, 91, 0.32);
+  border: 1px solid #96661C;
+  color: #4A2E04;
+  font-variant-numeric: tabular-nums;
 }
 .iw-preview-extra-pill {
   padding: 1px 6px;

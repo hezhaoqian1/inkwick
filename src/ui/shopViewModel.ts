@@ -33,10 +33,13 @@ import {
   getIncineratePrice,
   getTuneCardRankPrice,
   getWeaponSellRefund,
+  resolveExternalPriceMult,
+  resolveMinDeckSize,
   tryAddOrMergeWeapon,
 } from '../sim/shop/shopEngine';
 import type {
   PendingManualPack,
+  ShopConfig,
   ShopPlayerSnapshot,
   ShopShelfItem,
   ShopState,
@@ -433,6 +436,7 @@ export function getDeckCardActionEligibility(
 export function buildDeckOverviewViewModel(
   state: ShopState,
   player: ShopPlayerSnapshot,
+  options?: number | ShopConfig,
 ): DeckOverviewViewModel {
   const elementCounts: Record<ElementType, number> = {
     ember: 0,
@@ -474,8 +478,23 @@ export function buildDeckOverviewViewModel(
         ? '请先处理秘籍卷轴'
         : null;
 
+  const configOverride: ShopConfig | undefined =
+    typeof options === 'number' ? { minDeckSize: options } : options;
+  const baseExternalMult = resolveExternalPriceMult(undefined, state);
+  const overrideExternalMult = resolveExternalPriceMult(configOverride, state);
+  const effectiveState: ShopState =
+    overrideExternalMult === baseExternalMult
+      ? state
+      : {
+          ...state,
+          priceMult: Number(
+            (state.priceMult * (overrideExternalMult / baseExternalMult)).toFixed(4),
+          ),
+          externalPriceMult: overrideExternalMult,
+        };
+
   const maxDeckSize = DECK_SERVICE_PRICING.maxDeckSize;
-  const addCardPrice = getAddCardPrice(state);
+  const addCardPrice = getAddCardPrice(effectiveState);
   let addCardDisabledReason: string | null = pendingBlockReason;
   if (!addCardDisabledReason) {
     if (player.deck.length >= maxDeckSize) {
@@ -485,13 +504,13 @@ export function buildDeckOverviewViewModel(
     }
   }
 
-  const incineratePrice = getIncineratePrice(state);
+  const incineratePrice = getIncineratePrice(effectiveState, configOverride);
   const incinerateMaxPerNight = DECK_SERVICE_PRICING.incineratePerNightLimit;
   const incinerateRemainingThisNight = Math.max(
     0,
-    incinerateMaxPerNight - state.incinerateCountThisNight,
+    incinerateMaxPerNight - effectiveState.incinerateCountThisNight,
   );
-  const minDeckSize = DECK_SERVICE_PRICING.minDeckSize;
+  const minDeckSize = resolveMinDeckSize(configOverride, effectiveState);
 
   let incinerateDisabledReason: string | null = pendingBlockReason;
   if (!incinerateDisabledReason) {
@@ -504,9 +523,9 @@ export function buildDeckOverviewViewModel(
     }
   }
 
-  const dyePrice = getDyeCardPrice(state);
+  const dyePrice = getDyeCardPrice(effectiveState);
   const dyeMaxPerNight = DECK_SERVICE_PRICING.dyePerNightLimit;
-  const dyeRemainingThisNight = Math.max(0, dyeMaxPerNight - state.dyeCountThisNight);
+  const dyeRemainingThisNight = Math.max(0, dyeMaxPerNight - effectiveState.dyeCountThisNight);
   let dyeDisabledReason: string | null = pendingBlockReason;
   if (!dyeDisabledReason) {
     if (dyeRemainingThisNight <= 0) {
@@ -516,9 +535,9 @@ export function buildDeckOverviewViewModel(
     }
   }
 
-  const tunePrice = getTuneCardRankPrice(state);
+  const tunePrice = getTuneCardRankPrice(effectiveState);
   const tuneMaxPerNight = DECK_SERVICE_PRICING.tunePerNightLimit;
-  const tuneRemainingThisNight = Math.max(0, tuneMaxPerNight - state.tuneCountThisNight);
+  const tuneRemainingThisNight = Math.max(0, tuneMaxPerNight - effectiveState.tuneCountThisNight);
   let tuneDisabledReason: string | null = pendingBlockReason;
   if (!tuneDisabledReason) {
     if (tuneRemainingThisNight <= 0) {
@@ -528,11 +547,11 @@ export function buildDeckOverviewViewModel(
     }
   }
 
-  const duplicatePrice = getDuplicateCardPrice(state);
+  const duplicatePrice = getDuplicateCardPrice(effectiveState);
   const duplicateMaxPerNight = DECK_SERVICE_PRICING.duplicatePerNightLimit;
   const duplicateRemainingThisNight = Math.max(
     0,
-    duplicateMaxPerNight - state.duplicateCountThisNight,
+    duplicateMaxPerNight - effectiveState.duplicateCountThisNight,
   );
   const maxCopiesPerRankElement = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
   let duplicateDisabledReason: string | null = pendingBlockReason;
@@ -547,10 +566,10 @@ export function buildDeckOverviewViewModel(
   }
 
   const sealPrices: Record<ActiveWaxSeal, number> = {
-    gold_wax: getApplySealPrice(state, 'gold_wax'),
-    cinnabar: getApplySealPrice(state, 'cinnabar'),
-    glaze: getApplySealPrice(state, 'glaze'),
-    ink_seal: getApplySealPrice(state, 'ink_seal'),
+    gold_wax: getApplySealPrice(effectiveState, 'gold_wax'),
+    cinnabar: getApplySealPrice(effectiveState, 'cinnabar'),
+    glaze: getApplySealPrice(effectiveState, 'glaze'),
+    ink_seal: getApplySealPrice(effectiveState, 'ink_seal'),
   };
 
   return {
