@@ -42,7 +42,10 @@ import {
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS,
   SHOP_SHELF_CONFIG,
+  SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
   WALKER_SIGNATURE_SECT,
+  WEAPON_SHOP_AFFINITY_CONFIG,
   WICK_RARITY_WEIGHTS_BY_PHASE,
   WICK_SHOP_AFFINITY_CONFIG,
   type CardPackDefinition,
@@ -75,17 +78,15 @@ import type {
   WickShelfItem,
 } from './types';
 
-/** 8 种原创水墨夜市武器默认商店目录（可由 ShopConfig.weaponCatalog 覆盖） */
-export const SHOP_WEAPON_CATALOG: readonly ShopWeaponEntry[] = [
-  { id: 'brush_edge', name: '笔锋', basePrice: 12, shortEffect: '近战水墨横扫，击退近身墨灵' },
-  { id: 'talisman_dart', name: '符镖', basePrice: 12, shortEffect: '高速连射符纸飞镖，锁定最近目标' },
-  { id: 'lantern_flame', name: '灯火', basePrice: 14, shortEffect: '抛出纸灯火球，附带持续灼烧' },
-  { id: 'ink_bolt', name: '墨弹', basePrice: 13, shortEffect: '穿透直线墨弹，清理纵列敌群' },
-  { id: 'bronze_bell', name: '铜铃', basePrice: 15, shortEffect: '周期震荡音波，大范围击退周身敌人' },
-  { id: 'paper_umbrella', name: '纸伞', basePrice: 16, shortEffect: '旋伞格挡并反弹敌方弹幕' },
-  { id: 'abacus_bead', name: '算盘珠', basePrice: 15, shortEffect: '高机动弹射铜珠，在敌群间连续反弹' },
-  { id: 'incense_burner', name: '香炉', basePrice: 14, shortEffect: '落炉凝烟，持续减速并灼伤区域敌人' },
-];
+/** 8 种原创水墨夜市武器默认商店目录（由 SHOP_WEAPON_SPECS 单一数据源派生，可由 ShopConfig.weaponCatalog 覆盖） */
+export const SHOP_WEAPON_CATALOG: readonly ShopWeaponEntry[] = SHOP_WEAPON_SPECS.map((spec) => ({
+  id: spec.id,
+  name: spec.name,
+  basePrice: spec.basePrice,
+  shortEffect: spec.shortEffect,
+  roleTag: spec.roleTag,
+  affinitySects: spec.affinitySects,
+}));
 
 const WEAPON_TIER_PRICE_MULT: Readonly<Record<WeaponTier, number>> = {
   1: 1,
@@ -479,7 +480,10 @@ function resolveManualPackPool(config?: ShopConfig): readonly ManualPackDefiniti
 }
 
 function resolveWeaponPool(config?: ShopConfig): readonly ShopWeaponEntry[] {
-  const base = config?.weaponCatalog ?? SHOP_WEAPON_CATALOG;
+  const base =
+    config?.weaponCatalog && config.weaponCatalog.length > 0
+      ? config.weaponCatalog
+      : SHOP_WEAPON_CATALOG;
   if (!config?.unlockedWeaponIds) {
     return base;
   }
@@ -766,20 +770,83 @@ function computeManualPackAffinityMult(
   }
 }
 
-function rollWeaponTier(night: number, luck: number, rng: Rng): WeaponTier {
-  const luckBonus = Math.max(0, Math.min(0.2, luck * 0.004));
+function computeWeaponBuildAffinityMult(
+  entry: ShopWeaponEntry,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): number {
+  let mult = 1;
+  if (player.weapons.some((w) => w.id === entry.id && w.tier < 4)) {
+    mult *= WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult;
+  }
+  const affinitySects = entry.affinitySects ?? SHOP_WEAPON_SPECS_BY_ID[entry.id]?.affinitySects;
+  if (affinitySects && affinitySects.length > 0 && player.wicks.length > 0) {
+    const hasSectMatch = player.wicks.some((w) => {
+      const secondary = w.secondarySect ?? wickLookup[w.id]?.secondarySect;
+      return (
+        affinitySects.includes(w.sect) ||
+        (secondary !== undefined && secondary !== w.sect && affinitySects.includes(secondary))
+      );
+    });
+    if (hasSectMatch) {
+      mult *= WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult;
+    }
+  }
+  return mult;
+}
+
+function findHighestEligibleOwnedWeaponTier(
+  ownedTiersForWeapon: readonly WeaponTier[] | undefined,
+  maxRollableTier: 2 | 3,
+): WeaponTier | undefined {
+  if (!ownedTiersForWeapon || ownedTiersForWeapon.length === 0) {
+    return undefined;
+  }
+  let best: WeaponTier | undefined;
+  for (let i = 0; i < ownedTiersForWeapon.length; i++) {
+    const t = ownedTiersForWeapon[i]!;
+    if (t >= 1 && t <= maxRollableTier && (best === undefined || t > best)) {
+      best = t;
+    }
+  }
+  return best;
+}
+
+function rollWeaponTier(
+  night: number,
+  luck: number,
+  rng: Rng,
+  ownedTiersForWeapon?: readonly WeaponTier[],
+): WeaponTier {
   if (night <= 5) {
     return 1;
   }
+  const luckBonus = Math.max(0, Math.min(0.2, luck * 0.004));
   if (night <= 12) {
-    return rng.chance(0.18 + luckBonus) ? 2 : 1;
+    const baseTier: WeaponTier = rng.chance(0.18 + luckBonus) ? 2 : 1;
+    const targetTier = findHighestEligibleOwnedWeaponTier(ownedTiersForWeapon, 2);
+    if (
+      targetTier !== undefined &&
+      targetTier !== baseTier &&
+      rng.chance(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost)
+    ) {
+      return targetTier;
+    }
+    return baseTier;
   }
   const r = rng.next();
   const t3Chance = 0.08 + luckBonus * 0.5;
   const t2Chance = 0.34 + luckBonus;
-  if (r < t3Chance) return 3;
-  if (r < t3Chance + t2Chance) return 2;
-  return 1;
+  const baseTier: WeaponTier = r < t3Chance ? 3 : r < t3Chance + t2Chance ? 2 : 1;
+  const targetTier = findHighestEligibleOwnedWeaponTier(ownedTiersForWeapon, 3);
+  if (
+    targetTier !== undefined &&
+    targetTier !== baseTier &&
+    rng.chance(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost)
+  ) {
+    return targetTier;
+  }
+  return baseTier;
 }
 
 function generateWeaponSlot(
@@ -789,15 +856,33 @@ function generateWeaponSlot(
   priceMult: number,
   usedWeaponIds: Set<WeaponId>,
   pool: readonly ShopWeaponEntry[],
+  wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
 ): WeaponShelfItem {
   const unused = pool.filter((w) => !usedWeaponIds.has(w.id));
   const candidates = unused.length > 0 ? unused : pool;
-  const chosen = rng.pick(candidates);
+  const weighted = candidates.map((entry) => ({
+    value: entry,
+    weight: computeWeaponBuildAffinityMult(entry, player, wickLookup),
+  }));
+  const chosen = weighted.every((e) => !Number.isFinite(e.weight) || e.weight <= 0)
+    ? rng.pick(candidates)
+    : weightedPick(weighted, rng);
   usedWeaponIds.add(chosen.id);
 
-  const tier = rollWeaponTier(night, player.stats.luck, rng);
+  const ownedTiersForWeapon: WeaponTier[] = [];
+  for (let i = 0; i < player.weapons.length; i++) {
+    const w = player.weapons[i]!;
+    if (w.id === chosen.id && w.tier < 4) {
+      ownedTiersForWeapon.push(w.tier);
+    }
+  }
+
+  const tier = rollWeaponTier(night, player.stats.luck, rng, ownedTiersForWeapon);
   const basePrice = Math.round(chosen.basePrice * WEAPON_TIER_PRICE_MULT[tier]);
+  const spec = SHOP_WEAPON_SPECS_BY_ID[chosen.id];
+  const roleTag = chosen.roleTag ?? spec?.roleTag;
+  const tierPerk = spec?.tierPerkByTier[tier];
 
   return {
     slotIndex,
@@ -805,6 +890,8 @@ function generateWeaponSlot(
     id: `weapon_${chosen.id}_t${tier}`,
     weaponId: chosen.id,
     tier,
+    ...(roleTag ? { roleTag } : {}),
+    ...(tierPerk ? { tierPerk } : {}),
     name: tier > 1 ? `${chosen.name} · T${tier}` : chosen.name,
     basePrice,
     price: applyPriceMultiplier(basePrice, priceMult),
@@ -1372,6 +1459,7 @@ function generateShelfSlots(
             priceMult,
             usedWeaponIds,
             weaponPool,
+            wickLookup,
             rng,
           ),
         );
@@ -1467,6 +1555,20 @@ export function openNightShop(
     if (!prev.locked || prev.sold) continue;
     if (prev.slotIndex < 0 || prev.slotIndex >= SHELF_SLOT_CATEGORIES.length) continue;
     if (SHELF_SLOT_CATEGORIES[prev.slotIndex] !== prev.category) continue;
+    if (prev.category === 'weapon') {
+      const spec = SHOP_WEAPON_SPECS_BY_ID[prev.weaponId];
+      const roleTag = prev.roleTag ?? spec?.roleTag;
+      const tierPerk = prev.tierPerk ?? spec?.tierPerkByTier[prev.tier];
+      preservedBySlot.set(prev.slotIndex, {
+        ...prev,
+        ...(roleTag ? { roleTag } : {}),
+        ...(tierPerk ? { tierPerk } : {}),
+        price: applyPriceMultiplier(prev.basePrice, priceMult),
+        locked: false,
+        sold: false,
+      });
+      continue;
+    }
     if (prev.category === 'wick') {
       const def = wickLookup[prev.wickId];
       const isTwinSlot =

@@ -35,6 +35,8 @@ export interface ShopWeaponEntry {
   readonly name: string;
   readonly basePrice: number;
   readonly shortEffect: string;
+  readonly roleTag?: string;
+  readonly affinitySects?: readonly SectType[];
 }
 
 interface ShopShelfItemBase {
@@ -52,6 +54,8 @@ export interface WeaponShelfItem extends ShopShelfItemBase {
   readonly category: 'weapon';
   readonly weaponId: WeaponId;
   readonly tier: WeaponTier;
+  readonly roleTag?: string;
+  readonly tierPerk?: string;
 }
 
 export interface WickShelfItem extends ShopShelfItemBase {

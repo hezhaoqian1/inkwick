@@ -36,6 +36,7 @@ import {
   sellWickInShop,
   settleNightEndEconomy,
   SHELF_SLOT_CATEGORIES,
+  SHOP_WEAPON_CATALOG,
   skipCardPack,
   skipManualPack,
   syncShopPriceMult,
@@ -62,6 +63,9 @@ import {
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS_BY_ID,
   SHOP_SHELF_CONFIG,
+  SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
+  WEAPON_SHOP_AFFINITY_CONFIG,
 } from '../../src/data/shop';
 import type { WickDefinition, WickRarity } from '../../src/sim/cards/types';
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
@@ -3048,6 +3052,287 @@ describe('shop — 夜市第 4 类：灯芯货架池（职能标签 / 双并蒂�
 
     const rA = rerollShop(sA, player, rngA, { wickPoolMode: 'full' });
     const rB = rerollShop(sB, player, rngB, { wickPoolMode: 'full' });
+    expect(rA).toEqual(rB);
+  });
+});
+
+describe('shop — 夜市第 5 类：兵刃货架池（职能与阶位词条 / 合成与门派亲和 / 中后期阶位轻推 / 确定性回退）', () => {
+  it('每个生成的兵刃槽均带纯中文 roleTag 与 tierPerk，且跨夜保留无标签旧存档兵刃槽时自动补齐', () => {
+    expect(SHOP_WEAPON_CATALOG).toHaveLength(SHOP_WEAPON_SPECS.length);
+    for (const spec of SHOP_WEAPON_SPECS) {
+      const entry = SHOP_WEAPON_CATALOG.find((w) => w.id === spec.id);
+      expect(entry).toEqual({
+        id: spec.id,
+        name: spec.name,
+        basePrice: spec.basePrice,
+        shortEffect: spec.shortEffect,
+        roleTag: spec.roleTag,
+        affinitySects: spec.affinitySects,
+      });
+    }
+
+    const player = createInitialShopPlayer('lantern_bearer', 500);
+    const rng = new SeededRng('weapon-tags-and-perks');
+    for (const night of [1, 8, 15]) {
+      for (let trial = 0; trial < 25; trial++) {
+        const shop = openNightShop(night, player, [], rng);
+        const weaponSlots = shop.slots.filter((s): s is WeaponShelfItem => s.category === 'weapon');
+        expect(weaponSlots).toHaveLength(2);
+        expect(weaponSlots[0]!.weaponId).not.toBe(weaponSlots[1]!.weaponId);
+        for (const slot of weaponSlots) {
+          const spec = SHOP_WEAPON_SPECS_BY_ID[slot.weaponId];
+          expect(spec).toBeDefined();
+          expect(slot.roleTag).toBe(spec.roleTag);
+          expect(slot.tierPerk).toBe(spec.tierPerkByTier[slot.tier]);
+          expect(slot.roleTag && slot.roleTag.trim().length > 0).toBe(true);
+          expect(slot.tierPerk && slot.tierPerk.trim().length > 0).toBe(true);
+          expect(slot.roleTag).not.toMatch(/[a-zA-Z]{2,}/);
+          expect(slot.tierPerk).not.toMatch(/[a-zA-Z]{2,}/);
+        }
+      }
+    }
+
+    // 跨夜保留旧存档锁定兵刃槽（缺失 roleTag / tierPerk）时自动从 SHOP_WEAPON_SPECS_BY_ID 补齐
+    const legacyLockedWeapon: WeaponShelfItem = {
+      slotIndex: 0,
+      category: 'weapon',
+      id: 'weapon_paper_umbrella_t2',
+      weaponId: 'paper_umbrella',
+      tier: 2,
+      name: '纸伞 · T2',
+      basePrice: 32,
+      price: 32,
+      locked: true,
+      sold: false,
+      shortEffect: SHOP_WEAPON_SPECS_BY_ID.paper_umbrella.shortEffect,
+    };
+    const nextShop = openNightShop(
+      9,
+      player,
+      [legacyLockedWeapon],
+      new SeededRng('weapon-legacy-backfill'),
+    );
+    const carried = nextShop.slots[0] as WeaponShelfItem;
+    expect(carried.weaponId).toBe('paper_umbrella');
+    expect(carried.tier).toBe(2);
+    expect(carried.roleTag).toBe('环绕弹反');
+    expect(carried.tierPerk).toBe('2 伞双旋弹反');
+    expect(carried.locked).toBe(false);
+  });
+
+  it('合成亲和权重：持有笔锋 T1 在 300 次第 4 夜开店中显著抬升笔锋出现率（对比持有灯火 T1），同时 8 把兵刃全部可见', () => {
+    expect(WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult).toBe(1.55);
+    expect(WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult).toBe(1.2);
+
+    const brushPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    const lanternPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      weapons: [{ id: 'lantern_flame', tier: 1, cooldownRemaining: 0 }],
+    };
+
+    const rngBrush = new SeededRng('weapon-merge-affinity-brush-n4');
+    const rngLantern = new SeededRng('weapon-merge-affinity-lantern-n4');
+    const seenWithBrush = new Set<string>();
+    const seenWithLantern = new Set<string>();
+    let brushHitsForBrushOwner = 0;
+    let brushHitsForLanternOwner = 0;
+    let lanternHitsForLanternOwner = 0;
+    let lanternHitsForBrushOwner = 0;
+    const trials = 300;
+
+    for (let i = 0; i < trials; i++) {
+      const sBrush = openNightShop(4, brushPlayer, [], rngBrush);
+      for (const slot of sBrush.slots) {
+        if (slot.category !== 'weapon') continue;
+        seenWithBrush.add(slot.weaponId);
+        if (slot.weaponId === 'brush_edge') brushHitsForBrushOwner += 1;
+        if (slot.weaponId === 'lantern_flame') lanternHitsForBrushOwner += 1;
+      }
+
+      const sLantern = openNightShop(4, lanternPlayer, [], rngLantern);
+      for (const slot of sLantern.slots) {
+        if (slot.category !== 'weapon') continue;
+        seenWithLantern.add(slot.weaponId);
+        if (slot.weaponId === 'brush_edge') brushHitsForLanternOwner += 1;
+        if (slot.weaponId === 'lantern_flame') lanternHitsForLanternOwner += 1;
+      }
+    }
+
+    expect(brushHitsForBrushOwner).toBeGreaterThan(brushHitsForLanternOwner + 15);
+    expect(lanternHitsForLanternOwner).toBeGreaterThan(lanternHitsForBrushOwner + 15);
+    // 温和合成亲和保留完整换装空间：8 把兵刃均会出现
+    expect(seenWithBrush.size).toBe(8);
+    expect(seenWithLantern.size).toBe(8);
+
+    // 门派亲和温和加权：装备烬门灯芯抬升灯火/香炉出现率，对比装备雷门灯芯
+    const emberWickPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    };
+    const thunderWickPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [{ id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 }],
+    };
+    const rngEmberSect = new SeededRng('weapon-sect-affinity-ember');
+    const rngThunderSect = new SeededRng('weapon-sect-affinity-thunder');
+    let emberWeaponHitsForEmber = 0;
+    let emberWeaponHitsForThunder = 0;
+    for (let i = 0; i < 400; i++) {
+      const sE = openNightShop(4, emberWickPlayer, [], rngEmberSect);
+      for (const slot of sE.slots) {
+        if (
+          slot.category === 'weapon' &&
+          (slot.weaponId === 'lantern_flame' || slot.weaponId === 'incense_burner')
+        ) {
+          emberWeaponHitsForEmber += 1;
+        }
+      }
+      const sT = openNightShop(4, thunderWickPlayer, [], rngThunderSect);
+      for (const slot of sT.slots) {
+        if (
+          slot.category === 'weapon' &&
+          (slot.weaponId === 'lantern_flame' || slot.weaponId === 'incense_burner')
+        ) {
+          emberWeaponHitsForThunder += 1;
+        }
+      }
+    }
+    expect(emberWeaponHitsForEmber).toBeGreaterThan(emberWeaponHitsForThunder + 15);
+  });
+
+  it('中后期阶位合成轻推：第 8 夜持有符镖 T2 显著抬升符镖 T2 率；1–5 夜永不出 T2/T3，6–12 夜永不出 T3', () => {
+    // 1. 第 1–5 夜：即便持有 T2/T3 兵刃也绝不刷出 T2 或 T3
+    const earlyRichPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      stats: {
+        ...createInitialShopPlayer('lantern_bearer', 500).stats,
+        luck: 50,
+      },
+      weapons: [
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 3, cooldownRemaining: 0 },
+      ],
+    };
+    const rngEarly = new SeededRng('weapon-tier-early-lock');
+    for (let night = 1; night <= 5; night++) {
+      for (let i = 0; i < 40; i++) {
+        const shop = openNightShop(night, earlyRichPlayer, [], rngEarly);
+        for (const slot of shop.slots) {
+          if (slot.category === 'weapon') {
+            expect(slot.tier).toBe(1);
+          }
+        }
+      }
+    }
+
+    // 2. 第 6–12 夜：即便持有 T3 兵刃也绝不刷出 T3
+    const rngMidCap = new SeededRng('weapon-tier-mid-cap');
+    for (let night = 6; night <= 12; night++) {
+      for (let i = 0; i < 40; i++) {
+        const shop = openNightShop(night, earlyRichPlayer, [], rngMidCap);
+        for (const slot of shop.slots) {
+          if (slot.category === 'weapon') {
+            expect(slot.tier).toBeLessThanOrEqual(2);
+          }
+        }
+      }
+    }
+
+    // 3. 第 8 夜对比：持有符镖 T2 vs 无武器，符镖货架刷出 T2 比例显著抬升
+    const noWeaponPlayer = createInitialShopPlayer('lantern_bearer', 500);
+    const dartT2Player: ShopPlayerSnapshot = {
+      ...noWeaponPlayer,
+      weapons: [{ id: 'talisman_dart', tier: 2, cooldownRemaining: 0 }],
+    };
+    const singleDartConfig = {
+      weaponCatalog: SHOP_WEAPON_CATALOG.filter((w) => w.id === 'talisman_dart'),
+    };
+    const rngNoOwned = new SeededRng('weapon-tier-n8-none');
+    const rngDartT2 = new SeededRng('weapon-tier-n8-dart-t2');
+    let t2WithoutOwned = 0;
+    let t2WithOwned = 0;
+    const n8Trials = 300;
+    for (let i = 0; i < n8Trials; i++) {
+      const sNone = openNightShop(8, noWeaponPlayer, [], rngNoOwned, singleDartConfig);
+      for (const slot of sNone.slots) {
+        if (slot.category === 'weapon') {
+          expect(slot.tier).toBeLessThanOrEqual(2);
+          if (slot.tier === 2) t2WithoutOwned += 1;
+        }
+      }
+
+      const sOwned = openNightShop(8, dartT2Player, [], rngDartT2, singleDartConfig);
+      for (const slot of sOwned.slots) {
+        if (slot.category === 'weapon') {
+          expect(slot.tier).toBeLessThanOrEqual(2);
+          if (slot.tier === 2) t2WithOwned += 1;
+        }
+      }
+    }
+    expect(t2WithOwned).toBeGreaterThan(t2WithoutOwned + 60);
+
+    // 4. 第 14 夜对比：持有符镖 T3 时，T3 出现率显著高于无武器
+    const dartT3Player: ShopPlayerSnapshot = {
+      ...noWeaponPlayer,
+      weapons: [{ id: 'talisman_dart', tier: 3, cooldownRemaining: 0 }],
+    };
+    const rngN14None = new SeededRng('weapon-tier-n14-none');
+    const rngN14T3 = new SeededRng('weapon-tier-n14-dart-t3');
+    let t3WithoutOwned = 0;
+    let t3WithOwned = 0;
+    for (let i = 0; i < 300; i++) {
+      const sNone = openNightShop(14, noWeaponPlayer, [], rngN14None, singleDartConfig);
+      for (const slot of sNone.slots) {
+        if (slot.category === 'weapon') {
+          expect(slot.tier).toBeLessThanOrEqual(3);
+          if (slot.tier === 3) t3WithoutOwned += 1;
+        }
+      }
+      const sOwned = openNightShop(14, dartT3Player, [], rngN14T3, singleDartConfig);
+      for (const slot of sOwned.slots) {
+        if (slot.category === 'weapon') {
+          expect(slot.tier).toBeLessThanOrEqual(3);
+          if (slot.tier === 3) t3WithOwned += 1;
+        }
+      }
+    }
+    expect(t3WithOwned).toBeGreaterThan(t3WithoutOwned + 60);
+  });
+
+  it('空 weaponCatalog: [] 安全回退默认 8 武器目录，且同种子开店与刷新严格确定性', () => {
+    const player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      weapons: [{ id: 'brush_edge', tier: 2, cooldownRemaining: 0 }],
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+
+    const emptyFallback = openNightShop(8, player, [], new SeededRng('weapon-empty-catalog'), {
+      weaponCatalog: [],
+    });
+    const weaponSlots = emptyFallback.slots.filter(
+      (s): s is WeaponShelfItem => s.category === 'weapon',
+    );
+    expect(weaponSlots).toHaveLength(2);
+    expect(weaponSlots[0]!.weaponId).not.toBe(weaponSlots[1]!.weaponId);
+    for (const slot of weaponSlots) {
+      const spec = SHOP_WEAPON_SPECS_BY_ID[slot.weaponId];
+      expect(spec).toBeDefined();
+      expect(slot.roleTag).toBe(spec.roleTag);
+      expect(slot.tierPerk).toBe(spec.tierPerkByTier[slot.tier]);
+    }
+
+    // 同种子 openNightShop + rerollShop 100% 确定性
+    const rngA = new SeededRng('weapon-determinism-n10');
+    const rngB = new SeededRng('weapon-determinism-n10');
+    const sA = openNightShop(10, player, [], rngA);
+    const sB = openNightShop(10, player, [], rngB);
+    expect(sA).toEqual(sB);
+
+    const rA = rerollShop(sA, player, rngA);
+    const rB = rerollShop(sB, player, rngB);
     expect(rA).toEqual(rB);
   });
 });
