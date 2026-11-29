@@ -993,19 +993,57 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(vAfterDismiss.hideHandDock).toBe(false);
     expect(vAfterDismiss.handJustRevealed).toBe(true);
 
-    // 4. Invalid night (0, -1, NaN) hides stale stage cleanly and releases hidden hand
+    // 4. Invalid night (0, -2, NaN, Infinity, fractional 1.5/2.5) hides stale stage cleanly and releases hidden hand
     const ctrlInvalidNight = new OnboardingGuideController({ enabled: true });
     const vN1 = ctrlInvalidNight.update(makeCtx({ phase: 'combat', night: 1, dt: 0.1 }));
     expect(vN1.visible).toBe(true);
     expect(vN1.hideHandDock).toBe(true);
 
-    for (const badNight of [0, -2, Number.NaN]) {
+    for (const badNight of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 2.5]) {
       const vBadNight = ctrlInvalidNight.update(
         makeCtx({ phase: 'combat', night: badNight, dt: 0.1 }),
       );
       expect(vBadNight.visible).toBe(false);
+      expect(vBadNight.stage).toBeNull();
       expect(vBadNight.hideHandDock).toBe(false);
     }
+
+    // 5. Fractional night (e.g. night: 1.5) directly after hidden Night 1 must NOT pin n1_move and MUST release hidden hand
+    const ctrlFractionalNight = new OnboardingGuideController({ enabled: true });
+    const vFracN1 = ctrlFractionalNight.update(makeCtx({ phase: 'combat', night: 1, dt: 0.1 }));
+    expect(vFracN1.visible).toBe(true);
+    expect(vFracN1.stage).toBe('n1_move');
+    expect(vFracN1.hideHandDock).toBe(true);
+
+    const vFracInvalid = ctrlFractionalNight.update(
+      makeCtx({ phase: 'combat', night: 1.5, dt: 0.1 }),
+    );
+    expect(vFracInvalid.active).toBe(true);
+    expect(vFracInvalid.visible).toBe(false);
+    expect(vFracInvalid.stage).toBeNull();
+    expect(vFracInvalid.hideHandDock).toBe(false);
+    expect(vFracInvalid.handJustRevealed).toBe(true);
+    expect(vFracInvalid.completed).toBe(false);
+
+    // 6. Disabling for a foreign/daily run via resetForNewRun(false) must NOT write completed to storage,
+    //    allowing a subsequent standard run to resume onboarding cleanly
+    const dailyStorage = createMemoryStorage();
+    const ctrlDailySwitch = new OnboardingGuideController({
+      enabled: true,
+      storage: dailyStorage,
+    });
+    ctrlDailySwitch.resetForNewRun(false);
+    const vDailyN5 = ctrlDailySwitch.update(makeCtx({ phase: 'combat', night: 5, dt: 0.1 }));
+    expect(vDailyN5.active).toBe(false);
+    expect(vDailyN5.completed).toBe(false);
+    expect(ctrlDailySwitch.isCompleted()).toBe(false);
+    expect(readOnboardingCompleted(dailyStorage)).toBe(false);
+
+    ctrlDailySwitch.resetForNewRun(true);
+    const vStandardN1 = ctrlDailySwitch.update(makeCtx({ phase: 'combat', night: 1, dt: 0.1 }));
+    expect(vStandardN1.active).toBe(true);
+    expect(vStandardN1.stage).toBe('n1_move');
+    expect(vStandardN1.hideHandDock).toBe(true);
   });
 });
 

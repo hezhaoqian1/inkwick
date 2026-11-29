@@ -16,6 +16,7 @@ import {
   MAX_WICK_SLOTS,
   type ElementType,
   type GamePhase,
+  type HandType,
   type InputFrame,
   type WalkerId,
   type WeaponId,
@@ -78,6 +79,13 @@ import {
   type RunStartPayload,
   type RunUnlockReward,
 } from '../ui';
+import {
+  OnboardingGuideController,
+  OnboardingSlipUI,
+  readOnboardingCompleted,
+  resolveOnboardingEnabled,
+  type OnboardingStageId,
+} from './OnboardingGuide';
 
 export interface InkwickDebugSnapshot {
   tick: number;
@@ -104,6 +112,10 @@ export interface InkwickDebugSnapshot {
   walkerSelectOpen: boolean;
   runResultOpen: boolean;
   handThreatOccluded: boolean;
+  readonly onboardingActive: boolean;
+  readonly onboardingStage: OnboardingStageId | null;
+  readonly onboardingVisible: boolean;
+  readonly onboardingHandHidden: boolean;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -214,6 +226,8 @@ function readUrlParams(): {
   seed: string;
   debug: boolean;
   showWalkerSelect: boolean;
+  hasDirectCombatParams: boolean;
+  tutorialOverride: boolean | null;
   night?: number;
   startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
@@ -223,6 +237,8 @@ function readUrlParams(): {
       seed: DEFAULT_SEED,
       debug: false,
       showWalkerSelect: false,
+      hasDirectCombatParams: false,
+      tutorialOverride: null,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -239,6 +255,13 @@ function readUrlParams(): {
     const disableSelect = rawSelect === '0' || rawSelect === 'false';
     const showWalkerSelect =
       forceSelect || (!disableSelect && !hasDirectCombatParams);
+    const rawTutorial = params.get('tutorial')?.trim().toLowerCase();
+    const tutorialOverride =
+      rawTutorial === '1' || rawTutorial === 'true'
+        ? true
+        : rawTutorial === '0' || rawTutorial === 'false'
+          ? false
+          : null;
 
     const rawSeed = params.get('seed')?.trim();
     const seed = rawSeed && rawSeed.length > 0 ? rawSeed : DEFAULT_SEED;
@@ -295,6 +318,8 @@ function readUrlParams(): {
       seed,
       debug,
       showWalkerSelect,
+      hasDirectCombatParams,
+      tutorialOverride,
       ...(night !== undefined ? { night } : {}),
       startingWeapons,
       startingWicks,
@@ -304,6 +329,8 @@ function readUrlParams(): {
       seed: DEFAULT_SEED,
       debug: false,
       showWalkerSelect: false,
+      hasDirectCombatParams: false,
+      tutorialOverride: null,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -335,6 +362,19 @@ export class ArenaScene extends Phaser.Scene {
   private shopPlayer: ShopPlayerSnapshot | null = null;
   private shopRng!: SeededRng;
   private lockedShopSlots: ShopShelfItem[] = [];
+
+  // 3-night progressive newcomer onboarding guide
+  private onboardingGuide!: OnboardingGuideController;
+  private onboardingSlipUI: OnboardingSlipUI | null = null;
+  private tutorialUrlOverride: boolean | null = null;
+  private isDirectCombatLaunch = false;
+  private onboardingMovedDist = 0;
+  private onboardingLastPlayerX = 0;
+  private onboardingLastPlayerY = 0;
+  private onboardingDashedCount = 0;
+  private onboardingLastCastHandType: HandType | null = null;
+  private onboardingHandHidden = false;
+  private suppressBuildDrawerSync = false;
 
   // Run session & meta progression state
   private metaSave!: MetaSaveData;
@@ -445,7 +485,11 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
-    if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
+    if (
+      this.replayPlayer ||
+      this.onboardingHandHidden ||
+      this.sim.getSnapshot().phase !== 'combat'
+    ) {
       return;
     }
 
@@ -465,7 +509,11 @@ export class ArenaScene extends Phaser.Scene {
   private readonly handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
     this.audio.unlock();
     // When Cards Team's DOM HandUI / ShopUI / Meta modals are mounted, they own pointer input
-    if (this.combatOverlay !== null || this.hasOpenModal()) {
+    if (
+      this.combatOverlay !== null ||
+      this.hasOpenModal() ||
+      this.onboardingHandHidden
+    ) {
       return;
     }
     if (this.replayPlayer || this.sim.getSnapshot().phase !== 'combat') {
@@ -500,20 +548,36 @@ export class ArenaScene extends Phaser.Scene {
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.replayStatus = '';
+    this.onboardingSlipUI = null;
+    this.onboardingHandHidden = false;
+    this.suppressBuildDrawerSync = false;
     this.resetRunTelemetry();
 
     const {
       seed,
       debug,
       showWalkerSelect,
+      hasDirectCombatParams,
+      tutorialOverride,
       night,
       startingWeapons,
       startingWicks,
     } = readUrlParams();
-    this.metaSave = loadMetaSave(
-      this.getBrowserStorage(),
-      new Date().toISOString(),
-    ).data;
+    const storage = this.getBrowserStorage();
+    this.metaSave = loadMetaSave(storage, new Date().toISOString()).data;
+    this.tutorialUrlOverride = tutorialOverride;
+    this.isDirectCombatLaunch = hasDirectCombatParams;
+    this.onboardingGuide = new OnboardingGuideController({
+      enabled: resolveOnboardingEnabled({
+        urlSearch:
+          typeof window !== 'undefined' && window.location
+            ? window.location.search
+            : '',
+        storage,
+        hasDirectCombatParams,
+      }),
+      storage,
+    });
     this.currentSeed = seed;
     this.currentWalkerId = 'lantern_bearer';
     this.currentLampRank = 1;
@@ -563,11 +627,13 @@ export class ArenaScene extends Phaser.Scene {
 
     // Drain initial card_drawn / night_started events cleanly and reuse the snapshot
     const initialSnap = this.drainAndDispatchEvents();
+    this.resetOnboardingNightTrackers(initialSnap);
     this.arenaRenderer.render(initialSnap, 0, [], null);
     // Default player landing on root URL (or ?select=1): open 6-Walker selection screen first
     if (showWalkerSelect && this.uiRoot !== null) {
       this.openWalkerSelect();
     } else {
+      this.syncOnboarding(initialSnap, 0);
       this.syncCombatOverlay(initialSnap);
     }
     this.updateDebugPanel(initialSnap, 0);
@@ -609,7 +675,7 @@ export class ArenaScene extends Phaser.Scene {
     if (this.walkerSelectUI !== null) {
       this.pendingDash = false;
       this.pendingCast = false;
-      this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, EMPTY_INDICES, null);
+      this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, dt, EMPTY_INDICES, null);
       return;
     }
 
@@ -643,7 +709,7 @@ export class ArenaScene extends Phaser.Scene {
             this.pendingCast = false;
             const useOverlay = this.combatOverlay !== null;
             const cardState = this.sim.getCardState();
-            if (cardState.castCooldownRemaining <= 0) {
+            if (!this.onboardingHandHidden && cardState.castCooldownRemaining <= 0) {
               const resolved = useOverlay
                 ? this.resolveCardIdsToIndices(
                     this.pendingOverlayCastIds,
@@ -686,6 +752,14 @@ export class ArenaScene extends Phaser.Scene {
           }
         });
         snap = this.drainAndDispatchEvents();
+        if (!this.replayPlayer) {
+          this.onboardingMovedDist += Math.hypot(
+            snap.player.x - this.onboardingLastPlayerX,
+            snap.player.y - this.onboardingLastPlayerY,
+          );
+          this.onboardingLastPlayerX = snap.player.x;
+          this.onboardingLastPlayerY = snap.player.y;
+        }
         if (snap.phase !== 'combat') {
           this.exitCombatPhase(snap.phase);
           if (this.uiRoot !== null) {
@@ -704,13 +778,21 @@ export class ArenaScene extends Phaser.Scene {
       }
 
       const visualDt = simDt > 0 ? dt : dt * 0.35;
+      const onboardingDt = simDt > 0 ? dt : 0;
       const selectedIndices =
         this.combatOverlay !== null
           ? EMPTY_INDICES
           : this.resolveSelectedIndices(snap.cards.hand);
       const preview =
         selectedIndices.length > 0 ? this.sim.previewCast(selectedIndices) : null;
-      this.renderAndSyncFrame(snap, visualDt, dt, selectedIndices, preview);
+      this.renderAndSyncFrame(
+        snap,
+        visualDt,
+        dt,
+        onboardingDt,
+        selectedIndices,
+        preview,
+      );
       return;
     }
 
@@ -746,7 +828,7 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    this.renderAndSyncFrame(snap, dt, dt, EMPTY_INDICES, null);
+    this.renderAndSyncFrame(snap, dt, dt, dt, EMPTY_INDICES, null);
   }
 
   private hasOpenModal(): boolean {
@@ -772,12 +854,94 @@ export class ArenaScene extends Phaser.Scene {
     snap: ReturnType<CombatSim['getSnapshot']>,
     visualDt: number,
     dt: number,
+    onboardingDt: number,
     selectedIndices: readonly number[],
     preview: ReturnType<CombatSim['previewCast']>,
   ): void {
     this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
+    this.syncOnboarding(snap, onboardingDt);
     this.syncCombatOverlay(snap);
     this.updateDebugPanel(snap, dt);
+  }
+
+  // --- 3-Night Progressive Newcomer Onboarding ---
+
+  private resetOnboardingNightTrackers(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+  ): void {
+    this.onboardingMovedDist = 0;
+    this.onboardingLastPlayerX = snap.player.x;
+    this.onboardingLastPlayerY = snap.player.y;
+    this.onboardingDashedCount = 0;
+    this.onboardingLastCastHandType = null;
+  }
+
+  private resolveRunOnboardingEnabled(
+    isDaily: boolean,
+    lampRank: number,
+  ): boolean {
+    if (this.tutorialUrlOverride !== null) {
+      return this.tutorialUrlOverride;
+    }
+    if (isDaily || lampRank > 1) {
+      return false;
+    }
+    if (this.onboardingGuide.isCompleted()) {
+      return false;
+    }
+    return !readOnboardingCompleted(this.getBrowserStorage());
+  }
+
+  private closeBuildDrawerSilently(): void {
+    this.suppressBuildDrawerSync = true;
+    try {
+      this.combatOverlay?.hud.toggleBuildDrawer(false);
+    } finally {
+      this.suppressBuildDrawerSync = false;
+    }
+  }
+
+  private syncOnboarding(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+    dt: number,
+  ): void {
+    const hasPendingShopPack =
+      this.shopState !== null &&
+      (this.shopState.pendingCardPack !== null ||
+        this.shopState.pendingManualPack !== null);
+    const modalOpen =
+      this.walkerSelectUI !== null ||
+      this.runResultUI !== null ||
+      (this.combatOverlay?.hud.isBuildDrawerOpen() ?? false) ||
+      hasPendingShopPack;
+
+    const view = this.onboardingGuide.update({
+      phase: snap.phase,
+      night: snap.night,
+      nightElapsedSec: Math.max(0, snap.nightDurationSec - snap.nightTimeRemaining),
+      dt,
+      playerMovedDist: this.onboardingMovedDist,
+      dashedCount: this.onboardingDashedCount,
+      castsThisNight: snap.cards.castsThisNight,
+      lastCastHandType: this.onboardingLastCastHandType,
+      hasWicks: snap.wicks.length > 0,
+      modalOpen,
+      replaying: this.replayPlayer !== null,
+    });
+
+    this.onboardingHandHidden = view.hideHandDock;
+    this.onboardingSlipUI?.update(view);
+    this.onboardingSlipUI?.applyHandDockVisibility(
+      this.resolveHandDockEl(),
+      view.hideHandDock,
+    );
+
+    if (view.handJustRevealed) {
+      this.combatOverlay?.hand.clearSelection();
+      this.selectedCardIds = [];
+      this.pendingOverlayCastIds = [];
+      this.pendingCast = false;
+    }
   }
 
   // --- Cards Team #ui-root Combat Overlay & Night Market ---
@@ -791,6 +955,13 @@ export class ArenaScene extends Phaser.Scene {
     const overlay = new InkwickCombatOverlay({
       showCornerHud: true,
       enableScoringSandbox: false,
+      hud: {
+        onBuildDrawerToggle: () => {
+          if (!this.suppressBuildDrawerSync && !this.cleanedUp) {
+            this.syncOnboarding(this.sim.getSnapshot(), 0);
+          }
+        },
+      },
       hand: {
         bindGlobalContextMenu: true,
         onCast: (indices) => this.handleOverlayCast(indices),
@@ -800,6 +971,17 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay = overlay;
     this.resolveHandDockEl();
     this.resolveWickZoneEl();
+
+    const onboardingSlipUI = new OnboardingSlipUI({
+      onDismissAll: () => {
+        this.onboardingGuide.dismissAll();
+        const snap = this.sim.getSnapshot();
+        this.syncOnboarding(snap, 0);
+        this.syncCombatOverlay(snap);
+      },
+    });
+    onboardingSlipUI.mount(uiRoot);
+    this.onboardingSlipUI = onboardingSlipUI;
 
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
@@ -813,7 +995,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private handleOverlayCast(indices: readonly number[]): void {
     this.audio.unlock();
-    if (this.replayPlayer || this.hasOpenModal()) {
+    if (this.replayPlayer || this.hasOpenModal() || this.onboardingHandHidden) {
       return;
     }
     const snap = this.sim.getSnapshot();
@@ -841,15 +1023,16 @@ export class ArenaScene extends Phaser.Scene {
     if (!this.combatOverlay) return;
 
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
+    const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const hasActiveBoss = inActiveCombat && snap.boss !== null && snap.boss.hp > 0;
 
     // Measure ONLY needed laid-out DOM rects BEFORE combatOverlay.update() mutates styles
     // (0 layout queries/frame in modals, 2 in normal combat, 3 only during active Boss fights)
     const canvasRect =
-      inActiveCombat && this.game?.canvas
+      (handVisibleInCombat || hasActiveBoss) && this.game?.canvas
         ? this.game.canvas.getBoundingClientRect()
         : null;
-    const dockRect = inActiveCombat
+    const dockRect = handVisibleInCombat
       ? this.resolveHandDockEl()?.getBoundingClientRect() ?? null
       : null;
     const wickRect = hasActiveBoss
@@ -883,6 +1066,7 @@ export class ArenaScene extends Phaser.Scene {
         manualLevels,
         stats: p.stats,
         showCornerHud: true,
+        interactive: !this.replayPlayer && inActiveCombat,
       },
       hand: {
         hand: snap.cards.hand,
@@ -904,7 +1088,8 @@ export class ArenaScene extends Phaser.Scene {
         nightNumber: snap.night,
         isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
         deckCards: this.sim.getDeck(),
-        interactive: !this.replayPlayer && inActiveCombat,
+        interactive:
+          !this.replayPlayer && inActiveCombat && !this.onboardingHandHidden,
       },
       wickBar: {
         wicks: snap.wicks,
@@ -916,7 +1101,7 @@ export class ArenaScene extends Phaser.Scene {
     if (hasActiveBoss) {
       this.syncBossHudTopY(canvasRect, wickRect);
     }
-    if (inActiveCombat) {
+    if (handVisibleInCombat) {
       this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
     } else if (this.handThreatOccluded) {
       this.resetHandDockOcclusion();
@@ -1113,7 +1298,7 @@ export class ArenaScene extends Phaser.Scene {
     );
     this.combatOverlay?.hand.clearSelection();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
 
     const ui = new ShopUI({
@@ -1136,6 +1321,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onToggleLock: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -1170,6 +1356,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSkipPack: () => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -1182,6 +1369,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onPickManual: (choiceIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -1194,6 +1382,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSkipManual: () => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -1206,6 +1395,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopFailureReason(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onAddCard: () => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -1459,7 +1649,7 @@ export class ArenaScene extends Phaser.Scene {
     this.closeRunResult();
     this.combatOverlay?.hand.clearSelection();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
     this.clearPendingInputs();
 
@@ -1484,7 +1674,9 @@ export class ArenaScene extends Phaser.Scene {
     });
     this.walkerSelectUI = ui;
     this.syncModalKeyboardCapture();
-    this.syncCombatOverlay(this.sim.getSnapshot());
+    const snap = this.sim.getSnapshot();
+    this.syncOnboarding(snap, 0);
+    this.syncCombatOverlay(snap);
   }
 
   private closeWalkerSelect(): void {
@@ -1514,6 +1706,7 @@ export class ArenaScene extends Phaser.Scene {
     this.isDailyChallengeRun = payload.mode === 'daily';
     this.dailyDateKey = payload.dailyChallengeDateUtc ?? null;
     this.isDebugOverrideRun = false;
+    this.isDirectCombatLaunch = false;
     this.runMetaFinalized = false;
     this.lockedShopSlots = [];
     this.replayPlayer = null;
@@ -1563,7 +1756,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
 
@@ -1574,7 +1767,15 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.resetTransient();
     this.syncModalKeyboardCapture();
     this.drainAndDispatchEvents();
+    this.onboardingGuide.resetForNewRun(
+      this.resolveRunOnboardingEnabled(
+        this.isDailyChallengeRun,
+        this.currentLampRank,
+      ),
+    );
+    this.resetOnboardingNightTrackers(nextSnap);
     this.arenaRenderer.render(nextSnap, 0, [], null);
+    this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
     this.updateDebugPanel(nextSnap, 0);
   }
@@ -1584,7 +1785,7 @@ export class ArenaScene extends Phaser.Scene {
     this.closeNightMarket();
     this.combatOverlay?.hand.clearSelection();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
 
     const victory = snap.phase === 'victory';
@@ -1764,6 +1965,8 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
+    this.resetOnboardingNightTrackers(nextSnap);
+    this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
   }
 
@@ -1930,7 +2133,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     const visualDt = simDt > 0 ? dt : dt * 0.35;
-    this.renderAndSyncFrame(snap, visualDt, dt, EMPTY_INDICES, null);
+    this.renderAndSyncFrame(snap, visualDt, dt, 0, EMPTY_INDICES, null);
   }
 
   private replayCurrentRecording(): boolean {
@@ -1955,7 +2158,7 @@ export class ArenaScene extends Phaser.Scene {
     this.closeNightMarket();
     this.resetRunTelemetry();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.currentSeed = recording.seed;
     this.shopRng = new SeededRng(`${recording.seed}-shop`);
     this.lockedShopSlots = [];
@@ -2018,6 +2221,7 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.resetTransient();
     this.arenaRenderer.setReplayMode(true, 0, recording.totalTicks);
     this.drainAndDispatchEvents();
+    this.syncOnboarding(snap, 0);
     this.syncCombatOverlay(snap);
     return true;
   }
@@ -2076,6 +2280,13 @@ export class ArenaScene extends Phaser.Scene {
         : { shopTransitions: undefined }),
     });
     this.arenaRenderer.setReplayMode(false);
+    if (wasExternalReplay) {
+      this.onboardingGuide.resetForNewRun(false);
+      this.resetOnboardingNightTrackers(snap);
+    } else {
+      this.onboardingLastPlayerX = snap.player.x;
+      this.onboardingLastPlayerY = snap.player.y;
+    }
 
     this.lastObservedPhase = snap.phase;
     if (snap.phase !== 'combat') {
@@ -2103,10 +2314,12 @@ export class ArenaScene extends Phaser.Scene {
 
     if (wasExternalReplay) {
       this.runMetaFinalized = true;
+      this.onboardingGuide.resetForNewRun(false);
     }
 
+    const liveSnap = this.sim.getSnapshot();
     if (player) {
-      const curTick = this.sim.getSnapshot().tick;
+      const curTick = liveSnap.tick;
       const src = player.getRecording();
       const preservedNextNights = src.nextNightTicks?.filter(
         (t) => t <= curTick,
@@ -2126,8 +2339,15 @@ export class ArenaScene extends Phaser.Scene {
           : { shopTransitions: undefined }),
       });
     }
+    if (wasExternalReplay) {
+      this.resetOnboardingNightTrackers(liveSnap);
+    } else {
+      this.onboardingLastPlayerX = liveSnap.player.x;
+      this.onboardingLastPlayerY = liveSnap.player.y;
+    }
     this.replayStatus = 'LIVE RESUMED';
     this.clearPendingInputs();
+    this.syncOnboarding(liveSnap, 0);
   }
 
   private resetLiveRun(): void {
@@ -2170,7 +2390,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingOverlayCastIds = [];
     this.combatOverlay?.hand.clearSelection();
     this.combatOverlay?.scoreAnim.clear();
-    this.combatOverlay?.hud.toggleBuildDrawer(false);
+    this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
@@ -2180,6 +2400,18 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
+    const onboardingEnabled =
+      this.tutorialUrlOverride !== null
+        ? this.tutorialUrlOverride
+        : !this.isDirectCombatLaunch &&
+          !this.isDebugOverrideRun &&
+          this.resolveRunOnboardingEnabled(
+            this.isDailyChallengeRun,
+            this.currentLampRank,
+          );
+    this.onboardingGuide.resetForNewRun(onboardingEnabled);
+    this.resetOnboardingNightTrackers(nextSnap);
+    this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
   }
 
@@ -2250,6 +2482,11 @@ export class ArenaScene extends Phaser.Scene {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
+        case 'player_dashed':
+          if (!this.replayPlayer) {
+            this.onboardingDashedCount += 1;
+          }
+          break;
         case 'card_drawn':
           this.runCardsDrawn += 1;
           break;
@@ -2284,6 +2521,9 @@ export class ArenaScene extends Phaser.Scene {
         }
         case 'spell_cast': {
           const b = ev.breakdown;
+          if (!this.replayPlayer) {
+            this.onboardingLastCastHandType = b.handType;
+          }
           if (b.finalScore > this.runHighestSingleScore) {
             this.runHighestSingleScore = b.finalScore;
           }
@@ -2366,6 +2606,7 @@ export class ArenaScene extends Phaser.Scene {
       const selectedCount = this.combatOverlay
         ? this.combatOverlay.hand.getSelectedHandIndices().length
         : this.resolveSelectedIndices(snap.cards.hand).length;
+      const onboardingView = this.onboardingGuide.getViewState();
       return {
         tick: snap.tick,
         phase: snap.phase,
@@ -2391,6 +2632,10 @@ export class ArenaScene extends Phaser.Scene {
         walkerSelectOpen: this.walkerSelectUI !== null,
         runResultOpen: this.runResultUI !== null,
         handThreatOccluded: this.handThreatOccluded,
+        onboardingActive: onboardingView.active,
+        onboardingStage: onboardingView.stage,
+        onboardingVisible: onboardingView.visible,
+        onboardingHandHidden: this.onboardingHandHidden,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),
@@ -2455,6 +2700,10 @@ export class ArenaScene extends Phaser.Scene {
     this.closeRunResult();
     this.closeNightMarket();
     this.resetHandDockOcclusion();
+    this.onboardingSlipUI?.destroy();
+    this.onboardingSlipUI = null;
+    this.onboardingHandHidden = false;
+    this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;
     this.handDockEl = null;

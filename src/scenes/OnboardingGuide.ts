@@ -424,7 +424,7 @@ export class OnboardingGuideController {
     }
 
     // Guard invalid night values so stale stages never remain pinned on screen.
-    if (!Number.isFinite(ctx.night) || ctx.night < 1) {
+    if (!Number.isInteger(ctx.night) || ctx.night < 1) {
       const revealNow = this.releaseHiddenHandIfNeeded();
       this.lastView = createHiddenView(true, false, false, revealNow);
       return this.lastView;
