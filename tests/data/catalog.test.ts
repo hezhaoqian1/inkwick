@@ -484,6 +484,26 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.58 },
     ]);
+
+    // 5 门派终极基石接线（对齐 contracts.ts 7ab911b 4 个可选布尔字段，严守仅 5 档开启）
+    expect(SECTS.ember.tiers[2]!.spellModifier?.emberDetonateKeystone).toBe(true);
+    expect(SECTS.frost.tiers[2]!.spellModifier?.frostShatterKeystone).toBe(true);
+    expect(SECTS.thunder.tiers[2]!.spellModifier?.thunderBounceKeystone).toBe(true);
+    expect(SECTS.shadow.tiers[2]!.spellModifier?.shadowOvercritKeystone).toBe(true);
+    for (const sect of [SECTS.ember, SECTS.frost, SECTS.thunder, SECTS.shadow]) {
+      for (const lowTier of [sect.tiers[0]!, sect.tiers[1]!]) {
+        expect(lowTier.spellModifier?.emberDetonateKeystone).toBeUndefined();
+        expect(lowTier.spellModifier?.frostShatterKeystone).toBeUndefined();
+        expect(lowTier.spellModifier?.thunderBounceKeystone).toBeUndefined();
+        expect(lowTier.spellModifier?.shadowOvercritKeystone).toBeUndefined();
+      }
+    }
+    for (const miscTier of SECTS.misc.tiers) {
+      expect(miscTier.spellModifier?.emberDetonateKeystone).toBeUndefined();
+      expect(miscTier.spellModifier?.frostShatterKeystone).toBeUndefined();
+      expect(miscTier.spellModifier?.thunderBounceKeystone).toBeUndefined();
+      expect(miscTier.spellModifier?.shadowOvercritKeystone).toBeUndefined();
+    }
   });
 
   it('keeps all 10 hands Lv.1 base stats unchanged while enforcing M2.2 differentiated manual growth slopes', () => {

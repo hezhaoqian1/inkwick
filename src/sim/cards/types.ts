@@ -249,6 +249,10 @@ export interface SpellModifierPatch {
   readonly lifestealBonus?: number;
   readonly aoeRadiusMult?: number;
   readonly chipsPerChain?: number;
+  readonly emberDetonateKeystone?: boolean;
+  readonly frostShatterKeystone?: boolean;
+  readonly thunderBounceKeystone?: boolean;
+  readonly shadowOvercritKeystone?: boolean;
 }
 
 export interface WickScoringRule {
@@ -351,6 +355,10 @@ export interface SpellModifiers {
   readonly lifestealBonus: number;
   readonly aoeRadiusMult: number;
   readonly chipsPerChain: number;
+  readonly emberDetonateKeystone?: boolean;
+  readonly frostShatterKeystone?: boolean;
+  readonly thunderBounceKeystone?: boolean;
+  readonly shadowOvercritKeystone?: boolean;
 }
 
 export type InkSealTriggerReason = 'unscored_discard' | 'overflow_burn';

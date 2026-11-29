@@ -203,6 +203,10 @@ interface MutableSpellModifiers {
   lifestealBonus: number;
   aoeRadiusMult: number;
   chipsPerChain: number;
+  emberDetonateKeystone?: boolean;
+  frostShatterKeystone?: boolean;
+  thunderBounceKeystone?: boolean;
+  shadowOvercritKeystone?: boolean;
 }
 
 function createDefaultSpellModifiers(): MutableSpellModifiers {
@@ -346,6 +350,22 @@ function mergeSpellModifier(
       target.chipsPerChain = next;
       changed = true;
     }
+  }
+  if (patch.emberDetonateKeystone === true && target.emberDetonateKeystone !== true) {
+    target.emberDetonateKeystone = true;
+    changed = true;
+  }
+  if (patch.frostShatterKeystone === true && target.frostShatterKeystone !== true) {
+    target.frostShatterKeystone = true;
+    changed = true;
+  }
+  if (patch.thunderBounceKeystone === true && target.thunderBounceKeystone !== true) {
+    target.thunderBounceKeystone = true;
+    changed = true;
+  }
+  if (patch.shadowOvercritKeystone === true && target.shadowOvercritKeystone !== true) {
+    target.shadowOvercritKeystone = true;
+    changed = true;
   }
   return changed;
 }

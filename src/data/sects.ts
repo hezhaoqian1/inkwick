@@ -64,7 +64,11 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
           '含烬施放时 +14 倍率、×2.1 总倍率、灼烧 +4 秒、范围 ×1.45 且引爆残焰；打出「≥3张散牌 / 两对」再 +20 倍率且每伴随弃 1 牌 +15 筹码',
         addMult: 14,
         mulMult: 2.1,
-        spellModifier: { burnDurationBonus: 4, aoeRadiusMult: 1.45 },
+        spellModifier: {
+          burnDurationBonus: 4,
+          aoeRadiusMult: 1.45,
+          emberDetonateKeystone: true,
+        },
         handTypeBonus: {
           handTypes: ['high_card', 'two_pair'],
           addMult: 20,
@@ -111,7 +115,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
           '含霜施放时 +140 筹码、×2.05 总倍率、冻伤 ×2.2 且碎冰溅射重冻；打出「同元素 / 同顺」额外 ×1.50 倍率',
         addChips: 140,
         mulMult: 2.05,
-        spellModifier: { frozenTargetDamageMult: 2.2 },
+        spellModifier: { frozenTargetDamageMult: 2.2, frostShatterKeystone: true },
         handTypeBonus: {
           handTypes: ['flush', 'straight_flush'],
           mulMult: 1.5,
@@ -158,7 +162,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
           '含雷施放时 +95 筹码、×2.0 总倍率、雷连锁 +5 且可折返、每次连锁 +28 筹；打出「顺子 / 同顺」额外 ×1.45 倍率',
         addChips: 95,
         mulMult: 2.0,
-        spellModifier: { chainBonus: 5, chipsPerChain: 28 },
+        spellModifier: { chainBonus: 5, chipsPerChain: 28, thunderBounceKeystone: true },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
           mulMult: 1.45,
@@ -202,7 +206,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         description:
           '含影施放时 ×2.0 总倍率、+30% 暴击、+10% 吸血且溢出暴击转暴伤；打出「三条 / 葫芦 / 四条 / 五条」额外 ×1.50 倍率',
         mulMult: 2.0,
-        spellModifier: { critChanceBonus: 0.3, lifestealBonus: 0.1 },
+        spellModifier: { critChanceBonus: 0.3, lifestealBonus: 0.1, shadowOvercritKeystone: true },
         handTypeBonus: {
           handTypes: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
           mulMult: 1.5,

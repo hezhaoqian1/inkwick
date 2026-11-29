@@ -2251,4 +2251,114 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     expect(res2E2S.finalMult).toBeCloseTo((3 + 4 + 4) * 1.24 * 1.48, 4);
     assertStepsReplayConsistent(res2E2S);
   });
+
+  it('5 门派终极基石接线（对齐 7ab911b SpellModifiers）：仅 5 档且满足元素绑定时精准点亮，3 档/异色/杂家零泄漏，重触发零冗余 step', () => {
+    const cases: readonly {
+      readonly sect: 'ember' | 'frost' | 'thunder' | 'shadow';
+      readonly offElement: 'ember' | 'frost' | 'thunder' | 'shadow';
+      readonly key:
+        | 'emberDetonateKeystone'
+        | 'frostShatterKeystone'
+        | 'thunderBounceKeystone'
+        | 'shadowOvercritKeystone';
+    }[] = [
+      { sect: 'ember', offElement: 'frost', key: 'emberDetonateKeystone' },
+      { sect: 'frost', offElement: 'ember', key: 'frostShatterKeystone' },
+      { sect: 'thunder', offElement: 'shadow', key: 'thunderBounceKeystone' },
+      { sect: 'shadow', offElement: 'thunder', key: 'shadowOvercritKeystone' },
+    ];
+    const allKeys = [
+      'emberDetonateKeystone',
+      'frostShatterKeystone',
+      'thunderBounceKeystone',
+      'shadowOvercritKeystone',
+    ] as const;
+
+    for (const c of cases) {
+      const fiveWicks: WickState[] = Array.from({ length: 5 }, (_, i) => ({
+        id: `t5_${c.sect}_${i}`,
+        sect: c.sect,
+        stacks: 0,
+      }));
+      const threeWicks = fiveWicks.slice(0, 3);
+
+      const matchingPair = evaluateHand([
+        makeCard(`m1_${c.sect}`, c.sect, 7),
+        makeCard(`m2_${c.sect}`, c.sect, 7),
+      ]);
+      const offPair = evaluateHand([
+        makeCard(`o1_${c.sect}`, c.offElement, 7),
+        makeCard(`o2_${c.sect}`, c.offElement, 7),
+      ]);
+
+      // 1. 5 档 + 本元素成牌 -> 仅对应基石为 true，其余 3 项为 undefined
+      const res5 = scoreHand(matchingPair, {
+        wicks: fiveWicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`t5-match-${c.sect}`),
+      });
+      for (const k of allKeys) {
+        expect(res5.spellModifiers[k]).toBe(k === c.key ? true : undefined);
+      }
+      assertStepsReplayConsistent(res5);
+
+      // 2. 3 档 + 本元素成牌 -> 全部基石为 undefined
+      const res3 = scoreHand(matchingPair, {
+        wicks: threeWicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`t3-match-${c.sect}`),
+      });
+      for (const k of allKeys) {
+        expect(res3.spellModifiers[k]).toBeUndefined();
+      }
+
+      // 3. 5 档 + 异元素成牌（不满足 boundElement）-> 全部基石为 undefined，杜绝白嫖
+      const resOff = scoreHand(offPair, {
+        wicks: fiveWicks,
+        wickCatalog: {},
+        sectCatalog: REAL_SECTS,
+        heldCards: [],
+        rng: new SeededRng(`t5-off-${c.sect}`),
+      });
+      for (const k of allKeys) {
+        expect(resOff.spellModifiers[k]).toBeUndefined();
+      }
+    }
+
+    // 4. 逐牌重触发幂等性：仅首次 undefined -> true 记入 1 条 step，后续同开关不产生空 step
+    const customCat: Record<string, WickDefinition> = {
+      w_test_keystone_card: {
+        id: 'w_test_keystone_card',
+        name: '测试基石逐牌',
+        sect: 'ember',
+        rarity: 'rare',
+        category: 'conditional',
+        price: 30,
+        shortEffect: '测试',
+        description: '测试基石逐牌幂等',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_card_scored',
+            spellModifier: { emberDetonateKeystone: true },
+          },
+        ],
+      },
+    };
+    const resIdem = scoreHand(
+      evaluateHand([makeCard('ik1', 'ember', 6), makeCard('ik2', 'ember', 6)]),
+      {
+        wicks: [{ id: 'w_test_keystone_card', sect: 'ember', stacks: 0 }],
+        wickCatalog: customCat,
+        heldCards: [],
+        rng: new SeededRng('t5-idempotent'),
+      },
+    );
+    expect(resIdem.spellModifiers.emberDetonateKeystone).toBe(true);
+    expect(resIdem.steps.filter((s) => s.sourceId === 'w_test_keystone_card')).toHaveLength(1);
+  });
 });
