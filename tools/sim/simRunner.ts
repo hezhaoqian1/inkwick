@@ -1,8 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HAND_BASE_STATS, SECTS, WICKS_BY_ID } from '../../src/data';
-import { CardEngine } from '../../src/sim/cards';
 import {
   ELEMENTS,
   FIXED_DT,
@@ -17,11 +15,9 @@ import { SeededRng, SimEventBus } from '../../src/sim/core';
 import {
   CombatSim,
   createStarterWeapons,
-  INTEREST_DIVISOR,
   isBossNightNumber,
-  MAX_INTEREST_PER_NIGHT,
 } from '../../src/sim/combat';
-import { createInitialShopPlayer, type ShopPlayerSnapshot } from '../../src/sim/shop';
+import { createInitialShopPlayer } from '../../src/sim/shop';
 import {
   BOT_POLICY_NAMES,
   createBotPolicy,
@@ -303,156 +299,66 @@ export function runPolicySimulation(
     let finalInkInRun = 0;
     let finalHpInRun = 0;
     let defeated = false;
+    let inkSpentInRun = 0;
+    let wicksAcquiredInRun = 0;
+    let shopPurchasesInRun = 0;
+    let weaponMergesInRun = 0;
 
-    if (!shopEnabled) {
-      const sim = new CombatSim({ seed, walkerId }, bus);
-      bus.clear();
-      resetNightCastTimers(sim.getSnapshot().tick);
+    // Single CombatSim instance per run preserves wick stacks, hook counters, banked ink
+    // (miser_lamp & settleNightEndEconomy), shattered glaze removals, and gambler temp wicks across nights.
+    const shopRng = shopEnabled ? new SeededRng(`${seed}-shop`) : null;
+    const initialShopPlayer = createInitialShopPlayer(walkerId, 0);
+    const sim = new CombatSim(
+      {
+        seed,
+        walkerId,
+        startingStats: initialShopPlayer.stats,
+        startingWeapons: createStarterWeapons(),
+      },
+      bus,
+    );
+    bus.clear();
+    resetNightCastTimers(sim.getSnapshot().tick);
 
-      while (nightsCleared < nights) {
-        let nightTicks = 0;
-        while (
-          sim.getSnapshot().phase === 'combat' &&
-          nightTicks < MAX_TICKS_PER_NIGHT_GUARD
-        ) {
-          sim.step(policy.decide(sim));
-          nightTicks += 1;
+    while (nightsCleared < nights) {
+      let nightTicks = 0;
+      while (
+        sim.getSnapshot().phase === 'combat' &&
+        nightTicks < MAX_TICKS_PER_NIGHT_GUARD
+      ) {
+        sim.step(policy.decide(sim));
+        nightTicks += 1;
 
-          const onCooldown = sim.getCardState().castCooldownRemaining > 0;
-          if (wasOnCooldown && !onCooldown) {
-            cooldownReadyTick = sim.getSnapshot().tick;
-          }
-          wasOnCooldown = onCooldown;
-
-          if ((nightTicks & 127) === 0) {
-            bus.clear();
-          }
+        const onCooldown = sim.getCardState().castCooldownRemaining > 0;
+        if (wasOnCooldown && !onCooldown) {
+          cooldownReadyTick = sim.getSnapshot().tick;
         }
-        bus.clear();
+        wasOnCooldown = onCooldown;
 
-        const nightIdx = nightsCleared;
-        nightReachedCounts[nightIdx] += 1;
-        nightDmgTakenSum[nightIdx] += playerDmgTakenThisNight;
-
-        const snap = sim.getSnapshot();
-        if (snap.phase === 'shop' || snap.phase === 'victory') {
-          nightsCleared += 1;
-          nightSurvivalCounts[nightIdx] += 1;
-          nightEndHpSum[nightIdx] += snap.player.hp;
-          if (nightsCleared < nights && snap.phase === 'shop') {
-            sim.startNextNight();
-            bus.clear();
-            resetNightCastTimers(sim.getSnapshot().tick);
-          } else {
-            break;
-          }
-        } else {
-          const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
-          failedNightProgress = Math.max(
-            0,
-            Math.min(1, 1 - snap.nightTimeRemaining / dur),
-          );
-          defeated = true;
-          break;
+        if ((nightTicks & 127) === 0) {
+          bus.clear();
         }
       }
+      bus.clear();
 
-      const finalSnap = sim.getSnapshot();
-      killsInRun = finalSnap.killsThisRun;
-      finalInkInRun = finalSnap.inkDrops;
-      finalHpInRun = finalSnap.player.hp;
-      sumWeaponsEquipped += finalSnap.player.weapons.length;
-      if (finalSnap.phase === 'defeat') defeated = true;
-    } else {
-      // Between-night ShopEngine loop carrying purchased wicks, weapons, stats, manuals & deck forward
-      const shopRng = new SeededRng(`${seed}-shop`);
-      let shopPlayer: ShopPlayerSnapshot = {
-        ...createInitialShopPlayer(walkerId, 0),
-        weapons: createStarterWeapons(),
-      };
-      let inkSpentInRun = 0;
-      let wicksAcquiredInRun = 0;
-      let shopPurchasesInRun = 0;
-      let weaponMergesInRun = 0;
+      const nightIdx = nightsCleared;
+      nightReachedCounts[nightIdx] += 1;
+      nightDmgTakenSum[nightIdx] += playerDmgTakenThisNight;
 
-      for (let nightNum = 1; nightNum <= nights; nightNum++) {
-        const nightSeed = nightNum === 1 ? seed : `${seed}-n${nightNum}`;
-        const deckInitRng = new SeededRng(`${nightSeed}-deck`);
-        const cardEngine = new CardEngine({
-          deck: shopPlayer.deck,
-          rng: deckInitRng,
-          walkerId,
-          wickCatalog: WICKS_BY_ID,
-          sectCatalog: SECTS,
-          handStatsTable: HAND_BASE_STATS,
-        });
-        cardEngine.setEquippedWicks(shopPlayer.wicks);
+      const snap = sim.getSnapshot();
+      finalHpInRun = snap.player.hp;
 
-        const sim = new CombatSim(
-          {
-            seed: nightSeed,
-            walkerId,
-            night: nightNum,
-            startingStats: shopPlayer.stats,
-            startingWeapons: shopPlayer.weapons,
-            startingWicks: shopPlayer.wicks,
-            startingManualLevels: shopPlayer.manualLevels,
-            cardEngine,
-          },
-          bus,
-        );
-        bus.clear();
-        resetNightCastTimers(sim.getSnapshot().tick);
+      if (snap.phase === 'shop' || snap.phase === 'victory') {
+        nightsCleared += 1;
+        nightSurvivalCounts[nightIdx] += 1;
+        nightEndHpSum[nightIdx] += snap.player.hp;
 
-        let nightTicks = 0;
-        while (
-          sim.getSnapshot().phase === 'combat' &&
-          nightTicks < MAX_TICKS_PER_NIGHT_GUARD
-        ) {
-          sim.step(policy.decide(sim));
-          nightTicks += 1;
-
-          const onCooldown = sim.getCardState().castCooldownRemaining > 0;
-          if (wasOnCooldown && !onCooldown) {
-            cooldownReadyTick = sim.getSnapshot().tick;
-          }
-          wasOnCooldown = onCooldown;
-
-          if ((nightTicks & 127) === 0) {
-            bus.clear();
-          }
-        }
-        bus.clear();
-
-        const nightIdx = nightNum - 1;
-        nightReachedCounts[nightIdx] += 1;
-        nightDmgTakenSum[nightIdx] += playerDmgTakenThisNight;
-
-        const snap = sim.getSnapshot();
-        killsInRun += snap.killsThisNight;
-        finalHpInRun = snap.player.hp;
-
-        if (snap.phase === 'shop' || snap.phase === 'victory') {
-          nightsCleared += 1;
-          nightSurvivalCounts[nightIdx] += 1;
-          nightEndHpSum[nightIdx] += snap.player.hp;
-
-          // Credit night combat ink + interest computed on full banked ink
-          const combatInkEarned = Math.max(0, snap.inkDrops - snap.lastInterestEarned);
-          const preInterestInk = shopPlayer.inkDrops + combatInkEarned;
-          const interest = Math.min(
-            MAX_INTEREST_PER_NIGHT,
-            Math.floor(preInterestInk / INTEREST_DIVISOR),
-          );
-          shopPlayer = {
-            ...shopPlayer,
-            inkDrops: preInterestInk + interest,
-          };
-
-          // Only enter night shop when phase === 'shop' (never run an extra shop pass after Night 20 victory)
-          if (snap.phase === 'shop') {
-            const shopRes = runGreedyNightShop(nightNum, shopPlayer, policy.name, shopRng);
-            shopPlayer = shopRes.player;
+        // Only enter night shop when phase === 'shop' (never run an extra shop pass after Night 20 victory)
+        if (snap.phase === 'shop') {
+          if (shopEnabled) {
+            const shopPlayer = sim.getShopPlayerSnapshot();
+            const shopRes = runGreedyNightShop(snap.night, shopPlayer, policy.name, shopRng!);
+            sim.applyShopSnapshot(shopRes.player);
             inkSpentInRun += shopRes.inkSpent;
             wicksAcquiredInRun += shopRes.wicksAcquired;
             weaponMergesInRun += shopRes.weaponMerges;
@@ -465,27 +371,37 @@ export function runPolicySimulation(
               shopRes.itemsBought +
               shopRes.manualsBought +
               shopRes.cardsAdded;
+          }
+          if (nightsCleared < nights) {
+            sim.startNextNight();
+            bus.clear();
+            resetNightCastTimers(sim.getSnapshot().tick);
           } else {
             break;
           }
         } else {
-          const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
-          failedNightProgress = Math.max(
-            0,
-            Math.min(1, 1 - snap.nightTimeRemaining / dur),
-          );
-          defeated = true;
           break;
         }
+      } else {
+        const dur = snap.nightDurationSec > 0 ? snap.nightDurationSec : 1;
+        failedNightProgress = Math.max(
+          0,
+          Math.min(1, 1 - snap.nightTimeRemaining / dur),
+        );
+        defeated = true;
+        break;
       }
-
-      finalInkInRun = shopPlayer.inkDrops;
-      sumInkSpent += inkSpentInRun;
-      sumWicksAcquired += wicksAcquiredInRun;
-      sumShopPurchases += shopPurchasesInRun;
-      sumWeaponsEquipped += shopPlayer.weapons.length;
-      sumWeaponMerges += weaponMergesInRun;
     }
+
+    const finalSnap = sim.getSnapshot();
+    killsInRun = finalSnap.killsThisRun;
+    finalInkInRun = finalSnap.inkDrops;
+    sumInkSpent += inkSpentInRun;
+    sumWicksAcquired += wicksAcquiredInRun;
+    sumShopPurchases += shopPurchasesInRun;
+    sumWeaponsEquipped += finalSnap.player.weapons.length;
+    sumWeaponMerges += weaponMergesInRun;
+    if (finalSnap.phase === 'defeat') defeated = true;
 
     const survivedAll = nightsCleared >= nights && !defeated;
     if (survivedAll) {

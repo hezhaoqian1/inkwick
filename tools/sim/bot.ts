@@ -1,3 +1,4 @@
+import { WICKS_BY_ID } from '../../src/data';
 import {
   HAND_TYPES_ASCENDING,
   MAX_CAST_CARDS,
@@ -8,7 +9,11 @@ import {
   type Rng,
   type WeaponId,
 } from '../../src/sim/contracts';
-import { evaluateHand } from '../../src/sim/cards';
+import {
+  collectHandEvalOptions,
+  evaluateHand,
+  type HandEvalOptions,
+} from '../../src/sim/cards';
 import type { CombatSim, CombatSnapshot } from '../../src/sim/combat';
 import {
   buyShelfItem,
@@ -285,6 +290,7 @@ export function selectOptimalCastIndices(
   handLimit: number,
   minHandType: HandType,
   urgentCast: boolean,
+  evalOpts?: HandEvalOptions,
 ): number[] | undefined {
   const n = hand.length;
   if (n === 0) return undefined;
@@ -292,6 +298,7 @@ export function selectOptimalCastIndices(
   const minRank = HAND_RANK_INDEX[minHandType];
   let bestScore = -Infinity;
   let bestTier = -1;
+  let bestHasFusion = false;
   let bestIndices: number[] | undefined;
 
   // Inspect 1..min(5, n) combinations; for n <= 8 max subsets is C(8,5)+...+C(8,1) = 218
@@ -305,23 +312,26 @@ export function selectOptimalCastIndices(
       for (let i = 0; i < targetSize; i++) {
         cardsBuf[i] = hand[chosen[i]];
       }
-      const evalRes = evaluateHand(cardsBuf);
+      const evalRes = evaluateHand(cardsBuf, evalOpts);
       const tier = HAND_RANK_INDEX[evalRes.handType];
       // Sum rank strictly over scoring cards so non-scoring kickers are never stuffed into casts
+      // (while allCardsScore / 泼墨全收 naturally scores companion cards with wasted = 0)
       let scoringRankSum = 0;
       const scoring = evalRes.scoringCards;
       for (let i = 0; i < scoring.length; i++) {
         scoringRankSum += scoring[i].rank;
       }
       const wasted = targetSize - scoring.length;
+      const hasFusion = evalRes.fusionType !== null;
       const score =
         tier * 10_000 +
-        (evalRes.fusionType ? 500 : 0) +
+        (hasFusion ? 500 : 0) +
         scoringRankSum * 10 -
         wasted * 25;
       if (score > bestScore) {
         bestScore = score;
         bestTier = tier;
+        bestHasFusion = hasFusion;
         bestIndices = chosen.slice();
       }
       return;
@@ -342,7 +352,10 @@ export function selectOptimalCastIndices(
 
   if (!bestIndices) return undefined;
   const nearBurnout = n >= handLimit;
-  if (bestTier >= minRank || nearBurnout || urgentCast) {
+  // Rule-wick fusion unlock (e.g. 双引 1+1 pair fusion or 泼墨全收 2+2 fusion)
+  // elevates a fusion-triggering cast to meet two_pair-level thresholds (zero effect without rule wicks).
+  const meetsFusionThreshold = bestHasFusion && minRank <= HAND_RANK_INDEX.two_pair;
+  if (bestTier >= minRank || meetsFusionThreshold || nearBurnout || urgentCast) {
     return bestIndices;
   }
   return undefined;
@@ -362,13 +375,27 @@ function resetCastCache(cache: CastDecisionCache): void {
   cache.indices = undefined;
 }
 
+function serializeEvalOptsKey(evalOpts?: HandEvalOptions): string {
+  if (!evalOpts) return '';
+  const sm = evalOpts.straightMinCards;
+  const fm = evalOpts.flushMinCards;
+  const sg = evalOpts.straightMaxGap;
+  const ac = evalOpts.allCardsScore ? 1 : 0;
+  const pf = evalOpts.allowPairFusion ? 1 : 0;
+  if (sm === undefined && fm === undefined && sg === undefined && ac === 0 && pf === 0) {
+    return '';
+  }
+  return `|${sm ?? 5}:${fm ?? 5}:${sg ?? 0}:${ac}:${pf}`;
+}
+
 function buildCastCacheKey(
   hand: readonly Card[],
   handLimit: number,
   minHandType: HandType,
   urgentCast: boolean,
+  evalOpts?: HandEvalOptions,
 ): string {
-  let key = `${handLimit}:${minHandType}:${urgentCast ? 1 : 0}`;
+  let key = `${handLimit}:${minHandType}:${urgentCast ? 1 : 0}${serializeEvalOptsKey(evalOpts)}`;
   for (let i = 0; i < hand.length; i++) {
     key += `,${hand[i].id}`;
   }
@@ -432,6 +459,7 @@ function applyNearBurnoutCompanionCycle(
   hand: readonly Card[],
   chosen: number[],
   handLimit: number,
+  evalOpts?: HandEvalOptions,
 ): number[] {
   const n = hand.length;
   if (n < handLimit - 1 || chosen.length === 0 || chosen.length >= MAX_CAST_CARDS) {
@@ -439,10 +467,14 @@ function applyNearBurnoutCompanionCycle(
   }
 
   const baseCards = chosen.map((idx) => hand[idx]);
-  const baseEval = evaluateHand(baseCards);
+  const baseEval = evaluateHand(baseCards, evalOpts);
 
   // Full-hand high_card escape: flush 4 low-synergy singletons in 1 cast instead of 1-card lock
+  // (under allCardsScore / 泼墨全收, keep selectOptimalCastIndices's full-scoring hand intact)
   if (baseEval.handType === 'high_card') {
+    if (evalOpts?.allCardsScore) {
+      return chosen;
+    }
     return n >= handLimit ? selectSingletonCycleIndices(hand, 4) : chosen;
   }
 
@@ -469,7 +501,7 @@ function applyNearBurnoutCompanionCycle(
     if ((rankCounts.get(card.rank) ?? 0) > 1) continue;
 
     const trialCards = [...result.map((i) => hand[i]), card];
-    const trialEval = evaluateHand(trialCards);
+    const trialEval = evaluateHand(trialCards, evalOpts);
     if (
       trialEval.handType === baseEval.handType &&
       trialEval.primaryElement === baseEval.primaryElement &&
@@ -502,13 +534,14 @@ function maybeCastSpell(
     return undefined;
   }
   const handLimit = snap.cards.handLimit;
-  const key = buildCastCacheKey(hand, handLimit, minHandType, urgentCast);
+  const evalOpts = collectHandEvalOptions(snap.wicks, WICKS_BY_ID);
+  const key = buildCastCacheKey(hand, handLimit, minHandType, urgentCast, evalOpts);
   if (cache.key === key) {
     return cache.indices;
   }
-  const baseIndices = selectOptimalCastIndices(hand, handLimit, minHandType, urgentCast);
+  const baseIndices = selectOptimalCastIndices(hand, handLimit, minHandType, urgentCast, evalOpts);
   const indices = baseIndices
-    ? applyNearBurnoutCompanionCycle(hand, baseIndices, handLimit)
+    ? applyNearBurnoutCompanionCycle(hand, baseIndices, handLimit, evalOpts)
     : undefined;
   cache.key = key;
   cache.indices = indices;
@@ -912,6 +945,7 @@ export class PatientBotPolicy implements BotPolicy {
     if (n === 0) return undefined;
 
     const handLimit = snap.cards.handLimit;
+    const evalOpts = collectHandEvalOptions(snap.wicks, WICKS_BY_ID);
     const crisis = isGenuineCrisis(snap, s);
     const nearPressure = s.nearestEnemyDist < 95;
     const modeFlag =
@@ -919,7 +953,7 @@ export class PatientBotPolicy implements BotPolicy {
       (crisis ? 2 : 0) |
       (n >= handLimit ? 1 : 0);
 
-    let key = `pt:${handLimit}:${modeFlag}`;
+    let key = `pt:${handLimit}:${modeFlag}${serializeEvalOptsKey(evalOpts)}`;
     for (let i = 0; i < n; i++) {
       key += `,${hand[i].id}`;
     }
@@ -929,24 +963,28 @@ export class PatientBotPolicy implements BotPolicy {
 
     let chosen: number[] | undefined;
 
-    // 1) Immediate cast for strong poker hands (two_pair, trips, straight, flush, full_house+)
-    const strong = selectOptimalCastIndices(hand, handLimit + 99, 'two_pair', false);
+    // 1) Immediate cast for strong poker hands (two_pair, trips, straight, flush, full_house+, or rule-wick fusion)
+    const strong = selectOptimalCastIndices(hand, handLimit + 99, 'two_pair', false, evalOpts);
     if (strong) {
-      chosen = applyNearBurnoutCompanionCycle(hand, strong, handLimit);
+      chosen = applyNearBurnoutCompanionCycle(hand, strong, handLimit, evalOpts);
     } else {
       // 2) Cast Pair once hand has 6+ cards or enemy pressures < 95px (holds 4-5 card Pair to fish for Two Pair / Trips / Full House)
-      const pair = selectOptimalCastIndices(hand, handLimit + 99, 'pair', false);
+      const pair = selectOptimalCastIndices(hand, handLimit + 99, 'pair', false, evalOpts);
       if (pair && (n >= 6 || nearPressure || crisis)) {
-        chosen = applyNearBurnoutCompanionCycle(hand, pair, handLimit);
+        chosen = applyNearBurnoutCompanionCycle(hand, pair, handLimit, evalOpts);
       } else if (n >= handLimit) {
-        // 3) Full 8/8 hand with no Pair+: cycle 4 mismatched singletons in 1 cast instead of 1-card lock
-        chosen = selectSingletonCycleIndices(hand, 4);
+        // 3) Full 8/8 hand with no Pair+: cycle 4 mismatched singletons (or full-scoring 5-card hand under allCardsScore)
+        chosen = evalOpts.allCardsScore
+          ? selectOptimalCastIndices(hand, handLimit, 'high_card', true, evalOpts)
+          : selectSingletonCycleIndices(hand, 4);
       } else if (n >= handLimit - 1 && crisis) {
-        // 4) 7/8 hand under genuine crisis: cycle 4 mismatched singletons cleanly
-        chosen = selectSingletonCycleIndices(hand, 4);
+        // 4) 7/8 hand under genuine crisis: cycle 4 mismatched singletons cleanly (or full-scoring under allCardsScore)
+        chosen = evalOpts.allCardsScore
+          ? selectOptimalCastIndices(hand, handLimit, 'high_card', true, evalOpts)
+          : selectSingletonCycleIndices(hand, 4);
       } else if (crisis) {
-        // 5) Genuine crisis (< 55px, 0 dashes, low HP or < 40px): fire strongest single card
-        chosen = selectOptimalCastIndices(hand, handLimit, 'high_card', true);
+        // 5) Genuine crisis (< 55px, 0 dashes, low HP or < 40px): fire strongest cast
+        chosen = selectOptimalCastIndices(hand, handLimit, 'high_card', true, evalOpts);
       }
     }
 
