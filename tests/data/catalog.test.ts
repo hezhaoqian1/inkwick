@@ -121,12 +121,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
   });
 
   it('enforces all designer M0 balance fixes (B1-B6 and anti-degeneracy locks)', () => {
-    // B1: 百家灯严守 5 槽，per_distinct_sect +0.35x
+    // B1: 百家灯严守 5 槽，per_distinct_sect +2倍 +0.5x（5门齐聚 +10倍 ×3.5，匹配 44 墨传说定位）
     const hundredSchools = WICKS_BY_ID.wick_hundred_schools!;
     expect(hundredSchools.ruleModifiers?.extraWickSlots).toBeUndefined();
     expect(hundredSchools.scoringRules?.[0]?.dynamic).toEqual({
       kind: 'per_distinct_sect',
-      mulMultStep: 0.35,
+      addMult: 2,
+      mulMultStep: 0.5,
     });
 
     // 拾遗回调至 every=40，拉开守财灯中期稳底 vs 拾遗长夜无限成长张力
@@ -209,7 +210,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       mulMult: 1.12,
     });
 
-    // 泼墨全收 rare/30/+0.25s CD + 散牌 ×1.8
+    // 泼墨全收 rare/30/+0.25s CD + ≥3张散牌 +60筹 +8倍 ×2.6 范围×1.4（0 泄利给 1-2 张散牌急躁型）
     const allInInk = WICKS_BY_ID.wick_all_in_ink!;
     expect(allInInk.rarity).toBe('rare');
     expect(allInInk.price).toBe(30);
@@ -219,8 +220,11 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
     expect(allInInk.scoringRules?.[0]).toMatchObject({
       phase: 'on_score',
-      condition: { handTypes: ['high_card'] },
-      mulMult: 1.8,
+      condition: { handTypes: ['high_card'], minScoringCards: 3 },
+      addChips: 60,
+      addMult: 8,
+      mulMult: 2.6,
+      spellModifier: { aoeRadiusMult: 1.4 },
     });
 
     // 空壳灯 +0.60x per empty slot
@@ -268,19 +272,24 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addMult: 5,
     });
 
-    // 断桥雪 4张成同素 +40筹 ×1.35；冰裂额外同素 +6倍；寒砚每张霜牌 +28筹
+    // 断桥雪 4张成同素 +50筹 ×1.42；冰裂额外同素 +12倍；藏霜袖留霜 +4倍；寒砚每张霜牌 +28筹
     const snowBridge = WICKS_BY_ID.wick_snow_bridge!;
     expect(snowBridge.ruleModifiers?.flushMinCards).toBe(4);
     expect(snowBridge.scoringRules?.[0]).toMatchObject({
       phase: 'on_score',
       condition: { handTypes: ['flush', 'straight_flush'] },
-      addChips: 40,
-      mulMult: 1.35,
+      addChips: 50,
+      mulMult: 1.42,
     });
     expect(iceCrack.scoringRules?.[1]).toMatchObject({
       phase: 'on_score',
       condition: { handTypes: ['flush', 'straight_flush'] },
-      addMult: 6,
+      addMult: 12,
+    });
+    expect(WICKS_BY_ID.wick_frozen_sleeve?.scoringRules?.[0]).toMatchObject({
+      phase: 'on_held_card',
+      condition: { cardElements: ['frost'] },
+      addMult: 4,
     });
     expect(WICKS_BY_ID.wick_winter_ink?.scoringRules?.[0]).toMatchObject({
       phase: 'on_card_scored',
@@ -400,8 +409,8 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['high_card', 'two_pair'], addMult: 20, addChipsPerNonScoringCard: 15 },
     ]);
     expect(SECTS.frost.tiers.map((t) => t.handTypeBonus)).toEqual([
-      { handTypes: ['flush', 'straight_flush'], mulMult: 1.2 },
-      { handTypes: ['flush', 'straight_flush'], mulMult: 1.35 },
+      { handTypes: ['flush', 'straight_flush'], mulMult: 1.25 },
+      { handTypes: ['flush', 'straight_flush'], mulMult: 1.46 },
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.5 },
     ]);
     expect(SECTS.thunder.tiers.map((t) => t.handTypeBonus)).toEqual([
@@ -423,7 +432,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
         mulMult: 1.5,
       },
     ]);
-    // 校准后 5 霜 ×2.05 / 5 影 ×2.00 与 5 雷 ×2.00 三足鼎立，2/3影平滑补强不抬升 5影终局天花板
+    // 校准后 5 霜 ×2.05 / 5 影 ×2.00 与 5 雷 ×2.00 三足鼎立，2/3霜与2/3影平滑补强不抬升 5档终局天花板
+    expect(SECTS.frost.tiers.map((t) => t.addChips)).toEqual([35, 75, 140]);
+    expect(SECTS.frost.tiers[1]!.mulMult).toBe(1.3);
     expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
     expect(SECTS.shadow.tiers.map((t) => t.mulMult)).toEqual([1.24, 1.54, 2.0]);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([

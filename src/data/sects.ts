@@ -84,24 +84,24 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 2,
         label: '2霜 · 凝露封街',
-        description: '含霜施放时 +30 筹码、冻伤 ×1.2；打出「同元素 / 同顺」额外 ×1.20 倍率',
-        addChips: 30,
+        description: '含霜施放时 +35 筹码、冻伤 ×1.2；打出「同元素 / 同顺」额外 ×1.25 倍率',
+        addChips: 35,
         spellModifier: { frozenTargetDamageMult: 1.2 },
         handTypeBonus: {
           handTypes: ['flush', 'straight_flush'],
-          mulMult: 1.2,
+          mulMult: 1.25,
         },
       },
       {
         requiredCount: 3,
         label: '3霜 · 寒江冰裂',
-        description: '含霜施放时 +65 筹码、×1.25 总倍率、冻伤 ×1.45；打出「同元素 / 同顺」额外 ×1.35 倍率',
-        addChips: 65,
-        mulMult: 1.25,
+        description: '含霜施放时 +75 筹码、×1.30 总倍率、冻伤 ×1.45；打出「同元素 / 同顺」额外 ×1.46 倍率',
+        addChips: 75,
+        mulMult: 1.3,
         spellModifier: { frozenTargetDamageMult: 1.45 },
         handTypeBonus: {
           handTypes: ['flush', 'straight_flush'],
-          mulMult: 1.35,
+          mulMult: 1.46,
         },
       },
       {

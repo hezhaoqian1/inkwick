@@ -228,9 +228,9 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'conditional',
     price: 20,
     inM1: true,
-    shortEffect: '含霜冻伤×1.5，同素+6倍',
+    shortEffect: '含霜冻伤×1.5，同素+12倍',
     description:
-      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +6 倍率。',
+      '施放且成牌包含霜牌时，被冻结的敌人受到 ×1.5 最终法术伤害（伴随弃置的杂霜牌不触发）；施放「同元素」或「同元素顺子」额外 +12 倍率。',
     flavor: '“釉面细纹初响时，冰下之躯已先碎三分。”',
     scoringRules: [
       {
@@ -241,7 +241,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addMult: 6,
+        addMult: 12,
       },
     ],
   },
@@ -270,14 +270,14 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 16,
-    shortEffect: '手牌每留 1 张霜牌 +3 倍率',
-    description: '施放后，留在手牌中的每 1 张霜牌都为本次施放提供 +3 倍率。',
+    shortEffect: '手牌每留 1 张霜牌 +4 倍率',
+    description: '施放后，留在手牌中的每 1 张霜牌都为本次施放提供 +4 倍率。',
     flavor: '“袖中留寒不轻出，借静气养出满盘锋芒。”',
     scoringRules: [
       {
         phase: 'on_held_card',
         condition: { cardElements: ['frost'] },
-        addMult: 3,
+        addMult: 4,
       },
     ],
   },
@@ -313,9 +313,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 24,
-    shortEffect: '4张成同素，+40筹×1.35',
+    shortEffect: '4张成同素，+50筹×1.42',
     description:
-      '仅需 4 张同元素符牌即可构成「同元素」（与「步雷诀」联用时可 4 张成「同元素顺子」），且触发同元素/同元素顺子时额外 +40 筹码、总倍率 ×1.35。',
+      '仅需 4 张同元素符牌即可构成「同元素」（与「步雷诀」联用时可 4 张成「同元素顺子」），且触发同元素/同元素顺子时额外 +50 筹码、总倍率 ×1.42。',
     flavor: '“桥虽断去一节，满江飞雪却自成一色。”',
     ruleModifiers: {
       flushMinCards: 4,
@@ -324,8 +324,8 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['flush', 'straight_flush'] },
-        addChips: 40,
-        mulMult: 1.35,
+        addChips: 50,
+        mulMult: 1.42,
       },
     ],
   },
@@ -928,9 +928,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'rule_changer',
     price: 30,
-    shortEffect: '全牌计分，散牌×1.8倍',
+    shortEffect: '全牌计分，≥3张散牌×2.6',
     description:
-      '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出「散牌」时总倍率 ×1.8；代价是施放冷却 +0.25 秒。',
+      '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出至少 3 张牌的「散牌」时 +60 筹码、+8 倍率、总倍率 ×2.6 且范围 ×1.4；代价是施放冷却 +0.25 秒。',
     flavor: '“大笔一挥不问主次，散墨亦可泼出满纸浓势。”',
     ruleModifiers: {
       allCardsScore: true,
@@ -939,8 +939,11 @@ export const WICKS: readonly WickDefinition[] = [
     scoringRules: [
       {
         phase: 'on_score',
-        condition: { handTypes: ['high_card'] },
-        mulMult: 1.8,
+        condition: { handTypes: ['high_card'], minScoringCards: 3 },
+        addChips: 60,
+        addMult: 8,
+        mulMult: 2.6,
+        spellModifier: { aoeRadiusMult: 1.4 },
       },
     ],
   },
@@ -994,9 +997,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'legendary',
     category: 'mul_mult',
     price: 44,
-    shortEffect: '5槽内每门派 +0.35×',
+    shortEffect: '5槽每门派+2倍+0.5×',
     description:
-      '坚守 5 槽上限；已装备灯芯中每存在 1 个不同门派，便提供 +0.35× 乘算倍率，5 门齐聚即 ×2.75（仅计各灯芯主门派，不含并蒂副门派）。',
+      '坚守 5 槽上限；已装备灯芯中每存在 1 个不同门派，便提供 +2 倍率与 +0.5× 乘算倍率，5 门齐聚即 +10 倍率且 ×3.5（仅计各灯芯主门派，不含并蒂副门派）。',
     flavor: '“不拘一门之见，五派齐聚自成通天灯塔。”',
     unlockCondition: '同时装备至少 4 个不同门派的灯芯赢得一夜',
     scoringRules: [
@@ -1004,7 +1007,8 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_score',
         dynamic: {
           kind: 'per_distinct_sect',
-          mulMultStep: 0.35,
+          addMult: 2,
+          mulMultStep: 0.5,
         },
       },
     ],
