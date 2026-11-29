@@ -291,16 +291,15 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'economy',
     price: 24,
-    shortEffect: '琉璃+45筹+7倍×1.15',
+    shortEffect: '琉璃成牌+8筹×1.15',
     description:
-      '带「琉璃」蜡封的成牌计分时额外 +45 筹码、+7 倍率、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
+      '带「琉璃」蜡封的成牌计分时额外 +8 筹码、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
     flavor: '“碎玉之声既清脆，碎瓷之时更值千金。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardSeals: ['glaze'] },
-        addChips: 45,
-        addMult: 7,
+        addChips: 8,
         mulMult: 1.15,
       },
     ],
@@ -509,9 +508,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '速摸快施，手≤4时+20筹+4倍',
+    shortEffect: '速摸快施，手≤4时+25筹+5倍',
     description:
-      '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒；施放前手牌 ≤ 4 张且打出至少 2 张成牌时，额外 +20 筹码、+4 倍率。',
+      '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒；施放前手牌 ≤ 4 张且打出至少 2 张成牌时，额外 +25 筹码、+5 倍率。',
     flavor: '“急鼓催更，片刻之间已换三轮手牌。”',
     ruleModifiers: {
       drawIntervalMult: 0.75,
@@ -524,8 +523,8 @@ export const WICKS: readonly WickDefinition[] = [
           minScoringCards: 2,
           maxHandSizeBeforeCast: 4,
         },
-        addChips: 20,
-        addMult: 4,
+        addChips: 25,
+        addMult: 5,
       },
     ],
   },
@@ -877,17 +876,17 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'economy',
     price: 22,
     inM1: true,
-    shortEffect: '每15墨+1倍率(上限+14)',
-    description: '每持有 15 墨滴，施放时便获得 +1 倍率（最高 +14 倍率）。与利息经济天然共振，中期稳底。',
+    shortEffect: '每10墨+1倍率(上限+18)',
+    description: '每持有 10 墨滴，施放时便获得 +1 倍率（最高 +18 倍率）。与利息经济天然共振，中期稳底。',
     flavor: '“钱罐子捂得越紧，灯火反而照得越旺。”',
     scoringRules: [
       {
         phase: 'on_score',
         dynamic: {
           kind: 'per_ink_drops',
-          per: 15,
+          per: 10,
           addMult: 1,
-          max: 14,
+          max: 18,
         },
       },
     ],
@@ -928,14 +927,15 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'chips',
     price: 14,
     inM1: true,
-    shortEffect: '奇点 +15 筹，偶点 -5 筹',
-    description: '奇数点（1/3/5/7/9）成牌 +15 筹码，偶数点（2/4/6/8/10）成牌 -5 筹码。引导鲜明的牌库修剪。',
+    shortEffect: '奇点+36筹+1倍，偶-5筹',
+    description: '奇数点（1/3/5/7/9）成牌 +36 筹码、+1 倍率，偶数点（2/4/6/8/10）成牌 -5 筹码。引导鲜明的牌库修剪。',
     flavor: '“反裁宣纸不合常理，却偏偏极旺单数。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardParity: 'odd' },
-        addChips: 15,
+        addChips: 36,
+        addMult: 1,
       },
       {
         phase: 'on_card_scored',

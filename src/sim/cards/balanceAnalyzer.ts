@@ -581,9 +581,107 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
   const rules = def.scoringRules ?? [];
   const mods = def.ruleModifiers;
 
+  // 提前解析通用条件与手牌上限后置裁剪器，确保规则改写、专属融合与条件规则全分支统一受控，
+  // 彻底杜绝「低手牌 + 同素/顺子/融合/偶点/伴弃」或「maxHandSizeAfterCast > 0」复合条件逃逸扫描
+  const requiredSeal = rules.find((r) => r.condition?.cardSeals?.length)?.condition?.cardSeals?.[0];
+  const requiredHands = rules.find((r) => r.condition?.handTypes?.length)?.condition?.handTypes;
+  const requiredRanks = rules.find((r) => r.condition?.cardRanks?.length)?.condition?.cardRanks;
+  const requiredParity = rules.find((r) => r.condition?.cardParity !== undefined)?.condition?.cardParity;
+  const minNonScoring = rules.reduce(
+    (acc, r) => Math.max(acc, r.condition?.minNonScoringCards ?? 0),
+    0,
+  );
+  const maxAfterRule = rules.find((r) => r.condition?.maxHandSizeAfterCast !== undefined);
+  const maxBeforeRule = rules.find((r) => r.condition?.maxHandSizeBeforeCast !== undefined);
+  const maxAfter =
+    maxAfterRule?.condition?.maxHandSizeAfterCast !== undefined
+      ? Math.max(0, Math.floor(maxAfterRule.condition.maxHandSizeAfterCast))
+      : undefined;
+  const maxBefore =
+    maxBeforeRule?.condition?.maxHandSizeBeforeCast !== undefined
+      ? Math.max(1, Math.floor(maxBeforeRule.condition.maxHandSizeBeforeCast))
+      : undefined;
+  const minScoring = rules.reduce(
+    (acc, r) => Math.max(acc, r.condition?.minScoringCards ?? 0),
+    0,
+  );
+
+  const el: ElementType = def.sect === 'misc' ? 'ember' : def.sect;
+  const altEl: ElementType = el === 'ember' ? 'frost' : 'ember';
+  const seal: WaxSealType = requiredSeal ?? 'none';
+  const parityRanks: readonly [number, number, number] =
+    requiredParity === 'even' ? [4, 6, 8] : [5, 7, 9];
+
+  const applyHandSizeConstraints = (
+    rawScenarios: readonly SampleHandScenario[],
+  ): readonly SampleHandScenario[] => {
+    if (maxAfter === undefined && maxBefore === undefined) {
+      return rawScenarios;
+    }
+    const filtered: SampleHandScenario[] = [];
+    for (const sc of rawScenarios) {
+      if (maxBefore !== undefined && sc.played.length > maxBefore) {
+        continue;
+      }
+      const allowedHeldByAfter = maxAfter ?? sc.held.length;
+      const allowedHeldByBefore =
+        maxBefore !== undefined ? Math.max(0, maxBefore - sc.played.length) : sc.held.length;
+      const targetHeldLen = Math.min(sc.held.length, allowedHeldByAfter, allowedHeldByBefore);
+      const trimmedHeld = sc.held.slice(0, targetHeldLen);
+      filtered.push({
+        played: sc.played,
+        held: trimmedHeld,
+        handSizeBeforeCast: sc.played.length + trimmedHeld.length,
+      });
+    }
+    if (filtered.length > 0) {
+      return filtered;
+    }
+    // 兜底：若所有默认样本 played 均超过 maxBefore，构造严格 <= maxBefore 且满足 minScoring 的低手牌样本
+    const limit = maxBefore ?? 2;
+    if (limit === 1) {
+      return [
+        {
+          played: [makeSampleCard('lh_hc1', el, parityRanks[2], seal)],
+          held: [],
+          handSizeBeforeCast: 1,
+        },
+      ];
+    }
+    const fallback: SampleHandScenario[] = [];
+    if (minScoring <= 2 && limit >= 2) {
+      const heldLen = Math.min(maxAfter ?? 2, limit - 2);
+      fallback.push({
+        played: [
+          makeSampleCard('lh_p1', el, parityRanks[1], seal),
+          makeSampleCard('lh_p2', el, parityRanks[1], seal === 'none' ? 'none' : seal),
+        ],
+        held: Array.from({ length: heldLen }, (_, i) =>
+          makeSampleCard(`lh_hp_${i}`, i % 2 === 0 ? el : altEl, parityRanks[i % 3]),
+        ),
+        handSizeBeforeCast: 2 + heldLen,
+      });
+    }
+    if (minScoring <= 3 && limit >= 3) {
+      const heldLen = Math.min(maxAfter ?? 1, limit - 3);
+      fallback.push({
+        played: [
+          makeSampleCard('lh_t1', el, parityRanks[2], seal),
+          makeSampleCard('lh_t2', el, parityRanks[2]),
+          makeSampleCard('lh_t3', altEl, parityRanks[2]),
+        ],
+        held: Array.from({ length: heldLen }, (_, i) =>
+          makeSampleCard(`lh_ht_${i}`, altEl, parityRanks[i % 3]),
+        ),
+        handSizeBeforeCast: 3 + heldLen,
+      });
+    }
+    return fallback.length > 0 ? fallback : rawScenarios;
+  };
+
   // 1. 若有规则改变型修正，构造「触发升档样本 + 常规手牌」混合集，反映实战平均收益而非极端 100% 触发
   if (mods?.straightMinCards && mods.straightMinCards <= 4) {
-    return [
+    const scenarios: SampleHandScenario[] = [
       {
         played: [
           makeSampleCard('s1', 'thunder', 4),
@@ -609,9 +707,21 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         held: [makeSampleCard('h3', 'frost', 2)],
       },
     ];
+    if (maxBefore !== undefined && maxBefore === 4) {
+      scenarios.push({
+        played: [
+          makeSampleCard('s4_1', 'thunder', 4),
+          makeSampleCard('s4_2', 'frost', 5),
+          makeSampleCard('s4_3', 'ember', 6),
+          makeSampleCard('s4_4', 'shadow', 7),
+        ],
+        held: [],
+      });
+    }
+    return applyHandSizeConstraints(scenarios);
   }
   if (mods?.straightMaxGap && mods.straightMaxGap >= 1) {
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('g1', 'ember', 1),
@@ -641,10 +751,10 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h3', 'shadow', 9)],
       },
-    ];
+    ]);
   }
   if (mods?.flushMinCards && mods.flushMinCards <= 4) {
-    return [
+    const scenarios: SampleHandScenario[] = [
       {
         played: [
           makeSampleCard('f1', 'frost', 2),
@@ -675,9 +785,21 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         held: [makeSampleCard('h3', 'frost', 2)],
       },
     ];
+    if (maxBefore !== undefined && maxBefore === 4) {
+      scenarios.push({
+        played: [
+          makeSampleCard('f4_1', 'frost', 2),
+          makeSampleCard('f4_2', 'frost', 5),
+          makeSampleCard('f4_3', 'frost', 8),
+          makeSampleCard('f4_4', 'frost', 10),
+        ],
+        held: [],
+      });
+    }
+    return applyHandSizeConstraints(scenarios);
   }
   if (mods?.allowPairFusion) {
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('pf1', 'ember', 7),
@@ -692,10 +814,10 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h2', 'ember', 5)],
       },
-    ];
+    ]);
   }
   if (mods?.allCardsScore) {
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('as1', 'ember', 6),
@@ -706,14 +828,14 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h1', 'frost', 2)],
       },
-    ];
+    ]);
   }
 
   // 2. 专属融合条件（6 个专属并蒂灯芯等）
   const boundFusion = rules.find((r) => r.condition?.fusionTypes?.length)?.condition?.fusionTypes?.[0];
   if (boundFusion) {
     const [e1, e2] = FUSION_ELEMENTS_BY_TYPE[boundFusion];
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('fu1', e1, 6),
@@ -733,115 +855,29 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h3', e2, 2)],
       },
-    ];
+    ]);
   }
 
-  // 3. 特定牌型/条件（断弦清空手牌、蜡封重触发、顺子、奇数牌等）
-  const hasEmptyAfter = rules.some((r) => r.condition?.maxHandSizeAfterCast === 0);
-  if (hasEmptyAfter) {
-    return [
+  // 3. 特定牌型/条件（按牌面/点数/牌型/伴弃/奇偶构造基础样本，再统一施加手牌上限后置裁剪）
+  if (maxAfter === 0 && !requiredHands && !requiredRanks && minNonScoring === 0) {
+    return applyHandSizeConstraints([
       {
         played: [
-          makeSampleCard('ss1', 'ember', 8),
-          makeSampleCard('ss2', 'ember', 8),
+          makeSampleCard('ss1', el, parityRanks[1], seal),
+          makeSampleCard('ss2', el, parityRanks[1]),
         ],
         held: [],
-        handSizeBeforeCast: 2,
       },
       {
         played: [
-          makeSampleCard('ss3', 'ember', 5),
-          makeSampleCard('ss4', 'frost', 5),
-          makeSampleCard('ss5', 'thunder', 9),
-          makeSampleCard('ss6', 'shadow', 9),
+          makeSampleCard('ss3', el, parityRanks[0], seal),
+          makeSampleCard('ss4', altEl, parityRanks[0]),
+          makeSampleCard('ss5', 'thunder', parityRanks[2]),
+          makeSampleCard('ss6', 'shadow', parityRanks[2]),
         ],
         held: [],
-        handSizeBeforeCast: 4,
       },
-    ];
-  }
-
-  const requiredSeal = rules.find((r) => r.condition?.cardSeals?.length)?.condition?.cardSeals?.[0];
-  const requiredHands = rules.find((r) => r.condition?.handTypes?.length)?.condition?.handTypes;
-  const requiredRanks = rules.find((r) => r.condition?.cardRanks?.length)?.condition?.cardRanks;
-  const el: ElementType = def.sect === 'misc' ? 'ember' : def.sect;
-  const altEl: ElementType = el === 'ember' ? 'frost' : 'ember';
-  const seal: WaxSealType = requiredSeal ?? 'none';
-
-  // 3b. 施放前手牌上限条件（如疾风符 maxHandSizeBeforeCast: 4 + minScoringCards: 2），
-  //     构造严格满足 played.length + held.length <= maxBefore 且成牌张数 >= minScoring 的压测样本，杜绝逃逸扫描
-  const maxBeforeRule = rules.find((r) => r.condition?.maxHandSizeBeforeCast !== undefined);
-  if (maxBeforeRule?.condition?.maxHandSizeBeforeCast !== undefined) {
-    const maxBefore = Math.max(1, Math.floor(maxBeforeRule.condition.maxHandSizeBeforeCast));
-    const minScoring = Math.max(1, Math.floor(maxBeforeRule.condition.minScoringCards ?? 1));
-    const lowHandScenarios: SampleHandScenario[] = [];
-    const buildHeld = (count: number, prefix: string): Card[] => {
-      const out: Card[] = [];
-      for (let i = 0; i < count; i++) {
-        out.push(makeSampleCard(`${prefix}_${i}`, i % 2 === 0 ? el : altEl, ((i * 2 + 3) % 10) + 1));
-      }
-      return out;
-    };
-
-    if (maxBefore === 1) {
-      lowHandScenarios.push({
-        played: [makeSampleCard('lh_hc1', el, 9, seal)],
-        held: [],
-        handSizeBeforeCast: 1,
-      });
-    } else {
-      if (minScoring <= 2 && maxBefore >= 2) {
-        const heldCount = Math.min(2, maxBefore - 2);
-        lowHandScenarios.push({
-          played: [
-            makeSampleCard('lh_p1', el, 7, seal),
-            makeSampleCard('lh_p2', el, 7, seal === 'none' ? 'none' : seal),
-          ],
-          held: buildHeld(heldCount, 'lh_hp'),
-          handSizeBeforeCast: 2 + heldCount,
-        });
-      }
-      if (minScoring <= 3 && maxBefore >= 3) {
-        const heldCount = Math.min(1, maxBefore - 3);
-        lowHandScenarios.push({
-          played: [
-            makeSampleCard('lh_t1', el, 9, seal),
-            makeSampleCard('lh_t2', el, 9),
-            makeSampleCard('lh_t3', altEl, 9),
-          ],
-          held: buildHeld(heldCount, 'lh_ht'),
-          handSizeBeforeCast: 3 + heldCount,
-        });
-      }
-      if (minScoring <= 4 && maxBefore >= 4) {
-        const heldCount = Math.min(1, maxBefore - 4);
-        lowHandScenarios.push({
-          played: [
-            makeSampleCard('lh_tp1', el, 5, seal),
-            makeSampleCard('lh_tp2', altEl, 5),
-            makeSampleCard('lh_tp3', el, 9, seal),
-            makeSampleCard('lh_tp4', altEl, 9),
-          ],
-          held: buildHeld(heldCount, 'lh_htp'),
-          handSizeBeforeCast: 4 + heldCount,
-        });
-      }
-      if (lowHandScenarios.length === 0) {
-        // 兜底：若 minScoring === 5 且 maxBefore >= 5，构造 5 张同元素满成牌
-        lowHandScenarios.push({
-          played: [
-            makeSampleCard('lh_f1', el, 2, seal),
-            makeSampleCard('lh_f2', el, 4),
-            makeSampleCard('lh_f3', el, 6),
-            makeSampleCard('lh_f4', el, 8),
-            makeSampleCard('lh_f5', el, 10),
-          ],
-          held: [],
-          handSizeBeforeCast: 5,
-        });
-      }
-    }
-    return lowHandScenarios;
+    ]);
   }
 
   // 若灯芯指定了特定点数（如暗针 1–3 点），使用该点数池构造适配牌型
@@ -849,7 +885,7 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
     const r0 = requiredRanks[0]!;
     const r1 = requiredRanks[Math.min(1, requiredRanks.length - 1)]!;
     const r2 = requiredRanks[Math.min(2, requiredRanks.length - 1)]!;
-    return [
+    return applyHandSizeConstraints([
       {
         played: [makeSampleCard('rk1', el, r0, seal), makeSampleCard('rk2', el, r0)],
         held: [makeSampleCard('h1', el, r1)],
@@ -871,11 +907,40 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h3', el, r0)],
       },
-    ];
+    ]);
+  }
+
+  // 仅当灯芯所有计分规则均强制要求 minNonScoringCards >= 2 时才切换到纯伴弃样本
+  // （如燃灰窑同时含无条件的 per_burned_this_night 主规则，留在通用混合池中避免以 100% 散牌低分母扭曲单槽比值；
+  //  注：此设计边界仅面向纯伴弃灯芯，不覆盖「常驻规则 + 伴弃爆伤规则」混合件的极限伴弃情景）
+  const allRulesRequireNonScoring =
+    rules.length > 0 && rules.every((r) => (r.condition?.minNonScoringCards ?? 0) >= 2);
+  if (allRulesRequireNonScoring) {
+    return applyHandSizeConstraints([
+      {
+        played: [
+          makeSampleCard('ns1', el, parityRanks[2], seal),
+          makeSampleCard('ns2', altEl, 2),
+          makeSampleCard('ns3', 'thunder', 4),
+          makeSampleCard('ns4', 'shadow', 6),
+        ],
+        held: [makeSampleCard('ns_h1', el, 3)],
+      },
+      {
+        played: [
+          makeSampleCard('ns5', el, parityRanks[1], seal),
+          makeSampleCard('ns6', altEl, parityRanks[1]),
+          makeSampleCard('ns7', 'thunder', 1),
+          makeSampleCard('ns8', 'shadow', 3),
+          makeSampleCard('ns9', el, 10),
+        ],
+        held: [],
+      },
+    ]);
   }
 
   if (requiredHands?.includes('straight') || requiredHands?.includes('straight_flush')) {
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('st1', el, 4, seal),
@@ -886,11 +951,11 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h1', el, 9), makeSampleCard('h2', el, 3)],
       },
-    ];
+    ]);
   }
 
   if (requiredHands?.includes('flush')) {
-    return [
+    return applyHandSizeConstraints([
       {
         played: [
           makeSampleCard('fl1', el, 2, seal),
@@ -901,15 +966,15 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h1', el, 4), makeSampleCard('h2', el, 6)],
       },
-    ];
+    ]);
   }
 
-  // 4. 通用门派适配样本（对子 + 两对融合 + 三条 + 顺子，兼顾奇偶点数与留手牌）
-  return [
+  // 4. 通用门派适配样本（对子 + 两对融合 + 三条，兼顾奇偶点数与留手牌，再经手牌上限后置裁剪）
+  return applyHandSizeConstraints([
     {
       played: [
-        makeSampleCard('p1', el, 7, seal),
-        makeSampleCard('p2', el, 7, seal === 'none' ? 'none' : seal),
+        makeSampleCard('p1', el, parityRanks[1], seal),
+        makeSampleCard('p2', el, parityRanks[1], seal === 'none' ? 'none' : seal),
       ],
       held: [
         makeSampleCard('h1', el, 3),
@@ -919,10 +984,10 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
     },
     {
       played: [
-        makeSampleCard('tp1', el, 5, seal),
-        makeSampleCard('tp2', altEl, 5),
-        makeSampleCard('tp3', el, 9, seal),
-        makeSampleCard('tp4', altEl, 9),
+        makeSampleCard('tp1', el, parityRanks[0], seal),
+        makeSampleCard('tp2', altEl, parityRanks[0]),
+        makeSampleCard('tp3', el, parityRanks[2], seal),
+        makeSampleCard('tp4', altEl, parityRanks[2]),
       ],
       held: [
         makeSampleCard('h4', el, 4),
@@ -932,9 +997,9 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
     },
     {
       played: [
-        makeSampleCard('tr1', el, 9, seal),
-        makeSampleCard('tr2', el, 9),
-        makeSampleCard('tr3', altEl, 9),
+        makeSampleCard('tr1', el, parityRanks[2], seal),
+        makeSampleCard('tr2', el, parityRanks[2]),
+        makeSampleCard('tr3', altEl, parityRanks[2]),
       ],
       held: [
         makeSampleCard('h7', el, 2),
@@ -942,7 +1007,7 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         makeSampleCard('h9', el, 10),
       ],
     },
-  ];
+  ]);
 }
 
 /** 估算一次施放在实战中的等效期望伤害（包含额外施放次数与法术特效折算） */

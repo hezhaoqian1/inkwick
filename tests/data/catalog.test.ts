@@ -156,15 +156,15 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     const gleaner = WICKS_BY_ID.wick_gleaner!;
     expect(gleaner.eventHooks?.[0]?.params?.every).toBe(40);
 
-    // 守财灯升格 uncommon/22 墨，每 15 墨 +1 倍率（上限 +14）
+    // 守财灯升格 uncommon/22 墨，每 10 墨 +1 倍率（上限 +18，补强五杂经济底盘）
     const miserLamp = WICKS_BY_ID.wick_miser_lamp!;
     expect(miserLamp.rarity).toBe('uncommon');
     expect(miserLamp.price).toBe(22);
     expect(miserLamp.scoringRules?.[0]?.dynamic).toEqual({
       kind: 'per_ink_drops',
-      per: 15,
+      per: 10,
       addMult: 1,
-      max: 14,
+      max: 18,
     });
 
     // B3: 红莲灯芯 & 无面灯芯永久乘区封顶 max=2.5 (最高 ×3.5)
@@ -220,7 +220,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       spellModifier: { aoeRadiusMult: 1.35 },
     });
 
-    // 疾风符：速摸快施 + 手牌≤4张成牌≥2增幅（回调至健康 22g 非凡速转定位，对 1 张散牌急躁型 0% 泄利）
+    // 疾风符：速摸快施 + 手牌≤4张成牌≥2增幅（对 1 张散牌急躁型 0% 泄利）
     const quickDraw = WICKS_BY_ID.wick_quick_draw!;
     expect(quickDraw.ruleModifiers).toMatchObject({
       drawIntervalMult: 0.75,
@@ -229,8 +229,8 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(quickDraw.scoringRules?.[0]).toEqual({
       phase: 'on_score',
       condition: { minScoringCards: 2, maxHandSizeBeforeCast: 4 },
-      addChips: 20,
-      addMult: 4,
+      addChips: 25,
+      addMult: 5,
     });
 
     // 双引 uncommon/22/×1.65 + allowPairFusion（抬升并蒂融合两对流中后期强度）
@@ -399,14 +399,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addChips: 5,
     });
 
-    // 青瓷脆：严守单张琉璃 ×1.15 指数上限与 24 墨定价，第八轮补足高风险琉璃成牌基础筹码/倍率（+45筹 +7倍）
+    // 青瓷脆：严守单张琉璃 ×1.15 指数上限与 24 墨定价，防前中期单件爆炸与 3+3 蒸汽爆超标（+8筹 ×1.15）
     const celadonGlaze = WICKS_BY_ID.wick_celadon_glaze!;
     expect(celadonGlaze.price).toBe(24);
-    expect(celadonGlaze.scoringRules?.[0]).toMatchObject({
+    expect(celadonGlaze.scoringRules?.[0]).toEqual({
       phase: 'on_card_scored',
       condition: { cardSeals: ['glaze'] },
-      addChips: 45,
-      addMult: 7,
+      addChips: 8,
       mulMult: 1.15,
     });
   });
@@ -479,10 +478,11 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(SECTS.frost.tiers[1]!.mulMult).toBe(1.3);
     expect(SECTS.frost.tiers[2]!.mulMult).toBe(2.05);
     expect(SECTS.shadow.tiers.map((t) => t.mulMult)).toEqual([1.24, 1.54, 2.0]);
+    expect(SECTS.misc.tiers.map((t) => t.mulMult ?? 1)).toEqual([1, 1.2, 1.4]);
     expect(SECTS.misc.tiers.map((t) => t.handTypeBonus)).toEqual([
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.35 },
       { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.55 },
-      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.6 },
+      { handTypes: ['two_pair', 'full_house'], requiresFusion: true, mulMult: 1.58 },
     ]);
   });
 

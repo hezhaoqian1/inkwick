@@ -100,34 +100,18 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(doubleTwin.activeSects).not.toContain('thunder:2');
     expect(doubleTwin.ratioVsPure5).toBeLessThan(1.5);
 
-    // 青瓷脆调优敏感性验证：在 M2 诀谱新成长曲线 (+40/+4 葫芦) 与 wick_celadon_glaze ×1.15 下，
-    // 3+3 青瓷脆裸分相对纯 5 门稳定在 ~0.93×（乘蒸汽爆 1.30× 系数后等效 ~1.21×，处于健康高风险回报区间 1.15×–1.35×）
-    const tunedWicks = WICKS.map((w) =>
-      w.id === 'wick_celadon_glaze'
-        ? {
-            ...w,
-            price: 24,
-            scoringRules: [
-              {
-                phase: 'on_card_scored' as const,
-                condition: { cardSeals: ['glaze' as const] },
-                mulMult: 1.15,
-              },
-            ],
-          }
-        : w,
-    );
-    const tunedScan = runWickPowerScan('scan-det-v1', tunedWicks);
-    const tunedCeladon = tunedScan.dualSectComparison.find(
+    // 独立严审红测 #5（真实 WICKS 红线，不再用假 mock 掩盖青瓷脆真实数值）：
+    // 真实 WICKS 下 3+3 青瓷脆裸分相对纯 5 门必须控制在 <= 1.05×，叠乘蒸汽爆 1.30× 后严格 <= 1.35× 防膨胀红线
+    const realCeladon = scan1.dualSectComparison.find(
       (a) => a.id === 'dual_3_3_steam_celadon',
     )!;
-    expect(tunedCeladon.ratioVsPure5).toBeGreaterThanOrEqual(0.88);
-    expect(tunedCeladon.ratioVsPure5).toBeLessThanOrEqual(1.05);
-    const effectiveWithSteam = Number((tunedCeladon.ratioVsPure5 * 1.3).toFixed(2));
+    expect(realCeladon.ratioVsPure5).toBeGreaterThanOrEqual(0.88);
+    expect(realCeladon.ratioVsPure5).toBeLessThanOrEqual(1.05);
+    const effectiveWithSteam = Number((realCeladon.ratioVsPure5 * 1.3).toFixed(2));
     expect(effectiveWithSteam).toBeGreaterThanOrEqual(1.15);
     expect(effectiveWithSteam).toBeLessThanOrEqual(1.35);
-    expect(tunedScan.overpoweredWickIds).toHaveLength(0);
-    expect(tunedScan.underpoweredWickIds).toHaveLength(0);
+    expect(scan1.overpoweredWickIds).toHaveLength(0);
+    expect(scan1.underpoweredWickIds).toHaveLength(0);
   });
 
   it('完整平衡报告生成与 Markdown 格式化（单次全量 < 2.5s）', () => {
@@ -1694,5 +1678,242 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     const opEntry = opScan.allWickEntries.find((e) => e.id === 'wick_quick_draw')!;
     expect(opEntry.liftRatio).toBeGreaterThan(2.8);
     expect(opEntry.liftRatio).toBeGreaterThan(qdEntry.liftRatio * 1.4);
+  });
+
+  it('独立严审红测 #5b/#6/#7：青瓷脆前中期不爆炸、5杂满门派不过度碾压四元素满门派、扫描器覆盖复合手牌上限条件', () => {
+    // 1. #5b：前中期 Lv.1 单琉璃对子（如琉璃夜会开局），24 墨非凡青瓷脆单槽放大不得超过 4.0×（旧 +45/+7 飙至 9.59×）
+    const lv1GlazePair = evaluateHand([
+      { id: 'gp1', element: 'frost', rank: 7, seal: 'glaze' },
+      { id: 'gp2', element: 'frost', rank: 7, seal: 'none' },
+    ]);
+    const baseLv1 = scoreHand(lv1GlazePair, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      totalDeckSize: 40,
+      rng: new SeededRng('audit-f5b-base'),
+    });
+    const withCeladonLv1 = scoreHand(lv1GlazePair, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [{ id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      totalDeckSize: 40,
+      rng: new SeededRng('audit-f5b-celadon'),
+    });
+    expect(withCeladonLv1.finalScore / baseLv1.finalScore).toBeLessThanOrEqual(4.0);
+
+    // 同步校验双琉璃 Lv.1 对子（旧版曾高达 24.70×，现应 <= 4.0×）
+    const lv1DoubleGlazePair = evaluateHand([
+      { id: 'dg1', element: 'frost', rank: 7, seal: 'glaze' },
+      { id: 'dg2', element: 'frost', rank: 7, seal: 'glaze' },
+    ]);
+    const baseDoubleLv1 = scoreHand(lv1DoubleGlazePair, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      totalDeckSize: 40,
+      rng: new SeededRng('audit-f5b-double-base'),
+    });
+    const withCeladonDoubleLv1 = scoreHand(lv1DoubleGlazePair, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [{ id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      totalDeckSize: 40,
+      rng: new SeededRng('audit-f5b-double-celadon'),
+    });
+    expect(withCeladonDoubleLv1.finalScore / baseDoubleLv1.finalScore).toBeLessThanOrEqual(4.0);
+
+    // 2. #6：5杂（无元素绑定+全牌型+1级+首刷免费）裸门派在 Lv.4 葫芦下相对四大绑定元素满门派均值 <= 1.85×，
+    //    且较 3杂在两对上的跨档增幅 <= 2.6×（旧版高达 3.40× 且达四大满门派 1.98×–3.33×）
+    const lv4Levels: ManualLevelMap = {
+      high_card: 4,
+      pair: 4,
+      two_pair: 4,
+      three_of_a_kind: 4,
+      flush: 4,
+      straight: 4,
+      full_house: 4,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 4,
+    };
+    const scoreNakedSect = (sect: 'ember' | 'frost' | 'thunder' | 'shadow' | 'misc', count: number, cards: Card[]) =>
+      scoreHand(evaluateHand(cards), {
+        handLevels: lv4Levels,
+        handStatsTable: HAND_BASE_STATS,
+        wicks: Array.from({ length: count }, (_, i) => ({ id: `ns_${sect}_${i}`, sect, stacks: 0 })),
+        wickCatalog: {},
+        sectCatalog: SECTS,
+        heldCards: [],
+        rng: new SeededRng(`audit-f6-${sect}-${count}`),
+      }).finalScore;
+
+    const twoPairHand: Card[] = [
+      { id: 'tp1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'tp2', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'tp3', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'tp4', element: 'frost', rank: 9, seal: 'none' },
+    ];
+    const fullHouseHand: Card[] = [
+      { id: 'fh1', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 'fh2', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 'fh3', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'fh4', element: 'shadow', rank: 5, seal: 'none' },
+      { id: 'fh5', element: 'ember', rank: 5, seal: 'none' },
+    ];
+    const frostFlushHand: Card[] = [
+      { id: 'ff1', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'ff2', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'ff3', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'ff4', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'ff5', element: 'frost', rank: 10, seal: 'none' },
+    ];
+    const thunderStraightHand: Card[] = [
+      { id: 'ts1', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'ts2', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'ts3', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'ts4', element: 'thunder', rank: 7, seal: 'none' },
+      { id: 'ts5', element: 'ember', rank: 8, seal: 'none' },
+    ];
+
+    const misc3TwoPair = scoreNakedSect('misc', 3, twoPairHand);
+    const misc5TwoPair = scoreNakedSect('misc', 5, twoPairHand);
+    expect(misc5TwoPair / misc3TwoPair).toBeLessThanOrEqual(2.6);
+
+    const misc5FullHouse = scoreNakedSect('misc', 5, fullHouseHand);
+    const elem5Avg =
+      (scoreNakedSect('frost', 5, frostFlushHand) +
+        scoreNakedSect('thunder', 5, thunderStraightHand) +
+        scoreNakedSect('shadow', 5, fullHouseHand) +
+        scoreNakedSect('ember', 5, twoPairHand)) /
+      4;
+    expect(misc5FullHouse / elem5Avg).toBeLessThanOrEqual(1.85);
+
+    // 3. #7：复合条件扫描防逃逸（maxHandSizeBeforeCast + handTypes: ['flush']，以及 maxHandSizeAfterCast: 1）
+    const syntheticCatalog = [
+      ...WICKS,
+      {
+        id: 'w_test_op_flush_low',
+        name: '测试同素低手',
+        sect: 'frost' as const,
+        rarity: 'rare' as const,
+        category: 'mul_mult' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试复合条件',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { maxHandSizeBeforeCast: 5, handTypes: ['flush' as const] },
+            mulMult: 10,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_after1',
+        name: '测试剩一牌',
+        sect: 'ember' as const,
+        rarity: 'rare' as const,
+        category: 'mul_mult' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试 maxHandSizeAfterCast=1',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { maxHandSizeAfterCast: 1 },
+            mulMult: 10,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_fusion_low',
+        name: '测试低手融合',
+        sect: 'ember' as const,
+        secondarySect: 'frost' as const,
+        rarity: 'rare' as const,
+        category: 'mul_mult' as const,
+        price: 40,
+        shortEffect: '测试',
+        description: '测试融合+手牌上限',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { fusionTypes: ['ember_frost' as const], maxHandSizeBeforeCast: 4 },
+            mulMult: 10,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_pairfusion_low',
+        name: '测试低手双引',
+        sect: 'misc' as const,
+        rarity: 'rare' as const,
+        category: 'rule_changer' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试 allowPairFusion + 手牌上限',
+        flavor: '',
+        ruleModifiers: { allowPairFusion: true },
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { maxHandSizeBeforeCast: 2, requiresFusion: true },
+            mulMult: 10,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_straight4_low',
+        name: '测试低手四顺',
+        sect: 'thunder' as const,
+        rarity: 'rare' as const,
+        category: 'rule_changer' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试 straightMinCards=4 + 手牌上限',
+        flavor: '',
+        ruleModifiers: { straightMinCards: 4 },
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { handTypes: ['straight' as const], maxHandSizeBeforeCast: 4 },
+            mulMult: 10,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_even_after0',
+        name: '测试偶点清手',
+        sect: 'frost' as const,
+        rarity: 'rare' as const,
+        category: 'mul_mult' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试 maxHandSizeAfterCast=0 + cardParity=even',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_card_scored' as const,
+            condition: { maxHandSizeAfterCast: 0, cardParity: 'even' as const },
+            mulMult: 3,
+          },
+        ],
+      },
+    ];
+    const compScan = runWickPowerScan('audit-f7-composite', syntheticCatalog);
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_flush_low');
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_after1');
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_fusion_low');
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_pairfusion_low');
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_straight4_low');
+    expect(compScan.overpoweredWickIds).toContain('w_test_op_even_after0');
   });
 });
