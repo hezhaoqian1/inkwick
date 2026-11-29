@@ -21,11 +21,14 @@ import {
   SHOP_ITEMS,
   SHOP_ITEMS_BY_ID,
   SHOP_SHELF_CONFIG,
+  SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
   WALKERS,
   WALKERS_BY_ID,
   WALKER_SIGNATURE_SECT,
   WAX_SEALS,
   WAX_SEAL_ORDER,
+  WEAPON_SHOP_AFFINITY_CONFIG,
   WICKS,
   WICKS_BY_ID,
   WICK_ROLE_TAGS_BY_SECT,
@@ -33,15 +36,18 @@ import {
   applyStatModifiers,
   calculateShopInterest,
   deriveWickSynergyTag,
+  formatWeaponTierStatSummary,
   getShopRerollPrice,
   resolveFusionType,
   validateCatalogIntegrity,
 } from '../../src/data';
+import { WEAPON_DEFS } from '../../src/sim/combat/stats';
 import {
   HAND_TYPES_ASCENDING,
   type ElementType,
   type FusionType,
   type WalkerId,
+  type WeaponTier,
 } from '../../src/sim/contracts';
 
 describe('Inkwick Content Catalog Integrity (src/data/)', () => {
@@ -67,6 +73,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       shopItemCount: 32,
       cardPackCount: 6,
       manualPackCount: 5,
+      weaponSpecCount: 8,
     });
   });
 
@@ -1037,5 +1044,64 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_crimson_lotus!)).toBe('事件联动');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('推散牌/两对');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_miser_lamp!)).toBe('杂家通用');
+  });
+
+  it('defines all 8 weapon shop specs 100% aligned with combat WEAPON_DEFS, tier stat summaries, and zero ASCII enum words', () => {
+    expect(SHOP_WEAPON_SPECS).toHaveLength(8);
+    expect(WEAPON_SHOP_AFFINITY_CONFIG).toEqual({
+      ownedMergeAffinityMult: 1.55,
+      matchOwnedTierBoost: 0.25,
+      sectAffinityMult: 1.2,
+    });
+
+    const tiers: readonly WeaponTier[] = [1, 2, 3, 4];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+
+    for (const spec of SHOP_WEAPON_SPECS) {
+      expect(SHOP_WEAPON_SPECS_BY_ID[spec.id]).toBe(spec);
+      seenIds.add(spec.id);
+      seenNames.add(spec.name);
+
+      // 与 src/sim/combat/stats.ts WEAPON_DEFS 100% 数值对齐
+      const combatDef = WEAPON_DEFS[spec.id];
+      expect(combatDef).toBeDefined();
+      expect(spec.name).toBe(combatDef.nameZh);
+      expect(spec.baseDamage).toBe(combatDef.baseDamage);
+      expect(spec.cooldownSec).toBe(combatDef.cooldownSec);
+      expect(spec.rangePx).toBe(combatDef.rangePx);
+      expect(spec.tierDamageScale).toEqual(combatDef.tierDamageScale);
+
+      // 纯中文文案红线（不含英文枚举词）
+      expect(spec.roleTag.trim().length).toBeGreaterThan(0);
+      expect(spec.shortEffect.trim().length).toBeGreaterThan(0);
+      expect(spec.flavor.trim().length).toBeGreaterThan(0);
+      expect(spec.roleTag).not.toMatch(/[a-zA-Z]{2,}/);
+      expect(spec.shortEffect).not.toMatch(/[a-zA-Z]{2,}/);
+      expect(spec.flavor).not.toMatch(/[a-zA-Z]{2,}/);
+      expect(spec.affinitySects.length).toBeGreaterThan(0);
+
+      // 8 × 4 阶位数值摘要校验
+      for (const tier of tiers) {
+        const perk = spec.tierPerkByTier[tier];
+        expect(perk.trim().length).toBeGreaterThan(0);
+        expect(perk).not.toMatch(/[a-zA-Z]{2,}/);
+
+        const summary = formatWeaponTierStatSummary(spec.id, tier);
+        const expectedDamage = Math.round(spec.baseDamage * spec.tierDamageScale[tier]);
+        expect(summary).toEqual({
+          weaponId: spec.id,
+          tier,
+          damage: expectedDamage,
+          cooldownSec: spec.cooldownSec,
+          perk,
+          summaryText: `${expectedDamage} 伤 · ${spec.cooldownSec}s · ${perk}`,
+        });
+        expect(summary.summaryText).not.toMatch(/[a-zA-Z]{2,}/);
+      }
+    }
+
+    expect(seenIds.size).toBe(8);
+    expect(seenNames.size).toBe(8);
   });
 });

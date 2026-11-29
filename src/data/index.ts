@@ -10,6 +10,9 @@ import {
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS,
   SHOP_ITEMS_BY_ID,
+  SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
+  WEAPON_SHOP_AFFINITY_CONFIG,
   WICK_SHOP_AFFINITY_CONFIG,
   deriveWickSynergyTag,
 } from './shop';
@@ -40,6 +43,7 @@ export interface CatalogValidationReport {
     readonly shopItemCount: number;
     readonly cardPackCount: number;
     readonly manualPackCount: number;
+    readonly weaponSpecCount: number;
   };
 }
 
@@ -428,6 +432,101 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     }
   }
 
+  // 12. 8 件夜市兵刃规格完整性（唯一 ID/名称、基础数值与 T1→T4 严格递增倍率、纯中文词条与亲和配置）
+  const weaponIds = new Set<string>();
+  const weaponNames = new Set<string>();
+  const weaponTiers = [1, 2, 3, 4] as const;
+  for (const spec of SHOP_WEAPON_SPECS) {
+    if (weaponIds.has(spec.id)) {
+      errors.push(`Duplicate weapon spec id: ${spec.id}`);
+    }
+    weaponIds.add(spec.id);
+
+    if (weaponNames.has(spec.name)) {
+      errors.push(`Duplicate weapon spec name: ${spec.name}`);
+    }
+    weaponNames.add(spec.name);
+
+    if (SHOP_WEAPON_SPECS_BY_ID[spec.id] !== spec) {
+      errors.push(`SHOP_WEAPON_SPECS_BY_ID missing or mismatched weapon: ${spec.id}`);
+    }
+
+    if (!Number.isInteger(spec.basePrice) || spec.basePrice <= 0) {
+      errors.push(`Weapon "${spec.id}" must have positive integer basePrice, got ${spec.basePrice}`);
+    }
+
+    if (!Number.isFinite(spec.baseDamage) || spec.baseDamage <= 0) {
+      errors.push(`Weapon "${spec.id}" must have positive baseDamage, got ${spec.baseDamage}`);
+    }
+
+    if (!Number.isFinite(spec.cooldownSec) || spec.cooldownSec <= 0) {
+      errors.push(`Weapon "${spec.id}" must have positive cooldownSec, got ${spec.cooldownSec}`);
+    }
+
+    if (!Number.isFinite(spec.rangePx) || spec.rangePx <= 0) {
+      errors.push(`Weapon "${spec.id}" must have positive rangePx, got ${spec.rangePx}`);
+    }
+
+    const s1 = spec.tierDamageScale[1];
+    const s2 = spec.tierDamageScale[2];
+    const s3 = spec.tierDamageScale[3];
+    const s4 = spec.tierDamageScale[4];
+    if (
+      !Number.isFinite(s1) ||
+      !Number.isFinite(s2) ||
+      !Number.isFinite(s3) ||
+      !Number.isFinite(s4) ||
+      s1 <= 0 ||
+      !(s1 < s2 && s2 < s3 && s3 < s4)
+    ) {
+      errors.push(
+        `Weapon "${spec.id}" tierDamageScale must be strictly increasing positive numbers, got [${s1}, ${s2}, ${s3}, ${s4}]`,
+      );
+    }
+
+    const textFields: readonly (readonly [string, string])[] = [
+      ['roleTag', spec.roleTag],
+      ['shortEffect', spec.shortEffect],
+      ['flavor', spec.flavor],
+      ...weaponTiers.map((t) => [`tierPerkByTier[${t}]`, spec.tierPerkByTier[t]] as const),
+    ];
+    for (const [fieldName, value] of textFields) {
+      if (value.trim().length === 0) {
+        errors.push(`Weapon "${spec.id}" field "${fieldName}" must be non-empty`);
+      } else if (/[a-zA-Z]{2,}/.test(value)) {
+        errors.push(`Weapon "${spec.id}" field "${fieldName}" contains ASCII token: "${value}"`);
+      }
+    }
+  }
+  if (SHOP_WEAPON_SPECS.length !== 8) {
+    errors.push(`Expected 8 weapon specs, got ${SHOP_WEAPON_SPECS.length}`);
+  }
+  if (
+    !Number.isFinite(WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult) ||
+    WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult < 1
+  ) {
+    errors.push(
+      `WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult must be >= 1, got ${WEAPON_SHOP_AFFINITY_CONFIG.ownedMergeAffinityMult}`,
+    );
+  }
+  if (
+    !Number.isFinite(WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult) ||
+    WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult < 1
+  ) {
+    errors.push(
+      `WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult must be >= 1, got ${WEAPON_SHOP_AFFINITY_CONFIG.sectAffinityMult}`,
+    );
+  }
+  if (
+    !Number.isFinite(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost) ||
+    WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost < 0 ||
+    WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost > 1
+  ) {
+    errors.push(
+      `WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost must be in [0, 1], got ${WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost}`,
+    );
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -443,6 +542,7 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
       shopItemCount: SHOP_ITEMS.length,
       cardPackCount: CARD_PACK_CATALOG.length,
       manualPackCount: MANUAL_PACK_CATALOG.length,
+      weaponSpecCount: SHOP_WEAPON_SPECS.length,
     },
   };
 }

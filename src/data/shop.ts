@@ -1,5 +1,5 @@
 import type { WickDefinition, WickRarity } from '../sim/cards/types';
-import type { SectType, WalkerId } from '../sim/contracts';
+import type { SectType, WalkerId, WeaponId, WeaponTier } from '../sim/contracts';
 import type { StatModifierSet } from './walkers';
 
 export interface ShopShelfConfig {
@@ -152,6 +152,42 @@ export interface ManualPackDefinition {
   readonly affinitySects?: readonly SectType[];
   readonly shortEffect: string;
   readonly flavor: string;
+}
+
+export type WeaponRoleKind = 'melee' | 'projectile' | 'aura' | 'orbit' | 'hazard';
+
+export interface WeaponShopSpec {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly basePrice: number;
+  readonly roleKind: WeaponRoleKind;
+  readonly roleTag: string;
+  readonly baseDamage: number;
+  readonly cooldownSec: number;
+  readonly rangePx: number;
+  readonly tierDamageScale: Readonly<Record<WeaponTier, number>>;
+  readonly tierPerkByTier: Readonly<Record<WeaponTier, string>>;
+  readonly shortEffect: string;
+  readonly affinitySects: readonly SectType[];
+  readonly flavor: string;
+}
+
+export interface WeaponShopAffinityConfig {
+  /** 持有未满阶（T1–T3）同名兵刃时，该兵刃在货架的刷新权重倍率（助合成升阶并保留换装空间） */
+  readonly ownedMergeAffinityMult: number;
+  /** 中后期（第 6 夜起）命中已持有同名兵刃时，将货架阶位向已持有可合成阶位轻推的概率 */
+  readonly matchOwnedTierBoost: number;
+  /** 已装备灯芯所属门派命中兵刃 affinitySects 时的温和刷新权重倍率 */
+  readonly sectAffinityMult: number;
+}
+
+export interface WeaponTierStatSummary {
+  readonly weaponId: WeaponId;
+  readonly tier: WeaponTier;
+  readonly damage: number;
+  readonly cooldownSec: number;
+  readonly perk: string;
+  readonly summaryText: string;
 }
 
 /** 夜市货架固定配比（总计 8 格） */
@@ -1093,3 +1129,203 @@ export const MANUAL_PACK_CATALOG: readonly ManualPackDefinition[] = [
 export const MANUAL_PACKS_BY_ID: Readonly<Record<string, ManualPackDefinition>> = Object.fromEntries(
   MANUAL_PACK_CATALOG.map((pack) => [pack.id, pack]),
 );
+
+/** 兵刃货架池合成/门派亲和配置（温和倾斜已持有未满阶武器与构筑契合兵刃，保留完整 8 武器换装空间） */
+export const WEAPON_SHOP_AFFINITY_CONFIG: WeaponShopAffinityConfig = {
+  ownedMergeAffinityMult: 1.55,
+  matchOwnedTierBoost: 0.25,
+  sectAffinityMult: 1.2,
+};
+
+/**
+ * 8 件原创水墨兵刃夜市规格（与 src/sim/combat/stats.ts WEAPON_DEFS T1→T4 数值 100% 对齐）：
+ * - 服务夜市 2 秒决策：中文战术职能标签、阶位质变词条、单发伤害/冷却/射程与门派构筑亲和。
+ */
+export const SHOP_WEAPON_SPECS: readonly WeaponShopSpec[] = [
+  {
+    id: 'brush_edge',
+    name: '笔锋',
+    basePrice: 12,
+    roleKind: 'melee',
+    roleTag: '近战横扫',
+    baseDamage: 18,
+    cooldownSec: 0.55,
+    rangePx: 125,
+    tierDamageScale: { 1: 1.0, 2: 1.5, 3: 2.2, 4: 3.2 },
+    tierPerkByTier: {
+      1: '120° 弧扫击退',
+      2: '120° 重扫击退',
+      3: '高伤近身清围',
+      4: '极阶横扫镇场',
+    },
+    shortEffect: '近战水墨横扫，击退近身墨灵',
+    affinitySects: ['frost', 'shadow'],
+    flavor: '“狼毫蘸浓墨挥成半月弧光，近身墨灵触之即退。”',
+  },
+  {
+    id: 'talisman_dart',
+    name: '符镖',
+    basePrice: 12,
+    roleKind: 'projectile',
+    roleTag: '远程连射',
+    baseDamage: 11,
+    cooldownSec: 0.34,
+    rangePx: 460,
+    tierDamageScale: { 1: 1.0, 2: 1.45, 3: 1.85, 4: 2.4 },
+    tierPerkByTier: {
+      1: '单镖高速索敌',
+      2: '单镖高伤连射',
+      3: '双镖齐发索敌',
+      4: '三连镖暴雨连射',
+    },
+    shortEffect: '高速连射符纸飞镖，锁定最近目标',
+    affinitySects: ['thunder', 'shadow'],
+    flavor: '“裁黄纸折作棱镖，指尖轻弹便如骤雨追影索敌。”',
+  },
+  {
+    id: 'lantern_flame',
+    name: '灯火',
+    basePrice: 14,
+    roleKind: 'projectile',
+    roleTag: '烬系爆燃',
+    baseDamage: 20,
+    cooldownSec: 1.05,
+    rangePx: 420,
+    tierDamageScale: { 1: 1.0, 2: 1.5, 3: 2.15, 4: 3.1 },
+    tierPerkByTier: {
+      1: '78范围爆燃灼烧',
+      2: '88范围炽焰灼烧',
+      3: '98范围烈火爆燃',
+      4: '112大范围焚烧',
+    },
+    shortEffect: '抛出纸灯火球，附带持续灼烧',
+    affinitySects: ['ember'],
+    flavor: '“长夜纸灯一点余火，抛落之处烈焰翻涌，焚尽纸魅。”',
+  },
+  {
+    id: 'ink_bolt',
+    name: '墨弹',
+    basePrice: 13,
+    roleKind: 'projectile',
+    roleTag: '穿透清线',
+    baseDamage: 16,
+    cooldownSec: 0.72,
+    rangePx: 560,
+    tierDamageScale: { 1: 1.0, 2: 1.45, 3: 2.1, 4: 3.0 },
+    tierPerkByTier: {
+      1: '穿透 3 敌',
+      2: '穿透 4 敌',
+      3: '穿透 5 敌',
+      4: '穿透 6 敌清线',
+    },
+    shortEffect: '穿透直线墨弹，清理纵列敌群',
+    affinitySects: ['thunder', 'frost'],
+    flavor: '“凝松烟浓墨为锋矢，一箭贯列，纵阵敌群无所阻滞。”',
+  },
+  {
+    id: 'bronze_bell',
+    name: '铜铃',
+    basePrice: 15,
+    roleKind: 'aura',
+    roleTag: '震波强退',
+    baseDamage: 22,
+    cooldownSec: 2.0,
+    rangePx: 175,
+    tierDamageScale: { 1: 1.0, 2: 1.5, 3: 2.2, 4: 3.2 },
+    tierPerkByTier: {
+      1: '175环震强退',
+      2: '192环震强退',
+      3: '210广域震退',
+      4: '230全屏震波',
+    },
+    shortEffect: '周期震荡音波，大范围击退周身敌人',
+    affinitySects: ['frost', 'misc'],
+    flavor: '“更夫旧传青铜镇魂铃，一响波纹荡开，百鬼退避三尺。”',
+  },
+  {
+    id: 'paper_umbrella',
+    name: '纸伞',
+    basePrice: 16,
+    roleKind: 'orbit',
+    roleTag: '环绕弹反',
+    baseDamage: 14,
+    cooldownSec: 0.35,
+    rangePx: 78,
+    tierDamageScale: { 1: 1.0, 2: 1.4, 3: 1.95, 4: 2.7 },
+    tierPerkByTier: {
+      1: '1 伞环绕弹反',
+      2: '2 伞双旋弹反',
+      3: '2 伞扩环疾旋',
+      4: '3 伞铁壁护体',
+    },
+    shortEffect: '旋伞格挡并反弹敌方弹幕',
+    affinitySects: ['frost', 'misc'],
+    flavor: '“桐油竹骨素面伞绕身疾转，漫天飞矢皆被借力奉还。”',
+  },
+  {
+    id: 'abacus_bead',
+    name: '算盘珠',
+    basePrice: 15,
+    roleKind: 'projectile',
+    roleTag: '连锁弹射',
+    baseDamage: 15,
+    cooldownSec: 0.68,
+    rangePx: 460,
+    tierDamageScale: { 1: 1.0, 2: 1.45, 3: 2.05, 4: 2.85 },
+    tierPerkByTier: {
+      1: '3 连弹射高暴',
+      2: '4 连弹射高暴',
+      3: '5 连弹射高暴',
+      4: '7 连弹射暴杀',
+    },
+    shortEffect: '高机动弹射铜珠，在敌群间连续反弹',
+    affinitySects: ['thunder', 'shadow', 'misc'],
+    flavor: '“夜市账房老铜珠，弹指间连点众敌命门，毫厘不爽。”',
+  },
+  {
+    id: 'incense_burner',
+    name: '香炉',
+    basePrice: 14,
+    roleKind: 'hazard',
+    roleTag: '烬系缓速',
+    baseDamage: 8,
+    cooldownSec: 2.6,
+    rangePx: 360,
+    tierDamageScale: { 1: 1.0, 2: 1.5, 3: 2.15, 4: 3.0 },
+    tierPerkByTier: {
+      1: '88烟阵35%缓速',
+      2: '98烟阵35%缓速',
+      3: '108烟阵持续灼',
+      4: '120大阵缓速灼',
+    },
+    shortEffect: '落炉凝烟，持续减速并灼伤区域敌人',
+    affinitySects: ['ember', 'frost'],
+    flavor: '“三足铁炉落处青烟弥漫，陷阵墨灵步履维艰，寸寸受炙。”',
+  },
+];
+
+export const SHOP_WEAPON_SPECS_BY_ID: Readonly<Record<WeaponId, WeaponShopSpec>> =
+  Object.fromEntries(SHOP_WEAPON_SPECS.map((spec) => [spec.id, spec])) as Readonly<
+    Record<WeaponId, WeaponShopSpec>
+  >;
+
+/**
+ * 格式化指定兵刃与阶位的夜市数值摘要（与战斗层 baseDamage × tierDamageScale 精确一致）。
+ */
+export function formatWeaponTierStatSummary(
+  weaponId: WeaponId,
+  tier: WeaponTier,
+): WeaponTierStatSummary {
+  const spec = SHOP_WEAPON_SPECS_BY_ID[weaponId];
+  const damage = Math.round(spec.baseDamage * spec.tierDamageScale[tier]);
+  const cooldownSec = spec.cooldownSec;
+  const perk = spec.tierPerkByTier[tier];
+  return {
+    weaponId,
+    tier,
+    damage,
+    cooldownSec,
+    perk,
+    summaryText: `${damage} 伤 · ${cooldownSec}s · ${perk}`,
+  };
+}
