@@ -2537,22 +2537,91 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(242, 179, 91, 0.4);
 }
+.iw-stat-preview-banner {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  background: rgba(242, 179, 91, 0.14);
+  border: 1px solid rgba(242, 179, 91, 0.44);
+  color: #FFF0CC;
+  font-variant-numeric: tabular-nums;
+}
+.iw-stat-preview-banner.is-visible {
+  display: flex;
+}
+.iw-stat-preview-banner.is-danger {
+  background: rgba(182, 82, 66, 0.22);
+  border-color: rgba(212, 118, 102, 0.56);
+  color: #F6CFC8;
+}
 .iw-stats-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px 10px;
+  gap: 2px 6px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .iw-stat-line {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid transparent;
   color: #DFD5C2;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.iw-stat-line > span:last-child {
+  text-align: right;
 }
 .iw-stat-line .is-pos { color: #B9E5EC; font-weight: 700; }
 .iw-stat-line .is-neg { color: #C2A88C; }
 .iw-stat-line .is-cap { color: ${UI_THEME.lanternWarm}; font-weight: 800; }
+.iw-stat-line.is-stat-changed {
+  background: rgba(242, 179, 91, 0.14);
+  border-color: rgba(242, 179, 91, 0.42);
+}
+.iw-stat-line.is-stat-changed > span:first-child {
+  color: #FFF0CC;
+}
+.iw-stat-line.is-preview-up {
+  background: rgba(62, 124, 140, 0.26);
+  border-color: rgba(114, 192, 208, 0.5);
+}
+.iw-stat-line.is-preview-up > span:last-child {
+  color: #D2F4FA;
+  font-weight: 800;
+}
+.iw-stat-line.is-preview-down {
+  background: rgba(194, 140, 92, 0.18);
+  border-color: rgba(212, 162, 114, 0.46);
+}
+.iw-stat-line.is-preview-down > span:last-child {
+  color: #F0CFA9;
+  font-weight: 700;
+}
+.iw-stat-line.is-preview-capped {
+  background: rgba(242, 179, 91, 0.18);
+  border-color: rgba(242, 179, 91, 0.58);
+}
+.iw-stat-line.is-preview-capped > span:last-child {
+  color: #FFE49E;
+  font-weight: 800;
+}
+.iw-stat-line.is-preview-danger {
+  background: rgba(182, 82, 66, 0.24);
+  border-color: rgba(212, 118, 102, 0.62);
+}
+.iw-stat-line.is-preview-danger > span:last-child {
+  color: #FAD0C8;
+  font-weight: 800;
+}
 .iw-owned-items-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -2572,12 +2641,20 @@ const INKWICK_UI_CSS = `
   color: #E7DEC9;
   font-variant-numeric: tabular-nums;
   cursor: default;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .iw-owned-item-pill.is-legendary {
   background: rgba(242, 179, 91, 0.14);
   border-color: rgba(242, 179, 91, 0.52);
   border-left: 3px solid ${UI_THEME.lanternWarm};
   color: #FFF2CC;
+}
+.iw-owned-item-pill.is-just-bought {
+  background: linear-gradient(135deg, rgba(242, 179, 91, 0.28) 0%, rgba(242, 179, 91, 0.14) 100%);
+  border-color: ${UI_THEME.lanternWarm};
+  border-left: 3px solid ${UI_THEME.lanternWarm};
+  color: #FFF6DC;
+  box-shadow: 0 0 8px rgba(242, 179, 91, 0.35);
 }
 
 /* Card Pack 3-Pick-1 Overlay */

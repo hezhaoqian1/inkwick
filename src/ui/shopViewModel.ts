@@ -7,8 +7,12 @@ import {
   PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS_BY_ID,
+  WALKERS_BY_ID,
   WAX_SEALS,
   WICKS_BY_ID,
+  applyStatModifiers,
+  type ShopItemDefinition,
+  type StatModifierSet,
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { countTwinWicks } from '../sim/cards/scoring';
@@ -167,6 +171,20 @@ export interface StatDisplayEntry {
   readonly label: string;
   readonly valueText: string;
   readonly tone: 'positive' | 'negative' | 'capped' | 'neutral';
+}
+
+export interface StatPreviewDelta {
+  readonly key: keyof PlayerStats;
+  readonly beforeText: string;
+  readonly afterText: string;
+  readonly direction: 'up' | 'down' | 'capped' | 'danger';
+}
+
+export interface ItemPurchasePreview {
+  readonly itemId: string;
+  readonly projectedStats: PlayerStats;
+  readonly deltas: readonly StatPreviewDelta[];
+  readonly dangerNote: string | null;
 }
 
 const ELEMENT_RANK_ORDER: Readonly<Record<ElementType, number>> = {
@@ -969,13 +987,134 @@ export function formatPlayerStatsView(
       label: '手牌上限',
       valueText: `${effectiveHandLimit} 张`,
       tone:
-        effectiveHandLimit > BASE_PLAYER_STATS.handLimit
-          ? 'positive'
-          : effectiveHandLimit < BASE_PLAYER_STATS.handLimit
-            ? 'negative'
-            : 'neutral',
+        stats.handLimit >= PLAYER_STAT_BOUNDS.maxHandLimit
+          ? 'capped'
+          : effectiveHandLimit > BASE_PLAYER_STATS.handLimit
+            ? 'positive'
+            : effectiveHandLimit < BASE_PLAYER_STATS.handLimit
+              ? 'negative'
+              : 'neutral',
     },
   ];
+}
+
+function isStatPositivelyModified(mod: StatModifierSet, key: keyof PlayerStats): boolean {
+  switch (key) {
+    case 'maxHp':
+      return (mod.maxHp ?? 0) > 0 || (mod.maxHpPct ?? 0) > 0;
+    case 'moveSpeed':
+      return (mod.moveSpeed ?? 0) > 0 || (mod.moveSpeedPct ?? 0) > 0;
+    case 'pickupRange':
+      return (mod.pickupRange ?? 0) > 0 || (mod.pickupRangePct ?? 0) > 0;
+    default:
+      return (mod[key] ?? 0) > 0;
+  }
+}
+
+/**
+ * 预览购入指定夜市器物后的 13 项属性精确变化（与 `shopEngine.buyShelfItem` 同源非复利重算）：
+ * - 返回所有展示值变化项，以及正向加成撞上硬上限（如手牌上限 12 / 闪避 60% / 暴击 100% / 摸牌 200%）的「已顶」提示
+ * - 对低血（≤35）与负护甲（<0）标记 `danger` 并产出中文警示文案
+ */
+export function previewItemPurchaseStats(
+  player: ShopPlayerSnapshot,
+  itemId: string,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
+): ItemPurchasePreview | null {
+  const def = itemCatalog[itemId];
+  if (!def) return null;
+
+  let projectedStats: PlayerStats;
+  if (player.ownedItemIds !== undefined) {
+    const walkerMods = WALKERS_BY_ID[player.walkerId].statModifiers;
+    const ownedItemMods: StatModifierSet[] = [];
+    for (let i = 0; i < player.ownedItemIds.length; i++) {
+      const id = player.ownedItemIds[i]!;
+      const ownedDef = itemCatalog[id] ?? SHOP_ITEMS_BY_ID[id];
+      if (ownedDef) {
+        ownedItemMods.push(ownedDef.statModifiers);
+      }
+    }
+    projectedStats = applyStatModifiers(BASE_PLAYER_STATS, [
+      walkerMods,
+      ...(player.extraStatModifiers ?? []),
+      ...ownedItemMods,
+      def.statModifiers,
+    ]);
+  } else {
+    projectedStats = applyStatModifiers(player.stats, [def.statModifiers]);
+  }
+
+  const beforeEntries = formatPlayerStatsView(player.stats, player.wicks);
+  const afterEntries = formatPlayerStatsView(projectedStats, player.wicks);
+  const afterByKey = new Map<keyof PlayerStats, StatDisplayEntry>();
+  for (let i = 0; i < afterEntries.length; i++) {
+    const entry = afterEntries[i]!;
+    afterByKey.set(entry.key, entry);
+  }
+
+  const deltas: StatPreviewDelta[] = [];
+  for (let i = 0; i < beforeEntries.length; i++) {
+    const before = beforeEntries[i]!;
+    const after = afterByKey.get(before.key);
+    if (!after) continue;
+
+    const key = before.key;
+    const beforeNum = player.stats[key];
+    const afterNum = projectedStats[key];
+    const textChanged = before.valueText !== after.valueText;
+    const wastedPositiveAtCap =
+      before.tone === 'capped' &&
+      after.tone === 'capped' &&
+      afterNum === beforeNum &&
+      isStatPositivelyModified(def.statModifiers, key);
+
+    if (!textChanged && !wastedPositiveAtCap) {
+      continue;
+    }
+
+    let direction: StatPreviewDelta['direction'];
+    if (after.tone === 'capped' && afterNum === beforeNum) {
+      direction = 'capped';
+    } else if (
+      (key === 'maxHp' && afterNum < beforeNum && afterNum <= 35) ||
+      (key === 'armor' && afterNum < beforeNum && afterNum < 0)
+    ) {
+      direction = 'danger';
+    } else if (afterNum > beforeNum) {
+      direction = 'up';
+    } else if (afterNum < beforeNum) {
+      direction = 'down';
+    } else {
+      direction = 'capped';
+    }
+
+    const afterText =
+      direction === 'capped'
+        ? `${after.valueText.replace(/\s*\((顶|满)\)$/, '')}（已顶）`
+        : after.valueText;
+
+    deltas.push({
+      key,
+      beforeText: before.valueText,
+      afterText,
+      direction,
+    });
+  }
+
+  let dangerNote: string | null = null;
+  if (projectedStats.maxHp <= 35 && projectedStats.maxHp < player.stats.maxHp) {
+    dangerNote = `购买后最大生命仅剩 ${Math.round(projectedStats.maxHp)}`;
+  } else if (projectedStats.armor < 0 && projectedStats.armor < player.stats.armor) {
+    dangerNote = `购买后护甲为 ${Math.round(projectedStats.armor)}，受击承伤加重`;
+  }
+
+  return {
+    itemId,
+    projectedStats,
+    deltas,
+    dangerNote,
+  };
 }
 
 /** 快捷导出元素中文统计摘要（如 `烬10 霜10 雷10 影10`） */
