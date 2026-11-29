@@ -55,8 +55,8 @@ const INKWICK_CODEX_CSS = `
 }
 
 .iw-codex-shell {
-  width: min(1140px, 95vw);
-  height: min(740px, 90vh);
+  width: min(1140px, 95%);
+  height: min(740px, 90%);
   display: flex;
   flex-direction: column;
   padding: 16px 20px;

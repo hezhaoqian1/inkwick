@@ -59,12 +59,19 @@ export interface HandUIState {
 }
 
 export interface HandUICallbacks {
-  readonly onCast?: (handIndices: readonly number[], preview: HandPreviewModel | null) => void;
+  /** 返回 `false` 时（如顿帧/弹窗/已排队施法拒绝）保留当前选牌不蒸发；返回 `true` 或 `void` 时按成功施放清空选牌 */
+  readonly onCast?: (
+    handIndices: readonly number[],
+    preview: HandPreviewModel | null,
+  ) => boolean | void;
   readonly onSelectionChange?: (handIndices: readonly number[], preview: HandPreviewModel | null) => void;
   readonly onSortChange?: (sortMode: HandSortMode) => void;
   /** 是否绑定全局窗口右键施放（默认 true，玩家在斗场走位时右键即可流畅出牌） */
   readonly bindGlobalContextMenu?: boolean;
 }
+
+/** 施放冷却就绪判定统一容差（与 ArenaScene <= 0.001 对齐，消除尾帧假就绪吞键） */
+const CAST_COOLDOWN_READY_EPSILON = 0.001;
 
 function summarizeDeckElements(deckCards?: readonly Card[]): string {
   if (!deckCards || deckCards.length === 0) return '0';
@@ -406,6 +413,7 @@ export class HandUI {
     if (this.cardsWrapEl && nextIdleTucked !== this.lastIdleTucked) {
       this.lastIdleTucked = nextIdleTucked;
       this.cardsWrapEl.classList.toggle('is-idle-tucked', nextIdleTucked);
+      this.cardsWrapEl.parentElement?.classList.toggle('is-idle-tucked', nextIdleTucked);
     }
 
     const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
@@ -440,8 +448,8 @@ export class HandUI {
     const cdRem = Math.max(0, state.castCooldownRemaining);
     const cdRatio = Math.min(1, cdRem / cdTotal);
     const interactive = state.interactive !== false;
-    const canCast = interactive && selectedIndices.length > 0 && cdRem <= 0.001;
-    const isCooldown = cdRem > 0.02;
+    const isCooldown = cdRem > CAST_COOLDOWN_READY_EPSILON;
+    const canCast = interactive && selectedIndices.length > 0 && !isCooldown;
 
     if (this.castBtnEl) {
       if (canCast !== this.lastCanCast) {
@@ -785,15 +793,18 @@ export class HandUI {
 
   private tryCast(): void {
     if (!this.lastState || this.lastState.interactive === false) return;
-    if (this.lastState.castCooldownRemaining > 0.001) return;
+    if (this.lastState.castCooldownRemaining > CAST_COOLDOWN_READY_EPSILON) return;
     const indices = this.getSelectedHandIndices();
     if (indices.length === 0) return;
 
     const preview = this.lastPreview;
+    const accepted = this.callbacks.onCast?.(indices, preview);
+    if (accepted === false) {
+      return;
+    }
     this.selectedCardIds = [];
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
-    this.callbacks.onCast?.(indices, preview);
   }
 
   private handleGlobalContextMenu(e: MouseEvent): void {
@@ -805,7 +816,7 @@ export class HandUI {
       (target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
         target.tagName === 'SELECT' ||
-        target.closest('.iw-hand-stage'))
+        target.closest('.iw-hand-stage, .iw-build-drawer, .iw-paper-panel'))
     ) {
       return;
     }
