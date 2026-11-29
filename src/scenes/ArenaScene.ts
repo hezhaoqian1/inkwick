@@ -18,6 +18,7 @@ import {
   type GamePhase,
   type HandType,
   type InputFrame,
+  type SimEvent,
   type WalkerId,
   type WeaponId,
   type WeaponInstance,
@@ -146,11 +147,144 @@ interface MoveKeys {
 }
 
 const DEFAULT_SEED = 'inkwick-m0';
+const CAST_COOLDOWN_EPSILON_SEC = 0.001;
 const PHASE_LOCKOUT_SEC = 0.45;
 const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 410;
 const HAND_DOCK_THREAT_PAD_PX = 18;
 const EMPTY_INDICES: readonly number[] = [];
+
+/**
+ * Decide how a queued cast should be handled on the current fixed simulation tick.
+ * - `dispatch`: `castCooldownRemaining <= 0` — safe to pass to `CombatSim.step()` / `CardEngine.cast()`.
+ * - `defer`: `0 < castCooldownRemaining <= 0.001` — keep queued for 1 fixed tick so
+ *   `updateCardDeckTick(FIXED_DT)` zeroes the sub-millisecond residual before casting
+ *   (prevents swallowed casts & dirty `ReplayRecorder` entries).
+ * - `drop`: hand hidden or cooldown still meaningfully active (> 0.001s) — clear pending state.
+ */
+export function resolveCastDispatchAction(
+  onboardingHandHidden: boolean,
+  castCooldownRemaining: number,
+): 'dispatch' | 'defer' | 'drop' {
+  if (onboardingHandHidden) return 'drop';
+  if (castCooldownRemaining <= 0) return 'dispatch';
+  if (castCooldownRemaining <= CAST_COOLDOWN_EPSILON_SEC) return 'defer';
+  return 'drop';
+}
+
+/**
+ * Infer exact spell-lifesteal HP gained in a drained event batch without modifying `contracts.ts`:
+ * mirrors `CombatSim.executeSpellLanding()` (`lifestealRate`, 15% `maxHp` cap, excludes Burn DoT
+ * and `ink_seal_pulse` overflow damage) and takes `min(expectedSpellHeal, observedNetGain)` so
+ * passive `hpRegen` never triggers false-positive heal popups or inflates displayed numbers.
+ */
+export function computeObservedSpellLifestealHeal(
+  events: readonly SimEvent[],
+  prevHp: number,
+  nextHp: number,
+  maxHp: number,
+): number {
+  if (events.length === 0 || maxHp <= 0) return 0;
+
+  let activeSpellTick = -1;
+  let activeLifestealRate = 0;
+  let activeSpellDmg = 0;
+  let totalExpectedHeal = 0;
+  let damageTaken = 0;
+  let inInkSealPulse = false;
+  let inkSealPulseTick = -1;
+  let inkSealPulseElement: ElementType | null = null;
+
+  const flushActiveSpell = (): void => {
+    if (activeLifestealRate > 0 && activeSpellDmg > 0) {
+      totalExpectedHeal += Math.round(
+        Math.min(maxHp * 0.15, activeSpellDmg * activeLifestealRate),
+      );
+    }
+    activeSpellTick = -1;
+    activeLifestealRate = 0;
+    activeSpellDmg = 0;
+  };
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (inInkSealPulse && ev.tick !== inkSealPulseTick) {
+      inInkSealPulse = false;
+      inkSealPulseElement = null;
+    }
+
+    switch (ev.type) {
+      case 'player_damaged':
+        if (!ev.dodged) {
+          damageTaken += ev.amount;
+        }
+        break;
+
+      case 'card_burned_out':
+        if (ev.card.seal === 'ink_seal') {
+          inInkSealPulse = true;
+          inkSealPulseTick = ev.tick;
+          inkSealPulseElement = ev.card.element;
+        }
+        break;
+
+      case 'card_drawn':
+      case 'weapon_fired':
+      case 'enemy_killed':
+        inInkSealPulse = false;
+        inkSealPulseElement = null;
+        break;
+
+      case 'spell_cast': {
+        flushActiveSpell();
+        inInkSealPulse = false;
+        inkSealPulseElement = null;
+
+        const b = ev.breakdown;
+        const fusion = b.fusionType;
+        const element = b.primaryElement;
+        const rawLs = b.spellModifiers?.lifestealBonus;
+        const lsBonus =
+          rawLs !== undefined && Number.isFinite(rawLs) ? rawLs : 0;
+        const includesShadow =
+          fusion === 'ember_shadow' ||
+          fusion === 'frost_shadow' ||
+          fusion === 'thunder_shadow' ||
+          (!fusion && element === 'shadow');
+        activeLifestealRate = Math.max(0, (includesShadow ? 0.08 : 0) + lsBonus);
+        activeSpellTick = ev.tick;
+        activeSpellDmg = 0;
+        break;
+      }
+
+      case 'damage_dealt': {
+        if (ev.isDot === true || ev.isSpell !== true || ev.amount <= 0) {
+          break;
+        }
+        if (inInkSealPulse) {
+          if (!ev.crit && ev.element === inkSealPulseElement) {
+            break;
+          }
+          inInkSealPulse = false;
+          inkSealPulseElement = null;
+        }
+        if (activeLifestealRate > 0 && ev.tick === activeSpellTick) {
+          activeSpellDmg += ev.amount;
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  flushActiveSpell();
+  if (totalExpectedHeal < 1) return 0;
+
+  const observedGain = Math.max(0, Math.round(nextHp - prevHp + damageTaken));
+  return Math.min(totalExpectedHeal, observedGain);
+}
 
 const SHOP_WEAPON_NAME_BY_ID: Readonly<Record<string, string>> = Object.fromEntries(
   SHOP_WEAPON_CATALOG.map((w) => [w.id, w.name]),
@@ -420,6 +554,8 @@ export class ArenaScene extends Phaser.Scene {
   /** Brief input lockout after leaving combat to prevent accidental banner dismissal. */
   private phaseLockoutTimer = 0;
   private lastObservedPhase: GamePhase = 'combat';
+  private lastObservedPlayerHp = 0;
+  private lastObservedTick = -1;
   private cleanedUp = false;
 
   private readonly handleWindowPointerDown = (): void => {
@@ -706,27 +842,35 @@ export class ArenaScene extends Phaser.Scene {
           let preCastRuns = 0;
           let preCastHeldFrost = 0;
           if (this.pendingCast) {
-            this.pendingCast = false;
             const useOverlay = this.combatOverlay !== null;
             const cardState = this.sim.getCardState();
-            if (!this.onboardingHandHidden && cardState.castCooldownRemaining <= 0) {
-              const resolved = useOverlay
-                ? this.resolveCardIdsToIndices(
-                    this.pendingOverlayCastIds,
-                    cardState.hand,
-                  )
-                : this.resolveSelectedIndices(cardState.hand);
-              if (resolved.length > 0) {
-                castIndices = resolved;
-                preCastRuns = cardState.castsThisRun;
-                preCastHeldFrost = this.countHeldFrostCards(cardState.hand, resolved);
-                if (!useOverlay) {
-                  this.selectedCardIds = [];
+            const action = resolveCastDispatchAction(
+              this.onboardingHandHidden,
+              cardState.castCooldownRemaining,
+            );
+            if (action === 'defer') {
+              // Wait 1 fixed tick so updateCardDeckTick(FIXED_DT) clears sub-1ms residual cooldown
+            } else {
+              this.pendingCast = false;
+              if (action === 'dispatch') {
+                const resolved = useOverlay
+                  ? this.resolveCardIdsToIndices(
+                      this.pendingOverlayCastIds,
+                      cardState.hand,
+                    )
+                  : this.resolveSelectedIndices(cardState.hand);
+                if (resolved.length > 0) {
+                  castIndices = resolved;
+                  preCastRuns = cardState.castsThisRun;
+                  preCastHeldFrost = this.countHeldFrostCards(cardState.hand, resolved);
+                  if (!useOverlay) {
+                    this.selectedCardIds = [];
+                  }
                 }
               }
-            }
-            if (useOverlay) {
-              this.pendingOverlayCastIds = [];
+              if (useOverlay) {
+                this.pendingOverlayCastIds = [];
+              }
             }
           }
 
@@ -993,14 +1137,19 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.setExternalScoreAudio(true);
   }
 
-  private handleOverlayCast(indices: readonly number[]): void {
+  private handleOverlayCast(indices: readonly number[]): boolean {
     this.audio.unlock();
-    if (this.replayPlayer || this.hasOpenModal() || this.onboardingHandHidden) {
-      return;
+    if (
+      this.replayPlayer ||
+      this.hasOpenModal() ||
+      this.onboardingHandHidden ||
+      this.pendingCast
+    ) {
+      return false;
     }
     const snap = this.sim.getSnapshot();
-    if (snap.phase !== 'combat') return;
-    if (snap.cards.castCooldownRemaining > 0) return;
+    if (snap.phase !== 'combat') return false;
+    if (snap.cards.castCooldownRemaining > 0.001) return false;
 
     const hand = snap.cards.hand;
     const ids: string[] = [];
@@ -1013,10 +1162,11 @@ export class ArenaScene extends Phaser.Scene {
         }
       }
     }
-    if (ids.length === 0) return;
+    if (ids.length === 0) return false;
 
     this.pendingOverlayCastIds = ids;
     this.pendingCast = true;
+    return true;
   }
 
   private syncCombatOverlay(snap: ReturnType<CombatSim['getSnapshot']>): void {
@@ -1229,14 +1379,35 @@ export class ArenaScene extends Phaser.Scene {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
+      const r = e.telegraphRadius > e.radius ? e.telegraphRadius : e.radius;
       if (
-        e.y + e.radius >= worldTop &&
-        e.y - e.radius <= worldBottom &&
-        e.x + e.radius >= worldLeft &&
-        e.x - e.radius <= worldRight
+        e.y + r >= worldTop &&
+        e.y - r <= worldBottom &&
+        e.x + r >= worldLeft &&
+        e.x - r <= worldRight
       ) {
         occluded = true;
         break;
+      }
+    }
+
+    if (!occluded && snap.boss && snap.boss.aimLines.length > 0) {
+      const aimLines = snap.boss.aimLines;
+      for (let i = 0; i < aimLines.length; i++) {
+        const ray = aimLines[i];
+        const minX = Math.min(ray.x1, ray.x2);
+        const maxX = Math.max(ray.x1, ray.x2);
+        const minY = Math.min(ray.y1, ray.y2);
+        const maxY = Math.max(ray.y1, ray.y2);
+        if (
+          maxY >= worldTop &&
+          minY <= worldBottom &&
+          maxX >= worldLeft &&
+          minX <= worldRight
+        ) {
+          occluded = true;
+          break;
+        }
       }
     }
 
@@ -2037,7 +2208,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private queueCastSelected(): void {
     const cardState = this.sim.getCardState();
-    if (cardState.castCooldownRemaining > 0) return;
+    if (this.pendingCast || cardState.castCooldownRemaining > 0.001) return;
     if (this.resolveSelectedIndices(cardState.hand).length === 0) return;
     this.pendingCast = true;
   }
@@ -2473,6 +2644,14 @@ export class ArenaScene extends Phaser.Scene {
   private drainAndDispatchEvents(): ReturnType<CombatSim['getSnapshot']> {
     const events = this.sim.events.drain();
     const snap = this.sim.getSnapshot();
+    const prevHp = this.lastObservedPlayerHp;
+    const sameRunProgression =
+      this.lastObservedTick >= 0 &&
+      snap.tick > this.lastObservedTick &&
+      snap.phase === 'combat';
+    this.lastObservedPlayerHp = snap.player.hp;
+    this.lastObservedTick = snap.tick;
+
     this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return snap;
 
@@ -2569,6 +2748,23 @@ export class ArenaScene extends Phaser.Scene {
         }
         default:
           break;
+      }
+    }
+
+    if (sameRunProgression) {
+      const spellHeal = computeObservedSpellLifestealHeal(
+        events,
+        prevHp,
+        snap.player.hp,
+        snap.player.maxHp,
+      );
+      if (spellHeal >= 1) {
+        this.arenaRenderer.showPlayerHeal(
+          snap.player.x,
+          snap.player.y,
+          spellHeal,
+        );
+        this.audio.playSpellHeal();
       }
     }
     return snap;

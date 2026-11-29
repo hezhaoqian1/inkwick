@@ -47,6 +47,7 @@ import { SynthAudio } from '../src/audio/SynthAudio';
 
 vi.mock('phaser', () => ({
   default: {
+    Scene: class {},
     BlendModes: {
       ADD: 1,
     },
@@ -88,6 +89,10 @@ vi.mock('../src/render/InkTextures', () => ({
 }));
 
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
+import {
+  computeObservedSpellLifestealHeal,
+  resolveCastDispatchAction,
+} from '../src/scenes/ArenaScene';
 
 const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
 
@@ -160,21 +165,26 @@ interface StubText {
 
 interface StubGraphics {
   clearCount: number;
+  depth: number;
   visible: boolean;
+  strokeCircles: Array<{ x: number; y: number; r: number }>;
+  fillCircles: Array<{ x: number; y: number; r: number }>;
+  fillRectCount: number;
+  lineBetweenCount: number;
   clear(): StubGraphics;
-  setDepth(): StubGraphics;
+  setDepth(d?: number): StubGraphics;
   setScrollFactor(): StubGraphics;
   setVisible(v: boolean): StubGraphics;
   fillStyle(): StubGraphics;
   fillRect(): StubGraphics;
   fillRoundedRect(): StubGraphics;
-  fillCircle(): StubGraphics;
+  fillCircle(x?: number, y?: number, r?: number): StubGraphics;
   fillEllipse(): StubGraphics;
   fillTriangle(): StubGraphics;
   lineStyle(): StubGraphics;
   strokeRect(): StubGraphics;
   strokeRoundedRect(): StubGraphics;
-  strokeCircle(): StubGraphics;
+  strokeCircle(x?: number, y?: number, r?: number): StubGraphics;
   lineBetween(): StubGraphics;
   beginPath(): StubGraphics;
   moveTo(): StubGraphics;
@@ -189,21 +199,40 @@ interface StubGraphics {
 function createStubPhaserScene(width = 1280, height = 720) {
   const texts: StubText[] = [];
   const graphicsList: StubGraphics[] = [];
+  const images: Array<{
+    x: number;
+    y: number;
+    depth: number;
+    visible: boolean;
+    alpha: number;
+    scaleX: number;
+    scaleY: number;
+    rotation: number;
+    tint: number;
+    isTinted: boolean;
+    tintFill: boolean;
+    clearTintCount: number;
+    texture: { key: string };
+  }> = [];
   const cameraBoundsCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
 
   const makeImage = (x: number, y: number, key: string) => {
     const img = {
       x,
       y,
+      depth: 0,
       visible: true,
       alpha: 1,
       scaleX: 1,
       scaleY: 1,
       rotation: 0,
       tint: 0xffffff,
+      isTinted: false,
+      tintFill: false,
+      clearTintCount: 0,
       texture: { key },
       setOrigin() { return img; },
-      setDepth() { return img; },
+      setDepth(d?: number) { if (typeof d === 'number') img.depth = d; return img; },
       setBlendMode() { return img; },
       setScale(sx: number, sy?: number) { img.scaleX = sx; img.scaleY = sy ?? sx; return img; },
       setAlpha(a: number) { img.alpha = a; return img; },
@@ -212,34 +241,47 @@ function createStubPhaserScene(width = 1280, height = 720) {
       setScrollFactor() { return img; },
       setPosition(nx: number, ny: number) { img.x = nx; img.y = ny; return img; },
       setRotation(r: number) { img.rotation = r; return img; },
-      setTint(t: number) { img.tint = t; return img; },
-      setTintFill(t: number) { img.tint = t; return img; },
-      clearTint() { img.tint = 0xffffff; return img; },
+      setTint(t: number) { img.tint = t; img.isTinted = true; img.tintFill = false; return img; },
+      setTintFill(t: number) { img.tint = t; img.isTinted = true; img.tintFill = true; return img; },
+      clearTint() { img.tint = 0xffffff; img.isTinted = false; img.tintFill = false; img.clearTintCount += 1; return img; },
       setTexture(k: string) { img.texture = { key: k }; return img; },
       destroy() {},
     };
+    images.push(img);
     return img;
   };
 
   const makeGraphics = (): StubGraphics => {
     const g: StubGraphics = {
       clearCount: 0,
+      depth: 0,
       visible: true,
-      clear() { g.clearCount += 1; return g; },
-      setDepth() { return g; },
+      strokeCircles: [],
+      fillCircles: [],
+      fillRectCount: 0,
+      lineBetweenCount: 0,
+      clear() {
+        g.clearCount += 1;
+        g.strokeCircles.length = 0;
+        g.fillCircles.length = 0;
+        g.fillRectCount = 0;
+        g.lineBetweenCount = 0;
+        return g;
+      },
+      setDepth(d?: number) { if (typeof d === 'number') g.depth = d; return g; },
       setScrollFactor() { return g; },
       setVisible(v: boolean) { g.visible = v; return g; },
       fillStyle() { return g; },
-      fillRect() { return g; },
+      fillRect() { g.fillRectCount += 1; return g; },
       fillRoundedRect() { return g; },
-      fillCircle() { return g; },
+      fillCircle(x = 0, y = 0, r = 0) { g.fillCircles.push({ x, y, r }); return g; },
       fillEllipse() { return g; },
       fillTriangle() { return g; },
       lineStyle() { return g; },
       strokeRect() { return g; },
       strokeRoundedRect() { return g; },
-      strokeCircle() { return g; },
-      lineBetween() { return g; },
+      strokeCircle(x = 0, y = 0, r = 0) { g.strokeCircles.push({ x, y, r }); return g; },
+      lineBetween() { g.lineBetweenCount += 1; return g; },
       beginPath() { return g; },
       moveTo() { return g; },
       lineTo() { return g; },
@@ -355,7 +397,7 @@ function createStubPhaserScene(width = 1280, height = 720) {
     },
   };
 
-  return { scene, texts, graphicsList, cameraBoundsCalls, mainCam };
+  return { scene, texts, graphicsList, images, cameraBoundsCalls, mainCam };
 }
 
 // =========================================================================
@@ -3907,10 +3949,10 @@ describe('Audit Regression 13: frost_thunder (霜雷破) per-hop frost splash, a
       );
     });
     const renderSnap = simBigAoe.getSnapshot();
-    // Set timer = duration * 0.5 -> t = 0.5, fade = 0.5^1.35 > 0.01, hopR = 135 * (0.35 + 0.5 * 0.65) = 91.125
+    // Set timer = duration * 0.5 -> t = 0.5, fade = 0.5^1.35 > 0.01; drawFrostWeb receives exact 1:1 fx.radius (135)
     renderSnap.spellEffects[0]!.timer = renderSnap.spellEffects[0]!.duration * 0.5;
     renderer.render(renderSnap, 0.016);
-    const expectedHopR = Math.max(42, 135 * (0.35 + 0.5 * 0.65));
+    const expectedHopR = 135;
     expect(frostWebRadii).toHaveLength(3);
     for (const r of frostWebRadii) {
       expect(r).toBeCloseTo(expectedHopR, 5);
@@ -4645,7 +4687,464 @@ describe('Audit Regression 13: frost_thunder (霜雷破) per-hop frost splash, a
       renderer.render(airSnap, 0.016);
       expect(airRadii).toHaveLength(1);
       expect(Number.isFinite(airRadii[0])).toBe(true);
-      expect(airRadii[0]).toBeCloseTo(Math.max(42, 90 * 1.25 * (0.35 + 0.5 * 0.65)), 5);
+      expect(airRadii[0]).toBeCloseTo(90 * 1.25, 5);
     }
+  });
+});
+
+// =========================================================================
+// 14. Combat Feel & Hit Feedback: frost_thunder/ember_thunder 1:1 VFX radius,
+//     two-tier hitstop priority, tactile enemy/boss hit-flash & squash-stretch,
+//     viewport frustum culling, pooled calligraphic impact sparks, directional
+//     camera kick, spell lifesteal heal popup, and layered impact audio
+// =========================================================================
+
+describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitstop tiers, frustum culling & impact audio', () => {
+  it('draws frost_thunder and ember_thunder per-hop VFX at true single-eased 1:1 radius (no double time shrinkage)', () => {
+    const { scene, graphicsList } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const fxGraphics = graphicsList.find((g) => g.depth === 15);
+    expect(fxGraphics).toBeDefined();
+
+    const sim = new CombatSim({ seed: 'feel14-vfx-scale', startingWeapons: [] });
+    const baseSnap = sim.getSnapshot();
+    const px = baseSnap.player.x;
+    const py = baseSnap.player.y;
+
+    // 1) frost_thunder hop radius = 90 at t = 0.5 -> single easeOut = 1 - 0.5^2 = 0.75
+    // Expected outer frost ring radius = 90 * (0.28 + 0.72 * 0.75) = 73.8px (buggy double-scale was 49.815px)
+    const frostSnap = {
+      ...baseSnap,
+      spellEffects: [
+        {
+          id: 101,
+          element: 'thunder' as const,
+          fusionType: 'frost_thunder' as const,
+          handType: 'pair' as const,
+          finalChips: 80,
+          finalMult: 4,
+          finalScore: 320,
+          x: px + 140,
+          y: py,
+          targetX: px + 140,
+          targetY: py,
+          radius: 90,
+          timer: 0.25,
+          duration: 0.5,
+          chainPoints: [
+            { x: px, y: py },
+            { x: px + 140, y: py },
+          ],
+        },
+      ],
+    };
+    renderer.render(frostSnap, 0.016);
+    const maxFrostCircle = Math.max(
+      0,
+      ...fxGraphics!.strokeCircles.map((c) => c.r),
+    );
+    expect(maxFrostCircle).toBeCloseTo(90 * (0.28 + 0.72 * 0.75), 2);
+
+    // 2) ember_thunder hop radius = 110 at t = 0.5 -> single easeOut outer wash = 110 * 0.82 * 0.94 = 84.788px
+    const emberSnap = {
+      ...baseSnap,
+      spellEffects: [
+        {
+          id: 102,
+          element: 'ember' as const,
+          fusionType: 'ember_thunder' as const,
+          handType: 'pair' as const,
+          finalChips: 80,
+          finalMult: 4,
+          finalScore: 320,
+          x: px + 140,
+          y: py,
+          targetX: px + 140,
+          targetY: py,
+          radius: 110,
+          timer: 0.25,
+          duration: 0.5,
+          chainPoints: [
+            { x: px, y: py },
+            { x: px + 140, y: py },
+          ],
+        },
+      ],
+    };
+    renderer.render(emberSnap, 0.016);
+    const maxEmberCircle = Math.max(
+      0,
+      ...fxGraphics!.fillCircles.map((c) => c.r),
+    );
+    expect(maxEmberCircle).toBeGreaterThanOrEqual(84);
+  });
+
+  it('separates light crit/multi-kill hitstop from heavy fusion/elite hitstop so crits never steal fusion freeze frames', () => {
+    const { scene } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+
+    // 1) A weapon crit triggers light hitstop (<= 0.035s) and MUST NOT lock out a fusion cast 50ms later
+    renderer.onSimEvents([
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 1,
+        x: 620,
+        y: 500,
+        amount: 45,
+        crit: true,
+        isSpell: false,
+      },
+    ]);
+    // Consume the crit's light hitstop (~0.03s) + 0.05s live time (< heavy 0.45s cooldown)
+    const afterCrit = renderer.consumeHitstop(0.08);
+    expect(afterCrit).toBeGreaterThan(0.035);
+    expect(afterCrit).toBeLessThan(0.065);
+
+    // Now cast a frost_thunder fusion spell: heavy 0.055s hitstop MUST trigger cleanly!
+    renderer.onSimEvents([
+      {
+        type: 'spell_cast',
+        tick: 5,
+        breakdown: makeBreakdown({
+          primaryElement: 'thunder',
+          fusionType: 'frost_thunder',
+          finalScore: 320,
+        }),
+      },
+    ]);
+    expect(renderer.consumeHitstop(0.05)).toBe(0);
+    expect(renderer.consumeHitstop(0.01)).toBeCloseTo(0.005, 5);
+
+    // 2) Multi-kill burst (>= 3 non-elite kills in one batch) triggers light hitstop cleanly
+    const { scene: s2 } = createStubPhaserScene();
+    const r2 = new ArenaRenderer(
+      s2 as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    r2.onSimEvents([
+      { type: 'enemy_killed', tick: 10, enemyId: 11, kind: 'ink_spirit', x: 640, y: 500, elite: false },
+      { type: 'enemy_killed', tick: 10, enemyId: 12, kind: 'ink_spirit', x: 660, y: 510, elite: false },
+      { type: 'enemy_killed', tick: 10, enemyId: 13, kind: 'ink_spirit', x: 680, y: 490, elite: false },
+    ]);
+    expect(r2.consumeHitstop(0.02)).toBe(0);
+  });
+
+  it('shows crisp multi-frame white hit-flash & squash-stretch on direct hits (not Burn DoT) and frustum-culls off-screen enemies', () => {
+    const { scene, graphicsList, images } = createStubPhaserScene(1280, 720);
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const hpBarGraphics = graphicsList.find((g) => g.depth === 11);
+    const hazardGraphics = graphicsList.find((g) => g.depth === 5.5);
+    expect(hpBarGraphics).toBeDefined();
+    expect(hazardGraphics).toBeDefined();
+
+    const sim = new CombatSim({ seed: 'feel14-flash-cull', startingWeapons: [] });
+    const p = sim.getSnapshot().player;
+    const directHitEnemy = sim.spawnEnemy('ink_spirit', p.x + 120, p.y, false);
+    const burnDotEnemy = sim.spawnEnemy('ink_spirit', p.x - 120, p.y, false);
+    const idleEnemy = sim.spawnEnemy('ink_spirit', p.x, p.y - 120, false);
+
+    // Direct hit at frame 2-3 (hitFlashTimer = 0.075 < old 0.088 threshold!)
+    directHitEnemy.hitFlashTimer = 0.075;
+    // Burn DoT sets hitFlashTimer = 0.05 -> must NOT white-flash or direct-squash
+    burnDotEnemy.hitFlashTimer = 0.05;
+    burnDotEnemy.burnTimer = 2.0;
+    idleEnemy.hitFlashTimer = 0;
+
+    renderer.render(sim.getSnapshot(), 0.016);
+
+    const enemySprites = (
+      renderer as unknown as {
+        enemySprites: Map<
+          number,
+          { scaleX: number; scaleY: number; tintFill: boolean; tint: number; clearTintCount: number }
+        >;
+      }
+    ).enemySprites;
+
+    const hitSpr = enemySprites.get(directHitEnemy.id)!;
+    const dotSpr = enemySprites.get(burnDotEnemy.id)!;
+    const idleSpr = enemySprites.get(idleEnemy.id)!;
+
+    expect(hitSpr.tintFill).toBe(true);
+    expect(hitSpr.tint).toBe(0xffffff);
+    // Elastic squash-stretch: noticeably wider than tall during direct impact
+    expect(hitSpr.scaleX / hitSpr.scaleY).toBeGreaterThan(1.12);
+
+    // Burn DoT enemy must NOT receive white tintFill
+    expect(dotSpr.tintFill).toBe(false);
+
+    // Untinted idle enemy must NOT call redundant clearTint() on steady frames
+    const clearsBefore = idleSpr.clearTintCount;
+    renderer.render(sim.getSnapshot(), 0.016);
+    expect(idleSpr.clearTintCount).toBe(clearsBefore);
+
+    // Viewport frustum culling: 120 off-screen damaged burning elite enemies at (60, 60)
+    const simCull = new CombatSim({ seed: 'feel14-cull-only', startingWeapons: [] });
+    const { scene: cullScene, graphicsList: cullGraphics, images: cullImages } =
+      createStubPhaserScene(1280, 720);
+    const cullRenderer = new ArenaRenderer(
+      cullScene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const cullHpG = cullGraphics.find((g) => g.depth === 11)!;
+    const cullHazG = cullGraphics.find((g) => g.depth === 5.5)!;
+    for (let i = 0; i < 120; i++) {
+      const e = simCull.spawnEnemy('ink_spirit', 60 + (i % 5) * 4, 60 + Math.floor(i / 5) * 2, true);
+      e.hp = Math.max(1, e.maxHp - 10);
+      e.burnTimer = 3.0;
+    }
+    // Render 2 frames so camera bounds & scroll settle on center (1200, 900)
+    cullRenderer.render(simCull.getSnapshot(), 0.016);
+    cullRenderer.render(simCull.getSnapshot(), 0.016);
+    expect(cullHpG.fillCircles.length).toBe(0);
+    expect(cullHpG.fillRectCount).toBe(0);
+    expect(cullHazG.strokeCircles.length).toBe(0);
+    expect(cullImages.length).toBeGreaterThan(0);
+    expect(images.length).toBeGreaterThan(0);
+
+    // Boss (paper_judge) at hitFlashTimer = 0.075 also flashes white and applies tactile squash-stretch
+    const simBoss = new CombatSim({ seed: 'feel14-boss-flash', night: PAPER_JUDGE_NIGHT, startingWeapons: [] });
+    const bp = simBoss.getSnapshot().player;
+    const boss = simBoss.spawnBoss(PAPER_JUDGE_ID, bp.x + 150, bp.y);
+    boss.hitFlashTimer = 0.075;
+    const { scene: bossScene } = createStubPhaserScene(1280, 720);
+    const bossRenderer = new ArenaRenderer(
+      bossScene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    bossRenderer.render(simBoss.getSnapshot(), 0.016);
+    const bossBody = (
+      bossRenderer as unknown as {
+        bossBodySprite: { tintFill: boolean; tint: number; scaleX: number; scaleY: number };
+      }
+    ).bossBodySprite;
+    expect(bossBody.tintFill).toBe(true);
+    expect(bossBody.tint).toBe(0xffffff);
+    expect(bossBody.scaleX / bossBody.scaleY).toBeGreaterThan(1.04);
+  });
+
+  it('spawns pooled calligraphic impact sparks, respects zero-shake camera kick, and renders jade spell-heal popups', () => {
+    const { scene, graphicsList, texts, mainCam } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const fxGraphics = graphicsList.find((g) => g.depth === 15)!;
+    const sim = new CombatSim({ seed: 'feel14-sparks-heal', startingWeapons: [] });
+    const snap = sim.getSnapshot();
+    const px = snap.player.x;
+    const py = snap.player.y;
+
+    // Render one clean baseline frame
+    renderer.render(snap, 0.016);
+    const baseLines = fxGraphics.lineBetweenCount;
+    const baseCircles = fxGraphics.strokeCircles.length;
+
+    // Emit direct hit, crit, and enemy kill events
+    renderer.onSimEvents([
+      { type: 'damage_dealt', tick: 1, enemyId: 1, x: px + 100, y: py, amount: 24, crit: false, isSpell: false },
+      { type: 'damage_dealt', tick: 1, enemyId: 2, x: px + 130, y: py - 20, amount: 96, crit: true, isSpell: true, element: 'frost' },
+      { type: 'enemy_killed', tick: 1, enemyId: 2, kind: 'ink_spirit', x: px + 130, y: py - 20, elite: false },
+    ]);
+    renderer.render(snap, 0.016);
+
+    // Calligraphic impact sparks must draw visible hit-slashes & rings on fxGraphics
+    expect(fxGraphics.lineBetweenCount).toBeGreaterThan(baseLines + 2);
+    expect(fxGraphics.strokeCircles.length).toBeGreaterThan(baseCircles);
+
+    // resetTransientVfx clears all pooled impact sparks cleanly
+    renderer.resetTransientVfx(px, py);
+    renderer.render(snap, 0.016);
+    expect(fxGraphics.strokeCircles.length).toBe(baseCircles);
+
+    // Accessibility zero-shake: setShakeScale(0) suppresses both trauma AND directional camera kick
+    renderer.setShakeScale(0);
+    renderer.render(snap, 0.016);
+    const scrollXZero = mainCam.scrollX;
+    const scrollYZero = mainCam.scrollY;
+    renderer.onSimEvents([
+      {
+        type: 'spell_cast',
+        tick: 2,
+        breakdown: makeBreakdown({ primaryElement: 'ember', fusionType: 'ember_frost', finalScore: 500 }),
+      },
+      { type: 'player_damaged', tick: 2, amount: 12, dodged: false, hpAfter: 88 },
+    ]);
+    renderer.render(snap, 0.016);
+    expect(mainCam.scrollX).toBeCloseTo(scrollXZero, 5);
+    expect(mainCam.scrollY).toBeCloseTo(scrollYZero, 5);
+
+    // Spell lifesteal jade "+14" floating heal popup
+    const healApi = renderer as unknown as {
+      showPlayerHeal?: (x: number, y: number, amount: number) => void;
+    };
+    expect(typeof healApi.showPlayerHeal).toBe('function');
+    healApi.showPlayerHeal!(px, py, 14);
+    const healPopup = texts.find((t) => t.visible && t.text === '+14');
+    expect(healPopup).toBeDefined();
+    expect(healPopup!.style.color).toBe('#2E8B6E');
+  });
+
+  it('wires ink_seal_pulse shockwave audio, elemental spell-impact audio, multi-kill resonance, and spell heal chime safely', () => {
+    const audio = new SynthAudio();
+    const typedAudio = audio as unknown as {
+      playInkSealPulse?: () => void;
+      playSpellImpact?: (element: ElementType, hitCount: number, crit: boolean) => void;
+      playSpellHeal?: () => void;
+      playEnemyKill: (killCount?: number) => void;
+    };
+
+    expect(typeof typedAudio.playInkSealPulse).toBe('function');
+    expect(typeof typedAudio.playSpellImpact).toBe('function');
+    expect(typeof typedAudio.playSpellHeal).toBe('function');
+
+    const inkPulseSpy = vi.spyOn(typedAudio, 'playInkSealPulse' as never);
+    const spellImpactSpy = vi.spyOn(typedAudio, 'playSpellImpact' as never);
+    const killSpy = vi.spyOn(typedAudio, 'playEnemyKill');
+
+    audio.handleShockwaves([
+      { id: 77, kind: 'ink_seal_pulse', x: 500, y: 500, radius: 180, timer: 0.36, duration: 0.36 },
+    ]);
+    expect(inkPulseSpy).toHaveBeenCalledTimes(1);
+
+    audio.handleEvents([
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 1,
+        x: 520,
+        y: 500,
+        amount: 60,
+        crit: false,
+        isSpell: true,
+        element: 'frost',
+      },
+      { type: 'enemy_killed', tick: 1, enemyId: 1, kind: 'ink_spirit', x: 520, y: 500, elite: false },
+      { type: 'enemy_killed', tick: 1, enemyId: 2, kind: 'ink_spirit', x: 540, y: 500, elite: false },
+      { type: 'enemy_killed', tick: 1, enemyId: 3, kind: 'ink_spirit', x: 560, y: 500, elite: false },
+    ]);
+    expect(spellImpactSpy).toHaveBeenCalledTimes(1);
+    expect(spellImpactSpy).toHaveBeenCalledWith('frost', 1, false);
+    expect(killSpy).toHaveBeenCalledWith(3);
+
+    expect(() => typedAudio.playSpellHeal!()).not.toThrow();
+  });
+
+  it('defers sub-1ms residual cast cooldowns safely and infers spell lifesteal without hpRegen or ink_seal_pulse false positives', () => {
+    // 1) Cooldown dispatch decision: defer (0, 0.001], dispatch <= 0, drop > 0.001 or hidden hand
+    expect(resolveCastDispatchAction(false, 0)).toBe('dispatch');
+    expect(resolveCastDispatchAction(false, 0.0005)).toBe('defer');
+    expect(resolveCastDispatchAction(false, 0.001)).toBe('defer');
+    expect(resolveCastDispatchAction(false, 0.002)).toBe('drop');
+    expect(resolveCastDispatchAction(true, 0)).toBe('drop');
+    expect(resolveCastDispatchAction(true, 0.0005)).toBe('drop');
+
+    // 2) Non-lifesteal ember spell + passive hpRegen (+1) -> MUST return 0 (no false positive!)
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          { type: 'spell_cast', tick: 10, breakdown: makeBreakdown({ primaryElement: 'ember', fusionType: null }) },
+          { type: 'damage_dealt', tick: 10, enemyId: 1, x: 100, y: 100, amount: 120, crit: false, isSpell: true, element: 'ember' },
+        ],
+        80,
+        81,
+        100,
+      ),
+    ).toBe(0);
+
+    // 3) Empty-air shadow cast (0 hits) + passive hpRegen (+1) -> MUST return 0!
+    expect(
+      computeObservedSpellLifestealHeal(
+        [{ type: 'spell_cast', tick: 12, breakdown: makeBreakdown({ primaryElement: 'shadow', fusionType: null }) }],
+        80,
+        81,
+        100,
+      ),
+    ).toBe(0);
+
+    // 4) ink_seal_pulse overflow damage during shadow cast + hpRegen (+1) -> MUST exclude pulse and return 0!
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          { type: 'spell_cast', tick: 15, breakdown: makeBreakdown({ primaryElement: 'shadow', fusionType: null }) },
+          { type: 'card_burned_out', tick: 15, card: makeCard('c-ink', 'ember', 5, 'ink_seal') },
+          { type: 'damage_dealt', tick: 15, enemyId: 1, x: 100, y: 100, amount: 35, crit: false, isSpell: true, element: 'ember' },
+        ],
+        80,
+        81,
+        100,
+      ),
+    ).toBe(0);
+
+    // 5) Real lifesteal (+4) + concurrent passive hpRegen (+1 = observed +5) -> capped at exact +4!
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          {
+            type: 'spell_cast',
+            tick: 20,
+            breakdown: makeBreakdown({
+              primaryElement: 'frost',
+              fusionType: null,
+              spellModifiers: { lifestealBonus: 0.04 },
+            }),
+          },
+          { type: 'damage_dealt', tick: 20, enemyId: 1, x: 100, y: 100, amount: 100, crit: false, isSpell: true, element: 'frost' },
+        ],
+        80,
+        85,
+        100,
+      ),
+    ).toBe(4);
+
+    // 6) Real lifesteal (+8) with simultaneous player_damaged (-5 -> net +3 HP) -> recovers exact +8!
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          { type: 'player_damaged', tick: 25, amount: 5, dodged: false, hpAfter: 75 },
+          { type: 'spell_cast', tick: 25, breakdown: makeBreakdown({ primaryElement: 'shadow', fusionType: null }) },
+          { type: 'damage_dealt', tick: 25, enemyId: 1, x: 100, y: 100, amount: 100, crit: false, isSpell: true, element: 'shadow' },
+        ],
+        80,
+        83,
+        100,
+      ),
+    ).toBe(8);
+
+    // 7) Full HP (100/100) -> observedGain === 0 -> returns 0 (no misleading heal popup at full HP!)
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          { type: 'spell_cast', tick: 30, breakdown: makeBreakdown({ primaryElement: 'shadow', fusionType: null }) },
+          { type: 'damage_dealt', tick: 30, enemyId: 1, x: 100, y: 100, amount: 200, crit: false, isSpell: true, element: 'shadow' },
+        ],
+        100,
+        100,
+        100,
+      ),
+    ).toBe(0);
+
+    // 8) 15% maxHp lifesteal cap respected even with huge damage
+    expect(
+      computeObservedSpellLifestealHeal(
+        [
+          { type: 'spell_cast', tick: 35, breakdown: makeBreakdown({ primaryElement: 'shadow', fusionType: null }) },
+          { type: 'damage_dealt', tick: 35, enemyId: 1, x: 100, y: 100, amount: 5000, crit: false, isSpell: true, element: 'shadow' },
+        ],
+        50,
+        66,
+        100,
+      ),
+    ).toBe(15);
   });
 });

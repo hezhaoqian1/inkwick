@@ -112,6 +112,20 @@ interface FloatingNumber {
   lastStrokeThickness: number;
 }
 
+interface ImpactSpark {
+  active: boolean;
+  kind: 'hit' | 'crit' | 'spell' | 'kill' | 'heal';
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  startRadius: number;
+  endRadius: number;
+  color: number;
+  isHeavy: boolean;
+}
+
 interface HandCardSlot {
   container: Phaser.GameObjects.Container;
   bg: Phaser.GameObjects.Graphics;
@@ -160,6 +174,11 @@ const DANGER_VERMILION = 0xc8412d;
 const EMBER_DAMAGE_NUM_HEX = '#D96B27';
 /** Pure cinnabar red strictly reserved for player damage-taken "-N" floating popups. */
 const PLAYER_HURT_NUM_HEX = '#C8412D';
+/** Calm pine-jade green strictly for player spell-lifesteal "+N" healing feedback. */
+const PLAYER_HEAL_NUM_HEX = '#2E8B6E';
+const PLAYER_HEAL_COLOR = 0x2e8b6e;
+const IMPACT_SPARK_POOL_SIZE = 72;
+const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
 /** Same-target non-crit damage number merge window & DoT noise suppression thresholds. */
 const DAMAGE_MERGE_WINDOW_SEC = 0.35;
@@ -323,6 +342,9 @@ export class ArenaRenderer {
   private activeFloorStainCount = 0;
   private readonly floatingNumbers: FloatingNumber[] = [];
   private activeFloatingCount = 0;
+  private readonly impactSparks: ImpactSpark[] = [];
+  private activeImpactSparkCount = 0;
+  private impactSparkCursor = 0;
   private floorStainCursor = 0;
 
   // Hoisted scratch buffers for calligraphic slash ribbon tessellation (zero per-frame allocs)
@@ -334,12 +356,15 @@ export class ArenaRenderer {
   // Camera, Feel & Accessibility toggles
   private camAnchorX: number;
   private camAnchorY: number;
+  private camKickX = 0;
+  private camKickY = 0;
   private trauma = 0;
   private shakeScale = 1.0;
   private showDamageNumbers = true;
   private renderTime = 0;
   private walkPhase = 0;
   private playerSway = 0;
+  private playerCastPulse = 0;
   private afterimageCooldown = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
@@ -518,6 +543,7 @@ export class ArenaRenderer {
     this.initAfterimagePool(12);
     this.initSplatPool(120);
     this.initFloatingNumberPool(44);
+    this.initImpactSparkPool(IMPACT_SPARK_POOL_SIZE);
 
     // Camera setup with slack for trauma shake near walls + north/south HUD clearance margins
     this.syncCameraBounds();
@@ -763,8 +789,44 @@ export class ArenaRenderer {
     } else {
       if (!force && this.hitstopNormalCooldown > 0) return;
       this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
-      this.hitstopNormalCooldown = 0.45;
+      this.hitstopNormalCooldown = 0.34;
     }
+  }
+
+  /**
+   * Show calm pine-jade "+N" healing feedback & subtle ring pulse above the player
+   * when spell lifesteal restores HP (zero red/danger hues per ART_UI_DIRECTION §7).
+   */
+  showPlayerHeal(x: number, y: number, amount: number): void {
+    const rounded = Math.round(amount);
+    if (!Number.isFinite(rounded) || rounded <= 0) return;
+    this.spawnImpactSpark('heal', x, y, 0, PLAYER_HEAL_COLOR, false);
+    if (this.showDamageNumbers) {
+      this.spawnFloatingText(
+        x,
+        y - 30,
+        `+${rounded}`,
+        PLAYER_HEAL_NUM_HEX,
+        false,
+        1.04,
+        true,
+        { enemyId: -1, amount: rounded, isMajor: true, baseAlpha: 1.0 },
+      );
+    }
+  }
+
+  private addCameraKick(dx: number, dy: number, magnitude: number): void {
+    if (magnitude <= 0 || this.shakeScale <= 0) return;
+    const lenSq = dx * dx + dy * dy;
+    let nx = 0;
+    let ny = -1;
+    if (lenSq > 0.0001) {
+      const inv = 1 / Math.sqrt(lenSq);
+      nx = dx * inv;
+      ny = dy * inv;
+    }
+    this.camKickX = clamp(this.camKickX + nx * magnitude, -8, 8);
+    this.camKickY = clamp(this.camKickY + ny * magnitude, -8, 8);
   }
 
   /**
@@ -1049,13 +1111,23 @@ export class ArenaRenderer {
       this.projectilePool.pop()?.destroy();
     }
 
+    for (let i = 0; i < this.impactSparks.length; i++) {
+      this.impactSparks[i].active = false;
+      this.impactSparks[i].life = 0;
+    }
+    this.activeImpactSparkCount = 0;
+    this.impactSparkCursor = 0;
+
     this.trauma = 0;
+    this.camKickX = 0;
+    this.camKickY = 0;
     this.hitstopTimer = 0;
     this.hitstopNormalCooldown = 0;
     this.hitstopHeavyCooldown = 0;
     this.afterimageCooldown = 0;
     this.walkPhase = 0;
     this.playerSway = 0;
+    this.playerCastPulse = 0;
     this.hazardGraphics.clear();
     this.fxGraphics.clear();
     this.hpBarGraphics.clear();
@@ -1076,6 +1148,10 @@ export class ArenaRenderer {
 
     let batchHasBossClimax = false;
     let batchTrauma = 0;
+    let batchNonCritSparks = 0;
+    let batchNonEliteKills = 0;
+    let lastKillX = this.playerSprite.x;
+    let lastKillY = this.playerSprite.y;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -1088,11 +1164,14 @@ export class ArenaRenderer {
         case 'weapon_fired':
           if (ev.weaponId === 'brush_edge') {
             this.spawnSwingArcDroplets(ev.x, ev.y, ev.targetX, ev.targetY);
+            this.playerCastPulse = Math.max(this.playerCastPulse, 0.35);
+            this.addCameraKick(ev.targetX - ev.x, ev.targetY - ev.y, 1.8);
           } else if (ev.weaponId === 'paper_umbrella') {
             this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.lanternWarm, 170, 0.55);
             batchTrauma += 0.1;
           } else if (ev.weaponId === 'bronze_bell') {
             batchTrauma += 0.14;
+            this.addCameraKick(0, -1, 2.2);
           }
           break;
 
@@ -1139,11 +1218,17 @@ export class ArenaRenderer {
 
           // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
           // (dedicated uiCamera zoom push deferred cleanly to M2).
+          this.playerCastPulse = 1.0;
           if (b.fusionType !== null) {
             batchTrauma += 0.35;
             this.triggerHitstop(0.055, true);
+            this.addCameraKick(0, -1, 5.2);
           } else {
             batchTrauma += 0.24;
+            if (b.finalScore >= 60) {
+              this.triggerHitstop(0.024, false);
+            }
+            this.addCameraKick(0, -1, 3.2);
           }
 
           const elemColor = ELEMENT_COLORS[b.primaryElement];
@@ -1173,19 +1258,50 @@ export class ArenaRenderer {
               : ev.crit
                 ? PALETTE.lanternWarm
                 : PALETTE.inkBlack;
-            this.spawnInkBurst(
+            const hitAngle = Math.atan2(
+              ev.y - this.playerSprite.y,
+              ev.x - this.playerSprite.x,
+            );
+            this.spawnDirectionalInkBurst(
               ev.x,
               ev.y,
+              hitAngle,
               ev.crit ? 8 : ev.isSpell ? 6 : 5,
               ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
-              ev.crit ? 195 : 130,
-              ev.crit ? 0.92 : 0.65,
+              ev.crit ? 215 : 150,
+              ev.crit ? 0.94 : 0.68,
             );
             if (ev.crit) {
-              this.spawnInkBurst(ev.x, ev.y, 4, elemColor, 155, 0.68);
+              this.spawnDirectionalInkBurst(
+                ev.x,
+                ev.y,
+                hitAngle,
+                4,
+                elemColor,
+                185,
+                0.72,
+              );
+              this.spawnImpactSpark('crit', ev.x, ev.y, hitAngle, elemColor, true);
               batchTrauma += 0.22;
-              this.triggerHitstop(0.04, true);
+              this.addCameraKick(
+                ev.x - this.playerSprite.x,
+                ev.y - this.playerSprite.y,
+                2.2,
+              );
+              // Light-tier hitstop (never steals heavy cooldown from fusion casts / elite kills!)
+              this.triggerHitstop(0.03, false);
             } else {
+              if (batchNonCritSparks < MAX_NON_CRIT_SPARKS_PER_BATCH) {
+                batchNonCritSparks += 1;
+                this.spawnImpactSpark(
+                  ev.isSpell ? 'spell' : 'hit',
+                  ev.x,
+                  ev.y,
+                  hitAngle,
+                  ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
+                  false,
+                );
+              }
               batchTrauma += ev.isSpell ? 0.06 : 0.08;
             }
           }
@@ -1209,6 +1325,10 @@ export class ArenaRenderer {
         case 'enemy_killed': {
           this.suppressedDotTotals.delete(ev.enemyId);
           const isBossKill = isBossKind(ev.kind);
+          const killAngle = Math.atan2(
+            ev.y - this.playerSprite.y,
+            ev.x - this.playerSprite.x,
+          );
           if (isBossKill) {
             batchHasBossClimax = true;
             this.enemyRadii.delete(ev.enemyId);
@@ -1223,13 +1343,24 @@ export class ArenaRenderer {
           );
           if (isBossKill) {
             this.spawnInkBurst(ev.x, ev.y, 14, PALETTE.lanternWarm, 240, 1.05, 18);
+            this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
+          } else if (ev.elite) {
+            this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
+          } else if (batchNonEliteKills < 8) {
+            this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.inkBlack, false);
           }
           this.spawnFloorStain(ev.x, ev.y, isBossKill ? 2.1 : ev.elite ? 1.45 : 1.0);
           batchTrauma += isBossKill ? 0.58 : ev.elite ? 0.35 : 0.22;
           if (isBossKill) {
             this.triggerHitstop(0.085, true, true);
+            this.addCameraKick(ev.x - this.playerSprite.x, ev.y - this.playerSprite.y, 7.5);
           } else if (ev.elite) {
             this.triggerHitstop(0.055, true);
+            this.addCameraKick(ev.x - this.playerSprite.x, ev.y - this.playerSprite.y, 4.5);
+          } else {
+            batchNonEliteKills += 1;
+            lastKillX = ev.x;
+            lastKillY = ev.y;
           }
           break;
         }
@@ -1246,6 +1377,7 @@ export class ArenaRenderer {
             : this.playerSprite.y;
           this.spawnInkBurst(bx, by, 20, PALETTE.inkBlack, 260, 1.15, 22);
           this.spawnInkBurst(bx, by, 10, PALETTE.lanternWarm, 220, 0.9, 26);
+          this.addCameraKick(bx - this.playerSprite.x, by - this.playerSprite.y, 6.5);
           break;
         }
 
@@ -1263,6 +1395,7 @@ export class ArenaRenderer {
           } else {
             this.hurtRingTimer = this.hurtRingDuration;
             batchTrauma += 0.35;
+            this.addCameraKick(0, 1, 6.0);
             this.spawnInkBurst(
               this.playerSprite.x,
               this.playerSprite.y,
@@ -1313,6 +1446,25 @@ export class ArenaRenderer {
         default:
           break;
       }
+    }
+
+    // Multi-kill burst (>= 3 non-elite kills in one tick, e.g. frost_thunder shatter / AoE cleave):
+    // reward with crisp light-tier hitstop & golden flourish without touching heavy cooldown!
+    if (batchNonEliteKills >= 3) {
+      this.triggerHitstop(0.034, false);
+      this.spawnImpactSpark(
+        'kill',
+        lastKillX,
+        lastKillY,
+        Math.atan2(lastKillY - this.playerSprite.y, lastKillX - this.playerSprite.x),
+        PALETTE.lanternWarm,
+        true,
+      );
+      this.addCameraKick(
+        lastKillX - this.playerSprite.x,
+        lastKillY - this.playerSprite.y,
+        3.2,
+      );
     }
 
     if (batchTrauma > 0) {
@@ -1661,6 +1813,90 @@ export class ArenaRenderer {
     }
   }
 
+  private initImpactSparkPool(count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.impactSparks.push({
+        active: false,
+        kind: 'hit',
+        x: 0,
+        y: 0,
+        angle: 0,
+        life: 0,
+        maxLife: 0.14,
+        startRadius: 8,
+        endRadius: 24,
+        color: PALETTE.inkBlack,
+        isHeavy: false,
+      });
+    }
+  }
+
+  private spawnImpactSpark(
+    kind: ImpactSpark['kind'],
+    x: number,
+    y: number,
+    angle: number,
+    color: number,
+    isHeavy: boolean,
+  ): void {
+    if (this.impactSparks.length === 0) return;
+    let slot: ImpactSpark | null = null;
+    for (let i = 0; i < this.impactSparks.length; i++) {
+      const idx = (this.impactSparkCursor + i) % this.impactSparks.length;
+      const candidate = this.impactSparks[idx];
+      if (!candidate.active) {
+        slot = candidate;
+        this.impactSparkCursor = (idx + 1) % this.impactSparks.length;
+        break;
+      }
+    }
+    if (!slot) {
+      if (!isHeavy && kind !== 'crit' && kind !== 'heal') return;
+      slot = this.impactSparks[this.impactSparkCursor];
+      this.impactSparkCursor = (this.impactSparkCursor + 1) % this.impactSparks.length;
+    }
+
+    if (!slot.active) {
+      slot.active = true;
+      this.activeImpactSparkCount += 1;
+    }
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y;
+    slot.angle = angle;
+    slot.color = color;
+    slot.isHeavy = isHeavy;
+
+    switch (kind) {
+      case 'crit':
+        slot.maxLife = 0.22;
+        slot.startRadius = 11;
+        slot.endRadius = 46;
+        break;
+      case 'spell':
+        slot.maxLife = 0.16;
+        slot.startRadius = 10;
+        slot.endRadius = 34;
+        break;
+      case 'kill':
+        slot.maxLife = isHeavy ? 0.28 : 0.22;
+        slot.startRadius = isHeavy ? 14 : 10;
+        slot.endRadius = isHeavy ? 72 : 44;
+        break;
+      case 'heal':
+        slot.maxLife = 0.32;
+        slot.startRadius = 16;
+        slot.endRadius = 42;
+        break;
+      default:
+        slot.maxLife = 0.13;
+        slot.startRadius = 7;
+        slot.endRadius = 25;
+        break;
+    }
+    slot.life = slot.maxLife;
+  }
+
   private spawnFloorStain(x: number, y: number, scaleMult: number): void {
     const slot = this.floorStains[this.floorStainCursor];
     this.floorStainCursor = (this.floorStainCursor + 1) % this.floorStains.length;
@@ -1743,6 +1979,59 @@ export class ArenaRenderer {
           .setVisible(true);
         return;
       }
+    }
+  }
+
+  /**
+   * Directional sumi-e ink splatter flung predominantly along the hit vector (70% forward cone,
+   * 30% tight splash) so weapon & spell impacts carry crisp physical weight.
+   */
+  private spawnDirectionalInkBurst(
+    x: number,
+    y: number,
+    impactAngle: number,
+    count: number,
+    tint: number,
+    maxSpeed: number,
+    scaleMult: number,
+  ): void {
+    let spawned = 0;
+    for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
+      const p = this.splatPool[i];
+      if (p.active) continue;
+
+      const directional = spawned * 10 < count * 7;
+      const angle = directional
+        ? impactAngle + this.vfxRng.nextFloat(-0.68, 0.68)
+        : this.vfxRng.nextFloat(0, Math.PI * 2);
+      const speed = directional
+        ? this.vfxRng.nextFloat(maxSpeed * 0.52, maxSpeed * 1.12)
+        : this.vfxRng.nextFloat(maxSpeed * 0.24, maxSpeed * 0.72);
+      const spawnDist = this.vfxRng.nextFloat(1, 7);
+
+      p.active = true;
+      this.activeSplatCount += 1;
+      p.x = x + Math.cos(angle) * spawnDist;
+      p.y = y + Math.sin(angle) * spawnDist;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.drag = directional
+        ? this.vfxRng.nextFloat(5.2, 8.0)
+        : this.vfxRng.nextFloat(4.5, 7.2);
+      p.maxLife = this.vfxRng.nextFloat(0.22, 0.42);
+      p.life = p.maxLife;
+      p.startScale = this.vfxRng.nextFloat(0.3, 0.64) * scaleMult;
+      p.endScale = p.startScale * 0.18;
+      p.startAlpha = 0.94;
+
+      p.sprite
+        .setPosition(p.x, p.y)
+        .setRotation(angle)
+        .setTint(tint)
+        .setScale(p.startScale)
+        .setAlpha(p.startAlpha)
+        .setVisible(true);
+      spawned += 1;
     }
   }
 
@@ -2084,10 +2373,18 @@ export class ArenaRenderer {
   // --- Frame Sync & Rendering ---
 
   private syncPlayer(player: Readonly<PlayerState>, dt: number): void {
+    if (this.playerCastPulse > 0) {
+      this.playerCastPulse = Math.max(0, this.playerCastPulse - dt * 6.5);
+    }
+    const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
+
     let targetSway = 0;
+    let pScaleX = 1;
+    let pScaleY = 1;
     if (player.dashActiveTimer > 0) {
       targetSway = clamp(player.dashDirX * 0.2, -0.22, 0.22);
-      this.playerSprite.setScale(1.12, 0.9);
+      pScaleX = 1.12;
+      pScaleY = 0.9;
       this.afterimageCooldown -= dt;
       if (this.afterimageCooldown <= 0) {
         this.afterimageCooldown = 0.026;
@@ -2100,12 +2397,15 @@ export class ArenaRenderer {
         const walkSin = Math.sin(this.walkPhase);
         targetSway = walkSin * 0.14;
         const bob = Math.abs(walkSin) * 0.04;
-        this.playerSprite.setScale(1 - bob * 0.5, 1 + bob);
+        pScaleX = 1 - bob * 0.5;
+        pScaleY = 1 + bob;
       } else {
         const breathe = Math.sin(this.renderTime * 3.0) * 0.02;
-        this.playerSprite.setScale(1 + breathe, 1 - breathe);
+        pScaleX = 1 + breathe;
+        pScaleY = 1 - breathe;
       }
     }
+    this.playerSprite.setScale(pScaleX * (1 + pulseBoost), pScaleY * (1 + pulseBoost));
 
     const swayBlend = 1 - Math.exp(-14 * dt);
     this.playerSway += (targetSway - this.playerSway) * swayBlend;
@@ -2119,22 +2419,32 @@ export class ArenaRenderer {
       this.playerSprite.setAlpha(blinkOn ? 0.5 : 1);
       if (blinkOn) {
         this.playerSprite.setTint(ELEMENT_COLORS.ember);
-      } else {
+      } else if (this.playerSprite.isTinted) {
         this.playerSprite.clearTint();
       }
     } else {
-      this.playerSprite.clearTint();
+      if (this.playerSprite.isTinted) {
+        this.playerSprite.clearTint();
+      }
       this.playerSprite.setAlpha(player.invulnTimer > 0 ? 0.8 : 1);
     }
 
     const flicker =
       1 +
       Math.sin(this.renderTime * 6.8) * 0.055 +
-      Math.sin(this.renderTime * 13.1) * 0.025;
+      Math.sin(this.renderTime * 13.1) * 0.025 +
+      this.playerCastPulse * 0.24;
     this.playerLanternGlow
       .setPosition(player.x, player.y)
       .setScale(1.06 * flicker)
-      .setAlpha(0.42 + Math.sin(this.renderTime * 8.4) * 0.045);
+      .setAlpha(
+        Math.min(
+          0.72,
+          0.42 +
+            Math.sin(this.renderTime * 8.4) * 0.045 +
+            this.playerCastPulse * 0.18,
+        ),
+      );
   }
 
   /**
@@ -2183,6 +2493,15 @@ export class ArenaRenderer {
     }
 
     // 2. Grounded enemy telegraphs, shadow_umbrella 130° shield arc, haste winds & elite crowns
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
+    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
+    const viewMinX = hasCamCull ? cam.scrollX - 64 : -Infinity;
+    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 64 : Infinity;
+    const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
+    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
+
     let bossEntity: EnemyEntity | null = null;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -2208,6 +2527,23 @@ export class ArenaRenderer {
           g.strokeCircle(e.x, e.y, e.radius + 12);
         }
         continue;
+      }
+
+      if (hasCamCull) {
+        const reach =
+          e.telegraphRadius > e.radius
+            ? e.telegraphRadius
+            : e.kind === 'crow_flock' && e.aiState === 'telegraph'
+              ? 180
+              : e.radius + 16;
+        if (
+          e.x + reach < viewMinX ||
+          e.x - reach > viewMaxX ||
+          e.y + reach < viewMinY ||
+          e.y - reach > viewMaxY
+        ) {
+          continue;
+        }
       }
 
       // Elite double ink-gold crown ring around base
@@ -2410,17 +2746,31 @@ export class ArenaRenderer {
     const hpG = this.hpBarGraphics;
     hpG.clear();
     const fuseFlashOn = Math.floor(this.renderTime * 22) % 2 === 0;
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
+    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
+    const viewMinX = hasCamCull ? cam.scrollX - 48 : -Infinity;
+    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 48 : Infinity;
+    const viewMinY = hasCamCull ? cam.scrollY - 48 : -Infinity;
+    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 48 : Infinity;
+    let visibleBurningCount = 0;
     let bossEntity: EnemyEntity | null = null;
 
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.isBoss) {
         bossEntity = e;
-        this.enemyRadii.set(e.id, e.radius + 18);
+        const bossR = e.radius + 18;
+        if (this.enemyRadii.get(e.id) !== bossR) {
+          this.enemyRadii.set(e.id, bossR);
+        }
         continue;
       }
       this.seenEnemyIds.add(e.id);
-      this.enemyRadii.set(e.id, e.radius);
+      if (this.enemyRadii.get(e.id) !== e.radius) {
+        this.enemyRadii.set(e.id, e.radius);
+      }
 
       const spec =
         ENEMY_VISUAL_SPECS[e.kind as EnemyId] ?? ENEMY_VISUAL_SPECS.ink_spirit;
@@ -2444,6 +2794,23 @@ export class ArenaRenderer {
         this.enemySprites.set(e.id, sprite);
       } else if (sprite.texture.key !== spec.key) {
         sprite.setTexture(spec.key).setOrigin(spec.originX, spec.originY);
+      }
+
+      const isVisibleOnScreen =
+        !hasCamCull ||
+        (e.x + e.radius >= viewMinX &&
+          e.x - e.radius <= viewMaxX &&
+          e.y + e.radius >= viewMinY &&
+          e.y - e.radius <= viewMaxY);
+
+      if (!isVisibleOnScreen) {
+        if (sprite.visible) {
+          sprite.setVisible(false);
+        }
+        continue;
+      }
+      if (!sprite.visible) {
+        sprite.setVisible(true);
       }
 
       const isFrozen = e.frozenTimer > 0;
@@ -2492,18 +2859,32 @@ export class ArenaRenderer {
         }
       }
 
-      sprite.setPosition(e.x, e.y);
+      // Direct-hit tactile elastic squash-stretch & micro-recoil shudder (excludes 0.05s Burn DoT!)
+      let drawX = e.x;
+      let drawY = e.y;
+      if (e.hitFlashTimer > 0.055) {
+        const hitPunch = clamp((e.hitFlashTimer - 0.055) / 0.055, 0, 1);
+        scaleX *= 1 + 0.24 * hitPunch;
+        scaleY *= 1 - 0.19 * hitPunch;
+        const shudder =
+          Math.sin(this.renderTime * 95 + e.id * 2.1) * 2.4 * hitPunch;
+        drawX += shudder;
+        drawY -= 1.2 * hitPunch;
+      }
+
+      sprite.setPosition(drawX, drawY);
       sprite.setScale(scaleX, scaleY);
       sprite.setRotation(rotation);
 
-      // Crisp 1-frame white hit flash; lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
-      if (e.hitFlashTimer > 0.088) {
+      // Crisp ~3-frame (50ms) white hit flash on direct hits (Burn DoT = 0.05 stays strictly below);
+      // lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
+      if (e.hitFlashTimer > 0.06) {
         sprite.setTintFill(0xffffff);
       } else if (isFusingGhost && fuseFlashOn) {
         sprite.setTint(PALETTE.lanternWarm);
       } else if (isFrozen) {
         sprite.setTint(ELEMENT_COLORS.frost);
-      } else {
+      } else if (sprite.isTinted) {
         sprite.clearTint();
       }
 
@@ -2519,8 +2900,10 @@ export class ArenaRenderer {
         hpG.closePath();
         hpG.strokePath();
       } else if (e.burnTimer > 0) {
+        visibleBurningCount += 1;
+        const sparkCount = visibleBurningCount > 60 ? 1 : 3;
         const sparkR = e.radius + 3;
-        for (let b = 0; b < 3; b++) {
+        for (let b = 0; b < sparkCount; b++) {
           const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
           const bx = e.x + Math.cos(ba) * sparkR;
           const by = e.y + Math.sin(ba) * sparkR - 3;
@@ -2659,10 +3042,19 @@ export class ArenaRenderer {
       bodyScale = 1.0 + p * 0.08;
     }
 
+    let bodyScaleX = bodyScale;
+    let bodyScaleY = bodyScale;
+    if (bossEntity.hitFlashTimer > 0.055) {
+      const bossPunch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
+      bodyScaleX *= 1 + 0.1 * bossPunch;
+      bodyScaleY *= 1 - 0.08 * bossPunch;
+      bodyX += Math.sin(this.renderTime * 90) * 2.2 * bossPunch;
+    }
+
     this.bossBodySprite
       .setVisible(true)
       .setPosition(bodyX, bodyY)
-      .setScale(bodyScale)
+      .setScale(bodyScaleX, bodyScaleY)
       .setRotation(bodyRot);
 
     // 2. Right-side Giant Cinnabar Brush kinematics
@@ -2729,13 +3121,13 @@ export class ArenaRenderer {
       .setScale(tabScale)
       .setRotation(tabRot);
 
-    // 4. Shared hit flash / status tint across all 3 parts
-    if (bossEntity.hitFlashTimer > 0.088) {
+    // 4. Shared hit flash / status tint across all 3 parts (~3-frame 50ms direct hit flash)
+    if (bossEntity.hitFlashTimer > 0.06) {
       this.bossBodySprite.setTintFill(0xffffff);
       this.bossBrushSprite.setTintFill(0xffffff);
       this.bossTabletSprite.setTintFill(0xffffff);
     } else if (inTransition) {
-      this.bossBodySprite.clearTint();
+      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
       this.bossBrushSprite.setTint(PALETTE.lanternWarm);
       this.bossTabletSprite.setTint(PALETTE.lanternWarm);
     } else if (bossEntity.frozenTimer > 0) {
@@ -2743,11 +3135,11 @@ export class ArenaRenderer {
       this.bossBrushSprite.setTint(ELEMENT_COLORS.frost);
       this.bossTabletSprite.setTint(ELEMENT_COLORS.frost);
     } else {
-      this.bossBodySprite.clearTint();
-      this.bossBrushSprite.clearTint();
+      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
+      if (this.bossBrushSprite.isTinted) this.bossBrushSprite.clearTint();
       if (boss.attackKind === 'summon_minions') {
         this.bossTabletSprite.setTint(PALETTE.lanternWarm);
-      } else {
+      } else if (this.bossTabletSprite.isTinted) {
         this.bossTabletSprite.clearTint();
       }
     }
@@ -3022,6 +3414,10 @@ export class ArenaRenderer {
       this.drawCalligraphicSlash(g, slashes[i], player);
     }
 
+    if (this.activeImpactSparkCount > 0) {
+      this.drawImpactSparks(g);
+    }
+
     // Crisp vermilion (#C8412D) contact-damage pulse ring around the white lantern player
     if (this.hurtRingTimer > 0) {
       const t = clamp(1 - this.hurtRingTimer / this.hurtRingDuration, 0, 1);
@@ -3060,6 +3456,138 @@ export class ArenaRenderer {
       } else {
         g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
         g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+      }
+    }
+  }
+
+  /**
+   * Pooled calligraphic hit-slashes, crit gold star-bursts, kill dispersion rings,
+   * and jade heal rings on fxGraphics (depth 15, §7 compliant: zero red danger strokes).
+   */
+  private drawImpactSparks(g: Phaser.GameObjects.Graphics): void {
+    for (let i = 0; i < this.impactSparks.length; i++) {
+      const sp = this.impactSparks[i];
+      if (!sp.active) continue;
+      const t = clamp(1 - sp.life / sp.maxLife, 0, 1);
+      const ease = 1 - (1 - t) * (1 - t);
+      const fade = Math.pow(1 - t, 1.3);
+      if (fade <= 0.02) continue;
+
+      const r = sp.startRadius + (sp.endRadius - sp.startRadius) * ease;
+      const cos = Math.cos(sp.angle);
+      const sin = Math.sin(sp.angle);
+      const perpX = -sin;
+      const perpY = cos;
+
+      switch (sp.kind) {
+        case 'hit': {
+          // Crisp ink-brush impact slash cross + subtle dry-brush hit ring
+          const slashLen = r * 0.95;
+          const crossLen = r * 0.48;
+          g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.88);
+          g.lineBetween(
+            sp.x - cos * slashLen * 0.45,
+            sp.y - sin * slashLen * 0.45,
+            sp.x + cos * slashLen,
+            sp.y + sin * slashLen,
+          );
+          g.lineStyle(1.6 * fade + 0.5, PALETTE.ricePaper, fade * 0.82);
+          g.lineBetween(
+            sp.x - perpX * crossLen,
+            sp.y - perpY * crossLen,
+            sp.x + perpX * crossLen,
+            sp.y + perpY * crossLen,
+          );
+          g.lineStyle(1.4 * fade + 0.4, PALETTE.inkBlack, fade * 0.42);
+          g.strokeCircle(sp.x, sp.y, r * 0.72);
+          break;
+        }
+
+        case 'spell': {
+          const isEmber = sp.color === ELEMENT_COLORS.ember;
+          const ringColor = isEmber ? PALETTE.lanternWarm : sp.color;
+          const slashLen = r * 0.92;
+          g.fillStyle(sp.color, fade * 0.28);
+          g.fillCircle(sp.x, sp.y, r * 0.45);
+          g.lineStyle(2.8 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
+          g.lineBetween(
+            sp.x - cos * slashLen * 0.4,
+            sp.y - sin * slashLen * 0.4,
+            sp.x + cos * slashLen,
+            sp.y + sin * slashLen,
+          );
+          g.lineStyle(2.0 * fade + 0.6, ringColor, fade * 0.88);
+          g.strokeCircle(sp.x, sp.y, r * 0.82);
+          break;
+        }
+
+        case 'crit': {
+          // Incandescent rice-paper & lantern-gold 4-point calligraphic crit star + bold ink outer ring
+          const starLen = r * 1.08;
+          const sideLen = r * 0.64;
+          g.fillStyle(0xfff3d6, fade * 0.78);
+          g.fillCircle(sp.x, sp.y, Math.max(4, r * 0.26 * (1 - t * 0.4)));
+          g.lineStyle(3.8 * fade + 1.0, PALETTE.lanternWarm, fade * 0.96);
+          g.lineBetween(
+            sp.x - cos * starLen,
+            sp.y - sin * starLen,
+            sp.x + cos * starLen,
+            sp.y + sin * starLen,
+          );
+          g.lineBetween(
+            sp.x - perpX * sideLen,
+            sp.y - perpY * sideLen,
+            sp.x + perpX * sideLen,
+            sp.y + perpY * sideLen,
+          );
+          g.lineStyle(1.6 * fade + 0.5, 0xfff8e6, fade * 0.92);
+          g.lineBetween(
+            sp.x - cos * starLen * 0.75,
+            sp.y - sin * starLen * 0.75,
+            sp.x + cos * starLen * 0.75,
+            sp.y + sin * starLen * 0.75,
+          );
+          g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+          g.strokeCircle(sp.x, sp.y, r * 0.92);
+          break;
+        }
+
+        case 'kill': {
+          // Punchy ink-dispersion ring + 4 radial brush-whip streaks
+          const ringColor = sp.isHeavy ? PALETTE.lanternWarm : PALETTE.inkBlack;
+          g.lineStyle(
+            (sp.isHeavy ? 4.0 : 2.6) * fade + 0.8,
+            PALETTE.inkBlack,
+            fade * 0.86,
+          );
+          g.strokeCircle(sp.x, sp.y, r);
+          if (sp.isHeavy) {
+            g.lineStyle(2.4 * fade + 0.6, ringColor, fade * 0.92);
+            g.strokeCircle(sp.x, sp.y, r * 0.76);
+          }
+          g.lineStyle(2.0 * fade + 0.5, ringColor, fade * 0.78);
+          for (let k = 0; k < 4; k++) {
+            const a = sp.angle + (k / 4) * Math.PI * 2 + 0.35;
+            const ca = Math.cos(a);
+            const sa = Math.sin(a);
+            g.lineBetween(
+              sp.x + ca * (r * 0.52),
+              sp.y + sa * (r * 0.52),
+              sp.x + ca * (r * 1.18),
+              sp.y + sa * (r * 1.18),
+            );
+          }
+          break;
+        }
+
+        case 'heal': {
+          // Calm pine-jade expanding vitality ring around the player
+          g.lineStyle(2.8 * fade + 0.8, PLAYER_HEAL_COLOR, fade * 0.9);
+          g.strokeCircle(sp.x, sp.y, r);
+          g.lineStyle(1.4 * fade + 0.4, 0xd9f3e8, fade * 0.72);
+          g.strokeCircle(sp.x, sp.y, r * 0.78);
+          break;
+        }
       }
     }
   }
@@ -3210,10 +3738,12 @@ export class ArenaRenderer {
       const boltColor = hasShadow ? ELEMENT_COLORS.shadow : ELEMENT_COLORS.thunder;
       this.drawCalligraphicLightning(g, fx.chainPoints, fx.id, boltColor, fade);
 
-      // Per-hop fusion bursts (ember_thunder fire rings / frost_thunder ice bursts)
+      // Per-hop fusion bursts (ember_thunder fire rings / frost_thunder ice bursts).
+      // Pass fx.radius directly because drawEmberFlameBurst / drawFrostWeb already perform
+      // the single easeOut time expansion (0.28 + 0.72 * easeOut) -> 1:1 visual/hitbox alignment!
+      const hopR = fx.radius;
       for (let i = 1; i < fx.chainPoints.length; i++) {
         const pt = fx.chainPoints[i];
-        const hopR = Math.max(42, fx.radius * (0.35 + t * 0.65));
         if (hasEmber) {
           this.drawEmberFlameBurst(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
         }
@@ -3901,6 +4431,20 @@ export class ArenaRenderer {
       }
     }
 
+    // Pooled calligraphic impact sparks (fast-skip when 0 active)
+    if (this.activeImpactSparkCount > 0) {
+      for (let i = 0; i < this.impactSparks.length; i++) {
+        const sp = this.impactSparks[i];
+        if (!sp.active) continue;
+        sp.life -= dt;
+        if (sp.life <= 0) {
+          sp.active = false;
+          sp.life = 0;
+          this.activeImpactSparkCount = Math.max(0, this.activeImpactSparkCount - 1);
+        }
+      }
+    }
+
     // Vermilion contact-damage pulse ring around player
     if (this.hurtRingTimer > 0) {
       this.hurtRingTimer = Math.max(0, this.hurtRingTimer - dt);
@@ -3933,6 +4477,14 @@ export class ArenaRenderer {
 
     if (this.trauma > 0) {
       this.trauma = Math.max(0, this.trauma - dt * 1.9);
+    }
+
+    if (this.camKickX !== 0 || this.camKickY !== 0) {
+      const kickDecay = Math.exp(-18 * dt);
+      this.camKickX *= kickDecay;
+      this.camKickY *= kickDecay;
+      if (Math.abs(this.camKickX) < 0.05) this.camKickX = 0;
+      if (Math.abs(this.camKickY) < 0.05) this.camKickY = 0;
     }
 
     this.applyCameraPosition(this.trauma * this.trauma * this.shakeScale);
@@ -3995,8 +4547,11 @@ export class ArenaRenderer {
       shakeY = Math.cos(this.renderTime * 68.9) * amp;
     }
 
-    cam.scrollX = cx - halfW + shakeX;
-    cam.scrollY = cy - halfH + shakeY;
+    const kickX = this.camKickX * this.shakeScale;
+    const kickY = this.camKickY * this.shakeScale;
+
+    cam.scrollX = cx - halfW + shakeX + kickX;
+    cam.scrollY = cy - halfH + shakeY + kickY;
   }
 
   // --- Corner HUD ---
