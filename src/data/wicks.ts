@@ -44,8 +44,9 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'mul_mult',
     price: 28,
     inM1: true,
-    shortEffect: '成牌≥2且清空手牌 ×2.5',
-    description: '本次打出至少 2 张成牌且施放后手牌完全清空时，总倍率 ×2.5。破釜沉舟的清手终结技。',
+    shortEffect: '清手成牌≥2：+25筹×3.0',
+    description:
+      '本次打出至少 2 张成牌且施放后手牌完全清空时，+25 筹码、总倍率 ×3.0 且法术范围 ×1.25。破釜沉舟的清手终结技。',
     flavor: '“弦断刹那声最裂，牌尽之时火最凶。”',
     scoringRules: [
       {
@@ -54,7 +55,9 @@ export const WICKS: readonly WickDefinition[] = [
           minScoringCards: 2,
           maxHandSizeAfterCast: 0,
         },
-        mulMult: 2.5,
+        addChips: 25,
+        mulMult: 3,
+        spellModifier: { aoeRadiusMult: 1.25 },
       },
     ],
   },
@@ -288,13 +291,16 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'economy',
     price: 24,
-    shortEffect: '琉璃牌×1.15，碎裂+25墨',
-    description: '带「琉璃」蜡封的成牌计分时额外 ×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
+    shortEffect: '琉璃+25筹+4倍×1.15',
+    description:
+      '带「琉璃」蜡封的成牌计分时额外 +25 筹码、+4 倍率、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
     flavor: '“碎玉之声既清脆，碎瓷之时更值千金。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
         condition: { cardSeals: ['glaze'] },
+        addChips: 25,
+        addMult: 4,
         mulMult: 1.15,
       },
     ],
@@ -503,13 +509,26 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '摸牌+25%，冷却-0.25秒',
-    description: '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒，显著加快整局出牌频率。',
+    shortEffect: '速摸快施，少手成牌×1.4',
+    description:
+      '自动摸牌间隔缩短 25%，施放公共冷却减少 0.25 秒；施放前手牌 ≤ 5 张且打出至少 2 张成牌时，额外 +45 筹码、+8 倍率且总倍率 ×1.4。',
     flavor: '“急鼓催更，片刻之间已换三轮手牌。”',
     ruleModifiers: {
       drawIntervalMult: 0.75,
       castCooldownDelta: -0.25,
     },
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          minScoringCards: 2,
+          maxHandSizeBeforeCast: 5,
+        },
+        addChips: 45,
+        addMult: 8,
+        mulMult: 1.4,
+      },
+    ],
   },
   {
     id: 'wick_coil_lantern',

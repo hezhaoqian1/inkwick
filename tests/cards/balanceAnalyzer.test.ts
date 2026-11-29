@@ -1475,4 +1475,190 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
   });
+
+  it('第八轮满门派与清手琉璃三套牌组对照防回归：五烬红莲 / 断弦青瓷琉璃 / 五杂通玄奇点统一5牌极差 <= 1.65× 且断弦/疾风符对1张散牌0泄利', () => {
+    const manualsN10: ManualLevelMap = {
+      high_card: 6,
+      pair: 4,
+      two_pair: 6,
+      three_of_a_kind: 4,
+      flush: 6,
+      straight: 4,
+      full_house: 6,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 2,
+    };
+    const emberDeck: Card[] = [
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `r8t_e_${i}`,
+        element: 'ember' as const,
+        rank: 5 + (i % 6),
+        seal: i < 4 ? ('cinnabar' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `r8t_em_${i}`,
+        element: i % 2 === 0 ? ('frost' as const) : ('shadow' as const),
+        rank: 3 + (i % 6),
+        seal: 'none' as const,
+      })),
+    ];
+    const glazeDeck: Card[] = [
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `r8t_gf_${i}`,
+        element: 'frost' as const,
+        rank: 4 + (i % 6),
+        seal: i < 4 ? ('glaze' as const) : ('none' as const),
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `r8t_ge_${i}`,
+        element: 'ember' as const,
+        rank: 4 + (i % 6),
+        seal: 'none' as const,
+      })),
+    ];
+    const elems: readonly Card['element'][] = ['ember', 'frost', 'thunder', 'shadow'];
+    const odds = [1, 3, 5, 7, 9];
+    const miscDeck: Card[] = Array.from({ length: 36 }, (_, i) => ({
+      id: `r8t_m_${i}`,
+      element: elems[i % 4]!,
+      rank: odds[Math.floor(i / 4) % odds.length]!,
+      seal: i < 4 ? ('cinnabar' as const) : ('none' as const),
+    }));
+
+    const specs: readonly {
+      readonly id: string;
+      readonly walker: 'book_burner' | 'lantern_bearer';
+      readonly deck: readonly Card[];
+      readonly burned: number;
+      readonly wicks: readonly WickState[];
+    }[] = [
+      {
+        id: 'ember5_lotus',
+        walker: 'book_burner',
+        deck: emberDeck,
+        burned: 3,
+        wicks: [
+          { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+          { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+          { id: 'wick_crimson_lotus', sect: 'ember', stacks: 15 },
+        ],
+      },
+      {
+        id: 'snapped_glaze',
+        walker: 'lantern_bearer',
+        deck: glazeDeck,
+        burned: 0,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+          { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        ],
+      },
+      {
+        id: 'misc5_odd',
+        walker: 'lantern_bearer',
+        deck: miscDeck,
+        burned: 0,
+        wicks: [
+          { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+          { id: 'wick_gleaner', sect: 'misc', stacks: 12 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      },
+    ];
+
+    const TRIALS = 80;
+    const avgScores: number[] = [];
+    let snappedHits = 0;
+    for (const spec of specs) {
+      const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
+      let sumEff = 0;
+      for (let t = 0; t < TRIALS; t++) {
+        const rng = new SeededRng(`r8-3deck-${spec.id}-${t}`);
+        const hand = rng.shuffle(spec.deck.slice()).slice(0, 5);
+        let bestEff = -1;
+        let bestSnapped = false;
+        const chosen: Card[] = [];
+        const dfs = (start: number) => {
+          if (chosen.length >= 1) {
+            const ev = evaluateHand(chosen, evalOpts);
+            const chosenIds = new Set(chosen.map((c) => c.id));
+            const held = hand.filter((c) => !chosenIds.has(c.id));
+            const res = scoreHand(ev, {
+              handLevels: manualsN10,
+              handStatsTable: HAND_BASE_STATS,
+              wicks: spec.wicks,
+              wickCatalog: WICKS_BY_ID,
+              sectCatalog: SECTS,
+              heldCards: held,
+              handSizeBeforeCast: hand.length,
+              totalDeckSize: spec.deck.length,
+              deckCards: spec.deck,
+              walkerId: spec.walker,
+              inkDrops: 150,
+              burnedThisNight: spec.burned,
+              dashesRecently: 1,
+              thunderChainsContext: 4,
+              frozenTargetCount: 3,
+              missingHpPct: 20,
+              nightNumber: 10,
+              isBossNight: false,
+              rng: new SeededRng(`r8-3deck-sc-${t}-${chosen.length}`),
+            });
+            const eff = res.finalScore * (1 + res.extraCasts);
+            if (eff > bestEff) {
+              bestEff = eff;
+              bestSnapped = res.steps.some((s) => s.sourceId === 'wick_snapped_string');
+            }
+          }
+          if (chosen.length === 5) return;
+          for (let i = start; i < hand.length; i++) {
+            chosen.push(hand[i]!);
+            dfs(i + 1);
+            chosen.pop();
+          }
+        };
+        dfs(0);
+        sumEff += bestEff;
+        if (spec.id === 'snapped_glaze' && bestSnapped) snappedHits += 1;
+      }
+      avgScores.push(sumEff / TRIALS);
+    }
+
+    const maxAvg = Math.max(...avgScores);
+    const minAvg = Math.min(...avgScores);
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.65);
+    expect(snappedHits / TRIALS).toBeGreaterThanOrEqual(0.85);
+
+    // 1 张急躁散牌绝对不触发断弦与疾风符（0% 泄利）
+    const singleHighCard = evaluateHand([{ id: 'imp_1', element: 'ember', rank: 9, seal: 'none' }]);
+    const impatientCheck = scoreHand(singleHighCard, {
+      handLevels: manualsN10,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [
+        { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
+        { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      handSizeBeforeCast: 1,
+      nightNumber: 10,
+      isBossNight: false,
+      rng: new SeededRng('r8-impatient-guard'),
+    });
+    expect(impatientCheck.steps.some((s) => s.sourceId === 'wick_snapped_string')).toBe(false);
+    expect(impatientCheck.steps.some((s) => s.sourceId === 'wick_quick_draw')).toBe(false);
+
+    const scan = runWickPowerScan('r8-3deck-wick-scan-guard');
+    expect(scan.overpoweredWickIds).toHaveLength(0);
+    expect(scan.underpoweredWickIds).toHaveLength(0);
+  });
 });

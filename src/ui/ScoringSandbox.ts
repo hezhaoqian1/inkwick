@@ -90,7 +90,7 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     night: 7,
   },
   {
-    label: '断弦清手 ×2.5',
+    label: '断弦清手 ×3.0',
     cards: [
       { id: 'sb_1', element: 'ember', rank: 9, seal: 'cinnabar' },
       { id: 'sb_2', element: 'ember', rank: 9, seal: 'glaze' },

@@ -211,11 +211,27 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       scoringContainsElement: 'frost',
     });
 
-    // 断弦防单牌永动
+    // 断弦防单牌永动 + 第八轮清手终结补强（+25筹 ×3.0 范围×1.25）
     const snapped = WICKS_BY_ID.wick_snapped_string!;
     expect(snapped.scoringRules?.[0]).toMatchObject({
       condition: { minScoringCards: 2, maxHandSizeAfterCast: 0 },
-      mulMult: 2.5,
+      addChips: 25,
+      mulMult: 3,
+      spellModifier: { aoeRadiusMult: 1.25 },
+    });
+
+    // 疾风符：速摸快施 + 手牌≤5张成牌≥2增幅（对 1 张散牌急躁型 0% 泄利）
+    const quickDraw = WICKS_BY_ID.wick_quick_draw!;
+    expect(quickDraw.ruleModifiers).toMatchObject({
+      drawIntervalMult: 0.75,
+      castCooldownDelta: -0.25,
+    });
+    expect(quickDraw.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { minScoringCards: 2, maxHandSizeBeforeCast: 5 },
+      addChips: 45,
+      addMult: 8,
+      mulMult: 1.4,
     });
 
     // 双引 uncommon/22/×1.65 + allowPairFusion（抬升并蒂融合两对流中后期强度）
@@ -384,12 +400,14 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addChips: 5,
     });
 
-    // 青瓷脆蒙特卡洛定调：单张琉璃牌 ×1.15、价格 24 墨（压制 3+3 玻璃大炮终局防溢出）
+    // 青瓷脆：严守单张琉璃 ×1.15 指数上限与 24 墨定价，第八轮补足单张基础筹码/倍率（+25筹 +4倍）
     const celadonGlaze = WICKS_BY_ID.wick_celadon_glaze!;
     expect(celadonGlaze.price).toBe(24);
     expect(celadonGlaze.scoringRules?.[0]).toMatchObject({
       phase: 'on_card_scored',
       condition: { cardSeals: ['glaze'] },
+      addChips: 25,
+      addMult: 4,
       mulMult: 1.15,
     });
   });

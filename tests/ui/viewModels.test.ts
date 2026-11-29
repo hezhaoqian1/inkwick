@@ -110,7 +110,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(sorted[3]!.scoreRole).toBe('scoring');
     expect(sorted[2]!.scoreRole).toBe('none');
 
-    // Left-to-right wick ordering test: 守财灯(+10 mult at 150 ink) BEFORE 断弦(×2.5) > 断弦 BEFORE 守财灯
+    // Left-to-right wick ordering test: 守财灯(+10 mult at 150 ink) BEFORE 断弦(×3.0) > 断弦 BEFORE 守财灯
     const twoCardHand: Card[] = [
       { id: 'p1', element: 'ember', rank: 6, seal: 'none' },
       { id: 'p2', element: 'ember', rank: 6, seal: 'none' },
@@ -129,9 +129,9 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
       ],
     })!;
-    // ((2 + 10) * 2.5) * 1.1 = 33 vs ((2 * 2.5) + 10) * 1.1 = 16.5
-    expect(addBeforeMul.estimatedMult).toBe(33);
-    expect(mulBeforeAdd.estimatedMult).toBe(16.5);
+    // ((2 + 10) * 3) * 1.1 = 39.6 vs ((2 * 3) + 10) * 1.1 = 17.6
+    expect(addBeforeMul.estimatedMult).toBe(39.6);
+    expect(mulBeforeAdd.estimatedMult).toBe(17.6);
     expect(addBeforeMul.estimatedScore).toBeGreaterThan(mulBeforeAdd.estimatedScore);
   });
 
