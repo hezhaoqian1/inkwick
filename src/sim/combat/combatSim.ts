@@ -191,7 +191,7 @@ export const THOUSAND_LANTERNS_MAX_HP = 80000;
 export const THOUSAND_LANTERNS_MAX_PHASES = 2;
 export const THOUSAND_LANTERNS_RADIUS = 64;
 export const THOUSAND_LANTERNS_KNOCKBACK_RESIST = 0.98;
-export const THOUSAND_LANTERNS_BASE_SPEED = 42;
+export const THOUSAND_LANTERNS_BASE_SPEED = 86;
 export const THOUSAND_LANTERNS_CONTACT_DAMAGE = 28;
 export const THOUSAND_LANTERNS_PHASE2_HP_FRAC = 0.5;
 export const THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC = 0.35;
@@ -220,8 +220,8 @@ const LANTERN_P2_PATTERNS: readonly BossAttackKind[] = [
 
 const LANTERN_INITIAL_DELAY_SEC = 1.0;
 const LANTERN_POST_TRANSITION_DELAY_SEC = 0.65;
-const LANTERN_IDLE_COOLDOWN_P1_SEC = 1.85;
-const LANTERN_IDLE_COOLDOWN_P2_SEC = 1.4;
+const LANTERN_IDLE_COOLDOWN_P1_SEC = 1.45;
+const LANTERN_IDLE_COOLDOWN_P2_SEC = 1.15;
 
 const LANTERN_PILLAR_COUNT = 4;
 const LANTERN_PILLAR_INITIAL_ANGLE = Math.PI * 0.25;
@@ -5947,8 +5947,8 @@ export class CombatSim {
       const progress = clamp(1 - boss.aiTimer / total, 0, 1);
       rt.attackTelegraphProgress = progress;
 
-      const moveVx = dirToPlayerX * effSpeed * 0.12;
-      const moveVy = dirToPlayerY * effSpeed * 0.12;
+      const moveVx = dirToPlayerX * effSpeed * 0.35;
+      const moveVy = dirToPlayerY * effSpeed * 0.35;
 
       switch (rt.attackKind) {
         case 'lantern_crossbeams': {
@@ -6071,19 +6071,19 @@ export class CombatSim {
       }
     }
 
-    // 6. Stately floating courtyard drift (keeps solemn 270..370px command distance)
+    // 6. Active courtyard pressure drift (holds tense 175..255px mid-range so Boss stays engaged & readable)
     let moveVx = 0;
     let moveVy = 0;
-    if (distToPlayer > 370) {
+    if (distToPlayer > 255) {
       moveVx = dirToPlayerX * effSpeed;
       moveVy = dirToPlayerY * effSpeed;
-    } else if (distToPlayer < 245) {
-      moveVx = -dirToPlayerX * effSpeed * 0.5;
-      moveVy = -dirToPlayerY * effSpeed * 0.5;
+    } else if (distToPlayer < 170) {
+      moveVx = -dirToPlayerX * effSpeed * 0.45;
+      moveVy = -dirToPlayerY * effSpeed * 0.45;
     } else {
-      const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.55) >= 0 ? 1 : -1;
-      moveVx = -dirToPlayerY * effSpeed * 0.58 * strafeSign;
-      moveVy = dirToPlayerX * effSpeed * 0.58 * strafeSign;
+      const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.65) >= 0 ? 1 : -1;
+      moveVx = -dirToPlayerY * effSpeed * 0.68 * strafeSign;
+      moveVy = dirToPlayerX * effSpeed * 0.68 * strafeSign;
     }
 
     if (this.lanternCrossbeamWave2Timer <= 0) {
