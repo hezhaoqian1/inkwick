@@ -4,13 +4,15 @@ import {
   CARD_PACK_CATALOG,
   MANUAL_PACK_CATALOG,
   SHOP_ITEMS_BY_ID,
+  SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
   WICKS,
   WICKS_BY_ID,
   applyStatModifiers,
   deriveWickSynergyTag,
 } from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
-import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
+import type { Card, PlayerStats, WeaponTier, WickState } from '../../src/sim/contracts';
 import {
   buyShelfItem,
   createInitialShopPlayer,
@@ -20,6 +22,8 @@ import {
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
 import { ShopUI } from '../../src/ui/ShopUI';
 import {
+  WEAPON_TIER_ACCENT,
+  WEAPON_TIER_RARITY,
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
@@ -32,6 +36,7 @@ import {
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
+  previewWeaponPurchase,
   previewWickPurchaseResonance,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
@@ -3231,6 +3236,666 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
       expect(root.findAll((e) => e.classList.contains('is-price-discounted'))).toHaveLength(0);
       expect(root.findByClass('iw-wick-preview-banner')!.style.display).toBe('none');
+    } finally {
+      shopUI.destroy();
+    }
+  });
+
+  it('previewWeaponPurchase predicts new equip, simple merge, T1+T1+T2→T3 / T4 cascade merges, full 4-slot block, and zero English leaks across all 8 weapons × 4 tiers', () => {
+    const lanternBase: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 200),
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+
+    // 1. 新装备：符镖 T1（已有笔锋 T1，无合成）
+    const newDartPreview = previewWeaponPurchase(lanternBase, {
+      weaponId: 'talisman_dart',
+      tier: 1,
+      name: '符镖',
+    });
+    expect(newDartPreview).toMatchObject({
+      weaponId: 'talisman_dart',
+      weaponName: '符镖',
+      tier: 1,
+      roleTag: '远程连射',
+      isMerge: false,
+      isCascadeMerge: false,
+      resultingTier: 1,
+      beforeDamage: null,
+      afterDamage: 11,
+      cooldownSec: 0.34,
+      beforePerk: null,
+      afterPerk: '单镖高速索敌',
+      matchedSlotIndices: [],
+      summaryText: '预览装备「符镖 · T1」：11 伤 · 0.34s',
+      canEquip: true,
+      blockReason: null,
+    });
+    expect(newDartPreview.detailNote).toContain('远程连射');
+    expect(newDartPreview.detailNote).toContain('单镖高速索敌');
+
+    // 2. 单次合成：笔锋 T1 + T1 → T2（18 → 27 伤）
+    const brushMergePreview = previewWeaponPurchase(lanternBase, {
+      weaponId: 'brush_edge',
+      tier: 1,
+      name: '笔锋',
+    });
+    expect(brushMergePreview).toMatchObject({
+      weaponId: 'brush_edge',
+      weaponName: '笔锋',
+      tier: 1,
+      isMerge: true,
+      isCascadeMerge: false,
+      resultingTier: 2,
+      beforeDamage: 18,
+      afterDamage: 27,
+      cooldownSec: 0.55,
+      beforePerk: '120° 弧扫击退',
+      afterPerk: '120° 重扫击退',
+      matchedSlotIndices: [0],
+      summaryText: '合成升阶「笔锋」T1 → T2：18 → 27 伤',
+      detailNote: '成长特性：120° 弧扫击退 → 120° 重扫击退（冷却 0.55s）',
+      canEquip: true,
+      blockReason: null,
+    });
+
+    // 3. 级联合阶：雷公徒 4 槽满（槽 0 符镖 T2、槽 1 笔锋 T1、槽 2 符镖 T1、槽 3 墨弹 T1）买符镖 T1 → T3（双镖齐发）
+    const thunderBase = createInitialShopPlayer('thunder_disciple', 200);
+    const cascadePlayer: ShopPlayerSnapshot = {
+      ...thunderBase,
+      weapons: [
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const cascadePreview = previewWeaponPurchase(cascadePlayer, {
+      weaponId: 'talisman_dart',
+      tier: 1,
+      name: '符镖',
+    });
+    expect(cascadePreview).toMatchObject({
+      weaponId: 'talisman_dart',
+      weaponName: '符镖',
+      tier: 1,
+      isMerge: true,
+      isCascadeMerge: true,
+      resultingTier: 3,
+      beforeDamage: 11,
+      afterDamage: 20,
+      cooldownSec: 0.34,
+      beforePerk: '单镖高速索敌',
+      afterPerk: '双镖齐发索敌',
+      matchedSlotIndices: [2, 0],
+      summaryText: '级联合阶「符镖」T1 → T3：11 → 20 伤',
+      canEquip: true,
+      blockReason: null,
+    });
+    expect(cascadePreview.afterPerk).toContain('双镖齐发');
+    expect(cascadePreview.detailNote).toBe('成长特性：单镖高速索敌 → 双镖齐发索敌（冷却 0.34s）');
+
+    // 4. 三连级联合阶：符镖 T1 + T1 + T2 + T3 → T4（命中全部 3 个槽位下标）
+    const tripleCascadePlayer: ShopPlayerSnapshot = {
+      ...thunderBase,
+      weapons: [
+        { id: 'talisman_dart', tier: 3, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const triplePreview = previewWeaponPurchase(tripleCascadePlayer, {
+      weaponId: 'talisman_dart',
+      tier: 1,
+      name: '符镖',
+    });
+    expect(triplePreview).toMatchObject({
+      isMerge: true,
+      isCascadeMerge: true,
+      resultingTier: 4,
+      beforeDamage: 11,
+      afterDamage: 26,
+      matchedSlotIndices: [1, 2, 0],
+      afterPerk: '三连镖暴雨连射',
+      summaryText: '级联合阶「符镖」T1 → T4：11 → 26 伤',
+      canEquip: true,
+    });
+
+    // 5. 雷公徒 4 槽全满且不可合成 -> 精准阻断与右侧卖旧腾槽指引
+    const blockedPreview = previewWeaponPurchase(cascadePlayer, {
+      weaponId: 'bronze_bell',
+      tier: 1,
+      name: '铜铃',
+    });
+    expect(blockedPreview).toMatchObject({
+      weaponId: 'bronze_bell',
+      weaponName: '铜铃',
+      tier: 1,
+      isMerge: false,
+      isCascadeMerge: false,
+      resultingTier: 1,
+      beforeDamage: null,
+      afterDamage: 22,
+      matchedSlotIndices: [],
+      canEquip: false,
+      blockReason: '武器 4 槽已满（右侧可卖旧腾槽）',
+      summaryText: '无法直接装备「铜铃」：武器 4 槽已满（右侧可卖旧腾槽）',
+    });
+    expect(blockedPreview.detailNote).toContain('震波强退');
+
+    // 6. 全量 8 兵刃 × 4 阶（32 组合）巡检：零英文枚举泄漏，且伤害严格逐阶递增
+    expect(SHOP_WEAPON_SPECS).toHaveLength(8);
+    const emptyWeaponsBase: ShopPlayerSnapshot = { ...lanternBase, weapons: [] };
+    const englishEnumRe =
+      /\b(brush_edge|talisman_dart|lantern_flame|ink_bolt|bronze_bell|paper_umbrella|abacus_bead|incense_burner|melee|projectile|aura|orbit|hazard|common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc)\b/i;
+    const tiers: readonly WeaponTier[] = [1, 2, 3, 4];
+    for (const spec of SHOP_WEAPON_SPECS) {
+      let prevDmg = 0;
+      for (const tier of tiers) {
+        const p = previewWeaponPurchase(emptyWeaponsBase, {
+          weaponId: spec.id,
+          tier,
+          name: tier > 1 ? `${spec.name} · T${tier}` : spec.name,
+        });
+        expect(p.afterDamage).toBeGreaterThan(prevDmg);
+        prevDmg = p.afterDamage;
+        const combined = [
+          p.weaponName,
+          p.roleTag,
+          p.beforePerk ?? '',
+          p.afterPerk,
+          p.summaryText,
+          p.detailNote,
+          p.blockReason ?? '',
+        ].join(' ');
+        expect(combined).not.toMatch(englishEnumRe);
+      }
+    }
+  });
+
+  it('buildShopShelfViewModels enriches weapon slots with tier accents (T1-T4), damage/cooldown subtitle, roleTag, tierPerk, and sold-state guards', () => {
+    const rng = new SeededRng('track-b-weapon-vm');
+    const base = createInitialShopPlayer('thunder_disciple', 200);
+    // 装备烬门灯芯 + 笔锋 T1：
+    // - 笔锋 T1：可合成 T2（synergyMatched = true, mergePreviewTier = 2）
+    // - 灯火 T2：命中烬门 affinitySects（synergyMatched = true, accentColor = frost）
+    // - 纸伞 T3：未命中烬门且不可合成（synergyMatched = false, accentColor = #9A6BB8）
+    // - 符镖 T4：绝品阶位（isLegendary = true, accentColor = lanternWarm）
+    // - 已售笔锋 T1：mergePreviewTier 必须为 null 且 synergyMatched 必须为 false
+    const player: ShopPlayerSnapshot = {
+      ...base,
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    };
+    const opened = openNightShop(14, player, [], rng);
+    const customState: ShopState = {
+      ...opened,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'weapon',
+          id: 'wp_t1_merge',
+          weaponId: 'brush_edge',
+          tier: 1,
+          name: '笔锋',
+          basePrice: 12,
+          price: 12,
+          locked: false,
+          sold: false,
+          shortEffect: SHOP_WEAPON_SPECS_BY_ID.brush_edge.shortEffect,
+          roleTag: SHOP_WEAPON_SPECS_BY_ID.brush_edge.roleTag,
+          tierPerk: SHOP_WEAPON_SPECS_BY_ID.brush_edge.tierPerkByTier[1],
+        },
+        {
+          slotIndex: 1,
+          category: 'weapon',
+          id: 'wp_t2_affinity',
+          weaponId: 'lantern_flame',
+          tier: 2,
+          name: '灯火 · T2',
+          basePrice: 28,
+          price: 28,
+          locked: false,
+          sold: false,
+          shortEffect: SHOP_WEAPON_SPECS_BY_ID.lantern_flame.shortEffect,
+        },
+        {
+          slotIndex: 2,
+          category: 'weapon',
+          id: 'wp_t3_plain',
+          weaponId: 'paper_umbrella',
+          tier: 3,
+          name: '纸伞 · T3',
+          basePrice: 58,
+          price: 58,
+          locked: false,
+          sold: false,
+          shortEffect: SHOP_WEAPON_SPECS_BY_ID.paper_umbrella.shortEffect,
+        },
+        {
+          slotIndex: 3,
+          category: 'weapon',
+          id: 'wp_t4_legendary',
+          weaponId: 'talisman_dart',
+          tier: 4,
+          name: '符镖 · T4',
+          basePrice: 72,
+          price: 72,
+          locked: false,
+          sold: false,
+          shortEffect: SHOP_WEAPON_SPECS_BY_ID.talisman_dart.shortEffect,
+        },
+        {
+          slotIndex: 4,
+          category: 'weapon',
+          id: 'wp_t1_sold',
+          weaponId: 'brush_edge',
+          tier: 1,
+          name: '笔锋',
+          basePrice: 12,
+          price: 12,
+          locked: false,
+          sold: true,
+          shortEffect: SHOP_WEAPON_SPECS_BY_ID.brush_edge.shortEffect,
+        },
+      ],
+    };
+
+    const models = buildShopShelfViewModels(customState, player);
+    expect(models[0]).toMatchObject({
+      categoryLabel: '武器',
+      rarity: WEAPON_TIER_RARITY[1],
+      isLegendary: false,
+      accentColor: WEAPON_TIER_ACCENT[1],
+      subtitle: 'T1 兵刃 · 18 伤 · 0.55s',
+      mergePreviewTier: 2,
+      synergyTag: '近战横扫',
+      synergyMatched: true,
+      ownedBadge: '120° 弧扫击退',
+      canBuy: true,
+      disabledReason: null,
+    });
+    expect(models[1]).toMatchObject({
+      categoryLabel: '武器',
+      rarity: 'uncommon',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.frost,
+      subtitle: 'T2 兵刃 · 30 伤 · 1.05s',
+      mergePreviewTier: null,
+      synergyTag: '烬系爆燃',
+      synergyMatched: true,
+      ownedBadge: '88范围炽焰灼烧',
+      canBuy: true,
+    });
+    expect(models[2]).toMatchObject({
+      categoryLabel: '武器',
+      rarity: 'rare',
+      isLegendary: false,
+      accentColor: '#9A6BB8',
+      subtitle: 'T3 兵刃 · 27 伤 · 0.35s',
+      mergePreviewTier: null,
+      synergyTag: '环绕弹反',
+      synergyMatched: false,
+      ownedBadge: '2 伞扩环疾旋',
+      canBuy: true,
+    });
+    expect(models[3]).toMatchObject({
+      categoryLabel: '武器',
+      rarity: 'legendary',
+      isLegendary: true,
+      accentColor: UI_THEME.lanternWarm,
+      subtitle: 'T4 兵刃 · 26 伤 · 0.34s',
+      mergePreviewTier: null,
+      synergyTag: '远程连射',
+      synergyMatched: false,
+      ownedBadge: '三连镖暴雨连射',
+      canBuy: true,
+    });
+    // 已售出兵刃：绝不渲染幻影合并徽标或流派高亮
+    expect(models[4]).toMatchObject({
+      mergePreviewTier: null,
+      synergyMatched: false,
+      canBuy: false,
+      disabledReason: '已售罄',
+    });
+
+    // 满 4 槽不可合成时带可操作中文提示
+    const full4Player: ShopPlayerSnapshot = {
+      ...player,
+      weapons: [
+        { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 1, cooldownRemaining: 0 },
+        { id: 'bronze_bell', tier: 1, cooldownRemaining: 0 },
+        { id: 'abacus_bead', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const fullModels = buildShopShelfViewModels(customState, full4Player);
+    expect(fullModels[0]!.canBuy).toBe(true); // 笔锋 T1 可合成，仍可购买
+    expect(fullModels[1]!.canBuy).toBe(false);
+    expect(fullModels[1]!.disabledReason).toBe('武器 4 槽已满（右侧可卖旧腾槽）');
+  });
+
+  it('ShopUI renders weapon hover cascade-merge chain highlight, target empty-slot preview, post-merge glow, 4/4 blocked banner, night-change reset, and zero vw/vh CSS', () => {
+    class WeaponInteractiveEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: WeaponInteractiveEl[] = [];
+      parent: WeaponInteractiveEl | null = null;
+      ownerDocument: WeaponInteractiveDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: WeaponInteractiveDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: WeaponInteractiveEl): WeaponInteractiveEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: WeaponInteractiveEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: WeaponInteractiveEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, handler: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(handler);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string): void {
+        const list = this.listeners.get(type) ?? [];
+        for (const fn of list) fn();
+      }
+      querySelectorAll(selector: string): WeaponInteractiveEl[] {
+        if (selector.startsWith('.')) {
+          const cls = selector.slice(1);
+          return this.findAll((el) => el.classList.contains(cls));
+        }
+        return [];
+      }
+      findByClass(cls: string): WeaponInteractiveEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: WeaponInteractiveEl) => boolean): WeaponInteractiveEl[] {
+        const res: WeaponInteractiveEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+
+    class WeaponInteractiveDoc {
+      defaultView = null;
+      head: WeaponInteractiveEl;
+      private byId = new Map<string, WeaponInteractiveEl>();
+      constructor() {
+        this.head = new WeaponInteractiveEl(this, 'head');
+      }
+      getElementById(id: string): WeaponInteractiveEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): WeaponInteractiveEl {
+        const el = new WeaponInteractiveEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new WeaponInteractiveDoc();
+    const root = new WeaponInteractiveEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      // 1. 样式表零 vw/vh 且包含所有兵刃货架新增选择器
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+      expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleEl.textContent).toContain('.iw-weapon-preview-banner');
+      expect(styleEl.textContent).toContain('.iw-weapon-preview-banner.is-merge-upgrade');
+      expect(styleEl.textContent).toContain('.iw-weapon-preview-banner.is-blocked');
+      expect(styleEl.textContent).toContain('.iw-weapon-preview-detail');
+      expect(styleEl.textContent).toContain('.iw-weapon-slot.is-just-bought');
+      expect(styleEl.textContent).toContain('.iw-weapon-slot.is-weapon-target-slot');
+
+      const rng = new SeededRng('track-b-weapon-shop-ui');
+      const base = createInitialShopPlayer('thunder_disciple', 200);
+      // 雷公徒 3/4 槽位：槽 0 符镖 T1、槽 1 笔锋 T1、槽 2 符镖 T2、槽 3 空
+      const initialPlayer: ShopPlayerSnapshot = {
+        ...base,
+        weapons: [
+          { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+          { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+          { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        ],
+      };
+
+      const opened = openNightShop(7, initialPlayer, [], rng);
+      const state: ShopState = {
+        ...opened,
+        slots: [
+          {
+            slotIndex: 0,
+            category: 'weapon',
+            id: 'wp_slot_0',
+            weaponId: 'talisman_dart',
+            tier: 1,
+            name: '符镖',
+            basePrice: 12,
+            price: 12,
+            locked: false,
+            sold: false,
+            shortEffect: SHOP_WEAPON_SPECS_BY_ID.talisman_dart.shortEffect,
+          },
+          {
+            slotIndex: 1,
+            category: 'weapon',
+            id: 'wp_slot_1',
+            weaponId: 'bronze_bell',
+            tier: 1,
+            name: '铜铃',
+            basePrice: 15,
+            price: 15,
+            locked: false,
+            sold: false,
+            shortEffect: SHOP_WEAPON_SPECS_BY_ID.bronze_bell.shortEffect,
+          },
+          ...opened.slots.slice(2),
+        ],
+      };
+
+      // 2. 首次渲染：零误闪 .is-just-bought，兵刃预览横幅默认隐藏
+      shopUI.update(state, initialPlayer);
+      expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
+      const banner0 = root.findByClass('iw-weapon-preview-banner')!;
+      expect(banner0.style.display).toBe('none');
+      expect(banner0.classList.contains('is-visible')).toBe(false);
+
+      const shelfCards0 = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      const weaponSlots0 = root.findAll((e) => e.classList.contains('iw-weapon-slot'));
+      expect(weaponSlots0).toHaveLength(4);
+
+      // 3. 悬停槽 0 级联合阶兵刃「符镖 T1」：横幅亮 .is-merge-upgrade 且链条内槽 0 与槽 2 同时亮 .is-merge-match！
+      shelfCards0[0]!.dispatch('mouseenter');
+      expect(banner0.style.display).toBe('flex');
+      expect(banner0.classList.contains('is-visible')).toBe(true);
+      expect(banner0.classList.contains('is-merge-upgrade')).toBe(true);
+      expect(banner0.classList.contains('is-blocked')).toBe(false);
+      expect(banner0.collectAllText()).toContain('级联合阶「符镖」T1 → T3：11 → 20 伤');
+      expect(banner0.findByClass('iw-weapon-preview-detail')!.textContent).toContain('双镖齐发索敌');
+      expect(weaponSlots0[0]!.classList.contains('is-merge-match')).toBe(true);
+      expect(weaponSlots0[1]!.classList.contains('is-merge-match')).toBe(false);
+      expect(weaponSlots0[2]!.classList.contains('is-merge-match')).toBe(true);
+      expect(weaponSlots0[3]!.classList.contains('is-weapon-target-slot')).toBe(false);
+
+      // 移出悬停：横幅隐藏，高亮全清
+      shelfCards0[0]!.dispatch('mouseleave');
+      expect(banner0.style.display).toBe('none');
+      expect(root.findAll((e) => e.classList.contains('is-merge-match'))).toHaveLength(0);
+
+      // 4. 悬停/聚焦槽 1 新装备「铜铃 T1」：横幅显示常规装备预览，且空槽 #4（下标 3）亮 .is-weapon-target-slot！
+      const bellBuyBtn = shelfCards0[1]!.findByClass('iw-shelf-buy-btn')!;
+      bellBuyBtn.dispatch('focusin');
+      expect(banner0.style.display).toBe('flex');
+      expect(banner0.classList.contains('is-visible')).toBe(true);
+      expect(banner0.classList.contains('is-merge-upgrade')).toBe(false);
+      expect(banner0.classList.contains('is-blocked')).toBe(false);
+      expect(banner0.collectAllText()).toContain('预览装备「铜铃 · T1」：22 伤 · 2s');
+      expect(weaponSlots0[3]!.classList.contains('is-weapon-target-slot')).toBe(true);
+      expect(root.findAll((e) => e.classList.contains('is-merge-match'))).toHaveLength(0);
+
+      bellBuyBtn.dispatch('focusout');
+      expect(banner0.style.display).toBe('none');
+      expect(root.findAll((e) => e.classList.contains('is-weapon-target-slot'))).toHaveLength(0);
+
+      // 5. 购入槽 0「符镖 T1」触发级联合阶（长度 3 → 2，[笔锋 T1, 符镖 T3]）：新合出的槽 1 必须亮 .is-just-bought！
+      const boughtMerge = buyShelfItem(state, initialPlayer, 0, rng);
+      expect(boughtMerge.ok).toBe(true);
+      expect(boughtMerge.player.weapons).toHaveLength(2);
+      expect(boughtMerge.player.weapons[1]).toMatchObject({ id: 'talisman_dart', tier: 3 });
+
+      shopUI.update(boughtMerge.state, boughtMerge.player);
+      const weaponSlotsAfterMerge = root.findAll((e) => e.classList.contains('iw-weapon-slot'));
+      expect(weaponSlotsAfterMerge[0]!.classList.contains('is-just-bought')).toBe(false);
+      expect(weaponSlotsAfterMerge[1]!.classList.contains('is-just-bought')).toBe(true);
+      expect(weaponSlotsAfterMerge[1]!.collectAllText()).toContain('符镖');
+      expect(weaponSlotsAfterMerge[1]!.collectAllText()).toContain('T3');
+
+      // 6. 满 4/4 槽位悬停无法合成的新兵刃「香炉 T1」：横幅亮 .is-blocked 且零目标槽高亮
+      const full4Player: ShopPlayerSnapshot = {
+        ...boughtMerge.player,
+        weapons: [
+          { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+          { id: 'talisman_dart', tier: 3, cooldownRemaining: 0 },
+          { id: 'bronze_bell', tier: 1, cooldownRemaining: 0 },
+          { id: 'ink_bolt', tier: 1, cooldownRemaining: 0 },
+        ],
+      };
+      const blockedState: ShopState = {
+        ...boughtMerge.state,
+        slots: [
+          {
+            slotIndex: 0,
+            category: 'weapon',
+            id: 'wp_blocked',
+            weaponId: 'incense_burner',
+            tier: 1,
+            name: '香炉',
+            basePrice: 14,
+            price: 14,
+            locked: false,
+            sold: false,
+            shortEffect: SHOP_WEAPON_SPECS_BY_ID.incense_burner.shortEffect,
+          },
+          ...boughtMerge.state.slots.slice(1),
+        ],
+      };
+      shopUI.update(blockedState, full4Player);
+      const blockedCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      blockedCards[0]!.dispatch('mouseenter');
+      const blockedBanner = root.findByClass('iw-weapon-preview-banner')!;
+      expect(blockedBanner.classList.contains('is-visible')).toBe(true);
+      expect(blockedBanner.classList.contains('is-blocked')).toBe(true);
+      expect(blockedBanner.classList.contains('is-merge-upgrade')).toBe(false);
+      expect(blockedBanner.collectAllText()).toContain('武器 4 槽已满（右侧可卖旧腾槽）');
+      expect(root.findAll((e) => e.classList.contains('is-weapon-target-slot'))).toHaveLength(0);
+      expect(root.findAll((e) => e.classList.contains('is-merge-match'))).toHaveLength(0);
+
+      // 全界面纯中文零英文枚举泄漏
+      expect(root.collectAllText()).not.toMatch(
+        /\b(brush_edge|talisman_dart|lantern_flame|ink_bolt|bronze_bell|paper_umbrella|abacus_bead|incense_burner|common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc)\b/i,
+      );
+
+      // 7. 卖出一把兵刃（长度减少且无升阶）后清空 .is-just-bought
+      const afterSellPlayer: ShopPlayerSnapshot = {
+        ...full4Player,
+        weapons: full4Player.weapons.slice(0, 3),
+      };
+      shopUI.update(blockedState, afterSellPlayer);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-weapon-slot') && e.classList.contains('is-just-bought')),
+      ).toHaveLength(0);
+
+      // 8. 再次购入并跨夜（第 8 夜）：清空新购兵刃高亮与悬停预览横幅
+      const addedAgainPlayer: ShopPlayerSnapshot = {
+        ...afterSellPlayer,
+        weapons: [...afterSellPlayer.weapons, { id: 'paper_umbrella', tier: 1, cooldownRemaining: 0 }],
+      };
+      shopUI.update(blockedState, addedAgainPlayer);
+      const slotsBeforeNextNight = root.findAll((e) => e.classList.contains('iw-weapon-slot'));
+      expect(slotsBeforeNextNight[3]!.classList.contains('is-just-bought')).toBe(true);
+
+      const nextNightState = openNightShop(8, addedAgainPlayer, [], rng);
+      shopUI.update(nextNightState, addedAgainPlayer);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-weapon-slot') && e.classList.contains('is-just-bought')),
+      ).toHaveLength(0);
+      expect(root.findByClass('iw-weapon-preview-banner')!.style.display).toBe('none');
     } finally {
       shopUI.destroy();
     }

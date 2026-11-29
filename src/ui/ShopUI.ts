@@ -16,6 +16,7 @@ import {
   type HandType,
   type PlayerStats,
   type WeaponId,
+  type WeaponTier,
 } from '../sim/contracts';
 import {
   SHOP_WEAPON_CATALOG,
@@ -37,6 +38,7 @@ import {
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
+  previewWeaponPurchase,
   previewWickPurchaseResonance,
   type DeckServiceInteractMode,
   type StatPreviewDelta,
@@ -101,9 +103,17 @@ export class ShopUI {
   private deckMode: DeckInteractMode = 'browse';
   private selectedSeal: ActiveWaxSeal = 'gold_wax';
   private selectedDyeElement: ElementType = 'ember';
-  private hoveredMergeWeaponId: WeaponId | null = null;
-  private hoveredMergeTier: number | null = null;
-  private weaponSlotEls: { readonly el: HTMLDivElement; readonly id: WeaponId; readonly tier: number }[] = [];
+  private hoveredWeaponSlotIndex: number | null = null;
+  private weaponPreviewBannerEl: HTMLDivElement | null = null;
+  private weaponGridEl: HTMLDivElement | null = null;
+  private weaponSlotEls: {
+    readonly el: HTMLDivElement;
+    readonly id: WeaponId | null;
+    readonly tier: WeaponTier | null;
+    readonly index: number;
+  }[] = [];
+  private prevWeaponsSignature: { readonly id: WeaponId; readonly tier: WeaponTier }[] | null = null;
+  private recentlyUpdatedWeaponIndices = new Set<number>();
   private hoveredItemId: string | null = null;
   private statLineEls = new Map<
     keyof PlayerStats,
@@ -206,8 +216,6 @@ export class ShopUI {
     this.lastPlayer = player;
     if (!this.rootEl) return;
 
-    this.hoveredMergeWeaponId = null;
-    this.hoveredMergeTier = null;
     this.hoveredItemId = null;
 
     if (prevNight !== null && prevNight !== state.night) {
@@ -218,7 +226,76 @@ export class ShopUI {
       this.recentlyDiscountedShelf = false;
       this.prevPriceMult = null;
       this.hoveredWickSlotIndex = null;
+      this.recentlyUpdatedWeaponIndices.clear();
+      this.prevWeaponsSignature = null;
+      this.hoveredWeaponSlotIndex = null;
     }
+
+    const nextWeaponSig = player.weapons.map((w) => ({ id: w.id, tier: w.tier }));
+    if (this.prevWeaponsSignature !== null) {
+      const prevSig = this.prevWeaponsSignature;
+      const sameWeapons =
+        prevSig.length === nextWeaponSig.length &&
+        prevSig.every(
+          (p, idx) => p.id === nextWeaponSig[idx]!.id && p.tier === nextWeaponSig[idx]!.tier,
+        );
+
+      if (!sameWeapons) {
+        const prevCounts = new Map<string, number>();
+        for (let i = 0; i < prevSig.length; i++) {
+          const k = `${prevSig[i]!.id}:${prevSig[i]!.tier}`;
+          prevCounts.set(k, (prevCounts.get(k) ?? 0) + 1);
+        }
+        const nextCounts = new Map<string, number>();
+        for (let i = 0; i < nextWeaponSig.length; i++) {
+          const k = `${nextWeaponSig[i]!.id}:${nextWeaponSig[i]!.tier}`;
+          nextCounts.set(k, (nextCounts.get(k) ?? 0) + 1);
+        }
+
+        const addedPairs: { readonly id: WeaponId; readonly tier: WeaponTier; readonly delta: number }[] = [];
+        for (const [k, nextCount] of nextCounts.entries()) {
+          const prevCount = prevCounts.get(k) ?? 0;
+          if (nextCount > prevCount) {
+            const [id, tierStr] = k.split(':') as [WeaponId, string];
+            addedPairs.push({
+              id,
+              tier: Number(tierStr) as WeaponTier,
+              delta: nextCount - prevCount,
+            });
+          }
+        }
+
+        if (addedPairs.length === 0) {
+          this.recentlyUpdatedWeaponIndices.clear();
+        } else {
+          const prefixIntact =
+            nextWeaponSig.length > prevSig.length &&
+            prevSig.every(
+              (p, idx) => p.id === nextWeaponSig[idx]!.id && p.tier === nextWeaponSig[idx]!.tier,
+            );
+
+          if (prefixIntact) {
+            for (let i = prevSig.length; i < nextWeaponSig.length; i++) {
+              this.recentlyUpdatedWeaponIndices.add(i);
+            }
+          } else {
+            this.recentlyUpdatedWeaponIndices.clear();
+            const maxAddedTier = Math.max(...addedPairs.map((p) => p.tier));
+            for (const pair of addedPairs) {
+              if (pair.tier !== maxAddedTier) continue;
+              let remaining = pair.delta;
+              for (let i = nextWeaponSig.length - 1; i >= 0 && remaining > 0; i--) {
+                if (nextWeaponSig[i]!.id === pair.id && nextWeaponSig[i]!.tier === pair.tier) {
+                  this.recentlyUpdatedWeaponIndices.add(i);
+                  remaining -= 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    this.prevWeaponsSignature = nextWeaponSig;
 
     const currentWickIds = new Set(player.wicks.map((w) => w.id));
     if (this.prevEquippedWickIds !== null) {
@@ -323,6 +400,14 @@ export class ShopUI {
       }
       this.syncWickHoverPreview();
     }
+
+    if (this.hoveredWeaponSlotIndex !== null) {
+      const hoveredSlot = state.slots[this.hoveredWeaponSlotIndex];
+      if (!hoveredSlot || hoveredSlot.category !== 'weapon' || hoveredSlot.sold) {
+        this.hoveredWeaponSlotIndex = null;
+      }
+    }
+    this.syncWeaponHoverPreview();
   }
 
   private collectWickSlotElements(): HTMLElement[] {
@@ -391,13 +476,49 @@ export class ShopUI {
     }
   }
 
-  private syncWeaponMergeHighlight(): void {
-    for (const slot of this.weaponSlotEls) {
-      const matched =
-        this.hoveredMergeWeaponId !== null &&
-        slot.id === this.hoveredMergeWeaponId &&
-        slot.tier === this.hoveredMergeTier;
-      slot.el.classList.toggle('is-merge-match', matched);
+  private syncWeaponHoverPreview(): void {
+    for (let i = 0; i < this.weaponSlotEls.length; i++) {
+      this.weaponSlotEls[i]!.el.classList.remove('is-merge-match', 'is-weapon-target-slot');
+    }
+
+    const banner = this.weaponPreviewBannerEl;
+    if (!banner || !this.weaponGridEl) return;
+
+    const slot =
+      this.hoveredWeaponSlotIndex !== null && this.lastState
+        ? this.lastState.slots[this.hoveredWeaponSlotIndex]
+        : undefined;
+
+    if (slot && slot.category === 'weapon' && !slot.sold && this.lastPlayer) {
+      const preview = previewWeaponPurchase(this.lastPlayer, slot);
+      const doc = banner.ownerDocument;
+      banner.replaceChildren();
+      banner.appendChild(createEl(doc, 'div', undefined, preview.summaryText));
+      if (preview.detailNote) {
+        banner.appendChild(createEl(doc, 'div', 'iw-weapon-preview-detail', preview.detailNote));
+      }
+      banner.classList.add('is-visible');
+      banner.classList.toggle('is-merge-upgrade', preview.isMerge);
+      banner.classList.toggle('is-blocked', !preview.canEquip);
+      banner.style.display = 'flex';
+
+      if (preview.isMerge) {
+        for (let i = 0; i < preview.matchedSlotIndices.length; i++) {
+          const idx = preview.matchedSlotIndices[i]!;
+          this.weaponSlotEls[idx]?.el.classList.add('is-merge-match');
+        }
+      } else if (
+        preview.canEquip &&
+        this.lastPlayer.weapons.length < this.lastPlayer.maxWeaponSlots
+      ) {
+        this.weaponSlotEls[this.lastPlayer.weapons.length]?.el.classList.add(
+          'is-weapon-target-slot',
+        );
+      }
+    } else {
+      banner.classList.remove('is-visible', 'is-merge-upgrade', 'is-blocked');
+      banner.replaceChildren();
+      banner.style.display = 'none';
     }
   }
 
@@ -563,7 +684,10 @@ export class ShopUI {
             matched ? `✦ ${vm.synergyTag}` : vm.synergyTag,
           );
           if (matched) {
-            tagEl.title = '与当前已装备灯芯门派契合';
+            tagEl.title =
+              item.category === 'weapon' && vm.mergePreviewTier !== null
+                ? '可与现有兵刃合成升阶'
+                : '与当前已装备灯芯门派契合';
           }
           badgesRow.appendChild(tagEl);
         }
@@ -602,21 +726,6 @@ export class ShopUI {
 
       card.appendChild(body);
 
-      if (item.category === 'weapon' && vm.mergePreviewTier !== null && !item.sold) {
-        card.addEventListener('mouseenter', () => {
-          this.hoveredMergeWeaponId = item.weaponId;
-          this.hoveredMergeTier = item.tier;
-          this.syncWeaponMergeHighlight();
-        });
-        card.addEventListener('mouseleave', () => {
-          if (this.hoveredMergeWeaponId === item.weaponId) {
-            this.hoveredMergeWeaponId = null;
-            this.hoveredMergeTier = null;
-            this.syncWeaponMergeHighlight();
-          }
-        });
-      }
-
       const actions = createEl(doc, 'div', 'iw-shelf-actions');
       const buyBtn = createEl(
         doc,
@@ -637,6 +746,25 @@ export class ShopUI {
         buyBtn.classList.add('is-price-discounted');
       }
       buyBtn.addEventListener('click', () => this.callbacks.onBuySlot?.(item.slotIndex));
+
+      if (item.category === 'weapon' && !item.sold) {
+        const activateWeaponPreview = () => {
+          this.hoveredWeaponSlotIndex = item.slotIndex;
+          this.syncWeaponHoverPreview();
+        };
+        const clearWeaponPreview = () => {
+          if (this.hoveredWeaponSlotIndex === item.slotIndex) {
+            this.hoveredWeaponSlotIndex = null;
+            this.syncWeaponHoverPreview();
+          }
+        };
+        card.addEventListener('mouseenter', activateWeaponPreview);
+        card.addEventListener('mouseleave', clearWeaponPreview);
+        card.addEventListener('focusin', activateWeaponPreview);
+        card.addEventListener('focusout', clearWeaponPreview);
+        buyBtn.addEventListener('focusin', activateWeaponPreview);
+        buyBtn.addEventListener('focusout', clearWeaponPreview);
+      }
 
       if (item.category === 'wick' && !item.sold) {
         const activateWickPreview = () => {
@@ -1051,13 +1179,24 @@ export class ShopUI {
       makeSubtitle(`兵刃槽位（${player.weapons.length}/${player.maxWeaponSlots}）`, '同名同阶合成 T1→T4'),
     );
     const weaponGrid = createEl(doc, 'div', 'iw-weapon-slots');
+    this.weaponGridEl = weaponGrid;
     this.weaponSlotEls = [];
     for (let i = 0; i < player.maxWeaponSlots; i++) {
       const wp = player.weapons[i];
-      const cell = createEl(doc, 'div', `iw-weapon-slot${wp ? ' is-filled' : ''}`);
-      if (wp) {
-        this.weaponSlotEls.push({ el: cell, id: wp.id, tier: wp.tier });
-      }
+      const cellClass = [
+        'iw-weapon-slot',
+        wp ? 'is-filled' : '',
+        wp && this.recentlyUpdatedWeaponIndices.has(i) ? 'is-just-bought' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const cell = createEl(doc, 'div', cellClass);
+      this.weaponSlotEls.push({
+        el: cell,
+        id: wp ? wp.id : null,
+        tier: wp ? wp.tier : null,
+        index: i,
+      });
       if (wp) {
         const leftInfo = createEl(doc, 'span', undefined, WEAPON_NAME_MAP[wp.id] ?? wp.id);
         const rightGroup = createEl(doc, 'span');
@@ -1090,6 +1229,11 @@ export class ShopUI {
       weaponGrid.appendChild(cell);
     }
     weaponBlock.appendChild(weaponGrid);
+
+    const weaponPreviewBanner = createEl(doc, 'div', 'iw-weapon-preview-banner');
+    weaponPreviewBanner.style.display = 'none';
+    this.weaponPreviewBannerEl = weaponPreviewBanner;
+    weaponBlock.appendChild(weaponPreviewBanner);
 
     // 3. 10 牌型诀谱等级
     const manualBlock = createEl(doc, 'div', 'iw-overview-block');
@@ -1402,9 +1546,12 @@ export class ShopUI {
     this.packModalHostEl = null;
     this.lastState = null;
     this.lastPlayer = null;
-    this.hoveredMergeWeaponId = null;
-    this.hoveredMergeTier = null;
+    this.hoveredWeaponSlotIndex = null;
+    this.weaponPreviewBannerEl = null;
+    this.weaponGridEl = null;
     this.weaponSlotEls = [];
+    this.prevWeaponsSignature = null;
+    this.recentlyUpdatedWeaponIndices.clear();
     this.hoveredItemId = null;
     this.statLineEls.clear();
     this.statPreviewBannerEl = null;

@@ -9,11 +9,13 @@ import {
   PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS_BY_ID,
+  SHOP_WEAPON_SPECS_BY_ID,
   WALKERS_BY_ID,
   WAX_SEALS,
   WICKS_BY_ID,
   applyStatModifiers,
   deriveWickSynergyTag,
+  formatWeaponTierStatSummary,
   type ShopItemDefinition,
   type StatModifierSet,
 } from '../data';
@@ -28,6 +30,7 @@ import {
   type ManualLevelMap,
   type PlayerStats,
   type SectType,
+  type WeaponId,
   type WeaponInstance,
   type WeaponTier,
   type WickState,
@@ -52,6 +55,7 @@ import type {
   ShopShelfItem,
   ShopState,
   ShopWeaponEntry,
+  WeaponShelfItem,
   WickShelfItem,
 } from '../sim/shop/types';
 import { getWickPhaseLabels } from './WickBarUI';
@@ -226,6 +230,40 @@ export interface WickPurchasePreview {
   readonly canEquip: boolean;
   readonly blockReason: string | null;
 }
+
+export interface WeaponPurchasePreview {
+  readonly weaponId: WeaponId;
+  readonly weaponName: string;
+  readonly tier: WeaponTier;
+  readonly roleTag: string;
+  readonly isMerge: boolean;
+  readonly isCascadeMerge: boolean;
+  readonly resultingTier: WeaponTier;
+  readonly beforeDamage: number | null;
+  readonly afterDamage: number;
+  readonly cooldownSec: number;
+  readonly beforePerk: string | null;
+  readonly afterPerk: string;
+  readonly matchedSlotIndices: readonly number[];
+  readonly summaryText: string;
+  readonly detailNote: string;
+  readonly canEquip: boolean;
+  readonly blockReason: string | null;
+}
+
+export const WEAPON_TIER_ACCENT: Readonly<Record<WeaponTier, string>> = {
+  1: '#BFA272',
+  2: UI_THEME.elements.frost,
+  3: '#9A6BB8',
+  4: UI_THEME.lanternWarm,
+};
+
+export const WEAPON_TIER_RARITY: Readonly<Record<WeaponTier, WickRarity>> = {
+  1: 'common',
+  2: 'uncommon',
+  3: 'rare',
+  4: 'legendary',
+};
 
 const ELEMENT_RANK_ORDER: Readonly<Record<ElementType, number>> = {
   ember: 0,
@@ -574,8 +612,86 @@ export function previewWickPurchaseResonance(
 }
 
 /**
+ * 预览购入并装备/合成指定货架兵刃后的 T1→T4 伤害与成长特性跃迁、级联合阶参与槽位下标及满槽卖旧提示。
+ */
+export function previewWeaponPurchase(
+  player: ShopPlayerSnapshot,
+  item: Pick<WeaponShelfItem, 'weaponId' | 'tier' | 'name' | 'roleTag' | 'tierPerk'>,
+): WeaponPurchasePreview {
+  const spec = SHOP_WEAPON_SPECS_BY_ID[item.weaponId];
+  const mergeCheck = tryAddOrMergeWeapon(
+    player.weapons,
+    { id: item.weaponId, tier: item.tier, cooldownRemaining: 0 },
+    player.maxWeaponSlots,
+  );
+  const isMerge = mergeCheck.ok && mergeCheck.merged;
+  const isCascadeMerge = isMerge && mergeCheck.resultingTier >= item.tier + 2;
+  const resultingTier: WeaponTier = isMerge ? mergeCheck.resultingTier : item.tier;
+
+  const matchedSlotIndices: number[] = [];
+  if (isMerge) {
+    const used = new Set<number>();
+    for (let t = item.tier; t < resultingTier; t++) {
+      for (let i = 0; i < player.weapons.length; i++) {
+        const wp = player.weapons[i]!;
+        if (!used.has(i) && wp.id === item.weaponId && wp.tier === t) {
+          used.add(i);
+          matchedSlotIndices.push(i);
+          break;
+        }
+      }
+    }
+  }
+
+  const baseSummary = formatWeaponTierStatSummary(item.weaponId, item.tier);
+  const afterSummary = formatWeaponTierStatSummary(item.weaponId, resultingTier);
+  const beforeDamage = isMerge ? baseSummary.damage : null;
+  const afterDamage = afterSummary.damage;
+  const cooldownSec = afterSummary.cooldownSec;
+  const beforePerk = isMerge ? baseSummary.perk : null;
+  const afterPerk = afterSummary.perk;
+  const canEquip = mergeCheck.ok;
+  const blockReason = mergeCheck.ok ? null : `武器 ${player.maxWeaponSlots} 槽已满（右侧可卖旧腾槽）`;
+
+  let summaryText: string;
+  if (!canEquip) {
+    summaryText = `无法直接装备「${spec.name}」：${blockReason}`;
+  } else if (isCascadeMerge) {
+    summaryText = `级联合阶「${spec.name}」T${item.tier} → T${resultingTier}：${baseSummary.damage} → ${afterSummary.damage} 伤`;
+  } else if (isMerge) {
+    summaryText = `合成升阶「${spec.name}」T${item.tier} → T${resultingTier}：${baseSummary.damage} → ${afterSummary.damage} 伤`;
+  } else {
+    summaryText = `预览装备「${spec.name} · T${item.tier}」：${afterSummary.damage} 伤 · ${afterSummary.cooldownSec}s`;
+  }
+
+  const detailNote = isMerge
+    ? `成长特性：${baseSummary.perk} → ${afterSummary.perk}（冷却 ${afterSummary.cooldownSec}s）`
+    : `${spec.roleTag} · ${afterSummary.perk}（${spec.shortEffect}）`;
+
+  return {
+    weaponId: item.weaponId,
+    weaponName: spec.name,
+    tier: item.tier,
+    roleTag: item.roleTag ?? spec.roleTag,
+    isMerge,
+    isCascadeMerge,
+    resultingTier,
+    beforeDamage,
+    afterDamage,
+    cooldownSec,
+    beforePerk,
+    afterPerk,
+    matchedSlotIndices,
+    summaryText,
+    detailNote,
+    canEquip,
+    blockReason,
+  };
+}
+
+/**
  * 格式化 8 格货架商品视图模型：
- * - 精准预判武器 T1→T4 级联合成升阶
+ * - 精准预判武器 T1→T4 级联合成升阶、分阶色带、职能与特性徽标及满槽卖旧指引
  * - 精准预判灯芯 2/3/5 门派共鸣激活、触发阶段、5 槽上限、重名限制与「并蒂」2 件硬上限，并产出可读原因
  * - 精准呈现器物四品阶色带、流派契合标记、唯一/限持件数上限与禁购原因
  */
@@ -625,19 +741,24 @@ export function buildShopShelfViewModels(
 
     switch (item.category) {
       case 'weapon': {
+        const preview = previewWeaponPurchase(player, item);
+        const spec = SHOP_WEAPON_SPECS_BY_ID[item.weaponId];
+        const tierSummary = formatWeaponTierStatSummary(item.weaponId, item.tier);
+
         categoryLabel = '武器';
-        subtitle = `T${item.tier} 兵刃`;
-        accentColor = UI_THEME.lanternWarm;
-        const mergeCheck = tryAddOrMergeWeapon(
-          player.weapons,
-          { id: item.weaponId, tier: item.tier, cooldownRemaining: 0 },
-          player.maxWeaponSlots,
-        );
-        if (mergeCheck.ok && mergeCheck.merged) {
-          mergePreviewTier = mergeCheck.resultingTier;
-        }
-        if (!disabledReason && !mergeCheck.ok) {
-          disabledReason = `武器 ${player.maxWeaponSlots} 槽已满`;
+        rarity = WEAPON_TIER_RARITY[item.tier];
+        isLegendary = item.tier >= 4;
+        accentColor = WEAPON_TIER_ACCENT[item.tier];
+        subtitle = `T${item.tier} 兵刃 · ${tierSummary.damage} 伤 · ${tierSummary.cooldownSec}s`;
+        mergePreviewTier = !item.sold && preview.isMerge ? preview.resultingTier : null;
+        synergyTag = item.roleTag ?? spec.roleTag;
+        synergyMatched =
+          !item.sold &&
+          (preview.isMerge || Boolean(spec.affinitySects?.some((s) => equippedSects.has(s))));
+        ownedBadge = item.tierPerk ?? tierSummary.perk;
+
+        if (!disabledReason && preview.blockReason) {
+          disabledReason = preview.blockReason;
         }
         break;
       }

@@ -2564,6 +2564,51 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.22);
   box-shadow: 0 0 10px rgba(242, 179, 91, 0.45);
 }
+.iw-weapon-slot.is-just-bought {
+  border-color: ${UI_THEME.lanternWarm};
+  background: linear-gradient(135deg, rgba(242, 179, 91, 0.24) 0%, rgba(242, 179, 91, 0.1) 100%);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55), 0 0 10px rgba(242, 179, 91, 0.32);
+}
+.iw-weapon-slot.is-weapon-target-slot {
+  border-style: dashed;
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.14);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.42);
+}
+.iw-weapon-preview-banner {
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 179, 91, 0.35);
+  background: rgba(242, 179, 91, 0.1);
+  color: #F5E6C8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.iw-weapon-preview-banner.is-visible {
+  display: flex;
+}
+.iw-weapon-preview-banner.is-merge-upgrade {
+  border-color: rgba(242, 179, 91, 0.82);
+  background: rgba(242, 179, 91, 0.2);
+  color: #FFF6DC;
+  box-shadow: 0 0 12px rgba(242, 179, 91, 0.28);
+}
+.iw-weapon-preview-banner.is-blocked {
+  border-color: rgba(212, 118, 102, 0.58);
+  background: rgba(182, 82, 66, 0.22);
+  color: #F6CFC8;
+}
+.iw-weapon-preview-detail {
+  font-size: 10px;
+  font-weight: 500;
+  color: #D7CBB6;
+  line-height: 1.35;
+}
 .iw-tier-pill {
   font-size: 10px;
   font-weight: 800;
