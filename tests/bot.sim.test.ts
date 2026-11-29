@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { HAND_BASE_STATS, SECTS, WICKS_BY_ID } from '../src/data';
+import {
+  HAND_BASE_STATS,
+  M1_WICKS,
+  SECTS,
+  SHOP_ITEMS_BY_ID,
+  WICKS_BY_ID,
+} from '../src/data';
 import { CardEngine } from '../src/sim/cards';
 import { CombatSim } from '../src/sim/combat';
 import type { Card, ElementType, SimEvent, WickState } from '../src/sim/contracts';
 import { SeededRng, SimEventBus } from '../src/sim/core';
+import { createInitialShopPlayer } from '../src/sim/shop';
 import {
   BOT_POLICY_NAMES,
   createBotPolicy,
+  runGreedyNightShop,
 } from '../tools/sim/bot';
 import {
   formatSummaryTable,
@@ -488,5 +496,153 @@ describe('Headless Bot Rule-Changing Wicks (collectHandEvalOptions)', () => {
     expect(night2StartSnap!.cards.castsThisRun).toBeGreaterThan(0);
     // Kite retains interest reserve in Night 1 shop, so Night 2 must start with banked ink > 0 (for wick_miser_lamp)
     expect(night2StartSnap!.inkDrops).toBeGreaterThan(0);
+  });
+});
+
+describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () => {
+  it('draws from the full 40-wick Night Market pool by default (not stale m1_core 10-wick subset) and tracks purchased wick/item IDs', () => {
+    const m1Ids = new Set(M1_WICKS.map((w) => w.id));
+    const purchasedWicks = new Set<string>();
+    const purchasedItems = new Set<string>();
+
+    for (let i = 0; i < 18; i++) {
+      const base = createInitialShopPlayer('lantern_bearer', 0);
+      const richPlayer = { ...base, inkDrops: 120 };
+      const res = runGreedyNightShop(
+        8,
+        richPlayer,
+        'patient',
+        new SeededRng(`bot-full-pool-${i}`),
+      );
+      for (const wid of res.wicksPurchasedIds) purchasedWicks.add(wid);
+      for (const iid of res.itemsPurchasedIds) purchasedItems.add(iid);
+    }
+
+    const nonM1Count = Array.from(purchasedWicks).filter((id) => !m1Ids.has(id)).length;
+    expect(nonM1Count).toBeGreaterThanOrEqual(4);
+    expect(purchasedItems.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('skips a 3rd dual-sect (twin) wick cleanly at the 2-twin hard cap without aborting remaining shelf purchases', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const twinIds = Object.values(WICKS_BY_ID)
+      .filter((w) => Boolean(w.secondarySect))
+      .slice(0, 3);
+    expect(twinIds).toHaveLength(3);
+
+    const playerAtCap = {
+      ...base,
+      inkDrops: 120,
+      // Intentionally omit redundant WickState.secondarySect to verify bot resolves twin count via wickLookup!
+      wicks: twinIds.slice(0, 2).map((w) => ({
+        id: w.id,
+        sect: w.sect,
+        stacks: 0,
+      })),
+    };
+
+    // Shelf wick catalog contains ONLY the 3rd twin wick -> bot MUST skip it via wickLookup (not abort) and still buy weapons/items/manuals
+    const res = runGreedyNightShop(
+      10,
+      playerAtCap,
+      'patient',
+      new SeededRng('bot-twin-cap-guard'),
+      { wickPoolMode: 'full', wickCatalog: [twinIds[2]] },
+    );
+
+    expect(res.player.wicks).toHaveLength(2);
+    expect(res.wicksAcquired).toBe(0);
+    expect(res.weaponsBought + res.itemsBought + res.manualsBought).toBeGreaterThanOrEqual(2);
+  });
+
+  it('applies build-aware stat-item preference across same-rarity / custom catalog items and uses Night Market deck services deterministically', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const scrollCase = SHOP_ITEMS_BY_ID.ghost_scroll_case;
+    const mirror = SHOP_ITEMS_BY_ID.moonlight_mirror;
+    expect(scrollCase).toBeDefined();
+    expect(mirror).toBeDefined();
+    expect(scrollCase.rarity).toBe(mirror.rarity);
+
+    // 1) Same-rarity comparison via custom itemCatalog: custom card-engine item (+2 handLimit / +20% drawSpeed)
+    //    MUST beat same-rarity / same-price baseline item for patient policy (fails if statModifiers or itemCatalogMap is ignored!)
+    const customCardRelic = {
+      ...scrollCase,
+      id: 'custom_test_hand_engine',
+      name: '测试卷匣',
+      price: 30,
+    };
+    const sameRarityPeer = {
+      ...mirror,
+      id: 'custom_test_peer_mirror',
+      name: '测试铜镜',
+      price: 30,
+    };
+    const itemOnlyPlayer = {
+      ...base,
+      inkDrops: 35,
+      wicks: [
+        makeWick('wick_remnant_ember'),
+        makeWick('wick_cinnabar_furnace'),
+        makeWick('wick_crimson_lotus'),
+        makeWick('wick_ash_kiln'),
+        makeWick('wick_scorch_seal'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+      ],
+    };
+
+    const itemRes = runGreedyNightShop(
+      12,
+      itemOnlyPlayer,
+      'patient',
+      new SeededRng('bot-item-synergy-1'),
+      { wickPoolMode: 'full', itemCatalog: [sameRarityPeer, customCardRelic] },
+    );
+    expect(itemRes.itemsPurchasedIds).toEqual(['custom_test_hand_engine']);
+
+    // 2) Surplus ink with full wicks & T4 weapons triggers deterministic deck services (wax seal / incinerate / dye)
+    const richLatePlayer = { ...itemOnlyPlayer, inkDrops: 180 };
+    const svcA = runGreedyNightShop(
+      10,
+      richLatePlayer,
+      'patient',
+      new SeededRng('bot-deck-svc-det'),
+    );
+    const svcB = runGreedyNightShop(
+      10,
+      richLatePlayer,
+      'patient',
+      new SeededRng('bot-deck-svc-det'),
+    );
+    expect(svcA.deckServicesUsed).toBeGreaterThanOrEqual(1);
+    expect(svcA).toEqual(svcB);
+  });
+
+  it('aggregates Night Market itemPickCounts, wickPickCounts, and avgDeckServicesUsed deterministically in runPolicySimulation', () => {
+    const cfg = {
+      runs: 2,
+      nights: 3,
+      seedPrefix: 'bot-pool-telemetry',
+      walkerId: 'lantern_bearer' as const,
+      shop: true,
+    };
+    const a = runPolicySimulation(createBotPolicy('patient'), cfg);
+    const b = runPolicySimulation(createBotPolicy('patient'), cfg);
+
+    expect(stripTiming(a)).toEqual(stripTiming(b));
+    expect(typeof a.avgDeckServicesUsed).toBe('number');
+    expect(a.avgDeckServicesUsed).toBeGreaterThanOrEqual(0);
+    expect(sumValues(a.wickPickCounts)).toBeGreaterThanOrEqual(0);
+    expect(sumValues(a.itemPickCounts)).toBeGreaterThanOrEqual(0);
+    expect(sumValues(a.wickPickCounts) + sumValues(a.itemPickCounts) + sumValues(a.weaponPickCounts)).toBeGreaterThan(0);
+
+    const table = formatSummaryTable({ ...cfg, policies: ['patient'], json: false }, [a]);
+    expect(table).toContain('Night Market Pool Coverage:');
   });
 });

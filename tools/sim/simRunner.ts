@@ -108,6 +108,12 @@ export interface PolicySummary {
   weaponPickCounts: Record<WeaponId, number>;
   /** Combat `weapon_fired` counts per weapon ID across all runs. */
   weaponFireCounts: Record<WeaponId, number>;
+  /** Shop purchase counts per wick ID across all runs (full 40-wick pool coverage). */
+  wickPickCounts: Record<string, number>;
+  /** Shop purchase counts per stat item ID across all runs (Night Market item pool coverage). */
+  itemPickCounts: Record<string, number>;
+  /** Average Night Market deck-editing services (seal / incinerate / dye) used per run. */
+  avgDeckServicesUsed: number;
   msPerRun: number;
   totalRuntimeMs: number;
   nightSurvivalPct: number[];
@@ -193,6 +199,8 @@ export function runPolicySimulation(
   const elementCounts = createEmptyElementCounts();
   const weaponPickCounts = createEmptyWeaponCounts();
   const weaponFireCounts = createEmptyWeaponCounts();
+  const wickPickCounts: Record<string, number> = {};
+  const itemPickCounts: Record<string, number> = {};
 
   let wins = 0;
   let sumSurvivalNight = 0;
@@ -201,6 +209,7 @@ export function runPolicySimulation(
   let sumInkSpent = 0;
   let sumWicksAcquired = 0;
   let sumShopPurchases = 0;
+  let sumDeckServicesUsed = 0;
   let sumWeaponsEquipped = 0;
   let sumWeaponMerges = 0;
   let sumFinalHp = 0;
@@ -302,6 +311,7 @@ export function runPolicySimulation(
     let inkSpentInRun = 0;
     let wicksAcquiredInRun = 0;
     let shopPurchasesInRun = 0;
+    let deckServicesUsedInRun = 0;
     let weaponMergesInRun = 0;
 
     // Single CombatSim instance per run preserves wick stacks, hook counters, banked ink
@@ -365,6 +375,15 @@ export function runPolicySimulation(
             for (let w = 0; w < shopRes.weaponsPurchasedIds.length; w++) {
               weaponPickCounts[shopRes.weaponsPurchasedIds[w]] += 1;
             }
+            for (let wi = 0; wi < shopRes.wicksPurchasedIds.length; wi++) {
+              const wid = shopRes.wicksPurchasedIds[wi];
+              wickPickCounts[wid] = (wickPickCounts[wid] ?? 0) + 1;
+            }
+            for (let ii = 0; ii < shopRes.itemsPurchasedIds.length; ii++) {
+              const iid = shopRes.itemsPurchasedIds[ii];
+              itemPickCounts[iid] = (itemPickCounts[iid] ?? 0) + 1;
+            }
+            deckServicesUsedInRun += shopRes.deckServicesUsed;
             shopPurchasesInRun +=
               shopRes.wicksAcquired +
               shopRes.weaponsBought +
@@ -399,6 +418,7 @@ export function runPolicySimulation(
     sumInkSpent += inkSpentInRun;
     sumWicksAcquired += wicksAcquiredInRun;
     sumShopPurchases += shopPurchasesInRun;
+    sumDeckServicesUsed += deckServicesUsedInRun;
     sumWeaponsEquipped += finalSnap.player.weapons.length;
     sumWeaponMerges += weaponMergesInRun;
     if (finalSnap.phase === 'defeat') defeated = true;
@@ -485,6 +505,9 @@ export function runPolicySimulation(
     elementCounts,
     weaponPickCounts,
     weaponFireCounts,
+    wickPickCounts,
+    itemPickCounts,
+    avgDeckServicesUsed: sumDeckServicesUsed / denom,
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
     nightSurvivalPct,
@@ -645,6 +668,28 @@ export function formatSummaryTable(
           : '(none)';
       lines.push(
         `  ${s.policy.padEnd(10)} slots:${s.avgWeaponsEquipped.toFixed(1)} merges:${s.avgWeaponMerges.toFixed(2)}/run | ${picksText}`,
+      );
+    }
+
+    lines.push('');
+    lines.push('Night Market Pool Coverage:');
+    const compareAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    for (const s of summaries) {
+      const wickEntries = Object.entries(s.wickPickCounts).sort(
+        (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
+      );
+      const itemEntries = Object.entries(s.itemPickCounts).sort(
+        (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
+      );
+      const topItems =
+        itemEntries.length > 0
+          ? itemEntries
+              .slice(0, 6)
+              .map(([id, cnt]) => `${id}:${cnt}`)
+              .join(' ')
+          : '(none)';
+      lines.push(
+        `  ${s.policy.padEnd(10)} distinctWicks:${wickEntries.length} distinctItems:${itemEntries.length} deckSvc:${s.avgDeckServicesUsed.toFixed(2)}/run | topItems: ${topItems}`,
       );
     }
   }
