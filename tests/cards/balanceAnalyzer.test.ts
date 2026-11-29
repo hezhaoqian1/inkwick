@@ -1216,4 +1216,134 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
   });
+
+  it('第六轮非蒸汽并蒂融合三套牌组对照防回归：雷火劫 / 霜雷破 / 寒影缚第 10 夜极差 <= 1.55×（由 1.61× 收敛）且融合命中 >= 75%', () => {
+    const manualsN10: ManualLevelMap = {
+      high_card: 2,
+      pair: 2,
+      two_pair: 6,
+      three_of_a_kind: 4,
+      flush: 4,
+      straight: 6,
+      full_house: 6,
+      four_of_a_kind: 4,
+      straight_flush: 4,
+      five_of_a_kind: 2,
+    };
+
+    const makeDualDeck = (prefix: string, elA: Card['element'], elB: Card['element']): Card[] =>
+      Array.from({ length: 36 }, (_, i) => ({
+        id: `${prefix}_${i}`,
+        element: i % 2 === 0 ? elA : elB,
+        rank: 4 + (Math.floor(i / 2) % 6),
+        seal: i < 3 ? ('cinnabar' as const) : ('none' as const),
+      }));
+
+    const specs: readonly {
+      readonly id: string;
+      readonly deck: readonly Card[];
+      readonly wicks: readonly WickState[];
+    }[] = [
+      {
+        id: 'ember_thunder',
+        deck: makeDualDeck('r6et', 'ember', 'thunder'),
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+          { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      },
+      {
+        id: 'frost_thunder',
+        deck: makeDualDeck('r6ft', 'frost', 'thunder'),
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+          { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      },
+      {
+        id: 'frost_shadow',
+        deck: makeDualDeck('r6fs', 'frost', 'shadow'),
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+          { id: 'wick_dual_frost_shadow', sect: 'frost', secondarySect: 'shadow', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      },
+    ];
+
+    const TRIALS = 60;
+    const avgScores: number[] = [];
+    for (const spec of specs) {
+      const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
+      let sumEff = 0;
+      let fusHits = 0;
+      for (let t = 0; t < TRIALS; t++) {
+        const rng = new SeededRng(`r6-3deck-guard-${spec.id}-${t}`);
+        const hand = rng.shuffle(spec.deck.slice()).slice(0, 8);
+        let bestEff = -1;
+        let bestFus = false;
+        const chosen: Card[] = [];
+        const dfs = (start: number) => {
+          if (chosen.length >= 1) {
+            const ev = evaluateHand(chosen, evalOpts);
+            const chosenIds = new Set(chosen.map((c) => c.id));
+            const held = hand.filter((c) => !chosenIds.has(c.id));
+            const res = scoreHand(ev, {
+              handLevels: manualsN10,
+              handStatsTable: HAND_BASE_STATS,
+              wicks: spec.wicks,
+              wickCatalog: WICKS_BY_ID,
+              sectCatalog: SECTS,
+              heldCards: held,
+              handSizeBeforeCast: hand.length,
+              totalDeckSize: spec.deck.length,
+              deckCards: spec.deck,
+              walkerId: 'lantern_bearer',
+              inkDrops: 120,
+              burnedThisNight: 0,
+              dashesRecently: 1,
+              thunderChainsContext: 6,
+              frozenTargetCount: 3,
+              missingHpPct: 20,
+              nightNumber: 10,
+              isBossNight: false,
+              rng: new SeededRng(`r6-3deck-sc-${t}-${chosen.length}`),
+            });
+            const eff = res.finalScore * (1 + res.extraCasts);
+            if (eff > bestEff) {
+              bestEff = eff;
+              bestFus = res.fusionType !== null;
+            }
+          }
+          if (chosen.length === 5) return;
+          for (let i = start; i < hand.length; i++) {
+            chosen.push(hand[i]!);
+            dfs(i + 1);
+            chosen.pop();
+          }
+        };
+        dfs(0);
+        sumEff += bestEff;
+        if (bestFus) fusHits += 1;
+      }
+      avgScores.push(sumEff / TRIALS);
+      expect(fusHits / TRIALS).toBeGreaterThanOrEqual(0.75);
+    }
+
+    const maxAvg = Math.max(...avgScores);
+    const minAvg = Math.min(...avgScores);
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.55);
+
+    const scan = runWickPowerScan('r6-3deck-wick-scan-guard');
+    expect(scan.overpoweredWickIds).toHaveLength(0);
+    expect(scan.underpoweredWickIds).toHaveLength(0);
+  });
 });

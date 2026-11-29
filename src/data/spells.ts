@@ -157,7 +157,7 @@ export const FUSION_META: Readonly<Record<FusionType, FusionMeta>> = {
     name: '霜雷破',
     primaryColor: INK_PALETTE.elements.frost,
     secondaryColor: INK_PALETTE.elements.thunder,
-    spellMultiplier: 1.25,
+    spellMultiplier: 1.35,
     shortEffect: '电弧传导寒霜，连锁冻结并碎冰',
     description: '以霜气为桥、藤黄雷为矢，电弧所及之处迅速凝霜，对已冻结目标额外引爆碎冰重击。',
     combatKeywords: ['连锁控场', '群冻', '碎冰增伤'],

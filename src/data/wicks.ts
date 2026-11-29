@@ -337,9 +337,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 40,
-    shortEffect: '并蒂霜雷：霜雷破×1.35',
+    shortEffect: '并蒂霜雷：霜雷破×1.4',
     description:
-      '【并蒂：同时计入霜门与雷门】精准触发「霜雷破」（霜+雷）融合技时，总倍率 ×1.35、雷连锁 +1 且对冻结敌人 ×1.25 伤。',
+      '【并蒂：同时计入霜门与雷门】精准触发「霜雷破」（霜+雷）融合技时，+30 筹码、+6 倍率、总倍率 ×1.4、雷连锁 +3 且对冻结敌人 ×1.4 伤。',
     flavor: '“霜丝缠铜铃，寒音未落，金弧已顺冰面疾走。”',
     scoringRules: [
       {
@@ -348,10 +348,12 @@ export const WICKS: readonly WickDefinition[] = [
           requiresFusion: true,
           fusionTypes: ['frost_thunder'],
         },
-        mulMult: 1.35,
+        addChips: 30,
+        addMult: 6,
+        mulMult: 1.4,
         spellModifier: {
-          frozenTargetDamageMult: 1.25,
-          chainBonus: 1,
+          frozenTargetDamageMult: 1.4,
+          chainBonus: 3,
         },
       },
     ],

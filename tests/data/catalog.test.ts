@@ -118,6 +118,17 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     for (const fusion of FUSION_ORDER) {
       expect(seenPairs.has(fusion)).toBe(true);
     }
+
+    // 第六轮非蒸汽并蒂融合校准：并蒂·霜电铃与霜雷破法术系数补强（严守并蒂 ×1.35–×1.40 防膨胀锁）
+    expect(WICKS_BY_ID.wick_dual_frost_thunder?.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { requiresFusion: true, fusionTypes: ['frost_thunder'] },
+      addChips: 30,
+      addMult: 6,
+      mulMult: 1.4,
+      spellModifier: { frozenTargetDamageMult: 1.4, chainBonus: 3 },
+    });
+    expect(FUSION_META.frost_thunder.spellMultiplier).toBe(1.35);
   });
 
   it('enforces all designer M0 balance fixes (B1-B6 and anti-degeneracy locks)', () => {
