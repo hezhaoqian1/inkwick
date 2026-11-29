@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BASE_PLAYER_STATS } from '../../src/data';
+import { BASE_PLAYER_STATS, SHOP_ITEMS_BY_ID } from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
 import {
@@ -12,14 +12,17 @@ import { ShopUI } from '../../src/ui/ShopUI';
 import {
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
+  buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeHyperbolicArmorReduction,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
   formatPlayerStatsView,
+  formatShopPhaseBadge,
   getDeckCardActionEligibility,
 } from '../../src/ui/shopViewModel';
+import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
 
 describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
   it('builds 8 shelf card view models with weapon cascade merge preview, wick caps, and pending pack locks', () => {
@@ -757,5 +760,503 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     const tuneDownBlocked = getDeckCardActionEligibility(shadow9, 'tune_down', deckVm);
     expect(tuneDownBlocked.eligible).toBe(false);
     expect(tuneDownBlocked.reason).toContain('影 8');
+  });
+
+  it('populates item rarity accents, isLegendary, synergyTag/synergyMatched, ownedBadge, and maxOwned purchase guards', () => {
+    const rng = new SeededRng('track-b-item-vm');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 300);
+    // 仅装备一枚「烬 + 霜」并蒂灯芯：应匹配 ember / frost，不匹配纯 shadow 器物
+    const player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      ],
+      ownedItemIds: [
+        'bamboo_sandals',
+        'bamboo_sandals',
+        'folding_fan_sleeve',
+        'crimson_alchemy_furnace',
+      ],
+    };
+
+    const opened = openNightShop(12, player, [], rng);
+    const customState: ShopState = {
+      ...opened,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'item',
+          id: 'it_common',
+          itemId: 'bamboo_sandals',
+          rarity: 'common',
+          name: '青竹草履',
+          basePrice: 12,
+          price: 12,
+          locked: false,
+          sold: false,
+          shortEffect: '轻身走位，护甲略薄',
+          synergyTag: '轻身走位',
+        },
+        {
+          slotIndex: 1,
+          category: 'item',
+          id: 'it_uncommon',
+          itemId: 'jade_dice',
+          rarity: 'uncommon',
+          name: '青玉暗骰',
+          basePrice: 20,
+          price: 20,
+          locked: false,
+          sold: false,
+          shortEffect: '高幸运高暴击，身板变脆',
+        },
+        {
+          slotIndex: 2,
+          category: 'item',
+          id: 'it_rare',
+          itemId: 'ghost_scroll_case',
+          rarity: 'rare',
+          name: '百纳卷筒',
+          basePrice: 34,
+          price: 34,
+          locked: false,
+          sold: false,
+          shortEffect: '牌局引擎顶配，身板极脆',
+          maxOwned: 1,
+        },
+        {
+          slotIndex: 3,
+          category: 'item',
+          id: 'it_legendary_new',
+          itemId: 'celestial_script_casket',
+          rarity: 'legendary',
+          name: '天书金匣',
+          basePrice: 46,
+          price: 46,
+          locked: false,
+          sold: false,
+          shortEffect: '终极扩手速摸与奇运，护甲移速承压',
+          maxOwned: 1,
+          synergyTag: '终极大牌引擎',
+        },
+        {
+          slotIndex: 4,
+          category: 'item',
+          id: 'it_legendary_owned',
+          itemId: 'crimson_alchemy_furnace',
+          rarity: 'legendary',
+          name: '百劫丹炉',
+          basePrice: 44,
+          price: 44,
+          locked: false,
+          sold: false,
+          shortEffect: '三攻拉满的焚城丹炉，以命催火',
+          maxOwned: 1,
+        },
+        {
+          slotIndex: 5,
+          category: 'item',
+          id: 'it_limited_partial',
+          itemId: 'folding_fan_sleeve',
+          rarity: 'common',
+          name: '折扇锦囊',
+          basePrice: 13,
+          price: 13,
+          locked: false,
+          sold: false,
+          shortEffect: '多藏一符凑大牌，摸牌略缓',
+          maxOwned: 2,
+        },
+        {
+          slotIndex: 6,
+          category: 'item',
+          id: 'it_limited_unowned',
+          itemId: 'tortoise_ink_armor',
+          rarity: 'rare',
+          name: '玄龟墨甲',
+          basePrice: 32,
+          price: 32,
+          locked: false,
+          sold: false,
+          shortEffect: '重甲高血缓步镇场，屹立难撼',
+          maxOwned: 2,
+        },
+        {
+          slotIndex: 7,
+          category: 'wick',
+          id: 'wk_leg',
+          wickId: 'wick_eternal_rime',
+          sect: 'frost',
+          rarity: 'legendary',
+          isTwin: false,
+          name: '玄冰魄',
+          basePrice: 38,
+          price: 38,
+          locked: false,
+          sold: false,
+          shortEffect: '霜系绝品灯芯',
+        },
+      ],
+    };
+
+    const models = buildShopShelfViewModels(customState, player, undefined, SHOP_ITEMS_BY_ID);
+
+    // 1. 凡品（已持 2 件，无上限，流派 thunder/shadow 未命中）
+    expect(models[0]!.rarity).toBe('common');
+    expect(models[0]!.isLegendary).toBe(false);
+    expect(models[0]!.accentColor).toBe('#7A8E96');
+    expect(models[0]!.subtitle).toBe('凡品器物');
+    expect(models[0]!.synergyTag).toBe('轻身走位');
+    expect(models[0]!.synergyMatched).toBe(false);
+    expect(models[0]!.ownedBadge).toBe('已持 ×2');
+    expect(models[0]!.canBuy).toBe(true);
+
+    // 2. 良品（未持有，无上限，流派 shadow/misc 未命中）
+    expect(models[1]!.rarity).toBe('uncommon');
+    expect(models[1]!.isLegendary).toBe(false);
+    expect(models[1]!.accentColor).toBe(UI_THEME.elements.frost);
+    expect(models[1]!.synergyTag).toBe('高运暴击');
+    expect(models[1]!.synergyMatched).toBe(false);
+    expect(models[1]!.ownedBadge).toBeUndefined();
+
+    // 3. 珍品唯一（未持有 -> 唯一；affinitySects 含 frost -> 命中并蒂副门派 frost！）
+    expect(models[2]!.rarity).toBe('rare');
+    expect(models[2]!.isLegendary).toBe(false);
+    expect(models[2]!.accentColor).toBe('#9A6BB8');
+    expect(models[2]!.subtitle).toBe('珍品 · 唯一器物');
+    expect(models[2]!.synergyMatched).toBe(true);
+    expect(models[2]!.ownedBadge).toBe('唯一');
+    expect(models[2]!.canBuy).toBe(true);
+
+    // 4. 绝品唯一（未持有 -> 唯一 + 暖金边 + 契合 frost）
+    expect(models[3]!.rarity).toBe('legendary');
+    expect(models[3]!.isLegendary).toBe(true);
+    expect(models[3]!.accentColor).toBe(UI_THEME.lanternWarm);
+    expect(models[3]!.subtitle).toBe('绝品 · 唯一器物');
+    expect(models[3]!.synergyTag).toBe('终极大牌引擎');
+    expect(models[3]!.synergyMatched).toBe(true);
+    expect(models[3]!.ownedBadge).toBe('唯一');
+    expect(models[3]!.canBuy).toBe(true);
+
+    // 5. 绝品唯一（已持有 1/1 -> 拦截复购并给出清晰中文原因）
+    expect(models[4]!.rarity).toBe('legendary');
+    expect(models[4]!.isLegendary).toBe(true);
+    expect(models[4]!.synergyMatched).toBe(true);
+    expect(models[4]!.ownedBadge).toBe('已持 1/1');
+    expect(models[4]!.canBuy).toBe(false);
+    expect(models[4]!.disabledReason).toBe('已持有唯一器物');
+
+    // 6. 限持 2 件（已持 1/2 -> 可买）
+    expect(models[5]!.ownedBadge).toBe('已持 1/2');
+    expect(models[5]!.canBuy).toBe(true);
+
+    // 7. 限持 2 件（未持有 -> 限持 2）
+    expect(models[6]!.ownedBadge).toBe('限持 2');
+    expect(models[6]!.canBuy).toBe(true);
+
+    // 8. 限持 2 件已满 2/2 -> 拦截复购
+    const maxCapPlayer: ShopPlayerSnapshot = {
+      ...player,
+      ownedItemIds: ['folding_fan_sleeve', 'folding_fan_sleeve'],
+    };
+    const maxCapModels = buildShopShelfViewModels(
+      { ...customState, slots: [customState.slots[5]!] },
+      maxCapPlayer,
+    );
+    expect(maxCapModels[0]!.ownedBadge).toBe('已持 2/2');
+    expect(maxCapModels[0]!.canBuy).toBe(false);
+    expect(maxCapModels[0]!.disabledReason).toBe('已达持有上限 (2/2)');
+
+    // 9. 绝品灯芯同样填充 rarity 与 isLegendary
+    expect(models[7]!.rarity).toBe('legendary');
+    expect(models[7]!.isLegendary).toBe(true);
+  });
+
+  it('groups and sorts owned items by rarity descending then first acquisition order', () => {
+    expect(buildOwnedItemsSummary(undefined)).toEqual([]);
+    expect(buildOwnedItemsSummary([])).toEqual([]);
+
+    const summary = buildOwnedItemsSummary([
+      'bamboo_sandals', // common (first seen idx 0)
+      'jade_dice', // uncommon (idx 1)
+      'xuan_paper_vest', // common (idx 2)
+      'ghost_scroll_case', // rare (idx 3)
+      'bamboo_sandals', // common duplicate -> count 2
+      'celestial_script_casket', // legendary (idx 5)
+      'moonlight_mirror', // rare (idx 6)
+      'jade_heart_pitcher', // legendary (idx 7)
+    ]);
+
+    expect(summary.map((e) => e.itemId)).toEqual([
+      'celestial_script_casket',
+      'jade_heart_pitcher',
+      'ghost_scroll_case',
+      'moonlight_mirror',
+      'jade_dice',
+      'bamboo_sandals',
+      'xuan_paper_vest',
+    ]);
+    expect(summary[0]).toMatchObject({
+      name: '天书金匣',
+      rarity: 'legendary',
+      rarityLabel: '绝品',
+      accentColor: UI_THEME.lanternWarm,
+      count: 1,
+      maxOwned: 1,
+    });
+    expect(summary[5]).toMatchObject({
+      itemId: 'bamboo_sandals',
+      name: '青竹草履',
+      rarity: 'common',
+      rarityLabel: '凡品',
+      accentColor: '#7A8E96',
+      count: 2,
+    });
+  });
+
+  it('formats night-phase shelf badges across early (N1-6), mid (N7-13), and late (N14-20)', () => {
+    expect(formatShopPhaseBadge(1)).toEqual({
+      label: '初夜货架 · 凡/良品',
+      title: '第 1–6 夜以凡品/良品为主，第 5 夜初现珍品',
+    });
+    expect(formatShopPhaseBadge(6).label).toBe('初夜货架 · 凡/良品');
+    expect(formatShopPhaseBadge(7)).toEqual({
+      label: '中夜秘市 · 珍/绝品初现',
+      title: '第 7–13 夜珍品高率，第 9 夜解锁唯一绝品器物',
+    });
+    expect(formatShopPhaseBadge(13).label).toBe('中夜秘市 · 珍/绝品初现');
+    expect(formatShopPhaseBadge(14)).toEqual({
+      label: '终夜藏珍 · 绝品高率',
+      title: '第 14–20 夜珍品与绝品器物高概率现世',
+    });
+    expect(formatShopPhaseBadge(20).label).toBe('终夜藏珍 · 绝品高率');
+  });
+
+  it('renders ShopUI legendary styling, matched synergy tag, owned items overview, phase header, zero English enums, and zero vw/vh CSS', () => {
+    class MockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      children: MockEl[] = [];
+      parent: MockEl | null = null;
+      ownerDocument: MockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: MockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: MockEl): MockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): MockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: MockEl) => boolean): MockEl[] {
+        const res: MockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+
+    class MockDoc {
+      defaultView = null;
+      head: MockEl;
+      private byId = new Map<string, MockEl>();
+      constructor() {
+        this.head = new MockEl(this, 'head');
+      }
+      getElementById(id: string): MockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MockEl {
+        const el = new MockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MockDoc();
+    const root = new MockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    // 验证注入的样式表严格零 vw/vh 单位，并包含新视觉样式选择器
+    const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+    expect(styleEl).not.toBeNull();
+    expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+    expect(styleEl.textContent).toContain('.iw-shelf-card.is-legendary');
+    expect(styleEl.textContent).toContain('.iw-shelf-tag.is-matched');
+    expect(styleEl.textContent).toContain('.iw-owned-item-pill');
+
+    const rng = new SeededRng('shop-ui-track-b');
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 200);
+    const player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+      ownedItemIds: ['celestial_script_casket', 'bamboo_sandals', 'bamboo_sandals'],
+    };
+
+    const openedLate = openNightShop(15, player, [], rng);
+    const lateState: ShopState = {
+      ...openedLate,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'item',
+          id: 'it_leg_active',
+          itemId: 'jade_heart_pitcher',
+          rarity: 'legendary',
+          name: '冰心玉壶',
+          basePrice: 45,
+          price: 45,
+          locked: false,
+          sold: false,
+          shortEffect: '终夜铁壁四维防御，以静制动',
+          maxOwned: 1,
+          synergyTag: '终夜铁壁长明',
+        },
+        {
+          slotIndex: 1,
+          category: 'item',
+          id: 'it_leg_sold',
+          itemId: 'impermanence_mirror',
+          rarity: 'legendary',
+          name: '无常玄镜',
+          basePrice: 48,
+          price: 48,
+          locked: false,
+          sold: true,
+          shortEffect: '超远溢暴狙杀绝品，极致玻璃身板',
+          maxOwned: 1,
+          synergyTag: '绝品溢暴狙杀',
+        },
+        ...openedLate.slots.slice(2),
+      ],
+    };
+
+    shopUI.update(lateState, player);
+
+    // 1. 左栏阶段头随夜数动态切换至终夜藏珍
+    const phasePill = root.findByClass('iw-shop-phase-pill')!;
+    expect(phasePill.textContent).toBe('终夜藏珍 · 绝品高率');
+    expect(phasePill.classList.contains('is-late')).toBe(true);
+
+    // 2. 绝品未售出卡片带 .is-legendary 与 .is-synergy-match；已售出绝品卡片不带 .is-legendary
+    const shelfCards = root.findAll((el) => el.classList.contains('iw-shelf-card'));
+    expect(shelfCards[0]!.classList.contains('is-legendary')).toBe(true);
+    expect(shelfCards[0]!.classList.contains('is-synergy-match')).toBe(true);
+    expect(shelfCards[1]!.classList.contains('is-sold')).toBe(true);
+    expect(shelfCards[1]!.classList.contains('is-legendary')).toBe(false);
+
+    // 3. 契合标签带 .iw-shelf-tag.is-matched 且带 ✦ 前缀；唯一标记带 .iw-shelf-owned-pill.is-unique
+    const matchedTag = shelfCards[0]!.findByClass('iw-shelf-tag')!;
+    expect(matchedTag.classList.contains('is-matched')).toBe(true);
+    expect(matchedTag.textContent).toBe('✦ 终夜铁壁长明');
+    const uniquePill = shelfCards[0]!.findByClass('iw-shelf-owned-pill')!;
+    expect(uniquePill.classList.contains('is-unique')).toBe(true);
+    expect(uniquePill.textContent).toBe('唯一');
+
+    // 4. 右栏展示「已持夜市器物（3 件）」及合并计数与详览 tooltip
+    const ownedPills = root.findAll((el) => el.classList.contains('iw-owned-item-pill'));
+    expect(ownedPills).toHaveLength(2);
+    expect(ownedPills[0]!.textContent).toBe('天书金匣');
+    expect(ownedPills[0]!.classList.contains('is-legendary')).toBe(true);
+    expect(ownedPills[0]!.title).toContain('终极扩手速摸与奇运');
+    expect(ownedPills[0]!.title).toContain('+2 手牌上限');
+    expect(ownedPills[0]!.title).toContain('-10% 攻速');
+    expect(ownedPills[1]!.textContent).toBe('青竹草履 ×2');
+
+    // 4b. 负护甲时 formatPlayerStatsView 必须明示承伤增幅（防玩家踩负甲暗坑）
+    const negArmorEntries = formatPlayerStatsView({ ...BASE_PLAYER_STATS, armor: -3 }, []);
+    const negArmorEntry = negArmorEntries.find((e) => e.key === 'armor')!;
+    expect(negArmorEntry.tone).toBe('negative');
+    expect(negArmorEntry.valueText).toBe('-3 (承伤+20%)');
+
+    // 5. 全界面玩家可见文本严禁泄漏英文枚举名
+    const allVisibleText = root.collectAllText();
+    expect(allVisibleText).toContain('已持夜市器物（3 件）');
+    expect(allVisibleText).not.toMatch(
+      /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|card_pack|gold_wax|cinnabar|glaze|ink_seal)\b/i,
+    );
+
+    // 6. 切换回初夜时阶段头正确更新
+    const earlyState = openNightShop(2, player, [], rng);
+    shopUI.update(earlyState, player);
+    expect(phasePill.textContent).toBe('初夜货架 · 凡/良品');
+    expect(phasePill.classList.contains('is-late')).toBe(false);
+    expect(phasePill.classList.contains('is-mid')).toBe(false);
+
+    shopUI.destroy();
   });
 });

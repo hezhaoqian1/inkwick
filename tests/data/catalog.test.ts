@@ -9,9 +9,11 @@ import {
   FUSION_ORDER,
   HAND_BASE_STATS,
   INK_PALETTE,
+  ITEM_RARITY_WEIGHTS_BY_PHASE,
   M1_WICKS,
   SECTS,
   SHOP_ITEMS,
+  SHOP_ITEMS_BY_ID,
   SHOP_SHELF_CONFIG,
   WALKERS,
   WALKERS_BY_ID,
@@ -52,7 +54,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       handCount: 10,
       fusionCount: 6,
       sealCount: 4,
-      shopItemCount: 16,
+      shopItemCount: 32,
     });
   });
 
@@ -662,7 +664,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(extreme.damagePct).toBe(0.2);
   });
 
-  it('defines night market rules, tightened incinerate pricing, disabled M0 random dual-sect affixes, and 16 items covering all 13 stats', () => {
+  it('defines night market rules, tightened incinerate pricing, disabled M0 random dual-sect affixes, and 32 curated items covering all 13 stats', () => {
     expect(SHOP_SHELF_CONFIG).toEqual({
       weapons: 2,
       wicks: 2,
@@ -707,13 +709,73 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(getShopRerollPrice(1, 2)).toBe(8);
     expect(getShopRerollPrice(1, 0, 1.15)).toBe(5);
 
-    expect(SHOP_ITEMS).toHaveLength(16);
+    expect(ITEM_RARITY_WEIGHTS_BY_PHASE.early.legendary).toBe(0);
+    expect(ITEM_RARITY_WEIGHTS_BY_PHASE.mid.legendary).toBeGreaterThan(0);
+    expect(ITEM_RARITY_WEIGHTS_BY_PHASE.late.legendary).toBeGreaterThan(
+      ITEM_RARITY_WEIGHTS_BY_PHASE.mid.legendary,
+    );
+
+    expect(SHOP_ITEMS).toHaveLength(32);
+    const rarityCounts = { common: 0, uncommon: 0, rare: 0, legendary: 0 };
     const touchedStats = new Set<string>();
+    const pctKeys = new Set([
+      'dodge',
+      'moveSpeedPct',
+      'damagePct',
+      'attackSpeed',
+      'range',
+      'critChance',
+      'pickupRangePct',
+      'drawSpeed',
+    ]);
+    const labelMap: Record<string, string> = {
+      maxHp: '最大生命',
+      hpRegen: '生命回复/秒',
+      armor: '护甲',
+      dodge: '闪避',
+      moveSpeedPct: '移速',
+      damagePct: '伤害',
+      attackSpeed: '攻速',
+      range: '射程',
+      critChance: '暴击',
+      luck: '幸运',
+      pickupRangePct: '拾取范围',
+      drawSpeed: '摸牌速度',
+      handLimit: '手牌上限',
+    };
+
     for (const item of SHOP_ITEMS) {
-      for (const key of Object.keys(item.statModifiers)) {
+      expect(SHOP_ITEMS_BY_ID[item.id]).toBe(item);
+      rarityCounts[item.rarity] += 1;
+      expect(item.pros.length).toBeGreaterThan(0);
+      expect(item.flavor.trim().length).toBeGreaterThan(0);
+      expect(item.synergyTag && item.synergyTag.trim().length > 0).toBe(true);
+
+      const expectedPros: string[] = [];
+      const expectedCons: string[] = [];
+      for (const [key, rawVal] of Object.entries(item.statModifiers)) {
+        if (rawVal === undefined || rawVal === 0) continue;
         touchedStats.add(key.replace(/Pct$/, ''));
+        const isPct = pctKeys.has(key);
+        const absDisplay = isPct ? `${Math.round(Math.abs(rawVal) * 100)}%` : `${Math.abs(rawVal)}`;
+        const formatted = `${rawVal > 0 ? '+' : '-'}${absDisplay} ${labelMap[key]}`;
+        if (rawVal > 0) {
+          expectedPros.push(formatted);
+        } else {
+          expectedCons.push(formatted);
+        }
       }
+      expect(item.pros).toEqual(expectedPros);
+      expect(item.cons).toEqual(expectedCons);
     }
+
+    expect(rarityCounts).toEqual({
+      common: 10,
+      uncommon: 10,
+      rare: 8,
+      legendary: 4,
+    });
+
     const all13Stats = [
       'maxHp',
       'hpRegen',

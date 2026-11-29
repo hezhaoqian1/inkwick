@@ -12,7 +12,7 @@ import {
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { countTwinWicks } from '../sim/cards/scoring';
-import type { ActiveWaxSeal, WickDefinition } from '../sim/cards/types';
+import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   ELEMENTS,
   type Card,
@@ -20,6 +20,7 @@ import {
   type HandType,
   type ManualLevelMap,
   type PlayerStats,
+  type SectType,
   type WeaponInstance,
   type WeaponTier,
   type WickState,
@@ -56,6 +57,37 @@ export type DeckServiceInteractMode =
   | 'tune_down'
   | 'duplicate';
 
+export interface ShopItemViewCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly rarity: WickRarity;
+  readonly pros: readonly string[];
+  readonly cons: readonly string[];
+  readonly shortEffect: string;
+  readonly maxOwned?: number;
+  readonly synergyTag?: string;
+  readonly affinitySects?: readonly SectType[];
+}
+
+export interface OwnedItemSummaryEntry {
+  readonly itemId: string;
+  readonly name: string;
+  readonly rarity: WickRarity;
+  readonly rarityLabel: string;
+  readonly accentColor: string;
+  readonly count: number;
+  readonly maxOwned?: number;
+  readonly synergyTag?: string;
+  readonly pros: readonly string[];
+  readonly cons: readonly string[];
+  readonly shortEffect: string;
+}
+
+export interface ShopPhaseBadge {
+  readonly label: string;
+  readonly title: string;
+}
+
 export interface ShelfCardViewModel {
   readonly item: ShopShelfItem;
   readonly categoryLabel: string;
@@ -69,6 +101,11 @@ export interface ShelfCardViewModel {
   readonly mergePreviewTier: WeaponTier | null;
   readonly pros: readonly string[];
   readonly cons: readonly string[];
+  readonly rarity?: WickRarity;
+  readonly isLegendary?: boolean;
+  readonly synergyTag?: string;
+  readonly synergyMatched?: boolean;
+  readonly ownedBadge?: string;
 }
 
 export interface ManualPackChoiceViewModel {
@@ -139,12 +176,124 @@ const ELEMENT_RANK_ORDER: Readonly<Record<ElementType, number>> = {
   shadow: 3,
 };
 
-const RARITY_CN: Readonly<Record<WickDefinition['rarity'], string>> = {
+const RARITY_CN: Readonly<Record<WickRarity, string>> = {
   common: '凡品',
   uncommon: '良品',
   rare: '珍品',
   legendary: '绝品',
 };
+
+const ITEM_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
+  common: '#7A8E96',
+  uncommon: UI_THEME.elements.frost,
+  rare: '#9A6BB8',
+  legendary: UI_THEME.lanternWarm,
+};
+
+const RARITY_DESC_ORDER: Readonly<Record<WickRarity, number>> = {
+  legendary: 0,
+  rare: 1,
+  uncommon: 2,
+  common: 3,
+};
+
+function countOwnedItemIds(ownedItemIds: readonly string[] | undefined, itemId: string): number {
+  if (!ownedItemIds || ownedItemIds.length === 0) return 0;
+  let count = 0;
+  for (let i = 0; i < ownedItemIds.length; i++) {
+    if (ownedItemIds[i] === itemId) count += 1;
+  }
+  return count;
+}
+
+function formatOwnedBadge(ownedCount: number, maxOwned?: number): string | undefined {
+  if (maxOwned === 1) {
+    return ownedCount >= 1 ? '已持 1/1' : '唯一';
+  }
+  if (maxOwned !== undefined) {
+    return ownedCount > 0 ? `已持 ${ownedCount}/${maxOwned}` : `限持 ${maxOwned}`;
+  }
+  if (ownedCount > 0) {
+    return `已持 ×${ownedCount}`;
+  }
+  return undefined;
+}
+
+/**
+ * 按当前夜数返回左栏货架阶段徽标与悬停说明（纯中文无英文枚举）：
+ * - 第 1–6 夜：初夜货架 · 凡/良品
+ * - 第 7–13 夜：中夜秘市 · 珍/绝品初现
+ * - 第 14–20 夜：终夜藏珍 · 绝品高率
+ */
+export function formatShopPhaseBadge(night: number): ShopPhaseBadge {
+  if (night <= 6) {
+    return {
+      label: '初夜货架 · 凡/良品',
+      title: '第 1–6 夜以凡品/良品为主，第 5 夜初现珍品',
+    };
+  }
+  if (night <= 13) {
+    return {
+      label: '中夜秘市 · 珍/绝品初现',
+      title: '第 7–13 夜珍品高率，第 9 夜解锁唯一绝品器物',
+    };
+  }
+  return {
+    label: '终夜藏珍 · 绝品高率',
+    title: '第 14–20 夜珍品与绝品器物高概率现世',
+  };
+}
+
+/**
+ * 汇总玩家已持有的夜市器物（合并同名件数，按品阶 绝品→珍品→良品→凡品 降序，同品阶按首次入手顺序）。
+ */
+export function buildOwnedItemsSummary(
+  ownedItemIds: readonly string[] | undefined,
+  itemCatalog: Readonly<Record<string, ShopItemViewCatalogEntry>> = SHOP_ITEMS_BY_ID,
+): readonly OwnedItemSummaryEntry[] {
+  if (!ownedItemIds || ownedItemIds.length === 0) return [];
+
+  const grouped = new Map<string, { count: number; firstIndex: number }>();
+  for (let i = 0; i < ownedItemIds.length; i++) {
+    const id = ownedItemIds[i]!;
+    const existing = grouped.get(id);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      grouped.set(id, { count: 1, firstIndex: i });
+    }
+  }
+
+  const entries: { readonly entry: OwnedItemSummaryEntry; readonly firstIndex: number }[] = [];
+  for (const [itemId, meta] of grouped.entries()) {
+    const def = itemCatalog[itemId];
+    const rarity: WickRarity = def?.rarity ?? 'common';
+    entries.push({
+      firstIndex: meta.firstIndex,
+      entry: {
+        itemId,
+        name: def?.name ?? '夜市器物',
+        rarity,
+        rarityLabel: RARITY_CN[rarity],
+        accentColor: ITEM_RARITY_ACCENT[rarity],
+        count: meta.count,
+        ...(def?.maxOwned !== undefined ? { maxOwned: def.maxOwned } : {}),
+        ...(def?.synergyTag !== undefined ? { synergyTag: def.synergyTag } : {}),
+        pros: def?.pros ?? [],
+        cons: def?.cons ?? [],
+        shortEffect: def?.shortEffect ?? '',
+      },
+    });
+  }
+
+  entries.sort((a, b) => {
+    const rarityDiff = RARITY_DESC_ORDER[a.entry.rarity] - RARITY_DESC_ORDER[b.entry.rarity];
+    if (rarityDiff !== 0) return rarityDiff;
+    return a.firstIndex - b.firstIndex;
+  });
+
+  return entries.map((e) => e.entry);
+}
 
 /**
  * 双曲线护甲等效减伤比例：`armor / (15 + armor)`（如 5 甲 = 25%，15 甲 = 50%）
@@ -180,16 +329,27 @@ export function computeWeaponSellRefund(
  * 格式化 8 格货架商品视图模型：
  * - 精准预判武器 T1→T4 级联合成升阶
  * - 精准预判灯芯 5 槽上限、重名限制与「并蒂」2 件硬上限，并产出可读原因
+ * - 精准呈现器物四品阶色带、流派契合标记、唯一/限持件数上限与禁购原因
  */
 export function buildShopShelfViewModels(
   state: ShopState,
   player: ShopPlayerSnapshot,
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemViewCatalogEntry>> = SHOP_ITEMS_BY_ID,
 ): readonly ShelfCardViewModel[] {
   const hasPendingCardPack = state.pendingCardPack !== null;
   const hasPendingManualPack = state.pendingManualPack !== null;
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
   const currentTwinCount = countTwinWicks(player.wicks, wickCatalog);
+  const equippedSects = new Set<SectType>();
+  for (let i = 0; i < player.wicks.length; i++) {
+    const w = player.wicks[i]!;
+    equippedSects.add(w.sect);
+    const secondary = w.secondarySect ?? wickCatalog[w.id]?.secondarySect;
+    if (secondary) {
+      equippedSects.add(secondary);
+    }
+  }
 
   return state.slots.map((item): ShelfCardViewModel => {
     const canAfford = player.inkDrops >= item.price;
@@ -201,6 +361,11 @@ export function buildShopShelfViewModels(
     let pros: readonly string[] = [];
     let cons: readonly string[] = [];
     let disabledReason: string | null = null;
+    let rarity: WickRarity | undefined;
+    let isLegendary: boolean | undefined;
+    let synergyTag: string | undefined;
+    let synergyMatched: boolean | undefined;
+    let ownedBadge: string | undefined;
 
     if (item.sold) {
       disabledReason = '已售罄';
@@ -233,6 +398,8 @@ export function buildShopShelfViewModels(
 
       case 'wick': {
         categoryLabel = '灯芯';
+        rarity = item.rarity;
+        isLegendary = item.rarity === 'legendary';
         accentColor = getSectColor(item.sect);
         if (item.secondarySect) {
           secondaryAccentColor = getSectColor(item.secondarySect);
@@ -254,13 +421,33 @@ export function buildShopShelfViewModels(
       }
 
       case 'item': {
+        const itemDef = itemCatalog[item.itemId];
+        const effectiveMaxOwned = item.maxOwned ?? itemDef?.maxOwned;
+        const ownedCount = countOwnedItemIds(player.ownedItemIds, item.itemId);
+
         categoryLabel = '道具';
-        subtitle = `${RARITY_CN[item.rarity]}器物`;
-        accentColor = UI_THEME.elements.frost;
-        const itemDef = SHOP_ITEMS_BY_ID[item.itemId];
+        rarity = item.rarity;
+        isLegendary = item.rarity === 'legendary';
+        accentColor = ITEM_RARITY_ACCENT[item.rarity];
+        subtitle =
+          effectiveMaxOwned === 1
+            ? `${RARITY_CN[item.rarity]} · 唯一器物`
+            : `${RARITY_CN[item.rarity]}器物`;
+        synergyTag = item.synergyTag ?? itemDef?.synergyTag;
+        synergyMatched = Boolean(
+          itemDef?.affinitySects && itemDef.affinitySects.some((sect) => equippedSects.has(sect)),
+        );
+        ownedBadge = formatOwnedBadge(ownedCount, effectiveMaxOwned);
+
         if (itemDef) {
           pros = itemDef.pros;
           cons = itemDef.cons;
+        }
+        if (!disabledReason && effectiveMaxOwned !== undefined && ownedCount >= effectiveMaxOwned) {
+          disabledReason =
+            effectiveMaxOwned === 1
+              ? '已持有唯一器物'
+              : `已达持有上限 (${ownedCount}/${effectiveMaxOwned})`;
         }
         break;
       }
@@ -297,6 +484,11 @@ export function buildShopShelfViewModels(
       mergePreviewTier,
       pros,
       cons,
+      ...(rarity !== undefined ? { rarity } : {}),
+      ...(isLegendary !== undefined ? { isLegendary } : {}),
+      ...(synergyTag !== undefined ? { synergyTag } : {}),
+      ...(synergyMatched !== undefined ? { synergyMatched } : {}),
+      ...(ownedBadge !== undefined ? { ownedBadge } : {}),
     };
   });
 }
@@ -658,7 +850,12 @@ export function formatPlayerStatsView(
     {
       key: 'armor',
       label: '护甲',
-      valueText: stats.armor > 0 ? `${Math.round(stats.armor)} (减伤${armorDrPct}%)` : `${Math.round(stats.armor)}`,
+      valueText:
+        stats.armor > 0
+          ? `${Math.round(stats.armor)} (减伤${armorDrPct}%)`
+          : stats.armor < 0
+            ? `${Math.round(stats.armor)} (承伤+${Math.round(Math.min(1, Math.abs(stats.armor) / 15) * 100)}%)`
+            : `${Math.round(stats.armor)}`,
       tone:
         stats.armor > BASE_PLAYER_STATS.armor
           ? 'positive'

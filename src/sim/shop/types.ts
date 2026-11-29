@@ -60,7 +60,9 @@ export interface WickShelfItem extends ShopShelfItemBase {
 export interface StatItemShelfItem extends ShopShelfItemBase {
   readonly category: 'item';
   readonly itemId: string;
-  readonly rarity: Exclude<WickRarity, 'legendary'>;
+  readonly rarity: WickRarity;
+  readonly synergyTag?: string;
+  readonly maxOwned?: number;
 }
 
 export interface CardPackShelfItem extends ShopShelfItemBase {

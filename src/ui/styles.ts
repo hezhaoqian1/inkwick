@@ -2074,6 +2074,26 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.lanternWarm};
   letter-spacing: 0.06em;
 }
+.iw-shop-phase-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(233, 225, 207, 0.09);
+  border: 1px solid rgba(233, 225, 207, 0.22);
+  color: #D8CEBC;
+  white-space: nowrap;
+}
+.iw-shop-phase-pill.is-mid {
+  background: rgba(154, 107, 184, 0.2);
+  border-color: rgba(154, 107, 184, 0.48);
+  color: #E7D6F5;
+}
+.iw-shop-phase-pill.is-late {
+  background: rgba(242, 179, 91, 0.2);
+  border-color: rgba(242, 179, 91, 0.56);
+  color: #FFF0CC;
+}
 .iw-shop-scroll {
   flex: 1;
   min-height: 0;
@@ -2096,8 +2116,8 @@ const INKWICK_UI_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 4px;
-  padding: 8px 9px 7px;
+  gap: 3px;
+  padding: 6px 8px 6px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.2);
@@ -2116,6 +2136,18 @@ const INKWICK_UI_CSS = `
 .iw-shelf-card:hover:not(.is-sold) {
   background: rgba(233, 225, 207, 0.09);
   border-color: rgba(242, 179, 91, 0.55);
+}
+.iw-shelf-card.is-synergy-match:not(.is-legendary):not(.is-sold) {
+  border-color: rgba(242, 179, 91, 0.42);
+}
+.iw-shelf-card.is-legendary {
+  border-color: rgba(242, 179, 91, 0.72);
+  background: rgba(242, 179, 91, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(242, 179, 91, 0.25);
+}
+.iw-shelf-card.is-legendary:hover:not(.is-sold) {
+  border-color: rgba(242, 179, 91, 0.9);
+  background: rgba(242, 179, 91, 0.14);
 }
 .iw-shelf-card.is-locked {
   border-color: ${UI_THEME.lanternWarm};
@@ -2151,9 +2183,46 @@ const INKWICK_UI_CSS = `
   font-size: 11px;
   color: ${UI_THEME.inkMuted};
 }
+.iw-shelf-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.iw-shelf-tag {
+  font-size: 10px;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: rgba(233, 225, 207, 0.1);
+  color: #D8CEBC;
+}
+.iw-shelf-tag.is-matched {
+  background: rgba(242, 179, 91, 0.22);
+  border: 1px solid rgba(242, 179, 91, 0.55);
+  color: #FFF2CC;
+  font-weight: 700;
+}
+.iw-shelf-owned-pill {
+  font-size: 10px;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: rgba(62, 124, 140, 0.22);
+  color: #CBEAF0;
+  font-variant-numeric: tabular-nums;
+}
+.iw-shelf-owned-pill.is-unique {
+  background: rgba(242, 179, 91, 0.18);
+  border: 1px solid rgba(242, 179, 91, 0.52);
+  color: #FFEBB8;
+  font-weight: 700;
+}
 .iw-shelf-effect {
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.32;
   color: #E7DEC9;
 }
 .iw-shelf-merge-badge {
@@ -2184,8 +2253,8 @@ const INKWICK_UI_CSS = `
 .iw-stat-con {
   padding: 1px 5px;
   border-radius: 3px;
-  background: rgba(233, 225, 207, 0.1);
-  color: #C7B9A3;
+  background: rgba(182, 82, 66, 0.18);
+  color: #E8BDB5;
 }
 .iw-shelf-actions {
   display: flex;
@@ -2484,6 +2553,32 @@ const INKWICK_UI_CSS = `
 .iw-stat-line .is-pos { color: #B9E5EC; font-weight: 700; }
 .iw-stat-line .is-neg { color: #C2A88C; }
 .iw-stat-line .is-cap { color: ${UI_THEME.lanternWarm}; font-weight: 800; }
+.iw-owned-items-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.iw-owned-item-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  background: rgba(21, 18, 14, 0.62);
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  border-left: 3px solid var(--item-accent, #7A8E96);
+  color: #E7DEC9;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.iw-owned-item-pill.is-legendary {
+  background: rgba(242, 179, 91, 0.14);
+  border-color: rgba(242, 179, 91, 0.52);
+  border-left: 3px solid ${UI_THEME.lanternWarm};
+  color: #FFF2CC;
+}
 
 /* Card Pack 3-Pick-1 Overlay */
 .iw-pack-modal {
