@@ -113,13 +113,13 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(sorted[3]!.scoreRole).toBe('scoring');
     expect(sorted[2]!.scoreRole).toBe('none');
 
-    // Left-to-right wick ordering test: 守财灯(+10 mult at 150 ink) BEFORE 断弦(×3.0) > 断弦 BEFORE 守财灯
+    // Left-to-right wick ordering test: 守财灯(+15 mult at 150 ink) BEFORE 断弦(×3.0) > 断弦 BEFORE 守财灯
     const twoCardHand: Card[] = [
       { id: 'p1', element: 'ember', rank: 6, seal: 'none' },
       { id: 'p2', element: 'ember', rank: 6, seal: 'none' },
     ];
     const addBeforeMul = computeHandPreview(twoCardHand, [0, 1], {
-      inkDrops: 150, // +10 mult from 守财灯 (per 15 ink, cap +14)
+      inkDrops: 150, // +15 mult from 守财灯 (per 10 ink, cap +18)
       wicks: [
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
         { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
@@ -132,9 +132,9 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
       ],
     })!;
-    // ((2 + 10) * 3) * 1.1 = 39.6 vs ((2 * 3) + 10) * 1.1 = 17.6
-    expect(addBeforeMul.estimatedMult).toBe(39.6);
-    expect(mulBeforeAdd.estimatedMult).toBe(17.6);
+    // ((2 + 15) * 3) * 1.1 = 56.1 vs ((2 * 3) + 15) * 1.1 = 23.1
+    expect(addBeforeMul.estimatedMult).toBe(56.1);
+    expect(mulBeforeAdd.estimatedMult).toBe(23.1);
     expect(addBeforeMul.estimatedScore).toBeGreaterThan(mulBeforeAdd.estimatedScore);
   });
 
