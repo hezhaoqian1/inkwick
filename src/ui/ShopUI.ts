@@ -655,16 +655,16 @@ export class ShopUI {
       if (vm.isLegendary && !item.sold) card.classList.add('is-legendary');
       if (vm.synergyMatched && !item.sold) card.classList.add('is-synergy-match');
 
-      const body = createEl(doc, 'div');
+      const body = createEl(doc, 'div', 'iw-shelf-body');
       body.style.display = 'flex';
       body.style.flexDirection = 'column';
-      body.style.gap = '3px';
+      body.style.gap = '2px';
 
       const topRow = createEl(doc, 'div', 'iw-shelf-top');
       const nameWrap = createEl(doc, 'span', 'iw-shelf-name');
       if (item.category === 'wick' && item.secondarySect) {
         nameWrap.appendChild(
-          createIconSpan(doc, renderDualLotusSvg(item.sect, item.secondarySect, 16)),
+          createIconSpan(doc, renderDualLotusSvg(item.sect, item.secondarySect, 15)),
         );
       }
       nameWrap.appendChild(createEl(doc, 'span', undefined, item.name));
@@ -673,8 +673,14 @@ export class ShopUI {
 
       body.appendChild(createEl(doc, 'div', 'iw-shelf-sub', vm.subtitle));
 
-      if (vm.synergyTag || vm.ownedBadge) {
+      const showMergeBadge = vm.mergePreviewTier !== null && !item.sold;
+      if (vm.synergyTag || vm.ownedBadge || showMergeBadge) {
         const badgesRow = createEl(doc, 'div', 'iw-shelf-badges');
+        if (showMergeBadge) {
+          badgesRow.appendChild(
+            createEl(doc, 'span', 'iw-shelf-merge-badge', `✦ 可合成 T${vm.mergePreviewTier}！`),
+          );
+        }
         if (vm.synergyTag) {
           const matched = Boolean(vm.synergyMatched);
           const tagEl = createEl(
@@ -705,13 +711,9 @@ export class ShopUI {
         body.appendChild(badgesRow);
       }
 
-      if (vm.mergePreviewTier !== null && !item.sold) {
-        body.appendChild(
-          createEl(doc, 'span', 'iw-shelf-merge-badge', `✦ 可合成 T${vm.mergePreviewTier}！`),
-        );
-      }
-
-      body.appendChild(createEl(doc, 'div', 'iw-shelf-effect', item.shortEffect));
+      const effectEl = createEl(doc, 'div', 'iw-shelf-effect', item.shortEffect);
+      effectEl.title = item.shortEffect;
+      body.appendChild(effectEl);
 
       if (vm.pros.length > 0 || vm.cons.length > 0) {
         const statsWrap = createEl(doc, 'div', 'iw-shelf-stats');

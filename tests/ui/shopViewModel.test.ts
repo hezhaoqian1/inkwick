@@ -3900,4 +3900,220 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       shopUI.destroy();
     }
   });
+
+  it('720p Night Market fit: inlines weapon merge badge inside .iw-shelf-badges, floats all 3 preview banners out-of-flow, and avoids sold-card double-opacity', () => {
+    class FitMockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: FitMockEl[] = [];
+      parent: FitMockEl | null = null;
+      ownerDocument: FitMockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: FitMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: FitMockEl): FitMockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: FitMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: FitMockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): FitMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: FitMockEl) => boolean): FitMockEl[] {
+        const res: FitMockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+    }
+
+    class FitMockDoc {
+      defaultView = null;
+      head: FitMockEl;
+      private byId = new Map<string, FitMockEl>();
+      constructor() {
+        this.head = new FitMockEl(this, 'head');
+      }
+      getElementById(id: string): FitMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): FitMockEl {
+        const el = new FitMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new FitMockDoc();
+    const root = new FitMockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      // 1. 严格零 vw/vh 单位
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+
+      // 2. 右栏区块为浮层定位锚点，3 类悬停预览横幅全部脱离文档流（零抖动）
+      expect(css).toMatch(/\.iw-overview-block\s*\{[^}]*position:\s*relative;/);
+      for (const selector of [
+        '\\.iw-wick-preview-banner',
+        '\\.iw-weapon-preview-banner',
+        '\\.iw-stat-preview-banner',
+      ]) {
+        const rule = css.match(new RegExp(`${selector}\\s*\\{[^}]*\\}`));
+        expect(rule, `${selector} rule missing`).not.toBeNull();
+        expect(rule![0]).toContain('position: absolute;');
+        expect(rule![0]).toContain('pointer-events: none;');
+      }
+
+      // 3. 已售罄卡片不叠乘整卡低透明度，仅淡化主体并保持按钮清晰可读
+      const soldCardRule = css.match(/\.iw-shelf-card\.is-sold\s*\{[^}]*\}/);
+      expect(soldCardRule).not.toBeNull();
+      expect(soldCardRule![0]).toContain('opacity: 1;');
+      expect(soldCardRule![0]).not.toContain('opacity: 0.42');
+      expect(css).toMatch(/\.iw-shelf-card\.is-sold\s+\.iw-shelf-body\s*\{[^}]*opacity:\s*0\.48;/);
+      expect(css).toMatch(
+        /\.iw-shelf-card\.is-sold\s+\.iw-shelf-buy-btn:disabled\s*\{[^}]*opacity:\s*0\.88;/,
+      );
+
+      // 4. DOM 结构：.iw-shelf-merge-badge 与 .iw-shelf-tag 并排落在 .iw-shelf-badges 内，且 .iw-shelf-body 与 .iw-shelf-actions 分离
+      const rng = new SeededRng('shop-720p-fit-regression');
+      const basePlayer = createInitialShopPlayer('lantern_bearer', 200);
+      const player: ShopPlayerSnapshot = {
+        ...basePlayer,
+        weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      };
+      const opened = openNightShop(14, player, [], rng);
+      const state: ShopState = {
+        ...opened,
+        slots: [
+          {
+            slotIndex: 0,
+            category: 'weapon',
+            id: 'wp_merge_inline',
+            weaponId: 'brush_edge',
+            tier: 1,
+            name: '笔锋',
+            basePrice: 12,
+            price: 12,
+            locked: false,
+            sold: false,
+            shortEffect: SHOP_WEAPON_SPECS_BY_ID.brush_edge.shortEffect,
+          },
+          {
+            slotIndex: 1,
+            category: 'item',
+            id: 'it_sold_contrast',
+            itemId: 'bamboo_sandals',
+            rarity: 'common',
+            name: '青竹草履',
+            basePrice: 12,
+            price: 12,
+            locked: false,
+            sold: true,
+            shortEffect: '轻身走位，护甲略薄',
+          },
+          ...opened.slots.slice(2),
+        ],
+      };
+
+      shopUI.update(state, player);
+      const cards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      expect(cards).toHaveLength(8);
+
+      const mergeCard = cards[0]!;
+      const body = mergeCard.findByClass('iw-shelf-body');
+      const actions = mergeCard.findByClass('iw-shelf-actions');
+      expect(body).not.toBeNull();
+      expect(actions).not.toBeNull();
+      // .iw-shelf-actions 必须是卡片直接子节点而非 .iw-shelf-body 的后代，确保售罄淡化不影响按钮可读性
+      expect(actions!.parent).toBe(mergeCard);
+      expect(body!.findByClass('iw-shelf-actions')).toBeNull();
+
+      const badgesRow = body!.findByClass('iw-shelf-badges')!;
+      const mergeBadge = mergeCard.findByClass('iw-shelf-merge-badge')!;
+      expect(mergeBadge.parent).toBe(badgesRow);
+      expect(badgesRow.children[0]).toBe(mergeBadge);
+      expect(mergeBadge.textContent).toBe('✦ 可合成 T2！');
+
+      const effectEl = body!.findByClass('iw-shelf-effect')!;
+      expect(effectEl.title).toBe(SHOP_WEAPON_SPECS_BY_ID.brush_edge.shortEffect);
+
+      const soldCard = cards[1]!;
+      expect(soldCard.classList.contains('is-sold')).toBe(true);
+      expect(soldCard.findByClass('iw-shelf-body')).not.toBeNull();
+      const soldBtn = soldCard.findByClass('iw-shelf-buy-btn')!;
+      expect(soldBtn.disabled).toBe(true);
+      expect(soldBtn.textContent).toBe('已售罄');
+    } finally {
+      shopUI.destroy();
+    }
+  });
 });
