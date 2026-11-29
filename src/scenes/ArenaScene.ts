@@ -38,6 +38,7 @@ import {
 } from '../sim/core';
 import {
   ACHIEVEMENTS_BY_ID,
+  createRunSessionSetup,
   finalizeRunWithMeta,
   formatUtcDateKey,
   generateDailyChallenge,
@@ -66,6 +67,7 @@ import {
   skipManualPack,
   toggleLockSlot,
   type ShopActionErrorCode,
+  type ShopConfig,
   type ShopPlayerSnapshot,
   type ShopShelfItem,
   type ShopState,
@@ -243,6 +245,78 @@ function cloneShopCheckpoints(
     });
   }
   return out;
+}
+
+function cloneShopConfig(
+  config: ShopConfig | undefined,
+): ShopConfig | undefined {
+  if (!config) return undefined;
+  return {
+    ...config,
+    ...(config.unlockedWickIds
+      ? { unlockedWickIds: new Set(config.unlockedWickIds) }
+      : {}),
+    ...(config.unlockedWeaponIds
+      ? { unlockedWeaponIds: new Set(config.unlockedWeaponIds) }
+      : {}),
+  };
+}
+
+export interface RunNightShopConfigInput {
+  readonly walkerId: WalkerId;
+  readonly lampTier: number;
+  readonly seed: string;
+  readonly save: MetaSaveData;
+  readonly isDailyChallenge?: boolean;
+  readonly dailyDateKey?: string | null;
+  readonly unlockAllOverride?: boolean;
+}
+
+/**
+ * Resolve the authoritative `ShopConfig` for a run via `createRunSessionSetup()`:
+ * propagates lamp-tier shop multipliers (`externalPriceMult`, `incineratePriceMult`, `minDeckSize`),
+ * daily anomaly shop price modifiers, and meta-unlocked wick/weapon pools.
+ * Safely falls back to standard mode if a daily run provides a malformed/missing `dailyDateKey`.
+ */
+export function resolveNightShopConfigForRun(
+  input: RunNightShopConfigInput,
+): ShopConfig {
+  const {
+    walkerId,
+    lampTier,
+    seed,
+    save,
+    isDailyChallenge = false,
+    dailyDateKey = null,
+    unlockAllOverride,
+  } = input;
+
+  if (isDailyChallenge && dailyDateKey) {
+    try {
+      return createRunSessionSetup({
+        walkerId,
+        lampTier,
+        seed,
+        isDailyChallenge: true,
+        dateKey: dailyDateKey,
+        save,
+        wickPoolMode: 'full',
+        ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
+      }).shopConfig;
+    } catch {
+      // Fall back to standard lamp-tier shopConfig if dailyDateKey is malformed
+    }
+  }
+
+  return createRunSessionSetup({
+    walkerId,
+    lampTier,
+    seed,
+    isDailyChallenge: false,
+    save,
+    wickPoolMode: 'full',
+    ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
+  }).shopConfig;
 }
 
 /**
@@ -661,8 +735,8 @@ const SHOP_ERROR_ZH_BY_CODE: Readonly<Record<ShopActionErrorCode, string>> = {
   TUNE_NIGHT_LIMIT_REACHED: '本夜调点次数已达上限',
   RANK_OUT_OF_RANGE: '调点后点数超出 1–10 范围',
   DUPLICATE_NIGHT_LIMIT_REACHED: '本夜拓印次数已达上限',
-  MAX_DECK_SIZE_REACHED: '牌组已达上限，无法继续拓印',
-  CARD_COPY_LIMIT_REACHED: '同元素同点数符牌副本已达上限，无法继续拓印',
+  MAX_DECK_SIZE_REACHED: '牌组已达上限，无法继续增加符牌',
+  CARD_COPY_LIMIT_REACHED: '同元素同点数符牌副本已达上限，无法继续增加或改出更多副本',
   CARD_NOT_FOUND: '牌组中未找到该符牌',
   INVALID_CARD_RANK: '符牌点数必须为 1–10 整数',
   INVALID_WICK_INDEX: '无效的灯芯槽位',
@@ -679,7 +753,7 @@ const SHOP_ERROR_PREFER_CANONICAL_ZH: ReadonlySet<ShopActionErrorCode> = new Set
   'UNKNOWN_ITEM',
 ]);
 
-function formatShopFailureReason(
+export function formatShopErrorMessage(
   reason: string,
   errorCode?: ShopActionErrorCode,
 ): string {
@@ -859,11 +933,13 @@ export class ArenaScene extends Phaser.Scene {
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
   private shopRng!: SeededRng;
+  private activeShopConfig: ShopConfig | undefined = undefined;
   private lockedShopSlots: ShopShelfItem[] = [];
   private nightStartShopCheckpoints: NightShopCheckpoint[] = [];
   private preReplayShopRngState: number | null = null;
   private preReplayLockedShopSlots: ShopShelfItem[] | null = null;
   private preReplayShopCheckpoints: NightShopCheckpoint[] | null = null;
+  private preReplayShopConfig: ShopConfig | undefined = undefined;
   private preReplayNight: number | null = null;
   private preReplayTick: number | null = null;
 
@@ -1055,6 +1131,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
+    this.activeShopConfig = undefined;
     this.lockedShopSlots = [];
     this.nightStartShopCheckpoints = [];
     this.clearPreReplayBackup();
@@ -1132,6 +1209,7 @@ export class ArenaScene extends Phaser.Scene {
       initialSetup,
     );
     this.shopRng = new SeededRng(`${seed}-shop`);
+    this.activeShopConfig = this.buildCurrentRunShopConfig();
     this.recordNightStartShopCheckpoint(this.sim.getSnapshot().night);
 
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
@@ -2067,11 +2145,30 @@ export class ArenaScene extends Phaser.Scene {
     };
   }
 
+  private buildCurrentRunShopConfig(): ShopConfig {
+    return resolveNightShopConfigForRun({
+      walkerId: this.currentWalkerId,
+      lampTier: this.currentLampRank,
+      seed: this.currentSeed,
+      save: this.metaSave,
+      isDailyChallenge: this.isDailyChallengeRun,
+      dailyDateKey: this.dailyDateKey,
+    });
+  }
+
+  private getActiveShopConfig(): ShopConfig {
+    if (!this.activeShopConfig) {
+      this.activeShopConfig = this.buildCurrentRunShopConfig();
+    }
+    return this.activeShopConfig;
+  }
+
   private openNightMarket(): void {
     if (!this.uiRoot || this.shopUI !== null) return;
     this.markViewportRectsDirty();
     const snap = this.sim.getSnapshot();
     const playerSnap = this.sim.getShopPlayerSnapshot();
+    this.activeShopConfig = this.getActiveShopConfig();
 
     this.shopPlayer = playerSnap;
     this.shopState = openNightShop(
@@ -2079,7 +2176,7 @@ export class ArenaScene extends Phaser.Scene {
       playerSnap,
       this.lockedShopSlots,
       this.shopRng,
-      { wickPoolMode: 'full' },
+      this.activeShopConfig,
     );
     this.combatOverlay?.hand.clearSelection();
     this.overlaySelectedCount = 0;
@@ -2096,7 +2193,7 @@ export class ArenaScene extends Phaser.Scene {
           this.shopPlayer,
           slotIndex,
           this.shopRng,
-          { wickPoolMode: 'full' },
+          this.activeShopConfig,
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
@@ -2105,7 +2202,7 @@ export class ArenaScene extends Phaser.Scene {
             ? res.mergedToTier
               ? `购买「${res.purchased.name}」并合成升阶至 T${res.mergedToTier}！`
               : `已购入「${res.purchased.name}」`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
@@ -2121,14 +2218,14 @@ export class ArenaScene extends Phaser.Scene {
           this.shopState,
           this.shopPlayer,
           this.shopRng,
-          { wickPoolMode: 'full' },
+          this.activeShopConfig,
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `已刷新货架（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2140,7 +2237,7 @@ export class ArenaScene extends Phaser.Scene {
         ui.setToast(
           res.ok
             ? '已将新符牌收入牌组'
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
@@ -2153,7 +2250,7 @@ export class ArenaScene extends Phaser.Scene {
         ui.setToast(
           res.ok
             ? '已跳过符牌包，保持精简牌组'
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
@@ -2166,7 +2263,7 @@ export class ArenaScene extends Phaser.Scene {
         ui.setToast(
           res.ok
             ? `研习秘籍：「${HAND_BASE_STATS[res.handType]?.name ?? res.handType}」升至 Lv.${res.newLevel}！`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
@@ -2179,44 +2276,61 @@ export class ArenaScene extends Phaser.Scene {
         ui.setToast(
           res.ok
             ? '已跳过秘籍卷轴'
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onAddCard: () => {
         if (!this.shopState || !this.shopPlayer) return;
-        const res = buyAddCard(this.shopState, this.shopPlayer, this.shopRng);
+        const res = buyAddCard(
+          this.shopState,
+          this.shopPlayer,
+          this.shopRng,
+          undefined,
+          this.activeShopConfig,
+        );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `已购入新符牌（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
       onIncinerateCard: (cardId) => {
         if (!this.shopState || !this.shopPlayer) return;
-        const res = buyIncinerateCard(this.shopState, this.shopPlayer, cardId);
+        const res = buyIncinerateCard(
+          this.shopState,
+          this.shopPlayer,
+          cardId,
+          this.activeShopConfig,
+        );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
       onApplySeal: (cardId, seal) => {
         if (!this.shopState || !this.shopPlayer) return;
-        const res = buyApplyWaxSeal(this.shopState, this.shopPlayer, cardId, seal);
+        const res = buyApplyWaxSeal(
+          this.shopState,
+          this.shopPlayer,
+          cardId,
+          seal,
+          this.activeShopConfig,
+        );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `封蜡成功（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2227,25 +2341,32 @@ export class ArenaScene extends Phaser.Scene {
           this.shopPlayer,
           cardId,
           targetElement,
+          this.activeShopConfig,
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `染墨成功：转为「${ELEMENT_META[targetElement]?.name ?? targetElement}」（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
       onTuneCardRank: (cardId, delta) => {
         if (!this.shopState || !this.shopPlayer) return;
-        const res = buyTuneCardRank(this.shopState, this.shopPlayer, cardId, delta);
+        const res = buyTuneCardRank(
+          this.shopState,
+          this.shopPlayer,
+          cardId,
+          delta,
+          this.activeShopConfig,
+        );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `调点成功：点数 ${delta > 0 ? '+1' : '-1'}（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2256,13 +2377,14 @@ export class ArenaScene extends Phaser.Scene {
           this.shopPlayer,
           cardId,
           this.shopRng,
+          this.activeShopConfig,
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `拓印成功：牌组新增 1 张复制符牌（消耗 ${res.cost} 墨）`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2273,7 +2395,7 @@ export class ArenaScene extends Phaser.Scene {
         ui.setToast(
           res.ok
             ? `已调换灯芯顺位 #${fromIndex + 1} ↔ #${toIndex + 1}`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2283,25 +2405,29 @@ export class ArenaScene extends Phaser.Scene {
           this.shopState,
           this.shopPlayer,
           slotIndex,
-          { wickPoolMode: 'full' },
+          this.activeShopConfig,
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `已售出灯芯，返还 +${res.refund} 墨`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
       onSellWeapon: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
-        const res = sellWeapon(this.shopPlayer, slotIndex);
+        const res = sellWeapon(
+          this.shopPlayer,
+          slotIndex,
+          this.activeShopConfig?.weaponCatalog,
+        );
         this.shopPlayer = res.player;
         ui.setToast(
           res.ok
             ? `已售出兵刃，返还 +${res.refund} 墨`
-            : formatShopFailureReason(res.reason, res.error),
+            : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
       },
@@ -2544,6 +2670,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clock.reset();
     this.recorder = new ReplayRecorder(seed, walkerId, initialSetup);
     this.shopRng = new SeededRng(`${seed}-shop`);
+    this.activeShopConfig = this.buildCurrentRunShopConfig();
     this.recordNightStartShopCheckpoint(this.sim.getSnapshot().night);
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -2952,6 +3079,7 @@ export class ArenaScene extends Phaser.Scene {
     this.preReplayShopRngState = null;
     this.preReplayLockedShopSlots = null;
     this.preReplayShopCheckpoints = null;
+    this.preReplayShopConfig = undefined;
     this.preReplayNight = null;
     this.preReplayTick = null;
   }
@@ -2971,6 +3099,7 @@ export class ArenaScene extends Phaser.Scene {
       this.preReplayShopCheckpoints = cloneShopCheckpoints(
         this.nightStartShopCheckpoints,
       );
+      this.preReplayShopConfig = cloneShopConfig(this.activeShopConfig);
     } else {
       this.clearPreReplayBackup();
     }
@@ -2997,6 +3126,7 @@ export class ArenaScene extends Phaser.Scene {
         this.currentLampRank = 1;
         this.isDailyChallengeRun = false;
         this.dailyDateKey = null;
+        this.activeShopConfig = this.buildCurrentRunShopConfig();
         this.isDebugOverrideRun =
           initialSetup !== undefined &&
           ((initialSetup.night !== undefined && initialSetup.night !== 1) ||
@@ -3114,6 +3244,7 @@ export class ArenaScene extends Phaser.Scene {
       this.resetOnboardingNightTrackers(snap);
       this.nightStartShopCheckpoints = [];
       this.recordNightStartShopCheckpoint(snap.night);
+      this.activeShopConfig = this.buildCurrentRunShopConfig();
     } else {
       if (this.preReplayShopRngState !== null) {
         this.shopRng.setState(this.preReplayShopRngState);
@@ -3125,6 +3256,9 @@ export class ArenaScene extends Phaser.Scene {
         this.nightStartShopCheckpoints = cloneShopCheckpoints(
           this.preReplayShopCheckpoints,
         );
+      }
+      if (this.preReplayShopConfig !== undefined) {
+        this.activeShopConfig = cloneShopConfig(this.preReplayShopConfig);
       }
       this.onboardingLastPlayerX = snap.player.x;
       this.onboardingLastPlayerY = snap.player.y;
@@ -3146,6 +3280,7 @@ export class ArenaScene extends Phaser.Scene {
     const preRngState = this.preReplayShopRngState;
     const preLockedSlots = this.preReplayLockedShopSlots;
     const preCheckpoints = this.preReplayShopCheckpoints;
+    const preShopConfig = this.preReplayShopConfig;
     this.clearPreReplayBackup();
     this.replayPlayer = null;
     this.expectedReplayHash = null;
@@ -3168,6 +3303,7 @@ export class ArenaScene extends Phaser.Scene {
       this.onboardingGuide.resetForNewRun(false);
       this.nightStartShopCheckpoints = [];
       this.recordNightStartShopCheckpoint(liveSnap.night);
+      this.activeShopConfig = this.buildCurrentRunShopConfig();
     } else {
       const resolvedShop = resolveReplayCancelShopState({
         liveNight: liveSnap.night,
@@ -3184,6 +3320,9 @@ export class ArenaScene extends Phaser.Scene {
       }
       this.lockedShopSlots = resolvedShop.lockedSlots;
       this.nightStartShopCheckpoints = resolvedShop.checkpoints;
+      if (preShopConfig !== undefined) {
+        this.activeShopConfig = cloneShopConfig(preShopConfig);
+      }
     }
 
     if (player) {
@@ -3267,6 +3406,7 @@ export class ArenaScene extends Phaser.Scene {
     } else {
       this.sim.reset(this.currentSeed);
     }
+    this.activeShopConfig = this.buildCurrentRunShopConfig();
     this.clock.reset();
     this.recorder.reset(
       this.currentSeed,
@@ -3628,6 +3768,7 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.uiRoot = null;
     this.resetViewportRectCache();
+    this.activeShopConfig = undefined;
     this.nightStartShopCheckpoints = [];
     this.clearPreReplayBackup();
 

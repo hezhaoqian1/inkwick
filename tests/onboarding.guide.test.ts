@@ -14,12 +14,35 @@ vi.mock('phaser', () => ({
 import {
   computeUiRootViewportTransform,
   createWickLayoutFingerprint,
+  formatShopErrorMessage,
   planOverlayRectMeasurements,
   resolveDeferredOverlayCastIndices,
+  resolveNightShopConfigForRun,
   resolveReplayCancelShopState,
   shouldResetOnboardingOnReplayCancel,
   syncWickLayoutFingerprint,
 } from '../src/scenes/ArenaScene';
+import { SeededRng } from '../src/sim/core';
+import {
+  createDefaultMetaSave,
+  createRunSessionSetup,
+  formatUtcDateKey,
+} from '../src/sim/meta';
+import {
+  buyAddCard,
+  buyDuplicateCard,
+  buyDyeCardElement,
+  buyIncinerateCard,
+  buyTuneCardRank,
+  createInitialShopPlayer,
+  getAddCardPrice,
+  getCurrentRerollPrice,
+  getIncineratePrice,
+  openNightShop,
+  pickCardFromPack,
+  rerollShop,
+  type ShopPlayerSnapshot,
+} from '../src/sim/shop';
 import {
   ONBOARDING_HAND_HIDDEN_CLASS,
   ONBOARDING_HAND_MANAGED_CLASS,
@@ -1750,5 +1773,260 @@ describe('ArenaScene audit regression helpers', () => {
         false,
       ),
     ).toEqual([0]);
+  });
+});
+
+// =========================================================================
+// 6. ArenaScene High-Lamp ShopConfig Plumbing & Generalized Shop Error Copy
+// =========================================================================
+
+describe('ArenaScene shopConfig resolution & generalized shop error copy', () => {
+  it('propagates lamp tiers 1 / 3 / 8 / 9 shopConfig (+10% prices, +30% incinerate, 18-card minDeckSize & unlocked pools) into openNightShop', () => {
+    const save = createDefaultMetaSave();
+    const basePlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 400),
+    };
+
+    const cfgT1 = resolveNightShopConfigForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'arena-shopcfg-t1',
+      save,
+    });
+    const cfgT3 = resolveNightShopConfigForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 3,
+      seed: 'arena-shopcfg-t3',
+      save,
+    });
+
+    expect(cfgT1.wickPoolMode).toBe('full');
+    expect(cfgT1.externalPriceMult).toBe(1);
+    expect(cfgT1.incineratePriceMult).toBe(1);
+    expect(cfgT1.minDeckSize).toBe(15);
+    expect(cfgT1.unlockedWickIds?.size).toBe(save.unlockedWicks.length);
+    expect(cfgT1.unlockedWeaponIds?.size).toBe(save.unlockedWeapons.length);
+    expect(cfgT1.unlockedWeaponIds?.has('abacus_bead')).toBe(false);
+
+    expect(cfgT3.externalPriceMult).toBe(1.1);
+    expect(cfgT3.incineratePriceMult).toBe(1);
+    expect(cfgT3.minDeckSize).toBe(15);
+
+    const shopT1 = openNightShop(1, basePlayer, [], new SeededRng('arena-shelf-seed'), cfgT1);
+    const shopT3 = openNightShop(1, basePlayer, [], new SeededRng('arena-shelf-seed'), cfgT3);
+
+    expect(shopT1.priceMult).toBe(1);
+    expect(shopT3.priceMult).toBe(1.1);
+    for (let i = 0; i < shopT1.slots.length; i++) {
+      expect(shopT3.slots[i]!.price).toBe(
+        Math.max(1, Math.round(shopT1.slots[i]!.basePrice * 1.1)),
+      );
+    }
+    expect(getAddCardPrice(shopT3)).toBe(11);
+    expect(getIncineratePrice(shopT3, cfgT3)).toBe(18);
+    expect(getCurrentRerollPrice({ ...shopT3, rerollCount: 1 }, basePlayer, cfgT3)).toBe(7);
+
+    // Tier 3 reroll preserves +10% pricing & unlocked pool filtering
+    const rerolledT3 = rerollShop(shopT3, basePlayer, new SeededRng('arena-reroll-t3'), cfgT3);
+    expect(rerolledT3.ok).toBe(true);
+    if (rerolledT3.ok) {
+      expect(rerolledT3.state.priceMult).toBe(1.1);
+      for (const slot of rerolledT3.state.slots) {
+        if (slot.category === 'weapon') {
+          expect(cfgT3.unlockedWeaponIds?.has(slot.weaponId)).toBe(true);
+        }
+        if (slot.category === 'wick') {
+          expect(cfgT3.unlockedWickIds?.has(slot.wickId)).toBe(true);
+        }
+      }
+    }
+
+    // Tier 3 still allows incinerating an 18-card deck down to 17 at 18 ink
+    const t3Deck18: ShopPlayerSnapshot = { ...basePlayer, deck: basePlayer.deck.slice(0, 18) };
+    const t3Inc = buyIncinerateCard(shopT3, t3Deck18, t3Deck18.deck[0]!.id, cfgT3);
+    expect(t3Inc.ok).toBe(true);
+    if (t3Inc.ok) {
+      expect(t3Inc.cost).toBe(18);
+      expect(t3Inc.player.deck).toHaveLength(17);
+    }
+
+    // Lamp Tiers 8 & 9: +10% shop prices + +30% incinerate (16 -> 23) + 18-card hard minDeckSize
+    for (const tier of [8, 9] as const) {
+      const cfgHigh = resolveNightShopConfigForRun({
+        walkerId: 'lantern_bearer',
+        lampTier: tier,
+        seed: `arena-shopcfg-t${tier}`,
+        save,
+      });
+      expect(cfgHigh.externalPriceMult).toBe(1.1);
+      expect(cfgHigh.incineratePriceMult).toBe(1.3);
+      expect(cfgHigh.minDeckSize).toBe(18);
+
+      const shopHigh = openNightShop(
+        1,
+        basePlayer,
+        [],
+        new SeededRng('arena-shelf-seed'),
+        cfgHigh,
+      );
+      expect(shopHigh.priceMult).toBe(1.1);
+      expect(shopHigh.incineratePriceMult).toBe(1.3);
+      expect(shopHigh.minDeckSize).toBe(18);
+      expect(getIncineratePrice(shopHigh, cfgHigh)).toBe(23);
+
+      // 19-card deck can incinerate once down to 18 for exact 23 ink
+      const deck19Player: ShopPlayerSnapshot = {
+        ...basePlayer,
+        deck: basePlayer.deck.slice(0, 19),
+      };
+      const inc19 = buyIncinerateCard(shopHigh, deck19Player, deck19Player.deck[0]!.id, cfgHigh);
+      expect(inc19.ok).toBe(true);
+      if (!inc19.ok) return;
+      expect(inc19.cost).toBe(23);
+      expect(inc19.player.deck).toHaveLength(18);
+
+      // Next night: 18-card deck is strictly blocked by MIN_DECK_SIZE_REACHED (18) & 2nd incinerate price is 31
+      const shopHighN2 = openNightShop(
+        2,
+        inc19.player,
+        [],
+        new SeededRng(`arena-n2-t${tier}`),
+        cfgHigh,
+      );
+      expect(getIncineratePrice(shopHighN2, cfgHigh)).toBe(31);
+      const blocked18 = buyIncinerateCard(
+        shopHighN2,
+        inc19.player,
+        inc19.player.deck[0]!.id,
+        cfgHigh,
+      );
+      expect(blocked18.ok).toBe(false);
+      if (!blocked18.ok) {
+        expect(blocked18.error).toBe('MIN_DECK_SIZE_REACHED');
+        expect(blocked18.reason).toContain('18 张');
+      }
+    }
+
+    // Daily challenge: stacks anomaly shopPriceMult (e.g. Glaze Fair x1.15) into externalPriceMult
+    let glazeDate: string | null = null;
+    const startMs = Date.UTC(2026, 0, 1);
+    for (let d = 0; d < 90 && !glazeDate; d++) {
+      const dateKey = formatUtcDateKey(new Date(startMs + d * 86_400_000));
+      const probe = createRunSessionSetup({ isDailyChallenge: true, dateKey, save });
+      if (probe.dailyConfig!.anomaly.id === 'anomaly_glaze_fair') {
+        glazeDate = dateKey;
+      }
+    }
+    expect(glazeDate).not.toBeNull();
+    const expectedDaily = createRunSessionSetup({
+      isDailyChallenge: true,
+      dateKey: glazeDate!,
+      save,
+    });
+    const cfgDaily = resolveNightShopConfigForRun({
+      walkerId: expectedDaily.walkerId,
+      lampTier: expectedDaily.lampTier,
+      seed: `daily-${glazeDate}`,
+      save,
+      isDailyChallenge: true,
+      dailyDateKey: glazeDate,
+    });
+    expect(cfgDaily.externalPriceMult).toBe(expectedDaily.metaShopPriceMult);
+    expect(cfgDaily.externalPriceMult!).toBeGreaterThan(1.1);
+
+    // Malformed dailyDateKey falls back gracefully to standard lampTier config without throwing
+    const cfgBadDaily = resolveNightShopConfigForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 8,
+      seed: 'bad-daily-fallback',
+      save,
+      isDailyChallenge: true,
+      dailyDateKey: 'not-a-date',
+    });
+    expect(cfgBadDaily.externalPriceMult).toBe(1.1);
+    expect(cfgBadDaily.incineratePriceMult).toBe(1.3);
+    expect(cfgBadDaily.minDeckSize).toBe(18);
+  });
+
+  it('uses generalized Chinese copy for MAX_DECK_SIZE_REACHED and CARD_COPY_LIMIT_REACHED across dye, tune, add & duplicate', () => {
+    const expectedMaxDeckCopy = '牌组已达上限，无法继续增加符牌';
+    const expectedCopyLimitCopy = '同元素同点数符牌副本已达上限，无法继续增加或改出更多副本';
+
+    // Direct code & empty-reason fallbacks
+    expect(formatShopErrorMessage('', 'MAX_DECK_SIZE_REACHED')).toBe(expectedMaxDeckCopy);
+    expect(formatShopErrorMessage('MAX_DECK_SIZE_REACHED')).toBe(expectedMaxDeckCopy);
+    expect(formatShopErrorMessage('MAX_DECK_SIZE_REACHED: deck full', 'MAX_DECK_SIZE_REACHED')).toBe(
+      expectedMaxDeckCopy,
+    );
+    expect(formatShopErrorMessage('', 'CARD_COPY_LIMIT_REACHED')).toBe(expectedCopyLimitCopy);
+    expect(formatShopErrorMessage('CARD_COPY_LIMIT_REACHED')).toBe(expectedCopyLimitCopy);
+
+    // Real shopEngine CARD_COPY_LIMIT_REACHED errors from dye, tune, explicit add, and duplicate
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const sixShadow10 = Array.from({ length: 6 }, (_, i) => ({
+      id: `shadow10_${i}`,
+      element: 'shadow' as const,
+      rank: 10,
+      seal: 'none' as const,
+    }));
+    const deck = [
+      ...sixShadow10,
+      { id: 'ember10', element: 'ember' as const, rank: 10, seal: 'none' as const },
+      { id: 'shadow9', element: 'shadow' as const, rank: 9, seal: 'none' as const },
+      ...base.deck.slice(0, 12),
+    ];
+    const player: ShopPlayerSnapshot = { ...base, deck };
+    const shop = openNightShop(3, player, [], new SeededRng('arena-copy-cap-err'));
+
+    const dyeRes = buyDyeCardElement(shop, player, 'ember10', 'shadow');
+    expect(dyeRes.ok).toBe(false);
+    if (!dyeRes.ok) {
+      expect(dyeRes.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(formatShopErrorMessage(dyeRes.reason, dyeRes.error)).toBe(expectedCopyLimitCopy);
+    }
+
+    const tuneRes = buyTuneCardRank(shop, player, 'shadow9', 1);
+    expect(tuneRes.ok).toBe(false);
+    if (!tuneRes.ok) {
+      expect(tuneRes.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(formatShopErrorMessage(tuneRes.reason, tuneRes.error)).toBe(expectedCopyLimitCopy);
+    }
+
+    const addRes = buyAddCard(shop, player, new SeededRng('add-cap'), {
+      element: 'shadow',
+      rank: 10,
+    });
+    expect(addRes.ok).toBe(false);
+    if (!addRes.ok) {
+      expect(addRes.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(formatShopErrorMessage(addRes.reason, addRes.error)).toBe(expectedCopyLimitCopy);
+    }
+
+    const dupRes = buyDuplicateCard(shop, player, 'shadow10_0', new SeededRng('dup-cap'));
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) {
+      expect(dupRes.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(formatShopErrorMessage(dupRes.reason, dupRes.error)).toBe(expectedCopyLimitCopy);
+    }
+
+    const packShop = {
+      ...shop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        choices: [{ id: 'pack_shadow10', element: 'shadow' as const, rank: 10, seal: 'none' as const }],
+        remainingPicks: 1,
+      },
+    };
+    const packRes = pickCardFromPack(packShop, player, 0);
+    expect(packRes.ok).toBe(false);
+    if (!packRes.ok) {
+      expect(packRes.error).toBe('CARD_COPY_LIMIT_REACHED');
+      expect(formatShopErrorMessage(packRes.reason, packRes.error)).toBe(expectedCopyLimitCopy);
+    }
+
+    // Clean Chinese detail reason from shopEngine for MAX_DECK_SIZE_REACHED passes through cleanly
+    expect(
+      formatShopErrorMessage('牌组已达上限（52/52），无法继续加牌', 'MAX_DECK_SIZE_REACHED'),
+    ).toBe('牌组已达上限（52/52），无法继续加牌');
   });
 });
