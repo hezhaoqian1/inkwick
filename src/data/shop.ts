@@ -104,6 +104,30 @@ export interface ShopItemDefinition {
   readonly affinitySects?: readonly SectType[];
 }
 
+export type CardPackKind =
+  | 'standard'
+  | 'element_focused'
+  | 'straight_scroll'
+  | 'heavy_rank'
+  | 'wax_sealed'
+  | 'imperial_treasury';
+
+export interface CardPackDefinition {
+  readonly id: string;
+  readonly kind: CardPackKind;
+  readonly name: string;
+  readonly rarity: WickRarity;
+  readonly price: number;
+  readonly offerCount: number;
+  readonly pickCount: number;
+  readonly minNight: number;
+  readonly guaranteedSeal: boolean;
+  readonly synergyTag: string;
+  readonly affinitySects?: readonly SectType[];
+  readonly shortEffect: string;
+  readonly flavor: string;
+}
+
 /** 夜市货架固定配比（总计 8 格） */
 export const SHOP_SHELF_CONFIG: ShopShelfConfig = {
   weapons: 2,
@@ -189,6 +213,17 @@ export const ITEM_RARITY_WEIGHTS_BY_PHASE: Readonly<{
   early: { common: 68, uncommon: 28, rare: 4, legendary: 0 },
   mid: { common: 36, uncommon: 34, rare: 22, legendary: 12 },
   late: { common: 18, uncommon: 26, rare: 34, legendary: 28 },
+};
+
+/** 符牌包货架稀有度刷新权重（按前期 1–6 夜 / 中期 7–13 夜 / 后期 14–20 夜推进；前期绝品权重为 0） */
+export const CARD_PACK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
+  early: Readonly<Record<WickRarity, number>>;
+  mid: Readonly<Record<WickRarity, number>>;
+  late: Readonly<Record<WickRarity, number>>;
+}> = {
+  early: { common: 56, uncommon: 38, rare: 6, legendary: 0 },
+  mid: { common: 26, uncommon: 38, rare: 26, legendary: 10 },
+  late: { common: 14, uncommon: 26, rare: 36, legendary: 24 },
 };
 
 /** 计算第 night 夜、本夜已刷新 rerollCount 次时的下次刷新价格 */
@@ -688,4 +723,105 @@ export const SHOP_ITEMS: readonly ShopItemDefinition[] = [
 
 export const SHOP_ITEMS_BY_ID: Readonly<Record<string, ShopItemDefinition>> = Object.fromEntries(
   SHOP_ITEMS.map((item) => [item.id, item]),
+);
+
+/**
+ * 6 种原创水墨夜市符牌包（1 凡品 / 3 良品 / 1 珍品 / 1 绝品）：
+ * - 按 `minNight` 阶梯解锁（第 1 夜仅常规包；第 2–3 夜解锁定向流派包；第 5 夜解锁必带蜡封珍品；第 9 夜解锁 4 选 2 绝品珍藏匣）
+ * - 服务同元素、顺子、三条/葫芦、封蜡质变与终局双选塑牌五类构筑路径。
+ */
+export const CARD_PACK_CATALOG: readonly CardPackDefinition[] = [
+  {
+    id: 'pack_standard',
+    kind: 'standard',
+    name: '夜市符牌包',
+    rarity: 'common',
+    price: DECK_SERVICE_PRICING.cardPackPrice,
+    offerCount: 3,
+    pickCount: 1,
+    minNight: 1,
+    guaranteedSeal: false,
+    synergyTag: '均衡补牌',
+    shortEffect: '开启后从 3 张符牌中任选 1 张加入牌组（首张契合门派主元素）',
+    flavor: '“夜巷货郎用粗麻绳捆就的散符袋，常有顺手之牌暗藏其间。”',
+  },
+  {
+    id: 'pack_element_focused',
+    kind: 'element_focused',
+    name: '单色灵墨包',
+    rarity: 'uncommon',
+    price: 18,
+    offerCount: 3,
+    pickCount: 1,
+    minNight: 2,
+    guaranteedSeal: false,
+    synergyTag: '同素纯色',
+    affinitySects: ['frost', 'ember'],
+    shortEffect: '3 张同主元素异点符牌任选 1 张，直推同元素牌型',
+    flavor: '“墨坊掌柜按单色灵墨分匣封存，拆开满眼皆为一脉灵光。”',
+  },
+  {
+    id: 'pack_straight_scroll',
+    kind: 'straight_scroll',
+    name: '连号行云包',
+    rarity: 'uncommon',
+    price: 18,
+    offerCount: 3,
+    pickCount: 1,
+    minNight: 2,
+    guaranteedSeal: false,
+    synergyTag: '连号顺子',
+    affinitySects: ['thunder', 'frost'],
+    shortEffect: '3 张连续点数符牌任选 1 张，精准补齐顺子缺口',
+    flavor: '“三符依序题写如行云流水，最擅替残缺顺子补全断桥。”',
+  },
+  {
+    id: 'pack_heavy_rank',
+    kind: 'heavy_rank',
+    name: '重影叠点包',
+    rarity: 'uncommon',
+    price: 19,
+    offerCount: 3,
+    pickCount: 1,
+    minNight: 3,
+    guaranteedSeal: false,
+    synergyTag: '重牌三条',
+    affinitySects: ['shadow', 'misc'],
+    shortEffect: '3 张同点数高频符牌任选 1 张，直推三条与葫芦',
+    flavor: '“戏班刻板反复叠印同一孤点，墨影重重，三条葫芦信手拈来。”',
+  },
+  {
+    id: 'pack_wax_sealed',
+    kind: 'wax_sealed',
+    name: '御赐蜡封匣',
+    rarity: 'rare',
+    price: 26,
+    offerCount: 4,
+    pickCount: 1,
+    minNight: 5,
+    guaranteedSeal: true,
+    synergyTag: '必带蜡封',
+    affinitySects: ['ember', 'frost', 'thunder', 'shadow', 'misc'],
+    shortEffect: '4 张必带蜡封符牌任选 1 张，全面拔高牌组质地',
+    flavor: '“漆木小匣内衬红绸，所藏四符俱钤金蜡朱砂或琉璃墨印。”',
+  },
+  {
+    id: 'pack_imperial_treasury',
+    kind: 'imperial_treasury',
+    name: '墨阁珍藏匣',
+    rarity: 'legendary',
+    price: 38,
+    offerCount: 4,
+    pickCount: 2,
+    minNight: 9,
+    guaranteedSeal: true,
+    synergyTag: '绝品双选封蜡',
+    affinitySects: ['ember', 'frost', 'thunder', 'shadow', 'misc'],
+    shortEffect: '绝品 4 选 2 且全带蜡封（2 张契合主元素），终局塑牌核心',
+    flavor: '“传自旧朝秘阁的鎏金紫檀匣，开匣双收绝品蜡封，一锤定终局。”',
+  },
+];
+
+export const CARD_PACKS_BY_ID: Readonly<Record<string, CardPackDefinition>> = Object.fromEntries(
+  CARD_PACK_CATALOG.map((pack) => [pack.id, pack]),
 );

@@ -3,7 +3,7 @@ import type { ElementType, FusionType, SectType, WalkerId } from '../sim/contrac
 import { HAND_BASE_STATS } from './hands';
 import { WAX_SEALS, WAX_SEAL_ORDER } from './seals';
 import { SECTS } from './sects';
-import { SHOP_ITEMS, SHOP_ITEMS_BY_ID } from './shop';
+import { CARD_PACK_CATALOG, CARD_PACKS_BY_ID, SHOP_ITEMS, SHOP_ITEMS_BY_ID } from './shop';
 import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
 import { WALKERS, WALKERS_BY_ID } from './walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS, WICKS_BY_ID } from './wicks';
@@ -29,6 +29,7 @@ export interface CatalogValidationReport {
     readonly fusionCount: number;
     readonly sealCount: number;
     readonly shopItemCount: number;
+    readonly cardPackCount: number;
   };
 }
 
@@ -259,6 +260,59 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     }
   }
 
+  // 10. 6 夜市符牌包完整性（唯一 ID/名称、4 档稀有度齐全、价格/解锁夜数/选牌参数合法）
+  const packIds = new Set<string>();
+  const packNames = new Set<string>();
+  const packRarities = new Set<string>();
+  for (const pack of CARD_PACK_CATALOG) {
+    if (packIds.has(pack.id)) {
+      errors.push(`Duplicate card pack id: ${pack.id}`);
+    }
+    packIds.add(pack.id);
+
+    if (packNames.has(pack.name)) {
+      errors.push(`Duplicate card pack name: ${pack.name}`);
+    }
+    packNames.add(pack.name);
+
+    if (!CARD_PACKS_BY_ID[pack.id]) {
+      errors.push(`CARD_PACKS_BY_ID missing card pack: ${pack.id}`);
+    }
+
+    packRarities.add(pack.rarity);
+
+    if (!Number.isInteger(pack.price) || pack.price <= 0) {
+      errors.push(`Card pack "${pack.id}" must have positive integer price, got ${pack.price}`);
+    }
+
+    if (!Number.isInteger(pack.minNight) || pack.minNight < 1 || pack.minNight > 20) {
+      errors.push(`Card pack "${pack.id}" has invalid minNight: ${pack.minNight}`);
+    }
+
+    if (
+      !Number.isInteger(pack.offerCount) ||
+      !Number.isInteger(pack.pickCount) ||
+      pack.pickCount < 1 ||
+      pack.pickCount > pack.offerCount
+    ) {
+      errors.push(
+        `Card pack "${pack.id}" has invalid offer/pick counts: ${pack.offerCount}/${pack.pickCount}`,
+      );
+    }
+
+    if (pack.synergyTag.trim().length === 0 || pack.shortEffect.trim().length === 0 || pack.flavor.trim().length === 0) {
+      errors.push(`Card pack "${pack.id}" must have non-empty synergyTag, shortEffect, and flavor`);
+    }
+  }
+  if (CARD_PACK_CATALOG.length !== 6) {
+    errors.push(`Expected 6 card packs, got ${CARD_PACK_CATALOG.length}`);
+  }
+  for (const rarity of ['common', 'uncommon', 'rare', 'legendary'] as const) {
+    if (!packRarities.has(rarity)) {
+      errors.push(`Missing card pack rarity tier: ${rarity}`);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -272,6 +326,7 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
       fusionCount: Object.keys(FUSION_META).length,
       sealCount: Object.keys(WAX_SEALS).length,
       shopItemCount: SHOP_ITEMS.length,
+      cardPackCount: CARD_PACK_CATALOG.length,
     },
   };
 }

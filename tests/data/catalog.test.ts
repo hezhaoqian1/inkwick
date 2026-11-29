@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASE_PLAYER_STATS,
+  CARD_PACK_CATALOG,
+  CARD_PACK_RARITY_WEIGHTS_BY_PHASE,
+  CARD_PACKS_BY_ID,
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   DUAL_SECT_WICKS,
@@ -55,6 +58,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       fusionCount: 6,
       sealCount: 4,
       shopItemCount: 32,
+      cardPackCount: 6,
     });
   });
 
@@ -802,5 +806,73 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(snowBridgeDesc).toContain('步雷诀');
     expect(stepLightningDesc).not.toContain('「顺子」或「同元素顺子」');
     expect(stepLightningDesc).toContain('断桥雪');
+  });
+
+  it('defines 6 curated night market card packs across all 4 rarities with valid phase weights and lookup table', () => {
+    expect(CARD_PACK_CATALOG).toHaveLength(6);
+    expect(CARD_PACK_RARITY_WEIGHTS_BY_PHASE).toEqual({
+      early: { common: 56, uncommon: 38, rare: 6, legendary: 0 },
+      mid: { common: 26, uncommon: 38, rare: 26, legendary: 10 },
+      late: { common: 14, uncommon: 26, rare: 36, legendary: 24 },
+    });
+
+    const rarityCounts = { common: 0, uncommon: 0, rare: 0, legendary: 0 };
+    const seenIds = new Set<string>();
+    const seenKinds = new Set<string>();
+    for (const pack of CARD_PACK_CATALOG) {
+      expect(CARD_PACKS_BY_ID[pack.id]).toBe(pack);
+      seenIds.add(pack.id);
+      seenKinds.add(pack.kind);
+      rarityCounts[pack.rarity] += 1;
+      expect(Number.isInteger(pack.price) && pack.price > 0).toBe(true);
+      expect(pack.minNight).toBeGreaterThanOrEqual(1);
+      expect(pack.minNight).toBeLessThanOrEqual(20);
+      expect(pack.pickCount).toBeGreaterThanOrEqual(1);
+      expect(pack.pickCount).toBeLessThanOrEqual(pack.offerCount);
+      expect(pack.synergyTag.trim().length).toBeGreaterThan(0);
+      expect(pack.shortEffect.trim().length).toBeGreaterThan(0);
+      expect(pack.flavor.trim().length).toBeGreaterThan(0);
+    }
+
+    expect(seenIds.size).toBe(6);
+    expect(seenKinds.size).toBe(6);
+    expect(rarityCounts).toEqual({
+      common: 1,
+      uncommon: 3,
+      rare: 1,
+      legendary: 1,
+    });
+
+    expect(CARD_PACKS_BY_ID.pack_standard).toMatchObject({
+      kind: 'standard',
+      name: '夜市符牌包',
+      rarity: 'common',
+      price: DECK_SERVICE_PRICING.cardPackPrice,
+      offerCount: 3,
+      pickCount: 1,
+      minNight: 1,
+      guaranteedSeal: false,
+      synergyTag: '均衡补牌',
+    });
+    expect(CARD_PACKS_BY_ID.pack_wax_sealed).toMatchObject({
+      kind: 'wax_sealed',
+      name: '御赐蜡封匣',
+      rarity: 'rare',
+      price: 26,
+      offerCount: 4,
+      pickCount: 1,
+      minNight: 5,
+      guaranteedSeal: true,
+    });
+    expect(CARD_PACKS_BY_ID.pack_imperial_treasury).toMatchObject({
+      kind: 'imperial_treasury',
+      name: '墨阁珍藏匣',
+      rarity: 'legendary',
+      price: 38,
+      offerCount: 4,
+      pickCount: 2,
+      minNight: 9,
+      guaranteedSeal: true,
+    });
   });
 });
