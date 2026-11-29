@@ -19,6 +19,7 @@ import {
 import {
   buildSortedHandView,
   computeHandPreview,
+  doesSpellUseAoeRadius,
   shouldTuckHandIdle,
   type HandPreviewModel,
   type HandSortMode,
@@ -549,8 +550,8 @@ export class HandUI {
       preview.fusionType === 'ember_thunder' ||
       preview.fusionType === 'frost_thunder' ||
       preview.fusionType === 'thunder_shadow';
-    // 纯单元素雷链在斗场使用固定弹跳半径，仅 AoE 单元素与融合技消耗 aoeRadiusMult
-    const usesAoeRadius = !(!preview.isFusion && preview.primaryElement === 'thunder');
+    // 纯单元素雷链与「暗雷」(thunder_shadow) 在斗场均走固定弹跳链弹，不消费 aoeRadiusMult
+    const usesAoeRadius = doesSpellUseAoeRadius(preview.primaryElement, preview.fusionType);
     if (usesAoeRadius && spellMods.aoeRadiusMult < 0.999) {
       this.previewEl.appendChild(
         createEl(

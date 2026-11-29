@@ -559,8 +559,126 @@ export function formatScoreStepLabel(step: ScoreStep): string {
   return raw;
 }
 
-/** 格式化单步计分飞入文案与视觉色调 */
-export function formatScoreStepBadge(step: ScoreStep): {
+function formatSpellModifierBadge(mod: {
+  readonly frozenTargetDamageMult?: number;
+  readonly chainBonus?: number;
+  readonly burnDurationBonus?: number;
+  readonly critChanceBonus?: number;
+  readonly lifestealBonus?: number;
+  readonly aoeRadiusMult?: number;
+  readonly chipsPerChain?: number;
+}): string | null {
+  const tokens: string[] = [];
+  if (
+    mod.frozenTargetDamageMult !== undefined &&
+    Number.isFinite(mod.frozenTargetDamageMult) &&
+    mod.frozenTargetDamageMult !== 1
+  ) {
+    tokens.push(`冻伤 ×${Number(mod.frozenTargetDamageMult.toFixed(2))}`);
+  }
+  if (mod.chainBonus !== undefined && Number.isFinite(mod.chainBonus) && mod.chainBonus > 0) {
+    tokens.push(`雷+${Math.floor(mod.chainBonus)}跳`);
+  }
+  if (
+    mod.aoeRadiusMult !== undefined &&
+    Number.isFinite(mod.aoeRadiusMult) &&
+    Math.abs(mod.aoeRadiusMult - 1) > 0.001
+  ) {
+    tokens.push(`范围 ×${Number(mod.aoeRadiusMult.toFixed(2))}`);
+  }
+  if (
+    mod.burnDurationBonus !== undefined &&
+    Number.isFinite(mod.burnDurationBonus) &&
+    mod.burnDurationBonus > 0
+  ) {
+    tokens.push(`灼烧+${Number(mod.burnDurationBonus.toFixed(1))}秒`);
+  }
+  if (
+    mod.chipsPerChain !== undefined &&
+    Number.isFinite(mod.chipsPerChain) &&
+    mod.chipsPerChain > 0
+  ) {
+    tokens.push(`雷链+${Math.round(mod.chipsPerChain)}筹`);
+  }
+  const hasCrit =
+    mod.critChanceBonus !== undefined &&
+    Number.isFinite(mod.critChanceBonus) &&
+    mod.critChanceBonus > 0;
+  const hasLifesteal =
+    mod.lifestealBonus !== undefined &&
+    Number.isFinite(mod.lifestealBonus) &&
+    mod.lifestealBonus > 0;
+  const compact = tokens.length > 0 || (hasCrit && hasLifesteal);
+  if (hasCrit) {
+    const pct = Math.round(mod.critChanceBonus! * 100);
+    tokens.push(compact ? `暴+${pct}%` : `暴击 +${pct}%`);
+  }
+  if (hasLifesteal) {
+    const pct = Math.round(mod.lifestealBonus! * 100);
+    tokens.push(compact ? `吸+${pct}%` : `吸血 +${pct}%`);
+  }
+  return tokens.length > 0 ? tokens.join(' ') : null;
+}
+
+function formatNonNumericWickBadge(
+  wickId: string,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): string {
+  const def = wickCatalog[wickId];
+  const rules = def?.scoringRules;
+  if (!rules || rules.length === 0) {
+    return '触发';
+  }
+
+  for (const rule of rules) {
+    const hasFixedNumeric =
+      (rule.addChips !== undefined && rule.addChips !== 0) ||
+      (rule.addMult !== undefined && rule.addMult !== 0) ||
+      (rule.mulMult !== undefined && rule.mulMult !== 1);
+    if (hasFixedNumeric) continue;
+
+    if (rule.extraCasts !== undefined && Number.isFinite(rule.extraCasts) && rule.extraCasts > 0) {
+      return `连放 +${Math.floor(rule.extraCasts)}`;
+    }
+    if (
+      rule.retriggerCard !== undefined &&
+      Number.isFinite(rule.retriggerCard) &&
+      rule.retriggerCard > 0
+    ) {
+      return `重触发 +${Math.floor(rule.retriggerCard)}`;
+    }
+    if (rule.spellModifier) {
+      const modText = formatSpellModifierBadge(rule.spellModifier);
+      if (modText) return modText;
+    }
+  }
+
+  return '触发';
+}
+
+/**
+ * 判断本次施放的法术在斗场中是否实际消费 `aoeRadiusMult` 范围系数：
+ * - 纯单元素雷链与「暗雷」（thunder_shadow）走纯单体链弹路径、不消费 `aoeRadiusMult`；
+ * - 其余单元素 AoE 与融合技均消费或可视化 `aoeRadiusMult`。
+ */
+export function doesSpellUseAoeRadius(
+  primaryElement: ElementType,
+  fusionType: FusionType | null,
+): boolean {
+  if (fusionType === 'thunder_shadow') {
+    return false;
+  }
+  if (fusionType === null && primaryElement === 'thunder') {
+    return false;
+  }
+  return true;
+}
+
+/** 格式化单步计分飞入文案与视觉色调（非数值触发步输出去重后的语义效果标，绝不重复标签名） */
+export function formatScoreStepBadge(
+  step: ScoreStep,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): {
   readonly badgeText: string;
   readonly tone: ScoreStepTone;
 } {
@@ -586,7 +704,19 @@ export function formatScoreStepBadge(step: ScoreStep): {
   }
 
   if (parts.length === 0) {
-    return { badgeText: formatScoreStepLabel(step), tone: 'neutral' };
+    if (step.sourceType === 'wick') {
+      return { badgeText: formatNonNumericWickBadge(step.sourceId, wickCatalog), tone: 'neutral' };
+    }
+    if (step.sourceType === 'fusion') {
+      return { badgeText: '融合触发', tone: 'neutral' };
+    }
+    if (step.sourceType === 'sect') {
+      return { badgeText: '共鸣触发', tone: 'neutral' };
+    }
+    if (step.sourceType === 'status') {
+      return { badgeText: '生效', tone: 'neutral' };
+    }
+    return { badgeText: '触发', tone: 'neutral' };
   }
   return { badgeText: parts.join(' '), tone };
 }
@@ -594,12 +724,15 @@ export function formatScoreStepBadge(step: ScoreStep): {
 /**
  * 计分动画步进动态压缩算法：
  * - 步数少时每步 ~110ms，清晰展现逐项筹码/倍率飞入与音高递升；
+ * - 保留所有已触发的灯芯（含双响/冰裂/烙印/纸面具等非数值触发型灯芯）与门派共鸣步，
+ *   确保顶部 5 槽灯芯栏脉冲与实效 1:1 对齐；
  * - 步数多时（即使 50+ 步超长重触发链）按 `floor(index * MAX_STEPS_BUDGET_MS / count)` 均匀压缩，
  *   严格保证不变量：所有 `frame.delayMs < finalStampDelayMs <= 1030ms` 且 `totalDurationMs <= 1350ms`。
  */
 export function computeScoreAnimationPlan(
   breakdown: ScoreBreakdown,
   equippedWicks: readonly WickState[] = [],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
 ): ScoreAnimationPlan {
   const MAX_TOTAL_MS = 1350;
   const FINAL_STAMP_TAIL_MS = 320;
@@ -608,6 +741,7 @@ export function computeScoreAnimationPlan(
 
   const visibleSteps = breakdown.steps.filter((s, idx) => {
     if (idx === 0 || s.sourceType === 'hand_base') return true;
+    if (s.sourceType === 'wick' || s.sourceType === 'sect') return true;
     return (
       (s.chipsDelta !== undefined && s.chipsDelta !== 0) ||
       (s.multDelta !== undefined && s.multDelta !== 0) ||
@@ -639,7 +773,7 @@ export function computeScoreAnimationPlan(
   const wickCursor = new Map<string, number>();
 
   const frames: ScoreAnimationStepFrame[] = visibleSteps.map((step, index) => {
-    const { badgeText, tone } = formatScoreStepBadge(step);
+    const { badgeText, tone } = formatScoreStepBadge(step, wickCatalog);
     let wickSlotIndex: number | null = null;
     if (step.sourceType === 'wick') {
       const slots = wickSlotsById.get(step.sourceId);

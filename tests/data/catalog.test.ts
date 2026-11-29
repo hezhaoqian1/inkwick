@@ -129,6 +129,17 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       spellModifier: { frozenTargetDamageMult: 1.4, chainBonus: 3 },
     });
     expect(FUSION_META.frost_thunder.spellMultiplier).toBe(1.35);
+
+    // 第七轮收尾并蒂融合校准（补完 6/6 融合覆盖）：并蒂·暗雷芯与暗雷法术系数补强（严守并蒂 ×1.35–×1.40 防膨胀锁）
+    expect(WICKS_BY_ID.wick_dual_thunder_shadow?.scoringRules?.[0]).toMatchObject({
+      phase: 'on_score',
+      condition: { requiresFusion: true, fusionTypes: ['thunder_shadow'] },
+      addChips: 20,
+      addMult: 3,
+      mulMult: 1.4,
+      spellModifier: { chainBonus: 4, critChanceBonus: 0.15, lifestealBonus: 0.03 },
+    });
+    expect(FUSION_META.thunder_shadow.spellMultiplier).toBe(1.35);
   });
 
   it('enforces all designer M0 balance fixes (B1-B6 and anti-degeneracy locks)', () => {

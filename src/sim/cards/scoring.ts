@@ -1033,8 +1033,9 @@ export function scoreHand(
   for (let cIdx = 0; cIdx < evaluation.scoringCards.length; cIdx++) {
     const card = evaluation.scoringCards[cIdx]!;
 
-    // 先收集该牌的额外重触发次数（带安全上限防死循环）
+    // 先收集该牌的额外重触发次数（带安全上限防死循环，且饱和后不再记录多余空步）
     let extraRetriggers = 0;
+    const retriggerWickDefs: WickDefinition[] = [];
     for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
       const def = equippedDefs[sIdx];
       if (!def?.scoringRules) {
@@ -1049,13 +1050,34 @@ export function scoreHand(
           rule.retriggerCard > 0 &&
           matchesCondition(rule.condition, evaluation, context, metrics, card)
         ) {
-          extraRetriggers += Math.floor(rule.retriggerCard);
+          const added = Math.floor(rule.retriggerCard);
+          if (added > 0 && extraRetriggers < MAX_CARD_RETRIGGERS) {
+            const nextRetriggers = Math.min(MAX_CARD_RETRIGGERS, extraRetriggers + added);
+            if (nextRetriggers > extraRetriggers) {
+              extraRetriggers = nextRetriggers;
+              retriggerWickDefs.push(def);
+            }
+          }
         }
       }
     }
     const totalTriggers = 1 + Math.min(MAX_CARD_RETRIGGERS, Math.max(0, extraRetriggers));
 
     for (let trigger = 0; trigger < totalTriggers; trigger++) {
+      // 在首轮重触发开始前记录触发本次重触发的灯芯步（如「烙印」），供计分流水与灯芯槽位脉冲可视化
+      if (trigger === 1 && retriggerWickDefs.length > 0) {
+        for (let rtIdx = 0; rtIdx < retriggerWickDefs.length; rtIdx++) {
+          const rtDef = retriggerWickDefs[rtIdx]!;
+          steps.push({
+            sourceType: 'wick',
+            sourceId: rtDef.id,
+            label: rtDef.name,
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
+      }
+
       // 2a. 牌面点数 + 可选附加筹码
       const extraBonus = finiteOrZero(context.cardBonusChips?.[card.id]);
       const baseCardChips = card.rank + extraBonus;
