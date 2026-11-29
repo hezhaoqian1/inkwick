@@ -659,7 +659,7 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
       }
 
       if (prevAttack === 'lantern_cinder_zones' && bSnap.attackKind === 'none') {
-        expect(snap.shockwaves.some((sw) => sw.kind === 'ember_blast')).toBe(true);
+        expect(snap.shockwaves.some((sw) => sw.kind === 'lantern_cinder_burst')).toBe(true);
         if (bSnap.zones && bSnap.zones.length === 3 && bSnap.zones.every((z) => z.active)) {
           sawCinderResidualVisual = true;
         }
@@ -731,7 +731,7 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
         const postSnap = simCinder.getSnapshot();
 
         if (bPre.attackKind === 'lantern_cinder_zones' && postSnap.boss!.attackKind === 'none') {
-          expect(postSnap.shockwaves.some((sw) => sw.kind === 'ember_blast')).toBe(true);
+          expect(postSnap.shockwaves.some((sw) => sw.kind === 'lantern_cinder_burst')).toBe(true);
           sawBlast = true;
           invulnAtBlast = postSnap.player.invulnTimer;
           burstDamageEvents = evs.filter(

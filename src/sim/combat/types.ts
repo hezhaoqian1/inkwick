@@ -237,9 +237,11 @@ export type ShockwaveKind =
   | 'bronze_bell'
   | 'ember_blast'
   | 'lantern_blast'
+  | 'lantern_cinder_burst'
   | 'inkstone_slam'
   | 'gong_pulse'
   | 'ink_seal_pulse'
+  | 'ink_tide_surge'
   | 'boss_verdict_ring'
   | 'boss_phase_burst';
 

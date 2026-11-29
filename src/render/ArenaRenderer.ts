@@ -4540,6 +4540,52 @@ export class ArenaRenderer {
         break;
       }
 
+      case 'lantern_cinder_burst': {
+        // Night 14 Thousand Lantern Pavilion cinder zone detonation: vermilion danger rim + radiant lantern-gold inner ring & ember sparks
+        g.fillStyle(DANGER_VERMILION, fade * 0.17);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(5.2 * fade + 1.5, DANGER_VERMILION, fade * 0.96);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.8 * fade + 0.9, PALETTE.lanternWarm, fade * 0.92);
+        g.strokeCircle(sw.x, sw.y, curR * 0.82);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + t * 0.45;
+          const r0 = curR * 0.72;
+          const r1 = curR * 1.04;
+          g.lineStyle(2.0 * fade + 0.6, PALETTE.lanternWarm, fade * 0.8);
+          g.lineBetween(
+            sw.x + Math.cos(a) * r0,
+            sw.y + Math.sin(a) * r0,
+            sw.x + Math.cos(a) * r1,
+            sw.y + Math.sin(a) * r1,
+          );
+        }
+        break;
+      }
+
+      case 'ink_tide_surge': {
+        // Night 20 Ink Sea Lord abyssal tide eruption: obsidian ink-sea fill + vermilion danger tide crest + calligraphic black inner ring
+        g.fillStyle(PALETTE.nightInk, fade * 0.24);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(5.6 * fade + 1.6, DANGER_VERMILION, fade * 0.96);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(3.4 * fade + 1.0, PALETTE.inkBlack, fade * 0.9);
+        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 - t * 0.55;
+          const r0 = curR * 0.7;
+          const r1 = curR * 1.05;
+          g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+          g.lineBetween(
+            sw.x + Math.cos(a) * r0,
+            sw.y + Math.sin(a) * r0,
+            sw.x + Math.cos(a) * r1,
+            sw.y + Math.sin(a) * r1,
+          );
+        }
+        break;
+      }
+
       case 'boss_verdict_ring': {
         // Paper Judge Ink Verdict shockwave: bold vermilion danger rim + heavy calligraphic ink ring & radial ticks
         g.fillStyle(DANGER_VERMILION, fade * 0.16);

@@ -61,6 +61,7 @@ export class SynthAudio {
   private lastBossGongAt = -1;
   private lastSpellImpactAt = -1;
   private lastInkPulseAt = -1;
+  private lastInkTideAt = -1;
   private lastHealAt = -1;
   private hitPitchIdx = 0;
   private autoPickupStreak = 0;
@@ -116,7 +117,7 @@ export class SynthAudio {
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
-    let sawBossPhase = false;
+    let bossPhaseChangedTo = 0;
     let sawPickup = false;
     let spellCastBreakdown: ScoreBreakdown | null = null;
     if (this.firedWeapons.size > 0) {
@@ -159,7 +160,9 @@ export class SynthAudio {
           spellCastBreakdown = ev.breakdown;
           break;
         case 'boss_phase_changed':
-          sawBossPhase = true;
+          if (ev.phase > bossPhaseChangedTo) {
+            bossPhaseChangedTo = ev.phase;
+          }
           break;
         default:
           break;
@@ -205,7 +208,7 @@ export class SynthAudio {
     if (killCount > 0) this.playEnemyKill(killCount);
     if (sawPickup) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
-    if (sawBossPhase) this.playBossPhaseGong();
+    if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
     if (sawClear) this.playNightClear();
     if (spellCastBreakdown && !this.externalScoreAudio) {
       this.playSpellCast(spellCastBreakdown);
@@ -224,6 +227,7 @@ export class SynthAudio {
     let sawGong = false;
     let sawBlast = false;
     let sawInkSealPulse = false;
+    let sawInkTide = false;
 
     for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
@@ -235,8 +239,11 @@ export class SynthAudio {
         sawGong = true;
       } else if (sw.kind === 'ink_seal_pulse') {
         sawInkSealPulse = true;
+      } else if (sw.kind === 'ink_tide_surge') {
+        sawInkTide = true;
       } else if (
         sw.kind === 'lantern_blast' ||
+        sw.kind === 'lantern_cinder_burst' ||
         sw.kind === 'inkstone_slam' ||
         sw.kind === 'boss_verdict_ring'
       ) {
@@ -252,6 +259,7 @@ export class SynthAudio {
 
     if (sawGong) this.playWatchmanGong();
     if (sawInkSealPulse) this.playInkSealPulse();
+    if (sawInkTide) this.playInkTideSurge();
     if (sawBlast) this.playHeavyBlast();
   }
 
@@ -263,6 +271,7 @@ export class SynthAudio {
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastInkPulseAt = -1;
+    this.lastInkTideAt = -1;
     this.lastHealAt = -1;
     this.hitPitchIdx = 0;
   }
@@ -1175,7 +1184,7 @@ export class SynthAudio {
     }
   }
 
-  /** Deep muffled percussion thump for Lantern Ghost detonations & Inkstone Golem slams. */
+  /** Deep muffled percussion thump for Lantern Ghost detonations, Pavilion cinder bursts & Inkstone Golem slams. */
   playHeavyBlast(): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
@@ -1200,64 +1209,154 @@ export class SynthAudio {
     osc.stop(now + 0.26);
   }
 
-  /**
-   * Deep resonant Chinese pentatonic judge's ceremonial gong + low tremor on Boss phase transition.
-   */
-  playBossPhaseGong(): void {
+  /** Heavy abyssal tide crash for Night 20 Ink Sea Lord `ink_tide_surge` eruptions. */
+  playInkTideSurge(): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    if (now - this.lastBossGongAt < 0.3) return;
-    // Bypass voice-pool hard drop for critical Boss phase transition cue while still tracking voice expiry
-    this.reserveVoice(now, 1.05, true, true);
-    this.lastBossGongAt = now;
+    if (now - this.lastInkTideAt < 0.16) return;
+    if (!this.reserveVoice(now, 0.34, true)) return;
+    this.lastInkTideAt = now;
 
-    // 1. Deep pentatonic brass gong fundamentals (D2 + A2 + D3 + metallic overtones F#4 / A4)
-    const partials: readonly { freq: number; endFreq: number; gain: number; type: OscillatorType; dur: number }[] = [
-      { freq: 73.42, endFreq: 66.0, gain: 0.32, type: 'triangle', dur: 1.0 },
-      { freq: 110.0, endFreq: 106.0, gain: 0.22, type: 'sine', dur: 0.92 },
-      { freq: 146.83, endFreq: 144.0, gain: 0.16, type: 'sine', dur: 0.84 },
-      { freq: 369.99, endFreq: 362.0, gain: 0.09, type: 'sine', dur: 0.62 },
-      { freq: 448.0, endFreq: 438.0, gain: 0.06, type: 'sine', dur: 0.54 },
-    ];
+    // 1. Sub-bass abyssal drop
+    const sub = ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(112, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.3);
 
-    for (let i = 0; i < partials.length; i++) {
-      const pt = partials[i];
-      const osc = ctx.createOscillator();
-      osc.type = pt.type;
-      osc.frequency.setValueAtTime(pt.freq, now);
-      osc.frequency.exponentialRampToValueAtTime(pt.endFreq, now + pt.dur);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.3, now + 0.012);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
 
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(pt.gain, now + 0.014);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + pt.dur);
+    sub.connect(subGain);
+    subGain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.34);
 
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + pt.dur + 0.03);
-    }
+    // 2. Dark resonant undertow harmonic
+    const body = ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(218, now);
+    body.frequency.exponentialRampToValueAtTime(70, now + 0.24);
 
-    // 2. Mallet impact rumble burst
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.15, now + 0.01);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+
+    body.connect(bodyGain);
+    bodyGain.connect(this.masterGain);
+    body.start(now);
+    body.stop(now + 0.28);
+
+    // 3. Filtered ink-wave splash surge
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(420, now);
-      filter.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.exponentialRampToValueAtTime(110, now + 0.28);
 
       const nGain = ctx.createGain();
       nGain.gain.setValueAtTime(0.0001, now);
-      nGain.gain.linearRampToValueAtTime(0.24, now + 0.008);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+      nGain.gain.linearRampToValueAtTime(0.2, now + 0.015);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
 
       src.connect(filter);
       filter.connect(nGain);
       nGain.connect(this.masterGain);
-      src.start(now, 0, 0.28);
-      src.stop(now + 0.29);
+      src.start(now, 0, 0.32);
+      src.stop(now + 0.33);
+    }
+  }
+
+  /**
+   * Deep resonant Chinese pentatonic judge's ceremonial gong + low tremor on Boss phase transition.
+   * Phase 3+ adds an abyssal sub-octave drone and a delayed second ceremonial strike for Night 20 climax.
+   */
+  playBossPhaseGong(phase = 2): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossGongAt < 0.3) return;
+    const isPhase3Plus = phase >= 3;
+    // Bypass voice-pool hard drop for critical Boss phase transition cue while still tracking voice expiry
+    this.reserveVoice(now, isPhase3Plus ? 1.35 : 1.05, true, true);
+    this.lastBossGongAt = now;
+
+    // 1. Deep pentatonic brass gong fundamentals (D2 + A2 + D3 + metallic overtones F#4 / A4)
+    const partials: readonly {
+      freq: number;
+      endFreq: number;
+      gain: number;
+      type: OscillatorType;
+      dur: number;
+      delay?: number;
+    }[] = isPhase3Plus
+      ? [
+          { freq: 36.71, endFreq: 32.0, gain: 0.24, type: 'sine', dur: 1.25 },
+          { freq: 73.42, endFreq: 66.0, gain: 0.32, type: 'triangle', dur: 1.05 },
+          { freq: 110.0, endFreq: 106.0, gain: 0.22, type: 'sine', dur: 0.96 },
+          { freq: 146.83, endFreq: 144.0, gain: 0.16, type: 'sine', dur: 0.88 },
+          { freq: 369.99, endFreq: 362.0, gain: 0.09, type: 'sine', dur: 0.64 },
+          { freq: 448.0, endFreq: 438.0, gain: 0.06, type: 'sine', dur: 0.56 },
+          // Second heavy ceremonial strike 0.24s later for Phase 3 sea-sealing climax
+          { freq: 73.42, endFreq: 62.0, gain: 0.28, type: 'triangle', dur: 1.05, delay: 0.24 },
+          { freq: 146.83, endFreq: 138.0, gain: 0.16, type: 'sine', dur: 0.9, delay: 0.24 },
+          { freq: 448.0, endFreq: 432.0, gain: 0.08, type: 'sine', dur: 0.62, delay: 0.24 },
+        ]
+      : [
+          { freq: 73.42, endFreq: 66.0, gain: 0.32, type: 'triangle', dur: 1.0 },
+          { freq: 110.0, endFreq: 106.0, gain: 0.22, type: 'sine', dur: 0.92 },
+          { freq: 146.83, endFreq: 144.0, gain: 0.16, type: 'sine', dur: 0.84 },
+          { freq: 369.99, endFreq: 362.0, gain: 0.09, type: 'sine', dur: 0.62 },
+          { freq: 448.0, endFreq: 438.0, gain: 0.06, type: 'sine', dur: 0.54 },
+        ];
+
+    for (let i = 0; i < partials.length; i++) {
+      const pt = partials[i];
+      const t0 = now + (pt.delay ?? 0);
+      const osc = ctx.createOscillator();
+      osc.type = pt.type;
+      osc.frequency.setValueAtTime(pt.freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(pt.endFreq, t0 + pt.dur);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(pt.gain, t0 + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + pt.dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + pt.dur + 0.03);
+    }
+
+    // 2. Mallet impact rumble burst (double strike on Phase 3+)
+    if (this.noiseBuffer) {
+      const malletOffsets = isPhase3Plus ? [0, 0.24] : [0];
+      for (let m = 0; m < malletOffsets.length; m++) {
+        const t0 = now + malletOffsets[m];
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(420, t0);
+        filter.frequency.exponentialRampToValueAtTime(95, t0 + 0.24);
+
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.0001, t0);
+        nGain.gain.linearRampToValueAtTime(0.24, t0 + 0.008);
+        nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+
+        src.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(this.masterGain);
+        src.start(t0, 0, 0.28);
+        src.stop(t0 + 0.29);
+      }
     }
   }
 
@@ -1289,6 +1388,7 @@ export class SynthAudio {
     this.lastBossGongAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastInkPulseAt = -1;
+    this.lastInkTideAt = -1;
     this.lastHealAt = -1;
     this.hitPitchIdx = 0;
     this.autoPickupStreak = 0;

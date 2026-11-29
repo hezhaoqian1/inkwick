@@ -6290,7 +6290,7 @@ export class CombatSim {
             const zoneDmg = isPhase2 ? LANTERN_CINDER_DMG_P2 : LANTERN_CINDER_DMG_P1;
             for (let i = 0; i < this.lanternZones.length; i++) {
               const z = this.lanternZones[i];
-              this.pushShockwave('ember_blast', z.x, z.y, z.radius, 0.42, 'ember');
+              this.pushShockwave('lantern_cinder_burst', z.x, z.y, z.radius, 0.42, 'ember');
               if (!hitPlayerThisBurst) {
                 const dist = Math.hypot(p.x - z.x, p.y - z.y);
                 if (dist <= z.radius + p.radius) {
@@ -7011,7 +7011,7 @@ export class CombatSim {
                 : INK_SURGE_DMG_P1;
             for (let i = 0; i < this.inkSeaZones.length; i++) {
               const z = this.inkSeaZones[i];
-              this.pushShockwave('ink_seal_pulse', z.x, z.y, z.radius, 0.44);
+              this.pushShockwave('ink_tide_surge', z.x, z.y, z.radius, 0.44);
               if (!hitPlayerThisBurst) {
                 const dist = Math.hypot(p.x - z.x, p.y - z.y);
                 if (dist <= z.radius + p.radius) {

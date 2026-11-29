@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SynthAudio } from '../src/audio/SynthAudio';
 import {
   type Card,
   type CardCastContext,
@@ -1425,5 +1426,180 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     expect(internalRenderer.bossBodySprite.visible).toBe(true);
 
     renderer.destroy();
+  });
+
+  it('emits dedicated ink_tide_surge shockwave on Night 20 detonation and routes Boss shockwave + Phase 3 gong audio cleanly', () => {
+    // 1) Night 20 ink_tide_surge detonation emits dedicated 'ink_tide_surge' (never player 'ink_seal_pulse')
+    const sim = new CombatSim({
+      seed: 'boss-n20-tide-shockwave',
+      night: INK_SEA_LORD_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 285, p.y);
+    boss.bossPatternIdx = 1; // ink_tide_surge
+    boss.aiTimer = 0.04;
+
+    let sawTideShockwave = false;
+    let sawWrongSealPulse = false;
+    for (let i = 0; i < 180; i++) {
+      const pre = sim.getSnapshot();
+      sim.step(IDLE);
+      sim.events.drain();
+      const post = sim.getSnapshot();
+      if (pre.boss?.attackKind === 'ink_tide_surge' && post.boss?.attackKind === 'none') {
+        sawTideShockwave = post.shockwaves.some((sw) => sw.kind === 'ink_tide_surge');
+        sawWrongSealPulse = post.shockwaves.some((sw) => sw.kind === 'ink_seal_pulse');
+        break;
+      }
+    }
+    expect(sawTideShockwave).toBe(true);
+    expect(sawWrongSealPulse).toBe(false);
+
+    // 2) SynthAudio dispatches dedicated Boss shockwaves ('lantern_cinder_burst' & 'ink_tide_surge') without ink_seal false positives
+    const audio = new SynthAudio();
+    const blastSpy = vi.spyOn(audio, 'playHeavyBlast');
+    const inkSealSpy = vi.spyOn(audio, 'playInkSealPulse');
+    const inkTideSpy = vi.spyOn(audio, 'playInkTideSurge');
+    const bossGongSpy = vi.spyOn(audio, 'playBossPhaseGong');
+
+    audio.handleShockwaves([
+      {
+        id: 501,
+        kind: 'lantern_cinder_burst',
+        x: 700,
+        y: 500,
+        radius: 108,
+        timer: 0.42,
+        duration: 0.42,
+        element: 'ember',
+      },
+      {
+        id: 502,
+        kind: 'lantern_cinder_burst',
+        x: 820,
+        y: 500,
+        radius: 108,
+        timer: 0.42,
+        duration: 0.42,
+        element: 'ember',
+      },
+    ]);
+    expect(blastSpy).toHaveBeenCalledTimes(1);
+    expect(inkSealSpy).toHaveBeenCalledTimes(0);
+
+    audio.handleShockwaves([
+      {
+        id: 601,
+        kind: 'ink_tide_surge',
+        x: 700,
+        y: 500,
+        radius: 112,
+        timer: 0.44,
+        duration: 0.44,
+      },
+      {
+        id: 602,
+        kind: 'ink_tide_surge',
+        x: 840,
+        y: 500,
+        radius: 112,
+        timer: 0.44,
+        duration: 0.44,
+      },
+    ]);
+    expect(inkTideSpy).toHaveBeenCalledTimes(1);
+    expect(inkSealSpy).toHaveBeenCalledTimes(0);
+
+    // 3) Phase-aware Boss transition gong: handleEvents forwards ev.phase (2 vs 3)
+    audio.handleEvents([
+      { type: 'boss_phase_changed', tick: 352, bossId: INK_SEA_LORD_ID, phase: 2 },
+    ]);
+    expect(bossGongSpy).toHaveBeenLastCalledWith(2);
+
+    audio.handleEvents([
+      { type: 'boss_phase_changed', tick: 814, bossId: INK_SEA_LORD_ID, phase: 3 },
+    ]);
+    expect(bossGongSpy).toHaveBeenLastCalledWith(3);
+
+    // 4) Phase 3 abyssal gong synthesizes deeper double-strike (more oscillators than Phase 2) on mock AudioContext
+    let oscCount = 0;
+    let fakeTime = 1.0;
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setTargetAtTime: vi.fn(),
+    });
+    const fakeCtx = {
+      get currentTime() {
+        return fakeTime;
+      },
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: makeParam(),
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }),
+      createGain: vi.fn(() => ({
+        gain: makeParam(),
+        connect: vi.fn(),
+      })),
+      createBiquadFilter: vi.fn(() => ({
+        type: 'lowpass',
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+      })),
+      createBuffer: vi.fn(() => ({
+        getChannelData: () => new Float32Array(44100),
+      })),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      })),
+    };
+    const origAudioCtx = (globalThis as Record<string, unknown>).AudioContext;
+    (globalThis as Record<string, unknown>).AudioContext = vi.fn(function MockAudioContext() {
+      return fakeCtx;
+    });
+    try {
+      const synthAudio = new SynthAudio();
+      synthAudio.unlock();
+
+      oscCount = 0;
+      synthAudio.playBossPhaseGong(2);
+      const p2Oscs = oscCount;
+      expect(p2Oscs).toBeGreaterThanOrEqual(5);
+
+      fakeTime = 3.0;
+      oscCount = 0;
+      synthAudio.playBossPhaseGong(3);
+      const p3Oscs = oscCount;
+      expect(p3Oscs).toBeGreaterThan(p2Oscs);
+
+      fakeTime = 5.0;
+      oscCount = 0;
+      synthAudio.playInkTideSurge();
+      expect(oscCount).toBeGreaterThanOrEqual(2);
+
+      synthAudio.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>).AudioContext = origAudioCtx;
+    }
   });
 });
