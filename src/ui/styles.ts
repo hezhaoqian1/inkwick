@@ -253,9 +253,11 @@ const INKWICK_UI_CSS = `
   overflow: hidden;
 }
 .iw-hp-fill {
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: linear-gradient(90deg, #9C3121, ${UI_THEME.elements.ember});
-  transition: width 140ms ease-out;
+  transition: transform 140ms ease-out;
 }
 .iw-hp-fill.is-low {
   background: linear-gradient(90deg, #A33322, ${UI_THEME.elements.ember});
@@ -327,7 +329,9 @@ const INKWICK_UI_CSS = `
   overflow: hidden;
 }
 .iw-dash-refill-fill {
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: ${UI_THEME.lanternWarm};
 }
 
@@ -1650,7 +1654,9 @@ const INKWICK_UI_CSS = `
   overflow: hidden;
 }
 .iw-burn-fill {
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: linear-gradient(90deg, ${UI_THEME.lanternWarm}, ${UI_THEME.elements.thunder});
 }
 .iw-burn-fill.is-ink-seal {
@@ -1740,7 +1746,9 @@ const INKWICK_UI_CSS = `
   overflow: hidden;
 }
 .iw-draw-fill {
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: linear-gradient(90deg, ${UI_THEME.inkBlack}, ${UI_THEME.lanternWarm});
 }
 .iw-sort-row {

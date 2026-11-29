@@ -141,8 +141,8 @@ export class HandUI {
 
   // 60Hz 热路径 DOM 脏值缓存（仅值变化时写入 DOM）
   private lastIdleTucked: boolean | null = null;
-  private lastDrawWidth = '';
-  private lastBurnWidth = '';
+  private lastDrawTransform = '';
+  private lastBurnTransform = '';
   private lastPileText = '';
   private lastHandCapText = '';
   private lastCanCast: boolean | null = null;
@@ -206,7 +206,7 @@ export class HandUI {
 
     const drawTrack = createEl(doc, 'div', 'iw-draw-track');
     const drawFill = createEl(doc, 'div', 'iw-draw-fill');
-    drawFill.style.width = '0%';
+    drawFill.style.transform = 'scaleX(0)';
     drawTrack.appendChild(drawFill);
     drawWrap.append(drawMeta, drawTrack);
     controls.appendChild(drawWrap);
@@ -287,7 +287,7 @@ export class HandUI {
   }
 
   getSelectedHandIndices(): readonly number[] {
-    if (!this.lastState) return [];
+    if (!this.lastState || this.selectedCardIds.length === 0) return [];
     const hand = this.lastState.hand;
     const indexById = new Map<string, number>();
     hand.forEach((card, idx) => indexById.set(card.id, idx));
@@ -339,51 +339,72 @@ export class HandUI {
             1,
             DEFAULT_HAND_LIMIT + collectPassiveRuleModifiers(wicks, wickCatalog).maxHandSizeDelta,
           );
-    const liveIds = new Set(state.hand.map((c) => c.id));
-    this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
+    // 空选态 60Hz 快路径：零 Set / Map / deckCards 全遍历分配
+    if (this.selectedCardIds.length > 0) {
+      const liveIds = new Set<string>();
+      for (let i = 0; i < state.hand.length; i++) {
+        liveIds.add(state.hand[i]!.id);
+      }
+      this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
+    }
 
     const selectedIndices = this.getSelectedHandIndices();
-    const handSig = state.hand.map((c) => `${c.id}:${c.element}:${c.rank}:${c.seal}`).join(',');
-    const selectedSig = selectedIndices.join(',');
+    let handSig = '';
+    for (let i = 0; i < state.hand.length; i++) {
+      const c = state.hand[i]!;
+      handSig += `${i > 0 ? ',' : ''}${c.id}:${c.element}:${c.rank}:${c.seal}`;
+    }
+    const selectedSig = selectedIndices.length === 0 ? '' : selectedIndices.join(',');
 
     // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
-    // 防止拾取墨滴或敌人冰冻等高频上下文变更触发整排手牌 DOM replaceChildren 重建
-    const previewKey = [
-      handLimit,
-      handSig,
-      selectedSig,
-      wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
-      state.walkerId ?? '',
-      state.inkDrops ?? 0,
-      state.burnedThisNight ?? 0,
-      state.dashesRecently ?? 0,
-      state.thunderChainsContext ?? 0,
-      state.frozenTargetCount ?? 0,
-      state.missingHpPct ?? 0,
-      summarizeDeckElements(state.deckCards),
-      state.nightNumber ?? 1,
-      state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
-      summarizeManualLevels(state.manualLevels),
-    ].join('|');
+    // 空选态恒为 'empty'，避免 60Hz 稳态每帧遍历 deckCards/wicks
+    let previewKey = 'empty';
+    if (selectedIndices.length > 0) {
+      let wickSig = '';
+      for (let i = 0; i < wicks.length; i++) {
+        const w = wicks[i]!;
+        wickSig += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`;
+      }
+      previewKey = [
+        handLimit,
+        handSig,
+        selectedSig,
+        wickSig,
+        state.walkerId ?? '',
+        state.inkDrops ?? 0,
+        state.burnedThisNight ?? 0,
+        state.dashesRecently ?? 0,
+        state.thunderChainsContext ?? 0,
+        state.frozenTargetCount ?? 0,
+        state.missingHpPct ?? 0,
+        summarizeDeckElements(state.deckCards),
+        state.nightNumber ?? 1,
+        state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
+        summarizeManualLevels(state.manualLevels),
+      ].join('|');
+    }
 
     if (previewKey !== this.lastPreviewKey) {
       this.lastPreviewKey = previewKey;
-      this.lastPreview = computeHandPreview(state.hand, selectedIndices, {
-        wicks,
-        manualLevels: state.manualLevels,
-        wickCatalog,
-        walkerId: state.walkerId,
-        inkDrops: state.inkDrops,
-        burnedThisNight: state.burnedThisNight,
-        dashesRecently: state.dashesRecently,
-        thunderChainsContext: state.thunderChainsContext,
-        frozenTargetCount: state.frozenTargetCount,
-        missingHpPct: state.missingHpPct,
-        nightNumber: state.nightNumber,
-        isBossNight: state.isBossNight,
-        deckCards: state.deckCards,
-        effectiveMaxHandSize: handLimit,
-      });
+      this.lastPreview =
+        selectedIndices.length === 0
+          ? null
+          : computeHandPreview(state.hand, selectedIndices, {
+              wicks,
+              manualLevels: state.manualLevels,
+              wickCatalog,
+              walkerId: state.walkerId,
+              inkDrops: state.inkDrops,
+              burnedThisNight: state.burnedThisNight,
+              dashesRecently: state.dashesRecently,
+              thunderChainsContext: state.thunderChainsContext,
+              frozenTargetCount: state.frozenTargetCount,
+              missingHpPct: state.missingHpPct,
+              nightNumber: state.nightNumber,
+              isBossNight: state.isBossNight,
+              deckCards: state.deckCards,
+              effectiveMaxHandSize: handLimit,
+            });
       this.renderPreview(this.lastPreview);
     }
 
@@ -416,15 +437,15 @@ export class HandUI {
       this.cardsWrapEl.parentElement?.classList.toggle('is-idle-tucked', nextIdleTucked);
     }
 
-    const drawPct = Math.max(0, Math.min(100, state.drawProgress * 100));
-    const drawWidth = `${drawPct.toFixed(1)}%`;
-    if (this.drawFillEl && drawWidth !== this.lastDrawWidth) {
-      this.lastDrawWidth = drawWidth;
-      this.drawFillEl.style.width = drawWidth;
+    const drawRatio = Math.max(0, Math.min(1, state.drawProgress));
+    const drawTransform = `scaleX(${drawRatio.toFixed(3)})`;
+    if (this.drawFillEl && drawTransform !== this.lastDrawTransform) {
+      this.lastDrawTransform = drawTransform;
+      this.drawFillEl.style.transform = drawTransform;
     }
-    if (this.burnFillEl && drawWidth !== this.lastBurnWidth) {
-      this.lastBurnWidth = drawWidth;
-      this.burnFillEl.style.width = drawWidth;
+    if (this.burnFillEl && drawTransform !== this.lastBurnTransform) {
+      this.lastBurnTransform = drawTransform;
+      this.burnFillEl.style.transform = drawTransform;
     }
 
     const pileText = `抽 ${state.drawPileCount} / 弃 ${state.discardPileCount}`;
@@ -675,7 +696,7 @@ export class HandUI {
     const doc = this.cardsWrapEl.ownerDocument;
     this.cardsWrapEl.replaceChildren();
     this.burnFillEl = null;
-    this.lastBurnWidth = '';
+    this.lastBurnTransform = '';
 
     const total = entries.length;
     const mid = (total - 1) / 2;
@@ -746,17 +767,22 @@ export class HandUI {
         );
         const track = createEl(doc, 'div', 'iw-burn-track');
         const fill = createEl(doc, 'div', `iw-burn-fill${isInkSeal ? ' is-ink-seal' : ''}`);
-        const initialBurnWidth = `${Math.max(0, Math.min(100, drawProgress * 100)).toFixed(1)}%`;
-        fill.style.width = initialBurnWidth;
+        const initialBurnTransform = `scaleX(${Math.max(0, Math.min(1, drawProgress)).toFixed(3)})`;
+        fill.style.transform = initialBurnTransform;
         track.appendChild(fill);
         gauge.append(label, track);
         cardEl.appendChild(gauge);
         this.burnFillEl = fill;
-        this.lastBurnWidth = initialBurnWidth;
+        this.lastBurnTransform = initialBurnTransform;
       }
 
+      let cachedCardRect: DOMRect | null = null;
+      cardEl.addEventListener('pointerenter', () => {
+        cachedCardRect = cardEl.getBoundingClientRect();
+      });
       cardEl.addEventListener('pointermove', (ev) => {
-        const rect = cardEl.getBoundingClientRect();
+        const rect = cachedCardRect ?? cardEl.getBoundingClientRect();
+        cachedCardRect = rect;
         if (rect.width <= 0 || rect.height <= 0) return;
         const nx = (ev.clientX - rect.left) / rect.width - 0.5;
         const ny = (ev.clientY - rect.top) / rect.height - 0.5;
@@ -764,6 +790,7 @@ export class HandUI {
         cardEl.style.setProperty('--tilt-x', `${(-ny * 12).toFixed(1)}deg`);
       });
       cardEl.addEventListener('pointerleave', () => {
+        cachedCardRect = null;
         cardEl.style.setProperty('--tilt-x', '0deg');
         cardEl.style.setProperty('--tilt-y', '0deg');
       });
@@ -890,8 +917,8 @@ export class HandUI {
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
     this.lastIdleTucked = null;
-    this.lastDrawWidth = '';
-    this.lastBurnWidth = '';
+    this.lastDrawTransform = '';
+    this.lastBurnTransform = '';
     this.lastPileText = '';
     this.lastHandCapText = '';
     this.lastCanCast = null;

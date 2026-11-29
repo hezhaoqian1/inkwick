@@ -55,7 +55,7 @@ interface DashPipNode {
   readonly fill: HTMLDivElement;
   lastReady: boolean | null;
   lastShowBar: boolean | null;
-  lastFillWidth: string;
+  lastFillTransform: string;
 }
 
 export interface HudUICallbacks {
@@ -102,13 +102,14 @@ export class HudUI {
   private lastDrawerKey = '';
   // 60Hz 热路径 DOM 脏值缓存（仅展示值或状态变化时写入 DOM）
   private lastShowCorner: boolean | null = null;
-  private lastHpWidth = '';
+  private lastHpTransform = '';
   private lastHpLow: boolean | null = null;
   private lastHpText = '';
   private lastArmorValue: number | null = null;
   private lastTimerText = '';
   private lastTimerUrgent: boolean | null = null;
   private lastInkText = '';
+  private lastInterestKey = '';
   private lastInterestText = '';
   private lastInterestTitle = '';
   private lastInterestMaxed: boolean | null = null;
@@ -131,7 +132,7 @@ export class HudUI {
     const hpWrap = createEl(doc, 'div', 'iw-hp-wrap');
     const hpBar = createEl(doc, 'div', 'iw-hp-bar');
     const hpFill = createEl(doc, 'div', 'iw-hp-fill');
-    hpFill.style.width = '100%';
+    hpFill.style.transform = 'scaleX(1)';
     const hpText = createEl(doc, 'div', 'iw-hp-text', '100 / 100');
     hpBar.append(hpFill, hpText);
 
@@ -248,13 +249,13 @@ export class HudUI {
     if (showCorner) {
       const maxHp = Math.max(1, Math.round(state.maxHp));
       const hp = Math.max(0, Math.min(maxHp, Math.round(state.hp)));
-      const hpPct = (hp / maxHp) * 100;
-      const hpWidth = `${hpPct.toFixed(1)}%`;
-      const hpLow = hpPct <= 30;
+      const hpRatio = hp / maxHp;
+      const hpTransform = `scaleX(${hpRatio.toFixed(3)})`;
+      const hpLow = hpRatio <= 0.3;
       if (this.hpFillEl) {
-        if (hpWidth !== this.lastHpWidth) {
-          this.lastHpWidth = hpWidth;
-          this.hpFillEl.style.width = hpWidth;
+        if (hpTransform !== this.lastHpTransform) {
+          this.lastHpTransform = hpTransform;
+          this.hpFillEl.style.transform = hpTransform;
         }
         if (hpLow !== this.lastHpLow) {
           this.lastHpLow = hpLow;
@@ -327,33 +328,43 @@ export class HudUI {
         this.inkValEl.textContent = inkText;
       }
       if (this.interestEl) {
-        const econ = settleNightEndEconomy(
-          state.inkDrops,
-          state.night,
-          state.walkerId,
-          state.wicks ?? [],
-        );
-        const interestCap = computeNightInterest(10_000, state.walkerId);
-        const interestText =
-          econ.wickBonusInk > 0
-            ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
-            : `下夜利息 +${econ.interestEarned}`;
-        if (interestText !== this.lastInterestText) {
-          this.lastInterestText = interestText;
-          this.interestEl.textContent = interestText;
+        const wicks = state.wicks ?? [];
+        let wickKey = '';
+        for (let i = 0; i < wicks.length; i++) {
+          const w = wicks[i]!;
+          wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.stacks}`;
         }
-        const interestTitle =
-          econ.walkerInkLoss > 0
-            ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按余墨计息（上限 +${interestCap}）`
-            : `按当前墨滴每 25 墨 +1 利息（上限 +${interestCap}）`;
-        if (interestTitle !== this.lastInterestTitle) {
-          this.lastInterestTitle = interestTitle;
-          this.interestEl.title = interestTitle;
-        }
-        const isMaxed = econ.interestEarned >= interestCap;
-        if (isMaxed !== this.lastInterestMaxed) {
-          this.lastInterestMaxed = isMaxed;
-          this.interestEl.classList.toggle('is-max', isMaxed);
+        const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${state.walkerId}|${wickKey}`;
+        if (interestKey !== this.lastInterestKey) {
+          this.lastInterestKey = interestKey;
+          const econ = settleNightEndEconomy(
+            state.inkDrops,
+            state.night,
+            state.walkerId,
+            wicks,
+          );
+          const interestCap = computeNightInterest(10_000, state.walkerId);
+          const interestText =
+            econ.wickBonusInk > 0
+              ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
+              : `下夜利息 +${econ.interestEarned}`;
+          if (interestText !== this.lastInterestText) {
+            this.lastInterestText = interestText;
+            this.interestEl.textContent = interestText;
+          }
+          const interestTitle =
+            econ.walkerInkLoss > 0
+              ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按余墨计息（上限 +${interestCap}）`
+              : `按当前墨滴每 25 墨 +1 利息（上限 +${interestCap}）`;
+          if (interestTitle !== this.lastInterestTitle) {
+            this.lastInterestTitle = interestTitle;
+            this.interestEl.title = interestTitle;
+          }
+          const isMaxed = econ.interestEarned >= interestCap;
+          if (isMaxed !== this.lastInterestMaxed) {
+            this.lastInterestMaxed = isMaxed;
+            this.interestEl.classList.toggle('is-max', isMaxed);
+          }
         }
       }
       if (this.walkerChipEl && state.walkerId !== this.lastWalkerId) {
@@ -387,7 +398,7 @@ export class HudUI {
         const bar = createEl(doc, 'div', 'iw-dash-refill-bar');
         bar.style.display = 'none';
         const fill = createEl(doc, 'div', 'iw-dash-refill-fill');
-        fill.style.width = '0%';
+        fill.style.transform = 'scaleX(0)';
         bar.appendChild(fill);
 
         pip.append(iconReady, iconEmpty, bar);
@@ -400,7 +411,7 @@ export class HudUI {
           fill,
           lastReady: null,
           lastShowBar: null,
-          lastFillWidth: '0%',
+          lastFillTransform: 'scaleX(0)',
         });
       }
     }
@@ -421,10 +432,10 @@ export class HudUI {
         node.bar.style.display = showBar ? '' : 'none';
       }
       if (showBar) {
-        const nextWidth = `${refillPct}%`;
-        if (nextWidth !== node.lastFillWidth) {
-          node.lastFillWidth = nextWidth;
-          node.fill.style.width = nextWidth;
+        const nextTransform = `scaleX(${(refillPct / 100).toFixed(2)})`;
+        if (nextTransform !== node.lastFillTransform) {
+          node.lastFillTransform = nextTransform;
+          node.fill.style.transform = nextTransform;
         }
       }
     }
@@ -588,13 +599,14 @@ export class HudUI {
     this.lastNightKey = '';
     this.lastDrawerKey = '';
     this.lastShowCorner = null;
-    this.lastHpWidth = '';
+    this.lastHpTransform = '';
     this.lastHpLow = null;
     this.lastHpText = '';
     this.lastArmorValue = null;
     this.lastTimerText = '';
     this.lastTimerUrgent = null;
     this.lastInkText = '';
+    this.lastInterestKey = '';
     this.lastInterestText = '';
     this.lastInterestTitle = '';
     this.lastInterestMaxed = null;
