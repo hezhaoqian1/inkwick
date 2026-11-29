@@ -56,12 +56,14 @@ import type { WeaponInstance, WickState } from '../../src/sim/contracts';
 import {
   CARD_PACKS_BY_ID,
   DECK_SERVICE_PRICING,
+  deriveWickSynergyTag,
   DUAL_SECT_SHOP_CONFIG,
   MANUAL_PACK_CATALOG,
   MANUAL_PACKS_BY_ID,
   SHOP_ITEMS_BY_ID,
   SHOP_SHELF_CONFIG,
 } from '../../src/data/shop';
+import type { WickDefinition, WickRarity } from '../../src/sim/cards/types';
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
@@ -2628,5 +2630,424 @@ describe('shop — 夜市第 3 类：5 种秘籍卷轴池（第 1 夜快路径 /
     const buyA = buyShelfItem(shopA, frostPlayer, 7, rngA);
     const buyB = buyShelfItem(shopB, frostPlayer, 7, rngB);
     expect(buyA).toEqual(buyB);
+  });
+});
+
+describe('shop — 夜市第 4 类：灯芯货架池（职能标签 / 双并蒂防死槽 / 构筑与行者亲和 / 确定性回退）', () => {
+  it('每个生成的灯芯槽均带纯中文 synergyTag（与目录推导一致），跨夜保留锁定灯芯亦维持或补齐标签', () => {
+    const player = createInitialShopPlayer('lantern_bearer', 500);
+    const rng = new SeededRng('wick-synergy-tags');
+
+    for (const mode of ['m1_core', 'full'] as const) {
+      for (const night of [1, 8, 15]) {
+        for (let trial = 0; trial < 20; trial++) {
+          const shop = openNightShop(night, player, [], rng, { wickPoolMode: mode });
+          const wickSlots = shop.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+          expect(wickSlots).toHaveLength(2);
+          for (const slot of wickSlots) {
+            const def = WICKS_BY_ID[slot.wickId]!;
+            expect(def).toBeDefined();
+            expect(slot.synergyTag).toBe(deriveWickSynergyTag(def));
+            expect(slot.synergyTag && slot.synergyTag.trim().length > 0).toBe(true);
+            expect(slot.synergyTag).not.toMatch(/[a-zA-Z]/);
+          }
+        }
+      }
+    }
+
+    // 跨夜锁定不带 synergyTag 的旧存档灯芯槽时自动补齐标签
+    const peddler = WICKS_BY_ID.wick_night_peddler!;
+    const legacyLockedWick: WickShelfItem = {
+      slotIndex: 2,
+      category: 'wick',
+      id: peddler.id,
+      wickId: peddler.id,
+      sect: peddler.sect,
+      rarity: peddler.rarity,
+      isTwin: false,
+      name: peddler.name,
+      basePrice: peddler.price,
+      price: peddler.price,
+      locked: true,
+      sold: false,
+      shortEffect: peddler.shortEffect,
+    };
+    const nextShop = openNightShop(3, player, [legacyLockedWick], new SeededRng('wick-legacy-tag'));
+    const carried = nextShop.slots[2] as WickShelfItem;
+    expect(carried.wickId).toBe('wick_night_peddler');
+    expect(carried.synergyTag).toBe('全场85折');
+    expect(carried.locked).toBe(false);
+  });
+
+  it('双并蒂防死槽：已装备 2 枚并蒂时，150 次终夜开店与刷新绝不刷出第 3 枚并蒂，且自动剔除已锁定的第 3 枚并蒂', () => {
+    const twins = DUAL_SECT_WICKS.slice(0, 3);
+    expect(twins).toHaveLength(3);
+
+    // 故意省略第 2 枚的 WickState.secondarySect，验证通过 wickLookup 依然识别满 2 枚并蒂
+    const cappedPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 5000),
+      wicks: [
+        { id: twins[0]!.id, sect: twins[0]!.sect, secondarySect: twins[0]!.secondarySect, stacks: 0 },
+        { id: twins[1]!.id, sect: twins[1]!.sect, stacks: 0 },
+      ],
+    };
+
+    const rngOpen = new SeededRng('wick-twin-cap-open');
+    for (let i = 0; i < 150; i++) {
+      const shop = openNightShop(15, cappedPlayer, [], rngOpen, { wickPoolMode: 'full' });
+      const wickSlots = shop.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+      expect(wickSlots).toHaveLength(2);
+      for (const slot of wickSlots) {
+        expect(slot.isTwin).toBe(false);
+        expect(slot.secondarySect).toBeUndefined();
+        expect(WICKS_BY_ID[slot.wickId]?.secondarySect).toBeUndefined();
+      }
+    }
+
+    // 连续刷新 150 次同样绝不刷出第 3 枚并蒂
+    const rngReroll = new SeededRng('wick-twin-cap-reroll');
+    let state = openNightShop(15, cappedPlayer, [], rngReroll, { wickPoolMode: 'full' });
+    let curPlayer: ShopPlayerSnapshot = { ...cappedPlayer, inkDrops: 999999 };
+    for (let i = 0; i < 150; i++) {
+      const rerolled = rerollShop(state, curPlayer, rngReroll, { wickPoolMode: 'full' });
+      expect(rerolled.ok).toBe(true);
+      if (!rerolled.ok) return;
+      state = rerolled.state;
+      curPlayer = rerolled.player;
+      const wickSlots = state.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+      for (const slot of wickSlots) {
+        expect(slot.isTwin).toBe(false);
+        expect(slot.secondarySect).toBeUndefined();
+      }
+    }
+
+    // 对照：仅装备 1 枚并蒂时，终夜仍可正常刷出第 2 枚并蒂
+    const oneTwinPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: twins[0]!.id, sect: twins[0]!.sect, secondarySect: twins[0]!.secondarySect, stacks: 0 },
+      ],
+    };
+    const rngOneTwin = new SeededRng('wick-one-twin-allowed');
+    let sawSecondTwin = false;
+    for (let i = 0; i < 120; i++) {
+      const shop = openNightShop(15, oneTwinPlayer, [], rngOneTwin, { wickPoolMode: 'full' });
+      const wickSlots = shop.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+      if (wickSlots.some((w) => w.isTwin)) {
+        sawSecondTwin = true;
+        break;
+      }
+    }
+    expect(sawSecondTwin).toBe(true);
+
+    // 已锁定的第 3 枚并蒂在跨夜开店与当夜刷新时均被自动剔除，不留死槽
+    const thirdTwin = twins[2]!;
+    const lockedThirdTwin: WickShelfItem = {
+      slotIndex: 2,
+      category: 'wick',
+      id: thirdTwin.id,
+      wickId: thirdTwin.id,
+      sect: thirdTwin.sect,
+      secondarySect: thirdTwin.secondarySect,
+      rarity: thirdTwin.rarity,
+      isTwin: true,
+      synergyTag: deriveWickSynergyTag(thirdTwin),
+      name: thirdTwin.name,
+      basePrice: thirdTwin.price,
+      price: thirdTwin.price,
+      locked: true,
+      sold: false,
+      shortEffect: thirdTwin.shortEffect,
+    };
+
+    const nextNight = openNightShop(
+      16,
+      cappedPlayer,
+      [lockedThirdTwin],
+      new SeededRng('wick-strip-locked-twin-night'),
+      { wickPoolMode: 'full' },
+    );
+    const nextSlot2 = nextNight.slots[2] as WickShelfItem;
+    expect(nextSlot2.wickId).not.toBe(thirdTwin.id);
+    expect(nextSlot2.isTwin).toBe(false);
+
+    const rerollBase = openNightShop(15, cappedPlayer, [], new SeededRng('wick-strip-locked-twin-reroll-base'));
+    const shopWithLockedTwin: ShopState = {
+      ...rerollBase,
+      slots: rerollBase.slots.map((s, idx) => (idx === 2 ? lockedThirdTwin : s)),
+    };
+    const rerollStripped = rerollShop(
+      shopWithLockedTwin,
+      cappedPlayer,
+      new SeededRng('wick-strip-locked-twin-reroll'),
+      { wickPoolMode: 'full' },
+    );
+    expect(rerollStripped.ok).toBe(true);
+    if (!rerollStripped.ok) return;
+    const rerolledSlot2 = rerollStripped.state.slots[2] as WickShelfItem;
+    expect(rerolledSlot2.wickId).not.toBe(thirdTwin.id);
+    expect(rerolledSlot2.isTwin).toBe(false);
+    expect(rerolledSlot2.locked).toBe(false);
+
+    // 当夜刷新同样剔除已装备同名灯芯的锁定槽位（防止重名死槽）
+    const equippedWickDef = WICKS_BY_ID[twins[0]!.id]!;
+    const lockedDuplicateWick: WickShelfItem = {
+      slotIndex: 3,
+      category: 'wick',
+      id: equippedWickDef.id,
+      wickId: equippedWickDef.id,
+      sect: equippedWickDef.sect,
+      secondarySect: equippedWickDef.secondarySect,
+      rarity: equippedWickDef.rarity,
+      isTwin: true,
+      synergyTag: deriveWickSynergyTag(equippedWickDef),
+      name: equippedWickDef.name,
+      basePrice: equippedWickDef.price,
+      price: equippedWickDef.price,
+      locked: true,
+      sold: false,
+      shortEffect: equippedWickDef.shortEffect,
+    };
+    const nonTwinPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+    };
+    const winterDef = WICKS_BY_ID.wick_winter_ink!;
+    const lockedDupPlain: WickShelfItem = {
+      slotIndex: 3,
+      category: 'wick',
+      id: winterDef.id,
+      wickId: winterDef.id,
+      sect: winterDef.sect,
+      rarity: winterDef.rarity,
+      isTwin: false,
+      synergyTag: deriveWickSynergyTag(winterDef),
+      name: winterDef.name,
+      basePrice: winterDef.price,
+      price: winterDef.price,
+      locked: true,
+      sold: false,
+      shortEffect: winterDef.shortEffect,
+    };
+    const rerollDupBase = openNightShop(10, nonTwinPlayer, [], new SeededRng('wick-strip-dup-base'));
+    const rerollDupRes = rerollShop(
+      {
+        ...rerollDupBase,
+        slots: rerollDupBase.slots.map((s, idx) => (idx === 3 ? lockedDupPlain : s)),
+      },
+      nonTwinPlayer,
+      new SeededRng('wick-strip-dup-reroll'),
+      { wickPoolMode: 'full' },
+    );
+    expect(rerollDupRes.ok).toBe(true);
+    if (!rerollDupRes.ok) return;
+    expect((rerollDupRes.state.slots[3] as WickShelfItem).wickId).not.toBe('wick_winter_ink');
+    expect(rerollDupRes.state.slots[3]!.locked).toBe(false);
+    // 并蒂满上限时若自定义目录仅剩并蒂候选，亦安全回退不崩溃
+    const twinOnlyShop = openNightShop(
+      15,
+      cappedPlayer,
+      [lockedDuplicateWick],
+      new SeededRng('wick-twin-only-fallback'),
+      { wickCatalog: DUAL_SECT_WICKS },
+    );
+    expect(twinOnlyShop.slots[2]!.category).toBe('wick');
+    expect(twinOnlyShop.slots[3]!.category).toBe('wick');
+    expect((twinOnlyShop.slots[3] as WickShelfItem).wickId).not.toBe(twins[0]!.id);
+  });
+
+  it('构筑亲和与首夜行者亲和：3 霜构筑显著多刷霜芯（同时保留转阵空间）；首夜 0 芯时霜行者多刷霜芯、焚书生多刷烬芯', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const thunderPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      ],
+    };
+
+    const hasSect = (slot: WickShelfItem, sect: 'ember' | 'frost' | 'thunder' | 'shadow'): boolean =>
+      slot.sect === sect || slot.secondarySect === sect;
+
+    // 对比双方均未装备的同批霜门/雷门候选（排除已装备槽位造成的池容偏差与跨门并蒂）
+    const sharedFrostIds = new Set([
+      'wick_frozen_sleeve',
+      'wick_celadon_glaze',
+      'wick_dual_frost_shadow',
+      'wick_eternal_rime',
+      'wick_dual_ember_frost',
+    ]);
+    const sharedThunderIds = new Set([
+      'wick_sky_bridge',
+      'wick_quick_draw',
+      'wick_coil_lantern',
+      'wick_dual_thunder_shadow',
+      'wick_heaven_drum',
+      'wick_dual_ember_thunder',
+    ]);
+
+    const rngFrost = new SeededRng('wick-affinity-frost-n8');
+    const rngThunder = new SeededRng('wick-affinity-thunder-n8');
+    let sharedFrostForFrost = 0;
+    let sharedFrostForThunder = 0;
+    let sharedThunderForThunder = 0;
+    let sharedThunderForFrost = 0;
+    let nonFrostHitsForFrost = 0;
+    const trials = 300;
+
+    for (let i = 0; i < trials; i++) {
+      const sFrost = openNightShop(8, frostPlayer, [], rngFrost, { wickPoolMode: 'full' });
+      for (const slot of sFrost.slots) {
+        if (slot.category !== 'wick') continue;
+        if (sharedFrostIds.has(slot.wickId)) sharedFrostForFrost += 1;
+        if (sharedThunderIds.has(slot.wickId)) sharedThunderForFrost += 1;
+        if (!hasSect(slot, 'frost')) nonFrostHitsForFrost += 1;
+      }
+
+      const sThunder = openNightShop(8, thunderPlayer, [], rngThunder, { wickPoolMode: 'full' });
+      for (const slot of sThunder.slots) {
+        if (slot.category !== 'wick') continue;
+        if (sharedFrostIds.has(slot.wickId)) sharedFrostForThunder += 1;
+        if (sharedThunderIds.has(slot.wickId)) sharedThunderForThunder += 1;
+      }
+    }
+
+    expect(sharedFrostForFrost).toBeGreaterThan(sharedFrostForThunder + 20);
+    expect(sharedThunderForThunder).toBeGreaterThan(sharedThunderForFrost + 20);
+    // 温和亲和保留转阵空间：非霜门灯芯仍占多数
+    expect(nonFrostHitsForFrost).toBeGreaterThan(200);
+
+    // 装备 2 枚高稀有度霜芯（触发 multiMatchMult 1.65 且仅移出极少低权池容）对比 2 枚雷芯，全量霜芯总命中率显著跃升
+    const highTierFrostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_shadow', sect: 'frost', secondarySect: 'shadow', stacks: 0 },
+      ],
+    };
+    const highTierThunderPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      ],
+    };
+    const rngTotalFrost = new SeededRng('wick-affinity-total-frost-n8');
+    const rngTotalThunder = new SeededRng('wick-affinity-total-thunder-n8');
+    let totalFrostForFrostBuild = 0;
+    let totalFrostForThunderBuild = 0;
+    for (let i = 0; i < trials; i++) {
+      const sF = openNightShop(8, highTierFrostPlayer, [], rngTotalFrost, { wickPoolMode: 'full' });
+      for (const slot of sF.slots) {
+        if (slot.category === 'wick' && hasSect(slot, 'frost')) totalFrostForFrostBuild += 1;
+      }
+      const sT = openNightShop(8, highTierThunderPlayer, [], rngTotalThunder, {
+        wickPoolMode: 'full',
+      });
+      for (const slot of sT.slots) {
+        if (slot.category === 'wick' && hasSect(slot, 'frost')) totalFrostForThunderBuild += 1;
+      }
+    }
+    expect(totalFrostForFrostBuild).toBeGreaterThan(totalFrostForThunderBuild + 20);
+
+    // 首夜 0 灯芯行者本命亲和：frost_wanderer 多刷霜芯，book_burner 多刷烬芯
+    const frostWalker = createInitialShopPlayer('frost_wanderer', 100);
+    const emberWalker = createInitialShopPlayer('book_burner', 100);
+    const rngWalkerFrost = new SeededRng('wick-walker-sig-frost');
+    const rngWalkerEmber = new SeededRng('wick-walker-sig-ember');
+    let frostWalkerFrostWicks = 0;
+    let emberWalkerFrostWicks = 0;
+    let emberWalkerEmberWicks = 0;
+    let frostWalkerEmberWicks = 0;
+    const n1Trials = 400;
+
+    for (let i = 0; i < n1Trials; i++) {
+      const sFW = openNightShop(1, frostWalker, [], rngWalkerFrost, { wickPoolMode: 'full' });
+      for (const slot of sFW.slots) {
+        if (slot.category !== 'wick') continue;
+        if (hasSect(slot, 'frost')) frostWalkerFrostWicks += 1;
+        if (hasSect(slot, 'ember')) frostWalkerEmberWicks += 1;
+      }
+
+      const sEW = openNightShop(1, emberWalker, [], rngWalkerEmber, { wickPoolMode: 'full' });
+      for (const slot of sEW.slots) {
+        if (slot.category !== 'wick') continue;
+        if (hasSect(slot, 'frost')) emberWalkerFrostWicks += 1;
+        if (hasSect(slot, 'ember')) emberWalkerEmberWicks += 1;
+      }
+    }
+
+    expect(frostWalkerFrostWicks).toBeGreaterThan(emberWalkerFrostWicks + 15);
+    expect(emberWalkerEmberWicks).toBeGreaterThan(frostWalkerEmberWicks + 15);
+  });
+
+  it('零权自定义 wickCatalog 安全均匀回退、空目录回退默认池，且同种子开店与刷新严格确定性', () => {
+    const player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('frost_wanderer', 500),
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+
+    // 1. 零权重自定义灯芯目录（非法稀有度使基础权重归 0）：均匀随机回退不崩溃且不恒卡索引 0
+    const zeroWeightCatalog: WickDefinition[] = [
+      {
+        ...WICKS_BY_ID.wick_winter_ink!,
+        id: 'wick_zero_a',
+        name: '零权甲',
+        rarity: 'unknown_zero_tier' as unknown as WickRarity,
+      },
+      {
+        ...WICKS_BY_ID.wick_thunder_roar!,
+        id: 'wick_zero_b',
+        name: '零权乙',
+        rarity: 'unknown_zero_tier' as unknown as WickRarity,
+      },
+      {
+        ...WICKS_BY_ID.wick_miser_lamp!,
+        id: 'wick_zero_c',
+        name: '零权丙',
+        rarity: 'unknown_zero_tier' as unknown as WickRarity,
+      },
+    ];
+    const seenSlot2 = new Set<string>();
+    const fallbackRng = new SeededRng('wick-zero-weight-fallback');
+    for (let i = 0; i < 40; i++) {
+      const shop = openNightShop(5, player, [], fallbackRng, {
+        wickCatalog: zeroWeightCatalog,
+      });
+      const slot2 = shop.slots[2] as WickShelfItem;
+      const slot3 = shop.slots[3] as WickShelfItem;
+      expect(slot2.category).toBe('wick');
+      expect(slot3.category).toBe('wick');
+      expect(slot2.wickId).not.toBe(slot3.wickId);
+      expect(slot2.synergyTag && slot2.synergyTag.length > 0).toBe(true);
+      seenSlot2.add(slot2.wickId);
+    }
+    expect(seenSlot2.size).toBeGreaterThanOrEqual(2);
+
+    // 2. 空自定义 wickCatalog 安全回退默认灯芯池
+    const emptyFallbackShop = openNightShop(5, player, [], new SeededRng('wick-empty-catalog'), {
+      wickCatalog: [],
+    });
+    expect(emptyFallbackShop.slots[2]!.category).toBe('wick');
+    expect(emptyFallbackShop.slots[3]!.category).toBe('wick');
+
+    // 3. 相同种子开店 + 刷新 100% 确定性
+    const rngA = new SeededRng('wick-determinism-n10');
+    const rngB = new SeededRng('wick-determinism-n10');
+    const sA = openNightShop(10, player, [], rngA, { wickPoolMode: 'full' });
+    const sB = openNightShop(10, player, [], rngB, { wickPoolMode: 'full' });
+    expect(sA).toEqual(sB);
+
+    const rA = rerollShop(sA, player, rngA, { wickPoolMode: 'full' });
+    const rB = rerollShop(sB, player, rngB, { wickPoolMode: 'full' });
+    expect(rA).toEqual(rB);
   });
 });

@@ -1,5 +1,5 @@
-import type { WickRarity } from '../sim/cards/types';
-import type { SectType } from '../sim/contracts';
+import type { WickDefinition, WickRarity } from '../sim/cards/types';
+import type { SectType, WalkerId } from '../sim/contracts';
 import type { StatModifierSet } from './walkers';
 
 export interface ShopShelfConfig {
@@ -229,6 +229,142 @@ export const WICK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
   mid: { common: 44, uncommon: 34, rare: 17, legendary: 5 },
   late: { common: 26, uncommon: 34, rare: 28, legendary: 12 },
 };
+
+/** 灯芯货架池构筑亲和与双并蒂防死槽配置 */
+export interface WickShopAffinityConfig {
+  /** 玩家已有 1 枚同门灯芯时，该门派灯芯刷新权重倍率 */
+  readonly singleMatchMult: number;
+  /** 玩家已有 ≥2 枚同门灯芯时，该门派灯芯刷新权重倍率（助 3 档/5 档构筑成型并保留转阵空间） */
+  readonly multiMatchMult: number;
+  /** 尚未装备灯芯时，元素特化行者本命门派的温和首夜亲和倍率 */
+  readonly walkerSignatureMult: number;
+  /** 已装备 2 枚「并蒂」达硬上限时，从货架候选剔除不可购买的专属并蒂防死槽 */
+  readonly avoidUnbuyableTwinWhenCapped: true;
+}
+
+export const WICK_SHOP_AFFINITY_CONFIG: WickShopAffinityConfig = {
+  singleMatchMult: 1.35,
+  multiMatchMult: 1.65,
+  walkerSignatureMult: 1.25,
+  avoidUnbuyableTwinWhenCapped: true,
+};
+
+export const WALKER_SIGNATURE_SECT: Readonly<Partial<Record<WalkerId, SectType>>> = {
+  book_burner: 'ember',
+  frost_wanderer: 'frost',
+  thunder_disciple: 'thunder',
+  faceless_actor: 'shadow',
+};
+
+export const WICK_ROLE_TAGS_BY_SECT: Readonly<Record<SectType, string>> = {
+  ember: '推散牌/两对',
+  frost: '推同素/同顺',
+  thunder: '推顺子/连锁',
+  shadow: '推三条/重牌',
+  misc: '杂家通用',
+};
+
+/**
+ * 为灯芯生成简短中文构筑职能/推牌标签（夜市 2 秒决策提示，严禁包含英文枚举）。
+ */
+export function deriveWickSynergyTag(
+  def: Pick<
+    WickDefinition,
+    'id' | 'sect' | 'secondarySect' | 'scoringRules' | 'ruleModifiers' | 'eventHooks'
+  >,
+): string {
+  if (
+    def.id === 'wick_night_peddler' ||
+    (def.ruleModifiers?.shopPriceMult !== undefined && def.ruleModifiers.shopPriceMult < 1)
+  ) {
+    return '全场85折';
+  }
+  if (def.secondarySect !== undefined && def.secondarySect !== def.sect) {
+    return '双门融合';
+  }
+  if (def.ruleModifiers?.allCardsScore) {
+    return '全牌计分';
+  }
+  if (
+    def.ruleModifiers?.straightMinCards !== undefined ||
+    def.ruleModifiers?.straightMaxGap !== undefined
+  ) {
+    return '改顺子规则';
+  }
+  if (def.ruleModifiers?.flushMinCards !== undefined) {
+    return '改同素规则';
+  }
+  if (def.ruleModifiers?.allowPairFusion) {
+    return '对子可融合';
+  }
+
+  const rules = def.scoringRules;
+  if (rules && rules.length > 0) {
+    if (
+      rules.some(
+        (rule) =>
+          rule.condition?.requiresFusion ||
+          (rule.condition?.fusionTypes !== undefined && rule.condition.fusionTypes.length > 0),
+      )
+    ) {
+      return '推融合';
+    }
+    if (
+      rules.some((rule) => {
+        const handTypes = rule.condition?.handTypes;
+        if (!handTypes) return false;
+        return (
+          handTypes.includes('straight') ||
+          (handTypes.includes('straight_flush') && !handTypes.includes('flush'))
+        );
+      })
+    ) {
+      return '推顺子';
+    }
+    if (rules.some((rule) => rule.condition?.handTypes?.includes('flush'))) {
+      return '推同素';
+    }
+    if (
+      rules.some((rule) =>
+        rule.condition?.handTypes?.some(
+          (ht) =>
+            ht === 'three_of_a_kind' ||
+            ht === 'full_house' ||
+            ht === 'four_of_a_kind' ||
+            ht === 'five_of_a_kind',
+        ),
+      )
+    ) {
+      return '推三条/重牌';
+    }
+    if (
+      rules.some((rule) =>
+        rule.condition?.handTypes?.some((ht) => ht === 'pair' || ht === 'two_pair'),
+      )
+    ) {
+      return '推对子/两对';
+    }
+    if (
+      rules.some(
+        (rule) =>
+          rule.condition?.handTypes?.includes('high_card') ||
+          (rule.condition?.minNonScoringCards ?? 0) > 0 ||
+          rule.dynamic?.kind === 'per_non_scoring_card',
+      )
+    ) {
+      return '伴随弃牌';
+    }
+    if (rules.some((rule) => rule.phase === 'on_held_card')) {
+      return '留手增益';
+    }
+  }
+
+  if (def.eventHooks && def.eventHooks.length > 0) {
+    return '事件联动';
+  }
+
+  return WICK_ROLE_TAGS_BY_SECT[def.sect];
+}
 
 /** 道具货架稀有度刷新权重（按前期 1–6 夜 / 中期 7–13 夜 / 后期 14–20 夜推进；单件按池容校正，前期绝品权重为 0） */
 export const ITEM_RARITY_WEIGHTS_BY_PHASE: Readonly<{

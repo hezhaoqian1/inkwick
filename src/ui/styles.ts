@@ -682,6 +682,17 @@ const INKWICK_UI_CSS = `
   border-color: ${UI_THEME.lanternWarm};
   box-shadow: 0 0 0 1.5px ${UI_THEME.lanternWarm}, 0 0 18px rgba(242, 179, 91, 0.76);
 }
+.iw-wick-slot.is-just-bought,
+.iw-wick-slot.is-filled.is-just-bought {
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.65), 0 0 12px rgba(242, 179, 91, 0.35);
+}
+.iw-wick-slot.is-wick-target-slot {
+  border-style: dashed;
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.16);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.45);
+}
 
 .iw-wick-order-num {
   position: absolute;
@@ -2291,6 +2302,10 @@ const INKWICK_UI_CSS = `
   background: rgba(233, 225, 207, 0.06);
   color: ${UI_THEME.inkMuted};
 }
+.iw-shelf-buy-btn.is-price-discounted {
+  border-color: #79C79B;
+  box-shadow: inset 0 0 0 1px rgba(121, 199, 155, 0.45);
+}
 .iw-shop-footer-bar {
   display: flex;
   align-items: center;
@@ -2489,6 +2504,40 @@ const INKWICK_UI_CSS = `
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+.iw-wick-preview-banner {
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 179, 91, 0.35);
+  background: rgba(242, 179, 91, 0.1);
+  color: #F5E6C8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.iw-wick-preview-banner.is-visible {
+  display: flex;
+}
+.iw-wick-preview-banner.is-tier-unlock {
+  border-color: rgba(242, 179, 91, 0.82);
+  background: rgba(242, 179, 91, 0.2);
+  color: #FFF6DC;
+  box-shadow: 0 0 12px rgba(242, 179, 91, 0.28);
+}
+.iw-wick-preview-banner.is-blocked {
+  border-color: rgba(212, 118, 102, 0.58);
+  background: rgba(182, 82, 66, 0.22);
+  color: #F6CFC8;
+}
+.iw-wick-preview-detail {
+  font-size: 10px;
+  font-weight: 500;
+  color: #D7CBB6;
+  line-height: 1.35;
 }
 .iw-weapon-slots {
   display: grid;
