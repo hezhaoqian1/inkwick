@@ -966,10 +966,10 @@ export class CombatSim {
 
   private initCardsForNight(reshuffleDeck: boolean): void {
     this.deckCacheDirty = true;
-    const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
 
     if (this.cardEngine instanceof CardEngine) {
       this.cardEngine.setEquippedWicks(this.wicks);
+      const handLimit = this.getCardEngineBaseHandLimit();
       const startOptions = {
         ...(reshuffleDeck && this.deckModifiedByShop ? { deck: this.masterDeck } : {}),
         handLimit,
@@ -1017,6 +1017,7 @@ export class CombatSim {
 
     // For external custom CardEnginePort mocks: preserve pre-populated hands; top up only if empty
     if (!this.externalCardEngine || this.cardEngine.getHand().length === 0) {
+      const handLimit = this.getCardEngineBaseHandLimit();
       const targetStartHand = Math.min(this.openingDrawCount, handLimit);
       const need = targetStartHand - this.cardEngine.getHand().length;
       if (need > 0) {
@@ -1133,7 +1134,7 @@ export class CombatSim {
     ) {
       return;
     }
-    const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
+    const handLimit = this.getCardEngineBaseHandLimit();
     const res = this.cardEngine.onCombatEvent(event, handLimit, this.rng);
     if (
       res.drawn.length > 0 ||
@@ -1717,13 +1718,23 @@ export class CombatSim {
       : 1.0;
   }
 
+  private getCardEngineBaseHandLimit(): number {
+    const base = Math.max(1, Math.floor(this.player.stats.handLimit));
+    if (this.cardEngine instanceof CardEngine) {
+      const delta = this.cardEngine.getPassiveRuleModifiers().maxHandSizeDelta;
+      const clampedEffective = Math.min(12, Math.max(1, base + delta));
+      return Math.max(1, clampedEffective - delta);
+    }
+    return Math.min(12, base);
+  }
+
   getEffectiveHandLimit(): number {
     const base = Math.max(1, Math.floor(this.player.stats.handLimit));
     const delta =
       this.cardEngine instanceof CardEngine
         ? this.cardEngine.getPassiveRuleModifiers().maxHandSizeDelta
         : 0;
-    return Math.max(1, base + delta);
+    return Math.min(12, Math.max(1, base + delta));
   }
 
   /** Build a pure immutable snapshot of player build state for the Night Market ShopEngine. */
@@ -2247,7 +2258,7 @@ export class CombatSim {
   }
 
   private updateCardDeckTick(dt: number): void {
-    const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
+    const handLimit = this.getCardEngineBaseHandLimit();
     // Clamp effective drawSpeed to BALANCE.md §9.2 ceiling (<= 2.0)
     const effectiveDrawSpeed = clamp(
       this.player.stats.drawSpeed,
@@ -2338,7 +2349,7 @@ export class CombatSim {
 
     // Single-owner draw contract: CombatSim performs bonus draws & emits events once
     if (breakdown.bonusDrawCount > 0) {
-      const handLimit = Math.max(1, Math.floor(this.player.stats.handLimit));
+      const handLimit = this.getCardEngineBaseHandLimit();
       const drawnRes = this.cardEngine.drawCards(
         breakdown.bonusDrawCount,
         handLimit,

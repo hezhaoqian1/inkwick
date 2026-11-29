@@ -2423,6 +2423,31 @@ describe('Audit Regression 11: Gambler night-start random temporary wick & night
     expect(rimeSim.getPhase()).toBe('shop');
     expect(rimeSim.getEffectiveHandLimit()).toBe(8);
 
+    // Effective hand limit MUST clamp cleanly to <= 12 (both snapshot AND actual CardEngine draws/burnouts)
+    // even when high handLimit stacks with wick_eternal_rime (+1)
+    const clampedHandSim = new CombatSim({
+      seed: 'hand-limit-clamp-12',
+      walkerId: 'lantern_bearer',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, handLimit: 12, drawSpeed: 2.0 },
+      startingWicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+    });
+    expect(clampedHandSim.getEffectiveHandLimit()).toBe(12);
+    let maxHandSeen = clampedHandSim.getSnapshot().cards.hand.length;
+    let sawBurnoutAt12 = false;
+    for (let t = 0; t < 60 * 14; t++) {
+      clampedHandSim.step({ moveX: 0, moveY: 0, dash: false });
+      const evs = clampedHandSim.events.drain();
+      const curHand = clampedHandSim.getSnapshot().cards.hand.length;
+      if (curHand > maxHandSeen) maxHandSeen = curHand;
+      if (evs.some((e) => e.type === 'card_burned_out')) {
+        sawBurnoutAt12 = true;
+      }
+    }
+    expect(maxHandSeen).toBe(12);
+    expect(sawBurnoutAt12).toBe(true);
+    expect(clampedHandSim.getSnapshot().cards.handLimit).toBe(12);
+
     const quickSim = new CombatSim({
       seed: 'gambler-quick-rule',
       walkerId: 'gambler',

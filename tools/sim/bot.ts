@@ -30,6 +30,7 @@ import {
   buyIncinerateCard,
   buyShelfItem,
   canLeaveShop,
+  countOwnedItem,
   openNightShop,
   pickCardFromPack,
   pickManualFromPack,
@@ -1058,6 +1059,14 @@ const RARITY_SCORE: Readonly<Record<string, number>> = {
   legendary: 45,
 };
 
+const ITEM_RARITY_SCORE: Readonly<Record<string, number>> = {
+  common: 0,
+  uncommon: 10,
+  rare: 18,
+  legendary: 26,
+};
+const MAX_STAT_ITEM_SCORE = 86;
+
 const FREQUENT_MANUALS: ReadonlySet<HandType> = new Set<HandType>([
   'pair',
   'two_pair',
@@ -1109,13 +1118,19 @@ function scoreManualChoiceForBot(
 function scoreStatItemForBot(
   itemId: string,
   rarity: string,
+  shelfMaxOwned: number | undefined,
   player: ShopPlayerSnapshot,
   policyName: BotPolicyName,
   itemCatalogMap?: ReadonlyMap<string, ShopItemDefinition>,
 ): number {
-  let score = 50 + (RARITY_SCORE[rarity] ?? 0);
   const def = itemCatalogMap?.get(itemId) ?? SHOP_ITEMS_BY_ID[itemId];
-  if (!def) return score;
+  const effectiveMaxOwned = shelfMaxOwned ?? def?.maxOwned;
+  if (effectiveMaxOwned !== undefined && countOwnedItem(player, itemId) >= effectiveMaxOwned) {
+    return -1;
+  }
+
+  let score = 50 + (ITEM_RARITY_SCORE[rarity] ?? 0);
+  if (!def) return Math.min(MAX_STAT_ITEM_SCORE, Math.max(12, score));
 
   const mod = def.statModifiers;
   const isCardFocused = policyName === 'patient' || policyName === 'kite';
@@ -1179,7 +1194,7 @@ function scoreStatItemForBot(
     score += mod.pickupRangePct * 10;
   }
 
-  return Math.max(12, score);
+  return Math.min(MAX_STAT_ITEM_SCORE, Math.max(12, score));
 }
 
 function buildBotWickLookup(config?: ShopConfig): Readonly<Record<string, WickDefinition>> {
@@ -1309,7 +1324,14 @@ function scoreShelfItemForBot(
       return policyName === 'cautious' ? base + 8 : base;
     }
     case 'item': {
-      return scoreStatItemForBot(item.itemId, item.rarity, player, policyName, itemCatalogMap);
+      return scoreStatItemForBot(
+        item.itemId,
+        item.rarity,
+        item.maxOwned,
+        player,
+        policyName,
+        itemCatalogMap,
+      );
     }
     case 'card_pack': {
       if (player.deck.length >= 46) return -1;

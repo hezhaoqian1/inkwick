@@ -645,4 +645,62 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
     const table = formatSummaryTable({ ...cfg, policies: ['patient'], json: false }, [a]);
     expect(table).toContain('Night Market Pool Coverage:');
   });
+
+  it('skips maxOwned-capped relics via countOwnedItem and prioritizes a T2+ weapon merge over a legendary relic when ink only affords one', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const heavenTome = SHOP_ITEMS_BY_ID.celestial_script_casket;
+    expect(heavenTome).toBeDefined();
+    expect(heavenTome.rarity).toBe('legendary');
+    expect(heavenTome.maxOwned).toBe(1);
+
+    // 1) Already owning 1 celestial_script_casket (maxOwned: 1): even if custom itemCatalog only has it, bot MUST skip it cleanly (0 buys of it)
+    const cappedPlayer = {
+      ...base,
+      inkDrops: 120,
+      ownedItemIds: ['celestial_script_casket'],
+    };
+    const cappedRes = runGreedyNightShop(
+      16,
+      cappedPlayer,
+      'patient',
+      new SeededRng('bot-max-owned-skip'),
+      { wickPoolMode: 'full', itemCatalog: [heavenTome] },
+    );
+    expect(cappedRes.itemsPurchasedIds).not.toContain('celestial_script_casket');
+    expect(cappedRes.wicksAcquired + cappedRes.weaponsBought + cappedRes.manualsBought).toBeGreaterThanOrEqual(2);
+
+    // 2) Legendary relic score calibrated (~80..86) below weapon merges (90+):
+    //    when ink only affords EITHER a weapon merge OR the legendary relic, bot picks the weapon merge!
+    const mergeContestPlayer = {
+      ...base,
+      inkDrops: 42,
+      wicks: [
+        makeWick('wick_remnant_ember'),
+        makeWick('wick_cinnabar_furnace'),
+        makeWick('wick_crimson_lotus'),
+        makeWick('wick_ash_kiln'),
+        makeWick('wick_scorch_seal'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 1 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 2 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 3 as const, cooldownRemaining: 0 },
+      ],
+    };
+    const mergeRes = runGreedyNightShop(
+      12,
+      mergeContestPlayer,
+      'patient',
+      new SeededRng('bot-legendary-vs-merge'),
+      {
+        wickPoolMode: 'full',
+        itemCatalog: [{ ...heavenTome, price: 38 }],
+        weaponCatalog: [
+          { id: 'brush_edge', name: '笔锋', basePrice: 10, shortEffect: '近战横扫' },
+        ],
+      },
+    );
+    expect(mergeRes.weaponMerges).toBeGreaterThanOrEqual(1);
+    expect(mergeRes.itemsPurchasedIds).not.toContain('celestial_script_casket');
+  });
 });
