@@ -25,11 +25,13 @@ import { WickBarUI } from './WickBarUI';
 import {
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
+  buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
   formatPlayerStatsView,
+  formatShopPhaseBadge,
   getDeckCardActionEligibility,
   type DeckServiceInteractMode,
 } from './shopViewModel';
@@ -79,6 +81,7 @@ const WEAPON_NAME_MAP: Readonly<Record<WeaponId, string>> = Object.fromEntries(
 export class ShopUI {
   private rootEl: HTMLDivElement | null = null;
   private topbarEl: HTMLDivElement | null = null;
+  private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
   private deckColBodyEl: HTMLDivElement | null = null;
@@ -125,9 +128,14 @@ export class ShopUI {
 
     // 左栏：货架
     const leftCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
+    const leftHead = createEl(doc, 'div', 'iw-shop-col-head');
+    const initialPhase = formatShopPhaseBadge(1);
+    const shelfPhaseEl = createEl(doc, 'span', 'iw-shop-phase-pill', initialPhase.label);
+    shelfPhaseEl.title = initialPhase.title;
+    leftHead.append(createEl(doc, 'span', 'iw-shop-col-title', '夜市货架（8 格）'), shelfPhaseEl);
     const shelfBody = createEl(doc, 'div', 'iw-shop-scroll');
     const shelfFooter = createEl(doc, 'div', 'iw-shop-footer-bar');
-    leftCol.append(makeColHead('夜市货架（8 格）', '锁留跨夜 · 武器同名合成'), shelfBody, shelfFooter);
+    leftCol.append(leftHead, shelfBody, shelfFooter);
 
     // 中栏：牌组与封蜡
     const midCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
@@ -147,6 +155,7 @@ export class ShopUI {
 
     this.rootEl = root;
     this.topbarEl = topbar;
+    this.shelfPhaseEl = shelfPhaseEl;
     this.shelfColBodyEl = shelfBody;
     this.shelfFooterEl = shelfFooter;
     this.deckColBodyEl = deckBody;
@@ -183,6 +192,14 @@ export class ShopUI {
       this.deckMode = 'browse';
     } else if (this.deckMode === 'duplicate' && !deckVm.canDuplicate) {
       this.deckMode = 'browse';
+    }
+
+    if (this.shelfPhaseEl) {
+      const phaseBadge = formatShopPhaseBadge(state.night);
+      this.shelfPhaseEl.textContent = phaseBadge.label;
+      this.shelfPhaseEl.title = phaseBadge.title;
+      this.shelfPhaseEl.classList.toggle('is-mid', state.night >= 7 && state.night <= 13);
+      this.shelfPhaseEl.classList.toggle('is-late', state.night >= 14);
     }
 
     this.renderTopbar(state, player);
@@ -283,11 +300,13 @@ export class ShopUI {
       card.style.setProperty('--shelf-accent', vm.accentColor);
       if (item.locked) card.classList.add('is-locked');
       if (item.sold) card.classList.add('is-sold');
+      if (vm.isLegendary && !item.sold) card.classList.add('is-legendary');
+      if (vm.synergyMatched && !item.sold) card.classList.add('is-synergy-match');
 
       const body = createEl(doc, 'div');
       body.style.display = 'flex';
       body.style.flexDirection = 'column';
-      body.style.gap = '4px';
+      body.style.gap = '3px';
 
       const topRow = createEl(doc, 'div', 'iw-shelf-top');
       const nameWrap = createEl(doc, 'span', 'iw-shelf-name');
@@ -301,6 +320,35 @@ export class ShopUI {
       body.appendChild(topRow);
 
       body.appendChild(createEl(doc, 'div', 'iw-shelf-sub', vm.subtitle));
+
+      if (vm.synergyTag || vm.ownedBadge) {
+        const badgesRow = createEl(doc, 'div', 'iw-shelf-badges');
+        if (vm.synergyTag) {
+          const matched = Boolean(vm.synergyMatched);
+          const tagEl = createEl(
+            doc,
+            'span',
+            matched ? 'iw-shelf-tag is-matched' : 'iw-shelf-tag',
+            matched ? `✦ ${vm.synergyTag}` : vm.synergyTag,
+          );
+          if (matched) {
+            tagEl.title = '与当前已装备灯芯门派契合';
+          }
+          badgesRow.appendChild(tagEl);
+        }
+        if (vm.ownedBadge) {
+          const isUnique = Boolean(vm.isLegendary || vm.ownedBadge === '唯一');
+          badgesRow.appendChild(
+            createEl(
+              doc,
+              'span',
+              isUnique ? 'iw-shelf-owned-pill is-unique' : 'iw-shelf-owned-pill',
+              vm.ownedBadge,
+            ),
+          );
+        }
+        body.appendChild(badgesRow);
+      }
 
       if (vm.mergePreviewTier !== null && !item.sold) {
         body.appendChild(
@@ -793,7 +841,47 @@ export class ShopUI {
     }
     statsBlock.appendChild(statsGrid);
 
-    this.overviewBodyEl.append(wickBlock, weaponBlock, manualBlock, statsBlock);
+    const blocks: HTMLDivElement[] = [wickBlock, weaponBlock, manualBlock, statsBlock];
+
+    // 5. 已持夜市器物速览（仅在至少持有 1 件时显示）
+    if (player.ownedItemIds && player.ownedItemIds.length > 0) {
+      const ownedBlock = createEl(doc, 'div', 'iw-overview-block');
+      ownedBlock.appendChild(
+        makeSubtitle(`已持夜市器物（${player.ownedItemIds.length} 件）`, '按品阶排序'),
+      );
+      const ownedWrap = createEl(doc, 'div', 'iw-owned-items-wrap');
+      for (const entry of buildOwnedItemsSummary(player.ownedItemIds)) {
+        const pillText = entry.count > 1 ? `${entry.name} ×${entry.count}` : entry.name;
+        const pill = createEl(
+          doc,
+          'span',
+          `iw-owned-item-pill${entry.rarity === 'legendary' ? ' is-legendary' : ''}`,
+          pillText,
+        );
+        pill.style.setProperty('--item-accent', entry.accentColor);
+        const tipLines: string[] = [
+          `${entry.name}（${entry.rarityLabel}${entry.maxOwned === 1 ? ' · 唯一' : ''}${entry.count > 1 ? ` · ×${entry.count}` : ''}）`,
+        ];
+        if (entry.synergyTag) {
+          tipLines.push(`流派：${entry.synergyTag}`);
+        }
+        if (entry.shortEffect) {
+          tipLines.push(entry.shortEffect);
+        }
+        if (entry.pros.length > 0) {
+          tipLines.push(`增益：${entry.pros.join('、')}`);
+        }
+        if (entry.cons.length > 0) {
+          tipLines.push(`代价：${entry.cons.join('、')}`);
+        }
+        pill.title = tipLines.join('\n');
+        ownedWrap.appendChild(pill);
+      }
+      ownedBlock.appendChild(ownedWrap);
+      blocks.push(ownedBlock);
+    }
+
+    this.overviewBodyEl.append(...blocks);
   }
 
   private renderPackModal(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -951,6 +1039,7 @@ export class ShopUI {
     this.rootEl?.remove();
     this.rootEl = null;
     this.topbarEl = null;
+    this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;
     this.deckColBodyEl = null;
