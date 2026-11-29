@@ -1567,4 +1567,87 @@ describe('牌面状态机边界情况 — 洗牌、弃牌、燃尽与跨夜守�
     engine.tick(1.6, 0.01, 6, rng);
     expect(engine.getDashesRecently()).toBe(0);
   });
+
+  it('CardEngine.getDeterminismHash()：只读无副作用、同种子完全一致，且敏感覆盖 burnedCount / hookCounters / hookCooldowns / hookTickCounts / destroyedPile', () => {
+    const buildEngine = () => {
+      const rng = new SeededRng('det-hash-seed');
+      const deck = createInitialDeck().map((c, idx) =>
+        idx < 6 ? { ...c, seal: 'glaze' as const } : c,
+      );
+      const engine = createCardEngine({
+        deck,
+        rng,
+        wickCatalog: WICKS_BY_ID,
+        config: { maxHandSize: 4 },
+      });
+      engine.setEquippedWicks([
+        { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+        { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+        { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+      ]);
+      engine.startNight(1, 'lantern_bearer', rng, { handLimit: 4, openingDrawCount: 4 });
+      return { engine, rng };
+    };
+
+    const a = buildEngine();
+    const b = buildEngine();
+    const hashA0 = a.engine.getDeterminismHash();
+    const hashB0 = b.engine.getDeterminismHash();
+    expect(Number.isInteger(hashA0)).toBe(true);
+    expect(hashA0).toBeGreaterThanOrEqual(0);
+    expect(hashA0).toBeLessThanOrEqual(0xffffffff);
+    expect(hashA0).toBe(hashB0);
+    // 连续只读调用不改变状态或哈希
+    expect(a.engine.getDeterminismHash()).toBe(hashA0);
+
+    // 1. burnedCountThisNight 变化立即改变哈希
+    a.engine.drawCards(1, 4, a.rng);
+    expect(a.engine.getState().burnedCountThisNight).toBe(1);
+    const hashAfterBurn = a.engine.getDeterminismHash();
+    expect(hashAfterBurn).not.toBe(hashA0);
+
+    // 2. hookCounters（拾遗击杀进度）未满 40 层前也会改变哈希
+    b.engine.onCombatEvent(
+      { type: 'enemy_killed', tick: 20, enemyId: 1, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+      4,
+      b.rng,
+    );
+    const hashAfterKillCounter = b.engine.getDeterminismHash();
+    expect(hashAfterKillCounter).not.toBe(hashB0);
+
+    // 3. hookTickCounts / hookCooldowns（法术暴击触发无面同 tick 配额与影随冷却）改变哈希
+    b.engine.onCombatEvent(
+      { type: 'damage_dealt', tick: 25, enemyId: 2, x: 0, y: 0, amount: 50, crit: true, element: 'shadow', isSpell: true },
+      4,
+      b.rng,
+    );
+    const hashAfterCrit = b.engine.getDeterminismHash();
+    expect(hashAfterCrit).not.toBe(hashAfterKillCounter);
+
+    // 4. destroyedPile 变化与重放确定性验证（相同操作序列产出逐位一致的哈希）
+    const c1 = buildEngine();
+    const c2 = buildEngine();
+    for (const run of [c1, c2]) {
+      run.engine.onCombatEvent(
+        { type: 'enemy_killed', tick: 10, enemyId: 1, kind: 'ink_spirit', x: 0, y: 0, elite: false },
+        4,
+        run.rng,
+      );
+      run.engine.drawCards(1, 4, run.rng);
+      run.engine.cast(
+        [0],
+        {
+          night: 1,
+          inkDrops: 0,
+          killsThisRun: 1,
+          walkerId: 'lantern_bearer',
+          wicks: run.engine.getEquippedWicks(),
+          manualLevels: createBaseLevels(),
+          frozenTargetCount: 0,
+        },
+        run.rng,
+      );
+    }
+    expect(c1.engine.getDeterminismHash()).toBe(c2.engine.getDeterminismHash());
+  });
 });

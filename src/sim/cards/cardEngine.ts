@@ -307,6 +307,34 @@ function extractWickIdFromHookKey(key: string): string | null {
   return wickId.length > 0 ? wickId : null;
 }
 
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+function fnvMixInt32(hash: number, value: number): number {
+  const v = Number.isFinite(value) ? value | 0 : 0;
+  return Math.imul((hash ^ v) >>> 0, FNV_PRIME) >>> 0;
+}
+
+function fnvMixString(hash: number, text: string): number {
+  let h = fnvMixInt32(hash, text.length);
+  for (let i = 0; i < text.length; i++) {
+    h = fnvMixInt32(h, text.charCodeAt(i));
+  }
+  return h;
+}
+
+function fnvMixCardPile(hash: number, pile: readonly Card[]): number {
+  let h = fnvMixInt32(hash, pile.length);
+  for (let i = 0; i < pile.length; i++) {
+    const c = pile[i]!;
+    h = fnvMixString(h, c.id);
+    h = fnvMixString(h, c.element);
+    h = fnvMixInt32(h, c.rank);
+    h = fnvMixString(h, c.seal);
+  }
+  return h;
+}
+
 /**
  * `contracts.CardEnginePort` 的纯确定性实现（含 M1 战斗闭环 `resetForNight`、`onCombatEvent` 与 `preview`）。
  */
@@ -389,6 +417,108 @@ export class CardEngine implements CardEnginePort {
 
   getDestroyedPile(): readonly Card[] {
     return this.state.destroyedPile;
+  }
+
+  /**
+   * 纯只读 32 位无符号 FNV-1a 确定性状态哈希（零副作用），
+   * 覆盖四牌堆（含 `destroyedPile`）、`burnedCountThisNight`、计时器、冲刺窗口、
+   * 钩子计数器（`hookCounters`）/ 内置冷却（`hookCooldowns`）/ 同 tick 配额（`hookTickCounts`）及连锁去重状态，
+   * 供 `CombatSim.getStateHash()` 直接混入以补齐牌局侧回放校验盲区。
+   */
+  getDeterminismHash(): number {
+    let h = FNV_OFFSET_BASIS;
+    const st = this.state;
+
+    h = fnvMixInt32(h, this.currentNight);
+    h = fnvMixString(h, this.currentWalkerId);
+    h = fnvMixInt32(h, st.maxHandSize);
+    h = fnvMixInt32(h, Math.round(st.drawInterval * 1000));
+    h = fnvMixInt32(h, Math.round(st.drawTimer * 1000));
+    h = fnvMixInt32(h, Math.round(st.castCooldownDuration * 1000));
+    h = fnvMixInt32(h, Math.round(st.castCooldownRemaining * 1000));
+    h = fnvMixInt32(h, st.burnedCountThisNight);
+    h = fnvMixInt32(h, st.reshuffleCount);
+
+    h = fnvMixCardPile(h, st.drawPile);
+    h = fnvMixCardPile(h, st.hand);
+    h = fnvMixCardPile(h, st.discardPile);
+    h = fnvMixCardPile(h, st.destroyedPile);
+
+    h = fnvMixInt32(h, this.dashesRecently);
+    h = fnvMixInt32(h, this.dashExpiryTimers.length);
+    for (let i = 0; i < this.dashExpiryTimers.length; i++) {
+      h = fnvMixInt32(h, Math.round(this.dashExpiryTimers[i]! * 1000));
+    }
+    h = fnvMixInt32(h, this.thunderChainsContext);
+
+    h = fnvMixInt32(h, this.equippedWicks.length);
+    for (let i = 0; i < this.equippedWicks.length; i++) {
+      const w = this.equippedWicks[i]!;
+      h = fnvMixString(h, w.id);
+      h = fnvMixString(h, w.sect);
+      h = fnvMixString(h, w.secondarySect ?? '');
+      h = fnvMixInt32(h, w.stacks);
+    }
+
+    const counterKeys = [...this.hookCounters.keys()].sort();
+    h = fnvMixInt32(h, counterKeys.length);
+    for (let i = 0; i < counterKeys.length; i++) {
+      const key = counterKeys[i]!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, this.hookCounters.get(key) ?? 0);
+    }
+
+    const cooldownKeys = [...this.hookCooldowns.keys()].sort();
+    h = fnvMixInt32(h, cooldownKeys.length);
+    for (let i = 0; i < cooldownKeys.length; i++) {
+      const key = cooldownKeys[i]!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, Math.round((this.hookCooldowns.get(key) ?? 0) * 1000));
+    }
+
+    const tickKeys = [...this.hookTickCounts.keys()].sort();
+    h = fnvMixInt32(h, tickKeys.length);
+    for (let i = 0; i < tickKeys.length; i++) {
+      const key = tickKeys[i]!;
+      const entry = this.hookTickCounts.get(key)!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, entry.tick);
+      h = fnvMixInt32(h, entry.count);
+    }
+
+    h = fnvMixInt32(h, this.lastInternalBurnTick ?? -1);
+    const internalBurnKeys = [...this.internalBurnedCardCounts.keys()].sort();
+    h = fnvMixInt32(h, internalBurnKeys.length);
+    for (let i = 0; i < internalBurnKeys.length; i++) {
+      const key = internalBurnKeys[i]!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, this.internalBurnedCardCounts.get(key) ?? 0);
+    }
+    h = fnvMixInt32(h, this.lastBurnCascadeTick ?? -1);
+    h = fnvMixInt32(h, this.burnDrawCascadesThisTick);
+    const burnIds = [...this.burnDrawCardIdsThisTick].sort();
+    h = fnvMixInt32(h, burnIds.length);
+    for (let i = 0; i < burnIds.length; i++) {
+      h = fnvMixString(h, burnIds[i]!);
+    }
+
+    h = fnvMixInt32(h, this.lastInternalDrawTick ?? -1);
+    const internalDrawKeys = [...this.internalDrawnCardCounts.keys()].sort();
+    h = fnvMixInt32(h, internalDrawKeys.length);
+    for (let i = 0; i < internalDrawKeys.length; i++) {
+      const key = internalDrawKeys[i]!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, this.internalDrawnCardCounts.get(key) ?? 0);
+    }
+    h = fnvMixInt32(h, this.lastDrawCascadeTick ?? -1);
+    h = fnvMixInt32(h, this.drawCascadesThisTick);
+    const drawIds = [...this.drawCascadeCardIdsThisTick].sort();
+    h = fnvMixInt32(h, drawIds.length);
+    for (let i = 0; i < drawIds.length; i++) {
+      h = fnvMixString(h, drawIds[i]!);
+    }
+
+    return h >>> 0;
   }
 
   getMaxCascadeDepth(): number {
