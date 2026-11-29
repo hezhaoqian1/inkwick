@@ -323,6 +323,25 @@ function fnvMixString(hash: number, text: string): number {
   return h;
 }
 
+function fnvMixMicros(hash: number, seconds: number): number {
+  const safe = Number.isFinite(seconds) ? seconds : 0;
+  let h = fnvMixInt32(hash, safe > 0 ? 1 : 0);
+  h = fnvMixInt32(h, safe > 1e-6 ? 1 : 0);
+  return fnvMixInt32(h, Math.round(safe * 1_000_000));
+}
+
+function fnvMixNullableTick(hash: number, tick: number | null): number {
+  if (tick === null) {
+    return fnvMixInt32(hash, 0);
+  }
+  const safe = Number.isFinite(tick) ? Math.trunc(tick) : 0;
+  const low = safe | 0;
+  const high = Math.floor(safe / 0x100000000) | 0;
+  let h = fnvMixInt32(hash, 1);
+  h = fnvMixInt32(h, high);
+  return fnvMixInt32(h, low);
+}
+
 function fnvMixCardPile(hash: number, pile: readonly Card[]): number {
   let h = fnvMixInt32(hash, pile.length);
   for (let i = 0; i < pile.length; i++) {
@@ -431,11 +450,12 @@ export class CardEngine implements CardEnginePort {
 
     h = fnvMixInt32(h, this.currentNight);
     h = fnvMixString(h, this.currentWalkerId);
+    h = fnvMixInt32(h, this.baseMaxHandSize);
     h = fnvMixInt32(h, st.maxHandSize);
-    h = fnvMixInt32(h, Math.round(st.drawInterval * 1000));
-    h = fnvMixInt32(h, Math.round(st.drawTimer * 1000));
-    h = fnvMixInt32(h, Math.round(st.castCooldownDuration * 1000));
-    h = fnvMixInt32(h, Math.round(st.castCooldownRemaining * 1000));
+    h = fnvMixMicros(h, st.drawInterval);
+    h = fnvMixMicros(h, st.drawTimer);
+    h = fnvMixMicros(h, st.castCooldownDuration);
+    h = fnvMixMicros(h, st.castCooldownRemaining);
     h = fnvMixInt32(h, st.burnedCountThisNight);
     h = fnvMixInt32(h, st.reshuffleCount);
 
@@ -444,10 +464,18 @@ export class CardEngine implements CardEnginePort {
     h = fnvMixCardPile(h, st.discardPile);
     h = fnvMixCardPile(h, st.destroyedPile);
 
+    const bonusChipKeys = this.cardBonusChips ? Object.keys(this.cardBonusChips).sort() : [];
+    h = fnvMixInt32(h, bonusChipKeys.length);
+    for (let i = 0; i < bonusChipKeys.length; i++) {
+      const key = bonusChipKeys[i]!;
+      h = fnvMixString(h, key);
+      h = fnvMixInt32(h, Math.round((this.cardBonusChips![key] ?? 0) * 1000));
+    }
+
     h = fnvMixInt32(h, this.dashesRecently);
     h = fnvMixInt32(h, this.dashExpiryTimers.length);
     for (let i = 0; i < this.dashExpiryTimers.length; i++) {
-      h = fnvMixInt32(h, Math.round(this.dashExpiryTimers[i]! * 1000));
+      h = fnvMixMicros(h, this.dashExpiryTimers[i]!);
     }
     h = fnvMixInt32(h, this.thunderChainsContext);
 
@@ -458,6 +486,7 @@ export class CardEngine implements CardEnginePort {
       h = fnvMixString(h, w.sect);
       h = fnvMixString(h, w.secondarySect ?? '');
       h = fnvMixInt32(h, w.stacks);
+      h = fnvMixInt32(h, w.temporary ? 1 : 0);
     }
 
     const counterKeys = [...this.hookCounters.keys()].sort();
@@ -473,7 +502,7 @@ export class CardEngine implements CardEnginePort {
     for (let i = 0; i < cooldownKeys.length; i++) {
       const key = cooldownKeys[i]!;
       h = fnvMixString(h, key);
-      h = fnvMixInt32(h, Math.round((this.hookCooldowns.get(key) ?? 0) * 1000));
+      h = fnvMixMicros(h, this.hookCooldowns.get(key) ?? 0);
     }
 
     const tickKeys = [...this.hookTickCounts.keys()].sort();
@@ -482,11 +511,11 @@ export class CardEngine implements CardEnginePort {
       const key = tickKeys[i]!;
       const entry = this.hookTickCounts.get(key)!;
       h = fnvMixString(h, key);
-      h = fnvMixInt32(h, entry.tick);
+      h = fnvMixNullableTick(h, entry.tick);
       h = fnvMixInt32(h, entry.count);
     }
 
-    h = fnvMixInt32(h, this.lastInternalBurnTick ?? -1);
+    h = fnvMixNullableTick(h, this.lastInternalBurnTick);
     const internalBurnKeys = [...this.internalBurnedCardCounts.keys()].sort();
     h = fnvMixInt32(h, internalBurnKeys.length);
     for (let i = 0; i < internalBurnKeys.length; i++) {
@@ -494,7 +523,7 @@ export class CardEngine implements CardEnginePort {
       h = fnvMixString(h, key);
       h = fnvMixInt32(h, this.internalBurnedCardCounts.get(key) ?? 0);
     }
-    h = fnvMixInt32(h, this.lastBurnCascadeTick ?? -1);
+    h = fnvMixNullableTick(h, this.lastBurnCascadeTick);
     h = fnvMixInt32(h, this.burnDrawCascadesThisTick);
     const burnIds = [...this.burnDrawCardIdsThisTick].sort();
     h = fnvMixInt32(h, burnIds.length);
@@ -502,7 +531,7 @@ export class CardEngine implements CardEnginePort {
       h = fnvMixString(h, burnIds[i]!);
     }
 
-    h = fnvMixInt32(h, this.lastInternalDrawTick ?? -1);
+    h = fnvMixNullableTick(h, this.lastInternalDrawTick);
     const internalDrawKeys = [...this.internalDrawnCardCounts.keys()].sort();
     h = fnvMixInt32(h, internalDrawKeys.length);
     for (let i = 0; i < internalDrawKeys.length; i++) {
@@ -510,7 +539,7 @@ export class CardEngine implements CardEnginePort {
       h = fnvMixString(h, key);
       h = fnvMixInt32(h, this.internalDrawnCardCounts.get(key) ?? 0);
     }
-    h = fnvMixInt32(h, this.lastDrawCascadeTick ?? -1);
+    h = fnvMixNullableTick(h, this.lastDrawCascadeTick);
     h = fnvMixInt32(h, this.drawCascadesThisTick);
     const drawIds = [...this.drawCascadeCardIdsThisTick].sort();
     h = fnvMixInt32(h, drawIds.length);

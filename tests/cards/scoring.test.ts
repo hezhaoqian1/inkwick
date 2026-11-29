@@ -2120,4 +2120,135 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     assertStepsReplayConsistent(sleeveLeft);
     assertStepsReplayConsistent(rimeLeft);
   });
+
+  it('独立严审红测 #2：resolveExpectedThunderChains() 非雷法术返回 0，含逐牌重触发与 [-8, 24] chainBonus 钳位对齐', () => {
+    // 1. 非雷纯霜对子 + 雷公徒：不触发雷法术 -> 预期雷链严格为 0
+    const frostPair = evaluateHand([makeCard('f5a', 'frost', 5), makeCard('f5b', 'frost', 5)]);
+    const zeroChains = resolveExpectedThunderChains(frostPair, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      walkerId: 'thunder_disciple',
+      rng: new SeededRng('audit-f2-non-thunder'),
+    });
+    expect(zeroChains).toBe(0);
+
+    // 2. 朱砂雷牌 + 烙印(重触发+1) + 逐牌雷链(+2) + 雷鸣(+14筹/跳)：
+    //    cinnabar 雷牌结算 2 次(+4) + 普通雷牌 1 次(+2) -> chainBonus = 6 -> 预期 3 + 6 = 9 跳 -> 雷鸣 +126 筹
+    const customCat: Readonly<Record<string, WickDefinition>> = {
+      ...WICKS_BY_ID,
+      w_card_chain: {
+        id: 'w_card_chain',
+        name: '逐牌引雷',
+        sect: 'thunder',
+        rarity: 'uncommon',
+        category: 'conditional',
+        price: 20,
+        shortEffect: '每雷牌+2跳',
+        description: '测试逐牌重触发雷链',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_card_scored',
+            condition: { cardElements: ['thunder'] },
+            spellModifier: { chainBonus: 2 },
+          },
+        ],
+      },
+      w_huge_chain: {
+        id: 'w_huge_chain',
+        name: '超限引雷',
+        sect: 'thunder',
+        rarity: 'rare',
+        category: 'conditional',
+        price: 30,
+        shortEffect: '雷+40跳',
+        description: '测试 chainBonus 上限 24 钳位',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            condition: { spellElements: ['thunder'] },
+            spellModifier: { chainBonus: 40 },
+          },
+        ],
+      },
+    };
+    const thunderPair = evaluateHand([
+      makeCard('t5a', 'thunder', 5, 'cinnabar'),
+      makeCard('t5b', 'thunder', 5),
+    ]);
+    const resRetrig = scoreHand(thunderPair, {
+      wicks: [
+        { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+        { id: 'w_card_chain', sect: 'thunder', stacks: 0 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: customCat,
+      heldCards: [],
+      rng: new SeededRng('audit-f2-retrig'),
+    });
+    expect(resRetrig.spellModifiers.chainBonus).toBe(6);
+    const roarStep = resRetrig.steps.find((s) => s.sourceId === 'wick_thunder_roar');
+    expect(roarStep).toBeDefined();
+    expect(roarStep!.chipsDelta).toBe(9 * 14);
+    assertStepsReplayConsistent(resRetrig);
+
+    // 3. chainBonus 超出 MAX_SPELL_CHAIN_BONUS(24) 时预期雷链同样受 24 钳位（3 + 24 = 27 跳）
+    const clampedChains = resolveExpectedThunderChains(thunderPair, {
+      wicks: [{ id: 'w_huge_chain', sect: 'thunder', stacks: 0 }],
+      wickCatalog: customCat,
+      heldCards: [],
+      rng: new SeededRng('audit-f2-clamp'),
+    });
+    expect(clampedChains).toBe(27);
+  });
+
+  it('独立严审红测 #3：Phase 6 门派专精平加倍率（如 2烬+4 / 5烬+20）严格先于基础/跨门乘算倍率结算', () => {
+    // 1. 单门 5烬（基础 +14倍 ×2.1，专精两对 +20倍）打出两对（基础 3 倍，两对威能 ×1.48）：
+    //    全平加先于乘区 -> (3 + 14 + 20) * 2.1 * 1.48 = 114.996
+    const emberTwoPair = evaluateHand([
+      makeCard('e5', 'ember', 5),
+      makeCard('f5', 'frost', 5),
+      makeCard('e8', 'ember', 8),
+      makeCard('f8', 'frost', 8),
+    ]);
+    const res5Ember = scoreHand(emberTwoPair, {
+      wicks: [
+        { id: 'e1', sect: 'ember', stacks: 0 },
+        { id: 'e2', sect: 'ember', stacks: 0 },
+        { id: 'e3', sect: 'ember', stacks: 0 },
+        { id: 'e4', sect: 'ember', stacks: 0 },
+        { id: 'e5', sect: 'ember', stacks: 0 },
+      ],
+      wickCatalog: {},
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('audit-f3-5ember'),
+    });
+    expect(res5Ember.finalMult).toBeCloseTo((3 + 14 + 20) * 2.1 * 1.48, 4);
+    assertStepsReplayConsistent(res5Ember);
+
+    // 2. 双门 2烬（基础 +4倍，专精 +4倍）+ 2影（基础 ×1.24）打出冥烬两对：
+    //    全平加先于乘区 -> (3 + 4 + 4) * 1.24 * 1.48 = 20.1872
+    const esTwoPair = evaluateHand([
+      makeCard('e5', 'ember', 5),
+      makeCard('s5', 'shadow', 5),
+      makeCard('e8', 'ember', 8),
+      makeCard('s8', 'shadow', 8),
+    ]);
+    const res2E2S = scoreHand(esTwoPair, {
+      wicks: [
+        { id: 'e1', sect: 'ember', stacks: 0 },
+        { id: 's1', sect: 'shadow', stacks: 0 },
+        { id: 'es1', sect: 'ember', secondarySect: 'shadow', stacks: 0 },
+      ],
+      wickCatalog: {},
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('audit-f3-2e2s'),
+    });
+    expect(res2E2S.finalMult).toBeCloseTo((3 + 4 + 4) * 1.24 * 1.48, 4);
+    assertStepsReplayConsistent(res2E2S);
+  });
 });
