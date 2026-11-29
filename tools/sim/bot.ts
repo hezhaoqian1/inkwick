@@ -1,9 +1,11 @@
 import {
   CARD_PACKS_BY_ID,
   DUAL_SECT_SHOP_CONFIG,
+  MANUAL_PACKS_BY_ID,
   SHOP_ITEMS_BY_ID,
   WICKS_BY_ID,
   type CardPackDefinition,
+  type ManualPackDefinition,
   type ShopItemDefinition,
 } from '../../src/data';
 import {
@@ -42,6 +44,7 @@ import {
   skipCardPack,
   skipManualPack,
   type CardPackShelfItem,
+  type ManualShelfItem,
   type ShopConfig,
   type ShopPlayerSnapshot,
   type ShopShelfItem,
@@ -1054,6 +1057,8 @@ export interface ShopPassResult {
   readonly cardPacksBought: number;
   readonly cardPacksPurchasedIds: readonly string[];
   readonly manualsBought: number;
+  readonly manualPacksPurchasedIds: readonly string[];
+  readonly manualLevelsGained: number;
   readonly cardsAdded: number;
   readonly deckServicesUsed: number;
   readonly rerolls: number;
@@ -1081,6 +1086,14 @@ const CARD_PACK_RARITY_SCORE: Readonly<Record<string, number>> = {
   legendary: 30,
 };
 const MAX_CARD_PACK_SCORE = 84;
+
+const MANUAL_PACK_RARITY_SCORE: Readonly<Record<string, number>> = {
+  common: 0,
+  uncommon: 6,
+  rare: 12,
+  legendary: 18,
+};
+const MAX_MANUAL_PACK_SCORE = 86;
 
 const FREQUENT_MANUALS: ReadonlySet<HandType> = new Set<HandType>([
   'pair',
@@ -1120,6 +1133,7 @@ function scoreManualChoiceForBot(
   handType: HandType,
   player: ShopPlayerSnapshot,
   policyName: BotPolicyName,
+  evalOpts?: HandEvalOptions,
 ): number {
   const base =
     policyName === 'impatient'
@@ -1127,7 +1141,81 @@ function scoreManualChoiceForBot(
       : PATIENT_MANUAL_PRIORITY[handType];
   const curLevel = player.manualLevels[handType] ?? 1;
   const levelSynergy = Math.min(20, Math.max(0, curLevel - 1) * 4);
-  return base + levelSynergy;
+  let ruleWickBonus = 0;
+  if (evalOpts) {
+    if (
+      (evalOpts.straightMinCards !== undefined || evalOpts.straightMaxGap !== undefined) &&
+      (handType === 'straight' || handType === 'straight_flush')
+    ) {
+      ruleWickBonus += 10;
+    }
+    if (
+      evalOpts.flushMinCards !== undefined &&
+      (handType === 'flush' || handType === 'straight_flush')
+    ) {
+      ruleWickBonus += 10;
+    }
+    if (evalOpts.allCardsScore && handType === 'high_card') {
+      ruleWickBonus += 12;
+    }
+  }
+  return base + levelSynergy + ruleWickBonus;
+}
+
+function scoreManualPackForBot(
+  item: ManualShelfItem,
+  player: ShopPlayerSnapshot,
+  policyName: BotPolicyName,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  manualPackCatalogMap?: ReadonlyMap<string, ManualPackDefinition>,
+): number {
+  const def =
+    (item.packId
+      ? manualPackCatalogMap?.get(item.packId) ?? MANUAL_PACKS_BY_ID[item.packId]
+      : undefined) ??
+    manualPackCatalogMap?.get(item.id) ??
+    MANUAL_PACKS_BY_ID[item.id];
+  const isScrollPack = (item.offerCount ?? def?.offerCount ?? 1) > 1;
+  let score = isScrollPack || FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
+
+  const rarity = item.rarity ?? def?.rarity ?? 'common';
+  const pickCount = Math.max(1, item.pickCount ?? def?.pickCount ?? 1);
+  const levelsPerPick = Math.max(1, item.levelsPerPick ?? def?.levelsPerPick ?? 1);
+  const packKind = item.packKind ?? def?.kind ?? 'standard';
+  const totalLevels = pickCount * levelsPerPick;
+  const isHighHandOnly = def?.highHandOnly === true || packKind === 'high_hand';
+
+  score += MANUAL_PACK_RARITY_SCORE[rarity] ?? 0;
+  if (totalLevels > 1) {
+    score += (totalLevels - 1) * (policyName === 'impatient' ? 4 : 6);
+  }
+  if (isHighHandOnly && policyName === 'impatient') {
+    score -= 14;
+  }
+
+  if (
+    def?.affinitySects &&
+    def.affinitySects.length > 0 &&
+    player.wicks.length > 0 &&
+    policyName !== 'impatient'
+  ) {
+    const matchesSect = player.wicks.some((w) => {
+      const sec = resolveWickSecondarySect(w, wickLookup);
+      return (
+        def.affinitySects!.includes(w.sect) ||
+        (sec !== undefined && def.affinitySects!.includes(sec))
+      );
+    });
+    if (matchesSect) {
+      score += 3;
+    }
+  }
+
+  if (policyName === 'cautious') {
+    score += 8;
+  }
+
+  return Math.min(MAX_MANUAL_PACK_SCORE, Math.max(24, score));
 }
 
 function scoreStatItemForBot(
@@ -1372,6 +1460,7 @@ function scoreShelfItemForBot(
   wickLookup: Readonly<Record<string, WickDefinition>>,
   itemCatalogMap?: ReadonlyMap<string, ShopItemDefinition>,
   cardPackCatalogMap?: ReadonlyMap<string, CardPackDefinition>,
+  manualPackCatalogMap?: ReadonlyMap<string, ManualPackDefinition>,
 ): number {
   if (item.sold || item.price > player.inkDrops) {
     return -1;
@@ -1438,9 +1527,13 @@ function scoreShelfItemForBot(
       return base + diversityBonus + tierBonus;
     }
     case 'manual': {
-      const isScrollPack = (item.offerCount ?? 1) > 1;
-      const base = isScrollPack || FREQUENT_MANUALS.has(item.handType) ? 60 : 34;
-      return policyName === 'cautious' ? base + 8 : base;
+      return scoreManualPackForBot(
+        item,
+        player,
+        policyName,
+        wickLookup,
+        manualPackCatalogMap,
+      );
     }
     case 'item': {
       return scoreStatItemForBot(
@@ -1485,6 +1578,9 @@ export function runGreedyNightShop(
   const cardPackCatalogMap = effectiveConfig.cardPackCatalog
     ? new Map(effectiveConfig.cardPackCatalog.map((d) => [d.id, d] as const))
     : undefined;
+  const manualPackCatalogMap = effectiveConfig.manualPackCatalog
+    ? new Map(effectiveConfig.manualPackCatalog.map((d) => [d.id, d] as const))
+    : undefined;
 
   let state = openNightShop(night, initialPlayer, [], rng, effectiveConfig);
   let player = initialPlayer;
@@ -1500,6 +1596,8 @@ export function runGreedyNightShop(
   let cardPacksBought = 0;
   const cardPacksPurchasedIds: string[] = [];
   let manualsBought = 0;
+  const manualPacksPurchasedIds: string[] = [];
+  let manualLevelsGained = 0;
   let cardsAdded = 0;
   let deckServicesUsed = 0;
   let rerolls = 0;
@@ -1526,6 +1624,7 @@ export function runGreedyNightShop(
           wickLookup,
           itemCatalogMap,
           cardPackCatalogMap,
+          manualPackCatalogMap,
         );
         if (score <= bestScore) continue;
 
@@ -1571,22 +1670,28 @@ export function runGreedyNightShop(
           break;
         case 'manual': {
           manualsBought += 1;
-          // Unpack 3-choice manual scroll pack immediately so subsequent shop actions never lock
-          while (state.pendingManualPack !== null) {
+          manualPacksPurchasedIds.push(buyRes.purchased.packId ?? buyRes.purchased.id);
+          const evalOpts = collectHandEvalOptions(player.wicks, wickLookup);
+          let manualPickGuard = 0;
+          // Unpack 3-choice / 4-pick-2 manual scroll packs immediately so subsequent shop actions never lock
+          while (state.pendingManualPack !== null && manualPickGuard < 12) {
+            manualPickGuard += 1;
             const choices = state.pendingManualPack.choices;
             let bestChoiceIdx = 0;
             let bestChoiceScore = -Infinity;
             for (let c = 0; c < choices.length; c++) {
-              const score = scoreManualChoiceForBot(choices[c], player, policyName);
+              const score = scoreManualChoiceForBot(choices[c], player, policyName, evalOpts);
               if (score > bestChoiceScore) {
                 bestChoiceScore = score;
                 bestChoiceIdx = c;
               }
             }
+            const prevLevel = player.manualLevels[choices[bestChoiceIdx]] ?? 1;
             const pickRes = pickManualFromPack(state, player, bestChoiceIdx);
             if (pickRes.ok) {
               state = pickRes.state;
               player = pickRes.player;
+              manualLevelsGained += Math.max(0, pickRes.newLevel - prevLevel);
             } else {
               const skipRes = skipManualPack(state, player);
               state = skipRes.state;
@@ -1795,6 +1900,8 @@ export function runGreedyNightShop(
     cardPacksBought,
     cardPacksPurchasedIds,
     manualsBought,
+    manualPacksPurchasedIds,
+    manualLevelsGained,
     cardsAdded,
     deckServicesUsed,
     rerolls,

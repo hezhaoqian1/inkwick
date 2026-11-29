@@ -2203,7 +2203,9 @@ export class ArenaScene extends Phaser.Scene {
               ? `购买「${res.purchased.name}」并合成升阶至 T${res.mergedToTier}！`
               : res.purchased.category === 'card_pack' && res.state.pendingCardPack
                 ? `已开启「${res.purchased.name}」，请选 ${res.state.pendingCardPack.remainingPicks} 张符牌`
-                : `已购入「${res.purchased.name}」`
+                : res.purchased.category === 'manual' && res.state.pendingManualPack
+                  ? `已开启「${res.purchased.name}」，请选 ${res.state.pendingManualPack.remainingPicks ?? 1} 本诀谱${(res.state.pendingManualPack.levelsPerPick ?? 1) > 1 ? `（每本 +${res.state.pendingManualPack.levelsPerPick} 级）` : ''}`
+                  : `已购入「${res.purchased.name}」`
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);
@@ -2267,9 +2269,14 @@ export class ArenaScene extends Phaser.Scene {
         const res = pickManualFromPack(this.shopState, this.shopPlayer, choiceIndex);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        const handLabel = res.ok
+          ? (HAND_BASE_STATS[res.handType]?.name ?? res.handType)
+          : '';
         ui.setToast(
           res.ok
-            ? `研习秘籍：「${HAND_BASE_STATS[res.handType]?.name ?? res.handType}」升至 Lv.${res.newLevel}！`
+            ? res.state.pendingManualPack
+              ? `研习秘籍：「${handLabel}」升至 Lv.${res.newLevel}，还可再选 ${res.state.pendingManualPack.remainingPicks ?? 1} 本`
+              : `研习秘籍：「${handLabel}」升至 Lv.${res.newLevel}！`
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer);

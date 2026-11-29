@@ -3,6 +3,7 @@ import {
   CARD_PACKS_BY_ID,
   HAND_BASE_STATS,
   M1_WICKS,
+  MANUAL_PACKS_BY_ID,
   SECTS,
   SHOP_ITEMS_BY_ID,
   WICKS_BY_ID,
@@ -744,6 +745,7 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
       {
         wickPoolMode: 'full',
         cardPackCatalog: [treasury],
+        manualPackCatalog: [{ ...MANUAL_PACKS_BY_ID.manual_standard, price: 99 }],
         itemCatalog: [
           {
             ...SHOP_ITEMS_BY_ID.bamboo_cane,
@@ -777,6 +779,7 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
       {
         wickPoolMode: 'full',
         cardPackCatalog: [treasury],
+        manualPackCatalog: [{ ...MANUAL_PACKS_BY_ID.manual_standard, price: 99 }],
         itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
         weaponCatalog: [
           { id: 'brush_edge', name: '笔锋', basePrice: 10, shortEffect: '近战横扫' },
@@ -833,6 +836,7 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
       {
         wickPoolMode: 'full',
         cardPackCatalog: [treasury],
+        manualPackCatalog: [{ ...MANUAL_PACKS_BY_ID.manual_standard, price: 99 }],
         itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
       },
     );
@@ -907,5 +911,143 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
     const cappedPlayer = { ...base, deck: cappedDeck };
     expect(scorePackCardChoiceForBot(frostCard, cappedPlayer, 'frost', 'patient')).toBe(-1);
     expect(scorePackCardChoiceForBot(offElementCard, cappedPlayer, 'frost', 'patient')).toBeGreaterThan(0);
+  });
+
+  it('scores 5 manual scroll variants dynamically, completes 4-pick-2 +2 level grandmaster tome, and respects weapon-merge priority', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const grandmaster = MANUAL_PACKS_BY_ID.manual_grandmaster_tome;
+    const highHand = MANUAL_PACKS_BY_ID.manual_high_hand;
+    expect(grandmaster).toBeDefined();
+    expect(grandmaster.pickCount).toBe(2);
+    expect(grandmaster.levelsPerPick).toBe(2);
+    expect(highHand).toBeDefined();
+
+    // 1) Patient player with full wicks & T4 weapons and 55 ink (leaves < 25 reserve after buying 44-ink grandmaster tome):
+    //    legendary 4-pick-2 +2 tome MUST clear the interest-reserve threshold (>= 68), pick 2 distinct manuals (+4 total levels), and record packId.
+    const latePlayer = {
+      ...base,
+      inkDrops: 55,
+      wicks: [
+        makeWick('wick_snow_bridge'),
+        makeWick('wick_ice_crack'),
+        makeWick('wick_winter_ink'),
+        makeWick('wick_frozen_sleeve'),
+        makeWick('wick_eternal_rime'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+      ],
+    };
+
+    const tomeRes = runGreedyNightShop(
+      14,
+      latePlayer,
+      'patient',
+      new SeededRng('bot-grandmaster-4pick2'),
+      {
+        wickPoolMode: 'full',
+        manualPackCatalog: [grandmaster],
+        itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+        cardPackCatalog: [{ ...CARD_PACKS_BY_ID.pack_standard, price: 99 }],
+      },
+    );
+    expect(tomeRes.manualsBought).toBe(1);
+    expect(tomeRes.manualPacksPurchasedIds).toEqual(['manual_grandmaster_tome']);
+    expect(tomeRes.manualLevelsGained).toBe(4);
+    const upgradedHands = Object.entries(tomeRes.player.manualLevels).filter(
+      ([ht, lv]) => lv > (latePlayer.manualLevels[ht as keyof typeof latePlayer.manualLevels] ?? 1),
+    );
+    expect(upgradedHands).toHaveLength(2);
+    expect(upgradedHands.every(([, lv]) => lv === 3)).toBe(true);
+
+    // 2) T2+ weapon merge (90+) MUST still beat grandmaster tome (<= 86) when ink only affords one
+    const contestPlayer = {
+      ...latePlayer,
+      inkDrops: 48,
+      weapons: [
+        { id: 'brush_edge' as const, tier: 1 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 2 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 3 as const, cooldownRemaining: 0 },
+      ],
+    };
+    const contestRes = runGreedyNightShop(
+      14,
+      contestPlayer,
+      'patient',
+      new SeededRng('bot-grandmaster-vs-merge'),
+      {
+        wickPoolMode: 'full',
+        manualPackCatalog: [grandmaster],
+        itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+        cardPackCatalog: [{ ...CARD_PACKS_BY_ID.pack_standard, price: 99 }],
+        weaponCatalog: [
+          { id: 'brush_edge', name: '笔锋', basePrice: 10, shortEffect: '近战横扫' },
+        ],
+      },
+    );
+    expect(contestRes.weaponMerges).toBeGreaterThanOrEqual(1);
+    expect(contestRes.manualsBought).toBe(0);
+  });
+
+  it('has patient buy high-hand +2 manual over interest reserve while impatient discounts highHandOnly manuals', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const highHand = MANUAL_PACKS_BY_ID.manual_high_hand;
+    const lockedPlayer = {
+      ...base,
+      inkDrops: 40, // leaves 12 < 25 reserve after 28-ink manual_high_hand
+      wicks: [
+        makeWick('wick_snow_bridge'),
+        makeWick('wick_ice_crack'),
+        makeWick('wick_winter_ink'),
+        makeWick('wick_frozen_sleeve'),
+        makeWick('wick_eternal_rime'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'talisman_dart' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'lantern_flame' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'bronze_bell' as const, tier: 4 as const, cooldownRemaining: 0 },
+        { id: 'paper_umbrella' as const, tier: 4 as const, cooldownRemaining: 0 },
+      ],
+    };
+    const shopCfg = {
+      wickPoolMode: 'full' as const,
+      manualPackCatalog: [highHand],
+      itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+      cardPackCatalog: [{ ...CARD_PACKS_BY_ID.pack_standard, price: 99 }],
+    };
+
+    const patientRes = runGreedyNightShop(8, lockedPlayer, 'patient', new SeededRng('bot-hh-p'), shopCfg);
+    const impatientRes = runGreedyNightShop(8, lockedPlayer, 'impatient', new SeededRng('bot-hh-p'), shopCfg);
+
+    expect(patientRes.manualsBought).toBe(1);
+    expect(patientRes.manualLevelsGained).toBe(2);
+    expect(patientRes.manualPacksPurchasedIds).toEqual(['manual_high_hand']);
+    expect(impatientRes.manualsBought).toBe(0);
+  });
+
+  it('tracks manualPackPickCounts deterministically in runPolicySimulation and formats distinctManuals in summary table', () => {
+    const cfg = {
+      runs: 2,
+      nights: 3,
+      seedPrefix: 'bot-manual-telemetry',
+      walkerId: 'lantern_bearer' as const,
+      shop: true,
+    };
+    const a = runPolicySimulation(createBotPolicy('patient'), cfg);
+    const b = runPolicySimulation(createBotPolicy('patient'), cfg);
+
+    expect(stripTiming(a)).toEqual(stripTiming(b));
+    expect(a.manualPackPickCounts).toBeDefined();
+    expect(sumValues(a.manualPackPickCounts)).toBeGreaterThanOrEqual(0);
+
+    const table = formatSummaryTable({ ...cfg, policies: ['patient'], json: false }, [a]);
+    expect(table).toContain('distinctManuals:');
   });
 });

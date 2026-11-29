@@ -114,6 +114,8 @@ export interface PolicySummary {
   itemPickCounts: Record<string, number>;
   /** Shop purchase counts per specialized card pack ID across all runs (6-pack pool coverage). */
   cardPackPickCounts: Record<string, number>;
+  /** Shop purchase counts per manual scroll variant ID across all runs (5-manual pool coverage). */
+  manualPackPickCounts: Record<string, number>;
   /** Average Night Market deck-editing services (seal / incinerate / dye) used per run. */
   avgDeckServicesUsed: number;
   msPerRun: number;
@@ -204,6 +206,7 @@ export function runPolicySimulation(
   const wickPickCounts: Record<string, number> = {};
   const itemPickCounts: Record<string, number> = {};
   const cardPackPickCounts: Record<string, number> = {};
+  const manualPackPickCounts: Record<string, number> = {};
 
   let wins = 0;
   let sumSurvivalNight = 0;
@@ -390,6 +393,10 @@ export function runPolicySimulation(
               const pid = shopRes.cardPacksPurchasedIds[pi];
               cardPackPickCounts[pid] = (cardPackPickCounts[pid] ?? 0) + 1;
             }
+            for (let mi = 0; mi < shopRes.manualPacksPurchasedIds.length; mi++) {
+              const mid = shopRes.manualPacksPurchasedIds[mi];
+              manualPackPickCounts[mid] = (manualPackPickCounts[mid] ?? 0) + 1;
+            }
             deckServicesUsedInRun += shopRes.deckServicesUsed;
             shopPurchasesInRun +=
               shopRes.wicksAcquired +
@@ -515,6 +522,7 @@ export function runPolicySimulation(
     wickPickCounts,
     itemPickCounts,
     cardPackPickCounts,
+    manualPackPickCounts,
     avgDeckServicesUsed: sumDeckServicesUsed / denom,
     msPerRun: totalRuntimeMs / denom,
     totalRuntimeMs,
@@ -692,6 +700,9 @@ export function formatSummaryTable(
       const packEntries = Object.entries(s.cardPackPickCounts).sort(
         (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
       );
+      const manualEntries = Object.entries(s.manualPackPickCounts).sort(
+        (a, b) => b[1] - a[1] || compareAscii(a[0], b[0]),
+      );
       const topItems =
         itemEntries.length > 0
           ? itemEntries
@@ -700,7 +711,7 @@ export function formatSummaryTable(
               .join(' ')
           : '(none)';
       lines.push(
-        `  ${s.policy.padEnd(10)} distinctWicks:${wickEntries.length} distinctItems:${itemEntries.length} distinctPacks:${packEntries.length} deckSvc:${s.avgDeckServicesUsed.toFixed(2)}/run | topItems: ${topItems}`,
+        `  ${s.policy.padEnd(10)} distinctWicks:${wickEntries.length} distinctItems:${itemEntries.length} distinctPacks:${packEntries.length} distinctManuals:${manualEntries.length} deckSvc:${s.avgDeckServicesUsed.toFixed(2)}/run | topItems: ${topItems}`,
       );
     }
   }
