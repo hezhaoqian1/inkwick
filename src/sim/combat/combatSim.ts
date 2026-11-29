@@ -18,6 +18,7 @@ import {
   evaluateHand,
   evaluateInkSealBurn,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
+  MAX_SPELL_AOE_RADIUS_MULT,
 } from '../cards';
 import {
   FIXED_DT,
@@ -1508,9 +1509,12 @@ export class CombatSim {
     let h = 0x811c9dc5;
 
     h = fnvMixInt32(h, this.tick);
+    h = fnvMixInt32(h, this.nightElapsedTicks);
     h = fnvMixInt32(h, phaseToCode(this.phase));
     h = fnvMixInt32(h, this.night);
     h = fnvMixInt32(h, this.nextEntityId);
+    h = fnvMixInt32(h, this.swingToggle === 1 ? 1 : 0);
+    h = fnvMixInt32(h, this.recentThunderChains);
     h = fnvMixInt32(h, Math.round(this.spawnTimer * 1000));
     h = fnvMixInt32(h, this.spawnedVanguardMask);
     if (this.bossSpawnedThisNight || this.bossKillClearTimer > 0) {
@@ -1523,6 +1527,8 @@ export class CombatSim {
     const p = this.player;
     h = fnvMixInt32(h, Math.round(p.x * 100));
     h = fnvMixInt32(h, Math.round(p.y * 100));
+    h = fnvMixInt32(h, Math.round(p.facingX * 1000));
+    h = fnvMixInt32(h, Math.round(p.facingY * 1000));
     h = fnvMixInt32(h, Math.round(p.hp * 100));
     h = fnvMixInt32(h, Math.round(p.maxHp * 100));
     h = fnvMixInt32(h, Math.round(p.invulnTimer * 1000));
@@ -1530,8 +1536,26 @@ export class CombatSim {
     h = fnvMixInt32(h, p.dashCharges);
     h = fnvMixInt32(h, Math.round(p.dashRechargeTimer * 100));
     h = fnvMixInt32(h, Math.round(p.dashActiveTimer * 100));
+    h = fnvMixInt32(h, this.dashHistoryTicks.length);
+    for (let i = 0; i < this.dashHistoryTicks.length; i++) {
+      h = fnvMixInt32(h, this.dashHistoryTicks[i]);
+    }
     h = fnvMixInt32(h, this.inkDrops);
     h = fnvMixInt32(h, this.killsThisRun);
+
+    // Persistent Night Market progression counters
+    h = fnvMixInt32(h, this.ownedItemIds.length);
+    for (let i = 0; i < this.ownedItemIds.length; i++) {
+      h = fnvMixInt32(h, this.ownedItemIds[i].length);
+      h = fnvMixString(h, this.ownedItemIds[i]);
+    }
+    h = fnvMixInt32(h, this.totalAddCardCount);
+    h = fnvMixInt32(h, this.totalIncinerateCount);
+    h = fnvMixInt32(h, this.totalApplySealCount);
+    h = fnvMixInt32(h, this.dyeCountThisRun);
+    h = fnvMixInt32(h, this.tuneCountThisRun);
+    h = fnvMixInt32(h, this.duplicateCountThisRun);
+    h = fnvMixInt32(h, this.nextCardSeq);
 
     // All 13 player stats
     const st = p.stats;
@@ -1596,12 +1620,22 @@ export class CombatSim {
         h = fnvMixCard(h, deckState.discardPile[i]);
       }
     }
+    const ce = this.cardEngine as { getDeterminismHash?: () => number };
+    if (typeof ce.getDeterminismHash === 'function') {
+      h = fnvMixInt32(h, ce.getDeterminismHash() >>> 0);
+    }
 
     h = fnvMixInt32(h, this.enemies.length);
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       h = fnvMixInt32(h, e.id);
       h = fnvMixString(h, e.kind);
+      h = fnvMixInt32(h, e.elite ? 1 : 0);
+      h = fnvMixInt32(h, e.affixes.length);
+      for (let a = 0; a < e.affixes.length; a++) {
+        h = fnvMixInt32(h, e.affixes[a].length);
+        h = fnvMixString(h, e.affixes[a]);
+      }
       h = fnvMixInt32(h, Math.round(e.x * 100));
       h = fnvMixInt32(h, Math.round(e.y * 100));
       h = fnvMixInt32(h, Math.round(e.hp * 100));
@@ -1610,15 +1644,19 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.facingAngle * 100));
       h = fnvMixInt32(h, Math.round(e.hasteTimer * 100));
       h = fnvMixInt32(h, Math.round(e.slowTimer * 100));
+      h = fnvMixInt32(h, Math.round(e.slowFactor * 1000));
       h = fnvMixInt32(h, Math.round(e.frozenTimer * 100));
       h = fnvMixInt32(h, Math.round(e.burnTimer * 100));
       h = fnvMixInt32(h, Math.round(e.burnDps * 100));
+      h = fnvMixInt32(h, Math.round(e.burnTickAccum * 1000));
+      h = fnvMixInt32(h, e.contagiousBurn ? 1 : 0);
       h = fnvMixInt32(h, Math.round(e.knockVx * 100));
       h = fnvMixInt32(h, Math.round(e.knockVy * 100));
       h = fnvMixInt32(h, Math.round(e.telegraphRadius * 100));
       h = fnvMixInt32(h, Math.round(e.chargeDirX * 1000));
       h = fnvMixInt32(h, Math.round(e.chargeDirY * 1000));
       h = fnvMixInt32(h, e.reflectHitCount);
+      h = fnvMixInt32(h, Math.round(e.reflectCooldown * 1000));
       if (e.isVanguard) {
         h = fnvMixInt32(h, 1);
         h = fnvMixInt32(h, Math.round((e.barrageCooldown ?? 0) * 100));
@@ -1654,6 +1692,29 @@ export class CombatSim {
       const orb = this.orbitals[i];
       h = fnvMixInt32(h, orb.id);
       h = fnvMixInt32(h, Math.round(orb.angle * 1000));
+    }
+
+    if (this.orbitalHitMaps.size === 0) {
+      h = fnvMixInt32(h, 0);
+    } else {
+      const orbIds = Array.from(this.orbitalHitMaps.keys()).sort((a, b) => a - b);
+      h = fnvMixInt32(h, orbIds.length);
+      for (let i = 0; i < orbIds.length; i++) {
+        const orbId = orbIds[i];
+        h = fnvMixInt32(h, orbId);
+        const hitMap = this.orbitalHitMaps.get(orbId);
+        if (!hitMap || hitMap.size === 0) {
+          h = fnvMixInt32(h, 0);
+        } else {
+          const enemyIds = Array.from(hitMap.keys()).sort((a, b) => a - b);
+          h = fnvMixInt32(h, enemyIds.length);
+          for (let j = 0; j < enemyIds.length; j++) {
+            const enemyId = enemyIds[j];
+            h = fnvMixInt32(h, enemyId);
+            h = fnvMixInt32(h, Math.round((hitMap.get(enemyId) ?? 0) * 1000));
+          }
+        }
+      }
     }
 
     h = fnvMixInt32(h, this.hazards.length);
@@ -1809,7 +1870,7 @@ export class CombatSim {
     const rawAoeMult = mods?.aoeRadiusMult;
     const aoeMult =
       rawAoeMult !== undefined && Number.isFinite(rawAoeMult) && rawAoeMult > 0
-        ? rawAoeMult
+        ? Math.min(MAX_SPELL_AOE_RADIUS_MULT, rawAoeMult)
         : 1.0;
     const rawFrozenMult = mods?.frozenTargetDamageMult;
     const frozenMult =
@@ -1852,6 +1913,7 @@ export class CombatSim {
 
     const triggers = 1 + Math.max(0, breakdown.retriggerCount);
     let totalLifestealDamage = 0;
+    let maxThunderHopsThisCast = -1;
 
     for (let trig = 0; trig < triggers; trig++) {
       const nearest = this.enemyHash.queryNearest(
@@ -1957,6 +2019,10 @@ export class CombatSim {
           frozenMult,
         );
         totalLifestealDamage += chain.totalDamage;
+        if (chain.hopsExecuted > maxThunderHopsThisCast) {
+          maxThunderHopsThisCast = chain.hopsExecuted;
+          this.recentThunderChains = maxThunderHopsThisCast;
+        }
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2005,7 +2071,13 @@ export class CombatSim {
         const maxHops = 3 + chainBonus;
         const hopRadius = 90 * aoeMult;
         this.deferredFrostSplashFreezeBuf.length = 0;
-        let chain: { points: Vec2[]; totalDamage: number; lastX: number; lastY: number };
+        let chain: {
+          points: Vec2[];
+          totalDamage: number;
+          lastX: number;
+          lastY: number;
+          hopsExecuted: number;
+        };
         try {
           chain = this.runThunderChain(
             maxHops,
@@ -2055,6 +2127,10 @@ export class CombatSim {
           this.deferredFrostSplashFreezeBuf.length = 0;
         }
         totalLifestealDamage += chain.totalDamage;
+        if (chain.hopsExecuted > maxThunderHopsThisCast) {
+          maxThunderHopsThisCast = chain.hopsExecuted;
+          this.recentThunderChains = maxThunderHopsThisCast;
+        }
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2110,6 +2186,10 @@ export class CombatSim {
           frozenMult,
         );
         totalLifestealDamage += chain.totalDamage;
+        if (chain.hopsExecuted > maxThunderHopsThisCast) {
+          maxThunderHopsThisCast = chain.hopsExecuted;
+          this.recentThunderChains = maxThunderHopsThisCast;
+        }
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2196,6 +2276,10 @@ export class CombatSim {
           frozenMult,
         );
         totalLifestealDamage += chain.totalDamage;
+        if (chain.hopsExecuted > maxThunderHopsThisCast) {
+          maxThunderHopsThisCast = chain.hopsExecuted;
+          this.recentThunderChains = maxThunderHopsThisCast;
+        }
         this.pushSpellVisual(
           breakdown,
           p.x,
@@ -2502,7 +2586,13 @@ export class CombatSim {
     element: ElementType,
     onEachHit?: (enemy: EnemyEntity, baseHopDmg: number) => void,
     frozenBonusMult = 1.0,
-  ): { points: Vec2[]; totalDamage: number; lastX: number; lastY: number } {
+  ): {
+    points: Vec2[];
+    totalDamage: number;
+    lastX: number;
+    lastY: number;
+    hopsExecuted: number;
+  } {
     const p = this.player;
     const points: Vec2[] = [{ x: p.x, y: p.y }];
     this.chainVisitedIds.clear();
@@ -2568,8 +2658,7 @@ export class CombatSim {
       curY = endY;
     }
 
-    this.recentThunderChains = hopsExecuted;
-    return { points, totalDamage, lastX: curX, lastY: curY };
+    return { points, totalDamage, lastX: curX, lastY: curY, hopsExecuted };
   }
 
   private pushSpellVisual(

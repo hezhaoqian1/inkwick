@@ -5148,3 +5148,174 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
     ).toBe(15);
   });
 });
+
+// =========================================================================
+// 15. SpatialHash 500-enemy perf threshold + bounds clamping, aoeRadiusMult cap & thunder retrigger whiff guard
+// =========================================================================
+
+describe('Audit Regression 15: SpatialHash threshold/clamping, aoeRadiusMult upper cap & thunder retrigger recentThunderChains guard', () => {
+  it('keeps 30px inkstone golems & 25px elite shadow umbrellas in grid cells (only 56px Boss in largeItems) and completes 450_000px queryCircle in < 20ms', () => {
+    const hash = new SpatialHash<SpatialItem>(96);
+    const items: SpatialItem[] = [];
+
+    // 100 inkstone golems (r=30)
+    for (let i = 0; i < 100; i++) {
+      items.push({
+        id: i + 1,
+        x: 100 + (i % 20) * 70,
+        y: 120 + Math.floor(i / 20) * 180,
+        radius: 30,
+      });
+    }
+    // 30 elite shadow umbrellas (r=25)
+    for (let i = 0; i < 30; i++) {
+      items.push({
+        id: 101 + i,
+        x: 150 + (i % 10) * 130,
+        y: 200 + Math.floor(i / 10) * 300,
+        radius: 25,
+      });
+    }
+    // 1 Boss (r=56)
+    items.push({
+      id: 999,
+      x: 1200,
+      y: 900,
+      radius: PAPER_JUDGE_RADIUS,
+    });
+
+    for (const item of items) {
+      hash.insert(item);
+    }
+
+    const largeItems = (hash as unknown as { largeItems: SpatialItem[] }).largeItems;
+    const maxItemRadius = (hash as unknown as { maxItemRadius: number }).maxItemRadius;
+    expect(largeItems).toHaveLength(1);
+    expect(largeItems[0]?.id).toBe(999);
+    expect(maxItemRadius).toBe(30);
+
+    // Extreme radius query (450_000px) must clamp to occupied cell envelope / activeBuckets and return in < 20ms
+    const out: SpatialItem[] = [];
+    const t0 = performance.now();
+    hash.queryCircle(1200, 900, 450_000, out, true);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(20);
+    expect(out).toHaveLength(131);
+    expect(new Set(out.map((it) => it.id)).size).toBe(131);
+
+    // queryNearest with huge radius is also fast and exact (finds Boss at (1200, 900))
+    const t1 = performance.now();
+    const nearest = hash.queryNearest(1200, 900, 450_000, true);
+    const nearestElapsedMs = performance.now() - t1;
+    expect(nearestElapsedMs).toBeLessThan(20);
+    expect(nearest?.id).toBe(999);
+
+    // Non-overlapping query far outside occupied bounds returns empty cleanly
+    expect(hash.queryCircle(-5000, -5000, 100, [], true)).toHaveLength(0);
+  });
+
+  it('caps external aoeRadiusMult (5000 & 1e308) to 6x in executeSpellLanding() for frost_thunder', () => {
+    for (const extremeMult of [5000, 1e308]) {
+      let cd = 0;
+      const stubEngine: CardEnginePort = {
+        getHand: () => [makeCard('f1', 'frost', 7), makeCard('t1', 'thunder', 7)],
+        getDrawPileCount: () => 20,
+        getDiscardPileCount: () => 0,
+        getCastCooldownRemaining: () => cd,
+        getDrawProgress: () => 0,
+        tick: (dt) => {
+          cd = Math.max(0, cd - dt);
+          return {};
+        },
+        drawCards: () => ({ drawn: [], burnedOut: [] }),
+        cast: (indices) => {
+          if (cd > 0 || indices.length === 0) return null;
+          cd = 1.0;
+          return makeBreakdown({
+            primaryElement: 'thunder',
+            fusionType: 'frost_thunder',
+            finalScore: 100,
+            spellModifiers: { aoeRadiusMult: extremeMult },
+          });
+        },
+      };
+
+      const sim = new CombatSim({
+        seed: `aoe-cap-${extremeMult}`,
+        startingWeapons: [],
+        startingStats: { maxHp: 5000, critChance: 0 },
+        cardEngine: stubEngine,
+      });
+      const p = sim.getSnapshot().player;
+      const dummy = sim.spawnEnemy('inkstone_golem', p.x + 80, p.y, false);
+      dummy.hp = 5000;
+      dummy.maxHp = 5000;
+
+      const t0 = performance.now();
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(50);
+      const effects = sim.getSnapshot().spellEffects;
+      expect(effects).toHaveLength(1);
+      expect(effects[0]!.radius).toBeLessThanOrEqual(90 * 6);
+      expect(effects[0]!.radius).toBe(90 * 6);
+    }
+  });
+
+  it('preserves recentThunderChains when retriggerCount=1 thunder chain wipes the board on trigger 1 and whiffs trigger 2', () => {
+    let cd = 0;
+    const stubEngine: CardEnginePort = {
+      getHand: () => [makeCard('t1', 'thunder', 9), makeCard('t2', 'thunder', 9)],
+      getDrawPileCount: () => 20,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => cd,
+      getDrawProgress: () => 0,
+      tick: (dt) => {
+        cd = Math.max(0, cd - dt);
+        return {};
+      },
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: (indices) => {
+        if (cd > 0 || indices.length === 0) return null;
+        cd = 1.0;
+        return makeBreakdown({
+          primaryElement: 'thunder',
+          fusionType: null,
+          finalScore: 600,
+          retriggerCount: 1,
+        });
+      },
+    };
+
+    const sim = new CombatSim({
+      seed: 'thunder-retrigger-whiff-guard',
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, critChance: 0, damagePct: 2.0 },
+      cardEngine: stubEngine,
+    });
+    const p = sim.getSnapshot().player;
+    for (let i = 0; i < 3; i++) {
+      const e = sim.spawnEnemy('ink_spirit', p.x + 80 + i * 35, p.y, false);
+      e.hp = 1;
+      e.maxHp = 1;
+    }
+
+    // Trigger 1 chains all 3 enemies and kills them (hopsExecuted = 3);
+    // Trigger 2 finds zero live enemies and whiffs (hopsExecuted = 0) -> MUST NOT zero out recentThunderChains!
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sim.getSnapshot().enemies).toHaveLength(0);
+    expect(sim.getSnapshot().killsThisNight).toBe(3);
+    expect(sim.getSnapshot().spellEffects).toHaveLength(2);
+    expect(sim.getRecentThunderChains()).toBe(3);
+
+    // Wait for cooldown to clear, then cast thunder into a completely empty arena (0 live enemies):
+    // a standalone empty-air thunder cast MUST reset recentThunderChains back to 0!
+    for (let t = 0; t < 62; t++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(sim.getRecentThunderChains()).toBe(0);
+  });
+});

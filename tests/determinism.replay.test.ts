@@ -14,6 +14,7 @@ import {
   serializeReplay,
   type ReplayInitialSetup,
 } from '../src/sim/core';
+import { CardEngine } from '../src/sim/cards';
 import { CombatSim, getNightDurationSec } from '../src/sim/combat';
 import {
   buyDuplicateCard,
@@ -1320,6 +1321,152 @@ describe('ReplayRecorder, ReplayPlayer & Serialization', () => {
       expect(() =>
         parseReplay(JSON.stringify({ ...base, shopTransitions: badTransitions })),
       ).toThrow(/Invalid replay/);
+    }
+  });
+
+  it('detects CardEngine internal state, CombatSim scalars, orbital cooldowns, enemy fields & shop counters in getStateHash()', () => {
+    const makePair = (opts?: ConstructorParameters<typeof CombatSim>[0]) => {
+      const baseOpts = {
+        seed: 'hash-sensitivity-2026',
+        startingWeapons: [] as WeaponInstance[],
+        ...opts,
+      };
+      const simA = new CombatSim(baseOpts);
+      const simB = new CombatSim(baseOpts);
+      expect(simA.getStateHash()).toBe(simB.getStateHash());
+      return { simA, simB };
+    };
+
+    // 0) Pure read-only idempotence: repeated getStateHash() calls return identical values
+    {
+      const { simA } = makePair();
+      const first = simA.getStateHash();
+      expect(simA.getStateHash()).toBe(first);
+    }
+
+    // 1) CardEngine.getDeterminismHash() sensitivity: wick_gleaner kill counter (stacks still 0) & burnedCountThisNight
+    {
+      const { simA, simB } = makePair({
+        startingWicks: [{ id: 'wick_gleaner', sect: 'misc', stacks: 0 }],
+      });
+      const probeRng = new SeededRng('gleaner-probe');
+      simB.getCardEngine().onCombatEvent!(
+        {
+          type: 'enemy_killed',
+          tick: 1,
+          enemyId: 901,
+          kind: 'ink_spirit',
+          x: 600,
+          y: 600,
+          elite: false,
+        },
+        7,
+        probeRng,
+      );
+      // Stacks did not increment yet (1/40), piles unchanged, CombatSim kills unchanged — ONLY CardEngine hookCounters changed!
+      expect(simB.getWicks()[0]?.stacks).toBe(0);
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+    {
+      const { simA, simB } = makePair();
+      const deckState = (simB.getCardEngine() as CardEngine).getState() as {
+        burnedCountThisNight: number;
+      };
+      deckState.burnedCountThisNight += 1;
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+
+    // 2) Core combat scalars: nightElapsedTicks, recentThunderChains, swingToggle (1 vs -1), player facingX/Y
+    {
+      const { simA, simB } = makePair();
+      (simB as unknown as { nightElapsedTicks: number }).nightElapsedTicks += 1;
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+    {
+      const { simA, simB } = makePair();
+      (simB as unknown as { recentThunderChains: number }).recentThunderChains = 4;
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+    {
+      const { simA, simB } = makePair();
+      (simB as unknown as { swingToggle: 1 | -1 }).swingToggle = -1;
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+    {
+      const { simA, simB } = makePair();
+      const playerB = (simB as unknown as { player: { facingX: number; facingY: number } }).player;
+      playerB.facingX = 0;
+      playerB.facingY = 1;
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+
+    // 3) dashHistoryTicks (length & element values)
+    {
+      const { simA, simB } = makePair();
+      (simB as unknown as { dashHistoryTicks: number[] }).dashHistoryTicks.push(18);
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+      (simA as unknown as { dashHistoryTicks: number[] }).dashHistoryTicks.push(19);
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+
+    // 4) orbitalHitMaps: insertion-order independent (ascending sort) and sensitive to cooldown values
+    {
+      const { simA, simB } = makePair({
+        startingWeapons: [{ id: 'paper_umbrella', tier: 1, cooldownRemaining: 0 }],
+      });
+      const orbId = simA.getSnapshot().orbitals[0]!.id;
+      const mapsA = (simA as unknown as { orbitalHitMaps: Map<number, Map<number, number>> }).orbitalHitMaps;
+      const mapsB = (simB as unknown as { orbitalHitMaps: Map<number, Map<number, number>> }).orbitalHitMaps;
+      // Insert enemy cooldowns in opposite order -> hash MUST stay identical
+      mapsA.get(orbId)!.set(20, 0.25);
+      mapsA.get(orbId)!.set(10, 0.35);
+      mapsB.get(orbId)!.set(10, 0.35);
+      mapsB.get(orbId)!.set(20, 0.25);
+      expect(simA.getStateHash()).toBe(simB.getStateHash());
+      // Mutate cooldown -> hash MUST diverge
+      mapsB.get(orbId)!.set(20, 0.12);
+      expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+    }
+
+    // 5) Enemy extra fields: elite, affixes, slowFactor, contagiousBurn, burnTickAccum, reflectCooldown
+    {
+      const fields: Array<(sim: CombatSim) => void> = [
+        (s) => { s.getSnapshot().enemies[0]!.elite = true; },
+        (s) => { s.getSnapshot().enemies[0]!.affixes = ['swift']; },
+        (s) => { s.getSnapshot().enemies[0]!.slowFactor = 0.45; },
+        (s) => { s.getSnapshot().enemies[0]!.contagiousBurn = true; },
+        (s) => { s.getSnapshot().enemies[0]!.burnTickAccum = 0.125; },
+        (s) => { s.getSnapshot().enemies[0]!.reflectCooldown = 0.8; },
+      ];
+      for (const mutate of fields) {
+        const { simA, simB } = makePair();
+        simA.spawnEnemy('ink_spirit', 700, 600, false);
+        simB.spawnEnemy('ink_spirit', 700, 600, false);
+        expect(simA.getStateHash()).toBe(simB.getStateHash());
+        mutate(simB);
+        expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+      }
+    }
+
+    // 6) Persistent Night Market counters via applyShopSnapshot()
+    {
+      const shopMutations: Array<(snap: ShopPlayerSnapshot) => ShopPlayerSnapshot> = [
+        (snap) => ({ ...snap, ownedItemIds: ['item_ink_stone'] }),
+        (snap) => ({ ...snap, totalAddCardCount: (snap.totalAddCardCount ?? 0) + 1 }),
+        (snap) => ({ ...snap, totalIncinerateCount: (snap.totalIncinerateCount ?? 0) + 1 }),
+        (snap) => ({ ...snap, totalApplySealCount: (snap.totalApplySealCount ?? 0) + 1 }),
+        (snap) => ({ ...snap, dyeCountThisRun: (snap.dyeCountThisRun ?? 0) + 1 }),
+        (snap) => ({ ...snap, tuneCountThisRun: (snap.tuneCountThisRun ?? 0) + 1 }),
+        (snap) => ({ ...snap, duplicateCountThisRun: (snap.duplicateCountThisRun ?? 0) + 1 }),
+        (snap) => ({ ...snap, nextCardSeq: (snap.nextCardSeq ?? 1) + 1 }),
+      ];
+      for (const mutateShop of shopMutations) {
+        const { simA, simB } = makePair();
+        const baseShop = simA.getShopPlayerSnapshot();
+        simA.applyShopSnapshot(baseShop);
+        simB.applyShopSnapshot(mutateShop(baseShop));
+        expect(simB.getStateHash()).not.toBe(simA.getStateHash());
+      }
     }
   });
 });
