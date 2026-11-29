@@ -577,7 +577,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|melee|projectile|aura|orbit|hazard|standard|element_focused|straight_scroll|heavy_rank|wax_sealed|imperial_treasury|sect_codex|high_hand|double_scroll|grandmaster_tome|brush_edge|talisman_dart|lantern_flame|ink_bolt|bronze_bell|paper_umbrella|abacus_bead|incense_burner|high_card|two_pair|three_of_a_kind|full_house|four_of_a_kind|straight_flush|five_of_a_kind|gold_wax|cinnabar|glaze|ink_seal|undefined|null|NaN)\b/i,
     );
 
-    // 6. 点击「兵刃 T1–T4 (8)」分区筛选按钮
+    // 6. 点击「兵刃 T1–T4 (8)」分区筛选按钮：隐藏不适用的品阶筛选按钮并展示阶位说明，避免空点
     const weaponsBtn = root.findAll(
       (el) => el.tagName === 'BUTTON' && el.dataset.marketSection === 'weapons',
     )[0]!;
@@ -586,12 +586,22 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(root.findAll((el) => el.classList.contains('iw-codex-weapon-card'))).toHaveLength(8);
     expect(root.findAll((el) => el.classList.contains('iw-codex-tier-cell'))).toHaveLength(32);
     expect(root.findAll((el) => el.classList.contains('iw-codex-market-card'))).toHaveLength(0);
+    expect(
+      root.findAll((el) => el.tagName === 'BUTTON' && Boolean(el.dataset.marketRarity)),
+    ).toHaveLength(0);
+    expect(root.findByClass('iw-codex-weapons-tier-note')?.textContent).toBe(
+      '兵刃按 T1–T4 合成升阶，不按品阶区分',
+    );
 
-    // 7. 切回「全部 (51)」并点击「绝品」品阶筛选按钮 -> 精确展示 6 件绝品
+    // 7. 切回「全部 (51)」恢复 5 枚品阶按钮，点击「绝品」品阶筛选按钮 -> 精确展示 6 件绝品
     const allSecBtn = root.findAll(
       (el) => el.tagName === 'BUTTON' && el.dataset.marketSection === 'all',
     )[0]!;
     allSecBtn.dispatch('click');
+    expect(
+      root.findAll((el) => el.tagName === 'BUTTON' && Boolean(el.dataset.marketRarity)),
+    ).toHaveLength(5);
+    expect(root.findByClass('iw-codex-weapons-tier-note')).toBeNull();
     const legendaryBtn = root.findAll(
       (el) => el.tagName === 'BUTTON' && el.dataset.marketRarity === 'legendary',
     )[0]!;

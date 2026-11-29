@@ -1134,30 +1134,41 @@ export class CodexModalUI {
     search.value = this.marketQuery;
     row1.append(sectionGroup, search);
 
-    // Row 2: Rarity pills + live count badge
+    // Row 2: Rarity pills (or T1–T4 note when browsing weapons) + live count badge
     const row2 = createEl(doc, 'div', 'iw-codex-filter-bar');
     const rarityGroup = createEl(doc, 'div', 'iw-sb-row');
-    const rarities: readonly [MarketItemRarityFilter, string][] = [
-      ['all', '全品阶'],
-      ['legendary', '绝品'],
-      ['rare', '珍品'],
-      ['uncommon', '良品'],
-      ['common', '凡品'],
-    ];
-    for (const [rarityId, label] of rarities) {
-      const btn = createEl(
-        doc,
-        'button',
-        `iw-btn-ghost${this.marketRarity === rarityId ? ' is-active' : ''}`,
-        label,
+    if (this.marketSection === 'weapons') {
+      rarityGroup.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-tip-pill iw-codex-weapons-tier-note',
+          '兵刃按 T1–T4 合成升阶，不按品阶区分',
+        ),
       );
-      btn.type = 'button';
-      btn.dataset.marketRarity = rarityId;
-      btn.addEventListener('click', () => {
-        this.marketRarity = rarityId;
-        this.renderMarketTabInPlace();
-      });
-      rarityGroup.appendChild(btn);
+    } else {
+      const rarities: readonly [MarketItemRarityFilter, string][] = [
+        ['all', '全品阶'],
+        ['legendary', '绝品'],
+        ['rare', '珍品'],
+        ['uncommon', '良品'],
+        ['common', '凡品'],
+      ];
+      for (const [rarityId, label] of rarities) {
+        const btn = createEl(
+          doc,
+          'button',
+          `iw-btn-ghost${this.marketRarity === rarityId ? ' is-active' : ''}`,
+          label,
+        );
+        btn.type = 'button';
+        btn.dataset.marketRarity = rarityId;
+        btn.addEventListener('click', () => {
+          this.marketRarity = rarityId;
+          this.renderMarketTabInPlace();
+        });
+        rarityGroup.appendChild(btn);
+      }
     }
 
     const countBadgeEl = createEl(
