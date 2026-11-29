@@ -2536,6 +2536,7 @@ const INKWICK_UI_CSS = `
   justify-content: space-between;
   padding: 2px 6px;
   border-radius: 4px;
+  border: 1px solid transparent;
   background: rgba(21, 18, 14, 0.55);
   color: ${UI_THEME.inkMuted};
 }
@@ -2543,6 +2544,11 @@ const INKWICK_UI_CSS = `
   color: #FFEBB8;
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(242, 179, 91, 0.4);
+}
+.iw-manual-cell.is-just-upgraded {
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.22);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
 }
 .iw-stat-preview-banner {
   display: none;
@@ -2703,10 +2709,17 @@ const INKWICK_UI_CSS = `
 .iw-manual-pack-box {
   max-width: min(760px, 94%);
 }
+.iw-manual-pack-box.is-wide {
+  max-width: min(940px, 95%);
+}
 .iw-manual-pack-choices {
   display: grid;
   grid-template-columns: repeat(3, minmax(180px, 224px));
   gap: 12px;
+}
+.iw-manual-pack-choices.is-wide {
+  grid-template-columns: repeat(4, minmax(175px, 212px));
+  gap: 10px;
 }
 .iw-manual-scroll-card {
   cursor: pointer;
@@ -2751,6 +2764,11 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.inkBlack};
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.iw-manual-scroll-lv.is-double-level {
+  background: rgba(242, 179, 91, 0.28);
+  color: #7C3C04;
+  border: 1px solid rgba(208, 134, 34, 0.65);
 }
 .iw-manual-scroll-title {
   font-size: 12px;

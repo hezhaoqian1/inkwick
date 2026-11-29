@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BASE_PLAYER_STATS,
   CARD_PACK_CATALOG,
+  MANUAL_PACK_CATALOG,
   SHOP_ITEMS_BY_ID,
   applyStatModifiers,
 } from '../../src/data';
@@ -203,10 +204,10 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(models[6]!.canBuy).toBe(false);
     expect(models[6]!.disabledReason).toBe('已售罄');
 
-    // 槽 7：M2 秘籍卷轴 · 3 选 1 诀谱展示（精简 subtitle 不与 description 重复）
+    // 槽 7：秘籍卷轴默认凡品 3 选 1 诀谱展示（兼容缺省 packId 的旧货架项）
     expect(models[7]!.canBuy).toBe(true);
-    expect(models[7]!.categoryLabel).toBe('秘籍卷轴 · 3 选 1 诀谱');
-    expect(models[7]!.subtitle).toBe('3 选 1 诀谱（含 1 本亲和）');
+    expect(models[7]!.categoryLabel).toBe('秘籍卷轴');
+    expect(models[7]!.subtitle).toBe('凡品 · 3 选 1 · +1 级');
 
     // 灯芯 5 槽满拦截
     const fullWickPlayer: ShopPlayerSnapshot = {
@@ -2043,6 +2044,473 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(legacyModal.collectAllText()).toContain('开启符牌包（任选 1 张加入牌组）');
       expect(legacyModal.findByClass('iw-shelf-tag')).toBeNull();
       expect(legacyModal.findByClass('iw-pack-choices')!.classList.contains('is-wide')).toBe(false);
+    } finally {
+      shopUI.destroy();
+    }
+  });
+
+  it('populates 5-variant Manual Scroll Pack view models (rarity accents, isLegendary, levelsPerPick, synergyMatched) and multi-level choice math', () => {
+    const rng = new SeededRng('track-b-manual-pack-pool');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 300);
+    // 1. 装备 1 枚「烬+霜」并蒂灯芯：sect_codex 应亮契合（>=1 灯芯），high_hand 命中副门派 frost 亦亮契合
+    const frostDualPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      ],
+    };
+    // 2. 仅装备纯烬灯芯：sect_codex 仍亮契合（>=1 灯芯），但 high_hand（frost/thunder/shadow）不亮契合
+    const emberOnlyPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    };
+    // 3. 无灯芯：sect_codex 与 high_hand 均不亮契合
+    const noWickPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [],
+    };
+
+    const opened = openNightShop(12, frostDualPlayer, [], rng);
+    expect(MANUAL_PACK_CATALOG).toHaveLength(5);
+
+    const manualSlots = MANUAL_PACK_CATALOG.map((pack, idx) => ({
+      slotIndex: idx,
+      category: 'manual' as const,
+      id: `mp_${pack.id}`,
+      handType: 'flush' as const,
+      manualName: pack.name,
+      packId: pack.id,
+      packKind: pack.kind,
+      rarity: pack.rarity,
+      offerCount: pack.offerCount,
+      pickCount: pack.pickCount,
+      levelsPerPick: pack.levelsPerPick,
+      synergyTag: pack.synergyTag,
+      name: pack.name,
+      basePrice: pack.price,
+      price: pack.price,
+      locked: false,
+      sold: false,
+      shortEffect: pack.shortEffect,
+    }));
+
+    const stateWithAllFive: ShopState = {
+      ...opened,
+      slots: manualSlots,
+    };
+
+    const frostVms = buildShopShelfViewModels(stateWithAllFive, frostDualPlayer);
+    expect(frostVms).toHaveLength(5);
+    const byKind = Object.fromEntries(
+      frostVms.map((vm) => [
+        (vm.item as { packKind?: string }).packKind ?? '',
+        vm,
+      ]),
+    );
+    const catalogByKind = Object.fromEntries(MANUAL_PACK_CATALOG.map((p) => [p.kind, p]));
+
+    // standard（凡品）：雷金强调色，3 选 1 · +1 级，不亮契合
+    expect(byKind.standard).toMatchObject({
+      categoryLabel: '秘籍卷轴',
+      rarity: 'common',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.thunder,
+      subtitle: '凡品 · 3 选 1 · +1 级',
+      synergyTag: catalogByKind.standard!.synergyTag,
+      synergyMatched: false,
+      canBuy: true,
+    });
+
+    // sect_codex（良品）：霜青强调色，装备灯芯时亮契合
+    expect(byKind.sect_codex).toMatchObject({
+      categoryLabel: '秘籍卷轴',
+      rarity: 'uncommon',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.frost,
+      subtitle: '良品 · 3 选 1 · +1 级',
+      synergyTag: catalogByKind.sect_codex!.synergyTag,
+      synergyMatched: true,
+    });
+
+    // high_hand（珍品 +2 级）：珍品紫强调色，命中并蒂副门派 frost 亮契合
+    expect(byKind.high_hand).toMatchObject({
+      categoryLabel: '秘籍卷轴',
+      rarity: 'rare',
+      isLegendary: false,
+      accentColor: '#9A6BB8',
+      subtitle: '珍品 · 3 选 1 · 每本 +2 级',
+      synergyTag: catalogByKind.high_hand!.synergyTag,
+      synergyMatched: true,
+    });
+
+    // double_scroll（珍品 4 选 2）：珍品紫强调色，4 选 2 · +1 级，通用不亮契合
+    expect(byKind.double_scroll).toMatchObject({
+      categoryLabel: '秘籍卷轴',
+      rarity: 'rare',
+      isLegendary: false,
+      accentColor: '#9A6BB8',
+      subtitle: '珍品 · 4 选 2 · +1 级',
+      synergyTag: catalogByKind.double_scroll!.synergyTag,
+      synergyMatched: false,
+    });
+
+    // grandmaster_tome（绝品 4 选 2 · 每本 +2 级）：暖金强调色 + isLegendary: true
+    expect(byKind.grandmaster_tome).toMatchObject({
+      categoryLabel: '秘籍卷轴',
+      rarity: 'legendary',
+      isLegendary: true,
+      accentColor: UI_THEME.lanternWarm,
+      subtitle: '绝品 · 4 选 2 · 每本 +2 级',
+      synergyTag: catalogByKind.grandmaster_tome!.synergyTag,
+      synergyMatched: false,
+    });
+
+    // 校验纯烬灯芯：sect_codex 亮契合，high_hand 不亮契合
+    const emberVms = buildShopShelfViewModels(stateWithAllFive, emberOnlyPlayer);
+    const emberByKind = Object.fromEntries(
+      emberVms.map((vm) => [(vm.item as { packKind?: string }).packKind ?? '', vm]),
+    );
+    expect(emberByKind.sect_codex!.synergyMatched).toBe(true);
+    expect(emberByKind.high_hand!.synergyMatched).toBe(false);
+
+    // 校验无灯芯：sect_codex 与 high_hand 均不亮契合
+    const noWickVms = buildShopShelfViewModels(stateWithAllFive, noWickPlayer);
+    const noWickByKind = Object.fromEntries(
+      noWickVms.map((vm) => [(vm.item as { packKind?: string }).packKind ?? '', vm]),
+    );
+    expect(noWickByKind.sect_codex!.synergyMatched).toBe(false);
+    expect(noWickByKind.high_hand!.synergyMatched).toBe(false);
+
+    // buildManualPackChoicesViewModel: levelsPerPick = 1 与 levelsPerPick = 2 精准数值跃迁
+    const singleLvChoices = buildManualPackChoicesViewModel(
+      {
+        slotIndex: 7,
+        choices: ['flush', 'straight_flush'],
+        remainingPicks: 1,
+        levelsPerPick: 1,
+      },
+      { flush: 2, straight_flush: 1 },
+    );
+    expect(singleLvChoices[0]).toMatchObject({
+      choiceIndex: 0,
+      handType: 'flush',
+      handName: '同元素',
+      manualName: '《一色诀》',
+      currentLevel: 2,
+      nextLevel: 3,
+      levelsPerPick: 1,
+      currentChips: 70,
+      currentMult: 7,
+      nextChips: 102,
+      nextMult: 10,
+      growthText: '+32 筹码 / +3 倍率',
+    });
+
+    const doubleLvChoices = buildManualPackChoicesViewModel(
+      {
+        slotIndex: 7,
+        choices: ['flush', 'straight_flush', 'full_house', 'four_of_a_kind'],
+        remainingPicks: 2,
+        levelsPerPick: 2,
+        packName: '宗师孤本',
+      },
+      { flush: 2, straight_flush: 1, full_house: 1, four_of_a_kind: 1 },
+    );
+    expect(doubleLvChoices).toHaveLength(4);
+    expect(doubleLvChoices[0]).toMatchObject({
+      choiceIndex: 0,
+      handType: 'flush',
+      currentLevel: 2,
+      nextLevel: 4,
+      levelsPerPick: 2,
+      currentChips: 70,
+      currentMult: 7,
+      nextChips: 134,
+      nextMult: 13,
+      growthText: '+64 筹码 / +6 倍率（+2 级）',
+    });
+    expect(doubleLvChoices[1]).toMatchObject({
+      choiceIndex: 1,
+      handType: 'straight_flush',
+      handName: '同元素顺子',
+      manualName: '《贯虹诀》',
+      currentLevel: 1,
+      nextLevel: 3,
+      levelsPerPick: 2,
+      currentChips: 105,
+      currentMult: 10,
+      nextChips: 215,
+      nextMult: 22,
+      growthText: '+110 筹码 / +12 倍率（+2 级）',
+    });
+    for (const c of doubleLvChoices) {
+      const visible = `${c.handName} ${c.manualName} ${c.description} ${c.growthText}`;
+      expect(visible).not.toMatch(
+        /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|common|uncommon|rare|legendary)\b/i,
+      );
+    }
+  });
+
+  it('ShopUI renders 4-choice 宗师孤本 wide modal, double-level badges, right-column upgraded-manual glow across multi-pick, and zero vw/vh styles', () => {
+    class ManualMockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: ManualMockEl[] = [];
+      parent: ManualMockEl | null = null;
+      ownerDocument: ManualMockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: ManualMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: ManualMockEl): ManualMockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ManualMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: ManualMockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): ManualMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: ManualMockEl) => boolean): ManualMockEl[] {
+        const res: ManualMockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+    class ManualMockDoc {
+      defaultView = null;
+      head: ManualMockEl;
+      private byId = new Map<string, ManualMockEl>();
+      constructor() {
+        this.head = new ManualMockEl(this, 'head');
+      }
+      getElementById(id: string): ManualMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ManualMockEl {
+        const el = new ManualMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new ManualMockDoc();
+    const root = new ManualMockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      // 1. 验证 styles.ts 零 vw/vh 且包含 4 条秘籍卷轴新样式
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+      expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleEl.textContent).toContain('.iw-manual-pack-box.is-wide');
+      expect(styleEl.textContent).toContain('.iw-manual-pack-choices.is-wide');
+      expect(styleEl.textContent).toContain('.iw-manual-scroll-lv.is-double-level');
+      expect(styleEl.textContent).toContain('.iw-manual-cell.is-just-upgraded');
+
+      const rng = new SeededRng('track-b-manual-ui-modal');
+      const base = createInitialShopPlayer('frost_wanderer', 260);
+      const initialPlayer: ShopPlayerSnapshot = {
+        ...base,
+        manualLevels: { ...base.manualLevels, pair: 2 },
+      };
+      const baseState = openNightShop(12, initialPlayer, [], rng);
+
+      // 2. 首次打开夜市：已升级过的对子 Lv.2 带 .is-upgraded，但绝不误闪 .is-just-upgraded
+      shopUI.update(baseState, initialPlayer);
+      const findManualCell = (handType: string): ManualMockEl =>
+        root.findAll(
+          (e) => e.classList.contains('iw-manual-cell') && e.dataset.handType === handType,
+        )[0]!;
+      expect(findManualCell('pair').classList.contains('is-upgraded')).toBe(true);
+      expect(findManualCell('pair').classList.contains('is-just-upgraded')).toBe(false);
+      expect(root.findAll((e) => e.classList.contains('is-just-upgraded'))).toHaveLength(0);
+
+      // 3. 打开 4 选 2「宗师孤本」（每本 +2 级）浮层
+      const tomeModalState: ShopState = {
+        ...baseState,
+        pendingManualPack: {
+          slotIndex: 7,
+          packId: 'manual_grandmaster_tome',
+          packName: '宗师孤本',
+          packTag: '绝品双选直冲',
+          remainingPicks: 2,
+          levelsPerPick: 2,
+          choices: ['flush', 'straight', 'full_house', 'four_of_a_kind'],
+        },
+      };
+      shopUI.update(tomeModalState, initialPlayer);
+
+      const modal = root.findByClass('iw-pack-modal')!;
+      const manualBox = modal.findByClass('iw-manual-pack-box')!;
+      const manualChoices = modal.findByClass('iw-manual-pack-choices')!;
+      expect(manualBox.classList.contains('is-wide')).toBe(true);
+      expect(manualChoices.classList.contains('is-wide')).toBe(true);
+      expect(modal.collectAllText()).toContain('研习「宗师孤本」（任选 2 本 · 每本 +2 级）');
+      expect(modal.collectAllText()).toContain(
+        '点击下方诀谱永久直升 2 级（剩余 2 次选择），或跳过不学',
+      );
+      const tagPill = modal.findByClass('iw-shelf-tag')!;
+      expect(tagPill.classList.contains('is-matched')).toBe(true);
+      expect(tagPill.textContent).toBe('绝品双选直冲');
+
+      const scrollCards = manualChoices.findAll((e) =>
+        e.classList.contains('iw-manual-scroll-card'),
+      );
+      expect(scrollCards).toHaveLength(4);
+      const lvBadges = manualChoices.findAll((e) => e.classList.contains('iw-manual-scroll-lv'));
+      expect(lvBadges).toHaveLength(4);
+      for (const badge of lvBadges) {
+        expect(badge.classList.contains('is-double-level')).toBe(true);
+        expect(badge.textContent).toBe('Lv.1 → Lv.3');
+      }
+      const ctaEls = manualChoices.findAll((e) => e.classList.contains('iw-manual-scroll-cta'));
+      expect(ctaEls).toHaveLength(4);
+      for (const cta of ctaEls) {
+        expect(cta.textContent).toBe('研习此诀（+2 级）');
+      }
+      const skipBtnTwo = modal
+        .findAll((e) => e.tagName === 'BUTTON' && e.classList.contains('iw-btn-ghost'))[0]!;
+      expect(skipBtnTwo.textContent).toBe('跳过剩余选择');
+
+      // 纯中文零英文枚举泄漏
+      expect(root.collectAllText()).not.toMatch(
+        /\b(common|uncommon|rare|legendary|high_card|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|sect_codex|high_hand|double_scroll|grandmaster_tome)\b/i,
+      );
+
+      // 4. 选第 1 本（同元素 Lv.1 → Lv.3），剩余 1 次选择；右栏同元素亮 .is-just-upgraded
+      const afterPick1Player: ShopPlayerSnapshot = {
+        ...initialPlayer,
+        manualLevels: { ...initialPlayer.manualLevels, flush: 3 },
+      };
+      const afterPick1State: ShopState = {
+        ...baseState,
+        pendingManualPack: {
+          slotIndex: 7,
+          packId: 'manual_grandmaster_tome',
+          packName: '宗师孤本',
+          packTag: '绝品双选直冲',
+          remainingPicks: 1,
+          levelsPerPick: 2,
+          choices: ['straight', 'full_house', 'four_of_a_kind'],
+        },
+      };
+      shopUI.update(afterPick1State, afterPick1Player);
+      expect(root.findByClass('iw-pack-modal')!.collectAllText()).toContain(
+        '研习「宗师孤本」（任选 1 本 · 每本 +2 级）',
+      );
+      const skipBtnOne = root
+        .findByClass('iw-pack-modal')!
+        .findAll((e) => e.tagName === 'BUTTON' && e.classList.contains('iw-btn-ghost'))[0]!;
+      expect(skipBtnOne.textContent).toBe('跳过不学');
+      expect(findManualCell('flush').classList.contains('is-just-upgraded')).toBe(true);
+      expect(findManualCell('flush').collectAllText()).toContain('Lv.3');
+
+      // 5. 选第 2 本（顺子 Lv.1 → Lv.3），浮层关闭；右栏同时高亮同元素与顺子两项！
+      const afterPick2Player: ShopPlayerSnapshot = {
+        ...afterPick1Player,
+        manualLevels: { ...afterPick1Player.manualLevels, straight: 3 },
+      };
+      shopUI.update({ ...baseState, pendingManualPack: null }, afterPick2Player);
+      expect(root.findByClass('iw-pack-modal')).toBeNull();
+      expect(findManualCell('flush').classList.contains('is-just-upgraded')).toBe(true);
+      expect(findManualCell('straight').classList.contains('is-just-upgraded')).toBe(true);
+      expect(findManualCell('pair').classList.contains('is-just-upgraded')).toBe(false);
+
+      // 6. 进入下一夜后重置 .is-just-upgraded，且兼容旧版缺省 packName/levelsPerPick 的 PendingManualPack
+      const nextNightState: ShopState = {
+        ...openNightShop(13, afterPick2Player, [], rng),
+        pendingManualPack: {
+          slotIndex: 7,
+          choices: ['pair', 'two_pair', 'three_of_a_kind'],
+        },
+      };
+      shopUI.update(nextNightState, afterPick2Player);
+      expect(root.findAll((e) => e.classList.contains('is-just-upgraded'))).toHaveLength(0);
+      const legacyManualModal = root.findByClass('iw-pack-modal')!;
+      expect(legacyManualModal.findByClass('iw-manual-pack-box')!.classList.contains('is-wide')).toBe(false);
+      expect(legacyManualModal.findByClass('iw-manual-pack-choices')!.classList.contains('is-wide')).toBe(false);
+      expect(legacyManualModal.collectAllText()).toContain('开启秘籍卷轴（任选 1 本）');
+      expect(legacyManualModal.collectAllText()).toContain(
+        '点击下方诀谱永久升 1 级（剩余 1 次选择），或跳过不学',
+      );
+      expect(legacyManualModal.findByClass('iw-pack-tag-row')).toBeNull();
+      expect(
+        legacyManualModal.findAll((e) => e.classList.contains('is-double-level')),
+      ).toHaveLength(0);
+      expect(
+        legacyManualModal.findByClass('iw-manual-scroll-cta')!.textContent,
+      ).toBe('研习此诀');
     } finally {
       shopUI.destroy();
     }
