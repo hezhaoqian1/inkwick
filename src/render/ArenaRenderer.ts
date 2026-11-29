@@ -23,7 +23,9 @@ import { SeededRng } from '../sim/core';
 import type {
   ArenaConfig,
   BossAttackKind,
+  BossLanternPillar,
   BossStateSnapshot,
+  BossTelemetryZone,
   CombatSnapshot,
   EnemyEntity,
   HazardEntity,
@@ -191,6 +193,12 @@ const MAX_IDLE_ELITE_LABELS = 48;
 const MAX_IDLE_DROP_POOL = 160;
 const MAX_IDLE_ENEMY_POOL = 220;
 const MAX_IDLE_PROJECTILE_POOL = 180;
+const PAVILION_HANGING_LANTERN_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [-62, 6],
+  [62, 6],
+  [-45, -33],
+  [45, -33],
+];
 
 const AFFIX_BADGE: Readonly<Record<EnemyAffix, string>> = {
   swift: '疾',
@@ -306,10 +314,15 @@ export class ArenaRenderer {
   private readonly dropPool: Phaser.GameObjects.Image[] = [];
   private readonly seenDropIds = new Set<number>();
 
-  // Multi-part Night 7 Boss (Paper Judge) sprites & Xuan-paper top Boss HP bar
+  // Multi-part Boss sprites (Night 7 Paper Judge), vector pagoda layer (Night 14 Thousand Lantern Pavilion) & Xuan-paper top Boss HP bar
   private readonly bossBodySprite: Phaser.GameObjects.Image;
   private readonly bossBrushSprite: Phaser.GameObjects.Image;
   private readonly bossTabletSprite: Phaser.GameObjects.Image;
+  private readonly bossPavilionGraphics: Phaser.GameObjects.Graphics;
+  private bossPavilionVisible = false;
+  private lastBossX = 0;
+  private lastBossY = 0;
+  private hasLastBossPos = false;
   private lastBossEnemyId = -1;
   private bossBrushSweepTimer = 0;
   private lastBossAttackKind: BossAttackKind = 'none';
@@ -522,6 +535,12 @@ export class ArenaRenderer {
       .image(arena.width * 0.5 + 70, 234, TEXTURE_KEYS.BOSS_PAPER_JUDGE_BRUSH)
       .setOrigin(0.5, 0.58)
       .setDepth(11.4)
+      .setVisible(false);
+
+    // Night 14 Vector Architecture Boss: Thousand Lantern Pavilion (千灯阁) — zero per-frame texture upload
+    this.bossPavilionGraphics = scene.add
+      .graphics()
+      .setDepth(10.8)
       .setVisible(false);
 
     // Overhead cast callout floating above player on spell cast
@@ -1059,6 +1078,9 @@ export class ArenaRenderer {
     this.bossBodySprite.setVisible(false).clearTint();
     this.bossBrushSprite.setVisible(false).clearTint();
     this.bossTabletSprite.setVisible(false).clearTint();
+    this.bossPavilionGraphics.clear().setVisible(false);
+    this.bossPavilionVisible = false;
+    this.hasLastBossPos = false;
     this.lastBossEnemyId = -1;
     this.bossBrushSweepTimer = 0;
     this.lastBossAttackKind = 'none';
@@ -1371,10 +1393,14 @@ export class ArenaRenderer {
           this.triggerHitstop(0.08, true, true);
           const bx = this.bossBodySprite.visible
             ? this.bossBodySprite.x
-            : this.playerSprite.x;
+            : this.hasLastBossPos
+              ? this.lastBossX
+              : this.playerSprite.x;
           const by = this.bossBodySprite.visible
             ? this.bossBodySprite.y
-            : this.playerSprite.y;
+            : this.hasLastBossPos
+              ? this.lastBossY
+              : this.playerSprite.y;
           this.spawnInkBurst(bx, by, 20, PALETTE.inkBlack, 260, 1.15, 22);
           this.spawnInkBurst(bx, by, 10, PALETTE.lanternWarm, 220, 0.9, 26);
           this.addCameraKick(bx - this.playerSprite.x, by - this.playerSprite.y, 6.5);
@@ -1531,6 +1557,7 @@ export class ArenaRenderer {
     this.bossBodySprite.destroy();
     this.bossBrushSprite.destroy();
     this.bossTabletSprite.destroy();
+    this.bossPavilionGraphics.destroy();
     this.bossHudContainer.destroy(true);
     this.castCalloutText.destroy();
     this.viewportVignette.destroy();
@@ -2509,6 +2536,28 @@ export class ArenaRenderer {
 
       if (e.isBoss) {
         bossEntity = e;
+        if (e.kind === 'thousand_lantern_pavilion') {
+          // Grounded ink courtyard shadow & lantern ritual ring beneath Thousand Lantern Pavilion
+          g.fillStyle(PALETTE.nightInk, 0.3);
+          g.fillEllipse(e.x, e.y + 54, 152, 48);
+          g.lineStyle(2.4, PALETTE.inkBlack, 0.52);
+          g.strokeCircle(e.x, e.y, e.radius + 10);
+          g.lineStyle(1.4, PALETTE.lanternWarm, 0.45);
+          g.strokeCircle(e.x, e.y, e.radius + 6);
+          if ((e.bossPhase ?? 1) >= 2) {
+            const rot = this.renderTime * 1.45;
+            g.lineStyle(2.8, PALETTE.inkBlack, 0.72);
+            for (let k = 0; k < 8; k++) {
+              const a0 = rot + (k / 8) * Math.PI * 2;
+              g.beginPath();
+              g.arc(e.x, e.y, e.radius + 22, a0, a0 + 0.44, false);
+              g.strokePath();
+            }
+            g.lineStyle(1.8, PALETTE.lanternWarm, 0.76);
+            g.strokeCircle(e.x, e.y, e.radius + 15);
+          }
+          continue;
+        }
         // Grounded ink shadow & dark magistrate aura beneath floating Paper Judge
         g.fillStyle(PALETTE.nightInk, 0.32);
         g.fillEllipse(e.x, e.y + 56, 114, 38);
@@ -2674,27 +2723,57 @@ export class ArenaRenderer {
       }
     }
 
-    // 3. Dedicated Boss telegraphs (vermilion aim rays, Ink Verdict Ring, Summon Seal, Phase 2 transition halo)
+    // 3. Dedicated Boss telegraphs (pillars, cinder zones, vermilion/gold aim rays, Verdict/Ring/Summon halos, Phase 2 aura)
     if (boss && bossEntity) {
-      // A. Fan Barrage vermilion aim lines (boss.aimLines)
+      // 0a. Symmetrical Arena Lantern Pillar pedestals & ground charge halos (Thousand Lantern Pavilion)
+      if (boss.pillars && boss.pillars.length > 0) {
+        this.drawBossLanternPillarBases(
+          g,
+          boss.pillars,
+          hasCamCull,
+          viewMinX,
+          viewMaxX,
+          viewMinY,
+          viewMaxY,
+        );
+      }
+
+      // 0b. Ground Cinder Zones (shrinking red-gold warning rings + crisp burst residual glow)
+      if (boss.zones && boss.zones.length > 0) {
+        this.drawBossTelemetryZones(
+          g,
+          boss.zones,
+          hasCamCull,
+          viewMinX,
+          viewMaxX,
+          viewMinY,
+          viewMaxY,
+        );
+      }
+
+      // A. Vermilion / red-gold aim lines (Paper Judge fan_barrage & Thousand Lantern Pavilion crossbeams)
       if (boss.aimLines.length > 0) {
+        const isLanternBeams = boss.bossId === 'thousand_lantern_pavilion';
         for (let i = 0; i < boss.aimLines.length; i++) {
           const ln = boss.aimLines[i];
           const p = clamp(ln.progress, 0, 1);
           const alpha = 0.28 + p * 0.68;
-          const width = 1.6 + p * 2.4;
+          const width = isLanternBeams ? 2.0 + p * 2.6 : 1.6 + p * 2.4;
           g.lineStyle(width, DANGER_VERMILION, alpha);
           g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
-          if (p > 0.55) {
+          if (isLanternBeams) {
+            g.lineStyle(1.3, PALETTE.lanternWarm, 0.35 + p * 0.6);
+            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+          } else if (p > 0.55) {
             g.lineStyle(1.1, 0xffe9dc, (p - 0.55) * 1.7);
             g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
           }
-          g.fillStyle(DANGER_VERMILION, alpha);
-          g.fillCircle(ln.x1, ln.y1, 2.8 + p * 2.0);
+          g.fillStyle(isLanternBeams ? PALETTE.lanternWarm : DANGER_VERMILION, alpha);
+          g.fillCircle(ln.x1, ln.y1, (isLanternBeams ? 3.8 : 2.8) + p * 2.2);
         }
       }
 
-      // B. Ink Verdict Ring expanding vermilion danger circle / C. Summon Minions talisman seal halo (mutually exclusive)
+      // B. Ink Verdict Ring / C. Summon Minions / C2. Lantern Ring Salvo (mutually exclusive)
       if (boss.attackKind === 'ink_verdict_ring' && bossEntity.telegraphRadius > 0) {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const r = bossEntity.telegraphRadius;
@@ -2708,6 +2787,25 @@ export class ArenaRenderer {
         g.strokeCircle(bossEntity.x, bossEntity.y, innerR);
         g.lineStyle(1.4, 0xffe4d6, pulse * 0.75);
         g.strokeCircle(bossEntity.x, bossEntity.y, r - 3);
+      } else if (boss.attackKind === 'lantern_ring_salvo') {
+        const p = clamp(boss.attackTelegraphProgress, 0, 1);
+        const wheelR = 92 + p * 36;
+        const rot = this.renderTime * 3.2;
+        g.fillStyle(PALETTE.lanternWarm, 0.05 + p * 0.09);
+        g.fillCircle(bossEntity.x, bossEntity.y, wheelR);
+        g.lineStyle(2.4, DANGER_VERMILION, 0.45 + p * 0.45);
+        g.strokeCircle(bossEntity.x, bossEntity.y, wheelR);
+        g.lineStyle(1.8, PALETTE.lanternWarm, 0.55 + p * 0.4);
+        for (let k = 0; k < 8; k++) {
+          const a = rot + (k / 8) * Math.PI * 2;
+          const r0 = bossEntity.radius + 8;
+          g.lineBetween(
+            bossEntity.x + Math.cos(a) * r0,
+            bossEntity.y + Math.sin(a) * r0,
+            bossEntity.x + Math.cos(a) * wheelR,
+            bossEntity.y + Math.sin(a) * wheelR,
+          );
+        }
       } else if (boss.attackKind === 'summon_minions') {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const sealR = 72 + p * 44;
@@ -2993,7 +3091,11 @@ export class ArenaRenderer {
     dt: number,
   ): void {
     if (!bossEntity || !boss || bossEntity.hp <= 0) {
-      if (this.lastBossEnemyId < 0 && !this.bossBodySprite.visible) {
+      if (
+        this.lastBossEnemyId < 0 &&
+        !this.bossBodySprite.visible &&
+        !this.bossPavilionVisible
+      ) {
         return;
       }
       if (this.lastBossEnemyId >= 0) {
@@ -3001,14 +3103,37 @@ export class ArenaRenderer {
         this.suppressedDotTotals.delete(this.lastBossEnemyId);
         this.lastBossEnemyId = -1;
       }
+      this.hasLastBossPos = false;
       this.bossBodySprite.setVisible(false).clearTint();
       this.bossBrushSprite.setVisible(false).clearTint();
       this.bossTabletSprite.setVisible(false).clearTint();
+      if (this.bossPavilionVisible) {
+        this.bossPavilionGraphics.clear().setVisible(false);
+        this.bossPavilionVisible = false;
+      }
       this.lastBossAttackKind = 'none';
       this.bossBrushSweepTimer = 0;
       return;
     }
     this.lastBossEnemyId = bossEntity.id;
+    this.lastBossX = bossEntity.x;
+    this.lastBossY = bossEntity.y;
+    this.hasLastBossPos = true;
+
+    if (boss.bossId === 'thousand_lantern_pavilion') {
+      if (this.bossBodySprite.visible) {
+        this.bossBodySprite.setVisible(false).clearTint();
+        this.bossBrushSprite.setVisible(false).clearTint();
+        this.bossTabletSprite.setVisible(false).clearTint();
+      }
+      this.drawThousandLanternPavilion(bossEntity, boss);
+      return;
+    }
+
+    if (this.bossPavilionVisible) {
+      this.bossPavilionGraphics.clear().setVisible(false);
+      this.bossPavilionVisible = false;
+    }
 
     // Trigger crisp follow-through brush sweep immediately after fan_barrage finishes telegraph
     if (this.lastBossAttackKind === 'fan_barrage' && boss.attackKind !== 'fan_barrage') {
@@ -3141,6 +3266,341 @@ export class ArenaRenderer {
         this.bossTabletSprite.setTint(PALETTE.lanternWarm);
       } else if (this.bossTabletSprite.isTinted) {
         this.bossTabletSprite.clearTint();
+      }
+    }
+  }
+
+  private drawBossLanternPillarBases(
+    g: Phaser.GameObjects.Graphics,
+    pillars: readonly BossLanternPillar[],
+    hasCamCull: boolean,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number,
+  ): void {
+    for (let i = 0; i < pillars.length; i++) {
+      const pil = pillars[i];
+      if (
+        hasCamCull &&
+        (pil.x + 48 < viewMinX ||
+          pil.x - 48 > viewMaxX ||
+          pil.y + 48 < viewMinY ||
+          pil.y - 48 > viewMaxY)
+      ) {
+        continue;
+      }
+      const ch = clamp(pil.chargeProgress, 0, 1);
+      // Soft ground shadow & carved stone base pedestal
+      g.fillStyle(PALETTE.nightInk, 0.28);
+      g.fillEllipse(pil.x, pil.y + 13, 38, 16);
+      g.fillStyle(PALETTE.ricePaper, 0.92);
+      g.fillCircle(pil.x, pil.y, 17);
+      g.lineStyle(2.2, PALETTE.inkBlack, 0.88);
+      g.strokeCircle(pil.x, pil.y, 17);
+      g.lineStyle(1.2, pil.lit ? PALETTE.lanternWarm : 0x6b5c49, pil.lit ? 0.85 : 0.4);
+      g.strokeCircle(pil.x, pil.y, 12);
+
+      if (pil.lit) {
+        const pulse = 0.55 + Math.sin(this.renderTime * 11 + i * 1.5) * 0.18;
+        g.fillStyle(PALETTE.lanternWarm, 0.1 + ch * 0.16);
+        g.fillCircle(pil.x, pil.y, 24 + ch * 12);
+        if (ch > 0.05) {
+          const shrinkR = Math.max(11, 34 - ch * 20);
+          g.lineStyle(2.0, DANGER_VERMILION, (0.4 + ch * 0.52) * pulse);
+          g.strokeCircle(pil.x, pil.y, shrinkR);
+        }
+      }
+    }
+  }
+
+  private drawBossTelemetryZones(
+    g: Phaser.GameObjects.Graphics,
+    zones: readonly BossTelemetryZone[],
+    hasCamCull: boolean,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number,
+  ): void {
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      const pad = z.radius + 16;
+      if (
+        hasCamCull &&
+        (z.x + pad < viewMinX ||
+          z.x - pad > viewMaxX ||
+          z.y + pad < viewMinY ||
+          z.y - pad > viewMaxY)
+      ) {
+        continue;
+      }
+
+      const p = clamp(z.progress, 0, 1);
+      if (z.active) {
+        // Residual scorched ember bloom after detonation (0.35s clean fade, zero visual clutter)
+        const fade = p;
+        g.fillStyle(EMBER_CINNABAR_FILL, 0.16 * fade);
+        g.fillCircle(z.x, z.y, z.radius);
+        g.fillStyle(PALETTE.lanternWarm, 0.12 * fade);
+        g.fillCircle(z.x, z.y, z.radius * 0.62);
+        g.lineStyle(2.2, PALETTE.inkBlack, 0.42 * fade);
+        g.strokeCircle(z.x, z.y, z.radius);
+        g.lineStyle(1.6, PALETTE.lanternWarm, 0.72 * fade);
+        g.strokeCircle(z.x, z.y, z.radius * (0.72 + (1 - fade) * 0.25));
+      } else {
+        // Telegraphing red-gold shrinking convergence ring (high contrast, translucent fill so player stays clear)
+        const nearBurst = p > 0.82;
+        const flashBoost = nearBurst
+          ? 0.22 * (0.5 + 0.5 * Math.sin(this.renderTime * 48))
+          : 0;
+        const shrinkR = Math.max(12, z.radius * (1 - p * 0.86));
+
+        g.fillStyle(DANGER_VERMILION, 0.05 + p * 0.11 + flashBoost * 0.4);
+        g.fillCircle(z.x, z.y, z.radius);
+
+        // Outer crisp vermilion border + warm golden rim
+        g.lineStyle(2.6, DANGER_VERMILION, 0.76 + p * 0.22);
+        g.strokeCircle(z.x, z.y, z.radius);
+        g.lineStyle(1.4, PALETTE.lanternWarm, 0.55 + p * 0.35 + flashBoost);
+        g.strokeCircle(z.x, z.y, z.radius - 4);
+
+        // Shrinking golden-vermilion convergence countdown ring
+        g.lineStyle(nearBurst ? 2.8 : 2.0, nearBurst ? 0xfff0cf : PALETTE.lanternWarm, 0.88);
+        g.strokeCircle(z.x, z.y, shrinkR);
+
+        // Four subtle ink-gold cardinal notches on perimeter for architectural rhythm
+        g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
+        for (let k = 0; k < 4; k++) {
+          const a = k * (Math.PI * 0.5);
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          g.lineBetween(
+            z.x + cos * (z.radius - 8),
+            z.y + sin * (z.radius - 8),
+            z.x + cos * (z.radius + 3),
+            z.y + sin * (z.radius + 3),
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Procedural sumi-e Xuan-paper vector rendering for Night 14 Boss: Thousand Lantern Pavilion (千灯阁)
+   * + its 4 raised arena lantern pillars. Zero texture uploads, frustum-culled, 60Hz safe.
+   */
+  private drawThousandLanternPavilion(
+    bossEntity: EnemyEntity,
+    boss: BossStateSnapshot,
+  ): void {
+    const g = this.bossPavilionGraphics;
+    g.clear();
+    if (!this.bossPavilionVisible) {
+      g.setVisible(true);
+      this.bossPavilionVisible = true;
+    }
+
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
+    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
+    const viewMinX = hasCamCull ? cam.scrollX - 110 : -Infinity;
+    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 110 : Infinity;
+    const viewMinY = hasCamCull ? cam.scrollY - 110 : -Infinity;
+    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 110 : Infinity;
+
+    // 1. Raised 4 Arena Lantern Pillars (ink post + upturned eave cap + glowing fire core)
+    if (boss.pillars && boss.pillars.length > 0) {
+      for (let i = 0; i < boss.pillars.length; i++) {
+        const pil = boss.pillars[i];
+        if (
+          hasCamCull &&
+          (pil.x < viewMinX || pil.x > viewMaxX || pil.y < viewMinY || pil.y > viewMaxY)
+        ) {
+          continue;
+        }
+        const ch = clamp(pil.chargeProgress, 0, 1);
+        const flicker = 0.85 + Math.sin(this.renderTime * 14 + i * 2.1) * 0.15;
+
+        // Ink pillar column
+        g.fillStyle(PALETTE.inkBlack, 0.96);
+        g.fillRoundedRect(pil.x - 6, pil.y - 26, 12, 28, 2);
+        g.lineStyle(1.2, PALETTE.ricePaper, 0.55);
+        g.strokeRect(pil.x - 6, pil.y - 26, 12, 28);
+
+        // Lantern chamber housing
+        const coreColor = pil.lit ? PALETTE.lanternWarm : 0x453b31;
+        g.fillStyle(coreColor, pil.lit ? 0.95 : 0.72);
+        g.fillRoundedRect(pil.x - 7, pil.y - 38, 14, 14, 3);
+        g.lineStyle(1.8, PALETTE.inkBlack, 0.95);
+        g.strokeRoundedRect(pil.x - 7, pil.y - 38, 14, 14, 3);
+
+        // Mini upturned flying eave cap
+        g.fillStyle(PALETTE.inkBlack, 0.98);
+        g.beginPath();
+        g.moveTo(pil.x - 16, pil.y - 37);
+        g.lineTo(pil.x - 9, pil.y - 43);
+        g.lineTo(pil.x, pil.y - 49);
+        g.lineTo(pil.x + 9, pil.y - 43);
+        g.lineTo(pil.x + 16, pil.y - 37);
+        g.closePath();
+        g.fillPath();
+
+        // Glowing vermilion-gold fire core when lit
+        if (pil.lit) {
+          const coreR = (4.2 + ch * 3.4) * flicker;
+          g.fillStyle(DANGER_VERMILION, 0.45 + ch * 0.45);
+          g.fillCircle(pil.x, pil.y - 31, coreR + 3);
+          g.fillStyle(PALETTE.lanternWarm, 0.98);
+          g.fillCircle(pil.x, pil.y - 31, coreR);
+          g.fillStyle(0xfff7df, 0.92);
+          g.fillCircle(pil.x, pil.y - 31, Math.max(1.8, coreR * 0.45));
+        }
+      }
+    }
+
+    // 2. Main Multi-Eaved Water-Ink Pagoda Body (千灯阁)
+    if (
+      hasCamCull &&
+      (bossEntity.x < viewMinX ||
+        bossEntity.x > viewMaxX ||
+        bossEntity.y < viewMinY ||
+        bossEntity.y > viewMaxY)
+    ) {
+      return;
+    }
+
+    const t = bossEntity.bossAnimTime ?? this.renderTime;
+    const isPhase2 = boss.phase >= 2;
+    const inTransition = boss.phaseTransitionTimer > 0;
+    const hitFlash = bossEntity.hitFlashTimer > 0.06;
+    const isFrozen = bossEntity.frozenTimer > 0;
+
+    let bx = bossEntity.x;
+    let by = bossEntity.y + Math.sin(t * 2.1) * 4.5;
+    if (inTransition) {
+      const tp = clamp(boss.attackTelegraphProgress, 0, 1);
+      bx += Math.sin(this.renderTime * 48) * 3.2;
+      by -= Math.sin(tp * Math.PI) * 14;
+    } else if (bossEntity.hitFlashTimer > 0.055) {
+      const punch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
+      bx += Math.sin(this.renderTime * 92) * 2.4 * punch;
+      by -= 1.6 * punch;
+    }
+
+    const inkFill = hitFlash
+      ? 0xfffaf0
+      : isFrozen
+        ? ELEMENT_COLORS.frost
+        : PALETTE.inkBlack;
+    const inkStroke = hitFlash
+      ? PALETTE.lanternWarm
+      : isFrozen
+        ? 0xd6f4fa
+        : PALETTE.ricePaper;
+    const trimColor = isPhase2 || inTransition ? PALETTE.lanternWarm : PALETTE.ricePaper;
+    const windowGlow = isPhase2 ? 0xffd27a : PALETTE.lanternWarm;
+    const flicker = 0.86 + Math.sin(this.renderTime * 9.5) * 0.14;
+
+    // A. Stepped Xuan-Ink Plinth Base
+    g.fillStyle(inkFill, 0.96);
+    g.fillRoundedRect(bx - 52, by + 26, 104, 18, 4);
+    g.lineStyle(1.6, trimColor, isPhase2 ? 0.85 : 0.45);
+    g.strokeRoundedRect(bx - 52, by + 26, 104, 18, 4);
+
+    // B. First Tier Chamber (一重檐阁身) + 3 Warm Lantern Windows
+    g.fillStyle(inkFill, 0.97);
+    g.fillRect(bx - 42, by - 4, 84, 32);
+    g.lineStyle(1.5, inkStroke, 0.5);
+    g.strokeRect(bx - 42, by - 4, 84, 32);
+
+    for (let w = -1; w <= 1; w++) {
+      const wx = bx + w * 24;
+      g.fillStyle(DANGER_VERMILION, (isPhase2 ? 0.82 : 0.62) * flicker);
+      g.fillRoundedRect(wx - 7, by + 2, 14, 19, 3);
+      g.fillStyle(windowGlow, (isPhase2 ? 0.98 : 0.88) * flicker);
+      g.fillRoundedRect(wx - 4.5, by + 5, 9, 13, 2);
+    }
+
+    // C. Sweeping Lower Upturned Flying Eaves (一重飞檐翘角)
+    g.fillStyle(inkFill, 0.99);
+    g.beginPath();
+    g.moveTo(bx - 70, by - 2);
+    g.lineTo(bx - 52, by - 12);
+    g.lineTo(bx - 36, by - 22);
+    g.lineTo(bx + 36, by - 22);
+    g.lineTo(bx + 52, by - 12);
+    g.lineTo(bx + 70, by - 2);
+    g.lineTo(bx + 56, by + 3);
+    g.lineTo(bx - 56, by + 3);
+    g.closePath();
+    g.fillPath();
+    g.lineStyle(isPhase2 ? 2.0 : 1.4, trimColor, isPhase2 ? 0.92 : 0.58);
+    g.lineBetween(bx - 68, by - 2, bx - 36, by - 21);
+    g.lineBetween(bx - 36, by - 21, bx + 36, by - 21);
+    g.lineBetween(bx + 36, by - 21, bx + 68, by - 2);
+
+    // D. Second Tier Chamber (二重檐阁身) + Central Gilded Sanctuary Lantern
+    g.fillStyle(inkFill, 0.98);
+    g.fillRect(bx - 28, by - 42, 56, 22);
+    g.lineStyle(1.4, trimColor, isPhase2 ? 0.82 : 0.45);
+    g.strokeRect(bx - 28, by - 42, 56, 22);
+
+    g.fillStyle(DANGER_VERMILION, (isPhase2 ? 0.92 : 0.72) * flicker);
+    g.fillRoundedRect(bx - 12, by - 38, 24, 14, 3);
+    g.fillStyle(windowGlow, 0.96 * flicker);
+    g.fillRoundedRect(bx - 8, by - 36, 16, 10, 2);
+
+    // E. Sweeping Upper Upturned Flying Eaves (二重飞檐) + Pagoda Spire Finial (宝顶)
+    g.fillStyle(inkFill, 0.99);
+    g.beginPath();
+    g.moveTo(bx - 52, by - 40);
+    g.lineTo(bx - 34, by - 50);
+    g.lineTo(bx, by - 66);
+    g.lineTo(bx + 34, by - 50);
+    g.lineTo(bx + 52, by - 40);
+    g.lineTo(bx + 38, by - 36);
+    g.lineTo(bx - 38, by - 36);
+    g.closePath();
+    g.fillPath();
+    g.lineStyle(isPhase2 ? 2.0 : 1.3, trimColor, isPhase2 ? 0.95 : 0.62);
+    g.lineBetween(bx - 50, by - 40, bx, by - 65);
+    g.lineBetween(bx, by - 65, bx + 50, by - 40);
+
+    // Hanging miniature red-gold lanterns beneath both eaves tips
+    for (let li = 0; li < PAVILION_HANGING_LANTERN_OFFSETS.length; li++) {
+      const lx = bx + PAVILION_HANGING_LANTERN_OFFSETS[li][0];
+      const ly =
+        by +
+        PAVILION_HANGING_LANTERN_OFFSETS[li][1] +
+        Math.sin(this.renderTime * 5 + li) * 1.4;
+      g.fillStyle(DANGER_VERMILION, 0.9);
+      g.fillCircle(lx, ly, isPhase2 ? 5.2 : 4.2);
+      g.fillStyle(PALETTE.lanternWarm, 0.96);
+      g.fillCircle(lx, ly, isPhase2 ? 2.8 : 2.1);
+    }
+
+    // Spire pearl (宝珠)
+    g.fillStyle(DANGER_VERMILION, 0.55);
+    g.fillCircle(bx, by - 71, isPhase2 ? 9.5 : 7.0);
+    g.fillStyle(PALETTE.lanternWarm, 0.98);
+    g.fillCircle(bx, by - 71, isPhase2 ? 5.6 : 4.2);
+    g.fillStyle(0xfff7df, 0.95);
+    g.fillCircle(bx, by - 71, 2.2);
+
+    // F. Phase 2 Rotating Eight-Lantern Crown Halo
+    if (isPhase2) {
+      const haloRot = this.renderTime * 1.35;
+      const haloR = bossEntity.radius + 18;
+      for (let k = 0; k < 8; k++) {
+        const a = haloRot + (k / 8) * Math.PI * 2;
+        const hx = bx + Math.cos(a) * haloR;
+        const hy = by - 12 + Math.sin(a) * (haloR * 0.56);
+        g.fillStyle(DANGER_VERMILION, 0.52);
+        g.fillCircle(hx, hy, 5.4);
+        g.fillStyle(PALETTE.lanternWarm, 0.96);
+        g.fillCircle(hx, hy, 3.0);
       }
     }
   }
@@ -5231,8 +5691,17 @@ export class ArenaRenderer {
       this.bossDisplayHpRatio = ratio;
     }
 
-    const phaseLabel = boss.phase >= 2 ? '二阶' : '一阶';
-    const titleStr = `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+    const isPavilion = boss.bossId === 'thousand_lantern_pavilion';
+    const phaseLabel = isPavilion
+      ? boss.phase >= 2
+        ? '二重檐'
+        : '一重檐'
+      : boss.phase >= 2
+        ? '二阶'
+        : '一阶';
+    const titleStr = isPavilion
+      ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
+      : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);

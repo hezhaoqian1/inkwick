@@ -82,7 +82,12 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   }
 
   const isBossNight = isBossNightNumber(night);
-  const bossId: BossId | undefined = night === 7 ? 'paper_judge' : undefined;
+  const bossId: BossId | undefined =
+    night === 7
+      ? 'paper_judge'
+      : night === 14
+        ? 'thousand_lantern_pavilion'
+        : undefined;
   const durationSec = getNightDurationSec(night);
   let maxActiveEnemies = Math.min(MAX_ACTIVE_ENEMIES, 100 + (night - 1) * 28);
 
@@ -182,6 +187,22 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     eliteChance = 0.05;
     maxAffixes = 1;
     maxActiveEnemies = 28;
+  } else if (night === 14) {
+    // Night 14 dedicated Boss Fight (千灯阁): measured lantern-court escorts keep arena hazards center stage
+    pool.push(
+      { kind: 'lantern_ghost', weight: 28 },
+      { kind: 'paper_kite', weight: 26 },
+      { kind: 'ink_spirit', weight: 22 },
+      { kind: 'talisman_doll', weight: 14 },
+      { kind: 'shadow_umbrella', weight: 10 },
+    );
+    spawnIntervalStart = 2.4;
+    spawnIntervalEnd = 1.5;
+    minPackSize = 1;
+    maxPackSize = 2;
+    eliteChance = 0.08;
+    maxAffixes = 1;
+    maxActiveEnemies = 34;
   } else {
     // Nights 6..20: full 8-species tactical war with playable, kiteable late-game pressure
     const lateShift = clamp((night - 6) / 14, 0, 1);

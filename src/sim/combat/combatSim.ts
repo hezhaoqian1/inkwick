@@ -84,6 +84,8 @@ import {
 import {
   DEFAULT_ARENA_CONFIG,
   type ArenaConfig,
+  type BossAttackKind,
+  type BossStateSnapshot,
   type CardStateSnapshot,
   type CombatSimOptions,
   type CombatSnapshot,
@@ -179,6 +181,101 @@ const WATCHMAN_HASTE_SPEED_MULT = 1.45;
 
 const REFLECTING_HIT_THRESHOLD = 3;
 const REFLECTING_COOLDOWN_SEC = 1.5;
+
+// --- M2b Night 14 Multi-Phase Arena-Hazard Boss: Thousand Lantern Pavilion (千灯阁) ---
+
+export const THOUSAND_LANTERNS_ID = 'thousand_lantern_pavilion' as const;
+export const THOUSAND_LANTERNS_NAME_ZH = '千灯阁';
+export const THOUSAND_LANTERNS_NIGHT = 14;
+export const THOUSAND_LANTERNS_MAX_HP = 80000;
+export const THOUSAND_LANTERNS_MAX_PHASES = 2;
+export const THOUSAND_LANTERNS_RADIUS = 64;
+export const THOUSAND_LANTERNS_KNOCKBACK_RESIST = 0.98;
+export const THOUSAND_LANTERNS_BASE_SPEED = 42;
+export const THOUSAND_LANTERNS_CONTACT_DAMAGE = 28;
+export const THOUSAND_LANTERNS_PHASE2_HP_FRAC = 0.5;
+export const THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC = 0.35;
+export const THOUSAND_LANTERNS_PHASE_TRANSITION_SEC = 1.25;
+export const THOUSAND_LANTERNS_PHASE_PUSH_RADIUS = 265;
+export const THOUSAND_LANTERNS_SPAWN_TICK = 30;
+export const THOUSAND_LANTERNS_SPAWN_Y = 270;
+export const THOUSAND_LANTERNS_KILL_INK_DROPS = 120;
+export const THOUSAND_LANTERNS_VICTORY_BUFFER_SEC = 1.5;
+export const THOUSAND_LANTERNS_MAX_ESCORT_MINIONS = 18;
+export const THOUSAND_LANTERNS_CINDER_ZONE_RADIUS = 125;
+
+const LANTERN_P1_PATTERNS: readonly BossAttackKind[] = [
+  'lantern_crossbeams',
+  'lantern_cinder_zones',
+  'summon_minions',
+] as const;
+
+const LANTERN_P2_PATTERNS: readonly BossAttackKind[] = [
+  'lantern_crossbeams',
+  'lantern_cinder_zones',
+  'lantern_ring_salvo',
+  'summon_minions',
+] as const;
+
+const LANTERN_INITIAL_DELAY_SEC = 1.0;
+const LANTERN_POST_TRANSITION_DELAY_SEC = 0.65;
+const LANTERN_IDLE_COOLDOWN_P1_SEC = 1.85;
+const LANTERN_IDLE_COOLDOWN_P2_SEC = 1.4;
+
+const LANTERN_PILLAR_COUNT = 4;
+const LANTERN_PILLAR_INITIAL_ANGLE = Math.PI * 0.25;
+const LANTERN_PILLAR_ORBIT_SPEED_P1 = 0.18;
+const LANTERN_PILLAR_ORBIT_SPEED_P2 = 0.34;
+
+const LANTERN_CROSSBEAM_TELEGRAPH_P1_SEC = 1.05;
+const LANTERN_CROSSBEAM_TELEGRAPH_P2_SEC = 0.95;
+const LANTERN_CROSSBEAM_WAVE2_DELAY_SEC = 0.42;
+const LANTERN_CROSSBEAM_WAVE2_SPREAD_RAD = 0.28;
+const LANTERN_CROSSBEAM_LINE_LEN = 1120;
+const LANTERN_CROSSBEAM_STREAK_COUNT = 3;
+const LANTERN_CROSSBEAM_SPEED_P1 = 440;
+const LANTERN_CROSSBEAM_SPEED_P2 = 490;
+const LANTERN_CROSSBEAM_SPEED_STEP = 55;
+const LANTERN_CROSSBEAM_DMG_P1 = 22;
+const LANTERN_CROSSBEAM_DMG_P2 = 24;
+
+const LANTERN_CINDER_TELEGRAPH_P1_SEC = 1.15;
+const LANTERN_CINDER_TELEGRAPH_P2_SEC = 1.05;
+const LANTERN_CINDER_RESIDUAL_SEC = 0.35;
+const LANTERN_CINDER_DMG_P1 = 26;
+const LANTERN_CINDER_DMG_P2 = 32;
+const LANTERN_CINDER_P1_FLANK_DIST = 230;
+const LANTERN_CINDER_P2_PETAL_DIST = 295;
+
+const LANTERN_SUMMON_TELEGRAPH_P1_SEC = 0.75;
+const LANTERN_SUMMON_TELEGRAPH_P2_SEC = 0.65;
+const LANTERN_SUMMON_SEAL_RADIUS = 104;
+const LANTERN_SUMMON_ROSTER: readonly EnemyId[] = [
+  'lantern_ghost',
+  'paper_kite',
+  'lantern_ghost',
+] as const;
+
+const LANTERN_RING_TELEGRAPH_SEC = 0.8;
+const LANTERN_RING_BULLET_COUNT = 10;
+const LANTERN_RING_BULLET_SPEED = 255;
+const LANTERN_RING_BULLET_DMG = 22;
+const LANTERN_RING_WAVE2_DELAY_SEC = 0.34;
+
+interface MutableBossLanternPillar {
+  x: number;
+  y: number;
+  lit: boolean;
+  chargeProgress: number;
+}
+
+interface MutableBossTelemetryZone {
+  x: number;
+  y: number;
+  radius: number;
+  progress: number;
+  active: boolean;
+}
 
 interface DamageEnemyOpts {
   readonly crit: boolean;
@@ -399,6 +496,24 @@ export class CombatSim {
   private bossSpawnedThisNight = false;
   private bossKillClearTimer = 0;
   private readonly bossRuntime: BossRuntimeState = createEmptyBossRuntime();
+  // Night 14 Thousand Lantern Pavilion (千灯阁) deterministic arena-hazard state (zero-GC reused pools)
+  private lanternPillarAngle = LANTERN_PILLAR_INITIAL_ANGLE;
+  private lanternPillarPairToggle = 0;
+  private lanternCrossbeamTargetX = 0;
+  private lanternCrossbeamTargetY = 0;
+  private lanternCrossbeamWave2Timer = 0;
+  private lanternCrossbeamWave2Offset = 0;
+  private lanternRingWave2Timer = 0;
+  private lanternRingWave2Angle = 0;
+  private readonly lanternPillarPool: MutableBossLanternPillar[] = Array.from(
+    { length: LANTERN_PILLAR_COUNT },
+    () => ({ x: 0, y: 0, lit: false, chargeProgress: 0 }),
+  );
+  private readonly lanternPillars: MutableBossLanternPillar[] = [];
+  private readonly lanternZonePool: MutableBossTelemetryZone[] = [];
+  private readonly lanternZones: MutableBossTelemetryZone[] = [];
+  private readonly lanternZoneTimers: number[] = [];
+  private readonly lanternZoneTotals: number[] = [];
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
 
@@ -1030,6 +1145,7 @@ export class CombatSim {
     this.bossSpawnedThisNight = false;
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
+    this.resetLanternBossState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1117,6 +1233,7 @@ export class CombatSim {
     this.bossSpawnedThisNight = false;
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
+    this.resetLanternBossState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1300,7 +1417,7 @@ export class CombatSim {
   }
 
   /**
-   * Spawn a dedicated multi-phase Boss entity (currently Night 7 Paper Judge).
+   * Spawn a dedicated multi-phase Boss entity (Night 7 Paper Judge or Night 14 Thousand Lantern Pavilion).
    * Binds `bossRuntime` to the spawned Boss and marks the night's Boss as active.
    */
   spawnBoss(
@@ -1308,16 +1425,23 @@ export class CombatSim {
     x?: number,
     y?: number,
   ): EnemyEntity {
-    const entity = createPaperJudgeEntity(
-      this.nextEntityId++,
-      this.arena,
-      this.player,
-      x,
-      y,
-    );
+    const isLanternBoss = bossId === THOUSAND_LANTERNS_ID;
+    const entity = isLanternBoss
+      ? this.createThousandLanternsEntity(this.nextEntityId++, x, y)
+      : createPaperJudgeEntity(
+          this.nextEntityId++,
+          this.arena,
+          this.player,
+          x,
+          y,
+        );
     resetBossRuntime(this.bossRuntime);
+    this.resetLanternBossState();
     this.bossRuntime.enemyId = entity.id;
     this.bossRuntime.bossId = bossId;
+    if (isLanternBoss) {
+      this.initLanternPillars();
+    }
     this.bossSpawnedThisNight = true;
     this.enemies.push(entity);
     return entity;
@@ -1612,8 +1736,31 @@ export class CombatSim {
       drops: this.drops,
       cards: this.getCardState(),
       wicks: this.wicks,
-      boss: buildBossSnapshot(this.findActiveBoss(), this.bossRuntime),
+      boss: this.buildActiveBossSnapshot(),
     };
+  }
+
+  private buildActiveBossSnapshot(): BossStateSnapshot | null {
+    const boss = this.findActiveBoss();
+    if (!boss) return null;
+    if (boss.kind === THOUSAND_LANTERNS_ID) {
+      return {
+        enemyId: boss.id,
+        bossId: THOUSAND_LANTERNS_ID,
+        nameZh: THOUSAND_LANTERNS_NAME_ZH,
+        hp: boss.hp,
+        maxHp: boss.maxHp,
+        phase: boss.bossPhase ?? 1,
+        maxPhases: THOUSAND_LANTERNS_MAX_PHASES,
+        phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
+        attackKind: this.bossRuntime.attackKind,
+        attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
+        aimLines: this.bossRuntime.aimLines,
+        pillars: this.lanternPillars,
+        zones: this.lanternZones,
+      };
+    }
+    return buildBossSnapshot(boss, this.bossRuntime);
   }
 
   /**
@@ -1787,6 +1934,34 @@ export class CombatSim {
         h = fnvMixInt32(h, this.bossRuntime.secondWaveCount);
         h = fnvMixInt32(h, Math.round(this.bossRuntime.secondWaveAngle * 1000));
         h = fnvMixInt32(h, this.bossRuntime.aimLines.length);
+        if (e.kind === THOUSAND_LANTERNS_ID) {
+          h = fnvMixInt32(h, Math.round(this.lanternPillarAngle * 1000));
+          h = fnvMixInt32(h, this.lanternPillarPairToggle);
+          h = fnvMixInt32(h, Math.round(this.lanternCrossbeamTargetX * 100));
+          h = fnvMixInt32(h, Math.round(this.lanternCrossbeamTargetY * 100));
+          h = fnvMixInt32(h, Math.round(this.lanternCrossbeamWave2Timer * 1000));
+          h = fnvMixInt32(h, Math.round(this.lanternCrossbeamWave2Offset * 1000));
+          h = fnvMixInt32(h, Math.round(this.lanternRingWave2Timer * 1000));
+          h = fnvMixInt32(h, Math.round(this.lanternRingWave2Angle * 1000));
+          h = fnvMixInt32(h, this.lanternPillars.length);
+          for (let pi = 0; pi < this.lanternPillars.length; pi++) {
+            const pil = this.lanternPillars[pi];
+            h = fnvMixInt32(h, Math.round(pil.x * 100));
+            h = fnvMixInt32(h, Math.round(pil.y * 100));
+            h = fnvMixInt32(h, pil.lit ? 1 : 0);
+            h = fnvMixInt32(h, Math.round(pil.chargeProgress * 1000));
+          }
+          h = fnvMixInt32(h, this.lanternZones.length);
+          for (let zi = 0; zi < this.lanternZones.length; zi++) {
+            const z = this.lanternZones[zi];
+            h = fnvMixInt32(h, Math.round(z.x * 100));
+            h = fnvMixInt32(h, Math.round(z.y * 100));
+            h = fnvMixInt32(h, Math.round(z.radius * 10));
+            h = fnvMixInt32(h, Math.round(z.progress * 1000));
+            h = fnvMixInt32(h, z.active ? 1 : 0);
+            h = fnvMixInt32(h, Math.round((this.lanternZoneTimers[zi] ?? 0) * 1000));
+          }
+        }
       }
     }
 
@@ -2676,10 +2851,11 @@ export class CombatSim {
     if (enemy.isBoss) {
       let bossProposedDmg = dmg;
       if (this.activeSpellCastBossCapActive) {
-        const singleCastCap = Math.max(
-          1,
-          Math.floor(enemy.maxHp * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC),
-        );
+        const capFrac =
+          enemy.kind === THOUSAND_LANTERNS_ID
+            ? THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC
+            : PAPER_JUDGE_SINGLE_HIT_CAP_FRAC;
+        const singleCastCap = Math.max(1, Math.floor(enemy.maxHp * capFrac));
         const dealtSoFar = this.activeSpellCastBossDamage.get(enemy.id) ?? 0;
         const remainingBudget = singleCastCap - dealtSoFar;
         if (remainingBudget <= 0) {
@@ -2687,11 +2863,7 @@ export class CombatSim {
         }
         bossProposedDmg = Math.min(dmg, remainingBudget);
       }
-      const bossRes = resolveBossIncomingDamage(
-        enemy,
-        this.bossRuntime,
-        bossProposedDmg,
-      );
+      const bossRes = this.resolveActiveBossIncomingDamage(enemy, bossProposedDmg);
       if (bossRes.appliedDamage === 0 && !bossRes.triggeredPhase2) {
         return 0;
       }
@@ -2709,7 +2881,9 @@ export class CombatSim {
 
     if (opts.knockback > 0) {
       const resist = enemy.isBoss
-        ? PAPER_JUDGE_KNOCKBACK_RESIST
+        ? enemy.kind === THOUSAND_LANTERNS_ID
+          ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
+          : PAPER_JUDGE_KNOCKBACK_RESIST
         : clamp(
             getEnemyDef(enemy.kind as EnemyId).knockbackResist +
               (isResilient ? 0.45 : 0),
@@ -3236,7 +3410,14 @@ export class CombatSim {
   }
 
   private emitBossPhaseChanged(boss: EnemyEntity, phase: number): void {
-    this.pushShockwave('boss_phase_burst', boss.x, boss.y, 240, 0.65);
+    const isLantern = boss.kind === THOUSAND_LANTERNS_ID;
+    this.pushShockwave(
+      'boss_phase_burst',
+      boss.x,
+      boss.y,
+      isLantern ? THOUSAND_LANTERNS_PHASE_PUSH_RADIUS : 240,
+      isLantern ? 0.85 : 0.65,
+    );
     const phaseEv: SimEvent = {
       type: 'boss_phase_changed',
       tick: this.tick,
@@ -3269,7 +3450,7 @@ export class CombatSim {
           let amount = 0;
           let triggeredBossPhase2 = false;
           if (e.isBoss) {
-            const bossRes = resolveBossIncomingDamage(e, this.bossRuntime, scaledRaw);
+            const bossRes = this.resolveActiveBossIncomingDamage(e, scaledRaw);
             amount = bossRes.appliedDamage;
             triggeredBossPhase2 = bossRes.triggeredPhase2;
           } else {
@@ -3426,11 +3607,15 @@ export class CombatSim {
     const spec = getNightWaveSpec(this.night);
     let progress = -1;
 
-    // 1. Dedicated Multi-Part Boss (Night 7 Paper Judge) OR Boss-night Vanguard Commanders (Nights 14/20)
+    // 1. Dedicated Multi-Part Boss (Night 7 Paper Judge / Night 14 Thousand Lantern Pavilion) OR Vanguard Commanders (Night 20)
     if (spec.bossId) {
+      const bossSpawnTick =
+        spec.bossId === THOUSAND_LANTERNS_ID
+          ? THOUSAND_LANTERNS_SPAWN_TICK
+          : PAPER_JUDGE_SPAWN_TICK;
       if (
         !this.bossSpawnedThisNight &&
-        this.nightElapsedTicks >= PAPER_JUDGE_SPAWN_TICK
+        this.nightElapsedTicks >= bossSpawnTick
       ) {
         this.spawnBoss(spec.bossId);
       }
@@ -4600,11 +4785,16 @@ export class CombatSim {
       }
 
       if (e.isBoss && e.id === this.bossRuntime.enemyId) {
+        const victoryBufferSec =
+          e.kind === THOUSAND_LANTERNS_ID
+            ? THOUSAND_LANTERNS_VICTORY_BUFFER_SEC
+            : PAPER_JUDGE_VICTORY_BUFFER_SEC;
         resetBossRuntime(this.bossRuntime);
-        this.bossKillClearTimer = PAPER_JUDGE_VICTORY_BUFFER_SEC;
+        this.resetLanternBossState();
+        this.bossKillClearTimer = victoryBufferSec;
         this.player.invulnTimer = Math.max(
           this.player.invulnTimer,
-          PAPER_JUDGE_VICTORY_BUFFER_SEC,
+          victoryBufferSec,
         );
         // Magnetize ALL drops in the arena so the player never loses Boss spoils
         for (let di = 0; di < this.drops.length; di++) {
@@ -4785,16 +4975,19 @@ export class CombatSim {
         const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
         const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
         const effSpeed = e.speed * slowFactor * hasteFactor;
-        const bossStep = stepPaperJudgeBoss(
-          e,
-          this.bossRuntime,
-          p,
-          this.arena,
-          effSpeed,
-          isFrozen,
-          dt,
-          this.bossStepCallbacks,
-        );
+        const bossStep =
+          e.kind === THOUSAND_LANTERNS_ID
+            ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, dt)
+            : stepPaperJudgeBoss(
+                e,
+                this.bossRuntime,
+                p,
+                this.arena,
+                effSpeed,
+                isFrozen,
+                dt,
+                this.bossStepCallbacks,
+              );
         if (bossStep.playerDied) {
           return hadSelfDestruct;
         }
@@ -5223,7 +5416,9 @@ export class CombatSim {
           const cdist = Math.hypot(cdx, cdy);
           if (cdist > 1e-4) {
             const kbResist = e.isBoss
-              ? PAPER_JUDGE_KNOCKBACK_RESIST
+              ? e.kind === THOUSAND_LANTERNS_ID
+                ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
+                : PAPER_JUDGE_KNOCKBACK_RESIST
               : getEnemyDef(e.kind as EnemyId).knockbackResist;
             const bounce = 140 * (1 - kbResist * 0.6);
             e.knockVx -= (cdx / cdist) * bounce;
@@ -5400,6 +5595,749 @@ export class CombatSim {
       night: this.night,
       interestEarned: settlement.interestEarned,
     });
+  }
+
+  // --- Night 14 Multi-Phase Arena-Hazard Boss: Thousand Lantern Pavilion (千灯阁) ---
+
+  private resetLanternBossState(): void {
+    this.lanternPillarAngle = LANTERN_PILLAR_INITIAL_ANGLE;
+    this.lanternPillarPairToggle = 0;
+    this.lanternCrossbeamTargetX = this.arena.width * 0.5;
+    this.lanternCrossbeamTargetY = this.arena.height * 0.5;
+    this.lanternCrossbeamWave2Timer = 0;
+    this.lanternCrossbeamWave2Offset = 0;
+    this.lanternRingWave2Timer = 0;
+    this.lanternRingWave2Angle = 0;
+    this.lanternPillars.length = 0;
+    this.lanternZones.length = 0;
+    this.lanternZoneTimers.length = 0;
+    this.lanternZoneTotals.length = 0;
+    for (let i = 0; i < this.lanternPillarPool.length; i++) {
+      const pil = this.lanternPillarPool[i];
+      pil.x = 0;
+      pil.y = 0;
+      pil.lit = false;
+      pil.chargeProgress = 0;
+    }
+  }
+
+  private clearLanternAttackTransientState(igniteAllPillars: boolean): void {
+    this.lanternCrossbeamWave2Timer = 0;
+    this.lanternCrossbeamWave2Offset = 0;
+    this.lanternRingWave2Timer = 0;
+    this.lanternRingWave2Angle = 0;
+    this.lanternZones.length = 0;
+    this.lanternZoneTimers.length = 0;
+    this.lanternZoneTotals.length = 0;
+    if (igniteAllPillars) {
+      for (let i = 0; i < this.lanternPillars.length; i++) {
+        this.lanternPillars[i].lit = true;
+        this.lanternPillars[i].chargeProgress = 0;
+      }
+    }
+  }
+
+  private initLanternPillars(): void {
+    this.lanternPillars.length = 0;
+    for (let i = 0; i < LANTERN_PILLAR_COUNT; i++) {
+      const pil = this.lanternPillarPool[i];
+      pil.lit = i % 2 === 0;
+      pil.chargeProgress = pil.lit ? 0.2 : 0;
+      this.lanternPillars.push(pil);
+    }
+    this.updateLanternPillarPositions();
+  }
+
+  private updateLanternPillarPositions(): void {
+    const cx = this.arena.width * 0.5;
+    const cy = this.arena.height * 0.5;
+    const rx = Math.max(
+      120,
+      Math.min(this.arena.width * 0.34, cx - this.arena.wallInset - 90),
+    );
+    const ry = Math.max(
+      120,
+      Math.min(this.arena.height * 0.34, cy - this.arena.wallInset - 90),
+    );
+    for (let i = 0; i < this.lanternPillars.length; i++) {
+      const a = this.lanternPillarAngle + i * (Math.PI * 0.5);
+      const pil = this.lanternPillars[i];
+      pil.x = cx + Math.cos(a) * rx;
+      pil.y = cy + Math.sin(a) * ry;
+    }
+  }
+
+  private createThousandLanternsEntity(
+    id: number,
+    xOverride?: number,
+    yOverride?: number,
+  ): EnemyEntity {
+    const minX = this.arena.wallInset + THOUSAND_LANTERNS_RADIUS;
+    const maxX = this.arena.width - this.arena.wallInset - THOUSAND_LANTERNS_RADIUS;
+    const minY = this.arena.wallInset + THOUSAND_LANTERNS_RADIUS;
+    const maxY = this.arena.height - this.arena.wallInset - THOUSAND_LANTERNS_RADIUS;
+    const x = clamp(xOverride ?? this.arena.width * 0.5, minX, maxX);
+    const y = clamp(yOverride ?? THOUSAND_LANTERNS_SPAWN_Y, minY, maxY);
+    const facingAngle = Math.atan2(this.player.y - y, this.player.x - x);
+
+    return {
+      id,
+      kind: THOUSAND_LANTERNS_ID,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      knockVx: 0,
+      knockVy: 0,
+      radius: THOUSAND_LANTERNS_RADIUS,
+      hp: THOUSAND_LANTERNS_MAX_HP,
+      maxHp: THOUSAND_LANTERNS_MAX_HP,
+      speed: THOUSAND_LANTERNS_BASE_SPEED,
+      contactDamage: THOUSAND_LANTERNS_CONTACT_DAMAGE,
+      elite: true,
+      affixes: [],
+      hitFlashTimer: 0,
+      slowTimer: 0,
+      slowFactor: 1.0,
+      frozenTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      burnTickAccum: 0,
+      contagiousBurn: false,
+      wobblePhase: 0,
+      inkMin: THOUSAND_LANTERNS_KILL_INK_DROPS,
+      inkMax: THOUSAND_LANTERNS_KILL_INK_DROPS,
+      attackCooldown: 0,
+      facingAngle,
+      aiState: 'chase',
+      aiTimer: LANTERN_INITIAL_DELAY_SEC,
+      telegraphRadius: 0,
+      chargeDirX: Math.cos(facingAngle),
+      chargeDirY: Math.sin(facingAngle),
+      hasteTimer: 0,
+      isSplitChild: false,
+      reflectHitCount: 0,
+      reflectCooldown: 0,
+      isBoss: true,
+      bossPhase: 1,
+      bossPatternIdx: 0,
+      bossPhaseLockUsed: false,
+      bossAnimTime: 0,
+    };
+  }
+
+  private resolveActiveBossIncomingDamage(
+    boss: EnemyEntity,
+    proposedDamage: number,
+  ): { readonly appliedDamage: number; readonly triggeredPhase2: boolean } {
+    if (boss.kind !== THOUSAND_LANTERNS_ID) {
+      return resolveBossIncomingDamage(boss, this.bossRuntime, proposedDamage);
+    }
+    const rt = this.bossRuntime;
+    if (boss.hp <= 0 || !Number.isFinite(proposedDamage) || proposedDamage <= 0) {
+      return { appliedDamage: 0, triggeredPhase2: false };
+    }
+    if (rt.enemyId === boss.id && rt.phaseTransitionTimer > 0) {
+      return { appliedDamage: 0, triggeredPhase2: false };
+    }
+
+    const singleHitCap = Math.max(
+      1,
+      Math.floor(boss.maxHp * THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC),
+    );
+    const cappedDamage = Math.min(
+      Math.max(1, Math.round(proposedDamage)),
+      singleHitCap,
+    );
+
+    const phase2Floor = Math.ceil(boss.maxHp * THOUSAND_LANTERNS_PHASE2_HP_FRAC);
+    if (!boss.bossPhaseLockUsed && boss.hp - cappedDamage <= phase2Floor) {
+      const applied = Math.max(0, boss.hp - phase2Floor);
+      boss.hp = phase2Floor;
+      boss.bossPhaseLockUsed = true;
+      boss.bossPhase = 2;
+      boss.bossPatternIdx = 0;
+      boss.aiState = 'telegraph';
+      boss.aiTimer = THOUSAND_LANTERNS_PHASE_TRANSITION_SEC;
+      boss.telegraphRadius = 0;
+      boss.frozenTimer = 0;
+      boss.slowTimer = 0;
+      boss.slowFactor = 1.0;
+
+      if (rt.enemyId === boss.id) {
+        rt.phaseTransitionTimer = THOUSAND_LANTERNS_PHASE_TRANSITION_SEC;
+        rt.attackKind = 'phase_transition';
+        rt.attackTelegraphTotal = THOUSAND_LANTERNS_PHASE_TRANSITION_SEC;
+        rt.attackTelegraphProgress = 0;
+        rt.secondWaveTimer = 0;
+        rt.secondWaveCount = 0;
+        rt.aimLines.length = 0;
+        this.clearLanternAttackTransientState(true);
+      }
+
+      return { appliedDamage: applied, triggeredPhase2: true };
+    }
+
+    boss.hp = Math.max(0, boss.hp - cappedDamage);
+    return { appliedDamage: cappedDamage, triggeredPhase2: false };
+  }
+
+  private updateActiveLanternResidualZones(dt: number): void {
+    const zones = this.lanternZones;
+    if (zones.length === 0) return;
+
+    let write = 0;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (!z.active) {
+        zones[write] = z;
+        this.lanternZoneTimers[write] = this.lanternZoneTimers[i];
+        this.lanternZoneTotals[write] = this.lanternZoneTotals[i];
+        write += 1;
+        continue;
+      }
+      const nextTimer = tickDownTimer(this.lanternZoneTimers[i], dt);
+      if (nextTimer > 0) {
+        const total = Math.max(0.05, this.lanternZoneTotals[i]);
+        z.progress = clamp(nextTimer / total, 0, 1);
+        zones[write] = z;
+        this.lanternZoneTimers[write] = nextTimer;
+        this.lanternZoneTotals[write] = total;
+        write += 1;
+      }
+    }
+    zones.length = write;
+    this.lanternZoneTimers.length = write;
+    this.lanternZoneTotals.length = write;
+  }
+
+  private stepThousandLanternsBoss(
+    boss: EnemyEntity,
+    effSpeed: number,
+    isFrozen: boolean,
+    dt: number,
+  ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
+    const rt = this.bossRuntime;
+    const p = this.player;
+    boss.bossAnimTime = (boss.bossAnimTime ?? 0) + dt;
+
+    const toPx = p.x - boss.x;
+    const toPy = p.y - boss.y;
+    const distToPlayer = Math.hypot(toPx, toPy);
+    const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 0;
+    const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 1;
+    const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
+    boss.facingAngle = angleToPlayer;
+
+    const phase = boss.bossPhase ?? 1;
+    const isPhase2 = phase >= 2;
+
+    // 1. Invulnerable Phase 2 Transition Shockwave (1.25s, all 4 pillars ignite & push player outward)
+    if (rt.phaseTransitionTimer > 0) {
+      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, dt);
+      rt.attackKind = 'phase_transition';
+      const transProg = clamp(
+        1 - rt.phaseTransitionTimer / THOUSAND_LANTERNS_PHASE_TRANSITION_SEC,
+        0,
+        1,
+      );
+      rt.attackTelegraphProgress = transProg;
+      boss.telegraphRadius = 0;
+      rt.aimLines.length = 0;
+      this.lanternZones.length = 0;
+      this.lanternZoneTimers.length = 0;
+      this.lanternZoneTotals.length = 0;
+
+      for (let i = 0; i < this.lanternPillars.length; i++) {
+        this.lanternPillars[i].lit = true;
+        this.lanternPillars[i].chargeProgress = transProg;
+      }
+
+      if (distToPlayer < THOUSAND_LANTERNS_PHASE_PUSH_RADIUS) {
+        const pushSpeed = 360;
+        const minX = this.arena.wallInset + p.radius;
+        const maxX = this.arena.width - this.arena.wallInset - p.radius;
+        const minY = this.arena.wallInset + p.radius;
+        const maxY = this.arena.height - this.arena.wallInset - p.radius;
+        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, minX, maxX);
+        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, minY, maxY);
+      }
+
+      if (rt.phaseTransitionTimer === 0) {
+        boss.aiState = 'chase';
+        boss.aiTimer = LANTERN_POST_TRANSITION_DELAY_SEC;
+        rt.attackKind = 'none';
+        rt.attackTelegraphTotal = 0;
+        rt.attackTelegraphProgress = 0;
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = 0.35;
+        }
+      }
+
+      return { moveVx: 0, moveVy: 0, playerDied: false };
+    }
+
+    // Visual-only residual scorched flame decay (never affects telegraphing zones)
+    this.updateActiveLanternResidualZones(dt);
+
+    // Strict freeze guardrail: pauses movement, pillar rotation, telegraphs & Phase 2 staggered waves while preserving aimLines!
+    if (isFrozen) {
+      return { moveVx: 0, moveVy: 0, playerDied: false };
+    }
+
+    // 2. Symmetrical 4-pillar courtyard orbit (paused while crossbeam aimLines are active so corridors stay fair!)
+    const lockPillars =
+      rt.attackKind === 'lantern_crossbeams' || this.lanternCrossbeamWave2Timer > 0;
+    if (!lockPillars) {
+      const orbitSpeed = isPhase2
+        ? LANTERN_PILLAR_ORBIT_SPEED_P2
+        : LANTERN_PILLAR_ORBIT_SPEED_P1;
+      this.lanternPillarAngle = (this.lanternPillarAngle + orbitSpeed * dt) % TWO_PI;
+      this.updateLanternPillarPositions();
+    }
+
+    // 3. Phase 2 staggered Crossbeam Wave 2 (paused during freeze above, preserves aimLines until release!)
+    if (this.lanternCrossbeamWave2Timer > 0) {
+      this.lanternCrossbeamWave2Timer = tickDownTimer(
+        this.lanternCrossbeamWave2Timer,
+        dt,
+      );
+      if (this.lanternCrossbeamWave2Timer === 0) {
+        this.fireLanternCrossbeamWave(true, this.lanternCrossbeamWave2Offset);
+        rt.aimLines.length = 0;
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = 0.35;
+        }
+      } else {
+        const w2Prog = clamp(
+          1 - this.lanternCrossbeamWave2Timer / LANTERN_CROSSBEAM_WAVE2_DELAY_SEC,
+          0,
+          1,
+        );
+        this.rebuildLanternCrossbeamAimLines(
+          w2Prog,
+          this.lanternCrossbeamWave2Offset,
+        );
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = w2Prog;
+        }
+      }
+    }
+
+    // 4. Phase 2 staggered Ring Salvo Wave 2
+    if (this.lanternRingWave2Timer > 0) {
+      this.lanternRingWave2Timer = tickDownTimer(this.lanternRingWave2Timer, dt);
+      if (this.lanternRingWave2Timer === 0) {
+        this.fireLanternRingSalvo(boss, this.lanternRingWave2Angle);
+      }
+    }
+
+    // 5. Telegraphing & Executing active Pavilion mechanism move
+    if (boss.aiState === 'telegraph') {
+      boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      const total = Math.max(0.05, rt.attackTelegraphTotal);
+      const progress = clamp(1 - boss.aiTimer / total, 0, 1);
+      rt.attackTelegraphProgress = progress;
+
+      const moveVx = dirToPlayerX * effSpeed * 0.12;
+      const moveVy = dirToPlayerY * effSpeed * 0.12;
+
+      switch (rt.attackKind) {
+        case 'lantern_crossbeams': {
+          // Track player during first 60% of windup, then lock beam corridors solid
+          if (progress < 0.6) {
+            this.lanternCrossbeamTargetX = p.x;
+            this.lanternCrossbeamTargetY = p.y;
+          }
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            this.lanternPillars[i].lit = true;
+            this.lanternPillars[i].chargeProgress = progress;
+          }
+          this.rebuildLanternCrossbeamAimLines(progress, 0);
+
+          if (boss.aiTimer === 0) {
+            this.fireLanternCrossbeamWave(isPhase2, 0);
+            if (isPhase2) {
+              this.lanternCrossbeamWave2Timer = LANTERN_CROSSBEAM_WAVE2_DELAY_SEC;
+              this.lanternCrossbeamWave2Offset =
+                (this.lanternPillarPairToggle === 0 ? 1 : -1) *
+                LANTERN_CROSSBEAM_WAVE2_SPREAD_RAD;
+              this.rebuildLanternCrossbeamAimLines(
+                0,
+                this.lanternCrossbeamWave2Offset,
+              );
+            }
+            this.lanternPillarPairToggle = (this.lanternPillarPairToggle + 1) & 1;
+            this.finishThousandLanternsMove(boss, isPhase2);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        case 'lantern_cinder_zones': {
+          for (let i = 0; i < this.lanternZones.length; i++) {
+            if (!this.lanternZones[i].active) {
+              this.lanternZones[i].progress = progress;
+            }
+          }
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            const pil = this.lanternPillars[i];
+            pil.lit = isPhase2 || i % 2 === this.lanternPillarPairToggle;
+            pil.chargeProgress = pil.lit ? 0.25 + progress * 0.75 : 0;
+          }
+
+          let playerDied = false;
+          if (boss.aiTimer === 0) {
+            let hitPlayerThisBurst = false;
+            const zoneDmg = isPhase2 ? LANTERN_CINDER_DMG_P2 : LANTERN_CINDER_DMG_P1;
+            for (let i = 0; i < this.lanternZones.length; i++) {
+              const z = this.lanternZones[i];
+              this.pushShockwave('ember_blast', z.x, z.y, z.radius, 0.42, 'ember');
+              if (!hitPlayerThisBurst) {
+                const dist = Math.hypot(p.x - z.x, p.y - z.y);
+                if (dist <= z.radius + p.radius) {
+                  hitPlayerThisBurst = true;
+                  playerDied = this.applyDamageToPlayer(zoneDmg);
+                }
+              }
+              z.active = true;
+              z.progress = 1;
+              this.lanternZoneTimers[i] = LANTERN_CINDER_RESIDUAL_SEC;
+              this.lanternZoneTotals[i] = LANTERN_CINDER_RESIDUAL_SEC;
+            }
+            this.finishThousandLanternsMove(boss, isPhase2);
+          }
+          return { moveVx, moveVy, playerDied };
+        }
+
+        case 'summon_minions': {
+          boss.telegraphRadius = LANTERN_SUMMON_SEAL_RADIUS;
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            const pil = this.lanternPillars[i];
+            pil.lit = isPhase2 || i % 2 === this.lanternPillarPairToggle;
+            pil.chargeProgress = pil.lit ? 0.2 + progress * 0.65 : 0;
+          }
+          if (boss.aiTimer === 0) {
+            const roster = LANTERN_SUMMON_ROSTER;
+            const activeEscorts = this.bossStepCallbacks.getEscortMinionCount();
+            const slotsLeft = Math.max(
+              0,
+              THOUSAND_LANTERNS_MAX_ESCORT_MINIONS - activeEscorts,
+            );
+            const toSpawn = Math.min(roster.length, slotsLeft);
+            for (let m = 0; m < toSpawn; m++) {
+              const offsetAngle =
+                angleToPlayer +
+                Math.PI * 0.5 +
+                ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.1;
+              const sx = boss.x + Math.cos(offsetAngle) * (boss.radius + 46);
+              const sy = boss.y + Math.sin(offsetAngle) * (boss.radius + 46);
+              this.bossStepCallbacks.spawnEscortMinion(roster[m], sx, sy);
+            }
+            this.pushShockwave('gong_pulse', boss.x, boss.y, 145, 0.45);
+            this.finishThousandLanternsMove(boss, isPhase2);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        case 'lantern_ring_salvo': {
+          boss.telegraphRadius = 115;
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            this.lanternPillars[i].lit = true;
+            this.lanternPillars[i].chargeProgress = 0.35 + progress * 0.65;
+          }
+          if (boss.aiTimer === 0) {
+            const baseA = angleToPlayer;
+            this.fireLanternRingSalvo(boss, baseA);
+            this.pushShockwave('boss_verdict_ring', boss.x, boss.y, 132, 0.42);
+            this.lanternRingWave2Timer = LANTERN_RING_WAVE2_DELAY_SEC;
+            this.lanternRingWave2Angle =
+              baseA + Math.PI / LANTERN_RING_BULLET_COUNT;
+            this.finishThousandLanternsMove(boss, isPhase2);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        default:
+          this.finishThousandLanternsMove(boss, isPhase2);
+          return { moveVx, moveVy, playerDied: false };
+      }
+    }
+
+    // 6. Stately floating courtyard drift (keeps solemn 270..370px command distance)
+    let moveVx = 0;
+    let moveVy = 0;
+    if (distToPlayer > 370) {
+      moveVx = dirToPlayerX * effSpeed;
+      moveVy = dirToPlayerY * effSpeed;
+    } else if (distToPlayer < 245) {
+      moveVx = -dirToPlayerX * effSpeed * 0.5;
+      moveVy = -dirToPlayerY * effSpeed * 0.5;
+    } else {
+      const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.55) >= 0 ? 1 : -1;
+      moveVx = -dirToPlayerY * effSpeed * 0.58 * strafeSign;
+      moveVy = dirToPlayerX * effSpeed * 0.58 * strafeSign;
+    }
+
+    if (this.lanternCrossbeamWave2Timer <= 0) {
+      for (let i = 0; i < this.lanternPillars.length; i++) {
+        const pil = this.lanternPillars[i];
+        pil.lit = isPhase2 || i % 2 === this.lanternPillarPairToggle;
+        pil.chargeProgress = isPhase2 ? 0.35 : pil.lit ? 0.2 : 0;
+      }
+    }
+
+    if (boss.aiTimer > 0) {
+      boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      if (boss.aiTimer > 0) {
+        return { moveVx, moveVy, playerDied: false };
+      }
+    }
+    this.startNextThousandLanternsMove(boss, angleToPlayer, isPhase2);
+
+    return { moveVx, moveVy, playerDied: false };
+  }
+
+  private startNextThousandLanternsMove(
+    boss: EnemyEntity,
+    angleToPlayer: number,
+    isPhase2: boolean,
+  ): void {
+    const rt = this.bossRuntime;
+    const order = isPhase2 ? LANTERN_P2_PATTERNS : LANTERN_P1_PATTERNS;
+    const idx = (boss.bossPatternIdx ?? 0) % order.length;
+    const move = order[idx];
+    boss.bossPatternIdx = (idx + 1) % order.length;
+
+    boss.aiState = 'telegraph';
+    rt.attackKind = move;
+    rt.attackTelegraphProgress = 0;
+    rt.lockedAimAngle = angleToPlayer;
+    if (this.lanternCrossbeamWave2Timer <= 0) {
+      rt.aimLines.length = 0;
+    }
+
+    let dur: number;
+    switch (move) {
+      case 'lantern_crossbeams': {
+        dur = isPhase2
+          ? LANTERN_CROSSBEAM_TELEGRAPH_P2_SEC
+          : LANTERN_CROSSBEAM_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = 0;
+        this.lanternCrossbeamWave2Timer = 0;
+        this.lanternCrossbeamTargetX = this.player.x;
+        this.lanternCrossbeamTargetY = this.player.y;
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = 0;
+        }
+        this.rebuildLanternCrossbeamAimLines(0, 0);
+        break;
+      }
+      case 'lantern_cinder_zones': {
+        dur = isPhase2
+          ? LANTERN_CINDER_TELEGRAPH_P2_SEC
+          : LANTERN_CINDER_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = 0;
+        this.spawnLanternCinderZones(boss, isPhase2, dur);
+        break;
+      }
+      case 'lantern_ring_salvo': {
+        dur = LANTERN_RING_TELEGRAPH_SEC;
+        boss.telegraphRadius = 115;
+        break;
+      }
+      default: {
+        dur = isPhase2
+          ? LANTERN_SUMMON_TELEGRAPH_P2_SEC
+          : LANTERN_SUMMON_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = LANTERN_SUMMON_SEAL_RADIUS;
+        break;
+      }
+    }
+
+    boss.aiTimer = dur;
+    rt.attackTelegraphTotal = dur;
+  }
+
+  private finishThousandLanternsMove(boss: EnemyEntity, isPhase2: boolean): void {
+    const rt = this.bossRuntime;
+    boss.aiState = 'chase';
+    boss.aiTimer = isPhase2
+      ? LANTERN_IDLE_COOLDOWN_P2_SEC
+      : LANTERN_IDLE_COOLDOWN_P1_SEC;
+    boss.telegraphRadius = 0;
+    rt.attackKind = 'none';
+    rt.attackTelegraphTotal = 0;
+    rt.attackTelegraphProgress = 0;
+    if (this.lanternCrossbeamWave2Timer <= 0) {
+      rt.aimLines.length = 0;
+    }
+  }
+
+  private rebuildLanternCrossbeamAimLines(
+    progress: number,
+    staggerOffsetRad: number,
+  ): void {
+    const out = this.bossRuntime.aimLines;
+    const count = this.lanternPillars.length;
+    for (let i = 0; i < count; i++) {
+      const pil = this.lanternPillars[i];
+      const baseAngle = Math.atan2(
+        this.lanternCrossbeamTargetY - pil.y,
+        this.lanternCrossbeamTargetX - pil.x,
+      );
+      const a =
+        staggerOffsetRad !== 0
+          ? baseAngle + (i % 2 === 0 ? staggerOffsetRad : -staggerOffsetRad)
+          : baseAngle;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const x1 = pil.x;
+      const y1 = pil.y;
+      const x2 = x1 + cos * LANTERN_CROSSBEAM_LINE_LEN;
+      const y2 = y1 + sin * LANTERN_CROSSBEAM_LINE_LEN;
+      if (i < out.length) {
+        const line = out[i];
+        line.x1 = x1;
+        line.y1 = y1;
+        line.x2 = x2;
+        line.y2 = y2;
+        line.progress = progress;
+      } else {
+        out.push({ x1, y1, x2, y2, progress });
+      }
+    }
+    out.length = count;
+  }
+
+  private fireLanternCrossbeamWave(
+    isPhase2: boolean,
+    staggerOffsetRad: number,
+  ): void {
+    const baseSpeed = isPhase2
+      ? LANTERN_CROSSBEAM_SPEED_P2
+      : LANTERN_CROSSBEAM_SPEED_P1;
+    const dmg = isPhase2 ? LANTERN_CROSSBEAM_DMG_P2 : LANTERN_CROSSBEAM_DMG_P1;
+    for (let i = 0; i < this.lanternPillars.length; i++) {
+      const pil = this.lanternPillars[i];
+      const baseAngle = Math.atan2(
+        this.lanternCrossbeamTargetY - pil.y,
+        this.lanternCrossbeamTargetX - pil.x,
+      );
+      const a =
+        staggerOffsetRad !== 0
+          ? baseAngle + (i % 2 === 0 ? staggerOffsetRad : -staggerOffsetRad)
+          : baseAngle;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      for (let s = 0; s < LANTERN_CROSSBEAM_STREAK_COUNT; s++) {
+        const spd = baseSpeed + s * LANTERN_CROSSBEAM_SPEED_STEP;
+        this.bossStepCallbacks.spawnEnemyBullet(
+          pil.x + cos * (14 + s * 10),
+          pil.y + sin * (14 + s * 10),
+          cos * spd,
+          sin * spd,
+          8,
+          dmg,
+          2.8,
+        );
+      }
+    }
+  }
+
+  private spawnLanternCinderZones(
+    boss: EnemyEntity,
+    isPhase2: boolean,
+    telegraphSec: number,
+  ): void {
+    const p = this.player;
+    const pad = this.arena.wallInset + 88;
+    const minX = pad;
+    const maxX = this.arena.width - pad;
+    const minY = pad;
+    const maxY = this.arena.height - pad;
+    const radius = THOUSAND_LANTERNS_CINDER_ZONE_RADIUS;
+
+    const count = isPhase2 ? 5 : 3;
+    while (this.lanternZonePool.length < count) {
+      this.lanternZonePool.push({
+        x: 0,
+        y: 0,
+        radius,
+        progress: 0,
+        active: false,
+      });
+    }
+
+    const writeZone = (idx: number, x: number, y: number): void => {
+      const z = this.lanternZonePool[idx];
+      z.x = clamp(x, minX, maxX);
+      z.y = clamp(y, minY, maxY);
+      z.radius = radius;
+      z.progress = 0;
+      z.active = false;
+      this.lanternZones[idx] = z;
+      this.lanternZoneTimers[idx] = telegraphSec;
+      this.lanternZoneTotals[idx] = telegraphSec;
+    };
+
+    // Zone 0 always anchors directly under the player to force movement or dash timing
+    writeZone(0, p.x, p.y);
+
+    if (isPhase2) {
+      // 5-zone Plum Blossom formation (梅花阵): center + 4 petals leaving wide safe dash corridors
+      const baseA = this.lanternPillarAngle;
+      for (let k = 0; k < 4; k++) {
+        const a = baseA + k * (Math.PI * 0.5);
+        writeZone(
+          k + 1,
+          p.x + Math.cos(a) * LANTERN_CINDER_P2_PETAL_DIST,
+          p.y + Math.sin(a) * LANTERN_CINDER_P2_PETAL_DIST,
+        );
+      }
+    } else {
+      // 3-zone Phase 1 corridor trap: under player + two symmetric flanking zones
+      const pSpd = Math.hypot(p.vx, p.vy);
+      const refAngle =
+        pSpd > 10
+          ? Math.atan2(p.vy, p.vx)
+          : Math.atan2(p.y - boss.y, p.x - boss.x);
+      writeZone(
+        1,
+        p.x + Math.cos(refAngle + 1.1) * LANTERN_CINDER_P1_FLANK_DIST,
+        p.y + Math.sin(refAngle + 1.1) * LANTERN_CINDER_P1_FLANK_DIST,
+      );
+      writeZone(
+        2,
+        p.x + Math.cos(refAngle - 1.1) * LANTERN_CINDER_P1_FLANK_DIST,
+        p.y + Math.sin(refAngle - 1.1) * LANTERN_CINDER_P1_FLANK_DIST,
+      );
+    }
+
+    this.lanternZones.length = count;
+    this.lanternZoneTimers.length = count;
+    this.lanternZoneTotals.length = count;
+  }
+
+  private fireLanternRingSalvo(boss: EnemyEntity, baseAngle: number): void {
+    const spawnR = boss.radius + 10;
+    for (let k = 0; k < LANTERN_RING_BULLET_COUNT; k++) {
+      const a = baseAngle + (k / LANTERN_RING_BULLET_COUNT) * TWO_PI;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      this.bossStepCallbacks.spawnEnemyBullet(
+        boss.x + cos * spawnR,
+        boss.y + sin * spawnR,
+        cos * LANTERN_RING_BULLET_SPEED,
+        sin * LANTERN_RING_BULLET_SPEED,
+        8,
+        LANTERN_RING_BULLET_DMG,
+        3.2,
+      );
+    }
   }
 
   private updateNightTimer(dt: number): void {

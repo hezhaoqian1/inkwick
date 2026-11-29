@@ -140,6 +140,9 @@ export type BossAttackKind =
   | 'fan_barrage'
   | 'summon_minions'
   | 'ink_verdict_ring'
+  | 'lantern_crossbeams'
+  | 'lantern_cinder_zones'
+  | 'lantern_ring_salvo'
   | 'phase_transition';
 
 export interface BossTelemetryLine {
@@ -149,6 +152,24 @@ export interface BossTelemetryLine {
   readonly y2: number;
   /** Normalized telegraph progress in [0, 1] */
   readonly progress: number;
+}
+
+export interface BossLanternPillar {
+  readonly x: number;
+  readonly y: number;
+  readonly lit: boolean;
+  /** Normalized charge progress in [0, 1] */
+  readonly chargeProgress: number;
+}
+
+export interface BossTelemetryZone {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  /** Normalized telegraph progress in [0, 1] (1 during active burst / residual flame) */
+  readonly progress: number;
+  /** True during active detonation / residual flame window */
+  readonly active: boolean;
 }
 
 export interface BossStateSnapshot {
@@ -163,6 +184,10 @@ export interface BossStateSnapshot {
   readonly attackKind: BossAttackKind;
   readonly attackTelegraphProgress: number;
   readonly aimLines: readonly BossTelemetryLine[];
+  /** Optional symmetrical arena lantern pillar anchors (Night 14 Thousand Lantern Pavilion) */
+  readonly pillars?: readonly BossLanternPillar[];
+  /** Optional ground hazard warning / burst zones (Night 14 Thousand Lantern Pavilion) */
+  readonly zones?: readonly BossTelemetryZone[];
 }
 
 export interface SpawnEnemyOptions {
