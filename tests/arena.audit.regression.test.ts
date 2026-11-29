@@ -3603,3 +3603,1049 @@ describe('Audit Regression 12: Unified lifestealBonus consumption across all 10 
     expect(live.getSnapshot().player.hp).toBe(liveHp);
   });
 });
+
+// =========================================================================
+// 13. frost_thunder (霜雷破) per-hop frost splash, anti-self-freeze guard,
+//     lifesteal accumulation, retrigger isolation & deterministic replay
+// =========================================================================
+
+describe('Audit Regression 13: frost_thunder (霜雷破) per-hop frost splash, anti-self-freeze guard, lifesteal & replay determinism', () => {
+  function createFrostThunderStubSim(
+    seed: string,
+    opts: {
+      finalScore?: number;
+      retriggerCount?: number;
+      spellModifiers?: ScoreBreakdown['spellModifiers'];
+      maxHp?: number;
+      damagePct?: number;
+    } = {},
+  ): CombatSim {
+    const breakdown = makeBreakdown({
+      handType: 'two_pair',
+      primaryElement: 'frost',
+      fusionType: 'frost_thunder',
+      finalChips: 100,
+      finalMult: 4,
+      finalScore: opts.finalScore ?? 400,
+      retriggerCount: opts.retriggerCount ?? 0,
+      spellModifiers: opts.spellModifiers,
+    });
+    let castDone = false;
+    const stubEngine: CardEnginePort = {
+      getHand: () => [
+        makeCard('ft0', 'frost', 8),
+        makeCard('ft1', 'frost', 8),
+        makeCard('ft2', 'thunder', 6),
+        makeCard('ft3', 'thunder', 6),
+      ],
+      getDrawPileCount: () => 12,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => (castDone ? 1 : 0),
+      getDrawProgress: () => 0,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => {
+        if (castDone) return null;
+        castDone = true;
+        return breakdown;
+      },
+    };
+    const sim = new CombatSim({
+      seed,
+      startingWeapons: [],
+      startingStats: {
+        maxHp: opts.maxHp ?? 1000,
+        armor: 0,
+        dodge: 0,
+        critChance: 0,
+        damagePct: opts.damagePct ?? 1.0,
+      },
+      cardEngine: stubEngine,
+    });
+    sim.events.drain();
+    return sim;
+  }
+
+  function createRealFrostThunderSim(
+    seed: string,
+    wicks: WickState[],
+    opts: { maxHp?: number; damagePct?: number } = {},
+  ): CombatSim {
+    const deck: Card[] = [
+      makeCard('rft0', 'frost', 10),
+      makeCard('rft1', 'frost', 10),
+      makeCard('rft2', 'thunder', 8),
+      makeCard('rft3', 'thunder', 8),
+    ];
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng(`${seed}-cards`),
+      config: { maxHandSize: 8, drawInterval: 99, castCooldown: 1 },
+      openingDrawCount: deck.length,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    engine.setEquippedWicks(wicks);
+    const sim = new CombatSim({
+      seed,
+      openingDrawCount: deck.length,
+      startingWeapons: [],
+      startingStats: {
+        maxHp: opts.maxHp ?? 1000,
+        armor: 0,
+        dodge: 0,
+        critChance: 0,
+        damagePct: opts.damagePct ?? 2.0,
+      },
+      startingWicks: wicks,
+      cardEngine: engine,
+    });
+    sim.events.drain();
+    return sim;
+  }
+
+  function woundPlayerCleanly(sim: CombatSim, hpLoss: number): number {
+    const p = sim.getSnapshot().player;
+    const attacker = sim.spawnEnemy('ink_spirit', p.x, p.y, false);
+    attacker.contactDamage = hpLoss;
+    sim.step(IDLE);
+    attacker.hp = 0;
+    sim.step(IDLE);
+    sim.events.drain();
+    return sim.getSnapshot().player.hp;
+  }
+
+  function getDirectSpellDamageEvents(
+    events: readonly SimEvent[],
+  ): Array<Extract<SimEvent, { type: 'damage_dealt' }>> {
+    return events.filter(
+      (e): e is Extract<SimEvent, { type: 'damage_dealt' }> =>
+        e.type === 'damage_dealt' && e.isSpell === true && e.isDot !== true,
+    );
+  }
+
+  function getDeferredFreezeBuf(sim: CombatSim): unknown[] {
+    return (sim as unknown as { deferredFrostSplashFreezeBuf: unknown[] })
+      .deferredFrostSplashFreezeBuf;
+  }
+
+  it('prevents same-cast self-freeze shatter exploit on Hop 2/3 primary targets & shared bystanders, handles splash-kills & aoeRadiusMult, and aligns ArenaRenderer frost web radius 1:1 with hopRadius', () => {
+    const frozenMult = 1.4;
+    // baseDamage = 400 * 0.55 * 1.35 = 297 (exact integer)
+    const expectedBase = Math.round(400 * 0.55 * 1.35);
+    const expectedSplash = Math.round(400 * 0.55 * 1.35 * 0.45);
+    const expectedFrozenSplash = Math.round(400 * 0.55 * 1.35 * 0.45 * 1.35 * frozenMult);
+    const forbiddenSelfFrozenPrimary = Math.round(400 * 0.55 * 1.35 * 1.35 * frozenMult);
+
+    // 1) Core anti-self-freeze regression: e1 at p.x+90, e2 at p.x+170 (80px < 107px effective splash reach)
+    const sim = createFrostThunderStubSim('ft13-anti-self-freeze', {
+      finalScore: 400,
+      spellModifiers: { frozenTargetDamageMult: frozenMult, critChanceBonus: -10 },
+    });
+    const p = sim.getSnapshot().player;
+    const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+    const e2 = sim.spawnEnemy('ink_spirit', p.x + 170, p.y, false);
+    e1.hp = e1.maxHp = 5000;
+    e2.hp = e2.maxHp = 5000;
+    expect(e1.frozenTimer).toBe(0);
+    expect(e2.frozenTimer).toBe(0);
+
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const dmg = getDirectSpellDamageEvents(sim.events.drain());
+
+    // Exact event sequence:
+    // [0] Hop 1 chain -> e1 (unfrozen base)
+    // [1] Hop 1 splash -> e2 (unfrozen 0.45x; freeze MUST be deferred!)
+    // [2] Hop 2 chain -> e2 (MUST settle as unfrozen base, never 1.35 * frozenMult!)
+    // [3] Hop 2 splash -> e1 (e1 was frozen by Hop 1 main strike)
+    expect(dmg).toHaveLength(4);
+    expect(dmg[0]!.enemyId).toBe(e1.id);
+    expect(dmg[0]!.amount).toBe(expectedBase);
+    expect(dmg[1]!.enemyId).toBe(e2.id);
+    expect(dmg[1]!.amount).toBe(expectedSplash);
+    expect(dmg[2]!.enemyId).toBe(e2.id);
+    expect(dmg[2]!.amount).toBe(expectedBase);
+    expect(dmg[2]!.amount).not.toBe(forbiddenSelfFrozenPrimary);
+    expect(dmg[3]!.enemyId).toBe(e1.id);
+    expect(dmg[3]!.amount).toBe(expectedFrozenSplash);
+
+    // After cast completes, both primary targets are frozen & slowed and buffer is empty
+    expect(e1.frozenTimer).toBeGreaterThan(1.7);
+    expect(e2.frozenTimer).toBeGreaterThan(1.7);
+    expect(e1.slowTimer).toBeGreaterThan(3.4);
+    expect(e2.slowTimer).toBeGreaterThan(3.4);
+    expect(getDeferredFreezeBuf(sim)).toHaveLength(0);
+    expect(sim.getSnapshot().spellEffects[0]!.radius).toBe(90);
+
+    // 2) 3-hop tight chain + shared non-chained bystander: neither Hop 2/3 primary nor shared bystander self-freezes mid-chain
+    const sim3 = createFrostThunderStubSim('ft13-anti-self-freeze-3hop', {
+      finalScore: 400,
+      spellModifiers: { frozenTargetDamageMult: frozenMult, critChanceBonus: -10 },
+    });
+    const p3 = sim3.getSnapshot().player;
+    const h1 = sim3.spawnEnemy('ink_spirit', p3.x + 90, p3.y, false);
+    const h2 = sim3.spawnEnemy('ink_spirit', p3.x + 170, p3.y, false);
+    const h3 = sim3.spawnEnemy('ink_spirit', p3.x + 250, p3.y, false);
+    // bystander is 103.1px from h2 (<= 107px) and 65px from h3 (<= 107px), further than h3 from h2 (80px) so never chained
+    const sharedBy = sim3.spawnEnemy('ink_spirit', p3.x + 250, p3.y + 65, false);
+    for (const e of [h1, h2, h3, sharedBy]) {
+      e.hp = e.maxHp = 5000;
+    }
+
+    sim3.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const dmg3 = getDirectSpellDamageEvents(sim3.events.drain());
+    const byHits = dmg3.filter((e) => e.enemyId === sharedBy.id);
+    // Both Hop 2 splash and Hop 3 splash hit sharedBy at unfrozen 0.45x (Hop 2 did NOT pre-freeze sharedBy!)
+    expect(byHits).toHaveLength(2);
+    expect(byHits[0]!.amount).toBe(expectedSplash);
+    expect(byHits[1]!.amount).toBe(expectedSplash);
+    // Hop 3 primary hit on h3 is also unfrozen base (Hop 2 splash did NOT pre-freeze h3!)
+    const h3Hits = dmg3.filter((e) => e.enemyId === h3.id);
+    expect(h3Hits).toHaveLength(2); // Hop 2 splash + Hop 3 primary
+    expect(h3Hits[0]!.amount).toBe(expectedSplash);
+    expect(h3Hits[1]!.amount).toBe(expectedBase);
+    // Deferred 0.75s freeze applied to sharedBy once chain completes
+    expect(sharedBy.frozenTimer).toBeGreaterThan(0.7);
+    expect(sharedBy.frozenTimer).toBeLessThan(0.76);
+    expect(sharedBy.slowTimer).toBeGreaterThan(2.9);
+    expect(sharedBy.slowTimer).toBeLessThan(3.05);
+    expect(getDeferredFreezeBuf(sim3)).toHaveLength(0);
+
+    // 3) Splash-kill guard: Hop 1 splash killing e2 skips e2 in Hop 2 and leaves no dead entry frozen/buffered
+    const simKill = createFrostThunderStubSim('ft13-splash-kill-guard', {
+      finalScore: 400,
+      spellModifiers: { frozenTargetDamageMult: frozenMult, critChanceBonus: -10 },
+    });
+    const pk = simKill.getSnapshot().player;
+    const k1 = simKill.spawnEnemy('ink_spirit', pk.x + 90, pk.y, false);
+    const k2 = simKill.spawnEnemy('ink_spirit', pk.x + 170, pk.y, false);
+    const k3 = simKill.spawnEnemy('ink_spirit', pk.x + 250, pk.y, false);
+    k1.hp = k1.maxHp = 5000;
+    k2.hp = k2.maxHp = 10; // dies to Hop 1 splash
+    k3.hp = k3.maxHp = 5000;
+
+    simKill.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const kDmg = getDirectSpellDamageEvents(simKill.events.drain());
+    expect(k2.hp).toBeLessThanOrEqual(0);
+    expect(k2.frozenTimer).toBe(0);
+    const k3Hits = kDmg.filter((e) => e.enemyId === k3.id);
+    expect(k3Hits).toHaveLength(1);
+    expect(k3Hits[0]!.amount).toBe(expectedBase);
+    expect(getDeferredFreezeBuf(simKill)).toHaveLength(0);
+
+    // 4) aoeRadiusMult scales hopRadius (90 * aoeMult) and VFX radius 1:1
+    const simBaseAoe = createFrostThunderStubSim('ft13-aoe-1x', {
+      finalScore: 400,
+      spellModifiers: { aoeRadiusMult: 1.0, critChanceBonus: -10 },
+    });
+    const pa1 = simBaseAoe.getSnapshot().player;
+    const a1Main = simBaseAoe.spawnEnemy('ink_spirit', pa1.x + 90, pa1.y, false);
+    const a1Mid = simBaseAoe.spawnEnemy('ink_spirit', pa1.x + 230, pa1.y, false);
+    const a1End = simBaseAoe.spawnEnemy('ink_spirit', pa1.x + 370, pa1.y, false);
+    // 130px beside final hop a1End: outside 90+17=107px (1.0x), inside 135+17=152px (1.5x)
+    const a1Far = simBaseAoe.spawnEnemy('ink_spirit', pa1.x + 370, pa1.y + 130, false);
+    for (const e of [a1Main, a1Mid, a1End, a1Far]) {
+      e.hp = e.maxHp = 5000;
+    }
+    simBaseAoe.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(a1Far.hp).toBe(5000);
+    expect(a1Far.frozenTimer).toBe(0);
+    expect(simBaseAoe.getSnapshot().spellEffects[0]!.radius).toBe(90);
+
+    const simBigAoe = createFrostThunderStubSim('ft13-aoe-15x', {
+      finalScore: 400,
+      spellModifiers: { aoeRadiusMult: 1.5, critChanceBonus: -10 },
+    });
+    const pa2 = simBigAoe.getSnapshot().player;
+    const b1Main = simBigAoe.spawnEnemy('ink_spirit', pa2.x + 90, pa2.y, false);
+    const b1Mid = simBigAoe.spawnEnemy('ink_spirit', pa2.x + 250, pa2.y, false);
+    const b1End = simBigAoe.spawnEnemy('ink_spirit', pa2.x + 410, pa2.y, false);
+    const b1Far = simBigAoe.spawnEnemy('ink_spirit', pa2.x + 410, pa2.y + 130, false);
+    for (const e of [b1Main, b1Mid, b1End, b1Far]) {
+      e.hp = e.maxHp = 5000;
+    }
+    simBigAoe.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    expect(b1Far.hp).toBe(5000 - expectedSplash);
+    expect(b1Far.frozenTimer).toBeGreaterThan(0.7);
+    expect(b1Far.frozenTimer).toBeLessThan(0.76);
+    expect(simBigAoe.getSnapshot().spellEffects[0]!.radius).toBe(135);
+
+    // 5) ArenaRenderer draws frost_thunder per-hop frost web at 1:1 hopR (matching hopRadius, not hopR * 0.85)
+    const { scene } = createStubPhaserScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const frostWebRadii: number[] = [];
+    const drawFrostWebOrig = (
+      renderer as unknown as {
+        drawFrostWeb: (
+          g: unknown,
+          cx: number,
+          cy: number,
+          maxR: number,
+          t: number,
+          fade: number,
+          seed: number,
+        ) => void;
+      }
+    ).drawFrostWeb.bind(renderer);
+    vi.spyOn(
+      renderer as unknown as { drawFrostWeb: (...args: unknown[]) => void },
+      'drawFrostWeb',
+    ).mockImplementation((...args: unknown[]) => {
+      frostWebRadii.push(args[3] as number);
+      drawFrostWebOrig(
+        args[0],
+        args[1] as number,
+        args[2] as number,
+        args[3] as number,
+        args[4] as number,
+        args[5] as number,
+        args[6] as number,
+      );
+    });
+    const renderSnap = simBigAoe.getSnapshot();
+    // Set timer = duration * 0.5 -> t = 0.5, fade = 0.5^1.35 > 0.01, hopR = 135 * (0.35 + 0.5 * 0.65) = 91.125
+    renderSnap.spellEffects[0]!.timer = renderSnap.spellEffects[0]!.duration * 0.5;
+    renderer.render(renderSnap, 0.016);
+    const expectedHopR = Math.max(42, 135 * (0.35 + 0.5 * 0.65));
+    expect(frostWebRadii).toHaveLength(3);
+    for (const r of frostWebRadii) {
+      expect(r).toBeCloseTo(expectedHopR, 5);
+      expect(r).not.toBeCloseTo(expectedHopR * 0.85, 2);
+    }
+  });
+
+  it('accumulates frost_thunder splash damage into lifesteal (stub + real wick_faceless_wick) and isolates deferred freeze across retriggerCount: 1 & reset()', () => {
+    const rate = 0.04;
+    const maxHp = 1000;
+    const woundedStart = 600;
+
+    // 1) Compare chain-only vs chain + 2 bystanders: splash direct damage MUST increase lifesteal heal
+    const simChainOnly = createFrostThunderStubSim('ft13-ls-chain-only', {
+      finalScore: 400,
+      spellModifiers: { lifestealBonus: rate, critChanceBonus: -10 },
+      maxHp,
+    });
+    const simWithSplash = createFrostThunderStubSim('ft13-ls-with-splash', {
+      finalScore: 400,
+      spellModifiers: { lifestealBonus: rate, critChanceBonus: -10 },
+      maxHp,
+    });
+    expect(woundPlayerCleanly(simChainOnly, maxHp - woundedStart)).toBe(woundedStart);
+    expect(woundPlayerCleanly(simWithSplash, maxHp - woundedStart)).toBe(woundedStart);
+
+    for (const [sim, addBystanders] of [
+      [simChainOnly, false],
+      [simWithSplash, true],
+    ] as const) {
+      const p = sim.getSnapshot().player;
+      const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+      const e2 = sim.spawnEnemy('ink_spirit', p.x + 230, p.y, false);
+      const e3 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y, false);
+      e1.hp = e1.maxHp = 5000;
+      e2.hp = e2.maxHp = 5000;
+      e3.hp = e3.maxHp = 5000;
+      if (addBystanders) {
+        const b1 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y + 65, false);
+        const b2 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y - 65, false);
+        b1.hp = b1.maxHp = 5000;
+        b2.hp = b2.maxHp = 5000;
+      }
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    }
+
+    const chainOnlyDmg = getDirectSpellDamageEvents(simChainOnly.events.drain()).reduce(
+      (acc, e) => acc + e.amount,
+      0,
+    );
+    const withSplashDmg = getDirectSpellDamageEvents(simWithSplash.events.drain()).reduce(
+      (acc, e) => acc + e.amount,
+      0,
+    );
+    expect(withSplashDmg).toBeGreaterThan(chainOnlyDmg);
+    const chainOnlyHeal = simChainOnly.getSnapshot().player.hp - woundedStart;
+    const withSplashHeal = simWithSplash.getSnapshot().player.hp - woundedStart;
+    expect(chainOnlyHeal).toBe(Math.round(chainOnlyDmg * rate));
+    expect(withSplashHeal).toBe(Math.round(withSplashDmg * rate));
+    expect(withSplashHeal).toBeGreaterThan(chainOnlyHeal);
+
+    // 2) Real CardEngine + wick_faceless_wick (+4% lifesteal) includes frost_thunder splash damage
+    // Note: real two_pair grants chainBonus=+1 (4 hops) & aoeRadiusMult>1, so space 4 chain targets 180px apart
+    // and place 2 pure bystanders 65px beside final hop re4.
+    const facelessWick: WickState[] = [{ id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 }];
+    const realSim = createRealFrostThunderSim('ft13-real-faceless', facelessWick, {
+      maxHp,
+      damagePct: 1.0,
+    });
+    expect(woundPlayerCleanly(realSim, maxHp - woundedStart)).toBe(woundedStart);
+    const rp = realSim.getSnapshot().player;
+    const re1 = realSim.spawnEnemy('ink_spirit', rp.x + 90, rp.y, false);
+    const re2 = realSim.spawnEnemy('ink_spirit', rp.x + 270, rp.y, false);
+    const re3 = realSim.spawnEnemy('ink_spirit', rp.x + 450, rp.y, false);
+    const re4 = realSim.spawnEnemy('ink_spirit', rp.x + 630, rp.y, false);
+    const rb1 = realSim.spawnEnemy('ink_spirit', rp.x + 630, rp.y + 65, false);
+    const rb2 = realSim.spawnEnemy('ink_spirit', rp.x + 630, rp.y - 65, false);
+    for (const e of [re1, re2, re3, re4, rb1, rb2]) {
+      e.hp = e.maxHp = 50_000;
+    }
+
+    realSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1, 2, 3] });
+    const realEvs = realSim.events.drain();
+    const realCast = realEvs.find(
+      (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+    );
+    expect(realCast?.breakdown.fusionType).toBe('frost_thunder');
+    expect(realCast?.breakdown.spellModifiers?.lifestealBonus).toBeCloseTo(0.04, 5);
+
+    const realDmgEvs = getDirectSpellDamageEvents(realEvs);
+    expect(realDmgEvs).toHaveLength(6); // 4 chained hops + 2 pure bystanders splashed by re4
+    const chainSum = realDmgEvs
+      .filter(
+        (e) =>
+          e.enemyId === re1.id ||
+          e.enemyId === re2.id ||
+          e.enemyId === re3.id ||
+          e.enemyId === re4.id,
+      )
+      .reduce((acc, e) => acc + e.amount, 0);
+    const splashSum = realDmgEvs
+      .filter((e) => e.enemyId === rb1.id || e.enemyId === rb2.id)
+      .reduce((acc, e) => acc + e.amount, 0);
+    expect(splashSum).toBeGreaterThan(0);
+    expect(rb1.frozenTimer).toBeGreaterThan(0.7);
+    expect(rb1.frozenTimer).toBeLessThan(0.76);
+    expect(rb2.frozenTimer).toBeGreaterThan(0.7);
+    expect(rb2.frozenTimer).toBeLessThan(0.76);
+    const expectedRealHeal = Math.round(Math.min(maxHp * 0.15, (chainSum + splashSum) * 0.04));
+    expect(expectedRealHeal).toBeLessThan(maxHp * 0.15);
+    expect(expectedRealHeal).toBeGreaterThan(Math.round(chainSum * 0.04));
+    expect(realSim.getSnapshot().player.hp).toBe(woundedStart + expectedRealHeal);
+    expect(getDeferredFreezeBuf(realSim)).toHaveLength(0);
+
+    // 3) Retrigger isolation (retriggerCount: 1): Trigger 1 consumes Trigger 0's deferred 0.75s freeze for 1.35 * frozenMult shatter and leaves buffer empty
+    const frozenMult = 1.25;
+    const retrigSim = createFrostThunderStubSim('ft13-retrigger-isolation', {
+      finalScore: 400,
+      retriggerCount: 1,
+      spellModifiers: {
+        frozenTargetDamageMult: frozenMult,
+        lifestealBonus: rate,
+        critChanceBonus: -10,
+      },
+      maxHp,
+    });
+    expect(woundPlayerCleanly(retrigSim, maxHp - woundedStart)).toBe(woundedStart);
+    const tp = retrigSim.getSnapshot().player;
+    const te1 = retrigSim.spawnEnemy('ink_spirit', tp.x + 90, tp.y, false);
+    const te2 = retrigSim.spawnEnemy('ink_spirit', tp.x + 230, tp.y, false);
+    const te3 = retrigSim.spawnEnemy('ink_spirit', tp.x + 370, tp.y, false);
+    const tBy = retrigSim.spawnEnemy('ink_spirit', tp.x + 370, tp.y + 65, false);
+    for (const e of [te1, te2, te3, tBy]) {
+      e.hp = e.maxHp = 50_000;
+    }
+
+    retrigSim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const retrigDmgEvs = getDirectSpellDamageEvents(retrigSim.events.drain());
+    expect(retrigDmgEvs).toHaveLength(8); // 2 triggers * (3 primary + 1 bystander)
+
+    const tByHits = retrigDmgEvs.filter((e) => e.enemyId === tBy.id);
+    expect(tByHits).toHaveLength(2);
+    const expectedTrig0Splash = Math.round(400 * 0.55 * 1.35 * 0.45);
+    const expectedTrig1Splash = Math.round(400 * 0.55 * 1.35 * 0.45 * 1.35 * frozenMult);
+    expect(tByHits[0]!.amount).toBe(expectedTrig0Splash);
+    expect(tByHits[1]!.amount).toBe(expectedTrig1Splash);
+    expect(tByHits[1]!.amount / tByHits[0]!.amount).toBeCloseTo(1.35 * frozenMult, 2);
+
+    // Bystander still only received 0.75s splash freeze (never promoted to 1.8s primary freeze)
+    expect(tBy.frozenTimer).toBeGreaterThan(0.7);
+    expect(tBy.frozenTimer).toBeLessThan(0.76);
+    expect(te1.frozenTimer).toBeGreaterThan(1.7);
+
+    // Exact total lifesteal across both triggers (chain + splash)
+    const totalRetrigDmg = retrigDmgEvs.reduce((acc, e) => acc + e.amount, 0);
+    const expectedRetrigHeal = Math.round(Math.min(maxHp * 0.15, totalRetrigDmg * rate));
+    expect(retrigSim.getSnapshot().player.hp).toBe(woundedStart + expectedRetrigHeal);
+
+    const retrigVfx = retrigSim.getSnapshot().spellEffects;
+    expect(retrigVfx).toHaveLength(2);
+    expect(retrigVfx.every((v) => v.fusionType === 'frost_thunder' && v.radius === 90)).toBe(true);
+    expect(getDeferredFreezeBuf(retrigSim)).toHaveLength(0);
+
+    // 4) reset() clears deferredFrostSplashFreezeBuf unconditionally (no stale references across runs)
+    getDeferredFreezeBuf(retrigSim).push(tBy);
+    expect(getDeferredFreezeBuf(retrigSim)).toHaveLength(1);
+    retrigSim.reset('ft13-retrigger-isolation');
+    expect(getDeferredFreezeBuf(retrigSim)).toHaveLength(0);
+  });
+
+  it('maintains bit-identical Replay determinism across JSON round-trip and reset() during live frost_thunder frost splash combat', () => {
+    const seed = 'ft13-frost-splash-replay-seed';
+    const walkerId: WalkerId = 'book_burner';
+    const initialSetup = {
+      startingStats: {
+        maxHp: 600,
+        armor: 0,
+        dodge: 0,
+        critChance: 0,
+        handLimit: 8,
+        drawSpeed: 2.2,
+        damagePct: 1.5,
+      },
+      startingWeapons: [],
+      startingWicks: [
+        { id: 'wick_twin_channel', sect: 'misc' as const, stacks: 0 },
+        { id: 'wick_faceless_wick', sect: 'shadow' as const, stacks: 0 },
+      ],
+    };
+
+    const recorder = new ReplayRecorder(seed, walkerId, initialSetup);
+    const live = new CombatSim({
+      seed,
+      walkerId,
+      startingStats: initialSetup.startingStats,
+      startingWeapons: initialSetup.startingWeapons,
+      startingWicks: initialSetup.startingWicks,
+    });
+    live.events.drain();
+
+    const findFrostThunderIndices = (sim: CombatSim): number[] | undefined => {
+      const hand = sim.getCardState().hand;
+      // 1) Try any 2-card frost+thunder same-rank pair (enabled by wick_twin_channel)
+      for (let i = 0; i < hand.length; i++) {
+        for (let j = i + 1; j < hand.length; j++) {
+          const a = hand[i]!;
+          const b = hand[j]!;
+          if (
+            a.rank === b.rank &&
+            ((a.element === 'frost' && b.element === 'thunder') ||
+              (a.element === 'thunder' && b.element === 'frost'))
+          ) {
+            const candidate = [i, j];
+            if (sim.previewCast(candidate)?.fusionType === 'frost_thunder') {
+              return candidate;
+            }
+          }
+        }
+      }
+      // 2) Try 4-card frost+thunder two-pair
+      const frostByRank = new Map<number, number[]>();
+      const thunderByRank = new Map<number, number[]>();
+      for (let i = 0; i < hand.length; i++) {
+        const c = hand[i]!;
+        if (c.element === 'frost') {
+          const list = frostByRank.get(c.rank) ?? [];
+          list.push(i);
+          frostByRank.set(c.rank, list);
+        } else if (c.element === 'thunder') {
+          const list = thunderByRank.get(c.rank) ?? [];
+          list.push(i);
+          thunderByRank.set(c.rank, list);
+        }
+      }
+      for (const fIdx of frostByRank.values()) {
+        if (fIdx.length < 2) continue;
+        for (const tIdx of thunderByRank.values()) {
+          if (tIdx.length < 2) continue;
+          const candidate = [fIdx[0]!, fIdx[1]!, tIdx[0]!, tIdx[1]!].sort((a, b) => a - b);
+          if (sim.previewCast(candidate)?.fusionType === 'frost_thunder') {
+            return candidate;
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const hasClusteredPairInChainRange = (
+      snap: ReturnType<CombatSim['getSnapshot']>,
+    ): boolean => {
+      const near = snap.enemies.filter(
+        (e) => e.hp > 0 && Math.hypot(e.x - snap.player.x, e.y - snap.player.y) <= 320,
+      );
+      if (near.length < 2) return false;
+      for (let i = 0; i < near.length; i++) {
+        for (let j = i + 1; j < near.length; j++) {
+          const a = near[i]!;
+          const b = near[j]!;
+          if (Math.hypot(a.x - b.x, a.y - b.y) <= 90 + Math.min(a.radius, b.radius)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    let frostThunderCastCount = 0;
+    let frostThunderSplashCastCount = 0;
+    let totalFrostSplashExtraHits = 0;
+    const totalTicks = 540;
+
+    for (let tick = 1; tick <= totalTicks; tick++) {
+      const snap = live.getSnapshot();
+      const cardState = live.getCardState();
+
+      // Stand steady / gently herd near enemies so naturally spawned waves cluster within hopRadius
+      let moveX = 0;
+      let moveY = 0;
+      if (snap.enemies.length > 0 && snap.player.hp > snap.player.maxHp * 0.4) {
+        let nearest = snap.enemies[0]!;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const e of snap.enemies) {
+          const d = Math.hypot(e.x - snap.player.x, e.y - snap.player.y);
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = e;
+          }
+        }
+        if (bestDist > 130) {
+          const dx = nearest.x - snap.player.x;
+          const dy = nearest.y - snap.player.y;
+          const len = Math.hypot(dx, dy) || 1;
+          moveX = dx / len;
+          moveY = dy / len;
+        }
+      }
+
+      let castIndices: number[] | undefined;
+      if (snap.player.hp > 0 && cardState.castCooldownRemaining <= 0) {
+        const ftIndices = findFrostThunderIndices(live);
+        if (ftIndices && hasClusteredPairInChainRange(snap)) {
+          castIndices = ftIndices;
+        } else if (cardState.hand.length >= 6) {
+          // Cycle non-frost/thunder cards to draw frost+thunder combos naturally
+          const dumpIdx = cardState.hand
+            .map((c, idx) => (c.element === 'ember' || c.element === 'shadow' ? idx : -1))
+            .filter((idx) => idx >= 0);
+          if (dumpIdx.length > 0) {
+            castIndices = [dumpIdx[0]!];
+          }
+        }
+      }
+
+      const frame: InputFrame = castIndices
+        ? { moveX, moveY, dash: false, castIndices }
+        : { moveX, moveY, dash: false };
+      recorder.record(tick, frame);
+      live.step(frame);
+
+      const evs = live.events.drain();
+      if (castIndices) {
+        const castEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'spell_cast' }> => e.type === 'spell_cast',
+        );
+        if (castEv?.breakdown.fusionType === 'frost_thunder') {
+          frostThunderCastCount += 1;
+          const dmgEvs = getDirectSpellDamageEvents(evs);
+          const vfxList = live.getSnapshot().spellEffects;
+          const latestVfx = vfxList[vfxList.length - 1]!;
+          expect(latestVfx.fusionType).toBe('frost_thunder');
+          expect(latestVfx.radius).toBeCloseTo(
+            90 * (castEv.breakdown.spellModifiers?.aoeRadiusMult ?? 1),
+            5,
+          );
+          const primaryHops = Math.max(0, latestVfx.chainPoints.length - 1);
+          if (dmgEvs.length > primaryHops) {
+            frostThunderSplashCastCount += 1;
+            totalFrostSplashExtraHits += dmgEvs.length - primaryHops;
+          }
+        }
+      }
+    }
+
+    // Confirm the recorded live session genuinely executed frost_thunder with per-hop frost splash hits
+    expect(frostThunderCastCount).toBeGreaterThanOrEqual(1);
+    expect(frostThunderSplashCastCount).toBeGreaterThanOrEqual(1);
+    expect(totalFrostSplashExtraHits).toBeGreaterThanOrEqual(1);
+    expect(getDeferredFreezeBuf(live)).toHaveLength(0);
+
+    const liveHash = live.getStateHash();
+    const liveRngState = live.rng.getState();
+    const liveHp = live.getSnapshot().player.hp;
+    const liveCasts = live.getCardState().castsThisRun;
+    const liveKills = live.getSnapshot().killsThisRun;
+
+    const rec = parseReplay(serializeReplay(recorder.snapshot()));
+    const runRecordedReplay = (sim: CombatSim): void => {
+      const player = new ReplayPlayer(rec);
+      for (let tick = 1; tick <= player.getTotalTicks(); tick++) {
+        sim.step(player.getInputForTick(tick));
+      }
+    };
+
+    // Fresh CombatSim replay after JSON round-trip
+    const replaySim = new CombatSim({
+      seed: rec.seed,
+      walkerId: rec.walkerId,
+      startingStats: rec.initialSetup?.startingStats,
+      startingWeapons: rec.initialSetup?.startingWeapons,
+      startingWicks: rec.initialSetup?.startingWicks,
+    });
+    runRecordedReplay(replaySim);
+    expect(replaySim.getStateHash()).toBe(liveHash);
+    expect(replaySim.rng.getState()).toBe(liveRngState);
+    expect(replaySim.getSnapshot().player.hp).toBe(liveHp);
+    expect(replaySim.getCardState().castsThisRun).toBe(liveCasts);
+    expect(replaySim.getSnapshot().killsThisRun).toBe(liveKills);
+    expect(getDeferredFreezeBuf(replaySim)).toHaveLength(0);
+
+    // reset() replay on the live instance
+    live.reset(rec.seed);
+    runRecordedReplay(live);
+    expect(live.getStateHash()).toBe(liveHash);
+    expect(live.rng.getState()).toBe(liveRngState);
+    expect(live.getSnapshot().player.hp).toBe(liveHp);
+    expect(live.getCardState().castsThisRun).toBe(liveCasts);
+    expect(live.getSnapshot().killsThisRun).toBe(liveKills);
+    expect(getDeferredFreezeBuf(live)).toHaveLength(0);
+  });
+
+  it('guards shared-buffer re-entrancy on crit ink_seal overflow, sanitizes invalid aoeRadiusMult, and handles post-chain deaths, dead-struck splash, chipsPerChain, Boss caps/invulnerability, deterministic id order, and empty-air casts', () => {
+    const expectedBase = Math.round(400 * 0.55 * 1.35); // 297
+    const expectedSplash = Math.round(400 * 0.55 * 1.35 * 0.45); // 134
+
+    // 1) Re-entrancy guard: crit on Hop 3 bystander b1 triggering an ink_seal overflow pulse MUST NOT clobber frost_thunder's splashHits buffer
+    {
+      let castDone = false;
+      let pulseTriggered = false;
+      let b1Id = -1;
+      const breakdown = makeBreakdown({
+        handType: 'two_pair',
+        primaryElement: 'frost',
+        fusionType: 'frost_thunder',
+        finalChips: 100,
+        finalMult: 4,
+        finalScore: 400,
+        spellModifiers: { critChanceBonus: 1.0 },
+      });
+      const reentrantEngine: CardEnginePort = {
+        getHand: () => [
+          makeCard('re0', 'frost', 8),
+          makeCard('re1', 'frost', 8),
+          makeCard('re2', 'thunder', 6),
+          makeCard('re3', 'thunder', 6),
+        ],
+        getDrawPileCount: () => 10,
+        getDiscardPileCount: () => 0,
+        getCastCooldownRemaining: () => (castDone ? 1 : 0),
+        getDrawProgress: () => 0,
+        tick: () => ({}),
+        drawCards: () => ({ drawn: [], burnedOut: [] }),
+        cast: () => {
+          if (castDone) return null;
+          castDone = true;
+          return breakdown;
+        },
+        onCombatEvent: (event) => {
+          if (
+            !pulseTriggered &&
+            event.type === 'damage_dealt' &&
+            event.crit === true &&
+            event.enemyId === b1Id
+          ) {
+            pulseTriggered = true;
+            return {
+              drawn: [],
+              burnedOut: [makeCard('ink_burn_crit', 'ember', 9, 'ink_seal')],
+              returnedCardIds: [],
+              wickTriggers: [],
+            };
+          }
+          return { drawn: [], burnedOut: [], returnedCardIds: [], wickTriggers: [] };
+        },
+      };
+      const sim = new CombatSim({
+        seed: 'ft13-reentrancy-sorted-live-buf',
+        startingWeapons: [],
+        startingStats: { maxHp: 1000, armor: 0, dodge: 0, critChance: 1.0, damagePct: 1.0 },
+        cardEngine: reentrantEngine,
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player;
+      const e1 = sim.spawnEnemy('ink_spirit', p.x + 60, p.y, false);
+      const e2 = sim.spawnEnemy('ink_spirit', p.x + 200, p.y, false);
+      const e3 = sim.spawnEnemy('ink_spirit', p.x + 340, p.y, false);
+      const b1 = sim.spawnEnemy('ink_spirit', p.x + 340, p.y + 55, false);
+      const b2 = sim.spawnEnemy('ink_spirit', p.x + 340, p.y - 55, false);
+      const b3 = sim.spawnEnemy('ink_spirit', p.x + 395, p.y, false);
+      const pGuard = sim.spawnEnemy('ink_spirit', p.x - 100, p.y, false);
+      b1Id = b1.id;
+      for (const e of [e1, e2, e3, b1, b2, b3, pGuard]) {
+        e.hp = e.maxHp = 5000;
+      }
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const evs = sim.events.drain();
+      expect(pulseTriggered).toBe(true);
+      const frostDmg = getDirectSpellDamageEvents(evs).filter((e) => e.element === 'frost');
+      // All 3 chained hops + all 3 Hop-3 bystanders MUST receive frost hits despite mid-loop ink_seal pulse
+      expect(frostDmg.map((e) => e.enemyId)).toEqual([e1.id, e2.id, e3.id, b1.id, b2.id, b3.id]);
+      for (const b of [b1, b2, b3]) {
+        expect(b.slowTimer).toBeGreaterThan(2.9);
+        expect(b.frozenTimer).toBeGreaterThan(0.7);
+        expect(b.frozenTimer).toBeLessThan(0.76);
+      }
+      // pGuard near player took ONLY the ember ink_seal pulse, never out-of-range frost splash
+      expect(pGuard.frozenTimer).toBe(0);
+      expect(pGuard.slowTimer).toBe(0);
+      expect(getDeferredFreezeBuf(sim)).toHaveLength(0);
+    }
+
+    // 2) Unsanitized aoeRadiusMult (NaN, 0, -1.5, ±Infinity) MUST fall back to 1.0 (hopRadius = 90, finite VFX, no SpatialHash hang)
+    for (const badAoe of [
+      Number.NaN,
+      0,
+      -1.5,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      const sim = createFrostThunderStubSim(`ft13-bad-aoe-${String(badAoe)}`, {
+        finalScore: 400,
+        spellModifiers: { aoeRadiusMult: badAoe, critChanceBonus: -10 },
+      });
+      const p = sim.getSnapshot().player;
+      const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+      const e2 = sim.spawnEnemy('ink_spirit', p.x + 230, p.y, false);
+      const e3 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y, false);
+      const by = sim.spawnEnemy('ink_spirit', p.x + 370, p.y + 65, false);
+      for (const e of [e1, e2, e3, by]) {
+        e.hp = e.maxHp = 5000;
+      }
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      expect(by.hp).toBe(5000 - expectedSplash);
+      expect(by.frozenTimer).toBeGreaterThan(0.7);
+      expect(sim.getSnapshot().spellEffects[0]!.radius).toBe(90);
+    }
+
+    // 3) Post-chain t.hp > 0 guard: target survives Hop 1 splash (buffered) then dies on Hop 2 primary
+    {
+      const sim = createFrostThunderStubSim('ft13-post-chain-dead-guard', {
+        finalScore: 400,
+        spellModifiers: { critChanceBonus: -10 },
+      });
+      const p = sim.getSnapshot().player;
+      const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+      const e2 = sim.spawnEnemy('ink_spirit', p.x + 170, p.y, false);
+      e1.hp = e1.maxHp = 5000;
+      e2.hp = e2.maxHp = 200; // survives 134 Hop-1 splash (66 HP left -> pushed into buffer), dies to 297 Hop-2 primary
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      expect(e2.hp).toBeLessThanOrEqual(0);
+      expect(e2.frozenTimer).toBe(0);
+      expect(getDeferredFreezeBuf(sim)).toHaveLength(0);
+    }
+
+    // 4) Dead struck target on Hop 1 STILL splashes adjacent live bystander without freezing dead struck
+    {
+      const sim = createFrostThunderStubSim('ft13-dead-struck-still-splashes', {
+        finalScore: 400,
+        spellModifiers: { critChanceBonus: -10 },
+      });
+      const p = sim.getSnapshot().player;
+      const d1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+      const d2 = sim.spawnEnemy('ink_spirit', p.x + 170, p.y, false); // 80px from d1 -> Hop 2
+      const d3 = sim.spawnEnemy('ink_spirit', p.x + 250, p.y, false); // 80px from d2 -> Hop 3
+      // 95px from d1 (> 80px so never chained before d2; <= 107px splash reach; 124.2px from d2 so ONLY Hop 1 splashes db)
+      const db = sim.spawnEnemy('ink_spirit', p.x + 90, p.y + 95, false);
+      d1.hp = d1.maxHp = 10; // dies immediately on Hop 1 primary hit
+      d2.hp = d2.maxHp = 5000;
+      d3.hp = d3.maxHp = 5000;
+      db.hp = db.maxHp = 5000;
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      expect(d1.hp).toBeLessThanOrEqual(0);
+      expect(d1.frozenTimer).toBe(0);
+      expect(d1.slowTimer).toBe(0);
+      expect(db.hp).toBe(5000 - expectedSplash);
+      expect(db.slowTimer).toBeGreaterThan(2.9);
+      expect(db.frozenTimer).toBeGreaterThan(0.7);
+      expect(db.frozenTimer).toBeLessThan(0.76);
+    }
+
+    // 5) chipsPerChain > 0 scales baseHopDmg into per-hop splash without double-multiplying primary freeze
+    {
+      const sim = createFrostThunderStubSim('ft13-chips-per-chain-splash', {
+        finalScore: 400,
+        spellModifiers: {
+          chipsPerChain: 50, // finalChips=100 => Hop 0: 1.0x, Hop 1: 1.5x, Hop 2: 2.0x
+          frozenTargetDamageMult: 1.3,
+          critChanceBonus: -10,
+        },
+      });
+      const p = sim.getSnapshot().player;
+      const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
+      const e2 = sim.spawnEnemy('ink_spirit', p.x + 230, p.y, false);
+      const e3 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y, false);
+      const by = sim.spawnEnemy('ink_spirit', p.x + 370, p.y + 65, false);
+      for (const e of [e1, e2, e3, by]) {
+        e.hp = e.maxHp = 5000;
+      }
+      e3.frozenTimer = 1.5; // pre-frozen Hop 3 primary MUST NOT inflate bystander's baseHopDmg
+
+      sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const dmg = getDirectSpellDamageEvents(sim.events.drain());
+      const d1 = dmg.find((e) => e.enemyId === e1.id)!;
+      const d3 = dmg.find((e) => e.enemyId === e3.id)!;
+      const dBy = dmg.find((e) => e.enemyId === by.id)!;
+      expect(d1.amount).toBe(expectedBase);
+      expect(d3.amount).toBe(Math.round(400 * 0.55 * 1.35 * 2.0 * 1.35 * 1.3));
+      expect(dBy.amount).toBe(Math.round(400 * 0.55 * 1.35 * 2.0 * 0.45));
+    }
+
+    // 6) Paper Judge Boss splash: active Phase 1 caps deferred freeze at 0.35s; Phase 2 transition is immune to damage, slow, freeze & lifesteal
+    {
+      const rate = 0.05;
+      const makeBossSim = (seed: string) => {
+        let castDone = false;
+        const bd = makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'frost',
+          fusionType: 'frost_thunder',
+          finalChips: 100,
+          finalMult: 4,
+          finalScore: 400,
+          spellModifiers: { lifestealBonus: rate, critChanceBonus: -10 },
+        });
+        const engine: CardEnginePort = {
+          getHand: () => [makeCard('bf0', 'frost', 8), makeCard('bf1', 'thunder', 8)],
+          getDrawPileCount: () => 10,
+          getDiscardPileCount: () => 0,
+          getCastCooldownRemaining: () => (castDone ? 1 : 0),
+          getDrawProgress: () => 0,
+          tick: () => ({}),
+          drawCards: () => ({ drawn: [], burnedOut: [] }),
+          cast: () => {
+            if (castDone) return null;
+            castDone = true;
+            return bd;
+          },
+        };
+        const sim = new CombatSim({
+          seed,
+          night: PAPER_JUDGE_NIGHT,
+          startingWeapons: [],
+          startingStats: { maxHp: 1000, armor: 0, dodge: 0, critChance: 0, damagePct: 1.0 },
+          cardEngine: engine,
+        });
+        sim.events.drain();
+        return sim;
+      };
+
+      // 6a) Active Phase 1 Boss splashed by Hop 3 -> 0.45x dmg, 3.0s slow, deferred freeze capped at 0.35s (NOT 0.75s)
+      const simP1 = makeBossSim('ft13-boss-p1-splash-cap');
+      const p1 = simP1.getSnapshot().player;
+      const e1 = simP1.spawnEnemy('ink_spirit', p1.x + 90, p1.y, false);
+      const e2 = simP1.spawnEnemy('ink_spirit', p1.x + 230, p1.y, false);
+      const e3 = simP1.spawnEnemy('ink_spirit', p1.x + 370, p1.y, false);
+      // Boss is 100px below e3 (< 90 + PAPER_JUDGE_RADIUS) and > 140px from e2 so strictly splashed by Hop 3
+      const boss1 = simP1.spawnBoss(PAPER_JUDGE_ID, p1.x + 370, p1.y + 100);
+      const boss1StartHp = boss1.hp;
+      for (const e of [e1, e2, e3]) e.hp = e.maxHp = 5000;
+
+      simP1.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      expect(boss1.hp).toBe(boss1StartHp - expectedSplash);
+      expect(boss1.slowTimer).toBeGreaterThan(2.9);
+      expect(boss1.frozenTimer).toBeGreaterThan(0.3);
+      expect(boss1.frozenTimer).toBeLessThanOrEqual(0.35);
+
+      // 6b) Splash crossing Boss 50% HP locks Phase 2 cleanly with 0 frozenTimer / 0 slowTimer
+      const simTrigP2 = makeBossSim('ft13-boss-splash-triggers-p2');
+      const p2 = simTrigP2.getSnapshot().player;
+      const t1 = simTrigP2.spawnEnemy('ink_spirit', p2.x + 90, p2.y, false);
+      const t2 = simTrigP2.spawnEnemy('ink_spirit', p2.x + 230, p2.y, false);
+      const t3 = simTrigP2.spawnEnemy('ink_spirit', p2.x + 370, p2.y, false);
+      const boss2 = simTrigP2.spawnBoss(PAPER_JUDGE_ID, p2.x + 370, p2.y + 100);
+      const phase2Floor = Math.ceil(boss2.maxHp * 0.5);
+      boss2.hp = phase2Floor + 10;
+      for (const e of [t1, t2, t3]) e.hp = e.maxHp = 5000;
+
+      simTrigP2.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      expect(boss2.hp).toBe(phase2Floor);
+      expect(boss2.bossPhase).toBe(2);
+      expect(boss2.frozenTimer).toBe(0);
+      expect(boss2.slowTimer).toBe(0);
+
+      // 6c) Boss already in Phase 2 transition invulnerability takes 0 splash dmg, 0 status, 0 lifesteal
+      const simInvuln = makeBossSim('ft13-boss-p2-invuln-splash');
+      expect(woundPlayerCleanly(simInvuln, 400)).toBe(600);
+      const p3 = simInvuln.getSnapshot().player;
+      const i1 = simInvuln.spawnEnemy('ink_spirit', p3.x + 90, p3.y, false);
+      const i2 = simInvuln.spawnEnemy('ink_spirit', p3.x + 230, p3.y, false);
+      const i3 = simInvuln.spawnEnemy('ink_spirit', p3.x + 370, p3.y, false);
+      const boss3 = simInvuln.spawnBoss(PAPER_JUDGE_ID, p3.x + 370, p3.y + 100);
+      for (const e of [i1, i2, i3]) e.hp = e.maxHp = 5000;
+      const bossRt = (
+        simInvuln as unknown as { bossRuntime: { enemyId: number; phaseTransitionTimer: number } }
+      ).bossRuntime;
+      bossRt.enemyId = boss3.id;
+      bossRt.phaseTransitionTimer = 0.8;
+      const invulnHpBefore = boss3.hp;
+
+      simInvuln.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const invulnDmg = getDirectSpellDamageEvents(simInvuln.events.drain());
+      expect(invulnDmg.some((e) => e.enemyId === boss3.id)).toBe(false);
+      expect(boss3.hp).toBe(invulnHpBefore);
+      expect(boss3.frozenTimer).toBe(0);
+      expect(boss3.slowTimer).toBe(0);
+      // Lifesteal ONLY reflects the 3 primary chain hits (never phantom Boss splash damage)
+      expect(simInvuln.getSnapshot().player.hp).toBe(600 + Math.round(expectedBase * 3 * rate));
+      expect(PAPER_JUDGE_RADIUS).toBeGreaterThan(0);
+    }
+
+    // 7) Deterministic enemy.id splash ordering (lower id hit first even if further away) + empty-air VFX & ArenaRenderer
+    {
+      const simOrd = createFrostThunderStubSim('ft13-splash-id-order', {
+        finalScore: 400,
+        spellModifiers: { critChanceBonus: -10 },
+      });
+      const po = simOrd.getSnapshot().player;
+      const oe1 = simOrd.spawnEnemy('ink_spirit', po.x + 90, po.y, false);
+      const oe2 = simOrd.spawnEnemy('ink_spirit', po.x + 230, po.y, false);
+      const oe3 = simOrd.spawnEnemy('ink_spirit', po.x + 370, po.y, false);
+      const farFirst = simOrd.spawnEnemy('ink_spirit', po.x + 370, po.y + 90, false); // lower id, further
+      const closeSecond = simOrd.spawnEnemy('ink_spirit', po.x + 370, po.y - 25, false); // higher id, closer
+      for (const e of [oe1, oe2, oe3, farFirst, closeSecond]) e.hp = e.maxHp = 5000;
+
+      simOrd.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const ordDmg = getDirectSpellDamageEvents(simOrd.events.drain());
+      expect(ordDmg.map((e) => e.enemyId)).toEqual([
+        oe1.id,
+        oe2.id,
+        oe3.id,
+        farFirst.id,
+        closeSecond.id,
+      ]);
+
+      // Empty-air cast (0 enemies)
+      const simAir = createFrostThunderStubSim('ft13-empty-air', {
+        finalScore: 400,
+        spellModifiers: { aoeRadiusMult: 1.25 },
+      });
+      simAir.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+      const airSnap = simAir.getSnapshot();
+      expect(airSnap.spellEffects).toHaveLength(1);
+      expect(airSnap.spellEffects[0]!.fusionType).toBe('frost_thunder');
+      expect(airSnap.spellEffects[0]!.radius).toBeCloseTo(90 * 1.25, 5);
+      expect(airSnap.spellEffects[0]!.chainPoints).toHaveLength(2);
+      expect(getDeferredFreezeBuf(simAir)).toHaveLength(0);
+
+      const { scene } = createStubPhaserScene();
+      const renderer = new ArenaRenderer(
+        scene as unknown as import('phaser').Scene,
+        DEFAULT_ARENA_CONFIG,
+      );
+      const airRadii: number[] = [];
+      vi.spyOn(
+        renderer as unknown as { drawFrostWeb: (...args: unknown[]) => void },
+        'drawFrostWeb',
+      ).mockImplementation((...args: unknown[]) => {
+        airRadii.push(args[3] as number);
+      });
+      airSnap.spellEffects[0]!.timer = airSnap.spellEffects[0]!.duration * 0.5;
+      renderer.render(airSnap, 0.016);
+      expect(airRadii).toHaveLength(1);
+      expect(Number.isFinite(airRadii[0])).toBe(true);
+      expect(airRadii[0]).toBeCloseTo(Math.max(42, 90 * 1.25 * (0.35 + 0.5 * 0.65)), 5);
+    }
+  });
+});

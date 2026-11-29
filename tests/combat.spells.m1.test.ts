@@ -711,14 +711,17 @@ describe('M1.1 All 6 Elemental Fusions', () => {
     expect(sim.getSnapshot().spellEffects[0].fusionType).toBe('ember_shadow');
   });
 
-  it('frost_thunder (霜雷破): freezes chained enemies, applies ×1.35 shatter bonus on frozen targets, and records chainPoints', () => {
+  it('frost_thunder (霜雷破): freezes chained enemies, applies 0.45× frost splash + slow + deferred 0.75s freeze, applies ×1.35 * frozenMult shatter on pre-frozen targets without double-multiplication, and records chainPoints & hopRadius', () => {
     const { sim } = castFusion('frost_thunder', 'frost', 120);
     const p = sim.getSnapshot().player;
 
+    // Space chained targets 140px apart (> hopRadius 90 + ink_spirit.radius 17 = 107px) to prevent cross-splash.
+    // Place non-chained bystander 65px beside final hop e3 so maxHops=3 chains e1->e2->e3 and ONLY splashes bystander.
     const e1 = sim.spawnEnemy('ink_spirit', p.x + 90, p.y, false);
-    const e2 = sim.spawnEnemy('ink_spirit', p.x + 190, p.y, false);
-    const e3 = sim.spawnEnemy('ink_spirit', p.x + 290, p.y, false);
-    for (const e of [e1, e2, e3]) {
+    const e2 = sim.spawnEnemy('ink_spirit', p.x + 230, p.y, false);
+    const e3 = sim.spawnEnemy('ink_spirit', p.x + 370, p.y, false);
+    const bystander = sim.spawnEnemy('ink_spirit', p.x + 370, p.y + 65, false);
+    for (const e of [e1, e2, e3, bystander]) {
       e.hp = e.maxHp = 1000;
     }
     e2.frozenTimer = 1.0; // pre-frozen for ×1.35 shatter check
@@ -726,19 +729,75 @@ describe('M1.1 All 6 Elemental Fusions', () => {
     sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     const dmg = sim.events.drain().filter((e) => e.type === 'damage_dealt');
 
-    expect(dmg).toHaveLength(3);
+    expect(dmg).toHaveLength(4);
     const d1 = dmg.find((e) => e.enemyId === e1.id)!;
     const d2 = dmg.find((e) => e.enemyId === e2.id)!;
+    const d3 = dmg.find((e) => e.enemyId === e3.id)!;
+    const dBystander = dmg.find((e) => e.enemyId === bystander.id)!;
     expect(d2.amount / d1.amount).toBeCloseTo(1.35, 1);
+    expect(d3.amount).toBe(d1.amount);
+    expect(dBystander.amount / d1.amount).toBeCloseTo(0.45, 2);
+    expect(dBystander.element).toBe('frost');
+    expect(dBystander.isSpell).toBe(true);
 
-    // All chained targets are now frozen & slowed
+    // All chained targets are now frozen (1.8s) & slowed (3.5s)
     expect(e1.frozenTimer).toBeGreaterThan(1.7);
+    expect(e2.frozenTimer).toBeGreaterThan(1.7);
     expect(e3.frozenTimer).toBeGreaterThan(1.7);
     expect(e1.slowTimer).toBeGreaterThan(3.4);
 
+    // Non-primary splash bystander gets 3.0s slow & deferred 0.75s freeze
+    expect(bystander.slowTimer).toBeGreaterThan(2.9);
+    expect(bystander.slowTimer).toBeLessThan(3.05);
+    expect(bystander.slowFactor).toBeCloseTo(0.45, 3);
+    expect(bystander.frozenTimer).toBeGreaterThan(0.7);
+    expect(bystander.frozenTimer).toBeLessThan(0.76);
+
     const vfx = sim.getSnapshot().spellEffects[0];
     expect(vfx.fusionType).toBe('frost_thunder');
+    expect(vfx.radius).toBe(90);
     expect(vfx.chainPoints).toHaveLength(4);
+
+    // Pre-frozen bystander receives 0.45 * 1.35 * frozenMult shatter (baseHopDmg is never double-multiplied by main target freeze)
+    const frozenMult = 1.25;
+    const { sim: simFrozen } = createSpellSim(
+      'm1-fusion-frost_thunder-splash-shatter',
+      makeBreakdown({
+        handType: 'two_pair' as HandType,
+        primaryElement: 'frost',
+        fusionType: 'frost_thunder',
+        finalScore: 200,
+        spellModifiers: { frozenTargetDamageMult: frozenMult },
+      }),
+    );
+    const pf = simFrozen.getSnapshot().player;
+    const fe1 = simFrozen.spawnEnemy('ink_spirit', pf.x + 90, pf.y, false);
+    const fe2 = simFrozen.spawnEnemy('ink_spirit', pf.x + 230, pf.y, false);
+    const fe3 = simFrozen.spawnEnemy('ink_spirit', pf.x + 370, pf.y, false);
+    const unfrozenBy = simFrozen.spawnEnemy('ink_spirit', pf.x + 370, pf.y + 65, false);
+    const frozenBy = simFrozen.spawnEnemy('ink_spirit', pf.x + 370, pf.y - 65, false);
+    for (const e of [fe1, fe2, fe3, unfrozenBy, frozenBy]) {
+      e.hp = e.maxHp = 2000;
+    }
+    fe3.frozenTimer = 1.2; // pre-frozen primary hop 3 (must not inflate splash baseHopDmg)
+    frozenBy.frozenTimer = 1.2; // pre-frozen bystander
+
+    simFrozen.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+    const fDmg = simFrozen.events.drain().filter((e) => e.type === 'damage_dealt');
+    expect(fDmg).toHaveLength(5);
+    const fd1 = fDmg.find((e) => e.enemyId === fe1.id)!;
+    const fd3 = fDmg.find((e) => e.enemyId === fe3.id)!;
+    const fdUnfrozenBy = fDmg.find((e) => e.enemyId === unfrozenBy.id)!;
+    const fdFrozenBy = fDmg.find((e) => e.enemyId === frozenBy.id)!;
+
+    expect(fd3.amount / fd1.amount).toBeCloseTo(1.35 * frozenMult, 2);
+    expect(fdUnfrozenBy.amount / fd1.amount).toBeCloseTo(0.45, 2);
+    expect(fdFrozenBy.amount / fd1.amount).toBeCloseTo(0.45 * 1.35 * frozenMult, 2);
+    expect(fdFrozenBy.amount / fdUnfrozenBy.amount).toBeCloseTo(1.35 * frozenMult, 2);
+    expect(unfrozenBy.frozenTimer).toBeGreaterThan(0.7);
+    expect(unfrozenBy.frozenTimer).toBeLessThan(0.76);
+    // Deferred 0.75s freeze must preserve (never shorten) an already-longer 1.2s freeze on pre-frozen bystander
+    expect(frozenBy.frozenTimer).toBeGreaterThan(1.15);
   });
 
   it('frost_shadow (寒影缚): unleashes high-crit frost nova around player with deep freeze + lifesteal', () => {

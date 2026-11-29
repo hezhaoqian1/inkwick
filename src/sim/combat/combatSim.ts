@@ -383,8 +383,10 @@ export class CombatSim {
   private readonly enemyHash = new SpatialHash<EnemyEntity>(96);
   private readonly queryBuf: EnemyEntity[] = [];
   private readonly sortedLiveBuf: EnemyEntity[] = [];
+  private readonly inkSealPulseBuf: EnemyEntity[] = [];
   private readonly sepBuf: EnemyEntity[] = [];
   private readonly splitScratch: PendingSplitSpawn[] = [];
+  private readonly deferredFrostSplashFreezeBuf: EnemyEntity[] = [];
   private readonly chainVisitedIds = new Set<number>();
   private readonly isLiveUnvisitedEnemy = (e: EnemyEntity): boolean =>
     e.hp > 0 && !this.chainVisitedIds.has(e.id);
@@ -729,17 +731,22 @@ export class CombatSim {
         p.x,
         p.y,
         INK_SEAL_PULSE_RADIUS_PX,
+        this.inkSealPulseBuf,
       );
-      for (let i = 0; i < hits.length; i++) {
-        this.applyDamageToEnemy(hits[i], rawDmg, {
-          crit: false,
-          element: effect.element,
-          isSpell: true,
-          directional: false,
-          fromX: p.x,
-          fromY: p.y,
-          knockback: INK_SEAL_PULSE_KNOCKBACK,
-        });
+      try {
+        for (let i = 0; i < hits.length; i++) {
+          this.applyDamageToEnemy(hits[i], rawDmg, {
+            crit: false,
+            element: effect.element,
+            isSpell: true,
+            directional: false,
+            fromX: p.x,
+            fromY: p.y,
+            knockback: INK_SEAL_PULSE_KNOCKBACK,
+          });
+        }
+      } finally {
+        this.inkSealPulseBuf.length = 0;
       }
     }
     this.pushShockwave(
@@ -947,6 +954,8 @@ export class CombatSim {
     this.drops.length = 0;
     this.reflectedProjBuf.length = 0;
     this.splitScratch.length = 0;
+    this.inkSealPulseBuf.length = 0;
+    this.deferredFrostSplashFreezeBuf.length = 0;
     this.chainVisitedIds.clear();
     this.enemyHash.clear();
     this.deckCacheDirty = true;
@@ -1021,6 +1030,8 @@ export class CombatSim {
     this.drops.length = 0;
     this.reflectedProjBuf.length = 0;
     this.splitScratch.length = 0;
+    this.inkSealPulseBuf.length = 0;
+    this.deferredFrostSplashFreezeBuf.length = 0;
     this.chainVisitedIds.clear();
     this.enemyHash.clear();
     this.events.clear();
@@ -1795,7 +1806,11 @@ export class CombatSim {
   private executeSpellLanding(breakdown: ScoreBreakdown): void {
     const p = this.player;
     const mods = breakdown.spellModifiers;
-    const aoeMult = mods?.aoeRadiusMult ?? 1.0;
+    const rawAoeMult = mods?.aoeRadiusMult;
+    const aoeMult =
+      rawAoeMult !== undefined && Number.isFinite(rawAoeMult) && rawAoeMult > 0
+        ? rawAoeMult
+        : 1.0;
     const rawFrozenMult = mods?.frozenTargetDamageMult;
     const frozenMult =
       rawFrozenMult !== undefined &&
@@ -1988,20 +2003,57 @@ export class CombatSim {
         );
       } else if (fusion === 'frost_thunder') {
         const maxHops = 3 + chainBonus;
-        const chain = this.runThunderChain(
-          maxHops,
-          280,
-          baseDamage,
-          p.stats.critChance + critBonus,
-          chipsPerChain,
-          breakdown.finalChips,
-          'frost',
-          (struck) => {
-            this.applySlowToEnemy(struck, 3.5, 0.45);
-            this.applyFreezeToEnemy(struck, 1.8);
-          },
-          1.35 * frozenMult,
-        );
+        const hopRadius = 90 * aoeMult;
+        this.deferredFrostSplashFreezeBuf.length = 0;
+        let chain: { points: Vec2[]; totalDamage: number; lastX: number; lastY: number };
+        try {
+          chain = this.runThunderChain(
+            maxHops,
+            280,
+            baseDamage,
+            p.stats.critChance + critBonus,
+            chipsPerChain,
+            breakdown.finalChips,
+            'frost',
+            (struck, baseHopDmg) => {
+              this.applySlowToEnemy(struck, 3.5, 0.45);
+              this.applyFreezeToEnemy(struck, 1.8);
+              const splashHits = this.querySortedLiveEnemies(
+                struck.x,
+                struck.y,
+                hopRadius,
+              );
+              for (let s = 0; s < splashHits.length; s++) {
+                const target = splashHits[s];
+                if (target.id === struck.id || target.hp <= 0) continue;
+                const splashMult = target.frozenTimer > 0 ? 1.35 * frozenMult : 1.0;
+                const dealt = this.dealSpellDamage(
+                  target,
+                  baseHopDmg * 0.45 * splashMult,
+                  p.stats.critChance + critBonus,
+                  'frost',
+                  struck.x,
+                  struck.y,
+                  110,
+                );
+                totalLifestealDamage += dealt;
+                this.applySlowToEnemy(target, 3.0, 0.45);
+                if (target.hp > 0) {
+                  this.deferredFrostSplashFreezeBuf.push(target);
+                }
+              }
+            },
+            1.35 * frozenMult,
+          );
+          for (let i = 0; i < this.deferredFrostSplashFreezeBuf.length; i++) {
+            const t = this.deferredFrostSplashFreezeBuf[i];
+            if (t.hp > 0) {
+              this.applyFreezeToEnemy(t, 0.75);
+            }
+          }
+        } finally {
+          this.deferredFrostSplashFreezeBuf.length = 0;
+        }
         totalLifestealDamage += chain.totalDamage;
         this.pushSpellVisual(
           breakdown,
@@ -2009,7 +2061,7 @@ export class CombatSim {
           p.y,
           chain.lastX,
           chain.lastY,
-          120 * aoeMult,
+          hopRadius,
           chain.points,
           0.52,
         );
@@ -2194,8 +2246,13 @@ export class CombatSim {
     }
   }
 
-  private querySortedLiveEnemies(x: number, y: number, radius: number): EnemyEntity[] {
-    const out = this.enemyHash.queryCircle(x, y, radius, this.sortedLiveBuf, true);
+  private querySortedLiveEnemies(
+    x: number,
+    y: number,
+    radius: number,
+    buf: EnemyEntity[] = this.sortedLiveBuf,
+  ): EnemyEntity[] {
+    const out = this.enemyHash.queryCircle(x, y, radius, buf, true);
     let write = 0;
     for (let i = 0; i < out.length; i++) {
       const e = out[i];
