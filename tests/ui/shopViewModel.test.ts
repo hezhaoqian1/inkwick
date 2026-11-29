@@ -4,7 +4,10 @@ import {
   CARD_PACK_CATALOG,
   MANUAL_PACK_CATALOG,
   SHOP_ITEMS_BY_ID,
+  WICKS,
+  WICKS_BY_ID,
   applyStatModifiers,
+  deriveWickSynergyTag,
 } from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
@@ -29,6 +32,7 @@ import {
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
+  previewWickPurchaseResonance,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
 
@@ -2511,6 +2515,722 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(
         legacyManualModal.findByClass('iw-manual-scroll-cta')!.textContent,
       ).toBe('研习此诀');
+    } finally {
+      shopUI.destroy();
+    }
+  });
+
+  it('previewWickPurchaseResonance predicts 2/3/5 sect unlocks, dual-sect double-unlock, 夜市商灯 live discount, equip blocks, and zero English leaks across all 40 wicks', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 200);
+
+    // 1. 2霜 → 3霜：激活「3霜 · 寒江冰裂」
+    const twoFrostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const iceCrack = WICKS_BY_ID.wick_ice_crack!;
+    const frost3Preview = previewWickPurchaseResonance(twoFrostPlayer, {
+      wickId: iceCrack.id,
+      name: iceCrack.name,
+      sect: iceCrack.sect,
+      isTwin: false,
+    });
+    expect(frost3Preview.canEquip).toBe(true);
+    expect(frost3Preview.blockReason).toBeNull();
+    expect(frost3Preview.isTwin).toBe(false);
+    expect(frost3Preview.phaseLabels).toEqual(['总分结算']);
+    expect(frost3Preview.badgeLabel).toBe('激活 3霜！');
+    expect(frost3Preview.unlockedTiers).toHaveLength(1);
+    expect(frost3Preview.unlockedTiers[0]).toMatchObject({
+      sect: 'frost',
+      requiredCount: 3,
+      label: '3霜 · 寒江冰裂',
+    });
+    expect(frost3Preview.sectDeltas[0]).toMatchObject({
+      sect: 'frost',
+      sectName: '霜门',
+      beforeCount: 2,
+      afterCount: 3,
+      nextTierRequired: 5,
+    });
+    expect(frost3Preview.summaryText).toContain('预览装备「冰裂」：霜 2→3（激活「3霜 · 寒江冰裂」）');
+    expect(frost3Preview.detailNote).toContain('3霜 · 寒江冰裂：');
+
+    // 2. 4霜 → 5霜：解锁「5霜 · 永冬青釉」满 5 质变
+    const fourFrostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const eternalRime = WICKS_BY_ID.wick_eternal_rime!;
+    const frost5Preview = previewWickPurchaseResonance(fourFrostPlayer, {
+      wickId: eternalRime.id,
+      name: eternalRime.name,
+      sect: eternalRime.sect,
+      isTwin: false,
+    });
+    expect(frost5Preview.canEquip).toBe(true);
+    expect(frost5Preview.phaseLabels).toEqual(['留手结算', '改规则']);
+    expect(frost5Preview.badgeLabel).toBe('满 5霜质变！');
+    expect(frost5Preview.unlockedTiers).toHaveLength(1);
+    expect(frost5Preview.unlockedTiers[0]).toMatchObject({
+      sect: 'frost',
+      requiredCount: 5,
+      label: '5霜 · 永冬青釉',
+    });
+    expect(frost5Preview.sectDeltas[0]!.nextTierRequired).toBeNull();
+    expect(frost5Preview.summaryText).toBe('预览装备「玄冰魄」：霜 4→5（满 5霜质变！）');
+    expect(frost5Preview.detailNote).toContain('5霜 · 永冬青釉：');
+
+    // 3. 并蒂·冰火盏 (wick_dual_ember_frost) 同时激活 2烬 + 3霜！
+    const ember1Frost2Player: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const dualEmberFrost = WICKS_BY_ID.wick_dual_ember_frost!;
+    const dualPreview = previewWickPurchaseResonance(ember1Frost2Player, {
+      wickId: dualEmberFrost.id,
+      name: dualEmberFrost.name,
+      sect: dualEmberFrost.sect,
+      secondarySect: dualEmberFrost.secondarySect,
+      isTwin: true,
+    });
+    expect(dualPreview.canEquip).toBe(true);
+    expect(dualPreview.isTwin).toBe(true);
+    expect(dualPreview.unlockedTiers).toHaveLength(2);
+    expect(dualPreview.badgeLabel).toBe('激活 2烬+3霜！');
+    expect(dualPreview.sectDeltas).toHaveLength(2);
+    expect(dualPreview.sectDeltas[0]).toMatchObject({
+      sect: 'ember',
+      beforeCount: 1,
+      afterCount: 2,
+      nextTierRequired: 3,
+    });
+    expect(dualPreview.sectDeltas[1]).toMatchObject({
+      sect: 'frost',
+      beforeCount: 2,
+      afterCount: 3,
+      nextTierRequired: 5,
+    });
+    expect(dualPreview.summaryText).toContain('烬 1→2（激活「2烬 · 星火初燃」）');
+    expect(dualPreview.summaryText).toContain('霜 2→3（激活「3霜 · 寒江冰裂」）');
+    expect(dualPreview.detailNote).toContain('2烬 · 星火初燃：');
+    expect(dualPreview.detailNote).toContain('3霜 · 寒江冰裂：');
+
+    // 4. 夜市商灯 (wick_night_peddler)：即时 85 折提示与「全场85折 · +8墨」徽标
+    const peddler = WICKS_BY_ID.wick_night_peddler!;
+    const peddlerPreview = previewWickPurchaseResonance(base, {
+      wickId: peddler.id,
+      name: peddler.name,
+      sect: peddler.sect,
+      isTwin: false,
+    });
+    expect(peddlerPreview.canEquip).toBe(true);
+    expect(peddlerPreview.instantDiscountNote).toBe(
+      '购后本夜剩余货架立刻享 85 折，且每夜多得 +8 墨滴',
+    );
+    expect(peddlerPreview.badgeLabel).toBe('全场85折 · +8墨');
+    expect(peddlerPreview.summaryText).toBe('预览装备「夜市商灯」：杂 0→1（距 2杂 差 1 枚）');
+    expect(peddlerPreview.detailNote).toBe('购后本夜剩余货架立刻享 85 折，且每夜多得 +8 墨滴');
+
+    // 5. 同名重复 / 5 槽已满 / 2 并蒂上限拦截原因（全中文可操作指引）
+    const dupPreview = previewWickPurchaseResonance(
+      { ...base, wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }] },
+      { wickId: peddler.id, name: peddler.name, sect: peddler.sect, isTwin: false },
+    );
+    expect(dupPreview.canEquip).toBe(false);
+    expect(dupPreview.blockReason).toBe('已装备同名灯芯');
+    expect(dupPreview.instantDiscountNote).toBeNull();
+    expect(dupPreview.badgeLabel).toBeNull();
+    expect(dupPreview.detailNote).toBe(peddler.description);
+    expect(dupPreview.detailNote).not.toContain('2杂');
+    expect(dupPreview.summaryText).toBe('无法直接装备「夜市商灯」：已装备同名灯芯');
+
+    const fullSlotsPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const fullPreview = previewWickPurchaseResonance(fullSlotsPlayer, {
+      wickId: 'wick_ice_crack',
+      name: '冰裂',
+      sect: 'frost',
+      isTwin: false,
+    });
+    expect(fullPreview.canEquip).toBe(false);
+    expect(fullPreview.blockReason).toBe('灯芯 5 槽已满（右侧可卖旧腾槽）');
+    expect(fullPreview.summaryText).toBe('无法直接装备「冰裂」：灯芯 5 槽已满（右侧可卖旧腾槽）');
+    expect(fullPreview.sectDeltas[0]).toMatchObject({ beforeCount: 1, afterCount: 2 });
+
+    const twoTwinsPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+      ],
+    };
+    const twinBlocked = previewWickPurchaseResonance(twoTwinsPlayer, {
+      wickId: 'wick_dual_thunder_shadow',
+      name: '并蒂·暗雷芯',
+      sect: 'thunder',
+      secondarySect: 'shadow',
+      isTwin: true,
+    });
+    expect(twinBlocked.canEquip).toBe(false);
+    expect(twinBlocked.blockReason).toBe('并蒂已达上限 (2/2)');
+    expect(twinBlocked.summaryText).toContain('并蒂已达上限 (2/2)');
+
+    // 6. 全量 40 个灯芯巡检：绝不泄漏英文枚举，全部拥有中文触发阶段与协同标签
+    expect(WICKS).toHaveLength(40);
+    const englishEnumRe =
+      /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|on_card_scored|on_held_card|on_score|card_pack|gold_wax|cinnabar|glaze|ink_seal)\b/i;
+    for (const def of WICKS) {
+      const p = previewWickPurchaseResonance(base, {
+        wickId: def.id,
+        name: def.name,
+        sect: def.sect,
+        ...(def.secondarySect ? { secondarySect: def.secondarySect } : {}),
+        isTwin: def.secondarySect !== undefined,
+      });
+      expect(p.phaseLabels.length).toBeGreaterThan(0);
+      const roleTag = deriveWickSynergyTag(def);
+      expect(roleTag.length).toBeGreaterThan(0);
+      const combined = [
+        p.wickName,
+        ...p.phaseLabels,
+        p.badgeLabel ?? '',
+        p.summaryText,
+        p.detailNote ?? '',
+        p.instantDiscountNote ?? '',
+        p.blockReason ?? '',
+        roleTag,
+      ].join(' ');
+      expect(combined).not.toMatch(englishEnumRe);
+    }
+  });
+
+  it('buildShopShelfViewModels enriches wick slots with live synergyTag, synergyMatched, trigger-phase ownedBadge, and actionable 5-slot hint', () => {
+    const rng = new SeededRng('track-b-wick-vm');
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const player: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const opened = openNightShop(6, player, [], rng);
+    const customState: ShopState = {
+      ...opened,
+      slots: [
+        // 0: 冰裂（2霜 → 3霜，激活徽标 + 契合高亮 + 总分结算）
+        {
+          slotIndex: 0,
+          category: 'wick',
+          id: 'wk_ice',
+          wickId: 'wick_ice_crack',
+          sect: 'frost',
+          rarity: 'uncommon',
+          isTwin: false,
+          name: '冰裂',
+          basePrice: 20,
+          price: 20,
+          locked: false,
+          sold: false,
+          shortEffect: WICKS_BY_ID.wick_ice_crack!.shortEffect,
+        },
+        // 1: 步雷诀（未装雷门 -> 回落 deriveWickSynergyTag「改顺子规则」，synergyMatched = false，ownedBadge = 总分结算）
+        {
+          slotIndex: 1,
+          category: 'wick',
+          id: 'wk_step',
+          wickId: 'wick_step_lightning',
+          sect: 'thunder',
+          rarity: 'uncommon',
+          isTwin: false,
+          name: '步雷诀',
+          basePrice: 22,
+          price: 22,
+          locked: false,
+          sold: false,
+          shortEffect: WICKS_BY_ID.wick_step_lightning!.shortEffect,
+        },
+        // 2: 夜市商灯（即使 0 杂家也亮「全场85折 · +8墨」+ synergyMatched = true + 事件触发）
+        {
+          slotIndex: 2,
+          category: 'wick',
+          id: 'wk_peddler',
+          wickId: 'wick_night_peddler',
+          sect: 'misc',
+          rarity: 'common',
+          isTwin: false,
+          name: '夜市商灯',
+          basePrice: 16,
+          price: 16,
+          locked: false,
+          sold: false,
+          shortEffect: WICKS_BY_ID.wick_night_peddler!.shortEffect,
+        },
+        // 3: 余烬（未装烬门 + 自定义 item.synergyTag 兜底 + 逐牌结算）
+        {
+          slotIndex: 3,
+          category: 'wick',
+          id: 'wk_ember',
+          wickId: 'wick_remnant_ember',
+          sect: 'ember',
+          rarity: 'common',
+          isTwin: false,
+          synergyTag: '烬牌倍率',
+          name: '余烬',
+          basePrice: 14,
+          price: 14,
+          locked: false,
+          sold: false,
+          shortEffect: WICKS_BY_ID.wick_remnant_ember!.shortEffect,
+        },
+      ],
+    };
+
+    const models = buildShopShelfViewModels(customState, player);
+    expect(models[0]).toMatchObject({
+      synergyTag: '激活 3霜！',
+      synergyMatched: true,
+      ownedBadge: '总分结算',
+      canBuy: true,
+      disabledReason: null,
+    });
+    expect(models[1]).toMatchObject({
+      synergyTag: deriveWickSynergyTag(WICKS_BY_ID.wick_step_lightning!),
+      synergyMatched: false,
+      ownedBadge: '总分结算',
+      canBuy: true,
+    });
+    expect(models[2]).toMatchObject({
+      synergyTag: '全场85折 · +8墨',
+      synergyMatched: true,
+      ownedBadge: '事件触发',
+      canBuy: true,
+    });
+    expect(models[3]).toMatchObject({
+      synergyTag: '烬牌倍率',
+      synergyMatched: false,
+      ownedBadge: '逐牌结算',
+      canBuy: true,
+    });
+
+    // 5 槽已满时，disabledReason 带「右侧可卖旧腾槽」可操作中文指引
+    const fullPlayer: ShopPlayerSnapshot = {
+      ...player,
+      wicks: [
+        ...player.wicks,
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const fullModels = buildShopShelfViewModels(customState, fullPlayer);
+    expect(fullModels[0]!.canBuy).toBe(false);
+    expect(fullModels[0]!.disabledReason).toBe('灯芯 5 槽已满（右侧可卖旧腾槽）');
+  });
+
+  it('ShopUI renders wick hover resonance banner, target empty-slot highlight, post-buy glow, 夜市商灯 live 85折 shelf feedback, and night-change resets', () => {
+    class WickInteractiveEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: WickInteractiveEl[] = [];
+      parent: WickInteractiveEl | null = null;
+      ownerDocument: WickInteractiveDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+
+      constructor(doc: WickInteractiveDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: WickInteractiveEl): WickInteractiveEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: WickInteractiveEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: WickInteractiveEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, handler: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(handler);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string): void {
+        const list = this.listeners.get(type) ?? [];
+        for (const fn of list) fn();
+      }
+      querySelectorAll(selector: string): WickInteractiveEl[] {
+        if (selector.startsWith('.')) {
+          const cls = selector.slice(1);
+          return this.findAll((el) => el.classList.contains(cls));
+        }
+        return [];
+      }
+      findByClass(cls: string): WickInteractiveEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: WickInteractiveEl) => boolean): WickInteractiveEl[] {
+        const res: WickInteractiveEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+
+    class WickInteractiveDoc {
+      defaultView = null;
+      head: WickInteractiveEl;
+      private byId = new Map<string, WickInteractiveEl>();
+      constructor() {
+        this.head = new WickInteractiveEl(this, 'head');
+      }
+      getElementById(id: string): WickInteractiveEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): WickInteractiveEl {
+        const el = new WickInteractiveEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new WickInteractiveDoc();
+    const root = new WickInteractiveEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      // 1. 校验样式表零 vw/vh 且包含灯芯货架新增样式规则
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+      expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleEl.textContent).toContain('.iw-wick-preview-banner');
+      expect(styleEl.textContent).toContain('.iw-wick-preview-banner.is-tier-unlock');
+      expect(styleEl.textContent).toContain('.iw-wick-preview-banner.is-blocked');
+      expect(styleEl.textContent).toContain('.iw-wick-preview-detail');
+      expect(styleEl.textContent).toContain('.iw-wick-slot.is-just-bought');
+      expect(styleEl.textContent).toContain('.iw-wick-slot.is-wick-target-slot');
+      expect(styleEl.textContent).toContain('.iw-shelf-buy-btn.is-price-discounted');
+
+      const rng = new SeededRng('track-b-wick-shop-ui');
+      const basePlayer = createInitialShopPlayer('frost_wanderer', 200);
+      const initialPlayer: ShopPlayerSnapshot = {
+        ...basePlayer,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        ],
+      };
+
+      const opened = openNightShop(8, initialPlayer, [], rng);
+      const state: ShopState = {
+        ...opened,
+        slots: [
+          opened.slots[0]!,
+          opened.slots[1]!,
+          {
+            slotIndex: 2,
+            category: 'wick',
+            id: 'wk_slot_2',
+            wickId: 'wick_ice_crack',
+            sect: 'frost',
+            rarity: 'uncommon',
+            isTwin: false,
+            name: '冰裂',
+            basePrice: 20,
+            price: 20,
+            locked: false,
+            sold: false,
+            shortEffect: WICKS_BY_ID.wick_ice_crack!.shortEffect,
+          },
+          {
+            slotIndex: 3,
+            category: 'wick',
+            id: 'wk_slot_3',
+            wickId: 'wick_night_peddler',
+            sect: 'misc',
+            rarity: 'common',
+            isTwin: false,
+            name: '夜市商灯',
+            basePrice: 16,
+            price: 16,
+            locked: false,
+            sold: false,
+            shortEffect: WICKS_BY_ID.wick_night_peddler!.shortEffect,
+          },
+          {
+            slotIndex: 4,
+            category: 'item',
+            id: 'it_slot_4',
+            itemId: 'xuan_paper_vest',
+            rarity: 'common',
+            name: '宣纸夹袄',
+            basePrice: 12,
+            price: 12,
+            locked: false,
+            sold: false,
+            shortEffect: '厚实保命',
+          },
+          ...opened.slots.slice(5),
+        ],
+      };
+
+      // 2. 首次渲染：已有灯芯绝不误亮 .is-just-bought，货架无 .is-price-discounted，预览横幅默认隐藏
+      shopUI.update(state, initialPlayer);
+      expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
+      expect(root.findAll((e) => e.classList.contains('is-price-discounted'))).toHaveLength(0);
+      const banner0 = root.findByClass('iw-wick-preview-banner')!;
+      expect(banner0.style.display).toBe('none');
+      expect(banner0.classList.contains('is-visible')).toBe(false);
+
+      // 3. 悬停槽位 2「冰裂」：右栏预览横幅亮 .is-tier-unlock，且空槽 #3（下标 2）亮 .is-wick-target-slot
+      const shelfCards0 = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      const wickSlots0 = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      expect(wickSlots0).toHaveLength(5);
+
+      shelfCards0[2]!.dispatch('mouseenter');
+      expect(banner0.style.display).toBe('flex');
+      expect(banner0.classList.contains('is-visible')).toBe(true);
+      expect(banner0.classList.contains('is-tier-unlock')).toBe(true);
+      expect(banner0.classList.contains('is-blocked')).toBe(false);
+      expect(banner0.collectAllText()).toContain('预览装备「冰裂」：霜 2→3（激活「3霜 · 寒江冰裂」）');
+      expect(banner0.findByClass('iw-wick-preview-detail')!.textContent).toContain('3霜 · 寒江冰裂：');
+      expect(wickSlots0[2]!.classList.contains('is-wick-target-slot')).toBe(true);
+      expect(wickSlots0[3]!.classList.contains('is-wick-target-slot')).toBe(false);
+
+      // 移出悬停后恢复隐藏并清除目标槽高亮
+      shelfCards0[2]!.dispatch('mouseleave');
+      expect(banner0.style.display).toBe('none');
+      expect(banner0.classList.contains('is-visible')).toBe(false);
+      expect(root.findAll((e) => e.classList.contains('is-wick-target-slot'))).toHaveLength(0);
+
+      // 键盘 focusin 同样激活预览与空槽高亮
+      const peddlerBuyBtn = shelfCards0[3]!.findByClass('iw-shelf-buy-btn')!;
+      peddlerBuyBtn.dispatch('focusin');
+      expect(banner0.classList.contains('is-visible')).toBe(true);
+      expect(banner0.classList.contains('is-tier-unlock')).toBe(true);
+      expect(banner0.collectAllText()).toContain('购后本夜剩余货架立刻享 85 折，且每夜多得 +8 墨滴');
+      expect(wickSlots0[2]!.classList.contains('is-wick-target-slot')).toBe(true);
+      peddlerBuyBtn.dispatch('focusout');
+      expect(banner0.style.display).toBe('none');
+
+      // 4. 购入「冰裂」：右栏第 3 槽（下标 2）点亮 .is-just-bought，前两槽旧灯芯不误亮
+      const boughtIce = buyShelfItem(state, initialPlayer, 2, rng);
+      expect(boughtIce.ok).toBe(true);
+      shopUI.update(boughtIce.state, boughtIce.player);
+
+      const wickSlotsAfterIce = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      expect(wickSlotsAfterIce[0]!.classList.contains('is-just-bought')).toBe(false);
+      expect(wickSlotsAfterIce[1]!.classList.contains('is-just-bought')).toBe(false);
+      expect(wickSlotsAfterIce[2]!.classList.contains('is-just-bought')).toBe(true);
+      expect(wickSlotsAfterIce[3]!.classList.contains('is-just-bought')).toBe(false);
+      expect(root.findAll((e) => e.classList.contains('is-price-discounted'))).toHaveLength(0);
+
+      // 5. 购入「夜市商灯」(wick_night_peddler)：priceMult 1 → 0.85，剩余未售降价货架按钮亮 .is-price-discounted！
+      const boughtPeddler = buyShelfItem(boughtIce.state, boughtIce.player, 3, rng);
+      expect(boughtPeddler.ok).toBe(true);
+      expect(boughtPeddler.state.priceMult).toBe(0.85);
+      shopUI.update(boughtPeddler.state, boughtPeddler.player);
+
+      const wickSlotsAfterPeddler = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      expect(wickSlotsAfterPeddler[2]!.classList.contains('is-just-bought')).toBe(true);
+      expect(wickSlotsAfterPeddler[3]!.classList.contains('is-just-bought')).toBe(true);
+
+      const shelfCardsAfterDiscount = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      // 回归验证：已售出的「冰裂」与「夜市商灯」回落静态角色短标且不亮契合，绝不出现幻影「激活 2杂！/3霜！」
+      const postBuyVms = buildShopShelfViewModels(boughtPeddler.state, boughtPeddler.player);
+      expect(postBuyVms[2]!.synergyTag).toBe('推同素');
+      expect(postBuyVms[2]!.synergyMatched).toBe(false);
+      expect(postBuyVms[3]!.synergyTag).toBe('全场85折');
+      expect(postBuyVms[3]!.synergyMatched).toBe(false);
+      expect(shelfCardsAfterDiscount[3]!.collectAllText()).not.toContain('激活 2杂');
+
+      // 补测双门并蒂售出后同样回落「双门融合」而非幻影「激活 3烬！」
+      const dualSoldPlayer: ShopPlayerSnapshot = {
+        ...initialPlayer,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        ],
+      };
+      const dualSoldState: ShopState = {
+        ...state,
+        slots: state.slots.map((s, idx) =>
+          idx === 2
+            ? {
+                slotIndex: 2,
+                category: 'wick',
+                id: 'wick_dual_ember_frost',
+                wickId: 'wick_dual_ember_frost',
+                sect: 'ember',
+                secondarySect: 'frost',
+                rarity: 'rare',
+                isTwin: true,
+                synergyTag: '双门融合',
+                name: '并蒂·冰火盏',
+                basePrice: 40,
+                price: 40,
+                locked: false,
+                sold: true,
+                shortEffect: WICKS_BY_ID.wick_dual_ember_frost!.shortEffect,
+              }
+            : s,
+        ),
+      };
+      const dualSoldVms = buildShopShelfViewModels(dualSoldState, dualSoldPlayer);
+      expect(dualSoldVms[2]!.synergyTag).toBe('双门融合');
+      expect(dualSoldVms[2]!.synergyMatched).toBe(false);
+
+      // 已售出的槽 2/3 不亮折扣样式，未售出且 price < basePrice 的槽 4（12 → 10）必须亮 .is-price-discounted
+      expect(
+        shelfCardsAfterDiscount[2]!.findByClass('iw-shelf-buy-btn')!.classList.contains('is-price-discounted'),
+      ).toBe(false);
+      expect(
+        shelfCardsAfterDiscount[3]!.findByClass('iw-shelf-buy-btn')!.classList.contains('is-price-discounted'),
+      ).toBe(false);
+      expect(boughtPeddler.state.slots[4]!.price).toBeLessThan(boughtPeddler.state.slots[4]!.basePrice);
+      expect(
+        shelfCardsAfterDiscount[4]!.findByClass('iw-shelf-buy-btn')!.classList.contains('is-price-discounted'),
+      ).toBe(true);
+
+      // 全界面严禁泄漏英文枚举
+      expect(root.collectAllText()).not.toMatch(
+        /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|card_pack|gold_wax|cinnabar|glaze|ink_seal|wick_night_peddler)\b/i,
+      );
+
+      // 6. 满 5 槽时悬停货架灯芯：横幅切换为 .is-blocked 且不点亮任何目标槽
+      const full5Player: ShopPlayerSnapshot = {
+        ...boughtPeddler.player,
+        wicks: [
+          ...boughtPeddler.player.wicks,
+          { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        ],
+      };
+      const blockedState: ShopState = {
+        ...boughtPeddler.state,
+        slots: [
+          ...boughtPeddler.state.slots.slice(0, 2),
+          {
+            slotIndex: 2,
+            category: 'wick',
+            id: 'wk_blocked',
+            wickId: 'wick_remnant_ember',
+            sect: 'ember',
+            rarity: 'common',
+            isTwin: false,
+            name: '余烬',
+            basePrice: 14,
+            price: 12,
+            locked: false,
+            sold: false,
+            shortEffect: WICKS_BY_ID.wick_remnant_ember!.shortEffect,
+          },
+          ...boughtPeddler.state.slots.slice(3),
+        ],
+      };
+      shopUI.update(blockedState, full5Player);
+      const blockedCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      blockedCards[2]!.dispatch('mouseenter');
+      const blockedBanner = root.findByClass('iw-wick-preview-banner')!;
+      expect(blockedBanner.classList.contains('is-visible')).toBe(true);
+      expect(blockedBanner.classList.contains('is-blocked')).toBe(true);
+      expect(blockedBanner.classList.contains('is-tier-unlock')).toBe(false);
+      expect(blockedBanner.collectAllText()).toContain('灯芯 5 槽已满（右侧可卖旧腾槽）');
+      expect(root.findAll((e) => e.classList.contains('is-wick-target-slot'))).toHaveLength(0);
+
+      // 7. 进入第 9 夜：清空本夜临时新购灯芯高亮、85 折货架高亮与悬停预览横幅
+      const nextNightState = openNightShop(9, boughtPeddler.player, [], rng);
+      shopUI.update(nextNightState, boughtPeddler.player);
+      expect(root.findAll((e) => e.classList.contains('is-just-bought'))).toHaveLength(0);
+      expect(root.findAll((e) => e.classList.contains('is-price-discounted'))).toHaveLength(0);
+      expect(root.findByClass('iw-wick-preview-banner')!.style.display).toBe('none');
     } finally {
       shopUI.destroy();
     }

@@ -13,11 +13,12 @@ import {
   WAX_SEALS,
   WICKS_BY_ID,
   applyStatModifiers,
+  deriveWickSynergyTag,
   type ShopItemDefinition,
   type StatModifierSet,
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
-import { countTwinWicks } from '../sim/cards/scoring';
+import { countEquippedSects, countTwinWicks } from '../sim/cards/scoring';
 import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   ELEMENTS,
@@ -51,7 +52,9 @@ import type {
   ShopShelfItem,
   ShopState,
   ShopWeaponEntry,
+  WickShelfItem,
 } from '../sim/shop/types';
+import { getWickPhaseLabels } from './WickBarUI';
 import { getSectColor, UI_THEME } from './styles';
 
 export type DeckServiceInteractMode =
@@ -188,6 +191,40 @@ export interface ItemPurchasePreview {
   readonly projectedStats: PlayerStats;
   readonly deltas: readonly StatPreviewDelta[];
   readonly dangerNote: string | null;
+}
+
+export interface WickSectDelta {
+  readonly sect: SectType;
+  readonly sectName: string;
+  readonly color: string;
+  readonly beforeCount: number;
+  readonly afterCount: number;
+  readonly unlockedTier: {
+    readonly requiredCount: number;
+    readonly label: string;
+    readonly description: string;
+  } | null;
+  readonly nextTierRequired: number | null;
+}
+
+export interface WickPurchasePreview {
+  readonly wickId: string;
+  readonly wickName: string;
+  readonly isTwin: boolean;
+  readonly phaseLabels: readonly string[];
+  readonly sectDeltas: readonly WickSectDelta[];
+  readonly unlockedTiers: readonly {
+    readonly sect: SectType;
+    readonly requiredCount: number;
+    readonly label: string;
+    readonly description: string;
+  }[];
+  readonly instantDiscountNote: string | null;
+  readonly badgeLabel: string | null;
+  readonly summaryText: string;
+  readonly detailNote: string | null;
+  readonly canEquip: boolean;
+  readonly blockReason: string | null;
 }
 
 const ELEMENT_RANK_ORDER: Readonly<Record<ElementType, number>> = {
@@ -361,9 +398,185 @@ export function computeWeaponSellRefund(
 }
 
 /**
+ * 预览购入并装备指定货架灯芯后的门派 2/3/5 共鸣激活跃迁、触发阶段标签、夜市实时折扣与槽位/重名/并蒂拦截原因。
+ */
+export function previewWickPurchaseResonance(
+  player: ShopPlayerSnapshot,
+  item: Pick<WickShelfItem, 'wickId' | 'name' | 'sect' | 'secondarySect' | 'isTwin'>,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): WickPurchasePreview {
+  const wickDef = wickCatalog[item.wickId];
+  const equippedCounts = countEquippedSects(player.wicks, wickCatalog);
+
+  const rawSecondary = item.secondarySect ?? wickDef?.secondarySect;
+  const effectiveSecondary =
+    rawSecondary !== undefined && rawSecondary !== item.sect ? rawSecondary : undefined;
+  const candidateSects: readonly SectType[] =
+    effectiveSecondary !== undefined ? [item.sect, effectiveSecondary] : [item.sect];
+  const isTwin = effectiveSecondary !== undefined || item.isTwin;
+
+  const alreadyEquipped = player.wicks.some((w) => w.id === item.wickId);
+  const currentTwinCount = countTwinWicks(player.wicks, wickCatalog);
+
+  let blockReason: string | null = null;
+  if (alreadyEquipped) {
+    blockReason = '已装备同名灯芯';
+  } else if (player.wicks.length >= player.maxWickSlots) {
+    blockReason = `灯芯 ${player.maxWickSlots} 槽已满（右侧可卖旧腾槽）`;
+  } else if (
+    isTwin &&
+    currentTwinCount >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks
+  ) {
+    blockReason = `并蒂已达上限 (${currentTwinCount}/${DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks})`;
+  }
+  const canEquip = blockReason === null;
+
+  const sectDeltas: WickSectDelta[] = [];
+  const unlockedTiers: {
+    readonly sect: SectType;
+    readonly requiredCount: number;
+    readonly label: string;
+    readonly description: string;
+  }[] = [];
+
+  for (let i = 0; i < candidateSects.length; i++) {
+    const sect = candidateSects[i]!;
+    const sectEntry = SECTS[sect];
+    const beforeCount = equippedCounts[sect];
+    const afterCount = beforeCount + 1;
+
+    let unlockedTier: WickSectDelta['unlockedTier'] = null;
+    let nextTierRequired: number | null = null;
+
+    for (let t = 0; t < sectEntry.tiers.length; t++) {
+      const tier = sectEntry.tiers[t]!;
+      if (beforeCount < tier.requiredCount && afterCount >= tier.requiredCount) {
+        unlockedTier = {
+          requiredCount: tier.requiredCount,
+          label: tier.label,
+          description: tier.description,
+        };
+      }
+      if (nextTierRequired === null && tier.requiredCount > afterCount) {
+        nextTierRequired = tier.requiredCount;
+      }
+    }
+
+    sectDeltas.push({
+      sect,
+      sectName: sectEntry.name,
+      color: getSectColor(sect),
+      beforeCount,
+      afterCount,
+      unlockedTier,
+      nextTierRequired,
+    });
+
+    if (unlockedTier !== null) {
+      unlockedTiers.push({
+        sect,
+        requiredCount: unlockedTier.requiredCount,
+        label: unlockedTier.label,
+        description: unlockedTier.description,
+      });
+    }
+  }
+
+  const shopPriceMult = wickDef?.ruleModifiers?.shopPriceMult;
+  const hasShopDiscount =
+    shopPriceMult !== undefined &&
+    Number.isFinite(shopPriceMult) &&
+    shopPriceMult > 0 &&
+    shopPriceMult < 1;
+  const isDiscountWick = item.wickId === 'wick_night_peddler' || hasShopDiscount;
+  const discountDigits = hasShopDiscount ? Math.round(shopPriceMult * 100) : 85;
+
+  const nightEndInkHook = wickDef?.eventHooks?.find(
+    (hook) => hook.event === 'on_night_end' && hook.effect === 'gain_ink',
+  );
+  const nightEndInkAmount =
+    typeof nightEndInkHook?.params?.amount === 'number' && nightEndInkHook.params.amount > 0
+      ? nightEndInkHook.params.amount
+      : item.wickId === 'wick_night_peddler'
+        ? 8
+        : 0;
+
+  const instantDiscountNote =
+    isDiscountWick && !alreadyEquipped
+      ? nightEndInkAmount > 0
+        ? `购后本夜剩余货架立刻享 ${discountDigits} 折，且每夜多得 +${nightEndInkAmount} 墨滴`
+        : `购后本夜剩余货架立刻享 ${discountDigits} 折`
+      : null;
+
+  let badgeLabel: string | null = null;
+  if (!alreadyEquipped) {
+    if (unlockedTiers.length >= 2) {
+      badgeLabel = `激活 ${unlockedTiers
+        .map((u) => `${u.requiredCount}${SECTS[u.sect].name.slice(0, 1)}`)
+        .join('+')}！`;
+    } else if (unlockedTiers.length === 1) {
+      const only = unlockedTiers[0]!;
+      const shortSect = SECTS[only.sect].name.slice(0, 1);
+      badgeLabel =
+        only.requiredCount >= 5
+          ? `满 ${only.requiredCount}${shortSect}质变！`
+          : `激活 ${only.requiredCount}${shortSect}！`;
+    } else if (isDiscountWick) {
+      badgeLabel =
+        nightEndInkAmount > 0
+          ? `全场${discountDigits}折 · +${nightEndInkAmount}墨`
+          : `全场${discountDigits}折`;
+    }
+  }
+
+  const stepTexts = sectDeltas.map((delta) => {
+    const shortSect = delta.sectName.slice(0, 1);
+    if (delta.unlockedTier !== null) {
+      if (delta.unlockedTier.requiredCount >= 5) {
+        return `${shortSect} ${delta.beforeCount}→${delta.afterCount}（满 ${delta.unlockedTier.requiredCount}${shortSect}质变！）`;
+      }
+      return `${shortSect} ${delta.beforeCount}→${delta.afterCount}（激活「${delta.unlockedTier.label}」）`;
+    }
+    if (delta.nextTierRequired !== null) {
+      const remaining = delta.nextTierRequired - delta.afterCount;
+      return `${shortSect} ${delta.beforeCount}→${delta.afterCount}（距 ${delta.nextTierRequired}${shortSect} 差 ${remaining} 枚）`;
+    }
+    return `${shortSect} ${delta.beforeCount}→${delta.afterCount}（已满 5 档）`;
+  });
+
+  const summaryText =
+    blockReason !== null
+      ? `无法直接装备「${item.name}」：${blockReason}`
+      : `预览装备「${item.name}」：${stepTexts.join(' · ')}`;
+
+  const detailNote = alreadyEquipped
+    ? wickDef?.description ?? null
+    : unlockedTiers.length > 0
+      ? `${unlockedTiers.map((u) => `${u.label}：${u.description}`).join('；')}${instantDiscountNote ? `；${instantDiscountNote}` : ''}`
+      : instantDiscountNote !== null
+        ? instantDiscountNote
+        : wickDef?.description ?? null;
+
+  return {
+    wickId: item.wickId,
+    wickName: item.name,
+    isTwin,
+    phaseLabels: getWickPhaseLabels(wickDef),
+    sectDeltas,
+    unlockedTiers,
+    instantDiscountNote,
+    badgeLabel,
+    summaryText,
+    detailNote,
+    canEquip,
+    blockReason,
+  };
+}
+
+/**
  * 格式化 8 格货架商品视图模型：
  * - 精准预判武器 T1→T4 级联合成升阶
- * - 精准预判灯芯 5 槽上限、重名限制与「并蒂」2 件硬上限，并产出可读原因
+ * - 精准预判灯芯 2/3/5 门派共鸣激活、触发阶段、5 槽上限、重名限制与「并蒂」2 件硬上限，并产出可读原因
  * - 精准呈现器物四品阶色带、流派契合标记、唯一/限持件数上限与禁购原因
  */
 export function buildShopShelfViewModels(
@@ -374,8 +587,6 @@ export function buildShopShelfViewModels(
 ): readonly ShelfCardViewModel[] {
   const hasPendingCardPack = state.pendingCardPack !== null;
   const hasPendingManualPack = state.pendingManualPack !== null;
-  const equippedWickIds = new Set(player.wicks.map((w) => w.id));
-  const currentTwinCount = countTwinWicks(player.wicks, wickCatalog);
   const equippedSects = new Set<SectType>();
   for (let i = 0; i < player.wicks.length; i++) {
     const w = player.wicks[i]!;
@@ -432,6 +643,9 @@ export function buildShopShelfViewModels(
       }
 
       case 'wick': {
+        const wickDef = wickCatalog[item.wickId];
+        const preview = previewWickPurchaseResonance(player, item, wickCatalog);
+
         categoryLabel = '灯芯';
         rarity = item.rarity;
         isLegendary = item.rarity === 'legendary';
@@ -443,14 +657,21 @@ export function buildShopShelfViewModels(
           subtitle = `${SECTS[item.sect].name} · ${RARITY_CN[item.rarity]}`;
         }
 
-        if (!disabledReason) {
-          if (equippedWickIds.has(item.wickId)) {
-            disabledReason = '已装备同名灯芯';
-          } else if (player.wicks.length >= player.maxWickSlots) {
-            disabledReason = `灯芯 ${player.maxWickSlots} 槽已满`;
-          } else if (item.isTwin && currentTwinCount >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks) {
-            disabledReason = `并蒂已达上限 (${currentTwinCount}/${DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks})`;
-          }
+        const fallbackTag =
+          item.synergyTag ?? (wickDef ? deriveWickSynergyTag(wickDef) : undefined);
+        const alreadyEquipped = preview.blockReason === '已装备同名灯芯';
+        synergyTag = item.sold || alreadyEquipped ? fallbackTag : (preview.badgeLabel ?? fallbackTag);
+        synergyMatched =
+          !item.sold &&
+          !alreadyEquipped &&
+          (preview.unlockedTiers.length > 0 ||
+            preview.sectDeltas.some((d) => d.beforeCount > 0) ||
+            preview.instantDiscountNote !== null ||
+            item.wickId === 'wick_night_peddler');
+        ownedBadge = preview.phaseLabels[0];
+
+        if (!disabledReason && preview.blockReason) {
+          disabledReason = preview.blockReason;
         }
         break;
       }
