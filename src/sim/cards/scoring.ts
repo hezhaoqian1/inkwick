@@ -1441,19 +1441,35 @@ export function scoreHand(
       activeSectBonuses.push({ sectId: entry.sectId, count: entry.count, tier: entry.tier });
     }
 
-    // 判定是否存在多门派平加倍率与乘算倍率的跨门派冲突（需要拆分同门派平加与乘算以保证全平加先于全乘算）
-    const activeFlatMultCount = activeEntries.filter((e) => (e.tier.addMult ?? 0) !== 0).length;
-    const activeMulCount = activeEntries.filter((e) => (e.tier.mulMult ?? 1) !== 1).length;
-    const splitCombinedBaseSteps = activeFlatMultCount >= 2 && activeMulCount >= 1;
+    // 判定是否存在位于某个乘算门派（mulMult !== 1）之后的混合平加+乘算门派（例如合法 5 槽构筑「3杂 + 2影」），
+    // 需要拆分该类门派的平加与乘算以保证全平加倍率严格先于全乘算倍率；单门派或无冲突时维持单 step 语义。
+    let seenBaseMul = false;
+    let splitCombinedBaseSteps = false;
+    for (let i = 0; i < activeEntries.length; i++) {
+      const t = activeEntries[i]!.tier;
+      const hasFlat = (t.addMult ?? 0) !== 0;
+      const hasMul = (t.mulMult ?? 1) !== 1;
+      if (hasFlat && hasMul && seenBaseMul) {
+        splitCombinedBaseSteps = true;
+        break;
+      }
+      if (hasMul) {
+        seenBaseMul = true;
+      }
+    }
 
-    // Pass 6a：先结算所有纯平加门派（mulMult === 1）的基础加成；若存在跨门派平加/乘区冲突，也一并先结算混合门派的平加部分
+    // Pass 6a：先结算所有纯平加门派（mulMult === 1）以及拆分态下带平加筹码/倍率的混合门派（避免给纯乘算门派发空 step）
+    const handledBaseFlatFlags: boolean[] = new Array(activeEntries.length).fill(false);
     for (let i = 0; i < activeEntries.length; i++) {
       const { sectId, sectDef, tier } = activeEntries[i]!;
       const deltaChips = tier.addChips ?? 0;
       const deltaMult = tier.addMult ?? 0;
       const mulMult = tier.mulMult ?? 1;
+      const handleInPass6a =
+        mulMult === 1 || (splitCombinedBaseSteps && (deltaChips !== 0 || deltaMult !== 0));
 
-      if (mulMult === 1 || splitCombinedBaseSteps) {
+      if (handleInPass6a) {
+        handledBaseFlatFlags[i] = true;
         const modChanged = mergeSpellModifier(spellModifiers, tier.spellModifier);
         if (deltaChips !== 0) {
           chips += deltaChips;
@@ -1475,14 +1491,14 @@ export function scoreHand(
       }
     }
 
-    // Pass 6b：再结算所有带乘算倍率（mulMult !== 1）的门派基础加成（未拆分时合并其自身平加+乘算为 1 step）
+    // Pass 6b：再结算所有带乘算倍率（mulMult !== 1）的门派基础加成；未在 Pass 6a 处理的门派在此合并其自身平加/词条与乘算为 1 step
     for (let i = 0; i < activeEntries.length; i++) {
       const { sectId, sectDef, tier } = activeEntries[i]!;
       const mulMult = tier.mulMult ?? 1;
       if (mulMult === 1) {
         continue;
       }
-      if (splitCombinedBaseSteps) {
+      if (handledBaseFlatFlags[i]) {
         mult *= mulMult;
         steps.push({
           sourceType: 'sect',
@@ -1550,13 +1566,28 @@ export function scoreHand(
       }
     }
 
-    const specFlatMultCount = matchedSpecialties.filter((s) => s.specMult !== 0).length;
-    const specMulCount = matchedSpecialties.filter((s) => s.specMulMult !== 1).length;
-    const splitCombinedSpecSteps = specFlatMultCount >= 2 && specMulCount >= 1;
-
+    let seenSpecMul = false;
+    let splitCombinedSpecSteps = false;
     for (let i = 0; i < matchedSpecialties.length; i++) {
       const s = matchedSpecialties[i]!;
-      if (s.specMulMult === 1 || splitCombinedSpecSteps) {
+      const hasFlat = s.specMult !== 0;
+      const hasMul = s.specMulMult !== 1;
+      if (hasFlat && hasMul && seenSpecMul) {
+        splitCombinedSpecSteps = true;
+        break;
+      }
+      if (hasMul) {
+        seenSpecMul = true;
+      }
+    }
+
+    const handledSpecFlatFlags: boolean[] = new Array(matchedSpecialties.length).fill(false);
+    for (let i = 0; i < matchedSpecialties.length; i++) {
+      const s = matchedSpecialties[i]!;
+      const handleInSpecPassA =
+        s.specMulMult === 1 || (splitCombinedSpecSteps && (s.specChips !== 0 || s.specMult !== 0));
+      if (handleInSpecPassA) {
+        handledSpecFlatFlags[i] = true;
         if (s.specChips !== 0) chips += s.specChips;
         if (s.specMult !== 0) mult += s.specMult;
         if (s.specChips !== 0 || s.specMult !== 0) {
@@ -1575,7 +1606,7 @@ export function scoreHand(
     for (let i = 0; i < matchedSpecialties.length; i++) {
       const s = matchedSpecialties[i]!;
       if (s.specMulMult === 1) continue;
-      if (splitCombinedSpecSteps) {
+      if (handledSpecFlatFlags[i]) {
         mult *= s.specMulMult;
         steps.push({
           sourceType: 'sect',

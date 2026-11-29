@@ -2040,6 +2040,41 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     });
     expect(resBothHybrid.finalMult).toBeCloseTo((2 + 8 + 6) * 1.25 * 1.2 * 1.1, 4);
     assertStepsReplayConsistent(resBothHybrid);
+
+    // 合法 5 槽构筑「3杂(+45筹, +6倍, ×1.2) + 2影(×1.24)」：
+    // 2影在枚举序排在3杂前，仍须保证 3杂平加(+6倍) 先于 2影(×1.24) 与 3杂(×1.2) 结算，且 2影不产生冗余空 step
+    const res3Misc2Shadow = scoreHand(shadowPair, {
+      wicks: [
+        { id: 'm1', sect: 'misc', stacks: 0 },
+        { id: 'm2', sect: 'misc', stacks: 0 },
+        { id: 'm3', sect: 'misc', stacks: 0 },
+        { id: 'sh1', sect: 'shadow', stacks: 0 },
+        { id: 'sh2', sect: 'shadow', stacks: 0 },
+      ],
+      wickCatalog: {},
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bug4b-3misc-2shadow'),
+    });
+    const miscFlatIdx = res3Misc2Shadow.steps.findIndex(
+      (s) => s.sourceType === 'sect' && s.sourceId === 'misc' && s.multDelta === 6,
+    );
+    const shadowMulSteps = res3Misc2Shadow.steps.filter(
+      (s) => s.sourceType === 'sect' && s.sourceId === 'shadow',
+    );
+    const shadowMulIdx = res3Misc2Shadow.steps.findIndex(
+      (s) => s.sourceType === 'sect' && s.sourceId === 'shadow' && s.xMult === 1.24,
+    );
+    const miscMulIdx = res3Misc2Shadow.steps.findIndex(
+      (s) => s.sourceType === 'sect' && s.sourceId === 'misc' && s.xMult === 1.2,
+    );
+    expect(miscFlatIdx).toBeGreaterThan(-1);
+    expect(shadowMulSteps).toHaveLength(1); // 2影保持单条干净乘算步，零冗余空步
+    expect(shadowMulIdx).toBeGreaterThan(miscFlatIdx);
+    expect(miscMulIdx).toBeGreaterThan(shadowMulIdx);
+    // (2 + 6) * 1.24 * 1.2 * 1.1 = 13.0944（旧 bug 漏拆会落成 (2*1.24+6)*1.2*1.1 = 11.1936，少算 14.5%）
+    expect(res3Misc2Shadow.finalMult).toBeCloseTo((2 + 6) * 1.24 * 1.2 * 1.1, 4);
+    assertStepsReplayConsistent(res3Misc2Shadow);
   });
 
   it('BUG-4c：on_held_card 按槽位 0..N-1 外层 × heldCards 内层结算，[藏霜袖, 玄冰魄] 严格优于反序', () => {
