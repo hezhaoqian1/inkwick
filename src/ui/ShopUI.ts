@@ -13,6 +13,7 @@ import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
   type ElementType,
+  type HandType,
   type PlayerStats,
   type WeaponId,
 } from '../sim/contracts';
@@ -117,6 +118,8 @@ export class ShopUI {
   private recentlyBoughtItemIds = new Set<string>();
   private prevStatsSnapshot: PlayerStats | null = null;
   private recentlyChangedStats = new Set<keyof PlayerStats>();
+  private prevManualLevels: Partial<Record<HandType, number>> | null = null;
+  private recentlyUpgradedManuals = new Set<HandType>();
   private toastMessage = '拖拽灯芯调序；悬停兵刃看合成，悬停器物看属性';
 
   private lastState: ShopState | null = null;
@@ -190,6 +193,7 @@ export class ShopUI {
   }
 
   update(state: ShopState, player: ShopPlayerSnapshot): void {
+    const prevNight = this.lastState?.night ?? null;
     this.lastState = state;
     this.lastPlayer = player;
     if (!this.rootEl) return;
@@ -197,6 +201,22 @@ export class ShopUI {
     this.hoveredMergeWeaponId = null;
     this.hoveredMergeTier = null;
     this.hoveredItemId = null;
+
+    if (prevNight !== null && prevNight !== state.night) {
+      this.recentlyUpgradedManuals.clear();
+      this.prevManualLevels = null;
+    }
+
+    if (this.prevManualLevels !== null) {
+      for (const h of HAND_TYPES_ASCENDING) {
+        const prevLv = Math.max(1, Math.floor(this.prevManualLevels[h] ?? 1));
+        const nextLv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
+        if (nextLv > prevLv) {
+          this.recentlyUpgradedManuals.add(h);
+        }
+      }
+    }
+    this.prevManualLevels = { ...player.manualLevels };
 
     const nextOwnedCounts = new Map<string, number>();
     if (player.ownedItemIds) {
@@ -932,7 +952,15 @@ export class ShopUI {
     for (const h of HAND_TYPES_ASCENDING) {
       const lv = player.manualLevels[h] ?? 1;
       const meta = HAND_BASE_STATS[h];
-      const cell = createEl(doc, 'div', `iw-manual-cell${lv > 1 ? ' is-upgraded' : ''}`);
+      const cellClass = [
+        'iw-manual-cell',
+        lv > 1 ? 'is-upgraded' : '',
+        this.recentlyUpgradedManuals.has(h) ? 'is-just-upgraded' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const cell = createEl(doc, 'div', cellClass);
+      cell.dataset.handType = h;
       cell.append(createEl(doc, 'span', undefined, meta.name), createEl(doc, 'span', undefined, `Lv.${lv}`));
       manualGrid.appendChild(cell);
     }
@@ -1121,27 +1149,51 @@ export class ShopUI {
     const pendingManual = state.pendingManualPack;
     if (!pendingManual) return;
 
+    const remainingPicks = Math.max(1, Math.floor(pendingManual.remainingPicks ?? 1));
+    const levelsPerPick = Math.max(1, Math.floor(pendingManual.levelsPerPick ?? 1));
+    const isWide = pendingManual.choices.length >= 4;
+
     const modal = createEl(doc, 'div', 'iw-pack-modal');
-    const box = createEl(doc, 'div', 'iw-panel iw-pack-box iw-manual-pack-box');
+    const box = createEl(
+      doc,
+      'div',
+      `iw-panel iw-pack-box iw-manual-pack-box${isWide ? ' is-wide' : ''}`,
+    );
 
     const head = createEl(doc, 'div');
     head.style.textAlign = 'center';
-    const headTitle = createEl(doc, 'div', undefined, '开启秘籍卷轴 · 3 选 1 诀谱');
+    const packTitle = pendingManual.packName ? `研习「${pendingManual.packName}」` : '开启秘籍卷轴';
+    const titleText = `${packTitle}（任选 ${remainingPicks} 本${levelsPerPick > 1 ? ` · 每本 +${levelsPerPick} 级` : ''}）`;
+    const headTitle = createEl(doc, 'div', undefined, titleText);
     headTitle.style.fontSize = '17px';
     headTitle.style.fontWeight = '900';
     headTitle.style.color = '#F2B35B';
+    head.appendChild(headTitle);
+
+    if (pendingManual.packTag) {
+      const tagRow = createEl(doc, 'div', 'iw-pack-tag-row');
+      tagRow.appendChild(createEl(doc, 'span', 'iw-shelf-tag is-matched', pendingManual.packTag));
+      head.appendChild(tagRow);
+    }
+
     const headSub = createEl(
       doc,
       'div',
       undefined,
-      '任选 1 本诀谱永久升 1 级（含 1 本构筑亲和诀谱），或跳过不学',
+      levelsPerPick > 1
+        ? `点击下方诀谱永久直升 ${levelsPerPick} 级（剩余 ${remainingPicks} 次选择），或跳过不学`
+        : `点击下方诀谱永久升 1 级（剩余 ${remainingPicks} 次选择），或跳过不学`,
     );
     headSub.style.fontSize = '12px';
     headSub.style.color = '#B8AC97';
     headSub.style.marginTop = '3px';
-    head.append(headTitle, headSub);
+    head.appendChild(headSub);
 
-    const choicesEl = createEl(doc, 'div', 'iw-manual-pack-choices');
+    const choicesEl = createEl(
+      doc,
+      'div',
+      `iw-manual-pack-choices${isWide ? ' is-wide' : ''}`,
+    );
     const choiceVms = buildManualPackChoicesViewModel(pendingManual, player.manualLevels);
 
     for (const choice of choiceVms) {
@@ -1154,7 +1206,7 @@ export class ShopUI {
         createEl(
           doc,
           'span',
-          'iw-manual-scroll-lv',
+          `iw-manual-scroll-lv${levelsPerPick > 1 ? ' is-double-level' : ''}`,
           `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`,
         ),
       );
@@ -1169,14 +1221,20 @@ export class ShopUI {
 
       const growthPill = createEl(doc, 'div', 'iw-manual-scroll-growth', choice.growthText);
       const descEl = createEl(doc, 'div', 'iw-manual-scroll-desc', choice.description);
-      const ctaEl = createEl(doc, 'div', 'iw-manual-scroll-cta', '研习此诀');
+      const ctaEl = createEl(
+        doc,
+        'div',
+        'iw-manual-scroll-cta',
+        levelsPerPick > 1 ? `研习此诀（+${levelsPerPick} 级）` : '研习此诀',
+      );
 
       cardBtn.append(cardHead, titleEl, mathBox, growthPill, descEl, ctaEl);
       cardBtn.addEventListener('click', () => this.callbacks.onPickManual?.(choice.choiceIndex));
       choicesEl.appendChild(cardBtn);
     }
 
-    const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不学');
+    const skipLabel = remainingPicks > 1 ? '跳过剩余选择' : '跳过不学';
+    const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', skipLabel);
     skipBtn.type = 'button';
     skipBtn.addEventListener('click', () => this.callbacks.onSkipManual?.());
 
@@ -1208,5 +1266,7 @@ export class ShopUI {
     this.recentlyBoughtItemIds.clear();
     this.prevStatsSnapshot = null;
     this.recentlyChangedStats.clear();
+    this.prevManualLevels = null;
+    this.recentlyUpgradedManuals.clear();
   }
 }

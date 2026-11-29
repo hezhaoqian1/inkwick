@@ -45,6 +45,7 @@ import {
 import type { Card } from '../../src/sim/contracts';
 import type {
   CardPackShelfItem,
+  ManualShelfItem,
   ShopPlayerSnapshot,
   ShopState,
   StatItemShelfItem,
@@ -56,6 +57,8 @@ import {
   CARD_PACKS_BY_ID,
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
+  MANUAL_PACK_CATALOG,
+  MANUAL_PACKS_BY_ID,
   SHOP_ITEMS_BY_ID,
   SHOP_SHELF_CONFIG,
 } from '../../src/data/shop';
@@ -421,10 +424,12 @@ describe('shop — 道具属性边界、符牌包 3 选 1、诀谱升级与赌�
     if (!boughtItem.ok) return;
     expect(boughtItem.player.stats.dodge).toBeLessThanOrEqual(PLAYER_STAT_BOUNDS.maxDodge);
 
-    // 买秘籍卷轴槽 7（3 选 1 诀谱包，定价 16 墨）：进入 pendingManualPack -> 选第 1 本升至 Lv.2
+    // 买秘籍卷轴槽 7（3 选 1 诀谱包）：进入 pendingManualPack -> 选第 1 本升至 Lv.2
     const manualSlot = boughtItem.state.slots[7]!;
     expect(manualSlot.category).toBe('manual');
-    expect(manualSlot.basePrice).toBe(MANUAL_PACK_BASE_PRICE);
+    if (manualSlot.category === 'manual') {
+      expect(manualSlot.basePrice).toBe(MANUAL_PACKS_BY_ID[manualSlot.packId!]!.price);
+    }
     const boughtManual = buyShelfItem(boughtItem.state, boughtItem.player, 7, rng);
     expect(boughtManual.ok).toBe(true);
     if (!boughtManual.ok || manualSlot.category !== 'manual') return;
@@ -2198,5 +2203,430 @@ describe('shop — 夜市第 2 类：6 种符牌包池（阶段解锁 / 流派�
       seenFallback.add((sFallback.slots[6] as CardPackShelfItem).packId!);
     }
     expect(seenFallback.size).toBe(2);
+  });
+});
+
+describe('shop — 夜市第 3 类：5 种秘籍卷轴池（第 1 夜快路径 / 阶段解锁 / 大牌 +2 级 / 门派双亲和 / 4 选 2 双卷与宗师孤本）', () => {
+  const makeManualSlot = (
+    packId: keyof typeof MANUAL_PACKS_BY_ID,
+    slotIndex = 7,
+  ): ManualShelfItem => {
+    const def = MANUAL_PACKS_BY_ID[packId]!;
+    return {
+      slotIndex,
+      category: 'manual',
+      id: def.id === 'manual_standard' ? 'shop_manual_pack' : def.id,
+      packId: def.id,
+      packKind: def.kind,
+      rarity: def.rarity,
+      levelsPerPick: def.levelsPerPick,
+      synergyTag: def.synergyTag,
+      handType: 'flush',
+      manualName: def.name,
+      name: def.name,
+      basePrice: def.price,
+      price: def.price,
+      locked: false,
+      sold: false,
+      offerCount: def.offerCount,
+      pickCount: def.pickCount,
+      shortEffect: def.shortEffect,
+    };
+  };
+
+  it('第 1 夜快路径：严格仅刷常规秘籍卷轴（16 墨 / 3 选 1 / +1 级 / 旧 id 兼容），且零额外 RNG 消耗', () => {
+    const luckyPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      stats: {
+        ...createInitialShopPlayer('lantern_bearer', 500).stats,
+        luck: 50,
+      },
+    };
+
+    const rngFresh = new SeededRng('manual-n1-fast-path');
+    const sFresh = openNightShop(1, luckyPlayer, [], rngFresh);
+    expect((sFresh.slots[7] as ManualShelfItem).packId).toBe('manual_standard');
+    const rngAfterFresh = rngFresh.next();
+
+    // 预锁第 7 槽跳过 generateManualSlot，对比剩余 RNG 流完全一致，证明第 1 夜 1 候选快路径消耗 0 次 RNG
+    const rngPreserved = new SeededRng('manual-n1-fast-path');
+    const lockedManual = { ...makeManualSlot('manual_standard'), locked: true };
+    openNightShop(1, luckyPlayer, [lockedManual], rngPreserved);
+    const rngAfterPreserved = rngPreserved.next();
+    expect(rngAfterFresh).toBe(rngAfterPreserved);
+
+    const rngProbe = new SeededRng('manual-n1-repeat');
+    for (let i = 0; i < 40; i++) {
+      const shop = openNightShop(1, luckyPlayer, [], rngProbe);
+      const manualSlot = shop.slots[7] as ManualShelfItem;
+      expect(manualSlot.category).toBe('manual');
+      expect(manualSlot.id).toBe('shop_manual_pack');
+      expect(manualSlot.packId).toBe('manual_standard');
+      expect(manualSlot.packKind).toBe('standard');
+      expect(manualSlot.rarity).toBe('common');
+      expect(manualSlot.basePrice).toBe(MANUAL_PACK_BASE_PRICE);
+      expect(manualSlot.offerCount).toBe(3);
+      expect(manualSlot.pickCount).toBe(1);
+      expect(manualSlot.levelsPerPick).toBe(1);
+      expect(manualSlot.synergyTag).toBe('均衡研习');
+    }
+  });
+
+  it('阶段解锁 (minNight)：第 1–4 夜禁珍/绝品，第 5–8 夜解锁大牌秘典与双卷并修册（禁宗师孤本），第 9+ 夜解锁宗师孤本', () => {
+    const luckyPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      stats: {
+        ...createInitialShopPlayer('lantern_bearer', 500).stats,
+        luck: 50,
+      },
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+
+    // 第 1–4 夜：严禁 rare / legendary
+    const rngEarly = new SeededRng('manual-gating-n1-4');
+    const seenN2To4 = new Set<string>();
+    for (let night = 1; night <= 4; night++) {
+      for (let i = 0; i < 40; i++) {
+        const shop = openNightShop(night, luckyPlayer, [], rngEarly);
+        const slot = shop.slots[7] as ManualShelfItem;
+        const def = MANUAL_PACKS_BY_ID[slot.packId!]!;
+        expect(def.minNight).toBeLessThanOrEqual(night);
+        expect(slot.rarity).not.toBe('rare');
+        expect(slot.rarity).not.toBe('legendary');
+        if (night >= 2) {
+          seenN2To4.add(slot.packId!);
+        }
+      }
+    }
+    expect(seenN2To4.has('manual_standard')).toBe(true);
+    expect(seenN2To4.has('manual_sect_codex')).toBe(true);
+
+    // 第 5–8 夜：解锁大牌秘典 (minNight=5) 与双卷并修册 (minNight=6)，绝不出现宗师孤本 (minNight=9)
+    const rngMid = new SeededRng('manual-gating-n5-8');
+    let sawHighHand = false;
+    let sawDoubleScroll = false;
+    for (let night = 5; night <= 8; night++) {
+      for (let i = 0; i < 80; i++) {
+        const shop = openNightShop(night, luckyPlayer, [], rngMid);
+        const slot = shop.slots[7] as ManualShelfItem;
+        const def = MANUAL_PACKS_BY_ID[slot.packId!]!;
+        expect(def.minNight).toBeLessThanOrEqual(night);
+        expect(slot.packId).not.toBe('manual_grandmaster_tome');
+        if (night === 5) {
+          expect(slot.packId).not.toBe('manual_double_scroll');
+        }
+        if (slot.packId === 'manual_high_hand') {
+          sawHighHand = true;
+          expect(slot.levelsPerPick).toBe(2);
+          expect(slot.offerCount).toBe(3);
+          expect(slot.pickCount).toBe(1);
+        }
+        if (slot.packId === 'manual_double_scroll') {
+          sawDoubleScroll = true;
+          expect(slot.levelsPerPick).toBe(1);
+          expect(slot.offerCount).toBe(4);
+          expect(slot.pickCount).toBe(2);
+        }
+      }
+    }
+    expect(sawHighHand).toBe(true);
+    expect(sawDoubleScroll).toBe(true);
+
+    // 第 9+ 夜：解锁绝品宗师孤本 (4 选 2, +2 级)
+    const rngLate = new SeededRng('manual-gating-n9-plus');
+    let sawGrandmaster = false;
+    for (let i = 0; i < 200; i++) {
+      const shop = openNightShop(9, luckyPlayer, [], rngLate);
+      const slot = shop.slots[7] as ManualShelfItem;
+      if (slot.packId === 'manual_grandmaster_tome') {
+        sawGrandmaster = true;
+        expect(slot.rarity).toBe('legendary');
+        expect(slot.offerCount).toBe(4);
+        expect(slot.pickCount).toBe(2);
+        expect(slot.levelsPerPick).toBe(2);
+      }
+    }
+    expect(sawGrandmaster).toBe(true);
+  });
+
+  it('大牌秘典 (manual_high_hand)：60 种子绝不出现单牌/对子/两对，选定后直升 +2 级并收口', () => {
+    const lowHands = new Set(['high_card', 'pair', 'two_pair']);
+    // 故意装备会推高 high_card/two_pair 亲和的烬门灯芯，验证大牌秘典依然严格滤除低牌型
+    const emberPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ],
+      manualLevels: {
+        ...createInitialShopPlayer('lantern_bearer', 500).manualLevels,
+        high_card: 4,
+        pair: 3,
+      },
+    };
+
+    for (let seedIdx = 0; seedIdx < 60; seedIdx++) {
+      const rng = new SeededRng(`manual-high-hand-${seedIdx}`);
+      const baseShop = openNightShop(7, emberPlayer, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 7 ? makeManualSlot('manual_high_hand') : s)),
+      };
+      const opened = buyShelfItem(shop, emberPlayer, 7, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingManualPack!;
+      expect(pending.packId).toBe('manual_high_hand');
+      expect(pending.packName).toBe('大牌秘典');
+      expect(pending.packTag).toBe('大牌直冲 +2级');
+      expect(pending.remainingPicks).toBe(1);
+      expect(pending.levelsPerPick).toBe(2);
+      expect(pending.choices).toHaveLength(3);
+      expect(new Set(pending.choices).size).toBe(3);
+      for (const ht of pending.choices) {
+        expect(lowHands.has(ht)).toBe(false);
+      }
+
+      const targetHand = pending.choices[0]!;
+      const prevLevel = opened.player.manualLevels[targetHand] ?? 1;
+      const picked = pickManualFromPack(opened.state, opened.player, 0);
+      expect(picked.ok).toBe(true);
+      if (!picked.ok) return;
+      expect(picked.handType).toBe(targetHand);
+      expect(picked.newLevel).toBe(prevLevel + 2);
+      expect(picked.player.manualLevels[targetHand]).toBe(prevLevel + 2);
+      expect(picked.state.pendingManualPack).toBeNull();
+      expect(canLeaveShop(picked.state)).toBe(true);
+    }
+  });
+
+  it('本门秘传卷 (manual_sect_codex)：提供 2 本不重复构筑亲和诀谱，非散牌构筑排除单牌，散牌构筑放行单牌', () => {
+    // 霜门双芯：构筑亲和池为 ['flush', 'straight_flush']，共 2 个亲和牌型 -> 前 2 项必全部命中且互不重复，且 60 次绝不出现 high_card
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const rngFrost = new SeededRng('manual-sect-codex-frost');
+    for (let i = 0; i < 60; i++) {
+      const baseShop = openNightShop(4, frostPlayer, [], rngFrost);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 7 ? makeManualSlot('manual_sect_codex') : s)),
+      };
+      const opened = buyShelfItem(shop, frostPlayer, 7, rngFrost);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending = opened.state.pendingManualPack!;
+      expect(pending.packId).toBe('manual_sect_codex');
+      expect(pending.packName).toBe('本门秘传卷');
+      expect(pending.packTag).toBe('门派专精');
+      expect(pending.choices).toHaveLength(3);
+      expect(new Set(pending.choices).size).toBe(3);
+      // 2 本保底亲和：前两项必须分别是 flush 与 straight_flush
+      expect(new Set([pending.choices[0], pending.choices[1]])).toEqual(
+        new Set(['flush', 'straight_flush']),
+      );
+      expect(pending.choices).not.toContain('high_card');
+    }
+
+    // 散牌构筑路径 A：high_card 诀谱等级 >= 2 -> 允许刷出 high_card
+    const highCardLvPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      manualLevels: {
+        ...createInitialShopPlayer('lantern_bearer', 500).manualLevels,
+        high_card: 2,
+      },
+    };
+    let sawHighCardByLevel = false;
+    const rngLv = new SeededRng('manual-sect-codex-hc-level');
+    for (let i = 0; i < 30; i++) {
+      const baseShop = openNightShop(4, highCardLvPlayer, [], rngLv);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 7 ? makeManualSlot('manual_sect_codex') : s)),
+      };
+      const opened = buyShelfItem(shop, highCardLvPlayer, 7, rngLv);
+      expect(opened.ok).toBe(true);
+      if (opened.ok && opened.state.pendingManualPack!.choices.includes('high_card')) {
+        sawHighCardByLevel = true;
+      }
+    }
+    expect(sawHighCardByLevel).toBe(true);
+
+    // 散牌构筑路径 B：装备泼墨全收 (allCardsScore) 或燃灰窑 (per_non_scoring_card / high_card) -> 允许刷出 high_card
+    for (const wickId of ['wick_all_in_ink', 'wick_ash_kiln'] as const) {
+      const hcWickPlayer: ShopPlayerSnapshot = {
+        ...createInitialShopPlayer('lantern_bearer', 500),
+        wicks: [{ id: wickId, sect: wickId === 'wick_ash_kiln' ? 'ember' : 'misc', stacks: 0 }],
+      };
+      let sawHighCardByWick = false;
+      const rngWick = new SeededRng(`manual-sect-codex-${wickId}`);
+      for (let i = 0; i < 30; i++) {
+        const baseShop = openNightShop(4, hcWickPlayer, [], rngWick);
+        const shop: ShopState = {
+          ...baseShop,
+          slots: baseShop.slots.map((s, idx) => (idx === 7 ? makeManualSlot('manual_sect_codex') : s)),
+        };
+        const opened = buyShelfItem(shop, hcWickPlayer, 7, rngWick);
+        expect(opened.ok).toBe(true);
+        if (opened.ok && opened.state.pendingManualPack!.choices.includes('high_card')) {
+          sawHighCardByWick = true;
+        }
+      }
+      expect(sawHighCardByWick).toBe(true);
+    }
+  });
+
+  it('双卷并修册 (4选2 +1级) 与宗师孤本 (4选2 +2级)：二连选流程、canLeaveShop 锁定、选 1 本后跳过保留第 1 次升级', () => {
+    const cases: readonly {
+      readonly packId: 'manual_double_scroll' | 'manual_grandmaster_tome';
+      readonly expectedLevelsPerPick: number;
+      readonly expectedName: string;
+      readonly expectedTag: string;
+    }[] = [
+      {
+        packId: 'manual_double_scroll',
+        expectedLevelsPerPick: 1,
+        expectedName: '双卷并修册',
+        expectedTag: '双诀并进',
+      },
+      {
+        packId: 'manual_grandmaster_tome',
+        expectedLevelsPerPick: 2,
+        expectedName: '宗师孤本',
+        expectedTag: '绝品宗师 +2级',
+      },
+    ];
+
+    for (const tc of cases) {
+      const player: ShopPlayerSnapshot = {
+        ...createInitialShopPlayer('lantern_bearer', 500),
+        wicks: [
+          { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+          { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+        ],
+      };
+      const rng = new SeededRng(`manual-multi-pick-${tc.packId}`);
+      const baseShop = openNightShop(10, player, [], rng);
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 7 ? makeManualSlot(tc.packId) : s)),
+      };
+
+      // 购买开启：remainingPicks=2, 4 本不重复诀谱，禁止离开商店
+      const opened = buyShelfItem(shop, player, 7, rng);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const pending0 = opened.state.pendingManualPack!;
+      expect(pending0.packId).toBe(tc.packId);
+      expect(pending0.packName).toBe(tc.expectedName);
+      expect(pending0.packTag).toBe(tc.expectedTag);
+      expect(pending0.remainingPicks).toBe(2);
+      expect(pending0.levelsPerPick).toBe(tc.expectedLevelsPerPick);
+      expect(pending0.choices).toHaveLength(4);
+      expect(new Set(pending0.choices).size).toBe(4);
+      expect(canLeaveShop(opened.state)).toBe(false);
+
+      // 第 1 次选择：从候选移除已选牌型，remainingPicks 2 -> 1，升级 +1/+2，仍锁定离开与刷新
+      const firstHand = pending0.choices[1]!;
+      const pick1 = pickManualFromPack(opened.state, opened.player, 1);
+      expect(pick1.ok).toBe(true);
+      if (!pick1.ok) return;
+      expect(pick1.handType).toBe(firstHand);
+      expect(pick1.newLevel).toBe(1 + tc.expectedLevelsPerPick);
+      expect(pick1.player.manualLevels[firstHand]).toBe(1 + tc.expectedLevelsPerPick);
+      expect(pick1.state.pendingManualPack).not.toBeNull();
+      expect(pick1.state.pendingManualPack!.remainingPicks).toBe(1);
+      expect(pick1.state.pendingManualPack!.choices).toHaveLength(3);
+      expect(pick1.state.pendingManualPack!.choices).not.toContain(firstHand);
+      expect(canLeaveShop(pick1.state)).toBe(false);
+
+      const blockedReroll = rerollShop(pick1.state, pick1.player, rng);
+      expect(blockedReroll.ok).toBe(false);
+      if (!blockedReroll.ok) expect(blockedReroll.error).toBe('PENDING_MANUAL_PACK');
+
+      // 分支 A：第 1 次选择后跳过 -> 干净退出且保留第 1 本升级，不修改其余牌型
+      const skippedAfterFirst = skipManualPack(pick1.state, pick1.player);
+      expect(skippedAfterFirst.ok).toBe(true);
+      if (!skippedAfterFirst.ok) return;
+      expect(skippedAfterFirst.state.pendingManualPack).toBeNull();
+      expect(canLeaveShop(skippedAfterFirst.state)).toBe(true);
+      expect(skippedAfterFirst.player.manualLevels[firstHand]).toBe(1 + tc.expectedLevelsPerPick);
+
+      // 分支 B：完成第 2 次选择 -> 升级第 2 本不重复牌型 +1/+2，pendingManualPack 收口为 null，允许离开商店
+      const secondHand = pick1.state.pendingManualPack!.choices[0]!;
+      expect(secondHand).not.toBe(firstHand);
+      const pick2 = pickManualFromPack(pick1.state, pick1.player, 0);
+      expect(pick2.ok).toBe(true);
+      if (!pick2.ok) return;
+      expect(pick2.handType).toBe(secondHand);
+      expect(pick2.newLevel).toBe(1 + tc.expectedLevelsPerPick);
+      expect(pick2.player.manualLevels[firstHand]).toBe(1 + tc.expectedLevelsPerPick);
+      expect(pick2.player.manualLevels[secondHand]).toBe(1 + tc.expectedLevelsPerPick);
+      expect(pick2.state.pendingManualPack).toBeNull();
+      expect(canLeaveShop(pick2.state)).toBe(true);
+    }
+  });
+
+  it('自定义零权 manualPackCatalog 均匀回退、跨夜锁定保留元数据与同种子确定性', () => {
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+    };
+
+    // 1. 零权重自定义目录（2 本 legendary 在第 1 夜权重均为 0）：均匀回退不崩溃且不恒卡索引 0
+    const zeroWeightManuals = [
+      { ...MANUAL_PACKS_BY_ID.manual_grandmaster_tome!, id: 'manual_leg_a', minNight: 1 },
+      { ...MANUAL_PACKS_BY_ID.manual_grandmaster_tome!, id: 'manual_leg_b', minNight: 1 },
+    ];
+    const seenFallback = new Set<string>();
+    const fallbackRng = new SeededRng('manual-zero-weight-fallback');
+    for (let i = 0; i < 30; i++) {
+      const sFallback = openNightShop(1, frostPlayer, [], fallbackRng, {
+        manualPackCatalog: zeroWeightManuals,
+      });
+      seenFallback.add((sFallback.slots[7] as ManualShelfItem).packId!);
+    }
+    expect(seenFallback.size).toBe(2);
+
+    // 空目录安全回退至默认 MANUAL_PACK_CATALOG
+    const sEmptyFallback = openNightShop(1, frostPlayer, [], new SeededRng('manual-empty-catalog'), {
+      manualPackCatalog: [],
+    });
+    expect(MANUAL_PACK_CATALOG).toHaveLength(5);
+    expect((sEmptyFallback.slots[7] as ManualShelfItem).packId).toBe('manual_standard');
+
+    // 2. 跨夜锁定高阶卷轴完整保留元数据
+    const lockedTome = { ...makeManualSlot('manual_grandmaster_tome'), locked: true };
+    const carried = openNightShop(10, frostPlayer, [lockedTome], new SeededRng('manual-lock-carry'));
+    const carriedSlot7 = carried.slots[7] as ManualShelfItem;
+    expect(carriedSlot7.packId).toBe('manual_grandmaster_tome');
+    expect(carriedSlot7.packKind).toBe('grandmaster_tome');
+    expect(carriedSlot7.rarity).toBe('legendary');
+    expect(carriedSlot7.offerCount).toBe(4);
+    expect(carriedSlot7.pickCount).toBe(2);
+    expect(carriedSlot7.levelsPerPick).toBe(2);
+    expect(carriedSlot7.synergyTag).toBe('绝品宗师 +2级');
+    expect(carriedSlot7.locked).toBe(false);
+
+    // 3. 相同种子开店 + 买卷轴 + 选诀谱完全确定性
+    const rngA = new SeededRng('manual-determinism-n10');
+    const rngB = new SeededRng('manual-determinism-n10');
+    const shopA = openNightShop(10, frostPlayer, [], rngA);
+    const shopB = openNightShop(10, frostPlayer, [], rngB);
+    expect(shopA).toEqual(shopB);
+
+    const buyA = buyShelfItem(shopA, frostPlayer, 7, rngA);
+    const buyB = buyShelfItem(shopB, frostPlayer, 7, rngB);
+    expect(buyA).toEqual(buyB);
   });
 });

@@ -5,6 +5,7 @@ import {
   DUAL_SECT_SHOP_CONFIG,
   ELEMENT_META,
   HAND_BASE_STATS,
+  MANUAL_PACKS_BY_ID,
   PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS_BY_ID,
@@ -121,6 +122,7 @@ export interface ManualPackChoiceViewModel {
   readonly description: string;
   readonly currentLevel: number;
   readonly nextLevel: number;
+  readonly levelsPerPick?: number;
   readonly currentChips: number;
   readonly currentMult: number;
   readonly nextChips: number;
@@ -211,6 +213,13 @@ const ITEM_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
 
 const CARD_PACK_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
   common: UI_THEME.elements.shadow,
+  uncommon: UI_THEME.elements.frost,
+  rare: '#9A6BB8',
+  legendary: UI_THEME.lanternWarm,
+};
+
+const MANUAL_PACK_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
+  common: UI_THEME.elements.thunder,
   uncommon: UI_THEME.elements.frost,
   rare: '#9A6BB8',
   legendary: UI_THEME.lanternWarm,
@@ -503,11 +512,30 @@ export function buildShopShelfViewModels(
       }
 
       case 'manual': {
-        const offerCount = item.offerCount ?? 3;
-        const pickCount = item.pickCount ?? 1;
-        categoryLabel = `秘籍卷轴 · ${offerCount} 选 ${pickCount} 诀谱`;
-        subtitle = `${offerCount} 选 ${pickCount} 诀谱（含 1 本亲和）`;
-        accentColor = UI_THEME.elements.thunder;
+        const packDef = item.packId ? MANUAL_PACKS_BY_ID[item.packId] : undefined;
+        const packRarity: WickRarity = item.rarity ?? packDef?.rarity ?? 'common';
+        const packKind = item.packKind ?? packDef?.kind ?? 'standard';
+        const offerCount = item.offerCount ?? packDef?.offerCount ?? 3;
+        const pickCount = item.pickCount ?? packDef?.pickCount ?? 1;
+        const levelsPerPick = Math.max(
+          1,
+          Math.floor(item.levelsPerPick ?? packDef?.levelsPerPick ?? 1),
+        );
+        const affinitySects = packDef?.affinitySects;
+
+        categoryLabel = '秘籍卷轴';
+        rarity = packRarity;
+        isLegendary = packRarity === 'legendary';
+        accentColor = MANUAL_PACK_RARITY_ACCENT[packRarity];
+        subtitle = `${RARITY_CN[packRarity]} · ${offerCount} 选 ${pickCount}${levelsPerPick > 1 ? ` · 每本 +${levelsPerPick} 级` : ' · +1 级'}`;
+        synergyTag = item.synergyTag ?? packDef?.synergyTag;
+        if (affinitySects && affinitySects.length >= 1 && affinitySects.length <= 4) {
+          synergyMatched = affinitySects.some((sect) => equippedSects.has(sect));
+        } else if (packKind === 'sect_codex') {
+          synergyMatched = player.wicks.length >= 1;
+        } else {
+          synergyMatched = false;
+        }
         break;
       }
     }
@@ -534,20 +562,27 @@ export function buildShopShelfViewModels(
 }
 
 /**
- * 构建秘籍卷轴（3 选 1 诀谱）浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁）。
+ * 构建秘籍卷轴浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁，支持多选与多级直冲）。
  */
 export function buildManualPackChoicesViewModel(
   pending: PendingManualPack,
   manualLevels: Readonly<Partial<ManualLevelMap>>,
 ): readonly ManualPackChoiceViewModel[] {
+  const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
   return pending.choices.map((handType, choiceIndex) => {
     const base = HAND_BASE_STATS[handType];
     const currentLevel = Math.max(1, Math.floor(manualLevels[handType] ?? 1));
-    const nextLevel = currentLevel + 1;
+    const nextLevel = currentLevel + levelsPerPick;
     const currentChips = base.baseChips + (currentLevel - 1) * base.chipsPerLevel;
     const currentMult = base.baseMult + (currentLevel - 1) * base.multPerLevel;
-    const nextChips = currentChips + base.chipsPerLevel;
-    const nextMult = currentMult + base.multPerLevel;
+    const deltaChips = base.chipsPerLevel * levelsPerPick;
+    const deltaMult = base.multPerLevel * levelsPerPick;
+    const nextChips = currentChips + deltaChips;
+    const nextMult = currentMult + deltaMult;
+    const growthText =
+      levelsPerPick > 1
+        ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
+        : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
 
     return {
       choiceIndex,
@@ -557,13 +592,14 @@ export function buildManualPackChoicesViewModel(
       description: base.description,
       currentLevel,
       nextLevel,
+      levelsPerPick,
       currentChips,
       currentMult,
       nextChips,
       nextMult,
       chipsPerLevel: base.chipsPerLevel,
       multPerLevel: base.multPerLevel,
-      growthText: `+${base.chipsPerLevel} 筹码 / +${base.multPerLevel} 倍率`,
+      growthText,
     };
   });
 }
