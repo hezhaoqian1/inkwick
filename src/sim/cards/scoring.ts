@@ -745,12 +745,70 @@ export function resolveExpectedThunderChains(
   equippedDefs?: readonly (WickDefinition | undefined)[],
   metrics?: DerivedContextMetrics,
 ): number {
+  const hasThunderSpell =
+    evaluation.spell.mode === 'single'
+      ? evaluation.spell.element === 'thunder'
+      : evaluation.spell.elements.includes('thunder');
+  if (!hasThunderSpell) {
+    return 0;
+  }
+
   const defs =
     equippedDefs ?? context.wicks.map((wick) => context.wickCatalog[wick.id]);
   const derivedMetrics = metrics ?? deriveMetrics(evaluation, context, defs);
 
-  let chains = 3 + (context.walkerId === 'thunder_disciple' ? 2 : 0);
+  const baseChains = 3 + (context.walkerId === 'thunder_disciple' ? 2 : 0);
+  let chainBonus = 0;
+  const addChainBonus = (delta: number | undefined): void => {
+    if (delta === undefined || !Number.isFinite(delta) || delta === 0) {
+      return;
+    }
+    chainBonus = clampFinite(chainBonus + delta, MIN_SPELL_CHAIN_BONUS, MAX_SPELL_CHAIN_BONUS);
+  };
 
+  // 按 Phase 2 逐张牌结算口径：先统计每张计分牌由 retriggerCard 触发的重复次数（受 MAX_CARD_RETRIGGERS 饱和上限约束）
+  for (let cIdx = 0; cIdx < evaluation.scoringCards.length; cIdx++) {
+    const card = evaluation.scoringCards[cIdx]!;
+    let extraRetriggers = 0;
+    for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+      const def = defs[sIdx];
+      if (!def?.scoringRules) continue;
+      for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+        const rule = def.scoringRules[rIdx]!;
+        if (
+          rule.phase === 'on_card_scored' &&
+          rule.retriggerCard !== undefined &&
+          Number.isFinite(rule.retriggerCard) &&
+          rule.retriggerCard > 0 &&
+          matchesCondition(rule.condition, evaluation, context, derivedMetrics, card)
+        ) {
+          extraRetriggers = Math.min(
+            MAX_CARD_RETRIGGERS,
+            extraRetriggers + Math.floor(rule.retriggerCard),
+          );
+        }
+      }
+    }
+    const triggerCount = 1 + extraRetriggers;
+    for (let pass = 0; pass < triggerCount; pass++) {
+      for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
+        const def = defs[sIdx];
+        if (!def?.scoringRules) continue;
+        for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
+          const rule = def.scoringRules[rIdx]!;
+          if (
+            rule.phase === 'on_card_scored' &&
+            rule.spellModifier?.chainBonus !== undefined &&
+            matchesCondition(rule.condition, evaluation, context, derivedMetrics, card)
+          ) {
+            addChainBonus(rule.spellModifier.chainBonus);
+          }
+        }
+      }
+    }
+  }
+
+  // Phase 4 (on_held_card) 与 Phase 5 (on_score)
   for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
     const def = defs[sIdx];
     if (!def?.scoringRules) {
@@ -758,50 +816,39 @@ export function resolveExpectedThunderChains(
     }
     for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
       const rule = def.scoringRules[rIdx]!;
-      const bonus = rule.spellModifier?.chainBonus;
-      if (bonus === undefined || !Number.isFinite(bonus) || bonus === 0) {
+      if (rule.spellModifier?.chainBonus === undefined) {
         continue;
       }
-      if (rule.phase === 'on_score') {
-        if (matchesCondition(rule.condition, evaluation, context, derivedMetrics)) {
-          chains += bonus;
-        }
-      } else if (rule.phase === 'on_card_scored') {
-        for (let cIdx = 0; cIdx < evaluation.scoringCards.length; cIdx++) {
-          const card = evaluation.scoringCards[cIdx]!;
-          if (matchesCondition(rule.condition, evaluation, context, derivedMetrics, card)) {
-            chains += bonus;
-          }
-        }
-      } else if (rule.phase === 'on_held_card') {
+      if (rule.phase === 'on_held_card') {
         for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
           const heldCard = context.heldCards[hIdx]!;
           if (matchesCondition(rule.condition, evaluation, context, derivedMetrics, heldCard)) {
-            chains += bonus;
+            addChainBonus(rule.spellModifier.chainBonus);
           }
+        }
+      } else if (rule.phase === 'on_score') {
+        if (matchesCondition(rule.condition, evaluation, context, derivedMetrics)) {
+          addChainBonus(rule.spellModifier.chainBonus);
         }
       }
     }
   }
 
+  // Phase 6 激活门派共鸣
   const activeSects = resolveActiveSectEntries(evaluation, context);
   for (let i = 0; i < activeSects.length; i++) {
-    const bonus = activeSects[i]!.tier.spellModifier?.chainBonus;
-    if (bonus !== undefined && Number.isFinite(bonus) && bonus !== 0) {
-      chains += bonus;
-    }
+    addChainBonus(activeSects[i]!.tier.spellModifier?.chainBonus);
   }
 
+  // Phase 6.5 牌型品阶附带雷连锁加成
   const handChainBonus = resolveHandSpellModifiers(
     evaluation.handType,
     evaluation.playedCards.length,
     { includesShadowSpell: false },
   ).chainBonus;
-  if (handChainBonus !== undefined && Number.isFinite(handChainBonus) && handChainBonus !== 0) {
-    chains += handChainBonus;
-  }
+  addChainBonus(handChainBonus);
 
-  return Math.max(1, Math.floor(chains));
+  return Math.max(1, Math.floor(baseChains + chainBonus));
 }
 
 function resolveDynamicScaling(
@@ -1441,24 +1488,76 @@ export function scoreHand(
       activeSectBonuses.push({ sectId: entry.sectId, count: entry.count, tier: entry.tier });
     }
 
-    // 判定是否存在位于某个乘算门派（mulMult !== 1）之后的混合平加+乘算门派（例如合法 5 槽构筑「3杂 + 2影」），
-    // 需要拆分该类门派的平加与乘算以保证全平加倍率严格先于全乘算倍率；单门派或无冲突时维持单 step 语义。
-    let seenBaseMul = false;
-    let splitCombinedBaseSteps = false;
+    // 预先收集命中的招牌牌型专精，使基础门派与招牌专精在 Phase 6 遵循统一「全平加倍率严先于全乘算倍率」序
+    const matchedSpecialties: {
+      readonly sectId: SectType;
+      readonly sectDef: SectDefinition;
+      readonly bonus: SectHandTypeBonus;
+      readonly specChips: number;
+      readonly specMult: number;
+      readonly specMulMult: number;
+    }[] = [];
     for (let i = 0; i < activeEntries.length; i++) {
-      const t = activeEntries[i]!.tier;
-      const hasFlat = (t.addMult ?? 0) !== 0;
-      const hasMul = (t.mulMult ?? 1) !== 1;
-      if (hasFlat && hasMul && seenBaseMul) {
-        splitCombinedBaseSteps = true;
-        break;
-      }
-      if (hasMul) {
-        seenBaseMul = true;
+      const { sectId, sectDef, tier } = activeEntries[i]!;
+      const handTypeBonus = tier.handTypeBonus;
+      if (handTypeBonus && matchesSectHandTypeBonus(handTypeBonus, evaluation)) {
+        const nonScoringCount = evaluation.nonScoringCards.length;
+        const specChips =
+          (handTypeBonus.addChips ?? 0) +
+          (handTypeBonus.addChipsPerNonScoringCard ?? 0) * nonScoringCount;
+        const specMult = handTypeBonus.addMult ?? 0;
+        const specMulMult = handTypeBonus.mulMult ?? 1;
+        if (specChips !== 0 || specMult !== 0 || specMulMult !== 1) {
+          matchedSpecialties.push({
+            sectId,
+            sectDef,
+            bonus: handTypeBonus,
+            specChips,
+            specMult,
+            specMulMult,
+          });
+        }
       }
     }
 
-    // Pass 6a：先结算所有纯平加门派（mulMult === 1）以及拆分态下带平加筹码/倍率的混合门派（避免给纯乘算门派发空 step）
+    const hasAnyBaseMul = activeEntries.some((e) => (e.tier.mulMult ?? 1) !== 1);
+    const hasAnySpecFlatMult = matchedSpecialties.some((s) => s.specMult !== 0);
+
+    // 判定是否存在跨基础/专精的「平加倍率位于乘算倍率之后」冲突（如 3杂+2影、5烬基础×2.1+专精+20、2烬专精+4+2影×1.24）：
+    // 需要拆分冲突混合项以保证 Phase 6 内全部平加倍率严格先于全部乘算倍率；无冲突单门派维持原单 step 语义。
+    let seenBaseMul = false;
+    let splitCombinedBaseSteps = hasAnyBaseMul && hasAnySpecFlatMult;
+    if (!splitCombinedBaseSteps) {
+      for (let i = 0; i < activeEntries.length; i++) {
+        const t = activeEntries[i]!.tier;
+        const hasFlat = (t.addMult ?? 0) !== 0;
+        const hasMul = (t.mulMult ?? 1) !== 1;
+        if (hasFlat && hasMul && seenBaseMul) {
+          splitCombinedBaseSteps = true;
+          break;
+        }
+        if (hasMul) {
+          seenBaseMul = true;
+        }
+      }
+    }
+
+    let seenSpecMul = hasAnyBaseMul;
+    let splitCombinedSpecSteps = false;
+    for (let i = 0; i < matchedSpecialties.length; i++) {
+      const s = matchedSpecialties[i]!;
+      const hasFlat = s.specMult !== 0;
+      const hasMul = s.specMulMult !== 1;
+      if (hasFlat && hasMul && seenSpecMul) {
+        splitCombinedSpecSteps = true;
+        break;
+      }
+      if (hasMul) {
+        seenSpecMul = true;
+      }
+    }
+
+    // Pass 6a：先结算所有纯平加门派基础加成，以及拆分态下带平加筹码/倍率的混合门派基础部分（避免给纯乘算门派发空 step）
     const handledBaseFlatFlags: boolean[] = new Array(activeEntries.length).fill(false);
     for (let i = 0; i < activeEntries.length; i++) {
       const { sectId, sectDef, tier } = activeEntries[i]!;
@@ -1484,6 +1583,30 @@ export function scoreHand(
             label: `${sectDef.name}·${tier.label}`,
             ...(deltaChips !== 0 ? { chipsDelta: deltaChips } : {}),
             ...(deltaMult !== 0 ? { multDelta: deltaMult } : {}),
+            chipsAfter: chips,
+            multAfter: mult,
+          });
+        }
+      }
+    }
+
+    // Pass 6a-续：紧接着在任何门派乘算（mulMult）之前结算所有纯平加专精与拆分态下的混合专精平加部分
+    const handledSpecFlatFlags: boolean[] = new Array(matchedSpecialties.length).fill(false);
+    for (let i = 0; i < matchedSpecialties.length; i++) {
+      const s = matchedSpecialties[i]!;
+      const handleInSpecPassA =
+        s.specMulMult === 1 || (splitCombinedSpecSteps && (s.specChips !== 0 || s.specMult !== 0));
+      if (handleInSpecPassA) {
+        handledSpecFlatFlags[i] = true;
+        if (s.specChips !== 0) chips += s.specChips;
+        if (s.specMult !== 0) mult += s.specMult;
+        if (s.specChips !== 0 || s.specMult !== 0) {
+          steps.push({
+            sourceType: 'sect',
+            sourceId: `${s.sectId}_specialty`,
+            label: `${s.sectDef.name}·${formatSectSpecialtySuffix(s.bonus, evaluation)}`,
+            ...(s.specChips !== 0 ? { chipsDelta: s.specChips } : {}),
+            ...(s.specMult !== 0 ? { multDelta: s.specMult } : {}),
             chipsAfter: chips,
             multAfter: mult,
           });
@@ -1534,75 +1657,7 @@ export function scoreHand(
       }
     }
 
-    // Pass 6b 续：门派招牌牌型专精加成（M2 构筑驱动牌型分化，同样遵循纯平加专精先于乘算专精）
-    const matchedSpecialties: {
-      readonly sectId: SectType;
-      readonly sectDef: SectDefinition;
-      readonly bonus: SectHandTypeBonus;
-      readonly specChips: number;
-      readonly specMult: number;
-      readonly specMulMult: number;
-    }[] = [];
-    for (let i = 0; i < activeEntries.length; i++) {
-      const { sectId, sectDef, tier } = activeEntries[i]!;
-      const handTypeBonus = tier.handTypeBonus;
-      if (handTypeBonus && matchesSectHandTypeBonus(handTypeBonus, evaluation)) {
-        const nonScoringCount = evaluation.nonScoringCards.length;
-        const specChips =
-          (handTypeBonus.addChips ?? 0) +
-          (handTypeBonus.addChipsPerNonScoringCard ?? 0) * nonScoringCount;
-        const specMult = handTypeBonus.addMult ?? 0;
-        const specMulMult = handTypeBonus.mulMult ?? 1;
-        if (specChips !== 0 || specMult !== 0 || specMulMult !== 1) {
-          matchedSpecialties.push({
-            sectId,
-            sectDef,
-            bonus: handTypeBonus,
-            specChips,
-            specMult,
-            specMulMult,
-          });
-        }
-      }
-    }
-
-    let seenSpecMul = false;
-    let splitCombinedSpecSteps = false;
-    for (let i = 0; i < matchedSpecialties.length; i++) {
-      const s = matchedSpecialties[i]!;
-      const hasFlat = s.specMult !== 0;
-      const hasMul = s.specMulMult !== 1;
-      if (hasFlat && hasMul && seenSpecMul) {
-        splitCombinedSpecSteps = true;
-        break;
-      }
-      if (hasMul) {
-        seenSpecMul = true;
-      }
-    }
-
-    const handledSpecFlatFlags: boolean[] = new Array(matchedSpecialties.length).fill(false);
-    for (let i = 0; i < matchedSpecialties.length; i++) {
-      const s = matchedSpecialties[i]!;
-      const handleInSpecPassA =
-        s.specMulMult === 1 || (splitCombinedSpecSteps && (s.specChips !== 0 || s.specMult !== 0));
-      if (handleInSpecPassA) {
-        handledSpecFlatFlags[i] = true;
-        if (s.specChips !== 0) chips += s.specChips;
-        if (s.specMult !== 0) mult += s.specMult;
-        if (s.specChips !== 0 || s.specMult !== 0) {
-          steps.push({
-            sourceType: 'sect',
-            sourceId: `${s.sectId}_specialty`,
-            label: `${s.sectDef.name}·${formatSectSpecialtySuffix(s.bonus, evaluation)}`,
-            ...(s.specChips !== 0 ? { chipsDelta: s.specChips } : {}),
-            ...(s.specMult !== 0 ? { multDelta: s.specMult } : {}),
-            chipsAfter: chips,
-            multAfter: mult,
-          });
-        }
-      }
-    }
+    // Pass 6b-续：最后结算所有带乘算倍率的门派招牌专精加成
     for (let i = 0; i < matchedSpecialties.length; i++) {
       const s = matchedSpecialties[i]!;
       if (s.specMulMult === 1) continue;

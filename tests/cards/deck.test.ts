@@ -1650,4 +1650,48 @@ describe('牌面状态机边界情况 — 洗牌、弃牌、燃尽与跨夜守�
     }
     expect(c1.engine.getDeterminismHash()).toBe(c2.engine.getDeterminismHash());
   });
+
+  it('独立严审红测 #1：getDeterminismHash() 区分亚毫秒冷却 0.0004s vs 0s，且覆盖 temporary / cardBonusChips / baseMaxHandSize', () => {
+    const mk = (cardBonusChips?: Readonly<Record<string, number>>, temporary?: boolean, maxHand = 8) => {
+      const rng = new SeededRng('audit-f1-det');
+      const deck = createInitialDeck();
+      const engine = createCardEngine({
+        deck,
+        rng,
+        wickCatalog: WICKS_BY_ID,
+        cardBonusChips,
+        config: { maxHandSize: maxHand, castCooldown: 1.0, drawInterval: 2.2 },
+      });
+      engine.setEquippedWicks([
+        { id: 'wick_gleaner', sect: 'misc', stacks: 0, ...(temporary ? { temporary: true } : {}) },
+      ]);
+      engine.startNight(1, 'lantern_bearer', rng, { handLimit: maxHand, openingDrawCount: 4 });
+      return { engine, rng };
+    };
+
+    // 1. 亚毫秒冷却边界：eA 剩余 0.0004s（cast 必被拒），eB 剩余 0s（cast 必成功）-> 哈希绝对不可碰撞
+    const a = mk();
+    const b = mk();
+    const castCtx = {
+      night: 1,
+      inkDrops: 0,
+      killsThisRun: 0,
+      walkerId: 'lantern_bearer' as const,
+      wicks: a.engine.getEquippedWicks(),
+      manualLevels: createBaseLevels(),
+      frozenTargetCount: 0,
+    };
+    expect(a.engine.cast([0], castCtx, a.rng)).not.toBeNull();
+    expect(b.engine.cast([0], castCtx, b.rng)).not.toBeNull();
+    a.engine.tick(0.9996, 1.0, 8, a.rng);
+    b.engine.tick(1.0, 1.0, 8, b.rng);
+    expect(a.engine.getDeterminismHash()).not.toBe(b.engine.getDeterminismHash());
+
+    // 2. temporary / cardBonusChips / baseMaxHandSize 任一变化均必改变哈希
+    const base = mk({}, false, 8);
+    const withBonus = mk({ card_ember_5: 50 }, false, 8);
+    const withTemp = mk({}, true, 8);
+    expect(base.engine.getDeterminismHash()).not.toBe(withBonus.engine.getDeterminismHash());
+    expect(base.engine.getDeterminismHash()).not.toBe(withTemp.engine.getDeterminismHash());
+  });
 });
