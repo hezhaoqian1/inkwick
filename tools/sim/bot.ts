@@ -1502,12 +1502,26 @@ function scoreShelfItemForBot(
       return score;
     }
     case 'weapon': {
-      const canMerge = player.weapons.some(
-        (w) => w.id === item.weaponId && w.tier === item.tier && w.tier < 4,
-      );
-      if (canMerge) {
-        const tierBonus = (item.tier - 1) * 6;
-        return (policyName === 'aggressive' ? 96 : 90) + tierBonus;
+      // Simulate full cascade merge (e.g. T1+T1+T2 -> T3, T1+T1+T2+T3 -> T4) matching ShopEngine
+      let resultingTier: number = item.tier;
+      let mergeSteps = 0;
+      while (resultingTier < 4) {
+        let hasMatch = false;
+        for (let i = 0; i < player.weapons.length; i++) {
+          const w = player.weapons[i];
+          if (w.id === item.weaponId && w.tier === resultingTier) {
+            hasMatch = true;
+            break;
+          }
+        }
+        if (!hasMatch) break;
+        resultingTier += 1;
+        mergeSteps += 1;
+      }
+      if (mergeSteps > 0) {
+        const tierBonus = (resultingTier - 2) * 6;
+        const cascadeBonus = (mergeSteps - 1) * 4;
+        return (policyName === 'aggressive' ? 96 : 90) + tierBonus + cascadeBonus;
       }
       if (player.weapons.length >= player.maxWeaponSlots) return -1;
       // Actively fill weapon slots across all 8 weapon kinds (no single-weapon bias),

@@ -1050,4 +1050,46 @@ describe('Headless Bot Night Market Full Pool & Deck Services (tools/sim/)', () 
     const table = formatSummaryTable({ ...cfg, policies: ['patient'], json: false }, [a]);
     expect(table).toContain('distinctManuals:');
   });
+
+  it('prioritizes multi-step weapon cascade merges (T1+T1+T2 -> T3) over a plain T1->T2 merge when ink affords only one', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0);
+    const cascadePlayer = {
+      ...base,
+      inkDrops: 12,
+      wicks: [
+        makeWick('wick_remnant_ember'),
+        makeWick('wick_cinnabar_furnace'),
+        makeWick('wick_crimson_lotus'),
+        makeWick('wick_ash_kiln'),
+        makeWick('wick_scorch_seal'),
+      ],
+      weapons: [
+        { id: 'brush_edge' as const, tier: 1 as const, cooldownRemaining: 0 },
+        { id: 'brush_edge' as const, tier: 2 as const, cooldownRemaining: 0 },
+        { id: 'ink_bolt' as const, tier: 1 as const, cooldownRemaining: 0 },
+      ],
+    };
+
+    // Place ink_bolt BEFORE brush_edge in a 2-weapon catalog so index tie-breaking favors ink_bolt unless cascade tier is scored higher!
+    const res = runGreedyNightShop(
+      3,
+      cascadePlayer,
+      'patient',
+      new SeededRng('bot-weapon-cascade-priority'),
+      {
+        wickPoolMode: 'full',
+        weaponCatalog: [
+          { id: 'ink_bolt', name: '墨弹', basePrice: 10, shortEffect: '追踪墨弹' },
+          { id: 'brush_edge', name: '笔锋', basePrice: 10, shortEffect: '近战横扫' },
+        ],
+        itemCatalog: [{ ...SHOP_ITEMS_BY_ID.bamboo_cane, price: 99 }],
+        cardPackCatalog: [{ ...CARD_PACKS_BY_ID.pack_standard, price: 99 }],
+        manualPackCatalog: [{ ...MANUAL_PACKS_BY_ID.manual_standard, price: 99 }],
+      },
+    );
+
+    expect(res.weaponMerges).toBe(1);
+    expect(res.weaponsPurchasedIds).toEqual(['brush_edge']);
+    expect(res.player.weapons.some((w) => w.id === 'brush_edge' && w.tier === 3)).toBe(true);
+  });
 });

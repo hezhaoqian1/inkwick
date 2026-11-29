@@ -334,20 +334,20 @@ export function runPolicySimulation(
       bus,
     );
     bus.clear();
-    resetNightCastTimers(sim.getSnapshot().tick);
+    resetNightCastTimers(sim.getTick());
 
     while (nightsCleared < nights) {
       let nightTicks = 0;
       while (
-        sim.getSnapshot().phase === 'combat' &&
+        sim.getPhase() === 'combat' &&
         nightTicks < MAX_TICKS_PER_NIGHT_GUARD
       ) {
         sim.step(policy.decide(sim));
         nightTicks += 1;
 
-        const onCooldown = sim.getCardState().castCooldownRemaining > 0;
+        const onCooldown = sim.getCardEngine().getCastCooldownRemaining() > 0;
         if (wasOnCooldown && !onCooldown) {
-          cooldownReadyTick = sim.getSnapshot().tick;
+          cooldownReadyTick = sim.getTick();
         }
         wasOnCooldown = onCooldown;
 
@@ -408,7 +408,7 @@ export function runPolicySimulation(
           if (nightsCleared < nights) {
             sim.startNextNight();
             bus.clear();
-            resetNightCastTimers(sim.getSnapshot().tick);
+            resetNightCastTimers(sim.getTick());
           } else {
             break;
           }
