@@ -3218,7 +3218,7 @@ export class ArenaRenderer {
           this.drawEmberFlameBurst(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
         }
         if (hasFrost) {
-          this.drawFrostWeb(g, pt.x, pt.y, hopR * 0.85, t, fade * 0.9, fx.id + i);
+          this.drawFrostWeb(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
         }
       }
       return;
