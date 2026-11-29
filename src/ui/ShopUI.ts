@@ -645,7 +645,7 @@ export class ShopUI {
       doc,
       'button',
       `iw-btn-ghost${this.deckMode === 'tune_down' ? ' is-active' : ''}`,
-      `调点 -1`,
+      `调点 -1 · ${vm.tunePrice}墨`,
     );
     tuneDownBtn.type = 'button';
     tuneDownBtn.disabled = !vm.canTune;
@@ -1034,22 +1034,35 @@ export class ShopUI {
 
       const head = createEl(doc, 'div');
       head.style.textAlign = 'center';
+      const packTitle = pendingCard.packName ? `开启「${pendingCard.packName}」` : '开启符牌包';
       const headTitle = createEl(
         doc,
         'div',
         undefined,
-        `开启符牌包（任选 ${pendingCard.remainingPicks} 张加入牌组）`,
+        `${packTitle}（任选 ${pendingCard.remainingPicks} 张加入牌组）`,
       );
       headTitle.style.fontSize = '17px';
       headTitle.style.fontWeight = '900';
       headTitle.style.color = '#F2B35B';
+      head.appendChild(headTitle);
+
+      if (pendingCard.packTag) {
+        const tagRow = createEl(doc, 'div', 'iw-pack-tag-row');
+        tagRow.appendChild(createEl(doc, 'span', 'iw-shelf-tag is-matched', pendingCard.packTag));
+        head.appendChild(tagRow);
+      }
+
       const headSub = createEl(doc, 'div', undefined, '点击下方符牌入库，或跳过以维持精简牌组');
       headSub.style.fontSize = '12px';
       headSub.style.color = '#B8AC97';
       headSub.style.marginTop = '3px';
-      head.append(headTitle, headSub);
+      head.appendChild(headSub);
 
-      const choicesEl = createEl(doc, 'div', 'iw-pack-choices');
+      const choicesEl = createEl(
+        doc,
+        'div',
+        `iw-pack-choices${pendingCard.choices.length >= 4 ? ' is-wide' : ''}`,
+      );
 
       pendingCard.choices.forEach((card, idx) => {
         const elMeta = ELEMENT_META[card.element];

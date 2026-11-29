@@ -691,7 +691,13 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(injectedCss).toContain(
       '.iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {',
     );
-    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 236px;');
+    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 192px;');
+    expect(injectedCss).toContain('.iw-cast-btn-sub {\n  font-size: 9.5px;');
+    expect(injectedCss).toContain('white-space: nowrap;');
+    expect(injectedCss).toContain(
+      '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll {\n  padding-bottom: 84px;\n}',
+    );
+    expect(injectedCss).not.toMatch(/\d+(vw|vh)\b/i);
 
     // 健壮性护栏：非整数 / NaN 下标与非有限上限绝不抛异常或产出 NaN 补摸
     expect(computeHandPreview(SAMPLE_HAND, [Number.NaN, 1.5])).toBeNull();
@@ -3487,6 +3493,219 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(scoreV2).toBeGreaterThan(scoreV1);
     } finally {
       hUI.destroy();
+    }
+  });
+
+  it('23:12 盲测 UI 精修回归：头顶飘分避让手牌上方计分条，散牌角标显示「计分」而对子及以上显示「成牌」且同计分牌切换牌型实时刷新', () => {
+    class PolishEl {
+      readonly tagName: string;
+      readonly ownerDocument: PolishDoc;
+      className = '';
+      textContent = '';
+      disabled = false;
+      type = '';
+      title = '';
+      innerHTML = '';
+      clientWidth = 0;
+      clientHeight = 0;
+      offsetTop = 0;
+      offsetWidth = 0;
+      offsetHeight = 0;
+      parentElement: PolishEl | null = null;
+      readonly children: PolishEl[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly style: Record<string, string | ((k: string, v: string) => void)> = {
+        display: '',
+        setProperty: (k: string, v: string) => {
+          this.style[k] = v;
+        },
+      };
+      readonly classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.add(n);
+          this.className = [...set].join(' ');
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.delete(n);
+          this.className = [...set].join(' ');
+        },
+        toggle: (name: string, force?: boolean) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const next = force === undefined ? !set.has(name) : force;
+          if (next) set.add(name);
+          else set.delete(name);
+          this.className = [...set].join(' ');
+          return next;
+        },
+        contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
+      };
+      constructor(doc: PolishDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(): void {}
+      appendChild(child: PolishEl): PolishEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: PolishEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: PolishEl[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): PolishEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string, out: PolishEl[] = []): PolishEl[] {
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) c.findAllByClass(cls, out);
+        return out;
+      }
+    }
+    class PolishDoc {
+      readonly head = { appendChild: () => undefined };
+      defaultView: unknown = null;
+      getElementById(): unknown {
+        return { id: 'inkwick-ui-styles' };
+      }
+      createElement(tag: string): PolishEl {
+        return new PolishEl(this, tag);
+      }
+    }
+
+    // 1. ScoreAnimationUI：南墙中路施放时，头顶飘分自动抬高避让 .iw-score-stage.is-above-hand；独立调用与两侧施放保持原样
+    const scoreDoc = new PolishDoc();
+    const scoreRoot = new PolishEl(scoreDoc, 'div');
+    const scoreUI = new ScoreAnimationUI();
+    scoreUI.mount(scoreRoot as unknown as HTMLElement);
+    try {
+      const stageEl = scoreRoot.findByClass('iw-score-stage')!;
+      const floatLayer = scoreRoot.findByClass('iw-score-float-layer')!;
+      floatLayer.clientWidth = 1280;
+      floatLayer.clientHeight = 720;
+
+      // 1a. 独立调用（stageEl 隐藏态）：与既有夹取完全一致（left: 1120px, top: 476px；中路南墙 top: 540px）
+      scoreUI.playFloatingFinalScore(1280, { x: 1120, y: 500 });
+      scoreUI.playFloatingFinalScore(240, { x: 640, y: 660 });
+      const standaloneFloats = floatLayer.findAllByClass('iw-floating-final-score');
+      expect(standaloneFloats[0]!.style.left).toBe('1120px');
+      expect(standaloneFloats[0]!.style.top).toBe('476px');
+      expect(standaloneFloats[1]!.style.left).toBe('640px');
+      expect(standaloneFloats[1]!.style.top).toBe('540px');
+      floatLayer.replaceChildren();
+
+      // 1b. 通过 play('above-hand') 激活计分条（offsetTop === 0 时回退 stageHeight - 252 = 468，抬至 468 - 36 = 432px）
+      const preview = computeHandPreview(
+        [
+          { id: 'sa1', element: 'ember', rank: 8, seal: 'none' },
+          { id: 'sa2', element: 'ember', rank: 8, seal: 'none' },
+        ],
+        [0, 1],
+      )!;
+      scoreUI.play(preview.scoringResult, {
+        placement: 'above-hand',
+        anchor: { x: 640, y: 660 },
+      });
+      const avoidFallback = floatLayer.findAllByClass('iw-floating-final-score')[0]!;
+      expect(avoidFallback.style.left).toBe('640px');
+      expect(avoidFallback.style.top).toBe('432px');
+      floatLayer.replaceChildren();
+
+      // 1c. 若 stageEl 已测量真实 offsetTop（如 450px），精确避让至 450 - 36 = 414px；而远侧 x=1120 不受中路计分条影响
+      stageEl.offsetTop = 450;
+      scoreUI.playFloatingFinalScore(880, { x: 640, y: 660 });
+      scoreUI.playFloatingFinalScore(880, { x: 1120, y: 660 });
+      const measuredFloats = floatLayer.findAllByClass('iw-floating-final-score');
+      expect(measuredFloats[0]!.style.top).toBe('414px');
+      expect(measuredFloats[1]!.style.left).toBe('1120px');
+      expect(measuredFloats[1]!.style.top).toBe('540px');
+      floatLayer.replaceChildren();
+
+      // 1d. clear() 隐藏计分条后，不再人为抬高飘分
+      scoreUI.clear();
+      scoreUI.playFloatingFinalScore(320, { x: 640, y: 660 });
+      expect(floatLayer.findAllByClass('iw-floating-final-score')[0]!.style.top).toBe('540px');
+    } finally {
+      scoreUI.destroy();
+    }
+
+    // 2. HandUI：散牌计分角标显示「计分」，对子及以上显示「成牌」；同 scoringCardIds 从散牌变为对子时角标即时刷新
+    const handDoc = new PolishDoc();
+    const handRoot = new PolishEl(handDoc, 'div');
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(handRoot as unknown as HTMLElement);
+    try {
+      const highCardHand: Card[] = [
+        { id: 'hb_1', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'hb_2', element: 'frost', rank: 4, seal: 'none' },
+      ];
+      handUI.update({
+        hand: highCardHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      });
+
+      // 仅选 1 张：散牌 -> 角标显示「计分」而非「成牌」
+      handRoot.findAllByClass('iw-card')[0]!.click();
+      const singleRoleTag = handRoot.findAllByClass('iw-card')[0]!.findByClass('iw-card-role-tag')!;
+      expect(singleRoleTag.textContent).toBe('计分');
+
+      // 选 2 张不同点数 + 泼墨全收（两张皆为 scoringCardIds，但牌型仍为散牌 high_card）-> 两张均显示「计分」
+      handRoot.findAllByClass('iw-card')[1]!.click();
+      const twoHighTags = handRoot
+        .findAllByClass('iw-card')
+        .map((c) => c.findByClass('iw-card-role-tag')!.textContent);
+      expect(twoHighTags).toEqual(['计分', '计分']);
+
+      // 相同 2 张卡 ID 与相同 scoringCardIds，但点数改为相同构成对子（pair）-> cardsKey 含 handType，立即刷新为「成牌」
+      handUI.update({
+        hand: [
+          { id: 'hb_1', element: 'ember', rank: 7, seal: 'none' },
+          { id: 'hb_2', element: 'frost', rank: 7, seal: 'none' },
+        ],
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      });
+      const pairTags = handRoot
+        .findAllByClass('iw-card')
+        .map((c) => c.findByClass('iw-card-role-tag')!.textContent);
+      expect(pairTags).toEqual(['成牌', '成牌']);
+    } finally {
+      handUI.destroy();
     }
   });
 });

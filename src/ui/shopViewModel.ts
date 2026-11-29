@@ -1,5 +1,6 @@
 import {
   BASE_PLAYER_STATS,
+  CARD_PACKS_BY_ID,
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   ELEMENT_META,
@@ -203,6 +204,13 @@ const RARITY_CN: Readonly<Record<WickRarity, string>> = {
 
 const ITEM_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
   common: '#7A8E96',
+  uncommon: UI_THEME.elements.frost,
+  rare: '#9A6BB8',
+  legendary: UI_THEME.lanternWarm,
+};
+
+const CARD_PACK_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
+  common: UI_THEME.elements.shadow,
   uncommon: UI_THEME.elements.frost,
   rare: '#9A6BB8',
   legendary: UI_THEME.lanternWarm,
@@ -471,9 +479,23 @@ export function buildShopShelfViewModels(
       }
 
       case 'card_pack': {
+        const packDef = item.packId ? CARD_PACKS_BY_ID[item.packId] : undefined;
+        const packRarity: WickRarity = item.rarity ?? packDef?.rarity ?? 'common';
+        const guaranteedSeal = Boolean(item.guaranteedSeal || packDef?.guaranteedSeal);
+        const affinitySects = packDef?.affinitySects;
+
         categoryLabel = '符牌包';
-        subtitle = `${item.offerCount} 选 ${item.pickCount}`;
-        accentColor = UI_THEME.elements.shadow;
+        rarity = packRarity;
+        isLegendary = packRarity === 'legendary';
+        accentColor = CARD_PACK_RARITY_ACCENT[packRarity];
+        subtitle = `${RARITY_CN[packRarity]} · ${item.offerCount} 选 ${item.pickCount}${guaranteedSeal ? '（全封蜡）' : ''}`;
+        synergyTag = item.synergyTag ?? packDef?.synergyTag;
+        synergyMatched = Boolean(
+          affinitySects &&
+            affinitySects.length >= 1 &&
+            affinitySects.length <= 4 &&
+            affinitySects.some((sect) => equippedSects.has(sect)),
+        );
         if (!disabledReason && player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
           disabledReason = `牌组已达上限 (${player.deck.length}/${DECK_SERVICE_PRICING.maxDeckSize})`;
         }

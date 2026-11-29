@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BASE_PLAYER_STATS, SHOP_ITEMS_BY_ID, applyStatModifiers } from '../../src/data';
+import {
+  BASE_PLAYER_STATS,
+  CARD_PACK_CATALOG,
+  SHOP_ITEMS_BY_ID,
+  applyStatModifiers,
+} from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WickState } from '../../src/sim/contracts';
 import {
@@ -1745,5 +1750,301 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(root.findAll((e) => e.classList.contains('is-stat-changed'))).toHaveLength(0);
 
     shopUI.destroy();
+  });
+
+  it('populates 6-variant Card Pack pool view models (rarity accents, isLegendary, sealed subtitles, specialized synergy match) and ShopUI pack modal + tune-down price', () => {
+    const rng = new SeededRng('track-b-card-pack-pool');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 300);
+    // 装备 1 枚「烬+霜」并蒂灯芯：应匹配单色灵墨包(frost/ember)与连号行云包(thunder/frost)，
+    // 不匹配重影叠点包(shadow/misc)，亦不对全 5 门派通用包(御赐蜡封匣/墨阁珍藏匣)或无亲和常规包误亮契合
+    const player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      ],
+    };
+    const opened = openNightShop(12, player, [], rng);
+
+    expect(CARD_PACK_CATALOG).toHaveLength(6);
+    const packSlots = CARD_PACK_CATALOG.map((pack, idx) => ({
+      slotIndex: idx,
+      category: 'card_pack' as const,
+      id: `cp_${pack.id}`,
+      packId: pack.id,
+      packKind: pack.kind,
+      rarity: pack.rarity,
+      synergyTag: pack.synergyTag,
+      guaranteedSeal: pack.guaranteedSeal,
+      offerCount: pack.offerCount,
+      pickCount: pack.pickCount,
+      name: pack.name,
+      basePrice: pack.price,
+      price: pack.price,
+      locked: false,
+      sold: false,
+      shortEffect: pack.shortEffect,
+    }));
+
+    const stateWithAllSix: ShopState = {
+      ...opened,
+      slots: packSlots,
+    };
+    const vms = buildShopShelfViewModels(stateWithAllSix, player);
+    expect(vms).toHaveLength(6);
+
+    const byPackId = Object.fromEntries(
+      vms.map((vm) => [(vm.item as { packId?: string }).packId ?? '', vm]),
+    );
+
+    // 1. 凡品常规包：保持紫墨色带、无封蜡后缀、不亮契合
+    expect(byPackId.pack_standard).toMatchObject({
+      categoryLabel: '符牌包',
+      rarity: 'common',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.shadow,
+      subtitle: '凡品 · 3 选 1',
+      synergyTag: '均衡补牌',
+      synergyMatched: false,
+      canBuy: true,
+    });
+
+    // 2. 良品定向包：霜青色带，精准按 1..4 门派匹配主/副门派
+    expect(byPackId.pack_element_focused).toMatchObject({
+      rarity: 'uncommon',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.frost,
+      subtitle: '良品 · 3 选 1',
+      synergyTag: '同素纯色',
+      synergyMatched: true,
+    });
+    expect(byPackId.pack_straight_scroll).toMatchObject({
+      rarity: 'uncommon',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.frost,
+      subtitle: '良品 · 3 选 1',
+      synergyTag: '连号顺子',
+      synergyMatched: true, // 命中并蒂副门派 frost
+    });
+    expect(byPackId.pack_heavy_rank).toMatchObject({
+      rarity: 'uncommon',
+      isLegendary: false,
+      accentColor: UI_THEME.elements.frost,
+      subtitle: '良品 · 3 选 1',
+      synergyTag: '重牌三条',
+      synergyMatched: false, // shadow/misc 未命中
+    });
+
+    // 3. 珍品全封蜡包：珍品紫 + 4 选 1（全封蜡）+ 全 5 门派通用不误标流派契合
+    expect(byPackId.pack_wax_sealed).toMatchObject({
+      rarity: 'rare',
+      isLegendary: false,
+      accentColor: '#9A6BB8',
+      subtitle: '珍品 · 4 选 1（全封蜡）',
+      synergyTag: '必带蜡封',
+      synergyMatched: false,
+    });
+
+    // 4. 绝品墨阁珍藏匣：暖金绝品 + 4 选 2（全封蜡）+ 通用包不误标流派契合
+    expect(byPackId.pack_imperial_treasury).toMatchObject({
+      rarity: 'legendary',
+      isLegendary: true,
+      accentColor: UI_THEME.lanternWarm,
+      subtitle: '绝品 · 4 选 2（全封蜡）',
+      synergyTag: '绝品双选封蜡',
+      synergyMatched: false,
+    });
+
+    // 5. ShopUI 渲染校验：绝品符牌包样式、自定义开启弹窗名称/标签与 4 张宽排布局、调点 -1 标价、全中文与零 vw/vh CSS
+    class PackMockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: PackMockEl[] = [];
+      parent: PackMockEl | null = null;
+      ownerDocument: PackMockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: PackMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: PackMockEl): PackMockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: PackMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: PackMockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): PackMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+      findAll(pred: (el: PackMockEl) => boolean): PackMockEl[] {
+        const res: PackMockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      collectAllText(): string {
+        const parts: string[] = [];
+        if (this.textContent) parts.push(this.textContent);
+        for (const c of this.children) parts.push(c.collectAllText());
+        return parts.join(' ');
+      }
+    }
+    class PackMockDoc {
+      defaultView = null;
+      head: PackMockEl;
+      private byId = new Map<string, PackMockEl>();
+      constructor() {
+        this.head = new PackMockEl(this, 'head');
+      }
+      getElementById(id: string): PackMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): PackMockEl {
+        const el = new PackMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new PackMockDoc();
+    const root = new PackMockEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+    try {
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+      expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleEl.textContent).toContain('max-width: min(640px, 92%);');
+      expect(styleEl.textContent).toContain(
+        '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll',
+      );
+
+      const modalState: ShopState = {
+        ...stateWithAllSix,
+        pendingCardPack: {
+          sourceSlotIndex: 5,
+          packId: 'pack_imperial_treasury',
+          packName: '墨阁珍藏匣',
+          packTag: '绝品双选封蜡',
+          remainingPicks: 2,
+          choices: [
+            { id: 'c1', element: 'ember', rank: 9, seal: 'gold_wax' },
+            { id: 'c2', element: 'frost', rank: 8, seal: 'cinnabar' },
+            { id: 'c3', element: 'thunder', rank: 7, seal: 'glaze' },
+            { id: 'c4', element: 'shadow', rank: 6, seal: 'ink_seal' },
+          ],
+        },
+      };
+      shopUI.update(modalState, player);
+
+      // 货架：绝品包带 .is-legendary，定向匹配包带 .is-synergy-match
+      const shelfCards = root.findAll((el) => el.classList.contains('iw-shelf-card'));
+      expect(shelfCards[1]!.classList.contains('is-synergy-match')).toBe(true);
+      expect(shelfCards[5]!.classList.contains('is-legendary')).toBe(true);
+
+      // 中栏调点 -1 明确显示价格，避免误以为免费
+      const deckButtons = root.findAll((el) => el.tagName === 'BUTTON');
+      const tuneDownBtn = deckButtons.find((btn) => btn.textContent.startsWith('调点 -1'))!;
+      expect(tuneDownBtn).toBeDefined();
+      expect(tuneDownBtn.textContent).toBe('调点 -1 · 10墨');
+
+      // 符牌包弹窗：展示自定义包名、标签胶囊与 4 张宽排布局
+      const packModal = root.findByClass('iw-pack-modal')!;
+      expect(packModal.collectAllText()).toContain('开启「墨阁珍藏匣」（任选 2 张加入牌组）');
+      const packTagPill = packModal.findByClass('iw-shelf-tag')!;
+      expect(packTagPill.classList.contains('is-matched')).toBe(true);
+      expect(packTagPill.textContent).toBe('绝品双选封蜡');
+      const choicesWrap = packModal.findByClass('iw-pack-choices')!;
+      expect(choicesWrap.classList.contains('is-wide')).toBe(true);
+      expect(choicesWrap.findAll((el) => el.classList.contains('iw-card'))).toHaveLength(4);
+
+      // 全界面纯中文零英文枚举泄漏
+      expect(root.collectAllText()).not.toMatch(
+        /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|card_pack|gold_wax|cinnabar|glaze|ink_seal|pack_standard|pack_imperial_treasury)\b/i,
+      );
+
+      // 兼容缺省 packName/packTag 的旧版 PendingCardPack
+      shopUI.update(
+        {
+          ...stateWithAllSix,
+          pendingCardPack: {
+            sourceSlotIndex: 0,
+            remainingPicks: 1,
+            choices: [
+              { id: 'l1', element: 'ember', rank: 5, seal: 'none' },
+              { id: 'l2', element: 'frost', rank: 5, seal: 'none' },
+              { id: 'l3', element: 'thunder', rank: 5, seal: 'none' },
+            ],
+          },
+        },
+        player,
+      );
+      const legacyModal = root.findByClass('iw-pack-modal')!;
+      expect(legacyModal.collectAllText()).toContain('开启符牌包（任选 1 张加入牌组）');
+      expect(legacyModal.findByClass('iw-shelf-tag')).toBeNull();
+      expect(legacyModal.findByClass('iw-pack-choices')!.classList.contains('is-wide')).toBe(false);
+    } finally {
+      shopUI.destroy();
+    }
   });
 });

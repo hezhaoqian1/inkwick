@@ -429,6 +429,7 @@ export class HandUI {
       handLimit,
       handSig,
       selectedSig,
+      this.lastPreview ? this.lastPreview.handType : '',
       this.lastPreview ? this.lastPreview.scoringCardIds.join(',') : '',
       this.lastPreview ? this.lastPreview.inkSealDiscardCardIds.join(',') : '',
     ].join('|');
@@ -763,7 +764,8 @@ export class HandUI {
       );
       if (entry.scoreRole === 'scoring') {
         const cls = `iw-card-role-tag is-scoring${card.element === 'thunder' ? ' is-thunder-tone' : ''}`;
-        bottomRow.appendChild(createEl(doc, 'span', cls, '成牌'));
+        const roleLabel = this.lastPreview?.handType === 'high_card' ? '计分' : '成牌';
+        bottomRow.appendChild(createEl(doc, 'span', cls, roleLabel));
       } else if (entry.scoreRole === 'discard_ink_seal') {
         bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-ink-burst', '墨爆'));
       } else if (entry.scoreRole === 'discard_plain') {

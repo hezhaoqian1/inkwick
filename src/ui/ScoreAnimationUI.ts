@@ -105,7 +105,21 @@ export class ScoreAnimationUI {
     const stageHeight = this.floatLayerEl.clientHeight || (win ? win.innerHeight : 0);
     if (anchor && stageWidth > 0 && stageHeight > 0) {
       const clampedX = Math.max(90, Math.min(stageWidth - 90, anchor.x));
-      const clampedY = Math.max(88, Math.min(stageHeight - 180, anchor.y - 24));
+      let clampedY = Math.max(88, Math.min(stageHeight - 180, anchor.y - 24));
+      if (
+        this.stageEl &&
+        this.stageEl.style.display !== 'none' &&
+        !this.stageEl.classList.contains('is-hidden') &&
+        this.stageEl.classList.contains('is-above-hand')
+      ) {
+        if (Math.abs(clampedX - stageWidth / 2) <= Math.min(430, stageWidth * 0.42)) {
+          const stageTop =
+            this.stageEl.offsetTop > 0
+              ? this.stageEl.offsetTop
+              : Math.max(88, stageHeight - 252);
+          clampedY = Math.min(clampedY, Math.max(88, stageTop - 36));
+        }
+      }
       el.style.left = `${Math.round(clampedX)}px`;
       el.style.top = `${Math.round(clampedY)}px`;
     } else if (stageWidth > 0 && stageHeight > 0) {

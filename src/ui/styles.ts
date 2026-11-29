@@ -927,7 +927,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-score-stage.is-above-hand {
   top: auto;
-  bottom: 236px;
+  bottom: 192px;
   left: 50%;
   transform: translateX(-50%);
   width: calc(100% - 48px);
@@ -1712,9 +1712,13 @@ const INKWICK_UI_CSS = `
   box-shadow: none;
 }
 .iw-cast-btn-sub {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #4F3710;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 .iw-cast-cd-overlay {
   position: absolute;
@@ -2102,6 +2106,9 @@ const INKWICK_UI_CSS = `
   flex-direction: column;
   gap: 6px;
   padding-right: 2px;
+}
+#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll {
+  padding-bottom: 84px;
 }
 
 /* Left Column: 8-slot Shelf Grid */
@@ -2657,7 +2664,7 @@ const INKWICK_UI_CSS = `
   box-shadow: 0 0 8px rgba(242, 179, 91, 0.35);
 }
 
-/* Card Pack 3-Pick-1 Overlay */
+/* Card Pack Pick Overlay (3-4 cards side-by-side) */
 .iw-pack-modal {
   position: absolute;
   inset: 0;
@@ -2674,12 +2681,24 @@ const INKWICK_UI_CSS = `
   align-items: center;
   gap: 14px;
   min-width: 420px;
+  max-width: min(640px, 92%);
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.lanternWarm};
 }
+.iw-pack-tag-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 5px;
+}
 .iw-pack-choices {
   display: flex;
+  justify-content: center;
+  flex-wrap: nowrap;
   gap: 14px;
+  max-width: 100%;
+}
+.iw-pack-choices.is-wide {
+  gap: 12px;
 }
 .iw-manual-pack-box {
   max-width: min(760px, 94%);
