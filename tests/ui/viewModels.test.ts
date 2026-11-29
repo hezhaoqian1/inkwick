@@ -2828,4 +2828,665 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       }
     }
   });
+
+  // =========================================================================
+  // Wave 3 独立只读严审红测（Findings #4 / #8 / #9 / #10 / #11）
+  // =========================================================================
+  it('独立严审红测 #4：HandUI.tryCast 成功后立即同步清空 DOM 与通知 onSelectionChange，同步 update 不残留选牌，燃尽裁剪亦实时同步', () => {
+    class RedEl {
+      readonly tagName: string;
+      readonly ownerDocument: RedDoc;
+      className = '';
+      textContent = '';
+      disabled = false;
+      type = '';
+      title = '';
+      innerHTML = '';
+      offsetWidth = 0;
+      offsetHeight = 0;
+      parentElement: RedEl | null = null;
+      readonly children: RedEl[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly style: Record<string, string | ((k: string, v: string) => void)> = {
+        setProperty: (k: string, v: string) => {
+          this.style[k] = v;
+        },
+      };
+      readonly classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.add(n);
+          this.className = [...set].join(' ');
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.delete(n);
+          this.className = [...set].join(' ');
+        },
+        toggle: (name: string, force?: boolean) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const has = set.has(name);
+          const next = force === undefined ? !has : force;
+          if (next) set.add(name);
+          else set.delete(name);
+          this.className = [...set].join(' ');
+          return next;
+        },
+        contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
+      };
+      constructor(doc: RedDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(name: string, value: string): void {
+        if (name.startsWith('data-')) {
+          const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+          this.dataset[key] = value;
+        }
+      }
+      appendChild(child: RedEl): RedEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: RedEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: RedEl[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): RedEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string, out: RedEl[] = []): RedEl[] {
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) c.findAllByClass(cls, out);
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].join(' ');
+      }
+    }
+    class RedDoc {
+      readonly head = { appendChild: () => undefined };
+      readonly defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        setTimeout: () => 1,
+        clearTimeout: () => undefined,
+      };
+      getElementById(): unknown {
+        return { id: 'inkwick-ui-styles' };
+      }
+      createElement(tag: string): RedEl {
+        return new RedEl(this, tag);
+      }
+    }
+
+    const hand: Card[] = [
+      { id: 'c1', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'c2', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'c3', element: 'frost', rank: 4, seal: 'none' },
+    ];
+    const baseState = {
+      hand,
+      handLimit: 8,
+      drawPileCount: 16,
+      discardPileCount: 0,
+      drawProgress: 0.2,
+      castCooldownRemaining: 0,
+      nightNumber: 2,
+    };
+
+    // 4a. onCast 返回 true 且未立刻调 update：DOM 选中态、预览条、施放按钮与 onSelectionChange 必须同步清零
+    const selEvents: number[][] = [];
+    const docA = new RedDoc();
+    const rootA = new RedEl(docA, 'div');
+    const handA = new HandUI({
+      bindGlobalContextMenu: false,
+      onCast: () => true,
+      onSelectionChange: (idx) => {
+        selEvents.push([...idx]);
+      },
+    });
+    handA.mount(rootA as unknown as HTMLElement);
+    try {
+      handA.update(baseState);
+      rootA.findAllByClass('iw-card')[0]!.click();
+      rootA.findAllByClass('iw-card')[1]!.click();
+      expect(rootA.findAllByClass('is-selected')).toHaveLength(2);
+      rootA.findByClass('iw-cast-btn')!.click();
+      expect(rootA.findAllByClass('is-selected')).toHaveLength(0);
+      expect(rootA.findByClass('iw-preview-ribbon')!.classList.contains('is-empty')).toBe(true);
+      expect(rootA.findByClass('iw-cast-btn')!.disabled).toBe(true);
+      expect(selEvents[selEvents.length - 1]).toEqual([]);
+    } finally {
+      handA.destroy();
+    }
+
+    // 4b. onCast 内同步调 update(含返手同 ID 牌) 且返回 true：不得留下 .is-selected 残留
+    const docB = new RedDoc();
+    const rootB = new RedEl(docB, 'div');
+    let handB!: HandUI;
+    handB = new HandUI({
+      bindGlobalContextMenu: false,
+      onCast: () => {
+        handB.update(baseState);
+        return true;
+      },
+    });
+    handB.mount(rootB as unknown as HTMLElement);
+    try {
+      handB.update(baseState);
+      rootB.findAllByClass('iw-card')[0]!.click();
+      rootB.findAllByClass('iw-card')[1]!.click();
+      rootB.findByClass('iw-cast-btn')!.click();
+      expect(rootB.findAllByClass('is-selected')).toHaveLength(0);
+      expect(rootB.findByClass('iw-preview-ribbon')!.classList.contains('is-empty')).toBe(true);
+    } finally {
+      handB.destroy();
+    }
+
+    // 4c. 斗场协同：满手自动燃尽裁剪掉选中牌时，必须同步通知 onSelectionChange
+    const pruneEvents: number[][] = [];
+    const docC = new RedDoc();
+    const rootC = new RedEl(docC, 'div');
+    const handC = new HandUI({
+      bindGlobalContextMenu: false,
+      onSelectionChange: (idx) => {
+        pruneEvents.push([...idx]);
+      },
+    });
+    handC.mount(rootC as unknown as HTMLElement);
+    try {
+      handC.update(baseState);
+      rootC.findAllByClass('iw-card')[0]!.click();
+      expect(pruneEvents[pruneEvents.length - 1]).toEqual([0]);
+      // c1 被燃尽移除
+      handC.update({ ...baseState, hand: [hand[1]!, hand[2]!] });
+      expect(pruneEvents[pruneEvents.length - 1]).toEqual([]);
+    } finally {
+      handC.destroy();
+    }
+  });
+
+  it('独立严审红测 #8：9 张扩手牌结构扫描不得漏掉同素顺子（4顺+5同素）、双元融合顺子与 2杂融合葫芦', () => {
+    // 8a. straightMinCards=4, flushMinCards=5：有 frost 2..6 + frost 10 + 3 杂牌（共 9 张），不得因用 frost 10 补位漏掉同素顺子
+    const hand8a: Card[] = [
+      { id: 'sf2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'sf3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'sf4', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'sf5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'sf6', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'sf10', element: 'frost', rank: 10, seal: 'none' },
+      { id: 'x1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'x2', element: 'thunder', rank: 8, seal: 'none' },
+      { id: 'x3', element: 'shadow', rank: 9, seal: 'none' },
+    ];
+    const hint8a = findBetterHandOpportunity(
+      hand8a,
+      { straightMinCards: 4, flushMinCards: 5 },
+      0.3,
+      [],
+    );
+    expect(hint8a?.handType).toBe('straight_flush');
+
+    // 8b. 融合顺子贪心顺序陷阱：[e1,f1,e2,e3,f4,s5,s8,t9,t10] 必须把 rank1 的 f1 分给霜，命中 顺子·蒸汽爆（无论是否 prefersFusion）
+    const hand8b: Card[] = [
+      { id: 'e1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 'f1', element: 'frost', rank: 1, seal: 'none' },
+      { id: 'e2', element: 'ember', rank: 2, seal: 'none' },
+      { id: 'e3', element: 'ember', rank: 3, seal: 'none' },
+      { id: 'f4', element: 'frost', rank: 4, seal: 'none' },
+      { id: 's5', element: 'shadow', rank: 5, seal: 'none' },
+      { id: 's8', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 't9', element: 'thunder', rank: 9, seal: 'none' },
+      { id: 't10', element: 'thunder', rank: 10, seal: 'none' },
+    ];
+    const hint8b = findBetterHandOpportunity(
+      hand8b,
+      {},
+      0.3,
+      { handTypes: new Set(['two_pair', 'full_house']), prefersFusion: true, boundElement: null },
+    );
+    expect(hint8b?.handType).toBe('straight');
+    expect(hint8b?.isFusion).toBe(true);
+    expect(hint8b?.fusionName).toBe('蒸汽爆');
+
+    const hint8bPlain = findBetterHandOpportunity(hand8b, {}, 0.3, []);
+    expect(hint8bPlain?.handType).toBe('straight');
+    expect(hint8bPlain?.isFusion).toBe(true);
+    expect(hint8bPlain?.fusionName).toBe('蒸汽爆');
+
+    // 8c. 2杂无绑定元素时，9 张手牌 [e8,f8,t8,s8,s5,f5,e1,t2,e3] 的三条代表必须覆盖影+霜，命中 葫芦·寒影缚
+    const hand8c: Card[] = [
+      { id: 'e8', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'f8', element: 'frost', rank: 8, seal: 'none' },
+      { id: 't8', element: 'thunder', rank: 8, seal: 'none' },
+      { id: 's8', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 's5', element: 'shadow', rank: 5, seal: 'none' },
+      { id: 'f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'e1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 't2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'e3', element: 'ember', rank: 3, seal: 'none' },
+    ];
+    const hint8c = findBetterHandOpportunity(
+      hand8c,
+      {},
+      0.3,
+      { handTypes: new Set(['two_pair', 'full_house']), prefersFusion: true, boundElement: null },
+    );
+    expect(hint8c?.handType).toBe('full_house');
+    expect(hint8c?.isFusion).toBe(true);
+    expect(hint8c?.fusionName).toBe('寒影缚');
+  });
+
+  it('独立严审红测 #9：.iw-wick-pulse-float 必须向上飘字（top + iw-float-up）避免向下覆盖 .iw-sect-strip', () => {
+    let injectedCss = '';
+    const styleDoc = {
+      getElementById: () => null,
+      createElement: () => ({
+        id: '',
+        set textContent(v: string) {
+          injectedCss = v;
+        },
+        get textContent() {
+          return injectedCss;
+        },
+      }),
+      head: { appendChild: () => undefined },
+    };
+    injectInkwickStyles(styleDoc as unknown as Document);
+    const floatBlock = injectedCss.match(/\.iw-wick-pulse-float\s*\{[^}]+\}/)?.[0] ?? '';
+    expect(floatBlock).not.toContain('bottom: -22px');
+    expect(floatBlock).not.toContain('iw-float-down');
+    expect(floatBlock).toContain('top:');
+    expect(floatBlock).toContain('iw-float-up');
+    expect(injectedCss).toContain('@keyframes iw-float-up');
+  });
+
+  it('独立严审红测 #10：牌面悬停支持本地 offsetX/offsetWidth（免受过渡/缩放偏移）且后备路径钳制 [-0.5,0.5] 并在 transitionend 失效缓存', () => {
+    let injectedCss = '';
+    const cssDoc = {
+      getElementById: () => null,
+      createElement: () => ({
+        id: '',
+        set textContent(v: string) {
+          injectedCss = v;
+        },
+        get textContent() {
+          return injectedCss;
+        },
+      }),
+      head: { appendChild: () => undefined },
+    };
+    injectInkwickStyles(cssDoc as unknown as Document);
+    expect(injectedCss).toMatch(/\.iw-card\s*>\s*\*\s*\{[^}]*pointer-events:\s*none;/);
+
+    class HoverEl {
+      readonly tagName: string;
+      readonly ownerDocument: HoverDoc;
+      className = '';
+      textContent = '';
+      disabled = false;
+      type = '';
+      title = '';
+      innerHTML = '';
+      offsetWidth = 0;
+      offsetHeight = 0;
+      parentElement: HoverEl | null = null;
+      readonly children: HoverEl[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly style: Record<string, string | ((k: string, v: string) => void)> = {
+        setProperty: (k: string, v: string) => {
+          this.style[k] = v;
+        },
+      };
+      readonly classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.add(n);
+          this.className = [...set].join(' ');
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.delete(n);
+          this.className = [...set].join(' ');
+        },
+        toggle: (name: string, force?: boolean) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const next = force === undefined ? !set.has(name) : force;
+          if (next) set.add(name);
+          else set.delete(name);
+          this.className = [...set].join(' ');
+          return next;
+        },
+        contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
+      };
+      getBoundingClientRect?: () => DOMRect;
+      constructor(doc: HoverDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(): void {}
+      appendChild(child: HoverEl): HoverEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: HoverEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: HoverEl[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        this.parentElement = null;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      findAllByClass(cls: string, out: HoverEl[] = []): HoverEl[] {
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) c.findAllByClass(cls, out);
+        return out;
+      }
+    }
+    class HoverDoc {
+      readonly head = { appendChild: () => undefined };
+      readonly defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      getElementById(): unknown {
+        return { id: 'inkwick-ui-styles' };
+      }
+      createElement(tag: string): HoverEl {
+        return new HoverEl(this, tag);
+      }
+    }
+
+    const doc = new HoverDoc();
+    const root = new HoverEl(doc, 'div');
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: [{ id: 'hv1', element: 'ember', rank: 7, seal: 'none' }],
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.1,
+        castCooldownRemaining: 0,
+      });
+      const cardEl = root.findAllByClass('iw-card')[0]!;
+      let rectCalls = 0;
+      cardEl.getBoundingClientRect = () => {
+        rectCalls += 1;
+        return { left: 100, top: 500, width: 80, height: 114 } as DOMRect;
+      };
+
+      // 10a. 真实浏览器本地布局坐标（offsetWidth/offsetHeight > 0）优先走 offsetX/offsetY，零 DOMRect 查询
+      cardEl.offsetWidth = 80;
+      cardEl.offsetHeight = 114;
+      for (const fn of cardEl.listeners.get('pointermove') ?? []) {
+        fn({ offsetX: 80, offsetY: 0, clientX: 9999, clientY: 9999 });
+      }
+      expect(rectCalls).toBe(0);
+      expect(cardEl.style['--tilt-y']).toBe('7.0deg');
+      expect(cardEl.style['--tilt-x']).toBe('6.0deg');
+
+      // 10b. 后备路径（offsetWidth = 0）：越界坐标严格钳制在 [-0.5, 0.5] 且 transitionend(transform) 清缓存
+      cardEl.offsetWidth = 0;
+      cardEl.offsetHeight = 0;
+      for (const fn of cardEl.listeners.get('pointerenter') ?? []) fn({});
+      expect(rectCalls).toBe(1);
+      for (const fn of cardEl.listeners.get('pointermove') ?? []) {
+        fn({ clientX: 9999, clientY: -9999 });
+      }
+      expect(cardEl.style['--tilt-y']).toBe('7.0deg');
+      expect(cardEl.style['--tilt-x']).toBe('6.0deg');
+      for (const fn of cardEl.listeners.get('transitionend') ?? []) {
+        fn({ propertyName: 'transform' });
+      }
+      for (const fn of cardEl.listeners.get('pointermove') ?? []) {
+        fn({ clientX: 140, clientY: 557 });
+      }
+      expect(rectCalls).toBe(2);
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('独立严审红测 #11：Lv.3 散牌保底 3→1 不得误判为无衰减，且 WickBarUI/HandUI 切换自定义目录引用须立即失效缓存', () => {
+    // 11a. Lv.3 散牌（3×0.3→1，实际衰减 -66.7%）必须保留乱按衰减并按真实等效威能 0.333× 计算 3.3× 比值
+    const lv3Hand: Card[] = [
+      { id: 'l3a', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'l3b', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'l3c', element: 'thunder', rank: 3, seal: 'none' },
+    ];
+    const lv3Scatter = computeHandPreview(lv3Hand, [2], {
+      manualLevels: {
+        high_card: 3,
+        pair: 1,
+        two_pair: 1,
+        three_of_a_kind: 1,
+        flush: 1,
+        straight: 1,
+        full_house: 1,
+        four_of_a_kind: 1,
+        straight_flush: 1,
+        five_of_a_kind: 1,
+      },
+    })!;
+    expect(lv3Scatter.isHandPowerFloored).toBe(false);
+    expect(lv3Scatter.betterHandHint?.handType).toBe('pair');
+    expect(lv3Scatter.betterHandHint?.powerRatioVsCurrent).toBe(3.3);
+
+    // 对照：Lv.1 裸散牌（1→1，无真实削弱）仍保持 isHandPowerFloored = true 与 1.1×
+    const lv1Scatter = computeHandPreview(lv3Hand, [2], {})!;
+    expect(lv1Scatter.isHandPowerFloored).toBe(true);
+    expect(lv1Scatter.betterHandHint?.powerRatioVsCurrent).toBe(1.1);
+
+    // 11b/11c. 替换 wickCatalog 引用（相同 wicks 数组与 stacks）必须立刻刷新 WickBarUI 与 HandUI
+    class CatEl {
+      readonly tagName: string;
+      readonly ownerDocument: CatDoc;
+      className = '';
+      textContent = '';
+      disabled = false;
+      type = '';
+      title = '';
+      innerHTML = '';
+      draggable = false;
+      parentElement: CatEl | null = null;
+      readonly children: CatEl[] = [];
+      readonly dataset: Record<string, string> = {};
+      readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
+      readonly style: Record<string, string | ((k: string, v: string) => void)> = {
+        setProperty: (k: string, v: string) => {
+          this.style[k] = v;
+        },
+      };
+      readonly classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.add(n);
+          this.className = [...set].join(' ');
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.delete(n);
+          this.className = [...set].join(' ');
+        },
+        toggle: (name: string, force?: boolean) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const next = force === undefined ? !set.has(name) : force;
+          if (next) set.add(name);
+          else set.delete(name);
+          this.className = [...set].join(' ');
+          return next;
+        },
+        contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
+      };
+      constructor(doc: CatDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(): void {}
+      appendChild(child: CatEl): CatEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: CatEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: CatEl[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        this.parentElement = null;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): CatEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string, out: CatEl[] = []): CatEl[] {
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) c.findAllByClass(cls, out);
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].join(' ');
+      }
+    }
+    class CatDoc {
+      readonly head = { appendChild: () => undefined };
+      readonly defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      getElementById(): unknown {
+        return { id: 'inkwick-ui-styles' };
+      }
+      createElement(tag: string): CatEl {
+        return new CatEl(this, tag);
+      }
+    }
+
+    const baseWick = WICKS_BY_ID.wick_remnant_ember!;
+    const catV1 = {
+      ...WICKS_BY_ID,
+      wick_remnant_ember: {
+        ...baseWick,
+        name: '旧余烬',
+        scoringRules: [{ phase: 'on_score' as const, addMult: 2 }],
+      },
+    };
+    const catV2 = {
+      ...WICKS_BY_ID,
+      wick_remnant_ember: {
+        ...baseWick,
+        name: '新余烬',
+        scoringRules: [{ phase: 'on_score' as const, addMult: 12 }],
+      },
+    };
+    const sameWicks: WickState[] = [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }];
+
+    const wbDoc = new CatDoc();
+    const wbRoot = new CatEl(wbDoc, 'div');
+    const wbUI = new WickBarUI();
+    wbUI.mount(wbRoot as unknown as HTMLElement);
+    try {
+      wbUI.update({ wicks: sameWicks, wickCatalog: catV1 });
+      expect(wbRoot.allText()).toContain('旧余烬');
+      wbUI.update({ wicks: sameWicks, wickCatalog: catV2 });
+      expect(wbRoot.allText()).toContain('新余烬');
+    } finally {
+      wbUI.destroy();
+    }
+
+    const hDoc = new CatDoc();
+    const hRoot = new CatEl(hDoc, 'div');
+    const hUI = new HandUI({ bindGlobalContextMenu: false });
+    hUI.mount(hRoot as unknown as HTMLElement);
+    try {
+      const hCards: Card[] = [
+        { id: 'hc_a', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'hc_b', element: 'ember', rank: 6, seal: 'none' },
+      ];
+      hUI.update({
+        hand: hCards,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.1,
+        castCooldownRemaining: 0,
+        wicks: sameWicks,
+        wickCatalog: catV1,
+      });
+      hRoot.findAllByClass('iw-card')[0]!.click();
+      hRoot.findAllByClass('iw-card')[1]!.click();
+      const scoreV1 = Number(hRoot.findByClass('iw-approx-score')!.textContent);
+      hUI.update({
+        hand: hCards,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.1,
+        castCooldownRemaining: 0,
+        wicks: sameWicks,
+        wickCatalog: catV2,
+      });
+      const scoreV2 = Number(hRoot.findByClass('iw-approx-score')!.textContent);
+      expect(scoreV2).toBeGreaterThan(scoreV1);
+    } finally {
+      hUI.destroy();
+    }
+  });
 });

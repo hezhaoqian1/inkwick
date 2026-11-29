@@ -437,7 +437,7 @@ export function mountCardsPreviewStage(
         },
         rng,
       );
-      if (!breakdown) return;
+      if (!breakdown) return false;
 
       // 同步牌局结算副作用：灯芯成长层数、墨滴变化、琉璃碎裂移除与墨封补摸
       const syncedWicks = cardEngine.getEquippedWicks().map((w) => ({ ...w }));

@@ -475,14 +475,42 @@ function buildGroupRepsOfSize(
       }
     }
 
+    // 三条/四条/五条按元素分组，确保无绑定元素（如 2杂）时也覆盖双元素融合与多元素配比
+    const byEl = new Map<ElementType, Card[]>();
+    for (const c of cards) {
+      const arr = byEl.get(c.element) ?? [];
+      arr.push(c);
+      byEl.set(c.element, arr);
+    }
+
+    if (size === 3) {
+      for (const [, elCards] of byEl.entries()) {
+        const rest = cards.filter((c) => c.element !== elCards[0]!.element);
+        addRep([...elCards, ...rest].slice(0, 3));
+      }
+      for (const [e1, e2] of ELEMENT_PAIRS) {
+        const a1 = byEl.get(e1) ?? [];
+        const a2 = byEl.get(e2) ?? [];
+        if (a1.length >= 1 && a2.length >= 1) {
+          const rest = cards.filter((c) => c.element !== e1 && c.element !== e2);
+          if (a1.length + a2.length >= 3) {
+            const take1 = Math.min(2, a1.length);
+            const take2 = 3 - take1;
+            if (take2 >= 1 && a2.length >= take2) {
+              addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+            }
+            if (a2.length >= 2) {
+              addRep([...a1.slice(0, 1), ...a2.slice(0, 2)]);
+            }
+          } else if (rest.length > 0) {
+            addRep([a1[0]!, a2[0]!, rest[0]!]);
+          }
+        }
+      }
+    }
+
     // 若能凑出 2+2 / 3+2 融合元素配比（四条/五条），构造双元素融合候选
     if (size >= 4) {
-      const byEl = new Map<ElementType, Card[]>();
-      for (const c of cards) {
-        const arr = byEl.get(c.element) ?? [];
-        arr.push(c);
-        byEl.set(c.element, arr);
-      }
       for (const [e1, e2] of ELEMENT_PAIRS) {
         const a1 = byEl.get(e1) ?? [];
         const a2 = byEl.get(e2) ?? [];
@@ -508,7 +536,6 @@ function scanStructuredHandCandidates(
   hand: readonly Card[],
   evalOptions: ReturnType<typeof collectHandEvalOptions>,
   activeBoundElements: readonly ElementType[],
-  prefersFusion: boolean,
   consider: (candidate: readonly Card[]) => void,
 ): void {
   const flushMin = Math.min(MAX_CAST_CARDS, Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5)));
@@ -610,34 +637,29 @@ function scanStructuredHandCandidates(
       consider(sortedEl.slice(0, Math.min(MAX_CAST_CARDS, sortedEl.length)));
     }
 
-    // 同元素顺子候选（按该元素内部去重点数滑窗寻找顺子链）
+    // 同元素顺子候选（按 max(flushMin, straightMin) 直接滑窗寻找真正同素顺子链，避免杂高点补位打断顺子）
     const elByRank = new Map<number, Card>();
     for (const c of elCards) {
       if (!elByRank.has(c.rank)) elByRank.set(c.rank, c);
     }
     const elUniqueRanks = [...elByRank.keys()].sort((a, b) => a - b);
-    const sfChains = findRankChains(elUniqueRanks, straightMin, straightMaxGap);
     const minSfSize = Math.max(flushMin, straightMin);
-    for (const chain of sfChains) {
-      const pick = chain.map((r) => elByRank.get(r)!);
-      if (pick.length < minSfSize) {
-        const pickedIds = new Set(pick.map((c) => c.id));
-        for (const extra of sortedEl) {
-          if (pick.length >= minSfSize) break;
-          if (!pickedIds.has(extra.id)) {
-            pick.push(extra);
-            pickedIds.add(extra.id);
-          }
-        }
+    const sfLengths =
+      minSfSize < MAX_CAST_CARDS && elUniqueRanks.length >= MAX_CAST_CARDS
+        ? [minSfSize, MAX_CAST_CARDS]
+        : [minSfSize];
+    for (const sfLen of sfLengths) {
+      const sfChains = findRankChains(elUniqueRanks, sfLen, straightMaxGap);
+      for (const chain of sfChains) {
+        consider(chain.map((r) => elByRank.get(r)!));
       }
-      consider(pick);
     }
   }
 
-  // 3. 按去重点数滑窗：顺子 / 跳顺（含绑定元素与融合变体）
+  // 3. 按去重点数滑窗：顺子 / 跳顺（含绑定元素与融合变体；与 <=8 张 DFS 同口径全跑融合候选）
   const uniqueRanks = [...byRank.keys()].sort((a, b) => a - b);
   const straightLengths =
-    prefersFusion && straightMin < MAX_CAST_CARDS && uniqueRanks.length >= MAX_CAST_CARDS
+    straightMin < MAX_CAST_CARDS && uniqueRanks.length >= MAX_CAST_CARDS
       ? [straightMin, MAX_CAST_CARDS]
       : [straightMin];
 
@@ -662,32 +684,36 @@ function scanStructuredHandCandidates(
         if (hit) consider(pick);
       }
 
-      // 融合顺子变体（2+2 / 3+2 双元素覆盖）
-      if (prefersFusion && chainLen >= 4) {
+      // 融合顺子变体（两阶段分配：先锁定单元素点数，再把双元素点数补给较少方，杜绝顺序贪心漏融合）
+      if (chainLen >= 4) {
         for (const [e1, e2] of ELEMENT_PAIRS) {
           let c1 = 0;
           let c2 = 0;
-          const pick: Card[] = [];
-          for (const r of chain) {
-            const cardsAtRank = byRank.get(r)!;
+          const pick: Card[] = new Array<Card>(chain.length);
+          const dualSlots: { idx: number; m1: Card; m2: Card }[] = [];
+          for (let idx = 0; idx < chain.length; idx++) {
+            const cardsAtRank = byRank.get(chain[idx]!)!;
             const m1 = cardsAtRank.find((c) => c.element === e1);
             const m2 = cardsAtRank.find((c) => c.element === e2);
             if (m1 && m2) {
-              if (c1 <= c2) {
-                pick.push(m1);
-                c1++;
-              } else {
-                pick.push(m2);
-                c2++;
-              }
+              dualSlots.push({ idx, m1, m2 });
             } else if (m1) {
-              pick.push(m1);
+              pick[idx] = m1;
               c1++;
             } else if (m2) {
-              pick.push(m2);
+              pick[idx] = m2;
               c2++;
             } else {
-              pick.push(cardsAtRank[0]!);
+              pick[idx] = cardsAtRank[0]!;
+            }
+          }
+          for (const slot of dualSlots) {
+            if (c1 <= c2) {
+              pick[slot.idx] = slot.m1;
+              c1++;
+            } else {
+              pick[slot.idx] = slot.m2;
+              c2++;
             }
           }
           if (c1 >= 2 && c2 >= 2) {
@@ -771,16 +797,13 @@ export function findBetterHandOpportunity(
     dfs(0);
   } else {
     const boundElementSet = new Set<ElementType>();
-    let prefersFusion = evalOptions.allowPairFusion === true;
     for (const r of prefRules) {
       if (r.boundElement !== null) boundElementSet.add(r.boundElement);
-      if (r.prefersFusion) prefersFusion = true;
     }
     scanStructuredHandCandidates(
       hand,
       evalOptions,
       [...boundElementSet],
-      prefersFusion,
       consider,
     );
   }
@@ -903,15 +926,21 @@ export function computeHandPreview(
   const baseChips = scoringResult.baseChips;
   const baseMult = scoringResult.baseMult;
   const powerStepId = `${evaluation.handType}_power`;
-  const powerStep = scoringResult.steps.find((s) => s.sourceId === powerStepId);
+  const powerStepIdx = scoringResult.steps.findIndex((s) => s.sourceId === powerStepId);
+  const powerStep = powerStepIdx >= 0 ? scoringResult.steps[powerStepIdx] : undefined;
   const handPowerMult = powerStep?.xMult ?? 1;
-  const isHandPowerFloored = Boolean(powerStep && powerStep.label.includes('保底1倍'));
+  const multBeforePower =
+    powerStepIdx > 0 ? scoringResult.steps[powerStepIdx - 1]!.multAfter : baseMult;
+  const effectiveCurrentPower =
+    powerStep && multBeforePower > 0 ? powerStep.multAfter / multBeforePower : handPowerMult;
+  const isHandPowerFloored = Boolean(
+    powerStep && powerStep.label.includes('保底1倍') && effectiveCurrentPower >= 0.999,
+  );
   const buildSynergyLabels = extractBuildSynergyLabels(
     scoringResult.steps,
     wickCatalog,
     evaluation,
   );
-  const effectiveCurrentPower = isHandPowerFloored ? 1 : handPowerMult;
   const betterHandHint =
     evaluation.handType === 'high_card' && handPowerMult < 1 && buildSynergyLabels.length === 0
       ? findBetterHandOpportunity(

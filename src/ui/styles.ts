@@ -749,7 +749,7 @@ const INKWICK_UI_CSS = `
 
 .iw-wick-pulse-float {
   position: absolute;
-  bottom: -22px;
+  top: -8px;
   left: 50%;
   transform: translateX(-50%);
   padding: 2px 7px;
@@ -763,7 +763,7 @@ const INKWICK_UI_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   box-shadow: 0 3px 10px rgba(26, 23, 20, 0.42);
-  animation: iw-float-down 620ms ease-out forwards;
+  animation: iw-float-up 620ms ease-out forwards;
   z-index: 48;
 }
 
@@ -1485,6 +1485,9 @@ const INKWICK_UI_CSS = `
   transform: perspective(420px) translateY(var(--fan-y)) rotate(var(--fan-rot)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
   transition: transform 170ms cubic-bezier(0.22, 1.45, 0.36, 1), box-shadow 150ms ease, opacity 140ms ease, border-color 140ms ease;
   user-select: none;
+}
+.iw-card > * {
+  pointer-events: none;
 }
 .iw-card-ribbon {
   position: absolute;
@@ -2684,10 +2687,10 @@ const INKWICK_UI_CSS = `
   40% { transform: translateY(-6px) scale(1.09); }
   100% { transform: scale(1); }
 }
-@keyframes iw-float-down {
-  0% { opacity: 0; transform: translate(-50%, -6px) scale(0.86); }
-  28% { opacity: 1; transform: translate(-50%, 2px) scale(1.06); }
-  100% { opacity: 0; transform: translate(-50%, 10px) scale(0.95); }
+@keyframes iw-float-up {
+  0% { opacity: 0; transform: translate(-50%, 6px) scale(0.86); }
+  28% { opacity: 1; transform: translate(-50%, -2px) scale(1.06); }
+  100% { opacity: 0; transform: translate(-50%, -10px) scale(0.95); }
 }
 @keyframes iw-num-pop {
   0% { transform: scale(1); }

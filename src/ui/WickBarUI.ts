@@ -81,6 +81,8 @@ export class WickBarUI {
   private slotElements: HTMLDivElement[] = [];
 
   private lastKey = '';
+  private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
+  private lastSectCatalog: Readonly<Record<SectType, SectCatalogEntry>> | null = null;
   private lastInline: boolean | null = null;
   private dragFromIndex: number | null = null;
   private readonly activePulses = new Map<
@@ -134,9 +136,17 @@ export class WickBarUI {
     }
     const key = `${reorderEnabled ? '1' : '0'}|${inline ? '1' : '0'}|${wickKey}`;
 
-    if (key === this.lastKey) return;
+    if (
+      key === this.lastKey &&
+      wickCatalog === this.lastWickCatalog &&
+      sectCatalog === this.lastSectCatalog
+    ) {
+      return;
+    }
     const clampedWicks = state.wicks.slice(0, MAX_WICK_SLOTS);
     this.lastKey = key;
+    this.lastWickCatalog = wickCatalog;
+    this.lastSectCatalog = sectCatalog;
 
     this.renderSlots(clampedWicks, reorderEnabled, wickCatalog, sectCatalog);
     this.renderSectStrip(clampedWicks, wickCatalog, sectCatalog);
@@ -445,6 +455,8 @@ export class WickBarUI {
     this.sectStripEl = null;
     this.slotElements = [];
     this.lastKey = '';
+    this.lastWickCatalog = null;
+    this.lastSectCatalog = null;
     this.lastInline = null;
     this.dragFromIndex = null;
   }

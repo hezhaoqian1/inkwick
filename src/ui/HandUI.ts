@@ -138,6 +138,8 @@ export class HandUI {
   private lastPreview: HandPreviewModel | null = null;
   private lastPreviewKey = '';
   private lastCardsKey = '';
+  private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
+  private rectEpoch = 0;
 
   // 60Hz 热路径 DOM 脏值缓存（仅值变化时写入 DOM）
   private lastIdleTucked: boolean | null = null;
@@ -154,6 +156,7 @@ export class HandUI {
   private readonly callbacks: HandUICallbacks;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private globalContextMenuHandler: ((e: MouseEvent) => void) | null = null;
+  private resizeHandler: (() => void) | null = null;
 
   constructor(callbacks: HandUICallbacks = {}) {
     this.callbacks = callbacks;
@@ -262,6 +265,11 @@ export class HandUI {
       this.keydownHandler = (e: KeyboardEvent) => this.handleKeyDown(e);
       win.addEventListener('keydown', this.keydownHandler);
 
+      this.resizeHandler = () => {
+        this.rectEpoch += 1;
+      };
+      win.addEventListener('resize', this.resizeHandler);
+
       if (this.callbacks.bindGlobalContextMenu !== false) {
         this.globalContextMenuHandler = (e: MouseEvent) => this.handleGlobalContextMenu(e);
         win.addEventListener('contextmenu', this.globalContextMenuHandler);
@@ -340,12 +348,15 @@ export class HandUI {
             DEFAULT_HAND_LIMIT + collectPassiveRuleModifiers(wicks, wickCatalog).maxHandSizeDelta,
           );
     // 空选态 60Hz 快路径：零 Set / Map / deckCards 全遍历分配
+    let selectionPruned = false;
     if (this.selectedCardIds.length > 0) {
       const liveIds = new Set<string>();
       for (let i = 0; i < state.hand.length; i++) {
         liveIds.add(state.hand[i]!.id);
       }
+      const prevLen = this.selectedCardIds.length;
       this.selectedCardIds = this.selectedCardIds.filter((id) => liveIds.has(id));
+      selectionPruned = this.selectedCardIds.length !== prevLen;
     }
 
     const selectedIndices = this.getSelectedHandIndices();
@@ -384,8 +395,9 @@ export class HandUI {
       ].join('|');
     }
 
-    if (previewKey !== this.lastPreviewKey) {
+    if (previewKey !== this.lastPreviewKey || wickCatalog !== this.lastWickCatalog) {
       this.lastPreviewKey = previewKey;
+      this.lastWickCatalog = wickCatalog;
       this.lastPreview =
         selectedIndices.length === 0
           ? null
@@ -406,6 +418,10 @@ export class HandUI {
               effectiveMaxHandSize: handLimit,
             });
       this.renderPreview(this.lastPreview);
+    }
+
+    if (selectionPruned) {
+      this.callbacks.onSelectionChange?.(selectedIndices, this.lastPreview);
     }
 
     const cardsKey = [
@@ -777,17 +793,42 @@ export class HandUI {
       }
 
       let cachedCardRect: DOMRect | null = null;
+      let cachedEpoch = this.rectEpoch;
       cardEl.addEventListener('pointerenter', () => {
-        cachedCardRect = cardEl.getBoundingClientRect();
+        if (!(cardEl.offsetWidth > 0 && cardEl.offsetHeight > 0)) {
+          cachedCardRect = cardEl.getBoundingClientRect();
+          cachedEpoch = this.rectEpoch;
+        }
       });
       cardEl.addEventListener('pointermove', (ev) => {
-        const rect = cachedCardRect ?? cardEl.getBoundingClientRect();
-        cachedCardRect = rect;
-        if (rect.width <= 0 || rect.height <= 0) return;
-        const nx = (ev.clientX - rect.left) / rect.width - 0.5;
-        const ny = (ev.clientY - rect.top) / rect.height - 0.5;
-        cardEl.style.setProperty('--tilt-y', `${(nx * 14).toFixed(1)}deg`);
-        cardEl.style.setProperty('--tilt-x', `${(-ny * 12).toFixed(1)}deg`);
+        let nx: number;
+        let ny: number;
+        if (
+          cardEl.offsetWidth > 0 &&
+          cardEl.offsetHeight > 0 &&
+          Number.isFinite(ev.offsetX) &&
+          Number.isFinite(ev.offsetY)
+        ) {
+          nx = ev.offsetX / cardEl.offsetWidth - 0.5;
+          ny = ev.offsetY / cardEl.offsetHeight - 0.5;
+        } else {
+          if (!cachedCardRect || cachedEpoch !== this.rectEpoch) {
+            cachedCardRect = cardEl.getBoundingClientRect();
+            cachedEpoch = this.rectEpoch;
+          }
+          if (cachedCardRect.width <= 0 || cachedCardRect.height <= 0) return;
+          nx = (ev.clientX - cachedCardRect.left) / cachedCardRect.width - 0.5;
+          ny = (ev.clientY - cachedCardRect.top) / cachedCardRect.height - 0.5;
+        }
+        const clampedX = Math.max(-0.5, Math.min(0.5, nx));
+        const clampedY = Math.max(-0.5, Math.min(0.5, ny));
+        cardEl.style.setProperty('--tilt-y', `${(clampedX * 14).toFixed(1)}deg`);
+        cardEl.style.setProperty('--tilt-x', `${(-clampedY * 12).toFixed(1)}deg`);
+      });
+      cardEl.addEventListener('transitionend', (ev) => {
+        if (!ev.propertyName || ev.propertyName === 'transform') {
+          cachedCardRect = null;
+        }
       });
       cardEl.addEventListener('pointerleave', () => {
         cachedCardRect = null;
@@ -824,14 +865,29 @@ export class HandUI {
     const indices = this.getSelectedHandIndices();
     if (indices.length === 0) return;
 
+    const prevSelectedIds = [...this.selectedCardIds];
     const preview = this.lastPreview;
-    const accepted = this.callbacks.onCast?.(indices, preview);
-    if (accepted === false) {
-      return;
-    }
+    // 先于 onCast 清空选牌，避免回调内同步 update()（含返手牌）把已施放牌误留为选中态
     this.selectedCardIds = [];
+    this.lastPreview = null;
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
+
+    const accepted = this.callbacks.onCast?.(indices, preview);
+    if (accepted === false) {
+      this.selectedCardIds = prevSelectedIds;
+      this.lastPreviewKey = '';
+      this.lastCardsKey = '';
+      if (this.root && this.lastState) {
+        this.update(this.lastState);
+      }
+      return;
+    }
+
+    if (this.root && this.lastState) {
+      this.update(this.lastState);
+    }
+    this.callbacks.onSelectionChange?.(this.getSelectedHandIndices(), this.lastPreview);
   }
 
   private handleGlobalContextMenu(e: MouseEvent): void {
@@ -894,9 +950,13 @@ export class HandUI {
       if (this.globalContextMenuHandler) {
         win.removeEventListener('contextmenu', this.globalContextMenuHandler);
       }
+      if (this.resizeHandler) {
+        win.removeEventListener('resize', this.resizeHandler);
+      }
     }
     this.keydownHandler = null;
     this.globalContextMenuHandler = null;
+    this.resizeHandler = null;
     this.root?.remove();
     this.root = null;
     this.previewEl = null;
@@ -916,6 +976,8 @@ export class HandUI {
     this.lastPreview = null;
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
+    this.lastWickCatalog = null;
+    this.rectEpoch = 0;
     this.lastIdleTucked = null;
     this.lastDrawTransform = '';
     this.lastBurnTransform = '';
