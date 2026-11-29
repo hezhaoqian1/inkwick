@@ -1,4 +1,5 @@
 import {
+  CARD_PACK_CATALOG,
   DUAL_SECT_WICKS,
   ELEMENT_META,
   ELEMENT_ORDER,
@@ -6,19 +7,29 @@ import {
   FUSION_ORDER,
   HAND_BASE_STATS,
   M1_WICKS,
+  MANUAL_PACK_CATALOG,
   SECTS,
   SECT_LIST,
+  SHOP_ITEMS,
+  SHOP_WEAPON_SPECS,
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS,
+  deriveWickSynergyTag,
+  formatWeaponTierStatSummary,
   resolveFusionType,
+  type CardPackDefinition,
   type ElementMeta,
   type FusionMeta,
+  type ManualPackDefinition,
   type SectCatalogEntry,
+  type ShopItemDefinition,
   type WaxSealDefinition,
+  type WeaponShopSpec,
+  type WeaponTierStatSummary,
 } from '../data';
 import { resolveHandSpellModifiers } from '../sim/cards/scoring';
-import type { WickDefinition } from '../sim/cards/types';
+import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   HAND_TYPES_ASCENDING,
   type ElementType,
@@ -26,11 +37,15 @@ import {
   type HandType,
   type ManualLevelMap,
   type SectType,
+  type WeaponTier,
 } from '../sim/contracts';
+import { UI_THEME } from './styles';
 
-export type CodexTabId = 'hands' | 'elements' | 'sects_seals' | 'wicks';
+export type CodexTabId = 'hands' | 'elements' | 'sects_seals' | 'wicks' | 'market';
 export type WickCodexPoolFilter = 'all' | 'm1' | 'dual';
 export type WickCodexSectFilter = 'all' | SectType;
+export type MarketCodexSection = 'all' | 'items' | 'weapons' | 'packs' | 'manuals';
+export type MarketItemRarityFilter = 'all' | WickRarity;
 
 export interface CodexMiniCard {
   readonly element: ElementType;
@@ -81,6 +96,7 @@ export interface WickCodexEntry {
   readonly primarySectName: string;
   readonly secondarySectName: string | null;
   readonly rarityLabel: string;
+  readonly synergyTag: string;
 }
 
 export interface WickCodexResult {
@@ -89,6 +105,57 @@ export interface WickCodexResult {
   readonly unlockedTotal: number;
   readonly m1Count: number;
   readonly dualCount: number;
+}
+
+export interface ItemCodexEntry {
+  readonly item: ShopItemDefinition;
+  readonly rarityLabel: string;
+  readonly accentColor: string;
+  readonly isLegendary: boolean;
+  readonly minNightLabel: string;
+  readonly limitLabel: string;
+  readonly affinitySectNames: readonly string[];
+}
+
+export interface WeaponCodexEntry {
+  readonly spec: WeaponShopSpec;
+  readonly affinitySectNames: readonly string[];
+  readonly tiers: readonly WeaponTierStatSummary[];
+}
+
+export interface CardPackCodexEntry {
+  readonly pack: CardPackDefinition;
+  readonly rarityLabel: string;
+  readonly accentColor: string;
+  readonly isLegendary: boolean;
+  readonly minNightLabel: string;
+  readonly pickSummary: string;
+  readonly affinitySectNames: readonly string[];
+}
+
+export interface ManualPackCodexEntry {
+  readonly pack: ManualPackDefinition;
+  readonly rarityLabel: string;
+  readonly accentColor: string;
+  readonly isLegendary: boolean;
+  readonly minNightLabel: string;
+  readonly pickSummary: string;
+  readonly restrictionBadge: string | null;
+  readonly affinitySectNames: readonly string[];
+}
+
+export interface NightMarketCodexResult {
+  readonly items: readonly ItemCodexEntry[];
+  readonly weapons: readonly WeaponCodexEntry[];
+  readonly cardPacks: readonly CardPackCodexEntry[];
+  readonly manualPacks: readonly ManualPackCodexEntry[];
+  readonly totalItems: number;
+  readonly totalWeapons: number;
+  readonly totalCardPacks: number;
+  readonly totalManualPacks: number;
+  readonly totalEntries: number;
+  readonly matchedCount: number;
+  readonly phaseSummaryText: string;
 }
 
 const HAND_SCORING_CARD_COUNT: Readonly<Record<HandType, number>> = {
@@ -169,12 +236,49 @@ const HAND_EXAMPLE_CARDS: Readonly<Record<HandType, readonly CodexMiniCard[]>> =
   ],
 };
 
-const RARITY_CN: Readonly<Record<WickDefinition['rarity'], string>> = {
+const RARITY_CN: Readonly<Record<WickRarity, string>> = {
   common: '凡品',
   uncommon: '良品',
   rare: '珍品',
   legendary: '绝品',
 };
+
+const MARKET_RARITY_ACCENT: Readonly<Record<WickRarity, string>> = {
+  common: '#7A8E96',
+  uncommon: UI_THEME.elements.frost,
+  rare: '#9A6BB8',
+  legendary: UI_THEME.lanternWarm,
+};
+
+const RARITY_DESC_ORDER: Readonly<Record<WickRarity, number>> = {
+  legendary: 0,
+  rare: 1,
+  uncommon: 2,
+  common: 3,
+};
+
+const WEAPON_TIERS: readonly WeaponTier[] = [1, 2, 3, 4];
+
+const MARKET_PHASE_SUMMARY_TEXT =
+  '夜市货架分三阶解锁：初夜货架（第 1–6 夜，凡/良品为主，第 5 夜初现珍品）→ 中夜秘市（第 7–13 夜，第 9 夜起现绝品）→ 终夜藏珍（第 14–20 夜，珍/绝品高率现世）。';
+
+function formatMinNightLabel(minNight?: number): string {
+  const n = minNight ?? 1;
+  return n <= 1 ? '第 1 夜起' : `第 ${n} 夜起`;
+}
+
+function formatItemLimitLabel(maxOwned?: number): string {
+  if (maxOwned === 1) return '唯一持有';
+  if (maxOwned !== undefined) return `限持 ${maxOwned} 件`;
+  return '不限件数';
+}
+
+function formatAffinitySectNames(affinitySects?: readonly SectType[]): readonly string[] {
+  if (!affinitySects || affinitySects.length === 0) return [];
+  const unique = new Set(affinitySects);
+  if (unique.size >= 5) return ['全门派'];
+  return [...unique].map((sect) => SECTS[sect].name);
+}
 
 /** 1. 构建 10 种牌型与诀谱图鉴条目（按从低到高严格排序并叠加当前诀谱等级） */
 export function buildHandCodexEntries(
@@ -314,7 +418,8 @@ export function filterWickCodexEntries(options: {
       return false;
     }
     if (query.length > 0) {
-      const hay = `${wick.name} ${wick.shortEffect} ${wick.description}`.toLowerCase();
+      const synergyTag = deriveWickSynergyTag(wick);
+      const hay = `${wick.name} ${synergyTag} ${wick.shortEffect} ${wick.description}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -326,6 +431,7 @@ export function filterWickCodexEntries(options: {
     primarySectName: SECTS[wick.sect].name,
     secondarySectName: wick.secondarySect ? SECTS[wick.secondarySect].name : null,
     rarityLabel: RARITY_CN[wick.rarity],
+    synergyTag: deriveWickSynergyTag(wick),
   }));
 
   return {
@@ -334,5 +440,172 @@ export function filterWickCodexEntries(options: {
     unlockedTotal,
     m1Count: M1_WICKS.length,
     dualCount: DUAL_SECT_WICKS.length,
+  };
+}
+
+/** 5. 构建「夜市图鉴」全量数据（32 属性器物 + 8 把兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条） */
+export function buildNightMarketCodex(options: {
+  readonly section?: MarketCodexSection;
+  readonly rarity?: MarketItemRarityFilter;
+  readonly query?: string;
+} = {}): NightMarketCodexResult {
+  const section: MarketCodexSection = options.section ?? 'all';
+  const rarity: MarketItemRarityFilter = options.rarity ?? 'all';
+  const query = (options.query ?? '').trim().toLowerCase();
+
+  const includeItems = section === 'all' || section === 'items';
+  const includeWeapons = section === 'weapons' || (section === 'all' && rarity === 'all');
+  const includeCardPacks = section === 'all' || section === 'packs';
+  const includeManualPacks = section === 'all' || section === 'manuals';
+
+  const items: ItemCodexEntry[] = includeItems
+    ? SHOP_ITEMS.map((item, index) => ({ item, index }))
+        .sort((a, b) => {
+          const rarityDiff = RARITY_DESC_ORDER[a.item.rarity] - RARITY_DESC_ORDER[b.item.rarity];
+          if (rarityDiff !== 0) return rarityDiff;
+          const nightDiff = (a.item.minNight ?? 1) - (b.item.minNight ?? 1);
+          if (nightDiff !== 0) return nightDiff;
+          return a.index - b.index;
+        })
+        .map(({ item }): ItemCodexEntry => ({
+          item,
+          rarityLabel: RARITY_CN[item.rarity],
+          accentColor: MARKET_RARITY_ACCENT[item.rarity],
+          isLegendary: item.rarity === 'legendary',
+          minNightLabel: formatMinNightLabel(item.minNight),
+          limitLabel: formatItemLimitLabel(item.maxOwned),
+          affinitySectNames: formatAffinitySectNames(item.affinitySects),
+        }))
+        .filter((entry) => {
+          if (rarity !== 'all' && entry.item.rarity !== rarity) return false;
+          if (query.length > 0) {
+            const hay = [
+              entry.item.name,
+              entry.item.synergyTag ?? '',
+              entry.item.shortEffect,
+              ...entry.item.pros,
+              ...entry.item.cons,
+              entry.item.flavor,
+              entry.rarityLabel,
+              entry.minNightLabel,
+              entry.limitLabel,
+              ...entry.affinitySectNames,
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!hay.includes(query)) return false;
+          }
+          return true;
+        })
+    : [];
+
+  const weapons: WeaponCodexEntry[] = includeWeapons
+    ? SHOP_WEAPON_SPECS.map((spec): WeaponCodexEntry => ({
+        spec,
+        affinitySectNames: formatAffinitySectNames(spec.affinitySects),
+        tiers: WEAPON_TIERS.map((tier) => formatWeaponTierStatSummary(spec.id, tier)),
+      })).filter((entry) => {
+        if (query.length > 0) {
+          const hay = [
+            entry.spec.name,
+            entry.spec.roleTag,
+            entry.spec.shortEffect,
+            entry.spec.flavor,
+            ...entry.affinitySectNames,
+            ...entry.tiers.map((t) => `${t.perk} ${t.summaryText}`),
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      })
+    : [];
+
+  const cardPacks: CardPackCodexEntry[] = includeCardPacks
+    ? CARD_PACK_CATALOG.map((pack): CardPackCodexEntry => ({
+        pack,
+        rarityLabel: RARITY_CN[pack.rarity],
+        accentColor: MARKET_RARITY_ACCENT[pack.rarity],
+        isLegendary: pack.rarity === 'legendary',
+        minNightLabel: formatMinNightLabel(pack.minNight),
+        pickSummary: `${pack.offerCount} 选 ${pack.pickCount}${pack.guaranteedSeal ? '（全封蜡）' : ''}`,
+        affinitySectNames: formatAffinitySectNames(pack.affinitySects),
+      })).filter((entry) => {
+        if (rarity !== 'all' && entry.pack.rarity !== rarity) return false;
+        if (query.length > 0) {
+          const hay = [
+            entry.pack.name,
+            entry.pack.synergyTag,
+            entry.pack.shortEffect,
+            entry.pack.flavor,
+            entry.rarityLabel,
+            entry.minNightLabel,
+            entry.pickSummary,
+            ...entry.affinitySectNames,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      })
+    : [];
+
+  const manualPacks: ManualPackCodexEntry[] = includeManualPacks
+    ? MANUAL_PACK_CATALOG.map((pack): ManualPackCodexEntry => ({
+        pack,
+        rarityLabel: RARITY_CN[pack.rarity],
+        accentColor: MARKET_RARITY_ACCENT[pack.rarity],
+        isLegendary: pack.rarity === 'legendary',
+        minNightLabel: formatMinNightLabel(pack.minNight),
+        pickSummary: `${pack.offerCount} 选 ${pack.pickCount} · ${
+          pack.levelsPerPick > 1 ? `每本 +${pack.levelsPerPick} 级` : '+1 级'
+        }`,
+        restrictionBadge: pack.highHandOnly
+          ? '仅三条及以上大牌'
+          : pack.excludeHighCardUnlessBuild
+            ? '非散牌构筑免散牌'
+            : null,
+        affinitySectNames: formatAffinitySectNames(pack.affinitySects),
+      })).filter((entry) => {
+        if (rarity !== 'all' && entry.pack.rarity !== rarity) return false;
+        if (query.length > 0) {
+          const hay = [
+            entry.pack.name,
+            entry.pack.synergyTag,
+            entry.pack.shortEffect,
+            entry.pack.flavor,
+            entry.rarityLabel,
+            entry.minNightLabel,
+            entry.pickSummary,
+            entry.restrictionBadge ?? '',
+            ...entry.affinitySectNames,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      })
+    : [];
+
+  const totalItems = SHOP_ITEMS.length;
+  const totalWeapons = SHOP_WEAPON_SPECS.length;
+  const totalCardPacks = CARD_PACK_CATALOG.length;
+  const totalManualPacks = MANUAL_PACK_CATALOG.length;
+
+  return {
+    items,
+    weapons,
+    cardPacks,
+    manualPacks,
+    totalItems,
+    totalWeapons,
+    totalCardPacks,
+    totalManualPacks,
+    totalEntries: totalItems + totalWeapons + totalCardPacks + totalManualPacks,
+    matchedCount: items.length + weapons.length + cardPacks.length + manualPacks.length,
+    phaseSummaryText: MARKET_PHASE_SUMMARY_TEXT,
   };
 }
