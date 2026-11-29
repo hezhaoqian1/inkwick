@@ -3530,7 +3530,9 @@ export class ArenaScene extends Phaser.Scene {
           break;
         case 'enemy_killed':
           if (
-            ev.kind === 'paper_judge' &&
+            (ev.kind === 'paper_judge' ||
+              ev.kind === 'thousand_lantern_pavilion' ||
+              ev.kind === 'ink_sea_lord') &&
             !this.runBossDefeatedNights.includes(snap.night)
           ) {
             this.runBossDefeatedNights.push(snap.night);

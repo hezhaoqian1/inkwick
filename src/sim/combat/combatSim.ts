@@ -198,7 +198,8 @@ export const THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC = 0.35;
 export const THOUSAND_LANTERNS_PHASE_TRANSITION_SEC = 1.25;
 export const THOUSAND_LANTERNS_PHASE_PUSH_RADIUS = 265;
 export const THOUSAND_LANTERNS_SPAWN_TICK = 30;
-export const THOUSAND_LANTERNS_SPAWN_Y = 270;
+export const THOUSAND_LANTERNS_SPAWN_X_OFFSET = 280;
+export const THOUSAND_LANTERNS_SPAWN_Y = 560;
 export const THOUSAND_LANTERNS_KILL_INK_DROPS = 120;
 export const THOUSAND_LANTERNS_VICTORY_BUFFER_SEC = 1.5;
 export const THOUSAND_LANTERNS_MAX_ESCORT_MINIONS = 18;
@@ -5676,7 +5677,11 @@ export class CombatSim {
     const maxX = this.arena.width - this.arena.wallInset - THOUSAND_LANTERNS_RADIUS;
     const minY = this.arena.wallInset + THOUSAND_LANTERNS_RADIUS;
     const maxY = this.arena.height - this.arena.wallInset - THOUSAND_LANTERNS_RADIUS;
-    const x = clamp(xOverride ?? this.arena.width * 0.5, minX, maxX);
+    const x = clamp(
+      xOverride ?? this.arena.width * 0.5 + THOUSAND_LANTERNS_SPAWN_X_OFFSET,
+      minX,
+      maxX,
+    );
     const y = clamp(yOverride ?? THOUSAND_LANTERNS_SPAWN_Y, minY, maxY);
     const facingAngle = Math.atan2(this.player.y - y, this.player.x - x);
 

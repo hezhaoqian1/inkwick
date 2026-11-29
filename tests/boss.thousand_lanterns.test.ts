@@ -403,6 +403,15 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
     expect(bossEntity!.kind).toBe(THOUSAND_LANTERNS_ID);
     expect(bossEntity!.isBoss).toBe(true);
     expect(bossEntity!.elite).toBe(true);
+
+    // Visual viewport regression guard (1280x720 centered on player at (800, 600)):
+    // Pavilion must spawn in unobstructed courtyard space (below top 180px WickBar+BossHUD, above 506px HandDock)
+    const screenX = 640 + (bossEntity!.x - snap30.player.x);
+    const screenY = 360 + (bossEntity!.y - snap30.player.y);
+    expect(screenY - bossEntity!.radius).toBeGreaterThanOrEqual(180);
+    expect(screenY + bossEntity!.radius).toBeLessThanOrEqual(506);
+    expect(screenX + bossEntity!.radius).toBeLessThanOrEqual(1200);
+    expect(screenX - bossEntity!.radius).toBeGreaterThanOrEqual(80);
     expect(bossEntity!.radius).toBe(THOUSAND_LANTERNS_RADIUS);
 
     // Advance past 22% progress (~12.1s = 730 ticks, past Night 14 placeholder vanguard triggerProgress 0.18)
