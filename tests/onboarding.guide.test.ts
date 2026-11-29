@@ -22,6 +22,7 @@ import {
   shouldResetOnboardingOnReplayCancel,
   syncWickLayoutFingerprint,
 } from '../src/scenes/ArenaScene';
+import { CombatSim } from '../src/sim/combat';
 import { SeededRng } from '../src/sim/core';
 import {
   createDefaultMetaSave,
@@ -610,7 +611,7 @@ describe('OnboardingGuideController 3-night progression', () => {
     view = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.5 }));
     expect(view.visible).toBe(true);
     expect(view.stage).toBe('n2_shop_wicks');
-    expect(view.tag).toBe('三夜将至 · 灯芯与夜市');
+    expect(view.tag).toBe('二夜夜市 · 灯芯与改牌');
     expect(view.text).toContain('2 / 3 / 5');
     expect(view.placement).toBe('shop-bottom');
 
@@ -709,7 +710,8 @@ describe('OnboardingGuideController 3-night progression', () => {
       if (view.stage === 'n2_feedback' && enteredFeedbackAt === null) {
         enteredFeedbackAt = n2Elapsed;
         expect(view.tag).toBe('凑牌诀窍');
-        expect(view.text).toContain('凑对子伤害更高');
+        expect(view.text).toContain('凑对子');
+        expect(view.text).toContain('顺手换牌');
       }
       if (enteredFeedbackAt !== null && !view.visible && fadedAt === null) {
         fadedAt = n2Elapsed;
@@ -760,7 +762,7 @@ describe('OnboardingGuideController 3-night progression', () => {
     );
     expect(view.stage).toBe('n2_feedback');
     expect(view.tag).toBe('凑牌诀窍');
-    expect(view.text).toBe('挑 2 张相同点数凑对子伤害更高；满 8 张手牌时最左牌会燃尽');
+    expect(view.text).toBe('挑 2 张同点凑对子，牌散多选杂牌顺手换牌；满 8 张最左燃尽');
 
     // Casting a made hand while feedback is visible upgrades to praise, never downgrades back
     view = ctrl.update(
@@ -972,7 +974,8 @@ describe('OnboardingGuideController 3-night progression', () => {
     );
     expect(view.stage).toBe('n2_feedback');
     expect(view.tag).toBe('凑牌诀窍');
-    expect(view.text).toContain('凑对子伤害更高');
+    expect(view.text).toContain('凑对子');
+    expect(view.text).toContain('顺手换牌');
 
     // Staying at castsThisNight === 0 during n2_feedback must STILL not upgrade to praise
     view = ctrl.update(
@@ -1184,6 +1187,515 @@ describe('OnboardingGuideController 3-night progression', () => {
     expect(vRevealSuppressed.visible).toBe(false);
     expect(vRevealSuppressed.hideHandDock).toBe(false);
     expect(vRevealSuppressed.handJustRevealed).toBe(true);
+  });
+
+  it('triggers n1_lantern at 11s even after early cast finishes n1_hand_reveal, without re-hiding hand dock', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Early Night 1 before hand reveal: even if night1LanternActive were true, must NOT jump ahead or leak lantern tip
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    let view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 2.0,
+        dt: 2.0,
+        playerMovedDist: 100,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.stage).toBe('n1_move');
+    expect(view.hideHandDock).toBe(true);
+
+    // Move -> dash -> hand reveal at 5.2s -> early cast at 7.0s finishes n1_hand_reveal (n1CombatDone = true)
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 2.2, dt: 0.2, playerMovedDist: 120 }));
+    view = ctrl.update(
+      makeCtx({ night: 1, nightElapsedSec: 5.2, dt: 3.0, playerMovedDist: 200, dashedCount: 1 }),
+    );
+    expect(view.stage).toBe('n1_hand_reveal');
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(true);
+
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 7.0,
+        dt: 1.8,
+        dashedCount: 1,
+        castsThisNight: 1,
+        lastCastHandType: 'pair',
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+
+    // At 11.0s the first Night 1 Guiding Lantern spawns -> n1_lantern pops immediately, hand stays revealed
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 4.0,
+        dashedCount: 1,
+        castsThisNight: 1,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern');
+    expect(view.tag).toBe('初夜 · 引灯阵');
+    expect(view.text).toBe(
+      '暖金引灯阵亮起！进圈蓄力或圈边出成牌，瞬点清场并获墨滴与补牌',
+    );
+    expect(view.placement).toBe('combat-top');
+    expect(view.hideHandDock).toBe(false);
+    expect(view.handJustRevealed).toBe(false);
+
+    // Also verify passive path: if n1_hand_reveal is still visible at 11.0s, lantern cleanly supersedes it
+    // without looping back to n1_move once the lantern ends.
+    const passive = new OnboardingGuideController({ enabled: true });
+    passive.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    const passiveReveal = passive.update(
+      makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }),
+    );
+    expect(passiveReveal.stage).toBe('n1_hand_reveal');
+    expect(passiveReveal.handJustRevealed).toBe(true);
+
+    const passiveLantern = passive.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 1.5,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(passiveLantern.stage).toBe('n1_lantern');
+    expect(passiveLantern.hideHandDock).toBe(false);
+  });
+
+  it('transitions to n1_lantern_lit on night1LanternLitCount >= 1, auto-hides at 3.8s, and handles dismissCurrent/resetForNewRun', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Reach hand reveal -> lantern active
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    let view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 1.5,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.stage).toBe('n1_lantern');
+
+    // Invalid litCount (NaN / negative) must NOT falsely trigger celebration
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.5,
+        dt: 0.5,
+        night1LanternActive: true,
+        night1LanternLitCount: Number.NaN,
+      }),
+    );
+    expect(view.stage).toBe('n1_lantern');
+
+    // Ignition: snap.night1Lantern becomes null (active: false) while litCount increments to 1
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 13.0,
+        dt: 1.5,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern_lit');
+    expect(view.tag).toBe('引灯点亮');
+    expect(view.text).toBe(
+      '漂亮！引灯爆发已清场并获墨滴与补牌，本夜还将再亮一盏引灯',
+    );
+    expect(view.placement).toBe('combat-top');
+    expect(view.hideHandDock).toBe(false);
+
+    // Still visible at 3.7s, auto-hides at exact 3.8s
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 16.7,
+        dt: 3.7,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern_lit');
+
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 16.8,
+        dt: 0.1,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+
+    // Second lantern spawning & being lit must NOT re-trigger either n1_lantern or n1_lantern_lit
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 27.0,
+        dt: 10.2,
+        night1LanternActive: true,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 29.0,
+        dt: 2.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 2,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+
+    // resetForNewRun() clears n1LanternShown / n1LanternCelebrated so a fresh run guides again
+    ctrl.resetForNewRun();
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 1.5,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.stage).toBe('n1_lantern');
+
+    // dismissCurrent() hides n1_lantern immediately and never re-shows it while active
+    ctrl.dismissCurrent();
+    expect(ctrl.getViewState().visible).toBe(false);
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 12.0,
+        dt: 1.0,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+
+    // First ignition during Night 1 combat still triggers n1_lantern_lit, and dismissCurrent() hides it permanently
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 13.0,
+        dt: 1.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern_lit');
+
+    ctrl.dismissCurrent();
+    expect(ctrl.getViewState().visible).toBe(false);
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 14.0,
+        dt: 1.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 2,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+  });
+
+  it('smoothly hides n1_lantern when the first lantern expires unlit and never disturbs on the second lantern', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    let view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 1.5,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern');
+
+    // Still active at 22.0s -> keeps showing
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 22.0,
+        dt: 11.0,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.visible).toBe(true);
+    expect(view.stage).toBe('n1_lantern');
+
+    // First lantern times out unlit at 23.0s -> smooth hide, zero negative feedback, hand remains visible
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 23.0,
+        dt: 1.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.active).toBe(true);
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+
+    // Second lantern spawns at 27.0s -> must NOT re-trigger n1_lantern
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 27.0,
+        dt: 4.0,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+
+    // Igniting the 2nd (final) lantern after lantern #1 expired unlit MUST NOT pop n1_lantern_lit
+    // (otherwise it would disturb combat on lantern #2 AND falsely claim "本夜还将再亮一盏引灯")
+    view = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 29.0,
+        dt: 2.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(view.visible).toBe(false);
+    expect(view.stage).toBeNull();
+    expect(view.hideHandDock).toBe(false);
+
+    // Same guarantee when player dismissed n1_lantern before lantern #1 expired unlit
+    const dismissedThenExpired = new OnboardingGuideController({ enabled: true });
+    dismissedThenExpired.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    dismissedThenExpired.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    expect(
+      dismissedThenExpired.update(
+        makeCtx({
+          night: 1,
+          nightElapsedSec: 11.0,
+          dt: 1.5,
+          night1LanternActive: true,
+          night1LanternLitCount: 0,
+        }),
+      ).stage,
+    ).toBe('n1_lantern');
+    dismissedThenExpired.dismissCurrent();
+    // Lantern #1 expires unlit at 23.0s
+    dismissedThenExpired.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 23.0,
+        dt: 12.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 0,
+      }),
+    );
+    // Lantern #2 spawns & is ignited at 29.0s -> must stay silent
+    const afterLantern2Lit = dismissedThenExpired.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 29.0,
+        dt: 6.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(afterLantern2Lit.visible).toBe(false);
+    expect(afterLantern2Lit.stage).toBeNull();
+
+    // Passing lantern flags on Nights 2/3 must NEVER leak n1_lantern / n1_lantern_lit outside Night 1
+    const ctrlN2 = new OnboardingGuideController({ enabled: true });
+    const vN2 = ctrlN2.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        nightElapsedSec: 12.0,
+        dt: 0.1,
+        night1LanternActive: true,
+        night1LanternLitCount: 1,
+      }),
+    );
+    expect(vN2.stage).toBe('n2_cast');
+  });
+
+  it('integrates end-to-end with real CombatSim Night 1 Guiding Lantern snapshots (stand-charge ignition & unlit expiry -> lantern #2)', () => {
+    const dt = 1 / 60;
+
+    // Scenario A: real CombatSim Night 1 -> lantern #1 spawns at 11s -> stand-charge ignites -> n1_lantern_lit holds 3.8s -> lantern #2 stays silent
+    const simA = new CombatSim({
+      seed: 'onboarding-lantern-e2e-ignite',
+      startingStats: { maxHp: 999, hpRegen: 20, moveSpeed: 320 },
+      startingWeapons: [],
+    });
+    const ctrlA = new OnboardingGuideController({ enabled: true });
+    let movedDistA = 0;
+    let lastXA = simA.getSnapshot().player.x;
+    let lastYA = simA.getSnapshot().player.y;
+    let enteredLanternAt: number | null = null;
+    let enteredLitAt: number | null = null;
+    let litHiddenAt: number | null = null;
+    let sawLantern2Stage: string | null = null;
+
+    for (let tick = 0; tick < 60 * 35; tick++) {
+      const preSnap = simA.getSnapshot();
+      let moveX = 0;
+      let moveY = 0;
+      if (preSnap.night1Lantern) {
+        const dx = preSnap.night1Lantern.x - preSnap.player.x;
+        const dy = preSnap.night1Lantern.y - preSnap.player.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 8) {
+          moveX = dx / d;
+          moveY = dy / d;
+        }
+      }
+      simA.step({ moveX, moveY, dash: false });
+      const snap = simA.getSnapshot();
+      movedDistA += Math.hypot(snap.player.x - lastXA, snap.player.y - lastYA);
+      lastXA = snap.player.x;
+      lastYA = snap.player.y;
+      const elapsedSec = Math.max(0, snap.nightDurationSec - snap.nightTimeRemaining);
+
+      const view = ctrlA.update(
+        makeCtx({
+          phase: snap.phase,
+          night: snap.night,
+          nightElapsedSec: elapsedSec,
+          dt,
+          playerMovedDist: movedDistA,
+          castsThisNight: snap.cards.castsThisNight,
+          hasWicks: snap.wicks.length > 0,
+          night1LanternActive: snap.night1Lantern !== null,
+          night1LanternLitCount: snap.night1LanternsLit,
+        }),
+      );
+
+      if (view.stage === 'n1_lantern' && enteredLanternAt === null) {
+        enteredLanternAt = elapsedSec;
+        expect(view.hideHandDock).toBe(false);
+      }
+      if (view.stage === 'n1_lantern_lit' && enteredLitAt === null) {
+        enteredLitAt = elapsedSec;
+        expect(snap.night1Lantern).toBeNull();
+        expect(snap.night1LanternsLit).toBe(1);
+      }
+      if (enteredLitAt !== null && !view.visible && litHiddenAt === null) {
+        litHiddenAt = elapsedSec;
+      }
+      if (elapsedSec >= 27.0 && view.visible) {
+        sawLantern2Stage = view.stage;
+      }
+    }
+
+    expect(simA.getSnapshot().night1LanternsLit).toBe(2);
+    expect(enteredLanternAt).not.toBeNull();
+    expect(enteredLanternAt!).toBeGreaterThanOrEqual(10.95);
+    expect(enteredLanternAt!).toBeLessThanOrEqual(11.1);
+    expect(enteredLitAt).not.toBeNull();
+    expect(litHiddenAt).not.toBeNull();
+    expect(litHiddenAt! - enteredLitAt!).toBeGreaterThanOrEqual(3.75);
+    expect(litHiddenAt! - enteredLitAt!).toBeLessThanOrEqual(3.85);
+    expect(sawLantern2Stage).toBeNull();
+
+    // Scenario B: real CombatSim Night 1 -> ignore lantern #1 until unlit timeout at 23s -> ignite lantern #2 at 27s+ -> zero disturbance / no false promise
+    const simB = new CombatSim({
+      seed: 'onboarding-lantern-e2e-timeout',
+      startingStats: { maxHp: 999, hpRegen: 20, moveSpeed: 320 },
+      startingWeapons: [],
+    });
+    const ctrlB = new OnboardingGuideController({ enabled: true });
+    let sawLantern1B = false;
+    let hidOnTimeoutB = false;
+    let sawDisturbanceAfterTimeoutB = false;
+
+    for (let tick = 0; tick < 60 * 35; tick++) {
+      const preSnap = simB.getSnapshot();
+      let moveX = 0;
+      let moveY = 0;
+      // Only walk into lantern #2 (index === 2); leave lantern #1 to expire unlit
+      if (preSnap.night1Lantern && preSnap.night1Lantern.index === 2) {
+        const dx = preSnap.night1Lantern.x - preSnap.player.x;
+        const dy = preSnap.night1Lantern.y - preSnap.player.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 8) {
+          moveX = dx / d;
+          moveY = dy / d;
+        }
+      }
+      simB.step({ moveX, moveY, dash: false });
+      const snap = simB.getSnapshot();
+      const elapsedSec = Math.max(0, snap.nightDurationSec - snap.nightTimeRemaining);
+
+      const view = ctrlB.update(
+        makeCtx({
+          phase: snap.phase,
+          night: snap.night,
+          nightElapsedSec: elapsedSec,
+          dt,
+          castsThisNight: snap.cards.castsThisNight,
+          hasWicks: snap.wicks.length > 0,
+          night1LanternActive: snap.night1Lantern !== null,
+          night1LanternLitCount: snap.night1LanternsLit,
+        }),
+      );
+
+      if (view.stage === 'n1_lantern') {
+        sawLantern1B = true;
+      } else if (sawLantern1B && !hidOnTimeoutB && !view.visible) {
+        hidOnTimeoutB = true;
+      } else if (hidOnTimeoutB && view.visible) {
+        sawDisturbanceAfterTimeoutB = true;
+      }
+    }
+
+    expect(simB.getSnapshot().night1LanternsLit).toBe(1);
+    expect(sawLantern1B).toBe(true);
+    expect(hidOnTimeoutB).toBe(true);
+    expect(sawDisturbanceAfterTimeoutB).toBe(false);
   });
 });
 
@@ -1425,6 +1937,141 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(uiRoot.children).toHaveLength(1);
     ui.destroy();
     expect(uiRoot.children).toHaveLength(0);
+  });
+
+  it('toggles .is-lantern on n1_lantern/n1_lantern_lit with flat warm-gold CSS (zero glow) and validates updated Night 1-3 copy', () => {
+    const doc = new FakeDocument();
+    const uiRoot = doc.createElement('div');
+    doc.body.appendChild(uiRoot);
+
+    const ui = new OnboardingSlipUI();
+    ui.mount(uiRoot as unknown as HTMLElement);
+    const root = ui.getRootElement() as unknown as FakeElement;
+    const tagEl = root.findByClass('iw-onboarding-tag')!;
+    const textEl = root.findByClass('iw-onboarding-text')!;
+
+    // Verify CSS switches 4px left accent to flat #F2B35B on .is-lantern with zero red/gold outer glow
+    const styleTag = doc.getElementById(ONBOARDING_STYLE_ELEMENT_ID)!;
+    const css = styleTag.textContent;
+    expect(css).toMatch(
+      /\.iw-onboarding-slip\.is-lantern\s+\.iw-onboarding-accent\s*\{[^}]*background:\s*#F2B35B;/,
+    );
+    expect(css).not.toMatch(/rgba\(\s*200,\s*65,\s*45/);
+    expect(css).not.toMatch(/rgba\(\s*242,\s*179,\s*91/);
+    expect(css).not.toMatch(/\.is-lantern[^}]*box-shadow/);
+
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Non-lantern stage must NOT carry .is-lantern
+    const vMove = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    ui.update(vMove);
+    expect(root.classList.contains('is-lantern')).toBe(false);
+
+    // Reveal hand -> trigger n1_lantern -> .is-lantern mounts cleanly
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    const vLantern = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.0,
+        dt: 1.5,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    ui.update(vLantern);
+    expect(root.classList.contains('is-visible')).toBe(true);
+    expect(root.classList.contains('is-combat')).toBe(true);
+    expect(root.classList.contains('is-lantern')).toBe(true);
+    expect(root.getAttribute('data-stage')).toBe('n1_lantern');
+    expect(tagEl.textContent).toBe('初夜 · 引灯阵');
+    expect(textEl.textContent).toContain('暖金引灯阵');
+    expect(textEl.textContent).toContain('蓄力');
+    expect(textEl.textContent).toContain('成牌');
+    expect(textEl.textContent).toContain('墨滴与补牌');
+
+    // 60Hz steady-state update during n1_lantern performs ZERO DOM mutations
+    const lanternBaseline = root.collectMutationTotal();
+    for (let i = 0; i < 60; i++) {
+      ui.update(vLantern);
+    }
+    expect(root.collectMutationTotal()).toBe(lanternBaseline);
+
+    // Night 1 with a starting temporary wick keeps both .is-lantern and .is-offset-wicks active
+    const vLanternWithWick = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 11.5,
+        dt: 0.5,
+        hasWicks: true,
+        night1LanternActive: true,
+        night1LanternLitCount: 0,
+      }),
+    );
+    ui.update(vLanternWithWick);
+    expect(root.classList.contains('is-lantern')).toBe(true);
+    expect(root.classList.contains('is-offset-wicks')).toBe(true);
+
+    // Transition to n1_lantern_lit keeps .is-lantern active
+    const vLit = ctrl.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 13.0,
+        dt: 2.0,
+        night1LanternActive: false,
+        night1LanternLitCount: 1,
+      }),
+    );
+    ui.update(vLit);
+    expect(root.classList.contains('is-lantern')).toBe(true);
+    expect(root.getAttribute('data-stage')).toBe('n1_lantern_lit');
+    expect(tagEl.textContent).toBe('引灯点亮');
+    expect(textEl.textContent).toContain('引灯爆发');
+    expect(textEl.textContent).toContain('再亮一盏引灯');
+
+    // Switching away to n1_shop removes .is-lantern and shows updated 5/5 Night Market copy
+    const vShop1 = ctrl.update(makeCtx({ phase: 'shop', night: 1, dt: 0.5 }));
+    ui.update(vShop1);
+    expect(root.classList.contains('is-lantern')).toBe(false);
+    expect(root.classList.contains('is-shop')).toBe(true);
+    expect(tagEl.textContent).toBe('初入夜市');
+    expect(textEl.textContent).toBe(
+      '用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
+    );
+
+    // Night 2 feedback tip copy reflects companion discard / card-swap + 8-card burnout
+    ctrl.update(makeCtx({ phase: 'combat', night: 2, dt: 0.2 }));
+    const vN2Tip = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 1.0,
+        castsThisNight: 1,
+        lastCastHandType: 'high_card',
+      }),
+    );
+    ui.update(vN2Tip);
+    expect(root.classList.contains('is-lantern')).toBe(false);
+    expect(tagEl.textContent).toBe('凑牌诀窍');
+    expect(textEl.textContent).toBe(
+      '挑 2 张同点凑对子，牌散多选杂牌顺手换牌；满 8 张最左燃尽',
+    );
+
+    // Night 2 shop copy reflects 2/3/5 resonance + right-column drag reorder + center deck crafting
+    const vShop2 = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.5 }));
+    ui.update(vShop2);
+    expect(root.classList.contains('is-lantern')).toBe(false);
+    expect(tagEl.textContent).toBe('二夜夜市 · 灯芯与改牌');
+    expect(textEl.textContent).toBe(
+      '购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
+    );
+
+    // All updated copy must contain zero internal English identifiers or underscore field names
+    for (const view of [vLantern, vLit, vShop1, vN2Tip, vShop2]) {
+      expect(view.tag).not.toMatch(/[A-Za-z_]/);
+      expect(view.text).not.toMatch(/[A-Za-z_]/);
+    }
+
+    ui.destroy();
   });
 });
 

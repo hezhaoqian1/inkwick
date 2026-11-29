@@ -1557,6 +1557,8 @@ export class ArenaScene extends Phaser.Scene {
       modalOpen,
       slipSuppressed,
       replaying: this.replayPlayer !== null,
+      night1LanternActive: snap.night1Lantern !== null,
+      night1LanternLitCount: snap.night1LanternsLit,
     });
 
     this.onboardingHandHidden = view.hideHandDock;

@@ -13,6 +13,8 @@ export type OnboardingStageId =
   | 'n1_move'
   | 'n1_dash'
   | 'n1_hand_reveal'
+  | 'n1_lantern'
+  | 'n1_lantern_lit'
   | 'n1_shop'
   | 'n2_cast'
   | 'n2_feedback'
@@ -46,6 +48,8 @@ export interface OnboardingUpdateContext {
   /** Non-pausing overlay (e.g. Tab build drawer) that hides the slip while allowing timers & hand unlock to advance. */
   readonly slipSuppressed?: boolean;
   readonly replaying: boolean;
+  readonly night1LanternActive?: boolean;
+  readonly night1LanternLitCount?: number;
 }
 
 export interface OnboardingViewState {
@@ -82,6 +86,7 @@ const N1_DASH_MIN_STAGE_SEC = 1.8;
 const N1_DASH_MIN_NIGHT_SEC = 5.2;
 const N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC = 9.5;
 const N1_HAND_REVEAL_HOLD_SEC = 8.0;
+const N1_LANTERN_LIT_HOLD_SEC = 3.8;
 const N2_CAST_TIMEOUT_SEC = 16.0;
 const N2_FEEDBACK_HOLD_SEC = 7.5;
 const N3_WICKS_HOLD_SEC = 10.5;
@@ -102,9 +107,19 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
     text: '下方符牌会自动摸入，本夜先稳住走位，也可按 1–8 选牌、E 试施',
     placement: 'combat-top',
   },
+  n1_lantern: {
+    tag: '初夜 · 引灯阵',
+    text: '暖金引灯阵亮起！进圈蓄力或圈边出成牌，瞬点清场并获墨滴与补牌',
+    placement: 'combat-top',
+  },
+  n1_lantern_lit: {
+    tag: '引灯点亮',
+    text: '漂亮！引灯爆发已清场并获墨滴与补牌，本夜还将再亮一盏引灯',
+    placement: 'combat-top',
+  },
   n1_shop: {
     tag: '初入夜市',
-    text: '收集的墨滴可在此添置兵刃、器物或灯芯；整备好后点右上角「继续出战」开启第 2 夜',
+    text: '用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
     placement: 'shop-bottom',
   },
   n2_cast: {
@@ -113,8 +128,8 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
     placement: 'combat-top',
   },
   n2_shop_wicks: {
-    tag: '三夜将至 · 灯芯与夜市',
-    text: '在夜市购入「灯芯」，凑齐同门派 2 / 3 / 5 枚可触发强力共鸣，右侧可拖拽调顺位',
+    tag: '二夜夜市 · 灯芯与改牌',
+    text: '购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
     placement: 'shop-bottom',
   },
   n3_wicks: {
@@ -132,7 +147,7 @@ const N2_FEEDBACK_MADE_HAND_COPY: StageCopy = {
 
 const N2_FEEDBACK_TIP_COPY: StageCopy = {
   tag: '凑牌诀窍',
-  text: '挑 2 张相同点数凑对子伤害更高；满 8 张手牌时最左牌会燃尽',
+  text: '挑 2 张同点凑对子，牌散多选杂牌顺手换牌；满 8 张最左燃尽',
   placement: 'combat-top',
 };
 
@@ -251,10 +266,10 @@ export function resolveOnboardingEnabled(
 
 /**
  * Pure, deterministic, zero-DOM state machine for Inkwick's 3-night progressive newcomer guide.
- * - Night 1: movement -> dash -> mid-night hand reveal (keeps bottom hand dock hidden until reveal).
- * - Night 1 Shop: brief Night Market introduction.
- * - Night 2: card casting ("凑对子伤害更高") -> post-cast feedback (made hand vs tip + 8-card burnout).
- * - Night 2 Shop: Wicks + 2/3/5 sect resonance + right-column drag reorder.
+ * - Night 1: movement -> dash -> mid-night hand reveal -> Guiding Lantern prompt & ignition praise.
+ * - Night 1 Shop: brief Night Market introduction (left shelf weapons/synthesis, items, wicks).
+ * - Night 2: card casting ("凑对子伤害更高") -> post-cast feedback (made hand vs swap/pair tip + 8-card burnout).
+ * - Night 2 Shop: Wicks + 2/3/5 sect resonance + right-column drag reorder + center deck crafting.
  * - Night 3: left-to-right wick trigger order -> auto-completes and persists completion.
  */
 export class OnboardingGuideController {
@@ -268,6 +283,8 @@ export class OnboardingGuideController {
   private stageDismissed = false;
 
   private n1CombatDone = false;
+  private n1LanternShown = false;
+  private n1LanternCelebrated = false;
   private n2CombatDone = false;
   private n2FeedbackMadeHand = false;
 
@@ -314,6 +331,8 @@ export class OnboardingGuideController {
     this.stageAge = 0;
     this.stageDismissed = false;
     this.n1CombatDone = false;
+    this.n1LanternShown = false;
+    this.n1LanternCelebrated = false;
     this.n2CombatDone = false;
     this.n2FeedbackMadeHand = false;
     this.wasHandHidden = false;
@@ -341,6 +360,27 @@ export class OnboardingGuideController {
 
     if (this.currentStage === 'n1_hand_reveal') {
       this.n1CombatDone = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      this.lastView = createHiddenView(true, false);
+      return;
+    }
+
+    if (this.currentStage === 'n1_lantern') {
+      this.n1CombatDone = true;
+      this.n1LanternShown = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      this.lastView = createHiddenView(true, false);
+      return;
+    }
+
+    if (this.currentStage === 'n1_lantern_lit') {
+      this.n1CombatDone = true;
+      this.n1LanternShown = true;
+      this.n1LanternCelebrated = true;
       this.currentStage = null;
       this.stageAge = 0;
       this.stageDismissed = false;
@@ -451,6 +491,8 @@ export class OnboardingGuideController {
     const movedDist = clampNonNegative(ctx.playerMovedDist);
     const dashedCount = clampNonNegative(ctx.dashedCount);
     const castsThisNight = clampNonNegative(ctx.castsThisNight);
+    const night1LanternActive = ctx.night1LanternActive === true;
+    const night1LanternLitCount = clampNonNegative(ctx.night1LanternLitCount ?? 0);
 
     let handJustRevealed = this.consumePendingHandReveal();
 
@@ -462,6 +504,8 @@ export class OnboardingGuideController {
           movedDist,
           dashedCount,
           castsThisNight,
+          night1LanternActive,
+          night1LanternLitCount,
         ) || handJustRevealed;
     } else if (ctx.night === 1 && ctx.phase === 'shop') {
       handJustRevealed = this.releaseHiddenHandIfNeeded() || handJustRevealed;
@@ -524,65 +568,111 @@ export class OnboardingGuideController {
     playerMovedDist: number,
     dashedCount: number,
     castsThisNight: number,
+    night1LanternActive: boolean,
+    night1LanternLitCount: number,
   ): boolean {
-    if (this.n1CombatDone) {
-      this.currentStage = null;
-      return false;
-    }
+    let handJustRevealed = false;
 
-    if (
-      this.currentStage !== 'n1_move' &&
-      this.currentStage !== 'n1_dash' &&
-      this.currentStage !== 'n1_hand_reveal'
-    ) {
-      this.enterStage('n1_move');
-      this.wasHandHidden = true;
-    }
-
-    this.stageAge += dt;
-
-    if (this.currentStage === 'n1_move') {
-      this.wasHandHidden = true;
-      if (nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC) {
-        return this.transitionToHandReveal(castsThisNight);
-      }
+    if (!this.n1CombatDone) {
       if (
-        (playerMovedDist >= N1_MOVE_DIST_PX &&
-          this.stageAge + TIME_EPS >= N1_MOVE_MIN_SEC) ||
-        this.stageAge + TIME_EPS >= N1_MOVE_TIMEOUT_SEC
+        this.currentStage !== 'n1_move' &&
+        this.currentStage !== 'n1_dash' &&
+        this.currentStage !== 'n1_hand_reveal'
       ) {
-        this.enterStage('n1_dash');
+        this.enterStage('n1_move');
+        this.wasHandHidden = true;
       }
-      return false;
+
+      this.stageAge += dt;
+
+      if (this.currentStage === 'n1_move') {
+        this.wasHandHidden = true;
+        if (nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC) {
+          handJustRevealed = this.transitionToHandReveal(castsThisNight);
+        } else if (
+          (playerMovedDist >= N1_MOVE_DIST_PX &&
+            this.stageAge + TIME_EPS >= N1_MOVE_MIN_SEC) ||
+          this.stageAge + TIME_EPS >= N1_MOVE_TIMEOUT_SEC
+        ) {
+          this.enterStage('n1_dash');
+        }
+      } else if (this.currentStage === 'n1_dash') {
+        this.wasHandHidden = true;
+        const dashReady =
+          dashedCount > 0 &&
+          this.stageAge + TIME_EPS >= N1_DASH_MIN_STAGE_SEC &&
+          nightElapsedSec + TIME_EPS >= N1_DASH_MIN_NIGHT_SEC;
+        const timedOut =
+          nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC;
+        if (dashReady || timedOut) {
+          handJustRevealed = this.transitionToHandReveal(castsThisNight);
+        }
+      } else if (this.currentStage === 'n1_hand_reveal') {
+        if (
+          castsThisNight > 0 ||
+          this.stageAge + TIME_EPS >= N1_HAND_REVEAL_HOLD_SEC
+        ) {
+          this.n1CombatDone = true;
+          this.currentStage = null;
+          this.stageAge = 0;
+          this.stageDismissed = false;
+        }
+      }
     }
 
-    if (this.currentStage === 'n1_dash') {
-      this.wasHandHidden = true;
-      const dashReady =
-        dashedCount > 0 &&
-        this.stageAge + TIME_EPS >= N1_DASH_MIN_STAGE_SEC &&
-        nightElapsedSec + TIME_EPS >= N1_DASH_MIN_NIGHT_SEC;
-      const timedOut =
-        nightElapsedSec + TIME_EPS >= N1_HAND_REVEAL_TIMEOUT_NIGHT_SEC;
-      if (dashReady || timedOut) {
-        return this.transitionToHandReveal(castsThisNight);
-      }
-      return false;
+    // Night 1 Guiding Lantern teaching stages (only after hand reveal; never re-hides hand dock).
+    if (!this.handRevealed) {
+      return handJustRevealed;
     }
 
-    if (this.currentStage === 'n1_hand_reveal') {
-      if (
-        castsThisNight > 0 ||
-        this.stageAge + TIME_EPS >= N1_HAND_REVEAL_HOLD_SEC
-      ) {
-        this.n1CombatDone = true;
+    if (this.currentStage === 'n1_lantern_lit') {
+      this.stageAge += dt;
+      if (this.stageAge + TIME_EPS >= N1_LANTERN_LIT_HOLD_SEC) {
         this.currentStage = null;
         this.stageAge = 0;
         this.stageDismissed = false;
       }
+      return handJustRevealed;
     }
 
-    return false;
+    if (!this.n1LanternCelebrated && night1LanternLitCount > 0) {
+      this.n1CombatDone = true;
+      this.n1LanternShown = true;
+      this.n1LanternCelebrated = true;
+      this.enterStage('n1_lantern_lit');
+      return handJustRevealed;
+    }
+
+    if (this.n1LanternShown && !this.n1LanternCelebrated && !night1LanternActive) {
+      // First lantern timed out unlit (even if n1_lantern was dismissed earlier):
+      // hide smoothly with zero negative feedback and never disturb on lantern #2
+      // (also prevents falsely promising "本夜还将再亮一盏引灯" if lantern #2 is lit later).
+      this.n1LanternCelebrated = true;
+      if (this.currentStage === 'n1_lantern') {
+        this.currentStage = null;
+        this.stageAge = 0;
+        this.stageDismissed = false;
+      }
+      return handJustRevealed;
+    }
+
+    if (this.currentStage === 'n1_lantern') {
+      this.stageAge += dt;
+      return handJustRevealed;
+    }
+
+    if (!this.n1LanternShown && night1LanternActive) {
+      this.n1CombatDone = true;
+      this.n1LanternShown = true;
+      this.enterStage('n1_lantern');
+      return handJustRevealed;
+    }
+
+    if (this.n1CombatDone) {
+      this.currentStage = null;
+    }
+
+    return handJustRevealed;
   }
 
   private transitionToHandReveal(castsThisNight: number): boolean {
@@ -755,6 +845,10 @@ const ONBOARDING_SLIP_CSS = `
   width: 4px;
   background: #C8412D;
   pointer-events: none;
+}
+/* 初夜引灯阶段：左侧 4px 色条切为灯火暖金纯平色填充（严禁红/金外发光），与斗场暖金引灯阵呼应 */
+.iw-onboarding-slip.is-lantern .iw-onboarding-accent {
+  background: #F2B35B;
 }
 
 /* 战斗中：位于顶部灯芯栏正下方（z-index: 14 低于灯芯栏 15，悬停灯芯提示始终浮于其上） */
@@ -954,6 +1048,7 @@ export class OnboardingSlipUI {
 
   private lastVisible: boolean | null = null;
   private lastStage: OnboardingStageId | null = null;
+  private lastIsLantern: boolean | null = null;
   private lastTag = '';
   private lastText = '';
   private lastPlacement: OnboardingPlacement | null = null;
@@ -1013,6 +1108,7 @@ export class OnboardingSlipUI {
 
     this.lastVisible = false;
     this.lastStage = null;
+    this.lastIsLantern = false;
     this.lastTag = '';
     this.lastText = '';
     this.lastPlacement = 'combat-top';
@@ -1051,6 +1147,13 @@ export class OnboardingSlipUI {
     if (view.stage !== this.lastStage) {
       this.rootEl.setAttribute('data-stage', view.stage ?? '');
       this.lastStage = view.stage;
+    }
+
+    const isLantern =
+      view.stage === 'n1_lantern' || view.stage === 'n1_lantern_lit';
+    if (isLantern !== this.lastIsLantern) {
+      this.rootEl.classList.toggle('is-lantern', isLantern);
+      this.lastIsLantern = isLantern;
     }
 
     if (view.tag !== this.lastTag) {
@@ -1131,6 +1234,7 @@ export class OnboardingSlipUI {
 
     this.lastVisible = null;
     this.lastStage = null;
+    this.lastIsLantern = null;
     this.lastTag = '';
     this.lastText = '';
     this.lastPlacement = null;
