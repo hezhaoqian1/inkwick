@@ -129,8 +129,10 @@ export interface EnemyEntity {
   bossPhase?: number;
   /** Deterministic Boss attack pattern index */
   bossPatternIdx?: number;
-  /** True once Boss has triggered its 50% HP Phase 2 lock transition */
+  /** True once Boss has triggered its Phase 2 HP-lock transition */
   bossPhaseLockUsed?: boolean;
+  /** True once a 3-phase Boss has triggered its Phase 3 HP-lock transition */
+  bossPhase3LockUsed?: boolean;
   /** Accumulated Boss animation timer in seconds */
   bossAnimTime?: number;
 }
@@ -143,6 +145,9 @@ export type BossAttackKind =
   | 'lantern_crossbeams'
   | 'lantern_cinder_zones'
   | 'lantern_ring_salvo'
+  | 'ink_tide_surge'
+  | 'abyss_tendril_cross'
+  | 'ink_vortex_barrage'
   | 'phase_transition';
 
 export interface BossTelemetryLine {
@@ -186,8 +191,12 @@ export interface BossStateSnapshot {
   readonly aimLines: readonly BossTelemetryLine[];
   /** Optional symmetrical arena lantern pillar anchors (Night 14 Thousand Lantern Pavilion) */
   readonly pillars?: readonly BossLanternPillar[];
-  /** Optional ground hazard warning / burst zones (Night 14 Thousand Lantern Pavilion) */
+  /** Optional ground hazard warning / burst zones (Night 14 Thousand Lantern Pavilion / Night 20 Ink Sea Lord) */
   readonly zones?: readonly BossTelemetryZone[];
+  /** Current encroaching ink-sea border width from all 4 courtyard walls in px (Night 20 Ink Sea Lord) */
+  readonly inkSeaInset?: number;
+  /** Target encroaching ink-sea border width for dashed preview warning in px (Night 20 Ink Sea Lord) */
+  readonly inkSeaTargetInset?: number;
 }
 
 export interface SpawnEnemyOptions {

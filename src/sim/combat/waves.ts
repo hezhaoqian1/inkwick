@@ -87,7 +87,9 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
       ? 'paper_judge'
       : night === 14
         ? 'thousand_lantern_pavilion'
-        : undefined;
+        : night === 20
+          ? 'ink_sea_lord'
+          : undefined;
   const durationSec = getNightDurationSec(night);
   let maxActiveEnemies = Math.min(MAX_ACTIVE_ENEMIES, 100 + (night - 1) * 28);
 
@@ -203,6 +205,22 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     eliteChance = 0.08;
     maxAffixes = 1;
     maxActiveEnemies = 34;
+  } else if (night === 20) {
+    // Night 20 dedicated Final Boss Fight (墨海之主): measured endgame ink-court escorts keep ink-tide & 3-phase mechanics center stage
+    pool.push(
+      { kind: 'shadow_umbrella', weight: 24 },
+      { kind: 'lantern_ghost', weight: 24 },
+      { kind: 'night_watchman', weight: 18 },
+      { kind: 'paper_kite', weight: 18 },
+      { kind: 'ink_spirit', weight: 16 },
+    );
+    spawnIntervalStart = 2.25;
+    spawnIntervalEnd = 1.4;
+    minPackSize = 1;
+    maxPackSize = 2;
+    eliteChance = 0.1;
+    maxAffixes = 2;
+    maxActiveEnemies = 36;
   } else {
     // Nights 6..20: full 8-species tactical war with playable, kiteable late-game pressure
     const lateShift = clamp((night - 6) / 14, 0, 1);

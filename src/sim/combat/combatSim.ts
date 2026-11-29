@@ -263,6 +263,115 @@ const LANTERN_RING_BULLET_SPEED = 255;
 const LANTERN_RING_BULLET_DMG = 22;
 const LANTERN_RING_WAVE2_DELAY_SEC = 0.34;
 
+// --- M2c Night 20 Three-Phase Endgame Boss: Ink Sea Lord (墨海之主) ---
+
+export const INK_SEA_LORD_ID = 'ink_sea_lord' as const;
+export const INK_SEA_LORD_NAME_ZH = '墨海之主';
+export const INK_SEA_LORD_NIGHT = 20;
+export const INK_SEA_LORD_MAX_HP = 900_000;
+export const INK_SEA_LORD_MAX_PHASES = 3;
+export const INK_SEA_LORD_PHASE2_HP_FRAC = 2 / 3;
+export const INK_SEA_LORD_PHASE3_HP_FRAC = 1 / 3;
+export const INK_SEA_LORD_SINGLE_HIT_CAP_FRAC = 0.35;
+export const INK_SEA_LORD_RADIUS = 72;
+export const INK_SEA_LORD_KNOCKBACK_RESIST = 0.99;
+export const INK_SEA_LORD_BASE_SPEED = 92;
+export const INK_SEA_LORD_PHASE2_SPEED = 100;
+export const INK_SEA_LORD_PHASE3_SPEED = 108;
+export const INK_SEA_LORD_CONTACT_DAMAGE = 34;
+export const INK_SEA_LORD_SPAWN_X_OFFSET = 285;
+export const INK_SEA_LORD_SPAWN_Y = 560;
+export const INK_SEA_LORD_PHASE_TRANSITION_SEC = 1.35;
+export const INK_SEA_LORD_PHASE_PUSH_RADIUS = 285;
+export const INK_SEA_LORD_SPAWN_TICK = 30;
+export const INK_SEA_LORD_KILL_INK_DROPS = 200;
+export const INK_SEA_LORD_VICTORY_BUFFER_SEC = 1.5;
+export const INK_SEA_LORD_MAX_ESCORT_MINIONS = 16;
+export const INK_SEA_LORD_TIDE_ZONE_RADIUS = 130;
+export const INK_SEA_LORD_INSET_P1 = 90;
+export const INK_SEA_LORD_INSET_P2 = 185;
+export const INK_SEA_LORD_INSET_P3 = 270;
+export const INK_SEA_LORD_EROSION_INTERVAL_SEC = 0.65;
+
+const INK_SEA_P1_PATTERNS: readonly BossAttackKind[] = [
+  'abyss_tendril_cross',
+  'ink_tide_surge',
+  'summon_minions',
+] as const;
+
+const INK_SEA_P2_PATTERNS: readonly BossAttackKind[] = [
+  'abyss_tendril_cross',
+  'ink_tide_surge',
+  'ink_vortex_barrage',
+  'summon_minions',
+] as const;
+
+const INK_SEA_P3_PATTERNS: readonly BossAttackKind[] = [
+  'ink_tide_surge',
+  'ink_vortex_barrage',
+  'abyss_tendril_cross',
+  'summon_minions',
+] as const;
+
+const INK_SEA_INITIAL_DELAY_SEC = 0.95;
+const INK_SEA_POST_TRANSITION_DELAY_SEC = 0.6;
+const INK_SEA_IDLE_COOLDOWN_P1_SEC = 1.4;
+const INK_SEA_IDLE_COOLDOWN_P2_SEC = 1.2;
+const INK_SEA_IDLE_COOLDOWN_P3_SEC = 1.0;
+
+const INK_SEA_ADVANCE_SPEED_PX_SEC = 75;
+const INK_SEA_EROSION_DMG_P1 = 18;
+const INK_SEA_EROSION_DMG_P2 = 22;
+const INK_SEA_EROSION_DMG_P3 = 26;
+const INK_SEA_INWARD_PUSH_SPEED = 42;
+
+const INK_CROSS_TELEGRAPH_P1_SEC = 1.0;
+const INK_CROSS_TELEGRAPH_P2_SEC = 0.95;
+const INK_CROSS_TELEGRAPH_P3_SEC = 0.9;
+const INK_CROSS_TRACK_LOCK_PROGRESS = 0.55;
+const INK_CROSS_LINE_LEN = 1140;
+const INK_CROSS_WAVE2_DELAY_SEC = 0.42;
+const INK_CROSS_WAVE2_SPREAD_RAD = 0.24;
+const INK_CROSS_STREAK_COUNT = 2;
+const INK_CROSS_SPEED_P1 = 440;
+const INK_CROSS_SPEED_P2 = 475;
+const INK_CROSS_SPEED_P3 = 505;
+const INK_CROSS_SPEED_STEP = 52;
+const INK_CROSS_DMG_P1 = 22;
+const INK_CROSS_DMG_P2 = 25;
+const INK_CROSS_DMG_P3 = 28;
+
+const INK_SURGE_TELEGRAPH_P1_SEC = 1.1;
+const INK_SURGE_TELEGRAPH_P2_SEC = 1.05;
+const INK_SURGE_TELEGRAPH_P3_SEC = 1.0;
+const INK_SURGE_RESIDUAL_SEC = 0.38;
+const INK_SURGE_DMG_P1 = 26;
+const INK_SURGE_DMG_P2 = 30;
+const INK_SURGE_DMG_P3 = 34;
+const INK_SURGE_P1_FLANK_DIST = 235;
+const INK_SURGE_P2_TRI_DIST = 255;
+const INK_SURGE_P3_RING_DIST = 265;
+
+const INK_VORTEX_TELEGRAPH_P2_SEC = 0.78;
+const INK_VORTEX_TELEGRAPH_P3_SEC = 0.72;
+const INK_VORTEX_BULLET_COUNT = 12;
+const INK_VORTEX_SPEED_P2 = 250;
+const INK_VORTEX_SPEED_P3 = 268;
+const INK_VORTEX_DMG_P2 = 22;
+const INK_VORTEX_DMG_P3 = 25;
+const INK_VORTEX_WAVE_DELAY_P2_SEC = 0.34;
+const INK_VORTEX_WAVE_DELAY_P3_SEC = 0.3;
+
+const INK_SUMMON_TELEGRAPH_P1_SEC = 0.72;
+const INK_SUMMON_TELEGRAPH_P2_SEC = 0.66;
+const INK_SUMMON_TELEGRAPH_P3_SEC = 0.6;
+const INK_SUMMON_SEAL_RADIUS = 112;
+const INK_SUMMON_ROSTER: readonly EnemyId[] = [
+  'shadow_umbrella',
+  'lantern_ghost',
+  'night_watchman',
+] as const;
+
 interface MutableBossLanternPillar {
   x: number;
   y: number;
@@ -515,6 +624,22 @@ export class CombatSim {
   private readonly lanternZones: MutableBossTelemetryZone[] = [];
   private readonly lanternZoneTimers: number[] = [];
   private readonly lanternZoneTotals: number[] = [];
+  // Night 20 Ink Sea Lord (墨海之主) deterministic encroaching-arena & 3-phase attack state (zero-GC reused pools)
+  private inkSeaInset = 0;
+  private inkSeaTargetInset = 0;
+  private inkSeaTickAccum = 0;
+  private inkSeaEdgeToggle = 0;
+  private inkCrossTargetX = 0;
+  private inkCrossTargetY = 0;
+  private inkCrossWave2Timer = 0;
+  private inkCrossWave2Offset = 0;
+  private inkVortexWavesRemaining = 0;
+  private inkVortexWaveTimer = 0;
+  private inkVortexWaveAngle = 0;
+  private readonly inkSeaZonePool: MutableBossTelemetryZone[] = [];
+  private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
+  private readonly inkSeaZoneTimers: number[] = [];
+  private readonly inkSeaZoneTotals: number[] = [];
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
 
@@ -1147,6 +1272,7 @@ export class CombatSim {
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
+    this.resetInkSeaBossState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1235,6 +1361,7 @@ export class CombatSim {
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
+    this.resetInkSeaBossState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1418,7 +1545,7 @@ export class CombatSim {
   }
 
   /**
-   * Spawn a dedicated multi-phase Boss entity (Night 7 Paper Judge or Night 14 Thousand Lantern Pavilion).
+   * Spawn a dedicated multi-phase Boss entity (Night 7 Paper Judge, Night 14 Thousand Lantern Pavilion, or Night 20 Ink Sea Lord).
    * Binds `bossRuntime` to the spawned Boss and marks the night's Boss as active.
    */
   spawnBoss(
@@ -1426,22 +1553,29 @@ export class CombatSim {
     x?: number,
     y?: number,
   ): EnemyEntity {
+    const isInkSeaBoss = bossId === INK_SEA_LORD_ID;
     const isLanternBoss = bossId === THOUSAND_LANTERNS_ID;
-    const entity = isLanternBoss
-      ? this.createThousandLanternsEntity(this.nextEntityId++, x, y)
-      : createPaperJudgeEntity(
-          this.nextEntityId++,
-          this.arena,
-          this.player,
-          x,
-          y,
-        );
+    const entity = isInkSeaBoss
+      ? this.createInkSeaLordEntity(this.nextEntityId++, x, y)
+      : isLanternBoss
+        ? this.createThousandLanternsEntity(this.nextEntityId++, x, y)
+        : createPaperJudgeEntity(
+            this.nextEntityId++,
+            this.arena,
+            this.player,
+            x,
+            y,
+          );
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
+    this.resetInkSeaBossState();
     this.bossRuntime.enemyId = entity.id;
     this.bossRuntime.bossId = bossId;
     if (isLanternBoss) {
       this.initLanternPillars();
+    } else if (isInkSeaBoss) {
+      this.inkSeaInset = 0;
+      this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P1);
     }
     this.bossSpawnedThisNight = true;
     this.enemies.push(entity);
@@ -1744,6 +1878,24 @@ export class CombatSim {
   private buildActiveBossSnapshot(): BossStateSnapshot | null {
     const boss = this.findActiveBoss();
     if (!boss) return null;
+    if (boss.kind === INK_SEA_LORD_ID) {
+      return {
+        enemyId: boss.id,
+        bossId: INK_SEA_LORD_ID,
+        nameZh: INK_SEA_LORD_NAME_ZH,
+        hp: boss.hp,
+        maxHp: boss.maxHp,
+        phase: boss.bossPhase ?? 1,
+        maxPhases: INK_SEA_LORD_MAX_PHASES,
+        phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
+        attackKind: this.bossRuntime.attackKind,
+        attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
+        aimLines: this.bossRuntime.aimLines,
+        zones: this.inkSeaZones,
+        inkSeaInset: this.inkSeaInset,
+        inkSeaTargetInset: this.inkSeaTargetInset,
+      };
+    }
     if (boss.kind === THOUSAND_LANTERNS_ID) {
       return {
         enemyId: boss.id,
@@ -1961,6 +2113,37 @@ export class CombatSim {
             h = fnvMixInt32(h, Math.round(z.progress * 1000));
             h = fnvMixInt32(h, z.active ? 1 : 0);
             h = fnvMixInt32(h, Math.round((this.lanternZoneTimers[zi] ?? 0) * 1000));
+          }
+        } else if (e.kind === INK_SEA_LORD_ID) {
+          h = fnvMixInt32(h, e.bossPhase3LockUsed ? 1 : 0);
+          h = fnvMixInt32(h, Math.round(this.inkSeaInset * 100));
+          h = fnvMixInt32(h, Math.round(this.inkSeaTargetInset * 100));
+          h = fnvMixInt32(h, Math.round(this.inkSeaTickAccum * 1000));
+          h = fnvMixInt32(h, this.inkSeaEdgeToggle);
+          h = fnvMixInt32(h, Math.round(this.inkCrossTargetX * 100));
+          h = fnvMixInt32(h, Math.round(this.inkCrossTargetY * 100));
+          h = fnvMixInt32(h, Math.round(this.inkCrossWave2Timer * 1000));
+          h = fnvMixInt32(h, Math.round(this.inkCrossWave2Offset * 1000));
+          h = fnvMixInt32(h, this.inkVortexWavesRemaining);
+          h = fnvMixInt32(h, Math.round(this.inkVortexWaveTimer * 1000));
+          h = fnvMixInt32(h, Math.round(this.inkVortexWaveAngle * 1000));
+          for (let ai = 0; ai < this.bossRuntime.aimLines.length; ai++) {
+            const ln = this.bossRuntime.aimLines[ai];
+            h = fnvMixInt32(h, Math.round(ln.x1 * 10));
+            h = fnvMixInt32(h, Math.round(ln.y1 * 10));
+            h = fnvMixInt32(h, Math.round(ln.x2 * 10));
+            h = fnvMixInt32(h, Math.round(ln.y2 * 10));
+            h = fnvMixInt32(h, Math.round(ln.progress * 1000));
+          }
+          h = fnvMixInt32(h, this.inkSeaZones.length);
+          for (let zi = 0; zi < this.inkSeaZones.length; zi++) {
+            const z = this.inkSeaZones[zi];
+            h = fnvMixInt32(h, Math.round(z.x * 100));
+            h = fnvMixInt32(h, Math.round(z.y * 100));
+            h = fnvMixInt32(h, Math.round(z.radius * 10));
+            h = fnvMixInt32(h, Math.round(z.progress * 1000));
+            h = fnvMixInt32(h, z.active ? 1 : 0);
+            h = fnvMixInt32(h, Math.round((this.inkSeaZoneTimers[zi] ?? 0) * 1000));
           }
         }
       }
@@ -2848,14 +3031,16 @@ export class CombatSim {
     }
 
     let amount: number;
-    let triggeredBossPhase2 = false;
+    let triggeredBossPhase = 0;
     if (enemy.isBoss) {
       let bossProposedDmg = dmg;
       if (this.activeSpellCastBossCapActive) {
         const capFrac =
-          enemy.kind === THOUSAND_LANTERNS_ID
-            ? THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC
-            : PAPER_JUDGE_SINGLE_HIT_CAP_FRAC;
+          enemy.kind === INK_SEA_LORD_ID
+            ? INK_SEA_LORD_SINGLE_HIT_CAP_FRAC
+            : enemy.kind === THOUSAND_LANTERNS_ID
+              ? THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC
+              : PAPER_JUDGE_SINGLE_HIT_CAP_FRAC;
         const singleCastCap = Math.max(1, Math.floor(enemy.maxHp * capFrac));
         const dealtSoFar = this.activeSpellCastBossDamage.get(enemy.id) ?? 0;
         const remainingBudget = singleCastCap - dealtSoFar;
@@ -2865,11 +3050,11 @@ export class CombatSim {
         bossProposedDmg = Math.min(dmg, remainingBudget);
       }
       const bossRes = this.resolveActiveBossIncomingDamage(enemy, bossProposedDmg);
-      if (bossRes.appliedDamage === 0 && !bossRes.triggeredPhase2) {
+      if (bossRes.appliedDamage === 0 && bossRes.triggeredPhase === 0) {
         return 0;
       }
       amount = bossRes.appliedDamage;
-      triggeredBossPhase2 = bossRes.triggeredPhase2;
+      triggeredBossPhase = bossRes.triggeredPhase;
       if (this.activeSpellCastBossCapActive && amount > 0) {
         const prevDealt = this.activeSpellCastBossDamage.get(enemy.id) ?? 0;
         this.activeSpellCastBossDamage.set(enemy.id, prevDealt + amount);
@@ -2882,9 +3067,11 @@ export class CombatSim {
 
     if (opts.knockback > 0) {
       const resist = enemy.isBoss
-        ? enemy.kind === THOUSAND_LANTERNS_ID
-          ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
-          : PAPER_JUDGE_KNOCKBACK_RESIST
+        ? enemy.kind === INK_SEA_LORD_ID
+          ? INK_SEA_LORD_KNOCKBACK_RESIST
+          : enemy.kind === THOUSAND_LANTERNS_ID
+            ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
+            : PAPER_JUDGE_KNOCKBACK_RESIST
         : clamp(
             getEnemyDef(enemy.kind as EnemyId).knockbackResist +
               (isResilient ? 0.45 : 0),
@@ -2921,8 +3108,8 @@ export class CombatSim {
       }
     }
 
-    if (triggeredBossPhase2) {
-      this.emitBossPhaseChanged(enemy, 2);
+    if (triggeredBossPhase > 0) {
+      this.emitBossPhaseChanged(enemy, triggeredBossPhase);
     }
 
     // 3. Reflecting elite affix: every 3rd player projectile hit fires a counter bullet at player
@@ -3411,13 +3598,18 @@ export class CombatSim {
   }
 
   private emitBossPhaseChanged(boss: EnemyEntity, phase: number): void {
+    const isInkSea = boss.kind === INK_SEA_LORD_ID;
     const isLantern = boss.kind === THOUSAND_LANTERNS_ID;
     this.pushShockwave(
       'boss_phase_burst',
       boss.x,
       boss.y,
-      isLantern ? THOUSAND_LANTERNS_PHASE_PUSH_RADIUS : 240,
-      isLantern ? 0.85 : 0.65,
+      isInkSea
+        ? INK_SEA_LORD_PHASE_PUSH_RADIUS
+        : isLantern
+          ? THOUSAND_LANTERNS_PHASE_PUSH_RADIUS
+          : 240,
+      isInkSea ? 0.92 : isLantern ? 0.85 : 0.65,
     );
     const phaseEv: SimEvent = {
       type: 'boss_phase_changed',
@@ -3449,11 +3641,11 @@ export class CombatSim {
               ? raw * 0.75
               : raw;
           let amount = 0;
-          let triggeredBossPhase2 = false;
+          let triggeredBossPhase = 0;
           if (e.isBoss) {
             const bossRes = this.resolveActiveBossIncomingDamage(e, scaledRaw);
             amount = bossRes.appliedDamage;
-            triggeredBossPhase2 = bossRes.triggeredPhase2;
+            triggeredBossPhase = bossRes.triggeredPhase;
           } else {
             amount = Math.max(1, Math.round(scaledRaw));
             e.hp -= amount;
@@ -3474,8 +3666,8 @@ export class CombatSim {
             };
             this.events.emit(ev);
           }
-          if (triggeredBossPhase2) {
-            this.emitBossPhaseChanged(e, 2);
+          if (triggeredBossPhase > 0) {
+            this.emitBossPhaseChanged(e, triggeredBossPhase);
           }
         }
         if (burnEnded && e.hp > 0) {
@@ -3608,12 +3800,14 @@ export class CombatSim {
     const spec = getNightWaveSpec(this.night);
     let progress = -1;
 
-    // 1. Dedicated Multi-Part Boss (Night 7 Paper Judge / Night 14 Thousand Lantern Pavilion) OR Vanguard Commanders (Night 20)
+    // 1. Dedicated Multi-Phase Boss (Night 7 Paper Judge / Night 14 Thousand Lantern Pavilion / Night 20 Ink Sea Lord)
     if (spec.bossId) {
       const bossSpawnTick =
-        spec.bossId === THOUSAND_LANTERNS_ID
-          ? THOUSAND_LANTERNS_SPAWN_TICK
-          : PAPER_JUDGE_SPAWN_TICK;
+        spec.bossId === INK_SEA_LORD_ID
+          ? INK_SEA_LORD_SPAWN_TICK
+          : spec.bossId === THOUSAND_LANTERNS_ID
+            ? THOUSAND_LANTERNS_SPAWN_TICK
+            : PAPER_JUDGE_SPAWN_TICK;
       if (
         !this.bossSpawnedThisNight &&
         this.nightElapsedTicks >= bossSpawnTick
@@ -4787,11 +4981,14 @@ export class CombatSim {
 
       if (e.isBoss && e.id === this.bossRuntime.enemyId) {
         const victoryBufferSec =
-          e.kind === THOUSAND_LANTERNS_ID
-            ? THOUSAND_LANTERNS_VICTORY_BUFFER_SEC
-            : PAPER_JUDGE_VICTORY_BUFFER_SEC;
+          e.kind === INK_SEA_LORD_ID
+            ? INK_SEA_LORD_VICTORY_BUFFER_SEC
+            : e.kind === THOUSAND_LANTERNS_ID
+              ? THOUSAND_LANTERNS_VICTORY_BUFFER_SEC
+              : PAPER_JUDGE_VICTORY_BUFFER_SEC;
         resetBossRuntime(this.bossRuntime);
         this.resetLanternBossState();
+        this.resetInkSeaBossState();
         this.bossKillClearTimer = victoryBufferSec;
         this.player.invulnTimer = Math.max(
           this.player.invulnTimer,
@@ -4977,18 +5174,20 @@ export class CombatSim {
         const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
         const effSpeed = e.speed * slowFactor * hasteFactor;
         const bossStep =
-          e.kind === THOUSAND_LANTERNS_ID
-            ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, dt)
-            : stepPaperJudgeBoss(
-                e,
-                this.bossRuntime,
-                p,
-                this.arena,
-                effSpeed,
-                isFrozen,
-                dt,
-                this.bossStepCallbacks,
-              );
+          e.kind === INK_SEA_LORD_ID
+            ? this.stepInkSeaLordBoss(e, effSpeed, isFrozen, dt)
+            : e.kind === THOUSAND_LANTERNS_ID
+              ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, dt)
+              : stepPaperJudgeBoss(
+                  e,
+                  this.bossRuntime,
+                  p,
+                  this.arena,
+                  effSpeed,
+                  isFrozen,
+                  dt,
+                  this.bossStepCallbacks,
+                );
         if (bossStep.playerDied) {
           return hadSelfDestruct;
         }
@@ -5417,9 +5616,11 @@ export class CombatSim {
           const cdist = Math.hypot(cdx, cdy);
           if (cdist > 1e-4) {
             const kbResist = e.isBoss
-              ? e.kind === THOUSAND_LANTERNS_ID
-                ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
-                : PAPER_JUDGE_KNOCKBACK_RESIST
+              ? e.kind === INK_SEA_LORD_ID
+                ? INK_SEA_LORD_KNOCKBACK_RESIST
+                : e.kind === THOUSAND_LANTERNS_ID
+                  ? THOUSAND_LANTERNS_KNOCKBACK_RESIST
+                  : PAPER_JUDGE_KNOCKBACK_RESIST
               : getEnemyDef(e.kind as EnemyId).knockbackResist;
             const bounce = 140 * (1 - kbResist * 0.6);
             e.knockVx -= (cdx / cdist) * bounce;
@@ -5734,16 +5935,106 @@ export class CombatSim {
   private resolveActiveBossIncomingDamage(
     boss: EnemyEntity,
     proposedDamage: number,
-  ): { readonly appliedDamage: number; readonly triggeredPhase2: boolean } {
+  ): { readonly appliedDamage: number; readonly triggeredPhase: number } {
+    if (boss.kind === INK_SEA_LORD_ID) {
+      const rt = this.bossRuntime;
+      if (boss.hp <= 0 || !Number.isFinite(proposedDamage) || proposedDamage <= 0) {
+        return { appliedDamage: 0, triggeredPhase: 0 };
+      }
+      if (rt.enemyId === boss.id && rt.phaseTransitionTimer > 0) {
+        return { appliedDamage: 0, triggeredPhase: 0 };
+      }
+
+      const singleHitCap = Math.max(
+        1,
+        Math.floor(boss.maxHp * INK_SEA_LORD_SINGLE_HIT_CAP_FRAC),
+      );
+      const cappedDamage = Math.min(
+        Math.max(1, Math.round(proposedDamage)),
+        singleHitCap,
+      );
+
+      const phase2Floor = Math.round(boss.maxHp * INK_SEA_LORD_PHASE2_HP_FRAC);
+      if (!boss.bossPhaseLockUsed && boss.hp - cappedDamage <= phase2Floor) {
+        const applied = Math.max(0, boss.hp - phase2Floor);
+        boss.hp = phase2Floor;
+        boss.bossPhaseLockUsed = true;
+        boss.bossPhase = 2;
+        boss.speed = INK_SEA_LORD_PHASE2_SPEED;
+        boss.bossPatternIdx = 0;
+        boss.aiState = 'telegraph';
+        boss.aiTimer = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+        boss.telegraphRadius = 0;
+        boss.frozenTimer = 0;
+        boss.slowTimer = 0;
+        boss.slowFactor = 1.0;
+
+        if (rt.enemyId === boss.id) {
+          rt.phaseTransitionTimer = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+          rt.attackKind = 'phase_transition';
+          rt.attackTelegraphTotal = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+          rt.attackTelegraphProgress = 0;
+          rt.secondWaveTimer = 0;
+          rt.secondWaveCount = 0;
+          rt.aimLines.length = 0;
+          this.clearInkSeaAttackTransientState();
+          this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P2);
+        }
+
+        return { appliedDamage: applied, triggeredPhase: 2 };
+      }
+
+      const phase3Floor = Math.round(boss.maxHp * INK_SEA_LORD_PHASE3_HP_FRAC);
+      if (
+        boss.bossPhaseLockUsed &&
+        !boss.bossPhase3LockUsed &&
+        boss.hp - cappedDamage <= phase3Floor
+      ) {
+        const applied = Math.max(0, boss.hp - phase3Floor);
+        boss.hp = phase3Floor;
+        boss.bossPhase3LockUsed = true;
+        boss.bossPhase = 3;
+        boss.speed = INK_SEA_LORD_PHASE3_SPEED;
+        boss.bossPatternIdx = 0;
+        boss.aiState = 'telegraph';
+        boss.aiTimer = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+        boss.telegraphRadius = 0;
+        boss.frozenTimer = 0;
+        boss.slowTimer = 0;
+        boss.slowFactor = 1.0;
+
+        if (rt.enemyId === boss.id) {
+          rt.phaseTransitionTimer = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+          rt.attackKind = 'phase_transition';
+          rt.attackTelegraphTotal = INK_SEA_LORD_PHASE_TRANSITION_SEC;
+          rt.attackTelegraphProgress = 0;
+          rt.secondWaveTimer = 0;
+          rt.secondWaveCount = 0;
+          rt.aimLines.length = 0;
+          this.clearInkSeaAttackTransientState();
+          this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P3);
+        }
+
+        return { appliedDamage: applied, triggeredPhase: 3 };
+      }
+
+      boss.hp = Math.max(0, boss.hp - cappedDamage);
+      return { appliedDamage: cappedDamage, triggeredPhase: 0 };
+    }
+
     if (boss.kind !== THOUSAND_LANTERNS_ID) {
-      return resolveBossIncomingDamage(boss, this.bossRuntime, proposedDamage);
+      const res = resolveBossIncomingDamage(boss, this.bossRuntime, proposedDamage);
+      return {
+        appliedDamage: res.appliedDamage,
+        triggeredPhase: res.triggeredPhase2 ? 2 : 0,
+      };
     }
     const rt = this.bossRuntime;
     if (boss.hp <= 0 || !Number.isFinite(proposedDamage) || proposedDamage <= 0) {
-      return { appliedDamage: 0, triggeredPhase2: false };
+      return { appliedDamage: 0, triggeredPhase: 0 };
     }
     if (rt.enemyId === boss.id && rt.phaseTransitionTimer > 0) {
-      return { appliedDamage: 0, triggeredPhase2: false };
+      return { appliedDamage: 0, triggeredPhase: 0 };
     }
 
     const singleHitCap = Math.max(
@@ -5780,11 +6071,11 @@ export class CombatSim {
         this.clearLanternAttackTransientState(true);
       }
 
-      return { appliedDamage: applied, triggeredPhase2: true };
+      return { appliedDamage: applied, triggeredPhase: 2 };
     }
 
     boss.hp = Math.max(0, boss.hp - cappedDamage);
-    return { appliedDamage: cappedDamage, triggeredPhase2: false };
+    return { appliedDamage: cappedDamage, triggeredPhase: 0 };
   }
 
   private updateActiveLanternResidualZones(dt: number): void {
@@ -6341,6 +6632,914 @@ export class CombatSim {
         8,
         LANTERN_RING_BULLET_DMG,
         3.2,
+      );
+    }
+  }
+
+  // --- Night 20 Three-Phase Endgame Boss: Ink Sea Lord (墨海之主) ---
+
+  private resetInkSeaBossState(): void {
+    this.inkSeaInset = 0;
+    this.inkSeaTargetInset = 0;
+    this.inkSeaTickAccum = 0;
+    this.inkSeaEdgeToggle = 0;
+    this.inkCrossTargetX = this.arena.width * 0.5;
+    this.inkCrossTargetY = this.arena.height * 0.5;
+    this.inkCrossWave2Timer = 0;
+    this.inkCrossWave2Offset = 0;
+    this.inkVortexWavesRemaining = 0;
+    this.inkVortexWaveTimer = 0;
+    this.inkVortexWaveAngle = 0;
+    this.inkSeaZones.length = 0;
+    this.inkSeaZoneTimers.length = 0;
+    this.inkSeaZoneTotals.length = 0;
+  }
+
+  private clearInkSeaAttackTransientState(): void {
+    this.inkCrossWave2Timer = 0;
+    this.inkCrossWave2Offset = 0;
+    this.inkVortexWavesRemaining = 0;
+    this.inkVortexWaveTimer = 0;
+    this.inkVortexWaveAngle = 0;
+    this.inkSeaZones.length = 0;
+    this.inkSeaZoneTimers.length = 0;
+    this.inkSeaZoneTotals.length = 0;
+  }
+
+  private clampInkSeaTargetInset(desiredInset: number): number {
+    const maxSafeInsetX = Math.max(
+      0,
+      (this.arena.width - this.arena.wallInset * 2 - 220) * 0.5,
+    );
+    const maxSafeInsetY = Math.max(
+      0,
+      (this.arena.height - this.arena.wallInset * 2 - 220) * 0.5,
+    );
+    const hardCap = Math.min(INK_SEA_LORD_INSET_P3, maxSafeInsetX, maxSafeInsetY);
+    return clamp(desiredInset, 0, Math.max(0, hardCap));
+  }
+
+  private createInkSeaLordEntity(
+    id: number,
+    xOverride?: number,
+    yOverride?: number,
+  ): EnemyEntity {
+    const minX = this.arena.wallInset + INK_SEA_LORD_RADIUS;
+    const maxX = this.arena.width - this.arena.wallInset - INK_SEA_LORD_RADIUS;
+    const minY = this.arena.wallInset + INK_SEA_LORD_RADIUS;
+    const maxY = this.arena.height - this.arena.wallInset - INK_SEA_LORD_RADIUS;
+    const x = clamp(
+      xOverride ?? this.arena.width * 0.5 + INK_SEA_LORD_SPAWN_X_OFFSET,
+      minX,
+      maxX,
+    );
+    const y = clamp(yOverride ?? INK_SEA_LORD_SPAWN_Y, minY, maxY);
+    const facingAngle = Math.atan2(this.player.y - y, this.player.x - x);
+
+    return {
+      id,
+      kind: INK_SEA_LORD_ID,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      knockVx: 0,
+      knockVy: 0,
+      radius: INK_SEA_LORD_RADIUS,
+      hp: INK_SEA_LORD_MAX_HP,
+      maxHp: INK_SEA_LORD_MAX_HP,
+      speed: INK_SEA_LORD_BASE_SPEED,
+      contactDamage: INK_SEA_LORD_CONTACT_DAMAGE,
+      elite: true,
+      affixes: [],
+      hitFlashTimer: 0,
+      slowTimer: 0,
+      slowFactor: 1.0,
+      frozenTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      burnTickAccum: 0,
+      contagiousBurn: false,
+      wobblePhase: 0,
+      inkMin: INK_SEA_LORD_KILL_INK_DROPS,
+      inkMax: INK_SEA_LORD_KILL_INK_DROPS,
+      attackCooldown: 0,
+      facingAngle,
+      aiState: 'chase',
+      aiTimer: INK_SEA_INITIAL_DELAY_SEC,
+      telegraphRadius: 0,
+      chargeDirX: Math.cos(facingAngle),
+      chargeDirY: Math.sin(facingAngle),
+      hasteTimer: 0,
+      isSplitChild: false,
+      reflectHitCount: 0,
+      reflectCooldown: 0,
+      isBoss: true,
+      bossPhase: 1,
+      bossPatternIdx: 0,
+      bossPhaseLockUsed: false,
+      bossPhase3LockUsed: false,
+      bossAnimTime: 0,
+    };
+  }
+
+  private advanceInkSeaInset(dt: number): void {
+    const target = this.inkSeaTargetInset;
+    if (this.inkSeaInset < target) {
+      this.inkSeaInset = Math.min(
+        target,
+        this.inkSeaInset + INK_SEA_ADVANCE_SPEED_PX_SEC * dt,
+      );
+    } else if (this.inkSeaInset > target) {
+      this.inkSeaInset = Math.max(
+        target,
+        this.inkSeaInset - INK_SEA_ADVANCE_SPEED_PX_SEC * 2 * dt,
+      );
+    }
+  }
+
+  private updateInkSeaBoundaryInteraction(phase: number, dt: number): boolean {
+    const safeMinX = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
+    const safeMinY = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
+    const p = this.player;
+    const inInkSea =
+      this.inkSeaInset > 1 &&
+      (p.x < safeMinX || p.x > safeMaxX || p.y < safeMinY || p.y > safeMaxY);
+
+    if (!inInkSea) {
+      this.inkSeaTickAccum = 0;
+      return false;
+    }
+
+    // Gentle inward nudge toward courtyard center to warn player out of the ink sea
+    if (p.dashActiveTimer <= 0) {
+      const cx = this.arena.width * 0.5;
+      const cy = this.arena.height * 0.5;
+      const toCx = cx - p.x;
+      const toCy = cy - p.y;
+      const cDist = Math.hypot(toCx, toCy);
+      if (cDist > 1e-4) {
+        const minX = this.arena.wallInset + p.radius;
+        const maxX = this.arena.width - this.arena.wallInset - p.radius;
+        const minY = this.arena.wallInset + p.radius;
+        const maxY = this.arena.height - this.arena.wallInset - p.radius;
+        p.x = clamp(
+          p.x + (toCx / cDist) * INK_SEA_INWARD_PUSH_SPEED * dt,
+          minX,
+          maxX,
+        );
+        p.y = clamp(
+          p.y + (toCy / cDist) * INK_SEA_INWARD_PUSH_SPEED * dt,
+          minY,
+          maxY,
+        );
+      }
+    }
+
+    this.inkSeaTickAccum += dt;
+    if (this.inkSeaTickAccum + TIMER_EPS >= INK_SEA_LORD_EROSION_INTERVAL_SEC) {
+      this.inkSeaTickAccum -= INK_SEA_LORD_EROSION_INTERVAL_SEC;
+      if (this.inkSeaTickAccum <= TIMER_EPS) {
+        this.inkSeaTickAccum = 0;
+      }
+      const erosionDmg =
+        phase >= 3
+          ? INK_SEA_EROSION_DMG_P3
+          : phase === 2
+            ? INK_SEA_EROSION_DMG_P2
+            : INK_SEA_EROSION_DMG_P1;
+      return this.applyDamageToPlayer(erosionDmg);
+    }
+    return false;
+  }
+
+  private updateActiveInkSeaResidualZones(dt: number): void {
+    const zones = this.inkSeaZones;
+    if (zones.length === 0) return;
+
+    let write = 0;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (!z.active) {
+        zones[write] = z;
+        this.inkSeaZoneTimers[write] = this.inkSeaZoneTimers[i];
+        this.inkSeaZoneTotals[write] = this.inkSeaZoneTotals[i];
+        write += 1;
+        continue;
+      }
+      const nextTimer = tickDownTimer(this.inkSeaZoneTimers[i], dt);
+      if (nextTimer > 0) {
+        const total = Math.max(0.05, this.inkSeaZoneTotals[i]);
+        z.progress = clamp(nextTimer / total, 0, 1);
+        zones[write] = z;
+        this.inkSeaZoneTimers[write] = nextTimer;
+        this.inkSeaZoneTotals[write] = total;
+        write += 1;
+      }
+    }
+    zones.length = write;
+    this.inkSeaZoneTimers.length = write;
+    this.inkSeaZoneTotals.length = write;
+  }
+
+  private stepInkSeaLordBoss(
+    boss: EnemyEntity,
+    effSpeed: number,
+    isFrozen: boolean,
+    dt: number,
+  ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
+    const rt = this.bossRuntime;
+    const p = this.player;
+    boss.bossAnimTime = (boss.bossAnimTime ?? 0) + dt;
+
+    const toPx = p.x - boss.x;
+    const toPy = p.y - boss.y;
+    const distToPlayer = Math.hypot(toPx, toPy);
+    const dirToPlayerX = distToPlayer > 1e-4 ? toPx / distToPlayer : 0;
+    const dirToPlayerY = distToPlayer > 1e-4 ? toPy / distToPlayer : 1;
+    const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
+    boss.facingAngle = angleToPlayer;
+
+    const phase = boss.bossPhase ?? 1;
+    const isPhase2OrMore = phase >= 2;
+    const isPhase3 = phase >= 3;
+
+    // 1. Invulnerable Phase 2 / Phase 3 Transition Shockwave (1.35s, smoothly advances ink sea without eroding player)
+    if (rt.phaseTransitionTimer > 0) {
+      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, dt);
+      rt.attackKind = 'phase_transition';
+      rt.attackTelegraphProgress = clamp(
+        1 - rt.phaseTransitionTimer / INK_SEA_LORD_PHASE_TRANSITION_SEC,
+        0,
+        1,
+      );
+      boss.telegraphRadius = 0;
+      rt.aimLines.length = 0;
+      this.inkSeaZones.length = 0;
+      this.inkSeaZoneTimers.length = 0;
+      this.inkSeaZoneTotals.length = 0;
+      this.inkSeaTickAccum = 0;
+
+      this.advanceInkSeaInset(dt);
+
+      if (distToPlayer < INK_SEA_LORD_PHASE_PUSH_RADIUS) {
+        const pushSpeed = 380;
+        const minX = this.arena.wallInset + p.radius;
+        const maxX = this.arena.width - this.arena.wallInset - p.radius;
+        const minY = this.arena.wallInset + p.radius;
+        const maxY = this.arena.height - this.arena.wallInset - p.radius;
+        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, minX, maxX);
+        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, minY, maxY);
+      }
+
+      if (rt.phaseTransitionTimer === 0) {
+        boss.aiState = 'chase';
+        boss.aiTimer = INK_SEA_POST_TRANSITION_DELAY_SEC;
+        rt.attackKind = 'none';
+        rt.attackTelegraphTotal = 0;
+        rt.attackTelegraphProgress = 0;
+      }
+
+      return { moveVx: 0, moveVy: 0, playerDied: false };
+    }
+
+    // Visual-only residual ink-surge zone fade & arena ink-sea boundary encroachment / erosion
+    this.updateActiveInkSeaResidualZones(dt);
+    this.advanceInkSeaInset(dt);
+    if (this.updateInkSeaBoundaryInteraction(phase, dt)) {
+      return { moveVx: 0, moveVy: 0, playerDied: true };
+    }
+
+    // Strict freeze guardrail: pauses movement, telegraphs, staggered cross Wave 2 & vortex Waves 2/3 while preserving aimLines!
+    if (isFrozen) {
+      return { moveVx: 0, moveVy: 0, playerDied: false };
+    }
+
+    // 2. Phase 2 & 3 staggered Abyss Tendril Cross Wave 2 (strictly paused during freeze above!)
+    if (this.inkCrossWave2Timer > 0) {
+      this.inkCrossWave2Timer = tickDownTimer(this.inkCrossWave2Timer, dt);
+      if (this.inkCrossWave2Timer === 0) {
+        this.fireInkCrossWave(boss, phase, this.inkCrossWave2Offset);
+        if (rt.attackKind !== 'abyss_tendril_cross') {
+          rt.aimLines.length = 0;
+        }
+      } else {
+        const w2Prog = clamp(
+          1 - this.inkCrossWave2Timer / INK_CROSS_WAVE2_DELAY_SEC,
+          0,
+          1,
+        );
+        this.rebuildInkCrossAimLines(
+          boss,
+          phase,
+          w2Prog,
+          this.inkCrossWave2Offset,
+        );
+      }
+    }
+
+    // 3. Phase 2 (Wave 2) & Phase 3 (Waves 2 & 3) staggered Ink Vortex Barrage (strictly paused during freeze above!)
+    if (this.inkVortexWaveTimer > 0 && this.inkVortexWavesRemaining > 0) {
+      this.inkVortexWaveTimer = tickDownTimer(this.inkVortexWaveTimer, dt);
+      if (this.inkVortexWaveTimer === 0) {
+        this.fireInkVortexWave(boss, this.inkVortexWaveAngle, isPhase3);
+        this.inkVortexWavesRemaining -= 1;
+        if (this.inkVortexWavesRemaining > 0) {
+          this.inkVortexWaveAngle += Math.PI / INK_VORTEX_BULLET_COUNT;
+          this.inkVortexWaveTimer = isPhase3
+            ? INK_VORTEX_WAVE_DELAY_P3_SEC
+            : INK_VORTEX_WAVE_DELAY_P2_SEC;
+        }
+      }
+    }
+
+    // 4. Telegraphing & Executing active Ink Sea Lord move
+    if (boss.aiState === 'telegraph') {
+      boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      const total = Math.max(0.05, rt.attackTelegraphTotal);
+      const progress = clamp(1 - boss.aiTimer / total, 0, 1);
+      rt.attackTelegraphProgress = progress;
+
+      const moveVx = dirToPlayerX * effSpeed * 0.32;
+      const moveVy = dirToPlayerY * effSpeed * 0.32;
+
+      switch (rt.attackKind) {
+        case 'abyss_tendril_cross': {
+          // Track player during first 55% of windup, then lock aim rays solid for crisp last 45% evasion
+          if (progress < INK_CROSS_TRACK_LOCK_PROGRESS) {
+            this.inkCrossTargetX = p.x;
+            this.inkCrossTargetY = p.y;
+          }
+          this.rebuildInkCrossAimLines(boss, phase, progress, 0);
+
+          if (boss.aiTimer === 0) {
+            this.fireInkCrossWave(boss, phase, 0);
+            if (isPhase2OrMore) {
+              this.inkCrossWave2Timer = INK_CROSS_WAVE2_DELAY_SEC;
+              this.inkCrossWave2Offset =
+                (this.inkSeaEdgeToggle === 0 ? 1 : -1) *
+                INK_CROSS_WAVE2_SPREAD_RAD;
+              this.rebuildInkCrossAimLines(
+                boss,
+                phase,
+                0,
+                this.inkCrossWave2Offset,
+              );
+            }
+            this.inkSeaEdgeToggle = (this.inkSeaEdgeToggle + 1) & 1;
+            this.finishInkSeaLordMove(boss, phase);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        case 'ink_tide_surge': {
+          for (let i = 0; i < this.inkSeaZones.length; i++) {
+            if (!this.inkSeaZones[i].active) {
+              this.inkSeaZones[i].progress = progress;
+            }
+          }
+
+          let playerDied = false;
+          if (boss.aiTimer === 0) {
+            let hitPlayerThisBurst = false;
+            const zoneDmg = isPhase3
+              ? INK_SURGE_DMG_P3
+              : isPhase2OrMore
+                ? INK_SURGE_DMG_P2
+                : INK_SURGE_DMG_P1;
+            for (let i = 0; i < this.inkSeaZones.length; i++) {
+              const z = this.inkSeaZones[i];
+              this.pushShockwave('ink_seal_pulse', z.x, z.y, z.radius, 0.44);
+              if (!hitPlayerThisBurst) {
+                const dist = Math.hypot(p.x - z.x, p.y - z.y);
+                if (dist <= z.radius + p.radius) {
+                  hitPlayerThisBurst = true;
+                  playerDied = this.applyDamageToPlayer(zoneDmg);
+                }
+              }
+              z.active = true;
+              z.progress = 1;
+              this.inkSeaZoneTimers[i] = INK_SURGE_RESIDUAL_SEC;
+              this.inkSeaZoneTotals[i] = INK_SURGE_RESIDUAL_SEC;
+            }
+            this.finishInkSeaLordMove(boss, phase);
+          }
+          return { moveVx, moveVy, playerDied };
+        }
+
+        case 'ink_vortex_barrage': {
+          boss.telegraphRadius = 128;
+          if (boss.aiTimer === 0) {
+            const baseA = angleToPlayer;
+            this.fireInkVortexWave(boss, baseA, isPhase3);
+            this.pushShockwave('boss_verdict_ring', boss.x, boss.y, 142, 0.42);
+            this.inkVortexWavesRemaining = isPhase3 ? 2 : 1;
+            this.inkVortexWaveTimer = isPhase3
+              ? INK_VORTEX_WAVE_DELAY_P3_SEC
+              : INK_VORTEX_WAVE_DELAY_P2_SEC;
+            this.inkVortexWaveAngle = baseA + Math.PI / INK_VORTEX_BULLET_COUNT;
+            this.finishInkSeaLordMove(boss, phase);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        case 'summon_minions': {
+          boss.telegraphRadius = INK_SUMMON_SEAL_RADIUS;
+          if (boss.aiTimer === 0) {
+            const roster = INK_SUMMON_ROSTER;
+            const activeEscorts = this.bossStepCallbacks.getEscortMinionCount();
+            const slotsLeft = Math.max(
+              0,
+              INK_SEA_LORD_MAX_ESCORT_MINIONS - activeEscorts,
+            );
+            const toSpawn = Math.min(roster.length, slotsLeft);
+            const safeMinX = this.arena.wallInset + this.inkSeaInset + 24;
+            const safeMaxX =
+              this.arena.width - this.arena.wallInset - this.inkSeaInset - 24;
+            const safeMinY = this.arena.wallInset + this.inkSeaInset + 24;
+            const safeMaxY =
+              this.arena.height - this.arena.wallInset - this.inkSeaInset - 24;
+            const validX = safeMinX <= safeMaxX;
+            const validY = safeMinY <= safeMaxY;
+            for (let m = 0; m < toSpawn; m++) {
+              const offsetAngle =
+                angleToPlayer +
+                Math.PI * 0.5 +
+                ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.1;
+              const rawX = boss.x + Math.cos(offsetAngle) * (boss.radius + 48);
+              const rawY = boss.y + Math.sin(offsetAngle) * (boss.radius + 48);
+              const sx = validX
+                ? clamp(rawX, safeMinX, safeMaxX)
+                : this.arena.width * 0.5;
+              const sy = validY
+                ? clamp(rawY, safeMinY, safeMaxY)
+                : this.arena.height * 0.5;
+              this.bossStepCallbacks.spawnEscortMinion(roster[m], sx, sy);
+            }
+            this.pushShockwave('gong_pulse', boss.x, boss.y, 155, 0.45);
+            this.finishInkSeaLordMove(boss, phase);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
+        default:
+          this.finishInkSeaLordMove(boss, phase);
+          return { moveVx, moveVy, playerDied: false };
+      }
+    }
+
+    // 5. Oppressive mid-close engagement drift (holds 185..275px range — never runs away!)
+    let moveVx = 0;
+    let moveVy = 0;
+    if (distToPlayer > 275) {
+      moveVx = dirToPlayerX * effSpeed;
+      moveVy = dirToPlayerY * effSpeed;
+    } else if (distToPlayer < 185) {
+      moveVx = -dirToPlayerX * effSpeed * 0.42;
+      moveVy = -dirToPlayerY * effSpeed * 0.42;
+    } else {
+      const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.72) >= 0 ? 1 : -1;
+      moveVx = -dirToPlayerY * effSpeed * 0.68 * strafeSign;
+      moveVy = dirToPlayerX * effSpeed * 0.68 * strafeSign;
+    }
+
+    if (boss.aiTimer > 0) {
+      boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      if (boss.aiTimer > 0) {
+        return { moveVx, moveVy, playerDied: false };
+      }
+    }
+    this.startNextInkSeaLordMove(boss, angleToPlayer, phase);
+
+    return { moveVx, moveVy, playerDied: false };
+  }
+
+  private startNextInkSeaLordMove(
+    boss: EnemyEntity,
+    angleToPlayer: number,
+    phase: number,
+  ): void {
+    const rt = this.bossRuntime;
+    const order =
+      phase >= 3
+        ? INK_SEA_P3_PATTERNS
+        : phase === 2
+          ? INK_SEA_P2_PATTERNS
+          : INK_SEA_P1_PATTERNS;
+    const idx = (boss.bossPatternIdx ?? 0) % order.length;
+    const move = order[idx];
+    boss.bossPatternIdx = (idx + 1) % order.length;
+
+    boss.aiState = 'telegraph';
+    rt.attackKind = move;
+    rt.attackTelegraphProgress = 0;
+    rt.lockedAimAngle = angleToPlayer;
+    if (this.inkCrossWave2Timer <= 0) {
+      rt.aimLines.length = 0;
+    }
+
+    let dur: number;
+    switch (move) {
+      case 'abyss_tendril_cross': {
+        dur =
+          phase >= 3
+            ? INK_CROSS_TELEGRAPH_P3_SEC
+            : phase === 2
+              ? INK_CROSS_TELEGRAPH_P2_SEC
+              : INK_CROSS_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = 0;
+        this.inkCrossWave2Timer = 0;
+        this.inkCrossTargetX = this.player.x;
+        this.inkCrossTargetY = this.player.y;
+        this.rebuildInkCrossAimLines(boss, phase, 0, 0);
+        break;
+      }
+      case 'ink_tide_surge': {
+        dur =
+          phase >= 3
+            ? INK_SURGE_TELEGRAPH_P3_SEC
+            : phase === 2
+              ? INK_SURGE_TELEGRAPH_P2_SEC
+              : INK_SURGE_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = 0;
+        this.spawnInkTideSurgeZones(boss, phase, dur);
+        break;
+      }
+      case 'ink_vortex_barrage': {
+        dur = phase >= 3 ? INK_VORTEX_TELEGRAPH_P3_SEC : INK_VORTEX_TELEGRAPH_P2_SEC;
+        boss.telegraphRadius = 128;
+        break;
+      }
+      default: {
+        dur =
+          phase >= 3
+            ? INK_SUMMON_TELEGRAPH_P3_SEC
+            : phase === 2
+              ? INK_SUMMON_TELEGRAPH_P2_SEC
+              : INK_SUMMON_TELEGRAPH_P1_SEC;
+        boss.telegraphRadius = INK_SUMMON_SEAL_RADIUS;
+        break;
+      }
+    }
+
+    boss.aiTimer = dur;
+    rt.attackTelegraphTotal = dur;
+  }
+
+  private finishInkSeaLordMove(boss: EnemyEntity, phase: number): void {
+    const rt = this.bossRuntime;
+    boss.aiState = 'chase';
+    boss.aiTimer =
+      phase >= 3
+        ? INK_SEA_IDLE_COOLDOWN_P3_SEC
+        : phase === 2
+          ? INK_SEA_IDLE_COOLDOWN_P2_SEC
+          : INK_SEA_IDLE_COOLDOWN_P1_SEC;
+    boss.telegraphRadius = 0;
+    rt.attackKind = 'none';
+    rt.attackTelegraphTotal = 0;
+    rt.attackTelegraphProgress = 0;
+    if (this.inkCrossWave2Timer <= 0) {
+      rt.aimLines.length = 0;
+    }
+  }
+
+  private rebuildInkCrossAimLines(
+    boss: EnemyEntity,
+    phase: number,
+    progress: number,
+    staggerOffsetRad: number,
+  ): void {
+    const out = this.bossRuntime.aimLines;
+    const count = phase >= 2 ? 6 : 4;
+    const safeMinX = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
+    const safeMinY = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
+    const cx = this.arena.width * 0.5;
+    const cy = this.arena.height * 0.5;
+    const tx = this.inkCrossTargetX;
+    const ty = this.inkCrossTargetY;
+    const clampedTx =
+      safeMinX + 48 <= safeMaxX - 48
+        ? clamp(tx, safeMinX + 48, safeMaxX - 48)
+        : cx;
+    const clampedTy =
+      safeMinY + 48 <= safeMaxY - 48
+        ? clamp(ty, safeMinY + 48, safeMaxY - 48)
+        : cy;
+
+    const toTx = tx - boss.x;
+    const toTy = ty - boss.y;
+    const toDist = Math.hypot(toTx, toTy);
+    const fwdX = toDist > 1e-4 ? toTx / toDist : 0;
+    const fwdY = toDist > 1e-4 ? toTy / toDist : 1;
+    const perpX = -fwdY;
+    const perpY = fwdX;
+
+    for (let i = 0; i < count; i++) {
+      let ox: number;
+      let oy: number;
+      let extraAngle = 0;
+      if (i === 0) {
+        ox = boss.x + perpX * 44;
+        oy = boss.y + perpY * 44;
+        extraAngle = count === 4 ? -0.14 : -0.16;
+      } else if (i === 1) {
+        ox = boss.x - perpX * 44;
+        oy = boss.y - perpY * 44;
+        extraAngle = count === 4 ? 0.14 : 0.16;
+      } else if (count === 4) {
+        if (this.inkSeaEdgeToggle === 0) {
+          ox = i === 2 ? safeMinX : safeMaxX;
+          oy = clampedTy;
+        } else {
+          ox = clampedTx;
+          oy = i === 2 ? safeMinY : safeMaxY;
+        }
+      } else if (i === 2) {
+        ox = safeMinX;
+        oy = clampedTy;
+      } else if (i === 3) {
+        ox = safeMaxX;
+        oy = clampedTy;
+      } else if (i === 4) {
+        ox = clampedTx;
+        oy = safeMinY;
+      } else {
+        ox = clampedTx;
+        oy = safeMaxY;
+      }
+
+      let dx = tx - ox;
+      let dy = ty - oy;
+      if (dx * dx + dy * dy <= 1e-4) {
+        dx = cx - ox;
+        dy = cy - oy;
+      }
+      const baseAngle = Math.atan2(dy, dx) + extraAngle;
+      const a =
+        staggerOffsetRad !== 0
+          ? baseAngle + (i % 2 === 0 ? staggerOffsetRad : -staggerOffsetRad)
+          : baseAngle;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const x2 = ox + cos * INK_CROSS_LINE_LEN;
+      const y2 = oy + sin * INK_CROSS_LINE_LEN;
+
+      if (i < out.length) {
+        const line = out[i];
+        line.x1 = ox;
+        line.y1 = oy;
+        line.x2 = x2;
+        line.y2 = y2;
+        line.progress = progress;
+      } else {
+        out.push({ x1: ox, y1: oy, x2, y2, progress });
+      }
+    }
+    out.length = count;
+  }
+
+  private fireInkCrossWave(
+    boss: EnemyEntity,
+    phase: number,
+    staggerOffsetRad: number,
+  ): void {
+    const count = phase >= 2 ? 6 : 4;
+    const baseSpeed =
+      phase >= 3
+        ? INK_CROSS_SPEED_P3
+        : phase === 2
+          ? INK_CROSS_SPEED_P2
+          : INK_CROSS_SPEED_P1;
+    const dmg =
+      phase >= 3
+        ? INK_CROSS_DMG_P3
+        : phase === 2
+          ? INK_CROSS_DMG_P2
+          : INK_CROSS_DMG_P1;
+
+    const safeMinX = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
+    const safeMinY = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
+    const wallMinX = this.arena.wallInset + 4;
+    const wallMaxX = this.arena.width - this.arena.wallInset - 4;
+    const wallMinY = this.arena.wallInset + 4;
+    const wallMaxY = this.arena.height - this.arena.wallInset - 4;
+    const cx = this.arena.width * 0.5;
+    const cy = this.arena.height * 0.5;
+    const tx = this.inkCrossTargetX;
+    const ty = this.inkCrossTargetY;
+    const clampedTx =
+      safeMinX + 48 <= safeMaxX - 48
+        ? clamp(tx, safeMinX + 48, safeMaxX - 48)
+        : cx;
+    const clampedTy =
+      safeMinY + 48 <= safeMaxY - 48
+        ? clamp(ty, safeMinY + 48, safeMaxY - 48)
+        : cy;
+
+    const toTx = tx - boss.x;
+    const toTy = ty - boss.y;
+    const toDist = Math.hypot(toTx, toTy);
+    const fwdX = toDist > 1e-4 ? toTx / toDist : 0;
+    const fwdY = toDist > 1e-4 ? toTy / toDist : 1;
+    const perpX = -fwdY;
+    const perpY = fwdX;
+
+    for (let i = 0; i < count; i++) {
+      let ox: number;
+      let oy: number;
+      let extraAngle = 0;
+      if (i === 0) {
+        ox = boss.x + perpX * 44;
+        oy = boss.y + perpY * 44;
+        extraAngle = count === 4 ? -0.14 : -0.16;
+      } else if (i === 1) {
+        ox = boss.x - perpX * 44;
+        oy = boss.y - perpY * 44;
+        extraAngle = count === 4 ? 0.14 : 0.16;
+      } else if (count === 4) {
+        if (this.inkSeaEdgeToggle === 0) {
+          ox = i === 2 ? safeMinX : safeMaxX;
+          oy = clampedTy;
+        } else {
+          ox = clampedTx;
+          oy = i === 2 ? safeMinY : safeMaxY;
+        }
+      } else if (i === 2) {
+        ox = safeMinX;
+        oy = clampedTy;
+      } else if (i === 3) {
+        ox = safeMaxX;
+        oy = clampedTy;
+      } else if (i === 4) {
+        ox = clampedTx;
+        oy = safeMinY;
+      } else {
+        ox = clampedTx;
+        oy = safeMaxY;
+      }
+
+      let dx = tx - ox;
+      let dy = ty - oy;
+      if (dx * dx + dy * dy <= 1e-4) {
+        dx = cx - ox;
+        dy = cy - oy;
+      }
+      const baseAngle = Math.atan2(dy, dx) + extraAngle;
+      const a =
+        staggerOffsetRad !== 0
+          ? baseAngle + (i % 2 === 0 ? staggerOffsetRad : -staggerOffsetRad)
+          : baseAngle;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      for (let s = 0; s < INK_CROSS_STREAK_COUNT; s++) {
+        const spd = baseSpeed + s * INK_CROSS_SPEED_STEP;
+        const bx = clamp(ox + cos * (14 + s * 12), wallMinX, wallMaxX);
+        const by = clamp(oy + sin * (14 + s * 12), wallMinY, wallMaxY);
+        this.bossStepCallbacks.spawnEnemyBullet(
+          bx,
+          by,
+          cos * spd,
+          sin * spd,
+          8,
+          dmg,
+          2.9,
+        );
+      }
+    }
+  }
+
+  private spawnInkTideSurgeZones(
+    boss: EnemyEntity,
+    phase: number,
+    telegraphSec: number,
+  ): void {
+    const p = this.player;
+    const safeMinX = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
+    const safeMinY = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
+    const margin = 56;
+    const minX =
+      safeMinX + margin <= safeMaxX - margin
+        ? safeMinX + margin
+        : this.arena.width * 0.5;
+    const maxX =
+      safeMinX + margin <= safeMaxX - margin
+        ? safeMaxX - margin
+        : this.arena.width * 0.5;
+    const minY =
+      safeMinY + margin <= safeMaxY - margin
+        ? safeMinY + margin
+        : this.arena.height * 0.5;
+    const maxY =
+      safeMinY + margin <= safeMaxY - margin
+        ? safeMaxY - margin
+        : this.arena.height * 0.5;
+
+    const radius = INK_SEA_LORD_TIDE_ZONE_RADIUS;
+    const count = phase >= 3 ? 5 : phase === 2 ? 4 : 3;
+
+    while (this.inkSeaZonePool.length < count) {
+      this.inkSeaZonePool.push({
+        x: 0,
+        y: 0,
+        radius,
+        progress: 0,
+        active: false,
+      });
+    }
+
+    const writeZone = (idx: number, x: number, y: number): void => {
+      const z = this.inkSeaZonePool[idx];
+      z.x = clamp(x, minX, maxX);
+      z.y = clamp(y, minY, maxY);
+      z.radius = radius;
+      z.progress = 0;
+      z.active = false;
+      this.inkSeaZones[idx] = z;
+      this.inkSeaZoneTimers[idx] = telegraphSec;
+      this.inkSeaZoneTotals[idx] = telegraphSec;
+    };
+
+    // Zone 0 anchors near player inside safe zone to demand movement or dash timing
+    writeZone(0, p.x, p.y);
+
+    const pSpd = Math.hypot(p.vx, p.vy);
+    const refAngle =
+      pSpd > 10
+        ? Math.atan2(p.vy, p.vx)
+        : Math.atan2(p.y - boss.y, p.x - boss.x);
+
+    if (phase >= 3) {
+      // Phase 3: 5 encircling surge zones (center + 4 diagonal-staggered surround leaving clean dash lanes)
+      const baseA = refAngle + Math.PI * 0.25;
+      for (let k = 0; k < 4; k++) {
+        const a = baseA + k * (Math.PI * 0.5);
+        writeZone(
+          k + 1,
+          p.x + Math.cos(a) * INK_SURGE_P3_RING_DIST,
+          p.y + Math.sin(a) * INK_SURGE_P3_RING_DIST,
+        );
+      }
+    } else if (phase === 2) {
+      // Phase 2: 4 staggered surge zones (center + 3 equilateral triangle nodes)
+      const baseA = refAngle + 0.35;
+      for (let k = 0; k < 3; k++) {
+        const a = baseA + k * (TWO_PI / 3);
+        writeZone(
+          k + 1,
+          p.x + Math.cos(a) * INK_SURGE_P2_TRI_DIST,
+          p.y + Math.sin(a) * INK_SURGE_P2_TRI_DIST,
+        );
+      }
+    } else {
+      // Phase 1: 3 surge zones (center + 2 symmetric flanking corridors)
+      writeZone(
+        1,
+        p.x + Math.cos(refAngle + 1.12) * INK_SURGE_P1_FLANK_DIST,
+        p.y + Math.sin(refAngle + 1.12) * INK_SURGE_P1_FLANK_DIST,
+      );
+      writeZone(
+        2,
+        p.x + Math.cos(refAngle - 1.12) * INK_SURGE_P1_FLANK_DIST,
+        p.y + Math.sin(refAngle - 1.12) * INK_SURGE_P1_FLANK_DIST,
+      );
+    }
+
+    this.inkSeaZones.length = count;
+    this.inkSeaZoneTimers.length = count;
+    this.inkSeaZoneTotals.length = count;
+  }
+
+  private fireInkVortexWave(
+    boss: EnemyEntity,
+    baseAngle: number,
+    isPhase3: boolean,
+  ): void {
+    const spawnR = boss.radius + 10;
+    const baseSpeed = isPhase3 ? INK_VORTEX_SPEED_P3 : INK_VORTEX_SPEED_P2;
+    const dmg = isPhase3 ? INK_VORTEX_DMG_P3 : INK_VORTEX_DMG_P2;
+    for (let k = 0; k < INK_VORTEX_BULLET_COUNT; k++) {
+      const a = baseAngle + (k / INK_VORTEX_BULLET_COUNT) * TWO_PI;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      // Alternating inner/outer helix speed creates a readable double-spiral barrage
+      const speed = k % 2 === 1 ? baseSpeed * 1.14 : baseSpeed;
+      this.bossStepCallbacks.spawnEnemyBullet(
+        boss.x + cos * spawnR,
+        boss.y + sin * spawnR,
+        cos * speed,
+        sin * speed,
+        8,
+        dmg,
+        3.4,
       );
     }
   }
