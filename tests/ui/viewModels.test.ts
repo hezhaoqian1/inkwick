@@ -1203,7 +1203,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       const bar1 = pipsBefore[1]!.findByClass('iw-dash-refill-bar')!;
       const fill1 = pipsBefore[1]!.findByClass('iw-dash-refill-fill')!;
       expect(bar1.style.display).toBe('');
-      expect(fill1.style.width).toBe('25%');
+      expect(fill1.style.transform).toBe('scaleX(0.25)');
 
       // 60Hz 充能推进至 72% 再充满为 2 层 -> 节点引用严格不变，进度条原地更新并隐藏
       overlay.update({
@@ -1214,7 +1214,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       const pipsMid = overlayRoot.findAllByClass('iw-dash-pip');
       expect(pipsMid[0]).toBe(pipsBefore[0]);
       expect(pipsMid[1]).toBe(pipsBefore[1]);
-      expect(fill1.style.width).toBe('72%');
+      expect(fill1.style.transform).toBe('scaleX(0.72)');
 
       overlay.update({
         hud: { ...baseHud, dashCharges: 2, dashRefillProgress: 0 },
@@ -2744,6 +2744,88 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(floatEl.style.top).toBe('476px');
     } finally {
       scoreUI.destroy();
+    }
+
+    // 3. 60Hz 性能优化回归：HP/冲刺/抽牌/燃尽条全部走 transform: scaleX(...) 零布局重排，且牌面悬停复用 pointerenter DOMRect 缓存
+    {
+      const hudDoc = new MiniDoc();
+      const hudRoot = new MiniEl(hudDoc, 'div');
+      const hudUI = new HudUI();
+      hudUI.mount(hudRoot as unknown as HTMLElement);
+      try {
+        hudUI.update({
+          hp: 45,
+          maxHp: 100,
+          dashCharges: 1,
+          maxDashCharges: 2,
+          dashRefillProgress: 0.65,
+          night: 3,
+          remainingSeconds: 42,
+          inkDrops: 80,
+          walkerId: 'lantern_bearer',
+          wicks: [],
+        });
+        const hpFill = hudRoot.findByClass('iw-hp-fill')!;
+        expect(hpFill.style.transform).toBe('scaleX(0.450)');
+        expect(hpFill.style.width).toBeUndefined();
+
+        const refillFills = hudRoot.findAllByClass('iw-dash-refill-fill');
+        expect(refillFills[1]!.style.transform).toBe('scaleX(0.65)');
+        expect(refillFills[1]!.style.width).toBeUndefined();
+      } finally {
+        hudUI.destroy();
+      }
+
+      const handDoc = new MiniDoc();
+      const handRoot = new MiniEl(handDoc, 'div');
+      const perfHand = new HandUI({ bindGlobalContextMenu: false });
+      perfHand.mount(handRoot as unknown as HTMLElement);
+      try {
+        perfHand.update({
+          hand: [
+            { id: 'p1', element: 'ember', rank: 4, seal: 'none' },
+            { id: 'p2', element: 'frost', rank: 5, seal: 'none' },
+          ],
+          handLimit: 2,
+          drawPileCount: 10,
+          discardPileCount: 0,
+          drawProgress: 0.725,
+          castCooldownRemaining: 0,
+          nightNumber: 2,
+        });
+        const drawFill = handRoot.findByClass('iw-draw-fill')!;
+        const burnFill = handRoot.findByClass('iw-burn-fill')!;
+        expect(drawFill.style.transform).toBe('scaleX(0.725)');
+        expect(drawFill.style.width).toBeUndefined();
+        expect(burnFill.style.transform).toBe('scaleX(0.725)');
+        expect(burnFill.style.width).toBeUndefined();
+
+        // 悬停 pointerenter 缓存一次 DOMRect，连续 5 次 pointermove 零额外 getBoundingClientRect 调用
+        const cardEl = handRoot.findAllByClass('iw-card')[0]! as MiniEl & {
+          getBoundingClientRect?: () => DOMRect;
+          dispatch?: (type: string, ev: unknown) => void;
+        };
+        let rectCalls = 0;
+        cardEl.getBoundingClientRect = () => {
+          rectCalls += 1;
+          return { left: 100, top: 500, width: 80, height: 112 } as DOMRect;
+        };
+        const listenersMap = (
+          cardEl as unknown as { listeners: Map<string, ((ev: unknown) => void)[]> }
+        ).listeners;
+        for (const fn of listenersMap.get('pointerenter') ?? []) fn({});
+        for (let i = 0; i < 5; i++) {
+          for (const fn of listenersMap.get('pointermove') ?? []) {
+            fn({ clientX: 110 + i * 10, clientY: 540 });
+          }
+        }
+        expect(rectCalls).toBe(1);
+        for (const fn of listenersMap.get('pointerleave') ?? []) fn({});
+        expect(cardEl.style['--tilt-x']).toBe('0deg');
+        expect(cardEl.style['--tilt-y']).toBe('0deg');
+      } finally {
+        perfHand.destroy();
+      }
     }
   });
 });

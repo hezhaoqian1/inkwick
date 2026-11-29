@@ -81,6 +81,7 @@ export class WickBarUI {
   private slotElements: HTMLDivElement[] = [];
 
   private lastKey = '';
+  private lastInline: boolean | null = null;
   private dragFromIndex: number | null = null;
   private readonly activePulses = new Map<
     number,
@@ -119,20 +120,22 @@ export class WickBarUI {
     const reorderEnabled = state.reorderEnabled === true;
     const inline = state.inline === true;
 
-    this.root.classList.toggle('is-inline', inline);
+    if (inline !== this.lastInline) {
+      this.lastInline = inline;
+      this.root.classList.toggle('is-inline', inline);
+    }
 
-    // 严守 5 槽铁律
-    const clampedWicks = state.wicks.slice(0, MAX_WICK_SLOTS);
-
-    const key = [
-      reorderEnabled ? '1' : '0',
-      inline ? '1' : '0',
-      clampedWicks
-        .map((w) => `${w.id}:${w.sect}:${w.secondarySect ?? ''}:${w.stacks}:${w.temporary ? 1 : 0}`)
-        .join(','),
-    ].join('|');
+    // 严守 5 槽铁律：60Hz 零 slice/map 数组分配拼接缓存键
+    const wickCount = Math.min(state.wicks.length, MAX_WICK_SLOTS);
+    let wickKey = '';
+    for (let i = 0; i < wickCount; i++) {
+      const w = state.wicks[i]!;
+      wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.secondarySect ?? ''}:${w.stacks}:${w.temporary ? 1 : 0}`;
+    }
+    const key = `${reorderEnabled ? '1' : '0'}|${inline ? '1' : '0'}|${wickKey}`;
 
     if (key === this.lastKey) return;
+    const clampedWicks = state.wicks.slice(0, MAX_WICK_SLOTS);
     this.lastKey = key;
 
     this.renderSlots(clampedWicks, reorderEnabled, wickCatalog, sectCatalog);
@@ -442,6 +445,7 @@ export class WickBarUI {
     this.sectStripEl = null;
     this.slotElements = [];
     this.lastKey = '';
+    this.lastInline = null;
     this.dragFromIndex = null;
   }
 }
