@@ -20,6 +20,8 @@ import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
 import type {
   CardPackDefinition,
   CardPackKind,
+  ManualPackDefinition,
+  ManualPackKind,
   ShopItemDefinition,
 } from '../../data/shop';
 import type { StatModifierSet } from '../../data/walkers';
@@ -86,6 +88,11 @@ export interface ManualShelfItem extends ShopShelfItemBase {
   readonly manualName: string;
   readonly offerCount?: number;
   readonly pickCount?: number;
+  readonly packId?: string;
+  readonly packKind?: ManualPackKind;
+  readonly rarity?: WickRarity;
+  readonly levelsPerPick?: number;
+  readonly synergyTag?: string;
 }
 
 export type ShopShelfItem =
@@ -107,6 +114,11 @@ export interface PendingCardPack {
 export interface PendingManualPack {
   readonly slotIndex: number;
   readonly choices: readonly HandType[];
+  readonly remainingPicks?: number;
+  readonly levelsPerPick?: number;
+  readonly packId?: string;
+  readonly packName?: string;
+  readonly packTag?: string;
 }
 
 export interface ShopConfig {
@@ -116,6 +128,7 @@ export interface ShopConfig {
   readonly itemCatalog?: readonly ShopItemDefinition[];
   readonly weaponCatalog?: readonly ShopWeaponEntry[];
   readonly cardPackCatalog?: readonly CardPackDefinition[];
+  readonly manualPackCatalog?: readonly ManualPackDefinition[];
   /** 可选局外解锁白名单（未传表示全部可用） */
   readonly unlockedWickIds?: ReadonlySet<string>;
   readonly unlockedWeaponIds?: ReadonlySet<WeaponId>;

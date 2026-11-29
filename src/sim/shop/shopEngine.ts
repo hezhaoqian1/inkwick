@@ -36,11 +36,16 @@ import {
   DUAL_SECT_SHOP_CONFIG,
   getShopRerollPrice,
   ITEM_RARITY_WEIGHTS_BY_PHASE,
+  MANUAL_PACK_CATALOG,
+  MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE,
+  MANUAL_PACKS_BY_ID,
   SHOP_ITEMS,
   SHOP_SHELF_CONFIG,
   WICK_RARITY_WEIGHTS_BY_PHASE,
   type CardPackDefinition,
   type CardPackKind,
+  type ManualPackDefinition,
+  type ManualPackKind,
   type ShopItemDefinition,
 } from '../../data/shop';
 import {
@@ -128,6 +133,16 @@ const SECT_SIGNATURE_HAND_TYPES: Readonly<Record<SectType, readonly HandType[]>>
   shadow: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
   misc: ['two_pair', 'full_house'],
 };
+
+const HIGH_HAND_MANUAL_SET: ReadonlySet<HandType> = new Set<HandType>([
+  'three_of_a_kind',
+  'straight',
+  'flush',
+  'full_house',
+  'four_of_a_kind',
+  'straight_flush',
+  'five_of_a_kind',
+]);
 
 /** 按 SHOP_SHELF_CONFIG 展开的固定 8 槽类别顺序 */
 export const SHELF_SLOT_CATEGORIES: readonly ShopShelfCategory[] = [
@@ -451,6 +466,12 @@ function resolveCardPackPool(config?: ShopConfig): readonly CardPackDefinition[]
     : CARD_PACK_CATALOG;
 }
 
+function resolveManualPackPool(config?: ShopConfig): readonly ManualPackDefinition[] {
+  return config?.manualPackCatalog && config.manualPackCatalog.length > 0
+    ? config.manualPackCatalog
+    : MANUAL_PACK_CATALOG;
+}
+
 function resolveWeaponPool(config?: ShopConfig): readonly ShopWeaponEntry[] {
   const base = config?.weaponCatalog ?? SHOP_WEAPON_CATALOG;
   if (!config?.unlockedWeaponIds) {
@@ -598,6 +619,108 @@ function computeCardPackAffinityMult(
   if (matchedWicks >= 2) return 1.6;
   if (matchedWicks === 1) return 1.35;
   return 1;
+}
+
+function pickManualPackRarityWeight(
+  rarity: WickRarity,
+  night: number,
+  luck: number,
+): number {
+  const phase = getShopPhase(night);
+  const base = MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE[phase][rarity];
+  if (base <= 0 || luck <= 0) {
+    return base;
+  }
+  // 正幸运仅对基础权重 > 0 的档位温和抬升（绝不在前期提前解锁绝品）
+  const luckScale = Math.min(1.5, luck * 0.02);
+  if (rarity === 'rare') return base * (1 + luckScale * 0.6);
+  if (rarity === 'legendary') return base * (1 + luckScale);
+  if (rarity === 'uncommon') return base * (1 + luckScale * 0.25);
+  return base;
+}
+
+function hasHighCardBuildAffinity(
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  if ((player.manualLevels.high_card ?? 1) >= 2) {
+    return true;
+  }
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickLookup[wick.id];
+    if (!def) continue;
+    if (def.ruleModifiers?.allCardsScore) {
+      return true;
+    }
+    if (def.scoringRules) {
+      for (let r = 0; r < def.scoringRules.length; r++) {
+        const rule = def.scoringRules[r]!;
+        const cond = rule.condition;
+        if (cond?.handTypes?.includes('high_card')) {
+          return true;
+        }
+        if (cond?.minNonScoringCards !== undefined && cond.minNonScoringCards > 0) {
+          return true;
+        }
+        if (rule.dynamic?.kind === 'per_non_scoring_card') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function computeManualPackAffinityMult(
+  pack: ManualPackDefinition,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  affinityWeights: ReadonlyMap<HandType, number>,
+): number {
+  const kind: ManualPackKind = pack.kind;
+  switch (kind) {
+    case 'standard':
+    case 'double_scroll':
+    case 'grandmaster_tome':
+      return 1;
+    case 'sect_codex':
+      return player.wicks.length >= 2 ? 1.3 : player.wicks.length === 1 ? 1.15 : 1;
+    case 'high_hand': {
+      let sectMult = 1;
+      if (pack.affinitySects && pack.affinitySects.length > 0 && player.wicks.length > 0) {
+        const uniqueAffinity = new Set<SectType>(pack.affinitySects);
+        let matchedWicks = 0;
+        for (let i = 0; i < player.wicks.length; i++) {
+          const wick = player.wicks[i]!;
+          const def = wickLookup[wick.id];
+          const secondary = wick.secondarySect ?? def?.secondarySect;
+          const primaryMatch = uniqueAffinity.has(wick.sect);
+          const secondaryMatch =
+            secondary !== undefined &&
+            secondary !== wick.sect &&
+            uniqueAffinity.has(secondary);
+          if (primaryMatch || secondaryMatch) {
+            matchedWicks += 1;
+          }
+        }
+        if (matchedWicks >= 2) {
+          sectMult = 1.55;
+        } else if (matchedWicks === 1) {
+          sectMult = 1.3;
+        }
+      }
+
+      let highHandAffinityMult = 1;
+      for (const ht of HIGH_HAND_MANUAL_SET) {
+        if ((affinityWeights.get(ht) ?? 0) > 0) {
+          highHandAffinityMult = 1.45;
+          break;
+        }
+      }
+      return Math.max(sectMult, highHandAffinityMult);
+    }
+  }
 }
 
 function rollWeaponTier(night: number, luck: number, rng: Rng): WeaponTier {
@@ -948,31 +1071,64 @@ function collectManualAffinityWeights(
   return weights;
 }
 
+interface RollManualPackOptions {
+  readonly offerCount?: number;
+  readonly guaranteedAffinityCount?: number;
+  readonly highHandOnly?: boolean;
+  readonly excludeHighCardUnlessBuild?: boolean;
+}
+
+function filterManualEligiblePool(
+  eligible: readonly HandType[],
+  offerCount: number,
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  options?: Pick<RollManualPackOptions, 'highHandOnly' | 'excludeHighCardUnlessBuild'>,
+): readonly HandType[] {
+  if (options?.highHandOnly) {
+    const highHands = eligible.filter((ht) => HIGH_HAND_MANUAL_SET.has(ht));
+    return highHands.length >= offerCount ? highHands : eligible;
+  }
+  if (options?.excludeHighCardUnlessBuild && !hasHighCardBuildAffinity(player, wickLookup)) {
+    const withoutHighCard = eligible.filter((ht) => ht !== 'high_card');
+    return withoutHighCard.length >= offerCount ? withoutHighCard : eligible;
+  }
+  return eligible;
+}
+
 /**
- * 为「秘籍卷轴（3 选 1 诀谱包）」生成 3 本互不重复的诀谱：
- * 第 1 本保底定向亲和（灯芯牌型倾向 / 门派招牌牌型 / 当前最高等级诀谱），另 2 本随机。
+ * 为秘籍卷轴生成不重复的诀谱候选：
+ * 按卷轴配置提供 1–2 本构筑亲和诀谱（灯芯牌型倾向 / 门派招牌牌型 / 当前最高等级诀谱），其余从筛选后的合法池随机补齐。
  */
 function rollManualPackChoices(
   night: number,
   player: ShopPlayerSnapshot,
   wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
+  options?: RollManualPackOptions,
 ): HandType[] {
+  const offerCount = Math.max(1, Math.floor(options?.offerCount ?? MANUAL_PACK_OFFER_COUNT));
+  const guaranteedAffinityCount = Math.max(
+    0,
+    Math.min(offerCount, Math.floor(options?.guaranteedAffinityCount ?? 1)),
+  );
   const eligible = collectEligibleManualHandTypes(night, player);
-  const affinityWeights = collectManualAffinityWeights(eligible, player, wickLookup);
+  const pool = filterManualEligiblePool(eligible, offerCount, player, wickLookup, options);
+  const affinityWeights = collectManualAffinityWeights(pool, player, wickLookup);
 
   const chosen: HandType[] = [];
-  if (affinityWeights.size > 0) {
-    const weightedEntries = eligible
-      .filter((ht) => (affinityWeights.get(ht) ?? 0) > 0)
+  for (let i = 0; i < guaranteedAffinityCount; i++) {
+    const weightedEntries = pool
+      .filter((ht) => !chosen.includes(ht) && (affinityWeights.get(ht) ?? 0) > 0)
       .map((ht) => ({ value: ht, weight: affinityWeights.get(ht)! }));
+    if (weightedEntries.length === 0) {
+      break;
+    }
     chosen.push(weightedPick(weightedEntries, rng));
-  } else {
-    chosen.push(rng.pick(eligible));
   }
 
-  while (chosen.length < MANUAL_PACK_OFFER_COUNT && chosen.length < eligible.length) {
-    const remaining = eligible.filter((ht) => !chosen.includes(ht));
+  while (chosen.length < offerCount && chosen.length < pool.length) {
+    const remaining = pool.filter((ht) => !chosen.includes(ht));
     if (remaining.length === 0) break;
     chosen.push(rng.pick(remaining));
   }
@@ -1030,35 +1186,74 @@ function generateManualSlot(
   player: ShopPlayerSnapshot,
   priceMult: number,
   wickLookup: Readonly<Record<string, WickDefinition>>,
+  manualPackPool: readonly ManualPackDefinition[],
+  rng: Rng,
 ): ManualShelfItem {
-  const eligible = collectEligibleManualHandTypes(night, player);
-  const affinityWeights = collectManualAffinityWeights(eligible, player, wickLookup);
-  let featuredHandType: HandType = eligible[0] ?? 'pair';
+  const effectivePool = manualPackPool.length > 0 ? manualPackPool : MANUAL_PACK_CATALOG;
+  const unlocked = effectivePool.filter((pack) => pack.minNight <= night);
+  const candidates = unlocked.length > 0 ? unlocked : effectivePool;
+
+  const baseEligible = collectEligibleManualHandTypes(night, player);
+  const baseAffinityWeights = collectManualAffinityWeights(baseEligible, player, wickLookup);
+
+  let chosen: ManualPackDefinition;
+  if (candidates.length === 1) {
+    // 关键第 1 夜确定性快路径：仅 1 本卷轴解锁时不消耗任何 RNG 抽取
+    chosen = candidates[0]!;
+  } else {
+    const weighted = candidates.map((pack) => ({
+      value: pack,
+      weight:
+        pickManualPackRarityWeight(pack.rarity, night, player.stats.luck) *
+        computeManualPackAffinityMult(pack, player, wickLookup, baseAffinityWeights),
+    }));
+    chosen = weighted.every((entry) => entry.weight <= 0)
+      ? rng.pick(candidates)
+      : weightedPick(weighted, rng);
+  }
+
+  const featuredPool = filterManualEligiblePool(
+    baseEligible,
+    chosen.offerCount,
+    player,
+    wickLookup,
+    chosen,
+  );
+  const featuredAffinityWeights =
+    featuredPool === baseEligible
+      ? baseAffinityWeights
+      : collectManualAffinityWeights(featuredPool, player, wickLookup);
+
+  let featuredHandType: HandType = featuredPool[0] ?? 'pair';
   let bestWeight = -1;
-  for (let i = 0; i < eligible.length; i++) {
-    const ht = eligible[i]!;
-    const w = affinityWeights.get(ht) ?? 0;
+  for (let i = 0; i < featuredPool.length; i++) {
+    const ht = featuredPool[i]!;
+    const w = featuredAffinityWeights.get(ht) ?? 0;
     if (w > bestWeight) {
       bestWeight = w;
       featuredHandType = ht;
     }
   }
 
-  const basePrice = MANUAL_PACK_BASE_PRICE;
   return {
     slotIndex,
     category: 'manual',
-    id: 'shop_manual_pack',
+    id: chosen.id === 'manual_standard' ? 'shop_manual_pack' : chosen.id,
+    packId: chosen.id,
+    packKind: chosen.kind,
+    rarity: chosen.rarity,
+    levelsPerPick: chosen.levelsPerPick,
+    synergyTag: chosen.synergyTag,
     handType: featuredHandType,
-    manualName: '秘籍卷轴',
-    name: '秘籍卷轴',
-    basePrice,
-    price: applyPriceMultiplier(basePrice, priceMult),
+    manualName: chosen.name,
+    name: chosen.name,
+    basePrice: chosen.price,
+    price: applyPriceMultiplier(chosen.price, priceMult),
     locked: false,
     sold: false,
-    offerCount: MANUAL_PACK_OFFER_COUNT,
-    pickCount: MANUAL_PACK_PICK_COUNT,
-    shortEffect: `开启后从 ${MANUAL_PACK_OFFER_COUNT} 本不重复诀谱中任选 ${MANUAL_PACK_PICK_COUNT} 本升 1 级（含 1 本构筑亲和）`,
+    offerCount: chosen.offerCount,
+    pickCount: chosen.pickCount,
+    shortEffect: chosen.shortEffect,
   };
 }
 
@@ -1074,6 +1269,7 @@ function generateShelfSlots(
   const wickPool = resolveWickPool(config);
   const itemPool = resolveItemPool(config);
   const cardPackPool = resolveCardPackPool(config);
+  const manualPackPool = resolveManualPackPool(config);
   const wickLookup = buildWickLookup(config);
 
   const usedWeaponIds = new Set<WeaponId>();
@@ -1155,7 +1351,17 @@ function generateShelfSlots(
         );
         break;
       case 'manual':
-        slots.push(generateManualSlot(slotIndex, night, player, priceMult, wickLookup));
+        slots.push(
+          generateManualSlot(
+            slotIndex,
+            night,
+            player,
+            priceMult,
+            wickLookup,
+            manualPackPool,
+            rng,
+          ),
+        );
         break;
     }
   }
@@ -2242,7 +2448,27 @@ export function buyShelfItem(
 
     case 'manual': {
       const wickLookup = buildWickLookup(config);
-      const choices = rollManualPackChoices(syncedState.night, player, wickLookup, rng);
+      const manualPackPool = resolveManualPackPool(config);
+      const packDef = item.packId
+        ? (manualPackPool.find((p) => p.id === item.packId) ?? MANUAL_PACKS_BY_ID[item.packId])
+        : item.packKind
+          ? (manualPackPool.find((p) => p.kind === item.packKind) ??
+            MANUAL_PACK_CATALOG.find((p) => p.kind === item.packKind))
+          : undefined;
+      const choices = rollManualPackChoices(syncedState.night, player, wickLookup, rng, {
+        offerCount: item.offerCount ?? packDef?.offerCount ?? MANUAL_PACK_OFFER_COUNT,
+        guaranteedAffinityCount: packDef?.guaranteedAffinityCount ?? 1,
+        highHandOnly: packDef?.highHandOnly,
+        excludeHighCardUnlessBuild: packDef?.excludeHighCardUnlessBuild,
+      });
+      const levelsPerPick = Math.max(
+        1,
+        Math.floor(item.levelsPerPick ?? packDef?.levelsPerPick ?? 1),
+      );
+      const remainingPicks = Math.min(
+        Math.max(1, Math.floor(item.pickCount ?? packDef?.pickCount ?? MANUAL_PACK_PICK_COUNT)),
+        choices.length,
+      );
       return {
         ok: true,
         state: {
@@ -2251,6 +2477,11 @@ export function buyShelfItem(
           pendingManualPack: {
             slotIndex,
             choices,
+            remainingPicks,
+            levelsPerPick,
+            ...(item.packId !== undefined ? { packId: item.packId } : {}),
+            packName: item.name,
+            ...(item.synergyTag !== undefined ? { packTag: item.synergyTag } : {}),
           },
         },
         player: {
@@ -2360,7 +2591,7 @@ export function skipCardPack(
 }
 
 /**
- * 从当前开启的秘籍卷轴（3 选 1 诀谱包）中选定 1 本升级对应牌型等级。
+ * 从当前开启的秘籍卷轴中选定 1 本升级对应牌型等级（支持单选/双选与 +1/+2 级）。
  */
 export function pickManualFromPack(
   state: ShopState,
@@ -2385,17 +2616,27 @@ export function pickManualFromPack(
   }
 
   const chosenHandType = pending.choices[choiceIndex]!;
-  const newLevel = (player.manualLevels[chosenHandType] ?? 1) + 1;
+  const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
+  const newLevel = (player.manualLevels[chosenHandType] ?? 1) + levelsPerPick;
   const nextManualLevels: ManualLevelMap = {
     ...player.manualLevels,
     [chosenHandType]: newLevel,
   };
+  const remainingPicks = Math.max(1, Math.floor(pending.remainingPicks ?? 1)) - 1;
+  const remainingChoices = pending.choices.filter((_, idx) => idx !== choiceIndex);
 
   return {
     ok: true,
     state: {
       ...state,
-      pendingManualPack: null,
+      pendingManualPack:
+        remainingPicks > 0 && remainingChoices.length > 0
+          ? {
+              ...pending,
+              choices: remainingChoices,
+              remainingPicks,
+            }
+          : null,
     },
     player: {
       ...player,
