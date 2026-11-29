@@ -4620,8 +4620,12 @@ export class ArenaRenderer {
       this.night1LanternLabel.setText(nextLabel);
       this.lastNight1LanternLabelStr = nextLabel;
     }
+    const cam = this.scene.cameras?.main;
+    const topSafeWorldY = cam ? cam.scrollY + 124 : 0;
+    const placeBelow = y - radius - 26 < topSafeWorldY;
     this.night1LanternLabel
-      .setPosition(x, y - radius - 10)
+      .setOrigin(0.5, placeBelow ? 0 : 1)
+      .setPosition(x, placeBelow ? y + radius + 12 : y - radius - 10)
       .setAlpha(visAlpha)
       .setVisible(true);
   }
