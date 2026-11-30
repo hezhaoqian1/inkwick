@@ -704,6 +704,7 @@ interface ResolvedCombatRunModifiers {
   readonly enemyHpNightGrowthFactor: number;
   readonly eliteInkDropMult: number;
   readonly bossHpMult: number;
+  readonly bossDamageMult: number;
   readonly bossAttackRateMult: number;
   readonly bossPhase3SpeedMult: number;
   readonly allHandBaseMultBonus: number;
@@ -737,6 +738,7 @@ function resolveCombatRunModifiers(
     enemyHpNightGrowthFactor: hpGrowth,
     eliteInkDropMult: posMult(raw?.eliteInkDropMult),
     bossHpMult: posMult(raw?.bossHpMult),
+    bossDamageMult: posMult(raw?.bossDamageMult),
     bossAttackRateMult: posMult(raw?.bossAttackRateMult),
     bossPhase3SpeedMult: posMult(raw?.bossPhase3SpeedMult),
     allHandBaseMultBonus: Math.floor(nonNeg(raw?.allHandBaseMultBonus)),
@@ -962,7 +964,7 @@ export class CombatSim {
         vx,
         vy,
         radius,
-        damage,
+        damage: this.scaleBossDamage(damage),
         pierceLeft: 0,
         bouncesLeft: 0,
         lifetime,
@@ -993,7 +995,8 @@ export class CombatSim {
     ) => {
       this.pushShockwave(kind, x, y, radius, duration);
     },
-    damagePlayer: (rawDamage: number) => this.applyDamageToPlayer(rawDamage),
+    damagePlayer: (rawDamage: number) =>
+      this.applyDamageToPlayer(this.scaleBossDamage(rawDamage)),
   };
 
   constructor(options: CombatSimOptions = {}, eventBus?: SimEventBus) {
@@ -1148,6 +1151,7 @@ export class CombatSim {
       enemyHpNightGrowthFactor: this.resolvedRunModifiers.enemyHpNightGrowthFactor,
       eliteInkDropMult: this.resolvedRunModifiers.eliteInkDropMult,
       bossHpMult: this.resolvedRunModifiers.bossHpMult,
+      bossDamageMult: this.resolvedRunModifiers.bossDamageMult,
       bossAttackRateMult: this.resolvedRunModifiers.bossAttackRateMult,
       bossPhase3SpeedMult: this.resolvedRunModifiers.bossPhase3SpeedMult,
       allHandBaseMultBonus: this.resolvedRunModifiers.allHandBaseMultBonus,
@@ -1155,6 +1159,11 @@ export class CombatSim {
         ? { maxInterestOverride: this.resolvedRunModifiers.maxInterestOverride }
         : {}),
     };
+  }
+
+  private scaleBossDamage(rawDamage: number): number {
+    const mult = this.resolvedRunModifiers.bossDamageMult;
+    return mult === 1 ? rawDamage : Math.max(1, Math.round(rawDamage * mult));
   }
 
   private createInitialWicks(): WickState[] {
@@ -1911,6 +1920,9 @@ export class CombatSim {
       );
       entity.maxHp = scaledMaxHp;
       entity.hp = scaledMaxHp;
+    }
+    if (this.resolvedRunModifiers.bossDamageMult !== 1) {
+      entity.contactDamage = this.scaleBossDamage(entity.contactDamage);
     }
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
@@ -7294,7 +7306,9 @@ export class CombatSim {
                 // Tightened fair hitbox matching Paper Judge & Ink Sea Lord: stepping cleanly outside the red circle is 100% safe
                 if (dist <= z.radius + p.radius * 0.45) {
                   hitPlayerThisBurst = true;
-                  playerDied = this.applyDamageToPlayer(zoneDmg);
+                  playerDied = this.applyDamageToPlayer(
+                    this.scaleBossDamage(zoneDmg),
+                  );
                 }
               }
               z.active = true;
@@ -7874,7 +7888,7 @@ export class CombatSim {
           : phase === 2
             ? INK_SEA_EROSION_DMG_P2
             : INK_SEA_EROSION_DMG_P1;
-      return this.applyDamageToPlayer(erosionDmg);
+      return this.applyDamageToPlayer(this.scaleBossDamage(erosionDmg));
     }
     return false;
   }
@@ -8155,7 +8169,9 @@ export class CombatSim {
                 // Tightened fair hitbox matching Paper Judge's verdict rim: stepping cleanly outside the red circle is 100% safe
                 if (dist <= z.radius + p.radius * 0.45) {
                   hitPlayerThisBurst = true;
-                  playerDied = this.applyDamageToPlayer(zoneDmg);
+                  playerDied = this.applyDamageToPlayer(
+                    this.scaleBossDamage(zoneDmg),
+                  );
                 }
               }
               z.active = true;

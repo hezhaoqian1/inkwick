@@ -38,6 +38,41 @@ export const PAPER_JUDGE_MAX_ESCORT_MINIONS = 22;
 export const PAPER_JUDGE_EXPOSE_DURATION_SEC = 0.9;
 export const PAPER_JUDGE_EXPOSE_DAMAGE_MULT = 1.2;
 
+/**
+ * BALANCE.md §20.5 high-lamp Boss rebalance floors (Lamp 7-10 only; Lamp 1-6 stays 1.0x zero-drift).
+ * Uses `Math.max` against `setup.lampModifiers` so future `lampTiers.ts` alignment never double-stacks.
+ */
+export const LAMP7_BOSS_HP_MULT = 1.4;
+export const LAMP10_BOSS_HP_MULT = 1.55;
+export const LAMP7_BOSS_DAMAGE_MULT = 1.2;
+export const LAMP10_BOSS_DAMAGE_MULT = 1.35;
+
+export function resolveLampBossModifiers(
+  lampTier: number,
+  baseBossHpMult: number,
+  baseBossDamageMult = 1,
+): { readonly bossHpMult: number; readonly bossDamageMult: number } {
+  const safeHp =
+    Number.isFinite(baseBossHpMult) && baseBossHpMult > 0 ? baseBossHpMult : 1;
+  const safeDmg =
+    Number.isFinite(baseBossDamageMult) && baseBossDamageMult > 0
+      ? baseBossDamageMult
+      : 1;
+  if (lampTier >= 10) {
+    return {
+      bossHpMult: Math.max(safeHp, LAMP10_BOSS_HP_MULT),
+      bossDamageMult: Math.max(safeDmg, LAMP10_BOSS_DAMAGE_MULT),
+    };
+  }
+  if (lampTier >= 7) {
+    return {
+      bossHpMult: Math.max(safeHp, LAMP7_BOSS_HP_MULT),
+      bossDamageMult: Math.max(safeDmg, LAMP7_BOSS_DAMAGE_MULT),
+    };
+  }
+  return { bossHpMult: safeHp, bossDamageMult: safeDmg };
+}
+
 const PATTERN_ORDER: readonly BossAttackKind[] = [
   'fan_barrage',
   'summon_minions',

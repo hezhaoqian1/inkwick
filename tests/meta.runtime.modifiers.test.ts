@@ -2,17 +2,25 @@ import { describe, expect, it, vi } from 'vitest';
 import { FIXED_DT } from '../src/sim/contracts';
 import {
   CombatSim,
+  DUAL_AFFIX_ELITE_MIN_NIGHT,
   ENEMY_HP_NIGHT_BASE,
   getNightWaveSpec,
+  INK_SEA_LORD_CONTACT_DAMAGE,
   INK_SEA_LORD_EXPOSE_DURATION_SEC,
   INK_SEA_LORD_ID,
   INK_SEA_LORD_MAX_HP,
   INK_SEA_LORD_PHASE_TRANSITION_SEC,
+  LAMP10_BOSS_DAMAGE_MULT,
+  LAMP10_BOSS_HP_MULT,
+  LAMP7_BOSS_DAMAGE_MULT,
+  LAMP7_BOSS_HP_MULT,
+  PAPER_JUDGE_CONTACT_DAMAGE,
   PAPER_JUDGE_EXPOSE_DURATION_SEC,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_MAX_HP,
   PAPER_JUDGE_PHASE_TRANSITION_SEC,
   pickWaveSpawnBatch,
+  THOUSAND_LANTERNS_CONTACT_DAMAGE,
   THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
   THOUSAND_LANTERNS_ID,
   THOUSAND_LANTERNS_MAX_HP,
@@ -110,7 +118,8 @@ describe('Lamp Tiers 1-10 & Daily Challenge Anomaly Runtime Wiring', () => {
     expect(mods10!.enemyMoveSpeedMult).toBeCloseTo(1.1, 4);
     expect(mods10!.enemyProjectileSpeedMult).toBeCloseTo(1.12, 4);
     expect(mods10!.enemyHpNightGrowthFactor).toBeCloseTo(1.4, 4);
-    expect(mods10!.bossHpMult).toBeCloseTo(1.25, 4);
+    expect(mods10!.bossHpMult).toBeCloseTo(LAMP10_BOSS_HP_MULT, 4);
+    expect(mods10!.bossDamageMult).toBeCloseTo(LAMP10_BOSS_DAMAGE_MULT, 4);
     expect(mods10!.bossAttackRateMult).toBeCloseTo(1.15, 4);
     expect(mods10!.bossPhase3SpeedMult).toBeCloseTo(1.25, 4);
 
@@ -869,5 +878,118 @@ describe('Lamp Tiers 1-10 & Daily Challenge Anomaly Runtime Wiring', () => {
     simReplay.setAutoDrawPaused(true);
     simReplay.startNextNight();
     expect(simReplay.isAutoDrawPaused()).toBe(false);
+  });
+
+  it('BALANCE.md §20.5: gates Lamp 7+ dualAffixEliteRate to Night 5+, scales Boss HP/damage on Lamp 7-10 with zero drift on Lamp 1-6, and round-trips bossDamageMult in Replay JSON', () => {
+    expect(DUAL_AFFIX_ELITE_MIN_NIGHT).toBe(5);
+    const save = createDefaultMetaSave('2026-11-30T00:00:00.000Z');
+
+    // 1) Lamp 6 has zero Boss HP/damage modifiers; Lamp 7 gets 1.40x/1.20x; Lamp 10 gets 1.55x/1.35x
+    const mods6 = buildCombatRunModifiersFromSetup(
+      createRunSessionSetup({ walkerId: 'lantern_bearer', lampTier: 6, seed: 's205-l6', save, unlockAllOverride: true }),
+    );
+    const mods7 = buildCombatRunModifiersFromSetup(
+      createRunSessionSetup({ walkerId: 'lantern_bearer', lampTier: 7, seed: 's205-l7', save, unlockAllOverride: true }),
+    );
+    const mods10 = buildCombatRunModifiersFromSetup(
+      createRunSessionSetup({ walkerId: 'lantern_bearer', lampTier: 10, seed: 's205-l10', save, unlockAllOverride: true }),
+    );
+    expect(mods6?.bossHpMult).toBeUndefined();
+    expect(mods6?.bossDamageMult).toBeUndefined();
+    expect(mods7?.bossHpMult).toBeCloseTo(LAMP7_BOSS_HP_MULT, 4);
+    expect(mods7?.bossDamageMult).toBeCloseTo(LAMP7_BOSS_DAMAGE_MULT, 4);
+    expect(mods10?.bossHpMult).toBeCloseTo(LAMP10_BOSS_HP_MULT, 4);
+    expect(mods10?.bossDamageMult).toBeCloseTo(LAMP10_BOSS_DAMAGE_MULT, 4);
+
+    // 2) Dual-affix elites are strictly 0 on Nights 1-4 even with dualAffixEliteRate=0.35, and unlock cleanly on Night 5+
+    for (const night of [1, 2, 3, 4]) {
+      const spec = getNightWaveSpec(night);
+      const rng = new SeededRng(`s205-dual-n${night}`);
+      let elites = 0;
+      let duals = 0;
+      for (let i = 0; i < 400; i++) {
+        const b = pickWaveSpawnBatch(spec, 0.5, 5, rng, {
+          eliteSpawnRateDelta: 0.25,
+          dualAffixEliteRate: 0.35,
+        });
+        if (b?.elite) {
+          elites += 1;
+          if (b.affixes.length >= 2) duals += 1;
+        }
+      }
+      expect(elites).toBeGreaterThan(20);
+      expect(duals).toBe(0);
+    }
+    {
+      const spec5 = getNightWaveSpec(5);
+      const rng5 = new SeededRng('s205-dual-n5');
+      let duals5 = 0;
+      for (let i = 0; i < 400; i++) {
+        const b = pickWaveSpawnBatch(spec5, 0.5, 5, rng5, {
+          eliteSpawnRateDelta: 0.25,
+          dualAffixEliteRate: 0.35,
+        });
+        if (b?.elite && b.affixes.length >= 2) duals5 += 1;
+      }
+      expect(duals5).toBeGreaterThan(15);
+    }
+
+    // 3) bossDamageMult scales contact damage & Boss bullets across all 3 Bosses, and round-trips through Replay JSON
+    const dmgMult = 1.35;
+    for (const [night, bossId, baseContact] of [
+      [7, PAPER_JUDGE_ID, PAPER_JUDGE_CONTACT_DAMAGE],
+      [14, THOUSAND_LANTERNS_ID, THOUSAND_LANTERNS_CONTACT_DAMAGE],
+      [20, INK_SEA_LORD_ID, INK_SEA_LORD_CONTACT_DAMAGE],
+    ] as const) {
+      const simBase = new CombatSim({ seed: `s205-dmg-${night}`, night, startingWeapons: [], startingStats: { maxHp: 9999 } });
+      const simBoost = new CombatSim({
+        seed: `s205-dmg-${night}`,
+        night,
+        startingWeapons: [],
+        startingStats: { maxHp: 9999 },
+        runModifiers: { bossDamageMult: dmgMult },
+      });
+      const b0 = simBase.spawnBoss(bossId);
+      const b1 = simBoost.spawnBoss(bossId);
+      expect(b0.contactDamage).toBe(baseContact);
+      expect(b1.contactDamage).toBe(Math.round(baseContact * dmgMult));
+
+      // Step until Boss itself fires at least 1 projectile (filtering bossProjectileIds so escort kites aren't matched)
+      let baseBulletDmg = 0;
+      let boostBulletDmg = 0;
+      for (let t = 0; t < 240; t++) {
+        simBase.step({ moveX: 0, moveY: 0, dash: false });
+        simBoost.step({ moveX: 0, moveY: 0, dash: false });
+        if (baseBulletDmg === 0) {
+          const p0 = simBase
+            .getSnapshot()
+            .projectiles.find(
+              (pr) => pr.owner === 'enemy' && (simBase as any).bossProjectileIds.has(pr.id),
+            );
+          if (p0) baseBulletDmg = p0.damage;
+        }
+        if (boostBulletDmg === 0) {
+          const p1 = simBoost
+            .getSnapshot()
+            .projectiles.find(
+              (pr) => pr.owner === 'enemy' && (simBoost as any).bossProjectileIds.has(pr.id),
+            );
+          if (p1) boostBulletDmg = p1.damage;
+        }
+        if (baseBulletDmg > 0 && boostBulletDmg > 0) break;
+      }
+      expect(baseBulletDmg).toBeGreaterThan(0);
+      expect(boostBulletDmg).toBe(Math.round(baseBulletDmg * dmgMult));
+    }
+
+    // 4) Replay JSON round-trip preserves bossDamageMult bit-identically
+    const rec = new ReplayRecorder('s205-replay', 'lantern_bearer', {
+      night: 7,
+      runModifiers: { bossHpMult: LAMP10_BOSS_HP_MULT, bossDamageMult: LAMP10_BOSS_DAMAGE_MULT },
+    });
+    rec.record(1, { moveX: 0, moveY: 0, dash: false });
+    const parsed = parseReplay(serializeReplay(rec.snapshot()));
+    expect(parsed.initialSetup?.runModifiers?.bossHpMult).toBeCloseTo(LAMP10_BOSS_HP_MULT, 4);
+    expect(parsed.initialSetup?.runModifiers?.bossDamageMult).toBeCloseTo(LAMP10_BOSS_DAMAGE_MULT, 4);
   });
 });

@@ -29,6 +29,7 @@ import {
 import {
   CombatSim,
   ENEMY_HP_NIGHT_BASE,
+  resolveLampBossModifiers,
   WEAPON_DEFS,
   type CombatRunModifiers,
   type CombatSnapshot,
@@ -88,6 +89,8 @@ import {
   CodexModalUI,
   computeNight1TutorialGuidance,
   InkwickCombatOverlay,
+  isNight1TutorialPairSatisfied,
+  isNight1TutorialStraightSatisfied,
   RunResultUI,
   sanitizeAccessibilitySettings,
   SettingsModalUI,
@@ -406,8 +409,17 @@ export function buildCombatRunModifiersFromSetup(
     mods.eliteInkDropMult = eliteInkDropMult;
     hasAny = true;
   }
-  if (lamp.bossHpMult !== 1) {
-    mods.bossHpMult = lamp.bossHpMult;
+  const lampBossMods = resolveLampBossModifiers(
+    setup.lampTier,
+    lamp.bossHpMult,
+    (lamp as { readonly bossDamageMult?: number }).bossDamageMult,
+  );
+  if (lampBossMods.bossHpMult !== 1) {
+    mods.bossHpMult = lampBossMods.bossHpMult;
+    hasAny = true;
+  }
+  if (lampBossMods.bossDamageMult !== 1) {
+    mods.bossDamageMult = lampBossMods.bossDamageMult;
     hasAny = true;
   }
   if (lamp.bossAttackRateMult !== 1) {
@@ -1230,6 +1242,7 @@ export class ArenaScene extends Phaser.Scene {
   private isNight1TutorialDeckRun = false;
   private night1TutorialPairCast = false;
   private night1TutorialStraightCast = false;
+  private night1TutorialGuidanceDismissed = false;
   private cachedTutorialGuidanceHandRef: readonly Card[] | null = null;
   private cachedTutorialGuidancePairCast = false;
   private cachedTutorialGuidanceStraightCast = false;
@@ -2274,6 +2287,9 @@ export class ArenaScene extends Phaser.Scene {
     const onboardingSlipUI = new OnboardingSlipUI({
       onDismissAll: () => {
         this.onboardingGuide.dismissAll();
+        this.night1TutorialGuidanceDismissed = true;
+        this.cachedTutorialGuidanceHandRef = null;
+        this.cachedTutorialGuidanceValue = null;
         const snap = this.sim.getSnapshot();
         this.syncOnboarding(snap, 0);
         this.syncCombatOverlay(snap);
@@ -2421,7 +2437,8 @@ export class ArenaScene extends Phaser.Scene {
     if (
       this.isNight1TutorialDeckRun &&
       snap.night === 1 &&
-      !this.onboardingHandHidden
+      !this.onboardingHandHidden &&
+      !this.night1TutorialGuidanceDismissed
     ) {
       const handRef = snap.cards.hand;
       if (
@@ -3233,6 +3250,7 @@ export class ArenaScene extends Phaser.Scene {
     this.isNight1TutorialDeckRun = sessionSetup.isNight1TutorialDeck;
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
+    this.night1TutorialGuidanceDismissed = false;
     this.runMetaFinalized = false;
     this.lockedShopSlots = [];
     this.nightStartShopCheckpoints = [];
@@ -3826,6 +3844,7 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
+    this.night1TutorialGuidanceDismissed = false;
     this.clock.reset();
     if (
       this.sim.isAutoDrawPaused() &&
@@ -4101,6 +4120,7 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
+    this.night1TutorialGuidanceDismissed = false;
     this.activeShopConfig = this.buildCurrentRunShopConfig();
     this.clock.reset();
     this.recorder.reset(
@@ -4279,10 +4299,10 @@ export class ArenaScene extends Phaser.Scene {
             this.onboardingLastCastHandType = b.handType;
           }
           if (this.isNight1TutorialDeckRun && snap.night === 1) {
-            if (b.handType === 'pair') {
+            if (isNight1TutorialPairSatisfied(b.handType)) {
               this.night1TutorialPairCast = true;
             }
-            if (b.handType === 'straight' || b.handType === 'straight_flush') {
+            if (isNight1TutorialStraightSatisfied(b.handType)) {
               this.night1TutorialStraightCast = true;
             }
           }
