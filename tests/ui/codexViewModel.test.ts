@@ -9,6 +9,7 @@ import {
   INKWICK_CODEX_CSS,
 } from '../../src/ui/CodexModalUI';
 import {
+  buildAchievementCodex,
   buildElementAndFusionCodex,
   buildHandCodexEntries,
   buildNightMarketCodex,
@@ -534,7 +535,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(handsBanner.textContent).toContain('「秘籍卷轴」「大牌秘典」「宗师孤本」等 5 种分品阶卷轴');
     expect(handsBanner.textContent).not.toContain('16 墨三选一');
 
-    // 3. 校验 5 个标签页完整渲染
+    // 3. 校验 6 个标签页完整渲染（含 Tab #6 成就与卷宗）
     const tabsContainer = root.findByClass('iw-codex-tabs')!;
     const tabButtons = tabsContainer.findAll((el) => el.tagName === 'BUTTON');
     expect(tabButtons.map((b) => b.textContent)).toEqual([
@@ -543,6 +544,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '门派 2/3/5 与蜡封',
       '灯芯图鉴 (40)',
       '夜市图鉴 (51)',
+      '成就与卷宗 (14)',
     ]);
 
     // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标
@@ -641,6 +643,156 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '未找到匹配的夜市商品，请调整筛选条件。',
     );
 
+    // 9. 切入 Tab #6 「成就与卷宗 (14)」：验证未传入存档时优雅展示全部 14 项，传入存档后渲染进度条、生涯卷宗、6 行者灯阶与不丢焦搜索
+    codexUI.open('achievements');
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 14 / 14 项');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(14);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-dossier-card'))).toHaveLength(0);
+
+    codexUI.update({
+      unlockedAchievementIds: new Set(['ach_first_fusion', 'ach_survive_night_5', 'ach_defeat_night_7_boss']),
+      lifetimeStats: {
+        totalRuns: 10,
+        totalVictories: 2,
+        totalNightsCleared: 95,
+        totalKills: 7200,
+        totalFrozenEnemies: 64,
+        totalCardsCast: 820,
+        totalFusionsTriggered: 12,
+        totalCardsBurned: 44,
+        highestSingleScore: 76500,
+        highestNightReached: 20,
+      },
+      highestClearedLampByWalker: {
+        lantern_bearer: 5,
+        book_burner: 2,
+      },
+    });
+
+    expect(root.findAll((el) => el.classList.contains('iw-codex-dossier-card'))).toHaveLength(5);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-walker-lamp-pill'))).toHaveLength(6);
+    expect(
+      root.findAll((el) => el.classList.contains('iw-codex-ach-card') && el.classList.contains('is-unlocked')),
+    ).toHaveLength(3);
+    const achBodyText = root.findByClass('iw-codex-body')!.collectText();
+    expect(achBodyText).toContain('成就达成进度：3 / 14 项（21%）');
+    expect(achBodyText).toContain('跨局累计冻结 64 / 100');
+    expect(achBodyText).toContain('历史最高单发 76,500 / 100,000');
+    expect(achBodyText).toContain('解锁行者 · 寒江客');
+    expect(achBodyText).toContain('解锁兵刃 · 算盘珠');
+    expect(achBodyText).not.toMatch(
+      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|abacus_bead|incense_burner|undefined|null|NaN)\b/i,
+    );
+
+    // 分类筛选：切至「行者解锁 (5)」
+    const walkerCatBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.achievementCategory === 'walker',
+    )[0]!;
+    walkerCatBtn.dispatch('click');
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 5 / 14 项');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(5);
+
+    // 切回「全部 (14)」并使用搜索框：保持同一 input 节点不丢焦
+    const allCatBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.achievementCategory === 'all',
+    )[0]!;
+    allCatBtn.dispatch('click');
+    const achSearch = root.findByClass('iw-codex-search')!;
+    achSearch.value = '算盘珠';
+    achSearch.dispatch('input');
+    expect(root.findByClass('iw-codex-search')).toBe(achSearch);
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 1 / 14 项');
+    expect(root.findByClass('iw-codex-ach-results')!.collectText()).toContain('二气相合');
+
     codexUI.destroy();
+  });
+
+  it('builds Achievement & Lifetime Dossier viewmodel (14 achievements, 4 categories, cross-run progress capping, zero English enums)', () => {
+    const base = buildAchievementCodex();
+    expect(base.totalCount).toBe(14);
+    expect(base.matchedCount).toBe(14);
+    expect(base.unlockedCount).toBe(0);
+    expect(base.completionPct).toBe(0);
+    expect(base.categoryCounts).toEqual({
+      milestone: 2,
+      walker: 5,
+      wick: 5,
+      mastery: 2,
+    });
+    expect(base.dossierCards).toEqual([]);
+    expect(base.walkerLampBadges).toEqual([]);
+
+    const withSave = buildAchievementCodex({
+      unlockedAchievementIds: new Set(['ach_freeze_100_enemies', 'ach_first_fusion']),
+      lifetimeStats: {
+        totalRuns: 8,
+        totalVictories: 2,
+        totalNightsCleared: 70,
+        totalKills: 5100,
+        totalFrozenEnemies: 40, // 已解锁时进度条应钳至 100/100（100%）
+        totalCardsCast: 600,
+        totalFusionsTriggered: 5,
+        totalCardsBurned: 30,
+        highestSingleScore: 55000,
+        highestNightReached: 14,
+      },
+      highestClearedLampByWalker: {
+        lantern_bearer: 3,
+      },
+    });
+    expect(withSave.unlockedCount).toBe(2);
+    expect(withSave.completionPct).toBe(14);
+    const freezeEntry = withSave.entries.find((e) => e.achievement.id === 'ach_freeze_100_enemies')!;
+    expect(freezeEntry.unlocked).toBe(true);
+    expect(freezeEntry.progress).toEqual({
+      current: 100,
+      target: 100,
+      ratio: 1,
+      label: '跨局累计冻结 100 / 100',
+    });
+    const score100k = withSave.entries.find((e) => e.achievement.id === 'ach_score_100k')!;
+    expect(score100k.unlocked).toBe(false);
+    expect(score100k.progress?.ratio).toBeCloseTo(0.55, 4);
+
+    // 边界校验：抵达第 20 夜但未击败 Boss（未达成 ach_clear_night_20）时进度条严格不满 100%，并给出清晰「待通关破晓」提示
+    const diedAtNight20 = buildAchievementCodex({
+      unlockedAchievementIds: new Set<string>(),
+      lifetimeStats: {
+        totalRuns: 3,
+        totalVictories: 0,
+        totalNightsCleared: 19,
+        totalKills: 1900,
+        totalFrozenEnemies: 20,
+        totalCardsCast: 150,
+        totalFusionsTriggered: 2,
+        totalCardsBurned: 8,
+        highestSingleScore: 50000,
+        highestNightReached: 20,
+      },
+    });
+    const clear20 = diedAtNight20.entries.find((e) => e.achievement.id === 'ach_clear_night_20')!;
+    expect(clear20.unlocked).toBe(false);
+    expect(clear20.progress?.ratio).toBeLessThan(1);
+    expect(clear20.progress?.label).toBe('已抵第 20 夜（待通关破晓）');
+    const boss7 = diedAtNight20.entries.find((e) => e.achievement.id === 'ach_defeat_night_7_boss')!;
+    expect(boss7.unlocked).toBe(false);
+    expect(boss7.progress?.ratio).toBeLessThan(1);
+    expect(boss7.progress?.label).toBe('已抵第 7 夜（待击败纸面判官）');
+
+    // 全 14 项成就文案与奖励胶囊严格零英文枚举泄漏
+    const forbidden =
+      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|abacus_bead|incense_burner|undefined|null|NaN)\b/i;
+    for (const entry of withSave.entries) {
+      const texts = [
+        entry.achievement.name,
+        entry.achievement.description,
+        entry.categoryLabel,
+        entry.progress?.label ?? '',
+        ...entry.rewards.map((r) => `${r.label} ${r.detailTitle ?? ''}`),
+      ];
+      for (const t of texts) {
+        expect(t).not.toMatch(forbidden);
+      }
+    }
   });
 });

@@ -1,11 +1,14 @@
-import type { ManualLevelMap, WeaponTier } from '../sim/contracts';
+import type { ManualLevelMap, WalkerId, WeaponTier } from '../sim/contracts';
+import type { LifetimeStats } from '../sim/meta';
 import {
+  buildAchievementCodex,
   buildElementAndFusionCodex,
   buildHandCodexEntries,
   buildNightMarketCodex,
   buildSectAndSealCodex,
   filterWickCodexEntries,
   formatSectSignatureHands,
+  type AchievementCodexCategoryFilter,
   type CodexTabId,
   type MarketCodexSection,
   type MarketItemRarityFilter,
@@ -30,6 +33,9 @@ export const CODEX_STYLE_ELEMENT_ID = 'inkwick-codex-styles';
 export interface CodexModalState {
   readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
   readonly unlockedWickIds?: ReadonlySet<string>;
+  readonly unlockedAchievementIds?: ReadonlySet<string>;
+  readonly lifetimeStats?: LifetimeStats;
+  readonly highestClearedLampByWalker?: Readonly<Partial<Record<WalkerId, number>>>;
 }
 
 export interface CodexModalCallbacks {
@@ -58,12 +64,12 @@ export const INKWICK_CODEX_CSS = `
 }
 
 .iw-codex-shell {
-  width: min(1140px, 95%);
-  height: min(740px, 90%);
+  width: min(1180px, 96%);
+  height: min(740px, 92%);
   display: flex;
   flex-direction: column;
-  padding: 16px 20px;
-  gap: 12px;
+  padding: 15px 18px;
+  gap: 11px;
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.borderStrong};
 }
@@ -71,20 +77,21 @@ export const INKWICK_CODEX_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 10px;
+  padding-bottom: 9px;
 }
 .iw-codex-title {
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 900;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: ${UI_THEME.xuanPaper};
+  white-space: nowrap;
 }
 .iw-codex-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 .iw-codex-body {
   flex: 1;
@@ -466,6 +473,184 @@ export const INKWICK_CODEX_CSS = `
   border: 1px dashed rgba(233, 225, 207, 0.22);
   border-radius: 7px;
 }
+
+/* Tab 6: Achievements & Lifetime Dossier */
+.iw-codex-ach-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.045);
+  border: 1px solid rgba(233, 225, 207, 0.16);
+}
+.iw-codex-ach-overview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-ach-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(21, 18, 14, 0.85);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  overflow: hidden;
+}
+.iw-codex-ach-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #C78E3A, ${UI_THEME.lanternWarm});
+}
+.iw-codex-dossier-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+}
+.iw-codex-dossier-card {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.65);
+  border: 1px solid rgba(233, 225, 207, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-dossier-label {
+  font-size: 10px;
+  color: ${UI_THEME.inkMuted};
+}
+.iw-codex-dossier-value {
+  font-size: 15px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+  line-height: 1.2;
+}
+.iw-codex-dossier-note {
+  font-size: 10px;
+  color: #B9E5EC;
+}
+.iw-codex-walker-lamp-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.iw-codex-walker-lamp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(21, 18, 14, 0.68);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  border-left: 3px solid var(--wl-c, ${UI_THEME.lanternWarm});
+  color: ${UI_THEME.xuanPaper};
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-walker-lamp-pill.is-cleared {
+  border-color: rgba(242, 179, 91, 0.45);
+  border-left: 3px solid var(--wl-c, ${UI_THEME.lanternWarm});
+}
+.iw-codex-walker-lamp-tier {
+  font-size: 10px;
+  color: #B8AC97;
+}
+.iw-codex-walker-lamp-pill.is-cleared .iw-codex-walker-lamp-tier {
+  color: #FFEBB8;
+}
+.iw-codex-ach-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.iw-codex-ach-card {
+  position: relative;
+  overflow: hidden;
+  padding: 10px 12px 10px 15px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.045);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-ach-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--a-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-ach-card.is-unlocked {
+  background: rgba(242, 179, 91, 0.1);
+  border-color: rgba(242, 179, 91, 0.56);
+}
+.iw-codex-ach-card.is-locked {
+  border-style: dashed;
+  background: rgba(21, 18, 14, 0.55);
+}
+.iw-codex-ach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-codex-ach-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.iw-codex-ach-status {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.iw-codex-ach-status.is-unlocked {
+  background: rgba(242, 179, 91, 0.24);
+  border: 1px solid rgba(242, 179, 91, 0.64);
+  color: #FFF3CF;
+}
+.iw-codex-ach-status.is-locked {
+  background: rgba(233, 225, 207, 0.08);
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  color: #B8AC97;
+}
+.iw-codex-ach-desc {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: #E7DEC9;
+}
+.iw-codex-ach-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.iw-codex-ach-meter-label {
+  font-size: 10.5px;
+  color: #B9E5EC;
+}
+.iw-codex-ach-reward-pill {
+  border-color: rgba(242, 179, 91, 0.48);
+  background: rgba(242, 179, 91, 0.14);
+  color: #FFF0CC;
+  font-weight: 700;
+}
 `;
 
 const WEAPON_TIER_ACCENTS: Readonly<Record<WeaponTier, string>> = {
@@ -504,6 +689,8 @@ export class CodexModalUI {
   private marketSection: MarketCodexSection = 'all';
   private marketRarity: MarketItemRarityFilter = 'all';
   private marketQuery = '';
+  private achievementCategory: AchievementCodexCategoryFilter = 'all';
+  private achievementQuery = '';
   private isOpenState = false;
   private state: CodexModalState = {};
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -608,6 +795,17 @@ export class CodexModalUI {
     }
   }
 
+  setAchievementFilter(filter: {
+    readonly category?: AchievementCodexCategoryFilter;
+    readonly query?: string;
+  }): void {
+    if (filter.category !== undefined) this.achievementCategory = filter.category;
+    if (filter.query !== undefined) this.achievementQuery = filter.query;
+    if (this.activeTab === 'achievements') {
+      this.renderAchievementsTabInPlace();
+    }
+  }
+
   isOpen(): boolean {
     return this.isOpenState;
   }
@@ -633,6 +831,9 @@ export class CodexModalUI {
       case 'market':
         this.renderMarketTab();
         break;
+      case 'achievements':
+        this.renderAchievementsTab();
+        break;
     }
   }
 
@@ -647,6 +848,7 @@ export class CodexModalUI {
       ['sects_seals', '门派 2/3/5 与蜡封'],
       ['wicks', '灯芯图鉴 (40)'],
       ['market', '夜市图鉴 (51)'],
+      ['achievements', '成就与卷宗 (14)'],
     ];
 
     for (const [id, label] of defs) {
@@ -1459,6 +1661,212 @@ export class CodexModalUI {
       }
       resultsEl.appendChild(grid);
     }
+  }
+
+  private renderAchievementsTab(): void {
+    if (!this.bodyEl) return;
+    const doc = this.bodyEl.ownerDocument;
+    const initial = buildAchievementCodex({
+      category: this.achievementCategory,
+      query: this.achievementQuery,
+      unlockedAchievementIds: this.state.unlockedAchievementIds,
+      lifetimeStats: this.state.lifetimeStats,
+      highestClearedLampByWalker: this.state.highestClearedLampByWalker,
+    });
+
+    // 1. 总览与生涯卷宗区块
+    const overview = createEl(doc, 'div', 'iw-codex-ach-overview');
+    const overviewTop = createEl(doc, 'div', 'iw-codex-ach-overview-top');
+    const progressTitle = this.state.unlockedAchievementIds
+      ? `成就达成进度：${initial.unlockedCount} / ${initial.totalCount} 项（${initial.completionPct}%）`
+      : `全部局外成就总览（共 ${initial.totalCount} 项 · 解锁 5 位行者、2 把兵刃与 8 枚灯芯）`;
+    overviewTop.append(
+      createEl(doc, 'span', undefined, progressTitle),
+      createEl(
+        doc,
+        'span',
+        'iw-tip-pill',
+        this.state.unlockedAchievementIds
+          ? `未达成 ${initial.totalCount - initial.unlockedCount} 项`
+          : '单局结算自动入账',
+      ),
+    );
+    overview.appendChild(overviewTop);
+
+    if (this.state.unlockedAchievementIds) {
+      const bar = createEl(doc, 'div', 'iw-codex-ach-bar');
+      const fill = createEl(doc, 'div', 'iw-codex-ach-bar-fill');
+      fill.style.width = `${initial.completionPct}%`;
+      bar.appendChild(fill);
+      overview.appendChild(bar);
+    }
+
+    if (initial.dossierCards.length > 0) {
+      const dossierGrid = createEl(doc, 'div', 'iw-codex-dossier-grid');
+      for (const cardData of initial.dossierCards) {
+        const card = createEl(doc, 'div', 'iw-codex-dossier-card');
+        card.append(
+          createEl(doc, 'span', 'iw-codex-dossier-label', cardData.label),
+          createEl(doc, 'span', 'iw-codex-dossier-value', cardData.value),
+          createEl(doc, 'span', 'iw-codex-dossier-note', cardData.note),
+        );
+        dossierGrid.appendChild(card);
+      }
+      overview.appendChild(dossierGrid);
+    }
+
+    if (initial.walkerLampBadges.length > 0) {
+      const lampRow = createEl(doc, 'div', 'iw-codex-walker-lamp-row');
+      lampRow.appendChild(createEl(doc, 'span', 'iw-codex-dossier-label', '六行者灯阶：'));
+      for (const wb of initial.walkerLampBadges) {
+        const pill = createEl(
+          doc,
+          'span',
+          `iw-codex-walker-lamp-pill${wb.highestClearedTier > 0 ? ' is-cleared' : ''}`,
+        );
+        pill.style.setProperty('--wl-c', wb.accentColor);
+        pill.append(
+          createEl(doc, 'span', undefined, wb.name),
+          createEl(doc, 'span', 'iw-codex-walker-lamp-tier', wb.statusText),
+        );
+        lampRow.appendChild(pill);
+      }
+      overview.appendChild(lampRow);
+    }
+
+    this.bodyEl.appendChild(overview);
+
+    // 2. 分类筛选栏 + 保焦搜索框 + 计数胶囊
+    const filterBar = createEl(doc, 'div', 'iw-codex-filter-bar');
+    const catGroup = createEl(doc, 'div', 'iw-sb-row');
+    const categories: readonly [AchievementCodexCategoryFilter, string][] = [
+      ['all', `全部 (${initial.totalCount})`],
+      ['milestone', `里程碑 (${initial.categoryCounts.milestone})`],
+      ['walker', `行者解锁 (${initial.categoryCounts.walker})`],
+      ['wick', `灯芯解锁 (${initial.categoryCounts.wick})`],
+      ['mastery', `宗师试炼 (${initial.categoryCounts.mastery})`],
+    ];
+    for (const [catId, label] of categories) {
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${this.achievementCategory === catId ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.dataset.achievementCategory = catId;
+      btn.addEventListener('click', () => {
+        this.achievementCategory = catId;
+        this.renderAchievementsTabInPlace();
+      });
+      catGroup.appendChild(btn);
+    }
+
+    const rightControls = createEl(doc, 'div', 'iw-sb-row');
+    const search = createEl(doc, 'input', 'iw-codex-search');
+    search.type = 'text';
+    search.placeholder = '搜成就名、条件或解锁奖励…';
+    search.value = this.achievementQuery;
+
+    const countBadgeEl = createEl(
+      doc,
+      'span',
+      'iw-tip-pill iw-codex-ach-count',
+      `显示 ${initial.matchedCount} / ${initial.totalCount} 项`,
+    );
+    rightControls.append(search, countBadgeEl);
+    filterBar.append(catGroup, rightControls);
+
+    const resultsEl = createEl(doc, 'div', 'iw-codex-ach-results');
+    search.addEventListener('input', () => {
+      this.achievementQuery = search.value;
+      this.populateAchievementResults(resultsEl, countBadgeEl);
+    });
+
+    this.populateAchievementResults(resultsEl, countBadgeEl);
+    this.bodyEl.append(filterBar, resultsEl);
+  }
+
+  private renderAchievementsTabInPlace(): void {
+    if (!this.bodyEl) return;
+    this.bodyEl.replaceChildren();
+    this.renderAchievementsTab();
+  }
+
+  private populateAchievementResults(
+    resultsEl: HTMLDivElement,
+    countBadgeEl: HTMLSpanElement,
+  ): void {
+    const doc = resultsEl.ownerDocument;
+    const codex = buildAchievementCodex({
+      category: this.achievementCategory,
+      query: this.achievementQuery,
+      unlockedAchievementIds: this.state.unlockedAchievementIds,
+      lifetimeStats: this.state.lifetimeStats,
+      highestClearedLampByWalker: this.state.highestClearedLampByWalker,
+    });
+
+    countBadgeEl.textContent = `显示 ${codex.matchedCount} / ${codex.totalCount} 项`;
+    resultsEl.replaceChildren();
+
+    if (codex.matchedCount === 0) {
+      resultsEl.appendChild(
+        createEl(doc, 'div', 'iw-codex-market-empty', '未找到匹配的成就条目，请调整筛选条件。'),
+      );
+      return;
+    }
+
+    const grid = createEl(doc, 'div', 'iw-codex-ach-grid');
+    for (const entry of codex.entries) {
+      const { achievement } = entry;
+      const card = createEl(
+        doc,
+        'div',
+        `iw-codex-ach-card${entry.unlocked ? ' is-unlocked' : ' is-locked'}`,
+      );
+      card.style.setProperty('--a-c', entry.accentColor);
+
+      const head = createEl(doc, 'div', 'iw-codex-ach-head');
+      const nameWrap = createEl(doc, 'div', 'iw-codex-ach-name-wrap');
+      nameWrap.append(
+        createEl(doc, 'strong', 'iw-codex-market-name', achievement.name),
+        createEl(doc, 'span', 'iw-tip-pill', entry.categoryLabel),
+      );
+      const statusPill = createEl(
+        doc,
+        'span',
+        `iw-codex-ach-status${entry.unlocked ? ' is-unlocked' : ' is-locked'}`,
+        entry.unlocked ? '✦ 已达成' : '未达成',
+      );
+      head.append(nameWrap, statusPill);
+      card.append(head, createEl(doc, 'div', 'iw-codex-ach-desc', achievement.description));
+
+      if (entry.progress) {
+        const meterWrap = createEl(doc, 'div', 'iw-codex-ach-meter-wrap');
+        meterWrap.appendChild(
+          createEl(doc, 'div', 'iw-codex-ach-meter-label', entry.progress.label),
+        );
+        const bar = createEl(doc, 'div', 'iw-codex-ach-bar');
+        const fill = createEl(doc, 'div', 'iw-codex-ach-bar-fill');
+        fill.style.width = `${Math.round(entry.progress.ratio * 100)}%`;
+        bar.appendChild(fill);
+        meterWrap.appendChild(bar);
+        card.appendChild(meterWrap);
+      }
+
+      const rewardsRow = createEl(doc, 'div', 'iw-tip-tags');
+      for (const reward of entry.rewards) {
+        const rPill = createEl(doc, 'span', 'iw-tip-pill iw-codex-ach-reward-pill', reward.label);
+        if (reward.detailTitle) {
+          rPill.title = reward.detailTitle;
+        }
+        rewardsRow.appendChild(rPill);
+      }
+      card.appendChild(rewardsRow);
+
+      grid.appendChild(card);
+    }
+    resultsEl.appendChild(grid);
   }
 
   destroy(): void {
