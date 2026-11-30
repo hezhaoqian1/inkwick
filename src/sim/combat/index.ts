@@ -6,8 +6,11 @@ export { SpatialHash } from './spatialHash';
 export type { SpatialItem } from './spatialHash';
 export {
   CombatSim,
+  getEnemyInkDropKeepWeight,
+  getEnemyInkDropSoftParams,
   getInkWellspringBonusInkDrops,
   getInkWellspringBurstDamage,
+  type EnemyInkDropSoftParams,
   INK_SEA_LORD_BASE_SPEED,
   INK_SEA_LORD_CONTACT_DAMAGE,
   INK_SEA_LORD_EROSION_INTERVAL_SEC,
