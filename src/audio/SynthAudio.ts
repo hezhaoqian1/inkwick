@@ -1,11 +1,16 @@
 import type {
   ElementType,
+  GamePhase,
   ScoreBreakdown,
   SimEvent,
   WeaponId,
   WeaponTier,
 } from '../sim/contracts';
-import type { ShockwaveEffect } from '../sim/combat';
+import type {
+  BossAttackKind,
+  BossStateSnapshot,
+  ShockwaveEffect,
+} from '../sim/combat';
 import { SeededRng } from '../sim/core';
 
 const MAX_CONCURRENT_VOICES = 14;
@@ -65,6 +70,17 @@ export class SynthAudio {
   private lastInkTideAt = -1;
   private lastHealAt = -1;
   private lastTierChimeAt = -1;
+  private lastBossEntranceAt = -1;
+  private lastBossFanLockAt = -1;
+  private lastBossFanWhipAt = -1;
+  private lastBossVerdictWindupAt = -1;
+  private lastBossVerdictSlamAt = -1;
+  private lastBossSummonAt = -1;
+  private trackedPaperJudgeId = -1;
+  private lastTrackedBossAttack: BossAttackKind = 'none';
+  private lastTrackedBossAimCount = 0;
+  private trackedFanLocked = false;
+  private suppressNextGongPulse = false;
   private hitPitchIdx = 0;
   private autoPickupStreak = 0;
 
@@ -221,8 +237,90 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Edge-triggered synth cue dispatcher for Night 7 Paper Judge states
+   * (entrance gavel, fan 60% lock click, Wave 1 & P2 Wave 2 brush whips,
+   * verdict windup hum, and summon talisman chant) with zero contract changes.
+   */
+  handleBossState(
+    boss: BossStateSnapshot | null,
+    phase: GamePhase = 'combat',
+  ): void {
+    if (
+      phase !== 'combat' ||
+      !boss ||
+      boss.bossId !== 'paper_judge' ||
+      boss.hp <= 0
+    ) {
+      this.lastTrackedBossAttack = 'none';
+      this.lastTrackedBossAimCount = 0;
+      this.trackedFanLocked = false;
+      this.suppressNextGongPulse = false;
+      return;
+    }
+
+    // 1. Entrance gavel + paper unfurl (fires once per Paper Judge instance)
+    if (this.trackedPaperJudgeId !== boss.enemyId) {
+      this.trackedPaperJudgeId = boss.enemyId;
+      this.playBossPaperJudgeEntrance();
+    }
+
+    const inTransition = boss.phaseTransitionTimer > 0;
+
+    // 2. Fan barrage 60% aim-lock woodblock click
+    if (boss.attackKind === 'fan_barrage') {
+      if (!this.trackedFanLocked && boss.attackTelegraphProgress >= 0.6) {
+        this.trackedFanLocked = true;
+        this.playBossFanLock();
+      }
+    } else {
+      this.trackedFanLocked = false;
+    }
+
+    // 3. Wave 1 brush whip OR Phase 2 Wave 2 staggered brush whip
+    if (
+      this.lastTrackedBossAttack === 'fan_barrage' &&
+      boss.attackKind !== 'fan_barrage' &&
+      !inTransition
+    ) {
+      this.playBossFanWhip(false);
+    } else if (
+      this.lastTrackedBossAttack === 'none' &&
+      this.lastTrackedBossAimCount > 0 &&
+      boss.aimLines.length === 0 &&
+      boss.attackKind === 'none' &&
+      !inTransition
+    ) {
+      this.playBossFanWhip(true);
+    }
+
+    // 4. Ink Verdict Ring windup low ink-pressure hum
+    if (
+      this.lastTrackedBossAttack !== 'ink_verdict_ring' &&
+      boss.attackKind === 'ink_verdict_ring'
+    ) {
+      this.playBossVerdictWindup();
+    }
+
+    // 5. Summon Minions completion eerie paper-talisman chant (independent from Watchman gong)
+    if (
+      this.lastTrackedBossAttack === 'summon_minions' &&
+      boss.attackKind !== 'summon_minions' &&
+      !inTransition
+    ) {
+      this.playBossSummonChant();
+      this.suppressNextGongPulse = true;
+    }
+
+    this.lastTrackedBossAttack = boss.attackKind;
+    this.lastTrackedBossAimCount = boss.aimLines.length;
+  }
+
   /** Trigger enemy mechanism & ink-seal cues once per newly spawned shockwave. */
   handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
+    let suppressOnePaperJudgeGong = this.suppressNextGongPulse;
+    this.suppressNextGongPulse = false;
+
     if (shockwaves.length === 0) {
       if (this.seenShockwaveIds.size > 0) {
         this.seenShockwaveIds.clear();
@@ -232,6 +330,7 @@ export class SynthAudio {
     this.activeShockwaveIds.clear();
     let sawGong = false;
     let sawBlast = false;
+    let sawBossVerdictSlam = false;
     let sawInkSealPulse = false;
     let sawInkTide = false;
     let sawGuidingLantern = false;
@@ -245,7 +344,11 @@ export class SynthAudio {
       this.seenShockwaveIds.add(sw.id);
 
       if (sw.kind === 'gong_pulse') {
-        sawGong = true;
+        if (suppressOnePaperJudgeGong && sw.radius <= 140) {
+          suppressOnePaperJudgeGong = false;
+        } else {
+          sawGong = true;
+        }
       } else if (sw.kind === 'ink_seal_pulse') {
         sawInkSealPulse = true;
       } else if (sw.kind === 'ink_tide_surge') {
@@ -254,6 +357,8 @@ export class SynthAudio {
         sawGuidingLantern = true;
       } else if (sw.kind === 'ink_wellspring_burst') {
         sawInkWellspring = true;
+      } else if (sw.kind === 'boss_verdict_ring') {
+        sawBossVerdictSlam = true;
       } else if (sw.kind === 'ember_blast') {
         const t = sw.weaponTier ?? 1;
         if (t > highestWeaponSwTier) {
@@ -262,8 +367,7 @@ export class SynthAudio {
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'lantern_cinder_burst' ||
-        sw.kind === 'inkstone_slam' ||
-        sw.kind === 'boss_verdict_ring'
+        sw.kind === 'inkstone_slam'
       ) {
         sawBlast = true;
       }
@@ -280,6 +384,7 @@ export class SynthAudio {
     if (sawInkTide) this.playInkTideSurge();
     if (sawGuidingLantern) this.playLanternIgnite();
     if (sawInkWellspring) this.playInkWellspringIgnite();
+    if (sawBossVerdictSlam) this.playBossVerdictSlam();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -301,6 +406,17 @@ export class SynthAudio {
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
     this.lastTierChimeAt = -1;
+    this.lastBossEntranceAt = -1;
+    this.lastBossFanLockAt = -1;
+    this.lastBossFanWhipAt = -1;
+    this.lastBossVerdictWindupAt = -1;
+    this.lastBossVerdictSlamAt = -1;
+    this.lastBossSummonAt = -1;
+    this.trackedPaperJudgeId = -1;
+    this.lastTrackedBossAttack = 'none';
+    this.lastTrackedBossAimCount = 0;
+    this.trackedFanLocked = false;
+    this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
   }
 
@@ -1317,6 +1433,301 @@ export class SynthAudio {
     osc.stop(now + 0.26);
   }
 
+  /**
+   * Night 7 Paper Judge entrance: heavy courtroom gavel crack (惊堂木重拍) +
+   * low sweeping Xuan-paper unfurl whoosh.
+   */
+  playBossPaperJudgeEntrance(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossEntranceAt < 0.45) return;
+    if (!this.reserveVoice(now, 0.56, true)) return;
+    this.lastBossEntranceAt = now;
+
+    // 1. Sharp hardwood gavel crack
+    const crack = ctx.createOscillator();
+    crack.type = 'triangle';
+    crack.frequency.setValueAtTime(1120, now);
+    crack.frequency.exponentialRampToValueAtTime(210, now + 0.055);
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(0.0001, now);
+    crackGain.gain.linearRampToValueAtTime(0.24, now + 0.003);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+    crack.connect(crackGain);
+    crackGain.connect(this.masterGain);
+    crack.start(now);
+    crack.stop(now + 0.095);
+
+    // 2. Deep solemn courtroom desk resonance
+    const body = ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(124, now);
+    body.frequency.exponentialRampToValueAtTime(52, now + 0.34);
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.26, now + 0.008);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    body.connect(bodyGain);
+    bodyGain.connect(this.masterGain);
+    body.start(now);
+    body.stop(now + 0.4);
+
+    // 3. Low sweeping Xuan-paper unfurl whoosh
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(920, now + 0.02);
+      lp.frequency.exponentialRampToValueAtTime(240, now + 0.48);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now + 0.02);
+      ng.gain.linearRampToValueAtTime(0.14, now + 0.08);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now + 0.02, 0.1, 0.5);
+      src.stop(now + 0.54);
+    }
+  }
+
+  /** Crisp woodblock / brush-shaft aim-lock click (定音敲击) at fan_barrage 60% lock. */
+  playBossFanLock(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossFanLockAt < 0.12) return;
+    if (!this.reserveVoice(now, 0.11, true)) return;
+    this.lastBossFanLockAt = now;
+
+    const tap = ctx.createOscillator();
+    tap.type = 'sine';
+    tap.frequency.setValueAtTime(1620, now);
+    tap.frequency.exponentialRampToValueAtTime(1280, now + 0.045);
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.16, now + 0.003);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    tap.connect(g1);
+    g1.connect(this.masterGain);
+    tap.start(now);
+    tap.stop(now + 0.085);
+
+    const over = ctx.createOscillator();
+    over.type = 'triangle';
+    over.frequency.setValueAtTime(2430, now);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, now);
+    g2.gain.linearRampToValueAtTime(0.075, now + 0.002);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+    over.connect(g2);
+    g2.connect(this.masterGain);
+    over.start(now);
+    over.stop(now + 0.055);
+  }
+
+  /** Heavy calligraphic brush-whip air slash (甩笔破空); Phase 2 Wave 2 lifts by +1 semitone. */
+  playBossFanWhip(isSecondWave = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossFanWhipAt < 0.08) return;
+    if (!this.reserveVoice(now, 0.24, true)) return;
+    this.lastBossFanWhipAt = now;
+
+    const pitchMult = isSecondWave ? 1.05946 : 1.0;
+
+    // 1. Resonant brush-lash low sweep
+    const lash = ctx.createOscillator();
+    lash.type = 'triangle';
+    lash.frequency.setValueAtTime(280 * pitchMult, now);
+    lash.frequency.exponentialRampToValueAtTime(112 * pitchMult, now + 0.16);
+    const lashGain = ctx.createGain();
+    lashGain.gain.setValueAtTime(0.0001, now);
+    lashGain.gain.linearRampToValueAtTime(isSecondWave ? 0.2 : 0.18, now + 0.01);
+    lashGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+    lash.connect(lashGain);
+    lashGain.connect(this.masterGain);
+    lash.start(now);
+    lash.stop(now + 0.21);
+
+    // 2. Bandpass air-whip noise sweep
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.6, now);
+      bp.frequency.setValueAtTime(460 * pitchMult, now);
+      bp.frequency.exponentialRampToValueAtTime(1920 * pitchMult, now + 0.075);
+      bp.frequency.exponentialRampToValueAtTime(580 * pitchMult, now + 0.2);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(isSecondWave ? 0.18 : 0.16, now + 0.015);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, isSecondWave ? 0.42 : 0.22, 0.22);
+      src.stop(now + 0.23);
+    }
+
+    // 3. Second-wave crisp silk-snap overtone
+    if (isSecondWave) {
+      const snap = ctx.createOscillator();
+      snap.type = 'sine';
+      snap.frequency.setValueAtTime(880 * pitchMult, now);
+      snap.frequency.exponentialRampToValueAtTime(520 * pitchMult, now + 0.09);
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(0.0001, now);
+      sg.gain.linearRampToValueAtTime(0.085, now + 0.006);
+      sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      snap.connect(sg);
+      sg.connect(this.masterGain);
+      snap.start(now);
+      snap.stop(now + 0.12);
+    }
+  }
+
+  /** Low ominous ink-pressure hum (墨压嗡鸣) during Ink Verdict Ring windup. */
+  playBossVerdictWindup(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossVerdictWindupAt < 0.35) return;
+    if (!this.reserveVoice(now, 0.58, true)) return;
+    this.lastBossVerdictWindupAt = now;
+
+    const freqs = [82.41, 84.8];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.28, now + 0.52);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.12 : 0.055, now + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.57);
+    }
+  }
+
+  /** Heavy paperweight-stamp ink thunder (重印镇纸闷雷) for boss_verdict_ring detonation. */
+  playBossVerdictSlam(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossVerdictSlamAt < 0.2) return;
+    if (!this.reserveVoice(now, 0.42, true)) return;
+    this.lastBossVerdictSlamAt = now;
+
+    // 1. Sub-thunder drop
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(106, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.36);
+    const subG = ctx.createGain();
+    subG.gain.setValueAtTime(0.0001, now);
+    subG.gain.linearRampToValueAtTime(0.32, now + 0.008);
+    subG.gain.exponentialRampToValueAtTime(0.0001, now + 0.39);
+    sub.connect(subG);
+    subG.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.41);
+
+    // 2. Heavy stone-seal stamp slap transient
+    const slap = ctx.createOscillator();
+    slap.type = 'triangle';
+    slap.frequency.setValueAtTime(620, now);
+    slap.frequency.exponentialRampToValueAtTime(135, now + 0.06);
+    const slapG = ctx.createGain();
+    slapG.gain.setValueAtTime(0.0001, now);
+    slapG.gain.linearRampToValueAtTime(0.2, now + 0.004);
+    slapG.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    slap.connect(slapG);
+    slapG.connect(this.masterGain);
+    slap.start(now);
+    slap.stop(now + 0.1);
+
+    // 3. Muffled ink-thunder rumble
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(390, now);
+      lp.frequency.exponentialRampToValueAtTime(85, now + 0.34);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.19, now + 0.01);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.05, 0.38);
+      src.stop(now + 0.4);
+    }
+  }
+
+  /** Eerie fluttering paper-talisman shimmer (阴冷纸符振颤音) when Paper Judge summons puppets. */
+  playBossSummonChant(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossSummonAt < 0.28) return;
+    if (!this.reserveVoice(now, 0.44, true)) return;
+    this.lastBossSummonAt = now;
+
+    // 1. Eerie minor-second shimmering talisman overtones (B4 + C5 + B5)
+    const tones = [
+      { hz: 493.88, amp: 0.1, end: 0.38 },
+      { hz: 523.25, amp: 0.085, end: 0.34 },
+      { hz: 987.77, amp: 0.045, end: 0.28 },
+    ];
+    for (let i = 0; i < tones.length; i++) {
+      const t = tones[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(t.hz, now);
+      osc.frequency.exponentialRampToValueAtTime(t.hz * 0.94, now + t.end);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(t.amp, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + t.end);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + t.end + 0.02);
+    }
+
+    // 2. Fluttering paper-charm rustle
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(3.2, now);
+      bp.frequency.setValueAtTime(1850, now);
+      bp.frequency.exponentialRampToValueAtTime(920, now + 0.35);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.11, now + 0.025);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.5, 0.4);
+      src.stop(now + 0.42);
+    }
+  }
+
   /** Warm pentatonic temple-bell chime when a Night 1 Guiding Lantern ignites. */
   playLanternIgnite(): void {
     const ctx = this.getReadyContext();
@@ -1584,6 +1995,17 @@ export class SynthAudio {
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
     this.lastTierChimeAt = -1;
+    this.lastBossEntranceAt = -1;
+    this.lastBossFanLockAt = -1;
+    this.lastBossFanWhipAt = -1;
+    this.lastBossVerdictWindupAt = -1;
+    this.lastBossVerdictSlamAt = -1;
+    this.lastBossSummonAt = -1;
+    this.trackedPaperJudgeId = -1;
+    this.lastTrackedBossAttack = 'none';
+    this.lastTrackedBossAimCount = 0;
+    this.trackedFanLocked = false;
+    this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
     this.autoPickupStreak = 0;
   }

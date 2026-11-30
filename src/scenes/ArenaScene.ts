@@ -3597,6 +3597,7 @@ export class ArenaScene extends Phaser.Scene {
       this.audio.handleEvents(events, tierCache);
     }
 
+    this.audio.handleBossState(snap.boss, snap.phase);
     this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return snap;
 

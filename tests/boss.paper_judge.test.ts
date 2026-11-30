@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type Card,
   type CardCastContext,
@@ -11,6 +11,7 @@ import {
 } from '../src/sim/contracts';
 import {
   CombatSim,
+  DEFAULT_ARENA_CONFIG,
   getNightDurationSec,
   getNightWaveSpec,
   PAPER_JUDGE_ID,
@@ -24,7 +25,36 @@ import {
   PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
   PAPER_JUDGE_SPAWN_TICK,
   PAPER_JUDGE_VICTORY_BUFFER_SEC,
+  type BossStateSnapshot,
 } from '../src/sim/combat';
+import { SynthAudio } from '../src/audio/SynthAudio';
+
+vi.mock('phaser', () => ({
+  default: {
+    BlendModes: {
+      NORMAL: 0,
+      ADD: 1,
+      MULTIPLY: 2,
+      SCREEN: 3,
+    },
+    Display: {
+      Color: {
+        GetColor: (r: number, g: number, b: number) =>
+          ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff),
+      },
+    },
+  },
+}));
+
+vi.mock('../src/render/InkTextures', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/InkTextures')>();
+  return {
+    ...actual,
+    generateInkTextures: vi.fn(),
+  };
+});
+
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
 
 const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
 
@@ -676,5 +706,735 @@ describe('M2a Night 7 Multi-Part Boss — Paper Judge (纸面判官)', () => {
     expect(simA.getSnapshot().killsThisNight).toBe(
       simB.getSnapshot().killsThisNight,
     );
+  });
+});
+
+interface StubGraphicsRecord {
+  strokeColors: number[];
+  fillColors: number[];
+  lineWidths: number[];
+  triangleTips: { x: number; y: number }[];
+  strokeCircles: { x: number; y: number; r: number; color: number }[];
+  visible: boolean;
+  clear(): StubGraphicsRecord;
+  setDepth(): StubGraphicsRecord;
+  setScrollFactor(): StubGraphicsRecord;
+  setVisible(v: boolean): StubGraphicsRecord;
+  fillStyle(color?: number): StubGraphicsRecord;
+  fillRect(): StubGraphicsRecord;
+  fillRoundedRect(): StubGraphicsRecord;
+  fillCircle(): StubGraphicsRecord;
+  fillEllipse(): StubGraphicsRecord;
+  fillTriangle(x1: number, y1: number): StubGraphicsRecord;
+  lineStyle(w?: number, color?: number): StubGraphicsRecord;
+  strokeRect(): StubGraphicsRecord;
+  strokeRoundedRect(): StubGraphicsRecord;
+  strokeCircle(x: number, y: number, r: number): StubGraphicsRecord;
+  strokeEllipse(): StubGraphicsRecord;
+  strokeTriangle(): StubGraphicsRecord;
+  lineBetween(): StubGraphicsRecord;
+  beginPath(): StubGraphicsRecord;
+  moveTo(): StubGraphicsRecord;
+  lineTo(): StubGraphicsRecord;
+  arc(): StubGraphicsRecord;
+  closePath(): StubGraphicsRecord;
+  strokePath(): StubGraphicsRecord;
+  fillPath(): StubGraphicsRecord;
+  destroy(): void;
+}
+
+interface StubTextRecord {
+  text: string;
+  uploadCount: number;
+  visible: boolean;
+  style: { color: string; stroke: string; strokeThickness: number };
+  setText(v: string): StubTextRecord;
+  updateText(): StubTextRecord;
+  setColor(): StubTextRecord;
+  setStroke(): StubTextRecord;
+  setFontFamily(): StubTextRecord;
+  setFontSize(): StubTextRecord;
+  setOrigin(): StubTextRecord;
+  setDepth(): StubTextRecord;
+  setScrollFactor(): StubTextRecord;
+  setVisible(v: boolean): StubTextRecord;
+  setAlpha(): StubTextRecord;
+  setPosition(): StubTextRecord;
+  setScale(): StubTextRecord;
+  setAngle(): StubTextRecord;
+  setWordWrapWidth(): StubTextRecord;
+  destroy(): void;
+}
+
+function createPaperJudgeStubScene(width = 1280, height = 720) {
+  const makeImage = (key = '') => {
+    const img = {
+      x: 0,
+      y: 0,
+      visible: true,
+      alpha: 1,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+      isTinted: false,
+      texture: { key },
+      setOrigin() { return img; },
+      setDepth() { return img; },
+      setBlendMode() { return img; },
+      setScale(sx: number, sy?: number) { img.scaleX = sx; img.scaleY = sy ?? sx; return img; },
+      setAlpha(a: number) { img.alpha = a; return img; },
+      setVisible(v: boolean) { img.visible = v; return img; },
+      setDisplaySize() { return img; },
+      setScrollFactor() { return img; },
+      setPosition(nx: number, ny: number) { img.x = nx; img.y = ny; return img; },
+      setRotation(r: number) { img.rotation = r; return img; },
+      setTint() { img.isTinted = true; return img; },
+      setTintFill() { img.isTinted = true; return img; },
+      clearTint() { img.isTinted = false; return img; },
+      setTexture(k: string) { img.texture = { key: k }; return img; },
+      destroy() {},
+    };
+    return img;
+  };
+
+  const makeGraphics = (): StubGraphicsRecord => {
+    let activeLineColor = 0;
+    let activeLineWidth = 1;
+    let activeFillColor = 0;
+    const g: StubGraphicsRecord = {
+      strokeColors: [],
+      fillColors: [],
+      lineWidths: [],
+      triangleTips: [],
+      strokeCircles: [],
+      visible: true,
+      clear() {
+        g.strokeColors.length = 0;
+        g.fillColors.length = 0;
+        g.lineWidths.length = 0;
+        g.triangleTips.length = 0;
+        g.strokeCircles.length = 0;
+        return g;
+      },
+      setDepth() { return g; },
+      setScrollFactor() { return g; },
+      setVisible(v: boolean) { g.visible = v; return g; },
+      fillStyle(color?: number) {
+        if (typeof color === 'number') activeFillColor = color;
+        return g;
+      },
+      fillRect() { g.fillColors.push(activeFillColor); return g; },
+      fillRoundedRect() { g.fillColors.push(activeFillColor); return g; },
+      fillCircle() { g.fillColors.push(activeFillColor); return g; },
+      fillEllipse() { g.fillColors.push(activeFillColor); return g; },
+      fillTriangle(x1: number, y1: number) {
+        g.fillColors.push(activeFillColor);
+        g.triangleTips.push({ x: x1, y: y1 });
+        return g;
+      },
+      lineStyle(w?: number, color?: number) {
+        if (typeof w === 'number') activeLineWidth = w;
+        if (typeof color === 'number') activeLineColor = color;
+        return g;
+      },
+      strokeRect() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      strokeRoundedRect() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      strokeCircle(x: number, y: number, r: number) {
+        g.strokeColors.push(activeLineColor);
+        g.lineWidths.push(activeLineWidth);
+        g.strokeCircles.push({ x, y, r, color: activeLineColor });
+        return g;
+      },
+      strokeEllipse() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      strokeTriangle() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      lineBetween() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      beginPath() { return g; },
+      moveTo() { return g; },
+      lineTo() { return g; },
+      arc() { return g; },
+      closePath() { return g; },
+      strokePath() { g.strokeColors.push(activeLineColor); g.lineWidths.push(activeLineWidth); return g; },
+      fillPath() { g.fillColors.push(activeFillColor); return g; },
+      destroy() {},
+    };
+    return g;
+  };
+
+  const makeText = (text: string): StubTextRecord => {
+    const t: StubTextRecord = {
+      text,
+      uploadCount: 0,
+      visible: true,
+      style: { color: '#ffffff', stroke: '#1a1714', strokeThickness: 0 },
+      setText(v: string) {
+        t.text = v;
+        t.uploadCount += 1;
+        return t;
+      },
+      updateText() {
+        t.uploadCount += 1;
+        return t;
+      },
+      setColor() { return t; },
+      setStroke() { return t; },
+      setFontFamily() { return t; },
+      setFontSize() { return t; },
+      setOrigin() { return t; },
+      setDepth() { return t; },
+      setScrollFactor() { return t; },
+      setVisible(v: boolean) { t.visible = v; return t; },
+      setAlpha() { return t; },
+      setPosition() { return t; },
+      setScale() { return t; },
+      setAngle() { return t; },
+      setWordWrapWidth() { return t; },
+      destroy() {},
+    };
+    return t;
+  };
+
+  const makeContainer = (x = 0, y = 0) => {
+    const c = {
+      x,
+      y,
+      visible: true,
+      alpha: 1,
+      setDepth() { return c; },
+      setScrollFactor() { return c; },
+      setVisible(v: boolean) { c.visible = v; return c; },
+      setAlpha(a: number) { c.alpha = a; return c; },
+      setPosition(nx: number, ny: number) { c.x = nx; c.y = ny; return c; },
+      setRotation() { return c; },
+      setX(nx: number) { c.x = nx; return c; },
+      setY(ny: number) { c.y = ny; return c; },
+      setScale() { return c; },
+      setSize() { return c; },
+      add() { return c; },
+      destroy() {},
+    };
+    return c;
+  };
+
+  const mainCam = {
+    width,
+    height,
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+    setBounds() { return mainCam; },
+    setScroll(sx: number, sy: number) { mainCam.scrollX = sx; mainCam.scrollY = sy; return mainCam; },
+    setZoom(z: number) { mainCam.zoom = z; return mainCam; },
+  };
+
+  const scene = {
+    scale: { width, height },
+    cameras: { main: mainCam },
+    textures: { exists: () => true },
+    add: {
+      tileSprite: () => makeImage('tile'),
+      rectangle: () => ({
+        setOrigin() { return this; },
+        setDepth() { return this; },
+        setScrollFactor() { return this; },
+        setFillStyle() { return this; },
+        setSize() { return this; },
+        setVisible() { return this; },
+        destroy() {},
+      }),
+      image: (_x?: number, _y?: number, k?: string) => makeImage(k),
+      graphics: () => makeGraphics(),
+      text: (_x: number, _y: number, txt: string) => makeText(txt),
+      container: (x?: number, y?: number) => makeContainer(x, y),
+    },
+  };
+
+  return { scene: scene as unknown as import('phaser').Scene, mainCam };
+}
+
+describe('Night 7 Paper Judge Audiovisual Polish (Commit A)', () => {
+  it('renders P2 ink_verdict_ring 6-pellet exact radial warning arrows, zero danger-red on summon_minions, and 60% fan_barrage lock escalation + Wave 2 whip', () => {
+    const { scene } = createPaperJudgeStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      hazardGraphics: StubGraphicsRecord;
+      fxGraphics: StubGraphicsRecord;
+      bossBrushSweepTimer: number;
+      bossBrushSweepIsWave2: boolean;
+      paperJudgeLockGlintTimer: number;
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n7-commit-a-telegraphs',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const baseSnap = sim.getSnapshot();
+    const boss = sim.spawnBoss(PAPER_JUDGE_ID, baseSnap.player.x, baseSnap.player.y - 220);
+    const snap = sim.getSnapshot();
+    const baseBoss = snap.boss!;
+
+    // 1) Phase 2 ink_verdict_ring draws 6 exact outer radial warning arrowheads matching facingAngle + PI/6 + k*2PI/6
+    boss.facingAngle = 0.4;
+    boss.telegraphRadius = 205;
+    const verdictSnap = {
+      ...snap,
+      enemies: [boss],
+      projectiles: [],
+      hazards: [],
+      boss: {
+        ...baseBoss,
+        phase: 2,
+        attackKind: 'ink_verdict_ring' as const,
+        attackTelegraphProgress: 0.85, // also exercises final 0.18s contraction pulse
+        aimLines: [],
+      },
+    };
+    renderer.render(verdictSnap, 1 / 60);
+    expect(internal.hazardGraphics.triangleTips).toHaveLength(6);
+    const expectedBase = boss.facingAngle + Math.PI / 6;
+    for (let k = 0; k < 6; k++) {
+      const tip = internal.hazardGraphics.triangleTips[k];
+      const expectedAngle = expectedBase + (k / 6) * Math.PI * 2;
+      const actualAngle = Math.atan2(tip.y - boss.y, tip.x - boss.x);
+      const diff = Math.abs(Math.atan2(Math.sin(actualAngle - expectedAngle), Math.cos(actualAngle - expectedAngle)));
+      expect(diff).toBeLessThan(0.02);
+    }
+
+    // 2) summon_minions MUST contain ZERO danger-vermilion (0xc8412d) strokes or fills (both P1 and P2)
+    // Finish entrance timer first so entrance ripples do not mix into ground counts
+    for (let i = 0; i < 30; i++) {
+      renderer.render(
+        {
+          ...snap,
+          enemies: [boss],
+          projectiles: [],
+          hazards: [],
+          boss: { ...baseBoss, phase: 2, attackKind: 'summon_minions' as const, attackTelegraphProgress: 0.6, aimLines: [] },
+        },
+        1 / 60,
+      );
+    }
+    expect(internal.hazardGraphics.strokeColors.length).toBeGreaterThan(8);
+    expect(internal.hazardGraphics.strokeColors).not.toContain(0xc8412d);
+    expect(internal.hazardGraphics.fillColors).not.toContain(0xc8412d);
+
+    // 3) fan_barrage < 60% vs >= 60% lock draw intensity escalation + lock glint + Phase 2 Wave 2 brush whip
+    const makeAimLines = (progress: number, count = 9) =>
+      Array.from({ length: count }, (_, i) => {
+        const a = Math.PI * 0.5 + (i - (count - 1) * 0.5) * 0.165;
+        return {
+          x1: boss.x + Math.cos(a) * 66,
+          y1: boss.y + Math.sin(a) * 66,
+          x2: boss.x + Math.cos(a) * 526,
+          y2: boss.y + Math.sin(a) * 526,
+          progress,
+        };
+      });
+
+    // Tracking (< 60%): no incandescent ivory core (0xfff3d6), max stroke width stays soft (< 3.0)
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseBoss,
+          phase: 2,
+          attackKind: 'fan_barrage' as const,
+          attackTelegraphProgress: 0.25,
+          aimLines: makeAimLines(0.25),
+        },
+      },
+      1 / 60,
+    );
+    const trackingMaxWidth = Math.max(...internal.hazardGraphics.lineWidths);
+    expect(internal.hazardGraphics.strokeColors).not.toContain(0xfff3d6);
+    expect(trackingMaxWidth).toBeLessThan(3.0);
+
+    // Locked (>= 60%): crisp double vermilion (>= 4.8px halo) + 0xfff3d6 ivory core + lock glint timer active
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseBoss,
+          phase: 2,
+          attackKind: 'fan_barrage' as const,
+          attackTelegraphProgress: 0.72,
+          aimLines: makeAimLines(0.72),
+        },
+      },
+      1 / 60,
+    );
+    const lockedMaxWidth = Math.max(...internal.hazardGraphics.lineWidths);
+    expect(lockedMaxWidth).toBeGreaterThan(trackingMaxWidth + 2.0);
+    expect(internal.hazardGraphics.strokeColors).toContain(0xfff3d6);
+    expect(internal.paperJudgeLockGlintTimer).toBeGreaterThan(0);
+
+    // Wave 1 fires -> transitions to attackKind === 'none' with Wave 2 aimLines still present (length 9)
+    // Rotate bossEntity.facingAngle away from locked aimLines (centered at Math.PI * 0.5) to prove brush sweep aligns to locked aim centerline
+    boss.facingAngle = -Math.PI * 0.5;
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseBoss,
+          phase: 2,
+          attackKind: 'none' as const,
+          attackTelegraphProgress: 0,
+          aimLines: makeAimLines(0.5),
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossBrushSweepTimer).toBeGreaterThan(0);
+    expect(internal.bossBrushSweepTimer).toBeLessThanOrEqual(0.16);
+    expect(internal.bossBrushSweepIsWave2).toBe(false);
+    const sweepAngle = (renderer as unknown as { bossBrushSweepAngle: number }).bossBrushSweepAngle;
+    expect(Math.abs(Math.atan2(Math.sin(sweepAngle - Math.PI * 0.5), Math.cos(sweepAngle - Math.PI * 0.5)))).toBeLessThan(0.05);
+
+    // Let Wave 1 0.16s sweep finish within the real 0.24s Wave 2 delay (11 frames = 0.183s < 0.24s),
+    // confirming the Wave 2 backhand poise is reachable in live combat, then clear aimLines -> Wave 2 whip!
+    for (let i = 0; i < 11; i++) {
+      renderer.render(
+        {
+          ...snap,
+          enemies: [boss],
+          projectiles: [],
+          hazards: [],
+          boss: {
+            ...baseBoss,
+            phase: 2,
+            attackKind: 'none' as const,
+            attackTelegraphProgress: 0,
+            aimLines: makeAimLines(0.95),
+          },
+        },
+        1 / 60,
+      );
+    }
+    expect(internal.bossBrushSweepTimer).toBe(0);
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseBoss,
+          phase: 2,
+          attackKind: 'none' as const,
+          attackTelegraphProgress: 0,
+          aimLines: [],
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossBrushSweepTimer).toBeGreaterThan(0.25);
+    expect(internal.bossBrushSweepIsWave2).toBe(true);
+    expect(internal.fxGraphics.strokeColors).toContain(0xfff3d6);
+
+    renderer.destroy();
+  });
+
+  it('shows off-screen cinnabar compass only when Paper Judge is off-screen inside safe frame, and switches HUD title to 免伤 during phase transition', () => {
+    const { scene } = createPaperJudgeStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      bossOffscreenGraphics: StubGraphicsRecord;
+      bossOffscreenVisible: boolean;
+      bossOffscreenPosX: number;
+      bossOffscreenPosY: number;
+      bossHudTitleText: StubTextRecord;
+      paperJudgeEntranceTimer: number;
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n7-commit-a-compass-hud',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(PAPER_JUDGE_ID, p.x + 120, p.y);
+    const snap = sim.getSnapshot();
+    const baseBoss = snap.boss!;
+
+    // 1) First sighting triggers 0.42s entrance & keeps off-screen indicator hidden while Boss is on-screen
+    renderer.render(snap, 1 / 60);
+    expect(internal.paperJudgeEntranceTimer).toBeGreaterThan(0.35);
+    expect(internal.bossOffscreenVisible).toBe(false);
+    expect(internal.bossOffscreenGraphics.visible).toBe(false);
+    expect(internal.bossHudTitleText.text).toBe('灯魇 · 纸面判官（一阶）');
+
+    // 2) Move Paper Judge far off-screen to the right-top -> compass appears and stays clamped inside safe box
+    boss.x = p.x + 950;
+    boss.y = p.y - 700;
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        boss: { ...baseBoss, attackKind: 'fan_barrage' as const, attackTelegraphProgress: 0.5 },
+      },
+      1 / 60,
+    );
+    expect(internal.bossOffscreenVisible).toBe(true);
+    expect(internal.bossOffscreenGraphics.visible).toBe(true);
+    expect(internal.bossOffscreenPosX).toBeGreaterThanOrEqual(44);
+    expect(internal.bossOffscreenPosX).toBeLessThanOrEqual(1280 - 44);
+    expect(internal.bossOffscreenPosY).toBeGreaterThanOrEqual(104 + 78);
+    expect(internal.bossOffscreenPosY).toBeLessThanOrEqual(720 - 216);
+    expect(internal.bossOffscreenGraphics.strokeColors).toContain(0xc8412d);
+
+    // Direct north off-screen -> clears top Boss HUD (+78px so 27px arrowhead never hits opaque Boss bar at +47px)
+    boss.x = p.x;
+    boss.y = p.y - 750;
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        boss: { ...baseBoss, attackKind: 'fan_barrage' as const, attackTelegraphProgress: 0.5 },
+      },
+      1 / 60,
+    );
+    expect(internal.bossOffscreenVisible).toBe(true);
+    expect(internal.bossOffscreenPosY).toBeGreaterThanOrEqual(104 + 78);
+
+    // Direct south off-screen -> clears bottom hand dock (<= 504 so 27px arrowhead tip <= 531 < 535 hand dock)
+    boss.x = p.x;
+    boss.y = p.y + 750;
+    renderer.render(
+      {
+        ...snap,
+        enemies: [boss],
+        boss: { ...baseBoss, attackKind: 'fan_barrage' as const, attackTelegraphProgress: 0.5 },
+      },
+      1 / 60,
+    );
+    expect(internal.bossOffscreenVisible).toBe(true);
+    expect(internal.bossOffscreenPosY).toBeLessThanOrEqual(720 - 216);
+
+    // Move back on-screen -> compass hides cleanly
+    boss.x = p.x + 100;
+    boss.y = p.y;
+    renderer.render(snap, 1 / 60);
+    expect(internal.bossOffscreenVisible).toBe(false);
+    expect(internal.bossOffscreenGraphics.visible).toBe(false);
+
+    // 3) Phase transition displays 「免伤」 title with dirty-check (zero redundant uploads) & restores cleanly afterward
+    const uploadsBeforeTransition = internal.bossHudTitleText.uploadCount;
+    const transitionSnap = {
+      ...snap,
+      boss: {
+        ...baseBoss,
+        phase: 2,
+        phaseTransitionTimer: 0.65,
+        attackKind: 'phase_transition' as const,
+        attackTelegraphProgress: 0.2,
+      },
+    };
+    renderer.render(transitionSnap, 1 / 60);
+    expect(internal.bossHudTitleText.text).toBe('灯魇 · 纸面判官 · 二阶觉醒（免伤）');
+    expect(internal.bossHudTitleText.text).toContain('免伤');
+    expect(internal.bossHudTitleText.uploadCount).toBe(uploadsBeforeTransition + 1);
+
+    // Second frame in transition does NOT re-upload text
+    renderer.render(transitionSnap, 1 / 60);
+    expect(internal.bossHudTitleText.uploadCount).toBe(uploadsBeforeTransition + 1);
+
+    // Post-transition restores standard Phase 2 title cleanly
+    renderer.render(
+      {
+        ...snap,
+        boss: {
+          ...baseBoss,
+          phase: 2,
+          phaseTransitionTimer: 0,
+          attackKind: 'none' as const,
+          attackTelegraphProgress: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossHudTitleText.text).toBe('灯魇 · 纸面判官（二阶）');
+    expect(internal.bossHudTitleText.text).not.toContain('免伤');
+
+    // resetTransientVfx clears entrance & compass cleanly
+    renderer.resetTransientVfx(p.x, p.y);
+    expect(internal.paperJudgeEntranceTimer).toBe(0);
+    expect(internal.bossOffscreenVisible).toBe(false);
+
+    renderer.destroy();
+  });
+
+  it('edge-triggers all dedicated Paper Judge SFX cues once per event, splits boss_verdict_ring from playHeavyBlast, preserves normal Watchman gong, and resets cleanly', () => {
+    const audio = new SynthAudio();
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      setTargetAtTime() {},
+    });
+    const fakeCtx = {
+      currentTime: 10,
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createGain: () => ({ gain: makeParam(), connect() {} }),
+      createBiquadFilter: () => ({ type: 'lowpass', Q: makeParam(), frequency: makeParam(), connect() {} }),
+      createBuffer: (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) }),
+      createBufferSource: () => ({ buffer: null, connect() {}, start() {}, stop() {} }),
+      createOscillator: () => ({ type: 'sine', frequency: makeParam(), connect() {}, start() {}, stop() {} }),
+    };
+    const audioInt = audio as unknown as { ctx: unknown; masterGain: unknown; noiseBuffer: unknown };
+    audioInt.ctx = fakeCtx;
+    audioInt.masterGain = { gain: makeParam(), connect() {} };
+    audioInt.noiseBuffer = { getChannelData: () => new Float32Array(64) };
+
+    const spyEntrance = vi.spyOn(audio, 'playBossPaperJudgeEntrance');
+    const spyFanLock = vi.spyOn(audio, 'playBossFanLock');
+    const spyFanWhip = vi.spyOn(audio, 'playBossFanWhip');
+    const spyVerdictWindup = vi.spyOn(audio, 'playBossVerdictWindup');
+    const spyVerdictSlam = vi.spyOn(audio, 'playBossVerdictSlam');
+    const spySummonChant = vi.spyOn(audio, 'playBossSummonChant');
+    const spyHeavyBlast = vi.spyOn(audio, 'playHeavyBlast');
+    const spyWatchmanGong = vi.spyOn(audio, 'playWatchmanGong');
+
+    const makeBossSnap = (overrides: Partial<BossStateSnapshot> = {}): BossStateSnapshot => ({
+      enemyId: 700,
+      bossId: 'paper_judge',
+      nameZh: '纸面判官',
+      hp: 10000,
+      maxHp: 13500,
+      phase: 2,
+      maxPhases: 2,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      ...overrides,
+    });
+
+    // 1) Entrance triggers ONCE on first sighting (second idle frame does NOT re-trigger)
+    audio.handleBossState(makeBossSnap(), 'combat');
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(makeBossSnap(), 'combat');
+    expect(spyEntrance).toHaveBeenCalledTimes(1);
+
+    // 2) Fan barrage: < 60% silent, >= 60% lock click ONCE, Wave 1 fire whip(false), P2 Wave 2 fire whip(true)
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'fan_barrage',
+        attackTelegraphProgress: 0.3,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 100, progress: 0.3 }],
+      }),
+      'combat',
+    );
+    expect(spyFanLock).toHaveBeenCalledTimes(0);
+
+    fakeCtx.currentTime += 0.2;
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'fan_barrage',
+        attackTelegraphProgress: 0.62,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 100, progress: 0.62 }],
+      }),
+      'combat',
+    );
+    fakeCtx.currentTime += 0.1;
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'fan_barrage',
+        attackTelegraphProgress: 0.85,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 100, progress: 0.85 }],
+      }),
+      'combat',
+    );
+    expect(spyFanLock).toHaveBeenCalledTimes(1);
+
+    // Wave 1 fires -> attackKind becomes 'none', Wave 2 aimLines remain active
+    fakeCtx.currentTime += 0.1;
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'none',
+        attackTelegraphProgress: 0,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 100, progress: 0.1 }],
+      }),
+      'combat',
+    );
+    expect(spyFanWhip).toHaveBeenCalledTimes(1);
+    expect(spyFanWhip).toHaveBeenLastCalledWith(false);
+
+    // Wave 2 fires -> aimLines drop to 0
+    fakeCtx.currentTime += 0.24;
+    audio.handleBossState(makeBossSnap({ attackKind: 'none', aimLines: [] }), 'combat');
+    expect(spyFanWhip).toHaveBeenCalledTimes(2);
+    expect(spyFanWhip).toHaveBeenLastCalledWith(true);
+
+    // 3) Verdict windup start + dedicated boss_verdict_ring slam (NOT playHeavyBlast)
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(makeBossSnap({ attackKind: 'ink_verdict_ring', attackTelegraphProgress: 0.1 }), 'combat');
+    fakeCtx.currentTime += 0.2;
+    audio.handleBossState(makeBossSnap({ attackKind: 'ink_verdict_ring', attackTelegraphProgress: 0.6 }), 'combat');
+    expect(spyVerdictWindup).toHaveBeenCalledTimes(1);
+
+    fakeCtx.currentTime += 0.5;
+    audio.handleBossState(makeBossSnap({ attackKind: 'none' }), 'combat');
+    audio.handleShockwaves([
+      { id: 9001, kind: 'boss_verdict_ring', x: 500, y: 400, radius: 205, timer: 0.48, duration: 0.48 },
+    ]);
+    expect(spyVerdictSlam).toHaveBeenCalledTimes(1);
+    expect(spyHeavyBlast).toHaveBeenCalledTimes(0);
+
+    // 4) Summon minions completion plays eerie chant once & suppresses redundant Paper Judge gong_pulse;
+    //    normal-night Watchman gong_pulse still triggers playWatchmanGong() cleanly!
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(makeBossSnap({ attackKind: 'summon_minions', attackTelegraphProgress: 0.5 }), 'combat');
+    fakeCtx.currentTime += 0.3;
+    audio.handleBossState(makeBossSnap({ attackKind: 'none' }), 'combat');
+    audio.handleShockwaves([
+      { id: 9002, kind: 'gong_pulse', x: 500, y: 400, radius: 130, timer: 0.42, duration: 0.42 },
+    ]);
+    expect(spySummonChant).toHaveBeenCalledTimes(1);
+    expect(spyWatchmanGong).toHaveBeenCalledTimes(0);
+
+    // Normal-night gong_pulse (without Boss summon) still triggers playWatchmanGong()
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(null, 'combat');
+    audio.handleShockwaves([
+      { id: 9003, kind: 'gong_pulse', x: 300, y: 300, radius: 240, timer: 0.4, duration: 0.4 },
+    ]);
+    expect(spyWatchmanGong).toHaveBeenCalledTimes(1);
+
+    // Same-frame Paper Judge summon (r=130) + real Watchman gong (r=240): suppresses r=130 ONLY without swallowing real Watchman gong
+    fakeCtx.currentTime += 1;
+    audio.handleBossState(makeBossSnap({ attackKind: 'summon_minions', attackTelegraphProgress: 0.6 }), 'combat');
+    fakeCtx.currentTime += 0.3;
+    audio.handleBossState(makeBossSnap({ attackKind: 'none' }), 'combat');
+    audio.handleShockwaves([
+      { id: 9004, kind: 'gong_pulse', x: 500, y: 400, radius: 130, timer: 0.42, duration: 0.42 },
+      { id: 9005, kind: 'gong_pulse', x: 240, y: 260, radius: 240, timer: 0.4, duration: 0.4 },
+    ]);
+    expect(spySummonChant).toHaveBeenCalledTimes(2);
+    expect(spyWatchmanGong).toHaveBeenCalledTimes(2);
+
+    // 5) resetTransient() cleanly resets all trackers so a fresh run triggers entrance again
+    fakeCtx.currentTime += 1;
+    audio.resetTransient();
+    audio.handleBossState(makeBossSnap(), 'combat');
+    expect(spyEntrance).toHaveBeenCalledTimes(2);
+
+    audio.destroy();
   });
 });

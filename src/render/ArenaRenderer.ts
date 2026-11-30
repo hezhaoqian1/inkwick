@@ -349,12 +349,26 @@ export class ArenaRenderer {
   private bossPavilionVisible = false;
   private readonly bossInkSeaGraphics: Phaser.GameObjects.Graphics;
   private bossInkSeaVisible = false;
+  private readonly bossOffscreenGraphics: Phaser.GameObjects.Graphics;
+  private bossOffscreenVisible = false;
+  private bossOffscreenPosX = 0;
+  private bossOffscreenPosY = 0;
   private lastBossX = 0;
   private lastBossY = 0;
   private hasLastBossPos = false;
   private lastBossEnemyId = -1;
+  private paperJudgeEntranceSeenId = -1;
+  private paperJudgeEntranceTimer = 0;
+  private readonly paperJudgeEntranceDuration = 0.42;
   private bossBrushSweepTimer = 0;
+  private bossBrushSweepDuration = 0.28;
+  private bossBrushSweepIsWave2 = false;
+  private bossBrushSweepAngle = Math.PI * 0.5;
+  private lastBossAimCenterAngle: number | null = null;
   private lastBossAttackKind: BossAttackKind = 'none';
+  private lastBossAimLineCount = 0;
+  private paperJudgeFanLocked = false;
+  private paperJudgeLockGlintTimer = 0;
   private readonly suppressedDotTotals = new Map<
     number,
     { amount: number; lastTime: number }
@@ -602,6 +616,13 @@ export class ArenaRenderer {
     this.bossInkSeaGraphics = scene.add
       .graphics()
       .setDepth(10.8)
+      .setVisible(false);
+
+    // Screen-space cinnabar seal compass when Paper Judge moves near/outside viewport
+    this.bossOffscreenGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(36)
       .setVisible(false);
 
     // Overhead cast callout floating above player on spell cast
@@ -1190,17 +1211,30 @@ export class ArenaRenderer {
     this.enemyRadii.clear();
     this.hurtRingTimer = 0;
     this.currentWalkerId = null;
-    this.bossBodySprite.setVisible(false).clearTint();
-    this.bossBrushSprite.setVisible(false).clearTint();
-    this.bossTabletSprite.setVisible(false).clearTint();
+    this.bossBodySprite.setVisible(false).setAlpha(1).clearTint();
+    this.bossBrushSprite.setVisible(false).setAlpha(1).clearTint();
+    this.bossTabletSprite.setVisible(false).setAlpha(1).clearTint();
     this.bossPavilionGraphics.clear().setVisible(false);
     this.bossPavilionVisible = false;
     this.bossInkSeaGraphics.clear().setVisible(false);
     this.bossInkSeaVisible = false;
+    this.bossOffscreenGraphics.clear().setVisible(false);
+    this.bossOffscreenVisible = false;
+    this.bossOffscreenPosX = 0;
+    this.bossOffscreenPosY = 0;
     this.hasLastBossPos = false;
     this.lastBossEnemyId = -1;
+    this.paperJudgeEntranceSeenId = -1;
+    this.paperJudgeEntranceTimer = 0;
     this.bossBrushSweepTimer = 0;
+    this.bossBrushSweepDuration = 0.28;
+    this.bossBrushSweepIsWave2 = false;
+    this.bossBrushSweepAngle = Math.PI * 0.5;
+    this.lastBossAimCenterAngle = null;
     this.lastBossAttackKind = 'none';
+    this.lastBossAimLineCount = 0;
+    this.paperJudgeFanLocked = false;
+    this.paperJudgeLockGlintTimer = 0;
     this.bossDisplayHpRatio = 1;
     this.bossHudActive = false;
     this.externalBossHudTopY = null;
@@ -1667,6 +1701,7 @@ export class ArenaRenderer {
     this.updateCamera(snapshot.player, dt);
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
+    this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
@@ -1697,6 +1732,7 @@ export class ArenaRenderer {
     this.bossTabletSprite.destroy();
     this.bossPavilionGraphics.destroy();
     this.bossInkSeaGraphics.destroy();
+    this.bossOffscreenGraphics.destroy();
     this.bossHudContainer.destroy(true);
     this.nightBannerContainer.destroy(true);
     this.castCalloutText.destroy();
@@ -3072,13 +3108,77 @@ export class ArenaRenderer {
         );
       }
 
+      // 0c. Paper Judge 0.42s first-sighting ink-descent floor ripples (ink + warm gold, zero red)
+      if (boss.bossId === 'paper_judge' && this.paperJudgeEntranceTimer > 0) {
+        const entT = clamp(
+          1 - this.paperJudgeEntranceTimer / this.paperJudgeEntranceDuration,
+          0,
+          1,
+        );
+        const easeOut = 1 - (1 - entT) * (1 - entT) * (1 - entT);
+        const fade = 1 - entT * 0.85;
+        const outerR = bossEntity.radius * (0.48 + easeOut * 1.48);
+        const innerR = outerR * 0.68;
+        g.fillStyle(PALETTE.nightInk, 0.22 * fade);
+        g.fillCircle(bossEntity.x, bossEntity.y, outerR * 0.9);
+        g.lineStyle(4.0 * fade + 1.0, PALETTE.inkBlack, 0.86 * fade);
+        g.strokeCircle(bossEntity.x, bossEntity.y, outerR);
+        g.lineStyle(2.0 * fade + 0.6, PALETTE.lanternWarm, 0.72 * fade);
+        g.strokeCircle(bossEntity.x, bossEntity.y, innerR);
+      }
+
       // A. Vermilion / red-gold aim lines (Paper Judge fan_barrage, Thousand Lantern Pavilion crossbeams & Ink Sea Lord tendril cross)
       if (boss.aimLines.length > 0) {
+        const isPaperJudge = boss.bossId === 'paper_judge';
         const isLanternBeams = boss.bossId === 'thousand_lantern_pavilion';
         const isInkSeaBeams = boss.bossId === 'ink_sea_lord';
+        const isPaperJudgeWave2 = isPaperJudge && boss.attackKind === 'none';
         for (let i = 0; i < boss.aimLines.length; i++) {
           const ln = boss.aimLines[i];
           const p = clamp(ln.progress, 0, 1);
+
+          if (isPaperJudge) {
+            const isLocked = isPaperJudgeWave2 || p >= 0.6;
+            if (!isLocked) {
+              // Tracking phase (< 60%): soft dashed translucent crimson guide lines (not yet locked)
+              const trackT = clamp(p / 0.6, 0, 1);
+              const dashAlpha = 0.22 + trackT * 0.34;
+              g.lineStyle(1.0, DANGER_VERMILION, 0.08 + trackT * 0.09);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+
+              g.lineStyle(1.4 + trackT * 0.8, DANGER_VERMILION, dashAlpha);
+              const segCount = 7;
+              const dx = ln.x2 - ln.x1;
+              const dy = ln.y2 - ln.y1;
+              for (let s = 0; s < segCount; s++) {
+                const t0 = s / segCount;
+                const t1 = t0 + 0.56 / segCount;
+                g.lineBetween(
+                  ln.x1 + dx * t0,
+                  ln.y1 + dy * t0,
+                  ln.x1 + dx * t1,
+                  ln.y1 + dy * t1,
+                );
+              }
+              g.fillStyle(DANGER_VERMILION, dashAlpha);
+              g.fillCircle(ln.x1, ln.y1, 2.2 + trackT * 1.4);
+            } else {
+              // Locked phase (>= 60% or Phase 2 Wave 2): crisp double solid vermilion + incandescent ivory core
+              const lockT = isPaperJudgeWave2 ? p : clamp((p - 0.6) / 0.4, 0, 1);
+              g.lineStyle(4.8 + lockT * 2.2, DANGER_VERMILION, 0.34 + lockT * 0.24);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(2.4 + lockT * 1.5, DANGER_VERMILION, 0.82 + lockT * 0.16);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(1.25 + lockT * 0.55, 0xfff3d6, 0.64 + lockT * 0.34);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.fillStyle(DANGER_VERMILION, 0.86 + lockT * 0.12);
+              g.fillCircle(ln.x1, ln.y1, 4.4 + lockT * 2.0);
+              g.fillStyle(0xfff3d6, 0.88 + lockT * 0.12);
+              g.fillCircle(ln.x1, ln.y1, 2.0 + lockT * 1.0);
+            }
+            continue;
+          }
+
           const alpha = 0.28 + p * 0.68;
           if (isInkSeaBeams) {
             g.lineStyle(4.2 + p * 2.8, PALETTE.inkBlack, 0.38 + p * 0.32);
@@ -3115,14 +3215,64 @@ export class ArenaRenderer {
         const r = bossEntity.telegraphRadius;
         const innerR = r * (0.24 + p * 0.76);
         const pulse = 0.76 + Math.sin(this.renderTime * 34) * 0.22;
+        const bx = bossEntity.x;
+        const by = bossEntity.y;
+
         g.fillStyle(DANGER_VERMILION, 0.08 + p * 0.18);
-        g.fillCircle(bossEntity.x, bossEntity.y, innerR);
+        g.fillCircle(bx, by, innerR);
         g.lineStyle(3.4, DANGER_VERMILION, pulse);
-        g.strokeCircle(bossEntity.x, bossEntity.y, r);
+        g.strokeCircle(bx, by, r);
         g.lineStyle(2.0, PALETTE.inkBlack, 0.65);
-        g.strokeCircle(bossEntity.x, bossEntity.y, innerR);
+        g.strokeCircle(bx, by, innerR);
         g.lineStyle(1.4, 0xffe4d6, pulse * 0.75);
-        g.strokeCircle(bossEntity.x, bossEntity.y, r - 3);
+        g.strokeCircle(bx, by, r - 3);
+
+        // Final 0.18s impact imminence: darkened contracting ink-stamp pressure ring at center
+        const totalVerdictDur = boss.phase >= 2 ? 0.7 : 0.75;
+        const finalFrac = 1 - 0.18 / totalVerdictDur;
+        if (p >= finalFrac) {
+          const imminence = clamp((p - finalFrac) / (1 - finalFrac), 0, 1);
+          const contractR = Math.max(bossEntity.radius * 0.45, r * (1 - imminence * 0.72));
+          g.fillStyle(PALETTE.nightInk, 0.12 + imminence * 0.24);
+          g.fillCircle(bx, by, contractR);
+          g.lineStyle(3.2 + imminence * 1.8, DANGER_VERMILION, 0.75 + imminence * 0.23);
+          g.strokeCircle(bx, by, contractR);
+          g.lineStyle(1.5, 0xfff3d6, 0.6 + imminence * 0.36);
+          g.strokeCircle(bx, by, Math.max(8, contractR - 3));
+        }
+
+        // Phase 2 exact 6-pellet radial exit warning arrows (matches bosses.ts baseRad = angleToPlayer + PI/6)
+        if (boss.phase >= 2) {
+          const baseRad = bossEntity.facingAngle + Math.PI / 6;
+          const rayEnd = r + 42 + p * 18;
+          const tipDist = rayEnd + 11;
+          const baseDist = rayEnd - 3;
+          const arrowAlpha = 0.56 + p * 0.42;
+
+          for (let k = 0; k < 6; k++) {
+            const a = baseRad + (k / 6) * Math.PI * 2;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            const perpX = -sin * 7.2;
+            const perpY = cos * 7.2;
+
+            // Rim notch highlight + crimson exit ray
+            g.lineStyle(2.4 + p * 1.4, DANGER_VERMILION, arrowAlpha);
+            g.lineBetween(bx + cos * (r - 2), by + sin * (r - 2), bx + cos * rayEnd, by + sin * rayEnd);
+            g.lineStyle(1.2, 0xfff3d6, arrowAlpha * 0.85);
+            g.lineBetween(bx + cos * (r - 4), by + sin * (r - 4), bx + cos * (r + 12), by + sin * (r + 12));
+
+            // Outward cinnabar arrowhead triangle with crisp dark-ink outline
+            const tipX = bx + cos * tipDist;
+            const tipY = by + sin * tipDist;
+            const baseX = bx + cos * baseDist;
+            const baseY = by + sin * baseDist;
+            g.fillStyle(DANGER_VERMILION, arrowAlpha);
+            g.fillTriangle(tipX, tipY, baseX + perpX, baseY + perpY, baseX - perpX, baseY - perpY);
+            g.lineStyle(1.4, PALETTE.inkBlack, arrowAlpha * 0.9);
+            g.strokeTriangle(tipX, tipY, baseX + perpX, baseY + perpY, baseX - perpX, baseY - perpY);
+          }
+        }
       } else if (boss.attackKind === 'lantern_ring_salvo') {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const wheelR = 92 + p * 36;
@@ -3162,26 +3312,130 @@ export class ArenaRenderer {
           );
         }
       } else if (boss.attackKind === 'summon_minions') {
+        // Strict §7: ZERO danger vermilion (0xc8412d) on summon array — pure deep ink + warm lantern gold Bagua talisman sigils
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
-        const sealR = 72 + p * 44;
-        g.fillStyle(PALETTE.lanternWarm, 0.07 + p * 0.12);
-        g.fillCircle(bossEntity.x, bossEntity.y, sealR);
-        g.lineStyle(2.6, DANGER_VERMILION, 0.5 + p * 0.45);
-        g.strokeCircle(bossEntity.x, bossEntity.y, sealR);
-        g.lineStyle(1.8, PALETTE.lanternWarm, 0.75);
-        g.strokeCircle(bossEntity.x, bossEntity.y, sealR * 0.76);
+        const bx = bossEntity.x;
+        const by = bossEntity.y;
+        const sealR = 72 + p * 30;
+        const innerR = sealR * 0.78;
+        const rot = this.renderTime * 1.25;
+
+        g.fillStyle(PALETTE.lanternWarm, 0.06 + p * 0.1);
+        g.fillCircle(bx, by, sealR);
+        g.lineStyle(2.8, PALETTE.inkBlack, 0.62 + p * 0.3);
+        g.strokeCircle(bx, by, sealR);
+        g.lineStyle(2.0, PALETTE.lanternWarm, 0.66 + p * 0.28);
+        g.strokeCircle(bx, by, innerR);
+
+        // Rotating Bagua octagon frame + 8 trigram radial ticks
+        g.lineStyle(1.7, PALETTE.inkBlack, 0.58 + p * 0.25);
+        g.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const a = rot + (k / 8) * Math.PI * 2;
+          const ox = bx + Math.cos(a) * (sealR * 0.9);
+          const oy = by + Math.sin(a) * (sealR * 0.9);
+          if (k === 0) g.moveTo(ox, oy);
+          else g.lineTo(ox, oy);
+        }
+        g.closePath();
+        g.strokePath();
+
+        for (let k = 0; k < 8; k++) {
+          const a = rot + (k / 8) * Math.PI * 2;
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          g.lineStyle(1.8, k % 2 === 0 ? PALETTE.lanternWarm : PALETTE.inkBlack, 0.65 + p * 0.25);
+          g.lineBetween(
+            bx + cos * (innerR * 0.88),
+            by + sin * (innerR * 0.88),
+            bx + cos * (sealR * 1.04),
+            by + sin * (sealR * 1.04),
+          );
+        }
+
+        // Paper Judge exact escort spawn arc previews: 3 sigils (P1) / 4 sigils (P2) matching bosses.ts
+        if (boss.bossId === 'paper_judge') {
+          const spawnCount = boss.phase >= 2 ? 4 : 3;
+          const spawnDist = bossEntity.radius + 42;
+          const sigilR = 13 + p * 6;
+          for (let m = 0; m < spawnCount; m++) {
+            const offsetAngle =
+              bossEntity.facingAngle +
+              Math.PI * 0.5 +
+              ((m - (spawnCount - 1) * 0.5) / spawnCount) * Math.PI * 1.15;
+            const cos = Math.cos(offsetAngle);
+            const sin = Math.sin(offsetAngle);
+            const sx = bx + cos * spawnDist;
+            const sy = by + sin * spawnDist;
+
+            // Delicate warm-gold tether from Bagua ring to minion landing sigil
+            g.lineStyle(1.3, PALETTE.lanternWarm, 0.42 + p * 0.35);
+            g.lineBetween(bx + cos * innerR, by + sin * innerR, sx, sy);
+
+            // Warm-gold landing glyph circle + ink talisman diamond
+            g.fillStyle(PALETTE.lanternWarm, 0.16 + p * 0.24);
+            g.fillCircle(sx, sy, sigilR);
+            g.lineStyle(2.0, PALETTE.lanternWarm, 0.72 + p * 0.26);
+            g.strokeCircle(sx, sy, sigilR);
+            g.lineStyle(1.5, PALETTE.inkBlack, 0.74 + p * 0.2);
+            const dR = sigilR * 0.58;
+            g.beginPath();
+            g.moveTo(sx, sy - dR);
+            g.lineTo(sx + dR, sy);
+            g.lineTo(sx, sy + dR);
+            g.lineTo(sx - dR, sy);
+            g.closePath();
+            g.strokePath();
+          }
+        }
       }
 
-      // D. Phase 2 invulnerable transition shockwave aura
+      // D. Phase 2 invulnerable transition shockwave aura + rotating warm-gold seal-script invulnerability ring
       if (boss.phaseTransitionTimer > 0) {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
+        const bx = bossEntity.x;
+        const by = bossEntity.y;
         const waveR = bossEntity.radius + 18 + p * 170;
         g.fillStyle(PALETTE.nightInk, (1 - p) * 0.16);
-        g.fillCircle(bossEntity.x, bossEntity.y, waveR);
+        g.fillCircle(bx, by, waveR);
         g.lineStyle(4.2, PALETTE.inkBlack, (1 - p) * 0.9);
-        g.strokeCircle(bossEntity.x, bossEntity.y, waveR);
+        g.strokeCircle(bx, by, waveR);
         g.lineStyle(2.4, PALETTE.lanternWarm, (1 - p) * 0.92);
-        g.strokeCircle(bossEntity.x, bossEntity.y, Math.max(bossEntity.radius + 10, waveR * 0.84));
+        g.strokeCircle(bx, by, Math.max(bossEntity.radius + 10, waveR * 0.84));
+
+        // Rotating warm-gold seal-script protective invulnerability halo tightly embracing the Boss
+        const shieldR = bossEntity.radius + 17;
+        const outerShieldR = bossEntity.radius + 27;
+        const shieldRot = this.renderTime * 2.8;
+        const pulse = 0.78 + 0.22 * Math.sin(this.renderTime * 24);
+        g.fillStyle(PALETTE.lanternWarm, 0.1 * pulse);
+        g.fillCircle(bx, by, shieldR);
+        g.lineStyle(3.4, PALETTE.lanternWarm, 0.94 * pulse);
+        g.strokeCircle(bx, by, shieldR);
+        g.lineStyle(1.7, 0xfff3d6, 0.85 * pulse);
+        g.strokeCircle(bx, by, outerShieldR);
+        for (let k = 0; k < 8; k++) {
+          const a = shieldRot + (k / 8) * Math.PI * 2;
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          g.lineStyle(2.0, k % 2 === 0 ? 0xfff3d6 : PALETTE.lanternWarm, 0.9 * pulse);
+          g.lineBetween(
+            bx + cos * (shieldR - 5),
+            by + sin * (shieldR - 5),
+            bx + cos * (outerShieldR + 4),
+            by + sin * (outerShieldR + 4),
+          );
+          if (k % 2 === 0) {
+            this.drawFourPointStar(
+              g,
+              bx + cos * outerShieldR,
+              by + sin * outerShieldR,
+              5.2,
+              0xfff3d6,
+              0.92 * pulse,
+            );
+          }
+        }
       }
     }
   }
@@ -3472,7 +3726,14 @@ export class ArenaRenderer {
         this.bossInkSeaVisible = false;
       }
       this.lastBossAttackKind = 'none';
+      this.lastBossAimLineCount = 0;
+      this.lastBossAimCenterAngle = null;
       this.bossBrushSweepTimer = 0;
+      this.bossBrushSweepDuration = 0.28;
+      this.bossBrushSweepIsWave2 = false;
+      this.paperJudgeEntranceTimer = 0;
+      this.paperJudgeFanLocked = false;
+      this.paperJudgeLockGlintTimer = 0;
       return;
     }
     this.lastBossEnemyId = bossEntity.id;
@@ -3514,11 +3775,69 @@ export class ArenaRenderer {
       this.bossPavilionVisible = false;
     }
 
-    // Trigger crisp follow-through brush sweep immediately after fan_barrage finishes telegraph
-    if (this.lastBossAttackKind === 'fan_barrage' && boss.attackKind !== 'fan_barrage') {
+    // Trigger 0.42s ceremonial ink-descent entrance the first time Paper Judge appears this night
+    if (this.paperJudgeEntranceSeenId !== bossEntity.id) {
+      this.paperJudgeEntranceSeenId = bossEntity.id;
+      this.paperJudgeEntranceTimer = this.paperJudgeEntranceDuration;
+      this.addTrauma(0.18);
+      this.spawnInkBurst(bossEntity.x, bossEntity.y, 16, PALETTE.inkBlack, 210, 0.72);
+      this.spawnInkBurst(bossEntity.x, bossEntity.y, 7, DANGER_VERMILION, 155, 0.52);
+    }
+    if (this.paperJudgeEntranceTimer > 0) {
+      this.paperJudgeEntranceTimer = Math.max(0, this.paperJudgeEntranceTimer - dt);
+    }
+
+    // Track fan_barrage 60% lock glint edge
+    if (boss.attackKind === 'fan_barrage') {
+      if (!this.paperJudgeFanLocked && boss.attackTelegraphProgress >= 0.6) {
+        this.paperJudgeFanLocked = true;
+        this.paperJudgeLockGlintTimer = 0.18;
+      }
+    } else {
+      this.paperJudgeFanLocked = false;
+    }
+    if (this.paperJudgeLockGlintTimer > 0) {
+      this.paperJudgeLockGlintTimer = Math.max(0, this.paperJudgeLockGlintTimer - dt);
+    }
+
+    // Cache true locked aim centerline angle while aimLines are live so brush sweep matches fired bullets even if player dodges behind Boss
+    if (boss.aimLines.length > 0) {
+      const midLine = boss.aimLines[boss.aimLines.length >> 1];
+      this.lastBossAimCenterAngle = Math.atan2(midLine.y2 - midLine.y1, midLine.x2 - midLine.x1);
+    }
+
+    // Trigger crisp follow-through brush sweep on Wave 1 fire AND Phase 2 staggered Wave 2 fire
+    const inTransition = boss.phaseTransitionTimer > 0;
+    const isWave2AimActive = boss.attackKind === 'none' && boss.aimLines.length > 0 && !inTransition;
+    if (
+      this.lastBossAttackKind === 'fan_barrage' &&
+      boss.attackKind !== 'fan_barrage' &&
+      !inTransition
+    ) {
+      // Shorten Wave 1 follow-through to 0.16s when Wave 2 is queued (0.24s delay) so the 0.08s backhand poise is clearly visible
+      const wave1Dur = boss.aimLines.length > 0 ? 0.16 : 0.28;
+      this.bossBrushSweepDuration = wave1Dur;
+      this.bossBrushSweepTimer = wave1Dur;
+      this.bossBrushSweepIsWave2 = false;
+      this.bossBrushSweepAngle = this.lastBossAimCenterAngle ?? bossEntity.facingAngle;
+      this.spawnInkBurst(this.bossBrushSprite.x, this.bossBrushSprite.y, 6, DANGER_VERMILION, 180, 0.45);
+    } else if (
+      this.lastBossAttackKind === 'none' &&
+      this.lastBossAimLineCount > 0 &&
+      boss.aimLines.length === 0 &&
+      boss.attackKind === 'none' &&
+      !inTransition
+    ) {
+      // Exact Phase 2 Wave 2 fire edge: triggers dramatic second vermilion brush whip & ink flare!
+      this.bossBrushSweepDuration = 0.3;
       this.bossBrushSweepTimer = 0.3;
+      this.bossBrushSweepIsWave2 = true;
+      this.bossBrushSweepAngle = this.lastBossAimCenterAngle ?? bossEntity.facingAngle;
+      this.spawnInkBurst(this.bossBrushSprite.x, this.bossBrushSprite.y, 8, DANGER_VERMILION, 220, 0.5);
+      this.spawnInkBurst(this.bossBrushSprite.x, this.bossBrushSprite.y, 4, PALETTE.lanternWarm, 165, 0.38);
     }
     this.lastBossAttackKind = boss.attackKind;
+    this.lastBossAimLineCount = boss.aimLines.length;
     if (this.bossBrushSweepTimer > 0) {
       this.bossBrushSweepTimer = Math.max(0, this.bossBrushSweepTimer - dt);
     }
@@ -3526,24 +3845,39 @@ export class ArenaRenderer {
     const t = bossEntity.bossAnimTime ?? this.renderTime;
     const isPhase2 = boss.phase >= 2;
     const p = clamp(boss.attackTelegraphProgress, 0, 1);
-    const inTransition = boss.phaseTransitionTimer > 0;
+
+    // Entrance ink-descent uniform scale, drop & alpha (uniform scale preserves hit-flash squash-stretch ratio)
+    let entScale = 1;
+    let entDropY = 0;
+    let entAlpha = 1;
+    if (this.paperJudgeEntranceTimer > 0) {
+      const entT = clamp(
+        1 - this.paperJudgeEntranceTimer / this.paperJudgeEntranceDuration,
+        0,
+        1,
+      );
+      const easeOut = 1 - (1 - entT) * (1 - entT) * (1 - entT);
+      entScale = 0.58 + 0.42 * easeOut;
+      entDropY = -(1 - easeOut) * 42;
+      entAlpha = 0.32 + 0.68 * easeOut;
+    }
 
     // 1. Body kinematics
     const hoverY = Math.sin(t * 2.5) * 5.5;
     let bodyX = bossEntity.x;
-    let bodyY = bossEntity.y + hoverY;
-    let bodyScale = isPhase2 ? 1.05 : 1.0;
+    let bodyY = bossEntity.y + hoverY + entDropY;
+    let bodyScale = (isPhase2 ? 1.05 : 1.0) * entScale;
     let bodyRot = Math.sin(t * 1.6) * 0.035;
 
     if (inTransition) {
       const tremor = Math.sin(this.renderTime * 46) * 3.2;
       bodyX += tremor;
       bodyY -= 14 * Math.sin(p * Math.PI);
-      bodyScale = 1.08 + Math.sin(this.renderTime * 38) * 0.045;
+      bodyScale = (1.08 + Math.sin(this.renderTime * 38) * 0.045) * entScale;
       bodyRot = Math.sin(this.renderTime * 28) * 0.06;
     } else if (boss.attackKind === 'ink_verdict_ring') {
       bodyY -= p * 8;
-      bodyScale = 1.0 + p * 0.08;
+      bodyScale = (1.0 + p * 0.08) * entScale;
     }
 
     let bodyScaleX = bodyScale;
@@ -3559,32 +3893,49 @@ export class ArenaRenderer {
       .setVisible(true)
       .setPosition(bodyX, bodyY)
       .setScale(bodyScaleX, bodyScaleY)
-      .setRotation(bodyRot);
+      .setRotation(bodyRot)
+      .setAlpha(entAlpha);
 
     // 2. Right-side Giant Cinnabar Brush kinematics
     let brushX = bodyX + 70;
     let brushY = bodyY - 6 + Math.sin(t * 3.1 + 1.1) * 7.5;
     let brushRot = -0.22 + Math.sin(t * 2.2) * 0.07;
-    let brushScale = isPhase2 ? 1.08 : 1.0;
+    let brushScale = (isPhase2 ? 1.08 : 1.0) * entScale;
 
     if (inTransition) {
       brushX = bodyX + 86 + Math.sin(p * Math.PI) * 18;
       brushY = bodyY - 22;
       brushRot = -0.9 + p * 1.4;
-      brushScale = 1.14;
+      brushScale = 1.14 * entScale;
     } else if (boss.attackKind === 'fan_barrage') {
       // High ceremonial windup pulling back before sweeping the vermilion fan!
       brushX = bodyX + 74 + p * 18;
       brushY = bodyY - 16 - p * 26;
       brushRot = -0.25 - p * 1.05;
-      brushScale = 1.04 + p * 0.12;
+      brushScale = (1.04 + p * 0.12) * entScale;
     } else if (this.bossBrushSweepTimer > 0) {
-      const sweepT = 1 - this.bossBrushSweepTimer / 0.3;
+      const sweepDur = Math.max(0.01, this.bossBrushSweepDuration);
+      const sweepT = clamp(1 - this.bossBrushSweepTimer / sweepDur, 0, 1);
       const easeOut = 1 - (1 - sweepT) * (1 - sweepT);
-      brushX = bodyX + 54 - Math.sin(easeOut * Math.PI) * 36;
-      brushY = bodyY + 12;
-      brushRot = -1.2 + easeOut * 2.25;
-      brushScale = 1.12;
+      if (this.bossBrushSweepIsWave2) {
+        // Dramatic reverse backhand calligraphic whip for Phase 2 staggered Wave 2!
+        brushX = bodyX + 36 + Math.sin(easeOut * Math.PI) * 52;
+        brushY = bodyY + 10 - Math.sin(easeOut * Math.PI) * 18;
+        brushRot = 1.15 - easeOut * 2.35;
+        brushScale = 1.18 * entScale;
+      } else {
+        brushX = bodyX + 54 - Math.sin(easeOut * Math.PI) * 36;
+        brushY = bodyY + 12;
+        brushRot = -1.2 + easeOut * 2.25;
+        brushScale = 1.12 * entScale;
+      }
+    } else if (isWave2AimActive) {
+      // Brief backhand poise right before Wave 2 whips out
+      const w2p = clamp(boss.aimLines[0]?.progress ?? 0, 0, 1);
+      brushX = bodyX + 42 - w2p * 14;
+      brushY = bodyY + 14 - w2p * 16;
+      brushRot = 0.85 + w2p * 0.35;
+      brushScale = (1.08 + w2p * 0.1) * entScale;
     } else if (boss.attackKind === 'ink_verdict_ring') {
       // Pointed straight downward trembling as ink gathers for verdict shockwave
       brushX = bodyX + 66 + Math.sin(this.renderTime * 42) * 2.4;
@@ -3596,13 +3947,14 @@ export class ArenaRenderer {
       .setVisible(true)
       .setPosition(brushX, brushY)
       .setScale(brushScale)
-      .setRotation(brushRot);
+      .setRotation(brushRot)
+      .setAlpha(entAlpha);
 
     // 3. Left-side Floating Judgement Tablet kinematics
     let tabX = bodyX - 70;
     let tabY = bodyY - 4 + Math.sin(t * 2.7 + 2.8) * 8;
     let tabRot = 0.08 + Math.sin(t * 1.9 + 0.5) * 0.06;
-    let tabScale = isPhase2 ? 1.06 : 1.0;
+    let tabScale = (isPhase2 ? 1.06 : 1.0) * entScale;
 
     if (inTransition) {
       // Dramatic heavy downward judgement stamp on Phase 2 shift!
@@ -3610,20 +3962,21 @@ export class ArenaRenderer {
       tabX = bodyX - 78;
       tabY = bodyY + slamCurve;
       tabRot = (1 - p) * -0.18;
-      tabScale = 1.18;
+      tabScale = 1.18 * entScale;
     } else if (boss.attackKind === 'summon_minions') {
       // Rises high & pulses while summoning talisman puppets
       tabX = bodyX - 74;
       tabY = bodyY - 26 - p * 22;
       tabRot = Math.sin(this.renderTime * 22) * 0.14;
-      tabScale = 1.1 + p * 0.16;
+      tabScale = (1.1 + p * 0.16) * entScale;
     }
 
     this.bossTabletSprite
       .setVisible(true)
       .setPosition(tabX, tabY)
       .setScale(tabScale)
-      .setRotation(tabRot);
+      .setRotation(tabRot)
+      .setAlpha(entAlpha);
 
     // 4. Shared hit flash / status tint across all 3 parts (~3-frame 50ms direct hit flash)
     if (bossEntity.hitFlashTimer > 0.06) {
@@ -4642,6 +4995,47 @@ export class ArenaRenderer {
 
     if (this.activeImpactSparkCount > 0) {
       this.drawImpactSparks(g);
+    }
+
+    // Paper Judge fan_barrage 60% lock-on star glint at brush tip
+    if (this.paperJudgeLockGlintTimer > 0 && this.bossBrushSprite.visible) {
+      const glintFade = clamp(this.paperJudgeLockGlintTimer / 0.18, 0, 1);
+      const gx = this.bossBrushSprite.x;
+      const gy = this.bossBrushSprite.y - 12;
+      g.lineStyle(2.2 * glintFade + 0.6, DANGER_VERMILION, glintFade * 0.92);
+      g.strokeCircle(gx, gy, 10 + (1 - glintFade) * 18);
+      this.drawFourPointStar(g, gx, gy, 11 + (1 - glintFade) * 9, 0xfff3d6, glintFade * 0.96);
+    }
+
+    // Paper Judge vermilion brush-whip calligraphic arc & afterimage (Wave 1 + Phase 2 Wave 2)
+    if (this.bossBrushSweepTimer > 0 && this.bossBodySprite.visible) {
+      const sweepDur = Math.max(0.01, this.bossBrushSweepDuration);
+      const sweepT = clamp(1 - this.bossBrushSweepTimer / sweepDur, 0, 1);
+      const fade = Math.pow(1 - sweepT, 1.35);
+      const arcR = (this.bossBrushSweepIsWave2 ? 96 : 86) + sweepT * 20;
+      const span = this.bossBrushSweepIsWave2 ? 1.55 : 1.32;
+      const cx = this.bossBodySprite.x;
+      const cy = this.bossBodySprite.y;
+      const a0 = this.bossBrushSweepAngle - span * 0.5;
+      const a1 = this.bossBrushSweepAngle + span * 0.5;
+
+      g.lineStyle((this.bossBrushSweepIsWave2 ? 9.5 : 7.5) * fade + 1.5, DANGER_VERMILION, fade * 0.78);
+      g.beginPath();
+      g.arc(cx, cy, arcR, a0, a1, false);
+      g.strokePath();
+
+      g.lineStyle(3.2 * fade + 0.8, PALETTE.inkBlack, fade * 0.62);
+      g.beginPath();
+      g.arc(cx, cy, arcR - 10, a0 + 0.08, a1 - 0.08, false);
+      g.strokePath();
+
+      if (this.bossBrushSweepIsWave2) {
+        // Extra luminous ivory-gold trailing flourish distinguishing Phase 2 second whip
+        g.lineStyle(2.0 * fade + 0.5, 0xfff3d6, fade * 0.9);
+        g.beginPath();
+        g.arc(cx, cy, arcR + 4, a0 + 0.06, a1 - 0.06, false);
+        g.strokePath();
+      }
     }
 
     // Crisp vermilion (#C8412D) contact-damage pulse ring around the white lantern player
@@ -7219,6 +7613,7 @@ export class ArenaRenderer {
       this.bossDisplayHpRatio = ratio;
     }
 
+    const inTransition = boss.phaseTransitionTimer > 0;
     const isInkSea = boss.bossId === 'ink_sea_lord';
     const isPavilion = boss.bossId === 'thousand_lantern_pavilion';
     const phaseLabel = isInkSea
@@ -7235,9 +7630,11 @@ export class ArenaRenderer {
           ? '二阶'
           : '一阶';
     const titleStr =
-      isInkSea || isPavilion
-        ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
-        : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+      boss.bossId === 'paper_judge' && inTransition
+        ? '灯魇 · 纸面判官 · 二阶觉醒（免伤）'
+        : isInkSea || isPavilion
+          ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
+          : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);
@@ -7249,7 +7646,6 @@ export class ArenaRenderer {
       this.bossHudHpText.setText(hpStr);
     }
 
-    const inTransition = boss.phaseTransitionTimer > 0;
     const qRatio = Math.round(ratio * 2000);
     const qDisplayRatio = Math.round(this.bossDisplayHpRatio * 2000);
     if (
@@ -7357,6 +7753,160 @@ export class ArenaRenderer {
         barY - 1,
       );
     }
+  }
+
+  /**
+   * Screen-space cinnabar seal compass (深墨底 + 朱砂印章尖角方位箭头) clamped to the
+   * viewport safe box when Paper Judge moves near/outside the camera view.
+   * Pulse accelerates whenever the Boss is winding up an attack.
+   */
+  private hideBossOffscreenIndicator(): void {
+    if (this.bossOffscreenVisible) {
+      this.bossOffscreenGraphics.clear().setVisible(false);
+      this.bossOffscreenVisible = false;
+    }
+  }
+
+  private updateBossOffscreenIndicator(
+    boss: BossStateSnapshot | null,
+    enemies: readonly EnemyEntity[],
+    hasWicks: boolean,
+  ): void {
+    if (!boss || boss.bossId !== 'paper_judge' || boss.hp <= 0) {
+      this.hideBossOffscreenIndicator();
+      return;
+    }
+
+    let bossEntity: EnemyEntity | null = null;
+    for (let i = 0; i < enemies.length; i++) {
+      if (enemies[i].id === boss.enemyId) {
+        bossEntity = enemies[i];
+        break;
+      }
+    }
+    if (!bossEntity || bossEntity.hp <= 0) {
+      this.hideBossOffscreenIndicator();
+      return;
+    }
+
+    const cam = this.scene.cameras?.main;
+    if (!cam || cam.width <= 0 || cam.height <= 0) {
+      this.hideBossOffscreenIndicator();
+      return;
+    }
+
+    const viewW = cam.width;
+    const viewH = cam.height;
+    const zoom = cam.zoom > 0 ? cam.zoom : 1;
+    const halfViewW = viewW * 0.5;
+    const halfViewH = viewH * 0.5;
+    const screenX = (bossEntity.x - cam.scrollX - halfViewW) * zoom + halfViewW;
+    const screenY = (bossEntity.y - cam.scrollY - halfViewH) * zoom + halfViewH;
+
+    // Safe frame clearing top opaque Boss HUD bar (+44px + 3px shadow + 27px arrowhead tip) and bottom 185px hand dock
+    const bossBarTop =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : hasWicks
+          ? 134
+          : 104;
+    const safeMinX = 44;
+    const safeMaxX = Math.max(safeMinX + 40, viewW - 44);
+    const safeMinY = Math.min(viewH * 0.42, bossBarTop + 78);
+    const safeMaxY = Math.max(safeMinY + 40, viewH - 216);
+
+    const edgePad = 24;
+    const isNearOrOffscreen =
+      screenX < edgePad ||
+      screenX > viewW - edgePad ||
+      screenY < edgePad + 48 ||
+      screenY > viewH - 108;
+
+    if (!isNearOrOffscreen) {
+      this.hideBossOffscreenIndicator();
+      return;
+    }
+
+    const cx = (safeMinX + safeMaxX) * 0.5;
+    const cy = (safeMinY + safeMaxY) * 0.5;
+    const dx = screenX - cx;
+    const dy = screenY - cy;
+    const dist = Math.hypot(dx, dy);
+    const nx = dist > 1e-4 ? dx / dist : 0;
+    const ny = dist > 1e-4 ? dy / dist : -1;
+
+    // Ray-box intersection onto safe box perimeter [safeMinX, safeMaxX] x [safeMinY, safeMaxY]
+    const halfW = (safeMaxX - safeMinX) * 0.5;
+    const halfH = (safeMaxY - safeMinY) * 0.5;
+    const tx = Math.abs(nx) > 1e-5 ? halfW / Math.abs(nx) : Number.POSITIVE_INFINITY;
+    const ty = Math.abs(ny) > 1e-5 ? halfH / Math.abs(ny) : Number.POSITIVE_INFINITY;
+    const scaleT = Math.min(tx, ty);
+
+    this.bossOffscreenPosX = clamp(cx + nx * scaleT, safeMinX, safeMaxX);
+    this.bossOffscreenPosY = clamp(cy + ny * scaleT, safeMinY, safeMaxY);
+    const invZoom = 1 / zoom;
+    const drawX =
+      zoom === 1 ? this.bossOffscreenPosX : (this.bossOffscreenPosX - halfViewW) * invZoom + halfViewW;
+    const drawY =
+      zoom === 1 ? this.bossOffscreenPosY : (this.bossOffscreenPosY - halfViewH) * invZoom + halfViewH;
+
+    const isCharging =
+      boss.attackKind !== 'none' || boss.aimLines.length > 0 || boss.phaseTransitionTimer > 0;
+    const pulseFreq = isCharging ? 18 : 6;
+    const pulse = 0.5 + 0.5 * Math.sin(this.renderTime * pulseFreq);
+
+    const g = this.bossOffscreenGraphics;
+    g.clear().setVisible(true);
+    this.bossOffscreenVisible = true;
+
+    const ang = Math.atan2(ny, nx);
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const perpX = -sin;
+    const perpY = cos;
+
+    // Outer pulsing cinnabar seal halo when Boss is charging a move
+    if (isCharging) {
+      g.lineStyle(2.2 * invZoom, DANGER_VERMILION, 0.42 + pulse * 0.48);
+      g.strokeCircle(drawX, drawY, (19 + pulse * 5) * invZoom);
+    }
+
+    // Deep ink square stamp backdrop + crisp vermilion seal border
+    const halfBox = 12 * invZoom;
+    g.fillStyle(PALETTE.nightInk, 0.92);
+    g.fillRoundedRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2, 4 * invZoom);
+    g.lineStyle(2.0 * invZoom, DANGER_VERMILION, 0.86 + pulse * 0.14);
+    g.strokeRoundedRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2, 4 * invZoom);
+
+    // Inner vermilion seal dot (bright ivory core glint while charging)
+    g.fillStyle(DANGER_VERMILION, 0.88 + pulse * 0.12);
+    g.fillCircle(drawX, drawY, (isCharging ? 5.2 + pulse * 1.4 : 4.4) * invZoom);
+    if (isCharging) {
+      g.fillStyle(0xfff3d6, 0.72 + pulse * 0.28);
+      g.fillCircle(drawX, drawY, 2.2 * invZoom);
+    }
+
+    // Outward-pointing cinnabar arrowhead pointing directly toward Paper Judge
+    const tipDist = (24 + (isCharging ? pulse * 3 : 0)) * invZoom;
+    const baseDist = 13 * invZoom;
+    const wing = 7.5 * invZoom;
+    const tipX = drawX + cos * tipDist;
+    const tipY = drawY + sin * tipDist;
+    const baseX = drawX + cos * baseDist;
+    const baseY = drawY + sin * baseDist;
+    const leftX = baseX + perpX * wing;
+    const leftY = baseY + perpY * wing;
+    const rightX = baseX - perpX * wing;
+    const rightY = baseY - perpY * wing;
+    g.fillStyle(DANGER_VERMILION, 0.94);
+    g.fillTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
+    g.lineStyle(1.4 * invZoom, PALETTE.inkBlack, 0.92);
+    g.beginPath();
+    g.moveTo(tipX, tipY);
+    g.lineTo(leftX, leftY);
+    g.lineTo(rightX, rightY);
+    g.closePath();
+    g.strokePath();
   }
 
   private createOverlayBanner(width: number, height: number): {
