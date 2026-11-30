@@ -179,6 +179,111 @@ export function renderInkDropSvg(size = 16): string {
   </svg>`;
 }
 
+export type CastBurstSvgShape =
+  | 'dual_lotus_ring'
+  | 'lightning_sigil_ring'
+  | 'frost_crystal_hex'
+  | 'shadow_crescent_cross'
+  | 'ember_flame_halo'
+  | 'ink_ripple';
+
+/**
+ * 成牌爆发中央空心水墨几何纹章 SVG（严守 §7：空心通透绝不遮敌，仅内部 SVG 线条着色，无容器红橙外框/外发光）：
+ * - lightning_sigil_ring：雷门顺子 12 角锯齿雷环 + 四向折线闪电
+ * - frost_crystal_hex：霜门同素双层六角冰晶 + 六向雪花晶棱与冰菱
+ * - shadow_crescent_cross：影门重牌双新月墨弧 + 交叉双墨刃斩痕
+ * - dual_lotus_ring：并蒂融合双色八瓣并蒂莲环 + 双轨流转虚环
+ * - ember_flame_halo：烬门伴弃八向回旋空心墨焰环
+ * - ink_ripple：常规低阶轻墨水波纹
+ */
+export function renderCastBurstEmblemSvg(
+  shape: CastBurstSvgShape,
+  primaryColor: string,
+  secondaryColor: string,
+  size = 256,
+): string {
+  const ink = UI_THEME.inkBlack;
+  switch (shape) {
+    case 'lightning_sigil_ring':
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <polygon points="120,6 139,46 182,20 174,64 222,62 192,99 234,120 192,141 222,178 174,176 182,220 139,194 120,234 101,194 58,220 66,176 18,178 48,141 6,120 48,99 18,62 66,64 58,20 101,46" fill="${primaryColor}" fill-opacity="0.22" stroke="${ink}" stroke-width="6.5" stroke-linejoin="miter"/>
+        <polygon points="120,6 139,46 182,20 174,64 222,62 192,99 234,120 192,141 222,178 174,176 182,220 139,194 120,234 101,194 58,220 66,176 18,178 48,141 6,120 48,99 18,62 66,64 58,20 101,46" fill="none" stroke="${primaryColor}" stroke-width="4" stroke-linejoin="miter"/>
+        <circle cx="120" cy="120" r="64" stroke="${ink}" stroke-width="4.2" stroke-dasharray="12 8"/>
+        <circle cx="120" cy="120" r="64" stroke="${secondaryColor}" stroke-width="2.6" stroke-dasharray="12 8"/>
+        <path d="M120,12 L108,44 L130,47 L116,76" stroke="${ink}" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M120,12 L108,44 L130,47 L116,76" stroke="${secondaryColor}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M120,228 L132,196 L110,193 L124,164" stroke="${ink}" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M120,228 L132,196 L110,193 L124,164" stroke="${secondaryColor}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12,120 L44,132 L47,110 L76,124" stroke="${ink}" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12,120 L44,132 L47,110 L76,124" stroke="${secondaryColor}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M228,120 L196,108 L193,130 L164,116" stroke="${ink}" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M228,120 L196,108 L193,130 L164,116" stroke="${secondaryColor}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`;
+
+    case 'frost_crystal_hex':
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <polygon points="120,12 214,66 214,174 120,228 26,174 26,66" fill="${primaryColor}" fill-opacity="0.20" stroke="${ink}" stroke-width="6.5" stroke-linejoin="round"/>
+        <polygon points="120,12 214,66 214,174 120,228 26,174 26,66" fill="none" stroke="${primaryColor}" stroke-width="4.2" stroke-linejoin="round"/>
+        <polygon points="120,38 191,79 191,161 120,202 49,161 49,79" stroke="${ink}" stroke-width="4.4" stroke-linejoin="round"/>
+        <polygon points="120,38 191,79 191,161 120,202 49,161 49,79" stroke="${secondaryColor}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M120,14 V66 M120,174 V226 M28,67 L72,92 M168,148 L212,173 M212,67 L168,92 M72,148 L28,173" stroke="${ink}" stroke-width="6.6" stroke-linecap="round"/>
+        <path d="M120,14 V66 M120,174 V226 M28,67 L72,92 M168,148 L212,173 M212,67 L168,92 M72,148 L28,173" stroke="${primaryColor}" stroke-width="3.8" stroke-linecap="round"/>
+        <path d="M100,38 L120,56 L140,38 M100,202 L120,184 L140,202 M40,98 L65,89 L59,64 M200,142 L175,151 L181,176 M200,98 L175,89 L181,64 M40,142 L65,151 L59,176" stroke="${ink}" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M100,38 L120,56 L140,38 M100,202 L120,184 L140,202 M40,98 L65,89 L59,64 M200,142 L175,151 L181,176 M200,98 L175,89 L181,64 M40,142 L65,151 L59,176" stroke="${secondaryColor}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <polygon points="120,4 130,18 120,32 110,18" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <polygon points="120,208 130,222 120,236 110,222" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <polygon points="214,56 228,66 214,76 200,66" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <polygon points="26,164 40,174 26,184 12,174" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <polygon points="214,164 228,174 214,184 200,174" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <polygon points="26,56 40,66 26,76 12,66" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+      </svg>`;
+
+    case 'shadow_crescent_cross':
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <path d="M98,18 C36,30 8,90 26,152 C40,196 78,220 120,224 C80,206 56,166 56,120 C56,74 80,34 98,18 Z" fill="${primaryColor}" fill-opacity="0.40" stroke="${ink}" stroke-width="5.2" stroke-linejoin="round"/>
+        <path d="M98,18 C36,30 8,90 26,152 C40,196 78,220 120,224 C80,206 56,166 56,120 C56,74 80,34 98,18 Z" fill="none" stroke="${primaryColor}" stroke-width="3.2" stroke-linejoin="round"/>
+        <path d="M142,222 C204,210 232,150 214,88 C200,44 162,20 120,16 C160,34 184,74 184,120 C184,166 160,206 142,222 Z" fill="${primaryColor}" fill-opacity="0.40" stroke="${ink}" stroke-width="5.2" stroke-linejoin="round"/>
+        <path d="M142,222 C204,210 232,150 214,88 C200,44 162,20 120,16 C160,34 184,74 184,120 C184,166 160,206 142,222 Z" fill="none" stroke="${primaryColor}" stroke-width="3.2" stroke-linejoin="round"/>
+        <path d="M28,28 Q112,96 212,212" stroke="${ink}" stroke-width="9" stroke-linecap="round"/>
+        <path d="M28,28 Q112,96 212,212" stroke="${secondaryColor}" stroke-width="4.2" stroke-linecap="round"/>
+        <path d="M212,28 Q128,96 28,212" stroke="${ink}" stroke-width="9" stroke-linecap="round"/>
+        <path d="M212,28 Q128,96 28,212" stroke="${secondaryColor}" stroke-width="4.2" stroke-linecap="round"/>
+        <circle cx="120" cy="120" r="68" stroke="${primaryColor}" stroke-width="3.2" stroke-dasharray="16 10"/>
+        <circle cx="120" cy="20" r="6.5" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+        <circle cx="120" cy="220" r="6.5" fill="${secondaryColor}" stroke="${ink}" stroke-width="2"/>
+      </svg>`;
+
+    case 'dual_lotus_ring':
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <path d="M120,8 C142,32 142,58 120,78 C98,58 98,32 120,8 Z M120,232 C142,208 142,182 120,162 C98,182 98,208 120,232 Z M8,120 C32,98 58,98 78,120 C58,142 32,142 8,120 Z M232,120 C208,98 182,98 162,120 C182,142 208,142 232,120 Z" fill="${primaryColor}" fill-opacity="0.34" stroke="${ink}" stroke-width="5.2" stroke-linejoin="round"/>
+        <path d="M120,8 C142,32 142,58 120,78 C98,58 98,32 120,8 Z M120,232 C142,208 142,182 120,162 C98,182 98,208 120,232 Z M8,120 C32,98 58,98 78,120 C58,142 32,142 8,120 Z M232,120 C208,98 182,98 162,120 C182,142 208,142 232,120 Z" fill="none" stroke="${primaryColor}" stroke-width="3.4" stroke-linejoin="round"/>
+        <path d="M38,38 C66,42 86,62 90,90 C62,86 42,66 38,38 Z M202,38 C198,66 178,86 150,90 C154,62 174,42 202,38 Z M38,202 C42,174 62,154 90,150 C86,178 66,198 38,202 Z M202,202 C174,198 154,178 150,150 C178,154 198,174 202,202 Z" fill="${secondaryColor}" fill-opacity="0.36" stroke="${ink}" stroke-width="5.2" stroke-linejoin="round"/>
+        <path d="M38,38 C66,42 86,62 90,90 C62,86 42,66 38,38 Z M202,38 C198,66 178,86 150,90 C154,62 174,42 202,38 Z M38,202 C42,174 62,154 90,150 C86,178 66,198 38,202 Z M202,202 C174,198 154,178 150,150 C178,154 198,174 202,202 Z" fill="none" stroke="${secondaryColor}" stroke-width="3.4" stroke-linejoin="round"/>
+        <circle cx="120" cy="120" r="84" stroke="${primaryColor}" stroke-width="3.8" stroke-dasharray="20 14"/>
+        <circle cx="120" cy="120" r="70" stroke="${secondaryColor}" stroke-width="3.8" stroke-dasharray="14 20" stroke-dashoffset="16"/>
+        <polygon points="120,52 129,66 120,80 111,66" fill="${UI_THEME.lanternWarm}" stroke="${ink}" stroke-width="1.8"/>
+        <polygon points="120,160 129,174 120,188 111,174" fill="${UI_THEME.lanternWarm}" stroke="${ink}" stroke-width="1.8"/>
+      </svg>`;
+
+    case 'ember_flame_halo':
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <circle cx="120" cy="120" r="78" stroke="${ink}" stroke-width="5.8"/>
+        <circle cx="120" cy="120" r="78" stroke="${primaryColor}" stroke-width="3.8"/>
+        <circle cx="120" cy="120" r="62" stroke="${secondaryColor}" stroke-width="2.8" stroke-dasharray="10 8"/>
+        <path d="M120,10 C140,30 134,54 120,68 C106,54 100,30 120,10 Z M120,230 C140,210 134,186 120,172 C106,186 100,210 120,230 Z M10,120 C30,100 54,106 68,120 C54,134 30,140 10,120 Z M230,120 C210,100 186,106 172,120 C186,134 210,140 230,120 Z" fill="${primaryColor}" fill-opacity="0.30" stroke="${ink}" stroke-width="4.4" stroke-linejoin="round"/>
+        <path d="M120,10 C140,30 134,54 120,68 C106,54 100,30 120,10 Z M120,230 C140,210 134,186 120,172 C106,186 100,210 120,230 Z M10,120 C30,100 54,106 68,120 C54,134 30,140 10,120 Z M230,120 C210,100 186,106 172,120 C186,134 210,140 230,120 Z" fill="none" stroke="${primaryColor}" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M42,42 C68,46 82,66 80,82 C66,84 46,70 42,42 Z M198,42 C194,70 174,84 160,82 C158,66 172,46 198,42 Z M42,198 C46,170 66,156 80,158 C82,174 68,194 42,198 Z M198,198 C172,194 158,174 160,158 C174,156 194,170 198,198 Z" fill="${secondaryColor}" fill-opacity="0.34" stroke="${primaryColor}" stroke-width="2.8" stroke-linejoin="round"/>
+      </svg>`;
+
+    case 'ink_ripple':
+    default:
+      return `<svg class="iw-cast-burst-svg" width="${size}" height="${size}" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+        <circle cx="120" cy="120" r="88" stroke="${primaryColor}" stroke-width="3.2" stroke-opacity="0.72"/>
+        <circle cx="120" cy="120" r="64" stroke="${secondaryColor}" stroke-width="2.2" stroke-dasharray="10 8" stroke-opacity="0.58"/>
+      </svg>`;
+  }
+}
+
 /** 宣纸细微纤维噪声 SVG Data URI（纯程序化内联） */
 const XUAN_PAPER_GRAIN_URI =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.065'/%3E%3C/svg%3E";
@@ -1007,6 +1112,7 @@ const INKWICK_UI_CSS = `
 .iw-floating-final-score {
   position: absolute;
   transform: translate(-50%, -50%);
+  z-index: 2;
   font-weight: 900;
   line-height: 1;
   white-space: nowrap;
@@ -1045,6 +1151,77 @@ const INKWICK_UI_CSS = `
     0 4px 14px rgba(26, 23, 20, 0.55),
     0 0 26px rgba(242, 179, 91, 0.96);
   animation: iw-final-float-mega-800 800ms cubic-bezier(0.18, 0.9, 0.32, 1) forwards;
+}
+
+/* 战场中央成牌爆发空心流派几何纹章脉冲（严守 §7：全 px、无红橙外框/发光、pointer-events: none、空心不遮敌） */
+.iw-cast-burst-emblem {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 1;
+  animation: iw-cast-burst-expand 660ms cubic-bezier(0.16, 0.88, 0.3, 1) forwards;
+}
+.iw-cast-burst-emblem.is-intensity-0 {
+  animation-duration: 420ms;
+}
+.iw-cast-burst-emblem.is-intensity-0 .iw-cast-burst-svg-wrap {
+  opacity: 0.48;
+}
+.iw-cast-burst-emblem.is-intensity-1 {
+  animation-duration: 480ms;
+}
+.iw-cast-burst-emblem.is-intensity-2 {
+  animation-duration: 580ms;
+}
+.iw-cast-burst-emblem.is-intensity-3 {
+  animation-duration: 680ms;
+}
+.iw-cast-burst-svg-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.iw-cast-burst-svg {
+  display: block;
+  overflow: visible;
+}
+.iw-cast-burst-badge {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background-color: ${UI_THEME.xuanPaperLight};
+  color: ${UI_THEME.inkBlack};
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  box-shadow: 0 3px 10px rgba(26, 23, 20, 0.34);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+}
+.iw-cast-burst-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid ${UI_THEME.inkBlack};
+  flex-shrink: 0;
+}
+.iw-cast-burst-badge-dot.is-dual {
+  width: 12px;
+  border-radius: 999px;
 }
 
 .iw-score-card {
@@ -3474,6 +3651,17 @@ const INKWICK_UI_CSS = `
   32% { opacity: 1; transform: translate(-50%, -68%) scale(1.03) rotate(0deg); }
   74% { opacity: 1; transform: translate(-50%, -94%) scale(1.02) rotate(0deg); }
   100% { opacity: 0; transform: translate(-50%, -128%) scale(0.95) rotate(0deg); }
+}
+@keyframes iw-cast-burst-expand {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.46); }
+  18% { opacity: 0.98; transform: translate(-50%, -50%) scale(1.05); }
+  54% { opacity: 0.92; transform: translate(-50%, -50%) scale(1.1); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.28); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iw-cast-burst-emblem {
+    animation-duration: 380ms !important;
+  }
 }
 `;
 
