@@ -42,6 +42,7 @@ export interface RunStartPayload {
 
 export interface WalkerSelectUICallbacks {
   readonly onStartRun?: (payload: RunStartPayload) => void;
+  readonly onOpenCodex?: () => void;
   readonly onOpenSettings?: () => void;
   readonly onClose?: () => void;
 }
@@ -104,6 +105,13 @@ export class WalkerSelectUI {
 
     const modeTabs = createEl(doc, 'div', 'iw-mode-tabs');
     rightControls.appendChild(modeTabs);
+
+    if (this.callbacks.onOpenCodex) {
+      const codexBtn = createEl(doc, 'button', 'iw-btn-ghost', '墨烛图鉴');
+      codexBtn.type = 'button';
+      codexBtn.addEventListener('click', () => this.callbacks.onOpenCodex?.());
+      rightControls.appendChild(codexBtn);
+    }
 
     if (this.callbacks.onOpenSettings) {
       const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost', '音效与无障碍');
