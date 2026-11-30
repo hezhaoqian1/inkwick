@@ -1274,6 +1274,26 @@ describe('OnboardingGuideController 3-night progression', () => {
     );
     expect(passiveLantern.stage).toBe('n1_lantern');
     expect(passiveLantern.hideHandDock).toBe(false);
+    // Passive newcomer who hasn't cast yet retains 1–8 / E hotkey guidance inside n1_lantern
+    expect(passiveLantern.text).toContain('1–8');
+    expect(passiveLantern.text).toContain('E');
+
+    // F9 replay cancel late in Night 1 when both lanterns (litCount >= 2) were already lit
+    // must settle silently without falsely promising "本夜还将再亮一盏引灯"
+    const lateCancel = new OnboardingGuideController({ enabled: true });
+    lateCancel.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    lateCancel.update(makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }));
+    const lateView = lateCancel.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 32.0,
+        dt: 0.016,
+        night1LanternActive: false,
+        night1LanternLitCount: 2,
+      }),
+    );
+    expect(lateView.stage).not.toBe('n1_lantern_lit');
+    expect(lateView.visible).toBe(false);
   });
 
   it('transitions to n1_lantern_lit on night1LanternLitCount >= 1, auto-hides at 3.8s, and handles dismissCurrent/resetForNewRun', () => {
@@ -1987,7 +2007,13 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(textEl.textContent).toContain('暖金引灯阵');
     expect(textEl.textContent).toContain('蓄力');
     expect(textEl.textContent).toContain('成牌');
-    expect(textEl.textContent).toContain('墨滴与补牌');
+    expect(textEl.textContent).toContain('1–8');
+    expect(textEl.textContent).toContain('E');
+    expect(
+      textEl.children
+        .filter((el) => 'tagName' in el && el.tagName === 'KBD')
+        .map((el) => el.textContent),
+    ).toEqual(['1–8', 'E']);
 
     // 60Hz steady-state update during n1_lantern performs ZERO DOM mutations
     const lanternBaseline = root.collectMutationTotal();
@@ -2066,7 +2092,10 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     );
 
     // All updated copy must contain zero internal English identifiers or underscore field names
-    for (const view of [vLantern, vLit, vShop1, vN2Tip, vShop2]) {
+    // (n1_lantern keycap variant uses only the single keyboard cap 'E' alongside CJK text)
+    expect(vLantern.tag).not.toMatch(/[A-Za-z_]/);
+    expect(vLantern.text.replace(/\bE\b/g, '')).not.toMatch(/[A-Za-z_]/);
+    for (const view of [vLit, vShop1, vN2Tip, vShop2]) {
       expect(view.tag).not.toMatch(/[A-Za-z_]/);
       expect(view.text).not.toMatch(/[A-Za-z_]/);
     }

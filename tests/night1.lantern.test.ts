@@ -336,4 +336,39 @@ describe('Night 1 Dedicated Non-Numeric Mechanic — 初夜引灯 (Guiding Lante
     expect(computeNightBannerAlpha(2.4)).toBe(0);
     expect(computeNightBannerAlpha(5.0)).toBe(0);
   });
+
+  it('includes player body overlap in Path A stand-inside detection and reuses a zero-allocation night1Lantern snapshot object', () => {
+    const sim = new CombatSim({
+      seed: 'night1-lantern-audit-edge',
+      walkerId: 'lantern_bearer',
+      startingStats: { maxHp: 999, hpRegen: 20 },
+    });
+
+    // Step to Night 1 beacon #1 spawn at 11.0s (tick 660)
+    for (let i = 0; i < 60 * 11 + 2; i++) {
+      sim.step(IDLE);
+    }
+    const snapA = sim.getSnapshot();
+    const snapB = sim.getSnapshot();
+    expect(snapA.night1Lantern).not.toBeNull();
+    // Zero-allocation snapshot cache: consecutive getSnapshot() calls share cached night1Lantern reference
+    expect(snapB.night1Lantern).toBe(snapA.night1Lantern);
+
+    const lx = snapA.night1Lantern!.x;
+    const ly = snapA.night1Lantern!.y;
+    // Place player visually stepping onto the golden rim (dist = 109px > 104px, <= 104 + 14*0.6 = 112.4px)
+    const mutablePlayer = (sim as unknown as { player: { x: number; y: number } }).player;
+    mutablePlayer.x = lx + 109;
+    mutablePlayer.y = ly;
+    sim.step(IDLE);
+    expect(sim.getSnapshot().night1Lantern?.playerInside).toBe(true);
+    expect(sim.getSnapshot().night1Lantern?.chargeSec).toBeGreaterThan(0);
+
+    // Clearly outside rim (dist = 122px > 112.4px) counts as outside and decays charge
+    const chargeBefore = sim.getSnapshot().night1Lantern!.chargeSec;
+    mutablePlayer.x = lx + 122;
+    sim.step(IDLE);
+    expect(sim.getSnapshot().night1Lantern?.playerInside).toBe(false);
+    expect(sim.getSnapshot().night1Lantern!.chargeSec).toBeLessThan(chargeBefore);
+  });
 });

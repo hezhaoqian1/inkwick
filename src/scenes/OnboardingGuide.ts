@@ -139,6 +139,12 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
   },
 };
 
+const N1_LANTERN_WITH_KEYCAPS_COPY: StageCopy = {
+  tag: '初夜 · 引灯阵',
+  text: '暖金引灯阵亮起！进圈蓄力，或按 1–8 选成牌 E 瞬点清场',
+  placement: 'combat-top',
+};
+
 const N2_FEEDBACK_MADE_HAND_COPY: StageCopy = {
   tag: '成牌增威',
   text: '漂亮！成牌威力远胜散牌；满 8 张手牌时最左牌会燃尽',
@@ -285,6 +291,7 @@ export class OnboardingGuideController {
   private n1CombatDone = false;
   private n1LanternShown = false;
   private n1LanternCelebrated = false;
+  private n1LanternNeedsKeycapHint = false;
   private n2CombatDone = false;
   private n2FeedbackMadeHand = false;
 
@@ -333,6 +340,7 @@ export class OnboardingGuideController {
     this.n1CombatDone = false;
     this.n1LanternShown = false;
     this.n1LanternCelebrated = false;
+    this.n1LanternNeedsKeycapHint = false;
     this.n2CombatDone = false;
     this.n2FeedbackMadeHand = false;
     this.wasHandHidden = false;
@@ -635,7 +643,19 @@ export class OnboardingGuideController {
       return handJustRevealed;
     }
 
-    if (!this.n1LanternCelebrated && night1LanternLitCount > 0) {
+    if (!this.n1LanternCelebrated && night1LanternLitCount >= 2) {
+      // Both Night 1 lanterns are already lit (e.g. F9 replay cancel late in Night 1):
+      // settle silently so we never falsely promise another lantern or leave stale Night 1 tips up.
+      this.n1CombatDone = true;
+      this.n1LanternShown = true;
+      this.n1LanternCelebrated = true;
+      this.currentStage = null;
+      this.stageAge = 0;
+      this.stageDismissed = false;
+      return handJustRevealed;
+    }
+
+    if (!this.n1LanternCelebrated && night1LanternLitCount === 1) {
       this.n1CombatDone = true;
       this.n1LanternShown = true;
       this.n1LanternCelebrated = true;
@@ -662,8 +682,11 @@ export class OnboardingGuideController {
     }
 
     if (!this.n1LanternShown && night1LanternActive) {
+      // Carry compact 1-8 / E keycaps into n1_lantern when the player has not cast yet so
+      // passive newcomers whose n1_hand_reveal appeared at 9.5s never lose hotkey instructions at 11.0s.
       this.n1CombatDone = true;
       this.n1LanternShown = true;
+      this.n1LanternNeedsKeycapHint = castsThisNight === 0;
       this.enterStage('n1_lantern');
       return handJustRevealed;
     }
@@ -782,6 +805,9 @@ export class OnboardingGuideController {
   }
 
   private resolveStageCopy(stage: OnboardingStageId, hasWicks: boolean): StageCopy {
+    if (stage === 'n1_lantern' && this.n1LanternNeedsKeycapHint) {
+      return N1_LANTERN_WITH_KEYCAPS_COPY;
+    }
     if (stage === 'n2_feedback') {
       return this.n2FeedbackMadeHand
         ? N2_FEEDBACK_MADE_HAND_COPY

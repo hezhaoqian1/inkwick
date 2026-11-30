@@ -188,6 +188,8 @@ interface StubGraphics {
   strokeRect(): StubGraphics;
   strokeRoundedRect(): StubGraphics;
   strokeCircle(x?: number, y?: number, r?: number): StubGraphics;
+  strokeEllipse(): StubGraphics;
+  strokeTriangle(): StubGraphics;
   lineBetween(): StubGraphics;
   beginPath(): StubGraphics;
   moveTo(): StubGraphics;
@@ -284,6 +286,8 @@ function createStubPhaserScene(width = 1280, height = 720) {
       strokeRect() { return g; },
       strokeRoundedRect() { return g; },
       strokeCircle(x = 0, y = 0, r = 0) { g.strokeCircles.push({ x, y, r }); return g; },
+      strokeEllipse() { return g; },
+      strokeTriangle() { return g; },
       lineBetween() { g.lineBetweenCount += 1; return g; },
       beginPath() { return g; },
       moveTo() { return g; },
@@ -6692,5 +6696,110 @@ describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost 
     expect(emberA.secondaryVfxCount).toBe(8);
     expect(emberB.hash).toBe(emberA.hash);
     expect(emberB.secondaryVfxCoords).toEqual(emberA.secondaryVfxCoords);
+  });
+
+  it('4-Axis Audit Regression: quantizes lantern charge text uploads, stabilizes Boss Night banner Y, resets externalBossHudTopY, and avoids onboarding slip / viewport edge clipping', () => {
+    const { scene, mainCam } = createStubPhaserScene(1280, 720);
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, {
+      width: 1600,
+      height: 1200,
+      wallInset: 48,
+    });
+    const internal = renderer as unknown as {
+      night1LanternLabel: StubText;
+      nightBannerContainer: { x: number; y: number; visible: boolean };
+      externalBossHudTopY: number | null;
+    };
+
+    // 1) Quantized lantern charge text: 66 charging frames must upload <= 6 times (NOT 66x 60Hz Hi-DPI uploads!)
+    const baseSim = new CombatSim({
+      seed: 'audit-4axis-n1-charge',
+      walkerId: 'lantern_bearer',
+      startingStats: { maxHp: 999, hpRegen: 20 },
+    });
+    for (let i = 0; i < 60 * 11 + 1; i++) baseSim.step({ moveX: 0, moveY: 0, dash: false });
+    const n1Snap = baseSim.getSnapshot();
+    expect(n1Snap.night1Lantern).not.toBeNull();
+    const baseUploads = internal.night1LanternLabel.uploadCount;
+    for (let step = 0; step < 66; step++) {
+      const fakeSnap = {
+        ...n1Snap,
+        night1Lantern: {
+          ...n1Snap.night1Lantern!,
+          playerInside: true,
+          chargeSec: (step / 66) * 1.1,
+          chargeRequired: 1.1,
+        },
+      };
+      renderer.render(fakeSnap, 1 / 60);
+    }
+    const chargeUploads = internal.night1LanternLabel.uploadCount - baseUploads;
+    expect(chargeUploads).toBeGreaterThanOrEqual(1);
+    expect(chargeUploads).toBeLessThanOrEqual(6);
+
+    // 2) Distinct in-cast-range vs far-outside copy + onboardingSlipVisible top-flip + horizontal clamping
+    renderer.setOnboardingSlipVisible(true);
+    renderer.setBossHudTopY(134);
+    const leftEdgeTopSnap = {
+      ...n1Snap,
+      player: { ...n1Snap.player, x: 400, y: 400 },
+      night1Lantern: {
+        ...n1Snap.night1Lantern!,
+        x: mainCam.scrollX + 30,
+        y: mainCam.scrollY + 150,
+        radius: 104,
+        playerInside: false,
+        chargeSec: 0,
+      },
+    };
+    renderer.render(leftEdgeTopSnap, 1 / 60);
+    expect(internal.night1LanternLabel.text).toContain('靠近入阵或圈边出成牌');
+    // Clamped horizontally inside [scrollX + 132, scrollX + width - 132] and flipped below ring
+    expect(internal.night1LanternLabel.x).toBeGreaterThanOrEqual(mainCam.scrollX + 132);
+    expect(internal.night1LanternLabel.y).toBeGreaterThan(leftEdgeTopSnap.night1Lantern.y);
+
+    const castRangeSnap = {
+      ...leftEdgeTopSnap,
+      player: {
+        ...leftEdgeTopSnap.player,
+        x: leftEdgeTopSnap.night1Lantern.x + 140,
+        y: leftEdgeTopSnap.night1Lantern.y,
+      },
+    };
+    renderer.render(castRangeSnap, 1 / 60);
+    expect(internal.night1LanternLabel.text).toContain('圈边出成牌瞬点');
+
+    // 3) resetTransientVfx() clears stale externalBossHudTopY across nights/runs
+    expect(internal.externalBossHudTopY).toBe(134);
+    renderer.resetTransientVfx(800, 600);
+    expect(internal.externalBossHudTopY).toBeNull();
+
+    // 4) Boss Night 7 banner reserves Boss HP bar height from frame 0 -> 0px jump at tick 30 boss spawn!
+    renderer.setOnboardingSlipVisible(false);
+    renderer.setNightBannerSuppressed(false);
+    renderer.setBossHudTopY(140);
+    const bossSim = new CombatSim({
+      seed: 'audit-4axis-n7-boss-banner',
+      walkerId: 'lantern_bearer',
+      night: 7,
+      startingStats: { maxHp: 999, hpRegen: 20 },
+    });
+    for (let i = 0; i < 20; i++) bossSim.step({ moveX: 0, moveY: 0, dash: false });
+    const preBossSnap = bossSim.getSnapshot();
+    expect(preBossSnap.boss).toBeNull();
+    renderer.render(preBossSnap, 1 / 60);
+    const yBeforeBossSpawn = internal.nightBannerContainer.y;
+    expect(internal.nightBannerContainer.visible).toBe(true);
+
+    for (let i = 0; i < 16; i++) bossSim.step({ moveX: 0, moveY: 0, dash: false });
+    const postBossSnap = bossSim.getSnapshot();
+    expect(postBossSnap.boss).not.toBeNull();
+    renderer.render(postBossSnap, 1 / 60);
+    const yAfterBossSpawn = internal.nightBannerContainer.y;
+    expect(internal.nightBannerContainer.visible).toBe(true);
+    // Both pre-spawn and post-spawn at alpha=1 sit at exact same Y (0px jump!)
+    expect(Math.abs(yAfterBossSpawn - yBeforeBossSpawn)).toBeLessThan(0.5);
+
+    renderer.destroy();
   });
 });

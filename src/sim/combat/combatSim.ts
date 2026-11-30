@@ -93,6 +93,7 @@ import {
   type EnemyEntity,
   type HazardEntity,
   type InkDropEntity,
+  type Night1LanternState,
   type OrbitalEntity,
   type PlayerState,
   type ProjectileEntity,
@@ -663,6 +664,18 @@ export class CombatSim {
   private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZoneTimers: number[] = [];
   private night1Lantern: MutableNight1Lantern | null = null;
+  private readonly night1LanternSnapshotCache: MutableNight1Lantern & { litCount: number } = {
+    index: 0,
+    x: 0,
+    y: 0,
+    radius: NIGHT1_LANTERN_RADIUS_PX,
+    timeRemaining: 0,
+    maxDuration: NIGHT1_LANTERN_DURATION_SEC,
+    chargeSec: 0,
+    chargeRequired: NIGHT1_LANTERN_CHARGE_SEC,
+    playerInside: false,
+    litCount: 0,
+  };
   private night1LanternSpawnMask = 0;
   private night1LanternsLit = 0;
   private readonly inkSeaZoneTotals: number[] = [];
@@ -1915,22 +1928,26 @@ export class CombatSim {
       cards: this.getCardState(),
       wicks: this.wicks,
       boss: this.buildActiveBossSnapshot(),
-      night1Lantern: this.night1Lantern
-        ? {
-            index: this.night1Lantern.index,
-            x: this.night1Lantern.x,
-            y: this.night1Lantern.y,
-            radius: this.night1Lantern.radius,
-            timeRemaining: this.night1Lantern.timeRemaining,
-            maxDuration: this.night1Lantern.maxDuration,
-            chargeSec: this.night1Lantern.chargeSec,
-            chargeRequired: this.night1Lantern.chargeRequired,
-            playerInside: this.night1Lantern.playerInside,
-            litCount: this.night1LanternsLit,
-          }
-        : null,
+      night1Lantern: this.buildNight1LanternSnapshot(),
       night1LanternsLit: this.night1LanternsLit,
     };
+  }
+
+  private buildNight1LanternSnapshot(): Night1LanternState | null {
+    const nl = this.night1Lantern;
+    if (!nl) return null;
+    const out = this.night1LanternSnapshotCache;
+    out.index = nl.index;
+    out.x = nl.x;
+    out.y = nl.y;
+    out.radius = nl.radius;
+    out.timeRemaining = nl.timeRemaining;
+    out.maxDuration = nl.maxDuration;
+    out.chargeSec = nl.chargeSec;
+    out.chargeRequired = nl.chargeRequired;
+    out.playerInside = nl.playerInside;
+    out.litCount = this.night1LanternsLit;
+    return out;
   }
 
   private buildActiveBossSnapshot(): BossStateSnapshot | null {
@@ -5952,7 +5969,9 @@ export class CombatSim {
     lantern.timeRemaining = Math.max(0, lantern.timeRemaining - dt);
     const dx = this.player.x - lantern.x;
     const dy = this.player.y - lantern.y;
-    const inside = dx * dx + dy * dy <= lantern.radius * lantern.radius;
+    // Include 60% of player body radius so stepping visibly across the warm-gold rim counts as inside
+    const standRadius = lantern.radius + this.player.radius * 0.6;
+    const inside = dx * dx + dy * dy <= standRadius * standRadius;
     lantern.playerInside = inside;
 
     if (inside) {

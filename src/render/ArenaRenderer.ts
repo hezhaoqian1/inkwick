@@ -20,23 +20,24 @@ import {
   type WickState,
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
-import type {
-  ArenaConfig,
-  BossAttackKind,
-  BossLanternPillar,
-  BossStateSnapshot,
-  BossTelemetryZone,
-  CombatSnapshot,
-  EnemyEntity,
-  HazardEntity,
-  InkDropEntity,
-  Night1LanternState,
-  OrbitalEntity,
-  PlayerState,
-  ProjectileEntity,
-  ShockwaveEffect,
-  SlashEffect,
-  SpellVisualEffect,
+import {
+  NIGHT1_LANTERN_CAST_RANGE_PX,
+  type ArenaConfig,
+  type BossAttackKind,
+  type BossLanternPillar,
+  type BossStateSnapshot,
+  type BossTelemetryZone,
+  type CombatSnapshot,
+  type EnemyEntity,
+  type HazardEntity,
+  type InkDropEntity,
+  type Night1LanternState,
+  type OrbitalEntity,
+  type PlayerState,
+  type ProjectileEntity,
+  type ShockwaveEffect,
+  type SlashEffect,
+  type SpellVisualEffect,
 } from '../sim/combat';
 import {
   ENEMY_VISUAL_SPECS,
@@ -473,6 +474,7 @@ export class ArenaRenderer {
   private readonly nightBannerTitle: Phaser.GameObjects.Text;
   private readonly nightBannerSubtitle: Phaser.GameObjects.Text;
   private nightBannerSuppressed = false;
+  private onboardingSlipVisible = false;
   private lastNightBannerNight = -1;
   private lastNightBannerWidth = -1;
 
@@ -836,6 +838,11 @@ export class ArenaRenderer {
     }
   }
 
+  /** Track whether the top-center DOM onboarding slip is visible so world labels avoid colliding with it. */
+  setOnboardingSlipVisible(visible: boolean): void {
+    this.onboardingSlipVisible = visible;
+  }
+
   /**
    * Consume visual hitstop purely in the render accumulator so FixedStepClock remains
    * 100% deterministic. Cooldowns tick down ONLY during un-frozen live time (never during
@@ -1151,6 +1158,7 @@ export class ArenaRenderer {
     this.lastBossAttackKind = 'none';
     this.bossDisplayHpRatio = 1;
     this.bossHudActive = false;
+    this.externalBossHudTopY = null;
     this.lastBossBarVisible = false;
     this.lastBossBarMaxPhases = -1;
     this.bossHudContainer.setVisible(false);
@@ -1607,6 +1615,7 @@ export class ArenaRenderer {
     this.bossHudActive = activeBoss !== null && activeBoss.hp > 0;
     this.syncCameraBounds();
     this.updateCamera(snapshot.player, dt);
+    this.syncNight1LanternLabel(snapshot);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
@@ -1891,7 +1900,7 @@ export class ArenaRenderer {
           color: PALETTE_HEX.inkBlack,
           stroke: '#F8F4EA',
           strokeThickness: 3,
-          resolution: 2,
+          resolution: 1.5,
         })
         .setOrigin(0.5)
         .setDepth(18)
@@ -2573,8 +2582,6 @@ export class ArenaRenderer {
     // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
     if (night1Lantern) {
       this.drawNight1GuidingLantern(g, night1Lantern, player);
-    } else if (this.night1LanternLabel.visible) {
-      this.night1LanternLabel.setVisible(false);
     }
 
     // 0. Night 20 Encroaching Ink Sea boundary (strictly on hazardGraphics depth 5.5 < player depth 12)
@@ -4568,12 +4575,32 @@ export class ArenaRenderer {
     const fadeIn = clamp((maxDuration - timeRemaining) / 0.35, 0, 1);
     const fadeOut = clamp(timeRemaining / 0.9, 0, 1);
     const visAlpha = Math.min(fadeIn, fadeOut);
+    const rot = this.renderTime * 0.55;
 
-    // 1. Soft warm candle-gold inner fill (brighter while charging inside)
-    g.fillStyle(PALETTE.lanternWarm, (playerInside ? 0.22 : 0.11 + pulse * 0.04) * visAlpha);
+    const playerDist = player ? Math.hypot(x - player.x, y - player.y) : Infinity;
+    const inCastRange = !playerInside && playerDist <= NIGHT1_LANTERN_CAST_RANGE_PX;
+
+    // 1. Soft warm candle-gold inner fill (brighter while charging inside or within cast-ignition perimeter)
+    g.fillStyle(
+      PALETTE.lanternWarm,
+      (playerInside ? 0.22 : inCastRange ? 0.15 + pulse * 0.04 : 0.11 + pulse * 0.04) * visAlpha,
+    );
     g.fillCircle(x, y, radius);
     g.fillStyle(PALETTE.lanternWarm, (0.16 + pulse * 0.08) * visAlpha);
     g.fillCircle(x, y, 28 + pulse * 5);
+
+    // 1b. Dashed outer cast-ignition perimeter (185px Path B range so players clearly see exact instant-ignite zone)
+    const castDashCount = 24;
+    const castArcStep = (Math.PI * 2) / castDashCount;
+    const castDashAlpha = (inCastRange ? 0.62 + pulse * 0.18 : 0.3) * visAlpha;
+    g.lineStyle(inCastRange ? 2.2 : 1.4, inCastRange ? PALETTE.lanternWarm : 0x8c6324, castDashAlpha);
+    for (let k = 0; k < castDashCount; k++) {
+      const a0 = rot * 0.4 + k * castArcStep;
+      const a1 = a0 + castArcStep * 0.48;
+      g.beginPath();
+      g.arc(x, y, NIGHT1_LANTERN_CAST_RANGE_PX, a0, a1, false);
+      g.strokePath();
+    }
 
     // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)
     g.lineStyle(3.0, PALETTE.inkBlack, 0.55 * visAlpha);
@@ -4582,7 +4609,6 @@ export class ArenaRenderer {
     g.strokeCircle(x, y, radius);
 
     // 3. Eight subtle rotating calligraphy tick marks around the perimeter
-    const rot = this.renderTime * 0.55;
     g.lineStyle(1.8, PALETTE.inkBlack, 0.5 * visAlpha);
     for (let k = 0; k < 8; k++) {
       const a = rot + (k / 8) * Math.PI * 2;
@@ -4629,39 +4655,91 @@ export class ArenaRenderer {
     g.lineBetween(x, bobY + 15, x, bobY + 23);
 
     // 7. Gentle directional pointer around player when lantern is far (> 210px)
-    if (player) {
+    if (player && playerDist > 210) {
       const dx = x - player.x;
       const dy = y - player.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 210) {
-        const ang = Math.atan2(dy, dx);
-        const px = player.x + Math.cos(ang) * 56;
-        const py = player.y + Math.sin(ang) * 56;
-        const tipX = player.x + Math.cos(ang) * 68;
-        const tipY = player.y + Math.sin(ang) * 68;
-        const perpX = -Math.sin(ang) * 7;
-        const perpY = Math.cos(ang) * 7;
-        g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
-        g.fillTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
-        g.lineStyle(1.6, PALETTE.inkBlack, 0.82 * visAlpha);
-        g.strokeTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+      const ang = Math.atan2(dy, dx);
+      const px = player.x + Math.cos(ang) * 56;
+      const py = player.y + Math.sin(ang) * 56;
+      const tipX = player.x + Math.cos(ang) * 68;
+      const tipY = player.y + Math.sin(ang) * 68;
+      const perpX = -Math.sin(ang) * 7;
+      const perpY = Math.cos(ang) * 7;
+      g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
+      g.fillTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+      g.lineStyle(1.6, PALETTE.inkBlack, 0.82 * visAlpha);
+      g.strokeTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+    }
+  }
+
+  /**
+   * Positions & updates the Night 1 Guiding Lantern world label AFTER updateCamera() so there is
+   * zero 1-frame camera lag, quantized 20% charge steps (<= 5 GPU text uploads over 1.1s instead of 66),
+   * dynamic clearance under active DOM onboarding slips/wick bars, and horizontal/bottom viewport clamping.
+   */
+  private syncNight1LanternLabel(snapshot: CombatSnapshot): void {
+    const lantern = snapshot.phase === 'combat' ? snapshot.night1Lantern : null;
+    if (!lantern) {
+      if (this.night1LanternLabel.visible) {
+        this.night1LanternLabel.setVisible(false);
       }
+      return;
     }
 
-    // 8. Crisp world-space Chinese prompt above ring
-    const nextLabel = playerInside
-      ? `初夜引灯 · 充能 ${Math.round(chargeFrac * 100)}%`
-      : `初夜引灯 · 入阵或出成牌 (${Math.ceil(timeRemaining)}s)`;
+    const { x, y, radius, timeRemaining, maxDuration, chargeSec, chargeRequired, playerInside } =
+      lantern;
+    const chargeFrac = chargeRequired > 0 ? clamp(chargeSec / chargeRequired, 0, 1) : 0;
+    const fadeIn = clamp((maxDuration - timeRemaining) / 0.35, 0, 1);
+    const fadeOut = clamp(timeRemaining / 0.9, 0, 1);
+    const visAlpha = Math.min(fadeIn, fadeOut);
+    const playerDist = Math.hypot(x - snapshot.player.x, y - snapshot.player.y);
+    const inCastRange = !playerInside && playerDist <= NIGHT1_LANTERN_CAST_RANGE_PX;
+
+    let nextLabel: string;
+    if (playerInside) {
+      const chargePctStep = Math.min(100, Math.floor(chargeFrac * 5) * 20);
+      nextLabel = `初夜引灯 · 充能中 ${chargePctStep}%`;
+    } else if (inCastRange) {
+      nextLabel = `初夜引灯 · 圈边出成牌瞬点 (${Math.ceil(timeRemaining)}s)`;
+    } else {
+      nextLabel = `初夜引灯 · 靠近入阵或圈边出成牌 (${Math.ceil(timeRemaining)}s)`;
+    }
     if (nextLabel !== this.lastNight1LanternLabelStr) {
       this.night1LanternLabel.setText(nextLabel);
       this.lastNight1LanternLabelStr = nextLabel;
     }
+
     const cam = this.scene.cameras?.main;
-    const topSafeWorldY = cam ? cam.scrollY + 124 : 0;
-    const placeBelow = y - radius - 26 < topSafeWorldY;
+    const hudBottomScreenY =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104;
+    const topSafeScreenY = this.onboardingSlipVisible
+      ? Math.max(174, hudBottomScreenY + 64)
+      : Math.max(124, hudBottomScreenY + 14);
+    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY : topSafeScreenY;
+    const placeBelow = y - radius - 28 < topSafeWorldY;
+
+    let labelX = x;
+    let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
+    if (cam) {
+      const halfPad = 132;
+      if (cam.width >= halfPad * 2) {
+        labelX = clamp(labelX, cam.scrollX + halfPad, cam.scrollX + cam.width - halfPad);
+      } else {
+        labelX = cam.scrollX + cam.width * 0.5;
+      }
+      if (placeBelow) {
+        const bottomSafeWorldY = cam.scrollY + Math.max(topSafeScreenY + 24, cam.height - 178);
+        labelY = Math.min(labelY, bottomSafeWorldY);
+      }
+    }
+
     this.night1LanternLabel
       .setOrigin(0.5, placeBelow ? 0 : 1)
-      .setPosition(x, placeBelow ? y + radius + 12 : y - radius - 10)
+      .setPosition(labelX, labelY)
       .setAlpha(visAlpha)
       .setVisible(true);
   }
@@ -6682,19 +6760,21 @@ export class ArenaRenderer {
 
     const scaleWidth = this.scene.scale?.width ?? 1280;
     const cx = Math.round(scaleWidth * 0.5);
+    const copy = formatNightBannerCopy(snapshot.night);
     const baseTopY =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
         : snapshot.wicks.length > 0
           ? 134
           : 104;
-    const topY = this.bossHudActive ? baseTopY + 44 + 40 : baseTopY + 40;
+    // Reserve the 44px Boss HP bar slot from tick 0 on Boss nights so the banner NEVER jumps +44px mid-flight at tick 30
+    const reserveBossHud = this.bossHudActive || copy.isBoss;
+    const topY = reserveBossHud ? baseTopY + 44 + 40 : baseTopY + 40;
 
     if (
       snapshot.night !== this.lastNightBannerNight ||
       scaleWidth !== this.lastNightBannerWidth
     ) {
-      const copy = formatNightBannerCopy(snapshot.night);
       this.lastNightBannerNight = snapshot.night;
       this.lastNightBannerWidth = scaleWidth;
       this.nightBannerTitle.setText(copy.title);

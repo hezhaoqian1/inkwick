@@ -1473,8 +1473,9 @@ export class ArenaScene extends Phaser.Scene {
     selectedIndices: readonly number[],
     preview: ReturnType<CombatSim['previewCast']>,
   ): void {
-    this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
+    // Sync onboarding BEFORE rendering so night-banner suppression & lantern top-HUD clearance apply on the exact same frame
     this.syncOnboarding(snap, onboardingDt);
+    this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
     this.syncCombatOverlay(snap);
     this.updateDebugPanel(snap, dt);
   }
@@ -1562,6 +1563,7 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     this.onboardingHandHidden = view.hideHandDock;
+    this.arenaRenderer?.setOnboardingSlipVisible(view.visible);
     this.arenaRenderer?.setNightBannerSuppressed(
       view.visible ||
         slipSuppressed ||
@@ -1764,15 +1766,16 @@ export class ArenaScene extends Phaser.Scene {
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
     const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const hasActiveBoss = inActiveCombat && snap.boss !== null && snap.boss.hp > 0;
+    const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
     const needsWickRect =
-      inActiveCombat && (hasActiveBoss || snap.wicks.length > 0);
+      inActiveCombat && (hasActiveBoss || isBossNight || snap.wicks.length > 0);
     const needsCanvasRect = handVisibleInCombat || needsWickRect;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
     const plan = planOverlayRectMeasurements({
       inActiveCombat,
       handVisibleInCombat,
-      hasActiveBoss,
+      hasActiveBoss: hasActiveBoss || isBossNight,
       hasWicks: snap.wicks.length > 0,
       viewportRectsDirty: this.viewportRectsDirty,
       dockRectDirty: this.dockRectDirty,
@@ -1919,10 +1922,13 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     if (needsWickRect) {
-      this.syncWickClearance(hasActiveBoss, canvasRect, wickRect);
-    } else if (this.lastAppliedOnboardingTopPx !== null) {
-      this.uiRoot?.style.removeProperty('--iw-onboarding-top');
-      this.lastAppliedOnboardingTopPx = null;
+      this.syncWickClearance(canvasRect, wickRect);
+    } else {
+      this.arenaRenderer.setBossHudTopY(null);
+      if (this.lastAppliedOnboardingTopPx !== null) {
+        this.uiRoot?.style.removeProperty('--iw-onboarding-top');
+        this.lastAppliedOnboardingTopPx = null;
+      }
     }
     if (handVisibleInCombat) {
       this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
@@ -1966,7 +1972,6 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private syncWickClearance(
-    hasActiveBoss: boolean,
     canvasRect: DOMRect | null,
     wickRect: DOMRect | null,
   ): void {
@@ -1980,16 +1985,12 @@ export class ArenaScene extends Phaser.Scene {
       wickRect.width <= 0 ||
       wickRect.height <= 0
     ) {
-      if (hasActiveBoss) {
-        this.arenaRenderer.setBossHudTopY(null);
-      }
+      this.arenaRenderer.setBossHudTopY(null);
       return;
     }
     const wickBottomGameY =
       ((wickRect.bottom - canvasRect.top) / canvasRect.height) * cam.height;
-    if (hasActiveBoss) {
-      this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
-    }
+    this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
     if (this.uiRoot) {
       const nextTopPx = Math.max(130, Math.round(wickBottomGameY + 8));
       if (nextTopPx !== this.lastAppliedOnboardingTopPx) {
@@ -3409,6 +3410,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.markViewportRectsDirty();
     this.syncOnboarding(liveSnap, 0);
+    this.syncCombatOverlay(liveSnap);
   }
 
   private resetLiveRun(): void {
