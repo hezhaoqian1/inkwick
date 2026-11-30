@@ -91,11 +91,15 @@ export class SynthAudio {
   private lastInkSeaVictoryAt = -1;
   private lastPavilionEntranceAt = -1;
   private lastPavilionSwellAt = -1;
+  private lastPavilionPillarIgniteAt = -1;
+  private lastPavilionCinderBurstAt = -1;
+  private lastPavilionDefeatAt = -1;
   private lastPavilionRingAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
   private trackedPaperJudgeTabletSlammed = false;
   private trackedPavilionId = -1;
+  private trackedPavilionPillarIgnited = false;
   private trackedInkSeaLordId = -1;
   private lastTrackedBossId: BossStateSnapshot['bossId'] | null = null;
   private lastTrackedBossAttack: BossAttackKind = 'none';
@@ -197,6 +201,7 @@ export class SynthAudio {
     let sawHurt = false;
     let sawClear = false;
     let sawPaperJudgeDefeat = false;
+    let sawPavilionDefeat = false;
     let sawInkSeaVictory = false;
     let bossPhaseChangedTo = 0;
     let sawPickup = false;
@@ -250,6 +255,8 @@ export class SynthAudio {
           killCount += 1;
           if (ev.kind === 'paper_judge') {
             sawPaperJudgeDefeat = true;
+          } else if (ev.kind === 'thousand_lantern_pavilion') {
+            sawPavilionDefeat = true;
           } else if (ev.kind === 'ink_sea_lord') {
             sawInkSeaVictory = true;
           }
@@ -326,6 +333,7 @@ export class SynthAudio {
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
     if (sawPaperJudgeDefeat) this.playBossPaperJudgeDefeat();
+    if (sawPavilionDefeat) this.playPavilionDefeat();
     if (sawInkSeaVictory) this.playInkSeaVictoryChime();
     if (sawClear) this.playNightClear();
     if (spellCastBreakdown && !this.externalScoreAudio) {
@@ -358,6 +366,7 @@ export class SynthAudio {
       this.trackedPaperJudgeTabletSlammed = false;
       this.trackedPavilionBeamLocked = false;
       this.trackedPavilionTransitionPhase = 0;
+      this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
       this.trackedBossExposed = false;
@@ -374,6 +383,7 @@ export class SynthAudio {
       this.trackedPaperJudgeTabletSlammed = false;
       this.trackedPavilionBeamLocked = false;
       this.trackedPavilionTransitionPhase = 0;
+      this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
       this.trackedBossExposed = false;
@@ -459,17 +469,26 @@ export class SynthAudio {
       if (this.trackedPavilionId !== boss.enemyId) {
         this.trackedPavilionId = boss.enemyId;
         this.trackedPavilionTransitionPhase = 0;
+        this.trackedPavilionPillarIgnited = false;
         this.playPavilionEntrance();
       }
 
-      // 2. Phase 2 二重檐 awakening lantern-bell swell (layered after initial phase gong)
-      if (
-        inTransition &&
-        boss.phase >= 2 &&
-        this.trackedPavilionTransitionPhase !== boss.phase
-      ) {
-        this.trackedPavilionTransitionPhase = boss.phase;
-        this.playPavilionTransitionSwell();
+      // 2. Phase 2 二重檐 two-beat awakening:
+      // Beat 1 (t=0): four-pillar lantern-bell swell layered after phase gong;
+      // Beat 2 (p>=0.56): synchronized four-pillar full ignition bronze bell chord + flame burst!
+      if (inTransition && boss.phase >= 2) {
+        if (this.trackedPavilionTransitionPhase !== boss.phase) {
+          this.trackedPavilionTransitionPhase = boss.phase;
+          this.trackedPavilionPillarIgnited = false;
+          this.playPavilionTransitionSwell();
+        }
+        if (
+          !this.trackedPavilionPillarIgnited &&
+          boss.attackTelegraphProgress >= 0.56
+        ) {
+          this.trackedPavilionPillarIgnited = true;
+          this.playPavilionFourPillarIgnite();
+        }
       }
 
       // 3. Lantern Crossbeams 60% lock click
@@ -616,6 +635,7 @@ export class SynthAudio {
     let sawGong = false;
     let sawBlast = false;
     let sawBossVerdictSlam = false;
+    let sawPavilionCinderBurst = false;
     let sawInkSealPulse = false;
     let sawInkTide = false;
     let sawGuidingLantern = false;
@@ -649,9 +669,10 @@ export class SynthAudio {
         if (t > highestWeaponSwTier) {
           highestWeaponSwTier = t;
         }
+      } else if (sw.kind === 'lantern_cinder_burst') {
+        sawPavilionCinderBurst = true;
       } else if (
         sw.kind === 'lantern_blast' ||
-        sw.kind === 'lantern_cinder_burst' ||
         sw.kind === 'inkstone_slam'
       ) {
         sawBlast = true;
@@ -670,6 +691,7 @@ export class SynthAudio {
     if (sawGuidingLantern) this.playLanternIgnite();
     if (sawInkWellspring) this.playInkWellspringIgnite();
     if (sawBossVerdictSlam) this.playBossVerdictSlam();
+    if (sawPavilionCinderBurst) this.playPavilionCinderBurst();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -710,11 +732,15 @@ export class SynthAudio {
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
     this.lastPavilionSwellAt = -1;
+    this.lastPavilionPillarIgniteAt = -1;
+    this.lastPavilionCinderBurstAt = -1;
+    this.lastPavilionDefeatAt = -1;
     this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
     this.trackedPavilionId = -1;
+    this.trackedPavilionPillarIgnited = false;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
@@ -2536,6 +2562,180 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Night 14 Thousand Lantern Pavilion Phase 2 Beat-2 cue (四柱齐燃 · 铜钟火绽):
+   * resonant bronze temple-bell chord + roaring flame ignition synced to p >= 0.56.
+   */
+  playPavilionFourPillarIgnite(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionPillarIgniteAt < 0.4) return;
+    this.reserveVoice(now, 0.72, true, true);
+    this.lastPavilionPillarIgniteAt = now;
+
+    // 1. Resonant bronze temple-bell ignition chord (D3 + A3 + D4 + F#4)
+    const chord = [146.83, 220.0, 293.66, 369.99];
+    for (let i = 0; i < chord.length; i++) {
+      const t0 = now + i * 0.012;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(chord[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(chord[i] * 0.99, t0 + 0.62);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.18 - i * 0.028, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.64);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.66);
+    }
+
+    // 2. Simultaneous 4-pillar flame roar burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.4, now);
+      bp.frequency.setValueAtTime(1400, now);
+      bp.frequency.exponentialRampToValueAtTime(340, now + 0.34);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.22, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.05, 0.38);
+      src.stop(now + 0.4);
+    }
+  }
+
+  /**
+   * Dedicated Night 14 `lantern_cinder_burst` detonation cue (灯烬爆燃):
+   * hollow brass lamp pop + crackling ember whoosh + low cinder thud (distinct from Inkstone Golem slam).
+   */
+  playPavilionCinderBurst(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionCinderBurstAt < 0.14) return;
+    if (!this.reserveVoice(now, 0.34, true)) return;
+    this.lastPavilionCinderBurstAt = now;
+
+    // 1. Hollow brass lantern pop + cinder sub thud
+    const thud = ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(132, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.22);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.26);
+
+    // 2. Warm lantern-chime ping overtone
+    const ping = ctx.createOscillator();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(659.25, now);
+    ping.frequency.exponentialRampToValueAtTime(493.88, now + 0.14);
+    const pingGain = ctx.createGain();
+    pingGain.gain.setValueAtTime(0.0001, now);
+    pingGain.gain.linearRampToValueAtTime(0.1, now + 0.004);
+    pingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    ping.connect(pingGain);
+    pingGain.connect(this.masterGain);
+    ping.start(now);
+    ping.stop(now + 0.18);
+
+    // 3. Crackling ember burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.5, now);
+      bp.frequency.setValueAtTime(1850, now);
+      bp.frequency.exponentialRampToValueAtTime(460, now + 0.22);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.18, now + 0.008);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.08, 0.26);
+      src.stop(now + 0.28);
+    }
+  }
+
+  /**
+   * Night 14 Thousand Lantern Pavilion defeat finale (千灯碎落 · 古阁熄明):
+   * cascading glass/ceramic lantern-shatter shimmer + deep bronze bell + warm pentatonic chord.
+   */
+  playPavilionDefeat(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionDefeatAt < 0.45) return;
+    this.reserveVoice(now, 1.15, true, true);
+    this.lastPavilionDefeatAt = now;
+
+    // 1. Deep bronze temple bell collapse boom
+    const bell = ctx.createOscillator();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(98.0, now);
+    bell.frequency.exponentialRampToValueAtTime(38.0, now + 0.42);
+    const bellGain = ctx.createGain();
+    bellGain.gain.setValueAtTime(0.0001, now);
+    bellGain.gain.linearRampToValueAtTime(0.28, now + 0.009);
+    bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+    bell.connect(bellGain);
+    bellGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.48);
+
+    // 2. Cascading porcelain/glass lantern-shatter sparkle
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.16, now + 0.01);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      src.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.14, 0.36);
+      src.stop(now + 0.38);
+    }
+
+    // 3. Ascending warm pentatonic victory bells (D4 -> F#4 -> A4 -> D5 -> F#5)
+    const notes = [293.66, 369.99, 440.0, 587.33, 739.99];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + 0.08 + i * 0.068;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.135 - i * 0.014, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.66);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.68);
+    }
+  }
+
   /** Rotating lantern-wheel chime hum during Night 14 `lantern_ring_salvo` windup. */
   playPavilionRingWindup(): void {
     const ctx = this.getReadyContext();
@@ -2986,11 +3186,15 @@ export class SynthAudio {
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
     this.lastPavilionSwellAt = -1;
+    this.lastPavilionPillarIgniteAt = -1;
+    this.lastPavilionCinderBurstAt = -1;
+    this.lastPavilionDefeatAt = -1;
     this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
     this.trackedPavilionId = -1;
+    this.trackedPavilionPillarIgnited = false;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';

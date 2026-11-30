@@ -32,6 +32,7 @@ import {
   THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
   THOUSAND_LANTERNS_SPAWN_TICK,
   THOUSAND_LANTERNS_VICTORY_BUFFER_SEC,
+  type BossStateSnapshot,
 } from '../src/sim/combat';
 
 vi.mock('phaser', () => ({
@@ -1856,5 +1857,237 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
       }
     }
     expect(summoned).toBe(true);
+  });
+
+  it('Night 14 Pavilion impact feel: expose-punish hitstop/ring/HUD kick, Phase-2 Beat-2 4-pillar ignition, debounced cinder trauma & kill climax', () => {
+    const { scene } = createStubScene(1280, 720);
+    const sim = new CombatSim({
+      seed: 'n14-impact-feel',
+      night: THOUSAND_LANTERNS_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+    });
+    const bossEntity = sim.spawnBoss(THOUSAND_LANTERNS_ID);
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      sim.arena,
+    );
+    const dt = 1 / 60;
+    renderer.setCornerHudVisible(false);
+    renderer.setHandHudVisible(false);
+    renderer.setWickHudVisible(false);
+    renderer.render(sim.getSnapshot(), dt, [], null);
+
+    const internal = renderer as unknown as {
+      hitstopTimer: number;
+      trauma: number;
+      bossHitRecoilStrength: number;
+      bossImpactRingTimer: number;
+      bossImpactRingIsExpose: boolean;
+      bossPhaseSealRingTimer: number;
+      bossHudShakeTimer: number;
+      bossHudFlashTimer: number;
+      pavilionTransitionIgnitionTriggered: boolean;
+      lastBossTitleStr: string;
+    };
+
+    const mkBossSnap = (
+      overrides: Partial<BossStateSnapshot> = {},
+    ): BossStateSnapshot => ({
+      ...sim.getSnapshot().boss!,
+      ...overrides,
+    });
+
+    // 1. 「灯熄露绽」 expose-window spell punish: forced >= 0.06s hitstop, golden ring, HUD kick & title accent
+    const exposedBoss = mkBossSnap({
+      exposeTimer: 0.72,
+      exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+    });
+    renderer.onSimEvents(
+      [
+        {
+          type: 'damage_dealt',
+          tick: 1,
+          enemyId: bossEntity.id,
+          amount: 12_000,
+          crit: false,
+          isSpell: true,
+          element: 'ember',
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      exposedBoss,
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.06);
+    expect(internal.bossImpactRingTimer).toBeGreaterThan(0);
+    expect(internal.bossImpactRingIsExpose).toBe(true);
+    expect(internal.bossHitRecoilStrength).toBeGreaterThanOrEqual(0.85);
+    expect(internal.bossHudShakeTimer).toBeGreaterThan(0);
+    expect(internal.bossHudFlashTimer).toBeGreaterThan(0);
+    renderer.render({ ...sim.getSnapshot(), boss: exposedBoss }, dt, [], null);
+    expect(internal.lastBossTitleStr).toContain('露绽易伤');
+
+    // 2. Phase 2 Beat-2 「二重檐 · 四柱齐燃」: not triggered at p=0.35, triggers once at p=0.60 with trauma & seal ring
+    internal.trauma = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        boss: mkBossSnap({
+          phase: 2,
+          phaseTransitionTimer: 0.8,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.35,
+        }),
+      },
+      dt,
+      [],
+      null,
+    );
+    expect(internal.pavilionTransitionIgnitionTriggered).toBe(false);
+
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        boss: mkBossSnap({
+          phase: 2,
+          phaseTransitionTimer: 0.5,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.6,
+        }),
+      },
+      dt,
+      [],
+      null,
+    );
+    expect(internal.pavilionTransitionIgnitionTriggered).toBe(true);
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.42);
+    expect(internal.bossPhaseSealRingTimer).toBeGreaterThan(0);
+
+    // 3. Simultaneous 5-zone lantern_cinder_burst detonations produce ONE debounced trauma pulse (not 5x stacked) & respect shakeScale=0
+    internal.trauma = 0;
+    const fiveBlasts = [1, 2, 3, 4, 5].map((id) => ({
+      id: 8000 + id,
+      kind: 'lantern_cinder_burst' as const,
+      x: bossEntity.x + id * 30,
+      y: bossEntity.y,
+      radius: THOUSAND_LANTERNS_CINDER_ZONE_RADIUS,
+      timer: 0.38,
+      duration: 0.42,
+    }));
+    renderer.render(
+      { ...sim.getSnapshot(), shockwaves: fiveBlasts },
+      dt,
+      [],
+      null,
+    );
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.28);
+    expect(internal.trauma).toBeLessThan(0.45); // strictly debounced to 1 pulse!
+
+    renderer.setShakeScale(0);
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        shockwaves: [{ ...fiveBlasts[0]!, id: 8099 }],
+      },
+      0.25,
+      [],
+      null,
+    );
+    expect(internal.trauma).toBe(0);
+    renderer.setShakeScale(1);
+
+    // 4. Pavilion kill climax: >= 0.11s forced hitstop + golden seal-shatter wave
+    internal.hitstopTimer = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    renderer.onSimEvents(
+      [
+        {
+          type: 'enemy_killed',
+          tick: 10,
+          enemyId: bossEntity.id,
+          kind: THOUSAND_LANTERNS_ID,
+          elite: true,
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      mkBossSnap({ hp: 0 }),
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.11);
+    expect(internal.bossPhaseSealRingTimer).toBeGreaterThan(0);
+  });
+
+  it('Night 14 Pavilion impact audio: dispatches Phase-2 Beat-2 four-pillar ignite, dedicated cinder burst (split from heavy blast) & defeat finale', () => {
+    const audio = new SynthAudio();
+    const swellSpy = vi.spyOn(audio, 'playPavilionTransitionSwell');
+    const igniteSpy = vi.spyOn(audio, 'playPavilionFourPillarIgnite');
+    const cinderSpy = vi.spyOn(audio, 'playPavilionCinderBurst');
+    const heavyBlastSpy = vi.spyOn(audio, 'playHeavyBlast');
+    const defeatSpy = vi.spyOn(audio, 'playPavilionDefeat');
+
+    const baseBoss: BossStateSnapshot = {
+      enemyId: 1414,
+      bossId: THOUSAND_LANTERNS_ID,
+      nameZh: '千灯阁',
+      hp: 40_000,
+      maxHp: 80_000,
+      phase: 1,
+      maxPhases: 2,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      pillars: [],
+      zones: [],
+      exposeTimer: 0,
+      exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+    };
+
+    // Beat-1 swell at p=0.10, Beat-2 four-pillar ignite once at p>=0.56
+    audio.handleBossState(baseBoss, 'combat');
+    audio.handleBossState(
+      { ...baseBoss, phase: 2, phaseTransitionTimer: 1.1, attackKind: 'phase_transition', attackTelegraphProgress: 0.1 },
+      'combat',
+    );
+    expect(swellSpy).toHaveBeenCalledTimes(1);
+    expect(igniteSpy).toHaveBeenCalledTimes(0);
+
+    audio.handleBossState(
+      { ...baseBoss, phase: 2, phaseTransitionTimer: 0.5, attackKind: 'phase_transition', attackTelegraphProgress: 0.6 },
+      'combat',
+    );
+    audio.handleBossState(
+      { ...baseBoss, phase: 2, phaseTransitionTimer: 0.25, attackKind: 'phase_transition', attackTelegraphProgress: 0.8 },
+      'combat',
+    );
+    expect(swellSpy).toHaveBeenCalledTimes(1);
+    expect(igniteSpy).toHaveBeenCalledTimes(1);
+
+    // lantern_cinder_burst routes to playPavilionCinderBurst (NOT generic playHeavyBlast!)
+    audio.handleShockwaves([
+      {
+        id: 7001,
+        kind: 'lantern_cinder_burst',
+        x: 600,
+        y: 600,
+        radius: THOUSAND_LANTERNS_CINDER_ZONE_RADIUS,
+        timer: 0.4,
+        duration: 0.42,
+      },
+    ]);
+    expect(cinderSpy).toHaveBeenCalledTimes(1);
+    expect(heavyBlastSpy).toHaveBeenCalledTimes(0);
+
+    // Pavilion defeat finale
+    audio.handleEvents(
+      [{ type: 'enemy_killed', tick: 99, enemyId: 1414, kind: THOUSAND_LANTERNS_ID, elite: true, x: 600, y: 600 }],
+      undefined,
+      { ...baseBoss, hp: 0 },
+    );
+    expect(defeatSpy).toHaveBeenCalledTimes(1);
+
+    audio.destroy();
   });
 });

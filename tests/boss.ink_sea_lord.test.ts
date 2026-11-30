@@ -1465,6 +1465,7 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
 
     // 2) SynthAudio dispatches dedicated Boss shockwaves ('lantern_cinder_burst' & 'ink_tide_surge') without ink_seal false positives
     const audio = new SynthAudio();
+    const cinderSpy = vi.spyOn(audio, 'playPavilionCinderBurst');
     const blastSpy = vi.spyOn(audio, 'playHeavyBlast');
     const inkSealSpy = vi.spyOn(audio, 'playInkSealPulse');
     const inkTideSpy = vi.spyOn(audio, 'playInkTideSurge');
@@ -1492,7 +1493,8 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
         element: 'ember',
       },
     ]);
-    expect(blastSpy).toHaveBeenCalledTimes(1);
+    expect(cinderSpy).toHaveBeenCalledTimes(1);
+    expect(blastSpy).toHaveBeenCalledTimes(0);
     expect(inkSealSpy).toHaveBeenCalledTimes(0);
 
     audio.handleShockwaves([
