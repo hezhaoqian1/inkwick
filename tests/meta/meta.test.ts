@@ -78,7 +78,9 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
       enemyProjectileSpeedMult: 1,
       handLimitDelta: 0,
       dualAffixEliteRate: 0,
+      dualAffixEliteMinNight: 1,
       bossHpMult: 1,
+      bossDamageMult: 1,
       bossAttackRateMult: 1,
       incineratePriceMult: 1,
       minDeckSize: 15,
@@ -88,7 +90,7 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
       bossPhase3SpeedMult: 1,
     });
 
-    // 灯阶 6：前 6 阶全部叠加，手牌上限 -1 (8→7)
+    // 灯阶 6：前 6 阶全部叠加，手牌上限 -1 (8→7)，灯阶 1–6 零变动
     const t6 = getCumulativeLampTierModifiers(6);
     expect(t6.eliteSpawnRateDelta).toBe(0.1);
     expect(t6.shopPriceMult).toBe(1.1);
@@ -97,8 +99,19 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
     expect(t6.enemyProjectileSpeedMult).toBe(1.12);
     expect(t6.handLimitDelta).toBe(-1);
     expect(t6.dualAffixEliteRate).toBe(0);
+    expect(t6.dualAffixEliteMinNight).toBe(1);
+    expect(t6.bossHpMult).toBe(1);
+    expect(t6.bossDamageMult).toBe(1);
 
-    // 灯阶 10：全部 10 阶累积生效
+    // 灯阶 7（§20.5 对齐）：第 5 夜起 35% 双词缀精英，Boss 血 +40% / 伤 +20% / 节奏 +15%
+    const t7 = getCumulativeLampTierModifiers(7);
+    expect(t7.dualAffixEliteRate).toBe(0.35);
+    expect(t7.dualAffixEliteMinNight).toBe(5);
+    expect(t7.bossHpMult).toBe(1.4);
+    expect(t7.bossDamageMult).toBe(1.2);
+    expect(t7.bossAttackRateMult).toBe(1.15);
+
+    // 灯阶 10（§20.5 对齐）：全部 10 阶累积生效，Boss 血 +55% / 伤 +35%
     const t10 = getCumulativeLampTierModifiers(10);
     expect(t10).toEqual({
       tier: 10,
@@ -109,7 +122,9 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
       enemyProjectileSpeedMult: 1.12,
       handLimitDelta: -1,
       dualAffixEliteRate: 0.35,
-      bossHpMult: 1.25,
+      dualAffixEliteMinNight: 5,
+      bossHpMult: 1.55,
+      bossDamageMult: 1.35,
       bossAttackRateMult: 1.15,
       incineratePriceMult: 1.3,
       minDeckSize: 18,

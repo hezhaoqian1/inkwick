@@ -73,11 +73,14 @@ export const LAMP_TIERS: readonly LampTierConfig[] = [
   {
     tier: 7,
     name: '双煞临巷',
-    shortEffect: '35% 双词缀精英，Boss 血量 +25% / 节奏 +15%',
-    description: '35% 精英将同时携带双词缀；第 7 / 14 / 20 夜灯魇血量提升 25% 且攻势提速 15%。',
+    shortEffect: '第 5 夜起 35% 双词缀精英，Boss 血 +40% / 伤 +20% / 节奏 +15%',
+    description:
+      '自第 5 夜起 35% 精英将同时携带双词缀（前 4 夜保持单词缀）；第 7 / 14 / 20 夜灯魇血量提升 40%、伤害提升 20% 且攻势提速 15%。',
     delta: {
       dualAffixEliteRate: 0.35,
-      bossHpMult: 1.25,
+      dualAffixEliteMinNight: 5,
+      bossHpMult: 1.4,
+      bossDamageMult: 1.2,
       bossAttackRateMult: 1.15,
     },
   },
@@ -104,10 +107,13 @@ export const LAMP_TIERS: readonly LampTierConfig[] = [
   {
     tier: 10,
     name: '墨海永夜',
-    shortEffect: '开局混入 2 张湿墨废牌，Boss 终阶段吞噬加速',
-    description: '开局牌组额外混入 2 张低点「湿墨废牌」，且 Boss 三阶段吞噬与攻势再加速 25%。',
+    shortEffect: '开局 +2 湿墨废牌，Boss 终阶段加速且血/伤累计 +55% / +35%',
+    description:
+      '开局牌组额外混入 2 张低点「湿墨废牌」，灯魇血量累计升至 +55%、伤害累计升至 +35%，且 Boss 三阶段吞噬与攻势再加速 25%。',
     delta: {
       startingWetInkCards: 2,
+      bossHpMult: 1.55,
+      bossDamageMult: 1.35,
       bossPhase3SpeedMult: 1.25,
     },
   },
@@ -141,7 +147,9 @@ export function getCumulativeLampTierModifiers(tier: number): CumulativeLampTier
   let enemyProjectileSpeedMult = 1;
   let handLimitDelta = 0;
   let dualAffixEliteRate = 0;
+  let dualAffixEliteMinNight = 1;
   let bossHpMult = 1;
+  let bossDamageMult = 1;
   let bossAttackRateMult = 1;
   let incineratePriceMult = 1;
   let minDeckSize = DECK_SERVICE_PRICING.minDeckSize;
@@ -175,8 +183,14 @@ export function getCumulativeLampTierModifiers(tier: number): CumulativeLampTier
     if (d.dualAffixEliteRate !== undefined) {
       dualAffixEliteRate = Math.max(dualAffixEliteRate, d.dualAffixEliteRate);
     }
+    if (d.dualAffixEliteMinNight !== undefined) {
+      dualAffixEliteMinNight = Math.max(dualAffixEliteMinNight, d.dualAffixEliteMinNight);
+    }
     if (d.bossHpMult !== undefined) {
-      bossHpMult = Number((bossHpMult * d.bossHpMult).toFixed(4));
+      bossHpMult = Math.max(bossHpMult, Number(d.bossHpMult.toFixed(4)));
+    }
+    if (d.bossDamageMult !== undefined) {
+      bossDamageMult = Math.max(bossDamageMult, Number(d.bossDamageMult.toFixed(4)));
     }
     if (d.bossAttackRateMult !== undefined) {
       bossAttackRateMult = Number((bossAttackRateMult * d.bossAttackRateMult).toFixed(4));
@@ -210,7 +224,9 @@ export function getCumulativeLampTierModifiers(tier: number): CumulativeLampTier
     enemyProjectileSpeedMult,
     handLimitDelta,
     dualAffixEliteRate,
+    dualAffixEliteMinNight,
     bossHpMult,
+    bossDamageMult,
     bossAttackRateMult,
     incineratePriceMult,
     minDeckSize,
