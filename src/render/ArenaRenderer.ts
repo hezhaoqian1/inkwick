@@ -360,6 +360,16 @@ export class ArenaRenderer {
   private paperJudgeEntranceSeenId = -1;
   private paperJudgeEntranceTimer = 0;
   private readonly paperJudgeEntranceDuration = 0.42;
+  private inkSeaEntranceSeenId = -1;
+  private inkSeaEntranceTimer = 0;
+  private readonly inkSeaEntranceDuration = 0.55;
+  private readonly bossPhaseBannerGraphics: Phaser.GameObjects.Graphics;
+  private readonly bossPhaseBannerTitleText: Phaser.GameObjects.Text;
+  private readonly bossPhaseBannerSubText: Phaser.GameObjects.Text;
+  private bossPhaseBannerVisible = false;
+  private lastBossPhaseBannerTitle = '';
+  private lastBossPhaseBannerSub = '';
+  private lastBossPhaseBannerDark: boolean | null = null;
   private bossBrushSweepTimer = 0;
   private bossBrushSweepDuration = 0.28;
   private bossBrushSweepIsWave2 = false;
@@ -622,11 +632,43 @@ export class ArenaRenderer {
       .setDepth(10.8)
       .setVisible(false);
 
-    // Screen-space cinnabar seal compass when Paper Judge moves near/outside viewport
+    // Screen-space cinnabar seal compass when active Boss moves near/outside viewport
     this.bossOffscreenGraphics = scene.add
       .graphics()
       .setScrollFactor(0)
       .setDepth(36)
+      .setVisible(false);
+
+    // Non-blocking calligraphic phase-transition banner positioned safely below top Boss HP bar
+    this.bossPhaseBannerGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(35)
+      .setVisible(false);
+    this.bossPhaseBannerTitleText = scene.add
+      .text(scene.scale.width * 0.5, 196, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '18px',
+        fontStyle: 'bold',
+        color: PALETTE_HEX.inkBlack,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setDepth(35.1)
+      .setVisible(false);
+    this.bossPhaseBannerSubText = scene.add
+      .text(scene.scale.width * 0.5, 217, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '12px',
+        color: '#5C4A38',
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setDepth(35.1)
       .setVisible(false);
 
     // Overhead cast callout floating above player on spell cast
@@ -1246,6 +1288,12 @@ export class ArenaRenderer {
     this.lastBossEnemyId = -1;
     this.paperJudgeEntranceSeenId = -1;
     this.paperJudgeEntranceTimer = 0;
+    this.inkSeaEntranceSeenId = -1;
+    this.inkSeaEntranceTimer = 0;
+    this.hideBossPhaseBanner();
+    this.lastBossPhaseBannerTitle = '';
+    this.lastBossPhaseBannerSub = '';
+    this.lastBossPhaseBannerDark = null;
     this.bossBrushSweepTimer = 0;
     this.bossBrushSweepDuration = 0.28;
     this.bossBrushSweepIsWave2 = false;
@@ -1572,8 +1620,9 @@ export class ArenaRenderer {
 
         case 'boss_phase_changed': {
           batchHasBossClimax = true;
-          batchTrauma += 0.55;
-          this.triggerHitstop(0.08, true, true);
+          const isPhase3Plus = ev.phase >= 3;
+          batchTrauma += isPhase3Plus ? 0.78 : 0.58;
+          this.triggerHitstop(isPhase3Plus ? 0.13 : 0.09, true, true);
           const bx = this.bossBodySprite.visible
             ? this.bossBodySprite.x
             : this.hasLastBossPos
@@ -1584,9 +1633,32 @@ export class ArenaRenderer {
             : this.hasLastBossPos
               ? this.lastBossY
               : this.playerSprite.y;
-          this.spawnInkBurst(bx, by, 20, PALETTE.inkBlack, 260, 1.15, 22);
-          this.spawnInkBurst(bx, by, 10, PALETTE.lanternWarm, 220, 0.9, 26);
-          this.addCameraKick(bx - this.playerSprite.x, by - this.playerSprite.y, 6.5);
+          this.spawnInkBurst(
+            bx,
+            by,
+            isPhase3Plus ? 30 : 22,
+            PALETTE.inkBlack,
+            isPhase3Plus ? 310 : 265,
+            isPhase3Plus ? 1.32 : 1.15,
+            24,
+          );
+          this.spawnInkBurst(
+            bx,
+            by,
+            isPhase3Plus ? 16 : 12,
+            PALETTE.lanternWarm,
+            isPhase3Plus ? 260 : 220,
+            isPhase3Plus ? 1.05 : 0.9,
+            26,
+          );
+          if (isPhase3Plus) {
+            this.spawnInkBurst(bx, by, 10, EMBER_CINNABAR_FILL, 240, 0.95, 22);
+          }
+          this.addCameraKick(
+            bx - this.playerSprite.x,
+            by - this.playerSprite.y,
+            isPhase3Plus ? 8.5 : 6.5,
+          );
           break;
         }
 
@@ -1729,6 +1801,7 @@ export class ArenaRenderer {
       this.updateHud(snapshot, dt);
     }
     this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
+    this.updateBossPhaseBanner(activeBoss, snapshot.wicks.length > 0);
     if (this.wickHudVisible) {
       this.updateWickBarHud(snapshot.wicks, dt);
     }
@@ -1756,6 +1829,9 @@ export class ArenaRenderer {
     this.bossPavilionGraphics.destroy();
     this.bossInkSeaGraphics.destroy();
     this.bossOffscreenGraphics.destroy();
+    this.bossPhaseBannerGraphics.destroy();
+    this.bossPhaseBannerTitleText.destroy();
+    this.bossPhaseBannerSubText.destroy();
     this.bossHudContainer.destroy(true);
     this.nightBannerContainer.destroy(true);
     this.castCalloutText.destroy();
@@ -3151,12 +3227,32 @@ export class ArenaRenderer {
         g.strokeCircle(bossEntity.x, bossEntity.y, innerR);
       }
 
+      // 0d. Ink Sea Lord 0.55s abyssal ink-well emergence ripples (deep ink + warm gold, zero red)
+      if (boss.bossId === 'ink_sea_lord' && this.inkSeaEntranceTimer > 0) {
+        const entT = clamp(
+          1 - this.inkSeaEntranceTimer / this.inkSeaEntranceDuration,
+          0,
+          1,
+        );
+        const easeOut = 1 - (1 - entT) * (1 - entT) * (1 - entT);
+        const fade = 1 - entT * 0.86;
+        const outerR = bossEntity.radius * (0.6 + easeOut * 1.75);
+        const midR = outerR * 0.72;
+        g.fillStyle(PALETTE.nightInk, 0.28 * fade);
+        g.fillCircle(bossEntity.x, bossEntity.y, outerR * 0.92);
+        g.lineStyle(4.8 * fade + 1.2, PALETTE.inkBlack, 0.9 * fade);
+        g.strokeCircle(bossEntity.x, bossEntity.y, outerR);
+        g.lineStyle(2.4 * fade + 0.8, PALETTE.lanternWarm, 0.78 * fade);
+        g.strokeCircle(bossEntity.x, bossEntity.y, midR);
+      }
+
       // A. Vermilion / red-gold aim lines (Paper Judge fan_barrage, Thousand Lantern Pavilion crossbeams & Ink Sea Lord tendril cross)
       if (boss.aimLines.length > 0) {
         const isPaperJudge = boss.bossId === 'paper_judge';
         const isLanternBeams = boss.bossId === 'thousand_lantern_pavilion';
         const isInkSeaBeams = boss.bossId === 'ink_sea_lord';
         const isPaperJudgeWave2 = isPaperJudge && boss.attackKind === 'none';
+        const isInkSeaWave2 = isInkSeaBeams && boss.attackKind === 'none';
         for (let i = 0; i < boss.aimLines.length; i++) {
           const ln = boss.aimLines[i];
           const p = clamp(ln.progress, 0, 1);
@@ -3203,32 +3299,77 @@ export class ArenaRenderer {
             continue;
           }
 
-          const alpha = 0.28 + p * 0.68;
           if (isInkSeaBeams) {
-            g.lineStyle(4.2 + p * 2.8, PALETTE.inkBlack, 0.38 + p * 0.32);
-            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+            const isLocked = isInkSeaWave2 || p >= 0.55;
+            if (!isLocked) {
+              // Tracking phase (< 55%): dashed ink-backed crimson sightlines + clear origin anchor node
+              const trackT = clamp(p / 0.55, 0, 1);
+              const dashAlpha = 0.28 + trackT * 0.36;
+              const segCount = 9;
+              const dx = ln.x2 - ln.x1;
+              const dy = ln.y2 - ln.y1;
+              g.lineStyle(3.2 + trackT * 1.2, PALETTE.inkBlack, 0.26 + trackT * 0.22);
+              for (let s = 0; s < segCount; s++) {
+                const t0 = s / segCount;
+                const t1 = t0 + 0.54 / segCount;
+                g.lineBetween(
+                  ln.x1 + dx * t0,
+                  ln.y1 + dy * t0,
+                  ln.x1 + dx * t1,
+                  ln.y1 + dy * t1,
+                );
+              }
+              g.lineStyle(1.7 + trackT * 0.9, DANGER_VERMILION, dashAlpha);
+              for (let s = 0; s < segCount; s++) {
+                const t0 = s / segCount;
+                const t1 = t0 + 0.54 / segCount;
+                g.lineBetween(
+                  ln.x1 + dx * t0,
+                  ln.y1 + dy * t0,
+                  ln.x1 + dx * t1,
+                  ln.y1 + dy * t1,
+                );
+              }
+              g.fillStyle(PALETTE.inkBlack, 0.72);
+              g.fillCircle(ln.x1, ln.y1, 5.2 + trackT * 2.0);
+              g.fillStyle(PALETTE.lanternWarm, 0.72 + trackT * 0.24);
+              g.fillCircle(ln.x1, ln.y1, 2.8 + trackT * 1.4);
+            } else {
+              // Locked phase (>= 55% or Phase 2/3 Wave 2): heavy ink outline + solid vermilion + incandescent ivory core
+              const lockT = isInkSeaWave2 ? p : clamp((p - 0.55) / 0.45, 0, 1);
+              g.lineStyle(6.0 + lockT * 2.4, PALETTE.inkBlack, 0.48 + lockT * 0.3);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(2.8 + lockT * 1.7, DANGER_VERMILION, 0.84 + lockT * 0.14);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(1.35 + lockT * 0.6, 0xfff3d6, 0.66 + lockT * 0.32);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(2.0, DANGER_VERMILION, 0.85 + lockT * 0.14);
+              g.strokeCircle(ln.x1, ln.y1, 7.5 + lockT * 3.0);
+              g.fillStyle(0xfff3d6, 0.9 + lockT * 0.1);
+              g.fillCircle(ln.x1, ln.y1, 3.4 + lockT * 1.4);
+            }
+            continue;
           }
-          const width = isLanternBeams || isInkSeaBeams ? 2.0 + p * 2.6 : 1.6 + p * 2.4;
+
+          const alpha = 0.28 + p * 0.68;
+          const width = isLanternBeams ? 2.0 + p * 2.6 : 1.6 + p * 2.4;
           g.lineStyle(width, DANGER_VERMILION, alpha);
           g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
           if (isLanternBeams) {
             g.lineStyle(1.3, PALETTE.lanternWarm, 0.35 + p * 0.6);
-            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
-          } else if (isInkSeaBeams && p > 0.52) {
-            g.lineStyle(1.3, PALETTE.lanternWarm, (p - 0.52) * 1.9);
             g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
           } else if (p > 0.55) {
             g.lineStyle(1.1, 0xffe9dc, (p - 0.55) * 1.7);
             g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
           }
           g.fillStyle(
-            isLanternBeams || isInkSeaBeams ? PALETTE.lanternWarm : DANGER_VERMILION,
+            isLanternBeams ? PALETTE.lanternWarm : DANGER_VERMILION,
             alpha,
           );
           g.fillCircle(
             ln.x1,
             ln.y1,
-            (isLanternBeams || isInkSeaBeams ? 4.0 : 2.8) + p * 2.4,
+            (isLanternBeams ? 4.0 : 2.8) + p * 2.4,
           );
         }
       }
@@ -3327,22 +3468,43 @@ export class ArenaRenderer {
         }
       } else if (boss.attackKind === 'ink_vortex_barrage') {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
-        const vortexR = 96 + p * 44;
-        const rot = this.renderTime * 4.4;
-        g.fillStyle(PALETTE.nightInk, 0.1 + p * 0.14);
-        g.fillCircle(bossEntity.x, bossEntity.y, vortexR);
-        g.lineStyle(2.8, DANGER_VERMILION, 0.48 + p * 0.48);
-        g.strokeCircle(bossEntity.x, bossEntity.y, vortexR);
-        g.lineStyle(1.8, PALETTE.lanternWarm, 0.5 + p * 0.45);
+        const bx = bossEntity.x;
+        const by = bossEntity.y;
+        const vortexR = 96 + p * 46;
+        // Align 12 spokes with exact Wave-1 firing angles (facingAngle + k*2π/12) tightening as release nears
+        const twist = (1 - p) * 0.42;
+        g.fillStyle(PALETTE.nightInk, 0.12 + p * 0.16);
+        g.fillCircle(bx, by, vortexR);
+        g.lineStyle(2.8 + p * 1.2, DANGER_VERMILION, 0.52 + p * 0.46);
+        g.strokeCircle(bx, by, vortexR);
+        g.lineStyle(1.6, PALETTE.lanternWarm, 0.5 + p * 0.42);
+        const r0 = bossEntity.radius + 6;
         for (let k = 0; k < 12; k++) {
-          const a = rot + (k / 12) * Math.PI * 2;
-          const r0 = bossEntity.radius + 6;
+          const a = bossEntity.facingAngle + (k / 12) * Math.PI * 2;
+          const tipA = a + twist;
           g.lineBetween(
-            bossEntity.x + Math.cos(a) * r0,
-            bossEntity.y + Math.sin(a) * r0,
-            bossEntity.x + Math.cos(a + 0.35) * vortexR,
-            bossEntity.y + Math.sin(a + 0.35) * vortexR,
+            bx + Math.cos(a) * r0,
+            by + Math.sin(a) * r0,
+            bx + Math.cos(tipA) * vortexR,
+            by + Math.sin(tipA) * vortexR,
           );
+          if (p >= 0.65) {
+            const tipX = bx + Math.cos(tipA) * (vortexR + 4);
+            const tipY = by + Math.sin(tipA) * (vortexR + 4);
+            g.fillStyle(DANGER_VERMILION, 0.72 + (p - 0.65) * 0.75);
+            g.fillCircle(tipX, tipY, 3.0 + p * 1.4);
+          }
+        }
+        // Final 0.20s contracting release ring
+        const totalVortexDur = boss.phase >= 3 ? 0.72 : 0.78;
+        const finalFrac = 1 - 0.2 / totalVortexDur;
+        if (p >= finalFrac) {
+          const imm = clamp((p - finalFrac) / (1 - finalFrac), 0, 1);
+          const contractR = Math.max(bossEntity.radius + 8, vortexR * (1 - imm * 0.45));
+          g.lineStyle(3.0, DANGER_VERMILION, 0.8 + imm * 0.2);
+          g.strokeCircle(bx, by, contractR);
+          g.lineStyle(1.4, 0xfff3d6, 0.75 + imm * 0.25);
+          g.strokeCircle(bx, by, Math.max(10, contractR - 3));
         }
       } else if (boss.attackKind === 'summon_minions') {
         // Strict §7: ZERO danger vermilion (0xc8412d) on summon array — pure deep ink + warm lantern gold Bagua talisman sigils
@@ -3386,19 +3548,22 @@ export class ArenaRenderer {
           );
         }
 
-        // Paper Judge exact escort spawn arc previews: 3 sigils (P1) / 4 sigils (P2) matching bosses.ts wall clamp
-        if (boss.bossId === 'paper_judge') {
-          const spawnCount = boss.phase >= 2 ? 4 : 3;
-          const spawnDist = bossEntity.radius + 42;
+        // Paper Judge & Ink Sea Lord exact escort spawn arc previews (warm gold + deep ink, zero red)
+        if (boss.bossId === 'paper_judge' || boss.bossId === 'ink_sea_lord') {
+          const isInkSeaSummon = boss.bossId === 'ink_sea_lord';
+          const spawnCount = isInkSeaSummon ? 3 : boss.phase >= 2 ? 4 : 3;
+          const spawnDist = bossEntity.radius + (isInkSeaSummon ? 48 : 42);
+          const arcSpan = isInkSeaSummon ? Math.PI * 1.1 : Math.PI * 1.15;
           const sigilR = 13 + p * 6;
-          const wallPad = this.arena.wallInset + 28;
+          const extraInset = isInkSeaSummon ? (boss.inkSeaInset ?? 0) + 24 : 28;
+          const wallPad = this.arena.wallInset + extraInset;
           const maxWallX = Math.max(wallPad, this.arena.width - wallPad);
           const maxWallY = Math.max(wallPad, this.arena.height - wallPad);
           for (let m = 0; m < spawnCount; m++) {
             const offsetAngle =
               bossEntity.facingAngle +
               Math.PI * 0.5 +
-              ((m - (spawnCount - 1) * 0.5) / spawnCount) * Math.PI * 1.15;
+              ((m - (spawnCount - 1) * 0.5) / spawnCount) * arcSpan;
             const cos = Math.cos(offsetAngle);
             const sin = Math.sin(offsetAngle);
             const sx = clamp(bx + cos * spawnDist, wallPad, maxWallX);
@@ -3426,25 +3591,102 @@ export class ArenaRenderer {
         }
       }
 
-      // D. Phase 2 invulnerable transition shockwave aura + rotating warm-gold seal-script invulnerability ring
+      // D. Phase 2 / Phase 3 invulnerable transition shockwave aura + rotating warm-gold seal-script invulnerability ring
       if (boss.phaseTransitionTimer > 0) {
         const p = clamp(boss.attackTelegraphProgress, 0, 1);
         const bx = bossEntity.x;
         const by = bossEntity.y;
-        const waveR = bossEntity.radius + 18 + p * 170;
-        g.fillStyle(PALETTE.nightInk, (1 - p) * 0.16);
+        const isInkSeaTrans = boss.bossId === 'ink_sea_lord';
+        const isPhase3Trans = boss.phase >= 3;
+        const waveR = bossEntity.radius + 18 + p * (isPhase3Trans ? 240 : 175);
+        g.fillStyle(PALETTE.nightInk, (1 - p) * (isPhase3Trans ? 0.24 : 0.16));
         g.fillCircle(bx, by, waveR);
-        g.lineStyle(4.2, PALETTE.inkBlack, (1 - p) * 0.9);
+        g.lineStyle(isPhase3Trans ? 5.6 : 4.2, PALETTE.inkBlack, (1 - p) * 0.94);
         g.strokeCircle(bx, by, waveR);
-        g.lineStyle(2.4, PALETTE.lanternWarm, (1 - p) * 0.92);
+        g.lineStyle(isPhase3Trans ? 3.2 : 2.4, PALETTE.lanternWarm, (1 - p) * 0.94);
         g.strokeCircle(bx, by, Math.max(bossEntity.radius + 10, waveR * 0.84));
+
+        // Night 20 Ink Sea Lord dedicated Phase 1->2 & Phase 2->3 transition choreography
+        if (isInkSeaTrans) {
+          // 1) Inward ink-tide suction streaks pulling from the encroaching borders into Ink Sea Lord
+          const streakCount = isPhase3Trans ? 12 : 8;
+          const streakRot = this.renderTime * (isPhase3Trans ? 2.2 : 1.4);
+          const pullPhase = (this.renderTime * (isPhase3Trans ? 2.6 : 1.9)) % 1;
+          for (let s = 0; s < streakCount; s++) {
+            const a = streakRot + (s / streakCount) * Math.PI * 2;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            const outerDist = bossEntity.radius + 185 - pullPhase * 115;
+            const innerDist = Math.max(bossEntity.radius + 12, outerDist - (isPhase3Trans ? 56 : 42));
+            g.lineStyle(
+              isPhase3Trans ? 3.2 : 2.4,
+              s % 3 === 0 ? PALETTE.lanternWarm : PALETTE.inkBlack,
+              (1 - pullPhase * 0.65) * 0.82,
+            );
+            g.lineBetween(
+              bx + cos * outerDist,
+              by + sin * outerDist,
+              bx + cos * innerDist,
+              by + sin * innerDist,
+            );
+          }
+
+          // 2) Phase 2 paper-fracture crimson-gold crack rays / Phase 3 counter-rotating ocean-sealing Bagua halo
+          if (isPhase3Trans) {
+            const baguaR = bossEntity.radius + 54 + Math.sin(p * Math.PI) * 18;
+            const baguaRot = -this.renderTime * 2.1;
+            g.lineStyle(2.6, PALETTE.inkBlack, 0.86);
+            g.strokeCircle(bx, by, baguaR);
+            g.lineStyle(2.2, PALETTE.lanternWarm, 0.92);
+            g.beginPath();
+            for (let k = 0; k < 8; k++) {
+              const a = baguaRot + (k / 8) * Math.PI * 2;
+              const ox = bx + Math.cos(a) * baguaR;
+              const oy = by + Math.sin(a) * baguaR;
+              if (k === 0) g.moveTo(ox, oy);
+              else g.lineTo(ox, oy);
+            }
+            g.closePath();
+            g.strokePath();
+            for (let k = 0; k < 8; k++) {
+              const a = baguaRot + (k / 8) * Math.PI * 2;
+              const nx = bx + Math.cos(a) * baguaR;
+              const ny = by + Math.sin(a) * baguaR;
+              g.fillStyle(EMBER_CINNABAR_FILL, 0.86);
+              g.fillCircle(nx, ny, 5.4);
+              g.fillStyle(0xfff3d6, 0.96);
+              g.fillCircle(nx, ny, 2.5);
+            }
+          } else {
+            const crackSpan = bossEntity.radius + 26 + p * 84;
+            for (let c = 0; c < 6; c++) {
+              const ca = (c / 6) * Math.PI * 2 + 0.25;
+              const midR = bossEntity.radius + 14 + p * 42;
+              const mx = bx + Math.cos(ca + 0.14) * midR;
+              const my = by + Math.sin(ca + 0.14) * midR;
+              g.lineStyle(2.4, EMBER_CINNABAR_FILL, (1 - p * 0.45) * 0.88);
+              g.lineBetween(
+                bx + Math.cos(ca) * (bossEntity.radius + 4),
+                by + Math.sin(ca) * (bossEntity.radius + 4),
+                mx,
+                my,
+              );
+              g.lineBetween(
+                mx,
+                my,
+                bx + Math.cos(ca - 0.1) * crackSpan,
+                by + Math.sin(ca - 0.1) * crackSpan,
+              );
+            }
+          }
+        }
 
         // Rotating warm-gold seal-script protective invulnerability halo tightly embracing the Boss
         const shieldR = bossEntity.radius + 17;
         const outerShieldR = bossEntity.radius + 27;
-        const shieldRot = this.renderTime * 2.8;
+        const shieldRot = this.renderTime * (isPhase3Trans ? 3.8 : 2.8);
         const pulse = 0.78 + 0.22 * Math.sin(this.renderTime * 24);
-        g.fillStyle(PALETTE.lanternWarm, 0.1 * pulse);
+        g.fillStyle(PALETTE.lanternWarm, (isPhase3Trans ? 0.15 : 0.1) * pulse);
         g.fillCircle(bx, by, shieldR);
         g.lineStyle(3.4, PALETTE.lanternWarm, 0.94 * pulse);
         g.strokeCircle(bx, by, shieldR);
@@ -3848,6 +4090,7 @@ export class ArenaRenderer {
       this.bossBrushSweepDuration = 0.28;
       this.bossBrushSweepIsWave2 = false;
       this.paperJudgeEntranceTimer = 0;
+      this.inkSeaEntranceTimer = 0;
       this.paperJudgeFanLocked = false;
       this.paperJudgeLockGlintTimer = 0;
       return;
@@ -3866,6 +4109,16 @@ export class ArenaRenderer {
       if (this.bossPavilionVisible) {
         this.bossPavilionGraphics.clear().setVisible(false);
         this.bossPavilionVisible = false;
+      }
+      if (this.inkSeaEntranceSeenId !== bossEntity.id) {
+        this.inkSeaEntranceSeenId = bossEntity.id;
+        this.inkSeaEntranceTimer = this.inkSeaEntranceDuration;
+        this.addTrauma(0.24);
+        this.spawnInkBurst(bossEntity.x, bossEntity.y, 20, PALETTE.inkBlack, 240, 0.86);
+        this.spawnInkBurst(bossEntity.x, bossEntity.y, 9, PALETTE.lanternWarm, 180, 0.65);
+      }
+      if (this.inkSeaEntranceTimer > 0) {
+        this.inkSeaEntranceTimer = Math.max(0, this.inkSeaEntranceTimer - dt);
       }
       this.drawInkSeaLord(bossEntity, boss);
       return;
@@ -4562,18 +4815,35 @@ export class ArenaRenderer {
       g.strokeRect(safeMinX + 2, safeMinY + 2, Math.max(0, safeW - 4), Math.max(0, safeH - 4));
     }
 
-    // 4. Advancing ink-tide dashed red-ink telegraph preview frame at `inkSeaTargetInset`
+    // 4. Advancing ink-tide dashed red-ink telegraph preview frame + inward surge chevrons
     if (targetInset > inset + 2) {
       const tMinX = wi + targetInset;
       const tMaxX = w - wi - targetInset;
       const tMinY = wi + targetInset;
       const tMaxY = h - wi - targetInset;
-      const dashPulse = 0.52 + 0.38 * Math.sin(this.renderTime * 11);
+      const dashPulse = 0.56 + 0.38 * Math.sin(this.renderTime * 11);
       const dashLen = 18;
       const dashGap = 14;
       const stride = dashLen + dashGap;
 
-      g.lineStyle(2.4, DANGER_VERMILION, dashPulse);
+      // Subtle translucent surge preview wash between current inset and targetInset
+      const bandDelta = targetInset - inset;
+      if (bandDelta > 4) {
+        const curMinX = wi + inset;
+        const curMinY = wi + inset;
+        const curSpanW = Math.max(0, innerW - inset * 2);
+        const curSpanH = Math.max(0, innerH - inset * 2);
+        g.fillStyle(DANGER_VERMILION, 0.05 + 0.04 * dashPulse);
+        g.fillRect(curMinX, curMinY, curSpanW, bandDelta);
+        g.fillRect(curMinX, tMaxY, curSpanW, bandDelta);
+        const midBandH = Math.max(0, curSpanH - bandDelta * 2);
+        if (midBandH > 0) {
+          g.fillRect(curMinX, tMinY, bandDelta, midBandH);
+          g.fillRect(tMaxX, tMinY, bandDelta, midBandH);
+        }
+      }
+
+      g.lineStyle(2.6, DANGER_VERMILION, dashPulse);
       for (let x = tMinX; x < tMaxX; x += stride) {
         const xEnd = Math.min(tMaxX, x + dashLen);
         g.lineBetween(x, tMinY, xEnd, tMinY);
@@ -4583,6 +4853,34 @@ export class ArenaRenderer {
         const yEnd = Math.min(tMaxY, y + dashLen);
         g.lineBetween(tMinX, y, tMinX, yEnd);
         g.lineBetween(tMaxX, y, tMaxX, yEnd);
+      }
+
+      // Animated inward-pointing chevrons along all 4 advancing sides pointing toward safe center
+      const chevShift = ((this.renderTime * 44) % 24) - 8;
+      const chevHalf = 9;
+      const chevDepth = 8;
+      g.lineStyle(2.2, PALETTE.lanternWarm, 0.78 * dashPulse);
+      const hChevCount = 5;
+      const hChevSpan = tMaxX - tMinX;
+      for (let c = 1; c <= hChevCount; c++) {
+        const cx = tMinX + (hChevSpan * c) / (hChevCount + 1);
+        const topTipY = wi + inset + Math.min(bandDelta, 12 + chevShift);
+        const botTipY = h - wi - inset - Math.min(bandDelta, 12 + chevShift);
+        g.lineBetween(cx - chevHalf, topTipY - chevDepth, cx, topTipY);
+        g.lineBetween(cx + chevHalf, topTipY - chevDepth, cx, topTipY);
+        g.lineBetween(cx - chevHalf, botTipY + chevDepth, cx, botTipY);
+        g.lineBetween(cx + chevHalf, botTipY + chevDepth, cx, botTipY);
+      }
+      const vChevCount = 3;
+      const vChevSpan = tMaxY - tMinY;
+      for (let c = 1; c <= vChevCount; c++) {
+        const cy = tMinY + (vChevSpan * c) / (vChevCount + 1);
+        const leftTipX = wi + inset + Math.min(bandDelta, 12 + chevShift);
+        const rightTipX = w - wi - inset - Math.min(bandDelta, 12 + chevShift);
+        g.lineBetween(leftTipX - chevDepth, cy - chevHalf, leftTipX, cy);
+        g.lineBetween(leftTipX - chevDepth, cy + chevHalf, leftTipX, cy);
+        g.lineBetween(rightTipX + chevDepth, cy - chevHalf, rightTipX, cy);
+        g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
       }
     }
   }
@@ -4626,16 +4924,29 @@ export class ArenaRenderer {
     const isPhase2 = phase >= 2;
     const isPhase3 = phase >= 3;
     const inTransition = boss.phaseTransitionTimer > 0;
+    const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
     const hitFlash = bossEntity.hitFlashTimer > 0.06;
     const isFrozen = bossEntity.frozenTimer > 0;
-    const r = bossEntity.radius;
+    const entScale =
+      this.inkSeaEntranceTimer > 0
+        ? 0.55 +
+          0.45 *
+            (1 -
+              Math.pow(
+                clamp(this.inkSeaEntranceTimer / this.inkSeaEntranceDuration, 0, 1),
+                2,
+              ))
+        : 1;
+    const r = bossEntity.radius * entScale;
     const atkProg = clamp(boss.attackTelegraphProgress, 0, 1);
 
     let bx = bossEntity.x;
     let by = bossEntity.y + Math.sin(t * 2.2) * 4.2;
     if (inTransition) {
-      bx += Math.sin(this.renderTime * 52) * 3.8;
-      by -= Math.sin(atkProg * Math.PI) * 14;
+      bx += Math.sin(this.renderTime * (isPhase3 ? 64 : 52)) * (isPhase3 ? 4.8 : 3.8);
+      by -= Math.sin(atkProg * Math.PI) * (isPhase3 ? 20 : 14);
+    } else if (isExposed) {
+      by += 4.5;
     } else if (bossEntity.hitFlashTimer > 0.055) {
       const punch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
       bx += Math.sin(this.renderTime * 96) * 2.6 * punch;
@@ -4657,18 +4968,22 @@ export class ArenaRenderer {
       : isPhase2
         ? EMBER_CINNABAR_FILL
         : PALETTE.lanternWarm;
-    const swirlSpeed = isPhase3 ? 2.4 : isPhase2 ? 1.65 : 1.05;
+    const swirlSpeed = isExposed ? 0.55 : isPhase3 ? 2.4 : isPhase2 ? 1.65 : 1.05;
     const rot = t * swirlSpeed;
 
-    // A. 8 Writhing Abyssal Ink Tendrils (环绕墨触) flaring during cross/vortex attacks
-    const tendrilFlare =
-      boss.attackKind === 'abyss_tendril_cross' || boss.attackKind === 'ink_vortex_barrage'
-        ? 14 + atkProg * 22
-        : isPhase3
-          ? 12
-          : isPhase2
-            ? 6
-            : 0;
+    // A. 8 Writhing Abyssal Ink Tendrils (环绕墨触) flaring during transitions/cross/vortex, drooping when exposed
+    const tendrilFlare = inTransition
+      ? (isPhase3 ? 26 : 18) + Math.sin(atkProg * Math.PI) * 14
+      : isExposed
+        ? -10
+        : boss.attackKind === 'abyss_tendril_cross' ||
+            boss.attackKind === 'ink_vortex_barrage'
+          ? 14 + atkProg * 22
+          : isPhase3
+            ? 12
+            : isPhase2
+              ? 6
+              : 0;
     const tendrilCount = 8;
     for (let k = 0; k < tendrilCount; k++) {
       const baseA = rot * 0.45 + (k / tendrilCount) * Math.PI * 2;
@@ -7773,9 +8088,15 @@ export class ArenaRenderer {
     const titleStr =
       boss.bossId === 'paper_judge' && inTransition
         ? '灯魇 · 纸面判官 · 二阶觉醒（免伤）'
-        : isInkSea || isPavilion
-          ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
-          : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+        : isInkSea && inTransition
+          ? boss.phase >= 3
+            ? '灯魇 · 墨海之主 · 三相吞海（免伤）'
+            : '灯魇 · 墨海之主 · 二相破墨（免伤）'
+          : isPavilion && inTransition
+            ? '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'
+            : isInkSea || isPavilion
+              ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
+              : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);
@@ -7901,6 +8222,112 @@ export class ArenaRenderer {
    * viewport safe box when Paper Judge moves near/outside the camera view.
    * Pulse accelerates whenever the Boss is winding up an attack.
    */
+  private hideBossPhaseBanner(): void {
+    if (this.bossPhaseBannerVisible) {
+      this.bossPhaseBannerGraphics.clear().setVisible(false);
+      this.bossPhaseBannerTitleText.setVisible(false);
+      this.bossPhaseBannerSubText.setVisible(false);
+      this.bossPhaseBannerVisible = false;
+    }
+  }
+
+  /**
+   * Non-blocking calligraphic phase-transition banner positioned safely beneath the top Boss HP bar.
+   * Fires during Night 20 Ink Sea Lord's Phase 1->2 (裂纸破墨) & Phase 2->3 (墨海吞天) 1.35s transitions.
+   */
+  private updateBossPhaseBanner(
+    boss: BossStateSnapshot | null,
+    hasWicks: boolean,
+  ): void {
+    if (
+      !boss ||
+      boss.bossId !== 'ink_sea_lord' ||
+      boss.hp <= 0 ||
+      boss.phaseTransitionTimer <= 0 ||
+      boss.phase < 2
+    ) {
+      this.hideBossPhaseBanner();
+      return;
+    }
+
+    const p = clamp(boss.attackTelegraphProgress, 0, 1);
+    const fadeIn = clamp(0.18 + p / 0.14, 0, 1);
+    const fadeOut = clamp((1 - p) / 0.22, 0, 1);
+    const alpha = Math.min(fadeIn, fadeOut);
+    if (alpha <= 0.02) {
+      this.hideBossPhaseBanner();
+      return;
+    }
+
+    const isPhase3 = boss.phase >= 3;
+    const titleStr = isPhase3 ? '「三相 · 墨海吞天」' : '「二相 · 裂纸破墨」';
+    const subStr = isPhase3
+      ? '终局墨潮内侵 · 镇海漩涡三连发（转相免伤）'
+      : '墨海内侵加速 · 深渊触须双波连斩（转相免伤）';
+
+    if (titleStr !== this.lastBossPhaseBannerTitle) {
+      this.lastBossPhaseBannerTitle = titleStr;
+      this.bossPhaseBannerTitleText.setText(titleStr);
+    }
+    if (subStr !== this.lastBossPhaseBannerSub) {
+      this.lastBossPhaseBannerSub = subStr;
+      this.bossPhaseBannerSubText.setText(subStr);
+    }
+    if (this.lastBossPhaseBannerDark !== isPhase3) {
+      this.lastBossPhaseBannerDark = isPhase3;
+      this.bossPhaseBannerTitleText.setColor(
+        isPhase3 ? PALETTE_HEX.lanternWarm : PALETTE_HEX.inkBlack,
+      );
+      this.bossPhaseBannerSubText.setColor(isPhase3 ? '#E9E1CF' : '#5C4A38');
+    }
+
+    const viewW = this.scene.scale.width || 1280;
+    const cx = viewW * 0.5;
+    const bossBarTop =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : hasWicks
+          ? 134
+          : 104;
+    const bannerTop = bossBarTop + 54;
+    const bannerW = isPhase3 ? 356 : 332;
+    const bannerH = 48;
+    const left = cx - bannerW * 0.5;
+    const slideOffsetY = (1 - fadeIn) * -8;
+    const top = bannerTop + slideOffsetY;
+
+    const g = this.bossPhaseBannerGraphics;
+    g.clear();
+    if (!this.bossPhaseBannerVisible) {
+      g.setVisible(true);
+      this.bossPhaseBannerTitleText.setVisible(true);
+      this.bossPhaseBannerSubText.setVisible(true);
+      this.bossPhaseBannerVisible = true;
+    }
+
+    // Soft ink shadow + Xuan-paper (P2) or Night-ink climax (P3) calligraphy slip
+    g.fillStyle(PALETTE.nightInk, 0.32 * alpha);
+    g.fillRoundedRect(left + 2, top + 3, bannerW, bannerH, 6);
+    g.fillStyle(isPhase3 ? PALETTE.nightInk : 0xf3ecdd, 0.94 * alpha);
+    g.fillRoundedRect(left, top, bannerW, bannerH, 6);
+    g.lineStyle(
+      isPhase3 ? 2.2 : 1.8,
+      isPhase3 ? PALETTE.lanternWarm : PALETTE.inkBlack,
+      0.95 * alpha,
+    );
+    g.strokeRoundedRect(left, top, bannerW, bannerH, 6);
+    // Inner warm-gold calligraphic rule + twin corner ticks
+    g.lineStyle(1.1, PALETTE.lanternWarm, (isPhase3 ? 0.65 : 0.72) * alpha);
+    g.strokeRoundedRect(left + 4, top + 4, bannerW - 8, bannerH - 8, 4);
+
+    this.bossPhaseBannerTitleText
+      .setPosition(cx, top + 17)
+      .setAlpha(alpha);
+    this.bossPhaseBannerSubText
+      .setPosition(cx, top + 35)
+      .setAlpha(alpha * 0.92);
+  }
+
   private hideBossOffscreenIndicator(): void {
     if (this.bossOffscreenVisible) {
       this.bossOffscreenGraphics.clear().setVisible(false);
@@ -7913,7 +8340,7 @@ export class ArenaRenderer {
     enemies: readonly EnemyEntity[],
     hasWicks: boolean,
   ): void {
-    if (!boss || boss.bossId !== 'paper_judge' || boss.hp <= 0) {
+    if (!boss || boss.hp <= 0) {
       this.hideBossOffscreenIndicator();
       return;
     }

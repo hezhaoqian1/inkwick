@@ -80,10 +80,18 @@ export class SynthAudio {
   private lastBossVerdictSlamAt = -1;
   private lastBossSummonAt = -1;
   private lastBossExposeAt = -1;
+  private lastInkSeaEntranceAt = -1;
+  private lastInkSeaSwellAt = -1;
+  private lastInkSeaVortexAt = -1;
+  private lastInkSeaVictoryAt = -1;
   private trackedPaperJudgeId = -1;
+  private trackedInkSeaLordId = -1;
+  private lastTrackedBossId: BossStateSnapshot['bossId'] | null = null;
   private lastTrackedBossAttack: BossAttackKind = 'none';
   private lastTrackedBossAimCount = 0;
   private trackedFanLocked = false;
+  private trackedInkSeaCrossLocked = false;
+  private trackedInkSeaTransitionPhase = 0;
   private trackedBossExposed = false;
   private suppressNextGongPulse = false;
   private hitPitchIdx = 0;
@@ -173,6 +181,7 @@ export class SynthAudio {
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
+    let sawInkSeaVictory = false;
     let bossPhaseChangedTo = 0;
     let sawPickup = false;
     let spellCastBreakdown: ScoreBreakdown | null = null;
@@ -199,6 +208,9 @@ export class SynthAudio {
           break;
         case 'enemy_killed':
           killCount += 1;
+          if (ev.kind === 'ink_sea_lord') {
+            sawInkSeaVictory = true;
+          }
           break;
         case 'player_dashed':
           sawDash = true;
@@ -266,6 +278,7 @@ export class SynthAudio {
     if (sawPickup) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
+    if (sawInkSeaVictory) this.playInkSeaVictoryChime();
     if (sawClear) this.playNightClear();
     if (spellCastBreakdown && !this.externalScoreAudio) {
       this.playSpellCast(spellCastBreakdown);
@@ -273,9 +286,9 @@ export class SynthAudio {
   }
 
   /**
-   * Edge-triggered synth cue dispatcher for Night 7 Paper Judge states
-   * (entrance gavel, fan 60% lock click, Wave 1 & P2 Wave 2 brush whips,
-   * verdict windup hum, and summon talisman chant) with zero contract changes.
+   * Edge-triggered synth cue dispatcher for Night 7 Paper Judge & Night 20 Ink Sea Lord
+   * (entrances, phase-transition tide swells, lock clicks, Wave 1 & Wave 2 whips,
+   * verdict/vortex windups, summon chants, and counter-attack expose chimes) with zero contract changes.
    */
   handleBossState(
     boss: BossStateSnapshot | null,
@@ -284,71 +297,154 @@ export class SynthAudio {
     if (
       phase !== 'combat' ||
       !boss ||
-      boss.bossId !== 'paper_judge' ||
+      (boss.bossId !== 'paper_judge' && boss.bossId !== 'ink_sea_lord') ||
       boss.hp <= 0
     ) {
+      this.lastTrackedBossId = null;
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedInkSeaCrossLocked = false;
+      this.trackedInkSeaTransitionPhase = 0;
       this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
       return;
     }
 
-    // 1. Entrance gavel + paper unfurl (fires once per Paper Judge instance)
-    if (this.trackedPaperJudgeId !== boss.enemyId) {
-      this.trackedPaperJudgeId = boss.enemyId;
-      this.playBossPaperJudgeEntrance();
+    if (this.lastTrackedBossId !== boss.bossId) {
+      this.lastTrackedBossId = boss.bossId;
+      this.lastTrackedBossAttack = 'none';
+      this.lastTrackedBossAimCount = 0;
+      this.trackedFanLocked = false;
+      this.trackedInkSeaCrossLocked = false;
+      this.trackedInkSeaTransitionPhase = 0;
+      this.trackedBossExposed = false;
+      this.suppressNextGongPulse = false;
     }
 
     const inTransition = boss.phaseTransitionTimer > 0;
 
-    // 2. Fan barrage 60% aim-lock woodblock click
-    if (boss.attackKind === 'fan_barrage') {
-      if (!this.trackedFanLocked && boss.attackTelegraphProgress >= 0.6) {
-        this.trackedFanLocked = true;
-        this.playBossFanLock();
+    if (boss.bossId === 'paper_judge') {
+      // 1. Entrance gavel + paper unfurl (fires once per Paper Judge instance)
+      if (this.trackedPaperJudgeId !== boss.enemyId) {
+        this.trackedPaperJudgeId = boss.enemyId;
+        this.playBossPaperJudgeEntrance();
+      }
+
+      // 2. Fan barrage 60% aim-lock woodblock click
+      if (boss.attackKind === 'fan_barrage') {
+        if (!this.trackedFanLocked && boss.attackTelegraphProgress >= 0.6) {
+          this.trackedFanLocked = true;
+          this.playBossFanLock();
+        }
+      } else {
+        this.trackedFanLocked = false;
+      }
+
+      // 3. Wave 1 brush whip OR Phase 2 Wave 2 staggered brush whip
+      if (
+        this.lastTrackedBossAttack === 'fan_barrage' &&
+        boss.attackKind !== 'fan_barrage' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(false);
+      } else if (
+        this.lastTrackedBossAttack === 'none' &&
+        this.lastTrackedBossAimCount > 0 &&
+        boss.aimLines.length === 0 &&
+        boss.attackKind === 'none' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(true);
+      }
+
+      // 4. Ink Verdict Ring windup low ink-pressure hum
+      if (
+        this.lastTrackedBossAttack !== 'ink_verdict_ring' &&
+        boss.attackKind === 'ink_verdict_ring'
+      ) {
+        this.playBossVerdictWindup();
+      }
+
+      // 5. Summon Minions completion eerie paper-talisman chant (independent from Watchman gong)
+      if (
+        this.lastTrackedBossAttack === 'summon_minions' &&
+        boss.attackKind !== 'summon_minions' &&
+        !inTransition
+      ) {
+        this.playBossSummonChant();
+        this.suppressNextGongPulse = true;
       }
     } else {
-      this.trackedFanLocked = false;
+      // Night 20 Ink Sea Lord (墨海之主)
+      // 1. Abyssal entrance temple bell + ink-tide swell (fires once per instance)
+      if (this.trackedInkSeaLordId !== boss.enemyId) {
+        this.trackedInkSeaLordId = boss.enemyId;
+        this.trackedInkSeaTransitionPhase = 0;
+        this.playInkSeaEntrance();
+      }
+
+      // 2. Phase 2 & Phase 3 transition rising ink-tide surge & ocean-seal harmonic
+      if (
+        inTransition &&
+        boss.phase >= 2 &&
+        this.trackedInkSeaTransitionPhase !== boss.phase
+      ) {
+        this.trackedInkSeaTransitionPhase = boss.phase;
+        this.playInkSeaTransitionSwell(boss.phase);
+      }
+
+      // 3. Abyss Tendril Cross 55% lock click
+      if (boss.attackKind === 'abyss_tendril_cross') {
+        if (
+          !this.trackedInkSeaCrossLocked &&
+          boss.attackTelegraphProgress >= 0.55
+        ) {
+          this.trackedInkSeaCrossLocked = true;
+          this.playBossFanLock();
+        }
+      } else {
+        this.trackedInkSeaCrossLocked = false;
+      }
+
+      // 4. Abyss Tendril Cross Wave 1 OR Phase 2/3 Wave 2 staggered ink whip
+      if (
+        this.lastTrackedBossAttack === 'abyss_tendril_cross' &&
+        boss.attackKind !== 'abyss_tendril_cross' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(false);
+      } else if (
+        this.lastTrackedBossAttack === 'none' &&
+        this.lastTrackedBossAimCount > 0 &&
+        boss.aimLines.length === 0 &&
+        boss.attackKind === 'none' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(true);
+      }
+
+      // 5. Ink Vortex Barrage spiraling windup hum
+      if (
+        this.lastTrackedBossAttack !== 'ink_vortex_barrage' &&
+        boss.attackKind === 'ink_vortex_barrage'
+      ) {
+        this.playInkSeaVortexWindup(boss.phase >= 3);
+      }
+
+      // 6. Summon Minions completion eerie chant (suppresses Boss's 155px gong_pulse, never Watchman's 240px gong)
+      if (
+        this.lastTrackedBossAttack === 'summon_minions' &&
+        boss.attackKind !== 'summon_minions' &&
+        !inTransition
+      ) {
+        this.playBossSummonChant();
+        this.suppressNextGongPulse = true;
+      }
     }
 
-    // 3. Wave 1 brush whip OR Phase 2 Wave 2 staggered brush whip
-    if (
-      this.lastTrackedBossAttack === 'fan_barrage' &&
-      boss.attackKind !== 'fan_barrage' &&
-      !inTransition
-    ) {
-      this.playBossFanWhip(false);
-    } else if (
-      this.lastTrackedBossAttack === 'none' &&
-      this.lastTrackedBossAimCount > 0 &&
-      boss.aimLines.length === 0 &&
-      boss.attackKind === 'none' &&
-      !inTransition
-    ) {
-      this.playBossFanWhip(true);
-    }
-
-    // 4. Ink Verdict Ring windup low ink-pressure hum
-    if (
-      this.lastTrackedBossAttack !== 'ink_verdict_ring' &&
-      boss.attackKind === 'ink_verdict_ring'
-    ) {
-      this.playBossVerdictWindup();
-    }
-
-    // 5. Summon Minions completion eerie paper-talisman chant (independent from Watchman gong)
-    if (
-      this.lastTrackedBossAttack === 'summon_minions' &&
-      boss.attackKind !== 'summon_minions' &&
-      !inTransition
-    ) {
-      this.playBossSummonChant();
-      this.suppressNextGongPulse = true;
-    }
-
-    // 6. 「收笔露绽」 counter-attack opening rising-edge woodfish/jade chime (<= 0 -> > 0)
+    // Shared Boss counter-attack opening rising-edge woodfish/jade chime (<= 0 -> > 0)
+    // Covers Paper Judge 「收笔露绽」 and Ink Sea Lord 「潮汐竭力」
     const isExposedNow = (boss.exposeTimer ?? 0) > 0 && !inTransition;
     if (isExposedNow && !this.trackedBossExposed) {
       this.trackedBossExposed = true;
@@ -363,7 +459,7 @@ export class SynthAudio {
 
   /** Trigger enemy mechanism & ink-seal cues once per newly spawned shockwave. */
   handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
-    let suppressOnePaperJudgeGong = this.suppressNextGongPulse;
+    let suppressOneBossSummonGong = this.suppressNextGongPulse;
     this.suppressNextGongPulse = false;
 
     if (shockwaves.length === 0) {
@@ -389,8 +485,8 @@ export class SynthAudio {
       this.seenShockwaveIds.add(sw.id);
 
       if (sw.kind === 'gong_pulse') {
-        if (suppressOnePaperJudgeGong && sw.radius <= 140) {
-          suppressOnePaperJudgeGong = false;
+        if (suppressOneBossSummonGong && sw.radius <= 160) {
+          suppressOneBossSummonGong = false;
         } else {
           sawGong = true;
         }
@@ -458,10 +554,18 @@ export class SynthAudio {
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
     this.lastBossExposeAt = -1;
+    this.lastInkSeaEntranceAt = -1;
+    this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaVortexAt = -1;
+    this.lastInkSeaVictoryAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedInkSeaLordId = -1;
+    this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedInkSeaCrossLocked = false;
+    this.trackedInkSeaTransitionPhase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
@@ -1904,6 +2008,229 @@ export class SynthAudio {
     shimmer.stop(now + 0.4);
   }
 
+  /**
+   * Abyssal bronze temple bell + rising ink-tide surge (墨海升潮古钟)
+   * when Night 20 Ink Sea Lord emerges from the paper ocean.
+   */
+  playInkSeaEntrance(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaEntranceAt < 0.6) return;
+    this.reserveVoice(now, 1.05, true, true);
+    this.lastInkSeaEntranceAt = now;
+
+    // 1. Deep D1/D2/A2/D3 bronze abyssal temple bell partials
+    const bellPartials: readonly {
+      hz: number;
+      endHz: number;
+      amp: number;
+      dur: number;
+      type: OscillatorType;
+    }[] = [
+      { hz: 36.71, endHz: 34.5, amp: 0.22, dur: 0.95, type: 'sine' },
+      { hz: 73.42, endHz: 69.0, amp: 0.24, dur: 0.9, type: 'triangle' },
+      { hz: 110.0, endHz: 107.0, amp: 0.14, dur: 0.78, type: 'sine' },
+      { hz: 146.83, endHz: 143.0, amp: 0.1, dur: 0.68, type: 'sine' },
+    ];
+    for (let i = 0; i < bellPartials.length; i++) {
+      const pt = bellPartials[i];
+      const osc = ctx.createOscillator();
+      osc.type = pt.type;
+      osc.frequency.setValueAtTime(pt.hz, now);
+      osc.frequency.exponentialRampToValueAtTime(pt.endHz, now + pt.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(pt.amp, now + 0.024);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + pt.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + pt.dur + 0.03);
+    }
+
+    // 2. Low-pass ink-tide wash sweeping up as the entity rises
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(140, now);
+      lp.frequency.exponentialRampToValueAtTime(580, now + 0.34);
+      lp.frequency.exponentialRampToValueAtTime(160, now + 0.88);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.18, now + 0.22);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.06, 0.92);
+      src.stop(now + 0.94);
+    }
+  }
+
+  /**
+   * Rising ink-tide surge & ocean-sealing pentatonic chord layered across the
+   * 1.35s Phase 2 (裂纸破墨) & Phase 3 (墨海吞天) transitions after the initial gong strike.
+   */
+  playInkSeaTransitionSwell(phase = 2): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaSwellAt < 0.45) return;
+    const isPhase3 = phase >= 3;
+    this.reserveVoice(now, isPhase3 ? 1.25 : 1.05, true, true);
+    this.lastInkSeaSwellAt = now;
+
+    // Delayed onset (+0.16s) so it breathes cleanly after playBossPhaseGong's initial attack
+    const t0 = now + 0.16;
+    const swellDur = isPhase3 ? 1.02 : 0.84;
+
+    // 1. Rising ocean-sealing pentatonic harmonic chord
+    const tones = isPhase3
+      ? [
+          { startHz: 73.42, peakHz: 110.0, amp: 0.15, type: 'triangle' as OscillatorType },
+          { startHz: 146.83, peakHz: 220.0, amp: 0.12, type: 'sine' as OscillatorType },
+          { startHz: 293.66, peakHz: 440.0, amp: 0.085, type: 'sine' as OscillatorType },
+          { startHz: 440.0, peakHz: 587.33, amp: 0.065, type: 'sine' as OscillatorType },
+        ]
+      : [
+          { startHz: 110.0, peakHz: 146.83, amp: 0.13, type: 'triangle' as OscillatorType },
+          { startHz: 220.0, peakHz: 293.66, amp: 0.095, type: 'sine' as OscillatorType },
+          { startHz: 329.63, peakHz: 440.0, amp: 0.065, type: 'sine' as OscillatorType },
+        ];
+    for (let i = 0; i < tones.length; i++) {
+      const tn = tones[i];
+      const osc = ctx.createOscillator();
+      osc.type = tn.type;
+      osc.frequency.setValueAtTime(tn.startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(tn.peakHz, t0 + swellDur * 0.72);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(tn.amp, t0 + swellDur * 0.56);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + swellDur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + swellDur + 0.03);
+    }
+
+    // 2. Bandpass surging ink-sea rush cresting before phase release
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(isPhase3 ? 2.0 : 2.4, t0);
+      bp.frequency.setValueAtTime(160, t0);
+      bp.frequency.exponentialRampToValueAtTime(isPhase3 ? 860 : 620, t0 + swellDur * 0.65);
+      bp.frequency.exponentialRampToValueAtTime(210, t0 + swellDur);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, t0);
+      ng.gain.linearRampToValueAtTime(isPhase3 ? 0.22 : 0.17, t0 + swellDur * 0.55);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t0 + swellDur);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0, 0.08, Math.min(0.95, swellDur));
+      src.stop(t0 + swellDur + 0.02);
+    }
+  }
+
+  /** Spiraling ink-whirlpool pressure hum (墨涡聚漩) during ink_vortex_barrage windup. */
+  playInkSeaVortexWindup(isPhase3 = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaVortexAt < 0.32) return;
+    if (!this.reserveVoice(now, 0.56, true)) return;
+    this.lastInkSeaVortexAt = now;
+
+    const baseHz = isPhase3 ? 98.0 : 87.31;
+    const freqs = [baseHz, baseHz * 1.498];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(
+        freqs[i] * (isPhase3 ? 1.52 : 1.38),
+        now + 0.5,
+      );
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.13 : 0.075, now + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.54);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.56);
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(3.0, now);
+      bp.frequency.setValueAtTime(280, now);
+      bp.frequency.exponentialRampToValueAtTime(isPhase3 ? 1280 : 940, now + 0.46);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.11, now + 0.2);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.3, 0.52);
+      src.stop(now + 0.54);
+    }
+  }
+
+  /**
+   * Triumphant dawn temple-bell & ascending D-pentatonic chime chord (破晓长明钟磬)
+   * when Night 20 Ink Sea Lord is vanquished.
+   */
+  playInkSeaVictoryChime(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaVictoryAt < 0.8) return;
+    this.reserveVoice(now, 1.35, true, true);
+    this.lastInkSeaVictoryAt = now;
+
+    // 1. Warm clearing bronze bell fundamental (D3 -> D4)
+    const bell = ctx.createOscillator();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(146.83, now);
+    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.15);
+    const bellG = ctx.createGain();
+    bellG.gain.setValueAtTime(0.0001, now);
+    bellG.gain.linearRampToValueAtTime(0.2, now + 0.02);
+    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+    bell.connect(bellG);
+    bellG.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 1.25);
+
+    // 2. Ascending radiant pentatonic dawn arpeggio (D5 -> F#5 -> A5 -> D6 -> A6)
+    const notes = [587.33, 739.99, 880.0, 1174.66, 1760.0];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + 0.05 + i * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.14 - i * 0.015, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.72);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.75);
+    }
+  }
+
   /** Heavy abyssal tide crash for Night 20 Ink Sea Lord `ink_tide_surge` eruptions. */
   playInkTideSurge(): void {
     const ctx = this.getReadyContext();
@@ -2093,10 +2420,18 @@ export class SynthAudio {
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
     this.lastBossExposeAt = -1;
+    this.lastInkSeaEntranceAt = -1;
+    this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaVortexAt = -1;
+    this.lastInkSeaVictoryAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedInkSeaLordId = -1;
+    this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedInkSeaCrossLocked = false;
+    this.trackedInkSeaTransitionPhase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;

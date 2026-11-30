@@ -266,17 +266,19 @@ function createStubScene(width = 1280, height = 720) {
       triangleOps: 0,
       depth: 0,
       visible: true,
-      clear() { g.clearCount += 1; return g; },
+      lineColors: [] as number[],
+      fillColors: [] as number[],
+      clear() { g.clearCount += 1; g.lineColors.length = 0; g.fillColors.length = 0; return g; },
       setDepth(d?: number) { if (typeof d === 'number') g.depth = d; return g; },
       setScrollFactor() { return g; },
       setVisible(v: boolean) { g.visible = v; return g; },
-      fillStyle() { return g; },
+      fillStyle(color?: number) { if (typeof color === 'number') g.fillColors.push(color); return g; },
       fillRect() { g.drawOps += 1; return g; },
       fillRoundedRect() { g.drawOps += 1; return g; },
       fillCircle() { g.drawOps += 1; return g; },
       fillEllipse() { g.drawOps += 1; return g; },
       fillTriangle() { g.drawOps += 1; g.triangleOps += 1; return g; },
-      lineStyle() { return g; },
+      lineStyle(_w?: number, color?: number) { if (typeof color === 'number') g.lineColors.push(color); return g; },
       strokeRect() { g.drawOps += 1; return g; },
       strokeRoundedRect() { g.drawOps += 1; return g; },
       strokeCircle() { g.drawOps += 1; return g; },
@@ -1598,6 +1600,371 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
       expect(oscCount).toBeGreaterThanOrEqual(2);
 
       synthAudio.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>).AudioContext = origAudioCtx;
+    }
+  });
+
+  it('renders distinct Phase 1->2 & Phase 2->3 transition banners/HUD invuln tags, offscreen compass, cross tracking-to-lock escalation, and warm-gold summon sigils', () => {
+    const { scene, texts } = createStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const internalRenderer = renderer as unknown as {
+      hazardGraphics: { lineOps: number; lineColors: number[]; fillColors: number[] };
+      bossPhaseBannerGraphics: { visible: boolean; drawOps: number };
+      bossPhaseBannerTitleText: { visible: boolean; text: string };
+      bossPhaseBannerSubText: { visible: boolean; text: string };
+      bossOffscreenGraphics: { visible: boolean; drawOps: number };
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n20-commit-a-visuals',
+      night: INK_SEA_LORD_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 285, p.y);
+
+    // 1) Phase 1 steady: phase banner stays hidden
+    stepAndCollect(sim, 5);
+    renderer.render(sim.getSnapshot(), 1 / 60, [], null);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(false);
+    expect(internalRenderer.bossPhaseBannerTitleText.visible).toBe(false);
+    expect(internalRenderer.bossOffscreenGraphics.visible).toBe(false);
+
+    // 2) Offscreen Ink Sea Lord activates offscreen compass
+    const offSnap = sim.getSnapshot();
+    const offBossEnt = offSnap.enemies.find((e) => e.id === boss.id)!;
+    const origX = offBossEnt.x;
+    offBossEnt.x = offSnap.player.x + 920;
+    renderer.render(offSnap, 1 / 60, [], null);
+    expect(internalRenderer.bossOffscreenGraphics.visible).toBe(true);
+    expect(internalRenderer.bossOffscreenGraphics.drawOps).toBeGreaterThan(0);
+    offBossEnt.x = origX;
+
+    // 3) Phase 1 -> Phase 2 transition: HUD shows 二相破墨（免伤） + banner shows 「二相 · 裂纸破墨」
+    hitBossWithBolt(sim, boss.x, boss.y, 350_000);
+    stepAndCollect(sim, 12); // Mid-transition (~0.20s into 1.35s)
+    const p2TransSnap = sim.getSnapshot();
+    expect(p2TransSnap.boss?.phase).toBe(2);
+    expect(p2TransSnap.boss?.phaseTransitionTimer).toBeGreaterThan(0);
+    renderer.render(p2TransSnap, 1 / 60, [], null);
+    expect(
+      texts.some((t) => t.text === '灯魇 · 墨海之主 · 二相破墨（免伤）'),
+    ).toBe(true);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(true);
+    expect(internalRenderer.bossPhaseBannerTitleText.visible).toBe(true);
+    expect(internalRenderer.bossPhaseBannerTitleText.text).toBe('「二相 · 裂纸破墨」');
+    expect(internalRenderer.bossPhaseBannerSubText.text).toContain('双波连斩');
+
+    // Finish P2 transition -> banner hides cleanly
+    stepAndCollect(sim, Math.ceil(INK_SEA_LORD_PHASE_TRANSITION_SEC * 60) + 2);
+    renderer.render(sim.getSnapshot(), 1 / 60, [], null);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(false);
+    expect(internalRenderer.bossPhaseBannerTitleText.visible).toBe(false);
+
+    // 4) Phase 2 -> Phase 3 transition: HUD shows 三相吞海（免伤） + banner shows 「三相 · 墨海吞天」
+    hitBossWithBolt(sim, boss.x, boss.y, 350_000);
+    stepAndCollect(sim, 12);
+    const p3TransSnap = sim.getSnapshot();
+    expect(p3TransSnap.boss?.phase).toBe(3);
+    expect(p3TransSnap.boss?.phaseTransitionTimer).toBeGreaterThan(0);
+    renderer.render(p3TransSnap, 1 / 60, [], null);
+    expect(
+      texts.some((t) => t.text === '灯魇 · 墨海之主 · 三相吞海（免伤）'),
+    ).toBe(true);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(true);
+    expect(internalRenderer.bossPhaseBannerTitleText.text).toBe('「三相 · 墨海吞天」');
+    expect(internalRenderer.bossPhaseBannerSubText.text).toContain('三连发');
+
+    // 5) Finish P3 transition & verify abyss_tendril_cross dashed (< 55%) vs locked (>= 55%) + summon_minions zero danger-red
+    stepAndCollect(sim, Math.ceil(INK_SEA_LORD_PHASE_TRANSITION_SEC * 60) + 2);
+    const p3ReadySnap = sim.getSnapshot();
+    const baseAimLine = { x1: p.x - 320, y1: p.y, x2: p.x + 320, y2: p.y, progress: 0.3 };
+    const trackingSnap = {
+      ...p3ReadySnap,
+      boss: {
+        ...p3ReadySnap.boss!,
+        attackKind: 'abyss_tendril_cross' as const,
+        attackTelegraphProgress: 0.3,
+        aimLines: [baseAimLine],
+        inkSeaInset: p3ReadySnap.boss!.inkSeaTargetInset,
+      },
+    };
+    const linesBeforeTrack = internalRenderer.hazardGraphics.lineOps;
+    renderer.render(trackingSnap, 1 / 60, [], null);
+    const trackingLines = internalRenderer.hazardGraphics.lineOps - linesBeforeTrack;
+
+    const lockSnap = {
+      ...p3ReadySnap,
+      boss: {
+        ...p3ReadySnap.boss!,
+        attackKind: 'abyss_tendril_cross' as const,
+        attackTelegraphProgress: 0.72,
+        aimLines: [{ ...baseAimLine, progress: 0.72 }],
+        inkSeaInset: p3ReadySnap.boss!.inkSeaTargetInset,
+      },
+    };
+    const linesBeforeLock = internalRenderer.hazardGraphics.lineOps;
+    renderer.render(lockSnap, 1 / 60, [], null);
+    const lockedLines = internalRenderer.hazardGraphics.lineOps - linesBeforeLock;
+    // Dashed tracking emits 9*2=18 dash segments per beam vs 3 solid stacked lines when locked
+    expect(trackingLines).toBeGreaterThan(lockedLines);
+
+    // Summon minions uses warm-gold & ink sigils only (zero danger-vermilion 0xc03024)
+    const summonSnap = {
+      ...p3ReadySnap,
+      boss: {
+        ...p3ReadySnap.boss!,
+        attackKind: 'summon_minions' as const,
+        attackTelegraphProgress: 0.5,
+        aimLines: [],
+        zones: [],
+        inkSeaInset: p3ReadySnap.boss!.inkSeaTargetInset,
+      },
+    };
+    renderer.render(summonSnap, 1 / 60, [], null);
+    expect(internalRenderer.hazardGraphics.lineColors).not.toContain(0xc03024);
+    expect(internalRenderer.hazardGraphics.fillColors).not.toContain(0xc03024);
+
+    renderer.destroy();
+  });
+
+  it('dispatches edge-triggered Night 20 Ink Sea Lord synth cues (entrance, P2/P3 swell, 55% cross lock, W1/W2 whips, vortex windup, summon dedup, victory chime)', () => {
+    const audio = new SynthAudio();
+    const entranceSpy = vi.spyOn(audio, 'playInkSeaEntrance');
+    const swellSpy = vi.spyOn(audio, 'playInkSeaTransitionSwell');
+    const lockSpy = vi.spyOn(audio, 'playBossFanLock');
+    const whipSpy = vi.spyOn(audio, 'playBossFanWhip');
+    const vortexSpy = vi.spyOn(audio, 'playInkSeaVortexWindup');
+    const summonSpy = vi.spyOn(audio, 'playBossSummonChant');
+    const watchmanGongSpy = vi.spyOn(audio, 'playWatchmanGong');
+    const victorySpy = vi.spyOn(audio, 'playInkSeaVictoryChime');
+
+    const makeBossSnap = (
+      overrides: Partial<NonNullable<ReturnType<CombatSim['getSnapshot']>['boss']>> = {},
+    ): NonNullable<ReturnType<CombatSim['getSnapshot']>['boss']> => ({
+      enemyId: 9001,
+      bossId: INK_SEA_LORD_ID,
+      nameZh: INK_SEA_LORD_NAME_ZH,
+      hp: 900_000,
+      maxHp: 900_000,
+      phase: 1,
+      maxPhases: 3,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      ...overrides,
+    });
+
+    // 1) Entrance fires once per enemyId
+    audio.handleBossState(makeBossSnap());
+    audio.handleBossState(makeBossSnap());
+    expect(entranceSpy).toHaveBeenCalledTimes(1);
+
+    // 2) Abyss tendril cross: 55% lock click + Wave 1 whip + Wave 2 whip
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'abyss_tendril_cross',
+        attackTelegraphProgress: 0.4,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 0, progress: 0.4 }],
+      }),
+    );
+    expect(lockSpy).toHaveBeenCalledTimes(0);
+
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'abyss_tendril_cross',
+        attackTelegraphProgress: 0.58,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 0, progress: 0.58 }],
+      }),
+    );
+    audio.handleBossState(
+      makeBossSnap({
+        attackKind: 'abyss_tendril_cross',
+        attackTelegraphProgress: 0.85,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 0, progress: 0.85 }],
+      }),
+    );
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+
+    // Wave 1 fires while P2 Wave 2 aimLines remain queued
+    audio.handleBossState(
+      makeBossSnap({
+        phase: 2,
+        attackKind: 'none',
+        aimLines: [{ x1: 0, y1: 10, x2: 100, y2: 10, progress: 0.1 }],
+      }),
+    );
+    expect(whipSpy).toHaveBeenCalledTimes(1);
+    expect(whipSpy).toHaveBeenLastCalledWith(false);
+
+    // Wave 2 fires when queued aimLines clear
+    audio.handleBossState(
+      makeBossSnap({
+        phase: 2,
+        attackKind: 'none',
+        aimLines: [],
+      }),
+    );
+    expect(whipSpy).toHaveBeenCalledTimes(2);
+    expect(whipSpy).toHaveBeenLastCalledWith(true);
+
+    // 3) Phase 2 & Phase 3 transition swells fire once per phase
+    audio.handleBossState(
+      makeBossSnap({
+        phase: 2,
+        phaseTransitionTimer: 1.2,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.11,
+      }),
+    );
+    audio.handleBossState(
+      makeBossSnap({
+        phase: 2,
+        phaseTransitionTimer: 0.8,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.4,
+      }),
+    );
+    expect(swellSpy).toHaveBeenCalledTimes(1);
+    expect(swellSpy).toHaveBeenLastCalledWith(2);
+
+    audio.handleBossState(
+      makeBossSnap({
+        phase: 3,
+        phaseTransitionTimer: 1.25,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.08,
+      }),
+    );
+    expect(swellSpy).toHaveBeenCalledTimes(2);
+    expect(swellSpy).toHaveBeenLastCalledWith(3);
+
+    // 4) Ink Vortex windup fires on rising edge with isPhase3 flag
+    audio.handleBossState(
+      makeBossSnap({ phase: 3, attackKind: 'ink_vortex_barrage', attackTelegraphProgress: 0.1 }),
+    );
+    audio.handleBossState(
+      makeBossSnap({ phase: 3, attackKind: 'ink_vortex_barrage', attackTelegraphProgress: 0.5 }),
+    );
+    expect(vortexSpy).toHaveBeenCalledTimes(1);
+    expect(vortexSpy).toHaveBeenLastCalledWith(true);
+
+    // 5) Summon completion plays chant and dedups 155px Boss gong_pulse without swallowing 240px Watchman gong
+    audio.handleBossState(
+      makeBossSnap({ phase: 3, attackKind: 'summon_minions', attackTelegraphProgress: 0.8 }),
+    );
+    audio.handleBossState(makeBossSnap({ phase: 3, attackKind: 'none' }));
+    expect(summonSpy).toHaveBeenCalledTimes(1);
+    audio.handleShockwaves([
+      { id: 910, kind: 'gong_pulse', x: 700, y: 500, radius: 155, timer: 0.45, duration: 0.45 },
+      { id: 911, kind: 'gong_pulse', x: 500, y: 500, radius: 240, timer: 0.45, duration: 0.45 },
+    ]);
+    expect(watchmanGongSpy).toHaveBeenCalledTimes(1);
+
+    // 6) Killing Ink Sea Lord dispatches dawn victory chime
+    audio.handleEvents([
+      {
+        type: 'enemy_killed',
+        tick: 1200,
+        enemyId: 9001,
+        kind: INK_SEA_LORD_ID,
+        x: 800,
+        y: 560,
+        elite: true,
+      },
+    ]);
+    expect(victorySpy).toHaveBeenCalledTimes(1);
+
+    // 7) resetTransient allows a fresh run to trigger entrance again
+    audio.resetTransient();
+    audio.handleBossState(makeBossSnap());
+    expect(entranceSpy).toHaveBeenCalledTimes(2);
+
+    // 8) Phase 3 swell synthesizes richer voices than Phase 2 on mock AudioContext
+    let oscCount = 0;
+    let fakeTime = 2.0;
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setTargetAtTime: vi.fn(),
+    });
+    const fakeCtx = {
+      get currentTime() {
+        return fakeTime;
+      },
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: makeParam(),
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }),
+      createGain: vi.fn(() => ({ gain: makeParam(), connect: vi.fn() })),
+      createBiquadFilter: vi.fn(() => ({
+        type: 'lowpass',
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+      })),
+      createBuffer: vi.fn(() => ({ getChannelData: () => new Float32Array(44100) })),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      })),
+    };
+    const origAudioCtx = (globalThis as Record<string, unknown>).AudioContext;
+    (globalThis as Record<string, unknown>).AudioContext = vi.fn(function MockAudioContext() {
+      return fakeCtx;
+    });
+    try {
+      const synth = new SynthAudio();
+      synth.unlock();
+
+      oscCount = 0;
+      synth.playInkSeaEntrance();
+      expect(oscCount).toBeGreaterThanOrEqual(4);
+
+      fakeTime = 4.0;
+      oscCount = 0;
+      synth.playInkSeaTransitionSwell(2);
+      const p2SwellOscs = oscCount;
+      expect(p2SwellOscs).toBeGreaterThanOrEqual(3);
+
+      fakeTime = 6.0;
+      oscCount = 0;
+      synth.playInkSeaTransitionSwell(3);
+      expect(oscCount).toBeGreaterThan(p2SwellOscs);
+
+      fakeTime = 8.0;
+      oscCount = 0;
+      synth.playInkSeaVortexWindup(true);
+      expect(oscCount).toBeGreaterThanOrEqual(2);
+
+      fakeTime = 10.0;
+      oscCount = 0;
+      synth.playInkSeaVictoryChime();
+      expect(oscCount).toBeGreaterThanOrEqual(6);
+
+      synth.destroy();
     } finally {
       (globalThis as Record<string, unknown>).AudioContext = origAudioCtx;
     }
