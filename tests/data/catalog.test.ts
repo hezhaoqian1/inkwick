@@ -478,9 +478,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.5 },
     ]);
     expect(SECTS.thunder.tiers.map((t) => t.handTypeBonus)).toEqual([
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.16 },
       { handTypes: ['straight', 'straight_flush'], mulMult: 1.24 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.35 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.46 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.32 },
     ]);
     expect(SECTS.shadow.tiers.map((t) => t.handTypeBonus)).toEqual([
       {

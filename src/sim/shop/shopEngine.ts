@@ -579,10 +579,26 @@ function computeWickBuildAffinityMult(
   }
 
   let matched = 0;
+  const equippedElementSects = new Set<ElementType>();
+  let hasFusionEnabler = false;
   for (let i = 0; i < player.wicks.length; i++) {
     const equipped = player.wicks[i]!;
+    const equippedDef = wickLookup[equipped.id];
     const equippedSecondary =
-      equipped.secondarySect ?? wickLookup[equipped.id]?.secondarySect;
+      equipped.secondarySect ?? equippedDef?.secondarySect;
+    if (equipped.sect !== 'misc') {
+      equippedElementSects.add(equipped.sect);
+    }
+    if (equippedSecondary !== undefined && equippedSecondary !== 'misc' && equippedSecondary !== equipped.sect) {
+      equippedElementSects.add(equippedSecondary);
+      hasFusionEnabler = true;
+    }
+    if (
+      equippedDef?.ruleModifiers?.allowPairFusion ||
+      equipped.id === 'wick_double_echo'
+    ) {
+      hasFusionEnabler = true;
+    }
     const primaryMatch = candidateSects.includes(equipped.sect);
     const secondaryMatch =
       equippedSecondary !== undefined &&
@@ -591,6 +607,23 @@ function computeWickBuildAffinityMult(
     if (primaryMatch || secondaryMatch) {
       matched += 1;
     }
+  }
+
+  // 双元素混搭或已持有融合/连放引擎时，为契合的专属并蒂灯芯与双引/双响提供对等亲和，避免双色流比纯色更难凑齐核心件
+  const isCandidateTwin =
+    wick.secondarySect !== undefined && wick.secondarySect !== wick.sect && wick.sect !== 'misc' && wick.secondarySect !== 'misc';
+  if (
+    isCandidateTwin &&
+    equippedElementSects.has(wick.sect as ElementType) &&
+    equippedElementSects.has(wick.secondarySect as ElementType)
+  ) {
+    return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult * 1.2;
+  }
+  if (
+    (wick.id === 'wick_double_echo' || wick.ruleModifiers?.allowPairFusion) &&
+    (equippedElementSects.size >= 2 || hasFusionEnabler)
+  ) {
+    return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
   }
 
   if (matched >= 2) return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
@@ -729,16 +762,23 @@ function hasHighCardBuildAffinity(
       return true;
     }
     if (def.scoringRules) {
+      // 若同一灯芯已有主规则要求 ≥2 张成牌（如余烬/朱砂炉），其伴弃散牌分支仅作泛用兼容，不误判为纯散牌流
+      const hasMultiScoringPrimaryRule = def.scoringRules.some(
+        (rule) => (rule.condition?.minScoringCards ?? 0) >= 2 && !rule.condition?.handTypes?.includes('high_card'),
+      );
       for (let r = 0; r < def.scoringRules.length; r++) {
         const rule = def.scoringRules[r]!;
         const cond = rule.condition;
+        if (rule.dynamic?.kind === 'per_non_scoring_card') {
+          return true;
+        }
+        if (hasMultiScoringPrimaryRule) {
+          continue;
+        }
         if (cond?.handTypes?.includes('high_card')) {
           return true;
         }
         if (cond?.minNonScoringCards !== undefined && cond.minNonScoringCards > 0) {
-          return true;
-        }
-        if (rule.dynamic?.kind === 'per_non_scoring_card') {
           return true;
         }
       }
@@ -756,12 +796,36 @@ function computeManualPackAffinityMult(
   const kind: ManualPackKind = pack.kind;
   switch (kind) {
     case 'standard':
-    case 'double_scroll':
     case 'grandmaster_tome':
       return 1;
+    case 'double_scroll': {
+      // 双线/两对融合构筑（主亲和在 two_pair 或同时持有两对/融合引擎）更契合 4 选 2「双卷并修册」
+      const twoPairWeight = affinityWeights.get('two_pair') ?? 0;
+      let maxPureHighWeight = 0;
+      for (const ht of HIGH_HAND_MANUAL_SET) {
+        if (ht === 'full_house') continue;
+        const w = affinityWeights.get(ht) ?? 0;
+        if (w > maxPureHighWeight) maxPureHighWeight = w;
+      }
+      if (twoPairWeight >= 8 && twoPairWeight >= maxPureHighWeight) {
+        return 1.55;
+      }
+      return 1;
+    }
     case 'sect_codex':
       return player.wicks.length >= 2 ? 1.3 : player.wicks.length === 1 ? 1.15 : 1;
     case 'high_hand': {
+      // 若玩家核心亲和明显指向 two_pair（如两对并蒂融合流），不额外推高不含两对的「大牌秘典」
+      const twoPairWeight = affinityWeights.get('two_pair') ?? 0;
+      let maxPureHighWeight = 0;
+      for (const ht of HIGH_HAND_MANUAL_SET) {
+        if (ht === 'full_house') continue;
+        const w = affinityWeights.get(ht) ?? 0;
+        if (w > maxPureHighWeight) maxPureHighWeight = w;
+      }
+      if (twoPairWeight >= 8 && twoPairWeight > maxPureHighWeight) {
+        return 1;
+      }
       let sectMult = 1;
       if (pack.affinitySects && pack.affinitySects.length > 0 && player.wicks.length > 0) {
         const uniqueAffinity = new Set<SectType>(pack.affinitySects);
@@ -1162,22 +1226,60 @@ function collectManualAffinityWeights(
     const def = wickLookup[wick.id];
 
     // 1a. 灯芯计分规则显式指向的牌型
+    const isDualSectWick =
+      (wick.secondarySect ?? def?.secondarySect) !== undefined &&
+      (wick.secondarySect ?? def?.secondarySect) !== wick.sect;
     if (def?.scoringRules) {
+      const hasMultiScoringPrimaryRule = def.scoringRules.some(
+        (rule) =>
+          (rule.condition?.minScoringCards ?? 0) >= 2 &&
+          !rule.condition?.handTypes?.includes('high_card'),
+      );
+      const hasHighImpactHandRule = def.scoringRules.some(
+        (rule) =>
+          (rule.condition?.handTypes?.length ?? 0) > 0 &&
+          ((rule.extraCasts ?? 0) > 0 || (rule.mulMult !== undefined && rule.mulMult > 1)),
+      );
       for (let r = 0; r < def.scoringRules.length; r++) {
         const rule = def.scoringRules[r]!;
         const cond = rule.condition;
         if (cond?.handTypes) {
+          const isConsolationPairRule =
+            hasHighImpactHandRule &&
+            cond.handTypes.length === 1 &&
+            cond.handTypes[0] === 'pair' &&
+            (rule.extraCasts ?? 0) === 0 &&
+            (rule.mulMult === undefined || rule.mulMult <= 1);
+          const isSecondaryHighCardBranch =
+            hasMultiScoringPrimaryRule &&
+            cond.handTypes.length === 1 &&
+            cond.handTypes[0] === 'high_card';
+          const baseRuleWeight = isConsolationPairRule || isSecondaryHighCardBranch
+            ? 1
+            : (rule.extraCasts ?? 0) > 0 || (rule.mulMult !== undefined && rule.mulMult > 1)
+              ? 6
+              : 5;
           for (let h = 0; h < cond.handTypes.length; h++) {
-            addWeight(cond.handTypes[h]!, 5);
+            const ht = cond.handTypes[h]!;
+            const scaled =
+              ht === 'five_of_a_kind' || ht === 'straight_flush'
+                ? Math.min(2, baseRuleWeight)
+                : ht === 'four_of_a_kind'
+                  ? Math.min(3, baseRuleWeight)
+                  : baseRuleWeight;
+            addWeight(ht, scaled);
           }
         }
         if (cond?.requiresFusion || (cond?.fusionTypes && cond.fusionTypes.length > 0)) {
-          addWeight('two_pair', 3);
-          addWeight('full_house', 3);
+          const fusionWeight = isDualSectWick ? 6 : 4;
+          addWeight('two_pair', fusionWeight);
+          addWeight('full_house', fusionWeight);
         }
         if (
-          (cond?.minNonScoringCards !== undefined && cond.minNonScoringCards > 0) ||
-          rule.dynamic?.kind === 'per_non_scoring_card'
+          rule.dynamic?.kind === 'per_non_scoring_card' ||
+          (cond?.minNonScoringCards !== undefined &&
+            cond.minNonScoringCards > 0 &&
+            (!cond.handTypes || cond.handTypes.length === 0))
         ) {
           addWeight('high_card', 3);
           addWeight('three_of_a_kind', 3);
@@ -1197,9 +1299,9 @@ function collectManualAffinityWeights(
         addWeight('straight_flush', 3);
       }
       if (mod.allowPairFusion) {
-        addWeight('pair', 3);
-        addWeight('two_pair', 4);
-        addWeight('full_house', 3);
+        addWeight('pair', 1);
+        addWeight('two_pair', 6);
+        addWeight('full_house', 4);
       }
       if (mod.allCardsScore) {
         addWeight('high_card', 3);
@@ -1207,7 +1309,7 @@ function collectManualAffinityWeights(
       }
     }
 
-    // 1c. 门派招牌牌型（优先读取 SECTS.tiers[].handTypeBonus，同时叠加默认门派签名表）
+    // 1c. 门派招牌牌型（优先读取 SECTS.tiers[].handTypeBonus，同时叠加默认门派签名表；并蒂灯芯以融合两对/葫芦为主导，减弱单门散牌/纯色噪音）
     const sects: SectType[] = [wick.sect];
     const sec = wick.secondarySect ?? def?.secondarySect;
     if (sec && sec !== wick.sect) {
@@ -1234,7 +1336,13 @@ function collectManualAffinityWeights(
         }
       }
       for (const ht of sectHandTypes) {
-        const weight = ht === 'straight_flush' || ht === 'five_of_a_kind' ? 1 : 4;
+        const baseSectWeight =
+          ht === 'straight_flush' || ht === 'five_of_a_kind'
+            ? 1
+            : ht === 'four_of_a_kind'
+              ? 2
+              : 4;
+        const weight = isDualSectWick ? Math.min(1, baseSectWeight) : baseSectWeight;
         addWeight(ht, weight);
       }
     }

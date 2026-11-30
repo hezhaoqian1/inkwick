@@ -134,38 +134,38 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 2,
         label: '2雷 · 铜铃初震',
-        description: '含雷施放时 +20 筹码、雷连锁 +1、每次连锁 +6 筹；打出「顺子 / 同顺」额外 ×1.24 倍率',
+        description: '含雷施放时 +20 筹码、雷连锁 +1、每次连锁 +6 筹；打出「顺子 / 同顺」额外 ×1.16 倍率',
         addChips: 20,
         spellModifier: { chainBonus: 1, chipsPerChain: 6 },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.24,
+          mulMult: 1.16,
         },
       },
       {
         requiredCount: 3,
         label: '3雷 · 惊蛰连霄',
         description:
-          '含雷施放时 +45 筹码、×1.25 总倍率、雷连锁 +2、每次连锁 +14 筹；打出「顺子 / 同顺」额外 ×1.35 倍率',
+          '含雷施放时 +45 筹码、×1.25 总倍率、雷连锁 +2、每次连锁 +14 筹；打出「顺子 / 同顺」额外 ×1.24 倍率',
         addChips: 45,
         mulMult: 1.25,
         spellModifier: { chainBonus: 2, chipsPerChain: 14 },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.35,
+          mulMult: 1.24,
         },
       },
       {
         requiredCount: 5,
         label: '5雷 · 九天雷狱',
         description:
-          '含雷施放时 +95 筹码、×2.0 总倍率、雷连锁 +5 且可折返、每次连锁 +28 筹；打出「顺子 / 同顺」额外 ×1.46 倍率',
+          '含雷施放时 +95 筹码、×2.0 总倍率、雷连锁 +5 且可折返、每次连锁 +28 筹；打出「顺子 / 同顺」额外 ×1.32 倍率',
         addChips: 95,
         mulMult: 2.0,
         spellModifier: { chainBonus: 5, chipsPerChain: 28, thunderBounceKeystone: true },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.46,
+          mulMult: 1.32,
         },
       },
     ],

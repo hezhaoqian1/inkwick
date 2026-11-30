@@ -471,8 +471,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 15,
-    shortEffect: '雷链+1、+3倍；顺子+28筹',
-    description: '施放含雷元素的法术时，+3 倍率且雷连锁弹跳次数 +1；施放「顺子」或「同元素顺子」额外 +28 筹码。',
+    shortEffect: '雷链+1、+3倍；顺子+18筹',
+    description: '施放含雷元素的法术时，+3 倍率且雷连锁弹跳次数 +1；施放「顺子」或「同元素顺子」额外 +18 筹码。',
     flavor: '“夜市旧铃轻晃，先引细电，再催急雷。”',
     scoringRules: [
       {
@@ -484,7 +484,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['straight', 'straight_flush'] },
-        addChips: 28,
+        addChips: 18,
       },
     ],
   },
@@ -518,8 +518,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 24,
-    shortEffect: '顺子允许跳 1 点，+6 倍率',
-    description: '顺子相邻牌之间允许跳过 1 个点数（如 2-4-5-7-8 亦算顺子），且顺子牌型 +6 倍率。',
+    shortEffect: '顺子允许跳 1 点，+5 倍率',
+    description: '顺子相邻牌之间允许跳过 1 个点数（如 2-4-5-7-8 亦算顺子），且顺子牌型 +5 倍率。',
     flavor: '“电光本不循规矩，隔空一跃便连成天桥。”',
     ruleModifiers: {
       straightMaxGap: 1,
@@ -528,7 +528,7 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { handTypes: ['straight', 'straight_flush'] },
-        addMult: 6,
+        addMult: 5,
       },
     ],
   },
@@ -882,7 +882,7 @@ export const WICKS: readonly WickDefinition[] = [
     id: 'wick_double_echo',
     name: '双响',
     sect: 'misc',
-    rarity: 'rare',
+    rarity: 'uncommon',
     category: 'rule_changer',
     price: 28,
     inM1: true,
