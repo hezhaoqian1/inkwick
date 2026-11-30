@@ -42,6 +42,9 @@ export class SynthAudio {
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private masterVolume = 0.8;
+  private sfxVolume = 0.9;
+  private bgmEnabled = true;
   private unavailable = false;
   private externalScoreAudio = false;
 
@@ -113,6 +116,36 @@ export class SynthAudio {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  /** Apply persisted master/SFX volume & BGM toggle from SettingsModalUI (clamped to [0, 1]). */
+  setAudioSettings(next: Readonly<{
+    masterVolume?: number;
+    sfxVolume?: number;
+    bgmEnabled?: boolean;
+  }>): void {
+    if (typeof next.masterVolume === 'number' && Number.isFinite(next.masterVolume)) {
+      this.masterVolume = Math.max(0, Math.min(1, next.masterVolume));
+    }
+    if (typeof next.sfxVolume === 'number' && Number.isFinite(next.sfxVolume)) {
+      this.sfxVolume = Math.max(0, Math.min(1, next.sfxVolume));
+    }
+    if (typeof next.bgmEnabled === 'boolean') {
+      this.bgmEnabled = next.bgmEnabled;
+    }
+    this.syncMasterGain();
+  }
+
+  getAudioSettings(): {
+    readonly masterVolume: number;
+    readonly sfxVolume: number;
+    readonly bgmEnabled: boolean;
+  } {
+    return {
+      masterVolume: this.masterVolume,
+      sfxVolume: this.sfxVolume,
+      bgmEnabled: this.bgmEnabled,
+    };
   }
 
   /**
@@ -2108,7 +2141,7 @@ export class SynthAudio {
     try {
       const ctx = new Ctor();
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.42;
+      master.gain.value = this.getEffectiveMasterGain();
       master.connect(ctx.destination);
 
       this.ctx = ctx;
@@ -2121,8 +2154,13 @@ export class SynthAudio {
     }
   }
 
+  private getEffectiveMasterGain(): number {
+    if (this.muted) return 0;
+    return 0.42 * this.masterVolume * this.sfxVolume;
+  }
+
   private getReadyContext(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.masterVolume <= 0.0001 || this.sfxVolume <= 0.0001) return null;
     const ctx = this.ensureContext();
     if (!ctx) return null;
     if (ctx.state !== 'running') {
@@ -2135,7 +2173,7 @@ export class SynthAudio {
   private syncMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
     this.masterGain.gain.setTargetAtTime(
-      this.muted ? 0 : 0.42,
+      this.getEffectiveMasterGain(),
       this.ctx.currentTime,
       0.015,
     );

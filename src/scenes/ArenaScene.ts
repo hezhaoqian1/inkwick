@@ -48,7 +48,9 @@ import {
   formatUtcDateKey,
   generateDailyChallenge,
   loadMetaSave,
+  saveMetaSave,
   type MetaSaveData,
+  type MetaSettings,
   type StorageLike,
 } from '../sim/meta';
 import {
@@ -78,8 +80,11 @@ import {
   type ShopState,
 } from '../sim/shop';
 import {
+  CodexModalUI,
   InkwickCombatOverlay,
   RunResultUI,
+  sanitizeAccessibilitySettings,
+  SettingsModalUI,
   ShopUI,
   WalkerSelectUI,
   type DailyChallengeViewInfo,
@@ -119,6 +124,8 @@ export interface InkwickDebugSnapshot {
   shopOpen: boolean;
   walkerSelectOpen: boolean;
   runResultOpen: boolean;
+  settingsOpen: boolean;
+  codexOpen: boolean;
   handThreatOccluded: boolean;
   readonly onboardingActive: boolean;
   readonly onboardingStage: OnboardingStageId | null;
@@ -920,6 +927,8 @@ export class ArenaScene extends Phaser.Scene {
   private combatOverlay: InkwickCombatOverlay | null = null;
   private walkerSelectUI: WalkerSelectUI | null = null;
   private runResultUI: RunResultUI | null = null;
+  private settingsModalUI: SettingsModalUI | null = null;
+  private codexModalUI: CodexModalUI | null = null;
   private handDockEl: HTMLElement | null = null;
   private wickZoneEl: HTMLElement | null = null;
   private cachedCanvasRect: DOMRect | null = null;
@@ -1022,6 +1031,7 @@ export class ArenaScene extends Phaser.Scene {
   private lastObservedPhase: GamePhase = 'combat';
   private lastObservedPlayerHp = 0;
   private lastObservedTick = -1;
+  private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanedUp = false;
 
   private readonly handleWindowPointerDown = (): void => {
@@ -1057,8 +1067,62 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
-    // While any DOM modal (Walker Select, Night Market, Run Result) is open, ignore F9 & combat hotkeys
+    if (
+      code === 'KeyC' &&
+      !this.replayPlayer &&
+      this.runResultUI === null &&
+      this.uiRoot !== null
+    ) {
+      event.preventDefault();
+      if (this.isCodexModalOpen()) {
+        this.closeCodexModal();
+      } else {
+        this.openCodexModal();
+      }
+      return;
+    }
+
+    if (
+      code === 'KeyO' &&
+      !this.replayPlayer &&
+      this.runResultUI === null &&
+      this.uiRoot !== null
+    ) {
+      event.preventDefault();
+      if (this.isSettingsModalOpen()) {
+        this.closeSettingsModal();
+      } else {
+        this.openSettingsModal();
+      }
+      return;
+    }
+
+    // While any DOM modal (Walker Select, Night Market, Run Result, Settings, Codex) is open, ignore F9 & combat hotkeys
     if (this.hasOpenModal()) {
+      return;
+    }
+
+    // Match SettingsModalUI keybind cheatsheet ("音效与无障碍设置: Esc"): open Settings cleanly in live combat,
+    // deferred past current keydown dispatch so an already-mounted SettingsModalUI window listener never closes it on the same keypress.
+    if (
+      code === 'Escape' &&
+      !this.replayPlayer &&
+      this.uiRoot !== null &&
+      this.sim.getPhase() === 'combat'
+    ) {
+      event.preventDefault();
+      this.cancelPendingEscSettingsTimer();
+      this.pendingEscSettingsTimer = setTimeout(() => {
+        this.pendingEscSettingsTimer = null;
+        if (
+          !this.cleanedUp &&
+          !this.hasOpenModal() &&
+          !this.replayPlayer &&
+          this.sim.getPhase() === 'combat'
+        ) {
+          this.openSettingsModal();
+        }
+      }, 0);
       return;
     }
 
@@ -1234,6 +1298,7 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
     this.debugOverlay = new DebugOverlay(this, debug);
     this.audio = new SynthAudio();
+    this.applyMetaSettings(this.metaSave.settings, false);
 
     this.mountExternalUiOverlay();
     this.setupInput();
@@ -1285,12 +1350,26 @@ export class ArenaScene extends Phaser.Scene {
       this.lastObservedPhase = currentPhase;
     }
 
-    // Pause simulation cleanly while the 6-Walker Selection modal is open
-    if (this.walkerSelectUI !== null) {
+    // Pause simulation cleanly while Walker Selection or any in-combat auxiliary modal (Settings / Codex) is open
+    const auxModalOpen = this.isSettingsModalOpen() || this.isCodexModalOpen();
+    if (
+      this.walkerSelectUI !== null ||
+      (currentPhase === 'combat' && auxModalOpen)
+    ) {
       this.pendingDash = false;
       this.pendingCast = false;
       this.pendingCastDeferred = false;
-      this.renderAndSyncFrame(this.sim.getSnapshot(), dt, dt, dt, EMPTY_INDICES, null);
+      this.pendingOverlayCastIds = [];
+      const pausedVisualDt = this.walkerSelectUI !== null ? dt : 0;
+      const pausedOnboardingDt = this.walkerSelectUI !== null ? dt : 0;
+      this.renderAndSyncFrame(
+        this.sim.getSnapshot(),
+        pausedVisualDt,
+        dt,
+        pausedOnboardingDt,
+        EMPTY_INDICES,
+        null,
+      );
       return;
     }
 
@@ -1457,15 +1536,180 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    this.renderAndSyncFrame(snap, dt, dt, dt, EMPTY_INDICES, null);
+    this.renderAndSyncFrame(
+      snap,
+      dt,
+      dt,
+      auxModalOpen ? 0 : dt,
+      EMPTY_INDICES,
+      null,
+    );
+  }
+
+  private cancelPendingEscSettingsTimer(): void {
+    if (this.pendingEscSettingsTimer !== null) {
+      clearTimeout(this.pendingEscSettingsTimer);
+      this.pendingEscSettingsTimer = null;
+    }
   }
 
   private hasOpenModal(): boolean {
     return (
       this.shopUI !== null ||
       this.walkerSelectUI !== null ||
-      this.runResultUI !== null
+      this.runResultUI !== null ||
+      this.isSettingsModalOpen() ||
+      this.isCodexModalOpen()
     );
+  }
+
+  private isSettingsModalOpen(): boolean {
+    return this.settingsModalUI !== null && this.settingsModalUI.isOpen();
+  }
+
+  private isCodexModalOpen(): boolean {
+    return this.codexModalUI !== null && this.codexModalUI.isOpen();
+  }
+
+  private applyMetaSettings(
+    next: Readonly<Partial<MetaSettings>>,
+    persist: boolean,
+  ): void {
+    const sanitized = sanitizeAccessibilitySettings({
+      ...this.metaSave.settings,
+      ...next,
+    });
+    this.audio.setAudioSettings(sanitized);
+    this.arenaRenderer.setShakeScale(sanitized.screenShakeScale);
+    this.arenaRenderer.setShowDamageNumbers(sanitized.showDamageNumbers);
+    if (!persist && this.settingsModalUI) {
+      this.settingsModalUI.setSettings(sanitized);
+    }
+    if (persist) {
+      this.metaSave = {
+        ...this.metaSave,
+        updatedAt: new Date().toISOString(),
+        settings: sanitized,
+      };
+      saveMetaSave(this.getBrowserStorage(), this.metaSave);
+    }
+  }
+
+  private openSettingsModal(): void {
+    if (!this.uiRoot || this.cleanedUp) return;
+    this.cancelPendingEscSettingsTimer();
+    this.clearPendingInputs();
+    this.pendingOverlayCastIds = [];
+    this.closeBuildDrawerSilently();
+    if (this.sim.getPhase() === 'combat') {
+      this.clock.reset();
+    }
+    if (!this.settingsModalUI) {
+      const modal = new SettingsModalUI(this.metaSave.settings, {
+        onChange: (settings) => this.applyMetaSettings(settings, true),
+        onClose: () => this.onAuxModalClosed(),
+      });
+      modal.mount(this.uiRoot);
+      this.settingsModalUI = modal;
+    } else {
+      this.settingsModalUI.setSettings(this.metaSave.settings);
+    }
+    this.settingsModalUI.open();
+    if (this.isCodexModalOpen()) {
+      this.closeCodexModal();
+    }
+    this.syncModalKeyboardCapture();
+    const snap = this.sim.getSnapshot();
+    this.syncOnboarding(snap, 0);
+    if (
+      this.walkerSelectUI === null &&
+      this.shopUI === null &&
+      this.runResultUI === null
+    ) {
+      this.syncCombatOverlay(snap);
+    }
+  }
+
+  private closeSettingsModal(): void {
+    if (this.settingsModalUI && this.settingsModalUI.isOpen()) {
+      this.settingsModalUI.close();
+    }
+  }
+
+  private openCodexModal(): void {
+    if (!this.uiRoot || this.cleanedUp) return;
+    this.cancelPendingEscSettingsTimer();
+    this.clearPendingInputs();
+    this.pendingOverlayCastIds = [];
+    this.closeBuildDrawerSilently();
+    if (this.sim.getPhase() === 'combat') {
+      this.clock.reset();
+    }
+    if (!this.codexModalUI) {
+      const modal = new CodexModalUI({
+        onClose: () => this.onAuxModalClosed(),
+      });
+      modal.mount(this.uiRoot);
+      this.codexModalUI = modal;
+    }
+    const snap = this.sim.getSnapshot();
+    this.codexModalUI.update({
+      manualLevels: this.shopPlayer?.manualLevels ?? this.sim.getManualLevels(),
+      unlockedWickIds: new Set(this.metaSave.unlockedWicks),
+      unlockedAchievementIds: new Set(this.metaSave.unlockedAchievements),
+      lifetimeStats: this.metaSave.lifetimeStats,
+      highestClearedLampByWalker: this.metaSave.maxClearedTierByWalker,
+    });
+    this.codexModalUI.open();
+    if (this.isSettingsModalOpen()) {
+      this.closeSettingsModal();
+    }
+    this.syncModalKeyboardCapture();
+    this.syncOnboarding(snap, 0);
+    if (
+      this.walkerSelectUI === null &&
+      this.shopUI === null &&
+      this.runResultUI === null
+    ) {
+      this.syncCombatOverlay(snap);
+    }
+  }
+
+  private closeCodexModal(): void {
+    if (this.codexModalUI && this.codexModalUI.isOpen()) {
+      this.codexModalUI.close();
+    }
+  }
+
+  private closeAuxModals(): void {
+    this.cancelPendingEscSettingsTimer();
+    this.closeSettingsModal();
+    this.closeCodexModal();
+  }
+
+  private destroyAuxModals(): void {
+    this.cancelPendingEscSettingsTimer();
+    if (this.settingsModalUI) {
+      this.settingsModalUI.destroy();
+      this.settingsModalUI = null;
+    }
+    if (this.codexModalUI) {
+      this.codexModalUI.destroy();
+      this.codexModalUI = null;
+    }
+  }
+
+  private onAuxModalClosed(): void {
+    if (this.cleanedUp) return;
+    this.syncModalKeyboardCapture();
+    const snap = this.sim.getSnapshot();
+    if (!this.hasOpenModal() && snap.phase === 'combat') {
+      this.clock.reset();
+    }
+    this.syncOnboarding(snap, 0);
+    if (!this.hasOpenModal()) {
+      this.syncCombatOverlay(snap);
+    }
   }
 
   private exitCombatPhase(nextPhase: GamePhase): void {
@@ -1559,6 +1803,8 @@ export class ArenaScene extends Phaser.Scene {
     const modalOpen =
       this.walkerSelectUI !== null ||
       this.runResultUI !== null ||
+      this.isSettingsModalOpen() ||
+      this.isCodexModalOpen() ||
       hasPendingShopPack;
     const slipSuppressed = this.combatOverlay?.hud.isBuildDrawerOpen() ?? false;
 
@@ -1582,11 +1828,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingHandHidden = view.hideHandDock;
     this.arenaRenderer?.setOnboardingSlipVisible(view.visible);
     this.arenaRenderer?.setNightBannerSuppressed(
-      view.visible ||
-        slipSuppressed ||
-        this.walkerSelectUI !== null ||
-        this.shopUI !== null ||
-        this.runResultUI !== null,
+      view.visible || slipSuppressed || this.hasOpenModal(),
     );
     this.onboardingSlipUI?.update(view);
     this.onboardingSlipUI?.applyHandDockVisibility(
@@ -2220,6 +2462,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private openNightMarket(): void {
     if (!this.uiRoot || this.shopUI !== null) return;
+    this.closeAuxModals();
     this.markViewportRectsDirty();
     const snap = this.sim.getSnapshot();
     const playerSnap = this.sim.getShopPlayerSnapshot();
@@ -2645,6 +2888,8 @@ export class ArenaScene extends Phaser.Scene {
 
     const ui = new WalkerSelectUI({
       onStartRun: (payload) => this.startRunFromSelection(payload),
+      onOpenCodex: () => this.openCodexModal(),
+      onOpenSettings: () => this.openSettingsModal(),
     });
     ui.mount(this.uiRoot);
     ui.update({
@@ -2674,6 +2919,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private startRunFromSelection(payload: RunStartPayload): void {
     this.audio.unlock();
+    this.closeAuxModals();
     this.closeWalkerSelect();
     this.closeNightMarket();
     this.closeRunResult();
@@ -2774,6 +3020,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private openRunResult(snap: ReturnType<CombatSim['getSnapshot']>): void {
     if (!this.uiRoot || this.runResultUI !== null) return;
+    this.closeAuxModals();
     this.closeNightMarket();
     this.combatOverlay?.hand.clearSelection();
     this.overlaySelectedCount = 0;
@@ -3174,6 +3421,7 @@ export class ArenaScene extends Phaser.Scene {
       this.clearPreReplayBackup();
     }
 
+    this.closeAuxModals();
     this.closeWalkerSelect();
     this.closeRunResult();
     this.closeNightMarket();
@@ -3772,6 +4020,8 @@ export class ArenaScene extends Phaser.Scene {
         shopOpen: this.shopUI !== null,
         walkerSelectOpen: this.walkerSelectUI !== null,
         runResultOpen: this.runResultUI !== null,
+        settingsOpen: this.isSettingsModalOpen(),
+        codexOpen: this.isCodexModalOpen(),
         handThreatOccluded: this.handThreatOccluded,
         onboardingActive: onboardingView.active,
         onboardingStage: onboardingView.stage,
@@ -3843,6 +4093,7 @@ export class ArenaScene extends Phaser.Scene {
       delete win.__INKWICK_REPLAY__;
     }
 
+    this.destroyAuxModals();
     this.closeWalkerSelect();
     this.closeRunResult();
     this.closeNightMarket();
