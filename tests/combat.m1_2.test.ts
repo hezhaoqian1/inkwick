@@ -10,6 +10,7 @@ import {
   CombatSim,
   ENEMY_DEFS,
   ENEMY_HP_NIGHT_BASE,
+  getEnemyDamageScale,
   getEnemyHpScale,
   getNightWaveSpec,
   INCENSE_SLOW_FACTOR,
@@ -1262,5 +1263,58 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     );
     expect(simA.getSnapshot().player.hp).toBe(simB.getSnapshot().player.hp);
     expect(simA.getSnapshot().inkDrops).toBe(simB.getSnapshot().inkDrops);
+  });
+
+  it('smooths the N4–N6 mid-game damage and wave escalation monotonically while keeping N1–N3 baseline and N20 endgame cap intact', () => {
+    // 1) N1–N3 baseline strictly preserved; smooth S-ramp across N4–N10; N20 endgame cap = 2.55
+    expect(getEnemyDamageScale(1)).toBe(1.0);
+    expect(getEnemyDamageScale(2)).toBe(1.22);
+    expect(getEnemyDamageScale(3)).toBe(1.42);
+    expect(getEnemyDamageScale(4)).toBe(1.48);
+    expect(getEnemyDamageScale(5)).toBe(1.54);
+    expect(getEnemyDamageScale(6)).toBe(1.62);
+    expect(getEnemyDamageScale(10)).toBe(2.02);
+    expect(getEnemyDamageScale(20)).toBe(2.55);
+
+    for (let n = 1; n < 20; n++) {
+      expect(getEnemyDamageScale(n + 1)).toBeGreaterThanOrEqual(
+        getEnemyDamageScale(n),
+      );
+    }
+
+    // 2) Smooth monotonic N3 < N4 < N5 < N6 < N8 wave pacing & exact weight sums = 100
+    const s3 = getNightWaveSpec(3);
+    const s4 = getNightWaveSpec(4);
+    const s5 = getNightWaveSpec(5);
+    const s6 = getNightWaveSpec(6);
+    const s8 = getNightWaveSpec(8);
+
+    expect(s3.maxActiveEnemies).toBeLessThan(s4.maxActiveEnemies);
+    expect(s4.maxActiveEnemies).toBeLessThan(s5.maxActiveEnemies);
+    expect(s5.maxActiveEnemies).toBeLessThan(s6.maxActiveEnemies);
+    expect(s6.maxActiveEnemies).toBeLessThan(s8.maxActiveEnemies);
+
+    expect(s3.spawnIntervalStart).toBeGreaterThan(s4.spawnIntervalStart);
+    expect(s4.spawnIntervalStart).toBeGreaterThan(s5.spawnIntervalStart);
+    expect(s5.spawnIntervalStart).toBeGreaterThan(s6.spawnIntervalStart);
+    expect(s6.spawnIntervalStart).toBeGreaterThan(s8.spawnIntervalStart);
+
+    expect(s3.eliteChance).toBeLessThan(s4.eliteChance);
+    expect(s4.eliteChance).toBeLessThan(s5.eliteChance);
+    expect(s5.eliteChance).toBeLessThan(s6.eliteChance);
+    expect(s6.eliteChance).toBeLessThan(s8.eliteChance);
+
+    // Pack size stays 2-4 through Night 5 (deferring 3-5 jump to Night 6)
+    expect(s4.minPackSize).toBe(2);
+    expect(s4.maxPackSize).toBe(4);
+    expect(s5.minPackSize).toBe(2);
+    expect(s5.maxPackSize).toBe(4);
+    expect(s6.minPackSize).toBe(3);
+    expect(s6.maxPackSize).toBe(5);
+
+    for (const s of [s4, s5, s6]) {
+      const weightSum = s.enemyPool.reduce((acc, e) => acc + e.weight, 0);
+      expect(weightSum).toBe(100);
+    }
   });
 });

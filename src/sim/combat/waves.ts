@@ -144,36 +144,59 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxPackSize = 4;
     maxActiveEnemies = 124;
   } else if (night === 4) {
+    // Smooth bridge from N3 (124 cap / 0% elites) into mid-game without an abrupt damage cliff
     pool.push(
-      { kind: 'ink_spirit', weight: 13 },
-      { kind: 'paper_kite', weight: 20 },
-      { kind: 'lantern_ghost', weight: 20 },
+      { kind: 'ink_spirit', weight: 19 },
+      { kind: 'paper_kite', weight: 18 },
+      { kind: 'lantern_ghost', weight: 16, minProgress: 0.12 },
       { kind: 'talisman_doll', weight: 15 },
       { kind: 'shadow_umbrella', weight: 16 },
       { kind: 'crow_flock', weight: 16 },
+    );
+    spawnIntervalStart = 0.64;
+    spawnIntervalEnd = 0.24;
+    minPackSize = 2;
+    maxPackSize = 4;
+    eliteChance = 0.09;
+    maxAffixes = 1;
+    maxActiveEnemies = 152;
+  } else if (night === 5) {
+    // Introduce inkstone_golem cleanly while deferring the 3-5 pack jump to Night 6
+    pool.push(
+      { kind: 'ink_spirit', weight: 18 },
+      { kind: 'paper_kite', weight: 16 },
+      { kind: 'lantern_ghost', weight: 14, minProgress: 0.08 },
+      { kind: 'talisman_doll', weight: 14 },
+      { kind: 'shadow_umbrella', weight: 15 },
+      { kind: 'inkstone_golem', weight: 11, minProgress: 0.15 },
+      { kind: 'crow_flock', weight: 12 },
     );
     spawnIntervalStart = 0.58;
     spawnIntervalEnd = 0.22;
     minPackSize = 2;
     maxPackSize = 4;
-    eliteChance = 0.14;
+    eliteChance = 0.12;
     maxAffixes = 1;
-  } else if (night === 5) {
+    maxActiveEnemies = 184;
+  } else if (night === 6) {
+    // Full 8-species roster debuts before Night 7 Boss with measured watchman ramp
     pool.push(
-      { kind: 'ink_spirit', weight: 12 },
-      { kind: 'paper_kite', weight: 16 },
-      { kind: 'lantern_ghost', weight: 17 },
-      { kind: 'talisman_doll', weight: 14 },
-      { kind: 'shadow_umbrella', weight: 15 },
-      { kind: 'inkstone_golem', weight: 14, minProgress: 0.05 },
+      { kind: 'ink_spirit', weight: 16 },
+      { kind: 'paper_kite', weight: 13 },
+      { kind: 'talisman_doll', weight: 12 },
+      { kind: 'lantern_ghost', weight: 13 },
+      { kind: 'shadow_umbrella', weight: 13 },
+      { kind: 'inkstone_golem', weight: 11 },
+      { kind: 'night_watchman', weight: 10, minProgress: 0.15 },
       { kind: 'crow_flock', weight: 12 },
     );
-    spawnIntervalStart = 0.54;
+    spawnIntervalStart = 0.53;
     spawnIntervalEnd = 0.21;
     minPackSize = 3;
     maxPackSize = 5;
-    eliteChance = 0.15;
+    eliteChance = 0.14;
     maxAffixes = 1;
+    maxActiveEnemies = 212;
   } else if (night === 7) {
     // Night 7 dedicated Boss Fight (纸面判官): gentle thematic escort waves maintain combat cadence
     pool.push(

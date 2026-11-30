@@ -374,17 +374,24 @@ export function getEnemyHpScale(night: number): number {
 
 /**
  * Per-night enemy damage scaling (contact, projectiles, detonations, slams):
- * - Night 1: exact 1.00x (friendly onboarding & M0/M1 unit baseline)
- * - Nights 2–5: steep early ramp (1.22x -> 1.42x -> 1.62x -> 1.78x) punishing impatient high-card play
- * - Nights 6–20: gentle capped late scaling (1.83x -> 2.55x) so 150+ HP players can absorb 3–5 hits and kite
+ * - Night 1–3: exact 1.00x -> 1.22x -> 1.42x (preserves M0/M1 onboarding & early balance baseline)
+ * - Nights 4–10: smooth mid-game ramp (1.48x -> 1.54x -> 1.62x -> 1.72x -> 1.82x -> 1.92x -> 2.02x)
+ *   eliminating the premature N4–N6 damage cliff under the tightened §17.4 economy
+ * - Nights 11–20: steady late scaling (2.07x -> 2.55x) preserving endgame kiting pressure
  */
 export function getEnemyDamageScale(night: number): number {
   const n = Math.max(0, Math.floor(night) - 1);
   if (n === 0) return 1.0;
-  if (n <= 4) {
-    return Math.min(1.78, 1.02 + n * 0.2);
+  if (n === 1) return 1.22;
+  if (n === 2) return 1.42;
+  if (n === 3) return 1.48;
+  if (n === 4) return 1.54;
+  if (n === 5) return 1.62;
+  if (n <= 9) {
+    // N7 (1.72) -> N8 (1.82) -> N9 (1.92) -> N10 (2.02)
+    return Number((1.62 + (n - 5) * 0.1).toFixed(4));
   }
-  return Math.min(2.55, 1.78 + (n - 4) * 0.052);
+  return Math.min(2.55, Number((2.02 + (n - 9) * 0.053).toFixed(4)));
 }
 
 /**
