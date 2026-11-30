@@ -93,6 +93,7 @@ import {
   type EnemyEntity,
   type HazardEntity,
   type InkDropEntity,
+  type InkWellspringState,
   type Night1LanternState,
   type OrbitalEntity,
   type PlayerState,
@@ -396,6 +397,46 @@ interface MutableNight1Lantern {
   playerInside: boolean;
 }
 
+export const INK_WELLSPRING_NIGHTS: readonly number[] = [5, 9, 12, 16, 18] as const;
+export const INK_WELLSPRING_SPAWN_TIME_SEC = 18.0;
+export const INK_WELLSPRING_DURATION_SEC = 14.0;
+export const INK_WELLSPRING_RADIUS_PX = 110;
+export const INK_WELLSPRING_CAST_RANGE_PX = 195;
+export const INK_WELLSPRING_CHARGE_SEC = 1.3;
+export const INK_WELLSPRING_CHARGE_DECAY_RATE = 0.45;
+export const INK_WELLSPRING_BURST_RADIUS_PX = 260;
+export const INK_WELLSPRING_BURST_KNOCKBACK = 250;
+export const INK_WELLSPRING_MIN_DIST_PX = 210;
+export const INK_WELLSPRING_MAX_DIST_PX = 350;
+export const INK_WELLSPRING_WALL_MARGIN_PX = 150;
+
+export function isInkWellspringNight(night: number): boolean {
+  for (let i = 0; i < INK_WELLSPRING_NIGHTS.length; i++) {
+    if (INK_WELLSPRING_NIGHTS[i] === night) return true;
+  }
+  return false;
+}
+
+export function getInkWellspringBurstDamage(night: number): number {
+  return 60 + night * 24;
+}
+
+export function getInkWellspringBonusInkDrops(night: number): number {
+  return 10 + Math.floor(night / 3) * 2;
+}
+
+interface MutableInkWellspring {
+  x: number;
+  y: number;
+  radius: number;
+  timeRemaining: number;
+  maxDuration: number;
+  chargeSec: number;
+  chargeRequired: number;
+  playerInside: boolean;
+  bonusInkDrops: number;
+}
+
 interface MutableBossLanternPillar {
   x: number;
   y: number;
@@ -678,6 +719,21 @@ export class CombatSim {
   };
   private night1LanternSpawnMask = 0;
   private night1LanternsLit = 0;
+  private inkWellspring: MutableInkWellspring | null = null;
+  private readonly inkWellspringSnapshotCache: MutableInkWellspring & { litCount: number } = {
+    x: 0,
+    y: 0,
+    radius: INK_WELLSPRING_RADIUS_PX,
+    timeRemaining: 0,
+    maxDuration: INK_WELLSPRING_DURATION_SEC,
+    chargeSec: 0,
+    chargeRequired: INK_WELLSPRING_CHARGE_SEC,
+    playerInside: false,
+    bonusInkDrops: 0,
+    litCount: 0,
+  };
+  private inkWellspringSpawned = false;
+  private inkWellspringsLit = 0;
   private readonly inkSeaZoneTotals: number[] = [];
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
@@ -1251,6 +1307,8 @@ export class CombatSim {
 
     if (this.night === 1) {
       this.updateNight1Lantern(dt);
+    } else if (isInkWellspringNight(this.night)) {
+      this.updateInkWellspring(dt);
     }
 
     this.tickDownTimedList(this.slashes, dt);
@@ -1318,6 +1376,7 @@ export class CombatSim {
     this.resetLanternBossState();
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
+    this.resetInkWellspringState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1408,6 +1467,7 @@ export class CombatSim {
     this.resetLanternBossState();
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
+    this.resetInkWellspringState();
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1935,6 +1995,8 @@ export class CombatSim {
       boss: this.buildActiveBossSnapshot(),
       night1Lantern: this.buildNight1LanternSnapshot(),
       night1LanternsLit: this.night1LanternsLit,
+      inkWellspring: this.buildInkWellspringSnapshot(),
+      inkWellspringsLit: this.inkWellspringsLit,
     };
   }
 
@@ -1952,6 +2014,23 @@ export class CombatSim {
     out.chargeRequired = nl.chargeRequired;
     out.playerInside = nl.playerInside;
     out.litCount = this.night1LanternsLit;
+    return out;
+  }
+
+  private buildInkWellspringSnapshot(): InkWellspringState | null {
+    const ws = this.inkWellspring;
+    if (!ws) return null;
+    const out = this.inkWellspringSnapshotCache;
+    out.x = ws.x;
+    out.y = ws.y;
+    out.radius = ws.radius;
+    out.timeRemaining = ws.timeRemaining;
+    out.maxDuration = ws.maxDuration;
+    out.chargeSec = ws.chargeSec;
+    out.chargeRequired = ws.chargeRequired;
+    out.playerInside = ws.playerInside;
+    out.bonusInkDrops = ws.bonusInkDrops;
+    out.litCount = this.inkWellspringsLit;
     return out;
   }
 
@@ -2030,6 +2109,25 @@ export class CombatSim {
         h = fnvMixInt32(h, Math.round(nl.timeRemaining * 1000));
         h = fnvMixInt32(h, Math.round(nl.chargeSec * 1000));
         h = fnvMixInt32(h, nl.playerInside ? 1 : 0);
+      } else {
+        h = fnvMixInt32(h, 0);
+      }
+    }
+    if (
+      this.inkWellspring !== null ||
+      this.inkWellspringSpawned ||
+      this.inkWellspringsLit !== 0
+    ) {
+      h = fnvMixInt32(h, this.inkWellspringSpawned ? 1 : 0);
+      h = fnvMixInt32(h, this.inkWellspringsLit);
+      if (this.inkWellspring !== null) {
+        const ws = this.inkWellspring;
+        h = fnvMixInt32(h, Math.round(ws.x * 100));
+        h = fnvMixInt32(h, Math.round(ws.y * 100));
+        h = fnvMixInt32(h, Math.round(ws.timeRemaining * 1000));
+        h = fnvMixInt32(h, Math.round(ws.chargeSec * 1000));
+        h = fnvMixInt32(h, ws.playerInside ? 1 : 0);
+        h = fnvMixInt32(h, ws.bonusInkDrops);
       } else {
         h = fnvMixInt32(h, 0);
       }
@@ -2459,6 +2557,18 @@ export class CombatSim {
       const dy = this.player.y - this.night1Lantern.y;
       if (dx * dx + dy * dy <= NIGHT1_LANTERN_CAST_RANGE_PX * NIGHT1_LANTERN_CAST_RANGE_PX) {
         this.igniteNight1Lantern();
+      }
+    }
+
+    // Mid/late milestone mechanic (Path B): casting any non-high-card hand within 195px instantly ignites the Ink Wellspring
+    if (
+      this.inkWellspring !== null &&
+      breakdown.handType !== 'high_card'
+    ) {
+      const dx = this.player.x - this.inkWellspring.x;
+      const dy = this.player.y - this.inkWellspring.y;
+      if (dx * dx + dy * dy <= INK_WELLSPRING_CAST_RANGE_PX * INK_WELLSPRING_CAST_RANGE_PX) {
+        this.igniteInkWellspring();
       }
     }
   }
@@ -6081,6 +6191,195 @@ export class CombatSim {
     }
 
     // Grant 1 bonus card draw only when hand has open space (zero accidental burnout)
+    const effectiveLimit = this.getEffectiveHandLimit();
+    if (this.cardEngine.getHand().length < effectiveLimit) {
+      const drawnRes = this.cardEngine.drawCards(
+        1,
+        this.getCardEngineBaseHandLimit(),
+        this.rng,
+      );
+      this.deckCacheDirty = true;
+      this.emitCardDrawResults(drawnRes.drawn, drawnRes.burnedOut);
+    }
+  }
+
+  private resetInkWellspringState(): void {
+    this.inkWellspring = null;
+    this.inkWellspringSpawned = false;
+    this.inkWellspringsLit = 0;
+  }
+
+  private updateInkWellspring(dt: number): void {
+    const elapsedSec = this.nightElapsedTicks * FIXED_DT;
+
+    if (this.inkWellspring === null) {
+      if (this.inkWellspringSpawned || elapsedSec < INK_WELLSPRING_SPAWN_TIME_SEC) {
+        return;
+      }
+      this.inkWellspringSpawned = true;
+
+      const minX = this.arena.wallInset + INK_WELLSPRING_WALL_MARGIN_PX;
+      const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - INK_WELLSPRING_WALL_MARGIN_PX);
+      const minY = this.arena.wallInset + INK_WELLSPRING_WALL_MARGIN_PX;
+      const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - INK_WELLSPRING_WALL_MARGIN_PX);
+
+      const baseAng = this.rng.nextFloat(0, TWO_PI);
+      const targetDist = this.rng.nextFloat(INK_WELLSPRING_MIN_DIST_PX, INK_WELLSPRING_MAX_DIST_PX);
+
+      let bestX = clamp(this.player.x + Math.cos(baseAng) * targetDist, minX, maxX);
+      let bestY = clamp(this.player.y + Math.sin(baseAng) * targetDist, minY, maxY);
+      let bestErr = Number.POSITIVE_INFINITY;
+
+      // Deterministic 12-spoke search (zero extra RNG rolls) ensuring [210, 350]px from player & >= 150px wall clearance
+      for (let k = 0; k < 12; k++) {
+        const a = baseAng + (k / 12) * TWO_PI;
+        const cx = clamp(this.player.x + Math.cos(a) * targetDist, minX, maxX);
+        const cy = clamp(this.player.y + Math.sin(a) * targetDist, minY, maxY);
+        const d = Math.hypot(cx - this.player.x, cy - this.player.y);
+        if (d >= INK_WELLSPRING_MIN_DIST_PX && d <= INK_WELLSPRING_MAX_DIST_PX) {
+          bestX = cx;
+          bestY = cy;
+          bestErr = 0;
+          break;
+        }
+        const err =
+          d < INK_WELLSPRING_MIN_DIST_PX
+            ? INK_WELLSPRING_MIN_DIST_PX - d
+            : d - INK_WELLSPRING_MAX_DIST_PX;
+        if (err < bestErr) {
+          bestErr = err;
+          bestX = cx;
+          bestY = cy;
+        }
+      }
+
+      if (bestErr > 0) {
+        const centerX = this.arena.width * 0.5;
+        const centerY = this.arena.height * 0.5;
+        const toCx = centerX - this.player.x;
+        const toCy = centerY - this.player.y;
+        const toLen = Math.hypot(toCx, toCy);
+        if (toLen > 1) {
+          const fx = clamp(this.player.x + (toCx / toLen) * targetDist, minX, maxX);
+          const fy = clamp(this.player.y + (toCy / toLen) * targetDist, minY, maxY);
+          const fd = Math.hypot(fx - this.player.x, fy - this.player.y);
+          const fErr =
+            fd < INK_WELLSPRING_MIN_DIST_PX
+              ? INK_WELLSPRING_MIN_DIST_PX - fd
+              : fd > INK_WELLSPRING_MAX_DIST_PX
+                ? fd - INK_WELLSPRING_MAX_DIST_PX
+                : 0;
+          if (fErr < bestErr) {
+            bestX = fx;
+            bestY = fy;
+          }
+        }
+      }
+
+      this.inkWellspring = {
+        x: bestX,
+        y: bestY,
+        radius: INK_WELLSPRING_RADIUS_PX,
+        timeRemaining: INK_WELLSPRING_DURATION_SEC,
+        maxDuration: INK_WELLSPRING_DURATION_SEC,
+        chargeSec: 0,
+        chargeRequired: INK_WELLSPRING_CHARGE_SEC,
+        playerInside: false,
+        bonusInkDrops: getInkWellspringBonusInkDrops(this.night),
+      };
+      return;
+    }
+
+    const ws = this.inkWellspring;
+    ws.timeRemaining = Math.max(0, ws.timeRemaining - dt);
+    const dx = this.player.x - ws.x;
+    const dy = this.player.y - ws.y;
+    // Include 60% of player body radius so stepping visibly across the jade-gold rim counts as inside
+    const standRadius = ws.radius + this.player.radius * 0.6;
+    const inside = dx * dx + dy * dy <= standRadius * standRadius;
+    ws.playerInside = inside;
+
+    if (inside) {
+      ws.chargeSec = Math.min(ws.chargeRequired, ws.chargeSec + dt);
+      if (ws.chargeSec >= ws.chargeRequired) {
+        this.igniteInkWellspring();
+        return;
+      }
+    } else if (ws.chargeSec > 0) {
+      ws.chargeSec = Math.max(
+        0,
+        ws.chargeSec - dt * INK_WELLSPRING_CHARGE_DECAY_RATE,
+      );
+    }
+
+    if (ws.timeRemaining <= 0) {
+      this.inkWellspring = null;
+    }
+  }
+
+  private igniteInkWellspring(): void {
+    const ws = this.inkWellspring;
+    if (!ws) return;
+    const wx = ws.x;
+    const wy = ws.y;
+    const dropCount = ws.bonusInkDrops;
+    this.inkWellspring = null;
+    this.inkWellspringsLit += 1;
+
+    this.pushShockwave(
+      'ink_wellspring_burst',
+      wx,
+      wy,
+      INK_WELLSPRING_BURST_RADIUS_PX,
+      0.52,
+    );
+
+    const burstDamage = getInkWellspringBurstDamage(this.night);
+    const burstRadiusSq = INK_WELLSPRING_BURST_RADIUS_PX * INK_WELLSPRING_BURST_RADIUS_PX;
+    let damagedAny = false;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x - wx;
+      const dy = e.y - wy;
+      const maxD = INK_WELLSPRING_BURST_RADIUS_PX + e.radius;
+      if (dx * dx + dy * dy <= maxD * maxD || dx * dx + dy * dy <= burstRadiusSq) {
+        this.applyDamageToEnemy(e, burstDamage, {
+          crit: false,
+          isSpell: false,
+          directional: true,
+          fromX: wx,
+          fromY: wy,
+          knockback: INK_WELLSPRING_BURST_KNOCKBACK,
+        });
+        damagedAny = true;
+      }
+    }
+    if (damagedAny) {
+      this.processEnemyDeaths();
+    }
+
+    const minX = this.arena.wallInset + 22;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 22);
+    const minY = this.arena.wallInset + 22;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 22);
+    for (let i = 0; i < dropCount; i++) {
+      const a = (i / dropCount) * TWO_PI;
+      const ringR = i % 2 === 0 ? 48 : 34;
+      const speed = i % 2 === 0 ? 96 : 74;
+      this.drops.push({
+        id: this.nextEntityId++,
+        x: clamp(wx + Math.cos(a) * ringR, minX, maxX),
+        y: clamp(wy + Math.sin(a) * ringR, minY, maxY),
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        value: 1,
+        magnetized: true,
+        age: 0,
+      });
+    }
+
+    // Grant 1 bonus card draw only when hand has open space (never triggers accidental burnout)
     const effectiveLimit = this.getEffectiveHandLimit();
     if (this.cardEngine.getHand().length < effectiveLimit) {
       const drawnRes = this.cardEngine.drawCards(

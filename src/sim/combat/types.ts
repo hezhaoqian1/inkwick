@@ -245,6 +245,7 @@ export type ShockwaveKind =
   | 'ink_seal_pulse'
   | 'ink_tide_surge'
   | 'guiding_lantern_burst'
+  | 'ink_wellspring_burst'
   | 'boss_verdict_ring'
   | 'boss_phase_burst';
 
@@ -263,6 +264,24 @@ export interface Night1LanternState {
   /** True while the player stands inside the glowing lantern ring */
   readonly playerInside: boolean;
   /** Cumulative number of lanterns ignited so far during Night 1 */
+  readonly litCount: number;
+}
+
+export interface InkWellspringState {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  /** Seconds remaining before this wellspring fades peacefully without penalty */
+  readonly timeRemaining: number;
+  readonly maxDuration: number;
+  /** Accumulated stand-inside charge in seconds [0, chargeRequired] */
+  readonly chargeSec: number;
+  readonly chargeRequired: number;
+  /** True while the player stands inside the wellspring ring (including 60% player radius forgiveness) */
+  readonly playerInside: boolean;
+  /** Bonus magnetized ink drops awarded on lighting (`10 + Math.floor(night / 3) * 2`) */
+  readonly bonusInkDrops: number;
+  /** Cumulative number of wellsprings lit so far this night */
   readonly litCount: number;
 }
 
@@ -451,6 +470,10 @@ export interface CombatSnapshot {
   readonly night1Lantern: Night1LanternState | null;
   /** Number of Night 1 Guiding Lanterns ignited this night (0 on Nights 2+) */
   readonly night1LanternsLit: number;
+  /** Active mid/late milestone Ink Wellspring beacon on Nights [5, 9, 12, 16, 18] (null otherwise) */
+  readonly inkWellspring: InkWellspringState | null;
+  /** Number of Ink Wellsprings lit this night (0 on non-milestone nights) */
+  readonly inkWellspringsLit: number;
 }
 
 export interface CombatSimOptions {

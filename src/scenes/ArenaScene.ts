@@ -25,7 +25,12 @@ import {
   type WeaponTier,
   type WickState,
 } from '../sim/contracts';
-import { CombatSim, WEAPON_DEFS, type Night1LanternState } from '../sim/combat';
+import {
+  CombatSim,
+  WEAPON_DEFS,
+  type InkWellspringState,
+  type Night1LanternState,
+} from '../sim/combat';
 import {
   FixedStepClock,
   parseReplay,
@@ -121,6 +126,8 @@ export interface InkwickDebugSnapshot {
   readonly onboardingHandHidden: boolean;
   readonly night1Lantern: Night1LanternState | null;
   readonly night1LanternsLit: number;
+  readonly inkWellspring: InkWellspringState | null;
+  readonly inkWellspringsLit: number;
   fps: number;
   muted: boolean;
   stateHash: number;
@@ -2146,6 +2153,18 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
+    if (!occluded && snap.inkWellspring) {
+      const iw = snap.inkWellspring;
+      if (
+        iw.y + iw.radius >= worldTop &&
+        iw.y - iw.radius <= worldBottom &&
+        iw.x + iw.radius >= worldLeft &&
+        iw.x - iw.radius <= worldRight
+      ) {
+        occluded = true;
+      }
+    }
+
     if (occluded !== this.handThreatOccluded) {
       this.handThreatOccluded = occluded;
       this.combatOverlay.hand.setThreatOccluded(occluded);
@@ -3757,6 +3776,8 @@ export class ArenaScene extends Phaser.Scene {
         onboardingHandHidden: this.onboardingHandHidden,
         night1Lantern: snap.night1Lantern,
         night1LanternsLit: snap.night1LanternsLit,
+        inkWellspring: snap.inkWellspring,
+        inkWellspringsLit: snap.inkWellspringsLit,
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),

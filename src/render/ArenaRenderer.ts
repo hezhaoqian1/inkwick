@@ -22,6 +22,8 @@ import {
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 import {
+  getInkWellspringBonusInkDrops,
+  INK_WELLSPRING_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
   type ArenaConfig,
   type BossAttackKind,
@@ -32,6 +34,7 @@ import {
   type EnemyEntity,
   type HazardEntity,
   type InkDropEntity,
+  type InkWellspringState,
   type Night1LanternState,
   type OrbitalEntity,
   type PlayerState,
@@ -483,6 +486,11 @@ export class ArenaRenderer {
   private lastNight1LanternLabelStr = '';
   private readonly seenGuidingLanternBurstIds = new Set<number>();
 
+  // Mid/late milestone Ink Wellspring world label & one-shot burst tracker
+  private readonly inkWellspringLabel: Phaser.GameObjects.Text;
+  private lastInkWellspringLabelStr = '';
+  private readonly seenInkWellspringBurstIds = new Set<number>();
+
   // Ceremonial calligraphic night-start ribbon banner (suppressed during active onboarding slips / modals)
   private readonly nightBannerContainer: Phaser.GameObjects.Container;
   private readonly nightBannerBg: Phaser.GameObjects.Graphics;
@@ -621,6 +629,22 @@ export class ArenaRenderer {
         color: PALETTE_HEX.lanternWarm,
         stroke: PALETTE_HEX.nightInk,
         strokeThickness: 3.5,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(16)
+      .setVisible(false);
+
+    // Mid/late milestone Ink Wellspring world label (Nights 5/9/12/16/18; pine-jade luminous tint)
+    this.inkWellspringLabel = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#7CE8CC',
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 3.8,
         align: 'center',
         resolution: 2,
       })
@@ -1252,6 +1276,9 @@ export class ArenaRenderer {
     this.night1LanternLabel.setVisible(false);
     this.lastNight1LanternLabelStr = '';
     this.seenGuidingLanternBurstIds.clear();
+    this.inkWellspringLabel.setVisible(false);
+    this.lastInkWellspringLabelStr = '';
+    this.seenInkWellspringBurstIds.clear();
     this.nightBannerContainer.setVisible(false);
     this.lastNightBannerNight = -1;
 
@@ -1615,6 +1642,7 @@ export class ArenaRenderer {
       snapshot.boss,
       snapshot.phase === 'combat' ? snapshot.night1Lantern : null,
       snapshot.player,
+      snapshot.phase === 'combat' ? snapshot.inkWellspring : null,
     );
     this.syncEnemies(snapshot.enemies, snapshot.player, snapshot.boss, dt);
     this.syncDrops(snapshot.drops);
@@ -1629,6 +1657,7 @@ export class ArenaRenderer {
       snapshot.projectiles,
       snapshot.drops,
       snapshot.player,
+      snapshot.night,
     );
     this.updateCornerLanterns();
     this.updateVfxPools(dt);
@@ -1637,6 +1666,7 @@ export class ArenaRenderer {
     this.syncCameraBounds();
     this.updateCamera(snapshot.player, dt);
     this.syncNight1LanternLabel(snapshot);
+    this.syncInkWellspringLabel(snapshot);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
@@ -1671,6 +1701,7 @@ export class ArenaRenderer {
     this.nightBannerContainer.destroy(true);
     this.castCalloutText.destroy();
     this.night1LanternLabel.destroy();
+    this.inkWellspringLabel.destroy();
     this.viewportVignette.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
@@ -2670,6 +2701,7 @@ export class ArenaRenderer {
     boss: BossStateSnapshot | null,
     night1Lantern: Night1LanternState | null = null,
     player?: Readonly<PlayerState>,
+    inkWellspring: InkWellspringState | null = null,
   ): void {
     const g = this.hazardGraphics;
     g.clear();
@@ -2677,6 +2709,11 @@ export class ArenaRenderer {
     // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
     if (night1Lantern) {
       this.drawNight1GuidingLantern(g, night1Lantern, player);
+    }
+
+    // 0b. Mid/late milestone Ink Wellspring beacon on Nights [5, 9, 12, 16, 18] (pine-jade + warm-gold + xuan-paper ink; zero danger-red)
+    if (inkWellspring) {
+      this.drawInkWellspring(g, inkWellspring, player);
     }
 
     // 0. Night 20 Encroaching Ink Sea boundary (strictly on hazardGraphics depth 5.5 < player depth 12)
@@ -4507,6 +4544,7 @@ export class ArenaRenderer {
     projectiles: readonly ProjectileEntity[],
     drops: readonly InkDropEntity[],
     player: Readonly<PlayerState>,
+    night = 1,
   ): void {
     const g = this.fxGraphics;
     g.clear();
@@ -4573,7 +4611,7 @@ export class ArenaRenderer {
     }
 
     for (let i = 0; i < shockwaves.length; i++) {
-      this.drawShockwave(g, shockwaves[i]);
+      this.drawShockwave(g, shockwaves[i], night);
     }
 
     for (let i = 0; i < spellEffects.length; i++) {
@@ -4995,9 +5033,212 @@ export class ArenaRenderer {
       .setVisible(true);
   }
 
+  /**
+   * Renders the mid/late milestone Ink Wellspring (聚墨阵眼) in pine-soot jade (#2F8F76) +
+   * warm lantern-gold (#F2B35B) + xuan-paper ink (zero §7 danger vermilion).
+   */
+  private drawInkWellspring(
+    g: Phaser.GameObjects.Graphics,
+    wellspring: InkWellspringState,
+    player?: Readonly<PlayerState>,
+  ): void {
+    const WELLSPRING_JADE = 0x2f8f76;
+    const WELLSPRING_JADE_DEEP = 0x1e6654;
+    const WELLSPRING_JADE_MIST = 0x72c8b0;
+
+    const { x, y, radius, timeRemaining, maxDuration, chargeSec, chargeRequired, playerInside } =
+      wellspring;
+    const pulse = 0.5 + 0.5 * Math.sin(this.renderTime * 4.2);
+    const timeFrac = maxDuration > 0 ? clamp(timeRemaining / maxDuration, 0, 1) : 0;
+    const chargeFrac = chargeRequired > 0 ? clamp(chargeSec / chargeRequired, 0, 1) : 0;
+    const fadeIn = clamp((maxDuration - timeRemaining) / 0.35, 0, 1);
+    const fadeOut = clamp(timeRemaining / 0.9, 0, 1);
+    const visAlpha = Math.min(fadeIn, fadeOut);
+    const rot = this.renderTime * 0.5;
+
+    const playerDist = player ? Math.hypot(x - player.x, y - player.y) : Infinity;
+    const inCastRange = !playerInside && playerDist <= INK_WELLSPRING_CAST_RANGE_PX;
+
+    // 1. Pine-jade liquid-ink spring fill + luminous central jade-gold pool
+    g.fillStyle(
+      WELLSPRING_JADE,
+      (playerInside ? 0.24 : inCastRange ? 0.16 + pulse * 0.04 : 0.12 + pulse * 0.04) * visAlpha,
+    );
+    g.fillCircle(x, y, radius);
+    g.fillStyle(WELLSPRING_JADE_MIST, (0.16 + pulse * 0.08) * visAlpha);
+    g.fillCircle(x, y, 32 + pulse * 5);
+
+    // 1b. Rotating dashed outer instant-cast ring (195px Path B range)
+    const castDashCount = 28;
+    const castArcStep = (Math.PI * 2) / castDashCount;
+    const castDashAlpha = (inCastRange ? 0.68 + pulse * 0.16 : 0.34) * visAlpha;
+    g.lineStyle(
+      inCastRange ? 2.3 : 1.5,
+      inCastRange ? PALETTE.lanternWarm : WELLSPRING_JADE_DEEP,
+      castDashAlpha,
+    );
+    for (let k = 0; k < castDashCount; k++) {
+      const a0 = -rot * 0.45 + k * castArcStep;
+      const a1 = a0 + castArcStep * 0.48;
+      g.beginPath();
+      g.arc(x, y, INK_WELLSPRING_CAST_RANGE_PX, a0, a1, false);
+      g.strokePath();
+    }
+
+    // 2. Crisp dark-ink calligraphy base circle + pine-jade rim + subtle warm-gold inner seal ring
+    g.lineStyle(3.0, PALETTE.inkBlack, 0.58 * visAlpha);
+    g.strokeCircle(x, y, radius + 2);
+    g.lineStyle(playerInside ? 3.4 : 2.4, WELLSPRING_JADE, (playerInside ? 0.96 : 0.84) * visAlpha);
+    g.strokeCircle(x, y, radius);
+    g.lineStyle(1.3, PALETTE.lanternWarm, (playerInside ? 0.65 : 0.42) * visAlpha);
+    g.strokeCircle(x, y, radius - 11);
+
+    // 3. Eight rotating octagonal jade-gold calligraphy compass ticks
+    for (let k = 0; k < 8; k++) {
+      const a = rot + (k / 8) * Math.PI * 2;
+      g.lineStyle(1.8, k % 2 === 0 ? PALETTE.lanternWarm : PALETTE.inkBlack, 0.62 * visAlpha);
+      g.lineBetween(
+        x + Math.cos(a) * (radius - 8),
+        y + Math.sin(a) * (radius - 8),
+        x + Math.cos(a) * (radius + 6),
+        y + Math.sin(a) * (radius + 6),
+      );
+    }
+
+    // 4. Outer remaining-time arc (deep pine-jade)
+    if (timeFrac > 0.01) {
+      g.lineStyle(2.0, WELLSPRING_JADE_DEEP, 0.66 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * timeFrac, false);
+      g.strokePath();
+    }
+
+    // 5. 60Hz bold jade-gold stand-charge arc
+    if (chargeFrac > 0.01) {
+      g.lineStyle(5.2, WELLSPRING_JADE, 0.96 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * chargeFrac, false);
+      g.strokePath();
+      g.lineStyle(1.8, PALETTE.lanternWarm, 0.9 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * chargeFrac, false);
+      g.strokePath();
+    }
+
+    // 6. Floating carved Jade Inkstone (玉砚台) centerpiece silhouette (gently bobbing)
+    const bobY = y - 5 + Math.sin(this.renderTime * 3.5) * 3;
+    // Outer dark-ink carved inkstone slab with warm-gold bevel rim
+    g.fillStyle(PALETTE.inkBlack, 0.94 * visAlpha);
+    g.fillRoundedRect(x - 20, bobY - 13, 40, 26, 6);
+    g.lineStyle(2.0, PALETTE.lanternWarm, 0.85 * visAlpha);
+    g.strokeRoundedRect(x - 20, bobY - 13, 40, 26, 6);
+    // Inner recessed jade ink pool
+    g.fillStyle(WELLSPRING_JADE, (0.86 + pulse * 0.14) * visAlpha);
+    g.fillEllipse(x - 2, bobY, 24, 15);
+    g.lineStyle(1.4, WELLSPRING_JADE_MIST, 0.9 * visAlpha);
+    g.strokeEllipse(x - 2, bobY, 24, 15);
+    // Liquid shimmer dot + warm-gold carved seal notch on right shoulder of inkstone
+    g.fillStyle(0xd6f5eb, (0.8 + pulse * 0.2) * visAlpha);
+    g.fillCircle(x - 5, bobY - 2, 3.2 + pulse * 0.9);
+    g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
+    g.fillRoundedRect(x + 12, bobY - 6, 4, 12, 1.5);
+    // Floating four-point gold-jade sparkle crest above the inkstone
+    this.drawFourPointStar(g, x, bobY - 19, 5.2 + pulse * 1.4, PALETTE.lanternWarm, 0.88 * visAlpha);
+
+    // 7. Distant directional pointer around player when wellspring is far (> 210px)
+    if (player && playerDist > 210) {
+      const dx = x - player.x;
+      const dy = y - player.y;
+      const ang = Math.atan2(dy, dx);
+      const px = player.x + Math.cos(ang) * 56;
+      const py = player.y + Math.sin(ang) * 56;
+      const tipX = player.x + Math.cos(ang) * 69;
+      const tipY = player.y + Math.sin(ang) * 69;
+      const perpX = -Math.sin(ang) * 7.2;
+      const perpY = Math.cos(ang) * 7.2;
+      g.fillStyle(WELLSPRING_JADE, 0.92 * visAlpha);
+      g.fillTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+      g.lineStyle(1.7, PALETTE.lanternWarm, 0.88 * visAlpha);
+      g.strokeTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
+    }
+  }
+
+  /**
+   * Positions & updates the Ink Wellspring world label AFTER updateCamera() so there is
+   * zero 1-frame camera lag, quantized 20% charge steps (<= 5 GPU text uploads),
+   * dynamic HUD/onboarding clearance, and horizontal/bottom viewport clamping.
+   */
+  private syncInkWellspringLabel(snapshot: CombatSnapshot): void {
+    const wellspring = snapshot.phase === 'combat' ? snapshot.inkWellspring : null;
+    if (!wellspring) {
+      if (this.inkWellspringLabel.visible) {
+        this.inkWellspringLabel.setVisible(false);
+      }
+      return;
+    }
+
+    const { x, y, radius, timeRemaining, maxDuration, chargeSec, chargeRequired, playerInside } =
+      wellspring;
+    const chargeFrac = chargeRequired > 0 ? clamp(chargeSec / chargeRequired, 0, 1) : 0;
+    const fadeIn = clamp((maxDuration - timeRemaining) / 0.35, 0, 1);
+    const fadeOut = clamp(timeRemaining / 0.9, 0, 1);
+    const visAlpha = Math.min(fadeIn, fadeOut);
+    const playerDist = Math.hypot(x - snapshot.player.x, y - snapshot.player.y);
+    const inCastRange = !playerInside && playerDist <= INK_WELLSPRING_CAST_RANGE_PX;
+
+    let nextLabel: string;
+    if (playerInside) {
+      const chargePctStep = Math.min(100, Math.floor(chargeFrac * 5) * 20);
+      nextLabel = `聚墨阵眼 · 充能中 ${chargePctStep}%`;
+    } else if (inCastRange) {
+      nextLabel = `聚墨阵眼 · 圈边出成牌瞬点 (${Math.ceil(timeRemaining)}s)`;
+    } else {
+      nextLabel = `聚墨阵眼 · 靠近入阵或圈边出成牌 (${Math.ceil(timeRemaining)}s)`;
+    }
+    if (nextLabel !== this.lastInkWellspringLabelStr) {
+      this.inkWellspringLabel.setText(nextLabel);
+      this.lastInkWellspringLabelStr = nextLabel;
+    }
+
+    const cam = this.scene.cameras?.main;
+    const hudBottomScreenY =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104;
+    const topSafeScreenY = this.onboardingSlipVisible
+      ? Math.max(174, hudBottomScreenY + 64)
+      : Math.max(124, hudBottomScreenY + 14);
+    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY : topSafeScreenY;
+    const placeBelow = y - radius - 28 < topSafeWorldY;
+
+    let labelX = x;
+    let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
+    if (cam) {
+      const halfPad = 132;
+      if (cam.width >= halfPad * 2) {
+        labelX = clamp(labelX, cam.scrollX + halfPad, cam.scrollX + cam.width - halfPad);
+      } else {
+        labelX = cam.scrollX + cam.width * 0.5;
+      }
+      if (placeBelow) {
+        const bottomSafeWorldY = cam.scrollY + Math.max(topSafeScreenY + 24, cam.height - 178);
+        labelY = Math.min(labelY, bottomSafeWorldY);
+      }
+    }
+
+    this.inkWellspringLabel
+      .setOrigin(0.5, placeBelow ? 0 : 1)
+      .setPosition(labelX, labelY)
+      .setAlpha(visAlpha)
+      .setVisible(true);
+  }
+
   private drawShockwave(
     g: Phaser.GameObjects.Graphics,
     sw: ShockwaveEffect,
+    night = 1,
   ): void {
     const t = sw.duration > 0 ? clamp(1 - sw.timer / sw.duration, 0, 1) : 1;
     const fade = Math.pow(1 - t, 1.25);
@@ -5190,6 +5431,55 @@ export class ArenaRenderer {
           const r0 = curR * 0.72;
           const r1 = curR * 1.04;
           g.lineStyle(2.0 * fade + 0.5, PALETTE.lanternWarm, fade * 0.85);
+          g.lineBetween(
+            sw.x + Math.cos(a) * r0,
+            sw.y + Math.sin(a) * r0,
+            sw.x + Math.cos(a) * r1,
+            sw.y + Math.sin(a) * r1,
+          );
+        }
+        break;
+      }
+
+      case 'ink_wellspring_burst': {
+        // Mid/late Ink Wellspring ignition wave: pine-soot jade + warm gold ink surge (zero §7 danger red)
+        const WELLSPRING_JADE = 0x2f8f76;
+        if (!this.seenInkWellspringBurstIds.has(sw.id)) {
+          this.seenInkWellspringBurstIds.add(sw.id);
+          if (this.seenInkWellspringBurstIds.size > 16) {
+            this.seenInkWellspringBurstIds.clear();
+            this.seenInkWellspringBurstIds.add(sw.id);
+          }
+          const bonusInk = getInkWellspringBonusInkDrops(night);
+          this.addTrauma(0.26);
+          this.spawnInkBurst(sw.x, sw.y, 16, WELLSPRING_JADE, 240, 0.78);
+          this.spawnInkBurst(sw.x, sw.y, 8, PALETTE.lanternWarm, 185, 0.62);
+          this.spawnFloatingText(
+            sw.x,
+            sw.y - 38,
+            `聚墨奔涌 · 清场 +${bonusInk}墨`,
+            '#6EE0C2',
+            true,
+            1.18,
+          );
+        }
+        g.fillStyle(WELLSPRING_JADE, fade * 0.22);
+        g.fillCircle(sw.x, sw.y, curR);
+        g.lineStyle(5.6 * fade + 1.5, WELLSPRING_JADE, fade * 0.96);
+        g.strokeCircle(sw.x, sw.y, curR);
+        g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, fade * 0.9);
+        g.strokeCircle(sw.x, sw.y, curR * 0.9);
+        g.lineStyle(2.2 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+        g.strokeCircle(sw.x, sw.y, curR * 0.8);
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2 + t * 0.55;
+          const r0 = curR * 0.7;
+          const r1 = curR * 1.05;
+          g.lineStyle(
+            2.1 * fade + 0.5,
+            k % 2 === 0 ? WELLSPRING_JADE : PALETTE.lanternWarm,
+            fade * 0.86,
+          );
           g.lineBetween(
             sw.x + Math.cos(a) * r0,
             sw.y + Math.sin(a) * r0,

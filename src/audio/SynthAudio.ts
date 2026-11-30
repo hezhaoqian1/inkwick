@@ -235,6 +235,7 @@ export class SynthAudio {
     let sawInkSealPulse = false;
     let sawInkTide = false;
     let sawGuidingLantern = false;
+    let sawInkWellspring = false;
     let highestWeaponSwTier: WeaponTier = 1;
 
     for (let i = 0; i < shockwaves.length; i++) {
@@ -251,6 +252,8 @@ export class SynthAudio {
         sawInkTide = true;
       } else if (sw.kind === 'guiding_lantern_burst') {
         sawGuidingLantern = true;
+      } else if (sw.kind === 'ink_wellspring_burst') {
+        sawInkWellspring = true;
       } else if (sw.kind === 'bronze_bell' || sw.kind === 'ember_blast') {
         const t = sw.weaponTier ?? 1;
         if (t > highestWeaponSwTier) {
@@ -276,6 +279,7 @@ export class SynthAudio {
     if (sawInkSealPulse) this.playInkSealPulse();
     if (sawInkTide) this.playInkTideSurge();
     if (sawGuidingLantern) this.playLanternIgnite();
+    if (sawInkWellspring) this.playInkWellspringIgnite();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -1337,6 +1341,64 @@ export class SynthAudio {
       osc.start(t0);
       osc.stop(t0 + 0.36);
     }
+  }
+
+  /** Crisp jade-chime & resonant ink-spring swell (玉磬墨泉和鸣) when an Ink Wellspring ignites. */
+  playInkWellspringIgnite(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (!this.reserveVoice(now, 0.48, true)) return;
+
+    // 1. Resonant liquid-ink spring swell (D4 -> E4 warm glide)
+    const body = ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(293.66, now);
+    body.frequency.exponentialRampToValueAtTime(329.63, now + 0.14);
+
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.14, now + 0.018);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
+
+    body.connect(bodyGain);
+    bodyGain.connect(this.masterGain);
+    body.start(now);
+    body.stop(now + 0.46);
+
+    // 2. Ascending pentatonic jade-qing chime triad (E5 -> B5 -> E6)
+    const jadeFreqs = [659.25, 987.77, 1318.51];
+    for (let i = 0; i < jadeFreqs.length; i++) {
+      const t0 = now + i * 0.042;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(jadeFreqs[i], t0);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.14 - i * 0.025, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.36);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.38);
+    }
+
+    // 3. Crystalline high jade shimmer overtone on peak note
+    const shimmer = ctx.createOscillator();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(1975.53, now + 0.084);
+
+    const shimmerGain = ctx.createGain();
+    shimmerGain.gain.setValueAtTime(0.0001, now + 0.084);
+    shimmerGain.gain.linearRampToValueAtTime(0.045, now + 0.094);
+    shimmerGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    shimmer.connect(shimmerGain);
+    shimmerGain.connect(this.masterGain);
+    shimmer.start(now + 0.084);
+    shimmer.stop(now + 0.4);
   }
 
   /** Heavy abyssal tide crash for Night 20 Ink Sea Lord `ink_tide_surge` eruptions. */
