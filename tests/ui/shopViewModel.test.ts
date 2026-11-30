@@ -18,7 +18,9 @@ import {
   createInitialShopPlayer,
   getCurrentRerollPrice,
   openNightShop,
+  rerollShop,
 } from '../../src/sim/shop/shopEngine';
+import { META_SAVE_KEY } from '../../src/sim/meta';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
 import { ShopUI } from '../../src/ui/ShopUI';
 import {
@@ -28,6 +30,7 @@ import {
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
+  computeFirstShopGuidance,
   computeHyperbolicArmorReduction,
   computeWeaponSellRefund,
   computeWickSellRefund,
@@ -4274,6 +4277,254 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(conflictSlots[0]!.synergyMatched).toBe(false);
     } finally {
       shopUI.destroy();
+    }
+  });
+
+  it('首次夜市（第 1 夜）3 步轻量化指引：computeFirstShopGuidance + ShopUI 渲染、推荐角标、收起持久化与第 2 夜自动隐藏', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 55);
+    const n1Player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [],
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    const rng = new SeededRng('first-shop-guide-test');
+    const n1Shop = openNightShop(1, n1Player, [], rng, { wickPoolMode: 'full' });
+
+    // 1. 第 1 夜开店：0 灯芯 -> 1/3 优先推荐左栏可买灯芯
+    const g1 = computeFirstShopGuidance(n1Shop, n1Player)!;
+    expect(g1).not.toBeNull();
+    expect(g1.stage).toBe('buy_wick');
+    expect(g1.stepLabel).toBe('初入夜市 · 1/3');
+    expect(g1.wickDone).toBe(false);
+    expect(g1.recommendedSlotIndices.length).toBeGreaterThanOrEqual(1);
+    for (const idx of g1.recommendedSlotIndices) {
+      expect(n1Shop.slots[idx]!.category).toBe('wick');
+      expect(g1.recommendedBadgeBySlot[idx]).toBe('荐 · 首选灯芯');
+    }
+
+    // 2. 买下推荐灯芯后 -> 2/3 推荐兵刃（优先同名合成）/ 器物，且 wickDone = true；
+    // [P1-1 回归] 接着买下第 2 件兵刃/器物进入 ready 后，即使再点「刷新货架」使 soldCount 归零，也不得倒退回 2/3！
+    const buyWick = buyShelfItem(n1Shop, n1Player, g1.recommendedSlotIndices[0]!, rng, {
+      wickPoolMode: 'full',
+    });
+    expect(buyWick.ok).toBe(true);
+    if (!buyWick.ok) return;
+    const g2 = computeFirstShopGuidance(buyWick.state, buyWick.player)!;
+    expect(g2.wickDone).toBe(true);
+    expect(g2.stage).toBe('buy_power');
+    expect(g2.recommendedSlotIndices.length).toBeGreaterThanOrEqual(1);
+
+    const buyPower = buyShelfItem(
+      buyWick.state,
+      buyWick.player,
+      g2.recommendedSlotIndices[0]!,
+      rng,
+      { wickPoolMode: 'full' },
+    );
+    expect(buyPower.ok).toBe(true);
+    if (!buyPower.ok) return;
+    const g3 = computeFirstShopGuidance(buyPower.state, buyPower.player)!;
+    expect(g3.stage).toBe('ready');
+    expect(g3.wickDone).toBe(true);
+    expect(g3.powerDone).toBe(true);
+
+    const richAfterBuy: ShopPlayerSnapshot = { ...buyPower.player, inkDrops: 60 };
+    const rerolled = rerollShop(buyPower.state, richAfterBuy, rng, { wickPoolMode: 'full' });
+    expect(rerolled.ok).toBe(true);
+    if (rerolled.ok) {
+      expect(rerolled.state.slots.every((s) => !s.sold)).toBe(true);
+      const gAfterReroll = computeFirstShopGuidance(rerolled.state, rerolled.player)!;
+      expect(gAfterReroll.stage).toBe('ready');
+      expect(gAfterReroll.powerDone).toBe(true);
+      expect(gAfterReroll.highlightNextBtn).toBe(true);
+    }
+
+    // 3. 若余墨买不起任何灯芯且有便宜货 -> 回退推荐兵刃/器物而不卡死
+    const poorPlayer: ShopPlayerSnapshot = { ...n1Player, inkDrops: 12 };
+    const gPoor = computeFirstShopGuidance(n1Shop, poorPlayer)!;
+    expect(gPoor.stage === 'buy_power' || gPoor.stage === 'ready').toBe(true);
+
+    // 4. 若打开符牌包/秘籍弹窗 -> 切换为 resolve_pack 提示且不亮「继续出战」按钮
+    const pendingState: ShopState = {
+      ...n1Shop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        packId: 'pack_basic',
+        packName: '素墨牌包',
+        remainingPicks: 1,
+        choices: [n1Player.deck[0]!],
+      },
+    };
+    const gPending = computeFirstShopGuidance(pendingState, n1Player)!;
+    expect(gPending.stage).toBe('resolve_pack');
+    expect(gPending.highlightNextBtn).toBe(false);
+    expect(gPending.recommendedSlotIndices).toEqual([]);
+
+    // 5. 第 2 夜夜市恒返回 null（老夜零打扰）
+    const n2Shop = openNightShop(2, buyWick.player, [], new SeededRng('n2-shop'), {
+      wickPoolMode: 'full',
+    });
+    expect(computeFirstShopGuidance(n2Shop, buyWick.player)).toBeNull();
+
+    // 6. ShopUI DOM 渲染 + 点击「收起 ×」后写入存储且隐藏指引条与货架「荐」标 + 老存档 onboarding completed 自动隐藏
+    type Listener = (ev: Record<string, unknown>) => void;
+    class GuideMockEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: GuideMockEl[] = [];
+      ownerDocument: GuideMockDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: GuideMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: GuideMockEl): GuideMockEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: GuideMockEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: GuideMockEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): GuideMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): GuideMockEl[] {
+        const out: GuideMockEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class GuideMockDoc {
+      defaultView: { localStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void } };
+      head: GuideMockEl;
+      storage = new Map<string, string>();
+      private byId = new Map<string, GuideMockEl>();
+      constructor() {
+        this.head = new GuideMockEl(this, 'head');
+        const map = this.storage;
+        this.defaultView = {
+          localStorage: {
+            getItem: (k: string) => map.get(k) ?? null,
+            setItem: (k: string, v: string) => {
+              map.set(k, v);
+            },
+          },
+        };
+      }
+      getElementById(id: string): GuideMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): GuideMockEl {
+        const el = new GuideMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new GuideMockDoc();
+    const root = new GuideMockEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(n1Shop, n1Player);
+      const strip = root.findByClass('iw-shop-guide-strip')!;
+      expect(strip.style.display).toBe('flex');
+      expect(strip.allText()).toContain('初入夜市 · 1/3');
+      expect(root.findAllByClass('iw-shelf-guide-pill').length).toBeGreaterThanOrEqual(1);
+
+      // 点击「收起 ×」：立即隐藏指引条、清除货架「荐」标并写入持久化键
+      root.findByClass('iw-shop-guide-dismiss')!.click();
+      expect(strip.style.display).toBe('none');
+      expect(root.findAllByClass('iw-shelf-guide-pill')).toHaveLength(0);
+      expect(doc.storage.get('inkwick_shop_guide_dismissed_v1')).toBe('1');
+
+      // 新建 ShopUI 实例读取到已关闭存储 -> 自动不显示；显式 showFirstShopGuide: true 仍可预览
+      const ui2 = new ShopUI();
+      const root2 = new GuideMockEl(doc, 'div');
+      ui2.mount(root2 as unknown as HTMLElement);
+      try {
+        ui2.update(n1Shop, n1Player);
+        expect(root2.findByClass('iw-shop-guide-strip')!.style.display).toBe('none');
+        ui2.update(n1Shop, n1Player, { showFirstShopGuide: true });
+        expect(root2.findByClass('iw-shop-guide-strip')!.style.display).toBe('flex');
+      } finally {
+        ui2.destroy();
+      }
+
+      // [P1-2 回归] 存储仅含 inkwick_meta_save_v1 (totalRuns >= 1) 且无 onboarding_v1 时：老玩家自动抑制指引条，显式 showFirstShopGuide: true 仍可预览
+      const vetDoc = new GuideMockDoc();
+      vetDoc.storage.set(
+        META_SAVE_KEY,
+        JSON.stringify({ lifetimeStats: { totalRuns: 1 } }),
+      );
+      const vetRoot = new GuideMockEl(vetDoc, 'div');
+      const vetUi = new ShopUI();
+      vetUi.mount(vetRoot as unknown as HTMLElement);
+      try {
+        vetUi.update(n1Shop, n1Player);
+        expect(vetRoot.findByClass('iw-shop-guide-strip')!.style.display).toBe('none');
+        expect(vetRoot.findAllByClass('iw-shelf-guide-pill')).toHaveLength(0);
+        vetUi.update(n1Shop, n1Player, { showFirstShopGuide: true });
+        expect(vetRoot.findByClass('iw-shop-guide-strip')!.style.display).toBe('flex');
+      } finally {
+        vetUi.destroy();
+      }
+    } finally {
+      ui.destroy();
     }
   });
 });

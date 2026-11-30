@@ -6,7 +6,7 @@ import { INK_PALETTE } from './spells';
  * - `damagePct` / `attackSpeed` / `range` / `drawSpeed`: 从 1.0 起步的加法倍率槽（+0.15 = +15%）
  * - `dodge` / `critChance`: 0..1 比例（0.08 = 8%）
  * - `maxHp` / `hpRegen` / `armor` / `luck` / `handLimit` / `moveSpeed` / `pickupRange`: 固定数值增量
- * - `maxHpPct` / `moveSpeedPct` / `pickupRangePct`: 按百分比缩放对应固定基础属性（如焚书生 -0.2 最大生命）
+ * - `maxHpPct` / `moveSpeedPct` / `pickupRangePct`: 按百分比缩放对应固定基础属性（如高灯阶 -0.15 最大生命、移速/拾取百分比加成）
  */
 export interface StatModifierSet {
   readonly maxHp?: number;
@@ -154,7 +154,7 @@ export interface WalkerDefinition {
   readonly accentColor: string;
   readonly weaponSlots: number;
   readonly statModifiers: StatModifierSet;
-  /** 烬牌筹码倍率（焚书生为 1.5） */
+  /** 烬牌筹码倍率（焚书生为 2.0） */
   readonly emberCardChipMult: number;
   /** 每夜开局手里额外加入的霜牌数量（寒江客为 2） */
   readonly startingNightExtraFrostCards: number;

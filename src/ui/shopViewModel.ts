@@ -1592,3 +1592,209 @@ export function previewItemPurchaseStats(
 export function formatElementCountSummary(counts: Readonly<Record<ElementType, number>>): string {
   return ELEMENTS.map((el) => `${ELEMENT_META[el].name}${counts[el]}`).join(' ');
 }
+
+export type FirstShopGuideStage = 'buy_wick' | 'buy_power' | 'resolve_pack' | 'ready';
+
+export interface FirstShopGuidance {
+  readonly stage: FirstShopGuideStage;
+  readonly completed: boolean;
+  readonly wickDone: boolean;
+  readonly powerDone: boolean;
+  readonly readyForNight2: boolean;
+  readonly stepLabel: string;
+  readonly hintText: string;
+  readonly deckColHint: string;
+  /** 左栏货架优先推荐的槽位索引（严格仅含当前可买且未售罄的槽位） */
+  readonly recommendedSlotIndices: readonly number[];
+  /** 每个推荐槽位对应的短标文案（如「荐 · 首选灯芯」「荐 · 合成T2」） */
+  readonly recommendedBadgeBySlot: Readonly<Record<number, string>>;
+  readonly highlightNextBtn: boolean;
+}
+
+/**
+ * 首次进入夜市（第 1 夜结束后、出战第 2 夜前）3 步轻量化指引计算器（纯函数）：
+ * 1) 优先在左栏推荐可买的【灯芯】，建立「左→右触发 + 门派共鸣」认知，并明示中栏改牌可留待第 2 夜后；
+ * 2) 装上首枚灯芯后引导再添 1 件兵刃（同名可合成 T2 优先）或器物，或留满 25 墨吃战后利息；
+ * 3) 整备完成或余墨不足时清晰收口至右上角「继续出战：第 2 夜 →」；若正打开符牌包/秘籍弹窗则切为选包提示。
+ * 仅在第 1 夜夜市生效，第 2 夜起恒返回 null 零打扰。
+ */
+export function computeFirstShopGuidance(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): FirstShopGuidance | null {
+  if (state.night !== 1) {
+    return null;
+  }
+
+  const wickDone = player.wicks.length >= 1;
+  let soldCount = 0;
+  for (let i = 0; i < state.slots.length; i++) {
+    if (state.slots[i]!.sold) soldCount += 1;
+  }
+  const hasExtraPower =
+    player.weapons.length >= 2 ||
+    player.weapons.some((w) => w.tier >= 2) ||
+    (player.ownedItemIds?.length ?? 0) >= 1 ||
+    player.wicks.length >= 2 ||
+    Object.values(player.manualLevels).some((lv) => lv > 1);
+  const powerDone = wickDone ? hasExtraPower || soldCount >= 2 : hasExtraPower || soldCount >= 1;
+
+  const deckColHint = '第 1 夜可先跳过改牌，留墨买灯芯/兵刃';
+
+  // 若玩家先买了符牌包或秘籍卷轴，优先引导完成当前弹窗选牌，避免与弹窗口径打架
+  if (state.pendingCardPack !== null || state.pendingManualPack !== null) {
+    const isManual = state.pendingManualPack !== null;
+    return {
+      stage: 'resolve_pack',
+      completed: false,
+      wickDone,
+      powerDone,
+      readyForNight2: false,
+      stepLabel: isManual ? '初入夜市 · 研习秘籍' : '初入夜市 · 挑选符牌',
+      hintText: isManual
+        ? '在当前卷轴中挑 1 个常用牌型（如对子或顺子）永久升级，也可点跳过'
+        : '在当前符牌包中挑 1 张收入牌组（也可点跳过保持精简）',
+      deckColHint,
+      recommendedSlotIndices: [],
+      recommendedBadgeBySlot: {},
+      highlightNextBtn: false,
+    };
+  }
+
+  const shelfVms = buildShopShelfViewModels(state, player, wickCatalog);
+  const buyableVms = shelfVms.filter((vm) => !vm.item.sold && vm.canBuy);
+
+  // 阶段 1/3：尚未装备任何灯芯 -> 优先推荐左栏可买灯芯（最多高亮 2 个）
+  if (!wickDone) {
+    const buyableWicks = buyableVms.filter((vm) => vm.item.category === 'wick');
+    if (buyableWicks.length > 0) {
+      const picked = buyableWicks.slice(0, 2);
+      const badgeMap: Record<number, string> = {};
+      const indices: number[] = [];
+      for (let i = 0; i < picked.length; i++) {
+        const idx = picked[i]!.item.slotIndex;
+        indices.push(idx);
+        badgeMap[idx] = '荐 · 首选灯芯';
+      }
+      return {
+        stage: 'buy_wick',
+        completed: false,
+        wickDone: false,
+        powerDone,
+        readyForNight2: false,
+        stepLabel: '初入夜市 · 1/3',
+        hintText:
+          '先在左栏买 1 枚带「荐」标的【灯芯】，出牌会自动叠加筹码/倍率（中栏改牌第 2 夜后再用即可）',
+        deckColHint,
+        recommendedSlotIndices: indices,
+        recommendedBadgeBySlot: badgeMap,
+        highlightNextBtn: false,
+      };
+    }
+
+    // 兜底：若第 1 夜余墨买不起灯芯（或灯芯已售空），先引导买最便宜的可买兵刃/器物
+    if (buyableVms.length > 0 && !powerDone) {
+      const mergeWeapon = buyableVms.find(
+        (vm) => vm.item.category === 'weapon' && vm.mergePreviewTier !== null,
+      );
+      const fallback =
+        mergeWeapon ??
+        buyableVms.find((vm) => vm.item.category === 'weapon') ??
+        buyableVms.find((vm) => vm.item.category === 'item') ??
+        buyableVms[0]!;
+      const idx = fallback.item.slotIndex;
+      const badge =
+        fallback.mergePreviewTier !== null
+          ? `荐 · 合成T${fallback.mergePreviewTier}`
+          : '荐 · 先补战力';
+      return {
+        stage: 'buy_power',
+        completed: false,
+        wickDone: false,
+        powerDone: false,
+        readyForNight2: false,
+        stepLabel: '初入夜市 · 1/3',
+        hintText: '当前余墨可先在左栏添置 1 件带「荐」标的兵刃或器物，站稳第 2 夜后再攒灯芯',
+        deckColHint,
+        recommendedSlotIndices: [idx],
+        recommendedBadgeBySlot: { [idx]: badge },
+        highlightNextBtn: false,
+      };
+    }
+
+    // 已经买过非灯芯货品或彻底买不起任何商品 -> 直接进入整备就绪
+    return {
+      stage: 'ready',
+      completed: true,
+      wickDone: false,
+      powerDone,
+      readyForNight2: true,
+      stepLabel: '初入夜市 · 整备就绪',
+      hintText: '当前余墨已妥善整备（留满 25 墨可吃战后利息），点右上角「继续出战：第 2 夜 →」！',
+      deckColHint,
+      recommendedSlotIndices: [],
+      recommendedBadgeBySlot: {},
+      highlightNextBtn: true,
+    };
+  }
+
+  // 阶段 2/3：已购首枚灯芯，若尚未添置额外战力且货架仍有可买项 -> 优先推荐同名合成兵刃 / 新兵刃 / 器物 / 契合灯芯
+  if (!powerDone && buyableVms.length > 0) {
+    const mergeWeapon = buyableVms.find(
+      (vm) => vm.item.category === 'weapon' && vm.mergePreviewTier !== null,
+    );
+    const anyWeapon = buyableVms.find((vm) => vm.item.category === 'weapon');
+    const anyItem = buyableVms.find((vm) => vm.item.category === 'item');
+    const synergyWick = buyableVms.find(
+      (vm) => vm.item.category === 'wick' && vm.synergyMatched === true,
+    );
+    const anyManualOrPack = buyableVms.find(
+      (vm) => vm.item.category === 'manual' || vm.item.category === 'card_pack',
+    );
+    const chosen = mergeWeapon ?? anyWeapon ?? anyItem ?? synergyWick ?? anyManualOrPack ?? buyableVms[0]!;
+    const idx = chosen.item.slotIndex;
+    const badge =
+      chosen.mergePreviewTier !== null
+        ? `荐 · 合成T${chosen.mergePreviewTier}`
+        : chosen.item.category === 'weapon'
+          ? '荐 · 添兵刃'
+          : chosen.item.category === 'item'
+            ? '荐 · 补属性'
+            : chosen.item.category === 'wick'
+              ? '荐 · 凑共鸣'
+              : '荐 · 强构筑';
+
+    return {
+      stage: 'buy_power',
+      completed: false,
+      wickDone: true,
+      powerDone: false,
+      readyForNight2: false,
+      stepLabel: '初入夜市 · 2/3',
+      hintText:
+        chosen.mergePreviewTier !== null
+          ? `已装首枚灯芯（右栏可拖拽调顺位）！左栏同名兵刃可合成 T${chosen.mergePreviewTier}，也可留满 25 墨吃战后利息`
+          : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物，或留满 25 墨吃息',
+      deckColHint,
+      recommendedSlotIndices: [idx],
+      recommendedBadgeBySlot: { [idx]: badge },
+      highlightNextBtn: false,
+    };
+  }
+
+  // 阶段 3/3：整备完成 -> 清晰引导点右上角出战第 2 夜
+  return {
+    stage: 'ready',
+    completed: true,
+    wickDone: true,
+    powerDone: true,
+    readyForNight2: true,
+    stepLabel: '初入夜市 · 整备就绪',
+    hintText: '首夜整备已完成！点右上角「继续出战：第 2 夜 →」体验灯芯与牌型联动威能',
+    deckColHint,
+    recommendedSlotIndices: [],
+    recommendedBadgeBySlot: {},
+    highlightNextBtn: true,
+  };
+}
