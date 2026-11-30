@@ -1952,4 +1952,314 @@ describe('Night 7 Paper Judge Core Feel & 「收笔露绽」 Counter-Attack Wind
 
     audio.destroy();
   });
+
+  it('Night 7 Paper Judge impact feel: tiered hitstop, multi-part recoil, expose-punish ring/HUD kick, Phase-2 Beat-2 tablet slam & verdict trauma', () => {
+    const { scene } = createPaperJudgeStubScene(1280, 720);
+    const sim = new CombatSim({
+      seed: 'n7-impact-feel',
+      night: 7,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+    });
+    const bossEntity = sim.spawnBoss(PAPER_JUDGE_ID);
+    const renderer = new ArenaRenderer(scene, sim.arena);
+    const dt = 1 / 60;
+    renderer.setCornerHudVisible(false);
+    renderer.setHandHudVisible(false);
+    renderer.setWickHudVisible(false);
+    renderer.render(sim.getSnapshot(), dt, [], null);
+
+    const internal = renderer as unknown as {
+      hitstopTimer: number;
+      trauma: number;
+      bossHitRecoilTimer: number;
+      bossHitRecoilStrength: number;
+      bossImpactRingTimer: number;
+      bossImpactRingIsExpose: boolean;
+      bossPhaseSealRingTimer: number;
+      bossHudShakeTimer: number;
+      bossHudFlashTimer: number;
+      bossHudPhaseBreakFlashTimer: number;
+      paperJudgeTransitionSlamTriggered: boolean;
+      lastBossTitleStr: string;
+      bossBrushSprite: { x: number };
+      bossTabletSprite: { x: number };
+    };
+
+    const mkBossSnap = (
+      overrides: Partial<BossStateSnapshot> = {},
+    ): BossStateSnapshot => ({
+      ...sim.getSnapshot().boss!,
+      ...overrides,
+    });
+
+    // 1. Normal weapon chip hit on Boss: zero hitstop spam, subtle recoil only
+    renderer.onSimEvents(
+      [
+        {
+          type: 'damage_dealt',
+          tick: 1,
+          enemyId: bossEntity.id,
+          amount: 120,
+          crit: false,
+          isSpell: false,
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      mkBossSnap({ exposeTimer: 0 }),
+    );
+    expect(internal.hitstopTimer).toBe(0);
+    expect(internal.bossHitRecoilStrength).toBeGreaterThan(0.25);
+    expect(internal.bossHitRecoilStrength).toBeLessThan(0.5);
+
+    // 2. Heavy chunk spell hit (>= 12% maxHp): heavy hitstop (>= 0.045s), impact ring & HUD kick
+    renderer.onSimEvents(
+      [
+        {
+          type: 'damage_dealt',
+          tick: 2,
+          enemyId: bossEntity.id,
+          amount: Math.round(bossEntity.maxHp * 0.16),
+          crit: false,
+          isSpell: true,
+          element: 'ember',
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      mkBossSnap({ exposeTimer: 0 }),
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.045);
+    expect(internal.bossImpactRingTimer).toBeGreaterThan(0);
+    expect(internal.bossImpactRingIsExpose).toBe(false);
+    expect(internal.bossHudShakeTimer).toBeGreaterThan(0);
+    expect(internal.bossHudFlashTimer).toBeGreaterThan(0);
+
+    // 3. 「收笔露绽」 expose-window spell punish: forced >= 0.06s hitstop, golden expose ring, HUD accent & outward multi-part whiplash
+    internal.hitstopTimer = 0;
+    const exposedBoss = mkBossSnap({
+      exposeTimer: 0.72,
+      exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+    });
+    renderer.onSimEvents(
+      [
+        {
+          type: 'damage_dealt',
+          tick: 3,
+          enemyId: bossEntity.id,
+          amount: 2200,
+          crit: false,
+          isSpell: true,
+          element: 'thunder',
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      exposedBoss,
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.06);
+    expect(internal.bossImpactRingIsExpose).toBe(true);
+    expect(internal.bossHitRecoilStrength).toBeGreaterThanOrEqual(0.85);
+    const snapExposed = { ...sim.getSnapshot(), boss: exposedBoss };
+    renderer.render(snapExposed, dt, [], null);
+    expect(internal.lastBossTitleStr).toContain('露绽易伤');
+
+    // 4. Phase 2 two-beat choreography: Beat-1 phase break + Beat-2 tablet slam (p >= 0.52)
+    internal.hitstopTimer = 0;
+    internal.trauma = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    renderer.onSimEvents(
+      [{ type: 'boss_phase_changed', tick: 4, bossId: PAPER_JUDGE_ID, phase: 2 }],
+      mkBossSnap({ phase: 2, phaseTransitionTimer: 0.8 }),
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.1);
+    expect(internal.bossPhaseSealRingTimer).toBeGreaterThan(0);
+    expect(internal.bossHudPhaseBreakFlashTimer).toBeGreaterThan(0);
+
+    // Beat 2: tablet lifts (p=0.30 -> not slammed yet) then slams down (p=0.60 -> triggers once!)
+    internal.trauma = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    const snapP2Lift = {
+      ...sim.getSnapshot(),
+      boss: mkBossSnap({
+        phase: 2,
+        phaseTransitionTimer: 0.55,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.3,
+      }),
+    };
+    renderer.render(snapP2Lift, dt, [], null);
+    expect(internal.paperJudgeTransitionSlamTriggered).toBe(false);
+
+    const snapP2Slam = {
+      ...sim.getSnapshot(),
+      boss: mkBossSnap({
+        phase: 2,
+        phaseTransitionTimer: 0.32,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.6,
+      }),
+    };
+    renderer.render(snapP2Slam, dt, [], null);
+    expect(internal.paperJudgeTransitionSlamTriggered).toBe(true);
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.4);
+    expect(internal.bossPhaseSealRingTimer).toBeGreaterThan(0);
+
+    // 5. Verdict Ring shockwave triggers courtyard trauma once per shockwave ID & respects shakeScale=0
+    internal.trauma = 0;
+    const snapVerdict = {
+      ...sim.getSnapshot(),
+      shockwaves: [
+        {
+          id: 9001,
+          kind: 'boss_verdict_ring' as const,
+          x: bossEntity.x,
+          y: bossEntity.y,
+          radius: 205,
+          timer: 0.45,
+          duration: 0.48,
+        },
+      ],
+    };
+    renderer.render(snapVerdict, dt, [], null);
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.32);
+
+    // With shakeScale=0, addTrauma is strictly 0
+    internal.trauma = 0;
+    renderer.setShakeScale(0);
+    const snapVerdict2 = {
+      ...snapVerdict,
+      shockwaves: [{ ...snapVerdict.shockwaves[0]!, id: 9002 }],
+    };
+    renderer.render(snapVerdict2, dt, [], null);
+    expect(internal.trauma).toBe(0);
+    renderer.setShakeScale(1);
+
+    // 6. Paper Judge kill climax: >= 0.11s forced hitstop + golden seal-shatter ring
+    internal.hitstopTimer = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    renderer.onSimEvents(
+      [
+        {
+          type: 'enemy_killed',
+          tick: 5,
+          enemyId: bossEntity.id,
+          kind: PAPER_JUDGE_ID,
+          elite: true,
+          x: bossEntity.x,
+          y: bossEntity.y,
+        },
+      ],
+      mkBossSnap({ hp: 0 }),
+    );
+    expect(internal.hitstopTimer).toBeGreaterThanOrEqual(0.11);
+    expect(internal.bossPhaseSealRingTimer).toBeGreaterThan(0);
+  });
+
+  it('Night 7 Paper Judge impact audio: SynthAudio dispatches tiered playBossImpact, Phase-2 Beat-1/Beat-2 cues & defeat finale', () => {
+    const audio = new SynthAudio();
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      setTargetAtTime() {},
+    });
+    const fakeCtx = {
+      currentTime: 50,
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createGain: () => ({ gain: makeParam(), connect() {} }),
+      createBiquadFilter: () => ({ type: 'lowpass', Q: makeParam(), frequency: makeParam(), connect() {} }),
+      createBuffer: (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) }),
+      createBufferSource: () => ({ buffer: null, connect() {}, start() {}, stop() {} }),
+      createOscillator: () => ({ type: 'sine', frequency: makeParam(), connect() {}, start() {}, stop() {} }),
+    };
+    const audioInt = audio as unknown as { ctx: unknown; masterGain: unknown; noiseBuffer: unknown };
+    audioInt.ctx = fakeCtx;
+    audioInt.masterGain = { gain: makeParam(), connect() {} };
+    audioInt.noiseBuffer = { getChannelData: () => new Float32Array(64) };
+
+    const spyImpact = vi.spyOn(audio, 'playBossImpact');
+    const spyPhaseShift = vi.spyOn(audio, 'playBossPaperJudgePhaseShift');
+    const spyTabletSlam = vi.spyOn(audio, 'playBossPaperJudgeTabletSlam');
+    const spyDefeat = vi.spyOn(audio, 'playBossPaperJudgeDefeat');
+
+    const bossBase: BossStateSnapshot = {
+      enemyId: 888,
+      bossId: 'paper_judge',
+      nameZh: '纸面判官',
+      hp: 10000,
+      maxHp: 13500,
+      phase: 1,
+      maxPhases: 2,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      exposeTimer: 0,
+      exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+    };
+
+    // Normal -> Heavy -> Expose impact tiers
+    audio.handleEvents(
+      [{ type: 'damage_dealt', tick: 1, enemyId: 888, amount: 120, crit: false, isSpell: false, x: 500, y: 500 }],
+      undefined,
+      bossBase,
+    );
+    expect(spyImpact).toHaveBeenLastCalledWith('normal');
+
+    fakeCtx.currentTime += 0.2;
+    audio.handleEvents(
+      [{ type: 'damage_dealt', tick: 2, enemyId: 888, amount: 2200, crit: false, isSpell: true, element: 'ember', x: 500, y: 500 }],
+      undefined,
+      bossBase,
+    );
+    expect(spyImpact).toHaveBeenLastCalledWith('heavy');
+
+    fakeCtx.currentTime += 0.2;
+    audio.handleEvents(
+      [{ type: 'damage_dealt', tick: 3, enemyId: 888, amount: 1800, crit: false, isSpell: true, element: 'frost', x: 500, y: 500 }],
+      undefined,
+      { ...bossBase, exposeTimer: 0.7 },
+    );
+    expect(spyImpact).toHaveBeenLastCalledWith('expose');
+
+    // Phase 2 Beat-1 (gavel + paper rip) and Beat-2 (tablet slam at p >= 0.52) each fire once
+    fakeCtx.currentTime += 0.5;
+    audio.handleBossState(bossBase, 'combat');
+    audio.handleBossState(
+      { ...bossBase, phase: 2, phaseTransitionTimer: 0.75, attackKind: 'phase_transition', attackTelegraphProgress: 0.1 },
+      'combat',
+    );
+    expect(spyPhaseShift).toHaveBeenCalledTimes(1);
+    expect(spyTabletSlam).toHaveBeenCalledTimes(0);
+
+    fakeCtx.currentTime += 0.4;
+    audio.handleBossState(
+      { ...bossBase, phase: 2, phaseTransitionTimer: 0.35, attackKind: 'phase_transition', attackTelegraphProgress: 0.56 },
+      'combat',
+    );
+    audio.handleBossState(
+      { ...bossBase, phase: 2, phaseTransitionTimer: 0.2, attackKind: 'phase_transition', attackTelegraphProgress: 0.75 },
+      'combat',
+    );
+    expect(spyPhaseShift).toHaveBeenCalledTimes(1);
+    expect(spyTabletSlam).toHaveBeenCalledTimes(1);
+
+    // Paper Judge defeat finale
+    fakeCtx.currentTime += 0.6;
+    audio.handleEvents(
+      [{ type: 'enemy_killed', tick: 4, enemyId: 888, kind: PAPER_JUDGE_ID, elite: true, x: 500, y: 500 }],
+      undefined,
+      { ...bossBase, hp: 0 },
+    );
+    expect(spyDefeat).toHaveBeenCalledTimes(1);
+
+    audio.destroy();
+  });
 });

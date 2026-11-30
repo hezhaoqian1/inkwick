@@ -1465,6 +1465,7 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
 
     // 2) SynthAudio dispatches dedicated Boss shockwaves ('lantern_cinder_burst' & 'ink_tide_surge') without ink_seal false positives
     const audio = new SynthAudio();
+    const cinderSpy = vi.spyOn(audio, 'playPavilionCinderBurst');
     const blastSpy = vi.spyOn(audio, 'playHeavyBlast');
     const inkSealSpy = vi.spyOn(audio, 'playInkSealPulse');
     const inkTideSpy = vi.spyOn(audio, 'playInkTideSurge');
@@ -1492,7 +1493,8 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
         element: 'ember',
       },
     ]);
-    expect(blastSpy).toHaveBeenCalledTimes(1);
+    expect(cinderSpy).toHaveBeenCalledTimes(1);
+    expect(blastSpy).toHaveBeenCalledTimes(0);
     expect(inkSealSpy).toHaveBeenCalledTimes(0);
 
     audio.handleShockwaves([
@@ -2386,5 +2388,330 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
       }
     }
     expect(summoned).toBe(true);
+  });
+
+  it('delivers Night 20 Ink Sea Lord impact feel: expose-punish hitstop/recoil, P2/P3 Beat-2 sea-surge shake, debounced ink_tide_surge shake (respecting shakeScale=0) & 0.135s final victory climax', () => {
+    const { scene, texts } = createStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const internal = renderer as unknown as {
+      hitstopTimer: number;
+      trauma: number;
+      bossHitRecoilTimer: number;
+      bossHitIsExpose: boolean;
+      bossHitIsHeavy: boolean;
+      bossImpactRingTimer: number;
+      bossImpactRingIsExpose: boolean;
+      bossHudShakeTimer: number;
+      bossHudFlashIsExpose: boolean;
+      bossPhaseSealRingTimer: number;
+      bossPhaseSealRingMaxRadius: number;
+      inkSeaTransitionSurgePhase: number;
+      renderTime: number;
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n20-impact-feel',
+      night: INK_SEA_LORD_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const bossEntity = sim.spawnBoss(INK_SEA_LORD_ID);
+    const baseSnap = sim.getSnapshot();
+    const baseBoss = baseSnap.boss!;
+    renderer.render(baseSnap, 1 / 60, [], null);
+
+    // 1) Expose-window cap-slam during 潮汐竭力 triggers heavy 0.072s hitstop, golden ring, recoil, HUD shake & 破绽重创
+    const exposedBoss = { ...baseBoss, exposeTimer: 0.85, phaseTransitionTimer: 0 };
+    renderer.onSimEvents(
+      [
+        {
+          type: 'damage_dealt',
+          tick: 12,
+          enemyId: bossEntity.id,
+          x: bossEntity.x,
+          y: bossEntity.y,
+          amount: Math.round(baseBoss.maxHp * 0.28),
+          crit: true,
+          isSpell: true,
+          element: 'ember',
+        },
+      ],
+      exposedBoss,
+    );
+    expect(internal.hitstopTimer).toBeCloseTo(0.072, 3);
+    expect(internal.bossHitRecoilTimer).toBeGreaterThan(0.15);
+    expect(internal.bossHitIsExpose).toBe(true);
+    expect(internal.bossHitIsHeavy).toBe(true);
+    expect(internal.bossImpactRingTimer).toBeGreaterThan(0.25);
+    expect(internal.bossImpactRingIsExpose).toBe(true);
+    expect(internal.bossHudShakeTimer).toBeGreaterThan(0.15);
+    expect(internal.bossHudFlashIsExpose).toBe(true);
+    expect(texts.some((t) => t.text === '破绽重创')).toBe(true);
+
+    // 2) Phase 2 Beat-2 sea-surge edge-triggers once at p >= 0.55 (220px wave + 0.52 trauma) and does NOT double-fire
+    internal.trauma = 0;
+    internal.bossPhaseSealRingTimer = 0;
+    const p2Pre = {
+      ...baseSnap,
+      boss: {
+        ...baseBoss,
+        phase: 2,
+        phaseTransitionTimer: 0.72,
+        attackTelegraphProgress: 0.48,
+        inkSeaInset: 95,
+      },
+    };
+    renderer.render(p2Pre, 1 / 60, [], null);
+    expect(internal.inkSeaTransitionSurgePhase).toBe(0);
+    expect(internal.bossPhaseSealRingTimer).toBe(0);
+
+    const p2Beat2 = {
+      ...baseSnap,
+      boss: {
+        ...baseBoss,
+        phase: 2,
+        phaseTransitionTimer: 0.56,
+        attackTelegraphProgress: 0.58,
+        inkSeaInset: 135,
+      },
+    };
+    renderer.render(p2Beat2, 1 / 60, [], null);
+    expect(internal.inkSeaTransitionSurgePhase).toBe(2);
+    expect(internal.trauma).toBeGreaterThan(0.45);
+    expect(internal.trauma).toBeLessThanOrEqual(0.52);
+    expect(internal.bossPhaseSealRingMaxRadius).toBe(220);
+
+    internal.trauma = 0;
+    const p2Later = {
+      ...baseSnap,
+      boss: {
+        ...baseBoss,
+        phase: 2,
+        phaseTransitionTimer: 0.3,
+        attackTelegraphProgress: 0.78,
+        inkSeaInset: 165,
+      },
+    };
+    renderer.render(p2Later, 1 / 60, [], null);
+    expect(internal.trauma).toBe(0);
+
+    // 3) Reset on !inTransition, then Phase 3 Beat-2 triggers stronger 0.64 trauma & 255px vermilion wave
+    renderer.render(
+      { ...baseSnap, boss: { ...baseBoss, phase: 2, phaseTransitionTimer: 0 } },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internal.inkSeaTransitionSurgePhase).toBe(0);
+
+    internal.trauma = 0;
+    const p3Beat2 = {
+      ...baseSnap,
+      boss: {
+        ...baseBoss,
+        phase: 3,
+        phaseTransitionTimer: 0.52,
+        attackTelegraphProgress: 0.6,
+        inkSeaInset: 195,
+      },
+    };
+    renderer.render(p3Beat2, 1 / 60, [], null);
+    expect(internal.inkSeaTransitionSurgePhase).toBe(3);
+    expect(internal.trauma).toBeGreaterThan(0.56);
+    expect(internal.trauma).toBeLessThanOrEqual(0.64);
+    expect(internal.bossPhaseSealRingMaxRadius).toBe(255);
+
+    // 4) 5 simultaneous ink_tide_surge zones trigger ONE debounced +0.38 trauma pulse, and shakeScale=0 yields 0
+    renderer.render(
+      { ...baseSnap, boss: { ...baseBoss, phase: 3, phaseTransitionTimer: 0 } },
+      1 / 60,
+      [],
+      null,
+    );
+    internal.trauma = 0;
+    const fiveSurges = Array.from({ length: 5 }, (_, idx) => ({
+      id: 9001 + idx,
+      kind: 'ink_tide_surge' as const,
+      x: 560 + idx * 110,
+      y: 520,
+      radius: 112,
+      timer: 0.44,
+      duration: 0.44,
+    }));
+    renderer.render({ ...baseSnap, shockwaves: fiveSurges }, 1 / 60, [], null);
+    expect(internal.trauma).toBeGreaterThan(0.3);
+    expect(internal.trauma).toBeLessThanOrEqual(0.4);
+
+    // Zero screen-shake accessibility guard
+    renderer.setShakeScale(0);
+    internal.renderTime += 0.35;
+    renderer.render(
+      {
+        ...baseSnap,
+        shockwaves: [
+          {
+            id: 9101,
+            kind: 'ink_tide_surge',
+            x: 780,
+            y: 520,
+            radius: 112,
+            timer: 0.44,
+            duration: 0.44,
+          },
+        ],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internal.trauma).toBe(0);
+
+    // 5) Final Boss kill climax delivers longest 0.135s hitstop & 270px dawn seal-shatter wave
+    renderer.setShakeScale(1);
+    internal.trauma = 0;
+    renderer.onSimEvents(
+      [
+        {
+          type: 'enemy_killed',
+          tick: 999,
+          enemyId: bossEntity.id,
+          kind: INK_SEA_LORD_ID,
+          x: bossEntity.x,
+          y: bossEntity.y,
+          elite: true,
+        },
+      ],
+      baseBoss,
+    );
+    expect(internal.hitstopTimer).toBeCloseTo(0.135, 3);
+    expect(internal.bossPhaseSealRingMaxRadius).toBe(270);
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.85);
+
+    renderer.destroy();
+  });
+
+  it('dispatches Night 20 Beat-2 playInkSeaPhaseSurge(2|3) once per transition and synthesizes denser Phase 3 + shatter-to-dawn victory audio', () => {
+    const audio = new SynthAudio();
+    const swellSpy = vi.spyOn(audio, 'playInkSeaTransitionSwell');
+    const surgeSpy = vi.spyOn(audio, 'playInkSeaPhaseSurge');
+
+    const baseBoss: import('../src/sim/combat/types').BossStateSnapshot = {
+      enemyId: 404,
+      bossId: INK_SEA_LORD_ID,
+      nameZh: '墨海之主',
+      hp: 85_000,
+      maxHp: 135_000,
+      phase: 2,
+      maxPhases: 3,
+      phaseTransitionTimer: 1.1,
+      attackKind: 'none',
+      attackTelegraphProgress: 0.2,
+      aimLines: [],
+    };
+
+    // Beat 1 at p=0.2 -> swell only, no Beat-2 surge yet
+    audio.handleBossState(baseBoss, 'combat');
+    expect(swellSpy).toHaveBeenCalledTimes(1);
+    expect(swellSpy).toHaveBeenLastCalledWith(2);
+    expect(surgeSpy).toHaveBeenCalledTimes(0);
+
+    // Beat 2 at p=0.58 -> fires playInkSeaPhaseSurge(2) once
+    audio.handleBossState({ ...baseBoss, phaseTransitionTimer: 0.55, attackTelegraphProgress: 0.58 }, 'combat');
+    audio.handleBossState({ ...baseBoss, phaseTransitionTimer: 0.35, attackTelegraphProgress: 0.74 }, 'combat');
+    expect(surgeSpy).toHaveBeenCalledTimes(1);
+    expect(surgeSpy).toHaveBeenLastCalledWith(2);
+
+    // Phase 3 transition Beat 1 -> Beat 2 at p=0.56 -> fires playInkSeaPhaseSurge(3) once
+    const p3Base = { ...baseBoss, phase: 3, phaseTransitionTimer: 1.25, attackTelegraphProgress: 0.15 };
+    audio.handleBossState(p3Base, 'combat');
+    expect(swellSpy).toHaveBeenCalledTimes(2);
+    expect(swellSpy).toHaveBeenLastCalledWith(3);
+    expect(surgeSpy).toHaveBeenCalledTimes(1);
+
+    audio.handleBossState({ ...p3Base, phaseTransitionTimer: 0.52, attackTelegraphProgress: 0.57 }, 'combat');
+    audio.handleBossState({ ...p3Base, phaseTransitionTimer: 0.25, attackTelegraphProgress: 0.8 }, 'combat');
+    expect(surgeSpy).toHaveBeenCalledTimes(2);
+    expect(surgeSpy).toHaveBeenLastCalledWith(3);
+
+    // Mock AudioContext oscillator & noise synthesis verification for Phase 2 vs Phase 3 & shatter-to-dawn victory
+    let oscCount = 0;
+    let noiseCount = 0;
+    let fakeTime = 1.0;
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setTargetAtTime: vi.fn(),
+    });
+    const fakeCtx = {
+      get currentTime() {
+        return fakeTime;
+      },
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: makeParam(),
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }),
+      createGain: vi.fn(() => ({ gain: makeParam(), connect: vi.fn() })),
+      createBiquadFilter: vi.fn(() => ({
+        type: 'bandpass',
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+      })),
+      createBuffer: vi.fn(() => ({ getChannelData: () => new Float32Array(44100) })),
+      createBufferSource: vi.fn(() => {
+        noiseCount += 1;
+        return { buffer: null, connect: vi.fn(), start: vi.fn(), stop: vi.fn() };
+      }),
+    };
+    const origAudioCtx = (globalThis as Record<string, unknown>).AudioContext;
+    (globalThis as Record<string, unknown>).AudioContext = vi.fn(function MockAudioContext() {
+      return fakeCtx;
+    });
+    try {
+      const synth = new SynthAudio();
+      synth.unlock();
+
+      oscCount = 0;
+      noiseCount = 0;
+      synth.playInkSeaPhaseSurge(2);
+      const p2Oscs = oscCount;
+      expect(p2Oscs).toBeGreaterThanOrEqual(4);
+      expect(noiseCount).toBe(1);
+
+      fakeTime = 2.5;
+      oscCount = 0;
+      noiseCount = 0;
+      synth.playInkSeaPhaseSurge(3);
+      expect(oscCount).toBeGreaterThan(p2Oscs);
+      expect(noiseCount).toBe(1);
+
+      fakeTime = 4.5;
+      oscCount = 0;
+      noiseCount = 0;
+      synth.playInkSeaVictoryChime();
+      expect(oscCount).toBeGreaterThanOrEqual(7); // shatter sub + bronze bell + 5-note dawn arpeggio
+      expect(noiseCount).toBe(1); // clearing shatter burst
+      synth.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>).AudioContext = origAudioCtx;
+    }
+
+    audio.destroy();
   });
 });

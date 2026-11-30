@@ -80,15 +80,27 @@ export class SynthAudio {
   private lastBossVerdictSlamAt = -1;
   private lastBossSummonAt = -1;
   private lastBossExposeAt = -1;
+  private lastBossImpactAt = -1;
+  private lastBossExposePunishAt = -1;
+  private lastPaperJudgePhaseAt = -1;
+  private lastPaperJudgeTabletSlamAt = -1;
+  private lastPaperJudgeDefeatAt = -1;
   private lastInkSeaEntranceAt = -1;
   private lastInkSeaSwellAt = -1;
+  private lastInkSeaPhaseSurgeAt = -1;
   private lastInkSeaVortexAt = -1;
   private lastInkSeaVictoryAt = -1;
   private lastPavilionEntranceAt = -1;
   private lastPavilionSwellAt = -1;
+  private lastPavilionPillarIgniteAt = -1;
+  private lastPavilionCinderBurstAt = -1;
+  private lastPavilionDefeatAt = -1;
   private lastPavilionRingAt = -1;
   private trackedPaperJudgeId = -1;
+  private trackedPaperJudgeTransitionPhase = 0;
+  private trackedPaperJudgeTabletSlammed = false;
   private trackedPavilionId = -1;
+  private trackedPavilionPillarIgnited = false;
   private trackedInkSeaLordId = -1;
   private lastTrackedBossId: BossStateSnapshot['bossId'] | null = null;
   private lastTrackedBossAttack: BossAttackKind = 'none';
@@ -98,6 +110,7 @@ export class SynthAudio {
   private trackedPavilionTransitionPhase = 0;
   private trackedInkSeaCrossLocked = false;
   private trackedInkSeaTransitionPhase = 0;
+  private trackedInkSeaBeat2Phase = 0;
   private trackedBossExposed = false;
   private suppressNextGongPulse = false;
   private hitPitchIdx = 0;
@@ -175,11 +188,13 @@ export class SynthAudio {
   handleEvents(
     events: readonly SimEvent[],
     weaponTiers?: Partial<Record<WeaponId, WeaponTier>>,
+    activeBoss?: BossStateSnapshot | null,
   ): void {
     if (events.length === 0) return;
 
     let sawHit = false;
     let sawCrit = false;
+    let bossImpactRank = 0; // 0=none, 1=normal, 2=heavy, 3=expose
     let killCount = 0;
     let spellImpactCount = 0;
     let spellImpactElement: ElementType | null = null;
@@ -187,6 +202,8 @@ export class SynthAudio {
     let sawDash = false;
     let sawHurt = false;
     let sawClear = false;
+    let sawPaperJudgeDefeat = false;
+    let sawPavilionDefeat = false;
     let sawInkSeaVictory = false;
     let bossPhaseChangedTo = 0;
     let sawPickup = false;
@@ -194,6 +211,14 @@ export class SynthAudio {
     if (this.firedWeapons.size > 0) {
       this.firedWeapons.clear();
     }
+
+    const activeBossId = activeBoss ? activeBoss.enemyId : -1;
+    const activeBossMaxHp = activeBoss && activeBoss.maxHp > 0 ? activeBoss.maxHp : 0;
+    const activeBossExposed = Boolean(
+      activeBoss &&
+        (activeBoss.exposeTimer ?? 0) > 0 &&
+        activeBoss.phaseTransitionTimer <= 0,
+    );
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -211,10 +236,30 @@ export class SynthAudio {
             sawHit = true;
             if (ev.crit) sawCrit = true;
           }
+          if (activeBossId >= 0 && ev.enemyId === activeBossId) {
+            const hpFrac = activeBossMaxHp > 0 ? ev.amount / activeBossMaxHp : 0;
+            if (
+              activeBossExposed &&
+              (ev.isSpell === true || ev.crit || hpFrac >= 0.04)
+            ) {
+              bossImpactRank = 3;
+            } else if (
+              bossImpactRank < 2 &&
+              (hpFrac >= 0.12 || (ev.isSpell === true && ev.crit))
+            ) {
+              bossImpactRank = 2;
+            } else if (bossImpactRank < 1) {
+              bossImpactRank = 1;
+            }
+          }
           break;
         case 'enemy_killed':
           killCount += 1;
-          if (ev.kind === 'ink_sea_lord') {
+          if (ev.kind === 'paper_judge') {
+            sawPaperJudgeDefeat = true;
+          } else if (ev.kind === 'thousand_lantern_pavilion') {
+            sawPavilionDefeat = true;
+          } else if (ev.kind === 'ink_sea_lord') {
             sawInkSeaVictory = true;
           }
           break;
@@ -280,10 +325,17 @@ export class SynthAudio {
     if (spellImpactCount > 0 && spellImpactElement) {
       this.playSpellImpact(spellImpactElement, spellImpactCount, spellImpactCrit);
     }
+    if (bossImpactRank > 0) {
+      this.playBossImpact(
+        bossImpactRank >= 3 ? 'expose' : bossImpactRank === 2 ? 'heavy' : 'normal',
+      );
+    }
     if (killCount > 0) this.playEnemyKill(killCount);
     if (sawPickup) this.playInkPickup();
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
+    if (sawPaperJudgeDefeat) this.playBossPaperJudgeDefeat();
+    if (sawPavilionDefeat) this.playPavilionDefeat();
     if (sawInkSeaVictory) this.playInkSeaVictoryChime();
     if (sawClear) this.playNightClear();
     if (spellCastBreakdown && !this.externalScoreAudio) {
@@ -312,10 +364,14 @@ export class SynthAudio {
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedPaperJudgeTransitionPhase = 0;
+      this.trackedPaperJudgeTabletSlammed = false;
       this.trackedPavilionBeamLocked = false;
       this.trackedPavilionTransitionPhase = 0;
+      this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
+      this.trackedInkSeaBeat2Phase = 0;
       this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
       return;
@@ -326,10 +382,14 @@ export class SynthAudio {
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedPaperJudgeTransitionPhase = 0;
+      this.trackedPaperJudgeTabletSlammed = false;
       this.trackedPavilionBeamLocked = false;
       this.trackedPavilionTransitionPhase = 0;
+      this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
+      this.trackedInkSeaBeat2Phase = 0;
       this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
     }
@@ -340,7 +400,27 @@ export class SynthAudio {
       // 1. Entrance gavel + paper unfurl (fires once per Paper Judge instance)
       if (this.trackedPaperJudgeId !== boss.enemyId) {
         this.trackedPaperJudgeId = boss.enemyId;
+        this.trackedPaperJudgeTransitionPhase = 0;
+        this.trackedPaperJudgeTabletSlammed = false;
         this.playBossPaperJudgeEntrance();
+      }
+
+      // 1b. Phase 2 「二阶 · 判官提笔」 two-beat transition audio:
+      // Beat 1 (t=0): gavel crack + paper rip layered atop ceremonial gong;
+      // Beat 2 (p>=0.52): heavy seal-tablet slam synced to visual downward slam!
+      if (inTransition && boss.phase >= 2) {
+        if (this.trackedPaperJudgeTransitionPhase !== boss.phase) {
+          this.trackedPaperJudgeTransitionPhase = boss.phase;
+          this.trackedPaperJudgeTabletSlammed = false;
+          this.playBossPaperJudgePhaseShift();
+        }
+        if (
+          !this.trackedPaperJudgeTabletSlammed &&
+          boss.attackTelegraphProgress >= 0.52
+        ) {
+          this.trackedPaperJudgeTabletSlammed = true;
+          this.playBossPaperJudgeTabletSlam();
+        }
       }
 
       // 2. Fan barrage 60% aim-lock woodblock click
@@ -393,17 +473,26 @@ export class SynthAudio {
       if (this.trackedPavilionId !== boss.enemyId) {
         this.trackedPavilionId = boss.enemyId;
         this.trackedPavilionTransitionPhase = 0;
+        this.trackedPavilionPillarIgnited = false;
         this.playPavilionEntrance();
       }
 
-      // 2. Phase 2 二重檐 awakening lantern-bell swell (layered after initial phase gong)
-      if (
-        inTransition &&
-        boss.phase >= 2 &&
-        this.trackedPavilionTransitionPhase !== boss.phase
-      ) {
-        this.trackedPavilionTransitionPhase = boss.phase;
-        this.playPavilionTransitionSwell();
+      // 2. Phase 2 二重檐 two-beat awakening:
+      // Beat 1 (t=0): four-pillar lantern-bell swell layered after phase gong;
+      // Beat 2 (p>=0.56): synchronized four-pillar full ignition bronze bell chord + flame burst!
+      if (inTransition && boss.phase >= 2) {
+        if (this.trackedPavilionTransitionPhase !== boss.phase) {
+          this.trackedPavilionTransitionPhase = boss.phase;
+          this.trackedPavilionPillarIgnited = false;
+          this.playPavilionTransitionSwell();
+        }
+        if (
+          !this.trackedPavilionPillarIgnited &&
+          boss.attackTelegraphProgress >= 0.56
+        ) {
+          this.trackedPavilionPillarIgnited = true;
+          this.playPavilionFourPillarIgnite();
+        }
       }
 
       // 3. Lantern Crossbeams 60% lock click
@@ -459,17 +548,26 @@ export class SynthAudio {
       if (this.trackedInkSeaLordId !== boss.enemyId) {
         this.trackedInkSeaLordId = boss.enemyId;
         this.trackedInkSeaTransitionPhase = 0;
+        this.trackedInkSeaBeat2Phase = 0;
         this.playInkSeaEntrance();
       }
 
-      // 2. Phase 2 & Phase 3 transition rising ink-tide surge & ocean-seal harmonic
-      if (
-        inTransition &&
-        boss.phase >= 2 &&
-        this.trackedInkSeaTransitionPhase !== boss.phase
-      ) {
-        this.trackedInkSeaTransitionPhase = boss.phase;
-        this.playInkSeaTransitionSwell(boss.phase);
+      // 2. Phase 2 (裂纸破墨) & Phase 3 (墨海吞天) two-beat transition audio:
+      // Beat 1 (t=0): rising ink-tide surge & ocean-seal harmonic;
+      // Beat 2 (p>=0.55): colossal encroaching sea-surge slam + ocean-seal clang!
+      if (inTransition && boss.phase >= 2) {
+        if (this.trackedInkSeaTransitionPhase !== boss.phase) {
+          this.trackedInkSeaTransitionPhase = boss.phase;
+          this.trackedInkSeaBeat2Phase = 0;
+          this.playInkSeaTransitionSwell(boss.phase);
+        }
+        if (
+          this.trackedInkSeaBeat2Phase !== boss.phase &&
+          boss.attackTelegraphProgress >= 0.55
+        ) {
+          this.trackedInkSeaBeat2Phase = boss.phase;
+          this.playInkSeaPhaseSurge(boss.phase);
+        }
       }
 
       // 3. Abyss Tendril Cross 55% lock click
@@ -550,6 +648,7 @@ export class SynthAudio {
     let sawGong = false;
     let sawBlast = false;
     let sawBossVerdictSlam = false;
+    let sawPavilionCinderBurst = false;
     let sawInkSealPulse = false;
     let sawInkTide = false;
     let sawGuidingLantern = false;
@@ -583,9 +682,10 @@ export class SynthAudio {
         if (t > highestWeaponSwTier) {
           highestWeaponSwTier = t;
         }
+      } else if (sw.kind === 'lantern_cinder_burst') {
+        sawPavilionCinderBurst = true;
       } else if (
         sw.kind === 'lantern_blast' ||
-        sw.kind === 'lantern_cinder_burst' ||
         sw.kind === 'inkstone_slam'
       ) {
         sawBlast = true;
@@ -604,6 +704,7 @@ export class SynthAudio {
     if (sawGuidingLantern) this.playLanternIgnite();
     if (sawInkWellspring) this.playInkWellspringIgnite();
     if (sawBossVerdictSlam) this.playBossVerdictSlam();
+    if (sawPavilionCinderBurst) this.playPavilionCinderBurst();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -633,15 +734,27 @@ export class SynthAudio {
     this.lastBossSummonAt = -1;
     this.lastBossGongAt = -1;
     this.lastBossExposeAt = -1;
+    this.lastBossImpactAt = -1;
+    this.lastBossExposePunishAt = -1;
+    this.lastPaperJudgePhaseAt = -1;
+    this.lastPaperJudgeTabletSlamAt = -1;
+    this.lastPaperJudgeDefeatAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaPhaseSurgeAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
     this.lastPavilionSwellAt = -1;
+    this.lastPavilionPillarIgniteAt = -1;
+    this.lastPavilionCinderBurstAt = -1;
+    this.lastPavilionDefeatAt = -1;
     this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedPaperJudgeTransitionPhase = 0;
+    this.trackedPaperJudgeTabletSlammed = false;
     this.trackedPavilionId = -1;
+    this.trackedPavilionPillarIgnited = false;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
@@ -651,6 +764,7 @@ export class SynthAudio {
     this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
+    this.trackedInkSeaBeat2Phase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
@@ -2008,6 +2122,272 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Weighty Boss impact resonance layered beneath normal weapon/spell hits:
+   * - 'normal': hollow parchment-wood thump giving the Boss unmistakable physical mass;
+   * - 'heavy': deep ink-drum slam + crisp parchment crack on chunk (>=12% HP) or spell-crit hits;
+   * - 'expose': deep ink-drum slam + bright pentatonic jade-shatter chord rewarding 「收笔露绽」 punishes.
+   */
+  playBossImpact(tier: 'normal' | 'heavy' | 'expose'): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (tier === 'expose') {
+      if (now - this.lastBossExposePunishAt < 0.085) return;
+      if (!this.reserveVoice(now, 0.34, true)) return;
+      this.lastBossExposePunishAt = now;
+      this.lastBossImpactAt = now;
+    } else {
+      const minGap = tier === 'heavy' ? 0.065 : 0.09;
+      if (now - this.lastBossImpactAt < minGap) return;
+      if (!this.reserveVoice(now, tier === 'heavy' ? 0.24 : 0.12, tier === 'heavy')) return;
+      this.lastBossImpactAt = now;
+    }
+
+    // 1. Resonant low body thump (scales up cleanly from normal -> heavy -> expose)
+    const body = ctx.createOscillator();
+    body.type = 'triangle';
+    const startHz = tier === 'normal' ? 155 : tier === 'heavy' ? 116 : 108;
+    const endHz = tier === 'normal' ? 68 : tier === 'heavy' ? 46 : 42;
+    const bodyDur = tier === 'normal' ? 0.085 : tier === 'heavy' ? 0.19 : 0.22;
+    const bodyGainPeak = tier === 'normal' ? 0.11 : tier === 'heavy' ? 0.22 : 0.26;
+    body.frequency.setValueAtTime(startHz, now);
+    body.frequency.exponentialRampToValueAtTime(endHz, now + bodyDur);
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(bodyGainPeak, now + 0.005);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + bodyDur);
+    body.connect(bodyGain);
+    bodyGain.connect(this.masterGain);
+    body.start(now);
+    body.stop(now + bodyDur + 0.02);
+
+    // 2. Crisp parchment-snap burst on heavy & expose hits
+    if (tier !== 'normal' && this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(tier === 'expose' ? 2500 : 2100, now);
+      bp.frequency.exponentialRampToValueAtTime(760, now + 0.11);
+      bp.Q.value = 1.6;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(tier === 'expose' ? 0.15 : 0.12, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.14);
+    }
+
+    // 3. Signature luminous jade-shatter pentatonic chord on 「收笔露绽」 punish (A5 + D6 + E6)
+    if (tier === 'expose') {
+      const chord = [880.0, 1174.66, 1318.51];
+      for (let i = 0; i < chord.length; i++) {
+        const t0 = now + i * 0.018;
+        const osc = ctx.createOscillator();
+        osc.type = i === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(chord[i], t0);
+        osc.frequency.exponentialRampToValueAtTime(chord[i] * 0.992, t0 + 0.28);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.11 - i * 0.022, t0 + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(t0);
+        osc.stop(t0 + 0.3);
+      }
+    }
+  }
+
+  /**
+   * Night 7 Paper Judge Phase 2 Beat-1 signature cue (惊堂木脆击 + 撕纸破墨):
+   * crisp judge's wooden gavel crack + bright parchment-rip sweep layered cleanly with ceremonial gong.
+   */
+  playBossPaperJudgePhaseShift(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPaperJudgePhaseAt < 0.35) return;
+    this.reserveVoice(now, 0.55, true, true);
+    this.lastPaperJudgePhaseAt = now;
+
+    // 1. Sharp judge's gavel wooden crack (惊堂木)
+    const gavel = ctx.createOscillator();
+    gavel.type = 'triangle';
+    gavel.frequency.setValueAtTime(1380, now);
+    gavel.frequency.exponentialRampToValueAtTime(420, now + 0.065);
+    const gavelGain = ctx.createGain();
+    gavelGain.gain.setValueAtTime(0.0001, now);
+    gavelGain.gain.linearRampToValueAtTime(0.24, now + 0.003);
+    gavelGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    gavel.connect(gavelGain);
+    gavelGain.connect(this.masterGain);
+    gavel.start(now);
+    gavel.stop(now + 0.11);
+
+    // 2. Bright woodblock overtone ring
+    const ring = ctx.createOscillator();
+    ring.type = 'sine';
+    ring.frequency.setValueAtTime(880, now + 0.008);
+    ring.frequency.exponentialRampToValueAtTime(760, now + 0.16);
+    const ringGain = ctx.createGain();
+    ringGain.gain.setValueAtTime(0.0001, now + 0.008);
+    ringGain.gain.linearRampToValueAtTime(0.14, now + 0.014);
+    ringGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    ring.connect(ringGain);
+    ringGain.connect(this.masterGain);
+    ring.start(now + 0.008);
+    ring.stop(now + 0.19);
+
+    // 3. Crisp parchment-rip sweep (撕纸破墨) at +0.04s
+    if (this.noiseBuffer) {
+      const tRip = now + 0.04;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(3400, tRip);
+      bp.frequency.exponentialRampToValueAtTime(920, tRip + 0.24);
+      bp.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, tRip);
+      g.gain.linearRampToValueAtTime(0.19, tRip + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, tRip + 0.26);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(tRip);
+      src.stop(tRip + 0.28);
+    }
+  }
+
+  /**
+   * Night 7 Paper Judge Phase 2 Beat-2 cue (判官镇纸落印):
+   * heavy ink-seal slam synced to the Judgement Tablet's downward impact at p >= 0.52.
+   */
+  playBossPaperJudgeTabletSlam(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPaperJudgeTabletSlamAt < 0.35) return;
+    this.reserveVoice(now, 0.42, true, true);
+    this.lastPaperJudgeTabletSlamAt = now;
+
+    // 1. Sub-bass seal impact boom
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(98, now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.28);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.32, now + 0.007);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+    sub.connect(subGain);
+    subGain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.32);
+
+    // 2. Crisp carved-stone stamp transient
+    const stamp = ctx.createOscillator();
+    stamp.type = 'triangle';
+    stamp.frequency.setValueAtTime(480, now);
+    stamp.frequency.exponentialRampToValueAtTime(135, now + 0.11);
+    const stampGain = ctx.createGain();
+    stampGain.gain.setValueAtTime(0.0001, now);
+    stampGain.gain.linearRampToValueAtTime(0.18, now + 0.004);
+    stampGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    stamp.connect(stampGain);
+    stampGain.connect(this.masterGain);
+    stamp.start(now);
+    stamp.stop(now + 0.14);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(520, now);
+      lp.frequency.exponentialRampToValueAtTime(110, now + 0.18);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.18, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      src.connect(lp);
+      lp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.22);
+    }
+  }
+
+  /**
+   * Night 7 Paper Judge defeat finale (判官笔断印碎):
+   * crisp bamboo-brush snap + parchment scatter + triumphant pentatonic temple-bell resolution.
+   */
+  playBossPaperJudgeDefeat(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPaperJudgeDefeatAt < 0.45) return;
+    this.reserveVoice(now, 1.05, true, true);
+    this.lastPaperJudgeDefeatAt = now;
+
+    // 1. Deep final seal-shatter thump
+    const boom = ctx.createOscillator();
+    boom.type = 'triangle';
+    boom.frequency.setValueAtTime(110, now);
+    boom.frequency.exponentialRampToValueAtTime(38, now + 0.34);
+    const boomGain = ctx.createGain();
+    boomGain.gain.setValueAtTime(0.0001, now);
+    boomGain.gain.linearRampToValueAtTime(0.28, now + 0.008);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    boom.connect(boomGain);
+    boomGain.connect(this.masterGain);
+    boom.start(now);
+    boom.stop(now + 0.38);
+
+    // 2. Crisp bamboo-brush snap + parchment flutter
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2800, now);
+      bp.frequency.exponentialRampToValueAtTime(700, now + 0.28);
+      bp.Q.value = 1.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.32);
+    }
+
+    // 3. Ascending pentatonic temple-bell victory resolution (A4 -> D5 -> F#5 -> A5)
+    const triad = [440.0, 587.33, 739.99, 880.0];
+    for (let i = 0; i < triad.length; i++) {
+      const t0 = now + 0.09 + i * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(triad[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.14 - i * 0.015, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.62);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.65);
+    }
+  }
+
   /** Warm pentatonic temple-bell chime when a Night 1 Guiding Lantern ignites. */
   playLanternIgnite(): void {
     const ctx = this.getReadyContext();
@@ -2197,6 +2577,180 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Night 14 Thousand Lantern Pavilion Phase 2 Beat-2 cue (四柱齐燃 · 铜钟火绽):
+   * resonant bronze temple-bell chord + roaring flame ignition synced to p >= 0.56.
+   */
+  playPavilionFourPillarIgnite(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionPillarIgniteAt < 0.4) return;
+    this.reserveVoice(now, 0.72, true, true);
+    this.lastPavilionPillarIgniteAt = now;
+
+    // 1. Resonant bronze temple-bell ignition chord (D3 + A3 + D4 + F#4)
+    const chord = [146.83, 220.0, 293.66, 369.99];
+    for (let i = 0; i < chord.length; i++) {
+      const t0 = now + i * 0.012;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(chord[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(chord[i] * 0.99, t0 + 0.62);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.18 - i * 0.028, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.64);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.66);
+    }
+
+    // 2. Simultaneous 4-pillar flame roar burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.4, now);
+      bp.frequency.setValueAtTime(1400, now);
+      bp.frequency.exponentialRampToValueAtTime(340, now + 0.34);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.22, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.05, 0.38);
+      src.stop(now + 0.4);
+    }
+  }
+
+  /**
+   * Dedicated Night 14 `lantern_cinder_burst` detonation cue (灯烬爆燃):
+   * hollow brass lamp pop + crackling ember whoosh + low cinder thud (distinct from Inkstone Golem slam).
+   */
+  playPavilionCinderBurst(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionCinderBurstAt < 0.14) return;
+    if (!this.reserveVoice(now, 0.34, true)) return;
+    this.lastPavilionCinderBurstAt = now;
+
+    // 1. Hollow brass lantern pop + cinder sub thud
+    const thud = ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(132, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.22);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.26);
+
+    // 2. Warm lantern-chime ping overtone
+    const ping = ctx.createOscillator();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(659.25, now);
+    ping.frequency.exponentialRampToValueAtTime(493.88, now + 0.14);
+    const pingGain = ctx.createGain();
+    pingGain.gain.setValueAtTime(0.0001, now);
+    pingGain.gain.linearRampToValueAtTime(0.1, now + 0.004);
+    pingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    ping.connect(pingGain);
+    pingGain.connect(this.masterGain);
+    ping.start(now);
+    ping.stop(now + 0.18);
+
+    // 3. Crackling ember burst
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.5, now);
+      bp.frequency.setValueAtTime(1850, now);
+      bp.frequency.exponentialRampToValueAtTime(460, now + 0.22);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.18, now + 0.008);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.08, 0.26);
+      src.stop(now + 0.28);
+    }
+  }
+
+  /**
+   * Night 14 Thousand Lantern Pavilion defeat finale (千灯碎落 · 古阁熄明):
+   * cascading glass/ceramic lantern-shatter shimmer + deep bronze bell + warm pentatonic chord.
+   */
+  playPavilionDefeat(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionDefeatAt < 0.45) return;
+    this.reserveVoice(now, 1.15, true, true);
+    this.lastPavilionDefeatAt = now;
+
+    // 1. Deep bronze temple bell collapse boom
+    const bell = ctx.createOscillator();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(98.0, now);
+    bell.frequency.exponentialRampToValueAtTime(38.0, now + 0.42);
+    const bellGain = ctx.createGain();
+    bellGain.gain.setValueAtTime(0.0001, now);
+    bellGain.gain.linearRampToValueAtTime(0.28, now + 0.009);
+    bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+    bell.connect(bellGain);
+    bellGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.48);
+
+    // 2. Cascading porcelain/glass lantern-shatter sparkle
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.16, now + 0.01);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      src.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.14, 0.36);
+      src.stop(now + 0.38);
+    }
+
+    // 3. Ascending warm pentatonic victory bells (D4 -> F#4 -> A4 -> D5 -> F#5)
+    const notes = [293.66, 369.99, 440.0, 587.33, 739.99];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + 0.08 + i * 0.068;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.135 - i * 0.014, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.66);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.68);
+    }
+  }
+
   /** Rotating lantern-wheel chime hum during Night 14 `lantern_ring_salvo` windup. */
   playPavilionRingWindup(): void {
     const ctx = this.getReadyContext();
@@ -2353,6 +2907,95 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Beat-2 synchronized encroaching sea-surge slam & ocean-seal clang
+   * (`裂纸破墨` P2 / `墨海吞天` P3) triggered at `attackTelegraphProgress >= 0.55`.
+   */
+  playInkSeaPhaseSurge(phase = 2): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaPhaseSurgeAt < 0.35) return;
+    const isPhase3 = phase >= 3;
+    this.reserveVoice(now, isPhase3 ? 0.92 : 0.72, true, true);
+    this.lastInkSeaPhaseSurgeAt = now;
+
+    // 1. Abyssal sub-bass sea-wall slam (double impact in Phase 3)
+    const subDrops = isPhase3
+      ? [
+          { delay: 0, startHz: 84, endHz: 26, amp: 0.32, dur: 0.52 },
+          { delay: 0.14, startHz: 112, endHz: 32, amp: 0.28, dur: 0.56 },
+        ]
+      : [{ delay: 0, startHz: 94, endHz: 34, amp: 0.28, dur: 0.44 }];
+    for (let i = 0; i < subDrops.length; i++) {
+      const sd = subDrops[i];
+      const t0 = now + sd.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(sd.startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(sd.endHz, t0 + sd.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(sd.amp, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + sd.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + sd.dur + 0.03);
+    }
+
+    // 2. Bronze ocean-seal overtone clang (crimson-gold harmonic tension)
+    const partials = isPhase3
+      ? [
+          { hz: 146.83, endHz: 142.0, amp: 0.16, dur: 0.78, type: 'triangle' as OscillatorType },
+          { hz: 329.63, endHz: 322.0, amp: 0.11, dur: 0.64, type: 'sine' as OscillatorType },
+          { hz: 440.0, endHz: 432.0, amp: 0.09, dur: 0.58, type: 'sine' as OscillatorType },
+          { hz: 587.33, endHz: 576.0, amp: 0.075, dur: 0.52, type: 'sine' as OscillatorType },
+        ]
+      : [
+          { hz: 146.83, endHz: 143.5, amp: 0.14, dur: 0.6, type: 'triangle' as OscillatorType },
+          { hz: 220.0, endHz: 215.0, amp: 0.1, dur: 0.52, type: 'sine' as OscillatorType },
+          { hz: 440.0, endHz: 434.0, amp: 0.07, dur: 0.44, type: 'sine' as OscillatorType },
+        ];
+    for (let i = 0; i < partials.length; i++) {
+      const pt = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = pt.type;
+      osc.frequency.setValueAtTime(pt.hz, now);
+      osc.frequency.exponentialRampToValueAtTime(pt.endHz, now + pt.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(pt.amp, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + pt.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + pt.dur + 0.03);
+    }
+
+    // 3. Roaring paper-rip & ink-tide crash wave
+    if (this.noiseBuffer) {
+      const dur = isPhase3 ? 0.62 : 0.46;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(isPhase3 ? 1.5 : 1.9, now);
+      bp.frequency.setValueAtTime(260, now);
+      bp.frequency.exponentialRampToValueAtTime(isPhase3 ? 1380 : 1120, now + 0.12);
+      bp.frequency.exponentialRampToValueAtTime(210, now + dur);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(isPhase3 ? 0.28 : 0.22, now + 0.015);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.05, dur + 0.02);
+      src.stop(now + dur + 0.04);
+    }
+  }
+
   /** Spiraling ink-whirlpool pressure hum (墨涡聚漩) during ink_vortex_barrage windup. */
   playInkSeaVortexWindup(isPhase3 = false): void {
     const ctx = this.getReadyContext();
@@ -2414,24 +3057,57 @@ export class SynthAudio {
     this.reserveVoice(now, 1.35, true, true);
     this.lastInkSeaVictoryAt = now;
 
+    // 0. Abyssal ink-seal shatter sub-drop + clearing crash at t=0
+    const shatterSub = ctx.createOscillator();
+    shatterSub.type = 'triangle';
+    shatterSub.frequency.setValueAtTime(98, now);
+    shatterSub.frequency.exponentialRampToValueAtTime(30, now + 0.34);
+    const shatterSubG = ctx.createGain();
+    shatterSubG.gain.setValueAtTime(0.0001, now);
+    shatterSubG.gain.linearRampToValueAtTime(0.28, now + 0.01);
+    shatterSubG.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    shatterSub.connect(shatterSubG);
+    shatterSubG.connect(this.masterGain);
+    shatterSub.start(now);
+    shatterSub.stop(now + 0.38);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.6, now);
+      bp.frequency.setValueAtTime(1450, now);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 0.32);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.2, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.04, 0.36);
+      src.stop(now + 0.38);
+    }
+
     // 1. Warm clearing bronze bell fundamental (D3 -> D4)
     const bell = ctx.createOscillator();
     bell.type = 'triangle';
-    bell.frequency.setValueAtTime(146.83, now);
-    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.15);
+    bell.frequency.setValueAtTime(146.83, now + 0.025);
+    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.18);
     const bellG = ctx.createGain();
-    bellG.gain.setValueAtTime(0.0001, now);
-    bellG.gain.linearRampToValueAtTime(0.2, now + 0.02);
-    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+    bellG.gain.setValueAtTime(0.0001, now + 0.025);
+    bellG.gain.linearRampToValueAtTime(0.21, now + 0.045);
+    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.24);
     bell.connect(bellG);
     bellG.connect(this.masterGain);
-    bell.start(now);
-    bell.stop(now + 1.25);
+    bell.start(now + 0.025);
+    bell.stop(now + 1.28);
 
     // 2. Ascending radiant pentatonic dawn arpeggio (D5 -> F#5 -> A5 -> D6 -> A6)
     const notes = [587.33, 739.99, 880.0, 1174.66, 1760.0];
     for (let i = 0; i < notes.length; i++) {
-      const t0 = now + 0.05 + i * 0.075;
+      const t0 = now + 0.08 + i * 0.075;
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(notes[i], t0);
@@ -2636,15 +3312,27 @@ export class SynthAudio {
     this.lastBossSummonAt = -1;
     this.lastBossGongAt = -1;
     this.lastBossExposeAt = -1;
+    this.lastBossImpactAt = -1;
+    this.lastBossExposePunishAt = -1;
+    this.lastPaperJudgePhaseAt = -1;
+    this.lastPaperJudgeTabletSlamAt = -1;
+    this.lastPaperJudgeDefeatAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaPhaseSurgeAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
     this.lastPavilionSwellAt = -1;
+    this.lastPavilionPillarIgniteAt = -1;
+    this.lastPavilionCinderBurstAt = -1;
+    this.lastPavilionDefeatAt = -1;
     this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedPaperJudgeTransitionPhase = 0;
+    this.trackedPaperJudgeTabletSlammed = false;
     this.trackedPavilionId = -1;
+    this.trackedPavilionPillarIgnited = false;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
@@ -2654,6 +3342,7 @@ export class SynthAudio {
     this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
+    this.trackedInkSeaBeat2Phase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;

@@ -402,6 +402,47 @@ export class ArenaRenderer {
   private lastBossBarPhase = -1;
   private lastBossBarMaxPhases = -1;
   private lastBossBarVisible = false;
+  private lastBossBarExposed = false;
+  private lastBossBarFlashActive = false;
+  private bossHudBaseX = 640;
+  private bossHudShakeTimer = 0;
+  private bossHudShakeDuration = 0.18;
+  private bossHudShakeAmp = 0;
+  private bossHudFlashTimer = 0;
+  private bossHudFlashDuration = 0.18;
+  private bossHudFlashIsExpose = false;
+  private bossHudPhaseBreakFlashTimer = 0;
+
+  // Boss impact feel: multi-part directional recoil, calligraphic impact rings & Phase-2 tablet slam
+  private bossHitRecoilTimer = 0;
+  private bossHitRecoilDuration = 0.16;
+  private bossHitRecoilStrength = 0;
+  private bossHitRecoilDirX = 0;
+  private bossHitRecoilDirY = 0;
+  private bossHitIsExpose = false;
+  private bossHitIsHeavy = false;
+  private bossImpactRingTimer = 0;
+  private bossImpactRingDuration = 0.28;
+  private bossImpactRingX = 0;
+  private bossImpactRingY = 0;
+  private bossImpactRingColor: number = PALETTE.lanternWarm;
+  private bossImpactRingMaxRadius = 110;
+  private bossImpactRingIsExpose = false;
+  private bossExposeCalloutCooldown = 0;
+  private bossPhaseSealRingTimer = 0;
+  private bossPhaseSealRingDuration = 0.44;
+  private bossPhaseSealRingX = 0;
+  private bossPhaseSealRingY = 0;
+  private bossPhaseSealRingColor: number = PALETTE.lanternWarm;
+  private bossPhaseSealRingMaxRadius = 195;
+  private paperJudgeTransitionSlamTriggered = false;
+  private pavilionTransitionIgnitionTriggered = false;
+  private inkSeaTransitionSurgePhase = 0;
+  private readonly seenBossVerdictShakeIds = new Set<number>();
+  private readonly seenPavilionCinderShakeIds = new Set<number>();
+  private lastPavilionCinderShakeTime = -999;
+  private readonly seenInkTideShakeIds = new Set<number>();
+  private lastInkTideShakeTime = -999;
 
   // VFX pools
   private readonly splatPool: SplatParticle[] = [];
@@ -1061,11 +1102,17 @@ export class ArenaRenderer {
   }
 
   addTrauma(amount: number): void {
+    if (amount <= 0 || this.shakeScale <= 0) return;
     this.trauma = clamp(this.trauma + amount, 0, 1);
   }
 
   setShakeScale(scale: number): void {
     this.shakeScale = Number.isFinite(scale) ? clamp(scale, 0, 1) : 1.0;
+    if (this.shakeScale <= 0) {
+      this.trauma = 0;
+      this.camKickX = 0;
+      this.camKickY = 0;
+    }
   }
 
   getShakeScale(): number {
@@ -1313,6 +1360,31 @@ export class ArenaRenderer {
     this.externalBossHudTopY = null;
     this.lastBossBarVisible = false;
     this.lastBossBarMaxPhases = -1;
+    this.lastBossBarExposed = false;
+    this.lastBossBarFlashActive = false;
+    this.bossHudShakeTimer = 0;
+    this.bossHudShakeAmp = 0;
+    this.bossHudFlashTimer = 0;
+    this.bossHudFlashIsExpose = false;
+    this.bossHudPhaseBreakFlashTimer = 0;
+    this.bossHitRecoilTimer = 0;
+    this.bossHitRecoilStrength = 0;
+    this.bossHitRecoilDirX = 0;
+    this.bossHitRecoilDirY = 0;
+    this.bossHitIsExpose = false;
+    this.bossHitIsHeavy = false;
+    this.bossImpactRingTimer = 0;
+    this.bossExposeCalloutCooldown = 0;
+    this.bossPhaseSealRingTimer = 0;
+    this.paperJudgeTransitionSlamTriggered = false;
+    this.pavilionTransitionIgnitionTriggered = false;
+    this.inkSeaTransitionSurgePhase = 0;
+    this.seenBossVerdictShakeIds.clear();
+    this.seenPavilionCinderShakeIds.clear();
+    this.lastPavilionCinderShakeTime = -999;
+    this.seenInkTideShakeIds.clear();
+    this.lastInkTideShakeTime = -999;
+    this.bossHudContainer.setPosition(this.bossHudBaseX, this.bossHudContainer.y);
     this.bossHudContainer.setVisible(false);
 
     for (const [, sprite] of this.enemySprites) {
@@ -1401,8 +1473,23 @@ export class ArenaRenderer {
    * Feed drained simulation events to trigger ink splatters, floating numbers,
    * spell callouts, screen shake trauma, zoom pulse, and visual hitstop.
    */
-  onSimEvents(events: readonly SimEvent[]): void {
+  onSimEvents(
+    events: readonly SimEvent[],
+    activeBoss?: BossStateSnapshot | null,
+  ): void {
     if (events.length === 0) return;
+
+    const activeBossId = activeBoss ? activeBoss.enemyId : -1;
+    const activeBossMaxHp = activeBoss && activeBoss.maxHp > 0 ? activeBoss.maxHp : 0;
+    const activeBossExposed = Boolean(
+      activeBoss &&
+        (activeBoss.exposeTimer ?? 0) > 0 &&
+        activeBoss.phaseTransitionTimer <= 0,
+    );
+    const activeBossIsPaperJudge = activeBoss?.bossId === 'paper_judge';
+    const activeBossIsPavilion =
+      activeBoss?.bossId === 'thousand_lantern_pavilion';
+    const activeBossIsInkSeaLord = activeBoss?.bossId === 'ink_sea_lord';
 
     let batchHasBossClimax = false;
     let batchTrauma = 0;
@@ -1562,6 +1649,217 @@ export class ArenaRenderer {
               }
               batchTrauma += ev.isSpell ? 0.06 : 0.08;
             }
+
+            // Dedicated Boss impact feel: tiered hitstop, multi-part directional recoil, paper/seal bursts & HP bar kick
+            if (activeBossId >= 0 && ev.enemyId === activeBossId) {
+              const hpFrac = activeBossMaxHp > 0 ? ev.amount / activeBossMaxHp : 0;
+              const isExposePunish =
+                activeBossExposed &&
+                (ev.isSpell === true || ev.crit || hpFrac >= 0.04);
+              const isCapChunk = hpFrac >= 0.25;
+              const isHeavyChunk =
+                isCapChunk ||
+                hpFrac >= 0.12 ||
+                (ev.isSpell === true && ev.crit);
+
+              const dxHit = ev.x - this.playerSprite.x;
+              const dyHit = ev.y - this.playerSprite.y;
+              const distHit = Math.hypot(dxHit, dyHit);
+              const dirX = distHit > 1e-4 ? dxHit / distHit : 0;
+              const dirY = distHit > 1e-4 ? dyHit / distHit : -1;
+
+              const recoilStrength = isExposePunish
+                ? isCapChunk || hpFrac >= 0.14
+                  ? 1.0
+                  : 0.88
+                : isCapChunk
+                  ? 0.96
+                  : isHeavyChunk
+                    ? 0.78
+                    : ev.isSpell === true
+                      ? 0.56
+                      : 0.34;
+              if (
+                recoilStrength >= this.bossHitRecoilStrength * 0.75 ||
+                this.bossHitRecoilTimer <= 0.03
+              ) {
+                this.bossHitRecoilDuration =
+                  isExposePunish || isHeavyChunk ? 0.2 : 0.12;
+                this.bossHitRecoilTimer = this.bossHitRecoilDuration;
+                this.bossHitRecoilStrength = recoilStrength;
+                this.bossHitRecoilDirX = dirX;
+                this.bossHitRecoilDirY = dirY;
+                this.bossHitIsExpose = isExposePunish;
+                this.bossHitIsHeavy = isExposePunish || isHeavyChunk;
+              }
+
+              if (isExposePunish) {
+                batchHasBossClimax = true;
+                this.triggerHitstop(
+                  isCapChunk || hpFrac >= 0.14 ? 0.072 : 0.062,
+                  true,
+                  true,
+                );
+                batchTrauma += isCapChunk ? 0.44 : 0.34;
+                this.addCameraKick(dxHit, dyHit, isCapChunk ? 6.0 : 4.8);
+                this.bossImpactRingDuration = 0.32;
+                this.bossImpactRingTimer = this.bossImpactRingDuration;
+                this.bossImpactRingX = ev.x;
+                this.bossImpactRingY = ev.y;
+                this.bossImpactRingColor = PALETTE.lanternWarm;
+                this.bossImpactRingMaxRadius = isCapChunk ? 128 : 108;
+                this.bossImpactRingIsExpose = true;
+                this.spawnDirectionalInkBurst(
+                  ev.x,
+                  ev.y,
+                  hitAngle,
+                  10,
+                  PALETTE.lanternWarm,
+                  255,
+                  0.98,
+                );
+                if (activeBossIsPaperJudge) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    8,
+                    0xf3ecdd,
+                    225,
+                    0.82,
+                  );
+                } else if (activeBossIsPavilion) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    8,
+                    EMBER_CINNABAR_FILL,
+                    235,
+                    0.86,
+                  );
+                } else if (activeBossIsInkSeaLord) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    8,
+                    DANGER_VERMILION,
+                    255,
+                    0.92,
+                  );
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    8,
+                    PALETTE.nightInk,
+                    235,
+                    0.98,
+                  );
+                }
+                this.bossHudShakeDuration = 0.2;
+                this.bossHudShakeTimer = this.bossHudShakeDuration;
+                this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 5.2);
+                this.bossHudFlashDuration = 0.22;
+                this.bossHudFlashTimer = this.bossHudFlashDuration;
+                this.bossHudFlashIsExpose = true;
+                if (
+                  this.showDamageNumbers &&
+                  this.bossExposeCalloutCooldown <= 0
+                ) {
+                  this.bossExposeCalloutCooldown = 0.32;
+                  this.spawnFloatingText(
+                    ev.x,
+                    ev.y - 38,
+                    '破绽重创',
+                    PALETTE_HEX.lanternWarm,
+                    true,
+                  );
+                }
+              } else if (isHeavyChunk) {
+                this.triggerHitstop(
+                  isCapChunk ? 0.062 : 0.048,
+                  true,
+                  isCapChunk,
+                );
+                batchTrauma += isCapChunk ? 0.38 : 0.26;
+                this.addCameraKick(dxHit, dyHit, isCapChunk ? 5.4 : 4.2);
+                this.bossImpactRingDuration = 0.26;
+                this.bossImpactRingTimer = this.bossImpactRingDuration;
+                this.bossImpactRingX = ev.x;
+                this.bossImpactRingY = ev.y;
+                this.bossImpactRingColor =
+                  ev.element ? ELEMENT_COLORS[ev.element] : PALETTE.lanternWarm;
+                this.bossImpactRingMaxRadius = isCapChunk ? 116 : 94;
+                this.bossImpactRingIsExpose = false;
+                if (activeBossIsPaperJudge) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    7,
+                    0xf3ecdd,
+                    210,
+                    0.78,
+                  );
+                } else if (activeBossIsPavilion) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    7,
+                    PALETTE.lanternWarm,
+                    225,
+                    0.82,
+                  );
+                } else if (activeBossIsInkSeaLord) {
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    7,
+                    DANGER_VERMILION,
+                    235,
+                    0.86,
+                  );
+                  this.spawnDirectionalInkBurst(
+                    ev.x,
+                    ev.y,
+                    hitAngle,
+                    6,
+                    PALETTE.nightInk,
+                    215,
+                    0.92,
+                  );
+                }
+                this.bossHudShakeDuration = 0.16;
+                this.bossHudShakeTimer = this.bossHudShakeDuration;
+                this.bossHudShakeAmp = Math.max(
+                  this.bossHudShakeAmp,
+                  isCapChunk ? 4.8 : 3.6,
+                );
+                this.bossHudFlashDuration = 0.16;
+                this.bossHudFlashTimer = this.bossHudFlashDuration;
+                this.bossHudFlashIsExpose = false;
+              } else if (ev.isSpell === true) {
+                this.triggerHitstop(0.028, false);
+                batchTrauma += 0.16;
+                this.addCameraKick(dxHit, dyHit, 2.8);
+                this.bossHudShakeDuration = 0.11;
+                this.bossHudShakeTimer = Math.max(
+                  this.bossHudShakeTimer,
+                  this.bossHudShakeDuration,
+                );
+                this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 2.4);
+                this.bossHudFlashDuration = 0.12;
+                this.bossHudFlashTimer = Math.max(
+                  this.bossHudFlashTimer,
+                  this.bossHudFlashDuration,
+                );
+                this.bossHudFlashIsExpose = false;
+              }
+            }
           }
 
           if (this.showDamageNumbers) {
@@ -1600,18 +1898,55 @@ export class ArenaRenderer {
             isBossKill ? 1.35 : 1.0,
           );
           if (isBossKill) {
-            this.spawnInkBurst(ev.x, ev.y, 14, PALETTE.lanternWarm, 240, 1.05, 18);
+            const isFinalBossKill = ev.kind === 'ink_sea_lord';
+            this.spawnInkBurst(
+              ev.x,
+              ev.y,
+              isFinalBossKill ? 22 : 16,
+              PALETTE.lanternWarm,
+              isFinalBossKill ? 290 : 250,
+              isFinalBossKill ? 1.2 : 1.08,
+              isFinalBossKill ? 22 : 18,
+            );
+            if (ev.kind === 'paper_judge') {
+              this.spawnInkBurst(ev.x, ev.y, 16, 0xf3ecdd, 260, 0.92, 22);
+              this.spawnInkBurst(ev.x, ev.y, 10, EMBER_CINNABAR_FILL, 235, 0.88, 18);
+            } else if (ev.kind === 'thousand_lantern_pavilion') {
+              this.spawnInkBurst(ev.x, ev.y, 14, EMBER_CINNABAR_FILL, 265, 0.96, 22);
+              this.spawnInkBurst(ev.x, ev.y, 12, 0xfff3d6, 240, 0.86, 20);
+            } else if (isFinalBossKill) {
+              this.spawnInkBurst(ev.x, ev.y, 18, DANGER_VERMILION, 305, 1.06, 26);
+              this.spawnInkBurst(ev.x, ev.y, 16, 0xfff3d6, 275, 0.96, 24);
+              this.spawnInkBurst(ev.x, ev.y, 14, PALETTE.nightInk, 290, 1.12, 24);
+            }
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
+            this.bossPhaseSealRingDuration = isFinalBossKill ? 0.62 : 0.52;
+            this.bossPhaseSealRingTimer = this.bossPhaseSealRingDuration;
+            this.bossPhaseSealRingX = ev.x;
+            this.bossPhaseSealRingY = ev.y;
+            this.bossPhaseSealRingColor = PALETTE.lanternWarm;
+            this.bossPhaseSealRingMaxRadius = isFinalBossKill ? 270 : 230;
           } else if (ev.elite) {
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
           } else if (batchNonEliteKills < 8) {
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.inkBlack, false);
           }
           this.spawnFloorStain(ev.x, ev.y, isBossKill ? 2.1 : ev.elite ? 1.45 : 1.0);
-          batchTrauma += isBossKill ? 0.58 : ev.elite ? 0.35 : 0.22;
+          batchTrauma += isBossKill
+            ? ev.kind === 'ink_sea_lord'
+              ? 0.88
+              : 0.72
+            : ev.elite
+              ? 0.35
+              : 0.22;
           if (isBossKill) {
-            this.triggerHitstop(0.085, true, true);
-            this.addCameraKick(ev.x - this.playerSprite.x, ev.y - this.playerSprite.y, 7.5);
+            const isFinalBossKill = ev.kind === 'ink_sea_lord';
+            this.triggerHitstop(isFinalBossKill ? 0.135 : 0.115, true, true);
+            this.addCameraKick(
+              ev.x - this.playerSprite.x,
+              ev.y - this.playerSprite.y,
+              isFinalBossKill ? 10.5 : 8.5,
+            );
           } else if (ev.elite) {
             this.triggerHitstop(0.055, true);
             this.addCameraKick(ev.x - this.playerSprite.x, ev.y - this.playerSprite.y, 4.5);
@@ -1626,8 +1961,8 @@ export class ArenaRenderer {
         case 'boss_phase_changed': {
           batchHasBossClimax = true;
           const isPhase3Plus = ev.phase >= 3;
-          batchTrauma += isPhase3Plus ? 0.78 : 0.58;
-          this.triggerHitstop(isPhase3Plus ? 0.13 : 0.09, true, true);
+          batchTrauma += isPhase3Plus ? 0.78 : 0.68;
+          this.triggerHitstop(isPhase3Plus ? 0.13 : 0.105, true, true);
           const bx = this.bossBodySprite.visible
             ? this.bossBodySprite.x
             : this.hasLastBossPos
@@ -1641,28 +1976,58 @@ export class ArenaRenderer {
           this.spawnInkBurst(
             bx,
             by,
-            isPhase3Plus ? 30 : 22,
+            isPhase3Plus ? 30 : 24,
             PALETTE.inkBlack,
-            isPhase3Plus ? 310 : 265,
-            isPhase3Plus ? 1.32 : 1.15,
+            isPhase3Plus ? 310 : 275,
+            isPhase3Plus ? 1.32 : 1.18,
             24,
           );
           this.spawnInkBurst(
             bx,
             by,
-            isPhase3Plus ? 16 : 12,
+            isPhase3Plus ? 16 : 14,
             PALETTE.lanternWarm,
-            isPhase3Plus ? 260 : 220,
-            isPhase3Plus ? 1.05 : 0.9,
+            isPhase3Plus ? 260 : 235,
+            isPhase3Plus ? 1.05 : 0.94,
             26,
           );
+          if (activeBossIsPaperJudge || this.bossBodySprite.visible) {
+            this.spawnInkBurst(bx, by, 14, 0xf3ecdd, 250, 0.88, 24);
+            this.spawnInkBurst(bx, by, 10, EMBER_CINNABAR_FILL, 230, 0.85, 22);
+          } else if (activeBossIsPavilion || this.bossPavilionVisible) {
+            this.spawnInkBurst(bx, by, 14, EMBER_CINNABAR_FILL, 260, 0.94, 24);
+            this.spawnInkBurst(bx, by, 12, 0xfff3d6, 235, 0.84, 22);
+          } else if (activeBossIsInkSeaLord || this.bossInkSeaVisible) {
+            this.spawnInkBurst(
+              bx,
+              by,
+              isPhase3Plus ? 16 : 10,
+              DANGER_VERMILION,
+              isPhase3Plus ? 295 : 255,
+              isPhase3Plus ? 1.05 : 0.92,
+              26,
+            );
+            this.spawnInkBurst(bx, by, 12, PALETTE.nightInk, 275, 1.08, 24);
+          }
           if (isPhase3Plus) {
             this.spawnInkBurst(bx, by, 10, EMBER_CINNABAR_FILL, 240, 0.95, 22);
           }
+          this.bossPhaseSealRingDuration = isPhase3Plus ? 0.5 : 0.44;
+          this.bossPhaseSealRingTimer = this.bossPhaseSealRingDuration;
+          this.bossPhaseSealRingX = bx;
+          this.bossPhaseSealRingY = by;
+          this.bossPhaseSealRingColor = isPhase3Plus
+            ? EMBER_CINNABAR_FILL
+            : PALETTE.lanternWarm;
+          this.bossPhaseSealRingMaxRadius = isPhase3Plus ? 225 : 195;
+          this.bossHudPhaseBreakFlashTimer = 0.42;
+          this.bossHudShakeDuration = 0.28;
+          this.bossHudShakeTimer = this.bossHudShakeDuration;
+          this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 6.0);
           this.addCameraKick(
             bx - this.playerSprite.x,
             by - this.playerSprite.y,
-            isPhase3Plus ? 8.5 : 6.5,
+            isPhase3Plus ? 8.5 : 7.5,
           );
           break;
         }
@@ -4401,15 +4766,42 @@ export class ArenaRenderer {
       entAlpha = 0.32 + 0.68 * easeOut;
     }
 
+    if (!inTransition) {
+      this.paperJudgeTransitionSlamTriggered = false;
+    }
+
+    // Compute multi-part directional hit recoil + kinetic hitstop vibration ("顿帧颤动")
+    const recoilDur = Math.max(0.01, this.bossHitRecoilDuration);
+    const recoilFrac =
+      this.bossHitRecoilTimer > 0
+        ? clamp(this.bossHitRecoilTimer / recoilDur, 0, 1)
+        : 0;
+    const recoilEase = recoilFrac * recoilFrac;
+    const recoilWave =
+      recoilFrac > 0 ? Math.sin((1 - recoilFrac) * Math.PI) : 0;
+    const recoilStr = recoilFrac > 0 ? this.bossHitRecoilStrength : 0;
+    const hitstopJitterAmp =
+      this.hitstopTimer > 0 && recoilFrac > 0 ? 3.6 * recoilStr : 0;
+    const jitterX =
+      hitstopJitterAmp > 0
+        ? Math.sin(this.renderTime * 175) * hitstopJitterAmp
+        : 0;
+    const jitterY =
+      hitstopJitterAmp > 0
+        ? Math.cos(this.renderTime * 198) * hitstopJitterAmp * 0.65
+        : 0;
+    const bodyRecoilDist = 11.5 * recoilStr * recoilEase;
+
     // 1. Body kinematics
     const hoverY = Math.sin(t * 2.5) * 5.5;
-    let bodyX = bossEntity.x;
-    let bodyY = bossEntity.y + hoverY + entDropY;
+    let bodyX = bossEntity.x + this.bossHitRecoilDirX * bodyRecoilDist + jitterX;
+    let bodyY =
+      bossEntity.y + hoverY + entDropY + this.bossHitRecoilDirY * bodyRecoilDist + jitterY;
     let bodyScale = (isPhase2 ? 1.05 : 1.0) * entScale;
     let bodyRot = Math.sin(t * 1.6) * 0.035;
 
     if (inTransition) {
-      const tremor = Math.sin(this.renderTime * 46) * 3.2;
+      const tremor = Math.sin(this.renderTime * 46) * 3.8;
       bodyX += tremor;
       bodyY -= 14 * Math.sin(p * Math.PI);
       bodyScale = (1.08 + Math.sin(this.renderTime * 38) * 0.045) * entScale;
@@ -4425,7 +4817,13 @@ export class ArenaRenderer {
 
     let bodyScaleX = bodyScale;
     let bodyScaleY = isExposed ? bodyScale * (1 - 0.05 * exposeBow) : bodyScale;
-    if (bossEntity.hitFlashTimer > 0.055) {
+    if (recoilFrac > 0) {
+      const squashAmt = (0.1 + 0.08 * recoilStr) * recoilEase;
+      bodyScaleX *= 1 + squashAmt;
+      bodyScaleY *= 1 - squashAmt * 0.82;
+      const tiltSign = this.bossHitRecoilDirX >= 0 ? 1 : -1;
+      bodyRot += tiltSign * 0.13 * recoilStr * recoilEase;
+    } else if (bossEntity.hitFlashTimer > 0.055) {
       const bossPunch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
       bodyScaleX *= 1 + 0.1 * bossPunch;
       bodyScaleY *= 1 - 0.08 * bossPunch;
@@ -4439,10 +4837,12 @@ export class ArenaRenderer {
       .setRotation(bodyRot)
       .setAlpha(entAlpha);
 
-    // 2. Right-side Giant Cinnabar Brush kinematics
-    let brushX = bodyX + 70;
-    let brushY = bodyY - 6 + Math.sin(t * 3.1 + 1.1) * 7.5;
-    let brushRot = -0.22 + Math.sin(t * 2.2) * 0.07;
+    // 2. Right-side Giant Cinnabar Brush kinematics (with independent heavy-hit outward whiplash)
+    const whipOut = 15 * recoilStr * recoilWave;
+    const whipRot = 0.28 * recoilStr * recoilWave;
+    let brushX = bodyX + 70 + whipOut;
+    let brushY = bodyY - 6 + Math.sin(t * 3.1 + 1.1) * 7.5 - whipOut * 0.35;
+    let brushRot = -0.22 + Math.sin(t * 2.2) * 0.07 + whipRot;
     let brushScale = (isPhase2 ? 1.08 : 1.0) * entScale;
 
     if (inTransition) {
@@ -4452,9 +4852,9 @@ export class ArenaRenderer {
       brushScale = 1.14 * entScale;
     } else if (boss.attackKind === 'fan_barrage') {
       // High ceremonial windup pulling back before sweeping the vermilion fan!
-      brushX = bodyX + 74 + p * 18;
+      brushX = bodyX + 74 + p * 18 + whipOut * 0.45;
       brushY = bodyY - 16 - p * 26;
-      brushRot = -0.25 - p * 1.05;
+      brushRot = -0.25 - p * 1.05 + whipRot * 0.45;
       brushScale = (1.04 + p * 0.12) * entScale;
     } else if (this.bossBrushSweepTimer > 0) {
       const sweepDur = Math.max(0.01, this.bossBrushSweepDuration);
@@ -4485,10 +4885,10 @@ export class ArenaRenderer {
       brushY = bodyY + 10 + p * 12;
       brushRot = Math.PI - 0.14;
     } else if (isExposed) {
-      // Heavy lowered resting brush drooping slowly during 「收笔露绽」
-      brushX = bodyX + 60;
-      brushY = bodyY + 24 + Math.sin(this.renderTime * 5.0) * 3.5;
-      brushRot = 0.82 + Math.sin(this.renderTime * 4.4) * 0.06;
+      // Heavy lowered resting brush drooping slowly during 「收笔露绽」 (jumps wide when punished!)
+      brushX = bodyX + 60 + whipOut * 1.15;
+      brushY = bodyY + 24 + Math.sin(this.renderTime * 5.0) * 3.5 - whipOut * 0.4;
+      brushRot = 0.82 + Math.sin(this.renderTime * 4.4) * 0.06 + whipRot * 1.1;
       brushScale = (isPhase2 ? 1.04 : 0.98) * entScale;
     }
 
@@ -4499,10 +4899,10 @@ export class ArenaRenderer {
       .setRotation(brushRot)
       .setAlpha(entAlpha);
 
-    // 3. Left-side Floating Judgement Tablet kinematics
-    let tabX = bodyX - 70;
-    let tabY = bodyY - 4 + Math.sin(t * 2.7 + 2.8) * 8;
-    let tabRot = 0.08 + Math.sin(t * 1.9 + 0.5) * 0.06;
+    // 3. Left-side Floating Judgement Tablet kinematics (with independent heavy-hit outward whiplash)
+    let tabX = bodyX - 70 - whipOut;
+    let tabY = bodyY - 4 + Math.sin(t * 2.7 + 2.8) * 8 - whipOut * 0.3;
+    let tabRot = 0.08 + Math.sin(t * 1.9 + 0.5) * 0.06 - whipRot;
     let tabScale = (isPhase2 ? 1.06 : 1.0) * entScale;
 
     if (inTransition) {
@@ -4512,17 +4912,32 @@ export class ArenaRenderer {
       tabY = bodyY + slamCurve;
       tabRot = (1 - p) * -0.18;
       tabScale = 1.18 * entScale;
+      // Beat-2 Phase-2 Tablet Slam (p >= 0.52): synchronized camera shock + vermilion-gold seal wave!
+      if (boss.phase >= 2 && p >= 0.52 && !this.paperJudgeTransitionSlamTriggered) {
+        this.paperJudgeTransitionSlamTriggered = true;
+        this.addTrauma(0.46);
+        this.addCameraKick(0, 1, 6.2);
+        this.bossPhaseSealRingDuration = 0.38;
+        this.bossPhaseSealRingTimer = this.bossPhaseSealRingDuration;
+        this.bossPhaseSealRingX = tabX;
+        this.bossPhaseSealRingY = tabY + 18;
+        this.bossPhaseSealRingColor = EMBER_CINNABAR_FILL;
+        this.bossPhaseSealRingMaxRadius = 170;
+        this.spawnInkBurst(tabX, tabY + 18, 12, EMBER_CINNABAR_FILL, 235, 0.88, 14);
+        this.spawnInkBurst(tabX, tabY + 18, 10, PALETTE.lanternWarm, 210, 0.82, 16);
+        this.spawnInkBurst(tabX, tabY + 18, 8, 0xf3ecdd, 195, 0.72, 14);
+      }
     } else if (boss.attackKind === 'summon_minions') {
       // Rises high & pulses while summoning talisman puppets
-      tabX = bodyX - 74;
+      tabX = bodyX - 74 - whipOut * 0.45;
       tabY = bodyY - 26 - p * 22;
-      tabRot = Math.sin(this.renderTime * 22) * 0.14;
+      tabRot = Math.sin(this.renderTime * 22) * 0.14 - whipRot * 0.45;
       tabScale = (1.1 + p * 0.16) * entScale;
     } else if (isExposed) {
-      // Tilts gently downward in slack recovery during 「收笔露绽」
-      tabX = bodyX - 66;
-      tabY = bodyY + 12 + Math.sin(this.renderTime * 4.8) * 2.5;
-      tabRot = -0.15;
+      // Tilts gently downward in slack recovery during 「收笔露绽」 (jars wide when punished!)
+      tabX = bodyX - 66 - whipOut * 1.15;
+      tabY = bodyY + 12 + Math.sin(this.renderTime * 4.8) * 2.5 - whipOut * 0.35;
+      tabRot = -0.15 - whipRot * 1.1;
     }
 
     this.bossTabletSprite
@@ -4532,8 +4947,16 @@ export class ArenaRenderer {
       .setRotation(tabRot)
       .setAlpha(entAlpha);
 
-    // 4. Shared hit flash / status tint across all 3 parts (~3-frame 50ms direct hit flash)
-    if (bossEntity.hitFlashTimer > 0.06) {
+    // 4. Shared hit flash / status tint across all 3 parts
+    // Expose/heavy punish flashes incandescent ivory-gold (0xfff3d6); normal hits flash pure white (0xffffff)
+    const heavyFlashActive =
+      this.bossHitIsHeavy && this.bossHitRecoilTimer > recoilDur - 0.068;
+    if (heavyFlashActive) {
+      const flashTint = this.bossHitIsExpose ? 0xfff3d6 : 0xffffff;
+      this.bossBodySprite.setTintFill(flashTint);
+      this.bossBrushSprite.setTintFill(flashTint);
+      this.bossTabletSprite.setTintFill(flashTint);
+    } else if (bossEntity.hitFlashTimer > 0.06) {
       this.bossBodySprite.setTintFill(0xffffff);
       this.bossBrushSprite.setTintFill(0xffffff);
       this.bossTabletSprite.setTintFill(0xffffff);
@@ -4700,52 +5123,84 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 110 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 110 : Infinity;
 
-    // 1. Raised 4 Arena Lantern Pillars (ink post + upturned eave cap + glowing fire core)
+    const recoilDur = Math.max(0.01, this.bossHitRecoilDuration);
+    const recoilFrac =
+      this.bossHitRecoilTimer > 0
+        ? clamp(this.bossHitRecoilTimer / recoilDur, 0, 1)
+        : 0;
+    const recoilEase = recoilFrac * recoilFrac;
+    const recoilWave =
+      recoilFrac > 0 ? Math.sin((1 - recoilFrac) * Math.PI) : 0;
+    const recoilStr = recoilFrac > 0 ? this.bossHitRecoilStrength : 0;
+    const pillarResonance = recoilFrac > 0 && this.bossHitIsHeavy;
+
+    // 1. Orbiting Lantern Pillar Towers (4 Courtyard Pillars with sympathetic resonance on heavy/expose hits!)
     if (boss.pillars && boss.pillars.length > 0) {
       for (let i = 0; i < boss.pillars.length; i++) {
         const pil = boss.pillars[i];
         if (
           hasCamCull &&
-          (pil.x < viewMinX || pil.x > viewMaxX || pil.y < viewMinY || pil.y > viewMaxY)
+          (pil.x < viewMinX ||
+            pil.x > viewMaxX ||
+            pil.y < viewMinY ||
+            pil.y > viewMaxY)
         ) {
           continue;
         }
         const ch = clamp(pil.chargeProgress, 0, 1);
         const flicker = 0.85 + Math.sin(this.renderTime * 14 + i * 2.1) * 0.15;
+        const px =
+          pil.x +
+          (pillarResonance
+            ? Math.sin(this.renderTime * 135 + i * 1.7) * 2.8 * recoilStr * recoilEase
+            : 0);
+        const py =
+          pil.y - (pillarResonance ? 3.0 * recoilStr * recoilWave : 0);
 
         // Ink pillar column
         g.fillStyle(PALETTE.inkBlack, 0.96);
-        g.fillRoundedRect(pil.x - 6, pil.y - 26, 12, 28, 2);
+        g.fillRoundedRect(px - 6, py - 26, 12, 28, 2);
         g.lineStyle(1.2, PALETTE.ricePaper, 0.55);
-        g.strokeRect(pil.x - 6, pil.y - 26, 12, 28);
+        g.strokeRect(px - 6, py - 26, 12, 28);
 
         // Lantern chamber housing
         const coreColor = pil.lit ? PALETTE.lanternWarm : 0x453b31;
         g.fillStyle(coreColor, pil.lit ? 0.95 : 0.72);
-        g.fillRoundedRect(pil.x - 7, pil.y - 38, 14, 14, 3);
+        g.fillRoundedRect(px - 7, py - 38, 14, 14, 3);
         g.lineStyle(1.8, PALETTE.inkBlack, 0.95);
-        g.strokeRoundedRect(pil.x - 7, pil.y - 38, 14, 14, 3);
+        g.strokeRoundedRect(px - 7, py - 38, 14, 14, 3);
 
         // Mini upturned flying eave cap
         g.fillStyle(PALETTE.inkBlack, 0.98);
         g.beginPath();
-        g.moveTo(pil.x - 16, pil.y - 37);
-        g.lineTo(pil.x - 9, pil.y - 43);
-        g.lineTo(pil.x, pil.y - 49);
-        g.lineTo(pil.x + 9, pil.y - 43);
-        g.lineTo(pil.x + 16, pil.y - 37);
+        g.moveTo(px - 16, py - 37);
+        g.lineTo(px - 9, py - 43);
+        g.lineTo(px, py - 49);
+        g.lineTo(px + 9, py - 43);
+        g.lineTo(px + 16, py - 37);
         g.closePath();
         g.fillPath();
+
+        // Sympathetic golden-ivory resonance ring around pillar lantern when main pagoda takes heavy/expose blow
+        if (pillarResonance) {
+          const resR = 14 + (1 - recoilFrac) * 22;
+          g.lineStyle(
+            2.4 * recoilFrac + 0.6,
+            this.bossHitIsExpose ? 0xfff3d6 : PALETTE.lanternWarm,
+            recoilFrac * 0.88,
+          );
+          g.strokeCircle(px, py - 31, resR);
+        }
 
         // Glowing vermilion-gold fire core when lit
         if (pil.lit) {
           const coreR = (4.2 + ch * 3.4) * flicker;
           g.fillStyle(DANGER_VERMILION, 0.45 + ch * 0.45);
-          g.fillCircle(pil.x, pil.y - 31, coreR + 3);
+          g.fillCircle(px, py - 31, coreR + 3);
           g.fillStyle(PALETTE.lanternWarm, 0.98);
-          g.fillCircle(pil.x, pil.y - 31, coreR);
+          g.fillCircle(px, py - 31, coreR);
           g.fillStyle(0xfff7df, 0.92);
-          g.fillCircle(pil.x, pil.y - 31, Math.max(1.8, coreR * 0.45));
+          g.fillCircle(px, py - 31, Math.max(1.8, coreR * 0.45));
         }
       }
     }
@@ -4765,28 +5220,76 @@ export class ArenaRenderer {
     const isPhase2 = boss.phase >= 2;
     const inTransition = boss.phaseTransitionTimer > 0;
     const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
-    const hitFlash = bossEntity.hitFlashTimer > 0.06;
+    if (!inTransition) {
+      this.pavilionTransitionIgnitionTriggered = false;
+    }
+    const heavyFlashActive =
+      this.bossHitIsHeavy && this.bossHitRecoilTimer > recoilDur - 0.068;
+    const hitFlash = heavyFlashActive || bossEntity.hitFlashTimer > 0.06;
     const isFrozen = bossEntity.frozenTimer > 0;
 
-    let bx = bossEntity.x;
-    let by = bossEntity.y + Math.sin(t * 2.1) * (isExposed ? 1.8 : 4.5);
+    const hitstopJitterAmp =
+      this.hitstopTimer > 0 && recoilFrac > 0 ? 3.8 * recoilStr : 0;
+    const jitterX =
+      hitstopJitterAmp > 0
+        ? Math.sin(this.renderTime * 175) * hitstopJitterAmp
+        : 0;
+    const jitterY =
+      hitstopJitterAmp > 0
+        ? Math.cos(this.renderTime * 198) * hitstopJitterAmp * 0.65
+        : 0;
+    const bodyRecoilDist = 9.5 * recoilStr * recoilEase;
+
+    let bx = bossEntity.x + this.bossHitRecoilDirX * bodyRecoilDist + jitterX;
+    let by =
+      bossEntity.y +
+      Math.sin(t * 2.1) * (isExposed ? 1.8 : 4.5) +
+      this.bossHitRecoilDirY * bodyRecoilDist +
+      jitterY;
     if (inTransition) {
       const tp = clamp(boss.attackTelegraphProgress, 0, 1);
-      bx += Math.sin(this.renderTime * 48) * 3.2;
+      bx += Math.sin(this.renderTime * 48) * 3.6;
       by -= Math.sin(tp * Math.PI) * 14;
+      // Beat-2 「二重檐 · 四柱齐燃」 synchronized ignition burst at p >= 0.56
+      if (
+        boss.phase >= 2 &&
+        tp >= 0.56 &&
+        !this.pavilionTransitionIgnitionTriggered
+      ) {
+        this.pavilionTransitionIgnitionTriggered = true;
+        this.addTrauma(0.48);
+        this.addCameraKick(0, -1, 6.0);
+        this.bossPhaseSealRingDuration = 0.42;
+        this.bossPhaseSealRingTimer = this.bossPhaseSealRingDuration;
+        this.bossPhaseSealRingX = bossEntity.x;
+        this.bossPhaseSealRingY = bossEntity.y - 10;
+        this.bossPhaseSealRingColor = PALETTE.lanternWarm;
+        this.bossPhaseSealRingMaxRadius = 210;
+        this.spawnInkBurst(bossEntity.x, bossEntity.y - 12, 14, PALETTE.lanternWarm, 265, 0.96, 18);
+        this.spawnInkBurst(bossEntity.x, bossEntity.y - 12, 10, EMBER_CINNABAR_FILL, 240, 0.88, 16);
+        if (boss.pillars && boss.pillars.length > 0) {
+          for (let pi = 0; pi < boss.pillars.length; pi++) {
+            const pil = boss.pillars[pi];
+            this.spawnInkBurst(pil.x, pil.y - 31, 7, PALETTE.lanternWarm, 185, 0.72, 10);
+            this.spawnInkBurst(pil.x, pil.y - 31, 5, EMBER_CINNABAR_FILL, 165, 0.65, 10);
+          }
+        }
+      }
     } else if (isExposed) {
       by += 4.2;
-    } else if (bossEntity.hitFlashTimer > 0.055) {
+    } else if (recoilFrac === 0 && bossEntity.hitFlashTimer > 0.055) {
       const punch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
       bx += Math.sin(this.renderTime * 92) * 2.4 * punch;
       by -= 1.6 * punch;
     }
 
-    const inkFill = hitFlash
-      ? 0xfffaf0
-      : isFrozen
-        ? ELEMENT_COLORS.frost
-        : PALETTE.inkBlack;
+    const inkFill = heavyFlashActive && this.bossHitIsExpose
+      ? 0xfff3d6
+      : hitFlash
+        ? 0xfffaf0
+        : isFrozen
+          ? ELEMENT_COLORS.frost
+          : PALETTE.inkBlack;
     const inkStroke = hitFlash
       ? PALETTE.lanternWarm
       : isFrozen
@@ -4861,13 +5364,19 @@ export class ArenaRenderer {
     g.lineBetween(bx - 50, by - 40, bx, by - 65);
     g.lineBetween(bx, by - 65, bx + 50, by - 40);
 
-    // Hanging miniature red-gold lanterns beneath both eaves tips
+    // Hanging miniature red-gold lanterns beneath both eaves tips (swing wildly on heavy/expose hits!)
     for (let li = 0; li < PAVILION_HANGING_LANTERN_OFFSETS.length; li++) {
-      const lx = bx + PAVILION_HANGING_LANTERN_OFFSETS[li][0];
+      const swayX =
+        recoilFrac > 0
+          ? Math.sin(this.renderTime * 38 + li * 1.4) * 9.5 * recoilStr * recoilWave
+          : 0;
+      const swayY = recoilFrac > 0 ? -3.8 * recoilStr * recoilWave : 0;
+      const lx = bx + PAVILION_HANGING_LANTERN_OFFSETS[li][0] + swayX;
       const ly =
         by +
         PAVILION_HANGING_LANTERN_OFFSETS[li][1] +
-        Math.sin(this.renderTime * 5 + li) * 1.4;
+        Math.sin(this.renderTime * 5 + li) * 1.4 +
+        swayY;
       g.fillStyle(DANGER_VERMILION, 0.9);
       g.fillCircle(lx, ly, isPhase2 ? 5.2 : 4.2);
       g.fillStyle(PALETTE.lanternWarm, 0.96);
@@ -5092,7 +5601,20 @@ export class ArenaRenderer {
     const isPhase3 = phase >= 3;
     const inTransition = boss.phaseTransitionTimer > 0;
     const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
-    const hitFlash = bossEntity.hitFlashTimer > 0.06;
+    if (!inTransition) {
+      this.inkSeaTransitionSurgePhase = 0;
+    }
+
+    const recoilDur = Math.max(0.01, this.bossHitRecoilDuration);
+    const recoilFrac =
+      this.bossHitRecoilTimer > 0
+        ? clamp(this.bossHitRecoilTimer / recoilDur, 0, 1)
+        : 0;
+    const recoilEase = recoilFrac * recoilFrac;
+    const recoilStr = this.bossHitRecoilStrength;
+    const heavyFlashActive =
+      this.bossHitIsHeavy && this.bossHitRecoilTimer > recoilDur - 0.068;
+    const hitFlash = heavyFlashActive || bossEntity.hitFlashTimer > 0.06;
     const isFrozen = bossEntity.frozenTimer > 0;
     const entScale =
       this.inkSeaEntranceTimer > 0
@@ -5107,24 +5629,98 @@ export class ArenaRenderer {
     const r = bossEntity.radius * entScale;
     const atkProg = clamp(boss.attackTelegraphProgress, 0, 1);
 
-    let bx = bossEntity.x;
-    let by = bossEntity.y + Math.sin(t * 2.2) * 4.2;
+    const hitstopJitterAmp =
+      this.hitstopTimer > 0 && recoilFrac > 0 ? 4.2 * recoilStr : 0;
+    const jitterX =
+      hitstopJitterAmp > 0
+        ? Math.sin(this.renderTime * 165) * hitstopJitterAmp
+        : 0;
+    const jitterY =
+      hitstopJitterAmp > 0
+        ? Math.cos(this.renderTime * 188) * hitstopJitterAmp * 0.72
+        : 0;
+    const bodyRecoilDist = 11.5 * recoilStr * recoilEase;
+
+    let bx = bossEntity.x + this.bossHitRecoilDirX * bodyRecoilDist + jitterX;
+    let by =
+      bossEntity.y +
+      Math.sin(t * 2.2) * (isExposed ? 2.0 : 4.2) +
+      this.bossHitRecoilDirY * bodyRecoilDist +
+      jitterY;
     if (inTransition) {
       bx += Math.sin(this.renderTime * (isPhase3 ? 64 : 52)) * (isPhase3 ? 4.8 : 3.8);
       by -= Math.sin(atkProg * Math.PI) * (isPhase3 ? 20 : 14);
+      // Beat-2 「裂纸破墨」(P2) / 「墨海吞天」(P3) synchronized sea-surge slam at p >= 0.55
+      if (
+        phase >= 2 &&
+        atkProg >= 0.55 &&
+        this.inkSeaTransitionSurgePhase !== phase
+      ) {
+        this.inkSeaTransitionSurgePhase = phase;
+        this.addTrauma(isPhase3 ? 0.64 : 0.52);
+        this.addCameraKick(0, 1, isPhase3 ? 8.2 : 6.5);
+        this.bossPhaseSealRingDuration = isPhase3 ? 0.5 : 0.44;
+        this.bossPhaseSealRingTimer = this.bossPhaseSealRingDuration;
+        this.bossPhaseSealRingX = bossEntity.x;
+        this.bossPhaseSealRingY = bossEntity.y;
+        this.bossPhaseSealRingColor = isPhase3
+          ? DANGER_VERMILION
+          : EMBER_CINNABAR_FILL;
+        this.bossPhaseSealRingMaxRadius = isPhase3 ? 255 : 220;
+        this.spawnInkBurst(
+          bossEntity.x,
+          bossEntity.y,
+          isPhase3 ? 18 : 12,
+          isPhase3 ? DANGER_VERMILION : EMBER_CINNABAR_FILL,
+          isPhase3 ? 300 : 260,
+          isPhase3 ? 1.08 : 0.94,
+          22,
+        );
+        this.spawnInkBurst(
+          bossEntity.x,
+          bossEntity.y,
+          isPhase3 ? 16 : 12,
+          PALETTE.nightInk,
+          isPhase3 ? 280 : 245,
+          1.05,
+          20,
+        );
+        // Sympathetic tidal-crest eruptions surging inward from all 4 encroaching sea borders
+        const wi = this.arena.wallInset;
+        const inset = clamp(
+          boss.inkSeaInset ?? 0,
+          0,
+          Math.min(this.arena.width, this.arena.height) * 0.4,
+        );
+        const safeMinX = wi + inset;
+        const safeMaxX = this.arena.width - wi - inset;
+        const safeMinY = wi + inset;
+        const safeMaxY = this.arena.height - wi - inset;
+        const midX = (safeMinX + safeMaxX) * 0.5;
+        const midY = (safeMinY + safeMaxY) * 0.5;
+        const wallCount = isPhase3 ? 6 : 4;
+        const wallColor = isPhase3 ? DANGER_VERMILION : PALETTE.nightInk;
+        this.spawnDirectionalInkBurst(midX, safeMinY, Math.PI * 0.5, wallCount, wallColor, 220, 0.84);
+        this.spawnDirectionalInkBurst(midX, safeMaxY, -Math.PI * 0.5, wallCount, wallColor, 220, 0.84);
+        this.spawnDirectionalInkBurst(safeMinX, midY, 0, wallCount, wallColor, 220, 0.84);
+        this.spawnDirectionalInkBurst(safeMaxX, midY, Math.PI, wallCount, wallColor, 220, 0.84);
+      }
     } else if (isExposed) {
       by += 4.5;
-    } else if (bossEntity.hitFlashTimer > 0.055) {
+    } else if (recoilFrac === 0 && bossEntity.hitFlashTimer > 0.055) {
       const punch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
       bx += Math.sin(this.renderTime * 96) * 2.6 * punch;
       by -= 1.8 * punch;
     }
 
-    const bodyInk = hitFlash
-      ? 0xfffaf0
-      : isFrozen
-        ? ELEMENT_COLORS.frost
-        : PALETTE.nightInk;
+    const bodyInk =
+      heavyFlashActive && this.bossHitIsExpose
+        ? 0xfff3d6
+        : hitFlash
+          ? 0xfffaf0
+          : isFrozen
+            ? ELEMENT_COLORS.frost
+            : PALETTE.nightInk;
     const rimInk = hitFlash
       ? PALETTE.lanternWarm
       : isFrozen
@@ -5138,23 +5734,32 @@ export class ArenaRenderer {
     const swirlSpeed = isExposed ? 0.55 : isPhase3 ? 2.4 : isPhase2 ? 1.65 : 1.05;
     const rot = t * swirlSpeed;
 
-    // A. 8 Writhing Abyssal Ink Tendrils (环绕墨触) flaring during transitions/cross/vortex, drooping when exposed
-    const tendrilFlare = inTransition
-      ? (isPhase3 ? 26 : 18) + Math.sin(atkProg * Math.PI) * 14
-      : isExposed
-        ? -10
-        : boss.attackKind === 'abyss_tendril_cross' ||
-            boss.attackKind === 'ink_vortex_barrage'
-          ? 14 + atkProg * 22
-          : isPhase3
-            ? 12
-            : isPhase2
-              ? 6
-              : 0;
+    // A. 8 Writhing Abyssal Ink Tendrils (环绕墨触) flaring during transitions/cross/vortex, whipping outward on heavy hits
+    const recoilTendrilWhip =
+      recoilFrac > 0 && this.bossHitIsHeavy
+        ? recoilStr * recoilEase * (this.bossHitIsExpose ? 24 : 15)
+        : 0;
+    const tendrilFlare =
+      (inTransition
+        ? (isPhase3 ? 26 : 18) + Math.sin(atkProg * Math.PI) * 14
+        : isExposed
+          ? -10
+          : boss.attackKind === 'abyss_tendril_cross' ||
+              boss.attackKind === 'ink_vortex_barrage'
+            ? 14 + atkProg * 22
+            : isPhase3
+              ? 12
+              : isPhase2
+                ? 6
+                : 0) + recoilTendrilWhip;
     const tendrilCount = 8;
     for (let k = 0; k < tendrilCount; k++) {
       const baseA = rot * 0.45 + (k / tendrilCount) * Math.PI * 2;
-      const sway = Math.sin(t * 3.2 + k * 1.15) * 0.24;
+      const sway =
+        Math.sin(t * 3.2 + k * 1.15) * 0.24 +
+        (recoilTendrilWhip > 0
+          ? Math.sin(this.renderTime * 48 + k * 1.3) * 0.18 * recoilEase
+          : 0);
       const a0 = baseA + sway * 0.4;
       const a1 = baseA + sway + 0.28;
       const midR = r * 0.92 + tendrilFlare * 0.45;
@@ -5164,8 +5769,14 @@ export class ArenaRenderer {
       const y0 = by + Math.sin(a0) * (r * 0.56);
       const mx = bx + Math.cos(a0 + 0.14) * midR;
       const my = by + Math.sin(a0 + 0.14) * midR;
-      const tx = bx + Math.cos(a1) * tipR;
-      const ty = by + Math.sin(a1) * tipR;
+      const tx =
+        bx +
+        Math.cos(a1) * tipR +
+        this.bossHitRecoilDirX * (recoilTendrilWhip * 0.42);
+      const ty =
+        by +
+        Math.sin(a1) * tipR +
+        this.bossHitRecoilDirY * (recoilTendrilWhip * 0.42);
 
       g.lineStyle(isPhase3 ? 11 : 9, bodyInk, 0.92);
       g.lineBetween(x0, y0, mx, my);
@@ -5174,8 +5785,14 @@ export class ArenaRenderer {
       g.fillStyle(bodyInk, 0.94);
       g.fillCircle(tx, ty, isPhase3 ? 5.2 : 4.2);
 
-      if (isPhase2) {
-        g.lineStyle(1.6, accentColor, isPhase3 ? 0.85 : 0.62);
+      if (isPhase2 || (recoilFrac > 0 && this.bossHitIsExpose)) {
+        g.lineStyle(
+          recoilFrac > 0 && this.bossHitIsExpose ? 2.4 : 1.6,
+          recoilFrac > 0 && this.bossHitIsExpose
+            ? PALETTE.lanternWarm
+            : accentColor,
+          isPhase3 || (recoilFrac > 0 && this.bossHitIsExpose) ? 0.9 : 0.62,
+        );
         g.lineBetween(mx, my, tx, ty);
       }
     }
@@ -5207,11 +5824,18 @@ export class ArenaRenderer {
       g.strokePath();
     }
 
-    // C. Phase 2+: Glowing Cinnabar Abyss Cracks (朱砂裂纹亮起)
+    // C. Phase 2+: Glowing Cinnabar Abyss Cracks (朱砂裂纹亮起, flares molten gold on heavy/expose recoil)
     if (isPhase2) {
       const crackCount = isPhase3 ? 8 : 6;
-      const crackPulse = 0.72 + Math.sin(this.renderTime * 11) * 0.24;
-      g.lineStyle(isPhase3 ? 2.8 : 2.1, DANGER_VERMILION, crackPulse);
+      const crackHeavyFlare = recoilFrac > 0 && this.bossHitIsHeavy;
+      const crackPulse = crackHeavyFlare
+        ? 0.98
+        : 0.72 + Math.sin(this.renderTime * 11) * 0.24;
+      g.lineStyle(
+        (isPhase3 ? 2.8 : 2.1) + (crackHeavyFlare ? 1.4 : 0),
+        crackHeavyFlare ? PALETTE.lanternWarm : DANGER_VERMILION,
+        crackPulse,
+      );
       for (let c = 0; c < crackCount; c++) {
         const ca = (c / crackCount) * Math.PI * 2 + rot * 0.18;
         const rIn = r * 0.28;
@@ -5243,25 +5867,35 @@ export class ArenaRenderer {
       }
     }
 
-    // E. Central Crimson-Gold Sovereign Eye Seal (赤金瞳印) tracking player direction
+    // E. Central Crimson-Gold Sovereign Eye Seal (赤金瞳印) tracking player direction, flinching on heavy/expose impact
     const lookX = Math.cos(bossEntity.facingAngle) * 7.5;
     const lookY = Math.sin(bossEntity.facingAngle) * 5.5;
-    const eyeR = isPhase3 ? 22 : isPhase2 ? 19 : 16.5;
+    const eyeShock = recoilFrac > 0 && this.bossHitIsHeavy ? recoilEase : 0;
+    const eyeR = (isPhase3 ? 22 : isPhase2 ? 19 : 16.5) * (1 + eyeShock * 0.12);
 
     g.fillStyle(DANGER_VERMILION, isPhase2 ? 0.92 : 0.75);
     g.fillCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR);
     g.fillStyle(PALETTE.lanternWarm, 0.96);
     g.fillCircle(bx + lookX * 0.65, by + lookY * 0.65, eyeR * 0.66);
-    g.fillStyle(0xfff5d8, 0.9);
-    g.fillCircle(bx + lookX * 0.75, by + lookY * 0.75, eyeR * 0.34);
+    g.fillStyle(0xfff5d8, 0.94);
+    g.fillCircle(
+      bx + lookX * 0.75,
+      by + lookY * 0.75,
+      eyeR * (0.34 + eyeShock * 0.14),
+    );
 
-    // Vertical abyssal ink slit pupil inside the golden-vermilion seal
+    // Vertical abyssal ink slit pupil inside the golden-vermilion seal (constricts sharply on heavy impact)
     const px = bx + lookX;
     const py = by + lookY;
+    const pupilW = (isPhase3 ? 7.2 : 6.0) * (1 - eyeShock * 0.42);
     g.fillStyle(PALETTE.nightInk, 0.98);
-    g.fillEllipse(px, py, isPhase3 ? 7.2 : 6.0, eyeR * 1.12);
+    g.fillEllipse(px, py, pupilW, eyeR * (1.12 - eyeShock * 0.18));
     g.lineStyle(1.8, PALETTE.inkBlack, 0.95);
     g.strokeCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR + 2);
+    if (eyeShock > 0.12) {
+      g.lineStyle(2.4, 0xfff3d6, eyeShock * 0.92);
+      g.strokeCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR + 5 + (1 - eyeShock) * 8);
+    }
   }
 
   private syncOrbitals(orbitals: readonly OrbitalEntity[]): void {
@@ -5658,6 +6292,86 @@ export class ArenaRenderer {
         g.beginPath();
         g.arc(cx, cy, arcR + 4, a0 + 0.06, a1 - 0.06, false);
         g.strokePath();
+      }
+    }
+
+    // Boss heavy / expose-window calligraphic impact shockwave & incandescent 4-point star
+    if (this.bossImpactRingTimer > 0) {
+      const dur = Math.max(0.01, this.bossImpactRingDuration);
+      const tImp = clamp(1 - this.bossImpactRingTimer / dur, 0, 1);
+      const easeOut = 1 - (1 - tImp) * (1 - tImp) * (1 - tImp);
+      const fade = Math.pow(1 - tImp, 1.35);
+      const curR = 16 + easeOut * this.bossImpactRingMaxRadius;
+      const ix = this.bossImpactRingX;
+      const iy = this.bossImpactRingY;
+
+      g.lineStyle(
+        (this.bossImpactRingIsExpose ? 5.2 : 3.8) * fade + 1.0,
+        this.bossImpactRingColor,
+        fade * 0.94,
+      );
+      g.strokeCircle(ix, iy, curR);
+      g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.8);
+      g.strokeCircle(ix, iy, curR * 0.8);
+
+      if (this.bossImpactRingIsExpose) {
+        g.lineStyle(2.0 * fade + 0.5, 0xfff3d6, fade * 0.92);
+        g.strokeCircle(ix, iy, curR * 1.07);
+        if (tImp < 0.55) {
+          const starFade = clamp(1 - tImp / 0.55, 0, 1);
+          this.drawFourPointStar(
+            g,
+            ix,
+            iy,
+            20 + (1 - starFade) * 28,
+            0xfff3d6,
+            starFade * 0.96,
+          );
+        }
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + 0.28;
+          const r0 = curR * 0.65;
+          const r1 = curR * 1.18;
+          g.lineStyle(2.2 * fade + 0.5, PALETTE.lanternWarm, fade * 0.88);
+          g.lineBetween(
+            ix + Math.cos(a) * r0,
+            iy + Math.sin(a) * r0,
+            ix + Math.cos(a) * r1,
+            iy + Math.sin(a) * r1,
+          );
+        }
+      }
+    }
+
+    // Boss phase-transition / Beat-2 tablet-slam / kill seal-shatter calligraphic shockwave
+    if (this.bossPhaseSealRingTimer > 0) {
+      const dur = Math.max(0.01, this.bossPhaseSealRingDuration);
+      const tSeal = clamp(1 - this.bossPhaseSealRingTimer / dur, 0, 1);
+      const easeOut = 1 - (1 - tSeal) * (1 - tSeal) * (1 - tSeal);
+      const fade = Math.pow(1 - tSeal, 1.25);
+      const curR = 26 + easeOut * this.bossPhaseSealRingMaxRadius;
+      const sx = this.bossPhaseSealRingX;
+      const sy = this.bossPhaseSealRingY;
+
+      g.fillStyle(this.bossPhaseSealRingColor, fade * 0.12);
+      g.fillCircle(sx, sy, curR * 0.92);
+      g.lineStyle(6.0 * fade + 1.4, this.bossPhaseSealRingColor, fade * 0.96);
+      g.strokeCircle(sx, sy, curR);
+      g.lineStyle(3.2 * fade + 0.9, PALETTE.inkBlack, fade * 0.86);
+      g.strokeCircle(sx, sy, curR * 0.85);
+      g.lineStyle(1.8 * fade + 0.4, 0xfff3d6, fade * 0.78);
+      g.strokeCircle(sx, sy, curR * 1.05);
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 + tSeal * 0.25;
+        const r0 = curR * 0.74;
+        const r1 = curR * 1.12;
+        g.lineStyle(2.4 * fade + 0.6, PALETTE.inkBlack, fade * 0.75);
+        g.lineBetween(
+          sx + Math.cos(a) * r0,
+          sy + Math.sin(a) * r0,
+          sx + Math.cos(a) * r1,
+          sy + Math.sin(a) * r1,
+        );
       }
     }
 
@@ -6473,7 +7187,21 @@ export class ArenaRenderer {
       }
 
       case 'lantern_cinder_burst': {
-        // Night 14 Thousand Lantern Pavilion cinder zone detonation: vermilion danger rim + radiant lantern-gold inner ring & ember sparks
+        // Night 14 Thousand Lantern Pavilion cinder zone detonation: debounced courtyard shake + vermilion-gold burst
+        if (!this.seenPavilionCinderShakeIds.has(sw.id)) {
+          this.seenPavilionCinderShakeIds.add(sw.id);
+          if (this.seenPavilionCinderShakeIds.size > 24) {
+            this.seenPavilionCinderShakeIds.clear();
+            this.seenPavilionCinderShakeIds.add(sw.id);
+          }
+          if (this.renderTime - this.lastPavilionCinderShakeTime >= 0.18) {
+            this.lastPavilionCinderShakeTime = this.renderTime;
+            this.addTrauma(0.34);
+            this.addCameraKick(0, 1, 4.4);
+          }
+          this.spawnInkBurst(sw.x, sw.y, 6, PALETTE.lanternWarm, 200, 0.72, 12);
+          this.spawnInkBurst(sw.x, sw.y, 4, EMBER_CINNABAR_FILL, 185, 0.65, 10);
+        }
         g.fillStyle(DANGER_VERMILION, fade * 0.17);
         g.fillCircle(sw.x, sw.y, curR);
         g.lineStyle(5.2 * fade + 1.5, DANGER_VERMILION, fade * 0.96);
@@ -6496,7 +7224,21 @@ export class ArenaRenderer {
       }
 
       case 'ink_tide_surge': {
-        // Night 20 Ink Sea Lord abyssal tide eruption: obsidian ink-sea fill + vermilion danger tide crest + calligraphic black inner ring
+        // Night 20 Ink Sea Lord abyssal tide eruption: debounced courtyard shake + obsidian/vermilion droplet spray + calligraphic tide crest
+        if (!this.seenInkTideShakeIds.has(sw.id)) {
+          this.seenInkTideShakeIds.add(sw.id);
+          if (this.seenInkTideShakeIds.size > 24) {
+            this.seenInkTideShakeIds.clear();
+            this.seenInkTideShakeIds.add(sw.id);
+          }
+          if (this.renderTime - this.lastInkTideShakeTime >= 0.18) {
+            this.lastInkTideShakeTime = this.renderTime;
+            this.addTrauma(0.38);
+            this.addCameraKick(0, 1, 5.0);
+          }
+          this.spawnInkBurst(sw.x, sw.y, 7, PALETTE.nightInk, 215, 0.82, 14);
+          this.spawnInkBurst(sw.x, sw.y, 5, DANGER_VERMILION, 200, 0.72, 12);
+        }
         g.fillStyle(PALETTE.nightInk, fade * 0.24);
         g.fillCircle(sw.x, sw.y, curR);
         g.lineStyle(5.6 * fade + 1.6, DANGER_VERMILION, fade * 0.96);
@@ -6608,7 +7350,18 @@ export class ArenaRenderer {
       }
 
       case 'boss_verdict_ring': {
-        // Paper Judge Ink Verdict shockwave: bold vermilion danger rim + heavy calligraphic ink ring & radial ticks
+        // Paper Judge Ink Verdict shockwave: edge-triggered courtyard slam trauma + bold vermilion & ink ring
+        if (!this.seenBossVerdictShakeIds.has(sw.id)) {
+          this.seenBossVerdictShakeIds.add(sw.id);
+          if (this.seenBossVerdictShakeIds.size > 16) {
+            this.seenBossVerdictShakeIds.clear();
+            this.seenBossVerdictShakeIds.add(sw.id);
+          }
+          this.addTrauma(0.38);
+          this.addCameraKick(0, 1, 5.2);
+          this.spawnInkBurst(sw.x, sw.y, 10, PALETTE.inkBlack, 240, 0.92, 16);
+          this.spawnInkBurst(sw.x, sw.y, 6, EMBER_CINNABAR_FILL, 210, 0.78, 14);
+        }
         g.fillStyle(DANGER_VERMILION, fade * 0.16);
         g.fillCircle(sw.x, sw.y, curR);
         g.lineStyle(6.0 * fade + 1.6, DANGER_VERMILION, fade * 0.96);
@@ -7455,6 +8208,44 @@ export class ArenaRenderer {
       this.hurtRingTimer = Math.max(0, this.hurtRingTimer - dt);
     }
 
+    // Boss impact recoil (decays gently at 0.35x during hitstop so kinetic vibration stays crisp!), rings & HUD kick
+    if (this.bossHitRecoilTimer > 0) {
+      const recoilDt = this.hitstopTimer > 0 ? dt * 0.35 : dt;
+      this.bossHitRecoilTimer = Math.max(0, this.bossHitRecoilTimer - recoilDt);
+      if (this.bossHitRecoilTimer === 0) {
+        this.bossHitRecoilStrength = 0;
+        this.bossHitIsExpose = false;
+        this.bossHitIsHeavy = false;
+      }
+    }
+    if (this.bossImpactRingTimer > 0) {
+      this.bossImpactRingTimer = Math.max(0, this.bossImpactRingTimer - dt);
+    }
+    if (this.bossPhaseSealRingTimer > 0) {
+      this.bossPhaseSealRingTimer = Math.max(0, this.bossPhaseSealRingTimer - dt);
+    }
+    if (this.bossExposeCalloutCooldown > 0) {
+      this.bossExposeCalloutCooldown = Math.max(
+        0,
+        this.bossExposeCalloutCooldown - dt,
+      );
+    }
+    if (this.bossHudShakeTimer > 0) {
+      this.bossHudShakeTimer = Math.max(0, this.bossHudShakeTimer - dt);
+      if (this.bossHudShakeTimer === 0) {
+        this.bossHudShakeAmp = 0;
+      }
+    }
+    if (this.bossHudFlashTimer > 0) {
+      this.bossHudFlashTimer = Math.max(0, this.bossHudFlashTimer - dt);
+    }
+    if (this.bossHudPhaseBreakFlashTimer > 0) {
+      this.bossHudPhaseBreakFlashTimer = Math.max(
+        0,
+        this.bossHudPhaseBreakFlashTimer - dt,
+      );
+    }
+
     // Overhead cast callout / final-score number animation
     if (this.castCalloutTimer > 0) {
       this.castCalloutTimer -= dt;
@@ -8163,6 +8954,7 @@ export class ArenaRenderer {
     hpText: Phaser.GameObjects.Text;
   } {
     const cx = Math.round(width * 0.5);
+    this.bossHudBaseX = cx;
     const topY = 104;
     const panelW = 468;
 
@@ -8215,8 +9007,23 @@ export class ArenaRenderer {
         : hasWicks
           ? 134
           : 104;
-    if (this.bossHudContainer.y !== targetY) {
-      this.bossHudContainer.setY(targetY);
+    const hudShakeOffsetX =
+      this.bossHudShakeTimer > 0 && this.shakeScale > 0
+        ? Math.sin(this.renderTime * 115) *
+          this.bossHudShakeAmp *
+          clamp(
+            this.bossHudShakeTimer / Math.max(0.01, this.bossHudShakeDuration),
+            0,
+            1,
+          ) *
+          this.shakeScale
+        : 0;
+    const targetX = this.bossHudBaseX + hudShakeOffsetX;
+    if (
+      Math.abs(this.bossHudContainer.x - targetX) > 0.05 ||
+      this.bossHudContainer.y !== targetY
+    ) {
+      this.bossHudContainer.setPosition(targetX, targetY);
     }
 
     const panelW = 468;
@@ -8237,6 +9044,9 @@ export class ArenaRenderer {
     }
 
     const inTransition = boss.phaseTransitionTimer > 0;
+    const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
+    const flashActive =
+      this.bossHudFlashTimer > 0 || this.bossHudPhaseBreakFlashTimer > 0;
     const isInkSea = boss.bossId === 'ink_sea_lord';
     const isPavilion = boss.bossId === 'thousand_lantern_pavilion';
     const phaseLabel = isInkSea
@@ -8261,9 +9071,11 @@ export class ArenaRenderer {
             : '灯魇 · 墨海之主 · 二相破墨（免伤）'
           : isPavilion && inTransition
             ? '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'
-            : isInkSea || isPavilion
-              ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
-              : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+            : isExposed
+              ? `灯魇 · ${boss.nameZh} · ${phaseLabel} · 露绽易伤`
+              : isInkSea || isPavilion
+                ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
+                : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);
@@ -8279,9 +9091,12 @@ export class ArenaRenderer {
     const qDisplayRatio = Math.round(this.bossDisplayHpRatio * 2000);
     if (
       this.lastBossBarVisible &&
+      !flashActive &&
+      !this.lastBossBarFlashActive &&
       qRatio === this.lastBossBarRatio &&
       qDisplayRatio === this.lastBossBarDisplayRatio &&
       inTransition === this.lastBossBarInTransition &&
+      isExposed === this.lastBossBarExposed &&
       boss.phase === this.lastBossBarPhase &&
       boss.maxPhases === this.lastBossBarMaxPhases
     ) {
@@ -8291,6 +9106,8 @@ export class ArenaRenderer {
     this.lastBossBarRatio = qRatio;
     this.lastBossBarDisplayRatio = qDisplayRatio;
     this.lastBossBarInTransition = inTransition;
+    this.lastBossBarExposed = isExposed;
+    this.lastBossBarFlashActive = flashActive;
     this.lastBossBarPhase = boss.phase;
     this.lastBossBarMaxPhases = boss.maxPhases;
 
@@ -8301,19 +9118,21 @@ export class ArenaRenderer {
     g.fillStyle(PALETTE.nightInk, 0.28);
     g.fillRoundedRect(left + 2, top + 3, panelW, panelH, 6);
 
-    // Warm Xuan-paper card backdrop (#F3ECDD) + crisp 1.5px ink border (#1A1714)
+    // Warm Xuan-paper card backdrop (#F3ECDD) + crisp ink/lantern-gold border
     g.fillStyle(0xf3ecdd, 0.96);
     g.fillRoundedRect(left, top, panelW, panelH, 6);
 
+    const highlightBorder =
+      inTransition || isExposed || this.bossHudPhaseBreakFlashTimer > 0;
     g.lineStyle(
-      inTransition ? 2.2 : 1.5,
-      inTransition ? PALETTE.lanternWarm : PALETTE.inkBlack,
-      0.95,
+      highlightBorder ? 2.2 : 1.5,
+      highlightBorder ? PALETTE.lanternWarm : PALETTE.inkBlack,
+      0.96,
     );
     g.strokeRoundedRect(left, top, panelW, panelH, 6);
 
-    // Subtle decorative cinnabar seal square beside title
-    g.fillStyle(EMBER_CINNABAR_FILL, 0.92);
+    // Subtle decorative cinnabar/gold seal square beside title
+    g.fillStyle(isExposed ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.94);
     g.fillRect(left + 6, top + 7, 4, 9);
 
     // HP bar trough
@@ -8325,10 +9144,21 @@ export class ArenaRenderer {
     g.fillStyle(0x2a241e, 0.9);
     g.fillRoundedRect(barX, barY, barW, barH, 3);
 
-    // Smooth golden damage-drain trail
+    // Smooth golden damage-drain trail (flashes incandescent ivory-gold on heavy/expose impact!)
     const trailW = barW * Math.max(ratio, this.bossDisplayHpRatio);
     if (trailW > 1) {
-      g.fillStyle(PALETTE.lanternWarm, 0.72);
+      const hitFlashFrac =
+        this.bossHudFlashTimer > 0
+          ? clamp(
+              this.bossHudFlashTimer / Math.max(0.01, this.bossHudFlashDuration),
+              0,
+              1,
+            )
+          : 0;
+      g.fillStyle(
+        hitFlashFrac > 0.25 ? 0xfff3d6 : PALETTE.lanternWarm,
+        hitFlashFrac > 0 ? 0.76 + 0.24 * hitFlashFrac : 0.72,
+      );
       g.fillRoundedRect(barX, barY, trailW, barH, 3);
     }
 
@@ -8340,6 +9170,17 @@ export class ArenaRenderer {
       // Top paper-warm specular highlight strip along bar
       g.fillStyle(0xffe6d4, 0.25);
       g.fillRect(barX + 1, barY + 1, Math.max(0, fillW - 2), 3);
+      // Brief incandescent flash sheen across the remaining bar on heavy/expose blows
+      if (this.bossHudFlashTimer > 0) {
+        const sheenAlpha =
+          clamp(
+            this.bossHudFlashTimer / Math.max(0.01, this.bossHudFlashDuration),
+            0,
+            1,
+          ) * (this.bossHudFlashIsExpose ? 0.56 : 0.36);
+        g.fillStyle(this.bossHudFlashIsExpose ? 0xfff3d6 : 0xffffff, sheenAlpha);
+        g.fillRoundedRect(barX, barY, fillW, barH, 3);
+      }
     }
 
     // HP trough crisp ink outline
@@ -8347,11 +9188,16 @@ export class ArenaRenderer {
     g.strokeRoundedRect(barX, barY, barW, barH, 3);
 
     // Phase divider tick notches & indicator pips (33% & 66% for 3-phase Bosses; 50% for 2-phase Bosses)
+    const phaseBreakFlare = clamp(this.bossHudPhaseBreakFlashTimer / 0.42, 0, 1);
     if (boss.maxPhases >= 3) {
       for (let n = 1; n <= 2; n++) {
         const frac = n === 1 ? 1 / 3 : 2 / 3;
         const requiredPhase = n === 1 ? 3 : 2;
         const notchX = barX + barW * frac;
+        if (phaseBreakFlare > 0 && boss.phase === requiredPhase) {
+          g.fillStyle(PALETTE.lanternWarm, phaseBreakFlare * 0.55);
+          g.fillCircle(notchX, barY + barH * 0.5, 8 + (1 - phaseBreakFlare) * 10);
+        }
         g.lineStyle(2.0, 0xf3ecdd, 0.95);
         g.lineBetween(notchX, barY - 1, notchX, barY + barH + 1);
         g.lineStyle(1.2, PALETTE.inkBlack, 0.95);
@@ -8368,6 +9214,10 @@ export class ArenaRenderer {
       }
     } else {
       const notchX = barX + barW * 0.5;
+      if (phaseBreakFlare > 0 && boss.phase >= 2) {
+        g.fillStyle(PALETTE.lanternWarm, phaseBreakFlare * 0.58);
+        g.fillCircle(notchX, barY + barH * 0.5, 8 + (1 - phaseBreakFlare) * 11);
+      }
       g.lineStyle(2.0, 0xf3ecdd, 0.95);
       g.lineBetween(notchX, barY - 1, notchX, barY + barH + 1);
       g.lineStyle(1.2, PALETTE.inkBlack, 0.95);
