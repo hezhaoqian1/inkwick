@@ -535,7 +535,7 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
     assertStepsReplayConsistent(leftMulRightAdd);
   });
 
-  it('金蜡 (+30 筹)、朱砂 (+4 倍)、琉璃 (×1.5 倍) 与焚书生 (烬牌筹码 +50%) 精确叠加', () => {
+  it('金蜡 (+30 筹)、朱砂 (+4 倍)、琉璃 (×1.5 倍) 与焚书生 (烬牌筹码翻倍 ×2) 精确叠加', () => {
     const cards = [
       makeCard('g1', 'ember', 8, 'gold_wax'),
       makeCard('c1', 'ember', 8, 'cinnabar'),
@@ -550,13 +550,13 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
       rng: new SeededRng(77),
     });
     // three_of_a_kind 基础: 34 筹, 3 倍
-    // g1 (ember 8, gold_wax): +8 筹, 焚书生 +4 筹, 金蜡 +30 筹 -> +42 筹
-    // c1 (ember 8, cinnabar): +8 筹, 焚书生 +4 筹, 朱砂 +4 倍 -> +12 筹, mult=7
+    // g1 (ember 8, gold_wax): +8 筹, 焚书生 +8 筹 (×2), 金蜡 +30 筹 -> +46 筹
+    // c1 (ember 8, cinnabar): +8 筹, 焚书生 +8 筹 (×2), 朱砂 +4 倍 -> +16 筹, mult=7
     // z1 (frost 8, glaze): +8 筹, 琉璃 ×1.5 -> mult = 10.5
-    // total chips = 34 + 42 + 12 + 8 = 96, 终乘前 mult = 10.5, three_of_a_kind 威能 ×1.5 -> 15.75, score = Math.round(96 * 15.75) = 1512
-    expect(res.finalChips).toBe(34 + 8 + 4 + GOLD_WAX_CHIPS + 8 + 4 + 8);
+    // total chips = 34 + 46 + 16 + 8 = 104, 终乘前 mult = 10.5, three_of_a_kind 威能 ×1.5 -> 15.75, score = Math.round(104 * 15.75) = 1638
+    expect(res.finalChips).toBe(34 + 8 + 8 + GOLD_WAX_CHIPS + 8 + 8 + 8);
     expect(res.finalMult).toBeCloseTo((3 + CINNABAR_MULT) * GLAZE_MULT_FACTOR * 1.5, 4);
-    expect(res.finalScore).toBe(1512);
+    expect(res.finalScore).toBe(1638);
     assertStepsReplayConsistent(res);
   });
 
@@ -2429,5 +2429,100 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     );
     expect(resIdem.spellModifiers.emberDetonateKeystone).toBe(true);
     expect(resIdem.steps.filter((s) => s.sourceId === 'w_test_keystone_card')).toHaveLength(1);
+  });
+
+  it('§18 稀有组合护栏：玄冰魄 on_held_card 单次施放严守 6 张上限、盘龙电灯严守 +600 筹上限，且 on_held_card chainBonus 同步受限', () => {
+    const frostPair = evaluateHand([makeCard('fp1', 'frost', 9), makeCard('fp2', 'frost', 9)]);
+    const held4 = Array.from({ length: 4 }, (_, i) => makeCard(`hf4_${i}`, 'frost', (i + 1) as Rank));
+    const held6 = Array.from({ length: 6 }, (_, i) => makeCard(`hf6_${i}`, 'frost', (i + 1) as Rank));
+    const held10 = Array.from({ length: 10 }, (_, i) =>
+      makeCard(`hf10_${i}`, 'frost', ((i % 10) + 1) as Rank),
+    );
+
+    const rime4 = scoreHand(frostPair, {
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: held4,
+      rng: new SeededRng('rime-cap-4'),
+    });
+    const rime6 = scoreHand(frostPair, {
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: held6,
+      rng: new SeededRng('rime-cap-6'),
+    });
+    const rime10 = scoreHand(frostPair, {
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: held10,
+      rng: new SeededRng('rime-cap-10'),
+    });
+
+    expect(rime4.steps.filter((s) => s.sourceId === 'wick_eternal_rime')).toHaveLength(4);
+    expect(rime6.steps.filter((s) => s.sourceId === 'wick_eternal_rime')).toHaveLength(6);
+    expect(rime10.steps.filter((s) => s.sourceId === 'wick_eternal_rime')).toHaveLength(6);
+    expect(rime10.finalMult).toBeCloseTo(rime6.finalMult, 6);
+    expect(rime10.finalScore).toBe(rime6.finalScore);
+    expect(rime6.finalScore).toBeGreaterThan(rime4.finalScore);
+    assertStepsReplayConsistent(rime10);
+
+    // on_held_card chainBonus 预扫同步尊重 maxTriggersPerCast（3 张手牌受限为 2 次 chainBonus）
+    const chainCapCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      w_held_chain_cap: {
+        id: 'w_held_chain_cap',
+        name: '限次留雷',
+        sect: 'thunder',
+        rarity: 'rare',
+        category: 'conditional',
+        price: 30,
+        shortEffect: '测试',
+        description: '测试 on_held_card chainBonus 上限',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_held_card',
+            condition: { cardElements: ['thunder'] },
+            maxTriggersPerCast: 2,
+            spellModifier: { chainBonus: 1 },
+          },
+        ],
+      },
+    };
+    const thunderPair = evaluateHand([makeCard('tp1', 'thunder', 5), makeCard('tp2', 'thunder', 5)]);
+    const held4Thunder = Array.from({ length: 4 }, (_, i) =>
+      makeCard(`ht_${i}`, 'thunder', (i + 1) as Rank),
+    );
+    const chainRes = scoreHand(thunderPair, {
+      wicks: [
+        { id: 'w_held_chain_cap', sect: 'thunder', stacks: 0 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      ],
+      wickCatalog: chainCapCatalog,
+      heldCards: held4Thunder,
+      rng: new SeededRng('held-chain-cap'),
+    });
+    // 基础雷 3 跳 + 2 次 chainBonus（被 maxTriggersPerCast=2 拦截而非 4 次）= 5 跳 -> 雷鸣 +70 筹码
+    expect(chainRes.spellModifiers.chainBonus).toBe(2);
+    const roarStep = chainRes.steps.find((s) => s.sourceId === 'wick_thunder_roar');
+    expect(roarStep?.chipsDelta).toBe(5 * 14);
+
+    // 盘龙电灯 +600 筹码硬顶：50 层与 150 层提供完全相同的 +600 筹码
+    const coil50 = scoreHand(thunderPair, {
+      wicks: [{ id: 'wick_coil_lantern', sect: 'thunder', stacks: 50 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('coil-cap-50'),
+    });
+    const coil150 = scoreHand(thunderPair, {
+      wicks: [{ id: 'wick_coil_lantern', sect: 'thunder', stacks: 150 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('coil-cap-150'),
+    });
+    expect(coil50.steps.find((s) => s.sourceId === 'wick_coil_lantern')?.chipsDelta).toBe(600);
+    expect(coil150.steps.find((s) => s.sourceId === 'wick_coil_lantern')?.chipsDelta).toBe(600);
+    expect(coil150.finalScore).toBe(coil50.finalScore);
+    assertStepsReplayConsistent(coil150);
   });
 });

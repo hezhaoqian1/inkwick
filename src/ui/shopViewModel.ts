@@ -227,9 +227,36 @@ export interface WickPurchasePreview {
   readonly badgeLabel: string | null;
   readonly summaryText: string;
   readonly detailNote: string | null;
+  /** 若该灯芯与已装灯芯存在核心机制互斥（如 泼墨全收 ↔ 燃灰窑），给出明确提醒 */
+  readonly conflictWarning: string | null;
+  /** 货架短标互斥提示（存在互斥时覆盖正向契合角标并关闭正向高亮） */
+  readonly conflictBadgeLabel: string | null;
   readonly canEquip: boolean;
   readonly blockReason: string | null;
 }
+
+interface WickConflictRule {
+  readonly conflictingWickId: string;
+  readonly badgeLabel: string;
+  readonly warningText: string;
+}
+
+const WICK_CONFLICT_RULES: Readonly<Record<string, readonly WickConflictRule[]>> = {
+  wick_all_in_ink: [
+    {
+      conflictingWickId: 'wick_ash_kiln',
+      badgeLabel: '互斥·燃灰窑',
+      warningText: '互斥提醒：已装「燃灰窑」，全牌计分会使非计分伴弃牌归零，导致燃灰窑伴弃增幅与 ×2.65 失效',
+    },
+  ],
+  wick_ash_kiln: [
+    {
+      conflictingWickId: 'wick_all_in_ink',
+      badgeLabel: '互斥·泼墨全收',
+      warningText: '互斥提醒：已装「泼墨全收」，全牌计分会使本芯伴弃增幅与 ×2.65 失效',
+    },
+  ],
+};
 
 export interface WeaponPurchasePreview {
   readonly weaponId: WeaponId;
@@ -595,6 +622,20 @@ export function previewWickPurchaseResonance(
         ? instantDiscountNote
         : wickDef?.description ?? null;
 
+  const conflictRules = !alreadyEquipped ? WICK_CONFLICT_RULES[item.wickId] : undefined;
+  let conflictWarning: string | null = null;
+  let conflictBadgeLabel: string | null = null;
+  if (conflictRules) {
+    for (let i = 0; i < conflictRules.length; i++) {
+      const rule = conflictRules[i]!;
+      if (player.wicks.some((w) => w.id === rule.conflictingWickId)) {
+        conflictWarning = rule.warningText;
+        conflictBadgeLabel = rule.badgeLabel;
+        break;
+      }
+    }
+  }
+
   return {
     wickId: item.wickId,
     wickName: item.name,
@@ -606,6 +647,8 @@ export function previewWickPurchaseResonance(
     badgeLabel,
     summaryText,
     detailNote,
+    conflictWarning,
+    conflictBadgeLabel,
     canEquip,
     blockReason,
   };
@@ -781,10 +824,15 @@ export function buildShopShelfViewModels(
         const fallbackTag =
           item.synergyTag ?? (wickDef ? deriveWickSynergyTag(wickDef) : undefined);
         const alreadyEquipped = preview.blockReason === '已装备同名灯芯';
-        synergyTag = item.sold || alreadyEquipped ? fallbackTag : (preview.badgeLabel ?? fallbackTag);
+        const hasConflict = !item.sold && !alreadyEquipped && preview.conflictWarning !== null;
+        synergyTag =
+          item.sold || alreadyEquipped
+            ? fallbackTag
+            : (preview.conflictBadgeLabel ?? preview.badgeLabel ?? fallbackTag);
         synergyMatched =
           !item.sold &&
           !alreadyEquipped &&
+          !hasConflict &&
           (preview.unlockedTiers.length > 0 ||
             preview.sectDeltas.some((d) => d.beforeCount > 0) ||
             preview.instantDiscountNote !== null ||

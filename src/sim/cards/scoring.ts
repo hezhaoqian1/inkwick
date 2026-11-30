@@ -26,6 +26,9 @@ import {
   WickState,
 } from './types';
 
+/** 焚书生默认烬牌筹码倍率（与 src/data/walkers.ts WALKERS_BY_ID.book_burner.emberCardChipMult 对齐） */
+export const BOOK_BURNER_EMBER_CHIP_MULT = 2.0;
+
 /** 单张计分牌最多允许额外重触发的次数（防止灯芯组合死循环） */
 export const MAX_CARD_RETRIGGERS = 8;
 
@@ -840,9 +843,18 @@ export function resolveExpectedThunderChains(
         continue;
       }
       if (rule.phase === 'on_held_card') {
+        const maxTrig =
+          rule.maxTriggersPerCast !== undefined && Number.isFinite(rule.maxTriggersPerCast)
+            ? Math.max(0, Math.floor(rule.maxTriggersPerCast))
+            : Number.POSITIVE_INFINITY;
+        let trigCount = 0;
         for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
+          if (trigCount >= maxTrig) {
+            break;
+          }
           const heldCard = context.heldCards[hIdx]!;
           if (matchesCondition(rule.condition, evaluation, context, derivedMetrics, heldCard)) {
+            trigCount += 1;
             addChainBonus(rule.spellModifier.chainBonus);
           }
         }
@@ -1109,7 +1121,7 @@ function resolveWalkerCardChipMult(
     return context.walkerCardChipMult;
   }
   if (context.walkerId === 'book_burner') {
-    return { ember: 1.5 };
+    return { ember: BOOK_BURNER_EMBER_CHIP_MULT };
   }
   return undefined;
 }
@@ -1315,7 +1327,7 @@ export function scoreHand(
         multAfter: mult,
       });
 
-      // 2b. 行者元素筹码倍率（例如焚书生烬牌筹码 +50%）
+      // 2b. 行者元素筹码倍率（例如焚书生烬牌筹码翻倍 ×2）
       const elementMult = walkerChipMult?.[card.element];
       if (elementMult !== undefined && elementMult !== 1) {
         const bonus = Math.round(baseCardChips * (elementMult - 1));
@@ -1471,14 +1483,23 @@ export function scoreHand(
     if (!def?.scoringRules) {
       continue;
     }
+    const ruleTriggerCounts = new Array<number>(def.scoringRules.length).fill(0);
     for (let hIdx = 0; hIdx < context.heldCards.length; hIdx++) {
       const heldCard = context.heldCards[hIdx]!;
       for (let rIdx = 0; rIdx < def.scoringRules.length; rIdx++) {
         const rule = def.scoringRules[rIdx]!;
-        if (
-          rule.phase === 'on_held_card' &&
-          matchesCondition(rule.condition, evaluation, context, metrics, heldCard)
-        ) {
+        if (rule.phase !== 'on_held_card') {
+          continue;
+        }
+        const maxTrig =
+          rule.maxTriggersPerCast !== undefined && Number.isFinite(rule.maxTriggersPerCast)
+            ? Math.max(0, Math.floor(rule.maxTriggersPerCast))
+            : Number.POSITIVE_INFINITY;
+        if (ruleTriggerCounts[rIdx]! >= maxTrig) {
+          continue;
+        }
+        if (matchesCondition(rule.condition, evaluation, context, metrics, heldCard)) {
+          ruleTriggerCounts[rIdx] = ruleTriggerCounts[rIdx]! + 1;
           applyWickRule(rule, wick, def);
         }
       }

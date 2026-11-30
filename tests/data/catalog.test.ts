@@ -42,6 +42,7 @@ import {
   validateCatalogIntegrity,
 } from '../../src/data';
 import { WEAPON_DEFS } from '../../src/sim/combat/stats';
+import { BOOK_BURNER_EMBER_CHIP_MULT } from '../../src/sim/cards/scoring';
 import {
   HAND_TYPES_ASCENDING,
   type ElementType,
@@ -657,10 +658,29 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     ];
     expect(WALKERS.map((w) => w.id)).toEqual(expectedIds);
 
-    expect(WALKERS_BY_ID.book_burner.emberCardChipMult).toBe(1.5);
-    expect(
-      applyStatModifiers(BASE_PLAYER_STATS, [WALKERS_BY_ID.book_burner.statModifiers]).maxHp,
-    ).toBe(80);
+    // 焚书生方案 A：烬牌筹码翻倍（×2，与 scoring.ts 常量单一真相源对齐）、+8% 伤倍、固定初始生命 -15 且后续加血器物全额不打折
+    expect(WALKERS_BY_ID.book_burner.emberCardChipMult).toBe(BOOK_BURNER_EMBER_CHIP_MULT);
+    expect(WALKERS_BY_ID.book_burner.emberCardChipMult).toBe(2.0);
+    const bookBurnerStart = applyStatModifiers(BASE_PLAYER_STATS, [
+      WALKERS_BY_ID.book_burner.statModifiers,
+    ]);
+    expect(bookBurnerStart.maxHp).toBe(85);
+    expect(bookBurnerStart.damagePct).toBeCloseTo(1.08, 4);
+    const bookBurnerWithOil = applyStatModifiers(BASE_PLAYER_STATS, [
+      WALKERS_BY_ID.book_burner.statModifiers,
+      SHOP_ITEMS_BY_ID.soul_lantern_oil!.statModifiers,
+    ]);
+    expect(bookBurnerWithOil.maxHp).toBe(85 + 45);
+
+    // §18 稀有组合护栏目录校验：玄冰魄 6 张上限、盘龙电灯 +600 筹上限、泼墨全收↔燃灰窑互斥提示
+    expect(WICKS_BY_ID.wick_eternal_rime!.scoringRules?.[0]?.maxTriggersPerCast).toBe(6);
+    expect(WICKS_BY_ID.wick_coil_lantern!.scoringRules?.[0]?.dynamic).toEqual({
+      kind: 'per_stack',
+      addChips: 12,
+      max: 600,
+    });
+    expect(WICKS_BY_ID.wick_all_in_ink!.description).toContain('燃灰窑');
+    expect(WICKS_BY_ID.wick_ash_kiln!.description).toContain('泼墨全收');
 
     expect(WALKERS_BY_ID.frost_wanderer.startingNightExtraFrostCards).toBe(2);
     expect(

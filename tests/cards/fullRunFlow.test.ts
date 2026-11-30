@@ -420,9 +420,10 @@ describe('fullRunFlow — 20 夜端到端模拟、全 6 行者、灯阶 10 与�
     expect(bearer.initialPlayer.maxWeaponSlots).toBe(6);
     expect(bearer.initialPlayer.stats.maxHp).toBe(100);
 
-    // 2. 焚书生：最大生命 -20% (80 HP)，烬牌成牌筹码 +50% 在 CardEngine.cast 真实生效
+    // 2. 焚书生方案 A：初始最大生命 -15 (85 HP，后续加血不打折)、+8% 伤倍，烬牌成牌筹码翻倍 (×2) 在 CardEngine.cast 真实生效
     const burner = createRunSessionSetup({ walkerId: 'book_burner', save, seed: 'w-burner' });
-    expect(burner.initialPlayer.stats.maxHp).toBe(80);
+    expect(burner.initialPlayer.stats.maxHp).toBe(85);
+    expect(burner.initialPlayer.stats.damagePct).toBeCloseTo(1.08, 4);
     const burnerDeck = [{ id: 'e10', element: 'ember' as const, rank: 10, seal: 'none' as const }];
     const bRng = new SeededRng('burner-cast');
     const bEngine = createCardEngine({
@@ -445,8 +446,8 @@ describe('fullRunFlow — 20 夜端到端模拟、全 6 行者、灯阶 10 与�
       },
       bRng,
     );
-    // high_card 基础 8 + 烬10 (+10) + 焚书生 +50% (+5) = 23 筹码
-    expect(bCast!.finalChips).toBe(23);
+    // high_card 基础 8 + 烬10 (+10) + 焚书生翻倍 (+10) = 28 筹码
+    expect(bCast!.finalChips).toBe(28);
 
     // 3. 寒江客：移速 -10% (216)，openingDrawCount: 4 时起手实得 4 + 2 霜 = 6 张（至少 2 霜）
     const frost = createRunSessionSetup({ walkerId: 'frost_wanderer', save, seed: 'w-frost' });

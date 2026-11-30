@@ -2559,6 +2559,19 @@ const INKWICK_UI_CSS = `
   color: #FFF6DC;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.76), 0 0 12px rgba(242, 179, 91, 0.3);
 }
+.iw-wick-preview-banner.is-caution {
+  border-color: rgba(217, 167, 43, 0.78);
+  background: linear-gradient(180deg, rgba(44, 36, 20, 0.97), rgba(24, 20, 14, 0.97));
+  color: #F4E6C5;
+}
+.iw-wick-preview-caution {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #F2D07D;
+  line-height: 1.32;
+  padding: 2px 0;
+  border-top: 1px solid rgba(233, 225, 207, 0.14);
+}
 .iw-wick-preview-banner.is-blocked {
   border-color: rgba(212, 118, 102, 0.72);
   background: linear-gradient(180deg, rgba(50, 24, 20, 0.97), rgba(28, 18, 16, 0.97));

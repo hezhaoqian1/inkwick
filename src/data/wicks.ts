@@ -70,7 +70,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 20,
     shortEffect: '燃尽/伴弃增幅，散牌×2.65',
     description:
-      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +45 筹码、+5 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×2.65。',
+      '本夜每燃尽 1 牌 +2 倍率（上限 +30）；施放时每伴随弃置 1 张非成牌再 +45 筹码、+5 倍率；打出「散牌」且伴随弃置至少 2 张牌时总倍率 ×2.65。（注意：依赖非计分伴弃牌，与「泼墨全收」全牌计分互斥。）',
     flavor: '“满手溢出不是浪费，伴弃杂符亦是替火窑添柴。”',
     scoringRules: [
       {
@@ -397,8 +397,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'legendary',
     category: 'mul_mult',
     price: 42,
-    shortEffect: '手牌+1，每留霜牌 ×1.25',
-    description: '手牌上限 +1；施放后留在手中的每 1 张霜牌都使本次总倍率 ×1.25。',
+    shortEffect: '手+1，留霜×1.25(限6)',
+    description:
+      '手牌上限 +1；施放后留在手中的每 1 张霜牌都使本次总倍率 ×1.25（单次施放最多计入 6 张，上限约 ×3.81）。',
     flavor: '“握霜不发，却令满城墨灵寸步难行。”',
     unlockCondition: '单次施放时手中同时保留至少 4 张霜牌',
     ruleModifiers: {
@@ -409,6 +410,7 @@ export const WICKS: readonly WickDefinition[] = [
         phase: 'on_held_card',
         condition: { cardElements: ['frost'] },
         mulMult: 1.25,
+        maxTriggersPerCast: 6,
       },
     ],
   },
@@ -535,8 +537,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'scaling',
     price: 21,
-    shortEffect: '每10次雷连锁永久+12筹',
-    description: '整局中雷法术每累计触发 10 次连锁弹跳，此灯芯永久获得 +12 筹码。',
+    shortEffect: '每10雷链+12筹(限600)',
+    description:
+      '整局中雷法术每累计触发 10 次连锁弹跳，此灯芯永久获得 +12 筹码（上限 +600 筹码，50 层叠满）。',
     flavor: '“铜丝绕骨蓄余电，越到深夜底气越足。”',
     scoringRules: [
       {
@@ -544,6 +547,7 @@ export const WICKS: readonly WickDefinition[] = [
         dynamic: {
           kind: 'per_stack',
           addChips: 12,
+          max: 600,
         },
       },
     ],
@@ -953,7 +957,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 30,
     shortEffect: '全牌计分，≥3张散牌×2.6',
     description:
-      '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出至少 3 张牌的「散牌」时 +60 筹码、+8 倍率、总倍率 ×2.6 且范围 ×1.4；代价是施放冷却 +0.25 秒。',
+      '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出至少 3 张牌的「散牌」时 +60 筹码、+8 倍率、总倍率 ×2.6 且范围 ×1.4；代价是施放冷却 +0.25 秒。（注意：全牌计分会使非计分伴弃牌归零，与「燃灰窑」互斥。）',
     flavor: '“大笔一挥不问主次，散墨亦可泼出满纸浓势。”',
     ruleModifiers: {
       allCardsScore: true,
