@@ -727,6 +727,21 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(getShopRerollPrice(1, 0)).toBe(4);
     expect(getShopRerollPrice(1, 2)).toBe(8);
     expect(getShopRerollPrice(1, 0, 1.15)).toBe(5);
+    expect(getShopRerollPrice(2, 0)).toBe(4);
+    expect(getShopRerollPrice(2, 1)).toBe(6);
+
+    // N3+ 分阶段刷新定价与第 4 刷起防狂刷二阶加价（N1–N2 保持 4/6/8 不变）
+    expect(getShopRerollPrice(3, 0)).toBe(5);
+    expect(getShopRerollPrice(3, 1)).toBe(8);
+    expect(getShopRerollPrice(3, 2)).toBe(11);
+    expect(getShopRerollPrice(3, 3)).toBe(16); // 第 4 刷：5 + 9 + 2
+    expect(getShopRerollPrice(10, 0)).toBe(8);
+    expect(getShopRerollPrice(10, 1)).toBe(12);
+    expect(getShopRerollPrice(10, 3)).toBe(24); // 8 + 12 + 4
+    expect(getShopRerollPrice(19, 0)).toBe(13);
+    expect(getShopRerollPrice(19, 1)).toBe(19);
+    expect(getShopRerollPrice(19, 3)).toBe(37); // 13 + 18 + 6
+    expect(getShopRerollPrice(19, 4)).toBe(55); // 13 + 24 + 18
 
     expect(ITEM_RARITY_WEIGHTS_BY_PHASE.early.legendary).toBe(0);
     expect(ITEM_RARITY_WEIGHTS_BY_PHASE.mid.legendary).toBeGreaterThan(0);

@@ -2718,7 +2718,7 @@ describe('shop — 夜市第 4 类：灯芯货架池（职能标签 / 双并蒂�
       expect(rerolled.ok).toBe(true);
       if (!rerolled.ok) return;
       state = rerolled.state;
-      curPlayer = rerolled.player;
+      curPlayer = { ...rerolled.player, inkDrops: 999999 };
       const wickSlots = state.slots.filter((s): s is WickShelfItem => s.category === 'wick');
       for (const slot of wickSlots) {
         expect(slot.isTwin).toBe(false);
@@ -3410,5 +3410,63 @@ describe('shop — 夜市第 5 类：兵刃货架池（职能与阶位词条 / �
     expect(soldWeapon.ok).toBe(true);
     if (!soldWeapon.ok) return;
     expect(soldWeapon.player.weapons).toHaveLength(1);
+  });
+
+  it('N3–N19 分阶段刷新递增曲线：N1–N2 保持 4/6/8、N3+ 夜阶抬升与第 4 刷二阶加速，且 5 杂首刷免费与商灯折扣正常叠加', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 2000);
+    const s1 = openNightShop(1, basePlayer, [], new SeededRng('rr-curve-1'));
+    const s2 = openNightShop(2, basePlayer, [], new SeededRng('rr-curve-2'));
+    const s10 = openNightShop(10, basePlayer, [], new SeededRng('rr-curve-10'));
+    const s19 = openNightShop(19, basePlayer, [], new SeededRng('rr-curve-19'));
+
+    expect(getCurrentRerollPrice(s1)).toBe(4);
+    expect(getCurrentRerollPrice(s2)).toBe(4);
+    expect(getCurrentRerollPrice({ ...s1, rerollCount: 2 })).toBe(8);
+    expect(getCurrentRerollPrice(s10)).toBe(8);
+    expect(getCurrentRerollPrice({ ...s10, rerollCount: 3 })).toBe(24);
+    expect(getCurrentRerollPrice(s19)).toBe(13);
+    expect(getCurrentRerollPrice({ ...s19, rerollCount: 3 })).toBe(37);
+    expect(getCurrentRerollPrice({ ...s19, rerollCount: 4 })).toBe(55);
+
+    // 真实连续 5 次刷新递增扣费
+    let curState = s19;
+    let curPlayer = basePlayer;
+    const rng = new SeededRng('rr-5-times-n19');
+    const paidCosts: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const rr = rerollShop(curState, curPlayer, rng);
+      expect(rr.ok).toBe(true);
+      if (!rr.ok) return;
+      paidCosts.push(rr.cost);
+      curState = rr.state;
+      curPlayer = rr.player;
+    }
+    expect(paidCosts).toEqual([13, 19, 25, 37, 55]);
+
+    // 5 杂共鸣第 19 夜首刷免费省 13 墨，第 2 刷仍按 19 墨起算（无夜市商灯时）
+    const fiveMiscPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+        { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const s19Misc = openNightShop(19, fiveMiscPlayer, [], new SeededRng('rr-misc-19'));
+    expect(getCurrentRerollPrice(s19Misc, fiveMiscPlayer)).toBe(0);
+    expect(getCurrentRerollPrice({ ...s19Misc, rerollCount: 1 }, fiveMiscPlayer)).toBe(19);
+
+    // 装备夜市商灯（0.85×）叠加第 19 夜刷新曲线：首刷 11 墨、第 2 刷 16 墨（5 杂+商灯仍首刷 0 墨、第 2 刷 16 墨）
+    const peddlerPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+    };
+    const s19Peddler = openNightShop(19, peddlerPlayer, [], new SeededRng('rr-peddler-19'));
+    expect(getCurrentRerollPrice(s19Peddler, peddlerPlayer)).toBe(Math.round(13 * 0.85)); // 11
+    expect(getCurrentRerollPrice({ ...s19Peddler, rerollCount: 1 }, peddlerPlayer)).toBe(
+      Math.round(19 * 0.85),
+    ); // 16
   });
 });

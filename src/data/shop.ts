@@ -199,12 +199,30 @@ export const SHOP_SHELF_CONFIG: ShopShelfConfig = {
   manuals: 1,
 };
 
-/** 夜市刷新定价规则 */
+/** 夜市刷新定价规则（N1–N2 保持 4/6/8 平缓入门；N3 起按夜阶平稳抬升基础价并加强连刷防滥刷斜率） */
 export const SHOP_REROLL_CONFIG: ShopRerollConfig = {
   basePrice: 4,
   incrementPerReroll: 2,
-  nightsPerBaseStep: 4,
+  nightsPerBaseStep: 2,
 };
+
+/**
+ * 夜市刷新分阶段递增参数（对齐 docs/BALANCE.md §17）：
+ * - 第 1–2 夜：首刷 4 墨、每刷 +2 墨（4 / 6 / 8 / 10），保护前两夜精准找牌体验；
+ * - 第 3–6 夜：首刷 5–6 墨、每刷 +3 墨，第 4 刷起（rerollCount >= 3）额外触发防狂刷二阶加价（步长 +2）；
+ * - 第 7–13 夜：首刷 7–10 墨、每刷 +4 墨，第 4 刷起二阶加价（步长 +4）；
+ * - 第 14–20 夜：首刷 10–13 墨、每刷 +6 墨，第 4 刷起二阶加价（步长 +6）。
+ */
+export const SHOP_REROLL_ESCALATION = {
+  freeBaselineNights: 2,
+  surgeThresholdRerolls: 3,
+  earlyStepN3ToN6: 3,
+  midStepN7ToN13: 4,
+  lateStepN14Plus: 6,
+  earlySurgeStep: 2,
+  midSurgeStep: 4,
+  lateSurgeStep: 6,
+} as const;
 
 /** 夜市墨滴利息规则：每 25 墨滴 +1，上限 +5（125 墨滴吃满） */
 export const SHOP_INTEREST_CONFIG: ShopInterestConfig = {
@@ -435,15 +453,39 @@ export const MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE: Readonly<{
   late: { common: 14, uncommon: 24, rare: 36, legendary: 26 },
 };
 
-/** 计算第 night 夜、本夜已刷新 rerollCount 次时的下次刷新价格 */
+/** 计算第 night 夜、本夜已刷新 rerollCount 次时的下次刷新价格（N1–N2 保持 4/6/8；N3+ 按夜阶与连刷次数递增） */
 export function getShopRerollPrice(night: number, rerollCount: number, priceMult = 1): number {
-  const safeNight = Math.max(1, night);
-  const safeCount = Math.max(0, rerollCount);
+  const safeNight = Number.isFinite(night) ? Math.max(1, Math.floor(night)) : 1;
+  const safeCount = Number.isFinite(rerollCount) ? Math.max(0, Math.floor(rerollCount)) : 0;
+  const safeMult = Number.isFinite(priceMult) && priceMult > 0 ? priceMult : 1;
+
+  if (safeNight <= SHOP_REROLL_ESCALATION.freeBaselineNights) {
+    const raw = SHOP_REROLL_CONFIG.basePrice + safeCount * SHOP_REROLL_CONFIG.incrementPerReroll;
+    return Math.max(1, Math.round(raw * safeMult));
+  }
+
   const base =
     SHOP_REROLL_CONFIG.basePrice +
     Math.floor((safeNight - 1) / SHOP_REROLL_CONFIG.nightsPerBaseStep);
-  const raw = base + safeCount * SHOP_REROLL_CONFIG.incrementPerReroll;
-  return Math.max(1, Math.round(raw * priceMult));
+  const linearStep =
+    safeNight <= 6
+      ? SHOP_REROLL_ESCALATION.earlyStepN3ToN6
+      : safeNight <= 13
+        ? SHOP_REROLL_ESCALATION.midStepN7ToN13
+        : SHOP_REROLL_ESCALATION.lateStepN14Plus;
+  const surgeStep =
+    safeNight <= 6
+      ? SHOP_REROLL_ESCALATION.earlySurgeStep
+      : safeNight <= 13
+        ? SHOP_REROLL_ESCALATION.midSurgeStep
+        : SHOP_REROLL_ESCALATION.lateSurgeStep;
+  const extraBeyondThreshold = Math.max(
+    0,
+    safeCount - (SHOP_REROLL_ESCALATION.surgeThresholdRerolls - 1),
+  );
+  const quadraticSurge = ((extraBeyondThreshold * (extraBeyondThreshold + 1)) / 2) * surgeStep;
+  const raw = base + safeCount * linearStep + quadraticSurge;
+  return Math.max(1, Math.round(raw * safeMult));
 }
 
 /** 计算夜末结算利息（可选 maxInterestOverride 支持每日异象「惜墨守财」上限 +2 等规则） */
