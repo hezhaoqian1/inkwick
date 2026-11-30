@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { PALETTE_HEX, type EnemyId } from '../sim/contracts';
+import { PALETTE_HEX, type EnemyId, type WalkerId } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 
 export const TEXTURE_KEYS = {
@@ -17,8 +17,15 @@ export const TEXTURE_KEYS = {
   ENEMY_INKSTONE_GOLEM: 'enemy-inkstone_golem',
   ENEMY_TALISMAN_DOLL: 'enemy-talisman_doll',
   ENEMY_NIGHT_WATCHMAN: 'enemy-night_watchman',
-  // Player & World VFX
+  // Player & 6 Distinct Walker Silhouettes (PLAYER_LANTERN aliases Lantern Bearer)
   PLAYER_LANTERN: 'player-lantern',
+  WALKER_LANTERN_BEARER: 'player-lantern',
+  WALKER_BOOK_BURNER: 'walker-book_burner',
+  WALKER_FROST_WANDERER: 'walker-frost_wanderer',
+  WALKER_THUNDER_DISCIPLE: 'walker-thunder_disciple',
+  WALKER_FACELESS_ACTOR: 'walker-faceless_actor',
+  WALKER_GAMBLER: 'walker-gambler',
+  PLAYER_WALKER_GLOW: 'player-walker-glow',
   LANTERN_GLOW: 'lantern-glow',
   INK_DROP: 'ink-drop',
   INK_SPLAT: 'ink-splat',
@@ -106,6 +113,115 @@ export const ENEMY_VISUAL_SPECS: Readonly<Record<EnemyId, EnemyVisualSpec>> = {
     rotateMode: 'upright',
   },
 };
+
+export type WalkerAmbientMotif =
+  | 'lantern_sparks'
+  | 'scroll_ash'
+  | 'frost_petals'
+  | 'thunder_beads'
+  | 'shadow_ribbons'
+  | 'coin_pips';
+
+export interface WalkerVisualStyle {
+  readonly walkerId: WalkerId;
+  readonly textureKey: InkTextureKey;
+  /** Soft additive halo tint — strictly NO danger red/crimson per ART_UI_DIRECTION §7 */
+  readonly glowTint: number;
+  readonly glowAlpha: number;
+  readonly glowScale: number;
+  /** Solid silhouette fill tint for dash afterimages */
+  readonly afterimageTint: number;
+  readonly afterimageAlpha: number;
+  /** Subtle ambient charm/orbit motif color around the walker */
+  readonly ambientColor: number;
+  readonly ambientMotif: WalkerAmbientMotif;
+}
+
+export const ALL_WALKER_VISUAL_IDS: readonly WalkerId[] = [
+  'lantern_bearer',
+  'book_burner',
+  'frost_wanderer',
+  'thunder_disciple',
+  'faceless_actor',
+  'gambler',
+] as const;
+
+export const WALKER_VISUAL_STYLES: Readonly<Record<WalkerId, WalkerVisualStyle>> = {
+  lantern_bearer: {
+    walkerId: 'lantern_bearer',
+    textureKey: TEXTURE_KEYS.WALKER_LANTERN_BEARER,
+    glowTint: 0xf2b35b, // warm candle gold
+    glowAlpha: 0.42,
+    glowScale: 1.06,
+    afterimageTint: 0x1a1714, // jet sumi ink
+    afterimageAlpha: 0.52,
+    ambientColor: 0xf2b35b,
+    ambientMotif: 'lantern_sparks',
+  },
+  book_burner: {
+    walkerId: 'book_burner',
+    textureKey: TEXTURE_KEYS.WALKER_BOOK_BURNER,
+    glowTint: 0xe8a656, // warm amber gold (§7: strictly NO danger crimson/vermilion halo!)
+    glowAlpha: 0.44,
+    glowScale: 1.08,
+    afterimageTint: 0x3b261b, // charred walnut soot
+    afterimageAlpha: 0.54,
+    ambientColor: 0xd99b43,
+    ambientMotif: 'scroll_ash',
+  },
+  frost_wanderer: {
+    walkerId: 'frost_wanderer',
+    textureKey: TEXTURE_KEYS.WALKER_FROST_WANDERER,
+    glowTint: 0x68b8c9, // pale frost cyan
+    glowAlpha: 0.43,
+    glowScale: 1.07,
+    afterimageTint: 0x1c3d47, // deep river teal-ink
+    afterimageAlpha: 0.52,
+    ambientColor: 0x3e7c8c,
+    ambientMotif: 'frost_petals',
+  },
+  thunder_disciple: {
+    walkerId: 'thunder_disciple',
+    textureKey: TEXTURE_KEYS.WALKER_THUNDER_DISCIPLE,
+    glowTint: 0xebd15c, // luminous thunder gold
+    glowAlpha: 0.44,
+    glowScale: 1.09,
+    afterimageTint: 0x3d3214, // dark bronze-ink
+    afterimageAlpha: 0.53,
+    ambientColor: 0xd9a72b,
+    ambientMotif: 'thunder_beads',
+  },
+  faceless_actor: {
+    walkerId: 'faceless_actor',
+    textureKey: TEXTURE_KEYS.WALKER_FACELESS_ACTOR,
+    glowTint: 0x9c78bd, // misty shadow violet
+    glowAlpha: 0.44,
+    glowScale: 1.08,
+    afterimageTint: 0x2d1d3d, // deep plum-ink
+    afterimageAlpha: 0.55,
+    ambientColor: 0x6b4a8a,
+    ambientMotif: 'shadow_ribbons',
+  },
+  gambler: {
+    walkerId: 'gambler',
+    textureKey: TEXTURE_KEYS.WALKER_GAMBLER,
+    glowTint: 0xd4a45a, // antique brass gold
+    glowAlpha: 0.42,
+    glowScale: 1.06,
+    afterimageTint: 0x33291e, // lacquered ebony-bronze
+    afterimageAlpha: 0.52,
+    ambientColor: 0xc9963e,
+    ambientMotif: 'coin_pips',
+  },
+};
+
+export function getWalkerVisualStyle(walkerId: WalkerId): WalkerVisualStyle {
+  return WALKER_VISUAL_STYLES[walkerId] ?? WALKER_VISUAL_STYLES.lantern_bearer;
+}
+
+export function getWalkerTextureKey(walkerId: WalkerId): InkTextureKey {
+  return getWalkerVisualStyle(walkerId).textureKey;
+}
 
 function createCanvas(
   scene: Phaser.Scene,
@@ -861,7 +977,520 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fillRect(cx - 6.5, cy + ry - 1.6, 13, 4.0);
   });
 
-  // Lantern Glow — Pure warm #F2B35B additive halo
+  // W2. Book Burner (焚书生) — Scroll-winged square scholar lantern + flat cinnabar pendant (ZERO red outer stroke/glow per §7)
+  createCanvas(scene, TEXTURE_KEYS.WALKER_BOOK_BURNER, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.48;
+
+    // Soft warm amber halo (#E8A656 — §7 safe, zero danger red)
+    const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+    halo.addColorStop(0, 'rgba(232, 166, 86, 0.40)');
+    halo.addColorStop(0.65, 'rgba(232, 166, 86, 0.12)');
+    halo.addColorStop(1, 'rgba(232, 166, 86, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Splayed open scroll-page wings flanking left & right (distinct wide scholar silhouette at 24px!)
+    const drawScrollWing = (dir: -1 | 1) => {
+      ctx.fillStyle = '#F5EDD9';
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * 10, cy - 11);
+      ctx.quadraticCurveTo(cx + dir * 21, cy - 15, cx + dir * 27, cy - 8);
+      ctx.lineTo(cx + dir * 24, cy + 9);
+      ctx.quadraticCurveTo(cx + dir * 18, cy + 12, cx + dir * 10, cy + 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = PALETTE_HEX.inkBlack;
+      ctx.lineWidth = 2.1;
+      ctx.stroke();
+
+      // Tiny dry-brush text lines on open book pages
+      ctx.strokeStyle = 'rgba(26, 23, 20, 0.42)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * 16, cy - 7);
+      ctx.lineTo(cx + dir * 15, cy + 5);
+      ctx.moveTo(cx + dir * 21, cy - 6);
+      ctx.lineTo(cx + dir * 20, cy + 5);
+      ctx.stroke();
+    };
+    drawScrollWing(-1);
+    drawScrollWing(1);
+
+    // Top ring finial
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 22, 2.7, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Bottom flat-filled cinnabar scroll pendant (pure interior fill #C8412D, NO red stroke or glow!)
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.moveTo(cx - 4.5, cy + 16);
+    ctx.lineTo(cx + 4.5, cy + 16);
+    ctx.lineTo(cx + 3.2, cy + 25.5);
+    ctx.lineTo(cx, cy + 28.5);
+    ctx.lineTo(cx - 3.2, cy + 25.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Central square scholar lantern body
+    const bw = 22;
+    const bh = 28;
+    const bx = cx - bw * 0.5;
+    const by = cy - bh * 0.5;
+    const paperGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 18);
+    paperGrad.addColorStop(0.0, '#FFFDF7');
+    paperGrad.addColorStop(0.55, '#F8F0DF');
+    paperGrad.addColorStop(1.0, '#E8DAC0');
+    ctx.fillStyle = paperGrad;
+    ctx.fillRect(bx, by, bw, bh);
+
+    // Warm amber interior lamp core + small flat cinnabar scholar seal stamp inside
+    const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, 11);
+    core.addColorStop(0, 'rgba(232, 166, 86, 0.62)');
+    core.addColorStop(0.7, 'rgba(232, 166, 86, 0.16)');
+    core.addColorStop(1, 'rgba(232, 166, 86, 0)');
+    ctx.fillStyle = core;
+    ctx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
+
+    // Internal flat cinnabar vertical seal accent & dark ink book spine stroke
+    ctx.fillStyle = '#C8412D';
+    ctx.fillRect(cx - 3.2, cy - 5, 6.4, 10);
+    ctx.fillStyle = '#FFF7EA';
+    ctx.fillRect(cx - 1.1, cy - 3, 2.2, 6);
+
+    // Crisp jet-ink square frame + upper/lower wooden scroll rollers
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.fillRect(bx - 3, by - 3.5, bw + 6, 4.5);
+    ctx.fillRect(bx - 3, by + bh - 1, bw + 6, 4.2);
+  });
+
+  // W3. Frost Wanderer (寒江客) — Wide conical woven bamboo hat (斗笠) over pale #3E7C8C frost lantern + snow flecks
+  createCanvas(scene, TEXTURE_KEYS.WALKER_FROST_WANDERER, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.56;
+
+    // Soft pale frost-cyan halo
+    const halo = ctx.createRadialGradient(cx, cy - 2, 7, cx, cy - 2, 29);
+    halo.addColorStop(0, 'rgba(104, 184, 201, 0.42)');
+    halo.addColorStop(0.65, 'rgba(62, 124, 140, 0.14)');
+    halo.addColorStop(1, 'rgba(62, 124, 140, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 2, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hanging slender frost-teal tassel beneath lantern
+    ctx.strokeStyle = '#3E7C8C';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 2, cy + 14);
+    ctx.lineTo(cx - 3.5, cy + 23);
+    ctx.moveTo(cx + 2, cy + 14);
+    ctx.lineTo(cx + 3.5, cy + 23);
+    ctx.stroke();
+
+    // Slender pale-ice paper lantern hanging beneath the bamboo hat
+    const rx = 11.5;
+    const ry = 13.5;
+    const bodyGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, ry + 1);
+    bodyGrad.addColorStop(0.0, '#F7FCFD');
+    bodyGrad.addColorStop(0.55, '#E4F2F5');
+    bodyGrad.addColorStop(1.0, '#C5DEE4');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Luminous #3E7C8C frost-cyan core & 6-spoke miniature snow crystal
+    const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, 9.5);
+    core.addColorStop(0, 'rgba(62, 124, 140, 0.65)');
+    core.addColorStop(0.65, 'rgba(62, 124, 140, 0.20)');
+    core.addColorStop(1, 'rgba(62, 124, 140, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx - 1, ry - 1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#3E7C8C';
+    ctx.lineWidth = 1.25;
+    for (let s = 0; s < 3; s++) {
+      const a = (s / 3) * Math.PI;
+      ctx.beginPath();
+      ctx.moveTo(cx - Math.cos(a) * 5.2, cy - Math.sin(a) * 5.2);
+      ctx.lineTo(cx + Math.cos(a) * 5.2, cy + Math.sin(a) * 5.2);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.fillRect(cx - 5.5, cy + ry - 1.5, 11, 3.6);
+
+    // Wide unmistakable conical bamboo hat (宽檐斗笠, spans 54px across!)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx, 8);
+    ctx.quadraticCurveTo(cx + 14, 20, cx + 27, 29);
+    ctx.quadraticCurveTo(cx, 24.5, cx - 27, 29);
+    ctx.quadraticCurveTo(cx - 14, 20, cx, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pale Xuan-paper woven bamboo hat ribs & snow-dusted brim flecks
+    ctx.strokeStyle = 'rgba(243, 236, 221, 0.78)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(cx, 10.5);
+    ctx.lineTo(cx - 19, 26.5);
+    ctx.moveTo(cx, 10.5);
+    ctx.lineTo(cx - 8, 25);
+    ctx.moveTo(cx, 10.5);
+    ctx.lineTo(cx + 8, 25);
+    ctx.moveTo(cx, 10.5);
+    ctx.lineTo(cx + 19, 26.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#F7FCFD';
+    ctx.beginPath();
+    ctx.arc(cx - 16, 23, 1.8, 0, Math.PI * 2);
+    ctx.arc(cx + 12, 21.5, 1.6, 0, Math.PI * 2);
+    ctx.arc(cx + 21, 26.5, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // W4. Thunder Disciple (雷公徒) — Hexagonal bronze-bell lantern + twin hanging side chime bells + #D9A72B thunder core
+  createCanvas(scene, TEXTURE_KEYS.WALKER_THUNDER_DISCIPLE, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // Luminous thunder-gold halo
+    const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+    halo.addColorStop(0, 'rgba(235, 209, 92, 0.46)');
+    halo.addColorStop(0.65, 'rgba(217, 167, 43, 0.14)');
+    halo.addColorStop(1, 'rgba(217, 167, 43, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twin hanging bronze chime bells (挂铃耳坠) on left & right upturned eaves
+    const drawSideBell = (dir: -1 | 1) => {
+      const bx = cx + dir * 21.5;
+      const by = cy + 2;
+      ctx.strokeStyle = PALETTE_HEX.inkBlack;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * 16, cy - 8);
+      ctx.lineTo(bx, cy - 7);
+      ctx.lineTo(bx, by - 3);
+      ctx.stroke();
+
+      ctx.fillStyle = '#D9A72B';
+      ctx.beginPath();
+      ctx.arc(bx, by + 1, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PALETTE_HEX.inkBlack;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF7D6';
+      ctx.beginPath();
+      ctx.arc(bx - 1.2, by - 0.5, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawSideBell(-1);
+    drawSideBell(1);
+
+    // Sharp brass spire finial at top + bronze tail knot below
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx, 6);
+    ctx.lineTo(cx + 4.5, 15);
+    ctx.lineTo(cx - 4.5, 15);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#D9A72B';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 17);
+    ctx.lineTo(cx, cy + 25.5);
+    ctx.stroke();
+
+    // Hexagonal bronze-framed pavilion lantern body (distinct sharp 6-sided outline!)
+    const drawHex = (rx: number, ry: number) => {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - ry);
+      ctx.lineTo(cx + rx, cy - ry * 0.48);
+      ctx.lineTo(cx + rx, cy + ry * 0.48);
+      ctx.lineTo(cx, cy + ry);
+      ctx.lineTo(cx - rx, cy + ry * 0.48);
+      ctx.lineTo(cx - rx, cy - ry * 0.48);
+      ctx.closePath();
+    };
+
+    const bodyGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 18);
+    bodyGrad.addColorStop(0.0, '#FFFDF0');
+    bodyGrad.addColorStop(0.45, '#FBF1CC');
+    bodyGrad.addColorStop(1.0, '#E3CE84');
+    ctx.fillStyle = bodyGrad;
+    drawHex(15, 17);
+    ctx.fill();
+
+    // Vibrant #D9A72B thunder-gold core & crisp zig-zag thunder glyph
+    const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, 11);
+    core.addColorStop(0, 'rgba(217, 167, 43, 0.72)');
+    core.addColorStop(0.7, 'rgba(217, 167, 43, 0.18)');
+    core.addColorStop(1, 'rgba(217, 167, 43, 0)');
+    ctx.fillStyle = core;
+    drawHex(13.5, 15.5);
+    ctx.fill();
+
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.0;
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    ctx.moveTo(cx + 2.5, cy - 8.5);
+    ctx.lineTo(cx - 3.5, cy - 0.5);
+    ctx.lineTo(cx + 2.8, cy - 0.5);
+    ctx.lineTo(cx - 2.5, cy + 8.5);
+    ctx.stroke();
+
+    // Upturned pagoda eave rim + bold jet-ink hexagonal frame
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.6;
+    drawHex(15, 17);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#D9A72B';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, cy - 9.5);
+    ctx.quadraticCurveTo(cx, cy - 19, cx + 18, cy - 9.5);
+    ctx.stroke();
+  });
+
+  // W5. Faceless Actor (无面伶) — Yin-Yang split opera-mask lantern (half Xuan white / half jet ink) + #6B4A8A violet ribbon ears
+  createCanvas(scene, TEXTURE_KEYS.WALKER_FACELESS_ACTOR, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // Soft misty shadow-violet halo
+    const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+    halo.addColorStop(0, 'rgba(156, 120, 189, 0.42)');
+    halo.addColorStop(0.65, 'rgba(107, 74, 138, 0.14)');
+    halo.addColorStop(1, 'rgba(107, 74, 138, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twin sweeping #6B4A8A shadow-violet opera silk ear ribbons (影紫飘带耳)
+    const drawRibbon = (dir: -1 | 1) => {
+      ctx.fillStyle = '#6B4A8A';
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * 13, cy - 6);
+      ctx.bezierCurveTo(
+        cx + dir * 24,
+        cy - 13,
+        cx + dir * 29,
+        cy - 2,
+        cx + dir * 25,
+        cy + 13,
+      );
+      ctx.quadraticCurveTo(cx + dir * 20, cy + 5, cx + dir * 13, cy + 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = PALETTE_HEX.inkBlack;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    };
+    drawRibbon(-1);
+    drawRibbon(1);
+
+    // Twin curved opera headpiece plumes on crown
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy - 16);
+    ctx.quadraticCurveTo(cx - 12, cy - 25, cx - 18, cy - 21);
+    ctx.moveTo(cx + 5, cy - 16);
+    ctx.quadraticCurveTo(cx + 12, cy - 25, cx + 18, cy - 21);
+    ctx.stroke();
+
+    // Oval opera-mask lantern body split crisply into Left Xuan White / Right Jet Ink
+    const rx = 14.5;
+    const ry = 17.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Left half: pure bright Xuan paper white
+    ctx.fillStyle = '#FAF5E8';
+    ctx.fillRect(cx - rx - 2, cy - ry - 2, rx + 2, ry * 2 + 4);
+
+    // Right half: deep jet sumi ink with subtle curved Yin-Yang S-seam
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - ry - 2);
+    ctx.bezierCurveTo(cx + 4, cy - ry * 0.35, cx - 4, cy + ry * 0.35, cx, cy + ry + 2);
+    ctx.lineTo(cx + rx + 2, cy + ry + 2);
+    ctx.lineTo(cx + rx + 2, cy - ry - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Violet opera brow accent along center crown
+    ctx.fillStyle = '#6B4A8A';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 12);
+    ctx.lineTo(cx + 3.5, cy - 7.5);
+    ctx.lineTo(cx, cy - 3.5);
+    ctx.lineTo(cx - 3.5, cy - 7.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Left eye (ink slit on white face) & Right eye (pale paper slit on black face)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.ellipse(cx - 6.8, cy - 1, 3.8, 1.8, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FAF5E8';
+    ctx.beginPath();
+    ctx.ellipse(cx + 6.8, cy - 1, 3.8, 1.8, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Outer crisp ink rim + violet bottom tassel
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#6B4A8A';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + ry);
+    ctx.lineTo(cx, cy + ry + 7.5);
+    ctx.stroke();
+  });
+
+  // W6. Gambler (赌客) — Tilted bone-ivory square dice lantern + ink pips + antique brass coin crown & gold tassels
+  createCanvas(scene, TEXTURE_KEYS.WALKER_GAMBLER, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+
+    // Soft antique brass-gold halo
+    const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+    halo.addColorStop(0, 'rgba(212, 164, 90, 0.42)');
+    halo.addColorStop(0.65, 'rgba(201, 150, 62, 0.13)');
+    halo.addColorStop(1, 'rgba(201, 150, 62, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Round antique brass coin with square center hole crowning the dice lantern (古铜钱顶饰)
+    ctx.fillStyle = '#D4A45A';
+    ctx.beginPath();
+    ctx.arc(cx, 12.5, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.fillRect(cx - 2.1, 10.4, 4.2, 4.2);
+
+    // Twin antique bronze-gold coin tassels dangling below
+    ctx.strokeStyle = '#D4A45A';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy + 14.5);
+    ctx.lineTo(cx - 7, cy + 24.5);
+    ctx.moveTo(cx + 5, cy + 14.5);
+    ctx.lineTo(cx + 7, cy + 24.5);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(cx - 7, cy + 25, 2.0, 0, Math.PI * 2);
+    ctx.arc(cx + 7, cy + 25, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Slightly tilted square ivory bone-dice lantern body (distinct geometric dice block!)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-0.12);
+
+    const s = 27;
+    const hs = s * 0.5;
+    const diceGrad = ctx.createRadialGradient(-2, -2, 2, 0, 0, 19);
+    diceGrad.addColorStop(0.0, '#FFFDF7');
+    diceGrad.addColorStop(0.65, '#F5ECE0');
+    diceGrad.addColorStop(1.0, '#DFCEB2');
+    ctx.fillStyle = diceGrad;
+    ctx.beginPath();
+    ctx.roundRect(-hs, -hs, s, s, 5.5);
+    ctx.fill();
+
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.roundRect(-hs, -hs, s, s, 5.5);
+    ctx.stroke();
+
+    // Bold 5-pip ivory dice layout (4 jet-ink corner pips + 1 flat interior cinnabar center pip — zero outer red!)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    const pipOffsets: readonly [number, number][] = [
+      [-6.8, -6.8],
+      [6.8, -6.8],
+      [-6.8, 6.8],
+      [6.8, 6.8],
+    ];
+    for (let i = 0; i < pipOffsets.length; i++) {
+      ctx.beginPath();
+      ctx.arc(pipOffsets[i][0], pipOffsets[i][1], 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#C8412D';
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  });
+
+  // Neutral Pure-White Player Walker Halo — cleanly tintable to any Walker's §7-safe glowTint!
+  createCanvas(scene, TEXTURE_KEYS.PLAYER_WALKER_GLOW, 192, 192, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const r = w * 0.5;
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.68)');
+    grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.36)');
+    grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.10)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  });
+
+  // Lantern Glow — Pure warm #F2B35B additive halo (used by static courtyard corner lanterns)
   createCanvas(scene, TEXTURE_KEYS.LANTERN_GLOW, 192, 192, (ctx, w, h) => {
     const cx = w * 0.5;
     const cy = h * 0.5;

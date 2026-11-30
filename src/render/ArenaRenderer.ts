@@ -17,6 +17,7 @@ import {
   type SectType,
   type SimEvent,
   type Vec2,
+  type WalkerId,
   type WickState,
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
@@ -39,10 +40,12 @@ import {
   type SlashEffect,
   type SpellVisualEffect,
 } from '../sim/combat';
+import * as InkTextures from './InkTextures';
 import {
   ENEMY_VISUAL_SPECS,
   generateInkTextures,
   TEXTURE_KEYS,
+  type WalkerVisualStyle,
 } from './InkTextures';
 import {
   computeNightBannerAlpha,
@@ -293,6 +296,18 @@ export class ArenaRenderer {
   private readonly playerSprite: Phaser.GameObjects.Image;
   private readonly playerLanternGlow: Phaser.GameObjects.Image;
   private readonly cornerLanterns: CornerLantern[] = [];
+  private currentWalkerId: WalkerId | null = null;
+  private currentWalkerStyle: WalkerVisualStyle = {
+    walkerId: 'lantern_bearer',
+    textureKey: TEXTURE_KEYS.PLAYER_LANTERN,
+    glowTint: PALETTE.lanternWarm,
+    glowAlpha: 0.42,
+    glowScale: 1.06,
+    afterimageTint: PALETTE.inkBlack,
+    afterimageAlpha: 0.52,
+    ambientColor: PALETTE.lanternWarm,
+    ambientMotif: 'lantern_sparks',
+  };
 
   // Overhead spell cast callout (world space)
   private readonly castCalloutText: Phaser.GameObjects.Text;
@@ -534,18 +549,23 @@ export class ArenaRenderer {
     this.hpBarGraphics = scene.add.graphics().setDepth(11);
     this.fxGraphics = scene.add.graphics().setDepth(15);
 
-    // Player (white paper lantern silhouette centered at origin 0.5, 0.5) + warm additive halo
+    // Player (Walker silhouette centered at origin 0.5, 0.5) + walker-tinted soft additive halo
     this.playerSprite = scene.add
       .image(arena.width * 0.5, arena.height * 0.5, TEXTURE_KEYS.PLAYER_LANTERN)
       .setOrigin(0.5, 0.5)
       .setDepth(12);
 
+    const playerGlowKey =
+      TEXTURE_KEYS.PLAYER_WALKER_GLOW ?? TEXTURE_KEYS.LANTERN_GLOW;
     this.playerLanternGlow = scene.add
-      .image(arena.width * 0.5, arena.height * 0.5, TEXTURE_KEYS.LANTERN_GLOW)
+      .image(arena.width * 0.5, arena.height * 0.5, playerGlowKey)
       .setDepth(13)
       .setBlendMode(Phaser.BlendModes.ADD)
-      .setScale(1.05)
+      .setScale(1.06)
       .setAlpha(0.42);
+    if (typeof this.playerLanternGlow.setTint === 'function') {
+      this.playerLanternGlow.setTint(this.currentWalkerStyle.glowTint);
+    }
 
     // Night 7 Multi-Part Boss: Paper Judge (3 independent animated parts, hidden on non-Boss nights)
     this.bossBodySprite = scene.add
@@ -1145,6 +1165,7 @@ export class ArenaRenderer {
     }
     this.enemyRadii.clear();
     this.hurtRingTimer = 0;
+    this.currentWalkerId = null;
     this.bossBodySprite.setVisible(false).clearTint();
     this.bossBrushSprite.setVisible(false).clearTint();
     this.bossTabletSprite.setVisible(false).clearTint();
@@ -2081,6 +2102,10 @@ export class ArenaRenderer {
   }
 
   private spawnAfterimage(x: number, y: number, rotation: number): void {
+    const style = this.currentWalkerStyle;
+    const texKey = style.textureKey;
+    const canUseTex =
+      !this.scene.textures?.exists || this.scene.textures.exists(texKey);
     for (let i = 0; i < this.afterimagePool.length; i++) {
       const slot = this.afterimagePool[i];
       if (!slot.active) {
@@ -2088,11 +2113,18 @@ export class ArenaRenderer {
         this.activeAfterimageCount += 1;
         slot.maxLife = 0.24;
         slot.life = slot.maxLife;
+        if (
+          canUseTex &&
+          typeof slot.sprite.setTexture === 'function' &&
+          slot.sprite.texture?.key !== texKey
+        ) {
+          slot.sprite.setTexture(texKey);
+        }
         slot.sprite
           .setPosition(x, y)
           .setRotation(rotation)
-          .setTintFill(PALETTE.inkBlack)
-          .setAlpha(0.52)
+          .setTintFill(style.afterimageTint)
+          .setAlpha(style.afterimageAlpha)
           .setScale(0.98)
           .setVisible(true);
         return;
@@ -2490,7 +2522,69 @@ export class ArenaRenderer {
 
   // --- Frame Sync & Rendering ---
 
+  private syncWalkerAppearance(walkerId: WalkerId): void {
+    if (walkerId === this.currentWalkerId) return;
+
+    let style: WalkerVisualStyle = {
+      walkerId: 'lantern_bearer',
+      textureKey: TEXTURE_KEYS.PLAYER_LANTERN,
+      glowTint: PALETTE.lanternWarm,
+      glowAlpha: 0.42,
+      glowScale: 1.06,
+      afterimageTint: PALETTE.inkBlack,
+      afterimageAlpha: 0.52,
+      ambientColor: PALETTE.lanternWarm,
+      ambientMotif: 'lantern_sparks',
+    };
+    let texKey: string = TEXTURE_KEYS.PLAYER_LANTERN;
+
+    try {
+      const styleFn = InkTextures.getWalkerVisualStyle;
+      if (typeof styleFn === 'function') {
+        style = styleFn(walkerId);
+        texKey = style.textureKey;
+      }
+      const keyFn = InkTextures.getWalkerTextureKey;
+      if (typeof keyFn === 'function') {
+        texKey = keyFn(walkerId);
+      }
+    } catch {
+      // Partial vi.mock('./InkTextures') in legacy renderer tests may omit walker helpers
+    }
+
+    this.currentWalkerId = walkerId;
+    this.currentWalkerStyle = style;
+
+    const canUseTex =
+      !this.scene.textures?.exists || this.scene.textures.exists(texKey);
+
+    if (
+      canUseTex &&
+      typeof this.playerSprite.setTexture === 'function' &&
+      this.playerSprite.texture?.key !== texKey
+    ) {
+      this.playerSprite.setTexture(texKey);
+    }
+
+    for (let i = 0; i < this.afterimagePool.length; i++) {
+      const sp = this.afterimagePool[i].sprite;
+      if (
+        canUseTex &&
+        typeof sp.setTexture === 'function' &&
+        sp.texture?.key !== texKey
+      ) {
+        sp.setTexture(texKey);
+      }
+    }
+
+    if (typeof this.playerLanternGlow.setTint === 'function') {
+      this.playerLanternGlow.setTint(style.glowTint);
+    }
+  }
+
   private syncPlayer(player: Readonly<PlayerState>, dt: number): void {
+    this.syncWalkerAppearance(player.walkerId);
+
     if (this.playerCastPulse > 0) {
       this.playerCastPulse = Math.max(0, this.playerCastPulse - dt * 6.5);
     }
@@ -2547,6 +2641,7 @@ export class ArenaRenderer {
       this.playerSprite.setAlpha(player.invulnTimer > 0 ? 0.8 : 1);
     }
 
+    const style = this.currentWalkerStyle;
     const flicker =
       1 +
       Math.sin(this.renderTime * 6.8) * 0.055 +
@@ -2554,11 +2649,11 @@ export class ArenaRenderer {
       this.playerCastPulse * 0.24;
     this.playerLanternGlow
       .setPosition(player.x, player.y)
-      .setScale(1.06 * flicker)
+      .setScale(style.glowScale * flicker)
       .setAlpha(
         Math.min(
           0.72,
-          0.42 +
+          style.glowAlpha +
             Math.sin(this.renderTime * 8.4) * 0.045 +
             this.playerCastPulse * 0.18,
         ),
@@ -4284,6 +4379,54 @@ export class ArenaRenderer {
     g.arc(px, py, ringR, facingAngle - 0.34, facingAngle + 0.34, false);
     g.strokePath();
 
+    // Subtle walker-specific ambient charm/orbit motif (strictly non-danger colors per §7)
+    const wStyle = this.currentWalkerStyle;
+    const t = this.renderTime;
+    const orbitR = player.radius + 14;
+    for (let m = 0; m < 2; m++) {
+      const phase = m * Math.PI;
+      if (wStyle.ambientMotif === 'shadow_ribbons') {
+        const a = t * 1.9 + phase;
+        const ox = px + Math.cos(a) * orbitR;
+        const oy = py + Math.sin(a) * (orbitR * 0.85);
+        const tx = px + Math.cos(a - 0.42) * (orbitR + 3);
+        const ty = py + Math.sin(a - 0.42) * (orbitR * 0.85 + 2);
+        g.lineStyle(2.0, wStyle.ambientColor, 0.56);
+        g.lineBetween(tx, ty, ox, oy);
+      } else if (wStyle.ambientMotif === 'frost_petals') {
+        const a = t * 1.45 + phase;
+        const ox = px + Math.cos(a) * orbitR;
+        const oy = py + Math.sin(a) * orbitR;
+        g.lineStyle(1.4, wStyle.ambientColor, 0.62);
+        g.lineBetween(ox - 2.6, oy, ox + 2.6, oy);
+        g.lineBetween(ox, oy - 2.6, ox, oy + 2.6);
+      } else if (wStyle.ambientMotif === 'scroll_ash') {
+        const a = t * 1.7 + phase;
+        const ox = px + Math.cos(a) * (orbitR - 1);
+        const oy = py + Math.sin(a) * (orbitR * 0.82) - Math.abs(Math.sin(t * 2.4 + phase)) * 4;
+        g.fillStyle(wStyle.ambientColor, 0.58);
+        g.fillCircle(ox, oy, 2.0);
+      } else if (wStyle.ambientMotif === 'thunder_beads') {
+        const a = t * 2.9 + phase;
+        const ox = px + Math.cos(a) * orbitR;
+        const oy = py + Math.sin(a) * orbitR;
+        g.fillStyle(wStyle.ambientColor, 0.72);
+        g.fillCircle(ox, oy, 2.2);
+      } else if (wStyle.ambientMotif === 'coin_pips') {
+        const a = t * 2.1 + phase;
+        const ox = px + Math.cos(a) * orbitR;
+        const oy = py + Math.sin(a) * orbitR;
+        g.lineStyle(1.4, wStyle.ambientColor, 0.65);
+        g.strokeCircle(ox, oy, 2.6);
+      } else {
+        const a = t * 1.55 + phase;
+        const ox = px + Math.cos(a) * (orbitR - 1);
+        const oy = py + Math.sin(a) * (orbitR * 0.86);
+        g.fillStyle(wStyle.ambientColor, 0.5);
+        g.fillCircle(ox, oy, 1.8);
+      }
+    }
+
     const pipY = py + player.radius + 17;
     const spacing = 12;
     const totalW = (player.maxDashCharges - 1) * spacing;
@@ -5605,7 +5748,9 @@ export class ArenaRenderer {
           continue;
         }
         const ratio = a.life / a.maxLife;
-        a.sprite.setAlpha(ratio * 0.48).setScale(0.86 + ratio * 0.12);
+        a.sprite
+          .setAlpha(ratio * this.currentWalkerStyle.afterimageAlpha)
+          .setScale(0.86 + ratio * 0.12);
       }
     }
 
