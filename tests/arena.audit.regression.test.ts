@@ -6064,7 +6064,7 @@ describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost 
     expect(fragileSim.getRecentThunderChains()).toBe(1);
   });
 
-  it('5-Shadow (shadowOvercritKeystone): converts raw crit overflow >1.0 at 1:1.5 into extra crit mult before clamping, caps overflow at 2.0, and guards NaN/Infinity', () => {
+  it('5-Shadow (shadowOvercritKeystone): converts raw crit overflow >1.0 at 1:1.5 into extra crit mult before clamping, caps overflow at 1.0 (3.25x max), and guards NaN/Infinity', () => {
     const runCritCast = (opts: {
       element: ElementType;
       fusion: ScoreBreakdown['fusionType'];
@@ -6139,7 +6139,7 @@ describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost 
       );
     }
 
-    // 2) Overflow hard cap at 2.0 (rawCrit = 5.0 yields identical damage to rawCrit = 3.0 -> mult = 1.75 + 3.0 = 4.75)
+    // 2) Overflow hard cap at 1.0 (§18.1 guardrail: rawCrit = 3.0 & 5.0 yield identical damage to rawCrit = 2.0 -> mult = 1.75 + 1.5 = 3.25)
     const base100 = runCritCast({
       element: 'shadow',
       fusion: null,
@@ -6147,23 +6147,31 @@ describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost 
       critBonus: 0,
       keystone: false,
     });
-    const atCap3 = runCritCast({
+    const atCap2 = runCritCast({
       element: 'shadow',
       fusion: null,
       statCrit: 0.75,
-      critBonus: 2.0, // raw = 3.0 -> overflow = 2.0
+      critBonus: 1.0, // raw = 2.0 -> overflow = 1.0 -> mult = 3.25
+      keystone: true,
+    });
+    const aboveCap3 = runCritCast({
+      element: 'shadow',
+      fusion: null,
+      statCrit: 0.75,
+      critBonus: 2.0, // raw = 3.0 -> capped at overflow = 1.0
       keystone: true,
     });
     const aboveCap5 = runCritCast({
       element: 'shadow',
       fusion: null,
       statCrit: 0.75,
-      critBonus: 4.0, // raw = 5.0 -> capped at overflow = 2.0
+      critBonus: 4.0, // raw = 5.0 -> capped at overflow = 1.0
       keystone: true,
     });
-    expect(aboveCap5.hit!.amount).toBe(atCap3.hit!.amount);
-    expect(atCap3.hit!.amount / base100.hit!.amount).toBeCloseTo(
-      (1.75 + 2.0 * 1.5) / 1.75,
+    expect(aboveCap3.hit!.amount).toBe(atCap2.hit!.amount);
+    expect(aboveCap5.hit!.amount).toBe(atCap2.hit!.amount);
+    expect(atCap2.hit!.amount / base100.hit!.amount).toBeCloseTo(
+      (1.75 + 1.0 * 1.5) / 1.75,
       2,
     );
 
