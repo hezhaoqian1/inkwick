@@ -41,13 +41,14 @@ import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { CodexModalUI } from './CodexModalUI';
 import { HandUI } from './HandUI';
 import { HudUI } from './HudUI';
+import { RunResultUI } from './RunResultUI';
 import { ScoreAnimationUI } from './ScoreAnimationUI';
 import { ScoringSandbox } from './ScoringSandbox';
 import { SettingsModalUI } from './SettingsModalUI';
 import { ShopUI } from './ShopUI';
 import { WalkerSelectUI, type RunStartPayload } from './WalkerSelectUI';
 import { WickBarUI } from './WickBarUI';
-import type { DailyChallengeViewInfo } from './metaUiViewModel';
+import type { DailyChallengeViewInfo, RunResultSummary } from './metaUiViewModel';
 import { injectInkwickStyles } from './styles';
 
 export type PreviewStageMode = 'combat' | 'sandbox' | 'shop';
@@ -78,6 +79,7 @@ export interface CardsPreviewStageHandle {
   openWalkerModal(): void;
   openCodexModal(): void;
   openSettingsModal(): void;
+  openRunResultModal(victory?: boolean): void;
   destroy(): void;
 }
 
@@ -318,7 +320,16 @@ export function mountCardsPreviewStage(
           ],
           weapons: [
             { id: 'brush_edge', tier: 2, cooldownRemaining: 0 },
-            { id: 'lantern_flame', tier: 2, cooldownRemaining: 0 },
+            { id: 'lantern_flame', tier: 3, cooldownRemaining: 0 },
+            { id: 'talisman_dart', tier: 4, cooldownRemaining: 0 },
+            { id: 'bronze_bell', tier: 1, cooldownRemaining: 0 },
+          ],
+          ownedItemIds: [
+            'celestial_script_casket',
+            'jade_heart_pitcher',
+            'jade_dice',
+            'bamboo_sandals',
+            'bamboo_sandals',
           ],
         },
       };
@@ -408,6 +419,11 @@ export function mountCardsPreviewStage(
   const settingsLayer = doc.createElement('div');
   settingsLayer.className = 'iw-layer';
 
+  const resultModalLayer = doc.createElement('div');
+  resultModalLayer.className = 'iw-layer';
+  resultModalLayer.style.display = 'none';
+  resultModalLayer.style.zIndex = '70';
+
   layer.append(
     combatLayer,
     shopLayer,
@@ -415,6 +431,7 @@ export function mountCardsPreviewStage(
     walkerModalLayer,
     codexLayer,
     settingsLayer,
+    resultModalLayer,
   );
   container.appendChild(layer);
 
@@ -681,6 +698,7 @@ export function mountCardsPreviewStage(
   };
 
   let walkerModalOpen = false;
+  let resultModalOpen = false;
   let metaSettings: MetaSettings = { ...DEFAULT_META_SETTINGS };
 
   const walkerSelectUI = new WalkerSelectUI({
@@ -689,6 +707,15 @@ export function mountCardsPreviewStage(
     onClose: () => closeWalkerModal(),
   });
   walkerSelectUI.mount(walkerModalLayer);
+
+  const runResultUI = new RunResultUI({
+    onPlayAgain: () => closeRunResultModal(),
+    onReturnToWalkerSelect: () => {
+      closeRunResultModal();
+      openWalkerModal();
+    },
+  });
+  runResultUI.mount(resultModalLayer);
 
   const codexUI = new CodexModalUI({
     onClose: () => {
@@ -710,7 +737,7 @@ export function mountCardsPreviewStage(
   settingsUI.mount(settingsLayer);
 
   function isAnyModalOpen(): boolean {
-    return walkerModalOpen || codexUI.isOpen() || settingsUI.isOpen();
+    return walkerModalOpen || resultModalOpen || codexUI.isOpen() || settingsUI.isOpen();
   }
 
   function closeWalkerModal(): void {
@@ -721,10 +748,22 @@ export function mountCardsPreviewStage(
     syncCombatUI();
   }
 
+  function closeRunResultModal(): void {
+    if (!resultModalOpen) return;
+    resultModalOpen = false;
+    resultModalLayer.style.display = 'none';
+    syncModalButtons();
+    syncCombatUI();
+  }
+
   function closeAllModals(): void {
     if (walkerModalOpen) {
       walkerModalOpen = false;
       walkerModalLayer.style.display = 'none';
+    }
+    if (resultModalOpen) {
+      resultModalOpen = false;
+      resultModalLayer.style.display = 'none';
     }
     if (codexUI.isOpen()) {
       codexUI.close();
@@ -735,10 +774,67 @@ export function mountCardsPreviewStage(
     syncModalButtons();
   }
 
+  function openRunResultModal(victory = true): void {
+    if (resultModalOpen) {
+      closeRunResultModal();
+      return;
+    }
+    if (walkerModalOpen) {
+      walkerModalOpen = false;
+      walkerModalLayer.style.display = 'none';
+    }
+    if (codexUI.isOpen()) codexUI.close();
+    if (settingsUI.isOpen()) settingsUI.close();
+    resultModalOpen = true;
+    resultModalLayer.style.display = '';
+    const reachedNight = victory ? 20 : night;
+    const summary: RunResultSummary = {
+      victory,
+      reachedNight,
+      walkerId: player.walkerId,
+      lampRank: currentLampRank,
+      seed: currentSeedText,
+      isDailyChallenge: currentRunMode === 'daily',
+      durationSeconds: victory ? 1542 : 418,
+      totalCasts: victory ? 168 : 42,
+      cardsDrawn: victory ? 240 : 68,
+      cardsBurnedOut: victory ? 18 : 6,
+      highestSingleScore: victory ? 386400 : 28400,
+      totalKills: Math.max(kills, victory ? 2480 : 412),
+      wicks: player.wicks,
+      weapons: player.weapons,
+      ownedItemIds: player.ownedItemIds,
+      manualLevels: player.manualLevels,
+      newUnlocks: victory
+        ? [
+            {
+              kind: 'achievement',
+              id: 'ach_clear_night_20',
+              name: '破晓长明',
+              description: '活过第 20 夜击败墨海之主',
+            },
+            {
+              kind: 'walker',
+              id: 'gambler',
+              name: '赌客',
+              description: '解锁第六位行者：每夜随机获得 1 枚临时灯芯',
+            },
+          ]
+        : [],
+    };
+    runResultUI.update(summary);
+    syncModalButtons();
+    syncCombatUI();
+  }
+
   function openWalkerModal(): void {
     if (walkerModalOpen) {
       closeWalkerModal();
       return;
+    }
+    if (resultModalOpen) {
+      resultModalOpen = false;
+      resultModalLayer.style.display = 'none';
     }
     if (codexUI.isOpen()) codexUI.close();
     if (settingsUI.isOpen()) settingsUI.close();
@@ -766,6 +862,10 @@ export function mountCardsPreviewStage(
       walkerModalOpen = false;
       walkerModalLayer.style.display = 'none';
     }
+    if (resultModalOpen) {
+      resultModalOpen = false;
+      resultModalLayer.style.display = 'none';
+    }
     if (settingsUI.isOpen()) settingsUI.close();
     const unlockedSet = new Set<string>([
       ...INITIAL_UNLOCKED_WICKS,
@@ -788,6 +888,10 @@ export function mountCardsPreviewStage(
     if (walkerModalOpen) {
       walkerModalOpen = false;
       walkerModalLayer.style.display = 'none';
+    }
+    if (resultModalOpen) {
+      resultModalOpen = false;
+      resultModalLayer.style.display = 'none';
     }
     if (codexUI.isOpen()) codexUI.close();
     settingsUI.open();
@@ -892,7 +996,14 @@ export function mountCardsPreviewStage(
   settingsModalBtn.title = '音效、无障碍与键鼠速查';
   settingsModalBtn.addEventListener('click', () => openSettingsModal());
 
-  modalRow.append(walkerModalBtn, codexModalBtn, settingsModalBtn);
+  const resultModalBtn = doc.createElement('button');
+  resultModalBtn.type = 'button';
+  resultModalBtn.className = 'iw-btn-ghost';
+  resultModalBtn.textContent = '结算';
+  resultModalBtn.title = '预览通关/陨落构筑复盘卷轴';
+  resultModalBtn.addEventListener('click', () => openRunResultModal(true));
+
+  modalRow.append(walkerModalBtn, codexModalBtn, settingsModalBtn, resultModalBtn);
 
   function syncSwitcherLayout(): void {
     const compact = mode !== 'combat' || isAnyModalOpen();
@@ -904,6 +1015,7 @@ export function mountCardsPreviewStage(
     walkerModalBtn.classList.toggle('is-active', walkerModalOpen);
     codexModalBtn.classList.toggle('is-active', codexUI.isOpen());
     settingsModalBtn.classList.toggle('is-active', settingsUI.isOpen());
+    resultModalBtn.classList.toggle('is-active', resultModalOpen);
     syncSwitcherLayout();
   }
 
@@ -1019,6 +1131,8 @@ export function mountCardsPreviewStage(
       kills,
       walkerId: player.walkerId,
       wicks: player.wicks,
+      weapons: player.weapons,
+      ownedItemIds: player.ownedItemIds,
       manualLevels: player.manualLevels,
       stats: player.stats,
       showCornerHud: true,
@@ -1104,6 +1218,11 @@ export function mountCardsPreviewStage(
       toggleDevBar();
       return;
     }
+    if (e.key === 'Escape' && resultModalOpen && !codexUI.isOpen() && !settingsUI.isOpen()) {
+      e.preventDefault();
+      closeRunResultModal();
+      return;
+    }
     if (e.key === 'Escape' && walkerModalOpen && !codexUI.isOpen() && !settingsUI.isOpen()) {
       e.preventDefault();
       closeWalkerModal();
@@ -1186,6 +1305,7 @@ export function mountCardsPreviewStage(
     openWalkerModal,
     openCodexModal,
     openSettingsModal,
+    openRunResultModal,
     destroy: () => {
       destroyed = true;
       if (win) {
@@ -1197,6 +1317,7 @@ export function mountCardsPreviewStage(
         }
       }
       walkerSelectUI.destroy();
+      runResultUI.destroy();
       codexUI.destroy();
       settingsUI.destroy();
       hud.destroy();

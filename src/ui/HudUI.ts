@@ -6,9 +6,12 @@ import {
   type ManualLevelMap,
   type PlayerStats,
   type WalkerId,
+  type WeaponInstance,
   type WickState,
 } from '../sim/contracts';
 import { computeNightInterest, settleNightEndEconomy } from '../sim/shop/shopEngine';
+import { buildWeaponBuildSnapshot, formatOwnedItemTooltip } from './metaUiViewModel';
+import { buildOwnedItemsSummary } from './shopViewModel';
 import {
   createEl,
   createIconSpan,
@@ -39,6 +42,8 @@ export interface HudUIState {
   readonly kills?: number;
   readonly walkerId: WalkerId;
   readonly wicks?: readonly WickState[];
+  readonly weapons?: readonly WeaponInstance[];
+  readonly ownedItemIds?: readonly string[];
   readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
   readonly stats?: Readonly<Partial<PlayerStats>>;
   /** 是否显示左上/右上角 HUD（方便与斗场组无缝衔接防重叠，默认 true） */
@@ -444,10 +449,14 @@ export class HudUI {
   private renderBuildDrawer(state: HudUIState): void {
     if (!this.drawerEl) return;
     const wicks = state.wicks ?? [];
+    const weapons = state.weapons ?? [];
+    const ownedItemIds = state.ownedItemIds ?? [];
     const key = [
       state.walkerId,
       state.kills ?? 0,
       wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
+      weapons.map((wp) => `${wp.id}:${wp.tier}`).join(','),
+      ownedItemIds.join(','),
       summarizeDrawerManualLevels(state.manualLevels),
       summarizeDrawerStats(state.stats),
     ].join('|');
@@ -569,7 +578,53 @@ export class HudUI {
     }
     manualSec.appendChild(manualList);
 
-    this.drawerEl.append(walkerSec, wickSec, sectSec, manualSec);
+    // 优先展示「行者属性 → 已装兵刃 → 已持夜市器物 → 灯芯顺序 → 门派共鸣 → 已升级诀谱」，
+    // 让战中按 [Tab] 2 秒内无需滚动即可速览夜市兵刃/器物与核心构筑
+    const sections: HTMLElement[] = [walkerSec];
+
+    // 2. 已装兵刃（仅当传入 weapons 时展示，零破坏旧调用方）
+    const weaponSnapshots = buildWeaponBuildSnapshot(weapons);
+    if (weaponSnapshots.length > 0) {
+      const weaponSec = makeSection(`已装兵刃（${weaponSnapshots.length} / ${walker.weaponSlots}）`);
+      const wpWrap = createEl(doc, 'div', 'iw-service-row');
+      for (const wp of weaponSnapshots) {
+        const pill = createEl(doc, 'span', `iw-weapon-tier-pill is-tier-${wp.tier}`);
+        pill.style.setProperty('--wp-c', wp.accentColor);
+        pill.title = wp.tooltipText;
+        pill.append(
+          createEl(doc, 'span', undefined, wp.name),
+          createEl(doc, 'span', 'iw-weapon-tier-badge', `T${wp.tier}`),
+          createEl(doc, 'span', 'iw-weapon-tier-meta', wp.statSummary),
+        );
+        wpWrap.appendChild(pill);
+      }
+      weaponSec.appendChild(wpWrap);
+      sections.push(weaponSec);
+    }
+
+    // 3. 已持夜市器物（仅当传入 ownedItemIds 且非空时展示）
+    const ownedItems = buildOwnedItemsSummary(ownedItemIds);
+    if (ownedItems.length > 0) {
+      const totalOwned = ownedItems.reduce((sum, entry) => sum + entry.count, 0);
+      const ownedSec = makeSection(`已持夜市器物（${totalOwned} 件）`);
+      const ownedWrap = createEl(doc, 'div', 'iw-owned-items-wrap');
+      for (const entry of ownedItems) {
+        const pill = createEl(
+          doc,
+          'span',
+          `iw-owned-item-pill${entry.rarity === 'legendary' ? ' is-legendary' : ''}`,
+          entry.count > 1 ? `${entry.name} ×${entry.count}` : entry.name,
+        );
+        pill.style.setProperty('--item-accent', entry.accentColor);
+        pill.title = formatOwnedItemTooltip(entry);
+        ownedWrap.appendChild(pill);
+      }
+      ownedSec.appendChild(ownedWrap);
+      sections.push(ownedSec);
+    }
+
+    sections.push(wickSec, sectSec, manualSec);
+    this.drawerEl.append(...sections);
   }
 
   destroy(): void {
