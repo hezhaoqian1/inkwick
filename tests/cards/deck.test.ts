@@ -1842,4 +1842,87 @@ describe('deck & CardEngine — 第一夜教学定向牌序（对子 + 顺子双
       NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5),
     );
   });
+
+  it('独立严审红测 [P1-1 & P2-1]：影随从抽牌堆捞牌同步递减 pinnedDrawCount，且同实例重复 startNight(1) 幂等', () => {
+    const deck = createInitialDeck();
+    const rng = new SeededRng('audit-p1-1-shadow-follow');
+    const engine = createCardEngine({
+      deck,
+      rng,
+      walkerId: 'faceless_actor',
+      openingDrawCount: 5,
+      wickCatalog: WICKS_BY_ID,
+      night1TutorialOpeningCardIds: NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+    });
+    engine.setEquippedWicks([{ id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 }]);
+
+    // [P2-1] 同一 CardEngine 重复 startNight(1) 仍保持第 1 夜教学起手幂等
+    engine.startNight(1, 'faceless_actor', rng, { openingDrawCount: 5 });
+    expect(engine.getHand().map((c) => c.id)).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5));
+    engine.startNight(1, 'faceless_actor', rng, { openingDrawCount: 5 });
+    expect(engine.getHand().map((c) => c.id)).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5));
+    expect(engine.getState().pinnedDrawCount).toBe(7);
+
+    // [P1-1] 使用必中 RNG 触发影随从 drawPile 捞影牌：若捞走 pinned 区域内的牌（如 card_shadow_5 在 idx 0），pinnedDrawCount 必减 1
+    const alwaysHitRng: Rng = {
+      next: () => 0,
+      nextInt: (min: number) => min,
+      nextFloat: (min: number) => min,
+      chance: () => true,
+      pick: <T>(items: readonly T[]) => items[0]!,
+      shuffle: <T>(items: T[]) => items,
+      getState: () => 0,
+      setState: () => {},
+    };
+    const res = engine.onCombatEvent(
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 1,
+        x: 0,
+        y: 0,
+        amount: 50,
+        crit: true,
+        isSpell: true,
+        isDot: false,
+      },
+      8,
+      alwaysHitRng,
+    );
+    expect(res.returnedCardIds).toEqual(['card_shadow_5']);
+    expect(engine.getState().pinnedDrawCount).toBe(6);
+
+    // 极小全 pinned 抽牌堆：捞走最后 1 张后 pinnedDrawCount 必须归零并移除字段，严守 pinnedDrawCount <= drawPile.length
+    const tinyDeck: Card[] = [
+      { id: 't_e1', element: 'ember', rank: 1, seal: 'none' },
+      { id: 't_s5', element: 'shadow', rank: 5, seal: 'none' },
+    ];
+    const tinyEngine = createCardEngine({
+      deck: tinyDeck,
+      rng: alwaysHitRng,
+      openingDrawCount: 1,
+      wickCatalog: WICKS_BY_ID,
+      night1TutorialOpeningCardIds: ['t_e1', 't_s5'],
+    });
+    tinyEngine.setEquippedWicks([{ id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 }]);
+    tinyEngine.startNight(1, 'faceless_actor', alwaysHitRng, { openingDrawCount: 1 });
+    expect(tinyEngine.getState().pinnedDrawCount).toBe(1);
+    tinyEngine.onCombatEvent(
+      {
+        type: 'damage_dealt',
+        tick: 1,
+        enemyId: 2,
+        x: 0,
+        y: 0,
+        amount: 40,
+        crit: true,
+        isSpell: true,
+        isDot: false,
+      },
+      8,
+      alwaysHitRng,
+    );
+    expect(tinyEngine.getState().drawPile).toHaveLength(0);
+    expect(tinyEngine.getState().pinnedDrawCount).toBeUndefined();
+  });
 });
