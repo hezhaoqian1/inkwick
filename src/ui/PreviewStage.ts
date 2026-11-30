@@ -192,7 +192,8 @@ export function mountCardsPreviewStage(
         seed: 202611301,
         tutorialOpening: true,
       });
-      const base = createInitialShopPlayer('lantern_bearer', 0);
+      const initialInk = mode === 'shop' ? 48 : 0;
+      const base = createInitialShopPlayer('lantern_bearer', initialInk);
       return {
         night: 1,
         seed: setup.runSeed,
@@ -568,32 +569,42 @@ export function mountCardsPreviewStage(
             : `已购入「${res.purchased.name}」`
           : res.reason,
       );
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onToggleLock: (slotIndex) => {
       shopState = toggleLockSlot(shopState, slotIndex);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onReroll: () => {
       const res = rerollShop(shopState, player, rng, { wickPoolMode: 'full' });
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已刷新货架（消耗 ${res.cost} 墨）` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onPickPackCard: (choiceIdx) => {
       const res = pickCardFromPack(shopState, player, choiceIdx);
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已将新符牌收入牌组` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onSkipPack: () => {
       const res = skipCardPack(shopState, player);
       shopState = res.state;
       player = res.player;
       shopUI.setToast('已跳过符牌包，保持精简牌组');
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onPickManual: (choiceIdx) => {
       const res = pickManualFromPack(shopState, player, choiceIdx);
@@ -604,35 +615,45 @@ export function mountCardsPreviewStage(
           ? `已研习「${HAND_BASE_STATS[res.handType].manualName}」：${HAND_BASE_STATS[res.handType].name} 升至 Lv.${res.newLevel}！`
           : res.reason,
       );
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onSkipManual: () => {
       const res = skipManualPack(shopState, player);
       shopState = res.state;
       player = res.player;
       shopUI.setToast('已跳过当前秘籍卷轴');
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onAddCard: () => {
       const res = buyAddCard(shopState, player, rng);
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已购入新符牌（消耗 ${res.cost} 墨）` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onIncinerateCard: (cardId) => {
       const res = buyIncinerateCard(shopState, player, cardId);
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onApplySeal: (cardId, seal) => {
       const res = buyApplyWaxSeal(shopState, player, cardId, seal);
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `封蜡成功（消耗 ${res.cost} 墨）` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onDyeCard: (cardId, targetElement) => {
       const res = buyDyeCardElement(shopState, player, cardId, targetElement);
@@ -643,7 +664,9 @@ export function mountCardsPreviewStage(
           ? `已染墨为「${ELEMENT_META[res.updatedCard.element].name}${res.updatedCard.rank}」（消耗 ${res.cost} 墨）`
           : res.reason,
       );
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onTuneCardRank: (cardId, delta) => {
       const res = buyTuneCardRank(shopState, player, cardId, delta);
@@ -654,7 +677,9 @@ export function mountCardsPreviewStage(
           ? `已调点为「${ELEMENT_META[res.updatedCard.element].name}${res.updatedCard.rank}」（消耗 ${res.cost} 墨）`
           : res.reason,
       );
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onDuplicateCard: (cardId) => {
       const res = buyDuplicateCard(shopState, player, cardId, rng);
@@ -665,27 +690,35 @@ export function mountCardsPreviewStage(
           ? `已拓印「${ELEMENT_META[res.duplicatedCard.element].name}${res.duplicatedCard.rank}」入牌组（消耗 ${res.cost} 墨）`
           : res.reason,
       );
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onReorderWicks: (from, to) => {
       const res = reorderWicks(player, from, to);
       player = res.player;
       shopUI.setToast(res.ok ? `已调换灯芯顺位 #${from + 1} ↔ #${to + 1}` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onSellWick: (slotIndex) => {
       const res = sellWickInShop(shopState, player, slotIndex, { wickPoolMode: 'full' });
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已售出灯芯，返还 +${res.refund} 墨` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onSellWeapon: (slotIndex) => {
       const res = sellWeaponInShop(shopState, player, slotIndex);
       shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已售出兵刃，返还 +${res.refund} 墨` : res.reason);
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     },
     onNextNight: () => {
       if (!canLeaveShop(shopState)) {
@@ -1007,7 +1040,9 @@ export function mountCardsPreviewStage(
 
     closeWalkerModal();
     if (mode === 'shop') {
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     } else {
       syncCombatUI();
     }
@@ -1174,7 +1209,9 @@ export function mountCardsPreviewStage(
     scoreAnim.clear();
     syncCombatUI();
     if (mode === 'shop') {
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     }
   }
 
@@ -1301,7 +1338,9 @@ export function mountCardsPreviewStage(
         );
         shopOpenedForNight = night;
       }
-      shopUI.update(shopState, player);
+      shopUI.update(shopState, player, {
+        showFirstShopGuide: tutorialActive && night === 1,
+      });
     }
 
     if (mode === 'combat') {

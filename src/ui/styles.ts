@@ -2148,6 +2148,108 @@ const INKWICK_UI_CSS = `
   filter: none;
   transform: none;
 }
+.iw-shop-next-btn.is-guide-ready:not(:disabled) {
+  box-shadow: 0 0 0 2px #F8D891, 0 4px 12px rgba(242, 179, 91, 0.34);
+}
+
+.iw-shop-guide-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  min-height: 32px;
+  background: #FBF4E2;
+  border-color: #96661C;
+  box-shadow: 0 3px 10px rgba(15, 12, 9, 0.28);
+}
+.iw-shop-guide-strip.is-ready {
+  background: #EDF3E8;
+  border-color: #365C47;
+}
+.iw-shop-guide-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.iw-shop-guide-badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.iw-shop-guide-strip.is-ready .iw-shop-guide-badge {
+  background: #234D38;
+  color: #EFF7EC;
+}
+.iw-shop-guide-hint {
+  font-size: 12px;
+  font-weight: 800;
+  color: ${UI_THEME.inkDarkText};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-shop-guide-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.iw-shop-guide-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(26, 23, 20, 0.08);
+  border: 1px solid rgba(26, 23, 20, 0.34);
+  color: #4A4036;
+  white-space: nowrap;
+}
+.iw-shop-guide-pill.is-done {
+  background: rgba(45, 102, 74, 0.16);
+  border-color: #2D664A;
+  color: #1E4B35;
+}
+.iw-shop-guide-dismiss {
+  cursor: pointer;
+  margin-left: 3px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(26, 23, 20, 0.34);
+  background: rgba(26, 23, 20, 0.06);
+  color: #4A4036;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.iw-shop-guide-dismiss:hover {
+  background: rgba(26, 23, 20, 0.14);
+  color: ${UI_THEME.inkBlack};
+}
+.iw-shelf-card.is-guide-rec {
+  border-color: #D9A72B;
+  box-shadow: inset 0 0 0 1px rgba(242, 179, 91, 0.42), 0 4px 10px rgba(15, 12, 9, 0.25);
+}
+.iw-shelf-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 900;
+  background: #2A1F0E;
+  border: 1px solid #C6922B;
+  color: #FFE8AC;
+  white-space: nowrap;
+}
 
 .iw-shop-columns {
   flex: 1;

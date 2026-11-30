@@ -18,6 +18,7 @@ import {
   type WeaponId,
   type WeaponTier,
 } from '../sim/contracts';
+import { META_SAVE_KEY } from '../sim/meta';
 import {
   SHOP_WEAPON_CATALOG,
   canLeaveShop,
@@ -32,6 +33,7 @@ import {
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
+  computeFirstShopGuidance,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
@@ -42,6 +44,7 @@ import {
   previewWeaponPurchase,
   previewWickPurchaseResonance,
   type DeckServiceInteractMode,
+  type FirstShopGuidance,
   type StatPreviewDelta,
 } from './shopViewModel';
 import {
@@ -77,6 +80,52 @@ export interface ShopUICallbacks {
   readonly onNextNight?: () => void;
 }
 
+export interface ShopUIUpdateOptions {
+  /** 显式覆盖是否显示「初入夜市（第 1 夜）」新手 3 步指引（省略时仅在第 1 夜且未关闭/未完成新手引导时自动显示） */
+  readonly showFirstShopGuide?: boolean;
+}
+
+const FIRST_SHOP_GUIDE_DISMISSED_KEY = 'inkwick_shop_guide_dismissed_v1';
+const ONBOARDING_COMPLETED_KEY = 'inkwick_onboarding_v1';
+
+function readFirstShopGuideSuppressed(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  if (!storage) return false;
+  try {
+    if (storage.getItem(FIRST_SHOP_GUIDE_DISMISSED_KEY) === '1') {
+      return true;
+    }
+    const rawOnboarding = storage.getItem(ONBOARDING_COMPLETED_KEY);
+    if (rawOnboarding) {
+      const parsed = JSON.parse(rawOnboarding) as { completed?: unknown } | null;
+      if (parsed && typeof parsed === 'object' && parsed.completed === true) {
+        return true;
+      }
+    }
+    const rawMeta = storage.getItem(META_SAVE_KEY);
+    if (rawMeta) {
+      const parsedMeta = JSON.parse(rawMeta) as {
+        lifetimeStats?: { totalRuns?: unknown } | null;
+      } | null;
+      const totalRuns = parsedMeta?.lifetimeStats?.totalRuns;
+      if (typeof totalRuns === 'number' && Number.isFinite(totalRuns) && totalRuns >= 1) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function writeFirstShopGuideDismissed(storage?: Pick<Storage, 'setItem'> | null): void {
+  if (!storage) return;
+  try {
+    storage.setItem(FIRST_SHOP_GUIDE_DISMISSED_KEY, '1');
+  } catch {
+    // 存储不可用时静默回退为内存关闭态
+  }
+}
+
 const WEAPON_NAME_MAP: Readonly<Record<WeaponId, string>> = Object.fromEntries(
   SHOP_WEAPON_CATALOG.map((w) => [w.id, w.name]),
 ) as Readonly<Record<WeaponId, string>>;
@@ -90,12 +139,17 @@ const WEAPON_NAME_MAP: Readonly<Record<WeaponId, string>> = Object.fromEntries(
 export class ShopUI {
   private rootEl: HTMLDivElement | null = null;
   private topbarEl: HTMLDivElement | null = null;
+  private guideStripEl: HTMLDivElement | null = null;
   private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
+  private deckColSubEl: HTMLSpanElement | null = null;
   private deckColBodyEl: HTMLDivElement | null = null;
   private overviewBodyEl: HTMLDivElement | null = null;
   private packModalHostEl: HTMLDivElement | null = null;
+  private firstShopGuideDismissed = false;
+  private lastShowFirstShopGuideOption: boolean | undefined = undefined;
+  private activeFirstShopGuide: FirstShopGuidance | null = null;
 
   private wickBar = new WickBarUI({
     onReorder: (from, to) => this.callbacks.onReorderWicks?.(from, to),
@@ -156,15 +210,20 @@ export class ShopUI {
 
     const root = createEl(doc, 'div', 'iw-shop-backdrop');
     const topbar = createEl(doc, 'div', 'iw-panel iw-shop-topbar');
+    const guideStrip = createEl(doc, 'div', 'iw-paper-panel iw-shop-guide-strip');
+    guideStrip.style.display = 'none';
     const cols = createEl(doc, 'div', 'iw-shop-columns');
 
-    const makeColHead = (titleText: string, subText: string): HTMLDivElement => {
+    const makeColHead = (
+      titleText: string,
+      subText: string,
+    ): { readonly head: HTMLDivElement; readonly sub: HTMLSpanElement } => {
       const head = createEl(doc, 'div', 'iw-shop-col-head');
       const sub = createEl(doc, 'span', undefined, subText);
       sub.style.fontSize = '11px';
       sub.style.color = '#B8AC97';
       head.append(createEl(doc, 'span', 'iw-shop-col-title', titleText), sub);
-      return head;
+      return { head, sub };
     };
 
     // 左栏：货架
@@ -180,25 +239,29 @@ export class ShopUI {
 
     // 中栏：牌组与封蜡
     const midCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
+    const midHead = makeColHead('牌组与蜡封', '加牌 / 焚化 / 染墨调点拓印 / 封蜡');
     const deckBody = createEl(doc, 'div', 'iw-shop-scroll');
-    midCol.append(makeColHead('牌组与蜡封', '加牌 / 焚化 / 染墨调点拓印 / 封蜡'), deckBody);
+    midCol.append(midHead.head, deckBody);
 
     // 右栏：2 秒构筑总览
     const rightCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
+    const rightHead = makeColHead('构筑总览（2 秒速读）', '灯芯可拖拽排序');
     const overviewBody = createEl(doc, 'div', 'iw-shop-scroll');
-    rightCol.append(makeColHead('构筑总览（2 秒速读）', '灯芯可拖拽排序'), overviewBody);
+    rightCol.append(rightHead.head, overviewBody);
 
     cols.append(leftCol, midCol, rightCol);
 
     const packHost = createEl(doc, 'div');
-    root.append(topbar, cols, packHost);
+    root.append(topbar, guideStrip, cols, packHost);
     container.appendChild(root);
 
     this.rootEl = root;
     this.topbarEl = topbar;
+    this.guideStripEl = guideStrip;
     this.shelfPhaseEl = shelfPhaseEl;
     this.shelfColBodyEl = shelfBody;
     this.shelfFooterEl = shelfFooter;
+    this.deckColSubEl = midHead.sub;
     this.deckColBodyEl = deckBody;
     this.overviewBodyEl = overviewBody;
     this.packModalHostEl = packHost;
@@ -211,10 +274,15 @@ export class ShopUI {
     }
   }
 
-  update(state: ShopState, player: ShopPlayerSnapshot): void {
+  update(
+    state: ShopState,
+    player: ShopPlayerSnapshot,
+    options?: ShopUIUpdateOptions,
+  ): void {
     const prevNight = this.lastState?.night ?? null;
     this.lastState = state;
     this.lastPlayer = player;
+    this.lastShowFirstShopGuideOption = options?.showFirstShopGuide;
     if (!this.rootEl) return;
 
     this.hoveredItemId = null;
@@ -230,6 +298,9 @@ export class ShopUI {
       this.recentlyUpdatedWeaponIndices.clear();
       this.prevWeaponsSignature = null;
       this.hoveredWeaponSlotIndex = null;
+      if (state.night === 1) {
+        this.firstShopGuideDismissed = false;
+      }
     }
 
     const nextWeaponSig = player.weapons.map((w) => ({ id: w.id, tier: w.tier }));
@@ -387,7 +458,26 @@ export class ShopUI {
       this.shelfPhaseEl.classList.toggle('is-late', state.night >= 14);
     }
 
+    const storage = this.rootEl.ownerDocument.defaultView?.localStorage ?? null;
+    const allowFirstShopGuide =
+      options?.showFirstShopGuide === false
+        ? false
+        : options?.showFirstShopGuide === true
+          ? !this.firstShopGuideDismissed
+          : !this.firstShopGuideDismissed && !readFirstShopGuideSuppressed(storage);
+    this.activeFirstShopGuide = allowFirstShopGuide
+      ? computeFirstShopGuidance(state, player, WICKS_BY_ID)
+      : null;
+
+    if (this.deckColSubEl) {
+      this.deckColSubEl.textContent =
+        this.activeFirstShopGuide !== null
+          ? this.activeFirstShopGuide.deckColHint
+          : '加牌 / 焚化 / 染墨调点拓印 / 封蜡';
+    }
+
     this.renderTopbar(state, player);
+    this.renderGuideStrip(state, player);
     this.renderShelf(state, player);
     this.renderShelfFooter(state, player);
     this.renderDeckCol(state, player);
@@ -639,7 +729,7 @@ export class ShopUI {
     const nextBtn = createEl(
       doc,
       'button',
-      'iw-shop-next-btn',
+      `iw-shop-next-btn${this.activeFirstShopGuide?.highlightNextBtn ? ' is-guide-ready' : ''}`,
       nextNight >= MAX_NIGHTS ? '进入终夜决战 →' : `继续出战：第 ${nextNight} 夜 →`,
     );
     nextBtn.type = 'button';
@@ -656,6 +746,70 @@ export class ShopUI {
     this.topbarEl.append(titleGroup, econCluster);
   }
 
+  private renderGuideStrip(state: ShopState, player: ShopPlayerSnapshot): void {
+    if (!this.guideStripEl) return;
+    const guide = this.activeFirstShopGuide;
+    if (!guide) {
+      this.guideStripEl.replaceChildren();
+      this.guideStripEl.style.display = 'none';
+      this.guideStripEl.classList.remove('is-ready');
+      return;
+    }
+
+    const doc = this.guideStripEl.ownerDocument;
+    this.guideStripEl.replaceChildren();
+    this.guideStripEl.style.display = 'flex';
+    this.guideStripEl.classList.toggle('is-ready', guide.completed);
+
+    const left = createEl(doc, 'div', 'iw-shop-guide-main');
+    left.append(
+      createEl(doc, 'span', 'iw-shop-guide-badge', guide.stepLabel),
+      createEl(doc, 'span', 'iw-shop-guide-hint', guide.hintText),
+    );
+
+    const right = createEl(doc, 'div', 'iw-shop-guide-meta');
+    right.append(
+      createEl(
+        doc,
+        'span',
+        `iw-shop-guide-pill${guide.wickDone ? ' is-done' : ''}`,
+        `买灯芯 ${guide.wickDone ? '✓' : '○'}`,
+      ),
+      createEl(
+        doc,
+        'span',
+        `iw-shop-guide-pill${guide.powerDone ? ' is-done' : ''}`,
+        `添战力 ${guide.powerDone ? '✓' : '○'}`,
+      ),
+      createEl(
+        doc,
+        'span',
+        `iw-shop-guide-pill${guide.readyForNight2 ? ' is-done' : ''}`,
+        `出战第2夜 ${guide.readyForNight2 ? '→' : '○'}`,
+      ),
+    );
+
+    const dismissBtn = createEl(doc, 'button', 'iw-shop-guide-dismiss', '收起 ×');
+    dismissBtn.type = 'button';
+    dismissBtn.title = '关闭初入夜市新手指引（后续不再自动弹出）';
+    dismissBtn.addEventListener('click', () => {
+      this.firstShopGuideDismissed = true;
+      if (this.lastShowFirstShopGuideOption !== true) {
+        writeFirstShopGuideDismissed(doc.defaultView?.localStorage ?? null);
+      }
+      this.activeFirstShopGuide = null;
+      if (this.deckColSubEl) {
+        this.deckColSubEl.textContent = '加牌 / 焚化 / 染墨调点拓印 / 封蜡';
+      }
+      this.renderTopbar(state, player);
+      this.renderGuideStrip(state, player);
+      this.renderShelf(state, player);
+    });
+    right.appendChild(dismissBtn);
+
+    this.guideStripEl.append(left, right);
+  }
+
   private renderShelf(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.shelfColBodyEl) return;
     const doc = this.shelfColBodyEl.ownerDocument;
@@ -664,14 +818,17 @@ export class ShopUI {
     this.shelfColBodyEl.replaceChildren();
     const grid = createEl(doc, 'div', 'iw-shelf-grid');
 
+    const guide = this.activeFirstShopGuide;
     for (const vm of models) {
       const { item } = vm;
+      const guideBadge = !item.sold ? guide?.recommendedBadgeBySlot[item.slotIndex] : undefined;
       const card = createEl(doc, 'div', 'iw-shelf-card');
       card.style.setProperty('--shelf-accent', vm.accentColor);
       if (item.locked) card.classList.add('is-locked');
       if (item.sold) card.classList.add('is-sold');
       if (vm.isLegendary && !item.sold) card.classList.add('is-legendary');
       if (vm.synergyMatched && !item.sold) card.classList.add('is-synergy-match');
+      if (guideBadge) card.classList.add('is-guide-rec');
 
       const body = createEl(doc, 'div', 'iw-shelf-body');
       body.style.display = 'flex';
@@ -692,8 +849,11 @@ export class ShopUI {
       body.appendChild(createEl(doc, 'div', 'iw-shelf-sub', vm.subtitle));
 
       const showMergeBadge = vm.mergePreviewTier !== null && !item.sold;
-      if (vm.synergyTag || vm.ownedBadge || showMergeBadge) {
+      if (guideBadge || vm.synergyTag || vm.ownedBadge || showMergeBadge) {
         const badgesRow = createEl(doc, 'div', 'iw-shelf-badges');
+        if (guideBadge) {
+          badgesRow.appendChild(createEl(doc, 'span', 'iw-shelf-guide-pill', guideBadge));
+        }
         if (showMergeBadge) {
           badgesRow.appendChild(
             createEl(doc, 'span', 'iw-shelf-merge-badge', `✦ 可合成 T${vm.mergePreviewTier}！`),
@@ -1576,12 +1736,16 @@ export class ShopUI {
     this.rootEl?.remove();
     this.rootEl = null;
     this.topbarEl = null;
+    this.guideStripEl = null;
     this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;
+    this.deckColSubEl = null;
     this.deckColBodyEl = null;
     this.overviewBodyEl = null;
     this.packModalHostEl = null;
+    this.activeFirstShopGuide = null;
+    this.lastShowFirstShopGuideOption = undefined;
     this.lastState = null;
     this.lastPlayer = null;
     this.hoveredWeaponSlotIndex = null;
