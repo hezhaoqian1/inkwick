@@ -1,13 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
+import { FIXED_DT } from '../src/sim/contracts';
 import {
   CombatSim,
   ENEMY_HP_NIGHT_BASE,
   getNightWaveSpec,
+  INK_SEA_LORD_EXPOSE_DURATION_SEC,
   INK_SEA_LORD_ID,
   INK_SEA_LORD_MAX_HP,
+  INK_SEA_LORD_PHASE_TRANSITION_SEC,
+  PAPER_JUDGE_EXPOSE_DURATION_SEC,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_MAX_HP,
+  PAPER_JUDGE_PHASE_TRANSITION_SEC,
   pickWaveSpawnBatch,
+  THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+  THOUSAND_LANTERNS_ID,
+  THOUSAND_LANTERNS_MAX_HP,
+  THOUSAND_LANTERNS_PHASE_TRANSITION_SEC,
 } from '../src/sim/combat';
 import {
   parseReplay,
@@ -601,5 +610,169 @@ describe('Lamp Tiers 1-10 & Daily Challenge Anomaly Runtime Wiring', () => {
       night1OpeningCardIds: disabledSetup.night1OpeningCardIds,
     });
     expect(simBaseB.getStateHash()).toBe(simBaseA.getStateHash());
+  });
+
+  it('preserves full real-time phaseTransitionTimer and exposeTimer across all 3 Bosses under Lamp 7-10 bossAttackRateMult & bossPhase3SpeedMult', () => {
+    const lamp10BossMods = {
+      bossHpMult: 1.25,
+      bossAttackRateMult: 1.15,
+      bossPhase3SpeedMult: 1.25,
+    };
+    const hitBoss = (sim: CombatSim, boss: { x: number; y: number }, damage: number): void => {
+      sim.spawnProjectile({
+        owner: 'player',
+        weaponId: 'talisman_dart',
+        x: boss.x,
+        y: boss.y,
+        vx: 0,
+        vy: 0,
+        radius: 24,
+        damage,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 0.5,
+        maxLifetime: 0.5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+      sim.step({ moveX: 0, moveY: 0, dash: false });
+    };
+
+    // 1) Night 7 Paper Judge: full 0.80s transition & full 0.90s expose window even with 1.15x attack rate
+    const simJudge = new CombatSim({
+      seed: 'lamp10-judge-timers',
+      night: 7,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+      runModifiers: lamp10BossMods,
+    });
+    const judge = simJudge.spawnBoss(PAPER_JUDGE_ID);
+    let judgeExposeTicks = 0;
+    let judgeSawExpose = false;
+    for (let t = 0; t < 360; t++) {
+      simJudge.step({ moveX: 0, moveY: 0, dash: false });
+      const b = simJudge.getSnapshot().boss;
+      if (b && (b.exposeTimer ?? 0) > 0) {
+        judgeSawExpose = true;
+        judgeExposeTicks += 1;
+      } else if (judgeSawExpose) {
+        break;
+      }
+    }
+    expect(judgeSawExpose).toBe(true);
+    expect(judgeExposeTicks * FIXED_DT).toBeCloseTo(PAPER_JUDGE_EXPOSE_DURATION_SEC, 2);
+
+    // Trigger Paper Judge Phase 2 transition via projectile across 50% threshold
+    judge.hp = Math.floor(judge.maxHp * 0.5) + 1;
+    hitBoss(simJudge, judge, 500);
+    expect(simJudge.getSnapshot().boss?.phase).toBe(2);
+    // Note: hitBoss stepped 1 tick during which updateProjectiles runs before or after updateEnemies;
+    // count remaining ticks from phaseTransitionTimer start
+    let judgeTransTicks = 0;
+    for (let t = 0; t < 120; t++) {
+      const b = simJudge.getSnapshot().boss;
+      if (!b || b.phaseTransitionTimer <= 0) break;
+      judgeTransTicks += 1;
+      simJudge.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect((judgeTransTicks + 1) * FIXED_DT).toBeGreaterThanOrEqual(
+      PAPER_JUDGE_PHASE_TRANSITION_SEC - FIXED_DT,
+    );
+    expect(judgeTransTicks * FIXED_DT).toBeLessThanOrEqual(
+      PAPER_JUDGE_PHASE_TRANSITION_SEC + FIXED_DT,
+    );
+
+    // 2) Night 14 Thousand Lantern Pavilion: full 1.25s transition & full 0.90s expose window under 1.15x attack rate
+    const simPav = new CombatSim({
+      seed: 'lamp10-pavilion-timers',
+      night: 14,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+      runModifiers: lamp10BossMods,
+    });
+    const pav = simPav.spawnBoss(THOUSAND_LANTERNS_ID);
+    expect(pav.maxHp).toBe(Math.round(THOUSAND_LANTERNS_MAX_HP * 1.25));
+    let pavExposeTicks = 0;
+    let pavSawExpose = false;
+    for (let t = 0; t < 480; t++) {
+      simPav.step({ moveX: 0, moveY: 0, dash: false });
+      const b = simPav.getSnapshot().boss;
+      if (b && (b.exposeTimer ?? 0) > 0) {
+        pavSawExpose = true;
+        pavExposeTicks += 1;
+      } else if (pavSawExpose) {
+        break;
+      }
+    }
+    expect(pavSawExpose).toBe(true);
+    expect(pavExposeTicks * FIXED_DT).toBeCloseTo(THOUSAND_LANTERNS_EXPOSE_DURATION_SEC, 2);
+
+    pav.hp = Math.floor(pav.maxHp * 0.5) + 1;
+    hitBoss(simPav, pav, 500);
+    expect(simPav.getSnapshot().boss?.phase).toBe(2);
+    let pavTransTicks = 0;
+    for (let t = 0; t < 160; t++) {
+      const b = simPav.getSnapshot().boss;
+      if (!b || b.phaseTransitionTimer <= 0) break;
+      pavTransTicks += 1;
+      simPav.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect((pavTransTicks + 1) * FIXED_DT).toBeGreaterThanOrEqual(
+      THOUSAND_LANTERNS_PHASE_TRANSITION_SEC - FIXED_DT,
+    );
+    expect(pavTransTicks * FIXED_DT).toBeLessThanOrEqual(
+      THOUSAND_LANTERNS_PHASE_TRANSITION_SEC + FIXED_DT,
+    );
+
+    // 3) Night 20 Ink Sea Lord Phase 3 (1.15x * 1.25x = 1.4375x bossDt):
+    //    Phase 3 transition stays full 1.35s and Phase 3 expose stays full 1.00s (never shrunk to 0.696s!)
+    const simSea = new CombatSim({
+      seed: 'lamp10-ink-sea-p3-timers',
+      night: 20,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+      runModifiers: lamp10BossMods,
+    });
+    const sea = simSea.spawnBoss(INK_SEA_LORD_ID);
+    // Advance cleanly through Phase 2 lock into Phase 3 transition
+    sea.hp = Math.floor((sea.maxHp * 2) / 3) + 1;
+    hitBoss(simSea, sea, 500);
+    for (let t = 0; t < 120; t++) {
+      simSea.step({ moveX: 0, moveY: 0, dash: false });
+      if ((simSea.getSnapshot().boss?.phaseTransitionTimer ?? 0) <= 0) break;
+    }
+    sea.hp = Math.floor(sea.maxHp / 3) + 1;
+    hitBoss(simSea, sea, 500);
+    expect(simSea.getSnapshot().boss?.phase).toBe(3);
+
+    let seaP3TransTicks = 0;
+    for (let t = 0; t < 160; t++) {
+      const b = simSea.getSnapshot().boss;
+      if (!b || b.phaseTransitionTimer <= 0) break;
+      seaP3TransTicks += 1;
+      simSea.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect((seaP3TransTicks + 1) * FIXED_DT).toBeGreaterThanOrEqual(
+      INK_SEA_LORD_PHASE_TRANSITION_SEC - FIXED_DT,
+    );
+    expect(seaP3TransTicks * FIXED_DT).toBeLessThanOrEqual(
+      INK_SEA_LORD_PHASE_TRANSITION_SEC + FIXED_DT,
+    );
+
+    let seaP3ExposeTicks = 0;
+    let seaP3SawExpose = false;
+    for (let t = 0; t < 600; t++) {
+      simSea.step({ moveX: 0, moveY: 0, dash: false });
+      const b = simSea.getSnapshot().boss;
+      if (b && (b.exposeTimer ?? 0) > 0) {
+        seaP3SawExpose = true;
+        seaP3ExposeTicks += 1;
+      } else if (seaP3SawExpose) {
+        break;
+      }
+    }
+    expect(seaP3SawExpose).toBe(true);
+    expect(seaP3ExposeTicks * FIXED_DT).toBeCloseTo(INK_SEA_LORD_EXPOSE_DURATION_SEC, 2);
   });
 });

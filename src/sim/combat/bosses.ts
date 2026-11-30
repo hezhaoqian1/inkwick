@@ -320,6 +320,7 @@ export function stepPaperJudgeBoss(
   isFrozen: boolean,
   dt: number,
   cb: BossStepCallbacks,
+  realDt: number = dt,
 ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
   boss.bossAnimTime = (boss.bossAnimTime ?? 0) + dt;
 
@@ -334,9 +335,9 @@ export function stepPaperJudgeBoss(
   const phase = boss.bossPhase ?? 1;
   const isPhase2 = phase >= 2;
 
-  // 1. Invulnerable Phase 2 Transition Shockwave (0.8s, pushes nearby player safely away)
+  // 1. Invulnerable Phase 2 Transition Shockwave (0.8s real time, pushes nearby player safely away)
   if (rt.phaseTransitionTimer > 0) {
-    rt.phaseTransitionTimer = tickDown(rt.phaseTransitionTimer, dt);
+    rt.phaseTransitionTimer = tickDown(rt.phaseTransitionTimer, realDt);
     rt.exposeTimer = 0;
     rt.attackKind = 'phase_transition';
     rt.attackTelegraphProgress = clamp(
@@ -354,8 +355,8 @@ export function stepPaperJudgeBoss(
       const maxX = arena.width - arena.wallInset - player.radius;
       const minY = arena.wallInset + player.radius;
       const maxY = arena.height - arena.wallInset - player.radius;
-      player.x = clamp(player.x + dirToPlayerX * pushSpeed * dt, minX, maxX);
-      player.y = clamp(player.y + dirToPlayerY * pushSpeed * dt, minY, maxY);
+      player.x = clamp(player.x + dirToPlayerX * pushSpeed * realDt, minX, maxX);
+      player.y = clamp(player.y + dirToPlayerY * pushSpeed * realDt, minY, maxY);
     }
 
     if (rt.phaseTransitionTimer === 0) {
@@ -556,9 +557,9 @@ export function stepPaperJudgeBoss(
     }
   }
 
-  // 4. 「收笔露绽」 post-move stationary vulnerable recovery window (carved from existing cooldown)
+  // 4. 「收笔露绽」 post-move stationary vulnerable recovery window (carved from existing cooldown; realDt preserves fair counterplay window at Lamp 7-10)
   if (rt.exposeTimer > 0) {
-    rt.exposeTimer = tickDown(rt.exposeTimer, dt);
+    rt.exposeTimer = tickDown(rt.exposeTimer, realDt);
     if (boss.aiTimer > 0) {
       boss.aiTimer = tickDown(boss.aiTimer, dt);
     }
