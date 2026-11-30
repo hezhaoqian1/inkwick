@@ -4221,7 +4221,7 @@ export class ArenaScene extends Phaser.Scene {
     this.lastObservedTick = snap.tick;
 
     if (events.length > 0) {
-      this.arenaRenderer.onSimEvents(events);
+      this.arenaRenderer.onSimEvents(events, snap.boss);
       const tierCache = this.audioWeaponTiersCache;
       tierCache.brush_edge = 1;
       tierCache.talisman_dart = 1;
@@ -4238,7 +4238,7 @@ export class ArenaScene extends Phaser.Scene {
           tierCache[w.id] = w.tier;
         }
       }
-      this.audio.handleEvents(events, tierCache);
+      this.audio.handleEvents(events, tierCache, snap.boss);
     }
 
     this.audio.handleBossState(snap.boss, snap.phase);
