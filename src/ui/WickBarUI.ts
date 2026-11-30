@@ -10,7 +10,7 @@ import {
   renderSectSvg,
   renderWickGlyphSvg,
 } from './styles';
-import { computeSectResonanceView } from './viewModels';
+import { computeSectResonanceView, deriveBuildTargetProfile } from './viewModels';
 
 export interface WickBarUIState {
   readonly wicks: readonly WickState[];
@@ -497,6 +497,20 @@ export class WickBarUI {
       }
       pill.appendChild(dotsWrap);
       this.sectStripEl.appendChild(pill);
+    }
+
+    const hasActiveSect = resonances.some((item) => item.activeTier !== null);
+    if (!hasActiveSect && wicks.length > 0) {
+      const buildProfile = deriveBuildTargetProfile(wicks, wickCatalog, sectCatalog);
+      if (buildProfile) {
+        const leanPill = createEl(doc, 'div', 'iw-sect-pill iw-sect-build-lean');
+        leanPill.style.setProperty('--sect-color', buildProfile.accentColor);
+        leanPill.title = `当前单芯构筑方向：${buildProfile.targetLabel}（继续收集同门灯芯可激活 2 门派共鸣）`;
+        leanPill.appendChild(
+          createEl(doc, 'span', 'iw-sect-lean-label', `构筑倾向 · ${buildProfile.summaryBadge}`),
+        );
+        this.sectStripEl.appendChild(leanPill);
+      }
     }
   }
 

@@ -56,7 +56,7 @@ import {
   renderInkDropSvg,
   renderSealSvg,
 } from './styles';
-import { getBossNightLabel } from './viewModels';
+import { deriveBuildTargetProfile, getBossNightLabel } from './viewModels';
 
 export type DeckInteractMode = DeckServiceInteractMode;
 
@@ -1461,21 +1461,37 @@ export class ShopUI {
 
     // 3. 10 牌型诀谱等级
     const manualBlock = createEl(doc, 'div', 'iw-overview-block');
-    manualBlock.appendChild(makeSubtitle('十牌型诀谱等级', '牌型升级常驻'));
+    const buildProfile = deriveBuildTargetProfile(player.wicks);
+    const coreManualTypes = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
+    manualBlock.appendChild(
+      makeSubtitle(
+        '十牌型诀谱等级',
+        buildProfile ? `当前构筑 · ${buildProfile.summaryBadge}` : '牌型升级常驻',
+      ),
+    );
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
       const lv = player.manualLevels[h] ?? 1;
       const meta = HAND_BASE_STATS[h];
+      const isCore = Boolean(coreManualTypes?.has(h));
       const cellClass = [
         'iw-manual-cell',
         lv > 1 ? 'is-upgraded' : '',
+        isCore ? 'is-build-core' : '',
         this.recentlyUpgradedManuals.has(h) ? 'is-just-upgraded' : '',
       ]
         .filter(Boolean)
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
-      cell.append(createEl(doc, 'span', undefined, meta.name), createEl(doc, 'span', undefined, `Lv.${lv}`));
+      const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
+      nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
+      if (isCore) {
+        const coreTag = createEl(doc, 'span', 'iw-manual-core-tag', '✦ 主力');
+        coreTag.title = `契合当前构筑：${buildProfile!.summaryBadge}`;
+        nameGroup.appendChild(coreTag);
+      }
+      cell.append(nameGroup, createEl(doc, 'span', undefined, `Lv.${lv}`));
       manualGrid.appendChild(cell);
     }
     manualBlock.appendChild(manualGrid);
@@ -1708,15 +1724,32 @@ export class ShopUI {
       'div',
       `iw-manual-pack-choices${isWide ? ' is-wide' : ''}`,
     );
-    const choiceVms = buildManualPackChoicesViewModel(pendingManual, player.manualLevels);
+    const choiceVms = buildManualPackChoicesViewModel(
+      pendingManual,
+      player.manualLevels,
+      player.wicks,
+    );
 
     for (const choice of choiceVms) {
-      const cardBtn = createEl(doc, 'button', 'iw-manual-scroll-card');
+      const cardBtn = createEl(
+        doc,
+        'button',
+        `iw-manual-scroll-card${choice.isBuildCore ? ' is-build-core' : ''}`,
+      );
       cardBtn.type = 'button';
 
       const cardHead = createEl(doc, 'div', 'iw-manual-scroll-head');
+      const handGroup = createEl(doc, 'span', 'iw-manual-scroll-hand-group');
+      handGroup.appendChild(createEl(doc, 'span', 'iw-manual-scroll-hand', choice.handName));
+      if (choice.isBuildCore) {
+        const coreTag = createEl(doc, 'span', 'iw-manual-core-tag is-on-paper', '✦ 主力');
+        if (choice.buildBadge) {
+          coreTag.title = `契合当前构筑：${choice.buildBadge}`;
+        }
+        handGroup.appendChild(coreTag);
+      }
       cardHead.append(
-        createEl(doc, 'span', 'iw-manual-scroll-hand', choice.handName),
+        handGroup,
         createEl(
           doc,
           'span',

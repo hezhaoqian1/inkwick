@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CINNABAR_MULT,
+  collectHandEvalOptions,
   countEquippedSects,
   countTwinWicks,
   DEFAULT_HAND_BASE_STATS,
@@ -1710,10 +1711,12 @@ describe('scoring — M2 门派招牌牌型专精 (handTypeBonus)、非成牌动
     //   使非影法术的 lifestealBonus 严格只来源于无面灯芯等通用吸血灯芯
     expect(resolveHandSpellModifiers('high_card', 1)).toEqual({
       aoeRadiusMult: 0.55,
+      chainBonus: -1,
       lifestealBonus: -0.06,
     });
     expect(resolveHandSpellModifiers('high_card', 1, { includesShadowSpell: false })).toEqual({
       aoeRadiusMult: 0.55,
+      chainBonus: -1,
     });
     expect(resolveHandSpellModifiers('high_card', 2)).toEqual({ aoeRadiusMult: 0.775 });
     expect(resolveHandSpellModifiers('high_card', 3)).toEqual({ aoeRadiusMult: 1 });
@@ -2524,5 +2527,151 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     expect(coil150.steps.find((s) => s.sourceId === 'wick_coil_lantern')?.chipsDelta).toBe(600);
     expect(coil150.finalScore).toBe(coil50.finalScore);
     assertStepsReplayConsistent(coil150);
+  });
+
+  it('构筑分化与反乱按深化：夜行/朱砂炉/余烬阻断 1–2 张单甩、双引/杂家区隔对子与 ≥4 融合、惊蛰铃顺子专精与单雷 -1 跳', () => {
+    const deckEmber10: Card[] = Array.from({ length: 10 }, (_, i) =>
+      makeCard(`de_${i}`, 'ember', ((i % 9) + 1) as Rank),
+    );
+    const oneEmber = evaluateHand([makeCard('e9', 'ember', 9)]);
+    const twoHigh = evaluateHand([makeCard('e9', 'ember', 9), makeCard('f2', 'frost', 2)]);
+    const threeCompanion = evaluateHand([
+      makeCard('e9', 'ember', 9),
+      makeCard('f2', 'frost', 2),
+      makeCard('s3', 'shadow', 3),
+    ]);
+    const emberPair = evaluateHand([makeCard('e6a', 'ember', 6), makeCard('e6b', 'ember', 6)]);
+
+    // 1. 夜行：冲刺后 1 张散牌不加伤，对子+（≥2 计分牌）触发 +35/+6
+    const nw1 = scoreHand(oneEmber, {
+      wicks: [{ id: 'wick_night_walker', sect: 'shadow', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      dashesRecently: 2,
+      heldCards: [],
+      rng: new SeededRng('t2-nw-1'),
+    });
+    expect(nw1.steps.some((s) => s.sourceId === 'wick_night_walker')).toBe(false);
+    const nwPair = scoreHand(emberPair, {
+      wicks: [{ id: 'wick_night_walker', sect: 'shadow', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      dashesRecently: 2,
+      heldCards: [],
+      rng: new SeededRng('t2-nw-pair'),
+    });
+    expect(nwPair.steps.find((s) => s.sourceId === 'wick_night_walker')).toMatchObject({
+      chipsDelta: 35,
+      multDelta: 6,
+    });
+
+    // 2. 朱砂炉 & 余烬：1–2 张单甩 0 吃利；伴弃 ≥2 散牌精确触发（朱砂炉 +50 筹、余烬 +5 倍）；对子精确触发（朱砂炉 +50 筹、余烬每张 +4 倍）
+    const emberCommons: WickState[] = [
+      { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+    ];
+    for (const ev of [oneEmber, twoHigh]) {
+      const r = scoreHand(ev, {
+        wicks: emberCommons,
+        wickCatalog: WICKS_BY_ID,
+        deckCards: deckEmber10,
+        heldCards: [],
+        rng: new SeededRng('t2-ember-mash'),
+      });
+      expect(r.steps.some((s) => s.sourceId === 'wick_cinnabar_furnace')).toBe(false);
+      expect(r.steps.some((s) => s.sourceId === 'wick_remnant_ember')).toBe(false);
+    }
+    const compRes = scoreHand(threeCompanion, {
+      wicks: emberCommons,
+      wickCatalog: WICKS_BY_ID,
+      deckCards: deckEmber10,
+      heldCards: [],
+      rng: new SeededRng('t2-ember-comp'),
+    });
+    expect(compRes.steps.filter((s) => s.sourceId === 'wick_cinnabar_furnace')).toHaveLength(1);
+    expect(compRes.steps.find((s) => s.sourceId === 'wick_cinnabar_furnace')?.chipsDelta).toBe(50);
+    expect(compRes.steps.filter((s) => s.sourceId === 'wick_remnant_ember')).toHaveLength(1);
+    expect(compRes.steps.find((s) => s.sourceId === 'wick_remnant_ember')?.multDelta).toBe(5);
+    assertStepsReplayConsistent(compRes);
+
+    const pairRes = scoreHand(emberPair, {
+      wicks: emberCommons,
+      wickCatalog: WICKS_BY_ID,
+      deckCards: deckEmber10,
+      heldCards: [],
+      rng: new SeededRng('t2-ember-pair'),
+    });
+    expect(pairRes.steps.filter((s) => s.sourceId === 'wick_cinnabar_furnace')).toHaveLength(1);
+    expect(pairRes.steps.filter((s) => s.sourceId === 'wick_remnant_ember')).toHaveLength(2);
+    expect(pairRes.steps.find((s) => s.sourceId === 'wick_remnant_ember')?.multDelta).toBe(4);
+    assertStepsReplayConsistent(pairRes);
+
+    // 3. 双引 + 2杂：2 张异色对子融合仅吃 ×1.2 且不白嫖 2杂 ×1.35；4 张融合两对吃双引 ×1.68 + 2杂 ×1.35
+    const miscFusionWicks: WickState[] = [
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+    ];
+    const evalOpts = collectHandEvalOptions(miscFusionWicks, WICKS_BY_ID);
+    const pairFusion = evaluateHand(
+      [makeCard('pf1', 'ember', 7), makeCard('pf2', 'frost', 7)],
+      evalOpts,
+    );
+    const twoPairFusion = evaluateHand(
+      [
+        makeCard('tpf1', 'ember', 7),
+        makeCard('tpf2', 'ember', 7),
+        makeCard('tpf3', 'frost', 4),
+        makeCard('tpf4', 'frost', 4),
+      ],
+      evalOpts,
+    );
+    const pfRes = scoreHand(pairFusion, {
+      wicks: miscFusionWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('t2-pf'),
+    });
+    expect(pfRes.steps.filter((s) => s.sourceId === 'wick_twin_channel')).toHaveLength(1);
+    expect(pfRes.steps.find((s) => s.sourceId === 'wick_twin_channel')?.xMult).toBe(1.2);
+    expect(pfRes.steps.some((s) => s.sourceId === 'misc_specialty')).toBe(false);
+    assertStepsReplayConsistent(pfRes);
+
+    const tpfRes = scoreHand(twoPairFusion, {
+      wicks: miscFusionWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('t2-tpf'),
+    });
+    expect(tpfRes.steps.filter((s) => s.sourceId === 'wick_twin_channel')).toHaveLength(1);
+    expect(tpfRes.steps.find((s) => s.sourceId === 'wick_twin_channel')?.xMult).toBe(1.68);
+    expect(tpfRes.steps.find((s) => s.sourceId === 'misc_specialty')?.xMult).toBe(1.35);
+    assertStepsReplayConsistent(tpfRes);
+
+    // 4. 惊蛰铃顺子 +28 筹 & 单张雷散牌 chainBonus -1
+    const straightThunder = evaluateHand([
+      makeCard('st2', 'thunder', 2),
+      makeCard('st3', 'thunder', 3),
+      makeCard('st4', 'thunder', 4),
+      makeCard('st5', 'ember', 5),
+      makeCard('st6', 'frost', 6),
+    ]);
+    const bellRes = scoreHand(straightThunder, {
+      wicks: [{ id: 'wick_copper_bell', sect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('t2-bell'),
+    });
+    expect(
+      bellRes.steps.some((s) => s.sourceId === 'wick_copper_bell' && s.chipsDelta === 28),
+    ).toBe(true);
+    const singleThunder = evaluateHand([makeCard('t9', 'thunder', 9)]);
+    const singleThunderRes = scoreHand(singleThunder, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('t2-single-thunder'),
+    });
+    expect(singleThunderRes.spellModifiers.chainBonus).toBe(-1);
+    assertStepsReplayConsistent(bellRes);
   });
 });

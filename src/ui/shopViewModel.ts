@@ -60,6 +60,7 @@ import type {
 } from '../sim/shop/types';
 import { getWickPhaseLabels } from './WickBarUI';
 import { getSectColor, UI_THEME } from './styles';
+import { deriveBuildTargetProfile } from './viewModels';
 
 export type DeckServiceInteractMode =
   | 'browse'
@@ -139,6 +140,10 @@ export interface ManualPackChoiceViewModel {
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
   readonly growthText: string;
+  /** 该牌型是否命中当前已装灯芯/门派构筑的主力牌型 */
+  readonly isBuildCore?: boolean;
+  /** 命中的构筑短标（供悬停说明） */
+  readonly buildBadge?: string;
 }
 
 export interface DeckOverviewViewModel {
@@ -995,13 +1000,20 @@ export function buildShopShelfViewModels(
 }
 
 /**
- * 构建秘籍卷轴浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁，支持多选与多级直冲）。
+ * 构建秘籍卷轴浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁，支持多选与多级直冲，
+ * 并基于 `deriveBuildTargetProfile(wicks)` 标出当前构筑主力牌型）。
  */
 export function buildManualPackChoicesViewModel(
   pending: PendingManualPack,
   manualLevels: Readonly<Partial<ManualLevelMap>>,
+  wicks?: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
 ): readonly ManualPackChoiceViewModel[] {
   const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
+  const buildProfile =
+    wicks && wicks.length > 0 ? deriveBuildTargetProfile(wicks, wickCatalog) : null;
+  const coreHandSet = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
+
   return pending.choices.map((handType, choiceIndex) => {
     const base = HAND_BASE_STATS[handType];
     const currentLevel = Math.max(1, Math.floor(manualLevels[handType] ?? 1));
@@ -1016,6 +1028,7 @@ export function buildManualPackChoicesViewModel(
       levelsPerPick > 1
         ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
         : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
+    const isBuildCore = Boolean(coreHandSet?.has(handType));
 
     return {
       choiceIndex,
@@ -1033,6 +1046,9 @@ export function buildManualPackChoicesViewModel(
       chipsPerLevel: base.chipsPerLevel,
       multPerLevel: base.multPerLevel,
       growthText,
+      ...(isBuildCore
+        ? { isBuildCore: true, buildBadge: buildProfile!.summaryBadge }
+        : {}),
     };
   });
 }

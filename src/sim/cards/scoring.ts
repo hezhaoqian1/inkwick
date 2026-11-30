@@ -145,8 +145,8 @@ export interface ResolveHandSpellModifiersOptions {
 
 /**
  * 解析本次出牌按牌型品阶赋予的战斗法术场域手感修正（第 6.5 步并入 `spellModifiers`）：
- * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）且含影法术吸血 `-0.06`（基础 8% → 2%），
- *   防止急躁型靠高频单牌满屏白嫖冰冻/击退/回血；2 张 `0.775×`，3–5 张主动伴弃换牌即解锁完整 `1.00×` 范围；
+ * - 散牌：1 张单甩范围收缩至 `0.55×`（面积 30%）、雷连锁 `-1` 跳（基础 3 → 2 跳）且含影法术吸血 `-0.06`（基础 8% → 2%），
+ *   防止急躁型靠高频单牌满屏白嫖冰冻/雷链/击退/回血；2 张 `0.775×`（不削链），3–5 张主动伴弃换牌即解锁完整 `1.00×` 范围；
  * - 对子及以上成牌：随牌型品阶递增法术范围（`1.32× → 1.90×`）、雷连锁跳数（两对+ `+1 → +3` 跳）与含影法术吸血加成，
  *   让“动脑凑大牌”在真实 20 夜斗场具备清晰的清怪覆盖与续航正反馈。
  */
@@ -162,9 +162,11 @@ export function resolveHandSpellModifiers(
     const aoeRadiusMult = Number(
       Math.min(1, HIGH_CARD_AOE_BASE + HIGH_CARD_AOE_STEP_PER_EXTRA_CARD * extraCards).toFixed(4),
     );
+    const chainBonus = safeCount === 1 ? -1 : 0;
     const lifestealBonus = includesShadowSpell && safeCount === 1 ? -0.06 : 0;
     return {
       aoeRadiusMult,
+      ...(chainBonus !== 0 ? { chainBonus } : {}),
       ...(lifestealBonus !== 0 ? { lifestealBonus } : {}),
     };
   }
@@ -1058,10 +1060,12 @@ function matchesSectHandTypeBonus(
   const hasHandTypes = bonus.handTypes.length > 0;
   const matchesHandType = hasHandTypes && bonus.handTypes.includes(evaluation.handType);
   const hasFusion = evaluation.fusionType !== null;
+  const hasQualifiedFusion = hasFusion && evaluation.scoringCards.length >= 4;
 
   if (bonus.requiresFusion === true) {
-    // 杂家「两对/葫芦/双元融合」语义：指定牌型或任意双元融合均可命中；若 handTypes 为空则严格要求融合
-    return hasHandTypes ? matchesHandType || hasFusion : hasFusion;
+    // 杂家「两对/葫芦/≥4张计分融合」语义：指定牌型或 ≥4 张成牌触发的双元融合均可命中，
+    // 防止双引 2 张异色对子融合白嫖杂家 ×1.35/×1.55/×1.60；若 handTypes 为空则严格要求 ≥4 张计分融合
+    return hasHandTypes ? matchesHandType || hasQualifiedFusion : hasQualifiedFusion;
   }
   if (bonus.requiresFusion === false) {
     return (!hasHandTypes || matchesHandType) && !hasFusion;

@@ -255,12 +255,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       addMult: 5,
     });
 
-    // 双引 uncommon/22/×1.65 + allowPairFusion（抬升并蒂融合两对流中后期强度）
+    // 双引 uncommon/22 + allowPairFusion：对子融合 ×1.20 vs ≥4张计分融合 ×1.68（收口对子白嫖、推向两对/葫芦）
     const twinChannel = WICKS_BY_ID.wick_twin_channel!;
     expect(twinChannel.rarity).toBe('uncommon');
     expect(twinChannel.price).toBe(22);
     expect(twinChannel.ruleModifiers?.allowPairFusion).toBe(true);
-    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.65);
+    expect(twinChannel.scoringRules?.[0]?.mulMult).toBe(1.2);
+    expect(twinChannel.scoringRules?.[1]?.mulMult).toBe(1.68);
 
     // 天鼓芯 ×1.12 + extraCasts=1（温和压平惊雷顺子领跑）
     const heavenDrum = WICKS_BY_ID.wick_heaven_drum!;
@@ -477,9 +478,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       { handTypes: ['flush', 'straight_flush'], mulMult: 1.5 },
     ]);
     expect(SECTS.thunder.tiers.map((t) => t.handTypeBonus)).toEqual([
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.2 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.32 },
-      { handTypes: ['straight', 'straight_flush'], mulMult: 1.45 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.24 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.35 },
+      { handTypes: ['straight', 'straight_flush'], mulMult: 1.46 },
     ]);
     expect(SECTS.shadow.tiers.map((t) => t.handTypeBonus)).toEqual([
       {
@@ -1077,7 +1078,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_frozen_sleeve!)).toBe('留手增益');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_eternal_rime!)).toBe('留手增益');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_crimson_lotus!)).toBe('事件联动');
-    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('推散牌/两对');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('伴随弃牌');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_miser_lamp!)).toBe('杂家通用');
   });
 

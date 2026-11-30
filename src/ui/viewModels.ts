@@ -90,12 +90,45 @@ export interface BetterHandHint {
   readonly fusionName: string | null;
   /** 凑出该牌型相比当前实际有效威能的倍率差（如 未保底 顺子 1.62 / 0.3 = 5.4；保底 1× 时 1.52 / 1.0 = 1.5） */
   readonly powerRatioVsCurrent: number;
+  /** 经真实无副作用计分引擎结算后的最佳候选牌型预估总分 */
+  readonly estimatedBestScore?: number;
+  /** 最佳候选牌型真实预估总分与当前选中牌预估总分的倍率差（保留 1 位小数） */
+  readonly scoreRatioVsCurrent?: number;
+}
+
+export type BetterHandOpportunity = BetterHandHint;
+
+export interface BuildTargetProfile {
+  /** 面向玩家的目标牌型简述（如「同元素」「顺子」「三条系」「两对/融合」「伴弃换牌」） */
+  readonly targetLabel: string;
+  /** 本构筑推荐主打的目标牌型列表（去重、按优先级排列） */
+  readonly targetHandTypes: readonly HandType[];
+  /** 是否明确以元素融合作为主力收益方向 */
+  readonly requiresFusion: boolean;
+  /** 是否明确以伴随弃牌/大散牌作为主力收益方向 */
+  readonly prefersCompanionDiscard: boolean;
+  /** 紧凑构筑短标（如「雷门推顺子」「霜门推同素」「推顺子」「推两对/融合」） */
+  readonly summaryBadge: string;
+  /** 构筑视觉强调色（取主导门派色或暖金 #F2B35B） */
+  readonly accentColor: string;
+}
+
+export interface BuildReadyHandCue {
+  /** 构筑短标（如「雷门推顺子」「推同素」） */
+  readonly buildBadge: string;
+  readonly handType: HandType;
+  readonly handName: string;
+  /** 若为融合构筑且该招牌大牌触发元素融合，附中文融合名 */
+  readonly fusionName?: string | null;
+  /** 手牌中可直接点选组成该构筑主力大牌型的卡牌 ID 列表 */
+  readonly recommendedCardIds: readonly string[];
 }
 
 export interface PreferredSectRule {
   readonly handTypes: ReadonlySet<HandType>;
   readonly prefersFusion: boolean;
   readonly boundElement: ElementType | null;
+  readonly fusionTypes?: readonly FusionType[];
 }
 
 export type PreferredHandPreference =
@@ -104,6 +137,7 @@ export type PreferredHandPreference =
       readonly handTypes: ReadonlySet<HandType>;
       readonly prefersFusion: boolean;
       readonly boundElement?: ElementType | null;
+      readonly fusionTypes?: readonly FusionType[];
     };
 
 export interface HandPreviewModel {
@@ -128,8 +162,12 @@ export interface HandPreviewModel {
   readonly isHandPowerPartialFloor: boolean;
   /** 当前选牌命中的构筑专精/招牌牌型协同标签（如「霜门·同素专精 ×1.46」「断桥雪 ×1.42」） */
   readonly buildSynergyLabels: readonly string[];
-  /** 当玩家乱按弱散牌且当前手牌中已有更强真实牌型可凑时给出实时指路提示 */
+  /** 当玩家乱按弱散牌或未命中当前活跃构筑目标且手牌中已有更强真实牌型可凑时给出实时指路提示 */
   readonly betterHandHint: BetterHandHint | null;
+  /** 存在活跃构筑画像且当前选中非乱按牌型未命中构筑目标、同时手牌中存在更高收益构筑大牌型 */
+  readonly isBuildMismatch: boolean;
+  /** 当前活跃构筑的目标牌型简述（如「顺子」「同元素」「三条系」「两对/融合」；无构筑倾向时为 null） */
+  readonly buildTargetSummary: string | null;
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
   readonly extraCasts: number;
@@ -258,9 +296,14 @@ const HAND_TYPE_STRENGTH_RANK: Readonly<Record<HandType, number>> = {
 
 const SIGNATURE_BUILD_WICK_IDS = new Set<string>([
   'wick_snow_bridge',
+  'wick_ice_crack',
   'wick_step_lightning',
   'wick_sky_bridge',
   'wick_heaven_drum',
+  'wick_ghost_needle',
+  'wick_paper_mask',
+  'wick_boss_shears',
+  'wick_double_echo',
   'wick_all_in_ink',
   'wick_snapped_string',
   'wick_twin_channel',
@@ -271,6 +314,79 @@ const SIGNATURE_BUILD_WICK_IDS = new Set<string>([
   'wick_dual_frost_shadow',
   'wick_dual_thunder_shadow',
 ]);
+
+const BIG_BUILD_READY_HAND_TYPES = new Set<HandType>([
+  'two_pair',
+  'three_of_a_kind',
+  'flush',
+  'straight',
+  'full_house',
+  'four_of_a_kind',
+  'straight_flush',
+  'five_of_a_kind',
+]);
+
+function isSignatureWickSynergyStep(
+  step: ScoreStep,
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  evaluation?: HandEvaluation,
+): boolean {
+  if (step.sourceId === 'wick_ash_kiln') {
+    return step.xMult !== undefined && step.xMult > 1;
+  }
+  if (!SIGNATURE_BUILD_WICK_IDS.has(step.sourceId)) {
+    return false;
+  }
+  const def = wickCatalog[step.sourceId];
+  const rules = def?.scoringRules;
+  if (!rules || rules.length === 0 || !evaluation) {
+    return true;
+  }
+
+  const signatureRules = rules.filter(
+    (rule) =>
+      rule.condition?.requiresFusion === true ||
+      Boolean(rule.condition?.handTypes?.some((ht) => ht !== 'pair')),
+  );
+  const handTypeRules = signatureRules.filter(
+    (rule) => rule.condition?.handTypes && rule.condition.handTypes.length > 0,
+  );
+  const hasNonSignatureRules = rules.length > signatureRules.length;
+  // 混合型招牌灯芯（如冰裂/暗针/纸面具/剪灯煞，既有通用单卡/夜数规则，又有牌型专精规则）：
+  // 仅当本次牌型真实触发了其牌型专精规则时才点亮「✦ 契合」，防止单张散牌/普通对子误亮专精标。
+  if (handTypeRules.length > 0 && hasNonSignatureRules) {
+    const matchedHandRules = handTypeRules.filter((rule) =>
+      rule.condition!.handTypes!.includes(evaluation.handType),
+    );
+    if (matchedHandRules.length === 0) {
+      return false;
+    }
+    return matchedHandRules.some((rule) => {
+      const expectsChips = rule.addChips !== undefined && rule.addChips !== 0;
+      const expectsMult = rule.addMult !== undefined && rule.addMult !== 0;
+      const expectsMul = rule.mulMult !== undefined && rule.mulMult !== 1;
+      const expectsExtraCast = rule.extraCasts !== undefined && rule.extraCasts > 0;
+      if (expectsChips || expectsMult || expectsMul) {
+        const chipsOk = !expectsChips || step.chipsDelta === rule.addChips;
+        const multOk = !expectsMult || step.multDelta === rule.addMult;
+        const mulOk =
+          !expectsMul ||
+          (step.xMult !== undefined && Math.abs(step.xMult - rule.mulMult!) < 1e-6);
+        return chipsOk && multOk && mulOk;
+      }
+      if (expectsExtraCast) {
+        return (
+          step.chipsDelta === undefined &&
+          step.multDelta === undefined &&
+          step.xMult === undefined
+        );
+      }
+      return true;
+    });
+  }
+
+  return true;
+}
 
 function extractBuildSynergyLabels(
   steps: readonly ScoreStep[],
@@ -302,9 +418,7 @@ function extractBuildSynergyLabels(
     }
 
     if (step.sourceType === 'wick') {
-      const isAshKilnScatterPayoff =
-        step.sourceId === 'wick_ash_kiln' && step.xMult !== undefined && step.xMult > 1;
-      if (SIGNATURE_BUILD_WICK_IDS.has(step.sourceId) || isAshKilnScatterPayoff) {
+      if (isSignatureWickSynergyStep(step, wickCatalog, evaluation)) {
         const badge = formatScoreStepBadge(step, wickCatalog).badgeText;
         const label = formatScoreStepLabel(step);
         const text = `${label} ${badge}`;
@@ -319,26 +433,321 @@ function extractBuildSynergyLabels(
   return [...sectLabels, ...wickLabels];
 }
 
-function collectActivePreferredHands(
+interface DerivedBuildTargetDetails {
+  readonly profile: BuildTargetProfile;
+  readonly rules: readonly PreferredSectRule[];
+  readonly hasActiveSectSpecialty: boolean;
+}
+
+const DEFAULT_LANTERN_GOLD = '#F2B35B';
+
+function resolveSectTargetLabel(activeTier: SectTierBonus | null): string | null {
+  const bonus = activeTier?.handTypeBonus;
+  if (!bonus) return null;
+  if (bonus.requiresFusion) return '两对/融合';
+  if ((bonus.addChipsPerNonScoringCard ?? 0) > 0) return '伴弃/两对';
+  if (bonus.handTypes.includes('flush') && !bonus.handTypes.includes('straight')) return '同元素';
+  if (bonus.handTypes.includes('straight') && !bonus.handTypes.includes('flush')) return '顺子';
+  if (bonus.handTypes.includes('three_of_a_kind')) return '三条系';
+  return null;
+}
+
+function deriveBuildTargetDetails(
   wicks: readonly WickState[],
-  wickCatalog: Readonly<Record<string, WickDefinition>>,
-  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>>,
-): readonly PreferredSectRule[] {
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): DerivedBuildTargetDetails | null {
+  if (wicks.length === 0) {
+    return null;
+  }
+
+  const targetHandTypes: HandType[] = [];
+  const seenHandTypes = new Set<HandType>();
+  const pushHandType = (ht: HandType): void => {
+    if (!seenHandTypes.has(ht)) {
+      seenHandTypes.add(ht);
+      targetHandTypes.push(ht);
+    }
+  };
+
+  const targetLabels: string[] = [];
+  const pushTargetLabel = (label: string): void => {
+    if (!targetLabels.includes(label)) {
+      targetLabels.push(label);
+    }
+  };
+
+  const sectBadges: string[] = [];
+  const pushSectBadge = (badge: string): void => {
+    if (!sectBadges.includes(badge)) {
+      sectBadges.push(badge);
+    }
+  };
+
+  const wickBadges: string[] = [];
+  const pushWickBadge = (badge: string): void => {
+    if (!wickBadges.includes(badge)) {
+      wickBadges.push(badge);
+    }
+  };
+
   const rules: PreferredSectRule[] = [];
-  const items = computeSectResonanceView(wicks, wickCatalog, sectCatalog);
-  for (const item of items) {
+  let requiresFusion = false;
+  let prefersCompanionDiscard = false;
+  let accentColor: string | null = null;
+  let hasActiveSectSpecialty = false;
+
+  // 1. 优先汇总已激活的 2/3/5 门派专精
+  const resonances = computeSectResonanceView(wicks, wickCatalog, sectCatalog);
+  for (const item of resonances) {
     const bonus = item.activeTier?.handTypeBonus;
     if (!bonus) continue;
-    const handTypes = new Set<HandType>();
-    for (const ht of bonus.handTypes) {
-      if (ht !== 'high_card') handTypes.add(ht);
+    hasActiveSectSpecialty = true;
+
+    const ruleHandTypes = new Set<HandType>();
+    // 烬门优先展示两对再列散牌，确保主力牌型次序清晰
+    const orderedBonusHands =
+      (bonus.addChipsPerNonScoringCard ?? 0) > 0
+        ? [
+            ...bonus.handTypes.filter((ht) => ht !== 'high_card'),
+            ...bonus.handTypes.filter((ht) => ht === 'high_card'),
+          ]
+        : bonus.handTypes;
+    for (const ht of orderedBonusHands) {
+      pushHandType(ht);
+      if (ht !== 'high_card') {
+        ruleHandTypes.add(ht);
+      }
     }
-    const prefersFusion = bonus.requiresFusion === true;
-    if (handTypes.size === 0 && !prefersFusion) continue;
+
+    const sectPrefersFusion = bonus.requiresFusion === true;
+    if (sectPrefersFusion) {
+      requiresFusion = true;
+    }
+    if ((bonus.addChipsPerNonScoringCard ?? 0) > 0) {
+      prefersCompanionDiscard = true;
+    }
+
     const boundElement = sectCatalog[item.sectId]?.boundElement ?? null;
-    rules.push({ handTypes, prefersFusion, boundElement });
+    if (ruleHandTypes.size > 0 || sectPrefersFusion) {
+      rules.push({
+        handTypes: ruleHandTypes,
+        prefersFusion: sectPrefersFusion,
+        boundElement,
+      });
+    }
+
+    const sectTarget = resolveSectTargetLabel(item.activeTier);
+    if (sectTarget) {
+      pushTargetLabel(sectTarget);
+    }
+    if (item.specialtyTag) {
+      pushSectBadge(`${item.name}${item.specialtyTag}`);
+    }
+    if (accentColor === null) {
+      accentColor = item.sectId === 'misc' ? DEFAULT_LANTERN_GOLD : item.color;
+    }
   }
-  return rules;
+
+  // 2. 补充单件核心牌型 / 并蒂 / 伴弃灯芯（即使未满 2 门派共鸣也能在装第 1 枚时建立清晰构筑目标）
+  for (let i = 0; i < wicks.length; i++) {
+    const wick = wicks[i]!;
+    const def = wickCatalog[wick.id];
+    const primarySect: SectType = wick.sect ?? def?.sect ?? 'misc';
+    const rawSecondary = wick.secondarySect ?? def?.secondarySect;
+    const isDualSect = Boolean(
+      rawSecondary &&
+        rawSecondary !== primarySect &&
+        primarySect !== 'misc' &&
+        rawSecondary !== 'misc',
+    );
+    const wickColor =
+      primarySect === 'misc'
+        ? DEFAULT_LANTERN_GOLD
+        : (sectCatalog[primarySect]?.color ?? DEFAULT_LANTERN_GOLD);
+
+    const scoringRules = def?.scoringRules ?? [];
+    const ruleMods = def?.ruleModifiers;
+
+    // 2a. 并蒂灯芯 & 双引（融合方向）
+    const fusionTypesFromRules: FusionType[] = [];
+    let hasFusionRule = false;
+    for (let r = 0; r < scoringRules.length; r++) {
+      const cond = scoringRules[r]!.condition;
+      if (cond?.requiresFusion) {
+        hasFusionRule = true;
+        if (cond.fusionTypes) {
+          for (const ft of cond.fusionTypes) {
+            if (!fusionTypesFromRules.includes(ft)) {
+              fusionTypesFromRules.push(ft);
+            }
+          }
+        }
+      }
+    }
+    if (isDualSect || hasFusionRule || ruleMods?.allowPairFusion || wick.id === 'wick_twin_channel') {
+      requiresFusion = true;
+      pushHandType('two_pair');
+      pushHandType('full_house');
+      rules.push({
+        handTypes: new Set<HandType>(),
+        prefersFusion: true,
+        boundElement: null,
+        ...(fusionTypesFromRules.length > 0 ? { fusionTypes: fusionTypesFromRules } : {}),
+      });
+      pushTargetLabel('两对/融合');
+      pushWickBadge('推两对/融合');
+      if (accentColor === null) accentColor = wickColor;
+    }
+
+    // 2b. 同素方向（断桥雪 / 冰裂）
+    const pushesFlush =
+      wick.id === 'wick_snow_bridge' ||
+      wick.id === 'wick_ice_crack' ||
+      (ruleMods?.flushMinCards !== undefined && ruleMods.flushMinCards < 5) ||
+      scoringRules.some(
+        (rule) =>
+          rule.condition?.handTypes?.includes('flush') &&
+          !rule.condition.handTypes.includes('straight'),
+      );
+    if (pushesFlush) {
+      pushHandType('flush');
+      pushHandType('straight_flush');
+      rules.push({
+        handTypes: new Set<HandType>(['flush', 'straight_flush']),
+        prefersFusion: false,
+        boundElement: null,
+      });
+      pushTargetLabel('同元素');
+      pushWickBadge('推同素');
+      if (accentColor === null) accentColor = sectCatalog.frost?.color ?? wickColor;
+    }
+
+    // 2c. 顺子方向（步雷诀 / 跳电弧 / 天鼓芯）
+    const pushesStraight =
+      wick.id === 'wick_step_lightning' ||
+      wick.id === 'wick_sky_bridge' ||
+      wick.id === 'wick_heaven_drum' ||
+      (ruleMods?.straightMinCards !== undefined && ruleMods.straightMinCards < 5) ||
+      (ruleMods?.straightMaxGap !== undefined && ruleMods.straightMaxGap > 0) ||
+      scoringRules.some(
+        (rule) =>
+          rule.condition?.handTypes?.includes('straight') &&
+          !rule.condition.handTypes.includes('flush'),
+      );
+    if (pushesStraight) {
+      pushHandType('straight');
+      pushHandType('straight_flush');
+      rules.push({
+        handTypes: new Set<HandType>(['straight', 'straight_flush']),
+        prefersFusion: false,
+        boundElement: null,
+      });
+      pushTargetLabel('顺子');
+      pushWickBadge('推顺子');
+      if (accentColor === null) accentColor = sectCatalog.thunder?.color ?? wickColor;
+    }
+
+    // 2d. 三条系方向（暗针 / 纸面具 / 剪灯煞）
+    const pushesTriples =
+      wick.id === 'wick_ghost_needle' ||
+      wick.id === 'wick_paper_mask' ||
+      wick.id === 'wick_boss_shears' ||
+      scoringRules.some((rule) => rule.condition?.handTypes?.includes('three_of_a_kind'));
+    if (pushesTriples) {
+      pushHandType('three_of_a_kind');
+      pushHandType('full_house');
+      pushHandType('four_of_a_kind');
+      pushHandType('five_of_a_kind');
+      rules.push({
+        handTypes: new Set<HandType>([
+          'three_of_a_kind',
+          'full_house',
+          'four_of_a_kind',
+          'five_of_a_kind',
+        ]),
+        prefersFusion: false,
+        boundElement: null,
+      });
+      pushTargetLabel('三条系');
+      pushWickBadge('推三条系');
+      if (accentColor === null) accentColor = sectCatalog.shadow?.color ?? wickColor;
+    }
+
+    // 2e. 两对/葫芦方向（双响）
+    const pushesTwoPair =
+      wick.id === 'wick_double_echo' ||
+      scoringRules.some((rule) => rule.condition?.handTypes?.includes('two_pair'));
+    if (pushesTwoPair) {
+      pushHandType('two_pair');
+      pushHandType('full_house');
+      rules.push({
+        handTypes: new Set<HandType>(['two_pair', 'full_house']),
+        prefersFusion: false,
+        boundElement: null,
+      });
+      pushTargetLabel('两对/葫芦');
+      pushWickBadge('推两对/葫芦');
+      if (accentColor === null) accentColor = wickColor;
+    }
+
+    // 2f. 伴弃换牌 / 大散牌专精方向（燃灰窑 / 泼墨全收；避免把带防单甩门控的常规烬芯误判为纯散牌构筑）
+    const pushesCompanionDiscard =
+      wick.id === 'wick_ash_kiln' ||
+      wick.id === 'wick_all_in_ink' ||
+      ruleMods?.allCardsScore === true ||
+      scoringRules.some((rule) => rule.dynamic?.kind === 'per_non_scoring_card');
+    if (pushesCompanionDiscard) {
+      prefersCompanionDiscard = true;
+      pushHandType('high_card');
+      const isAllIn = wick.id === 'wick_all_in_ink' || ruleMods?.allCardsScore === true;
+      pushTargetLabel(isAllIn ? '大散牌' : '伴弃换牌');
+      pushWickBadge(isAllIn ? '推大散牌' : '推伴弃换牌');
+      if (accentColor === null) accentColor = wickColor;
+    }
+  }
+
+  if (targetHandTypes.length === 0 && !requiresFusion && !prefersCompanionDiscard) {
+    return null;
+  }
+
+  const targetLabel =
+    targetLabels.length > 0 ? targetLabels.slice(0, 2).join('·') : '主力牌型';
+  const hasFusionSectBadge = sectBadges.some((b) => b.includes('融合'));
+  const summaryBadge =
+    requiresFusion && hasFusionSectBadge && sectBadges.length >= 2
+      ? '并蒂推两对/融合'
+      : sectBadges.length > 0
+        ? sectBadges.slice(0, 2).join('·')
+        : wickBadges.length > 0
+          ? wickBadges.slice(0, 2).join('·')
+          : `推${targetLabel}`;
+
+  return {
+    profile: {
+      targetLabel,
+      targetHandTypes,
+      requiresFusion,
+      prefersCompanionDiscard,
+      summaryBadge,
+      accentColor: accentColor ?? DEFAULT_LANTERN_GOLD,
+    },
+    rules,
+    hasActiveSectSpecialty,
+  };
+}
+
+/**
+ * 统一构筑画像推导（纯函数）：
+ * 综合已激活 2/3/5 门派专精与单件核心牌型/并蒂/伴弃灯芯，输出当前构筑推荐主打牌型与视觉短标；
+ * 若当前既无已激活门派专精又无核心牌型/并蒂灯芯，返回 `null`。
+ */
+export function deriveBuildTargetProfile(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): BuildTargetProfile | null {
+  return deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog)?.profile ?? null;
 }
 
 function matchesBoundElement(ev: HandEvaluation, boundElement: ElementType | null): boolean {
@@ -350,18 +759,44 @@ function matchesBoundElement(ev: HandEvaluation, boundElement: ElementType | nul
   );
 }
 
+function matchesSinglePreferredRule(ev: HandEvaluation, rule: PreferredSectRule): boolean {
+  if (!matchesBoundElement(ev, rule.boundElement)) return false;
+  if (rule.fusionTypes && rule.fusionTypes.length > 0) {
+    return ev.fusionType !== null && rule.fusionTypes.includes(ev.fusionType);
+  }
+  return rule.handTypes.has(ev.handType) || (rule.prefersFusion && ev.fusionType !== null);
+}
+
 function matchesAnyPreferredRule(
   ev: HandEvaluation,
   rules: readonly PreferredSectRule[],
 ): boolean {
   for (let i = 0; i < rules.length; i++) {
-    const rule = rules[i]!;
-    if (!matchesBoundElement(ev, rule.boundElement)) continue;
-    if (rule.handTypes.has(ev.handType) || (rule.prefersFusion && ev.fusionType !== null)) {
+    if (matchesSinglePreferredRule(ev, rules[i]!)) {
       return true;
     }
   }
   return false;
+}
+
+function getPreferredRulePriorityBonus(
+  ev: HandEvaluation,
+  rules: readonly PreferredSectRule[],
+): number {
+  let bonus = 0;
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]!;
+    if (!matchesSinglePreferredRule(ev, rule)) continue;
+    // 命中门派绑定元素或专属并蒂融合技时略高于无绑定泛用规则，确保同威能下优先推荐吃满门派/并蒂的牌组
+    const ruleBonus =
+      rule.boundElement !== null || (rule.fusionTypes && rule.fusionTypes.length > 0)
+        ? 0.36
+        : 0.35;
+    if (ruleBonus > bonus) {
+      bonus = ruleBonus;
+    }
+  }
+  return bonus;
 }
 
 function findRankChains(
@@ -731,19 +1166,48 @@ function scanStructuredHandCandidates(
   }
 }
 
-/**
- * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=8 张走精确 DFS，
- * 9–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
- * （仅对满足门派 `boundElement` 约束的招牌牌型附加优先级），让回报差一目了然。
- */
-export function findBetterHandOpportunity(
+interface BestHandCandidate {
+  readonly hint: BetterHandHint;
+  readonly evaluation: HandEvaluation;
+}
+
+interface FindBestHandCandidateOptions {
+  /** 为 true 时仅接受命中 `preferred` 构筑目标规则的候选（用于构筑失配与空选已齐检测） */
+  readonly onlyMatchingRules?: boolean;
+  /** 为 true 时仅接受构筑主力大牌型（两对+/三条+/同素/顺子/葫芦/四条/同顺/五条，或融合构筑下真实融合牌型，绝不把普通散对子当大牌） */
+  readonly requireBigHand?: boolean;
+  /** 是否允许融合对子（如携带双引 1+1 触发真实融合）通过主力大牌筛选 */
+  readonly allowFusionPair?: boolean;
+}
+
+function isBuildReadyBigHand(ev: HandEvaluation, allowFusionPair: boolean): boolean {
+  if (BIG_BUILD_READY_HAND_TYPES.has(ev.handType)) {
+    return true;
+  }
+  return allowFusionPair && ev.handType === 'pair' && ev.fusionType !== null;
+}
+
+function sumScoringRanks(ev: HandEvaluation): number {
+  let sum = 0;
+  for (let i = 0; i < ev.scoringCards.length; i++) {
+    sum += ev.scoringCards[i]!.rank;
+  }
+  return sum;
+}
+
+function findBestHandCandidate(
   hand: readonly Card[],
   evalOptions: ReturnType<typeof collectHandEvalOptions>,
   currentHandPowerMult: number,
   preferred?: PreferredHandPreference,
   ratioDenominator?: number,
-): BetterHandHint | null {
-  if (hand.length < 2 || currentHandPowerMult >= 1) {
+  options: FindBestHandCandidateOptions = {},
+): BestHandCandidate | null {
+  const onlyMatchingRules = options.onlyMatchingRules === true;
+  const requireBigHand = options.requireBigHand === true;
+  const allowFusionPair = options.allowFusionPair === true;
+
+  if (hand.length < 2 || (!onlyMatchingRules && currentHandPowerMult >= 1)) {
     return null;
   }
 
@@ -755,34 +1219,52 @@ export function findBetterHandOpportunity(
             handTypes: preferred.handTypes,
             prefersFusion: preferred.prefersFusion,
             boundElement: preferred.boundElement ?? null,
+            ...(preferred.fusionTypes ? { fusionTypes: preferred.fusionTypes } : {}),
           },
         ]
       : preferred;
 
+  if (onlyMatchingRules && prefRules.length === 0) {
+    return null;
+  }
+
   let bestEval: HandEvaluation | null = null;
-  let bestPriority = currentHandPowerMult;
+  let bestPriority = onlyMatchingRules ? -1 : currentHandPowerMult;
   let bestPower = currentHandPowerMult;
   let bestRank = 0;
+  let bestRankSum = -1;
 
   const consider = (candidate: readonly Card[]): void => {
     if (candidate.length < 2 || candidate.length > MAX_CAST_CARDS) return;
     const ev = evaluateHand(candidate, evalOptions);
     if (ev.handType === 'high_card') return;
+    if (requireBigHand && !isBuildReadyBigHand(ev, allowFusionPair)) return;
+
+    const prefBonus = getPreferredRulePriorityBonus(ev, prefRules);
+    if (onlyMatchingRules && prefBonus <= 0) return;
+
     const power = HAND_BASE_STATS[ev.handType].handPowerMult;
-    const matchesPref = matchesAnyPreferredRule(ev, prefRules);
-    const priority = power + (matchesPref ? 0.35 : 0);
+    const priority = power + prefBonus;
     const rank = HAND_TYPE_STRENGTH_RANK[ev.handType];
+    const rankSum = sumScoringRanks(ev);
+    const nonScoringCount = ev.nonScoringCards.length;
+    const bestNonScoringCount = bestEval ? bestEval.nonScoringCards.length : Number.POSITIVE_INFINITY;
     const isBetter =
       bestEval === null ||
       priority > bestPriority + 1e-6 ||
       (Math.abs(priority - bestPriority) <= 1e-6 &&
         ((ev.fusionType !== null && bestEval.fusionType === null) ||
-          (ev.fusionType === bestEval.fusionType && rank > bestRank)));
+          (Boolean(ev.fusionType) === Boolean(bestEval.fusionType) &&
+            (rank > bestRank ||
+              (rank === bestRank &&
+                (nonScoringCount < bestNonScoringCount ||
+                  (nonScoringCount === bestNonScoringCount && rankSum > bestRankSum)))))));
     if (isBetter) {
       bestEval = ev;
       bestPriority = priority;
       bestPower = power;
       bestRank = rank;
+      bestRankSum = rankSum;
     }
   };
 
@@ -806,12 +1288,7 @@ export function findBetterHandOpportunity(
     for (const r of prefRules) {
       if (r.boundElement !== null) boundElementSet.add(r.boundElement);
     }
-    scanStructuredHandCandidates(
-      hand,
-      evalOptions,
-      [...boundElementSet],
-      consider,
-    );
+    scanStructuredHandCandidates(hand, evalOptions, [...boundElementSet], consider);
   }
 
   if (!bestEval) {
@@ -821,12 +1298,83 @@ export function findBetterHandOpportunity(
   const resolved: HandEvaluation = bestEval;
   const safeCurrent = Math.max(0.1, ratioDenominator ?? currentHandPowerMult);
   return {
+    evaluation: resolved,
+    hint: {
+      handType: resolved.handType,
+      handName: HAND_BASE_STATS[resolved.handType].name,
+      handPowerMult: bestPower,
+      isFusion: resolved.fusionType !== null,
+      fusionName: resolved.fusionType ? FUSION_META[resolved.fusionType].name : null,
+      powerRatioVsCurrent: Number((bestPower / safeCurrent).toFixed(1)),
+    },
+  };
+}
+
+/**
+ * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=8 张走精确 DFS，
+ * 9–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
+ * （仅对满足门派 `boundElement` 约束的招牌牌型附加优先级），让回报差一目了然。
+ */
+export function findBetterHandOpportunity(
+  hand: readonly Card[],
+  evalOptions: ReturnType<typeof collectHandEvalOptions>,
+  currentHandPowerMult: number,
+  preferred?: PreferredHandPreference,
+  ratioDenominator?: number,
+): BetterHandHint | null {
+  return (
+    findBestHandCandidate(
+      hand,
+      evalOptions,
+      currentHandPowerMult,
+      preferred,
+      ratioDenominator,
+    )?.hint ?? null
+  );
+}
+
+/**
+ * 空选态「招牌大牌已齐」轻提示计算器（纯函数）：
+ * 仅在 `deriveBuildTargetProfile(wicks)` 非空且当前手牌中已完整凑齐至少 1 套构筑主力大牌型
+ * （同素 / 顺子 / 同顺 / 三条 / 葫芦 / 四条 / 五条 / 两对，或融合构筑下真实融合牌型；绝不把随便一对散对子当大牌）
+ * 时返回 `{ buildBadge, handType, handName, recommendedCardIds }`，否则返回 `null`。
+ */
+export function computeBuildReadyHandCue(
+  hand: readonly Card[],
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): BuildReadyHandCue | null {
+  if (wicks.length === 0 || hand.length < 2) {
+    return null;
+  }
+  const details = deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog);
+  if (!details || details.rules.length === 0) {
+    return null;
+  }
+
+  const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
+  const best = findBestHandCandidate(hand, evalOptions, 0, details.rules, 1, {
+    onlyMatchingRules: true,
+    requireBigHand: true,
+    allowFusionPair: details.profile.requiresFusion,
+  });
+  if (!best) {
+    return null;
+  }
+
+  const resolved = best.evaluation;
+  const fusionName =
+    details.profile.requiresFusion && resolved.fusionType !== null
+      ? FUSION_META[resolved.fusionType].name
+      : null;
+
+  return {
+    buildBadge: details.profile.summaryBadge,
     handType: resolved.handType,
     handName: HAND_BASE_STATS[resolved.handType].name,
-    handPowerMult: bestPower,
-    isFusion: resolved.fusionType !== null,
-    fusionName: resolved.fusionType ? FUSION_META[resolved.fusionType].name : null,
-    powerRatioVsCurrent: Number((bestPower / safeCurrent).toFixed(1)),
+    fusionName,
+    recommendedCardIds: resolved.scoringCards.map((c) => c.id),
   };
 }
 
@@ -908,32 +1456,39 @@ export function computeHandPreview(
   const isBossNight =
     ctx.isBossNight ?? (nightNumber === 7 || nightNumber === 14 || nightNumber === 20);
 
-  const scoringResult = scoreHand(evaluation, {
-    handLevels: ctx.manualLevels,
-    handStatsTable: HAND_BASE_STATS,
-    allHandBaseMultBonus: ctx.allHandBaseMultBonus,
-    wicks,
-    wickCatalog,
-    sectCatalog,
-    maxHandSize: effectiveMaxHand,
-    heldCards,
-    handSizeBeforeCast: hand.length,
-    totalDeckSize: ctx.deckCards?.length,
-    walkerId: ctx.walkerId,
-    inkDrops: ctx.inkDrops,
-    burnedThisNight: ctx.burnedThisNight,
-    dashesRecently: ctx.dashesRecently,
-    ...(ctx.overrideThunderChains === true
-      ? { thunderChainsContext: ctx.thunderChainsContext, overrideThunderChains: true }
-      : {}),
-    frozenTargetCount: ctx.frozenTargetCount,
-    missingHpPct: ctx.missingHpPct,
-    nightNumber,
-    isBossNight,
-    deckCards: ctx.deckCards,
-    spellCoefficient,
-    rng: createPreviewRng(),
-  });
+  const scoreEvaluationForPreview = (
+    targetEval: HandEvaluation,
+    targetHeldCards: readonly Card[],
+    targetSpellCoefficient: number,
+  ): ScoringResult =>
+    scoreHand(targetEval, {
+      handLevels: ctx.manualLevels,
+      handStatsTable: HAND_BASE_STATS,
+      allHandBaseMultBonus: ctx.allHandBaseMultBonus,
+      wicks,
+      wickCatalog,
+      sectCatalog,
+      maxHandSize: effectiveMaxHand,
+      heldCards: targetHeldCards,
+      handSizeBeforeCast: hand.length,
+      totalDeckSize: ctx.deckCards?.length,
+      walkerId: ctx.walkerId,
+      inkDrops: ctx.inkDrops,
+      burnedThisNight: ctx.burnedThisNight,
+      dashesRecently: ctx.dashesRecently,
+      ...(ctx.overrideThunderChains === true
+        ? { thunderChainsContext: ctx.thunderChainsContext, overrideThunderChains: true }
+        : {}),
+      frozenTargetCount: ctx.frozenTargetCount,
+      missingHpPct: ctx.missingHpPct,
+      nightNumber,
+      isBossNight,
+      deckCards: ctx.deckCards,
+      spellCoefficient: targetSpellCoefficient,
+      rng: createPreviewRng(),
+    });
+
+  const scoringResult = scoreEvaluationForPreview(evaluation, heldCards, spellCoefficient);
 
   const baseChips = scoringResult.baseChips;
   const baseMult = scoringResult.baseMult;
@@ -959,16 +1514,83 @@ export function computeHandPreview(
     wickCatalog,
     evaluation,
   );
-  const betterHandHint =
-    evaluation.handType === 'high_card' && handPowerMult < 1 && buildSynergyLabels.length === 0
-      ? findBetterHandOpportunity(
-          hand,
-          evalOptions,
-          handPowerMult,
-          collectActivePreferredHands(wicks, wickCatalog, sectCatalog),
-          effectiveCurrentPower,
-        )
-      : null;
+  const buildDetails = deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog);
+  const buildTargetSummary = buildDetails ? buildDetails.profile.targetLabel : null;
+
+  const isMashHighCard =
+    evaluation.handType === 'high_card' && handPowerMult < 1 && buildSynergyLabels.length === 0;
+  const hitsActiveBuild =
+    buildDetails !== null &&
+    (buildSynergyLabels.length > 0 ||
+      matchesAnyPreferredRule(evaluation, buildDetails.rules) ||
+      (buildDetails.profile.prefersCompanionDiscard &&
+        evaluation.handType === 'high_card' &&
+        evaluation.playedCards.length >= 3));
+
+  const scoreCandidate = (candEval: HandEvaluation): ScoringResult => {
+    const candIds = new Set(candEval.playedCards.map((c) => c.id));
+    const candHeld = hand.filter((c) => !candIds.has(c.id));
+    const candSpellCoeff =
+      candEval.fusionType !== null
+        ? FUSION_META[candEval.fusionType].spellMultiplier
+        : ELEMENT_META[candEval.primaryElement].spellMultiplier;
+    return scoreEvaluationForPreview(candEval, candHeld, candSpellCoeff);
+  };
+
+  let betterHandHint: BetterHandHint | null = null;
+  let isBuildMismatch = false;
+
+  if (isMashHighCard) {
+    const bestCand = findBestHandCandidate(
+      hand,
+      evalOptions,
+      handPowerMult,
+      buildDetails?.rules ?? [],
+      effectiveCurrentPower,
+    );
+    if (bestCand) {
+      const bestScoring = scoreCandidate(bestCand.evaluation);
+      const estimatedBestScore = bestScoring.finalScore;
+      const scoreRatioVsCurrent = Number(
+        (estimatedBestScore / Math.max(1, scoringResult.finalScore)).toFixed(1),
+      );
+      betterHandHint = {
+        ...bestCand.hint,
+        estimatedBestScore,
+        scoreRatioVsCurrent,
+      };
+    }
+  } else if (buildDetails !== null && !hitsActiveBuild && buildDetails.rules.length > 0) {
+    const bestBuildCand = findBestHandCandidate(
+      hand,
+      evalOptions,
+      handPowerMult,
+      buildDetails.rules,
+      effectiveCurrentPower,
+      {
+        onlyMatchingRules: true,
+        requireBigHand: true,
+        allowFusionPair: buildDetails.profile.requiresFusion,
+      },
+    );
+    if (bestBuildCand) {
+      const bestScoring = scoreCandidate(bestBuildCand.evaluation);
+      const currentEffectiveOutput = scoringResult.finalScore * (1 + scoringResult.extraCasts);
+      const bestEffectiveOutput = bestScoring.finalScore * (1 + bestScoring.extraCasts);
+      if (bestEffectiveOutput > currentEffectiveOutput) {
+        isBuildMismatch = true;
+        const estimatedBestScore = bestScoring.finalScore;
+        const scoreRatioVsCurrent = Number(
+          (estimatedBestScore / Math.max(1, scoringResult.finalScore)).toFixed(1),
+        );
+        betterHandHint = {
+          ...bestBuildCand.hint,
+          estimatedBestScore,
+          scoreRatioVsCurrent,
+        };
+      }
+    }
+  }
 
   const scoringCardIds = evaluation.scoringCards.map((c) => c.id);
   const nonScoringCardIds = evaluation.nonScoringCards.map((c) => c.id);
@@ -1000,6 +1622,8 @@ export function computeHandPreview(
       isHandPowerPartialFloor,
       buildSynergyLabels,
       betterHandHint,
+      isBuildMismatch,
+      buildTargetSummary,
       previewHeadline,
       extraCasts: scoringResult.extraCasts,
       hasGlazeRisk,
@@ -1036,6 +1660,8 @@ export function computeHandPreview(
     isHandPowerPartialFloor,
     buildSynergyLabels,
     betterHandHint,
+    isBuildMismatch,
+    buildTargetSummary,
     previewHeadline,
     extraCasts: scoringResult.extraCasts,
     hasGlazeRisk,

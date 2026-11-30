@@ -11,11 +11,13 @@ import { WickBarUI, getWickPhaseLabels } from '../../src/ui/WickBarUI';
 import {
   FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
+  computeBuildReadyHandCue,
   computeFloatingScoreTier,
   computeHandPreview,
   computeNight1TutorialGuidance,
   computeScoreAnimationPlan,
   computeSectResonanceView,
+  deriveBuildTargetProfile,
   doesSpellUseAoeRadius,
   findBetterHandOpportunity,
   formatNightTimer,
@@ -465,9 +467,17 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(singleFloored.handPowerMult).toBe(0.3);
     expect(singleFloored.isHandPowerFloored).toBe(true);
 
-    // 1张散牌带余烬(+4倍 -> 5 × 0.3 = 1.5)：不触保底
-    const singleUnfloored = computeHandPreview(highCards, [0], {
+    // 1张散牌带余烬：反乱按收口后 1–2 张单甩散牌不吃余烬倍率，仍触保底 1×；
+    // 换用守财灯（80墨 +5倍 -> 6 × 0.3 = 1.8）才不触保底
+    const singleEmberMash = computeHandPreview(highCards, [0], {
       wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    })!;
+    expect(singleEmberMash.handPowerMult).toBe(0.3);
+    expect(singleEmberMash.isHandPowerFloored).toBe(true);
+
+    const singleUnfloored = computeHandPreview(highCards, [0], {
+      wicks: [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }],
+      inkDrops: 80,
     })!;
     expect(singleUnfloored.handPowerMult).toBe(0.3);
     expect(singleUnfloored.isHandPowerFloored).toBe(false);
@@ -933,7 +943,8 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       discardPileCount: 0,
       drawProgress: 0.2,
       castCooldownRemaining: 0,
-      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+      wicks: [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }],
+      inkDrops: 80,
     });
 
     const cardsWrap = handRoot.findByClass('iw-hand-cards')!;
@@ -1372,12 +1383,34 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(thunderTwoPairText).toContain('雷+2跳');
       expect(thunderTwoPairText).not.toContain('范围');
 
-      // 单张雷散牌 + 惊蛰铃 -> 仍正确显示雷+1跳（不被 aoeRadiusMult < 1 的分支吞掉）
+      // 2 张雷散牌（不扣链）+ 惊蛰铃 -> 仍正确显示雷+1跳（不被 aoeRadiusMult < 1 的分支吞掉）；
+      // 单张雷散牌无灯芯 -> 显示单甩减链「雷-1跳」(.is-nerf)，且不误显范围
       auditHand.clearSelection();
       auditWin.dispatchKey('5');
-      const thunderSingleText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
-      expect(thunderSingleText).toContain('雷+1跳');
-      expect(thunderSingleText).not.toContain('范围');
+      auditWin.dispatchKey('7');
+      const thunderTwoHighText = auditHandRoot.findByClass('iw-preview-ribbon')!.allText();
+      expect(thunderTwoHighText).toContain('雷+1跳');
+      expect(thunderTwoHighText).not.toContain('范围');
+
+      auditHand.clearSelection();
+      auditHand.update({
+        hand: elemHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [],
+      });
+      auditWin.dispatchKey('5');
+      const thunderSingleRibbon = auditHandRoot.findByClass('iw-preview-ribbon')!;
+      expect(thunderSingleRibbon.allText()).toContain('雷-1跳');
+      expect(thunderSingleRibbon.allText()).not.toContain('范围');
+      expect(
+        thunderSingleRibbon
+          .findAllByClass('iw-preview-power-pill')
+          .some((el) => el.classList.contains('is-nerf') && el.textContent === '雷-1跳'),
+      ).toBe(true);
 
       // 暗雷融合（thunder_shadow，两对 2雷+2影）：斗场纯链弹不消费 aoeRadiusMult，不显示范围，仅显示雷跳
       const fusionHand: Card[] = [
@@ -1988,13 +2021,17 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         manualLevels: { flush: 4 },
       });
       const cards = hRoot.findAllByClass('iw-card');
-      // 乱按第 1 张散牌 -> 出现 .is-mash-warn、指路徽标与施放键警示
+      // 乱按第 1 张散牌 -> 出现 .is-mash-warn、真实总分差指路徽标与施放键警示
       cards[0]!.click();
       const ribbon = hRoot.findByClass('iw-preview-ribbon')!;
       expect(ribbon.classList.contains('is-mash-warn')).toBe(true);
       expect(ribbon.classList.contains('is-synergy-hit')).toBe(false);
-      expect(hRoot.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「同元素」威能 5.1×');
-      expect(hRoot.findByClass('iw-cast-btn-sub')!.textContent).toBe('乱按衰减！可凑「同元素」');
+      expect(hRoot.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+        `可凑「同元素」≈${mashed.betterHandHint!.estimatedBestScore}（${mashed.betterHandHint!.scoreRatioVsCurrent}×分）`,
+      );
+      expect(hRoot.findByClass('iw-cast-btn-sub')!.textContent).toBe(
+        `衰减·凑同元素 ${Math.round(mashed.betterHandHint!.scoreRatioVsCurrent!)}×`,
+      );
 
       // 改选 4 张霜牌 -> 切换为 .is-synergy-hit、契合构筑徽标，不再显示乱按指路
       hand.clearSelection();
@@ -2177,7 +2214,8 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         root.findAllByClass('iw-card')[2]!.click();
         expect(root.findByClass('iw-preview-ribbon')!.allText()).not.toContain('跳');
 
-        // 零灯芯雷公徒打单张雷牌也正确显示「雷+2跳」，且引擎 chainBonus 保持 0
+        // 零灯芯雷公徒打雷对子（不触发单牌 -1 跳）显示「雷+2跳」，且引擎 chainBonus 保持 0；
+        // 打单张雷散牌时引擎 chainBonus = -1，叠加雷公徒(+2) 显示「雷+1跳」
         handUI.clearSelection();
         handUI.update({
           hand: thunderHand,
@@ -2190,8 +2228,14 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
           wicks: [],
         });
         root.findAllByClass('iw-card')[0]!.click();
+        root.findAllByClass('iw-card')[1]!.click();
         expect(lastObservedChainBonus).toBe(0);
         expect(root.findByClass('iw-preview-ribbon')!.allText()).toContain('雷+2跳');
+
+        handUI.clearSelection();
+        root.findAllByClass('iw-card')[0]!.click();
+        expect(lastObservedChainBonus).toBe(-1);
+        expect(root.findByClass('iw-preview-ribbon')!.allText()).toContain('雷+1跳');
       } finally {
         handUI.destroy();
       }
@@ -2253,8 +2297,12 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         expect(ribbon.classList.contains('is-synergy-hit')).toBe(false);
         expect(ribbon.classList.contains('is-mash-warn')).toBe(true);
         expect(root.findByClass('iw-preview-synergy-pill')).toBeNull();
-        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「对子」威能 3.7×');
-        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('乱按衰减！可凑「对子」');
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+          `可凑「对子」≈${singleEmberPreview.betterHandHint!.estimatedBestScore}（${singleEmberPreview.betterHandHint!.scoreRatioVsCurrent}×分）`,
+        );
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe(
+          `衰减·凑对子 ${singleEmberPreview.betterHandHint!.scoreRatioVsCurrent}×`,
+        );
       } finally {
         handUI.destroy();
       }
@@ -2294,13 +2342,21 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         const ribbon = root.findByClass('iw-preview-ribbon')!;
         expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
         expect(root.findByClass('iw-preview-power-pill')!.textContent).toBe('孤符保底 1×');
-        // 1.1 < 1.2 -> 仅显示温和「可凑「对子」」，不出现 3.7× 或「乱按衰减！」
-        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「对子」');
-        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('孤符保底 1× · 可凑「对子」');
+        // 即使 N1 孤符保底 1×，也用真实预估总分差直观提示偏亏（绝不出现 3.7× 或「乱按衰减！」）
+        expect(pairFloored.betterHandHint?.estimatedBestScore).toBeGreaterThan(
+          pairFloored.estimatedScore * 2,
+        );
+        expect(pairFloored.betterHandHint?.scoreRatioVsCurrent).toBeGreaterThanOrEqual(3);
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+          `可凑「对子」≈${pairFloored.betterHandHint!.estimatedBestScore}（${pairFloored.betterHandHint!.scoreRatioVsCurrent}×分）`,
+        );
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe(
+          `偏亏·凑对子 ${pairFloored.betterHandHint!.scoreRatioVsCurrent}×`,
+        );
         expect(ribbon.allText()).not.toContain('3.7');
         expect(root.allText()).not.toContain('乱按衰减');
 
-        // 同素（1.52 / 1.0 = 1.5 >= 1.2）时显示真实有效「威能 1.5×」且仍不标「乱按衰减！」
+        // 同素在 N1 保底 1× 下同样优先展示真实预估总分差且绝不标「乱按衰减！」
         const night1FlushHand: readonly Card[] = [
           { id: 'nf_e9', element: 'ember', rank: 9, seal: 'none' },
           { id: 'nf_f1', element: 'frost', rank: 1, seal: 'none' },
@@ -2309,6 +2365,8 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
           { id: 'nf_f7', element: 'frost', rank: 7, seal: 'none' },
           { id: 'nf_f10', element: 'frost', rank: 10, seal: 'none' },
         ];
+        const flushFloored = computeHandPreview(night1FlushHand, [0], { wicks: [] })!;
+        expect(flushFloored.betterHandHint?.powerRatioVsCurrent).toBe(1.5);
         handUI.clearSelection();
         handUI.update({
           hand: night1FlushHand,
@@ -2321,8 +2379,12 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         });
         root.findAllByClass('iw-card')[0]!.click();
         expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
-        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe('可凑「同元素」威能 1.5×');
-        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe('孤符保底 1× · 可凑「同元素」');
+        expect(root.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+          `可凑「同元素」≈${flushFloored.betterHandHint!.estimatedBestScore}（${flushFloored.betterHandHint!.scoreRatioVsCurrent}×分）`,
+        );
+        expect(root.findByClass('iw-cast-btn-sub')!.textContent).toBe(
+          `偏亏·凑同元素 ${flushFloored.betterHandHint!.scoreRatioVsCurrent}×`,
+        );
       } finally {
         handUI.destroy();
       }
@@ -4038,6 +4100,557 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(styleText).toContain('.iw-card-tutorial-pip');
       expect(styleText).toContain('.iw-card-tutorial-pip.is-hold');
       expect(styleText).not.toMatch(/\d\s*(vw|vh)\b/);
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('战中构筑引导与反乱按 3 项升级：deriveBuildTargetProfile + 5 枚签名芯 + 构筑失配 .is-build-miss + 真实总分差 + 空选招牌已齐 .is-build-ready/契标 + WickBarUI 单芯倾向标', () => {
+    // 1. deriveBuildTargetProfile：空槽与非牌型散芯返回 null；单枚核心牌型/并蒂/伴弃芯即可产出画像；2/3/5 门派专精优先聚合
+    expect(deriveBuildTargetProfile([])).toBeNull();
+    expect(
+      deriveBuildTargetProfile([{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }]),
+    ).toBeNull();
+    expect(
+      deriveBuildTargetProfile([{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }]),
+    ).toBeNull();
+
+    const pFlushSingle = deriveBuildTargetProfile([
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+    ])!;
+    expect(pFlushSingle).not.toBeNull();
+    expect(pFlushSingle.targetLabel).toBe('同元素');
+    expect(pFlushSingle.targetHandTypes).toEqual(['flush', 'straight_flush']);
+    expect(pFlushSingle.summaryBadge).toBe('推同素');
+    expect(pFlushSingle.requiresFusion).toBe(false);
+    expect(pFlushSingle.prefersCompanionDiscard).toBe(false);
+
+    const pIceCrack = deriveBuildTargetProfile([
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ])!;
+    expect(pIceCrack.targetHandTypes).toContain('flush');
+    expect(pIceCrack.summaryBadge).toBe('推同素');
+
+    const pStraightSingle = deriveBuildTargetProfile([
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+    ])!;
+    expect(pStraightSingle.targetLabel).toBe('顺子');
+    expect(pStraightSingle.targetHandTypes).toEqual(['straight', 'straight_flush']);
+    expect(pStraightSingle.summaryBadge).toBe('推顺子');
+
+    const pSkyBridge = deriveBuildTargetProfile([
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+    ])!;
+    expect(pSkyBridge.targetLabel).toBe('顺子');
+
+    for (const tripleWickId of ['wick_ghost_needle', 'wick_paper_mask', 'wick_boss_shears']) {
+      const pTriple = deriveBuildTargetProfile([
+        { id: tripleWickId, sect: 'shadow', stacks: 0 },
+      ])!;
+      expect(pTriple.targetLabel).toBe('三条系');
+      expect(pTriple.targetHandTypes).toEqual([
+        'three_of_a_kind',
+        'full_house',
+        'four_of_a_kind',
+        'five_of_a_kind',
+      ]);
+      expect(pTriple.summaryBadge).toBe('推三条系');
+    }
+
+    const pTwin = deriveBuildTargetProfile([
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+    ])!;
+    expect(pTwin.requiresFusion).toBe(true);
+    expect(pTwin.targetHandTypes).toContain('two_pair');
+
+    const pDual = deriveBuildTargetProfile([
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+    ])!;
+    expect(pDual.requiresFusion).toBe(true);
+    expect(pDual.targetHandTypes).toContain('two_pair');
+
+    const pAshKiln = deriveBuildTargetProfile([
+      { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+    ])!;
+    expect(pAshKiln.prefersCompanionDiscard).toBe(true);
+    expect(pAshKiln.summaryBadge).toBe('推伴弃换牌');
+
+    const pDoubleEcho = deriveBuildTargetProfile([
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+    ])!;
+    expect(pDoubleEcho.targetHandTypes).toEqual(['two_pair', 'full_house']);
+
+    const pTwoThunder = deriveBuildTargetProfile([
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+    ])!;
+    expect(pTwoThunder.summaryBadge).toBe('雷门推顺子');
+    expect(pTwoThunder.targetLabel).toBe('顺子');
+
+    // 2. 补齐的 5 枚签名灯芯：仅在真实触发牌型专精时点亮 buildSynergyLabels，不在散牌/普通对子误亮
+    const signatureTestHand: readonly Card[] = [
+      { id: 'sg_s2a', element: 'shadow', rank: 2, seal: 'none' },
+      { id: 'sg_s2b', element: 'shadow', rank: 2, seal: 'none' },
+      { id: 'sg_s2c', element: 'shadow', rank: 2, seal: 'none' },
+      { id: 'sg_f5a', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'sg_f5b', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'sg_f8', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'sg_f9', element: 'frost', rank: 9, seal: 'none' },
+      { id: 'sg_f10', element: 'frost', rank: 10, seal: 'none' },
+    ];
+    // 冰裂：霜散牌/对子不误亮，霜同素精确亮「冰裂」
+    expect(
+      computeHandPreview(signatureTestHand, [3], {
+        wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+      })!.buildSynergyLabels,
+    ).toEqual([]);
+    expect(
+      computeHandPreview(signatureTestHand, [3, 4, 5, 6, 7], {
+        wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+      })!.buildSynergyLabels.some((s) => s.includes('冰裂')),
+    ).toBe(true);
+
+    // 暗针/纸面具/剪灯煞：单张影2或对子不误亮（即使剪灯煞在奇数夜触发 ×1.4），三条精确亮专精标签
+    for (const tripleId of ['wick_ghost_needle', 'wick_paper_mask', 'wick_boss_shears']) {
+      const singleRes = computeHandPreview(signatureTestHand, [0], {
+        wicks: [{ id: tripleId, sect: 'shadow', stacks: 0 }],
+        nightNumber: 1,
+      })!;
+      expect(singleRes.buildSynergyLabels).toEqual([]);
+      const tripleRes = computeHandPreview(signatureTestHand, [0, 1, 2], {
+        wicks: [{ id: tripleId, sect: 'shadow', stacks: 0 }],
+        nightNumber: 1,
+      })!;
+      expect(tripleRes.buildSynergyLabels.length).toBeGreaterThanOrEqual(1);
+    }
+
+    // 双响：两对触发连放 +1 签名协同
+    const doubleEchoTwoPair = computeHandPreview(signatureTestHand, [0, 1, 3, 4], {
+      wicks: [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+    })!;
+    expect(doubleEchoTwoPair.buildSynergyLabels.some((s) => s.includes('双响'))).toBe(true);
+
+    // 3. 构筑失配（isBuildMismatch）+ 真实预估总分差（scoreRatioVsCurrent）+ 不反向降级守卫
+    const thunderStraightWicks: readonly WickState[] = [
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+    ];
+    const thunderPairVsStraightHand: readonly Card[] = [
+      { id: 'tp_t4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'tp_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'tp_t5', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'tp_f6', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'tp_s7', element: 'shadow', rank: 7, seal: 'cinnabar' },
+    ];
+    // 雷顺子构筑只选了普通对子 4+4，而手牌有 4-5-6-7 雷顺子 -> 必须标出 isBuildMismatch 与真实分差
+    const pairMismatch = computeHandPreview(thunderPairVsStraightHand, [0, 1], {
+      wicks: thunderStraightWicks,
+    })!;
+    expect(pairMismatch.handType).toBe('pair');
+    expect(pairMismatch.isBuildMismatch).toBe(true);
+    expect(pairMismatch.buildTargetSummary).toBe('顺子');
+    expect(pairMismatch.betterHandHint).not.toBeNull();
+    expect(pairMismatch.betterHandHint!.handType).toBe('straight');
+    expect(pairMismatch.betterHandHint!.estimatedBestScore).toBeGreaterThan(
+      pairMismatch.estimatedScore,
+    );
+    expect(pairMismatch.betterHandHint!.scoreRatioVsCurrent).toBeGreaterThanOrEqual(1.5);
+
+    // 若手牌根本凑不出顺子（仅一对+杂牌），不误报构筑失配
+    const noStraightHand: readonly Card[] = [
+      { id: 'ns_t4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'ns_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'ns_f9', element: 'frost', rank: 9, seal: 'none' },
+      { id: 'ns_s1', element: 'shadow', rank: 1, seal: 'none' },
+    ];
+    const pairNoAlternative = computeHandPreview(noStraightHand, [0, 1], {
+      wicks: thunderStraightWicks,
+    })!;
+    expect(pairNoAlternative.isBuildMismatch).toBe(false);
+    expect(pairNoAlternative.betterHandHint).toBeNull();
+
+    // 若已选出的非目标大牌（如高点四条）得分已高于单芯同素，绝不反向劝降
+    const fourKindVsWeakFlushHand: readonly Card[] = [
+      { id: 'fk_e10a', element: 'ember', rank: 10, seal: 'none' },
+      { id: 'fk_f10b', element: 'frost', rank: 10, seal: 'none' },
+      { id: 'fk_t10c', element: 'thunder', rank: 10, seal: 'none' },
+      { id: 'fk_s10d', element: 'shadow', rank: 10, seal: 'none' },
+      { id: 'fk_f1', element: 'frost', rank: 1, seal: 'none' },
+      { id: 'fk_f2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'fk_f3', element: 'frost', rank: 3, seal: 'none' },
+    ];
+    const fourKindPreview = computeHandPreview(fourKindVsWeakFlushHand, [0, 1, 2, 3], {
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+      manualLevels: { four_of_a_kind: 4 },
+    })!;
+    expect(fourKindPreview.isBuildMismatch).toBe(false);
+    expect(fourKindPreview.betterHandHint).toBeNull();
+
+    // 4. computeBuildReadyHandCue：主力大牌已齐检测（绝不把普通对子当大牌；支持单芯/门派/并蒂融合）
+    expect(computeBuildReadyHandCue(thunderPairVsStraightHand, [])).toBeNull();
+    expect(computeBuildReadyHandCue(noStraightHand, thunderStraightWicks)).toBeNull();
+
+    const readyStraight = computeBuildReadyHandCue(
+      thunderPairVsStraightHand,
+      thunderStraightWicks,
+    )!;
+    expect(readyStraight).not.toBeNull();
+    expect(readyStraight.buildBadge).toBe('雷门推顺子');
+    expect(readyStraight.handType).toBe('straight');
+    expect(readyStraight.handName).toBe('顺子');
+    expect(readyStraight.recommendedCardIds).toHaveLength(4);
+    expect(readyStraight.recommendedCardIds).toContain('tp_t4');
+
+    const readySingleFlush = computeBuildReadyHandCue(signatureTestHand, [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+    ])!;
+    expect(readySingleFlush).not.toBeNull();
+    expect(readySingleFlush.buildBadge).toBe('推同素');
+    expect(readySingleFlush.handType).toBe('flush');
+    expect(readySingleFlush.handName).toBe('同元素');
+
+    const dualEfWick: readonly WickState[] = [
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+    ];
+    const wrongFusionTwoPair: readonly Card[] = [
+      { id: 'wf_t5a', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'wf_t5b', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'wf_s8a', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 'wf_s8b', element: 'shadow', rank: 8, seal: 'none' },
+    ];
+    expect(computeBuildReadyHandCue(wrongFusionTwoPair, dualEfWick)).toBeNull();
+
+    const rightFusionTwoPair: readonly Card[] = [
+      { id: 'rf_e5a', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'rf_e5b', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'rf_f8a', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'rf_f8b', element: 'frost', rank: 8, seal: 'none' },
+    ];
+    const readyFusion = computeBuildReadyHandCue(rightFusionTwoPair, dualEfWick)!;
+    expect(readyFusion).not.toBeNull();
+    expect(readyFusion.handType).toBe('two_pair');
+    expect(readyFusion.fusionName).toBe('蒸汽爆');
+
+    // 5. DOM 闭环验证：HandUI（.is-build-ready + 静态「契」标 + 蜡封不冲突 + 严格让位 tutorialGuidance + .is-build-miss + <1.5× 回退）与 WickBarUI（单芯「构筑倾向 · 推顺子」）
+    type Listener = (ev: Record<string, unknown>) => void;
+    class UxEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', transform: '', setProperty: () => {} };
+      children: UxEl[] = [];
+      parentElement: UxEl | null = null;
+      ownerDocument: UxDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: UxDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: UxEl): UxEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: UxEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: UxEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      blur(): void {}
+      findByClass(cls: string): UxEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): UxEl[] {
+        const out: UxEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class UxDoc {
+      defaultView = null;
+      head: UxEl;
+      private byId = new Map<string, UxEl>();
+      constructor() {
+        this.head = new UxEl(this, 'head');
+      }
+      getElementById(id: string): UxEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): UxEl {
+        const el = new UxEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new UxDoc();
+
+    // 5a. WickBarUI：单枚步雷诀未满 2 门派共鸣 -> 显示「构筑倾向 · 推顺子」；补齐 2 雷后切换为正式门派共鸣不再重复显示单芯倾向
+    const wbRoot = new UxEl(doc, 'div');
+    const wb = new WickBarUI();
+    wb.mount(wbRoot as unknown as HTMLElement);
+    try {
+      wb.update({ wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }] });
+      const leanPill = wbRoot.findByClass('iw-sect-build-lean');
+      expect(leanPill).not.toBeNull();
+      expect(leanPill!.allText()).toContain('构筑倾向 · 推顺子');
+
+      wb.update({ wicks: thunderStraightWicks });
+      expect(wbRoot.findByClass('iw-sect-build-lean')).toBeNull();
+      expect(wbRoot.findAllByClass('iw-sect-specialty').map((e) => e.textContent)).toEqual([
+        '推顺子',
+      ]);
+
+      wb.update({ wicks: [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }] });
+      expect(wbRoot.findByClass('iw-sect-build-lean')).toBeNull();
+    } finally {
+      wb.destroy();
+    }
+
+    // 5b. HandUI：空选招牌大牌已齐 (.is-build-ready + 静态「契」标) + 严格让位教学 + 构筑失配 (.is-build-miss) + <1.5× 回退
+    const hRoot = new UxEl(doc, 'div');
+    const handUI = new HandUI();
+    handUI.mount(hRoot as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: thunderPairVsStraightHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: thunderStraightWicks,
+      });
+
+      const ribbon = hRoot.findByClass('iw-preview-ribbon')!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.classList.contains('is-empty')).toBe(false);
+      expect(ribbon.allText()).toContain('雷门推顺子');
+      expect(ribbon.allText()).toContain('手牌已齐【顺子】· 点选带「契」标符牌施放');
+
+      // 4 张顺子牌全部挂「契」标；带朱砂蜡封的 tp_s7 顶部保留蜡封、右下角挂「契」标互不遮挡
+      const buildPips = hRoot.findAllByClass('iw-card-build-pip');
+      expect(buildPips).toHaveLength(4);
+      expect(buildPips.every((el) => el.textContent === '契')).toBe(true);
+      const sealedCard = hRoot
+        .findAllByClass('iw-card')
+        .find((el) => el.dataset.cardId === 'tp_s7')!;
+      expect(sealedCard.findByClass('iw-card-seal')).not.toBeNull();
+      expect(sealedCard.findByClass('iw-card-bottom')!.findByClass('iw-card-build-pip')).not.toBeNull();
+
+      // 严格让位第一夜教学：只要传入 tutorialGuidance（哪怕 completed），绝不渲染 .is-build-ready 与「契」标
+      const tut = computeNight1TutorialGuidance(thunderPairVsStraightHand, {
+        pairCast: false,
+        straightCast: false,
+      });
+      handUI.update({
+        hand: thunderPairVsStraightHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: thunderStraightWicks,
+        tutorialGuidance: tut,
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(hRoot.findAllByClass('iw-card-build-pip')).toHaveLength(0);
+
+      // 关闭教学并点选 4+4 对子 -> 切入 .is-build-miss 并展示未吃【顺子】构筑 + 真实预估总分差
+      handUI.update({
+        hand: thunderPairVsStraightHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: thunderStraightWicks,
+      });
+      const cards = hRoot.findAllByClass('iw-card');
+      cards[0]!.click();
+      cards[1]!.click();
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(ribbon.classList.contains('is-build-miss')).toBe(true);
+      expect(ribbon.classList.contains('is-mash-warn')).toBe(false);
+      expect(hRoot.findAllByClass('iw-card-build-pip')).toHaveLength(0);
+      expect(hRoot.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+        `未吃【顺子】构筑 · 可凑「顺子」≈${pairMismatch.betterHandHint!.estimatedBestScore}（${pairMismatch.betterHandHint!.scoreRatioVsCurrent}×分）`,
+      );
+      expect(hRoot.findByClass('iw-cast-btn-sub')!.textContent).toBe(
+        `未吃构筑·凑顺子 ${pairMismatch.betterHandHint!.scoreRatioVsCurrent}×`,
+      );
+
+      // 带蜡封牌的构筑「契」标绝不被蜡封印章吞掉（落入右下角 bottomRow）
+      const sealedDualHand: readonly Card[] = [
+        { id: 'sd_e6_gold', element: 'ember', rank: 6, seal: 'gold_wax' },
+        { id: 'sd_e6', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'sd_f8', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'sd_e8', element: 'ember', rank: 8, seal: 'cinnabar' },
+        { id: 'sd_f2', element: 'frost', rank: 2, seal: 'none' },
+      ];
+      handUI.clearSelection();
+      handUI.update({
+        hand: sealedDualHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.allText()).toContain('并蒂推两对/融合');
+      // 4 张两对（含 2 张带金蜡/朱砂蜡封牌）必须全部挂出「契」标！
+      expect(hRoot.findAllByClass('iw-card-build-pip')).toHaveLength(4);
+
+      // [终审 P1 回归] 双响普通对子 +5倍 兜底规则绝不可误亮金色「✦ 契合」并屏蔽 .is-build-miss
+      const doubleEchoWicks: readonly WickState[] = [
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ];
+      const plainPairVsTwoPairHand: readonly Card[] = [
+        { id: 'de_e6a', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'de_e6b', element: 'ember', rank: 6, seal: 'none' },
+        { id: 'de_f8a', element: 'frost', rank: 8, seal: 'none' },
+        { id: 'de_f8b', element: 'frost', rank: 8, seal: 'none' },
+      ];
+      const plainPairEcho = computeHandPreview(plainPairVsTwoPairHand, [0, 1], {
+        wicks: doubleEchoWicks,
+      })!;
+      expect(plainPairEcho.handType).toBe('pair');
+      expect(plainPairEcho.buildSynergyLabels).toEqual([]);
+      expect(plainPairEcho.isBuildMismatch).toBe(true);
+      expect(plainPairEcho.betterHandHint?.handType).toBe('two_pair');
+
+      const twoPairEcho = computeHandPreview(plainPairVsTwoPairHand, [0, 1, 2, 3], {
+        wicks: doubleEchoWicks,
+      })!;
+      expect(twoPairEcho.handType).toBe('two_pair');
+      expect(twoPairEcho.buildSynergyLabels.length).toBeGreaterThanOrEqual(1);
+      expect(twoPairEcho.isBuildMismatch).toBe(false);
+
+      // 旗舰 5 芯并蒂两对流点选普通非融合对子 [烬6, 烬6] 时同样触发构筑失配警示指向两对
+      const dual5PairMiss = computeHandPreview(plainPairVsTwoPairHand, [0, 1], {
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+      })!;
+      expect(dual5PairMiss.buildSynergyLabels).toEqual([]);
+      expect(dual5PairMiss.isBuildMismatch).toBe(true);
+      expect(dual5PairMiss.betterHandHint?.handType).toBe('two_pair');
+
+      // 确认无英文枚举泄漏
+      expect(hRoot.allText()).not.toMatch(
+        /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|misc)\b/i,
+      );
+
+      // 真实分差 < 1.5× 时平稳回退至威能文案（如 Lv.6 散牌 vs Lv.1 对子）
+      const fallbackHand: readonly Card[] = [
+        { id: 'fb_e10', element: 'ember', rank: 10, seal: 'none' },
+        { id: 'fb_f2', element: 'frost', rank: 2, seal: 'none' },
+        { id: 'fb_t2', element: 'thunder', rank: 2, seal: 'none' },
+      ];
+      handUI.clearSelection();
+      handUI.update({
+        hand: fallbackHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [],
+        manualLevels: { high_card: 6, pair: 1 },
+      });
+      // 无灯芯空选走 'empty' 零分配快路径
+      expect(ribbon.classList.contains('is-empty')).toBe(true);
+      hRoot.findAllByClass('iw-card')[0]!.click();
+      const fbPreview = computeHandPreview(fallbackHand, [0], {
+        manualLevels: { high_card: 6, pair: 1 },
+      })!;
+      expect(fbPreview.betterHandHint!.scoreRatioVsCurrent).toBeLessThan(1.5);
+      expect(hRoot.findByClass('iw-preview-hint-pill')!.textContent).toBe(
+        `可凑「对子」威能 ${fbPreview.betterHandHint!.powerRatioVsCurrent}×`,
+      );
+
+      // 样式护栏：全部新增选择器到位、零 vw/vh、零红橙描边或外发光
+      const css = doc.head.allText();
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const sel of [
+        '.iw-preview-ribbon.is-build-miss',
+        '.iw-preview-ribbon.is-build-ready',
+        '.iw-card-build-pip',
+        '.iw-sect-pill.iw-sect-build-lean',
+        '.iw-manual-core-tag',
+      ]) {
+        expect(css).toContain(sel);
+      }
+      const missRule = css.match(/\.iw-preview-ribbon\.is-build-miss\s*\{[^}]*\}/)?.[0] ?? '';
+      const readyRule = css.match(/\.iw-preview-ribbon\.is-build-ready\s*\{[^}]*\}/)?.[0] ?? '';
+      const pipRule = css.match(/\.iw-card-build-pip\s*\{[^}]*\}/)?.[0] ?? '';
+      for (const rule of [missRule, readyRule, pipRule]) {
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      }
     } finally {
       handUI.destroy();
     }

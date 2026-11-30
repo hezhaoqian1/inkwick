@@ -19,11 +19,13 @@ import {
 import {
   buildSortedHandView,
   compareCardsForSortMode,
+  computeBuildReadyHandCue,
   computeHandPreview,
   doesSpellUseAoeRadius,
   isNight1TutorialPairSatisfied,
   isNight1TutorialStraightSatisfied,
   shouldTuckHandIdle,
+  type BuildReadyHandCue,
   type HandPreviewModel,
   type HandSortMode,
   type Night1TutorialGuidance,
@@ -144,6 +146,7 @@ export class HandUI {
   private lastState: HandUIState | null = null;
   private lastEntries: readonly SortedHandEntry[] = [];
   private lastPreview: HandPreviewModel | null = null;
+  private lastBuildReady: BuildReadyHandCue | null = null;
   private lastPreviewKey = '';
   private lastCardsKey = '';
   private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
@@ -384,14 +387,17 @@ export class HandUI {
       : '';
 
     // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
-    // 空选态在无教学指引时恒为 'empty'，避免 60Hz 稳态每帧遍历 deckCards/wicks
-    let previewKey = tutorialSig ? `empty|${tutorialSig}` : 'empty';
-    if (selectedIndices.length > 0) {
-      let wickSig = '';
+    // 空选态在 wicks.length === 0 && !tutorial 时恒为 'empty' 零分配快路径，仅持有灯芯时才纳入 handSig+wickSig 算 buildReady
+    let wickSig = '';
+    if (selectedIndices.length > 0 || (!tutorial && wicks.length > 0)) {
       for (let i = 0; i < wicks.length; i++) {
         const w = wicks[i]!;
         wickSig += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`;
       }
+    }
+
+    let previewKey: string;
+    if (selectedIndices.length > 0) {
       previewKey = [
         handLimit,
         handSig,
@@ -410,31 +416,43 @@ export class HandUI {
         summarizeManualLevels(state.manualLevels),
         tutorialSig,
       ].join('|');
+    } else if (tutorialSig) {
+      previewKey = `empty|${tutorialSig}`;
+    } else if (wicks.length > 0) {
+      previewKey = `empty_build|${handSig}|${wickSig}`;
+    } else {
+      previewKey = 'empty';
     }
 
     if (previewKey !== this.lastPreviewKey || wickCatalog !== this.lastWickCatalog) {
       this.lastPreviewKey = previewKey;
       this.lastWickCatalog = wickCatalog;
-      this.lastPreview =
-        selectedIndices.length === 0
-          ? null
-          : computeHandPreview(state.hand, selectedIndices, {
-              wicks,
-              manualLevels: state.manualLevels,
-              wickCatalog,
-              walkerId: state.walkerId,
-              inkDrops: state.inkDrops,
-              burnedThisNight: state.burnedThisNight,
-              dashesRecently: state.dashesRecently,
-              frozenTargetCount: state.frozenTargetCount,
-              missingHpPct: state.missingHpPct,
-              allHandBaseMultBonus: state.allHandBaseMultBonus,
-              nightNumber: state.nightNumber,
-              isBossNight: state.isBossNight,
-              deckCards: state.deckCards,
-              effectiveMaxHandSize: handLimit,
-            });
-      this.renderPreview(this.lastPreview, tutorial);
+      if (selectedIndices.length === 0) {
+        this.lastPreview = null;
+        this.lastBuildReady =
+          !tutorial && wicks.length > 0
+            ? computeBuildReadyHandCue(state.hand, wicks, wickCatalog)
+            : null;
+      } else {
+        this.lastBuildReady = null;
+        this.lastPreview = computeHandPreview(state.hand, selectedIndices, {
+          wicks,
+          manualLevels: state.manualLevels,
+          wickCatalog,
+          walkerId: state.walkerId,
+          inkDrops: state.inkDrops,
+          burnedThisNight: state.burnedThisNight,
+          dashesRecently: state.dashesRecently,
+          frozenTargetCount: state.frozenTargetCount,
+          missingHpPct: state.missingHpPct,
+          allHandBaseMultBonus: state.allHandBaseMultBonus,
+          nightNumber: state.nightNumber,
+          isBossNight: state.isBossNight,
+          deckCards: state.deckCards,
+          effectiveMaxHandSize: handLimit,
+        });
+      }
+      this.renderPreview(this.lastPreview, tutorial, this.lastBuildReady);
     }
 
     if (selectionPruned) {
@@ -459,6 +477,12 @@ export class HandUI {
       activeTutorialAction !== null && tutorial
         ? `${activeTutorialAction}:${tutorial.recommendedCardIds.join(',')}`
         : '';
+    const buildReadyCardIds =
+      selectedIndices.length === 0 && !tutorial && this.lastBuildReady
+        ? this.lastBuildReady.recommendedCardIds
+        : undefined;
+    const buildReadySig =
+      buildReadyCardIds && buildReadyCardIds.length > 0 ? buildReadyCardIds.join(',') : '';
     const cardsKey = [
       this.sortMode,
       handLimit,
@@ -468,6 +492,7 @@ export class HandUI {
       this.lastPreview ? this.lastPreview.scoringCardIds.join(',') : '',
       this.lastPreview ? this.lastPreview.inkSealDiscardCardIds.join(',') : '',
       tutorialRecSig,
+      buildReadySig,
     ].join('|');
 
     if (cardsKey !== this.lastCardsKey) {
@@ -484,6 +509,7 @@ export class HandUI {
         state.drawProgress,
         activeTutorialAction !== null && tutorial ? tutorial.recommendedCardIds : undefined,
         activeTutorialAction,
+        buildReadyCardIds,
       );
     }
 
@@ -558,9 +584,30 @@ export class HandUI {
       } else if (this.lastPreview) {
         nextTitle = `施放 ${this.lastPreview.handName} [E]`;
         if (this.lastPreview.betterHandHint) {
-          nextSub = this.lastPreview.isHandPowerFloored
-            ? `孤符保底 1× · 可凑「${this.lastPreview.betterHandHint.handName}」`
-            : `乱按衰减！可凑「${this.lastPreview.betterHandHint.handName}」`;
+          const hint = this.lastPreview.betterHandHint;
+          const hasRealScoreRatio =
+            hint.estimatedBestScore !== undefined &&
+            hint.scoreRatioVsCurrent !== undefined &&
+            hint.scoreRatioVsCurrent >= 1.5;
+          const ratioStr =
+            hasRealScoreRatio && hint.scoreRatioVsCurrent !== undefined
+              ? hint.scoreRatioVsCurrent >= 100
+                ? String(Math.round(hint.scoreRatioVsCurrent))
+                : String(hint.scoreRatioVsCurrent)
+              : '';
+          if (this.lastPreview.isBuildMismatch) {
+            nextSub = hasRealScoreRatio
+              ? `未吃构筑·凑${hint.handName} ${ratioStr}×`
+              : `未吃构筑·可凑「${hint.handName}」`;
+          } else if (hasRealScoreRatio) {
+            nextSub = this.lastPreview.isHandPowerFloored
+              ? `偏亏·凑${hint.handName} ${ratioStr}×`
+              : `衰减·凑${hint.handName} ${ratioStr}×`;
+          } else {
+            nextSub = this.lastPreview.isHandPowerFloored
+              ? `孤符保底 1× · 可凑「${hint.handName}」`
+              : `乱按衰减！可凑「${hint.handName}」`;
+          }
         } else if (this.lastPreview.buildSynergyLabels.length > 0) {
           nextSub = `✦ 契合构筑 ≈ ${this.lastPreview.estimatedScore}`;
         } else if (
@@ -590,6 +637,7 @@ export class HandUI {
   private renderPreview(
     preview: HandPreviewModel | null,
     tutorial: Night1TutorialGuidance | null = null,
+    buildReady: BuildReadyHandCue | null = null,
   ): void {
     if (!this.previewEl) return;
     const doc = this.previewEl.ownerDocument;
@@ -597,7 +645,13 @@ export class HandUI {
 
     if (!preview) {
       if (tutorial) {
-        this.previewEl.classList.remove('is-empty', 'is-synergy-hit', 'is-mash-warn');
+        this.previewEl.classList.remove(
+          'is-empty',
+          'is-synergy-hit',
+          'is-mash-warn',
+          'is-build-miss',
+          'is-build-ready',
+        );
         this.previewEl.classList.add('is-tutorial-coach');
         this.previewEl.classList.toggle('is-tutorial-done', tutorial.completed);
         this.previewEl.append(
@@ -618,25 +672,59 @@ export class HandUI {
         );
         return;
       }
+      if (buildReady) {
+        this.previewEl.classList.remove(
+          'is-empty',
+          'is-synergy-hit',
+          'is-mash-warn',
+          'is-build-miss',
+          'is-tutorial-coach',
+          'is-tutorial-done',
+        );
+        this.previewEl.classList.add('is-build-ready');
+        const readyHandLabel = buildReady.fusionName
+          ? `${buildReady.handName}·${buildReady.fusionName}`
+          : buildReady.handName;
+        this.previewEl.append(
+          createEl(doc, 'span', 'iw-build-ready-badge', buildReady.buildBadge),
+          createEl(
+            doc,
+            'span',
+            'iw-build-ready-hint',
+            `手牌已齐【${readyHandLabel}】· 点选带「契」标符牌施放`,
+          ),
+        );
+        return;
+      }
       this.previewEl.classList.add('is-empty');
       this.previewEl.classList.remove(
         'is-synergy-hit',
         'is-mash-warn',
+        'is-build-miss',
+        'is-build-ready',
         'is-tutorial-coach',
         'is-tutorial-done',
       );
       return;
     }
 
-    this.previewEl.classList.remove('is-empty', 'is-tutorial-coach', 'is-tutorial-done');
+    this.previewEl.classList.remove(
+      'is-empty',
+      'is-tutorial-coach',
+      'is-tutorial-done',
+      'is-build-ready',
+    );
     const isSynergyHit = preview.buildSynergyLabels.length > 0;
     const isMashWarn =
       preview.handType === 'high_card' &&
       preview.handPowerMult < 1 &&
       !preview.isHandPowerFloored &&
       !isSynergyHit;
+    const isBuildMiss =
+      preview.isBuildMismatch && preview.betterHandHint !== null && !isSynergyHit && !isMashWarn;
     this.previewEl.classList.toggle('is-synergy-hit', isSynergyHit);
     this.previewEl.classList.toggle('is-mash-warn', isMashWarn);
+    this.previewEl.classList.toggle('is-build-miss', isBuildMiss);
 
     const nameSpan = createEl(doc, 'span', 'iw-preview-hand-name', preview.handName);
     const lvSpan = createEl(doc, 'span', 'iw-preview-lv', `Lv.${preview.level}`);
@@ -706,10 +794,22 @@ export class HandUI {
       const hint = preview.betterHandHint;
       const hintTarget =
         hint.isFusion && hint.fusionName ? `${hint.handName}·${hint.fusionName}` : hint.handName;
-      const hintText =
-        preview.isHandPowerFloored && hint.powerRatioVsCurrent < 1.2
-          ? `可凑「${hintTarget}」`
-          : `可凑「${hintTarget}」威能 ${hint.powerRatioVsCurrent}×`;
+      const hasRealScoreDiff =
+        hint.estimatedBestScore !== undefined &&
+        hint.scoreRatioVsCurrent !== undefined &&
+        hint.scoreRatioVsCurrent >= 1.5;
+      let hintText: string;
+      if (preview.isBuildMismatch && preview.buildTargetSummary) {
+        hintText = hasRealScoreDiff
+          ? `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」≈${hint.estimatedBestScore}（${hint.scoreRatioVsCurrent}×分）`
+          : `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」`;
+      } else if (hasRealScoreDiff) {
+        hintText = `可凑「${hintTarget}」≈${hint.estimatedBestScore}（${hint.scoreRatioVsCurrent}×分）`;
+      } else if (preview.isHandPowerFloored && hint.powerRatioVsCurrent < 1.2) {
+        hintText = `可凑「${hintTarget}」`;
+      } else {
+        hintText = `可凑「${hintTarget}」威能 ${hint.powerRatioVsCurrent}×`;
+      }
       this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-hint-pill', hintText));
     }
 
@@ -754,6 +854,10 @@ export class HandUI {
     if (hasThunderSpell && displayChainBonus > 0) {
       this.previewEl.appendChild(
         createEl(doc, 'span', 'iw-preview-power-pill is-boost', `雷+${displayChainBonus}跳`),
+      );
+    } else if (hasThunderSpell && displayChainBonus < 0) {
+      this.previewEl.appendChild(
+        createEl(doc, 'span', 'iw-preview-power-pill is-nerf', `雷${displayChainBonus}跳`),
       );
     }
 
@@ -820,6 +924,7 @@ export class HandUI {
     drawProgress: number,
     tutorialRecommendedIds?: readonly string[],
     tutorialAction: 'cast' | 'hold' | null = null,
+    buildReadyCardIds?: readonly string[],
   ): void {
     if (!this.cardsWrapEl) return;
     const doc = this.cardsWrapEl.ownerDocument;
@@ -830,6 +935,10 @@ export class HandUI {
     const recSet =
       tutorialAction !== null && tutorialRecommendedIds && tutorialRecommendedIds.length > 0
         ? new Set(tutorialRecommendedIds)
+        : null;
+    const buildReadySet =
+      !recSet && buildReadyCardIds && buildReadyCardIds.length > 0
+        ? new Set(buildReadyCardIds)
         : null;
     const total = entries.length;
     const mid = (total - 1) / 2;
@@ -844,6 +953,9 @@ export class HandUI {
       const hasTutorialMark = Boolean(recSet && recSet.has(card.id) && !entry.isSelected);
       const isTutorialCast = hasTutorialMark && tutorialAction === 'cast';
       const isTutorialHold = hasTutorialMark && tutorialAction === 'hold';
+      const isBuildReadyCard = Boolean(
+        !hasTutorialMark && buildReadySet && buildReadySet.has(card.id) && !entry.isSelected,
+      );
 
       const cardEl = createEl(doc, 'div', 'iw-card');
       cardEl.style.setProperty('--card-accent', elMeta.primaryColor);
@@ -862,6 +974,17 @@ export class HandUI {
 
       const topRow = createEl(doc, 'div', 'iw-card-top');
       topRow.appendChild(createEl(doc, 'span', 'iw-card-rank', String(card.rank)));
+      let deferredPip: HTMLSpanElement | null = null;
+      if (isTutorialCast) {
+        deferredPip = createEl(doc, 'span', 'iw-card-tutorial-pip', '荐');
+      } else if (isTutorialHold) {
+        deferredPip = createEl(doc, 'span', 'iw-card-tutorial-pip is-hold', '留');
+      } else if (isBuildReadyCard) {
+        const buildPip = createEl(doc, 'span', 'iw-card-build-pip', '契');
+        buildPip.title = '当前构筑主力大牌已齐，点选即可施放';
+        deferredPip = buildPip;
+      }
+
       if (card.seal !== 'none') {
         const sealMeta = WAX_SEALS[card.seal];
         const sealStamp = createEl(doc, 'span', `iw-card-seal is-seal-${card.seal}`);
@@ -871,10 +994,9 @@ export class HandUI {
           createEl(doc, 'span', undefined, sealMeta.name.slice(0, 1)),
         );
         topRow.appendChild(sealStamp);
-      } else if (isTutorialCast) {
-        topRow.appendChild(createEl(doc, 'span', 'iw-card-tutorial-pip', '荐'));
-      } else if (isTutorialHold) {
-        topRow.appendChild(createEl(doc, 'span', 'iw-card-tutorial-pip is-hold', '留'));
+      } else if (deferredPip) {
+        topRow.appendChild(deferredPip);
+        deferredPip = null;
       }
 
       const center = createEl(doc, 'div', 'iw-card-center');
@@ -895,6 +1017,9 @@ export class HandUI {
         bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag is-ink-burst', '墨爆'));
       } else if (entry.scoreRole === 'discard_plain') {
         bottomRow.appendChild(createEl(doc, 'span', 'iw-card-role-tag', '弃置'));
+      } else if (deferredPip) {
+        // 带蜡封牌的「荐 / 留 / 契」标落在右下角（未选中时无 scoreRole 徽章），绝不被蜡封印章吞掉
+        bottomRow.appendChild(deferredPip);
       }
 
       cardEl.append(ribbon, topRow, center, bottomRow);
@@ -997,6 +1122,7 @@ export class HandUI {
     // 先于 onCast 清空选牌，避免回调内同步 update()（含返手牌）把已施放牌误留为选中态
     this.selectedCardIds = [];
     this.lastPreview = null;
+    this.lastBuildReady = null;
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
 
@@ -1101,6 +1227,7 @@ export class HandUI {
     this.lastState = null;
     this.lastEntries = [];
     this.lastPreview = null;
+    this.lastBuildReady = null;
     this.lastPreviewKey = '';
     this.lastCardsKey = '';
     this.lastWickCatalog = null;
