@@ -12,7 +12,9 @@ import {
   type ElementType,
   type EnemyAffix,
   type EnemyId,
+  type FusionType,
   type GamePhase,
+  type HandType,
   type ScoreBreakdown,
   type SectType,
   type SimEvent,
@@ -195,7 +197,142 @@ const PLAYER_HEAL_COLOR = 0x1b7a4a;
 const PLAYER_HEAL_OFFSET_X = 18;
 const PLAYER_HEAL_OFFSET_Y = -34;
 const IMPACT_SPARK_POOL_SIZE = 72;
+const CAST_BURST_POOL_SIZE = 6;
 const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
+
+export type CastBurstArchetypeKind =
+  | 'ember'
+  | 'frost'
+  | 'thunder'
+  | 'shadow'
+  | 'fusion';
+
+export interface CastBurstVisualSpec {
+  readonly kind: CastBurstArchetypeKind;
+  readonly primaryColor: number;
+  readonly secondaryColor: number;
+  readonly highlightColor: number;
+  readonly handTier: 1 | 2 | 3 | 4;
+  readonly maxRadius: number;
+  readonly duration: number;
+  readonly isFusion: boolean;
+}
+
+interface CastArchetypeBurst {
+  active: boolean;
+  kind: CastBurstArchetypeKind;
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+  primaryColor: number;
+  secondaryColor: number;
+  highlightColor: number;
+  handTier: 1 | 2 | 3 | 4;
+  seedAngle: number;
+}
+
+function getCastBurstHandTier(handType: HandType): 1 | 2 | 3 | 4 {
+  switch (handType) {
+    case 'full_house':
+    case 'four_of_a_kind':
+    case 'straight_flush':
+    case 'five_of_a_kind':
+      return 4;
+    case 'straight':
+    case 'flush':
+      return 3;
+    case 'two_pair':
+    case 'three_of_a_kind':
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+function getCastBurstStrokeColor(el: ElementType): number {
+  // Per ART_UI_DIRECTION §7, keep Ember outer linework warm lantern-gold (never danger-red strokes)
+  return el === 'ember' ? PALETTE.lanternWarm : ELEMENT_COLORS[el];
+}
+
+/**
+ * Pure visual resolver mapping a combat `ScoreBreakdown` into its unmistakable
+ * arena-center Canvas burst archetype (shape family, twin colors, tier & scale).
+ */
+export function resolveCastBurstVisualSpec(
+  breakdown: Pick<ScoreBreakdown, 'primaryElement' | 'fusionType' | 'handType'>,
+): CastBurstVisualSpec {
+  const handTier = getCastBurstHandTier(breakdown.handType);
+  const isFusion = breakdown.fusionType !== null;
+  const baseRadius =
+    handTier === 4 ? 178 : handTier === 3 ? 152 : handTier === 2 ? 124 : 92;
+  const maxRadius = isFusion ? baseRadius + 20 : baseRadius;
+  const duration =
+    handTier === 4 ? 0.74 : handTier === 3 ? 0.68 : handTier === 2 ? 0.62 : 0.56;
+
+  if (breakdown.fusionType !== null) {
+    const [elA, elB] = FUSION_META[breakdown.fusionType as FusionType].elements;
+    return {
+      kind: 'fusion',
+      primaryColor: getCastBurstStrokeColor(elA),
+      secondaryColor: getCastBurstStrokeColor(elB),
+      highlightColor: 0xfff5db,
+      handTier,
+      maxRadius,
+      duration,
+      isFusion: true,
+    };
+  }
+
+  switch (breakdown.primaryElement) {
+    case 'thunder':
+      return {
+        kind: 'thunder',
+        primaryColor: ELEMENT_COLORS.thunder,
+        secondaryColor: 0xfff0a6,
+        highlightColor: 0xfffbe0,
+        handTier,
+        maxRadius,
+        duration,
+        isFusion: false,
+      };
+    case 'frost':
+      return {
+        kind: 'frost',
+        primaryColor: ELEMENT_COLORS.frost,
+        secondaryColor: 0x9ce3ee,
+        highlightColor: 0xe8fbff,
+        handTier,
+        maxRadius,
+        duration,
+        isFusion: false,
+      };
+    case 'shadow':
+      return {
+        kind: 'shadow',
+        primaryColor: ELEMENT_COLORS.shadow,
+        secondaryColor: PALETTE.inkBlack,
+        highlightColor: 0xd4b6f8,
+        handTier,
+        maxRadius,
+        duration,
+        isFusion: false,
+      };
+    case 'ember':
+    default:
+      return {
+        kind: 'ember',
+        primaryColor: PALETTE.lanternWarm,
+        secondaryColor: EMBER_CINNABAR_FILL,
+        highlightColor: 0xfff3d6,
+        handTier,
+        maxRadius,
+        duration,
+        isFusion: false,
+      };
+  }
+}
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
 /** Same-target non-crit damage number merge window & DoT noise suppression thresholds. */
 const DAMAGE_MERGE_WINDOW_SEC = 0.35;
@@ -456,6 +593,9 @@ export class ArenaRenderer {
   private readonly impactSparks: ImpactSpark[] = [];
   private activeImpactSparkCount = 0;
   private impactSparkCursor = 0;
+  private readonly castBursts: CastArchetypeBurst[] = [];
+  private activeCastBurstCount = 0;
+  private castBurstCursor = 0;
   private floorStainCursor = 0;
 
   // Hoisted scratch buffers for calligraphic slash ribbon tessellation (zero per-frame allocs)
@@ -784,6 +924,7 @@ export class ArenaRenderer {
     this.initSplatPool(120);
     this.initFloatingNumberPool(44);
     this.initImpactSparkPool(IMPACT_SPARK_POOL_SIZE);
+    this.initCastBurstPool(CAST_BURST_POOL_SIZE);
 
     // Camera setup with slack for trauma shake near walls + north/south HUD clearance margins
     this.syncCameraBounds();
@@ -1436,6 +1577,11 @@ export class ArenaRenderer {
       this.impactSparks[i].life = 0;
     }
     this.activeImpactSparkCount = 0;
+    for (let i = 0; i < this.castBursts.length; i++) {
+      this.castBursts[i].active = false;
+      this.castBursts[i].life = 0;
+    }
+    this.activeCastBurstCount = 0;
     this.impactSparkCursor = 0;
 
     this.trauma = 0;
@@ -1576,16 +1722,34 @@ export class ArenaRenderer {
             this.addCameraKick(0, -1, 3.2);
           }
 
-          const elemColor = ELEMENT_COLORS[b.primaryElement];
+          const burstSpec = resolveCastBurstVisualSpec(b);
+          this.spawnCastArchetypeBurst(
+            this.playerSprite.x,
+            this.playerSprite.y,
+            burstSpec,
+          );
+
+          const elemColor = burstSpec.primaryColor;
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
-            10,
+            burstSpec.handTier >= 3 ? 12 : 10,
             elemColor,
-            190,
-            0.85,
+            burstSpec.isFusion ? 220 : 195,
+            burstSpec.handTier >= 3 ? 0.94 : 0.85,
             isEmberCast ? 16 : 0,
           );
+          if (burstSpec.isFusion) {
+            this.spawnInkBurst(
+              this.playerSprite.x,
+              this.playerSprite.y,
+              10,
+              burstSpec.secondaryColor,
+              215,
+              0.92,
+              12,
+            );
+          }
           break;
         }
 
@@ -2506,6 +2670,62 @@ export class ArenaRenderer {
         isHeavy: false,
       });
     }
+  }
+
+  private initCastBurstPool(count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.castBursts.push({
+        active: false,
+        kind: 'ember',
+        x: 0,
+        y: 0,
+        life: 0,
+        maxLife: 0.48,
+        maxRadius: 124,
+        primaryColor: PALETTE.lanternWarm,
+        secondaryColor: EMBER_CINNABAR_FILL,
+        highlightColor: 0xfff3d6,
+        handTier: 2,
+        seedAngle: 0,
+      });
+    }
+  }
+
+  private spawnCastArchetypeBurst(
+    x: number,
+    y: number,
+    spec: CastBurstVisualSpec,
+  ): void {
+    if (this.castBursts.length === 0) return;
+    let slot: CastArchetypeBurst | null = null;
+    for (let i = 0; i < this.castBursts.length; i++) {
+      const idx = (this.castBurstCursor + i) % this.castBursts.length;
+      const candidate = this.castBursts[idx];
+      if (!candidate.active) {
+        slot = candidate;
+        this.castBurstCursor = (idx + 1) % this.castBursts.length;
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.castBursts[this.castBurstCursor];
+      this.castBurstCursor = (this.castBurstCursor + 1) % this.castBursts.length;
+    }
+    if (!slot.active) {
+      slot.active = true;
+      this.activeCastBurstCount += 1;
+    }
+    slot.kind = spec.kind;
+    slot.x = x;
+    slot.y = y;
+    slot.life = spec.duration;
+    slot.maxLife = spec.duration;
+    slot.maxRadius = spec.maxRadius;
+    slot.primaryColor = spec.primaryColor;
+    slot.secondaryColor = spec.secondaryColor;
+    slot.highlightColor = spec.highlightColor;
+    slot.handTier = spec.handTier;
+    slot.seedAngle = (this.renderTime * 1.7 + this.castBurstCursor * 0.9) % (Math.PI * 2);
   }
 
   private spawnImpactSpark(
@@ -6246,6 +6466,10 @@ export class ArenaRenderer {
       this.drawSpellEffect(g, spellEffects[i]);
     }
 
+    if (this.activeCastBurstCount > 0) {
+      this.drawCastArchetypeBursts(g);
+    }
+
     for (let i = 0; i < slashes.length; i++) {
       this.drawCalligraphicSlash(g, slashes[i], player);
     }
@@ -6492,6 +6716,444 @@ export class ArenaRenderer {
    * Pooled calligraphic hit-slashes, crit gold star-bursts, kill dispersion rings,
    * and jade heal rings on fxGraphics (depth 15, §7 compliant: zero red danger strokes).
    */
+  /**
+   * Arena-center archetype-differentiated poker cast bursts (`成牌爆发流派特效`):
+   * - `thunder`: 琥珀金锯齿雷环 + 折线电弧裂纹 + 雷鼓八角印
+   * - `frost`: 寒青六角霜花晶环 + 六芒冰晶树枝棱角 + 反向内六芒星
+   * - `shadow`: 墨紫双新月斩弧 + 墨刃十字裂痕 (+ 三阶八荒影刃)
+   * - `ember`: 暖金朱砂八瓣燃莲焰星 + 炽金焰芒 (zero danger-red outer strokes per §7)
+   * - `fusion`: 双色十二瓣并蒂莲花纹章 + 双素太极流转双弧 + 和鸣印环
+   * Zero per-frame allocations; crisp hollow linework preserves full combat sightlines.
+   */
+  private drawCastArchetypeBursts(g: Phaser.GameObjects.Graphics): void {
+    for (let i = 0; i < this.castBursts.length; i++) {
+      const cb = this.castBursts[i];
+      if (!cb.active) continue;
+      const t = clamp(1 - cb.life / Math.max(0.01, cb.maxLife), 0, 1);
+      const easeOut = 1 - (1 - t) * (1 - t) * (1 - t);
+      // Hold full vivid contrast for the first 45% of life so the player's eye
+      // immediately identifies the archetype shape on Xuan paper before graceful fade-out
+      const fade =
+        t < 0.45 ? 1.0 : Math.pow(1 - (t - 0.45) / 0.55, 1.35);
+      if (fade <= 0.01) continue;
+
+      const curR = 28 + easeOut * cb.maxRadius;
+      const cx = cb.x;
+      const cy = cb.y;
+      const tier = cb.handTier;
+
+      switch (cb.kind) {
+        case 'thunder': {
+          // 1. Vivid amber-gold flash wash + bold 16/20-vertex jagged sawtooth thunder ring
+          const thunderDeep = 0xc97f0a;
+          g.fillStyle(cb.primaryColor, fade * 0.16);
+          g.fillCircle(cx, cy, curR * 0.92);
+
+          const teeth = tier >= 3 ? 20 : 16;
+          const baseRot = cb.seedAngle + t * 0.25;
+          // Crisp dark-ink backing stroke so amber sawtooth pops vividly off warm rice paper
+          g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.82);
+          g.beginPath();
+          for (let k = 0; k <= teeth; k++) {
+            const idx = k % teeth;
+            const a = baseRot + (idx / teeth) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.11 : curR * 0.84;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          g.lineStyle(5.0 * fade + 1.4, cb.primaryColor, fade * 0.99);
+          g.beginPath();
+          for (let k = 0; k <= teeth; k++) {
+            const idx = k % teeth;
+            const a = baseRot + (idx / teeth) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.11 : curR * 0.84;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          // 2. High-contrast forked zig-zag lightning crackle bolts radiating outward
+          const boltCount = tier >= 3 ? 8 : 6;
+          for (let k = 0; k < boltCount; k++) {
+            const a = baseRot + (k / boltCount) * Math.PI * 2;
+            const bend = k % 2 === 0 ? 0.18 : -0.18;
+            const x0 = cx + Math.cos(a) * (curR * 0.36);
+            const y0 = cy + Math.sin(a) * (curR * 0.36);
+            const xm = cx + Math.cos(a + bend) * (curR * 0.78);
+            const ym = cy + Math.sin(a + bend) * (curR * 0.78);
+            const x1 = cx + Math.cos(a - bend * 0.5) * (curR * 1.26);
+            const y1 = cy + Math.sin(a - bend * 0.5) * (curR * 1.26);
+            g.lineStyle(5.6 * fade + 1.2, PALETTE.inkBlack, fade * 0.78);
+            g.lineBetween(x0, y0, xm, ym);
+            g.lineBetween(xm, ym, x1, y1);
+            g.lineStyle(3.6 * fade + 1.0, thunderDeep, fade * 0.98);
+            g.lineBetween(x0, y0, xm, ym);
+            g.lineBetween(xm, ym, x1, y1);
+            g.lineStyle(1.8 * fade + 0.5, cb.highlightColor, fade * 0.98);
+            g.lineBetween(x0, y0, xm, ym);
+            g.lineBetween(xm, ym, x1, y1);
+          }
+
+          // 3. Tier 2+ rotated octagonal thunder-drum inner seal
+          if (tier >= 2) {
+            const octR = curR * 0.62;
+            g.lineStyle(3.4 * fade + 0.9, thunderDeep, fade * 0.92);
+            g.beginPath();
+            for (let k = 0; k <= 8; k++) {
+              const a = -baseRot * 0.6 + ((k % 8) / 8) * Math.PI * 2;
+              const px = cx + Math.cos(a) * octR;
+              const py = cy + Math.sin(a) * octR;
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
+          }
+          break;
+        }
+
+        case 'frost': {
+          // 1. Crisp glacial teal wash + razor-sharp rotating hexagonal frost-crystal ring
+          const frostDeep = 0x1d708a;
+          const hexRot = cb.seedAngle * 0.3 + t * 0.32;
+          g.fillStyle(cb.primaryColor, fade * 0.16);
+          g.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = hexRot + (k / 6) * Math.PI * 2;
+            const px = cx + Math.cos(a) * curR;
+            const py = cy + Math.sin(a) * curR;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.fillPath();
+
+          g.lineStyle(7.2 * fade + 1.6, frostDeep, fade * 0.92);
+          g.beginPath();
+          for (let k = 0; k <= 6; k++) {
+            const a = hexRot + ((k % 6) / 6) * Math.PI * 2;
+            const px = cx + Math.cos(a) * curR;
+            const py = cy + Math.sin(a) * curR;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          g.lineStyle(3.2 * fade + 0.8, cb.secondaryColor, fade * 0.96);
+          g.beginPath();
+          for (let k = 0; k <= 6; k++) {
+            const a = hexRot + ((k % 6) / 6) * Math.PI * 2;
+            const px = cx + Math.cos(a) * (curR * 0.93);
+            const py = cy + Math.sin(a) * (curR * 0.93);
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          // 2. 6 bold crystalline V-barbed snowflake branches extending cleanly beyond hex corners
+          for (let k = 0; k < 6; k++) {
+            const a = hexRot + (k / 6) * Math.PI * 2;
+            const cosA = Math.cos(a);
+            const sinA = Math.sin(a);
+            const x0 = cx + cosA * (curR * 0.32);
+            const y0 = cy + sinA * (curR * 0.32);
+            const xTip = cx + cosA * (curR * 1.24);
+            const yTip = cy + sinA * (curR * 1.24);
+            g.lineStyle(4.4 * fade + 1.1, frostDeep, fade * 0.98);
+            g.lineBetween(x0, y0, xTip, yTip);
+            g.lineStyle(1.8 * fade + 0.5, cb.highlightColor, fade * 0.95);
+            g.lineBetween(x0, y0, xTip, yTip);
+
+            // Double V-barbs at 68% and 94% radius for unmistakable snowflake silhouette
+            for (let b = 0; b < 2; b++) {
+              const frac = b === 0 ? 0.68 : 0.94;
+              const bx = cx + cosA * (curR * frac);
+              const by = cy + sinA * (curR * frac);
+              const barbLen = curR * (b === 0 ? 0.25 : 0.16);
+              g.lineStyle(3.2 * fade + 0.8, frostDeep, fade * 0.95);
+              g.lineBetween(
+                bx,
+                by,
+                bx + Math.cos(a + 0.62) * barbLen,
+                by + Math.sin(a + 0.62) * barbLen,
+              );
+              g.lineBetween(
+                bx,
+                by,
+                bx + Math.cos(a - 0.62) * barbLen,
+                by + Math.sin(a - 0.62) * barbLen,
+              );
+            }
+            g.fillStyle(frostDeep, fade * 0.96);
+            g.fillCircle(xTip, yTip, 4.4 * fade + 1.2);
+            g.fillStyle(cb.highlightColor, fade * 0.98);
+            g.fillCircle(xTip, yTip, 2.2 * fade + 0.7);
+          }
+
+          // 3. Tier 2+ interlocking inner 6-point hexagram frost star (六芒冰星)
+          if (tier >= 2) {
+            const starR = curR * 0.68;
+            g.lineStyle(3.0 * fade + 0.8, frostDeep, fade * 0.88);
+            for (let tri = 0; tri < 2; tri++) {
+              const offset = hexRot + (tri * Math.PI) / 3;
+              g.beginPath();
+              for (let k = 0; k <= 3; k++) {
+                const a = offset + ((k % 3) / 3) * Math.PI * 2;
+                const px = cx + Math.cos(a) * starR;
+                const py = cy + Math.sin(a) * starR;
+                if (k === 0) g.moveTo(px, py);
+                else g.lineTo(px, py);
+              }
+              g.closePath();
+              g.strokePath();
+            }
+          }
+          break;
+        }
+
+        case 'shadow': {
+          // 1. Rich royal ink-violet halo + sweeping twin opposing crescent moon slash arcs
+          const shadowDeep = 0x5c2b99;
+          const rot = cb.seedAngle + t * 0.85;
+          g.fillStyle(shadowDeep, fade * 0.14);
+          g.fillCircle(cx, cy, curR * 0.88);
+
+          for (let c = 0; c < 2; c++) {
+            const aStart = rot + c * Math.PI;
+            const aEnd = aStart + 2.25;
+            // Bold sumi-e ink outer crescent
+            g.lineStyle(9.4 * fade + 2.2, PALETTE.inkBlack, fade * 0.95);
+            g.beginPath();
+            g.arc(cx, cy, curR, aStart, aEnd, false);
+            g.strokePath();
+            // Vivid royal violet inner blade edge
+            g.lineStyle(5.6 * fade + 1.4, shadowDeep, fade * 0.99);
+            g.beginPath();
+            g.arc(cx, cy, curR * 0.93, aStart + 0.06, aEnd - 0.06, false);
+            g.strokePath();
+            // Luminous lilac razor highlight
+            g.lineStyle(2.4 * fade + 0.6, cb.highlightColor, fade * 0.96);
+            g.beginPath();
+            g.arc(cx, cy, curR * 0.86, aStart + 0.16, aEnd - 0.16, false);
+            g.strokePath();
+          }
+
+          // 2. Razor calligraphic X-cross ink-blade cuts (4 blades, or 8 blades at Tier 3+)
+          const bladeCount = tier >= 3 ? 8 : 4;
+          const bladeRot = Math.PI * 0.25 + cb.seedAngle * 0.25;
+          for (let k = 0; k < bladeCount; k++) {
+            const a = bladeRot + (k / bladeCount) * Math.PI * 2;
+            const isMajor = k % 2 === 0 || bladeCount === 4;
+            const innerR = curR * (isMajor ? 0.2 : 0.45);
+            const outerR = curR * (isMajor ? 1.28 : 1.06);
+            const x0 = cx + Math.cos(a) * innerR;
+            const y0 = cy + Math.sin(a) * innerR;
+            const x1 = cx + Math.cos(a) * outerR;
+            const y1 = cy + Math.sin(a) * outerR;
+            g.lineStyle((isMajor ? 6.0 : 3.8) * fade + 1.2, PALETTE.inkBlack, fade * 0.95);
+            g.lineBetween(x0, y0, x1, y1);
+            g.lineStyle((isMajor ? 3.0 : 1.9) * fade + 0.7, shadowDeep, fade * 0.98);
+            g.lineBetween(x0, y0, x1, y1);
+            g.lineStyle(1.3 * fade + 0.3, cb.highlightColor, fade * 0.92);
+            g.lineBetween(x0, y0, x1, y1);
+          }
+
+          // 3. Tier 2+ inner shadow crescent seal ring
+          if (tier >= 2) {
+            g.lineStyle(3.2 * fade + 0.8, shadowDeep, fade * 0.9);
+            g.strokeCircle(cx, cy, curR * 0.56);
+          }
+          break;
+        }
+
+        case 'ember': {
+          // 1. Rich cinnabar inner lotus wash + scorched-amber & warm lantern-gold 8-petal blazing lotus
+          // (Strict §7 compliance: ZERO danger-red outer strokes — outer strokes are scorched amber/gold + ink!)
+          const emberAmberStroke = 0xd96b1f;
+          const lotusRot = cb.seedAngle * 0.35 + t * 0.28;
+          const petals = 8;
+          g.fillStyle(cb.secondaryColor, fade * 0.2);
+          g.beginPath();
+          for (let k = 0; k < petals * 2; k++) {
+            const a = lotusRot + (k / (petals * 2)) * Math.PI * 2;
+            const rad = k % 2 === 0 ? curR * 1.14 : curR * 0.72;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.fillPath();
+
+          // Crisp dark-ink backing + vibrant scorched-amber + lantern-gold 8-petal lotus
+          g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.78);
+          g.beginPath();
+          for (let k = 0; k <= petals * 2; k++) {
+            const idx = k % (petals * 2);
+            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          g.lineStyle(5.2 * fade + 1.4, emberAmberStroke, fade * 0.98);
+          g.beginPath();
+          for (let k = 0; k <= petals * 2; k++) {
+            const idx = k % (petals * 2);
+            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          g.lineStyle(2.4 * fade + 0.6, cb.primaryColor, fade * 0.98);
+          g.beginPath();
+          for (let k = 0; k <= petals * 2; k++) {
+            const idx = k % (petals * 2);
+            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.04 : curR * 0.66;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          // 2. Radiant flame needles shooting off all 8 lotus tips
+          for (let k = 0; k < petals; k++) {
+            const a = lotusRot + (k / petals) * Math.PI * 2;
+            const x0 = cx + Math.cos(a) * (curR * 0.74);
+            const y0 = cy + Math.sin(a) * (curR * 0.74);
+            const x1 = cx + Math.cos(a) * (curR * 1.28);
+            const y1 = cy + Math.sin(a) * (curR * 1.28);
+            g.lineStyle(3.4 * fade + 0.9, emberAmberStroke, fade * 0.96);
+            g.lineBetween(x0, y0, x1, y1);
+            g.lineStyle(1.6 * fade + 0.4, cb.highlightColor, fade * 0.95);
+            g.lineBetween(x0, y0, x1, y1);
+          }
+
+          // 3. Tier 2+ inner golden ember halo
+          if (tier >= 2) {
+            const innerR = curR * 0.6;
+            g.lineStyle(3.2 * fade + 0.8, emberAmberStroke, fade * 0.92);
+            g.strokeCircle(cx, cy, innerR);
+            g.lineStyle(1.8 * fade + 0.5, cb.highlightColor, fade * 0.92);
+            g.strokeCircle(cx, cy, innerR * 0.88);
+          }
+          break;
+        }
+
+        case 'fusion': {
+          // 1. Twin-element saturated strokes + 12 alternating interlocking twin-lotus petals (双色并蒂莲瓣)
+          const deepen = (c: number): number =>
+            c === PALETTE.lanternWarm
+              ? 0xd96b1f
+              : c === ELEMENT_COLORS.frost
+                ? 0x1d708a
+                : c === ELEMENT_COLORS.thunder
+                  ? 0xc97f0a
+                  : c === ELEMENT_COLORS.shadow
+                    ? 0x5c2b99
+                    : c;
+          const colA = deepen(cb.primaryColor);
+          const colB = deepen(cb.secondaryColor);
+          const rot = cb.seedAngle * 0.4 + t * 0.5;
+          const petals = 12;
+
+          g.fillStyle(colA, fade * 0.11);
+          g.fillCircle(cx, cy, curR * 0.98);
+          g.fillStyle(colB, fade * 0.11);
+          g.fillCircle(cx, cy, curR * 0.74);
+
+          const halfStep = Math.PI / petals;
+          for (let k = 0; k < petals; k++) {
+            const aCenter = rot + (k / petals) * Math.PI * 2;
+            const color = k % 2 === 0 ? colA : colB;
+            const xL = cx + Math.cos(aCenter - halfStep * 0.84) * (curR * 0.74);
+            const yL = cy + Math.sin(aCenter - halfStep * 0.84) * (curR * 0.74);
+            const xTip = cx + Math.cos(aCenter) * (curR * 1.16);
+            const yTip = cy + Math.sin(aCenter) * (curR * 1.16);
+            const xR = cx + Math.cos(aCenter + halfStep * 0.84) * (curR * 0.74);
+            const yR = cy + Math.sin(aCenter + halfStep * 0.84) * (curR * 0.74);
+            // Soft colored petal wash
+            g.fillStyle(color, fade * 0.22);
+            g.fillTriangle(xL, yL, xTip, yTip, xR, yR);
+            // Crisp dark-ink + vivid twin-element petal border
+            g.lineStyle(6.4 * fade + 1.4, PALETTE.inkBlack, fade * 0.72);
+            g.lineBetween(xL, yL, xTip, yTip);
+            g.lineBetween(xTip, yTip, xR, yR);
+            g.lineStyle(4.4 * fade + 1.2, color, fade * 0.99);
+            g.lineBetween(xL, yL, xTip, yTip);
+            g.lineBetween(xTip, yTip, xR, yR);
+            g.fillStyle(cb.highlightColor, fade * 0.98);
+            g.fillCircle(xTip, yTip, 3.4 * fade + 1.0);
+          }
+
+          // 2. Twin opposing Taiji yin-yang harmonic swirl arcs (双素太极流转双弧) + jewel beads
+          const taijiR = curR * 0.72;
+          const arcSpan = 2.65;
+          g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
+          g.beginPath();
+          g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
+          g.strokePath();
+          g.lineStyle(6.0 * fade + 1.6, colA, fade * 0.99);
+          g.beginPath();
+          g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
+          g.strokePath();
+
+          g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
+          g.beginPath();
+          g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
+          g.strokePath();
+          g.lineStyle(6.0 * fade + 1.6, colB, fade * 0.99);
+          g.beginPath();
+          g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
+          g.strokePath();
+
+          const head1X = cx + Math.cos(rot + arcSpan) * taijiR;
+          const head1Y = cy + Math.sin(rot + arcSpan) * taijiR;
+          const head2X = cx + Math.cos(rot + Math.PI + arcSpan) * taijiR;
+          const head2Y = cy + Math.sin(rot + Math.PI + arcSpan) * taijiR;
+          g.fillStyle(colA, fade * 0.98);
+          g.fillCircle(head1X, head1Y, 6.2 * fade + 1.8);
+          g.fillStyle(cb.highlightColor, fade * 0.98);
+          g.fillCircle(head1X, head1Y, 3.2 * fade + 1.0);
+          g.fillStyle(colB, fade * 0.98);
+          g.fillCircle(head2X, head2Y, 6.2 * fade + 1.8);
+          g.fillStyle(cb.highlightColor, fade * 0.98);
+          g.fillCircle(head2X, head2Y, 3.2 * fade + 1.0);
+          g.lineStyle(2.0 * fade + 0.5, PALETTE.inkBlack, fade * 0.9);
+          g.strokeCircle(head1X, head1Y, 6.5 * fade + 1.9);
+          g.strokeCircle(head2X, head2Y, 6.5 * fade + 1.9);
+
+          // 3. Outer crisp ink + luminous harmonic ring
+          g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.72);
+          g.strokeCircle(cx, cy, curR * 0.98);
+          break;
+        }
+      }
+    }
+  }
+
   private drawImpactSparks(g: Phaser.GameObjects.Graphics): void {
     for (let i = 0; i < this.impactSparks.length; i++) {
       const sp = this.impactSparks[i];
@@ -8199,6 +8861,20 @@ export class ArenaRenderer {
           sp.active = false;
           sp.life = 0;
           this.activeImpactSparkCount = Math.max(0, this.activeImpactSparkCount - 1);
+        }
+      }
+    }
+
+    // Pooled arena-center archetype cast bursts (fast-skip when 0 active)
+    if (this.activeCastBurstCount > 0) {
+      for (let i = 0; i < this.castBursts.length; i++) {
+        const cb = this.castBursts[i];
+        if (!cb.active) continue;
+        cb.life -= dt;
+        if (cb.life <= 0) {
+          cb.active = false;
+          cb.life = 0;
+          this.activeCastBurstCount = Math.max(0, this.activeCastBurstCount - 1);
         }
       }
     }
