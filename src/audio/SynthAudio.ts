@@ -84,12 +84,18 @@ export class SynthAudio {
   private lastInkSeaSwellAt = -1;
   private lastInkSeaVortexAt = -1;
   private lastInkSeaVictoryAt = -1;
+  private lastPavilionEntranceAt = -1;
+  private lastPavilionSwellAt = -1;
+  private lastPavilionRingAt = -1;
   private trackedPaperJudgeId = -1;
+  private trackedPavilionId = -1;
   private trackedInkSeaLordId = -1;
   private lastTrackedBossId: BossStateSnapshot['bossId'] | null = null;
   private lastTrackedBossAttack: BossAttackKind = 'none';
   private lastTrackedBossAimCount = 0;
   private trackedFanLocked = false;
+  private trackedPavilionBeamLocked = false;
+  private trackedPavilionTransitionPhase = 0;
   private trackedInkSeaCrossLocked = false;
   private trackedInkSeaTransitionPhase = 0;
   private trackedBossExposed = false;
@@ -286,9 +292,9 @@ export class SynthAudio {
   }
 
   /**
-   * Edge-triggered synth cue dispatcher for Night 7 Paper Judge & Night 20 Ink Sea Lord
-   * (entrances, phase-transition tide swells, lock clicks, Wave 1 & Wave 2 whips,
-   * verdict/vortex windups, summon chants, and counter-attack expose chimes) with zero contract changes.
+   * Edge-triggered synth cue dispatcher for all 3 authoritative Bosses:
+   * Night 7 Paper Judge, Night 14 Thousand Lantern Pavilion & Night 20 Ink Sea Lord
+   * (entrances, phase swells, aim-lock clicks, Wave 1 & Wave 2 whips, windups, summon chants & expose chimes).
    */
   handleBossState(
     boss: BossStateSnapshot | null,
@@ -297,13 +303,17 @@ export class SynthAudio {
     if (
       phase !== 'combat' ||
       !boss ||
-      (boss.bossId !== 'paper_judge' && boss.bossId !== 'ink_sea_lord') ||
+      (boss.bossId !== 'paper_judge' &&
+        boss.bossId !== 'thousand_lantern_pavilion' &&
+        boss.bossId !== 'ink_sea_lord') ||
       boss.hp <= 0
     ) {
       this.lastTrackedBossId = null;
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedPavilionBeamLocked = false;
+      this.trackedPavilionTransitionPhase = 0;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
       this.trackedBossExposed = false;
@@ -316,6 +326,8 @@ export class SynthAudio {
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedPavilionBeamLocked = false;
+      this.trackedPavilionTransitionPhase = 0;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
       this.trackedBossExposed = false;
@@ -367,6 +379,72 @@ export class SynthAudio {
       }
 
       // 5. Summon Minions completion eerie paper-talisman chant (independent from Watchman gong)
+      if (
+        this.lastTrackedBossAttack === 'summon_minions' &&
+        boss.attackKind !== 'summon_minions' &&
+        !inTransition
+      ) {
+        this.playBossSummonChant();
+        this.suppressNextGongPulse = true;
+      }
+    } else if (boss.bossId === 'thousand_lantern_pavilion') {
+      // Night 14 Thousand Lantern Pavilion (千灯阁)
+      // 1. Copper temple-eave chime + lantern ignition entrance (fires once per instance)
+      if (this.trackedPavilionId !== boss.enemyId) {
+        this.trackedPavilionId = boss.enemyId;
+        this.trackedPavilionTransitionPhase = 0;
+        this.playPavilionEntrance();
+      }
+
+      // 2. Phase 2 二重檐 awakening lantern-bell swell (layered after initial phase gong)
+      if (
+        inTransition &&
+        boss.phase >= 2 &&
+        this.trackedPavilionTransitionPhase !== boss.phase
+      ) {
+        this.trackedPavilionTransitionPhase = boss.phase;
+        this.playPavilionTransitionSwell();
+      }
+
+      // 3. Lantern Crossbeams 60% lock click
+      if (boss.attackKind === 'lantern_crossbeams') {
+        if (
+          !this.trackedPavilionBeamLocked &&
+          boss.attackTelegraphProgress >= 0.6
+        ) {
+          this.trackedPavilionBeamLocked = true;
+          this.playBossFanLock();
+        }
+      } else {
+        this.trackedPavilionBeamLocked = false;
+      }
+
+      // 4. Lantern Crossbeams Wave 1 OR Phase 2 Wave 2 staggered whip
+      if (
+        this.lastTrackedBossAttack === 'lantern_crossbeams' &&
+        boss.attackKind !== 'lantern_crossbeams' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(false);
+      } else if (
+        this.lastTrackedBossAttack === 'none' &&
+        this.lastTrackedBossAimCount > 0 &&
+        boss.aimLines.length === 0 &&
+        boss.attackKind === 'none' &&
+        !inTransition
+      ) {
+        this.playBossFanWhip(true);
+      }
+
+      // 5. Lantern Ring Salvo rotating chime windup
+      if (
+        this.lastTrackedBossAttack !== 'lantern_ring_salvo' &&
+        boss.attackKind === 'lantern_ring_salvo'
+      ) {
+        this.playPavilionRingWindup();
+      }
+
+      // 6. Summon Minions completion chant (suppresses Pavilion's 145px gong_pulse, never Watchman's 240px gong)
       if (
         this.lastTrackedBossAttack === 'summon_minions' &&
         boss.attackKind !== 'summon_minions' &&
@@ -558,12 +636,18 @@ export class SynthAudio {
     this.lastInkSeaSwellAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
+    this.lastPavilionEntranceAt = -1;
+    this.lastPavilionSwellAt = -1;
+    this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedPavilionId = -1;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedPavilionBeamLocked = false;
+    this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
     this.trackedBossExposed = false;
@@ -2009,6 +2093,136 @@ export class SynthAudio {
   }
 
   /**
+   * Resonant bronze eave-chime + warm lantern flame bloom (千灯阁降临铜钟)
+   * when Night 14 Thousand Lantern Pavilion descends into the courtyard.
+   */
+  playPavilionEntrance(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionEntranceAt < 0.6) return;
+    this.reserveVoice(now, 0.92, true, true);
+    this.lastPavilionEntranceAt = now;
+
+    // 1. Warm bronze temple eave bell chord (A2 + E3 + A3 + C#4)
+    const notes = [110.0, 164.81, 220.0, 293.66];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.03;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(notes[i] * 0.985, t0 + 0.78);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.18 - i * 0.03, t0 + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.8);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.84);
+    }
+
+    // 2. Warm lantern-flame whoosh igniting the 4 courtyard pillars
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.8, now);
+      bp.frequency.setValueAtTime(240, now);
+      bp.frequency.exponentialRampToValueAtTime(760, now + 0.28);
+      bp.frequency.exponentialRampToValueAtTime(260, now + 0.72);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.15, now + 0.16);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.76);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.12, 0.78);
+      src.stop(now + 0.8);
+    }
+  }
+
+  /**
+   * Ascending four-pillar lantern-bell swell layered across Thousand Lantern Pavilion's
+   * 1.25s Phase 2 「二重檐 · 千灯齐明」 awakening transition.
+   */
+  playPavilionTransitionSwell(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionSwellAt < 0.45) return;
+    this.reserveVoice(now, 1.05, true, true);
+    this.lastPavilionSwellAt = now;
+
+    // 4 staggered pillar-ignition pentatonic chimes starting +0.14s after initial phase gong
+    const pillarNotes = [293.66, 369.99, 440.0, 587.33];
+    for (let i = 0; i < pillarNotes.length; i++) {
+      const t0 = now + 0.14 + i * 0.11;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(pillarNotes[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(pillarNotes[i] * 1.04, t0 + 0.42);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.13 - i * 0.015, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.56);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.58);
+    }
+
+    if (this.noiseBuffer) {
+      const t0 = now + 0.14;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.2, t0);
+      bp.frequency.setValueAtTime(220, t0);
+      bp.frequency.exponentialRampToValueAtTime(920, t0 + 0.62);
+      bp.frequency.exponentialRampToValueAtTime(320, t0 + 0.88);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, t0);
+      ng.gain.linearRampToValueAtTime(0.16, t0 + 0.45);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.88);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0, 0.2, 0.88);
+      src.stop(t0 + 0.9);
+    }
+  }
+
+  /** Rotating lantern-wheel chime hum during Night 14 `lantern_ring_salvo` windup. */
+  playPavilionRingWindup(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastPavilionRingAt < 0.32) return;
+    if (!this.reserveVoice(now, 0.54, true)) return;
+    this.lastPavilionRingAt = now;
+
+    const freqs = [220.0, 329.63];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.32, now + 0.48);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.11 : 0.075, now + 0.16);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.54);
+    }
+  }
+
+  /**
    * Abyssal bronze temple bell + rising ink-tide surge (墨海升潮古钟)
    * when Night 20 Ink Sea Lord emerges from the paper ocean.
    */
@@ -2424,12 +2638,18 @@ export class SynthAudio {
     this.lastInkSeaSwellAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
+    this.lastPavilionEntranceAt = -1;
+    this.lastPavilionSwellAt = -1;
+    this.lastPavilionRingAt = -1;
     this.trackedPaperJudgeId = -1;
+    this.trackedPavilionId = -1;
     this.trackedInkSeaLordId = -1;
     this.lastTrackedBossId = null;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedPavilionBeamLocked = false;
+    this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
     this.trackedBossExposed = false;

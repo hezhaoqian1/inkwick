@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SynthAudio } from '../src/audio/SynthAudio';
 import {
   type Card,
   type CardCastContext,
@@ -241,22 +242,25 @@ function createStubScene(width = 1280, height = 720) {
     const g = {
       clearCount: 0,
       drawOps: 0,
+      lineOps: 0,
       visible: true,
-      clear() { g.clearCount += 1; return g; },
+      lineColors: [] as number[],
+      fillColors: [] as number[],
+      clear() { g.clearCount += 1; g.lineColors.length = 0; g.fillColors.length = 0; return g; },
       setDepth() { return g; },
       setScrollFactor() { return g; },
       setVisible(v: boolean) { g.visible = v; return g; },
-      fillStyle() { return g; },
+      fillStyle(color?: number) { if (typeof color === 'number') g.fillColors.push(color); return g; },
       fillRect() { g.drawOps += 1; return g; },
       fillRoundedRect() { g.drawOps += 1; return g; },
       fillCircle() { g.drawOps += 1; return g; },
       fillEllipse() { g.drawOps += 1; return g; },
       fillTriangle() { g.drawOps += 1; return g; },
-      lineStyle() { return g; },
+      lineStyle(_w?: number, color?: number) { if (typeof color === 'number') g.lineColors.push(color); return g; },
       strokeRect() { g.drawOps += 1; return g; },
       strokeRoundedRect() { g.drawOps += 1; return g; },
       strokeCircle() { g.drawOps += 1; return g; },
-      lineBetween() { g.drawOps += 1; return g; },
+      lineBetween() { g.drawOps += 1; g.lineOps += 1; return g; },
       beginPath() { return g; },
       moveTo() { return g; },
       lineTo() { return g; },
@@ -1230,5 +1234,281 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
     expect(internalRenderer.bossBodySprite.visible).toBe(true);
 
     renderer.destroy();
+  });
+
+  it('renders Phase 2 transition banners for Pavilion (二重檐 · 千灯齐明) & Paper Judge (二阶 · 判官提笔), crossbeam tracking-to-lock escalation, warm-gold summon sigils, and offscreen compass', () => {
+    const { scene, texts } = createStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const internalRenderer = renderer as unknown as {
+      hazardGraphics: { lineOps: number; lineColors: number[]; fillColors: number[] };
+      bossPhaseBannerGraphics: { visible: boolean };
+      bossPhaseBannerTitleText: { visible: boolean; text: string };
+      bossPhaseBannerSubText: { visible: boolean; text: string };
+      bossOffscreenGraphics: { visible: boolean; drawOps: number };
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n14-commit-a-visuals',
+      night: THOUSAND_LANTERNS_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(THOUSAND_LANTERNS_ID, p.x + 280, p.y);
+
+    // 1) Phase 1 steady: banner hidden
+    stepAndCollect(sim, 4);
+    renderer.render(sim.getSnapshot(), 1 / 60, [], null);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(false);
+
+    // 2) Offscreen Pavilion activates compass
+    const offSnap = sim.getSnapshot();
+    const offBossEnt = offSnap.enemies.find((e) => e.id === boss.id)!;
+    const origX = offBossEnt.x;
+    offBossEnt.x = offSnap.player.x + 920;
+    renderer.render(offSnap, 1 / 60, [], null);
+    expect(internalRenderer.bossOffscreenGraphics.visible).toBe(true);
+    expect(internalRenderer.bossOffscreenGraphics.drawOps).toBeGreaterThan(0);
+    offBossEnt.x = origX;
+
+    // 3) Phase 2 transition shows HUD 二重檐觉醒（免伤） & 「二重檐 · 千灯齐明」 banner
+    for (let h = 0; h < 2; h++) {
+      sim.spawnProjectile({
+        owner: 'player',
+        weaponId: 'ink_bolt',
+        x: boss.x,
+        y: boss.y,
+        vx: 0,
+        vy: 0,
+        radius: 18,
+        damage: 60_000,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 0.5,
+        maxLifetime: 0.5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+      sim.step(IDLE);
+      sim.events.drain();
+    }
+    stepAndCollect(sim, 10);
+    const transSnap = sim.getSnapshot();
+    expect(transSnap.boss?.phase).toBe(2);
+    expect(transSnap.boss?.phaseTransitionTimer).toBeGreaterThan(0);
+    renderer.render(transSnap, 1 / 60, [], null);
+    expect(
+      texts.some((t) => t.text === '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'),
+    ).toBe(true);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(true);
+    expect(internalRenderer.bossPhaseBannerTitleText.text).toBe('「二重檐 · 千灯齐明」');
+    expect(internalRenderer.bossPhaseBannerSubText.text).toContain('四柱齐燃');
+
+    // Finish P2 transition -> banner hides cleanly
+    stepAndCollect(sim, Math.ceil(THOUSAND_LANTERNS_PHASE_TRANSITION_SEC * 60) + 2);
+    const p2ReadySnap = sim.getSnapshot();
+    renderer.render(p2ReadySnap, 1 / 60, [], null);
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(false);
+
+    // 4) lantern_crossbeams dashed (< 60%) vs locked (>= 60%) + summon_minions zero danger-red
+    const baseLine = { x1: p.x - 320, y1: p.y, x2: p.x + 320, y2: p.y, progress: 0.3 };
+    const trackBefore = internalRenderer.hazardGraphics.lineOps;
+    renderer.render(
+      {
+        ...p2ReadySnap,
+        boss: {
+          ...p2ReadySnap.boss!,
+          attackKind: 'lantern_crossbeams',
+          attackTelegraphProgress: 0.3,
+          aimLines: [baseLine],
+          zones: [],
+        },
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    const trackDelta = internalRenderer.hazardGraphics.lineOps - trackBefore;
+
+    const lockBefore = internalRenderer.hazardGraphics.lineOps;
+    renderer.render(
+      {
+        ...p2ReadySnap,
+        boss: {
+          ...p2ReadySnap.boss!,
+          attackKind: 'lantern_crossbeams',
+          attackTelegraphProgress: 0.78,
+          aimLines: [{ ...baseLine, progress: 0.78 }],
+          zones: [],
+        },
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    const lockDelta = internalRenderer.hazardGraphics.lineOps - lockBefore;
+    expect(trackDelta).toBeGreaterThan(lockDelta);
+
+    renderer.render(
+      {
+        ...p2ReadySnap,
+        boss: {
+          ...p2ReadySnap.boss!,
+          attackKind: 'summon_minions',
+          attackTelegraphProgress: 0.5,
+          aimLines: [],
+          zones: [],
+        },
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internalRenderer.hazardGraphics.lineColors).not.toContain(0xc03024);
+    expect(internalRenderer.hazardGraphics.fillColors).not.toContain(0xc03024);
+
+    // 5) Night 7 Paper Judge Phase 2 transition shows unified 「二阶 · 判官提笔」 banner
+    const sim7 = new CombatSim({
+      seed: 'boss-n7-banner-compat',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const b7 = sim7.spawnBoss(PAPER_JUDGE_ID);
+    const judgeSnap = sim7.getSnapshot();
+    renderer.render(
+      {
+        ...judgeSnap,
+        boss: {
+          ...judgeSnap.boss!,
+          enemyId: b7.id,
+          phase: 2,
+          phaseTransitionTimer: 0.5,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+        },
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internalRenderer.bossPhaseBannerGraphics.visible).toBe(true);
+    expect(internalRenderer.bossPhaseBannerTitleText.text).toBe('「二阶 · 判官提笔」');
+
+    renderer.destroy();
+  });
+
+  it('dispatches edge-triggered Night 14 Thousand Lantern Pavilion synth cues (entrance, P2 swell, 60% beam lock, W1/W2 whips, ring windup, 145px summon dedup)', () => {
+    const audio = new SynthAudio();
+    const entranceSpy = vi.spyOn(audio, 'playPavilionEntrance');
+    const swellSpy = vi.spyOn(audio, 'playPavilionTransitionSwell');
+    const lockSpy = vi.spyOn(audio, 'playBossFanLock');
+    const whipSpy = vi.spyOn(audio, 'playBossFanWhip');
+    const ringSpy = vi.spyOn(audio, 'playPavilionRingWindup');
+    const summonSpy = vi.spyOn(audio, 'playBossSummonChant');
+    const watchmanGongSpy = vi.spyOn(audio, 'playWatchmanGong');
+
+    const makeSnap = (
+      overrides: Partial<NonNullable<ReturnType<CombatSim['getSnapshot']>['boss']>> = {},
+    ): NonNullable<ReturnType<CombatSim['getSnapshot']>['boss']> => ({
+      enemyId: 4401,
+      bossId: THOUSAND_LANTERNS_ID,
+      nameZh: THOUSAND_LANTERNS_NAME_ZH,
+      hp: 80_000,
+      maxHp: 80_000,
+      phase: 1,
+      maxPhases: 2,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      ...overrides,
+    });
+
+    // 1) Entrance once per enemyId
+    audio.handleBossState(makeSnap());
+    audio.handleBossState(makeSnap());
+    expect(entranceSpy).toHaveBeenCalledTimes(1);
+
+    // 2) Crossbeam 60% lock + Wave 1 & Wave 2 whips
+    audio.handleBossState(
+      makeSnap({
+        attackKind: 'lantern_crossbeams',
+        attackTelegraphProgress: 0.45,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 0, progress: 0.45 }],
+      }),
+    );
+    expect(lockSpy).toHaveBeenCalledTimes(0);
+
+    audio.handleBossState(
+      makeSnap({
+        attackKind: 'lantern_crossbeams',
+        attackTelegraphProgress: 0.64,
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 0, progress: 0.64 }],
+      }),
+    );
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+
+    audio.handleBossState(
+      makeSnap({
+        phase: 2,
+        attackKind: 'none',
+        aimLines: [{ x1: 0, y1: 0, x2: 100, y2: 10, progress: 0.1 }],
+      }),
+    );
+    expect(whipSpy).toHaveBeenLastCalledWith(false);
+
+    audio.handleBossState(makeSnap({ phase: 2, attackKind: 'none', aimLines: [] }));
+    expect(whipSpy).toHaveBeenLastCalledWith(true);
+
+    // 3) Phase 2 awakening swell fires once
+    audio.handleBossState(
+      makeSnap({
+        phase: 2,
+        phaseTransitionTimer: 1.0,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.2,
+      }),
+    );
+    audio.handleBossState(
+      makeSnap({
+        phase: 2,
+        phaseTransitionTimer: 0.5,
+        attackKind: 'phase_transition',
+        attackTelegraphProgress: 0.6,
+      }),
+    );
+    expect(swellSpy).toHaveBeenCalledTimes(1);
+
+    // 4) Lantern ring windup fires once on rising edge
+    audio.handleBossState(
+      makeSnap({ phase: 2, attackKind: 'lantern_ring_salvo', attackTelegraphProgress: 0.1 }),
+    );
+    audio.handleBossState(
+      makeSnap({ phase: 2, attackKind: 'lantern_ring_salvo', attackTelegraphProgress: 0.6 }),
+    );
+    expect(ringSpy).toHaveBeenCalledTimes(1);
+
+    // 5) Summon completion plays chant and dedups 145px Pavilion gong_pulse without swallowing 240px Watchman gong
+    audio.handleBossState(
+      makeSnap({ phase: 2, attackKind: 'summon_minions', attackTelegraphProgress: 0.8 }),
+    );
+    audio.handleBossState(makeSnap({ phase: 2, attackKind: 'none' }));
+    expect(summonSpy).toHaveBeenCalledTimes(1);
+    audio.handleShockwaves([
+      { id: 710, kind: 'gong_pulse', x: 700, y: 500, radius: 145, timer: 0.45, duration: 0.45 },
+      { id: 711, kind: 'gong_pulse', x: 500, y: 500, radius: 240, timer: 0.45, duration: 0.45 },
+    ]);
+    expect(watchmanGongSpy).toHaveBeenCalledTimes(1);
+
+    // 6) resetTransient allows fresh run entrance
+    audio.resetTransient();
+    audio.handleBossState(makeSnap());
+    expect(entranceSpy).toHaveBeenCalledTimes(2);
   });
 });
