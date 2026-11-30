@@ -2713,16 +2713,16 @@ export class CombatSim {
   }
 
   private updateCardDeckTick(dt: number): void {
-    if (this.autoDrawPaused) {
-      return;
-    }
     const handLimit = this.getCardEngineBaseHandLimit();
-    // Clamp effective drawSpeed to BALANCE.md §9.2 ceiling (<= 2.0)
-    const effectiveDrawSpeed = clamp(
-      this.player.stats.drawSpeed,
-      0.1,
-      MAX_EFFECTIVE_DRAW_SPEED,
-    );
+    // When autoDrawPaused (e.g. Night-1 onboarding hidden hand), pass drawSpeed=0 so castCooldownRemaining,
+    // dashExpiryTimers & hookCooldowns continue ticking normally while timed draws stay completely frozen.
+    const effectiveDrawSpeed = this.autoDrawPaused
+      ? 0
+      : clamp(
+          this.player.stats.drawSpeed,
+          0.1,
+          MAX_EFFECTIVE_DRAW_SPEED,
+        );
     const res = this.cardEngine.tick(
       dt,
       effectiveDrawSpeed,
@@ -7216,11 +7216,11 @@ export class CombatSim {
       }
     }
 
-    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window at Lamp 7-10)
+    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
     if (rt.exposeTimer > 0) {
       rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
-        boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+        boss.aiTimer = tickDownTimer(boss.aiTimer, realDt);
       }
       return { moveVx: 0, moveVy: 0, playerDied: false };
     }
@@ -7971,29 +7971,32 @@ export class CombatSim {
         p.y = clamp(p.y + dirToPlayerY * pushSpeed * realDt, pushMinY, pushMaxY);
       }
 
-      // Gentle inward tide-rescue pull (0 erosion) if advancing sea overtakes a player caught on the outer band
-      if (
-        (hasSafeX && (p.x < safeMinX || p.x > safeMaxX)) ||
-        (hasSafeY && (p.y < safeMinY || p.y > safeMaxY))
-      ) {
-        const centerX = this.arena.width * 0.5;
-        const centerY = this.arena.height * 0.5;
-        const toCx = centerX - p.x;
-        const toCy = centerY - p.y;
-        const toLen = Math.hypot(toCx, toCy);
-        if (toLen > 1e-4) {
-          const step = INK_SEA_LORD_TRANSITION_RESCUE_SPEED * realDt;
-          const nextX = p.x + (toCx / toLen) * step;
-          const nextY = p.y + (toCy / toLen) * step;
-          if (hasSafeX) {
-            if (p.x < safeMinX) p.x = Math.min(safeMinX, nextX);
-            else if (p.x > safeMaxX) p.x = Math.max(safeMaxX, nextX);
-          }
-          if (hasSafeY) {
-            if (p.y < safeMinY) p.y = Math.min(safeMinY, nextY);
-            else if (p.y > safeMaxY) p.y = Math.max(safeMaxY, nextY);
-          }
-        }
+      // Axis-aware gentle inward tide-rescue pull (0 erosion) so players caught on edges or sanctuary corners
+      // are always guided cleanly back inside the advancing ink-sea safe box (including Lamp 7-10 accelerated encroachment)
+      const needX = hasSafeX
+        ? p.x < safeMinX
+          ? safeMinX - p.x
+          : p.x > safeMaxX
+            ? safeMaxX - p.x
+            : 0
+        : 0;
+      const needY = hasSafeY
+        ? p.y < safeMinY
+          ? safeMinY - p.y
+          : p.y > safeMaxY
+            ? safeMaxY - p.y
+            : 0
+        : 0;
+      const needLen = Math.hypot(needX, needY);
+      if (needLen > 1e-4) {
+        const dtRatio = realDt > 1e-5 ? dt / realDt : 1;
+        const rescueSpeed = Math.max(
+          INK_SEA_LORD_TRANSITION_RESCUE_SPEED,
+          INK_SEA_ADVANCE_SPEED_PX_SEC * Math.SQRT2 * dtRatio + 8,
+        );
+        const step = Math.min(needLen, rescueSpeed * realDt);
+        p.x += (needX / needLen) * step;
+        p.y += (needY / needLen) * step;
       }
 
       if (rt.phaseTransitionTimer === 0) {
@@ -8077,11 +8080,11 @@ export class CombatSim {
       }
     }
 
-    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window at Lamp 7-10)
+    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
     if (rt.exposeTimer > 0) {
       rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
-        boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+        boss.aiTimer = tickDownTimer(boss.aiTimer, realDt);
       }
       return { moveVx: 0, moveVy: 0, playerDied: false };
     }

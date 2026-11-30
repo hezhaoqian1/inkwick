@@ -631,6 +631,7 @@ export class SynthAudio {
     this.lastBossVerdictWindupAt = -1;
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
+    this.lastBossGongAt = -1;
     this.lastBossExposeAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;
@@ -2633,6 +2634,7 @@ export class SynthAudio {
     this.lastBossVerdictWindupAt = -1;
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
+    this.lastBossGongAt = -1;
     this.lastBossExposeAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;

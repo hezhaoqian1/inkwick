@@ -557,11 +557,11 @@ export function stepPaperJudgeBoss(
     }
   }
 
-  // 4. 「收笔露绽」 post-move stationary vulnerable recovery window (carved from existing cooldown; realDt preserves fair counterplay window at Lamp 7-10)
+  // 4. 「收笔露绽」 post-move stationary vulnerable recovery window (carved from existing cooldown; realDt preserves fair counterplay window & post-expose recovery gap at Lamp 7-10)
   if (rt.exposeTimer > 0) {
     rt.exposeTimer = tickDown(rt.exposeTimer, realDt);
     if (boss.aiTimer > 0) {
-      boss.aiTimer = tickDown(boss.aiTimer, dt);
+      boss.aiTimer = tickDown(boss.aiTimer, realDt);
     }
     return { moveVx: 0, moveVy: 0, playerDied: false };
   }

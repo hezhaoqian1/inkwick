@@ -502,7 +502,10 @@ export class ReplayRecorder {
         }
       }
     }
-    if (recording.autoDrawResumeTick !== undefined) {
+    if (
+      recording.autoDrawResumeTick !== undefined &&
+      recording.autoDrawResumeTick <= recording.totalTicks
+    ) {
       rec.recordAutoDrawResume(recording.autoDrawResumeTick);
     }
     return rec;
@@ -585,6 +588,9 @@ export class ReplayRecorder {
   /** Record the simulation tick at which initially paused Night-1 card auto-draw resumed. */
   recordAutoDrawResume(tick: number): void {
     const safeTick = Math.max(0, Math.floor(Number.isFinite(tick) ? tick : 0));
+    if (safeTick > this.totalTicks) {
+      this.totalTicks = safeTick;
+    }
     if (this.autoDrawResumeTick === undefined) {
       this.autoDrawResumeTick = safeTick;
     }

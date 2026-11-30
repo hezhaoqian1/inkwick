@@ -1800,7 +1800,6 @@ export class ArenaRenderer {
     this.updateCamera(snapshot.player, dt);
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
-    this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     this.syncBossExposeLabel(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
@@ -1814,6 +1813,8 @@ export class ArenaRenderer {
       this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     }
     this.updateNightBanner(snapshot);
+    // Run offscreen compass AFTER Boss Phase Banner & Night Banner so northClearanceY clears both on frame 1
+    this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     this.updateOverlayBanner(snapshot);
   }
 
@@ -8557,7 +8558,14 @@ export class ArenaRenderer {
           : 104;
     const safeMinX = 44;
     const safeMaxX = Math.max(safeMinX + 40, viewW - 44);
-    const safeMinY = Math.min(viewH * 0.42, bossBarTop + 78);
+    // Keep compass stamp + 24px charging halo strictly below Night Opening Banner (bossBarTop + 112)
+    // and Boss Phase Transition Banner (bossBarTop + 102) whenever either top banner is visible
+    const northClearanceY = this.nightBannerContainer.visible
+      ? Math.min(viewH * 0.46, bossBarTop + 138)
+      : this.bossPhaseBannerVisible || boss.phaseTransitionTimer > 0
+        ? Math.min(viewH * 0.45, bossBarTop + 128)
+        : Math.min(viewH * 0.42, bossBarTop + 78);
+    const safeMinY = northClearanceY;
     const safeMaxY = Math.max(safeMinY + 40, viewH - 216);
 
     const edgePad = 24;
@@ -8905,7 +8913,16 @@ export class ArenaRenderer {
   }
 
   private updateNightBanner(snapshot: CombatSnapshot): void {
-    if (this.nightBannerSuppressed || snapshot.phase !== 'combat') {
+    // Yield immediately if Boss Phase Transition Banner is active so Night Opening Banner (depth 36)
+    // never overlaps Boss Phase Transition Banner (depth 35) when high-DPS builds cross Phase 2 early
+    const bossTransitionActive =
+      this.bossPhaseBannerVisible ||
+      (snapshot.boss !== null && snapshot.boss.phaseTransitionTimer > 0);
+    if (
+      this.nightBannerSuppressed ||
+      snapshot.phase !== 'combat' ||
+      bossTransitionActive
+    ) {
       if (this.nightBannerContainer.visible) {
         this.nightBannerContainer.setVisible(false);
       }
