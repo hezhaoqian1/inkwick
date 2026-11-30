@@ -12,9 +12,13 @@ import {
   SECT_LIST,
   SHOP_ITEMS,
   SHOP_WEAPON_SPECS,
+  SHOP_WEAPON_SPECS_BY_ID,
+  WALKERS,
+  WALKERS_BY_ID,
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS,
+  WICKS_BY_ID,
   deriveWickSynergyTag,
   formatWeaponTierStatSummary,
   resolveFusionType,
@@ -37,15 +41,30 @@ import {
   type HandType,
   type ManualLevelMap,
   type SectType,
+  type WalkerId,
   type WeaponTier,
 } from '../sim/contracts';
+import {
+  ACHIEVEMENTS,
+  MAX_LAMP_TIER,
+  type AchievementCategory,
+  type AchievementDefinition,
+  type LifetimeStats,
+} from '../sim/meta';
 import { UI_THEME } from './styles';
 
-export type CodexTabId = 'hands' | 'elements' | 'sects_seals' | 'wicks' | 'market';
+export type CodexTabId =
+  | 'hands'
+  | 'elements'
+  | 'sects_seals'
+  | 'wicks'
+  | 'market'
+  | 'achievements';
 export type WickCodexPoolFilter = 'all' | 'm1' | 'dual';
 export type WickCodexSectFilter = 'all' | SectType;
 export type MarketCodexSection = 'all' | 'items' | 'weapons' | 'packs' | 'manuals';
 export type MarketItemRarityFilter = 'all' | WickRarity;
+export type AchievementCodexCategoryFilter = 'all' | AchievementCategory;
 
 export interface CodexMiniCard {
   readonly element: ElementType;
@@ -607,5 +626,306 @@ export function buildNightMarketCodex(options: {
     totalEntries: totalItems + totalWeapons + totalCardPacks + totalManualPacks,
     matchedCount: items.length + weapons.length + cardPacks.length + manualPacks.length,
     phaseSummaryText: MARKET_PHASE_SUMMARY_TEXT,
+  };
+}
+
+export interface AchievementProgressView {
+  readonly current: number;
+  readonly target: number;
+  readonly ratio: number;
+  readonly label: string;
+}
+
+export interface AchievementRewardBadge {
+  readonly kind: 'walker' | 'weapon' | 'wick' | 'mastery';
+  readonly label: string;
+  readonly detailTitle?: string;
+}
+
+export interface AchievementCodexEntry {
+  readonly achievement: AchievementDefinition;
+  readonly categoryLabel: string;
+  readonly accentColor: string;
+  readonly unlocked: boolean;
+  readonly rewards: readonly AchievementRewardBadge[];
+  readonly progress: AchievementProgressView | null;
+}
+
+export interface LifetimeDossierCard {
+  readonly label: string;
+  readonly value: string;
+  readonly note: string;
+}
+
+export interface WalkerLampProgressBadge {
+  readonly walkerId: WalkerId;
+  readonly name: string;
+  readonly highestClearedTier: number;
+  readonly statusText: string;
+  readonly accentColor: string;
+}
+
+export interface AchievementCodexFilterOptions {
+  readonly category?: AchievementCodexCategoryFilter;
+  readonly query?: string;
+  readonly unlockedAchievementIds?: ReadonlySet<string>;
+  readonly lifetimeStats?: LifetimeStats;
+  readonly highestClearedLampByWalker?: Readonly<Partial<Record<WalkerId, number>>>;
+}
+
+export interface AchievementCodexViewModel {
+  readonly entries: readonly AchievementCodexEntry[];
+  readonly totalCount: number;
+  readonly matchedCount: number;
+  readonly unlockedCount: number;
+  readonly completionPct: number;
+  readonly categoryCounts: Readonly<Record<AchievementCategory, number>>;
+  readonly dossierCards: readonly LifetimeDossierCard[];
+  readonly walkerLampBadges: readonly WalkerLampProgressBadge[];
+}
+
+const ACHIEVEMENT_CATEGORY_META: Readonly<
+  Record<AchievementCategory, { readonly label: string; readonly accent: string }>
+> = {
+  milestone: { label: '里程碑', accent: '#BFA272' },
+  walker: { label: '行者解锁', accent: UI_THEME.elements.frost },
+  wick: { label: '灯芯解锁', accent: '#9A6BB8' },
+  mastery: { label: '宗师试炼', accent: UI_THEME.lanternWarm },
+};
+
+function formatAchievementRewards(ach: AchievementDefinition): readonly AchievementRewardBadge[] {
+  const badges: AchievementRewardBadge[] = [];
+  if (ach.reward.walkers) {
+    for (const walkerId of ach.reward.walkers) {
+      const w = WALKERS_BY_ID[walkerId];
+      badges.push({
+        kind: 'walker',
+        label: `解锁行者 · ${w?.name ?? walkerId}`,
+      });
+    }
+  }
+  if (ach.reward.weapons) {
+    for (const weaponId of ach.reward.weapons) {
+      const spec = SHOP_WEAPON_SPECS_BY_ID[weaponId];
+      badges.push({
+        kind: 'weapon',
+        label: `解锁兵刃 · ${spec?.name ?? weaponId}`,
+      });
+    }
+  }
+  if (ach.reward.wicks && ach.reward.wicks.length > 0) {
+    const names = ach.reward.wicks.map((id) => WICKS_BY_ID[id]?.name ?? id);
+    if (names.length === 1) {
+      badges.push({
+        kind: 'wick',
+        label: `解锁灯芯 · ${names[0]}`,
+      });
+    } else {
+      badges.push({
+        kind: 'wick',
+        label: `解锁 ${names.length} 枚并蒂灯芯`,
+        detailTitle: names.join(' / '),
+      });
+    }
+  }
+  if (badges.length === 0) {
+    badges.push({
+      kind: 'mastery',
+      label: '宗师卷宗印记',
+    });
+  }
+  return badges;
+}
+
+function buildAchievementProgress(
+  achId: string,
+  unlocked: boolean,
+  lifetimeStats?: LifetimeStats,
+): AchievementProgressView | null {
+  if (!lifetimeStats) return null;
+  const make = (
+    rawCurrent: number,
+    target: number,
+    formatLabel: (cur: number, tgt: number) => string,
+  ): AchievementProgressView => {
+    const current = unlocked
+      ? target
+      : Math.max(0, Math.min(target, Math.floor(Number.isFinite(rawCurrent) ? rawCurrent : 0)));
+    return {
+      current,
+      target,
+      ratio: target > 0 ? Math.min(1, current / target) : 0,
+      label: formatLabel(current, target),
+    };
+  };
+
+  const makeNightProgress = (
+    targetNight: number,
+    pendingGoalText: string,
+  ): AchievementProgressView => {
+    const raw = Math.max(
+      0,
+      Math.floor(Number.isFinite(lifetimeStats.highestNightReached) ? lifetimeStats.highestNightReached : 0),
+    );
+    if (unlocked) {
+      return {
+        current: targetNight,
+        target: targetNight,
+        ratio: 1,
+        label: `已通过第 ${targetNight} / ${targetNight} 夜`,
+      };
+    }
+    if (raw >= targetNight) {
+      return {
+        current: targetNight,
+        target: targetNight,
+        ratio: Math.min(0.92, (targetNight - 0.5) / targetNight),
+        label: `已抵第 ${targetNight} 夜（待${pendingGoalText}）`,
+      };
+    }
+    return {
+      current: raw,
+      target: targetNight,
+      ratio: targetNight > 0 ? Math.min(1, raw / targetNight) : 0,
+      label: `最高抵达第 ${raw} / ${targetNight} 夜`,
+    };
+  };
+
+  switch (achId) {
+    case 'ach_freeze_100_enemies':
+      return make(
+        lifetimeStats.totalFrozenEnemies,
+        100,
+        (c, t) => `跨局累计冻结 ${c} / ${t}`,
+      );
+    case 'ach_score_100k':
+      return make(
+        lifetimeStats.highestSingleScore,
+        100_000,
+        (c, t) => `历史最高单发 ${c.toLocaleString('en-US')} / ${t.toLocaleString('en-US')}`,
+      );
+    case 'ach_first_fusion':
+      return make(
+        lifetimeStats.totalFusionsTriggered,
+        1,
+        (c, t) => `历史元素融合 ${c} / ${t}`,
+      );
+    case 'ach_survive_night_5':
+      return makeNightProgress(5, '通过第 5 夜');
+    case 'ach_defeat_night_7_boss':
+      return makeNightProgress(7, '击败纸面判官');
+    case 'ach_clear_night_20':
+      return makeNightProgress(20, '通关破晓');
+    default:
+      return null;
+  }
+}
+
+/** 构建 Tab #6「成就与卷宗 (14)」视图模型（100% 单一真相源自 `src/sim/meta/achievements.ts`） */
+export function buildAchievementCodex(
+  options: AchievementCodexFilterOptions = {},
+): AchievementCodexViewModel {
+  const category = options.category ?? 'all';
+  const query = (options.query ?? '').trim().toLowerCase();
+  const unlockedSet = options.unlockedAchievementIds;
+
+  const categoryCounts: Record<AchievementCategory, number> = {
+    milestone: 0,
+    walker: 0,
+    wick: 0,
+    mastery: 0,
+  };
+
+  let unlockedCount = 0;
+  const allEntries: AchievementCodexEntry[] = ACHIEVEMENTS.map((ach) => {
+    categoryCounts[ach.category] += 1;
+    const unlocked = Boolean(unlockedSet?.has(ach.id));
+    if (unlocked) unlockedCount += 1;
+    const catMeta = ACHIEVEMENT_CATEGORY_META[ach.category];
+    return {
+      achievement: ach,
+      categoryLabel: catMeta.label,
+      accentColor: catMeta.accent,
+      unlocked,
+      rewards: formatAchievementRewards(ach),
+      progress: buildAchievementProgress(ach.id, unlocked, options.lifetimeStats),
+    };
+  });
+
+  const filtered = allEntries.filter((entry) => {
+    if (category !== 'all' && entry.achievement.category !== category) {
+      return false;
+    }
+    if (query.length > 0) {
+      const hay = [
+        entry.achievement.name,
+        entry.achievement.description,
+        entry.categoryLabel,
+        ...entry.rewards.map((r) => `${r.label} ${r.detailTitle ?? ''}`),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  const dossierCards: LifetimeDossierCard[] = options.lifetimeStats
+    ? [
+        {
+          label: '总对局 / 通关',
+          value: `${options.lifetimeStats.totalRuns} / ${options.lifetimeStats.totalVictories}`,
+          note:
+            options.lifetimeStats.totalRuns > 0
+              ? `胜率 ${Math.round((options.lifetimeStats.totalVictories / options.lifetimeStats.totalRuns) * 100)}%`
+              : '尚未入夜',
+        },
+        {
+          label: '最高抵达夜数',
+          value: `第 ${Math.max(0, Math.floor(options.lifetimeStats.highestNightReached))} 夜`,
+          note: `累计度过 ${Math.max(0, Math.floor(options.lifetimeStats.totalNightsCleared))} 夜`,
+        },
+        {
+          label: '历史最高单发',
+          value: Math.max(0, Math.floor(options.lifetimeStats.highestSingleScore)).toLocaleString('en-US'),
+          note: '筹码 × 倍率 历史峰值',
+        },
+        {
+          label: '累计斩墨总数',
+          value: Math.max(0, Math.floor(options.lifetimeStats.totalKills)).toLocaleString('en-US'),
+          note: `累计出牌 ${Math.max(0, Math.floor(options.lifetimeStats.totalCardsCast)).toLocaleString('en-US')} 次`,
+        },
+        {
+          label: '跨局冻结 / 融合',
+          value: `${Math.max(0, Math.floor(options.lifetimeStats.totalFrozenEnemies))} / ${Math.max(0, Math.floor(options.lifetimeStats.totalFusionsTriggered))}`,
+          note: `累计燃尽 ${Math.max(0, Math.floor(options.lifetimeStats.totalCardsBurned))} 张符牌`,
+        },
+      ]
+    : [];
+
+  const walkerLampBadges: WalkerLampProgressBadge[] = options.highestClearedLampByWalker
+    ? WALKERS.map((w) => {
+        const rawTier = options.highestClearedLampByWalker?.[w.id] ?? 0;
+        const cleared = Math.max(0, Math.min(MAX_LAMP_TIER, Math.floor(rawTier)));
+        return {
+          walkerId: w.id,
+          name: w.name,
+          highestClearedTier: cleared,
+          statusText: cleared > 0 ? `已通 ${cleared} 阶` : '未通关',
+          accentColor: w.accentColor,
+        };
+      })
+    : [];
+
+  const totalCount = ACHIEVEMENTS.length;
+  return {
+    entries: filtered,
+    totalCount,
+    matchedCount: filtered.length,
+    unlockedCount,
+    completionPct: totalCount > 0 ? Math.round((unlockedCount / totalCount) * 100) : 0,
+    categoryCounts,
+    dossierCards,
+    walkerLampBadges,
   };
 }

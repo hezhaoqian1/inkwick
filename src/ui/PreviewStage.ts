@@ -39,6 +39,7 @@ import {
 } from '../sim/shop/shopEngine';
 import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { CodexModalUI } from './CodexModalUI';
+import type { CodexTabId } from './codexViewModel';
 import { HandUI } from './HandUI';
 import { HudUI } from './HudUI';
 import { RunResultUI } from './RunResultUI';
@@ -77,7 +78,7 @@ export interface CardsPreviewStageHandle {
   toggleDevBar(force?: boolean): boolean;
   isDevBarVisible(): boolean;
   openWalkerModal(): void;
-  openCodexModal(): void;
+  openCodexModal(initialTab?: CodexTabId): void;
   openSettingsModal(): void;
   openRunResultModal(victory?: boolean): void;
   destroy(): void;
@@ -853,8 +854,8 @@ export function mountCardsPreviewStage(
     syncCombatUI();
   }
 
-  function openCodexModal(): void {
-    if (codexUI.isOpen()) {
+  function openCodexModal(initialTab?: CodexTabId): void {
+    if (codexUI.isOpen() && !initialTab) {
       codexUI.close();
       return;
     }
@@ -874,8 +875,30 @@ export function mountCardsPreviewStage(
     codexUI.update({
       manualLevels: player.manualLevels,
       unlockedWickIds: unlockedSet,
+      unlockedAchievementIds: new Set<string>([
+        'ach_first_fusion',
+        'ach_survive_night_5',
+        'ach_cast_15_ember_hands',
+        'ach_thunder_chain_6',
+        'ach_defeat_night_7_boss',
+        'ach_4_sects_win_night',
+        'ach_clear_night_20',
+      ]),
+      lifetimeStats: {
+        totalRuns: 14,
+        totalVictories: 3,
+        totalNightsCleared: 148,
+        totalKills: 11240,
+        totalFrozenEnemies: 68,
+        totalCardsCast: 1380,
+        totalFusionsTriggered: 24,
+        totalCardsBurned: 96,
+        highestSingleScore: 84200,
+        highestNightReached: 20,
+      },
+      highestClearedLampByWalker: previewHighestLampByWalker,
     });
-    codexUI.open();
+    codexUI.open(initialTab);
     syncModalButtons();
     syncCombatUI();
   }
