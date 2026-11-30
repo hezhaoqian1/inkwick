@@ -87,7 +87,11 @@ export interface LampTierConfig {
     readonly enemyProjectileSpeedMult?: number;
     readonly handLimitDelta?: number;
     readonly dualAffixEliteRate?: number;
+    /** 双词缀精英起效夜数（BALANCE.md §20.5：灯阶 7 起为第 5 夜） */
+    readonly dualAffixEliteMinNight?: number;
     readonly bossHpMult?: number;
+    /** 灯阶 Boss 伤害倍率（BALANCE.md §20.5：灯阶 7 为 1.20，灯阶 10 累计 1.35） */
+    readonly bossDamageMult?: number;
     readonly bossAttackRateMult?: number;
     readonly incineratePriceMult?: number;
     readonly minDeckSize?: number;
@@ -108,7 +112,9 @@ export interface CumulativeLampTierModifiers {
   readonly enemyProjectileSpeedMult: number;
   readonly handLimitDelta: number;
   readonly dualAffixEliteRate: number;
+  readonly dualAffixEliteMinNight: number;
   readonly bossHpMult: number;
+  readonly bossDamageMult: number;
   readonly bossAttackRateMult: number;
   readonly incineratePriceMult: number;
   readonly minDeckSize: number;
