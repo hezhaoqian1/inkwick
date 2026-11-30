@@ -5721,9 +5721,9 @@ export class CombatSim {
           dt * this.resolvedRunModifiers.bossAttackRateMult * bossPhase3Boost;
         const bossStep =
           e.kind === INK_SEA_LORD_ID
-            ? this.stepInkSeaLordBoss(e, effSpeed, isFrozen, bossDt)
+            ? this.stepInkSeaLordBoss(e, effSpeed, isFrozen, bossDt, dt)
             : e.kind === THOUSAND_LANTERNS_ID
-              ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, bossDt)
+              ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, bossDt, dt)
               : stepPaperJudgeBoss(
                   e,
                   this.bossRuntime,
@@ -5733,6 +5733,7 @@ export class CombatSim {
                   isFrozen,
                   bossDt,
                   this.bossStepCallbacks,
+                  dt,
                 );
         if (bossStep.playerDied) {
           return hadSelfDestruct;
@@ -7050,6 +7051,7 @@ export class CombatSim {
     effSpeed: number,
     isFrozen: boolean,
     dt: number,
+    realDt: number = dt,
   ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
     const rt = this.bossRuntime;
     const p = this.player;
@@ -7066,9 +7068,9 @@ export class CombatSim {
     const phase = boss.bossPhase ?? 1;
     const isPhase2 = phase >= 2;
 
-    // 1. Invulnerable Phase 2 Transition Shockwave (1.25s, all 4 pillars ignite & push player outward)
+    // 1. Invulnerable Phase 2 Transition Shockwave (1.25s real time, all 4 pillars ignite & push player outward)
     if (rt.phaseTransitionTimer > 0) {
-      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, dt);
+      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, realDt);
       rt.attackKind = 'phase_transition';
       const transProg = clamp(
         1 - rt.phaseTransitionTimer / THOUSAND_LANTERNS_PHASE_TRANSITION_SEC,
@@ -7093,8 +7095,8 @@ export class CombatSim {
         const maxX = this.arena.width - this.arena.wallInset - p.radius;
         const minY = this.arena.wallInset + p.radius;
         const maxY = this.arena.height - this.arena.wallInset - p.radius;
-        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, minX, maxX);
-        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, minY, maxY);
+        p.x = clamp(p.x + dirToPlayerX * pushSpeed * realDt, minX, maxX);
+        p.y = clamp(p.y + dirToPlayerY * pushSpeed * realDt, minY, maxY);
       }
 
       if (rt.phaseTransitionTimer === 0) {
@@ -7114,7 +7116,7 @@ export class CombatSim {
     }
 
     // Visual-only residual scorched flame decay (never affects telegraphing zones)
-    this.updateActiveLanternResidualZones(dt);
+    this.updateActiveLanternResidualZones(realDt);
 
     // Strict freeze guardrail: pauses movement, pillar rotation, telegraphs, Phase 2 staggered waves & exposeTimer while preserving aimLines!
     if (isFrozen) {
@@ -7192,9 +7194,9 @@ export class CombatSim {
       }
     }
 
-    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
+    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window at Lamp 7-10)
     if (rt.exposeTimer > 0) {
-      rt.exposeTimer = tickDownTimer(rt.exposeTimer, dt);
+      rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
         boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
       }
@@ -7889,6 +7891,7 @@ export class CombatSim {
     effSpeed: number,
     isFrozen: boolean,
     dt: number,
+    realDt: number = dt,
   ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
     const rt = this.bossRuntime;
     const p = this.player;
@@ -7906,9 +7909,9 @@ export class CombatSim {
     const isPhase2OrMore = phase >= 2;
     const isPhase3 = phase >= 3;
 
-    // 1. Invulnerable Phase 2 / Phase 3 Transition Shockwave (1.35s, smoothly advances ink sea without eroding player)
+    // 1. Invulnerable Phase 2 / Phase 3 Transition Shockwave (1.35s real time, smoothly advances ink sea without eroding player)
     if (rt.phaseTransitionTimer > 0) {
-      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, dt);
+      rt.phaseTransitionTimer = tickDownTimer(rt.phaseTransitionTimer, realDt);
       rt.attackKind = 'phase_transition';
       rt.attackTelegraphProgress = clamp(
         1 - rt.phaseTransitionTimer / INK_SEA_LORD_PHASE_TRANSITION_SEC,
@@ -7942,8 +7945,8 @@ export class CombatSim {
         const pushMaxX = hasSafeX ? Math.min(outerMaxX, Math.max(safeMaxX, p.x)) : outerMaxX;
         const pushMinY = hasSafeY ? Math.max(outerMinY, Math.min(safeMinY, p.y)) : outerMinY;
         const pushMaxY = hasSafeY ? Math.min(outerMaxY, Math.max(safeMaxY, p.y)) : outerMaxY;
-        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, pushMinX, pushMaxX);
-        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, pushMinY, pushMaxY);
+        p.x = clamp(p.x + dirToPlayerX * pushSpeed * realDt, pushMinX, pushMaxX);
+        p.y = clamp(p.y + dirToPlayerY * pushSpeed * realDt, pushMinY, pushMaxY);
       }
 
       // Gentle inward tide-rescue pull (0 erosion) if advancing sea overtakes a player caught on the outer band
@@ -7957,7 +7960,7 @@ export class CombatSim {
         const toCy = centerY - p.y;
         const toLen = Math.hypot(toCx, toCy);
         if (toLen > 1e-4) {
-          const step = INK_SEA_LORD_TRANSITION_RESCUE_SPEED * dt;
+          const step = INK_SEA_LORD_TRANSITION_RESCUE_SPEED * realDt;
           const nextX = p.x + (toCx / toLen) * step;
           const nextY = p.y + (toCy / toLen) * step;
           if (hasSafeX) {
@@ -7984,9 +7987,9 @@ export class CombatSim {
     }
 
     // Visual-only residual ink-surge zone fade & arena ink-sea boundary encroachment / erosion
-    this.updateActiveInkSeaResidualZones(dt);
+    this.updateActiveInkSeaResidualZones(realDt);
     this.advanceInkSeaInset(dt);
-    if (this.updateInkSeaBoundaryInteraction(phase, dt)) {
+    if (this.updateInkSeaBoundaryInteraction(phase, realDt)) {
       return { moveVx: 0, moveVy: 0, playerDied: true };
     }
 
@@ -8052,9 +8055,9 @@ export class CombatSim {
       }
     }
 
-    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
+    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window at Lamp 7-10)
     if (rt.exposeTimer > 0) {
-      rt.exposeTimer = tickDownTimer(rt.exposeTimer, dt);
+      rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
         boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
       }
