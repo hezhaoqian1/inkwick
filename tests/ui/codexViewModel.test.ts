@@ -378,7 +378,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     }
   });
 
-  it('mounts CodexModalUI with 5 tabs, renders Tab #5 Market Codex with live filtering/search, zero vw/vh, zero innerHTML, and zero English enum text', () => {
+  it('mounts CodexModalUI with 6 tabs, renders Tab #5 Market & Tab #6 Achievements with live filtering/search, zero vw/vh, zero innerHTML, and zero English enum text', () => {
     class MockEl {
       id = '';
       tagName: string;

@@ -885,18 +885,22 @@ export function mountCardsPreviewStage(
         'ach_clear_night_20',
       ]),
       lifetimeStats: {
-        totalRuns: 14,
-        totalVictories: 3,
-        totalNightsCleared: 148,
-        totalKills: 11240,
+        totalRuns: 28,
+        totalVictories: 15,
+        totalNightsCleared: 368,
+        totalKills: 24680,
         totalFrozenEnemies: 68,
-        totalCardsCast: 1380,
-        totalFusionsTriggered: 24,
-        totalCardsBurned: 96,
+        totalCardsCast: 2940,
+        totalFusionsTriggered: 42,
+        totalCardsBurned: 136,
         highestSingleScore: 84200,
         highestNightReached: 20,
       },
-      highestClearedLampByWalker: previewHighestLampByWalker,
+      highestClearedLampByWalker: {
+        lantern_bearer: 9,
+        book_burner: 4,
+        thunder_disciple: 2,
+      },
     });
     codexUI.open(initialTab);
     syncModalButtons();
