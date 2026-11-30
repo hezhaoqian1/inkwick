@@ -3691,6 +3691,7 @@ export class CombatSim {
     radius: number,
     duration: number,
     element?: ElementType,
+    weaponTier?: WeaponTier,
   ): void {
     this.shockwaves.push({
       id: this.nextEntityId++,
@@ -3701,6 +3702,7 @@ export class CombatSim {
       timer: duration,
       duration,
       element,
+      ...(weaponTier !== undefined ? { weaponTier } : {}),
     });
   }
 
@@ -4095,6 +4097,7 @@ export class CombatSim {
           weaponIndex: wIdx,
           weaponId: 'paper_umbrella',
           tier: w.tier,
+          weaponTier: w.tier,
           angle,
           orbitRadius: spec.orbitRadius,
           angularSpeed: spec.angularSpeed,
@@ -4394,6 +4397,7 @@ export class CombatSim {
     this.slashes.push({
       id: this.nextEntityId++,
       weaponId: weapon.id,
+      weaponTier: weapon.tier,
       x: p.x,
       y: p.y,
       angle: aimAngle,
@@ -4440,6 +4444,7 @@ export class CombatSim {
       this.spawnProjectile({
         owner: 'player',
         weaponId: 'talisman_dart',
+        weaponTier: weapon.tier,
         x: p.x + Math.cos(a) * (p.radius + 4),
         y: p.y + Math.sin(a) * (p.radius + 4),
         vx: Math.cos(a) * speed,
@@ -4486,6 +4491,7 @@ export class CombatSim {
     this.spawnProjectile({
       owner: 'player',
       weaponId: 'lantern_flame',
+      weaponTier: weapon.tier,
       x: p.x + Math.cos(aimAngle) * (p.radius + 6),
       y: p.y + Math.sin(aimAngle) * (p.radius + 6),
       vx: Math.cos(aimAngle) * speed,
@@ -4534,6 +4540,7 @@ export class CombatSim {
     this.spawnProjectile({
       owner: 'player',
       weaponId: 'ink_bolt',
+      weaponTier: weapon.tier,
       x: p.x + Math.cos(aimAngle) * (p.radius + 5),
       y: p.y + Math.sin(aimAngle) * (p.radius + 5),
       vx: Math.cos(aimAngle) * speed,
@@ -4588,7 +4595,15 @@ export class CombatSim {
       });
     }
 
-    this.pushShockwave('bronze_bell', p.x, p.y, effectiveRadius, 0.36);
+    this.pushShockwave(
+      'bronze_bell',
+      p.x,
+      p.y,
+      effectiveRadius,
+      0.36,
+      undefined,
+      weapon.tier,
+    );
   }
 
   private fireAbacusBead(
@@ -4619,6 +4634,7 @@ export class CombatSim {
     this.spawnProjectile({
       owner: 'player',
       weaponId: 'abacus_bead',
+      weaponTier: weapon.tier,
       x: p.x + Math.cos(aimAngle) * (p.radius + 5),
       y: p.y + Math.sin(aimAngle) * (p.radius + 5),
       vx: Math.cos(aimAngle) * speed,
@@ -4667,6 +4683,7 @@ export class CombatSim {
       id: this.nextEntityId++,
       kind: 'incense_smoke',
       weaponId: 'incense_burner',
+      weaponTier: weapon.tier,
       x: clamp(
         target.x,
         this.arena.wallInset + 20,
@@ -4773,7 +4790,15 @@ export class CombatSim {
       this.applyBurnToEnemy(e, burnDur, burnDps, false);
     }
 
-    this.pushShockwave('ember_blast', proj.x, proj.y, radius, 0.32, 'ember');
+    this.pushShockwave(
+      'ember_blast',
+      proj.x,
+      proj.y,
+      radius,
+      0.32,
+      'ember',
+      proj.weaponTier,
+    );
   }
 
   /**

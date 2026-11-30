@@ -2714,11 +2714,41 @@ export class ArenaRenderer {
         g.strokePath();
       }
 
+      // T3 / T4 Incense Burner mastery evolution: gilded seal-script rim & rotating 8-way compass ticks
+      const hTier = h.weaponTier ?? 1;
+      if (hTier >= 3) {
+        g.lineStyle(1.6, PALETTE.lanternWarm, 0.56 * fade);
+        g.strokeCircle(h.x, h.y, h.radius * 0.98);
+        g.lineStyle(1.1, PALETTE.lanternWarm, 0.36 * fade);
+        g.strokeCircle(h.x, h.y, h.radius * 0.26);
+      }
+      if (hTier >= 4) {
+        const tickRot = this.renderTime * 0.45 + h.id * 0.7;
+        for (let k = 0; k < 8; k++) {
+          const ka = tickRot + (k / 8) * Math.PI * 2;
+          const cos = Math.cos(ka);
+          const sin = Math.sin(ka);
+          const r0 = h.radius * (k % 2 === 0 ? 0.86 : 0.91);
+          const r1 = h.radius * 1.04;
+          g.lineStyle(
+            k % 2 === 0 ? 1.8 : 1.2,
+            k % 2 === 0 ? 0xfff3d6 : PALETTE.lanternWarm,
+            0.72 * fade,
+          );
+          g.lineBetween(h.x + cos * r0, h.y + sin * r0, h.x + cos * r1, h.y + sin * r1);
+        }
+        g.lineStyle(1.2, 0xfff3d6, 0.62 * fade);
+        g.strokeCircle(h.x, h.y, h.radius * 0.93);
+      }
+
       // Small central bronze incense-burner seal dot
       g.fillStyle(PALETTE.inkBlack, 0.85 * fade);
-      g.fillCircle(h.x, h.y, 7);
-      g.fillStyle(PALETTE.lanternWarm, 0.82 * fade);
-      g.fillCircle(h.x, h.y, 3.6);
+      g.fillCircle(h.x, h.y, hTier >= 4 ? 8.5 : 7);
+      g.fillStyle(hTier >= 4 ? 0xfff3d6 : PALETTE.lanternWarm, 0.88 * fade);
+      g.fillCircle(h.x, h.y, hTier >= 4 ? 4.4 : 3.6);
+      if (hTier >= 4) {
+        this.drawFourPointStar(g, h.x, h.y, 7.5, PALETTE.lanternWarm, 0.84 * fade);
+      }
     }
 
     // 2. Grounded enemy telegraphs, shadow_umbrella 130° shield arc, haste winds & elite crowns
@@ -4300,14 +4330,20 @@ export class ArenaRenderer {
       if (proj.owner === 'enemy') {
         scale = Math.max(0.82, proj.radius / 8.5);
         rotation = spinRot + proj.id;
-      } else if (proj.weaponId === 'abacus_bead') {
-        scale = 0.95;
-        rotation = spinRot + proj.id;
       } else {
-        if (proj.weaponId === 'lantern_flame') {
-          scale = 1.02 + Math.sin(flameTime + proj.id) * 0.08;
+        const pTier = proj.weaponTier ?? 1;
+        const tierScale = pTier >= 4 ? 1.22 : pTier >= 3 ? 1.12 : 1.0;
+        if (proj.weaponId === 'abacus_bead') {
+          scale = 0.95 * tierScale;
+          rotation = spinRot + proj.id;
+        } else {
+          if (proj.weaponId === 'lantern_flame') {
+            scale = (1.02 + Math.sin(flameTime + proj.id) * 0.08) * tierScale;
+          } else {
+            scale = tierScale;
+          }
+          rotation = Math.atan2(proj.vy, proj.vx);
         }
-        rotation = Math.atan2(proj.vy, proj.vx);
       }
 
       sprite.setPosition(proj.x, proj.y).setScale(scale).setRotation(rotation);
@@ -4499,19 +4535,40 @@ export class ArenaRenderer {
       );
     }
 
-    // Subtle warm golden wind orbit trails for paper_umbrella orbitals
+    // Subtle warm golden wind orbit trails & T3/T4 gilded rims for paper_umbrella orbitals
     for (let i = 0; i < orbitals.length; i++) {
       const orb = orbitals[i];
+      const oTier = orb.weaponTier ?? orb.tier ?? 1;
       const orbitR = Math.hypot(orb.x - player.x, orb.y - player.y);
       if (orbitR > 8) {
-        g.lineStyle(1.8, PALETTE.lanternWarm, 0.42);
+        const trailSpan = oTier >= 4 ? 0.96 : oTier >= 3 ? 0.78 : 0.62;
+        g.lineStyle(
+          oTier >= 4 ? 2.8 : oTier >= 3 ? 2.3 : 1.8,
+          PALETTE.lanternWarm,
+          oTier >= 3 ? 0.62 : 0.42,
+        );
         g.beginPath();
-        g.arc(player.x, player.y, orbitR, orb.angle - 0.62, orb.angle, false);
+        g.arc(player.x, player.y, orbitR, orb.angle - trailSpan, orb.angle, false);
         g.strokePath();
         g.lineStyle(1.1, PALETTE.inkBlack, 0.25);
         g.beginPath();
         g.arc(player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, false);
         g.strokePath();
+        if (oTier >= 4) {
+          g.lineStyle(1.6, 0xfff3d6, 0.78);
+          g.beginPath();
+          g.arc(player.x, player.y, orbitR - 2, orb.angle - 0.85, orb.angle, false);
+          g.strokePath();
+        }
+      }
+      if (oTier >= 3) {
+        g.lineStyle(1.8, PALETTE.lanternWarm, 0.82);
+        g.strokeCircle(orb.x, orb.y, orb.radius + 3.5);
+      }
+      if (oTier >= 4) {
+        g.lineStyle(1.3, 0xfff3d6, 0.78);
+        g.strokeCircle(orb.x, orb.y, orb.radius + 5.8);
+        this.drawFourPointStar(g, orb.x, orb.y, 7.2, 0xfff3d6, 0.9);
       }
     }
 
@@ -4542,14 +4599,15 @@ export class ArenaRenderer {
       g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
     }
 
-    // Lightweight projectile wake trails (skip math completely for bullets without wake trails)
+    // Lightweight projectile wake trails + T3/T4 ink-gold mastery trails (zero alloc, §7 safe)
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
-      if (
-        !proj.reflected &&
-        (proj.owner !== 'player' ||
-          (proj.weaponId !== 'ink_bolt' && proj.weaponId !== 'abacus_bead'))
-      ) {
+      const pTier = proj.owner === 'player' ? (proj.weaponTier ?? 1) : 1;
+      const hasBaseTrail =
+        proj.reflected === true ||
+        (proj.owner === 'player' &&
+          (proj.weaponId === 'ink_bolt' || proj.weaponId === 'abacus_bead'));
+      if (!hasBaseTrail && pTier < 3) {
         continue;
       }
       const spdSq = proj.vx * proj.vx + proj.vy * proj.vy;
@@ -4563,14 +4621,64 @@ export class ArenaRenderer {
         g.lineBetween(proj.x - nx * 26, proj.y - ny * 26, proj.x, proj.y);
         g.lineStyle(1.8, 0xfff8df, 0.9);
         g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
-      } else if (proj.weaponId === 'ink_bolt') {
-        g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
-        g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
       } else {
-        g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
-        g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+        if (proj.weaponId === 'ink_bolt') {
+          g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
+          g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
+        } else if (proj.weaponId === 'abacus_bead') {
+          g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
+          g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+        }
+
+        if (pTier >= 3) {
+          const trailLen = pTier >= 4 ? 32 : 24;
+          const px = -ny;
+          const py = nx;
+          // Warm gold calligraphy wake + slender jet-ink flank streak
+          g.lineStyle(pTier >= 4 ? 3.2 : 2.5, PALETTE.lanternWarm, pTier >= 4 ? 0.78 : 0.64);
+          g.lineBetween(proj.x - nx * trailLen, proj.y - ny * trailLen, proj.x, proj.y);
+          g.lineStyle(1.3, PALETTE.inkBlack, 0.36);
+          g.lineBetween(
+            proj.x - nx * (trailLen * 0.82) + px * 2.4,
+            proj.y - ny * (trailLen * 0.82) + py * 2.4,
+            proj.x + px * 1.4,
+            proj.y + py * 1.4,
+          );
+        }
+
+        if (pTier >= 4) {
+          // Incandescent ivory-gold core streak + crisp 4-point mastery star glint
+          g.lineStyle(1.6, 0xfff3d6, 0.92);
+          g.lineBetween(proj.x - nx * 20, proj.y - ny * 20, proj.x, proj.y);
+          this.drawFourPointStar(g, proj.x, proj.y, 6.2, 0xfff3d6, 0.92);
+          if (proj.weaponId !== 'lantern_flame') {
+            g.lineStyle(1.2, PALETTE.lanternWarm, 0.65);
+            g.strokeCircle(proj.x, proj.y, proj.radius + 3.5);
+          } else {
+            g.fillStyle(0xfff3d6, 0.88);
+            g.fillCircle(proj.x, proj.y, 3.6);
+          }
+        }
       }
     }
+  }
+
+  /** Stack-only 4-point warm calligraphic star glint for T4 weapon mastery VFX (zero allocations). */
+  private drawFourPointStar(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    r: number,
+    color: number,
+    alpha: number,
+  ): void {
+    g.lineStyle(1.7, color, alpha);
+    g.lineBetween(x - r, y, x + r, y);
+    g.lineBetween(x, y - r, x, y + r);
+    const diag = r * 0.46;
+    g.lineStyle(1.0, 0xfff8e2, alpha * 0.85);
+    g.lineBetween(x - diag, y - diag, x + diag, y + diag);
+    g.lineBetween(x - diag, y + diag, x + diag, y - diag);
   }
 
   /**
@@ -4901,7 +5009,8 @@ export class ArenaRenderer {
     switch (sw.kind) {
       case 'bronze_bell': {
         // Expanding double warm bronze-gold harmonic sonic rings + crisp ink inner ripple
-        g.fillStyle(PALETTE.lanternWarm, fade * 0.1);
+        const bTier = sw.weaponTier ?? 1;
+        g.fillStyle(PALETTE.lanternWarm, fade * (bTier >= 4 ? 0.14 : 0.1));
         g.fillCircle(sw.x, sw.y, curR);
         g.lineStyle(4.8 * fade + 1.2, 0xd9a72b, fade * 0.94);
         g.strokeCircle(sw.x, sw.y, curR);
@@ -4909,12 +5018,67 @@ export class ArenaRenderer {
         g.strokeCircle(sw.x, sw.y, curR * 0.8);
         g.lineStyle(1.4, PALETTE.inkBlack, fade * 0.55);
         g.strokeCircle(sw.x, sw.y, curR * 0.64);
+
+        if (bTier >= 3) {
+          // T3: concentric warm-gold outer filigree + crisp ink resonance ring & 4 cardinal ticks
+          g.lineStyle(2.4 * fade + 0.6, PALETTE.lanternWarm, fade * 0.86);
+          g.strokeCircle(sw.x, sw.y, curR * 1.04);
+          g.lineStyle(1.5, PALETTE.inkBlack, fade * 0.62);
+          g.strokeCircle(sw.x, sw.y, curR * 0.9);
+          for (let c = 0; c < 4; c++) {
+            const a = (c / 4) * Math.PI * 2 + t * 0.5;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineStyle(1.8 * fade + 0.4, PALETTE.lanternWarm, fade * 0.85);
+            g.lineBetween(
+              sw.x + cos * (curR * 0.86),
+              sw.y + sin * (curR * 0.86),
+              sw.x + cos * (curR * 1.06),
+              sw.y + sin * (curR * 1.06),
+            );
+          }
+        }
+        if (bTier >= 4) {
+          // T4: incandescent ivory-gold crest ring + 4 cardinal 4-point star glints
+          g.lineStyle(2.2 * fade + 0.6, 0xfff3d6, fade * 0.92);
+          g.strokeCircle(sw.x, sw.y, curR * 0.96);
+          for (let c = 0; c < 4; c++) {
+            const a = (c / 4) * Math.PI * 2 + Math.PI * 0.25 + t * 0.4;
+            this.drawFourPointStar(
+              g,
+              sw.x + Math.cos(a) * curR,
+              sw.y + Math.sin(a) * curR,
+              8.0 * fade + 2,
+              0xfff3d6,
+              fade * 0.94,
+            );
+          }
+        }
         break;
       }
 
       case 'ember_blast': {
         // §7 compliant pure filled cinnabar flame blossom (ZERO red/orange outer stroke ring!)
         this.drawEmberFlameBurst(g, sw.x, sw.y, sw.radius, t, fade, sw.id);
+        const eTier = sw.weaponTier ?? 1;
+        if (eTier >= 3) {
+          // T3/T4: radiant warm-gold ink sparks (strictly gold/ivory, zero red strokes!)
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2 + sw.id * 0.5 + t * 0.45;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineStyle(1.8 * fade + 0.4, PALETTE.lanternWarm, fade * 0.82);
+            g.lineBetween(
+              sw.x + cos * (curR * 0.45),
+              sw.y + sin * (curR * 0.45),
+              sw.x + cos * (curR * 0.95),
+              sw.y + sin * (curR * 0.95),
+            );
+          }
+        }
+        if (eTier >= 4) {
+          this.drawFourPointStar(g, sw.x, sw.y, 12 * fade + 3, 0xfff3d6, fade * 0.95);
+        }
         break;
       }
 
@@ -5496,8 +5660,10 @@ export class ArenaRenderer {
     if (headT - tailT <= 0.04) return;
 
     const segs = 22;
+    const sTier = slash.weaponTier ?? 1;
+    const tierThickMult = sTier >= 4 ? 1.26 : sTier >= 3 ? 1.16 : 1.0;
     const rBase = Math.max(106, slash.radius * 0.92); // ~115px midline -> ~124px outer blade rim!
-    const maxThickness = clamp(slash.radius * 0.21, 22, 28); // Bold 22-28px belly tapering to razor tips
+    const maxThickness = clamp(slash.radius * 0.21, 22, 28) * tierThickMult;
 
     // Pass 1: warm lantern outer aura for immediate figure-ground pop on Xuan paper
     this.drawSlashRibbon(
@@ -5511,12 +5677,12 @@ export class ArenaRenderer {
       segs,
       rBase,
       maxThickness,
-      1.24,
+      sTier >= 4 ? 1.34 : 1.24,
       3.5,
       PALETTE.lanternWarm,
-      fade * (slash.hadCrit ? 0.62 : 0.38),
+      fade * (slash.hadCrit || sTier >= 4 ? 0.62 : sTier >= 3 ? 0.48 : 0.38),
     );
-    // Pass 2: grand bold jet-ink (#1A1714) calligraphy crescent core (22-28px belly)
+    // Pass 2: grand bold jet-ink (#1A1714) calligraphy crescent core
     this.drawSlashRibbon(
       g,
       cx,
@@ -5545,7 +5711,7 @@ export class ArenaRenderer {
       segs,
       rBase,
       maxThickness,
-      0.27,
+      sTier >= 3 ? 0.33 : 0.27,
       2,
       0xf8f4ea,
       fade * 0.92,
@@ -5562,13 +5728,13 @@ export class ArenaRenderer {
       segs,
       rBase,
       maxThickness,
-      0.21,
+      sTier >= 3 ? 0.25 : 0.21,
       7.5,
       PALETTE.lanternWarm,
-      fade * (slash.hadCrit ? 0.98 : 0.9),
+      fade * (slash.hadCrit || sTier >= 3 ? 0.98 : 0.9),
     );
 
-    if (slash.hadCrit) {
+    if (slash.hadCrit || sTier >= 4) {
       this.drawSlashRibbon(
         g,
         cx,
@@ -5580,9 +5746,9 @@ export class ArenaRenderer {
         segs,
         rBase,
         maxThickness,
-        0.14,
-        9.5,
-        0xfff8df,
+        sTier >= 4 ? 0.18 : 0.14,
+        sTier >= 4 ? 5.0 : 9.5,
+        0xfff3d6,
         fade * 0.96,
       );
     }
@@ -5633,6 +5799,55 @@ export class ArenaRenderer {
       false,
     );
     g.strokePath();
+
+    if (sTier >= 3) {
+      // T3: crisp warm-gold inner blade edge line + outer gilded filigree arc
+      g.lineStyle(2.2, PALETTE.lanternWarm, fade * 0.92);
+      g.beginPath();
+      g.arc(
+        cx,
+        cy,
+        rBase - 10.5,
+        arcStart + 0.05,
+        Math.max(arcStart + 0.06, arcEnd - 0.05),
+        false,
+      );
+      g.strokePath();
+
+      g.lineStyle(1.6, PALETTE.lanternWarm, fade * 0.85);
+      g.beginPath();
+      g.arc(
+        cx,
+        cy,
+        rBase + 11.5,
+        arcStart + 0.02,
+        Math.max(arcStart + 0.03, arcEnd - 0.02),
+        false,
+      );
+      g.strokePath();
+    }
+
+    if (sTier >= 4 && fade > 0.25) {
+      // T4: crisp 4-point ivory-gold star glints at leading tip & mid-belly
+      const tipA = a1;
+      const midA = (arcStart + arcEnd) * 0.5;
+      this.drawFourPointStar(
+        g,
+        cx + Math.cos(tipA) * (rBase + 5),
+        cy + Math.sin(tipA) * (rBase + 5),
+        10.5 * fade + 2,
+        0xfff3d6,
+        fade * 0.96,
+      );
+      this.drawFourPointStar(
+        g,
+        cx + Math.cos(midA) * (rBase + 2),
+        cy + Math.sin(midA) * (rBase + 2),
+        7.5 * fade + 1.5,
+        PALETTE.lanternWarm,
+        fade * 0.9,
+      );
+    }
   }
 
   private drawSlashRibbon(

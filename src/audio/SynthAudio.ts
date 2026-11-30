@@ -3,6 +3,7 @@ import type {
   ScoreBreakdown,
   SimEvent,
   WeaponId,
+  WeaponTier,
 } from '../sim/contracts';
 import type { ShockwaveEffect } from '../sim/combat';
 import { SeededRng } from '../sim/core';
@@ -63,6 +64,7 @@ export class SynthAudio {
   private lastInkPulseAt = -1;
   private lastInkTideAt = -1;
   private lastHealAt = -1;
+  private lastTierChimeAt = -1;
   private hitPitchIdx = 0;
   private autoPickupStreak = 0;
 
@@ -105,7 +107,10 @@ export class SynthAudio {
   }
 
   /** Convenience helper to dispatch a batch of drained simulation events to synth cues. */
-  handleEvents(events: readonly SimEvent[]): void {
+  handleEvents(
+    events: readonly SimEvent[],
+    weaponTiers?: Partial<Record<WeaponId, WeaponTier>>,
+  ): void {
     if (events.length === 0) return;
 
     let sawHit = false;
@@ -172,30 +177,31 @@ export class SynthAudio {
     if (sawDash) this.playDash();
     if (this.firedWeapons.size > 0) {
       for (const wId of this.firedWeapons) {
+        const tier: WeaponTier = weaponTiers?.[wId] ?? 1;
         switch (wId) {
           case 'brush_edge':
-            this.playBrushSlash();
+            this.playBrushSlash(tier);
             break;
           case 'talisman_dart':
-            this.playTalismanDart();
+            this.playTalismanDart(tier);
             break;
           case 'lantern_flame':
-            this.playLanternFlame();
+            this.playLanternFlame(tier);
             break;
           case 'ink_bolt':
-            this.playInkBolt();
+            this.playInkBolt(tier);
             break;
           case 'bronze_bell':
-            this.playBronzeBell();
+            this.playBronzeBell(tier);
             break;
           case 'paper_umbrella':
-            this.playUmbrellaParry();
+            this.playUmbrellaParry(tier);
             break;
           case 'abacus_bead':
-            this.playAbacusBead();
+            this.playAbacusBead(tier);
             break;
           case 'incense_burner':
-            this.playIncenseDrop();
+            this.playIncenseDrop(tier);
             break;
         }
       }
@@ -229,6 +235,7 @@ export class SynthAudio {
     let sawInkSealPulse = false;
     let sawInkTide = false;
     let sawGuidingLantern = false;
+    let highestWeaponSwTier: WeaponTier = 1;
 
     for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
@@ -244,6 +251,11 @@ export class SynthAudio {
         sawInkTide = true;
       } else if (sw.kind === 'guiding_lantern_burst') {
         sawGuidingLantern = true;
+      } else if (sw.kind === 'bronze_bell' || sw.kind === 'ember_blast') {
+        const t = sw.weaponTier ?? 1;
+        if (t > highestWeaponSwTier) {
+          highestWeaponSwTier = t;
+        }
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'lantern_cinder_burst' ||
@@ -265,6 +277,12 @@ export class SynthAudio {
     if (sawInkTide) this.playInkTideSurge();
     if (sawGuidingLantern) this.playLanternIgnite();
     if (sawBlast) this.playHeavyBlast();
+    if (highestWeaponSwTier >= 3) {
+      const ctx = this.getReadyContext();
+      if (ctx && this.masterGain) {
+        this.playWeaponTierHarmonic(ctx, ctx.currentTime, highestWeaponSwTier, 587.33);
+      }
+    }
   }
 
   resetTransient(): void {
@@ -277,11 +295,60 @@ export class SynthAudio {
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
+    this.lastTierChimeAt = -1;
     this.hitPitchIdx = 0;
   }
 
-  /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke. */
-  playBrushSlash(): void {
+  /**
+   * Subtle pentatonic fifth (T3) & crystalline octave bronze-bell shimmer (T4) layered onto
+   * high-tier forged weapons. Complete no-op for T1/T2.
+   */
+  private playWeaponTierHarmonic(
+    ctx: AudioContext,
+    now: number,
+    tier: WeaponTier,
+    baseHz: number,
+  ): void {
+    if (tier < 3 || !this.masterGain) return;
+    if (now - this.lastTierChimeAt < 0.085) return;
+    if (!this.reserveVoice(now, tier >= 4 ? 0.19 : 0.12)) return;
+    this.lastTierChimeAt = now;
+
+    // T3/T4 soft pentatonic perfect fifth shimmer
+    const fifth = ctx.createOscillator();
+    fifth.type = 'sine';
+    fifth.frequency.setValueAtTime(baseHz * 1.5, now);
+
+    const gFifth = ctx.createGain();
+    gFifth.gain.setValueAtTime(0.0001, now);
+    gFifth.gain.linearRampToValueAtTime(tier >= 4 ? 0.044 : 0.048, now + 0.007);
+    gFifth.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+
+    fifth.connect(gFifth);
+    gFifth.connect(this.masterGain);
+    fifth.start(now);
+    fifth.stop(now + 0.125);
+
+    if (tier >= 4) {
+      // T4 crystalline octave bronze-bell harmonic
+      const oct = ctx.createOscillator();
+      oct.type = 'sine';
+      oct.frequency.setValueAtTime(baseHz * 2.0, now);
+
+      const gOct = ctx.createGain();
+      gOct.gain.setValueAtTime(0.0001, now);
+      gOct.gain.linearRampToValueAtTime(0.056, now + 0.006);
+      gOct.gain.exponentialRampToValueAtTime(0.0001, now + 0.175);
+
+      oct.connect(gOct);
+      gOct.connect(this.masterGain);
+      oct.start(now);
+      oct.stop(now + 0.185);
+    }
+  }
+
+  /** Bandpass-filtered white noise sweep evoking a crisp ink brush stroke (optional T3/T4 shimmer). */
+  playBrushSlash(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain || !this.noiseBuffer) return;
 
@@ -310,6 +377,10 @@ export class SynthAudio {
 
     src.start(now, 0, 0.15);
     src.stop(now + 0.16);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 587.33);
+    }
   }
 
   /** Crisp ink thud + subtle calligraphy snap transient on hit, plus resonant chime on crit. */
@@ -923,7 +994,7 @@ export class SynthAudio {
   }
 
   /** Crisp high-pass paper-snap flick for Talisman Dart (符镖). */
-  playTalismanDart(): void {
+  playTalismanDart(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -949,10 +1020,14 @@ export class SynthAudio {
     gain.connect(this.masterGain);
     src.start(now, 0.05, 0.08);
     src.stop(now + 0.085);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 739.99);
+    }
   }
 
   /** Warm soft ember whoosh bloom for Lantern Flame (灯火). */
-  playLanternFlame(): void {
+  playLanternFlame(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -979,10 +1054,14 @@ export class SynthAudio {
     gain.connect(this.masterGain);
     src.start(now, 0.18, 0.18);
     src.stop(now + 0.19);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 440.0);
+    }
   }
 
   /** Piercing calligraphy ink-needle zip for Ink Bolt (墨弹). */
-  playInkBolt(): void {
+  playInkBolt(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
@@ -1004,10 +1083,14 @@ export class SynthAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.1);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 659.25);
+    }
   }
 
   /** Clear resonant high bronze-bell shimmer for Bronze Bell (铜铃). */
-  playBronzeBell(): void {
+  playBronzeBell(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
@@ -1037,10 +1120,14 @@ export class SynthAudio {
       osc.start(now);
       osc.stop(now + p.decay + 0.03);
     }
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 587.33);
+    }
   }
 
   /** Bright crisp metallic/bamboo deflect "ding!" when Paper Umbrella (纸伞) parries a bullet. */
-  playUmbrellaParry(): void {
+  playUmbrellaParry(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
@@ -1075,10 +1162,14 @@ export class SynthAudio {
     overtone.start(now);
     osc.stop(now + 0.22);
     overtone.stop(now + 0.13);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 880.0);
+    }
   }
 
   /** Crisp hardwood-copper clack for Abacus Bead (算盘珠). */
-  playAbacusBead(): void {
+  playAbacusBead(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
@@ -1113,10 +1204,14 @@ export class SynthAudio {
     click.start(now);
     osc.stop(now + 0.055);
     click.stop(now + 0.035);
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 739.99);
+    }
   }
 
   /** Low muted ceramic censer drop + soft smoke hiss for Incense Burner (香炉). */
-  playIncenseDrop(): void {
+  playIncenseDrop(tier: WeaponTier = 1): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
@@ -1155,6 +1250,10 @@ export class SynthAudio {
       ng.connect(this.masterGain);
       src.start(now, 0.35, 0.22);
       src.stop(now + 0.23);
+    }
+
+    if (tier >= 3) {
+      this.playWeaponTierHarmonic(ctx, now, tier, 440.0);
     }
   }
 
@@ -1421,6 +1520,7 @@ export class SynthAudio {
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
+    this.lastTierChimeAt = -1;
     this.hitPitchIdx = 0;
     this.autoPickupStreak = 0;
   }

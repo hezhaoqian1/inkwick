@@ -216,6 +216,8 @@ export interface SpawnEnemyOptions {
 export interface SlashEffect {
   id: number;
   weaponId: WeaponId;
+  /** Pure visual tier metadata (1..4) for T3/T4 ink-gold mastery VFX */
+  readonly weaponTier?: WeaponTier;
   x: number;
   y: number;
   /** Center sweep direction in radians */
@@ -273,6 +275,8 @@ export interface ShockwaveEffect {
   timer: number;
   duration: number;
   element?: ElementType;
+  /** Pure visual tier metadata (1..4) for T3/T4 weapon shockwaves (bronze_bell, ember_blast) */
+  readonly weaponTier?: WeaponTier;
 }
 
 export interface OrbitalEntity {
@@ -280,6 +284,8 @@ export interface OrbitalEntity {
   weaponIndex: number;
   weaponId: WeaponId;
   tier: WeaponTier;
+  /** Unified visual tier alias mirroring `tier` for renderer consistency */
+  readonly weaponTier?: WeaponTier;
   angle: number;
   orbitRadius: number;
   angularSpeed: number;
@@ -296,6 +302,8 @@ export interface HazardEntity {
   id: number;
   kind: HazardKind;
   weaponId: WeaponId;
+  /** Pure visual tier metadata (1..4) for T3/T4 incense_burner seal borders */
+  readonly weaponTier?: WeaponTier;
   x: number;
   y: number;
   radius: number;
@@ -333,6 +341,8 @@ export interface ProjectileEntity {
   id: number;
   owner: 'player' | 'enemy';
   weaponId?: WeaponId;
+  /** Pure visual tier metadata (1..4) for T3/T4 ranged weapon trails & scale */
+  readonly weaponTier?: WeaponTier;
   x: number;
   y: number;
   vx: number;
