@@ -8,6 +8,8 @@ import {
 import { ALL_ENEMY_AFFIXES, getNightDurationSec } from './stats';
 
 export const MAX_ACTIVE_ENEMIES = 500;
+/** BALANCE.md §20.5: Lamp 7+ dual-affix elites unlock from Night 5 onward (preserving fair N1-N4 ramp). */
+export const DUAL_AFFIX_ELITE_MIN_NIGHT = 5;
 
 export interface WeightedEnemyEntry {
   readonly kind: EnemyId;
@@ -435,7 +437,9 @@ export function pickWaveSpawnBatch(
       ? modifiers.eliteSpawnRateDelta
       : 0;
   const dualMinRate =
-    modifiers?.dualAffixEliteRate && modifiers.dualAffixEliteRate > 0
+    spec.night >= DUAL_AFFIX_ELITE_MIN_NIGHT &&
+    modifiers?.dualAffixEliteRate &&
+    modifiers.dualAffixEliteRate > 0
       ? clamp(modifiers.dualAffixEliteRate, 0, 1)
       : 0;
   const effectiveEliteChance =

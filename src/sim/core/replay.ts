@@ -119,8 +119,10 @@ export interface CombatRunModifiers {
   enemyHpNightGrowthFactor?: number;
   /** Elite non-boss ink drop multiplier (Daily 百鬼夜行 ×2.0). Default 1. */
   eliteInkDropMult?: number;
-  /** Boss max HP multiplier (Lamp Tier 7 ×1.25). Default 1. */
+  /** Boss max HP multiplier (Lamp Tier 7 ×1.40, Lamp Tier 10 ×1.55). Default 1. */
   bossHpMult?: number;
+  /** Boss damage multiplier covering contact, projectiles, zones & ink erosion (Lamp Tier 7 ×1.20, Lamp Tier 10 ×1.35). Default 1. */
+  bossDamageMult?: number;
   /** Boss attack cadence multiplier (Lamp Tier 7 ×1.15). Default 1. */
   bossAttackRateMult?: number;
   /** Boss Phase 3 extra speed & encroachment multiplier (Lamp Tier 10 ×1.25). Default 1. */
@@ -336,6 +338,7 @@ const COMBAT_RUN_MODIFIER_KEYS: readonly (keyof CombatRunModifiers)[] = [
   'enemyHpNightGrowthFactor',
   'eliteInkDropMult',
   'bossHpMult',
+  'bossDamageMult',
   'bossAttackRateMult',
   'bossPhase3SpeedMult',
   'allHandBaseMultBonus',
@@ -1033,6 +1036,7 @@ function parseCombatRunModifiers(
         key === 'enemyHpNightGrowthFactor' ||
         key === 'eliteInkDropMult' ||
         key === 'bossHpMult' ||
+        key === 'bossDamageMult' ||
         key === 'bossAttackRateMult' ||
         key === 'bossPhase3SpeedMult') &&
       val <= 0

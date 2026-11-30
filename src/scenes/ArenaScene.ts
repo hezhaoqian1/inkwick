@@ -29,6 +29,7 @@ import {
 import {
   CombatSim,
   ENEMY_HP_NIGHT_BASE,
+  resolveLampBossModifiers,
   WEAPON_DEFS,
   type CombatRunModifiers,
   type CombatSnapshot,
@@ -406,8 +407,17 @@ export function buildCombatRunModifiersFromSetup(
     mods.eliteInkDropMult = eliteInkDropMult;
     hasAny = true;
   }
-  if (lamp.bossHpMult !== 1) {
-    mods.bossHpMult = lamp.bossHpMult;
+  const lampBossMods = resolveLampBossModifiers(
+    setup.lampTier,
+    lamp.bossHpMult,
+    (lamp as { readonly bossDamageMult?: number }).bossDamageMult,
+  );
+  if (lampBossMods.bossHpMult !== 1) {
+    mods.bossHpMult = lampBossMods.bossHpMult;
+    hasAny = true;
+  }
+  if (lampBossMods.bossDamageMult !== 1) {
+    mods.bossDamageMult = lampBossMods.bossDamageMult;
     hasAny = true;
   }
   if (lamp.bossAttackRateMult !== 1) {
