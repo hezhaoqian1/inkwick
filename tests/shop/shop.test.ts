@@ -32,6 +32,7 @@ import {
   reorderWicks,
   rerollShop,
   sellWeapon,
+  sellWeaponInShop,
   sellWick,
   sellWickInShop,
   settleNightEndEconomy,
@@ -3334,5 +3335,80 @@ describe('shop — 夜市第 5 类：兵刃货架池（职能与阶位词条 / �
     const rA = rerollShop(sA, player, rngA);
     const rB = rerollShop(sB, player, rngB);
     expect(rA).toEqual(rB);
+  });
+
+  it('[P2-1 严审回归] 待选符牌包/秘籍卷轴期间，sellWickInShop 与 sellWeaponInShop 均受 guardNoPendingPack 门禁拦截', () => {
+    const rng = new SeededRng('p2-1-pending-sell-guard');
+    const player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 300),
+      wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+      weapons: [
+        { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const opened = openNightShop(4, player, [], rng);
+
+    // 1. 开启符牌包（槽 6）-> 挂起 pendingCardPack
+    const boughtCardPack = buyShelfItem(opened, player, 6, rng);
+    expect(boughtCardPack.ok).toBe(true);
+    if (!boughtCardPack.ok) return;
+    expect(boughtCardPack.state.pendingCardPack).not.toBeNull();
+
+    const blockedWickCard = sellWickInShop(boughtCardPack.state, boughtCardPack.player, 0);
+    expect(blockedWickCard.ok).toBe(false);
+    if (!blockedWickCard.ok) {
+      expect(blockedWickCard.error).toBe('PENDING_CARD_PACK');
+      expect(blockedWickCard.player.wicks).toHaveLength(1);
+      expect(blockedWickCard.player.inkDrops).toBe(boughtCardPack.player.inkDrops);
+    }
+
+    const blockedWeaponCard = sellWeaponInShop(boughtCardPack.state, boughtCardPack.player, 0);
+    expect(blockedWeaponCard.ok).toBe(false);
+    if (!blockedWeaponCard.ok) {
+      expect(blockedWeaponCard.error).toBe('PENDING_CARD_PACK');
+      expect(blockedWeaponCard.player.weapons).toHaveLength(2);
+    }
+
+    // 跳过符牌包后，再开秘籍卷轴（槽 7）-> 挂起 pendingManualPack
+    const afterSkipCard = skipCardPack(boughtCardPack.state, boughtCardPack.player);
+    expect(afterSkipCard.ok).toBe(true);
+    if (!afterSkipCard.ok) return;
+
+    const boughtManualPack = buyShelfItem(afterSkipCard.state, afterSkipCard.player, 7, rng);
+    expect(boughtManualPack.ok).toBe(true);
+    if (!boughtManualPack.ok) return;
+    expect(boughtManualPack.state.pendingManualPack).not.toBeNull();
+
+    const blockedWickManual = sellWickInShop(boughtManualPack.state, boughtManualPack.player, 0);
+    expect(blockedWickManual.ok).toBe(false);
+    if (!blockedWickManual.ok) {
+      expect(blockedWickManual.error).toBe('PENDING_MANUAL_PACK');
+    }
+
+    const blockedWeaponManual = sellWeaponInShop(
+      boughtManualPack.state,
+      boughtManualPack.player,
+      0,
+    );
+    expect(blockedWeaponManual.ok).toBe(false);
+    if (!blockedWeaponManual.ok) {
+      expect(blockedWeaponManual.error).toBe('PENDING_MANUAL_PACK');
+    }
+
+    // 跳过秘籍卷轴后，恢复正常卖出
+    const afterSkipManual = skipManualPack(boughtManualPack.state, boughtManualPack.player);
+    expect(afterSkipManual.ok).toBe(true);
+    if (!afterSkipManual.ok) return;
+
+    const soldWick = sellWickInShop(afterSkipManual.state, afterSkipManual.player, 0);
+    expect(soldWick.ok).toBe(true);
+    if (!soldWick.ok) return;
+    expect(soldWick.player.wicks).toHaveLength(0);
+
+    const soldWeapon = sellWeaponInShop(soldWick.state, soldWick.player, 0);
+    expect(soldWeapon.ok).toBe(true);
+    if (!soldWeapon.ok) return;
+    expect(soldWeapon.player.weapons).toHaveLength(1);
   });
 });

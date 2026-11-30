@@ -446,13 +446,17 @@ export function getShopRerollPrice(night: number, rerollCount: number, priceMult
   return Math.max(1, Math.round(raw * priceMult));
 }
 
-/** 计算夜末结算利息 */
-export function calculateShopInterest(currentInk: number): number {
+/** 计算夜末结算利息（可选 maxInterestOverride 支持每日异象「惜墨守财」上限 +2 等规则） */
+export function calculateShopInterest(
+  currentInk: number,
+  maxInterestOverride?: number,
+): number {
   if (currentInk <= 0) return 0;
-  return Math.min(
-    SHOP_INTEREST_CONFIG.maxInterest,
-    Math.floor(currentInk / SHOP_INTEREST_CONFIG.inkPerInterest),
-  );
+  const maxCap =
+    maxInterestOverride !== undefined && Number.isFinite(maxInterestOverride)
+      ? Math.max(0, Math.floor(maxInterestOverride))
+      : SHOP_INTEREST_CONFIG.maxInterest;
+  return Math.min(maxCap, Math.floor(currentInk / SHOP_INTEREST_CONFIG.inkPerInterest));
 }
 
 /**

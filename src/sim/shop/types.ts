@@ -143,6 +143,10 @@ export interface ShopConfig {
   readonly incineratePriceMult?: number;
   /** 牌组焚化硬下限张数（默认 15，灯阶 8+ 为 18；仅有限正整数生效，且不低于安全下界） */
   readonly minDeckSize?: number;
+  /** 每日异象「并蒂良宵」：每夜/每次刷新首个灯芯槽优先必出已解锁专属「并蒂」灯芯（达双并蒂上限或已全持有时优雅回退） */
+  readonly guaranteedFirstWickTwin?: boolean;
+  /** 每日异象「惜墨守财」等规则覆盖每夜存款利息上限（未传时默认采用 SHOP_INTEREST_CONFIG.maxInterest = 5） */
+  readonly maxInterestOverride?: number;
 }
 
 export interface ShopPlayerSnapshot {
@@ -191,6 +195,10 @@ export interface ShopState {
   readonly incineratePriceMult?: number;
   /** 本局生效的牌组焚化硬下限张数（默认 15，灯阶 8+ 为 18） */
   readonly minDeckSize?: number;
+  /** 每日异象「并蒂良宵」：首个灯芯槽必现专属并蒂（由 openNightShop / syncShopPriceMult 持久化，防 reroll 丢失） */
+  readonly guaranteedFirstWickTwin?: boolean;
+  /** 每日异象「惜墨守财」等规则覆盖利息上限（由 openNightShop / syncShopPriceMult 持久化，供 ShopUI / settleNightEndEconomy 读取） */
+  readonly maxInterestOverride?: number;
   /** 5 杂门派基石「墨海通玄」：每夜首次刷新免费（由 openNightShop / syncShopPriceMult 实时同步） */
   readonly freeFirstReroll?: boolean;
   readonly pendingCardPack: PendingCardPack | null;

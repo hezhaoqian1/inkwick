@@ -1,8 +1,10 @@
-import { applySealToCard, createInitialDeck } from '../cards';
-import type { Card, WalkerId, WeaponId, WickState } from '../contracts';
+import { applySealToCard, createInitialDeck, DEFAULT_DRAW_INTERVAL } from '../cards';
+import type { HandBaseStats } from '../cards';
+import type { Card, HandType, WalkerId, WeaponId, WickState } from '../contracts';
 import { hashSeed, SeededRng } from '../core/rng';
 import { createInitialShopPlayer } from '../shop';
 import type { ShopConfig, ShopPlayerSnapshot, ShopWickPoolMode } from '../shop';
+import { HAND_BASE_STATS } from '../../data/hands';
 import {
   applyStatModifiers,
   BASE_PLAYER_STATS,
@@ -56,6 +58,21 @@ export interface RunSessionSetup {
   readonly metaShopPriceMult: number;
   /** 本局生效的牌组焚化硬下限（默认 15，灯阶 8 起 18） */
   readonly minDeckSize: number;
+  /** 每日异象「赤月焚纸」等规则赋予的全局牌型基础倍率附加（默认 0） */
+  readonly allHandBaseMultBonus: number;
+  /**
+   * 本局生效的十牌型基础属性表（已将 `allHandBaseMultBonus` 叠加至各牌型 `baseMult`）。
+   * 调用方传入 `CardEngine` 时直接用 `handStatsTable: setup.handStatsTable` 即可生效（无需再重复传 `allHandBaseMultBonus`）。
+   */
+  readonly handStatsTable: Readonly<Record<HandType, HandBaseStats>>;
+  /** 每日异象「惜墨守财」等规则覆盖的夜末利息上限（标准模式为 undefined，沿用默认 +5） */
+  readonly maxInterestOverride?: number;
+  /**
+   * 含灯阶 9「沉墨滞笔」(`+0.25s`) 后的基准摸牌周期（秒）。
+   * 注意：`initialPlayer.stats.drawSpeed` 与 `extraStatModifiers` 已按 `2.2 / (2.2 + bonus)` 折算该减速，
+   * 供默认以 `2.2s` 基准周期运行的 `CardEngine`/`CombatSim` 直接生效且买道具不洗白，请勿重复叠加。
+   */
+  readonly baseDrawIntervalSec: number;
   readonly unlockedPools: UnlockedPools;
 }
 
@@ -126,12 +143,26 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
 
   const extraStatModifiers: StatModifierSet[] = [];
 
-  // 灯阶 4 生命 -15% & 灯阶 6 手牌上限 -1
+  // 灯阶 4 生命 -15%、灯阶 6 手牌上限 -1、灯阶 9 摸牌间隔 +0.25s（按 2.2s 基准折算为 drawSpeed 修正并存入 extraStatModifiers 防买道具洗白）
+  const baseDrawIntervalSec = Number(
+    (DEFAULT_DRAW_INTERVAL + Math.max(0, lampModifiers.drawIntervalBonusSec)).toFixed(4),
+  );
+  const lampDrawSpeedDelta =
+    lampModifiers.drawIntervalBonusSec > 0
+      ? Number(
+          (
+            DEFAULT_DRAW_INTERVAL /
+              (DEFAULT_DRAW_INTERVAL + lampModifiers.drawIntervalBonusSec) -
+            1
+          ).toFixed(4),
+        )
+      : 0;
   const lampStatMod: StatModifierSet = {
     ...(lampModifiers.playerMaxHpMult !== 1
       ? { maxHpPct: Number((lampModifiers.playerMaxHpMult - 1).toFixed(4)) }
       : {}),
     ...(lampModifiers.handLimitDelta !== 0 ? { handLimit: lampModifiers.handLimitDelta } : {}),
+    ...(lampDrawSpeedDelta !== 0 ? { drawSpeed: lampDrawSpeedDelta } : {}),
   };
   if (Object.keys(lampStatMod).length > 0) {
     extraStatModifiers.push(lampStatMod);
@@ -197,6 +228,29 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
   const metaShopPriceMult = Number((lampModifiers.shopPriceMult * anomalyShopMult).toFixed(4));
   const incineratePriceMult = lampModifiers.incineratePriceMult;
   const minDeckSize = lampModifiers.minDeckSize;
+  const guaranteedFirstWickTwin = anomalyMods.guaranteedFirstWickTwin === true;
+  const rawMaxInterestOverride = anomalyMods.maxInterestOverride;
+  const maxInterestOverride =
+    typeof rawMaxInterestOverride === 'number' &&
+    Number.isFinite(rawMaxInterestOverride) &&
+    rawMaxInterestOverride >= 0
+      ? Math.floor(rawMaxInterestOverride)
+      : undefined;
+  const rawAllHandBaseMultBonus = Number(anomalyMods.allHandBaseMultBonus ?? 0);
+  const allHandBaseMultBonus =
+    Number.isFinite(rawAllHandBaseMultBonus) && rawAllHandBaseMultBonus > 0
+      ? Math.floor(rawAllHandBaseMultBonus)
+      : 0;
+
+  const handStatsTable: Readonly<Record<HandType, HandBaseStats>> =
+    allHandBaseMultBonus > 0
+      ? (Object.fromEntries(
+          (Object.keys(HAND_BASE_STATS) as HandType[]).map((ht) => {
+            const base = HAND_BASE_STATS[ht];
+            return [ht, { ...base, baseMult: base.baseMult + allHandBaseMultBonus }];
+          }),
+        ) as unknown as Record<HandType, HandBaseStats>)
+      : HAND_BASE_STATS;
 
   const shopConfig: ShopConfig = {
     wickPoolMode: input.wickPoolMode ?? 'full',
@@ -205,6 +259,8 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     externalPriceMult: metaShopPriceMult,
     incineratePriceMult,
     minDeckSize,
+    ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
+    ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
   };
 
   return {
@@ -219,6 +275,10 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     shopConfig,
     metaShopPriceMult,
     minDeckSize,
+    allHandBaseMultBonus,
+    handStatsTable,
+    ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
+    baseDrawIntervalSec,
     unlockedPools,
   };
 }
