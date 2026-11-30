@@ -4042,4 +4042,167 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       handUI.destroy();
     }
   });
+
+  it('独立严审红测 [P1-6 & P2-5]：初夜三张 6 已凑对子时隐藏第 3 张「荐」标、三条/两对亦达成对子教学、带多余弃牌提醒，以及满层灯芯显示「满」', () => {
+    const deckById = new Map(createInitialDeck().map((c) => [c.id, c]));
+    const sevenHand = NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 7).map((id) => deckById.get(id)!);
+    // sevenHand = [烬6, 霜6, 烬2, 霜3, 雷4, 影5, 雷6]（含三张 6）
+
+    type Listener = (ev: Record<string, unknown>) => void;
+    class AuditEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', transform: '', setProperty: () => {} };
+      children: AuditEl[] = [];
+      parentElement: AuditEl | null = null;
+      ownerDocument: AuditDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: AuditDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: AuditEl): AuditEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: AuditEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: AuditEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): AuditEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): AuditEl[] {
+        const out: AuditEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class AuditDoc {
+      defaultView = null;
+      head: AuditEl;
+      private byId = new Map<string, AuditEl>();
+      constructor() {
+        this.head = new AuditEl(this, 'head');
+      }
+      getElementById(id: string): AuditEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): AuditEl {
+        const el = new AuditEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new AuditDoc();
+    const root = new AuditEl(doc, 'div');
+    const handUI = new HandUI();
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const g1 = computeNight1TutorialGuidance(sevenHand, { pairCast: false, straightCast: false });
+      handUI.update({
+        hand: sevenHand,
+        handLimit: 8,
+        drawPileCount: 33,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        tutorialGuidance: g1,
+      });
+
+      // [P1-6 陷阱 A] 选中 烬6(idx 0) + 雷6(idx 6) 构成合法对子后，未选中的 霜6(idx 1) 绝不可继续挂「荐」标诱骗多点！
+      const cards = root.findAllByClass('iw-card');
+      cards[0]!.click();
+      cards[6]!.click();
+      expect(root.findByClass('iw-tutorial-match-pill')).not.toBeNull();
+      expect(root.findAllByClass('iw-card-tutorial-pip')).toHaveLength(0);
+      expect(root.findAllByClass('is-tutorial-rec')).toHaveLength(0);
+
+      // [P1-6 陷阱 B] 再点 霜6 凑成「三条」，仍视为达成同点成牌教学目标（亮达成胶囊）
+      root.findAllByClass('iw-card')[1]!.click();
+      expect(root.findByClass('iw-tutorial-match-pill')!.textContent).toContain('达成教学');
+
+      // [P1-6 陷阱 C] 选 烬6 + 霜6 + 烬2（多带 1 张顺子胚弃牌），达成胶囊顺带提醒可取消多余弃牌
+      handUI.clearSelection();
+      const cards2 = root.findAllByClass('iw-card');
+      cards2[0]!.click();
+      cards2[1]!.click();
+      cards2[2]!.click();
+      expect(root.findByClass('iw-tutorial-match-pill')!.textContent).toContain('多余弃牌');
+    } finally {
+      handUI.destroy();
+    }
+
+    // [P2-5] WickBarUI：盘龙电灯（每层 +12 筹，上限 +600 = 50 层满）达 50 / 65 层时徽章明确标注「满」
+    const wickRoot = new AuditEl(doc, 'div');
+    const wickBar = new WickBarUI();
+    wickBar.mount(wickRoot as unknown as HTMLElement);
+    try {
+      wickBar.update({
+        wicks: [
+          { id: 'wick_coil_lantern', sect: 'thunder', stacks: 65 },
+          { id: 'wick_gleaner', sect: 'misc', stacks: 12 },
+        ],
+      });
+      const badges = wickRoot.findAllByClass('iw-wick-stack-badge').map((b) => b.textContent);
+      expect(badges[0]).toContain('满');
+      expect(badges[1]).toBe('×12');
+    } finally {
+      wickBar.destroy();
+    }
+  });
 });

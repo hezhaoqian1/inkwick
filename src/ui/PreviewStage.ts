@@ -54,7 +54,12 @@ import { WalkerSelectUI, type RunStartPayload } from './WalkerSelectUI';
 import { WickBarUI } from './WickBarUI';
 import type { DailyChallengeViewInfo, RunResultSummary } from './metaUiViewModel';
 import { injectInkwickStyles } from './styles';
-import { computeNight1TutorialGuidance, type Night1TutorialProgress } from './viewModels';
+import {
+  computeNight1TutorialGuidance,
+  isNight1TutorialPairSatisfied,
+  isNight1TutorialStraightSatisfied,
+  type Night1TutorialProgress,
+} from './viewModels';
 
 export type PreviewStageMode = 'combat' | 'sandbox' | 'shop';
 
@@ -508,12 +513,9 @@ export function mountCardsPreviewStage(
       }
 
       if (tutorialActive && night === 1) {
-        if (breakdown.handType === 'pair') {
+        if (isNight1TutorialPairSatisfied(breakdown.handType)) {
           tutorialProgress = { ...tutorialProgress, pairCast: true };
-        } else if (
-          breakdown.handType === 'straight' ||
-          breakdown.handType === 'straight_flush'
-        ) {
+        } else if (isNight1TutorialStraightSatisfied(breakdown.handType)) {
           tutorialProgress = { ...tutorialProgress, straightCast: true };
         }
       }

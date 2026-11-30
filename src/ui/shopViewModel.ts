@@ -118,6 +118,8 @@ export interface ShelfCardViewModel {
   readonly isLegendary?: boolean;
   readonly synergyTag?: string;
   readonly synergyMatched?: boolean;
+  /** 若该货架项与玩家现有灯芯/牌组存在核心机制互斥（如泼墨全收↔燃灰窑/墨封牌组），标记为 true */
+  readonly hasConflict?: boolean;
   readonly ownedBadge?: string;
 }
 
@@ -254,6 +256,32 @@ const WICK_CONFLICT_RULES: Readonly<Record<string, readonly WickConflictRule[]>>
       conflictingWickId: 'wick_all_in_ink',
       badgeLabel: '互斥·泼墨全收',
       warningText: '互斥提醒：已装「泼墨全收」，全牌计分会使本芯伴弃增幅与 ×2.65 失效',
+    },
+  ],
+  wick_snapped_string: [
+    {
+      conflictingWickId: 'wick_eternal_rime',
+      badgeLabel: '互斥·玄冰魄',
+      warningText: '互斥提醒：已装「玄冰魄」需留霜牌在手，而「断弦」需空手打出才触发 ×3.0',
+    },
+    {
+      conflictingWickId: 'wick_frozen_sleeve',
+      badgeLabel: '互斥·藏霜袖',
+      warningText: '互斥提醒：已装「藏霜袖」需留霜牌在手，而「断弦」需空手打出才触发 ×3.0',
+    },
+  ],
+  wick_eternal_rime: [
+    {
+      conflictingWickId: 'wick_snapped_string',
+      badgeLabel: '互斥·断弦',
+      warningText: '互斥提醒：已装「断弦」需空手打出，与本芯留手霜牌计数相冲',
+    },
+  ],
+  wick_frozen_sleeve: [
+    {
+      conflictingWickId: 'wick_snapped_string',
+      badgeLabel: '互斥·断弦',
+      warningText: '互斥提醒：已装「断弦」需空手打出，与本芯留手霜牌计数相冲',
     },
   ],
 };
@@ -635,6 +663,18 @@ export function previewWickPurchaseResonance(
       }
     }
   }
+  if (!alreadyEquipped && conflictWarning === null && item.wickId === 'wick_all_in_ink') {
+    let inkSealCount = 0;
+    for (let i = 0; i < player.deck.length; i++) {
+      if (player.deck[i]!.seal === 'ink_seal') {
+        inkSealCount += 1;
+      }
+    }
+    if (inkSealCount >= 2) {
+      conflictBadgeLabel = '互斥·墨封牌组';
+      conflictWarning = `互斥提醒：当前牌组含 ${inkSealCount} 张「墨封」，全牌计分会令主动打牌时的伴弃墨爆失效（仅剩满手燃尽可触发）`;
+    }
+  }
 
   return {
     wickId: item.wickId,
@@ -770,6 +810,7 @@ export function buildShopShelfViewModels(
     let isLegendary: boolean | undefined;
     let synergyTag: string | undefined;
     let synergyMatched: boolean | undefined;
+    let hasConflict: boolean | undefined;
     let ownedBadge: string | undefined;
 
     if (item.sold) {
@@ -824,7 +865,8 @@ export function buildShopShelfViewModels(
         const fallbackTag =
           item.synergyTag ?? (wickDef ? deriveWickSynergyTag(wickDef) : undefined);
         const alreadyEquipped = preview.blockReason === '已装备同名灯芯';
-        const hasConflict = !item.sold && !alreadyEquipped && preview.conflictWarning !== null;
+        const wickConflict = !item.sold && !alreadyEquipped && preview.conflictWarning !== null;
+        hasConflict = wickConflict;
         synergyTag =
           item.sold || alreadyEquipped
             ? fallbackTag
@@ -832,7 +874,7 @@ export function buildShopShelfViewModels(
         synergyMatched =
           !item.sold &&
           !alreadyEquipped &&
-          !hasConflict &&
+          !wickConflict &&
           (preview.unlockedTiers.length > 0 ||
             preview.sectDeltas.some((d) => d.beforeCount > 0) ||
             preview.instantDiscountNote !== null ||
@@ -946,6 +988,7 @@ export function buildShopShelfViewModels(
       ...(isLegendary !== undefined ? { isLegendary } : {}),
       ...(synergyTag !== undefined ? { synergyTag } : {}),
       ...(synergyMatched !== undefined ? { synergyMatched } : {}),
+      ...(hasConflict ? { hasConflict: true } : {}),
       ...(ownedBadge !== undefined ? { ownedBadge } : {}),
     };
   });
@@ -1611,6 +1654,11 @@ export interface FirstShopGuidance {
   readonly highlightNextBtn: boolean;
 }
 
+export interface FirstShopGuidanceOptions {
+  /** 由 ShopUI 记住本夜曾购入过非灯芯货品（例如符牌包/秘籍打开后点击跳过再刷新货架），防止刷新后指引倒退 */
+  readonly powerAcquiredThisNight?: boolean;
+}
+
 /**
  * 首次进入夜市（第 1 夜结束后、出战第 2 夜前）3 步轻量化指引计算器（纯函数）：
  * 1) 优先在左栏推荐可买的【灯芯】，建立「左→右触发 + 门派共鸣」认知，并明示中栏改牌可留待第 2 夜后；
@@ -1622,23 +1670,27 @@ export function computeFirstShopGuidance(
   state: ShopState,
   player: ShopPlayerSnapshot,
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  options?: FirstShopGuidanceOptions,
 ): FirstShopGuidance | null {
   if (state.night !== 1) {
     return null;
   }
 
   const wickDone = player.wicks.length >= 1;
-  let soldCount = 0;
-  for (let i = 0; i < state.slots.length; i++) {
-    if (state.slots[i]!.sold) soldCount += 1;
-  }
+  const hasNonWickSold = state.slots.some((s) => s.sold && s.category !== 'wick');
+  const hasDeckGrowth =
+    player.deck.length > 40 ||
+    (player.totalAddCardCount ?? 0) > 0 ||
+    (player.totalIncinerateCount ?? 0) > 0;
   const hasExtraPower =
     player.weapons.length >= 2 ||
     player.weapons.some((w) => w.tier >= 2) ||
     (player.ownedItemIds?.length ?? 0) >= 1 ||
     player.wicks.length >= 2 ||
-    Object.values(player.manualLevels).some((lv) => lv > 1);
-  const powerDone = wickDone ? hasExtraPower || soldCount >= 2 : hasExtraPower || soldCount >= 1;
+    Object.values(player.manualLevels).some((lv) => lv > 1) ||
+    hasDeckGrowth;
+  const powerDone =
+    hasExtraPower || hasNonWickSold || Boolean(options?.powerAcquiredThisNight);
 
   const deckColHint = '第 1 夜可先跳过改牌，留墨买灯芯/兵刃';
 
@@ -1663,11 +1715,13 @@ export function computeFirstShopGuidance(
   }
 
   const shelfVms = buildShopShelfViewModels(state, player, wickCatalog);
-  const buyableVms = shelfVms.filter((vm) => !vm.item.sold && vm.canBuy);
+  const recommendableVms = shelfVms.filter(
+    (vm) => !vm.item.sold && vm.canBuy && !vm.hasConflict,
+  );
 
-  // 阶段 1/3：尚未装备任何灯芯 -> 优先推荐左栏可买灯芯（最多高亮 2 个）
+  // 阶段 1/3：尚未装备任何灯芯 -> 优先推荐左栏可买且无互斥的灯芯（最多高亮 2 个）
   if (!wickDone) {
-    const buyableWicks = buyableVms.filter((vm) => vm.item.category === 'wick');
+    const buyableWicks = recommendableVms.filter((vm) => vm.item.category === 'wick');
     if (buyableWicks.length > 0) {
       const picked = buyableWicks.slice(0, 2);
       const badgeMap: Record<number, string> = {};
@@ -1693,16 +1747,16 @@ export function computeFirstShopGuidance(
       };
     }
 
-    // 兜底：若第 1 夜余墨买不起灯芯（或灯芯已售空），先引导买最便宜的可买兵刃/器物
-    if (buyableVms.length > 0 && !powerDone) {
-      const mergeWeapon = buyableVms.find(
+    // 兜底：若第 1 夜余墨买不起灯芯（或灯芯已售空），先引导买可买兵刃/器物
+    if (recommendableVms.length > 0 && !powerDone) {
+      const mergeWeapon = recommendableVms.find(
         (vm) => vm.item.category === 'weapon' && vm.mergePreviewTier !== null,
       );
       const fallback =
         mergeWeapon ??
-        buyableVms.find((vm) => vm.item.category === 'weapon') ??
-        buyableVms.find((vm) => vm.item.category === 'item') ??
-        buyableVms[0]!;
+        recommendableVms.find((vm) => vm.item.category === 'weapon') ??
+        recommendableVms.find((vm) => vm.item.category === 'item') ??
+        recommendableVms[0]!;
       const idx = fallback.item.slotIndex;
       const badge =
         fallback.mergePreviewTier !== null
@@ -1723,7 +1777,7 @@ export function computeFirstShopGuidance(
       };
     }
 
-    // 已经买过非灯芯货品或彻底买不起任何商品 -> 直接进入整备就绪
+    // 已经买过非灯芯货品或彻底买不起任何无互斥商品 -> 直接进入整备就绪
     return {
       stage: 'ready',
       completed: true,
@@ -1739,20 +1793,26 @@ export function computeFirstShopGuidance(
     };
   }
 
-  // 阶段 2/3：已购首枚灯芯，若尚未添置额外战力且货架仍有可买项 -> 优先推荐同名合成兵刃 / 新兵刃 / 器物 / 契合灯芯
-  if (!powerDone && buyableVms.length > 0) {
-    const mergeWeapon = buyableVms.find(
+  // 阶段 2/3：已购首枚灯芯，若尚未添置额外战力且货架仍有无互斥可买项 -> 优先推荐同名合成兵刃 / 新兵刃 / 器物 / 共鸣灯芯
+  if (!powerDone && recommendableVms.length > 0) {
+    const mergeWeapon = recommendableVms.find(
       (vm) => vm.item.category === 'weapon' && vm.mergePreviewTier !== null,
     );
-    const anyWeapon = buyableVms.find((vm) => vm.item.category === 'weapon');
-    const anyItem = buyableVms.find((vm) => vm.item.category === 'item');
-    const synergyWick = buyableVms.find(
+    const anyWeapon = recommendableVms.find((vm) => vm.item.category === 'weapon');
+    const anyItem = recommendableVms.find((vm) => vm.item.category === 'item');
+    const synergyWick = recommendableVms.find(
       (vm) => vm.item.category === 'wick' && vm.synergyMatched === true,
     );
-    const anyManualOrPack = buyableVms.find(
+    const anyManualOrPack = recommendableVms.find(
       (vm) => vm.item.category === 'manual' || vm.item.category === 'card_pack',
     );
-    const chosen = mergeWeapon ?? anyWeapon ?? anyItem ?? synergyWick ?? anyManualOrPack ?? buyableVms[0]!;
+    const chosen =
+      mergeWeapon ??
+      anyWeapon ??
+      anyItem ??
+      synergyWick ??
+      anyManualOrPack ??
+      recommendableVms[0]!;
     const idx = chosen.item.slotIndex;
     const badge =
       chosen.mergePreviewTier !== null
@@ -1762,8 +1822,21 @@ export function computeFirstShopGuidance(
           : chosen.item.category === 'item'
             ? '荐 · 补属性'
             : chosen.item.category === 'wick'
-              ? '荐 · 凑共鸣'
+              ? chosen.synergyMatched
+                ? '荐 · 凑共鸣'
+                : '荐 · 添灯芯'
               : '荐 · 强构筑';
+
+    const hintText =
+      chosen.mergePreviewTier !== null
+        ? `已装首枚灯芯（右栏可拖拽调顺位）！左栏同名兵刃可合成 T${chosen.mergePreviewTier}，也可留满 25 墨吃战后利息`
+        : chosen.item.category === 'wick'
+          ? chosen.synergyMatched
+            ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！左栏带「荐」灯芯可凑同门共鸣，也可留满 25 墨吃息'
+            : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添左栏带「荐」标的灯芯扩充联动，或留满 25 墨吃息'
+          : chosen.item.category === 'manual' || chosen.item.category === 'card_pack'
+            ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可购左栏带「荐」标的秘籍/符牌包强化构筑，或留满 25 墨吃息'
+            : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物，或留满 25 墨吃息';
 
     return {
       stage: 'buy_power',
@@ -1772,10 +1845,7 @@ export function computeFirstShopGuidance(
       powerDone: false,
       readyForNight2: false,
       stepLabel: '初入夜市 · 2/3',
-      hintText:
-        chosen.mergePreviewTier !== null
-          ? `已装首枚灯芯（右栏可拖拽调顺位）！左栏同名兵刃可合成 T${chosen.mergePreviewTier}，也可留满 25 墨吃战后利息`
-          : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物，或留满 25 墨吃息',
+      hintText,
       deckColHint,
       recommendedSlotIndices: [idx],
       recommendedBadgeBySlot: { [idx]: badge },
