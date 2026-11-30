@@ -308,7 +308,7 @@ export function mountCardsPreviewStage(
         })),
       ];
       return {
-        night: 7,
+        night: 6,
         seed: 202611293,
         openingDraw: 7,
         player: {
@@ -340,7 +340,7 @@ export function mountCardsPreviewStage(
       }));
       return {
         night: 6,
-        seed: 202611294,
+        seed: 202611295,
         openingDraw: 7,
         player: {
           ...base,

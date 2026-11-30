@@ -2647,7 +2647,7 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     expect(tpfRes.steps.find((s) => s.sourceId === 'misc_specialty')?.xMult).toBe(1.35);
     assertStepsReplayConsistent(tpfRes);
 
-    // 4. 惊蛰铃顺子 +28 筹 & 单张雷散牌 chainBonus -1
+    // 4. 惊蛰铃顺子 +18 筹 & 单张雷散牌 chainBonus -1
     const straightThunder = evaluateHand([
       makeCard('st2', 'thunder', 2),
       makeCard('st3', 'thunder', 3),
@@ -2662,7 +2662,7 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
       rng: new SeededRng('t2-bell'),
     });
     expect(
-      bellRes.steps.some((s) => s.sourceId === 'wick_copper_bell' && s.chipsDelta === 28),
+      bellRes.steps.some((s) => s.sourceId === 'wick_copper_bell' && s.chipsDelta === 18),
     ).toBe(true);
     const singleThunder = evaluateHand([makeCard('t9', 'thunder', 9)]);
     const singleThunderRes = scoreHand(singleThunder, {

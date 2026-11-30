@@ -4,12 +4,15 @@ import {
   createEl,
   createIconSpan,
   injectInkwickStyles,
+  renderCastBurstEmblemSvg,
   renderElementSvg,
 } from './styles';
 import {
   computeFloatingScoreTier,
   computeScoreAnimationPlan,
   formatScoreStepLabel,
+  resolveCastBurstVisualSpec,
+  type CastBurstVisualSpec,
   type ScoreAnimationStepFrame,
 } from './viewModels';
 
@@ -47,6 +50,8 @@ export class ScoreAnimationUI {
 
   private readonly timers = new Set<number>();
   private readonly floatTimers = new Set<number>();
+  private readonly burstTimers = new Set<number>();
+  private readonly burstEls = new Set<HTMLElement>();
 
   mount(container: HTMLElement): void {
     this.destroy();
@@ -84,23 +89,78 @@ export class ScoreAnimationUI {
   }
 
   /**
-   * 在玩家头顶轻量化弹出最终总分数字（仅文字，无底框，0.8 秒上飘淡出；分数越高字越大越亮）。
+   * 在战场中央 / 玩家锚点释放空心流派几何水墨爆发纹章（指针穿透、空心绝不遮敌、~0.6s 轻盈扩散淡出）：
+   * - 雷门顺子 = 琥珀金锯齿雷环；霜门同素 = 寒青六角晶环；影门重牌 = 墨紫双新月墨刃；并蒂融合 = 双色并蒂莲环；
+   * - 1–2 张单甩散牌自动抑制为极轻水墨波纹（intensity 0），强化乱按与成牌爆发的一眼区分。
    */
-  playFloatingFinalScore(score: number, anchor?: ScoreAnchorPoint): void {
-    if (!this.floatLayerEl) return;
+  playCastBurstEmblem(
+    breakdown: ScoreBreakdown,
+    equippedWicks: readonly WickState[] = [],
+    anchor?: ScoreAnchorPoint,
+  ): CastBurstVisualSpec | null {
+    if (!this.floatLayerEl) return null;
     const doc = this.floatLayerEl.ownerDocument;
     const win = doc.defaultView;
 
-    const spec = computeFloatingScoreTier(score);
-    const el = createEl(
+    const spec = resolveCastBurstVisualSpec(breakdown, equippedWicks);
+    const wrap = createEl(
       doc,
       'div',
-      `iw-floating-final-score tier-${spec.tier}`,
-      spec.displayText,
+      `iw-cast-burst-emblem is-kind-${spec.kind} is-shape-${spec.shape} is-intensity-${spec.intensity}`,
     );
-    el.style.fontSize = `${spec.fontSizePx}px`;
-    el.style.color = spec.color;
+    wrap.style.width = `${spec.sizePx}px`;
+    wrap.style.height = `${spec.sizePx}px`;
+    wrap.style.animationDuration = `${spec.durationMs}ms`;
+    wrap.dataset.burstKind = spec.kind;
+    wrap.dataset.burstShape = spec.shape;
 
+    const pos = this.resolveOverheadPosition(anchor);
+    wrap.style.left = pos.left;
+    wrap.style.top = pos.top;
+
+    const svgSpan = createIconSpan(
+      doc,
+      renderCastBurstEmblemSvg(spec.shape, spec.primaryColor, spec.secondaryColor, spec.sizePx),
+      'iw-cast-burst-svg-wrap',
+    );
+    wrap.appendChild(svgSpan);
+
+    if (spec.emblemLabel.length > 0 && spec.intensity >= 2) {
+      const badge = createEl(doc, 'div', 'iw-cast-burst-badge');
+      const dot = createEl(
+        doc,
+        'span',
+        `iw-cast-burst-badge-dot${spec.kind === 'dual_fusion' ? ' is-dual' : ''}`,
+      );
+      if (spec.kind === 'dual_fusion') {
+        dot.style.background = `linear-gradient(90deg, ${spec.primaryColor} 0% 50%, ${spec.secondaryColor} 50% 100%)`;
+      } else {
+        dot.style.backgroundColor = spec.primaryColor;
+      }
+      badge.append(dot, createEl(doc, 'span', undefined, spec.emblemLabel));
+      wrap.appendChild(badge);
+    }
+
+    this.floatLayerEl.appendChild(wrap);
+    this.burstEls.add(wrap);
+
+    if (win) {
+      const t = win.setTimeout(() => {
+        this.burstTimers.delete(t);
+        this.burstEls.delete(wrap);
+        wrap.remove();
+      }, spec.durationMs + 40);
+      this.burstTimers.add(t);
+    }
+
+    return spec;
+  }
+
+  private resolveOverheadPosition(anchor?: ScoreAnchorPoint): { left: string; top: string } {
+    if (!this.floatLayerEl) {
+      return { left: '50%', top: '42%' };
+    }
+    const win = this.floatLayerEl.ownerDocument.defaultView;
     const stageWidth = this.floatLayerEl.clientWidth || (win ? win.innerWidth : 0);
     const stageHeight = this.floatLayerEl.clientHeight || (win ? win.innerHeight : 0);
     if (anchor && stageWidth > 0 && stageHeight > 0) {
@@ -120,15 +180,38 @@ export class ScoreAnimationUI {
           clampedY = Math.min(clampedY, Math.max(88, stageTop - 36));
         }
       }
-      el.style.left = `${Math.round(clampedX)}px`;
-      el.style.top = `${Math.round(clampedY)}px`;
-    } else if (stageWidth > 0 && stageHeight > 0) {
-      el.style.left = `${Math.round(stageWidth / 2)}px`;
-      el.style.top = `${Math.round(stageHeight * 0.42)}px`;
-    } else {
-      el.style.left = '50%';
-      el.style.top = '42%';
+      return { left: `${Math.round(clampedX)}px`, top: `${Math.round(clampedY)}px` };
     }
+    if (stageWidth > 0 && stageHeight > 0) {
+      return {
+        left: `${Math.round(stageWidth / 2)}px`,
+        top: `${Math.round(stageHeight * 0.42)}px`,
+      };
+    }
+    return { left: '50%', top: '42%' };
+  }
+
+  /**
+   * 在玩家头顶轻量化弹出最终总分数字（仅文字，无底框，0.8 秒上飘淡出；分数越高字越大越亮）。
+   */
+  playFloatingFinalScore(score: number, anchor?: ScoreAnchorPoint): void {
+    if (!this.floatLayerEl) return;
+    const doc = this.floatLayerEl.ownerDocument;
+    const win = doc.defaultView;
+
+    const spec = computeFloatingScoreTier(score);
+    const el = createEl(
+      doc,
+      'div',
+      `iw-floating-final-score tier-${spec.tier}`,
+      spec.displayText,
+    );
+    el.style.fontSize = `${spec.fontSizePx}px`;
+    el.style.color = spec.color;
+
+    const pos = this.resolveOverheadPosition(anchor);
+    el.style.left = pos.left;
+    el.style.top = pos.top;
 
     this.floatLayerEl.appendChild(el);
 
@@ -236,10 +319,17 @@ export class ScoreAnimationUI {
     this.chipsBoxEl.textContent = String(breakdown.baseChips);
     this.multBoxEl.textContent = String(Number(breakdown.baseMult.toFixed(2)));
 
-    const plan = computeScoreAnimationPlan(breakdown, options.equippedWicks ?? []);
+    const equippedWicks = options.equippedWicks ?? [];
+    const plan = computeScoreAnimationPlan(breakdown, equippedWicks);
 
     if (!win) {
-      this.applyFinalBurst(breakdown, shouldEmitOverhead, overheadAnchor, options.callbacks);
+      this.applyFinalBurst(
+        breakdown,
+        equippedWicks,
+        shouldEmitOverhead,
+        overheadAnchor,
+        options.callbacks,
+      );
       return;
     }
 
@@ -254,7 +344,13 @@ export class ScoreAnimationUI {
 
     const burstTimer = win.setTimeout(() => {
       this.timers.delete(burstTimer);
-      this.applyFinalBurst(breakdown, shouldEmitOverhead, overheadAnchor, options.callbacks);
+      this.applyFinalBurst(
+        breakdown,
+        equippedWicks,
+        shouldEmitOverhead,
+        overheadAnchor,
+        options.callbacks,
+      );
     }, plan.finalStampDelayMs);
     this.timers.add(burstTimer);
 
@@ -300,6 +396,7 @@ export class ScoreAnimationUI {
 
   private applyFinalBurst(
     breakdown: ScoreBreakdown,
+    equippedWicks: readonly WickState[],
     shouldEmitOverhead: boolean,
     overheadAnchor?: ScoreAnchorPoint,
     callbacks?: ScoreAnimationCallbacks,
@@ -336,6 +433,7 @@ export class ScoreAnimationUI {
     );
 
     if (shouldEmitOverhead) {
+      this.playCastBurstEmblem(breakdown, equippedWicks, overheadAnchor);
       this.playFloatingFinalScore(breakdown.finalScore, overheadAnchor);
     }
 
@@ -350,8 +448,23 @@ export class ScoreAnimationUI {
 
   clear(): void {
     this.clearTimers();
+    this.clearBurstTimers();
     this.stageEl?.classList.add('is-hidden');
     this.flyZoneEl?.replaceChildren();
+    for (const el of this.burstEls) {
+      el.remove();
+    }
+    this.burstEls.clear();
+  }
+
+  private clearBurstTimers(): void {
+    const win = this.floatLayerEl?.ownerDocument.defaultView;
+    if (win) {
+      for (const id of this.burstTimers) {
+        win.clearTimeout(id);
+      }
+    }
+    this.burstTimers.clear();
   }
 
   private clearTimers(): void {
@@ -377,6 +490,8 @@ export class ScoreAnimationUI {
   destroy(): void {
     this.clearTimers();
     this.clearFloatTimers();
+    this.clearBurstTimers();
+    this.burstEls.clear();
     this.stageEl?.remove();
     this.floatLayerEl?.remove();
     this.stageEl = null;

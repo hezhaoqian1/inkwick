@@ -3550,12 +3550,26 @@ function buildCorePreservingCycleCast(
       if (rankCnt[r]! >= 2 || r === 2 || r === 3) keep.add(i);
     }
   } else if (archetypeId === 'ember_frost_fusion') {
-    // 保留已成对子以及烬/霜核心牌（优先弃置雷/影杂牌）
+    // 保留已成对子（优先烬/霜对）并优先弃置雷/影杂牌加速凑双色两对/葫芦
     const rankCnt: number[] = Array(11).fill(0);
     for (let i = 0; i < n; i++) rankCnt[hand[i]!.rank]! += 1;
     for (let i = 0; i < n; i++) {
-      if (rankCnt[hand[i]!.rank]! >= 2) keep.add(i);
+      const c = hand[i]!;
+      if (rankCnt[c.rank]! >= 2) keep.add(i);
     }
+    const discardables: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!keep.has(i) && (hand[i]!.element === 'thunder' || hand[i]!.element === 'shadow')) {
+        discardables.push(i);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (!keep.has(i) && hand[i]!.element !== 'thunder' && hand[i]!.element !== 'shadow') {
+        discardables.push(i);
+      }
+    }
+    if (discardables.length === 0) return null;
+    return discardables.slice(0, Math.min(4, discardables.length));
   } else {
     return buildCompanionHighCardCandidate(hand, evalOpts, Math.min(5, n));
   }
@@ -3851,26 +3865,31 @@ function runShopNightForArchetype(
     if (buyM.ok && buyM.state.pendingManualPack) {
       shop = buyM.state;
       player = buyM.player;
-      const choices = shop.pendingManualPack!.choices;
-      let bestChoiceIdx = 0;
-      let bestRank = 999;
-      for (let i = 0; i < choices.length; i++) {
-        const r = blueprint.manualPriority.indexOf(choices[i]!);
-        const effRank = r === -1 ? 500 : r;
-        if (effRank < bestRank) {
-          bestRank = effRank;
-          bestChoiceIdx = i;
+      let pickGuard = 0;
+      while (shop.pendingManualPack && pickGuard < 4) {
+        pickGuard += 1;
+        const choices = shop.pendingManualPack.choices;
+        let bestChoiceIdx = 0;
+        let bestRank = 999;
+        for (let i = 0; i < choices.length; i++) {
+          const r = blueprint.manualPriority.indexOf(choices[i]!);
+          const effRank = r === -1 ? 500 : r;
+          if (effRank < bestRank) {
+            bestRank = effRank;
+            bestChoiceIdx = i;
+          }
         }
-      }
-      const picked = pickManualFromPack(shop, player, bestChoiceIdx);
-      if (picked.ok) {
-        shop = picked.state;
-        player = picked.player;
-      } else {
-        const skipped = skipManualPack(shop, player);
-        if (skipped.ok) {
-          shop = skipped.state;
-          player = skipped.player;
+        const picked = pickManualFromPack(shop, player, bestChoiceIdx);
+        if (picked.ok) {
+          shop = picked.state;
+          player = picked.player;
+        } else {
+          const skipped = skipManualPack(shop, player);
+          if (skipped.ok) {
+            shop = skipped.state;
+            player = skipped.player;
+          }
+          break;
         }
       }
     }
@@ -3932,14 +3951,20 @@ function runShopNightForArchetype(
         if (openP.ok && openP.state.pendingCardPack) {
           shop = openP.state;
           player = openP.player;
-          const frostIdx = shop.pendingCardPack!.choices.findIndex((c) => c.element === 'frost');
-          const res =
-            frostIdx !== -1
-              ? pickCardFromPack(shop, player, frostIdx)
-              : skipCardPack(shop, player);
-          if (res.ok) {
-            shop = res.state;
-            player = res.player;
+          let cardGuard = 0;
+          while (shop.pendingCardPack && cardGuard < 4) {
+            cardGuard += 1;
+            const frostIdx = shop.pendingCardPack.choices.findIndex((c) => c.element === 'frost');
+            const res =
+              frostIdx !== -1
+                ? pickCardFromPack(shop, player, frostIdx)
+                : skipCardPack(shop, player);
+            if (res.ok) {
+              shop = res.state;
+              player = res.player;
+            } else {
+              break;
+            }
           }
         }
       }
@@ -4090,7 +4115,28 @@ function runShopNightForArchetype(
           }
         }
       }
-      // 余墨充裕且已装核心并蒂/双响或无锁定核心时，复制中段烬/霜牌增加对子与两对密度
+      // 余墨充裕且已装核心并蒂/双响或无锁定核心时，优先调点向 4–8 核心带收敛，并复制中段烬/霜牌增加两对与融合密度
+      if (player.inkDrops >= Math.max(36, reservedInkForLockedCore + 22)) {
+        const edgeLow = player.deck.find(
+          (c) => (c.element === 'ember' || c.element === 'frost') && (c.rank === 1 || c.rank === 2),
+        );
+        const edgeHigh = player.deck.find(
+          (c) => (c.element === 'ember' || c.element === 'frost') && (c.rank === 10 || c.rank === 9),
+        );
+        if (edgeLow) {
+          const r = buyTuneCardRank(shop, player, edgeLow.id, 1);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        } else if (edgeHigh) {
+          const r = buyTuneCardRank(shop, player, edgeHigh.id, -1);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+          }
+        }
+      }
       if (player.inkDrops >= Math.max(40, reservedInkForLockedCore + 24)) {
         const dupTarget = player.deck.find(
           (c) => c.element === targetEl && c.rank >= 5 && c.rank <= 9,
@@ -5204,26 +5250,31 @@ function runGeneralistShopNight(
     if (buyM.ok && buyM.state.pendingManualPack) {
       shop = buyM.state;
       player = buyM.player;
-      const choices = shop.pendingManualPack!.choices;
-      let bestChoiceIdx = 0;
-      let bestRank = 999;
-      for (let i = 0; i < choices.length; i++) {
-        const r = manualPriority.indexOf(choices[i]!);
-        const effRank = r === -1 ? 500 : r;
-        if (effRank < bestRank) {
-          bestRank = effRank;
-          bestChoiceIdx = i;
+      let pickGuard = 0;
+      while (shop.pendingManualPack && pickGuard < 4) {
+        pickGuard += 1;
+        const choices = shop.pendingManualPack.choices;
+        let bestChoiceIdx = 0;
+        let bestRank = 999;
+        for (let i = 0; i < choices.length; i++) {
+          const r = manualPriority.indexOf(choices[i]!);
+          const effRank = r === -1 ? 500 : r;
+          if (effRank < bestRank) {
+            bestRank = effRank;
+            bestChoiceIdx = i;
+          }
         }
-      }
-      const picked = pickManualFromPack(shop, player, bestChoiceIdx);
-      if (picked.ok) {
-        shop = picked.state;
-        player = picked.player;
-      } else {
-        const skipped = skipManualPack(shop, player);
-        if (skipped.ok) {
-          shop = skipped.state;
-          player = skipped.player;
+        const picked = pickManualFromPack(shop, player, bestChoiceIdx);
+        if (picked.ok) {
+          shop = picked.state;
+          player = picked.player;
+        } else {
+          const skipped = skipManualPack(shop, player);
+          if (skipped.ok) {
+            shop = skipped.state;
+            player = skipped.player;
+          }
+          break;
         }
       }
     }

@@ -25,10 +25,15 @@ import {
   formatScoreStepLabel,
   getBossNightLabel,
   getInterestPreview,
+  resolveCastBurstVisualSpec,
   shouldTuckHandIdle,
 } from '../../src/ui/viewModels';
 import { mountCardsPreviewStage, shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
-import { injectInkwickStyles, renderElementSvg } from '../../src/ui/styles';
+import {
+  injectInkwickStyles,
+  renderCastBurstEmblemSvg,
+  renderElementSvg,
+} from '../../src/ui/styles';
 
 const SAMPLE_HAND: readonly Card[] = [
   { id: 'c_oldest', element: 'shadow', rank: 2, seal: 'ink_seal' },
@@ -4817,5 +4822,277 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     } finally {
       wickBar.destroy();
     }
+  });
+
+  it('成牌爆发四流派几何水墨纹章：resolveCastBurstVisualSpec + renderCastBurstEmblemSvg + ScoreAnimationUI 精准区分色形并在 clear/destroy 清理', () => {
+    const makeBreakdown = (patch: Partial<ScoreBreakdown>): ScoreBreakdown => ({
+      handType: 'pair',
+      playedCardIds: ['c1', 'c2'],
+      scoringCardIds: ['c1', 'c2'],
+      baseChips: 16,
+      baseMult: 2,
+      finalChips: 64,
+      finalMult: 12,
+      finalScore: 768,
+      primaryElement: 'ember',
+      fusionType: null,
+      steps: [],
+      retriggerCount: 0,
+      shatteredCardIds: [],
+      returnedCardIds: [],
+      bonusDrawCount: 0,
+      inkDropDelta: 0,
+      ...patch,
+    });
+
+    // 1. 四大主构筑 + 烬伴弃 + 单甩散牌抑制全部分流至不同颜色与几何形态
+    const thunderSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'straight',
+        playedCardIds: ['t3', 't4', 't5', 't6', 't7'],
+        scoringCardIds: ['t3', 't4', 't5', 't6', 't7'],
+        primaryElement: 'thunder',
+        retriggerCount: 1,
+      }),
+      [{ id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 }],
+    );
+    expect(thunderSpec.kind).toBe('thunder_straight');
+    expect(thunderSpec.shape).toBe('lightning_sigil_ring');
+    expect(thunderSpec.intensity).toBe(3);
+    expect(thunderSpec.emblemLabel).toBe('雷门 · 惊雷顺 ×2');
+
+    // 1b. 纯 5 雷顺子流即便 5 张顺子顺带凑出 2烬+2霜 融合，仍须保持雷门锯齿雷环，不被并蒂莲环劫持
+    const thunderAccidentalFusionSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'straight',
+        playedCardIds: ['e3', 'e4', 'f5', 'f6', 't7'],
+        scoringCardIds: ['e3', 'e4', 'f5', 'f6', 't7'],
+        primaryElement: 'ember',
+        fusionType: 'ember_frost',
+        retriggerCount: 1,
+      }),
+      [
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+        { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+    );
+    expect(thunderAccidentalFusionSpec.kind).toBe('thunder_straight');
+    expect(thunderAccidentalFusionSpec.shape).toBe('lightning_sigil_ring');
+    expect(thunderAccidentalFusionSpec.emblemLabel).toBe('雷门 · 惊雷顺 ×2');
+
+    const frostSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'flush',
+        playedCardIds: ['f1', 'f2', 'f3', 'f4', 'f5'],
+        scoringCardIds: ['f1', 'f2', 'f3', 'f4', 'f5'],
+        primaryElement: 'frost',
+      }),
+      [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+    );
+    expect(frostSpec.kind).toBe('frost_flush');
+    expect(frostSpec.shape).toBe('frost_crystal_hex');
+    expect(frostSpec.intensity).toBe(3);
+    expect(frostSpec.emblemLabel).toBe('霜门 · 永冬同素');
+
+    const shadowSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'full_house',
+        playedCardIds: ['s2a', 's2b', 's2c', 's3a', 's3b'],
+        scoringCardIds: ['s2a', 's2b', 's2c', 's3a', 's3b'],
+        primaryElement: 'shadow',
+      }),
+      [{ id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 }],
+    );
+    expect(shadowSpec.kind).toBe('shadow_heavy');
+    expect(shadowSpec.shape).toBe('shadow_crescent_cross');
+    expect(shadowSpec.intensity).toBe(3);
+    expect(shadowSpec.emblemLabel).toBe('影门 · 葫芦');
+
+    const fusionSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'two_pair',
+        playedCardIds: ['e5', 'f5', 'e8', 'f8'],
+        scoringCardIds: ['e5', 'f5', 'e8', 'f8'],
+        primaryElement: 'ember',
+        fusionType: 'ember_frost',
+        retriggerCount: 1,
+      }),
+      [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+    );
+    expect(fusionSpec.kind).toBe('dual_fusion');
+    expect(fusionSpec.shape).toBe('dual_lotus_ring');
+    expect(fusionSpec.intensity).toBe(3);
+    expect(fusionSpec.emblemLabel).toBe('并蒂 · 蒸汽爆 ×2');
+    expect(fusionSpec.primaryColor).not.toBe(fusionSpec.secondaryColor);
+
+    const emberCompSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'high_card',
+        playedCardIds: ['e9', 'f2', 't3', 's4'],
+        scoringCardIds: ['e9'],
+        primaryElement: 'ember',
+      }),
+    );
+    expect(emberCompSpec.kind).toBe('ember_companion');
+    expect(emberCompSpec.shape).toBe('ember_flame_halo');
+    expect(emberCompSpec.emblemLabel).toBe('烬门 · 孤烛祭牌');
+
+    const mashSpec = resolveCastBurstVisualSpec(
+      makeBreakdown({
+        handType: 'high_card',
+        playedCardIds: ['t9'],
+        scoringCardIds: ['t9'],
+        primaryElement: 'thunder',
+      }),
+    );
+    expect(mashSpec.kind).toBe('element_standard');
+    expect(mashSpec.shape).toBe('ink_ripple');
+    expect(mashSpec.intensity).toBe(0);
+    expect(mashSpec.emblemLabel).toBe('');
+
+    // 四大主流派几何形状与主色两两互异
+    const fourSpecs = [thunderSpec, frostSpec, shadowSpec, fusionSpec];
+    expect(new Set(fourSpecs.map((s) => s.shape)).size).toBe(4);
+    expect(new Set(fourSpecs.map((s) => s.primaryColor)).size).toBe(4);
+    for (const s of [...fourSpecs, emberCompSpec, mashSpec]) {
+      expect(s.emblemLabel).not.toMatch(/[a-z_]{3,}/i);
+      const svg = renderCastBurstEmblemSvg(s.shape, s.primaryColor, s.secondaryColor, s.sizePx);
+      expect(svg).toContain('<svg');
+      expect(svg).toContain('viewBox="0 0 240 240"');
+      expect(svg).not.toMatch(/\d+(vw|vh)/);
+    }
+
+    // 2. ScoreAnimationUI 挂载与清理验证（复用轻量化 DOM 桩）
+    class BurstMockEl {
+      readonly tagName: string;
+      className = '';
+      textContent = '';
+      innerHTML = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = {
+        setProperty(k: string, v: string) {
+          this[k] = v;
+        },
+      };
+      clientWidth = 1280;
+      clientHeight = 720;
+      offsetTop = 0;
+      offsetWidth = 0;
+      children: BurstMockEl[] = [];
+      parentNode: BurstMockEl | null = null;
+      readonly ownerDocument: BurstMockDoc;
+      constructor(doc: BurstMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      readonly classList = {
+        add: (...names: string[]) => {
+          const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) cur.add(n);
+          this.className = Array.from(cur).join(' ');
+        },
+        remove: (...names: string[]) => {
+          const rm = new Set(names);
+          this.className = this.className
+            .split(/\s+/)
+            .filter((x) => x && !rm.has(x))
+            .join(' ');
+        },
+        contains: (name: string) => this.className.split(/\s+/).includes(name),
+      };
+      appendChild(child: BurstMockEl): BurstMockEl {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: BurstMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: BurstMockEl[]): void {
+        for (const c of this.children) c.parentNode = null;
+        this.children = [];
+        this.append(...nodes);
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+      findAllByClass(cls: string): BurstMockEl[] {
+        const out: BurstMockEl[] = [];
+        const walk = (n: BurstMockEl) => {
+          if (n.classList.contains(cls)) out.push(n);
+          for (const c of n.children) walk(c);
+        };
+        walk(this);
+        return out;
+      }
+    }
+    class BurstMockDoc {
+      readonly defaultView = null;
+      readonly head = new BurstMockEl(this, 'head');
+      readonly documentElement = new BurstMockEl(this, 'html');
+      getElementById(): null {
+        return null;
+      }
+      createElement(tag: string): BurstMockEl {
+        return new BurstMockEl(this, tag);
+      }
+    }
+
+    const doc = new BurstMockDoc();
+    const root = new BurstMockEl(doc, 'div');
+    const scoreUI = new ScoreAnimationUI();
+    scoreUI.mount(root as unknown as HTMLElement);
+    try {
+      scoreUI.play(
+        makeBreakdown({
+          handType: 'two_pair',
+          playedCardIds: ['e5', 'f5', 'e8', 'f8'],
+          scoringCardIds: ['e5', 'f5', 'e8', 'f8'],
+          primaryElement: 'ember',
+          fusionType: 'ember_frost',
+          finalScore: 52_800,
+          retriggerCount: 1,
+        }),
+        {
+          placement: 'above-hand',
+          anchor: { x: 640, y: 340 },
+          equippedWicks: [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+        },
+      );
+      const bursts = root.findAllByClass('iw-cast-burst-emblem');
+      expect(bursts).toHaveLength(1);
+      expect(bursts[0]!.classList.contains('is-kind-dual_fusion')).toBe(true);
+      expect(bursts[0]!.classList.contains('is-shape-dual_lotus_ring')).toBe(true);
+      const badgeEls = bursts[0]!.findAllByClass('iw-cast-burst-badge');
+      expect(badgeEls).toHaveLength(1);
+      expect(badgeEls[0]!.children[1]!.textContent).toBe('并蒂 · 蒸汽爆 ×2');
+
+      // clear() 立刻移除残留爆发纹章
+      scoreUI.clear();
+      expect(root.findAllByClass('iw-cast-burst-emblem')).toHaveLength(0);
+
+      // 单张散牌乱按不挂流派印签徽章
+      scoreUI.play(
+        makeBreakdown({
+          handType: 'high_card',
+          playedCardIds: ['t9'],
+          scoringCardIds: ['t9'],
+          primaryElement: 'thunder',
+          finalScore: 12,
+        }),
+        { placement: 'above-hand', anchor: { x: 640, y: 340 } },
+      );
+      const mashBursts = root.findAllByClass('iw-cast-burst-emblem');
+      expect(mashBursts).toHaveLength(1);
+      expect(mashBursts[0]!.classList.contains('is-intensity-0')).toBe(true);
+      expect(mashBursts[0]!.findAllByClass('iw-cast-burst-badge')).toHaveLength(0);
+    } finally {
+      scoreUI.destroy();
+    }
+    expect(root.findAllByClass('iw-cast-burst-emblem')).toHaveLength(0);
   });
 });

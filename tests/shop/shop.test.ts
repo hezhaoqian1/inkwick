@@ -3469,4 +3469,111 @@ describe('shop — 夜市第 5 类：兵刃货架池（职能与阶位词条 / �
       Math.round(19 * 0.85),
     ); // 16
   });
+
+  it('并蒂融合两对构筑夜市亲和回归：余烬/朱砂炉不误判散牌流、双卷并修册获对等亲和、双元素配齐拉升并蒂/双响刷新', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const dualFusionPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ],
+    };
+
+    // 1. 本门秘传卷（excludeHighCardUnlessBuild: true）：持有余烬+寒砚+双引+双响时绝不误判为散牌流，不塞入 high_card，且高频命中 two_pair/full_house
+    const codexDef = MANUAL_PACKS_BY_ID.manual_sect_codex!;
+    let twoPairOrFullHouseHits = 0;
+    const rngCodex = new SeededRng('dual-fusion-codex-regression');
+    for (let i = 0; i < 60; i++) {
+      const baseShop = openNightShop(6, dualFusionPlayer, [], rngCodex);
+      const forcedCodex: ManualShelfItem = {
+        slotIndex: 7,
+        category: 'manual',
+        id: codexDef.id,
+        packId: codexDef.id,
+        packKind: codexDef.kind,
+        rarity: codexDef.rarity,
+        levelsPerPick: codexDef.levelsPerPick,
+        synergyTag: codexDef.synergyTag,
+        handType: 'two_pair',
+        manualName: codexDef.name,
+        name: codexDef.name,
+        basePrice: codexDef.price,
+        price: codexDef.price,
+        locked: false,
+        sold: false,
+        offerCount: codexDef.offerCount,
+        pickCount: codexDef.pickCount,
+        shortEffect: codexDef.shortEffect,
+      };
+      const shop: ShopState = {
+        ...baseShop,
+        slots: baseShop.slots.map((s, idx) => (idx === 7 ? forcedCodex : s)),
+      };
+      const opened = buyShelfItem(shop, dualFusionPlayer, 7, rngCodex);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const choices = opened.state.pendingManualPack!.choices;
+      expect(choices).not.toContain('high_card');
+      if (choices.includes('two_pair') || choices.includes('full_house')) {
+        twoPairOrFullHouseHits += 1;
+      }
+    }
+    expect(twoPairOrFullHouseHits).toBeGreaterThanOrEqual(55);
+
+    // 2. 第 7 夜卷轴池：并蒂两对流刷出「双卷并修册」频次显著高于不含两对的「大牌秘典」
+    let doubleScrollCount = 0;
+    let highHandCount = 0;
+    const rngPack = new SeededRng('dual-fusion-pack-mix');
+    for (let i = 0; i < 300; i++) {
+      const s = openNightShop(7, dualFusionPlayer, [], rngPack);
+      const m = s.slots[7] as ManualShelfItem;
+      if (m.packKind === 'double_scroll') doubleScrollCount += 1;
+      if (m.packKind === 'high_hand') highHandCount += 1;
+    }
+    expect(doubleScrollCount).toBeGreaterThan(highHandCount);
+
+    // 3. 持有烬+霜双元素灯芯时，契合的「并蒂·冰火盏」与「双响」在灯芯货架上获得显著高于无关流派的刷新率
+    const emberFrostPairPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const pureShadowPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ],
+    };
+    let fusionTwinAndEchoHits = 0;
+    let shadowTwinAndEchoHits = 0;
+    const rngWickA = new SeededRng('dual-fusion-wick-affinity');
+    const rngWickB = new SeededRng('dual-fusion-wick-affinity');
+    for (let i = 0; i < 400; i++) {
+      const sA = openNightShop(7, emberFrostPairPlayer, [], rngWickA, { wickPoolMode: 'full' });
+      const sB = openNightShop(7, pureShadowPlayer, [], rngWickB, { wickPoolMode: 'full' });
+      for (const idx of [2, 3]) {
+        const wA = sA.slots[idx]!;
+        if (
+          wA.category === 'wick' &&
+          (wA.wickId === 'wick_dual_ember_frost' || wA.wickId === 'wick_double_echo')
+        ) {
+          fusionTwinAndEchoHits += 1;
+        }
+        const wB = sB.slots[idx]!;
+        if (
+          wB.category === 'wick' &&
+          (wB.wickId === 'wick_dual_ember_frost' || wB.wickId === 'wick_double_echo')
+        ) {
+          shadowTwinAndEchoHits += 1;
+        }
+      }
+    }
+    expect(fusionTwinAndEchoHits).toBeGreaterThan(shadowTwinAndEchoHits);
+  });
 });

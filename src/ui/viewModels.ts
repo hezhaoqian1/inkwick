@@ -2230,6 +2230,294 @@ export function computeFloatingScoreTier(score: number): FloatingScoreTierStyle 
   };
 }
 
+export type CastBurstArchetypeKind =
+  | 'dual_fusion'
+  | 'thunder_straight'
+  | 'frost_flush'
+  | 'shadow_heavy'
+  | 'ember_companion'
+  | 'element_standard';
+
+export type CastBurstShape =
+  | 'dual_lotus_ring'
+  | 'lightning_sigil_ring'
+  | 'frost_crystal_hex'
+  | 'shadow_crescent_cross'
+  | 'ember_flame_halo'
+  | 'ink_ripple';
+
+export interface CastBurstVisualSpec {
+  readonly kind: CastBurstArchetypeKind;
+  readonly shape: CastBurstShape;
+  /** 战场中央成牌爆发流派印签（纯中文，1–2 张散牌与普通对子为空串避免噪音） */
+  readonly emblemLabel: string;
+  readonly primaryColor: string;
+  readonly secondaryColor: string;
+  /** 0 = 1–2张单甩散牌抑制；1 = 常规对子；2 = 中阶成牌；3 = 流派招牌/融合爆发 */
+  readonly intensity: 0 | 1 | 2 | 3;
+  /** 空心几何纹章逻辑像素直径（严禁使用 vw/vh） */
+  readonly sizePx: number;
+  /** 纹章脉冲持续时长（毫秒） */
+  readonly durationMs: number;
+}
+
+const SHADOW_HEAVY_HAND_TYPES: ReadonlySet<HandType> = new Set([
+  'three_of_a_kind',
+  'full_house',
+  'four_of_a_kind',
+  'five_of_a_kind',
+]);
+
+/**
+ * 成牌爆发中央流派视觉分类器（纯函数，同时供 UI 纹章脉冲与斗场 Canvas 特效共享口径）：
+ * - 并蒂融合（任意双元融合）：双色并蒂莲瓣环 `dual_lotus_ring`
+ * - 霜釉同素（同元素 / 霜同顺）：寒青六角冰晶雪花环 `frost_crystal_hex`
+ * - 惊雷顺子（顺子 / 雷同顺）：琥珀金锯齿雷环与电弧印 `lightning_sigil_ring`
+ * - 影刻重牌（三条 / 葫芦 / 四条 / 五条）：墨紫双新月与十字墨刃 `shadow_crescent_cross`
+ * - 烬门伴弃 / 劫火（≥3张烬散牌或烬两对）：朱砂莲焰空心环 `ember_flame_halo`
+ * - 1–2 张单甩散牌抑制为极轻 `ink_ripple`（`intensity: 0`），拉开乱按与成牌爆发的战场一眼辨识度。
+ */
+export function resolveCastBurstVisualSpec(
+  breakdown: ScoreBreakdown,
+  equippedWicks: readonly WickState[] = [],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): CastBurstVisualSpec {
+  const handType = breakdown.handType;
+  const handName = HAND_BASE_STATS[handType].name;
+  const retriggerSuffix = breakdown.retriggerCount > 0 ? ` ×${breakdown.retriggerCount + 1}` : '';
+  const elMeta = ELEMENT_META[breakdown.primaryElement];
+
+  // 0. 1–2 张非融合散牌：极轻水墨波纹抑制，不挂流派印签
+  if (
+    handType === 'high_card' &&
+    breakdown.playedCardIds.length <= 2 &&
+    breakdown.fusionType === null
+  ) {
+    return {
+      kind: 'element_standard',
+      shape: 'ink_ripple',
+      emblemLabel: '',
+      primaryColor: elMeta.primaryColor,
+      secondaryColor: '#5A4F43',
+      intensity: 0,
+      sizePx: 88,
+      durationMs: 420,
+    };
+  }
+
+  const hasSectCount = (targetSect: SectType): number => {
+    let cnt = 0;
+    for (let i = 0; i < equippedWicks.length; i++) {
+      const w = equippedWicks[i]!;
+      const sec = w.secondarySect ?? wickCatalog[w.id]?.secondarySect;
+      if (w.sect === targetSect || sec === targetSect) cnt += 1;
+    }
+    return cnt;
+  };
+  const hasDualFusionWick = equippedWicks.some((w) => {
+    const def = wickCatalog[w.id];
+    const sec = w.secondarySect ?? def?.secondarySect;
+    return (
+      (sec !== undefined && sec !== w.sect) ||
+      Boolean(def?.ruleModifiers?.allowPairFusion) ||
+      w.id === 'wick_double_echo'
+    );
+  });
+
+  // 1a. 纯雷门顺子构筑（≥3雷且无并蒂/双引/双响）：即便 5 张顺子顺带凑出异色融合，仍以雷门惊雷顺锯齿雷环为主视觉
+  if (
+    (handType === 'straight' || handType === 'straight_flush') &&
+    hasSectCount('thunder') >= 3 &&
+    !hasDualFusionWick
+  ) {
+    return {
+      kind: 'thunder_straight',
+      shape: 'lightning_sigil_ring',
+      emblemLabel: `${handType === 'straight_flush' ? '雷门 · 贯虹同顺' : '雷门 · 惊雷顺'}${retriggerSuffix}`,
+      primaryColor: ELEMENT_META.thunder.primaryColor,
+      secondaryColor: '#F2B35B',
+      intensity: 3,
+      sizePx: 256,
+      durationMs: 680,
+    };
+  }
+
+  // 1b. 任意双元素融合 -> 并蒂双色莲瓣爆发环
+  if (breakdown.fusionType !== null) {
+    const fusion = FUSION_META[breakdown.fusionType];
+    const isMajorFusion = breakdown.scoringCardIds.length >= 4 || breakdown.retriggerCount > 0;
+    return {
+      kind: 'dual_fusion',
+      shape: 'dual_lotus_ring',
+      emblemLabel: `并蒂 · ${fusion.name}${retriggerSuffix}`,
+      primaryColor: fusion.primaryColor,
+      secondaryColor: fusion.secondaryColor,
+      intensity: isMajorFusion ? 3 : 2,
+      sizePx: isMajorFusion ? 260 : 196,
+      durationMs: isMajorFusion ? 680 : 560,
+    };
+  }
+
+  // 2. 同元素 / 霜同顺 -> 六角冰晶雪花环
+  if (
+    handType === 'flush' ||
+    (handType === 'straight_flush' && breakdown.primaryElement === 'frost')
+  ) {
+    const isFrost = breakdown.primaryElement === 'frost';
+    return {
+      kind: 'frost_flush',
+      shape: 'frost_crystal_hex',
+      emblemLabel: isFrost
+        ? `${handType === 'straight_flush' ? '霜门 · 寒江同顺' : '霜门 · 永冬同素'}${retriggerSuffix}`
+        : `${elMeta.name}门 · ${handName}${retriggerSuffix}`,
+      primaryColor: isFrost ? ELEMENT_META.frost.primaryColor : elMeta.primaryColor,
+      secondaryColor: isFrost ? '#7DD3E8' : elMeta.secondaryColor,
+      intensity: 3,
+      sizePx: 254,
+      durationMs: 660,
+    };
+  }
+
+  // 3. 顺子 / 同元素顺子 -> 锯齿雷环 + 折线电弧印
+  if (handType === 'straight' || handType === 'straight_flush') {
+    const isThunderAligned =
+      breakdown.primaryElement === 'thunder' || hasSectCount('thunder') >= 1;
+    return {
+      kind: 'thunder_straight',
+      shape: 'lightning_sigil_ring',
+      emblemLabel: isThunderAligned
+        ? `${handType === 'straight_flush' ? '雷门 · 贯虹同顺' : '雷门 · 惊雷顺'}${retriggerSuffix}`
+        : `${elMeta.name}门 · ${handName}${retriggerSuffix}`,
+      primaryColor: isThunderAligned ? ELEMENT_META.thunder.primaryColor : elMeta.primaryColor,
+      secondaryColor: isThunderAligned ? '#F2B35B' : elMeta.secondaryColor,
+      intensity: 3,
+      sizePx: 256,
+      durationMs: 660,
+    };
+  }
+
+  // 4. 三条 / 葫芦 / 四条 / 五条 -> 影刻重牌双新月十字墨刃（若明确偏影门或主元素为影）
+  if (SHADOW_HEAVY_HAND_TYPES.has(handType)) {
+    const isShadowAligned =
+      breakdown.primaryElement === 'shadow' || hasSectCount('shadow') >= 2;
+    if (isShadowAligned) {
+      return {
+        kind: 'shadow_heavy',
+        shape: 'shadow_crescent_cross',
+        emblemLabel: `影门 · ${handName}${retriggerSuffix}`,
+        primaryColor: ELEMENT_META.shadow.primaryColor,
+        secondaryColor: '#C59DF2',
+        intensity: 3,
+        sizePx: 254,
+        durationMs: 660,
+      };
+    }
+    // 非影元素自然大重牌按主元素路由对应几何形态
+    if (breakdown.primaryElement === 'frost') {
+      return {
+        kind: 'frost_flush',
+        shape: 'frost_crystal_hex',
+        emblemLabel: `霜门 · ${handName}${retriggerSuffix}`,
+        primaryColor: ELEMENT_META.frost.primaryColor,
+        secondaryColor: '#BFE8F0',
+        intensity: 2,
+        sizePx: 196,
+        durationMs: 600,
+      };
+    }
+    if (breakdown.primaryElement === 'thunder') {
+      return {
+        kind: 'thunder_straight',
+        shape: 'lightning_sigil_ring',
+        emblemLabel: `雷门 · ${handName}${retriggerSuffix}`,
+        primaryColor: ELEMENT_META.thunder.primaryColor,
+        secondaryColor: '#F2B35B',
+        intensity: 2,
+        sizePx: 196,
+        durationMs: 600,
+      };
+    }
+    return {
+      kind: 'ember_companion',
+      shape: 'ember_flame_halo',
+      emblemLabel: `烬门 · ${handName}${retriggerSuffix}`,
+      primaryColor: ELEMENT_META.ember.primaryColor,
+      secondaryColor: '#F2B35B',
+      intensity: 2,
+      sizePx: 196,
+      durationMs: 600,
+    };
+  }
+
+  // 5. 烬门伴弃大散牌（≥3 张）或非融合烬两对 -> 朱砂莲焰空心环
+  if (
+    breakdown.primaryElement === 'ember' &&
+    ((handType === 'high_card' && breakdown.playedCardIds.length >= 3) || handType === 'two_pair')
+  ) {
+    const isCompanion = handType === 'high_card';
+    return {
+      kind: 'ember_companion',
+      shape: 'ember_flame_halo',
+      emblemLabel: `${isCompanion ? '烬门 · 孤烛祭牌' : '烬门 · 劫火两对'}${retriggerSuffix}`,
+      primaryColor: ELEMENT_META.ember.primaryColor,
+      secondaryColor: '#F2B35B',
+      intensity: isCompanion || breakdown.retriggerCount > 0 ? 3 : 2,
+      sizePx: isCompanion || breakdown.retriggerCount > 0 ? 214 : 186,
+      durationMs: 620,
+    };
+  }
+
+  // 6. 非融合两对按主元素给出中阶差异化爆发形态
+  if (handType === 'two_pair') {
+    if (breakdown.primaryElement === 'frost') {
+      return {
+        kind: 'frost_flush',
+        shape: 'frost_crystal_hex',
+        emblemLabel: `霜门 · 两对${retriggerSuffix}`,
+        primaryColor: ELEMENT_META.frost.primaryColor,
+        secondaryColor: '#BFE8F0',
+        intensity: 2,
+        sizePx: 186,
+        durationMs: 580,
+      };
+    }
+    if (breakdown.primaryElement === 'thunder') {
+      return {
+        kind: 'thunder_straight',
+        shape: 'lightning_sigil_ring',
+        emblemLabel: `雷门 · 两对${retriggerSuffix}`,
+        primaryColor: ELEMENT_META.thunder.primaryColor,
+        secondaryColor: '#F2B35B',
+        intensity: 2,
+        sizePx: 186,
+        durationMs: 580,
+      };
+    }
+    return {
+      kind: 'shadow_heavy',
+      shape: 'shadow_crescent_cross',
+      emblemLabel: `影门 · 两对${retriggerSuffix}`,
+      primaryColor: ELEMENT_META.shadow.primaryColor,
+      secondaryColor: '#D6C2EE',
+      intensity: 2,
+      sizePx: 186,
+      durationMs: 580,
+    };
+  }
+
+  // 7. 常规对子 / ≥3 张非烬散牌 -> 轻盈主元素水墨波纹
+  return {
+    kind: 'element_standard',
+    shape: 'ink_ripple',
+    emblemLabel: '',
+    primaryColor: elMeta.primaryColor,
+    secondaryColor: elMeta.secondaryColor,
+    intensity: 1,
+    sizePx: 132,
+    durationMs: 480,
+  };
+}
+
 /**
  * 判断手牌区是否应进入温和下沉收敛态（`.is-idle-tucked`）：
  * - 仅当未选牌（selectedCount === 0）且未满手进入燃尽倒计时（handCount < handLimit）时收敛，
