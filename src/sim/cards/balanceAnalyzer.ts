@@ -3270,7 +3270,7 @@ function buildCompanionHighCardCandidate(
   if (hand.length === 0) return null;
   const maxSize = Math.min(5, targetSize, hand.length);
 
-  // 1. 先选主计分牌：优先高点烬牌（享焚书生 +50% 与烬门共鸣），其次最高点
+  // 1. 先选主计分牌：优先高点烬牌（享焚书生 2× 筹码与烬门共鸣），其次最高点
   let leadIdx = 0;
   let bestLeadScore = -1;
   for (let i = 0; i < hand.length; i++) {
@@ -4132,7 +4132,7 @@ function runShopNightForArchetype(
           }
         }
       }
-      // 染高点非烬牌 -> 烬（吃满焚书生 +50% 与余烬）
+      // 染高点非烬牌 -> 烬（吃满焚书生 2× 筹码与余烬）
       const dyeTarget = player.deck
         .filter((c) => c.element !== 'ember' && c.rank >= 7)
         .sort((a, b) => b.rank - a.rank)[0];
