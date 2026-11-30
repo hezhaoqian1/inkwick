@@ -1,4 +1,9 @@
-import { applySealToCard, createInitialDeck, DEFAULT_DRAW_INTERVAL } from '../cards';
+import {
+  applySealToCard,
+  createInitialDeck,
+  DEFAULT_DRAW_INTERVAL,
+  NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+} from '../cards';
 import type { HandBaseStats } from '../cards';
 import type { Card, HandType, WalkerId, WeaponId, WickState } from '../contracts';
 import { hashSeed, SeededRng } from '../core/rng';
@@ -42,6 +47,8 @@ export interface RunSessionInitInput {
   readonly wickPoolMode?: ShopWickPoolMode;
   /** 供无头平衡模拟器一键全解锁 */
   readonly unlockAllOverride?: boolean;
+  /** 可选显式开关第一夜教学起手牌序；未传时对标准 1 阶全新档（totalRuns === 0 且非 unlockAllOverride）自动开启 */
+  readonly tutorialOpening?: boolean;
 }
 
 export interface RunSessionSetup {
@@ -52,6 +59,10 @@ export interface RunSessionSetup {
   readonly lampModifiers: CumulativeLampTierModifiers;
   readonly runSeed: number;
   readonly initialDeck: readonly Card[];
+  /** 是否启用第一夜新玩家教学起手牌序（保证可自然凑出对子与顺子各一次，第 2 夜起恢复正常随机） */
+  readonly isNight1TutorialDeck: boolean;
+  /** 若启用第一夜教学起手牌序，提供钉在抽牌堆顶部的 12 张牌 ID（供 CardEngine / CombatSim 直接透传） */
+  readonly night1OpeningCardIds?: readonly string[];
   readonly initialPlayer: ShopPlayerSnapshot;
   readonly shopConfig: ShopConfig;
   /** 来自灯阶与每日异象的外部夜市物价倍率（可叠乘在行者/商灯物价倍率之上） */
@@ -263,6 +274,15 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
   };
 
+  const isNight1TutorialDeck =
+    !isDailyChallenge &&
+    lampTier === 1 &&
+    (input.tutorialOpening ??
+      (input.save.lifetimeStats.totalRuns === 0 && input.unlockAllOverride !== true));
+  const night1OpeningCardIds = isNight1TutorialDeck
+    ? NIGHT1_TUTORIAL_OPENING_CARD_IDS
+    : undefined;
+
   return {
     isDailyChallenge,
     dailyConfig,
@@ -271,6 +291,8 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     lampModifiers,
     runSeed,
     initialDeck: deck,
+    isNight1TutorialDeck,
+    ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
     initialPlayer,
     shopConfig,
     metaShopPriceMult,

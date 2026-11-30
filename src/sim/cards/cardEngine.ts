@@ -101,6 +101,8 @@ export interface CardEngineOptions {
   readonly cardBonusChips?: Readonly<Record<string, number>>;
   /** 可选自定义事件连锁深度上限（硬钳位在 [0, MAX_COMBAT_EVENT_CASCADE_DEPTH]，默认 3） */
   readonly maxCascadeDepth?: number;
+  /** 可选：第一夜新玩家教学定向起手牌 ID 序列（仅在第 1 夜生效，第 2 夜起自动恢复正常随机洗牌） */
+  readonly night1TutorialOpeningCardIds?: readonly string[];
 }
 
 export interface ResetForNightOptions {
@@ -109,6 +111,8 @@ export interface ResetForNightOptions {
   readonly handLimit?: number;
   /** 可选覆盖本夜开局起手摸牌数（未传则回退 CardEngineOptions.openingDrawCount ?? 0） */
   readonly openingDrawCount?: number;
+  /** 可选覆盖第 1 夜教学定向起手牌 ID 序列（仅在 night === 1 时生效） */
+  readonly night1TutorialOpeningCardIds?: readonly string[];
 }
 
 export interface ResetForNightResult {
@@ -412,10 +416,21 @@ export class CardEngine implements CardEnginePort {
   private lastDrawCascadeTick: number | null = null;
   private drawCascadesThisTick = 0;
   private readonly drawCascadeCardIdsThisTick = new Set<string>();
+  /** 构造时预设的第一夜教学起手牌序，在首次 startNight(1) 消费后即清零，第 2 夜起绝不复用 */
+  private pendingNight1TutorialCardIds: readonly string[] | null = null;
 
   constructor(options: CardEngineOptions) {
     const initialDeck = options.deck ?? createInitialDeck();
-    this.state = createDeckState(initialDeck, options.rng, options.config);
+    const initialTutorialIds =
+      options.night1TutorialOpeningCardIds && options.night1TutorialOpeningCardIds.length > 0
+        ? options.night1TutorialOpeningCardIds.slice()
+        : null;
+    this.pendingNight1TutorialCardIds = initialTutorialIds;
+    const initialConfig: DeckConfig | undefined =
+      initialTutorialIds && !options.config?.pinnedTopCardIds
+        ? { ...options.config, pinnedTopCardIds: initialTutorialIds }
+        : options.config;
+    this.state = createDeckState(initialDeck, options.rng, initialConfig);
     this.baseMaxHandSize = this.state.maxHandSize;
     this.baseCastCooldown = this.state.castCooldownDuration;
     this.defaultOpeningDrawCount =
@@ -475,6 +490,9 @@ export class CardEngine implements CardEnginePort {
     h = fnvMixMicros(h, st.castCooldownRemaining);
     h = fnvMixInt32(h, st.burnedCountThisNight);
     h = fnvMixInt32(h, st.reshuffleCount);
+    if ((st.pinnedDrawCount ?? 0) > 0) {
+      h = fnvMixInt32(h, st.pinnedDrawCount!);
+    }
 
     h = fnvMixCardPile(h, st.drawPile);
     h = fnvMixCardPile(h, st.hand);
@@ -668,10 +686,21 @@ export class CardEngine implements CardEnginePort {
         : this.baseMaxHandSize;
     this.baseMaxHandSize = baseLimit;
     const effectiveLimit = clampEffectiveHandLimit(baseLimit, this.passiveMods.maxHandSizeDelta);
+    const night1TutorialIds =
+      safeNight === 1
+        ? (options?.night1TutorialOpeningCardIds ??
+            options?.config?.pinnedTopCardIds ??
+            this.pendingNight1TutorialCardIds ??
+            undefined)
+        : options?.config?.pinnedTopCardIds;
+    this.pendingNight1TutorialCardIds = null;
     this.state = createDeckState(deckToShuffle, rng, {
       maxHandSize: effectiveLimit,
       drawInterval: options?.config?.drawInterval ?? this.state.drawInterval,
       castCooldown: options?.config?.castCooldown ?? this.passiveMods.effectiveCastCooldown,
+      ...(night1TutorialIds && night1TutorialIds.length > 0
+        ? { pinnedTopCardIds: night1TutorialIds }
+        : {}),
     });
 
     this.currentNight = safeNight;
@@ -764,10 +793,14 @@ export class CardEngine implements CardEnginePort {
           : this.baseMaxHandSize;
       this.baseMaxHandSize = baseLimit;
       const effectiveLimit = clampEffectiveHandLimit(baseLimit, this.passiveMods.maxHandSizeDelta);
+      this.pendingNight1TutorialCardIds = null;
       this.state = createDeckState(deck, rng, {
         maxHandSize: effectiveLimit,
         drawInterval: config?.drawInterval ?? this.state.drawInterval,
         castCooldown: config?.castCooldown ?? this.passiveMods.effectiveCastCooldown,
+        ...(config?.pinnedTopCardIds && config.pinnedTopCardIds.length > 0
+          ? { pinnedTopCardIds: config.pinnedTopCardIds }
+          : {}),
       });
       this.dashesRecently = 0;
       this.dashExpiryTimers = [];

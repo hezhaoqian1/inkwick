@@ -19,7 +19,11 @@ import {
 } from '../../src/sim/shop';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop';
 import { SeededRng } from '../../src/sim/core/rng';
-import { createCardEngine, evaluateHand } from '../../src/sim/cards';
+import {
+  NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+  createCardEngine,
+  evaluateHand,
+} from '../../src/sim/cards';
 import { HAND_BASE_STATS } from '../../src/data/hands';
 import { calculateShopInterest } from '../../src/data/shop';
 import { SECTS } from '../../src/data/sects';
@@ -589,5 +593,100 @@ describe('meta/runSession — 单局开局编排器与结算闭环', () => {
     }
     // 防未用 import 提示
     expect(evaluateHand(pairCards).handType).toBe('pair');
+  });
+
+  it('第一夜教学牌组门控：仅全新存档标准灯阶 1 自动启用，老存档/每日/高灯阶/无头模拟自动关闭并支持显式覆写', () => {
+    const freshSave = createDefaultMetaSave();
+
+    // 1. 新手首次开局（totalRuns=0, 标准模式, 灯阶 1）自动启用
+    const firstRun = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'fresh-new-player',
+      save: freshSave,
+    });
+    expect(firstRun.isNight1TutorialDeck).toBe(true);
+    expect(firstRun.night1OpeningCardIds).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS);
+
+    // 端到端喂给 CardEngine：首 5 张必为对子 6 + 顺子胚
+    const rng = new SeededRng(firstRun.runSeed);
+    const engine = createCardEngine({
+      deck: firstRun.initialDeck,
+      rng,
+      openingDrawCount: 5,
+      night1TutorialOpeningCardIds: firstRun.night1OpeningCardIds,
+    });
+    engine.startNight(1, firstRun.walkerId, rng);
+    expect(engine.getHand().map((c) => c.id)).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5));
+
+    // 2. 已有过对局的老存档（totalRuns >= 1）自动关闭
+    const veteranSave = {
+      ...freshSave,
+      lifetimeStats: { ...freshSave.lifetimeStats, totalRuns: 1 },
+    };
+    const veteranRun = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'veteran-player',
+      save: veteranSave,
+    });
+    expect(veteranRun.isNight1TutorialDeck).toBe(false);
+    expect(veteranRun.night1OpeningCardIds).toBeUndefined();
+
+    // 3. 高灯阶 (>=2)、每日挑战、unlockAllOverride（无头平衡模拟器）均自动关闭
+    const tier2Run = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 2,
+      seed: 't2-fresh',
+      save: freshSave,
+    });
+    expect(tier2Run.isNight1TutorialDeck).toBe(false);
+    expect(tier2Run.night1OpeningCardIds).toBeUndefined();
+
+    const dailyRun = createRunSessionSetup({
+      isDailyChallenge: true,
+      dateKey: '2026-11-30',
+      save: freshSave,
+    });
+    expect(dailyRun.isNight1TutorialDeck).toBe(false);
+    expect(dailyRun.night1OpeningCardIds).toBeUndefined();
+
+    const headlessSimRun = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'sim-run',
+      save: freshSave,
+      unlockAllOverride: true,
+    });
+    expect(headlessSimRun.isNight1TutorialDeck).toBe(false);
+    expect(headlessSimRun.night1OpeningCardIds).toBeUndefined();
+
+    // 4. 显式 tutorialOpening 开关：可为新存档关闭，也可为老存档标准灯阶 1 强制开启（每日/高灯阶仍禁开）
+    const explicitOff = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'fresh-off',
+      save: freshSave,
+      tutorialOpening: false,
+    });
+    expect(explicitOff.isNight1TutorialDeck).toBe(false);
+
+    const explicitOn = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'vet-on',
+      save: veteranSave,
+      tutorialOpening: true,
+    });
+    expect(explicitOn.isNight1TutorialDeck).toBe(true);
+    expect(explicitOn.night1OpeningCardIds).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS);
+
+    const forcedOnDaily = createRunSessionSetup({
+      isDailyChallenge: true,
+      dateKey: '2026-11-30',
+      save: freshSave,
+      tutorialOpening: true,
+    });
+    expect(forcedOnDaily.isNight1TutorialDeck).toBe(false);
   });
 });

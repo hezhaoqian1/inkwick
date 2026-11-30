@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addCardToDeck,
   applySealToCard,
+  buildTutorialOpeningDrawPile,
   collectPassiveRuleModifiers,
   commitCast,
   createCardEngine,
@@ -14,10 +15,12 @@ import {
   drawSpecificElementCards,
   duplicateCardInDeck,
   dyeCardElement,
+  evaluateHand,
   getActiveDeckSize,
   incinerateCardFromDeck,
   INK_SEAL_BURST_CHIPS,
   MIN_CAST_COOLDOWN,
+  NIGHT1_TUTORIAL_OPENING_CARD_IDS,
   removeCardsFromDeck,
   shuffleCards,
   stepDeckTimers,
@@ -1693,5 +1696,150 @@ describe('牌面状态机边界情况 — 洗牌、弃牌、燃尽与跨夜守�
     const withTemp = mk({}, true, 8);
     expect(base.engine.getDeterminismHash()).not.toBe(withBonus.engine.getDeterminismHash());
     expect(base.engine.getDeterminismHash()).not.toBe(withTemp.engine.getDeterminismHash());
+  });
+});
+
+describe('deck & CardEngine — 第一夜教学定向牌序（对子 + 顺子双保底与零老玩家漂移）', () => {
+  it('NIGHT1_TUTORIAL_OPENING_CARD_IDS 保证首 5 张必有对子 6、续摸 2 张必成 2-3-4-5-6 顺子，且含三条/误弃双容错', () => {
+    const deck = createInitialDeck();
+    const byId = new Map(deck.map((c) => [c.id, c]));
+
+    // 12 张全部存在于标准 40 张初始牌组且无重复
+    expect(NIGHT1_TUTORIAL_OPENING_CARD_IDS).toHaveLength(12);
+    expect(new Set(NIGHT1_TUTORIAL_OPENING_CARD_IDS).size).toBe(12);
+    const curated = NIGHT1_TUTORIAL_OPENING_CARD_IDS.map((id) => {
+      const card = byId.get(id);
+      expect(card).toBeDefined();
+      return card!;
+    });
+
+    // 首 5 张：唯一成牌为对子 6（无同素/无顺子/无三条），同时埋入 2-3-4 顺子胚
+    const opening5 = curated.slice(0, 5);
+    expect(evaluateHand(opening5).handType).toBe('pair');
+    expect(evaluateHand(opening5.slice(0, 2)).handType).toBe('pair');
+    expect(opening5.slice(0, 2).map((c) => c.rank)).toEqual([6, 6]);
+
+    // 打出对子 6 后补摸 #6-#7（影5、雷6）：手牌 [烬2, 霜3, 雷4, 影5, 雷6] 精确构成 5 张顺子，且前 6 张覆盖四元素
+    const straightHand = [...opening5.slice(2), curated[5]!, curated[6]!];
+    expect(evaluateHand(straightHand).handType).toBe('straight');
+    expect(new Set(curated.slice(0, 6).map((c) => c.element)).size).toBe(4);
+
+    // 容错路径 A：若玩家把三张 6 合成三条打出，补摸 #8（烬1）仍能凑出 1-2-3-4-5 顺子
+    const tripsRecovery = [curated[7]!, curated[2]!, curated[3]!, curated[4]!, curated[5]!];
+    expect(evaluateHand(tripsRecovery).handType).toBe('straight');
+
+    // 容错路径 B：若玩家误弃烬2，补摸 #9（霜7）仍能凑出 3-4-5-6-7 顺子；#10-#11 为备用对子 8-8
+    const misclickRecovery = [curated[3]!, curated[4]!, curated[5]!, curated[6]!, curated[8]!];
+    expect(evaluateHand(misclickRecovery).handType).toBe('straight');
+    expect(evaluateHand([curated[9]!, curated[10]!]).handType).toBe('pair');
+
+    // buildTutorialOpeningDrawPile 严格守恒 40 张牌组，置顶精确保序，其余 28 张确定性洗牌，且忽略非法/重复 ID
+    const p1 = buildTutorialOpeningDrawPile(deck, new SeededRng('tut-pile-1'), [
+      ...NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+      'card_ember_6',
+      'non_existent_card',
+    ]);
+    const p2 = buildTutorialOpeningDrawPile(deck, new SeededRng('tut-pile-1'));
+    expect(p1.pinnedCount).toBe(12);
+    expect(p1.drawPile).toHaveLength(40);
+    expect(p1.drawPile.slice(0, 12).map((c) => c.id)).toEqual([...NIGHT1_TUTORIAL_OPENING_CARD_IDS]);
+    expect(p1.drawPile.map((c) => c.id)).toEqual(p2.drawPile.map((c) => c.id));
+    expect(new Set(p1.drawPile.map((c) => c.id)).size).toBe(40);
+  });
+
+  it('CardEngine 第 1 夜按序摸出教学牌（无面伶/寒江客亦不破坏），第 2 夜自动恢复正常洗牌，非教学局零哈希漂移', () => {
+    const deck = createInitialDeck();
+
+    // 1. 常规非教学局：不传 night1TutorialOpeningCardIds 时 pinnedDrawCount 缺失，哈希与行为与既有完全一致
+    const stdRngA = new SeededRng('no-tut-drift');
+    const stdRngB = new SeededRng('no-tut-drift');
+    const stdA = createCardEngine({ deck, rng: stdRngA, openingDrawCount: 5 });
+    const stdB = createCardEngine({ deck, rng: stdRngB, openingDrawCount: 5 });
+    stdA.startNight(1, 'lantern_bearer', stdRngA);
+    stdB.startNight(1, 'lantern_bearer', stdRngB);
+    expect(stdA.getState().pinnedDrawCount).toBeUndefined();
+    expect(stdA.getHand().map((c) => c.id)).toEqual(stdB.getHand().map((c) => c.id));
+    expect(stdA.getDeterminismHash()).toBe(stdB.getDeterminismHash());
+
+    // 2. 教学局：第 1 夜精确按序发牌，连同无面伶权重抽牌也严格优先消耗教学置顶序列
+    const tutRng = new SeededRng('tut-night1-order');
+    const tutEngine = createCardEngine({
+      deck,
+      rng: tutRng,
+      openingDrawCount: 5,
+      night1TutorialOpeningCardIds: NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+    });
+    tutEngine.startNight(1, 'faceless_actor', tutRng);
+    expect(tutEngine.getHand().map((c) => c.id)).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5));
+    expect(tutEngine.getState().pinnedDrawCount).toBe(7);
+
+    // 施放对子 6 后再摸 2 张，精确拿到 影5、雷6，形成 2-3-4-5-6 顺子
+    const castPair = tutEngine.cast(
+      [0, 1],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'faceless_actor',
+        wicks: [],
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      tutRng,
+    );
+    expect(castPair).not.toBeNull();
+    expect(castPair!.handType).toBe('pair');
+    tutEngine.drawCards(2, 8, tutRng);
+    expect(tutEngine.getHand().map((c) => c.id)).toEqual([
+      'card_ember_2',
+      'card_frost_3',
+      'card_thunder_4',
+      'card_shadow_5',
+      'card_thunder_6',
+    ]);
+    expect(tutEngine.getState().pinnedDrawCount).toBe(5);
+
+    // 冷却结束后打出 5 张顺子
+    tutEngine.tick(1.2, 1.0, 8, tutRng);
+    const castStraight = tutEngine.cast(
+      [0, 1, 2, 3, 4],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'faceless_actor',
+        wicks: [],
+        manualLevels: createBaseLevels(),
+        frozenTargetCount: 0,
+      },
+      tutRng,
+    );
+    expect(castStraight).not.toBeNull();
+    expect(castStraight!.handType).toBe('straight');
+
+    // 3. 寒江客第 1 夜开局定向摸 2 张霜牌时同步递减 pinnedDrawCount，后续 影5/雷6 依然严格按序发出
+    const frostRng = new SeededRng('tut-frost-n1');
+    const frostEngine = createCardEngine({
+      deck,
+      rng: frostRng,
+      openingDrawCount: 5,
+      night1TutorialOpeningCardIds: NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+    });
+    frostEngine.startNight(1, 'frost_wanderer', frostRng);
+    expect(frostEngine.getHand().slice(0, 5).map((c) => c.id)).toEqual(
+      NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5),
+    );
+    expect(frostEngine.getState().drawPile.slice(0, 2).map((c) => c.id)).toEqual([
+      'card_shadow_5',
+      'card_thunder_6',
+    ]);
+    expect(frostEngine.getState().pinnedDrawCount).toBe(6);
+
+    // 4. 进入第 2 夜后自动清零教学序列，恢复纯随机洗牌（pinnedDrawCount 为 undefined）
+    tutEngine.startNight(2, 'lantern_bearer', tutRng);
+    expect(tutEngine.getState().pinnedDrawCount).toBeUndefined();
+    expect(tutEngine.getHand().map((c) => c.id)).not.toEqual(
+      NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5),
+    );
   });
 });

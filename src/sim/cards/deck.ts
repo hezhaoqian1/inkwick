@@ -24,6 +24,11 @@ export interface DeckConfig {
   readonly maxHandSize?: number;
   readonly drawInterval?: number;
   readonly castCooldown?: number;
+  /**
+   * 可选：将指定卡牌 ID 按顺序钉在抽牌堆顶部（如第一夜新玩家教学牌序），
+   * 剩余牌照常确定性 Fisher-Yates 洗牌排在其后；未传或空数组时 100% 保持原洗牌行为。
+   */
+  readonly pinnedTopCardIds?: readonly string[];
 }
 
 export interface DeckState {
@@ -39,6 +44,79 @@ export interface DeckState {
   readonly castCooldownRemaining: number;
   readonly burnedCountThisNight: number;
   readonly reshuffleCount: number;
+  /** 抽牌堆顶部尚未摸完的定向教学牌张数（仅在 > 0 时存在，重洗或摸完归零） */
+  readonly pinnedDrawCount?: number;
+}
+
+/**
+ * 第一夜新玩家教学定向起手牌序（12 张，均取自标准 40 张初始牌组，剩余 28 张照常随机洗牌）：
+ * - 起手 5 张（#1–#5）：`烬6 + 霜6`（清晰「对子 6」）+ `烬2, 霜3, 雷4`（顺子伏笔，四元素齐备且不误凑同元素）；
+ * - 紧接 2 张（#6–#7）：`影5 + 雷6` 补齐 5 张「顺子 2-3-4-5-6」（不论先打对子还是 7 张手牌一起看，均可自然打出对子 + 顺子各一次）；
+ * - 兜底 5 张（#8–#12）：`烬1`（就算先打出三条 6 仍可凑 `1-2-3-4-5` 顺子）、`霜7`（误弃 `2` 仍可凑 `3-4-5-6-7` 顺子）、`雷8 + 影8`（第二组保底「对子 8」）、`烬9`。
+ */
+export const NIGHT1_TUTORIAL_OPENING_CARD_IDS: readonly string[] = [
+  'card_ember_6',
+  'card_frost_6',
+  'card_ember_2',
+  'card_frost_3',
+  'card_thunder_4',
+  'card_shadow_5',
+  'card_thunder_6',
+  'card_ember_1',
+  'card_frost_7',
+  'card_thunder_8',
+  'card_shadow_8',
+  'card_ember_9',
+] as const;
+
+/**
+ * 构造带顶部定向牌序的抽牌堆：
+ * - 按 `openingCardIds` 顺序抽取牌组中存在的对应卡牌置顶（自动去重并跳过缺失 ID，零崩）；
+ * - 其余牌经确定性 Fisher-Yates 洗牌接在其后，100% 保持原牌组多重集不变。
+ */
+export function buildTutorialOpeningDrawPile(
+  deck: readonly Card[],
+  rng: Rng,
+  openingCardIds: readonly string[] = NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+): { readonly drawPile: Card[]; readonly pinnedCount: number } {
+  if (openingCardIds.length === 0) {
+    return { drawPile: shuffleCards(deck, rng), pinnedCount: 0 };
+  }
+
+  const byId = new Map<string, Card>();
+  for (let i = 0; i < deck.length; i++) {
+    const c = deck[i]!;
+    byId.set(c.id, c);
+  }
+
+  const pinned: Card[] = [];
+  const pinnedIds = new Set<string>();
+  for (let i = 0; i < openingCardIds.length; i++) {
+    const id = openingCardIds[i]!;
+    if (pinnedIds.has(id)) continue;
+    const found = byId.get(id);
+    if (found) {
+      pinned.push(found);
+      pinnedIds.add(id);
+    }
+  }
+
+  if (pinned.length === 0) {
+    return { drawPile: shuffleCards(deck, rng), pinnedCount: 0 };
+  }
+
+  const rest: Card[] = [];
+  for (let i = 0; i < deck.length; i++) {
+    const c = deck[i]!;
+    if (!pinnedIds.has(c.id)) {
+      rest.push(c);
+    }
+  }
+
+  return {
+    drawPile: [...pinned, ...shuffleCards(rest, rng)],
+    pinnedCount: pinned.length,
+  };
 }
 
 export interface BurnedCardEvent {
@@ -124,11 +202,14 @@ export function createDeckState(
   }
 
   const masterCopy = deck.slice();
-  const shuffledDrawPile = shuffleCards(masterCopy, rng);
+  const hasPinned = Boolean(config?.pinnedTopCardIds && config.pinnedTopCardIds.length > 0);
+  const built = hasPinned
+    ? buildTutorialOpeningDrawPile(masterCopy, rng, config!.pinnedTopCardIds!)
+    : { drawPile: shuffleCards(masterCopy, rng), pinnedCount: 0 };
 
   return {
     masterDeck: masterCopy,
-    drawPile: shuffledDrawPile,
+    drawPile: built.drawPile,
     hand: [],
     discardPile: [],
     destroyedPile: [],
@@ -139,6 +220,7 @@ export function createDeckState(
     castCooldownRemaining: 0,
     burnedCountThisNight: 0,
     reshuffleCount: 0,
+    ...(built.pinnedCount > 0 ? { pinnedDrawCount: built.pinnedCount } : {}),
   };
 }
 
@@ -224,6 +306,10 @@ export function drawCards(
   let discardPile = state.discardPile.slice();
   let burnedCountThisNight = state.burnedCountThisNight;
   let reshuffleCount = state.reshuffleCount;
+  let pinnedDrawCount =
+    state.pinnedDrawCount !== undefined && Number.isFinite(state.pinnedDrawCount)
+      ? Math.min(drawPile.length, Math.max(0, Math.floor(state.pinnedDrawCount)))
+      : 0;
 
   const drawnCards: Card[] = [];
   const burnedCards: BurnedCardEvent[] = [];
@@ -239,9 +325,17 @@ export function drawCards(
       discardPile = [];
       reshuffled = true;
       reshuffleCount += 1;
+      pinnedDrawCount = 0;
     }
 
-    const nextCard = pickNextFromDrawPile(drawPile, rng, drawWeightByElement);
+    let nextCard: Card;
+    if (pinnedDrawCount > 0) {
+      // 定向教学牌序严格从牌顶按序摸出，不受无面伶权重抽牌打乱
+      nextCard = drawPile.shift()!;
+      pinnedDrawCount -= 1;
+    } else {
+      nextCard = pickNextFromDrawPile(drawPile, rng, drawWeightByElement);
+    }
 
     // 严格在重洗并抽出 nextCard 之后再执行满手 FIFO 燃尽：
     // 1) 刚燃尽进弃牌堆的旧牌绝不会被混入同一张摸牌触发的重洗中立刻摸回；
@@ -260,16 +354,22 @@ export function drawCards(
     drawnCards.push(nextCard);
   }
 
+  const nextState: DeckState = {
+    ...state,
+    drawPile,
+    hand,
+    discardPile,
+    maxHandSize: effectiveMaxHandSize,
+    burnedCountThisNight,
+    reshuffleCount,
+    ...(pinnedDrawCount > 0 ? { pinnedDrawCount } : { pinnedDrawCount: undefined }),
+  };
+  if (pinnedDrawCount === 0 && 'pinnedDrawCount' in nextState) {
+    delete (nextState as { pinnedDrawCount?: number }).pinnedDrawCount;
+  }
+
   return {
-    state: {
-      ...state,
-      drawPile,
-      hand,
-      discardPile,
-      maxHandSize: effectiveMaxHandSize,
-      burnedCountThisNight,
-      reshuffleCount,
-    },
+    state: nextState,
     drawnCards,
     burnedCards,
     reshuffled,
@@ -302,6 +402,10 @@ export function drawSpecificElementCards(
   let discardPile = state.discardPile.slice();
   let reshuffleCount = state.reshuffleCount;
   let reshuffled = false;
+  let pinnedDrawCount =
+    state.pinnedDrawCount !== undefined && Number.isFinite(state.pinnedDrawCount)
+      ? Math.min(drawPile.length, Math.max(0, Math.floor(state.pinnedDrawCount)))
+      : 0;
   const hand = state.hand.slice();
   const drawnCards: Card[] = [];
 
@@ -311,25 +415,35 @@ export function drawSpecificElementCards(
       discardPile = [];
       reshuffled = true;
       reshuffleCount += 1;
+      pinnedDrawCount = 0;
     }
     const idx = drawPile.findIndex((c) => c.element === element);
     if (idx === -1) {
       break;
     }
     const [card] = drawPile.splice(idx, 1);
+    if (idx < pinnedDrawCount) {
+      pinnedDrawCount = Math.max(0, pinnedDrawCount - 1);
+    }
     hand.push(card!);
     drawnCards.push(card!);
   }
 
+  const nextState: DeckState = {
+    ...state,
+    drawPile,
+    discardPile,
+    hand,
+    maxHandSize: effectiveMaxHandSize,
+    reshuffleCount,
+    ...(pinnedDrawCount > 0 ? { pinnedDrawCount } : { pinnedDrawCount: undefined }),
+  };
+  if (pinnedDrawCount === 0 && 'pinnedDrawCount' in nextState) {
+    delete (nextState as { pinnedDrawCount?: number }).pinnedDrawCount;
+  }
+
   return {
-    state: {
-      ...state,
-      drawPile,
-      discardPile,
-      hand,
-      maxHandSize: effectiveMaxHandSize,
-      reshuffleCount,
-    },
+    state: nextState,
     drawnCards,
     reshuffled,
   };
