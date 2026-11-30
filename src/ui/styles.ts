@@ -517,15 +517,15 @@ const INKWICK_UI_CSS = `
 /* --------------------- Build Quick-Peek Drawer (宣纸卷轴) --------------------- */
 .iw-build-drawer {
   position: absolute;
-  top: 118px;
+  top: 110px;
   right: 14px;
-  width: 300px;
-  max-height: calc(100% - 300px);
+  width: 336px;
+  max-height: calc(100% - 268px);
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 8px 11px;
   display: none;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   z-index: 26;
 }
 .iw-build-drawer.is-open {
@@ -533,13 +533,13 @@ const INKWICK_UI_CSS = `
   animation: iw-drawer-in 150ms ease-out;
 }
 .iw-drawer-section-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 800;
   color: ${UI_THEME.lanternWarm};
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 3px;
-  margin-bottom: 5px;
-  letter-spacing: 0.06em;
+  padding-bottom: 2px;
+  margin-bottom: 3px;
+  letter-spacing: 0.05em;
 }
 .iw-paper-panel .iw-drawer-section-title {
   font-weight: 900;
@@ -549,8 +549,9 @@ const INKWICK_UI_CSS = `
 .iw-drawer-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.28;
 }
 .iw-drawer-row {
   display: flex;
@@ -2807,6 +2808,79 @@ const INKWICK_UI_CSS = `
   border-left: 3px solid ${UI_THEME.lanternWarm};
   color: #FFF6DC;
   box-shadow: 0 0 8px rgba(242, 179, 91, 0.35);
+}
+.iw-paper-panel .iw-owned-item-pill {
+  background: rgba(247, 241, 229, 0.94);
+  border: 1px solid rgba(26, 23, 20, 0.24);
+  border-left: 3px solid var(--item-accent, #7A8E96);
+  color: ${UI_THEME.inkDarkText};
+}
+.iw-paper-panel .iw-owned-item-pill.is-legendary {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: rgba(154, 102, 22, 0.62);
+  border-left: 3px solid #C6831E;
+  color: #2B1E0D;
+}
+
+.iw-weapon-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  background: rgba(21, 18, 14, 0.68);
+  border: 1px solid rgba(233, 225, 207, 0.22);
+  border-left: 3px solid var(--wp-c, #BFA272);
+  color: #EFE6D2;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.iw-weapon-tier-pill.is-tier-4 {
+  background: rgba(242, 179, 91, 0.15);
+  border-color: rgba(242, 179, 91, 0.56);
+  color: #FFF4D6;
+}
+.iw-weapon-tier-badge {
+  font-size: 9.5px;
+  font-weight: 900;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(233, 225, 207, 0.14);
+  color: var(--wp-c, #FFEBB8);
+}
+.iw-weapon-tier-pill.is-tier-4 .iw-weapon-tier-badge {
+  background: rgba(242, 179, 91, 0.26);
+  color: #FFF4D6;
+}
+.iw-weapon-tier-meta {
+  font-size: 10px;
+  font-weight: 500;
+  color: #B8AC97;
+}
+.iw-paper-panel .iw-weapon-tier-pill {
+  background: rgba(247, 241, 229, 0.94);
+  border: 1px solid rgba(26, 23, 20, 0.24);
+  border-left: 3px solid var(--wp-c, #BFA272);
+  color: ${UI_THEME.inkDarkText};
+}
+.iw-paper-panel .iw-weapon-tier-pill.is-tier-4 {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: rgba(154, 102, 22, 0.62);
+  color: #2B1E0D;
+}
+.iw-paper-panel .iw-weapon-tier-badge {
+  background: rgba(26, 23, 20, 0.1);
+  color: ${UI_THEME.inkDarkText};
+}
+.iw-paper-panel .iw-weapon-tier-pill.is-tier-4 .iw-weapon-tier-badge {
+  background: rgba(154, 102, 22, 0.26);
+  color: #2B1E0D;
+}
+.iw-paper-panel .iw-weapon-tier-meta {
+  color: ${UI_THEME.inkDarkMuted};
 }
 
 /* Card Pack Pick Overlay (3-4 cards side-by-side) */

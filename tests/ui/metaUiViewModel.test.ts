@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { WalkerId } from '../../src/sim/contracts';
+import { HudUI } from '../../src/ui/HudUI';
+import { RunResultUI } from '../../src/ui/RunResultUI';
+import { META_STYLE_ELEMENT_ID } from '../../src/ui/metaStyles';
 import {
   DEFAULT_ACCESSIBILITY_SETTINGS,
   DEFAULT_LAMP_RANK_MODIFIERS,
   KEYBIND_CHEATSHEET,
+  WEAPON_TIER_ACCENT_COLORS,
   buildWalkerSelectCards,
+  buildWeaponBuildSnapshot,
   clampLampRank,
   computeRunMetricsView,
+  formatOwnedItemTooltip,
   getCumulativeLampModifiers,
   normalizeSeedInput,
   sanitizeAccessibilitySettings,
   type RunResultSummary,
 } from '../../src/ui/metaUiViewModel';
+import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
 
 describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
   it('builds all 6 walker select cards, always keeps lantern_bearer unlocked, and tracks selectable lamp ranks', () => {
@@ -148,5 +155,255 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(KEYBIND_CHEATSHEET.length).toBeGreaterThanOrEqual(6);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Space'))).toBe(true);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Tab'))).toBe(true);
+  });
+
+  it('builds T1-T4 weapon snapshots, owned Night Market items summary, and renders them cleanly in RunResultUI & HudUI Tab drawer', () => {
+    const snapshots = buildWeaponBuildSnapshot([
+      { id: 'talisman_dart', tier: 4, cooldownRemaining: 0 },
+      { id: 'lantern_flame', tier: 2, cooldownRemaining: 0 },
+    ]);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]).toMatchObject({
+      id: 'talisman_dart',
+      name: '符镖',
+      tier: 4,
+      accentColor: WEAPON_TIER_ACCENT_COLORS[4],
+    });
+    expect(snapshots[0]!.tooltipText).toContain('符镖 · T4');
+    expect(snapshots[0]!.tooltipText).toContain('三连镖');
+    expect(snapshots[1]!.accentColor).toBe(WEAPON_TIER_ACCENT_COLORS[2]);
+
+    const summary: RunResultSummary = {
+      victory: true,
+      reachedNight: 20,
+      walkerId: 'lantern_bearer',
+      lampRank: 3,
+      seed: 'INK-5CAT',
+      durationSeconds: 1500,
+      totalCasts: 165,
+      cardsDrawn: 240,
+      cardsBurnedOut: 16,
+      highestSingleScore: 392400,
+      totalKills: 2510,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'talisman_dart', tier: 4, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 3, cooldownRemaining: 0 },
+      ],
+      ownedItemIds: [
+        'bamboo_sandals',
+        'celestial_script_casket',
+        'bamboo_sandals',
+        'jade_dice',
+      ],
+      manualLevels: { two_pair: 4, full_house: 3 },
+      newUnlocks: [],
+    };
+
+    const vm = computeRunMetricsView(summary);
+    expect(vm.weaponSnapshots).toHaveLength(2);
+    expect(vm.totalOwnedItemsCount).toBe(4);
+    expect(vm.ownedItems.map((e) => e.itemId)).toEqual([
+      'celestial_script_casket',
+      'jade_dice',
+      'bamboo_sandals',
+    ]);
+    expect(formatOwnedItemTooltip(vm.ownedItems[0]!)).toContain('天书金匣（绝品 · 唯一）');
+
+    class MockEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      children: MockEl[] = [];
+      parent: MockEl | null = null;
+      ownerDocument: MockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: MockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: MockEl): MockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findAll(pred: (el: MockEl) => boolean): MockEl[] {
+        const res: MockEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+
+    class MockDoc {
+      defaultView = null;
+      head: MockEl;
+      private byId = new Map<string, MockEl>();
+      constructor() {
+        this.head = new MockEl(this, 'head');
+      }
+      getElementById(id: string): MockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MockEl {
+        const el = new MockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MockDoc();
+    const resultRoot = new MockEl(doc, 'div');
+    const resultUI = new RunResultUI();
+    resultUI.mount(resultRoot as unknown as HTMLElement);
+    try {
+      resultUI.update(summary);
+      const uiCss = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(uiCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(uiCss).toContain('.iw-paper-panel .iw-weapon-tier-pill');
+      expect(uiCss).toContain('.iw-paper-panel .iw-weapon-tier-pill.is-tier-4 .iw-weapon-tier-badge');
+      expect(uiCss).toContain('.iw-paper-panel .iw-owned-item-pill');
+      expect(metaCss).toContain('.iw-result-body');
+      expect(metaCss).toContain('.iw-result-actions');
+
+      const wpPills = resultRoot.findAll((e) => e.classList.contains('iw-weapon-tier-pill'));
+      expect(wpPills).toHaveLength(2);
+      expect(wpPills[0]!.classList.contains('is-tier-4')).toBe(true);
+      expect(wpPills[0]!.allText()).toContain('符镖');
+      expect(wpPills[0]!.allText()).toContain('T4');
+      expect(wpPills[0]!.title).toContain('三连镖');
+
+      const ownedPills = resultRoot.findAll((e) => e.classList.contains('iw-owned-item-pill'));
+      expect(ownedPills).toHaveLength(3);
+      expect(ownedPills[0]!.classList.contains('is-legendary')).toBe(true);
+      expect(ownedPills[0]!.textContent).toBe('天书金匣');
+      expect(ownedPills[2]!.textContent).toBe('青竹草履 ×2');
+
+      const resultText = resultRoot.allText();
+      expect(resultText).toContain('已持夜市器物（4 件）');
+      expect(resultText).not.toMatch(
+        /\b(talisman_dart|lantern_flame|celestial_script_casket|bamboo_sandals|jade_dice|common|uncommon|rare|legendary)\b/i,
+      );
+
+      // 向后兼容：省略 ownedItemIds 时不渲染「已持夜市器物」区块
+      resultUI.update({ ...summary, ownedItemIds: undefined });
+      expect(resultRoot.findAll((e) => e.classList.contains('iw-owned-item-pill'))).toHaveLength(0);
+      expect(resultRoot.allText()).not.toContain('已持夜市器物');
+    } finally {
+      resultUI.destroy();
+    }
+
+    // HudUI Tab 构筑抽屉同步支持可选 weapons 与 ownedItemIds 并随变更脏键刷新
+    const hudRoot = new MockEl(doc, 'div');
+    const hud = new HudUI();
+    hud.mount(hudRoot as unknown as HTMLElement);
+    hud.toggleBuildDrawer(true);
+    try {
+      hud.update({
+        night: 12,
+        remainingSeconds: 30,
+        hp: 90,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 80,
+        walkerId: 'lantern_bearer',
+        wicks: summary.wicks,
+        weapons: summary.weapons,
+        ownedItemIds: summary.ownedItemIds,
+        manualLevels: summary.manualLevels,
+      });
+
+      const drawer = hudRoot.findAll((e) => e.classList.contains('iw-build-drawer'))[0]!;
+      expect(drawer.allText()).toContain('已装兵刃（2 / 6）');
+      expect(drawer.allText()).toContain('已持夜市器物（4 件）');
+      expect(drawer.findAll((e) => e.classList.contains('iw-weapon-tier-pill'))).toHaveLength(2);
+      expect(drawer.findAll((e) => e.classList.contains('iw-owned-item-pill'))).toHaveLength(3);
+
+      // 脏键校验：新增一件器物后即时刷新至 5 件
+      hud.update({
+        night: 12,
+        remainingSeconds: 29,
+        hp: 90,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 80,
+        walkerId: 'lantern_bearer',
+        wicks: summary.wicks,
+        weapons: summary.weapons,
+        ownedItemIds: [...summary.ownedItemIds!, 'jade_heart_pitcher'],
+        manualLevels: summary.manualLevels,
+      });
+      expect(drawer.allText()).toContain('已持夜市器物（5 件）');
+      expect(drawer.findAll((e) => e.classList.contains('iw-owned-item-pill'))).toHaveLength(4);
+      expect(drawer.allText()).not.toMatch(
+        /\b(talisman_dart|lantern_flame|celestial_script_casket|jade_heart_pitcher|common|uncommon|rare|legendary)\b/i,
+      );
+    } finally {
+      hud.destroy();
+    }
   });
 });

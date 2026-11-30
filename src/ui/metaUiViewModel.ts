@@ -2,8 +2,10 @@ import {
   ELEMENT_META,
   HAND_BASE_STATS,
   SECTS,
+  SHOP_WEAPON_SPECS_BY_ID,
   WALKERS,
   WICKS_BY_ID,
+  formatWeaponTierStatSummary,
   type WalkerDefinition,
 } from '../data';
 import {
@@ -11,7 +13,9 @@ import {
   MAX_NIGHTS,
   type ManualLevelMap,
   type WalkerId,
+  type WeaponId,
   type WeaponInstance,
+  type WeaponTier,
   type WickState,
 } from '../sim/contracts';
 import {
@@ -22,10 +26,33 @@ import {
   type MetaSettings,
 } from '../sim/meta';
 import {
+  buildOwnedItemsSummary,
+  type OwnedItemSummaryEntry,
+} from './shopViewModel';
+import { UI_THEME } from './styles';
+import {
   computeSectResonanceView,
   formatNightTimer,
   type SectResonanceItem,
 } from './viewModels';
+
+export const WEAPON_TIER_ACCENT_COLORS: Readonly<Record<WeaponTier, string>> = {
+  1: '#BFA272',
+  2: UI_THEME.elements.frost,
+  3: '#9A6BB8',
+  4: UI_THEME.lanternWarm,
+};
+
+export interface WeaponBuildSnapshotItem {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly tier: WeaponTier;
+  readonly roleTag: string;
+  readonly accentColor: string;
+  readonly statSummary: string;
+  readonly perk: string;
+  readonly tooltipText: string;
+}
 
 export type RunStartMode = 'standard' | 'daily';
 
@@ -88,6 +115,7 @@ export interface RunResultSummary {
   readonly totalKills: number;
   readonly wicks: readonly WickState[];
   readonly weapons: readonly WeaponInstance[];
+  readonly ownedItemIds?: readonly string[];
   readonly manualLevels: Readonly<Partial<ManualLevelMap>>;
   readonly newUnlocks: readonly RunUnlockReward[];
 }
@@ -105,6 +133,9 @@ export interface RunMetricsViewModel {
   readonly highestSingleScoreText: string;
   readonly totalKillsText: string;
   readonly sectResonances: readonly SectResonanceItem[];
+  readonly weaponSnapshots: readonly WeaponBuildSnapshotItem[];
+  readonly ownedItems: readonly OwnedItemSummaryEntry[];
+  readonly totalOwnedItemsCount: number;
   readonly upgradedManuals: readonly {
     readonly name: string;
     readonly level: number;
@@ -200,6 +231,60 @@ export function buildWalkerSelectCards(
   });
 }
 
+/** 构建兵刃 T1–T4 彩阶快照（供战中 Tab 抽屉与结算卷轴复盘共用，100% 复用 SHOP_WEAPON_SPECS） */
+export function buildWeaponBuildSnapshot(
+  weapons: readonly WeaponInstance[] | undefined,
+): readonly WeaponBuildSnapshotItem[] {
+  if (!weapons || weapons.length === 0) return [];
+  return weapons.map((wp) => {
+    const spec = SHOP_WEAPON_SPECS_BY_ID[wp.id];
+    const tierStats = formatWeaponTierStatSummary(wp.id, wp.tier);
+    const name = spec?.name ?? wp.id;
+    const roleTag = spec?.roleTag ?? '兵刃';
+    const statSummary = `${tierStats.damage}伤·${tierStats.cooldownSec}s`;
+    const tooltipLines = [
+      `${name} · T${wp.tier}（${roleTag}）`,
+      `属性：${tierStats.damage} 伤害 · 冷却 ${tierStats.cooldownSec}s`,
+    ];
+    if (tierStats.perk) {
+      tooltipLines.push(`阶位特性：${tierStats.perk}`);
+    }
+    if (spec?.shortEffect) {
+      tooltipLines.push(spec.shortEffect);
+    }
+    return {
+      id: wp.id,
+      name,
+      tier: wp.tier,
+      roleTag,
+      accentColor: WEAPON_TIER_ACCENT_COLORS[wp.tier],
+      statSummary,
+      perk: tierStats.perk,
+      tooltipText: tooltipLines.join('\n'),
+    };
+  });
+}
+
+/** 格式化已持夜市器物悬停详情（与 ShopUI 右栏保持单一规范） */
+export function formatOwnedItemTooltip(entry: OwnedItemSummaryEntry): string {
+  const tipLines = [
+    `${entry.name}（${entry.rarityLabel}${entry.maxOwned === 1 ? ' · 唯一' : ''}${entry.count > 1 ? ` · ×${entry.count}` : ''}）`,
+  ];
+  if (entry.synergyTag) {
+    tipLines.push(`流派：${entry.synergyTag}`);
+  }
+  if (entry.shortEffect) {
+    tipLines.push(entry.shortEffect);
+  }
+  if (entry.pros.length > 0) {
+    tipLines.push(`增益：${entry.pros.join('、')}`);
+  }
+  if (entry.cons.length > 0) {
+    tipLines.push(`代价：${entry.cons.join('、')}`);
+  }
+  return tipLines.join('\n');
+}
+
 /** 计算结算页所有核心指标、燃尽率健康度与最终构筑摘要 */
 export function computeRunMetricsView(summary: RunResultSummary): RunMetricsViewModel {
   const maxNights = summary.maxNights ?? MAX_NIGHTS;
@@ -223,6 +308,10 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
     };
   });
 
+  const weaponSnapshots = buildWeaponBuildSnapshot(summary.weapons);
+  const ownedItems = buildOwnedItemsSummary(summary.ownedItemIds);
+  const totalOwnedItemsCount = ownedItems.reduce((sum, entry) => sum + entry.count, 0);
+
   return {
     outcomeStamp: summary.victory ? '破晓长明 · 活过二十夜' : `灯灭墨散 · 止步第 ${reachedNight} 夜`,
     outcomeSubtitle: summary.victory
@@ -237,6 +326,9 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
     highestSingleScoreText: Math.max(0, Math.round(summary.highestSingleScore)).toLocaleString('en-US'),
     totalKillsText: Math.max(0, Math.floor(summary.totalKills)).toLocaleString('en-US'),
     sectResonances: computeSectResonanceView(summary.wicks, WICKS_BY_ID, SECTS),
+    weaponSnapshots,
+    ownedItems,
+    totalOwnedItemsCount,
     upgradedManuals,
   };
 }

@@ -280,51 +280,62 @@ const INKWICK_META_UI_CSS = `
 
 /* --------------------- Run Result Scroll Screen --------------------- */
 .iw-result-shell {
-  width: min(980px, 95%);
-  max-height: 92%;
-  overflow-y: auto;
+  width: min(1020px, 96%);
+  max-height: 95%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: 18px 22px;
-  gap: 14px;
+  padding: 12px 16px;
+  gap: 8px;
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.borderStrong};
 }
+.iw-result-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
 .iw-result-banner {
-  padding: 16px 20px;
-  border-radius: 9px;
+  flex-shrink: 0;
+  padding: 9px 16px;
+  border-radius: 8px;
   background: linear-gradient(180deg, #F2EBDC 0%, ${UI_THEME.xuanPaper} 100%);
   color: ${UI_THEME.inkBlack};
   border: 2px solid ${UI_THEME.inkBlack};
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   text-align: center;
 }
 .iw-result-banner.is-victory {
   box-shadow: 0 0 24px rgba(242, 179, 91, 0.38);
 }
 .iw-result-stamp {
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 900;
   letter-spacing: 0.1em;
+  line-height: 1.18;
 }
 .iw-result-sub {
-  font-size: 13px;
+  font-size: 12px;
   color: #463C32;
 }
 .iw-result-meta-strip {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .iw-result-chip {
-  padding: 2px 8px;
+  padding: 1.5px 7px;
   border-radius: 4px;
   background: rgba(26, 23, 20, 0.12);
   color: ${UI_THEME.inkBlack};
@@ -333,25 +344,26 @@ const INKWICK_META_UI_CSS = `
 .iw-metrics-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 .iw-metric-card {
-  padding: 10px 12px;
+  padding: 7px 10px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.18);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1.5px;
   font-variant-numeric: tabular-nums;
 }
 .iw-metric-label {
-  font-size: 11px;
+  font-size: 10.5px;
   color: ${UI_THEME.inkMuted};
 }
 .iw-metric-value {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 900;
+  line-height: 1.2;
   color: ${UI_THEME.xuanPaper};
 }
 .iw-metric-note {
@@ -363,13 +375,13 @@ const INKWICK_META_UI_CSS = `
 }
 
 .iw-unlock-banner {
-  padding: 11px 14px;
-  border-radius: 8px;
+  padding: 7px 11px;
+  border-radius: 7px;
   background: rgba(242, 179, 91, 0.12);
   border: 1px solid ${UI_THEME.lanternWarm};
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 .iw-unlock-list {
   display: grid;
@@ -377,26 +389,67 @@ const INKWICK_META_UI_CSS = `
   gap: 6px;
 }
 .iw-unlock-item {
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: rgba(21, 18, 14, 0.8);
   border: 1px solid rgba(242, 179, 91, 0.35);
-  font-size: 12px;
+  font-size: 11.5px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
 }
 
 .iw-result-build-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 10px;
+  grid-template-columns: 1.22fr 1fr;
+  gap: 8px;
+}
+.iw-result-wick-notes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  font-size: 10.5px;
+  line-height: 1.28;
+}
+.iw-result-wick-note-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: ${UI_THEME.xuanPaper};
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-result-wick-note-row > span:last-child {
+  color: ${UI_THEME.inkMuted};
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-result-shell .iw-wick-bar {
+  padding: 4px 5px;
+  gap: 3px;
+}
+.iw-result-shell .iw-wick-slot {
+  height: 54px;
+  padding: 4px 2px 3px;
+  gap: 1px;
+}
+.iw-result-shell .iw-wick-slot > span:not(.iw-wick-sect-dot):not(.iw-wick-dual-badge) svg {
+  width: 20px;
+  height: 20px;
 }
 .iw-result-actions {
+  flex-shrink: 0;
   display: flex;
   justify-content: center;
   gap: 12px;
   padding-top: 4px;
+  border-top: 1px solid rgba(233, 225, 207, 0.14);
+}
+.iw-result-actions .iw-primary-cta {
+  padding: 8px 20px;
+  font-size: 14px;
 }
 
 /* --------------------- Accessibility & Audio Settings Modal --------------------- */

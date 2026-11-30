@@ -1,10 +1,9 @@
 import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
-import type { WeaponId } from '../sim/contracts';
-import { SHOP_WEAPON_CATALOG } from '../sim/shop/shopEngine';
 import { WickBarUI } from './WickBarUI';
 import { injectMetaUiStyles } from './metaStyles';
 import {
   computeRunMetricsView,
+  formatOwnedItemTooltip,
   type RunResultSummary,
   type RunUnlockKind,
 } from './metaUiViewModel';
@@ -21,10 +20,6 @@ const UNLOCK_KIND_LABELS: Readonly<Record<RunUnlockKind, string>> = {
   wick: '新灯芯解锁',
   weapon: '新兵刃解锁',
 };
-
-const WEAPON_NAMES: Readonly<Record<WeaponId, string>> = Object.fromEntries(
-  SHOP_WEAPON_CATALOG.map((w) => [w.id, w.name]),
-) as Readonly<Record<WeaponId, string>>;
 
 /**
  * 胜利 / 陨落水墨卷轴结算与构筑复盘界面（纯 DOM API 安全构建）：
@@ -88,6 +83,9 @@ export class RunResultUI {
     banner.appendChild(metaStrip);
     this.shellEl.appendChild(banner);
 
+    // 2–4. 可滚动主体区（固定顶部横幅与底部操作按钮，保证 720p 下「再来一局」恒在屏内）
+    const bodyEl = createEl(doc, 'div', 'iw-result-body');
+
     // 2. 新解锁庆贺条
     if (summary.newUnlocks.length > 0) {
       const unlockBox = createEl(doc, 'div', 'iw-unlock-banner');
@@ -111,13 +109,13 @@ export class RunResultUI {
           createEl(doc, 'span', 'iw-tip-pill', UNLOCK_KIND_LABELS[reward.kind]),
         );
         const desc = createEl(doc, 'div', undefined, reward.description);
-        desc.style.fontSize = '11px';
+        desc.style.fontSize = '10.5px';
         desc.style.color = '#B8AC97';
         item.append(head, desc);
         unlockList.appendChild(item);
       }
       unlockBox.appendChild(unlockList);
-      this.shellEl.appendChild(unlockBox);
+      bodyEl.appendChild(unlockBox);
     }
 
     // 3. 关键对局数据（6 格 tabular-nums）
@@ -151,7 +149,7 @@ export class RunResultUI {
         ? metrics.sectResonances.map((r) => r.progressLabel).join(' / ')
         : '无激活门派',
     );
-    this.shellEl.appendChild(metricsGrid);
+    bodyEl.appendChild(metricsGrid);
 
     // 4. 本局最终构筑复盘快照
     const buildGrid = createEl(doc, 'div', 'iw-result-build-grid');
@@ -169,13 +167,14 @@ export class RunResultUI {
     });
 
     if (summary.wicks.length > 0) {
-      const wickSummaryList = createEl(doc, 'div', 'iw-drawer-list');
+      const wickSummaryList = createEl(doc, 'div', 'iw-result-wick-notes');
       summary.wicks.forEach((w, idx) => {
         const def = WICKS_BY_ID[w.id];
-        const row = createEl(doc, 'div', 'iw-drawer-row');
+        const row = createEl(doc, 'div', 'iw-result-wick-note-row');
+        row.title = def ? `#${idx + 1} ${def.name}：${def.shortEffect}` : w.id;
         row.append(
           createEl(doc, 'span', undefined, `#${idx + 1} ${def?.name ?? w.id}${w.stacks > 0 ? ` (×${w.stacks})` : ''}`),
-          createEl(doc, 'span', 'iw-drawer-row-muted', def?.shortEffect ?? ''),
+          createEl(doc, 'span', undefined, def?.shortEffect ?? ''),
         );
         wickSummaryList.appendChild(row);
       });
@@ -183,19 +182,44 @@ export class RunResultUI {
     }
 
     const rightSnap = createEl(doc, 'div', 'iw-overview-block');
-    rightSnap.appendChild(createEl(doc, 'div', 'iw-sb-h3', '兵刃与高级诀谱'));
+    rightSnap.appendChild(createEl(doc, 'div', 'iw-sb-h3', '兵刃、器物与高级诀谱'));
 
     const wpWrap = createEl(doc, 'div', 'iw-service-row');
-    if (summary.weapons.length === 0) {
+    if (metrics.weaponSnapshots.length === 0) {
       wpWrap.appendChild(createEl(doc, 'span', 'iw-drawer-row-muted', '无装备兵刃'));
     } else {
-      for (const wp of summary.weapons) {
-        wpWrap.appendChild(
-          createEl(doc, 'span', 'iw-tip-pill', `${WEAPON_NAMES[wp.id] ?? wp.id} T${wp.tier}`),
+      for (const wp of metrics.weaponSnapshots) {
+        const pill = createEl(doc, 'span', `iw-weapon-tier-pill is-tier-${wp.tier}`);
+        pill.style.setProperty('--wp-c', wp.accentColor);
+        pill.title = wp.tooltipText;
+        pill.append(
+          createEl(doc, 'span', undefined, wp.name),
+          createEl(doc, 'span', 'iw-weapon-tier-badge', `T${wp.tier}`),
+          createEl(doc, 'span', 'iw-weapon-tier-meta', wp.statSummary),
         );
+        wpWrap.appendChild(pill);
       }
     }
     rightSnap.appendChild(wpWrap);
+
+    if (metrics.ownedItems.length > 0) {
+      rightSnap.appendChild(
+        createEl(doc, 'div', 'iw-overview-subtitle', `已持夜市器物（${metrics.totalOwnedItemsCount} 件）`),
+      );
+      const ownedWrap = createEl(doc, 'div', 'iw-owned-items-wrap');
+      for (const entry of metrics.ownedItems) {
+        const pill = createEl(
+          doc,
+          'span',
+          `iw-owned-item-pill${entry.rarity === 'legendary' ? ' is-legendary' : ''}`,
+          entry.count > 1 ? `${entry.name} ×${entry.count}` : entry.name,
+        );
+        pill.style.setProperty('--item-accent', entry.accentColor);
+        pill.title = formatOwnedItemTooltip(entry);
+        ownedWrap.appendChild(pill);
+      }
+      rightSnap.appendChild(ownedWrap);
+    }
 
     const manualList = createEl(doc, 'div', 'iw-drawer-list');
     if (metrics.upgradedManuals.length === 0) {
@@ -213,9 +237,10 @@ export class RunResultUI {
     rightSnap.appendChild(manualList);
 
     buildGrid.append(leftSnap, rightSnap);
-    this.shellEl.appendChild(buildGrid);
+    bodyEl.appendChild(buildGrid);
+    this.shellEl.appendChild(bodyEl);
 
-    // 5. 底部操作按钮
+    // 5. 底部操作按钮（固定底栏，720p 下恒可见）
     const actions = createEl(doc, 'div', 'iw-result-actions');
     const replayBtn = createEl(doc, 'button', 'iw-primary-cta', '原阵再来一局');
     replayBtn.type = 'button';
@@ -223,8 +248,8 @@ export class RunResultUI {
 
     const backBtn = createEl(doc, 'button', 'iw-btn-ghost', '返回重选行者');
     backBtn.type = 'button';
-    backBtn.style.padding = '10px 18px';
-    backBtn.style.fontSize = '14px';
+    backBtn.style.padding = '7px 16px';
+    backBtn.style.fontSize = '13px';
     backBtn.addEventListener('click', () => this.callbacks.onReturnToWalkerSelect?.());
 
     actions.append(replayBtn, backBtn);
