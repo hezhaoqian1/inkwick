@@ -775,4 +775,99 @@ describe('Lamp Tiers 1-10 & Daily Challenge Anomaly Runtime Wiring', () => {
     expect(seaP3SawExpose).toBe(true);
     expect(seaP3ExposeTicks * FIXED_DT).toBeCloseTo(INK_SEA_LORD_EXPOSE_DURATION_SEC, 2);
   });
+
+  it('pauses Night-1 card auto-draw while onboarding hides the hand dock and round-trips bit-identically through Replay JSON', () => {
+    const freshSave = createDefaultMetaSave('2026-11-30T00:00:00.000Z');
+    const setup = resolveRunSessionSetupForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'onboarding-pause-draw-seed',
+      save: freshSave,
+    });
+
+    const sim = new CombatSim({
+      seed: 'onboarding-pause-draw-seed',
+      walkerId: setup.walkerId,
+      startingStats: setup.initialPlayer.stats,
+      night1OpeningCardIds: setup.night1OpeningCardIds,
+      pauseAutoDrawInitially: true,
+    });
+    const recorder = new ReplayRecorder('onboarding-pause-draw-seed', setup.walkerId, {
+      startingStats: setup.initialPlayer.stats,
+      night1OpeningCardIds: setup.night1OpeningCardIds!.slice(),
+      pauseAutoDrawInitially: true,
+    });
+
+    // Step 10 full seconds (600 ticks) while hand dock is hidden — ZERO off-screen draws or burnouts!
+    for (let t = 1; t <= 600; t++) {
+      const inp = { moveX: t % 120 < 60 ? 1 : -1, moveY: 0, dash: false };
+      recorder.record(t, inp);
+      sim.step(inp);
+    }
+    expect(sim.isAutoDrawPaused()).toBe(true);
+    expect(sim.getBurnedThisNight()).toBe(0);
+    expect(sim.getCardState().hand.map((c) => c.id)).toEqual(
+      NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5),
+    );
+
+    // Hand dock reveals at tick 600 -> resume auto-draw, cast Pair of 6s, draw 1 card -> 4-card Straight embryo ('hold')!
+    sim.setAutoDrawPaused(false);
+    recorder.recordAutoDrawResume(sim.getTick());
+
+    const guidePair = computeNight1TutorialGuidance(sim.getCardState().hand, {
+      pairCast: false,
+      straightCast: false,
+    });
+    expect(guidePair.targetHandType).toBe('pair');
+    expect(guidePair.recommendedAction).toBe('cast');
+    const pairIndices = sim
+      .getCardState()
+      .hand.map((c, idx) => (guidePair.recommendedCardIds.includes(c.id) ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    for (let t = 601; t <= 760; t++) {
+      const inp = {
+        moveX: 0,
+        moveY: 0,
+        dash: false,
+        ...(t === 601 ? { castIndices: pairIndices } : {}),
+      };
+      recorder.record(t, inp);
+      sim.step(inp);
+    }
+    // After 1 draw (~2.2s = 132 ticks), hand holds 2-3-4-5 -> 'hold' guidance ('留' pips!)
+    expect(sim.getCardState().hand).toHaveLength(4);
+    const guideHold = computeNight1TutorialGuidance(sim.getCardState().hand, {
+      pairCast: true,
+      straightCast: false,
+    });
+    expect(guideHold.targetHandType).toBe('straight');
+    expect(guideHold.recommendedAction).toBe('hold');
+    expect(guideHold.recommendedCardIds).toHaveLength(4);
+
+    // Replay JSON round-trip matches stateHash bit-identically
+    const liveHash = sim.getStateHash();
+    const parsed = parseReplay(serializeReplay(recorder.snapshot()));
+    expect(parsed.initialSetup?.pauseAutoDrawInitially).toBe(true);
+    expect(parsed.autoDrawResumeTick).toBe(600);
+
+    const player = new ReplayPlayer(parsed);
+    const simReplay = new CombatSim({
+      seed: parsed.seed,
+      walkerId: parsed.walkerId,
+      ...player.getInitialSetup(),
+    });
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      if (simReplay.isAutoDrawPaused() && player.shouldResumeAutoDrawAtTick(t - 1)) {
+        simReplay.setAutoDrawPaused(false);
+      }
+      simReplay.step(player.getInputForTick(t));
+    }
+    expect(simReplay.getStateHash()).toBe(liveHash);
+
+    // Night 2 automatically clears any pause state
+    simReplay.setAutoDrawPaused(true);
+    simReplay.startNextNight();
+    expect(simReplay.isAutoDrawPaused()).toBe(false);
+  });
 });

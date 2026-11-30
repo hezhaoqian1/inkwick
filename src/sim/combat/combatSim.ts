@@ -865,6 +865,8 @@ export class CombatSim {
   private readonly initialManualLevels?: Partial<ManualLevelMap>;
   private readonly initialDeck?: readonly Card[];
   private readonly initialNight1OpeningCardIds?: readonly string[];
+  private readonly initialPauseAutoDraw: boolean;
+  private autoDrawPaused = false;
   private readonly initialInk: number;
   private readonly initialExtraStatModifiers?: readonly StatModifierSet[];
   private readonly resolvedRunModifiers: ResolvedCombatRunModifiers;
@@ -1024,6 +1026,8 @@ export class CombatSim {
       options.night1OpeningCardIds && options.night1OpeningCardIds.length > 0
         ? options.night1OpeningCardIds.slice()
         : undefined;
+    this.initialPauseAutoDraw = options.pauseAutoDrawInitially === true;
+    this.autoDrawPaused = this.initialPauseAutoDraw;
     this.initialInk =
       typeof options.startingInk === 'number' &&
       Number.isFinite(options.startingInk) &&
@@ -1122,6 +1126,16 @@ export class CombatSim {
   /** Optional night-end deposit interest cap override (e.g. Daily 惜墨守财 = 2). */
   getMaxInterestOverride(): number | undefined {
     return this.resolvedRunModifiers.maxInterestOverride;
+  }
+
+  /** Whether automatic timed card draws are currently paused (e.g., Night-1 onboarding hidden-hand window). */
+  isAutoDrawPaused(): boolean {
+    return this.autoDrawPaused;
+  }
+
+  /** Pause or resume timed automatic card draws without affecting opening hand or manual casts. */
+  setAutoDrawPaused(paused: boolean): void {
+    this.autoDrawPaused = paused;
   }
 
   /** Active run-level difficulty & anomaly modifiers. */
@@ -1572,6 +1586,7 @@ export class CombatSim {
     this.spawnTimer = 0.45;
     this.spawnedVanguardMask = 0;
     this.nightElapsedTicks = 0;
+    this.autoDrawPaused = false;
     this.bossSpawnedThisNight = false;
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
@@ -1667,6 +1682,7 @@ export class CombatSim {
     this.spawnTimer = 0.45;
     this.spawnedVanguardMask = 0;
     this.nightElapsedTicks = 0;
+    this.autoDrawPaused = this.initialPauseAutoDraw;
     this.bossSpawnedThisNight = false;
     this.bossKillClearTimer = 0;
     resetBossRuntime(this.bossRuntime);
@@ -2378,6 +2394,9 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(this.enemyInkDropCarry * 10000));
     }
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
+    if (this.autoDrawPaused) {
+      h = fnvMixInt32(h, 0x51a7);
+    }
     h = fnvMixInt32(h, this.rng.getState());
 
     const p = this.player;
@@ -2694,6 +2713,9 @@ export class CombatSim {
   }
 
   private updateCardDeckTick(dt: number): void {
+    if (this.autoDrawPaused) {
+      return;
+    }
     const handLimit = this.getCardEngineBaseHandLimit();
     // Clamp effective drawSpeed to BALANCE.md §9.2 ceiling (<= 2.0)
     const effectiveDrawSpeed = clamp(

@@ -1377,11 +1377,16 @@ export class ArenaScene extends Phaser.Scene {
     const initialStartingStats = applyStatModifiers(BASE_PLAYER_STATS, [
       initialWalkerDef.statModifiers,
     ]);
+    const pauseAutoDrawInitially =
+      !showWalkerSelect &&
+      !this.isDebugOverrideRun &&
+      this.onboardingGuide.isActive();
     const initialSetup: ReplayInitialSetup = {
       startingStats: initialStartingStats,
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
     };
 
     this.sim = new CombatSim({
@@ -1391,6 +1396,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
     });
     this.clock = new FixedStepClock();
     this.recorder = new ReplayRecorder(
@@ -1933,6 +1939,14 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     this.onboardingHandHidden = view.hideHandDock;
+    if (
+      !this.replayPlayer &&
+      this.sim.isAutoDrawPaused() &&
+      !this.onboardingHandHidden
+    ) {
+      this.sim.setAutoDrawPaused(false);
+      this.recorder.recordAutoDrawResume(this.sim.getTick());
+    }
     this.arenaRenderer?.setOnboardingSlipVisible(view.visible);
     this.arenaRenderer?.setNightBannerSuppressed(
       view.visible || slipSuppressed || this.hasOpenModal(),
@@ -3109,12 +3123,18 @@ export class ArenaScene extends Phaser.Scene {
         ? sessionSetup.initialPlayer.extraStatModifiers.map((m) => ({ ...m }))
         : undefined;
     const runModifiers = buildCombatRunModifiersFromSetup(sessionSetup);
+    const onboardingEnabled = this.resolveRunOnboardingEnabled(
+      this.isDailyChallengeRun,
+      this.currentLampRank,
+    );
+    const pauseAutoDrawInitially = onboardingEnabled && !this.isDebugOverrideRun;
 
     const initialSetup: ReplayInitialSetup = {
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
       ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3127,6 +3147,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
       ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3154,12 +3175,7 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.resetTransient();
     this.syncModalKeyboardCapture();
     this.drainAndDispatchEvents();
-    this.onboardingGuide.resetForNewRun(
-      this.resolveRunOnboardingEnabled(
-        this.isDailyChallengeRun,
-        this.currentLampRank,
-      ),
-    );
+    this.onboardingGuide.resetForNewRun(onboardingEnabled);
     this.resetOnboardingNightTrackers(nextSnap);
     this.arenaRenderer.render(nextSnap, 0, [], null);
     this.syncOnboarding(nextSnap, 0);
@@ -3461,6 +3477,12 @@ export class ArenaScene extends Phaser.Scene {
         }
 
         const nextTick = tick + 1;
+        if (
+          this.sim.isAutoDrawPaused() &&
+          this.replayPlayer.shouldResumeAutoDrawAtTick(tick)
+        ) {
+          this.sim.setAutoDrawPaused(false);
+        }
         const input = this.replayPlayer.getInputForTick(nextTick);
         const hasCast = Boolean(input.castIndices && input.castIndices.length > 0);
         let preCastRuns = 0;
@@ -3629,6 +3651,9 @@ export class ArenaScene extends Phaser.Scene {
           : {}),
         ...(initialSetup?.night1OpeningCardIds
           ? { night1OpeningCardIds: initialSetup.night1OpeningCardIds }
+          : {}),
+        ...(initialSetup?.pauseAutoDrawInitially
+          ? { pauseAutoDrawInitially: true }
           : {}),
         ...(initialSetup?.startingInk !== undefined
           ? { startingInk: initialSetup.startingInk }
