@@ -3566,12 +3566,34 @@ export class ArenaRenderer {
               ((m - (spawnCount - 1) * 0.5) / spawnCount) * arcSpan;
             const cos = Math.cos(offsetAngle);
             const sin = Math.sin(offsetAngle);
-            const sx = clamp(bx + cos * spawnDist, wallPad, maxWallX);
-            const sy = clamp(by + sin * spawnDist, wallPad, maxWallY);
+            let sx = clamp(bx + cos * spawnDist, wallPad, maxWallX);
+            let sy = clamp(by + sin * spawnDist, wallPad, maxWallY);
+            const px = this.playerSprite.x;
+            const py = this.playerSprite.y;
+            if (Math.hypot(sx - px, sy - py) < 72) {
+              const mAngle = offsetAngle + Math.PI;
+              sx = clamp(bx + Math.cos(mAngle) * spawnDist, wallPad, maxWallX);
+              sy = clamp(by + Math.sin(mAngle) * spawnDist, wallPad, maxWallY);
+              if (Math.hypot(sx - px, sy - py) < 72) {
+                const awayX = this.arena.width * 0.5 - px;
+                const awayY = this.arena.height * 0.5 - py;
+                const awayLen = Math.hypot(awayX, awayY);
+                const nx = awayLen > 1e-4 ? awayX / awayLen : 1;
+                const ny = awayLen > 1e-4 ? awayY / awayLen : 0;
+                sx = clamp(px + nx * 84, wallPad, maxWallX);
+                sy = clamp(py + ny * 84, wallPad, maxWallY);
+              }
+            }
 
             // Delicate warm-gold tether from Bagua ring to minion landing sigil
+            const tetherAngle = Math.atan2(sy - by, sx - bx);
             g.lineStyle(1.3, PALETTE.lanternWarm, 0.42 + p * 0.35);
-            g.lineBetween(bx + cos * innerR, by + sin * innerR, sx, sy);
+            g.lineBetween(
+              bx + Math.cos(tetherAngle) * innerR,
+              by + Math.sin(tetherAngle) * innerR,
+              sx,
+              sy,
+            );
 
             // Warm-gold landing glyph circle + ink talisman diamond
             g.fillStyle(PALETTE.lanternWarm, 0.16 + p * 0.24);
@@ -3716,13 +3738,16 @@ export class ArenaRenderer {
         }
       }
 
-      // E. Night 7 Paper Judge 「收笔露绽」 counter-attack cracked vulnerability ring (strict §7: warm gold + ivory + ink only, ZERO 0xc8412d)
+      // E. Paper Judge 「收笔露绽」 & Ink Sea Lord 「潮汐竭力」 counter-attack cracked vulnerability ring (strict §7: warm gold + ivory + ink only, ZERO 0xc8412d)
       if (
-        boss.bossId === 'paper_judge' &&
+        (boss.bossId === 'paper_judge' || boss.bossId === 'ink_sea_lord') &&
         (boss.exposeTimer ?? 0) > 0 &&
         boss.phaseTransitionTimer <= 0
       ) {
-        const expDur = Math.max(0.05, boss.exposeDuration ?? 0.9);
+        const expDur = Math.max(
+          0.05,
+          boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 0.75 : 0.9),
+        );
         const expFrac = clamp((boss.exposeTimer ?? 0) / expDur, 0, 1);
         const pulse = 0.72 + 0.28 * Math.sin(this.renderTime * 18);
         const bx = bossEntity.x;
@@ -8478,7 +8503,7 @@ export class ArenaRenderer {
   }
 
   /**
-   * Positions & updates the Night 7 Paper Judge 「收笔露绽」 world label AFTER updateCamera()
+   * Positions & updates the Paper Judge 「收笔露绽」 / Ink Sea Lord 「潮汐竭力」 world label AFTER updateCamera()
    * with dirty-checked single GPU upload and viewport clamping avoiding Boss HP bar & bottom hand cards.
    */
   private syncBossExposeLabel(
@@ -8489,7 +8514,7 @@ export class ArenaRenderer {
     const expTimer = boss?.exposeTimer ?? 0;
     if (
       !boss ||
-      boss.bossId !== 'paper_judge' ||
+      (boss.bossId !== 'paper_judge' && boss.bossId !== 'ink_sea_lord') ||
       boss.hp <= 0 ||
       boss.phaseTransitionTimer > 0 ||
       expTimer <= 0
@@ -8514,13 +8539,19 @@ export class ArenaRenderer {
       return;
     }
 
-    const labelStr = '「收笔露绽 · 易伤+20%」';
+    const labelStr =
+      boss.bossId === 'ink_sea_lord'
+        ? '「潮汐竭力 · 易伤+20%」'
+        : '「收笔露绽 · 易伤+20%」';
     if (labelStr !== this.lastBossExposeLabelStr) {
       this.bossExposeLabel.setText(labelStr);
       this.lastBossExposeLabelStr = labelStr;
     }
 
-    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.9);
+    const expDur = Math.max(
+      0.05,
+      boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 0.75 : 0.9),
+    );
     const expFrac = clamp(expTimer / expDur, 0, 1);
     const alpha = clamp(expFrac * 4.5, 0.25, 1);
 

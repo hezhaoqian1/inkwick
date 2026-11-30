@@ -17,6 +17,8 @@ import {
   getNightWaveSpec,
   INK_SEA_LORD_BASE_SPEED,
   INK_SEA_LORD_EROSION_INTERVAL_SEC,
+  INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
+  INK_SEA_LORD_EXPOSE_DURATION_SEC,
   INK_SEA_LORD_ID,
   INK_SEA_LORD_INSET_P1,
   INK_SEA_LORD_INSET_P2,
@@ -36,6 +38,7 @@ import {
   INK_SEA_LORD_SPAWN_X_OFFSET,
   INK_SEA_LORD_SPAWN_Y,
   INK_SEA_LORD_TIDE_ZONE_RADIUS,
+  INK_SEA_LORD_TRANSITION_RESCUE_SPEED,
   INK_SEA_LORD_VICTORY_BUFFER_SEC,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_NIGHT,
@@ -1968,5 +1971,420 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     } finally {
       (globalThis as Record<string, unknown>).AudioContext = origAudioCtx;
     }
+  });
+
+  it('sweeps hostile enemy bullets on Phase 2 & 3 transitions, clamps phase push inside active safe sea bounds, and gently rescues edge-caught players with zero erosion', () => {
+    expect(INK_SEA_LORD_TRANSITION_RESCUE_SPEED).toBe(110);
+
+    const sim = new CombatSim({
+      seed: 'boss-n20-transition-fairness',
+      night: INK_SEA_LORD_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player as { x: number; y: number; radius: number };
+    const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 260, p.y);
+
+    // Advance inkSeaInset to full Phase 1 (90px)
+    stepAndCollect(sim, 85);
+    expect(sim.getSnapshot().boss!.inkSeaInset).toBeCloseTo(INK_SEA_LORD_INSET_P1, 3);
+
+    // Spawn 2 hostile enemy bullets + 1 friendly player projectile
+    sim.spawnProjectile({
+      owner: 'enemy',
+      x: p.x + 120,
+      y: p.y,
+      vx: -10,
+      vy: 0,
+      radius: 8,
+      damage: 25,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    sim.spawnProjectile({
+      owner: 'enemy',
+      x: p.x - 120,
+      y: p.y,
+      vx: 10,
+      vy: 0,
+      radius: 8,
+      damage: 25,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    sim.spawnProjectile({
+      owner: 'player',
+      weaponId: 'talisman_dart',
+      x: p.x - 240,
+      y: p.y - 120,
+      vx: 0,
+      vy: -10,
+      radius: 6,
+      damage: 10,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+
+    // Position player right inside left Phase 1 safe edge, with Boss immediately to player's right pushing LEFT!
+    const p1SafeMinX = DEFAULT_ARENA_CONFIG.wallInset + INK_SEA_LORD_INSET_P1 + p.radius;
+    p.x = p1SafeMinX + 4;
+    p.y = 600;
+    boss.x = p.x + 120;
+    boss.y = 600;
+
+    // Trigger Phase 2 transition
+    hitBossWithBolt(sim, boss.x, boss.y, 350_000);
+    const snapAfterP2 = sim.getSnapshot();
+    expect(snapAfterP2.boss!.phase).toBe(2);
+    expect(snapAfterP2.boss!.phaseTransitionTimer).toBeGreaterThan(0);
+    // 1) Hostile enemy bullets swept immediately, player bullet preserved!
+    expect(snapAfterP2.projectiles.filter((pr) => pr.owner === 'enemy')).toHaveLength(0);
+    expect(snapAfterP2.projectiles.filter((pr) => pr.owner === 'player')).toHaveLength(1);
+
+    // 2) Step through transition: push MUST NEVER shove player below current safeMinX, and as sea grows 90->185px rescue pull nudges player smoothly inward with 0 damage!
+    let prevX = p.x;
+    let maxSingleTickStep = 0;
+    const transEvs: SimEvent[] = [];
+    for (let t = 0; t < 45; t++) {
+      // Keep boss pressing from the right
+      boss.x = p.x + 110;
+      boss.y = p.y;
+      sim.step(IDLE);
+      transEvs.push(...sim.events.drain());
+      const curInset = sim.getSnapshot().boss!.inkSeaInset!;
+      const curSafeMinX = DEFAULT_ARENA_CONFIG.wallInset + curInset + p.radius;
+      // Push never drove player deeper than initial safe edge
+      expect(p.x).toBeGreaterThanOrEqual(p1SafeMinX - 0.01);
+      // No instant teleport jump!
+      maxSingleTickStep = Math.max(maxSingleTickStep, Math.abs(p.x - prevX));
+      prevX = p.x;
+      // Rescue pulls player smoothly toward safe edge once advancing sea reaches p.x
+      if (t > 20) {
+        expect(p.x).toBeGreaterThan(p1SafeMinX + 8);
+      }
+      void curSafeMinX;
+    }
+    expect(maxSingleTickStep).toBeLessThan(12);
+    expect(transEvs.filter((e) => e.type === 'player_damaged')).toHaveLength(0);
+
+    // Finish Phase 2 transition
+    stepAndCollect(sim, 60);
+    expect(sim.getSnapshot().boss!.phaseTransitionTimer).toBe(0);
+
+    // 3) Phase 3 transition also sweeps hostile enemy bullets AND rescues player caught far outside in the ink sea
+    sim.spawnProjectile({
+      owner: 'enemy',
+      x: p.x + 90,
+      y: p.y,
+      vx: -5,
+      vy: 0,
+      radius: 8,
+      damage: 25,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    p.x = 70; // Far outside Phase 2/3 safe edge
+    p.y = 600;
+    boss.x = 900;
+    boss.y = 600;
+    hitBossWithBolt(sim, boss.x, boss.y, 350_000);
+    expect(sim.getSnapshot().boss!.phase).toBe(3);
+    expect(
+      sim.getSnapshot().projectiles.filter((pr) => pr.owner === 'enemy'),
+    ).toHaveLength(0);
+    const startRescueX = p.x;
+    const p3RescueEvs = stepAndCollect(sim, 60); // 1.0s of 110 px/s rescue -> ~110px inward
+    expect(p3RescueEvs.filter((e) => e.type === 'player_damaged')).toHaveLength(0);
+    expect(p.x - startRescueX).toBeGreaterThan(95);
+    expect(p.x - startRescueX).toBeLessThan(125);
+  });
+
+  it('opens 0.75s 「潮汐竭力 · 易伤+20%」 after cross (P1 W1 / P2-P3 W2) & final vortex wave with 1.20x amp, 35% cap & phase-lock safety, freeze pause, hash sensitivity, renderer & audio cues', () => {
+    expect(INK_SEA_LORD_EXPOSE_DURATION_SEC).toBe(0.75);
+    expect(INK_SEA_LORD_EXPOSE_DAMAGE_MULT).toBe(1.2);
+
+    const sim = new CombatSim({
+      seed: 'boss-n20-expose-window',
+      night: INK_SEA_LORD_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0, damagePct: 1.0 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 250, p.y);
+
+    // 1) Phase 1 abyss_tendril_cross opens exact 0.75s exposeTimer right after Wave 1
+    boss.bossPatternIdx = 0; // abyss_tendril_cross
+    boss.aiTimer = 0.02;
+    let sawP1Expose = false;
+    for (let t = 0; t < 120; t++) {
+      const prevAtk = sim.getSnapshot().boss?.attackKind ?? 'none';
+      sim.step(IDLE);
+      sim.events.drain();
+      const b = sim.getSnapshot().boss!;
+      if (prevAtk === 'abyss_tendril_cross' && b.attackKind === 'none') {
+        expect(b.exposeTimer).toBeCloseTo(INK_SEA_LORD_EXPOSE_DURATION_SEC, 4);
+        expect(b.exposeDuration).toBe(INK_SEA_LORD_EXPOSE_DURATION_SEC);
+        sawP1Expose = true;
+        break;
+      }
+    }
+    expect(sawP1Expose).toBe(true);
+
+    // 2) Rooted stationary while exposed + freeze pauses exposeTimer + getStateHash() sensitivity
+    const bxBefore = boss.x;
+    const byBefore = boss.y;
+    const expBefore = sim.getSnapshot().boss!.exposeTimer!;
+    boss.frozenTimer = 0.25;
+    stepAndCollect(sim, 6);
+    expect(sim.getSnapshot().boss!.exposeTimer).toBeCloseTo(expBefore, 5);
+    expect(boss.x).toBeCloseTo(bxBefore, 4);
+    expect(boss.y).toBeCloseTo(byBefore, 4);
+    boss.frozenTimer = 0;
+
+    // Hash sensitivity on bossRuntime.exposeTimer
+    const hBase = sim.getStateHash();
+    const internal = sim as unknown as { bossRuntime: { exposeTimer: number } };
+    const origExp = internal.bossRuntime.exposeTimer;
+    internal.bossRuntime.exposeTimer = origExp - 0.15;
+    expect(sim.getStateHash()).not.toBe(hBase);
+    internal.bossRuntime.exposeTimer = origExp;
+    expect(sim.getStateHash()).toBe(hBase);
+
+    // Renderer draws fractured golden ring + 「潮汐竭力 · 易伤+20%」 label & SynthAudio fires rising-edge chime
+    const { scene, texts } = createStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const exposeSnap = sim.getSnapshot();
+    renderer.render(exposeSnap, 1 / 60, [], null);
+    expect(
+      texts.some((t) => t.visible && t.text === '「潮汐竭力 · 易伤+20%」'),
+    ).toBe(true);
+    renderer.destroy();
+
+    const audio = new SynthAudio();
+    const chimeSpy = vi.spyOn(audio, 'playBossExposeChime');
+    audio.handleBossState(exposeSnap.boss);
+    audio.handleBossState(exposeSnap.boss);
+    expect(chimeSpy).toHaveBeenCalledTimes(1);
+
+    // 3) 1.20x damage amplification during expose (100,000 -> 120,000), still strictly respecting 35% cap & 600k Phase 2 lock!
+    const hpBeforeAmp = boss.hp;
+    hitBossWithBolt(sim, boss.x, boss.y, 100_000);
+    expect(hpBeforeAmp - boss.hp).toBe(120_000);
+
+    // Huge hit while exposed MUST still stop at exact 600,000 Phase 2 floor AND clear exposeTimer to 0 immediately!
+    hitBossWithBolt(sim, boss.x, boss.y, 350_000);
+    expect(boss.hp).toBe(600_000);
+    expect(sim.getSnapshot().boss!.phase).toBe(2);
+    expect(sim.getSnapshot().boss!.exposeTimer).toBe(0);
+
+    // Finish Phase 2 transition
+    stepAndCollect(sim, Math.ceil(INK_SEA_LORD_PHASE_TRANSITION_SEC * 60) + 2);
+
+    // 4) Phase 2 abyss_tendril_cross MUST NOT expose after Wave 1, MUST expose 0.75s right after Wave 2!
+    boss.bossPatternIdx = 0; // abyss_tendril_cross
+    boss.aiTimer = 0.02;
+    let sawP2CrossW1NoExpose = false;
+    let sawP2CrossW2Expose = false;
+    for (let t = 0; t < 150; t++) {
+      const prev = sim.getSnapshot();
+      const prevAtk = prev.boss?.attackKind ?? 'none';
+      const prevAim = prev.boss?.aimLines.length ?? 0;
+      sim.step(IDLE);
+      sim.events.drain();
+      const cur = sim.getSnapshot();
+      if (prevAtk === 'abyss_tendril_cross' && cur.boss!.attackKind === 'none') {
+        expect(cur.boss!.exposeTimer).toBe(0);
+        sawP2CrossW1NoExpose = true;
+      } else if (sawP2CrossW1NoExpose && prevAim > 0 && cur.boss!.aimLines.length === 0) {
+        expect(cur.boss!.exposeTimer).toBeCloseTo(INK_SEA_LORD_EXPOSE_DURATION_SEC, 4);
+        sawP2CrossW2Expose = true;
+        break;
+      }
+    }
+    expect(sawP2CrossW1NoExpose).toBe(true);
+    expect(sawP2CrossW2Expose).toBe(true);
+
+    // 5) Phase 3 ink_vortex_barrage MUST NOT expose after Waves 1 & 2, MUST expose 0.75s right after Wave 3!
+    pushBossToPhaseAndFinishTransition(sim, 3);
+    boss.bossPatternIdx = 1; // ink_vortex_barrage in INK_SEA_P3_PATTERNS
+    boss.aiTimer = 0.02;
+    let vortexWavesSeen = 0;
+    let sawP3VortexFinalExpose = false;
+    for (let t = 0; t < 200; t++) {
+      const prev = sim.getSnapshot();
+      const prevB = prev.projectiles.filter((pr) => pr.owner === 'enemy').length;
+      sim.step(IDLE);
+      sim.events.drain();
+      const cur = sim.getSnapshot();
+      const curB = cur.projectiles.filter((pr) => pr.owner === 'enemy').length;
+      if (curB - prevB >= 10) {
+        vortexWavesSeen += 1;
+        if (vortexWavesSeen < 3) {
+          expect(cur.boss!.exposeTimer).toBe(0);
+        } else {
+          expect(cur.boss!.exposeTimer).toBeCloseTo(INK_SEA_LORD_EXPOSE_DURATION_SEC, 4);
+          sawP3VortexFinalExpose = true;
+          break;
+        }
+      }
+    }
+    expect(vortexWavesSeen).toBe(3);
+    expect(sawP3VortexFinalExpose).toBe(true);
+
+    // 6) Exposed single-hit cap strictly capped at 35% (315,000) even after 1.20x amplification!
+    boss.hp = 500_000;
+    hitBossWithBolt(sim, boss.x, boss.y, 300_000); // 300k * 1.2 = 360k -> capped to 315k!
+    expect(500_000 - boss.hp).toBe(315_000);
+  });
+
+  it('tightens ink_tide_surge rim to z.radius + p.radius * 0.45 and enforces >= 72px anti-point-blank mirror on summon_minions inside safe ink-sea bounds', () => {
+    // 1) Tightened ink_tide_surge rim A/B: just outside visual circle (r + 0.7*pR) is safe; inside (r + 0.3*pR) hits
+    const testSurgeRim = (distFromCenter: number) => {
+      const sim = new CombatSim({
+        seed: 'boss-n20-surge-rim',
+        night: INK_SEA_LORD_NIGHT,
+        nightDurationSec: 120,
+        startingWeapons: [],
+        startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+      });
+      sim.events.drain();
+      const p = sim.getSnapshot().player as { x: number; y: number; radius: number };
+      const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 280, p.y);
+      boss.bossPatternIdx = 1; // ink_tide_surge
+      boss.aiTimer = 0.02;
+
+      // Wait for surge zones to spawn
+      let zone0: { x: number; y: number; radius: number } | null = null;
+      for (let t = 0; t < 20; t++) {
+        sim.step(IDLE);
+        sim.events.drain();
+        const z = sim.getSnapshot().boss?.zones?.[0];
+        if (z) {
+          zone0 = { x: z.x, y: z.y, radius: z.radius };
+          break;
+        }
+      }
+      expect(zone0).not.toBeNull();
+      // Place player cleanly at exact offset from zone0 (and away from flanking zones 1 & 2)
+      const zones = sim.getSnapshot().boss!.zones!;
+      let chosenX = zone0!.x + distFromCenter;
+      let chosenY = zone0!.y;
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        const cx = zone0!.x + Math.cos(a) * distFromCenter;
+        const cy = zone0!.y + Math.sin(a) * distFromCenter;
+        if (
+          zones.slice(1).every((oz) => Math.hypot(cx - oz.x, cy - oz.y) > oz.radius + 40)
+        ) {
+          chosenX = cx;
+          chosenY = cy;
+          break;
+        }
+      }
+
+      let dmgCount = 0;
+      for (let t = 0; t < 120; t++) {
+        p.x = chosenX;
+        p.y = chosenY;
+        const preAtk = sim.getSnapshot().boss?.attackKind ?? 'none';
+        sim.step(IDLE);
+        const evs = sim.events.drain();
+        if (preAtk === 'ink_tide_surge' && sim.getSnapshot().boss?.attackKind === 'none') {
+          dmgCount = evs.filter((e) => e.type === 'player_damaged').length;
+          break;
+        }
+      }
+      return dmgCount;
+    };
+
+    const playerR = new CombatSim({ seed: 'pr', night: 20 }).getSnapshot().player.radius;
+    expect(testSurgeRim(INK_SEA_LORD_TIDE_ZONE_RADIUS + playerR * 0.7)).toBe(0);
+    expect(testSurgeRim(INK_SEA_LORD_TIDE_ZONE_RADIUS + playerR * 0.3)).toBe(1);
+
+    // 2) Anti-point-blank >= 72px safe mirror on Phase 3 summon_minions
+    const simM = new CombatSim({
+      seed: 'boss-n20-summon-mirror',
+      night: INK_SEA_LORD_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+    });
+    simM.events.drain();
+    const pm = simM.getSnapshot().player as { x: number; y: number };
+    const bossM = simM.spawnBoss(INK_SEA_LORD_ID, 800, 600);
+    pushBossToPhaseAndFinishTransition(simM, 3);
+    // Clear existing escorts
+    for (const en of simM.getSnapshot().enemies) {
+      if (!en.isBoss) en.hp = 0;
+    }
+    stepAndCollect(simM, 2);
+
+    // Place player right on the raw summon offset arc (angleToPlayer + PI/2, dist = boss.radius + 48 = 120)
+    bossM.x = 800;
+    bossM.y = 600;
+    pm.x = 800;
+    pm.y = 480;
+    bossM.bossPatternIdx = 3; // summon_minions in INK_SEA_P3_PATTERNS
+    bossM.aiTimer = 0.02;
+
+    const safeMinX = DEFAULT_ARENA_CONFIG.wallInset + INK_SEA_LORD_INSET_P3 + 24;
+    const safeMaxX = DEFAULT_ARENA_CONFIG.width - DEFAULT_ARENA_CONFIG.wallInset - INK_SEA_LORD_INSET_P3 - 24;
+    const safeMinY = DEFAULT_ARENA_CONFIG.wallInset + INK_SEA_LORD_INSET_P3 + 24;
+    const safeMaxY = DEFAULT_ARENA_CONFIG.height - DEFAULT_ARENA_CONFIG.wallInset - INK_SEA_LORD_INSET_P3 - 24;
+
+    let summoned = false;
+    for (let t = 0; t < 100; t++) {
+      // Pin player onto one of the exact raw landing spots right before completion
+      const aToP = Math.atan2(pm.y - bossM.y, pm.x - bossM.x);
+      const rawA = aToP + Math.PI * 0.5;
+      const preAtk = simM.getSnapshot().boss?.attackKind ?? 'none';
+      if (preAtk === 'summon_minions' && simM.getSnapshot().boss!.attackTelegraphProgress > 0.8) {
+        pm.x = bossM.x + Math.cos(rawA) * (bossM.radius + 48);
+        pm.y = bossM.y + Math.sin(rawA) * (bossM.radius + 48);
+      }
+      simM.step(IDLE);
+      simM.events.drain();
+      if (preAtk === 'summon_minions' && simM.getSnapshot().boss?.attackKind === 'none') {
+        const escorts = simM.getSnapshot().enemies.filter((e) => !e.isBoss && e.hp > 0);
+        expect(escorts.length).toBeGreaterThanOrEqual(3);
+        for (const es of escorts) {
+          expect(Math.hypot(es.x - pm.x, es.y - pm.y)).toBeGreaterThanOrEqual(71.5);
+          expect(es.x).toBeGreaterThanOrEqual(safeMinX - 1);
+          expect(es.x).toBeLessThanOrEqual(safeMaxX + 1);
+          expect(es.y).toBeGreaterThanOrEqual(safeMinY - 1);
+          expect(es.y).toBeLessThanOrEqual(safeMaxY + 1);
+        }
+        summoned = true;
+        break;
+      }
+    }
+    expect(summoned).toBe(true);
   });
 });

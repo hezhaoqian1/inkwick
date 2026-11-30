@@ -299,6 +299,10 @@ export const INK_SEA_LORD_INSET_P1 = 90;
 export const INK_SEA_LORD_INSET_P2 = 185;
 export const INK_SEA_LORD_INSET_P3 = 270;
 export const INK_SEA_LORD_EROSION_INTERVAL_SEC = 0.65;
+export const INK_SEA_LORD_EXPOSE_DURATION_SEC = 0.75;
+export const INK_SEA_LORD_EXPOSE_DAMAGE_MULT = 1.2;
+export const INK_SEA_LORD_TRANSITION_RESCUE_SPEED = 110;
+const INK_SUMMON_MIN_PLAYER_DIST_PX = 72;
 
 const INK_SEA_P1_PATTERNS: readonly BossAttackKind[] = [
   'abyss_tendril_cross',
@@ -891,6 +895,8 @@ export class CombatSim {
   private readonly enemies: EnemyEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
   private readonly bossProjectileIds = new Set<number>();
+  private updatingProjectiles = false;
+  private pendingClearEnemyProjectiles = false;
   private readonly slashes: SlashEffect[] = [];
   private readonly shockwaves: ShockwaveEffect[] = [];
   private readonly orbitals: OrbitalEntity[] = [];
@@ -1570,6 +1576,8 @@ export class CombatSim {
     this.enemies.length = 0;
     this.projectiles.length = 0;
     this.bossProjectileIds.clear();
+    this.updatingProjectiles = false;
+    this.pendingClearEnemyProjectiles = false;
     this.slashes.length = 0;
     this.shockwaves.length = 0;
     this.hazards.length = 0;
@@ -1663,6 +1671,8 @@ export class CombatSim {
     this.enemies.length = 0;
     this.projectiles.length = 0;
     this.bossProjectileIds.clear();
+    this.updatingProjectiles = false;
+    this.pendingClearEnemyProjectiles = false;
     this.slashes.length = 0;
     this.shockwaves.length = 0;
     this.orbitals.length = 0;
@@ -2266,6 +2276,8 @@ export class CombatSim {
         zones: this.inkSeaZones,
         inkSeaInset: this.inkSeaInset,
         inkSeaTargetInset: this.inkSeaTargetInset,
+        exposeTimer: this.bossRuntime.exposeTimer,
+        exposeDuration: INK_SEA_LORD_EXPOSE_DURATION_SEC,
       };
     }
     if (boss.kind === THOUSAND_LANTERNS_ID) {
@@ -2536,6 +2548,7 @@ export class CombatSim {
           }
         } else if (e.kind === INK_SEA_LORD_ID) {
           h = fnvMixInt32(h, e.bossPhase3LockUsed ? 1 : 0);
+          h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
           h = fnvMixInt32(h, Math.round(this.inkSeaInset * 100));
           h = fnvMixInt32(h, Math.round(this.inkSeaTargetInset * 100));
           h = fnvMixInt32(h, Math.round(this.inkSeaTickAccum * 1000));
@@ -5230,126 +5243,137 @@ export class CombatSim {
     let canHitPlayer = p.invulnTimer <= 0 && this.phase === 'combat';
 
     let write = 0;
-    for (let i = 0; i < list.length; i++) {
-      const proj = list[i];
-      proj.lifetime -= dt;
+    this.updatingProjectiles = true;
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const proj = list[i];
+        proj.lifetime -= dt;
 
-      let expired = proj.lifetime <= 0;
-      if (!expired) {
-        proj.x += proj.vx * dt;
-        proj.y += proj.vy * dt;
+        let expired = proj.lifetime <= 0;
+        if (!expired) {
+          proj.x += proj.vx * dt;
+          proj.y += proj.vy * dt;
 
-        if (proj.x < minX || proj.x > maxX) {
-          if (proj.bouncesLeft > 0) {
-            proj.vx = -proj.vx;
-            proj.x = clamp(proj.x, minX, maxX);
-            proj.bouncesLeft -= 1;
-          } else {
-            expired = true;
+          if (proj.x < minX || proj.x > maxX) {
+            if (proj.bouncesLeft > 0) {
+              proj.vx = -proj.vx;
+              proj.x = clamp(proj.x, minX, maxX);
+              proj.bouncesLeft -= 1;
+            } else {
+              expired = true;
+            }
+          }
+          if (!expired && (proj.y < minY || proj.y > maxY)) {
+            if (proj.bouncesLeft > 0) {
+              proj.vy = -proj.vy;
+              proj.y = clamp(proj.y, minY, maxY);
+              proj.bouncesLeft -= 1;
+            } else {
+              expired = true;
+            }
           }
         }
-        if (!expired && (proj.y < minY || proj.y > maxY)) {
-          if (proj.bouncesLeft > 0) {
-            proj.vy = -proj.vy;
-            proj.y = clamp(proj.y, minY, maxY);
-            proj.bouncesLeft -= 1;
-          } else {
-            expired = true;
+
+        if (expired) {
+          if (this.bossProjectileIds.size > 0) {
+            this.bossProjectileIds.delete(proj.id);
           }
-        }
-      }
-
-      if (expired) {
-        if (this.bossProjectileIds.size > 0) {
-          this.bossProjectileIds.delete(proj.id);
-        }
-        // lantern_flame explodes at max range or wall impact even without a direct enemy hit
-        if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
-          this.detonateLanternFlame(proj);
-        }
-        continue;
-      }
-
-      if (proj.owner === 'player') {
-        const hits = this.enemyHash.queryCircle(
-          proj.x,
-          proj.y,
-          proj.radius,
-          this.queryBuf,
-          true,
-        );
-        if (hits.length > 1) {
-          hits.sort(compareEnemyById);
-        }
-        for (let j = 0; j < hits.length; j++) {
-          const e = hits[j];
-          if (e.hp <= 0 || (proj.hitIds.length > 0 && proj.hitIds.includes(e.id))) continue;
-
-          // Lantern Flame detonates immediately on first hit (handles damage + burn + shockwave)
-          if (proj.explodeRadius && proj.explodeRadius > 0) {
+          // lantern_flame explodes at max range or wall impact even without a direct enemy hit
+          if (proj.owner === 'player' && proj.explodeRadius && proj.explodeRadius > 0) {
             this.detonateLanternFlame(proj);
-            expired = true;
-            break;
           }
+          continue;
+        }
 
-          proj.hitIds.push(e.id);
-          const crit = this.rng.chance(clampCritChance(proj.critChance));
-          const rawDmg = proj.damage * (crit ? proj.critMult : 1);
+        if (proj.owner === 'player') {
+          const hits = this.enemyHash.queryCircle(
+            proj.x,
+            proj.y,
+            proj.radius,
+            this.queryBuf,
+            true,
+          );
+          if (hits.length > 1) {
+            hits.sort(compareEnemyById);
+          }
+          for (let j = 0; j < hits.length; j++) {
+            const e = hits[j];
+            if (e.hp <= 0 || (proj.hitIds.length > 0 && proj.hitIds.includes(e.id))) continue;
 
-          // Determine incoming origin behind projectile velocity so directional shield angle is exact
-          const spd = Math.hypot(proj.vx, proj.vy);
-          const fromX = spd > 1e-4 ? e.x - (proj.vx / spd) * 40 : proj.x;
-          const fromY = spd > 1e-4 ? e.y - (proj.vy / spd) * 40 : proj.y;
-
-          this.applyDamageToEnemy(e, rawDmg, {
-            crit,
-            element: proj.element,
-            isSpell: false,
-            directional: true,
-            fromX,
-            fromY,
-            knockback: proj.knockback,
-            fromProjectile: true,
-            isReflectedProjectile: proj.reflected,
-          });
-
-          // Abacus bead ricochets deterministically to next nearby enemy
-          if (proj.bounceRange && proj.bouncesLeft > 0) {
-            if (this.tryRicochetProjectile(proj, e)) {
+            // Lantern Flame detonates immediately on first hit (handles damage + burn + shockwave)
+            if (proj.explodeRadius && proj.explodeRadius > 0) {
+              this.detonateLanternFlame(proj);
+              expired = true;
               break;
             }
-            expired = true;
-            break;
-          }
 
-          if (proj.pierceLeft > 0) {
-            proj.pierceLeft -= 1;
-          } else {
+            proj.hitIds.push(e.id);
+            const crit = this.rng.chance(clampCritChance(proj.critChance));
+            const rawDmg = proj.damage * (crit ? proj.critMult : 1);
+
+            // Determine incoming origin behind projectile velocity so directional shield angle is exact
+            const spd = Math.hypot(proj.vx, proj.vy);
+            const fromX = spd > 1e-4 ? e.x - (proj.vx / spd) * 40 : proj.x;
+            const fromY = spd > 1e-4 ? e.y - (proj.vy / spd) * 40 : proj.y;
+
+            this.applyDamageToEnemy(e, rawDmg, {
+              crit,
+              element: proj.element,
+              isSpell: false,
+              directional: true,
+              fromX,
+              fromY,
+              knockback: proj.knockback,
+              fromProjectile: true,
+              isReflectedProjectile: proj.reflected,
+            });
+
+            // Abacus bead ricochets deterministically to next nearby enemy
+            if (proj.bounceRange && proj.bouncesLeft > 0) {
+              if (this.tryRicochetProjectile(proj, e)) {
+                break;
+              }
+              expired = true;
+              break;
+            }
+
+            if (proj.pierceLeft > 0) {
+              proj.pierceLeft -= 1;
+            } else {
+              expired = true;
+              break;
+            }
+          }
+        } else if (canHitPlayer) {
+          const dx = proj.x - p.x;
+          const dy = proj.y - p.y;
+          const hitR = proj.radius + p.radius - 2;
+          if (dx * dx + dy * dy <= hitR * hitR) {
+            this.applyDamageToPlayer(proj.damage);
+            canHitPlayer = p.invulnTimer <= 0 && this.phase === 'combat';
             expired = true;
-            break;
           }
         }
-      } else if (canHitPlayer) {
-        const dx = proj.x - p.x;
-        const dy = proj.y - p.y;
-        const hitR = proj.radius + p.radius - 2;
-        if (dx * dx + dy * dy <= hitR * hitR) {
-          this.applyDamageToPlayer(proj.damage);
-          canHitPlayer = p.invulnTimer <= 0 && this.phase === 'combat';
-          expired = true;
+
+        if (!expired) {
+          list[write++] = proj;
+        } else if (this.bossProjectileIds.size > 0) {
+          this.bossProjectileIds.delete(proj.id);
         }
       }
-
-      if (!expired) {
-        list[write++] = proj;
-      } else if (this.bossProjectileIds.size > 0) {
-        this.bossProjectileIds.delete(proj.id);
-      }
+      list.length = write;
+    } finally {
+      this.updatingProjectiles = false;
     }
-    list.length = write;
 
     // Flush any counter-shots queued by reflecting elites during this tick
     this.flushReflectedProjectiles();
+
+    // Deferred sweep if a Boss transition or kill cleared enemy bullets mid-iteration
+    if (this.pendingClearEnemyProjectiles) {
+      this.pendingClearEnemyProjectiles = false;
+      this.clearHostileEnemyProjectiles();
+    }
   }
 
   private processEnemyDeaths(allowEmberDetonate = true): void {
@@ -5509,14 +5533,7 @@ export class CombatSim {
           this.drops[di].magnetized = true;
         }
         // Clear hostile enemy bullets so player cannot die unfairly during victory loot vacuum
-        let pWrite = 0;
-        for (let pi = 0; pi < this.projectiles.length; pi++) {
-          if (this.projectiles[pi].owner !== 'enemy') {
-            this.projectiles[pWrite++] = this.projectiles[pi];
-          }
-        }
-        this.projectiles.length = pWrite;
-        this.bossProjectileIds.clear();
+        this.clearHostileEnemyProjectiles();
       }
 
       const killEv: SimEvent = {
@@ -6820,8 +6837,15 @@ export class CombatSim {
       if (hardCap <= 0) {
         return { appliedDamage: 0, triggeredPhase: 0 };
       }
+      const isExposed =
+        rt.enemyId === boss.id &&
+        rt.phaseTransitionTimer <= 0 &&
+        rt.exposeTimer > 0;
+      const amplifiedDamage = isExposed
+        ? proposedDamage * INK_SEA_LORD_EXPOSE_DAMAGE_MULT
+        : proposedDamage;
       const cappedDamage = Math.min(
-        Math.max(1, Math.round(proposedDamage)),
+        Math.max(1, Math.round(amplifiedDamage)),
         hardCap,
       );
 
@@ -6847,8 +6871,10 @@ export class CombatSim {
           rt.attackTelegraphProgress = 0;
           rt.secondWaveTimer = 0;
           rt.secondWaveCount = 0;
+          rt.exposeTimer = 0;
           rt.aimLines.length = 0;
           this.clearInkSeaAttackTransientState();
+          this.clearHostileEnemyProjectiles();
           this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P2);
         }
 
@@ -6881,8 +6907,10 @@ export class CombatSim {
           rt.attackTelegraphProgress = 0;
           rt.secondWaveTimer = 0;
           rt.secondWaveCount = 0;
+          rt.exposeTimer = 0;
           rt.aimLines.length = 0;
           this.clearInkSeaAttackTransientState();
+          this.clearHostileEnemyProjectiles();
           this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P3);
         }
 
@@ -7538,6 +7566,27 @@ export class CombatSim {
     this.inkSeaZoneTotals.length = 0;
   }
 
+  private clearHostileEnemyProjectiles(): void {
+    this.bossProjectileIds.clear();
+    if (this.updatingProjectiles) {
+      // Safe mid-iteration sweep: expire unvisited enemy bullets immediately and defer compaction until loop end
+      for (let pi = 0; pi < this.projectiles.length; pi++) {
+        if (this.projectiles[pi].owner === 'enemy') {
+          this.projectiles[pi].lifetime = 0;
+        }
+      }
+      this.pendingClearEnemyProjectiles = true;
+      return;
+    }
+    let pWrite = 0;
+    for (let pi = 0; pi < this.projectiles.length; pi++) {
+      if (this.projectiles[pi].owner !== 'enemy') {
+        this.projectiles[pWrite++] = this.projectiles[pi];
+      }
+    }
+    this.projectiles.length = pWrite;
+  }
+
   private clearInkSeaAttackTransientState(): void {
     this.inkCrossWave2Timer = 0;
     this.inkCrossWave2Offset = 0;
@@ -7547,6 +7596,7 @@ export class CombatSim {
     this.inkSeaZones.length = 0;
     this.inkSeaZoneTimers.length = 0;
     this.inkSeaZoneTotals.length = 0;
+    this.bossRuntime.exposeTimer = 0;
   }
 
   private clampInkSeaTargetInset(desiredInset: number): number {
@@ -7767,14 +7817,51 @@ export class CombatSim {
 
       this.advanceInkSeaInset(dt);
 
+      const outerMinX = this.arena.wallInset + p.radius;
+      const outerMaxX = this.arena.width - this.arena.wallInset - p.radius;
+      const outerMinY = this.arena.wallInset + p.radius;
+      const outerMaxY = this.arena.height - this.arena.wallInset - p.radius;
+      const safeMinX = this.arena.wallInset + this.inkSeaInset + p.radius;
+      const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset - p.radius;
+      const safeMinY = this.arena.wallInset + this.inkSeaInset + p.radius;
+      const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset - p.radius;
+      const hasSafeX = safeMinX <= safeMaxX;
+      const hasSafeY = safeMinY <= safeMaxY;
+
       if (distToPlayer < INK_SEA_LORD_PHASE_PUSH_RADIUS) {
         const pushSpeed = 380;
-        const minX = this.arena.wallInset + p.radius;
-        const maxX = this.arena.width - this.arena.wallInset - p.radius;
-        const minY = this.arena.wallInset + p.radius;
-        const maxY = this.arena.height - this.arena.wallInset - p.radius;
-        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, minX, maxX);
-        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, minY, maxY);
+        // Clamp push inside active safe ink-sea sanctuary (union with current pos so already-outside players never teleport or get pushed deeper)
+        const pushMinX = hasSafeX ? Math.max(outerMinX, Math.min(safeMinX, p.x)) : outerMinX;
+        const pushMaxX = hasSafeX ? Math.min(outerMaxX, Math.max(safeMaxX, p.x)) : outerMaxX;
+        const pushMinY = hasSafeY ? Math.max(outerMinY, Math.min(safeMinY, p.y)) : outerMinY;
+        const pushMaxY = hasSafeY ? Math.min(outerMaxY, Math.max(safeMaxY, p.y)) : outerMaxY;
+        p.x = clamp(p.x + dirToPlayerX * pushSpeed * dt, pushMinX, pushMaxX);
+        p.y = clamp(p.y + dirToPlayerY * pushSpeed * dt, pushMinY, pushMaxY);
+      }
+
+      // Gentle inward tide-rescue pull (0 erosion) if advancing sea overtakes a player caught on the outer band
+      if (
+        (hasSafeX && (p.x < safeMinX || p.x > safeMaxX)) ||
+        (hasSafeY && (p.y < safeMinY || p.y > safeMaxY))
+      ) {
+        const centerX = this.arena.width * 0.5;
+        const centerY = this.arena.height * 0.5;
+        const toCx = centerX - p.x;
+        const toCy = centerY - p.y;
+        const toLen = Math.hypot(toCx, toCy);
+        if (toLen > 1e-4) {
+          const step = INK_SEA_LORD_TRANSITION_RESCUE_SPEED * dt;
+          const nextX = p.x + (toCx / toLen) * step;
+          const nextY = p.y + (toCy / toLen) * step;
+          if (hasSafeX) {
+            if (p.x < safeMinX) p.x = Math.min(safeMinX, nextX);
+            else if (p.x > safeMaxX) p.x = Math.max(safeMaxX, nextX);
+          }
+          if (hasSafeY) {
+            if (p.y < safeMinY) p.y = Math.min(safeMinY, nextY);
+            else if (p.y > safeMaxY) p.y = Math.max(safeMaxY, nextY);
+          }
+        }
       }
 
       if (rt.phaseTransitionTimer === 0) {
@@ -7783,6 +7870,7 @@ export class CombatSim {
         rt.attackKind = 'none';
         rt.attackTelegraphTotal = 0;
         rt.attackTelegraphProgress = 0;
+        rt.exposeTimer = 0;
       }
 
       return { moveVx: 0, moveVy: 0, playerDied: false };
@@ -7795,7 +7883,7 @@ export class CombatSim {
       return { moveVx: 0, moveVy: 0, playerDied: true };
     }
 
-    // Strict freeze guardrail: pauses movement, telegraphs, staggered cross Wave 2 & vortex Waves 2/3 while preserving aimLines!
+    // Strict freeze guardrail: pauses movement, telegraphs, staggered cross Wave 2, vortex Waves 2/3 & exposeTimer while preserving aimLines!
     if (isFrozen) {
       return { moveVx: 0, moveVy: 0, playerDied: false };
     }
@@ -7808,6 +7896,15 @@ export class CombatSim {
         if (rt.attackKind !== 'abyss_tendril_cross') {
           rt.aimLines.length = 0;
         }
+        // Phase 2/3 abyss_tendril_cross opens 0.75s 「潮汐竭力」 ONLY after Wave 2 completes
+        rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+        if (boss.aiState === 'chase') {
+          boss.aiTimer = Math.max(
+            tickDownTimer(boss.aiTimer, dt),
+            INK_SEA_LORD_EXPOSE_DURATION_SEC + 0.12,
+          );
+        }
+        return { moveVx: 0, moveVy: 0, playerDied: false };
       } else {
         const w2Prog = clamp(
           1 - this.inkCrossWave2Timer / INK_CROSS_WAVE2_DELAY_SEC,
@@ -7834,8 +7931,27 @@ export class CombatSim {
           this.inkVortexWaveTimer = isPhase3
             ? INK_VORTEX_WAVE_DELAY_P3_SEC
             : INK_VORTEX_WAVE_DELAY_P2_SEC;
+        } else {
+          // Final staggered vortex wave opens 0.75s 「潮汐竭力」 counter-attack window
+          rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+          if (boss.aiState === 'chase') {
+            boss.aiTimer = Math.max(
+              tickDownTimer(boss.aiTimer, dt),
+              INK_SEA_LORD_EXPOSE_DURATION_SEC + 0.12,
+            );
+          }
+          return { moveVx: 0, moveVy: 0, playerDied: false };
         }
       }
+    }
+
+    // 3b. 「潮汐竭力」 0.75s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
+    if (rt.exposeTimer > 0) {
+      rt.exposeTimer = tickDownTimer(rt.exposeTimer, dt);
+      if (boss.aiState === 'chase' && boss.aiTimer > 0) {
+        boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      }
+      return { moveVx: 0, moveVy: 0, playerDied: false };
     }
 
     // 4. Telegraphing & Executing active Ink Sea Lord move
@@ -7873,6 +7989,10 @@ export class CombatSim {
             }
             this.inkSeaEdgeToggle = (this.inkSeaEdgeToggle + 1) & 1;
             this.finishInkSeaLordMove(boss, phase);
+            // Phase 1 opens 0.75s 「潮汐竭力」 right after Wave 1; Phase 2/3 wait until Wave 2 completes
+            if (!isPhase2OrMore) {
+              rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+            }
           }
           return { moveVx, moveVy, playerDied: false };
         }
@@ -7897,7 +8017,8 @@ export class CombatSim {
               this.pushShockwave('ink_tide_surge', z.x, z.y, z.radius, 0.44);
               if (!hitPlayerThisBurst) {
                 const dist = Math.hypot(p.x - z.x, p.y - z.y);
-                if (dist <= z.radius + p.radius) {
+                // Tightened fair hitbox matching Paper Judge's verdict rim: stepping cleanly outside the red circle is 100% safe
+                if (dist <= z.radius + p.radius * 0.45) {
                   hitPlayerThisBurst = true;
                   playerDied = this.applyDamageToPlayer(zoneDmg);
                 }
@@ -7953,12 +8074,39 @@ export class CombatSim {
                 ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.1;
               const rawX = boss.x + Math.cos(offsetAngle) * (boss.radius + 48);
               const rawY = boss.y + Math.sin(offsetAngle) * (boss.radius + 48);
-              const sx = validX
+              let sx = validX
                 ? clamp(rawX, safeMinX, safeMaxX)
                 : this.arena.width * 0.5;
-              const sy = validY
+              let sy = validY
                 ? clamp(rawY, safeMinY, safeMaxY)
                 : this.arena.height * 0.5;
+              // Deterministic anti-point-blank mirror to boss's far side if < 72px from player (zero RNG)
+              if (Math.hypot(sx - p.x, sy - p.y) < INK_SUMMON_MIN_PLAYER_DIST_PX) {
+                const mirrorAngle = offsetAngle + Math.PI;
+                const mRawX = boss.x + Math.cos(mirrorAngle) * (boss.radius + 48);
+                const mRawY = boss.y + Math.sin(mirrorAngle) * (boss.radius + 48);
+                sx = validX
+                  ? clamp(mRawX, safeMinX, safeMaxX)
+                  : this.arena.width * 0.5;
+                sy = validY
+                  ? clamp(mRawY, safeMinY, safeMaxY)
+                  : this.arena.height * 0.5;
+                if (Math.hypot(sx - p.x, sy - p.y) < INK_SUMMON_MIN_PLAYER_DIST_PX) {
+                  const awayX = this.arena.width * 0.5 - p.x;
+                  const awayY = this.arena.height * 0.5 - p.y;
+                  const awayLen = Math.hypot(awayX, awayY);
+                  const nx = awayLen > 1e-4 ? awayX / awayLen : 1;
+                  const ny = awayLen > 1e-4 ? awayY / awayLen : 0;
+                  const fbX = p.x + nx * (INK_SUMMON_MIN_PLAYER_DIST_PX + 12);
+                  const fbY = p.y + ny * (INK_SUMMON_MIN_PLAYER_DIST_PX + 12);
+                  sx = validX
+                    ? clamp(fbX, safeMinX, safeMaxX)
+                    : this.arena.width * 0.5;
+                  sy = validY
+                    ? clamp(fbY, safeMinY, safeMaxY)
+                    : this.arena.height * 0.5;
+                }
+              }
               this.bossStepCallbacks.spawnEscortMinion(roster[m], sx, sy);
             }
             this.pushShockwave('gong_pulse', boss.x, boss.y, 155, 0.45);
