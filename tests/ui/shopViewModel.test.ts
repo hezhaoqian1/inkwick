@@ -4209,6 +4209,69 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       } finally {
         pendingShopUI.destroy();
       }
+
+      // 6. [§18 互斥提醒回归] 泼墨全收 ↔ 燃灰窑 双向互斥提示与关闭正向高亮
+      const playerWithAshKiln: ShopPlayerSnapshot = {
+        ...player,
+        wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+      };
+      const allInPreview = previewWickPurchaseResonance(playerWithAshKiln, {
+        wickId: 'wick_all_in_ink',
+        name: '泼墨全收',
+        sect: 'misc',
+        isTwin: false,
+      });
+      expect(allInPreview.conflictWarning).toContain('燃灰窑');
+      expect(allInPreview.conflictBadgeLabel).toBe('互斥·燃灰窑');
+
+      const playerWithAllIn: ShopPlayerSnapshot = {
+        ...player,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      };
+      const ashPreview = previewWickPurchaseResonance(playerWithAllIn, {
+        wickId: 'wick_ash_kiln',
+        name: '燃灰窑',
+        sect: 'ember',
+        isTwin: false,
+      });
+      expect(ashPreview.conflictWarning).toContain('泼墨全收');
+      expect(ashPreview.conflictBadgeLabel).toBe('互斥·泼墨全收');
+
+      // 无冲突灯芯时 conflictWarning 保持 null
+      const cleanPreview = previewWickPurchaseResonance(playerWithAshKiln, {
+        wickId: 'wick_remnant_ember',
+        name: '余烬',
+        sect: 'ember',
+        isTwin: false,
+      });
+      expect(cleanPreview.conflictWarning).toBeNull();
+      expect(cleanPreview.conflictBadgeLabel).toBeNull();
+
+      // 货架视图模型同步展示互斥短标且关闭正向 synergyMatched 高亮
+      const conflictShopState: ShopState = {
+        ...state,
+        slots: [
+          {
+            slotIndex: 0,
+            category: 'wick',
+            id: 'wk_all_in_conflict',
+            wickId: 'wick_all_in_ink',
+            sect: 'misc',
+            rarity: 'rare',
+            isTwin: false,
+            name: '泼墨全收',
+            shortEffect: '全牌计分，≥3张散牌×2.6',
+            basePrice: 30,
+            price: 30,
+            locked: false,
+            sold: false,
+          },
+          ...state.slots.slice(1),
+        ],
+      };
+      const conflictSlots = buildShopShelfViewModels(conflictShopState, playerWithAshKiln);
+      expect(conflictSlots[0]!.synergyTag).toBe('互斥·燃灰窑');
+      expect(conflictSlots[0]!.synergyMatched).toBe(false);
     } finally {
       shopUI.destroy();
     }

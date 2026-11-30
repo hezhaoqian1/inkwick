@@ -452,6 +452,9 @@ export class ShopUI {
       const doc = banner.ownerDocument;
       banner.replaceChildren();
       banner.appendChild(createEl(doc, 'div', undefined, preview.summaryText));
+      if (preview.conflictWarning) {
+        banner.appendChild(createEl(doc, 'div', 'iw-wick-preview-caution', preview.conflictWarning));
+      }
       if (preview.detailNote) {
         banner.appendChild(createEl(doc, 'div', 'iw-wick-preview-detail', preview.detailNote));
       }
@@ -459,8 +462,10 @@ export class ShopUI {
       banner.classList.toggle(
         'is-tier-unlock',
         preview.canEquip &&
+          preview.conflictWarning === null &&
           (preview.unlockedTiers.length > 0 || preview.instantDiscountNote !== null),
       );
+      banner.classList.toggle('is-caution', preview.canEquip && preview.conflictWarning !== null);
       banner.classList.toggle('is-blocked', !preview.canEquip);
       banner.style.display = 'flex';
 
@@ -471,7 +476,7 @@ export class ShopUI {
         }
       }
     } else {
-      banner.classList.remove('is-visible', 'is-tier-unlock', 'is-blocked');
+      banner.classList.remove('is-visible', 'is-tier-unlock', 'is-caution', 'is-blocked');
       banner.replaceChildren();
       banner.style.display = 'none';
     }

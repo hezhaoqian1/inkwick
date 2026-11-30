@@ -584,7 +584,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
     ];
 
-    // ① 10 张手牌打出 1 张烬牌，全部 9 张留手霜牌都触发玄冰魄 ×1.25（绝不被截断）
+    // ① 10 张手牌打出 1 张烬牌，留手 9 张霜牌受玄冰魄单次上限护栏限制为 6 次 ×1.25（防高扩手指数爆炸）
     const tenCardHand: Card[] = [
       { id: 'play_e9', element: 'ember', rank: 9, seal: 'none' },
       ...Array.from({ length: 9 }, (_, i) => ({
@@ -600,7 +600,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     })!;
     expect(
       tenCardWithBaseCap.scoringResult.steps.filter((s) => s.sourceId === 'wick_eternal_rime'),
-    ).toHaveLength(9);
+    ).toHaveLength(6);
 
     const tenCardWithEffectiveCap = computeHandPreview(tenCardHand, [0], {
       effectiveMaxHandSize: 9,
@@ -608,7 +608,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     })!;
     expect(
       tenCardWithEffectiveCap.scoringResult.steps.filter((s) => s.sourceId === 'wick_eternal_rime'),
-    ).toHaveLength(9);
+    ).toHaveLength(6);
 
     // ② 精确边界验证：12 张手牌打出对子 + 1 张墨封伴弃后留手 9 张
     // 传入已含 +1 的 effectiveMaxHandSize: 9 时上限严格为 9（不双算为 10），因此满手 9/9 不补摸！
