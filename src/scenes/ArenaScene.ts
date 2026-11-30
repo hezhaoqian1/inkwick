@@ -1871,6 +1871,8 @@ export class ArenaScene extends Phaser.Scene {
         kills: snap.killsThisNight,
         walkerId: p.walkerId,
         wicks: snap.wicks,
+        weapons: p.weapons,
+        ownedItemIds: this.sim.getOwnedItemIds(),
         manualLevels,
         stats: p.stats,
         showCornerHud: true,
@@ -2863,6 +2865,7 @@ export class ArenaScene extends Phaser.Scene {
       totalKills: snap.killsThisRun,
       wicks: snap.wicks,
       weapons: snap.player.weapons,
+      ownedItemIds: this.sim.getOwnedItemIds(),
       manualLevels: this.sim.getManualLevels(),
       newUnlocks,
     };

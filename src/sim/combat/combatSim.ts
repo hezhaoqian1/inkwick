@@ -1782,6 +1782,11 @@ export class CombatSim {
     return Math.min(12, Math.max(1, base + delta));
   }
 
+  /** O(1) zero-allocation readonly view of Night Market item IDs owned in this run (for Tab drawer & RunResult). */
+  getOwnedItemIds(): readonly string[] {
+    return this.ownedItemIds;
+  }
+
   /** Build a pure immutable snapshot of player build state for the Night Market ShopEngine. */
   getShopPlayerSnapshot(): ShopPlayerSnapshot {
     return {

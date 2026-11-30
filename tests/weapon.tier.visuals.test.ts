@@ -933,4 +933,23 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
 
     harness.audio.destroy();
   });
+
+  it('exposes CombatSim.getOwnedItemIds() in O(1) without allocating across applyShopSnapshot() and reset()', () => {
+    const sim = new CombatSim({ seed: 'owned-items-tab-wiring', walkerId: 'lantern_bearer' });
+    expect(sim.getOwnedItemIds()).toEqual([]);
+
+    const shopSnap = sim.getShopPlayerSnapshot();
+    sim.applyShopSnapshot({
+      ...shopSnap,
+      ownedItemIds: ['item_jade_fan_pouch', 'item_obsidian_bead', 'item_jade_fan_pouch'],
+    });
+
+    const refA = sim.getOwnedItemIds();
+    const refB = sim.getOwnedItemIds();
+    expect(refA).toBe(refB);
+    expect(refA).toEqual(['item_jade_fan_pouch', 'item_obsidian_bead', 'item_jade_fan_pouch']);
+
+    sim.reset();
+    expect(sim.getOwnedItemIds()).toEqual([]);
+  });
 });
