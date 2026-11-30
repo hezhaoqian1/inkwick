@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SECTS, WICKS_BY_ID } from '../../src/data';
+import { NIGHT1_TUTORIAL_OPENING_CARD_IDS, createInitialDeck } from '../../src/sim/cards';
 import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
@@ -12,6 +13,7 @@ import {
   buildSortedHandView,
   computeFloatingScoreTier,
   computeHandPreview,
+  computeNight1TutorialGuidance,
   computeScoreAnimationPlan,
   computeSectResonanceView,
   doesSpellUseAoeRadius,
@@ -3771,6 +3773,271 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       handRoot.findAllByClass('iw-card')[0]!.click();
       const powerPill = handRoot.findByClass('iw-preview-power-pill')!;
       expect(powerPill.textContent).toBe('孤符力微 ×0.3（保底 1×）');
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('第一夜教学指引 computeNight1TutorialGuidance + HandUI 渲染：先引导对子 6、再引导 2-3-4-5-6 顺子、支持逆序与容错', () => {
+    const deckById = new Map(createInitialDeck().map((c) => [c.id, c]));
+    const curated = NIGHT1_TUTORIAL_OPENING_CARD_IDS.map((id) => deckById.get(id)!);
+    const opening5 = curated.slice(0, 5); // 烬6, 霜6, 烬2, 霜3, 雷4
+
+    // 1. 阶段 1/2：开局 5 张优先推荐对子 6（recommendedAction = 'cast'）
+    const g1 = computeNight1TutorialGuidance(opening5, { pairCast: false, straightCast: false });
+    expect(g1.completed).toBe(false);
+    expect(g1.targetHandType).toBe('pair');
+    expect(g1.recommendedAction).toBe('cast');
+    expect(g1.idleTitle).toBe('初夜牌型 · 1/2');
+    expect(g1.recommendedCardIds).toEqual(['card_ember_6', 'card_frost_6']);
+
+    // 2. 打出对子后仅剩 [烬2, 霜3, 雷4]：以静态「留」标（recommendedAction = 'hold'）标注 3 张连号胚，避免误当散牌扔掉
+    const partial3 = opening5.slice(2);
+    const gWait = computeNight1TutorialGuidance(partial3, { pairCast: true, straightCast: false });
+    expect(gWait.targetHandType).toBe('straight');
+    expect(gWait.recommendedAction).toBe('hold');
+    expect(gWait.idleTitle).toBe('初夜牌型 · 2/2');
+    expect(gWait.recommendedCardIds).toEqual(['card_ember_2', 'card_frost_3', 'card_thunder_4']);
+    expect(gWait.idleHint).toContain('先「留」着');
+    expect(gWait.idleHint).toContain('再等摸 2 张');
+
+    // 3. 摸进 影5、雷6 后：完整推荐 2-3-4-5-6 五张顺子（切换为 recommendedAction = 'cast'）
+    const straight5 = [...partial3, curated[5]!, curated[6]!];
+    const g2 = computeNight1TutorialGuidance(straight5, { pairCast: true, straightCast: false });
+    expect(g2.targetHandType).toBe('straight');
+    expect(g2.recommendedAction).toBe('cast');
+    expect(g2.recommendedCardIds).toEqual([
+      'card_ember_2',
+      'card_frost_3',
+      'card_thunder_4',
+      'card_shadow_5',
+      'card_thunder_6',
+    ]);
+    expect(g2.idleHint).toContain('2-3-4-5-6');
+
+    // 3b. [P2-2 回归] 阶段 1 误弃拆散对子但手牌已握有完整 5 张顺子时：不死等对子，直接先引导打出顺子
+    const gBrokenPairReadyStraight = computeNight1TutorialGuidance(straight5, {
+      pairCast: false,
+      straightCast: false,
+    });
+    expect(gBrokenPairReadyStraight.targetHandType).toBe('straight');
+    expect(gBrokenPairReadyStraight.recommendedAction).toBe('cast');
+    expect(gBrokenPairReadyStraight.idleTitle).toBe('初夜牌型 · 1/2');
+    expect(gBrokenPairReadyStraight.recommendedCardIds).toEqual([
+      'card_ember_2',
+      'card_frost_3',
+      'card_thunder_4',
+      'card_shadow_5',
+      'card_thunder_6',
+    ]);
+
+    // 4. 逆序容错（先打了顺子再补对子）与双达成完成态
+    const gReverse = computeNight1TutorialGuidance(opening5, { pairCast: false, straightCast: true });
+    expect(gReverse.targetHandType).toBe('pair');
+    expect(gReverse.recommendedAction).toBe('cast');
+    expect(gReverse.idleTitle).toBe('初夜牌型 · 2/2');
+    expect(gReverse.straightDone).toBe(true);
+    expect(gReverse.recommendedCardIds).toEqual(['card_ember_6', 'card_frost_6']);
+
+    const gDone = computeNight1TutorialGuidance(opening5, { pairCast: true, straightCast: true });
+    expect(gDone.completed).toBe(true);
+    expect(gDone.targetHandType).toBeNull();
+    expect(gDone.recommendedAction).toBeNull();
+    expect(gDone.recommendedCardIds).toEqual([]);
+    expect(gDone.idleTitle).toBe('初夜牌型已掌握');
+
+    // 5. HandUI DOM 渲染：空选显示教学条 + 推荐牌挂「荐」角标且不收折 + 选中对子显示达成胶囊
+    type Listener = (ev: Record<string, unknown>) => void;
+    class TutEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      style = {
+        display: '',
+        transform: '',
+        setProperty: () => {},
+      };
+      children: TutEl[] = [];
+      parentElement: TutEl | null = null;
+      ownerDocument: TutDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: TutDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: TutEl): TutEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: TutEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: TutEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): TutEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): TutEl[] {
+        const out: TutEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class TutDoc {
+      defaultView = null;
+      head: TutEl;
+      private byId = new Map<string, TutEl>();
+      constructor() {
+        this.head = new TutEl(this, 'head');
+      }
+      getElementById(id: string): TutEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): TutEl {
+        const el = new TutEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new TutDoc();
+    const root = new TutEl(doc, 'div');
+    const handUI = new HandUI();
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: opening5,
+        handLimit: 8,
+        drawPileCount: 35,
+        discardPileCount: 0,
+        drawProgress: 0.1,
+        castCooldownRemaining: 0,
+        tutorialGuidance: g1,
+      });
+
+      const ribbon = root.findByClass('iw-preview-ribbon')!;
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(ribbon.allText()).toContain('初夜牌型 · 1/2');
+      expect(ribbon.allText()).toContain('对子 ○');
+      expect(ribbon.allText()).toContain('顺子 ○');
+
+      // 教学活跃时不收折手牌，仅两张 6 挂「荐」角标
+      expect(root.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(false);
+      const recCards = root.findAllByClass('is-tutorial-rec');
+      expect(recCards.map((el) => el.dataset.cardId)).toEqual(['card_ember_6', 'card_frost_6']);
+      expect(root.findAllByClass('iw-card-tutorial-pip').map((el) => el.textContent)).toEqual([
+        '荐',
+        '荐',
+      ]);
+
+      // 点选两张 6：切换为实时预估 + 「达成教学对子」高亮胶囊，且绝无英文枚举泄漏
+      const allCards = root.findAllByClass('iw-card');
+      allCards[0]!.click();
+      allCards[1]!.click();
+      const matchPill = root.findByClass('iw-tutorial-match-pill');
+      expect(matchPill).not.toBeNull();
+      expect(matchPill!.textContent).toBe('✦ 达成教学「对子」· 点击施放！');
+      expect(ribbon.allText()).toContain('对子');
+      expect(ribbon.allText()).not.toMatch(/\b(pair|straight|high_card)\b/);
+
+      // [P2-1 回归] 3 张顺子胚等待摸牌：仅挂静态「留」标（.is-tutorial-hold / .is-hold），绝不挂上抬「荐」标误导乱出
+      handUI.clearSelection();
+      handUI.update({
+        hand: partial3,
+        handLimit: 8,
+        drawPileCount: 35,
+        discardPileCount: 2,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0,
+        tutorialGuidance: gWait,
+      });
+      expect(root.findAllByClass('is-tutorial-rec')).toHaveLength(0);
+      expect(root.findAllByClass('is-tutorial-hold').map((el) => el.dataset.cardId)).toEqual([
+        'card_ember_2',
+        'card_frost_3',
+        'card_thunder_4',
+      ]);
+      expect(root.findAllByClass('iw-card-tutorial-pip').map((el) => el.textContent)).toEqual([
+        '留',
+        '留',
+        '留',
+      ]);
+      expect(root.findAllByClass('is-hold')).toHaveLength(3);
+      expect(root.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(false);
+
+      // 完成后：完成态提示条且无「荐」/「留」角标
+      handUI.clearSelection();
+      handUI.update({
+        hand: opening5,
+        handLimit: 8,
+        drawPileCount: 30,
+        discardPileCount: 5,
+        drawProgress: 0.1,
+        castCooldownRemaining: 0,
+        tutorialGuidance: gDone,
+      });
+      expect(ribbon.classList.contains('is-tutorial-done')).toBe(true);
+      expect(ribbon.allText()).toContain('初夜牌型已掌握');
+      expect(ribbon.allText()).toContain('对子 ✓');
+      expect(ribbon.allText()).toContain('顺子 ✓');
+      expect(root.findAllByClass('iw-card-tutorial-pip')).toHaveLength(0);
+
+      // 确认注入样式表含教学样式且零 vw/vh 单位
+      const styleText = doc.head.allText();
+      expect(styleText).toContain('.iw-tutorial-match-pill');
+      expect(styleText).toContain('.iw-card-tutorial-pip');
+      expect(styleText).toContain('.iw-card-tutorial-pip.is-hold');
+      expect(styleText).not.toMatch(/\d\s*(vw|vh)\b/);
     } finally {
       handUI.destroy();
     }

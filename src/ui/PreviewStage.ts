@@ -12,6 +12,8 @@ import { MAX_WICK_SLOTS, type Card, type WalkerId, type WickState } from '../sim
 import {
   DEFAULT_META_SETTINGS,
   INITIAL_UNLOCKED_WICKS,
+  createDefaultMetaSave,
+  createRunSessionSetup,
   formatUtcDateKey,
   generateDailyChallenge,
   type MetaSettings,
@@ -52,11 +54,13 @@ import { WalkerSelectUI, type RunStartPayload } from './WalkerSelectUI';
 import { WickBarUI } from './WickBarUI';
 import type { DailyChallengeViewInfo, RunResultSummary } from './metaUiViewModel';
 import { injectInkwickStyles } from './styles';
+import { computeNight1TutorialGuidance, type Night1TutorialProgress } from './viewModels';
 
 export type PreviewStageMode = 'combat' | 'sandbox' | 'shop';
 
 export type PreviewBuildPresetId =
   | 'default'
+  | 'night1_tutorial'
   | 'frost_flush'
   | 'thunder_straight'
   | 'shadow_trips'
@@ -66,7 +70,7 @@ export interface PreviewStageOptions {
   readonly initialMode?: PreviewStageMode;
   readonly seed?: number;
   readonly walkerId?: WalkerId;
-  /** 可选直接加载流派试玩预设（霜门同素 / 雷门顺子 / 影门三条 / 并蒂融合） */
+  /** 可选直接加载流派试玩预设（初夜教学 / 霜门同素 / 雷门顺子 / 影门三条 / 并蒂融合） */
   readonly initialPreset?: PreviewBuildPresetId;
   /** 严守 ART_UI_DIRECTION.md §7：开发工具条默认隐藏在 F 键后（default: false） */
   readonly showDevBarInitially?: boolean;
@@ -178,7 +182,30 @@ export function mountCardsPreviewStage(
     readonly night: number;
     readonly seed: number;
     readonly openingDraw: number;
+    readonly night1TutorialOpeningCardIds?: readonly string[];
   } => {
+    if (presetId === 'night1_tutorial') {
+      const setup = createRunSessionSetup({
+        save: createDefaultMetaSave(),
+        walkerId: 'lantern_bearer',
+        lampTier: 1,
+        seed: 202611301,
+        tutorialOpening: true,
+      });
+      const base = createInitialShopPlayer('lantern_bearer', 0);
+      return {
+        night: 1,
+        seed: setup.runSeed,
+        openingDraw: DEFAULT_OPENING_DRAW_COUNT,
+        night1TutorialOpeningCardIds: setup.night1OpeningCardIds,
+        player: {
+          ...base,
+          wicks: [],
+          weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+        },
+      };
+    }
+
     if (presetId === 'frost_flush') {
       const base = createInitialShopPlayer('frost_wanderer', 145);
       const deck: Card[] = [
@@ -355,11 +382,14 @@ export function mountCardsPreviewStage(
   let dashCharges = 2;
   let dashRefillTimer = 0;
   const DASH_REFILL_SEC = 1.2;
+  let tutorialActive = false;
+  let tutorialProgress: Night1TutorialProgress = { pairCast: false, straightCast: false };
 
   const createPreviewCardEngine = (
     targetPlayer: ShopPlayerSnapshot,
     targetRng: SeededRng,
     openingDrawCount: number = DEFAULT_OPENING_DRAW_COUNT,
+    night1TutorialOpeningCardIds?: readonly string[],
   ): CardEngine => {
     const engine = new CardEngine({
       deck: targetPlayer.deck,
@@ -369,6 +399,9 @@ export function mountCardsPreviewStage(
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
       handStatsTable: HAND_BASE_STATS,
+      ...(night1TutorialOpeningCardIds && night1TutorialOpeningCardIds.length > 0
+        ? { night1TutorialOpeningCardIds }
+        : {}),
     });
     engine.setEquippedWicks(targetPlayer.wicks);
     engine.drawCards(openingDrawCount, targetPlayer.stats.handLimit, targetRng);
@@ -471,6 +504,17 @@ export function mountCardsPreviewStage(
       };
       if (breakdown.bonusDrawCount > 0) {
         cardEngine.drawCards(breakdown.bonusDrawCount, player.stats.handLimit, rng);
+      }
+
+      if (tutorialActive && night === 1) {
+        if (breakdown.handType === 'pair') {
+          tutorialProgress = { ...tutorialProgress, pairCast: true };
+        } else if (
+          breakdown.handType === 'straight' ||
+          breakdown.handType === 'straight_flush'
+        ) {
+          tutorialProgress = { ...tutorialProgress, straightCast: true };
+        }
       }
 
       // 先刷新战斗 UI（确保灯芯成长层数已重绘进 WickBarUI），再播放计分动画与灯芯脉冲，防止重绘清空脉冲计时器
@@ -654,6 +698,9 @@ export function mountCardsPreviewStage(
       }
       // 严格对齐实机 CombatSim.completeNight()：夜末利息/商灯/无面伶结算已于进店前完成，离店出战绝不再二次结算
       night = Math.min(20, night + 1);
+      if (night > 1) {
+        tutorialActive = false;
+      }
       remainingSeconds = 45;
       hp = player.stats.maxHp;
       cardEngine.setEquippedWicks(player.wicks);
@@ -946,6 +993,8 @@ export function mountCardsPreviewStage(
     kills = 0;
     dashCharges = 2;
     dashRefillTimer = 0;
+    tutorialActive = false;
+    tutorialProgress = { pairCast: false, straightCast: false };
 
     cardEngine = createPreviewCardEngine(player, rng);
     shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
@@ -1080,6 +1129,7 @@ export function mountCardsPreviewStage(
   });
 
   const presetDefs: readonly [PreviewBuildPresetId, string][] = [
+    ['night1_tutorial', '初夜教学'],
     ['frost_flush', '霜同素'],
     ['thunder_straight', '雷顺子'],
     ['shadow_trips', '影三条'],
@@ -1105,10 +1155,17 @@ export function mountCardsPreviewStage(
     night = snap.night;
     remainingSeconds = 45;
     hp = player.stats.maxHp;
-    kills = presetId === 'default' ? 0 : 88;
+    kills = presetId === 'default' || presetId === 'night1_tutorial' ? 0 : 88;
     dashCharges = 2;
     dashRefillTimer = 0;
-    cardEngine = createPreviewCardEngine(player, rng, snap.openingDraw);
+    tutorialActive = presetId === 'night1_tutorial';
+    tutorialProgress = { pairCast: false, straightCast: false };
+    cardEngine = createPreviewCardEngine(
+      player,
+      rng,
+      snap.openingDraw,
+      snap.night1TutorialOpeningCardIds,
+    );
     shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
     shopOpenedForNight = night;
     economySettledForNight = mode === 'shop' ? night : 0;
@@ -1190,6 +1247,10 @@ export function mountCardsPreviewStage(
       deckCards: player.deck,
       nightNumber: night,
       isBossNight: night === 7 || night === 14 || night === 20,
+      tutorialGuidance:
+        tutorialActive && night === 1
+          ? computeNight1TutorialGuidance(cardEngine.getHand(), tutorialProgress)
+          : null,
       interactive: mode === 'combat' && !isAnyModalOpen(),
     });
   }
@@ -1319,6 +1380,7 @@ export function mountCardsPreviewStage(
     try {
       const raw = new URLSearchParams(win.location.search).get('preset')?.trim();
       if (
+        raw === 'night1_tutorial' ||
         raw === 'frost_flush' ||
         raw === 'thunder_straight' ||
         raw === 'shadow_trips' ||

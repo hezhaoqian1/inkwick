@@ -1242,6 +1242,65 @@ const INKWICK_UI_CSS = `
   background: #EAE5DC;
   border-color: #5A575E;
 }
+.iw-preview-ribbon.is-tutorial-coach {
+  background: #FBF4E2;
+  border-color: #96661C;
+  box-shadow: 0 4px 12px rgba(26, 23, 20, 0.2);
+}
+.iw-preview-ribbon.is-tutorial-coach.is-tutorial-done {
+  background: #EDF3E8;
+  border-color: #365C47;
+}
+.iw-tutorial-title {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.iw-preview-ribbon.is-tutorial-done .iw-tutorial-title {
+  background: #234D38;
+  color: #EFF7EC;
+}
+.iw-tutorial-hint {
+  font-size: 13px;
+  font-weight: 800;
+  color: ${UI_THEME.inkDarkText};
+}
+.iw-tutorial-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(26, 23, 20, 0.08);
+  border: 1px solid rgba(26, 23, 20, 0.34);
+  color: #4A4036;
+  font-variant-numeric: tabular-nums;
+}
+.iw-tutorial-step-pill.is-done {
+  background: rgba(45, 102, 74, 0.16);
+  border-color: #2D664A;
+  color: #1E4B35;
+}
+.iw-tutorial-match-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  background: #2A1F0E;
+  border: 1px solid #C6922B;
+  color: #FFE8AC;
+  letter-spacing: 0.02em;
+}
 
 .iw-preview-hand-name {
   font-size: 15px;
@@ -1511,6 +1570,16 @@ const INKWICK_UI_CSS = `
   background: var(--card-accent);
   pointer-events: none;
 }
+.iw-card.is-tutorial-rec:not(:hover):not(.is-selected) {
+  background-color: #FCF7E8;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(170deg, #FFFDF5 0%, #FAF1D8 68%, #F0E1B9 100%);
+  border-color: #8A5D14;
+  box-shadow: 0 7px 15px rgba(26, 23, 20, 0.24), inset 0 0 0 1px rgba(217, 167, 43, 0.58);
+  transform: perspective(420px) translateY(calc(var(--fan-y) - 5px)) rotate(var(--fan-rot)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+}
+.iw-card.is-tutorial-hold:not(:hover):not(.is-selected) {
+  border-color: #3D6660;
+}
 .iw-card:hover {
   transform: perspective(420px) translateY(-10px) scale(1.04) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
   box-shadow: 0 10px 18px rgba(26, 23, 20, 0.26), 0 0 0 1.5px ${UI_THEME.lanternWarm};
@@ -1581,6 +1650,25 @@ const INKWICK_UI_CSS = `
 .iw-card-seal.is-seal-ink_seal {
   background: #2B2430;
   color: #EFE4FA;
+}
+.iw-card-tutorial-pip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.15;
+  background: #2A1F0E;
+  border: 1px solid #C6922B;
+  color: #FFE8AC;
+  letter-spacing: 0.02em;
+}
+.iw-card-tutorial-pip.is-hold {
+  background: #E4ECE9;
+  border-color: #3D6660;
+  color: #1E443E;
 }
 
 .iw-card-center {

@@ -1616,3 +1616,191 @@ export function shouldTuckHandIdle(
 ): boolean {
   return selectedCount === 0 && handCount < handLimit;
 }
+
+export interface Night1TutorialProgress {
+  readonly pairCast: boolean;
+  readonly straightCast: boolean;
+}
+
+export interface Night1TutorialGuidance {
+  readonly targetHandType: 'pair' | 'straight' | null;
+  readonly completed: boolean;
+  readonly pairDone: boolean;
+  readonly straightDone: boolean;
+  /** 推荐高亮语义：'cast' 表示已凑齐目标牌型可立刻点选施放（挂「荐」标上抬）；'hold' 表示顺子胚胎先留牌勿弃（挂静态「留」标） */
+  readonly recommendedAction: 'cast' | 'hold' | null;
+  /** 推荐高亮的手牌 ID（用于手牌角标「荐」或「留」提示，不遮挡视野） */
+  readonly recommendedCardIds: readonly string[];
+  readonly idleTitle: string;
+  readonly idleHint: string;
+}
+
+function findTutorialStraightCards(hand: readonly Card[]): Card[] | null {
+  const firstCardByRank = new Map<number, Card>();
+  for (let i = 0; i < hand.length; i++) {
+    const c = hand[i]!;
+    if (!firstCardByRank.has(c.rank)) {
+      firstCardByRank.set(c.rank, c);
+    }
+  }
+  const preferredStarts = [2, 1, 3, 4, 5, 6];
+  for (let s = 0; s < preferredStarts.length; s++) {
+    const start = preferredStarts[s]!;
+    const windowCards: Card[] = [];
+    for (let r = start; r < start + 5; r++) {
+      const found = firstCardByRank.get(r);
+      if (!found) break;
+      windowCards.push(found);
+    }
+    if (windowCards.length === 5) {
+      return windowCards;
+    }
+  }
+  return null;
+}
+
+/**
+ * 第一夜教学牌组实时指引计算器（纯函数）：
+ * - 优先引导玩家先凑「对子」，再自然过渡到 5 张连点「顺子」；
+ * - 若玩家阶段 1 误弃拆散对子但手牌已凑齐 5 张顺子，直接提前引导施放顺子再回切补完对子，绝不卡死；
+ * - 顺子未凑齐 5 张时仅以静态「留」标（recommendedAction: 'hold'）标注最长 3–4 张连号胚，避免误导新手把顺子胚当散牌扔掉。
+ */
+export function computeNight1TutorialGuidance(
+  hand: readonly Card[],
+  progress: Night1TutorialProgress,
+): Night1TutorialGuidance {
+  const pairDone = progress.pairCast;
+  const straightDone = progress.straightCast;
+
+  if (pairDone && straightDone) {
+    return {
+      targetHandType: null,
+      completed: true,
+      pairDone: true,
+      straightDone: true,
+      recommendedAction: null,
+      recommendedCardIds: [],
+      idleTitle: '初夜牌型已掌握',
+      idleHint: '已学会【对子】与【顺子】，自由组合更大牌型吧！',
+    };
+  }
+
+  // 1. 优先引导「对子」；若阶段 1 无对子但手中已凑齐 5 张顺子，直接先引导顺子防卡壳
+  if (!pairDone) {
+    const byRank = new Map<number, Card[]>();
+    for (let i = 0; i < hand.length; i++) {
+      const c = hand[i]!;
+      const list = byRank.get(c.rank);
+      if (list) list.push(c);
+      else byRank.set(c.rank, [c]);
+    }
+
+    let chosenRank: number | null = null;
+    if ((byRank.get(6)?.length ?? 0) >= 2) {
+      chosenRank = 6;
+    } else {
+      for (const [rank, cards] of byRank.entries()) {
+        if (cards.length >= 2 && (chosenRank === null || rank > chosenRank)) {
+          chosenRank = rank;
+        }
+      }
+    }
+
+    const stepLabel = straightDone ? '初夜牌型 · 2/2' : '初夜牌型 · 1/2';
+    if (chosenRank !== null) {
+      const pairCards = byRank.get(chosenRank)!.slice(0, 2);
+      return {
+        targetHandType: 'pair',
+        completed: false,
+        pairDone: false,
+        straightDone,
+        recommendedAction: 'cast',
+        recommendedCardIds: [pairCards[0]!.id, pairCards[1]!.id],
+        idleTitle: stepLabel,
+        idleHint: `点选两张「${chosenRank}」（带「荐」标）凑出【对子】施放`,
+      };
+    }
+
+    if (!straightDone) {
+      const readyStraight = findTutorialStraightCards(hand);
+      if (readyStraight) {
+        const ranksText = readyStraight.map((c) => c.rank).join('-');
+        return {
+          targetHandType: 'straight',
+          completed: false,
+          pairDone: false,
+          straightDone: false,
+          recommendedAction: 'cast',
+          recommendedCardIds: readyStraight.map((c) => c.id),
+          idleTitle: '初夜牌型 · 1/2',
+          idleHint: `连选「${ranksText}」5 张连点先凑【顺子】施放`,
+        };
+      }
+    }
+
+    return {
+      targetHandType: 'pair',
+      completed: false,
+      pairDone: false,
+      straightDone,
+      recommendedAction: null,
+      recommendedCardIds: [],
+      idleTitle: stepLabel,
+      idleHint: '等待摸牌凑齐两张同点符牌，即可组成【对子】',
+    };
+  }
+
+  // 2. 引导「顺子」（按点数去重挑 5 张连续牌，优先 2-3-4-5-6 教学主线）
+  const readyStraight = findTutorialStraightCards(hand);
+  if (readyStraight) {
+    const ranksText = readyStraight.map((c) => c.rank).join('-');
+    return {
+      targetHandType: 'straight',
+      completed: false,
+      pairDone: true,
+      straightDone: false,
+      recommendedAction: 'cast',
+      recommendedCardIds: readyStraight.map((c) => c.id),
+      idleTitle: '初夜牌型 · 2/2',
+      idleHint: `连选「${ranksText}」5 张连点凑出【顺子】施放`,
+    };
+  }
+
+  // 未满 5 张连点：仅以静态「留」标标出手牌中最长 3–4 张连续点数段，防止误当散牌打出
+  const firstCardByRank = new Map<number, Card>();
+  for (let i = 0; i < hand.length; i++) {
+    const c = hand[i]!;
+    if (!firstCardByRank.has(c.rank)) {
+      firstCardByRank.set(c.rank, c);
+    }
+  }
+  let bestRun: Card[] = [];
+  let curRun: Card[] = [];
+  for (let r = 1; r <= 10; r++) {
+    const c = firstCardByRank.get(r);
+    if (c) {
+      curRun.push(c);
+      if (curRun.length > bestRun.length) {
+        bestRun = curRun.slice();
+      }
+    } else {
+      curRun = [];
+    }
+  }
+
+  const missingCount = Math.max(1, 5 - bestRun.length);
+  const runText = bestRun.map((c) => c.rank).join('-');
+  const hasHoldRun = bestRun.length >= 3;
+  return {
+    targetHandType: 'straight',
+    completed: false,
+    pairDone: true,
+    straightDone: false,
+    recommendedAction: hasHoldRun ? 'hold' : null,
+    recommendedCardIds: hasHoldRun ? bestRun.map((c) => c.id) : [],
+    idleTitle: '初夜牌型 · 2/2',
+    idleHint: hasHoldRun
+      ? `手牌已有「${runText}」${bestRun.length} 张连点（先「留」着），再等摸 ${missingCount} 张即成【顺子】`
+      : '继续摸牌凑齐 5 张连续点数，即可施放高威能【顺子】',
+  };
+}
