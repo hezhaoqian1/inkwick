@@ -427,6 +427,42 @@ export function getInkWellspringBonusInkDrops(night: number): number {
   return 10 + Math.floor(night / 3) * 2;
 }
 
+export interface EnemyInkDropSoftParams {
+  readonly softStart: number;
+  readonly halfScale: number;
+  readonly minWeight: number;
+}
+
+/**
+ * Smooth soft-budget ink-drop attenuation parameters for Nights 3+ (BALANCE.md §17.4).
+ * Nights 1-2 are 100% exempt (`keepWeight === 1`) to preserve early-night feel & replay hashes.
+ */
+export function getEnemyInkDropSoftParams(night: number): EnemyInkDropSoftParams {
+  const step = Math.min(16, Math.max(0, night - 3));
+  return {
+    softStart: 102 + step * 1.5,
+    halfScale: 38 + step * 0.2,
+    minWeight: 0.03,
+  };
+}
+
+/**
+ * Per-drop keep weight in `[minWeight, 1]` for non-Boss enemy ink drops.
+ * Integrates to `u(r) = softStart + halfScale * ln(1 + (r - softStart) / halfScale)`,
+ * compressing N3-N19 raw mob ink drops into BALANCE.md §17.4 targets while staying
+ * strictly monotonic with kill count.
+ */
+export function getEnemyInkDropKeepWeight(
+  night: number,
+  spawnedThisNight: number,
+): number {
+  if (night <= 2) return 1;
+  const { softStart, halfScale, minWeight } = getEnemyInkDropSoftParams(night);
+  if (spawnedThisNight <= softStart) return 1;
+  const weight = Math.exp(-(spawnedThisNight - softStart) / halfScale);
+  return weight > minWeight ? weight : minWeight;
+}
+
 interface MutableInkWellspring {
   x: number;
   y: number;
@@ -736,6 +772,8 @@ export class CombatSim {
   };
   private inkWellspringSpawned = false;
   private inkWellspringsLit = 0;
+  private enemyInkDropsSpawnedThisNight = 0;
+  private enemyInkDropCarry = 0;
   private readonly inkSeaZoneTotals: number[] = [];
   private recentThunderChains = 0;
   private readonly dashHistoryTicks: number[] = [];
@@ -1379,6 +1417,8 @@ export class CombatSim {
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
+    this.enemyInkDropsSpawnedThisNight = 0;
+    this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -1470,6 +1510,8 @@ export class CombatSim {
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
+    this.enemyInkDropsSpawnedThisNight = 0;
+    this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
 
@@ -2133,6 +2175,13 @@ export class CombatSim {
       } else {
         h = fnvMixInt32(h, 0);
       }
+    }
+    if (
+      this.enemyInkDropsSpawnedThisNight !== 0 ||
+      this.enemyInkDropCarry > 0
+    ) {
+      h = fnvMixInt32(h, this.enemyInkDropsSpawnedThisNight);
+      h = fnvMixInt32(h, Math.round(this.enemyInkDropCarry * 10000));
     }
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
     h = fnvMixInt32(h, this.rng.getState());
@@ -5210,8 +5259,31 @@ export class CombatSim {
         }
       }
 
-      const dropCount =
+      const rawDropCount =
         e.inkMax > 0 ? this.rng.nextInt(e.inkMin, e.inkMax) : 0;
+      let dropCount = rawDropCount;
+      // N3+ non-Boss enemy ink drops use deterministic soft-budget attenuation (BALANCE.md §17.4);
+      // N1-N2, Boss kill bounties (e.isBoss), and Ink Wellspring drops are 100% exempt.
+      if (this.night >= 3 && !e.isBoss && rawDropCount > 0) {
+        let throttledCount = 0;
+        let spawned = this.enemyInkDropsSpawnedThisNight;
+        for (let r = 0; r < rawDropCount; r++) {
+          this.enemyInkDropCarry += getEnemyInkDropKeepWeight(this.night, spawned);
+          if (this.enemyInkDropCarry >= 1 - 1e-9) {
+            this.enemyInkDropCarry = Math.max(0, this.enemyInkDropCarry - 1);
+            throttledCount += 1;
+            spawned += 1;
+          }
+        }
+        // Elite floor guarantee: killing an elite with ink drops always yields at least 1 drop
+        if (e.elite && throttledCount === 0) {
+          throttledCount = 1;
+          spawned += 1;
+          this.enemyInkDropCarry = Math.max(0, this.enemyInkDropCarry - 0.5);
+        }
+        this.enemyInkDropsSpawnedThisNight = spawned;
+        dropCount = throttledCount;
+      }
       for (let d = 0; d < dropCount; d++) {
         const angle = e.isBoss
           ? (d / Math.max(1, dropCount)) * TWO_PI + this.rng.nextFloat(-0.08, 0.08)
