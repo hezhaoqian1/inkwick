@@ -244,10 +244,10 @@ function verifySingleWickHookRuntime(wickDef: WickDefinition, hook: WickEventHoo
         wicks: [initialWick],
         manualLevels: createBaseLevels(),
         frozenTargetCount: 0,
-        // 故意传入滞后单怪 1 跳，验证 P0-1 修复后始终按雷公徒确定性推导 5 跳稳定成长
+        // 故意传入滞后单怪 1 跳，验证 P0-1 修复后按确定性推导成长（1 张单雷散牌含 -1 减链：3+2-1 = 4 跳/发）
         thunderChainsContext: 1,
       };
-      const neededCasts = Math.ceil(every / 5);
+      const neededCasts = Math.ceil(every / 4);
       for (let c = 0; c < neededCasts; c++) {
         if (c > 0) {
           engine.tick(1.5, 0.01, 8, rng);
@@ -327,19 +327,28 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
     engine.cast([emberIdx], makeCtx(1), rng);
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
-    // 解除冷却后打第 1 发雷牌（5 跳 -> 进度 5/10，尚未升层）
+    // 解除冷却后打第 1 发双张雷牌（不吃单甩 -1 减链：3 + 2 = 5 跳 -> 进度 5/10，尚未升层）
     engine.tick(1.5, 0.01, 8, rng);
-    const tIdx1 = engine.getHand().findIndex((c) => c.element === 'thunder');
-    const cast1 = engine.cast([tIdx1], makeCtx(1), rng);
+    const tPair1 = engine
+      .getHand()
+      .map((c, idx) => (c.element === 'thunder' ? idx : -1))
+      .filter((idx) => idx >= 0)
+      .slice(0, 2);
+    expect(tPair1).toHaveLength(2);
+    const cast1 = engine.cast(tPair1, makeCtx(1), rng);
     expect(cast1).not.toBeNull();
     expect(cast1!.primaryElement).toBe('thunder');
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
     // 2. 切入第 2 夜（startNight 必须保留整局 5/10 连锁进度！）
     engine.startNight(2, 'thunder_disciple', rng, { openingDrawCount: 8, handLimit: 8 });
-    const tIdx2 = engine.getHand().findIndex((c) => c.element === 'thunder');
-    expect(tIdx2).toBeGreaterThanOrEqual(0);
-    const cast2 = engine.cast([tIdx2], makeCtx(2), rng);
+    const tPair2 = engine
+      .getHand()
+      .map((c, idx) => (c.element === 'thunder' ? idx : -1))
+      .filter((idx) => idx >= 0)
+      .slice(0, 2);
+    expect(tPair2).toHaveLength(2);
+    const cast2 = engine.cast(tPair2, makeCtx(2), rng);
     expect(cast2).not.toBeNull();
     // 跨夜 5 + 5 = 10 跳 -> 盘龙电灯正式 +1 层！
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
@@ -391,21 +400,27 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
         thunderChainsContext: chains,
       });
 
-      // 第 1 发传 0 -> 推导 5 跳，进度 5/10（尚未升层）
+      // ① 显式传 thunderChainsContext: 0（及负数/NaN）时：1 张单甩雷牌受反乱按 -1 减链（3+2-1=4 跳），
+      // 连续 3 发 = 12 跳升 1 层余 2，再 2 发 = 10 跳升 2 层，绝不被 0 ?? 压成 1 跳
       expect(engine.cast([0], makeZeroCtx(0), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
-      // 第 2 发传 0 -> 再推导 5 跳，累计 10/10 -> 正式升至 1 层！
+      // 第 2 发传 0 -> 累计 8/10（尚未升层）
       engine.tick(1.5, 0.01, 8, rng);
       expect(engine.cast([0], makeZeroCtx(0), rng)).not.toBeNull();
-      expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
+      expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
-      // 第 3、4 发传 1（单怪滞后历史）与 -3 / NaN -> 同样按确定性推导 5 跳稳定成长，绝无 0→1 断崖反转
+      // 第 3 发传 1（单怪滞后历史）-> 确定性推导 4 跳，累计 12/10 -> 正式升至 1 层（余 2）
       engine.tick(1.5, 0.01, 8, rng);
       expect(engine.cast([0], makeZeroCtx(1), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
+
+      // 第 4、5 发传 NaN 与 -3 -> 再 +4 +4 = 10/10 -> 稳定升至 2 层，绝无 0→1 断崖反转
       engine.tick(1.5, 0.01, 8, rng);
       expect(engine.cast([0], makeZeroCtx(Number.NaN), rng)).not.toBeNull();
+      expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
+      engine.tick(1.5, 0.01, 8, rng);
+      expect(engine.cast([0], makeZeroCtx(-3), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(2);
 
       // [P1-1 严审回归] CardEngine 硬顶与 PLAYER_STAT_BOUNDS 对齐：手牌上限 <= 12，摸牌速度 <= 2.0
@@ -490,11 +505,11 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
       const freshGleaner: WickState = { id: 'wick_gleaner', sect: 'misc', stacks: 0 };
       engine.setEquippedWicks([freshCoil, freshGleaner]);
 
-      // 重装后打 1 发 5 跳雷法术（若残留 9/10 会直接 14/10 升层，清理后应为 5/10 保持 0 层）
+      // 重装后打 1 发双张雷牌（不吃单甩 -1 减链：5 跳；若残留 9/10 会直接 14/10 升层，清理后应为 5/10 保持 0 层）
       engine.tick(1.5, 0.01, 8, rng);
       expect(
         engine.cast(
-          [0],
+          [0, 1],
           {
             night: 1,
             inkDrops: 0,
@@ -510,11 +525,11 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
       ).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
-      // 第 2 发 5 跳后才从新计数满 10/10 升至 1 层
+      // 第 2 发双张雷牌再 +5 跳，从新计数满 10/10 升至 1 层
       engine.tick(1.5, 0.01, 8, rng);
       expect(
         engine.cast(
-          [0],
+          [0, 1],
           {
             night: 1,
             inkDrops: 0,
@@ -737,11 +752,15 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
         frozenTargetCount: 0,
         thunderChainsContext: 0,
       };
-      const c1 = engine.cast([0], ctx, rng);
+      // 1 张单雷散牌含 -1 减链：惊蛰铃(+1) + 2雷(+1) - 单甩(-1) = chainBonus +1（4 跳）；
+      // 2 张雷牌不扣链：惊蛰铃(+1) + 2雷(+1) = chainBonus +2（5 跳），2 发即凑齐 10 跳升 1 层
+      const cSingle = engine.preview([0], ctx);
+      expect(cSingle?.spellModifiers.chainBonus).toBe(1);
+      const c1 = engine.cast([0, 1], ctx, rng);
       expect(c1?.spellModifiers.chainBonus).toBe(2);
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
       engine.tick(1.5, 0.01, 8, rng);
-      expect(engine.cast([0], ctx, rng)).not.toBeNull();
+      expect(engine.cast([0, 1], ctx, rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
     }
 
@@ -1272,10 +1291,11 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(cast1!.spellModifiers.chainBonus).toBe(6); // 3 (牌型) + 2 (天鼓芯) + 1 (2雷)
     expect(eng.getEquippedWicks()[0]!.stacks).toBe(2);
 
-    // 跨入第 2 夜（保留余数 2 跳）：打第 1 张雷散牌（3 + 2 雷公徒 + 1 2雷 = 6 跳 -> 2 + 6 = 8 < 10，仍为 2 层）
-    eng.startNight(2, 'thunder_disciple', rng, { openingDrawCount: 4 });
+    // 跨入第 2 夜（保留余数 2 跳）：每次打 2 张雷牌（不吃单甩 -1 减链：3 + 2 雷公徒 + 1 2雷 = 6 跳）
+    // 第 1 发：2 + 6 = 8 < 10，仍为 2 层
+    eng.startNight(2, 'thunder_disciple', rng, { openingDrawCount: 6 });
     const cast2 = eng.cast(
-      [0],
+      [0, 1],
       {
         night: 2,
         inkDrops: 0,
@@ -1291,10 +1311,10 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(cast2).not.toBeNull();
     expect(eng.getEquippedWicks()[0]!.stacks).toBe(2);
 
-    // 冷却结束后打第 2 张雷散牌（+6 跳 -> 8 + 6 = 14 >= 10 -> 升至 3 层，余 4 跳）
+    // 冷却结束后打第 2 发双张雷牌（+6 跳 -> 8 + 6 = 14 >= 10 -> 升至 3 层，余 4 跳）
     eng.tick(1.5, 0.01, 8, rng);
     const cast3 = eng.cast(
-      [0],
+      [0, 1],
       {
         night: 2,
         inkDrops: 0,
@@ -1310,11 +1330,11 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(cast3).not.toBeNull();
     expect(eng.getEquippedWicks()[0]!.stacks).toBe(3);
 
-    // 严格证伪验证：再打第 3 张雷散牌（+6 跳）：
+    // 严格证伪验证：再打第 3 发双张雷牌（+6 跳）：
     // 若跨夜保留余数 2 -> 当前余 4 + 6 = 10 -> 升至 4 层；若跨夜误清零余数 -> 余 2 + 6 = 8 -> 停在 3 层！
     eng.tick(1.5, 0.01, 8, rng);
     const cast4 = eng.cast(
-      [0],
+      [0, 1],
       {
         night: 2,
         inkDrops: 0,

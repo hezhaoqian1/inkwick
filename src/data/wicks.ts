@@ -25,14 +25,24 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'add_mult',
     price: 14,
     inM1: true,
-    shortEffect: '每张计分烬牌 +4 倍率',
-    description: '每有一张烬牌作为成牌计分，当前倍率 +4。宜置于乘算灯芯左侧以放大收益。',
+    shortEffect: '成牌烬+4倍；伴弃≥2散牌+5倍',
+    description:
+      '打出至少 2 张成牌时，每张计分烬牌 +4 倍率；若由烬牌领衔打出「散牌」且伴随弃置至少 2 张非成牌，则该烬牌改为 +5 倍率（两条互斥，1–2 张单甩不触发）。宜置于乘算灯芯左侧以放大收益。',
     flavor: '“纸尽火未绝，一点残红便可燎起整局风声。”',
     scoringRules: [
       {
         phase: 'on_card_scored',
-        condition: { cardElements: ['ember'] },
+        condition: { cardElements: ['ember'], minScoringCards: 2 },
         addMult: 4,
+      },
+      {
+        phase: 'on_card_scored',
+        condition: {
+          cardElements: ['ember'],
+          handTypes: ['high_card'],
+          minNonScoringCards: 2,
+        },
+        addMult: 5,
       },
     ],
   },
@@ -106,12 +116,26 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'chips',
     price: 14,
-    shortEffect: '牌组每张烬牌 +5 筹码',
-    description: '当前牌组中每持有 1 张烬牌，施放法术时便提供 +5 筹码。鼓励在夜市持续收集烬牌。',
+    shortEffect: '成牌≥2或伴弃≥2：每烬+5筹',
+    description:
+      '打出至少 2 张成牌（对子及以上），或打出「散牌」且伴随弃置至少 2 张非成牌时生效（两条严格互斥不双触）：牌组中每持有 1 张烬牌提供 +5 筹码，1–2 张单甩不触发。',
     flavor: '“炉内朱砂越厚，泼出去的火浪越沉。”',
     scoringRules: [
       {
         phase: 'on_score',
+        condition: { minScoringCards: 2 },
+        dynamic: {
+          kind: 'per_element_in_deck',
+          element: 'ember',
+          addChips: 5,
+        },
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          handTypes: ['high_card'],
+          minNonScoringCards: 2,
+        },
         dynamic: {
           kind: 'per_element_in_deck',
           element: 'ember',
@@ -447,8 +471,8 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'common',
     category: 'add_mult',
     price: 15,
-    shortEffect: '雷法术连锁 +1，+3 倍率',
-    description: '施放含雷元素的法术时，+3 倍率且雷连锁弹跳次数 +1。',
+    shortEffect: '雷链+1、+3倍；顺子+28筹',
+    description: '施放含雷元素的法术时，+3 倍率且雷连锁弹跳次数 +1；施放「顺子」或「同元素顺子」额外 +28 筹码。',
     flavor: '“夜市旧铃轻晃，先引细电，再催急雷。”',
     scoringRules: [
       {
@@ -456,6 +480,11 @@ export const WICKS: readonly WickDefinition[] = [
         condition: { spellElements: ['thunder'] },
         addMult: 3,
         spellModifier: { chainBonus: 1 },
+      },
+      {
+        phase: 'on_score',
+        condition: { handTypes: ['straight', 'straight_flush'] },
+        addChips: 28,
       },
     ],
   },
@@ -622,13 +651,14 @@ export const WICKS: readonly WickDefinition[] = [
     category: 'rule_changer',
     price: 18,
     inM1: true,
-    shortEffect: '冲刺摸牌，冲后+35筹+6倍',
-    description: '每次施展冲刺时立即额外摸 1 张牌；近期冲刺后施放法术再 +35 筹码、+6 倍率，将走位机动转化为过牌与爆发双引擎。',
+    shortEffect: '冲刺摸牌，成牌≥2+35筹+6倍',
+    description:
+      '每次施展冲刺时立即额外摸 1 张牌；近期冲刺后打出至少 2 张成牌（对子及以上）再 +35 筹码、+6 倍率，单甩散牌不触发，将走位机动转化为过牌与成牌爆发双引擎。',
     flavor: '“穿巷避锋之际，袖里已顺手抽好下一张符。”',
     scoringRules: [
       {
         phase: 'on_score',
-        condition: { minDashesRecently: 1 },
+        condition: { minDashesRecently: 1, minScoringCards: 2 },
         addChips: 35,
         addMult: 6,
       },
@@ -981,9 +1011,9 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'rule_changer',
     price: 22,
-    shortEffect: '对子1+1可融合，×1.65',
+    shortEffect: '对子融×1.2/≥4融×1.68',
     description:
-      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）时即可直接触发对应双元素融合技，且融合施放总倍率 ×1.65。',
+      '改写融合门槛：打出「对子」且两张成牌分属不同元素（1+1）即可触发融合并获 ×1.2 总倍率；打出至少 4 张成牌触发常规融合（如两对/葫芦/顺子融合）则改获 ×1.68 总倍率（两条互斥不叠乘）。',
     flavor: '“一纸引火，一纸引霜，不必五张齐备也能点亮双色灯焰。”',
     ruleModifiers: {
       allowPairFusion: true,
@@ -991,8 +1021,20 @@ export const WICKS: readonly WickDefinition[] = [
     scoringRules: [
       {
         phase: 'on_score',
-        condition: { requiresFusion: true },
-        mulMult: 1.65,
+        condition: {
+          handTypes: ['pair'],
+          maxScoringCards: 3,
+          requiresFusion: true,
+        },
+        mulMult: 1.2,
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          minScoringCards: 4,
+          requiresFusion: true,
+        },
+        mulMult: 1.68,
       },
     ],
   },

@@ -134,38 +134,38 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 2,
         label: '2雷 · 铜铃初震',
-        description: '含雷施放时 +20 筹码、雷连锁 +1、每次连锁 +6 筹；打出「顺子 / 同顺」额外 ×1.20 倍率',
+        description: '含雷施放时 +20 筹码、雷连锁 +1、每次连锁 +6 筹；打出「顺子 / 同顺」额外 ×1.24 倍率',
         addChips: 20,
         spellModifier: { chainBonus: 1, chipsPerChain: 6 },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.2,
+          mulMult: 1.24,
         },
       },
       {
         requiredCount: 3,
         label: '3雷 · 惊蛰连霄',
         description:
-          '含雷施放时 +45 筹码、×1.25 总倍率、雷连锁 +2、每次连锁 +14 筹；打出「顺子 / 同顺」额外 ×1.32 倍率',
+          '含雷施放时 +45 筹码、×1.25 总倍率、雷连锁 +2、每次连锁 +14 筹；打出「顺子 / 同顺」额外 ×1.35 倍率',
         addChips: 45,
         mulMult: 1.25,
         spellModifier: { chainBonus: 2, chipsPerChain: 14 },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.32,
+          mulMult: 1.35,
         },
       },
       {
         requiredCount: 5,
         label: '5雷 · 九天雷狱',
         description:
-          '含雷施放时 +95 筹码、×2.0 总倍率、雷连锁 +5 且可折返、每次连锁 +28 筹；打出「顺子 / 同顺」额外 ×1.45 倍率',
+          '含雷施放时 +95 筹码、×2.0 总倍率、雷连锁 +5 且可折返、每次连锁 +28 筹；打出「顺子 / 同顺」额外 ×1.46 倍率',
         addChips: 95,
         mulMult: 2.0,
         spellModifier: { chainBonus: 5, chipsPerChain: 28, thunderBounceKeystone: true },
         handTypeBonus: {
           handTypes: ['straight', 'straight_flush'],
-          mulMult: 1.45,
+          mulMult: 1.46,
         },
       },
     ],
@@ -219,13 +219,13 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
     name: '杂家',
     color: INK_PALETTE.miscInk,
     boundElement: null,
-    description: '全牌型通用（无并蒂捷径）：集经济、规则改写与「两对 / 葫芦 / 双元融合」增幅于一身。',
+    description: '全牌型通用（无并蒂捷径）：集经济、规则改写与「两对 / 葫芦 / ≥4张计分融合」增幅于一身。',
     tier5KeystoneSummary: '每夜进入夜市获赠 1 次免费刷新，且所有牌型临时等级 +1。',
     tiers: [
       {
         requiredCount: 2,
         label: '2杂 · 夜市行脚',
-        description: '全牌型 +20 筹码、+3 倍率；打出「两对 / 葫芦」或触发元素融合额外 ×1.35 倍率',
+        description: '全牌型 +20 筹码、+3 倍率；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.35 倍率',
         addChips: 20,
         addMult: 3,
         handTypeBonus: {
@@ -237,7 +237,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 3,
         label: '3杂 · 诸子杂谈',
-        description: '全牌型 +45 筹码、+6 倍率、×1.2 总倍率；打出「两对 / 葫芦」或触发元素融合额外 ×1.55 倍率',
+        description: '全牌型 +45 筹码、+6 倍率、×1.2 总倍率；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.55 倍率',
         addChips: 45,
         addMult: 6,
         mulMult: 1.2,
@@ -251,7 +251,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 5,
         label: '5杂 · 墨海通玄',
         description:
-          '全牌型 +68 筹码、+6 倍率、×1.42 总倍率、范围 ×1.65、+30% 暴击、连锁 +3、吸血 +5%，首刷免费且全牌型 +1 级；打出「两对 / 葫芦」或触发融合额外 ×1.60 倍率',
+          '全牌型 +68 筹码、+6 倍率、×1.42 总倍率、范围 ×1.65、+30% 暴击、连锁 +3、吸血 +5%，首刷免费且全牌型 +1 级；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.60 倍率',
         addChips: 68,
         addMult: 6,
         mulMult: 1.42,
