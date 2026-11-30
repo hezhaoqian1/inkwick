@@ -691,7 +691,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(injectedCss).toContain(
       '.iw-hand-stage:not(:hover) .iw-hand-cards.is-idle-tucked:not(:hover) .iw-card:not(:hover):not(.is-selected) {',
     );
-    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 192px;');
+    expect(injectedCss).toContain('.iw-score-stage.is-above-hand {\n  top: auto;\n  bottom: 256px;');
     expect(injectedCss).toContain('.iw-cast-btn-sub {\n  font-size: 9.5px;');
     expect(injectedCss).toContain('white-space: nowrap;');
     expect(injectedCss).toContain(
@@ -1058,9 +1058,15 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(stageRoot.findByClass('iw-draw-meta')!.allText()).toContain('手牌 4/8');
       expect(stageRoot.findByClass('iw-score-stage')!.classList.contains('is-hidden')).toBe(false);
 
-      // 切夜市并点击继续出战进入第 2 夜（结算夜末经济：115 墨 -> 利息 +4 = 119 墨）
+      // 切夜市时立即完成第 1 夜战后经济结算（115 墨 -> 利息 +4 = 119 墨，与实机 CombatSim.completeNight 一致），
+      // 再次来回切页不重复结算；点击继续出战进入第 2 夜余额保持 119 墨不再二次结算
       stage.setMode('shop');
       expect(stage.getMode()).toBe('shop');
+      const shopTopbar = stageRoot.findByClass('iw-shop-topbar')!;
+      expect(shopTopbar.findByClass('iw-ink-balance')!.allText()).toContain('119 墨滴');
+      stage.setMode('combat');
+      stage.setMode('shop');
+      expect(stageRoot.findByClass('iw-shop-topbar')!.findByClass('iw-ink-balance')!.allText()).toContain('119 墨滴');
       const nextNightBtn = stageRoot.findByClass('iw-shop-next-btn')!;
       nextNightBtn.click();
       expect(stage.getMode()).toBe('combat');
@@ -3634,7 +3640,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       });
       const avoidFallback = floatLayer.findAllByClass('iw-floating-final-score')[0]!;
       expect(avoidFallback.style.left).toBe('640px');
-      expect(avoidFallback.style.top).toBe('432px');
+      expect(avoidFallback.style.top).toBe('368px');
       floatLayer.replaceChildren();
 
       // 1c. 若 stageEl 已测量真实 offsetTop（如 450px），精确避让至 450 - 36 = 414px；而远侧 x=1120 不受中路计分条影响
@@ -3704,6 +3710,67 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         .findAllByClass('iw-card')
         .map((c) => c.findByClass('iw-card-role-tag')!.textContent);
       expect(pairTags).toEqual(['成牌', '成牌']);
+
+      // 3. [P0-1 & P1-3 严审回归] HandUI 忽略滞后 thunderChainsContext，且散牌无损保底 vs 削减触底预览/动画 1:1 自洽
+      const thunderHand: Card[] = [
+        { id: 'th1', element: 'thunder', rank: 3, seal: 'none' },
+        { id: 'th2', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 'th3', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'th4', element: 'thunder', rank: 6, seal: 'none' },
+        { id: 'th5', element: 'frost', rank: 7, seal: 'none' },
+      ];
+      const thunderWicks: WickState[] = [
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_coil_lantern', sect: 'thunder', stacks: 0 },
+      ];
+      const prevStale1 = computeHandPreview(thunderHand, [0, 1, 2, 3, 4], {
+        wicks: thunderWicks,
+        walkerId: 'thunder_disciple',
+        thunderChainsContext: 1,
+      })!;
+      const prevStale0 = computeHandPreview(thunderHand, [0, 1, 2, 3, 4], {
+        wicks: thunderWicks,
+        walkerId: 'thunder_disciple',
+        thunderChainsContext: 0,
+      })!;
+      const prevStale10 = computeHandPreview(thunderHand, [0, 1, 2, 3, 4], {
+        wicks: thunderWicks,
+        walkerId: 'thunder_disciple',
+        thunderChainsContext: 10,
+      })!;
+      expect(prevStale1.estimatedChips).toBe(prevStale0.estimatedChips);
+      expect(prevStale10.estimatedChips).toBe(prevStale0.estimatedChips);
+
+      // 散牌 Lv.1 无损保底 -> 预览「孤符保底 1×」、动画徽标「保底 1×」
+      const hcLv1 = computeHandPreview([{ id: 's1', element: 'ember', rank: 7, seal: 'none' }], [0])!;
+      expect(hcLv1.isHandPowerFloored).toBe(true);
+      expect(hcLv1.isHandPowerPartialFloor).toBe(false);
+      const lv1Step = hcLv1.scoringResult.steps.find((s) => s.sourceId === 'high_card_power')!;
+      expect(formatScoreStepBadge(lv1Step).badgeText).toBe('保底 1×');
+
+      // 散牌 Lv.2 (baseMult=2 × 0.3 -> 保底 1×) 削减触底 -> 预览「孤符力微 ×0.3（保底 1×）」、动画徽标「×0.3（保底 1×）」
+      const hcLv2 = computeHandPreview([{ id: 's1', element: 'ember', rank: 7, seal: 'none' }], [0], {
+        manualLevels: { high_card: 2 },
+      })!;
+      expect(hcLv2.isHandPowerFloored).toBe(false);
+      expect(hcLv2.isHandPowerPartialFloor).toBe(true);
+      const lv2Step = hcLv2.scoringResult.steps.find((s) => s.sourceId === 'high_card_power')!;
+      expect(formatScoreStepBadge(lv2Step).badgeText).toBe('×0.3（保底 1×）');
+
+      handUI.clearSelection();
+      handUI.update({
+        hand: [{ id: 's_lv2', element: 'ember', rank: 7, seal: 'none' }],
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        manualLevels: { high_card: 2 },
+      });
+      handRoot.findAllByClass('iw-card')[0]!.click();
+      const powerPill = handRoot.findByClass('iw-preview-power-pill')!;
+      expect(powerPill.textContent).toBe('孤符力微 ×0.3（保底 1×）');
     } finally {
       handUI.destroy();
     }

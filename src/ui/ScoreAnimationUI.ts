@@ -116,7 +116,7 @@ export class ScoreAnimationUI {
           const stageTop =
             this.stageEl.offsetTop > 0
               ? this.stageEl.offsetTop
-              : Math.max(88, stageHeight - 252);
+              : Math.max(88, stageHeight - 316);
           clampedY = Math.min(clampedY, Math.max(88, stageTop - 36));
         }
       }

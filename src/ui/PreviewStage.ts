@@ -1,6 +1,7 @@
 import {
   ELEMENT_META,
   HAND_BASE_STATS,
+  PLAYER_STAT_BOUNDS,
   SECTS,
   WALKERS_BY_ID,
   WICKS_BY_ID,
@@ -30,7 +31,7 @@ import {
   pickManualFromPack,
   reorderWicks,
   rerollShop,
-  sellWeapon,
+  sellWeaponInShop,
   sellWickInShop,
   settleNightEndEconomy,
   skipCardPack,
@@ -377,6 +378,7 @@ export function mountCardsPreviewStage(
   let cardEngine = createPreviewCardEngine(player, rng);
   let shopState: ShopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
   let shopOpenedForNight = night;
+  let economySettledForNight = options.initialMode === 'shop' ? night : 0;
 
   // 根舞台层
   const layer = doc.createElement('div');
@@ -635,7 +637,8 @@ export function mountCardsPreviewStage(
       shopUI.update(shopState, player);
     },
     onSellWeapon: (slotIndex) => {
-      const res = sellWeapon(player, slotIndex);
+      const res = sellWeaponInShop(shopState, player, slotIndex);
+      shopState = res.state;
       player = res.player;
       shopUI.setToast(res.ok ? `已售出兵刃，返还 +${res.refund} 墨` : res.reason);
       shopUI.update(shopState, player);
@@ -649,15 +652,9 @@ export function mountCardsPreviewStage(
         );
         return;
       }
-      const settlement = settleNightEndEconomy(
-        player.inkDrops,
-        shopState.night,
-        player.walkerId,
-        player.wicks,
-      );
+      // 严格对齐实机 CombatSim.completeNight()：夜末利息/商灯/无面伶结算已于进店前完成，离店出战绝不再二次结算
       night = Math.min(20, night + 1);
       remainingSeconds = 45;
-      player = { ...player, inkDrops: settlement.inkAfter };
       hp = player.stats.maxHp;
       cardEngine.setEquippedWicks(player.wicks);
       cardEngine.resetForNight(player.deck, rng, {
@@ -952,6 +949,7 @@ export function mountCardsPreviewStage(
     cardEngine = createPreviewCardEngine(player, rng);
     shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
     shopOpenedForNight = night;
+    economySettledForNight = mode === 'shop' ? night : 0;
 
     const walkerName = WALKERS_BY_ID[payload.walkerId].name;
     const modeSuffix = payload.mode === 'daily' ? ' · 每日挑战' : '';
@@ -1112,6 +1110,7 @@ export function mountCardsPreviewStage(
     cardEngine = createPreviewCardEngine(player, rng, snap.openingDraw);
     shopState = openNightShop(night, player, [], rng, { wickPoolMode: 'full' });
     shopOpenedForNight = night;
+    economySettledForNight = mode === 'shop' ? night : 0;
     avatarEl.textContent = WALKERS_BY_ID[player.walkerId].name.slice(0, 1);
     handUI.clearSelection();
     scoreAnim.clear();
@@ -1172,7 +1171,10 @@ export function mountCardsPreviewStage(
     const passiveMods = cardEngine.getPassiveRuleModifiers();
     handUI.update({
       hand: cardEngine.getHand(),
-      handLimit: Math.max(1, player.stats.handLimit + passiveMods.maxHandSizeDelta),
+      handLimit: Math.min(
+        PLAYER_STAT_BOUNDS.maxHandLimit,
+        Math.max(1, player.stats.handLimit + passiveMods.maxHandSizeDelta),
+      ),
       drawPileCount: cardEngine.getDrawPileCount(),
       discardPileCount: cardEngine.getDiscardPileCount(),
       drawProgress: cardEngine.getDrawProgress(),
@@ -1210,6 +1212,23 @@ export function mountCardsPreviewStage(
     }
 
     if (mode === 'shop') {
+      if (economySettledForNight !== night) {
+        const settlement = settleNightEndEconomy(
+          player.inkDrops,
+          night,
+          player.walkerId,
+          player.wicks,
+        );
+        player = { ...player, inkDrops: settlement.inkAfter };
+        economySettledForNight = night;
+        const settledParts: string[] = [];
+        if (settlement.interestEarned > 0) settledParts.push(`利息 +${settlement.interestEarned}`);
+        if (settlement.wickBonusInk > 0) settledParts.push(`商灯 +${settlement.wickBonusInk}`);
+        if (settlement.walkerInkLoss > 0) settledParts.push(`无面伶失 -${settlement.walkerInkLoss}`);
+        if (settledParts.length > 0) {
+          shopUI.setToast(`第 ${night} 夜战后结算入账：${settledParts.join(' · ')}`);
+        }
+      }
       if (shopOpenedForNight !== night) {
         shopState = openNightShop(
           night,

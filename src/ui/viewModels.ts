@@ -63,9 +63,13 @@ export interface HandPreviewContext {
   readonly burnedThisNight?: number;
   readonly dashesRecently?: number;
   readonly thunderChainsContext?: number;
+  /** 是否允许 thunderChainsContext 显式覆写推导雷链（默认 false，防滞后历史值污染预览） */
+  readonly overrideThunderChains?: boolean;
   readonly frozenTargetCount?: number;
   /** 玩家已损失生命百分比（量纲 0..100，如损血一半传 50；与 ScoringContext.missingHpPct 一致） */
   readonly missingHpPct?: number;
+  /** 全局牌型基础倍率附加值（如每日异象「赤月焚纸」+1，默认 0） */
+  readonly allHandBaseMultBonus?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
   readonly deckCards?: readonly Card[];
@@ -118,8 +122,10 @@ export interface HandPreviewModel {
   readonly estimatedSpellDamage: number;
   /** 第 6.5 步牌型终乘威能系数（1 表示无衰减/放大，<1 为孤符力微，>1 为牌型威能） */
   readonly handPowerMult: number;
-  /** 散牌孤符力微乘算后是否触发保底 1× */
+  /** 散牌孤符力微乘算前本身 <=1× 而触发无损保底 1× */
   readonly isHandPowerFloored: boolean;
+  /** 散牌孤符力微乘算前 >1×、经衰减后跌破 1× 并被钳制至保底 1×（如 Lv.2 2× ×0.3 -> 保底 1×） */
+  readonly isHandPowerPartialFloor: boolean;
   /** 当前选牌命中的构筑专精/招牌牌型协同标签（如「霜门·同素专精 ×1.46」「断桥雪 ×1.42」） */
   readonly buildSynergyLabels: readonly string[];
   /** 当玩家乱按弱散牌且当前手牌中已有更强真实牌型可凑时给出实时指路提示 */
@@ -868,14 +874,17 @@ export function computeHandPreview(
   const heldCards = hand.filter((_, idx) => !seen.has(idx));
   let effectiveMaxHand: number;
   if (ctx.effectiveMaxHandSize !== undefined && Number.isFinite(ctx.effectiveMaxHandSize)) {
-    effectiveMaxHand = Math.max(1, Math.floor(ctx.effectiveMaxHandSize));
+    effectiveMaxHand = Math.min(12, Math.max(1, Math.floor(ctx.effectiveMaxHandSize)));
   } else {
     const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
-    effectiveMaxHand = Math.max(
-      1,
-      ctx.maxHandSize !== undefined && Number.isFinite(ctx.maxHandSize)
-        ? Math.floor(ctx.maxHandSize) + passiveMods.maxHandSizeDelta
-        : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, hand.length),
+    effectiveMaxHand = Math.min(
+      12,
+      Math.max(
+        1,
+        ctx.maxHandSize !== undefined && Number.isFinite(ctx.maxHandSize)
+          ? Math.floor(ctx.maxHandSize) + passiveMods.maxHandSizeDelta
+          : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, hand.length),
+      ),
     );
   }
   const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
@@ -902,6 +911,7 @@ export function computeHandPreview(
   const scoringResult = scoreHand(evaluation, {
     handLevels: ctx.manualLevels,
     handStatsTable: HAND_BASE_STATS,
+    allHandBaseMultBonus: ctx.allHandBaseMultBonus,
     wicks,
     wickCatalog,
     sectCatalog,
@@ -913,7 +923,9 @@ export function computeHandPreview(
     inkDrops: ctx.inkDrops,
     burnedThisNight: ctx.burnedThisNight,
     dashesRecently: ctx.dashesRecently,
-    thunderChainsContext: ctx.thunderChainsContext,
+    ...(ctx.overrideThunderChains === true
+      ? { thunderChainsContext: ctx.thunderChainsContext, overrideThunderChains: true }
+      : {}),
     frozenTargetCount: ctx.frozenTargetCount,
     missingHpPct: ctx.missingHpPct,
     nightNumber,
@@ -934,7 +946,13 @@ export function computeHandPreview(
   const effectiveCurrentPower =
     powerStep && multBeforePower > 0 ? powerStep.multAfter / multBeforePower : handPowerMult;
   const isHandPowerFloored = Boolean(
-    powerStep && powerStep.label.includes('保底1倍') && effectiveCurrentPower >= 0.999,
+    powerStep && powerStep.label.includes('(保底1倍)') && effectiveCurrentPower >= 0.999,
+  );
+  const isHandPowerPartialFloor = Boolean(
+    powerStep &&
+      !isHandPowerFloored &&
+      (powerStep.label.includes('削减至保底1倍') ||
+        (handPowerMult < 1 && multBeforePower > 1 + 1e-6 && multBeforePower * handPowerMult < 1)),
   );
   const buildSynergyLabels = extractBuildSynergyLabels(
     scoringResult.steps,
@@ -979,6 +997,7 @@ export function computeHandPreview(
       estimatedSpellDamage: scoringResult.spellDamage,
       handPowerMult,
       isHandPowerFloored,
+      isHandPowerPartialFloor,
       buildSynergyLabels,
       betterHandHint,
       previewHeadline,
@@ -1014,6 +1033,7 @@ export function computeHandPreview(
     estimatedSpellDamage: scoringResult.spellDamage,
     handPowerMult,
     isHandPowerFloored,
+    isHandPowerPartialFloor,
     buildSynergyLabels,
     betterHandHint,
     previewHeadline,
@@ -1363,6 +1383,11 @@ export function formatScoreStepBadge(
   readonly badgeText: string;
   readonly tone: ScoreStepTone;
 } {
+  if (step.label.includes('削减至保底1倍')) {
+    const formatted =
+      step.xMult !== undefined ? Number(step.xMult.toFixed(3)) : 0.3;
+    return { badgeText: `×${formatted}（保底 1×）`, tone: 'nerf_mult' };
+  }
   if (step.label.includes('保底1倍')) {
     return { badgeText: '保底 1×', tone: 'nerf_mult' };
   }

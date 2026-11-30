@@ -1235,12 +1235,14 @@ export function formatPlayerStatsView(
   const critPct = Math.round(stats.critChance * 100);
   const passiveMods =
     wicks && wicks.length > 0 ? collectPassiveRuleModifiers(wicks, WICKS_BY_ID) : null;
-  const effectiveDrawSpeed = passiveMods
-    ? stats.drawSpeed / passiveMods.drawIntervalMult
-    : stats.drawSpeed;
-  const effectiveHandLimit = passiveMods
-    ? Math.max(1, Math.round(stats.handLimit + passiveMods.maxHandSizeDelta))
-    : Math.round(stats.handLimit);
+  const effectiveDrawSpeed = Math.min(
+    PLAYER_STAT_BOUNDS.maxDrawSpeed,
+    passiveMods ? stats.drawSpeed / passiveMods.drawIntervalMult : stats.drawSpeed,
+  );
+  const effectiveHandLimit = Math.min(
+    PLAYER_STAT_BOUNDS.maxHandLimit,
+    Math.max(1, Math.round(stats.handLimit + (passiveMods?.maxHandSizeDelta ?? 0))),
+  );
 
   return [
     {
@@ -1385,9 +1387,12 @@ export function formatPlayerStatsView(
     {
       key: 'handLimit',
       label: '手牌上限',
-      valueText: `${effectiveHandLimit} 张`,
+      valueText:
+        effectiveHandLimit >= PLAYER_STAT_BOUNDS.maxHandLimit
+          ? `${effectiveHandLimit} 张 (顶)`
+          : `${effectiveHandLimit} 张`,
       tone:
-        stats.handLimit >= PLAYER_STAT_BOUNDS.maxHandLimit
+        effectiveHandLimit >= PLAYER_STAT_BOUNDS.maxHandLimit
           ? 'capped'
           : effectiveHandLimit > BASE_PLAYER_STATS.handLimit
             ? 'positive'
@@ -1453,6 +1458,24 @@ export function previewItemPurchaseStats(
     afterByKey.set(entry.key, entry);
   }
 
+  const passiveMods =
+    player.wicks.length > 0 ? collectPassiveRuleModifiers(player.wicks, WICKS_BY_ID) : null;
+  const resolveEffectiveStatNum = (s: PlayerStats, key: keyof PlayerStats): number => {
+    if (key === 'drawSpeed') {
+      return Math.min(
+        PLAYER_STAT_BOUNDS.maxDrawSpeed,
+        passiveMods ? s.drawSpeed / passiveMods.drawIntervalMult : s.drawSpeed,
+      );
+    }
+    if (key === 'handLimit') {
+      return Math.min(
+        PLAYER_STAT_BOUNDS.maxHandLimit,
+        Math.max(1, Math.round(s.handLimit + (passiveMods?.maxHandSizeDelta ?? 0))),
+      );
+    }
+    return s[key];
+  };
+
   const deltas: StatPreviewDelta[] = [];
   for (let i = 0; i < beforeEntries.length; i++) {
     const before = beforeEntries[i]!;
@@ -1460,13 +1483,13 @@ export function previewItemPurchaseStats(
     if (!after) continue;
 
     const key = before.key;
-    const beforeNum = player.stats[key];
-    const afterNum = projectedStats[key];
+    const beforeNum = resolveEffectiveStatNum(player.stats, key);
+    const afterNum = resolveEffectiveStatNum(projectedStats, key);
     const textChanged = before.valueText !== after.valueText;
     const wastedPositiveAtCap =
       before.tone === 'capped' &&
       after.tone === 'capped' &&
-      afterNum === beforeNum &&
+      Math.abs(afterNum - beforeNum) < 1e-6 &&
       isStatPositivelyModified(def.statModifiers, key);
 
     if (!textChanged && !wastedPositiveAtCap) {
@@ -1474,7 +1497,7 @@ export function previewItemPurchaseStats(
     }
 
     let direction: StatPreviewDelta['direction'];
-    if (after.tone === 'capped' && afterNum === beforeNum) {
+    if (after.tone === 'capped' && Math.abs(afterNum - beforeNum) < 1e-6) {
       direction = 'capped';
     } else if (
       (key === 'maxHp' && afterNum < beforeNum && afterNum <= 35) ||

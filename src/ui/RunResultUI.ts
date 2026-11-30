@@ -157,7 +157,8 @@ export class RunResultUI {
     const leftSnap = createEl(doc, 'div', 'iw-overview-block');
     leftSnap.appendChild(createEl(doc, 'div', 'iw-sb-h3', '最终 5 槽灯芯构筑（左 → 右）'));
     const wickMount = createEl(doc, 'div');
-    wickMount.style.overflowX = 'auto';
+    wickMount.style.width = '100%';
+    wickMount.style.overflow = 'visible';
     leftSnap.appendChild(wickMount);
     this.wickBar.mount(wickMount);
     this.wickBar.update({

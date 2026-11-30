@@ -939,7 +939,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-score-stage.is-above-hand {
   top: auto;
-  bottom: 192px;
+  bottom: 256px;
   left: 50%;
   transform: translateX(-50%);
   width: calc(100% - 48px);

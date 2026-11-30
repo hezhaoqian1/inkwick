@@ -329,6 +329,20 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(uiCss).toContain('.iw-paper-panel .iw-owned-item-pill');
       expect(metaCss).toContain('.iw-result-body');
       expect(metaCss).toContain('.iw-result-actions');
+      // [P2-1 严审回归] 结算页 5 槽灯芯容器不设 overflowX:auto 裁切悬停卡，且 tooltip 向上展开不截断
+      expect(metaCss).toContain('.iw-result-shell .iw-wick-tooltip');
+      expect(metaCss).toContain('bottom: calc(100% + 8px);');
+      const resultWickBar = resultRoot.findAll((e) => e.classList.contains('iw-wick-bar'))[0]!;
+      let cur: MockEl | null = resultWickBar.parent;
+      let sawVisibleMount = false;
+      while (cur && !cur.classList.contains('iw-result-shell')) {
+        expect(cur.style.overflowX).not.toBe('auto');
+        if (cur.style.overflow === 'visible') {
+          sawVisibleMount = true;
+        }
+        cur = cur.parent;
+      }
+      expect(sawVisibleMount).toBe(true);
 
       const wpPills = resultRoot.findAll((e) => e.classList.contains('iw-weapon-tier-pill'));
       expect(wpPills).toHaveLength(2);
@@ -402,6 +416,32 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(drawer.allText()).not.toMatch(
         /\b(talisman_dart|lantern_flame|celestial_script_casket|jade_heart_pitcher|common|uncommon|rare|legendary)\b/i,
       );
+
+      // [P0-2 & P1-1 严审回归] HudUI 支持 maxInterestOverride=2，且 Tab 抽屉生效摸牌速度/手牌上限严格夹取至 200% / 12
+      hud.update({
+        night: 12,
+        remainingSeconds: 28,
+        hp: 90,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 200,
+        maxInterestOverride: 2,
+        walkerId: 'lantern_bearer',
+        wicks: [
+          { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        ],
+        stats: { drawSpeed: 1.6, handLimit: 11 },
+        weapons: summary.weapons,
+        ownedItemIds: summary.ownedItemIds,
+        manualLevels: summary.manualLevels,
+      });
+      const interestEl = hudRoot.findAll((e) => e.classList.contains('iw-interest-pill'))[0]!;
+      expect(interestEl.textContent).toBe('下夜利息 +2');
+      expect(interestEl.classList.contains('is-max')).toBe(true);
+      expect(drawer.allText()).toContain('200% / 12');
+      expect(drawer.allText()).not.toContain('213%');
+      expect(drawer.allText()).not.toContain('/ 13');
     } finally {
       hud.destroy();
     }
