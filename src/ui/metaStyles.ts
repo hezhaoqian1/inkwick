@@ -427,10 +427,17 @@ const INKWICK_META_UI_CSS = `
   text-overflow: ellipsis;
 }
 .iw-result-shell .iw-wick-bar {
+  width: 100%;
+  max-width: 100%;
   padding: 4px 5px;
   gap: 3px;
+  justify-content: space-between;
 }
 .iw-result-shell .iw-wick-slot {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: none;
   height: 54px;
   padding: 4px 2px 3px;
   gap: 1px;
@@ -438,6 +445,19 @@ const INKWICK_META_UI_CSS = `
 .iw-result-shell .iw-wick-slot > span:not(.iw-wick-sect-dot):not(.iw-wick-dual-badge) svg {
   width: 20px;
   height: 20px;
+}
+.iw-result-shell .iw-wick-tooltip {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+.iw-result-shell .iw-wick-slot:first-child .iw-wick-tooltip {
+  left: 0;
+  transform: none;
+}
+.iw-result-shell .iw-wick-slot:last-child .iw-wick-tooltip {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 .iw-result-actions {
   flex-shrink: 0;

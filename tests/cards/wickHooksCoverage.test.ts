@@ -218,7 +218,7 @@ function verifySingleWickHookRuntime(wickDef: WickDefinition, hook: WickEventHoo
 
     case 'on_chain': {
       const every = Math.max(1, Math.floor(Number(hook.params?.every ?? 10)));
-      const thunderDeck: Card[] = Array.from({ length: 12 }, (_, idx) => ({
+      const thunderDeck: Card[] = Array.from({ length: 16 }, (_, idx) => ({
         id: `t_card_${idx}`,
         element: 'thunder',
         rank: ((idx % 10) + 1) as Card['rank'],
@@ -234,7 +234,7 @@ function verifySingleWickHookRuntime(wickDef: WickDefinition, hook: WickEventHoo
         handStatsTable: HAND_BASE_STATS,
       });
       engine.setEquippedWicks([initialWick]);
-      engine.drawCards(5, 8, rng);
+      engine.drawCards(8, 8, rng);
 
       const castCtx: CardCastContext = {
         night: 1,
@@ -244,10 +244,17 @@ function verifySingleWickHookRuntime(wickDef: WickDefinition, hook: WickEventHoo
         wicks: [initialWick],
         manualLevels: createBaseLevels(),
         frozenTargetCount: 0,
-        thunderChainsContext: every,
+        // 故意传入滞后单怪 1 跳，验证 P0-1 修复后始终按雷公徒确定性推导 5 跳稳定成长
+        thunderChainsContext: 1,
       };
-      const breakdown = engine.cast([0], castCtx, rng);
-      expect(breakdown).not.toBeNull();
+      const neededCasts = Math.ceil(every / 5);
+      for (let c = 0; c < neededCasts; c++) {
+        if (c > 0) {
+          engine.tick(1.5, 0.01, 8, rng);
+        }
+        const breakdown = engine.cast([0], castCtx, rng);
+        expect(breakdown).not.toBeNull();
+      }
       expect(engine.getEquippedWicks()[0]!.stacks).toBeGreaterThan(0);
       return;
     }
@@ -393,13 +400,45 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
       expect(engine.cast([0], makeZeroCtx(0), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
 
-      // 第 3、4 发传 -3 与 NaN -> 同样回退推导 5 跳，两发后升至 2 层
+      // 第 3、4 发传 1（单怪滞后历史）与 -3 / NaN -> 同样按确定性推导 5 跳稳定成长，绝无 0→1 断崖反转
       engine.tick(1.5, 0.01, 8, rng);
-      expect(engine.cast([0], makeZeroCtx(-3), rng)).not.toBeNull();
+      expect(engine.cast([0], makeZeroCtx(1), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
       engine.tick(1.5, 0.01, 8, rng);
       expect(engine.cast([0], makeZeroCtx(Number.NaN), rng)).not.toBeNull();
       expect(engine.getEquippedWicks()[0]!.stacks).toBe(2);
+
+      // [P1-1 严审回归] CardEngine 硬顶与 PLAYER_STAT_BOUNDS 对齐：手牌上限 <= 12，摸牌速度 <= 2.0
+      const capRng = new SeededRng('cap-engine-p1-1');
+      const capDeck: Card[] = Array.from({ length: 24 }, (_, idx) => ({
+        id: `cap_${idx}`,
+        element: 'frost',
+        rank: ((idx % 10) + 1) as Card['rank'],
+        seal: 'none',
+      }));
+      const capEngine = createCardEngine({
+        deck: capDeck,
+        rng: capRng,
+        config: { maxHandSize: 12 },
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+      });
+      capEngine.setEquippedWicks([
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+      ]);
+      expect(capEngine.getState().maxHandSize).toBe(12);
+      const drawCapRes = capEngine.drawCards(15, 12, capRng);
+      expect(capEngine.getHand().length).toBe(12);
+      expect(drawCapRes.burnedOut.length).toBe(3);
+      // drawSpeed=1.60 / 0.75 = 2.133 被封顶在 2.0 -> 0.54s < 1.1s(2.2/2.0) 不得提前摸牌，累计 1.1s 精确摸 1 张
+      capEngine.startNight(1, 'lantern_bearer', capRng, { handLimit: 11, openingDrawCount: 0 });
+      expect(capEngine.getState().maxHandSize).toBe(12);
+      const beforeCapTick = capEngine.tick(1.05, 1.6, 11, capRng);
+      expect(beforeCapTick.drawn).toBeUndefined();
+      const atCapTick = capEngine.tick(0.06, 1.6, 11, capRng);
+      expect(atCapTick.drawn).toBeDefined();
     }
 
     // ② 卸载重装（setEquippedWicks([]) 再装备）必须清空未满余数（涵盖 chain: 与 kill: 前缀）

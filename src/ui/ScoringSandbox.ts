@@ -770,6 +770,7 @@ export class ScoringSandbox {
       burnedThisNight: this.burnedThisNight,
       dashesRecently: this.dashesRecently,
       thunderChainsContext: this.thunderChains,
+      overrideThunderChains: true,
       missingHpPct: this.missingHpPct,
       nightNumber: this.nightNumber,
       isBossNight,

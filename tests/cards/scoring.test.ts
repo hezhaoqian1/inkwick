@@ -495,6 +495,7 @@ describe('scoring — 原型灯芯、蜡封、焚书生与重触发单测', () =
       wickCatalog: TEST_WICK_CATALOG,
       heldCards: [],
       thunderChainsContext: 4,
+      overrideThunderChains: true,
       rng,
     });
     // pair 基础: 16 筹, 2 倍; 两张 8 -> +16 筹; 拾遗 +7 倍 -> 9; 雷鸣 +40 筹 -> 72; pair 威能 ×1.10 -> 9.9, score = 713
@@ -1896,20 +1897,88 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     );
     assertStepsReplayConsistent(resStraight);
 
-    // 4. 显式传入 thunderChainsContext: 4 时严格保留 4 跳（TEST_WICK_CATALOG 10/跳 -> +40；真实目录 14/跳 -> +56）
-    const resExplicit4 = scoreHand(thunderPair, { ...basePairCtx, thunderChainsContext: 4 });
-    expect(resExplicit4.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+    // 4. [P0-1 严审修复] 默认实战口径忽略滞后历史 thunderChainsContext（0 / 1 / 10 严格一致无 0→1 断崖，单怪不污染雷顺子）：
+    const resStaleBoss1 = scoreHand(thunderStraight, { ...basePairCtx, thunderChainsContext: 1 });
+    const resStaleHigh10 = scoreHand(thunderPair, { ...basePairCtx, thunderChainsContext: 10 });
+    expect(resStaleBoss1.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+      10 * 14,
+    );
+    expect(resStaleBoss1.finalScore).toBe(resStraight.finalScore);
+    expect(resStaleHigh10.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+      8 * 14,
+    );
+    expect(resStaleHigh10.finalScore).toBe(resUndef.finalScore);
+
+    // 5. 仅当显式启用 overrideThunderChains: true（沙盒滑条/单测手动模拟）时按显式值严格单调（0 / 1 / 4 跳）
+    const resOverride0 = scoreHand(thunderPair, {
+      ...basePairCtx,
+      thunderChainsContext: 0,
+      overrideThunderChains: true,
+    });
+    const resOverride1 = scoreHand(thunderPair, {
+      ...basePairCtx,
+      thunderChainsContext: 1,
+      overrideThunderChains: true,
+    });
+    const resOverride4 = scoreHand(thunderPair, {
+      ...basePairCtx,
+      thunderChainsContext: 4,
+      overrideThunderChains: true,
+    });
+    expect(resOverride0.steps.find((s) => s.sourceId === 'wick_thunder_roar')).toBeUndefined();
+    expect(resOverride1.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
+      1 * 14,
+    );
+    expect(resOverride4.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(
       4 * 14,
     );
+    expect(resOverride0.finalChips).toBeLessThan(resOverride1.finalChips);
+    expect(resOverride1.finalChips).toBeLessThan(resOverride4.finalChips);
     const resLegacy4 = scoreHand(thunderPair, {
       wicks: [{ id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 }],
       wickCatalog: TEST_WICK_CATALOG,
       heldCards: [],
       thunderChainsContext: 4,
+      overrideThunderChains: true,
       rng: new SeededRng('bug1-legacy4'),
     });
     expect(resLegacy4.steps.find((s) => s.sourceId === 'wick_thunder_roar')?.chipsDelta).toBe(40);
     assertStepsReplayConsistent(resLegacy4);
+
+    // 6. [P0-2 & P1-3 回归] allHandBaseMultBonus (+1) 生效，且散牌无损保底 vs 削减触底标签清晰区分
+    const soloHigh = evaluateHand([makeCard('hc_solo', 'ember', 7)]);
+    const lv1Floor = scoreHand(soloHigh, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('hc-lv1-floor'),
+    });
+    const lv1Power = lv1Floor.steps.find((s) => s.sourceId === 'high_card_power');
+    expect(lv1Power?.label).toBe('孤符力微(保底1倍)');
+    expect(lv1Floor.finalMult).toBe(1);
+
+    const crimsonFloor = scoreHand(soloHigh, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      allHandBaseMultBonus: 1,
+      rng: new SeededRng('hc-crimson-floor'),
+    });
+    expect(crimsonFloor.baseMult).toBe(2);
+    const crimsonPower = crimsonFloor.steps.find((s) => s.sourceId === 'high_card_power');
+    expect(crimsonPower?.label).toBe('孤符力微(削减至保底1倍)');
+    expect(crimsonFloor.finalMult).toBe(1);
+    assertStepsReplayConsistent(crimsonFloor);
+
+    const pairCrimson = scoreHand(thunderPair, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      allHandBaseMultBonus: 1,
+      rng: new SeededRng('pair-crimson'),
+    });
+    expect(pairCrimson.baseMult).toBe(3); // pair 原 2 + 赤月焚纸 1 = 3
+    assertStepsReplayConsistent(pairCrimson);
   });
 
   it('BUG-3a：SECTS.ember 2烬/3烬招牌专精屏蔽 1 张单甩与 2 张散牌，3 张祭牌(≥2弃牌)与两对正常触发', () => {

@@ -45,6 +45,16 @@ export const MIN_CAST_COOLDOWN = 0.25;
 /** 摸牌间隔倍率硬下限：防止摸牌周期塌陷为 0 */
 export const MIN_DRAW_INTERVAL_MULT = 0.25;
 
+/** 有效手牌上限硬顶（严格对齐 PLAYER_STAT_BOUNDS.maxHandLimit = 12 与 HandUI 12 键位 1–9, 0, -, =） */
+export const MAX_EFFECTIVE_HAND_LIMIT = 12;
+
+/** 有效摸牌速度硬顶（严格对齐 PLAYER_STAT_BOUNDS.maxDrawSpeed = 2.0，连同灯芯 drawIntervalMult 统一封顶） */
+export const MAX_EFFECTIVE_DRAW_SPEED = 2.0;
+
+function clampEffectiveHandLimit(baseLimit: number, delta: number): number {
+  return Math.min(MAX_EFFECTIVE_HAND_LIMIT, Math.max(1, Math.round(baseLimit + delta)));
+}
+
 /** 单次战斗事件内「燃尽/弃牌 -> 抽牌 -> 溢出再燃尽」连锁的最大迭代深度（零递归，硬防死循环） */
 export const MAX_COMBAT_EVENT_CASCADE_DEPTH = 3;
 
@@ -86,6 +96,8 @@ export interface CardEngineOptions {
   readonly wickCatalog?: Readonly<Record<string, WickDefinition>>;
   readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
+  /** 全局牌型基础倍率附加值（如每日异象「赤月焚纸」+1，默认 0） */
+  readonly allHandBaseMultBonus?: number;
   readonly cardBonusChips?: Readonly<Record<string, number>>;
   /** 可选自定义事件连锁深度上限（硬钳位在 [0, MAX_COMBAT_EVENT_CASCADE_DEPTH]，默认 3） */
   readonly maxCascadeDepth?: number;
@@ -365,6 +377,7 @@ export class CardEngine implements CardEnginePort {
   private readonly wickCatalog: Readonly<Record<string, WickDefinition>>;
   private readonly sectCatalog?: Readonly<Record<SectType, SectDefinition>>;
   private readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
+  private readonly allHandBaseMultBonus: number;
   private readonly cardBonusChips?: Readonly<Record<string, number>>;
   private readonly maxCascadeDepth: number;
   private lastResult: ScoringResult | null = null;
@@ -413,6 +426,10 @@ export class CardEngine implements CardEnginePort {
     this.wickCatalog = options.wickCatalog ?? {};
     this.sectCatalog = options.sectCatalog;
     this.handStatsTable = options.handStatsTable;
+    this.allHandBaseMultBonus =
+      options.allHandBaseMultBonus !== undefined && Number.isFinite(options.allHandBaseMultBonus)
+        ? Math.max(0, Math.floor(options.allHandBaseMultBonus))
+        : 0;
     this.cardBonusChips = options.cardBonusChips;
     this.maxCascadeDepth =
       options.maxCascadeDepth !== undefined && Number.isFinite(options.maxCascadeDepth)
@@ -478,6 +495,9 @@ export class CardEngine implements CardEnginePort {
       h = fnvMixMicros(h, this.dashExpiryTimers[i]!);
     }
     h = fnvMixInt32(h, this.thunderChainsContext);
+    if (this.allHandBaseMultBonus !== 0) {
+      h = fnvMixInt32(h, this.allHandBaseMultBonus);
+    }
 
     h = fnvMixInt32(h, this.equippedWicks.length);
     for (let i = 0; i < this.equippedWicks.length; i++) {
@@ -599,7 +619,10 @@ export class CardEngine implements CardEnginePort {
     this.hasEquippedOnDrawHook = this.equippedWicks.some(
       (w) => resolveEventHooksForWick(w.id, 'on_draw', this.wickCatalog).length > 0,
     );
-    const effectiveHandLimit = Math.max(1, this.baseMaxHandSize + this.passiveMods.maxHandSizeDelta);
+    const effectiveHandLimit = clampEffectiveHandLimit(
+      this.baseMaxHandSize,
+      this.passiveMods.maxHandSizeDelta,
+    );
     if (
       this.state.maxHandSize !== effectiveHandLimit ||
       this.state.castCooldownDuration !== this.passiveMods.effectiveCastCooldown
@@ -644,7 +667,7 @@ export class CardEngine implements CardEnginePort {
         ? Math.max(1, Math.floor(rawBaseLimit))
         : this.baseMaxHandSize;
     this.baseMaxHandSize = baseLimit;
-    const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
+    const effectiveLimit = clampEffectiveHandLimit(baseLimit, this.passiveMods.maxHandSizeDelta);
     this.state = createDeckState(deckToShuffle, rng, {
       maxHandSize: effectiveLimit,
       drawInterval: options?.config?.drawInterval ?? this.state.drawInterval,
@@ -740,7 +763,7 @@ export class CardEngine implements CardEnginePort {
           ? Math.max(1, Math.floor(rawBaseLimit))
           : this.baseMaxHandSize;
       this.baseMaxHandSize = baseLimit;
-      const effectiveLimit = Math.max(1, baseLimit + this.passiveMods.maxHandSizeDelta);
+      const effectiveLimit = clampEffectiveHandLimit(baseLimit, this.passiveMods.maxHandSizeDelta);
       this.state = createDeckState(deck, rng, {
         maxHandSize: effectiveLimit,
         drawInterval: config?.drawInterval ?? this.state.drawInterval,
@@ -838,8 +861,14 @@ export class CardEngine implements CardEnginePort {
       ? Math.max(1, Math.floor(handLimit))
       : this.baseMaxHandSize;
     this.baseMaxHandSize = safeBaseLimit;
-    const effectiveDrawSpeed = drawSpeed / this.passiveMods.drawIntervalMult;
-    const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
+    const effectiveDrawSpeed = Math.min(
+      MAX_EFFECTIVE_DRAW_SPEED,
+      drawSpeed / this.passiveMods.drawIntervalMult,
+    );
+    const effectiveHandLimit = clampEffectiveHandLimit(
+      safeBaseLimit,
+      this.passiveMods.maxHandSizeDelta,
+    );
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
     const res = stepDeckTimers(
@@ -873,7 +902,10 @@ export class CardEngine implements CardEnginePort {
       ? Math.max(1, Math.floor(handLimit))
       : this.baseMaxHandSize;
     this.baseMaxHandSize = safeBaseLimit;
-    const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
+    const effectiveHandLimit = clampEffectiveHandLimit(
+      safeBaseLimit,
+      this.passiveMods.maxHandSizeDelta,
+    );
     const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
     const res = drawCardsPure(this.state, count, rng, effectiveHandLimit, drawWeights);
     this.state = res.state;
@@ -941,7 +973,10 @@ export class CardEngine implements CardEnginePort {
     try {
       // 规整事件 tick：将 NaN / ±Infinity 映射到确定性有限兜底桶，防止 NaN !== NaN 每波清零周期锁/配额或击穿同 tick 去重
       const safeTick = Number.isFinite(event.tick) ? Math.floor(event.tick) : Number.MIN_SAFE_INTEGER;
-      const effectiveHandLimit = Math.max(1, safeBaseLimit + this.passiveMods.maxHandSizeDelta);
+      const effectiveHandLimit = clampEffectiveHandLimit(
+        safeBaseLimit,
+        this.passiveMods.maxHandSizeDelta,
+      );
       const drawWeights = resolveWalkerDrawWeights(this.currentWalkerId);
 
       const nextWicks: WickState[] = activeWicks.map((w) => ({ ...w }));
@@ -1584,17 +1619,13 @@ export class CardEngine implements CardEnginePort {
       result.fusionType === 'frost_thunder' ||
       result.fusionType === 'thunder_shadow';
     if (hasThunderSpell) {
+      // 始终按本次施放的确定性预期跳数推进 on_chain 成长，绝不用上一发滞后 thunderChainsContext 覆盖，
+      // 杜绝单怪/Boss 污染下发大牌与 0→1 非单调断崖
       const derivedChains =
         3 +
         (ctx.walkerId === 'thunder_disciple' ? 2 : 0) +
         (result.spellModifiers?.chainBonus ?? 0);
-      const rawChains =
-        ctx.thunderChainsContext !== undefined &&
-        Number.isFinite(ctx.thunderChainsContext) &&
-        ctx.thunderChainsContext > 0
-          ? ctx.thunderChainsContext
-          : derivedChains;
-      const baseChains = Math.max(1, Math.floor(rawChains));
+      const baseChains = Math.max(1, Math.floor(derivedChains));
       const totalChains = baseChains * (1 + result.retriggerCount);
       let stacksChanged = false;
       // 同 ID 灯芯在单次 cast() 内只推进一次计数器，杜绝同 ID 多枚共享计数翻倍刷层
@@ -1721,14 +1752,15 @@ export class CardEngine implements CardEnginePort {
       this.wickCatalog,
       this.baseCastCooldown,
     );
-    const effectiveMaxHandSize = Math.max(
-      1,
-      this.baseMaxHandSize + localPassiveMods.maxHandSizeDelta,
+    const effectiveMaxHandSize = clampEffectiveHandLimit(
+      this.baseMaxHandSize,
+      localPassiveMods.maxHandSizeDelta,
     );
 
     return scoreHand(evaluation, {
       handLevels: ctx.manualLevels,
       handStatsTable: this.handStatsTable,
+      allHandBaseMultBonus: this.allHandBaseMultBonus,
       wicks: effectiveWicks,
       wickCatalog: this.wickCatalog,
       sectCatalog: this.sectCatalog,

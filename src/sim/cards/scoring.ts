@@ -937,12 +937,12 @@ function resolveDynamicScaling(
       return { deltaChips: 0, deltaMult, mulMult };
     }
     case 'per_thunder_chain': {
-      const hasExplicitChains =
+      const useExplicitOverride =
+        context.overrideThunderChains === true &&
         context.thunderChainsContext !== undefined &&
-        Number.isFinite(context.thunderChainsContext) &&
-        context.thunderChainsContext > 0;
-      const rawChains = hasExplicitChains
-        ? context.thunderChainsContext!
+        Number.isFinite(context.thunderChainsContext);
+      const rawChains = useExplicitOverride
+        ? Math.max(0, Math.floor(context.thunderChainsContext!))
         : resolveExpectedThunderChains(evaluation, context, equippedDefs, metrics);
       const units = Math.max(0, rawChains);
       const deltaChips = finiteOrZero(dynamic.addChips) * units;
@@ -1163,9 +1163,14 @@ export function scoreHand(
   let remainingDeckSize: number | undefined =
     context.totalDeckSize ?? context.deckCards?.length;
 
-  // 1. 牌型基础 + 诀谱等级
+  // 1. 牌型基础 + 诀谱等级 + 全局牌型基础倍率附加（如每日异象「赤月焚纸」+1）
+  const allHandBaseMultBonus =
+    context.allHandBaseMultBonus !== undefined && Number.isFinite(context.allHandBaseMultBonus)
+      ? Math.max(0, Math.floor(context.allHandBaseMultBonus))
+      : 0;
   const baseChips = handStats.baseChips + levelOffset * handStats.chipsPerLevel;
-  const baseMult = handStats.baseMult + levelOffset * handStats.multPerLevel;
+  const baseMult =
+    handStats.baseMult + allHandBaseMultBonus + levelOffset * handStats.multPerLevel;
   let chips = baseChips;
   let mult = baseMult;
 
@@ -1717,15 +1722,23 @@ export function scoreHand(
     handStats.handPowerMult ?? DEFAULT_HAND_BASE_STATS[evaluation.handType].handPowerMult,
   );
   if (handPowerMult !== 1) {
-    const rawAfterPower = mult * handPowerMult;
+    const multBeforePower = mult;
+    const rawAfterPower = multBeforePower * handPowerMult;
     const nextMult = Math.max(1, rawAfterPower);
     mult = nextMult;
-    const powerLabel =
-      evaluation.handType === 'high_card'
-        ? nextMult === 1 && rawAfterPower < 1
-          ? '孤符力微(保底1倍)'
-          : '孤符力微'
-        : `${HAND_TYPE_POWER_LABEL_ZH[evaluation.handType]}威能`;
+    let powerLabel: string;
+    if (evaluation.handType === 'high_card') {
+      if (nextMult === 1 && rawAfterPower < 1) {
+        powerLabel =
+          multBeforePower <= 1 + 1e-6
+            ? '孤符力微(保底1倍)'
+            : '孤符力微(削减至保底1倍)';
+      } else {
+        powerLabel = '孤符力微';
+      }
+    } else {
+      powerLabel = `${HAND_TYPE_POWER_LABEL_ZH[evaluation.handType]}威能`;
+    }
     steps.push({
       sourceType: 'hand_base',
       sourceId: `${evaluation.handType}_power`,

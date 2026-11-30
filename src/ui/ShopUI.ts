@@ -21,6 +21,7 @@ import {
 import {
   SHOP_WEAPON_CATALOG,
   canLeaveShop,
+  computeNightInterest,
   getCurrentRerollPrice,
   settleNightEndEconomy,
 } from '../sim/shop/shopEngine';
@@ -390,7 +391,7 @@ export class ShopUI {
     this.renderShelf(state, player);
     this.renderShelfFooter(state, player);
     this.renderDeckCol(state, player);
-    this.renderOverviewCol(player);
+    this.renderOverviewCol(state, player);
     this.renderPackModal(state, player);
 
     if (this.hoveredWickSlotIndex !== null) {
@@ -583,6 +584,13 @@ export class ShopUI {
       state.night,
       player.walkerId,
       player.wicks,
+      WICKS_BY_ID,
+      state.maxInterestOverride,
+    );
+    const interestCap = computeNightInterest(
+      10_000,
+      player.walkerId,
+      state.maxInterestOverride,
     );
 
     this.topbarEl.replaceChildren();
@@ -609,14 +617,19 @@ export class ShopUI {
       createEl(doc, 'span', undefined, `${player.inkDrops} 墨滴`),
     );
 
-    const lossNote = economy.walkerInkLoss > 0 ? `（无面伶失 ${economy.walkerInkLoss}）` : '';
     const wickBonusNote = economy.wickBonusInk > 0 ? ` · 商灯 +${economy.wickBonusInk}` : '';
+    const isMaxInterest = interestCap > 0 && economy.interestEarned >= interestCap;
     const interestPill = createEl(
       doc,
       'span',
-      `iw-interest-pill${economy.interestEarned >= 5 ? ' is-max' : ''}`,
-      `下夜利息 +${economy.interestEarned}${lossNote}${wickBonusNote}`,
+      `iw-interest-pill${isMaxInterest ? ' is-max' : ''}`,
+      `第 ${nextNight} 夜战后息 +${economy.interestEarned}${wickBonusNote}`,
     );
+    const facelessHint =
+      economy.walkerInkLoss > 0
+        ? `（无面伶战后按届时余墨先失 3%，按当前余墨计约失 ${economy.walkerInkLoss} 墨）`
+        : '';
+    interestPill.title = `本夜利息已于进店前入账；此处为第 ${nextNight} 夜存活结束时按当前余墨预计的战后利息（每 25 墨 +1，上限 +${interestCap}）${facelessHint}`;
 
     const nextBtn = createEl(
       doc,
@@ -1113,11 +1126,16 @@ export class ShopUI {
     this.deckColBodyEl.append(services, statsStrip, grid);
   }
 
-  private renderOverviewCol(player: ShopPlayerSnapshot): void {
+  private renderOverviewCol(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.overviewBodyEl) return;
     const prevScroll = this.overviewBodyEl.scrollTop ?? 0;
     const doc = this.overviewBodyEl.ownerDocument;
     this.overviewBodyEl.replaceChildren();
+    const hasPending = !canLeaveShop(state);
+    const pendingReason =
+      state.pendingManualPack !== null
+        ? '请先完成或跳过当前秘籍卷轴选择'
+        : '请先完成或跳过当前符牌包选择';
 
     const makeSubtitle = (left: string, right: string): HTMLDivElement => {
       const sub = createEl(doc, 'div', 'iw-overview-subtitle');
@@ -1140,7 +1158,7 @@ export class ShopUI {
     this.wickBar.mount(wickMount);
     this.wickBar.update({
       wicks: player.wicks,
-      reorderEnabled: true,
+      reorderEnabled: !hasPending,
       inline: true,
     });
 
@@ -1169,6 +1187,10 @@ export class ShopUI {
           `#${idx + 1} ${def?.name ?? w.id} · ${refundInfo.label}`,
         );
         btn.type = 'button';
+        btn.disabled = hasPending;
+        if (hasPending) {
+          btn.title = pendingReason;
+        }
         btn.addEventListener('click', () => this.callbacks.onSellWick?.(idx));
         sellRow.appendChild(btn);
       });
@@ -1214,10 +1236,12 @@ export class ShopUI {
           sellBtn.type = 'button';
           sellBtn.style.padding = '1px 4px';
           sellBtn.style.fontSize = '9px';
-          sellBtn.disabled = !canSellWeapon;
-          sellBtn.title = canSellWeapon
-            ? `出售此兵刃，返还 +${refundInfo.refund} 墨滴`
-            : '至少需保留 1 把防身兵刃';
+          sellBtn.disabled = !canSellWeapon || hasPending;
+          sellBtn.title = hasPending
+            ? pendingReason
+            : canSellWeapon
+              ? `出售此兵刃，返还 +${refundInfo.refund} 墨滴`
+              : '至少需保留 1 把防身兵刃';
           sellBtn.addEventListener('click', () => this.callbacks.onSellWeapon?.(i));
           rightGroup.appendChild(sellBtn);
         }

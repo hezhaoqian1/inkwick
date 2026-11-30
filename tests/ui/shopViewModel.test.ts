@@ -648,16 +648,27 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     const rng = new SeededRng(777);
     const basePlayer = createInitialShopPlayer('lantern_bearer', 50);
 
-    // 1. 普通构筑：无商灯加成，首刷付费
+    // 1. 普通构筑：无商灯加成，首刷付费；顶栏明确标明「第 N+1 夜战后息」并附进店已结算 tooltip
     const normalState = openNightShop(2, basePlayer, [], rng);
     shopUI.update(normalState, basePlayer);
     const pillNormal = root.findByClass('iw-interest-pill')!;
-    expect(pillNormal.textContent).toBe('下夜利息 +2');
+    expect(pillNormal.textContent).toBe('第 3 夜战后息 +2');
+    expect(pillNormal.title).toContain('本夜利息已于进店前入账');
+    expect(pillNormal.title).toContain('上限 +5');
     const footerNormal = root.findByClass('iw-shop-footer-bar')!;
     const rerollBtnNormal = footerNormal.findAll((e) => e.tagName === 'BUTTON')[0]!;
     expect(rerollBtnNormal.textContent).toBe(
       `刷新货架 · ${getCurrentRerollPrice(normalState, basePlayer)} 墨`,
     );
+
+    // 1b. [P0-2] 每日异象「惜墨守财」maxInterestOverride=2：余额 150 墨在顶栏精确封顶 +2 并高亮 .is-max
+    const miserPlayer = { ...basePlayer, inkDrops: 150 };
+    const miserState = openNightShop(2, miserPlayer, [], rng, { maxInterestOverride: 2 });
+    shopUI.update(miserState, miserPlayer);
+    const pillMiser = root.findByClass('iw-interest-pill')!;
+    expect(pillMiser.textContent).toBe('第 3 夜战后息 +2');
+    expect(pillMiser.classList.contains('is-max')).toBe(true);
+    expect(pillMiser.title).toContain('上限 +2');
 
     // 2. 装备夜市商灯（on_night_end +8）且 5 杂共鸣 + 0 墨滴：顶栏显示「· 商灯 +8」，首刷显示「免费首刷 (0 墨)」且可用
     const fiveMiscWithPeddler: ShopPlayerSnapshot = {
@@ -676,7 +687,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     shopUI.update(unflaggedState, fiveMiscWithPeddler);
 
     const pillPeddler = root.findByClass('iw-interest-pill')!;
-    expect(pillPeddler.textContent).toBe('下夜利息 +0 · 商灯 +8');
+    expect(pillPeddler.textContent).toBe('第 3 夜战后息 +0 · 商灯 +8');
     const footerFree = root.findByClass('iw-shop-footer-bar')!;
     const rerollBtnFree = footerFree.findAll((e) => e.tagName === 'BUTTON')[0]!;
     expect(rerollBtnFree.textContent).toBe('免费首刷 (0 墨)');
@@ -692,15 +703,16 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(rerollBtnPaid.textContent).toBe(`刷新货架 · ${secondPrice} 墨`);
     expect(rerollBtnPaid.disabled).toBe(true);
 
-    // 4. 无面伶 + 夜市商灯：同时展示失墨提示与商灯加成
+    // 4. [P1-2] 无面伶 + 夜市商灯：胶囊保持清晰战后预计且不误导离店即扣墨，无面伶失墨详情收纳进 tooltip
     const facelessWithPeddler: ShopPlayerSnapshot = {
       ...createInitialShopPlayer('faceless_actor', 100),
       wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
     };
     shopUI.update(normalState, facelessWithPeddler);
     const pillFaceless = root.findByClass('iw-interest-pill')!;
-    expect(pillFaceless.textContent).toContain('无面伶失');
-    expect(pillFaceless.textContent).toContain(' · 商灯 +8');
+    expect(pillFaceless.textContent).toBe('第 3 夜战后息 +3 · 商灯 +8');
+    expect(pillFaceless.textContent).not.toContain('无面伶失');
+    expect(pillFaceless.title).toContain('无面伶战后按届时余墨先失 3%');
 
     shopUI.destroy();
   });
@@ -1441,8 +1453,50 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     const cappedHandDelta = cappedPreview.deltas.find((d) => d.key === 'handLimit')!;
     expect(cappedHandDelta).toEqual({
       key: 'handLimit',
-      beforeText: '12 张',
+      beforeText: '12 张 (顶)',
       afterText: '12 张（已顶）',
+      direction: 'capped',
+    });
+
+    // 4a. [P1-1 严审回归] stats.handLimit=11 + 玄冰魄 (+1) -> 生效手牌上限严格夹取 12 张 (顶)，绝不谎报 13 张！
+    const hand11WithRime: ShopPlayerSnapshot = {
+      ...initialLantern,
+      ownedItemIds: ['folding_fan_sleeve', 'double_sleeve'],
+      stats: { ...BASE_PLAYER_STATS, handLimit: 11 },
+      wicks: [{ id: 'wick_eternal_rime', sect: 'frost', stacks: 0 }],
+    };
+    const rimeStatsView = formatPlayerStatsView(hand11WithRime.stats, hand11WithRime.wicks);
+    const rimeHandEntry = rimeStatsView.find((e) => e.key === 'handLimit')!;
+    expect(rimeHandEntry.valueText).toBe('12 张 (顶)');
+    expect(rimeHandEntry.tone).toBe('capped');
+    const rimePreview = previewItemPurchaseStats(hand11WithRime, 'celestial_script_casket')!;
+    const rimeHandDelta = rimePreview.deltas.find((d) => d.key === 'handLimit')!;
+    expect(rimeHandDelta).toEqual({
+      key: 'handLimit',
+      beforeText: '12 张 (顶)',
+      afterText: '12 张（已顶）',
+      direction: 'capped',
+    });
+
+    // 4a2. [P1-1 严审回归] stats.drawSpeed=1.60 + 疾风符 (0.75×) -> 生效摸牌速度严格封顶 200% (顶)，绝不出现 213% (顶) -> 233% (顶)！
+    const fastDrawWithQuickWick: ShopPlayerSnapshot = {
+      ...initialLantern,
+      ownedItemIds: undefined,
+      stats: { ...BASE_PLAYER_STATS, drawSpeed: 1.6 },
+      wicks: [{ id: 'wick_quick_draw', sect: 'thunder', stacks: 0 }],
+    };
+    const fastDrawEntry = formatPlayerStatsView(
+      fastDrawWithQuickWick.stats,
+      fastDrawWithQuickWick.wicks,
+    ).find((e) => e.key === 'drawSpeed')!;
+    expect(fastDrawEntry.valueText).toBe('200% (顶)');
+    expect(fastDrawEntry.tone).toBe('capped');
+    const fastDrawPreview = previewItemPurchaseStats(fastDrawWithQuickWick, 'swift_page_turner')!;
+    const fastDrawDelta = fastDrawPreview.deltas.find((d) => d.key === 'drawSpeed')!;
+    expect(fastDrawDelta).toEqual({
+      key: 'drawSpeed',
+      beforeText: '200% (顶)',
+      afterText: '200%（已顶）',
       direction: 'capped',
     });
 
@@ -4112,6 +4166,48 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       const soldBtn = soldCard.findByClass('iw-shelf-buy-btn')!;
       expect(soldBtn.disabled).toBe(true);
       expect(soldBtn.textContent).toBe('已售罄');
+
+      // 5. [P2-1 严审回归] 待选符牌包/秘籍卷轴期间，右栏灯芯卖出与兵刃卖出按钮全部禁用（防 Tab+Enter 背景篡改商店状态）
+      const playerWithWicksAndWeapons: ShopPlayerSnapshot = {
+        ...player,
+        wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+        weapons: [
+          { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+          { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        ],
+      };
+      const pendingPackState: ShopState = {
+        ...state,
+        pendingCardPack: {
+          sourceSlotIndex: 6,
+          remainingPicks: 1,
+          choices: [
+            { id: 'pk_1', element: 'ember', rank: 6, seal: 'none' },
+            { id: 'pk_2', element: 'frost', rank: 7, seal: 'none' },
+          ],
+          packName: '夜市符牌包',
+        },
+      };
+      const pendingShopUI = new ShopUI({
+        onSellWick: () => {},
+        onSellWeapon: () => {},
+      });
+      const pendingRoot = new FitMockEl(doc, 'div');
+      pendingShopUI.mount(pendingRoot as unknown as HTMLElement);
+      try {
+        pendingShopUI.update(pendingPackState, playerWithWicksAndWeapons);
+        const overviewCol = pendingRoot.findAll((e) => e.classList.contains('iw-shop-col'))[2]!;
+        const sellBtnsInOverview = overviewCol.findAll(
+          (e) => e.tagName === 'BUTTON' && e.classList.contains('iw-btn-ghost'),
+        );
+        expect(sellBtnsInOverview.length).toBeGreaterThanOrEqual(3); // 1 卖灯芯 + 2 卖兵刃
+        for (const btn of sellBtnsInOverview) {
+          expect(btn.disabled).toBe(true);
+          expect(btn.title).toContain('符牌包');
+        }
+      } finally {
+        pendingShopUI.destroy();
+      }
     } finally {
       shopUI.destroy();
     }

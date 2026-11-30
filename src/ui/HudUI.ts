@@ -1,4 +1,4 @@
-import { HAND_BASE_STATS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import { HAND_BASE_STATS, PLAYER_STAT_BOUNDS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import {
   HAND_TYPES_ASCENDING,
@@ -39,6 +39,8 @@ export interface HudUIState {
   /** 当前恢复中那一层冲刺的 0..1 进度 */
   readonly dashRefillProgress?: number;
   readonly inkDrops: number;
+  /** 可选每日异象（如「惜墨守财」）覆盖的夜末存款利息上限 */
+  readonly maxInterestOverride?: number;
   readonly kills?: number;
   readonly walkerId: WalkerId;
   readonly wicks?: readonly WickState[];
@@ -339,7 +341,7 @@ export class HudUI {
           const w = wicks[i]!;
           wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.stacks}`;
         }
-        const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${state.walkerId}|${wickKey}`;
+        const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${state.walkerId}|${state.maxInterestOverride ?? ''}|${wickKey}`;
         if (interestKey !== this.lastInterestKey) {
           this.lastInterestKey = interestKey;
           const econ = settleNightEndEconomy(
@@ -347,8 +349,10 @@ export class HudUI {
             state.night,
             state.walkerId,
             wicks,
+            WICKS_BY_ID,
+            state.maxInterestOverride,
           );
-          const interestCap = computeNightInterest(10_000, state.walkerId);
+          const interestCap = computeNightInterest(10_000, state.walkerId, state.maxInterestOverride);
           const interestText =
             econ.wickBonusInk > 0
               ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
@@ -490,8 +494,14 @@ export class HudUI {
     if (state.stats) {
       const s = state.stats;
       const passiveMods = collectPassiveRuleModifiers(wicks, WICKS_BY_ID);
-      const effectiveDrawSpeed = (s.drawSpeed ?? 1) / passiveMods.drawIntervalMult;
-      const effectiveHandLimit = Math.max(1, Math.round((s.handLimit ?? 8) + passiveMods.maxHandSizeDelta));
+      const effectiveDrawSpeed = Math.min(
+        PLAYER_STAT_BOUNDS.maxDrawSpeed,
+        (s.drawSpeed ?? 1) / passiveMods.drawIntervalMult,
+      );
+      const effectiveHandLimit = Math.min(
+        PLAYER_STAT_BOUNDS.maxHandLimit,
+        Math.max(1, Math.round((s.handLimit ?? 8) + passiveMods.maxHandSizeDelta)),
+      );
       const addStatRow = (label: string, val: string) => {
         const r = createEl(doc, 'div', 'iw-drawer-row');
         r.append(createEl(doc, 'span', undefined, label), createEl(doc, 'span', undefined, val));

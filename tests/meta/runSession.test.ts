@@ -19,7 +19,16 @@ import {
 } from '../../src/sim/shop';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop';
 import { SeededRng } from '../../src/sim/core/rng';
+import { createCardEngine, evaluateHand } from '../../src/sim/cards';
+import { HAND_BASE_STATS } from '../../src/data/hands';
+import { calculateShopInterest } from '../../src/data/shop';
+import { SECTS } from '../../src/data/sects';
 import { WICKS_BY_ID } from '../../src/data/wicks';
+import {
+  computeNightInterest,
+  rerollShop,
+  settleNightEndEconomy,
+} from '../../src/sim/shop';
 import { buildDeckOverviewViewModel } from '../../src/ui/shopViewModel';
 
 describe('meta/runSession — 单局开局编排器与结算闭环', () => {
@@ -399,5 +408,186 @@ describe('meta/runSession — 单局开局编排器与结算闭环', () => {
     for (const slot of glazeShop.slots) {
       expect(slot.price).toBe(Math.max(1, Math.round(slot.basePrice * glazeShop.priceMult)));
     }
+  });
+
+  it('[P0-2 严审回归] 每日异象「并蒂良宵 / 惜墨守财 / 赤月焚纸」与灯阶 9「沉墨滞笔」全部端到端真实生效', () => {
+    const save = createDefaultMetaSave();
+
+    // 1. 扫描定位 3 条原空转异象对应的确定性 UTC 日期
+    let twinDate: string | null = null;
+    let miserDate: string | null = null;
+    let crimsonDate: string | null = null;
+    const startMs = Date.UTC(2026, 0, 1);
+    for (let d = 0; d < 120 && (!twinDate || !miserDate || !crimsonDate); d++) {
+      const dateKey = formatUtcDateKey(new Date(startMs + d * 86_400_000));
+      const probe = createRunSessionSetup({ isDailyChallenge: true, dateKey, save });
+      const id = probe.dailyConfig!.anomaly.id;
+      if (!twinDate && id === 'anomaly_twin_resonance') twinDate = dateKey;
+      if (!miserDate && id === 'anomaly_miser_night') miserDate = dateKey;
+      if (!crimsonDate && id === 'anomaly_crimson_moon') crimsonDate = dateKey;
+    }
+    expect(twinDate).not.toBeNull();
+    expect(miserDate).not.toBeNull();
+    expect(crimsonDate).not.toBeNull();
+
+    // 2. 并蒂良宵：首灯芯槽（slotIndex === 2）开店与刷新均必现已解锁专属并蒂；达双并蒂上限时优雅回退不死锁
+    const twinSetup = createRunSessionSetup({ isDailyChallenge: true, dateKey: twinDate!, save });
+    expect(twinSetup.shopConfig.guaranteedFirstWickTwin).toBe(true);
+    const twinRng = new SeededRng('p0-2-twin-shop');
+    const richTwinPlayer: ShopPlayerSnapshot = {
+      ...twinSetup.initialPlayer,
+      inkDrops: 400,
+    };
+    for (let i = 0; i < 12; i++) {
+      const shop = openNightShop(3, richTwinPlayer, [], twinRng, twinSetup.shopConfig);
+      expect(shop.guaranteedFirstWickTwin).toBe(true);
+      const firstWickSlot = shop.slots.find((s) => s.category === 'wick')!;
+      expect(firstWickSlot.category).toBe('wick');
+      if (firstWickSlot.category === 'wick') {
+        expect(firstWickSlot.isTwin).toBe(true);
+        expect(firstWickSlot.secondarySect).toBeDefined();
+        expect(twinSetup.shopConfig.unlockedWickIds!.has(firstWickSlot.wickId)).toBe(true);
+      }
+      // 刷新时不传 config 依然从 ShopState 继承 guaranteedFirstWickTwin
+      const rr = rerollShop(shop, richTwinPlayer, twinRng);
+      expect(rr.ok).toBe(true);
+      if (rr.ok) {
+        const rrFirstWick = rr.state.slots.find((s) => s.category === 'wick')!;
+        if (rrFirstWick.category === 'wick') {
+          expect(rrFirstWick.isTwin).toBe(true);
+        }
+      }
+    }
+    // 玩家已满 2 枚并蒂时不再强塞不可买并蒂
+    const twoTwinsPlayer: ShopPlayerSnapshot = {
+      ...richTwinPlayer,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      ],
+    };
+    const cappedShop = openNightShop(
+      4,
+      twoTwinsPlayer,
+      [],
+      new SeededRng('p0-2-twin-capped'),
+      twinSetup.shopConfig,
+    );
+    const cappedFirstWick = cappedShop.slots.find((s) => s.category === 'wick')!;
+    if (cappedFirstWick.category === 'wick') {
+      expect(cappedFirstWick.isTwin).toBe(false);
+    }
+
+    // 3. 惜墨守财：开局 +60 墨且利息上限严格降至 +2（非默认 +5），并持久化在 ShopState 上
+    const miserSetup = createRunSessionSetup({ isDailyChallenge: true, dateKey: miserDate!, save });
+    expect(miserSetup.initialPlayer.inkDrops).toBe(60);
+    expect(miserSetup.maxInterestOverride).toBe(2);
+    expect(miserSetup.shopConfig.maxInterestOverride).toBe(2);
+    expect(calculateShopInterest(200, miserSetup.maxInterestOverride)).toBe(2);
+    expect(computeNightInterest(200, 'lantern_bearer', miserSetup.maxInterestOverride)).toBe(2);
+    const miserSettle = settleNightEndEconomy(
+      200,
+      3,
+      'lantern_bearer',
+      [],
+      WICKS_BY_ID,
+      miserSetup.maxInterestOverride,
+    );
+    expect(miserSettle.interestEarned).toBe(2);
+    const miserShop = openNightShop(
+      2,
+      miserSetup.initialPlayer,
+      [],
+      new SeededRng('p0-2-miser-shop'),
+      miserSetup.shopConfig,
+    );
+    expect(miserShop.maxInterestOverride).toBe(2);
+
+    // 4. 赤月焚纸：allHandBaseMultBonus = +1，handStatsTable 全部 10 牌型 baseMult 均 +1，且 CardEngine 实算生效
+    const crimsonSetup = createRunSessionSetup({
+      isDailyChallenge: true,
+      dateKey: crimsonDate!,
+      save,
+    });
+    expect(crimsonSetup.allHandBaseMultBonus).toBe(1);
+    for (const ht of Object.keys(HAND_BASE_STATS) as (keyof typeof HAND_BASE_STATS)[]) {
+      expect(crimsonSetup.handStatsTable[ht].baseMult).toBe(HAND_BASE_STATS[ht].baseMult + 1);
+    }
+    const pairCards = [
+      { id: 'cm1', element: 'ember' as const, rank: 5 as const, seal: 'none' as const },
+      { id: 'cm2', element: 'frost' as const, rank: 5 as const, seal: 'none' as const },
+    ];
+    const cmRng = new SeededRng('p0-2-crimson-eng');
+    const cmEng = createCardEngine({
+      deck: pairCards,
+      rng: cmRng,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: crimsonSetup.handStatsTable,
+    });
+    cmEng.drawCards(2, 8, cmRng);
+    const cmRes = cmEng.cast(
+      [0, 1],
+      {
+        night: 1,
+        inkDrops: 0,
+        killsThisRun: 0,
+        walkerId: 'lantern_bearer',
+        wicks: [],
+        manualLevels: crimsonSetup.initialPlayer.manualLevels,
+        frozenTargetCount: 0,
+      },
+      cmRng,
+    )!;
+    expect(cmRes.baseMult).toBe(HAND_BASE_STATS.pair.baseMult + 1);
+
+    // 5. 灯阶 9「沉墨滞笔」：drawIntervalBonusSec = 0.25s 折算进 initialPlayer.stats.drawSpeed 且买道具不洗白
+    const tier8Setup = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 8,
+      seed: 't8-draw',
+      save,
+    });
+    const tier9Setup = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      lampTier: 9,
+      seed: 't9-draw',
+      save,
+    });
+    expect(tier8Setup.baseDrawIntervalSec).toBe(2.2);
+    expect(tier8Setup.initialPlayer.stats.drawSpeed).toBe(1.0);
+    expect(tier9Setup.baseDrawIntervalSec).toBe(2.45);
+    expect(tier9Setup.initialPlayer.stats.drawSpeed).toBeCloseTo(2.2 / 2.45, 3);
+
+    // 买道具后 extraStatModifiers 仍保留灯阶 9 摸牌减速（绝不反弹回 1.0）
+    const richT9 = { ...tier9Setup.initialPlayer, inkDrops: 100 };
+    const t9Shop = openNightShop(1, richT9, [], new SeededRng('t9-shop'), tier9Setup.shopConfig);
+    const t9Slots = t9Shop.slots.slice();
+    t9Slots[4] = {
+      slotIndex: 4,
+      category: 'item',
+      id: 'bamboo_sandals',
+      itemId: 'bamboo_sandals',
+      rarity: 'common',
+      name: '青竹草履',
+      basePrice: 12,
+      price: 12,
+      locked: false,
+      sold: false,
+      shortEffect: '',
+    };
+    const boughtT9 = buyShelfItem(
+      { ...t9Shop, slots: t9Slots },
+      richT9,
+      4,
+      new SeededRng('t9-buy'),
+      tier9Setup.shopConfig,
+    );
+    expect(boughtT9.ok).toBe(true);
+    if (boughtT9.ok) {
+      expect(boughtT9.player.stats.drawSpeed).toBeCloseTo(2.2 / 2.45, 3);
+    }
+    // 防未用 import 提示
+    expect(evaluateHand(pairCards).handType).toBe('pair');
   });
 });

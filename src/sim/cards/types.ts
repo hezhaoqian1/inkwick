@@ -382,6 +382,8 @@ export interface InkSealBurnEffect {
 export interface ScoringContext {
   readonly handLevels?: Readonly<Partial<ManualLevelMap>>;
   readonly handStatsTable?: Readonly<Record<HandType, HandBaseStats>>;
+  /** 全局牌型基础倍率附加值（如每日异象「赤月焚纸」全牌型基础倍率 +1，默认 0） */
+  readonly allHandBaseMultBonus?: number;
   /** 已装备灯芯（直接复用 contracts.WickState），按槽位 0..N-1 从左到右触发 */
   readonly wicks: readonly WickState[];
   readonly wickCatalog: Readonly<Record<string, WickDefinition>>;
@@ -408,6 +410,12 @@ export interface ScoringContext {
   readonly burnedThisNight?: number;
   readonly dashesRecently?: number;
   readonly thunderChainsContext?: number;
+  /**
+   * 是否允许 `thunderChainsContext` 显式覆写本次雷法术推导跳数（仅供计分沙盒/单测手动模拟，默认 false）。
+   * 实战默认忽略滞后历史 `thunderChainsContext`，始终以 `resolveExpectedThunderChains` 作为唯一真相源，
+   * 杜绝单怪/Boss 污染下发大牌与 `0→1` 断崖反转。
+   */
+  readonly overrideThunderChains?: boolean;
   readonly frozenTargetCount?: number;
   /** 已损失生命百分比，量纲为 `0..100` 百分数（例如半血为 `50`，与 `scoring.ts` `per_missing_hp_pct` 对齐） */
   readonly missingHpPct?: number;

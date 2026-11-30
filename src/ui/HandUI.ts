@@ -47,10 +47,13 @@ export interface HandUIState {
   readonly inkDrops?: number;
   readonly burnedThisNight?: number;
   readonly dashesRecently?: number;
+  /** @deprecated 实战实时预览已统一按本次出牌确定性推导预期雷链，忽略滞后历史值以防预览与落点漂移 */
   readonly thunderChainsContext?: number;
   readonly frozenTargetCount?: number;
   /** 玩家已损失生命百分比（量纲 0..100，如损血一半传 50；与 ScoringContext.missingHpPct 一致） */
   readonly missingHpPct?: number;
+  /** 全局牌型基础倍率附加值（如每日异象「赤月焚纸」+1，默认 0） */
+  readonly allHandBaseMultBonus?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
   readonly deckCards?: readonly Card[];
@@ -342,10 +345,13 @@ export class HandUI {
     const wickCatalog = state.wickCatalog ?? WICKS_BY_ID;
     const handLimit =
       state.handLimit !== undefined && Number.isFinite(state.handLimit)
-        ? Math.max(1, Math.floor(state.handLimit))
-        : Math.max(
-            1,
-            DEFAULT_HAND_LIMIT + collectPassiveRuleModifiers(wicks, wickCatalog).maxHandSizeDelta,
+        ? Math.min(12, Math.max(1, Math.floor(state.handLimit)))
+        : Math.min(
+            12,
+            Math.max(
+              1,
+              DEFAULT_HAND_LIMIT + collectPassiveRuleModifiers(wicks, wickCatalog).maxHandSizeDelta,
+            ),
           );
     // 空选态 60Hz 快路径：零 Set / Map / deckCards 全遍历分配
     let selectionPruned = false;
@@ -385,9 +391,9 @@ export class HandUI {
         state.inkDrops ?? 0,
         state.burnedThisNight ?? 0,
         state.dashesRecently ?? 0,
-        state.thunderChainsContext ?? 0,
         state.frozenTargetCount ?? 0,
         state.missingHpPct ?? 0,
+        state.allHandBaseMultBonus ?? 0,
         summarizeDeckElements(state.deckCards),
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
@@ -409,9 +415,9 @@ export class HandUI {
               inkDrops: state.inkDrops,
               burnedThisNight: state.burnedThisNight,
               dashesRecently: state.dashesRecently,
-              thunderChainsContext: state.thunderChainsContext,
               frozenTargetCount: state.frozenTargetCount,
               missingHpPct: state.missingHpPct,
+              allHandBaseMultBonus: state.allHandBaseMultBonus,
               nightNumber: state.nightNumber,
               isBossNight: state.isBossNight,
               deckCards: state.deckCards,
@@ -611,9 +617,12 @@ export class HandUI {
     }
 
     if (preview.handPowerMult < 1) {
+      const multStr = Number(preview.handPowerMult.toFixed(3));
       const powerText = preview.isHandPowerFloored
         ? '孤符保底 1×'
-        : `孤符力微 ×${Number(preview.handPowerMult.toFixed(3))}`;
+        : preview.isHandPowerPartialFloor
+          ? `孤符力微 ×${multStr}（保底 1×）`
+          : `孤符力微 ×${multStr}`;
       this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-power-pill is-nerf', powerText));
     } else if (preview.handPowerMult > 1) {
       this.previewEl.appendChild(

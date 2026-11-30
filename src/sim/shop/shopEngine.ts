@@ -260,6 +260,30 @@ export function resolveMinDeckSize(
   return MIN_DECK_SIZE;
 }
 
+function resolveGuaranteedFirstWickTwin(config?: ShopConfig, state?: ShopState): boolean {
+  if (config?.guaranteedFirstWickTwin !== undefined) {
+    return config.guaranteedFirstWickTwin === true;
+  }
+  return state?.guaranteedFirstWickTwin === true;
+}
+
+function isValidMaxInterestOverride(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value >= 0;
+}
+
+function resolveMaxInterestOverride(
+  config?: ShopConfig,
+  state?: ShopState,
+): number | undefined {
+  if (isValidMaxInterestOverride(config?.maxInterestOverride)) {
+    return Math.floor(config.maxInterestOverride);
+  }
+  if (isValidMaxInterestOverride(state?.maxInterestOverride)) {
+    return Math.floor(state.maxInterestOverride);
+  }
+  return undefined;
+}
+
 export function applyPriceMultiplier(basePrice: number, priceMult: number): number {
   return Math.max(1, Math.round(basePrice * priceMult));
 }
@@ -416,6 +440,8 @@ export function syncShopPriceMult(
   const externalPriceMult = resolveExternalPriceMult(config, state);
   const incineratePriceMult = resolveIncineratePriceMult(config, state);
   const minDeckSize = resolveMinDeckSize(config, state);
+  const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config, state);
+  const maxInterestOverride = resolveMaxInterestOverride(config, state);
   const nextPriceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const freeFirstReroll = countEquippedSects(player.wicks, wickLookup).misc >= 5;
   const nextSlots = state.slots.map((slot) =>
@@ -432,6 +458,8 @@ export function syncShopPriceMult(
     externalPriceMult,
     incineratePriceMult,
     minDeckSize,
+    ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
+    ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
     freeFirstReroll,
     slots: nextSlots,
   };
@@ -910,6 +938,7 @@ function generateWickSlot(
   pool: readonly WickDefinition[],
   wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
+  requireTwin = false,
 ): WickShelfItem {
   const twinCapped =
     WICK_SHOP_AFFINITY_CONFIG.avoidUnbuyableTwinWhenCapped &&
@@ -918,12 +947,20 @@ function generateWickSlot(
   const buyableAvailable = twinCapped
     ? available.filter((w) => !(w.secondarySect !== undefined && w.secondarySect !== w.sect))
     : available;
+  const twinAvailable =
+    requireTwin && !twinCapped
+      ? buyableAvailable.filter(
+          (w) => w.secondarySect !== undefined && w.secondarySect !== w.sect,
+        )
+      : [];
   const candidates =
-    buyableAvailable.length > 0
-      ? buyableAvailable
-      : available.length > 0
-        ? available
-        : pool;
+    twinAvailable.length > 0
+      ? twinAvailable
+      : buyableAvailable.length > 0
+        ? buyableAvailable
+        : available.length > 0
+          ? available
+          : pool;
 
   const weighted = candidates.map((w) => ({
     value: w,
@@ -1417,6 +1454,7 @@ function generateShelfSlots(
   preservedBySlot: ReadonlyMap<number, ShopShelfItem>,
   rng: Rng,
   config?: ShopConfig,
+  guaranteedFirstWickTwin = false,
 ): ShopShelfItem[] {
   const weaponPool = resolveWeaponPool(config);
   const wickPool = resolveWickPool(config);
@@ -1424,6 +1462,7 @@ function generateShelfSlots(
   const cardPackPool = resolveCardPackPool(config);
   const manualPackPool = resolveManualPackPool(config);
   const wickLookup = buildWickLookup(config);
+  const firstWickSlotIndex = SHELF_SLOT_CATEGORIES.indexOf('wick');
 
   const usedWeaponIds = new Set<WeaponId>();
   const excludedWickIds = new Set<string>(player.wicks.map((w) => w.id));
@@ -1475,6 +1514,7 @@ function generateShelfSlots(
             wickPool,
             wickLookup,
             rng,
+            guaranteedFirstWickTwin && slotIndex === firstWickSlotIndex,
           ),
         );
         break;
@@ -1541,6 +1581,8 @@ export function openNightShop(
   const externalPriceMult = resolveExternalPriceMult(config);
   const incineratePriceMult = resolveIncineratePriceMult(config);
   const minDeckSize = resolveMinDeckSize(config);
+  const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config);
+  const maxInterestOverride = resolveMaxInterestOverride(config);
   const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
   const twinCapped =
@@ -1610,6 +1652,7 @@ export function openNightShop(
     preservedBySlot,
     rng,
     config,
+    guaranteedFirstWickTwin,
   );
 
   return {
@@ -1630,6 +1673,8 @@ export function openNightShop(
     externalPriceMult,
     incineratePriceMult,
     minDeckSize,
+    ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
+    ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
     freeFirstReroll: countEquippedSects(player.wicks, wickLookup).misc >= 5,
     pendingCardPack: null,
     pendingManualPack: null,
@@ -1763,6 +1808,7 @@ export function rerollShop(
     preservedBySlot,
     rng,
     config,
+    resolveGuaranteedFirstWickTwin(config, syncedState),
   );
 
   const nextState: ShopState = {
@@ -2926,6 +2972,10 @@ export function sellWickInShop(
   slotIndex: number,
   config?: ShopConfig,
 ): ShopActionResult<{ readonly soldWick: WickState; readonly refund: number }> {
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
+  }
   const wickLookup = buildWickLookup(config);
   const res = sellWick(player, slotIndex, wickLookup);
   if (!res.ok) {
@@ -3002,6 +3052,33 @@ export function sellWeapon(
     },
     soldWeapon: target,
     refund,
+  };
+}
+
+/**
+ * 在夜市上下文内出售已装备武器（受待选符牌包/秘籍卷轴门禁保护）。
+ */
+export function sellWeaponInShop(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  config?: ShopConfig,
+): ShopActionResult<{ readonly soldWeapon: WeaponInstance; readonly refund: number }> {
+  const pendingBlock = guardNoPendingPack(state, player);
+  if (pendingBlock) {
+    return pendingBlock;
+  }
+  const weaponCatalog = resolveWeaponPool(config);
+  const res = sellWeapon(player, slotIndex, weaponCatalog);
+  if (!res.ok) {
+    return failAction(res.error, res.reason, state, player);
+  }
+  return {
+    ok: true,
+    state,
+    player: res.player,
+    soldWeapon: res.soldWeapon,
+    refund: res.refund,
   };
 }
 
@@ -3522,19 +3599,20 @@ export function buyDuplicateCard(
 }
 
 /**
- * 计算夜末/下夜开始的墨滴利息（每 25 墨滴 +1，上限 +5）。
+ * 计算夜末/下夜开始的墨滴利息（每 25 墨滴 +1，默认上限 +5；支持每日异象 `maxInterestOverride` 覆盖上限）。
  */
 export function computeNightInterest(
   inkDrops: number,
   _walkerId?: WalkerId,
+  maxInterestOverride?: number,
 ): number {
-  return calculateShopInterest(inkDrops);
+  return calculateShopInterest(inkDrops, maxInterestOverride);
 }
 
 /**
  * 夜末经济结算：
  * 1. 先执行行者夜末经济负面规则（如无面伶持有墨滴 > 0 时至少流失 1 墨滴，向上取整 `ceil(ink * 3%)`，堵死低存款逃税）；
- * 2. 再按留存墨滴计算下夜利息（每 25 墨滴 +1，上限 +5）；
+ * 2. 再按留存墨滴计算下夜利息（每 25 墨滴 +1，默认上限 +5，支持 `maxInterestOverride` 覆盖）；
  * 3. 若传入已装备灯芯列表，扫描 `event === 'on_night_end' && effect === 'gain_ink'` 钩子累加 `wickBonusInk`（如夜市商灯 +8 墨滴）。
  */
 export function settleNightEndEconomy(
@@ -3543,6 +3621,7 @@ export function settleNightEndEconomy(
   walkerId: WalkerId,
   wicks?: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  maxInterestOverride?: number,
 ): NightEconomySettlement {
   const safeInk = Math.max(0, Math.floor(inkDrops));
   const lossRate = WALKERS_BY_ID[walkerId].nightEndInkLossRate;
@@ -3551,7 +3630,7 @@ export function settleNightEndEconomy(
       ? Math.max(1, Math.ceil(safeInk * lossRate))
       : 0;
   const inkAfterLoss = Math.max(0, safeInk - walkerInkLoss);
-  const interestEarned = computeNightInterest(inkAfterLoss, walkerId);
+  const interestEarned = computeNightInterest(inkAfterLoss, walkerId, maxInterestOverride);
   let wickBonusInk = 0;
   if (wicks && wicks.length > 0) {
     for (let i = 0; i < wicks.length; i++) {
