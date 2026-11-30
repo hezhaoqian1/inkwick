@@ -3515,7 +3515,7 @@ export class ArenaRenderer {
         const bx = bossEntity.x;
         const by = bossEntity.y;
         const wheelR = 92 + p * 38;
-        // Align 8 spokes with exact Wave-1 firing angles (facingAngle + k*2π/8), tightening as release nears
+        // Align 10 spokes with exact Wave-1 firing angles (facingAngle + k*2π/10), tightening as release nears
         const twist = (1 - p) * 0.36;
         g.fillStyle(PALETTE.lanternWarm, 0.06 + p * 0.1);
         g.fillCircle(bx, by, wheelR);
@@ -3523,8 +3523,8 @@ export class ArenaRenderer {
         g.strokeCircle(bx, by, wheelR);
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.56 + p * 0.4);
         const r0 = bossEntity.radius + 8;
-        for (let k = 0; k < 8; k++) {
-          const a = bossEntity.facingAngle + (k / 8) * Math.PI * 2;
+        for (let k = 0; k < 10; k++) {
+          const a = bossEntity.facingAngle + (k / 10) * Math.PI * 2;
           const tipA = a + twist;
           g.lineBetween(
             bx + Math.cos(a) * r0,
@@ -3541,8 +3541,8 @@ export class ArenaRenderer {
             );
           }
         }
-        // Final 0.20s contracting release ring
-        const finalFrac = 1 - 0.2 / 0.85;
+        // Final 0.20s contracting release ring (LANTERN_RING_TELEGRAPH_SEC = 0.8s)
+        const finalFrac = 1 - 0.2 / 0.8;
         if (p >= finalFrac) {
           const imm = clamp((p - finalFrac) / (1 - finalFrac), 0, 1);
           const contractR = Math.max(bossEntity.radius + 8, wheelR * (1 - imm * 0.44));

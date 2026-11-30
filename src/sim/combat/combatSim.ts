@@ -211,6 +211,9 @@ export const THOUSAND_LANTERNS_KILL_INK_DROPS = 120;
 export const THOUSAND_LANTERNS_VICTORY_BUFFER_SEC = 1.5;
 export const THOUSAND_LANTERNS_MAX_ESCORT_MINIONS = 18;
 export const THOUSAND_LANTERNS_CINDER_ZONE_RADIUS = 125;
+export const THOUSAND_LANTERNS_EXPOSE_DURATION_SEC = 0.9;
+export const THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT = 1.2;
+const LANTERN_SUMMON_MIN_PLAYER_DIST_PX = 72;
 
 const LANTERN_P1_PATTERNS: readonly BossAttackKind[] = [
   'lantern_crossbeams',
@@ -2303,6 +2306,8 @@ export class CombatSim {
         aimLines: this.bossRuntime.aimLines,
         pillars: this.lanternPillars,
         zones: this.lanternZones,
+        exposeTimer: this.bossRuntime.exposeTimer,
+        exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
       };
     }
     return buildBossSnapshot(boss, this.bossRuntime);
@@ -2528,6 +2533,7 @@ export class CombatSim {
           h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
         }
         if (e.kind === THOUSAND_LANTERNS_ID) {
+          h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
           h = fnvMixInt32(h, Math.round(this.lanternPillarAngle * 1000));
           h = fnvMixInt32(h, this.lanternPillarPairToggle);
           h = fnvMixInt32(h, Math.round(this.lanternCrossbeamTargetX * 100));
@@ -6719,6 +6725,7 @@ export class CombatSim {
     this.lanternZones.length = 0;
     this.lanternZoneTimers.length = 0;
     this.lanternZoneTotals.length = 0;
+    this.bossRuntime.exposeTimer = 0;
     if (igniteAllPillars) {
       for (let i = 0; i < this.lanternPillars.length; i++) {
         this.lanternPillars[i].lit = true;
@@ -6936,6 +6943,9 @@ export class CombatSim {
         proposedDamage,
         maxDamageOverride,
       );
+      if (res.triggeredPhase2) {
+        this.clearHostileEnemyProjectiles();
+      }
       return {
         appliedDamage: res.appliedDamage,
         triggeredPhase: res.triggeredPhase2 ? 2 : 0,
@@ -6960,8 +6970,15 @@ export class CombatSim {
     if (hardCap <= 0) {
       return { appliedDamage: 0, triggeredPhase: 0 };
     }
+    const isExposed =
+      rt.enemyId === boss.id &&
+      rt.phaseTransitionTimer <= 0 &&
+      rt.exposeTimer > 0;
+    const amplifiedDamage = isExposed
+      ? proposedDamage * THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT
+      : proposedDamage;
     const cappedDamage = Math.min(
-      Math.max(1, Math.round(proposedDamage)),
+      Math.max(1, Math.round(amplifiedDamage)),
       hardCap,
     );
 
@@ -6986,8 +7003,10 @@ export class CombatSim {
         rt.attackTelegraphProgress = 0;
         rt.secondWaveTimer = 0;
         rt.secondWaveCount = 0;
+        rt.exposeTimer = 0;
         rt.aimLines.length = 0;
         this.clearLanternAttackTransientState(true);
+        this.clearHostileEnemyProjectiles();
       }
 
       return { appliedDamage: applied, triggeredPhase: 2 };
@@ -7084,6 +7103,7 @@ export class CombatSim {
         rt.attackKind = 'none';
         rt.attackTelegraphTotal = 0;
         rt.attackTelegraphProgress = 0;
+        rt.exposeTimer = 0;
         for (let i = 0; i < this.lanternPillars.length; i++) {
           this.lanternPillars[i].lit = true;
           this.lanternPillars[i].chargeProgress = 0.35;
@@ -7096,7 +7116,7 @@ export class CombatSim {
     // Visual-only residual scorched flame decay (never affects telegraphing zones)
     this.updateActiveLanternResidualZones(dt);
 
-    // Strict freeze guardrail: pauses movement, pillar rotation, telegraphs & Phase 2 staggered waves while preserving aimLines!
+    // Strict freeze guardrail: pauses movement, pillar rotation, telegraphs, Phase 2 staggered waves & exposeTimer while preserving aimLines!
     if (isFrozen) {
       return { moveVx: 0, moveVy: 0, playerDied: false };
     }
@@ -7123,8 +7143,17 @@ export class CombatSim {
         rt.aimLines.length = 0;
         for (let i = 0; i < this.lanternPillars.length; i++) {
           this.lanternPillars[i].lit = true;
-          this.lanternPillars[i].chargeProgress = 0.35;
+          this.lanternPillars[i].chargeProgress = 0.15;
         }
+        // Phase 2 lantern_crossbeams opens 0.90s 「灯熄露绽」 ONLY after Wave 2 completes
+        rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+        if (boss.aiState === 'chase') {
+          boss.aiTimer = Math.max(
+            tickDownTimer(boss.aiTimer, dt),
+            THOUSAND_LANTERNS_EXPOSE_DURATION_SEC + 0.12,
+          );
+        }
+        return { moveVx: 0, moveVy: 0, playerDied: false };
       } else {
         const w2Prog = clamp(
           1 - this.lanternCrossbeamWave2Timer / LANTERN_CROSSBEAM_WAVE2_DELAY_SEC,
@@ -7147,7 +7176,29 @@ export class CombatSim {
       this.lanternRingWave2Timer = tickDownTimer(this.lanternRingWave2Timer, dt);
       if (this.lanternRingWave2Timer === 0) {
         this.fireLanternRingSalvo(boss, this.lanternRingWave2Angle);
+        // Phase 2 lantern_ring_salvo opens 0.90s 「灯熄露绽」 ONLY after Wave 2 completes
+        rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = 0.15;
+        }
+        if (boss.aiState === 'chase') {
+          boss.aiTimer = Math.max(
+            tickDownTimer(boss.aiTimer, dt),
+            THOUSAND_LANTERNS_EXPOSE_DURATION_SEC + 0.12,
+          );
+        }
+        return { moveVx: 0, moveVy: 0, playerDied: false };
       }
+    }
+
+    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
+    if (rt.exposeTimer > 0) {
+      rt.exposeTimer = tickDownTimer(rt.exposeTimer, dt);
+      if (boss.aiState === 'chase' && boss.aiTimer > 0) {
+        boss.aiTimer = tickDownTimer(boss.aiTimer, dt);
+      }
+      return { moveVx: 0, moveVy: 0, playerDied: false };
     }
 
     // 5. Telegraphing & Executing active Pavilion mechanism move
@@ -7187,6 +7238,10 @@ export class CombatSim {
             }
             this.lanternPillarPairToggle = (this.lanternPillarPairToggle + 1) & 1;
             this.finishThousandLanternsMove(boss, isPhase2);
+            // Phase 1 opens 0.90s 「灯熄露绽」 right after Wave 1; Phase 2 waits until Wave 2 completes
+            if (!isPhase2) {
+              rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+            }
           }
           return { moveVx, moveVy, playerDied: false };
         }
@@ -7212,7 +7267,8 @@ export class CombatSim {
               this.pushShockwave('lantern_cinder_burst', z.x, z.y, z.radius, 0.42, 'ember');
               if (!hitPlayerThisBurst) {
                 const dist = Math.hypot(p.x - z.x, p.y - z.y);
-                if (dist <= z.radius + p.radius) {
+                // Tightened fair hitbox matching Paper Judge & Ink Sea Lord: stepping cleanly outside the red circle is 100% safe
+                if (dist <= z.radius + p.radius * 0.45) {
                   hitPlayerThisBurst = true;
                   playerDied = this.applyDamageToPlayer(zoneDmg);
                 }
@@ -7242,13 +7298,56 @@ export class CombatSim {
               THOUSAND_LANTERNS_MAX_ESCORT_MINIONS - activeEscorts,
             );
             const toSpawn = Math.min(roster.length, slotsLeft);
+            const minX = this.arena.wallInset + 28;
+            const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 28);
+            const minY = this.arena.wallInset + 28;
+            const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 28);
             for (let m = 0; m < toSpawn; m++) {
               const offsetAngle =
                 angleToPlayer +
                 Math.PI * 0.5 +
                 ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.1;
-              const sx = boss.x + Math.cos(offsetAngle) * (boss.radius + 46);
-              const sy = boss.y + Math.sin(offsetAngle) * (boss.radius + 46);
+              let sx = clamp(
+                boss.x + Math.cos(offsetAngle) * (boss.radius + 46),
+                minX,
+                maxX,
+              );
+              let sy = clamp(
+                boss.y + Math.sin(offsetAngle) * (boss.radius + 46),
+                minY,
+                maxY,
+              );
+              // Deterministic anti-point-blank mirror to boss's far side if < 72px from player (zero RNG)
+              if (Math.hypot(sx - p.x, sy - p.y) < LANTERN_SUMMON_MIN_PLAYER_DIST_PX) {
+                const mirrorAngle = offsetAngle + Math.PI;
+                sx = clamp(
+                  boss.x + Math.cos(mirrorAngle) * (boss.radius + 46),
+                  minX,
+                  maxX,
+                );
+                sy = clamp(
+                  boss.y + Math.sin(mirrorAngle) * (boss.radius + 46),
+                  minY,
+                  maxY,
+                );
+                if (Math.hypot(sx - p.x, sy - p.y) < LANTERN_SUMMON_MIN_PLAYER_DIST_PX) {
+                  const awayX = this.arena.width * 0.5 - p.x;
+                  const awayY = this.arena.height * 0.5 - p.y;
+                  const awayLen = Math.hypot(awayX, awayY);
+                  const nx = awayLen > 1e-4 ? awayX / awayLen : 1;
+                  const ny = awayLen > 1e-4 ? awayY / awayLen : 0;
+                  sx = clamp(
+                    p.x + nx * (LANTERN_SUMMON_MIN_PLAYER_DIST_PX + 12),
+                    minX,
+                    maxX,
+                  );
+                  sy = clamp(
+                    p.y + ny * (LANTERN_SUMMON_MIN_PLAYER_DIST_PX + 12),
+                    minY,
+                    maxY,
+                  );
+                }
+              }
               this.bossStepCallbacks.spawnEscortMinion(roster[m], sx, sy);
             }
             this.pushShockwave('gong_pulse', boss.x, boss.y, 145, 0.45);

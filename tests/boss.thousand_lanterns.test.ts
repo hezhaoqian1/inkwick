@@ -18,6 +18,8 @@ import {
   PAPER_JUDGE_ID,
   PAPER_JUDGE_NIGHT,
   THOUSAND_LANTERNS_CINDER_ZONE_RADIUS,
+  THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT,
+  THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
   THOUSAND_LANTERNS_ID,
   THOUSAND_LANTERNS_KILL_INK_DROPS,
   THOUSAND_LANTERNS_MAX_ESCORT_MINIONS,
@@ -1033,7 +1035,7 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
       new CombatSim({
         seed: 'boss-n14-determinism-720',
         night: THOUSAND_LANTERNS_NIGHT,
-        startingStats: { maxHp: 50_000, damagePct: 24, critChance: 0.25 },
+        startingStats: { maxHp: 50_000, damagePct: 16, critChance: 0.25 },
         startingWeapons: [
           makeWeapon('brush_edge', 4),
           makeWeapon('talisman_dart', 4),
@@ -1510,5 +1512,349 @@ describe('M2b Night 14 Multi-Phase Arena-Hazard Boss — Thousand Lantern Pavili
     audio.resetTransient();
     audio.handleBossState(makeSnap());
     expect(entranceSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('sweeps hostile enemy bullets on Phase 2 transitions (Pavilion & Paper Judge), opens 0.90s 「灯熄露绽 · 易伤+20%」 with 1.20x amp / 35% cap / freeze pause / hash / label, tightens cinder rim, and enforces >= 72px summon mirror', () => {
+    expect(THOUSAND_LANTERNS_EXPOSE_DURATION_SEC).toBe(0.9);
+    expect(THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT).toBe(1.2);
+
+    // 1) Paper Judge Phase 2 transition also sweeps hostile enemy bullets (preserving player projectiles)
+    const sim7 = new CombatSim({
+      seed: 'boss-n7-p2-sweep',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0 },
+    });
+    sim7.events.drain();
+    const p7 = sim7.getSnapshot().player;
+    const judge = sim7.spawnBoss(PAPER_JUDGE_ID, p7.x + 220, p7.y);
+    sim7.spawnProjectile({
+      owner: 'enemy',
+      x: p7.x + 120,
+      y: p7.y,
+      vx: -10,
+      vy: 0,
+      radius: 8,
+      damage: 18,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    sim7.spawnProjectile({
+      owner: 'player',
+      weaponId: 'talisman_dart',
+      x: p7.x - 200,
+      y: p7.y - 100,
+      vx: 0,
+      vy: -10,
+      radius: 6,
+      damage: 10,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    for (let h = 0; h < 2; h++) {
+      sim7.spawnProjectile({
+        owner: 'player',
+        weaponId: 'ink_bolt',
+        x: judge.x,
+        y: judge.y,
+        vx: 0,
+        vy: 0,
+        radius: 18,
+        damage: 25_000,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 0.5,
+        maxLifetime: 0.5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+      stepAndCollect(sim7, 1);
+    }
+    expect(sim7.getSnapshot().boss!.phase).toBe(2);
+    expect(sim7.getSnapshot().projectiles.filter((pr) => pr.owner === 'enemy')).toHaveLength(0);
+    expect(sim7.getSnapshot().projectiles.filter((pr) => pr.owner === 'player')).toHaveLength(1);
+
+    // 2) Pavilion P1 lantern_crossbeams opens exact 0.90s 「灯熄露绽」 + freeze pause + hash sensitivity + renderer label + audio chime
+    const sim = new CombatSim({
+      seed: 'boss-n14-expose-and-sweep',
+      night: THOUSAND_LANTERNS_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0, damagePct: 1.0 },
+    });
+    sim.events.drain();
+    const p = sim.getSnapshot().player as { x: number; y: number; radius: number };
+    const boss = sim.spawnBoss(THOUSAND_LANTERNS_ID, p.x + 250, p.y);
+    boss.bossPatternIdx = 0; // lantern_crossbeams
+    boss.aiTimer = 0.02;
+
+    let sawP1Expose = false;
+    for (let t = 0; t < 120; t++) {
+      const prevAtk = sim.getSnapshot().boss?.attackKind ?? 'none';
+      sim.step(IDLE);
+      sim.events.drain();
+      const b = sim.getSnapshot().boss!;
+      if (prevAtk === 'lantern_crossbeams' && b.attackKind === 'none') {
+        expect(b.exposeTimer).toBeCloseTo(THOUSAND_LANTERNS_EXPOSE_DURATION_SEC, 4);
+        expect(b.exposeDuration).toBe(THOUSAND_LANTERNS_EXPOSE_DURATION_SEC);
+        sawP1Expose = true;
+        break;
+      }
+    }
+    expect(sawP1Expose).toBe(true);
+
+    // Freeze pauses exposeTimer & boss stays rooted
+    const bx0 = boss.x;
+    const by0 = boss.y;
+    const exp0 = sim.getSnapshot().boss!.exposeTimer!;
+    boss.frozenTimer = 0.25;
+    stepAndCollect(sim, 6);
+    expect(sim.getSnapshot().boss!.exposeTimer).toBeCloseTo(exp0, 5);
+    expect(boss.x).toBeCloseTo(bx0, 4);
+    expect(boss.y).toBeCloseTo(by0, 4);
+    boss.frozenTimer = 0;
+
+    // Hash sensitivity on bossRuntime.exposeTimer
+    const hBase = sim.getStateHash();
+    const internal = sim as unknown as { bossRuntime: { exposeTimer: number } };
+    const origExp = internal.bossRuntime.exposeTimer;
+    internal.bossRuntime.exposeTimer = origExp - 0.15;
+    expect(sim.getStateHash()).not.toBe(hBase);
+    internal.bossRuntime.exposeTimer = origExp;
+    expect(sim.getStateHash()).toBe(hBase);
+
+    // Renderer draws 「灯熄露绽 · 易伤+20%」 label & SynthAudio fires rising-edge expose chime
+    const { scene, texts } = createStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const expSnap = sim.getSnapshot();
+    renderer.render(expSnap, 1 / 60, [], null);
+    expect(texts.some((t) => t.visible && t.text === '「灯熄露绽 · 易伤+20%」')).toBe(true);
+    renderer.destroy();
+
+    const audio = new SynthAudio();
+    const chimeSpy = vi.spyOn(audio, 'playBossExposeChime');
+    audio.handleBossState(expSnap.boss);
+    audio.handleBossState(expSnap.boss);
+    expect(chimeSpy).toHaveBeenCalledTimes(1);
+
+    // 3) 1.20x damage amp (10,000 -> 12,000), Phase 2 lock at exact 40,000 clears exposeTimer & sweeps hostile enemy bullets!
+    const hpBeforeAmp = boss.hp;
+    sim.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: boss.x,
+      y: boss.y,
+      vx: 0,
+      vy: 0,
+      radius: 18,
+      damage: 10_000,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.5,
+      maxLifetime: 0.5,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    stepAndCollect(sim, 1);
+    expect(hpBeforeAmp - boss.hp).toBe(12_000);
+
+    // Trigger Phase 2 with enemy bullets on screen -> enemy bullets swept & expose cleared!
+    sim.spawnProjectile({
+      owner: 'enemy',
+      x: p.x + 120,
+      y: p.y,
+      vx: -10,
+      vy: 0,
+      radius: 8,
+      damage: 20,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 3,
+      maxLifetime: 3,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    for (let h = 0; h < 2; h++) {
+      sim.spawnProjectile({
+        owner: 'player',
+        weaponId: 'ink_bolt',
+        x: boss.x,
+        y: boss.y,
+        vx: 0,
+        vy: 0,
+        radius: 18,
+        damage: 25_000,
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        lifetime: 0.5,
+        maxLifetime: 0.5,
+        knockback: 0,
+        critChance: 0,
+        critMult: 1,
+      });
+      stepAndCollect(sim, 1);
+      if (sim.getSnapshot().boss!.phase === 2) break;
+    }
+    expect(boss.hp).toBe(40_000);
+    expect(sim.getSnapshot().boss!.phase).toBe(2);
+    expect(sim.getSnapshot().boss!.exposeTimer).toBe(0);
+    expect(sim.getSnapshot().projectiles.filter((pr) => pr.owner === 'enemy')).toHaveLength(0);
+
+    // Finish P2 transition -> verify P2 lantern_ring_salvo exposes ONLY after Wave 2 AND respects 35% cap (28,000)!
+    stepAndCollect(sim, Math.ceil(THOUSAND_LANTERNS_PHASE_TRANSITION_SEC * 60) + 2);
+    boss.bossPatternIdx = 2; // lantern_ring_salvo in LANTERN_P2_PATTERNS
+    boss.aiTimer = 0.02;
+    let ringWaves = 0;
+    let sawRingW2Expose = false;
+    for (let t = 0; t < 160; t++) {
+      const prevB = sim.getSnapshot().projectiles.filter((pr) => pr.owner === 'enemy').length;
+      sim.step(IDLE);
+      sim.events.drain();
+      const cur = sim.getSnapshot();
+      const curB = cur.projectiles.filter((pr) => pr.owner === 'enemy').length;
+      if (curB - prevB >= 8) {
+        ringWaves += 1;
+        if (ringWaves === 1) {
+          expect(cur.boss!.exposeTimer).toBe(0);
+        } else {
+          expect(cur.boss!.exposeTimer).toBeCloseTo(THOUSAND_LANTERNS_EXPOSE_DURATION_SEC, 4);
+          sawRingW2Expose = true;
+          break;
+        }
+      }
+    }
+    expect(ringWaves).toBe(2);
+    expect(sawRingW2Expose).toBe(true);
+
+    // 35% single-hit cap strictly enforced even under 1.20x expose amplification (26k * 1.2 = 31.2k -> capped to 28,000)
+    boss.hp = 40_000;
+    sim.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: boss.x,
+      y: boss.y,
+      vx: 0,
+      vy: 0,
+      radius: 18,
+      damage: 26_000,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.5,
+      maxLifetime: 0.5,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    stepAndCollect(sim, 1);
+    expect(40_000 - boss.hp).toBe(28_000);
+
+    // 4) Tightened lantern_cinder_zones rim (z.radius + p.radius * 0.45): r + 0.7*pR safe, r + 0.3*pR hits
+    const testCinderRim = (distFromCenter: number) => {
+      const simC = new CombatSim({
+        seed: 'boss-n14-cinder-rim',
+        night: THOUSAND_LANTERNS_NIGHT,
+        nightDurationSec: 120,
+        startingWeapons: [],
+        startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+      });
+      simC.events.drain();
+      const pc = simC.getSnapshot().player as { x: number; y: number; radius: number };
+      const bc = simC.spawnBoss(THOUSAND_LANTERNS_ID, pc.x + 280, pc.y);
+      bc.bossPatternIdx = 1; // lantern_cinder_zones
+      bc.aiTimer = 0.02;
+
+      let z0: { x: number; y: number; radius: number } | null = null;
+      for (let t = 0; t < 20; t++) {
+        simC.step(IDLE);
+        simC.events.drain();
+        const z = simC.getSnapshot().boss?.zones?.[0];
+        if (z) {
+          z0 = { x: z.x, y: z.y, radius: z.radius };
+          break;
+        }
+      }
+      expect(z0).not.toBeNull();
+      const zones = simC.getSnapshot().boss!.zones!;
+      let tx = z0!.x + distFromCenter;
+      let ty = z0!.y;
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        const cx = z0!.x + Math.cos(a) * distFromCenter;
+        const cy = z0!.y + Math.sin(a) * distFromCenter;
+        if (zones.slice(1).every((oz) => Math.hypot(cx - oz.x, cy - oz.y) > oz.radius + 40)) {
+          tx = cx;
+          ty = cy;
+          break;
+        }
+      }
+      let dmgCount = 0;
+      for (let t = 0; t < 120; t++) {
+        pc.x = tx;
+        pc.y = ty;
+        const preAtk = simC.getSnapshot().boss?.attackKind ?? 'none';
+        simC.step(IDLE);
+        const evs = simC.events.drain();
+        if (preAtk === 'lantern_cinder_zones' && simC.getSnapshot().boss?.attackKind === 'none') {
+          dmgCount = evs.filter((e) => e.type === 'player_damaged').length;
+          break;
+        }
+      }
+      return dmgCount;
+    };
+    const pR = p.radius;
+    expect(testCinderRim(THOUSAND_LANTERNS_CINDER_ZONE_RADIUS + pR * 0.7)).toBe(0);
+    expect(testCinderRim(THOUSAND_LANTERNS_CINDER_ZONE_RADIUS + pR * 0.3)).toBe(1);
+
+    // 5) Anti-point-blank >= 72px mirror on Pavilion summon_minions
+    const simM = new CombatSim({
+      seed: 'boss-n14-summon-mirror',
+      night: THOUSAND_LANTERNS_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, armor: 0, dodge: 0 },
+    });
+    simM.events.drain();
+    const pm = simM.getSnapshot().player as { x: number; y: number };
+    const bm = simM.spawnBoss(THOUSAND_LANTERNS_ID, 800, 600);
+    bm.bossPatternIdx = 2; // summon_minions in LANTERN_P1_PATTERNS
+    bm.aiTimer = 0.02;
+    let summoned = false;
+    for (let t = 0; t < 100; t++) {
+      const preAtk = simM.getSnapshot().boss?.attackKind ?? 'none';
+      if (preAtk === 'summon_minions' && simM.getSnapshot().boss!.attackTelegraphProgress > 0.8) {
+        const aToP = Math.atan2(pm.y - bm.y, pm.x - bm.x);
+        const rawA = aToP + Math.PI * 0.5;
+        pm.x = bm.x + Math.cos(rawA) * (bm.radius + 46);
+        pm.y = bm.y + Math.sin(rawA) * (bm.radius + 46);
+      }
+      simM.step(IDLE);
+      simM.events.drain();
+      if (preAtk === 'summon_minions' && simM.getSnapshot().boss?.attackKind === 'none') {
+        const escorts = simM.getSnapshot().enemies.filter((e) => !e.isBoss && e.hp > 0);
+        expect(escorts.length).toBeGreaterThanOrEqual(3);
+        for (const es of escorts) {
+          expect(Math.hypot(es.x - pm.x, es.y - pm.y)).toBeGreaterThanOrEqual(71.5);
+        }
+        summoned = true;
+        break;
+      }
+    }
+    expect(summoned).toBe(true);
   });
 });
