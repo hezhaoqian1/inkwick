@@ -861,6 +861,7 @@ export class CombatSim {
   private readonly initialWicks?: readonly WickState[];
   private readonly initialManualLevels?: Partial<ManualLevelMap>;
   private readonly initialDeck?: readonly Card[];
+  private readonly initialNight1OpeningCardIds?: readonly string[];
   private readonly initialInk: number;
   private readonly initialExtraStatModifiers?: readonly StatModifierSet[];
   private readonly resolvedRunModifiers: ResolvedCombatRunModifiers;
@@ -1016,6 +1017,10 @@ export class CombatSim {
     this.initialDeck = options.startingDeck
       ? options.startingDeck.map((c) => ({ ...c }))
       : undefined;
+    this.initialNight1OpeningCardIds =
+      options.night1OpeningCardIds && options.night1OpeningCardIds.length > 0
+        ? options.night1OpeningCardIds.slice()
+        : undefined;
     this.initialInk =
       typeof options.startingInk === 'number' &&
       Number.isFinite(options.startingInk) &&
@@ -1090,6 +1095,9 @@ export class CombatSim {
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
       handStatsTable: this.resolvedHandStatsTable,
+      ...(this.initialNight1OpeningCardIds
+        ? { night1TutorialOpeningCardIds: this.initialNight1OpeningCardIds }
+        : {}),
     });
     engine.setEquippedWicks(this.wicks);
     return engine;

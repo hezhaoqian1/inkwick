@@ -496,6 +496,8 @@ export interface CombatSimOptions {
   startingInk?: number;
   extraStatModifiers?: readonly StatModifierSet[];
   runModifiers?: CombatRunModifiers;
+  /** Optional curated Night-1 tutorial opening card IDs (forwarded to CardEngine on Night 1 only). */
+  night1OpeningCardIds?: readonly string[];
   cardEngine?: CardEnginePort;
   night?: number;
   nightDurationSec?: number;

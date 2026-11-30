@@ -140,6 +140,8 @@ export interface ReplayInitialSetup {
   startingInk?: number;
   extraStatModifiers?: StatModifierSet[];
   runModifiers?: CombatRunModifiers;
+  /** Optional curated Night-1 tutorial opening card IDs (only active on fresh-save Night 1 runs). */
+  night1OpeningCardIds?: string[];
 }
 
 export interface ReplayShopTransition {
@@ -398,6 +400,10 @@ function cloneInitialSetup(
       copy.runModifiers = clonedMods;
       hasAny = true;
     }
+  }
+  if (setup.night1OpeningCardIds !== undefined && setup.night1OpeningCardIds.length > 0) {
+    copy.night1OpeningCardIds = setup.night1OpeningCardIds.slice();
+    hasAny = true;
   }
   return hasAny ? copy : undefined;
 }
@@ -1091,6 +1097,28 @@ function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {
       'replay initialSetup.runModifiers',
     );
     hasAny = true;
+  }
+
+  if (raw.night1OpeningCardIds !== undefined) {
+    if (!Array.isArray(raw.night1OpeningCardIds)) {
+      throw new Error(
+        'Invalid replay initialSetup.night1OpeningCardIds: must be an array',
+      );
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < raw.night1OpeningCardIds.length; i++) {
+      const id = raw.night1OpeningCardIds[i];
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new Error(
+          `Invalid replay initialSetup.night1OpeningCardIds[${i}]: expected non-empty string`,
+        );
+      }
+      ids.push(id);
+    }
+    if (ids.length > 0) {
+      setup.night1OpeningCardIds = ids;
+      hasAny = true;
+    }
   }
 
   return hasAny ? setup : undefined;

@@ -24,7 +24,8 @@ import {
   generateDailyChallenge,
 } from '../src/sim/meta';
 import { buyShelfItem, openNightShop } from '../src/sim/shop';
-import { computeHandPreview } from '../src/ui/viewModels';
+import { computeHandPreview, computeNight1TutorialGuidance } from '../src/ui/viewModels';
+import { NIGHT1_TUTORIAL_OPENING_CARD_IDS } from '../src/sim/cards/deck';
 
 vi.mock('phaser', () => ({
   default: {
@@ -497,5 +498,108 @@ describe('Lamp Tiers 1-10 & Daily Challenge Anomaly Runtime Wiring', () => {
     }
     expect(simReplay.getStateHash()).toBe(liveHash);
     expect(ENEMY_HP_NIGHT_BASE).toBe(1.38);
+  });
+
+  it('wires curated Night-1 tutorial opening deck through resolveRunSessionSetupForRun, CombatSim, computeNight1TutorialGuidance & Replay JSON with zero drift when off', () => {
+    // 1) Fresh save (totalRuns === 0, Lamp 1, standard) activates tutorial opening deck
+    const freshSave = createDefaultMetaSave('2026-11-30T00:00:00.000Z');
+    const freshSetup = resolveRunSessionSetupForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'tutorial-n1-wire-seed',
+      save: freshSave,
+    });
+    expect(freshSetup.isNight1TutorialDeck).toBe(true);
+    expect(freshSetup.night1OpeningCardIds).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS);
+
+    const simTut = new CombatSim({
+      seed: 'tutorial-n1-wire-seed',
+      walkerId: freshSetup.walkerId,
+      startingStats: freshSetup.initialPlayer.stats,
+      night1OpeningCardIds: freshSetup.night1OpeningCardIds,
+    });
+
+    // Opening 5-card hand matches first 5 tutorial IDs (Pair of 6s + 2/3/4 seed)
+    const hand0 = simTut.getCardState().hand;
+    expect(hand0.map((c) => c.id)).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5));
+    const guide0 = computeNight1TutorialGuidance(hand0, { pairCast: false, straightCast: false });
+    expect(guide0.targetHandType).toBe('pair');
+    expect(guide0.recommendedAction).toBe('cast');
+    expect(guide0.recommendedCardIds).toHaveLength(2);
+
+    // Cast the recommended Pair of 6s -> step until 2 more cards are drawn -> 2-3-4-5-6 Straight ready!
+    const pairIndices = hand0
+      .map((c, idx) => (guide0.recommendedCardIds.includes(c.id) ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const recorder = new ReplayRecorder('tutorial-n1-wire-seed', freshSetup.walkerId, {
+      startingStats: freshSetup.initialPlayer.stats,
+      night1OpeningCardIds: freshSetup.night1OpeningCardIds!.slice(),
+    });
+    for (let t = 1; t <= 420; t++) {
+      const input = {
+        moveX: 0,
+        moveY: 0,
+        dash: false,
+        ...(t === 1 ? { castIndices: pairIndices } : {}),
+      };
+      recorder.record(t, input);
+      simTut.step(input);
+      if (simTut.getCardState().hand.length >= 5) break;
+    }
+    const handAfterPair = simTut.getCardState().hand;
+    expect(handAfterPair.length).toBeGreaterThanOrEqual(5);
+    const guideStraight = computeNight1TutorialGuidance(handAfterPair, {
+      pairCast: true,
+      straightCast: false,
+    });
+    expect(guideStraight.targetHandType).toBe('straight');
+    expect(guideStraight.recommendedAction).toBe('cast');
+    expect(guideStraight.recommendedCardIds).toHaveLength(5);
+
+    // Replay JSON round-trip preserves night1OpeningCardIds bit-identically
+    const tutHash = simTut.getStateHash();
+    const parsed = parseReplay(serializeReplay(recorder.snapshot()));
+    expect(parsed.initialSetup?.night1OpeningCardIds).toEqual(NIGHT1_TUTORIAL_OPENING_CARD_IDS);
+    const player = new ReplayPlayer(parsed);
+    const simReplay = new CombatSim({
+      seed: parsed.seed,
+      walkerId: parsed.walkerId,
+      ...player.getInitialSetup(),
+    });
+    for (let t = 1; t <= player.getTotalTicks(); t++) {
+      simReplay.step(player.getInputForTick(t));
+    }
+    expect(simReplay.getStateHash()).toBe(tutHash);
+
+    // Night 2 cleanly drops tutorial pinning and shuffles normally
+    simTut.startNextNight();
+    expect(simTut.getSnapshot().night).toBe(2);
+    expect(simTut.getCardState().hand.map((c) => c.id)).not.toEqual(
+      NIGHT1_TUTORIAL_OPENING_CARD_IDS.slice(0, 5),
+    );
+
+    // 2) Returning save (totalRuns >= 1) or tutorialOpening: false produces zero drift vs baseline
+    const disabledSetup = resolveRunSessionSetupForRun({
+      walkerId: 'lantern_bearer',
+      lampTier: 1,
+      seed: 'tutorial-n1-wire-seed',
+      save: freshSave,
+      tutorialOpening: false,
+    });
+    expect(disabledSetup.isNight1TutorialDeck).toBe(false);
+    expect(disabledSetup.night1OpeningCardIds).toBeUndefined();
+
+    const simBaseA = new CombatSim({
+      seed: 'tutorial-n1-wire-seed',
+      walkerId: 'lantern_bearer',
+      startingStats: disabledSetup.initialPlayer.stats,
+    });
+    const simBaseB = new CombatSim({
+      seed: 'tutorial-n1-wire-seed',
+      walkerId: 'lantern_bearer',
+      startingStats: disabledSetup.initialPlayer.stats,
+      night1OpeningCardIds: disabledSetup.night1OpeningCardIds,
+    });
+    expect(simBaseB.getStateHash()).toBe(simBaseA.getStateHash());
   });
 });

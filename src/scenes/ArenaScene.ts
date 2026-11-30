@@ -84,6 +84,7 @@ import {
 } from '../sim/shop';
 import {
   CodexModalUI,
+  computeNight1TutorialGuidance,
   InkwickCombatOverlay,
   RunResultUI,
   sanitizeAccessibilitySettings,
@@ -289,12 +290,13 @@ export interface RunNightShopConfigInput {
   readonly isDailyChallenge?: boolean;
   readonly dailyDateKey?: string | null;
   readonly unlockAllOverride?: boolean;
+  readonly tutorialOpening?: boolean;
 }
 
 /**
  * Resolve the authoritative `RunSessionSetup` for a run via `createRunSessionSetup()`:
  * propagates Lamp Tiers 1–10, Daily Challenge anomalies, initial deck/ink/wicks/extraStatModifiers,
- * and Night Market `ShopConfig` with safe fallback to standard mode if `dailyDateKey` is invalid.
+ * Night-1 curated tutorial opening deck, and Night Market `ShopConfig` with safe fallback if `dailyDateKey` is invalid.
  */
 export function resolveRunSessionSetupForRun(
   input: RunNightShopConfigInput,
@@ -307,6 +309,7 @@ export function resolveRunSessionSetupForRun(
     isDailyChallenge = false,
     dailyDateKey = null,
     unlockAllOverride,
+    tutorialOpening,
   } = input;
 
   if (isDailyChallenge && dailyDateKey) {
@@ -320,6 +323,7 @@ export function resolveRunSessionSetupForRun(
         save,
         wickPoolMode: 'full',
         ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
+        ...(tutorialOpening !== undefined ? { tutorialOpening } : {}),
       });
     } catch {
       // Fall back to standard lamp-tier setup if dailyDateKey is malformed
@@ -334,6 +338,7 @@ export function resolveRunSessionSetupForRun(
     save,
     wickPoolMode: 'full',
     ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
+    ...(tutorialOpening !== undefined ? { tutorialOpening } : {}),
   });
 }
 
@@ -1071,6 +1076,9 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingDashedCount = 0;
   private onboardingLastCastHandType: HandType | null = null;
   private onboardingHandHidden = false;
+  private isNight1TutorialDeckRun = false;
+  private night1TutorialPairCast = false;
+  private night1TutorialStraightCast = false;
   private suppressBuildDrawerSync = false;
 
   // Run session & meta progression state
@@ -2206,6 +2214,15 @@ export class ArenaScene extends Phaser.Scene {
 
     const maxInterestOverride = this.sim.getMaxInterestOverride();
     const allHandBaseMultBonus = this.sim.getAllHandBaseMultBonus();
+    const tutorialGuidance =
+      this.isNight1TutorialDeckRun &&
+      snap.night === 1 &&
+      !this.onboardingHandHidden
+        ? computeNight1TutorialGuidance(snap.cards.hand, {
+            pairCast: this.night1TutorialPairCast,
+            straightCast: this.night1TutorialStraightCast,
+          })
+        : null;
 
     this.combatOverlay.update({
       hud: {
@@ -2253,6 +2270,7 @@ export class ArenaScene extends Phaser.Scene {
         deckCards: this.sim.getDeck(),
         interactive:
           !this.replayPlayer && inActiveCombat && !this.onboardingHandHidden,
+        ...(tutorialGuidance ? { tutorialGuidance } : {}),
       },
       wickBar: {
         wicks: snap.wicks,
@@ -3043,6 +3061,9 @@ export class ArenaScene extends Phaser.Scene {
       save: this.metaSave,
       isDailyChallenge: isDaily,
       dailyDateKey,
+      ...(this.tutorialUrlOverride !== null
+        ? { tutorialOpening: this.tutorialUrlOverride }
+        : {}),
     });
 
     const walkerId = sessionSetup.walkerId;
@@ -3053,6 +3074,9 @@ export class ArenaScene extends Phaser.Scene {
     this.dailyDateKey = sessionSetup.isDailyChallenge ? dailyDateKey : null;
     this.isDebugOverrideRun = false;
     this.isDirectCombatLaunch = false;
+    this.isNight1TutorialDeckRun = sessionSetup.isNight1TutorialDeck;
+    this.night1TutorialPairCast = false;
+    this.night1TutorialStraightCast = false;
     this.runMetaFinalized = false;
     this.lockedShopSlots = [];
     this.nightStartShopCheckpoints = [];
@@ -3071,6 +3095,10 @@ export class ArenaScene extends Phaser.Scene {
     const startingDeck = hasCustomStartingDeck
       ? sessionSetup.initialDeck.map((c) => ({ ...c }))
       : undefined;
+    const night1OpeningCardIds =
+      sessionSetup.night1OpeningCardIds && sessionSetup.night1OpeningCardIds.length > 0
+        ? sessionSetup.night1OpeningCardIds.slice()
+        : undefined;
     const startingInk =
       sessionSetup.initialPlayer.inkDrops > 0
         ? sessionSetup.initialPlayer.inkDrops
@@ -3086,6 +3114,7 @@ export class ArenaScene extends Phaser.Scene {
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
+      ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3097,6 +3126,7 @@ export class ArenaScene extends Phaser.Scene {
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
+      ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3597,6 +3627,9 @@ export class ArenaScene extends Phaser.Scene {
         ...(initialSetup?.startingDeck
           ? { startingDeck: initialSetup.startingDeck }
           : {}),
+        ...(initialSetup?.night1OpeningCardIds
+          ? { night1OpeningCardIds: initialSetup.night1OpeningCardIds }
+          : {}),
         ...(initialSetup?.startingInk !== undefined
           ? { startingInk: initialSetup.startingInk }
           : {}),
@@ -3607,9 +3640,15 @@ export class ArenaScene extends Phaser.Scene {
           ? { runModifiers: initialSetup.runModifiers }
           : {}),
       });
+      this.isNight1TutorialDeckRun = Boolean(
+        initialSetup?.night1OpeningCardIds &&
+          initialSetup.night1OpeningCardIds.length > 0,
+      );
     } else {
       this.sim.reset(recording.seed);
     }
+    this.night1TutorialPairCast = false;
+    this.night1TutorialStraightCast = false;
     this.clock.reset();
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -3843,6 +3882,7 @@ export class ArenaScene extends Phaser.Scene {
       this.currentWalkerId = 'lantern_bearer';
       this.currentLampRank = 1;
       this.isDebugOverrideRun = false;
+      this.isNight1TutorialDeckRun = false;
       const walkerDef = WALKERS_BY_ID.lantern_bearer;
       const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
@@ -3856,6 +3896,8 @@ export class ArenaScene extends Phaser.Scene {
     } else {
       this.sim.reset(this.currentSeed);
     }
+    this.night1TutorialPairCast = false;
+    this.night1TutorialStraightCast = false;
     this.activeShopConfig = this.buildCurrentRunShopConfig();
     this.clock.reset();
     this.recorder.reset(
@@ -4032,6 +4074,14 @@ export class ArenaScene extends Phaser.Scene {
           const b = ev.breakdown;
           if (!this.replayPlayer) {
             this.onboardingLastCastHandType = b.handType;
+          }
+          if (this.isNight1TutorialDeckRun && snap.night === 1) {
+            if (b.handType === 'pair') {
+              this.night1TutorialPairCast = true;
+            }
+            if (b.handType === 'straight' || b.handType === 'straight_flush') {
+              this.night1TutorialStraightCast = true;
+            }
           }
           if (b.finalScore > this.runHighestSingleScore) {
             this.runHighestSingleScore = b.finalScore;
