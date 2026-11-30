@@ -69,6 +69,49 @@ export function getWickPhaseLabels(def: WickDefinition | undefined): readonly st
 }
 
 /**
+ * 判定带层数上限的成长灯芯（如盘龙电灯 50 层满 +600 筹、红莲灯芯 42 层满、无面灯芯 17 层满）
+ * 是否已吃满全部 per_stack 动态规则的 `dynamic.max` 上限，避免槽角只写 `×65` 误导玩家继续刷层。
+ */
+export function isWickStackCapped(
+  def: WickDefinition | undefined,
+  stacks: number,
+): boolean {
+  if (!def?.scoringRules || !Number.isFinite(stacks) || stacks <= 0) {
+    return false;
+  }
+  let sawCappedPerStackRule = false;
+  for (let i = 0; i < def.scoringRules.length; i++) {
+    const dyn = def.scoringRules[i]!.dynamic;
+    if (!dyn || dyn.kind !== 'per_stack') {
+      continue;
+    }
+    if (dyn.max === undefined || !Number.isFinite(dyn.max) || dyn.max <= 0) {
+      return false;
+    }
+    const steps: number[] = [];
+    if (dyn.addChips && Number.isFinite(dyn.addChips) && dyn.addChips > 0) {
+      steps.push(dyn.addChips);
+    }
+    if (dyn.addMult && Number.isFinite(dyn.addMult) && dyn.addMult > 0) {
+      steps.push(dyn.addMult);
+    }
+    if (dyn.mulMultStep && Number.isFinite(dyn.mulMultStep) && dyn.mulMultStep > 0) {
+      steps.push(dyn.mulMultStep);
+    }
+    if (steps.length === 0) {
+      return false;
+    }
+    for (let s = 0; s < steps.length; s++) {
+      if (stacks * steps[s]! + 1e-9 < dyn.max) {
+        return false;
+      }
+    }
+    sawCappedPerStackRule = true;
+  }
+  return sawCappedPerStackRule;
+}
+
+/**
  * 顶部中间严格 5 槽灯芯栏 + 门派 2/3/5 实时共鸣计数栏（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 规范）：
  * - 严格 5 个槽位，槽间绘有清晰的 `→` 箭头强调从左到右依次触发
  * - 支持「并蒂」(Dual-Sect) 双色并蒂莲徽与双门派同时计数
@@ -293,7 +336,17 @@ export class WickBarUI {
         slotEl.appendChild(createEl(doc, 'span', 'iw-wick-name', wickName));
 
         if (wick.stacks > 0) {
-          slotEl.appendChild(createEl(doc, 'span', 'iw-wick-stack-badge', `×${wick.stacks}`));
+          const capped = isWickStackCapped(def, wick.stacks);
+          const stackBadge = createEl(
+            doc,
+            'span',
+            capped ? 'iw-wick-stack-badge is-capped' : 'iw-wick-stack-badge',
+            capped ? `×${wick.stacks} 满` : `×${wick.stacks}`,
+          );
+          if (capped) {
+            stackBadge.title = '层数收益已达上限';
+          }
+          slotEl.appendChild(stackBadge);
         }
 
         // 纯 DOM API 构建 2 秒可读悬浮卡（绝不使用红橙边框）

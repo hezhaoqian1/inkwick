@@ -741,6 +741,11 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.inkBlack};
   font-variant-numeric: tabular-nums;
 }
+.iw-wick-stack-badge.is-capped {
+  background: #F7D782;
+  border-color: #1A1714;
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
 
 .iw-wick-name {
   font-size: 11px;
@@ -1603,6 +1608,10 @@ const INKWICK_UI_CSS = `
 .iw-card.is-burning-soon {
   animation: iw-burn-shake 0.75s ease-in-out infinite;
 }
+.iw-card.is-tutorial-rec.is-burning-soon:not(:hover):not(.is-selected) {
+  animation: iw-burn-shake-rec 0.75s ease-in-out infinite;
+}
+.iw-card.is-burning-soon:hover,
 .iw-card.is-burning-soon.is-selected {
   animation: none;
 }
@@ -2427,6 +2436,12 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.22);
   border: 1px solid rgba(242, 179, 91, 0.55);
   color: #FFF2CC;
+  font-weight: 700;
+}
+.iw-shelf-tag.is-conflict {
+  background: rgba(217, 167, 43, 0.22);
+  border: 1px solid rgba(217, 167, 43, 0.65);
+  color: #F7DFA0;
   font-weight: 700;
 }
 .iw-shelf-owned-pill {
@@ -3345,6 +3360,10 @@ const INKWICK_UI_CSS = `
 @keyframes iw-burn-shake {
   0%, 100% { transform: perspective(420px) translateY(var(--fan-y)) rotate(var(--fan-rot)); }
   50% { transform: perspective(420px) translateY(calc(var(--fan-y) - 3px)) rotate(var(--fan-rot)); }
+}
+@keyframes iw-burn-shake-rec {
+  0%, 100% { transform: perspective(420px) translateY(calc(var(--fan-y) - 5px)) rotate(var(--fan-rot)); }
+  50% { transform: perspective(420px) translateY(calc(var(--fan-y) - 8px)) rotate(var(--fan-rot)); }
 }
 @keyframes iw-final-float-800 {
   0% { opacity: 0; transform: translate(-50%, -22%) scale(0.72); }

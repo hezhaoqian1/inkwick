@@ -18,7 +18,9 @@ import {
   createInitialShopPlayer,
   getCurrentRerollPrice,
   openNightShop,
+  pickCardFromPack,
   rerollShop,
+  sellWickInShop,
 } from '../../src/sim/shop/shopEngine';
 import { META_SAVE_KEY } from '../../src/sim/meta';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
@@ -4526,5 +4528,171 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     } finally {
       ui.destroy();
     }
+  });
+
+  it('独立严审红测 [P1-2, P1-3, P1-4, P2-3]：符牌包刷新不倒退、卖灯芯不误亮添战力、互斥/异门灯芯不贴凑共鸣与隐蔽冲突提示', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 60);
+    const n1Player: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [],
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    const rng = new SeededRng('audit-shop-p1-repro');
+    const n1Shop = openNightShop(1, n1Player, [], rng, { wickPoolMode: 'full' });
+
+    // [P1-2] 买 1 枚灯芯 + 买符牌包并选 1 张牌（deck.length = 41）-> ready -> 刷新货架后绝不倒退回 2/3
+    const wickSlotIdx = n1Shop.slots.findIndex((s) => s.category === 'wick');
+    const packSlotIdx = n1Shop.slots.findIndex((s) => s.category === 'card_pack');
+    const boughtWick = buyShelfItem(n1Shop, n1Player, wickSlotIdx, rng, { wickPoolMode: 'full' });
+    expect(boughtWick.ok).toBe(true);
+    if (!boughtWick.ok) return;
+    const boughtPack = buyShelfItem(boughtWick.state, boughtWick.player, packSlotIdx, rng, {
+      wickPoolMode: 'full',
+    });
+    expect(boughtPack.ok).toBe(true);
+    if (!boughtPack.ok) return;
+    const picked = pickCardFromPack(boughtPack.state, boughtPack.player, 0);
+    expect(picked.ok).toBe(true);
+    if (!picked.ok) return;
+    expect(picked.player.deck).toHaveLength(41);
+    expect(computeFirstShopGuidance(picked.state, picked.player)!.stage).toBe('ready');
+
+    const richPackPlayer: ShopPlayerSnapshot = { ...picked.player, inkDrops: 60 };
+    const afterPackReroll = rerollShop(picked.state, richPackPlayer, rng, { wickPoolMode: 'full' });
+    expect(afterPackReroll.ok).toBe(true);
+    if (afterPackReroll.ok) {
+      const gAfter = computeFirstShopGuidance(afterPackReroll.state, afterPackReroll.player)!;
+      expect(gAfter.stage).toBe('ready');
+      expect(gAfter.powerDone).toBe(true);
+    }
+
+    // [P1-3] 买首枚灯芯后卖出（wicks 归 0，仅剩低墨买得起兵刃但买不起灯芯）：soldCount 残留绝不可把 powerDone 误判为 true！
+    const soldBack = sellWickInShop(boughtWick.state, boughtWick.player, 0, { wickPoolMode: 'full' });
+    expect(soldBack.ok).toBe(true);
+    if (!soldBack.ok) return;
+    const lowInkAfterSell: ShopPlayerSnapshot = { ...soldBack.player, inkDrops: 12 };
+    const expensiveOtherWicks: ShopState = {
+      ...soldBack.state,
+      slots: soldBack.state.slots.map((s) =>
+        s.category === 'wick' && !s.sold
+          ? { ...s, price: 30 }
+          : s.category === 'weapon' && !s.sold
+            ? { ...s, price: 12 }
+            : s,
+      ),
+    };
+    const gAfterSell = computeFirstShopGuidance(expensiveOtherWicks, lowInkAfterSell)!;
+    expect(gAfterSell.wickDone).toBe(false);
+    expect(gAfterSell.powerDone).toBe(false);
+    expect(gAfterSell.stage).toBe('buy_power');
+    expect(gAfterSell.recommendedSlotIndices.length).toBeGreaterThanOrEqual(1);
+
+    // [P1-4] 已装燃灰窑且货架仅剩互斥「泼墨全收」可买时（其余槽太贵买不起，未售出任何非灯芯）：
+    // 绝不推荐该互斥槽，更不可标成「荐 · 凑共鸣」；
+    // 若兜底选中非共鸣灯芯（如已装烬门而买得起霜门灯芯），标签必须为「荐 · 添灯芯」而非「荐 · 凑共鸣」
+    const playerAsh: ShopPlayerSnapshot = {
+      ...n1Player,
+      inkDrops: 32,
+      wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+    };
+    const conflictOnlyState: ShopState = {
+      ...n1Shop,
+      slots: n1Shop.slots.map((s, idx) =>
+        idx === 0
+          ? {
+              slotIndex: 0,
+              category: 'wick' as const,
+              id: 'wk_conflict_only',
+              wickId: 'wick_all_in_ink',
+              sect: 'misc' as const,
+              rarity: 'rare' as const,
+              isTwin: false,
+              name: '泼墨全收',
+              shortEffect: '全牌计分，≥3张散牌×2.6',
+              basePrice: 30,
+              price: 30,
+              locked: false,
+              sold: false,
+            }
+          : { ...s, price: 99, sold: false },
+      ),
+    };
+    const gConflict = computeFirstShopGuidance(conflictOnlyState, playerAsh)!;
+    expect(gConflict.recommendedSlotIndices).not.toContain(0);
+    expect(gConflict.recommendedBadgeBySlot[0]).toBeUndefined();
+    expect(gConflict.stage).toBe('ready');
+
+    const nonSynergyWickState: ShopState = {
+      ...n1Shop,
+      slots: n1Shop.slots.map((s, idx) =>
+        idx === 0
+          ? {
+              slotIndex: 0,
+              category: 'wick' as const,
+              id: 'wk_frost_only',
+              wickId: 'wick_winter_ink',
+              sect: 'frost' as const,
+              rarity: 'common' as const,
+              isTwin: false,
+              name: '寒砚',
+              shortEffect: '霜牌计分+15筹',
+              basePrice: 14,
+              price: 14,
+              locked: false,
+              sold: false,
+            }
+          : { ...s, price: 99, sold: false },
+      ),
+    };
+    const gNonSyn = computeFirstShopGuidance(nonSynergyWickState, playerAsh)!;
+    expect(gNonSyn.recommendedSlotIndices).toEqual([0]);
+    expect(gNonSyn.recommendedBadgeBySlot[0]).toBe('荐 · 添灯芯');
+
+    // [P1-2 跳过符牌包后刷新] 通过 computeFirstShopGuidance options.powerAcquiredThisNight 记住本夜已购非灯芯
+    const gSkipReroll = computeFirstShopGuidance(nonSynergyWickState, playerAsh, WICKS_BY_ID, {
+      powerAcquiredThisNight: true,
+    })!;
+    expect(gSkipReroll.stage).toBe('ready');
+    expect(gSkipReroll.powerDone).toBe(true);
+
+    // [P2-3] 隐蔽冲突提醒：牌组含 >=2 张墨封时悬停「泼墨全收」提示伴弃墨爆失效；已装「断弦」时悬停「玄冰魄」提示留手冲突
+    const inkSealDeck = n1Player.deck.map((c, idx) =>
+      idx < 2 ? { ...c, seal: 'ink_seal' as const } : c,
+    );
+    const inkSealPlayer: ShopPlayerSnapshot = { ...n1Player, deck: inkSealDeck };
+    const inkSealPreview = previewWickPurchaseResonance(inkSealPlayer, {
+      wickId: 'wick_all_in_ink',
+      name: '泼墨全收',
+      sect: 'misc',
+      isTwin: false,
+    });
+    expect(inkSealPreview.conflictWarning).toContain('墨封');
+
+    const snappedPlayer: ShopPlayerSnapshot = {
+      ...n1Player,
+      wicks: [{ id: 'wick_snapped_string', sect: 'ember', stacks: 0 }],
+    };
+    const rimePreview = previewWickPurchaseResonance(snappedPlayer, {
+      wickId: 'wick_eternal_rime',
+      name: '玄冰魄',
+      sect: 'frost',
+      isTwin: false,
+    });
+    expect(rimePreview.conflictWarning).toContain('断弦');
+
+    // 反向校验：已装「藏霜袖」悬停「断弦」时，角标与警示文案必须严格对齐真名「藏霜袖」与真实倍率「×3.0」
+    const sleevePlayer: ShopPlayerSnapshot = {
+      ...n1Player,
+      wicks: [{ id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 }],
+    };
+    const snappedPreview = previewWickPurchaseResonance(sleevePlayer, {
+      wickId: 'wick_snapped_string',
+      name: '断弦',
+      sect: 'ember',
+      isTwin: false,
+    });
+    expect(snappedPreview.conflictBadgeLabel).toBe('互斥·藏霜袖');
+    expect(snappedPreview.conflictWarning).toContain('藏霜袖');
+    expect(snappedPreview.conflictWarning).toContain('×3.0');
   });
 });

@@ -693,7 +693,9 @@ export class CardEngine implements CardEnginePort {
             this.pendingNight1TutorialCardIds ??
             undefined)
         : options?.config?.pinnedTopCardIds;
-    this.pendingNight1TutorialCardIds = null;
+    if (safeNight > 1) {
+      this.pendingNight1TutorialCardIds = null;
+    }
     this.state = createDeckState(deckToShuffle, rng, {
       maxHandSize: effectiveLimit,
       drawInterval: options?.config?.drawInterval ?? this.state.drawInterval,
@@ -1440,11 +1442,28 @@ export class CardEngine implements CardEnginePort {
                   const pickedDrawIdx = rng.pick(drawMatches);
                   const nextDraw = this.state.drawPile.slice();
                   const [returned] = nextDraw.splice(pickedDrawIdx, 1);
-                  this.state = {
+                  const curPinned =
+                    this.state.pinnedDrawCount !== undefined &&
+                    Number.isFinite(this.state.pinnedDrawCount)
+                      ? Math.min(
+                          this.state.drawPile.length,
+                          Math.max(0, Math.floor(this.state.pinnedDrawCount)),
+                        )
+                      : 0;
+                  const nextPinned = Math.min(
+                    nextDraw.length,
+                    pickedDrawIdx < curPinned ? Math.max(0, curPinned - 1) : curPinned,
+                  );
+                  const nextState: DeckState = {
                     ...this.state,
                     drawPile: nextDraw,
                     hand: [...this.state.hand, returned!],
+                    ...(nextPinned > 0 ? { pinnedDrawCount: nextPinned } : {}),
                   };
+                  if (nextPinned === 0 && 'pinnedDrawCount' in nextState) {
+                    delete (nextState as { pinnedDrawCount?: number }).pinnedDrawCount;
+                  }
+                  this.state = nextState;
                   returnedCardIds.push(returned!.id);
                 }
                 if (cooldownSec > 0) {

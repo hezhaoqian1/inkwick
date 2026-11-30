@@ -148,6 +148,7 @@ export class ShopUI {
   private overviewBodyEl: HTMLDivElement | null = null;
   private packModalHostEl: HTMLDivElement | null = null;
   private firstShopGuideDismissed = false;
+  private firstShopPowerAcquiredNight: number | null = null;
   private lastShowFirstShopGuideOption: boolean | undefined = undefined;
   private activeFirstShopGuide: FirstShopGuidance | null = null;
 
@@ -300,6 +301,9 @@ export class ShopUI {
       this.hoveredWeaponSlotIndex = null;
       if (state.night === 1) {
         this.firstShopGuideDismissed = false;
+        this.firstShopPowerAcquiredNight = null;
+      } else {
+        this.firstShopPowerAcquiredNight = null;
       }
     }
 
@@ -458,6 +462,18 @@ export class ShopUI {
       this.shelfPhaseEl.classList.toggle('is-late', state.night >= 14);
     }
 
+    if (state.night === 1) {
+      if (
+        state.slots.some((s) => s.sold && s.category !== 'wick') ||
+        state.pendingCardPack !== null ||
+        state.pendingManualPack !== null
+      ) {
+        this.firstShopPowerAcquiredNight = 1;
+      }
+    } else {
+      this.firstShopPowerAcquiredNight = null;
+    }
+
     const storage = this.rootEl.ownerDocument.defaultView?.localStorage ?? null;
     const allowFirstShopGuide =
       options?.showFirstShopGuide === false
@@ -466,7 +482,9 @@ export class ShopUI {
           ? !this.firstShopGuideDismissed
           : !this.firstShopGuideDismissed && !readFirstShopGuideSuppressed(storage);
     this.activeFirstShopGuide = allowFirstShopGuide
-      ? computeFirstShopGuidance(state, player, WICKS_BY_ID)
+      ? computeFirstShopGuidance(state, player, WICKS_BY_ID, {
+          powerAcquiredThisNight: this.firstShopPowerAcquiredNight === 1,
+        })
       : null;
 
     if (this.deckColSubEl) {
@@ -861,13 +879,21 @@ export class ShopUI {
         }
         if (vm.synergyTag) {
           const matched = Boolean(vm.synergyMatched);
+          const isConflict = Boolean(vm.hasConflict);
+          const tagClass = isConflict
+            ? 'iw-shelf-tag is-conflict'
+            : matched
+              ? 'iw-shelf-tag is-matched'
+              : 'iw-shelf-tag';
           const tagEl = createEl(
             doc,
             'span',
-            matched ? 'iw-shelf-tag is-matched' : 'iw-shelf-tag',
-            matched ? `✦ ${vm.synergyTag}` : vm.synergyTag,
+            tagClass,
+            isConflict ? `⚠ ${vm.synergyTag}` : matched ? `✦ ${vm.synergyTag}` : vm.synergyTag,
           );
-          if (matched) {
+          if (isConflict) {
+            tagEl.title = '与当前已装灯芯或牌组存在机制互斥（悬停看详情）';
+          } else if (matched) {
             tagEl.title =
               item.category === 'weapon' && vm.mergePreviewTier !== null
                 ? '可与现有兵刃合成升阶'
@@ -1745,6 +1771,7 @@ export class ShopUI {
     this.overviewBodyEl = null;
     this.packModalHostEl = null;
     this.activeFirstShopGuide = null;
+    this.firstShopPowerAcquiredNight = null;
     this.lastShowFirstShopGuideOption = undefined;
     this.lastState = null;
     this.lastPlayer = null;

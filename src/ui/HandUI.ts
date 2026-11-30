@@ -21,6 +21,8 @@ import {
   compareCardsForSortMode,
   computeHandPreview,
   doesSpellUseAoeRadius,
+  isNight1TutorialPairSatisfied,
+  isNight1TutorialStraightSatisfied,
   shouldTuckHandIdle,
   type HandPreviewModel,
   type HandSortMode,
@@ -439,8 +441,18 @@ export class HandUI {
       this.callbacks.onSelectionChange?.(selectedIndices, this.lastPreview);
     }
 
+    const tutorialMatched = Boolean(
+      tutorial &&
+        !tutorial.completed &&
+        this.lastPreview &&
+        ((!tutorial.pairDone && isNight1TutorialPairSatisfied(this.lastPreview.handType)) ||
+          (!tutorial.straightDone && isNight1TutorialStraightSatisfied(this.lastPreview.handType))),
+    );
     const activeTutorialAction =
-      tutorial && !tutorial.completed && tutorial.recommendedCardIds.length > 0
+      tutorial &&
+      !tutorial.completed &&
+      !tutorialMatched &&
+      tutorial.recommendedCardIds.length > 0
         ? tutorial.recommendedAction
         : null;
     const tutorialRecSig =
@@ -772,14 +784,20 @@ export class HandUI {
     }
 
     if (tutorial && !tutorial.completed) {
-      const matchedPair = !tutorial.pairDone && preview.handType === 'pair';
+      const matchedPair = !tutorial.pairDone && isNight1TutorialPairSatisfied(preview.handType);
       const matchedStraight =
-        !tutorial.straightDone &&
-        (preview.handType === 'straight' || preview.handType === 'straight_flush');
+        !tutorial.straightDone && isNight1TutorialStraightSatisfied(preview.handType);
       if (matchedPair) {
-        this.previewEl.appendChild(
-          createEl(doc, 'span', 'iw-tutorial-match-pill', '✦ 达成教学「对子」· 点击施放！'),
-        );
+        const hasExtraDiscard = preview.nonScoringCardIds.length > 0;
+        const pairMatchText =
+          preview.handType === 'pair'
+            ? hasExtraDiscard
+              ? '✦ 达成教学「对子」· 点击施放（可取消多余弃牌）'
+              : '✦ 达成教学「对子」· 点击施放！'
+            : hasExtraDiscard
+              ? `✦ 达成教学同点成牌「${preview.handName}」· 点击施放（可取消多余弃牌）`
+              : `✦ 达成教学同点成牌「${preview.handName}」· 点击施放！`;
+        this.previewEl.appendChild(createEl(doc, 'span', 'iw-tutorial-match-pill', pairMatchText));
       } else if (matchedStraight) {
         this.previewEl.appendChild(
           createEl(doc, 'span', 'iw-tutorial-match-pill', '✦ 达成教学「顺子」· 点击施放！'),

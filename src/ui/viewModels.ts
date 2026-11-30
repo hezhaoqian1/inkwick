@@ -1659,6 +1659,23 @@ function findTutorialStraightCards(hand: readonly Card[]): Card[] | null {
   return null;
 }
 
+/** 第一夜教学「对子」目标判定：打出对子或任意更高同点成牌（两对/三条/葫芦/四条/五条）均视作完成，防止 3 张同点卡壳 */
+export function isNight1TutorialPairSatisfied(handType: HandType): boolean {
+  return (
+    handType === 'pair' ||
+    handType === 'two_pair' ||
+    handType === 'three_of_a_kind' ||
+    handType === 'full_house' ||
+    handType === 'four_of_a_kind' ||
+    handType === 'five_of_a_kind'
+  );
+}
+
+/** 第一夜教学「顺子」目标判定：顺子与同素顺子均视作完成 */
+export function isNight1TutorialStraightSatisfied(handType: HandType): boolean {
+  return handType === 'straight' || handType === 'straight_flush';
+}
+
 /**
  * 第一夜教学牌组实时指引计算器（纯函数）：
  * - 优先引导玩家先凑「对子」，再自然过渡到 5 张连点「顺子」；
