@@ -87,6 +87,7 @@ export class SynthAudio {
   private lastPaperJudgeDefeatAt = -1;
   private lastInkSeaEntranceAt = -1;
   private lastInkSeaSwellAt = -1;
+  private lastInkSeaPhaseSurgeAt = -1;
   private lastInkSeaVortexAt = -1;
   private lastInkSeaVictoryAt = -1;
   private lastPavilionEntranceAt = -1;
@@ -109,6 +110,7 @@ export class SynthAudio {
   private trackedPavilionTransitionPhase = 0;
   private trackedInkSeaCrossLocked = false;
   private trackedInkSeaTransitionPhase = 0;
+  private trackedInkSeaBeat2Phase = 0;
   private trackedBossExposed = false;
   private suppressNextGongPulse = false;
   private hitPitchIdx = 0;
@@ -369,6 +371,7 @@ export class SynthAudio {
       this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
+      this.trackedInkSeaBeat2Phase = 0;
       this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
       return;
@@ -386,6 +389,7 @@ export class SynthAudio {
       this.trackedPavilionPillarIgnited = false;
       this.trackedInkSeaCrossLocked = false;
       this.trackedInkSeaTransitionPhase = 0;
+      this.trackedInkSeaBeat2Phase = 0;
       this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
     }
@@ -544,17 +548,26 @@ export class SynthAudio {
       if (this.trackedInkSeaLordId !== boss.enemyId) {
         this.trackedInkSeaLordId = boss.enemyId;
         this.trackedInkSeaTransitionPhase = 0;
+        this.trackedInkSeaBeat2Phase = 0;
         this.playInkSeaEntrance();
       }
 
-      // 2. Phase 2 & Phase 3 transition rising ink-tide surge & ocean-seal harmonic
-      if (
-        inTransition &&
-        boss.phase >= 2 &&
-        this.trackedInkSeaTransitionPhase !== boss.phase
-      ) {
-        this.trackedInkSeaTransitionPhase = boss.phase;
-        this.playInkSeaTransitionSwell(boss.phase);
+      // 2. Phase 2 (裂纸破墨) & Phase 3 (墨海吞天) two-beat transition audio:
+      // Beat 1 (t=0): rising ink-tide surge & ocean-seal harmonic;
+      // Beat 2 (p>=0.55): colossal encroaching sea-surge slam + ocean-seal clang!
+      if (inTransition && boss.phase >= 2) {
+        if (this.trackedInkSeaTransitionPhase !== boss.phase) {
+          this.trackedInkSeaTransitionPhase = boss.phase;
+          this.trackedInkSeaBeat2Phase = 0;
+          this.playInkSeaTransitionSwell(boss.phase);
+        }
+        if (
+          this.trackedInkSeaBeat2Phase !== boss.phase &&
+          boss.attackTelegraphProgress >= 0.55
+        ) {
+          this.trackedInkSeaBeat2Phase = boss.phase;
+          this.playInkSeaPhaseSurge(boss.phase);
+        }
       }
 
       // 3. Abyss Tendril Cross 55% lock click
@@ -728,6 +741,7 @@ export class SynthAudio {
     this.lastPaperJudgeDefeatAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaPhaseSurgeAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
@@ -750,6 +764,7 @@ export class SynthAudio {
     this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
+    this.trackedInkSeaBeat2Phase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
@@ -2892,6 +2907,95 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Beat-2 synchronized encroaching sea-surge slam & ocean-seal clang
+   * (`裂纸破墨` P2 / `墨海吞天` P3) triggered at `attackTelegraphProgress >= 0.55`.
+   */
+  playInkSeaPhaseSurge(phase = 2): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastInkSeaPhaseSurgeAt < 0.35) return;
+    const isPhase3 = phase >= 3;
+    this.reserveVoice(now, isPhase3 ? 0.92 : 0.72, true, true);
+    this.lastInkSeaPhaseSurgeAt = now;
+
+    // 1. Abyssal sub-bass sea-wall slam (double impact in Phase 3)
+    const subDrops = isPhase3
+      ? [
+          { delay: 0, startHz: 84, endHz: 26, amp: 0.32, dur: 0.52 },
+          { delay: 0.14, startHz: 112, endHz: 32, amp: 0.28, dur: 0.56 },
+        ]
+      : [{ delay: 0, startHz: 94, endHz: 34, amp: 0.28, dur: 0.44 }];
+    for (let i = 0; i < subDrops.length; i++) {
+      const sd = subDrops[i];
+      const t0 = now + sd.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(sd.startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(sd.endHz, t0 + sd.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(sd.amp, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + sd.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + sd.dur + 0.03);
+    }
+
+    // 2. Bronze ocean-seal overtone clang (crimson-gold harmonic tension)
+    const partials = isPhase3
+      ? [
+          { hz: 146.83, endHz: 142.0, amp: 0.16, dur: 0.78, type: 'triangle' as OscillatorType },
+          { hz: 329.63, endHz: 322.0, amp: 0.11, dur: 0.64, type: 'sine' as OscillatorType },
+          { hz: 440.0, endHz: 432.0, amp: 0.09, dur: 0.58, type: 'sine' as OscillatorType },
+          { hz: 587.33, endHz: 576.0, amp: 0.075, dur: 0.52, type: 'sine' as OscillatorType },
+        ]
+      : [
+          { hz: 146.83, endHz: 143.5, amp: 0.14, dur: 0.6, type: 'triangle' as OscillatorType },
+          { hz: 220.0, endHz: 215.0, amp: 0.1, dur: 0.52, type: 'sine' as OscillatorType },
+          { hz: 440.0, endHz: 434.0, amp: 0.07, dur: 0.44, type: 'sine' as OscillatorType },
+        ];
+    for (let i = 0; i < partials.length; i++) {
+      const pt = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = pt.type;
+      osc.frequency.setValueAtTime(pt.hz, now);
+      osc.frequency.exponentialRampToValueAtTime(pt.endHz, now + pt.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(pt.amp, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + pt.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + pt.dur + 0.03);
+    }
+
+    // 3. Roaring paper-rip & ink-tide crash wave
+    if (this.noiseBuffer) {
+      const dur = isPhase3 ? 0.62 : 0.46;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(isPhase3 ? 1.5 : 1.9, now);
+      bp.frequency.setValueAtTime(260, now);
+      bp.frequency.exponentialRampToValueAtTime(isPhase3 ? 1380 : 1120, now + 0.12);
+      bp.frequency.exponentialRampToValueAtTime(210, now + dur);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(isPhase3 ? 0.28 : 0.22, now + 0.015);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.05, dur + 0.02);
+      src.stop(now + dur + 0.04);
+    }
+  }
+
   /** Spiraling ink-whirlpool pressure hum (墨涡聚漩) during ink_vortex_barrage windup. */
   playInkSeaVortexWindup(isPhase3 = false): void {
     const ctx = this.getReadyContext();
@@ -2953,24 +3057,57 @@ export class SynthAudio {
     this.reserveVoice(now, 1.35, true, true);
     this.lastInkSeaVictoryAt = now;
 
+    // 0. Abyssal ink-seal shatter sub-drop + clearing crash at t=0
+    const shatterSub = ctx.createOscillator();
+    shatterSub.type = 'triangle';
+    shatterSub.frequency.setValueAtTime(98, now);
+    shatterSub.frequency.exponentialRampToValueAtTime(30, now + 0.34);
+    const shatterSubG = ctx.createGain();
+    shatterSubG.gain.setValueAtTime(0.0001, now);
+    shatterSubG.gain.linearRampToValueAtTime(0.28, now + 0.01);
+    shatterSubG.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    shatterSub.connect(shatterSubG);
+    shatterSubG.connect(this.masterGain);
+    shatterSub.start(now);
+    shatterSub.stop(now + 0.38);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.6, now);
+      bp.frequency.setValueAtTime(1450, now);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 0.32);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.2, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, 0.04, 0.36);
+      src.stop(now + 0.38);
+    }
+
     // 1. Warm clearing bronze bell fundamental (D3 -> D4)
     const bell = ctx.createOscillator();
     bell.type = 'triangle';
-    bell.frequency.setValueAtTime(146.83, now);
-    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.15);
+    bell.frequency.setValueAtTime(146.83, now + 0.025);
+    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.18);
     const bellG = ctx.createGain();
-    bellG.gain.setValueAtTime(0.0001, now);
-    bellG.gain.linearRampToValueAtTime(0.2, now + 0.02);
-    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+    bellG.gain.setValueAtTime(0.0001, now + 0.025);
+    bellG.gain.linearRampToValueAtTime(0.21, now + 0.045);
+    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.24);
     bell.connect(bellG);
     bellG.connect(this.masterGain);
-    bell.start(now);
-    bell.stop(now + 1.25);
+    bell.start(now + 0.025);
+    bell.stop(now + 1.28);
 
     // 2. Ascending radiant pentatonic dawn arpeggio (D5 -> F#5 -> A5 -> D6 -> A6)
     const notes = [587.33, 739.99, 880.0, 1174.66, 1760.0];
     for (let i = 0; i < notes.length; i++) {
-      const t0 = now + 0.05 + i * 0.075;
+      const t0 = now + 0.08 + i * 0.075;
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(notes[i], t0);
@@ -3182,6 +3319,7 @@ export class SynthAudio {
     this.lastPaperJudgeDefeatAt = -1;
     this.lastInkSeaEntranceAt = -1;
     this.lastInkSeaSwellAt = -1;
+    this.lastInkSeaPhaseSurgeAt = -1;
     this.lastInkSeaVortexAt = -1;
     this.lastInkSeaVictoryAt = -1;
     this.lastPavilionEntranceAt = -1;
@@ -3204,6 +3342,7 @@ export class SynthAudio {
     this.trackedPavilionTransitionPhase = 0;
     this.trackedInkSeaCrossLocked = false;
     this.trackedInkSeaTransitionPhase = 0;
+    this.trackedInkSeaBeat2Phase = 0;
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
