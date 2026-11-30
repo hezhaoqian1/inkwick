@@ -299,7 +299,7 @@ export const INK_SEA_LORD_INSET_P1 = 90;
 export const INK_SEA_LORD_INSET_P2 = 185;
 export const INK_SEA_LORD_INSET_P3 = 270;
 export const INK_SEA_LORD_EROSION_INTERVAL_SEC = 0.65;
-export const INK_SEA_LORD_EXPOSE_DURATION_SEC = 0.75;
+export const INK_SEA_LORD_EXPOSE_DURATION_SEC = 1.0;
 export const INK_SEA_LORD_EXPOSE_DAMAGE_MULT = 1.2;
 export const INK_SEA_LORD_TRANSITION_RESCUE_SPEED = 110;
 const INK_SUMMON_MIN_PLAYER_DIST_PX = 72;
@@ -7896,7 +7896,7 @@ export class CombatSim {
         if (rt.attackKind !== 'abyss_tendril_cross') {
           rt.aimLines.length = 0;
         }
-        // Phase 2/3 abyss_tendril_cross opens 0.75s 「潮汐竭力」 ONLY after Wave 2 completes
+        // Phase 2/3 abyss_tendril_cross opens 1.00s 「潮汐竭力」 ONLY after Wave 2 completes
         rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
         if (boss.aiState === 'chase') {
           boss.aiTimer = Math.max(
@@ -7932,7 +7932,7 @@ export class CombatSim {
             ? INK_VORTEX_WAVE_DELAY_P3_SEC
             : INK_VORTEX_WAVE_DELAY_P2_SEC;
         } else {
-          // Final staggered vortex wave opens 0.75s 「潮汐竭力」 counter-attack window
+          // Final staggered vortex wave opens 1.00s 「潮汐竭力」 counter-attack window
           rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
           if (boss.aiState === 'chase') {
             boss.aiTimer = Math.max(
@@ -7945,7 +7945,7 @@ export class CombatSim {
       }
     }
 
-    // 3b. 「潮汐竭力」 0.75s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
+    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above!)
     if (rt.exposeTimer > 0) {
       rt.exposeTimer = tickDownTimer(rt.exposeTimer, dt);
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
@@ -7989,7 +7989,7 @@ export class CombatSim {
             }
             this.inkSeaEdgeToggle = (this.inkSeaEdgeToggle + 1) & 1;
             this.finishInkSeaLordMove(boss, phase);
-            // Phase 1 opens 0.75s 「潮汐竭力」 right after Wave 1; Phase 2/3 wait until Wave 2 completes
+            // Phase 1 opens 1.00s 「潮汐竭力」 right after Wave 1; Phase 2/3 wait until Wave 2 completes
             if (!isPhase2OrMore) {
               rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
             }

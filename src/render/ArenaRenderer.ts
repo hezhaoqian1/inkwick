@@ -3746,7 +3746,7 @@ export class ArenaRenderer {
       ) {
         const expDur = Math.max(
           0.05,
-          boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 0.75 : 0.9),
+          boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 1.0 : 0.9),
         );
         const expFrac = clamp((boss.exposeTimer ?? 0) / expDur, 0, 1);
         const pulse = 0.72 + 0.28 * Math.sin(this.renderTime * 18);
@@ -8550,7 +8550,7 @@ export class ArenaRenderer {
 
     const expDur = Math.max(
       0.05,
-      boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 0.75 : 0.9),
+      boss.exposeDuration ?? (boss.bossId === 'ink_sea_lord' ? 1.0 : 0.9),
     );
     const expFrac = clamp(expTimer / expDur, 0, 1);
     const alpha = clamp(expFrac * 4.5, 0.25, 1);

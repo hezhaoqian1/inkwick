@@ -2121,8 +2121,8 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     expect(p.x - startRescueX).toBeLessThan(125);
   });
 
-  it('opens 0.75s 「潮汐竭力 · 易伤+20%」 after cross (P1 W1 / P2-P3 W2) & final vortex wave with 1.20x amp, 35% cap & phase-lock safety, freeze pause, hash sensitivity, renderer & audio cues', () => {
-    expect(INK_SEA_LORD_EXPOSE_DURATION_SEC).toBe(0.75);
+  it('opens 1.00s 「潮汐竭力 · 易伤+20%」 after cross (P1 W1 / P2-P3 W2) & final vortex wave with 1.20x amp, 35% cap & phase-lock safety, freeze pause, hash sensitivity, renderer & audio cues', () => {
+    expect(INK_SEA_LORD_EXPOSE_DURATION_SEC).toBe(1.0);
     expect(INK_SEA_LORD_EXPOSE_DAMAGE_MULT).toBe(1.2);
 
     const sim = new CombatSim({

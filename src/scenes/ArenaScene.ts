@@ -3980,9 +3980,15 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return snap;
 
+    const bossInTransition = (snap.boss?.phaseTransitionTimer ?? 0) > 0;
+
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
+        case 'boss_phase_changed':
+          // Smoothly fade out center score bar (200ms CSS opacity transition) so Boss phase choreography & arena sightlines stay unobstructed
+          this.combatOverlay?.scoreAnim.clear();
+          break;
         case 'player_dashed':
           if (!this.replayPlayer) {
             this.onboardingDashedCount += 1;
@@ -4051,22 +4057,32 @@ export class ArenaScene extends Phaser.Scene {
           }
           if (this.combatOverlay) {
             const playerPt = this.getPlayerScreenPoint(snap.player);
-            this.combatOverlay.playScoreBreakdown(b, {
-              anchor: playerPt,
-              floatingAnchor: playerPt,
-              placement: 'above-hand',
-              callbacks: {
-                onStepTick: (_frame, idx) => {
-                  this.audio.playScoreStep(idx);
+            if (bossInTransition) {
+              // Suppress center score bar during Boss phase transitions while preserving crisp overhead score number & audio burst
+              this.combatOverlay.scoreAnim.clear();
+              this.combatOverlay.scoreAnim.playFloatingFinalScore(
+                b.finalScore,
+                playerPt,
+              );
+              this.audio.playScoreBurst(b.finalScore, b.fusionType !== null);
+            } else {
+              this.combatOverlay.playScoreBreakdown(b, {
+                anchor: playerPt,
+                floatingAnchor: playerPt,
+                placement: 'above-hand',
+                callbacks: {
+                  onStepTick: (_frame, idx) => {
+                    this.audio.playScoreStep(idx);
+                  },
+                  onFinalBurst: (breakdown) => {
+                    this.audio.playScoreBurst(
+                      breakdown.finalScore,
+                      breakdown.fusionType !== null,
+                    );
+                  },
                 },
-                onFinalBurst: (breakdown) => {
-                  this.audio.playScoreBurst(
-                    breakdown.finalScore,
-                    breakdown.fusionType !== null,
-                  );
-                },
-              },
-            });
+              });
+            }
           }
           break;
         }
