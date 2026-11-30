@@ -2851,6 +2851,12 @@ const INKWICK_UI_CSS = `
   background: rgba(233, 225, 207, 0.14);
   color: var(--wp-c, #FFEBB8);
 }
+.iw-weapon-tier-pill.is-tier-2 .iw-weapon-tier-badge {
+  color: #8CD3E3;
+}
+.iw-weapon-tier-pill.is-tier-3 .iw-weapon-tier-badge {
+  color: #D2B2EC;
+}
 .iw-weapon-tier-pill.is-tier-4 .iw-weapon-tier-badge {
   background: rgba(242, 179, 91, 0.26);
   color: #FFF4D6;
@@ -2871,7 +2877,7 @@ const INKWICK_UI_CSS = `
   border-color: rgba(154, 102, 22, 0.62);
   color: #2B1E0D;
 }
-.iw-paper-panel .iw-weapon-tier-badge {
+.iw-paper-panel .iw-weapon-tier-pill .iw-weapon-tier-badge {
   background: rgba(26, 23, 20, 0.1);
   color: ${UI_THEME.inkDarkText};
 }
