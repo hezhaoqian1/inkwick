@@ -76,10 +76,12 @@ export class SynthAudio {
   private lastBossVerdictWindupAt = -1;
   private lastBossVerdictSlamAt = -1;
   private lastBossSummonAt = -1;
+  private lastBossExposeAt = -1;
   private trackedPaperJudgeId = -1;
   private lastTrackedBossAttack: BossAttackKind = 'none';
   private lastTrackedBossAimCount = 0;
   private trackedFanLocked = false;
+  private trackedBossExposed = false;
   private suppressNextGongPulse = false;
   private hitPitchIdx = 0;
   private autoPickupStreak = 0;
@@ -255,6 +257,7 @@ export class SynthAudio {
       this.lastTrackedBossAttack = 'none';
       this.lastTrackedBossAimCount = 0;
       this.trackedFanLocked = false;
+      this.trackedBossExposed = false;
       this.suppressNextGongPulse = false;
       return;
     }
@@ -310,6 +313,15 @@ export class SynthAudio {
     ) {
       this.playBossSummonChant();
       this.suppressNextGongPulse = true;
+    }
+
+    // 6. 「收笔露绽」 counter-attack opening rising-edge woodfish/jade chime (<= 0 -> > 0)
+    const isExposedNow = (boss.exposeTimer ?? 0) > 0 && !inTransition;
+    if (isExposedNow && !this.trackedBossExposed) {
+      this.trackedBossExposed = true;
+      this.playBossExposeChime();
+    } else if (!isExposedNow) {
+      this.trackedBossExposed = false;
     }
 
     this.lastTrackedBossAttack = boss.attackKind;
@@ -412,10 +424,12 @@ export class SynthAudio {
     this.lastBossVerdictWindupAt = -1;
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
+    this.lastBossExposeAt = -1;
     this.trackedPaperJudgeId = -1;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
   }
@@ -1728,6 +1742,50 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Warm woodfish knock + ascending jade chime (木鱼玉磬收笔回响) when Paper Judge
+   * enters its 0.65s 「收笔露绽」 counter-attack vulnerable window.
+   */
+  playBossExposeChime(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastBossExposeAt < 0.22) return;
+    if (!this.reserveVoice(now, 0.38, true)) return;
+    this.lastBossExposeAt = now;
+
+    // 1. Hollow warm temple woodfish (木鱼) pen-rest knock
+    const wood = ctx.createOscillator();
+    wood.type = 'triangle';
+    wood.frequency.setValueAtTime(440.0, now);
+    wood.frequency.exponentialRampToValueAtTime(368.0, now + 0.07);
+    const woodGain = ctx.createGain();
+    woodGain.gain.setValueAtTime(0.0001, now);
+    woodGain.gain.linearRampToValueAtTime(0.16, now + 0.004);
+    woodGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    wood.connect(woodGain);
+    woodGain.connect(this.masterGain);
+    wood.start(now);
+    wood.stop(now + 0.12);
+
+    // 2. Crisp warm pentatonic jade double-chime (D5 -> A5) signaling +20% opening
+    const notes = [587.33, 880.0];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + 0.025 + i * 0.048;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.12 : 0.095, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.32);
+    }
+  }
+
   /** Warm pentatonic temple-bell chime when a Night 1 Guiding Lantern ignites. */
   playLanternIgnite(): void {
     const ctx = this.getReadyContext();
@@ -2001,10 +2059,12 @@ export class SynthAudio {
     this.lastBossVerdictWindupAt = -1;
     this.lastBossVerdictSlamAt = -1;
     this.lastBossSummonAt = -1;
+    this.lastBossExposeAt = -1;
     this.trackedPaperJudgeId = -1;
     this.lastTrackedBossAttack = 'none';
     this.lastTrackedBossAimCount = 0;
     this.trackedFanLocked = false;
+    this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
     this.autoPickupStreak = 0;

@@ -197,6 +197,10 @@ export interface BossStateSnapshot {
   readonly inkSeaInset?: number;
   /** Target encroaching ink-sea border width for dashed preview warning in px (Night 20 Ink Sea Lord) */
   readonly inkSeaTargetInset?: number;
+  /** Remaining 「收笔露绽」 counter-attack vulnerable window in seconds (Night 7 Paper Judge) */
+  readonly exposeTimer?: number;
+  /** Total duration of the 「收笔露绽」 counter-attack window in seconds (Night 7 Paper Judge) */
+  readonly exposeDuration?: number;
 }
 
 export interface SpawnEnemyOptions {

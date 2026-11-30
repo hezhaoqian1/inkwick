@@ -26,6 +26,7 @@ export const PAPER_JUDGE_MAX_PHASES = 2;
 export const PAPER_JUDGE_RADIUS = 56;
 export const PAPER_JUDGE_KNOCKBACK_RESIST = 0.96;
 export const PAPER_JUDGE_BASE_SPEED = 58;
+export const PAPER_JUDGE_FAR_CHASE_SPEED = 76;
 export const PAPER_JUDGE_CONTACT_DAMAGE = 22;
 export const PAPER_JUDGE_SINGLE_HIT_CAP_FRAC = 0.35;
 export const PAPER_JUDGE_PHASE2_HP_FRAC = 0.5;
@@ -34,6 +35,8 @@ export const PAPER_JUDGE_PHASE_PUSH_RADIUS = 235;
 export const PAPER_JUDGE_KILL_INK_DROPS = 35;
 export const PAPER_JUDGE_VICTORY_BUFFER_SEC = 1.0;
 export const PAPER_JUDGE_MAX_ESCORT_MINIONS = 22;
+export const PAPER_JUDGE_EXPOSE_DURATION_SEC = 0.65;
+export const PAPER_JUDGE_EXPOSE_DAMAGE_MULT = 1.2;
 
 const PATTERN_ORDER: readonly BossAttackKind[] = [
   'fan_barrage',
@@ -56,12 +59,14 @@ const FAN_BULLET_SPEED_P1 = 295;
 const FAN_BULLET_SPEED_P2 = 310;
 const FAN_BULLET_DMG_P1 = 18;
 const FAN_BULLET_DMG_P2 = 20;
-const FAN_SECOND_WAVE_DELAY_SEC = 0.24;
+const FAN_SECOND_WAVE_DELAY_SEC = 0.3;
 const FAN_AIM_LINE_LEN = 460;
 
 const SUMMON_TELEGRAPH_P1_SEC = 0.6;
 const SUMMON_TELEGRAPH_P2_SEC = 0.55;
 const SUMMON_SEAL_RADIUS = 92;
+const SUMMON_WALL_MARGIN_PX = 28;
+const SUMMON_MIN_PLAYER_DIST_PX = 72;
 
 const VERDICT_TELEGRAPH_P1_SEC = 0.75;
 const VERDICT_TELEGRAPH_P2_SEC = 0.7;
@@ -89,6 +94,7 @@ export interface BossRuntimeState {
   enemyId: number;
   bossId: BossId;
   phaseTransitionTimer: number;
+  exposeTimer: number;
   attackKind: BossAttackKind;
   attackTelegraphTotal: number;
   attackTelegraphProgress: number;
@@ -107,6 +113,7 @@ export function createEmptyBossRuntime(): BossRuntimeState {
     enemyId: -1,
     bossId: PAPER_JUDGE_ID,
     phaseTransitionTimer: 0,
+    exposeTimer: 0,
     attackKind: 'none',
     attackTelegraphTotal: 0,
     attackTelegraphProgress: 0,
@@ -125,6 +132,7 @@ export function resetBossRuntime(rt: BossRuntimeState): void {
   rt.enemyId = -1;
   rt.bossId = PAPER_JUDGE_ID;
   rt.phaseTransitionTimer = 0;
+  rt.exposeTimer = 0;
   rt.attackKind = 'none';
   rt.attackTelegraphTotal = 0;
   rt.attackTelegraphProgress = 0;
@@ -209,13 +217,15 @@ export interface BossDamageCheckResult {
 /**
  * Enforce anti-phase-skipping rules for Paper Judge:
  * 1. Invulnerable during phase-transition shockwave (0 damage).
- * 2. Single hit capped at 35% of maxHp (preserves explosive high-roll thrill without skipping phases).
- * 3. First hit reaching <= 50% maxHp locks HP at exactly 50% and enters Phase 2 transition.
+ * 2. During 「收笔露绽」 (exposeTimer > 0), amplifies incoming damage by 1.20x BEFORE caps.
+ * 3. Single hit capped at 35% of maxHp (or optional remaining multi-hit spell cast budget).
+ * 4. First hit reaching <= 50% maxHp locks HP at exactly 50%, clears exposeTimer, and enters Phase 2 transition.
  */
 export function resolveBossIncomingDamage(
   boss: EnemyEntity,
   rt: BossRuntimeState,
   proposedDamage: number,
+  maxDamageOverride?: number,
 ): BossDamageCheckResult {
   if (boss.hp <= 0 || !Number.isFinite(proposedDamage) || proposedDamage <= 0) {
     return { appliedDamage: 0, triggeredPhase2: false };
@@ -224,11 +234,24 @@ export function resolveBossIncomingDamage(
     return { appliedDamage: 0, triggeredPhase2: false };
   }
 
+  const exposedMult =
+    rt.enemyId === boss.id && rt.exposeTimer > 0
+      ? PAPER_JUDGE_EXPOSE_DAMAGE_MULT
+      : 1.0;
+  const effectiveDamage = proposedDamage * exposedMult;
+
   const singleHitCap = Math.max(
     1,
     Math.floor(boss.maxHp * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC),
   );
-  const cappedDamage = Math.min(Math.max(1, Math.round(proposedDamage)), singleHitCap);
+  const hardCap =
+    maxDamageOverride !== undefined
+      ? Math.max(0, Math.min(singleHitCap, maxDamageOverride))
+      : singleHitCap;
+  if (hardCap <= 0) {
+    return { appliedDamage: 0, triggeredPhase2: false };
+  }
+  const cappedDamage = Math.min(Math.max(1, Math.round(effectiveDamage)), hardCap);
 
   const phase2Floor = Math.ceil(boss.maxHp * PAPER_JUDGE_PHASE2_HP_FRAC);
   if (!boss.bossPhaseLockUsed && boss.hp - cappedDamage <= phase2Floor) {
@@ -246,6 +269,7 @@ export function resolveBossIncomingDamage(
 
     if (rt.enemyId === boss.id) {
       rt.phaseTransitionTimer = PAPER_JUDGE_PHASE_TRANSITION_SEC;
+      rt.exposeTimer = 0;
       rt.attackKind = 'phase_transition';
       rt.attackTelegraphTotal = PAPER_JUDGE_PHASE_TRANSITION_SEC;
       rt.attackTelegraphProgress = 0;
@@ -313,6 +337,7 @@ export function stepPaperJudgeBoss(
   // 1. Invulnerable Phase 2 Transition Shockwave (0.8s, pushes nearby player safely away)
   if (rt.phaseTransitionTimer > 0) {
     rt.phaseTransitionTimer = tickDown(rt.phaseTransitionTimer, dt);
+    rt.exposeTimer = 0;
     rt.attackKind = 'phase_transition';
     rt.attackTelegraphProgress = clamp(
       1 - rt.phaseTransitionTimer / PAPER_JUDGE_PHASE_TRANSITION_SEC,
@@ -348,7 +373,7 @@ export function stepPaperJudgeBoss(
     return { moveVx: 0, moveVy: 0, playerDied: false };
   }
 
-  // 2. Phase 2 staggered second bullet wave (0.24s after Wave 1)
+  // 2. Phase 2 staggered second bullet wave (0.30s after Wave 1)
   if (rt.secondWaveTimer > 0) {
     rt.secondWaveTimer = tickDown(rt.secondWaveTimer, dt);
     if (rt.secondWaveCount > 0) {
@@ -364,6 +389,12 @@ export function stepPaperJudgeBoss(
         );
         rt.secondWaveCount = 0;
         rt.aimLines.length = 0;
+        // Phase 2 fan_barrage opens 0.65s 「收笔露绽」 ONLY after Wave 2 completes (carved from existing cooldown)
+        rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
+        if (boss.aiTimer > 0) {
+          boss.aiTimer = tickDown(boss.aiTimer, dt);
+        }
+        return { moveVx: 0, moveVy: 0, playerDied: false };
       } else {
         const wave2Progress = clamp(
           1 - rt.secondWaveTimer / FAN_SECOND_WAVE_DELAY_SEC,
@@ -389,7 +420,7 @@ export function stepPaperJudgeBoss(
     const progress = clamp(1 - boss.aiTimer / total, 0, 1);
     rt.attackTelegraphProgress = progress;
 
-    // Gentle drift during telegraph so the Judge keeps solemn presence without unfair lunges
+    // Gentle drift during brush/summon windup; ink_verdict_ring roots completely (moveVx=0, moveVy=0)
     const moveVx = dirToPlayerX * effSpeed * 0.16;
     const moveVy = dirToPlayerY * effSpeed * 0.16;
 
@@ -411,7 +442,7 @@ export function stepPaperJudgeBoss(
           fireFanBullets(boss, rt.lockedAimAngle, fanCount, spread, bSpeed, bDmg, cb);
 
           if (isPhase2) {
-            // Schedule Wave 2 staggered by +half-step (0.24s later) and immediately show Wave 2 aim lines
+            // Schedule Wave 2 staggered by +half-step (0.30s later) and immediately show Wave 2 aim lines
             rt.secondWaveTimer = FAN_SECOND_WAVE_DELAY_SEC;
             rt.secondWaveAngle = rt.lockedAimAngle + spread * 0.5;
             rt.secondWaveCount = FAN_COUNT_P2;
@@ -429,6 +460,10 @@ export function stepPaperJudgeBoss(
           }
 
           finishBossMove(boss, rt, isPhase2);
+          // Phase 1 opens 0.65s 「收笔露绽」 right after Wave 1; Phase 2 waits for Wave 2
+          if (!isPhase2) {
+            rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
+          }
         }
         return { moveVx, moveVy, playerDied: false };
       }
@@ -442,13 +477,32 @@ export function stepPaperJudgeBoss(
           const activeEscorts = cb.getEscortMinionCount();
           const slotsLeft = Math.max(0, PAPER_JUDGE_MAX_ESCORT_MINIONS - activeEscorts);
           const toSpawn = Math.min(roster.length, slotsLeft);
+          const minX = arena.wallInset + SUMMON_WALL_MARGIN_PX;
+          const maxX = Math.max(minX, arena.width - arena.wallInset - SUMMON_WALL_MARGIN_PX);
+          const minY = arena.wallInset + SUMMON_WALL_MARGIN_PX;
+          const maxY = Math.max(minY, arena.height - arena.wallInset - SUMMON_WALL_MARGIN_PX);
           for (let m = 0; m < toSpawn; m++) {
             const offsetAngle =
               angleToPlayer +
               Math.PI * 0.5 +
               ((m - (toSpawn - 1) * 0.5) / Math.max(1, toSpawn)) * Math.PI * 1.15;
-            const sx = boss.x + Math.cos(offsetAngle) * (boss.radius + 42);
-            const sy = boss.y + Math.sin(offsetAngle) * (boss.radius + 42);
+            let sx = clamp(boss.x + Math.cos(offsetAngle) * (boss.radius + 42), minX, maxX);
+            let sy = clamp(boss.y + Math.sin(offsetAngle) * (boss.radius + 42), minY, maxY);
+            // Deterministic anti-point-blank mirror to boss's far side if < 72px from player (zero RNG)
+            if (Math.hypot(sx - player.x, sy - player.y) < SUMMON_MIN_PLAYER_DIST_PX) {
+              const mirrorAngle = offsetAngle + Math.PI;
+              sx = clamp(boss.x + Math.cos(mirrorAngle) * (boss.radius + 42), minX, maxX);
+              sy = clamp(boss.y + Math.sin(mirrorAngle) * (boss.radius + 42), minY, maxY);
+              if (Math.hypot(sx - player.x, sy - player.y) < SUMMON_MIN_PLAYER_DIST_PX) {
+                const awayX = arena.width * 0.5 - player.x;
+                const awayY = arena.height * 0.5 - player.y;
+                const awayLen = Math.hypot(awayX, awayY);
+                const nx = awayLen > 1e-4 ? awayX / awayLen : 1;
+                const ny = awayLen > 1e-4 ? awayY / awayLen : 0;
+                sx = clamp(player.x + nx * (SUMMON_MIN_PLAYER_DIST_PX + 12), minX, maxX);
+                sy = clamp(player.y + ny * (SUMMON_MIN_PLAYER_DIST_PX + 12), minY, maxY);
+              }
+            }
             cb.spawnEscortMinion(roster[m], sx, sy);
           }
           cb.pushShockwave('gong_pulse', boss.x, boss.y, 130, 0.42);
@@ -463,7 +517,8 @@ export function stepPaperJudgeBoss(
         let playerDied = false;
         if (boss.aiTimer === 0) {
           cb.pushShockwave('boss_verdict_ring', boss.x, boss.y, verdictR, 0.48);
-          if (distToPlayer <= verdictR + player.radius) {
+          // Tightened fair hitbox: standing cleanly outside the visual red ring is 100% safe
+          if (distToPlayer <= verdictR + player.radius * 0.45) {
             playerDied = cb.damagePlayer(
               isPhase2 ? VERDICT_DAMAGE_P2 : VERDICT_DAMAGE_P1,
             );
@@ -487,8 +542,11 @@ export function stepPaperJudgeBoss(
             }
           }
           finishBossMove(boss, rt, isPhase2);
+          // Opens 0.65s 「收笔露绽」 counter-attack window carved out of the post-move cooldown
+          rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
         }
-        return { moveVx, moveVy, playerDied };
+        // Rooted stationary during ink_verdict_ring windup so red ring never drifts into dodging players
+        return { moveVx: 0, moveVy: 0, playerDied };
       }
 
       default:
@@ -498,17 +556,28 @@ export function stepPaperJudgeBoss(
     }
   }
 
-  // 4. Majestic stalking movement between attacks (preferred 250..340px band)
+  // 4. 「收笔露绽」 post-move stationary vulnerable recovery window (carved from existing cooldown)
+  if (rt.exposeTimer > 0) {
+    rt.exposeTimer = tickDown(rt.exposeTimer, dt);
+    if (boss.aiTimer > 0) {
+      boss.aiTimer = tickDown(boss.aiTimer, dt);
+    }
+    return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
+
+  // 5. Majestic stalking movement between attacks (smooth 58 -> 76 px/s far-chase above 230px so verdict ring pressures mid-range)
   let moveVx = 0;
   let moveVy = 0;
-  if (distToPlayer > 330) {
-    moveVx = dirToPlayerX * effSpeed;
-    moveVy = dirToPlayerY * effSpeed;
-  } else if (distToPlayer < 210) {
+  if (distToPlayer > 230) {
+    const farBlend = clamp((distToPlayer - 230) / 100, 0, 1);
+    const chaseMult = 1 + (PAPER_JUDGE_FAR_CHASE_SPEED / PAPER_JUDGE_BASE_SPEED - 1) * farBlend;
+    moveVx = dirToPlayerX * effSpeed * chaseMult;
+    moveVy = dirToPlayerY * effSpeed * chaseMult;
+  } else if (distToPlayer < 165) {
     moveVx = -dirToPlayerX * effSpeed * 0.55;
     moveVy = -dirToPlayerY * effSpeed * 0.55;
   } else {
-    // Solemn lateral floating strafe
+    // Solemn lateral floating strafe at close-mid range (base 58 px/s preserved)
     const strafeSign = Math.sin((boss.bossAnimTime ?? 0) * 0.7) >= 0 ? 1 : -1;
     moveVx = -dirToPlayerY * effSpeed * 0.65 * strafeSign;
     moveVy = dirToPlayerX * effSpeed * 0.65 * strafeSign;
@@ -538,6 +607,7 @@ function startNextBossMove(
   boss.bossPatternIdx = (idx + 1) % PATTERN_ORDER.length;
 
   boss.aiState = 'telegraph';
+  rt.exposeTimer = 0;
   rt.attackKind = move;
   rt.attackTelegraphProgress = 0;
   rt.aimLines.length = 0;
@@ -663,5 +733,7 @@ export function buildBossSnapshot(
     attackKind: rt.attackKind,
     attackTelegraphProgress: rt.attackTelegraphProgress,
     aimLines: rt.aimLines,
+    exposeTimer: rt.exposeTimer,
+    exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
   };
 }

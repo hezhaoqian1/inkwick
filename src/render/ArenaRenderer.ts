@@ -505,6 +505,10 @@ export class ArenaRenderer {
   private lastInkWellspringLabelStr = '';
   private readonly seenInkWellspringBurstIds = new Set<number>();
 
+  // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (dirty-checked single GPU upload)
+  private readonly bossExposeLabel: Phaser.GameObjects.Text;
+  private lastBossExposeLabelStr = '';
+
   // Ceremonial calligraphic night-start ribbon banner (suppressed during active onboarding slips / modals)
   private readonly nightBannerContainer: Phaser.GameObjects.Container;
   private readonly nightBannerBg: Phaser.GameObjects.Graphics;
@@ -671,6 +675,22 @@ export class ArenaRenderer {
       })
       .setOrigin(0.5, 1)
       .setDepth(16)
+      .setVisible(false);
+
+    // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (warm lantern ivory-gold, zero red)
+    this.bossExposeLabel = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#FFF3D6',
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 3.8,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(16.5)
       .setVisible(false);
 
     // Pre-allocate VFX pools
@@ -1313,6 +1333,8 @@ export class ArenaRenderer {
     this.inkWellspringLabel.setVisible(false);
     this.lastInkWellspringLabelStr = '';
     this.seenInkWellspringBurstIds.clear();
+    this.bossExposeLabel.setVisible(false);
+    this.lastBossExposeLabelStr = '';
     this.nightBannerContainer.setVisible(false);
     this.lastNightBannerNight = -1;
 
@@ -1702,6 +1724,7 @@ export class ArenaRenderer {
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
     this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
+    this.syncBossExposeLabel(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
@@ -1738,6 +1761,7 @@ export class ArenaRenderer {
     this.castCalloutText.destroy();
     this.night1LanternLabel.destroy();
     this.inkWellspringLabel.destroy();
+    this.bossExposeLabel.destroy();
     this.viewportVignette.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
@@ -3267,10 +3291,19 @@ export class ArenaRenderer {
             const tipY = by + sin * tipDist;
             const baseX = bx + cos * baseDist;
             const baseY = by + sin * baseDist;
+            const leftX = baseX + perpX;
+            const leftY = baseY + perpY;
+            const rightX = baseX - perpX;
+            const rightY = baseY - perpY;
             g.fillStyle(DANGER_VERMILION, arrowAlpha);
-            g.fillTriangle(tipX, tipY, baseX + perpX, baseY + perpY, baseX - perpX, baseY - perpY);
+            g.fillTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
             g.lineStyle(1.4, PALETTE.inkBlack, arrowAlpha * 0.9);
-            g.strokeTriangle(tipX, tipY, baseX + perpX, baseY + perpY, baseX - perpX, baseY - perpY);
+            g.beginPath();
+            g.moveTo(tipX, tipY);
+            g.lineTo(leftX, leftY);
+            g.lineTo(rightX, rightY);
+            g.closePath();
+            g.strokePath();
           }
         }
       } else if (boss.attackKind === 'lantern_ring_salvo') {
@@ -3353,11 +3386,14 @@ export class ArenaRenderer {
           );
         }
 
-        // Paper Judge exact escort spawn arc previews: 3 sigils (P1) / 4 sigils (P2) matching bosses.ts
+        // Paper Judge exact escort spawn arc previews: 3 sigils (P1) / 4 sigils (P2) matching bosses.ts wall clamp
         if (boss.bossId === 'paper_judge') {
           const spawnCount = boss.phase >= 2 ? 4 : 3;
           const spawnDist = bossEntity.radius + 42;
           const sigilR = 13 + p * 6;
+          const wallPad = this.arena.wallInset + 28;
+          const maxWallX = Math.max(wallPad, this.arena.width - wallPad);
+          const maxWallY = Math.max(wallPad, this.arena.height - wallPad);
           for (let m = 0; m < spawnCount; m++) {
             const offsetAngle =
               bossEntity.facingAngle +
@@ -3365,8 +3401,8 @@ export class ArenaRenderer {
               ((m - (spawnCount - 1) * 0.5) / spawnCount) * Math.PI * 1.15;
             const cos = Math.cos(offsetAngle);
             const sin = Math.sin(offsetAngle);
-            const sx = bx + cos * spawnDist;
-            const sy = by + sin * spawnDist;
+            const sx = clamp(bx + cos * spawnDist, wallPad, maxWallX);
+            const sy = clamp(by + sin * spawnDist, wallPad, maxWallY);
 
             // Delicate warm-gold tether from Bagua ring to minion landing sigil
             g.lineStyle(1.3, PALETTE.lanternWarm, 0.42 + p * 0.35);
@@ -3435,6 +3471,86 @@ export class ArenaRenderer {
               0.92 * pulse,
             );
           }
+        }
+      }
+
+      // E. Night 7 Paper Judge 「收笔露绽」 counter-attack cracked vulnerability ring (strict §7: warm gold + ivory + ink only, ZERO 0xc8412d)
+      if (
+        boss.bossId === 'paper_judge' &&
+        (boss.exposeTimer ?? 0) > 0 &&
+        boss.phaseTransitionTimer <= 0
+      ) {
+        const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+        const expFrac = clamp((boss.exposeTimer ?? 0) / expDur, 0, 1);
+        const pulse = 0.72 + 0.28 * Math.sin(this.renderTime * 18);
+        const bx = bossEntity.x;
+        const by = bossEntity.y;
+        const ringR = bossEntity.radius + 19;
+        const fade = clamp(expFrac * 4.5, 0.25, 1);
+
+        // Soft luminous warm-gold opening aura
+        g.fillStyle(PALETTE.lanternWarm, (0.1 + 0.06 * pulse) * fade);
+        g.fillCircle(bx, by, ringR);
+
+        // Dark-ink calligraphic base contour
+        g.lineStyle(2.8, PALETTE.inkBlack, 0.68 * fade);
+        g.strokeCircle(bx, by, ringR + 2);
+
+        // Six fractured warm-gold arc segments with crisp fracture gaps (裂纹破绽环)
+        const crackCount = 6;
+        const step = (Math.PI * 2) / crackCount;
+        const rot = this.renderTime * 0.85;
+        for (let k = 0; k < crackCount; k++) {
+          const a0 = rot + k * step + 0.1;
+          const a1 = rot + (k + 1) * step - 0.1;
+          g.lineStyle(2.6, PALETTE.lanternWarm, 0.9 * fade);
+          g.beginPath();
+          g.arc(bx, by, ringR, a0, a1, false);
+          g.strokePath();
+
+          // Radial fracture tick & ivory-gold glint at each crack notch
+          const crackA = rot + k * step;
+          const cos = Math.cos(crackA);
+          const sin = Math.sin(crackA);
+          g.lineStyle(1.8, PALETTE.inkBlack, 0.78 * fade);
+          g.lineBetween(
+            bx + cos * (ringR - 7),
+            by + sin * (ringR - 7),
+            bx + cos * (ringR + 8),
+            by + sin * (ringR + 8),
+          );
+          g.lineStyle(1.3, 0xfff3d6, 0.88 * pulse * fade);
+          g.lineBetween(
+            bx + cos * (ringR - 3),
+            by + sin * (ringR - 3),
+            bx + cos * (ringR + 6),
+            by + sin * (ringR + 6),
+          );
+        }
+
+        // Real-time shrinking golden countdown arc showing exact remaining counter-attack window
+        if (expFrac > 0.01) {
+          g.lineStyle(4.6, PALETTE.lanternWarm, 0.96 * fade);
+          g.beginPath();
+          g.arc(bx, by, ringR - 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * expFrac, false);
+          g.strokePath();
+          g.lineStyle(1.8, 0xfff3d6, 0.92 * fade);
+          g.beginPath();
+          g.arc(bx, by, ringR - 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * expFrac, false);
+          g.strokePath();
+        }
+
+        // Four subtle cardinal ivory-gold 4-point star glints highlighting the vulnerable opening
+        for (let k = 0; k < 4; k++) {
+          const sa = -rot * 0.6 + (k / 4) * Math.PI * 2;
+          this.drawFourPointStar(
+            g,
+            bx + Math.cos(sa) * (ringR + 5),
+            by + Math.sin(sa) * (ringR + 5),
+            4.8 + pulse * 1.4,
+            0xfff3d6,
+            0.9 * fade,
+          );
         }
       }
     }
@@ -3814,7 +3930,7 @@ export class ArenaRenderer {
       boss.attackKind !== 'fan_barrage' &&
       !inTransition
     ) {
-      // Shorten Wave 1 follow-through to 0.16s when Wave 2 is queued (0.24s delay) so the 0.08s backhand poise is clearly visible
+      // Shorten Wave 1 follow-through to 0.16s when Wave 2 is queued (0.30s delay) so the 0.14s backhand poise is clearly visible
       const wave1Dur = boss.aimLines.length > 0 ? 0.16 : 0.28;
       this.bossBrushSweepDuration = wave1Dur;
       this.bossBrushSweepTimer = wave1Dur;
@@ -3845,6 +3961,12 @@ export class ArenaRenderer {
     const t = bossEntity.bossAnimTime ?? this.renderTime;
     const isPhase2 = boss.phase >= 2;
     const p = clamp(boss.attackTelegraphProgress, 0, 1);
+    const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
+    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+    const expFrac = isExposed ? clamp((boss.exposeTimer ?? 0) / expDur, 0, 1) : 0;
+    const exposeBow = isExposed
+      ? Math.sin(Math.min(1, (1 - expFrac) * 4.5) * Math.PI * 0.5) * Math.min(1, expFrac * 3.5)
+      : 0;
 
     // Entrance ink-descent uniform scale, drop & alpha (uniform scale preserves hit-flash squash-stretch ratio)
     let entScale = 1;
@@ -3878,10 +4000,14 @@ export class ArenaRenderer {
     } else if (boss.attackKind === 'ink_verdict_ring') {
       bodyY -= p * 8;
       bodyScale = (1.0 + p * 0.08) * entScale;
+    } else if (isExposed) {
+      // Bowed, lowered pen-rest posture signaling the 0.65s 「收笔露绽」 opening
+      bodyY += 11 * exposeBow;
+      bodyRot = 0.14 * exposeBow + Math.sin(this.renderTime * 6.5) * 0.02;
     }
 
     let bodyScaleX = bodyScale;
-    let bodyScaleY = bodyScale;
+    let bodyScaleY = isExposed ? bodyScale * (1 - 0.05 * exposeBow) : bodyScale;
     if (bossEntity.hitFlashTimer > 0.055) {
       const bossPunch = clamp((bossEntity.hitFlashTimer - 0.055) / 0.055, 0, 1);
       bodyScaleX *= 1 + 0.1 * bossPunch;
@@ -3941,6 +4067,12 @@ export class ArenaRenderer {
       brushX = bodyX + 66 + Math.sin(this.renderTime * 42) * 2.4;
       brushY = bodyY + 10 + p * 12;
       brushRot = Math.PI - 0.14;
+    } else if (isExposed) {
+      // Heavy lowered resting brush drooping slowly during 「收笔露绽」
+      brushX = bodyX + 60;
+      brushY = bodyY + 24 + Math.sin(this.renderTime * 5.0) * 3.5;
+      brushRot = 0.82 + Math.sin(this.renderTime * 4.4) * 0.06;
+      brushScale = (isPhase2 ? 1.04 : 0.98) * entScale;
     }
 
     this.bossBrushSprite
@@ -3969,6 +4101,11 @@ export class ArenaRenderer {
       tabY = bodyY - 26 - p * 22;
       tabRot = Math.sin(this.renderTime * 22) * 0.14;
       tabScale = (1.1 + p * 0.16) * entScale;
+    } else if (isExposed) {
+      // Tilts gently downward in slack recovery during 「收笔露绽」
+      tabX = bodyX - 66;
+      tabY = bodyY + 12 + Math.sin(this.renderTime * 4.8) * 2.5;
+      tabRot = -0.15;
     }
 
     this.bossTabletSprite
@@ -3991,6 +4128,10 @@ export class ArenaRenderer {
       this.bossBodySprite.setTint(ELEMENT_COLORS.frost);
       this.bossBrushSprite.setTint(ELEMENT_COLORS.frost);
       this.bossTabletSprite.setTint(ELEMENT_COLORS.frost);
+    } else if (isExposed) {
+      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
+      this.bossBrushSprite.setTint(PALETTE.lanternWarm);
+      this.bossTabletSprite.setTint(PALETTE.lanternWarm);
     } else {
       if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
       if (this.bossBrushSprite.isTinted) this.bossBrushSprite.clearTint();
@@ -7907,6 +8048,117 @@ export class ArenaRenderer {
     g.lineTo(rightX, rightY);
     g.closePath();
     g.strokePath();
+  }
+
+  /**
+   * Positions & updates the Night 7 Paper Judge 「收笔露绽」 world label AFTER updateCamera()
+   * with dirty-checked single GPU upload and viewport clamping avoiding Boss HP bar & bottom hand cards.
+   */
+  private syncBossExposeLabel(
+    boss: BossStateSnapshot | null,
+    enemies: readonly EnemyEntity[],
+    hasWicks: boolean,
+  ): void {
+    const expTimer = boss?.exposeTimer ?? 0;
+    if (
+      !boss ||
+      boss.bossId !== 'paper_judge' ||
+      boss.hp <= 0 ||
+      boss.phaseTransitionTimer > 0 ||
+      expTimer <= 0
+    ) {
+      if (this.bossExposeLabel.visible) {
+        this.bossExposeLabel.setVisible(false);
+      }
+      return;
+    }
+
+    let bossEntity: EnemyEntity | null = null;
+    for (let i = 0; i < enemies.length; i++) {
+      if (enemies[i].id === boss.enemyId) {
+        bossEntity = enemies[i];
+        break;
+      }
+    }
+    if (!bossEntity || bossEntity.hp <= 0) {
+      if (this.bossExposeLabel.visible) {
+        this.bossExposeLabel.setVisible(false);
+      }
+      return;
+    }
+
+    const labelStr = '「收笔露绽 · 易伤+20%」';
+    if (labelStr !== this.lastBossExposeLabelStr) {
+      this.bossExposeLabel.setText(labelStr);
+      this.lastBossExposeLabelStr = labelStr;
+    }
+
+    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+    const expFrac = clamp(expTimer / expDur, 0, 1);
+    const alpha = clamp(expFrac * 4.5, 0.25, 1);
+
+    const cam = this.scene.cameras?.main;
+    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
+    const zoom = hasCamViewport && cam.zoom > 0 ? cam.zoom : 1;
+    const invZoom = 1 / zoom;
+    const viewLeft = hasCamViewport ? cam.scrollX + cam.width * 0.5 * (1 - invZoom) : -Infinity;
+    const viewRight = hasCamViewport ? viewLeft + cam.width * invZoom : Infinity;
+    const viewTop = hasCamViewport ? cam.scrollY + cam.height * 0.5 * (1 - invZoom) : -Infinity;
+    const viewBottom = hasCamViewport ? viewTop + cam.height * invZoom : Infinity;
+    const cullR = bossEntity.radius + 22;
+
+    if (
+      hasCamViewport &&
+      (bossEntity.x + cullR < viewLeft ||
+        bossEntity.x - cullR > viewRight ||
+        bossEntity.y + cullR < viewTop ||
+        bossEntity.y - cullR > viewBottom)
+    ) {
+      if (this.bossExposeLabel.visible) {
+        this.bossExposeLabel.setVisible(false);
+      }
+      return;
+    }
+
+    const bossBarTop =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : hasWicks
+          ? 134
+          : 104;
+    const labelHeightWorld = 22 * invZoom;
+    const topSafeScreenY = bossBarTop + 54; // clears 44px Boss bar + 3px shadow + 7px margin
+    const topSafeWorldY = hasCamViewport ? viewTop + topSafeScreenY * invZoom : topSafeScreenY;
+    const placeBelow = bossEntity.y - bossEntity.radius - 28 - labelHeightWorld < topSafeWorldY;
+
+    let labelX = bossEntity.x;
+    let labelY = placeBelow
+      ? bossEntity.y + bossEntity.radius + 32
+      : bossEntity.y - bossEntity.radius - 28;
+    if (hasCamViewport) {
+      const halfPadWorld = 124 * invZoom;
+      const viewW = cam.width * invZoom;
+      if (viewW >= halfPadWorld * 2) {
+        labelX = clamp(labelX, viewLeft + halfPadWorld, viewRight - halfPadWorld);
+      } else {
+        labelX = viewLeft + viewW * 0.5;
+      }
+      const bottomSafeScreenY = Math.max(topSafeScreenY + 28, cam.height - 190); // clears 185px hand dock
+      const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
+      if (placeBelow) {
+        const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
+        labelY = clamp(labelY, topSafeWorldY, maxBelowY);
+      } else {
+        const minAboveY = topSafeWorldY + labelHeightWorld;
+        labelY = clamp(labelY, minAboveY, Math.max(minAboveY, bottomSafeWorldY));
+      }
+    }
+
+    this.bossExposeLabel
+      .setOrigin(0.5, placeBelow ? 0 : 1)
+      .setPosition(labelX, labelY)
+      .setAlpha(alpha)
+      .setVisible(true);
   }
 
   private createOverlayBanner(width: number, height: number): {

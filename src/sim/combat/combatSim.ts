@@ -2286,6 +2286,9 @@ export class CombatSim {
         h = fnvMixInt32(h, this.bossRuntime.secondWaveCount);
         h = fnvMixInt32(h, Math.round(this.bossRuntime.secondWaveAngle * 1000));
         h = fnvMixInt32(h, this.bossRuntime.aimLines.length);
+        if (e.kind === PAPER_JUDGE_ID) {
+          h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
+        }
         if (e.kind === THOUSAND_LANTERNS_ID) {
           h = fnvMixInt32(h, Math.round(this.lanternPillarAngle * 1000));
           h = fnvMixInt32(h, this.lanternPillarPairToggle);
@@ -3257,7 +3260,7 @@ export class CombatSim {
     let amount: number;
     let triggeredBossPhase = 0;
     if (enemy.isBoss) {
-      let bossProposedDmg = dmg;
+      let bossBudgetCap: number | undefined;
       if (this.activeSpellCastBossCapActive) {
         const capFrac =
           enemy.kind === INK_SEA_LORD_ID
@@ -3271,9 +3274,9 @@ export class CombatSim {
         if (remainingBudget <= 0) {
           return 0;
         }
-        bossProposedDmg = Math.min(dmg, remainingBudget);
+        bossBudgetCap = remainingBudget;
       }
-      const bossRes = this.resolveActiveBossIncomingDamage(enemy, bossProposedDmg);
+      const bossRes = this.resolveActiveBossIncomingDamage(enemy, dmg, bossBudgetCap);
       if (bossRes.appliedDamage === 0 && bossRes.triggeredPhase === 0) {
         return 0;
       }
@@ -6531,6 +6534,7 @@ export class CombatSim {
   private resolveActiveBossIncomingDamage(
     boss: EnemyEntity,
     proposedDamage: number,
+    maxDamageOverride?: number,
   ): { readonly appliedDamage: number; readonly triggeredPhase: number } {
     if (boss.kind === INK_SEA_LORD_ID) {
       const rt = this.bossRuntime;
@@ -6545,9 +6549,16 @@ export class CombatSim {
         1,
         Math.floor(boss.maxHp * INK_SEA_LORD_SINGLE_HIT_CAP_FRAC),
       );
+      const hardCap =
+        maxDamageOverride !== undefined
+          ? Math.max(0, Math.min(singleHitCap, maxDamageOverride))
+          : singleHitCap;
+      if (hardCap <= 0) {
+        return { appliedDamage: 0, triggeredPhase: 0 };
+      }
       const cappedDamage = Math.min(
         Math.max(1, Math.round(proposedDamage)),
-        singleHitCap,
+        hardCap,
       );
 
       const phase2Floor = Math.round(boss.maxHp * INK_SEA_LORD_PHASE2_HP_FRAC);
@@ -6619,7 +6630,12 @@ export class CombatSim {
     }
 
     if (boss.kind !== THOUSAND_LANTERNS_ID) {
-      const res = resolveBossIncomingDamage(boss, this.bossRuntime, proposedDamage);
+      const res = resolveBossIncomingDamage(
+        boss,
+        this.bossRuntime,
+        proposedDamage,
+        maxDamageOverride,
+      );
       return {
         appliedDamage: res.appliedDamage,
         triggeredPhase: res.triggeredPhase2 ? 2 : 0,
@@ -6637,9 +6653,16 @@ export class CombatSim {
       1,
       Math.floor(boss.maxHp * THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC),
     );
+    const hardCap =
+      maxDamageOverride !== undefined
+        ? Math.max(0, Math.min(singleHitCap, maxDamageOverride))
+        : singleHitCap;
+    if (hardCap <= 0) {
+      return { appliedDamage: 0, triggeredPhase: 0 };
+    }
     const cappedDamage = Math.min(
       Math.max(1, Math.round(proposedDamage)),
-      singleHitCap,
+      hardCap,
     );
 
     const phase2Floor = Math.ceil(boss.maxHp * THOUSAND_LANTERNS_PHASE2_HP_FRAC);

@@ -14,6 +14,8 @@ import {
   DEFAULT_ARENA_CONFIG,
   getNightDurationSec,
   getNightWaveSpec,
+  PAPER_JUDGE_EXPOSE_DAMAGE_MULT,
+  PAPER_JUDGE_EXPOSE_DURATION_SEC,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_KILL_INK_DROPS,
   PAPER_JUDGE_MAX_HP,
@@ -745,6 +747,9 @@ interface StubGraphicsRecord {
 
 interface StubTextRecord {
   text: string;
+  x: number;
+  y: number;
+  originY: number;
   uploadCount: number;
   visible: boolean;
   style: { color: string; stroke: string; strokeThickness: number };
@@ -754,12 +759,12 @@ interface StubTextRecord {
   setStroke(): StubTextRecord;
   setFontFamily(): StubTextRecord;
   setFontSize(): StubTextRecord;
-  setOrigin(): StubTextRecord;
+  setOrigin(_ox?: number, oy?: number): StubTextRecord;
   setDepth(): StubTextRecord;
   setScrollFactor(): StubTextRecord;
   setVisible(v: boolean): StubTextRecord;
   setAlpha(): StubTextRecord;
-  setPosition(): StubTextRecord;
+  setPosition(nx?: number, ny?: number): StubTextRecord;
   setScale(): StubTextRecord;
   setAngle(): StubTextRecord;
   setWordWrapWidth(): StubTextRecord;
@@ -863,6 +868,9 @@ function createPaperJudgeStubScene(width = 1280, height = 720) {
   const makeText = (text: string): StubTextRecord => {
     const t: StubTextRecord = {
       text,
+      x: 0,
+      y: 0,
+      originY: 0,
       uploadCount: 0,
       visible: true,
       style: { color: '#ffffff', stroke: '#1a1714', strokeThickness: 0 },
@@ -879,12 +887,20 @@ function createPaperJudgeStubScene(width = 1280, height = 720) {
       setStroke() { return t; },
       setFontFamily() { return t; },
       setFontSize() { return t; },
-      setOrigin() { return t; },
+      setOrigin(_ox?: number, oy?: number) {
+        if (typeof oy === 'number') t.originY = oy;
+        else if (typeof _ox === 'number') t.originY = _ox;
+        return t;
+      },
       setDepth() { return t; },
       setScrollFactor() { return t; },
       setVisible(v: boolean) { t.visible = v; return t; },
       setAlpha() { return t; },
-      setPosition() { return t; },
+      setPosition(nx?: number, ny?: number) {
+        if (typeof nx === 'number') t.x = nx;
+        if (typeof ny === 'number') t.y = ny;
+        return t;
+      },
       setScale() { return t; },
       setAngle() { return t; },
       setWordWrapWidth() { return t; },
@@ -1434,6 +1450,501 @@ describe('Night 7 Paper Judge Audiovisual Polish (Commit A)', () => {
     audio.resetTransient();
     audio.handleBossState(makeBossSnap(), 'combat');
     expect(spyEntrance).toHaveBeenCalledTimes(2);
+
+    audio.destroy();
+  });
+});
+
+describe('Night 7 Paper Judge Core Feel & 「收笔露绽」 Counter-Attack Window (Commit B)', () => {
+  it('opens 0.65s stationary expose window after P1 fan_barrage, ink_verdict_ring, and P2 Wave 2 (never between P2 Wave 1 & Wave 2), pauses on freeze, and amplifies damage by 1.20x without breaking caps/phase lock', () => {
+    expect(PAPER_JUDGE_EXPOSE_DURATION_SEC).toBeCloseTo(0.65, 5);
+    expect(PAPER_JUDGE_EXPOSE_DAMAGE_MULT).toBeCloseTo(1.2, 5);
+
+    // --- 1) Phase 1: fan_barrage -> expose(0.65s, rooted), summon_minions -> NO expose, ink_verdict_ring -> expose(0.65s) ---
+    const simP1 = new CombatSim({
+      seed: 'boss-n7-commit-b-p1-expose',
+      night: PAPER_JUDGE_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0 },
+    });
+    simP1.events.drain();
+    const p1 = simP1.getSnapshot().player;
+    const bossP1 = simP1.spawnBoss(PAPER_JUDGE_ID, p1.x + 360, p1.y);
+
+    let sawFanExpose = false;
+    let sawExposeStationary = false;
+    let sawSummonNoExpose = false;
+    let sawVerdictExpose = false;
+    let sawExposeAmp120 = false;
+    let sawExposeFreezePause = false;
+
+    for (let t = 0; t < 780; t++) {
+      const prevAttack = simP1.getSnapshot().boss?.attackKind ?? 'none';
+      simP1.step(IDLE);
+      simP1.events.drain();
+      const snap = simP1.getSnapshot();
+      const bSnap = snap.boss!;
+
+      if (prevAttack === 'fan_barrage' && bSnap.attackKind === 'none') {
+        expect(bSnap.exposeTimer).toBeCloseTo(PAPER_JUDGE_EXPOSE_DURATION_SEC, 4);
+        expect(bSnap.exposeDuration).toBeCloseTo(PAPER_JUDGE_EXPOSE_DURATION_SEC, 4);
+        sawFanExpose = true;
+
+        // Verify Boss stays strictly stationary during expose window even though player is > 230px away
+        const x0 = bossP1.x;
+        const y0 = bossP1.y;
+        simP1.step(IDLE);
+        simP1.events.drain();
+        expect(bossP1.x).toBeCloseTo(x0, 5);
+        expect(bossP1.y).toBeCloseTo(y0, 5);
+        sawExposeStationary = true;
+
+        // Verify freeze pauses exposeTimer cleanly
+        const expBeforeFreeze = simP1.getSnapshot().boss!.exposeTimer!;
+        bossP1.frozenTimer = 0.25;
+        simP1.step(IDLE);
+        simP1.events.drain();
+        expect(simP1.getSnapshot().boss!.exposeTimer).toBeCloseTo(expBeforeFreeze, 5);
+        bossP1.frozenTimer = 0;
+        sawExposeFreezePause = true;
+
+        // Verify 1.20x damage amplification during expose window (1000 raw -> 1200 actual)
+        const hpBefore = bossP1.hp;
+        simP1.spawnProjectile({
+          owner: 'player',
+          weaponId: 'ink_bolt',
+          x: bossP1.x,
+          y: bossP1.y,
+          vx: 0,
+          vy: 0,
+          radius: 12,
+          damage: 1000,
+          pierceLeft: 0,
+          bouncesLeft: 0,
+          lifetime: 0.5,
+          maxLifetime: 0.5,
+          knockback: 0,
+          critChance: 0,
+          critMult: 1,
+        });
+        simP1.step(IDLE);
+        simP1.events.drain();
+        expect(hpBefore - bossP1.hp).toBe(1200);
+        sawExposeAmp120 = true;
+      }
+
+      if (prevAttack === 'summon_minions' && bSnap.attackKind === 'none') {
+        expect(bSnap.exposeTimer ?? 0).toBe(0);
+        sawSummonNoExpose = true;
+      }
+
+      if (prevAttack === 'ink_verdict_ring' && bSnap.attackKind === 'none') {
+        expect(bSnap.exposeTimer).toBeCloseTo(PAPER_JUDGE_EXPOSE_DURATION_SEC, 4);
+        sawVerdictExpose = true;
+        break;
+      }
+    }
+
+    expect(sawFanExpose).toBe(true);
+    expect(sawExposeStationary).toBe(true);
+    expect(sawExposeFreezePause).toBe(true);
+    expect(sawExposeAmp120).toBe(true);
+    expect(sawSummonNoExpose).toBe(true);
+    expect(sawVerdictExpose).toBe(true);
+
+    // --- 2) Phase 2: fan_barrage opens expose ONLY after Wave 2 (NEVER between Wave 1 & Wave 2);
+    //        35% cap & 50% Phase 2 lock clear exposeTimer immediately on transition ---
+    const simP2 = new CombatSim({
+      seed: 'boss-n7-commit-b-p2-expose',
+      night: PAPER_JUDGE_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000, critChance: 0 },
+    });
+    simP2.events.drain();
+    const p2 = simP2.getSnapshot().player;
+    const bossP2 = simP2.spawnBoss(PAPER_JUDGE_ID, p2.x, p2.y - 260);
+
+    // Wait until P1 fan_barrage opens expose, then slam Boss with 2 huge hits -> verifies 35% cap (4725) & 50% lock clears expose!
+    for (let t = 0; t < 160; t++) {
+      simP2.step(IDLE);
+      simP2.events.drain();
+      if ((simP2.getSnapshot().boss?.exposeTimer ?? 0) > 0) break;
+    }
+    expect(simP2.getSnapshot().boss!.exposeTimer).toBeGreaterThan(0);
+
+    const hpFull = bossP2.hp;
+    const singleHitCap = Math.floor(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_SINGLE_HIT_CAP_FRAC);
+    const phase2Floor = Math.ceil(PAPER_JUDGE_MAX_HP * PAPER_JUDGE_PHASE2_HP_FRAC);
+    simP2.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: bossP2.x,
+      y: bossP2.y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      damage: 10_000,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.5,
+      maxLifetime: 0.5,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    simP2.step(IDLE);
+    simP2.events.drain();
+    // Even with 1.20x expose amp, single hit is STILL capped strictly at 35% (4725)!
+    expect(hpFull - bossP2.hp).toBe(singleHitCap);
+
+    // Second hit while still exposed triggers Phase 2 lock at 6750 AND zeroes exposeTimer immediately!
+    expect(simP2.getSnapshot().boss!.exposeTimer).toBeGreaterThan(0);
+    simP2.spawnProjectile({
+      owner: 'player',
+      weaponId: 'ink_bolt',
+      x: bossP2.x,
+      y: bossP2.y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      damage: 10_000,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 0.5,
+      maxLifetime: 0.5,
+      knockback: 0,
+      critChance: 0,
+      critMult: 1,
+    });
+    simP2.step(IDLE);
+    simP2.events.drain();
+    expect(bossP2.hp).toBe(phase2Floor);
+    expect(simP2.getSnapshot().boss!.phase).toBe(2);
+    expect(simP2.getSnapshot().boss!.phaseTransitionTimer).toBeGreaterThan(0);
+    expect(simP2.getSnapshot().boss!.exposeTimer ?? 0).toBe(0);
+
+    // Step through Phase 2 transition + Phase 2 fan_barrage Wave 1 -> verify expose stays 0 until Wave 2 finishes!
+    let sawP2Wave1ZeroExpose = false;
+    let sawP2Wave2OpensExpose = false;
+    for (let t = 0; t < 240; t++) {
+      const prevSnap = simP2.getSnapshot().boss!;
+      const prevAttackKind = prevSnap.attackKind;
+      // Capture aimLines length BEFORE step() since aimLines is mutated in place (zero-GC!)
+      const prevAimLen = prevSnap.aimLines.length;
+      simP2.step(IDLE);
+      simP2.events.drain();
+      const curSnap = simP2.getSnapshot().boss!;
+
+      if (prevAttackKind === 'fan_barrage' && curSnap.attackKind === 'none') {
+        expect(curSnap.aimLines).toHaveLength(9);
+        expect(curSnap.exposeTimer ?? 0).toBe(0);
+        sawP2Wave1ZeroExpose = true;
+      }
+
+      if (
+        prevAttackKind === 'none' &&
+        prevAimLen === 9 &&
+        curSnap.aimLines.length === 0
+      ) {
+        expect(curSnap.exposeTimer).toBeCloseTo(PAPER_JUDGE_EXPOSE_DURATION_SEC, 4);
+        sawP2Wave2OpensExpose = true;
+        break;
+      }
+    }
+    expect(sawP2Wave1ZeroExpose).toBe(true);
+    expect(sawP2Wave2OpensExpose).toBe(true);
+
+    // reset() and startNextNight() clear exposeTimer cleanly
+    simP2.reset();
+    expect(simP2.getSnapshot().boss).toBeNull();
+  });
+
+  it('roots Paper Judge during ink_verdict_ring windup, spares players at verdictR + 0.7*playerRadius, and clamps/mirrors summon_minions inside walls >= 72px from player', () => {
+    // --- 1) ink_verdict_ring: rooted during windup & 0 damage at verdictR + player.radius * 0.7 ---
+    const simV = new CombatSim({
+      seed: 'boss-n7-commit-b-verdict-fair',
+      night: PAPER_JUDGE_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000, dodge: 0 },
+    });
+    simV.events.drain();
+    const pv = simV.getSnapshot().player;
+    const verdictR = 170;
+    // Place Boss so player is at exact verdictR + player.radius * 0.7 (clearly outside the red ring, within old unfair radius!)
+    const safeOffset = verdictR + pv.radius * 0.7;
+    const bossV = simV.spawnBoss(PAPER_JUDGE_ID, pv.x + safeOffset, pv.y);
+    bossV.bossPatternIdx = 2; // ink_verdict_ring next!
+
+    let windupStartX = 0;
+    let windupStartY = 0;
+    let inVerdictWindup = false;
+    let verdictDetonated = false;
+    let playerHpBeforeDetonate = 0;
+
+    for (let t = 0; t < 160; t++) {
+      const prevKind = simV.getSnapshot().boss?.attackKind ?? 'none';
+      if (prevKind === 'ink_verdict_ring') {
+        playerHpBeforeDetonate = simV.getSnapshot().player.hp;
+      }
+      simV.step(IDLE);
+      simV.events.drain();
+      const snap = simV.getSnapshot();
+      const bSnap = snap.boss!;
+
+      if (bSnap.attackKind === 'ink_verdict_ring') {
+        if (!inVerdictWindup) {
+          inVerdictWindup = true;
+          windupStartX = bossV.x;
+          windupStartY = bossV.y;
+        } else {
+          // Completely rooted during ink_verdict_ring windup!
+          expect(bossV.x).toBeCloseTo(windupStartX, 5);
+          expect(bossV.y).toBeCloseTo(windupStartY, 5);
+        }
+      }
+
+      if (prevKind === 'ink_verdict_ring' && bSnap.attackKind === 'none') {
+        verdictDetonated = true;
+        // Player at verdictR + 0.7*playerRadius MUST take 0 verdict damage!
+        expect(snap.player.hp).toBe(playerHpBeforeDetonate);
+        break;
+      }
+    }
+    expect(inVerdictWindup).toBe(true);
+    expect(verdictDetonated).toBe(true);
+
+    // --- 2) summon_minions: strictly inside [wallInset + 28, dim - wallInset - 28] AND >= 72px from player ---
+    const simS = new CombatSim({
+      seed: 'boss-n7-commit-b-summon-fair',
+      night: PAPER_JUDGE_NIGHT,
+      nightDurationSec: 120,
+      startingWeapons: [],
+      startingStats: { maxHp: 5000 },
+    });
+    simS.events.drain();
+    const arena = simS.getSnapshot().arena;
+    // Place Boss near top-left corner wall AND stand player near its summon flank!
+    const bossS = simS.spawnBoss(
+      PAPER_JUDGE_ID,
+      arena.wallInset + PAPER_JUDGE_RADIUS + 8,
+      arena.wallInset + PAPER_JUDGE_RADIUS + 8,
+    );
+    bossS.bossPatternIdx = 1; // summon_minions next!
+    // Move player right beside the boss's flank where unguarded minions would spawn point-blank
+    const simPlayerRef = (simS as unknown as { player: { x: number; y: number } }).player;
+    simPlayerRef.x = bossS.x + 85;
+    simPlayerRef.y = bossS.y + 45;
+
+    let summoned = false;
+    for (let t = 0; t < 160; t++) {
+      const prevKind = simS.getSnapshot().boss?.attackKind ?? 'none';
+      const spawnSpy = vi.spyOn(simS, 'spawnEnemy');
+      simS.step(IDLE);
+      simS.events.drain();
+      const snap = simS.getSnapshot();
+      if (prevKind === 'summon_minions' && snap.boss?.attackKind === 'none') {
+        summoned = true;
+        const minWall = arena.wallInset + 28;
+        // Verify exact spawn coordinates passed into spawnEnemy BEFORE same-tick separation steps them
+        const summonCalls = spawnSpy.mock.calls;
+        expect(summonCalls.length).toBeGreaterThanOrEqual(3);
+        for (const call of summonCalls) {
+          const sx = call[1];
+          const sy = call[2];
+          expect(sx).toBeGreaterThanOrEqual(minWall);
+          expect(sx).toBeLessThanOrEqual(arena.width - minWall);
+          expect(sy).toBeGreaterThanOrEqual(minWall);
+          expect(sy).toBeLessThanOrEqual(arena.height - minWall);
+          expect(Math.hypot(sx - snap.player.x, sy - snap.player.y)).toBeGreaterThanOrEqual(72);
+        }
+        spawnSpy.mockRestore();
+        break;
+      }
+      spawnSpy.mockRestore();
+    }
+    expect(summoned).toBe(true);
+  });
+
+  it('renders warm-gold expose ring with zero danger-red, single-upload 「收笔露绽 · 易伤+20%」 label, bowed resting brush, and edge-triggers playBossExposeChime()', () => {
+    const { scene } = createPaperJudgeStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      hazardGraphics: StubGraphicsRecord;
+      bossExposeLabel: StubTextRecord;
+      bossBodySprite: { y: number };
+      bossBrushSprite: { y: number; rotation: number };
+    };
+
+    const sim = new CombatSim({
+      seed: 'boss-n7-commit-b-render-audio',
+      night: PAPER_JUDGE_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    const p = sim.getSnapshot().player;
+    const boss = sim.spawnBoss(PAPER_JUDGE_ID, p.x, p.y - 180);
+    const snap = sim.getSnapshot();
+    const baseBoss = snap.boss!;
+
+    // Finish entrance timer first
+    for (let i = 0; i < 30; i++) {
+      renderer.render({ ...snap, enemies: [boss], projectiles: [], hazards: [] }, 1 / 60);
+    }
+    expect(internal.bossExposeLabel.visible).toBe(false);
+
+    // Render exposed frame -> warm-gold cracked ring with ZERO 0xc8412d, bowed brush, and label text uploaded once!
+    const exposeSnap = {
+      ...snap,
+      enemies: [boss],
+      projectiles: [],
+      hazards: [],
+      boss: {
+        ...baseBoss,
+        attackKind: 'none' as const,
+        attackTelegraphProgress: 0,
+        aimLines: [],
+        exposeTimer: 0.45,
+        exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+      },
+    };
+    renderer.render(exposeSnap, 1 / 60);
+    expect(internal.hazardGraphics.strokeColors.length).toBeGreaterThan(10);
+    expect(internal.hazardGraphics.strokeColors).not.toContain(0xc8412d);
+    expect(internal.hazardGraphics.fillColors).not.toContain(0xc8412d);
+    expect(internal.hazardGraphics.strokeColors).toContain(0xfff3d6);
+    expect(internal.bossExposeLabel.visible).toBe(true);
+    expect(internal.bossExposeLabel.text).toBe('「收笔露绽 · 易伤+20%」');
+    expect(internal.bossExposeLabel.uploadCount).toBe(1);
+    expect(internal.bossBrushSprite.y).toBeGreaterThan(internal.bossBodySprite.y + 15);
+    expect(internal.bossBrushSprite.rotation).toBeGreaterThan(0.5);
+
+    // Second exposed frame does NOT re-upload label text (dirty-check!)
+    renderer.render(
+      { ...exposeSnap, boss: { ...exposeSnap.boss, exposeTimer: 0.2 } },
+      1 / 60,
+    );
+    expect(internal.bossExposeLabel.uploadCount).toBe(1);
+
+    // Off-screen Paper Judge hides expose label cleanly (avoids floating conflict with off-screen compass)
+    const cam = (scene as unknown as { cameras: { main: { scrollX: number; scrollY: number; width: number; height: number; zoom: number } } }).cameras.main;
+    const savedX = boss.x;
+    const savedY = boss.y;
+    boss.x = cam.scrollX + cam.width + 420;
+    boss.y = cam.scrollY + 200;
+    renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
+    expect(internal.bossExposeLabel.visible).toBe(false);
+
+    // Near top & bottom edges (including cam.zoom = 1.25): expose label stays strictly inside [topSafe, bottomSafe]
+    cam.zoom = 1.25;
+    const invZoom = 1 / cam.zoom;
+    const viewTopZ = cam.scrollY + cam.height * 0.5 * (1 - invZoom);
+    const topSafeZ = viewTopZ + (104 + 54) * invZoom;
+    const bottomSafeZ = viewTopZ + (cam.height - 190) * invZoom;
+    const labelHeightZ = 22 * invZoom;
+
+    // Top-edge Boss -> flips below (originY = 0), top edge >= topSafeZ & bottom edge <= bottomSafeZ
+    boss.x = cam.scrollX + cam.width * 0.5;
+    boss.y = viewTopZ + 40;
+    renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
+    expect(internal.bossExposeLabel.visible).toBe(true);
+    expect(internal.bossExposeLabel.originY).toBe(0);
+    expect(internal.bossExposeLabel.y).toBeGreaterThanOrEqual(topSafeZ - 0.1);
+    expect(internal.bossExposeLabel.y + labelHeightZ).toBeLessThanOrEqual(bottomSafeZ + 0.1);
+
+    // Bottom-edge Boss -> stays above (originY = 1), top edge >= topSafeZ & bottom edge <= bottomSafeZ
+    boss.y = viewTopZ + cam.height * invZoom - 30;
+    renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
+    expect(internal.bossExposeLabel.visible).toBe(true);
+    expect(internal.bossExposeLabel.originY).toBe(1);
+    expect(internal.bossExposeLabel.y - labelHeightZ).toBeGreaterThanOrEqual(topSafeZ - 0.1);
+    expect(internal.bossExposeLabel.y).toBeLessThanOrEqual(bottomSafeZ + 0.1);
+
+    // Restore zoom & Boss position
+    cam.zoom = 1;
+    boss.x = savedX;
+    boss.y = savedY;
+
+    // Expose ends -> label hides cleanly
+    renderer.render(
+      { ...exposeSnap, boss: { ...exposeSnap.boss, exposeTimer: 0 } },
+      1 / 60,
+    );
+    expect(internal.bossExposeLabel.visible).toBe(false);
+
+    // Teardown safety
+    renderer.resetTransientVfx(p.x, p.y);
+    expect(internal.bossExposeLabel.visible).toBe(false);
+    renderer.destroy();
+
+    // SynthAudio playBossExposeChime rising-edge verification + resetTransient() cleanup
+    const audio = new SynthAudio();
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      setTargetAtTime() {},
+    });
+    const fakeCtx = {
+      currentTime: 30,
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createGain: () => ({ gain: makeParam(), connect() {} }),
+      createBiquadFilter: () => ({ type: 'lowpass', Q: makeParam(), frequency: makeParam(), connect() {} }),
+      createBuffer: (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) }),
+      createBufferSource: () => ({ buffer: null, connect() {}, start() {}, stop() {} }),
+      createOscillator: () => ({ type: 'sine', frequency: makeParam(), connect() {}, start() {}, stop() {} }),
+    };
+    const audioInt = audio as unknown as { ctx: unknown; masterGain: unknown; noiseBuffer: unknown };
+    audioInt.ctx = fakeCtx;
+    audioInt.masterGain = { gain: makeParam(), connect() {} };
+    audioInt.noiseBuffer = { getChannelData: () => new Float32Array(64) };
+
+    const spyExpose = vi.spyOn(audio, 'playBossExposeChime');
+    const mkBoss = (exposeTimer: number): BossStateSnapshot => ({
+      enemyId: 777,
+      bossId: 'paper_judge',
+      nameZh: '纸面判官',
+      hp: 9000,
+      maxHp: 13500,
+      phase: 1,
+      maxPhases: 2,
+      phaseTransitionTimer: 0,
+      attackKind: 'none',
+      attackTelegraphProgress: 0,
+      aimLines: [],
+      exposeTimer,
+      exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+    });
+
+    audio.handleBossState(mkBoss(0), 'combat');
+    expect(spyExpose).toHaveBeenCalledTimes(0);
+
+    // Rising edge 0 -> 0.65 triggers ONCE
+    fakeCtx.currentTime += 0.5;
+    audio.handleBossState(mkBoss(0.65), 'combat');
+    fakeCtx.currentTime += 0.3;
+    audio.handleBossState(mkBoss(0.35), 'combat');
+    expect(spyExpose).toHaveBeenCalledTimes(1);
+
+    // Dropping to 0 then opening a new window triggers again
+    fakeCtx.currentTime += 0.4;
+    audio.handleBossState(mkBoss(0), 'combat');
+    fakeCtx.currentTime += 0.5;
+    audio.handleBossState(mkBoss(0.65), 'combat');
+    expect(spyExpose).toHaveBeenCalledTimes(2);
+
+    // resetTransient() resets trackedBossExposed cleanly
+    fakeCtx.currentTime += 0.5;
+    audio.resetTransient();
+    audio.handleBossState(mkBoss(0.65), 'combat');
+    expect(spyExpose).toHaveBeenCalledTimes(3);
 
     audio.destroy();
   });

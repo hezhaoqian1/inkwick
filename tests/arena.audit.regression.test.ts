@@ -1120,9 +1120,9 @@ describe('Audit Regression 4: Paper Judge Phase 2 Wave 2 freeze pause & staggere
       .getSnapshot()
       .projectiles.filter((pr) => pr.owner === 'enemy').length;
 
-    // Freeze the Boss for 20 ticks (0.333s > 0.24s Wave 2 delay) by refreshing frozenTimer each tick:
+    // Freeze the Boss for 22 ticks (0.367s > 0.30s Wave 2 delay) by refreshing frozenTimer each tick:
     // Wave 2 MUST NOT fire while Boss is frozen!
-    for (let t = 0; t < 20; t++) {
+    for (let t = 0; t < 22; t++) {
       boss.frozenTimer = 0.35;
       sim.step(IDLE);
       sim.events.drain();
@@ -1133,10 +1133,10 @@ describe('Audit Regression 4: Paper Judge Phase 2 Wave 2 freeze pause & staggere
       expect(sim.getSnapshot().boss!.aimLines).toHaveLength(9);
     }
 
-    // Clear freeze -> Wave 2 fires ~0.24s (14-16 ticks) later and clears aimLines immediately!
+    // Clear freeze -> Wave 2 fires ~0.30s (18 ticks) later and clears aimLines immediately!
     boss.frozenTimer = 0;
     let wave2Fired = false;
-    for (let t = 0; t < 25; t++) {
+    for (let t = 0; t < 28; t++) {
       const prevBullets = sim
         .getSnapshot()
         .projectiles.filter((pr) => pr.owner === 'enemy').length;
