@@ -14,6 +14,7 @@ import {
   MAX_NIGHTS,
   MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
+  type Card,
   type ElementType,
   type GamePhase,
   type HandType,
@@ -30,6 +31,7 @@ import {
   ENEMY_HP_NIGHT_BASE,
   WEAPON_DEFS,
   type CombatRunModifiers,
+  type CombatSnapshot,
   type InkWellspringState,
   type Night1LanternState,
 } from '../sim/combat';
@@ -92,6 +94,7 @@ import {
   ShopUI,
   WalkerSelectUI,
   type DailyChallengeViewInfo,
+  type Night1TutorialGuidance,
   type RunResultSummary,
   type RunStartPayload,
   type RunUnlockReward,
@@ -653,6 +656,7 @@ export function shouldResetOnboardingOnReplayCancel(params: {
   readonly preReplayNight: number | null;
   readonly preReplayTick: number | null;
   readonly onboardingActive: boolean;
+  readonly liveAutoDrawPaused?: boolean;
 }): {
   readonly resetTrackers: boolean;
   readonly resetGuide: boolean;
@@ -665,9 +669,14 @@ export function shouldResetOnboardingOnReplayCancel(params: {
   const stoppedEarlierTick =
     params.preReplayTick !== null && params.liveTick < params.preReplayTick;
   const resetTrackers = stoppedEarlierNight || stoppedEarlierTick;
+  // Never reset Night-1 onboarding back to hidden-hand `n1_move` if timed auto-draw has already resumed,
+  // otherwise `.iw-hand-dock` would re-hide while cards silently burn out off-screen.
+  const blockNight1HiddenHandReset =
+    params.liveNight === 1 && params.liveAutoDrawPaused === false;
   const resetGuide =
-    stoppedEarlierNight ||
-    (stoppedEarlierTick && params.liveNight <= 3 && params.onboardingActive);
+    !blockNight1HiddenHandReset &&
+    (stoppedEarlierNight ||
+      (stoppedEarlierTick && params.liveNight <= 3 && params.onboardingActive));
   return { resetTrackers, resetGuide };
 }
 
@@ -713,6 +722,148 @@ export function resolveCastDispatchAction(
   if (castCooldownRemaining <= 0) return 'dispatch';
   if (castCooldownRemaining <= CAST_COOLDOWN_EPSILON_SEC) return 'defer';
   return 'drop';
+}
+
+/**
+ * Pure helper: card auto-draw starts paused whenever Night-1 onboarding is active and
+ * will hide `.iw-hand-dock` during `n1_move` / `n1_dash` (regardless of URL debug overrides).
+ */
+export function resolveInitialAutoDrawPause(
+  night: number,
+  onboardingEnabled: boolean,
+): boolean {
+  return night === 1 && onboardingEnabled;
+}
+
+/**
+ * Pure helper: suppress the legacy `n1_shop` bottom-right onboarding slip when Night-1 ShopUI's
+ * 3-step interactive guide strip is active so newcomers never see two conflicting shop guides,
+ * while preserving Night 2's `n2_shop` 5-slot wick ordering slip.
+ */
+export function shouldSuppressOnboardingSlipForShopGuide(
+  phase: GamePhase,
+  night: number,
+  firstShopGuideActive: boolean,
+): boolean {
+  return phase === 'shop' && night === 1 && firstShopGuideActive;
+}
+
+/**
+ * Zero-allocation world-space AABB threat check for `.iw-hand-dock` translucency occlusion.
+ * Covers enemies (with telegraph radius), Boss aimLines, Boss floor danger zones
+ * (`lantern_cinder_zones` / `ink_tide_surge`), hostile projectiles, and Night-1/Wellspring beacons.
+ */
+export function hasHandDockThreat(
+  snap: CombatSnapshot,
+  worldLeft: number,
+  worldRight: number,
+  worldTop: number,
+  worldBottom: number,
+  arena?: { readonly height: number; readonly wallInset: number },
+): boolean {
+  const enemies = snap.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.hp <= 0) continue;
+    const r = e.telegraphRadius > e.radius ? e.telegraphRadius : e.radius;
+    if (
+      e.y + r >= worldTop &&
+      e.y - r <= worldBottom &&
+      e.x + r >= worldLeft &&
+      e.x - r <= worldRight
+    ) {
+      return true;
+    }
+  }
+
+  if (snap.boss) {
+    const aimLines = snap.boss.aimLines;
+    for (let i = 0; i < aimLines.length; i++) {
+      const ray = aimLines[i];
+      const minX = Math.min(ray.x1, ray.x2);
+      const maxX = Math.max(ray.x1, ray.x2);
+      const minY = Math.min(ray.y1, ray.y2);
+      const maxY = Math.max(ray.y1, ray.y2);
+      if (
+        maxY >= worldTop &&
+        minY <= worldBottom &&
+        maxX >= worldLeft &&
+        minX <= worldRight
+      ) {
+        return true;
+      }
+    }
+
+    const zones = snap.boss.zones;
+    if (zones && zones.length > 0) {
+      for (let i = 0; i < zones.length; i++) {
+        const z = zones[i];
+        const r = z.radius;
+        if (
+          z.y + r >= worldTop &&
+          z.y - r <= worldBottom &&
+          z.x + r >= worldLeft &&
+          z.x - r <= worldRight
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // Southern advancing Ink Sea shoreline: dim dock when player approaches south edge hidden under hand dock,
+    // without permanently dimming the hand while safely fighting in the center of the Phase-3 sanctuary.
+    const inkSeaInset = snap.boss.inkSeaInset ?? 0;
+    if (inkSeaInset > 0 && arena) {
+      const southSeaEdgeY = arena.height - arena.wallInset - inkSeaInset;
+      if (
+        southSeaEdgeY >= worldTop &&
+        southSeaEdgeY <= worldBottom &&
+        southSeaEdgeY - snap.player.y <= 210
+      ) {
+        return true;
+      }
+    }
+  }
+
+  const projectiles = snap.projectiles;
+  for (let i = 0; i < projectiles.length; i++) {
+    const pr = projectiles[i];
+    if (pr.owner !== 'enemy') continue;
+    if (
+      pr.y + pr.radius >= worldTop &&
+      pr.y - pr.radius <= worldBottom &&
+      pr.x + pr.radius >= worldLeft &&
+      pr.x - pr.radius <= worldRight
+    ) {
+      return true;
+    }
+  }
+
+  if (snap.night1Lantern) {
+    const nl = snap.night1Lantern;
+    if (
+      nl.y + nl.radius >= worldTop &&
+      nl.y - nl.radius <= worldBottom &&
+      nl.x + nl.radius >= worldLeft &&
+      nl.x - nl.radius <= worldRight
+    ) {
+      return true;
+    }
+  }
+
+  if (snap.inkWellspring) {
+    const iw = snap.inkWellspring;
+    if (
+      iw.y + iw.radius >= worldTop &&
+      iw.y - iw.radius <= worldBottom &&
+      iw.x + iw.radius >= worldLeft &&
+      iw.x - iw.radius <= worldRight
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -1079,6 +1230,11 @@ export class ArenaScene extends Phaser.Scene {
   private isNight1TutorialDeckRun = false;
   private night1TutorialPairCast = false;
   private night1TutorialStraightCast = false;
+  private cachedTutorialGuidanceHandRef: readonly Card[] | null = null;
+  private cachedTutorialGuidancePairCast = false;
+  private cachedTutorialGuidanceStraightCast = false;
+  private cachedTutorialGuidanceValue: Night1TutorialGuidance | null = null;
+  private activeFirstShopGuide = false;
   private suppressBuildDrawerSync = false;
 
   // Run session & meta progression state
@@ -1377,11 +1533,40 @@ export class ArenaScene extends Phaser.Scene {
     const initialStartingStats = applyStatModifiers(BASE_PLAYER_STATS, [
       initialWalkerDef.statModifiers,
     ]);
+    let initialNight1OpeningCardIds: string[] | undefined;
+    this.isNight1TutorialDeckRun = false;
+    if (!showWalkerSelect && !this.isDebugOverrideRun) {
+      const directSessionSetup = resolveRunSessionSetupForRun({
+        walkerId: this.currentWalkerId,
+        lampTier: this.currentLampRank,
+        seed,
+        save: this.metaSave,
+        ...(this.tutorialUrlOverride !== null
+          ? { tutorialOpening: this.tutorialUrlOverride }
+          : {}),
+      });
+      if (
+        directSessionSetup.isNight1TutorialDeck &&
+        directSessionSetup.night1OpeningCardIds &&
+        directSessionSetup.night1OpeningCardIds.length > 0
+      ) {
+        this.isNight1TutorialDeckRun = true;
+        initialNight1OpeningCardIds = directSessionSetup.night1OpeningCardIds.slice();
+      }
+    }
+    const pauseAutoDrawInitially = resolveInitialAutoDrawPause(
+      night ?? 1,
+      !showWalkerSelect && this.onboardingGuide.isActive(),
+    );
     const initialSetup: ReplayInitialSetup = {
       startingStats: initialStartingStats,
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialNight1OpeningCardIds
+        ? { night1OpeningCardIds: initialNight1OpeningCardIds }
+        : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
     };
 
     this.sim = new CombatSim({
@@ -1391,6 +1576,10 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialNight1OpeningCardIds
+        ? { night1OpeningCardIds: initialNight1OpeningCardIds }
+        : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
     });
     this.clock = new FixedStepClock();
     this.recorder = new ReplayRecorder(
@@ -1913,7 +2102,13 @@ export class ArenaScene extends Phaser.Scene {
       this.isSettingsModalOpen() ||
       this.isCodexModalOpen() ||
       hasPendingShopPack;
-    const slipSuppressed = this.combatOverlay?.hud.isBuildDrawerOpen() ?? false;
+    const slipSuppressed =
+      (this.combatOverlay?.hud.isBuildDrawerOpen() ?? false) ||
+      shouldSuppressOnboardingSlipForShopGuide(
+        snap.phase,
+        snap.night,
+        this.activeFirstShopGuide,
+      );
 
     const view = this.onboardingGuide.update({
       phase: snap.phase,
@@ -1933,6 +2128,14 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     this.onboardingHandHidden = view.hideHandDock;
+    if (
+      !this.replayPlayer &&
+      this.sim.isAutoDrawPaused() &&
+      !this.onboardingHandHidden
+    ) {
+      this.sim.setAutoDrawPaused(false);
+      this.recorder.recordAutoDrawResume(this.sim.getTick());
+    }
     this.arenaRenderer?.setOnboardingSlipVisible(view.visible);
     this.arenaRenderer?.setNightBannerSuppressed(
       view.visible || slipSuppressed || this.hasOpenModal(),
@@ -2214,15 +2417,31 @@ export class ArenaScene extends Phaser.Scene {
 
     const maxInterestOverride = this.sim.getMaxInterestOverride();
     const allHandBaseMultBonus = this.sim.getAllHandBaseMultBonus();
-    const tutorialGuidance =
+    let tutorialGuidance: Night1TutorialGuidance | null = null;
+    if (
       this.isNight1TutorialDeckRun &&
       snap.night === 1 &&
       !this.onboardingHandHidden
-        ? computeNight1TutorialGuidance(snap.cards.hand, {
-            pairCast: this.night1TutorialPairCast,
-            straightCast: this.night1TutorialStraightCast,
-          })
-        : null;
+    ) {
+      const handRef = snap.cards.hand;
+      if (
+        this.cachedTutorialGuidanceHandRef !== handRef ||
+        this.cachedTutorialGuidancePairCast !== this.night1TutorialPairCast ||
+        this.cachedTutorialGuidanceStraightCast !== this.night1TutorialStraightCast
+      ) {
+        this.cachedTutorialGuidanceHandRef = handRef;
+        this.cachedTutorialGuidancePairCast = this.night1TutorialPairCast;
+        this.cachedTutorialGuidanceStraightCast = this.night1TutorialStraightCast;
+        this.cachedTutorialGuidanceValue = computeNight1TutorialGuidance(handRef, {
+          pairCast: this.night1TutorialPairCast,
+          straightCast: this.night1TutorialStraightCast,
+        });
+      }
+      tutorialGuidance = this.cachedTutorialGuidanceValue;
+    } else if (this.cachedTutorialGuidanceHandRef !== null) {
+      this.cachedTutorialGuidanceHandRef = null;
+      this.cachedTutorialGuidanceValue = null;
+    }
 
     this.combatOverlay.update({
       hud: {
@@ -2450,84 +2669,14 @@ export class ArenaScene extends Phaser.Scene {
     const worldTop = dockTopY * invZoom + scrollY - HAND_DOCK_THREAT_PAD_PX;
     const worldBottom = dockBottomY * invZoom + scrollY + HAND_DOCK_THREAT_PAD_PX;
 
-    let occluded = false;
-
-    const enemies = snap.enemies;
-    for (let i = 0; i < enemies.length; i++) {
-      const e = enemies[i];
-      if (e.hp <= 0) continue;
-      const r = e.telegraphRadius > e.radius ? e.telegraphRadius : e.radius;
-      if (
-        e.y + r >= worldTop &&
-        e.y - r <= worldBottom &&
-        e.x + r >= worldLeft &&
-        e.x - r <= worldRight
-      ) {
-        occluded = true;
-        break;
-      }
-    }
-
-    if (!occluded && snap.boss && snap.boss.aimLines.length > 0) {
-      const aimLines = snap.boss.aimLines;
-      for (let i = 0; i < aimLines.length; i++) {
-        const ray = aimLines[i];
-        const minX = Math.min(ray.x1, ray.x2);
-        const maxX = Math.max(ray.x1, ray.x2);
-        const minY = Math.min(ray.y1, ray.y2);
-        const maxY = Math.max(ray.y1, ray.y2);
-        if (
-          maxY >= worldTop &&
-          minY <= worldBottom &&
-          maxX >= worldLeft &&
-          minX <= worldRight
-        ) {
-          occluded = true;
-          break;
-        }
-      }
-    }
-
-    if (!occluded) {
-      const projectiles = snap.projectiles;
-      for (let i = 0; i < projectiles.length; i++) {
-        const pr = projectiles[i];
-        if (pr.owner !== 'enemy') continue;
-        if (
-          pr.y + pr.radius >= worldTop &&
-          pr.y - pr.radius <= worldBottom &&
-          pr.x + pr.radius >= worldLeft &&
-          pr.x - pr.radius <= worldRight
-        ) {
-          occluded = true;
-          break;
-        }
-      }
-    }
-
-    if (!occluded && snap.night1Lantern) {
-      const nl = snap.night1Lantern;
-      if (
-        nl.y + nl.radius >= worldTop &&
-        nl.y - nl.radius <= worldBottom &&
-        nl.x + nl.radius >= worldLeft &&
-        nl.x - nl.radius <= worldRight
-      ) {
-        occluded = true;
-      }
-    }
-
-    if (!occluded && snap.inkWellspring) {
-      const iw = snap.inkWellspring;
-      if (
-        iw.y + iw.radius >= worldTop &&
-        iw.y - iw.radius <= worldBottom &&
-        iw.x + iw.radius >= worldLeft &&
-        iw.x - iw.radius <= worldRight
-      ) {
-        occluded = true;
-      }
-    }
+    const occluded = hasHandDockThreat(
+      snap,
+      worldLeft,
+      worldRight,
+      worldTop,
+      worldBottom,
+      this.sim.arena,
+    );
 
     if (occluded !== this.handThreatOccluded) {
       this.handThreatOccluded = occluded;
@@ -2605,6 +2754,12 @@ export class ArenaScene extends Phaser.Scene {
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
 
+    const showFirstShopGuide =
+      snap.night === 1 &&
+      (this.onboardingGuide.isActive() || this.isNight1TutorialDeckRun);
+    this.activeFirstShopGuide = showFirstShopGuide;
+    const shopUiUpdateOptions = { showFirstShopGuide };
+
     const ui = new ShopUI({
       onBuySlot: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2628,13 +2783,13 @@ export class ArenaScene extends Phaser.Scene {
                   : `已购入「${res.purchased.name}」`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onToggleLock: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
         this.shopState = toggleLockSlot(this.shopState, slotIndex);
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onReroll: () => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2651,7 +2806,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已刷新货架（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onPickPackCard: (choiceIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2668,7 +2823,7 @@ export class ArenaScene extends Phaser.Scene {
               : `已将「${pickedLabel}」收入牌组`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSkipPack: () => {
@@ -2681,7 +2836,7 @@ export class ArenaScene extends Phaser.Scene {
             ? '已跳过符牌包，保持精简牌组'
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onPickManual: (choiceIndex) => {
@@ -2699,7 +2854,7 @@ export class ArenaScene extends Phaser.Scene {
               : `研习秘籍：「${handLabel}」升至 Lv.${res.newLevel}！`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSkipManual: () => {
@@ -2712,7 +2867,7 @@ export class ArenaScene extends Phaser.Scene {
             ? '已跳过秘籍卷轴'
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
         this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onAddCard: () => {
@@ -2731,7 +2886,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已购入新符牌（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onIncinerateCard: (cardId) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2748,7 +2903,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onApplySeal: (cardId, seal) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2766,7 +2921,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `封蜡成功（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onDyeCard: (cardId, targetElement) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2784,7 +2939,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `染墨成功：转为「${ELEMENT_META[targetElement]?.name ?? targetElement}」（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onTuneCardRank: (cardId, delta) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2802,7 +2957,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `调点成功：点数 ${delta > 0 ? '+1' : '-1'}（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onDuplicateCard: (cardId) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2820,7 +2975,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `拓印成功：牌组新增 1 张复制符牌（消耗 ${res.cost} 墨）`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onReorderWicks: (fromIndex, toIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2831,7 +2986,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已调换灯芯顺位 #${fromIndex + 1} ↔ #${toIndex + 1}`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onSellWick: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2848,7 +3003,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已售出灯芯，返还 +${res.refund} 墨`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onSellWeapon: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -2863,7 +3018,7 @@ export class ArenaScene extends Phaser.Scene {
             ? `已售出兵刃，返还 +${res.refund} 墨`
             : formatShopErrorMessage(res.reason, res.error),
         );
-        ui.update(this.shopState, this.shopPlayer);
+        ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onNextNight: () => {
         this.commitShopAndStartNextNight();
@@ -2871,7 +3026,7 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     ui.mount(this.uiRoot);
-    ui.update(this.shopState, this.shopPlayer);
+    ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
     this.shopUI = ui;
     this.syncModalKeyboardCapture();
   }
@@ -2881,6 +3036,7 @@ export class ArenaScene extends Phaser.Scene {
       this.shopUI.destroy();
       this.shopUI = null;
     }
+    this.activeFirstShopGuide = false;
     this.shopState = null;
     this.shopPlayer = null;
     this.markViewportRectsDirty();
@@ -3109,12 +3265,21 @@ export class ArenaScene extends Phaser.Scene {
         ? sessionSetup.initialPlayer.extraStatModifiers.map((m) => ({ ...m }))
         : undefined;
     const runModifiers = buildCombatRunModifiersFromSetup(sessionSetup);
+    const onboardingEnabled = this.resolveRunOnboardingEnabled(
+      this.isDailyChallengeRun,
+      this.currentLampRank,
+    );
+    const pauseAutoDrawInitially = resolveInitialAutoDrawPause(
+      1,
+      onboardingEnabled,
+    );
 
     const initialSetup: ReplayInitialSetup = {
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
       ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3127,6 +3292,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
       ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
+      ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       ...(startingInk !== undefined ? { startingInk } : {}),
       ...(extraStatModifiers ? { extraStatModifiers } : {}),
       ...(runModifiers ? { runModifiers } : {}),
@@ -3154,12 +3320,7 @@ export class ArenaScene extends Phaser.Scene {
     this.audio.resetTransient();
     this.syncModalKeyboardCapture();
     this.drainAndDispatchEvents();
-    this.onboardingGuide.resetForNewRun(
-      this.resolveRunOnboardingEnabled(
-        this.isDailyChallengeRun,
-        this.currentLampRank,
-      ),
-    );
+    this.onboardingGuide.resetForNewRun(onboardingEnabled);
     this.resetOnboardingNightTrackers(nextSnap);
     this.arenaRenderer.render(nextSnap, 0, [], null);
     this.syncOnboarding(nextSnap, 0);
@@ -3461,6 +3622,12 @@ export class ArenaScene extends Phaser.Scene {
         }
 
         const nextTick = tick + 1;
+        if (
+          this.sim.isAutoDrawPaused() &&
+          this.replayPlayer.shouldResumeAutoDrawAtTick(tick)
+        ) {
+          this.sim.setAutoDrawPaused(false);
+        }
         const input = this.replayPlayer.getInputForTick(nextTick);
         const hasCast = Boolean(input.castIndices && input.castIndices.length > 0);
         let preCastRuns = 0;
@@ -3476,6 +3643,13 @@ export class ArenaScene extends Phaser.Scene {
         }
 
         let postSnap = this.drainAndDispatchEvents();
+        // Post-step boundary check handles recordings where autoDrawResumeTick === totalTicks
+        if (
+          this.sim.isAutoDrawPaused() &&
+          this.replayPlayer.shouldResumeAutoDrawAtTick(postSnap.tick)
+        ) {
+          this.sim.setAutoDrawPaused(false);
+        }
         if (postSnap.phase === 'shop') {
           const transition = this.replayPlayer.consumeNightTransition(
             postSnap.tick,
@@ -3630,6 +3804,9 @@ export class ArenaScene extends Phaser.Scene {
         ...(initialSetup?.night1OpeningCardIds
           ? { night1OpeningCardIds: initialSetup.night1OpeningCardIds }
           : {}),
+        ...(initialSetup?.pauseAutoDrawInitially
+          ? { pauseAutoDrawInitially: true }
+          : {}),
         ...(initialSetup?.startingInk !== undefined
           ? { startingInk: initialSetup.startingInk }
           : {}),
@@ -3650,6 +3827,12 @@ export class ArenaScene extends Phaser.Scene {
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
     this.clock.reset();
+    if (
+      this.sim.isAutoDrawPaused() &&
+      this.replayPlayer.shouldResumeAutoDrawAtTick(0)
+    ) {
+      this.sim.setAutoDrawPaused(false);
+    }
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
@@ -3715,6 +3898,11 @@ export class ArenaScene extends Phaser.Scene {
     const preservedShopTransitions = recording.shopTransitions?.filter(
       (tr) => tr.tick <= snap.tick,
     );
+    const preservedAutoDrawResumeTick =
+      recording.autoDrawResumeTick !== undefined &&
+      recording.autoDrawResumeTick <= snap.tick
+        ? recording.autoDrawResumeTick
+        : undefined;
     this.recorder = ReplayRecorder.fromRecording({
       ...recording,
       totalTicks: snap.tick,
@@ -3725,6 +3913,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(preservedShopTransitions && preservedShopTransitions.length > 0
         ? { shopTransitions: preservedShopTransitions }
         : { shopTransitions: undefined }),
+      autoDrawResumeTick: preservedAutoDrawResumeTick,
     });
     this.arenaRenderer.setReplayMode(false);
     if (wasExternalReplay) {
@@ -3822,6 +4011,10 @@ export class ArenaScene extends Phaser.Scene {
       const preservedShopTransitions = src.shopTransitions?.filter(
         (tr) => tr.tick <= curTick,
       );
+      const preservedAutoDrawResumeTick =
+        src.autoDrawResumeTick !== undefined && src.autoDrawResumeTick <= curTick
+          ? src.autoDrawResumeTick
+          : undefined;
       this.recorder = ReplayRecorder.fromRecording({
         ...src,
         totalTicks: curTick,
@@ -3832,6 +4025,7 @@ export class ArenaScene extends Phaser.Scene {
         ...(preservedShopTransitions && preservedShopTransitions.length > 0
           ? { shopTransitions: preservedShopTransitions }
           : { shopTransitions: undefined }),
+        autoDrawResumeTick: preservedAutoDrawResumeTick,
       });
     }
 
@@ -3842,6 +4036,7 @@ export class ArenaScene extends Phaser.Scene {
       preReplayNight: preNight,
       preReplayTick: preTick,
       onboardingActive: this.onboardingGuide.isActive(),
+      liveAutoDrawPaused: this.sim.isAutoDrawPaused(),
     });
     if (onboardingReset.resetTrackers) {
       this.resetOnboardingNightTrackers(liveSnap);
@@ -3887,11 +4082,19 @@ export class ArenaScene extends Phaser.Scene {
       const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
         walkerDef.statModifiers,
       ]);
-      resetInitialSetup = { startingStats };
+      const pauseAutoDrawInitially = resolveInitialAutoDrawPause(
+        1,
+        this.resolveRunOnboardingEnabled(false, 1),
+      );
+      resetInitialSetup = {
+        startingStats,
+        ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
+      };
       this.sim = new CombatSim({
         seed: this.currentSeed,
         walkerId: this.currentWalkerId,
         startingStats,
+        ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       });
     } else {
       this.sim.reset(this.currentSeed);

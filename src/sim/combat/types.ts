@@ -498,6 +498,8 @@ export interface CombatSimOptions {
   runModifiers?: CombatRunModifiers;
   /** Optional curated Night-1 tutorial opening card IDs (forwarded to CardEngine on Night 1 only). */
   night1OpeningCardIds?: readonly string[];
+  /** When true, card auto-draw starts paused until `setAutoDrawPaused(false)` (used while Night-1 onboarding hides the hand dock). */
+  pauseAutoDrawInitially?: boolean;
   cardEngine?: CardEnginePort;
   night?: number;
   nightDurationSec?: number;

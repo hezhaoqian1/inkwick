@@ -142,6 +142,8 @@ export interface ReplayInitialSetup {
   runModifiers?: CombatRunModifiers;
   /** Optional curated Night-1 tutorial opening card IDs (only active on fresh-save Night 1 runs). */
   night1OpeningCardIds?: string[];
+  /** When true, card auto-draw starts paused until `autoDrawResumeTick` (fresh Night-1 onboarding hidden hand). */
+  pauseAutoDrawInitially?: boolean;
 }
 
 export interface ReplayShopTransition {
@@ -161,6 +163,8 @@ export interface ReplayRecording {
   nextNightTicks?: number[];
   /** Optional sorted unique between-night Night Market snapshots applied before `startNextNight()`. */
   shopTransitions?: ReplayShopTransition[];
+  /** Optional simulation tick after which initially paused Night-1 card auto-draw resumed. */
+  autoDrawResumeTick?: number;
 }
 
 function normalizeZero(v: number): number {
@@ -405,6 +409,10 @@ function cloneInitialSetup(
     copy.night1OpeningCardIds = setup.night1OpeningCardIds.slice();
     hasAny = true;
   }
+  if (setup.pauseAutoDrawInitially === true) {
+    copy.pauseAutoDrawInitially = true;
+    hasAny = true;
+  }
   return hasAny ? copy : undefined;
 }
 
@@ -426,6 +434,9 @@ function cloneRecording(recording: ReplayRecording): ReplayRecording {
   if (recording.shopTransitions && recording.shopTransitions.length > 0) {
     copy.shopTransitions = recording.shopTransitions.map(cloneShopTransition);
   }
+  if (recording.autoDrawResumeTick !== undefined) {
+    copy.autoDrawResumeTick = recording.autoDrawResumeTick;
+  }
   return copy;
 }
 
@@ -443,6 +454,7 @@ export class ReplayRecorder {
   private readonly entries: ReplayInputEntry[] = [];
   private readonly nextNightTicks: number[] = [];
   private readonly shopTransitions: ReplayShopTransition[] = [];
+  private autoDrawResumeTick?: number;
   private lastMoveX = 0;
   private lastMoveY = 0;
 
@@ -489,6 +501,12 @@ export class ReplayRecorder {
           rec.recordNextNight(transition.tick, transition.snapshot);
         }
       }
+    }
+    if (
+      recording.autoDrawResumeTick !== undefined &&
+      recording.autoDrawResumeTick <= recording.totalTicks
+    ) {
+      rec.recordAutoDrawResume(recording.autoDrawResumeTick);
     }
     return rec;
   }
@@ -567,6 +585,17 @@ export class ReplayRecorder {
     }
   }
 
+  /** Record the simulation tick at which initially paused Night-1 card auto-draw resumed. */
+  recordAutoDrawResume(tick: number): void {
+    const safeTick = Math.max(0, Math.floor(Number.isFinite(tick) ? tick : 0));
+    if (safeTick > this.totalTicks) {
+      this.totalTicks = safeTick;
+    }
+    if (this.autoDrawResumeTick === undefined) {
+      this.autoDrawResumeTick = safeTick;
+    }
+  }
+
   getTotalTicks(): number {
     return this.totalTicks;
   }
@@ -587,6 +616,7 @@ export class ReplayRecorder {
     this.entries.length = 0;
     this.nextNightTicks.length = 0;
     this.shopTransitions.length = 0;
+    this.autoDrawResumeTick = undefined;
     this.lastMoveX = 0;
     this.lastMoveY = 0;
   }
@@ -608,6 +638,9 @@ export class ReplayRecorder {
     }
     if (this.shopTransitions.length > 0) {
       rec.shopTransitions = this.shopTransitions.map(cloneShopTransition);
+    }
+    if (this.autoDrawResumeTick !== undefined) {
+      rec.autoDrawResumeTick = this.autoDrawResumeTick;
     }
     return rec;
   }
@@ -659,6 +692,14 @@ export class ReplayPlayer {
 
   isComplete(tick: number): boolean {
     return tick >= this.recording.totalTicks;
+  }
+
+  /** True once `currentTick` reaches or passes the recorded Night-1 card auto-draw resume tick. */
+  shouldResumeAutoDrawAtTick(currentTick: number): boolean {
+    return (
+      this.recording.autoDrawResumeTick !== undefined &&
+      currentTick >= this.recording.autoDrawResumeTick
+    );
   }
 
   /** Non-consuming check for whether a recorded night transition is pending at or before `tick`. */
@@ -1121,6 +1162,18 @@ function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {
     }
   }
 
+  if (raw.pauseAutoDrawInitially !== undefined) {
+    if (typeof raw.pauseAutoDrawInitially !== 'boolean') {
+      throw new Error(
+        'Invalid replay initialSetup.pauseAutoDrawInitially: must be boolean',
+      );
+    }
+    if (raw.pauseAutoDrawInitially) {
+      setup.pauseAutoDrawInitially = true;
+      hasAny = true;
+    }
+  }
+
   return hasAny ? setup : undefined;
 }
 
@@ -1402,6 +1455,19 @@ export function parseReplay(json: string): ReplayRecording {
     }
   }
 
+  let autoDrawResumeTick: number | undefined;
+  if (obj.autoDrawResumeTick !== undefined) {
+    if (
+      typeof obj.autoDrawResumeTick !== 'number' ||
+      !Number.isInteger(obj.autoDrawResumeTick) ||
+      obj.autoDrawResumeTick < 0 ||
+      obj.autoDrawResumeTick > totalTicks
+    ) {
+      throw new Error('Invalid replay: autoDrawResumeTick must be integer in [0, totalTicks]');
+    }
+    autoDrawResumeTick = obj.autoDrawResumeTick;
+  }
+
   const result: ReplayRecording = {
     version: 1,
     seed: obj.seed,
@@ -1417,6 +1483,9 @@ export function parseReplay(json: string): ReplayRecording {
   }
   if (shopTransitions) {
     result.shopTransitions = shopTransitions;
+  }
+  if (autoDrawResumeTick !== undefined) {
+    result.autoDrawResumeTick = autoDrawResumeTick;
   }
   return result;
 }
