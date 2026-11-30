@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { WalkerId } from '../../src/sim/contracts';
 import { HudUI } from '../../src/ui/HudUI';
 import { RunResultUI } from '../../src/ui/RunResultUI';
@@ -448,6 +448,121 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(drawer.allText()).toContain('200% / 12');
       expect(drawer.allText()).not.toContain('213%');
       expect(drawer.allText()).not.toContain('/ 13');
+
+      // [跨组 60Hz 性能回归] 开抽屉期间高频变更 kills 与 wick.stacks 时原地更新标题 textContent，零 replaceChildren DOM 重建
+      const basePerfState = {
+        night: 12,
+        remainingSeconds: 27,
+        hp: 90,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 200,
+        maxInterestOverride: 0,
+        kills: 10,
+        walkerId: 'lantern_bearer' as WalkerId,
+        wicks: [
+          { id: 'wick_eternal_rime', sect: 'frost' as const, stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder' as const, stacks: 0 },
+        ],
+        stats: { drawSpeed: 1.6, handLimit: 11 },
+        weapons: summary.weapons,
+        ownedItemIds: summary.ownedItemIds,
+        manualLevels: summary.manualLevels,
+      };
+      hud.update(basePerfState);
+      // maxInterestOverride=0 时利息上限为 0，不应误挂 is-max 金高亮
+      expect(interestEl.textContent).toBe('下夜利息 +0');
+      expect(interestEl.classList.contains('is-max')).toBe(false);
+
+      const firstSecBefore = drawer.children[0]!;
+      const titleBefore = drawer.findAll((e) => e.classList.contains('iw-drawer-section-title'))[0]!;
+      expect(titleBefore.textContent).toBe('行者 · 提灯人（斩墨 10）');
+
+      const replaceSpy = vi.spyOn(drawer, 'replaceChildren');
+      try {
+        hud.update({
+          ...basePerfState,
+          remainingSeconds: 26.5,
+          kills: 11,
+          wicks: [
+            { id: 'wick_eternal_rime', sect: 'frost', stacks: 3 },
+            { id: 'wick_quick_draw', sect: 'thunder', stacks: 7 },
+          ],
+        });
+        hud.update({
+          ...basePerfState,
+          remainingSeconds: 26,
+          kills: 25,
+          wicks: [
+            { id: 'wick_eternal_rime', sect: 'frost', stacks: 9 },
+            { id: 'wick_quick_draw', sect: 'thunder', stacks: 12 },
+          ],
+        });
+        expect(replaceSpy).not.toHaveBeenCalled();
+        expect(drawer.children[0]).toBe(firstSecBefore);
+        expect(titleBefore.textContent).toBe('行者 · 提灯人（斩墨 25）');
+
+        // 切换行者属于结构变更 -> 重建抽屉，且后续原地更新斩墨数使用新行者名称
+        hud.update({
+          ...basePerfState,
+          walkerId: 'frost_wanderer',
+          kills: 25,
+        });
+        expect(replaceSpy).toHaveBeenCalledTimes(1);
+        const frostTitle = drawer.findAll((e) => e.classList.contains('iw-drawer-section-title'))[0]!;
+        expect(frostTitle.textContent).toBe('行者 · 寒江客（斩墨 25）');
+
+        hud.update({
+          ...basePerfState,
+          walkerId: 'frost_wanderer',
+          kills: 28,
+        });
+        expect(replaceSpy).toHaveBeenCalledTimes(1);
+        expect(frostTitle.textContent).toBe('行者 · 寒江客（斩墨 28）');
+
+        // 关开抽屉期间击杀上涨，重开后同步最新斩墨数并恢复零重建原地更新
+        hud.toggleBuildDrawer(false);
+        hud.update({
+          ...basePerfState,
+          walkerId: 'frost_wanderer',
+          kills: 40,
+        });
+        hud.toggleBuildDrawer(true);
+        const reopenedTitle = drawer.findAll((e) => e.classList.contains('iw-drawer-section-title'))[0]!;
+        expect(reopenedTitle.textContent).toBe('行者 · 寒江客（斩墨 40）');
+        const rebuildCountAfterReopen = replaceSpy.mock.calls.length;
+        hud.update({
+          ...basePerfState,
+          walkerId: 'frost_wanderer',
+          kills: 41,
+        });
+        expect(replaceSpy).toHaveBeenCalledTimes(rebuildCountAfterReopen);
+        expect(reopenedTitle.textContent).toBe('行者 · 寒江客（斩墨 41）');
+
+        // 边界防御：undefined / 0 / NaN / 负数 / 小数均归一化为非负整数，且连续 NaN 不击穿脏值缓存
+        hud.update({ ...basePerfState, walkerId: 'frost_wanderer', kills: 12.9 });
+        expect(reopenedTitle.textContent).toBe('行者 · 寒江客（斩墨 12）');
+        hud.update({ ...basePerfState, walkerId: 'frost_wanderer', kills: -3 });
+        expect(reopenedTitle.textContent).toBe('行者 · 寒江客（斩墨 0）');
+        hud.update({ ...basePerfState, walkerId: 'frost_wanderer', kills: Number.NaN });
+        expect(reopenedTitle.textContent).toBe('行者 · 寒江客（斩墨 0）');
+        let textWrites = 0;
+        let currentText = reopenedTitle.textContent;
+        Object.defineProperty(reopenedTitle, 'textContent', {
+          configurable: true,
+          get: () => currentText,
+          set: (v: string) => {
+            textWrites += 1;
+            currentText = v;
+          },
+        });
+        hud.update({ ...basePerfState, walkerId: 'frost_wanderer', kills: Number.NaN });
+        hud.update({ ...basePerfState, walkerId: 'frost_wanderer', kills: undefined });
+        expect(textWrites).toBe(0);
+        expect(replaceSpy).toHaveBeenCalledTimes(rebuildCountAfterReopen);
+      } finally {
+        replaceSpy.mockRestore();
+      }
     } finally {
       hud.destroy();
     }

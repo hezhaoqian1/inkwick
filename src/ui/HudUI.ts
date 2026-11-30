@@ -107,6 +107,9 @@ export class HudUI {
   private lastDashKey = '';
   private lastNightKey = '';
   private lastDrawerKey = '';
+  private drawerWalkerTitleEl: HTMLDivElement | null = null;
+  private drawerWalkerName = '';
+  private lastDrawerKills: number | null = null;
   // 60Hz 热路径 DOM 脏值缓存（仅展示值或状态变化时写入 DOM）
   private lastShowCorner: boolean | null = null;
   private lastHpTransform = '';
@@ -232,6 +235,8 @@ export class HudUI {
     this.drawerToggleBtn?.classList.toggle('is-active', next);
     if (next && this.lastState) {
       this.lastDrawerKey = '';
+      this.drawerWalkerTitleEl = null;
+      this.lastDrawerKills = null;
       this.renderBuildDrawer(this.lastState);
     }
     this.callbacks.onBuildDrawerToggle?.(next);
@@ -339,7 +344,7 @@ export class HudUI {
         let wickKey = '';
         for (let i = 0; i < wicks.length; i++) {
           const w = wicks[i]!;
-          wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.stacks}`;
+          wickKey += i > 0 ? `,${w.id}` : w.id;
         }
         const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${state.walkerId}|${state.maxInterestOverride ?? ''}|${wickKey}`;
         if (interestKey !== this.lastInterestKey) {
@@ -369,7 +374,7 @@ export class HudUI {
             this.lastInterestTitle = interestTitle;
             this.interestEl.title = interestTitle;
           }
-          const isMaxed = econ.interestEarned >= interestCap;
+          const isMaxed = interestCap > 0 && econ.interestEarned >= interestCap;
           if (isMaxed !== this.lastInterestMaxed) {
             this.lastInterestMaxed = isMaxed;
             this.interestEl.classList.toggle('is-max', isMaxed);
@@ -455,17 +460,33 @@ export class HudUI {
     const wicks = state.wicks ?? [];
     const weapons = state.weapons ?? [];
     const ownedItemIds = state.ownedItemIds ?? [];
-    const key = [
-      state.walkerId,
-      state.kills ?? 0,
-      wicks.map((w) => `${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`).join(','),
-      weapons.map((wp) => `${wp.id}:${wp.tier}`).join(','),
-      ownedItemIds.join(','),
-      summarizeDrawerManualLevels(state.manualLevels),
-      summarizeDrawerStats(state.stats),
-    ].join('|');
+    const kills = Number.isFinite(state.kills) ? Math.max(0, Math.floor(state.kills!)) : 0;
 
-    if (key === this.lastDrawerKey) return;
+    // 60Hz 热路径零数组分配脏键：剔除高频跳动的 kills 与未在抽屉展示的 wick.stacks，
+    // 仅在构筑结构变更时重建抽屉 DOM，斩墨数则原地更新 textContent
+    let wickKey = '';
+    for (let i = 0; i < wicks.length; i++) {
+      const w = wicks[i]!;
+      wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.secondarySect ?? ''}`;
+    }
+    let weaponKey = '';
+    for (let i = 0; i < weapons.length; i++) {
+      const wp = weapons[i]!;
+      weaponKey += `${i > 0 ? ',' : ''}${wp.id}:${wp.tier}`;
+    }
+    let itemKey = '';
+    for (let i = 0; i < ownedItemIds.length; i++) {
+      itemKey += i > 0 ? `,${ownedItemIds[i]!}` : ownedItemIds[i]!;
+    }
+    const key = `${state.walkerId}|${wickKey}|${weaponKey}|${itemKey}|${summarizeDrawerManualLevels(state.manualLevels)}|${summarizeDrawerStats(state.stats)}`;
+
+    if (key === this.lastDrawerKey) {
+      if (this.drawerWalkerTitleEl && kills !== this.lastDrawerKills) {
+        this.lastDrawerKills = kills;
+        this.drawerWalkerTitleEl.textContent = `行者 · ${this.drawerWalkerName}（斩墨 ${kills}）`;
+      }
+      return;
+    }
     this.lastDrawerKey = key;
 
     const doc = this.drawerEl.ownerDocument;
@@ -480,8 +501,18 @@ export class HudUI {
       return sec;
     };
 
-    // 1. 行者与属性
-    const walkerSec = makeSection(`行者 · ${walker.name}（斩墨 ${state.kills ?? 0}）`);
+    // 1. 行者与属性（缓存标题节点，便于 60Hz 击杀跳动原地改写 textContent）
+    const walkerSec = createEl(doc, 'div');
+    const walkerTitleEl = createEl(
+      doc,
+      'div',
+      'iw-drawer-section-title',
+      `行者 · ${walker.name}（斩墨 ${kills}）`,
+    );
+    walkerSec.appendChild(walkerTitleEl);
+    this.drawerWalkerTitleEl = walkerTitleEl;
+    this.drawerWalkerName = walker.name;
+    this.lastDrawerKills = kills;
     const walkerList = createEl(doc, 'div', 'iw-drawer-list');
     for (const p of walker.pros) {
       const row = createEl(doc, 'div', 'iw-drawer-row');
@@ -663,6 +694,9 @@ export class HudUI {
     this.lastDashKey = '';
     this.lastNightKey = '';
     this.lastDrawerKey = '';
+    this.drawerWalkerTitleEl = null;
+    this.drawerWalkerName = '';
+    this.lastDrawerKills = null;
     this.lastShowCorner = null;
     this.lastHpTransform = '';
     this.lastHpLow = null;
