@@ -100,6 +100,7 @@ function createInstrumentedScene() {
   const images: Array<{
     x: number;
     y: number;
+    depth: number;
     scaleX: number;
     scaleY: number;
     visible: boolean;
@@ -389,6 +390,7 @@ function createInstrumentedScene() {
         height: 720,
         scrollX: 0,
         scrollY: 0,
+        zoom: 1,
         setBounds() {},
       },
     },
@@ -799,9 +801,12 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
   it('supports optional T3/T4 harmonic accents in SynthAudio while remaining backward-compatible with zero-arg calls', () => {
     const createCountedOscAudio = () => {
       let oscCount = 0;
-      const makeParam = () => ({
+      const oscFreqs: number[] = [];
+      const makeParam = (onSet?: (v: number) => void) => ({
         value: 0,
-        setValueAtTime() {},
+        setValueAtTime(v: number) {
+          onSet?.(v);
+        },
         linearRampToValueAtTime() {},
         exponentialRampToValueAtTime() {},
         setTargetAtTime() {},
@@ -833,7 +838,7 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
           oscCount += 1;
           return {
             type: 'sine',
-            frequency: makeParam(),
+            frequency: makeParam((v) => oscFreqs.push(v)),
             connect() {},
             start() {},
             stop() {},
@@ -856,8 +861,10 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
           fakeCtx.currentTime += sec;
         },
         getOscCount: () => oscCount,
+        getOscFreqs: () => oscFreqs.slice(),
         resetOscCount: () => {
           oscCount = 0;
+          oscFreqs.length = 0;
         },
       };
     };
@@ -914,7 +921,7 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
     );
     expect(harness.getOscCount()).toBe(2);
 
-    // handleShockwaves also triggers T4 chime on newly spawned T4 bronze_bell shockwave
+    // [Audit P1-4] handleShockwaves MUST NOT double-fire bronze_bell chime (playBronzeBell owns its 587.33Hz harmonic)
     harness.advanceTime(1);
     harness.resetOscCount();
     harness.audio.handleShockwaves([
@@ -929,9 +936,194 @@ describe('8-Weapon T3 / T4 visual & audio mastery evolution', () => {
         duration: 0.36,
       },
     ]);
-    expect(harness.getOscCount()).toBeGreaterThanOrEqual(2);
+    expect(harness.getOscCount()).toBe(0);
+
+    // [Audit P1-4] handleShockwaves triggers T4 ember_blast chime at lantern_flame pitch (440Hz -> 660Hz fifth + 880Hz octave)
+    harness.advanceTime(1);
+    harness.resetOscCount();
+    harness.audio.handleShockwaves([
+      {
+        id: 902,
+        kind: 'ember_blast',
+        weaponTier: 4,
+        x: 400,
+        y: 300,
+        radius: 110,
+        timer: 0.3,
+        duration: 0.32,
+      },
+    ]);
+    expect(harness.getOscCount()).toBe(2);
+    expect(harness.getOscFreqs()).toContain(660);
+    expect(harness.getOscFreqs()).toContain(880);
+
+    // [Audit P1-4] handleEvents before handleShockwaves preserves primary weapon harmonic pitch (e.g. paper_umbrella 880Hz -> 1320Hz)
+    harness.advanceTime(1);
+    harness.resetOscCount();
+    harness.audio.handleEvents(
+      [
+        {
+          type: 'weapon_fired',
+          tick: 24,
+          weaponId: 'paper_umbrella',
+          x: 400,
+          y: 300,
+          targetX: 460,
+          targetY: 300,
+        },
+      ],
+      { paper_umbrella: 4 },
+    );
+    harness.audio.handleShockwaves([
+      {
+        id: 903,
+        kind: 'ember_blast',
+        weaponTier: 4,
+        x: 400,
+        y: 300,
+        radius: 110,
+        timer: 0.3,
+        duration: 0.32,
+      },
+    ]);
+    expect(harness.getOscFreqs()).toContain(1320);
+    expect(harness.getOscFreqs()).not.toContain(660);
 
     harness.audio.destroy();
+  });
+
+  it('Audit P1-2: keeps enemy danger projectiles above fxGraphics (depth 15.5 > 15) across pool reuse, frustum-culls off-screen T4 FX, and caps T4 outer rings above 32 on-screen shots', () => {
+    const { scene, graphicsList, images } = createInstrumentedScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const fxG = graphicsList.find((g) => g.depth === 15)!;
+    const hazardG = graphicsList.find((g) => g.depth === 5.5)!;
+    expect(fxG).toBeDefined();
+    expect(hazardG).toBeDefined();
+
+    const makeProj = (
+      id: number,
+      owner: 'player' | 'enemy',
+      x: number,
+      y: number,
+      vx: number,
+      weaponId?: 'talisman_dart',
+      weaponTier?: WeaponTier,
+    ): ProjectileEntity => ({
+      id,
+      owner,
+      ...(weaponId ? { weaponId } : {}),
+      ...(weaponTier ? { weaponTier } : {}),
+      x,
+      y,
+      vx,
+      vy: 0,
+      radius: owner === 'enemy' ? 7 : 5,
+      damage: owner === 'enemy' ? 14 : 30,
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      lifetime: 1,
+      maxLifetime: 1,
+      knockback: 40,
+      critChance: 0,
+      critMult: 1.5,
+      hitIds: [],
+    });
+
+    // 1) Enemy danger projectile renders at depth 15.5 (> fxGraphics depth 15), player projectile stays at depth 14
+    renderer.render(
+      makeBaseSnapshot({
+        player: { ...makeBaseSnapshot().player, x: 640, y: 360 },
+        projectiles: [
+          makeProj(1001, 'enemy', 680, 360, -180),
+          makeProj(1002, 'player', 620, 360, 420, 'talisman_dart', 4),
+        ],
+      }),
+      1 / 60,
+    );
+    const enemyImg = images.find((im) => im.visible && im.texture.key === 'proj_enemy');
+    const playerImg = images.find((im) => im.visible && im.texture.key === 'proj_dart');
+    expect(enemyImg?.depth).toBe(15.5);
+    expect(playerImg?.depth).toBe(14);
+    expect(enemyImg!.depth).toBeGreaterThan(fxG.depth);
+
+    // Return both sprites to pool, then spawn an enemy projectile that reuses a pooled player sprite -> depth MUST update to 15.5
+    renderer.render(
+      makeBaseSnapshot({
+        player: { ...makeBaseSnapshot().player, x: 640, y: 360 },
+        projectiles: [],
+      }),
+      1 / 60,
+    );
+    renderer.render(
+      makeBaseSnapshot({
+        player: { ...makeBaseSnapshot().player, x: 640, y: 360 },
+        projectiles: [makeProj(1003, 'enemy', 680, 360, -180)],
+      }),
+      1 / 60,
+    );
+    const reusedEnemy = images.find((im) => im.visible && im.texture.key === 'proj_enemy');
+    expect(reusedEnemy?.depth).toBe(15.5);
+
+    // 2) Off-screen T4 projectiles & T4 incense_burner hazards are frustum-culled (zero extra FX strokes)
+    renderer.render(
+      makeBaseSnapshot({
+        player: { ...makeBaseSnapshot().player, x: 200, y: 200 },
+        projectiles: Array.from({ length: 40 }, (_, idx) =>
+          makeProj(2000 + idx, 'player', 1550, 1150, 300, 'talisman_dart', 4),
+        ),
+        hazards: [
+          {
+            id: 2500,
+            kind: 'incense_smoke',
+            weaponId: 'incense_burner',
+            weaponTier: 4,
+            x: 1550,
+            y: 1150,
+            radius: 90,
+            timer: 3,
+            duration: 4,
+            tickInterval: 0.4,
+            tickAccum: 0,
+            damagePerTick: 10,
+            slowFactor: 0.65,
+            critChance: 0,
+            critMult: 1.5,
+            element: 'ember',
+          },
+        ],
+      }),
+      1 / 60,
+    );
+    const offScreenFxLines = fxG.lineBetweenCount;
+    const offScreenHazardCircles = hazardG.strokeCircleCount;
+
+    // 3) >32 on-screen T4 projectiles shed outer strokeCircle cleanly (cap at <= 32 projectile strokeCircles)
+    renderer.render(
+      makeBaseSnapshot({
+        player: { ...makeBaseSnapshot().player, x: 640, y: 360 },
+        projectiles: Array.from({ length: 50 }, (_, idx) =>
+          makeProj(
+            3000 + idx,
+            'player',
+            500 + (idx % 10) * 28,
+            300 + Math.floor(idx / 10) * 24,
+            300,
+            'talisman_dart',
+            4,
+          ),
+        ),
+      }),
+      1 / 60,
+    );
+    expect(offScreenFxLines).toBe(0);
+    expect(offScreenHazardCircles).toBe(0);
+    expect(fxG.lineBetweenCount).toBeGreaterThan(200);
+    expect(fxG.strokeCircleCount).toBeLessThanOrEqual(32);
+
+    renderer.destroy();
   });
 
   it('exposes CombatSim.getOwnedItemIds() in O(1) without allocating across applyShopSnapshot() and reset()', () => {

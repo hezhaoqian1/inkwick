@@ -254,7 +254,7 @@ export class SynthAudio {
         sawGuidingLantern = true;
       } else if (sw.kind === 'ink_wellspring_burst') {
         sawInkWellspring = true;
-      } else if (sw.kind === 'bronze_bell' || sw.kind === 'ember_blast') {
+      } else if (sw.kind === 'ember_blast') {
         const t = sw.weaponTier ?? 1;
         if (t > highestWeaponSwTier) {
           highestWeaponSwTier = t;
@@ -284,7 +284,8 @@ export class SynthAudio {
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
       if (ctx && this.masterGain) {
-        this.playWeaponTierHarmonic(ctx, ctx.currentTime, highestWeaponSwTier, 587.33);
+        // Match lantern_flame pitch (440.0Hz) for ember_blast shockwaves; bronze_bell plays its own 587.33Hz harmonic in playBronzeBell
+        this.playWeaponTierHarmonic(ctx, ctx.currentTime, highestWeaponSwTier, 440.0);
       }
     }
   }

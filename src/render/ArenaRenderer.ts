@@ -2725,9 +2725,28 @@ export class ArenaRenderer {
       this.drawInkSeaBoundary(g, boss);
     }
 
-    // 1. Incense Burner persistent ink-smoke fields (soft blue-charcoal slow/burn zones)
+    // Camera frustum bounds shared across ground hazards & enemy telegraphs (60Hz zero-alloc cull)
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
+    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
+    const viewMinX = hasCamCull ? cam.scrollX - 64 : -Infinity;
+    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 64 : Infinity;
+    const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
+    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
+
+    // 1. Incense Burner persistent ink-smoke fields (soft blue-charcoal slow/burn zones, frustum-culled)
     for (let i = 0; i < hazards.length; i++) {
       const h = hazards[i];
+      if (
+        hasCamCull &&
+        (h.x + h.radius < viewMinX ||
+          h.x - h.radius > viewMaxX ||
+          h.y + h.radius < viewMinY ||
+          h.y - h.radius > viewMaxY)
+      ) {
+        continue;
+      }
       const lifeRatio = h.duration > 0 ? clamp(h.timer / h.duration, 0, 1) : 1;
       const fade = lifeRatio < 0.2 ? lifeRatio / 0.2 : 1;
       const rot = this.renderTime * 0.7 + h.id * 1.3;
@@ -2789,14 +2808,6 @@ export class ArenaRenderer {
     }
 
     // 2. Grounded enemy telegraphs, shadow_umbrella 130° shield arc, haste winds & elite crowns
-    const cam = this.scene.cameras?.main;
-    const hasCamCull =
-      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
-    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
-    const viewMinX = hasCamCull ? cam.scrollX - 64 : -Infinity;
-    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 64 : Infinity;
-    const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
-    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
 
     let bossEntity: EnemyEntity | null = null;
     for (let i = 0; i < enemies.length; i++) {
@@ -4347,19 +4358,26 @@ export class ArenaRenderer {
       this.seenProjectileIds.add(proj.id);
 
       const texKey = this.getProjectileTextureKey(proj);
+      // Enemy danger projectiles stay strictly ABOVE fxGraphics (depth 15) so player T3/T4 weapon VFX never hide bullets
+      const targetDepth = proj.owner === 'enemy' ? 15.5 : 14;
       let sprite = this.projectileSprites.get(proj.id);
       if (!sprite) {
         sprite = this.projectilePool.pop();
         if (!sprite) {
           sprite = this.scene.add
             .image(proj.x, proj.y, texKey)
-            .setDepth(14);
+            .setDepth(targetDepth);
         } else {
-          sprite.setTexture(texKey).setVisible(true).setAlpha(1);
+          sprite.setTexture(texKey).setDepth(targetDepth).setVisible(true).setAlpha(1);
         }
         this.projectileSprites.set(proj.id, sprite);
-      } else if (sprite.texture.key !== texKey) {
-        sprite.setTexture(texKey);
+      } else {
+        if (sprite.texture.key !== texKey) {
+          sprite.setTexture(texKey);
+        }
+        if (sprite.depth !== targetDepth) {
+          sprite.setDepth(targetDepth);
+        }
       }
 
       let scale = 1.0;
@@ -4637,9 +4655,25 @@ export class ArenaRenderer {
       g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
     }
 
-    // Lightweight projectile wake trails + T3/T4 ink-gold mastery trails (zero alloc, §7 safe)
+    // Lightweight projectile wake trails + T3/T4 ink-gold mastery trails (zero alloc, frustum-culled, §7 safe)
+    const fxCam = this.scene.cameras?.main;
+    const hasFxCamCull =
+      fxCam !== undefined && fxCam.width > 0 && fxCam.height > 0 && fxCam.zoom > 0;
+    const fxInvZoom = hasFxCamCull ? 1 / fxCam.zoom : 1;
+    const fxMinX = hasFxCamCull ? fxCam.scrollX - 64 : -Infinity;
+    const fxMaxX = hasFxCamCull ? fxCam.scrollX + fxCam.width * fxInvZoom + 64 : Infinity;
+    const fxMinY = hasFxCamCull ? fxCam.scrollY - 64 : -Infinity;
+    const fxMaxY = hasFxCamCull ? fxCam.scrollY + fxCam.height * fxInvZoom + 64 : Infinity;
+    let onScreenT4ProjCount = 0;
+
     for (let i = 0; i < projectiles.length; i++) {
       const proj = projectiles[i];
+      if (
+        hasFxCamCull &&
+        (proj.x < fxMinX || proj.x > fxMaxX || proj.y < fxMinY || proj.y > fxMaxY)
+      ) {
+        continue;
+      }
       const pTier = proj.owner === 'player' ? (proj.weaponTier ?? 1) : 1;
       const hasBaseTrail =
         proj.reflected === true ||
@@ -4685,13 +4719,17 @@ export class ArenaRenderer {
         }
 
         if (pTier >= 4) {
+          onScreenT4ProjCount += 1;
           // Incandescent ivory-gold core streak + crisp 4-point mastery star glint
           g.lineStyle(1.6, 0xfff3d6, 0.92);
           g.lineBetween(proj.x - nx * 20, proj.y - ny * 20, proj.x, proj.y);
           this.drawFourPointStar(g, proj.x, proj.y, 6.2, 0xfff3d6, 0.92);
           if (proj.weaponId !== 'lantern_flame') {
-            g.lineStyle(1.2, PALETTE.lanternWarm, 0.65);
-            g.strokeCircle(proj.x, proj.y, proj.radius + 3.5);
+            // Gracefully shed outer ring stroke above 32 on-screen T4 projectiles to keep 60Hz vertex budget flat
+            if (onScreenT4ProjCount <= 32) {
+              g.lineStyle(1.2, PALETTE.lanternWarm, 0.65);
+              g.strokeCircle(proj.x, proj.y, proj.radius + 3.5);
+            }
           } else {
             g.fillStyle(0xfff3d6, 0.88);
             g.fillCircle(proj.x, proj.y, 3.6);
@@ -4878,7 +4916,7 @@ export class ArenaRenderer {
     g.fillStyle(PALETTE.lanternWarm, (0.16 + pulse * 0.08) * visAlpha);
     g.fillCircle(x, y, 28 + pulse * 5);
 
-    // 1b. Dashed outer cast-ignition perimeter (185px Path B range so players clearly see exact instant-ignite zone)
+    // 1b. Dashed outer cast-ignition perimeter (185px Path B range; chord lineBetween avoids 24 arc paths/frame)
     const castDashCount = 24;
     const castArcStep = (Math.PI * 2) / castDashCount;
     const castDashAlpha = (inCastRange ? 0.62 + pulse * 0.18 : 0.3) * visAlpha;
@@ -4886,9 +4924,12 @@ export class ArenaRenderer {
     for (let k = 0; k < castDashCount; k++) {
       const a0 = rot * 0.4 + k * castArcStep;
       const a1 = a0 + castArcStep * 0.48;
-      g.beginPath();
-      g.arc(x, y, NIGHT1_LANTERN_CAST_RANGE_PX, a0, a1, false);
-      g.strokePath();
+      g.lineBetween(
+        x + Math.cos(a0) * NIGHT1_LANTERN_CAST_RANGE_PX,
+        y + Math.sin(a0) * NIGHT1_LANTERN_CAST_RANGE_PX,
+        x + Math.cos(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
+        y + Math.sin(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
+      );
     }
 
     // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)
@@ -4999,6 +5040,27 @@ export class ArenaRenderer {
     }
 
     const cam = this.scene.cameras?.main;
+    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
+    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
+    if (hasCamViewport) {
+      const viewTop = cam.scrollY;
+      const viewBottom = cam.scrollY + cam.height * invZoom;
+      const viewLeft = cam.scrollX;
+      const viewRight = cam.scrollX + cam.width * invZoom;
+      // Hide world label when beacon disk is completely off-screen (player-side directional arrow guides back)
+      if (
+        y + radius < viewTop ||
+        y - radius > viewBottom ||
+        x + radius < viewLeft ||
+        x - radius > viewRight
+      ) {
+        if (this.night1LanternLabel.visible) {
+          this.night1LanternLabel.setVisible(false);
+        }
+        return;
+      }
+    }
+
     const hudBottomScreenY =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
@@ -5008,21 +5070,28 @@ export class ArenaRenderer {
     const topSafeScreenY = this.onboardingSlipVisible
       ? Math.max(174, hudBottomScreenY + 64)
       : Math.max(124, hudBottomScreenY + 14);
-    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY : topSafeScreenY;
+    const labelHeightWorld = 22 * invZoom;
+    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY * invZoom : topSafeScreenY;
     const placeBelow = y - radius - 28 < topSafeWorldY;
 
     let labelX = x;
     let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
-    if (cam) {
-      const halfPad = 132;
-      if (cam.width >= halfPad * 2) {
-        labelX = clamp(labelX, cam.scrollX + halfPad, cam.scrollX + cam.width - halfPad);
+    if (hasCamViewport) {
+      const halfPadWorld = 152 * invZoom;
+      const viewW = cam.width * invZoom;
+      if (viewW >= halfPadWorld * 2) {
+        labelX = clamp(labelX, cam.scrollX + halfPadWorld, cam.scrollX + viewW - halfPadWorld);
       } else {
-        labelX = cam.scrollX + cam.width * 0.5;
+        labelX = cam.scrollX + viewW * 0.5;
       }
+      const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
+      const bottomSafeWorldY = cam.scrollY + bottomSafeScreenY * invZoom;
       if (placeBelow) {
-        const bottomSafeWorldY = cam.scrollY + Math.max(topSafeScreenY + 24, cam.height - 178);
-        labelY = Math.min(labelY, bottomSafeWorldY);
+        const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
+        labelY = clamp(labelY, topSafeWorldY, maxBelowY);
+      } else {
+        const minAboveY = topSafeWorldY + labelHeightWorld;
+        labelY = clamp(labelY, minAboveY, Math.max(minAboveY, bottomSafeWorldY));
       }
     }
 
@@ -5068,7 +5137,7 @@ export class ArenaRenderer {
     g.fillStyle(WELLSPRING_JADE_MIST, (0.16 + pulse * 0.08) * visAlpha);
     g.fillCircle(x, y, 32 + pulse * 5);
 
-    // 1b. Rotating dashed outer instant-cast ring (195px Path B range)
+    // 1b. Rotating dashed outer instant-cast ring (195px Path B range; chord lineBetween avoids 28 arc paths/frame)
     const castDashCount = 28;
     const castArcStep = (Math.PI * 2) / castDashCount;
     const castDashAlpha = (inCastRange ? 0.68 + pulse * 0.16 : 0.34) * visAlpha;
@@ -5080,9 +5149,12 @@ export class ArenaRenderer {
     for (let k = 0; k < castDashCount; k++) {
       const a0 = -rot * 0.45 + k * castArcStep;
       const a1 = a0 + castArcStep * 0.48;
-      g.beginPath();
-      g.arc(x, y, INK_WELLSPRING_CAST_RANGE_PX, a0, a1, false);
-      g.strokePath();
+      g.lineBetween(
+        x + Math.cos(a0) * INK_WELLSPRING_CAST_RANGE_PX,
+        y + Math.sin(a0) * INK_WELLSPRING_CAST_RANGE_PX,
+        x + Math.cos(a1) * INK_WELLSPRING_CAST_RANGE_PX,
+        y + Math.sin(a1) * INK_WELLSPRING_CAST_RANGE_PX,
+      );
     }
 
     // 2. Crisp dark-ink calligraphy base circle + pine-jade rim + subtle warm-gold inner seal ring
@@ -5201,6 +5273,27 @@ export class ArenaRenderer {
     }
 
     const cam = this.scene.cameras?.main;
+    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
+    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
+    if (hasCamViewport) {
+      const viewTop = cam.scrollY;
+      const viewBottom = cam.scrollY + cam.height * invZoom;
+      const viewLeft = cam.scrollX;
+      const viewRight = cam.scrollX + cam.width * invZoom;
+      // Hide world label when beacon disk is completely off-screen (player-side directional arrow guides back)
+      if (
+        y + radius < viewTop ||
+        y - radius > viewBottom ||
+        x + radius < viewLeft ||
+        x - radius > viewRight
+      ) {
+        if (this.inkWellspringLabel.visible) {
+          this.inkWellspringLabel.setVisible(false);
+        }
+        return;
+      }
+    }
+
     const hudBottomScreenY =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
@@ -5210,21 +5303,28 @@ export class ArenaRenderer {
     const topSafeScreenY = this.onboardingSlipVisible
       ? Math.max(174, hudBottomScreenY + 64)
       : Math.max(124, hudBottomScreenY + 14);
-    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY : topSafeScreenY;
+    const labelHeightWorld = 22 * invZoom;
+    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY * invZoom : topSafeScreenY;
     const placeBelow = y - radius - 28 < topSafeWorldY;
 
     let labelX = x;
     let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
-    if (cam) {
-      const halfPad = 132;
-      if (cam.width >= halfPad * 2) {
-        labelX = clamp(labelX, cam.scrollX + halfPad, cam.scrollX + cam.width - halfPad);
+    if (hasCamViewport) {
+      const halfPadWorld = 152 * invZoom;
+      const viewW = cam.width * invZoom;
+      if (viewW >= halfPadWorld * 2) {
+        labelX = clamp(labelX, cam.scrollX + halfPadWorld, cam.scrollX + viewW - halfPadWorld);
       } else {
-        labelX = cam.scrollX + cam.width * 0.5;
+        labelX = cam.scrollX + viewW * 0.5;
       }
+      const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
+      const bottomSafeWorldY = cam.scrollY + bottomSafeScreenY * invZoom;
       if (placeBelow) {
-        const bottomSafeWorldY = cam.scrollY + Math.max(topSafeScreenY + 24, cam.height - 178);
-        labelY = Math.min(labelY, bottomSafeWorldY);
+        const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
+        labelY = clamp(labelY, topSafeWorldY, maxBelowY);
+      } else {
+        const minAboveY = topSafeWorldY + labelHeightWorld;
+        labelY = clamp(labelY, minAboveY, Math.max(minAboveY, bottomSafeWorldY));
       }
     }
 

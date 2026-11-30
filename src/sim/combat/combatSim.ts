@@ -409,6 +409,8 @@ export const INK_WELLSPRING_BURST_KNOCKBACK = 250;
 export const INK_WELLSPRING_MIN_DIST_PX = 210;
 export const INK_WELLSPRING_MAX_DIST_PX = 350;
 export const INK_WELLSPRING_WALL_MARGIN_PX = 150;
+export const INK_WELLSPRING_SOUTH_WALL_MARGIN_PX = 220;
+const INK_WELLSPRING_VIEWPORT_HALF_Y_PX = 220;
 
 export function isInkWellspringNight(night: number): boolean {
   for (let i = 0; i < INK_WELLSPRING_NIGHTS.length; i++) {
@@ -418,7 +420,7 @@ export function isInkWellspringNight(night: number): boolean {
 }
 
 export function getInkWellspringBurstDamage(night: number): number {
-  return 60 + night * 24;
+  return Math.round(52 * getEnemyHpScale(night));
 }
 
 export function getInkWellspringBonusInkDrops(night: number): number {
@@ -5373,6 +5375,7 @@ export class CombatSim {
         }
       }
       this.splitScratch.length = 0;
+      this.rebuildEnemyHash();
     }
   }
 
@@ -6221,39 +6224,39 @@ export class CombatSim {
       const minX = this.arena.wallInset + INK_WELLSPRING_WALL_MARGIN_PX;
       const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - INK_WELLSPRING_WALL_MARGIN_PX);
       const minY = this.arena.wallInset + INK_WELLSPRING_WALL_MARGIN_PX;
-      const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - INK_WELLSPRING_WALL_MARGIN_PX);
+      const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - INK_WELLSPRING_SOUTH_WALL_MARGIN_PX);
 
       const baseAng = this.rng.nextFloat(0, TWO_PI);
       const targetDist = this.rng.nextFloat(INK_WELLSPRING_MIN_DIST_PX, INK_WELLSPRING_MAX_DIST_PX);
 
       let bestX = clamp(this.player.x + Math.cos(baseAng) * targetDist, minX, maxX);
       let bestY = clamp(this.player.y + Math.sin(baseAng) * targetDist, minY, maxY);
-      let bestErr = Number.POSITIVE_INFINITY;
+      let bestScore = Number.POSITIVE_INFINITY;
 
-      // Deterministic 12-spoke search (zero extra RNG rolls) ensuring [210, 350]px from player & >= 150px wall clearance
+      // Deterministic 12-spoke search (zero extra RNG rolls) ensuring [210, 350]px from player,
+      // >= 150px/220px wall clearance, and preferring the clean 720p vertical play band (|dy| <= 220px).
       for (let k = 0; k < 12; k++) {
         const a = baseAng + (k / 12) * TWO_PI;
         const cx = clamp(this.player.x + Math.cos(a) * targetDist, minX, maxX);
         const cy = clamp(this.player.y + Math.sin(a) * targetDist, minY, maxY);
         const d = Math.hypot(cx - this.player.x, cy - this.player.y);
-        if (d >= INK_WELLSPRING_MIN_DIST_PX && d <= INK_WELLSPRING_MAX_DIST_PX) {
-          bestX = cx;
-          bestY = cy;
-          bestErr = 0;
-          break;
-        }
-        const err =
+        const rangeErr =
           d < INK_WELLSPRING_MIN_DIST_PX
             ? INK_WELLSPRING_MIN_DIST_PX - d
-            : d - INK_WELLSPRING_MAX_DIST_PX;
-        if (err < bestErr) {
-          bestErr = err;
+            : d > INK_WELLSPRING_MAX_DIST_PX
+              ? d - INK_WELLSPRING_MAX_DIST_PX
+              : 0;
+        const yBandErr = Math.max(0, Math.abs(cy - this.player.y) - INK_WELLSPRING_VIEWPORT_HALF_Y_PX);
+        const score = rangeErr * 1000 + yBandErr;
+        if (score < bestScore) {
+          bestScore = score;
           bestX = cx;
           bestY = cy;
+          if (score === 0) break;
         }
       }
 
-      if (bestErr > 0) {
+      if (bestScore > 0) {
         const centerX = this.arena.width * 0.5;
         const centerY = this.arena.height * 0.5;
         const toCx = centerX - this.player.x;
@@ -6263,13 +6266,15 @@ export class CombatSim {
           const fx = clamp(this.player.x + (toCx / toLen) * targetDist, minX, maxX);
           const fy = clamp(this.player.y + (toCy / toLen) * targetDist, minY, maxY);
           const fd = Math.hypot(fx - this.player.x, fy - this.player.y);
-          const fErr =
+          const fRangeErr =
             fd < INK_WELLSPRING_MIN_DIST_PX
               ? INK_WELLSPRING_MIN_DIST_PX - fd
               : fd > INK_WELLSPRING_MAX_DIST_PX
                 ? fd - INK_WELLSPRING_MAX_DIST_PX
                 : 0;
-          if (fErr < bestErr) {
+          const fYBandErr = Math.max(0, Math.abs(fy - this.player.y) - INK_WELLSPRING_VIEWPORT_HALF_Y_PX);
+          const fScore = fRangeErr * 1000 + fYBandErr;
+          if (fScore < bestScore) {
             bestX = fx;
             bestY = fy;
           }
@@ -6347,7 +6352,7 @@ export class CombatSim {
         this.applyDamageToEnemy(e, burstDamage, {
           crit: false,
           isSpell: false,
-          directional: true,
+          directional: false,
           fromX: wx,
           fromY: wy,
           knockback: INK_WELLSPRING_BURST_KNOCKBACK,

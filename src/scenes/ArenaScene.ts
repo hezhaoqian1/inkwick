@@ -3576,27 +3576,29 @@ export class ArenaScene extends Phaser.Scene {
     this.lastObservedPlayerHp = snap.player.hp;
     this.lastObservedTick = snap.tick;
 
+    if (events.length > 0) {
+      this.arenaRenderer.onSimEvents(events);
+      const tierCache = this.audioWeaponTiersCache;
+      tierCache.brush_edge = 1;
+      tierCache.talisman_dart = 1;
+      tierCache.lantern_flame = 1;
+      tierCache.bronze_bell = 1;
+      tierCache.paper_umbrella = 1;
+      tierCache.ink_bolt = 1;
+      tierCache.incense_burner = 1;
+      tierCache.abacus_bead = 1;
+      const equippedWeapons = snap.player.weapons;
+      for (let i = 0; i < equippedWeapons.length; i++) {
+        const w = equippedWeapons[i];
+        if (w.tier > tierCache[w.id]) {
+          tierCache[w.id] = w.tier;
+        }
+      }
+      this.audio.handleEvents(events, tierCache);
+    }
+
     this.audio.handleShockwaves(snap.shockwaves);
     if (events.length === 0) return snap;
-
-    this.arenaRenderer.onSimEvents(events);
-    const tierCache = this.audioWeaponTiersCache;
-    tierCache.brush_edge = 1;
-    tierCache.talisman_dart = 1;
-    tierCache.lantern_flame = 1;
-    tierCache.bronze_bell = 1;
-    tierCache.paper_umbrella = 1;
-    tierCache.ink_bolt = 1;
-    tierCache.incense_burner = 1;
-    tierCache.abacus_bead = 1;
-    const equippedWeapons = snap.player.weapons;
-    for (let i = 0; i < equippedWeapons.length; i++) {
-      const w = equippedWeapons[i];
-      if (w.tier > tierCache[w.id]) {
-        tierCache[w.id] = w.tier;
-      }
-    }
-    this.audio.handleEvents(events, tierCache);
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];

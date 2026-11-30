@@ -10,8 +10,10 @@ import {
   INK_WELLSPRING_MIN_DIST_PX,
   INK_WELLSPRING_NIGHTS,
   INK_WELLSPRING_RADIUS_PX,
+  INK_WELLSPRING_SOUTH_WALL_MARGIN_PX,
   INK_WELLSPRING_SPAWN_TIME_SEC,
   INK_WELLSPRING_WALL_MARGIN_PX,
+  getEnemyHpScale,
   getInkWellspringBonusInkDrops,
   getInkWellspringBurstDamage,
   isInkWellspringNight,
@@ -107,6 +109,8 @@ interface StubText {
 interface StubGraphics {
   strokeColors: number[];
   fillColors: number[];
+  arcCount: number;
+  lineBetweenCount: number;
   clear(): StubGraphics;
   setDepth(): StubGraphics;
   setScrollFactor(): StubGraphics;
@@ -173,9 +177,13 @@ function createFakePhaserScene() {
     const g: StubGraphics = {
       strokeColors: [],
       fillColors: [],
+      arcCount: 0,
+      lineBetweenCount: 0,
       clear() {
         g.strokeColors.length = 0;
         g.fillColors.length = 0;
+        g.arcCount = 0;
+        g.lineBetweenCount = 0;
         return g;
       },
       setDepth() { return g; },
@@ -199,11 +207,11 @@ function createFakePhaserScene() {
       strokeCircle() { g.strokeColors.push(activeLineColor); return g; },
       strokeEllipse() { g.strokeColors.push(activeLineColor); return g; },
       strokeTriangle() { g.strokeColors.push(activeLineColor); return g; },
-      lineBetween() { g.strokeColors.push(activeLineColor); return g; },
+      lineBetween() { g.lineBetweenCount += 1; g.strokeColors.push(activeLineColor); return g; },
       beginPath() { return g; },
       moveTo() { return g; },
       lineTo() { return g; },
-      arc() { return g; },
+      arc() { g.arcCount += 1; return g; },
       closePath() { return g; },
       strokePath() { g.strokeColors.push(activeLineColor); return g; },
       fillPath() { g.fillColors.push(activeFillColor); return g; },
@@ -452,7 +460,7 @@ describe('Mid/Late Milestone Mechanic — 聚墨阵眼 (Ink Wellspring)', () => 
     // Spawn two enemies near the wellspring and walk right into center to finish charging
     const e1 = sim.spawnEnemy('ink_spirit', ws.x + 55, ws.y, false);
     const e2 = sim.spawnEnemy('ink_spirit', ws.x - 55, ws.y, false);
-    expect(getInkWellspringBurstDamage(5)).toBe(60 + 5 * 24);
+    expect(getInkWellspringBurstDamage(5)).toBe(Math.round(52 * getEnemyHpScale(5)));
     expect(e1.hp).toBeLessThanOrEqual(getInkWellspringBurstDamage(5));
     expect(e2.hp).toBeLessThanOrEqual(getInkWellspringBurstDamage(5));
 
@@ -848,5 +856,186 @@ describe('Mid/Late Milestone Mechanic — 聚墨阵眼 (Ink Wellspring)', () => 
     ]);
     expect(oscCount).toBe(afterFirst);
     audio.destroy();
+  });
+
+  it('Audit P1-1/P1-3/P2-5/P2-6: scales exponentially on N18 (ignores umbrella directional shield), rebuilds enemyHash on Path B splits, clamps/hides labels symmetrically, and uses chord dashes', () => {
+    // 1) [P1-1] Exponential burst scaling clears N18 ink_spirit & front-facing shadow_umbrella (directional: false)
+    for (const night of INK_WELLSPRING_NIGHTS) {
+      expect(getInkWellspringBurstDamage(night)).toBe(Math.round(52 * getEnemyHpScale(night)));
+    }
+    const sim18 = new CombatSim({
+      seed: 'wellspring-n18-scaling',
+      night: 18,
+      startingStats: { maxHp: 99999, hpRegen: 500, moveSpeed: 380 },
+      startingWeapons: [],
+    });
+    expect(stepUntil(sim18, 60 * 19, () => sim18.getSnapshot().inkWellspring !== null)).toBe(true);
+    const ws18 = sim18.getSnapshot().inkWellspring!;
+    // South wall clearance aligns with 220px bottom hand-bar buffer
+    expect(ws18.y).toBeLessThanOrEqual(
+      sim18.getSnapshot().arena.height - sim18.getSnapshot().arena.wallInset - INK_WELLSPRING_SOUTH_WALL_MARGIN_PX + 0.1,
+    );
+
+    const n18Spirit = sim18.spawnEnemy('ink_spirit', ws18.x + 48, ws18.y, false);
+    const n18Umbrella = sim18.spawnEnemy('shadow_umbrella', ws18.x - 48, ws18.y, false);
+    // Face shadow_umbrella directly toward the wellspring center (angle = 0) to prove directional shield does NOT block burst
+    n18Umbrella.facingAngle = 0;
+    const spiritId = n18Spirit.id;
+    const umbrellaId = n18Umbrella.id;
+
+    for (let t = 0; t < 180; t++) {
+      const s = sim18.getSnapshot();
+      const dx = ws18.x - s.player.x;
+      const dy = ws18.y - s.player.y;
+      const d = Math.hypot(dx, dy);
+      sim18.step(d > 8 ? { moveX: dx / d, moveY: dy / d, dash: false } : IDLE);
+      if (sim18.getSnapshot().inkWellspringsLit === 1) break;
+    }
+    expect(sim18.getSnapshot().inkWellspringsLit).toBe(1);
+    const aliveIds = new Set(sim18.getSnapshot().enemies.map((e) => e.id));
+    expect(aliveIds.has(spiritId)).toBe(false);
+    expect(aliveIds.has(umbrellaId)).toBe(false);
+
+    // 2) [P2-5] Path B killing a splitting talisman_doll immediately rebuilds enemyHash in the same tick
+    const deck: Card[] = [
+      { id: 'sp_e7', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'sp_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'sp_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'sp_s3', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'sp_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'sp_f5', element: 'frost', rank: 5, seal: 'none' },
+    ];
+    const engine = new CardEngine({
+      deck,
+      rng: new SeededRng('wellspring-split-hash'),
+      walkerId: 'lantern_bearer',
+      openingDrawCount: 6,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+    });
+    const simSplit = new CombatSim({
+      seed: 'wellspring-split-hash-sim',
+      night: 5,
+      cardEngine: engine,
+      startingStats: { maxHp: 9999, hpRegen: 50, moveSpeed: 360 },
+      startingWeapons: [],
+      openingDrawCount: 6,
+    });
+    expect(stepUntil(simSplit, 60 * 19, () => simSplit.getSnapshot().inkWellspring !== null)).toBe(true);
+    const wsSplit = simSplit.getSnapshot().inkWellspring!;
+    // Walk within Path B cast range (150px) outside stand ring (110px)
+    const dxs = simSplit.getSnapshot().player.x - wsSplit.x;
+    const dys = simSplit.getSnapshot().player.y - wsSplit.y;
+    const lens = Math.max(1, Math.hypot(dxs, dys));
+    walkToward(simSplit, wsSplit.x + (dxs / lens) * 150, wsSplit.y + (dys / lens) * 150, 90);
+    const doll = simSplit.spawnEnemy('talisman_doll', wsSplit.x + 30, wsSplit.y, false);
+    const prevIds = new Set(simSplit.getSnapshot().enemies.map((e) => e.id));
+    const hand = simSplit.getSnapshot().cards.hand;
+    const pairIndices: number[] = [];
+    for (let i = 0; i < hand.length; i++) {
+      if (hand[i].rank === 7) pairIndices.push(i);
+    }
+    expect(pairIndices.length).toBe(2);
+    simSplit.step({ moveX: 0, moveY: 0, dash: false, castIndices: pairIndices });
+    expect(simSplit.getSnapshot().inkWellspringsLit).toBe(1);
+    const splitChildren = simSplit
+      .getSnapshot()
+      .enemies.filter((e) => e.isSplitChild && e.kind === 'talisman_doll' && !prevIds.has(e.id));
+    expect(splitChildren.length).toBeGreaterThanOrEqual(2);
+    expect(simSplit.getSnapshot().enemies.some((e) => e.id === doll.id)).toBe(false);
+    const internalHash = (
+      simSplit as unknown as { enemyHash: { queryCircle(x: number, y: number, r: number): Array<{ id: number }> } }
+    ).enemyHash;
+    for (const child of splitChildren) {
+      const found = internalHash.queryCircle(child.x, child.y, 48).some((e) => e.id === child.id);
+      expect(found).toBe(true);
+    }
+
+    // 3) [P1-3 + P2-6] Symmetric Y clamping (placeBelow & !placeBelow), off-screen hide, halfPad=152, chord dashes
+    const { scene, mainCam } = createFakePhaserScene();
+    const renderer = new ArenaRenderer(scene, { width: 1600, height: 1200, wallInset: 48 });
+    renderer.resetTransientVfx(640, 304);
+    const baseSnap = sim18.getSnapshot();
+    const internal = renderer as unknown as {
+      inkWellspringLabel: StubText;
+      hazardGraphics: StubGraphics;
+    };
+
+    // (a) North edge near top HUD (placeBelow = true) -> NEVER rides above topSafeWorldY (124px)
+    renderer.render(
+      {
+        ...baseSnap,
+        enemies: [],
+        projectiles: [],
+        shockwaves: [],
+        slashes: [],
+        spellEffects: [],
+        player: { ...baseSnap.player, x: 640, y: 304 },
+        inkWellspring: {
+          ...ws18,
+          x: 640,
+          y: -10, // center just above scrollY=0, bottom rim (100) still inside viewport
+          playerInside: false,
+          chargeSec: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.visible).toBe(true);
+    expect(internal.inkWellspringLabel.originY).toBe(0);
+    expect(internal.inkWellspringLabel.y).toBeGreaterThanOrEqual(mainCam.scrollY + 124);
+    // [P2-6] 28 dashed segments rendered via lineBetween chords, NOT 28 arc() paths
+    expect(internal.hazardGraphics.arcCount).toBeLessThanOrEqual(4);
+    expect(internal.hazardGraphics.lineBetweenCount).toBeGreaterThanOrEqual(28);
+
+    // (b) South edge near bottom hand dock (placeBelow = false) -> NEVER sinks below bottomSafeWorldY (720 - 178 = 542)
+    renderer.render(
+      {
+        ...baseSnap,
+        enemies: [],
+        projectiles: [],
+        shockwaves: [],
+        slashes: [],
+        spellEffects: [],
+        player: { ...baseSnap.player, x: 640, y: 304 },
+        inkWellspring: {
+          ...ws18,
+          x: mainCam.scrollX + 20, // left edge tests halfPad >= 152
+          y: mainCam.scrollY + 690, // disk partially visible at bottom; y - 120 = 570 would sink behind hand bar without clamp!
+          playerInside: false,
+          chargeSec: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.visible).toBe(true);
+    expect(internal.inkWellspringLabel.originY).toBe(1);
+    expect(internal.inkWellspringLabel.x).toBeGreaterThanOrEqual(mainCam.scrollX + 152);
+    expect(internal.inkWellspringLabel.y).toBeLessThanOrEqual(mainCam.scrollY + mainCam.height - 178);
+
+    // (c) Completely off-screen beacon disk -> hides world label cleanly
+    renderer.render(
+      {
+        ...baseSnap,
+        enemies: [],
+        projectiles: [],
+        shockwaves: [],
+        slashes: [],
+        spellEffects: [],
+        player: { ...baseSnap.player, x: 640, y: 304 },
+        inkWellspring: {
+          ...ws18,
+          x: 640,
+          y: mainCam.scrollY - 220, // y + radius (-110) < scrollY -> completely offscreen north
+          playerInside: false,
+          chargeSec: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.visible).toBe(false);
+
+    renderer.destroy();
   });
 });
