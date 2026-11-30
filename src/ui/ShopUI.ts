@@ -852,6 +852,13 @@ export class ShopUI {
     const rerollBtn = createEl(doc, 'button', 'iw-btn-ghost', rerollLabel);
     rerollBtn.type = 'button';
     rerollBtn.disabled = !canReroll;
+    const nextRerollPrice = getCurrentRerollPrice(
+      { ...state, rerollCount: state.rerollCount + 1 },
+      player,
+    );
+    rerollBtn.title = hasPending
+      ? '请先完成或跳过当前符牌包/秘籍选择'
+      : `本夜已刷新 ${state.rerollCount} 次；下次再刷需 ${nextRerollPrice} 墨（第 3 夜起第 4 刷加速涨价，5 杂共鸣首刷免费）`;
     rerollBtn.addEventListener('click', () => this.callbacks.onReroll?.());
 
     this.shelfFooterEl.append(toast, rerollBtn);

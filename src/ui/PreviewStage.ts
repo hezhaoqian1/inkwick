@@ -701,6 +701,7 @@ export function mountCardsPreviewStage(
 
   const walkerSelectUI = new WalkerSelectUI({
     onStartRun: (payload) => applyRunStart(payload),
+    onOpenCodex: () => openCodexModal(),
     onOpenSettings: () => openSettingsModal(),
     onClose: () => closeWalkerModal(),
   });

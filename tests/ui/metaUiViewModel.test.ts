@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WalkerId } from '../../src/sim/contracts';
 import { HudUI } from '../../src/ui/HudUI';
 import { RunResultUI } from '../../src/ui/RunResultUI';
+import { WalkerSelectUI } from '../../src/ui/WalkerSelectUI';
 import { META_STYLE_ELEMENT_ID } from '../../src/ui/metaStyles';
 import {
   DEFAULT_ACCESSIBILITY_SETTINGS,
@@ -277,7 +278,12 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
         this.parent.children = this.parent.children.filter((c) => c !== this);
         this.parent = null;
       }
-      addEventListener(): void {}
+      listeners = new Map<string, Array<(e?: unknown) => void>>();
+      addEventListener(type: string, fn: (e?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
       findAll(pred: (el: MockEl) => boolean): MockEl[] {
         const res: MockEl[] = [];
         if (pred(this)) res.push(this);
@@ -444,6 +450,43 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(drawer.allText()).not.toContain('/ 13');
     } finally {
       hud.destroy();
+    }
+
+    // WalkerSelectUI 支持可选 onOpenCodex 回调（向后兼容：传入时在顶栏渲染「墨烛图鉴」，未传时不渲染）
+    let codexClicks = 0;
+    const wsRootWithCodex = new MockEl(doc, 'div');
+    const wsWithCodex = new WalkerSelectUI({
+      onOpenCodex: () => {
+        codexClicks += 1;
+      },
+      onOpenSettings: () => {},
+    });
+    wsWithCodex.mount(wsRootWithCodex as unknown as HTMLElement);
+    try {
+      const codexBtn = wsRootWithCodex.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent === '墨烛图鉴',
+      )[0];
+      expect(codexBtn).toBeDefined();
+      const settingsBtn = wsRootWithCodex.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent === '音效与无障碍',
+      )[0];
+      expect(settingsBtn).toBeDefined();
+      codexBtn!.listeners.get('click')?.forEach((fn) => fn({ target: codexBtn }));
+      expect(codexClicks).toBe(1);
+    } finally {
+      wsWithCodex.destroy();
+    }
+
+    const wsRootNoCodex = new MockEl(doc, 'div');
+    const wsNoCodex = new WalkerSelectUI({ onOpenSettings: () => {} });
+    wsNoCodex.mount(wsRootNoCodex as unknown as HTMLElement);
+    try {
+      const codexBtns = wsRootNoCodex.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent === '墨烛图鉴',
+      );
+      expect(codexBtns).toHaveLength(0);
+    } finally {
+      wsNoCodex.destroy();
     }
   });
 });

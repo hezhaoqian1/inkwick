@@ -660,6 +660,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(rerollBtnNormal.textContent).toBe(
       `刷新货架 · ${getCurrentRerollPrice(normalState, basePlayer)} 墨`,
     );
+    expect(rerollBtnNormal.title).toContain('下次再刷需 6 墨');
 
     // 1b. [P0-2] 每日异象「惜墨守财」maxInterestOverride=2：余额 150 墨在顶栏精确封顶 +2 并高亮 .is-max
     const miserPlayer = { ...basePlayer, inkDrops: 150 };
