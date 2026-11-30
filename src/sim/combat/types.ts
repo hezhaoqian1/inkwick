@@ -1,3 +1,5 @@
+import type { StatModifierSet } from '../../data/walkers';
+import type { CombatRunModifiers } from '../core';
 import type {
   BossId,
   Card,
@@ -480,6 +482,8 @@ export interface CombatSnapshot {
   readonly inkWellspringsLit: number;
 }
 
+export type { CombatRunModifiers };
+
 export interface CombatSimOptions {
   seed?: string | number;
   arena?: Partial<ArenaConfig>;
@@ -488,6 +492,10 @@ export interface CombatSimOptions {
   startingWeapons?: readonly WeaponInstance[];
   startingWicks?: readonly WickState[];
   startingManualLevels?: Partial<ManualLevelMap>;
+  startingDeck?: readonly Card[];
+  startingInk?: number;
+  extraStatModifiers?: readonly StatModifierSet[];
+  runModifiers?: CombatRunModifiers;
   cardEngine?: CardEnginePort;
   night?: number;
   nightDurationSec?: number;

@@ -9,6 +9,7 @@ export {
   parseReplay,
 } from './replay';
 export type {
+  CombatRunModifiers,
   ReplayInitialSetup,
   ReplayInputEntry,
   ReplayRecording,

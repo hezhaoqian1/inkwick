@@ -19,6 +19,7 @@ import {
   evaluateInkSealBurn,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
   MAX_SPELL_AOE_RADIUS_MULT,
+  type HandBaseStats,
 } from '../cards';
 import {
   FIXED_DT,
@@ -33,6 +34,7 @@ import {
   type EnemyAffix,
   type EnemyId,
   type GamePhase,
+  type HandType,
   type InputFrame,
   type ManualLevelMap,
   type PlayerStats,
@@ -61,6 +63,7 @@ import {
   DASH_RECHARGE_SEC,
   DASH_SPEED,
   DODGE_CAP,
+  ENEMY_HP_NIGHT_BASE,
   getEnemyDamageScale,
   getEnemyDef,
   getEnemyHpScale,
@@ -87,6 +90,7 @@ import {
   type BossAttackKind,
   type BossStateSnapshot,
   type CardStateSnapshot,
+  type CombatRunModifiers,
   type CombatSimOptions,
   type CombatSnapshot,
   type EnemyAiState,
@@ -109,6 +113,7 @@ import {
   isBossNightNumber,
   MAX_ACTIVE_ENEMIES,
   pickWaveSpawnBatch,
+  type WaveSpawnModifiers,
 } from './waves';
 import {
   buildBossSnapshot,
@@ -684,6 +689,72 @@ function createDefaultManualLevels(
   };
 }
 
+interface ResolvedCombatRunModifiers {
+  readonly eliteSpawnRateDelta: number;
+  readonly dualAffixEliteRate: number;
+  readonly enemyMoveSpeedMult: number;
+  readonly enemyProjectileSpeedMult: number;
+  readonly enemyHpNightGrowthFactor: number;
+  readonly eliteInkDropMult: number;
+  readonly bossHpMult: number;
+  readonly bossAttackRateMult: number;
+  readonly bossPhase3SpeedMult: number;
+  readonly allHandBaseMultBonus: number;
+  readonly maxInterestOverride: number | undefined;
+}
+
+function resolveCombatRunModifiers(
+  raw?: CombatRunModifiers,
+): ResolvedCombatRunModifiers {
+  const posMult = (v: number | undefined): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 1;
+  const nonNeg = (v: number | undefined): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+  const hpGrowth =
+    typeof raw?.enemyHpNightGrowthFactor === 'number' &&
+    Number.isFinite(raw.enemyHpNightGrowthFactor) &&
+    raw.enemyHpNightGrowthFactor > 0
+      ? raw.enemyHpNightGrowthFactor
+      : ENEMY_HP_NIGHT_BASE;
+  const maxInterestOverride =
+    typeof raw?.maxInterestOverride === 'number' &&
+    Number.isFinite(raw.maxInterestOverride) &&
+    raw.maxInterestOverride >= 0
+      ? Math.floor(raw.maxInterestOverride)
+      : undefined;
+  return {
+    eliteSpawnRateDelta: nonNeg(raw?.eliteSpawnRateDelta),
+    dualAffixEliteRate: clamp(nonNeg(raw?.dualAffixEliteRate), 0, 1),
+    enemyMoveSpeedMult: posMult(raw?.enemyMoveSpeedMult),
+    enemyProjectileSpeedMult: posMult(raw?.enemyProjectileSpeedMult),
+    enemyHpNightGrowthFactor: hpGrowth,
+    eliteInkDropMult: posMult(raw?.eliteInkDropMult),
+    bossHpMult: posMult(raw?.bossHpMult),
+    bossAttackRateMult: posMult(raw?.bossAttackRateMult),
+    bossPhase3SpeedMult: posMult(raw?.bossPhase3SpeedMult),
+    allHandBaseMultBonus: Math.floor(nonNeg(raw?.allHandBaseMultBonus)),
+    maxInterestOverride,
+  };
+}
+
+function buildEffectiveHandStatsTable(
+  allHandBaseMultBonus: number,
+): Readonly<Record<HandType, HandBaseStats>> {
+  if (allHandBaseMultBonus <= 0) {
+    return HAND_BASE_STATS;
+  }
+  const table: Partial<Record<HandType, HandBaseStats>> = {};
+  for (let i = 0; i < HAND_TYPES_ASCENDING.length; i++) {
+    const ht = HAND_TYPES_ASCENDING[i];
+    const base = HAND_BASE_STATS[ht];
+    table[ht] = {
+      ...base,
+      baseMult: base.baseMult + allHandBaseMultBonus,
+    };
+  }
+  return table as Readonly<Record<HandType, HandBaseStats>>;
+}
+
 export class CombatSim {
   readonly events: SimEventBus;
   readonly rng: SeededRng;
@@ -785,6 +856,12 @@ export class CombatSim {
   private readonly initialWeapons?: readonly WeaponInstance[];
   private readonly initialWicks?: readonly WickState[];
   private readonly initialManualLevels?: Partial<ManualLevelMap>;
+  private readonly initialDeck?: readonly Card[];
+  private readonly initialInk: number;
+  private readonly initialExtraStatModifiers?: readonly StatModifierSet[];
+  private readonly resolvedRunModifiers: ResolvedCombatRunModifiers;
+  private readonly waveSpawnModifiers?: WaveSpawnModifiers;
+  private readonly resolvedHandStatsTable: Readonly<Record<HandType, HandBaseStats>>;
   private readonly initialNightDurationOverride?: number;
   private readonly openingDrawCount: number;
   private readonly externalCardEngine: boolean;
@@ -930,6 +1007,31 @@ export class CombatSim {
     this.initialManualLevels = options.startingManualLevels
       ? { ...options.startingManualLevels }
       : undefined;
+    this.initialDeck = options.startingDeck
+      ? options.startingDeck.map((c) => ({ ...c }))
+      : undefined;
+    this.initialInk =
+      typeof options.startingInk === 'number' &&
+      Number.isFinite(options.startingInk) &&
+      options.startingInk > 0
+        ? Math.floor(options.startingInk)
+        : 0;
+    this.initialExtraStatModifiers =
+      options.extraStatModifiers && options.extraStatModifiers.length > 0
+        ? options.extraStatModifiers.map((m) => ({ ...m }))
+        : undefined;
+    this.resolvedRunModifiers = resolveCombatRunModifiers(options.runModifiers);
+    this.waveSpawnModifiers =
+      this.resolvedRunModifiers.eliteSpawnRateDelta > 0 ||
+      this.resolvedRunModifiers.dualAffixEliteRate > 0
+        ? {
+            eliteSpawnRateDelta: this.resolvedRunModifiers.eliteSpawnRateDelta,
+            dualAffixEliteRate: this.resolvedRunModifiers.dualAffixEliteRate,
+          }
+        : undefined;
+    this.resolvedHandStatsTable = buildEffectiveHandStatsTable(
+      this.resolvedRunModifiers.allHandBaseMultBonus,
+    );
     this.initialNightDurationOverride = options.nightDurationSec;
     this.openingDrawCount = Math.max(
       0,
@@ -945,11 +1047,17 @@ export class CombatSim {
     this.nightDurationSec =
       this.initialNightDurationOverride ?? getNightDurationSec(this.initialNight);
     this.nightTimeRemaining = this.nightDurationSec;
+    this.inkDrops = this.initialInk;
 
     this.wicks = this.createInitialWicks();
     this.manualLevels = createDefaultManualLevels(this.initialManualLevels);
     this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
-    this.masterDeck = createInitialDeck();
+    this.masterDeck = this.initialDeck
+      ? this.initialDeck.map((c) => ({ ...c }))
+      : createInitialDeck();
+    this.extraStatModifiers = this.initialExtraStatModifiers
+      ? this.initialExtraStatModifiers.map((m) => ({ ...m }))
+      : undefined;
     this.player = this.createInitialPlayer();
     this.grantNightStartTemporaryWick();
     this.syncOrbitals();
@@ -975,10 +1083,47 @@ export class CombatSim {
       openingDrawCount: this.openingDrawCount,
       wickCatalog: WICKS_BY_ID,
       sectCatalog: SECTS,
-      handStatsTable: HAND_BASE_STATS,
+      handStatsTable: this.resolvedHandStatsTable,
     });
     engine.setEquippedWicks(this.wicks);
     return engine;
+  }
+
+  private getEffectiveEnemyHpScale(night: number): number {
+    const factor = this.resolvedRunModifiers.enemyHpNightGrowthFactor;
+    if (factor === ENEMY_HP_NIGHT_BASE) {
+      return getEnemyHpScale(night);
+    }
+    return Math.pow(factor, Math.max(0, night - 1));
+  }
+
+  /** Global base-multiplier bonus applied to all 10 hand types (e.g. Daily 赤月焚纸 +1). */
+  getAllHandBaseMultBonus(): number {
+    return this.resolvedRunModifiers.allHandBaseMultBonus;
+  }
+
+  /** Optional night-end deposit interest cap override (e.g. Daily 惜墨守财 = 2). */
+  getMaxInterestOverride(): number | undefined {
+    return this.resolvedRunModifiers.maxInterestOverride;
+  }
+
+  /** Active run-level difficulty & anomaly modifiers. */
+  getRunModifiers(): Readonly<CombatRunModifiers> {
+    return {
+      eliteSpawnRateDelta: this.resolvedRunModifiers.eliteSpawnRateDelta,
+      dualAffixEliteRate: this.resolvedRunModifiers.dualAffixEliteRate,
+      enemyMoveSpeedMult: this.resolvedRunModifiers.enemyMoveSpeedMult,
+      enemyProjectileSpeedMult: this.resolvedRunModifiers.enemyProjectileSpeedMult,
+      enemyHpNightGrowthFactor: this.resolvedRunModifiers.enemyHpNightGrowthFactor,
+      eliteInkDropMult: this.resolvedRunModifiers.eliteInkDropMult,
+      bossHpMult: this.resolvedRunModifiers.bossHpMult,
+      bossAttackRateMult: this.resolvedRunModifiers.bossAttackRateMult,
+      bossPhase3SpeedMult: this.resolvedRunModifiers.bossPhase3SpeedMult,
+      allHandBaseMultBonus: this.resolvedRunModifiers.allHandBaseMultBonus,
+      ...(this.resolvedRunModifiers.maxInterestOverride !== undefined
+        ? { maxInterestOverride: this.resolvedRunModifiers.maxInterestOverride }
+        : {}),
+    };
   }
 
   private createInitialWicks(): WickState[] {
@@ -1492,7 +1637,7 @@ export class CombatSim {
     this.nightDurationSec =
       this.initialNightDurationOverride ?? getNightDurationSec(this.initialNight);
     this.nightTimeRemaining = this.nightDurationSec;
-    this.inkDrops = 0;
+    this.inkDrops = this.initialInk;
     this.lastInterestEarned = 0;
     this.killsThisNight = 0;
     this.killsThisRun = 0;
@@ -1549,14 +1694,18 @@ export class CombatSim {
     this.wicks = this.createInitialWicks();
     this.manualLevels = createDefaultManualLevels(this.initialManualLevels);
     this.maxWeaponSlots = WALKERS_BY_ID[this.initialWalkerId]?.weaponSlots ?? 6;
-    this.masterDeck = createInitialDeck();
+    this.masterDeck = this.initialDeck
+      ? this.initialDeck.map((c) => ({ ...c }))
+      : createInitialDeck();
     this.deckModifiedByShop = false;
     this.deckCacheDirty = true;
     this.cachedDeckDrawRef = null;
     this.cachedDeckHandRef = null;
     this.cachedDeckDiscardRef = null;
     this.ownedItemIds = [];
-    this.extraStatModifiers = undefined;
+    this.extraStatModifiers = this.initialExtraStatModifiers
+      ? this.initialExtraStatModifiers.map((m) => ({ ...m }))
+      : undefined;
     this.totalAddCardCount = 0;
     this.totalIncinerateCount = 0;
     this.totalApplySealCount = 0;
@@ -1599,14 +1748,16 @@ export class CombatSim {
 
     const def = getEnemyDef(kind);
     const hpScale =
-      getEnemyHpScale(this.night) *
+      this.getEffectiveEnemyHpScale(this.night) *
       (elite ? 2.4 : 1) *
       (hasResilient ? 1.8 : 1) *
       (opts.hpMult ?? 1);
+    const moveSpeedMod = this.resolvedRunModifiers.enemyMoveSpeedMult;
     const speedScale =
       (getEnemySpeedScale(this.night) + (elite ? 0.08 : 0)) *
       (hasSwift ? 1.4 : 1) *
-      (opts.speedMult ?? 1);
+      (opts.speedMult ?? 1) *
+      moveSpeedMod;
     const maxHp = Math.max(1, Math.round(def.baseHp * hpScale));
 
     const radius =
@@ -1716,6 +1867,14 @@ export class CombatSim {
             x,
             y,
           );
+    if (this.resolvedRunModifiers.bossHpMult !== 1) {
+      const scaledMaxHp = Math.max(
+        1,
+        Math.round(entity.maxHp * this.resolvedRunModifiers.bossHpMult),
+      );
+      entity.maxHp = scaledMaxHp;
+      entity.hp = scaledMaxHp;
+    }
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
     this.resetInkSeaBossState();
@@ -1768,8 +1927,18 @@ export class CombatSim {
         this.bossProjectileIds.delete(evicted.id);
       }
     }
+    const enemyProjSpeedMult =
+      params.owner === 'enemy'
+        ? this.resolvedRunModifiers.enemyProjectileSpeedMult
+        : 1;
     const proj: ProjectileEntity = {
       ...params,
+      ...(enemyProjSpeedMult !== 1
+        ? {
+            vx: params.vx * enemyProjSpeedMult,
+            vy: params.vy * enemyProjSpeedMult,
+          }
+        : {}),
       id: this.nextEntityId++,
       hitIds: [],
     };
@@ -4131,7 +4300,13 @@ export class CombatSim {
           : 1;
     }
 
-    const batch = pickWaveSpawnBatch(spec, progress, this.enemies.length, this.rng);
+    const batch = pickWaveSpawnBatch(
+      spec,
+      progress,
+      this.enemies.length,
+      this.rng,
+      this.waveSpawnModifiers,
+    );
     if (!batch) {
       this.spawnTimer = 0.25;
       return;
@@ -5284,6 +5459,17 @@ export class CombatSim {
         this.enemyInkDropsSpawnedThisNight = spawned;
         dropCount = throttledCount;
       }
+      if (
+        e.elite &&
+        !e.isBoss &&
+        dropCount > 0 &&
+        this.resolvedRunModifiers.eliteInkDropMult !== 1
+      ) {
+        dropCount = Math.max(
+          1,
+          Math.round(dropCount * this.resolvedRunModifiers.eliteInkDropMult),
+        );
+      }
       for (let d = 0; d < dropCount; d++) {
         const angle = e.isBoss
           ? (d / Math.max(1, dropCount)) * TWO_PI + this.rng.nextFloat(-0.08, 0.08)
@@ -5426,7 +5612,7 @@ export class CombatSim {
         const sp = this.splitScratch[s];
         const baseAngle = Math.atan2(this.player.y - sp.y, this.player.x - sp.x) + Math.PI * 0.5;
         const def = getEnemyDef(sp.kind);
-        const nightBaseHp = def.baseHp * getEnemyHpScale(this.night);
+        const nightBaseHp = def.baseHp * this.getEffectiveEnemyHpScale(this.night);
         const desiredHp = Math.max(1, Math.round(sp.parentMaxHp * sp.hpFrac));
         const hpMult = nightBaseHp > 0 ? desiredHp / nightBaseHp : sp.hpFrac;
 
@@ -5497,12 +5683,16 @@ export class CombatSim {
       if (isActiveBoss) {
         const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
         const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
-        const effSpeed = e.speed * slowFactor * hasteFactor;
+        const bossPhase3Boost =
+          e.bossPhase === 3 ? this.resolvedRunModifiers.bossPhase3SpeedMult : 1;
+        const effSpeed = e.speed * slowFactor * hasteFactor * bossPhase3Boost;
+        const bossDt =
+          dt * this.resolvedRunModifiers.bossAttackRateMult * bossPhase3Boost;
         const bossStep =
           e.kind === INK_SEA_LORD_ID
-            ? this.stepInkSeaLordBoss(e, effSpeed, isFrozen, dt)
+            ? this.stepInkSeaLordBoss(e, effSpeed, isFrozen, bossDt)
             : e.kind === THOUSAND_LANTERNS_ID
-              ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, dt)
+              ? this.stepThousandLanternsBoss(e, effSpeed, isFrozen, bossDt)
               : stepPaperJudgeBoss(
                   e,
                   this.bossRuntime,
@@ -5510,7 +5700,7 @@ export class CombatSim {
                   this.arena,
                   effSpeed,
                   isFrozen,
-                  dt,
+                  bossDt,
                   this.bossStepCallbacks,
                 );
         if (bossStep.playerDied) {
@@ -6108,6 +6298,8 @@ export class CombatSim {
       this.night,
       this.player.walkerId,
       this.wicks,
+      WICKS_BY_ID,
+      this.resolvedRunModifiers.maxInterestOverride,
     );
     this.inkDrops = settlement.inkAfter;
     this.lastInterestEarned = settlement.interestEarned;

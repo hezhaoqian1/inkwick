@@ -106,11 +106,40 @@ export interface ReplayInputEntry {
   castIndices?: readonly number[];
 }
 
+export interface CombatRunModifiers {
+  /** Extra flat elite spawn probability (Lamp Tier 2 +0.10, Daily 百鬼夜行 +0.25). Default 0. */
+  eliteSpawnRateDelta?: number;
+  /** Minimum dual-affix probability on elites (Lamp Tier 7 = 0.35). Default 0. */
+  dualAffixEliteRate?: number;
+  /** Non-boss enemy move speed multiplier (Lamp Tier 5 ×1.10, Daily 并蒂良宵 ×1.10). Default 1. */
+  enemyMoveSpeedMult?: number;
+  /** Enemy projectile speed multiplier (Lamp Tier 5 ×1.12). Default 1. */
+  enemyProjectileSpeedMult?: number;
+  /** Per-night exponential enemy HP growth base (default 1.38; Lamp Tier 9 = 1.40). */
+  enemyHpNightGrowthFactor?: number;
+  /** Elite non-boss ink drop multiplier (Daily 百鬼夜行 ×2.0). Default 1. */
+  eliteInkDropMult?: number;
+  /** Boss max HP multiplier (Lamp Tier 7 ×1.25). Default 1. */
+  bossHpMult?: number;
+  /** Boss attack cadence multiplier (Lamp Tier 7 ×1.15). Default 1. */
+  bossAttackRateMult?: number;
+  /** Boss Phase 3 extra speed & encroachment multiplier (Lamp Tier 10 ×1.25). Default 1. */
+  bossPhase3SpeedMult?: number;
+  /** Global base mult bonus applied to all 10 hand types (Daily 赤月焚纸 +1). Default 0. */
+  allHandBaseMultBonus?: number;
+  /** Override for night-end max interest cap (Daily 惜墨守财 = 2; undefined = default +5). */
+  maxInterestOverride?: number;
+}
+
 export interface ReplayInitialSetup {
   night?: number;
   startingStats?: Partial<PlayerStats>;
   startingWeapons?: WeaponInstance[];
   startingWicks?: WickState[];
+  startingDeck?: Card[];
+  startingInk?: number;
+  extraStatModifiers?: StatModifierSet[];
+  runModifiers?: CombatRunModifiers;
 }
 
 export interface ReplayShopTransition {
@@ -293,6 +322,40 @@ function cloneShopTransition(transition: ReplayShopTransition): ReplayShopTransi
   };
 }
 
+const COMBAT_RUN_MODIFIER_KEYS: readonly (keyof CombatRunModifiers)[] = [
+  'eliteSpawnRateDelta',
+  'dualAffixEliteRate',
+  'enemyMoveSpeedMult',
+  'enemyProjectileSpeedMult',
+  'enemyHpNightGrowthFactor',
+  'eliteInkDropMult',
+  'bossHpMult',
+  'bossAttackRateMult',
+  'bossPhase3SpeedMult',
+  'allHandBaseMultBonus',
+  'maxInterestOverride',
+];
+
+const VALID_COMBAT_RUN_MODIFIER_KEYS: ReadonlySet<string> = new Set<string>(
+  COMBAT_RUN_MODIFIER_KEYS,
+);
+
+function cloneCombatRunModifiers(
+  mods: CombatRunModifiers,
+): CombatRunModifiers | undefined {
+  const copy: Record<string, number> = {};
+  let hasAny = false;
+  for (let i = 0; i < COMBAT_RUN_MODIFIER_KEYS.length; i++) {
+    const key = COMBAT_RUN_MODIFIER_KEYS[i];
+    const val = mods[key];
+    if (val !== undefined) {
+      copy[key] = normalizeZero(val);
+      hasAny = true;
+    }
+  }
+  return hasAny ? (copy as CombatRunModifiers) : undefined;
+}
+
 function cloneInitialSetup(
   setup?: ReplayInitialSetup,
 ): ReplayInitialSetup | undefined {
@@ -316,6 +379,25 @@ function cloneInitialSetup(
   if (setup.startingWicks !== undefined) {
     copy.startingWicks = setup.startingWicks.map(cloneWickState);
     hasAny = true;
+  }
+  if (setup.startingDeck !== undefined) {
+    copy.startingDeck = setup.startingDeck.map(cloneCard);
+    hasAny = true;
+  }
+  if (setup.startingInk !== undefined) {
+    copy.startingInk = normalizeZero(setup.startingInk);
+    hasAny = true;
+  }
+  if (setup.extraStatModifiers !== undefined) {
+    copy.extraStatModifiers = setup.extraStatModifiers.map(cloneStatModifierSet);
+    hasAny = true;
+  }
+  if (setup.runModifiers !== undefined) {
+    const clonedMods = cloneCombatRunModifiers(setup.runModifiers);
+    if (clonedMods) {
+      copy.runModifiers = clonedMods;
+      hasAny = true;
+    }
   }
   return hasAny ? copy : undefined;
 }
@@ -879,6 +961,51 @@ function parseNonNegIntField(raw: unknown, label: string): number {
   return raw;
 }
 
+function parseCombatRunModifiers(
+  raw: unknown,
+  label: string,
+): CombatRunModifiers {
+  if (!isPlainObject(raw)) {
+    throw new Error(`Invalid ${label}: must be an object`);
+  }
+  const parsed: Record<string, number> = {};
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!VALID_COMBAT_RUN_MODIFIER_KEYS.has(key)) {
+      throw new Error(`Invalid ${label}: unknown modifier key "${key}"`);
+    }
+    const val = raw[key];
+    if (val === undefined) continue;
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      throw new Error(`Invalid ${label}.${key}: must be a finite number`);
+    }
+    if (
+      (key === 'enemyMoveSpeedMult' ||
+        key === 'enemyProjectileSpeedMult' ||
+        key === 'enemyHpNightGrowthFactor' ||
+        key === 'eliteInkDropMult' ||
+        key === 'bossHpMult' ||
+        key === 'bossAttackRateMult' ||
+        key === 'bossPhase3SpeedMult') &&
+      val <= 0
+    ) {
+      throw new Error(`Invalid ${label}.${key}: must be > 0`);
+    }
+    if (
+      (key === 'eliteSpawnRateDelta' ||
+        key === 'dualAffixEliteRate' ||
+        key === 'allHandBaseMultBonus' ||
+        key === 'maxInterestOverride') &&
+      val < 0
+    ) {
+      throw new Error(`Invalid ${label}.${key}: must be >= 0`);
+    }
+    parsed[key] = normalizeZero(val);
+  }
+  return parsed as CombatRunModifiers;
+}
+
 function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid replay: initialSetup must be an object');
@@ -926,6 +1053,42 @@ function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {
     }
     setup.startingWicks = raw.startingWicks.map((item, i) =>
       parseWickState(item, `replay initialSetup.startingWicks[${i}]`),
+    );
+    hasAny = true;
+  }
+
+  if (raw.startingDeck !== undefined) {
+    if (!Array.isArray(raw.startingDeck)) {
+      throw new Error('Invalid replay initialSetup.startingDeck: must be an array');
+    }
+    setup.startingDeck = raw.startingDeck.map((item, i) =>
+      parseCard(item, `replay initialSetup.startingDeck[${i}]`),
+    );
+    hasAny = true;
+  }
+
+  if (raw.startingInk !== undefined) {
+    setup.startingInk = parseNonNegIntField(
+      raw.startingInk,
+      'replay initialSetup.startingInk',
+    );
+    hasAny = true;
+  }
+
+  if (raw.extraStatModifiers !== undefined) {
+    if (!Array.isArray(raw.extraStatModifiers)) {
+      throw new Error('Invalid replay initialSetup.extraStatModifiers: must be an array');
+    }
+    setup.extraStatModifiers = raw.extraStatModifiers.map((item, i) =>
+      parseStatModifierSet(item, `replay initialSetup.extraStatModifiers[${i}]`),
+    );
+    hasAny = true;
+  }
+
+  if (raw.runModifiers !== undefined) {
+    setup.runModifiers = parseCombatRunModifiers(
+      raw.runModifiers,
+      'replay initialSetup.runModifiers',
     );
     hasAny = true;
   }

@@ -27,7 +27,9 @@ import {
 } from '../sim/contracts';
 import {
   CombatSim,
+  ENEMY_HP_NIGHT_BASE,
   WEAPON_DEFS,
+  type CombatRunModifiers,
   type InkWellspringState,
   type Night1LanternState,
 } from '../sim/combat';
@@ -51,6 +53,7 @@ import {
   saveMetaSave,
   type MetaSaveData,
   type MetaSettings,
+  type RunSessionSetup,
   type StorageLike,
 } from '../sim/meta';
 import {
@@ -289,14 +292,13 @@ export interface RunNightShopConfigInput {
 }
 
 /**
- * Resolve the authoritative `ShopConfig` for a run via `createRunSessionSetup()`:
- * propagates lamp-tier shop multipliers (`externalPriceMult`, `incineratePriceMult`, `minDeckSize`),
- * daily anomaly shop price modifiers, and meta-unlocked wick/weapon pools.
- * Safely falls back to standard mode if a daily run provides a malformed/missing `dailyDateKey`.
+ * Resolve the authoritative `RunSessionSetup` for a run via `createRunSessionSetup()`:
+ * propagates Lamp Tiers 1–10, Daily Challenge anomalies, initial deck/ink/wicks/extraStatModifiers,
+ * and Night Market `ShopConfig` with safe fallback to standard mode if `dailyDateKey` is invalid.
  */
-export function resolveNightShopConfigForRun(
+export function resolveRunSessionSetupForRun(
   input: RunNightShopConfigInput,
-): ShopConfig {
+): RunSessionSetup {
   const {
     walkerId,
     lampTier,
@@ -318,9 +320,9 @@ export function resolveNightShopConfigForRun(
         save,
         wickPoolMode: 'full',
         ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
-      }).shopConfig;
+      });
     } catch {
-      // Fall back to standard lamp-tier shopConfig if dailyDateKey is malformed
+      // Fall back to standard lamp-tier setup if dailyDateKey is malformed
     }
   }
 
@@ -332,7 +334,104 @@ export function resolveNightShopConfigForRun(
     save,
     wickPoolMode: 'full',
     ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
-  }).shopConfig;
+  });
+}
+
+/**
+ * Extract compact non-neutral `CombatRunModifiers` from a `RunSessionSetup`
+ * (returns `undefined` for standard Lamp Tier 1 runs so replay payloads remain minimal).
+ */
+export function buildCombatRunModifiersFromSetup(
+  setup: RunSessionSetup,
+): CombatRunModifiers | undefined {
+  const lamp = setup.lampModifiers;
+  const anomaly = setup.dailyConfig?.anomaly.modifiers ?? {};
+
+  const rawAnomalyEliteDelta = Number(anomaly.eliteSpawnRateDelta ?? 0);
+  const anomalyEliteDelta =
+    Number.isFinite(rawAnomalyEliteDelta) && rawAnomalyEliteDelta > 0
+      ? rawAnomalyEliteDelta
+      : 0;
+  const eliteSpawnRateDelta = Number(
+    (lamp.eliteSpawnRateDelta + anomalyEliteDelta).toFixed(4),
+  );
+
+  const rawAnomalyMoveMult = Number(anomaly.enemyMoveSpeedMult ?? 1);
+  const anomalyMoveMult =
+    Number.isFinite(rawAnomalyMoveMult) && rawAnomalyMoveMult > 0
+      ? rawAnomalyMoveMult
+      : 1;
+  const enemyMoveSpeedMult = Number(
+    (lamp.enemyMoveSpeedMult * anomalyMoveMult).toFixed(4),
+  );
+
+  const rawAnomalyEliteInkMult = Number(anomaly.eliteInkDropMult ?? 1);
+  const eliteInkDropMult =
+    Number.isFinite(rawAnomalyEliteInkMult) && rawAnomalyEliteInkMult > 0
+      ? Number(rawAnomalyEliteInkMult.toFixed(4))
+      : 1;
+
+  const mods: CombatRunModifiers = {};
+  let hasAny = false;
+
+  if (eliteSpawnRateDelta > 0) {
+    mods.eliteSpawnRateDelta = eliteSpawnRateDelta;
+    hasAny = true;
+  }
+  if (lamp.dualAffixEliteRate > 0) {
+    mods.dualAffixEliteRate = lamp.dualAffixEliteRate;
+    hasAny = true;
+  }
+  if (enemyMoveSpeedMult !== 1) {
+    mods.enemyMoveSpeedMult = enemyMoveSpeedMult;
+    hasAny = true;
+  }
+  if (lamp.enemyProjectileSpeedMult !== 1) {
+    mods.enemyProjectileSpeedMult = lamp.enemyProjectileSpeedMult;
+    hasAny = true;
+  }
+  if (lamp.enemyHpNightGrowthFactor !== ENEMY_HP_NIGHT_BASE) {
+    mods.enemyHpNightGrowthFactor = lamp.enemyHpNightGrowthFactor;
+    hasAny = true;
+  }
+  if (eliteInkDropMult !== 1) {
+    mods.eliteInkDropMult = eliteInkDropMult;
+    hasAny = true;
+  }
+  if (lamp.bossHpMult !== 1) {
+    mods.bossHpMult = lamp.bossHpMult;
+    hasAny = true;
+  }
+  if (lamp.bossAttackRateMult !== 1) {
+    mods.bossAttackRateMult = lamp.bossAttackRateMult;
+    hasAny = true;
+  }
+  if (lamp.bossPhase3SpeedMult !== 1) {
+    mods.bossPhase3SpeedMult = lamp.bossPhase3SpeedMult;
+    hasAny = true;
+  }
+  if (setup.allHandBaseMultBonus > 0) {
+    mods.allHandBaseMultBonus = setup.allHandBaseMultBonus;
+    hasAny = true;
+  }
+  if (setup.maxInterestOverride !== undefined) {
+    mods.maxInterestOverride = setup.maxInterestOverride;
+    hasAny = true;
+  }
+
+  return hasAny ? mods : undefined;
+}
+
+/**
+ * Resolve the authoritative `ShopConfig` for a run via `createRunSessionSetup()`:
+ * propagates lamp-tier shop multipliers (`externalPriceMult`, `incineratePriceMult`, `minDeckSize`),
+ * daily anomaly shop price modifiers, and meta-unlocked wick/weapon pools.
+ * Safely falls back to standard mode if a daily run provides a malformed/missing `dailyDateKey`.
+ */
+export function resolveNightShopConfigForRun(
+  input: RunNightShopConfigInput,
+): ShopConfig {
+  return resolveRunSessionSetupForRun(input).shopConfig;
 }
 
 /**
@@ -2105,6 +2204,9 @@ export class ArenaScene extends Phaser.Scene {
     const manualLevels = this.sim.getManualLevels();
     const burnedThisNight = this.sim.getBurnedThisNight();
 
+    const maxInterestOverride = this.sim.getMaxInterestOverride();
+    const allHandBaseMultBonus = this.sim.getAllHandBaseMultBonus();
+
     this.combatOverlay.update({
       hud: {
         night: snap.night,
@@ -2117,6 +2219,7 @@ export class ArenaScene extends Phaser.Scene {
         maxDashCharges: p.maxDashCharges,
         dashRefillProgress,
         inkDrops: snap.inkDrops,
+        ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
         kills: snap.killsThisNight,
         walkerId: p.walkerId,
         wicks: snap.wicks,
@@ -2144,6 +2247,7 @@ export class ArenaScene extends Phaser.Scene {
         thunderChainsContext: this.sim.getRecentThunderChains(),
         frozenTargetCount: this.sim.getFrozenTargetCount(),
         missingHpPct,
+        ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
         nightNumber: snap.night,
         isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
         deckCards: this.sim.getDeck(),
@@ -2924,18 +3028,29 @@ export class ArenaScene extends Phaser.Scene {
     this.closeNightMarket();
     this.closeRunResult();
 
-    const walkerId = payload.walkerId;
-    const walkerDef = WALKERS_BY_ID[walkerId] ?? WALKERS_BY_ID.lantern_bearer;
+    const requestedWalkerId = payload.walkerId;
     const seed =
       payload.customSeed && payload.customSeed.trim().length > 0
         ? payload.customSeed.trim()
-        : `inkwick-${walkerId}-${Date.now().toString(36)}-${++this.runLaunchSeq}`;
+        : `inkwick-${requestedWalkerId}-${Date.now().toString(36)}-${++this.runLaunchSeq}`;
 
+    const isDaily = payload.mode === 'daily';
+    const dailyDateKey = payload.dailyChallengeDateUtc ?? null;
+    const sessionSetup = resolveRunSessionSetupForRun({
+      walkerId: requestedWalkerId,
+      lampTier: payload.lampRank,
+      seed,
+      save: this.metaSave,
+      isDailyChallenge: isDaily,
+      dailyDateKey,
+    });
+
+    const walkerId = sessionSetup.walkerId;
     this.currentWalkerId = walkerId;
-    this.currentLampRank = payload.lampRank;
+    this.currentLampRank = sessionSetup.lampTier;
     this.currentSeed = seed;
-    this.isDailyChallengeRun = payload.mode === 'daily';
-    this.dailyDateKey = payload.dailyChallengeDateUtc ?? null;
+    this.isDailyChallengeRun = sessionSetup.isDailyChallenge;
+    this.dailyDateKey = sessionSetup.isDailyChallenge ? dailyDateKey : null;
     this.isDebugOverrideRun = false;
     this.isDirectCombatLaunch = false;
     this.runMetaFinalized = false;
@@ -2948,32 +3063,32 @@ export class ArenaScene extends Phaser.Scene {
     this.replayStatus = '';
     this.resetRunTelemetry();
 
-    const startingStats = applyStatModifiers(BASE_PLAYER_STATS, [
-      walkerDef.statModifiers,
-    ]);
-    const startingWicks: WickState[] = [];
-    if (this.isDailyChallengeRun && this.dailyDateKey) {
-      try {
-        const dailyCfg = generateDailyChallenge(this.dailyDateKey);
-        const blessedDef = WICKS_BY_ID[dailyCfg.blessingWickId];
-        if (blessedDef) {
-          startingWicks.push({
-            id: blessedDef.id,
-            sect: blessedDef.sect,
-            ...(blessedDef.secondarySect
-              ? { secondarySect: blessedDef.secondarySect }
-              : {}),
-            stacks: 0,
-          });
-        }
-      } catch {
-        // Ignore invalid daily date key fallback
-      }
-    }
+    const startingStats = sessionSetup.initialPlayer.stats;
+    const startingWicks = sessionSetup.initialPlayer.wicks.map((w) => ({ ...w }));
+    const hasCustomStartingDeck =
+      sessionSetup.lampModifiers.startingWetInkCards > 0 ||
+      Number(sessionSetup.dailyConfig?.anomaly.modifiers.startingGlazeCards ?? 0) > 0;
+    const startingDeck = hasCustomStartingDeck
+      ? sessionSetup.initialDeck.map((c) => ({ ...c }))
+      : undefined;
+    const startingInk =
+      sessionSetup.initialPlayer.inkDrops > 0
+        ? sessionSetup.initialPlayer.inkDrops
+        : undefined;
+    const extraStatModifiers =
+      sessionSetup.initialPlayer.extraStatModifiers &&
+      sessionSetup.initialPlayer.extraStatModifiers.length > 0
+        ? sessionSetup.initialPlayer.extraStatModifiers.map((m) => ({ ...m }))
+        : undefined;
+    const runModifiers = buildCombatRunModifiersFromSetup(sessionSetup);
 
     const initialSetup: ReplayInitialSetup = {
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(startingDeck ? { startingDeck } : {}),
+      ...(startingInk !== undefined ? { startingInk } : {}),
+      ...(extraStatModifiers ? { extraStatModifiers } : {}),
+      ...(runModifiers ? { runModifiers } : {}),
     };
 
     this.sim = new CombatSim({
@@ -2981,11 +3096,15 @@ export class ArenaScene extends Phaser.Scene {
       walkerId,
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(startingDeck ? { startingDeck } : {}),
+      ...(startingInk !== undefined ? { startingInk } : {}),
+      ...(extraStatModifiers ? { extraStatModifiers } : {}),
+      ...(runModifiers ? { runModifiers } : {}),
     });
     this.clock.reset();
     this.recorder = new ReplayRecorder(seed, walkerId, initialSetup);
     this.shopRng = new SeededRng(`${seed}-shop`);
-    this.activeShopConfig = this.buildCurrentRunShopConfig();
+    this.activeShopConfig = sessionSetup.shopConfig;
     this.recordNightStartShopCheckpoint(this.sim.getSnapshot().night);
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -3474,6 +3593,18 @@ export class ArenaScene extends Phaser.Scene {
           : {}),
         ...(initialSetup?.startingWicks
           ? { startingWicks: initialSetup.startingWicks }
+          : {}),
+        ...(initialSetup?.startingDeck
+          ? { startingDeck: initialSetup.startingDeck }
+          : {}),
+        ...(initialSetup?.startingInk !== undefined
+          ? { startingInk: initialSetup.startingInk }
+          : {}),
+        ...(initialSetup?.extraStatModifiers
+          ? { extraStatModifiers: initialSetup.extraStatModifiers }
+          : {}),
+        ...(initialSetup?.runModifiers
+          ? { runModifiers: initialSetup.runModifiers }
           : {}),
       });
     } else {

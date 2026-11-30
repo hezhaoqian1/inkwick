@@ -345,11 +345,17 @@ export function rollEliteAffixes(
 }
 
 /** Pick the next deterministic enemy spawn batch and inter-spawn interval for the active night. */
+export interface WaveSpawnModifiers {
+  readonly eliteSpawnRateDelta?: number;
+  readonly dualAffixEliteRate?: number;
+}
+
 export function pickWaveSpawnBatch(
   spec: NightWaveSpec,
   progress: number,
   activeEnemyCount: number,
   rng: Rng,
+  modifiers?: WaveSpawnModifiers,
 ): WaveSpawnBatch | null {
   const p = clamp(progress, 0, 1);
   const nextIntervalSec =
@@ -400,14 +406,29 @@ export function pickWaveSpawnBatch(
     };
   }
 
-  // Elite roll (starts reliably at Night 4+ from early-mid wave onward)
-  const canElite = spec.eliteChance > 0 && p >= 0.08;
-  if (canElite && rng.chance(spec.eliteChance)) {
+  // Elite roll (starts reliably at Night 4+ in standard Lamp 1; Lamp 2+ / Daily 百鬼夜行 raises elite chance)
+  const eliteDelta =
+    modifiers?.eliteSpawnRateDelta && modifiers.eliteSpawnRateDelta > 0
+      ? modifiers.eliteSpawnRateDelta
+      : 0;
+  const dualMinRate =
+    modifiers?.dualAffixEliteRate && modifiers.dualAffixEliteRate > 0
+      ? clamp(modifiers.dualAffixEliteRate, 0, 1)
+      : 0;
+  const effectiveEliteChance =
+    eliteDelta > 0
+      ? clamp(spec.eliteChance + eliteDelta, 0, 0.85)
+      : spec.eliteChance;
+  const canElite = effectiveEliteChance > 0 && p >= 0.08;
+  if (canElite && rng.chance(effectiveEliteChance)) {
+    const baseDualChance =
+      spec.maxAffixes >= 2
+        ? clamp(0.32 + (spec.night - 7) * 0.05, 0.32, 0.85)
+        : 0;
+    const effectiveDualChance =
+      dualMinRate > 0 ? Math.max(baseDualChance, dualMinRate) : baseDualChance;
     const affixCount =
-      spec.maxAffixes >= 2 &&
-      rng.chance(clamp(0.32 + (spec.night - 7) * 0.05, 0.32, 0.85))
-        ? 2
-        : 1;
+      effectiveDualChance > 0 && rng.chance(effectiveDualChance) ? 2 : 1;
     const affixes = rollEliteAffixes(kind, affixCount, rng);
     return {
       kind,
