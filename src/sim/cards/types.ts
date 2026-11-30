@@ -263,6 +263,8 @@ export interface WickScoringRule {
   readonly mulMult?: number;
   /** 仅用于 on_card_scored，增加该计分牌的重触发次数 */
   readonly retriggerCard?: number;
+  /** 仅用于 on_held_card：单次施放内该规则最多计入的手牌张数上限（防高扩手牌指数爆炸，省略表示不限） */
+  readonly maxTriggersPerCast?: number;
   /** 额外施放次数（例如双响：对子类牌型额外施放一次） */
   readonly extraCasts?: number;
   readonly dynamic?: WickDynamicScaling;
@@ -404,7 +406,7 @@ export interface ScoringContext {
   /** 可选的单牌附加永久筹码映射（cardId -> bonusChips） */
   readonly cardBonusChips?: Readonly<Record<string, number>>;
   readonly walkerId?: WalkerId;
-  /** 行者元素筹码倍率（如焚书生 { ember: 1.5 }；若未传且 walkerId === 'book_burner' 自动启用） */
+  /** 行者元素筹码倍率（如焚书生 { ember: 2.0 }；若未传且 walkerId === 'book_burner' 自动启用） */
   readonly walkerCardChipMult?: Readonly<Partial<Record<ElementType, number>>>;
   readonly inkDrops?: number;
   readonly burnedThisNight?: number;
