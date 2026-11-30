@@ -3,6 +3,7 @@ import { HandUI, type HandUICallbacks, type HandUIState } from './HandUI';
 import { HudUI, type HudUICallbacks, type HudUIState } from './HudUI';
 import {
   ScoreAnimationUI,
+  type CastBurstEmblemMode,
   type ScoreAnchorPoint,
   type ScoreAnimationCallbacks,
 } from './ScoreAnimationUI';
@@ -36,6 +37,8 @@ export interface CombatOverlayOptions {
   readonly showCornerHud?: boolean;
   /** 是否挂载开发/调优用计分沙盒面板（默认 false，可按需开启） */
   readonly enableScoringSandbox?: boolean;
+  /** 中央爆发纹章模式：未传时若检测到实机 Phaser Canvas 则自动退让为 `'badge-only'`（仅显流派印签防同心重影），无 Canvas 时为 `'full'` */
+  readonly castBurstEmblemMode?: CastBurstEmblemMode;
 }
 
 export interface CombatOverlayState {
@@ -60,11 +63,13 @@ export class InkwickCombatOverlay {
 
   private readonly defaultShowCornerHud: boolean;
   private readonly enableSandbox: boolean;
+  private readonly defaultBurstEmblemMode?: CastBurstEmblemMode;
   private latestWicks: readonly WickState[] = [];
 
   constructor(options: CombatOverlayOptions = {}) {
     this.defaultShowCornerHud = options.showCornerHud ?? true;
     this.enableSandbox = options.enableScoringSandbox ?? false;
+    this.defaultBurstEmblemMode = options.castBurstEmblemMode;
     this.hud = new HudUI(options.hud);
     this.wickBar = new WickBarUI(options.wickBar);
     this.hand = new HandUI(options.hand);
@@ -126,15 +131,26 @@ export class InkwickCombatOverlay {
       readonly anchor?: ScoreAnchorPoint;
       readonly floatingAnchor?: ScoreAnchorPoint;
       readonly placement?: 'above-hand' | 'above' | 'below';
+      readonly burstEmblemMode?: CastBurstEmblemMode;
       readonly callbacks?: ScoreAnimationCallbacks;
       readonly holdAfterBurstMs?: number;
     } = {},
   ): void {
+    const doc = this.layerEl?.ownerDocument;
+    const hasLiveArenaCanvas = Boolean(
+      doc && typeof doc.querySelector === 'function' && doc.querySelector('#game-root canvas, canvas'),
+    );
+    const resolvedBurstMode: CastBurstEmblemMode =
+      options.burstEmblemMode ??
+      this.defaultBurstEmblemMode ??
+      (hasLiveArenaCanvas ? 'badge-only' : 'full');
+
     this.scoreAnim.play(breakdown, {
       equippedWicks: this.latestWicks,
       anchor: options.anchor,
       floatingAnchor: options.floatingAnchor,
       placement: options.placement ?? 'above-hand',
+      burstEmblemMode: resolvedBurstMode,
       holdAfterBurstMs: options.holdAfterBurstMs,
       callbacks: {
         onStepTick: (frame, idx) => {
