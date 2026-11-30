@@ -26,6 +26,7 @@ import {
   PAPER_JUDGE_RADIUS,
   PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
   PAPER_JUDGE_SPAWN_TICK,
+  PAPER_JUDGE_SPAWN_Y,
   PAPER_JUDGE_VICTORY_BUFFER_SEC,
   type BossStateSnapshot,
 } from '../src/sim/combat';
@@ -199,6 +200,9 @@ describe('M2a Night 7 Multi-Part Boss — Paper Judge (纸面判官)', () => {
     expect(bossEntity!.isBoss).toBe(true);
     expect(bossEntity!.elite).toBe(true);
     expect(bossEntity!.radius).toBe(PAPER_JUDGE_RADIUS);
+    expect(PAPER_JUDGE_SPAWN_Y).toBe(300);
+    expect(bossEntity!.y).toBeGreaterThanOrEqual(PAPER_JUDGE_SPAWN_Y);
+    expect(bossEntity!.y).toBeLessThan(PAPER_JUDGE_SPAWN_Y + 3);
 
     // Advance past 25% progress (15s = 900 ticks, past Night 7 placeholder vanguard triggerProgress 0.22)
     // Verify Night 7 skips placeholder vanguard spawns while Paper Judge owns the night
@@ -1456,11 +1460,11 @@ describe('Night 7 Paper Judge Audiovisual Polish (Commit A)', () => {
 });
 
 describe('Night 7 Paper Judge Core Feel & 「收笔露绽」 Counter-Attack Window (Commit B)', () => {
-  it('opens 0.65s stationary expose window after P1 fan_barrage, ink_verdict_ring, and P2 Wave 2 (never between P2 Wave 1 & Wave 2), pauses on freeze, and amplifies damage by 1.20x without breaking caps/phase lock', () => {
-    expect(PAPER_JUDGE_EXPOSE_DURATION_SEC).toBeCloseTo(0.65, 5);
+  it('opens 0.90s stationary expose window after P1 fan_barrage, ink_verdict_ring, and P2 Wave 2 (never between P2 Wave 1 & Wave 2), pauses on freeze, and amplifies damage by 1.20x without breaking caps/phase lock', () => {
+    expect(PAPER_JUDGE_EXPOSE_DURATION_SEC).toBeCloseTo(0.9, 5);
     expect(PAPER_JUDGE_EXPOSE_DAMAGE_MULT).toBeCloseTo(1.2, 5);
 
-    // --- 1) Phase 1: fan_barrage -> expose(0.65s, rooted), summon_minions -> NO expose, ink_verdict_ring -> expose(0.65s) ---
+    // --- 1) Phase 1: fan_barrage -> expose(0.90s, rooted), summon_minions -> NO expose, ink_verdict_ring -> expose(0.90s) ---
     const simP1 = new CombatSim({
       seed: 'boss-n7-commit-b-p1-expose',
       night: PAPER_JUDGE_NIGHT,

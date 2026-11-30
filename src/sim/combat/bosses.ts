@@ -20,7 +20,7 @@ export const PAPER_JUDGE_ID: BossId = 'paper_judge';
 export const PAPER_JUDGE_NAME_ZH = '纸面判官';
 export const PAPER_JUDGE_NIGHT = 7;
 export const PAPER_JUDGE_SPAWN_TICK = 30; // 0.5s at 60Hz
-export const PAPER_JUDGE_SPAWN_Y = 240;
+export const PAPER_JUDGE_SPAWN_Y = 300;
 export const PAPER_JUDGE_MAX_HP = 13500;
 export const PAPER_JUDGE_MAX_PHASES = 2;
 export const PAPER_JUDGE_RADIUS = 56;
@@ -35,7 +35,7 @@ export const PAPER_JUDGE_PHASE_PUSH_RADIUS = 235;
 export const PAPER_JUDGE_KILL_INK_DROPS = 35;
 export const PAPER_JUDGE_VICTORY_BUFFER_SEC = 1.0;
 export const PAPER_JUDGE_MAX_ESCORT_MINIONS = 22;
-export const PAPER_JUDGE_EXPOSE_DURATION_SEC = 0.65;
+export const PAPER_JUDGE_EXPOSE_DURATION_SEC = 0.9;
 export const PAPER_JUDGE_EXPOSE_DAMAGE_MULT = 1.2;
 
 const PATTERN_ORDER: readonly BossAttackKind[] = [
@@ -389,7 +389,7 @@ export function stepPaperJudgeBoss(
         );
         rt.secondWaveCount = 0;
         rt.aimLines.length = 0;
-        // Phase 2 fan_barrage opens 0.65s 「收笔露绽」 ONLY after Wave 2 completes (carved from existing cooldown)
+        // Phase 2 fan_barrage opens 0.90s 「收笔露绽」 ONLY after Wave 2 completes (carved from existing cooldown)
         rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
         if (boss.aiTimer > 0) {
           boss.aiTimer = tickDown(boss.aiTimer, dt);
@@ -460,7 +460,7 @@ export function stepPaperJudgeBoss(
           }
 
           finishBossMove(boss, rt, isPhase2);
-          // Phase 1 opens 0.65s 「收笔露绽」 right after Wave 1; Phase 2 waits for Wave 2
+          // Phase 1 opens 0.90s 「收笔露绽」 right after Wave 1; Phase 2 waits for Wave 2
           if (!isPhase2) {
             rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
           }
@@ -542,7 +542,7 @@ export function stepPaperJudgeBoss(
             }
           }
           finishBossMove(boss, rt, isPhase2);
-          // Opens 0.65s 「收笔露绽」 counter-attack window carved out of the post-move cooldown
+          // Opens 0.90s 「收笔露绽」 counter-attack window carved out of the post-move cooldown
           rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
         }
         // Rooted stationary during ink_verdict_ring windup so red ring never drifts into dodging players

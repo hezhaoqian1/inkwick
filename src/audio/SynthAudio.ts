@@ -1777,7 +1777,7 @@ export class SynthAudio {
 
   /**
    * Warm woodfish knock + ascending jade chime (木鱼玉磬收笔回响) when Paper Judge
-   * enters its 0.65s 「收笔露绽」 counter-attack vulnerable window.
+   * enters its 0.90s 「收笔露绽」 counter-attack vulnerable window.
    */
   playBossExposeChime(): void {
     const ctx = this.getReadyContext();

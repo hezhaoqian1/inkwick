@@ -3480,7 +3480,7 @@ export class ArenaRenderer {
         (boss.exposeTimer ?? 0) > 0 &&
         boss.phaseTransitionTimer <= 0
       ) {
-        const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+        const expDur = Math.max(0.05, boss.exposeDuration ?? 0.9);
         const expFrac = clamp((boss.exposeTimer ?? 0) / expDur, 0, 1);
         const pulse = 0.72 + 0.28 * Math.sin(this.renderTime * 18);
         const bx = bossEntity.x;
@@ -3962,7 +3962,7 @@ export class ArenaRenderer {
     const isPhase2 = boss.phase >= 2;
     const p = clamp(boss.attackTelegraphProgress, 0, 1);
     const isExposed = (boss.exposeTimer ?? 0) > 0 && !inTransition;
-    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.9);
     const expFrac = isExposed ? clamp((boss.exposeTimer ?? 0) / expDur, 0, 1) : 0;
     const exposeBow = isExposed
       ? Math.sin(Math.min(1, (1 - expFrac) * 4.5) * Math.PI * 0.5) * Math.min(1, expFrac * 3.5)
@@ -4001,7 +4001,7 @@ export class ArenaRenderer {
       bodyY -= p * 8;
       bodyScale = (1.0 + p * 0.08) * entScale;
     } else if (isExposed) {
-      // Bowed, lowered pen-rest posture signaling the 0.65s 「收笔露绽」 opening
+      // Bowed, lowered pen-rest posture signaling the 0.90s 「收笔露绽」 opening
       bodyY += 11 * exposeBow;
       bodyRot = 0.14 * exposeBow + Math.sin(this.renderTime * 6.5) * 0.02;
     }
@@ -8093,7 +8093,7 @@ export class ArenaRenderer {
       this.lastBossExposeLabelStr = labelStr;
     }
 
-    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.65);
+    const expDur = Math.max(0.05, boss.exposeDuration ?? 0.9);
     const expFrac = clamp(expTimer / expDur, 0, 1);
     const alpha = clamp(expFrac * 4.5, 0.25, 1);
 
