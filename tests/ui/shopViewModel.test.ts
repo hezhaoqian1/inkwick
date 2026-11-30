@@ -4695,4 +4695,194 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(snappedPreview.conflictWarning).toContain('藏霜袖');
     expect(snappedPreview.conflictWarning).toContain('×3.0');
   });
+
+  it('夜市构筑主力诀谱标：十牌型诀谱等级与秘籍卷轴弹窗按 deriveBuildTargetProfile 精确标注 ✦ 主力（零 vw/vh 与英文枚举泄漏）', () => {
+    // 1. 纯函数 buildManualPackChoicesViewModel：传 wicks 时精确标出主力牌型，未传/无核心芯时保持向后兼容
+    const straightWicks: readonly WickState[] = [
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+    ];
+    const choicesWithBuild = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['pair', 'straight', 'straight_flush'] },
+      { pair: 1, straight: 2, straight_flush: 1 },
+      straightWicks,
+    );
+    expect(choicesWithBuild[0]!.isBuildCore).toBeUndefined();
+    expect(choicesWithBuild[1]!.isBuildCore).toBe(true);
+    expect(choicesWithBuild[1]!.buildBadge).toBe('推顺子');
+    expect(choicesWithBuild[2]!.isBuildCore).toBe(true);
+
+    const choicesWithoutWicks = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['pair', 'straight', 'flush'] },
+      { pair: 1, straight: 1, flush: 1 },
+    );
+    expect(choicesWithoutWicks.every((c) => c.isBuildCore === undefined)).toBe(true);
+
+    // 2. ShopUI DOM：右栏「十牌型诀谱等级」与「秘籍卷轴弹窗」均精确挂上 .iw-manual-core-tag「✦ 主力」
+    class ManualTagEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: ManualTagEl[] = [];
+      ownerDocument: ManualTagDoc;
+      private classes = new Set<string>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: ManualTagDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: ManualTagEl): ManualTagEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ManualTagEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: ManualTagEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(): void {}
+      findAll(pred: (el: ManualTagEl) => boolean): ManualTagEl[] {
+        const res: ManualTagEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      findByClass(cls: string): ManualTagEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class ManualTagDoc {
+      defaultView = null;
+      head: ManualTagEl;
+      private byId = new Map<string, ManualTagEl>();
+      constructor() {
+        this.head = new ManualTagEl(this, 'head');
+      }
+      getElementById(id: string): ManualTagEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ManualTagEl {
+        const el = new ManualTagEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new ManualTagDoc();
+    const root = new ManualTagEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+    try {
+      const rng = new SeededRng('shop-manual-core-tag');
+      const basePlayer = createInitialShopPlayer('frost_wanderer', 120);
+
+      // 2a. 无核心构筑灯芯 -> 零「✦ 主力」标签
+      const plainPlayer: ShopPlayerSnapshot = { ...basePlayer, wicks: [] };
+      const baseShop = openNightShop(3, plainPlayer, [], rng);
+      shopUI.update(baseShop, plainPlayer);
+      expect(root.findAll((el) => el.classList.contains('iw-manual-core-tag'))).toHaveLength(0);
+
+      // 2b. 装备单枚「步雷诀」且打开秘籍卷轴弹窗（含对子/顺子/同顺）-> 右栏十诀谱与弹窗卡片均精确给顺子/同顺挂「✦ 主力」
+      const straightPlayer: ShopPlayerSnapshot = {
+        ...basePlayer,
+        wicks: straightWicks,
+      };
+      const manualModalState: ShopState = {
+        ...baseShop,
+        pendingManualPack: {
+          slotIndex: 7,
+          packName: '雷门秘籍',
+          choices: ['pair', 'straight', 'straight_flush'],
+          remainingPicks: 1,
+          levelsPerPick: 1,
+        },
+      };
+      shopUI.update(manualModalState, straightPlayer);
+
+      const coreCells = root.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.classList.contains('is-build-core'),
+      );
+      expect(coreCells.map((el) => el.dataset.handType)).toEqual(['straight', 'straight_flush']);
+      for (const cell of coreCells) {
+        expect(cell.findByClass('iw-manual-core-tag')?.textContent).toBe('✦ 主力');
+      }
+      const pairCell = root.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'pair',
+      )[0]!;
+      expect(pairCell.findByClass('iw-manual-core-tag')).toBeNull();
+
+      const scrollCards = root.findAll((el) => el.classList.contains('iw-manual-scroll-card'));
+      expect(scrollCards).toHaveLength(3);
+      expect(scrollCards[0]!.classList.contains('is-build-core')).toBe(false);
+      expect(scrollCards[0]!.findByClass('iw-manual-core-tag')).toBeNull();
+      expect(scrollCards[1]!.classList.contains('is-build-core')).toBe(true);
+      expect(scrollCards[1]!.findByClass('iw-manual-core-tag')?.textContent).toBe('✦ 主力');
+      expect(scrollCards[2]!.classList.contains('is-build-core')).toBe(true);
+      expect(scrollCards[2]!.findByClass('iw-manual-core-tag')?.textContent).toBe('✦ 主力');
+
+      // 2c. 切换到 2 霜构筑 -> 右栏精确切到 flush / straight_flush，且全界面零英文枚举、样式零 vw/vh
+      const frostPlayer: ShopPlayerSnapshot = {
+        ...basePlayer,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        ],
+      };
+      shopUI.update(baseShop, frostPlayer);
+      const frostCoreCells = root.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.classList.contains('is-build-core'),
+      );
+      expect(frostCoreCells.map((el) => el.dataset.handType)).toEqual(['flush', 'straight_flush']);
+
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).toContain('.iw-manual-core-tag');
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(root.allText()).not.toMatch(
+        /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc)\b/i,
+      );
+    } finally {
+      shopUI.destroy();
+    }
+  });
 });
