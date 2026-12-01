@@ -10,7 +10,12 @@ import {
   renderSectSvg,
   renderWickGlyphSvg,
 } from './styles';
-import { computeSectResonanceView, deriveBuildTargetProfile } from './viewModels';
+import {
+  computeSectResonanceView,
+  deriveBuildTargetProfile,
+  type ScoreStepTone,
+  type WickSlotPreviewState,
+} from './viewModels';
 
 export interface WickBarUIState {
   readonly wicks: readonly WickState[];
@@ -122,11 +127,14 @@ export class WickBarUI {
   private barEl: HTMLDivElement | null = null;
   private sectStripEl: HTMLDivElement | null = null;
   private slotElements: HTMLDivElement[] = [];
+  private previewPillEls: (HTMLDivElement | null)[] = [];
 
   private lastKey = '';
   private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
   private lastSectCatalog: Readonly<Record<SectType, SectCatalogEntry>> | null = null;
   private lastInline: boolean | null = null;
+  private previewStates: readonly WickSlotPreviewState[] | null = null;
+  private lastPreviewKey = '';
   private dragFromIndex: number | null = null;
   private readonly activePulses = new Map<
     number,
@@ -195,8 +203,78 @@ export class WickBarUI {
     this.renderSectStrip(clampedWicks, wickCatalog, sectCatalog);
   }
 
-  /** 计分动画触发某槽位灯芯时调用：弹跳暖光脉冲 + 飘字徽章（同槽连续触发自动替换旧飘字并续期防叠字） */
-  pulseSlot(slotIndex: number, badgeText?: string): void {
+  /** 选牌施放前实时同步顶部 5 槽触发预览角标（零分配键差分，60Hz 无多余 DOM 写入） */
+  setPreviewStates(states: readonly WickSlotPreviewState[] | null): void {
+    let nextKey = '';
+    if (states && states.length > 0) {
+      for (let i = 0; i < states.length; i++) {
+        const st = states[i]!;
+        nextKey += `${i > 0 ? '|' : ''}${st.slotIndex}:${st.wickId}:${st.status}:${st.tone}:${st.badgeText}`;
+      }
+    }
+    if (nextKey === this.lastPreviewKey) {
+      return;
+    }
+    this.lastPreviewKey = nextKey;
+    this.previewStates = states && states.length > 0 ? states : null;
+    this.applyPreviewStates();
+  }
+
+  private applyPreviewStates(): void {
+    if (this.slotElements.length === 0) return;
+
+    const states = this.previewStates;
+    for (let i = 0; i < this.slotElements.length; i++) {
+      const slotEl = this.slotElements[i]!;
+      slotEl.classList.remove(
+        'is-preview-hit',
+        'is-preview-nerf',
+        'is-preview-unmet',
+        'is-preview-passive',
+      );
+
+      let matched: WickSlotPreviewState | null = null;
+      if (states && slotEl.classList.contains('is-filled')) {
+        for (let k = 0; k < states.length; k++) {
+          if (states[k]!.slotIndex === i) {
+            matched = states[k]!;
+            break;
+          }
+        }
+      }
+
+      if (!matched) {
+        const existing = this.previewPillEls[i];
+        if (existing) {
+          existing.style.display = 'none';
+          existing.textContent = '';
+          existing.className = 'iw-wick-preview-pill';
+        }
+        continue;
+      }
+
+      if (matched.status === 'will_trigger') {
+        slotEl.classList.add(matched.tone === 'nerf_mult' ? 'is-preview-nerf' : 'is-preview-hit');
+      } else if (matched.status === 'condition_unmet') {
+        slotEl.classList.add('is-preview-unmet');
+      } else {
+        slotEl.classList.add('is-preview-passive');
+      }
+
+      let pillEl = this.previewPillEls[i] ?? null;
+      if (!pillEl) {
+        pillEl = createEl(slotEl.ownerDocument, 'div', 'iw-wick-preview-pill');
+        slotEl.appendChild(pillEl);
+        this.previewPillEls[i] = pillEl;
+      }
+      pillEl.className = `iw-wick-preview-pill is-${matched.status} tone-${matched.tone}`;
+      pillEl.textContent = matched.badgeText;
+      pillEl.style.display = 'inline-flex';
+    }
+  }
+
+  /** 计分动画触发某槽位灯芯时调用：弹跳暖光脉冲 + 飘字徽章（负向步自动改走墨灰减益态，防误庆） */
+  pulseSlot(slotIndex: number, badgeText?: string, tone?: ScoreStepTone): void {
     const slotEl = this.slotElements[slotIndex];
     if (!slotEl) return;
 
@@ -212,13 +290,20 @@ export class WickBarUI {
       this.activePulses.delete(slotIndex);
     }
 
-    slotEl.classList.remove('is-pulsing');
+    const isNerf = tone === 'nerf_mult';
+    const pulseClass = isNerf ? 'is-pulsing-nerf' : 'is-pulsing';
+    slotEl.classList.remove('is-pulsing', 'is-pulsing-nerf');
     void slotEl.offsetWidth;
-    slotEl.classList.add('is-pulsing');
+    slotEl.classList.add(pulseClass);
 
     let floatEl: HTMLDivElement | null = null;
     if (badgeText) {
-      floatEl = createEl(doc, 'div', 'iw-wick-pulse-float', badgeText);
+      floatEl = createEl(
+        doc,
+        'div',
+        isNerf ? 'iw-wick-pulse-float is-nerf' : 'iw-wick-pulse-float',
+        badgeText,
+      );
       slotEl.appendChild(floatEl);
     }
 
@@ -230,7 +315,7 @@ export class WickBarUI {
       const timerId = win.setTimeout(() => {
         if (this.activePulses.get(slotIndex) === entry) {
           this.activePulses.delete(slotIndex);
-          slotEl.classList.remove('is-pulsing');
+          slotEl.classList.remove('is-pulsing', 'is-pulsing-nerf');
         }
         floatEl?.remove();
       }, 620);
@@ -264,6 +349,7 @@ export class WickBarUI {
     const doc = this.barEl.ownerDocument;
     this.barEl.replaceChildren();
     this.slotElements = [];
+    this.previewPillEls = new Array<HTMLDivElement | null>(MAX_WICK_SLOTS).fill(null);
 
     for (let i = 0; i < MAX_WICK_SLOTS; i++) {
       if (i > 0) {
@@ -409,6 +495,8 @@ export class WickBarUI {
       this.barEl.appendChild(slotEl);
       this.slotElements.push(slotEl);
     }
+
+    this.applyPreviewStates();
   }
 
   private bindDragEvents(
@@ -506,9 +594,10 @@ export class WickBarUI {
         const leanPill = createEl(doc, 'div', 'iw-sect-pill iw-sect-build-lean');
         leanPill.style.setProperty('--sect-color', buildProfile.accentColor);
         leanPill.title = `当前单芯构筑方向：${buildProfile.targetLabel}（继续收集同门灯芯可激活 2 门派共鸣）`;
-        leanPill.appendChild(
-          createEl(doc, 'span', 'iw-sect-lean-label', `构筑倾向 · ${buildProfile.summaryBadge}`),
-        );
+        const leanText = buildProfile.summaryBadge.includes('倾向')
+          ? buildProfile.summaryBadge
+          : `构筑倾向 · ${buildProfile.summaryBadge}`;
+        leanPill.appendChild(createEl(doc, 'span', 'iw-sect-lean-label', leanText));
         this.sectStripEl.appendChild(leanPill);
       }
     }
@@ -521,10 +610,13 @@ export class WickBarUI {
     this.barEl = null;
     this.sectStripEl = null;
     this.slotElements = [];
+    this.previewPillEls = [];
     this.lastKey = '';
     this.lastWickCatalog = null;
     this.lastSectCatalog = null;
     this.lastInline = null;
+    this.previewStates = null;
+    this.lastPreviewKey = '';
     this.dragFromIndex = null;
   }
 }

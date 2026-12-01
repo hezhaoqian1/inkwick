@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_HAND_LIMIT,
   MAX_CAST_CARDS,
+  MAX_WICK_SLOTS,
   type Card,
   type ElementType,
   type FusionType,
@@ -162,6 +163,8 @@ export interface HandPreviewModel {
   readonly isHandPowerPartialFloor: boolean;
   /** 当前选牌命中的构筑专精/招牌牌型协同标签（如「霜门·同素专精 ×1.46」「断桥雪 ×1.42」） */
   readonly buildSynergyLabels: readonly string[];
+  /** 当前选牌正向触发的最强已装备灯芯摘要（如「寒砚 +56筹」或「余烬 +8倍 等2枚」；无正向触发时为 null） */
+  readonly triggeredWickSummary: string | null;
   /** 当玩家乱按弱散牌或未命中当前活跃构筑目标且手牌中已有更强真实牌型可凑时给出实时指路提示 */
   readonly betterHandHint: BetterHandHint | null;
   /** 存在活跃构筑画像且当前选中非乱按牌型未命中构筑目标、同时手牌中存在更高收益构筑大牌型 */
@@ -205,6 +208,16 @@ export interface SectResonanceItem {
 }
 
 export type ScoreStepTone = 'chips' | 'add_mult' | 'mul_mult' | 'nerf_mult' | 'neutral';
+
+export type WickSlotPreviewStatus = 'will_trigger' | 'condition_unmet' | 'passive_or_event';
+
+export interface WickSlotPreviewState {
+  readonly slotIndex: number;
+  readonly wickId: string;
+  readonly status: WickSlotPreviewStatus;
+  readonly badgeText: string;
+  readonly tone: ScoreStepTone | 'muted';
+}
 
 export interface ScoreAnimationStepFrame {
   readonly index: number;
@@ -708,7 +721,73 @@ function deriveBuildTargetDetails(
   }
 
   if (targetHandTypes.length === 0 && !requiresFusion && !prefersCompanionDiscard) {
-    return null;
+    // 3. 单芯早期门派倾向兜底（仅当 2/3/5 门派共鸣与显式牌型/并蒂/伴弃灯芯均未产出画像时启用）：
+    // 统计已装备元素门派（排除杂家 misc），按主门派频次（同频取最左槽位）温和承接该门派 2 档招牌牌型。
+    const elementSectCounts: Record<ElementType, number> = {
+      ember: 0,
+      frost: 0,
+      thunder: 0,
+      shadow: 0,
+    };
+    let dominantSect: ElementType | null = null;
+    let dominantCount = 0;
+    const cappedCount = Math.min(wicks.length, MAX_WICK_SLOTS);
+    for (let i = 0; i < cappedCount; i++) {
+      const wick = wicks[i]!;
+      const def = wickCatalog[wick.id];
+      const primarySect: SectType = wick.sect ?? def?.sect ?? 'misc';
+      if (primarySect === 'misc') continue;
+      elementSectCounts[primarySect] += 1;
+      if (elementSectCounts[primarySect] > dominantCount) {
+        dominantCount = elementSectCounts[primarySect];
+        dominantSect = primarySect;
+      }
+    }
+
+    if (dominantSect === null) {
+      return null;
+    }
+
+    const sectEntry = sectCatalog[dominantSect];
+    const firstTierBonus = sectEntry?.tiers[0]?.handTypeBonus;
+    if (!sectEntry || !firstTierBonus) {
+      return null;
+    }
+
+    // 过滤散牌，仅以正统成牌作为早期单芯温和构筑目标（避免把余烬/朱砂炉误标为散牌流）
+    const gentleHandTypes = firstTierBonus.handTypes.filter((ht) => ht !== 'high_card');
+    if (gentleHandTypes.length === 0) {
+      return null;
+    }
+
+    const gentleLabelMap: Readonly<
+      Record<ElementType, { readonly targetLabel: string; readonly summaryBadge: string }>
+    > = {
+      frost: { targetLabel: '同元素', summaryBadge: '霜门倾向·推同素' },
+      thunder: { targetLabel: '顺子', summaryBadge: '雷门倾向·推顺子' },
+      ember: { targetLabel: '两对', summaryBadge: '烬门倾向·推两对' },
+      shadow: { targetLabel: '三条系', summaryBadge: '影门倾向·推三条' },
+    };
+    const gentleCopy = gentleLabelMap[dominantSect];
+
+    return {
+      profile: {
+        targetLabel: gentleCopy.targetLabel,
+        targetHandTypes: gentleHandTypes,
+        requiresFusion: false,
+        prefersCompanionDiscard: false,
+        summaryBadge: gentleCopy.summaryBadge,
+        accentColor: sectEntry.color ?? DEFAULT_LANTERN_GOLD,
+      },
+      rules: [
+        {
+          handTypes: new Set<HandType>(gentleHandTypes),
+          prefersFusion: false,
+          boundElement: sectEntry.boundElement ?? dominantSect,
+        },
+      ],
+      hasActiveSectSpecialty: false,
+    };
   }
 
   const targetLabel =
@@ -1514,15 +1593,36 @@ export function computeHandPreview(
     wickCatalog,
     evaluation,
   );
+  const slotTriggers = collectSlotWickTriggerAggregates(wicks, scoringResult.steps, wickCatalog);
+  const positiveSlotTriggers = slotTriggers.filter((entry) => entry.isPositive);
+  const hasPositiveEquippedWickTrigger = positiveSlotTriggers.length > 0;
+  let triggeredWickSummary: string | null = null;
+  if (positiveSlotTriggers.length > 0) {
+    let bestTrigger = positiveSlotTriggers[0]!;
+    for (let i = 1; i < positiveSlotTriggers.length; i++) {
+      if (positiveSlotTriggers[i]!.impactScore > bestTrigger.impactScore) {
+        bestTrigger = positiveSlotTriggers[i]!;
+      }
+    }
+    const bestName = bestTrigger.def?.name ?? bestTrigger.wick.id;
+    triggeredWickSummary =
+      positiveSlotTriggers.length >= 2
+        ? `${bestName} ${bestTrigger.badgeText} 等${positiveSlotTriggers.length}枚`
+        : `${bestName} ${bestTrigger.badgeText}`;
+  }
   const buildDetails = deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog);
   const buildTargetSummary = buildDetails ? buildDetails.profile.targetLabel : null;
 
   const isMashHighCard =
     evaluation.handType === 'high_card' && handPowerMult < 1 && buildSynergyLabels.length === 0;
+  const isEarlySingleWickBuild = !buildDetails?.hasActiveSectSpecialty && wicks.length === 1;
   const hitsActiveBuild =
     buildDetails !== null &&
     (buildSynergyLabels.length > 0 ||
       matchesAnyPreferredRule(evaluation, buildDetails.rules) ||
+      (isEarlySingleWickBuild &&
+        evaluation.handType !== 'high_card' &&
+        hasPositiveEquippedWickTrigger) ||
       (buildDetails.profile.prefersCompanionDiscard &&
         evaluation.handType === 'high_card' &&
         evaluation.playedCards.length >= 3));
@@ -1621,6 +1721,7 @@ export function computeHandPreview(
       isHandPowerFloored,
       isHandPowerPartialFloor,
       buildSynergyLabels,
+      triggeredWickSummary,
       betterHandHint,
       isBuildMismatch,
       buildTargetSummary,
@@ -1659,6 +1760,7 @@ export function computeHandPreview(
     isHandPowerFloored,
     isHandPowerPartialFloor,
     buildSynergyLabels,
+    triggeredWickSummary,
     betterHandHint,
     isBuildMismatch,
     buildTargetSummary,
@@ -2021,18 +2123,30 @@ export function formatScoreStepBadge(
   const parts: string[] = [];
   let tone: ScoreStepTone = 'neutral';
 
-  if (step.chipsDelta !== undefined && step.chipsDelta !== 0) {
-    parts.push(`${step.chipsDelta > 0 ? '+' : ''}${step.chipsDelta}筹`);
-    tone = 'chips';
+  const chipsDelta = step.chipsDelta ?? 0;
+  const multDelta = step.multDelta ?? 0;
+  const xMult = step.xMult ?? 1;
+
+  if (chipsDelta !== 0) {
+    parts.push(`${chipsDelta > 0 ? '+' : ''}${chipsDelta}筹`);
+    tone = chipsDelta < 0 ? 'nerf_mult' : 'chips';
   }
-  if (step.multDelta !== undefined && step.multDelta !== 0) {
-    parts.push(`${step.multDelta > 0 ? '+' : ''}${step.multDelta}倍`);
-    tone = 'add_mult';
+  if (multDelta !== 0) {
+    parts.push(`${multDelta > 0 ? '+' : ''}${multDelta}倍`);
+    tone = multDelta < 0 ? 'nerf_mult' : 'add_mult';
   }
-  if (step.xMult !== undefined && step.xMult !== 1) {
-    const formatted = Number(step.xMult.toFixed(3));
+  if (step.xMult !== undefined && xMult !== 1) {
+    const formatted = Number(xMult.toFixed(3));
     parts.push(`×${formatted}`);
-    tone = step.xMult < 1 ? 'nerf_mult' : 'mul_mult';
+    tone = xMult < 1 ? 'nerf_mult' : 'mul_mult';
+  }
+  if (
+    (chipsDelta < 0 || multDelta < 0 || xMult < 1) &&
+    chipsDelta <= 0 &&
+    multDelta <= 0 &&
+    xMult <= 1
+  ) {
+    tone = 'nerf_mult';
   }
 
   if (parts.length === 0) {
@@ -2051,6 +2165,641 @@ export function formatScoreStepBadge(
     return { badgeText: '触发', tone: 'neutral' };
   }
   return { badgeText: parts.join(' '), tone };
+}
+
+interface ExtendedScoreStep extends ScoreStep {
+  readonly wickSlotIndex?: number;
+  readonly extraCasts?: number;
+  readonly spellModifier?: unknown;
+  readonly note?: string;
+}
+
+interface SlotWickTriggerAggregate {
+  readonly slotIndex: number;
+  readonly wick: WickState;
+  readonly def: WickDefinition | undefined;
+  readonly triggered: boolean;
+  readonly isPositive: boolean;
+  readonly badgeText: string;
+  readonly tone: ScoreStepTone;
+  readonly impactScore: number;
+}
+
+function formatCompactNonNumericWickBadge(
+  wickId: string,
+  triggerCount: number,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  stepNote?: string,
+): string {
+  const def = wickCatalog[wickId];
+  const rules = def?.scoringRules;
+  if (rules && rules.length > 0) {
+    for (const rule of rules) {
+      const hasFixedNumeric =
+        (rule.addChips !== undefined && rule.addChips !== 0) ||
+        (rule.addMult !== undefined && rule.addMult !== 0) ||
+        (rule.mulMult !== undefined && rule.mulMult !== 1);
+      if (hasFixedNumeric) continue;
+
+      if (rule.extraCasts !== undefined && Number.isFinite(rule.extraCasts) && rule.extraCasts > 0) {
+        return `连放+${Math.floor(rule.extraCasts)}`;
+      }
+      if (
+        rule.retriggerCard !== undefined &&
+        Number.isFinite(rule.retriggerCard) &&
+        rule.retriggerCard > 0
+      ) {
+        return triggerCount > 1 ? `重触×${triggerCount}` : `重触发+${Math.floor(rule.retriggerCard)}`;
+      }
+      if (rule.spellModifier) {
+        const mod = rule.spellModifier;
+        if (
+          mod.frozenTargetDamageMult !== undefined &&
+          Number.isFinite(mod.frozenTargetDamageMult) &&
+          mod.frozenTargetDamageMult !== 1
+        ) {
+          return `冻伤×${Number(mod.frozenTargetDamageMult.toFixed(2))}`;
+        }
+        if (mod.chainBonus !== undefined && Number.isFinite(mod.chainBonus) && mod.chainBonus > 0) {
+          return `雷+${Math.floor(mod.chainBonus)}跳`;
+        }
+        if (
+          mod.aoeRadiusMult !== undefined &&
+          Number.isFinite(mod.aoeRadiusMult) &&
+          Math.abs(mod.aoeRadiusMult - 1) > 0.001
+        ) {
+          return `范围×${Number(mod.aoeRadiusMult.toFixed(2))}`;
+        }
+        if (
+          mod.burnDurationBonus !== undefined &&
+          Number.isFinite(mod.burnDurationBonus) &&
+          mod.burnDurationBonus > 0
+        ) {
+          return `灼烧+${Number(mod.burnDurationBonus.toFixed(1))}秒`;
+        }
+        const hasCrit =
+          mod.critChanceBonus !== undefined &&
+          Number.isFinite(mod.critChanceBonus) &&
+          mod.critChanceBonus > 0;
+        const hasLifesteal =
+          mod.lifestealBonus !== undefined &&
+          Number.isFinite(mod.lifestealBonus) &&
+          mod.lifestealBonus > 0;
+        if (hasCrit && hasLifesteal) {
+          return `暴${Math.round(mod.critChanceBonus! * 100)}%吸${Math.round(mod.lifestealBonus! * 100)}%`;
+        }
+        if (hasCrit) {
+          return `暴击+${Math.round(mod.critChanceBonus! * 100)}%`;
+        }
+        if (hasLifesteal) {
+          return `吸血+${Math.round(mod.lifestealBonus! * 100)}%`;
+        }
+      }
+    }
+  }
+  if (stepNote && !ASCII_ENUM_PATTERN.test(stepNote)) {
+    return stepNote;
+  }
+  return '触发';
+}
+
+function collectSlotWickTriggerAggregates(
+  wicks: readonly WickState[],
+  steps: readonly ScoreStep[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): readonly SlotWickTriggerAggregate[] {
+  const slotCount = Math.min(wicks.length, MAX_WICK_SLOTS);
+  if (slotCount === 0) {
+    return [];
+  }
+
+  const extSteps = steps as readonly ExtendedScoreStep[];
+  const slotsById = new Map<string, number[]>();
+  for (let i = 0; i < slotCount; i++) {
+    const id = wicks[i]!.id;
+    const list = slotsById.get(id) ?? [];
+    list.push(i);
+    slotsById.set(id, list);
+  }
+
+  const results: SlotWickTriggerAggregate[] = [];
+  for (let i = 0; i < slotCount; i++) {
+    const wick = wicks[i]!;
+    const def = wickCatalog[wick.id];
+    const explicitSteps: ExtendedScoreStep[] = [];
+    const fallbackSteps: ExtendedScoreStep[] = [];
+
+    for (let s = 0; s < extSteps.length; s++) {
+      const step = extSteps[s]!;
+      if (step.sourceType !== 'wick') continue;
+      if (step.wickSlotIndex !== undefined) {
+        if (step.wickSlotIndex === i) {
+          explicitSteps.push(step);
+        }
+      } else if (step.sourceId === wick.id) {
+        fallbackSteps.push(step);
+      }
+    }
+
+    let slotSteps: ExtendedScoreStep[] = explicitSteps;
+    if (fallbackSteps.length > 0) {
+      const dupSlots = slotsById.get(wick.id)!;
+      if (dupSlots.length === 1) {
+        slotSteps = explicitSteps.length > 0 ? [...explicitSteps, ...fallbackSteps] : fallbackSteps;
+      } else {
+        const dupPos = dupSlots.indexOf(i);
+        const partitioned =
+          fallbackSteps.length >= dupSlots.length
+            ? fallbackSteps.filter((_, idx) => idx % dupSlots.length === dupPos)
+            : dupPos < fallbackSteps.length
+              ? [fallbackSteps[dupPos]!]
+              : [];
+        slotSteps = explicitSteps.length > 0 ? [...explicitSteps, ...partitioned] : partitioned;
+      }
+    }
+
+    const defHasNonNumericRule = Boolean(
+      def?.scoringRules?.some(
+        (rule) =>
+          (rule.extraCasts !== undefined && rule.extraCasts > 0) ||
+          (rule.retriggerCard !== undefined && rule.retriggerCard > 0) ||
+          rule.spellModifier !== undefined,
+      ),
+    );
+    const activeSteps = slotSteps.filter((step) => {
+      const c = step.chipsDelta ?? 0;
+      const m = step.multDelta ?? 0;
+      const x = step.xMult ?? 1;
+      return (
+        c !== 0 ||
+        m !== 0 ||
+        Math.abs(x - 1) > 1e-6 ||
+        (step.extraCasts !== undefined && step.extraCasts > 0) ||
+        step.spellModifier !== undefined ||
+        Boolean(step.note) ||
+        defHasNonNumericRule
+      );
+    });
+
+    if (activeSteps.length === 0) {
+      results.push({
+        slotIndex: i,
+        wick,
+        def,
+        triggered: false,
+        isPositive: false,
+        badgeText: '',
+        tone: 'neutral',
+        impactScore: 0,
+      });
+      continue;
+    }
+
+    let totalChips = 0;
+    let totalMult = 0;
+    let totalXMult = 1;
+    let totalExtraCasts = 0;
+    let hasNonNumericStep = false;
+    let firstNote: string | undefined;
+
+    for (let k = 0; k < activeSteps.length; k++) {
+      const step = activeSteps[k]!;
+      const c = step.chipsDelta ?? 0;
+      const m = step.multDelta ?? 0;
+      const x = step.xMult ?? 1;
+      totalChips += c;
+      totalMult += m;
+      if (Number.isFinite(x) && x > 0) {
+        totalXMult *= x;
+      }
+      if (step.extraCasts !== undefined && Number.isFinite(step.extraCasts) && step.extraCasts > 0) {
+        totalExtraCasts += Math.floor(step.extraCasts);
+      }
+      if (firstNote === undefined && step.note) {
+        firstNote = step.note;
+      }
+      if (c === 0 && m === 0 && Math.abs(x - 1) <= 1e-6) {
+        hasNonNumericStep = true;
+      }
+    }
+
+    const hasChips = totalChips !== 0;
+    const hasMult = totalMult !== 0;
+    const hasXMult = Math.abs(totalXMult - 1) > 1e-6;
+    const isPurelyNegative =
+      (totalChips < 0 || totalMult < 0 || (hasXMult && totalXMult < 1)) &&
+      totalChips <= 0 &&
+      totalMult <= 0 &&
+      totalXMult <= 1 &&
+      totalExtraCasts === 0 &&
+      !hasNonNumericStep;
+
+    const chipPart = `${totalChips > 0 ? '+' : ''}${Math.round(totalChips)}筹`;
+    const multPart = `${totalMult > 0 ? '+' : ''}${Number(totalMult.toFixed(2))}倍`;
+    const xMultPart = `×${Number(totalXMult.toFixed(2))}`;
+
+    let badgeText: string;
+    let tone: ScoreStepTone;
+
+    if (isPurelyNegative) {
+      tone = 'nerf_mult';
+      if (hasXMult && totalXMult < 1) {
+        badgeText = xMultPart;
+      } else if (hasChips && hasMult) {
+        const combined = `${chipPart}${multPart}`;
+        badgeText = combined.length <= 9 ? combined : multPart;
+      } else if (hasMult) {
+        badgeText = multPart;
+      } else {
+        badgeText = chipPart;
+      }
+    } else if (hasXMult && totalXMult > 1) {
+      tone = 'mul_mult';
+      badgeText = xMultPart;
+    } else if (hasChips && hasMult) {
+      tone = totalMult > 0 ? 'add_mult' : totalChips > 0 ? 'chips' : 'nerf_mult';
+      const combined = `${chipPart}${multPart}`;
+      badgeText = combined.length <= 9 ? combined : totalMult > 0 ? multPart : chipPart;
+    } else if (hasMult) {
+      tone = totalMult < 0 ? 'nerf_mult' : 'add_mult';
+      badgeText = multPart;
+    } else if (hasChips) {
+      tone = totalChips < 0 ? 'nerf_mult' : 'chips';
+      badgeText = chipPart;
+    } else if (totalExtraCasts > 0) {
+      tone = 'neutral';
+      badgeText = `连放+${totalExtraCasts}`;
+    } else {
+      tone = 'neutral';
+      badgeText = formatCompactNonNumericWickBadge(
+        wick.id,
+        activeSteps.length,
+        wickCatalog,
+        firstNote,
+      );
+    }
+
+    const isPositive =
+      !isPurelyNegative &&
+      (totalChips > 0 ||
+        totalMult > 0 ||
+        totalXMult > 1 + 1e-6 ||
+        totalExtraCasts > 0 ||
+        hasNonNumericStep);
+
+    let impactScore = 0;
+    if (isPositive) {
+      if (totalXMult > 1 + 1e-6) {
+        impactScore = 1_000_000 + totalXMult * 10_000;
+      } else if (totalExtraCasts > 0 || badgeText.startsWith('连放')) {
+        impactScore = 900_000;
+      } else if (totalMult > 0) {
+        impactScore = 100_000 + totalMult * 100 + Math.max(0, totalChips);
+      } else if (totalChips > 0) {
+        impactScore = 10_000 + totalChips;
+      } else {
+        impactScore = 1_000;
+      }
+    }
+
+    results.push({
+      slotIndex: i,
+      wick,
+      def,
+      triggered: true,
+      isPositive,
+      badgeText,
+      tone,
+      impactScore,
+    });
+  }
+
+  return results;
+}
+
+function derivePassiveOrEventWickCue(def: WickDefinition | undefined): string {
+  if (!def) return '被动生效';
+  const mods = def.ruleModifiers;
+  if (mods?.shopPriceMult !== undefined && mods.shopPriceMult < 1) {
+    return '夜市折扣';
+  }
+  const hooks = def.eventHooks;
+  if (hooks && hooks.length > 0) {
+    const first = hooks[0]!;
+    if (first.event === 'on_crit') {
+      return first.effect === 'return_element_card_to_hand' ? '暴击回影' : '暴击触发';
+    }
+    if (first.event === 'on_dash') {
+      return first.effect === 'draw_cards' ? '冲刺摸牌' : '冲刺触发';
+    }
+    if (first.event === 'on_burn') return '燃尽触发';
+    if (first.event === 'on_kill') return '击杀触发';
+    if (first.event === 'on_chain') return '连锁触发';
+    if (first.event === 'on_card_shatter') return '碎牌返墨';
+    if (first.event === 'on_night_end') return '夜末收益';
+    if (first.event === 'on_night_start') return '开夜生效';
+    if (first.event === 'on_draw') return '摸牌触发';
+    if (first.event === 'on_shop_buy') return '购货触发';
+  }
+  if (mods && Object.values(mods).some((v) => v !== undefined && v !== false)) {
+    return '改规生效';
+  }
+  return '被动生效';
+}
+
+function deriveUnmetWickCue(
+  wick: WickState,
+  def: WickDefinition | undefined,
+  preview: HandPreviewModel,
+): string {
+  const rules = def?.scoringRules;
+  if (!rules || rules.length === 0) {
+    return '未满足条件';
+  }
+
+  // 1. 纯成长 / 经济 / 槽位 / 燃尽动态规则（无前置条件或条件已满足但计数为 0）
+  const hasPerStack = rules.some((r) => r.dynamic?.kind === 'per_stack');
+  if (hasPerStack && wick.stacks <= 0) {
+    return '0层待叠';
+  }
+  const hasPerInk = rules.some((r) => r.dynamic?.kind === 'per_ink_drops');
+  if (hasPerInk) {
+    return '需攒余墨';
+  }
+  const hasPerEmptySlot = rules.some((r) => r.dynamic?.kind === 'per_empty_wick_slot');
+  if (hasPerEmptySlot) {
+    return '需留空灯槽';
+  }
+  const hasPerBurned = rules.some((r) => r.dynamic?.kind === 'per_burned_this_night');
+  const hasPerNonScoring = rules.some((r) => r.dynamic?.kind === 'per_non_scoring_card');
+  if (hasPerBurned && hasPerNonScoring) {
+    return '需燃尽/伴弃';
+  }
+  if (hasPerBurned) {
+    return '需本夜燃尽';
+  }
+  if (hasPerNonScoring) {
+    return '需伴随弃牌';
+  }
+
+  // 2. 专属融合 / 双元融合条件
+  for (const rule of rules) {
+    const cond = rule.condition;
+    if (!cond) continue;
+    if (cond.fusionTypes && cond.fusionTypes.length === 1) {
+      return `需${FUSION_META[cond.fusionTypes[0]!].name}`;
+    }
+    if (cond.requiresFusion || (cond.fusionTypes && cond.fusionTypes.length > 1)) {
+      return '需双元融合';
+    }
+  }
+
+  // 3. 蜡封条件
+  for (const rule of rules) {
+    const cond = rule.condition;
+    if (!cond) continue;
+    if (cond.cardSeals && cond.cardSeals.length === 1) {
+      const seal = cond.cardSeals[0]!;
+      return `需${WAX_SEALS[seal].name}蜡封`;
+    }
+    if (cond.cardHasSeal || (cond.cardSeals && cond.cardSeals.length > 1)) {
+      return '需蜡封牌';
+    }
+  }
+
+  const scoringCount = preview.scoringCardIds.length;
+  const nonScoringCount = preview.nonScoringCardIds.length;
+
+  // 4. 清手 / 控手牌数 / 冲刺 / 余墨门槛（若同时要求成牌≥2且当前未满足，精准指明缺成牌而非误报已满足项）
+  for (const rule of rules) {
+    const cond = rule.condition;
+    if (!cond) continue;
+    if (cond.maxHandSizeAfterCast === 0) {
+      if (cond.minScoringCards !== undefined && scoringCount < cond.minScoringCards) {
+        return `需成牌≥${cond.minScoringCards}`;
+      }
+      return '需清手出牌';
+    }
+    if (cond.maxHandSizeBeforeCast !== undefined) {
+      if (cond.minScoringCards !== undefined && scoringCount < cond.minScoringCards) {
+        return `需成牌≥${cond.minScoringCards}`;
+      }
+      return `需手牌≤${cond.maxHandSizeBeforeCast}`;
+    }
+    if (cond.minDashesRecently !== undefined && cond.minDashesRecently > 0) {
+      if (cond.handTypes && cond.handTypes.includes('straight')) {
+        return cond.handTypes.includes(preview.handType) ? '需冲刺后' : '需冲刺顺子';
+      }
+      if (cond.minScoringCards !== undefined && scoringCount < cond.minScoringCards) {
+        return '需冲刺成牌≥2';
+      }
+      return '需冲刺后';
+    }
+    if (cond.minInkDrops !== undefined && cond.minInkDrops > 0) {
+      return '需攒余墨';
+    }
+  }
+
+  // 5. 留手结算条件（如藏霜袖 / 玄冰魄）
+  for (const rule of rules) {
+    if (rule.phase !== 'on_held_card') continue;
+    const els = rule.condition?.cardElements;
+    if (els && els.length === 1) {
+      return `需留${ELEMENT_META[els[0]!].name}在手`;
+    }
+    return '需留牌在手';
+  }
+
+  // 6. 混合多规则灯芯（兼顾元素/小点与牌型，如惊蛰铃 / 冰裂 / 暗针 / 纸面具）
+  const hasStraightRule = rules.some(
+    (r) => r.condition?.handTypes?.includes('straight') && !r.condition.handTypes.includes('flush'),
+  );
+  const hasFlushRule = rules.some(
+    (r) => r.condition?.handTypes?.includes('flush') && !r.condition.handTypes.includes('straight'),
+  );
+  const hasTripleRule = rules.some((r) => r.condition?.handTypes?.includes('three_of_a_kind'));
+  const hasTwoPairRule = rules.some((r) => r.condition?.handTypes?.includes('two_pair'));
+  const hasPairRule = rules.some((r) => r.condition?.handTypes?.includes('pair'));
+  const hasBigHighCardRule = rules.some(
+    (r) => r.condition?.handTypes?.includes('high_card') && (r.condition.minScoringCards ?? 0) >= 3,
+  );
+
+  const singleElementCue = (() => {
+    for (const rule of rules) {
+      const cond = rule.condition;
+      if (!cond) continue;
+      if (cond.scoringContainsElement) return cond.scoringContainsElement;
+      if (cond.cardElements && cond.cardElements.length === 1) return cond.cardElements[0]!;
+      if (cond.spellElements && cond.spellElements.length === 1) return cond.spellElements[0]!;
+      if (cond.playedContainsElement) return cond.playedContainsElement;
+    }
+    return null;
+  })();
+
+  const isSpellElementOnlyCue =
+    singleElementCue !== null &&
+    rules.some((r) => r.condition?.spellElements?.length === 1) &&
+    !rules.some(
+      (r) =>
+        r.condition?.scoringContainsElement !== undefined ||
+        (r.condition?.cardElements && r.condition.cardElements.length > 0) ||
+        r.condition?.playedContainsElement !== undefined,
+    );
+
+  const hasSmallRanksRule = rules.some(
+    (r) => r.condition?.cardRanks && r.condition.cardRanks.length > 0,
+  );
+
+  if (hasSmallRanksRule && hasTripleRule) {
+    return '需小点/三条';
+  }
+  if (singleElementCue !== null && hasStraightRule) {
+    return `需${ELEMENT_META[singleElementCue].name}/顺子`;
+  }
+  if (singleElementCue !== null && hasFlushRule) {
+    return `需含${ELEMENT_META[singleElementCue].name}/同素`;
+  }
+  if (singleElementCue !== null && hasTripleRule) {
+    return `需含${ELEMENT_META[singleElementCue].name}/三条`;
+  }
+
+  // 7. 单一元素 / 牌型 / 伴弃 / 奇偶条件（已满足元素但成牌张数不足时如余烬单甩[9烬]，明确提示「需成牌≥2」）
+  if (singleElementCue !== null) {
+    if (isSpellElementOnlyCue) {
+      return `需${ELEMENT_META[singleElementCue].name}系法术`;
+    }
+    const alreadyHasElementScoring = preview.evaluation.scoringCards.some(
+      (c) => c.element === singleElementCue,
+    );
+    if (alreadyHasElementScoring) {
+      const unmetMinScoring = rules.find(
+        (r) =>
+          r.condition?.minScoringCards !== undefined &&
+          scoringCount < r.condition.minScoringCards,
+      )?.condition?.minScoringCards;
+      if (unmetMinScoring !== undefined) {
+        return `需成牌≥${unmetMinScoring}`;
+      }
+    }
+    return `需含${ELEMENT_META[singleElementCue].name}成牌`;
+  }
+  if (hasBigHighCardRule) {
+    return '需≥3张散牌';
+  }
+  if (hasStraightRule) {
+    return '需顺子';
+  }
+  if (hasFlushRule) {
+    return '需同元素';
+  }
+  if (hasTwoPairRule && hasPairRule) {
+    return '需对子/两对';
+  }
+  if (hasTwoPairRule) {
+    return '需两对/葫芦';
+  }
+  if (hasTripleRule) {
+    return '需三条系';
+  }
+  if (hasPairRule) {
+    return '需对子+';
+  }
+
+  // 7.5 牌组元素计数归零优先判定（如朱砂炉已满足成牌≥2，仅因牌组无烬牌而 +0 筹，不应误报次分支「需伴随弃牌」）
+  for (const rule of rules) {
+    if (rule.dynamic?.kind !== 'per_element_in_deck') continue;
+    const minSc = rule.condition?.minScoringCards ?? 0;
+    const minNonSc = rule.condition?.minNonScoringCards ?? 0;
+    if (scoringCount >= minSc && nonScoringCount >= minNonSc) {
+      return `牌组无${ELEMENT_META[rule.dynamic.element].name}牌`;
+    }
+  }
+
+  for (const rule of rules) {
+    const cond = rule.condition;
+    if (!cond) continue;
+    if (cond.minScoringCards !== undefined && scoringCount < cond.minScoringCards) {
+      return `需成牌≥${cond.minScoringCards}`;
+    }
+    if (cond.minNonScoringCards !== undefined && nonScoringCount < cond.minNonScoringCards) {
+      return '需伴随弃牌';
+    }
+    if (cond.cardParity === 'odd') return '需单数牌';
+    if (cond.cardParity === 'even') return '需双数牌';
+    if (cond.cardRanks && cond.cardRanks.length > 0) return '需特定点数';
+  }
+
+  // 8. 牌组元素计数归零兜底
+  for (const rule of rules) {
+    if (rule.dynamic?.kind === 'per_element_in_deck') {
+      return `牌组无${ELEMENT_META[rule.dynamic.element].name}牌`;
+    }
+  }
+
+  return '未满足条件';
+}
+
+/**
+ * 施放前顶部 5 槽灯芯实时触发预览派生函数（纯函数，严禁英文枚举泄漏）：
+ * - `preview === null`（空选态）返回 `null`，顶部槽位保持静默无角标；
+ * - 选牌后逐槽判定：`will_trigger`（聚合多步净增减并高亮）/ `passive_or_event`（无计分规则灯芯静默标）/ `condition_unmet`（精准 3–7 字中文未触发缘由）。
+ */
+export function deriveWickPreviewStates(
+  wicks: readonly WickState[],
+  preview: HandPreviewModel | null,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): readonly WickSlotPreviewState[] | null {
+  if (preview === null) {
+    return null;
+  }
+
+  const slotCount = Math.min(wicks.length, MAX_WICK_SLOTS);
+  if (slotCount === 0) {
+    return [];
+  }
+
+  const aggregates = collectSlotWickTriggerAggregates(
+    wicks,
+    preview.scoringResult.steps,
+    wickCatalog,
+  );
+  const states: WickSlotPreviewState[] = [];
+
+  for (let i = 0; i < aggregates.length; i++) {
+    const agg = aggregates[i]!;
+    if (agg.triggered) {
+      states.push({
+        slotIndex: agg.slotIndex,
+        wickId: agg.wick.id,
+        status: 'will_trigger',
+        badgeText: agg.badgeText,
+        tone: agg.tone,
+      });
+      continue;
+    }
+
+    const hasScoringRules = Boolean(agg.def?.scoringRules && agg.def.scoringRules.length > 0);
+    if (!hasScoringRules) {
+      states.push({
+        slotIndex: agg.slotIndex,
+        wickId: agg.wick.id,
+        status: 'passive_or_event',
+        badgeText: derivePassiveOrEventWickCue(agg.def),
+        tone: 'muted',
+      });
+      continue;
+    }
+
+    states.push({
+      slotIndex: agg.slotIndex,
+      wickId: agg.wick.id,
+      status: 'condition_unmet',
+      badgeText: deriveUnmetWickCue(agg.wick, agg.def, preview),
+      tone: 'muted',
+    });
+  }
+
+  return states;
 }
 
 /**

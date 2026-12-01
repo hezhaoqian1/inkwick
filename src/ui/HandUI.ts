@@ -4,6 +4,7 @@ import {
   DEFAULT_HAND_LIMIT,
   MAX_CAST_CARDS,
   type Card,
+  type ElementType,
   type ManualLevelMap,
   type WalkerId,
   type WickState,
@@ -75,6 +76,7 @@ export interface HandUICallbacks {
     preview: HandPreviewModel | null,
   ) => boolean | void;
   readonly onSelectionChange?: (handIndices: readonly number[], preview: HandPreviewModel | null) => void;
+  readonly onPreviewChange?: (preview: HandPreviewModel | null) => void;
   readonly onSortChange?: (sortMode: HandSortMode) => void;
   /** 是否绑定全局窗口右键施放（默认 true，玩家在斗场走位时右键即可流畅出牌） */
   readonly bindGlobalContextMenu?: boolean;
@@ -82,6 +84,13 @@ export interface HandUICallbacks {
 
 /** 施放冷却就绪判定统一容差（与 ArenaScene <= 0.001 对齐，消除尾帧假就绪吞键） */
 const CAST_COOLDOWN_READY_EPSILON = 0.001;
+
+const ELEMENT_COMBAT_KEYWORDS: Readonly<Record<ElementType, string>> = {
+  ember: '灼烧',
+  frost: '冻结',
+  thunder: '弹跳',
+  shadow: '吸血',
+};
 
 function summarizeDeckElements(deckCards?: readonly Card[]): string {
   if (!deckCards || deckCards.length === 0) return '0';
@@ -146,6 +155,7 @@ export class HandUI {
   private lastState: HandUIState | null = null;
   private lastEntries: readonly SortedHandEntry[] = [];
   private lastPreview: HandPreviewModel | null = null;
+  private lastNotifiedPreview: HandPreviewModel | null = null;
   private lastBuildReady: BuildReadyHandCue | null = null;
   private lastPreviewKey = '';
   private lastCardsKey = '';
@@ -329,14 +339,24 @@ export class HandUI {
     return selected.map((entry) => entry.handIndex);
   }
 
+  private notifyPreviewChange(): void {
+    if (this.lastPreview !== this.lastNotifiedPreview) {
+      this.lastNotifiedPreview = this.lastPreview;
+      this.callbacks.onPreviewChange?.(this.lastPreview);
+    }
+  }
+
   clearSelection(): void {
     if (this.selectedCardIds.length === 0) return;
     this.selectedCardIds = [];
+    this.lastPreview = null;
     this.callbacks.onSelectionChange?.([], null);
-    if (this.lastState) {
+    if (this.root && this.lastState) {
       this.lastPreviewKey = '';
       this.lastCardsKey = '';
       this.update(this.lastState);
+    } else {
+      this.notifyPreviewChange();
     }
   }
 
@@ -453,6 +473,7 @@ export class HandUI {
         });
       }
       this.renderPreview(this.lastPreview, tutorial, this.lastBuildReady);
+      this.notifyPreviewChange();
     }
 
     if (selectionPruned) {
@@ -751,12 +772,17 @@ export class HandUI {
       `iw-spell-badge${isThunderSpell ? ' is-thunder-tone' : ''}`,
     );
     spellBadge.style.setProperty('--spell-bg', spellBg);
+    spellBadge.title = preview.spellShortEffect;
     if (preview.isFusion) {
       spellBadge.appendChild(createEl(doc, 'span', undefined, '✦'));
     } else {
       spellBadge.appendChild(createIconSpan(doc, renderElementSvg(preview.primaryElement, 14)));
     }
     spellBadge.appendChild(createEl(doc, 'span', undefined, preview.spellLabel));
+    const spellEffectTagText = preview.isFusion
+      ? `×${Number(preview.spellCoefficient.toFixed(2))}伤`
+      : ELEMENT_COMBAT_KEYWORDS[preview.primaryElement];
+    spellBadge.appendChild(createEl(doc, 'span', 'iw-spell-effect-tag', spellEffectTagText));
 
     this.previewEl.append(nameSpan, mathWrap, spellBadge);
 
@@ -769,6 +795,10 @@ export class HandUI {
       );
       synergyPill.title = preview.buildSynergyLabels.join(' ｜ ');
       this.previewEl.appendChild(synergyPill);
+    } else if (preview.triggeredWickSummary) {
+      this.previewEl.appendChild(
+        createEl(doc, 'span', 'iw-preview-wick-pill', `✦ 灯芯 · ${preview.triggeredWickSummary}`),
+      );
     }
 
     if (preview.handPowerMult < 1) {
@@ -1139,6 +1169,8 @@ export class HandUI {
 
     if (this.root && this.lastState) {
       this.update(this.lastState);
+    } else {
+      this.notifyPreviewChange();
     }
     this.callbacks.onSelectionChange?.(this.getSelectedHandIndices(), this.lastPreview);
   }
@@ -1227,6 +1259,7 @@ export class HandUI {
     this.lastState = null;
     this.lastEntries = [];
     this.lastPreview = null;
+    this.lastNotifiedPreview = null;
     this.lastBuildReady = null;
     this.lastPreviewKey = '';
     this.lastCardsKey = '';

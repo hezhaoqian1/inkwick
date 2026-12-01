@@ -1,3 +1,5 @@
+import { WICKS_BY_ID } from '../data';
+import type { WickDefinition } from '../sim/cards/types';
 import type { ScoreBreakdown, WickState } from '../sim/contracts';
 import { HandUI, type HandUICallbacks, type HandUIState } from './HandUI';
 import { HudUI, type HudUICallbacks, type HudUIState } from './HudUI';
@@ -9,6 +11,7 @@ import {
 } from './ScoreAnimationUI';
 import { ScoringSandbox } from './ScoringSandbox';
 import { injectInkwickStyles } from './styles';
+import { deriveWickPreviewStates, type HandPreviewModel } from './viewModels';
 import { WickBarUI, type WickBarUICallbacks, type WickBarUIState } from './WickBarUI';
 
 export * from './styles';
@@ -65,6 +68,9 @@ export class InkwickCombatOverlay {
   private readonly enableSandbox: boolean;
   private readonly defaultBurstEmblemMode?: CastBurstEmblemMode;
   private latestWicks: readonly WickState[] = [];
+  private latestWickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID;
+  private latestPreview: HandPreviewModel | null = null;
+  private lastSyncedWicksKey = '';
 
   constructor(options: CombatOverlayOptions = {}) {
     this.defaultShowCornerHud = options.showCornerHud ?? true;
@@ -72,9 +78,33 @@ export class InkwickCombatOverlay {
     this.defaultBurstEmblemMode = options.castBurstEmblemMode;
     this.hud = new HudUI(options.hud);
     this.wickBar = new WickBarUI(options.wickBar);
-    this.hand = new HandUI(options.hand);
+    this.hand = new HandUI({
+      ...options.hand,
+      onPreviewChange: (preview) => {
+        this.latestPreview = preview;
+        this.syncWickPreview();
+        options.hand?.onPreviewChange?.(preview);
+      },
+    });
     this.scoreAnim = new ScoreAnimationUI();
     this.sandbox = new ScoringSandbox();
+  }
+
+  private buildWicksKey(wicks: readonly WickState[]): string {
+    const count = Math.min(wicks.length, 5);
+    let key = '';
+    for (let i = 0; i < count; i++) {
+      const w = wicks[i]!;
+      key += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.secondarySect ?? ''}:${w.stacks}:${w.temporary ? 1 : 0}`;
+    }
+    return key;
+  }
+
+  private syncWickPreview(): void {
+    this.lastSyncedWicksKey = this.buildWicksKey(this.latestWicks);
+    this.wickBar.setPreviewStates(
+      deriveWickPreviewStates(this.latestWicks, this.latestPreview, this.latestWickCatalog),
+    );
   }
 
   mount(container: HTMLElement): void {
@@ -97,7 +127,9 @@ export class InkwickCombatOverlay {
   }
 
   update(state: CombatOverlayState): void {
+    const prevCatalog = this.latestWickCatalog;
     this.latestWicks = state.wickBar.wicks;
+    this.latestWickCatalog = state.wickBar.wickCatalog ?? state.hand.wickCatalog ?? WICKS_BY_ID;
     this.hud.update({
       ...state.hud,
       showCornerHud: state.hud.showCornerHud ?? this.defaultShowCornerHud,
@@ -117,6 +149,10 @@ export class InkwickCombatOverlay {
         state.hand.isBossNight ??
         (resolvedNight === 7 || resolvedNight === 14 || resolvedNight === 20),
     });
+    const nextWicksKey = this.buildWicksKey(this.latestWicks);
+    if (nextWicksKey !== this.lastSyncedWicksKey || this.latestWickCatalog !== prevCatalog) {
+      this.syncWickPreview();
+    }
   }
 
   /**
@@ -155,7 +191,7 @@ export class InkwickCombatOverlay {
       callbacks: {
         onStepTick: (frame, idx) => {
           if (frame.wickSlotIndex !== null) {
-            this.wickBar.pulseSlot(frame.wickSlotIndex, frame.badgeText);
+            this.wickBar.pulseSlot(frame.wickSlotIndex, frame.badgeText, frame.tone);
           }
           options.callbacks?.onStepTick?.(frame, idx);
         },
@@ -179,5 +215,8 @@ export class InkwickCombatOverlay {
     this.layerEl?.remove();
     this.layerEl = null;
     this.latestWicks = [];
+    this.latestWickCatalog = WICKS_BY_ID;
+    this.latestPreview = null;
+    this.lastSyncedWicksKey = '';
   }
 }
