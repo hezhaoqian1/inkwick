@@ -43,7 +43,7 @@ export const HAND_BASE_STATS: Readonly<Record<HandType, HandCatalogEntry>> = {
     handPowerMult: 1.1,
     name: '对子',
     shortName: '对',
-    description: '包含 2 张点数相同的符牌，出手最稳、节奏最快。',
+    description: '包含 2 张点数相同的符牌，出手最稳、节奏最快；第 8 夜起，对子及以上成牌法术命中「反弹」精英可将其沉默 3.5 秒。',
     manualName: '《双烛诀》',
     manualDescription: '提升「对子」等级：+14 筹码，+1 倍率。',
     manualPrice: 14,
