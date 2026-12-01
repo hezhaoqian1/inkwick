@@ -399,6 +399,104 @@ const INKWICK_META_UI_CSS = `
   gap: 1.5px;
 }
 
+.iw-next-goals-card {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.06);
+  border: 1px solid rgba(242, 179, 91, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.iw-next-goals-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-next-goals-codex-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.iw-next-goals-grid {
+  display: grid;
+  gap: 7px;
+}
+.iw-next-goals-grid.is-cols-1 {
+  grid-template-columns: 1fr;
+}
+.iw-next-goals-grid.is-cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.iw-next-goals-grid.is-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.iw-next-goal-item {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.78);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.iw-next-goal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.iw-next-goal-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-next-goal-cross-tag {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(110, 198, 214, 0.18);
+  border: 1px solid rgba(110, 198, 214, 0.55);
+  color: #C7EFF5;
+}
+.iw-next-goal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-next-goal-ach {
+  color: ${UI_THEME.inkMuted};
+}
+.iw-next-goal-progress {
+  color: ${UI_THEME.lanternWarm};
+  font-weight: 800;
+}
+.iw-next-goal-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(233, 225, 207, 0.14);
+  overflow: hidden;
+}
+.iw-next-goal-bar-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #D9A72B, ${UI_THEME.lanternWarm});
+}
+.iw-next-goal-hint {
+  font-size: 10px;
+  line-height: 1.25;
+  color: #CFC6B4;
+}
+
 .iw-result-build-grid {
   display: grid;
   grid-template-columns: 1.22fr 1fr;

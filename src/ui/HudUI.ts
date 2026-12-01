@@ -67,6 +67,8 @@ interface DashPipNode {
 
 export interface HudUICallbacks {
   readonly onBuildDrawerToggle?: (open: boolean) => void;
+  /** 可选一键打开「墨烛图鉴 [C]」浮窗（传入时在右上角展示轻量图鉴按钮，直达融合配方与牌型表） */
+  readonly onOpenCodex?: () => void;
   /** 可选一键打开「游戏设置 [Esc]」浮窗（传入时在右上角展示轻量设置按钮） */
   readonly onOpenSettings?: () => void;
 }
@@ -187,6 +189,17 @@ export class HudUI {
       this.toggleBuildDrawer();
     });
     actionsWrap.appendChild(drawerBtn);
+    if (this.callbacks.onOpenCodex) {
+      const codexBtn = createEl(doc, 'button', 'iw-btn-ghost iw-hud-codex-btn', '图鉴');
+      codexBtn.type = 'button';
+      codexBtn.title = '墨烛图鉴 [C]（查 6 种 2+2 元素融合配方、牌型与灯芯）';
+      codexBtn.addEventListener('click', () => {
+        codexBtn.blur?.();
+        if (this.lastState?.interactive === false) return;
+        this.callbacks.onOpenCodex?.();
+      });
+      actionsWrap.appendChild(codexBtn);
+    }
     if (this.callbacks.onOpenSettings) {
       const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost iw-hud-settings-btn', '设置');
       settingsBtn.type = 'button';

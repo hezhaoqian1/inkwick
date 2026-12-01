@@ -481,6 +481,7 @@ export function mountCardsPreviewStage(
 
   // 战斗 UI 实例
   const hud = new HudUI({
+    onOpenCodex: () => openCodexModal('elements'),
     onOpenSettings: () => openSettingsModal(),
   });
   const wickBar = new WickBarUI();
@@ -574,6 +575,7 @@ export function mountCardsPreviewStage(
 
   // 三栏夜市
   const shopUI = new ShopUI({
+    onOpenCodex: () => openCodexModal('elements'),
     onOpenSettings: () => openSettingsModal(),
     onBuySlot: (slotIndex) => {
       const res = buyShelfItem(shopState, player, slotIndex, rng, { wickPoolMode: 'full' });
@@ -810,6 +812,10 @@ export function mountCardsPreviewStage(
       closeRunResultModal();
       openWalkerModal();
     },
+    onOpenCodex: (tab) => {
+      closeRunResultModal();
+      openCodexModal(tab ?? 'achievements');
+    },
   });
   runResultUI.mount(resultModalLayer);
 
@@ -883,7 +889,7 @@ export function mountCardsPreviewStage(
     if (settingsUI.isOpen()) settingsUI.close();
     resultModalOpen = true;
     resultModalLayer.style.display = '';
-    const reachedNight = victory ? 20 : night;
+    const reachedNight = victory ? 20 : Math.max(5, night);
     const summary: RunResultSummary = {
       victory,
       reachedNight,
@@ -901,6 +907,29 @@ export function mountCardsPreviewStage(
       weapons: player.weapons,
       ownedItemIds: player.ownedItemIds,
       manualLevels: player.manualLevels,
+      unlockedAchievementIds: victory
+        ? ['ach_first_fusion', 'ach_survive_night_5', 'ach_defeat_night_7_boss', 'ach_score_100k']
+        : [],
+      lifetimeStats: victory
+        ? { totalFrozenEnemies: 84, totalFusionsTriggered: 6, highestSingleScore: 386400 }
+        : { totalFrozenEnemies: 64, totalFusionsTriggered: 0, highestSingleScore: 28400 },
+      runAchievementProgress: victory
+        ? {
+            nightsCleared: 20,
+            emberPrimaryCasts: 12,
+            fusionsTriggered: 4,
+            maxThunderChain: 5,
+            straightCasts: 6,
+            critsTriggered: 62,
+          }
+        : {
+            nightsCleared: 4,
+            emberPrimaryCasts: 11,
+            fusionsTriggered: 0,
+            maxThunderChain: 4,
+            straightCasts: 4,
+            critsTriggered: 26,
+          },
       newUnlocks: victory
         ? [
             {
