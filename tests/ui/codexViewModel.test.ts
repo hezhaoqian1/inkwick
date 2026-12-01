@@ -779,9 +779,18 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(boss7.progress?.ratio).toBeLessThan(1);
     expect(boss7.progress?.label).toBe('已抵第 7 夜（待击败纸面判官）');
 
-    // 全 14 项成就文案与奖励胶囊严格零英文枚举泄漏
+    // 全 14 项成就文案与奖励胶囊严格零英文枚举泄漏，且五更不灭明确展示「解锁牌组 · 蜡印残帙」
+    const surviveNight5 = withSave.entries.find((e) => e.achievement.id === 'ach_survive_night_5')!;
+    expect(surviveNight5.rewards.map((r) => r.label)).toEqual([
+      '解锁兵刃 · 香炉',
+      '解锁牌组 · 蜡印残帙',
+    ]);
+    const deckSearch = buildAchievementCodex({ query: '蜡印残帙' });
+    expect(deckSearch.matchedCount).toBe(1);
+    expect(deckSearch.entries[0]!.achievement.id).toBe('ach_survive_night_5');
+
     const forbidden =
-      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|abacus_bead|incense_burner|undefined|null|NaN)\b/i;
+      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|abacus_bead|incense_burner|standard_40|wax_sealed_32|undefined|null|NaN)\b/i;
     for (const entry of withSave.entries) {
       const texts = [
         entry.achievement.name,

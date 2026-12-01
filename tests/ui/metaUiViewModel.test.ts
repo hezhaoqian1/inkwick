@@ -15,6 +15,7 @@ import {
   GRAPHICS_QUALITY_OPTIONS,
   KEYBIND_CHEATSHEET,
   WEAPON_TIER_ACCENT_COLORS,
+  buildStarterDeckSelectCards,
   buildWalkerSelectCards,
   buildWeaponBuildSnapshot,
   clampLampRank,
@@ -216,6 +217,9 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(top3).toHaveLength(3);
     const ids = top3.map((g) => g.achievementId);
     expect(ids).toContain('ach_survive_night_5'); // 4/5 夜
+    expect(top3.find((g) => g.achievementId === 'ach_survive_night_5')!.rewardTitle).toBe(
+      '解锁 香炉 + 蜡印残帙',
+    );
     expect(ids).toContain('ach_freeze_100_enemies'); // 64/100 跨局累计寒江客
     expect(ids).toContain('ach_cast_15_ember_hands'); // 11/15 烬法焚书生
     for (const g of top3) {
@@ -902,6 +906,139 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     } finally {
       resultGoalsUI.destroy();
       (doc as unknown as { defaultView: unknown }).defaultView = prevDefaultView;
+    }
+
+    // Starter Deck 视图模型 + WalkerSelectUI 牌组切换（锁定提示 / 解锁切换透传 starterDeckId / 每日模式固定素纸）+ RunResultUI kind:'deck' 标签
+    const lockedDeckCards = buildStarterDeckSelectCards(new Set(['standard_40']), 'wax_sealed_32');
+    expect(lockedDeckCards).toHaveLength(2);
+    expect(lockedDeckCards[0]).toMatchObject({
+      unlocked: true,
+      isSelected: true,
+      summaryChip: '40 张 · 1–10 点',
+    });
+    expect(lockedDeckCards[1]).toMatchObject({
+      unlocked: false,
+      isSelected: false,
+      summaryChip: '32 张 · 1–8 点 · 6 蜡封',
+    });
+
+    const unlockedDeckCards = buildStarterDeckSelectCards(
+      new Set(['standard_40', 'wax_sealed_32']),
+      'wax_sealed_32',
+    );
+    expect(unlockedDeckCards[0]).toMatchObject({ unlocked: true, isSelected: false });
+    expect(unlockedDeckCards[1]).toMatchObject({
+      unlocked: true,
+      isSelected: true,
+      summaryChip: '32 张 · 1–8 点 · 6 蜡封',
+    });
+
+    const startedPayloads: Array<{ mode: string; starterDeckId?: string }> = [];
+    const walkerDeckRoot = new MockEl(doc, 'div');
+    const walkerDeckUI = new WalkerSelectUI({
+      onStartRun: (payload) => {
+        startedPayloads.push({ mode: payload.mode, starterDeckId: payload.starterDeckId });
+      },
+    });
+    walkerDeckUI.mount(walkerDeckRoot as unknown as HTMLElement);
+    try {
+      // 1) 未解锁蜡印残帙：禁用卡片 + 清晰显示五更不灭解锁提示，出发时保持 standard_40
+      walkerDeckUI.update({
+        unlockedWalkerIds: new Set<WalkerId>(['lantern_bearer']),
+        unlockedDeckIds: new Set(['standard_40']),
+        highestClearedLampByWalker: {},
+        initialDeckId: 'wax_sealed_32',
+      });
+      const lockedButtons = walkerDeckRoot.findAll((e) => e.classList.contains('iw-deck-card'));
+      expect(lockedButtons).toHaveLength(2);
+      expect(lockedButtons[1]!.classList.contains('is-locked')).toBe(true);
+      expect(lockedButtons[1]!.allText()).toContain('五更不灭');
+
+      const startBtnLocked = walkerDeckRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      startBtnLocked.listeners.get('click')?.forEach((fn) => fn({ target: startBtnLocked }));
+      expect(startedPayloads.at(-1)).toEqual({ mode: 'standard', starterDeckId: 'standard_40' });
+
+      // 2) 解锁蜡印残帙并点击选中：按钮高亮、CTA 带上「蜡印残帙」、onStartRun 精准回传 wax_sealed_32
+      walkerDeckUI.update({
+        unlockedWalkerIds: new Set<WalkerId>(['lantern_bearer']),
+        unlockedDeckIds: new Set(['standard_40', 'wax_sealed_32']),
+        highestClearedLampByWalker: {},
+        initialDeckId: 'standard_40',
+      });
+      const unlockedButtons = walkerDeckRoot.findAll((e) => e.classList.contains('iw-deck-card'));
+      unlockedButtons[1]!.listeners.get('click')?.forEach((fn) => fn({ target: unlockedButtons[1] }));
+      const startBtnWax = walkerDeckRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      expect(startBtnWax.textContent).toContain('蜡印残帙');
+      startBtnWax.listeners.get('click')?.forEach((fn) => fn({ target: startBtnWax }));
+      expect(startedPayloads.at(-1)).toEqual({ mode: 'standard', starterDeckId: 'wax_sealed_32' });
+
+      // 3) 切到每日挑战模式：隐藏自选牌组网格，固定以素纸全帙启程
+      walkerDeckUI.update({
+        unlockedWalkerIds: new Set<WalkerId>(['lantern_bearer']),
+        unlockedDeckIds: new Set(['standard_40', 'wax_sealed_32']),
+        highestClearedLampByWalker: {},
+        initialDeckId: 'wax_sealed_32',
+        dailyChallenge: {
+          dateUtc: '2026-12-01',
+          seed: '20261201',
+          walkerId: 'lantern_bearer',
+          lampRank: 2,
+          blessedWickId: 'wick_remnant_ember',
+          anomalyTitle: '琉璃夜会',
+          anomalyDescription: '开局四张琉璃',
+          attemptedToday: false,
+          clearedToday: false,
+          firstRunScore: null,
+          bestScore: null,
+        },
+      });
+      const dailyTabBtn = walkerDeckRoot.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent.includes('每日挑战'),
+      )[0]!;
+      dailyTabBtn.listeners.get('click')?.forEach((fn) => fn({ target: dailyTabBtn }));
+      expect(walkerDeckRoot.findAll((e) => e.classList.contains('iw-deck-card'))).toHaveLength(0);
+      const startBtnDaily = walkerDeckRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      startBtnDaily.listeners.get('click')?.forEach((fn) => fn({ target: startBtnDaily }));
+      expect(startedPayloads.at(-1)).toEqual({ mode: 'daily', starterDeckId: 'standard_40' });
+    } finally {
+      walkerDeckUI.destroy();
+    }
+
+    // RunResultUI：验证 kind:'deck' 解锁条目渲染为「新起始牌组解锁」且无英文枚举泄漏
+    const deckUnlockRoot = new MockEl(doc, 'div');
+    const deckUnlockUI = new RunResultUI();
+    deckUnlockUI.mount(deckUnlockRoot as unknown as HTMLElement);
+    try {
+      deckUnlockUI.update({
+        victory: false,
+        reachedNight: 6,
+        walkerId: 'lantern_bearer',
+        lampRank: 1,
+        seed: 'DECK-UNLOCK',
+        durationSeconds: 360,
+        totalCasts: 40,
+        cardsDrawn: 64,
+        cardsBurnedOut: 4,
+        highestSingleScore: 15_000,
+        totalKills: 350,
+        wicks: [],
+        weapons: [],
+        manualLevels: {},
+        newUnlocks: [
+          {
+            kind: 'deck',
+            id: 'wax_sealed_32',
+            name: '蜡印残帙',
+            description: '32 张短卷 · 开局自带 6 枚四色蜡封',
+          },
+        ],
+      });
+      const text = deckUnlockRoot.allText();
+      expect(text).toContain('新起始牌组解锁');
+      expect(text).toContain('蜡印残帙');
+      expect(text).not.toContain('wax_sealed_32');
+    } finally {
+      deckUnlockUI.destroy();
     }
   });
 });
