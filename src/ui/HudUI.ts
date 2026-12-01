@@ -67,6 +67,8 @@ interface DashPipNode {
 
 export interface HudUICallbacks {
   readonly onBuildDrawerToggle?: (open: boolean) => void;
+  /** 可选一键打开「游戏设置 [Esc]」浮窗（传入时在右上角展示轻量设置按钮） */
+  readonly onOpenSettings?: () => void;
 }
 
 function summarizeDrawerManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
@@ -176,6 +178,7 @@ export class HudUI {
 
     const footer = createEl(doc, 'div', 'iw-tr-footer');
     const walkerChip = createEl(doc, 'span', 'iw-walker-chip', '提灯人');
+    const actionsWrap = createEl(doc, 'div', 'iw-tr-actions');
     const drawerBtn = createEl(doc, 'button', 'iw-btn-ghost', '构筑速览 [Tab]');
     drawerBtn.type = 'button';
     drawerBtn.addEventListener('click', () => {
@@ -183,7 +186,19 @@ export class HudUI {
       if (this.lastState?.interactive === false) return;
       this.toggleBuildDrawer();
     });
-    footer.append(walkerChip, drawerBtn);
+    actionsWrap.appendChild(drawerBtn);
+    if (this.callbacks.onOpenSettings) {
+      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost iw-hud-settings-btn', '设置');
+      settingsBtn.type = 'button';
+      settingsBtn.title = '游戏设置 [Esc]（音量 / 画质 / 减少屏幕震动）';
+      settingsBtn.addEventListener('click', () => {
+        settingsBtn.blur?.();
+        if (this.lastState?.interactive === false) return;
+        this.callbacks.onOpenSettings?.();
+      });
+      actionsWrap.appendChild(settingsBtn);
+    }
+    footer.append(walkerChip, actionsWrap);
 
     tr.append(nightRow, econRow, footer);
 

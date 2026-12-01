@@ -23,6 +23,8 @@ import {
   LAMP_TIERS,
   MAX_LAMP_TIER,
   MIN_LAMP_TIER,
+  isValidGraphicsQuality,
+  type GraphicsQuality,
   type MetaSettings,
 } from '../sim/meta';
 import {
@@ -146,6 +148,32 @@ export interface RunMetricsViewModel {
 /** 直接复用 `src/sim/meta` 的 `MetaSettings`，与局外存档零转换直连 */
 export type AccessibilitySettings = MetaSettings;
 
+export interface GraphicsQualityOption {
+  readonly value: GraphicsQuality;
+  readonly label: string;
+  readonly description: string;
+}
+
+export const GRAPHICS_QUALITY_OPTIONS: readonly GraphicsQualityOption[] = [
+  {
+    value: 'high',
+    label: '高',
+    description: '完整水墨笔触、全量粒子与中央流派爆发特效',
+  },
+  {
+    value: 'medium',
+    label: '中',
+    description: '精简次级火花与光晕，兼顾水墨氛围与稳定帧率',
+  },
+  {
+    value: 'low',
+    label: '低',
+    description: '低配性能模式：精简装饰粒子与拖尾，满屏高压优先稳帧',
+  },
+];
+
+export type { GraphicsQuality };
+
 export interface KeybindHintEntry {
   readonly keys: string;
   readonly action: string;
@@ -172,7 +200,7 @@ export const KEYBIND_CHEATSHEET: readonly KeybindHintEntry[] = [
   { keys: 'E / 鼠标右键', action: '施放牌型法术', detail: '1.0s 公共冷却，在斗场任意位置右键均可施放' },
   { keys: 'Q', action: '清空当前选牌', detail: '一键取消所有已抬起的手牌' },
   { keys: 'Tab', action: '构筑速览抽屉', detail: '2 秒速查行者属性、灯芯顺序、门派与诀谱' },
-  { keys: 'Esc', action: '音效与无障碍设置', detail: '随时调节震屏强度、伤害数字与音量' },
+  { keys: 'Esc', action: '游戏设置', detail: '随时调节音量、画质与减少屏幕震动' },
 ];
 
 /** 规范化自定义种子输入（空串或全空白返回 null 表示随机开局） */
@@ -338,7 +366,7 @@ function clampUnitInterval(val: number | undefined, fallback: number): number {
   return Number(Math.max(0, Math.min(1, val)).toFixed(2));
 }
 
-/** 严格夹取无障碍与音效设置到安全合法范围（0..1，直接输出 MetaSettings） */
+/** 严格夹取音量、画质与无障碍防晕动设置到安全合法范围（直接输出 MetaSettings） */
 export function sanitizeAccessibilitySettings(
   input: Readonly<Partial<AccessibilitySettings>>,
 ): AccessibilitySettings {
@@ -349,6 +377,13 @@ export function sanitizeAccessibilitySettings(
       typeof input.bgmEnabled === 'boolean'
         ? input.bgmEnabled
         : DEFAULT_ACCESSIBILITY_SETTINGS.bgmEnabled,
+    graphicsQuality: isValidGraphicsQuality(input.graphicsQuality)
+      ? input.graphicsQuality
+      : DEFAULT_ACCESSIBILITY_SETTINGS.graphicsQuality,
+    reduceScreenMotion:
+      typeof input.reduceScreenMotion === 'boolean'
+        ? input.reduceScreenMotion
+        : DEFAULT_ACCESSIBILITY_SETTINGS.reduceScreenMotion,
     screenShakeScale: clampUnitInterval(
       input.screenShakeScale,
       DEFAULT_ACCESSIBILITY_SETTINGS.screenShakeScale,

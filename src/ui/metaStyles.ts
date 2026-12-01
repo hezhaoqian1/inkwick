@@ -474,42 +474,75 @@ const INKWICK_META_UI_CSS = `
 
 /* --------------------- Accessibility & Audio Settings Modal --------------------- */
 .iw-settings-shell {
-  width: min(780px, 94%);
-  max-height: 90%;
+  width: min(830px, 95%);
+  max-height: 95%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 16px 20px;
-  gap: 14px;
+  padding: 12px 18px;
+  gap: 9px;
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.borderStrong};
 }
 .iw-settings-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 14px;
 }
 .iw-settings-col {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 5px;
 }
 .iw-setting-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 9px 10px;
+  gap: 2px;
+  padding: 5px 10px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.14);
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+.iw-setting-row.is-overridden {
+  opacity: 0.6;
+  border-style: dashed;
 }
 .iw-setting-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+.iw-quality-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.iw-quality-seg-btn {
+  min-width: 40px;
+  padding: 3px 10px;
+  border-radius: 5px;
+  border: 1px solid rgba(233, 225, 207, 0.28);
+  background: rgba(233, 225, 207, 0.08);
+  color: ${UI_THEME.xuanPaper};
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.iw-quality-seg-btn:hover {
+  border-color: rgba(242, 179, 91, 0.65);
+  background: rgba(242, 179, 91, 0.16);
+}
+.iw-quality-seg-btn.is-active {
+  background: ${UI_THEME.lanternWarm};
+  border-color: ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
 }
 .iw-setting-range {
   width: 100%;
@@ -518,6 +551,7 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-setting-hint {
   font-size: 11px;
+  line-height: 1.3;
   color: ${UI_THEME.inkMuted};
 }
 .iw-keybind-list {

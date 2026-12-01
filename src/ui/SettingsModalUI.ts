@@ -3,9 +3,11 @@ import { ELEMENTS } from '../sim/contracts';
 import { injectMetaUiStyles } from './metaStyles';
 import {
   DEFAULT_ACCESSIBILITY_SETTINGS,
+  GRAPHICS_QUALITY_OPTIONS,
   KEYBIND_CHEATSHEET,
   sanitizeAccessibilitySettings,
   type AccessibilitySettings,
+  type GraphicsQuality,
 } from './metaUiViewModel';
 import { createEl, createIconSpan, renderElementSvg } from './styles';
 
@@ -55,8 +57,8 @@ export class SettingsModalUI {
     const header = createEl(doc, 'div', 'iw-meta-header');
     const titleWrap = createEl(doc, 'div');
     titleWrap.append(
-      createEl(doc, 'div', 'iw-meta-title', '音效与无障碍设置'),
-      createEl(doc, 'div', 'iw-meta-subtitle', '随时调整震屏、伤害数字与五声音阶听感体验'),
+      createEl(doc, 'div', 'iw-meta-title', '游戏设置'),
+      createEl(doc, 'div', 'iw-meta-subtitle', '随时调整音量、画质与「减少屏幕震动」防晕动开关'),
     );
     const closeBtn = createEl(doc, 'button', 'iw-btn-ghost', '关闭 [Esc]');
     closeBtn.type = 'button';
@@ -167,15 +169,27 @@ export class SettingsModalUI {
     const doc = this.controlsColEl.ownerDocument;
     this.controlsColEl.replaceChildren();
 
-    this.controlsColEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3', '音频与视觉无障碍调节'));
+    this.controlsColEl.appendChild(createEl(doc, 'h3', 'iw-sb-h3', '音量、画质与防晕动调节'));
 
     const makeSliderRow = (
       label: string,
       value: number,
       hint: string,
       onInput: (normalized: number) => void,
-    ): HTMLDivElement => {
-      const row = createEl(doc, 'div', 'iw-setting-row');
+      options?: { readonly settingKey?: string; readonly overridden?: boolean },
+    ): {
+      readonly row: HTMLDivElement;
+      readonly hintEl: HTMLDivElement;
+      readonly inputEl: HTMLInputElement;
+    } => {
+      const row = createEl(
+        doc,
+        'div',
+        `iw-setting-row${options?.overridden ? ' is-overridden' : ''}`,
+      );
+      if (options?.settingKey) {
+        row.dataset.setting = options.settingKey;
+      }
       const top = createEl(doc, 'div', 'iw-setting-top');
       const valSpan = createEl(doc, 'span', undefined, `${Math.round(value * 100)}%`);
       top.append(createEl(doc, 'span', undefined, label), valSpan);
@@ -192,17 +206,22 @@ export class SettingsModalUI {
         onInput(pct / 100);
       });
 
-      row.append(top, input, createEl(doc, 'div', 'iw-setting-hint', hint));
-      return row;
+      const hintEl = createEl(doc, 'div', 'iw-setting-hint', hint);
+      row.append(top, input, hintEl);
+      return { row, hintEl, inputEl: input };
     };
 
     const makeToggleRow = (
       label: string,
       enabled: boolean,
       hint: string,
-      onToggle: (nextVal: boolean) => void,
+      onToggle: (nextVal: boolean, hintEl: HTMLDivElement) => void,
+      settingKey?: string,
     ): HTMLDivElement => {
       const row = createEl(doc, 'div', 'iw-setting-row');
+      if (settingKey) {
+        row.dataset.setting = settingKey;
+      }
       const top = createEl(doc, 'div', 'iw-setting-top');
       const toggleBtn = createEl(
         doc,
@@ -211,44 +230,121 @@ export class SettingsModalUI {
         enabled ? '已开启' : '已关闭',
       );
       toggleBtn.type = 'button';
+      if (settingKey) {
+        toggleBtn.dataset.setting = settingKey;
+      }
+      const hintEl = createEl(doc, 'div', 'iw-setting-hint', hint);
       toggleBtn.addEventListener('click', () => {
         const nextVal = !toggleBtn.classList.contains('is-active');
         toggleBtn.classList.toggle('is-active', nextVal);
         toggleBtn.textContent = nextVal ? '已开启' : '已关闭';
-        onToggle(nextVal);
+        onToggle(nextVal, hintEl);
       });
       top.append(createEl(doc, 'span', undefined, label), toggleBtn);
-      row.append(top, createEl(doc, 'div', 'iw-setting-hint', hint));
+      row.append(top, hintEl);
       return row;
     };
 
+    const makeQualityRow = (
+      current: GraphicsQuality,
+      onSelect: (nextQuality: GraphicsQuality) => void,
+    ): HTMLDivElement => {
+      const row = createEl(doc, 'div', 'iw-setting-row');
+      row.dataset.setting = 'graphicsQuality';
+      const top = createEl(doc, 'div', 'iw-setting-top');
+      const segGroup = createEl(doc, 'div', 'iw-quality-segmented');
+      const activeMeta =
+        GRAPHICS_QUALITY_OPTIONS.find((opt) => opt.value === current) ??
+        GRAPHICS_QUALITY_OPTIONS[0]!;
+      const hintEl = createEl(doc, 'div', 'iw-setting-hint', activeMeta.description);
+
+      const segButtons: HTMLButtonElement[] = [];
+      for (const opt of GRAPHICS_QUALITY_OPTIONS) {
+        const btn = createEl(
+          doc,
+          'button',
+          `iw-quality-seg-btn${opt.value === current ? ' is-active' : ''}`,
+          opt.label,
+        );
+        btn.type = 'button';
+        btn.dataset.quality = opt.value;
+        btn.addEventListener('click', () => {
+          for (const other of segButtons) {
+            other.classList.toggle('is-active', other.dataset.quality === opt.value);
+          }
+          hintEl.textContent = opt.description;
+          onSelect(opt.value);
+        });
+        segButtons.push(btn);
+        segGroup.appendChild(btn);
+      }
+
+      top.append(createEl(doc, 'span', undefined, '画质'), segGroup);
+      row.append(top, hintEl);
+      return row;
+    };
+
+    const reduceMotionHintText = (enabled: boolean): string =>
+      enabled
+        ? '已生效：同步关闭顿帧、强震动、镜头回弹与血条抖动，晕动症友好'
+        : '开启后同步关闭顿帧、强震动、镜头回弹与 Boss 血条抖动，晕动症友好';
+    const shakeHintText = (reduced: boolean): string =>
+      reduced
+        ? '已被「减少屏幕震动」全面关闭（关闭该开关后恢复此处强度）'
+        : '0% 为完全关闭镜头震动（细调轻重程度）';
+
+    const shakeRowRef = makeSliderRow(
+      '震屏强度',
+      this.settings.screenShakeScale,
+      shakeHintText(this.settings.reduceScreenMotion),
+      (v) => this.emitChange({ screenShakeScale: v }),
+      { settingKey: 'screenShakeScale', overridden: this.settings.reduceScreenMotion },
+    );
+
     this.controlsColEl.append(
-      makeSliderRow('主音量', this.settings.masterVolume, '全局控制所有 Web Audio 合成音频', (v) =>
-        this.emitChange({ masterVolume: v }),
-      ),
+      makeSliderRow(
+        '主音量',
+        this.settings.masterVolume,
+        '全局控制所有 Web Audio 合成音频',
+        (v) => this.emitChange({ masterVolume: v }),
+        { settingKey: 'masterVolume' },
+      ).row,
       makeSliderRow(
         '音效音量',
         this.settings.sfxVolume,
         '控制拨弦、铜铃、纸张翻动与计分音高上扬',
         (v) => this.emitChange({ sfxVolume: v }),
-      ),
+        { settingKey: 'sfxVolume' },
+      ).row,
       makeToggleRow(
         '五声音阶背景乐',
         this.settings.bgmEnabled,
         '程序化循环古筝与木鱼夜市氛围旋律',
         (v) => this.emitChange({ bgmEnabled: v }),
+        'bgmEnabled',
       ),
-      makeSliderRow(
-        '震屏强度',
-        this.settings.screenShakeScale,
-        '0% 为完全关闭镜头震动（晕动症友好）',
-        (v) => this.emitChange({ screenShakeScale: v }),
+      makeQualityRow(this.settings.graphicsQuality, (q) =>
+        this.emitChange({ graphicsQuality: q }),
       ),
+      makeToggleRow(
+        '减少屏幕震动',
+        this.settings.reduceScreenMotion,
+        reduceMotionHintText(this.settings.reduceScreenMotion),
+        (v, hintEl) => {
+          hintEl.textContent = reduceMotionHintText(v);
+          shakeRowRef.row.classList.toggle('is-overridden', v);
+          shakeRowRef.hintEl.textContent = shakeHintText(v);
+          this.emitChange({ reduceScreenMotion: v });
+        },
+        'reduceScreenMotion',
+      ),
+      shakeRowRef.row,
       makeToggleRow(
         '战斗伤害数字',
         this.settings.showDamageNumbers,
         '关闭后大波次清屏画面更纯净清爽',
         (v) => this.emitChange({ showDamageNumbers: v }),
+        'showDamageNumbers',
       ),
     );
 

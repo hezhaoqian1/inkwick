@@ -56,8 +56,10 @@ import type { DailyChallengeViewInfo, RunResultSummary } from './metaUiViewModel
 import { injectInkwickStyles } from './styles';
 import {
   computeNight1TutorialGuidance,
+  deriveWickPreviewStates,
   isNight1TutorialPairSatisfied,
   isNight1TutorialStraightSatisfied,
+  type HandPreviewModel,
   type Night1TutorialProgress,
 } from './viewModels';
 
@@ -478,10 +480,22 @@ export function mountCardsPreviewStage(
   container.appendChild(layer);
 
   // 战斗 UI 实例
-  const hud = new HudUI();
+  const hud = new HudUI({
+    onOpenSettings: () => openSettingsModal(),
+  });
   const wickBar = new WickBarUI();
   const scoreAnim = new ScoreAnimationUI();
+  let latestCombatPreview: HandPreviewModel | null = null;
+  let lastSyncedPreviewWicksRef: readonly WickState[] | null = null;
+  const syncPreviewWickBar = (): void => {
+    lastSyncedPreviewWicksRef = player.wicks;
+    wickBar.setPreviewStates(deriveWickPreviewStates(player.wicks, latestCombatPreview));
+  };
   const handUI = new HandUI({
+    onPreviewChange: (preview) => {
+      latestCombatPreview = preview;
+      syncPreviewWickBar();
+    },
     onCast: (indices) => {
       const breakdown = cardEngine.cast(
         indices,
@@ -539,7 +553,7 @@ export function mountCardsPreviewStage(
         callbacks: {
           onStepTick: (frame) => {
             if (frame.wickSlotIndex !== null) {
-              wickBar.pulseSlot(frame.wickSlotIndex, frame.badgeText);
+              wickBar.pulseSlot(frame.wickSlotIndex, frame.badgeText, frame.tone);
             }
           },
         },
@@ -560,6 +574,7 @@ export function mountCardsPreviewStage(
 
   // 三栏夜市
   const shopUI = new ShopUI({
+    onOpenSettings: () => openSettingsModal(),
     onBuySlot: (slotIndex) => {
       const res = buyShelfItem(shopState, player, slotIndex, rng, { wickPoolMode: 'full' });
       shopState = res.state;
@@ -1292,6 +1307,9 @@ export function mountCardsPreviewStage(
           : null,
       interactive: mode === 'combat' && !isAnyModalOpen(),
     });
+    if (player.wicks !== lastSyncedPreviewWicksRef) {
+      syncPreviewWickBar();
+    }
   }
 
   function setMode(nextMode: PreviewStageMode): void {

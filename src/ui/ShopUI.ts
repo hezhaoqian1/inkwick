@@ -78,6 +78,8 @@ export interface ShopUICallbacks {
   readonly onSellWick?: (slotIndex: number) => void;
   readonly onSellWeapon?: (slotIndex: number) => void;
   readonly onNextNight?: () => void;
+  /** 可选一键打开「游戏设置 [Esc]」浮窗（传入时在夜市顶栏展示轻量设置按钮） */
+  readonly onOpenSettings?: () => void;
 }
 
 export interface ShopUIUpdateOptions {
@@ -760,7 +762,18 @@ export class ShopUI {
     }
     nextBtn.addEventListener('click', () => this.callbacks.onNextNight?.());
 
-    econCluster.append(inkBalance, interestPill, nextBtn);
+    econCluster.append(inkBalance, interestPill);
+    if (this.callbacks.onOpenSettings) {
+      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost iw-shop-settings-btn', '设置 [Esc]');
+      settingsBtn.type = 'button';
+      settingsBtn.title = '游戏设置 [Esc]（音量 / 画质 / 减少屏幕震动）';
+      settingsBtn.addEventListener('click', () => {
+        settingsBtn.blur?.();
+        this.callbacks.onOpenSettings?.();
+      });
+      econCluster.appendChild(settingsBtn);
+    }
+    econCluster.appendChild(nextBtn);
     this.topbarEl.append(titleGroup, econCluster);
   }
 
@@ -822,6 +835,7 @@ export class ShopUI {
       this.renderTopbar(state, player);
       this.renderGuideStrip(state, player);
       this.renderShelf(state, player);
+      this.renderDeckCol(state, player);
     });
     right.appendChild(dismissBtn);
 
@@ -916,7 +930,10 @@ export class ShopUI {
       }
 
       const effectEl = createEl(doc, 'div', 'iw-shelf-effect', item.shortEffect);
-      effectEl.title = item.shortEffect;
+      effectEl.title =
+        item.category === 'wick'
+          ? WICKS_BY_ID[item.wickId]?.description ?? item.shortEffect
+          : item.shortEffect;
       body.appendChild(effectEl);
 
       if (vm.pros.length > 0 || vm.cons.length > 0) {
@@ -1064,6 +1081,10 @@ export class ShopUI {
     this.deckColBodyEl.replaceChildren();
 
     const services = createEl(doc, 'div', 'iw-deck-services');
+    services.classList.toggle(
+      'is-n1-deferred',
+      this.activeFirstShopGuide !== null && !this.activeFirstShopGuide.completed,
+    );
 
     // 第 1 行：加牌 / 焚化删牌 / 拓印
     const row1 = createEl(doc, 'div', 'iw-service-row');
@@ -1471,8 +1492,10 @@ export class ShopUI {
     );
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
-      const lv = player.manualLevels[h] ?? 1;
+      const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
       const meta = HAND_BASE_STATS[h];
+      const chips = meta.baseChips + (lv - 1) * meta.chipsPerLevel;
+      const mult = meta.baseMult + (lv - 1) * meta.multPerLevel;
       const isCore = Boolean(coreManualTypes?.has(h));
       const cellClass = [
         'iw-manual-cell',
@@ -1484,6 +1507,7 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
+      cell.title = `${meta.name} Lv.${lv} · 基础 ${chips}筹 × ${mult}倍 ｜ ${meta.description}`;
       const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
       nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
       if (isCore) {

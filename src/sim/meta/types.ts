@@ -23,11 +23,16 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
-/** 玩家偏好设置（对齐 ART_UI_DIRECTION.md 视觉与音频开关） */
+/** 画质档位（高：全量特效 / 中：精简次级粒子 / 低：低配稳帧模式） */
+export type GraphicsQuality = 'high' | 'medium' | 'low';
+
+/** 玩家偏好设置（对齐 ART_UI_DIRECTION.md 视觉、性能画质与无障碍防晕动开关） */
 export interface MetaSettings {
   readonly masterVolume: number;
   readonly sfxVolume: number;
   readonly bgmEnabled: boolean;
+  readonly graphicsQuality: GraphicsQuality;
+  readonly reduceScreenMotion: boolean;
   readonly screenShakeScale: number;
   readonly showDamageNumbers: boolean;
 }

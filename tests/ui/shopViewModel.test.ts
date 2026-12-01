@@ -2707,7 +2707,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     );
     expect(peddlerPreview.badgeLabel).toBe('全场85折 · +8墨');
     expect(peddlerPreview.summaryText).toBe('预览装备「夜市商灯」：杂 0→1（距 2杂 差 1 枚）');
-    expect(peddlerPreview.detailNote).toBe('购后本夜剩余货架立刻享 85 折，且每夜多得 +8 墨滴');
+    expect(peddlerPreview.detailNote).toContain(peddler.description);
+    expect(peddlerPreview.detailNote).toContain('购后本夜剩余货架立刻享 85 折，且每夜多得 +8 墨滴');
 
     // 5. 同名重复 / 5 槽已满 / 2 并蒂上限拦截原因（全中文可操作指引）
     const dupPreview = previewWickPurchaseResonance(

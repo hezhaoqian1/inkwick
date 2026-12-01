@@ -304,6 +304,8 @@ export interface WickDefinition {
   readonly rarity: WickRarity;
   readonly category: WickCategory;
   readonly price: number;
+  /** 可选夜市最早现世夜数（例如第 3 夜起才解锁高门槛/蜡封专属/并蒂灯芯；省略表示第 1 夜即可刷出） */
+  readonly minNight?: number;
   readonly shortEffect: string;
   readonly description: string;
   readonly flavor: string;

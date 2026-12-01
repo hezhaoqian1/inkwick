@@ -647,13 +647,28 @@ export function previewWickPurchaseResonance(
       ? `无法直接装备「${item.name}」：${blockReason}`
       : `预览装备「${item.name}」：${stepTexts.join(' · ')}`;
 
-  const detailNote = alreadyEquipped
-    ? wickDef?.description ?? null
-    : unlockedTiers.length > 0
-      ? `${unlockedTiers.map((u) => `${u.label}：${u.description}`).join('；')}${instantDiscountNote ? `；${instantDiscountNote}` : ''}`
-      : instantDiscountNote !== null
-        ? instantDiscountNote
-        : wickDef?.description ?? null;
+  const baseDesc = wickDef?.description ?? null;
+  const tierSummary =
+    unlockedTiers.length > 0
+      ? unlockedTiers.map((u) => `${u.label}：${u.description}`).join('；')
+      : null;
+  const extraParts: string[] = [];
+  if (!alreadyEquipped) {
+    if (tierSummary !== null) {
+      extraParts.push(`激活：${tierSummary}`);
+    }
+    if (instantDiscountNote !== null) {
+      extraParts.push(instantDiscountNote);
+    }
+  }
+  const detailNote =
+    baseDesc !== null
+      ? extraParts.length > 0
+        ? `${baseDesc} ｜ ${extraParts.join('；')}`
+        : baseDesc
+      : extraParts.length > 0
+        ? extraParts.join('；')
+        : null;
 
   const conflictRules = !alreadyEquipped ? WICK_CONFLICT_RULES[item.wickId] : undefined;
   let conflictWarning: string | null = null;
@@ -1730,9 +1745,23 @@ export function computeFirstShopGuidance(
     };
   }
 
+  const isZeroTriggerSealWick = (wickId: string): boolean => {
+    if (wickId === 'wick_scorch_seal') {
+      return !player.deck.some((c) => c.seal === 'cinnabar');
+    }
+    if (wickId === 'wick_celadon_glaze') {
+      return !player.deck.some((c) => c.seal === 'glaze');
+    }
+    return false;
+  };
+
   const shelfVms = buildShopShelfViewModels(state, player, wickCatalog);
   const recommendableVms = shelfVms.filter(
-    (vm) => !vm.item.sold && vm.canBuy && !vm.hasConflict,
+    (vm) =>
+      !vm.item.sold &&
+      vm.canBuy &&
+      !vm.hasConflict &&
+      !(vm.item.category === 'wick' && isZeroTriggerSealWick(vm.item.wickId)),
   );
 
   // 阶段 1/3：尚未装备任何灯芯 -> 优先推荐左栏可买且无互斥的灯芯（最多高亮 2 个）

@@ -53,6 +53,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'mul_mult',
     price: 28,
+    minNight: 2,
     inM1: true,
     shortEffect: '清手成牌≥2：+25筹×3.0',
     description:
@@ -151,6 +152,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'conditional',
     price: 22,
+    minNight: 3,
     shortEffect: '朱砂蜡封牌重触发 1 次',
     description: '所有带有「朱砂」蜡封的成牌都会额外重触发 1 次，重复结算点数、蜡封与逐牌灯芯。',
     flavor: '“烫印入骨，一张符纸便能烧出双倍火候。”',
@@ -170,6 +172,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 40,
+    minNight: 2,
     shortEffect: '并蒂烬霜：蒸汽爆×1.4',
     description:
       '【并蒂：同时计入烬门与霜门】精准触发「蒸汽爆」（烬+霜）融合技时，总倍率 ×1.4 且法术范围 ×1.15。',
@@ -194,6 +197,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 42,
+    minNight: 2,
     shortEffect: '并蒂烬雷：雷火劫×1.38',
     description:
       '【并蒂：同时计入烬门与雷门】精准触发「雷火劫」（烬+雷）融合技时，+20 筹码、总倍率 ×1.38 且雷连锁 +1。',
@@ -315,6 +319,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'uncommon',
     category: 'economy',
     price: 24,
+    minNight: 3,
     shortEffect: '琉璃成牌+8筹×1.15',
     description:
       '带「琉璃」蜡封的成牌计分时额外 +8 筹码、×1.15 倍率；每当琉璃牌碎裂销毁，立刻获得 25 墨滴。',
@@ -366,6 +371,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 40,
+    minNight: 2,
     shortEffect: '并蒂霜雷：霜雷破×1.4',
     description:
       '【并蒂：同时计入霜门与雷门】精准触发「霜雷破」（霜+雷）融合技时，+30 筹码、+6 倍率、总倍率 ×1.4、雷连锁 +3 且对冻结敌人 ×1.4 伤。',
@@ -395,6 +401,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 40,
+    minNight: 2,
     shortEffect: '并蒂霜影：寒影缚×1.38',
     description:
       '【并蒂：同时计入霜门与影门】精准触发「寒影缚」（霜+影）融合技时，总倍率 ×1.38、+8% 暴击率与 +2% 吸血。',
@@ -596,6 +603,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 42,
+    minNight: 2,
     shortEffect: '并蒂雷影：暗雷×1.4',
     description:
       '【并蒂：同时计入雷门与影门】精准触发「暗雷」（雷+影）融合技时，+20 筹码、+3 倍率、总倍率 ×1.4、雷连锁 +4、+15% 暴击率与 +3% 吸血。',
@@ -821,6 +829,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'conditional',
     price: 42,
+    minNight: 2,
     shortEffect: '并蒂影烬：冥烬×1.38',
     description:
       '【并蒂：同时计入影门与烬门】精准触发「冥烬」（烬+影）融合技时，总倍率 ×1.38、灼烧 +1 秒且 +8% 暴击率。',
@@ -985,6 +994,7 @@ export const WICKS: readonly WickDefinition[] = [
     rarity: 'rare',
     category: 'rule_changer',
     price: 30,
+    minNight: 2,
     shortEffect: '全牌计分，≥3张散牌×2.6',
     description:
       '改写计分规则：本次选中的全部符牌均会作为成牌计分，触发点数、蜡封与逐牌灯芯；打出至少 3 张牌的「散牌」时 +60 筹码、+8 倍率、总倍率 ×2.6 且范围 ×1.4；代价是施放冷却 +0.25 秒。（注意：全牌计分会使非计分伴弃牌归零，与「燃灰窑」互斥。）',

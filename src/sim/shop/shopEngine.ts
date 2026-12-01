@@ -561,10 +561,36 @@ function pickRarityWeight(
   return base;
 }
 
+const SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT = 2.0;
+
+function isWickEligibleForNight(
+  wick: WickDefinition,
+  night: number,
+  player: ShopPlayerSnapshot,
+  allowEarlyTwins: boolean,
+): boolean {
+  if (wick.minNight === undefined || night >= wick.minNight) {
+    return true;
+  }
+  // 蜡封专属灯芯提前放行：牌组已持有对应蜡封牌即可提前刷出
+  if (wick.id === 'wick_scorch_seal' && player.deck.some((c) => c.seal === 'cinnabar')) {
+    return true;
+  }
+  if (wick.id === 'wick_celadon_glaze' && player.deck.some((c) => c.seal === 'glaze')) {
+    return true;
+  }
+  // 每日异象「并蒂良宵」等保底并蒂场景：允许专属并蒂提前现世
+  if (allowEarlyTwins && wick.secondarySect !== undefined && wick.secondarySect !== wick.sect) {
+    return true;
+  }
+  return false;
+}
+
 function computeWickBuildAffinityMult(
   wick: WickDefinition,
   player: ShopPlayerSnapshot,
   wickLookup: Readonly<Record<string, WickDefinition>>,
+  night?: number,
 ): number {
   const candidateSects: SectType[] = [wick.sect];
   if (wick.secondarySect !== undefined && wick.secondarySect !== wick.sect) {
@@ -623,11 +649,19 @@ function computeWickBuildAffinityMult(
     (wick.id === 'wick_double_echo' || wick.ruleModifiers?.allowPairFusion) &&
     (equippedElementSects.size >= 2 || hasFusionEnabler)
   ) {
-    return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
+    const baseMult = WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
+    return matched === 1 && night === 2 && player.wicks.length === 1
+      ? Math.max(baseMult, SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT)
+      : baseMult;
   }
 
   if (matched >= 2) return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
-  if (matched === 1) return WICK_SHOP_AFFINITY_CONFIG.singleMatchMult;
+  if (matched === 1) {
+    if (night === 2 && player.wicks.length === 1) {
+      return SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT;
+    }
+    return WICK_SHOP_AFFINITY_CONFIG.singleMatchMult;
+  }
   return 1;
 }
 
@@ -1003,6 +1037,7 @@ function generateWickSlot(
   wickLookup: Readonly<Record<string, WickDefinition>>,
   rng: Rng,
   requireTwin = false,
+  allowEarlyTwins = false,
 ): WickShelfItem {
   const twinCapped =
     WICK_SHOP_AFFINITY_CONFIG.avoidUnbuyableTwinWhenCapped &&
@@ -1011,17 +1046,21 @@ function generateWickSlot(
   const buyableAvailable = twinCapped
     ? available.filter((w) => !(w.secondarySect !== undefined && w.secondarySect !== w.sect))
     : available;
+  const nightEligible = buyableAvailable.filter((w) =>
+    isWickEligibleForNight(w, night, player, requireTwin || allowEarlyTwins),
+  );
+  const effectiveBuyable = nightEligible.length > 0 ? nightEligible : buyableAvailable;
   const twinAvailable =
     requireTwin && !twinCapped
-      ? buyableAvailable.filter(
+      ? effectiveBuyable.filter(
           (w) => w.secondarySect !== undefined && w.secondarySect !== w.sect,
         )
       : [];
   const candidates =
     twinAvailable.length > 0
       ? twinAvailable
-      : buyableAvailable.length > 0
-        ? buyableAvailable
+      : effectiveBuyable.length > 0
+        ? effectiveBuyable
         : available.length > 0
           ? available
           : pool;
@@ -1030,7 +1069,7 @@ function generateWickSlot(
     value: w,
     weight:
       pickRarityWeight(w.rarity, night, player.stats.luck) *
-      computeWickBuildAffinityMult(w, player, wickLookup),
+      computeWickBuildAffinityMult(w, player, wickLookup, night),
   }));
   const chosen = weighted.every((e) => !Number.isFinite(e.weight) || e.weight <= 0)
     ? rng.pick(candidates)
@@ -1146,7 +1185,14 @@ function generateCardPackSlot(
   rng: Rng,
 ): CardPackShelfItem {
   const unlocked = pool.filter((pack) => pack.minNight <= night);
-  const candidates = unlocked.length > 0 ? unlocked : pool;
+  const wicklessGuarded =
+    night <= 2 && player.wicks.length === 0
+      ? unlocked.filter(
+          (pack) => pack.id !== 'pack_element_focused' && pack.kind !== 'element_focused',
+        )
+      : unlocked;
+  const candidates =
+    wicklessGuarded.length > 0 ? wicklessGuarded : unlocked.length > 0 ? unlocked : pool;
 
   let chosen: CardPackDefinition;
   if (candidates.length === 1) {
@@ -1489,7 +1535,16 @@ function generateManualSlot(
 ): ManualShelfItem {
   const effectivePool = manualPackPool.length > 0 ? manualPackPool : MANUAL_PACK_CATALOG;
   const unlocked = effectivePool.filter((pack) => pack.minNight <= night);
-  const candidates = unlocked.length > 0 ? unlocked : effectivePool;
+  const wicklessGuarded =
+    night <= 2 && player.wicks.length === 0
+      ? unlocked.filter((pack) => pack.id !== 'manual_sect_codex' && pack.kind !== 'sect_codex')
+      : unlocked;
+  const candidates =
+    wicklessGuarded.length > 0
+      ? wicklessGuarded
+      : unlocked.length > 0
+        ? unlocked
+        : effectivePool;
 
   const baseEligible = collectEligibleManualHandTypes(night, player);
   const baseAffinityWeights = collectManualAffinityWeights(baseEligible, player, wickLookup);
@@ -1623,6 +1678,7 @@ function generateShelfSlots(
             wickLookup,
             rng,
             guaranteedFirstWickTwin && slotIndex === firstWickSlotIndex,
+            guaranteedFirstWickTwin,
           ),
         );
         break;
