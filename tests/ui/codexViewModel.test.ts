@@ -529,10 +529,15 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       .replace(/\/\/.*$/gm, '');
     expect(codexCodeOnly).not.toMatch(/\.innerHTML\b/);
 
-    // 2. 校验 Tab #1 规则横幅更新为 5 种分品阶卷轴文案
+    // 2. 校验 Tab #1 规则横幅更新为 5 种分品阶卷轴 + N8+ 中夜反制（成牌破反与灯笼鬼借火清场）文案
     codexUI.open('hands');
     const handsBanner = root.findByClass('iw-codex-rule-banner')!;
     expect(handsBanner.textContent).toContain('「秘籍卷轴」「大牌秘典」「宗师孤本」等 5 种分品阶卷轴');
+    expect(handsBanner.textContent).toContain('第 8 夜起');
+    expect(handsBanner.textContent).toContain('「反弹」精英');
+    expect(handsBanner.textContent).toContain('3.5 秒');
+    expect(handsBanner.textContent).toContain('「灯笼鬼」');
+    expect(handsBanner.textContent).toContain('借火清场');
     expect(handsBanner.textContent).not.toContain('16 墨三选一');
 
     // 3. 校验 6 个标签页完整渲染（含 Tab #6 成就与卷宗）
@@ -807,5 +812,31 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     // 牌型页筹/倍徽章严守单行不折行
     expect(INKWICK_CODEX_CSS).toContain('.iw-codex-hand-top .iw-chip-badge');
     expect(INKWICK_CODEX_CSS).toContain('white-space: nowrap');
+  });
+
+  it('N8+ 成牌破反卡面与图鉴联动：5 枚核心配合灯芯与「对子」牌型条目准确提示第 8 夜起沉默反弹精英 3.5 秒且零英文枚举泄漏', () => {
+    const reflectSynergyWickIds = [
+      'wick_heaven_drum',
+      'wick_coil_lantern',
+      'wick_twin_channel',
+      'wick_double_echo',
+      'wick_quick_draw',
+    ] as const;
+    const allWicks = filterWickCodexEntries().entries;
+    for (const id of reflectSynergyWickIds) {
+      const entry = allWicks.find((e) => e.wick.id === id)!;
+      expect(entry).toBeDefined();
+      expect(entry.wick.shortEffect.length).toBeLessThanOrEqual(16);
+      expect(entry.wick.description).toContain('第 8 夜起');
+      expect(entry.wick.description).toContain('「反弹」精英');
+      expect(entry.wick.description).toContain('3.5 秒');
+      expect(entry.wick.description).not.toMatch(/\b(high_card|pair|reflecting|lantern_ghost|undefined|null)\b/i);
+    }
+
+    const pairEntry = buildHandCodexEntries().find((h) => h.handType === 'pair')!;
+    expect(pairEntry.description).toContain('第 8 夜起');
+    expect(pairEntry.description).toContain('「反弹」精英');
+    expect(pairEntry.description).toContain('3.5 秒');
+    expect(pairEntry.description).not.toMatch(/\b(high_card|pair|reflecting)\b/i);
   });
 });
