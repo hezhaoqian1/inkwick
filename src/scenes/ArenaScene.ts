@@ -3,10 +3,13 @@ import { SynthAudio } from '../audio';
 import {
   applyStatModifiers,
   BASE_PLAYER_STATS,
+  DEFAULT_STARTER_DECK_ID,
   ELEMENT_META,
   HAND_BASE_STATS,
+  STARTER_DECKS_BY_ID,
   WALKERS_BY_ID,
   WICKS_BY_ID,
+  type StarterDeckId,
 } from '../data';
 import { ArenaRenderer, DebugOverlay, type GraphicsQuality } from '../render';
 import {
@@ -318,6 +321,7 @@ export interface RunNightShopConfigInput {
   readonly lampTier: number;
   readonly seed: string;
   readonly save: MetaSaveData;
+  readonly starterDeckId?: StarterDeckId;
   readonly isDailyChallenge?: boolean;
   readonly dailyDateKey?: string | null;
   readonly unlockAllOverride?: boolean;
@@ -337,6 +341,7 @@ export function resolveRunSessionSetupForRun(
     lampTier,
     seed,
     save,
+    starterDeckId,
     isDailyChallenge = false,
     dailyDateKey = null,
     unlockAllOverride,
@@ -368,6 +373,7 @@ export function resolveRunSessionSetupForRun(
     isDailyChallenge: false,
     save,
     wickPoolMode: 'full',
+    ...(starterDeckId !== undefined ? { starterDeckId } : {}),
     ...(unlockAllOverride !== undefined ? { unlockAllOverride } : {}),
     ...(tutorialOpening !== undefined ? { tutorialOpening } : {}),
   });
@@ -1358,6 +1364,7 @@ export class ArenaScene extends Phaser.Scene {
   private metaSave!: MetaSaveData;
   private currentSeed = DEFAULT_SEED;
   private currentWalkerId: WalkerId = 'lantern_bearer';
+  private currentDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
   private currentLampRank = 1;
   private isDailyChallengeRun = false;
   private dailyDateKey: string | null = null;
@@ -3474,6 +3481,11 @@ export class ArenaScene extends Phaser.Scene {
       unlocked.add(this.metaSave.unlockedWalkers[i]);
     }
 
+    const unlockedDecks = new Set<StarterDeckId>([DEFAULT_STARTER_DECK_ID]);
+    for (let i = 0; i < this.metaSave.unlockedDecks.length; i++) {
+      unlockedDecks.add(this.metaSave.unlockedDecks[i]);
+    }
+
     const ui = new WalkerSelectUI({
       onStartRun: (payload) => this.startRunFromSelection(payload),
       onOpenCodex: () => this.openCodexModal(),
@@ -3482,12 +3494,16 @@ export class ArenaScene extends Phaser.Scene {
     ui.mount(this.uiRoot);
     ui.update({
       unlockedWalkerIds: unlocked,
+      unlockedDeckIds: unlockedDecks,
       highestClearedLampByWalker: this.metaSave.maxClearedTierByWalker,
       dailyChallenge: this.buildDailyChallengeView(),
       initialMode: this.isDailyChallengeRun ? 'daily' : 'standard',
       initialWalkerId: unlocked.has(this.currentWalkerId)
         ? this.currentWalkerId
         : 'lantern_bearer',
+      initialDeckId: unlockedDecks.has(this.currentDeckId)
+        ? this.currentDeckId
+        : DEFAULT_STARTER_DECK_ID,
       initialLampRank: this.currentLampRank,
     });
     this.walkerSelectUI = ui;
@@ -3559,11 +3575,15 @@ export class ArenaScene extends Phaser.Scene {
 
     const isDaily = payload.mode === 'daily';
     const dailyDateKey = payload.dailyChallengeDateUtc ?? null;
+    const requestedDeckId: StarterDeckId = isDaily
+      ? DEFAULT_STARTER_DECK_ID
+      : (payload.starterDeckId ?? DEFAULT_STARTER_DECK_ID);
     const sessionSetup = resolveRunSessionSetupForRun({
       walkerId: requestedWalkerId,
       lampTier: payload.lampRank,
       seed,
       save: this.metaSave,
+      starterDeckId: requestedDeckId,
       isDailyChallenge: isDaily,
       dailyDateKey,
       ...(this.tutorialUrlOverride !== null
@@ -3573,6 +3593,7 @@ export class ArenaScene extends Phaser.Scene {
 
     const walkerId = sessionSetup.walkerId;
     this.currentWalkerId = walkerId;
+    this.currentDeckId = sessionSetup.starterDeckId;
     this.currentLampRank = sessionSetup.lampTier;
     this.currentSeed = seed;
     this.isDailyChallengeRun = sessionSetup.isDailyChallenge;
@@ -3596,6 +3617,7 @@ export class ArenaScene extends Phaser.Scene {
     const startingStats = sessionSetup.initialPlayer.stats;
     const startingWicks = sessionSetup.initialPlayer.wicks.map((w) => ({ ...w }));
     const hasCustomStartingDeck =
+      sessionSetup.starterDeckId !== DEFAULT_STARTER_DECK_ID ||
       sessionSetup.lampModifiers.startingWetInkCards > 0 ||
       Number(sessionSetup.dailyConfig?.anomaly.modifiers.startingGlazeCards ?? 0) > 0;
     const startingDeck = hasCustomStartingDeck
@@ -3771,6 +3793,16 @@ export class ArenaScene extends Phaser.Scene {
           description: '新兵刃已加入夜市货架池',
         });
       }
+      for (let i = 0; i < fin.newlyUnlockedDecks.length; i++) {
+        const id = fin.newlyUnlockedDecks[i];
+        const def = STARTER_DECKS_BY_ID[id];
+        newUnlocks.push({
+          kind: 'deck',
+          id,
+          name: def?.name ?? id,
+          description: def?.subtitle ?? '新起始牌组已可在选定行者时选用',
+        });
+      }
     } else {
       this.runMetaFinalized = true;
     }
@@ -3821,6 +3853,9 @@ export class ArenaScene extends Phaser.Scene {
         this.startRunFromSelection({
           mode: this.isDailyChallengeRun ? 'daily' : 'standard',
           walkerId: this.currentWalkerId,
+          starterDeckId: this.isDailyChallengeRun
+            ? DEFAULT_STARTER_DECK_ID
+            : this.currentDeckId,
           lampRank: this.currentLampRank,
           customSeed: this.isDailyChallengeRun ? this.currentSeed : null,
           ...(this.dailyDateKey

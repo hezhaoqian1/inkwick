@@ -173,7 +173,7 @@ const N2_FEEDBACK_TIP_COPY: StageCopy = {
 
 const N3_RESONANCE_ACTIVE_COPY: StageCopy = {
   tag: '三夜 · 门派共鸣',
-  text: '过夜已回满生命！门派共鸣已激活，出牌时顶部灯芯从左到右依次触发增伤',
+  text: '过夜已回满生命！门派共鸣已激活，顶部灯芯从左到右依次增伤',
   placement: 'combat-top',
 };
 
