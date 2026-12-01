@@ -36,7 +36,9 @@ import {
   analyzeWickOrderOptimization,
   buildCardPackChoicesViewModel,
   buildDeckOverviewViewModel,
+  buildDeckRankDistributionView,
   buildManualPackChoicesViewModel,
+  buildManualPackDeckSummary,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeFirstShopGuidance,
@@ -54,6 +56,7 @@ import {
   previewWeaponSellImpact,
   previewWickPurchaseResonance,
   previewWickSellImpact,
+  sortDeckCards,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
 
@@ -6757,6 +6760,486 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       }
     } finally {
       econUi.destroy();
+    }
+  });
+
+  it('builds deck rank distribution (10..1) with 32-card short-deck & archetype awareness, rank/element sorting, and manual pack deck-fit + base-score jump in ShopUI DOM', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 80);
+    const n4State = openNightShop(4, basePlayer, [], new SeededRng('rank-manual-n4'));
+
+    // 1. buildDeckRankDistributionView: 标准 40 张、32 张短卷（1-8 点不误报 9/10 缺口）、顺子薄弱点、重牌主叠与同素/泼墨免误报
+    const stdDist = buildDeckRankDistributionView(basePlayer.deck);
+    expect(stdDist.entries).toHaveLength(10);
+    expect(stdDist.entries[0]!.rank).toBe(10);
+    expect(stdDist.entries[9]!.rank).toBe(1);
+    expect(stdDist.activeMaxRank).toBe(10);
+    expect(stdDist.peakCount).toBe(4);
+    expect(stdDist.entries.every((e) => e.count === 4 && e.tone === 'normal')).toBe(true);
+
+    const emptyDist = buildDeckRankDistributionView([]);
+    expect(emptyDist.maxCount).toBe(0);
+    expect(emptyDist.peakRank).toBeNull();
+    expect(emptyDist.summaryHint).toBe('');
+
+    const short32Deck = basePlayer.deck.filter((c) => c.rank <= 8);
+    const thunderWicks: WickState[] = [
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+    ];
+    const shortDist = buildDeckRankDistributionView(short32Deck, thunderWicks);
+    expect(shortDist.activeMaxRank).toBe(8);
+    expect(shortDist.entries.find((e) => e.rank === 10)!.tone).toBe('normal');
+    expect(shortDist.entries.find((e) => e.rank === 9)!.tone).toBe('normal');
+    expect(shortDist.summaryHint).toContain('1–8点齐备');
+
+    // 顺子牌组缺 6 点（0 张）且 5 点仅 1 张 -> 5/6 标 scarce，且 0 张禁用胶囊 title 不含「点击聚焦」
+    const gappedStraightDeck = basePlayer.deck.filter(
+      (c) => c.rank !== 6 && !(c.rank === 5 && c.element !== 'ember'),
+    );
+    const gapDist = buildDeckRankDistributionView(gappedStraightDeck, thunderWicks);
+    const gapEntry6 = gapDist.entries.find((e) => e.rank === 6)!;
+    const gapEntry5 = gapDist.entries.find((e) => e.rank === 5)!;
+    expect(gapEntry6.tone).toBe('scarce');
+    expect(gapEntry6.title).not.toContain('点击聚焦');
+    expect(gapEntry5.tone).toBe('scarce');
+    expect(gapEntry5.title).toContain('点击聚焦');
+    expect(gapDist.summaryHint).toContain('薄弱');
+
+    // [P1-2] 跳电弧（straightMaxGap=1）+ 纯奇顺子牌组（1,3,5,7,9 各 4 张）：偶数点被安全桥接，不标 scarce
+    const oddOnlyDeckForRank = basePlayer.deck.filter((c) => c.rank % 2 === 1);
+    const skyBridgeWicks: WickState[] = [
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+    ];
+    const skyBridgeDist = buildDeckRankDistributionView(oddOnlyDeckForRank, skyBridgeWicks);
+    expect(skyBridgeDist.entries.every((e) => e.tone !== 'scarce')).toBe(true);
+    expect(skyBridgeDist.summaryHint).toContain('容跳1点连号齐备');
+
+    // 影门重牌主叠 8 点×7 -> 8 点标 peak
+    const stacked8Deck: Card[] = [
+      ...basePlayer.deck,
+      { id: 's8_a', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 's8_b', element: 'shadow', rank: 8, seal: 'gold_wax' },
+      { id: 's8_c', element: 'ember', rank: 8, seal: 'none' },
+    ];
+    const shadowWicks: WickState[] = [
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+    ];
+    const stackedDist = buildDeckRankDistributionView(stacked8Deck, shadowWicks);
+    expect(stackedDist.peakRank).toBe(8);
+    expect(stackedDist.peakCount).toBe(7);
+    expect(stackedDist.entries.find((e) => e.rank === 8)!.tone).toBe('peak');
+    expect(stackedDist.summaryHint).toBe('主叠 8点×7');
+
+    // 霜门同素与泼墨全收即使删空 3 点也绝不误报 scarce
+    const noRank3Deck = basePlayer.deck.filter((c) => c.rank !== 3);
+    const frostWicks: WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    expect(
+      buildDeckRankDistributionView(noRank3Deck, frostWicks).entries.find((e) => e.rank === 3)!
+        .tone,
+    ).toBe('normal');
+    expect(
+      buildDeckRankDistributionView(noRank3Deck, [
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ]).entries.find((e) => e.rank === 3)!.tone,
+    ).toBe('normal');
+
+    // 2. sortDeckCards: 按元素 vs 按点数（10->1）稳定排序
+    const byEl = sortDeckCards(basePlayer.deck, 'element');
+    expect(byEl[0]!.element).toBe('ember');
+    expect(byEl[0]!.rank).toBe(10);
+    expect(byEl[1]!.element).toBe('ember');
+    expect(byEl[1]!.rank).toBe(9);
+
+    const byRank = sortDeckCards(basePlayer.deck, 'rank');
+    expect(byRank.slice(0, 4).map((c) => `${c.element}:${c.rank}`)).toEqual([
+      'ember:10',
+      'frost:10',
+      'thunder:10',
+      'shadow:10',
+    ]);
+    expect(byRank[4]!.rank).toBe(9);
+
+    // 3. buildManualPackChoicesViewModel & buildManualPackDeckSummary: 基础分跃迁 % + 10 牌型实算 + 规则灯芯对齐
+    // 3a. 向后兼容：不传第 5 参 deck 时仍返回精确基础分跃迁且不填 deckFitHint
+    const legacyManuals = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['pair', 'flush'], levelsPerPick: 2 },
+      { pair: 1, flush: 1 },
+      frostWicks,
+    );
+    expect(legacyManuals[0]!.currentBaseScore).toBe(
+      HAND_BASE_STATS.pair.baseChips * HAND_BASE_STATS.pair.baseMult,
+    );
+    expect(legacyManuals[0]!.nextBaseScore).toBe(
+      legacyManuals[0]!.nextChips * legacyManuals[0]!.nextMult,
+    );
+    expect(legacyManuals[0]!.baseScoreJumpText).toContain('基础分');
+    expect(legacyManuals[0]!.baseScoreJumpText).toContain('%');
+    expect(legacyManuals[0]!.deckFitHint).toBeUndefined();
+
+    // 3b. 标准 40 张牌组选「五条」给出不足 5 张警告，主叠 7 张 8 点时转为 strong
+    const stdManuals = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['five_of_a_kind', 'four_of_a_kind', 'straight'] },
+      {},
+      [],
+      WICKS_BY_ID,
+      basePlayer.deck,
+    );
+    expect(stdManuals[0]!.deckFitTone).toBe('caution');
+    expect(stdManuals[0]!.deckFitHint).toContain('暂不足 5 张');
+    expect(stdManuals[1]!.deckFitTone).toBe('neutral');
+    expect(stdManuals[2]!.deckFitTone).toBe('strong');
+
+    const stackedManuals = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['five_of_a_kind', 'four_of_a_kind', 'three_of_a_kind'] },
+      {},
+      shadowWicks,
+      WICKS_BY_ID,
+      stacked8Deck,
+    );
+    expect(stackedManuals[0]!.deckFitTone).toBe('strong');
+    expect(stackedManuals[0]!.deckFitHint).toContain('8点×7');
+    expect(stackedManuals[1]!.deckFitTone).toBe('strong');
+    expect(stackedManuals[2]!.deckFitTone).toBe('strong');
+
+    // 3c. 规则灯芯联动：断桥雪(4张同素)、踏雷步(4张顺子)、天桥灯(straightMaxGap=1 容跳1点)、并蒂引(两对融合)、泼墨全收(散牌全计分)
+    const frostHeavyDeck: Card[] = [
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: `fh_${i}`,
+        element: 'frost' as const,
+        rank: ((i % 10) + 1) as Card['rank'],
+        seal: 'none' as const,
+      })),
+      ...basePlayer.deck.filter((c) => c.element !== 'frost').slice(0, 22),
+    ];
+    const frostManual = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['flush', 'straight_flush'] },
+      {},
+      frostWicks,
+      WICKS_BY_ID,
+      frostHeavyDeck,
+    );
+    expect(frostManual[0]!.deckFitTone).toBe('strong');
+    expect(frostManual[0]!.deckFitHint).toContain('4张即同素');
+    expect(frostManual[1]!.deckFitTone).toBe('strong');
+
+    // 缺 5、6 点（仅剩 1..4 & 7..10）：常规顺子断档 -> caution；装备踏雷步(4张成顺)则不断档！
+    const brokenStraightDeck = basePlayer.deck.filter((c) => c.rank !== 5 && c.rank !== 6);
+    const brokenStd = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight'] },
+      {},
+      [],
+      WICKS_BY_ID,
+      brokenStraightDeck,
+    );
+    expect(brokenStd[0]!.deckFitTone).toBe('caution');
+    expect(brokenStd[0]!.deckFitHint).toContain('连号断档');
+
+    const brokenWithStep = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight'] },
+      {},
+      [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+      WICKS_BY_ID,
+      brokenStraightDeck,
+    );
+    expect(brokenWithStep[0]!.deckFitTone).not.toBe('caution');
+
+    // [P1-2] 跳电弧(straightMaxGap=1)：纯奇牌组 1,3,5,7,9（各 4 张）常规断档，但带跳电弧精确升为 strong 且标「容跳1点」
+    const oddOnlyDeck = basePlayer.deck.filter((c) => c.rank % 2 === 1);
+    const oddNoBridge = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight'] },
+      {},
+      [],
+      WICKS_BY_ID,
+      oddOnlyDeck,
+    );
+    expect(oddNoBridge[0]!.deckFitTone).toBe('caution');
+    const oddWithBridge = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight'] },
+      {},
+      [{ id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 }],
+      WICKS_BY_ID,
+      oddOnlyDeck,
+    );
+    expect(oddWithBridge[0]!.deckFitTone).toBe('strong');
+    expect(oddWithBridge[0]!.deckFitHint).toContain('容跳1点');
+
+    // [P1-1 / P2-2] 双引(allowPairFusion) 在多色牌库下对 pair 与 two_pair 均准确命中 strong；纯单色牌库不误标融合；四色均衡 flush 不偏袒烬牌
+    const specialRuleManuals = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['pair', 'two_pair', 'high_card', 'flush'] },
+      {},
+      [
+        { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ],
+      WICKS_BY_ID,
+      basePlayer.deck,
+    );
+    expect(specialRuleManuals[0]!.deckFitTone).toBe('strong');
+    expect(specialRuleManuals[0]!.deckFitHint).toContain('已持双引');
+    expect(specialRuleManuals[0]!.deckFitHint).toContain('1+1');
+    expect(specialRuleManuals[1]!.deckFitTone).toBe('strong');
+    expect(specialRuleManuals[1]!.deckFitHint).toContain('已持双引');
+    expect(specialRuleManuals[1]!.deckFitHint).toContain('×1.68');
+    expect(specialRuleManuals[2]!.deckFitTone).toBe('strong');
+    expect(specialRuleManuals[2]!.deckFitHint).toContain('≥3 张');
+    expect(specialRuleManuals[3]!.deckFitTone).toBe('neutral');
+    expect(specialRuleManuals[3]!.deckFitHint).toContain('多色均衡');
+    expect(specialRuleManuals[3]!.deckFitHint).not.toContain('烬牌');
+
+    // 纯单色牌库带双引：不误标融合
+    const monoFrostDeck: Card[] = Array.from({ length: 36 }, (_, i) => ({
+      id: `mf_${i}`,
+      element: 'frost' as const,
+      rank: ((i % 9) + 1) as Card['rank'],
+      seal: 'none' as const,
+    }));
+    const monoWithTwin = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['pair', 'two_pair'] },
+      {},
+      [{ id: 'wick_twin_channel', sect: 'misc', stacks: 0 }],
+      WICKS_BY_ID,
+      monoFrostDeck,
+    );
+    expect(monoWithTwin[0]!.deckFitHint).not.toContain('融合');
+    expect(monoWithTwin[1]!.deckFitHint).not.toContain('×1.68');
+
+    const uniformSummaryBar = buildManualPackDeckSummary({
+      deck: basePlayer.deck,
+      wicks: [],
+    });
+    expect(uniformSummaryBar.deckSummaryText).toContain('各点均衡 ×4');
+
+    const summaryBar = buildManualPackDeckSummary({
+      deck: stacked8Deck,
+      wicks: shadowWicks,
+    });
+    expect(summaryBar.buildBadge).toBeTruthy();
+    expect(summaryBar.deckSummaryText).toContain('43/52 张');
+    expect(summaryBar.deckSummaryText).toContain('最高叠点 8点×7');
+
+    // 4. ShopUI DOM 端到端回归：10 点分布条、按元素/按点数切换、悬停与点击聚焦锁定、跨夜复位、秘籍卷轴构筑栏与牌组适性 + §7 CSS
+    type SimpleEvent = { target?: unknown; preventDefault?: () => void; stopPropagation?: () => void };
+    class RankDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: RankDomEl[] = [];
+      parent: RankDomEl | null = null;
+      ownerDocument: RankDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      listeners = new Map<string, Array<(e?: SimpleEvent) => void>>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: RankDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: RankDomEl): RankDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: RankDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: RankDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (e?: SimpleEvent) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string, customTarget?: unknown): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: customTarget ?? this,
+            preventDefault: () => undefined,
+            stopPropagation: () => undefined,
+          });
+        }
+      }
+      findAll(pred: (el: RankDomEl) => boolean): RankDomEl[] {
+        const res: RankDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      findByClass(cls: string): RankDomEl | null {
+        return this.findAll((el) => el.classList.contains(cls))[0] ?? null;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class RankDomDoc {
+      defaultView = null;
+      head: RankDomEl;
+      private byId = new Map<string, RankDomEl>();
+      constructor() {
+        this.head = new RankDomEl(this, 'head');
+      }
+      getElementById(id: string): RankDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): RankDomEl {
+        const el = new RankDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const domDoc = new RankDomDoc();
+    const domRoot = new RankDomEl(domDoc, 'div');
+    const ui = new ShopUI({});
+    ui.mount(domRoot as unknown as HTMLElement);
+    try {
+      const playerStacked: ShopPlayerSnapshot = {
+        ...basePlayer,
+        deck: stacked8Deck.filter((c) => c.rank !== 3),
+        wicks: shadowWicks,
+      };
+      ui.update(n4State, playerStacked);
+
+      const rankPills = domRoot.findAll((el) => el.classList.contains('iw-deck-rank-pill'));
+      expect(rankPills).toHaveLength(10);
+      const pill8 = rankPills.find((p) => p.dataset.rank === '8')!;
+      const pill3 = rankPills.find((p) => p.dataset.rank === '3')!;
+      expect(pill8.classList.contains('is-peak')).toBe(true);
+      expect(pill3.disabled).toBe(true);
+      expect(pill3.classList.contains('is-zero')).toBe(true);
+
+      // 悬停 8 点高亮所有 8 点牌并淡化非 8 点牌
+      pill8.dispatch('mouseenter');
+      const cardsNow = domRoot.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(cardsNow.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(7);
+      expect(cardsNow.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(
+        cardsNow.length - 7,
+      );
+      pill8.dispatch('mouseleave');
+      expect(cardsNow.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+
+      // 点击锁定 8 点聚焦，再点击取消；切「按点数」后 10 点牌齐聚前 4 格
+      pill8.dispatch('click');
+      expect(pill8.classList.contains('is-pinned')).toBe(true);
+      expect(domRoot.findByClass('iw-deck-rank-status')!.textContent).toContain('已聚焦 8 点');
+      expect(cardsNow.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(7);
+
+      const sortByRankBtn = domRoot.findAll(
+        (el) => el.classList.contains('iw-deck-sort-btn') && el.textContent === '按点数',
+      )[0]!;
+      sortByRankBtn.dispatch('click');
+      const sortedCardsDom = domRoot.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(sortedCardsDom.slice(0, 4).every((c) => c.dataset.rank === '10')).toBe(true);
+      // 切换排序后仍保持已锁定的 8 点高亮
+      expect(sortedCardsDom.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(7);
+
+      // 秘籍卷轴弹窗开启期间：顶部展示构筑/牌组栏、每张卷轴展示基础分跃迁与牌组适性，且后台点数胶囊禁用并抑制高亮
+      ui.update(
+        {
+          ...n4State,
+          pendingManualPack: {
+            slotIndex: 7,
+            packName: '宗师孤本',
+            packTag: '4选2·直升2级',
+            remainingPicks: 2,
+            levelsPerPick: 2,
+            choices: ['five_of_a_kind', 'flush', 'straight', 'four_of_a_kind'],
+          },
+        },
+        playerStacked,
+      );
+      const modal = domRoot.findByClass('iw-pack-modal')!;
+      expect(modal.findByClass('iw-pack-deck-bar')!.allText()).toContain('最高叠点 8点×7');
+      const jumpNodes = modal.findAll((el) => el.classList.contains('iw-manual-scroll-score-jump'));
+      expect(jumpNodes).toHaveLength(4);
+      expect(jumpNodes[0]!.textContent).toContain('基础分');
+      const fitNodes = modal.findAll((el) => el.classList.contains('iw-manual-scroll-fit'));
+      expect(fitNodes).toHaveLength(4);
+      expect(fitNodes[0]!.classList.contains('is-strong')).toBe(true);
+      expect(
+        domRoot.findAll((el) => el.classList.contains('iw-deck-card') && el.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+      expect(
+        domRoot.findAll((el) => el.classList.contains('iw-deck-rank-pill')).every((p) => p.disabled),
+      ).toBe(true);
+
+      // 跨夜自动解除点数聚焦锁定
+      ui.update(openNightShop(5, playerStacked, [], new SeededRng('rank-n5-reset')), playerStacked);
+      expect(
+        domRoot.findAll((el) => el.classList.contains('iw-deck-card') && el.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+
+      // §7 与零英文枚举校验
+      const cssText = domDoc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(cssText).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const selRe of [
+        /\.iw-deck-rank-pill\.is-peak\s*\{[^}]*\}/,
+        /\.iw-deck-rank-pill\.is-scarce\s*\{[^}]*\}/,
+        /\.iw-manual-scroll-fit\.is-strong\s*\{[^}]*\}/,
+        /\.iw-manual-scroll-fit\.is-caution\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      }
+      expect(modal.allText()).not.toMatch(
+        /\b(ember|frost|thunder|shadow|five_of_a_kind|four_of_a_kind|straight_flush|high_card)\b/i,
+      );
+    } finally {
+      ui.destroy();
     }
   });
 });

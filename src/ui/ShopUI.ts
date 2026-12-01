@@ -32,7 +32,9 @@ import {
   analyzeWickOrderOptimization,
   buildCardPackChoicesViewModel,
   buildDeckOverviewViewModel,
+  buildDeckRankDistributionView,
   buildManualPackChoicesViewModel,
+  buildManualPackDeckSummary,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeFirstShopGuidance,
@@ -49,9 +51,11 @@ import {
   previewWeaponSellImpact,
   previewWickPurchaseResonance,
   previewWickSellImpact,
+  sortDeckCards,
   type ActiveDeckCraftMode,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
+  type ShopDeckSortMode,
   type ShopEconomyDeltaInput,
   type StatPreviewDelta,
 } from './shopViewModel';
@@ -169,6 +173,13 @@ export class ShopUI {
   });
 
   private deckMode: DeckInteractMode = 'browse';
+  private deckSortMode: ShopDeckSortMode = 'element';
+  private hoveredRankFilter: number | null = null;
+  private pinnedRankFilter: number | null = null;
+  private deckRankSummaryHint = '';
+  private deckRankStatusEl: HTMLSpanElement | null = null;
+  private deckCardEls: { readonly el: HTMLDivElement; readonly rank: number }[] = [];
+  private deckRankPillEls = new Map<number, HTMLButtonElement>();
   private selectedSeal: ActiveWaxSeal = 'gold_wax';
   private selectedDyeElement: ElementType = 'ember';
   private userPickedDyeElement = false;
@@ -313,6 +324,7 @@ export class ShopUI {
 
     this.hoveredItemId = null;
     this.hoveredEconomyDelta = null;
+    this.hoveredRankFilter = null;
 
     if (prevNight !== null && prevNight !== state.night) {
       this.recentlyUpgradedManuals.clear();
@@ -331,6 +343,7 @@ export class ShopUI {
       this.hoveredWeaponSlotIndex = null;
       this.hoveredSellWeaponSlotIndex = null;
       this.deckMode = 'browse';
+      this.pinnedRankFilter = null;
       this.userPickedDyeElement = false;
       if (state.night === 1) {
         this.firstShopGuideDismissed = false;
@@ -612,6 +625,7 @@ export class ShopUI {
     }
     this.syncWeaponHoverPreview();
     this.syncEconomyHoverPreview();
+    this.syncDeckRankHighlight();
   }
 
   private collectWickSlotElements(): HTMLElement[] {
@@ -826,6 +840,37 @@ export class ShopUI {
     banner.classList.remove('is-visible', 'is-merge-upgrade', 'is-blocked', 'is-caution', 'is-sell-safe');
     banner.replaceChildren();
     banner.style.display = 'none';
+  }
+
+  private syncDeckRankHighlight(): void {
+    const canInteract = !this.lastState || canLeaveShop(this.lastState);
+    const activeRank = canInteract ? (this.hoveredRankFilter ?? this.pinnedRankFilter) : null;
+
+    if (this.deckRankStatusEl) {
+      if (canInteract && this.hoveredRankFilter !== null) {
+        this.deckRankStatusEl.textContent =
+          this.pinnedRankFilter === this.hoveredRankFilter
+            ? `已聚焦 ${this.hoveredRankFilter} 点（再点取消）`
+            : `预览 ${this.hoveredRankFilter} 点（点击锁定）`;
+      } else if (canInteract && this.pinnedRankFilter !== null) {
+        this.deckRankStatusEl.textContent = `已聚焦 ${this.pinnedRankFilter} 点（再点取消）`;
+      } else {
+        this.deckRankStatusEl.textContent = this.deckRankSummaryHint
+          ? `点数分布 · ${this.deckRankSummaryHint}`
+          : '点数分布';
+      }
+    }
+
+    for (const [rank, pill] of this.deckRankPillEls.entries()) {
+      pill.classList.toggle('is-active', activeRank === rank);
+      pill.classList.toggle('is-pinned', canInteract && this.pinnedRankFilter === rank);
+    }
+
+    for (let i = 0; i < this.deckCardEls.length; i++) {
+      const entry = this.deckCardEls[i]!;
+      entry.el.classList.toggle('is-rank-match', activeRank !== null && entry.rank === activeRank);
+      entry.el.classList.toggle('is-rank-dimmed', activeRank !== null && entry.rank !== activeRank);
+    }
   }
 
   private setEconomyHoverPreview(delta: ShopEconomyDeltaInput | null): void {
@@ -1406,14 +1451,21 @@ export class ShopUI {
 
   private renderDeckCol(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.deckColBodyEl) return;
+    const prevScroll = this.deckColBodyEl.scrollTop ?? 0;
+    this.hoveredRankFilter = null;
     if (this.hoveredEconomyDelta !== null) {
       this.setEconomyHoverPreview(null);
     }
     const doc = this.deckColBodyEl.ownerDocument;
     const vm = buildDeckOverviewViewModel(state, player);
     const hasPending = state.pendingCardPack !== null || state.pendingManualPack !== null;
+    if (this.pinnedRankFilter !== null && (vm.rankCounts[this.pinnedRankFilter] ?? 0) <= 0) {
+      this.pinnedRankFilter = null;
+    }
 
     this.deckColBodyEl.replaceChildren();
+    this.deckCardEls = [];
+    this.deckRankPillEls.clear();
 
     const services = createEl(doc, 'div', 'iw-deck-services');
     const isFirstShopDeferred =
@@ -1684,6 +1736,102 @@ export class ShopUI {
       ),
     );
 
+    const rankDist = buildDeckRankDistributionView(player.deck, player.wicks, WICKS_BY_ID);
+    this.deckRankSummaryHint = rankDist.summaryHint;
+    const rankStrip = createEl(doc, 'div', 'iw-deck-rank-strip');
+    const rankHead = createEl(doc, 'div', 'iw-deck-rank-head');
+    const rankStatusEl = createEl(
+      doc,
+      'span',
+      'iw-deck-rank-status',
+      rankDist.summaryHint ? `点数分布 · ${rankDist.summaryHint}` : '点数分布',
+    );
+    this.deckRankStatusEl = rankStatusEl;
+
+    const sortToggle = createEl(doc, 'div', 'iw-deck-sort-toggle');
+    const sortByElBtn = createEl(
+      doc,
+      'button',
+      `iw-deck-sort-btn${this.deckSortMode === 'element' ? ' is-active' : ''}`,
+      '按元素',
+    );
+    sortByElBtn.type = 'button';
+    sortByElBtn.disabled = hasPending;
+    sortByElBtn.title = '按烬 / 霜 / 雷 / 影元素分组展示牌组';
+    sortByElBtn.addEventListener('click', () => {
+      if (this.deckSortMode === 'element') return;
+      this.deckSortMode = 'element';
+      this.renderDeckCol(state, player);
+    });
+    const sortByRankBtn = createEl(
+      doc,
+      'button',
+      `iw-deck-sort-btn${this.deckSortMode === 'rank' ? ' is-active' : ''}`,
+      '按点数',
+    );
+    sortByRankBtn.type = 'button';
+    sortByRankBtn.disabled = hasPending;
+    sortByRankBtn.title = '按 10 → 1 点数归类展示牌组，方便拓印重牌与调点凑顺子';
+    sortByRankBtn.addEventListener('click', () => {
+      if (this.deckSortMode === 'rank') return;
+      this.deckSortMode = 'rank';
+      this.renderDeckCol(state, player);
+    });
+    sortToggle.append(sortByElBtn, sortByRankBtn);
+    rankHead.append(rankStatusEl, sortToggle);
+
+    const rankGrid = createEl(doc, 'div', 'iw-deck-rank-grid');
+    for (let i = 0; i < rankDist.entries.length; i++) {
+      const entry = rankDist.entries[i]!;
+      const pillClass = [
+        'iw-deck-rank-pill',
+        entry.tone !== 'normal' ? `is-${entry.tone}` : '',
+        entry.count === 0 ? 'is-zero' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const pillBtn = createEl(doc, 'button', pillClass);
+      pillBtn.type = 'button';
+      pillBtn.dataset.rank = String(entry.rank);
+      pillBtn.disabled = entry.count === 0 || hasPending;
+      pillBtn.title = entry.title;
+      pillBtn.append(
+        createEl(doc, 'span', 'iw-deck-rank-num', String(entry.rank)),
+        createEl(doc, 'span', 'iw-deck-rank-cnt', String(entry.count)),
+      );
+      if (entry.count > 0 && !hasPending) {
+        const rankNum = entry.rank;
+        pillBtn.addEventListener('mouseenter', () => {
+          this.hoveredRankFilter = rankNum;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('mouseleave', () => {
+          if (this.hoveredRankFilter === rankNum) {
+            this.hoveredRankFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('focusin', () => {
+          this.hoveredRankFilter = rankNum;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('focusout', () => {
+          if (this.hoveredRankFilter === rankNum) {
+            this.hoveredRankFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('click', () => {
+          this.pinnedRankFilter = this.pinnedRankFilter === rankNum ? null : rankNum;
+          this.hoveredRankFilter = null;
+          this.syncDeckRankHighlight();
+        });
+      }
+      this.deckRankPillEls.set(entry.rank, pillBtn);
+      rankGrid.appendChild(pillBtn);
+    }
+    rankStrip.append(rankHead, rankGrid);
+
     const grid = createEl(doc, 'div', 'iw-deck-grid');
     const inActionMode = this.deckMode !== 'browse';
     const activeDeckModePrice =
@@ -1704,8 +1852,12 @@ export class ShopUI {
       inActionMode && craftGuide
         ? new Set(craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [])
         : null;
+    const displayCards =
+      this.deckSortMode === 'element'
+        ? vm.sortedCards
+        : sortDeckCards(vm.sortedCards, this.deckSortMode);
 
-    for (const card of vm.sortedCards) {
+    for (const card of displayCards) {
       const elMeta = ELEMENT_META[card.element];
       const check = getDeckCardActionEligibility(card, this.deckMode, vm, {
         dyeTargetElement: this.selectedDyeElement,
@@ -1723,6 +1875,7 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cls);
       cell.dataset.cardId = card.id;
+      cell.dataset.rank = String(card.rank);
       const baseTitle =
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
@@ -1780,6 +1933,7 @@ export class ShopUI {
         });
       }
 
+      this.deckCardEls.push({ el: cell, rank: card.rank });
       grid.appendChild(cell);
     }
 
@@ -1790,10 +1944,12 @@ export class ShopUI {
         'iw-deck-added-banner',
         `✦ 刚收入牌库：${this.recentlyAddedCardLabels.join('、')}`,
       );
-      this.deckColBodyEl.append(services, statsStrip, addedBanner, grid);
+      this.deckColBodyEl.append(services, statsStrip, rankStrip, addedBanner, grid);
     } else {
-      this.deckColBodyEl.append(services, statsStrip, grid);
+      this.deckColBodyEl.append(services, statsStrip, rankStrip, grid);
     }
+    this.syncDeckRankHighlight();
+    this.deckColBodyEl.scrollTop = prevScroll;
   }
 
   private renderOverviewCol(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -2349,6 +2505,16 @@ export class ShopUI {
     headSub.style.marginTop = '3px';
     head.appendChild(headSub);
 
+    const manualDeckBarVm = buildManualPackDeckSummary(player, WICKS_BY_ID);
+    const manualDeckBar = createEl(doc, 'div', 'iw-pack-deck-bar');
+    if (manualDeckBarVm.buildBadge) {
+      manualDeckBar.appendChild(
+        createEl(doc, 'span', 'iw-pack-build-pill', manualDeckBarVm.buildBadge),
+      );
+    }
+    manualDeckBar.appendChild(createEl(doc, 'span', undefined, manualDeckBarVm.deckSummaryText));
+    head.appendChild(manualDeckBar);
+
     const choicesEl = createEl(
       doc,
       'div',
@@ -2358,6 +2524,8 @@ export class ShopUI {
       pendingManual,
       player.manualLevels,
       player.wicks,
+      WICKS_BY_ID,
+      player.deck,
     );
 
     for (const choice of choiceVms) {
@@ -2394,6 +2562,7 @@ export class ShopUI {
       mathBox.append(
         createEl(doc, 'div', 'iw-manual-scroll-row', `当前：${choice.currentChips} 筹 × ${choice.currentMult} 倍`),
         createEl(doc, 'div', 'iw-manual-scroll-next', `升级：${choice.nextChips} 筹 × ${choice.nextMult} 倍`),
+        createEl(doc, 'div', 'iw-manual-scroll-score-jump', choice.baseScoreJumpText),
       );
 
       const growthPill = createEl(doc, 'div', 'iw-manual-scroll-growth', choice.growthText);
@@ -2405,7 +2574,18 @@ export class ShopUI {
         levelsPerPick > 1 ? `研习此诀（+${levelsPerPick} 级）` : '研习此诀',
       );
 
-      cardBtn.append(cardHead, titleEl, mathBox, growthPill, descEl, ctaEl);
+      cardBtn.append(cardHead, titleEl, mathBox, growthPill);
+      if (choice.deckFitHint) {
+        cardBtn.appendChild(
+          createEl(
+            doc,
+            'div',
+            `iw-manual-scroll-fit is-${choice.deckFitTone ?? 'neutral'}`,
+            choice.deckFitHint,
+          ),
+        );
+      }
+      cardBtn.append(descEl, ctaEl);
       cardBtn.addEventListener('click', () => this.callbacks.onPickManual?.(choice.choiceIndex));
       choicesEl.appendChild(cardBtn);
     }
@@ -2472,6 +2652,14 @@ export class ShopUI {
     this.recentlyAddedCardLabels = [];
     this.prevPriceMult = null;
     this.recentlyDiscountedShelf = false;
+    this.deckMode = 'browse';
+    this.deckSortMode = 'element';
+    this.hoveredRankFilter = null;
+    this.pinnedRankFilter = null;
+    this.deckRankSummaryHint = '';
+    this.deckRankStatusEl = null;
+    this.deckCardEls = [];
+    this.deckRankPillEls.clear();
     this.userPickedDyeElement = false;
   }
 }

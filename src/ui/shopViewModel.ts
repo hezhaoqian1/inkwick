@@ -140,6 +140,8 @@ export interface ShelfCardViewModel {
   readonly ownedBadge?: string;
 }
 
+export type ManualDeckFitTone = 'strong' | 'caution' | 'neutral';
+
 export interface ManualPackChoiceViewModel {
   readonly choiceIndex: number;
   readonly handType: HandType;
@@ -156,16 +158,52 @@ export interface ManualPackChoiceViewModel {
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
   readonly growthText: string;
+  /** 升级前后牌型基础分（筹码 × 倍率）与百分比增幅 */
+  readonly currentBaseScore: number;
+  readonly nextBaseScore: number;
+  readonly baseScoreGainPct: number;
+  readonly baseScoreJumpText: string;
+  /** 传入当前牌组时，基于真实牌库结构与规则灯芯给出的 1 行适性评语 */
+  readonly deckFitHint?: string;
+  readonly deckFitTone?: ManualDeckFitTone;
   /** 该牌型是否命中当前已装灯芯/门派构筑的主力牌型 */
   readonly isBuildCore?: boolean;
   /** 命中的构筑短标（供悬停说明） */
   readonly buildBadge?: string;
 }
 
+export interface ManualPackDeckSummary {
+  readonly buildBadge: string | null;
+  readonly deckSummaryText: string;
+}
+
+export type ShopDeckSortMode = 'element' | 'rank';
+
+export type DeckRankTone = 'peak' | 'scarce' | 'normal';
+
+export interface DeckRankBarEntry {
+  readonly rank: number;
+  readonly count: number;
+  readonly tone: DeckRankTone;
+  readonly ratio: number;
+  readonly title: string;
+}
+
+export interface DeckRankDistributionView {
+  readonly entries: readonly DeckRankBarEntry[];
+  readonly maxCount: number;
+  readonly peakRank: number | null;
+  readonly peakCount: number;
+  readonly activeMaxRank: number;
+  readonly summaryHint: string;
+}
+
 export interface DeckOverviewViewModel {
   readonly totalCards: number;
   readonly sortedCards: readonly Card[];
   readonly elementCounts: Readonly<Record<ElementType, number>>;
+  /** 各点数（1–10）当前总张数 */
+  readonly rankCounts: Readonly<Record<number, number>>;
   readonly sealCounts: Readonly<Record<ActiveWaxSeal, number>>;
   readonly unsealedCount: number;
   readonly addCardPrice: number;
@@ -1030,20 +1068,648 @@ export function buildShopShelfViewModels(
   });
 }
 
+function computeLongestRankChain(
+  counts: Readonly<Record<number, number>>,
+  maxRank: number,
+  maxGap: number,
+  minCount: number,
+): number {
+  const maxStep = 1 + Math.max(0, Math.floor(maxGap));
+  let best = 0;
+  let cur = 0;
+  let prevRank: number | null = null;
+  for (let r = 1; r <= maxRank; r++) {
+    if ((counts[r] ?? 0) >= minCount) {
+      if (prevRank !== null && r - prevRank <= maxStep) {
+        cur += 1;
+      } else {
+        cur = 1;
+      }
+      prevRank = r;
+      if (cur > best) best = cur;
+    }
+  }
+  return best;
+}
+
+/**
+ * 按「按元素」或「按点数（10→1）」稳定排序中栏牌组，便于同素构筑或重牌/顺子构筑快速定位改造目标。
+ */
+export function sortDeckCards(cards: readonly Card[], sortMode: ShopDeckSortMode): Card[] {
+  return [...cards].sort((a, b) => {
+    if (sortMode === 'rank') {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      const elDiff = ELEMENT_RANK_ORDER[a.element] - ELEMENT_RANK_ORDER[b.element];
+      if (elDiff !== 0) return elDiff;
+      return a.id.localeCompare(b.id);
+    }
+    const elDiff = ELEMENT_RANK_ORDER[a.element] - ELEMENT_RANK_ORDER[b.element];
+    if (elDiff !== 0) return elDiff;
+    if (b.rank !== a.rank) return b.rank - a.rank;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function collectEffectiveStraightThinRanks(
+  rankCounts: Readonly<Record<number, number>>,
+  activeMaxRank: number,
+  straightMin: number,
+  straightMaxGap: number,
+): { readonly effectiveThinRanks: number[]; readonly solidChain: number } {
+  const solidChain = computeLongestRankChain(rankCounts, activeMaxRank, straightMaxGap, 2);
+  const rawThin: number[] = [];
+  for (let r = 1; r <= activeMaxRank; r++) {
+    if ((rankCounts[r] ?? 0) <= 1) {
+      rawThin.push(r);
+    }
+  }
+  if (straightMaxGap <= 0 || solidChain < straightMin) {
+    return { effectiveThinRanks: rawThin, solidChain };
+  }
+
+  const maxStep = 1 + straightMaxGap;
+  const solidRanks: number[] = [];
+  for (let r = 1; r <= activeMaxRank; r++) {
+    if ((rankCounts[r] ?? 0) >= 2) {
+      solidRanks.push(r);
+    }
+  }
+  const minSolid = solidRanks[0] ?? 1;
+  const maxSolid = solidRanks[solidRanks.length - 1] ?? activeMaxRank;
+
+  const chains: { readonly start: number; readonly end: number; readonly len: number }[] = [];
+  let cStart = -1;
+  let cPrev = -1;
+  let cLen = 0;
+  for (let i = 0; i < solidRanks.length; i++) {
+    const r = solidRanks[i]!;
+    if (cPrev !== -1 && r - cPrev <= maxStep) {
+      cPrev = r;
+      cLen += 1;
+    } else {
+      if (cLen >= straightMin) {
+        chains.push({ start: cStart, end: cPrev, len: cLen });
+      }
+      cStart = r;
+      cPrev = r;
+      cLen = 1;
+    }
+  }
+  if (cLen >= straightMin) {
+    chains.push({ start: cStart, end: cPrev, len: cLen });
+  }
+  if (chains.length === 0) {
+    return { effectiveThinRanks: rawThin, solidChain };
+  }
+
+  const effectiveThinRanks = rawThin.filter((r) => {
+    for (let i = 0; i < chains.length; i++) {
+      const ch = chains[i]!;
+      // 链内相邻稳固点步长 <= 1+straightMaxGap，中间点被安全桥接
+      if (r > ch.start && r < ch.end) {
+        return false;
+      }
+      // 完整容跳链两翼的紧邻边点（如纯奇 1,3,5,7,9 时的 10 点，或纯偶 2,4,6,8,10 时的 1 点）
+      if (r > ch.end && r - ch.end <= straightMaxGap && r > maxSolid) {
+        return false;
+      }
+      if (r < ch.start && ch.start - r <= straightMaxGap && r < minSolid) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return { effectiveThinRanks, solidChain };
+}
+
+/**
+ * 构建中栏 10→1 点数分布直方条视图模型：
+ * - 自动识别 32 张 1–8 点短卷（不把 9/10 点误报为顺子缺口）；
+ * - 按当前构筑高亮堆叠主点（重牌/两对）或顺子薄弱点（顺子，兼容跳电弧容跳桥接不误报跳过点），同素/泼墨流派绝不误报缺号。
+ */
+export function buildDeckRankDistributionView(
+  deck: readonly Card[],
+  wicks?: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): DeckRankDistributionView {
+  const rankCounts: Record<number, number> = {
+    1: 0,
+    2: 0,
+    3: 0,
+    4: 0,
+    5: 0,
+    6: 0,
+    7: 0,
+    8: 0,
+    9: 0,
+    10: 0,
+  };
+  for (let i = 0; i < deck.length; i++) {
+    const r = deck[i]!.rank;
+    if (r >= 1 && r <= 10) {
+      rankCounts[r] = (rankCounts[r] ?? 0) + 1;
+    }
+  }
+
+  let maxCount = 0;
+  let peakRank: number | null = null;
+  for (let r = 10; r >= 1; r--) {
+    const cnt = rankCounts[r] ?? 0;
+    if (cnt > maxCount) {
+      maxCount = cnt;
+      peakRank = r;
+    }
+  }
+
+  const hasHighRanks910 = (rankCounts[9] ?? 0) > 0 || (rankCounts[10] ?? 0) > 0;
+  const activeMaxRank = deck.length > 0 && !hasHighRanks910 ? 8 : 10;
+  const profile = wicks && wicks.length > 0 ? deriveBuildTargetProfile(wicks, wickCatalog) : null;
+  const targetSet = new Set(profile?.targetHandTypes ?? []);
+  const evalOpts = wicks && wicks.length > 0 ? collectHandEvalOptions(wicks, wickCatalog) : {};
+  const straightMin = evalOpts.straightMinCards ?? 5;
+  const straightMaxGap = Math.max(0, Math.floor(evalOpts.straightMaxGap ?? 0));
+  const isStraightFocus = targetSet.has('straight');
+  const isRankStackFocus =
+    !isStraightFocus &&
+    (targetSet.has('three_of_a_kind') ||
+      targetSet.has('four_of_a_kind') ||
+      targetSet.has('five_of_a_kind') ||
+      targetSet.has('full_house') ||
+      targetSet.has('two_pair') ||
+      profile?.requiresFusion === true);
+  const suppressGapAlert =
+    !isStraightFocus &&
+    (targetSet.has('flush') ||
+      evalOpts.allCardsScore === true ||
+      profile?.prefersCompanionDiscard === true);
+
+  const straightThinInfo =
+    deck.length > 0 && isStraightFocus
+      ? collectEffectiveStraightThinRanks(rankCounts, activeMaxRank, straightMin, straightMaxGap)
+      : null;
+  const effectiveStraightThinSet = new Set(straightThinInfo?.effectiveThinRanks ?? []);
+
+  const entries: DeckRankBarEntry[] = [];
+  const scarceRanks: number[] = [];
+  let minActiveCount = Number.POSITIVE_INFINITY;
+
+  for (let r = 10; r >= 1; r--) {
+    const count = rankCounts[r] ?? 0;
+    if (r <= activeMaxRank && count < minActiveCount) {
+      minActiveCount = count;
+    }
+    const inActiveRange = r <= activeMaxRank;
+    let tone: DeckRankTone = 'normal';
+    let title: string;
+
+    if (deck.length === 0) {
+      title = `${r} 点 · 0 张`;
+    } else if (!inActiveRange && count === 0) {
+      title = `${r} 点 · 0 张（当前短卷 1–8 点范围外）`;
+    } else if (isStraightFocus) {
+      if (inActiveRange && effectiveStraightThinSet.has(r)) {
+        tone = 'scarce';
+        scarceRanks.push(r);
+        title =
+          count > 0
+            ? `${r} 点 · ${count} 张（顺子薄弱点，建议调点补齐；点击聚焦）`
+            : `${r} 点 · 0 张（顺子缺口，建议调点补齐）`;
+      } else if (inActiveRange && count <= 1 && straightMaxGap > 0) {
+        title =
+          count > 0
+            ? `${r} 点 · ${count} 张（已由容跳 ${straightMaxGap} 点规则桥接；点击聚焦）`
+            : `${r} 点 · 0 张（已由容跳 ${straightMaxGap} 点规则桥接）`;
+      } else if (count >= 6) {
+        tone = 'peak';
+        title = `${r} 点 · ${count} 张（叠点偏厚，可调点 ±1 补邻位顺子；点击聚焦）`;
+      } else {
+        title = `${r} 点 · ${count} 张（悬停/点击聚焦此点数）`;
+      }
+    } else if (isRankStackFocus) {
+      if (count >= 5) {
+        tone = 'peak';
+        title = `${r} 点 · ${count} 张（主力叠点，优先拓印/调点凑大牌；点击聚焦）`;
+      } else {
+        title = `${r} 点 · ${count} 张（悬停/点击聚焦此点数）`;
+      }
+    } else if (suppressGapAlert) {
+      if (count >= 6) {
+        tone = 'peak';
+        title = `${r} 点 · ${count} 张（高密度点数；点击聚焦）`;
+      } else {
+        title = `${r} 点 · ${count} 张（悬停/点击聚焦此点数）`;
+      }
+    } else {
+      if (count >= 5) {
+        tone = 'peak';
+        title = `${r} 点 · ${count} 张（高密度叠点；点击聚焦）`;
+      } else if (inActiveRange && count === 0) {
+        tone = 'scarce';
+        scarceRanks.push(r);
+        title = `${r} 点 · 0 张（当前牌组缺少此点数）`;
+      } else {
+        title = `${r} 点 · ${count} 张（悬停/点击聚焦此点数）`;
+      }
+    }
+
+    entries.push({
+      rank: r,
+      count,
+      tone,
+      ratio: maxCount > 0 ? Number((count / maxCount).toFixed(3)) : 0,
+      title,
+    });
+  }
+
+  let summaryHint = '';
+  if (deck.length > 0) {
+    if (isStraightFocus) {
+      summaryHint =
+        scarceRanks.length > 0
+          ? `薄弱 ${scarceRanks.slice(0, 3).map((r) => `${r}点`).join('、')}`
+          : straightMaxGap > 0 && minActiveCount <= 1
+            ? `容跳${straightMaxGap}点连号齐备`
+            : `1–${activeMaxRank}点齐备（最薄${minActiveCount}张）`;
+    } else if (peakRank !== null && maxCount >= 5) {
+      summaryHint = `主叠 ${peakRank}点×${maxCount}`;
+    } else if (activeMaxRank === 8) {
+      summaryHint = '短卷 1–8 点 · 点数聚焦';
+    } else {
+      summaryHint = '悬停/点击点数聚焦';
+    }
+  }
+
+  return {
+    entries,
+    maxCount,
+    peakRank,
+    peakCount: maxCount,
+    activeMaxRank,
+    summaryHint,
+  };
+}
+
+/**
+ * 构建秘籍卷轴弹窗顶部的当前构筑与牌组概况栏（与符牌包弹窗视觉/口径统一）。
+ */
+export function buildManualPackDeckSummary(
+  player: Pick<ShopPlayerSnapshot, 'deck' | 'wicks'>,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): ManualPackDeckSummary {
+  const buildProfile =
+    player.wicks.length > 0 ? deriveBuildTargetProfile(player.wicks, wickCatalog) : null;
+  const elCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  for (let i = 0; i < player.deck.length; i++) {
+    elCounts[player.deck[i]!.element] += 1;
+  }
+  const rankDist = buildDeckRankDistributionView(player.deck, player.wicks, wickCatalog);
+  const activeEntries = rankDist.entries.filter((e) => e.rank <= rankDist.activeMaxRank);
+  const allActiveUniform =
+    activeEntries.length > 0 && activeEntries.every((e) => e.count === rankDist.peakCount);
+  const peakNote =
+    rankDist.peakRank !== null && rankDist.peakCount > 0
+      ? allActiveUniform && rankDist.peakCount < 5
+        ? ` · 各点均衡 ×${rankDist.peakCount}`
+        : ` · 最高叠点 ${rankDist.peakRank}点×${rankDist.peakCount}`
+      : '';
+  return {
+    buildBadge: buildProfile?.summaryBadge ?? null,
+    deckSummaryText: `当前牌组 ${player.deck.length}/${DECK_SERVICE_PRICING.maxDeckSize} 张 · ${formatElementCountSummary(elCounts)}${peakNote}`,
+  };
+}
+
+function evaluateManualDeckFit(
+  handType: HandType,
+  deck: readonly Card[],
+  evalOpts: HandEvalOptions,
+  rankDist: DeckRankDistributionView,
+  elementCounts: Readonly<Record<ElementType, number>>,
+  elRankCounts: Readonly<Record<ElementType, Readonly<Record<number, number>>>>,
+): { readonly hint: string; readonly tone: ManualDeckFitTone } {
+  const total = deck.length;
+  const flushMin = evalOpts.flushMinCards ?? 5;
+  const straightMin = evalOpts.straightMinCards ?? 5;
+  const straightMaxGap = Math.max(0, Math.floor(evalOpts.straightMaxGap ?? 0));
+  const activeMaxRank = rankDist.activeMaxRank;
+
+  const rankCounts: Record<number, number> = {};
+  let ranksWith2Plus = 0;
+  let ranksWith3Plus = 0;
+  let ranksWith4Plus = 0;
+  let multiElPairRanks = 0;
+  for (let i = 0; i < rankDist.entries.length; i++) {
+    const e = rankDist.entries[i]!;
+    rankCounts[e.rank] = e.count;
+    if (e.count >= 2) {
+      ranksWith2Plus += 1;
+      let distinctElsAtRank = 0;
+      for (let ei = 0; ei < ELEMENTS.length; ei++) {
+        if ((elRankCounts[ELEMENTS[ei]!]?.[e.rank] ?? 0) >= 1) {
+          distinctElsAtRank += 1;
+        }
+      }
+      if (distinctElsAtRank >= 2) {
+        multiElPairRanks += 1;
+      }
+    }
+    if (e.count >= 3) ranksWith3Plus += 1;
+    if (e.count >= 4) ranksWith4Plus += 1;
+  }
+
+  let dominantEl: ElementType = 'ember';
+  let dominantCount = -1;
+  let elementsWith2Plus = 0;
+  for (let i = 0; i < ELEMENTS.length; i++) {
+    const el = ELEMENTS[i]!;
+    const cnt = elementCounts[el];
+    if (cnt >= 2) elementsWith2Plus += 1;
+    if (cnt > dominantCount) {
+      dominantCount = cnt;
+      dominantEl = el;
+    }
+  }
+  let tiedTopElements = 0;
+  for (let i = 0; i < ELEMENTS.length; i++) {
+    if (elementCounts[ELEMENTS[i]!] === dominantCount) {
+      tiedTopElements += 1;
+    }
+  }
+  const dominantPct = Math.round((dominantCount / total) * 100);
+  const peakRank = rankDist.peakRank ?? 1;
+  const peakCount = rankDist.peakCount;
+
+  switch (handType) {
+    case 'flush': {
+      const ruleNote = flushMin < 5 ? ` · ${flushMin}张即同素` : '';
+      if (dominantCount < flushMin) {
+        return {
+          hint: `⚠ 单色最多仅 ${dominantCount} 张（不足 ${flushMin} 张同素）`,
+          tone: 'caution',
+        };
+      }
+      if (
+        tiedTopElements === 1 &&
+        (dominantCount / total >= 0.4 || (flushMin <= 4 && dominantCount / total >= 0.34))
+      ) {
+        return {
+          hint: `${ELEMENT_META[dominantEl].name}牌 ${dominantCount}/${total}（${dominantPct}%${ruleNote}）· 极易同素`,
+          tone: 'strong',
+        };
+      }
+      if (tiedTopElements > 1) {
+        return {
+          hint: `多色均衡（最高各 ${dominantCount}/${total}，${dominantPct}%${ruleNote}）`,
+          tone: 'neutral',
+        };
+      }
+      return {
+        hint: `最高 ${ELEMENT_META[dominantEl].name}牌 ${dominantCount}/${total}（${dominantPct}%${ruleNote}）`,
+        tone: 'neutral',
+      };
+    }
+    case 'straight_flush': {
+      const sfNeed = Math.max(flushMin, straightMin);
+      let bestEl: ElementType = dominantEl;
+      let bestChain = 0;
+      let bestElCount = 0;
+      for (let i = 0; i < ELEMENTS.length; i++) {
+        const el = ELEMENTS[i]!;
+        const chain = computeLongestRankChain(elRankCounts[el], activeMaxRank, straightMaxGap, 1);
+        if (chain > bestChain || (chain === bestChain && elementCounts[el] > bestElCount)) {
+          bestChain = chain;
+          bestEl = el;
+          bestElCount = elementCounts[el];
+        }
+      }
+      if (bestChain < sfNeed) {
+        return {
+          hint: `⚠ 单色连号不足 ${sfNeed} 张（暂难凑同素顺）`,
+          tone: 'caution',
+        };
+      }
+      if (bestElCount / total >= 0.38) {
+        return {
+          hint: `${ELEMENT_META[bestEl].name}牌 ${bestElCount}/${total}（${Math.round((bestElCount / total) * 100)}%）· 具备同素顺底牌`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `${ELEMENT_META[bestEl].name}牌含 ${bestChain} 连号（${sfNeed}张成同素顺）`,
+        tone: 'neutral',
+      };
+    }
+    case 'straight': {
+      const presentChain = computeLongestRankChain(rankCounts, activeMaxRank, straightMaxGap, 1);
+      const { effectiveThinRanks, solidChain } = collectEffectiveStraightThinRanks(
+        rankCounts,
+        activeMaxRank,
+        straightMin,
+        straightMaxGap,
+      );
+      const ruleTag = `${straightMin}张成顺${straightMaxGap > 0 ? `·容跳${straightMaxGap}点` : ''}`;
+      if (presentChain < straightMin) {
+        return {
+          hint: `⚠ 连号断档（当前无法凑 ${straightMin} 张顺子）`,
+          tone: 'caution',
+        };
+      }
+      const hasEffectiveZeroGap = effectiveThinRanks.some((r) => (rankCounts[r] ?? 0) === 0);
+      if (solidChain >= straightMin && !hasEffectiveZeroGap && effectiveThinRanks.length <= 1) {
+        return {
+          hint:
+            straightMaxGap > 0 && effectiveThinRanks.length === 0
+              ? `容跳连号充裕（${ruleTag}）`
+              : `1–${activeMaxRank} 点连号充裕（${ruleTag}）`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `${effectiveThinRanks.slice(0, 2).join('/')}点偏薄（${ruleTag}）`,
+        tone: 'neutral',
+      };
+    }
+    case 'five_of_a_kind': {
+      if (peakCount < 5) {
+        return {
+          hint: `⚠ 最高 ${peakRank}点×${peakCount}（暂不足 5 张，需拓印/调点）`,
+          tone: 'caution',
+        };
+      }
+      if (peakCount >= 6) {
+        return {
+          hint: `主叠 ${peakRank}点×${peakCount} · 易凑五条`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `主叠 ${peakRank}点×5（可成五条，续叠更稳）`,
+        tone: 'neutral',
+      };
+    }
+    case 'four_of_a_kind': {
+      if (peakCount < 4) {
+        return {
+          hint: `⚠ 最高 ${peakRank}点×${peakCount}（暂不足 4 张）`,
+          tone: 'caution',
+        };
+      }
+      if (peakCount >= 6) {
+        return {
+          hint: `主叠 ${peakRank}点×${peakCount} · 易成四条`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `最高 ${peakRank}点×${peakCount}（可成四条）`,
+        tone: 'neutral',
+      };
+    }
+    case 'three_of_a_kind': {
+      if (peakCount < 3) {
+        return {
+          hint: `⚠ 最高 ${peakRank}点×${peakCount}（暂不足 3 张）`,
+          tone: 'caution',
+        };
+      }
+      if (peakCount >= 5) {
+        return {
+          hint: `主叠 ${peakRank}点×${peakCount} · 稳出三条`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `最高 ${peakRank}点×${peakCount} · 常规可凑三条`,
+        tone: 'neutral',
+      };
+    }
+    case 'full_house': {
+      if (ranksWith3Plus < 1 || ranksWith2Plus < 2) {
+        return {
+          hint: '⚠ 重牌偏散（暂难稳定凑葫芦）',
+          tone: 'caution',
+        };
+      }
+      if (peakCount >= 5 && ranksWith3Plus >= 2) {
+        return {
+          hint: `主叠 ${peakRank}点×${peakCount} · 易凑葫芦`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: `含 ${ranksWith3Plus} 组三张以上点数 · 可凑葫芦`,
+        tone: 'neutral',
+      };
+    }
+    case 'two_pair': {
+      if (ranksWith2Plus < 2) {
+        return {
+          hint: '⚠ 成对点数不足 2 组',
+          tone: 'caution',
+        };
+      }
+      if (evalOpts.allowPairFusion && elementsWith2Plus >= 2) {
+        return {
+          hint: '已持双引 · 4 张 2+2 融合享 ×1.68',
+          tone: 'strong',
+        };
+      }
+      if (total <= 34 || ranksWith4Plus >= 2) {
+        return {
+          hint: `${total} 张牌库紧凑 · 高频成两对`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint:
+          elementsWith2Plus >= 2
+            ? '常规易成两对（4 张双元素可触发融合）'
+            : '常规易成两对（当前偏单色，双元素才可融合）',
+        tone: 'neutral',
+      };
+    }
+    case 'pair': {
+      if (ranksWith2Plus < 1) {
+        return {
+          hint: '⚠ 牌库暂无重复点数',
+          tone: 'caution',
+        };
+      }
+      if (evalOpts.allowPairFusion && multiElPairRanks >= 1) {
+        return {
+          hint: '已持双引 · 异色对子 1+1 即可融合',
+          tone: 'strong',
+        };
+      }
+      if (total <= 34) {
+        return {
+          hint: `${total} 张短卷节奏快 · 稳定兜底对子`,
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: '全牌库高频稳健兜底牌型',
+        tone: 'neutral',
+      };
+    }
+    case 'high_card':
+    default: {
+      if (evalOpts.allCardsScore) {
+        return {
+          hint: '泼墨全收已激活 · ≥3 张散牌全计分主力',
+          tone: 'strong',
+        };
+      }
+      return {
+        hint: '仅散牌兜底（主力构筑优先升成牌）',
+        tone: 'neutral',
+      };
+    }
+  }
+}
+
 /**
  * 构建秘籍卷轴浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁，支持多选与多级直冲，
- * 并基于 `deriveBuildTargetProfile(wicks)` 标出当前构筑主力牌型）。
+ * 并基于 `deriveBuildTargetProfile(wicks)` 与可选当前牌组 `deck` 标出构筑主力、基础分增幅及真实牌组适性）。
  */
 export function buildManualPackChoicesViewModel(
   pending: PendingManualPack,
   manualLevels: Readonly<Partial<ManualLevelMap>>,
   wicks?: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  deck?: readonly Card[],
 ): readonly ManualPackChoiceViewModel[] {
   const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
   const buildProfile =
     wicks && wicks.length > 0 ? deriveBuildTargetProfile(wicks, wickCatalog) : null;
   const coreHandSet = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
+  const hasDeck = Boolean(deck && deck.length > 0);
+  const evalOpts = wicks && wicks.length > 0 ? collectHandEvalOptions(wicks, wickCatalog) : {};
+  const rankDist = hasDeck ? buildDeckRankDistributionView(deck!, wicks, wickCatalog) : null;
+  const elementCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  const elRankCounts: Record<ElementType, Record<number, number>> = {
+    ember: {},
+    frost: {},
+    thunder: {},
+    shadow: {},
+  };
+  if (hasDeck) {
+    for (let i = 0; i < deck!.length; i++) {
+      const c = deck![i]!;
+      elementCounts[c.element] += 1;
+      elRankCounts[c.element][c.rank] = (elRankCounts[c.element][c.rank] ?? 0) + 1;
+    }
+  }
 
   return pending.choices.map((handType, choiceIndex) => {
     const base = HAND_BASE_STATS[handType];
@@ -1055,11 +1721,22 @@ export function buildManualPackChoicesViewModel(
     const deltaMult = base.multPerLevel * levelsPerPick;
     const nextChips = currentChips + deltaChips;
     const nextMult = currentMult + deltaMult;
+    const currentBaseScore = currentChips * currentMult;
+    const nextBaseScore = nextChips * nextMult;
+    const baseScoreGainPct =
+      currentBaseScore > 0
+        ? Math.round(((nextBaseScore - currentBaseScore) / currentBaseScore) * 100)
+        : 0;
+    const baseScoreJumpText = `基础分 ${currentBaseScore} → ${nextBaseScore}（+${baseScoreGainPct}%）`;
     const growthText =
       levelsPerPick > 1
         ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
         : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
     const isBuildCore = Boolean(coreHandSet?.has(handType));
+    const fit =
+      hasDeck && rankDist
+        ? evaluateManualDeckFit(handType, deck!, evalOpts, rankDist, elementCounts, elRankCounts)
+        : null;
 
     return {
       choiceIndex,
@@ -1077,6 +1754,11 @@ export function buildManualPackChoicesViewModel(
       chipsPerLevel: base.chipsPerLevel,
       multPerLevel: base.multPerLevel,
       growthText,
+      currentBaseScore,
+      nextBaseScore,
+      baseScoreGainPct,
+      baseScoreJumpText,
+      ...(fit ? { deckFitHint: fit.hint, deckFitTone: fit.tone } : {}),
       ...(isBuildCore
         ? { isBuildCore: true, buildBadge: buildProfile!.summaryBadge }
         : {}),
@@ -1192,6 +1874,18 @@ export function buildDeckOverviewViewModel(
     thunder: 0,
     shadow: 0,
   };
+  const rankCounts: Record<number, number> = {
+    1: 0,
+    2: 0,
+    3: 0,
+    4: 0,
+    5: 0,
+    6: 0,
+    7: 0,
+    8: 0,
+    9: 0,
+    10: 0,
+  };
   const sealCounts: Record<ActiveWaxSeal, number> = {
     gold_wax: 0,
     cinnabar: 0,
@@ -1203,6 +1897,9 @@ export function buildDeckOverviewViewModel(
 
   for (const card of player.deck) {
     elementCounts[card.element] += 1;
+    if (card.rank >= 1 && card.rank <= 10) {
+      rankCounts[card.rank] = (rankCounts[card.rank] ?? 0) + 1;
+    }
     const sig = `${card.element}:${card.rank}`;
     cardCopyCounts[sig] = (cardCopyCounts[sig] ?? 0) + 1;
     if (card.seal === 'none') {
@@ -1212,12 +1909,7 @@ export function buildDeckOverviewViewModel(
     }
   }
 
-  const sortedCards = [...player.deck].sort((a, b) => {
-    const elDiff = ELEMENT_RANK_ORDER[a.element] - ELEMENT_RANK_ORDER[b.element];
-    if (elDiff !== 0) return elDiff;
-    if (b.rank !== a.rank) return b.rank - a.rank;
-    return a.id.localeCompare(b.id);
-  });
+  const sortedCards = sortDeckCards(player.deck, 'element');
 
   const pendingBlockReason =
     state.pendingCardPack !== null
@@ -1324,6 +2016,7 @@ export function buildDeckOverviewViewModel(
     totalCards: player.deck.length,
     sortedCards,
     elementCounts,
+    rankCounts,
     sealCounts,
     unsealedCount,
     addCardPrice,
