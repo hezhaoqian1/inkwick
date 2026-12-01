@@ -98,6 +98,9 @@ import {
   type HazardEntity,
   type InkDropEntity,
   type InkWellspringState,
+  type MidgameDualLanternKind,
+  type MidgameDualLanternNodeState,
+  type MidgameDualLanternSnapshot,
   type Night1LanternState,
   type OrbitalEntity,
   type PlayerState,
@@ -486,6 +489,41 @@ export function getInkWellspringBonusInkDrops(night: number): number {
   return 10 + Math.floor(night / 3) * 2;
 }
 
+// --- Stage 2 Plan A: Midgame Mutually-Exclusive Dual Talisman Lanterns (N8 / N10 / N11 / N13) ---
+export const MIDGAME_DUAL_LANTERN_NIGHTS: readonly number[] = [8, 10, 11, 13];
+export const MIDGAME_DUAL_LANTERN_SPAWN_TIME_SEC = 23.0;
+export const MIDGAME_DUAL_LANTERN_DURATION_SEC = 16.0;
+export const MIDGAME_DUAL_LANTERN_RADIUS_PX = 96;
+export const MIDGAME_DUAL_LANTERN_CAST_RANGE_PX = 180;
+export const MIDGAME_BREAKER_CHARGE_SEC = 1.0;
+export const MIDGAME_CLEARER_CHARGE_SEC = 0.9;
+export const MIDGAME_DUAL_LANTERN_DECAY_RATE = 0.45;
+export const MIDGAME_BREAKER_RADIUS_PX = 300;
+export const MIDGAME_BREAKER_DURATION_SEC = 6.0;
+export const MIDGAME_BREAKER_VULN_MULT = 1.25;
+export const MIDGAME_BREAKER_KNOCKBACK = 180;
+export const MIDGAME_CLEARER_RADIUS_PX = 340;
+export const MIDGAME_CLEARER_KNOCKBACK = 360;
+export const MIDGAME_CLEARER_SLOW_SEC = 1.5;
+export const MIDGAME_CLEARER_SLOW_MULT = 0.6;
+export const MIDGAME_CLEARER_BUFF_SEC = 3.5;
+export const MIDGAME_CLEARER_MOVE_MULT = 1.22;
+export const MIDGAME_CLEARER_DRAW_MULT = 1.22;
+
+const MIDGAME_DUAL_LANTERN_MIN_DIST_PX = 205;
+const MIDGAME_DUAL_LANTERN_MAX_DIST_PX = 310;
+const MIDGAME_DUAL_LANTERN_WALL_MARGIN_PX = 150;
+const MIDGAME_DUAL_LANTERN_SOUTH_WALL_MARGIN_PX = 220;
+const MIDGAME_DUAL_LANTERN_VIEWPORT_HALF_Y_PX = 210;
+const MIDGAME_DUAL_LANTERN_MIN_PAIR_SEP_PX = 260;
+
+export function isMidgameDualLanternNight(night: number): boolean {
+  for (let i = 0; i < MIDGAME_DUAL_LANTERN_NIGHTS.length; i++) {
+    if (MIDGAME_DUAL_LANTERN_NIGHTS[i] === night) return true;
+  }
+  return false;
+}
+
 export interface EnemyInkDropSoftParams {
   readonly softStart: number;
   readonly halfScale: number;
@@ -532,6 +570,18 @@ interface MutableInkWellspring {
   chargeRequired: number;
   playerInside: boolean;
   bonusInkDrops: number;
+}
+
+interface MutableMidgameDualLanternNode {
+  kind: MidgameDualLanternKind;
+  x: number;
+  y: number;
+  radius: number;
+  timeRemaining: number;
+  maxDuration: number;
+  chargeSec: number;
+  chargeRequired: number;
+  playerInside: boolean;
 }
 
 interface MutableBossLanternPillar {
@@ -919,6 +969,48 @@ export class CombatSim {
   };
   private inkWellspringSpawned = false;
   private inkWellspringsLit = 0;
+  private readonly dualLanternNodes: MutableMidgameDualLanternNode[] = [];
+  private dualLanternSpawned = false;
+  private dualLanternLitKind: MidgameDualLanternKind | null = null;
+  private clearerBuffTimer = 0;
+  private dashedThisTick = false;
+  private readonly dualLanternSnapshotNodesCache: [
+    MutableMidgameDualLanternNode,
+    MutableMidgameDualLanternNode,
+  ] = [
+    {
+      kind: 'breaker',
+      x: 0,
+      y: 0,
+      radius: MIDGAME_DUAL_LANTERN_RADIUS_PX,
+      timeRemaining: 0,
+      maxDuration: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+      chargeSec: 0,
+      chargeRequired: MIDGAME_BREAKER_CHARGE_SEC,
+      playerInside: false,
+    },
+    {
+      kind: 'clearer',
+      x: 0,
+      y: 0,
+      radius: MIDGAME_DUAL_LANTERN_RADIUS_PX,
+      timeRemaining: 0,
+      maxDuration: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+      chargeSec: 0,
+      chargeRequired: MIDGAME_CLEARER_CHARGE_SEC,
+      playerInside: false,
+    },
+  ];
+  private readonly dualLanternEmptyActiveCache: readonly MidgameDualLanternNodeState[] = [];
+  private readonly dualLanternSnapshotCache: {
+    active: readonly MidgameDualLanternNodeState[];
+    litKind: MidgameDualLanternKind | null;
+    clearerBuffRemaining: number;
+  } = {
+    active: this.dualLanternEmptyActiveCache,
+    litKind: null,
+    clearerBuffRemaining: 0,
+  };
   private enemyInkDropsSpawnedThisNight = 0;
   private enemyInkDropCarry = 0;
   private readonly inkSeaZoneTotals: number[] = [];
@@ -1606,6 +1698,8 @@ export class CombatSim {
       this.updateNight1Lantern(dt);
     } else if (isInkWellspringNight(this.night)) {
       this.updateInkWellspring(dt);
+    } else if (isMidgameDualLanternNight(this.night)) {
+      this.updateMidgameDualLanterns(dt);
     }
 
     this.tickDownTimedList(this.slashes, dt);
@@ -1675,6 +1769,7 @@ export class CombatSim {
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
+    this.resetMidgameDualLanternState();
     this.enemyInkDropsSpawnedThisNight = 0;
     this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
@@ -1773,6 +1868,7 @@ export class CombatSim {
     this.resetInkSeaBossState();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
+    this.resetMidgameDualLanternState();
     this.enemyInkDropsSpawnedThisNight = 0;
     this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
@@ -2335,7 +2431,41 @@ export class CombatSim {
       night1LanternsLit: this.night1LanternsLit,
       inkWellspring: this.buildInkWellspringSnapshot(),
       inkWellspringsLit: this.inkWellspringsLit,
+      midgameDualLanterns: this.buildMidgameDualLanternSnapshot(),
     };
+  }
+
+  private buildMidgameDualLanternSnapshot(): MidgameDualLanternSnapshot | null {
+    const activeCount = this.dualLanternNodes.length;
+    if (
+      activeCount === 0 &&
+      this.dualLanternLitKind === null &&
+      this.clearerBuffTimer <= 0
+    ) {
+      return null;
+    }
+    const out = this.dualLanternSnapshotCache;
+    if (activeCount === 2) {
+      for (let i = 0; i < 2; i++) {
+        const src = this.dualLanternNodes[i];
+        const dst = this.dualLanternSnapshotNodesCache[i];
+        dst.kind = src.kind;
+        dst.x = src.x;
+        dst.y = src.y;
+        dst.radius = src.radius;
+        dst.timeRemaining = src.timeRemaining;
+        dst.maxDuration = src.maxDuration;
+        dst.chargeSec = src.chargeSec;
+        dst.chargeRequired = src.chargeRequired;
+        dst.playerInside = src.playerInside;
+      }
+      out.active = this.dualLanternSnapshotNodesCache;
+    } else {
+      out.active = this.dualLanternEmptyActiveCache;
+    }
+    out.litKind = this.dualLanternLitKind;
+    out.clearerBuffRemaining = this.clearerBuffTimer;
+    return out;
   }
 
   private buildNight1LanternSnapshot(): Night1LanternState | null {
@@ -2532,6 +2662,33 @@ export class CombatSim {
       }
     }
     if (
+      this.dualLanternSpawned ||
+      this.dualLanternLitKind !== null ||
+      this.clearerBuffTimer > 0 ||
+      this.dualLanternNodes.length > 0
+    ) {
+      h = fnvMixInt32(h, this.dualLanternSpawned ? 1 : 0);
+      h = fnvMixInt32(
+        h,
+        this.dualLanternLitKind === 'breaker'
+          ? 1
+          : this.dualLanternLitKind === 'clearer'
+            ? 2
+            : 0,
+      );
+      h = fnvMixInt32(h, Math.round(this.clearerBuffTimer * 1000));
+      h = fnvMixInt32(h, this.dualLanternNodes.length);
+      for (let i = 0; i < this.dualLanternNodes.length; i++) {
+        const dn = this.dualLanternNodes[i];
+        h = fnvMixInt32(h, dn.kind === 'breaker' ? 1 : 2);
+        h = fnvMixInt32(h, Math.round(dn.x * 100));
+        h = fnvMixInt32(h, Math.round(dn.y * 100));
+        h = fnvMixInt32(h, Math.round(dn.timeRemaining * 1000));
+        h = fnvMixInt32(h, Math.round(dn.chargeSec * 1000));
+        h = fnvMixInt32(h, dn.playerInside ? 1 : 0);
+      }
+    }
+    if (
       this.enemyInkDropsSpawnedThisNight !== 0 ||
       this.enemyInkDropCarry > 0
     ) {
@@ -2679,6 +2836,9 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.reflectCooldown * 1000));
       if (e.reflectSilenceTimer !== undefined && e.reflectSilenceTimer > 0) {
         h = fnvMixInt32(h, Math.round(e.reflectSilenceTimer * 1000));
+      }
+      if (e.armorBreakTimer !== undefined && e.armorBreakTimer > 0) {
+        h = fnvMixInt32(h, Math.round(e.armorBreakTimer * 1000));
       }
       if (e.isVanguard) {
         h = fnvMixInt32(h, 1);
@@ -2893,10 +3053,14 @@ export class CombatSim {
     const handLimit = this.getCardEngineBaseHandLimit();
     // When autoDrawPaused (e.g. Night-1 onboarding hidden hand), pass drawSpeed=0 so castCooldownRemaining,
     // dashExpiryTimers & hookCooldowns continue ticking normally while timed draws stay completely frozen.
+    const rawDrawSpeed =
+      this.clearerBuffTimer > 0
+        ? this.player.stats.drawSpeed * MIDGAME_CLEARER_DRAW_MULT
+        : this.player.stats.drawSpeed;
     const effectiveDrawSpeed = this.autoDrawPaused
       ? 0
       : clamp(
-          this.player.stats.drawSpeed,
+          rawDrawSpeed,
           0.1,
           MAX_EFFECTIVE_DRAW_SPEED,
         );
@@ -3018,6 +3182,25 @@ export class CombatSim {
       const dy = this.player.y - this.inkWellspring.y;
       if (dx * dx + dy * dy <= INK_WELLSPRING_CAST_RANGE_PX * INK_WELLSPRING_CAST_RANGE_PX) {
         this.igniteInkWellspring();
+      }
+    }
+
+    // Midgame dual lanterns (Path 3 — Breaker ONLY): casting any made hand (pair+) within 180px instantly ignites the Breaker Lantern
+    if (
+      this.dualLanternNodes.length > 0 &&
+      breakdown.handType !== 'high_card'
+    ) {
+      const castRangeSq =
+        MIDGAME_DUAL_LANTERN_CAST_RANGE_PX * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX;
+      for (let i = 0; i < this.dualLanternNodes.length; i++) {
+        const node = this.dualLanternNodes[i];
+        if (node.kind !== 'breaker') continue;
+        const dx = this.player.x - node.x;
+        const dy = this.player.y - node.y;
+        if (dx * dx + dy * dy <= castRangeSq) {
+          this.igniteMidgameDualLantern('breaker');
+          break;
+        }
       }
     }
   }
@@ -3702,9 +3885,13 @@ export class CombatSim {
     if (enemy.hp <= 0) return 0;
 
     let dmg = rawDamage;
+    const isArmorBroken =
+      !enemy.isBoss &&
+      enemy.armorBreakTimer !== undefined &&
+      enemy.armorBreakTimer > 0;
 
-    // 1. Shadow Umbrella frontal 130° shield blocks directional hits from its front cone
-    if (opts.directional && enemy.kind === 'shadow_umbrella') {
+    // 1. Shadow Umbrella frontal 130° shield blocks directional hits from its front cone (bypassed when armor-broken)
+    if (!isArmorBroken && opts.directional && enemy.kind === 'shadow_umbrella') {
       const incomingAngle = Math.atan2(opts.fromY - enemy.y, opts.fromX - enemy.x);
       const diff = Math.abs(normalizeAngle(incomingAngle - enemy.facingAngle));
       if (diff <= SHADOW_UMBRELLA_SHIELD_HALF_RAD) {
@@ -3712,11 +3899,16 @@ export class CombatSim {
       }
     }
 
-    // 2. Resilient elite affix reduces non-critical incoming damage by 25%
+    // 2. Resilient elite affix reduces non-critical incoming damage by 25% (bypassed when armor-broken)
     const hasAffixes = enemy.affixes.length > 0;
     const isResilient = hasAffixes && enemy.affixes.includes('resilient');
-    if (!opts.crit && isResilient) {
+    if (!isArmorBroken && !opts.crit && isResilient) {
       dmg *= 0.75;
+    }
+
+    // 2a. Breaker Lantern armor-break vulnerability (+25% damage on non-Boss targets)
+    if (isArmorBroken) {
+      dmg *= MIDGAME_BREAKER_VULN_MULT;
     }
 
     let amount: number;
@@ -4502,11 +4694,17 @@ export class CombatSim {
     }
 
     if (p.dashActiveTimer > 0) {
+      this.dashedThisTick = true;
       p.dashActiveTimer = tickDownTimer(p.dashActiveTimer, dt);
       p.vx = p.dashDirX * DASH_SPEED;
       p.vy = p.dashDirY * DASH_SPEED;
     } else {
-      const effMoveSpeed = clampMoveSpeed(p.stats.moveSpeed);
+      this.dashedThisTick = false;
+      const baseMoveSpeed = clampMoveSpeed(p.stats.moveSpeed);
+      const effMoveSpeed =
+        this.clearerBuffTimer > 0
+          ? baseMoveSpeed * MIDGAME_CLEARER_MOVE_MULT
+          : baseMoveSpeed;
       p.vx = mx * effMoveSpeed;
       p.vy = my * effMoveSpeed;
     }
@@ -6046,6 +6244,9 @@ export class CombatSim {
       if (e.reflectSilenceTimer && e.reflectSilenceTimer > 0) {
         e.reflectSilenceTimer = tickDownTimer(e.reflectSilenceTimer, dt);
       }
+      if (e.armorBreakTimer && e.armorBreakTimer > 0) {
+        e.armorBreakTimer = tickDownTimer(e.armorBreakTimer, dt);
+      }
       if (e.barrageCooldown && e.barrageCooldown > 0) {
         e.barrageCooldown = tickDownTimer(e.barrageCooldown, dt);
       }
@@ -7040,6 +7241,353 @@ export class CombatSim {
       this.deckCacheDirty = true;
       this.emitCardDrawResults(drawnRes.drawn, drawnRes.burnedOut);
     }
+  }
+
+  private resetMidgameDualLanternState(): void {
+    this.dualLanternNodes.length = 0;
+    this.dualLanternSpawned = false;
+    this.dualLanternLitKind = null;
+    this.clearerBuffTimer = 0;
+    this.dashedThisTick = false;
+  }
+
+  private updateMidgameDualLanterns(dt: number): void {
+    if (this.clearerBuffTimer > 0) {
+      this.clearerBuffTimer = tickDownTimer(this.clearerBuffTimer, dt);
+    }
+
+    const elapsedSec = this.nightElapsedTicks * FIXED_DT;
+    if (this.dualLanternNodes.length === 0) {
+      if (this.dualLanternSpawned || elapsedSec < MIDGAME_DUAL_LANTERN_SPAWN_TIME_SEC) {
+        return;
+      }
+      this.dualLanternSpawned = true;
+
+      const minX = this.arena.wallInset + MIDGAME_DUAL_LANTERN_WALL_MARGIN_PX;
+      const maxX = Math.max(
+        minX,
+        this.arena.width - this.arena.wallInset - MIDGAME_DUAL_LANTERN_WALL_MARGIN_PX,
+      );
+      const minY = this.arena.wallInset + MIDGAME_DUAL_LANTERN_WALL_MARGIN_PX;
+      const maxY = Math.max(
+        minY,
+        this.arena.height - this.arena.wallInset - MIDGAME_DUAL_LANTERN_SOUTH_WALL_MARGIN_PX,
+      );
+
+      // Exactly 2 deterministic RNG rolls shared across both mutually-exclusive lanterns
+      const baseAng = this.rng.nextFloat(0, TWO_PI);
+      const targetDist = this.rng.nextFloat(
+        MIDGAME_DUAL_LANTERN_MIN_DIST_PX,
+        MIDGAME_DUAL_LANTERN_MAX_DIST_PX,
+      );
+
+      // 1) Breaker Lantern (朱砂破军灯): 12-spoke search matching InkWellspring 720p viewport band
+      let breakerX = clamp(this.player.x + Math.cos(baseAng) * targetDist, minX, maxX);
+      let breakerY = clamp(this.player.y + Math.sin(baseAng) * targetDist, minY, maxY);
+      let bestBreakerScore = Number.POSITIVE_INFINITY;
+      for (let k = 0; k < 12; k++) {
+        const a = baseAng + (k / 12) * TWO_PI;
+        const cx = clamp(this.player.x + Math.cos(a) * targetDist, minX, maxX);
+        const cy = clamp(this.player.y + Math.sin(a) * targetDist, minY, maxY);
+        const d = Math.hypot(cx - this.player.x, cy - this.player.y);
+        const rangeErr =
+          d < MIDGAME_DUAL_LANTERN_MIN_DIST_PX
+            ? MIDGAME_DUAL_LANTERN_MIN_DIST_PX - d
+            : d > MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+              ? d - MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+              : 0;
+        const yBandErr = Math.max(
+          0,
+          Math.abs(cy - this.player.y) - MIDGAME_DUAL_LANTERN_VIEWPORT_HALF_Y_PX,
+        );
+        const score = rangeErr * 1000 + yBandErr;
+        if (score < bestBreakerScore) {
+          bestBreakerScore = score;
+          breakerX = cx;
+          breakerY = cy;
+          if (score === 0) break;
+        }
+      }
+      if (bestBreakerScore > 0) {
+        const toCx = this.arena.width * 0.5 - this.player.x;
+        const toCy = this.arena.height * 0.5 - this.player.y;
+        const toLen = Math.hypot(toCx, toCy);
+        if (toLen > 1) {
+          const fx = clamp(this.player.x + (toCx / toLen) * targetDist, minX, maxX);
+          const fy = clamp(this.player.y + (toCy / toLen) * targetDist, minY, maxY);
+          const fd = Math.hypot(fx - this.player.x, fy - this.player.y);
+          const fRangeErr =
+            fd < MIDGAME_DUAL_LANTERN_MIN_DIST_PX
+              ? MIDGAME_DUAL_LANTERN_MIN_DIST_PX - fd
+              : fd > MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+                ? fd - MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+                : 0;
+          const fYBandErr = Math.max(
+            0,
+            Math.abs(fy - this.player.y) - MIDGAME_DUAL_LANTERN_VIEWPORT_HALF_Y_PX,
+          );
+          if (fRangeErr * 1000 + fYBandErr < bestBreakerScore) {
+            breakerX = fx;
+            breakerY = fy;
+          }
+        }
+      }
+
+      // 2) Clearer Lantern (青玉清街灯): opposite-direction 12-spoke search guaranteeing pair sep >= 260px
+      const oppAng = baseAng + Math.PI;
+      let clearerX = clamp(this.player.x + Math.cos(oppAng) * targetDist, minX, maxX);
+      let clearerY = clamp(this.player.y + Math.sin(oppAng) * targetDist, minY, maxY);
+      let bestClearerScore = Number.POSITIVE_INFINITY;
+      const evalClearerCandidate = (cx: number, cy: number): void => {
+        const pairDist = Math.hypot(cx - breakerX, cy - breakerY);
+        const sepErr = Math.max(0, MIDGAME_DUAL_LANTERN_MIN_PAIR_SEP_PX - pairDist);
+        const d = Math.hypot(cx - this.player.x, cy - this.player.y);
+        const rangeErr =
+          d < MIDGAME_DUAL_LANTERN_MIN_DIST_PX
+            ? MIDGAME_DUAL_LANTERN_MIN_DIST_PX - d
+            : d > MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+              ? d - MIDGAME_DUAL_LANTERN_MAX_DIST_PX
+              : 0;
+        const yBandErr = Math.max(
+          0,
+          Math.abs(cy - this.player.y) - MIDGAME_DUAL_LANTERN_VIEWPORT_HALF_Y_PX,
+        );
+        const score = sepErr * 100_000 + rangeErr * 1000 + yBandErr;
+        if (score < bestClearerScore) {
+          bestClearerScore = score;
+          clearerX = cx;
+          clearerY = cy;
+        }
+      };
+
+      for (let k = 0; k < 12; k++) {
+        const a = oppAng + (k / 12) * TWO_PI;
+        evalClearerCandidate(
+          clamp(this.player.x + Math.cos(a) * targetDist, minX, maxX),
+          clamp(this.player.y + Math.sin(a) * targetDist, minY, maxY),
+        );
+        if (bestClearerScore === 0) break;
+      }
+      if (
+        Math.hypot(clearerX - breakerX, clearerY - breakerY) <
+        MIDGAME_DUAL_LANTERN_MIN_PAIR_SEP_PX
+      ) {
+        // Extreme corner fallback: step >= 280px away from Breaker inside legal wall bounds
+        for (let k = 0; k < 12; k++) {
+          const a = oppAng + (k / 12) * TWO_PI;
+          evalClearerCandidate(
+            clamp(breakerX + Math.cos(a) * 280, minX, maxX),
+            clamp(breakerY + Math.sin(a) * 280, minY, maxY),
+          );
+        }
+      }
+
+      this.dualLanternNodes.push(
+        {
+          kind: 'breaker',
+          x: breakerX,
+          y: breakerY,
+          radius: MIDGAME_DUAL_LANTERN_RADIUS_PX,
+          timeRemaining: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+          maxDuration: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+          chargeSec: 0,
+          chargeRequired: MIDGAME_BREAKER_CHARGE_SEC,
+          playerInside: false,
+        },
+        {
+          kind: 'clearer',
+          x: clearerX,
+          y: clearerY,
+          radius: MIDGAME_DUAL_LANTERN_RADIUS_PX,
+          timeRemaining: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+          maxDuration: MIDGAME_DUAL_LANTERN_DURATION_SEC,
+          chargeSec: 0,
+          chargeRequired: MIDGAME_CLEARER_CHARGE_SEC,
+          playerInside: false,
+        },
+      );
+      return;
+    }
+
+    const isDashingNow = this.player.dashActiveTimer > 0 || this.dashedThisTick;
+    let dashChosenKind: MidgameDualLanternKind | null = null;
+    let dashChosenDistSq = Number.POSITIVE_INFINITY;
+    let chargeReadyKind: MidgameDualLanternKind | null = null;
+    let chargeReadyDistSq = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < this.dualLanternNodes.length; i++) {
+      const node = this.dualLanternNodes[i];
+      node.timeRemaining = Math.max(0, node.timeRemaining - dt);
+      const dx = this.player.x - node.x;
+      const dy = this.player.y - node.y;
+      const distSq = dx * dx + dy * dy;
+      const standRadius = node.radius + this.player.radius * 0.6;
+      const inside = distSq <= standRadius * standRadius;
+      node.playerInside = inside;
+
+      if (inside) {
+        if (isDashingNow && distSq < dashChosenDistSq) {
+          dashChosenDistSq = distSq;
+          dashChosenKind = node.kind;
+        }
+        node.chargeSec = Math.min(node.chargeRequired, node.chargeSec + dt);
+        if (node.chargeSec >= node.chargeRequired && distSq < chargeReadyDistSq) {
+          chargeReadyDistSq = distSq;
+          chargeReadyKind = node.kind;
+        }
+      } else if (node.chargeSec > 0) {
+        node.chargeSec = Math.max(
+          0,
+          node.chargeSec - dt * MIDGAME_DUAL_LANTERN_DECAY_RATE,
+        );
+      }
+    }
+
+    if (dashChosenKind !== null) {
+      this.igniteMidgameDualLantern(dashChosenKind);
+      return;
+    }
+    if (chargeReadyKind !== null) {
+      this.igniteMidgameDualLantern(chargeReadyKind);
+      return;
+    }
+
+    if (this.dualLanternNodes[0].timeRemaining <= 0) {
+      this.dualLanternNodes.length = 0;
+    }
+  }
+
+  private igniteMidgameDualLantern(kind: MidgameDualLanternKind): void {
+    let lx = this.player.x;
+    let ly = this.player.y;
+    let found = false;
+    for (let i = 0; i < this.dualLanternNodes.length; i++) {
+      if (this.dualLanternNodes[i].kind === kind) {
+        lx = this.dualLanternNodes[i].x;
+        ly = this.dualLanternNodes[i].y;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return;
+
+    // Strictly mutually exclusive: lighting one immediately extinguishes both
+    this.dualLanternNodes.length = 0;
+    this.dualLanternLitKind = kind;
+
+    if (kind === 'breaker') {
+      this.pushShockwave(
+        'dual_lantern_breaker',
+        lx,
+        ly,
+        MIDGAME_BREAKER_RADIUS_PX,
+        0.48,
+        'ember',
+      );
+      const starterDmg = Math.max(1, Math.round(32 * getEnemyHpScale(this.night)));
+      let damagedAny = false;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.hp <= 0 || e.isBoss) continue;
+        const dx = e.x - lx;
+        const dy = e.y - ly;
+        const maxD = MIDGAME_BREAKER_RADIUS_PX + e.radius;
+        if (dx * dx + dy * dy <= maxD * maxD) {
+          e.armorBreakTimer = MIDGAME_BREAKER_DURATION_SEC;
+          if (e.affixes.length > 0 && e.affixes.includes('reflecting')) {
+            e.reflectSilenceTimer = Math.max(
+              e.reflectSilenceTimer ?? 0,
+              MIDGAME_BREAKER_DURATION_SEC,
+            );
+            e.reflectHitCount = 0;
+          }
+          this.applyDamageToEnemy(e, starterDmg, {
+            crit: false,
+            isSpell: false,
+            directional: false,
+            fromX: this.player.x,
+            fromY: this.player.y,
+            knockback: MIDGAME_BREAKER_KNOCKBACK,
+            element: 'ember',
+          });
+          damagedAny = true;
+        }
+      }
+      if (damagedAny) {
+        this.processEnemyDeaths();
+      }
+      return;
+    }
+
+    // Clearer Lantern (青玉清街灯): enemy bullet sweep + 360px outward knockback + 40% slow + full dash refill + 3.5s wind buff
+    this.pushShockwave(
+      'dual_lantern_clearer',
+      lx,
+      ly,
+      MIDGAME_CLEARER_RADIUS_PX,
+      0.48,
+      'frost',
+    );
+
+    const clearR2 = MIDGAME_CLEARER_RADIUS_PX * MIDGAME_CLEARER_RADIUS_PX;
+    if (this.updatingProjectiles) {
+      for (let pi = 0; pi < this.projectiles.length; pi++) {
+        const pr = this.projectiles[pi];
+        if (pr.owner !== 'enemy') continue;
+        const dx = pr.x - lx;
+        const dy = pr.y - ly;
+        if (dx * dx + dy * dy <= clearR2) {
+          pr.lifetime = 0;
+          this.bossProjectileIds.delete(pr.id);
+        }
+      }
+    } else {
+      let write = 0;
+      for (let pi = 0; pi < this.projectiles.length; pi++) {
+        const pr = this.projectiles[pi];
+        if (pr.owner === 'enemy') {
+          const dx = pr.x - lx;
+          const dy = pr.y - ly;
+          if (dx * dx + dy * dy <= clearR2) {
+            this.bossProjectileIds.delete(pr.id);
+            continue;
+          }
+        }
+        this.projectiles[write++] = pr;
+      }
+      this.projectiles.length = write;
+    }
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.hp <= 0 || e.isBoss) continue;
+      const dx = e.x - lx;
+      const dy = e.y - ly;
+      const maxD = MIDGAME_CLEARER_RADIUS_PX + e.radius;
+      if (dx * dx + dy * dy <= maxD * maxD) {
+        const isResilient = e.affixes.length > 0 && e.affixes.includes('resilient');
+        const resist = clamp(
+          getEnemyDef(e.kind as EnemyId).knockbackResist + (isResilient ? 0.45 : 0),
+          0,
+          0.95,
+        );
+        const strength = MIDGAME_CLEARER_KNOCKBACK * (1 - resist);
+        if (strength > 0) {
+          const kx = e.x - this.player.x;
+          const ky = e.y - this.player.y;
+          const kd = Math.hypot(kx, ky);
+          const nx = kd > 1e-4 ? kx / kd : this.player.facingX;
+          const ny = kd > 1e-4 ? ky / kd : this.player.facingY;
+          e.knockVx += nx * strength;
+          e.knockVy += ny * strength;
+        }
+        this.applySlowToEnemy(e, MIDGAME_CLEARER_SLOW_SEC, MIDGAME_CLEARER_SLOW_MULT);
+      }
+    }
+
+    this.player.dashCharges = this.player.maxDashCharges;
+    this.player.dashRechargeTimer = 0;
+    this.clearerBuffTimer = MIDGAME_CLEARER_BUFF_SEC;
   }
 
   private resetLanternBossState(): void {

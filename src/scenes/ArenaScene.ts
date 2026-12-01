@@ -50,6 +50,7 @@ import {
   type CombatRunModifiers,
   type CombatSnapshot,
   type InkWellspringState,
+  type MidgameDualLanternSnapshot,
   type Night1LanternState,
 } from '../sim/combat';
 import {
@@ -165,6 +166,7 @@ export interface InkwickDebugSnapshot {
   readonly night1LanternsLit: number;
   readonly inkWellspring: InkWellspringState | null;
   readonly inkWellspringsLit: number;
+  readonly midgameDualLanterns?: MidgameDualLanternSnapshot | null;
   graphicsQuality: GraphicsQuality;
   reduceScreenMotion: boolean;
   fps: number;
@@ -962,6 +964,21 @@ export function hasHandDockThreat(
       iw.x - iw.radius <= worldRight
     ) {
       return true;
+    }
+  }
+
+  if (snap.midgameDualLanterns && snap.midgameDualLanterns.active.length > 0) {
+    const active = snap.midgameDualLanterns.active;
+    for (let i = 0; i < active.length; i++) {
+      const dl = active[i];
+      if (
+        dl.y + dl.radius >= worldTop &&
+        dl.y - dl.radius <= worldBottom &&
+        dl.x + dl.radius >= worldLeft &&
+        dl.x - dl.radius <= worldRight
+      ) {
+        return true;
+      }
     }
   }
 
@@ -5005,6 +5022,7 @@ export class ArenaScene extends Phaser.Scene {
         night1LanternsLit: snap.night1LanternsLit,
         inkWellspring: snap.inkWellspring,
         inkWellspringsLit: snap.inkWellspringsLit,
+        midgameDualLanterns: snap.midgameDualLanterns ?? null,
         graphicsQuality: this.arenaRenderer.getGraphicsQuality(),
         reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
         fps: Math.round(this.game.loop.actualFps),

@@ -127,6 +127,8 @@ export class SynthAudio {
   private lastPavilionSpinReverseAt = -1;
   private lastReflectSilenceAt = -1;
   private lastLanternCounterBlastAt = -1;
+  private lastDualLanternBreakerAt = -1;
+  private lastDualLanternClearerAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
   private trackedPaperJudgeTabletSlammed = false;
@@ -785,6 +787,8 @@ export class SynthAudio {
     let sawInkWellspring = false;
     let sawReflectSilenced = false;
     let sawLanternCounterBlast = false;
+    let sawDualLanternBreaker = false;
+    let sawDualLanternClearer = false;
     let highestWeaponSwTier: WeaponTier = 1;
 
     for (let i = 0; i < shockwaves.length; i++) {
@@ -824,6 +828,10 @@ export class SynthAudio {
         sawReflectSilenced = true;
       } else if (sw.kind === 'lantern_counter_blast') {
         sawLanternCounterBlast = true;
+      } else if (sw.kind === 'dual_lantern_breaker') {
+        sawDualLanternBreaker = true;
+      } else if (sw.kind === 'dual_lantern_clearer') {
+        sawDualLanternClearer = true;
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'inkstone_slam'
@@ -849,6 +857,8 @@ export class SynthAudio {
     if (sawPavilionCinderBurst) this.playPavilionCinderBurst();
     if (sawReflectSilenced) this.playReflectSilenceBreak();
     if (sawLanternCounterBlast) this.playLanternCounterBlast();
+    if (sawDualLanternBreaker) this.playDualLanternBreaker();
+    if (sawDualLanternClearer) this.playDualLanternClearer();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -904,6 +914,8 @@ export class SynthAudio {
     this.lastPavilionSpinReverseAt = -1;
     this.lastReflectSilenceAt = -1;
     this.lastLanternCounterBlastAt = -1;
+    this.lastDualLanternBreakerAt = -1;
+    this.lastDualLanternClearerAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
@@ -4566,6 +4578,163 @@ export class SynthAudio {
     spark.stop(now + 0.38);
   }
 
+  /**
+   * N8/10/11/13 Breaker Lantern (「朱砂破军灯」) ignition:
+   * heavy bronze war-drum strike (196Hz -> 110Hz) + sharp metallic armor-shatter ping.
+   */
+  playDualLanternBreaker(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDualLanternBreakerAt >= 0 &&
+      now >= this.lastDualLanternBreakerAt &&
+      now - this.lastDualLanternBreakerAt < 0.16
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.48, true)) return;
+    this.lastDualLanternBreakerAt = now;
+
+    // 1. Heavy bronze war-drum strike (196Hz -> 110Hz)
+    const drum = ctx.createOscillator();
+    drum.type = 'triangle';
+    drum.frequency.setValueAtTime(196, now);
+    drum.frequency.exponentialRampToValueAtTime(110, now + 0.24);
+
+    const drumGain = ctx.createGain();
+    drumGain.gain.setValueAtTime(0.0001, now);
+    drumGain.gain.linearRampToValueAtTime(0.24, now + 0.01);
+    drumGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+    drum.connect(drumGain);
+    drumGain.connect(this.masterGain);
+    drum.start(now);
+    drum.stop(now + 0.34);
+
+    // 2. Sharp metallic armor-shatter ping (1174.66Hz -> 880Hz + 1760Hz -> 1320Hz)
+    const metal = ctx.createOscillator();
+    metal.type = 'sine';
+    metal.frequency.setValueAtTime(1174.66, now + 0.008);
+    metal.frequency.exponentialRampToValueAtTime(880, now + 0.18);
+
+    const metalGain = ctx.createGain();
+    metalGain.gain.setValueAtTime(0.0001, now + 0.008);
+    metalGain.gain.linearRampToValueAtTime(0.11, now + 0.016);
+    metalGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    metal.connect(metalGain);
+    metalGain.connect(this.masterGain);
+    metal.start(now + 0.008);
+    metal.stop(now + 0.26);
+
+    const edge = ctx.createOscillator();
+    edge.type = 'triangle';
+    edge.frequency.setValueAtTime(1760, now + 0.012);
+    edge.frequency.exponentialRampToValueAtTime(1320, now + 0.14);
+
+    const edgeGain = ctx.createGain();
+    edgeGain.gain.setValueAtTime(0.0001, now + 0.012);
+    edgeGain.gain.linearRampToValueAtTime(0.06, now + 0.02);
+    edgeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+    edge.connect(edgeGain);
+    edgeGain.connect(this.masterGain);
+    edge.start(now + 0.012);
+    edge.stop(now + 0.2);
+
+    // 3. Crisp metallic crack transient
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2600, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.1, now + 0.005);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0, 0.08);
+      src.stop(now + 0.085);
+    }
+  }
+
+  /**
+   * N8/10/11/13 Clearer Lantern (「青玉清街灯」) ignition:
+   * bright ascending jade chime arpeggio (523.25 -> 783.99 -> 1046.5Hz) + silk-wind bandpass sweep.
+   */
+  playDualLanternClearer(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDualLanternClearerAt >= 0 &&
+      now >= this.lastDualLanternClearerAt &&
+      now - this.lastDualLanternClearerAt < 0.16
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.52, true)) return;
+    this.lastDualLanternClearerAt = now;
+
+    // 1. Ascending jade wind-chime triad (C5 -> G5 -> C6)
+    const chimeNotes = [
+      { freq: 523.25, offset: 0.0, amp: 0.12, dur: 0.28 },
+      { freq: 783.99, offset: 0.055, amp: 0.11, dur: 0.3 },
+      { freq: 1046.5, offset: 0.11, amp: 0.1, dur: 0.34 },
+    ];
+    for (let i = 0; i < chimeNotes.length; i++) {
+      const n = chimeNotes[i];
+      const t0 = now + n.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, t0);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(n.amp, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + n.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + n.dur + 0.02);
+    }
+
+    // 2. Silk-wind bandpass sweep (900Hz -> 2400Hz)
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(900, now);
+      bp.frequency.exponentialRampToValueAtTime(2400, now + 0.28);
+      bp.Q.setValueAtTime(1.8, now);
+
+      const wGain = ctx.createGain();
+      wGain.gain.setValueAtTime(0.0001, now);
+      wGain.gain.linearRampToValueAtTime(0.1, now + 0.04);
+      wGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+      src.connect(bp);
+      bp.connect(wGain);
+      wGain.connect(this.masterGain);
+      src.start(now, 0, 0.34);
+      src.stop(now + 0.35);
+    }
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -4631,6 +4800,8 @@ export class SynthAudio {
     this.lastPavilionSpinReverseAt = -1;
     this.lastReflectSilenceAt = -1;
     this.lastLanternCounterBlastAt = -1;
+    this.lastDualLanternBreakerAt = -1;
+    this.lastDualLanternClearerAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
