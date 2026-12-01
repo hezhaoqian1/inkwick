@@ -34,6 +34,7 @@ import type {
 import {
   ELEMENTS,
   HAND_TYPES_ASCENDING,
+  MAX_NIGHTS,
   MAX_WICK_SLOTS,
   type Card,
   type ElementType,
@@ -49,6 +50,7 @@ import {
 } from '../sim/contracts';
 import {
   SHOP_WEAPON_CATALOG,
+  computeNightInterest,
   getAddCardPrice,
   getApplySealPrice,
   getDuplicateCardPrice,
@@ -58,6 +60,7 @@ import {
   getWeaponSellRefund,
   resolveExternalPriceMult,
   resolveMinDeckSize,
+  settleNightEndEconomy,
   tryAddOrMergeWeapon,
 } from '../sim/shop/shopEngine';
 import type {
@@ -3485,5 +3488,321 @@ export function buildCardPackChoicesViewModel(
     buildBadge: profile?.summaryBadge ?? null,
     deckSummaryText,
     choices,
+  };
+}
+
+export interface ShopEconomyDeltaInput {
+  /** 墨滴变化量：支出为负（如 -14），卖出为正（如 +10） */
+  readonly inkDelta: number;
+  /** 若本次操作为购入灯芯，用于同步预演「夜市商灯」等夜末墨滴钩子 */
+  readonly addWick?: WickState;
+  /** 若本次操作为出售指定槽位灯芯，用于同步预演失去夜末墨滴钩子 */
+  readonly removeWickSlotIndex?: number;
+}
+
+export type ShopEconomyInterestTone = 'drop' | 'gain' | 'keep' | 'final_shop';
+
+export interface ShopEconomyDeltaPreview {
+  readonly beforeInk: number;
+  readonly afterInk: number;
+  readonly inkDelta: number;
+  readonly beforeInterest: number;
+  readonly afterInterest: number;
+  readonly interestDelta: number;
+  readonly interestCap: number;
+  readonly beforeWickBonus: number;
+  readonly afterWickBonus: number;
+  readonly wickBonusDelta: number;
+  readonly inkToNextTierBefore: number | null;
+  readonly inkToNextTierAfter: number | null;
+  readonly crossedFloorInk: number | null;
+  readonly isFinalShop: boolean;
+  readonly tone: ShopEconomyInterestTone;
+  readonly inkPreviewText: string;
+  readonly interestPreviewText: string;
+}
+
+function findMinInkForInterestTier(
+  targetTier: number,
+  night: number,
+  walkerId: ShopPlayerSnapshot['walkerId'],
+  maxInterestOverride?: number,
+): number {
+  if (targetTier <= 0) return 0;
+  const start = Math.max(1, targetTier * 25);
+  const limit = start + 25;
+  for (let ink = start; ink <= limit; ink++) {
+    const settled = settleNightEndEconomy(
+      ink,
+      night,
+      walkerId,
+      undefined,
+      WICKS_BY_ID,
+      maxInterestOverride,
+    );
+    if (settled.interestEarned >= targetTier) {
+      return ink;
+    }
+  }
+  return start;
+}
+
+/**
+ * 预演夜市任意收支（购买货架 / 刷新 / 改牌服务 / 出售灯芯与兵刃）后的墨滴与下夜战后利息变化：
+ * - 直接复用权威 `settleNightEndEconomy`，100% 精准覆盖无面伶 3% 战后损耗、高灯阶利息上限与夜市商灯 +8 墨；
+ * - 第 19 夜终夜决战前最后一市自动标记 `isFinalShop: true`（无需留息、绝不误报跌档警告）。
+ */
+export function previewShopEconomyDelta(
+  state: Pick<ShopState, 'night' | 'maxInterestOverride'>,
+  player: Pick<ShopPlayerSnapshot, 'inkDrops' | 'walkerId' | 'wicks'>,
+  delta: ShopEconomyDeltaInput,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): ShopEconomyDeltaPreview {
+  const beforeInk = Number.isFinite(player.inkDrops) ? Math.max(0, Math.floor(player.inkDrops)) : 0;
+  const safeDelta = Number.isFinite(delta.inkDelta) ? Math.trunc(delta.inkDelta) : 0;
+  const afterInk = Math.max(0, beforeInk + safeDelta);
+  const isFinalShop = state.night >= MAX_NIGHTS - 1;
+
+  let afterWicks: readonly WickState[] = player.wicks;
+  if (
+    delta.removeWickSlotIndex !== undefined &&
+    Number.isInteger(delta.removeWickSlotIndex) &&
+    delta.removeWickSlotIndex >= 0 &&
+    delta.removeWickSlotIndex < player.wicks.length
+  ) {
+    afterWicks = player.wicks.filter((_, idx) => idx !== delta.removeWickSlotIndex);
+  } else if (delta.addWick) {
+    afterWicks = [...player.wicks, delta.addWick];
+  }
+
+  const beforeEcon = settleNightEndEconomy(
+    beforeInk,
+    state.night,
+    player.walkerId,
+    player.wicks,
+    wickCatalog,
+    state.maxInterestOverride,
+  );
+  const afterEcon = settleNightEndEconomy(
+    afterInk,
+    state.night,
+    player.walkerId,
+    afterWicks,
+    wickCatalog,
+    state.maxInterestOverride,
+  );
+  const interestCap = computeNightInterest(10_000, player.walkerId, state.maxInterestOverride);
+
+  const inkToNextTierBefore =
+    isFinalShop || beforeEcon.interestEarned >= interestCap
+      ? null
+      : Math.max(
+          1,
+          findMinInkForInterestTier(
+            beforeEcon.interestEarned + 1,
+            state.night,
+            player.walkerId,
+            state.maxInterestOverride,
+          ) - beforeInk,
+        );
+  const inkToNextTierAfter =
+    isFinalShop || afterEcon.interestEarned >= interestCap
+      ? null
+      : Math.max(
+          1,
+          findMinInkForInterestTier(
+            afterEcon.interestEarned + 1,
+            state.night,
+            player.walkerId,
+            state.maxInterestOverride,
+          ) - afterInk,
+        );
+
+  const inkPreviewText = afterInk === beforeInk ? `${beforeInk} 墨滴` : `${beforeInk} → ${afterInk} 墨`;
+
+  if (isFinalShop) {
+    return {
+      beforeInk,
+      afterInk,
+      inkDelta: afterInk - beforeInk,
+      beforeInterest: beforeEcon.interestEarned,
+      afterInterest: afterEcon.interestEarned,
+      interestDelta: 0,
+      interestCap,
+      beforeWickBonus: beforeEcon.wickBonusInk,
+      afterWickBonus: afterEcon.wickBonusInk,
+      wickBonusDelta: 0,
+      inkToNextTierBefore: null,
+      inkToNextTierAfter: null,
+      crossedFloorInk: null,
+      isFinalShop: true,
+      tone: 'final_shop',
+      inkPreviewText,
+      interestPreviewText: '终夜最后一市（免留息）',
+    };
+  }
+
+  const interestDelta = afterEcon.interestEarned - beforeEcon.interestEarned;
+  const wickBonusDelta = afterEcon.wickBonusInk - beforeEcon.wickBonusInk;
+  const netPassiveDelta = interestDelta + wickBonusDelta;
+  const crossedFloorInk =
+    interestDelta < 0
+      ? findMinInkForInterestTier(
+          beforeEcon.interestEarned,
+          state.night,
+          player.walkerId,
+          state.maxInterestOverride,
+        )
+      : null;
+
+  const tone: ShopEconomyInterestTone =
+    netPassiveDelta < 0 ? 'drop' : netPassiveDelta > 0 ? 'gain' : 'keep';
+
+  const beforeInt = beforeEcon.interestEarned;
+  const afterInt = afterEcon.interestEarned;
+  const afterWickBonus = afterEcon.wickBonusInk;
+  let interestPreviewText: string;
+  if (interestDelta < 0 && wickBonusDelta > 0) {
+    const prefix = netPassiveDelta > 0 ? '✦ ' : netPassiveDelta < 0 ? '⚠ ' : '';
+    interestPreviewText = `${prefix}息 +${beforeInt}→+${afterInt}·商灯+${afterWickBonus}`;
+  } else if (interestDelta > 0 && wickBonusDelta < 0) {
+    const prefix = netPassiveDelta < 0 ? '⚠ ' : netPassiveDelta > 0 ? '✦ ' : '';
+    interestPreviewText = `${prefix}息 +${beforeInt}→+${afterInt}·失商灯-${Math.abs(wickBonusDelta)}`;
+  } else if (interestDelta < 0) {
+    const floorTag = crossedFloorInk !== null ? `（破${crossedFloorInk}线）` : '';
+    const wickTag = wickBonusDelta < 0 ? `·失商灯-${Math.abs(wickBonusDelta)}` : '';
+    interestPreviewText = `⚠ 息 +${beforeInt}→+${afterInt}${floorTag}${wickTag}`;
+  } else if (interestDelta > 0) {
+    const wickTag = wickBonusDelta > 0 ? `·商灯+${afterWickBonus}` : '';
+    interestPreviewText = `✦ 息 +${beforeInt}→+${afterInt}（升档）${wickTag}`;
+  } else if (wickBonusDelta > 0) {
+    interestPreviewText =
+      interestCap === 0
+        ? `✦ 商灯+${afterWickBonus}（无息）`
+        : `✦ 息 +${afterInt}·商灯+${afterWickBonus}`;
+  } else if (wickBonusDelta < 0) {
+    interestPreviewText =
+      interestCap === 0
+        ? `⚠ 失商灯-${Math.abs(wickBonusDelta)}（无息）`
+        : `⚠ 息 +${afterInt}·失商灯-${Math.abs(wickBonusDelta)}`;
+  } else if (interestCap === 0) {
+    interestPreviewText = '本局无利息';
+  } else if (safeDelta > 0 && inkToNextTierAfter !== null) {
+    interestPreviewText = `息 +${afterInt}（差${inkToNextTierAfter}墨升档）`;
+  } else {
+    interestPreviewText = `息 +${afterInt}（保档）`;
+  }
+
+  return {
+    beforeInk,
+    afterInk,
+    inkDelta: afterInk - beforeInk,
+    beforeInterest: beforeEcon.interestEarned,
+    afterInterest: afterEcon.interestEarned,
+    interestDelta,
+    interestCap,
+    beforeWickBonus: beforeEcon.wickBonusInk,
+    afterWickBonus: afterEcon.wickBonusInk,
+    wickBonusDelta,
+    inkToNextTierBefore,
+    inkToNextTierAfter,
+    crossedFloorInk,
+    isFinalShop: false,
+    tone,
+    inkPreviewText,
+    interestPreviewText,
+  };
+}
+
+export interface WeaponSellImpactPreview {
+  readonly slotIndex: number;
+  readonly weaponId: WeaponId;
+  readonly weaponName: string;
+  readonly tier: WeaponTier;
+  readonly refund: number;
+  readonly canSell: boolean;
+  /** 若货架正售同名兵刃且卖出当前兵刃会错过合成（含级联合阶），记录最高可合阶位 */
+  readonly lostShelfMergeTier: WeaponTier | null;
+  /** T3/T4 高阶兵刃出售提醒 */
+  readonly isHighTier: boolean;
+  readonly hasWarning: boolean;
+  readonly summaryText: string;
+  readonly detailNote: string;
+}
+
+/**
+ * 预览出售已装备兵刃后的真实影响（直接调用 `tryAddOrMergeWeapon` 零重复实现）：
+ * - 精准识别货架上未售同名兵刃的普通/级联合阶机会流失；
+ * - 识别 T3/T4 高阶兵刃出售风险；
+ * - 其余普通槽位明确标出「安全腾槽」。
+ */
+export function previewWeaponSellImpact(
+  state: Pick<ShopState, 'slots'>,
+  player: Pick<ShopPlayerSnapshot, 'weapons' | 'maxWeaponSlots'>,
+  slotIndex: number,
+): WeaponSellImpactPreview | null {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= player.weapons.length) {
+    return null;
+  }
+
+  const wp = player.weapons[slotIndex]!;
+  const spec = SHOP_WEAPON_SPECS_BY_ID[wp.id];
+  const weaponName = spec?.name ?? wp.id;
+  const refundInfo = computeWeaponSellRefund(wp);
+  const canSell = player.weapons.length > 1;
+  const afterWeapons = player.weapons.filter((_, idx) => idx !== slotIndex);
+
+  let lostShelfMergeTier: WeaponTier | null = null;
+  for (let i = 0; i < state.slots.length; i++) {
+    const slot = state.slots[i]!;
+    if (slot.category !== 'weapon' || slot.sold || slot.weaponId !== wp.id) {
+      continue;
+    }
+    const candidate = { id: slot.weaponId, tier: slot.tier, cooldownRemaining: 0 };
+    const beforeMerge = tryAddOrMergeWeapon(player.weapons, candidate, player.maxWeaponSlots);
+    if (!beforeMerge.ok || !beforeMerge.merged) continue;
+    const afterMerge = tryAddOrMergeWeapon(afterWeapons, candidate, player.maxWeaponSlots);
+    const losesMerge =
+      !afterMerge.ok || !afterMerge.merged || afterMerge.resultingTier < beforeMerge.resultingTier;
+    if (
+      losesMerge &&
+      (lostShelfMergeTier === null || beforeMerge.resultingTier > lostShelfMergeTier)
+    ) {
+      lostShelfMergeTier = beforeMerge.resultingTier;
+    }
+  }
+
+  const isHighTier = wp.tier >= 3;
+  const hasWarning = lostShelfMergeTier !== null || isHighTier;
+  const statSummary = formatWeaponTierStatSummary(wp.id, wp.tier);
+  const investedT1Count = Math.pow(2, wp.tier - 1);
+
+  let summaryText: string;
+  let detailNote: string;
+  if (lostShelfMergeTier !== null) {
+    summaryText = `⚠ 出售 T${wp.tier}「${weaponName}」返还 +${refundInfo.refund} 墨：货架正售同名兵刃，卖出将错过合成 T${lostShelfMergeTier}！`;
+    detailNote = isHighTier
+      ? `高阶 T${wp.tier} 兵刃（累计合成自 ${investedT1Count} 把 T1 · ${statSummary.damage} 伤 · ${statSummary.cooldownSec}s）`
+      : `当前 ${statSummary.damage} 伤 · ${statSummary.cooldownSec}s ｜ ${statSummary.perk}`;
+  } else if (isHighTier) {
+    summaryText = `⚠ 出售高阶 T${wp.tier}「${weaponName}」返还 +${refundInfo.refund} 墨（累计合成自 ${investedT1Count} 把 T1）`;
+    detailNote = `当前 ${statSummary.damage} 伤 · ${statSummary.cooldownSec}s ｜ ${statSummary.perk}`;
+  } else {
+    summaryText = `出售 T${wp.tier}「${weaponName}」返还 +${refundInfo.refund} 墨 · 安全腾槽`;
+    detailNote = `当前 ${statSummary.damage} 伤 · ${statSummary.cooldownSec}s`;
+  }
+
+  return {
+    slotIndex,
+    weaponId: wp.id,
+    weaponName,
+    tier: wp.tier,
+    refund: refundInfo.refund,
+    canSell,
+    lostShelfMergeTier,
+    isHighTier,
+    hasWarning,
+    summaryText,
+    detailNote,
   };
 }

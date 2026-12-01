@@ -44,12 +44,15 @@ import {
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
+  previewShopEconomyDelta,
   previewWeaponPurchase,
+  previewWeaponSellImpact,
   previewWickPurchaseResonance,
   previewWickSellImpact,
   type ActiveDeckCraftMode,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
+  type ShopEconomyDeltaInput,
   type StatPreviewDelta,
 } from './shopViewModel';
 import {
@@ -170,7 +173,15 @@ export class ShopUI {
   private selectedDyeElement: ElementType = 'ember';
   private userPickedDyeElement = false;
   private hoveredWeaponSlotIndex: number | null = null;
+  private hoveredSellWeaponSlotIndex: number | null = null;
   private weaponPreviewBannerEl: HTMLDivElement | null = null;
+  private inkBalanceEl: HTMLSpanElement | null = null;
+  private inkBalanceValEl: HTMLSpanElement | null = null;
+  private interestPillEl: HTMLSpanElement | null = null;
+  private baseInkBalanceText = '';
+  private baseInterestPillText = '';
+  private baseInterestIsMax = false;
+  private hoveredEconomyDelta: ShopEconomyDeltaInput | null = null;
   private weaponGridEl: HTMLDivElement | null = null;
   private weaponSlotEls: {
     readonly el: HTMLDivElement;
@@ -301,6 +312,7 @@ export class ShopUI {
     if (!this.rootEl) return;
 
     this.hoveredItemId = null;
+    this.hoveredEconomyDelta = null;
 
     if (prevNight !== null && prevNight !== state.night) {
       this.recentlyUpgradedManuals.clear();
@@ -317,6 +329,7 @@ export class ShopUI {
       this.recentlyUpdatedWeaponIndices.clear();
       this.prevWeaponsSignature = null;
       this.hoveredWeaponSlotIndex = null;
+      this.hoveredSellWeaponSlotIndex = null;
       this.deckMode = 'browse';
       this.userPickedDyeElement = false;
       if (state.night === 1) {
@@ -583,11 +596,22 @@ export class ShopUI {
 
     if (this.hoveredWeaponSlotIndex !== null) {
       const hoveredSlot = state.slots[this.hoveredWeaponSlotIndex];
-      if (!hoveredSlot || hoveredSlot.category !== 'weapon' || hoveredSlot.sold) {
+      if (!hoveredSlot || hoveredSlot.category !== 'weapon' || hoveredSlot.sold || hasPendingPack) {
         this.hoveredWeaponSlotIndex = null;
       }
     }
+    if (this.hoveredSellWeaponSlotIndex !== null) {
+      if (
+        hasPendingPack ||
+        this.hoveredSellWeaponSlotIndex < 0 ||
+        this.hoveredSellWeaponSlotIndex >= player.weapons.length ||
+        player.weapons.length <= 1
+      ) {
+        this.hoveredSellWeaponSlotIndex = null;
+      }
+    }
     this.syncWeaponHoverPreview();
+    this.syncEconomyHoverPreview();
   }
 
   private collectWickSlotElements(): HTMLElement[] {
@@ -709,11 +733,23 @@ export class ShopUI {
 
   private syncWeaponHoverPreview(): void {
     for (let i = 0; i < this.weaponSlotEls.length; i++) {
-      this.weaponSlotEls[i]!.el.classList.remove('is-merge-match', 'is-weapon-target-slot');
+      this.weaponSlotEls[i]!.el.classList.remove(
+        'is-merge-match',
+        'is-weapon-target-slot',
+        'is-weapon-sell-target',
+        'is-caution',
+      );
     }
 
     const banner = this.weaponPreviewBannerEl;
     if (!banner || !this.weaponGridEl) return;
+
+    if (this.lastState && !canLeaveShop(this.lastState)) {
+      banner.classList.remove('is-visible', 'is-merge-upgrade', 'is-blocked', 'is-caution', 'is-sell-safe');
+      banner.replaceChildren();
+      banner.style.display = 'none';
+      return;
+    }
 
     const slot =
       this.hoveredWeaponSlotIndex !== null && this.lastState
@@ -729,6 +765,7 @@ export class ShopUI {
         banner.appendChild(createEl(doc, 'div', 'iw-weapon-preview-detail', preview.detailNote));
       }
       banner.classList.add('is-visible');
+      banner.classList.remove('is-caution', 'is-sell-safe');
       banner.classList.toggle('is-merge-upgrade', preview.isMerge);
       banner.classList.toggle('is-blocked', !preview.canEquip);
       banner.style.display = 'flex';
@@ -746,11 +783,105 @@ export class ShopUI {
           'is-weapon-target-slot',
         );
       }
-    } else {
-      banner.classList.remove('is-visible', 'is-merge-upgrade', 'is-blocked');
-      banner.replaceChildren();
-      banner.style.display = 'none';
+      return;
     }
+
+    if (this.hoveredSellWeaponSlotIndex !== null && this.lastState && this.lastPlayer) {
+      const sellPreview = previewWeaponSellImpact(
+        this.lastState,
+        this.lastPlayer,
+        this.hoveredSellWeaponSlotIndex,
+      );
+      if (sellPreview && sellPreview.canSell) {
+        const doc = banner.ownerDocument;
+        banner.replaceChildren();
+        banner.appendChild(createEl(doc, 'div', undefined, sellPreview.summaryText));
+        if (sellPreview.detailNote) {
+          banner.appendChild(
+            createEl(
+              doc,
+              'div',
+              sellPreview.hasWarning ? 'iw-wick-preview-caution' : 'iw-weapon-preview-detail',
+              sellPreview.detailNote,
+            ),
+          );
+        }
+        banner.classList.add('is-visible');
+        banner.classList.remove('is-merge-upgrade', 'is-blocked');
+        banner.classList.toggle('is-caution', sellPreview.hasWarning);
+        banner.classList.toggle('is-sell-safe', !sellPreview.hasWarning);
+        banner.style.display = 'flex';
+
+        const targetEl = this.weaponSlotEls[sellPreview.slotIndex]?.el;
+        if (targetEl) {
+          targetEl.classList.add('is-weapon-sell-target');
+          if (sellPreview.hasWarning) {
+            targetEl.classList.add('is-caution');
+          }
+        }
+        return;
+      }
+    }
+
+    banner.classList.remove('is-visible', 'is-merge-upgrade', 'is-blocked', 'is-caution', 'is-sell-safe');
+    banner.replaceChildren();
+    banner.style.display = 'none';
+  }
+
+  private setEconomyHoverPreview(delta: ShopEconomyDeltaInput | null): void {
+    this.hoveredEconomyDelta = delta;
+    this.syncEconomyHoverPreview();
+  }
+
+  private bindEconomyHover(
+    el: HTMLElement,
+    delta: ShopEconomyDeltaInput,
+    enabled: boolean,
+  ): void {
+    if (!enabled) return;
+    const activate = () => this.setEconomyHoverPreview(delta);
+    const clear = () => {
+      if (this.hoveredEconomyDelta === delta) {
+        this.setEconomyHoverPreview(null);
+      }
+    };
+    el.addEventListener('mouseenter', activate);
+    el.addEventListener('mouseleave', clear);
+    el.addEventListener('focusin', activate);
+    el.addEventListener('focusout', clear);
+  }
+
+  private syncEconomyHoverPreview(): void {
+    const inkEl = this.inkBalanceEl;
+    const inkValEl = this.inkBalanceValEl;
+    const pillEl = this.interestPillEl;
+    if (!inkEl || !inkValEl || !pillEl) return;
+
+    const delta = this.hoveredEconomyDelta;
+    if (
+      delta === null ||
+      !this.lastState ||
+      !this.lastPlayer ||
+      !canLeaveShop(this.lastState)
+    ) {
+      inkValEl.textContent = this.baseInkBalanceText;
+      inkEl.classList.remove('is-preview-spend', 'is-preview-gain');
+      pillEl.textContent = this.baseInterestPillText;
+      pillEl.classList.remove('is-econ-drop', 'is-econ-gain', 'is-econ-keep', 'is-econ-final');
+      pillEl.classList.toggle('is-max', this.baseInterestIsMax);
+      return;
+    }
+
+    const preview = previewShopEconomyDelta(this.lastState, this.lastPlayer, delta, WICKS_BY_ID);
+    inkValEl.textContent = preview.inkPreviewText;
+    inkEl.classList.toggle('is-preview-spend', preview.inkDelta < 0);
+    inkEl.classList.toggle('is-preview-gain', preview.inkDelta > 0);
+    pillEl.textContent = preview.interestPreviewText;
+    pillEl.classList.remove('is-max');
+    pillEl.classList.toggle('is-econ-drop', preview.tone === 'drop');
+    pillEl.classList.toggle('is-econ-gain', preview.tone === 'gain');
+    pillEl.classList.toggle('is-econ-keep', preview.tone === 'keep');
+    pillEl.classList.toggle('is-econ-final', preview.tone === 'final_shop');
   }
 
   private syncItemHoverPreview(): void {
@@ -846,24 +977,40 @@ export class ShopUI {
 
     const econCluster = createEl(doc, 'div', 'iw-shop-econ-cluster');
     const inkBalance = createEl(doc, 'span', 'iw-ink-balance');
-    inkBalance.append(
-      createIconSpan(doc, renderInkDropSvg(18)),
-      createEl(doc, 'span', undefined, `${player.inkDrops} 墨滴`),
-    );
+    const baseInkText = `${player.inkDrops} 墨滴`;
+    const inkValSpan = createEl(doc, 'span', undefined, baseInkText);
+    inkBalance.append(createIconSpan(doc, renderInkDropSvg(18)), inkValSpan);
 
     const wickBonusNote = economy.wickBonusInk > 0 ? ` · 商灯 +${economy.wickBonusInk}` : '';
     const isMaxInterest = interestCap > 0 && economy.interestEarned >= interestCap;
+    const baseInterestText = `第 ${nextNight} 夜战后息 +${economy.interestEarned}${wickBonusNote}`;
     const interestPill = createEl(
       doc,
       'span',
       `iw-interest-pill${isMaxInterest ? ' is-max' : ''}`,
-      `第 ${nextNight} 夜战后息 +${economy.interestEarned}${wickBonusNote}`,
+      baseInterestText,
     );
+    const idleEconPreview = previewShopEconomyDelta(state, player, { inkDelta: 0 }, WICKS_BY_ID);
+    const nextTierHint =
+      idleEconPreview.inkToNextTierBefore !== null
+        ? `；再存 ${idleEconPreview.inkToNextTierBefore} 墨升至 +${economy.interestEarned + 1} 息`
+        : idleEconPreview.isFinalShop
+          ? '；终夜决战前最后一市，无需留息'
+          : interestCap === 0
+            ? '；本局无利息'
+            : '；已达利息上限';
     const facelessHint =
       economy.walkerInkLoss > 0
         ? `（无面伶战后按届时余墨先失 3%，按当前余墨计约失 ${economy.walkerInkLoss} 墨）`
         : '';
-    interestPill.title = `本夜利息已于进店前入账；此处为第 ${nextNight} 夜存活结束时按当前余墨预计的战后利息（每 25 墨 +1，上限 +${interestCap}）${facelessHint}`;
+    interestPill.title = `本夜利息已于进店前入账；此处为第 ${nextNight} 夜存活结束时按当前余墨预计的战后利息（每 25 墨 +1，上限 +${interestCap}${nextTierHint}）${facelessHint}`;
+
+    this.inkBalanceEl = inkBalance;
+    this.inkBalanceValEl = inkValSpan;
+    this.interestPillEl = interestPill;
+    this.baseInkBalanceText = baseInkText;
+    this.baseInterestPillText = baseInterestText;
+    this.baseInterestIsMax = isMaxInterest;
 
     const nextBtn = createEl(
       doc,
@@ -1097,10 +1244,14 @@ export class ShopUI {
       if (!item.sold && this.recentlyDiscountedShelf && item.price < item.basePrice) {
         buyBtn.classList.add('is-price-discounted');
       }
-      buyBtn.addEventListener('click', () => this.callbacks.onBuySlot?.(item.slotIndex));
+      buyBtn.addEventListener('click', () => {
+        this.setEconomyHoverPreview(null);
+        this.callbacks.onBuySlot?.(item.slotIndex);
+      });
 
       if (item.category === 'weapon' && !item.sold) {
         const activateWeaponPreview = () => {
+          this.hoveredSellWeaponSlotIndex = null;
           this.hoveredWeaponSlotIndex = item.slotIndex;
           this.syncWeaponHoverPreview();
         };
@@ -1164,7 +1315,52 @@ export class ShopUI {
       lockBtn.type = 'button';
       lockBtn.disabled = item.sold;
       lockBtn.title = item.locked ? '取消锁定' : '锁定留到下一夜';
-      lockBtn.addEventListener('click', () => this.callbacks.onToggleLock?.(item.slotIndex));
+      lockBtn.addEventListener('click', () => {
+        this.setEconomyHoverPreview(null);
+        this.callbacks.onToggleLock?.(item.slotIndex);
+      });
+
+      if (!item.sold && vm.canBuy && canLeaveShop(state)) {
+        const shelfEconDelta: ShopEconomyDeltaInput =
+          item.category === 'wick'
+            ? {
+                inkDelta: -item.price,
+                addWick: {
+                  id: item.wickId,
+                  sect: item.sect,
+                  ...(item.secondarySect !== undefined
+                    ? { secondarySect: item.secondarySect }
+                    : {}),
+                  stacks: 0,
+                },
+              }
+            : { inkDelta: -item.price };
+        const activateShelfEcon = () => this.setEconomyHoverPreview(shelfEconDelta);
+        const clearShelfEcon = () => {
+          if (this.hoveredEconomyDelta === shelfEconDelta) {
+            this.setEconomyHoverPreview(null);
+          }
+        };
+        card.addEventListener('mouseenter', activateShelfEcon);
+        card.addEventListener('mouseleave', clearShelfEcon);
+        card.addEventListener('focusin', (ev) => {
+          if (ev?.target === lockBtn) return;
+          activateShelfEcon();
+        });
+        card.addEventListener('focusout', clearShelfEcon);
+        body.addEventListener('mouseenter', activateShelfEcon);
+        buyBtn.addEventListener('mouseenter', activateShelfEcon);
+        buyBtn.addEventListener('focusin', activateShelfEcon);
+        buyBtn.addEventListener('focusout', clearShelfEcon);
+        lockBtn.addEventListener('mouseenter', (ev) => {
+          ev?.stopPropagation?.();
+          clearShelfEcon();
+        });
+        lockBtn.addEventListener('focusin', (ev) => {
+          ev?.stopPropagation?.();
+          clearShelfEcon();
+        });
+      }
 
       actions.append(buyBtn, lockBtn);
       card.appendChild(actions);
@@ -1197,13 +1393,22 @@ export class ShopUI {
     rerollBtn.title = hasPending
       ? '请先完成或跳过当前符牌包/秘籍选择'
       : `本夜已刷新 ${state.rerollCount} 次；下次再刷需 ${nextRerollPrice} 墨（第 3 夜起第 4 刷加速涨价，5 杂共鸣首刷免费）`;
-    rerollBtn.addEventListener('click', () => this.callbacks.onReroll?.());
+    rerollBtn.addEventListener('click', () => {
+      this.setEconomyHoverPreview(null);
+      this.callbacks.onReroll?.();
+    });
+    if (canReroll && rerollPrice > 0) {
+      this.bindEconomyHover(rerollBtn, { inkDelta: -rerollPrice }, true);
+    }
 
     this.shelfFooterEl.append(toast, rerollBtn);
   }
 
   private renderDeckCol(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.deckColBodyEl) return;
+    if (this.hoveredEconomyDelta !== null) {
+      this.setEconomyHoverPreview(null);
+    }
     const doc = this.deckColBodyEl.ownerDocument;
     const vm = buildDeckOverviewViewModel(state, player);
     const hasPending = state.pendingCardPack !== null || state.pendingManualPack !== null;
@@ -1247,7 +1452,11 @@ export class ShopUI {
     addBtn.type = 'button';
     addBtn.disabled = !vm.canAddCard;
     addBtn.title = vm.addCardDisabledReason ?? `花费 ${vm.addCardPrice} 墨滴随机加入 1 张新符牌`;
-    addBtn.addEventListener('click', () => this.callbacks.onAddCard?.());
+    addBtn.addEventListener('click', () => {
+      this.setEconomyHoverPreview(null);
+      this.callbacks.onAddCard?.();
+    });
+    this.bindEconomyHover(addBtn, { inkDelta: -vm.addCardPrice }, vm.canAddCard && vm.addCardPrice > 0);
 
     const incBtn = createEl(
       doc,
@@ -1262,6 +1471,11 @@ export class ShopUI {
       this.deckMode = this.deckMode === 'incinerate' ? 'browse' : 'incinerate';
       this.renderDeckCol(state, player);
     });
+    this.bindEconomyHover(
+      incBtn,
+      { inkDelta: -vm.incineratePrice },
+      this.deckMode !== 'incinerate' && vm.canIncinerate && vm.incineratePrice > 0,
+    );
 
     const dupBtn = createEl(
       doc,
@@ -1278,6 +1492,11 @@ export class ShopUI {
       this.deckMode = this.deckMode === 'duplicate' ? 'browse' : 'duplicate';
       this.renderDeckCol(state, player);
     });
+    this.bindEconomyHover(
+      dupBtn,
+      { inkDelta: -vm.duplicatePrice },
+      this.deckMode !== 'duplicate' && vm.canDuplicate && vm.duplicatePrice > 0,
+    );
     row1.append(addBtn, incBtn, dupBtn);
 
     // 第 2 行：染墨 / 调点 +1 / 调点 -1
@@ -1302,6 +1521,11 @@ export class ShopUI {
       }
       this.renderDeckCol(state, player);
     });
+    this.bindEconomyHover(
+      dyeBtn,
+      { inkDelta: -vm.dyePrice },
+      this.deckMode !== 'dye' && vm.canDye && vm.dyePrice > 0,
+    );
 
     const tuneUpBtn = createEl(
       doc,
@@ -1316,6 +1540,11 @@ export class ShopUI {
       this.deckMode = this.deckMode === 'tune_up' ? 'browse' : 'tune_up';
       this.renderDeckCol(state, player);
     });
+    this.bindEconomyHover(
+      tuneUpBtn,
+      { inkDelta: -vm.tunePrice },
+      this.deckMode !== 'tune_up' && vm.canTune && vm.tunePrice > 0,
+    );
 
     const tuneDownBtn = createEl(
       doc,
@@ -1330,6 +1559,11 @@ export class ShopUI {
       this.deckMode = this.deckMode === 'tune_down' ? 'browse' : 'tune_down';
       this.renderDeckCol(state, player);
     });
+    this.bindEconomyHover(
+      tuneDownBtn,
+      { inkDelta: -vm.tunePrice },
+      this.deckMode !== 'tune_down' && vm.canTune && vm.tunePrice > 0,
+    );
     row2.append(dyeBtn, tuneUpBtn, tuneDownBtn);
 
     // 第 3 行：四色封蜡
@@ -1362,6 +1596,7 @@ export class ShopUI {
         }
         this.renderDeckCol(state, player);
       });
+      this.bindEconomyHover(btn, { inkDelta: -price }, !active && canUseSeal && price > 0);
       row3.appendChild(btn);
     }
     services.append(row1, row2, row3);
@@ -1451,6 +1686,20 @@ export class ShopUI {
 
     const grid = createEl(doc, 'div', 'iw-deck-grid');
     const inActionMode = this.deckMode !== 'browse';
+    const activeDeckModePrice =
+      this.deckMode === 'incinerate'
+        ? vm.incineratePrice
+        : this.deckMode === 'duplicate'
+          ? vm.duplicatePrice
+          : this.deckMode === 'dye'
+            ? vm.dyePrice
+            : this.deckMode === 'tune_up' || this.deckMode === 'tune_down'
+              ? vm.tunePrice
+              : this.deckMode === 'apply_seal'
+                ? vm.sealPrices[this.selectedSeal]
+                : 0;
+    const canAffordActiveDeckMode =
+      !hasPending && activeDeckModePrice > 0 && player.inkDrops >= activeDeckModePrice;
     const craftRecIds =
       inActionMode && craftGuide
         ? new Set(craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [])
@@ -1510,7 +1759,11 @@ export class ShopUI {
       }
 
       if (inActionMode && check.eligible) {
+        if (canAffordActiveDeckMode) {
+          this.bindEconomyHover(cell, { inkDelta: -activeDeckModePrice }, true);
+        }
         cell.addEventListener('click', () => {
+          this.setEconomyHoverPreview(null);
           if (this.deckMode === 'incinerate') {
             this.callbacks.onIncinerateCard?.(card.id);
           } else if (this.deckMode === 'apply_seal') {
@@ -1645,15 +1898,23 @@ export class ShopUI {
           ? pendingReason
           : (sellImpact?.summaryText ?? `出售返还 +${refundInfo.refund} 墨滴`);
         if (!hasPending) {
+          const sellEconDelta: ShopEconomyDeltaInput = {
+            inkDelta: refundInfo.refund,
+            removeWickSlotIndex: idx,
+          };
           const activateSellPreview = () => {
             this.hoveredWickSlotIndex = null;
             this.hoveredSellWickSlotIndex = idx;
             this.syncWickHoverPreview();
+            this.setEconomyHoverPreview(sellEconDelta);
           };
           const clearSellPreview = () => {
             if (this.hoveredSellWickSlotIndex === idx) {
               this.hoveredSellWickSlotIndex = null;
               this.syncWickHoverPreview();
+            }
+            if (this.hoveredEconomyDelta === sellEconDelta) {
+              this.setEconomyHoverPreview(null);
             }
           };
           btn.addEventListener('mouseenter', activateSellPreview);
@@ -1664,6 +1925,7 @@ export class ShopUI {
         btn.addEventListener('click', () => {
           this.hoveredSellWickSlotIndex = null;
           this.syncWickHoverPreview();
+          this.setEconomyHoverPreview(null);
           this.callbacks.onSellWick?.(idx);
         });
         sellRow.appendChild(btn);
@@ -1706,7 +1968,13 @@ export class ShopUI {
         if (this.callbacks.onSellWeapon) {
           const canSellWeapon = player.weapons.length > 1;
           const refundInfo = computeWeaponSellRefund(wp);
-          const sellBtn = createEl(doc, 'button', 'iw-btn-ghost', refundInfo.label);
+          const sellImpact = previewWeaponSellImpact(state, player, i);
+          const sellBtn = createEl(
+            doc,
+            'button',
+            `iw-btn-ghost${!hasPending && canSellWeapon && sellImpact?.hasWarning ? ' is-sell-caution' : ''}`,
+            refundInfo.label,
+          );
           sellBtn.type = 'button';
           sellBtn.style.padding = '1px 4px';
           sellBtn.style.fontSize = '9px';
@@ -1714,9 +1982,36 @@ export class ShopUI {
           sellBtn.title = hasPending
             ? pendingReason
             : canSellWeapon
-              ? `出售此兵刃，返还 +${refundInfo.refund} 墨滴`
+              ? (sellImpact?.summaryText ?? `出售此兵刃，返还 +${refundInfo.refund} 墨滴`)
               : '至少需保留 1 把防身兵刃';
-          sellBtn.addEventListener('click', () => this.callbacks.onSellWeapon?.(i));
+          if (canSellWeapon && !hasPending) {
+            const sellWpEconDelta: ShopEconomyDeltaInput = { inkDelta: refundInfo.refund };
+            const activateWpSell = () => {
+              this.hoveredWeaponSlotIndex = null;
+              this.hoveredSellWeaponSlotIndex = i;
+              this.syncWeaponHoverPreview();
+              this.setEconomyHoverPreview(sellWpEconDelta);
+            };
+            const clearWpSell = () => {
+              if (this.hoveredSellWeaponSlotIndex === i) {
+                this.hoveredSellWeaponSlotIndex = null;
+                this.syncWeaponHoverPreview();
+              }
+              if (this.hoveredEconomyDelta === sellWpEconDelta) {
+                this.setEconomyHoverPreview(null);
+              }
+            };
+            sellBtn.addEventListener('mouseenter', activateWpSell);
+            sellBtn.addEventListener('mouseleave', clearWpSell);
+            sellBtn.addEventListener('focusin', activateWpSell);
+            sellBtn.addEventListener('focusout', clearWpSell);
+          }
+          sellBtn.addEventListener('click', () => {
+            this.hoveredSellWeaponSlotIndex = null;
+            this.syncWeaponHoverPreview();
+            this.setEconomyHoverPreview(null);
+            this.callbacks.onSellWeapon?.(i);
+          });
           rightGroup.appendChild(sellBtn);
         }
 
@@ -2144,7 +2439,15 @@ export class ShopUI {
     this.lastState = null;
     this.lastPlayer = null;
     this.hoveredWeaponSlotIndex = null;
+    this.hoveredSellWeaponSlotIndex = null;
     this.weaponPreviewBannerEl = null;
+    this.inkBalanceEl = null;
+    this.inkBalanceValEl = null;
+    this.interestPillEl = null;
+    this.baseInkBalanceText = '';
+    this.baseInterestPillText = '';
+    this.baseInterestIsMax = false;
+    this.hoveredEconomyDelta = null;
     this.weaponGridEl = null;
     this.weaponSlotEls = [];
     this.prevWeaponsSignature = null;
