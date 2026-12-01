@@ -5,7 +5,10 @@
  * 持久化通过可注入 `StorageLike` 接口解耦，便于纯 Node / Vitest 与浏览器共用。
  */
 
+import type { StarterDeckId } from '../../data/decks';
 import type { WalkerId, WeaponId } from '../contracts';
+
+export type { StarterDeckId };
 
 export const CURRENT_META_SCHEMA_VERSION = 1;
 export const META_SAVE_KEY = 'inkwick_meta_save_v1';
@@ -70,6 +73,7 @@ export interface MetaSaveData {
   readonly unlockedWalkers: readonly WalkerId[];
   readonly unlockedWeapons: readonly WeaponId[];
   readonly unlockedWicks: readonly string[];
+  readonly unlockedDecks: readonly StarterDeckId[];
   readonly unlockedAchievements: readonly string[];
   /** 每名行者已通关的最高灯阶（0 表示未通灯阶 1；通关 k 后解锁 min(10, k+1)） */
   readonly maxClearedTierByWalker: Readonly<Record<WalkerId, number>>;
@@ -163,6 +167,7 @@ export interface AchievementUnlockReward {
   readonly walkers?: readonly WalkerId[];
   readonly weapons?: readonly WeaponId[];
   readonly wicks?: readonly string[];
+  readonly decks?: readonly StarterDeckId[];
 }
 
 export type AchievementCategory = 'milestone' | 'walker' | 'wick' | 'mastery';
@@ -180,6 +185,7 @@ export interface UnlockedPools {
   readonly walkers: ReadonlySet<WalkerId>;
   readonly weapons: ReadonlySet<WeaponId>;
   readonly wicks: ReadonlySet<string>;
+  readonly decks: ReadonlySet<StarterDeckId>;
 }
 
 export type DailyAnomalyId =

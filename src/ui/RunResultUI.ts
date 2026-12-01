@@ -23,6 +23,7 @@ const UNLOCK_KIND_LABELS: Readonly<Record<RunUnlockKind, string>> = {
   walker: '新行者解锁',
   wick: '新灯芯解锁',
   weapon: '新兵刃解锁',
+  deck: '新起始牌组解锁',
 };
 
 /**

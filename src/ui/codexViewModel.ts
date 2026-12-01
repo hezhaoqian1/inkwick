@@ -13,6 +13,7 @@ import {
   SHOP_ITEMS,
   SHOP_WEAPON_SPECS,
   SHOP_WEAPON_SPECS_BY_ID,
+  STARTER_DECKS_BY_ID,
   WALKERS,
   WALKERS_BY_ID,
   WAX_SEALS,
@@ -637,7 +638,7 @@ export interface AchievementProgressView {
 }
 
 export interface AchievementRewardBadge {
-  readonly kind: 'walker' | 'weapon' | 'wick' | 'mastery';
+  readonly kind: 'walker' | 'weapon' | 'wick' | 'deck' | 'mastery';
   readonly label: string;
   readonly detailTitle?: string;
 }
@@ -725,6 +726,16 @@ function formatAchievementRewards(ach: AchievementDefinition): readonly Achievem
         kind: 'wick',
         label: `解锁 ${names.length} 枚并蒂灯芯`,
         detailTitle: names.join(' / '),
+      });
+    }
+  }
+  if (ach.reward.decks && ach.reward.decks.length > 0) {
+    for (const deckId of ach.reward.decks) {
+      const deckDef = STARTER_DECKS_BY_ID[deckId];
+      badges.push({
+        kind: 'deck',
+        label: `解锁牌组 · ${deckDef?.name ?? deckId}`,
+        detailTitle: deckDef?.description,
       });
     }
   }

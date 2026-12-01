@@ -8,6 +8,7 @@ import {
   createCardEngine,
   createDeckState,
   createInitialDeck,
+  createStarterDeck,
   DEFAULT_CAST_COOLDOWN,
   DEFAULT_DRAW_INTERVAL,
   DEFAULT_MAX_HAND_SIZE,
@@ -90,6 +91,55 @@ describe('deck — 初始 40 张牌组与确定性洗牌', () => {
     expect(s1).toEqual(s2);
     expect(s1).not.toEqual(s3);
     expect(JSON.stringify(deck)).toBe(snapshot);
+  });
+
+  it('createStarterDeck 支持素纸全帙 (40张) 与蜡印残帙 (32张 1-8点 · 6枚四色蜡封)，非法 ID 安全回退默认', () => {
+    expect(createStarterDeck('standard_40')).toEqual(createInitialDeck());
+    expect(createStarterDeck('unknown_deck' as unknown as 'standard_40')).toEqual(createInitialDeck());
+    expect(createStarterDeck('toString' as unknown as 'standard_40')).toEqual(createInitialDeck());
+
+    const waxDeck = createStarterDeck('wax_sealed_32');
+    expect(waxDeck).toHaveLength(32);
+
+    const ids = new Set<string>();
+    const byElement: Record<string, number[]> = { ember: [], frost: [], thunder: [], shadow: [] };
+    const sealCounts: Record<string, number> = {
+      none: 0,
+      cinnabar: 0,
+      gold_wax: 0,
+      glaze: 0,
+      ink_seal: 0,
+    };
+
+    for (const card of waxDeck) {
+      ids.add(card.id);
+      expect(card.rank).toBeGreaterThanOrEqual(1);
+      expect(card.rank).toBeLessThanOrEqual(8);
+      byElement[card.element]!.push(card.rank);
+      sealCounts[card.seal] = (sealCounts[card.seal] ?? 0) + 1;
+    }
+
+    expect(ids.size).toBe(32);
+    for (const el of ELEMENTS) {
+      expect(byElement[el]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+    expect(sealCounts).toEqual({
+      none: 26,
+      cinnabar: 1,
+      gold_wax: 1,
+      glaze: 2,
+      ink_seal: 2,
+    });
+
+    // 与 CardEngine 确定性无缝协作：首抽 5 张后剩余抽牌堆恰为 27 张
+    const engineA = createCardEngine({ deck: waxDeck, rng: new SeededRng('wax-32-seed') });
+    const engineB = createCardEngine({ deck: waxDeck, rng: new SeededRng('wax-32-seed') });
+    engineA.resetForNight(waxDeck, new SeededRng('wax-32-seed'));
+    engineB.resetForNight(waxDeck, new SeededRng('wax-32-seed'));
+    engineA.drawCards(5, 8, new SeededRng('wax-32-draw'));
+    engineB.drawCards(5, 8, new SeededRng('wax-32-draw'));
+    expect(engineA.getHand()).toEqual(engineB.getHand());
+    expect(engineA.getDrawPileCount()).toBe(27);
   });
 });
 

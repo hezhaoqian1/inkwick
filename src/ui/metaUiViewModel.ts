@@ -1,12 +1,17 @@
 import {
+  DEFAULT_STARTER_DECK_ID,
   ELEMENT_META,
   HAND_BASE_STATS,
   SECTS,
   SHOP_WEAPON_SPECS_BY_ID,
+  STARTER_DECKS,
+  STARTER_DECKS_BY_ID,
   WALKERS,
   WALKERS_BY_ID,
   WICKS_BY_ID,
   formatWeaponTierStatSummary,
+  type StarterDeckDefinition,
+  type StarterDeckId,
   type WalkerDefinition,
 } from '../data';
 import {
@@ -95,7 +100,15 @@ export interface DailyChallengeViewInfo {
   readonly bestScore: number | null;
 }
 
-export type RunUnlockKind = 'achievement' | 'walker' | 'wick' | 'weapon';
+export interface StarterDeckCardViewModel {
+  readonly deck: StarterDeckDefinition;
+  readonly unlocked: boolean;
+  readonly isSelected: boolean;
+  readonly summaryChip: string;
+  readonly unlockHint: string;
+}
+
+export type RunUnlockKind = 'achievement' | 'walker' | 'wick' | 'weapon' | 'deck';
 
 export interface RunUnlockReward {
   readonly kind: RunUnlockKind;
@@ -295,6 +308,33 @@ export function buildWalkerSelectCards(
   });
 }
 
+/** 构建起始牌组选择卡片视图模型（素纸全帙永远保底解锁；选中未解锁牌组时自动回退素纸全帙） */
+export function buildStarterDeckSelectCards(
+  unlockedDeckIds: ReadonlySet<StarterDeckId> | undefined,
+  selectedDeckId: StarterDeckId,
+): readonly StarterDeckCardViewModel[] {
+  const effectiveSelectedId: StarterDeckId =
+    selectedDeckId === DEFAULT_STARTER_DECK_ID || Boolean(unlockedDeckIds?.has(selectedDeckId))
+      ? selectedDeckId
+      : DEFAULT_STARTER_DECK_ID;
+
+  return STARTER_DECKS.map((deck) => {
+    const unlocked =
+      deck.id === DEFAULT_STARTER_DECK_ID || Boolean(unlockedDeckIds?.has(deck.id));
+    const summaryChip =
+      deck.sealCount > 0
+        ? `${deck.cardCount} 张 · ${deck.rankRangeLabel} · ${deck.sealCount} 蜡封`
+        : `${deck.cardCount} 张 · ${deck.rankRangeLabel}`;
+    return {
+      deck,
+      unlocked,
+      isSelected: deck.id === effectiveSelectedId,
+      summaryChip,
+      unlockHint: deck.unlockCondition.label,
+    };
+  });
+}
+
 /** 构建兵刃 T1–T4 彩阶快照（供战中 Tab 抽屉与结算卷轴复盘共用，100% 复用 SHOP_WEAPON_SPECS） */
 export function buildWeaponBuildSnapshot(
   weapons: readonly WeaponInstance[] | undefined,
@@ -428,10 +468,18 @@ export function computeNextUnlockGoals(
     } else if (ach.reward.weapons && ach.reward.weapons.length > 0) {
       rewardKind = 'weapon';
       const wpName = SHOP_WEAPON_SPECS_BY_ID[ach.reward.weapons[0]!]?.name ?? ach.reward.weapons[0]!;
-      rewardTitle =
-        ach.reward.wicks && ach.reward.wicks.length > 0
-          ? `解锁 ${wpName} + ${ach.reward.wicks.length} 并蒂`
-          : `解锁兵刃 · ${wpName}`;
+      if (ach.reward.decks && ach.reward.decks.length > 0) {
+        const dkName = STARTER_DECKS_BY_ID[ach.reward.decks[0]!]?.name ?? ach.reward.decks[0]!;
+        rewardTitle = `解锁 ${wpName} + ${dkName}`;
+      } else if (ach.reward.wicks && ach.reward.wicks.length > 0) {
+        rewardTitle = `解锁 ${wpName} + ${ach.reward.wicks.length} 并蒂`;
+      } else {
+        rewardTitle = `解锁兵刃 · ${wpName}`;
+      }
+    } else if (ach.reward.decks && ach.reward.decks.length > 0) {
+      rewardKind = 'deck';
+      const dkName = STARTER_DECKS_BY_ID[ach.reward.decks[0]!]?.name ?? ach.reward.decks[0]!;
+      rewardTitle = `解锁牌组 · ${dkName}`;
     } else if (ach.reward.wicks && ach.reward.wicks.length > 0) {
       rewardKind = 'wick';
       const wkName = WICKS_BY_ID[ach.reward.wicks[0]!]?.name ?? ach.reward.wicks[0]!;
@@ -593,7 +641,13 @@ export function computeNextUnlockGoals(
 
     const ratio = Number(Math.max(0, Math.min(0.99, current / Math.max(1, target))).toFixed(3));
     const rewardBoost =
-      rewardKind === 'walker' ? 0.14 : rewardKind === 'weapon' ? 0.12 : rewardKind === 'wick' ? 0.05 : 0;
+      rewardKind === 'walker'
+        ? 0.14
+        : rewardKind === 'weapon' || rewardKind === 'deck'
+          ? 0.12
+          : rewardKind === 'wick'
+            ? 0.05
+            : 0;
     const crossRunBoost = isCrossRun && current > 0 ? 0.18 : 0;
     const unobservedPenalty = !observed ? -0.18 : 0;
 

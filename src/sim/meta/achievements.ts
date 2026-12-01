@@ -1,6 +1,13 @@
 import type { WalkerId, WeaponId } from '../contracts';
+import {
+  ALL_STARTER_DECK_IDS,
+  INITIAL_UNLOCKED_DECKS,
+  type StarterDeckId,
+} from '../../data/decks';
 import { WALKERS } from '../../data/walkers';
 import { DUAL_SECT_WICKS, WICKS } from '../../data/wicks';
+
+export { ALL_STARTER_DECK_IDS, INITIAL_UNLOCKED_DECKS };
 import { clampLampTier } from './lampTiers';
 import type {
   AchievementDefinition,
@@ -80,6 +87,7 @@ export const ACHIEVEMENTS: readonly AchievementDefinition[] = [
     category: 'milestone',
     reward: {
       weapons: ['incense_burner'],
+      decks: ['wax_sealed_32'],
     },
     check: (run) => run.nightsCleared >= 5 || run.victory,
   },
@@ -212,6 +220,7 @@ export interface RecordRunResultOutput {
   readonly newlyUnlockedWalkers: readonly WalkerId[];
   readonly newlyUnlockedWeapons: readonly WeaponId[];
   readonly newlyUnlockedWicks: readonly string[];
+  readonly newlyUnlockedDecks: readonly StarterDeckId[];
   /** 若本局通关刷新了该行者的最高通关灯阶，返回新灯阶；否则为 null */
   readonly newMaxClearedTier: number | null;
 }
@@ -257,11 +266,13 @@ export function recordRunResult(
   const walkerSet = new Set<WalkerId>(save.unlockedWalkers);
   const weaponSet = new Set<WeaponId>(save.unlockedWeapons);
   const wickSet = new Set<string>(save.unlockedWicks);
+  const deckSet = new Set<StarterDeckId>(save.unlockedDecks ?? INITIAL_UNLOCKED_DECKS);
 
   const newlyUnlockedAchievements: string[] = [];
   const newlyUnlockedWalkers: WalkerId[] = [];
   const newlyUnlockedWeapons: WeaponId[] = [];
   const newlyUnlockedWicks: string[] = [];
+  const newlyUnlockedDecks: StarterDeckId[] = [];
 
   for (let i = 0; i < ACHIEVEMENTS.length; i++) {
     const ach = ACHIEVEMENTS[i]!;
@@ -299,6 +310,14 @@ export function recordRunResult(
         }
       }
     }
+    if (ach.reward.decks) {
+      for (const dk of ach.reward.decks) {
+        if (!deckSet.has(dk)) {
+          deckSet.add(dk);
+          newlyUnlockedDecks.push(dk);
+        }
+      }
+    }
   }
 
   const prevClearedTier = save.maxClearedTierByWalker[run.walkerId] ?? 0;
@@ -321,6 +340,7 @@ export function recordRunResult(
     unlockedWalkers: Array.from(walkerSet),
     unlockedWeapons: Array.from(weaponSet),
     unlockedWicks: Array.from(wickSet),
+    unlockedDecks: Array.from(deckSet),
     unlockedAchievements: Array.from(achievementSet),
     maxClearedTierByWalker: nextClearedMap,
     lifetimeStats: nextLifetime,
@@ -332,13 +352,14 @@ export function recordRunResult(
     newlyUnlockedWalkers,
     newlyUnlockedWeapons,
     newlyUnlockedWicks,
+    newlyUnlockedDecks,
     newMaxClearedTier,
   };
 }
 
 /**
  * 获取当前可用解锁池（供选人、夜市货架与无头平衡模拟器调用）。
- * 传入 `{ unlockAllOverride: true }` 时返回全量 6 行者 / 8 武器 / 40 灯芯。
+ * 传入 `{ unlockAllOverride: true }` 时返回全量 6 行者 / 8 武器 / 40 灯芯 / 全部起始牌组。
  */
 export function getUnlockedPools(
   save: MetaSaveData,
@@ -349,6 +370,7 @@ export function getUnlockedPools(
       walkers: new Set<WalkerId>(ALL_WALKER_IDS),
       weapons: new Set<WeaponId>(ALL_WEAPON_IDS),
       wicks: new Set<string>(ALL_WICK_IDS),
+      decks: new Set<StarterDeckId>(ALL_STARTER_DECK_IDS),
     };
   }
 
@@ -356,5 +378,6 @@ export function getUnlockedPools(
     walkers: new Set<WalkerId>(save.unlockedWalkers),
     weapons: new Set<WeaponId>(save.unlockedWeapons),
     wicks: new Set<string>(save.unlockedWicks),
+    decks: new Set<StarterDeckId>(save.unlockedDecks ?? INITIAL_UNLOCKED_DECKS),
   };
 }

@@ -1,12 +1,15 @@
 import {
+  DEFAULT_STARTER_DECK_ID,
   ELEMENT_META,
   HAND_BASE_STATS,
   PLAYER_STAT_BOUNDS,
   SECTS,
+  STARTER_DECKS_BY_ID,
   WALKERS_BY_ID,
   WICKS_BY_ID,
+  type StarterDeckId,
 } from '../data';
-import { CardEngine, DEFAULT_OPENING_DRAW_COUNT } from '../sim/cards';
+import { CardEngine, DEFAULT_OPENING_DRAW_COUNT, createStarterDeck } from '../sim/cards';
 import { SeededRng } from '../sim/core/rng';
 import { MAX_WICK_SLOTS, type Card, type WalkerId, type WickState } from '../sim/contracts';
 import {
@@ -89,7 +92,7 @@ export interface CardsPreviewStageHandle {
   loadBuildPreset(presetId: PreviewBuildPresetId): void;
   toggleDevBar(force?: boolean): boolean;
   isDevBarVisible(): boolean;
-  openWalkerModal(): void;
+  openWalkerModal(override?: { readonly unlockedDeckIds?: ReadonlySet<StarterDeckId> }): void;
   openCodexModal(initialTab?: CodexTabId): void;
   openSettingsModal(): void;
   openRunResultModal(victory?: boolean): void;
@@ -133,21 +136,25 @@ export function mountCardsPreviewStage(
   let devBarVisible = options.showDevBarInitially === true;
   let currentLampRank = 1;
   let currentRunMode: 'standard' | 'daily' = 'standard';
+  let currentDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
   let currentSeedText = String(baseSeed);
   let runCounter = 0;
 
   const buildPreviewPlayer = (
     walkerId: WalkerId,
     blessedWickId?: string,
+    starterDeckId?: StarterDeckId,
   ): ShopPlayerSnapshot => {
     const basePlayer = createInitialShopPlayer(walkerId, 115);
-    const starterDeck: Card[] = basePlayer.deck.map((card, idx) => {
-      if (idx === 6) return { ...card, seal: 'cinnabar' };
-      if (idx === 16) return { ...card, seal: 'gold_wax' };
-      if (idx === 26) return { ...card, seal: 'glaze' };
-      if (idx === 31) return { ...card, seal: 'ink_seal' };
-      return card;
-    });
+    const starterDeck: Card[] = starterDeckId
+      ? createStarterDeck(starterDeckId)
+      : basePlayer.deck.map((card, idx) => {
+          if (idx === 6) return { ...card, seal: 'cinnabar' };
+          if (idx === 16) return { ...card, seal: 'gold_wax' };
+          if (idx === 26) return { ...card, seal: 'glaze' };
+          if (idx === 31) return { ...card, seal: 'ink_seal' };
+          return card;
+        });
 
     const baseWicks: WickState[] = [
       { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
@@ -787,6 +794,7 @@ export function mountCardsPreviewStage(
     'frost_wanderer',
     'thunder_disciple',
   ]);
+  const previewUnlockedDecks = new Set<StarterDeckId>(['standard_40', 'wax_sealed_32']);
   const previewHighestLampByWalker: Partial<Record<WalkerId, number>> = {
     lantern_bearer: 9,
     book_burner: 4,
@@ -952,8 +960,8 @@ export function mountCardsPreviewStage(
     syncCombatUI();
   }
 
-  function openWalkerModal(): void {
-    if (walkerModalOpen) {
+  function openWalkerModal(override?: { readonly unlockedDeckIds?: ReadonlySet<StarterDeckId> }): void {
+    if (walkerModalOpen && !override) {
       closeWalkerModal();
       return;
     }
@@ -967,9 +975,11 @@ export function mountCardsPreviewStage(
     walkerModalLayer.style.display = '';
     walkerSelectUI.update({
       unlockedWalkerIds: previewUnlockedWalkers,
+      unlockedDeckIds: override?.unlockedDeckIds ?? previewUnlockedDecks,
       highestClearedLampByWalker: previewHighestLampByWalker,
       dailyChallenge: dailyViewInfo,
       initialWalkerId: player.walkerId,
+      initialDeckId: currentDeckId,
       initialMode: currentRunMode,
       initialLampRank: currentLampRank,
       initialSeed: currentSeedText,
@@ -1053,6 +1063,11 @@ export function mountCardsPreviewStage(
   function applyRunStart(payload: RunStartPayload): void {
     currentRunMode = payload.mode;
     currentLampRank = payload.lampRank;
+    const effectiveDeckId: StarterDeckId =
+      payload.mode === 'daily'
+        ? DEFAULT_STARTER_DECK_ID
+        : (payload.starterDeckId ?? DEFAULT_STARTER_DECK_ID);
+    currentDeckId = effectiveDeckId;
     const effectiveSeed =
       payload.customSeed ??
       (payload.mode === 'daily'
@@ -1064,6 +1079,7 @@ export function mountCardsPreviewStage(
     player = buildPreviewPlayer(
       payload.walkerId,
       payload.mode === 'daily' ? dailyCfg.blessingWickId : undefined,
+      effectiveDeckId,
     );
     night = 1;
     simTick = 0;
@@ -1080,9 +1096,17 @@ export function mountCardsPreviewStage(
     shopOpenedForNight = night;
     economySettledForNight = mode === 'shop' ? night : 0;
 
+    avatarEl.textContent = WALKERS_BY_ID[payload.walkerId].name.slice(0, 1);
+    handUI.clearSelection();
+    scoreAnim.clear();
+
     const walkerName = WALKERS_BY_ID[payload.walkerId].name;
+    const deckSuffix =
+      effectiveDeckId !== DEFAULT_STARTER_DECK_ID
+        ? ` · ${STARTER_DECKS_BY_ID[effectiveDeckId].name}`
+        : '';
     const modeSuffix = payload.mode === 'daily' ? ' · 每日挑战' : '';
-    shopUI.setToast(`已启程「${walkerName}」· 灯阶 ${payload.lampRank}${modeSuffix}`);
+    shopUI.setToast(`已启程「${walkerName}」${deckSuffix} · 灯阶 ${payload.lampRank}${modeSuffix}`);
 
     closeWalkerModal();
     if (mode === 'shop') {

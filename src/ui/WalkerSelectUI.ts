@@ -1,9 +1,16 @@
-import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import {
+  DEFAULT_STARTER_DECK_ID,
+  STARTER_DECKS_BY_ID,
+  WALKERS_BY_ID,
+  WICKS_BY_ID,
+  type StarterDeckId,
+} from '../data';
 import type { WalkerId } from '../sim/contracts';
 import {
   DEFAULT_LAMP_RANK_MODIFIERS,
   MAX_LAMP_RANK,
   MIN_LAMP_RANK,
+  buildStarterDeckSelectCards,
   buildWalkerSelectCards,
   clampLampRank,
   getCumulativeLampModifiers,
@@ -22,10 +29,13 @@ import {
 
 export interface WalkerSelectUIState {
   readonly unlockedWalkerIds: ReadonlySet<WalkerId>;
+  /** 可选已解锁起始牌组集合（缺省时仅解锁默认「素纸全帙」） */
+  readonly unlockedDeckIds?: ReadonlySet<StarterDeckId>;
   readonly highestClearedLampByWalker: Readonly<Partial<Record<WalkerId, number>>>;
   readonly lampRankModifiers?: readonly LampRankModifierInfo[];
   readonly dailyChallenge?: DailyChallengeViewInfo | null;
   readonly initialWalkerId?: WalkerId;
+  readonly initialDeckId?: StarterDeckId;
   readonly initialMode?: RunStartMode;
   readonly initialLampRank?: number;
   readonly initialSeed?: string;
@@ -34,6 +44,8 @@ export interface WalkerSelectUIState {
 export interface RunStartPayload {
   readonly mode: RunStartMode;
   readonly walkerId: WalkerId;
+  /** 选定的起始牌组（标准局透传已解锁选择，每日挑战固定 `'standard_40'`） */
+  readonly starterDeckId?: StarterDeckId;
   readonly lampRank: number;
   /** null 表示随机种子；每日挑战时自动填入 dailyChallenge.seed */
   readonly customSeed: string | null;
@@ -61,6 +73,7 @@ export class WalkerSelectUI {
 
   private mode: RunStartMode = 'standard';
   private selectedWalkerId: WalkerId = 'lantern_bearer';
+  private selectedDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
   private selectedLampRank = 1;
   private seedInputValue = '';
   private lastState: WalkerSelectUIState | null = null;
@@ -150,10 +163,19 @@ export class WalkerSelectUI {
     if (isFirstInit) {
       if (state.initialMode) this.mode = state.initialMode;
       if (state.initialWalkerId) this.selectedWalkerId = state.initialWalkerId;
+      if (state.initialDeckId) this.selectedDeckId = state.initialDeckId;
       if (state.initialLampRank !== undefined) {
         this.selectedLampRank = clampLampRank(state.initialLampRank, MAX_LAMP_RANK);
       }
       if (state.initialSeed !== undefined) this.seedInputValue = state.initialSeed;
+    }
+
+    // 若当前选中牌组未在最新存档解锁池中，自动安全回退默认素纸全帙
+    if (
+      this.selectedDeckId !== DEFAULT_STARTER_DECK_ID &&
+      !state.unlockedDeckIds?.has(this.selectedDeckId)
+    ) {
+      this.selectedDeckId = DEFAULT_STARTER_DECK_ID;
     }
 
     if (this.mode === 'daily' && !state.dailyChallenge) {
@@ -299,6 +321,7 @@ export class WalkerSelectUI {
       dailyCard.append(
         dTitle,
         createEl(doc, 'div', undefined, `固定行者：${dailyWalker.name}（${dailyWalker.roleTag}）`),
+        createEl(doc, 'div', undefined, '固定牌组：素纸全帙（标准 40 张，全服同卷公平竞速）'),
         createEl(doc, 'div', 'iw-num', `固定灯阶：第 ${daily.lampRank} 阶 · 种子 ${daily.seed}`),
         createEl(
           doc,
@@ -342,6 +365,7 @@ export class WalkerSelectUI {
         this.callbacks.onStartRun?.({
           mode: 'daily',
           walkerId: daily.walkerId,
+          starterDeckId: DEFAULT_STARTER_DECK_ID,
           lampRank: daily.lampRank,
           customSeed: daily.seed,
           dailyChallengeDateUtc: daily.dateUtc,
@@ -377,6 +401,58 @@ export class WalkerSelectUI {
     selectedDesc.style.color = '#D8CEBC';
     selectedDesc.style.marginTop = '3px';
     selectedHead.append(selectedTitle, selectedDesc);
+
+    // 起始牌组选择器（标准 40 张 vs 成就解锁 32 张蜡印残帙）
+    const deckCards = buildStarterDeckSelectCards(state.unlockedDeckIds, this.selectedDeckId);
+    const activeDeckVm =
+      deckCards.find((d) => d.deck.id === this.selectedDeckId && d.unlocked) ?? deckCards[0]!;
+    this.selectedDeckId = activeDeckVm.deck.id;
+
+    const deckTitle = createEl(
+      doc,
+      'h3',
+      'iw-sb-h3',
+      `选择起始牌组（当前：${activeDeckVm.deck.name} · ${activeDeckVm.summaryChip}）`,
+    );
+    const deckGrid = createEl(doc, 'div', 'iw-deck-grid');
+    for (const dvm of deckCards) {
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-deck-card${dvm.isSelected ? ' is-selected' : ''}${!dvm.unlocked ? ' is-locked' : ''}`,
+      );
+      btn.type = 'button';
+      btn.dataset.deckId = dvm.deck.id;
+      btn.style.setProperty('--deck-accent', dvm.deck.accentColor);
+      btn.disabled = !dvm.unlocked;
+      btn.title = dvm.unlocked ? dvm.deck.description : dvm.unlockHint;
+
+      const dHead = createEl(doc, 'div', 'iw-deck-card-head');
+      dHead.append(
+        createEl(doc, 'span', 'iw-deck-card-name', dvm.deck.name),
+        createEl(doc, 'span', 'iw-deck-card-tag', dvm.deck.roleTag),
+      );
+      const dMeta = createEl(doc, 'div', 'iw-deck-card-meta', dvm.summaryChip);
+      const dLines = createEl(doc, 'div', 'iw-deck-card-lines');
+      if (dvm.unlocked) {
+        dLines.append(
+          createEl(doc, 'div', 'iw-trait-pro', `+ ${dvm.deck.pros[0] ?? ''}`),
+          createEl(doc, 'div', 'iw-trait-con', `- ${dvm.deck.cons[0] ?? ''}`),
+        );
+      } else {
+        dLines.append(
+          createEl(doc, 'div', 'iw-deck-lock-note', `未解锁：${dvm.unlockHint}`),
+        );
+      }
+
+      btn.append(dHead, dMeta, dLines);
+      btn.addEventListener('click', () => {
+        if (!dvm.unlocked) return;
+        this.selectedDeckId = dvm.deck.id;
+        this.renderConfigPanel(state);
+      });
+      deckGrid.appendChild(btn);
+    }
 
     // 灯阶 1-10 网格选择器
     const lampTitle = createEl(
@@ -428,12 +504,16 @@ export class WalkerSelectUI {
     });
     seedBox.append(seedInput, clearSeedBtn);
 
+    const deckSuffix =
+      activeDeckVm.deck.id !== DEFAULT_STARTER_DECK_ID
+        ? ` · ${STARTER_DECKS_BY_ID[activeDeckVm.deck.id].name}`
+        : '';
     const startBtn = createEl(
       doc,
       'button',
       'iw-primary-cta',
       activeVm.unlocked
-        ? `提灯入夜 · ${activeVm.walker.name}（${safeRank} 阶）→`
+        ? `提灯入夜 · ${activeVm.walker.name}${deckSuffix}（${safeRank} 阶）→`
         : `尚未解锁：${activeVm.unlockHint}`,
     );
     startBtn.type = 'button';
@@ -443,12 +523,23 @@ export class WalkerSelectUI {
       this.callbacks.onStartRun?.({
         mode: 'standard',
         walkerId: activeVm.walker.id,
+        starterDeckId: activeDeckVm.deck.id,
         lampRank: safeRank,
         customSeed: normalizeSeedInput(this.seedInputValue),
       });
     });
 
-    this.configPanelEl.append(selectedHead, lampTitle, lampGrid, lampList, seedTitle, seedBox, startBtn);
+    this.configPanelEl.append(
+      selectedHead,
+      deckTitle,
+      deckGrid,
+      lampTitle,
+      lampGrid,
+      lampList,
+      seedTitle,
+      seedBox,
+      startBtn,
+    );
   }
 
   private buildLampModifierList(

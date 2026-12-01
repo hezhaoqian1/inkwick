@@ -175,12 +175,98 @@ const INKWICK_META_UI_CSS = `
 .iw-config-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 10px 13px;
   border-radius: 8px;
   background: rgba(233, 225, 207, 0.04);
   border: 1px solid rgba(233, 225, 207, 0.16);
   overflow-y: auto;
+}
+.iw-deck-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.iw-deck-card {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  padding: 7px 8px 7px 11px;
+  border-radius: 7px;
+  background: rgba(21, 18, 14, 0.72);
+  border: 1.5px solid rgba(233, 225, 207, 0.22);
+  color: ${UI_THEME.inkText};
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  transition: border-color 130ms ease, background 130ms ease;
+}
+.iw-deck-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--deck-accent, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-deck-card:hover:not(:disabled) {
+  background: rgba(233, 225, 207, 0.09);
+  border-color: rgba(242, 179, 91, 0.55);
+}
+.iw-deck-card.is-selected {
+  background: rgba(242, 179, 91, 0.13);
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.45);
+}
+.iw-deck-card.is-locked {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.iw-deck-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.iw-deck-card-name {
+  font-size: 13px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-deck-card-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(233, 225, 207, 0.12);
+  color: #E6DCC8;
+  white-space: nowrap;
+}
+.iw-deck-card-meta {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: ${UI_THEME.lanternWarm};
+  font-variant-numeric: tabular-nums;
+}
+.iw-deck-card-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.iw-deck-lock-note {
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: rgba(21, 18, 14, 0.85);
+  border: 1px dashed rgba(242, 179, 91, 0.45);
+  color: ${UI_THEME.lanternWarm};
+  line-height: 1.3;
 }
 .iw-lamp-grid {
   display: grid;

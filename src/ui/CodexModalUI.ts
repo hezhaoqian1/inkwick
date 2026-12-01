@@ -1679,7 +1679,7 @@ export class CodexModalUI {
     const overviewTop = createEl(doc, 'div', 'iw-codex-ach-overview-top');
     const progressTitle = this.state.unlockedAchievementIds
       ? `成就达成进度：${initial.unlockedCount} / ${initial.totalCount} 项（${initial.completionPct}%）`
-      : `全部局外成就总览（共 ${initial.totalCount} 项 · 解锁 5 位行者、2 把兵刃与 8 枚灯芯）`;
+      : `全部局外成就总览（共 ${initial.totalCount} 项 · 解锁 5 位行者、1 套起始牌组、2 把兵刃与 8 枚灯芯）`;
     overviewTop.append(
       createEl(doc, 'span', undefined, progressTitle),
       createEl(
