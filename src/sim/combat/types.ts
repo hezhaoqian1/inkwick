@@ -119,6 +119,8 @@ export interface EnemyEntity {
   reflectHitCount: number;
   /** Reflecting affix: internal cooldown remaining in seconds */
   reflectCooldown: number;
+  /** Reflecting affix: remaining silence duration (s) after a made-hand spell break (N8+) */
+  reflectSilenceTimer?: number;
   /** Internal flag: true when lantern_ghost self-destructed via fuse detonation */
   selfDestructed?: boolean;
   /** True for Boss-Night Elite Vanguard Commanders (Nights 7/14/20) */
@@ -258,6 +260,7 @@ export type ShockwaveKind =
   | 'bronze_bell'
   | 'ember_blast'
   | 'lantern_blast'
+  | 'lantern_counter_blast'
   | 'lantern_cinder_burst'
   | 'inkstone_slam'
   | 'gong_pulse'
@@ -265,6 +268,7 @@ export type ShockwaveKind =
   | 'ink_tide_surge'
   | 'guiding_lantern_burst'
   | 'ink_wellspring_burst'
+  | 'reflect_silenced'
   | 'boss_verdict_ring'
   | 'boss_verdict_cross'
   | 'boss_seal_collapse'

@@ -189,6 +189,15 @@ const WATCHMAN_HASTE_SPEED_MULT = 1.45;
 const REFLECTING_HIT_THRESHOLD = 3;
 const REFLECTING_COOLDOWN_SEC = 1.5;
 
+// --- Midgame Tactical Counterplay (N8+): Reflecting Silence + Lantern Ghost Friendly-Fire Blast ---
+export const MIDGAME_COUNTERPLAY_MIN_NIGHT = 8;
+export const REFLECT_SILENCE_DURATION_SEC = 3.5;
+export const LANTERN_GHOST_COUNTER_BLAST_RADIUS = 135;
+export const LANTERN_GHOST_COUNTER_BLAST_HP_FRAC = 0.72;
+export const LANTERN_GHOST_COUNTER_BLAST_KNOCKBACK = 240;
+export const LANTERN_GHOST_COUNTER_BLAST_BURN_SEC = 1.8;
+export const LANTERN_GHOST_FUSE_KNOCKBACK_MULT = 1.35;
+
 // --- M2b Night 14 Multi-Phase Arena-Hazard Boss: Thousand Lantern Pavilion (千灯阁) ---
 
 export const THOUSAND_LANTERNS_ID = 'thousand_lantern_pavilion' as const;
@@ -550,6 +559,7 @@ interface DamageEnemyOpts {
   readonly knockback: number;
   readonly fromProjectile?: boolean;
   readonly isReflectedProjectile?: boolean;
+  readonly suppressReflecting?: boolean;
 }
 
 interface PendingSplitSpawn {
@@ -583,6 +593,13 @@ interface PendingFrostShatter {
   readonly x: number;
   readonly y: number;
   readonly radius: number;
+  readonly damage: number;
+}
+
+interface PendingLanternCounterBlast {
+  readonly sourceId: number;
+  readonly x: number;
+  readonly y: number;
   readonly damage: number;
 }
 
@@ -979,6 +996,8 @@ export class CombatSim {
   private readonly emberDetonatedIds = new Set<number>();
   private readonly pendingEmberDetonations: PendingEmberDetonation[] = [];
   private readonly emberDetonateBuf: EnemyEntity[] = [];
+  private readonly pendingLanternCounterBlasts: PendingLanternCounterBlast[] = [];
+  private readonly lanternCounterBlastBuf: EnemyEntity[] = [];
   private readonly preCastFrozenIds = new Set<number>();
   private readonly frostShatteredIds = new Set<number>();
   private readonly pendingFrostShatters: PendingFrostShatter[] = [];
@@ -1680,6 +1699,8 @@ export class CombatSim {
     this.emberDetonatedIds.clear();
     this.pendingEmberDetonations.length = 0;
     this.emberDetonateBuf.length = 0;
+    this.pendingLanternCounterBlasts.length = 0;
+    this.lanternCounterBlastBuf.length = 0;
     this.preCastFrozenIds.clear();
     this.frostShatteredIds.clear();
     this.pendingFrostShatters.length = 0;
@@ -1778,6 +1799,8 @@ export class CombatSim {
     this.emberDetonatedIds.clear();
     this.pendingEmberDetonations.length = 0;
     this.emberDetonateBuf.length = 0;
+    this.pendingLanternCounterBlasts.length = 0;
+    this.lanternCounterBlastBuf.length = 0;
     this.preCastFrozenIds.clear();
     this.frostShatteredIds.clear();
     this.pendingFrostShatters.length = 0;
@@ -2654,6 +2677,9 @@ export class CombatSim {
       h = fnvMixInt32(h, Math.round(e.chargeDirY * 1000));
       h = fnvMixInt32(h, e.reflectHitCount);
       h = fnvMixInt32(h, Math.round(e.reflectCooldown * 1000));
+      if (e.reflectSilenceTimer !== undefined && e.reflectSilenceTimer > 0) {
+        h = fnvMixInt32(h, Math.round(e.reflectSilenceTimer * 1000));
+      }
       if (e.isVanguard) {
         h = fnvMixInt32(h, 1);
         h = fnvMixInt32(h, Math.round((e.barrageCooldown ?? 0) * 100));
@@ -3060,6 +3086,7 @@ export class CombatSim {
       clampDamagePct(p.stats.damagePct);
 
     const triggers = 1 + Math.max(0, breakdown.retriggerCount);
+    const isMadeHandSpell = breakdown.handType !== 'high_card';
     let totalLifestealDamage = 0;
     let maxThunderHopsThisCast = -1;
 
@@ -3128,6 +3155,7 @@ export class CombatSim {
               anchorY,
               340,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
             if (frostShatterActive && dealt > 0) {
@@ -3138,6 +3166,7 @@ export class CombatSim {
                 e,
                 anchorX,
                 anchorY,
+                isMadeHandSpell,
               );
             }
             if (isFrozen) {
@@ -3184,6 +3213,7 @@ export class CombatSim {
                     struck,
                     struck.x,
                     struck.y,
+                    isMadeHandSpell,
                   );
                 }
                 this.applyBurnToEnemy(
@@ -3219,6 +3249,7 @@ export class CombatSim {
                     struck.y,
                     180,
                     shadowOvercritKeystone,
+                    isMadeHandSpell,
                   );
                   totalLifestealDamage += dealt;
                   if (emberDetonateActive && dealt > 0 && target.hp > 0) {
@@ -3226,6 +3257,7 @@ export class CombatSim {
                       target,
                       struck.x,
                       struck.y,
+                      isMadeHandSpell,
                     );
                   }
                 }
@@ -3248,6 +3280,7 @@ export class CombatSim {
             frozenMult,
             thunderBounceKeystone,
             shadowOvercritKeystone,
+            isMadeHandSpell,
           );
           totalLifestealDamage += chain.totalDamage;
           if (chain.hopsExecuted > maxThunderHopsThisCast) {
@@ -3282,6 +3315,7 @@ export class CombatSim {
               anchorY,
               210,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
             if (emberDetonateActive && dealt > 0 && e.hp > 0) {
@@ -3289,6 +3323,7 @@ export class CombatSim {
                 e,
                 anchorX,
                 anchorY,
+                isMadeHandSpell,
               );
             }
             this.applyBurnToEnemy(
@@ -3355,6 +3390,7 @@ export class CombatSim {
                     struck.y,
                     110,
                     shadowOvercritKeystone,
+                    isMadeHandSpell,
                   );
                   totalLifestealDamage += dealt;
                   if (frostShatterActive && dealt > 0) {
@@ -3369,6 +3405,7 @@ export class CombatSim {
               1.35 * frozenMult,
               thunderBounceKeystone,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             for (let i = 0; i < this.deferredFrostSplashFreezeBuf.length; i++) {
               const t = this.deferredFrostSplashFreezeBuf[i];
@@ -3410,6 +3447,7 @@ export class CombatSim {
               p.y,
               190,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
             if (frostShatterActive && dealt > 0) {
@@ -3443,6 +3481,7 @@ export class CombatSim {
             frozenMult,
             thunderBounceKeystone,
             shadowOvercritKeystone,
+            isMadeHandSpell,
           );
           totalLifestealDamage += chain.totalDamage;
           if (chain.hopsExecuted > maxThunderHopsThisCast) {
@@ -3476,6 +3515,7 @@ export class CombatSim {
               anchorY,
               220,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
             if (emberDetonateActive && dealt > 0 && e.hp > 0) {
@@ -3483,6 +3523,7 @@ export class CombatSim {
                 e,
                 anchorX,
                 anchorY,
+                isMadeHandSpell,
               );
             }
             this.applyBurnToEnemy(
@@ -3520,6 +3561,7 @@ export class CombatSim {
               p.y,
               170,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
             if (frostShatterActive && dealt > 0) {
@@ -3552,6 +3594,7 @@ export class CombatSim {
             frozenMult,
             thunderBounceKeystone,
             shadowOvercritKeystone,
+            isMadeHandSpell,
           );
           totalLifestealDamage += chain.totalDamage;
           if (chain.hopsExecuted > maxThunderHopsThisCast) {
@@ -3584,6 +3627,7 @@ export class CombatSim {
               anchorY,
               210,
               shadowOvercritKeystone,
+              isMadeHandSpell,
             );
             totalLifestealDamage += dealt;
           }
@@ -3601,7 +3645,7 @@ export class CombatSim {
       }
 
       if (this.pendingFrostShatters.length > 0) {
-        totalLifestealDamage += this.resolvePendingFrostShatters();
+        totalLifestealDamage += this.resolvePendingFrostShatters(isMadeHandSpell);
       }
     } finally {
       this.activeSpellCastBossCapActive = false;
@@ -3723,7 +3767,15 @@ export class CombatSim {
             0,
             0.95,
           );
-      const strength = opts.knockback * (1 - resist);
+      let strength = opts.knockback * (1 - resist);
+      if (
+        this.night >= MIDGAME_COUNTERPLAY_MIN_NIGHT &&
+        enemy.kind === 'lantern_ghost' &&
+        enemy.aiState === 'fuse' &&
+        !enemy.isBoss
+      ) {
+        strength *= LANTERN_GHOST_FUSE_KNOCKBACK_MULT;
+      }
       if (strength > 0) {
         const dx = enemy.x - opts.fromX;
         const dy = enemy.y - opts.fromY;
@@ -3757,12 +3809,37 @@ export class CombatSim {
       this.emitBossPhaseChanged(enemy, triggeredBossPhase);
     }
 
+    // 2b. Midgame counterplay (N8+): made-hand spells silence reflecting elites for 3.5s
+    if (
+      this.night >= MIDGAME_COUNTERPLAY_MIN_NIGHT &&
+      opts.suppressReflecting === true &&
+      !enemy.isBoss &&
+      enemy.hp > 0 &&
+      hasAffixes &&
+      enemy.affixes.includes('reflecting')
+    ) {
+      const wasSilenced = (enemy.reflectSilenceTimer ?? 0) > 0;
+      enemy.reflectSilenceTimer = REFLECT_SILENCE_DURATION_SEC;
+      enemy.reflectHitCount = 0;
+      if (!wasSilenced) {
+        this.pushShockwave(
+          'reflect_silenced',
+          enemy.x,
+          enemy.y,
+          enemy.radius + 36,
+          0.34,
+          opts.element,
+        );
+      }
+    }
+
     // 3. Reflecting elite affix: every 3rd player projectile hit fires a counter bullet at player
     if (
       opts.fromProjectile &&
       !opts.isReflectedProjectile &&
       hasAffixes &&
       enemy.hp > 0 &&
+      !(enemy.reflectSilenceTimer !== undefined && enemy.reflectSilenceTimer > 0) &&
       enemy.affixes.includes('reflecting')
     ) {
       enemy.reflectHitCount += 1;
@@ -3827,6 +3904,7 @@ export class CombatSim {
     fromY: number,
     knockback: number,
     overcritKeystone = false,
+    suppressReflecting = false,
   ): number {
     if (enemy.hp <= 0) return 0;
     const critParams = resolveSpellCritParams(critChance, overcritKeystone);
@@ -3841,6 +3919,7 @@ export class CombatSim {
       fromX,
       fromY,
       knockback,
+      suppressReflecting,
     });
   }
 
@@ -3848,6 +3927,7 @@ export class CombatSim {
     enemy: EnemyEntity,
     fromX: number,
     fromY: number,
+    suppressReflecting = false,
   ): number {
     if (enemy.hp <= 0 || this.emberDetonatedIds.has(enemy.id)) {
       return 0;
@@ -3872,6 +3952,7 @@ export class CombatSim {
       fromX,
       fromY,
       knockback: 0,
+      suppressReflecting,
     });
   }
 
@@ -3934,7 +4015,7 @@ export class CombatSim {
     });
   }
 
-  private resolvePendingFrostShatters(): number {
+  private resolvePendingFrostShatters(suppressReflecting = false): number {
     let totalDealt = 0;
     const shatters = this.pendingFrostShatters;
     if (shatters.length > 1) {
@@ -3961,6 +4042,7 @@ export class CombatSim {
           fromX: sh.x,
           fromY: sh.y,
           knockback: 90,
+          suppressReflecting,
         });
         totalDealt += dealt;
         if (target.hp > 0) {
@@ -4068,6 +4150,7 @@ export class CombatSim {
     frozenBonusMult = 1.0,
     allowBounce = false,
     overcritKeystone = false,
+    suppressReflecting = false,
   ): {
     points: Vec2[];
     totalDamage: number;
@@ -4161,6 +4244,7 @@ export class CombatSim {
         curY,
         140,
         overcritKeystone,
+        suppressReflecting,
       );
       totalDamage += dealt;
       if (onEachHit) {
@@ -5568,6 +5652,7 @@ export class CombatSim {
     if (allowEmberDetonate) {
       this.splitScratch.length = 0;
       this.pendingEmberDetonations.length = 0;
+      this.pendingLanternCounterBlasts.length = 0;
     }
     let write = 0;
 
@@ -5602,6 +5687,25 @@ export class CombatSim {
           y: e.y,
           radius: emberMark.radius,
           damage: emberMark.damage,
+        });
+      }
+
+      // Queue N8+ fusing lantern_ghost friendly-fire counter blast (strictly disabled on secondary pass!)
+      if (
+        allowEmberDetonate &&
+        this.night >= MIDGAME_COUNTERPLAY_MIN_NIGHT &&
+        e.kind === 'lantern_ghost' &&
+        e.aiState === 'fuse' &&
+        !e.isBoss
+      ) {
+        this.pendingLanternCounterBlasts.push({
+          sourceId: e.id,
+          x: e.x,
+          y: e.y,
+          damage: Math.max(
+            1,
+            Math.round(e.maxHp * LANTERN_GHOST_COUNTER_BLAST_HP_FRAC),
+          ),
         });
       }
 
@@ -5810,6 +5914,71 @@ export class CombatSim {
       }
     }
 
+    // Resolve queued N8+ fusing lantern_ghost friendly-fire counter blasts (strictly single-layer, zero player/Boss damage)
+    if (allowEmberDetonate && this.pendingLanternCounterBlasts.length > 0) {
+      let anyKilledByCounterBlast = false;
+      try {
+        const blasts = this.pendingLanternCounterBlasts;
+        if (blasts.length > 1) {
+          blasts.sort((a, b) => a.sourceId - b.sourceId);
+        }
+        this.rebuildEnemyHash();
+        for (let i = 0; i < blasts.length; i++) {
+          const blast = blasts[i];
+          this.pushShockwave(
+            'lantern_counter_blast',
+            blast.x,
+            blast.y,
+            LANTERN_GHOST_COUNTER_BLAST_RADIUS,
+            0.42,
+            'ember',
+          );
+          const burnDps = Math.max(4, Math.round(blast.damage * 0.18));
+          const hits = this.querySortedLiveEnemies(
+            blast.x,
+            blast.y,
+            LANTERN_GHOST_COUNTER_BLAST_RADIUS,
+            this.lanternCounterBlastBuf,
+          );
+          for (let j = 0; j < hits.length; j++) {
+            const target = hits[j];
+            if (target.hp <= 0 || target.isBoss) continue;
+            this.applyDamageToEnemy(target, blast.damage, {
+              crit: false,
+              isSpell: false,
+              directional: false,
+              // Push caught enemies radially away from the player (never slamming nearby mobs into the player!)
+              fromX: this.player.x,
+              fromY: this.player.y,
+              knockback: LANTERN_GHOST_COUNTER_BLAST_KNOCKBACK,
+              element: 'ember',
+            });
+            if (target.hp > 0) {
+              this.applyBurnToEnemy(
+                target,
+                LANTERN_GHOST_COUNTER_BLAST_BURN_SEC,
+                burnDps,
+                false,
+              );
+            } else {
+              // Counter-blast flame cauterizes talisman_doll / splitting death-splits so clearing clutter never backfires
+              target.isSplitChild = true;
+              if (this.emberDetonateMarks.size > 0) {
+                this.emberDetonateMarks.delete(target.id);
+              }
+              anyKilledByCounterBlast = true;
+            }
+          }
+        }
+      } finally {
+        this.pendingLanternCounterBlasts.length = 0;
+        this.lanternCounterBlastBuf.length = 0;
+      }
+      if (anyKilledByCounterBlast) {
+        this.processEnemyDeaths(false);
+      }
+    }
+
     // Spawn queued split children safely after compacting enemies array (outer pass only)
     if (allowEmberDetonate && this.splitScratch.length > 0) {
       for (let s = 0; s < this.splitScratch.length; s++) {
@@ -5874,6 +6043,9 @@ export class CombatSim {
       if (e.attackCooldown > 0) e.attackCooldown = tickDownTimer(e.attackCooldown, dt);
       if (e.hasteTimer > 0) e.hasteTimer = tickDownTimer(e.hasteTimer, dt);
       if (e.reflectCooldown > 0) e.reflectCooldown = tickDownTimer(e.reflectCooldown, dt);
+      if (e.reflectSilenceTimer && e.reflectSilenceTimer > 0) {
+        e.reflectSilenceTimer = tickDownTimer(e.reflectSilenceTimer, dt);
+      }
       if (e.barrageCooldown && e.barrageCooldown > 0) {
         e.barrageCooldown = tickDownTimer(e.barrageCooldown, dt);
       }

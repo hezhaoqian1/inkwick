@@ -125,6 +125,8 @@ export class SynthAudio {
   private lastPavilionRingAt = -1;
   private lastPavilionCarouselAt = -1;
   private lastPavilionSpinReverseAt = -1;
+  private lastReflectSilenceAt = -1;
+  private lastLanternCounterBlastAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
   private trackedPaperJudgeTabletSlammed = false;
@@ -781,6 +783,8 @@ export class SynthAudio {
     let sawInkTide = false;
     let sawGuidingLantern = false;
     let sawInkWellspring = false;
+    let sawReflectSilenced = false;
+    let sawLanternCounterBlast = false;
     let highestWeaponSwTier: WeaponTier = 1;
 
     for (let i = 0; i < shockwaves.length; i++) {
@@ -816,6 +820,10 @@ export class SynthAudio {
         }
       } else if (sw.kind === 'lantern_cinder_burst') {
         sawPavilionCinderBurst = true;
+      } else if (sw.kind === 'reflect_silenced') {
+        sawReflectSilenced = true;
+      } else if (sw.kind === 'lantern_counter_blast') {
+        sawLanternCounterBlast = true;
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'inkstone_slam'
@@ -839,6 +847,8 @@ export class SynthAudio {
     if (sawBossVerdictCross) this.playPaperJudgeVerdictCross();
     if (sawBossSealCollapse) this.playInkSeaSealCollapse();
     if (sawPavilionCinderBurst) this.playPavilionCinderBurst();
+    if (sawReflectSilenced) this.playReflectSilenceBreak();
+    if (sawLanternCounterBlast) this.playLanternCounterBlast();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -892,6 +902,8 @@ export class SynthAudio {
     this.lastPavilionRingAt = -1;
     this.lastPavilionCarouselAt = -1;
     this.lastPavilionSpinReverseAt = -1;
+    this.lastReflectSilenceAt = -1;
+    this.lastLanternCounterBlastAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
@@ -4405,6 +4417,155 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * N8+ Reflecting elite made-hand silence break (「成牌破反」):
+   * crisp highpass jade-seal shatter transient + pentatonic jade chime glide (880Hz -> 660Hz).
+   */
+  playReflectSilenceBreak(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastReflectSilenceAt >= 0 &&
+      now >= this.lastReflectSilenceAt &&
+      now - this.lastReflectSilenceAt < 0.14
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.32, true)) return;
+    this.lastReflectSilenceAt = now;
+
+    // 1. Crisp jade-seal shatter transient (short highpass noise snap)
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0, 0.07);
+      src.stop(now + 0.075);
+    }
+
+    // 2. Pentatonic jade chime glide (880Hz -> 660Hz, A5 -> E5)
+    const chime = ctx.createOscillator();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(880, now);
+    chime.frequency.exponentialRampToValueAtTime(660, now + 0.22);
+
+    const chimeGain = ctx.createGain();
+    chimeGain.gain.setValueAtTime(0.0001, now);
+    chimeGain.gain.linearRampToValueAtTime(0.14, now + 0.008);
+    chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.27);
+
+    chime.connect(chimeGain);
+    chimeGain.connect(this.masterGain);
+    chime.start(now);
+    chime.stop(now + 0.29);
+
+    // 3. Delicate upper jade harmonic ping (1320Hz -> 990Hz)
+    const overtone = ctx.createOscillator();
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(1320, now + 0.004);
+    overtone.frequency.exponentialRampToValueAtTime(990, now + 0.14);
+
+    const overGain = ctx.createGain();
+    overGain.gain.setValueAtTime(0.0001, now + 0.004);
+    overGain.gain.linearRampToValueAtTime(0.06, now + 0.012);
+    overGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+
+    overtone.connect(overGain);
+    overGain.connect(this.masterGain);
+    overtone.start(now + 0.004);
+    overtone.stop(now + 0.19);
+  }
+
+  /**
+   * N8+ Fusing lantern_ghost friendly-fire counter blast (「借火清场」):
+   * crisp paper lantern pop + warm low thump (140Hz -> 65Hz) + bright pentatonic spark tail (587Hz -> 880Hz).
+   */
+  playLanternCounterBlast(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastLanternCounterBlastAt >= 0 &&
+      now >= this.lastLanternCounterBlastAt &&
+      now - this.lastLanternCounterBlastAt < 0.12
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.42, true)) return;
+    this.lastLanternCounterBlastAt = now;
+
+    // 1. Crisp paper-lantern pop transient
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1650, now);
+      bp.Q.setValueAtTime(2.4, now);
+
+      const popGain = ctx.createGain();
+      popGain.gain.setValueAtTime(0.0001, now);
+      popGain.gain.linearRampToValueAtTime(0.13, now + 0.006);
+      popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+      src.connect(bp);
+      bp.connect(popGain);
+      popGain.connect(this.masterGain);
+      src.start(now, 0, 0.085);
+      src.stop(now + 0.09);
+    }
+
+    // 2. Warm low-frequency muffled thump (140Hz -> 65Hz)
+    const thump = ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(140, now);
+    thump.frequency.exponentialRampToValueAtTime(65, now + 0.22);
+
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+
+    thump.connect(thumpGain);
+    thumpGain.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.28);
+
+    // 3. Bright pentatonic spark rising tail (587.33Hz -> 880Hz, D5 -> A5)
+    const spark = ctx.createOscillator();
+    spark.type = 'sine';
+    spark.frequency.setValueAtTime(587.33, now + 0.025);
+    spark.frequency.exponentialRampToValueAtTime(880, now + 0.25);
+
+    const sparkGain = ctx.createGain();
+    sparkGain.gain.setValueAtTime(0.0001, now + 0.025);
+    sparkGain.gain.linearRampToValueAtTime(0.1, now + 0.045);
+    sparkGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+    spark.connect(sparkGain);
+    sparkGain.connect(this.masterGain);
+    spark.start(now + 0.025);
+    spark.stop(now + 0.38);
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -4468,6 +4629,8 @@ export class SynthAudio {
     this.lastPavilionRingAt = -1;
     this.lastPavilionCarouselAt = -1;
     this.lastPavilionSpinReverseAt = -1;
+    this.lastReflectSilenceAt = -1;
+    this.lastLanternCounterBlastAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
