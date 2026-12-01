@@ -25,6 +25,7 @@ import {
   getInkWellspringBonusInkDrops,
   INK_WELLSPRING_CAST_RANGE_PX,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
+  MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
   type ArenaConfig,
   type BossAttackKind,
@@ -36,6 +37,8 @@ import {
   type HazardEntity,
   type InkDropEntity,
   type InkWellspringState,
+  type MidgameDualLanternNodeState,
+  type MidgameDualLanternSnapshot,
   type Night1LanternState,
   type OrbitalEntity,
   type PlayerState,
@@ -701,6 +704,13 @@ export class ArenaRenderer {
   private lastInkWellspringLabelStr = '';
   private readonly seenInkWellspringBurstIds = new Set<number>();
 
+  // Midgame mutually-exclusive Dual Talisman Lanterns (N8/10/11/13) labels & HUD-safe offscreen pointers
+  private readonly dualLanternBreakerLabel: Phaser.GameObjects.Text;
+  private readonly dualLanternClearerLabel: Phaser.GameObjects.Text;
+  private readonly dualLanternOffscreenGraphics: Phaser.GameObjects.Graphics;
+  private lastDualLanternBreakerLabelStr = '';
+  private lastDualLanternClearerLabelStr = '';
+
   // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (dirty-checked single GPU upload)
   private readonly bossExposeLabel: Phaser.GameObjects.Text;
   private lastBossExposeLabelStr = '';
@@ -908,6 +918,42 @@ export class ArenaRenderer {
       })
       .setOrigin(0.5, 1)
       .setDepth(16)
+      .setVisible(false);
+
+    // Midgame mutually-exclusive Dual Talisman Lanterns (N8/10/11/13) screen-projected labels & offscreen arrows
+    this.dualLanternOffscreenGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(16.1);
+    this.dualLanternBreakerLabel = scene.add
+      .text(0, 0, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#FFD48A',
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 3.6,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 1)
+      .setScrollFactor(0)
+      .setDepth(16.2)
+      .setVisible(false);
+    this.dualLanternClearerLabel = scene.add
+      .text(0, 0, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#8FE8DA',
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 3.6,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 1)
+      .setScrollFactor(0)
+      .setDepth(16.2)
       .setVisible(false);
 
     // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (warm lantern ivory-gold, zero red)
@@ -1853,6 +1899,11 @@ export class ArenaRenderer {
     this.inkWellspringLabel.setVisible(false);
     this.lastInkWellspringLabelStr = '';
     this.seenInkWellspringBurstIds.clear();
+    this.dualLanternBreakerLabel.setVisible(false);
+    this.dualLanternClearerLabel.setVisible(false);
+    this.dualLanternOffscreenGraphics.clear();
+    this.lastDualLanternBreakerLabelStr = '';
+    this.lastDualLanternClearerLabelStr = '';
     this.bossExposeLabel.setVisible(false);
     this.lastBossExposeLabelStr = '';
     this.nightBannerContainer.setVisible(false);
@@ -2603,6 +2654,7 @@ export class ArenaRenderer {
       snapshot.player,
       snapshot.phase === 'combat' ? snapshot.inkWellspring : null,
       snapshot.night,
+      snapshot.phase === 'combat' ? (snapshot.midgameDualLanterns ?? null) : null,
     );
     this.syncEnemies(
       snapshot.enemies,
@@ -2635,6 +2687,7 @@ export class ArenaRenderer {
     this.updateCamera(snapshot.player, dt);
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
+    this.syncMidgameDualLanternLabels(snapshot);
     this.syncBossExposeLabel(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     this.syncBossSealZoneLabel(activeBoss, snapshot.wicks.length > 0);
     if (this.cornerHudVisible) {
@@ -2679,6 +2732,9 @@ export class ArenaRenderer {
     this.castCalloutText.destroy();
     this.night1LanternLabel.destroy();
     this.inkWellspringLabel.destroy();
+    this.dualLanternBreakerLabel.destroy();
+    this.dualLanternClearerLabel.destroy();
+    this.dualLanternOffscreenGraphics.destroy();
     this.bossExposeLabel.destroy();
     this.bossSealZoneLabel.destroy();
     this.viewportVignette.destroy();
@@ -3904,6 +3960,7 @@ export class ArenaRenderer {
     player?: Readonly<PlayerState>,
     inkWellspring: InkWellspringState | null = null,
     night = 1,
+    midgameDualLanterns: MidgameDualLanternSnapshot | null = null,
   ): void {
     const g = this.hazardGraphics;
     g.clear();
@@ -3916,6 +3973,11 @@ export class ArenaRenderer {
     // 0b. Mid/late milestone Ink Wellspring beacon on Nights [5, 9, 12, 16, 18] (pine-jade + warm-gold + xuan-paper ink; zero danger-red)
     if (inkWellspring) {
       this.drawInkWellspring(g, inkWellspring, player);
+    }
+
+    // 0c. Midgame mutually-exclusive Dual Talisman Lanterns & Clearer wind halo (Nights 8/10/11/13; zero earcut)
+    if (midgameDualLanterns) {
+      this.drawMidgameDualLanterns(g, midgameDualLanterns, player);
     }
 
     // 0. Night 20 Encroaching Ink Sea boundary (strictly on hazardGraphics depth 5.5 < player depth 12)
@@ -4114,7 +4176,7 @@ export class ArenaRenderer {
             ? e.telegraphRadius + 10
             : e.kind === 'crow_flock' && e.aiState === 'telegraph'
               ? 180
-              : e.radius + 18;
+              : e.radius + 22;
         if (
           e.x + reach < viewMinX ||
           e.x - reach > viewMaxX ||
@@ -4140,14 +4202,14 @@ export class ArenaRenderer {
           e.affixes.length > 0 &&
           e.affixes.includes('reflecting')
         ) {
-          const ringR = e.radius + 11;
+          const ringR = e.radius + 14;
           const motionReduced = this.isMotionReduced();
           const silenceLeft = e.reflectSilenceTimer ?? 0;
           if (silenceLeft > 0) {
             const fadeAlpha =
               silenceLeft < 0.6 ? clamp(silenceLeft / 0.6, 0.25, 1) : 1;
             const rot = motionReduced ? 0 : this.renderTime * 0.45;
-            g.lineStyle(2.4, 0x3fb8a8, 0.9 * fadeAlpha);
+            g.lineStyle(2.6, 0x3fb8a8, 0.9 * fadeAlpha);
             for (let k = 0; k < 4; k++) {
               const a0 = rot + k * (Math.PI * 0.5) + 0.28;
               const a1 = a0 + 1.01;
@@ -4156,16 +4218,16 @@ export class ArenaRenderer {
               g.strokePath();
             }
             // Subtle jade crack glints at the 4 gap centers (lineBetween only)
-            g.lineStyle(1.4, 0x9ef0e2, 0.74 * fadeAlpha);
+            g.lineStyle(1.5, 0x9ef0e2, 0.76 * fadeAlpha);
             for (let k = 0; k < 4; k++) {
               const ca = rot + k * (Math.PI * 0.5);
               const cos = Math.cos(ca);
               const sin = Math.sin(ca);
               g.lineBetween(
-                e.x + cos * (ringR - 3.2),
-                e.y + sin * (ringR - 3.2),
-                e.x + cos * (ringR + 3.2),
-                e.y + sin * (ringR + 3.2),
+                e.x + cos * (ringR - 3.4),
+                e.y + sin * (ringR - 3.4),
+                e.x + cos * (ringR + 3.4),
+                e.y + sin * (ringR + 3.4),
               );
             }
           } else {
@@ -4182,32 +4244,32 @@ export class ArenaRenderer {
               const px = e.x + Math.cos(midA) * ringR;
               const py = e.y + Math.sin(midA) * ringR;
               if (hits >= 2 && k < 2) {
-                g.lineStyle(3.2, DANGER_VERMILION, warnPulse);
+                g.lineStyle(3.4, DANGER_VERMILION, warnPulse);
                 g.beginPath();
                 g.arc(e.x, e.y, ringR, a0, a1, false);
                 g.strokePath();
-                g.lineStyle(1.3, PALETTE.lanternWarm, warnPulse * 0.92);
+                g.lineStyle(1.4, PALETTE.lanternWarm, warnPulse * 0.92);
                 g.beginPath();
-                g.arc(e.x, e.y, ringR - 1.6, a0 + 0.06, a1 - 0.06, false);
+                g.arc(e.x, e.y, ringR - 1.7, a0 + 0.06, a1 - 0.06, false);
                 g.strokePath();
                 g.fillStyle(DANGER_VERMILION, warnPulse);
-                this.fillDiamondFast(g, px, py, 4.4);
+                this.fillDiamondFast(g, px, py, 4.8);
                 g.fillStyle(0xfff0b8, 0.96);
-                this.fillDiamondFast(g, px, py, 2.3);
+                this.fillDiamondFast(g, px, py, 2.6);
               } else if (hits === 1 && k === 0) {
-                g.lineStyle(2.8, PALETTE.lanternWarm, 0.94);
+                g.lineStyle(3.0, PALETTE.lanternWarm, 0.94);
                 g.beginPath();
                 g.arc(e.x, e.y, ringR, a0, a1, false);
                 g.strokePath();
                 g.fillStyle(0xffe08a, 0.96);
-                this.fillDiamondFast(g, px, py, 3.8);
+                this.fillDiamondFast(g, px, py, 4.0);
               } else {
-                g.lineStyle(2.0, 0x9e7d45, hits === 0 ? 0.56 : 0.34);
+                g.lineStyle(2.2, 0x9e7d45, hits === 0 ? 0.58 : 0.36);
                 g.beginPath();
                 g.arc(e.x, e.y, ringR, a0, a1, false);
                 g.strokePath();
-                g.fillStyle(0x8c6d3b, hits === 0 ? 0.7 : 0.44);
-                this.fillDiamondFast(g, px, py, 2.8);
+                g.fillStyle(0x8c6d3b, hits === 0 ? 0.72 : 0.46);
+                this.fillDiamondFast(g, px, py, 3.2);
               }
             }
             if (hits >= 2) {
@@ -5537,6 +5599,22 @@ export class ArenaRenderer {
           hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
           this.fillDiamondFast(hpG, bx, by, b === 0 ? 2.6 : 3.1);
         }
+      }
+
+      // Breaker Lantern armor-break vulnerability sigil (fractured warm cinnabar-gold diamond on right shoulder; zero earcut)
+      if (e.armorBreakTimer !== undefined && e.armorBreakTimer > 0 && e.hp > 0) {
+        const abAlpha = e.armorBreakTimer < 0.8 ? clamp(e.armorBreakTimer / 0.8, 0.3, 1) : 1;
+        const mx = e.x + e.radius + 7;
+        const my = e.y - 4;
+        hpG.fillStyle(PALETTE.nightInk, 0.82 * abAlpha);
+        this.fillDiamondFast(hpG, mx, my, 6.2);
+        hpG.fillStyle(0xe38b3c, 0.95 * abAlpha);
+        this.fillDiamondFast(hpG, mx, my, 4.8);
+        hpG.fillStyle(0xfff0c2, 0.95 * abAlpha);
+        this.fillDiamondFast(hpG, mx, my, 2.2);
+        // Diagonal dark-ink fracture slash bisecting the sigil
+        hpG.lineStyle(1.6, PALETTE.nightInk, 0.94 * abAlpha);
+        hpG.lineBetween(mx - 4.2, my - 3.6, mx + 4.2, my + 3.6);
       }
 
       // Batched mini HP bar for damaged enemies
@@ -9450,6 +9528,327 @@ export class ArenaRenderer {
       .setVisible(true);
   }
 
+  /**
+   * Renders N8/10/11/13 mutually-exclusive Dual Talisman Lanterns (朱砂破军灯 vs 青玉清街灯)
+   * and active Clearer wind halo beneath player — 100% zero-earcut primitives, obeys §7 & isMotionReduced().
+   */
+  private drawMidgameDualLanterns(
+    g: Phaser.GameObjects.Graphics,
+    dual: MidgameDualLanternSnapshot,
+    player?: Readonly<PlayerState>,
+  ): void {
+    const motionReduced = this.isMotionReduced();
+    if (dual.active.length > 0) {
+      for (let i = 0; i < dual.active.length; i++) {
+        this.drawSingleMidgameDualLantern(g, dual.active[i], player, motionReduced);
+      }
+    }
+
+    // Clearer Lantern 3.5s jade wind-step halo beneath player
+    if (player && dual.clearerBuffRemaining > 0) {
+      const fade =
+        dual.clearerBuffRemaining < 0.6
+          ? clamp(dual.clearerBuffRemaining / 0.6, 0.2, 1)
+          : 1;
+      const rot = motionReduced ? 0 : this.renderTime * 3.8;
+      const r1 = player.radius + 10;
+      const r2 = player.radius + 16;
+      g.lineStyle(2.4, 0x3fb8a8, 0.84 * fade);
+      for (let k = 0; k < 2; k++) {
+        const a0 = rot + k * Math.PI;
+        g.beginPath();
+        g.arc(player.x, player.y, r1, a0, a0 + 1.55, false);
+        g.strokePath();
+      }
+      g.lineStyle(1.6, 0x8fe8da, 0.78 * fade);
+      for (let k = 0; k < 2; k++) {
+        const a0 = -rot * 0.75 + k * Math.PI + 0.6;
+        g.beginPath();
+        g.arc(player.x, player.y, r2, a0, a0 + 1.25, false);
+        g.strokePath();
+      }
+    }
+  }
+
+  private drawSingleMidgameDualLantern(
+    g: Phaser.GameObjects.Graphics,
+    node: MidgameDualLanternNodeState,
+    player: Readonly<PlayerState> | undefined,
+    motionReduced: boolean,
+  ): void {
+    const isBreaker = node.kind === 'breaker';
+    const primary = isBreaker ? 0xe38b3c : 0x3fb8a8;
+    const accent = isBreaker ? PALETTE.lanternWarm : 0x8fe8da;
+    const bright = isBreaker ? 0xfff0c2 : 0xebfcf8;
+    const deep = isBreaker ? 0x994f1c : 0x22786c;
+
+    const { x, y, radius, timeRemaining, maxDuration, chargeSec, chargeRequired, playerInside } =
+      node;
+    const pulse = motionReduced ? 0.5 : 0.5 + 0.5 * Math.sin(this.renderTime * 4.4);
+    const rot = motionReduced ? 0 : this.renderTime * (isBreaker ? 0.6 : -0.75);
+    const timeFrac = maxDuration > 0 ? clamp(timeRemaining / maxDuration, 0, 1) : 0;
+    const chargeFrac = chargeRequired > 0 ? clamp(chargeSec / chargeRequired, 0, 1) : 0;
+    const fadeIn = clamp((maxDuration - timeRemaining) / 0.3, 0, 1);
+    const fadeOut = clamp(timeRemaining / 0.85, 0, 1);
+    const visAlpha = Math.min(fadeIn, fadeOut);
+    if (visAlpha <= 0.01) return;
+
+    const playerDist = player ? Math.hypot(x - player.x, y - player.y) : Infinity;
+    const inCastRange =
+      isBreaker && !playerInside && playerDist <= MIDGAME_DUAL_LANTERN_CAST_RANGE_PX;
+
+    // 1. Translucent lantern aura wash + glowing central core (zero earcut via fillDiscFast)
+    g.fillStyle(
+      primary,
+      (playerInside ? 0.24 : inCastRange ? 0.16 + pulse * 0.04 : 0.11 + pulse * 0.03) * visAlpha,
+    );
+    this.fillDiscFast(g, x, y, radius, CIRCLE_LUT_24);
+    g.fillStyle(accent, (0.17 + pulse * 0.07) * visAlpha);
+    this.fillDiscFast(g, x, y, 25 + pulse * 3, CIRCLE_LUT_16);
+
+    // 1b. Breaker only: outer 180px made-hand cast dashed perimeter (chord lineBetween, zero earcut)
+    if (isBreaker) {
+      const dashCount = 24;
+      const step = (Math.PI * 2) / dashCount;
+      g.lineStyle(
+        inCastRange ? 2.2 : 1.4,
+        inCastRange ? PALETTE.lanternWarm : deep,
+        (inCastRange ? 0.72 + pulse * 0.14 : 0.34) * visAlpha,
+      );
+      for (let k = 0; k < dashCount; k++) {
+        const a0 = -rot * 0.4 + k * step;
+        const a1 = a0 + step * 0.45;
+        g.lineBetween(
+          x + Math.cos(a0) * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
+          y + Math.sin(a0) * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
+          x + Math.cos(a1) * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
+          y + Math.sin(a1) * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
+        );
+      }
+    }
+
+    // 2. Crisp 12-segment outer dashed ritual perimeter + inner dark-ink seal ring
+    const segStep = (Math.PI * 2) / 12;
+    g.lineStyle(playerInside ? 3.4 : 2.6, primary, (playerInside ? 0.96 : 0.86) * visAlpha);
+    for (let k = 0; k < 12; k++) {
+      const a0 = rot + k * segStep + 0.07;
+      g.beginPath();
+      g.arc(x, y, radius, a0, a0 + segStep * 0.68, false);
+      g.strokePath();
+    }
+    g.lineStyle(1.6, PALETTE.inkBlack, 0.56 * visAlpha);
+    this.strokeRingFast(g, x, y, radius - 9, CIRCLE_LUT_24);
+
+    // 3. Distinctive inner motif (Breaker: 8-point diamond star sigil; Clearer: twin sweeping jade arcs)
+    if (isBreaker) {
+      const innerR = 36;
+      g.lineStyle(1.8, accent, 0.84 * visAlpha);
+      for (let k = 0; k < 8; k++) {
+        const a = rot * 0.8 + (k / 8) * Math.PI * 2;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const rLen = k % 2 === 0 ? innerR : innerR * 0.72;
+        g.lineBetween(x + cos * 11, y + sin * 11, x + cos * rLen, y + sin * rLen);
+      }
+      g.fillStyle(PALETTE.inkBlack, 0.9 * visAlpha);
+      this.fillDiamondFast(g, x, y, 16);
+      g.fillStyle(primary, 0.96 * visAlpha);
+      this.fillDiamondFast(g, x, y, 12.5);
+      g.fillStyle(bright, 0.95 * visAlpha);
+      this.fillDiamondFast(g, x, y, 5.5);
+    } else {
+      g.lineStyle(2.4, accent, 0.88 * visAlpha);
+      for (let k = 0; k < 2; k++) {
+        const a0 = rot * 1.2 + k * Math.PI;
+        g.beginPath();
+        g.arc(x, y, 36, a0, a0 + 1.95, false);
+        g.strokePath();
+      }
+      g.lineStyle(1.8, bright, 0.8 * visAlpha);
+      for (let k = 0; k < 2; k++) {
+        const a0 = -rot * 0.9 + k * Math.PI + 0.7;
+        g.beginPath();
+        g.arc(x, y, 24, a0, a0 + 1.65, false);
+        g.strokePath();
+      }
+      g.fillStyle(PALETTE.inkBlack, 0.88 * visAlpha);
+      this.fillDiamondFast(g, x, y, 14);
+      g.fillStyle(primary, 0.96 * visAlpha);
+      this.fillDiamondFast(g, x, y, 10.5);
+      g.fillStyle(bright, 0.96 * visAlpha);
+      this.fillDiamondFast(g, x, y, 4.6);
+    }
+
+    // 4. Outer remaining-time ring arc
+    if (timeFrac > 0.01) {
+      g.lineStyle(2.0, deep, 0.68 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius + 6, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * timeFrac, false);
+      g.strokePath();
+    }
+
+    // 5. Bold stand-charge progress arc
+    if (chargeFrac > 0.01) {
+      g.lineStyle(5.0, accent, 0.96 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius - 4, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * chargeFrac, false);
+      g.strokePath();
+      g.lineStyle(1.8, bright, 0.94 * visAlpha);
+      g.beginPath();
+      g.arc(x, y, radius - 4, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * chargeFrac, false);
+      g.strokePath();
+    }
+  }
+
+  /**
+   * Positions the two reusable N8/10/11/13 Dual Talisman Lantern labels (in-view & HUD-safe offscreen arrows)
+   * AFTER updateCamera() so there is zero 1-frame camera lag and zero earcut.
+   */
+  private syncMidgameDualLanternLabels(snapshot: CombatSnapshot): void {
+    const dual = snapshot.phase === 'combat' ? (snapshot.midgameDualLanterns ?? null) : null;
+    const og = this.dualLanternOffscreenGraphics;
+    og.clear();
+
+    if (!dual || dual.active.length === 0) {
+      if (this.dualLanternBreakerLabel.visible) {
+        this.dualLanternBreakerLabel.setVisible(false);
+      }
+      if (this.dualLanternClearerLabel.visible) {
+        this.dualLanternClearerLabel.setVisible(false);
+      }
+      return;
+    }
+
+    const cam = this.scene.cameras?.main;
+    const viewW = cam && cam.width > 0 ? cam.width : 1280;
+    const viewH = cam && cam.height > 0 ? cam.height : 720;
+    const zoom = cam && cam.zoom > 0 ? cam.zoom : 1;
+    const scrollX = cam ? cam.scrollX : 0;
+    const scrollY = cam ? cam.scrollY : 0;
+
+    // HUD-safe screen viewport box (avoids HP bar top-left, wick/sect bar top-center, wave HUD top-right & hand dock bottom)
+    const baseTopSafeY = snapshot.wicks.length > 0 ? 142 : 112;
+    const hudTopSafeY =
+      this.externalBossHudTopY !== null && this.externalBossHudTopY > 0
+        ? Math.max(baseTopSafeY, this.externalBossHudTopY + 12)
+        : baseTopSafeY;
+    const topSafeY = this.onboardingSlipVisible ? Math.max(176, hudTopSafeY + 34) : hudTopSafeY;
+    const bottomSafeY = Math.max(topSafeY + 60, viewH - 186);
+    const leftSafeX = 82;
+    const rightSafeX = Math.max(leftSafeX + 80, viewW - 82);
+
+    let sawBreaker = false;
+    let sawClearer = false;
+
+    for (let i = 0; i < dual.active.length; i++) {
+      const node = dual.active[i];
+      const isBreaker = node.kind === 'breaker';
+      const label = isBreaker ? this.dualLanternBreakerLabel : this.dualLanternClearerLabel;
+      if (isBreaker) sawBreaker = true;
+      else sawClearer = true;
+
+      const fadeIn = clamp((node.maxDuration - node.timeRemaining) / 0.3, 0, 1);
+      const fadeOut = clamp(node.timeRemaining / 0.85, 0, 1);
+      const visAlpha = Math.min(fadeIn, fadeOut);
+      const sx =
+        zoom === 1
+          ? node.x - scrollX
+          : (node.x - scrollX - viewW * 0.5) * zoom + viewW * 0.5;
+      const sy =
+        zoom === 1
+          ? node.y - scrollY
+          : (node.y - scrollY - viewH * 0.5) * zoom + viewH * 0.5;
+      const screenR = node.radius * zoom;
+      const isOffscreen =
+        sx + screenR < 24 ||
+        sx - screenR > viewW - 24 ||
+        sy + screenR < 24 ||
+        sy - screenR > viewH - 24;
+
+      let nextStr: string;
+      if (isOffscreen) {
+        nextStr = isBreaker ? '破军灯' : '清街灯';
+      } else if (node.playerInside) {
+        const pct = Math.min(100, Math.floor((node.chargeSec / Math.max(0.01, node.chargeRequired)) * 5) * 20);
+        nextStr = isBreaker ? `破军灯 · 充能 ${pct}%` : `清街灯 · 充能 ${pct}%`;
+      } else if (isBreaker) {
+        const d = Math.hypot(node.x - snapshot.player.x, node.y - snapshot.player.y);
+        nextStr =
+          d <= MIDGAME_DUAL_LANTERN_CAST_RANGE_PX
+            ? `「破军灯 · 破盾易伤」成牌/冲刺瞬启`
+            : `「破军灯 · 破盾易伤」(${Math.ceil(node.timeRemaining)}s)`;
+      } else {
+        nextStr = `「清街灯 · 清弹回闪」(${Math.ceil(node.timeRemaining)}s)`;
+      }
+
+      if (isBreaker) {
+        if (nextStr !== this.lastDualLanternBreakerLabelStr) {
+          label.setText(nextStr);
+          this.lastDualLanternBreakerLabelStr = nextStr;
+        }
+      } else if (nextStr !== this.lastDualLanternClearerLabelStr) {
+        label.setText(nextStr);
+        this.lastDualLanternClearerLabelStr = nextStr;
+      }
+
+      if (isOffscreen) {
+        const cx = viewW * 0.5;
+        const cy = (topSafeY + bottomSafeY) * 0.5;
+        const dx = sx - cx;
+        const dy = sy - cy;
+        const ang = Math.atan2(dy, dx);
+        const clampedX = clamp(sx, leftSafeX, rightSafeX);
+        const clampedY = clamp(sy, topSafeY + 20, bottomSafeY - 20);
+
+        const arrowColor = isBreaker ? 0xe38b3c : 0x3fb8a8;
+        const arrowBright = isBreaker ? 0xffe49e : 0x8fe8da;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        const tipX = clampedX + cos * 16;
+        const tipY = clampedY + sin * 16;
+        const backX = clampedX + cos * 4;
+        const backY = clampedY + sin * 4;
+        const perpX = -sin * 7;
+        const perpY = cos * 7;
+        // Crisp directional chevron + diamond tip (zero earcut, zero fillTriangle on hazardGraphics)
+        og.lineStyle(3.2, PALETTE.nightInk, 0.85 * visAlpha);
+        og.lineBetween(tipX, tipY, backX + perpX, backY + perpY);
+        og.lineBetween(tipX, tipY, backX - perpX, backY - perpY);
+        og.lineStyle(2.2, arrowColor, 0.96 * visAlpha);
+        og.lineBetween(tipX, tipY, backX + perpX, backY + perpY);
+        og.lineBetween(tipX, tipY, backX - perpX, backY - perpY);
+        og.fillStyle(arrowBright, 0.96 * visAlpha);
+        this.fillDiamondFast(og, tipX, tipY, 3.4);
+
+        const textOffsetX = clamp(clampedX - cos * 18, leftSafeX + 24, rightSafeX - 24);
+        const textOffsetY = clamp(clampedY - sin * 14, topSafeY + 18, bottomSafeY - 12);
+        label
+          .setOrigin(0.5, 0.5)
+          .setPosition(textOffsetX, textOffsetY)
+          .setAlpha(visAlpha)
+          .setVisible(true);
+      } else {
+        const placeBelow = sy - screenR - 24 < topSafeY;
+        const lx = clamp(sx, leftSafeX + 40, rightSafeX - 40);
+        const ly = placeBelow
+          ? clamp(sy + screenR + 10, topSafeY, bottomSafeY - 22)
+          : clamp(sy - screenR - 8, topSafeY + 22, bottomSafeY);
+        label
+          .setOrigin(0.5, placeBelow ? 0 : 1)
+          .setPosition(lx, ly)
+          .setAlpha(visAlpha)
+          .setVisible(true);
+      }
+    }
+
+    if (!sawBreaker && this.dualLanternBreakerLabel.visible) {
+      this.dualLanternBreakerLabel.setVisible(false);
+    }
+    if (!sawClearer && this.dualLanternClearerLabel.visible) {
+      this.dualLanternClearerLabel.setVisible(false);
+    }
+  }
+
   private drawShockwave(
     g: Phaser.GameObjects.Graphics,
     sw: ShockwaveEffect,
@@ -9603,6 +10002,49 @@ export class ArenaRenderer {
             sw.x + cos * r1,
             sw.y + sin * r1,
           );
+        }
+        break;
+      }
+
+      case 'dual_lantern_breaker': {
+        // N8/10/11/13 Breaker Lantern burst: warm cinnabar-gold double ring + 8 armor-piercing diamond rays (zero earcut)
+        g.fillStyle(0xe38b3c, fade * 0.13);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.92);
+        g.lineStyle(5.2 * fade + 1.4, 0xe38b3c, fade * 0.96);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
+        g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, fade * 0.92);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
+        const r0 = curR * 0.58;
+        const r1 = curR * 1.06;
+        g.lineStyle(2.6 * fade + 0.8, 0xfff0c2, fade * 0.94);
+        g.fillStyle(0xffe08a, fade * 0.95);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + t * 0.35;
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          const tx = sw.x + cos * r1;
+          const ty = sw.y + sin * r1;
+          g.lineBetween(sw.x + cos * r0, sw.y + sin * r0, tx, ty);
+          this.fillDiamondFast(g, tx, ty, 3.8 * fade + 1.4);
+        }
+        break;
+      }
+
+      case 'dual_lantern_clearer': {
+        // N8/10/11/13 Clearer Lantern burst: jade-teal + ivory-white cleansing double ring + 6 sweeping wind arcs (zero earcut)
+        g.fillStyle(0x3fb8a8, fade * 0.12);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.9);
+        g.lineStyle(4.8 * fade + 1.4, 0x3fb8a8, fade * 0.95);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
+        g.lineStyle(2.4 * fade + 0.8, 0xfaf7ee, fade * 0.92);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8);
+        const rot = -t * 1.1;
+        g.lineStyle(2.4 * fade + 0.7, 0x8fe8da, fade * 0.9);
+        for (let k = 0; k < 6; k++) {
+          const a0 = rot + (k / 6) * Math.PI * 2;
+          g.beginPath();
+          g.arc(sw.x, sw.y, curR * 0.9, a0, a0 + 0.58, false);
+          g.strokePath();
         }
         break;
       }

@@ -121,6 +121,8 @@ export interface EnemyEntity {
   reflectCooldown: number;
   /** Reflecting affix: remaining silence duration (s) after a made-hand spell break (N8+) */
   reflectSilenceTimer?: number;
+  /** Breaker lantern (N8/10/11/13): remaining armor-break vulnerability duration (s) */
+  armorBreakTimer?: number;
   /** Internal flag: true when lantern_ghost self-destructed via fuse detonation */
   selfDestructed?: boolean;
   /** True for Boss-Night Elite Vanguard Commanders (Nights 7/14/20) */
@@ -268,6 +270,8 @@ export type ShockwaveKind =
   | 'ink_tide_surge'
   | 'guiding_lantern_burst'
   | 'ink_wellspring_burst'
+  | 'dual_lantern_breaker'
+  | 'dual_lantern_clearer'
   | 'reflect_silenced'
   | 'boss_verdict_ring'
   | 'boss_verdict_cross'
@@ -308,6 +312,26 @@ export interface InkWellspringState {
   readonly bonusInkDrops: number;
   /** Cumulative number of wellsprings lit so far this night */
   readonly litCount: number;
+}
+
+export type MidgameDualLanternKind = 'breaker' | 'clearer';
+
+export interface MidgameDualLanternNodeState {
+  readonly kind: MidgameDualLanternKind;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly timeRemaining: number;
+  readonly maxDuration: number;
+  readonly chargeSec: number;
+  readonly chargeRequired: number;
+  readonly playerInside: boolean;
+}
+
+export interface MidgameDualLanternSnapshot {
+  readonly active: readonly MidgameDualLanternNodeState[];
+  readonly litKind: MidgameDualLanternKind | null;
+  readonly clearerBuffRemaining: number;
 }
 
 export interface ShockwaveEffect {
@@ -499,6 +523,8 @@ export interface CombatSnapshot {
   readonly inkWellspring: InkWellspringState | null;
   /** Number of Ink Wellsprings lit this night (0 on non-milestone nights) */
   readonly inkWellspringsLit: number;
+  /** Active/resolved midgame mutually-exclusive dual talisman lanterns on Nights 8/10/11/13 (null otherwise) */
+  readonly midgameDualLanterns?: MidgameDualLanternSnapshot | null;
 }
 
 export type { CombatRunModifiers };
