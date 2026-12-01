@@ -147,6 +147,8 @@ export interface WickCondition {
   readonly cardHasSeal?: boolean;
   readonly cardSeals?: readonly ActiveWaxSeal[];
   readonly handTypes?: readonly HandType[];
+  /** 排除指定牌型（供主峰/保底互斥规则分流，不污染构筑推牌画像） */
+  readonly excludeHandTypes?: readonly HandType[];
   /** 主元素或融合包含任一指定元素 */
   readonly spellElements?: readonly ElementType[];
   readonly requiresFusion?: boolean;
@@ -284,6 +286,7 @@ export interface WickEventHook {
     | 'on_dash'
     | 'on_draw'
     | 'on_burn'
+    | 'on_cast'
     | 'on_crit'
     | 'on_kill'
     | 'on_chain'

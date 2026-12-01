@@ -2737,9 +2737,19 @@ function canTwoRulesCoTrigger(
     return false;
   }
 
-  // 牌型集合交集检查
+  // 牌型集合交集检查（扣除 excludeHandTypes，避免互斥峰值/保底规则误判同发）
   const set1 = c1?.handTypes ? new Set<HandType>(c1.handTypes) : new Set<HandType>(HAND_TYPES_ASCENDING);
+  if (c1?.excludeHandTypes) {
+    for (const excluded of c1.excludeHandTypes) {
+      set1.delete(excluded);
+    }
+  }
   const set2 = c2?.handTypes ? new Set<HandType>(c2.handTypes) : new Set<HandType>(HAND_TYPES_ASCENDING);
+  if (c2?.excludeHandTypes) {
+    for (const excluded of c2.excludeHandTypes) {
+      set2.delete(excluded);
+    }
+  }
   let commonHands = [...set1].filter((h) => set2.has(h));
   if (
     evalOptions.allCardsScore !== true &&
@@ -2751,9 +2761,19 @@ function canTwoRulesCoTrigger(
     return false;
   }
 
-  // 融合类型交集与牌型可融合性检查
+  // 融合类型交集与牌型可融合性检查（requiresFusion: false 与需融合规则严格互斥）
   const f1 = c1?.fusionTypes && c1.fusionTypes.length > 0 ? new Set<FusionType>(c1.fusionTypes) : null;
   const f2 = c2?.fusionTypes && c2.fusionTypes.length > 0 ? new Set<FusionType>(c2.fusionTypes) : null;
+  const forbidsFusion = c1?.requiresFusion === false || c2?.requiresFusion === false;
+  const requiresFusion = Boolean(
+    c1?.requiresFusion === true ||
+      c2?.requiresFusion === true ||
+      f1 !== null ||
+      f2 !== null,
+  );
+  if (forbidsFusion && requiresFusion) {
+    return false;
+  }
   let allowedFusions: FusionType[] | null = null;
   if (f1 && f2) {
     allowedFusions = [...f1].filter((ft) => f2.has(ft));
@@ -2766,9 +2786,6 @@ function canTwoRulesCoTrigger(
     allowedFusions = [...f2];
   }
 
-  const requiresFusion = Boolean(
-    c1?.requiresFusion || c2?.requiresFusion || allowedFusions !== null,
-  );
   if (requiresFusion) {
     const fusableHands = commonHands.filter((h) => canHandTypeTriggerFusion(h, evalOptions));
     if (fusableHands.length === 0) {
@@ -2790,6 +2807,12 @@ function canTwoRulesCoTrigger(
       !checkElementsAgainstFusions(c1?.spellElements) ||
       !checkElementsAgainstFusions(c2?.spellElements)
     ) {
+      return false;
+    }
+  } else if (forbidsFusion && c1?.spellElements?.length && c2?.spellElements?.length) {
+    // 非融合法术仅具单一主元素：两规则 spellElements 若无交集则不可能共发
+    const s1 = new Set<ElementType>(c1.spellElements);
+    if (!c2.spellElements.some((el) => s1.has(el))) {
       return false;
     }
   }

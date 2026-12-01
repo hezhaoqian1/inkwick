@@ -383,20 +383,37 @@ function isSignatureWickSynergyStep(
       rule.condition?.requiresFusion === true ||
       Boolean(rule.condition?.handTypes?.some((ht) => ht !== 'pair')),
   );
-  const handTypeRules = signatureRules.filter(
-    (rule) => rule.condition?.handTypes && rule.condition.handTypes.length > 0,
-  );
   const hasNonSignatureRules = rules.length > signatureRules.length;
-  // 混合型招牌灯芯（如冰裂/暗针/纸面具/剪灯煞，既有通用单卡/夜数规则，又有牌型专精规则）：
-  // 仅当本次牌型真实触发了其牌型专精规则时才点亮「✦ 契合」，防止单张散牌/普通对子误亮专精标。
-  if (handTypeRules.length > 0 && hasNonSignatureRules) {
-    const matchedHandRules = handTypeRules.filter((rule) =>
-      rule.condition!.handTypes!.includes(evaluation.handType),
-    );
-    if (matchedHandRules.length === 0) {
+  // 混合型招牌灯芯（如冰裂/暗针/纸面具/剪灯煞/天鼓芯/并蒂·雷火炉，既有保底/通用规则，又有牌型或融合专精规则）：
+  // 仅当本次牌型/融合真实触发了其专精规则时才点亮「✦ 契合」，防止普通对子或单张散牌误亮专精标并屏蔽构筑纠偏。
+  if (signatureRules.length > 0 && hasNonSignatureRules) {
+    const matchedSigRules = signatureRules.filter((rule) => {
+      const cond = rule.condition;
+      if (
+        cond?.handTypes &&
+        cond.handTypes.length > 0 &&
+        !cond.handTypes.includes(evaluation.handType)
+      ) {
+        return false;
+      }
+      if (cond?.requiresFusion === true) {
+        if (evaluation.fusionType === null) {
+          return false;
+        }
+        if (
+          cond.fusionTypes &&
+          cond.fusionTypes.length > 0 &&
+          !cond.fusionTypes.includes(evaluation.fusionType)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (matchedSigRules.length === 0) {
       return false;
     }
-    return matchedHandRules.some((rule) => {
+    return matchedSigRules.some((rule) => {
       const expectsChips = rule.addChips !== undefined && rule.addChips !== 0;
       const expectsMult = rule.addMult !== undefined && rule.addMult !== 0;
       const expectsMul = rule.mulMult !== undefined && rule.mulMult !== 1;
@@ -2963,12 +2980,36 @@ function deriveUnmetWickCue(
     return '需伴随弃牌';
   }
 
-  // 2. 专属融合 / 双元融合条件
+  const scoringCount = preview.scoringCardIds.length;
+  const nonScoringCount = preview.nonScoringCardIds.length;
+
+  // 2. 专属融合 / 双元融合条件（兼顾带非融合保底规则的专属并蒂灯芯，严控 ≤7 字防 86px 胶囊截断）
+  const nonFusionRule = rules.find(
+    (r) => r.condition?.requiresFusion === false && (r.condition.spellElements?.length ?? 0) > 0,
+  );
+  const nonFusionSpellEls = nonFusionRule?.condition?.spellElements;
   for (const rule of rules) {
     const cond = rule.condition;
     if (!cond) continue;
     if (cond.fusionTypes && cond.fusionTypes.length === 1) {
-      return `需${FUSION_META[cond.fusionTypes[0]!].name}`;
+      const fusionName = FUSION_META[cond.fusionTypes[0]!].name;
+      if (nonFusionSpellEls && nonFusionSpellEls.length > 0) {
+        const minScoring = nonFusionRule?.condition?.minScoringCards ?? 2;
+        if (
+          !preview.isFusion &&
+          nonFusionSpellEls.includes(preview.primaryElement) &&
+          scoringCount < minScoring
+        ) {
+          return `需成牌≥${minScoring}`;
+        }
+        if (preview.isFusion) {
+          return `需${fusionName}`;
+        }
+        const elCompact = nonFusionSpellEls.map((el) => ELEMENT_META[el].name).join('');
+        const fusionShort = fusionName.length > 2 ? fusionName.slice(0, 2) : fusionName;
+        return `需${elCompact}/${fusionShort}`;
+      }
+      return `需${fusionName}`;
     }
     if (cond.requiresFusion || (cond.fusionTypes && cond.fusionTypes.length > 1)) {
       return '需双元融合';
@@ -2987,9 +3028,6 @@ function deriveUnmetWickCue(
       return '需蜡封牌';
     }
   }
-
-  const scoringCount = preview.scoringCardIds.length;
-  const nonScoringCount = preview.nonScoringCardIds.length;
 
   // 4. 清手 / 控手牌数 / 冲刺 / 余墨门槛（若同时要求成牌≥2且当前未满足，精准指明缺成牌而非误报已满足项）
   for (const rule of rules) {
@@ -3073,6 +3111,22 @@ function deriveUnmetWickCue(
 
   if (hasSmallRanksRule && hasTripleRule) {
     return '需小点/三条';
+  }
+  if (
+    singleElementCue !== null &&
+    (hasStraightRule || hasFlushRule || hasTripleRule) &&
+    preview.evaluation.scoringCards.some((c) => c.element === singleElementCue)
+  ) {
+    const unmetMinScoring = rules.find(
+      (r) =>
+        (r.condition?.scoringContainsElement === singleElementCue ||
+          r.condition?.spellElements?.includes(singleElementCue)) &&
+        r.condition?.minScoringCards !== undefined &&
+        scoringCount < r.condition.minScoringCards,
+    )?.condition?.minScoringCards;
+    if (unmetMinScoring !== undefined) {
+      return `需成牌≥${unmetMinScoring}`;
+    }
   }
   if (singleElementCue !== null && hasStraightRule) {
     return `需${ELEMENT_META[singleElementCue].name}/顺子`;
