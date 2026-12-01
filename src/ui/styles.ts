@@ -2617,42 +2617,110 @@ const INKWICK_UI_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 7px 14px;
+  gap: 8px;
+  padding: 6px 11px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .iw-shop-title-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 .iw-shop-title {
-  font-size: 18px;
+  font-size: 16.5px;
   font-weight: 900;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.05em;
   color: ${UI_THEME.xuanPaper};
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.iw-shop-topbar .iw-walker-chip,
+.iw-shop-topbar .iw-shop-fullhp-pill,
+.iw-shop-topbar .iw-tip-pill,
+.iw-shop-topbar .iw-boss-tag,
+.iw-shop-topbar .iw-ink-balance,
+.iw-shop-topbar .iw-interest-pill,
+.iw-shop-topbar .iw-shop-codex-btn,
+.iw-shop-topbar .iw-shop-settings-btn,
+.iw-shop-topbar .iw-shop-next-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.iw-shop-topbar .iw-walker-chip {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.iw-shop-topbar .iw-shop-fullhp-pill,
+.iw-shop-topbar .iw-tip-pill {
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+.iw-shop-topbar .iw-boss-tag {
+  padding: 2px 6px;
+  font-size: 10px;
 }
 .iw-shop-econ-cluster {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.iw-shop-topbar .iw-ink-balance {
+  font-size: 14.5px;
+  gap: 4px;
+}
+.iw-shop-topbar .iw-interest-pill {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.iw-shop-topbar .iw-ink-balance.is-preview-spend {
+  color: #F4DCAC;
+}
+.iw-shop-topbar .iw-ink-balance.is-preview-gain {
+  color: #C7EFE8;
+}
+.iw-shop-topbar .iw-interest-pill.is-econ-drop {
+  background: rgba(217, 167, 43, 0.24);
+  border-color: rgba(242, 179, 91, 0.9);
+  color: #FFF0C4;
+  font-weight: 900;
+}
+.iw-shop-topbar .iw-interest-pill.is-econ-gain {
+  background: rgba(61, 102, 96, 0.34);
+  border-color: rgba(114, 175, 165, 0.85);
+  color: #E2F8F3;
+  font-weight: 900;
+}
+.iw-shop-topbar .iw-interest-pill.is-econ-keep {
+  background: rgba(61, 102, 96, 0.2);
+  border-color: rgba(114, 175, 165, 0.55);
+  color: #D2EDE7;
+}
+.iw-shop-topbar .iw-interest-pill.is-econ-final {
+  background: rgba(233, 225, 207, 0.12);
+  border-color: rgba(233, 225, 207, 0.38);
+  color: #ECE3D0;
 }
 .iw-shop-codex-btn,
 .iw-shop-settings-btn {
-  padding: 5px 10px;
-  font-size: 12px;
+  padding: 4px 8px;
+  font-size: 11.5px;
 }
 .iw-shop-next-btn {
   cursor: pointer;
-  padding: 7px 16px;
+  padding: 6px 12px;
   border-radius: 7px;
   border: 1.5px solid ${UI_THEME.inkBlack};
   background: linear-gradient(180deg, #F6CB7A, ${UI_THEME.lanternWarm});
   color: ${UI_THEME.inkBlack};
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   transition: transform 120ms ease, filter 120ms ease;
 }
 .iw-shop-next-btn:hover {
@@ -3501,6 +3569,23 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.14);
   box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.42);
 }
+.iw-weapon-slot.is-weapon-sell-target {
+  border-style: dashed;
+  border-color: rgba(114, 175, 165, 0.85);
+  background: rgba(35, 73, 66, 0.28);
+  box-shadow: 0 0 0 1px rgba(114, 175, 165, 0.45);
+}
+.iw-weapon-slot.is-weapon-sell-target.is-caution {
+  border-color: rgba(242, 179, 91, 0.92);
+  background: rgba(242, 179, 91, 0.16);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.52);
+}
+.iw-weapon-slot .iw-btn-ghost.is-sell-caution:hover:not(:disabled),
+.iw-weapon-slot .iw-btn-ghost.is-sell-caution:focus-visible:not(:disabled) {
+  border-color: rgba(242, 179, 91, 0.82);
+  background: rgba(242, 179, 91, 0.18);
+  color: #FFEBB8;
+}
 .iw-weapon-preview-banner {
   position: absolute;
   top: calc(100% + 4px);
@@ -3530,6 +3615,16 @@ const INKWICK_UI_CSS = `
   background: linear-gradient(180deg, rgba(46, 34, 18, 0.97), rgba(25, 20, 14, 0.97));
   color: #FFF6DC;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.76), 0 0 12px rgba(242, 179, 91, 0.3);
+}
+.iw-weapon-preview-banner.is-caution {
+  border-color: rgba(217, 167, 43, 0.78);
+  background: linear-gradient(180deg, rgba(44, 36, 20, 0.97), rgba(24, 20, 14, 0.97));
+  color: #F4E6C5;
+}
+.iw-weapon-preview-banner.is-sell-safe {
+  border-color: rgba(114, 175, 165, 0.62);
+  background: linear-gradient(180deg, rgba(25, 42, 39, 0.97), rgba(18, 25, 23, 0.97));
+  color: #E2F4F0;
 }
 .iw-weapon-preview-banner.is-blocked {
   border-color: rgba(212, 118, 102, 0.72);

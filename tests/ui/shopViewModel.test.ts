@@ -49,7 +49,9 @@ import {
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
+  previewShopEconomyDelta,
   previewWeaponPurchase,
+  previewWeaponSellImpact,
   previewWickPurchaseResonance,
   previewWickSellImpact,
 } from '../../src/ui/shopViewModel';
@@ -5953,7 +5955,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(buildlessPackVm.choices[0]!.isBuildFit).toBe(false);
 
     // 3. ShopUI DOM：悬停出售灯芯预警/安全态 + 符牌包弹窗构筑导引与6/6禁选
-    type SimpleEvent = { target?: unknown; preventDefault?: () => void };
+    type SimpleEvent = { target?: unknown; preventDefault?: () => void; stopPropagation?: () => void };
     class PackSellEl {
       id = '';
       tagName: string;
@@ -6024,9 +6026,13 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         list.push(fn);
         this.listeners.set(type, list);
       }
-      dispatch(type: string): void {
+      dispatch(type: string, customTarget?: unknown): void {
         for (const fn of this.listeners.get(type) ?? []) {
-          fn({ target: this, preventDefault: () => undefined });
+          fn({
+            target: customTarget ?? this,
+            preventDefault: () => undefined,
+            stopPropagation: () => undefined,
+          });
         }
       }
       findAll(pred: (el: PackSellEl) => boolean): PackSellEl[] {
@@ -6173,6 +6179,584 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       );
     } finally {
       ui.destroy();
+    }
+  });
+
+  it('previews live shop economy & interest thresholds (standard, faceless 3%, lamp cap, peddler, N19 final shop) and weapon sell merge/tier warnings in ShopUI DOM', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 54);
+    const n4State = openNightShop(4, basePlayer, [], new SeededRng('econ-preview-n4'));
+
+    // 1. previewShopEconomyDelta: 跌破 50 墨线 / 保档 / 卖旧升档 / 卖旧未升档提示差额
+    const drop50 = previewShopEconomyDelta(n4State, basePlayer, { inkDelta: -14 });
+    expect(drop50).toMatchObject({
+      beforeInk: 54,
+      afterInk: 40,
+      beforeInterest: 2,
+      afterInterest: 1,
+      interestDelta: -1,
+      crossedFloorInk: 50,
+      tone: 'drop',
+      inkPreviewText: '54 → 40 墨',
+    });
+    expect(drop50.interestPreviewText).toBe('⚠ 息 +2→+1（破50线）');
+
+    const keep50 = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, inkDrops: 68 },
+      { inkDelta: -14 },
+    );
+    expect(keep50).toMatchObject({
+      beforeInterest: 2,
+      afterInterest: 2,
+      interestDelta: 0,
+      crossedFloorInk: null,
+      tone: 'keep',
+    });
+    expect(keep50.interestPreviewText).toBe('息 +2（保档）');
+
+    const gain50 = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, inkDrops: 44 },
+      { inkDelta: 12 },
+    );
+    expect(gain50).toMatchObject({
+      beforeInterest: 1,
+      afterInterest: 2,
+      interestDelta: 1,
+      tone: 'gain',
+    });
+    expect(gain50.interestPreviewText).toBe('✦ 息 +1→+2（升档）');
+
+    const sellAlmost = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, inkDrops: 36 },
+      { inkDelta: 7 },
+    );
+    expect(sellAlmost).toMatchObject({
+      tone: 'keep',
+      inkToNextTierAfter: 7,
+      interestPreviewText: '息 +1（差7墨升档）',
+    });
+
+    // 无面伶 3% 战后损耗：真实 +2 息门槛是 52 墨（50 墨扣 2 剩 48 仅 +1 息），精准标「破52线」
+    const facelessAt50 = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, walkerId: 'faceless_actor', inkDrops: 50 },
+      { inkDelta: 0 },
+    );
+    expect(facelessAt50.beforeInterest).toBe(1);
+    expect(facelessAt50.inkToNextTierBefore).toBe(2);
+
+    const facelessDrop = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, walkerId: 'faceless_actor', inkDrops: 55 },
+      { inkDelta: -10 },
+    );
+    expect(facelessDrop.crossedFloorInk).toBe(52);
+    expect(facelessDrop.interestPreviewText).toBe('⚠ 息 +2→+1（破52线）');
+
+    // 高灯阶利息封顶（maxInterestOverride = 2）与零利息封顶（maxInterestOverride = 0）+ 0 墨夹紧不输出 "0 → 0 墨"
+    const cappedState: ShopState = { ...n4State, maxInterestOverride: 2 };
+    const cappedKeep = previewShopEconomyDelta(
+      cappedState,
+      { ...basePlayer, inkDrops: 70 },
+      { inkDelta: -15 },
+    );
+    expect(cappedKeep).toMatchObject({
+      interestCap: 2,
+      inkToNextTierBefore: null,
+      inkToNextTierAfter: null,
+      tone: 'keep',
+    });
+
+    const zeroInkClamped = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, inkDrops: 0 },
+      { inkDelta: -10 },
+    );
+    expect(zeroInkClamped).toMatchObject({
+      beforeInk: 0,
+      afterInk: 0,
+      inkDelta: 0,
+      inkPreviewText: '0 墨滴',
+      tone: 'keep',
+    });
+
+    const zeroCapState: ShopState = { ...n4State, maxInterestOverride: 0 };
+    const zeroCapPreview = previewShopEconomyDelta(
+      zeroCapState,
+      { ...basePlayer, inkDrops: 60 },
+      { inkDelta: -10 },
+    );
+    expect(zeroCapPreview).toMatchObject({
+      interestCap: 0,
+      beforeInterest: 0,
+      afterInterest: 0,
+      tone: 'keep',
+      interestPreviewText: '本局无利息',
+    });
+
+    // 购入与出售夜市商灯（+8 墨/夜）：反向叠加按净被动收益定调（净+7 为 gain，净-7 为 drop）
+    const buyPeddler = previewShopEconomyDelta(
+      n4State,
+      { ...basePlayer, inkDrops: 75 },
+      {
+        inkDelta: -20,
+        addWick: { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      },
+    );
+    expect(buyPeddler).toMatchObject({
+      interestDelta: -1,
+      wickBonusDelta: 8,
+      tone: 'gain',
+      interestPreviewText: '✦ 息 +3→+2·商灯+8',
+    });
+
+    const sellPeddlerGainInterest = previewShopEconomyDelta(
+      n4State,
+      {
+        ...basePlayer,
+        inkDrops: 44,
+        wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+      },
+      { inkDelta: 10, removeWickSlotIndex: 0 },
+    );
+    expect(sellPeddlerGainInterest).toMatchObject({
+      interestDelta: 1,
+      wickBonusDelta: -8,
+      tone: 'drop',
+      interestPreviewText: '⚠ 息 +1→+2·失商灯-8',
+    });
+
+    const sellPeddlerKeepInterest = previewShopEconomyDelta(
+      n4State,
+      {
+        ...basePlayer,
+        inkDrops: 60,
+        wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+      },
+      { inkDelta: 10, removeWickSlotIndex: 0 },
+    );
+    expect(sellPeddlerKeepInterest).toMatchObject({
+      interestDelta: 0,
+      wickBonusDelta: -8,
+      tone: 'drop',
+      interestPreviewText: '⚠ 息 +2·失商灯-8',
+    });
+
+    // 第 19 夜（终夜决战前最后一市）：无需留息、绝不报跌档
+    const n19State = openNightShop(19, basePlayer, [], new SeededRng('econ-n19'));
+    const finalShopSpend = previewShopEconomyDelta(n19State, basePlayer, { inkDelta: -40 });
+    expect(finalShopSpend).toMatchObject({
+      isFinalShop: true,
+      interestDelta: 0,
+      tone: 'final_shop',
+      interestPreviewText: '终夜最后一市（免留息）',
+    });
+
+    // 2. previewWeaponSellImpact：货架单阶/级联合阶预警、T3/T4 高阶预警、安全腾槽与单兵刃不可卖
+    const wpPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      weapons: [
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 3, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const stateWithDartOnShelf: ShopState = {
+      ...n4State,
+      slots: [
+        {
+          slotIndex: 0,
+          category: 'weapon',
+          id: 'wp_shelf_dart_t1',
+          weaponId: 'talisman_dart',
+          tier: 1,
+          name: '符镖',
+          basePrice: 14,
+          price: 14,
+          locked: false,
+          sold: false,
+          shortEffect: '快速飞镖',
+          roleTag: '连射',
+          tierPerk: '双发',
+        },
+        ...n4State.slots.slice(1),
+      ],
+    };
+    expect(previewWeaponSellImpact(stateWithDartOnShelf, wpPlayer, -1)).toBeNull();
+    // 卖 T1 或 T2 符镖均打断货架 T1+T1+T2 -> T3 级联合阶
+    const cascadeSellT1 = previewWeaponSellImpact(stateWithDartOnShelf, wpPlayer, 0)!;
+    expect(cascadeSellT1).toMatchObject({
+      hasWarning: true,
+      lostShelfMergeTier: 3,
+      canSell: true,
+    });
+    expect(cascadeSellT1.summaryText).toContain('错过合成 T3');
+    const cascadeSellT2 = previewWeaponSellImpact(stateWithDartOnShelf, wpPlayer, 1)!;
+    expect(cascadeSellT2).toMatchObject({ hasWarning: true, lostShelfMergeTier: 3 });
+
+    // 卖 T3 灯火（无货架同名）：高阶预警
+    const highTierSell = previewWeaponSellImpact(stateWithDartOnShelf, wpPlayer, 2)!;
+    expect(highTierSell).toMatchObject({
+      hasWarning: true,
+      lostShelfMergeTier: null,
+      isHighTier: true,
+    });
+    expect(highTierSell.summaryText).toContain('累计合成自 4 把 T1');
+
+    // 卖 T1 纸伞（无货架同名且非高阶）：安全腾槽
+    const safeWpSell = previewWeaponSellImpact(stateWithDartOnShelf, wpPlayer, 3)!;
+    expect(safeWpSell).toMatchObject({
+      hasWarning: false,
+      lostShelfMergeTier: null,
+      isHighTier: false,
+    });
+    expect(safeWpSell.summaryText).toContain('安全腾槽');
+
+    // 仅剩 1 把兵刃：canSell = false
+    const soloWp = previewWeaponSellImpact(
+      stateWithDartOnShelf,
+      { ...wpPlayer, weapons: [wpPlayer.weapons[0]!] },
+      0,
+    )!;
+    expect(soloWp.canSell).toBe(false);
+
+    // 满槽（6/6 与雷公徒 4/4）级联预警 + 持有两把相同 T1 卖其一时不误报错过 T2 合成
+    const full6Player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      maxWeaponSlots: 6,
+      weapons: [
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 1, cooldownRemaining: 0 },
+        { id: 'bronze_bell', tier: 1, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 1, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    expect(previewWeaponSellImpact(stateWithDartOnShelf, full6Player, 0)).toMatchObject({
+      hasWarning: true,
+      lostShelfMergeTier: 3,
+    });
+    const full4ThunderPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('thunder_disciple', 54),
+      weapons: [
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'bronze_bell', tier: 1, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    expect(previewWeaponSellImpact(stateWithDartOnShelf, full4ThunderPlayer, 0)).toMatchObject({
+      hasWarning: true,
+      lostShelfMergeTier: 3,
+    });
+    const dupT1Player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      weapons: [
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    expect(previewWeaponSellImpact(stateWithDartOnShelf, dupT1Player, 0)).toMatchObject({
+      hasWarning: false,
+      lostShelfMergeTier: null,
+    });
+
+    // 3. ShopUI DOM 端到端回归：顶栏稳态兼容、锁按钮隔离、中栏两段式改牌、弹窗聚焦守卫、出售兵刃预演与 CSS §7
+    type SimpleEvent = { target?: unknown; preventDefault?: () => void; stopPropagation?: () => void };
+    class EconDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: EconDomEl[] = [];
+      parent: EconDomEl | null = null;
+      ownerDocument: EconDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      listeners = new Map<string, Array<(e?: SimpleEvent) => void>>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: EconDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: EconDomEl): EconDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: EconDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: EconDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (e?: SimpleEvent) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string, customTarget?: unknown): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: customTarget ?? this,
+            preventDefault: () => undefined,
+            stopPropagation: () => undefined,
+          });
+        }
+      }
+      findAll(pred: (el: EconDomEl) => boolean): EconDomEl[] {
+        const res: EconDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      findByClass(cls: string): EconDomEl | null {
+        return this.findAll((el) => el.classList.contains(cls))[0] ?? null;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class EconDomDoc {
+      defaultView = null;
+      head: EconDomEl;
+      private byId = new Map<string, EconDomEl>();
+      constructor() {
+        this.head = new EconDomEl(this, 'head');
+      }
+      getElementById(id: string): EconDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): EconDomEl {
+        const el = new EconDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const domDoc = new EconDomDoc();
+    const domRoot = new EconDomEl(domDoc, 'div');
+    const econUi = new ShopUI({
+      onBuySlot: () => undefined,
+      onSellWeapon: () => undefined,
+      onReroll: () => undefined,
+    });
+    econUi.mount(domRoot as unknown as HTMLElement);
+    try {
+      // 3a. 稳态保持精确向后兼容文案，且悬停 14 墨货架触发 54->40 跌档预警并离开恢复
+      econUi.update(stateWithDartOnShelf, { ...wpPlayer, inkDrops: 54 });
+      const inkBalanceEl = domRoot.findByClass('iw-ink-balance')!;
+      const interestPillEl = domRoot.findByClass('iw-interest-pill')!;
+      expect(inkBalanceEl.allText()).toContain('54 墨滴');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      expect(interestPillEl.title).toContain('再存 21 墨升至 +3 息');
+
+      const firstShelfCard = domRoot.findAll((el) => el.classList.contains('iw-shelf-card'))[0]!;
+      const firstShelfBody = firstShelfCard.findByClass('iw-shelf-body')!;
+      const firstBuyBtn = firstShelfCard.findByClass('iw-shelf-buy-btn')!;
+      const firstLockBtn = firstShelfCard.findAll(
+        (el) => el.tagName === 'BUTTON' && (el.textContent === '锁' || el.textContent === '已锁'),
+      )[0]!;
+      firstShelfCard.dispatch('mouseenter');
+      expect(inkBalanceEl.allText()).toContain('54 → 40 墨');
+      expect(interestPillEl.textContent).toBe('⚠ 息 +2→+1（破50线）');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(true);
+
+      // [P1-1] 悬停/聚焦免费「锁」按钮清空扣墨预警，移回卡面或购买按钮立即恢复
+      firstLockBtn.dispatch('mouseenter');
+      expect(inkBalanceEl.allText()).toContain('54 墨滴');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(false);
+      firstShelfCard.dispatch('focusin', firstLockBtn);
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      firstLockBtn.dispatch('focusin');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      firstShelfBody.dispatch('mouseenter');
+      expect(interestPillEl.textContent).toBe('⚠ 息 +2→+1（破50线）');
+      firstLockBtn.dispatch('mouseenter');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      firstBuyBtn.dispatch('mouseenter');
+      expect(interestPillEl.textContent).toBe('⚠ 息 +2→+1（破50线）');
+      firstLockBtn.dispatch('click');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      firstShelfCard.dispatch('mouseleave');
+      expect(inkBalanceEl.allText()).toContain('54 墨滴');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(false);
+
+      // 3b. [P2-1] 中栏「焚化」两段式流程：未激活时悬停预演，激活后悬停取消按钮不误报，悬停可选牌触发预演并点击复位
+      const incBtn = domRoot.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '),
+      )[0]!;
+      incBtn.dispatch('mouseenter');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(true);
+      incBtn.dispatch('click');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      const incBtnActive = domRoot.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '),
+      )[0]!;
+      expect(incBtnActive.classList.contains('is-active')).toBe(true);
+      incBtnActive.dispatch('mouseenter');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(false);
+      const selectableDeckCard = domRoot.findAll((el) =>
+        el.classList.contains('is-selectable'),
+      )[0]!;
+      selectableDeckCard.dispatch('mouseenter');
+      expect(interestPillEl.classList.contains('is-econ-drop')).toBe(true);
+      selectableDeckCard.dispatch('click');
+      expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
+      incBtnActive.dispatch('click');
+
+      // 3c. 46 墨时悬停出售兵刃：槽位 #1（打断 T3 合成）亮预警横幅 + 顶栏升档；槽位 #4 亮安全腾槽
+      econUi.update(stateWithDartOnShelf, { ...wpPlayer, inkDrops: 46 });
+      const inkEl2 = domRoot.findByClass('iw-ink-balance')!;
+      const pillEl2 = domRoot.findByClass('iw-interest-pill')!;
+      const wpSlotEls = domRoot.findAll((el) => el.classList.contains('iw-weapon-slot'));
+      const dartSellBtn = wpSlotEls[0]!.findAll((el) => el.tagName === 'BUTTON')[0]!;
+      expect(dartSellBtn.classList.contains('is-sell-caution')).toBe(true);
+      dartSellBtn.dispatch('mouseenter');
+      const wpBanner = domRoot.findByClass('iw-weapon-preview-banner')!;
+      expect(wpBanner.classList.contains('is-visible')).toBe(true);
+      expect(wpBanner.classList.contains('is-caution')).toBe(true);
+      expect(wpBanner.allText()).toContain('错过合成 T3');
+      expect(wpSlotEls[0]!.classList.contains('is-weapon-sell-target')).toBe(true);
+      expect(wpSlotEls[0]!.classList.contains('is-caution')).toBe(true);
+      expect(pillEl2.classList.contains('is-econ-gain')).toBe(true);
+      expect(pillEl2.textContent).toBe('✦ 息 +1→+2（升档）');
+      expect(inkEl2.allText()).toContain('46 →');
+      dartSellBtn.dispatch('mouseleave');
+      expect(wpBanner.classList.contains('is-visible')).toBe(false);
+
+      const umbrellaSellBtn = wpSlotEls[3]!.findAll((el) => el.tagName === 'BUTTON')[0]!;
+      expect(umbrellaSellBtn.classList.contains('is-sell-caution')).toBe(false);
+      umbrellaSellBtn.dispatch('mouseenter');
+      expect(wpBanner.classList.contains('is-visible')).toBe(true);
+      expect(wpBanner.classList.contains('is-sell-safe')).toBe(true);
+      expect(wpBanner.allText()).toContain('安全腾槽');
+
+      // 3d. [P2-2 / P2-3] maxInterestOverride = 0 提示「本局无利息」；符牌包/秘籍弹窗开启期间后台聚焦不激活经济或兵刃预警
+      econUi.update({ ...stateWithDartOnShelf, maxInterestOverride: 0 }, { ...wpPlayer, inkDrops: 54 });
+      const zeroCapPill = domRoot.findByClass('iw-interest-pill')!;
+      expect(zeroCapPill.title).toContain('本局无利息');
+      expect(zeroCapPill.title).not.toContain('已达利息上限');
+
+      econUi.update(
+        {
+          ...stateWithDartOnShelf,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '霜墨封蜡匣',
+            packTag: '同素精选',
+            remainingPicks: 1,
+            choices: [{ id: 'p_c1', element: 'frost', rank: 7, seal: 'none' }],
+          },
+        },
+        { ...wpPlayer, inkDrops: 54 },
+      );
+      const pillDuringCardPack = domRoot.findByClass('iw-interest-pill')!;
+      domRoot.findAll((el) => el.classList.contains('iw-shelf-card'))[0]!.dispatch('focusin');
+      domRoot
+        .findAll((el) => el.classList.contains('iw-weapon-slot'))[0]!
+        .findAll((el) => el.tagName === 'BUTTON')[0]!
+        .dispatch('focusin');
+      expect(pillDuringCardPack.textContent).toBe('第 5 夜战后息 +2');
+      expect(domRoot.findByClass('iw-weapon-preview-banner')!.classList.contains('is-visible')).toBe(
+        false,
+      );
+
+      econUi.update(
+        {
+          ...stateWithDartOnShelf,
+          pendingManualPack: {
+            slotIndex: 7,
+            packName: '残卷秘籍',
+            packTag: '三选一',
+            levelsPerPick: 1,
+            choices: ['pair', 'two_pair', 'straight'],
+          },
+        },
+        { ...wpPlayer, inkDrops: 54 },
+      );
+      const pillDuringManualPack = domRoot.findByClass('iw-interest-pill')!;
+      domRoot.findAll((el) => el.classList.contains('iw-shelf-card'))[0]!.dispatch('mouseenter');
+      expect(pillDuringManualPack.textContent).toBe('第 5 夜战后息 +2');
+      expect(domRoot.findByClass('iw-weapon-preview-banner')!.classList.contains('is-visible')).toBe(
+        false,
+      );
+
+      // 跨夜自动清零出售兵刃预览与经济预演
+      econUi.update(openNightShop(5, wpPlayer, [], new SeededRng('econ-n5-reset')), wpPlayer);
+      expect(
+        domRoot.findByClass('iw-weapon-preview-banner')!.classList.contains('is-visible'),
+      ).toBe(false);
+
+      // §7 与零 vw/vh 校验
+      const cssText = domDoc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(cssText).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const selRe of [
+        /\.iw-shop-topbar\s+\.iw-interest-pill\.is-econ-drop\s*\{[^}]*\}/,
+        /\.iw-shop-topbar\s+\.iw-interest-pill\.is-econ-gain\s*\{[^}]*\}/,
+        /\.iw-weapon-slot\.is-weapon-sell-target\s*\{[^}]*\}/,
+        /\.iw-weapon-preview-banner\.is-sell-safe\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      }
+    } finally {
+      econUi.destroy();
     }
   });
 });
