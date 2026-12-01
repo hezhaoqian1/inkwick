@@ -2674,4 +2674,134 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     expect(singleThunderRes.spellModifiers.chainBonus).toBe(-1);
     assertStepsReplayConsistent(bellRes);
   });
+
+  it('冷门卡定向补强互斥校验：天鼓芯 excludeHandTypes 仅非顺雷成牌触发底盘、并蒂·雷火炉非融合烬/雷保底与融合严格互斥零跨融白嫖', () => {
+    // 1. 天鼓芯：非顺子含雷对子触发 +35筹 +6倍 ×1.2 +1链（不触发重放），1张雷散牌不触发，顺子仅触发重放×1.12/+2链（不叠底盘）
+    const thunderPair = evaluateHand([
+      makeCard('hd_t6a', 'thunder', 6),
+      makeCard('hd_t6b', 'thunder', 6),
+    ]);
+    const hdPairRes = scoreHand(thunderPair, {
+      wicks: [{ id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('hd-pair'),
+    });
+    const hdPairSteps = hdPairRes.steps.filter((s) => s.sourceId === 'wick_heaven_drum');
+    expect(hdPairSteps).toHaveLength(1);
+    expect(hdPairSteps[0]!.chipsDelta).toBe(35);
+    expect(hdPairSteps[0]!.multDelta).toBe(6);
+    expect(hdPairSteps[0]!.xMult).toBe(1.2);
+    expect(hdPairRes.retriggerCount).toBe(0);
+    expect(hdPairRes.spellModifiers.chainBonus).toBe(1);
+    assertStepsReplayConsistent(hdPairRes);
+
+    const singleThunder = evaluateHand([makeCard('hd_t9', 'thunder', 9)]);
+    const hdSingleRes = scoreHand(singleThunder, {
+      wicks: [{ id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('hd-single'),
+    });
+    expect(hdSingleRes.steps.filter((s) => s.sourceId === 'wick_heaven_drum')).toHaveLength(0);
+
+    const thunderStraight = evaluateHand([
+      makeCard('hd_s3', 'thunder', 3),
+      makeCard('hd_s4', 'thunder', 4),
+      makeCard('hd_s5', 'thunder', 5),
+      makeCard('hd_s6', 'ember', 6),
+      makeCard('hd_s7', 'frost', 7),
+    ]);
+    const hdStraightRes = scoreHand(thunderStraight, {
+      wicks: [{ id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('hd-straight'),
+    });
+    const hdStraightNoWick = scoreHand(thunderStraight, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('hd-straight-base'),
+    });
+    const hdStraightSteps = hdStraightRes.steps.filter((s) => s.sourceId === 'wick_heaven_drum');
+    expect(hdStraightSteps).toHaveLength(1);
+    expect(hdStraightSteps[0]!.xMult).toBe(1.12);
+    expect(hdStraightSteps[0]!.chipsDelta ?? 0).toBe(0);
+    expect(hdStraightRes.retriggerCount).toBe(1);
+    // 天鼓芯仅叠加顺子规则的 +2 链（不叠非顺子保底的 +1 链）
+    expect(hdStraightRes.spellModifiers.chainBonus).toBe(
+      hdStraightNoWick.spellModifiers.chainBonus + 2,
+    );
+    assertStepsReplayConsistent(hdStraightRes);
+
+    // 2. 并蒂·雷火炉：非融合烬对子触发 +30筹 +2倍 ×1.2，单张不触发，雷火劫融合仅触发 ×1.38/+20筹/+1链，蒸汽爆跨融合零触发
+    const emberPair = evaluateHand([
+      makeCard('det_e5a', 'ember', 5),
+      makeCard('det_e5b', 'ember', 5),
+    ]);
+    const detPairRes = scoreHand(emberPair, {
+      wicks: [{ id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('det-pair'),
+    });
+    const detPairSteps = detPairRes.steps.filter((s) => s.sourceId === 'wick_dual_ember_thunder');
+    expect(detPairSteps).toHaveLength(1);
+    expect(detPairSteps[0]!.chipsDelta).toBe(30);
+    expect(detPairSteps[0]!.multDelta).toBe(2);
+    expect(detPairSteps[0]!.xMult).toBe(1.2);
+    assertStepsReplayConsistent(detPairRes);
+
+    const detSingleRes = scoreHand(evaluateHand([makeCard('det_e9', 'ember', 9)]), {
+      wicks: [{ id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('det-single'),
+    });
+    expect(detSingleRes.steps.filter((s) => s.sourceId === 'wick_dual_ember_thunder')).toHaveLength(0);
+
+    const emberThunderFusion = evaluateHand([
+      makeCard('det_et1', 'ember', 7),
+      makeCard('det_et2', 'ember', 7),
+      makeCard('det_et3', 'thunder', 4),
+      makeCard('det_et4', 'thunder', 4),
+    ]);
+    const detFusionRes = scoreHand(emberThunderFusion, {
+      wicks: [{ id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('det-fusion'),
+    });
+    const detFusionNoWick = scoreHand(emberThunderFusion, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('det-fusion-base'),
+    });
+    const detFusionSteps = detFusionRes.steps.filter((s) => s.sourceId === 'wick_dual_ember_thunder');
+    expect(detFusionSteps).toHaveLength(1);
+    expect(detFusionSteps[0]!.xMult).toBe(1.38);
+    expect(detFusionSteps[0]!.multDelta ?? 0).toBe(0);
+    expect(detFusionRes.spellModifiers.chainBonus).toBe(
+      detFusionNoWick.spellModifiers.chainBonus + 1,
+    );
+    assertStepsReplayConsistent(detFusionRes);
+
+    const steamFusion = evaluateHand([
+      makeCard('det_ef1', 'ember', 8),
+      makeCard('det_ef2', 'ember', 8),
+      makeCard('det_ef3', 'frost', 3),
+      makeCard('det_ef4', 'frost', 3),
+    ]);
+    const detCrossFusionRes = scoreHand(steamFusion, {
+      wicks: [{ id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 }],
+      wickCatalog: WICKS_BY_ID,
+      heldCards: [],
+      rng: new SeededRng('det-cross-fusion'),
+    });
+    expect(
+      detCrossFusionRes.steps.filter((s) => s.sourceId === 'wick_dual_ember_thunder'),
+    ).toHaveLength(0);
+  });
 });

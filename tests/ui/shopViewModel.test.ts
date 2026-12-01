@@ -5116,7 +5116,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
       ]),
     ).toBeNull();
-    // - handTypes 严格不相交：[断桥雪, 双响] / [天鼓芯, 纸面具] / [泼墨全收, 冰裂]
+    // - handTypes 严格不相交：[断桥雪, 双响] / [断桥雪, 纸面具] / [泼墨全收, 冰裂]
     expect(
       analyzeWickOrderOptimization([
         { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
@@ -5125,10 +5125,17 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     ).toBeNull();
     expect(
       analyzeWickOrderOptimization([
-        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
         { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
       ]),
     ).toBeNull();
+    // 天鼓芯补强非顺雷成牌 ×1.2 后，与纸面具（三条 +6倍）在含雷三条上真实同发，能检出正收益换位
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ]),
+    ).not.toBeNull();
     expect(
       analyzeWickOrderOptimization([
         { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
@@ -7318,5 +7325,70 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     } finally {
       ui.destroy();
     }
+  });
+
+  it('灯芯槽序优化分析尊重 excludeHandTypes 与 requiresFusion:false 互斥约束（天鼓芯 / 并蒂·雷火炉不误报跨互斥规则同发）', () => {
+    // 1. 天鼓芯（顺子 ×1.12）在跳电弧（顺子 +5倍）前方 -> 顺子牌型确实同发，正确检出倒挂建议
+    const straightOnlyMultOrder = analyzeWickOrderOptimization([
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+    ]);
+    expect(straightOnlyMultOrder).not.toBeNull();
+
+    // 2. 纯顺子 ×倍 放在 天鼓芯（非顺雷成 +5倍，excludeHandTypes 排除顺子/同顺）前方 -> 牌型集合互斥，返回 null 零误报
+    const straightVsExcludedFloor = analyzeWickOrderOptimization(
+      [
+        { id: 'wick_test_straight_x', sect: 'thunder', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+      {
+        ...WICKS_BY_ID,
+        wick_test_straight_x: {
+          ...WICKS_BY_ID.wick_heaven_drum!,
+          id: 'wick_test_straight_x',
+          name: '测试顺子乘区',
+          scoringRules: [
+            {
+              phase: 'on_score',
+              condition: { handTypes: ['straight', 'straight_flush'] },
+              mulMult: 2,
+            },
+          ],
+        },
+      },
+    );
+    expect(straightVsExcludedFloor).toBeNull();
+
+    // 3. 并蒂·雷火炉（融合 ×1.38 + 非融合烬/雷 +30筹 +2倍 ×1.2）放在并蒂·冰火盏（蒸汽爆 ×1.4）后方时，
+    //    蒸汽爆融合与 requiresFusion:false 非融合保底严格互斥，返回 null 零误报！
+    const dualTwinOrder = analyzeWickOrderOptimization([
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
+    ]);
+    expect(dualTwinOrder).toBeNull();
+
+    // 4. P2-2 回归：forbidsFusion=true 时，spellElements 无交集的规则（烬/雷 ×1.2 vs 纯霜 +6倍）绝不误报同发
+    const disjointNonFusionElements = analyzeWickOrderOptimization(
+      [
+        { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
+        { id: 'wick_test_frost_spell_add', sect: 'frost', stacks: 0 },
+      ],
+      {
+        ...WICKS_BY_ID,
+        wick_test_frost_spell_add: {
+          ...WICKS_BY_ID.wick_ice_crack!,
+          id: 'wick_test_frost_spell_add',
+          name: '测试纯霜法术加倍',
+          scoringRules: [
+            {
+              phase: 'on_score',
+              condition: { spellElements: ['frost'], minScoringCards: 2 },
+              addMult: 6,
+            },
+          ],
+        },
+      },
+    );
+    expect(disjointNonFusionElements).toBeNull();
   });
 });

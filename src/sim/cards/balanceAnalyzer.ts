@@ -1050,6 +1050,7 @@ export function estimateMidGameStacks(def: WickDefinition): number {
     else if (hook.event === 'on_burn') totalStacks += Math.round(15 / every) * gain; // 前 10 夜累计燃尽 ~15 张
     else if (hook.event === 'on_crit') totalStacks += Math.round(120 / every) * gain; // 前 10 夜 ~120 次法术暴击
     else if (hook.event === 'on_chain') totalStacks += Math.round(100 / every) * gain; // 前 10 夜 ~100 次雷连锁（CardEngine.cast 实时自闭环驱动）
+    else if (hook.event === 'on_cast') totalStacks += Math.round(20 / every) * gain; // 前 10 夜 ~20 次合资格法术施放（CardEngine.cast 自闭环驱动）
   }
   return totalStacks;
 }

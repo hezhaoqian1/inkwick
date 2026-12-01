@@ -19,6 +19,7 @@ import {
   CardCombatEventResult,
   CardEnginePort,
   ElementType,
+  FusionType,
   HandBaseStats,
   HandType,
   MAX_CAST_CARDS,
@@ -256,6 +257,23 @@ function toPositiveInt(value: unknown, fallback: number): number {
     return fallback;
   }
   return Math.max(1, Math.floor(num));
+}
+
+function fusionContainsElement(fusion: FusionType, element: ElementType): boolean {
+  switch (fusion) {
+    case 'ember_frost':
+      return element === 'ember' || element === 'frost';
+    case 'ember_thunder':
+      return element === 'ember' || element === 'thunder';
+    case 'ember_shadow':
+      return element === 'ember' || element === 'shadow';
+    case 'frost_thunder':
+      return element === 'frost' || element === 'thunder';
+    case 'frost_shadow':
+      return element === 'frost' || element === 'shadow';
+    case 'thunder_shadow':
+      return element === 'thunder' || element === 'shadow';
+  }
 }
 
 function toClampedHookDrawCount(value: unknown, fallback = 1): number {
@@ -1713,6 +1731,73 @@ export class CardEngine implements CardEnginePort {
       });
       if (stacksChanged) {
         postCastWicks = updatedWicks;
+      }
+    }
+
+    // 自闭环 on_cast 成长（如「红莲灯芯」每 2 次烬系/含烬融合法术(成牌≥2) 或含≥2 伴弃施放永久 +1 层），整局跨夜保留进度
+    {
+      const nonScoringCount = Math.max(
+        0,
+        result.playedCardIds.length - result.scoringCardIds.length,
+      );
+      let castStacksChanged = false;
+      // 同 ID 灯芯在单次 cast() 内只推进一次计数器，杜绝同 ID 多枚共享计数翻倍刷层
+      const castAddedStacksByWickId = new Map<string, number>();
+      const castUpdatedWicks = postCastWicks.map((wick) => {
+        let addedStacks = castAddedStacksByWickId.get(wick.id);
+        if (addedStacks === undefined) {
+          const hooks = resolveEventHooksForWick(wick.id, 'on_cast', this.wickCatalog);
+          addedStacks = 0;
+          for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+            const hook = hooks[hIdx]!;
+            if (hook.effect === 'gain_stack_every_n') {
+              const spellEl =
+                typeof hook.params?.spellElement === 'string'
+                  ? (hook.params.spellElement as ElementType)
+                  : undefined;
+              const minScoring =
+                hook.params?.minScoringCards !== undefined
+                  ? toPositiveInt(hook.params.minScoringCards, 1)
+                  : 1;
+              const orMinNonScoring =
+                hook.params?.orMinNonScoringCards !== undefined
+                  ? toPositiveInt(hook.params.orMinNonScoringCards, 1)
+                  : undefined;
+              const elementMatches =
+                spellEl === undefined ||
+                result.primaryElement === spellEl ||
+                (result.fusionType !== null &&
+                  fusionContainsElement(result.fusionType, spellEl));
+              const primaryQualified =
+                elementMatches && result.scoringCardIds.length >= minScoring;
+              const companionQualified =
+                orMinNonScoring !== undefined && nonScoringCount >= orMinNonScoring;
+              if (!primaryQualified && !companionQualified) {
+                continue;
+              }
+              const every = toPositiveInt(hook.params?.every, 1);
+              const gain = toPositiveInt(hook.params?.stacks, 1);
+              const counterKey = hIdx === 0 ? `cast:${wick.id}` : `cast:${wick.id}#${hIdx}`;
+              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+              if (nextCount >= every) {
+                const triggers = Math.floor(nextCount / every);
+                this.hookCounters.set(counterKey, nextCount % every);
+                addedStacks += triggers * gain;
+              } else {
+                this.hookCounters.set(counterKey, nextCount);
+              }
+            }
+          }
+          castAddedStacksByWickId.set(wick.id, addedStacks);
+        }
+        if (addedStacks > 0) {
+          castStacksChanged = true;
+          return { ...wick, stacks: wick.stacks + addedStacks };
+        }
+        return wick;
+      });
+      if (castStacksChanged) {
+        postCastWicks = castUpdatedWicks;
       }
     }
 

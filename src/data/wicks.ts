@@ -196,11 +196,11 @@ export const WICKS: readonly WickDefinition[] = [
     secondarySect: 'thunder',
     rarity: 'rare',
     category: 'conditional',
-    price: 42,
+    price: 38,
     minNight: 2,
-    shortEffect: '并蒂烬雷：雷火劫×1.38',
+    shortEffect: '雷火×1.38；烬雷×1.2',
     description:
-      '【并蒂：同时计入烬门与雷门】精准触发「雷火劫」（烬+雷）融合技时，+20 筹码、总倍率 ×1.38 且雷连锁 +1。',
+      '【并蒂：同时计入烬门与雷门】精准触发「雷火劫」（烬+雷）融合技时，+20 筹码、总倍率 ×1.38 且雷连锁 +1；未融合时打出烬或雷系成牌（至少 2 张成牌），亦提供 +30 筹码、+2 倍率与总倍率 ×1.2（两条互斥不叠加）。',
     flavor: '“铜炉引天电，火星顺弧跃过半城灯棚。”',
     scoringRules: [
       {
@@ -213,6 +213,17 @@ export const WICKS: readonly WickDefinition[] = [
         mulMult: 1.38,
         spellModifier: { chainBonus: 1 },
       },
+      {
+        phase: 'on_score',
+        condition: {
+          requiresFusion: false,
+          minScoringCards: 2,
+          spellElements: ['ember', 'thunder'],
+        },
+        addChips: 30,
+        addMult: 2,
+        mulMult: 1.2,
+      },
     ],
   },
   {
@@ -221,9 +232,10 @@ export const WICKS: readonly WickDefinition[] = [
     sect: 'ember',
     rarity: 'legendary',
     category: 'mul_mult',
-    price: 42,
-    shortEffect: '燃尽+0.06×(限×3.5)',
-    description: '摸牌间隔缩短 15%；整局每有 1 张牌燃尽，永久叠加 +0.06× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+    price: 36,
+    shortEffect: '燃尽/2烬伴弃+0.06×',
+    description:
+      '摸牌间隔缩短 15%；整局每有 1 张牌燃尽，或每施放 2 次烬系/含烬融合法术（至少 2 张成牌）或伴随弃置至少 2 张牌的法术，永久叠加 +0.06× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
     flavor: '“焚尽万卷方见红莲，一瓣一倍，烧穿长夜。”',
     unlockCondition: '单局内累计燃尽至少 12 张符牌',
     ruleModifiers: {
@@ -244,6 +256,17 @@ export const WICKS: readonly WickDefinition[] = [
         event: 'on_burn',
         effect: 'gain_stack',
         params: { stacks: 1 },
+      },
+      {
+        event: 'on_cast',
+        effect: 'gain_stack_every_n',
+        params: {
+          every: 2,
+          stacks: 1,
+          spellElement: 'ember',
+          minScoringCards: 2,
+          orMinNonScoringCards: 2,
+        },
       },
     ],
   },
@@ -632,9 +655,10 @@ export const WICKS: readonly WickDefinition[] = [
     sect: 'thunder',
     rarity: 'legendary',
     category: 'mul_mult',
-    price: 42,
-    shortEffect: '顺子重放1次且×1.12倍',
-    description: '施放「顺子」或「同元素顺子」时额外再施放 1 次，且总倍率 ×1.12、雷连锁 +2（合计等效约 ×2.24）。',
+    price: 36,
+    shortEffect: '顺重放×1.12；雷成×1.2',
+    description:
+      '施放「顺子」或「同元素顺子」时额外再施放 1 次，且总倍率 ×1.12、雷连锁 +2（合计等效约 ×2.24）；未成顺子时，只要成牌含雷且至少 2 张成牌，亦提供 +35 筹码、+6 倍率、总倍率 ×1.2 与雷连锁 +1（两条互斥不叠加）。',
     flavor: '“鼓声未散，第二道金雷已劈开云墨。”',
     unlockCondition: '单局内累计施放 8 次顺子或同元素顺子',
     scoringRules: [
@@ -644,6 +668,18 @@ export const WICKS: readonly WickDefinition[] = [
         extraCasts: 1,
         mulMult: 1.12,
         spellModifier: { chainBonus: 2 },
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          scoringContainsElement: 'thunder',
+          minScoringCards: 2,
+          excludeHandTypes: ['straight', 'straight_flush'],
+        },
+        addChips: 35,
+        addMult: 6,
+        mulMult: 1.2,
+        spellModifier: { chainBonus: 1 },
       },
     ],
   },

@@ -6384,4 +6384,116 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       overlay.destroy();
     }
   });
+
+  it('冷门卡定向补强战中灯芯预览提示与构筑纠偏：单甩直指需成牌≥2、异系融合直指需雷火劫、86px 胶囊零截断，且雷火炉非融合对子不误亮契合/不屏蔽更好牌型', () => {
+    const wicks: readonly WickState[] = [
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
+    ];
+    // 1. 霜对子（均未满足）：胶囊提示严格 <=7 字防 86px 截断
+    const frostPairHand: readonly Card[] = [
+      { id: 'cue_f6a', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'cue_f6b', element: 'frost', rank: 6, seal: 'none' },
+    ];
+    const frostPreview = computeHandPreview(frostPairHand, [0, 1], { wicks })!;
+    const unmetStates = deriveWickPreviewStates(wicks, frostPreview)!;
+    expect(unmetStates[0]!.status).toBe('condition_unmet');
+    expect(unmetStates[0]!.badgeText).toBe('需雷/顺子');
+    expect(unmetStates[0]!.badgeText.length).toBeLessThanOrEqual(7);
+    expect(unmetStates[1]!.status).toBe('condition_unmet');
+    expect(unmetStates[1]!.badgeText).toBe('需烬雷/雷火');
+    expect(unmetStates[1]!.badgeText.length).toBeLessThanOrEqual(7);
+
+    // 2. 单张雷牌/烬牌单甩：精准提示「需成牌≥2」（不误报「需雷/顺子」或「需烬雷/雷火」）
+    const singleThunderPreview = computeHandPreview(
+      [{ id: 'cue_t9', element: 'thunder', rank: 9, seal: 'none' }],
+      [0],
+      { wicks },
+    )!;
+    const singleThunderStates = deriveWickPreviewStates(wicks, singleThunderPreview)!;
+    expect(singleThunderStates[0]!.badgeText).toBe('需成牌≥2');
+    expect(singleThunderStates[1]!.badgeText).toBe('需成牌≥2');
+
+    const singleEmberPreview = computeHandPreview(
+      [{ id: 'cue_e9', element: 'ember', rank: 9, seal: 'none' }],
+      [0],
+      { wicks: [wicks[1]!] },
+    )!;
+    expect(deriveWickPreviewStates([wicks[1]!], singleEmberPreview)![0]!.badgeText).toBe('需成牌≥2');
+
+    // 3. 异系融合（蒸汽爆）：非融合保底不可生效，精准直指「需雷火劫」
+    const steamHand: readonly Card[] = [
+      { id: 'cue_ef1', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'cue_ef2', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'cue_ef3', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'cue_ef4', element: 'frost', rank: 4, seal: 'none' },
+    ];
+    const steamPreview = computeHandPreview(steamHand, [0, 1, 2, 3], { wicks: [wicks[1]!] })!;
+    expect(deriveWickPreviewStates([wicks[1]!], steamPreview)![0]!.badgeText).toBe('需雷火劫');
+
+    // 4. 雷对子触发两者的成牌保底
+    const thunderPairHand: readonly Card[] = [
+      { id: 'cue_t6a', element: 'thunder', rank: 6, seal: 'none' },
+      { id: 'cue_t6b', element: 'thunder', rank: 6, seal: 'none' },
+    ];
+    const thunderPreview = computeHandPreview(thunderPairHand, [0, 1], { wicks })!;
+    const activeStates = deriveWickPreviewStates(wicks, thunderPreview)!;
+    expect(activeStates[0]!.status).toBe('will_trigger');
+    expect(activeStates[1]!.status).toBe('will_trigger');
+
+    // 5. P1-1 回归：多芯构筑含并蒂·雷火炉 / 天鼓芯时，打出非专精保底对子绝不误亮金色「✦ 契合」，
+    //    且保留 isBuildMismatch 与更好牌型纠偏（且 1 级下真融合仍严格高于非融合保底对子）
+    const dualBuildWicks: readonly WickState[] = [
+      wicks[1]!,
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+    ];
+    const fusionReadyHand: readonly Card[] = [
+      { id: 'fr_e6a', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'fr_e6b', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'fr_t8a', element: 'thunder', rank: 8, seal: 'none' },
+      { id: 'fr_t8b', element: 'thunder', rank: 8, seal: 'none' },
+    ];
+    const plainPairPreview = computeHandPreview(fusionReadyHand, [0, 1], { wicks: dualBuildWicks })!;
+    expect(plainPairPreview.buildSynergyLabels.some((s) => s.includes('并蒂·雷火炉'))).toBe(false);
+    expect(plainPairPreview.isBuildMismatch).toBe(true);
+    expect(plainPairPreview.betterHandHint).not.toBeNull();
+    expect(plainPairPreview.betterHandHint!.recommendedCardIds).toEqual([
+      'fr_e6a',
+      'fr_e6b',
+      'fr_t8a',
+      'fr_t8b',
+    ]);
+
+    const realFusionPreview = computeHandPreview(fusionReadyHand, [0, 1, 2, 3], {
+      wicks: dualBuildWicks,
+    })!;
+    expect(realFusionPreview.buildSynergyLabels.some((s) => s.includes('并蒂·雷火炉'))).toBe(true);
+    expect(realFusionPreview.isBuildMismatch).toBe(false);
+
+    // 多芯构筑含天鼓芯：手握 5 张顺子却只选雷对子时，不误亮「天鼓芯」契合，并正常提示改打顺子
+    const drumBuildWicks: readonly WickState[] = [
+      wicks[0]!,
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+    ];
+    const straightReadyHand: readonly Card[] = [
+      { id: 'sr_t3a', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'sr_t3b', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'sr_t4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'sr_e5', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'sr_f6', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'sr_s7', element: 'shadow', rank: 7, seal: 'none' },
+    ];
+    const drumPairPreview = computeHandPreview(straightReadyHand, [0, 1], {
+      wicks: drumBuildWicks,
+    })!;
+    expect(drumPairPreview.buildSynergyLabels.some((s) => s.includes('天鼓芯'))).toBe(false);
+    expect(drumPairPreview.isBuildMismatch).toBe(true);
+    expect(drumPairPreview.betterHandHint?.handType).toBe('straight');
+
+    const drumStraightPreview = computeHandPreview(straightReadyHand, [0, 2, 3, 4, 5], {
+      wicks: drumBuildWicks,
+    })!;
+    expect(drumStraightPreview.buildSynergyLabels.some((s) => s.includes('天鼓芯'))).toBe(true);
+    expect(drumStraightPreview.isBuildMismatch).toBe(false);
+  });
 });

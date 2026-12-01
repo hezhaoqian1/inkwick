@@ -576,6 +576,11 @@ function matchesCondition(
       return false;
     }
   }
+  if (condition.excludeHandTypes !== undefined) {
+    if (condition.excludeHandTypes.includes(evaluation.handType)) {
+      return false;
+    }
+  }
   if (condition.spellElements !== undefined) {
     const spell = evaluation.spell;
     const matched =
