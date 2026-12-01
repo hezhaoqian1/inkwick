@@ -96,6 +96,7 @@ import {
   SettingsModalUI,
   ShopUI,
   WalkerSelectUI,
+  type CodexTabId,
   type DailyChallengeViewInfo,
   type Night1TutorialGuidance,
   type RunResultSummary,
@@ -2029,7 +2030,7 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
-  private openCodexModal(): void {
+  private openCodexModal(initialTab?: CodexTabId): void {
     if (!this.uiRoot || this.cleanedUp) return;
     this.cancelPendingEscSettingsTimer();
     this.clearPendingInputs();
@@ -2053,7 +2054,7 @@ export class ArenaScene extends Phaser.Scene {
       lifetimeStats: this.metaSave.lifetimeStats,
       highestClearedLampByWalker: this.metaSave.maxClearedTierByWalker,
     });
-    this.codexModalUI.open();
+    this.codexModalUI.open(initialTab);
     if (this.isSettingsModalOpen()) {
       this.closeSettingsModal();
     }
@@ -2353,6 +2354,11 @@ export class ArenaScene extends Phaser.Scene {
         onOpenSettings: () => {
           if (!this.cleanedUp && !this.hasOpenModal() && !this.replayPlayer) {
             this.openSettingsModal();
+          }
+        },
+        onOpenCodex: () => {
+          if (!this.cleanedUp && !this.hasOpenModal() && !this.replayPlayer) {
+            this.openCodexModal();
           }
         },
       },
@@ -3134,6 +3140,11 @@ export class ArenaScene extends Phaser.Scene {
           this.openSettingsModal();
         }
       },
+      onOpenCodex: () => {
+        if (!this.cleanedUp && !this.replayPlayer) {
+          this.openCodexModal();
+        }
+      },
     });
 
     ui.mount(this.uiRoot);
@@ -3556,6 +3567,19 @@ export class ArenaScene extends Phaser.Scene {
       ownedItemIds: this.sim.getOwnedItemIds(),
       manualLevels: this.sim.getManualLevels(),
       newUnlocks,
+      unlockedAchievementIds: this.metaSave.unlockedAchievements,
+      lifetimeStats: this.metaSave.lifetimeStats,
+      runAchievementProgress: {
+        nightsCleared,
+        emberPrimaryCasts: this.runEmberPrimaryCasts,
+        fusionsTriggered: this.runFusionsTriggered,
+        maxThunderChain: this.runMaxThunderChain,
+        maxFrostHeldOnCast: this.runMaxFrostHeldOnCast,
+        straightCasts: this.runStraightCasts,
+        critsTriggered: this.runCritsTriggered,
+        maxDistinctSectsOnNightWin: this.runMaxDistinctSectsOnNightWin,
+        bossDefeatedNights: this.runBossDefeatedNights,
+      },
     };
 
     const ui = new RunResultUI({
@@ -3579,6 +3603,11 @@ export class ArenaScene extends Phaser.Scene {
       },
       onReturnToWalkerSelect: () => {
         this.openWalkerSelect();
+      },
+      onOpenCodex: (initialTab) => {
+        if (!this.cleanedUp && !this.replayPlayer) {
+          this.openCodexModal(initialTab);
+        }
       },
     });
     ui.mount(this.uiRoot);
