@@ -1181,6 +1181,16 @@ const INKWICK_UI_CSS = `
 .iw-cast-burst-emblem.is-intensity-3 {
   animation-duration: 680ms;
 }
+.iw-cast-burst-emblem.is-badge-only {
+  width: auto;
+  height: auto;
+  z-index: 3;
+  animation: iw-final-float-800 720ms cubic-bezier(0.18, 0.9, 0.32, 1) forwards;
+}
+.iw-cast-burst-emblem.is-badge-only .iw-cast-burst-badge {
+  position: static;
+  transform: none;
+}
 .iw-cast-burst-svg-wrap {
   display: inline-flex;
   align-items: center;

@@ -31,6 +31,8 @@ export interface ScoreAnimationCallbacks {
 
 export type ScoreAnimationPlacement = 'above-hand' | 'above' | 'below';
 
+export type CastBurstEmblemMode = 'full' | 'badge-only' | 'none';
+
 /**
  * 宣纸墨印双通道计分动画组件（严格遵循 ART_UI_DIRECTION.md §7 v1.1 与纯 DOM API 规范）：
  * 1. 手牌上方计分条（默认 `'above-hand'`）：筹码/倍率逐项飞入、同步从左到右点亮宣纸灯芯栏并相乘爆开，绝不遮挡画面中央敌人；
@@ -97,33 +99,48 @@ export class ScoreAnimationUI {
     breakdown: ScoreBreakdown,
     equippedWicks: readonly WickState[] = [],
     anchor?: ScoreAnchorPoint,
+    mode: CastBurstEmblemMode = 'full',
   ): CastBurstVisualSpec | null {
-    if (!this.floatLayerEl) return null;
+    if (!this.floatLayerEl || mode === 'none') return null;
     const doc = this.floatLayerEl.ownerDocument;
     const win = doc.defaultView;
 
     const spec = resolveCastBurstVisualSpec(breakdown, equippedWicks);
+    const isBadgeOnly = mode === 'badge-only';
+    if (isBadgeOnly && (spec.emblemLabel.length === 0 || spec.intensity < 2)) {
+      return spec;
+    }
+
     const wrap = createEl(
       doc,
       'div',
-      `iw-cast-burst-emblem is-kind-${spec.kind} is-shape-${spec.shape} is-intensity-${spec.intensity}`,
+      `iw-cast-burst-emblem is-kind-${spec.kind} is-shape-${spec.shape} is-intensity-${spec.intensity}${isBadgeOnly ? ' is-badge-only' : ''}`,
     );
-    wrap.style.width = `${spec.sizePx}px`;
-    wrap.style.height = `${spec.sizePx}px`;
+    if (!isBadgeOnly) {
+      wrap.style.width = `${spec.sizePx}px`;
+      wrap.style.height = `${spec.sizePx}px`;
+    }
     wrap.style.animationDuration = `${spec.durationMs}ms`;
     wrap.dataset.burstKind = spec.kind;
     wrap.dataset.burstShape = spec.shape;
 
     const pos = this.resolveOverheadPosition(anchor);
     wrap.style.left = pos.left;
-    wrap.style.top = pos.top;
+    if (isBadgeOnly && pos.top.endsWith('px')) {
+      const topNum = Math.max(66, Math.round(Number.parseFloat(pos.top) - 42));
+      wrap.style.top = `${topNum}px`;
+    } else {
+      wrap.style.top = pos.top;
+    }
 
-    const svgSpan = createIconSpan(
-      doc,
-      renderCastBurstEmblemSvg(spec.shape, spec.primaryColor, spec.secondaryColor, spec.sizePx),
-      'iw-cast-burst-svg-wrap',
-    );
-    wrap.appendChild(svgSpan);
+    if (!isBadgeOnly) {
+      const svgSpan = createIconSpan(
+        doc,
+        renderCastBurstEmblemSvg(spec.shape, spec.primaryColor, spec.secondaryColor, spec.sizePx),
+        'iw-cast-burst-svg-wrap',
+      );
+      wrap.appendChild(svgSpan);
+    }
 
     if (spec.emblemLabel.length > 0 && spec.intensity >= 2) {
       const badge = createEl(doc, 'div', 'iw-cast-burst-badge');
@@ -236,6 +253,8 @@ export class ScoreAnimationUI {
       readonly placement?: ScoreAnimationPlacement;
       /** 是否在乘算爆开瞬间自动在玩家头顶弹最终大字（`'above-hand'` 默认 true，`'below'` 默认 false） */
       readonly emitOverheadNumber?: boolean;
+      /** 中央爆发纹章模式：`'full'`（完整空心几何SVG+印签，独立预览默认）、`'badge-only'`（仅浮印签避让Canvas几何环）、`'none'` */
+      readonly burstEmblemMode?: CastBurstEmblemMode;
       readonly callbacks?: ScoreAnimationCallbacks;
       /** 最终印章停留后自动淡出时间（毫秒，默认 780ms） */
       readonly holdAfterBurstMs?: number;
@@ -320,6 +339,7 @@ export class ScoreAnimationUI {
     this.multBoxEl.textContent = String(Number(breakdown.baseMult.toFixed(2)));
 
     const equippedWicks = options.equippedWicks ?? [];
+    const burstEmblemMode: CastBurstEmblemMode = options.burstEmblemMode ?? 'full';
     const plan = computeScoreAnimationPlan(breakdown, equippedWicks);
 
     if (!win) {
@@ -327,6 +347,7 @@ export class ScoreAnimationUI {
         breakdown,
         equippedWicks,
         shouldEmitOverhead,
+        burstEmblemMode,
         overheadAnchor,
         options.callbacks,
       );
@@ -348,6 +369,7 @@ export class ScoreAnimationUI {
         breakdown,
         equippedWicks,
         shouldEmitOverhead,
+        burstEmblemMode,
         overheadAnchor,
         options.callbacks,
       );
@@ -398,6 +420,7 @@ export class ScoreAnimationUI {
     breakdown: ScoreBreakdown,
     equippedWicks: readonly WickState[],
     shouldEmitOverhead: boolean,
+    burstEmblemMode: CastBurstEmblemMode,
     overheadAnchor?: ScoreAnchorPoint,
     callbacks?: ScoreAnimationCallbacks,
   ): void {
@@ -433,7 +456,7 @@ export class ScoreAnimationUI {
     );
 
     if (shouldEmitOverhead) {
-      this.playCastBurstEmblem(breakdown, equippedWicks, overheadAnchor);
+      this.playCastBurstEmblem(breakdown, equippedWicks, overheadAnchor, burstEmblemMode);
       this.playFloatingFinalScore(breakdown.finalScore, overheadAnchor);
     }
 

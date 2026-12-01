@@ -5090,6 +5090,57 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(mashBursts).toHaveLength(1);
       expect(mashBursts[0]!.classList.contains('is-intensity-0')).toBe(true);
       expect(mashBursts[0]!.findAllByClass('iw-cast-burst-badge')).toHaveLength(0);
+
+      // badge-only 模式（实机 Phaser Canvas 共存防同心重影）：高阶成牌仅弹印签不挂大 SVG 环；1张散牌不弹任何 DOM
+      scoreUI.clear();
+      scoreUI.play(
+        makeBreakdown({
+          handType: 'two_pair',
+          playedCardIds: ['e5', 'f5', 'e8', 'f8'],
+          scoringCardIds: ['e5', 'f5', 'e8', 'f8'],
+          primaryElement: 'ember',
+          fusionType: 'ember_frost',
+          finalScore: 52_800,
+          retriggerCount: 1,
+        }),
+        {
+          placement: 'above-hand',
+          anchor: { x: 640, y: 340 },
+          burstEmblemMode: 'badge-only',
+          equippedWicks: [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+        },
+      );
+      const badgeOnlyBursts = root.findAllByClass('iw-cast-burst-emblem');
+      expect(badgeOnlyBursts).toHaveLength(1);
+      expect(badgeOnlyBursts[0]!.classList.contains('is-badge-only')).toBe(true);
+      expect(badgeOnlyBursts[0]!.findAllByClass('iw-cast-burst-svg-wrap')).toHaveLength(0);
+      expect(badgeOnlyBursts[0]!.findAllByClass('iw-cast-burst-badge')).toHaveLength(1);
+
+      scoreUI.clear();
+      scoreUI.play(
+        makeBreakdown({
+          handType: 'high_card',
+          playedCardIds: ['t9'],
+          scoringCardIds: ['t9'],
+          primaryElement: 'thunder',
+          finalScore: 12,
+        }),
+        { placement: 'above-hand', anchor: { x: 640, y: 340 }, burstEmblemMode: 'badge-only' },
+      );
+      expect(root.findAllByClass('iw-cast-burst-emblem')).toHaveLength(0);
+
+      // none 模式：完全静默不生成纹章
+      scoreUI.play(
+        makeBreakdown({
+          handType: 'flush',
+          playedCardIds: ['f1', 'f2', 'f3', 'f4', 'f5'],
+          scoringCardIds: ['f1', 'f2', 'f3', 'f4', 'f5'],
+          primaryElement: 'frost',
+          finalScore: 99_000,
+        }),
+        { placement: 'above-hand', anchor: { x: 640, y: 340 }, burstEmblemMode: 'none' },
+      );
+      expect(root.findAllByClass('iw-cast-burst-emblem')).toHaveLength(0);
     } finally {
       scoreUI.destroy();
     }
