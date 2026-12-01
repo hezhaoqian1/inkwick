@@ -58,6 +58,7 @@ import {
 import {
   getCastBurstHandTier,
   isValidFusionType,
+  resolveActiveCastKeystone,
   resolveCastBurstVisualSpec,
   resolveCastImpactFeel,
   resolveCastSynergyLevel,
@@ -67,6 +68,8 @@ import {
   type CastHandTier,
   type CastImpactFeelInput,
   type CastImpactFeelSpec,
+  type CastKeystoneInput,
+  type CastKeystoneKind,
   type CastSynergyInput,
   type CastSynergyLevel,
 } from './castImpactFeel';
@@ -94,6 +97,7 @@ export {
   isValidFusionType,
   LOW_HP_RECOVERY_HYSTERESIS,
   LOW_HP_THRESHOLD,
+  resolveActiveCastKeystone,
   resolveCastBurstVisualSpec,
   resolveCastImpactFeel,
   resolveCastSynergyLevel,
@@ -108,6 +112,8 @@ export type {
   CastHandTier,
   CastImpactFeelInput,
   CastImpactFeelSpec,
+  CastKeystoneInput,
+  CastKeystoneKind,
   CastSynergyInput,
   CastSynergyLevel,
   LowHpFeelSpec,
@@ -299,6 +305,7 @@ interface CastArchetypeBurst {
   highlightColor: number;
   handTier: CastHandTier;
   synergyLevel: CastSynergyLevel;
+  keystone: CastKeystoneKind | null;
   seedAngle: number;
 }
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
@@ -1780,6 +1787,7 @@ export class ArenaRenderer {
       this.castBursts[i].active = false;
       this.castBursts[i].life = 0;
       this.castBursts[i].synergyLevel = 0;
+      this.castBursts[i].keystone = null;
     }
     this.activeCastBurstCount = 0;
     this.castBurstCursor = 0;
@@ -1917,8 +1925,9 @@ export class ArenaRenderer {
           const feel = resolveCastImpactFeel(b);
           this.playerCastPulse = Math.max(this.playerCastPulse, feel.playerPulse);
           batchTrauma += feel.trauma;
+          const maxSpellTraumaCap = feel.keystone !== null ? 0.45 : 0.44;
           if (feel.trauma > batchTraumaCap) {
-            batchTraumaCap = Math.min(0.44, feel.trauma);
+            batchTraumaCap = Math.min(maxSpellTraumaCap, feel.trauma);
           }
           if (feel.hitstopSec > 0) {
             this.triggerHitstop(feel.hitstopSec, feel.heavyHitstop);
@@ -2939,6 +2948,7 @@ export class ArenaRenderer {
         highlightColor: 0xfff3d6,
         handTier: 2,
         synergyLevel: 0,
+        keystone: null,
         seedAngle: 0,
       });
     }
@@ -2979,6 +2989,7 @@ export class ArenaRenderer {
     slot.highlightColor = spec.highlightColor;
     slot.handTier = spec.handTier;
     slot.synergyLevel = spec.synergyLevel;
+    slot.keystone = spec.keystone;
     slot.seedAngle = (this.renderTime * 1.7 + this.castBurstCursor * 0.9) % (Math.PI * 2);
   }
 
@@ -7841,6 +7852,324 @@ export class ArenaRenderer {
           }
         }
       }
+
+      // 5-Sect Endgame Keystone Climax Crown (zero earcut, strict §7 compliance, low-spec guarded)
+      if (cb.keystone !== null) {
+        this.drawCastKeystoneCrown(g, cb, cx, cy, curR, t, fade);
+      }
+    }
+  }
+
+  /**
+   * Unmistakable endgame geometric crowns for the four 5/5 Sect Keystones:
+   * - `ember_detonate` (5 烬 · 劫焰焚莲印): twin offset 12-point golden lotus rings + radial needles + 8 outer flame diamonds + twin warm-gold rings (strict §7: ZERO 0xc8412d outer stroke)
+   * - `frost_shatter` (5 霜 · 永冬玄冰碎界阵): outer glacial hexagon + 30° offset hexagram + 6 outward-flying diamond shards + ice crack rays
+   * - `thunder_bounce` (5 雷 · 天鼓折返雷网): {8/3} octagram ricochet lightning web + 8 vertex lightning diamonds + outer corona ring
+   * - `shadow_overcrit` (5 影 · 无相破灭十字裂斩): giant 45°/135° & 0°/90° twin-triangle cross blade slashes + dark-gold rings + 4 prism stars
+   * Strictly zero `fillCircle`/`fillPath`/`earcut` & zero per-frame allocations; low quality renders only the single core motif.
+   */
+  private drawCastKeystoneCrown(
+    g: Phaser.GameObjects.Graphics,
+    cb: Readonly<CastArchetypeBurst>,
+    cx: number,
+    cy: number,
+    curR: number,
+    t: number,
+    fade: number,
+  ): void {
+    const isLow = this.graphicsQuality === 'low';
+
+    switch (cb.keystone) {
+      case 'ember_detonate': {
+        const emberAmber = 0xd96b1f;
+        const ivoryGold = 0xfff3d6;
+        const rot = cb.seedAngle * 0.4 + t * 0.36;
+        const pts = 12;
+        const verts = pts * 2;
+
+        // Core 12-point blazing lotus wheel (rendered on all quality tiers; strict §7: warm gold + amber, zero danger red)
+        g.lineStyle((isLow ? 3.2 : 4.2) * fade + 1.0, emberAmber, fade * 0.94);
+        g.beginPath();
+        for (let k = 0; k <= verts; k++) {
+          const idx = k % verts;
+          const a = rot + (idx / verts) * Math.PI * 2;
+          const rad = idx % 2 === 0 ? curR * 1.3 : curR * 1.0;
+          const px = cx + Math.cos(a) * rad;
+          const py = cy + Math.sin(a) * rad;
+          if (k === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.strokePath();
+
+        if (!isLow) {
+          // Offset second 12-point warm lantern-gold lotus ring
+          const offsetRot = rot + Math.PI / pts;
+          g.lineStyle(2.6 * fade + 0.7, PALETTE.lanternWarm, fade * 0.96);
+          g.beginPath();
+          for (let k = 0; k <= verts; k++) {
+            const idx = k % verts;
+            const a = offsetRot + (idx / verts) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.22 : curR * 0.94;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            if (k === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          // 8 radial blazing ivory-gold needles + 8 orbiting flame diamonds
+          const diaOuter = 5.2 * fade + 1.3;
+          const diaInner = 2.6 * fade + 0.6;
+          for (let k = 0; k < 8; k++) {
+            const a = rot + (k / 8) * Math.PI * 2;
+            const cosA = Math.cos(a);
+            const sinA = Math.sin(a);
+            g.lineStyle(2.2 * fade + 0.5, ivoryGold, fade * 0.94);
+            g.lineBetween(
+              cx + cosA * (curR * 0.88),
+              cy + sinA * (curR * 0.88),
+              cx + cosA * (curR * 1.4),
+              cy + sinA * (curR * 1.4),
+            );
+            const da = a + Math.PI / 8 + t * 0.35;
+            const dx = cx + Math.cos(da) * (curR * 1.34);
+            const dy = cy + Math.sin(da) * (curR * 1.34);
+            g.fillStyle(PALETTE.lanternWarm, fade * 0.94);
+            this.fillDiamondFast(g, dx, dy, diaOuter);
+            g.fillStyle(ivoryGold, fade * 0.98);
+            this.fillDiamondFast(g, dx, dy, diaInner);
+          }
+
+          // Twin concentric warm-gold wave rings
+          g.lineStyle(2.2 * fade + 0.6, PALETTE.lanternWarm, fade * 0.84);
+          this.strokeRingFast(g, cx, cy, curR * 1.28);
+          g.lineStyle(1.6 * fade + 0.4, ivoryGold, fade * 0.82);
+          this.strokeRingFast(g, cx, cy, curR * 1.04);
+        }
+        break;
+      }
+
+      case 'frost_shatter': {
+        const frostDeep = 0x1d708a;
+        const iceWhite = 0xe8fbff;
+        const rot = cb.seedAngle * 0.3 + t * 0.28;
+        const outerR = curR * 1.32;
+
+        // Core expanding outer glacial hexagon (all quality tiers)
+        g.lineStyle((isLow ? 3.2 : 4.4) * fade + 1.0, frostDeep, fade * 0.95);
+        g.beginPath();
+        for (let k = 0; k <= 6; k++) {
+          const a = rot + ((k % 6) / 6) * Math.PI * 2;
+          const px = cx + Math.cos(a) * outerR;
+          const py = cy + Math.sin(a) * outerR;
+          if (k === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.strokePath();
+
+        if (!isLow) {
+          // 30°-offset inscribed hexagram crystal array (two interlocking triangles)
+          const hexStarR = curR * 1.18;
+          g.lineStyle(2.6 * fade + 0.7, ELEMENT_COLORS.frost, fade * 0.92);
+          for (let tri = 0; tri < 2; tri++) {
+            const triRot = rot + Math.PI / 6 + (tri * Math.PI) / 3;
+            g.beginPath();
+            for (let k = 0; k <= 3; k++) {
+              const a = triRot + ((k % 3) / 3) * Math.PI * 2;
+              const px = cx + Math.cos(a) * hexStarR;
+              const py = cy + Math.sin(a) * hexStarR;
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
+          }
+
+          // 6 outward-flying diamond ice shards (0.95x -> 1.48x) + crisp crack rays
+          const shardFrac = 0.95 + t * 0.53;
+          const shardOuter = 6.2 * fade + 1.5;
+          const shardInner = 3.1 * fade + 0.7;
+          for (let k = 0; k < 6; k++) {
+            const a = rot + (k / 6) * Math.PI * 2;
+            const cosA = Math.cos(a);
+            const sinA = Math.sin(a);
+            const sx = cx + cosA * (curR * shardFrac);
+            const sy = cy + sinA * (curR * shardFrac);
+            g.lineStyle(1.8 * fade + 0.4, iceWhite, fade * 0.9);
+            g.lineBetween(
+              cx + cosA * (curR * 0.92),
+              cy + sinA * (curR * 0.92),
+              sx,
+              sy,
+            );
+            g.fillStyle(frostDeep, fade * 0.96);
+            this.fillDiamondFast(g, sx, sy, shardOuter);
+            g.fillStyle(iceWhite, fade * 0.98);
+            this.fillDiamondFast(g, sx, sy, shardInner);
+          }
+        }
+        break;
+      }
+
+      case 'thunder_bounce': {
+        const arcWhite = 0xfffbe0;
+        const rot = cb.seedAngle * 0.5 + t * 0.42;
+        const webR = curR * 1.24;
+
+        // {8/3} ricochet octagram lightning web (8 vertices connected in +3 mod 8 bounce steps!)
+        if (!isLow) {
+          g.lineStyle(5.2 * fade + 1.2, PALETTE.inkBlack, fade * 0.72);
+          g.beginPath();
+          for (let step = 0; step <= 8; step++) {
+            const vIdx = (step * 3) % 8;
+            const a = rot + (vIdx / 8) * Math.PI * 2;
+            const px = cx + Math.cos(a) * webR;
+            const py = cy + Math.sin(a) * webR;
+            if (step === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+        }
+
+        // Core amber-gold ricochet web (all quality tiers)
+        g.lineStyle(
+          (isLow ? 2.8 : 3.2) * fade + 0.9,
+          ELEMENT_COLORS.thunder,
+          fade * 0.98,
+        );
+        g.beginPath();
+        for (let step = 0; step <= 8; step++) {
+          const vIdx = (step * 3) % 8;
+          const a = rot + (vIdx / 8) * Math.PI * 2;
+          const px = cx + Math.cos(a) * webR;
+          const py = cy + Math.sin(a) * webR;
+          if (step === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.strokePath();
+
+        if (!isLow) {
+          g.lineStyle(1.4 * fade + 0.4, arcWhite, fade * 0.96);
+          g.beginPath();
+          for (let step = 0; step <= 8; step++) {
+            const vIdx = (step * 3) % 8;
+            const a = rot + (vIdx / 8) * Math.PI * 2;
+            const px = cx + Math.cos(a) * webR;
+            const py = cy + Math.sin(a) * webR;
+            if (step === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.closePath();
+          g.strokePath();
+
+          // 8 vertex lightning diamonds + outer corona ring
+          const diaOuter = 5.4 * fade + 1.3;
+          const diaInner = 2.6 * fade + 0.6;
+          for (let k = 0; k < 8; k++) {
+            const a = rot + (k / 8) * Math.PI * 2;
+            const vx = cx + Math.cos(a) * webR;
+            const vy = cy + Math.sin(a) * webR;
+            g.fillStyle(ELEMENT_COLORS.thunder, fade * 0.96);
+            this.fillDiamondFast(g, vx, vy, diaOuter);
+            g.fillStyle(arcWhite, fade * 0.98);
+            this.fillDiamondFast(g, vx, vy, diaInner);
+          }
+          g.lineStyle(1.8 * fade + 0.5, ELEMENT_COLORS.thunder, fade * 0.78);
+          this.strokeRingFast(g, cx, cy, curR * 1.34);
+        }
+        break;
+      }
+
+      case 'shadow_overcrit': {
+        const shadowDeep = 0x5c2b99;
+        const lilacGlow = 0xe9d8ff;
+        const rot = Math.PI * 0.25 + cb.seedAngle * 0.2 + t * 0.14;
+        const bladeInner = curR * 0.24;
+        const bladeMid = curR * 0.78;
+        const bladeOuter = curR * 1.46;
+        const halfW = (isLow ? 7.5 : 10.5) * fade + 2.2;
+
+        // Primary 45°/135° colossal cross blade slashes via paired fillTriangles (zero earcut, all quality tiers)
+        for (let k = 0; k < 4; k++) {
+          const a = rot + k * (Math.PI * 0.5);
+          const cosA = Math.cos(a);
+          const sinA = Math.sin(a);
+          const perpX = -sinA;
+          const perpY = cosA;
+          const ix = cx + cosA * bladeInner;
+          const iy = cy + sinA * bladeInner;
+          const ox = cx + cosA * bladeOuter;
+          const oy = cy + sinA * bladeOuter;
+          const lx = cx + cosA * bladeMid + perpX * halfW;
+          const ly = cy + sinA * bladeMid + perpY * halfW;
+          const rx = cx + cosA * bladeMid - perpX * halfW;
+          const ry = cy + sinA * bladeMid - perpY * halfW;
+
+          g.fillStyle(shadowDeep, fade * 0.82);
+          g.fillTriangle(ix, iy, lx, ly, ox, oy);
+          g.fillTriangle(ix, iy, ox, oy, rx, ry);
+
+          // Razor golden core line along primary cross slash
+          g.lineStyle(2.0 * fade + 0.5, PALETTE.lanternWarm, fade * 0.95);
+          g.lineBetween(ix, iy, ox, oy);
+        }
+
+        if (!isLow) {
+          // Secondary 0°/90° incandescent gold-core cross blades + lilac highlights
+          const secHalfW = 6.2 * fade + 1.4;
+          const secOuter = curR * 1.28;
+          const secMid = curR * 0.68;
+          for (let k = 0; k < 4; k++) {
+            const a = rot + Math.PI * 0.25 + k * (Math.PI * 0.5);
+            const cosA = Math.cos(a);
+            const sinA = Math.sin(a);
+            const perpX = -sinA;
+            const perpY = cosA;
+            const ix = cx + cosA * (curR * 0.3);
+            const iy = cy + sinA * (curR * 0.3);
+            const ox = cx + cosA * secOuter;
+            const oy = cy + sinA * secOuter;
+            const lx = cx + cosA * secMid + perpX * secHalfW;
+            const ly = cy + sinA * secMid + perpY * secHalfW;
+            const rx = cx + cosA * secMid - perpX * secHalfW;
+            const ry = cy + sinA * secMid - perpY * secHalfW;
+
+            g.fillStyle(PALETTE.lanternWarm, fade * 0.72);
+            g.fillTriangle(ix, iy, lx, ly, ox, oy);
+            g.fillTriangle(ix, iy, ox, oy, rx, ry);
+            g.lineStyle(1.4 * fade + 0.3, lilacGlow, fade * 0.92);
+            g.lineBetween(ix, iy, ox, oy);
+          }
+
+          // Outer twin dark-gold fissure rings + 4 prism stars
+          g.lineStyle(2.6 * fade + 0.6, shadowDeep, fade * 0.88);
+          this.strokeRingFast(g, cx, cy, curR * 1.26);
+          g.lineStyle(1.8 * fade + 0.4, PALETTE.lanternWarm, fade * 0.84);
+          this.strokeRingFast(g, cx, cy, curR * 1.16);
+
+          const starR = curR * 1.3;
+          const diaOuter = 5.8 * fade + 1.4;
+          const diaInner = 2.9 * fade + 0.7;
+          for (let k = 0; k < 4; k++) {
+            const a = rot + k * (Math.PI * 0.5);
+            const sx = cx + Math.cos(a) * starR;
+            const sy = cy + Math.sin(a) * starR;
+            g.fillStyle(PALETTE.lanternWarm, fade * 0.96);
+            this.fillDiamondFast(g, sx, sy, diaOuter);
+            g.fillStyle(lilacGlow, fade * 0.98);
+            this.fillDiamondFast(g, sx, sy, diaInner);
+          }
+        }
+        break;
+      }
+
+      default:
+        break;
     }
   }
 
@@ -9623,6 +9952,7 @@ export class ArenaRenderer {
           cb.active = false;
           cb.life = 0;
           cb.synergyLevel = 0;
+          cb.keystone = null;
           this.activeCastBurstCount = Math.max(0, this.activeCastBurstCount - 1);
         }
       }

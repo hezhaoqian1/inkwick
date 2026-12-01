@@ -16,7 +16,9 @@ import { SeededRng } from '../sim/core';
 import {
   getCastBurstHandTier,
   isValidFusionType,
+  resolveActiveCastKeystone,
   resolveCastSynergyLevel,
+  type CastKeystoneKind,
 } from '../render/castImpactFeel';
 
 export interface ScoreStepAudioOptions {
@@ -29,6 +31,7 @@ export interface ScoreBurstAudioOptions {
   readonly handType?: HandType;
   readonly primaryElement?: ElementType;
   readonly synergyLevel?: 0 | 1 | 2;
+  readonly keystone?: CastKeystoneKind | null;
 }
 
 const MAX_CONCURRENT_VOICES = 14;
@@ -356,7 +359,10 @@ export class SynthAudio {
           spellCastBreakdown.handType,
           castIsFusion,
         );
-        if (
+        const castKeystone = resolveActiveCastKeystone(spellCastBreakdown);
+        if (castKeystone !== null) {
+          intensityScale = 1.15;
+        } else if (
           castTier === 0 &&
           resolveCastSynergyLevel(spellCastBreakdown) === 0
         ) {
@@ -1566,7 +1572,8 @@ export class SynthAudio {
       return;
     }
 
-    this.reserveVoice(now, 0.95, true, true);
+    const hasKeystone = Boolean(options?.keystone);
+    this.reserveVoice(now, hasKeystone ? 1.05 : 0.95, true, true);
     this.scheduleScoreGongClimax(
       ctx,
       this.masterGain,
@@ -1579,7 +1586,7 @@ export class SynthAudio {
 
   /**
    * Rising Chinese pentatonic guzheng/bell arpeggio (one step per score step, capped at 8)
-   * culminating in a resonant bass + bronze gong + archetype accent scaled to hand tier & synergy,
+   * culminating in a resonant bass + bronze gong + archetype accent + optional 5-sect keystone flourish,
    * or a dry subdued flick for unbuilt high-card casts.
    */
   playSpellCast(breakdown: ScoreBreakdown): void {
@@ -1589,7 +1596,9 @@ export class SynthAudio {
     const now = ctx.currentTime;
     const isFusion = isValidFusionType(breakdown.fusionType);
     const handTier = getCastBurstHandTier(breakdown.handType, isFusion);
-    const synergyLevel = resolveCastSynergyLevel(breakdown);
+    const keystone = resolveActiveCastKeystone(breakdown);
+    const synergyLevel =
+      keystone !== null ? 2 : resolveCastSynergyLevel(breakdown);
     const safeScore = Number.isFinite(breakdown.finalScore)
       ? Math.max(0, breakdown.finalScore)
       : 0;
@@ -1606,7 +1615,12 @@ export class SynthAudio {
     const noteCount = Math.max(2, Math.min(8, rawSteps));
     const stepSpacing = 0.044;
     const impactAt = now + noteCount * stepSpacing + 0.015;
-    this.reserveVoice(now, noteCount * stepSpacing + 0.95, true, true);
+    this.reserveVoice(
+      now,
+      noteCount * stepSpacing + (keystone !== null ? 1.05 : 0.95),
+      true,
+      true,
+    );
 
     // 1. Rising pentatonic guzheng pluck + wick/sect/xMult octave overtone shimmer
     for (let i = 0; i < noteCount; i++) {
@@ -1631,7 +1645,7 @@ export class SynthAudio {
       }
     }
 
-    // 2. Climax resonant gong + bass impact + archetype accent scaled to finalScore & hand tier
+    // 2. Climax resonant gong + bass impact + archetype accent + 5-sect keystone flourish
     this.scheduleScoreGongClimax(
       ctx,
       this.masterGain,
@@ -1642,6 +1656,7 @@ export class SynthAudio {
         handType: breakdown.handType,
         primaryElement: breakdown.primaryElement,
         synergyLevel,
+        keystone,
       },
     );
   }
@@ -2007,6 +2022,172 @@ export class SynthAudio {
         isFusion,
         options?.primaryElement,
       );
+    }
+
+    // 5-Sect Endgame Keystone signature climax flourish
+    if (options?.keystone) {
+      this.scheduleKeystoneClimaxFlourish(
+        ctx,
+        dest,
+        safeImpactAt,
+        options.keystone,
+      );
+    }
+  }
+
+  /**
+   * Procedural climax flourish for the four 5/5 Sect Keystones:
+   * - `ember_detonate`: twin warm bronze-drum detonation (150->58Hz, 128->48Hz) + 587.33Hz golden bell
+   * - `frost_shatter`: crystalline 3-step ice-chime cascade (1760 -> 2093 -> 2637Hz)
+   * - `thunder_bounce`: 3-step ricochet arc arpeggio (1174.66 -> 880 -> 1567.98Hz)
+   * - `shadow_overcrit`: razor cold-string slash (1480->440Hz) + deep shadow sub-hum (110->55Hz)
+   */
+  private scheduleKeystoneClimaxFlourish(
+    ctx: AudioContext,
+    dest: GainNode,
+    impactAt: number,
+    keystone: CastKeystoneKind,
+  ): void {
+    const baseAt = Number.isFinite(impactAt)
+      ? Math.max(0, impactAt)
+      : ctx.currentTime;
+    if (!Number.isFinite(baseAt)) return;
+
+    switch (keystone) {
+      case 'ember_detonate': {
+        // Double-thump warm bronze-drum detonation + golden 587.33Hz bell
+        const drums = [
+          { offset: 0.01, startHz: 150.0, endHz: 58.0, amp: 0.11, dur: 0.17 },
+          { offset: 0.075, startHz: 128.0, endHz: 48.0, amp: 0.1, dur: 0.19 },
+        ];
+        for (let i = 0; i < drums.length; i++) {
+          const d = drums[i];
+          const t0 = baseAt + d.offset;
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(d.startHz, t0);
+          osc.frequency.exponentialRampToValueAtTime(d.endHz, t0 + d.dur);
+
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(d.amp, t0 + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + d.dur);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t0);
+          osc.stop(t0 + d.dur + 0.025);
+        }
+
+        const bellAt = baseAt + 0.02;
+        const bell = ctx.createOscillator();
+        bell.type = 'sine';
+        bell.frequency.setValueAtTime(587.33, bellAt);
+
+        const bellGain = ctx.createGain();
+        bellGain.gain.setValueAtTime(0.0001, bellAt);
+        bellGain.gain.linearRampToValueAtTime(0.068, bellAt + 0.01);
+        bellGain.gain.exponentialRampToValueAtTime(0.0001, bellAt + 0.36);
+
+        bell.connect(bellGain);
+        bellGain.connect(dest);
+        bell.start(bellAt);
+        bell.stop(bellAt + 0.385);
+        break;
+      }
+
+      case 'frost_shatter': {
+        // High crystalline 3-note ice-chime shatter cascade (1760 -> 2093 -> 2637Hz)
+        const chimes = [
+          { offset: 0.015, freq: 1760.0, amp: 0.064, dur: 0.24 },
+          { offset: 0.042, freq: 2093.0, amp: 0.058, dur: 0.26 },
+          { offset: 0.07, freq: 2637.0, amp: 0.05, dur: 0.28 },
+        ];
+        for (let i = 0; i < chimes.length; i++) {
+          const c = chimes[i];
+          const t0 = baseAt + c.offset;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(c.freq, t0);
+
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(c.amp, t0 + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + c.dur);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t0);
+          osc.stop(t0 + c.dur + 0.025);
+        }
+        break;
+      }
+
+      case 'thunder_bounce': {
+        // 3-step ricochet high-arc arpeggio (1174.66 -> 880 -> 1567.98Hz)
+        const hops = [
+          { offset: 0.012, freq: 1174.66, amp: 0.066, dur: 0.09 },
+          { offset: 0.04, freq: 880.0, amp: 0.06, dur: 0.09 },
+          { offset: 0.068, freq: 1567.98, amp: 0.068, dur: 0.14 },
+        ];
+        for (let i = 0; i < hops.length; i++) {
+          const h = hops[i];
+          const t0 = baseAt + h.offset;
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(h.freq, t0);
+
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(h.amp, t0 + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + h.dur);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t0);
+          osc.stop(t0 + h.dur + 0.025);
+        }
+        break;
+      }
+
+      case 'shadow_overcrit': {
+        // Razor cold-string descending slash (1480 -> 440Hz) + deep shadow sub-hum (110 -> 55Hz)
+        const slashAt = baseAt + 0.01;
+        const slash = ctx.createOscillator();
+        slash.type = 'triangle';
+        slash.frequency.setValueAtTime(1480.0, slashAt);
+        slash.frequency.exponentialRampToValueAtTime(440.0, slashAt + 0.19);
+
+        const slashGain = ctx.createGain();
+        slashGain.gain.setValueAtTime(0.0001, slashAt);
+        slashGain.gain.linearRampToValueAtTime(0.075, slashAt + 0.005);
+        slashGain.gain.exponentialRampToValueAtTime(0.0001, slashAt + 0.19);
+
+        slash.connect(slashGain);
+        slashGain.connect(dest);
+        slash.start(slashAt);
+        slash.stop(slashAt + 0.215);
+
+        const subAt = baseAt + 0.018;
+        const sub = ctx.createOscillator();
+        sub.type = 'sine';
+        sub.frequency.setValueAtTime(110.0, subAt);
+        sub.frequency.exponentialRampToValueAtTime(55.0, subAt + 0.28);
+
+        const subGain = ctx.createGain();
+        subGain.gain.setValueAtTime(0.0001, subAt);
+        subGain.gain.linearRampToValueAtTime(0.11, subAt + 0.01);
+        subGain.gain.exponentialRampToValueAtTime(0.0001, subAt + 0.28);
+
+        sub.connect(subGain);
+        subGain.connect(dest);
+        sub.start(subAt);
+        sub.stop(subAt + 0.305);
+        break;
+      }
+
+      default:
+        break;
     }
   }
 

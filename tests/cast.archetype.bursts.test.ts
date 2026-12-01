@@ -52,9 +52,11 @@ vi.mock('../src/render/InkTextures', () => ({
 import { SynthAudio } from '../src/audio';
 import {
   ArenaRenderer,
+  resolveActiveCastKeystone,
   resolveCastBurstVisualSpec,
   resolveCastImpactFeel,
   resolveCastSynergyLevel,
+  type CastKeystoneKind,
 } from '../src/render/ArenaRenderer';
 
 function makeStubScene() {
@@ -62,6 +64,7 @@ function makeStubScene() {
     const g = {
       depth: 0,
       visible: true,
+      lineColors: [] as number[],
       ops: {
         lineBetween: 0,
         strokePath: 0,
@@ -91,7 +94,10 @@ function makeStubScene() {
       fillStyle() {
         return this;
       },
-      lineStyle() {
+      lineStyle(_w?: number, color?: number) {
+        if (typeof color === 'number') {
+          this.lineColors.push(color);
+        }
         return this;
       },
       fillRect() {
@@ -157,10 +163,11 @@ function makeStubScene() {
     return g;
   };
 
-  const makeImage = () => ({
+  const makeImage = (key = 'default') => ({
     x: 800,
     y: 600,
     visible: true,
+    texture: { key },
     setOrigin() {
       return this;
     },
@@ -203,7 +210,8 @@ function makeStubScene() {
     setScrollFactor() {
       return this;
     },
-    setTexture() {
+    setTexture(k = 'default') {
+      this.texture = { key: k };
       return this;
     },
     destroy: vi.fn(),
@@ -313,7 +321,7 @@ function makeStubScene() {
       rectangle: () => makeImage(),
       tileSprite: () => makeImage(),
       graphics: () => makeGraphics(),
-      image: () => makeImage(),
+      image: (_x?: number, _y?: number, key?: string) => makeImage(key),
       text: () => makeText(),
       container: () => makeContainer(),
     },
@@ -1319,6 +1327,677 @@ describe('Arena-center 5-archetype Canvas spell_cast burst effects', () => {
       audio.playSpellCast(
         makeBreakdown({ handType: 'full_house', primaryElement: 'thunder' }),
       );
+      expect(mock.oscLogs.length).toBe(0);
+    } finally {
+      if (origAudioCtx === undefined) {
+        delete gObj.AudioContext;
+      } else {
+        gObj.AudioContext = origAudioCtx;
+      }
+      if (origWebkitCtx === undefined) {
+        delete gObj.webkitAudioContext;
+      } else {
+        gObj.webkitAudioContext = origWebkitCtx;
+      }
+    }
+  });
+
+  it('resolves resolveActiveCastKeystone strictly by cast element, fusion inclusion & anti-high_card guard and scales burst/feel specs cleanly', () => {
+    // 1) Missing or empty spellModifiers returns null
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({ handType: 'straight', primaryElement: 'ember' }),
+      ),
+    ).toBeNull();
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'straight',
+          primaryElement: 'ember',
+          spellModifiers: {},
+        }),
+      ),
+    ).toBeNull();
+
+    // 2) Exact 4-element matching
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'pair',
+          primaryElement: 'ember',
+          spellModifiers: { emberDetonateKeystone: true },
+        }),
+      ),
+    ).toBe('ember_detonate');
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'flush',
+          primaryElement: 'frost',
+          spellModifiers: { frostShatterKeystone: true },
+        }),
+      ),
+    ).toBe('frost_shatter');
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'straight',
+          primaryElement: 'thunder',
+          spellModifiers: { thunderBounceKeystone: true },
+        }),
+      ),
+    ).toBe('thunder_bounce');
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'shadow',
+          spellModifiers: { shadowOvercritKeystone: true },
+        }),
+      ),
+    ).toBe('shadow_overcrit');
+
+    // 3) Cross-sect isolation: equipping 5 Frost NEVER lights up a pure Ember cast (and vice versa)
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'full_house',
+          primaryElement: 'ember',
+          spellModifiers: { frostShatterKeystone: true },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'straight',
+          primaryElement: 'thunder',
+          spellModifiers: { shadowOvercritKeystone: true },
+        }),
+      ),
+    ).toBeNull();
+
+    // 4) Fusion casts unlock matching member keystones & prioritize primaryElement when both active
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'ember',
+          fusionType: 'ember_frost',
+          spellModifiers: { frostShatterKeystone: true },
+        }),
+      ),
+    ).toBe('frost_shatter');
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'frost',
+          fusionType: 'ember_frost',
+          spellModifiers: {
+            emberDetonateKeystone: true,
+            frostShatterKeystone: true,
+          },
+        }),
+      ),
+    ).toBe('frost_shatter');
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'ember',
+          fusionType: 'ember_frost',
+          spellModifiers: { thunderBounceKeystone: true },
+        }),
+      ),
+    ).toBeNull();
+
+    // 5) Anti-mashing guard: dry non-fusion high_card (tier 0) NEVER triggers any 5-sect keystone
+    expect(
+      resolveActiveCastKeystone(
+        makeBreakdown({
+          handType: 'high_card',
+          primaryElement: 'ember',
+          fusionType: null,
+          spellModifiers: {
+            emberDetonateKeystone: true,
+            frostShatterKeystone: true,
+            thunderBounceKeystone: true,
+            shadowOvercritKeystone: true,
+          },
+        }),
+      ),
+    ).toBeNull();
+
+    // 6) Visual spec (+18 radius, +0.08s duration, synergyLevel=2) & impact feel boost (trauma <= 0.45)
+    const basePair = makeBreakdown({
+      handType: 'two_pair',
+      primaryElement: 'thunder',
+      finalScore: 300,
+    });
+    const keystonePair = makeBreakdown({
+      handType: 'two_pair',
+      primaryElement: 'thunder',
+      finalScore: 300,
+      spellModifiers: { thunderBounceKeystone: true },
+    });
+    const baseSpec = resolveCastBurstVisualSpec(basePair);
+    const ksSpec = resolveCastBurstVisualSpec(keystonePair);
+    expect(baseSpec.keystone).toBeNull();
+    expect(ksSpec.keystone).toBe('thunder_bounce');
+    expect(ksSpec.maxRadius).toBe(baseSpec.maxRadius + 18);
+    expect(ksSpec.duration).toBeCloseTo(baseSpec.duration + 0.08, 6);
+    expect(ksSpec.synergyLevel).toBe(2);
+
+    const baseFeel = resolveCastImpactFeel(basePair);
+    const ksFeel = resolveCastImpactFeel(keystonePair);
+    expect(baseFeel.keystone).toBeNull();
+    expect(ksFeel.keystone).toBe('thunder_bounce');
+    expect(ksFeel.synergyLevel).toBe(2);
+    expect(ksFeel.trauma).toBeGreaterThanOrEqual(0.39);
+    expect(ksFeel.trauma).toBeLessThanOrEqual(0.45);
+    expect(ksFeel.hitstopSec).toBeGreaterThanOrEqual(0.052);
+    expect(ksFeel.heavyHitstop).toBe(true);
+    expect(ksFeel.cameraKick).toBeGreaterThanOrEqual(5.2);
+    expect(ksFeel.splatCount).toBe(baseFeel.splatCount + 4);
+    expect(ksFeel.playerPulse).toBe(1.0);
+
+    // Fusion + keystone caps trauma cleanly at 0.45
+    const fusionKeystoneFeel = resolveCastImpactFeel(
+      makeBreakdown({
+        handType: 'full_house',
+        primaryElement: 'ember',
+        fusionType: 'ember_shadow',
+        finalScore: 5000,
+        spellModifiers: { emberDetonateKeystone: true },
+      }),
+    );
+    expect(fusionKeystoneFeel.keystone).toBe('ember_detonate');
+    expect(fusionKeystoneFeel.trauma).toBeLessThanOrEqual(0.45);
+    expect(fusionKeystoneFeel.trauma).toBeGreaterThanOrEqual(0.43);
+    expect(fusionKeystoneFeel.hitstopSec).toBeGreaterThanOrEqual(0.064);
+    expect(fusionKeystoneFeel.cameraKick).toBeGreaterThanOrEqual(6.0);
+  });
+
+  it('renders all four 5-sect keystone crowns with zero earcut, strict §7 compliance, low-quality guard, reduced-motion guard & zero CombatSim hash drift', () => {
+    const scene = makeStubScene();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    const internal = renderer as unknown as {
+      activeCastBurstCount: number;
+      hitstopTimer: number;
+      trauma: number;
+      camKickX: number;
+      camKickY: number;
+      castBursts: Array<{
+        active: boolean;
+        kind: string;
+        keystone: CastKeystoneKind | null;
+      }>;
+      fxGraphics: {
+        lineColors: number[];
+        ops: {
+          lineBetween: number;
+          strokePath: number;
+          fillPath: number;
+          arc: number;
+          strokeCircle: number;
+          fillCircle: number;
+          fillTriangle: number;
+        };
+      };
+    };
+
+    const sim = new CombatSim({
+      seed: 'keystone-crown-visual-test',
+      night: 8,
+      startingWeapons: [],
+    });
+    const snap = sim.getSnapshot();
+
+    const keystoneCases: Array<{
+      keystone: CastKeystoneKind;
+      base: ScoreBreakdown;
+      crowned: ScoreBreakdown;
+    }> = [
+      {
+        keystone: 'ember_detonate',
+        base: makeBreakdown({ handType: 'two_pair', primaryElement: 'ember' }),
+        crowned: makeBreakdown({
+          handType: 'two_pair',
+          primaryElement: 'ember',
+          spellModifiers: { emberDetonateKeystone: true },
+        }),
+      },
+      {
+        keystone: 'frost_shatter',
+        base: makeBreakdown({ handType: 'flush', primaryElement: 'frost' }),
+        crowned: makeBreakdown({
+          handType: 'flush',
+          primaryElement: 'frost',
+          spellModifiers: { frostShatterKeystone: true },
+        }),
+      },
+      {
+        keystone: 'thunder_bounce',
+        base: makeBreakdown({ handType: 'straight', primaryElement: 'thunder' }),
+        crowned: makeBreakdown({
+          handType: 'straight',
+          primaryElement: 'thunder',
+          spellModifiers: { thunderBounceKeystone: true },
+        }),
+      },
+      {
+        keystone: 'shadow_overcrit',
+        base: makeBreakdown({ handType: 'full_house', primaryElement: 'shadow' }),
+        crowned: makeBreakdown({
+          handType: 'full_house',
+          primaryElement: 'shadow',
+          spellModifiers: { shadowOvercritKeystone: true },
+        }),
+      },
+    ];
+
+    const sumGeoOps = () =>
+      internal.fxGraphics.ops.strokePath +
+      internal.fxGraphics.ops.lineBetween +
+      internal.fxGraphics.ops.fillTriangle;
+
+    for (const c of keystoneCases) {
+      // Measure normal cast ops at high quality
+      renderer.setGraphicsQuality('high');
+      renderer.resetTransientVfx(snap.player.x, snap.player.y);
+      renderer.onSimEvents([{ type: 'spell_cast', tick: 10, breakdown: c.base }]);
+      const baseBefore = sumGeoOps();
+      renderer.render(snap, 1 / 60, [], null);
+      const baseOps = sumGeoOps() - baseBefore;
+
+      // Measure crowned keystone cast ops at high quality
+      renderer.resetTransientVfx(snap.player.x, snap.player.y);
+      internal.fxGraphics.lineColors.length = 0;
+      renderer.onSimEvents([{ type: 'spell_cast', tick: 11, breakdown: c.crowned }]);
+      expect(
+        internal.castBursts.some((b) => b.active && b.keystone === c.keystone),
+      ).toBe(true);
+      const ksBefore = sumGeoOps();
+      const fillCircleBefore = internal.fxGraphics.ops.fillCircle;
+      const fillPathBefore = internal.fxGraphics.ops.fillPath;
+      renderer.render(snap, 1 / 60, [], null);
+      const highKsOps = sumGeoOps() - ksBefore;
+
+      expect(highKsOps).toBeGreaterThan(baseOps + 5);
+      expect(internal.fxGraphics.ops.fillCircle - fillCircleBefore).toBe(0);
+      expect(internal.fxGraphics.ops.fillPath - fillPathBefore).toBe(0);
+
+      // ART_UI_DIRECTION §7 guard: 5 Ember outer linework NEVER uses danger red 0xc8412d
+      if (c.keystone === 'ember_detonate') {
+        expect(internal.fxGraphics.lineColors).not.toContain(0xc8412d);
+      }
+
+      // Low quality renders simplified core motif with strictly fewer ops & 0 fillCircle
+      renderer.setGraphicsQuality('low');
+      renderer.resetTransientVfx(snap.player.x, snap.player.y);
+      renderer.onSimEvents([{ type: 'spell_cast', tick: 12, breakdown: c.crowned }]);
+      const lowBefore = sumGeoOps();
+      const lowFillCircleBefore = internal.fxGraphics.ops.fillCircle;
+      renderer.render(snap, 1 / 60, [], null);
+      const lowKsOps = sumGeoOps() - lowBefore;
+      expect(lowKsOps).toBeLessThan(highKsOps);
+      expect(internal.fxGraphics.ops.fillCircle - lowFillCircleBefore).toBe(0);
+
+      // Decay cleanly to 0 and clear keystone slot
+      for (let f = 0; f < 65; f++) {
+        renderer.render(snap, 1 / 60, [], null);
+      }
+      expect(internal.activeCastBurstCount).toBe(0);
+      expect(internal.castBursts.every((b) => b.keystone === null)).toBe(true);
+    }
+
+    // resetTransientVfx clears active keystone immediately
+    renderer.setGraphicsQuality('high');
+    renderer.onSimEvents([
+      { type: 'spell_cast', tick: 20, breakdown: keystoneCases[0].crowned },
+    ]);
+    expect(internal.castBursts.some((b) => b.keystone === 'ember_detonate')).toBe(true);
+    renderer.resetTransientVfx(snap.player.x, snap.player.y);
+    expect(internal.castBursts.every((b) => b.keystone === null)).toBe(true);
+
+    // Accessibility guards: reduceScreenMotion = true & screenShakeScale = 0 -> 0 trauma/hitstop/kick even on fusion+keystone
+    const fusionKeystone = makeBreakdown({
+      handType: 'full_house',
+      primaryElement: 'ember',
+      fusionType: 'ember_thunder',
+      finalScore: 4200,
+      spellModifiers: { emberDetonateKeystone: true },
+    });
+    renderer.setReduceScreenMotion(true);
+    renderer.onSimEvents([{ type: 'spell_cast', tick: 30, breakdown: fusionKeystone }]);
+    expect(internal.trauma).toBe(0);
+    expect(internal.hitstopTimer).toBe(0);
+    expect(internal.camKickX).toBe(0);
+    expect(internal.camKickY).toBe(0);
+
+    renderer.setReduceScreenMotion(false);
+    renderer.setShakeScale(0);
+    renderer.resetTransientVfx(snap.player.x, snap.player.y);
+    renderer.onSimEvents([{ type: 'spell_cast', tick: 31, breakdown: fusionKeystone }]);
+    expect(internal.trauma).toBe(0);
+    expect(internal.hitstopTimer).toBe(0);
+    expect(internal.camKickX).toBe(0);
+    expect(internal.camKickY).toBe(0);
+
+    // Pure presentation guarantee: zero CombatSim stateHash drift across 120 ticks with rendered keystone bursts
+    renderer.setShakeScale(1);
+    const simVis = new CombatSim({ seed: 'keystone-hash-parity', night: 6, startingWeapons: [] });
+    const simRef = new CombatSim({ seed: 'keystone-hash-parity', night: 6, startingWeapons: [] });
+    for (let t = 0; t < 120; t++) {
+      const inp = { moveX: t % 40 < 20 ? 1 : -1, moveY: 0, dash: t === 30 };
+      simVis.step(inp);
+      simRef.step(inp);
+      const evs = simVis.events.drain();
+      simRef.events.drain();
+      renderer.onSimEvents(evs, simVis.getSnapshot().boss);
+      if (t === 60) {
+        renderer.onSimEvents([
+          { type: 'spell_cast', tick: t, breakdown: keystoneCases[2].crowned },
+        ]);
+      }
+      renderer.render(simVis.getSnapshot(), 1 / 60, [], null);
+    }
+    expect(simVis.getStateHash()).toBe(simRef.getStateHash());
+
+    renderer.destroy();
+  });
+
+  it('triggers distinct procedural SynthAudio flourishes for all four 5-sect keystones, scales impact to 1.15x, and guards NaN/muted/headless', () => {
+    interface OscLog {
+      type: string;
+      startTime: number;
+      stopTime: number;
+      freqs: number[];
+      peakGain: number;
+    }
+
+    const assertFinite = (v: number, label: string): void => {
+      if (!Number.isFinite(v)) {
+        throw new TypeError(`Non-finite WebAudio value for ${label}: ${String(v)}`);
+      }
+    };
+
+    const createFakeAudioContext = () => {
+      const oscLogs: OscLog[] = [];
+      const makeParam = (onValue?: (v: number) => void) => {
+        let curVal = 0;
+        return {
+          get value() {
+            return curVal;
+          },
+          set value(v: number) {
+            assertFinite(v, 'AudioParam.value');
+            curVal = v;
+            onValue?.(v);
+          },
+          setValueAtTime(v: number, t: number) {
+            assertFinite(v, 'setValueAtTime.value');
+            assertFinite(t, 'setValueAtTime.time');
+            onValue?.(v);
+          },
+          linearRampToValueAtTime(v: number, t: number) {
+            assertFinite(v, 'linearRampToValueAtTime.value');
+            assertFinite(t, 'linearRampToValueAtTime.time');
+            onValue?.(v);
+          },
+          exponentialRampToValueAtTime(v: number, t: number) {
+            assertFinite(v, 'exponentialRampToValueAtTime.value');
+            assertFinite(t, 'exponentialRampToValueAtTime.time');
+            if (v <= 0) throw new RangeError(`Requires v > 0, got ${v}`);
+            onValue?.(v);
+          },
+          setTargetAtTime(v: number, t: number, tc: number) {
+            assertFinite(v, 'setTargetAtTime.value');
+            assertFinite(t, 'setTargetAtTime.time');
+            assertFinite(tc, 'setTargetAtTime.timeConstant');
+            onValue?.(v);
+          },
+        };
+      };
+
+      const ctx = {
+        currentTime: 10,
+        state: 'running',
+        sampleRate: 44100,
+        destination: {},
+        resume: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+        createGain: () => {
+          let peak = 0;
+          return {
+            _peak: () => peak,
+            gain: makeParam((v) => {
+              if (v > peak) peak = v;
+            }),
+            connect() {},
+          };
+        },
+        createBiquadFilter: () => ({
+          type: 'lowpass',
+          Q: makeParam(),
+          frequency: makeParam(),
+          connect() {},
+        }),
+        createBuffer: (_c: number, len: number) => ({
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          connect() {},
+          start(t = 0) {
+            assertFinite(t, 'BufferSource.start');
+          },
+          stop(t = 0) {
+            assertFinite(t, 'BufferSource.stop');
+          },
+        }),
+        createOscillator: () => {
+          const entry: OscLog = {
+            type: 'sine',
+            startTime: 0,
+            stopTime: 0,
+            freqs: [],
+            peakGain: 0,
+          };
+          oscLogs.push(entry);
+          let connectedGain: { _peak?: () => number } | null = null;
+          return {
+            get type() {
+              return entry.type;
+            },
+            set type(v: string) {
+              entry.type = v;
+            },
+            frequency: makeParam((f) => entry.freqs.push(f)),
+            connect(dest: { _peak?: () => number }) {
+              if (dest && typeof dest._peak === 'function') {
+                connectedGain = dest;
+              }
+            },
+            start(t = 0) {
+              assertFinite(t, 'Oscillator.start');
+              entry.startTime = t;
+            },
+            stop(t = 0) {
+              assertFinite(t, 'Oscillator.stop');
+              entry.stopTime = t;
+              if (connectedGain?._peak) {
+                entry.peakGain = connectedGain._peak();
+              }
+            },
+          };
+        },
+      };
+      return {
+        ctx,
+        oscLogs,
+        clearLogs: () => {
+          oscLogs.length = 0;
+        },
+      };
+    };
+
+    const gObj = globalThis as unknown as {
+      AudioContext?: unknown;
+      webkitAudioContext?: unknown;
+    };
+    const origAudioCtx = gObj.AudioContext;
+    const origWebkitCtx = gObj.webkitAudioContext;
+
+    try {
+      const mock = createFakeAudioContext();
+      gObj.AudioContext = function MockAudioContext() {
+        return mock.ctx;
+      };
+      const audio = new SynthAudio();
+      audio.unlock();
+
+      // 1) 5 Ember (ember_detonate): twin drums 150->58Hz & 128->48Hz + 587.33Hz golden bell
+      mock.clearLogs();
+      mock.ctx.currentTime = 10.0;
+      audio.playScoreBurst(1200, false, {
+        handType: 'two_pair',
+        primaryElement: 'ember',
+        synergyLevel: 2,
+        keystone: 'ember_detonate',
+      });
+      expect(mock.oscLogs.some((o) => o.freqs.includes(150) && o.freqs.includes(58))).toBe(true);
+      expect(mock.oscLogs.some((o) => o.freqs.includes(128) && o.freqs.includes(48))).toBe(true);
+      expect(
+        mock.oscLogs.some((o) => o.freqs.includes(587.33) && o.startTime > 10.01),
+      ).toBe(true);
+
+      // 2) 5 Frost (frost_shatter): 3-note crystal chime cascade 1760 -> 2093 -> 2637Hz
+      mock.clearLogs();
+      mock.ctx.currentTime = 12.0;
+      audio.playScoreBurst(1400, false, {
+        handType: 'flush',
+        primaryElement: 'frost',
+        synergyLevel: 2,
+        keystone: 'frost_shatter',
+      });
+      expect(mock.oscLogs.some((o) => o.freqs.includes(1760))).toBe(true);
+      expect(mock.oscLogs.some((o) => o.freqs.includes(2093))).toBe(true);
+      expect(mock.oscLogs.some((o) => o.freqs.includes(2637))).toBe(true);
+
+      // 3) 5 Thunder (thunder_bounce): 3-hop ricochet arc arpeggio 1174.66 -> 880 -> 1567.98Hz
+      mock.clearLogs();
+      mock.ctx.currentTime = 14.0;
+      audio.playScoreBurst(1600, false, {
+        handType: 'straight',
+        primaryElement: 'thunder',
+        synergyLevel: 2,
+        keystone: 'thunder_bounce',
+      });
+      expect(
+        mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(1174.66)),
+      ).toBe(true);
+      expect(
+        mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(880)),
+      ).toBe(true);
+      expect(
+        mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(1567.98)),
+      ).toBe(true);
+
+      // 4) 5 Shadow (shadow_overcrit): cold-string slash 1480->440Hz + deep sub-hum 110->55Hz (tested via playSpellCast too!)
+      mock.clearLogs();
+      mock.ctx.currentTime = 16.0;
+      audio.playSpellCast(
+        makeBreakdown({
+          handType: 'full_house',
+          primaryElement: 'shadow',
+          finalScore: 2200,
+          spellModifiers: { shadowOvercritKeystone: true },
+        }),
+      );
+      expect(mock.oscLogs.some((o) => o.freqs.includes(1480) && o.freqs.includes(440))).toBe(true);
+      expect(mock.oscLogs.some((o) => o.freqs.includes(110) && o.freqs.includes(55))).toBe(true);
+
+      // 5) handleEvents amplifies keystone spell impact to 1.15x (higher than standard 1.0x two_pair)
+      audio.setExternalScoreAudio(true);
+      mock.clearLogs();
+      mock.ctx.currentTime = 20.0;
+      audio.handleEvents([
+        {
+          type: 'spell_cast',
+          tick: 1,
+          breakdown: makeBreakdown({
+            handType: 'two_pair',
+            primaryElement: 'frost',
+            finalScore: 300,
+          }),
+        },
+        {
+          type: 'damage_dealt',
+          tick: 1,
+          enemyId: 1,
+          x: 100,
+          y: 100,
+          amount: 300,
+          crit: false,
+          element: 'frost',
+          isSpell: true,
+        },
+      ]);
+      const normalImpactPeak = mock.oscLogs[0]?.peakGain ?? 0;
+
+      mock.clearLogs();
+      mock.ctx.currentTime = 21.0;
+      audio.handleEvents([
+        {
+          type: 'spell_cast',
+          tick: 2,
+          breakdown: makeBreakdown({
+            handType: 'two_pair',
+            primaryElement: 'frost',
+            finalScore: 300,
+            spellModifiers: { frostShatterKeystone: true },
+          }),
+        },
+        {
+          type: 'damage_dealt',
+          tick: 2,
+          enemyId: 1,
+          x: 100,
+          y: 100,
+          amount: 300,
+          crit: false,
+          element: 'frost',
+          isSpell: true,
+        },
+      ]);
+      const keystoneImpactPeak = mock.oscLogs[0]?.peakGain ?? 0;
+      expect(normalImpactPeak).toBeGreaterThan(0);
+      expect(keystoneImpactPeak).toBeGreaterThan(normalImpactPeak * 1.1);
+
+      // 6) NaN finalScore + keystone & muted safety
+      mock.clearLogs();
+      mock.ctx.currentTime = 23.0;
+      expect(() => {
+        audio.playScoreBurst(Number.NaN, false, {
+          handType: 'two_pair',
+          primaryElement: 'ember',
+          keystone: 'ember_detonate',
+        });
+      }).not.toThrow();
+      expect(mock.oscLogs.length).toBeGreaterThan(0);
+
+      audio.setMuted(true);
+      mock.clearLogs();
+      audio.playScoreBurst(2000, false, {
+        handType: 'full_house',
+        primaryElement: 'frost',
+        keystone: 'frost_shatter',
+      });
       expect(mock.oscLogs.length).toBe(0);
     } finally {
       if (origAudioCtx === undefined) {
