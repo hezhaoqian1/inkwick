@@ -20,6 +20,7 @@ import {
   buildWeaponBuildSnapshot,
   clampLampRank,
   computeNextUnlockGoals,
+  computeRunDiagnosisTips,
   computeRunMetricsView,
   formatOwnedItemTooltip,
   getCumulativeLampModifiers,
@@ -1056,5 +1057,479 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     } finally {
       deckUnlockUI.destroy();
     }
+
+    // 本局复盘诊断（RunResultUI 败局/胜局复盘块）+ 战中 [Tab] 抽屉构筑短标与灯芯顺位速查
+    const makeDiagSummary = (overrides: Partial<RunResultSummary> = {}): RunResultSummary => ({
+      victory: false,
+      reachedNight: 4,
+      walkerId: 'lantern_bearer',
+      lampRank: 1,
+      seed: 'DIAG-N25',
+      durationSeconds: 240,
+      totalCasts: 36,
+      cardsDrawn: 60,
+      cardsBurnedOut: 6,
+      highestSingleScore: 3_600,
+      totalKills: 220,
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 1, cooldownRemaining: 0 },
+      ],
+      manualLevels: { flush: 2 },
+      newUnlocks: [],
+      ...overrides,
+    });
+
+    const diagResultRoot = new MockEl(doc, 'div');
+    const diagResultUI = new RunResultUI();
+    diagResultUI.mount(diagResultRoot as unknown as HTMLElement);
+    try {
+      diagResultUI.update(
+        makeDiagSummary({
+          reachedNight: 4,
+          totalCasts: 60,
+          highestSingleScore: 680,
+          wicks: [
+            { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+            { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          ],
+        }),
+      );
+      const defeatDiag = diagResultRoot.findAll((e) => e.classList.contains('iw-result-diagnosis'));
+      expect(defeatDiag).toHaveLength(1);
+      expect(defeatDiag[0]!.classList.contains('is-victory')).toBe(false);
+      expect(defeatDiag[0]!.allText()).toContain('本局复盘 · 下局突破建议');
+      expect(defeatDiag[0]!.findAll((e) => e.classList.contains('iw-result-diag-item'))).toHaveLength(2);
+      expect(defeatDiag[0]!.allText()).not.toContain('wick_order');
+      expect(defeatDiag[0]!.allText()).not.toContain('mash_tempo');
+
+      diagResultUI.update(
+        makeDiagSummary({ victory: true, reachedNight: 20, highestSingleScore: 92_000 }),
+      );
+      const victoryDiag = diagResultRoot.findAll((e) => e.classList.contains('iw-result-diagnosis'));
+      expect(victoryDiag).toHaveLength(1);
+      expect(victoryDiag[0]!.classList.contains('is-victory')).toBe(true);
+      expect(victoryDiag[0]!.allText()).toContain('本局构筑评语');
+
+      // [P1-1 严审回归] 携带燃灰窑且燃尽占比 >= 25% 时，指标卡不亮黄字且不提示「建议配燃灰窑」；totalCasts=NaN 不泄漏到 DOM
+      diagResultUI.update(
+        makeDiagSummary({
+          cardsDrawn: 40,
+          cardsBurnedOut: 16,
+          totalCasts: Number.NaN,
+          wicks: [
+            { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+            { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+          ],
+        }),
+      );
+      const ashResultText = diagResultRoot.allText();
+      expect(ashResultText).toContain('主动燃尽流（已配燃尽灯芯）');
+      expect(ashResultText).not.toContain('偏高（建议加快出牌或配燃灰窑）');
+      expect(ashResultText).not.toContain('NaN');
+      expect(diagResultRoot.findAll((e) => e.classList.contains('is-warn'))).toHaveLength(0);
+
+      const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(metaCss).toContain('.iw-result-shell .iw-result-diagnosis');
+      expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+    } finally {
+      diagResultUI.destroy();
+    }
+
+    const diagHudRoot = new MockEl(doc, 'div');
+    const diagHudUI = new HudUI();
+    diagHudUI.mount(diagHudRoot as unknown as HTMLElement);
+    diagHudUI.toggleBuildDrawer(true);
+    try {
+      diagHudUI.update({
+        night: 4,
+        remainingSeconds: 38,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 32,
+        walkerId: 'lantern_bearer',
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      });
+      const drawerEl = diagHudRoot.findAll((e) => e.classList.contains('iw-build-drawer'))[0]!;
+      expect(drawerEl.allText()).toContain('灯芯触发顺序（左 → 右 · 霜门推同素）');
+      const tipNodes = drawerEl.findAll((e) => e.classList.contains('iw-drawer-order-tip'));
+      expect(tipNodes).toHaveLength(1);
+      expect(tipNodes[0]!.textContent).toContain('夜市可调序');
+      expect(tipNodes[0]!.textContent).toContain('将「冰裂」(+倍)移至「断桥雪」(×倍)左侧');
+
+      // [P2-3 严审回归] 终夜（第 20/20 夜）抽屉脏键失效并切为无误导措辞（不再说「夜市可调序」）
+      diagHudUI.update({
+        night: 20,
+        maxNights: 20,
+        remainingSeconds: 38,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 32,
+        walkerId: 'lantern_bearer',
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      });
+      const finalNightTips = drawerEl.findAll((e) => e.classList.contains('iw-drawer-order-tip'));
+      expect(finalNightTips).toHaveLength(1);
+      expect(finalNightTips[0]!.textContent).toContain('下局可调序');
+      expect(finalNightTips[0]!.textContent).not.toContain('夜市可调序');
+
+      // 调正顺序后：抽屉脏键失效并自动隐藏顺位提示
+      diagHudUI.update({
+        night: 4,
+        remainingSeconds: 35,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 32,
+        walkerId: 'lantern_bearer',
+        wicks: [
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        ],
+      });
+      expect(drawerEl.findAll((e) => e.classList.contains('iw-drawer-order-tip'))).toHaveLength(0);
+
+      // 跨阶段（断桥雪 + 余烬）不误报
+      diagHudUI.update({
+        night: 4,
+        remainingSeconds: 32,
+        hp: 80,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 32,
+        walkerId: 'lantern_bearer',
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        ],
+      });
+      expect(drawerEl.findAll((e) => e.classList.contains('iw-drawer-order-tip'))).toHaveLength(0);
+    } finally {
+      diagHudUI.destroy();
+    }
+  });
+
+  it('computes high-signal run diagnosis tips for defeat and victory with burnout-build exemptions and NaN guards', () => {
+    const makeSummary = (overrides: Partial<RunResultSummary> = {}): RunResultSummary => ({
+      victory: false,
+      reachedNight: 4,
+      walkerId: 'lantern_bearer',
+      lampRank: 1,
+      seed: 'DIAG-N25',
+      durationSeconds: 240,
+      totalCasts: 36,
+      cardsDrawn: 60,
+      cardsBurnedOut: 6,
+      highestSingleScore: 3_600,
+      totalKills: 220,
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 1, cooldownRemaining: 0 },
+      ],
+      manualLevels: { flush: 2 },
+      newUnlocks: [],
+      ...overrides,
+    });
+
+    // 1) 同阶段逆序（断桥雪 ×倍 在 冰裂 +倍 左侧）优先检出灯芯顺位；正序与跨阶段不误报
+    const invTips = computeRunDiagnosisTips(
+      makeSummary({
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      }),
+    );
+    expect(invTips).toHaveLength(1);
+    expect(invTips[0]).toMatchObject({ kind: 'wick_order', badge: '灯芯顺位' });
+    expect(invTips[0]!.text).toContain('将「冰裂」(+倍)移至「断桥雪」(×倍)左侧');
+    expect(invTips[0]!.text).toContain('一键优化');
+
+    // 混合灯芯（燃灰窑 +/×倍）在断桥雪右侧：复盘文案复用精准档位标签「(+/×倍)」，绝不误写为「(+倍)」
+    const hybridInvTips = computeRunDiagnosisTips(
+      makeSummary({
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        ],
+      }),
+      3,
+    );
+    expect(hybridInvTips.some((t) => t.kind === 'wick_order')).toBe(true);
+    expect(hybridInvTips[0]!.text).toContain('「燃灰窑」(+/×倍)');
+    expect(hybridInvTips[0]!.text).not.toContain('「燃灰窑」(+倍)');
+
+    // 已正序 + 其余指标健康：败局零瞎编、返回空数组
+    expect(computeRunDiagnosisTips(makeSummary())).toEqual([]);
+
+    // 跨阶段（总分结算 ×倍 + 逐牌计分 +倍）：不误报 wick_order
+    const crossPhaseTips = computeRunDiagnosisTips(
+      makeSummary({
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        ],
+      }),
+      4,
+    );
+    expect(crossPhaseTips.some((t) => t.kind === 'wick_order')).toBe(false);
+    expect(crossPhaseTips.some((t) => t.kind === 'sect_resonance')).toBe(true);
+
+    // 2) [P1-2 严审回归] 第 2 夜仅进过 1 次夜市：1 枚灯芯严格合规不误报，0 枚才报；第 3 夜 <2 枚报，但单槽「空壳灯」豁免；「百家灯」豁免未凑共鸣
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 2,
+          durationSeconds: 85,
+          totalCasts: 14,
+          wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+        }),
+      ).some((t) => t.kind === 'wick_count'),
+    ).toBe(false);
+
+    const n2ZeroWick = computeRunDiagnosisTips(
+      makeSummary({
+        reachedNight: 2,
+        durationSeconds: 85,
+        totalCasts: 14,
+        wicks: [],
+      }),
+    );
+    expect(n2ZeroWick[0]?.kind).toBe('wick_count');
+    expect(n2ZeroWick[0]?.text).toContain('尚未装备灯芯（0/5）');
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 3,
+          wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+        }),
+      )[0]?.kind,
+    ).toBe('wick_count');
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 4,
+          wicks: [{ id: 'wick_hollow_lantern', sect: 'shadow', stacks: 0 }],
+        }),
+      ).some((t) => t.kind === 'wick_count'),
+    ).toBe(false);
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 5,
+          wicks: [
+            { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+            { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+            { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+            { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+          ],
+        }),
+      ).some((t) => t.kind === 'sect_resonance'),
+    ).toBe(false);
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 4,
+          totalCasts: 64,
+          highestSingleScore: 700,
+        }),
+      )[0]?.kind,
+    ).toBe('mash_tempo');
+
+    const burnoutTips = computeRunDiagnosisTips(
+      makeSummary({
+        cardsDrawn: 40,
+        cardsBurnedOut: 14,
+      }),
+    );
+    expect(burnoutTips[0]?.kind).toBe('burnout');
+    // [P2-2] 不硬编码「8 张」或「最左端」
+    expect(burnoutTips[0]?.text).not.toContain('8 张');
+    expect(burnoutTips[0]?.text).not.toContain('最左端');
+
+    // 装备燃灰窑或红莲灯芯时主动吃燃尽，不误报「满手燃尽」
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          cardsDrawn: 40,
+          cardsBurnedOut: 16,
+          wicks: [
+            { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+            { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+          ],
+        }),
+      ).some((t) => t.kind === 'burnout'),
+    ).toBe(false);
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          cardsDrawn: 40,
+          cardsBurnedOut: 16,
+          wicks: [
+            { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+            { id: 'wick_crimson_lotus', sect: 'ember', stacks: 8 },
+          ],
+        }),
+      ).some((t) => t.kind === 'burnout'),
+    ).toBe(false);
+
+    // [P1-3 严审回归] 第 2 夜开局第 10 秒阵亡（总计 55s 打 8 次 = 6.5 次/45s 夜）不误报「出牌偏少」；打满 3 夜仅 9 次才报
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 2,
+          durationSeconds: 55,
+          totalCasts: 8,
+        }),
+      ).some((t) => t.kind === 'low_casts'),
+    ).toBe(false);
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 3,
+          durationSeconds: 150,
+          totalCasts: 9,
+        }),
+      )[0]?.kind,
+    ).toBe('low_casts');
+
+    const oneWeaponTip = computeRunDiagnosisTips(
+      makeSummary({
+        reachedNight: 3,
+        weapons: [{ id: 'talisman_dart', tier: 1, cooldownRemaining: 0 }],
+      }),
+    );
+    expect(oneWeaponTip[0]?.kind).toBe('weapons');
+    expect(oneWeaponTip[0]?.text).toContain('仅持单把 T1 兵刃');
+
+    const zeroWeaponTip = computeRunDiagnosisTips(
+      makeSummary({
+        reachedNight: 3,
+        weapons: [],
+      }),
+    );
+    expect(zeroWeaponTip[0]?.kind).toBe('weapons');
+    expect(zeroWeaponTip[0]?.text).toContain('尚未装备兵刃');
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 4,
+          manualLevels: {},
+        }),
+      )[0]?.kind,
+    ).toBe('manuals');
+
+    expect(
+      computeRunDiagnosisTips(
+        makeSummary({
+          reachedNight: 1,
+          totalCasts: 6,
+          cardsDrawn: 14,
+          cardsBurnedOut: 1,
+          highestSingleScore: 420,
+          wicks: [],
+          weapons: [{ id: 'talisman_dart', tier: 1, cooldownRemaining: 0 }],
+          manualLevels: {},
+        }),
+      )[0]?.kind,
+    ).toBe('night1_basics');
+
+    // 3) 最多 2 条上限 + NaN/Infinity 防护不泄漏
+    const cappedTips = computeRunDiagnosisTips(
+      makeSummary({
+        reachedNight: 4,
+        totalCasts: 64,
+        cardsDrawn: 40,
+        cardsBurnedOut: 16,
+        highestSingleScore: 500,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+        weapons: [{ id: 'talisman_dart', tier: 1, cooldownRemaining: 0 }],
+        manualLevels: {},
+      }),
+    );
+    expect(cappedTips).toHaveLength(2);
+    expect(cappedTips.map((t) => t.kind)).toEqual(['wick_order', 'mash_tempo']);
+
+    const nanMetrics = computeRunMetricsView(
+      makeSummary({
+        reachedNight: Number.NaN,
+        totalCasts: Number.NaN,
+        cardsDrawn: Number.POSITIVE_INFINITY,
+        cardsBurnedOut: -5,
+        highestSingleScore: Number.NaN,
+        totalKills: Number.NaN,
+      }),
+    );
+    expect(nanMetrics.outcomeStamp).not.toContain('NaN');
+    expect(nanMetrics.totalCastsText).toBe('0 次');
+    expect(nanMetrics.avgCastsPerNightText).not.toContain('NaN');
+    expect(nanMetrics.burnoutRateText).not.toContain('NaN');
+    expect(nanMetrics.highestSingleScoreText).not.toContain('NaN');
+    expect(nanMetrics.totalKillsText).not.toContain('NaN');
+    expect(nanMetrics.diagnosisTips.every((t) => !t.text.includes('NaN'))).toBe(true);
+
+    // 4) 胜局：区分标准 / 10 阶满灯 / 每日挑战，且仅在终局仍存在同阶段逆序时附带 1 条「顺位进阶」
+    const victoryClean = computeRunDiagnosisTips(
+      makeSummary({ victory: true, reachedNight: 20, highestSingleScore: 88_000 }),
+    );
+    expect(victoryClean).toHaveLength(1);
+    expect(victoryClean[0]).toMatchObject({ kind: 'victory', badge: '本局制胜构筑' });
+    expect(victoryClean[0]!.text).toContain('霜门推同素');
+    expect(victoryClean[0]!.text).toContain('冲刺更高灯阶');
+
+    const victoryMaxLamp = computeRunDiagnosisTips(
+      makeSummary({ victory: true, lampRank: 10, reachedNight: 20, highestSingleScore: 188_000 }),
+    );
+    expect(victoryMaxLamp[0]!.text).toContain('征服最高 10 阶');
+    expect(victoryMaxLamp[0]!.text).not.toContain('冲刺更高灯阶');
+
+    const victoryDaily = computeRunDiagnosisTips(
+      makeSummary({
+        victory: true,
+        isDailyChallenge: true,
+        lampRank: 2,
+        reachedNight: 20,
+        highestSingleScore: 120_000,
+      }),
+    );
+    expect(victoryDaily[0]!.text).toContain('通关今日每日挑战');
+
+    const victoryWithOrder = computeRunDiagnosisTips(
+      makeSummary({
+        victory: true,
+        reachedNight: 20,
+        highestSingleScore: 88_000,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      }),
+    );
+    expect(victoryWithOrder.map((t) => t.kind)).toEqual(['victory', 'wick_order']);
+    expect(victoryWithOrder[1]!.badge).toBe('顺位进阶');
   });
 });

@@ -11,7 +11,7 @@ import {
 } from '../sim/contracts';
 import { computeNightInterest, settleNightEndEconomy } from '../sim/shop/shopEngine';
 import { buildWeaponBuildSnapshot, formatOwnedItemTooltip } from './metaUiViewModel';
-import { buildOwnedItemsSummary } from './shopViewModel';
+import { analyzeWickOrderOptimization, buildOwnedItemsSummary } from './shopViewModel';
 import {
   createEl,
   createIconSpan,
@@ -21,6 +21,7 @@ import {
 } from './styles';
 import {
   computeSectResonanceView,
+  deriveBuildTargetProfile,
   formatNightTimer,
   getBossNightLabel,
 } from './viewModels';
@@ -506,7 +507,8 @@ export class HudUI {
     for (let i = 0; i < ownedItemIds.length; i++) {
       itemKey += i > 0 ? `,${ownedItemIds[i]!}` : ownedItemIds[i]!;
     }
-    const key = `${state.walkerId}|${wickKey}|${weaponKey}|${itemKey}|${summarizeDrawerManualLevels(state.manualLevels)}|${summarizeDrawerStats(state.stats)}`;
+    const isFinalNight = state.night >= (state.maxNights ?? MAX_NIGHTS);
+    const key = `${state.walkerId}|${isFinalNight ? 1 : 0}|${wickKey}|${weaponKey}|${itemKey}|${summarizeDrawerManualLevels(state.manualLevels)}|${summarizeDrawerStats(state.stats)}`;
 
     if (key === this.lastDrawerKey) {
       if (this.drawerWalkerTitleEl && kills !== this.lastDrawerKills) {
@@ -581,8 +583,13 @@ export class HudUI {
     }
     walkerSec.appendChild(walkerList);
 
-    // 2. 灯芯顺序
-    const wickSec = makeSection('灯芯触发顺序（左 → 右）');
+    // 2. 灯芯顺序 + 当前构筑方向 + 同阶段顺位优化提示
+    const buildProfile = deriveBuildTargetProfile(wicks, WICKS_BY_ID, SECTS);
+    const wickSec = makeSection(
+      buildProfile
+        ? `灯芯触发顺序（左 → 右 · ${buildProfile.summaryBadge}）`
+        : '灯芯触发顺序（左 → 右）',
+    );
     const wickList = createEl(doc, 'div', 'iw-drawer-list');
     if (wicks.length === 0) {
       wickList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '尚未装备灯芯'));
@@ -598,6 +605,13 @@ export class HudUI {
       });
     }
     wickSec.appendChild(wickList);
+    const drawerOrderOpt = analyzeWickOrderOptimization(wicks, WICKS_BY_ID);
+    if (drawerOrderOpt) {
+      const tipPrefix = isFinalNight ? '⚡ 下局可调序：' : '⚡ 夜市可调序：';
+      wickSec.appendChild(
+        createEl(doc, 'div', 'iw-drawer-order-tip', `${tipPrefix}${drawerOrderOpt.tipText}`),
+      );
+    }
 
     // 3. 门派共鸣
     const sectSec = makeSection('门派 2 / 3 / 5 共鸣');
