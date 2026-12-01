@@ -12,9 +12,7 @@ import {
   type ElementType,
   type EnemyAffix,
   type EnemyId,
-  type FusionType,
   type GamePhase,
-  type HandType,
   type ScoreBreakdown,
   type SectType,
   type SimEvent,
@@ -57,6 +55,39 @@ import {
   formatNightBannerCopy,
   NIGHT_BANNER_DURATION_SEC,
 } from './nightBannerCopy';
+import {
+  getCastBurstHandTier,
+  isValidFusionType,
+  resolveCastBurstVisualSpec,
+  resolveCastImpactFeel,
+  resolveCastSynergyLevel,
+  type CastBurstArchetypeKind,
+  type CastBurstVisualInput,
+  type CastBurstVisualSpec,
+  type CastHandTier,
+  type CastImpactFeelInput,
+  type CastImpactFeelSpec,
+  type CastSynergyInput,
+  type CastSynergyLevel,
+} from './castImpactFeel';
+
+export {
+  getCastBurstHandTier,
+  isValidFusionType,
+  resolveCastBurstVisualSpec,
+  resolveCastImpactFeel,
+  resolveCastSynergyLevel,
+};
+export type {
+  CastBurstArchetypeKind,
+  CastBurstVisualInput,
+  CastBurstVisualSpec,
+  CastHandTier,
+  CastImpactFeelInput,
+  CastImpactFeelSpec,
+  CastSynergyInput,
+  CastSynergyLevel,
+};
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
 
@@ -227,24 +258,6 @@ const IMPACT_SPARK_POOL_SIZE = 72;
 const CAST_BURST_POOL_SIZE = 6;
 const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
 
-export type CastBurstArchetypeKind =
-  | 'ember'
-  | 'frost'
-  | 'thunder'
-  | 'shadow'
-  | 'fusion';
-
-export interface CastBurstVisualSpec {
-  readonly kind: CastBurstArchetypeKind;
-  readonly primaryColor: number;
-  readonly secondaryColor: number;
-  readonly highlightColor: number;
-  readonly handTier: 1 | 2 | 3 | 4;
-  readonly maxRadius: number;
-  readonly duration: number;
-  readonly isFusion: boolean;
-}
-
 interface CastArchetypeBurst {
   active: boolean;
   kind: CastBurstArchetypeKind;
@@ -256,109 +269,9 @@ interface CastArchetypeBurst {
   primaryColor: number;
   secondaryColor: number;
   highlightColor: number;
-  handTier: 1 | 2 | 3 | 4;
+  handTier: CastHandTier;
+  synergyLevel: CastSynergyLevel;
   seedAngle: number;
-}
-
-function getCastBurstHandTier(handType: HandType): 1 | 2 | 3 | 4 {
-  switch (handType) {
-    case 'full_house':
-    case 'four_of_a_kind':
-    case 'straight_flush':
-    case 'five_of_a_kind':
-      return 4;
-    case 'straight':
-    case 'flush':
-      return 3;
-    case 'two_pair':
-    case 'three_of_a_kind':
-      return 2;
-    default:
-      return 1;
-  }
-}
-
-function getCastBurstStrokeColor(el: ElementType): number {
-  // Per ART_UI_DIRECTION §7, keep Ember outer linework warm lantern-gold (never danger-red strokes)
-  return el === 'ember' ? PALETTE.lanternWarm : ELEMENT_COLORS[el];
-}
-
-/**
- * Pure visual resolver mapping a combat `ScoreBreakdown` into its unmistakable
- * arena-center Canvas burst archetype (shape family, twin colors, tier & scale).
- */
-export function resolveCastBurstVisualSpec(
-  breakdown: Pick<ScoreBreakdown, 'primaryElement' | 'fusionType' | 'handType'>,
-): CastBurstVisualSpec {
-  const handTier = getCastBurstHandTier(breakdown.handType);
-  const isFusion = breakdown.fusionType !== null;
-  const baseRadius =
-    handTier === 4 ? 178 : handTier === 3 ? 152 : handTier === 2 ? 124 : 92;
-  const maxRadius = isFusion ? baseRadius + 20 : baseRadius;
-  const duration =
-    handTier === 4 ? 0.74 : handTier === 3 ? 0.68 : handTier === 2 ? 0.62 : 0.56;
-
-  if (breakdown.fusionType !== null) {
-    const [elA, elB] = FUSION_META[breakdown.fusionType as FusionType].elements;
-    return {
-      kind: 'fusion',
-      primaryColor: getCastBurstStrokeColor(elA),
-      secondaryColor: getCastBurstStrokeColor(elB),
-      highlightColor: 0xfff5db,
-      handTier,
-      maxRadius,
-      duration,
-      isFusion: true,
-    };
-  }
-
-  switch (breakdown.primaryElement) {
-    case 'thunder':
-      return {
-        kind: 'thunder',
-        primaryColor: ELEMENT_COLORS.thunder,
-        secondaryColor: 0xfff0a6,
-        highlightColor: 0xfffbe0,
-        handTier,
-        maxRadius,
-        duration,
-        isFusion: false,
-      };
-    case 'frost':
-      return {
-        kind: 'frost',
-        primaryColor: ELEMENT_COLORS.frost,
-        secondaryColor: 0x9ce3ee,
-        highlightColor: 0xe8fbff,
-        handTier,
-        maxRadius,
-        duration,
-        isFusion: false,
-      };
-    case 'shadow':
-      return {
-        kind: 'shadow',
-        primaryColor: ELEMENT_COLORS.shadow,
-        secondaryColor: PALETTE.inkBlack,
-        highlightColor: 0xd4b6f8,
-        handTier,
-        maxRadius,
-        duration,
-        isFusion: false,
-      };
-    case 'ember':
-    default:
-      return {
-        kind: 'ember',
-        primaryColor: PALETTE.lanternWarm,
-        secondaryColor: EMBER_CINNABAR_FILL,
-        highlightColor: 0xfff3d6,
-        handTier,
-        maxRadius,
-        duration,
-        isFusion: false,
-      };
-  }
 }
 const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
 /** Same-target non-crit damage number merge window & DoT noise suppression thresholds. */
@@ -1800,8 +1713,10 @@ export class ArenaRenderer {
     for (let i = 0; i < this.castBursts.length; i++) {
       this.castBursts[i].active = false;
       this.castBursts[i].life = 0;
+      this.castBursts[i].synergyLevel = 0;
     }
     this.activeCastBurstCount = 0;
+    this.castBurstCursor = 0;
     this.impactSparkCursor = 0;
 
     this.trauma = 0;
@@ -1859,6 +1774,7 @@ export class ArenaRenderer {
 
     let batchHasBossClimax = false;
     let batchTrauma = 0;
+    let batchTraumaCap = 0.35;
     let batchNonCritSparks = 0;
     let batchNonEliteKills = 0;
     let lastKillX = this.playerSprite.x;
@@ -1903,11 +1819,14 @@ export class ArenaRenderer {
           // breakdown bar AND the 0.8s player-overhead floating final score — zero duplicate numbers!
           if (!this.externalScoreAnimActive) {
             const handName = HAND_BASE_STATS[b.handType]?.name ?? b.handType;
-            const fusionTag = b.fusionType
-              ? `【${FUSION_META[b.fusionType].name}】`
+            const validFusion = isValidFusionType(b.fusionType)
+              ? b.fusionType
+              : null;
+            const fusionTag = validFusion
+              ? `【${FUSION_META[validFusion].name}】`
               : '';
-            const accent = b.fusionType
-              ? FUSION_META[b.fusionType].primaryColor
+            const accent = validFusion
+              ? FUSION_META[validFusion].primaryColor
               : ELEMENT_HEX[b.primaryElement];
             const label = `${handName}${fusionTag}\n${b.finalChips} × ${b.finalMult} = ${b.finalScore}`;
 
@@ -1929,18 +1848,16 @@ export class ArenaRenderer {
 
           // Note: keep shared camera zoom at 1.0 so scrollFactor(0) HUD never clips
           // (dedicated uiCamera zoom push deferred cleanly to M2).
-          this.playerCastPulse = 1.0;
-          if (b.fusionType !== null) {
-            batchTrauma += 0.35;
-            this.triggerHitstop(0.055, true);
-            this.addCameraKick(0, -1, 5.2);
-          } else {
-            batchTrauma += 0.24;
-            if (b.finalScore >= 60) {
-              this.triggerHitstop(0.024, false);
-            }
-            this.addCameraKick(0, -1, 3.2);
+          const feel = resolveCastImpactFeel(b);
+          this.playerCastPulse = Math.max(this.playerCastPulse, feel.playerPulse);
+          batchTrauma += feel.trauma;
+          if (feel.trauma > batchTraumaCap) {
+            batchTraumaCap = Math.min(0.44, feel.trauma);
           }
+          if (feel.hitstopSec > 0) {
+            this.triggerHitstop(feel.hitstopSec, feel.heavyHitstop);
+          }
+          this.addCameraKick(0, -1, feel.cameraKick);
 
           const burstSpec = resolveCastBurstVisualSpec(b);
           this.spawnCastArchetypeBurst(
@@ -1953,11 +1870,11 @@ export class ArenaRenderer {
           this.spawnInkBurst(
             this.playerSprite.x,
             this.playerSprite.y,
-            burstSpec.handTier >= 3 ? 12 : 10,
+            feel.splatCount,
             elemColor,
-            burstSpec.isFusion ? 220 : 195,
-            burstSpec.handTier >= 3 ? 0.94 : 0.85,
-            isEmberCast ? 16 : 0,
+            feel.splatSpeed,
+            feel.splatScale,
+            isEmberCast ? (feel.handTier === 0 ? 8 : 16) : 0,
           );
           if (burstSpec.isFusion) {
             this.spawnInkBurst(
@@ -2520,7 +2437,9 @@ export class ArenaRenderer {
     }
 
     if (batchTrauma > 0) {
-      this.addTrauma(batchHasBossClimax ? batchTrauma : Math.min(0.35, batchTrauma));
+      this.addTrauma(
+        batchHasBossClimax ? batchTrauma : Math.min(batchTraumaCap, batchTrauma),
+      );
     }
   }
 
@@ -2923,6 +2842,7 @@ export class ArenaRenderer {
         secondaryColor: EMBER_CINNABAR_FILL,
         highlightColor: 0xfff3d6,
         handTier: 2,
+        synergyLevel: 0,
         seedAngle: 0,
       });
     }
@@ -2962,6 +2882,7 @@ export class ArenaRenderer {
     slot.secondaryColor = spec.secondaryColor;
     slot.highlightColor = spec.highlightColor;
     slot.handTier = spec.handTier;
+    slot.synergyLevel = spec.synergyLevel;
     slot.seedAngle = (this.renderTime * 1.7 + this.castBurstCursor * 0.9) % (Math.PI * 2);
   }
 
@@ -7062,10 +6983,34 @@ export class ArenaRenderer {
         t < 0.45 ? 1.0 : Math.pow(1 - (t - 0.45) / 0.55, 1.35);
       if (fade <= 0.01) continue;
 
-      const curR = 28 + easeOut * cb.maxRadius;
+      const tier = cb.handTier;
+      const curR = (tier === 0 ? 18 : 28) + easeOut * cb.maxRadius;
       const cx = cb.x;
       const cy = cb.y;
-      const tier = cb.handTier;
+
+      // Tier 0 (dry high_card without fusion): restrained thin dry-ink ring + 4 short wisp strokes
+      // (zero wash fill, zero grand archetype totem, zero inner seal — unmistakable contrast vs made hands!)
+      if (tier === 0 && cb.kind !== 'fusion') {
+        g.lineStyle(2.2 * fade + 0.6, PALETTE.inkBlack, fade * 0.28);
+        this.strokeRingFast(g, cx, cy, curR + 1.2, CIRCLE_LUT_16);
+        g.lineStyle(1.6 * fade + 0.5, cb.primaryColor, fade * 0.56);
+        this.strokeRingFast(g, cx, cy, curR, CIRCLE_LUT_16);
+
+        const wispRot = cb.seedAngle + t * 0.16;
+        g.lineStyle(1.4 * fade + 0.4, PALETTE.inkBlack, fade * 0.36);
+        for (let k = 0; k < 4; k++) {
+          const a = wispRot + k * (Math.PI * 0.5);
+          const cosA = Math.cos(a);
+          const sinA = Math.sin(a);
+          g.lineBetween(
+            cx + cosA * (curR * 0.9),
+            cy + sinA * (curR * 0.9),
+            cx + cosA * (curR * 1.1),
+            cy + sinA * (curR * 1.1),
+          );
+        }
+        continue;
+      }
 
       switch (cb.kind) {
         case 'thunder': {
@@ -7509,6 +7454,33 @@ export class ArenaRenderer {
           g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.72);
           this.strokeRingFast(g, cx, cy, curR * 0.98);
           break;
+        }
+      }
+
+      // High-tier / strong-synergy resonance flourish (high & medium quality only; skipped on low for 59.5fps)
+      if (this.graphicsQuality !== 'low') {
+        const synergy = cb.synergyLevel;
+        if (tier >= 3) {
+          const resR = curR * 1.24;
+          g.lineStyle(2.4 * fade + 0.6, PALETTE.lanternWarm, fade * 0.76);
+          this.strokeRingFast(g, cx, cy, resR);
+          g.lineStyle(1.3 * fade + 0.4, cb.highlightColor, fade * 0.86);
+          this.strokeRingFast(g, cx, cy, resR * 0.97);
+        }
+        if (tier >= 4 || (synergy >= 2 && tier >= 2)) {
+          const starR = curR * 1.18;
+          const starRot = cb.seedAngle * 0.5 + t * 0.65;
+          const outerDia = 5.4 * fade + 1.4;
+          const innerDia = 2.8 * fade + 0.7;
+          for (let k = 0; k < 4; k++) {
+            const a = starRot + k * (Math.PI * 0.5);
+            const sx = cx + Math.cos(a) * starR;
+            const sy = cy + Math.sin(a) * starR;
+            g.fillStyle(PALETTE.lanternWarm, fade * 0.92);
+            this.fillDiamondFast(g, sx, sy, outerDia);
+            g.fillStyle(cb.highlightColor, fade * 0.98);
+            this.fillDiamondFast(g, sx, sy, innerDia);
+          }
         }
       }
     }
@@ -9291,6 +9263,7 @@ export class ArenaRenderer {
         if (cb.life <= 0) {
           cb.active = false;
           cb.life = 0;
+          cb.synergyLevel = 0;
           this.activeCastBurstCount = Math.max(0, this.activeCastBurstCount - 1);
         }
       }

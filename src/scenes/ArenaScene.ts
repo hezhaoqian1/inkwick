@@ -11,7 +11,13 @@ import {
   WICKS_BY_ID,
   type StarterDeckId,
 } from '../data';
-import { ArenaRenderer, DebugOverlay, type GraphicsQuality } from '../render';
+import {
+  ArenaRenderer,
+  DebugOverlay,
+  isValidFusionType,
+  resolveCastImpactFeel,
+  type GraphicsQuality,
+} from '../render';
 import {
   MAX_CAST_CARDS,
   MAX_NIGHTS,
@@ -4715,6 +4721,8 @@ export class ArenaScene extends Phaser.Scene {
           }
           if (this.combatOverlay) {
             const playerPt = this.getPlayerScreenPoint(snap.player);
+            const feel = resolveCastImpactFeel(b);
+            const isDryHighCard = feel.handTier === 0 && feel.synergyLevel === 0;
             if (bossInTransition) {
               // Suppress center score bar during Boss phase transitions while preserving crisp overhead score number & audio burst
               this.combatOverlay.scoreAnim.clear();
@@ -4722,20 +4730,52 @@ export class ArenaScene extends Phaser.Scene {
                 b.finalScore,
                 playerPt,
               );
-              this.audio.playScoreBurst(b.finalScore, b.fusionType !== null);
+              this.audio.playScoreBurst(
+                b.finalScore,
+                isValidFusionType(b.fusionType),
+                {
+                  handType: b.handType,
+                  primaryElement: b.primaryElement,
+                  synergyLevel: feel.synergyLevel,
+                },
+              );
             } else {
               this.combatOverlay.playScoreBreakdown(b, {
                 anchor: playerPt,
                 floatingAnchor: playerPt,
                 placement: 'above-hand',
                 callbacks: {
-                  onStepTick: (_frame, idx) => {
-                    this.audio.playScoreStep(idx);
+                  onStepTick: (frame, idx) => {
+                    const stepPitch =
+                      typeof frame?.pitchStep === 'number' &&
+                      Number.isFinite(frame.pitchStep)
+                        ? frame.pitchStep
+                        : idx;
+                    const srcType = frame?.step?.sourceType;
+                    const rawXMult = frame?.step?.xMult;
+                    this.audio.playScoreStep(stepPitch, {
+                      muted: isDryHighCard,
+                      isWickOrSect:
+                        srcType === 'wick' ||
+                        srcType === 'sect' ||
+                        srcType === 'fusion',
+                      isXMult:
+                        typeof rawXMult === 'number' &&
+                        Number.isFinite(rawXMult) &&
+                        rawXMult > 1.001,
+                    });
                   },
                   onFinalBurst: (breakdown) => {
+                    const burstFeel =
+                      breakdown === b ? feel : resolveCastImpactFeel(breakdown);
                     this.audio.playScoreBurst(
                       breakdown.finalScore,
-                      breakdown.fusionType !== null,
+                      isValidFusionType(breakdown.fusionType),
+                      {
+                        handType: breakdown.handType,
+                        primaryElement: breakdown.primaryElement,
+                        synergyLevel: burstFeel.synergyLevel,
+                      },
                     );
                   },
                 },
