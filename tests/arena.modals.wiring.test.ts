@@ -122,6 +122,8 @@ describe('Real-game Settings & Codex modal wiring — audio volume scaling & Met
       bgmEnabled: false,
       screenShakeScale: 0.2,
       showDamageNumbers: false,
+      graphicsQuality: 'low',
+      reduceScreenMotion: true,
     });
 
     const saveRes = saveMetaSave(storage, {
@@ -139,6 +141,8 @@ describe('Real-game Settings & Codex modal wiring — audio volume scaling & Met
       bgmEnabled: false,
       screenShakeScale: 0.2,
       showDamageNumbers: false,
+      graphicsQuality: 'low',
+      reduceScreenMotion: true,
     });
   });
 });

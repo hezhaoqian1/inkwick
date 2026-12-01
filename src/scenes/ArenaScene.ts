@@ -109,13 +109,6 @@ import {
   resolveOnboardingEnabled,
   type OnboardingStageId,
 } from './OnboardingGuide';
-import {
-  CombatSettingsTriggerUI,
-  DEFAULT_ARENA_RENDER_PREFS,
-  loadArenaRenderPrefs,
-  saveArenaRenderPrefs,
-  syncArenaSettingsModalControls,
-} from './ArenaSettingsControls';
 
 export interface InkwickDebugSnapshot {
   tick: number;
@@ -1253,7 +1246,6 @@ export class ArenaScene extends Phaser.Scene {
   private walkerSelectUI: WalkerSelectUI | null = null;
   private runResultUI: RunResultUI | null = null;
   private settingsModalUI: SettingsModalUI | null = null;
-  private combatSettingsTriggerUI: CombatSettingsTriggerUI | null = null;
   private codexModalUI: CodexModalUI | null = null;
   private handDockEl: HTMLElement | null = null;
   private wickZoneEl: HTMLElement | null = null;
@@ -1668,17 +1660,13 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
     this.debugOverlay = new DebugOverlay(this, debug);
     this.audio = new SynthAudio();
-    const savedRenderPrefs = loadArenaRenderPrefs(storage);
-    const metaExt = this.metaSave.settings as ExtendedMetaSettingsPatch;
     this.applyMetaSettings(
       {
-        ...metaExt,
-        graphicsQuality:
-          qualityOverride ?? metaExt.graphicsQuality ?? savedRenderPrefs.graphicsQuality,
-        reduceScreenMotion:
-          reduceMotionOverride ??
-          metaExt.reduceScreenMotion ??
-          savedRenderPrefs.reduceScreenMotion,
+        ...this.metaSave.settings,
+        ...(qualityOverride !== null ? { graphicsQuality: qualityOverride } : {}),
+        ...(reduceMotionOverride !== null
+          ? { reduceScreenMotion: reduceMotionOverride }
+          : {}),
       },
       false,
     );
@@ -1994,36 +1982,10 @@ export class ArenaScene extends Phaser.Scene {
       this.metaSave = {
         ...this.metaSave,
         updatedAt: new Date().toISOString(),
-        settings: mergedSettings as MetaSettings,
+        settings: mergedSettings,
       };
-      const storage = this.getBrowserStorage();
-      saveMetaSave(storage, this.metaSave);
-      saveArenaRenderPrefs(storage, {
-        graphicsQuality: nextQuality,
-        reduceScreenMotion: nextReduceMotion,
-      });
+      saveMetaSave(this.getBrowserStorage(), this.metaSave);
     }
-    if (this.isSettingsModalOpen()) {
-      this.syncArenaSettingsBridge();
-    }
-  }
-
-  private syncArenaSettingsBridge(): void {
-    syncArenaSettingsModalControls(this.uiRoot, {
-      getPrefs: () => ({
-        graphicsQuality: this.arenaRenderer.getGraphicsQuality(),
-        reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
-      }),
-      onChange: (patch) => this.applyMetaSettings(patch, true),
-      onReset: () =>
-        this.applyMetaSettings(
-          {
-            graphicsQuality: DEFAULT_ARENA_RENDER_PREFS.graphicsQuality,
-            reduceScreenMotion: DEFAULT_ARENA_RENDER_PREFS.reduceScreenMotion,
-          },
-          true,
-        ),
-    });
   }
 
   private openSettingsModal(): void {
@@ -2046,7 +2008,6 @@ export class ArenaScene extends Phaser.Scene {
       this.settingsModalUI.setSettings(this.metaSave.settings);
     }
     this.settingsModalUI.open();
-    this.syncArenaSettingsBridge();
     if (this.isCodexModalOpen()) {
       this.closeCodexModal();
     }
@@ -2389,6 +2350,11 @@ export class ArenaScene extends Phaser.Scene {
             this.syncOnboarding(this.sim.getSnapshot(), 0);
           }
         },
+        onOpenSettings: () => {
+          if (!this.cleanedUp && !this.hasOpenModal() && !this.replayPlayer) {
+            this.openSettingsModal();
+          }
+        },
       },
       hand: {
         bindGlobalContextMenu: true,
@@ -2420,15 +2386,6 @@ export class ArenaScene extends Phaser.Scene {
     });
     onboardingSlipUI.mount(uiRoot);
     this.onboardingSlipUI = onboardingSlipUI;
-
-    const settingsTrigger = new CombatSettingsTriggerUI(() => {
-      if (!this.cleanedUp && !this.hasOpenModal() && !this.replayPlayer) {
-        this.openSettingsModal();
-      }
-    });
-    settingsTrigger.mount(uiRoot);
-    this.combatSettingsTriggerUI = settingsTrigger;
-    this.combatSettingsTriggerUI.setVisible(!this.hasOpenModal());
 
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
@@ -3172,6 +3129,11 @@ export class ArenaScene extends Phaser.Scene {
       onNextNight: () => {
         this.commitShopAndStartNextNight();
       },
+      onOpenSettings: () => {
+        if (!this.cleanedUp && !this.replayPlayer) {
+          this.openSettingsModal();
+        }
+      },
     });
 
     ui.mount(this.uiRoot);
@@ -3256,12 +3218,8 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private syncModalKeyboardCapture(): void {
-    if (this.cleanedUp) return;
-    this.combatSettingsTriggerUI?.setVisible(
-      !this.hasOpenModal() && !this.replayPlayer && this.sim.getPhase() === 'combat',
-    );
     const kb = this.input?.keyboard;
-    if (!kb) return;
+    if (!kb || this.cleanedUp) return;
     if (this.hasOpenModal()) {
       kb.disableGlobalCapture();
     } else {
@@ -4676,8 +4634,6 @@ export class ArenaScene extends Phaser.Scene {
     this.resetHandDockOcclusion();
     this.onboardingSlipUI?.destroy();
     this.onboardingSlipUI = null;
-    this.combatSettingsTriggerUI?.destroy();
-    this.combatSettingsTriggerUI = null;
     this.onboardingHandHidden = false;
     this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
