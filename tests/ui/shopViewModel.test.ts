@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   BASE_PLAYER_STATS,
   CARD_PACK_CATALOG,
+  HAND_BASE_STATS,
   MANUAL_PACK_CATALOG,
+  SECTS,
   SHOP_ITEMS_BY_ID,
   SHOP_WEAPON_SPECS,
   SHOP_WEAPON_SPECS_BY_ID,
@@ -11,6 +13,8 @@ import {
   applyStatModifiers,
   deriveWickSynergyTag,
 } from '../../src/data';
+import { collectHandEvalOptions, evaluateHand } from '../../src/sim/cards/handEvaluator';
+import { scoreHand } from '../../src/sim/cards/scoring';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WeaponTier, WickState } from '../../src/sim/contracts';
 import {
@@ -19,6 +23,7 @@ import {
   getCurrentRerollPrice,
   openNightShop,
   pickCardFromPack,
+  reorderWicks,
   rerollShop,
   sellWickInShop,
 } from '../../src/sim/shop/shopEngine';
@@ -28,12 +33,14 @@ import { ShopUI } from '../../src/ui/ShopUI';
 import {
   WEAPON_TIER_ACCENT,
   WEAPON_TIER_RARITY,
+  analyzeWickOrderOptimization,
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeFirstShopGuidance,
   computeHyperbolicArmorReduction,
+  computeShopDeckCraftGuidance,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
@@ -4966,6 +4973,580 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       );
     } finally {
       shopUI.destroy();
+    }
+  });
+
+  it('第 2–5 夜夜市构筑养成闭环：同阶段灯芯顺位诊断（真实 scoreHand 增伤验算）+ 中栏 5 流派构筑向改牌导引 + ShopUI 端到端 DOM 闭环', () => {
+    const rng = new SeededRng('n25-shop-craft-order');
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 140);
+
+    // 1. analyzeWickOrderOptimization：严格按 scoring.ts 同阶段校验 + 真实 scoreHand 增伤验算
+    // 1a. on_score 逆序：[断桥雪(×1.42), 冰裂(+12倍)] -> 执行 moves 后真实分严格提升且逆序归零
+    const badFrostOrder: readonly WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const frostOpt = analyzeWickOrderOptimization(badFrostOrder)!;
+    expect(frostOpt).not.toBeNull();
+    expect(frostOpt.phase).toBe('on_score');
+    expect(frostOpt.phaseLabel).toBe('总分结算');
+    expect(frostOpt.tipText).toContain('冰裂');
+    expect(frostOpt.tipText).toContain('断桥雪');
+    expect(frostOpt.moves).toHaveLength(1);
+
+    let reorderedPlayer: ShopPlayerSnapshot = { ...basePlayer, wicks: badFrostOrder };
+    for (const step of frostOpt.moves) {
+      const res = reorderWicks(reorderedPlayer, step.fromIndex, step.toIndex);
+      expect(res.ok).toBe(true);
+      reorderedPlayer = res.player;
+    }
+    expect(reorderedPlayer.wicks.map((w) => w.id)).toEqual(['wick_ice_crack', 'wick_snow_bridge']);
+    expect(analyzeWickOrderOptimization(reorderedPlayer.wicks)).toBeNull();
+
+    const flushHand: readonly Card[] = [
+      { id: 'sf_2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'sf_5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'sf_7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'sf_9', element: 'frost', rank: 9, seal: 'none' },
+    ];
+    const evalBefore = evaluateHand(flushHand, collectHandEvalOptions(badFrostOrder, WICKS_BY_ID));
+    const scoreBefore = scoreHand(evalBefore, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: badFrostOrder,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng(1),
+    }).finalScore;
+    const evalAfter = evaluateHand(
+      flushHand,
+      collectHandEvalOptions(reorderedPlayer.wicks, WICKS_BY_ID),
+    );
+    const scoreAfter = scoreHand(evalAfter, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: reorderedPlayer.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng(1),
+    }).finalScore;
+    expect(scoreAfter).toBeGreaterThan(scoreBefore);
+
+    // 1b. 三阶同阶段逆序：[断桥雪(×), 百家灯(+/×), 冰裂(+)] -> 经 moves 排成 [冰裂, 百家灯, 断桥雪]
+    let triPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const triOpt = analyzeWickOrderOptimization(triPlayer.wicks)!;
+    expect(triOpt).not.toBeNull();
+    for (const step of triOpt.moves) {
+      triPlayer = reorderWicks(triPlayer, step.fromIndex, step.toIndex).player;
+    }
+    expect(triPlayer.wicks.map((w) => w.id)).toEqual([
+      'wick_ice_crack',
+      'wick_hundred_schools',
+      'wick_snow_bridge',
+    ]);
+    expect(analyzeWickOrderOptimization(triPlayer.wicks)).toBeNull();
+
+    // 1c. on_held_card 逆序：[玄冰魄(×1.25), 藏霜袖(+4倍)] & on_card_scored 逆序：[青瓷脆(×1.15), 余烬(+4倍)]
+    const heldOpt = analyzeWickOrderOptimization([
+      { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ])!;
+    expect(heldOpt).not.toBeNull();
+    expect(heldOpt.phase).toBe('on_held_card');
+    expect(heldOpt.phaseLabel).toBe('留手结算');
+
+    const cardOpt = analyzeWickOrderOptimization([
+      { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+    ])!;
+    expect(cardOpt).not.toBeNull();
+    expect(cardOpt.phase).toBe('on_card_scored');
+    expect(cardOpt.phaseLabel).toBe('逐牌结算');
+
+    // 1d. 跨两阶段同时逆序：[玄冰魄(held ×), 断桥雪(score ×), 藏霜袖(held +), 冰裂(score +)] -> 一次性清空两阶段逆序
+    let multiPhasePlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const multiOpt = analyzeWickOrderOptimization(multiPhasePlayer.wicks)!;
+    expect(multiOpt).not.toBeNull();
+    for (const step of multiOpt.moves) {
+      multiPhasePlayer = reorderWicks(multiPhasePlayer, step.fromIndex, step.toIndex).player;
+    }
+    expect(analyzeWickOrderOptimization(multiPhasePlayer.wicks)).toBeNull();
+
+    // 1e. 严防跨阶段、规则不交/互斥与满槽零乘算误报（审计 P1-1 回归）：
+    // - 跨阶段不互扰
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(analyzeWickOrderOptimization([{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }])).toBeNull();
+    // - 5 张出牌下同素(>=4)不可融合：[并蒂·冰火盏, 冰裂] 交集为空
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ]),
+    ).toBeNull();
+    // - handTypes 严格不相交：[断桥雪, 双响] / [天鼓芯, 纸面具] / [泼墨全收, 冰裂]
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ]),
+    ).toBeNull();
+    // - 互斥融合 / 融合元素与法术元素不交：[并蒂·冰火盏, 并蒂·暗雷芯] & [并蒂·冰火盏, 惊蛰铃]
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      ]),
+    ).toBeNull();
+    // - 空壳灯在 5 槽已满时（emptySlots=0）实际 ×1.0 不误报；2 槽留空时正常报逆序
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_hollow_lantern', sect: 'shadow', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ]),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_hollow_lantern', sect: 'shadow', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ]),
+    ).not.toBeNull();
+    // - 泼墨全收 + 燃灰窑：燃灰窑仅剩 per_burned_this_night(+倍) 生效，逆序时提醒把燃灰窑放左、正序返 null
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ]),
+    ).not.toBeNull();
+    expect(
+      analyzeWickOrderOptimization([
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ]),
+    ).toBeNull();
+
+    // 2. computeShopDeckCraftGuidance：覆盖 5 套流派 + 推荐牌 100% 通过资格校验不变量
+    const shopN3 = openNightShop(3, basePlayer, [], rng);
+
+    // 2a. 霜门同素 + 青瓷脆：默认染霜、推荐 dye/incinerate + 琉璃蜡封，推荐牌全部符合资格
+    const frostCraftPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const frostCraft = computeShopDeckCraftGuidance(shopN3, frostCraftPlayer)!;
+    expect(frostCraft).not.toBeNull();
+    expect(frostCraft.defaultDyeElement).toBe('frost');
+    expect(frostCraft.recommendedModes).toEqual(['dye', 'incinerate']);
+    expect(frostCraft.recommendedSeal).toBe('glaze');
+    expect(frostCraft.summaryText).toContain('霜牌');
+    const frostDeckVm = buildDeckOverviewViewModel(shopN3, frostCraftPlayer);
+    const frostById = new Map(frostCraftPlayer.deck.map((c) => [c.id, c]));
+    for (const mode of ['incinerate', 'dye', 'duplicate', 'apply_seal', 'tune_up', 'tune_down'] as const) {
+      for (const cid of frostCraft.recommendedCardIdsByMode[mode]) {
+        const card = frostById.get(cid)!;
+        expect(
+          getDeckCardActionEligibility(card, mode, frostDeckVm, {
+            dyeTargetElement: frostCraft.defaultDyeElement,
+            sealTarget: frostCraft.recommendedSeal ?? 'cinnabar',
+          }).eligible,
+        ).toBe(true);
+      }
+    }
+
+    // 霜牌占比 >= 55% 时自动切为推荐 duplicate / apply_seal
+    const heavyFrostDeck = basePlayer.deck.map((c, idx) =>
+      idx < 26 ? { ...c, element: 'frost' as const } : c,
+    );
+    const heavyFrostCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...frostCraftPlayer,
+      deck: heavyFrostDeck,
+    })!;
+    expect(heavyFrostCraft.recommendedModes).toEqual(['duplicate', 'apply_seal']);
+
+    // 2b. 雷门顺子：默认染雷；雷牌 >= 35% 且中段点数齐整时，recommendedModes 与 summaryText 严格对齐（审计 P1-2）
+    const thunderCraftPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      ],
+    };
+    const thunderCraft = computeShopDeckCraftGuidance(shopN3, thunderCraftPlayer)!;
+    expect(thunderCraft.defaultDyeElement).toBe('thunder');
+    expect(thunderCraft.recommendedModes).toContain('dye');
+
+    const balancedThunderDeck = basePlayer.deck.map((c, idx) =>
+      idx < 16 ? { ...c, element: 'thunder' as const } : c,
+    );
+    const balancedThunderCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...thunderCraftPlayer,
+      deck: balancedThunderDeck,
+    })!;
+    expect(balancedThunderCraft.recommendedModes).toEqual(['incinerate', 'apply_seal']);
+    expect(balancedThunderCraft.summaryText).toContain('封蜡');
+    expect(balancedThunderCraft.summaryText).not.toContain('调点');
+
+    // 2b-2. 单雷芯 + 双引（均等 40 张牌库）：融合兜底优先已装备的雷元素（审计 P2-3）
+    const twinThunderCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+      ],
+    })!;
+    expect(twinThunderCraft.summaryText).toContain('雷');
+
+    // 2c. 影门三条 + 暗针：自动主攻 1–3 点，推荐 duplicate/incinerate，tune_up 指向 focusRank-1
+    const needlePlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ],
+    };
+    const needleCraft = computeShopDeckCraftGuidance(shopN3, needlePlayer)!;
+    expect(needleCraft.defaultDyeElement).toBe('shadow');
+    expect(needleCraft.recommendedModes).toEqual(['duplicate', 'incinerate']);
+    expect(needleCraft.summaryText).toContain('暗针主攻');
+    expect(needleCraft.recommendedCardIdsByMode.duplicate.length).toBeGreaterThan(0);
+
+    // 2d. 并蒂·冰火盏：当霜少于烬时 defaultDyeElement 自动选 'frost' 平衡 2+2，焚化推荐非烬/霜牌
+    const unevenFusionDeck = basePlayer.deck.map((c, idx) =>
+      idx === 10 && c.element === 'frost' ? { ...c, element: 'ember' as const } : c,
+    );
+    const fusionCraftPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: unevenFusionDeck,
+      wicks: [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+    };
+    const fusionCraft = computeShopDeckCraftGuidance(shopN3, fusionCraftPlayer)!;
+    expect(fusionCraft.defaultDyeElement).toBe('frost');
+    expect(fusionCraft.summaryText).toContain('烬+霜');
+    const fusionById = new Map(unevenFusionDeck.map((c) => [c.id, c]));
+    for (const cid of fusionCraft.recommendedCardIdsByMode.incinerate) {
+      const card = fusionById.get(cid)!;
+      expect(card.element === 'thunder' || card.element === 'shadow').toBe(true);
+    }
+
+    // 2e. 燃灰窑伴弃 + 泼墨全收混搭蜡封灯芯：recommendedSeal 与 summaryText 严格对齐（审计 P1-2）
+    const kilnCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+    })!;
+    expect(kilnCraft.recommendedSeal).toBe('ink_seal');
+    expect(kilnCraft.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(kilnCraft.summaryText).toContain('墨封');
+
+    const allInWithGlazeCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      ],
+    })!;
+    expect(allInWithGlazeCraft.recommendedSeal).toBe('glaze');
+    expect(allInWithGlazeCraft.summaryText).toContain('琉璃');
+
+    const allInWithKilnCraft = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ],
+    })!;
+    expect(allInWithKilnCraft.recommendedSeal).toBe('cinnabar');
+    expect(allInWithKilnCraft.summaryText).toContain('朱砂');
+
+    // 3. ShopUI DOM 端到端闭环：一键优化灯芯顺位 + 智能默认染墨元素 + 目标牌「荐」标 + 第 1 夜零冲突
+    class CraftDomEl {
+      tagName: string;
+      id = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: CraftDomEl[] = [];
+      ownerDocument: CraftDomDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Array<() => void>>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: CraftDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: CraftDomEl): CraftDomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: CraftDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: CraftDomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        if (this.disabled) return;
+        for (const fn of this.listeners.get('click') ?? []) fn();
+      }
+      findAll(pred: (el: CraftDomEl) => boolean): CraftDomEl[] {
+        const res: CraftDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      findByClass(cls: string): CraftDomEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class CraftDomDoc {
+      defaultView = null;
+      head: CraftDomEl;
+      private byId = new Map<string, CraftDomEl>();
+      constructor() {
+        this.head = new CraftDomEl(this, 'head');
+      }
+      getElementById(id: string): CraftDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): CraftDomEl {
+        const el = new CraftDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const domDoc = new CraftDomDoc();
+    const domRoot = new CraftDomEl(domDoc, 'div');
+    let livePlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const shopN2 = openNightShop(2, livePlayer, [], new SeededRng('n2-dom-loop'));
+    const liveShopUI = new ShopUI({
+      onReorderWicks: (from, to) => {
+        const res = reorderWicks(livePlayer, from, to);
+        livePlayer = res.player;
+        liveShopUI.update(shopN2, livePlayer);
+      },
+    });
+    liveShopUI.mount(domRoot as unknown as HTMLElement);
+    try {
+      // 3a. [审计 P2-1] 第 1 夜初入指引激活期（即使已带 2 枚逆序灯芯！）：
+      // 未完成态同时静音中栏改牌导引与右栏顺位条；完成态（3/3）中栏仍与「第 1 夜可先跳过改牌」一致保持静音
+      const shopN1 = openNightShop(1, livePlayer, [], new SeededRng('n1-defer-check'));
+      liveShopUI.update(
+        shopN1,
+        {
+          ...livePlayer,
+          wicks: [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+          weapons: livePlayer.weapons.slice(0, 1),
+        },
+        { showFirstShopGuide: true },
+      );
+      expect(domRoot.findByClass('iw-deck-craft-guide')).toBeNull();
+      // 首夜未完成指引（resolve_pack）即使持有 2 枚逆序灯芯也静音右栏顺位条，避免抢初入指引焦点
+      liveShopUI.update(
+        {
+          ...shopN1,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            choices: [{ id: 'n1_pk', element: 'frost', rank: 5, seal: 'none' }],
+            remainingPicks: 1,
+          },
+        },
+        livePlayer,
+        { showFirstShopGuide: true },
+      );
+      expect(domRoot.findByClass('iw-wick-order-bar')).toBeNull();
+      expect(domRoot.findByClass('iw-deck-craft-guide')).toBeNull();
+      // 首夜完成态（3/3）中栏仍与「第 1 夜可先跳过改牌」一致保持静音
+      liveShopUI.update(shopN1, livePlayer, { showFirstShopGuide: true });
+      expect(domRoot.findByClass('iw-deck-craft-guide')).toBeNull();
+
+      // 3b. 第 2 夜霜门逆序灯芯：右栏弹出顺位诊断条与「一键优化」，中栏渲染构筑导引并高亮染墨/焚化
+      liveShopUI.update(shopN2, livePlayer);
+      const orderBar = domRoot.findByClass('iw-wick-order-bar');
+      expect(orderBar).not.toBeNull();
+      expect(orderBar!.allText()).toContain('总分结算可增伤');
+      expect(orderBar!.allText()).toContain('冰裂');
+
+      const craftGuideEl = domRoot.findByClass('iw-deck-craft-guide');
+      expect(craftGuideEl).not.toBeNull();
+      expect(craftGuideEl!.allText()).toContain('霜门推同素');
+
+      const recBtns = domRoot.findAll((el) => el.classList.contains('is-craft-service-rec'));
+      expect(recBtns.some((b) => b.textContent.includes('染墨'))).toBe(true);
+      expect(recBtns.some((b) => b.textContent.includes('焚化'))).toBe(true);
+
+      // 3c. 点击「一键优化」-> 同步换位为 [冰裂, 断桥雪]、诊断条消失且底部 toast 明确反馈
+      domRoot.findByClass('iw-wick-opt-btn')!.click();
+      expect(livePlayer.wicks.map((w) => w.id)).toEqual(['wick_ice_crack', 'wick_snow_bridge']);
+      expect(domRoot.findByClass('iw-wick-order-bar')).toBeNull();
+      expect(domRoot.findByClass('iw-shop-toast')?.textContent).toBe('已按同阶段「先加后乘」优化灯芯顺位');
+
+      // 3d. 点击「染墨」-> 自动预选当前构筑目标元素「霜」（取代旧硬编码「烬」），且给非霜牌打「荐」标
+      const dyeBtnEl = domRoot.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('染墨 '),
+      )[0]!;
+      dyeBtnEl.click();
+      const modeBanner = domRoot.findByClass('iw-deck-mode-banner');
+      expect(modeBanner).not.toBeNull();
+      expect(modeBanner!.allText()).toContain('染墨 → 霜');
+      const recCards = domRoot.findAll((el) => el.classList.contains('is-craft-rec'));
+      expect(recCards.length).toBeGreaterThan(0);
+      expect(recCards.length).toBeLessThanOrEqual(6);
+      const deckCardMap = new Map(livePlayer.deck.map((c) => [c.id, c]));
+      for (const rc of recCards) {
+        expect(rc.findByClass('iw-deck-card-rec-tag')?.textContent).toBe('荐');
+        expect(deckCardMap.get(rc.dataset.cardId!)?.element).not.toBe('frost');
+      }
+
+      // 3d-2. [审计 P2-2] 停留在染墨模式中切换为雷门灯芯 -> 未手动切元素时自动同步为「染墨 → 雷」；跨夜后自动复位 browse 模式
+      liveShopUI.update(shopN2, {
+        ...livePlayer,
+        wicks: [
+          { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+          { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        ],
+      });
+      expect(domRoot.findByClass('iw-deck-mode-banner')?.allText()).toContain('染墨 → 雷');
+      liveShopUI.update(shopN3, livePlayer);
+      expect(domRoot.findByClass('iw-deck-mode-banner')).toBeNull();
+
+      // 3e. 存在未决符牌包弹窗时，「一键优化」按钮禁用
+      const badOrderAgain: ShopPlayerSnapshot = {
+        ...livePlayer,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      };
+      liveShopUI.update(
+        {
+          ...shopN2,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            choices: [{ id: 'tmp_p1', element: 'frost', rank: 5, seal: 'none' }],
+            remainingPicks: 1,
+          },
+        },
+        badOrderAgain,
+      );
+      expect(domRoot.findByClass('iw-wick-opt-btn')?.disabled).toBe(true);
+
+      // 3f. 样式 §7 与英文枚举安全红线校验
+      const cssText = domDoc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(cssText).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const selRe of [
+        /\.iw-wick-order-bar\s*\{[^}]*\}/,
+        /\.iw-deck-craft-guide\s*\{[^}]*\}/,
+        /\.iw-deck-card\.is-craft-rec\s*\{[^}]*\}/,
+        /\.iw-deck-card-rec-tag\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      }
+      expect(domRoot.allText()).not.toMatch(
+        /\b(on_score|on_held_card|on_card_scored|high_card|pair|two_pair|three_of_a_kind|flush|straight|ember|frost|thunder|shadow|gold_wax|glaze|cinnabar|ink_seal)\b/i,
+      );
+    } finally {
+      liveShopUI.destroy();
     }
   });
 });

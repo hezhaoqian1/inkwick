@@ -3070,6 +3070,43 @@ const INKWICK_UI_CSS = `
   padding: 2.5px 6px;
   font-size: 10.5px;
 }
+.iw-service-row .iw-btn-ghost.is-craft-service-rec:not(:disabled) {
+  border-color: rgba(242, 179, 91, 0.82);
+  background: rgba(242, 179, 91, 0.14);
+  color: #FFEBB8;
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.3);
+}
+.iw-service-row .iw-btn-ghost.is-craft-service-rec.is-active:not(:disabled) {
+  background: ${UI_THEME.lanternWarm};
+  color: ${UI_THEME.inkBlack};
+}
+.iw-deck-craft-guide {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3.5px 7px;
+  border-radius: 5px;
+  background: rgba(61, 102, 96, 0.24);
+  border: 1px solid rgba(114, 175, 165, 0.44);
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #DDF3EE;
+}
+.iw-deck-craft-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #234942;
+  border: 1px solid rgba(140, 200, 190, 0.48);
+  color: #E4F8F4;
+  font-size: 9.5px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.iw-deck-craft-text {
+  font-weight: 700;
+  color: #E7F3EE;
+}
 .iw-deck-mode-banner {
   padding: 4px 7px;
   border-radius: 5px;
@@ -3123,6 +3160,26 @@ const INKWICK_UI_CSS = `
   border-color: ${UI_THEME.lanternWarm};
   background: linear-gradient(170deg, #FFF9EB, #F5E7C6);
   box-shadow: 0 0 0 1.5px ${UI_THEME.lanternWarm}, 0 3px 10px rgba(242, 179, 91, 0.35);
+}
+.iw-deck-card.is-craft-rec {
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.65), 0 0 10px rgba(242, 179, 91, 0.28);
+}
+.iw-deck-card-rec-tag {
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  padding: 0 4px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 900;
+  background: #234942;
+  color: #E4F8F4;
+  border: 1px solid ${UI_THEME.lanternWarm};
+  pointer-events: none;
+  z-index: 3;
 }
 .iw-deck-card-new-tag {
   position: absolute;
@@ -3276,6 +3333,46 @@ const INKWICK_UI_CSS = `
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+.iw-wick-order-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(242, 179, 91, 0.14);
+  border: 1px solid rgba(242, 179, 91, 0.62);
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #FFEBB8;
+}
+.iw-wick-order-text {
+  font-weight: 800;
+}
+.iw-wick-opt-btn {
+  flex-shrink: 0;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  background: linear-gradient(180deg, #F6CB7A, ${UI_THEME.lanternWarm});
+  color: ${UI_THEME.inkBlack};
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+.iw-wick-opt-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.iw-wick-opt-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .iw-wick-preview-banner {
   position: absolute;

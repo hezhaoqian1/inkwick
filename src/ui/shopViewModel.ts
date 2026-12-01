@@ -4,6 +4,7 @@ import {
   DECK_SERVICE_PRICING,
   DUAL_SECT_SHOP_CONFIG,
   ELEMENT_META,
+  FUSION_META,
   HAND_BASE_STATS,
   MANUAL_PACKS_BY_ID,
   PLAYER_STAT_BOUNDS,
@@ -16,16 +17,27 @@ import {
   applyStatModifiers,
   deriveWickSynergyTag,
   formatWeaponTierStatSummary,
+  type SectCatalogEntry,
   type ShopItemDefinition,
   type StatModifierSet,
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
+import { collectHandEvalOptions } from '../sim/cards/handEvaluator';
 import { countEquippedSects, countTwinWicks } from '../sim/cards/scoring';
-import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../sim/cards/types';
+import type {
+  ActiveWaxSeal,
+  HandEvalOptions,
+  WickDefinition,
+  WickRarity,
+  WickScoringRule,
+} from '../sim/cards/types';
 import {
   ELEMENTS,
+  HAND_TYPES_ASCENDING,
+  MAX_WICK_SLOTS,
   type Card,
   type ElementType,
+  type FusionType,
   type HandType,
   type ManualLevelMap,
   type PlayerStats,
@@ -1911,5 +1923,1086 @@ export function computeFirstShopGuidance(
     recommendedSlotIndices: [],
     recommendedBadgeBySlot: {},
     highlightNextBtn: true,
+  };
+}
+
+export type WickScoringPhaseKey = 'on_score' | 'on_held_card' | 'on_card_scored';
+
+export interface WickReorderStep {
+  readonly fromIndex: number;
+  readonly toIndex: number;
+}
+
+export interface WickOrderOptimization {
+  /** 存在逆序的最高优先级计分阶段 */
+  readonly phase: WickScoringPhaseKey;
+  /** 面向玩家的中文阶段名（总分结算 / 留手结算 / 逐牌结算） */
+  readonly phaseLabel: string;
+  /** 处于左侧的乘算/混合灯芯下标与名称 */
+  readonly leftSlotIndex: number;
+  readonly leftWickName: string;
+  /** 处于右侧、应移到其左侧的加法/混合灯芯下标与名称 */
+  readonly rightSlotIndex: number;
+  readonly rightWickName: string;
+  /** 简明中文单行建议文案 */
+  readonly tipText: string;
+  /** 与 `reorderWicks(player, fromIndex, toIndex)` 严格 1:1 对应的最少拖拽步数序列 */
+  readonly moves: readonly WickReorderStep[];
+}
+
+const WICK_ORDER_PHASES: readonly {
+  readonly phase: WickScoringPhaseKey;
+  readonly label: string;
+}[] = [
+  { phase: 'on_score', label: '总分结算' },
+  { phase: 'on_held_card', label: '留手结算' },
+  { phase: 'on_card_scored', label: '逐牌结算' },
+];
+
+type WickPhaseMultTier = 0 | 1 | 2 | null;
+
+function isScoringRuleEffectiveForShopWicks(
+  rule: WickScoringRule,
+  evalOptions: HandEvalOptions,
+  emptySlots: number,
+): boolean {
+  if (rule.dynamic?.kind === 'per_empty_wick_slot' && emptySlots <= 0) {
+    return false;
+  }
+  if (evalOptions.allCardsScore === true) {
+    if ((rule.condition?.minNonScoringCards ?? 0) > 0) {
+      return false;
+    }
+    if (rule.dynamic?.kind === 'per_non_scoring_card') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ruleProvidesAddMult(rule: WickScoringRule): boolean {
+  return (
+    (rule.addMult ?? 0) > 0 ||
+    Boolean(rule.dynamic && 'addMult' in rule.dynamic && (rule.dynamic.addMult ?? 0) > 0)
+  );
+}
+
+function ruleProvidesMulMult(rule: WickScoringRule): boolean {
+  return (
+    (rule.mulMult ?? 1) > 1 ||
+    Boolean(rule.dynamic && 'mulMultStep' in rule.dynamic && (rule.dynamic.mulMultStep ?? 0) > 0)
+  );
+}
+
+function canHandTypeTriggerFusion(handType: HandType, evalOptions: HandEvalOptions): boolean {
+  if (handType === 'flush' || handType === 'straight_flush') {
+    const flushMin = Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5));
+    return flushMin <= 3;
+  }
+  if (handType === 'high_card') {
+    return evalOptions.allCardsScore === true;
+  }
+  if (handType === 'pair') {
+    return evalOptions.allowPairFusion === true || evalOptions.allCardsScore === true;
+  }
+  if (handType === 'three_of_a_kind') {
+    return evalOptions.allCardsScore === true;
+  }
+  if (handType === 'straight') {
+    const straightMin = Math.max(2, Math.floor(evalOptions.straightMinCards ?? 5));
+    return straightMin >= 4 || evalOptions.allCardsScore === true;
+  }
+  // two_pair / full_house / four_of_a_kind / five_of_a_kind 均有 >=4 张计分牌可形成 2+2 融合
+  return true;
+}
+
+function canTwoRulesCoTrigger(
+  rMul: WickScoringRule,
+  rAdd: WickScoringRule,
+  phase: WickScoringPhaseKey,
+  evalOptions: HandEvalOptions,
+): boolean {
+  const c1 = rMul.condition;
+  const c2 = rAdd.condition;
+
+  if (
+    c1?.isBossNight !== undefined &&
+    c2?.isBossNight !== undefined &&
+    c1.isBossNight !== c2.isBossNight
+  ) {
+    return false;
+  }
+  if (
+    c1?.nightParity !== undefined &&
+    c2?.nightParity !== undefined &&
+    c1.nightParity !== c2.nightParity
+  ) {
+    return false;
+  }
+
+  // 牌型集合交集检查
+  const set1 = c1?.handTypes ? new Set<HandType>(c1.handTypes) : new Set<HandType>(HAND_TYPES_ASCENDING);
+  const set2 = c2?.handTypes ? new Set<HandType>(c2.handTypes) : new Set<HandType>(HAND_TYPES_ASCENDING);
+  let commonHands = [...set1].filter((h) => set2.has(h));
+  if (
+    evalOptions.allCardsScore !== true &&
+    ((c1?.minScoringCards ?? 0) >= 2 || (c2?.minScoringCards ?? 0) >= 2)
+  ) {
+    commonHands = commonHands.filter((h) => h !== 'high_card');
+  }
+  if (commonHands.length === 0) {
+    return false;
+  }
+
+  // 融合类型交集与牌型可融合性检查
+  const f1 = c1?.fusionTypes && c1.fusionTypes.length > 0 ? new Set<FusionType>(c1.fusionTypes) : null;
+  const f2 = c2?.fusionTypes && c2.fusionTypes.length > 0 ? new Set<FusionType>(c2.fusionTypes) : null;
+  let allowedFusions: FusionType[] | null = null;
+  if (f1 && f2) {
+    allowedFusions = [...f1].filter((ft) => f2.has(ft));
+    if (allowedFusions.length === 0) {
+      return false;
+    }
+  } else if (f1) {
+    allowedFusions = [...f1];
+  } else if (f2) {
+    allowedFusions = [...f2];
+  }
+
+  const requiresFusion = Boolean(
+    c1?.requiresFusion || c2?.requiresFusion || allowedFusions !== null,
+  );
+  if (requiresFusion) {
+    const fusableHands = commonHands.filter((h) => canHandTypeTriggerFusion(h, evalOptions));
+    if (fusableHands.length === 0) {
+      return false;
+    }
+  }
+
+  // 特定融合元素与 spellElements / scoringContainsElement 兼容性检查
+  if (allowedFusions !== null) {
+    const checkElementsAgainstFusions = (reqEls: readonly ElementType[] | undefined): boolean => {
+      if (!reqEls || reqEls.length === 0) return true;
+      const reqSet = new Set<ElementType>(reqEls);
+      return allowedFusions!.some((ft) => {
+        const pair = FUSION_META[ft]?.elements;
+        return Boolean(pair && (reqSet.has(pair[0]) || reqSet.has(pair[1])));
+      });
+    };
+    if (
+      !checkElementsAgainstFusions(c1?.spellElements) ||
+      !checkElementsAgainstFusions(c2?.spellElements)
+    ) {
+      return false;
+    }
+  }
+
+  // 逐牌阶段（on_card_scored）顺位仅在「同一张计分牌」同时命中两枚灯芯时影响乘法结果
+  if (phase === 'on_card_scored') {
+    if (c1?.cardElements && c2?.cardElements) {
+      const s1 = new Set<ElementType>(c1.cardElements);
+      if (!c2.cardElements.some((el) => s1.has(el))) {
+        return false;
+      }
+    }
+    if (c1?.cardSeals && c2?.cardSeals) {
+      const s1 = new Set(c1.cardSeals);
+      if (!c2.cardSeals.some((seal) => s1.has(seal))) {
+        return false;
+      }
+    }
+    if (c1?.cardRanks && c2?.cardRanks) {
+      const s1 = new Set(c1.cardRanks);
+      if (!c2.cardRanks.some((r) => s1.has(r))) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function classifyWickMultTierForPhase(
+  def: WickDefinition | undefined,
+  phase: WickScoringPhaseKey,
+  evalOptions: HandEvalOptions,
+  emptySlots: number,
+): WickPhaseMultTier {
+  if (!def?.scoringRules || def.scoringRules.length === 0) {
+    return null;
+  }
+  let hasAdd = false;
+  let hasMul = false;
+  for (let i = 0; i < def.scoringRules.length; i++) {
+    const rule = def.scoringRules[i]!;
+    if (rule.phase !== phase) continue;
+    if (!isScoringRuleEffectiveForShopWicks(rule, evalOptions, emptySlots)) continue;
+    if (ruleProvidesAddMult(rule)) {
+      hasAdd = true;
+    }
+    if (ruleProvidesMulMult(rule)) {
+      hasMul = true;
+    }
+  }
+  if (hasAdd && !hasMul) return 0; // 纯加法 +倍：应靠左
+  if (hasAdd && hasMul) return 1; // 先加后乘混合：应居中
+  if (!hasAdd && hasMul) return 2; // 纯乘法 ×倍：应靠右
+  return null;
+}
+
+function hasCompatibleMulBeforeAddPair(
+  leftDef: WickDefinition | undefined,
+  rightDef: WickDefinition | undefined,
+  phase: WickScoringPhaseKey,
+  evalOptions: HandEvalOptions,
+  emptySlots: number,
+): boolean {
+  if (!leftDef?.scoringRules || !rightDef?.scoringRules) return false;
+  const leftMulRules = leftDef.scoringRules.filter(
+    (r) =>
+      r.phase === phase &&
+      isScoringRuleEffectiveForShopWicks(r, evalOptions, emptySlots) &&
+      ruleProvidesMulMult(r),
+  );
+  if (leftMulRules.length === 0) return false;
+  const rightAddRules = rightDef.scoringRules.filter(
+    (r) =>
+      r.phase === phase &&
+      isScoringRuleEffectiveForShopWicks(r, evalOptions, emptySlots) &&
+      ruleProvidesAddMult(r),
+  );
+  if (rightAddRules.length === 0) return false;
+  for (let i = 0; i < leftMulRules.length; i++) {
+    for (let j = 0; j < rightAddRules.length; j++) {
+      if (canTwoRulesCoTrigger(leftMulRules[i]!, rightAddRules[j]!, phase, evalOptions)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function formatWickTierShort(tier: 0 | 1 | 2): string {
+  if (tier === 0) return '+倍';
+  if (tier === 1) return '+/×倍';
+  return '×倍';
+}
+
+function countSamePhaseOrderInversions(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  evalOptions: HandEvalOptions,
+  emptySlots: number,
+): number {
+  let total = 0;
+  for (let p = 0; p < WICK_ORDER_PHASES.length; p++) {
+    const phase = WICK_ORDER_PHASES[p]!.phase;
+    const defs = wicks.map((w) => wickCatalog[w.id]);
+    const tiers = defs.map((def) =>
+      classifyWickMultTierForPhase(def, phase, evalOptions, emptySlots),
+    );
+    for (let i = 0; i < tiers.length; i++) {
+      const ti = tiers[i];
+      if (ti === null || ti === undefined) continue;
+      for (let j = i + 1; j < tiers.length; j++) {
+        const tj = tiers[j];
+        if (
+          tj !== null &&
+          tj !== undefined &&
+          ti > tj &&
+          hasCompatibleMulBeforeAddPair(defs[i], defs[j], phase, evalOptions, emptySlots)
+        ) {
+          total += 1;
+        }
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * 严格遵循 `scoring.ts` 三阶段从左到右结算规则与规则级同发兼容性的灯芯顺位诊断器（纯函数）：
+ * - 仅在同一结算阶段（`on_score` / `on_held_card` / `on_card_scored`）内比较 `+倍`(0) < `+/×倍`(1) < `×倍`(2)，
+ *   且逐条校验有效乘算/加法规则存在真实同发出牌交集（杜绝跨阶段、互斥融合/牌型、满槽空壳灯等零增益误报）；
+ * - 若存在真实增伤逆序，返回 1 句面向玩家的增伤提示与与 `reorderWicks` 严格兼容的最少移位序列。
+ */
+export function analyzeWickOrderOptimization(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): WickOrderOptimization | null {
+  const clamped = wicks.slice(0, MAX_WICK_SLOTS);
+  if (clamped.length < 2) {
+    return null;
+  }
+
+  const evalOptions = collectHandEvalOptions(clamped, wickCatalog);
+  const emptySlots = Math.max(0, MAX_WICK_SLOTS - clamped.length);
+  const initialInversions = countSamePhaseOrderInversions(
+    clamped,
+    wickCatalog,
+    evalOptions,
+    emptySlots,
+  );
+  if (initialInversions === 0) {
+    return null;
+  }
+
+  let primaryPhase: WickScoringPhaseKey = 'on_score';
+  let primaryPhaseLabel = '总分结算';
+  let leftIdx = -1;
+  let rightIdx = -1;
+  let leftTier: 0 | 1 | 2 = 2;
+  let rightTier: 0 | 1 | 2 = 0;
+
+  for (let p = 0; p < WICK_ORDER_PHASES.length; p++) {
+    const { phase, label } = WICK_ORDER_PHASES[p]!;
+    const defs = clamped.map((w) => wickCatalog[w.id]);
+    const tiers = defs.map((def) =>
+      classifyWickMultTierForPhase(def, phase, evalOptions, emptySlots),
+    );
+    let found = false;
+    for (let i = 0; i < tiers.length && !found; i++) {
+      const ti = tiers[i];
+      if (ti === null || ti === undefined) continue;
+      for (let j = tiers.length - 1; j > i; j--) {
+        const tj = tiers[j];
+        if (
+          tj !== null &&
+          tj !== undefined &&
+          ti > tj &&
+          hasCompatibleMulBeforeAddPair(defs[i], defs[j], phase, evalOptions, emptySlots)
+        ) {
+          primaryPhase = phase;
+          primaryPhaseLabel = label;
+          leftIdx = i;
+          rightIdx = j;
+          leftTier = ti;
+          rightTier = tj;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (found) break;
+  }
+
+  if (leftIdx < 0 || rightIdx < 0) {
+    return null;
+  }
+
+  const moves: WickReorderStep[] = [];
+  const working = clamped.slice();
+  let curInv = initialInversions;
+  const maxSteps = clamped.length * 2;
+
+  for (let step = 0; step < maxSteps && curInv > 0; step++) {
+    let bestMove: WickReorderStep | null = null;
+    let bestNextInv = curInv;
+    let bestDist = Number.POSITIVE_INFINITY;
+
+    for (let from = 0; from < working.length; from++) {
+      for (let to = 0; to < working.length; to++) {
+        if (from === to) continue;
+        const candidate = working.slice();
+        const [moved] = candidate.splice(from, 1);
+        candidate.splice(to, 0, moved!);
+        const nextInv = countSamePhaseOrderInversions(
+          candidate,
+          wickCatalog,
+          evalOptions,
+          emptySlots,
+        );
+        const dist = Math.abs(from - to);
+        if (
+          nextInv < bestNextInv ||
+          (nextInv === bestNextInv && nextInv < curInv && dist < bestDist)
+        ) {
+          bestNextInv = nextInv;
+          bestDist = dist;
+          bestMove = { fromIndex: from, toIndex: to };
+        }
+      }
+    }
+
+    if (!bestMove || bestNextInv >= curInv) {
+      break;
+    }
+    const [moved] = working.splice(bestMove.fromIndex, 1);
+    working.splice(bestMove.toIndex, 0, moved!);
+    moves.push(bestMove);
+    curInv = bestNextInv;
+  }
+
+  if (moves.length === 0) {
+    return null;
+  }
+
+  const leftWickName = wickCatalog[clamped[leftIdx]!.id]?.name ?? clamped[leftIdx]!.id;
+  const rightWickName = wickCatalog[clamped[rightIdx]!.id]?.name ?? clamped[rightIdx]!.id;
+
+  return {
+    phase: primaryPhase,
+    phaseLabel: primaryPhaseLabel,
+    leftSlotIndex: leftIdx,
+    leftWickName,
+    rightSlotIndex: rightIdx,
+    rightWickName,
+    tipText: `将「${rightWickName}」(${formatWickTierShort(rightTier)})移至「${leftWickName}」(${formatWickTierShort(leftTier)})左侧`,
+    moves,
+  };
+}
+
+export type ActiveDeckCraftMode = Exclude<DeckServiceInteractMode, 'browse'>;
+
+export interface ShopDeckCraftGuidance {
+  /** 当前构筑短标（如「霜门推同素」「雷门推顺子」「影门推三条」「并蒂推两对/融合」） */
+  readonly buildBadge: string;
+  /** 面向玩家的 1 行构筑向改牌策略摘要（含当前牌组元素/点数统计） */
+  readonly summaryText: string;
+  /** 建议优先使用的 1–2 项中栏改牌服务 */
+  readonly recommendedModes: readonly ActiveDeckCraftMode[];
+  /** 若当前构筑有明确招牌蜡封（如燃灰窑→墨封、青瓷脆→琉璃、烙印/泼墨全收→朱砂），高亮对应封蜡键 */
+  readonly recommendedSeal: ActiveWaxSeal | null;
+  /** 点击「染墨」时自动预选的构筑目标元素（取代硬编码的烬） */
+  readonly defaultDyeElement: ElementType;
+  /** 各改牌模式下经过 `getDeckCardActionEligibility` 严格放行的推荐目标符牌 ID（每模式最多 6 张） */
+  readonly recommendedCardIdsByMode: Readonly<Record<ActiveDeckCraftMode, readonly string[]>>;
+}
+
+export interface ShopDeckCraftGuidanceOptions {
+  /** 当前界面正激活的染墨目标元素（若玩家手动切换元素，按当前选中目标过滤推荐牌） */
+  readonly activeDyeElement?: ElementType;
+  /** 当前界面正激活的封蜡类型（用于过滤已有同印牌） */
+  readonly activeSeal?: ActiveWaxSeal;
+}
+
+function isElementSect(sect: SectType | undefined): sect is ElementType {
+  return sect === 'ember' || sect === 'frost' || sect === 'thunder' || sect === 'shadow';
+}
+
+function resolveFusionBuildElements(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  elementCounts: Readonly<Record<ElementType, number>>,
+): readonly [ElementType, ElementType] {
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    const rules = def?.scoringRules ?? [];
+    for (let r = 0; r < rules.length; r++) {
+      const fts = rules[r]!.condition?.fusionTypes;
+      if (fts && fts.length > 0) {
+        const meta = FUSION_META[fts[0]!];
+        if (meta) return meta.elements;
+      }
+    }
+    const sec = w.secondarySect ?? def?.secondarySect;
+    if (isElementSect(w.sect) && isElementSect(sec) && w.sect !== sec) {
+      return [w.sect, sec];
+    }
+  }
+  const equippedElCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    const p = w.sect ?? def?.sect;
+    const s = w.secondarySect ?? def?.secondarySect;
+    if (isElementSect(p)) equippedElCounts[p] += 1;
+    if (isElementSect(s) && s !== p) equippedElCounts[s] += 1;
+  }
+  const ranked = [...ELEMENTS].sort(
+    (a, b) =>
+      equippedElCounts[b] - equippedElCounts[a] || elementCounts[b] - elementCounts[a],
+  );
+  return [ranked[0]!, ranked[1]!];
+}
+
+function resolveFlushBuildElement(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  elementCounts: Readonly<Record<ElementType, number>>,
+): ElementType {
+  const counts: Record<ElementType, number> = { ember: 0, frost: 0, thunder: 0, shadow: 0 };
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    const primary = w.sect ?? def?.sect;
+    const secondary = w.secondarySect ?? def?.secondarySect;
+    if (isElementSect(primary)) counts[primary] += 1;
+    if (isElementSect(secondary) && secondary !== primary) counts[secondary] += 1;
+  }
+  // 霜门是同素主宗，若持有霜门灯芯直接锚定霜元素；否则按牌库占比最高元素
+  if (counts.frost > 0) {
+    return 'frost';
+  }
+  let bestEl: ElementType = 'frost';
+  let bestDeckCount = -1;
+  for (const el of ELEMENTS) {
+    if (elementCounts[el] > bestDeckCount) {
+      bestDeckCount = elementCounts[el];
+      bestEl = el;
+    }
+  }
+  return bestEl;
+}
+
+/**
+ * 第 2–5 夜及中后期夜市中栏「构筑向改牌导引」（纯函数）：
+ * 将 `deriveBuildTargetProfile` 与当前牌组元素/点数分布、蜡封状态和各项改牌资格联立，
+ * 输出 1 行策略摘要、1–2 个优先改牌按钮、智能默认染墨元素与各模式推荐目标牌 ID。
+ */
+export function computeShopDeckCraftGuidance(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+  options?: ShopDeckCraftGuidanceOptions,
+): ShopDeckCraftGuidance | null {
+  if (player.wicks.length === 0 || player.deck.length === 0) {
+    return null;
+  }
+
+  const profile = deriveBuildTargetProfile(player.wicks, wickCatalog, sectCatalog);
+  if (!profile) {
+    return null;
+  }
+
+  const deckVm = buildDeckOverviewViewModel(state, player);
+  const cards = deckVm.sortedCards;
+  const total = deckVm.totalCards;
+  const elementCounts = deckVm.elementCounts;
+  const wickIdSet = new Set(player.wicks.map((w) => w.id));
+
+  const rankCounts = new Map<number, number>();
+  let maxDeckRank = 8;
+  for (let i = 0; i < cards.length; i++) {
+    const r = cards[i]!.rank;
+    rankCounts.set(r, (rankCounts.get(r) ?? 0) + 1);
+    if (r > maxDeckRank) maxDeckRank = r;
+  }
+
+  let recommendedSeal: ActiveWaxSeal | null = null;
+  if (wickIdSet.has('wick_ash_kiln')) {
+    recommendedSeal = 'ink_seal';
+  } else if (wickIdSet.has('wick_celadon_glaze')) {
+    recommendedSeal = 'glaze';
+  } else if (wickIdSet.has('wick_scorch_seal') || wickIdSet.has('wick_all_in_ink')) {
+    recommendedSeal = 'cinnabar';
+  }
+
+  const pickEligibleIds = (
+    mode: ActiveDeckCraftMode,
+    dyeTargetElement: ElementType,
+    sealTarget: ActiveWaxSeal,
+    scoreFn: (card: Card) => number,
+    limit: number,
+  ): readonly string[] => {
+    const scored: { readonly id: string; readonly score: number }[] = [];
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i]!;
+      const eligibility = getDeckCardActionEligibility(card, mode, deckVm, {
+        dyeTargetElement,
+        sealTarget,
+      });
+      if (!eligibility.eligible) continue;
+      const sc = scoreFn(card);
+      if (sc <= 0) continue;
+      scored.push({ id: card.id, score: sc });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map((item) => item.id);
+  };
+
+  const activeSealForFilter = options?.activeSeal ?? recommendedSeal ?? 'cinnabar';
+
+  // 1. 并蒂 / 融合构筑（2+2 双元素两对融合）
+  if (profile.requiresFusion) {
+    const [e1, e2] = resolveFusionBuildElements(player.wicks, wickCatalog, elementCounts);
+    const fusionSet = new Set<ElementType>([e1, e2]);
+    const c1 = elementCounts[e1];
+    const c2 = elementCounts[e2];
+    const pairCount = c1 + c2;
+    const pct = Math.round((pairCount / Math.max(1, total)) * 100);
+    const defaultDyeElement: ElementType = c1 <= c2 ? e1 : e2;
+    const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+    const n1 = ELEMENT_META[e1].name;
+    const n2 = ELEMENT_META[e2].name;
+    const dyeName = ELEMENT_META[defaultDyeElement].name;
+
+    const fusionRankMap = new Map<number, Set<ElementType>>();
+    for (const c of cards) {
+      if (!fusionSet.has(c.element)) continue;
+      const set = fusionRankMap.get(c.rank) ?? new Set<ElementType>();
+      set.add(c.element);
+      fusionRankMap.set(c.rank, set);
+    }
+
+    const recommendedModes: ActiveDeckCraftMode[] =
+      pct < 65 ? ['dye', 'incinerate'] : ['duplicate', 'apply_seal'];
+    const summaryText =
+      pct < 65
+        ? `${n1}+${n2} ${pairCount}/${total}（${pct}%）· 优先「染墨→${dyeName}」或「焚化」其余异色牌`
+        : `${n1}+${n2} 已达 ${pct}% · 优先「拓印」或「封蜡」双元高点核心对`;
+
+    return {
+      buildBadge: profile.summaryBadge,
+      summaryText,
+      recommendedModes,
+      recommendedSeal,
+      defaultDyeElement,
+      recommendedCardIdsByMode: {
+        incinerate: pickEligibleIds(
+          'incinerate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (!fusionSet.has(c.element) ? (c.seal === 'none' ? 100 : 20) + (11 - c.rank) : 0),
+          6,
+        ),
+        dye: pickEligibleIds(
+          'dye',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            const partnerEls = fusionRankMap.get(c.rank);
+            const completesPair = partnerEls ? partnerEls.size === 1 && !partnerEls.has(dyeTarget) : false;
+            if (!fusionSet.has(c.element)) {
+              return (completesPair ? 140 : 100) + (c.seal === 'none' ? 15 : 0) + c.rank;
+            }
+            // 若牌库已全为双元且某元明显偏多，允许将偏多元素转至偏少元素平衡 2+2
+            if (c.element !== dyeTarget && elementCounts[c.element] - elementCounts[dyeTarget] >= 4) {
+              return 40 + c.rank;
+            }
+            return 0;
+          },
+          6,
+        ),
+        duplicate: pickEligibleIds(
+          'duplicate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (!fusionSet.has(c.element)) return 0;
+            const dualRankBonus = (fusionRankMap.get(c.rank)?.size ?? 0) >= 2 ? 40 : 0;
+            return 50 + dualRankBonus + (c.seal !== 'none' ? 25 : 0) + c.rank;
+          },
+          4,
+        ),
+        apply_seal: pickEligibleIds(
+          'apply_seal',
+          dyeTarget,
+          activeSealForFilter,
+          (c) =>
+            fusionSet.has(c.element)
+              ? (c.seal === 'none' ? 100 : 10) +
+                ((fusionRankMap.get(c.rank)?.size ?? 0) >= 2 ? 30 : 0) +
+                c.rank
+              : 0,
+          4,
+        ),
+        tune_up: pickEligibleIds(
+          'tune_up',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (!fusionSet.has(c.element)) return 0;
+            const nextEls = fusionRankMap.get(c.rank + 1);
+            return nextEls && !nextEls.has(c.element) ? 100 + c.rank : 0;
+          },
+          4,
+        ),
+        tune_down: pickEligibleIds(
+          'tune_down',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (!fusionSet.has(c.element)) return 0;
+            const prevEls = fusionRankMap.get(c.rank - 1);
+            return prevEls && !prevEls.has(c.element) ? 100 + c.rank : 0;
+          },
+          4,
+        ),
+      },
+    };
+  }
+
+  // 2. 同素构筑（霜门 / 断桥雪 / 冰裂）
+  if (profile.targetHandTypes.includes('flush')) {
+    const targetEl = resolveFlushBuildElement(player.wicks, wickCatalog, elementCounts);
+    const dyeTarget = options?.activeDyeElement ?? targetEl;
+    const elCount = elementCounts[targetEl];
+    const pct = Math.round((elCount / Math.max(1, total)) * 100);
+    const elName = ELEMENT_META[targetEl].name;
+    const recommendedModes: ActiveDeckCraftMode[] =
+      pct < 55 ? ['dye', 'incinerate'] : ['duplicate', 'apply_seal'];
+    const summaryText =
+      pct < 55
+        ? `${elName}牌 ${elCount}/${total}（${pct}%）· 优先「染墨→${elName}」或「焚化」异色牌提纯`
+        : `${elName}牌已达 ${pct}% · 优先「拓印」或「封蜡」高点${elName}牌冲倍率`;
+
+    return {
+      buildBadge: profile.summaryBadge,
+      summaryText,
+      recommendedModes,
+      recommendedSeal,
+      defaultDyeElement: targetEl,
+      recommendedCardIdsByMode: {
+        incinerate: pickEligibleIds(
+          'incinerate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.element !== targetEl ? (c.seal === 'none' ? 100 : 20) + (11 - c.rank) : 0),
+          6,
+        ),
+        dye: pickEligibleIds(
+          'dye',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.element !== dyeTarget ? (c.seal === 'none' ? 100 : 40) + c.rank : 0),
+          6,
+        ),
+        duplicate: pickEligibleIds(
+          'duplicate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.element === targetEl ? 50 + (c.seal !== 'none' ? 35 : 0) + c.rank : 0),
+          4,
+        ),
+        apply_seal: pickEligibleIds(
+          'apply_seal',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.element === targetEl ? (c.seal === 'none' ? 100 : 10) + c.rank : 0),
+          4,
+        ),
+        tune_up: pickEligibleIds(
+          'tune_up',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.element === targetEl ? 60 + (11 - c.rank) : 0),
+          4,
+        ),
+        tune_down: pickEligibleIds(
+          'tune_down',
+          dyeTarget,
+          activeSealForFilter,
+          () => 0,
+          4,
+        ),
+      },
+    };
+  }
+
+  // 3. 顺子构筑（雷门 / 步雷诀 / 跳电弧 / 天鼓芯）
+  if (profile.targetHandTypes.includes('straight')) {
+    const hasThunderWick = player.wicks.some((w) => {
+      const def = wickCatalog[w.id];
+      return w.sect === 'thunder' || w.secondarySect === 'thunder' || def?.sect === 'thunder';
+    });
+    const defaultDyeElement: ElementType = hasThunderWick ? 'thunder' : 'ember';
+    const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+    const thunderCount = elementCounts.thunder;
+    const thunderPct = Math.round((thunderCount / Math.max(1, total)) * 100);
+
+    const midLow = 3;
+    const midHigh = Math.min(8, maxDeckRank - 1);
+    let minMidCount = Number.POSITIVE_INFINITY;
+    let maxRankCount = 0;
+    for (let r = 1; r <= maxDeckRank; r++) {
+      const cnt = rankCounts.get(r) ?? 0;
+      if (cnt > maxRankCount) maxRankCount = cnt;
+      if (r >= midLow && r <= midHigh && cnt < minMidCount) {
+        minMidCount = cnt;
+      }
+    }
+    const hasRankGap = maxRankCount - minMidCount >= 2;
+    const tuneUpIds = pickEligibleIds(
+      'tune_up',
+      dyeTarget,
+      activeSealForFilter,
+      (c) => {
+        const curCnt = rankCounts.get(c.rank) ?? 0;
+        const nextCnt = rankCounts.get(c.rank + 1) ?? 0;
+        const diff = curCnt - nextCnt;
+        if (diff <= 0 && c.rank !== 1) return 0;
+        return 60 + Math.max(0, diff) * 25 + (c.rank === 1 ? 30 : 0);
+      },
+      4,
+    );
+    const tuneDownIds = pickEligibleIds(
+      'tune_down',
+      dyeTarget,
+      activeSealForFilter,
+      (c) => {
+        const curCnt = rankCounts.get(c.rank) ?? 0;
+        const prevCnt = rankCounts.get(c.rank - 1) ?? 0;
+        const diff = curCnt - prevCnt;
+        if (diff <= 0 && c.rank !== maxDeckRank) return 0;
+        return 60 + Math.max(0, diff) * 25 + (c.rank === maxDeckRank ? 30 : 0);
+      },
+      4,
+    );
+    const bestTuneMode: ActiveDeckCraftMode =
+      tuneDownIds.length > tuneUpIds.length ? 'tune_down' : 'tune_up';
+    const recommendedModes: ActiveDeckCraftMode[] =
+      hasThunderWick && thunderPct < 35
+        ? ['dye', 'incinerate']
+        : hasRankGap
+          ? [bestTuneMode, 'incinerate']
+          : ['incinerate', 'apply_seal'];
+    const summaryText =
+      hasThunderWick && thunderPct < 35
+        ? `雷牌 ${thunderCount}/${total}（${thunderPct}%）· 优先「染墨→雷」中段连号或「焚化」边缘冗牌`
+        : hasRankGap
+          ? `优先「调点${bestTuneMode === 'tune_down' ? '-1' : '+1'}」补齐 ${midLow}–${midHigh} 中段连号，或「焚化」边缘冗牌`
+          : '中段连号齐整 · 优先「焚化」边缘冗牌或给中段牌「封蜡」冲分';
+
+    return {
+      buildBadge: profile.summaryBadge,
+      summaryText,
+      recommendedModes,
+      recommendedSeal,
+      defaultDyeElement,
+      recommendedCardIdsByMode: {
+        incinerate: pickEligibleIds(
+          'incinerate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            const cnt = rankCounts.get(c.rank) ?? 0;
+            const isEdge = c.rank === 1 || c.rank === maxDeckRank;
+            const nonBound = hasThunderWick && c.element !== 'thunder' ? 35 : 0;
+            const unsealed = c.seal === 'none' ? 40 : 0;
+            if (!isEdge && cnt <= 3) return 0;
+            return unsealed + nonBound + (isEdge ? 50 : 0) + cnt * 8;
+          },
+          6,
+        ),
+        dye: pickEligibleIds(
+          'dye',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (c.element === dyeTarget) return 0;
+            const isMid = c.rank >= midLow && c.rank <= midHigh;
+            return (isMid ? 100 : 40) + (c.seal === 'none' ? 15 : 0) + c.rank;
+          },
+          6,
+        ),
+        tune_up: tuneUpIds,
+        tune_down: tuneDownIds,
+        duplicate: pickEligibleIds(
+          'duplicate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            const isMid = c.rank >= midLow && c.rank <= midHigh;
+            if (!isMid) return 0;
+            const thinBonus = Math.max(0, 6 - (rankCounts.get(c.rank) ?? 0)) * 20;
+            return thinBonus + (hasThunderWick && c.element === 'thunder' ? 40 : 15) + (c.seal !== 'none' ? 20 : 0);
+          },
+          4,
+        ),
+        apply_seal: pickEligibleIds(
+          'apply_seal',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            const isMid = c.rank >= 4 && c.rank <= Math.min(7, maxDeckRank);
+            return (
+              (c.seal === 'none' ? 80 : 0) +
+              (isMid ? 45 : 10) +
+              (hasThunderWick && c.element === 'thunder' ? 35 : 0)
+            );
+          },
+          4,
+        ),
+      },
+    };
+  }
+
+  // 4. 三条系 / 两对葫芦构筑（影门 / 暗针 / 纸面具 / 剪灯煞 / 双响 / 单烬）
+  if (
+    profile.targetHandTypes.includes('three_of_a_kind') ||
+    profile.targetHandTypes.includes('two_pair')
+  ) {
+    const isTrips = profile.targetHandTypes.includes('three_of_a_kind');
+    const prefersSmallRanks = wickIdSet.has('wick_ghost_needle');
+    const hasShadowWick = player.wicks.some((w) => {
+      const def = wickCatalog[w.id];
+      return w.sect === 'shadow' || w.secondarySect === 'shadow' || def?.sect === 'shadow';
+    });
+    const defaultDyeElement: ElementType = hasShadowWick ? 'shadow' : 'ember';
+    const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+
+    let focusRank = prefersSmallRanks ? 3 : maxDeckRank;
+    let bestFocusScore = -1;
+    for (let r = 1; r <= maxDeckRank; r++) {
+      const cnt = rankCounts.get(r) ?? 0;
+      if (cnt === 0) continue;
+      const rankCards = cards.filter((c) => c.rank === r);
+      const hasBoundCard = rankCards.some((c) => c.element === defaultDyeElement);
+      const hasSealed = rankCards.some((c) => c.seal !== 'none');
+      const smallBonus = prefersSmallRanks && r <= 3 ? 250 : 0;
+      const sc = smallBonus + cnt * 40 + (hasBoundCard ? 18 : 0) + (hasSealed ? 14 : 0) + r;
+      if (sc > bestFocusScore) {
+        bestFocusScore = sc;
+        focusRank = r;
+      }
+    }
+    const focusCount = rankCounts.get(focusRank) ?? 0;
+    const summaryText = prefersSmallRanks
+      ? `暗针主攻「${focusRank}点」（现 ${focusCount} 张）· 优先「拓印」1–3 点或「焚化」大点杂牌`
+      : `主攻「${focusRank}点」（现 ${focusCount} 张）· 优先「拓印」核心同点或「调点/焚化」聚拢${isTrips ? '三条' : '两对'}`;
+
+    return {
+      buildBadge: profile.summaryBadge,
+      summaryText,
+      recommendedModes: ['duplicate', 'incinerate'],
+      recommendedSeal,
+      defaultDyeElement,
+      recommendedCardIdsByMode: {
+        duplicate: pickEligibleIds(
+          'duplicate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (c.rank !== focusRank && !(prefersSmallRanks && c.rank <= 3)) return 0;
+            return (
+              (c.rank === focusRank ? 120 : 70) +
+              (c.element === defaultDyeElement ? 35 : 0) +
+              (c.seal !== 'none' ? 30 : 0)
+            );
+          },
+          4,
+        ),
+        incinerate: pickEligibleIds(
+          'incinerate',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => {
+            if (c.rank === focusRank) return 0;
+            if (prefersSmallRanks && c.rank <= 3) return 0;
+            const cnt = rankCounts.get(c.rank) ?? 0;
+            return (
+              (c.seal === 'none' ? 80 : 15) +
+              (c.element !== defaultDyeElement ? 25 : 0) +
+              Math.max(0, 6 - cnt) * 15 +
+              (prefersSmallRanks ? c.rank : 11 - c.rank)
+            );
+          },
+          6,
+        ),
+        tune_up: pickEligibleIds(
+          'tune_up',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.rank === focusRank - 1 ? 120 + (c.element === defaultDyeElement ? 30 : 0) : 0),
+          4,
+        ),
+        tune_down: pickEligibleIds(
+          'tune_down',
+          dyeTarget,
+          activeSealForFilter,
+          (c) => (c.rank === focusRank + 1 ? 120 + (c.element === defaultDyeElement ? 30 : 0) : 0),
+          4,
+        ),
+        dye: pickEligibleIds(
+          'dye',
+          dyeTarget,
+          activeSealForFilter,
+          (c) =>
+            c.element !== dyeTarget && (c.rank === focusRank || (prefersSmallRanks && c.rank <= 3))
+              ? 100 + (c.rank === focusRank ? 30 : 0)
+              : 0,
+          4,
+        ),
+        apply_seal: pickEligibleIds(
+          'apply_seal',
+          dyeTarget,
+          activeSealForFilter,
+          (c) =>
+            c.rank === focusRank || (prefersSmallRanks && c.rank <= 3)
+              ? (c.seal === 'none' ? 100 : 10) + (c.rank === focusRank ? 30 : 0)
+              : 0,
+          4,
+        ),
+      },
+    };
+  }
+
+  // 5. 伴弃换牌 / 大散牌专精（燃灰窑 / 泼墨全收）
+  if (!profile.prefersCompanionDiscard) {
+    return null;
+  }
+  const isAllIn = wickIdSet.has('wick_all_in_ink');
+  const defaultDyeElement: ElementType = 'ember';
+  const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+  const finalSeal: ActiveWaxSeal = isAllIn
+    ? wickIdSet.has('wick_celadon_glaze')
+      ? 'glaze'
+      : 'cinnabar'
+    : 'ink_seal';
+  const sealName = WAX_SEALS[finalSeal].name;
+  const summaryText = isAllIn
+    ? `大散牌全牌计分 · 优先给高点牌印「${sealName}」或「拓印」高点蜡封牌`
+    : `伴弃增幅 · 优先给低点杂牌印「${sealName}」弃牌白嫖补摸，或「拓印」墨封牌`;
+
+  return {
+    buildBadge: profile.summaryBadge,
+    summaryText,
+    recommendedModes: ['apply_seal', 'duplicate'],
+    recommendedSeal: finalSeal,
+    defaultDyeElement,
+    recommendedCardIdsByMode: {
+      apply_seal: pickEligibleIds(
+        'apply_seal',
+        dyeTarget,
+        activeSealForFilter,
+        (c) => (c.seal === 'none' ? 100 + (isAllIn ? c.rank : 11 - c.rank) : 0),
+        6,
+      ),
+      duplicate: pickEligibleIds(
+        'duplicate',
+        dyeTarget,
+        activeSealForFilter,
+        (c) =>
+          (c.seal === finalSeal ? 120 : c.seal !== 'none' ? 60 : 20) +
+          (isAllIn ? c.rank : 11 - c.rank),
+        4,
+      ),
+      incinerate: pickEligibleIds(
+        'incinerate',
+        dyeTarget,
+        activeSealForFilter,
+        (c) => (c.seal === 'none' ? 50 + (isAllIn ? 11 - c.rank : c.rank) : 0),
+        4,
+      ),
+      dye: pickEligibleIds(
+        'dye',
+        dyeTarget,
+        activeSealForFilter,
+        (c) => (c.element !== dyeTarget ? 50 + c.rank : 0),
+        4,
+      ),
+      tune_up: pickEligibleIds(
+        'tune_up',
+        dyeTarget,
+        activeSealForFilter,
+        (c) => (isAllIn ? 60 + c.rank : 0),
+        4,
+      ),
+      tune_down: pickEligibleIds(
+        'tune_down',
+        dyeTarget,
+        activeSealForFilter,
+        () => 0,
+        4,
+      ),
+    },
   };
 }
