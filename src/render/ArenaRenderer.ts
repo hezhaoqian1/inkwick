@@ -739,6 +739,7 @@ export class ArenaRenderer {
   private readonly nightBannerSubtitle: Phaser.GameObjects.Text;
   private nightBannerSuppressed = false;
   private onboardingSlipVisible = false;
+  private wickBarHidden = false;
   private lastNightBannerNight = -1;
   private lastNightBannerWidth = -1;
 
@@ -1182,6 +1183,11 @@ export class ArenaRenderer {
   /** Track whether the top-center DOM onboarding slip is visible so world labels avoid colliding with it. */
   setOnboardingSlipVisible(visible: boolean): void {
     this.onboardingSlipVisible = visible;
+  }
+
+  /** Track whether the top empty Wick bar is hidden (Night 1 onboarding) so top safe-area math stays accurate. */
+  setWickBarHidden(hidden: boolean): void {
+    this.wickBarHidden = hidden;
   }
 
   /**
@@ -7731,20 +7737,23 @@ export class ArenaRenderer {
     g.lineStyle(1.8, 0xc7892b, 0.85 * visAlpha);
     g.lineBetween(x, bobY + 15, x, bobY + 23);
 
-    // 7. Gentle directional pointer around player when lantern is far (> 210px)
-    if (player && playerDist > 210) {
+    // 7. Clear warm-gold directional pointer around player when lantern is outside easy view (> radius + 28px)
+    if (player && playerDist > Math.max(radius + 28, 136)) {
       const dx = x - player.x;
       const dy = y - player.y;
       const ang = Math.atan2(dy, dx);
-      const px = player.x + Math.cos(ang) * 56;
-      const py = player.y + Math.sin(ang) * 56;
-      const tipX = player.x + Math.cos(ang) * 68;
-      const tipY = player.y + Math.sin(ang) * 68;
-      const perpX = -Math.sin(ang) * 7;
-      const perpY = Math.cos(ang) * 7;
-      g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
+      const bob = Math.sin(this.renderTime * 6.0) * 3.5;
+      const px = player.x + Math.cos(ang) * (54 + bob);
+      const py = player.y + Math.sin(ang) * (54 + bob);
+      const tipX = player.x + Math.cos(ang) * (71 + bob);
+      const tipY = player.y + Math.sin(ang) * (71 + bob);
+      const perpX = -Math.sin(ang) * 9;
+      const perpY = Math.cos(ang) * 9;
+      g.fillStyle(PALETTE.lanternWarm, (0.28 + pulse * 0.16) * visAlpha);
+      this.fillDiscFast(g, (px + tipX) * 0.5, (py + tipY) * 0.5, 13);
+      g.fillStyle(PALETTE.lanternWarm, 0.95 * visAlpha);
       g.fillTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
-      g.lineStyle(1.6, PALETTE.inkBlack, 0.82 * visAlpha);
+      g.lineStyle(1.8, PALETTE.inkBlack, 0.88 * visAlpha);
       g.strokeTriangle(tipX, tipY, px + perpX, py + perpY, px - perpX, py - perpY);
     }
   }
@@ -7752,7 +7761,7 @@ export class ArenaRenderer {
   /**
    * Positions & updates the Night 1 Guiding Lantern world label AFTER updateCamera() so there is
    * zero 1-frame camera lag, quantized 20% charge steps (<= 5 GPU text uploads over 1.1s instead of 66),
-   * dynamic clearance under active DOM onboarding slips/wick bars, and horizontal/bottom viewport clamping.
+   * dynamic clearance under active DOM onboarding slips/wick bars, and off-screen player pointer labeling.
    */
   private syncNight1LanternLabel(snapshot: CombatSnapshot): void {
     const lantern = snapshot.phase === 'combat' ? snapshot.night1Lantern : null;
@@ -7772,8 +7781,26 @@ export class ArenaRenderer {
     const playerDist = Math.hypot(x - snapshot.player.x, y - snapshot.player.y);
     const inCastRange = !playerInside && playerDist <= NIGHT1_LANTERN_CAST_RANGE_PX;
 
+    const cam = this.scene.cameras?.main;
+    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
+    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
+    let isOffScreen = false;
+    if (hasCamViewport) {
+      const viewTop = cam.scrollY;
+      const viewBottom = cam.scrollY + cam.height * invZoom;
+      const viewLeft = cam.scrollX;
+      const viewRight = cam.scrollX + cam.width * invZoom;
+      isOffScreen =
+        y + radius < viewTop ||
+        y - radius > viewBottom ||
+        x + radius < viewLeft ||
+        x - radius > viewRight;
+    }
+
     let nextLabel: string;
-    if (playerInside) {
+    if (isOffScreen) {
+      nextLabel = `引灯阵 · 顺箭头前往 (${Math.ceil(timeRemaining)}s)`;
+    } else if (playerInside) {
       const chargePctStep = Math.min(100, Math.floor(chargeFrac * 5) * 20);
       nextLabel = `初夜引灯 · 充能中 ${chargePctStep}%`;
     } else if (inCastRange) {
@@ -7786,43 +7813,41 @@ export class ArenaRenderer {
       this.lastNight1LanternLabelStr = nextLabel;
     }
 
-    const cam = this.scene.cameras?.main;
-    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
-    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
-    if (hasCamViewport) {
-      const viewTop = cam.scrollY;
-      const viewBottom = cam.scrollY + cam.height * invZoom;
-      const viewLeft = cam.scrollX;
-      const viewRight = cam.scrollX + cam.width * invZoom;
-      // Hide world label when beacon disk is completely off-screen (player-side directional arrow guides back)
-      if (
-        y + radius < viewTop ||
-        y - radius > viewBottom ||
-        x + radius < viewLeft ||
-        x - radius > viewRight
-      ) {
-        if (this.night1LanternLabel.visible) {
-          this.night1LanternLabel.setVisible(false);
-        }
-        return;
-      }
-    }
-
     const hudBottomScreenY =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
-        : snapshot.wicks.length > 0
-          ? 134
-          : 104;
-    const topSafeScreenY = this.onboardingSlipVisible
-      ? Math.max(174, hudBottomScreenY + 64)
-      : Math.max(124, hudBottomScreenY + 14);
+        : this.wickBarHidden
+          ? 14
+          : snapshot.wicks.length > 0
+            ? 134
+            : 104;
+    const screenX = hasCamViewport ? (x - cam.scrollX) / invZoom : x;
+    const nearCornerHud =
+      hasCamViewport &&
+      (screenX < 280 || screenX > cam.width - 340);
+    const centerTopSafeY = this.onboardingSlipVisible
+      ? Math.max(this.wickBarHidden ? 68 : 174, hudBottomScreenY + (this.wickBarHidden ? 52 : 64))
+      : Math.max(this.wickBarHidden ? 24 : 124, hudBottomScreenY + 14);
+    const topSafeScreenY = nearCornerHud
+      ? Math.max(centerTopSafeY, 124)
+      : centerTopSafeY;
     const labelHeightWorld = 22 * invZoom;
     const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY * invZoom : topSafeScreenY;
-    const placeBelow = y - radius - 28 < topSafeWorldY;
 
-    let labelX = x;
-    let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
+    let labelX: number;
+    let labelY: number;
+    let placeBelow: boolean;
+    if (isOffScreen) {
+      const ang = Math.atan2(y - snapshot.player.y, x - snapshot.player.x);
+      labelX = snapshot.player.x + Math.cos(ang) * 92;
+      labelY = snapshot.player.y + Math.sin(ang) * 92;
+      placeBelow = Math.sin(ang) >= 0;
+    } else {
+      placeBelow = y - radius - 28 < topSafeWorldY;
+      labelX = x;
+      labelY = placeBelow ? y + radius + 12 : y - radius - 10;
+    }
+
     if (hasCamViewport) {
       const halfPadWorld = 152 * invZoom;
       const viewW = cam.width * invZoom;

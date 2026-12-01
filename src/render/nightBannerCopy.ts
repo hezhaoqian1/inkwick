@@ -84,7 +84,7 @@ export function formatNightBannerCopy(nightInput: number): NightBannerCopy {
   if (night === 2) {
     return {
       title: '第二夜 · 纸鸢巡空',
-      subtitle: '远程纸鸢与鸦阵渐至，巧用成牌范围清场',
+      subtitle: '过夜生命已回满 · 远程纸鸢与鸦阵渐至，巧用成牌范围清场',
       isBoss: false,
       isNight1: false,
     };
@@ -92,7 +92,7 @@ export function formatNightBannerCopy(nightInput: number): NightBannerCopy {
   if (night === 3) {
     return {
       title: '第三夜 · 幽灯压境',
-      subtitle: '提防爆燃灯鬼，凑齐门派共鸣稳步推进',
+      subtitle: '过夜生命已回满 · 提防爆燃灯鬼，凑齐门派共鸣稳步推进',
       isBoss: false,
       isNight1: false,
     };
