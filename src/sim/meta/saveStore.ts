@@ -1,9 +1,11 @@
 import type { WalkerId, WeaponId } from '../contracts';
 import {
   ACHIEVEMENTS_BY_ID,
+  ALL_STARTER_DECK_IDS,
   ALL_WALKER_IDS,
   ALL_WEAPON_IDS,
   ALL_WICK_IDS,
+  INITIAL_UNLOCKED_DECKS,
   INITIAL_UNLOCKED_WALKERS,
   INITIAL_UNLOCKED_WEAPONS,
   INITIAL_UNLOCKED_WICKS,
@@ -19,6 +21,7 @@ import {
   type LifetimeStats,
   type MetaSaveData,
   type MetaSettings,
+  type StarterDeckId,
   type StorageLike,
 } from './types';
 
@@ -52,6 +55,7 @@ export const DEFAULT_LIFETIME_STATS: Readonly<LifetimeStats> = {
 const VALID_WALKER_SET = new Set<string>(ALL_WALKER_IDS);
 const VALID_WEAPON_SET = new Set<string>(ALL_WEAPON_IDS);
 const VALID_WICK_SET = new Set<string>(ALL_WICK_IDS);
+const VALID_DECK_SET = new Set<string>(ALL_STARTER_DECK_IDS);
 
 function createDefaultClearedTiers(): Record<WalkerId, number> {
   return {
@@ -75,6 +79,7 @@ export function createDefaultMetaSave(nowIso = '2026-01-01T00:00:00.000Z'): Meta
     unlockedWalkers: INITIAL_UNLOCKED_WALKERS.slice(),
     unlockedWeapons: INITIAL_UNLOCKED_WEAPONS.slice(),
     unlockedWicks: INITIAL_UNLOCKED_WICKS.slice(),
+    unlockedDecks: INITIAL_UNLOCKED_DECKS.slice(),
     unlockedAchievements: [],
     maxClearedTierByWalker: createDefaultClearedTiers(),
     lifetimeStats: { ...DEFAULT_LIFETIME_STATS },
@@ -260,6 +265,8 @@ export function migrateMetaSave(
     'weapons',
     'unlockedWicks',
     'wicks',
+    'unlockedDecks',
+    'decks',
     'unlockedAchievements',
     'achievements',
     'maxClearedTierByWalker',
@@ -287,6 +294,7 @@ export function migrateMetaSave(
   const rawWalkers = readStringArray(raw.unlockedWalkers ?? raw.walkers);
   const rawWeapons = readStringArray(raw.unlockedWeapons ?? raw.weapons);
   const rawWicks = readStringArray(raw.unlockedWicks ?? raw.wicks);
+  const rawDecks = readStringArray(raw.unlockedDecks ?? raw.decks);
   const rawAchievements = readStringArray(raw.unlockedAchievements ?? raw.achievements);
 
   const walkerSet = new Set<WalkerId>(INITIAL_UNLOCKED_WALKERS);
@@ -304,12 +312,17 @@ export function migrateMetaSave(
     if (VALID_WICK_SET.has(wk)) wickSet.add(wk);
   }
 
+  const deckSet = new Set<StarterDeckId>(INITIAL_UNLOCKED_DECKS);
+  for (const dk of rawDecks) {
+    if (VALID_DECK_SET.has(dk)) deckSet.add(dk as StarterDeckId);
+  }
+
   const achievementSet = new Set<string>();
   for (const achId of rawAchievements) {
     const def = ACHIEVEMENTS_BY_ID[achId];
     if (!def) continue;
     achievementSet.add(achId);
-    // 补齐已达成成就应有的全部解锁奖励，保证一致性
+    // 补齐已达成成就应有的全部解锁奖励，保证一致性（含已通第 5 夜旧档自动补齐蜡印残帙）
     if (def.reward.walkers) {
       for (const w of def.reward.walkers) walkerSet.add(w);
     }
@@ -318,6 +331,9 @@ export function migrateMetaSave(
     }
     if (def.reward.wicks) {
       for (const wk of def.reward.wicks) wickSet.add(wk);
+    }
+    if (def.reward.decks) {
+      for (const dk of def.reward.decks) deckSet.add(dk);
     }
   }
 
@@ -330,6 +346,7 @@ export function migrateMetaSave(
     unlockedWalkers: Array.from(walkerSet),
     unlockedWeapons: Array.from(weaponSet),
     unlockedWicks: Array.from(wickSet),
+    unlockedDecks: Array.from(deckSet),
     unlockedAchievements: Array.from(achievementSet),
     maxClearedTierByWalker: sanitizeClearedTiers(raw.maxClearedTierByWalker ?? raw.clearedTiers),
     lifetimeStats: sanitizeLifetimeStats(raw.lifetimeStats ?? raw.stats),

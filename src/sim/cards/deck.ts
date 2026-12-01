@@ -1,12 +1,16 @@
+import {
+  DEFAULT_STARTER_DECK_ID,
+  STARTER_DECKS_BY_ID,
+  isValidStarterDeckId,
+  type StarterDeckId,
+} from '../../data/decks';
 import { evaluateInkSealBurn } from './scoring';
 import {
   Card,
   DEFAULT_HAND_LIMIT,
-  ELEMENTS,
   ElementType,
   InkSealBurnEffect,
   MAX_CAST_CARDS,
-  RANKS,
   Rng,
   WaxSealType,
 } from './types';
@@ -144,20 +148,15 @@ export interface CommitCastResult {
  * 生成标准 40 张初始牌组（4 元素 × 点数 1–10，默认 seal: 'none'），具备确定性 ID。
  */
 export function createInitialDeck(): Card[] {
-  const deck: Card[] = [];
-  for (let e = 0; e < ELEMENTS.length; e++) {
-    const element = ELEMENTS[e]!;
-    for (let r = 0; r < RANKS.length; r++) {
-      const rank = RANKS[r]!;
-      deck.push({
-        id: `card_${element}_${rank}`,
-        element,
-        rank,
-        seal: 'none',
-      });
-    }
-  }
-  return deck;
+  return STARTER_DECKS_BY_ID[DEFAULT_STARTER_DECK_ID].buildDeck();
+}
+
+/**
+ * 按指定起始牌组 ID 构造初始牌组（默认 `'standard_40'`，非法 ID 安全回退标准 40 张）。
+ */
+export function createStarterDeck(deckId: StarterDeckId = DEFAULT_STARTER_DECK_ID): Card[] {
+  const safeId = isValidStarterDeckId(deckId) ? deckId : DEFAULT_STARTER_DECK_ID;
+  return STARTER_DECKS_BY_ID[safeId].buildDeck();
 }
 
 /**

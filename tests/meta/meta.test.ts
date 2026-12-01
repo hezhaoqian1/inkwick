@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ACHIEVEMENTS,
   ACHIEVEMENTS_BY_ID,
+  ALL_STARTER_DECK_IDS,
   ALL_WALKER_IDS,
   ALL_WEAPON_IDS,
   ALL_WICK_IDS,
@@ -20,6 +21,7 @@ import {
   getLampTierConfig,
   getMaxSelectableLampTier,
   getUnlockedPools,
+  INITIAL_UNLOCKED_DECKS,
   INITIAL_UNLOCKED_WALKERS,
   INITIAL_UNLOCKED_WEAPONS,
   INITIAL_UNLOCKED_WICKS,
@@ -591,5 +593,44 @@ describe('meta/dailyChallenge — UTC 确定性生成、工作日/周末灯阶�
     expect(attempt3.record.bestScore).toBe(scoreWin);
     expect(attempt3.record.attempts).toBe(3);
     expect(attempt3.record.cleared).toBe(true);
+  });
+});
+
+describe('meta/starterDecks — 第二套起始牌组「蜡印残帙」成就解锁与旧档回填', () => {
+  it('默认仅解锁素纸全帙；达成五更不灭同时解锁香炉与蜡印残帙；旧档含该成就时自动回填', () => {
+    expect(INITIAL_UNLOCKED_DECKS).toEqual(['standard_40']);
+    expect(ALL_STARTER_DECK_IDS).toEqual(['standard_40', 'wax_sealed_32']);
+
+    const fresh = createDefaultMetaSave();
+    expect(fresh.unlockedDecks).toEqual(['standard_40']);
+    expect(getUnlockedPools(fresh).decks.has('standard_40')).toBe(true);
+    expect(getUnlockedPools(fresh).decks.has('wax_sealed_32')).toBe(false);
+    expect(getUnlockedPools(fresh, { unlockAllOverride: true }).decks.has('wax_sealed_32')).toBe(true);
+
+    // 存活并通过第 5 夜 -> 触发 ach_survive_night_5，同时解锁香炉与蜡印残帙
+    const res = recordRunResult(fresh, makeBaseRun({ nightReached: 6, nightsCleared: 5 }));
+    expect(res.newlyUnlockedAchievements).toContain('ach_survive_night_5');
+    expect(res.newlyUnlockedWeapons).toContain('incense_burner');
+    expect(res.newlyUnlockedDecks).toEqual(['wax_sealed_32']);
+    expect(res.save.unlockedDecks).toEqual(['standard_40', 'wax_sealed_32']);
+    expect(getUnlockedPools(res.save).decks.has('wax_sealed_32')).toBe(true);
+
+    // 旧存档已有 ach_survive_night_5 但无 unlockedDecks 字段 -> migrateMetaSave 自动回填 wax_sealed_32 且清洗非法项
+    const legacySave = {
+      schemaVersion: 1,
+      unlockedAchievements: ['ach_survive_night_5'],
+      unlockedWalkers: ['lantern_bearer'],
+      unlockedWeapons: ['brush_edge', 'incense_burner'],
+      unlockedDecks: ['bogus_deck_id'],
+    };
+    const migrated = migrateMetaSave(legacySave);
+    expect(migrated.data.unlockedDecks).toEqual(['standard_40', 'wax_sealed_32']);
+
+    // 旧存档未达成 ach_survive_night_5 -> 仅保底 standard_40
+    const legacyUnachieved = migrateMetaSave({
+      schemaVersion: 1,
+      unlockedAchievements: [],
+    });
+    expect(legacyUnachieved.data.unlockedDecks).toEqual(['standard_40']);
   });
 });

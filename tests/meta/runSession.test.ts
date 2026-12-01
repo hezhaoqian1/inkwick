@@ -689,4 +689,103 @@ describe('meta/runSession — 单局开局编排器与结算闭环', () => {
     });
     expect(forcedOnDaily.isNight1TutorialDeck).toBe(false);
   });
+
+  it('第二套起始牌组「蜡印残帙」端到端：解锁态 32 张 6 蜡封、禁教学固定起手、首夜即放行蜡封灯芯、未解锁/每日强制回退标准牌组', () => {
+    const freshSave = createDefaultMetaSave();
+
+    // 1. 未解锁时请求 wax_sealed_32 -> 静默回退 standard_40
+    const lockedAttempt = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      starterDeckId: 'wax_sealed_32',
+      lampTier: 1,
+      seed: 'deck-locked',
+      save: freshSave,
+    });
+    expect(lockedAttempt.starterDeckId).toBe('standard_40');
+    expect(lockedAttempt.initialDeck).toHaveLength(40);
+
+    // 2. 通过第 5 夜结算 -> finalizeRunWithMeta 产出 newlyUnlockedDecks: ['wax_sealed_32'] 并持久化
+    const storage = createMemoryStorage();
+    const afterNight5 = finalizeRunWithMeta(
+      freshSave,
+      {
+        walkerId: 'lantern_bearer',
+        lampTier: 1,
+        victory: false,
+        nightReached: 6,
+        nightsCleared: 5,
+        kills: 280,
+        frozenEnemies: 0,
+        cardsCast: 40,
+        emberPrimaryCasts: 6,
+        fusionsTriggered: 0,
+        maxThunderChain: 0,
+        cardsBurned: 2,
+        maxFrostHeldOnCast: 0,
+        straightCasts: 2,
+        critsTriggered: 5,
+        maxDistinctSectsOnNightWin: 2,
+        highestSingleScore: 8000,
+      },
+      storage,
+    );
+    expect(afterNight5.newlyUnlockedDecks).toEqual(['wax_sealed_32']);
+    expect(loadMetaSave(storage).data.unlockedDecks).toContain('wax_sealed_32');
+
+    // 3. 已解锁后开局选 wax_sealed_32 -> 精确 32 张 6 枚四色蜡封、关闭教学手牌、灯阶 10 时为 32+2=34 张
+    const waxRun = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      starterDeckId: 'wax_sealed_32',
+      lampTier: 1,
+      seed: 'wax-unlocked-run',
+      save: afterNight5.save,
+      tutorialOpening: true,
+    });
+    expect(waxRun.starterDeckId).toBe('wax_sealed_32');
+    expect(waxRun.initialDeck).toHaveLength(32);
+    expect(waxRun.initialDeck.filter((c) => c.seal !== 'none')).toHaveLength(6);
+    expect(waxRun.initialDeck.every((c) => c.rank <= 8)).toBe(true);
+    expect(waxRun.isNight1TutorialDeck).toBe(false);
+    expect(waxRun.night1OpeningCardIds).toBeUndefined();
+
+    // 与 Track A 联动：因开局牌组已含蜡封牌，第 1 夜夜市即放行 minNight:3 的蜡封联动灯芯（烙印 / 青瓷脆）
+    let sawSealWickOnNight1 = false;
+    const shopRng = new SeededRng('wax-shop-n1-probe');
+    for (let i = 0; i < 60 && !sawSealWickOnNight1; i++) {
+      const shop = openNightShop(1, waxRun.initialPlayer, [], shopRng, {
+        ...waxRun.shopConfig,
+        wickPoolMode: 'full',
+      });
+      if (
+        shop.slots.some(
+          (s) =>
+            s.category === 'wick' &&
+            (s.wickId === 'wick_scorch_seal' || s.wickId === 'wick_celadon_glaze'),
+        )
+      ) {
+        sawSealWickOnNight1 = true;
+      }
+    }
+    expect(sawSealWickOnNight1).toBe(true);
+
+    // 灯阶 10 + 蜡印残帙：32 + 2 湿墨废牌 = 34 张
+    const waxTier10 = createRunSessionSetup({
+      walkerId: 'lantern_bearer',
+      starterDeckId: 'wax_sealed_32',
+      lampTier: 10,
+      seed: 'wax-t10',
+      save: afterNight5.save,
+    });
+    expect(waxTier10.initialDeck).toHaveLength(34);
+
+    // 4. 每日挑战即使已解锁蜡印残帙，也强制固定使用素纸全帙保证同台公平
+    const dailyRun = createRunSessionSetup({
+      isDailyChallenge: true,
+      dateKey: '2026-11-30',
+      starterDeckId: 'wax_sealed_32',
+      save: afterNight5.save,
+    });
+    expect(dailyRun.starterDeckId).toBe('standard_40');
+    expect(dailyRun.initialDeck).toHaveLength(40);
+  });
 });

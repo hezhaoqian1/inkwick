@@ -26,6 +26,7 @@ export * from './seals';
 export * from './sects';
 export * from './wicks';
 export * from './walkers';
+export * from './decks';
 export * from './shop';
 
 export interface CatalogValidationReport {

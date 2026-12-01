@@ -1,6 +1,6 @@
 import {
   applySealToCard,
-  createInitialDeck,
+  createStarterDeck,
   DEFAULT_DRAW_INTERVAL,
   NIGHT1_TUTORIAL_OPENING_CARD_IDS,
 } from '../cards';
@@ -9,6 +9,11 @@ import type { Card, HandType, WalkerId, WeaponId, WickState } from '../contracts
 import { hashSeed, SeededRng } from '../core/rng';
 import { createInitialShopPlayer } from '../shop';
 import type { ShopConfig, ShopPlayerSnapshot, ShopWickPoolMode } from '../shop';
+import {
+  DEFAULT_STARTER_DECK_ID,
+  isValidStarterDeckId,
+  type StarterDeckId,
+} from '../../data/decks';
 import { HAND_BASE_STATS } from '../../data/hands';
 import {
   applyStatModifiers,
@@ -38,6 +43,8 @@ import type {
 
 export interface RunSessionInitInput {
   readonly walkerId?: WalkerId;
+  /** 可选起始牌组 ID（默认 `'standard_40'`；每日挑战固定 `'standard_40'`，未解锁时安全回退 `'standard_40'`） */
+  readonly starterDeckId?: StarterDeckId;
   readonly lampTier?: number;
   readonly seed?: string | number;
   readonly isDailyChallenge?: boolean;
@@ -55,6 +62,7 @@ export interface RunSessionSetup {
   readonly isDailyChallenge: boolean;
   readonly dailyConfig: DailyChallengeConfig | null;
   readonly walkerId: WalkerId;
+  readonly starterDeckId: StarterDeckId;
   readonly lampTier: LampTierLevel;
   readonly lampModifiers: CumulativeLampTierModifiers;
   readonly runSeed: number;
@@ -93,6 +101,7 @@ export interface FinalizeRunResult {
   readonly newlyUnlockedWalkers: readonly WalkerId[];
   readonly newlyUnlockedWicks: readonly string[];
   readonly newlyUnlockedWeapons: readonly WeaponId[];
+  readonly newlyUnlockedDecks: readonly StarterDeckId[];
   readonly newMaxClearedTier: number | null;
   readonly dailyScore: number | null;
   readonly dailyRecord: DailyRecord | null;
@@ -132,9 +141,20 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
 
   const lampModifiers = getCumulativeLampTierModifiers(lampTier);
   const anomalyMods = dailyConfig?.anomaly.modifiers ?? {};
+  const unlockedPools = getUnlockedPools(input.save, {
+    unlockAllOverride: input.unlockAllOverride,
+  });
 
-  // 1. 构造初始牌组（标准 40 张 + 灯阶 10 湿墨废牌 + 每日琉璃夜会开局封蜡）
-  let deck: Card[] = createInitialDeck();
+  // 1. 判定有效起始牌组并构造初始牌组（每日挑战固定 standard_40 保公平，未解锁牌组自动回退 standard_40）
+  const requestedDeckId: StarterDeckId = isValidStarterDeckId(input.starterDeckId)
+    ? input.starterDeckId
+    : DEFAULT_STARTER_DECK_ID;
+  const starterDeckId: StarterDeckId =
+    !isDailyChallenge && unlockedPools.decks.has(requestedDeckId)
+      ? requestedDeckId
+      : DEFAULT_STARTER_DECK_ID;
+
+  let deck: Card[] = createStarterDeck(starterDeckId);
   if (lampModifiers.startingWetInkCards > 0) {
     deck = [...deck, ...createWetInkJunkCards(lampModifiers.startingWetInkCards)];
   }
@@ -228,11 +248,7 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     ...(extraStatModifiers.length > 0 ? { extraStatModifiers } : {}),
   };
 
-  // 4. 构造解锁池与夜市配置
-  const unlockedPools = getUnlockedPools(input.save, {
-    unlockAllOverride: input.unlockAllOverride,
-  });
-
+  // 4. 构造夜市配置（unlockedPools 已在步骤 1 解析供起始牌组解锁校验复用）
   const rawAnomalyShopMult = Number(anomalyMods.shopPriceMult ?? 1);
   const anomalyShopMult =
     Number.isFinite(rawAnomalyShopMult) && rawAnomalyShopMult > 0 ? rawAnomalyShopMult : 1;
@@ -276,6 +292,7 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
 
   const isNight1TutorialDeck =
     !isDailyChallenge &&
+    starterDeckId === DEFAULT_STARTER_DECK_ID &&
     lampTier === 1 &&
     (input.tutorialOpening ??
       (input.save.lifetimeStats.totalRuns === 0 && input.unlockAllOverride !== true));
@@ -287,6 +304,7 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     isDailyChallenge,
     dailyConfig,
     walkerId,
+    starterDeckId,
     lampTier,
     lampModifiers,
     runSeed,
@@ -356,6 +374,7 @@ export function finalizeRunWithMeta(
     newlyUnlockedWalkers: runOutcome.newlyUnlockedWalkers,
     newlyUnlockedWicks: runOutcome.newlyUnlockedWicks,
     newlyUnlockedWeapons: runOutcome.newlyUnlockedWeapons,
+    newlyUnlockedDecks: runOutcome.newlyUnlockedDecks,
     newMaxClearedTier: runOutcome.newMaxClearedTier,
     dailyScore,
     dailyRecord,
