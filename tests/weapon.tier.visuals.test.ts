@@ -185,6 +185,8 @@ function createInstrumentedScene() {
 
   const makeGraphics = (): InstrumentedGraphics => {
     let activeLineColor = 0;
+    let pathLineCount = 0;
+    let pathClosed = false;
     const g: InstrumentedGraphics = {
       depth: 0,
       visible: true,
@@ -199,6 +201,8 @@ function createInstrumentedScene() {
         g.strokePathCount = 0;
         g.fillPathCount = 0;
         g.strokeColors.length = 0;
+        pathLineCount = 0;
+        pathClosed = false;
         return g;
       },
       setDepth(d?: number) {
@@ -255,22 +259,31 @@ function createInstrumentedScene() {
         return g;
       },
       beginPath() {
+        pathLineCount = 0;
+        pathClosed = false;
         return g;
       },
       moveTo() {
         return g;
       },
       lineTo() {
+        pathLineCount += 1;
         return g;
       },
       arc() {
         return g;
       },
       closePath() {
+        pathClosed = true;
         return g;
       },
       strokePath() {
         g.strokePathCount += 1;
+        if (pathClosed && pathLineCount >= 5) {
+          g.strokeCircleCount += 1;
+        }
+        pathLineCount = 0;
+        pathClosed = false;
         g.strokeColors.push(activeLineColor);
         return g;
       },

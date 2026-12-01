@@ -8,7 +8,7 @@ import {
   WALKERS_BY_ID,
   WICKS_BY_ID,
 } from '../data';
-import { ArenaRenderer, DebugOverlay } from '../render';
+import { ArenaRenderer, DebugOverlay, type GraphicsQuality } from '../render';
 import {
   MAX_CAST_CARDS,
   MAX_NIGHTS,
@@ -121,6 +121,7 @@ export interface InkwickDebugSnapshot {
   playerY: number;
   dashCharges: number;
   enemyCount: number;
+  projectileCount: number;
   dropCount: number;
   kills: number;
   inkDrops: number;
@@ -145,9 +146,28 @@ export interface InkwickDebugSnapshot {
   readonly night1LanternsLit: number;
   readonly inkWellspring: InkWellspringState | null;
   readonly inkWellspringsLit: number;
+  graphicsQuality: GraphicsQuality;
+  reduceScreenMotion: boolean;
   fps: number;
   muted: boolean;
   stateHash: number;
+}
+
+export interface ExtendedMetaSettingsPatch extends Partial<MetaSettings> {
+  graphicsQuality?: GraphicsQuality;
+  reduceScreenMotion?: boolean;
+}
+
+export interface InkwickSettingsSnapshot extends MetaSettings {
+  graphicsQuality: GraphicsQuality;
+  reduceScreenMotion: boolean;
+}
+
+export interface InkwickSettingsApi {
+  get: () => InkwickSettingsSnapshot;
+  apply: (patch: Readonly<ExtendedMetaSettingsPatch>, persist?: boolean) => InkwickSettingsSnapshot;
+  open: () => void;
+  close: () => void;
 }
 
 export interface InkwickReplayApi {
@@ -161,6 +181,7 @@ export interface InkwickReplayApi {
 interface InkwickDebugWindow extends Window {
   __INKWICK_DEBUG__?: () => InkwickDebugSnapshot;
   __INKWICK_REPLAY__?: InkwickReplayApi;
+  __INKWICK_SETTINGS__?: InkwickSettingsApi;
 }
 
 interface MoveKeys {
@@ -1062,12 +1083,24 @@ export function formatShopErrorMessage(
   );
 }
 
+export function normalizeGraphicsQuality(value: unknown): GraphicsQuality {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'low' || normalized === 'medium' || normalized === 'high') {
+      return normalized;
+    }
+  }
+  return 'high';
+}
+
 function readUrlParams(): {
   seed: string;
   debug: boolean;
   showWalkerSelect: boolean;
   hasDirectCombatParams: boolean;
   tutorialOverride: boolean | null;
+  qualityOverride: GraphicsQuality | null;
+  reduceMotionOverride: boolean | null;
   night?: number;
   startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
@@ -1079,6 +1112,8 @@ function readUrlParams(): {
       showWalkerSelect: false,
       hasDirectCombatParams: false,
       tutorialOverride: null,
+      qualityOverride: null,
+      reduceMotionOverride: null,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -1100,6 +1135,18 @@ function readUrlParams(): {
       rawTutorial === '1' || rawTutorial === 'true'
         ? true
         : rawTutorial === '0' || rawTutorial === 'false'
+          ? false
+          : null;
+    const rawQuality = params.get('quality')?.trim().toLowerCase();
+    const qualityOverride: GraphicsQuality | null =
+      rawQuality === 'high' || rawQuality === 'medium' || rawQuality === 'low'
+        ? rawQuality
+        : null;
+    const rawReduceMotion = params.get('reduceMotion')?.trim().toLowerCase();
+    const reduceMotionOverride =
+      rawReduceMotion === '1' || rawReduceMotion === 'true'
+        ? true
+        : rawReduceMotion === '0' || rawReduceMotion === 'false'
           ? false
           : null;
 
@@ -1160,6 +1207,8 @@ function readUrlParams(): {
       showWalkerSelect,
       hasDirectCombatParams,
       tutorialOverride,
+      qualityOverride,
+      reduceMotionOverride,
       ...(night !== undefined ? { night } : {}),
       startingWeapons,
       startingWicks,
@@ -1171,6 +1220,8 @@ function readUrlParams(): {
       showWalkerSelect: false,
       hasDirectCombatParams: false,
       tutorialOverride: null,
+      qualityOverride: null,
+      reduceMotionOverride: null,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -1511,6 +1562,8 @@ export class ArenaScene extends Phaser.Scene {
       showWalkerSelect,
       hasDirectCombatParams,
       tutorialOverride,
+      qualityOverride,
+      reduceMotionOverride,
       night,
       startingWeapons,
       startingWicks,
@@ -1607,7 +1660,16 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer = new ArenaRenderer(this, this.sim.arena);
     this.debugOverlay = new DebugOverlay(this, debug);
     this.audio = new SynthAudio();
-    this.applyMetaSettings(this.metaSave.settings, false);
+    this.applyMetaSettings(
+      {
+        ...(this.metaSave.settings as ExtendedMetaSettingsPatch),
+        ...(qualityOverride !== null ? { graphicsQuality: qualityOverride } : {}),
+        ...(reduceMotionOverride !== null
+          ? { reduceScreenMotion: reduceMotionOverride }
+          : {}),
+      },
+      false,
+    );
 
     this.mountExternalUiOverlay();
     this.setupInput();
@@ -1881,24 +1943,46 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private applyMetaSettings(
-    next: Readonly<Partial<MetaSettings>>,
+    next: Readonly<ExtendedMetaSettingsPatch>,
     persist: boolean,
   ): void {
+    const prevExtended = this.metaSave.settings as ExtendedMetaSettingsPatch;
     const sanitized = sanitizeAccessibilitySettings({
       ...this.metaSave.settings,
       ...next,
     });
+    const nextQuality = normalizeGraphicsQuality(
+      next.graphicsQuality ??
+        (sanitized as ExtendedMetaSettingsPatch).graphicsQuality ??
+        prevExtended.graphicsQuality ??
+        this.arenaRenderer.getGraphicsQuality(),
+    );
+    const rawReduceMotion =
+      next.reduceScreenMotion ??
+      (sanitized as ExtendedMetaSettingsPatch).reduceScreenMotion ??
+      prevExtended.reduceScreenMotion ??
+      this.arenaRenderer.getReduceScreenMotion();
+    const nextReduceMotion = Boolean(rawReduceMotion);
+
+    const mergedSettings = {
+      ...sanitized,
+      graphicsQuality: nextQuality,
+      reduceScreenMotion: nextReduceMotion,
+    };
+
     this.audio.setAudioSettings(sanitized);
     this.arenaRenderer.setShakeScale(sanitized.screenShakeScale);
+    this.arenaRenderer.setReduceScreenMotion(nextReduceMotion);
+    this.arenaRenderer.setGraphicsQuality(nextQuality);
     this.arenaRenderer.setShowDamageNumbers(sanitized.showDamageNumbers);
     if (!persist && this.settingsModalUI) {
-      this.settingsModalUI.setSettings(sanitized);
+      this.settingsModalUI.setSettings(mergedSettings);
     }
     if (persist) {
       this.metaSave = {
         ...this.metaSave,
         updatedAt: new Date().toISOString(),
-        settings: sanitized,
+        settings: mergedSettings as MetaSettings,
       };
       saveMetaSave(this.getBrowserStorage(), this.metaSave);
     }
@@ -4427,6 +4511,7 @@ export class ArenaScene extends Phaser.Scene {
         playerY: Number(snap.player.y.toFixed(2)),
         dashCharges: snap.player.dashCharges,
         enemyCount: snap.enemies.length,
+        projectileCount: snap.projectiles.length,
         dropCount: snap.drops.length,
         kills: snap.killsThisRun,
         inkDrops: snap.inkDrops,
@@ -4451,10 +4536,28 @@ export class ArenaScene extends Phaser.Scene {
         night1LanternsLit: snap.night1LanternsLit,
         inkWellspring: snap.inkWellspring,
         inkWellspringsLit: snap.inkWellspringsLit,
+        graphicsQuality: this.arenaRenderer.getGraphicsQuality(),
+        reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
         stateHash: this.sim.getStateHash(),
       };
+    };
+
+    const getSettingsSnapshot = (): InkwickSettingsSnapshot => ({
+      ...this.metaSave.settings,
+      graphicsQuality: this.arenaRenderer.getGraphicsQuality(),
+      reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
+    });
+
+    win.__INKWICK_SETTINGS__ = {
+      get: getSettingsSnapshot,
+      apply: (patch, persist = false) => {
+        this.applyMetaSettings(patch, persist);
+        return getSettingsSnapshot();
+      },
+      open: () => this.openSettingsModal(),
+      close: () => this.closeSettingsModal(),
     };
 
     win.__INKWICK_REPLAY__ = {
@@ -4511,6 +4614,7 @@ export class ArenaScene extends Phaser.Scene {
       const win = window as InkwickDebugWindow;
       delete win.__INKWICK_DEBUG__;
       delete win.__INKWICK_REPLAY__;
+      delete win.__INKWICK_SETTINGS__;
     }
 
     this.destroyAuxModals();

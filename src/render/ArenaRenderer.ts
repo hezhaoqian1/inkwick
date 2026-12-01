@@ -58,6 +58,33 @@ import {
   NIGHT_BANNER_DURATION_SEC,
 } from './nightBannerCopy';
 
+export type GraphicsQuality = 'high' | 'medium' | 'low';
+
+interface UnitCircleLut {
+  readonly count: number;
+  readonly cos: Float32Array;
+  readonly sin: Float32Array;
+}
+
+function buildUnitCircleLut(count: number): UnitCircleLut {
+  const cos = new Float32Array(count);
+  const sin = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    cos[i] = Math.cos(a);
+    sin[i] = Math.sin(a);
+  }
+  return { count, cos, sin };
+}
+
+const CIRCLE_LUT_6 = buildUnitCircleLut(6);
+const CIRCLE_LUT_8 = buildUnitCircleLut(8);
+const CIRCLE_LUT_10 = buildUnitCircleLut(10);
+const CIRCLE_LUT_12 = buildUnitCircleLut(12);
+const CIRCLE_LUT_16 = buildUnitCircleLut(16);
+const CIRCLE_LUT_20 = buildUnitCircleLut(20);
+const CIRCLE_LUT_24 = buildUnitCircleLut(24);
+
 interface CornerLantern {
   x: number;
   y: number;
@@ -611,6 +638,8 @@ export class ArenaRenderer {
   private camKickY = 0;
   private trauma = 0;
   private shakeScale = 1.0;
+  private reduceScreenMotion = false;
+  private graphicsQuality: GraphicsQuality = 'high';
   private showDamageNumbers = true;
   private renderTime = 0;
   private walkPhase = 0;
@@ -1053,12 +1082,12 @@ export class ArenaRenderer {
       .setScrollFactor(0)
       .setDepth(32);
 
-    // Subtle replay badge tucked below top-right panel
+    // Subtle replay badge tucked below top-right panel (fillRect avoids per-frame GraphicsWebGLRenderer earcut)
     const replayBadgeBg = scene.add.graphics();
     replayBadgeBg.fillStyle(PALETTE.nightInk, 0.88);
-    replayBadgeBg.fillRoundedRect(rightCardX + 92, 108, 144, 26, 5);
+    replayBadgeBg.fillRect(rightCardX + 92, 108, 144, 26);
     replayBadgeBg.lineStyle(1.2, PALETTE.lanternWarm, 0.85);
-    replayBadgeBg.strokeRoundedRect(rightCardX + 92, 108, 144, 26, 5);
+    replayBadgeBg.strokeRect(rightCardX + 92, 108, 144, 26);
 
     this.replayBadgeText = scene.add
       .text(rightCardX + 164, 121, '回放中', {
@@ -1181,7 +1210,7 @@ export class ArenaRenderer {
   }
 
   triggerHitstop(durationSec: number, heavy = false, force = false): void {
-    if (durationSec <= 0) return;
+    if (durationSec <= 0 || this.isMotionReduced()) return;
     if (heavy) {
       if (!force && this.hitstopHeavyCooldown > 0) return;
       this.hitstopTimer = Math.max(this.hitstopTimer, durationSec);
@@ -1217,7 +1246,7 @@ export class ArenaRenderer {
   }
 
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
-    if (magnitude <= 0 || this.shakeScale <= 0) return;
+    if (magnitude <= 0 || this.isMotionReduced()) return;
     const lenSq = dx * dx + dy * dy;
     let nx = 0;
     let ny = -1;
@@ -1242,22 +1271,207 @@ export class ArenaRenderer {
     this.externalBossHudTopY = Math.round(clamp(gameY, 104, 180));
   }
 
+  isMotionReduced(): boolean {
+    return this.reduceScreenMotion || this.shakeScale <= 0;
+  }
+
+  private clearMotionEffects(): void {
+    this.hitstopTimer = 0;
+    this.hitstopNormalCooldown = 0;
+    this.hitstopHeavyCooldown = 0;
+    this.trauma = 0;
+    this.camKickX = 0;
+    this.camKickY = 0;
+    this.bossHudShakeTimer = 0;
+    this.bossHudShakeAmp = 0;
+  }
+
   addTrauma(amount: number): void {
-    if (amount <= 0 || this.shakeScale <= 0) return;
+    if (amount <= 0 || this.isMotionReduced()) return;
     this.trauma = clamp(this.trauma + amount, 0, 1);
   }
 
   setShakeScale(scale: number): void {
     this.shakeScale = Number.isFinite(scale) ? clamp(scale, 0, 1) : 1.0;
     if (this.shakeScale <= 0) {
-      this.trauma = 0;
-      this.camKickX = 0;
-      this.camKickY = 0;
+      this.clearMotionEffects();
     }
   }
 
   getShakeScale(): number {
     return this.shakeScale;
+  }
+
+  setReduceScreenMotion(reduce: boolean): void {
+    this.reduceScreenMotion = Boolean(reduce);
+    if (this.reduceScreenMotion) {
+      this.clearMotionEffects();
+    }
+  }
+
+  getReduceScreenMotion(): boolean {
+    return this.reduceScreenMotion;
+  }
+
+  setGraphicsQuality(quality: GraphicsQuality): void {
+    const normalized: GraphicsQuality =
+      quality === 'low' || quality === 'medium' || quality === 'high'
+        ? quality
+        : 'high';
+    if (this.graphicsQuality === normalized) return;
+    this.graphicsQuality = normalized;
+
+    if (normalized === 'low') {
+      for (let i = 0; i < this.floorStains.length; i++) {
+        const f = this.floorStains[i];
+        if (f.active) {
+          f.active = false;
+          f.life = 0;
+          f.sprite.setVisible(false);
+        }
+      }
+      this.activeFloorStainCount = 0;
+      for (let i = 0; i < this.afterimagePool.length; i++) {
+        const a = this.afterimagePool[i];
+        if (a.active) {
+          a.active = false;
+          a.life = 0;
+          a.sprite.setVisible(false);
+        }
+      }
+      this.activeAfterimageCount = 0;
+    }
+
+    if (normalized !== 'high') {
+      for (let i = 0; i < this.cornerLanterns.length; i++) {
+        const l = this.cornerLanterns[i];
+        l.glow.setScale(l.baseScale).setAlpha(0.34);
+      }
+    }
+  }
+
+  getGraphicsQuality(): GraphicsQuality {
+    return this.graphicsQuality;
+  }
+
+  private scaleParticleCount(count: number): number {
+    if (count <= 0) return 0;
+    if (this.graphicsQuality === 'high') return count;
+    if (this.graphicsQuality === 'medium') {
+      return Math.max(1, Math.round(count * 0.55));
+    }
+    return count <= 5 ? 0 : Math.min(4, Math.max(1, Math.round(count * 0.25)));
+  }
+
+  private resolveCircleLut(r: number, isStroke = false): UnitCircleLut {
+    const q = this.graphicsQuality;
+    if (r <= 6) {
+      return CIRCLE_LUT_6;
+    }
+    if (r <= 18) {
+      return q === 'high' ? CIRCLE_LUT_10 : q === 'medium' ? CIRCLE_LUT_8 : CIRCLE_LUT_6;
+    }
+    if (r <= 52) {
+      if (isStroke) {
+        return q === 'high' ? CIRCLE_LUT_16 : q === 'medium' ? CIRCLE_LUT_16 : CIRCLE_LUT_12;
+      }
+      return q === 'high' ? CIRCLE_LUT_16 : q === 'medium' ? CIRCLE_LUT_12 : CIRCLE_LUT_10;
+    }
+    if (isStroke) {
+      return q === 'high' ? CIRCLE_LUT_24 : q === 'medium' ? CIRCLE_LUT_20 : CIRCLE_LUT_16;
+    }
+    return q === 'high' ? CIRCLE_LUT_16 : q === 'medium' ? CIRCLE_LUT_16 : CIRCLE_LUT_12;
+  }
+
+  /**
+   * Zero-earcut filled circle rendered via direct convex triangle fan (N - 2 triangles anchored at v0).
+   * Bypasses Phaser WebGL Graphics `batchFillPath` + `earcut`/`isEarHashed`/`indexCurve`.
+   */
+  private fillDiscFast(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+    lut?: UnitCircleLut,
+  ): void {
+    if (r <= 0.1) return;
+    const table = lut ?? this.resolveCircleLut(r, false);
+    const n = table.count;
+    const cos = table.cos;
+    const sin = table.sin;
+    const x0 = cx + cos[0] * r;
+    const y0 = cy + sin[0] * r;
+    let px = cx + cos[1] * r;
+    let py = cy + sin[1] * r;
+    for (let i = 2; i < n; i++) {
+      const nx = cx + cos[i] * r;
+      const ny = cy + sin[i] * r;
+      g.fillTriangle(x0, y0, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+  }
+
+  /** Zero-earcut filled ellipse via direct convex triangle fan (N - 2 triangles). */
+  private fillEllipseFast(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    width: number,
+    height: number,
+    lut?: UnitCircleLut,
+  ): void {
+    const rx = width * 0.5;
+    const ry = height * 0.5;
+    if (rx <= 0.1 || ry <= 0.1) return;
+    const table = lut ?? this.resolveCircleLut(Math.max(rx, ry), false);
+    const n = table.count;
+    const cos = table.cos;
+    const sin = table.sin;
+    const x0 = cx + cos[0] * rx;
+    const y0 = cy + sin[0] * ry;
+    let px = cx + cos[1] * rx;
+    let py = cy + sin[1] * ry;
+    for (let i = 2; i < n; i++) {
+      const nx = cx + cos[i] * rx;
+      const ny = cy + sin[i] * ry;
+      g.fillTriangle(x0, y0, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+  }
+
+  /** 2-triangle diamond spark for tiny <= 4px dots (replaces 32-gon earcut fillCircle). */
+  private fillDiamondFast(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+  ): void {
+    g.fillTriangle(cx, cy - r, cx + r, cy, cx, cy + r);
+    g.fillTriangle(cx, cy - r, cx, cy + r, cx - r, cy);
+  }
+
+  /** Zero-trig quality-adaptive closed ring stroke (replaces Phaser's 32-seg arc strokeCircle). */
+  private strokeRingFast(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+    lut?: UnitCircleLut,
+  ): void {
+    if (r <= 0.1) return;
+    const table = lut ?? this.resolveCircleLut(r, true);
+    const n = table.count;
+    const cos = table.cos;
+    const sin = table.sin;
+    g.beginPath();
+    g.moveTo(cx + cos[0] * r, cy + sin[0] * r);
+    for (let i = 1; i < n; i++) {
+      g.lineTo(cx + cos[i] * r, cy + sin[i] * r);
+    }
+    g.closePath();
+    g.strokePath();
   }
 
   setShowDamageNumbers(show: boolean): void {
@@ -1800,7 +2014,13 @@ export class ArenaRenderer {
               // Light-tier hitstop (never steals heavy cooldown from fusion casts / elite kills!)
               this.triggerHitstop(0.03, false);
             } else {
-              if (batchNonCritSparks < MAX_NON_CRIT_SPARKS_PER_BATCH) {
+              const maxNonCritSparks =
+                this.graphicsQuality === 'high'
+                  ? MAX_NON_CRIT_SPARKS_PER_BATCH
+                  : this.graphicsQuality === 'medium'
+                    ? 5
+                    : 0;
+              if (batchNonCritSparks < maxNonCritSparks) {
                 batchNonCritSparks += 1;
                 this.spawnImpactSpark(
                   ev.isSpell ? 'spell' : 'hit',
@@ -1922,9 +2142,11 @@ export class ArenaRenderer {
                     0.98,
                   );
                 }
-                this.bossHudShakeDuration = 0.2;
-                this.bossHudShakeTimer = this.bossHudShakeDuration;
-                this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 5.2);
+                if (!this.isMotionReduced()) {
+                  this.bossHudShakeDuration = 0.2;
+                  this.bossHudShakeTimer = this.bossHudShakeDuration;
+                  this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 5.2);
+                }
                 this.bossHudFlashDuration = 0.22;
                 this.bossHudFlashTimer = this.bossHudFlashDuration;
                 this.bossHudFlashIsExpose = true;
@@ -1997,12 +2219,14 @@ export class ArenaRenderer {
                     0.92,
                   );
                 }
-                this.bossHudShakeDuration = 0.16;
-                this.bossHudShakeTimer = this.bossHudShakeDuration;
-                this.bossHudShakeAmp = Math.max(
-                  this.bossHudShakeAmp,
-                  isCapChunk ? 4.8 : 3.6,
-                );
+                if (!this.isMotionReduced()) {
+                  this.bossHudShakeDuration = 0.16;
+                  this.bossHudShakeTimer = this.bossHudShakeDuration;
+                  this.bossHudShakeAmp = Math.max(
+                    this.bossHudShakeAmp,
+                    isCapChunk ? 4.8 : 3.6,
+                  );
+                }
                 this.bossHudFlashDuration = 0.16;
                 this.bossHudFlashTimer = this.bossHudFlashDuration;
                 this.bossHudFlashIsExpose = false;
@@ -2010,12 +2234,14 @@ export class ArenaRenderer {
                 this.triggerHitstop(0.028, false);
                 batchTrauma += 0.16;
                 this.addCameraKick(dxHit, dyHit, 2.8);
-                this.bossHudShakeDuration = 0.11;
-                this.bossHudShakeTimer = Math.max(
-                  this.bossHudShakeTimer,
-                  this.bossHudShakeDuration,
-                );
-                this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 2.4);
+                if (!this.isMotionReduced()) {
+                  this.bossHudShakeDuration = 0.11;
+                  this.bossHudShakeTimer = Math.max(
+                    this.bossHudShakeTimer,
+                    this.bossHudShakeDuration,
+                  );
+                  this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 2.4);
+                }
                 this.bossHudFlashDuration = 0.12;
                 this.bossHudFlashTimer = Math.max(
                   this.bossHudFlashTimer,
@@ -2092,7 +2318,10 @@ export class ArenaRenderer {
             this.bossPhaseSealRingMaxRadius = isFinalBossKill ? 270 : 230;
           } else if (ev.elite) {
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
-          } else if (batchNonEliteKills < 8) {
+          } else if (
+            batchNonEliteKills <
+            (this.graphicsQuality === 'high' ? 8 : this.graphicsQuality === 'medium' ? 4 : 2)
+          ) {
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.inkBlack, false);
           }
           this.spawnFloorStain(ev.x, ev.y, isBossKill ? 2.1 : ev.elite ? 1.45 : 1.0);
@@ -2185,9 +2414,11 @@ export class ArenaRenderer {
             : PALETTE.lanternWarm;
           this.bossPhaseSealRingMaxRadius = isPhase3Plus ? 225 : 195;
           this.bossHudPhaseBreakFlashTimer = 0.42;
-          this.bossHudShakeDuration = 0.28;
-          this.bossHudShakeTimer = this.bossHudShakeDuration;
-          this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 6.0);
+          if (!this.isMotionReduced()) {
+            this.bossHudShakeDuration = 0.28;
+            this.bossHudShakeTimer = this.bossHudShakeDuration;
+            this.bossHudShakeAmp = Math.max(this.bossHudShakeAmp, 6.0);
+          }
           this.addCameraKick(
             bx - this.playerSprite.x,
             by - this.playerSprite.y,
@@ -2445,10 +2676,10 @@ export class ArenaRenderer {
     const cx = width * 0.5;
     const cy = height * 0.5;
     g.lineStyle(2, PALETTE.inkBlack, 0.13);
-    g.strokeCircle(cx, cy, 132);
+    this.strokeRingFast(g, cx, cy, 132, CIRCLE_LUT_24);
     g.lineStyle(1.1, PALETTE.inkBlack, 0.09);
-    g.strokeCircle(cx, cy, 148);
-    g.strokeCircle(cx, cy, 38);
+    this.strokeRingFast(g, cx, cy, 148, CIRCLE_LUT_24);
+    this.strokeRingFast(g, cx, cy, 38, CIRCLE_LUT_16);
 
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
@@ -2530,11 +2761,11 @@ export class ArenaRenderer {
     for (let i = 0; i < positions.length; i++) {
       const pos = positions[i];
       g.fillStyle(PALETTE.inkBlack, 0.92);
-      g.fillCircle(pos.x, pos.y, 11);
+      this.fillDiscFast(g, pos.x, pos.y, 11, CIRCLE_LUT_8);
       g.fillStyle(PALETTE.lanternWarm, 0.95);
-      g.fillCircle(pos.x, pos.y, 7.6);
+      this.fillDiscFast(g, pos.x, pos.y, 7.6, CIRCLE_LUT_8);
       g.fillStyle(0xfff6dd, 0.96);
-      g.fillCircle(pos.x, pos.y, 4);
+      this.fillDiscFast(g, pos.x, pos.y, 4, CIRCLE_LUT_6);
 
       const glow = this.scene.add
         .image(pos.x, pos.y, TEXTURE_KEYS.LANTERN_GLOW)
@@ -2737,6 +2968,13 @@ export class ArenaRenderer {
     isHeavy: boolean,
   ): void {
     if (this.impactSparks.length === 0) return;
+    if (
+      this.graphicsQuality === 'low' &&
+      !isHeavy &&
+      (kind === 'hit' || kind === 'spell')
+    ) {
+      return;
+    }
     let slot: ImpactSpark | null = null;
     for (let i = 0; i < this.impactSparks.length; i++) {
       const idx = (this.impactSparkCursor + i) % this.impactSparks.length;
@@ -2795,8 +3033,14 @@ export class ArenaRenderer {
   }
 
   private spawnFloorStain(x: number, y: number, scaleMult: number): void {
-    const slot = this.floorStains[this.floorStainCursor];
-    this.floorStainCursor = (this.floorStainCursor + 1) % this.floorStains.length;
+    if (this.graphicsQuality === 'low' || this.floorStains.length === 0) return;
+    const stainLimit =
+      this.graphicsQuality === 'medium'
+        ? Math.min(18, this.floorStains.length)
+        : this.floorStains.length;
+    const slotIdx = this.floorStainCursor % stainLimit;
+    const slot = this.floorStains[slotIdx];
+    this.floorStainCursor = (slotIdx + 1) % stainLimit;
     if (!slot.active) {
       slot.active = true;
       this.activeFloorStainCount += 1;
@@ -2822,8 +3066,9 @@ export class ArenaRenderer {
     targetX: number,
     targetY: number,
   ): void {
+    if (this.graphicsQuality === 'low') return;
     const aim = Math.atan2(targetY - y, targetX - x);
-    const count = 10;
+    const count = this.graphicsQuality === 'medium' ? 5 : 10;
     let spawned = 0;
     for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
       const p = this.splatPool[i];
@@ -2860,6 +3105,8 @@ export class ArenaRenderer {
   }
 
   private spawnAfterimage(x: number, y: number, rotation: number): void {
+    if (this.graphicsQuality === 'low') return;
+    if (this.graphicsQuality === 'medium' && this.activeAfterimageCount >= 1) return;
     const style = this.currentWalkerStyle;
     const texKey = style.textureKey;
     const canUseTex =
@@ -2903,12 +3150,14 @@ export class ArenaRenderer {
     maxSpeed: number,
     scaleMult: number,
   ): void {
+    const effectiveCount = this.scaleParticleCount(count);
+    if (effectiveCount <= 0) return;
     let spawned = 0;
-    for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
+    for (let i = 0; i < this.splatPool.length && spawned < effectiveCount; i++) {
       const p = this.splatPool[i];
       if (p.active) continue;
 
-      const directional = spawned * 10 < count * 7;
+      const directional = spawned * 10 < effectiveCount * 7;
       const angle = directional
         ? impactAngle + this.vfxRng.nextFloat(-0.68, 0.68)
         : this.vfxRng.nextFloat(0, Math.PI * 2);
@@ -2952,8 +3201,10 @@ export class ArenaRenderer {
     scaleMult: number,
     spawnRingRadius = 0,
   ): void {
+    const effectiveCount = this.scaleParticleCount(count);
+    if (effectiveCount <= 0) return;
     let spawned = 0;
-    for (let i = 0; i < this.splatPool.length && spawned < count; i++) {
+    for (let i = 0; i < this.splatPool.length && spawned < effectiveCount; i++) {
       const p = this.splatPool[i];
       if (p.active) continue;
 
@@ -3010,6 +3261,14 @@ export class ArenaRenderer {
     const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
     const anchorY = ey - targetRadius - 26;
     const isMajor = crit || (isDirectSpell && amount > 4);
+    if (!isMajor) {
+      if (this.graphicsQuality === 'low') {
+        return;
+      }
+      if (this.graphicsQuality === 'medium' && isBurnDot && amount < 12) {
+        return;
+      }
+    }
     const isTinyDot = isBurnDot && !crit && !isDirectSpell && amount < DOT_SUPPRESS_THRESHOLD;
     const numColor =
       element === 'ember'
@@ -3478,37 +3737,44 @@ export class ArenaRenderer {
       const fade = lifeRatio < 0.2 ? lifeRatio / 0.2 : 1;
       const rot = this.renderTime * 0.7 + h.id * 1.3;
 
+      const isLow = this.graphicsQuality === 'low';
       g.fillStyle(0x2d383d, 0.14 * fade);
-      g.fillCircle(h.x, h.y, h.radius);
+      this.fillDiscFast(g, h.x, h.y, h.radius);
       g.fillStyle(PALETTE.inkBlack, 0.08 * fade);
-      g.fillCircle(h.x, h.y, h.radius * 0.64);
+      this.fillDiscFast(g, h.x, h.y, h.radius * 0.64);
 
-      // Gently swirling ink-smoke wisps along perimeter
-      for (let w = 0; w < 4; w++) {
-        const a = rot + (w / 4) * Math.PI * 2;
-        const wx = h.x + Math.cos(a) * (h.radius * 0.45);
-        const wy = h.y + Math.sin(a) * (h.radius * 0.45);
-        g.fillStyle(0x3a474c, 0.13 * fade);
-        g.fillCircle(wx, wy, h.radius * 0.34);
+      // Gently swirling ink-smoke wisps along perimeter (skipped on low quality)
+      if (!isLow) {
+        const wispCount = this.graphicsQuality === 'medium' ? 2 : 4;
+        for (let w = 0; w < wispCount; w++) {
+          const a = rot + (w / wispCount) * Math.PI * 2;
+          const wx = h.x + Math.cos(a) * (h.radius * 0.45);
+          const wy = h.y + Math.sin(a) * (h.radius * 0.45);
+          g.fillStyle(0x3a474c, 0.13 * fade);
+          this.fillDiscFast(g, wx, wy, h.radius * 0.34);
 
-        g.lineStyle(2.0, PALETTE.inkBlack, 0.24 * fade);
-        g.beginPath();
-        g.arc(h.x, h.y, h.radius * 0.96, a, a + 0.85, false);
-        g.strokePath();
+          g.lineStyle(2.0, PALETTE.inkBlack, 0.24 * fade);
+          g.beginPath();
+          g.arc(h.x, h.y, h.radius * 0.96, a, a + 0.85, false);
+          g.strokePath();
+        }
       }
 
       // T3 / T4 Incense Burner mastery evolution: gilded seal-script rim & rotating 8-way compass ticks
       const hTier = h.weaponTier ?? 1;
       if (hTier >= 3) {
         g.lineStyle(1.6, PALETTE.lanternWarm, 0.56 * fade);
-        g.strokeCircle(h.x, h.y, h.radius * 0.98);
-        g.lineStyle(1.1, PALETTE.lanternWarm, 0.36 * fade);
-        g.strokeCircle(h.x, h.y, h.radius * 0.26);
+        this.strokeRingFast(g, h.x, h.y, h.radius * 0.98);
+        if (!isLow) {
+          g.lineStyle(1.1, PALETTE.lanternWarm, 0.36 * fade);
+          this.strokeRingFast(g, h.x, h.y, h.radius * 0.26);
+        }
       }
-      if (hTier >= 4) {
+      if (hTier >= 4 && !isLow) {
         const tickRot = this.renderTime * 0.45 + h.id * 0.7;
-        for (let k = 0; k < 8; k++) {
-          const ka = tickRot + (k / 8) * Math.PI * 2;
+        const tickCount = this.graphicsQuality === 'medium' ? 4 : 8;
+        for (let k = 0; k < tickCount; k++) {
+          const ka = tickRot + (k / tickCount) * Math.PI * 2;
           const cos = Math.cos(ka);
           const sin = Math.sin(ka);
           const r0 = h.radius * (k % 2 === 0 ? 0.86 : 0.91);
@@ -3521,15 +3787,15 @@ export class ArenaRenderer {
           g.lineBetween(h.x + cos * r0, h.y + sin * r0, h.x + cos * r1, h.y + sin * r1);
         }
         g.lineStyle(1.2, 0xfff3d6, 0.62 * fade);
-        g.strokeCircle(h.x, h.y, h.radius * 0.93);
+        this.strokeRingFast(g, h.x, h.y, h.radius * 0.93);
       }
 
       // Small central bronze incense-burner seal dot
       g.fillStyle(PALETTE.inkBlack, 0.85 * fade);
-      g.fillCircle(h.x, h.y, hTier >= 4 ? 8.5 : 7);
+      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 8.5 : 7);
       g.fillStyle(hTier >= 4 ? 0xfff3d6 : PALETTE.lanternWarm, 0.88 * fade);
-      g.fillCircle(h.x, h.y, hTier >= 4 ? 4.4 : 3.6);
-      if (hTier >= 4) {
+      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 4.4 : 3.6);
+      if (hTier >= 4 && !isLow) {
         this.drawFourPointStar(g, h.x, h.y, 7.5, PALETTE.lanternWarm, 0.84 * fade);
       }
     }
@@ -3548,11 +3814,11 @@ export class ArenaRenderer {
           const phase = e.bossPhase ?? 1;
           const rot = this.renderTime * (phase >= 3 ? 1.8 : phase === 2 ? 1.25 : 0.75);
           g.fillStyle(PALETTE.nightInk, 0.36);
-          g.fillCircle(e.x, e.y + 12, e.radius + 16);
+          this.fillDiscFast(g, e.x, e.y + 12, e.radius + 16);
           g.lineStyle(2.6, PALETTE.inkBlack, 0.68);
-          g.strokeCircle(e.x, e.y, e.radius + 12);
+          this.strokeRingFast(g, e.x, e.y, e.radius + 12);
           g.lineStyle(1.4, phase >= 2 ? DANGER_VERMILION : PALETTE.lanternWarm, phase >= 2 ? 0.62 : 0.38);
-          g.strokeCircle(e.x, e.y, e.radius + 6);
+          this.strokeRingFast(g, e.x, e.y, e.radius + 6);
 
           if (phase >= 2) {
             // Phase 2+: glowing crimson-ink fissures & outer segmented seal arcs
@@ -3587,11 +3853,11 @@ export class ArenaRenderer {
         if (e.kind === 'thousand_lantern_pavilion') {
           // Grounded ink courtyard shadow & lantern ritual ring beneath Thousand Lantern Pavilion
           g.fillStyle(PALETTE.nightInk, 0.3);
-          g.fillEllipse(e.x, e.y + 54, 152, 48);
+          this.fillEllipseFast(g, e.x, e.y + 54, 152, 48);
           g.lineStyle(2.4, PALETTE.inkBlack, 0.52);
-          g.strokeCircle(e.x, e.y, e.radius + 10);
+          this.strokeRingFast(g, e.x, e.y, e.radius + 10);
           g.lineStyle(1.4, PALETTE.lanternWarm, 0.45);
-          g.strokeCircle(e.x, e.y, e.radius + 6);
+          this.strokeRingFast(g, e.x, e.y, e.radius + 6);
           if ((e.bossPhase ?? 1) >= 2) {
             const rot = this.renderTime * 1.45;
             g.lineStyle(2.8, PALETTE.inkBlack, 0.72);
@@ -3602,7 +3868,7 @@ export class ArenaRenderer {
               g.strokePath();
             }
             g.lineStyle(1.8, PALETTE.lanternWarm, 0.76);
-            g.strokeCircle(e.x, e.y, e.radius + 15);
+            this.strokeRingFast(g, e.x, e.y, e.radius + 15);
           }
           continue;
         }
@@ -3694,11 +3960,11 @@ export class ArenaRenderer {
             const blink = 0.72 + Math.sin(this.renderTime * 36) * 0.26;
             const fillR = e.telegraphRadius * (0.2 + pct * 0.8);
             g.fillStyle(DANGER_VERMILION, 0.08 + pct * 0.16);
-            g.fillCircle(e.x, e.y, fillR);
+            this.fillDiscFast(g, e.x, e.y, fillR);
             g.lineStyle(2.6, DANGER_VERMILION, blink);
-            g.strokeCircle(e.x, e.y, e.telegraphRadius);
+            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius);
             g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
-            g.strokeCircle(e.x, e.y, fillR);
+            this.strokeRingFast(g, e.x, e.y, fillR);
           }
           break;
         }
@@ -3709,11 +3975,11 @@ export class ArenaRenderer {
             const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
             const fillR = e.telegraphRadius * (0.25 + pct * 0.75);
             g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
-            g.fillCircle(e.x, e.y, fillR);
+            this.fillDiscFast(g, e.x, e.y, fillR);
             g.lineStyle(3.0, DANGER_VERMILION, 0.9);
-            g.strokeCircle(e.x, e.y, e.telegraphRadius);
+            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius);
             g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
-            g.strokeCircle(e.x, e.y, fillR);
+            this.strokeRingFast(g, e.x, e.y, fillR);
           }
           break;
         }
@@ -3726,9 +3992,9 @@ export class ArenaRenderer {
             const ay = e.y + e.chargeDirY * (e.radius + 9);
             const ringR = Math.max(3, 14 * (1 - pct));
             g.lineStyle(2.0, DANGER_VERMILION, 0.92);
-            g.strokeCircle(ax, ay, ringR);
+            this.strokeRingFast(g, ax, ay, ringR, CIRCLE_LUT_8);
             g.fillStyle(0xffe7c8, 0.95);
-            g.fillCircle(ax, ay, 3.2);
+            this.fillDiamondFast(g, ax, ay, 3.4);
           }
           break;
         }
@@ -3941,9 +4207,9 @@ export class ArenaRenderer {
                 );
               }
               g.fillStyle(PALETTE.inkBlack, 0.72);
-              g.fillCircle(ln.x1, ln.y1, 5.2 + trackT * 2.0);
+              this.fillDiscFast(g, ln.x1, ln.y1, 5.2 + trackT * 2.0, CIRCLE_LUT_6);
               g.fillStyle(PALETTE.lanternWarm, 0.72 + trackT * 0.24);
-              g.fillCircle(ln.x1, ln.y1, 2.8 + trackT * 1.4);
+              this.fillDiamondFast(g, ln.x1, ln.y1, 3.0 + trackT * 1.4);
             } else {
               // Locked phase (>= 55% or Phase 2/3 Wave 2): heavy ink outline + solid vermilion + incandescent ivory core
               const lockT = isInkSeaWave2 ? p : clamp((p - 0.55) / 0.45, 0, 1);
@@ -3954,9 +4220,9 @@ export class ArenaRenderer {
               g.lineStyle(1.35 + lockT * 0.6, 0xfff3d6, 0.66 + lockT * 0.32);
               g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
               g.lineStyle(2.0, DANGER_VERMILION, 0.85 + lockT * 0.14);
-              g.strokeCircle(ln.x1, ln.y1, 7.5 + lockT * 3.0);
+              this.strokeRingFast(g, ln.x1, ln.y1, 7.5 + lockT * 3.0, CIRCLE_LUT_8);
               g.fillStyle(0xfff3d6, 0.9 + lockT * 0.1);
-              g.fillCircle(ln.x1, ln.y1, 3.4 + lockT * 1.4);
+              this.fillDiamondFast(g, ln.x1, ln.y1, 3.6 + lockT * 1.4);
             }
             continue;
           }
@@ -4145,9 +4411,9 @@ export class ArenaRenderer {
         // Align 12 spokes with exact Wave-1 firing angles (facingAngle + k*2π/12) tightening as release nears
         const twist = (1 - p) * 0.42;
         g.fillStyle(PALETTE.nightInk, 0.12 + p * 0.16);
-        g.fillCircle(bx, by, vortexR);
+        this.fillDiscFast(g, bx, by, vortexR);
         g.lineStyle(2.8 + p * 1.2, DANGER_VERMILION, 0.52 + p * 0.46);
-        g.strokeCircle(bx, by, vortexR);
+        this.strokeRingFast(g, bx, by, vortexR);
         g.lineStyle(1.6, PALETTE.lanternWarm, 0.5 + p * 0.42);
         const r0 = bossEntity.radius + 6;
         for (let k = 0; k < 12; k++) {
@@ -4163,7 +4429,7 @@ export class ArenaRenderer {
             const tipX = bx + Math.cos(tipA) * (vortexR + 4);
             const tipY = by + Math.sin(tipA) * (vortexR + 4);
             g.fillStyle(DANGER_VERMILION, 0.72 + (p - 0.65) * 0.75);
-            g.fillCircle(tipX, tipY, 3.0 + p * 1.4);
+            this.fillDiamondFast(g, tipX, tipY, 3.2 + p * 1.4);
           }
         }
         // Final 0.20s contracting release ring
@@ -4173,9 +4439,9 @@ export class ArenaRenderer {
           const imm = clamp((p - finalFrac) / (1 - finalFrac), 0, 1);
           const contractR = Math.max(bossEntity.radius + 8, vortexR * (1 - imm * 0.45));
           g.lineStyle(3.0, DANGER_VERMILION, 0.8 + imm * 0.2);
-          g.strokeCircle(bx, by, contractR);
+          this.strokeRingFast(g, bx, by, contractR);
           g.lineStyle(1.4, 0xfff3d6, 0.75 + imm * 0.25);
-          g.strokeCircle(bx, by, Math.max(10, contractR - 3));
+          this.strokeRingFast(g, bx, by, Math.max(10, contractR - 3));
         }
       } else if (boss.attackKind === 'summon_minions') {
         // Strict §7: ZERO danger vermilion (0xc8412d) on summon array — pure deep ink + warm lantern gold Bagua talisman sigils
@@ -4187,11 +4453,11 @@ export class ArenaRenderer {
         const rot = this.renderTime * 1.25;
 
         g.fillStyle(PALETTE.lanternWarm, 0.06 + p * 0.1);
-        g.fillCircle(bx, by, sealR);
+        this.fillDiscFast(g, bx, by, sealR);
         g.lineStyle(2.8, PALETTE.inkBlack, 0.62 + p * 0.3);
-        g.strokeCircle(bx, by, sealR);
+        this.strokeRingFast(g, bx, by, sealR);
         g.lineStyle(2.0, PALETTE.lanternWarm, 0.66 + p * 0.28);
-        g.strokeCircle(bx, by, innerR);
+        this.strokeRingFast(g, bx, by, innerR);
 
         // Rotating Bagua octagon frame + 8 trigram radial ticks
         g.lineStyle(1.7, PALETTE.inkBlack, 0.58 + p * 0.25);
@@ -4274,9 +4540,9 @@ export class ArenaRenderer {
 
             // Warm-gold landing glyph circle + ink talisman diamond
             g.fillStyle(PALETTE.lanternWarm, 0.16 + p * 0.24);
-            g.fillCircle(sx, sy, sigilR);
+            this.fillDiscFast(g, sx, sy, sigilR);
             g.lineStyle(2.0, PALETTE.lanternWarm, 0.72 + p * 0.26);
-            g.strokeCircle(sx, sy, sigilR);
+            this.strokeRingFast(g, sx, sy, sigilR);
             g.lineStyle(1.5, PALETTE.inkBlack, 0.74 + p * 0.2);
             const dR = sigilR * 0.58;
             g.beginPath();
@@ -4299,11 +4565,11 @@ export class ArenaRenderer {
         const isPhase3Trans = boss.phase >= 3;
         const waveR = bossEntity.radius + 18 + p * (isPhase3Trans ? 240 : 175);
         g.fillStyle(PALETTE.nightInk, (1 - p) * (isPhase3Trans ? 0.24 : 0.16));
-        g.fillCircle(bx, by, waveR);
+        this.fillDiscFast(g, bx, by, waveR);
         g.lineStyle(isPhase3Trans ? 5.6 : 4.2, PALETTE.inkBlack, (1 - p) * 0.94);
-        g.strokeCircle(bx, by, waveR);
+        this.strokeRingFast(g, bx, by, waveR);
         g.lineStyle(isPhase3Trans ? 3.2 : 2.4, PALETTE.lanternWarm, (1 - p) * 0.94);
-        g.strokeCircle(bx, by, Math.max(bossEntity.radius + 10, waveR * 0.84));
+        this.strokeRingFast(g, bx, by, Math.max(bossEntity.radius + 10, waveR * 0.84));
 
         // Night 14 Thousand Lantern Pavilion Phase 2 awakening choreography: 4-pillar warm-gold tethers + 8-ray lantern bloom
         if (boss.bossId === 'thousand_lantern_pavilion') {
@@ -4386,9 +4652,9 @@ export class ArenaRenderer {
               const nx = bx + Math.cos(a) * baguaR;
               const ny = by + Math.sin(a) * baguaR;
               g.fillStyle(EMBER_CINNABAR_FILL, 0.86);
-              g.fillCircle(nx, ny, 5.4);
+              this.fillDiscFast(g, nx, ny, 5.4, CIRCLE_LUT_6);
               g.fillStyle(0xfff3d6, 0.96);
-              g.fillCircle(nx, ny, 2.5);
+              this.fillDiamondFast(g, nx, ny, 2.7);
             }
           } else {
             const crackSpan = bossEntity.radius + 26 + p * 84;
@@ -4420,11 +4686,11 @@ export class ArenaRenderer {
         const shieldRot = this.renderTime * (isPhase3Trans ? 3.8 : 2.8);
         const pulse = 0.78 + 0.22 * Math.sin(this.renderTime * 24);
         g.fillStyle(PALETTE.lanternWarm, (isPhase3Trans ? 0.15 : 0.1) * pulse);
-        g.fillCircle(bx, by, shieldR);
+        this.fillDiscFast(g, bx, by, shieldR);
         g.lineStyle(3.4, PALETTE.lanternWarm, 0.94 * pulse);
-        g.strokeCircle(bx, by, shieldR);
+        this.strokeRingFast(g, bx, by, shieldR);
         g.lineStyle(1.7, 0xfff3d6, 0.85 * pulse);
-        g.strokeCircle(bx, by, outerShieldR);
+        this.strokeRingFast(g, bx, by, outerShieldR);
         for (let k = 0; k < 8; k++) {
           const a = shieldRot + (k / 8) * Math.PI * 2;
           const cos = Math.cos(a);
@@ -4470,11 +4736,11 @@ export class ArenaRenderer {
 
         // Soft luminous warm-gold opening aura
         g.fillStyle(PALETTE.lanternWarm, (0.1 + 0.06 * pulse) * fade);
-        g.fillCircle(bx, by, ringR);
+        this.fillDiscFast(g, bx, by, ringR);
 
         // Dark-ink calligraphic base contour
         g.lineStyle(2.8, PALETTE.inkBlack, 0.68 * fade);
-        g.strokeCircle(bx, by, ringR + 2);
+        this.strokeRingFast(g, bx, by, ringR + 2);
 
         // Six fractured warm-gold arc segments with crisp fracture gaps (裂纹破绽环)
         const crackCount = 6;
@@ -4669,10 +4935,12 @@ export class ArenaRenderer {
         const hitPunch = clamp((e.hitFlashTimer - 0.055) / 0.055, 0, 1);
         scaleX *= 1 + 0.24 * hitPunch;
         scaleY *= 1 - 0.19 * hitPunch;
-        const shudder =
-          Math.sin(this.renderTime * 95 + e.id * 2.1) * 2.4 * hitPunch;
-        drawX += shudder;
-        drawY -= 1.2 * hitPunch;
+        if (!this.isMotionReduced()) {
+          const shudder =
+            Math.sin(this.renderTime * 95 + e.id * 2.1) * 2.4 * hitPunch;
+          drawX += shudder;
+          drawY -= 1.2 * hitPunch;
+        }
       }
 
       sprite.setPosition(drawX, drawY);
@@ -4704,14 +4972,25 @@ export class ArenaRenderer {
         hpG.strokePath();
       } else if (e.burnTimer > 0) {
         visibleBurningCount += 1;
-        const sparkCount = visibleBurningCount > 60 ? 1 : 3;
+        const sparkCount =
+          this.graphicsQuality === 'low'
+            ? visibleBurningCount > 24
+              ? 0
+              : 1
+            : this.graphicsQuality === 'medium'
+              ? visibleBurningCount > 40
+                ? 1
+                : 2
+              : visibleBurningCount > 60
+                ? 1
+                : 3;
         const sparkR = e.radius + 3;
         for (let b = 0; b < sparkCount; b++) {
           const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
           const bx = e.x + Math.cos(ba) * sparkR;
           const by = e.y + Math.sin(ba) * sparkR - 3;
           hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
-          hpG.fillCircle(bx, by, b === 0 ? 2.4 : 2.9);
+          this.fillDiamondFast(hpG, bx, by, b === 0 ? 2.6 : 3.1);
         }
       }
 
@@ -5000,8 +5279,9 @@ export class ArenaRenderer {
     const recoilWave =
       recoilFrac > 0 ? Math.sin((1 - recoilFrac) * Math.PI) : 0;
     const recoilStr = recoilFrac > 0 ? this.bossHitRecoilStrength : 0;
+    const allowKineticJitter = !this.isMotionReduced();
     const hitstopJitterAmp =
-      this.hitstopTimer > 0 && recoilFrac > 0 ? 3.6 * recoilStr : 0;
+      allowKineticJitter && this.hitstopTimer > 0 && recoilFrac > 0 ? 3.6 * recoilStr : 0;
     const jitterX =
       hitstopJitterAmp > 0
         ? Math.sin(this.renderTime * 175) * hitstopJitterAmp
@@ -5021,11 +5301,11 @@ export class ArenaRenderer {
     let bodyRot = Math.sin(t * 1.6) * 0.035;
 
     if (inTransition) {
-      const tremor = Math.sin(this.renderTime * 46) * 3.8;
+      const tremor = allowKineticJitter ? Math.sin(this.renderTime * 46) * 3.8 : 0;
       bodyX += tremor;
       bodyY -= 14 * Math.sin(p * Math.PI);
-      bodyScale = (1.08 + Math.sin(this.renderTime * 38) * 0.045) * entScale;
-      bodyRot = Math.sin(this.renderTime * 28) * 0.06;
+      bodyScale = (1.08 + (allowKineticJitter ? Math.sin(this.renderTime * 38) * 0.045 : 0)) * entScale;
+      bodyRot = allowKineticJitter ? Math.sin(this.renderTime * 28) * 0.06 : 0;
     } else if (boss.attackKind === 'ink_verdict_ring') {
       bodyY -= p * 8;
       bodyScale = (1.0 + p * 0.08) * entScale;
@@ -5226,22 +5506,22 @@ export class ArenaRenderer {
       const ch = clamp(pil.chargeProgress, 0, 1);
       // Soft ground shadow & carved stone base pedestal
       g.fillStyle(PALETTE.nightInk, 0.28);
-      g.fillEllipse(pil.x, pil.y + 13, 38, 16);
+      this.fillEllipseFast(g, pil.x, pil.y + 13, 38, 16);
       g.fillStyle(PALETTE.ricePaper, 0.92);
-      g.fillCircle(pil.x, pil.y, 17);
+      this.fillDiscFast(g, pil.x, pil.y, 17);
       g.lineStyle(2.2, PALETTE.inkBlack, 0.88);
-      g.strokeCircle(pil.x, pil.y, 17);
+      this.strokeRingFast(g, pil.x, pil.y, 17);
       g.lineStyle(1.2, pil.lit ? PALETTE.lanternWarm : 0x6b5c49, pil.lit ? 0.85 : 0.4);
-      g.strokeCircle(pil.x, pil.y, 12);
+      this.strokeRingFast(g, pil.x, pil.y, 12);
 
       if (pil.lit) {
         const pulse = 0.55 + Math.sin(this.renderTime * 11 + i * 1.5) * 0.18;
         g.fillStyle(PALETTE.lanternWarm, 0.1 + ch * 0.16);
-        g.fillCircle(pil.x, pil.y, 24 + ch * 12);
+        this.fillDiscFast(g, pil.x, pil.y, 24 + ch * 12);
         if (ch > 0.05) {
           const shrinkR = Math.max(11, 34 - ch * 20);
           g.lineStyle(2.0, DANGER_VERMILION, (0.4 + ch * 0.52) * pulse);
-          g.strokeCircle(pil.x, pil.y, shrinkR);
+          this.strokeRingFast(g, pil.x, pil.y, shrinkR);
         }
       }
     }
@@ -5274,13 +5554,13 @@ export class ArenaRenderer {
         // Residual scorched ember bloom after detonation (0.35s clean fade, zero visual clutter)
         const fade = p;
         g.fillStyle(EMBER_CINNABAR_FILL, 0.16 * fade);
-        g.fillCircle(z.x, z.y, z.radius);
+        this.fillDiscFast(g, z.x, z.y, z.radius);
         g.fillStyle(PALETTE.lanternWarm, 0.12 * fade);
-        g.fillCircle(z.x, z.y, z.radius * 0.62);
+        this.fillDiscFast(g, z.x, z.y, z.radius * 0.62);
         g.lineStyle(2.2, PALETTE.inkBlack, 0.42 * fade);
-        g.strokeCircle(z.x, z.y, z.radius);
+        this.strokeRingFast(g, z.x, z.y, z.radius);
         g.lineStyle(1.6, PALETTE.lanternWarm, 0.72 * fade);
-        g.strokeCircle(z.x, z.y, z.radius * (0.72 + (1 - fade) * 0.25));
+        this.strokeRingFast(g, z.x, z.y, z.radius * (0.72 + (1 - fade) * 0.25));
       } else {
         // Telegraphing red-gold shrinking convergence ring (high contrast, translucent fill so player stays clear)
         const nearBurst = p > 0.82;
@@ -5290,17 +5570,17 @@ export class ArenaRenderer {
         const shrinkR = Math.max(12, z.radius * (1 - p * 0.86));
 
         g.fillStyle(DANGER_VERMILION, 0.05 + p * 0.11 + flashBoost * 0.4);
-        g.fillCircle(z.x, z.y, z.radius);
+        this.fillDiscFast(g, z.x, z.y, z.radius);
 
         // Outer crisp vermilion border + warm golden rim
         g.lineStyle(2.6, DANGER_VERMILION, 0.76 + p * 0.22);
-        g.strokeCircle(z.x, z.y, z.radius);
+        this.strokeRingFast(g, z.x, z.y, z.radius);
         g.lineStyle(1.4, PALETTE.lanternWarm, 0.55 + p * 0.35 + flashBoost);
-        g.strokeCircle(z.x, z.y, z.radius - 4);
+        this.strokeRingFast(g, z.x, z.y, z.radius - 4);
 
         // Shrinking golden-vermilion convergence countdown ring
         g.lineStyle(nearBurst ? 2.8 : 2.0, nearBurst ? 0xfff0cf : PALETTE.lanternWarm, 0.88);
-        g.strokeCircle(z.x, z.y, shrinkR);
+        this.strokeRingFast(g, z.x, z.y, shrinkR);
 
         // Four subtle ink-gold cardinal notches on perimeter for architectural rhythm
         g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
@@ -5390,16 +5670,11 @@ export class ArenaRenderer {
         g.lineStyle(1.8, PALETTE.inkBlack, 0.95);
         g.strokeRoundedRect(px - 7, py - 38, 14, 14, 3);
 
-        // Mini upturned flying eave cap
+        // Mini upturned flying eave cap (direct triangles, zero earcut)
         g.fillStyle(PALETTE.inkBlack, 0.98);
-        g.beginPath();
-        g.moveTo(px - 16, py - 37);
-        g.lineTo(px - 9, py - 43);
-        g.lineTo(px, py - 49);
-        g.lineTo(px + 9, py - 43);
-        g.lineTo(px + 16, py - 37);
-        g.closePath();
-        g.fillPath();
+        g.fillTriangle(px - 16, py - 37, px - 9, py - 43, px + 16, py - 37);
+        g.fillTriangle(px - 9, py - 43, px, py - 49, px + 9, py - 43);
+        g.fillTriangle(px - 9, py - 43, px + 9, py - 43, px + 16, py - 37);
 
         // Sympathetic golden-ivory resonance ring around pillar lantern when main pagoda takes heavy/expose blow
         if (pillarResonance) {
@@ -5409,18 +5684,18 @@ export class ArenaRenderer {
             this.bossHitIsExpose ? 0xfff3d6 : PALETTE.lanternWarm,
             recoilFrac * 0.88,
           );
-          g.strokeCircle(px, py - 31, resR);
+          this.strokeRingFast(g, px, py - 31, resR);
         }
 
         // Glowing vermilion-gold fire core when lit
         if (pil.lit) {
           const coreR = (4.2 + ch * 3.4) * flicker;
           g.fillStyle(DANGER_VERMILION, 0.45 + ch * 0.45);
-          g.fillCircle(px, py - 31, coreR + 3);
+          this.fillDiscFast(g, px, py - 31, coreR + 3, CIRCLE_LUT_6);
           g.fillStyle(PALETTE.lanternWarm, 0.98);
-          g.fillCircle(px, py - 31, coreR);
+          this.fillDiscFast(g, px, py - 31, coreR, CIRCLE_LUT_6);
           g.fillStyle(0xfff7df, 0.92);
-          g.fillCircle(px, py - 31, Math.max(1.8, coreR * 0.45));
+          this.fillDiamondFast(g, px, py - 31, Math.max(2.0, coreR * 0.48));
         }
       }
     }
@@ -5448,8 +5723,9 @@ export class ArenaRenderer {
     const hitFlash = heavyFlashActive || bossEntity.hitFlashTimer > 0.06;
     const isFrozen = bossEntity.frozenTimer > 0;
 
+    const allowKineticJitter = !this.isMotionReduced();
     const hitstopJitterAmp =
-      this.hitstopTimer > 0 && recoilFrac > 0 ? 3.8 * recoilStr : 0;
+      allowKineticJitter && this.hitstopTimer > 0 && recoilFrac > 0 ? 3.8 * recoilStr : 0;
     const jitterX =
       hitstopJitterAmp > 0
         ? Math.sin(this.renderTime * 175) * hitstopJitterAmp
@@ -5468,7 +5744,9 @@ export class ArenaRenderer {
       jitterY;
     if (inTransition) {
       const tp = clamp(boss.attackTelegraphProgress, 0, 1);
-      bx += Math.sin(this.renderTime * 48) * 3.6;
+      if (allowKineticJitter) {
+        bx += Math.sin(this.renderTime * 48) * 3.6;
+      }
       by -= Math.sin(tp * Math.PI) * 14;
       // Beat-2 「二重檐 · 四柱齐燃」 synchronized ignition burst at p >= 0.56
       if (
@@ -5598,18 +5876,18 @@ export class ArenaRenderer {
         Math.sin(this.renderTime * 5 + li) * 1.4 +
         swayY;
       g.fillStyle(DANGER_VERMILION, 0.9);
-      g.fillCircle(lx, ly, isPhase2 ? 5.2 : 4.2);
+      this.fillDiscFast(g, lx, ly, isPhase2 ? 5.2 : 4.2, CIRCLE_LUT_6);
       g.fillStyle(PALETTE.lanternWarm, 0.96);
-      g.fillCircle(lx, ly, isPhase2 ? 2.8 : 2.1);
+      this.fillDiamondFast(g, lx, ly, isPhase2 ? 3.0 : 2.3);
     }
 
     // Spire pearl (宝珠)
     g.fillStyle(DANGER_VERMILION, 0.55);
-    g.fillCircle(bx, by - 71, isPhase2 ? 9.5 : 7.0);
+    this.fillDiscFast(g, bx, by - 71, isPhase2 ? 9.5 : 7.0, CIRCLE_LUT_8);
     g.fillStyle(PALETTE.lanternWarm, 0.98);
-    g.fillCircle(bx, by - 71, isPhase2 ? 5.6 : 4.2);
+    this.fillDiscFast(g, bx, by - 71, isPhase2 ? 5.6 : 4.2, CIRCLE_LUT_6);
     g.fillStyle(0xfff7df, 0.95);
-    g.fillCircle(bx, by - 71, 2.2);
+    this.fillDiamondFast(g, bx, by - 71, 2.5);
 
     // F. Phase 2 Rotating Eight-Lantern Crown Halo
     if (isPhase2) {
@@ -5620,9 +5898,9 @@ export class ArenaRenderer {
         const hx = bx + Math.cos(a) * haloR;
         const hy = by - 12 + Math.sin(a) * (haloR * 0.56);
         g.fillStyle(DANGER_VERMILION, 0.52);
-        g.fillCircle(hx, hy, 5.4);
+        this.fillDiscFast(g, hx, hy, 5.4, CIRCLE_LUT_6);
         g.fillStyle(PALETTE.lanternWarm, 0.96);
-        g.fillCircle(hx, hy, 3.0);
+        this.fillDiamondFast(g, hx, hy, 3.2);
       }
     }
   }
@@ -5682,7 +5960,8 @@ export class ArenaRenderer {
       const waveT = this.renderTime * (phase >= 3 ? 3.8 : 2.8);
       const rimColor = phase >= 3 ? DANGER_VERMILION : phase === 2 ? 0xa33728 : PALETTE.inkBlack;
 
-      const hSegs = 24;
+      const q = this.graphicsQuality;
+      const hSegs = q === 'low' ? 8 : q === 'medium' ? 12 : 24;
       const hStep = safeW / hSegs;
       g.lineStyle(3.2, PALETTE.inkBlack, 0.9);
       for (let s = 0; s < hSegs; s++) {
@@ -5693,7 +5972,7 @@ export class ArenaRenderer {
         g.lineBetween(x0, safeMinY + off0, x1, safeMinY + off1);
         g.lineBetween(x0, safeMaxY - off0, x1, safeMaxY - off1);
       }
-      const vSegs = 16;
+      const vSegs = q === 'low' ? 6 : q === 'medium' ? 8 : 16;
       const vStep = safeH / vSegs;
       for (let s = 0; s < vSegs; s++) {
         const y0 = safeMinY + s * vStep;
@@ -5707,19 +5986,22 @@ export class ArenaRenderer {
       // Crisp inner highlight border framing the playable safe sanctuary
       g.lineStyle(2.0, rimColor, phase >= 2 ? 0.78 : 0.62);
       g.strokeRect(safeMinX, safeMinY, safeW, safeH);
-      g.lineStyle(1.1, PALETTE.lanternWarm, phase >= 3 ? 0.55 : 0.3);
-      g.strokeRect(safeMinX + 2, safeMinY + 2, Math.max(0, safeW - 4), Math.max(0, safeH - 4));
+      if (q !== 'low') {
+        g.lineStyle(1.1, PALETTE.lanternWarm, phase >= 3 ? 0.55 : 0.3);
+        g.strokeRect(safeMinX + 2, safeMinY + 2, Math.max(0, safeW - 4), Math.max(0, safeH - 4));
+      }
     }
 
     // 4. Advancing ink-tide dashed red-ink telegraph preview frame + inward surge chevrons
     if (targetInset > inset + 2) {
+      const q = this.graphicsQuality;
       const tMinX = wi + targetInset;
       const tMaxX = w - wi - targetInset;
       const tMinY = wi + targetInset;
       const tMaxY = h - wi - targetInset;
       const dashPulse = 0.56 + 0.38 * Math.sin(this.renderTime * 11);
-      const dashLen = 18;
-      const dashGap = 14;
+      const dashLen = q === 'low' ? 32 : q === 'medium' ? 24 : 18;
+      const dashGap = q === 'low' ? 32 : q === 'medium' ? 24 : 14;
       const stride = dashLen + dashGap;
 
       // Subtle translucent surge preview wash between current inset and targetInset
@@ -5751,32 +6033,34 @@ export class ArenaRenderer {
         g.lineBetween(tMaxX, y, tMaxX, yEnd);
       }
 
-      // Animated inward-pointing chevrons along all 4 advancing sides pointing toward safe center
-      const chevShift = ((this.renderTime * 44) % 24) - 8;
-      const chevHalf = 9;
-      const chevDepth = 8;
-      g.lineStyle(2.2, PALETTE.lanternWarm, 0.78 * dashPulse);
-      const hChevCount = 5;
-      const hChevSpan = tMaxX - tMinX;
-      for (let c = 1; c <= hChevCount; c++) {
-        const cx = tMinX + (hChevSpan * c) / (hChevCount + 1);
-        const topTipY = wi + inset + Math.min(bandDelta, 12 + chevShift);
-        const botTipY = h - wi - inset - Math.min(bandDelta, 12 + chevShift);
-        g.lineBetween(cx - chevHalf, topTipY - chevDepth, cx, topTipY);
-        g.lineBetween(cx + chevHalf, topTipY - chevDepth, cx, topTipY);
-        g.lineBetween(cx - chevHalf, botTipY + chevDepth, cx, botTipY);
-        g.lineBetween(cx + chevHalf, botTipY + chevDepth, cx, botTipY);
-      }
-      const vChevCount = 3;
-      const vChevSpan = tMaxY - tMinY;
-      for (let c = 1; c <= vChevCount; c++) {
-        const cy = tMinY + (vChevSpan * c) / (vChevCount + 1);
-        const leftTipX = wi + inset + Math.min(bandDelta, 12 + chevShift);
-        const rightTipX = w - wi - inset - Math.min(bandDelta, 12 + chevShift);
-        g.lineBetween(leftTipX - chevDepth, cy - chevHalf, leftTipX, cy);
-        g.lineBetween(leftTipX - chevDepth, cy + chevHalf, leftTipX, cy);
-        g.lineBetween(rightTipX + chevDepth, cy - chevHalf, rightTipX, cy);
-        g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
+      // Animated inward-pointing chevrons along all 4 advancing sides pointing toward safe center (skipped on low)
+      if (q !== 'low') {
+        const chevShift = ((this.renderTime * 44) % 24) - 8;
+        const chevHalf = 9;
+        const chevDepth = 8;
+        g.lineStyle(2.2, PALETTE.lanternWarm, 0.78 * dashPulse);
+        const hChevCount = q === 'medium' ? 3 : 5;
+        const hChevSpan = tMaxX - tMinX;
+        for (let c = 1; c <= hChevCount; c++) {
+          const cx = tMinX + (hChevSpan * c) / (hChevCount + 1);
+          const topTipY = wi + inset + Math.min(bandDelta, 12 + chevShift);
+          const botTipY = h - wi - inset - Math.min(bandDelta, 12 + chevShift);
+          g.lineBetween(cx - chevHalf, topTipY - chevDepth, cx, topTipY);
+          g.lineBetween(cx + chevHalf, topTipY - chevDepth, cx, topTipY);
+          g.lineBetween(cx - chevHalf, botTipY + chevDepth, cx, botTipY);
+          g.lineBetween(cx + chevHalf, botTipY + chevDepth, cx, botTipY);
+        }
+        const vChevCount = q === 'medium' ? 2 : 3;
+        const vChevSpan = tMaxY - tMinY;
+        for (let c = 1; c <= vChevCount; c++) {
+          const cy = tMinY + (vChevSpan * c) / (vChevCount + 1);
+          const leftTipX = wi + inset + Math.min(bandDelta, 12 + chevShift);
+          const rightTipX = w - wi - inset - Math.min(bandDelta, 12 + chevShift);
+          g.lineBetween(leftTipX - chevDepth, cy - chevHalf, leftTipX, cy);
+          g.lineBetween(leftTipX - chevDepth, cy + chevHalf, leftTipX, cy);
+          g.lineBetween(rightTipX + chevDepth, cy - chevHalf, rightTipX, cy);
+          g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
+        }
       }
     }
   }
@@ -5849,8 +6133,9 @@ export class ArenaRenderer {
     const r = bossEntity.radius * entScale;
     const atkProg = clamp(boss.attackTelegraphProgress, 0, 1);
 
+    const allowKineticJitter = !this.isMotionReduced();
     const hitstopJitterAmp =
-      this.hitstopTimer > 0 && recoilFrac > 0 ? 4.2 * recoilStr : 0;
+      allowKineticJitter && this.hitstopTimer > 0 && recoilFrac > 0 ? 4.2 * recoilStr : 0;
     const jitterX =
       hitstopJitterAmp > 0
         ? Math.sin(this.renderTime * 165) * hitstopJitterAmp
@@ -5868,7 +6153,9 @@ export class ArenaRenderer {
       this.bossHitRecoilDirY * bodyRecoilDist +
       jitterY;
     if (inTransition) {
-      bx += Math.sin(this.renderTime * (isPhase3 ? 64 : 52)) * (isPhase3 ? 4.8 : 3.8);
+      if (allowKineticJitter) {
+        bx += Math.sin(this.renderTime * (isPhase3 ? 64 : 52)) * (isPhase3 ? 4.8 : 3.8);
+      }
       by -= Math.sin(atkProg * Math.PI) * (isPhase3 ? 20 : 14);
       // Beat-2 「裂纸破墨」(P2) / 「墨海吞天」(P3) synchronized sea-surge slam at p >= 0.55
       if (
@@ -6003,7 +6290,7 @@ export class ArenaRenderer {
       g.lineStyle(isPhase3 ? 6.5 : 5, rimInk, 0.9);
       g.lineBetween(mx, my, tx, ty);
       g.fillStyle(bodyInk, 0.94);
-      g.fillCircle(tx, ty, isPhase3 ? 5.2 : 4.2);
+      this.fillDiscFast(g, tx, ty, isPhase3 ? 5.2 : 4.2, CIRCLE_LUT_6);
 
       if (isPhase2 || (recoilFrac > 0 && this.bossHitIsExpose)) {
         g.lineStyle(
@@ -6018,30 +6305,35 @@ export class ArenaRenderer {
     }
 
     // B. Colossal Concentric Ink Vortex Core (浓墨盘踞漩涡核心)
+    const isLowQ = this.graphicsQuality === 'low';
     g.fillStyle(bodyInk, 0.95);
-    g.fillCircle(bx, by, r * 0.88);
-    for (let lobe = 0; lobe < 6; lobe++) {
-      const la = -rot * 0.7 + (lobe / 6) * Math.PI * 2;
+    this.fillDiscFast(g, bx, by, r * 0.88);
+    const lobeCount = isLowQ ? 3 : this.graphicsQuality === 'medium' ? 4 : 6;
+    for (let lobe = 0; lobe < lobeCount; lobe++) {
+      const la = -rot * 0.7 + (lobe / lobeCount) * Math.PI * 2;
       const lx = bx + Math.cos(la) * (r * 0.44);
       const ly = by + Math.sin(la) * (r * 0.44);
       g.fillStyle(rimInk, 0.88);
-      g.fillCircle(lx, ly, r * 0.48 + Math.sin(t * 3.5 + lobe) * 3.5);
+      this.fillDiscFast(g, lx, ly, r * 0.48 + Math.sin(t * 3.5 + lobe) * 3.5);
     }
 
     // Swirling ink-wash vortex arcs inside body
+    const outerSwirls = isLowQ ? 2 : 4;
     g.lineStyle(2.6, PALETTE.ricePaper, isFrozen ? 0.7 : 0.34);
-    for (let s = 0; s < 4; s++) {
-      const a0 = rot + (s / 4) * Math.PI * 2;
+    for (let s = 0; s < outerSwirls; s++) {
+      const a0 = rot + (s / outerSwirls) * Math.PI * 2;
       g.beginPath();
       g.arc(bx, by, r * 0.68, a0, a0 + 0.85, false);
       g.strokePath();
     }
-    g.lineStyle(2.0, accentColor, isPhase3 ? 0.88 : isPhase2 ? 0.68 : 0.42);
-    for (let s = 0; s < 3; s++) {
-      const a0 = -rot * 1.2 + (s / 3) * Math.PI * 2;
-      g.beginPath();
-      g.arc(bx, by, r * 0.46, a0, a0 + 1.05, false);
-      g.strokePath();
+    if (!isLowQ) {
+      g.lineStyle(2.0, accentColor, isPhase3 ? 0.88 : isPhase2 ? 0.68 : 0.42);
+      for (let s = 0; s < 3; s++) {
+        const a0 = -rot * 1.2 + (s / 3) * Math.PI * 2;
+        g.beginPath();
+        g.arc(bx, by, r * 0.46, a0, a0 + 1.05, false);
+        g.strokePath();
+      }
     }
 
     // C. Phase 2+: Glowing Cinnabar Abyss Cracks (朱砂裂纹亮起, flares molten gold on heavy/expose recoil)
@@ -6073,17 +6365,18 @@ export class ArenaRenderer {
       const outerR = r + 14;
       const innerSealR = r * 0.78;
       g.lineStyle(2.2, PALETTE.lanternWarm, 0.88);
-      g.strokeCircle(bx, by, outerR);
+      this.strokeRingFast(g, bx, by, outerR);
       g.lineStyle(1.8, DANGER_VERMILION, 0.86);
-      g.strokeCircle(bx, by, innerSealR);
-      for (let k = 0; k < 8; k++) {
-        const a = -rot * 0.9 + (k / 8) * Math.PI * 2;
+      this.strokeRingFast(g, bx, by, innerSealR);
+      const sealOrbCount = isLowQ ? 4 : 8;
+      for (let k = 0; k < sealOrbCount; k++) {
+        const a = -rot * 0.9 + (k / sealOrbCount) * Math.PI * 2;
         const hx = bx + Math.cos(a) * outerR;
         const hy = by + Math.sin(a) * outerR;
         g.fillStyle(DANGER_VERMILION, 0.78);
-        g.fillCircle(hx, hy, 5.2);
+        this.fillDiscFast(g, hx, hy, 5.2, CIRCLE_LUT_6);
         g.fillStyle(PALETTE.lanternWarm, 0.98);
-        g.fillCircle(hx, hy, 2.8);
+        this.fillDiamondFast(g, hx, hy, 3.0);
       }
     }
 
@@ -6094,11 +6387,12 @@ export class ArenaRenderer {
     const eyeR = (isPhase3 ? 22 : isPhase2 ? 19 : 16.5) * (1 + eyeShock * 0.12);
 
     g.fillStyle(DANGER_VERMILION, isPhase2 ? 0.92 : 0.75);
-    g.fillCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR);
+    this.fillDiscFast(g, bx + lookX * 0.4, by + lookY * 0.4, eyeR);
     g.fillStyle(PALETTE.lanternWarm, 0.96);
-    g.fillCircle(bx + lookX * 0.65, by + lookY * 0.65, eyeR * 0.66);
+    this.fillDiscFast(g, bx + lookX * 0.65, by + lookY * 0.65, eyeR * 0.66);
     g.fillStyle(0xfff5d8, 0.94);
-    g.fillCircle(
+    this.fillDiscFast(
+      g,
       bx + lookX * 0.75,
       by + lookY * 0.75,
       eyeR * (0.34 + eyeShock * 0.14),
@@ -6109,12 +6403,12 @@ export class ArenaRenderer {
     const py = by + lookY;
     const pupilW = (isPhase3 ? 7.2 : 6.0) * (1 - eyeShock * 0.42);
     g.fillStyle(PALETTE.nightInk, 0.98);
-    g.fillEllipse(px, py, pupilW, eyeR * (1.12 - eyeShock * 0.18));
+    this.fillEllipseFast(g, px, py, pupilW, eyeR * (1.12 - eyeShock * 0.18), CIRCLE_LUT_8);
     g.lineStyle(1.8, PALETTE.inkBlack, 0.95);
-    g.strokeCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR + 2);
+    this.strokeRingFast(g, bx + lookX * 0.4, by + lookY * 0.4, eyeR + 2);
     if (eyeShock > 0.12) {
       g.lineStyle(2.4, 0xfff3d6, eyeShock * 0.92);
-      g.strokeCircle(bx + lookX * 0.4, by + lookY * 0.4, eyeR + 5 + (1 - eyeShock) * 8);
+      this.strokeRingFast(g, bx + lookX * 0.4, by + lookY * 0.4, eyeR + 5 + (1 - eyeShock) * 8);
     }
   }
 
@@ -6293,58 +6587,60 @@ export class ArenaRenderer {
 
     const ringR = player.radius + 9;
     g.lineStyle(1.3, PALETTE.inkBlack, 0.24);
-    g.strokeCircle(px, py, ringR);
+    this.strokeRingFast(g, px, py, ringR);
 
     g.lineStyle(2.4, PALETTE.inkBlack, 0.65);
     g.beginPath();
     g.arc(px, py, ringR, facingAngle - 0.34, facingAngle + 0.34, false);
     g.strokePath();
 
-    // Subtle walker-specific ambient charm/orbit motif (strictly non-danger colors per §7)
-    const wStyle = this.currentWalkerStyle;
-    const t = this.renderTime;
-    const orbitR = player.radius + 14;
-    for (let m = 0; m < 2; m++) {
-      const phase = m * Math.PI;
-      if (wStyle.ambientMotif === 'shadow_ribbons') {
-        const a = t * 1.9 + phase;
-        const ox = px + Math.cos(a) * orbitR;
-        const oy = py + Math.sin(a) * (orbitR * 0.85);
-        const tx = px + Math.cos(a - 0.42) * (orbitR + 3);
-        const ty = py + Math.sin(a - 0.42) * (orbitR * 0.85 + 2);
-        g.lineStyle(2.0, wStyle.ambientColor, 0.56);
-        g.lineBetween(tx, ty, ox, oy);
-      } else if (wStyle.ambientMotif === 'frost_petals') {
-        const a = t * 1.45 + phase;
-        const ox = px + Math.cos(a) * orbitR;
-        const oy = py + Math.sin(a) * orbitR;
-        g.lineStyle(1.4, wStyle.ambientColor, 0.62);
-        g.lineBetween(ox - 2.6, oy, ox + 2.6, oy);
-        g.lineBetween(ox, oy - 2.6, ox, oy + 2.6);
-      } else if (wStyle.ambientMotif === 'scroll_ash') {
-        const a = t * 1.7 + phase;
-        const ox = px + Math.cos(a) * (orbitR - 1);
-        const oy = py + Math.sin(a) * (orbitR * 0.82) - Math.abs(Math.sin(t * 2.4 + phase)) * 4;
-        g.fillStyle(wStyle.ambientColor, 0.58);
-        g.fillCircle(ox, oy, 2.0);
-      } else if (wStyle.ambientMotif === 'thunder_beads') {
-        const a = t * 2.9 + phase;
-        const ox = px + Math.cos(a) * orbitR;
-        const oy = py + Math.sin(a) * orbitR;
-        g.fillStyle(wStyle.ambientColor, 0.72);
-        g.fillCircle(ox, oy, 2.2);
-      } else if (wStyle.ambientMotif === 'coin_pips') {
-        const a = t * 2.1 + phase;
-        const ox = px + Math.cos(a) * orbitR;
-        const oy = py + Math.sin(a) * orbitR;
-        g.lineStyle(1.4, wStyle.ambientColor, 0.65);
-        g.strokeCircle(ox, oy, 2.6);
-      } else {
-        const a = t * 1.55 + phase;
-        const ox = px + Math.cos(a) * (orbitR - 1);
-        const oy = py + Math.sin(a) * (orbitR * 0.86);
-        g.fillStyle(wStyle.ambientColor, 0.5);
-        g.fillCircle(ox, oy, 1.8);
+    // Subtle walker-specific ambient charm/orbit motif (strictly non-danger colors per §7; skipped on low)
+    if (this.graphicsQuality !== 'low') {
+      const wStyle = this.currentWalkerStyle;
+      const t = this.renderTime;
+      const orbitR = player.radius + 14;
+      for (let m = 0; m < 2; m++) {
+        const phase = m * Math.PI;
+        if (wStyle.ambientMotif === 'shadow_ribbons') {
+          const a = t * 1.9 + phase;
+          const ox = px + Math.cos(a) * orbitR;
+          const oy = py + Math.sin(a) * (orbitR * 0.85);
+          const tx = px + Math.cos(a - 0.42) * (orbitR + 3);
+          const ty = py + Math.sin(a - 0.42) * (orbitR * 0.85 + 2);
+          g.lineStyle(2.0, wStyle.ambientColor, 0.56);
+          g.lineBetween(tx, ty, ox, oy);
+        } else if (wStyle.ambientMotif === 'frost_petals') {
+          const a = t * 1.45 + phase;
+          const ox = px + Math.cos(a) * orbitR;
+          const oy = py + Math.sin(a) * orbitR;
+          g.lineStyle(1.4, wStyle.ambientColor, 0.62);
+          g.lineBetween(ox - 2.6, oy, ox + 2.6, oy);
+          g.lineBetween(ox, oy - 2.6, ox, oy + 2.6);
+        } else if (wStyle.ambientMotif === 'scroll_ash') {
+          const a = t * 1.7 + phase;
+          const ox = px + Math.cos(a) * (orbitR - 1);
+          const oy = py + Math.sin(a) * (orbitR * 0.82) - Math.abs(Math.sin(t * 2.4 + phase)) * 4;
+          g.fillStyle(wStyle.ambientColor, 0.58);
+          this.fillDiamondFast(g, ox, oy, 2.2);
+        } else if (wStyle.ambientMotif === 'thunder_beads') {
+          const a = t * 2.9 + phase;
+          const ox = px + Math.cos(a) * orbitR;
+          const oy = py + Math.sin(a) * orbitR;
+          g.fillStyle(wStyle.ambientColor, 0.72);
+          this.fillDiamondFast(g, ox, oy, 2.4);
+        } else if (wStyle.ambientMotif === 'coin_pips') {
+          const a = t * 2.1 + phase;
+          const ox = px + Math.cos(a) * orbitR;
+          const oy = py + Math.sin(a) * orbitR;
+          g.lineStyle(1.4, wStyle.ambientColor, 0.65);
+          this.strokeRingFast(g, ox, oy, 2.6, CIRCLE_LUT_6);
+        } else {
+          const a = t * 1.55 + phase;
+          const ox = px + Math.cos(a) * (orbitR - 1);
+          const oy = py + Math.sin(a) * (orbitR * 0.86);
+          g.fillStyle(wStyle.ambientColor, 0.5);
+          this.fillDiamondFast(g, ox, oy, 2.0);
+        }
       }
     }
 
@@ -6359,11 +6655,11 @@ export class ArenaRenderer {
       const recharging = i === player.dashCharges;
 
       g.fillStyle(PALETTE.nightInk, 0.78);
-      g.fillCircle(cx, pipY, 4.2);
+      this.fillDiscFast(g, cx, pipY, 4.2, CIRCLE_LUT_6);
 
       if (charged) {
         g.fillStyle(PALETTE.lanternWarm, 0.98);
-        g.fillCircle(cx, pipY, 2.9);
+        this.fillDiscFast(g, cx, pipY, 2.9, CIRCLE_LUT_6);
       } else if (recharging && player.dashRechargeTime > 0) {
         const pct = clamp(player.dashRechargeTimer / player.dashRechargeTime, 0, 1);
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.88);
@@ -6379,7 +6675,7 @@ export class ArenaRenderer {
         g.strokePath();
       } else {
         g.fillStyle(PALETTE.ricePaper, 0.32);
-        g.fillCircle(cx, pipY, 2.1);
+        this.fillDiamondFast(g, cx, pipY, 2.2);
       }
     }
   }
@@ -6397,63 +6693,74 @@ export class ArenaRenderer {
     const g = this.fxGraphics;
     g.clear();
 
-    // Stretching swoosh magnet trails on magnetized ink drops pulling into the player
-    for (let i = 0; i < drops.length; i++) {
-      const d = drops[i];
-      if (!d.magnetized) continue;
-      const spdSq = d.vx * d.vx + d.vy * d.vy;
-      if (spdSq < 1225) continue;
-      const spd = Math.sqrt(spdSq);
-      const nx = d.vx / spd;
-      const ny = d.vy / spd;
-      const trailLen = clamp(spd * 0.065, 10, 32);
-      const tx = d.x - nx * trailLen;
-      const ty = d.y - ny * trailLen;
+    const q = this.graphicsQuality;
+    const isLow = q === 'low';
 
-      g.lineStyle(4.2, PALETTE.inkBlack, 0.48);
-      g.lineBetween(tx, ty, d.x, d.y);
-      g.lineStyle(1.6, PALETTE.lanternWarm, 0.72);
-      g.lineBetween(
-        d.x - nx * (trailLen * 0.75),
-        d.y - ny * (trailLen * 0.75),
-        d.x + (player.x - d.x) * 0.08,
-        d.y + (player.y - d.y) * 0.08,
-      );
+    // Stretching swoosh magnet trails on magnetized ink drops pulling into the player (skipped on low)
+    if (!isLow) {
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        if (!d.magnetized) continue;
+        const spdSq = d.vx * d.vx + d.vy * d.vy;
+        if (spdSq < 1225) continue;
+        const spd = Math.sqrt(spdSq);
+        const nx = d.vx / spd;
+        const ny = d.vy / spd;
+        const trailLen = clamp(spd * 0.065, 10, 32);
+        const tx = d.x - nx * trailLen;
+        const ty = d.y - ny * trailLen;
+
+        g.lineStyle(4.2, PALETTE.inkBlack, 0.48);
+        g.lineBetween(tx, ty, d.x, d.y);
+        if (q === 'high') {
+          g.lineStyle(1.6, PALETTE.lanternWarm, 0.72);
+          g.lineBetween(
+            d.x - nx * (trailLen * 0.75),
+            d.y - ny * (trailLen * 0.75),
+            d.x + (player.x - d.x) * 0.08,
+            d.y + (player.y - d.y) * 0.08,
+          );
+        }
+      }
     }
 
     // Subtle warm golden wind orbit trails & T3/T4 gilded rims for paper_umbrella orbitals
     for (let i = 0; i < orbitals.length; i++) {
       const orb = orbitals[i];
       const oTier = orb.weaponTier ?? orb.tier ?? 1;
-      const orbitR = Math.hypot(orb.x - player.x, orb.y - player.y);
-      if (orbitR > 8) {
-        const trailSpan = oTier >= 4 ? 0.96 : oTier >= 3 ? 0.78 : 0.62;
-        g.lineStyle(
-          oTier >= 4 ? 2.8 : oTier >= 3 ? 2.3 : 1.8,
-          PALETTE.lanternWarm,
-          oTier >= 3 ? 0.62 : 0.42,
-        );
-        g.beginPath();
-        g.arc(player.x, player.y, orbitR, orb.angle - trailSpan, orb.angle, false);
-        g.strokePath();
-        g.lineStyle(1.1, PALETTE.inkBlack, 0.25);
-        g.beginPath();
-        g.arc(player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, false);
-        g.strokePath();
-        if (oTier >= 4) {
-          g.lineStyle(1.6, 0xfff3d6, 0.78);
+      if (!isLow) {
+        const orbitR = Math.hypot(orb.x - player.x, orb.y - player.y);
+        if (orbitR > 8) {
+          const trailSpan = oTier >= 4 ? 0.96 : oTier >= 3 ? 0.78 : 0.62;
+          g.lineStyle(
+            oTier >= 4 ? 2.8 : oTier >= 3 ? 2.3 : 1.8,
+            PALETTE.lanternWarm,
+            oTier >= 3 ? 0.62 : 0.42,
+          );
           g.beginPath();
-          g.arc(player.x, player.y, orbitR - 2, orb.angle - 0.85, orb.angle, false);
+          g.arc(player.x, player.y, orbitR, orb.angle - trailSpan, orb.angle, false);
           g.strokePath();
+          if (q === 'high') {
+            g.lineStyle(1.1, PALETTE.inkBlack, 0.25);
+            g.beginPath();
+            g.arc(player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, false);
+            g.strokePath();
+            if (oTier >= 4) {
+              g.lineStyle(1.6, 0xfff3d6, 0.78);
+              g.beginPath();
+              g.arc(player.x, player.y, orbitR - 2, orb.angle - 0.85, orb.angle, false);
+              g.strokePath();
+            }
+          }
         }
       }
       if (oTier >= 3) {
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.82);
-        g.strokeCircle(orb.x, orb.y, orb.radius + 3.5);
+        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 3.5);
       }
-      if (oTier >= 4) {
+      if (oTier >= 4 && !isLow) {
         g.lineStyle(1.3, 0xfff3d6, 0.78);
-        g.strokeCircle(orb.x, orb.y, orb.radius + 5.8);
+        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 5.8);
         this.drawFourPointStar(g, orb.x, orb.y, 7.2, 0xfff3d6, 0.9);
       }
     }
@@ -6578,13 +6885,13 @@ export class ArenaRenderer {
       const sy = this.bossPhaseSealRingY;
 
       g.fillStyle(this.bossPhaseSealRingColor, fade * 0.12);
-      g.fillCircle(sx, sy, curR * 0.92);
+      this.fillDiscFast(g, sx, sy, curR * 0.92);
       g.lineStyle(6.0 * fade + 1.4, this.bossPhaseSealRingColor, fade * 0.96);
-      g.strokeCircle(sx, sy, curR);
+      this.strokeRingFast(g, sx, sy, curR);
       g.lineStyle(3.2 * fade + 0.9, PALETTE.inkBlack, fade * 0.86);
-      g.strokeCircle(sx, sy, curR * 0.85);
+      this.strokeRingFast(g, sx, sy, curR * 0.85);
       g.lineStyle(1.8 * fade + 0.4, 0xfff3d6, fade * 0.78);
-      g.strokeCircle(sx, sy, curR * 1.05);
+      this.strokeRingFast(g, sx, sy, curR * 1.05);
       for (let k = 0; k < 8; k++) {
         const a = (k / 8) * Math.PI * 2 + tSeal * 0.25;
         const r0 = curR * 0.74;
@@ -6630,9 +6937,13 @@ export class ArenaRenderer {
         continue;
       }
       const pTier = proj.owner === 'player' ? (proj.weaponTier ?? 1) : 1;
+      if (isLow && !proj.reflected) {
+        continue;
+      }
       const hasBaseTrail =
         proj.reflected === true ||
-        (proj.owner === 'player' &&
+        (q === 'high' &&
+          proj.owner === 'player' &&
           (proj.weaponId === 'ink_bolt' || proj.weaponId === 'abacus_bead'));
       if (!hasBaseTrail && pTier < 3) {
         continue;
@@ -6646,31 +6957,37 @@ export class ArenaRenderer {
       if (proj.reflected) {
         g.lineStyle(4.5, PALETTE.lanternWarm, 0.65);
         g.lineBetween(proj.x - nx * 26, proj.y - ny * 26, proj.x, proj.y);
-        g.lineStyle(1.8, 0xfff8df, 0.9);
-        g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
-      } else {
-        if (proj.weaponId === 'ink_bolt') {
-          g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
-          g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
-        } else if (proj.weaponId === 'abacus_bead') {
-          g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
+        if (!isLow) {
+          g.lineStyle(1.8, 0xfff8df, 0.9);
           g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+        }
+      } else {
+        if (q === 'high') {
+          if (proj.weaponId === 'ink_bolt') {
+            g.lineStyle(2.4, PALETTE.inkBlack, 0.45);
+            g.lineBetween(proj.x - nx * 24, proj.y - ny * 24, proj.x, proj.y);
+          } else if (proj.weaponId === 'abacus_bead') {
+            g.lineStyle(2.2, PALETTE.lanternWarm, 0.52);
+            g.lineBetween(proj.x - nx * 16, proj.y - ny * 16, proj.x, proj.y);
+          }
         }
 
         if (pTier >= 3) {
           const trailLen = pTier >= 4 ? 32 : 24;
-          const px = -ny;
-          const py = nx;
-          // Warm gold calligraphy wake + slender jet-ink flank streak
+          // Warm gold calligraphy wake + slender jet-ink flank streak (flank high-only)
           g.lineStyle(pTier >= 4 ? 3.2 : 2.5, PALETTE.lanternWarm, pTier >= 4 ? 0.78 : 0.64);
           g.lineBetween(proj.x - nx * trailLen, proj.y - ny * trailLen, proj.x, proj.y);
-          g.lineStyle(1.3, PALETTE.inkBlack, 0.36);
-          g.lineBetween(
-            proj.x - nx * (trailLen * 0.82) + px * 2.4,
-            proj.y - ny * (trailLen * 0.82) + py * 2.4,
-            proj.x + px * 1.4,
-            proj.y + py * 1.4,
-          );
+          if (q === 'high') {
+            const px = -ny;
+            const py = nx;
+            g.lineStyle(1.3, PALETTE.inkBlack, 0.36);
+            g.lineBetween(
+              proj.x - nx * (trailLen * 0.82) + px * 2.4,
+              proj.y - ny * (trailLen * 0.82) + py * 2.4,
+              proj.x + px * 1.4,
+              proj.y + py * 1.4,
+            );
+          }
         }
 
         if (pTier >= 4) {
@@ -6678,16 +6995,18 @@ export class ArenaRenderer {
           // Incandescent ivory-gold core streak + crisp 4-point mastery star glint
           g.lineStyle(1.6, 0xfff3d6, 0.92);
           g.lineBetween(proj.x - nx * 20, proj.y - ny * 20, proj.x, proj.y);
-          this.drawFourPointStar(g, proj.x, proj.y, 6.2, 0xfff3d6, 0.92);
-          if (proj.weaponId !== 'lantern_flame') {
-            // Gracefully shed outer ring stroke above 32 on-screen T4 projectiles to keep 60Hz vertex budget flat
-            if (onScreenT4ProjCount <= 32) {
-              g.lineStyle(1.2, PALETTE.lanternWarm, 0.65);
-              g.strokeCircle(proj.x, proj.y, proj.radius + 3.5);
+          if (q === 'high') {
+            this.drawFourPointStar(g, proj.x, proj.y, 6.2, 0xfff3d6, 0.92);
+            if (proj.weaponId !== 'lantern_flame') {
+              // Gracefully shed outer ring stroke above 32 on-screen T4 projectiles to keep 60Hz vertex budget flat
+              if (onScreenT4ProjCount <= 32) {
+                g.lineStyle(1.2, PALETTE.lanternWarm, 0.65);
+                this.strokeRingFast(g, proj.x, proj.y, proj.radius + 3.5, CIRCLE_LUT_10);
+              }
+            } else {
+              g.fillStyle(0xfff3d6, 0.88);
+              this.fillDiamondFast(g, proj.x, proj.y, 3.8);
             }
-          } else {
-            g.fillStyle(0xfff3d6, 0.88);
-            g.fillCircle(proj.x, proj.y, 3.6);
           }
         }
       }
@@ -6746,25 +7065,28 @@ export class ArenaRenderer {
         case 'thunder': {
           // 1. Vivid amber-gold flash wash + bold 16/20-vertex jagged sawtooth thunder ring
           const thunderDeep = 0xc97f0a;
+          const isLowQ = this.graphicsQuality === 'low';
           g.fillStyle(cb.primaryColor, fade * 0.16);
-          g.fillCircle(cx, cy, curR * 0.92);
+          this.fillDiscFast(g, cx, cy, curR * 0.92);
 
           const teeth = tier >= 3 ? 20 : 16;
           const baseRot = cb.seedAngle + t * 0.25;
           // Crisp dark-ink backing stroke so amber sawtooth pops vividly off warm rice paper
-          g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.82);
-          g.beginPath();
-          for (let k = 0; k <= teeth; k++) {
-            const idx = k % teeth;
-            const a = baseRot + (idx / teeth) * Math.PI * 2;
-            const rad = idx % 2 === 0 ? curR * 1.11 : curR * 0.84;
-            const px = cx + Math.cos(a) * rad;
-            const py = cy + Math.sin(a) * rad;
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+          if (!isLowQ) {
+            g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.82);
+            g.beginPath();
+            for (let k = 0; k <= teeth; k++) {
+              const idx = k % teeth;
+              const a = baseRot + (idx / teeth) * Math.PI * 2;
+              const rad = idx % 2 === 0 ? curR * 1.11 : curR * 0.84;
+              const px = cx + Math.cos(a) * rad;
+              const py = cy + Math.sin(a) * rad;
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
           }
-          g.closePath();
-          g.strokePath();
 
           g.lineStyle(5.0 * fade + 1.4, cb.primaryColor, fade * 0.99);
           g.beginPath();
@@ -6791,9 +7113,11 @@ export class ArenaRenderer {
             const ym = cy + Math.sin(a + bend) * (curR * 0.78);
             const x1 = cx + Math.cos(a - bend * 0.5) * (curR * 1.26);
             const y1 = cy + Math.sin(a - bend * 0.5) * (curR * 1.26);
-            g.lineStyle(5.6 * fade + 1.2, PALETTE.inkBlack, fade * 0.78);
-            g.lineBetween(x0, y0, xm, ym);
-            g.lineBetween(xm, ym, x1, y1);
+            if (!isLowQ) {
+              g.lineStyle(5.6 * fade + 1.2, PALETTE.inkBlack, fade * 0.78);
+              g.lineBetween(x0, y0, xm, ym);
+              g.lineBetween(xm, ym, x1, y1);
+            }
             g.lineStyle(3.6 * fade + 1.0, thunderDeep, fade * 0.98);
             g.lineBetween(x0, y0, xm, ym);
             g.lineBetween(xm, ym, x1, y1);
@@ -6821,20 +7145,22 @@ export class ArenaRenderer {
         }
 
         case 'frost': {
-          // 1. Crisp glacial teal wash + razor-sharp rotating hexagonal frost-crystal ring
+          // 1. Crisp glacial teal wash + razor-sharp rotating hexagonal frost-crystal ring (direct triangle fan, zero earcut)
           const frostDeep = 0x1d708a;
           const hexRot = cb.seedAngle * 0.3 + t * 0.32;
           g.fillStyle(cb.primaryColor, fade * 0.16);
-          g.beginPath();
-          for (let k = 0; k < 6; k++) {
+          const hx0 = cx + Math.cos(hexRot) * curR;
+          const hy0 = cy + Math.sin(hexRot) * curR;
+          let hpx = cx + Math.cos(hexRot + Math.PI / 3) * curR;
+          let hpy = cy + Math.sin(hexRot + Math.PI / 3) * curR;
+          for (let k = 2; k < 6; k++) {
             const a = hexRot + (k / 6) * Math.PI * 2;
-            const px = cx + Math.cos(a) * curR;
-            const py = cy + Math.sin(a) * curR;
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+            const hnx = cx + Math.cos(a) * curR;
+            const hny = cy + Math.sin(a) * curR;
+            g.fillTriangle(hx0, hy0, hpx, hpy, hnx, hny);
+            hpx = hnx;
+            hpy = hny;
           }
-          g.closePath();
-          g.fillPath();
 
           g.lineStyle(7.2 * fade + 1.6, frostDeep, fade * 0.92);
           g.beginPath();
@@ -6848,17 +7174,19 @@ export class ArenaRenderer {
           g.closePath();
           g.strokePath();
 
-          g.lineStyle(3.2 * fade + 0.8, cb.secondaryColor, fade * 0.96);
-          g.beginPath();
-          for (let k = 0; k <= 6; k++) {
-            const a = hexRot + ((k % 6) / 6) * Math.PI * 2;
-            const px = cx + Math.cos(a) * (curR * 0.93);
-            const py = cy + Math.sin(a) * (curR * 0.93);
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+          if (this.graphicsQuality !== 'low') {
+            g.lineStyle(3.2 * fade + 0.8, cb.secondaryColor, fade * 0.96);
+            g.beginPath();
+            for (let k = 0; k <= 6; k++) {
+              const a = hexRot + ((k % 6) / 6) * Math.PI * 2;
+              const px = cx + Math.cos(a) * (curR * 0.93);
+              const py = cy + Math.sin(a) * (curR * 0.93);
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
           }
-          g.closePath();
-          g.strokePath();
 
           // 2. 6 bold crystalline V-barbed snowflake branches extending cleanly beyond hex corners
           for (let k = 0; k < 6; k++) {
@@ -6875,7 +7203,8 @@ export class ArenaRenderer {
             g.lineBetween(x0, y0, xTip, yTip);
 
             // Double V-barbs at 68% and 94% radius for unmistakable snowflake silhouette
-            for (let b = 0; b < 2; b++) {
+            const barbPasses = this.graphicsQuality === 'low' ? 1 : 2;
+            for (let b = 0; b < barbPasses; b++) {
               const frac = b === 0 ? 0.68 : 0.94;
               const bx = cx + cosA * (curR * frac);
               const by = cy + sinA * (curR * frac);
@@ -6895,9 +7224,9 @@ export class ArenaRenderer {
               );
             }
             g.fillStyle(frostDeep, fade * 0.96);
-            g.fillCircle(xTip, yTip, 4.4 * fade + 1.2);
+            this.fillDiamondFast(g, xTip, yTip, 4.6 * fade + 1.2);
             g.fillStyle(cb.highlightColor, fade * 0.98);
-            g.fillCircle(xTip, yTip, 2.2 * fade + 0.7);
+            this.fillDiamondFast(g, xTip, yTip, 2.4 * fade + 0.7);
           }
 
           // 3. Tier 2+ interlocking inner 6-point hexagram frost star (六芒冰星)
@@ -6925,8 +7254,9 @@ export class ArenaRenderer {
           // 1. Rich royal ink-violet halo + sweeping twin opposing crescent moon slash arcs
           const shadowDeep = 0x5c2b99;
           const rot = cb.seedAngle + t * 0.85;
+          const isLowQ = this.graphicsQuality === 'low';
           g.fillStyle(shadowDeep, fade * 0.14);
-          g.fillCircle(cx, cy, curR * 0.88);
+          this.fillDiscFast(g, cx, cy, curR * 0.88);
 
           for (let c = 0; c < 2; c++) {
             const aStart = rot + c * Math.PI;
@@ -6942,10 +7272,12 @@ export class ArenaRenderer {
             g.arc(cx, cy, curR * 0.93, aStart + 0.06, aEnd - 0.06, false);
             g.strokePath();
             // Luminous lilac razor highlight
-            g.lineStyle(2.4 * fade + 0.6, cb.highlightColor, fade * 0.96);
-            g.beginPath();
-            g.arc(cx, cy, curR * 0.86, aStart + 0.16, aEnd - 0.16, false);
-            g.strokePath();
+            if (!isLowQ) {
+              g.lineStyle(2.4 * fade + 0.6, cb.highlightColor, fade * 0.96);
+              g.beginPath();
+              g.arc(cx, cy, curR * 0.86, aStart + 0.16, aEnd - 0.16, false);
+              g.strokePath();
+            }
           }
 
           // 2. Razor calligraphic X-cross ink-blade cuts (4 blades, or 8 blades at Tier 3+)
@@ -6964,14 +7296,16 @@ export class ArenaRenderer {
             g.lineBetween(x0, y0, x1, y1);
             g.lineStyle((isMajor ? 3.0 : 1.9) * fade + 0.7, shadowDeep, fade * 0.98);
             g.lineBetween(x0, y0, x1, y1);
-            g.lineStyle(1.3 * fade + 0.3, cb.highlightColor, fade * 0.92);
-            g.lineBetween(x0, y0, x1, y1);
+            if (!isLowQ) {
+              g.lineStyle(1.3 * fade + 0.3, cb.highlightColor, fade * 0.92);
+              g.lineBetween(x0, y0, x1, y1);
+            }
           }
 
           // 3. Tier 2+ inner shadow crescent seal ring
           if (tier >= 2) {
             g.lineStyle(3.2 * fade + 0.8, shadowDeep, fade * 0.9);
-            g.strokeCircle(cx, cy, curR * 0.56);
+            this.strokeRingFast(g, cx, cy, curR * 0.56);
           }
           break;
         }
@@ -6980,41 +7314,46 @@ export class ArenaRenderer {
           // 1. Rich cinnabar inner lotus wash + scorched-amber & warm lantern-gold 8-petal blazing lotus
           // (Strict §7 compliance: ZERO danger-red outer strokes — outer strokes are scorched amber/gold + ink!)
           const emberAmberStroke = 0xd96b1f;
+          const isLowQ = this.graphicsQuality === 'low';
           const lotusRot = cb.seedAngle * 0.35 + t * 0.28;
           const petals = 8;
+          const totalVerts = petals * 2;
           g.fillStyle(cb.secondaryColor, fade * 0.2);
-          g.beginPath();
-          for (let k = 0; k < petals * 2; k++) {
-            const a = lotusRot + (k / (petals * 2)) * Math.PI * 2;
-            const rad = k % 2 === 0 ? curR * 1.14 : curR * 0.72;
-            const px = cx + Math.cos(a) * rad;
-            const py = cy + Math.sin(a) * rad;
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+          let pvx = cx + Math.cos(lotusRot) * (curR * 1.14);
+          let pvy = cy + Math.sin(lotusRot) * (curR * 1.14);
+          for (let k = 1; k <= totalVerts; k++) {
+            const idx = k % totalVerts;
+            const a = lotusRot + (idx / totalVerts) * Math.PI * 2;
+            const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
+            const nvx = cx + Math.cos(a) * rad;
+            const nvy = cy + Math.sin(a) * rad;
+            g.fillTriangle(cx, cy, pvx, pvy, nvx, nvy);
+            pvx = nvx;
+            pvy = nvy;
           }
-          g.closePath();
-          g.fillPath();
 
           // Crisp dark-ink backing + vibrant scorched-amber + lantern-gold 8-petal lotus
-          g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.78);
-          g.beginPath();
-          for (let k = 0; k <= petals * 2; k++) {
-            const idx = k % (petals * 2);
-            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
-            const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
-            const px = cx + Math.cos(a) * rad;
-            const py = cy + Math.sin(a) * rad;
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+          if (!isLowQ) {
+            g.lineStyle(7.6 * fade + 1.8, PALETTE.inkBlack, fade * 0.78);
+            g.beginPath();
+            for (let k = 0; k <= totalVerts; k++) {
+              const idx = k % totalVerts;
+              const a = lotusRot + (idx / totalVerts) * Math.PI * 2;
+              const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
+              const px = cx + Math.cos(a) * rad;
+              const py = cy + Math.sin(a) * rad;
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
           }
-          g.closePath();
-          g.strokePath();
 
           g.lineStyle(5.2 * fade + 1.4, emberAmberStroke, fade * 0.98);
           g.beginPath();
-          for (let k = 0; k <= petals * 2; k++) {
-            const idx = k % (petals * 2);
-            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
+          for (let k = 0; k <= totalVerts; k++) {
+            const idx = k % totalVerts;
+            const a = lotusRot + (idx / totalVerts) * Math.PI * 2;
             const rad = idx % 2 === 0 ? curR * 1.14 : curR * 0.72;
             const px = cx + Math.cos(a) * rad;
             const py = cy + Math.sin(a) * rad;
@@ -7024,19 +7363,21 @@ export class ArenaRenderer {
           g.closePath();
           g.strokePath();
 
-          g.lineStyle(2.4 * fade + 0.6, cb.primaryColor, fade * 0.98);
-          g.beginPath();
-          for (let k = 0; k <= petals * 2; k++) {
-            const idx = k % (petals * 2);
-            const a = lotusRot + (idx / (petals * 2)) * Math.PI * 2;
-            const rad = idx % 2 === 0 ? curR * 1.04 : curR * 0.66;
-            const px = cx + Math.cos(a) * rad;
-            const py = cy + Math.sin(a) * rad;
-            if (k === 0) g.moveTo(px, py);
-            else g.lineTo(px, py);
+          if (!isLowQ) {
+            g.lineStyle(2.4 * fade + 0.6, cb.primaryColor, fade * 0.98);
+            g.beginPath();
+            for (let k = 0; k <= totalVerts; k++) {
+              const idx = k % totalVerts;
+              const a = lotusRot + (idx / totalVerts) * Math.PI * 2;
+              const rad = idx % 2 === 0 ? curR * 1.04 : curR * 0.66;
+              const px = cx + Math.cos(a) * rad;
+              const py = cy + Math.sin(a) * rad;
+              if (k === 0) g.moveTo(px, py);
+              else g.lineTo(px, py);
+            }
+            g.closePath();
+            g.strokePath();
           }
-          g.closePath();
-          g.strokePath();
 
           // 2. Radiant flame needles shooting off all 8 lotus tips
           for (let k = 0; k < petals; k++) {
@@ -7047,23 +7388,28 @@ export class ArenaRenderer {
             const y1 = cy + Math.sin(a) * (curR * 1.28);
             g.lineStyle(3.4 * fade + 0.9, emberAmberStroke, fade * 0.96);
             g.lineBetween(x0, y0, x1, y1);
-            g.lineStyle(1.6 * fade + 0.4, cb.highlightColor, fade * 0.95);
-            g.lineBetween(x0, y0, x1, y1);
+            if (!isLowQ) {
+              g.lineStyle(1.6 * fade + 0.4, cb.highlightColor, fade * 0.95);
+              g.lineBetween(x0, y0, x1, y1);
+            }
           }
 
           // 3. Tier 2+ inner golden ember halo
           if (tier >= 2) {
             const innerR = curR * 0.6;
             g.lineStyle(3.2 * fade + 0.8, emberAmberStroke, fade * 0.92);
-            g.strokeCircle(cx, cy, innerR);
-            g.lineStyle(1.8 * fade + 0.5, cb.highlightColor, fade * 0.92);
-            g.strokeCircle(cx, cy, innerR * 0.88);
+            this.strokeRingFast(g, cx, cy, innerR);
+            if (!isLowQ) {
+              g.lineStyle(1.8 * fade + 0.5, cb.highlightColor, fade * 0.92);
+              this.strokeRingFast(g, cx, cy, innerR * 0.88);
+            }
           }
           break;
         }
 
         case 'fusion': {
           // 1. Twin-element saturated strokes + 12 alternating interlocking twin-lotus petals (双色并蒂莲瓣)
+          const isLowQ = this.graphicsQuality === 'low';
           const deepen = (c: number): number =>
             c === PALETTE.lanternWarm
               ? 0xd96b1f
@@ -7080,9 +7426,9 @@ export class ArenaRenderer {
           const petals = 12;
 
           g.fillStyle(colA, fade * 0.11);
-          g.fillCircle(cx, cy, curR * 0.98);
+          this.fillDiscFast(g, cx, cy, curR * 0.98);
           g.fillStyle(colB, fade * 0.11);
-          g.fillCircle(cx, cy, curR * 0.74);
+          this.fillDiscFast(g, cx, cy, curR * 0.74);
 
           const halfStep = Math.PI / petals;
           for (let k = 0; k < petals; k++) {
@@ -7098,32 +7444,38 @@ export class ArenaRenderer {
             g.fillStyle(color, fade * 0.22);
             g.fillTriangle(xL, yL, xTip, yTip, xR, yR);
             // Crisp dark-ink + vivid twin-element petal border
-            g.lineStyle(6.4 * fade + 1.4, PALETTE.inkBlack, fade * 0.72);
-            g.lineBetween(xL, yL, xTip, yTip);
-            g.lineBetween(xTip, yTip, xR, yR);
+            if (!isLowQ) {
+              g.lineStyle(6.4 * fade + 1.4, PALETTE.inkBlack, fade * 0.72);
+              g.lineBetween(xL, yL, xTip, yTip);
+              g.lineBetween(xTip, yTip, xR, yR);
+            }
             g.lineStyle(4.4 * fade + 1.2, color, fade * 0.99);
             g.lineBetween(xL, yL, xTip, yTip);
             g.lineBetween(xTip, yTip, xR, yR);
             g.fillStyle(cb.highlightColor, fade * 0.98);
-            g.fillCircle(xTip, yTip, 3.4 * fade + 1.0);
+            this.fillDiamondFast(g, xTip, yTip, 3.6 * fade + 1.0);
           }
 
           // 2. Twin opposing Taiji yin-yang harmonic swirl arcs (双素太极流转双弧) + jewel beads
           const taijiR = curR * 0.72;
           const arcSpan = 2.65;
-          g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
-          g.beginPath();
-          g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
-          g.strokePath();
+          if (!isLowQ) {
+            g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
+            g.beginPath();
+            g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
+            g.strokePath();
+          }
           g.lineStyle(6.0 * fade + 1.6, colA, fade * 0.99);
           g.beginPath();
           g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
           g.strokePath();
 
-          g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
-          g.beginPath();
-          g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
-          g.strokePath();
+          if (!isLowQ) {
+            g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
+            g.beginPath();
+            g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
+            g.strokePath();
+          }
           g.lineStyle(6.0 * fade + 1.6, colB, fade * 0.99);
           g.beginPath();
           g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
@@ -7134,20 +7486,22 @@ export class ArenaRenderer {
           const head2X = cx + Math.cos(rot + Math.PI + arcSpan) * taijiR;
           const head2Y = cy + Math.sin(rot + Math.PI + arcSpan) * taijiR;
           g.fillStyle(colA, fade * 0.98);
-          g.fillCircle(head1X, head1Y, 6.2 * fade + 1.8);
+          this.fillDiscFast(g, head1X, head1Y, 6.2 * fade + 1.8, CIRCLE_LUT_8);
           g.fillStyle(cb.highlightColor, fade * 0.98);
-          g.fillCircle(head1X, head1Y, 3.2 * fade + 1.0);
+          this.fillDiamondFast(g, head1X, head1Y, 3.4 * fade + 1.0);
           g.fillStyle(colB, fade * 0.98);
-          g.fillCircle(head2X, head2Y, 6.2 * fade + 1.8);
+          this.fillDiscFast(g, head2X, head2Y, 6.2 * fade + 1.8, CIRCLE_LUT_8);
           g.fillStyle(cb.highlightColor, fade * 0.98);
-          g.fillCircle(head2X, head2Y, 3.2 * fade + 1.0);
-          g.lineStyle(2.0 * fade + 0.5, PALETTE.inkBlack, fade * 0.9);
-          g.strokeCircle(head1X, head1Y, 6.5 * fade + 1.9);
-          g.strokeCircle(head2X, head2Y, 6.5 * fade + 1.9);
+          this.fillDiamondFast(g, head2X, head2Y, 3.4 * fade + 1.0);
+          if (!isLowQ) {
+            g.lineStyle(2.0 * fade + 0.5, PALETTE.inkBlack, fade * 0.9);
+            this.strokeRingFast(g, head1X, head1Y, 6.5 * fade + 1.9, CIRCLE_LUT_8);
+            this.strokeRingFast(g, head2X, head2Y, 6.5 * fade + 1.9, CIRCLE_LUT_8);
+          }
 
           // 3. Outer crisp ink + luminous harmonic ring
           g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.72);
-          g.strokeCircle(cx, cy, curR * 0.98);
+          this.strokeRingFast(g, cx, cy, curR * 0.98);
           break;
         }
       }
@@ -7198,7 +7552,7 @@ export class ArenaRenderer {
           const ringColor = isEmber ? PALETTE.lanternWarm : sp.color;
           const slashLen = r * 0.92;
           g.fillStyle(sp.color, fade * 0.28);
-          g.fillCircle(sp.x, sp.y, r * 0.45);
+          this.fillDiscFast(g, sp.x, sp.y, r * 0.45);
           g.lineStyle(2.8 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
           g.lineBetween(
             sp.x - cos * slashLen * 0.4,
@@ -7216,7 +7570,7 @@ export class ArenaRenderer {
           const starLen = r * 1.08;
           const sideLen = r * 0.64;
           g.fillStyle(0xfff3d6, fade * 0.78);
-          g.fillCircle(sp.x, sp.y, Math.max(4, r * 0.26 * (1 - t * 0.4)));
+          this.fillDiscFast(g, sp.x, sp.y, Math.max(4, r * 0.26 * (1 - t * 0.4)), CIRCLE_LUT_8);
           g.lineStyle(3.8 * fade + 1.0, PALETTE.lanternWarm, fade * 0.96);
           g.lineBetween(
             sp.x - cos * starLen,
@@ -7744,21 +8098,24 @@ export class ArenaRenderer {
       case 'bronze_bell': {
         // Expanding double warm bronze-gold harmonic sonic rings + crisp ink inner ripple
         const bTier = sw.weaponTier ?? 1;
+        const isLow = this.graphicsQuality === 'low';
         g.fillStyle(PALETTE.lanternWarm, fade * (bTier >= 4 ? 0.14 : 0.1));
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(4.8 * fade + 1.2, 0xd9a72b, fade * 0.94);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.2 * fade + 0.8, PALETTE.lanternWarm, fade * 0.85);
-        g.strokeCircle(sw.x, sw.y, curR * 0.8);
-        g.lineStyle(1.4, PALETTE.inkBlack, fade * 0.55);
-        g.strokeCircle(sw.x, sw.y, curR * 0.64);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8);
+        if (!isLow) {
+          g.lineStyle(1.4, PALETTE.inkBlack, fade * 0.55);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.64);
+        }
 
-        if (bTier >= 3) {
+        if (bTier >= 3 && !isLow) {
           // T3: concentric warm-gold outer filigree + crisp ink resonance ring & 4 cardinal ticks
           g.lineStyle(2.4 * fade + 0.6, PALETTE.lanternWarm, fade * 0.86);
-          g.strokeCircle(sw.x, sw.y, curR * 1.04);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 1.04);
           g.lineStyle(1.5, PALETTE.inkBlack, fade * 0.62);
-          g.strokeCircle(sw.x, sw.y, curR * 0.9);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.9);
           for (let c = 0; c < 4; c++) {
             const a = (c / 4) * Math.PI * 2 + t * 0.5;
             const cos = Math.cos(a);
@@ -7772,10 +8129,10 @@ export class ArenaRenderer {
             );
           }
         }
-        if (bTier >= 4) {
+        if (bTier >= 4 && !isLow) {
           // T4: incandescent ivory-gold crest ring + 4 cardinal 4-point star glints
           g.lineStyle(2.2 * fade + 0.6, 0xfff3d6, fade * 0.92);
-          g.strokeCircle(sw.x, sw.y, curR * 0.96);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.96);
           for (let c = 0; c < 4; c++) {
             const a = (c / 4) * Math.PI * 2 + Math.PI * 0.25 + t * 0.4;
             this.drawFourPointStar(
@@ -7795,7 +8152,7 @@ export class ArenaRenderer {
         // §7 compliant pure filled cinnabar flame blossom (ZERO red/orange outer stroke ring!)
         this.drawEmberFlameBurst(g, sw.x, sw.y, sw.radius, t, fade, sw.id);
         const eTier = sw.weaponTier ?? 1;
-        if (eTier >= 3) {
+        if (eTier >= 3 && this.graphicsQuality !== 'low') {
           // T3/T4: radiant warm-gold ink sparks (strictly gold/ivory, zero red strokes!)
           for (let k = 0; k < 6; k++) {
             const a = (k / 6) * Math.PI * 2 + sw.id * 0.5 + t * 0.45;
@@ -7810,7 +8167,7 @@ export class ArenaRenderer {
             );
           }
         }
-        if (eTier >= 4) {
+        if (eTier >= 4 && this.graphicsQuality !== 'low') {
           this.drawFourPointStar(g, sw.x, sw.y, 12 * fade + 3, 0xfff3d6, fade * 0.95);
         }
         break;
@@ -7820,31 +8177,31 @@ export class ArenaRenderer {
       case 'inkstone_slam': {
         // Enemy danger shockwave: bold vermilion danger ring + ink shockwave dust
         g.fillStyle(DANGER_VERMILION, fade * 0.18);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(5.2 * fade + 1.4, DANGER_VERMILION, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
-        g.strokeCircle(sw.x, sw.y, curR * 0.76);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.76);
         break;
       }
 
       case 'gong_pulse': {
         // Watchman haste gong wave: pale warm gold + ink harmonic double ring
         g.lineStyle(3.2 * fade + 1.0, 0xd9a72b, fade * 0.78);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(1.6, PALETTE.inkBlack, fade * 0.42);
-        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.84);
         break;
       }
 
       case 'ink_seal_pulse': {
         // Ink Seal overflow burst: pine-soot dark ink wash + crisp ink-black & lavender-ink ripple (zero red danger cue)
         g.fillStyle(0x353038, fade * 0.14);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(4.2 * fade + 1.2, PALETTE.inkBlack, fade * 0.88);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.2 * fade + 0.8, 0xb8a6c9, fade * 0.82);
-        g.strokeCircle(sw.x, sw.y, curR * 0.82);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
         break;
       }
 
@@ -7865,22 +8222,24 @@ export class ArenaRenderer {
           this.spawnInkBurst(sw.x, sw.y, 4, EMBER_CINNABAR_FILL, 185, 0.65, 10);
         }
         g.fillStyle(DANGER_VERMILION, fade * 0.17);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(5.2 * fade + 1.5, DANGER_VERMILION, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.8 * fade + 0.9, PALETTE.lanternWarm, fade * 0.92);
-        g.strokeCircle(sw.x, sw.y, curR * 0.82);
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2 + t * 0.45;
-          const r0 = curR * 0.72;
-          const r1 = curR * 1.04;
-          g.lineStyle(2.0 * fade + 0.6, PALETTE.lanternWarm, fade * 0.8);
-          g.lineBetween(
-            sw.x + Math.cos(a) * r0,
-            sw.y + Math.sin(a) * r0,
-            sw.x + Math.cos(a) * r1,
-            sw.y + Math.sin(a) * r1,
-          );
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
+        if (this.graphicsQuality !== 'low') {
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2 + t * 0.45;
+            const r0 = curR * 0.72;
+            const r1 = curR * 1.04;
+            g.lineStyle(2.0 * fade + 0.6, PALETTE.lanternWarm, fade * 0.8);
+            g.lineBetween(
+              sw.x + Math.cos(a) * r0,
+              sw.y + Math.sin(a) * r0,
+              sw.x + Math.cos(a) * r1,
+              sw.y + Math.sin(a) * r1,
+            );
+          }
         }
         break;
       }
@@ -7902,22 +8261,24 @@ export class ArenaRenderer {
           this.spawnInkBurst(sw.x, sw.y, 5, DANGER_VERMILION, 200, 0.72, 12);
         }
         g.fillStyle(PALETTE.nightInk, fade * 0.24);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(5.6 * fade + 1.6, DANGER_VERMILION, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(3.4 * fade + 1.0, PALETTE.inkBlack, fade * 0.9);
-        g.strokeCircle(sw.x, sw.y, curR * 0.84);
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2 - t * 0.55;
-          const r0 = curR * 0.7;
-          const r1 = curR * 1.05;
-          g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
-          g.lineBetween(
-            sw.x + Math.cos(a) * r0,
-            sw.y + Math.sin(a) * r0,
-            sw.x + Math.cos(a) * r1,
-            sw.y + Math.sin(a) * r1,
-          );
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.84);
+        if (this.graphicsQuality !== 'low') {
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2 - t * 0.55;
+            const r0 = curR * 0.7;
+            const r1 = curR * 1.05;
+            g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+            g.lineBetween(
+              sw.x + Math.cos(a) * r0,
+              sw.y + Math.sin(a) * r0,
+              sw.x + Math.cos(a) * r1,
+              sw.y + Math.sin(a) * r1,
+            );
+          }
         }
         break;
       }
@@ -7942,11 +8303,11 @@ export class ArenaRenderer {
           );
         }
         g.fillStyle(PALETTE.lanternWarm, fade * 0.2);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(5.2 * fade + 1.4, PALETTE.lanternWarm, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.8);
-        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.84);
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * Math.PI * 2 + t * 0.5;
           const r0 = curR * 0.72;
@@ -7985,13 +8346,13 @@ export class ArenaRenderer {
           );
         }
         g.fillStyle(WELLSPRING_JADE, fade * 0.22);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(5.6 * fade + 1.5, WELLSPRING_JADE, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, fade * 0.9);
-        g.strokeCircle(sw.x, sw.y, curR * 0.9);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.9);
         g.lineStyle(2.2 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
-        g.strokeCircle(sw.x, sw.y, curR * 0.8);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8);
         for (let k = 0; k < 12; k++) {
           const a = (k / 12) * Math.PI * 2 + t * 0.55;
           const r0 = curR * 0.7;
@@ -8025,11 +8386,11 @@ export class ArenaRenderer {
           this.spawnInkBurst(sw.x, sw.y, 6, EMBER_CINNABAR_FILL, 210, 0.78, 14);
         }
         g.fillStyle(DANGER_VERMILION, fade * 0.16);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(6.0 * fade + 1.6, DANGER_VERMILION, fade * 0.96);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(3.4 * fade + 1.0, PALETTE.inkBlack, fade * 0.85);
-        g.strokeCircle(sw.x, sw.y, curR * 0.86);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.86);
         for (let k = 0; k < 12; k++) {
           const a = (k / 12) * Math.PI * 2 + t * 0.35;
           const r0 = curR * 0.76;
@@ -8048,13 +8409,13 @@ export class ArenaRenderer {
       case 'boss_phase_burst': {
         // Phase 2 transition shockwave: dramatic dual-ring ink-black & radiant lantern-gold pulse
         g.fillStyle(PALETTE.nightInk, fade * 0.16);
-        g.fillCircle(sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR);
         g.lineStyle(7.2 * fade + 1.8, PALETTE.inkBlack, fade * 0.95);
-        g.strokeCircle(sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
         g.lineStyle(3.8 * fade + 1.2, PALETTE.lanternWarm, fade * 0.94);
-        g.strokeCircle(sw.x, sw.y, curR * 0.84);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.84);
         g.lineStyle(1.8 * fade + 0.6, 0xfff3d6, fade * 0.82);
-        g.strokeCircle(sw.x, sw.y, curR * 0.68);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.68);
         break;
       }
     }
@@ -8150,22 +8511,26 @@ export class ArenaRenderer {
     fade: number,
     seed: number,
   ): void {
+    const q = this.graphicsQuality;
+    const isLow = q === 'low';
     const easeOut = 1 - (1 - t) * (1 - t);
     const r = maxR * (0.28 + 0.72 * easeOut);
 
-    // 1. Soft warm ink-smoke wash (irregular overlapping ink-soot halos, zero stroke)
+    // 1. Soft warm ink-smoke wash (irregular overlapping ink-soot halos, zero stroke, zero earcut)
     g.fillStyle(0x2b1c17, fade * 0.14);
-    g.fillCircle(cx, cy, r * 0.94);
-    for (let s = 0; s < 3; s++) {
-      const sa = seed * 1.13 + (s / 3) * Math.PI * 2 + t * 0.25;
-      const sx = cx + Math.cos(sa) * (r * 0.22);
-      const sy = cy + Math.sin(sa) * (r * 0.22);
-      g.fillStyle(0x3a241b, fade * 0.1);
-      g.fillCircle(sx, sy, r * (0.68 + (s % 2) * 0.14));
+    this.fillDiscFast(g, cx, cy, r * 0.94);
+    if (q === 'high') {
+      for (let s = 0; s < 3; s++) {
+        const sa = seed * 1.13 + (s / 3) * Math.PI * 2 + t * 0.25;
+        const sx = cx + Math.cos(sa) * (r * 0.22);
+        const sy = cy + Math.sin(sa) * (r * 0.22);
+        g.fillStyle(0x3a241b, fade * 0.1);
+        this.fillDiscFast(g, sx, sy, r * (0.68 + (s % 2) * 0.14));
+      }
     }
 
     // 2. Outer irregular cinnabar (#C8412D) sumi-e flame tongues licking outward
-    const outerTongues = 7;
+    const outerTongues = isLow ? 5 : q === 'medium' ? 6 : 7;
     for (let i = 0; i < outerTongues; i++) {
       const jitter = Math.sin(seed * 3.1 + i * 2.37) * 0.16;
       const angle = (i / outerTongues) * Math.PI * 2 + seed * 0.67 + jitter + t * 0.24;
@@ -8186,7 +8551,7 @@ export class ArenaRenderer {
     }
 
     // 3. Secondary inner deep-vermilion flame petals for layered ink-brush volume
-    const innerTongues = 5;
+    const innerTongues = isLow ? 0 : q === 'medium' ? 3 : 5;
     for (let i = 0; i < innerTongues; i++) {
       const angle =
         (i / innerTongues) * Math.PI * 2 + seed * 1.19 + 0.38 - t * 0.18;
@@ -8207,7 +8572,7 @@ export class ArenaRenderer {
     }
 
     // 4. Incandescent warm lantern core (#F2B35B / #FFF3D6)
-    const coreTongues = 5;
+    const coreTongues = isLow ? 3 : q === 'medium' ? 3 : 5;
     for (let i = 0; i < coreTongues; i++) {
       const angle = (i / coreTongues) * Math.PI * 2 + seed * 0.53 + t * 0.32;
       this.drawFlameTongue(
@@ -8226,12 +8591,12 @@ export class ArenaRenderer {
 
     const coreFlashR = r * clamp(0.29 - t * 0.12, 0.11, 0.29);
     g.fillStyle(PALETTE.lanternWarm, fade * 0.62);
-    g.fillCircle(cx, cy, coreFlashR * 1.45);
+    this.fillDiscFast(g, cx, cy, coreFlashR * 1.45);
     g.fillStyle(0xfff3d6, fade * 0.95);
-    g.fillCircle(cx, cy, coreFlashR);
+    this.fillDiscFast(g, cx, cy, coreFlashR);
 
-    // 5. Outward-flung jet-ink smoke dots & "飞白" pale spark embers (12 deterministic particles)
-    const particleCount = 12;
+    // 5. Outward-flung jet-ink smoke dots & "飞白" pale spark embers (zero earcut)
+    const particleCount = isLow ? 0 : q === 'medium' ? 6 : 12;
     for (let i = 0; i < particleCount; i++) {
       const a = seed * 1.73 + i * 2.39996 + t * (i % 2 === 0 ? 0.2 : -0.15);
       const speedVar = 0.68 + ((i * 7 + seed) % 5) * 0.13;
@@ -8243,27 +8608,30 @@ export class ArenaRenderer {
       if (i % 2 === 0) {
         // Ink-black soot flecks
         g.fillStyle(PALETTE.inkBlack, fade * 0.72);
-        g.fillCircle(px, py, size * 1.15);
+        this.fillDiamondFast(g, px, py, size * 1.25);
       } else {
-        // Dry-brush pale spark & lantern-gold ember flecks
+        // Dry-brush pale spark & lantern-gold ember flecks (direct 2 triangles, zero earcut)
         const sparkColor = i % 4 === 1 ? 0xfff3d6 : PALETTE.lanternWarm;
         const cos = Math.cos(a);
         const sin = Math.sin(a);
         const perpX = -sin;
         const perpY = cos;
+        const tipX = px + cos * size * 1.9;
+        const tipY = py + sin * size * 1.9;
+        const rightX = px + perpX * size * 0.75;
+        const rightY = py + perpY * size * 0.75;
+        const backX = px - cos * size * 1.1;
+        const backY = py - sin * size * 1.1;
+        const leftX = px - perpX * size * 0.75;
+        const leftY = py - perpY * size * 0.75;
         g.fillStyle(sparkColor, fade * 0.92);
-        g.beginPath();
-        g.moveTo(px + cos * size * 1.9, py + sin * size * 1.9);
-        g.lineTo(px + perpX * size * 0.75, py + perpY * size * 0.75);
-        g.lineTo(px - cos * size * 1.1, py - sin * size * 1.1);
-        g.lineTo(px - perpX * size * 0.75, py - perpY * size * 0.75);
-        g.closePath();
-        g.fillPath();
+        g.fillTriangle(tipX, tipY, rightX, rightY, backX, backY);
+        g.fillTriangle(tipX, tipY, backX, backY, leftX, leftY);
       }
     }
   }
 
-  /** Hoisted helper: draw an organic filled calligraphic flame tongue polygon (zero strokes / zero closures). */
+  /** Hoisted helper: draw an organic filled calligraphic flame tongue via 5 direct triangles (zero earcut / zero closures). */
   private drawFlameTongue(
     g: Phaser.GameObjects.Graphics,
     cx: number,
@@ -8296,17 +8664,25 @@ export class ArenaRenderer {
     const tx = cx + cos * tipDist + perpX * swayTip;
     const ty = cy + sin * tipDist + perpY * swayTip;
 
+    const bRx = bx + perpX * (halfWidth * 0.55);
+    const bRy = by + perpY * (halfWidth * 0.55);
+    const bLx = bx - perpX * (halfWidth * 0.55);
+    const bLy = by - perpY * (halfWidth * 0.55);
+    const mRx = mx + perpX * halfWidth;
+    const mRy = my + perpY * halfWidth;
+    const mLx = mx - perpX * (halfWidth * 0.88);
+    const mLy = my - perpY * (halfWidth * 0.88);
+    const sRx = sx + perpX * (halfWidth * 0.42);
+    const sRy = sy + perpY * (halfWidth * 0.42);
+    const sLx = sx - perpX * (halfWidth * 0.36);
+    const sLy = sy - perpY * (halfWidth * 0.36);
+
     g.fillStyle(color, alpha);
-    g.beginPath();
-    g.moveTo(bx + perpX * (halfWidth * 0.55), by + perpY * (halfWidth * 0.55));
-    g.lineTo(mx + perpX * halfWidth, my + perpY * halfWidth);
-    g.lineTo(sx + perpX * (halfWidth * 0.42), sy + perpY * (halfWidth * 0.42));
-    g.lineTo(tx, ty);
-    g.lineTo(sx - perpX * (halfWidth * 0.36), sy - perpY * (halfWidth * 0.36));
-    g.lineTo(mx - perpX * (halfWidth * 0.88), my - perpY * (halfWidth * 0.88));
-    g.lineTo(bx - perpX * (halfWidth * 0.55), by - perpY * (halfWidth * 0.55));
-    g.closePath();
-    g.fillPath();
+    g.fillTriangle(bRx, bRy, mRx, mRy, mLx, mLy);
+    g.fillTriangle(bRx, bRy, mLx, mLy, bLx, bLy);
+    g.fillTriangle(mRx, mRy, sRx, sRy, sLx, sLy);
+    g.fillTriangle(mRx, mRy, sLx, sLy, mLx, mLy);
+    g.fillTriangle(sRx, sRy, tx, ty, sLx, sLy);
   }
 
   private drawFrostWeb(
@@ -8322,7 +8698,7 @@ export class ArenaRenderer {
     const r = maxR * expand;
 
     g.fillStyle(ELEMENT_COLORS.frost, fade * 0.14);
-    g.fillCircle(cx, cy, r);
+    this.fillDiscFast(g, cx, cy, r);
 
     g.lineStyle(2.6, ELEMENT_COLORS.frost, fade * 0.88);
     g.strokeCircle(cx, cy, r);
@@ -8384,9 +8760,9 @@ export class ArenaRenderer {
     for (let i = 1; i < points.length; i++) {
       const pt = points[i];
       g.fillStyle(outerColor, fade * 0.4);
-      g.fillCircle(pt.x, pt.y, 16);
+      this.fillDiscFast(g, pt.x, pt.y, 16);
       g.fillStyle(0xfff8dc, fade * 0.9);
-      g.fillCircle(pt.x, pt.y, 5);
+      this.fillDiscFast(g, pt.x, pt.y, 5, CIRCLE_LUT_6);
     }
   }
 
@@ -8437,7 +8813,7 @@ export class ArenaRenderer {
     const r = maxR * expand;
 
     g.fillStyle(ELEMENT_COLORS.shadow, fade * 0.18);
-    g.fillCircle(cx, cy, r);
+    this.fillDiscFast(g, cx, cy, r);
 
     // Swirling ink-purple smoke crescents
     const wisps = 4;
@@ -8481,29 +8857,33 @@ export class ArenaRenderer {
     const tailT = clamp((progress - 0.22) / 0.78, 0, 0.84);
     if (headT - tailT <= 0.04) return;
 
-    const segs = 22;
+    const q = this.graphicsQuality;
+    const isLow = q === 'low';
+    const segs = isLow ? 10 : q === 'medium' ? 14 : 20;
     const sTier = slash.weaponTier ?? 1;
     const tierThickMult = sTier >= 4 ? 1.26 : sTier >= 3 ? 1.16 : 1.0;
     const rBase = Math.max(106, slash.radius * 0.92); // ~115px midline -> ~124px outer blade rim!
     const maxThickness = clamp(slash.radius * 0.21, 22, 28) * tierThickMult;
 
-    // Pass 1: warm lantern outer aura for immediate figure-ground pop on Xuan paper
-    this.drawSlashRibbon(
-      g,
-      cx,
-      cy,
-      startA,
-      endA,
-      tailT,
-      headT,
-      segs,
-      rBase,
-      maxThickness,
-      sTier >= 4 ? 1.34 : 1.24,
-      3.5,
-      PALETTE.lanternWarm,
-      fade * (slash.hadCrit || sTier >= 4 ? 0.62 : sTier >= 3 ? 0.48 : 0.38),
-    );
+    // Pass 1: warm lantern outer aura for immediate figure-ground pop on Xuan paper (skipped on low)
+    if (!isLow) {
+      this.drawSlashRibbon(
+        g,
+        cx,
+        cy,
+        startA,
+        endA,
+        tailT,
+        headT,
+        segs,
+        rBase,
+        maxThickness,
+        sTier >= 4 ? 1.34 : 1.24,
+        3.5,
+        PALETTE.lanternWarm,
+        fade * (slash.hadCrit || sTier >= 4 ? 0.62 : sTier >= 3 ? 0.48 : 0.38),
+      );
+    }
     // Pass 2: grand bold jet-ink (#1A1714) calligraphy crescent core
     this.drawSlashRibbon(
       g,
@@ -8521,23 +8901,25 @@ export class ArenaRenderer {
       PALETTE.inkBlack,
       fade * 0.98,
     );
-    // Pass 3: vivid ivory dry-brush "飞白" inner bristle streak (#F8F4EA)
-    this.drawSlashRibbon(
-      g,
-      cx,
-      cy,
-      startA,
-      endA,
-      tailT,
-      headT,
-      segs,
-      rBase,
-      maxThickness,
-      sTier >= 3 ? 0.33 : 0.27,
-      2,
-      0xf8f4ea,
-      fade * 0.92,
-    );
+    // Pass 3: vivid ivory dry-brush "飞白" inner bristle streak (#F8F4EA) (skipped on low)
+    if (!isLow) {
+      this.drawSlashRibbon(
+        g,
+        cx,
+        cy,
+        startA,
+        endA,
+        tailT,
+        headT,
+        segs,
+        rBase,
+        maxThickness,
+        sTier >= 3 ? 0.33 : 0.27,
+        2,
+        0xf8f4ea,
+        fade * 0.92,
+      );
+    }
     // Pass 4: sharp warm lantern gold highlight edge (#F2B35B) sweeping the full outer blade
     this.drawSlashRibbon(
       g,
@@ -8586,43 +8968,45 @@ export class ArenaRenderer {
     g.arc(cx, cy, rBase + 13, arcStart, arcEnd, false);
     g.strokePath();
 
-    g.lineStyle(1.9, 0xf8f4ea, fade * 0.9);
-    g.beginPath();
-    g.arc(
-      cx,
-      cy,
-      rBase + 9,
-      arcStart + 0.03,
-      Math.max(arcStart + 0.04, arcEnd - 0.04),
-      false,
-    );
-    g.strokePath();
+    if (!isLow) {
+      g.lineStyle(1.9, 0xf8f4ea, fade * 0.9);
+      g.beginPath();
+      g.arc(
+        cx,
+        cy,
+        rBase + 9,
+        arcStart + 0.03,
+        Math.max(arcStart + 0.04, arcEnd - 0.04),
+        false,
+      );
+      g.strokePath();
 
-    g.lineStyle(1.6, 0xf8f4ea, fade * 0.84);
-    g.beginPath();
-    g.arc(
-      cx,
-      cy,
-      rBase - 7,
-      arcStart + 0.07,
-      Math.max(arcStart + 0.08, arcEnd - 0.08),
-      false,
-    );
-    g.strokePath();
+      g.lineStyle(1.6, 0xf8f4ea, fade * 0.84);
+      g.beginPath();
+      g.arc(
+        cx,
+        cy,
+        rBase - 7,
+        arcStart + 0.07,
+        Math.max(arcStart + 0.08, arcEnd - 0.08),
+        false,
+      );
+      g.strokePath();
 
-    g.lineStyle(1.3, PALETTE.inkBlack, fade * 0.5);
-    g.beginPath();
-    g.arc(
-      cx,
-      cy,
-      rBase - 14,
-      arcStart + 0.12,
-      Math.max(arcStart + 0.13, arcEnd - 0.12),
-      false,
-    );
-    g.strokePath();
+      g.lineStyle(1.3, PALETTE.inkBlack, fade * 0.5);
+      g.beginPath();
+      g.arc(
+        cx,
+        cy,
+        rBase - 14,
+        arcStart + 0.12,
+        Math.max(arcStart + 0.13, arcEnd - 0.12),
+        false,
+      );
+      g.strokePath();
+    }
 
-    if (sTier >= 3) {
+    if (sTier >= 3 && !isLow) {
       // T3: crisp warm-gold inner blade edge line + outer gilded filigree arc
       g.lineStyle(2.2, PALETTE.lanternWarm, fade * 0.92);
       g.beginPath();
@@ -8649,7 +9033,7 @@ export class ArenaRenderer {
       g.strokePath();
     }
 
-    if (sTier >= 4 && fade > 0.25) {
+    if (sTier >= 4 && fade > 0.25 && !isLow) {
       // T4: crisp 4-point ivory-gold star glints at leading tip & mid-belly
       const tipA = a1;
       const midA = (arcStart + arcEnd) * 0.5;
@@ -8720,20 +9104,28 @@ export class ArenaRenderer {
       innerY.push(cy + sin * rIn);
     }
 
+    // Direct triangle strip (bypasses Phaser Graphics WebGL earcut triangulation on 46-vertex ribbon!)
     g.fillStyle(color, alpha);
-    g.beginPath();
-    g.moveTo(outerX[0], outerY[0]);
-    for (let s = 1; s <= segs; s++) {
-      g.lineTo(outerX[s], outerY[s]);
+    for (let s = 0; s < segs; s++) {
+      const ox0 = outerX[s];
+      const oy0 = outerY[s];
+      const ox1 = outerX[s + 1];
+      const oy1 = outerY[s + 1];
+      const ix0 = innerX[s];
+      const iy0 = innerY[s];
+      const ix1 = innerX[s + 1];
+      const iy1 = innerY[s + 1];
+      if (s > 0) {
+        g.fillTriangle(ox0, oy0, ox1, oy1, ix0, iy0);
+      }
+      if (s < segs - 1) {
+        g.fillTriangle(ox1, oy1, ix1, iy1, ix0, iy0);
+      }
     }
-    for (let s = segs; s >= 0; s--) {
-      g.lineTo(innerX[s], innerY[s]);
-    }
-    g.closePath();
-    g.fillPath();
   }
 
   private updateCornerLanterns(): void {
+    if (this.graphicsQuality !== 'high') return;
     for (let i = 0; i < this.cornerLanterns.length; i++) {
       const l = this.cornerLanterns[i];
       const wave =
@@ -8959,7 +9351,8 @@ export class ArenaRenderer {
       if (Math.abs(this.camKickY) < 0.05) this.camKickY = 0;
     }
 
-    this.applyCameraPosition(this.trauma * this.trauma * this.shakeScale);
+    const effectiveShake = this.isMotionReduced() ? 0 : this.shakeScale;
+    this.applyCameraPosition(this.trauma * this.trauma * effectiveShake);
   }
 
   private getEffectiveCameraTopMargin(): number {
@@ -9019,8 +9412,9 @@ export class ArenaRenderer {
       shakeY = Math.cos(this.renderTime * 68.9) * amp;
     }
 
-    const kickX = this.camKickX * this.shakeScale;
-    const kickY = this.camKickY * this.shakeScale;
+    const effectiveShake = this.isMotionReduced() ? 0 : this.shakeScale;
+    const kickX = this.camKickX * effectiveShake;
+    const kickY = this.camKickY * effectiveShake;
 
     cam.scrollX = cx - halfW + shakeX + kickX;
     cam.scrollY = cy - halfH + shakeY + kickY;
@@ -9684,7 +10078,7 @@ export class ArenaRenderer {
           ? 134
           : 104;
     const hudShakeOffsetX =
-      this.bossHudShakeTimer > 0 && this.shakeScale > 0
+      this.bossHudShakeTimer > 0 && !this.isMotionReduced()
         ? Math.sin(this.renderTime * 115) *
           this.bossHudShakeAmp *
           clamp(
@@ -9790,13 +10184,13 @@ export class ArenaRenderer {
     const g = this.bossHudBarGraphics;
     g.clear();
 
-    // Soft ink drop shadow
+    // Soft ink drop shadow (direct fillRect avoids per-frame Phaser GraphicsWebGLRenderer earcut!)
     g.fillStyle(PALETTE.nightInk, 0.28);
-    g.fillRoundedRect(left + 2, top + 3, panelW, panelH, 6);
+    g.fillRect(left + 2, top + 3, panelW, panelH);
 
     // Warm Xuan-paper card backdrop (#F3ECDD) + crisp ink/lantern-gold border
     g.fillStyle(0xf3ecdd, 0.96);
-    g.fillRoundedRect(left, top, panelW, panelH, 6);
+    g.fillRect(left, top, panelW, panelH);
 
     const highlightBorder =
       inTransition || isExposed || this.bossHudPhaseBreakFlashTimer > 0;
@@ -9805,7 +10199,7 @@ export class ArenaRenderer {
       highlightBorder ? PALETTE.lanternWarm : PALETTE.inkBlack,
       0.96,
     );
-    g.strokeRoundedRect(left, top, panelW, panelH, 6);
+    g.strokeRect(left, top, panelW, panelH);
 
     // Subtle decorative cinnabar/gold seal square beside title
     g.fillStyle(isExposed ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.94);
@@ -9818,7 +10212,7 @@ export class ArenaRenderer {
     const barH = 12;
 
     g.fillStyle(0x2a241e, 0.9);
-    g.fillRoundedRect(barX, barY, barW, barH, 3);
+    g.fillRect(barX, barY, barW, barH);
 
     // Smooth golden damage-drain trail (flashes incandescent ivory-gold on heavy/expose impact!)
     const trailW = barW * Math.max(ratio, this.bossDisplayHpRatio);
@@ -9835,14 +10229,14 @@ export class ArenaRenderer {
         hitFlashFrac > 0.25 ? 0xfff3d6 : PALETTE.lanternWarm,
         hitFlashFrac > 0 ? 0.76 + 0.24 * hitFlashFrac : 0.72,
       );
-      g.fillRoundedRect(barX, barY, trailW, barH, 3);
+      g.fillRect(barX, barY, trailW, barH);
     }
 
     // Crisp cinnabar HP fill
     const fillW = barW * ratio;
     if (fillW > 1) {
       g.fillStyle(EMBER_CINNABAR_FILL, 0.98);
-      g.fillRoundedRect(barX, barY, fillW, barH, 3);
+      g.fillRect(barX, barY, fillW, barH);
       // Top paper-warm specular highlight strip along bar
       g.fillStyle(0xffe6d4, 0.25);
       g.fillRect(barX + 1, barY + 1, Math.max(0, fillW - 2), 3);
@@ -9855,13 +10249,13 @@ export class ArenaRenderer {
             1,
           ) * (this.bossHudFlashIsExpose ? 0.56 : 0.36);
         g.fillStyle(this.bossHudFlashIsExpose ? 0xfff3d6 : 0xffffff, sheenAlpha);
-        g.fillRoundedRect(barX, barY, fillW, barH, 3);
+        g.fillRect(barX, barY, fillW, barH);
       }
     }
 
     // HP trough crisp ink outline
     g.lineStyle(1.2, PALETTE.inkBlack, 0.9);
-    g.strokeRoundedRect(barX, barY, barW, barH, 3);
+    g.strokeRect(barX, barY, barW, barH);
 
     // Phase divider tick notches & indicator pips (33% & 66% for 3-phase Bosses; 50% for 2-phase Bosses)
     const phaseBreakFlare = clamp(this.bossHudPhaseBreakFlashTimer / 0.42, 0, 1);
@@ -10011,18 +10405,18 @@ export class ArenaRenderer {
 
     // Soft ink shadow + Xuan-paper (P2) or Night-ink climax (P3) calligraphy slip
     g.fillStyle(PALETTE.nightInk, 0.32 * alpha);
-    g.fillRoundedRect(left + 2, top + 3, bannerW, bannerH, 6);
+    g.fillRect(left + 2, top + 3, bannerW, bannerH);
     g.fillStyle(isDarkClimax ? PALETTE.nightInk : 0xf3ecdd, 0.94 * alpha);
-    g.fillRoundedRect(left, top, bannerW, bannerH, 6);
+    g.fillRect(left, top, bannerW, bannerH);
     g.lineStyle(
       isDarkClimax ? 2.2 : 1.8,
       isDarkClimax ? PALETTE.lanternWarm : PALETTE.inkBlack,
       0.95 * alpha,
     );
-    g.strokeRoundedRect(left, top, bannerW, bannerH, 6);
+    g.strokeRect(left, top, bannerW, bannerH);
     // Inner warm-gold calligraphic rule + twin corner ticks
     g.lineStyle(1.1, PALETTE.lanternWarm, (isDarkClimax ? 0.65 : 0.72) * alpha);
-    g.strokeRoundedRect(left + 4, top + 4, bannerW - 8, bannerH - 8, 4);
+    g.strokeRect(left + 4, top + 4, bannerW - 8, bannerH - 8);
 
     this.bossPhaseBannerTitleText
       .setPosition(cx, top + 17)
@@ -10150,19 +10544,19 @@ export class ArenaRenderer {
       g.strokeCircle(drawX, drawY, (19 + pulse * 5) * invZoom);
     }
 
-    // Deep ink square stamp backdrop + crisp vermilion seal border
+    // Deep ink square stamp backdrop + crisp vermilion seal border (direct fillRect/fillDiscFast, zero earcut)
     const halfBox = 12 * invZoom;
     g.fillStyle(PALETTE.nightInk, 0.92);
-    g.fillRoundedRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2, 4 * invZoom);
+    g.fillRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2);
     g.lineStyle(2.0 * invZoom, DANGER_VERMILION, 0.86 + pulse * 0.14);
-    g.strokeRoundedRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2, 4 * invZoom);
+    g.strokeRect(drawX - halfBox, drawY - halfBox, halfBox * 2, halfBox * 2);
 
     // Inner vermilion seal dot (bright ivory core glint while charging)
     g.fillStyle(DANGER_VERMILION, 0.88 + pulse * 0.12);
-    g.fillCircle(drawX, drawY, (isCharging ? 5.2 + pulse * 1.4 : 4.4) * invZoom);
+    this.fillDiscFast(g, drawX, drawY, (isCharging ? 5.2 + pulse * 1.4 : 4.4) * invZoom, CIRCLE_LUT_6);
     if (isCharging) {
       g.fillStyle(0xfff3d6, 0.72 + pulse * 0.28);
-      g.fillCircle(drawX, drawY, 2.2 * invZoom);
+      this.fillDiamondFast(g, drawX, drawY, 2.4 * invZoom);
     }
 
     // Outward-pointing cinnabar arrowhead pointing directly toward Paper Judge

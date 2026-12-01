@@ -172,6 +172,7 @@ interface StubGraphics {
   visible: boolean;
   strokeCircles: Array<{ x: number; y: number; r: number }>;
   fillCircles: Array<{ x: number; y: number; r: number }>;
+  fillTriangles: Array<{ x1: number; y1: number; x2: number; y2: number; x3: number; y3: number }>;
   fillRectCount: number;
   lineBetweenCount: number;
   clear(): StubGraphics;
@@ -183,7 +184,7 @@ interface StubGraphics {
   fillRoundedRect(): StubGraphics;
   fillCircle(x?: number, y?: number, r?: number): StubGraphics;
   fillEllipse(): StubGraphics;
-  fillTriangle(): StubGraphics;
+  fillTriangle(x1?: number, y1?: number, x2?: number, y2?: number, x3?: number, y3?: number): StubGraphics;
   lineStyle(): StubGraphics;
   strokeRect(): StubGraphics;
   strokeRoundedRect(): StubGraphics;
@@ -263,12 +264,14 @@ function createStubPhaserScene(width = 1280, height = 720) {
       visible: true,
       strokeCircles: [],
       fillCircles: [],
+      fillTriangles: [],
       fillRectCount: 0,
       lineBetweenCount: 0,
       clear() {
         g.clearCount += 1;
         g.strokeCircles.length = 0;
         g.fillCircles.length = 0;
+        g.fillTriangles.length = 0;
         g.fillRectCount = 0;
         g.lineBetweenCount = 0;
         return g;
@@ -281,7 +284,10 @@ function createStubPhaserScene(width = 1280, height = 720) {
       fillRoundedRect() { return g; },
       fillCircle(x = 0, y = 0, r = 0) { g.fillCircles.push({ x, y, r }); return g; },
       fillEllipse() { return g; },
-      fillTriangle() { return g; },
+      fillTriangle(x1 = 0, y1 = 0, x2 = 0, y2 = 0, x3 = 0, y3 = 0) {
+        g.fillTriangles.push({ x1, y1, x2, y2, x3, y3 });
+        return g;
+      },
       lineStyle() { return g; },
       strokeRect() { return g; },
       strokeRoundedRect() { return g; },
@@ -4807,9 +4813,18 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
       ],
     };
     renderer.render(emberSnap, 0.016);
+    const emberCx = px + 140;
+    const emberCy = py;
     const maxEmberCircle = Math.max(
       0,
       ...fxGraphics!.fillCircles.map((c) => c.r),
+      ...fxGraphics!.fillTriangles.map((tr) =>
+        Math.max(
+          Math.hypot(tr.x1 - emberCx, tr.y1 - emberCy),
+          Math.hypot(tr.x2 - emberCx, tr.y2 - emberCy),
+          Math.hypot(tr.x3 - emberCx, tr.y3 - emberCy),
+        ),
+      ),
     );
     expect(maxEmberCircle).toBeGreaterThanOrEqual(84);
   });
