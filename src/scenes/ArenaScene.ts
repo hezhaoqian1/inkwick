@@ -10,6 +10,7 @@ import {
   WALKERS_BY_ID,
   WICKS_BY_ID,
   type StarterDeckId,
+  type StatModifierSet,
 } from '../data';
 import {
   ArenaRenderer,
@@ -462,6 +463,10 @@ export function buildCombatRunModifiersFromSetup(
   }
   if (lampBossMods.bossDamageMult !== 1) {
     mods.bossDamageMult = lampBossMods.bossDamageMult;
+    hasAny = true;
+  }
+  if (lampBossMods.bossHighLampVariant) {
+    mods.bossHighLampVariant = true;
     hasAny = true;
   }
   if (lamp.bossAttackRateMult !== 1) {
@@ -1166,6 +1171,8 @@ function readUrlParams(): {
   qualityOverride: GraphicsQuality | null;
   reduceMotionOverride: boolean | null;
   night?: number;
+  lampTier?: number;
+  highLamp: boolean;
   startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
 } {
@@ -1178,6 +1185,7 @@ function readUrlParams(): {
       tutorialOverride: null,
       qualityOverride: null,
       reduceMotionOverride: null,
+      highLamp: false,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -1188,7 +1196,9 @@ function readUrlParams(): {
       params.has('seed') ||
       params.has('night') ||
       params.has('weapons') ||
-      params.has('wicks');
+      params.has('wicks') ||
+      params.has('lampTier') ||
+      params.has('highLamp');
     const rawSelect = params.get('select')?.trim().toLowerCase();
     const forceSelect = rawSelect === '1' || rawSelect === 'true';
     const disableSelect = rawSelect === '0' || rawSelect === 'false';
@@ -1227,6 +1237,17 @@ function readUrlParams(): {
         night = Math.min(MAX_NIGHTS, parsed);
       }
     }
+
+    let lampTier: number | undefined;
+    const rawLampTier = params.get('lampTier')?.trim();
+    if (rawLampTier && rawLampTier.length > 0) {
+      const parsed = Math.floor(Number(rawLampTier));
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        lampTier = Math.max(1, Math.min(10, parsed));
+      }
+    }
+    const rawHighLamp = params.get('highLamp')?.trim().toLowerCase();
+    const highLamp = rawHighLamp === '1' || rawHighLamp === 'true';
 
     const startingWeapons: WeaponInstance[] = [];
     const rawWeapons = params.get('weapons')?.trim();
@@ -1274,6 +1295,8 @@ function readUrlParams(): {
       qualityOverride,
       reduceMotionOverride,
       ...(night !== undefined ? { night } : {}),
+      ...(lampTier !== undefined ? { lampTier } : {}),
+      highLamp,
       startingWeapons,
       startingWicks,
     };
@@ -1286,6 +1309,7 @@ function readUrlParams(): {
       tutorialOverride: null,
       qualityOverride: null,
       reduceMotionOverride: null,
+      highLamp: false,
       startingWeapons: [],
       startingWicks: [],
     };
@@ -1666,6 +1690,8 @@ export class ArenaScene extends Phaser.Scene {
       qualityOverride,
       reduceMotionOverride,
       night,
+      lampTier,
+      highLamp,
       startingWeapons,
       startingWicks,
     } = readUrlParams();
@@ -1686,20 +1712,50 @@ export class ArenaScene extends Phaser.Scene {
     });
     this.currentSeed = seed;
     this.currentWalkerId = 'lantern_bearer';
-    this.currentLampRank = 1;
+    this.currentLampRank = lampTier ?? 1;
     this.isDailyChallengeRun = false;
     this.dailyDateKey = null;
     this.runMetaFinalized = false;
     this.isDebugOverrideRun =
       night !== undefined ||
+      lampTier !== undefined ||
+      highLamp ||
       startingWeapons.length > 0 ||
       startingWicks.length > 0;
 
     const initialWalkerDef =
       WALKERS_BY_ID[this.currentWalkerId] ?? WALKERS_BY_ID.lantern_bearer;
-    const initialStartingStats = applyStatModifiers(BASE_PLAYER_STATS, [
+    let initialStartingStats = applyStatModifiers(BASE_PLAYER_STATS, [
       initialWalkerDef.statModifiers,
     ]);
+    let initialExtraStatModifiers: StatModifierSet[] | undefined;
+    let initialRunModifiers: CombatRunModifiers | undefined;
+    if (lampTier !== undefined && lampTier >= 2) {
+      const lampDebugSetup = resolveRunSessionSetupForRun({
+        walkerId: this.currentWalkerId,
+        lampTier,
+        seed,
+        save: this.metaSave,
+        unlockAllOverride: true,
+        tutorialOpening: false,
+      });
+      initialStartingStats = lampDebugSetup.initialPlayer.stats;
+      if (
+        lampDebugSetup.initialPlayer.extraStatModifiers &&
+        lampDebugSetup.initialPlayer.extraStatModifiers.length > 0
+      ) {
+        initialExtraStatModifiers = lampDebugSetup.initialPlayer.extraStatModifiers.map(
+          (m) => ({ ...m }),
+        );
+      }
+      initialRunModifiers = buildCombatRunModifiersFromSetup(lampDebugSetup);
+    }
+    if (highLamp) {
+      initialRunModifiers = {
+        ...(initialRunModifiers ?? {}),
+        bossHighLampVariant: true,
+      };
+    }
     let initialNight1OpeningCardIds: string[] | undefined;
     this.isNight1TutorialDeckRun = false;
     if (!showWalkerSelect && !this.isDebugOverrideRun) {
@@ -1730,6 +1786,10 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialExtraStatModifiers
+        ? { extraStatModifiers: initialExtraStatModifiers }
+        : {}),
+      ...(initialRunModifiers ? { runModifiers: initialRunModifiers } : {}),
       ...(initialNight1OpeningCardIds
         ? { night1OpeningCardIds: initialNight1OpeningCardIds }
         : {}),
@@ -1743,6 +1803,10 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialExtraStatModifiers
+        ? { extraStatModifiers: initialExtraStatModifiers }
+        : {}),
+      ...(initialRunModifiers ? { runModifiers: initialRunModifiers } : {}),
       ...(initialNight1OpeningCardIds
         ? { night1OpeningCardIds: initialNight1OpeningCardIds }
         : {}),

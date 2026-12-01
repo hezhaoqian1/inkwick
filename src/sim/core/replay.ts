@@ -127,6 +127,8 @@ export interface CombatRunModifiers {
   bossAttackRateMult?: number;
   /** Boss Phase 3 extra speed & encroachment multiplier (Lamp Tier 10 ×1.25). Default 1. */
   bossPhase3SpeedMult?: number;
+  /** Enable Lamp 7+ mechanical Boss true-form variants (N7 朱笔勾决, N14 走马轮灯+逆旋, N20 墨印裂界). Default false. */
+  bossHighLampVariant?: boolean;
   /** Global base mult bonus applied to all 10 hand types (Daily 赤月焚纸 +1). Default 0. */
   allHandBaseMultBonus?: number;
   /** Override for night-end max interest cap (Daily 惜墨守财 = 2; undefined = default +5). */
@@ -330,7 +332,7 @@ function cloneShopTransition(transition: ReplayShopTransition): ReplayShopTransi
   };
 }
 
-const COMBAT_RUN_MODIFIER_KEYS: readonly (keyof CombatRunModifiers)[] = [
+const COMBAT_RUN_NUMERIC_MODIFIER_KEYS = [
   'eliteSpawnRateDelta',
   'dualAffixEliteRate',
   'enemyMoveSpeedMult',
@@ -343,26 +345,31 @@ const COMBAT_RUN_MODIFIER_KEYS: readonly (keyof CombatRunModifiers)[] = [
   'bossPhase3SpeedMult',
   'allHandBaseMultBonus',
   'maxInterestOverride',
-];
+] as const;
 
-const VALID_COMBAT_RUN_MODIFIER_KEYS: ReadonlySet<string> = new Set<string>(
-  COMBAT_RUN_MODIFIER_KEYS,
-);
+const VALID_COMBAT_RUN_MODIFIER_KEYS: ReadonlySet<string> = new Set<string>([
+  ...COMBAT_RUN_NUMERIC_MODIFIER_KEYS,
+  'bossHighLampVariant',
+]);
 
 function cloneCombatRunModifiers(
   mods: CombatRunModifiers,
 ): CombatRunModifiers | undefined {
-  const copy: Record<string, number> = {};
+  const copy: CombatRunModifiers = {};
   let hasAny = false;
-  for (let i = 0; i < COMBAT_RUN_MODIFIER_KEYS.length; i++) {
-    const key = COMBAT_RUN_MODIFIER_KEYS[i];
+  for (let i = 0; i < COMBAT_RUN_NUMERIC_MODIFIER_KEYS.length; i++) {
+    const key = COMBAT_RUN_NUMERIC_MODIFIER_KEYS[i];
     const val = mods[key];
     if (val !== undefined) {
       copy[key] = normalizeZero(val);
       hasAny = true;
     }
   }
-  return hasAny ? (copy as CombatRunModifiers) : undefined;
+  if (mods.bossHighLampVariant === true) {
+    copy.bossHighLampVariant = true;
+    hasAny = true;
+  }
+  return hasAny ? copy : undefined;
 }
 
 function cloneInitialSetup(
@@ -1018,7 +1025,7 @@ function parseCombatRunModifiers(
   if (!isPlainObject(raw)) {
     throw new Error(`Invalid ${label}: must be an object`);
   }
-  const parsed: Record<string, number> = {};
+  const parsed: CombatRunModifiers = {};
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
@@ -1027,6 +1034,15 @@ function parseCombatRunModifiers(
     }
     const val = raw[key];
     if (val === undefined) continue;
+    if (key === 'bossHighLampVariant') {
+      if (typeof val !== 'boolean') {
+        throw new Error(`Invalid ${label}.bossHighLampVariant: must be a boolean`);
+      }
+      if (val) {
+        parsed.bossHighLampVariant = true;
+      }
+      continue;
+    }
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       throw new Error(`Invalid ${label}.${key}: must be a finite number`);
     }
@@ -1052,9 +1068,9 @@ function parseCombatRunModifiers(
     ) {
       throw new Error(`Invalid ${label}.${key}: must be >= 0`);
     }
-    parsed[key] = normalizeZero(val);
+    (parsed as Record<string, number | boolean>)[key] = normalizeZero(val);
   }
-  return parsed as CombatRunModifiers;
+  return parsed;
 }
 
 function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {

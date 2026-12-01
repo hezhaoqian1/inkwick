@@ -144,12 +144,15 @@ export type BossAttackKind =
   | 'fan_barrage'
   | 'summon_minions'
   | 'ink_verdict_ring'
+  | 'ink_verdict_cross'
   | 'lantern_crossbeams'
   | 'lantern_cinder_zones'
   | 'lantern_ring_salvo'
+  | 'lantern_carousel_sweep'
   | 'ink_tide_surge'
   | 'abyss_tendril_cross'
   | 'ink_vortex_barrage'
+  | 'ink_seal_collapse'
   | 'phase_transition';
 
 export interface BossTelemetryLine {
@@ -203,6 +206,16 @@ export interface BossStateSnapshot {
   readonly exposeTimer?: number;
   /** Total duration of the 「收笔露绽」 counter-attack window in seconds (Night 7 Paper Judge) */
   readonly exposeDuration?: number;
+  /** True when Lamp 7+ high-lamp Boss mechanical variant is active */
+  readonly isHighLampVariant?: boolean;
+  /** Arena lantern pillar orbit direction (+1 CW, -1 CCW; Night 14 high-lamp variant) */
+  readonly pillarSpinDir?: 1 | -1;
+  /** Ink Seal Collapse safe annulus mode (Night 20 Phase 3 high-lamp variant) */
+  readonly ringSafeMode?: 'inner_safe' | 'outer_safe';
+  /** Ink Seal Collapse inner/outer boundary radius in px (Night 20 Phase 3 high-lamp variant) */
+  readonly ringSafeBoundaryRadius?: number;
+  /** Active expose incoming damage multiplier (1.20 default; 1.25 after Ink Seal Collapse) */
+  readonly exposeDamageMult?: number;
 }
 
 export interface SpawnEnemyOptions {
@@ -253,6 +266,8 @@ export type ShockwaveKind =
   | 'guiding_lantern_burst'
   | 'ink_wellspring_burst'
   | 'boss_verdict_ring'
+  | 'boss_verdict_cross'
+  | 'boss_seal_collapse'
   | 'boss_phase_burst';
 
 export interface Night1LanternState {

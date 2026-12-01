@@ -228,6 +228,23 @@ const LANTERN_P2_PATTERNS: readonly BossAttackKind[] = [
   'summon_minions',
 ] as const;
 
+const LANTERN_P2_HIGH_LAMP_PATTERNS: readonly BossAttackKind[] = [
+  'lantern_crossbeams',
+  'lantern_cinder_zones',
+  'lantern_carousel_sweep',
+  'lantern_ring_salvo',
+  'summon_minions',
+] as const;
+
+export const THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC = 1.0;
+export const THOUSAND_LANTERNS_CAROUSEL_WAVES = 3;
+export const THOUSAND_LANTERNS_CAROUSEL_WAVE_INTERVAL_SEC = 0.28;
+export const THOUSAND_LANTERNS_CAROUSEL_ANGLE_STEP_RAD = 0.314;
+export const THOUSAND_LANTERNS_CAROUSEL_LINE_LEN = 620;
+export const THOUSAND_LANTERNS_CAROUSEL_BULLET_SPEED = 320;
+export const THOUSAND_LANTERNS_CAROUSEL_BULLET_DMG = 21;
+export const THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC = 0.95;
+
 const LANTERN_INITIAL_DELAY_SEC = 1.0;
 const LANTERN_POST_TRANSITION_DELAY_SEC = 0.65;
 const LANTERN_IDLE_COOLDOWN_P1_SEC = 1.45;
@@ -326,6 +343,27 @@ const INK_SEA_P3_PATTERNS: readonly BossAttackKind[] = [
   'abyss_tendril_cross',
   'summon_minions',
 ] as const;
+
+const INK_SEA_P3_HIGH_LAMP_PATTERNS: readonly BossAttackKind[] = [
+  'ink_tide_surge',
+  'ink_seal_collapse',
+  'ink_vortex_barrage',
+  'abyss_tendril_cross',
+  'summon_minions',
+] as const;
+
+export const INK_SEAL_COLLAPSE_TELEGRAPH_SEC = 1.05;
+export const INK_SEAL_COLLAPSE_BOUNDARY_R = 148;
+export const INK_SEAL_COLLAPSE_EDGE_FORGIVENESS_PX = 8;
+export const INK_SEAL_COLLAPSE_DAMAGE = 30;
+export const INK_SEAL_COLLAPSE_ORB_SPEED = 195;
+export const INK_SEAL_COLLAPSE_ORB_RADIUS = 12;
+export const INK_SEAL_COLLAPSE_ORB_DAMAGE = 22;
+export const INK_SEAL_COLLAPSE_ORB_LIFETIME_SEC = 3.8;
+export const INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC = 1.05;
+export const INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT = 1.25;
+const INK_SEAL_COLLAPSE_RESIDUAL_SEC = 0.32;
+const INK_SEAL_COLLAPSE_CORNER_OFFSET_PX = 36;
 
 const INK_SEA_INITIAL_DELAY_SEC = 0.95;
 const INK_SEA_POST_TRANSITION_DELAY_SEC = 0.6;
@@ -707,6 +745,7 @@ interface ResolvedCombatRunModifiers {
   readonly bossDamageMult: number;
   readonly bossAttackRateMult: number;
   readonly bossPhase3SpeedMult: number;
+  readonly bossHighLampVariant: boolean;
   readonly allHandBaseMultBonus: number;
   readonly maxInterestOverride: number | undefined;
 }
@@ -741,6 +780,7 @@ function resolveCombatRunModifiers(
     bossDamageMult: posMult(raw?.bossDamageMult),
     bossAttackRateMult: posMult(raw?.bossAttackRateMult),
     bossPhase3SpeedMult: posMult(raw?.bossPhase3SpeedMult),
+    bossHighLampVariant: raw?.bossHighLampVariant === true,
     allHandBaseMultBonus: Math.floor(nonNeg(raw?.allHandBaseMultBonus)),
     maxInterestOverride,
   };
@@ -791,6 +831,7 @@ export class CombatSim {
   private readonly bossRuntime: BossRuntimeState = createEmptyBossRuntime();
   // Night 14 Thousand Lantern Pavilion (千灯阁) deterministic arena-hazard state (zero-GC reused pools)
   private lanternPillarAngle = LANTERN_PILLAR_INITIAL_ANGLE;
+  private lanternPillarSpinDir: 1 | -1 = 1;
   private lanternPillarPairToggle = 0;
   private lanternCrossbeamTargetX = 0;
   private lanternCrossbeamTargetY = 0;
@@ -798,6 +839,10 @@ export class CombatSim {
   private lanternCrossbeamWave2Offset = 0;
   private lanternRingWave2Timer = 0;
   private lanternRingWave2Angle = 0;
+  private lanternCarouselWavesRemaining = 0;
+  private lanternCarouselWaveTimer = 0;
+  private lanternCarouselWaveIndex = 0;
+  private lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
   private readonly lanternPillarPool: MutableBossLanternPillar[] = Array.from(
     { length: LANTERN_PILLAR_COUNT },
     () => ({ x: 0, y: 0, lit: false, chargeProgress: 0 }),
@@ -819,6 +864,11 @@ export class CombatSim {
   private inkVortexWavesRemaining = 0;
   private inkVortexWaveTimer = 0;
   private inkVortexWaveAngle = 0;
+  private inkSealCollapseCounter = 0;
+  private inkSealSafeMode: 'inner_safe' | 'outer_safe' | undefined = undefined;
+  private inkSealResidualTimer = 0;
+  private inkSealExposeBonusActive = false;
+  private inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
   private readonly inkSeaZonePool: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZoneTimers: number[] = [];
@@ -1154,6 +1204,9 @@ export class CombatSim {
       bossDamageMult: this.resolvedRunModifiers.bossDamageMult,
       bossAttackRateMult: this.resolvedRunModifiers.bossAttackRateMult,
       bossPhase3SpeedMult: this.resolvedRunModifiers.bossPhase3SpeedMult,
+      ...(this.resolvedRunModifiers.bossHighLampVariant
+        ? { bossHighLampVariant: true }
+        : {}),
       allHandBaseMultBonus: this.resolvedRunModifiers.allHandBaseMultBonus,
       ...(this.resolvedRunModifiers.maxInterestOverride !== undefined
         ? { maxInterestOverride: this.resolvedRunModifiers.maxInterestOverride }
@@ -2299,7 +2352,32 @@ export class CombatSim {
   private buildActiveBossSnapshot(): BossStateSnapshot | null {
     const boss = this.findActiveBoss();
     if (!boss) return null;
+    const isHighLamp = this.resolvedRunModifiers.bossHighLampVariant;
     if (boss.kind === INK_SEA_LORD_ID) {
+      if (!isHighLamp) {
+        return {
+          enemyId: boss.id,
+          bossId: INK_SEA_LORD_ID,
+          nameZh: INK_SEA_LORD_NAME_ZH,
+          hp: boss.hp,
+          maxHp: boss.maxHp,
+          phase: boss.bossPhase ?? 1,
+          maxPhases: INK_SEA_LORD_MAX_PHASES,
+          phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
+          attackKind: this.bossRuntime.attackKind,
+          attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
+          aimLines: this.bossRuntime.aimLines,
+          zones: this.inkSeaZones,
+          inkSeaInset: this.inkSeaInset,
+          inkSeaTargetInset: this.inkSeaTargetInset,
+          exposeTimer: this.bossRuntime.exposeTimer,
+          exposeDuration: INK_SEA_LORD_EXPOSE_DURATION_SEC,
+        };
+      }
+      const exposeSealRing =
+        (this.bossRuntime.attackKind === 'ink_seal_collapse' ||
+          this.inkSealResidualTimer > 0) &&
+        this.inkSealSafeMode !== undefined;
       return {
         enemyId: boss.id,
         bossId: INK_SEA_LORD_ID,
@@ -2316,10 +2394,39 @@ export class CombatSim {
         inkSeaInset: this.inkSeaInset,
         inkSeaTargetInset: this.inkSeaTargetInset,
         exposeTimer: this.bossRuntime.exposeTimer,
-        exposeDuration: INK_SEA_LORD_EXPOSE_DURATION_SEC,
+        exposeDuration: this.inkSeaExposeDuration,
+        isHighLampVariant: true,
+        exposeDamageMult: this.inkSealExposeBonusActive
+          ? INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT
+          : INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
+        ...(exposeSealRing
+          ? {
+              ringSafeMode: this.inkSealSafeMode,
+              ringSafeBoundaryRadius: INK_SEAL_COLLAPSE_BOUNDARY_R,
+            }
+          : {}),
       };
     }
     if (boss.kind === THOUSAND_LANTERNS_ID) {
+      if (!isHighLamp) {
+        return {
+          enemyId: boss.id,
+          bossId: THOUSAND_LANTERNS_ID,
+          nameZh: THOUSAND_LANTERNS_NAME_ZH,
+          hp: boss.hp,
+          maxHp: boss.maxHp,
+          phase: boss.bossPhase ?? 1,
+          maxPhases: THOUSAND_LANTERNS_MAX_PHASES,
+          phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
+          attackKind: this.bossRuntime.attackKind,
+          attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
+          aimLines: this.bossRuntime.aimLines,
+          pillars: this.lanternPillars,
+          zones: this.lanternZones,
+          exposeTimer: this.bossRuntime.exposeTimer,
+          exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+        };
+      }
       return {
         enemyId: boss.id,
         bossId: THOUSAND_LANTERNS_ID,
@@ -2335,10 +2442,13 @@ export class CombatSim {
         pillars: this.lanternPillars,
         zones: this.lanternZones,
         exposeTimer: this.bossRuntime.exposeTimer,
-        exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+        exposeDuration: this.lanternExposeDuration,
+        isHighLampVariant: true,
+        pillarSpinDir: this.lanternPillarSpinDir,
+        exposeDamageMult: THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT,
       };
     }
-    return buildBossSnapshot(boss, this.bossRuntime);
+    return buildBossSnapshot(boss, this.bossRuntime, isHighLamp);
   }
 
   /**
@@ -2562,6 +2672,14 @@ export class CombatSim {
         h = fnvMixInt32(h, this.bossRuntime.aimLines.length);
         if (e.kind === PAPER_JUDGE_ID) {
           h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
+          if (this.resolvedRunModifiers.bossHighLampVariant) {
+            h = fnvMixInt32(h, Math.round(this.bossRuntime.verdictSealTimer * 1000));
+            h = fnvMixInt32(h, Math.round(this.bossRuntime.verdictSealResidualTimer * 1000));
+            h = fnvMixInt32(h, Math.round(this.bossRuntime.verdictSealX * 100));
+            h = fnvMixInt32(h, Math.round(this.bossRuntime.verdictSealY * 100));
+            h = fnvMixInt32(h, this.bossRuntime.verdictSealActive ? 1 : 0);
+            h = fnvMixInt32(h, this.bossRuntime.verdictZones.length);
+          }
         }
         if (e.kind === THOUSAND_LANTERNS_ID) {
           h = fnvMixInt32(h, Math.round(this.bossRuntime.exposeTimer * 1000));
@@ -2590,6 +2708,13 @@ export class CombatSim {
             h = fnvMixInt32(h, Math.round(z.progress * 1000));
             h = fnvMixInt32(h, z.active ? 1 : 0);
             h = fnvMixInt32(h, Math.round((this.lanternZoneTimers[zi] ?? 0) * 1000));
+          }
+          if (this.resolvedRunModifiers.bossHighLampVariant) {
+            h = fnvMixInt32(h, this.lanternPillarSpinDir === 1 ? 1 : -1);
+            h = fnvMixInt32(h, this.lanternCarouselWavesRemaining);
+            h = fnvMixInt32(h, Math.round(this.lanternCarouselWaveTimer * 1000));
+            h = fnvMixInt32(h, this.lanternCarouselWaveIndex);
+            h = fnvMixInt32(h, Math.round(this.lanternExposeDuration * 1000));
           }
         } else if (e.kind === INK_SEA_LORD_ID) {
           h = fnvMixInt32(h, e.bossPhase3LockUsed ? 1 : 0);
@@ -2622,6 +2747,20 @@ export class CombatSim {
             h = fnvMixInt32(h, Math.round(z.progress * 1000));
             h = fnvMixInt32(h, z.active ? 1 : 0);
             h = fnvMixInt32(h, Math.round((this.inkSeaZoneTimers[zi] ?? 0) * 1000));
+          }
+          if (this.resolvedRunModifiers.bossHighLampVariant) {
+            h = fnvMixInt32(h, this.inkSealCollapseCounter);
+            h = fnvMixInt32(
+              h,
+              this.inkSealSafeMode === 'inner_safe'
+                ? 1
+                : this.inkSealSafeMode === 'outer_safe'
+                  ? 2
+                  : 0,
+            );
+            h = fnvMixInt32(h, Math.round(this.inkSealResidualTimer * 1000));
+            h = fnvMixInt32(h, this.inkSealExposeBonusActive ? 1 : 0);
+            h = fnvMixInt32(h, Math.round(this.inkSeaExposeDuration * 1000));
           }
         }
       }
@@ -5768,6 +5907,7 @@ export class CombatSim {
                   bossDt,
                   this.bossStepCallbacks,
                   dt,
+                  this.resolvedRunModifiers.bossHighLampVariant,
                 );
         if (bossStep.playerDied) {
           return hadSelfDestruct;
@@ -6732,6 +6872,7 @@ export class CombatSim {
 
   private resetLanternBossState(): void {
     this.lanternPillarAngle = LANTERN_PILLAR_INITIAL_ANGLE;
+    this.lanternPillarSpinDir = 1;
     this.lanternPillarPairToggle = 0;
     this.lanternCrossbeamTargetX = this.arena.width * 0.5;
     this.lanternCrossbeamTargetY = this.arena.height * 0.5;
@@ -6739,6 +6880,10 @@ export class CombatSim {
     this.lanternCrossbeamWave2Offset = 0;
     this.lanternRingWave2Timer = 0;
     this.lanternRingWave2Angle = 0;
+    this.lanternCarouselWavesRemaining = 0;
+    this.lanternCarouselWaveTimer = 0;
+    this.lanternCarouselWaveIndex = 0;
+    this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
     this.lanternPillars.length = 0;
     this.lanternZones.length = 0;
     this.lanternZoneTimers.length = 0;
@@ -6757,6 +6902,10 @@ export class CombatSim {
     this.lanternCrossbeamWave2Offset = 0;
     this.lanternRingWave2Timer = 0;
     this.lanternRingWave2Angle = 0;
+    this.lanternCarouselWavesRemaining = 0;
+    this.lanternCarouselWaveTimer = 0;
+    this.lanternCarouselWaveIndex = 0;
+    this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
     this.lanternZones.length = 0;
     this.lanternZoneTimers.length = 0;
     this.lanternZoneTotals.length = 0;
@@ -6891,8 +7040,11 @@ export class CombatSim {
         rt.enemyId === boss.id &&
         rt.phaseTransitionTimer <= 0 &&
         rt.exposeTimer > 0;
+      const exposeMult = this.inkSealExposeBonusActive
+        ? INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT
+        : INK_SEA_LORD_EXPOSE_DAMAGE_MULT;
       const amplifiedDamage = isExposed
-        ? proposedDamage * INK_SEA_LORD_EXPOSE_DAMAGE_MULT
+        ? proposedDamage * exposeMult
         : proposedDamage;
       const cappedDamage = Math.min(
         Math.max(1, Math.round(amplifiedDamage)),
@@ -7164,7 +7316,13 @@ export class CombatSim {
       const orbitSpeed = isPhase2
         ? LANTERN_PILLAR_ORBIT_SPEED_P2
         : LANTERN_PILLAR_ORBIT_SPEED_P1;
-      this.lanternPillarAngle = (this.lanternPillarAngle + orbitSpeed * dt) % TWO_PI;
+      if (this.lanternPillarSpinDir === 1) {
+        this.lanternPillarAngle = (this.lanternPillarAngle + orbitSpeed * dt) % TWO_PI;
+      } else {
+        let nextAngle = (this.lanternPillarAngle - orbitSpeed * dt) % TWO_PI;
+        if (nextAngle < 0) nextAngle += TWO_PI;
+        this.lanternPillarAngle = nextAngle;
+      }
       this.updateLanternPillarPositions();
     }
 
@@ -7183,6 +7341,7 @@ export class CombatSim {
         }
         // Phase 2 lantern_crossbeams opens 0.90s 「灯熄露绽」 ONLY after Wave 2 completes
         rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+        this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
         if (boss.aiState === 'chase') {
           boss.aiTimer = Math.max(
             tickDownTimer(boss.aiTimer, dt),
@@ -7214,6 +7373,7 @@ export class CombatSim {
         this.fireLanternRingSalvo(boss, this.lanternRingWave2Angle);
         // Phase 2 lantern_ring_salvo opens 0.90s 「灯熄露绽」 ONLY after Wave 2 completes
         rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+        this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
         for (let i = 0; i < this.lanternPillars.length; i++) {
           this.lanternPillars[i].lit = true;
           this.lanternPillars[i].chargeProgress = 0.15;
@@ -7228,9 +7388,71 @@ export class CombatSim {
       }
     }
 
-    // 4b. 「灯熄露绽」 0.90s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
+    // 4a. Lamp 7+ Phase 2 staggered Carousel Sweep Waves 2 & 3 -> auto-reverse pillar spin + 0.95s 「灯熄露绽」
+    if (
+      this.lanternCarouselWaveTimer > 0 &&
+      this.lanternCarouselWavesRemaining > 0
+    ) {
+      this.lanternCarouselWaveTimer = tickDownTimer(
+        this.lanternCarouselWaveTimer,
+        dt,
+      );
+      if (this.lanternCarouselWaveTimer === 0) {
+        this.fireLanternCarouselWave(this.lanternCarouselWaveIndex);
+        this.lanternCarouselWaveIndex += 1;
+        this.lanternCarouselWavesRemaining -= 1;
+        if (this.lanternCarouselWavesRemaining > 0) {
+          this.lanternCarouselWaveTimer =
+            THOUSAND_LANTERNS_CAROUSEL_WAVE_INTERVAL_SEC;
+          this.rebuildLanternCarouselAimLines(0, this.lanternCarouselWaveIndex);
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            this.lanternPillars[i].lit = true;
+            this.lanternPillars[i].chargeProgress = 0;
+          }
+        } else {
+          rt.aimLines.length = 0;
+          this.lanternPillarSpinDir = this.lanternPillarSpinDir === 1 ? -1 : 1;
+          this.pushShockwave('gong_pulse', boss.x, boss.y, 165, 0.45);
+          rt.exposeTimer = THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC;
+          this.lanternExposeDuration =
+            THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC;
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            this.lanternPillars[i].lit = true;
+            this.lanternPillars[i].chargeProgress = 0.15;
+          }
+          if (boss.aiState === 'chase') {
+            boss.aiTimer = Math.max(
+              tickDownTimer(boss.aiTimer, dt),
+              THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC + 0.12,
+            );
+          }
+          return { moveVx: 0, moveVy: 0, playerDied: false };
+        }
+      } else {
+        const waveProg = clamp(
+          1 -
+            this.lanternCarouselWaveTimer /
+              THOUSAND_LANTERNS_CAROUSEL_WAVE_INTERVAL_SEC,
+          0,
+          1,
+        );
+        this.rebuildLanternCarouselAimLines(
+          waveProg,
+          this.lanternCarouselWaveIndex,
+        );
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = waveProg;
+        }
+      }
+    }
+
+    // 4b. 「灯熄露绽」 counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
     if (rt.exposeTimer > 0) {
       rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
+      if (rt.exposeTimer === 0) {
+        this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+      }
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
         boss.aiTimer = tickDownTimer(boss.aiTimer, realDt);
       }
@@ -7277,6 +7499,7 @@ export class CombatSim {
             // Phase 1 opens 0.90s 「灯熄露绽」 right after Wave 1; Phase 2 waits until Wave 2 completes
             if (!isPhase2) {
               rt.exposeTimer = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+              this.lanternExposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
             }
           }
           return { moveVx, moveVy, playerDied: false };
@@ -7412,6 +7635,26 @@ export class CombatSim {
           return { moveVx, moveVy, playerDied: false };
         }
 
+        case 'lantern_carousel_sweep': {
+          for (let i = 0; i < this.lanternPillars.length; i++) {
+            this.lanternPillars[i].lit = true;
+            this.lanternPillars[i].chargeProgress = progress;
+          }
+          this.rebuildLanternCarouselAimLines(progress, 0);
+
+          if (boss.aiTimer === 0) {
+            this.fireLanternCarouselWave(0);
+            this.lanternCarouselWavesRemaining =
+              THOUSAND_LANTERNS_CAROUSEL_WAVES - 1;
+            this.lanternCarouselWaveIndex = 1;
+            this.lanternCarouselWaveTimer =
+              THOUSAND_LANTERNS_CAROUSEL_WAVE_INTERVAL_SEC;
+            this.rebuildLanternCarouselAimLines(0, 1);
+            this.finishThousandLanternsMove(boss, isPhase2);
+          }
+          return { moveVx, moveVy, playerDied: false };
+        }
+
         default:
           this.finishThousandLanternsMove(boss, isPhase2);
           return { moveVx, moveVy, playerDied: false };
@@ -7433,7 +7676,10 @@ export class CombatSim {
       moveVy = dirToPlayerX * effSpeed * 0.68 * strafeSign;
     }
 
-    if (this.lanternCrossbeamWave2Timer <= 0) {
+    if (
+      this.lanternCrossbeamWave2Timer <= 0 &&
+      this.lanternCarouselWavesRemaining <= 0
+    ) {
       for (let i = 0; i < this.lanternPillars.length; i++) {
         const pil = this.lanternPillars[i];
         pil.lit = isPhase2 || i % 2 === this.lanternPillarPairToggle;
@@ -7458,7 +7704,11 @@ export class CombatSim {
     isPhase2: boolean,
   ): void {
     const rt = this.bossRuntime;
-    const order = isPhase2 ? LANTERN_P2_PATTERNS : LANTERN_P1_PATTERNS;
+    const order = isPhase2
+      ? this.resolvedRunModifiers.bossHighLampVariant
+        ? LANTERN_P2_HIGH_LAMP_PATTERNS
+        : LANTERN_P2_PATTERNS
+      : LANTERN_P1_PATTERNS;
     const idx = (boss.bossPatternIdx ?? 0) % order.length;
     const move = order[idx];
     boss.bossPatternIdx = (idx + 1) % order.length;
@@ -7467,7 +7717,10 @@ export class CombatSim {
     rt.attackKind = move;
     rt.attackTelegraphProgress = 0;
     rt.lockedAimAngle = angleToPlayer;
-    if (this.lanternCrossbeamWave2Timer <= 0) {
+    if (
+      this.lanternCrossbeamWave2Timer <= 0 &&
+      this.lanternCarouselWavesRemaining <= 0
+    ) {
       rt.aimLines.length = 0;
     }
 
@@ -7501,6 +7754,19 @@ export class CombatSim {
         boss.telegraphRadius = 115;
         break;
       }
+      case 'lantern_carousel_sweep': {
+        dur = THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC;
+        boss.telegraphRadius = 0;
+        this.lanternCarouselWavesRemaining = 0;
+        this.lanternCarouselWaveTimer = 0;
+        this.lanternCarouselWaveIndex = 0;
+        for (let i = 0; i < this.lanternPillars.length; i++) {
+          this.lanternPillars[i].lit = true;
+          this.lanternPillars[i].chargeProgress = 0;
+        }
+        this.rebuildLanternCarouselAimLines(0, 0);
+        break;
+      }
       default: {
         dur = isPhase2
           ? LANTERN_SUMMON_TELEGRAPH_P2_SEC
@@ -7524,7 +7790,10 @@ export class CombatSim {
     rt.attackKind = 'none';
     rt.attackTelegraphTotal = 0;
     rt.attackTelegraphProgress = 0;
-    if (this.lanternCrossbeamWave2Timer <= 0) {
+    if (
+      this.lanternCrossbeamWave2Timer <= 0 &&
+      this.lanternCarouselWavesRemaining <= 0
+    ) {
       rt.aimLines.length = 0;
     }
   }
@@ -7692,6 +7961,63 @@ export class CombatSim {
     }
   }
 
+  private rebuildLanternCarouselAimLines(
+    progress: number,
+    waveIdx: number,
+  ): void {
+    const out = this.bossRuntime.aimLines;
+    const count = this.lanternPillars.length;
+    const spinDir = this.lanternPillarSpinDir;
+    const tangentOffset =
+      spinDir *
+      (Math.PI * 0.5 + waveIdx * THOUSAND_LANTERNS_CAROUSEL_ANGLE_STEP_RAD);
+    for (let i = 0; i < count; i++) {
+      const pil = this.lanternPillars[i];
+      const pillarAngle = this.lanternPillarAngle + i * (Math.PI * 0.5);
+      const a = pillarAngle + tangentOffset;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const x1 = pil.x;
+      const y1 = pil.y;
+      const x2 = x1 + cos * THOUSAND_LANTERNS_CAROUSEL_LINE_LEN;
+      const y2 = y1 + sin * THOUSAND_LANTERNS_CAROUSEL_LINE_LEN;
+      if (i < out.length) {
+        const line = out[i];
+        line.x1 = x1;
+        line.y1 = y1;
+        line.x2 = x2;
+        line.y2 = y2;
+        line.progress = progress;
+      } else {
+        out.push({ x1, y1, x2, y2, progress });
+      }
+    }
+    out.length = count;
+  }
+
+  private fireLanternCarouselWave(waveIdx: number): void {
+    const spinDir = this.lanternPillarSpinDir;
+    const tangentOffset =
+      spinDir *
+      (Math.PI * 0.5 + waveIdx * THOUSAND_LANTERNS_CAROUSEL_ANGLE_STEP_RAD);
+    for (let i = 0; i < this.lanternPillars.length; i++) {
+      const pil = this.lanternPillars[i];
+      const pillarAngle = this.lanternPillarAngle + i * (Math.PI * 0.5);
+      const a = pillarAngle + tangentOffset;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      this.bossStepCallbacks.spawnEnemyBullet(
+        pil.x + cos * 14,
+        pil.y + sin * 14,
+        cos * THOUSAND_LANTERNS_CAROUSEL_BULLET_SPEED,
+        sin * THOUSAND_LANTERNS_CAROUSEL_BULLET_SPEED,
+        7.5,
+        THOUSAND_LANTERNS_CAROUSEL_BULLET_DMG,
+        3.0,
+      );
+    }
+  }
+
   // --- Night 20 Three-Phase Endgame Boss: Ink Sea Lord (墨海之主) ---
 
   private resetInkSeaBossState(): void {
@@ -7706,6 +8032,11 @@ export class CombatSim {
     this.inkVortexWavesRemaining = 0;
     this.inkVortexWaveTimer = 0;
     this.inkVortexWaveAngle = 0;
+    this.inkSealCollapseCounter = 0;
+    this.inkSealSafeMode = undefined;
+    this.inkSealResidualTimer = 0;
+    this.inkSealExposeBonusActive = false;
+    this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
     this.inkSeaZones.length = 0;
     this.inkSeaZoneTimers.length = 0;
     this.inkSeaZoneTotals.length = 0;
@@ -7738,6 +8069,10 @@ export class CombatSim {
     this.inkVortexWavesRemaining = 0;
     this.inkVortexWaveTimer = 0;
     this.inkVortexWaveAngle = 0;
+    this.inkSealSafeMode = undefined;
+    this.inkSealResidualTimer = 0;
+    this.inkSealExposeBonusActive = false;
+    this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
     this.inkSeaZones.length = 0;
     this.inkSeaZoneTimers.length = 0;
     this.inkSeaZoneTotals.length = 0;
@@ -7960,6 +8295,10 @@ export class CombatSim {
       this.inkSeaZoneTimers.length = 0;
       this.inkSeaZoneTotals.length = 0;
       this.inkSeaTickAccum = 0;
+      this.inkSealSafeMode = undefined;
+      this.inkSealResidualTimer = 0;
+      this.inkSealExposeBonusActive = false;
+      this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
 
       this.advanceInkSeaInset(dt);
 
@@ -8025,8 +8364,14 @@ export class CombatSim {
       return { moveVx: 0, moveVy: 0, playerDied: false };
     }
 
-    // Visual-only residual ink-surge zone fade & arena ink-sea boundary encroachment / erosion
+    // Visual-only residual ink-surge zone fade, ink-seal collapse residual fade, & arena ink-sea boundary encroachment / erosion
     this.updateActiveInkSeaResidualZones(realDt);
+    if (this.inkSealResidualTimer > 0) {
+      this.inkSealResidualTimer = tickDownTimer(this.inkSealResidualTimer, realDt);
+      if (this.inkSealResidualTimer === 0 && rt.attackKind !== 'ink_seal_collapse') {
+        this.inkSealSafeMode = undefined;
+      }
+    }
     this.advanceInkSeaInset(dt);
     if (this.updateInkSeaBoundaryInteraction(phase, realDt)) {
       return { moveVx: 0, moveVy: 0, playerDied: true };
@@ -8047,6 +8392,8 @@ export class CombatSim {
         }
         // Phase 2/3 abyss_tendril_cross opens 1.00s 「潮汐竭力」 ONLY after Wave 2 completes
         rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+        this.inkSealExposeBonusActive = false;
+        this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
         if (boss.aiState === 'chase') {
           boss.aiTimer = Math.max(
             tickDownTimer(boss.aiTimer, dt),
@@ -8083,6 +8430,8 @@ export class CombatSim {
         } else {
           // Final staggered vortex wave opens 1.00s 「潮汐竭力」 counter-attack window
           rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+          this.inkSealExposeBonusActive = false;
+          this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
           if (boss.aiState === 'chase') {
             boss.aiTimer = Math.max(
               tickDownTimer(boss.aiTimer, dt),
@@ -8094,9 +8443,13 @@ export class CombatSim {
       }
     }
 
-    // 3b. 「潮汐竭力」 1.00s counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
+    // 3b. 「潮汐竭力 / 墨印反噬」 counter-attack vulnerable opening (rooted stationary, paused during freeze above; realDt preserves window & 0.12s recovery gap at Lamp 7-10)
     if (rt.exposeTimer > 0) {
       rt.exposeTimer = tickDownTimer(rt.exposeTimer, realDt);
+      if (rt.exposeTimer === 0) {
+        this.inkSealExposeBonusActive = false;
+        this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+      }
       if (boss.aiState === 'chase' && boss.aiTimer > 0) {
         boss.aiTimer = tickDownTimer(boss.aiTimer, realDt);
       }
@@ -8141,6 +8494,8 @@ export class CombatSim {
             // Phase 1 opens 1.00s 「潮汐竭力」 right after Wave 1; Phase 2/3 wait until Wave 2 completes
             if (!isPhase2OrMore) {
               rt.exposeTimer = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+              this.inkSealExposeBonusActive = false;
+              this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
             }
           }
           return { moveVx, moveVy, playerDied: false };
@@ -8198,6 +8553,53 @@ export class CombatSim {
             this.finishInkSeaLordMove(boss, phase);
           }
           return { moveVx, moveVy, playerDied: false };
+        }
+
+        case 'ink_seal_collapse': {
+          let playerDied = false;
+          if (boss.aiTimer === 0) {
+            const cx = this.arena.width * 0.5;
+            const cy = this.arena.height * 0.5;
+            const distToCenter = Math.hypot(p.x - cx, p.y - cy);
+            const safeMode =
+              this.inkSealSafeMode ??
+              ((this.inkSealCollapseCounter & 1) === 0
+                ? 'inner_safe'
+                : 'outer_safe');
+            const isDanger =
+              safeMode === 'inner_safe'
+                ? distToCenter >
+                  INK_SEAL_COLLAPSE_BOUNDARY_R +
+                    INK_SEAL_COLLAPSE_EDGE_FORGIVENESS_PX
+                : distToCenter <
+                  INK_SEAL_COLLAPSE_BOUNDARY_R -
+                    INK_SEAL_COLLAPSE_EDGE_FORGIVENESS_PX;
+            if (isDanger) {
+              playerDied = this.applyDamageToPlayer(
+                this.scaleBossDamage(INK_SEAL_COLLAPSE_DAMAGE),
+              );
+            }
+            this.fireInkSealCollapseOrbs();
+            this.pushShockwave(
+              'boss_seal_collapse',
+              cx,
+              cy,
+              INK_SEAL_COLLAPSE_BOUNDARY_R,
+              0.5,
+            );
+            this.inkSealCollapseCounter += 1;
+            this.inkSealSafeMode = safeMode;
+            this.inkSealResidualTimer = INK_SEAL_COLLAPSE_RESIDUAL_SEC;
+            this.finishInkSeaLordMove(boss, phase);
+            rt.exposeTimer = INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC;
+            this.inkSealExposeBonusActive = true;
+            this.inkSeaExposeDuration = INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC;
+            boss.aiTimer = Math.max(
+              boss.aiTimer,
+              INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC + 0.12,
+            );
+          }
+          return { moveVx, moveVy, playerDied };
         }
 
         case 'summon_minions': {
@@ -8306,7 +8708,9 @@ export class CombatSim {
     const rt = this.bossRuntime;
     const order =
       phase >= 3
-        ? INK_SEA_P3_PATTERNS
+        ? this.resolvedRunModifiers.bossHighLampVariant
+          ? INK_SEA_P3_HIGH_LAMP_PATTERNS
+          : INK_SEA_P3_PATTERNS
         : phase === 2
           ? INK_SEA_P2_PATTERNS
           : INK_SEA_P1_PATTERNS;
@@ -8352,6 +8756,14 @@ export class CombatSim {
       case 'ink_vortex_barrage': {
         dur = phase >= 3 ? INK_VORTEX_TELEGRAPH_P3_SEC : INK_VORTEX_TELEGRAPH_P2_SEC;
         boss.telegraphRadius = 128;
+        break;
+      }
+      case 'ink_seal_collapse': {
+        dur = INK_SEAL_COLLAPSE_TELEGRAPH_SEC;
+        boss.telegraphRadius = 0;
+        this.inkSealSafeMode =
+          (this.inkSealCollapseCounter & 1) === 0 ? 'inner_safe' : 'outer_safe';
+        this.inkSealResidualTimer = 0;
         break;
       }
       default: {
@@ -8722,6 +9134,50 @@ export class CombatSim {
         8,
         dmg,
         3.4,
+      );
+    }
+  }
+
+  private fireInkSealCollapseOrbs(): void {
+    const cx = this.arena.width * 0.5;
+    const cy = this.arena.height * 0.5;
+    const safeMinX = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
+    const safeMinY = this.arena.wallInset + this.inkSeaInset;
+    const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
+    const xL =
+      safeMinX + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX < cx
+        ? safeMinX + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
+        : cx - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
+    const xR =
+      safeMaxX - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX > cx
+        ? safeMaxX - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
+        : cx + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
+    const yT =
+      safeMinY + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX < cy
+        ? safeMinY + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
+        : cy - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
+    const yB =
+      safeMaxY - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX > cy
+        ? safeMaxY - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
+        : cy + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
+
+    for (let k = 0; k < 4; k++) {
+      const ox = (k & 1) === 0 ? xL : xR;
+      const oy = k < 2 ? yT : yB;
+      const dx = cx - ox;
+      const dy = cy - oy;
+      const len = Math.hypot(dx, dy);
+      const nx = len > 1e-4 ? dx / len : 1;
+      const ny = len > 1e-4 ? dy / len : 0;
+      this.bossStepCallbacks.spawnEnemyBullet(
+        ox,
+        oy,
+        nx * INK_SEAL_COLLAPSE_ORB_SPEED,
+        ny * INK_SEAL_COLLAPSE_ORB_SPEED,
+        INK_SEAL_COLLAPSE_ORB_RADIUS,
+        INK_SEAL_COLLAPSE_ORB_DAMAGE,
+        INK_SEAL_COLLAPSE_ORB_LIFETIME_SEC,
       );
     }
   }

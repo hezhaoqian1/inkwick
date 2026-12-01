@@ -16,6 +16,14 @@ interface MutableBossTelemetryLine {
   progress: number;
 }
 
+interface MutableBossTelemetryZone {
+  x: number;
+  y: number;
+  radius: number;
+  progress: number;
+  active: boolean;
+}
+
 export const PAPER_JUDGE_ID: BossId = 'paper_judge';
 export const PAPER_JUDGE_NAME_ZH = '纸面判官';
 export const PAPER_JUDGE_NIGHT = 7;
@@ -42,16 +50,33 @@ export const PAPER_JUDGE_EXPOSE_DAMAGE_MULT = 1.2;
  * BALANCE.md §20.5 high-lamp Boss rebalance floors (Lamp 7-10 only; Lamp 1-6 stays 1.0x zero-drift).
  * Uses `Math.max` against `setup.lampModifiers` so future `lampTiers.ts` alignment never double-stacks.
  */
+export const LAMP_HIGH_VARIANT_MIN_TIER = 7;
 export const LAMP7_BOSS_HP_MULT = 1.4;
 export const LAMP10_BOSS_HP_MULT = 1.55;
 export const LAMP7_BOSS_DAMAGE_MULT = 1.2;
 export const LAMP10_BOSS_DAMAGE_MULT = 1.35;
 
+export const PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC = 0.95;
+export const PAPER_JUDGE_VERDICT_CROSS_TRACK_LOCK_PROGRESS = 0.55;
+export const PAPER_JUDGE_VERDICT_CROSS_AIM_LINE_LEN = 540;
+export const PAPER_JUDGE_VERDICT_CROSS_BULLET_SPEEDS: readonly number[] = [
+  265, 315, 365, 415,
+] as const;
+export const PAPER_JUDGE_VERDICT_CROSS_BULLET_DAMAGE = 19;
+export const PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC = 0.85;
+export const PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS = 115;
+export const PAPER_JUDGE_VERDICT_CROSS_SEAL_RESIDUAL_SEC = 0.22;
+export const PAPER_JUDGE_VERDICT_CROSS_SEAL_DAMAGE = 28;
+
 export function resolveLampBossModifiers(
   lampTier: number,
   baseBossHpMult: number,
   baseBossDamageMult = 1,
-): { readonly bossHpMult: number; readonly bossDamageMult: number } {
+): {
+  readonly bossHpMult: number;
+  readonly bossDamageMult: number;
+  readonly bossHighLampVariant: boolean;
+} {
   const safeHp =
     Number.isFinite(baseBossHpMult) && baseBossHpMult > 0 ? baseBossHpMult : 1;
   const safeDmg =
@@ -62,21 +87,34 @@ export function resolveLampBossModifiers(
     return {
       bossHpMult: Math.max(safeHp, LAMP10_BOSS_HP_MULT),
       bossDamageMult: Math.max(safeDmg, LAMP10_BOSS_DAMAGE_MULT),
+      bossHighLampVariant: true,
     };
   }
-  if (lampTier >= 7) {
+  if (lampTier >= LAMP_HIGH_VARIANT_MIN_TIER) {
     return {
       bossHpMult: Math.max(safeHp, LAMP7_BOSS_HP_MULT),
       bossDamageMult: Math.max(safeDmg, LAMP7_BOSS_DAMAGE_MULT),
+      bossHighLampVariant: true,
     };
   }
-  return { bossHpMult: safeHp, bossDamageMult: safeDmg };
+  return {
+    bossHpMult: safeHp,
+    bossDamageMult: safeDmg,
+    bossHighLampVariant: false,
+  };
 }
 
 const PATTERN_ORDER: readonly BossAttackKind[] = [
   'fan_barrage',
   'summon_minions',
   'ink_verdict_ring',
+] as const;
+
+const PATTERN_ORDER_P2_HIGH_LAMP: readonly BossAttackKind[] = [
+  'fan_barrage',
+  'summon_minions',
+  'ink_verdict_ring',
+  'ink_verdict_cross',
 ] as const;
 
 const PHASE1_IDLE_COOLDOWN_SEC = 2.0;
@@ -141,6 +179,17 @@ export interface BossRuntimeState {
   secondWaveSpeed: number;
   secondWaveDamage: number;
   aimLines: MutableBossTelemetryLine[];
+  /** Lamp 7+ Paper Judge delayed 「朱砂勾印」 detonation timer (0.85s -> 0) */
+  verdictSealTimer: number;
+  /** Lamp 7+ Paper Judge post-detonation visual residual timer (0.22s -> 0) */
+  verdictSealResidualTimer: number;
+  verdictSealX: number;
+  verdictSealY: number;
+  verdictSealRadius: number;
+  verdictSealActive: boolean;
+  /** Preallocated single-zone slot reused for verdictZones (zero per-frame GC) */
+  readonly verdictZoneSlot: MutableBossTelemetryZone;
+  readonly verdictZones: MutableBossTelemetryZone[];
 }
 
 export function createEmptyBossRuntime(): BossRuntimeState {
@@ -160,7 +209,28 @@ export function createEmptyBossRuntime(): BossRuntimeState {
     secondWaveSpeed: 0,
     secondWaveDamage: 0,
     aimLines: [],
+    verdictSealTimer: 0,
+    verdictSealResidualTimer: 0,
+    verdictSealX: 0,
+    verdictSealY: 0,
+    verdictSealRadius: PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS,
+    verdictSealActive: false,
+    verdictZoneSlot: {
+      x: 0,
+      y: 0,
+      radius: PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS,
+      progress: 0,
+      active: false,
+    },
+    verdictZones: [],
   };
+}
+
+function clearPaperJudgeVerdictSeal(rt: BossRuntimeState): void {
+  rt.verdictSealTimer = 0;
+  rt.verdictSealResidualTimer = 0;
+  rt.verdictSealActive = false;
+  rt.verdictZones.length = 0;
 }
 
 export function resetBossRuntime(rt: BossRuntimeState): void {
@@ -179,6 +249,10 @@ export function resetBossRuntime(rt: BossRuntimeState): void {
   rt.secondWaveSpeed = 0;
   rt.secondWaveDamage = 0;
   rt.aimLines.length = 0;
+  rt.verdictSealX = 0;
+  rt.verdictSealY = 0;
+  rt.verdictSealRadius = PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS;
+  clearPaperJudgeVerdictSeal(rt);
 }
 
 export function createPaperJudgeEntity(
@@ -311,12 +385,16 @@ export function resolveBossIncomingDamage(
       rt.secondWaveTimer = 0;
       rt.secondWaveCount = 0;
       rt.aimLines.length = 0;
+      clearPaperJudgeVerdictSeal(rt);
     }
 
     return { appliedDamage: applied, triggeredPhase2: true };
   }
 
   boss.hp = Math.max(0, boss.hp - cappedDamage);
+  if (boss.hp <= 0 && rt.enemyId === boss.id) {
+    clearPaperJudgeVerdictSeal(rt);
+  }
   return { appliedDamage: cappedDamage, triggeredPhase2: false };
 }
 
@@ -356,7 +434,12 @@ export function stepPaperJudgeBoss(
   dt: number,
   cb: BossStepCallbacks,
   realDt: number = dt,
+  isHighLampVariant: boolean = false,
 ): { readonly moveVx: number; readonly moveVy: number; readonly playerDied: boolean } {
+  if (boss.hp <= 0) {
+    clearPaperJudgeVerdictSeal(rt);
+    return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
   boss.bossAnimTime = (boss.bossAnimTime ?? 0) + dt;
 
   const toPx = player.x - boss.x;
@@ -382,6 +465,7 @@ export function stepPaperJudgeBoss(
     );
     boss.telegraphRadius = 0;
     rt.aimLines.length = 0;
+    clearPaperJudgeVerdictSeal(rt);
 
     // Push player outward if crowding close during the phase-2 tremor
     if (distToPlayer < PAPER_JUDGE_PHASE_PUSH_RADIUS) {
@@ -405,8 +489,62 @@ export function stepPaperJudgeBoss(
     return { moveVx: 0, moveVy: 0, playerDied: false };
   }
 
+  // Visual-only post-detonation 「朱砂勾印」 residual glow decay (Lamp 7+ variant only)
+  if (rt.verdictSealResidualTimer > 0) {
+    rt.verdictSealResidualTimer = tickDown(rt.verdictSealResidualTimer, realDt);
+    if (rt.verdictSealResidualTimer > 0) {
+      rt.verdictZoneSlot.progress = clamp(
+        rt.verdictSealResidualTimer / PAPER_JUDGE_VERDICT_CROSS_SEAL_RESIDUAL_SEC,
+        0,
+        1,
+      );
+    } else {
+      clearPaperJudgeVerdictSeal(rt);
+    }
+  }
+
   if (isFrozen) {
     return { moveVx: 0, moveVy: 0, playerDied: false };
+  }
+
+  // 1b. Lamp 7+ delayed 「朱砂勾印」 detonation timer (pauses on freeze, keeps ticking through exposeTimer!)
+  if (rt.verdictSealTimer > 0) {
+    rt.verdictSealTimer = tickDown(rt.verdictSealTimer, dt);
+    if (rt.verdictSealTimer === 0) {
+      cb.pushShockwave(
+        'boss_verdict_ring',
+        rt.verdictSealX,
+        rt.verdictSealY,
+        rt.verdictSealRadius,
+        0.36,
+      );
+      let sealKilledPlayer = false;
+      if (
+        Math.hypot(player.x - rt.verdictSealX, player.y - rt.verdictSealY) <=
+        rt.verdictSealRadius + player.radius * 0.45
+      ) {
+        sealKilledPlayer = cb.damagePlayer(PAPER_JUDGE_VERDICT_CROSS_SEAL_DAMAGE);
+      }
+      rt.verdictSealActive = true;
+      rt.verdictSealResidualTimer = PAPER_JUDGE_VERDICT_CROSS_SEAL_RESIDUAL_SEC;
+      rt.verdictZoneSlot.x = rt.verdictSealX;
+      rt.verdictZoneSlot.y = rt.verdictSealY;
+      rt.verdictZoneSlot.radius = rt.verdictSealRadius;
+      rt.verdictZoneSlot.active = true;
+      rt.verdictZoneSlot.progress = 1;
+      rt.verdictZones[0] = rt.verdictZoneSlot;
+      rt.verdictZones.length = 1;
+      if (sealKilledPlayer) {
+        return { moveVx: 0, moveVy: 0, playerDied: true };
+      }
+    } else {
+      rt.verdictZoneSlot.progress = clamp(
+        1 - rt.verdictSealTimer / PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC,
+        0,
+        1,
+      );
+      rt.verdictZoneSlot.active = false;
+    }
   }
 
   // 2. Phase 2 staggered second bullet wave (0.30s after Wave 1)
@@ -585,6 +723,26 @@ export function stepPaperJudgeBoss(
         return { moveVx: 0, moveVy: 0, playerDied };
       }
 
+      case 'ink_verdict_cross': {
+        // Track player during first 55% of windup, then lock 4 orthogonal cross rays solid for fair 45° safe quadrants
+        if (progress < PAPER_JUDGE_VERDICT_CROSS_TRACK_LOCK_PROGRESS) {
+          rt.lockedAimAngle = angleToPlayer;
+          boss.chargeDirX = dirToPlayerX;
+          boss.chargeDirY = dirToPlayerY;
+        }
+        rebuildCrossAimLines(rt.aimLines, boss, rt.lockedAimAngle, progress);
+
+        if (boss.aiTimer === 0) {
+          fireVerdictCrossBullets(boss, rt.lockedAimAngle, cb);
+          cb.pushShockwave('boss_verdict_cross', boss.x, boss.y, 185, 0.45);
+          spawnPaperJudgeVerdictSeal(rt, player, arena);
+          finishBossMove(boss, rt, isPhase2);
+          rt.exposeTimer = PAPER_JUDGE_EXPOSE_DURATION_SEC;
+        }
+        // Rooted stationary during ink_verdict_cross windup
+        return { moveVx: 0, moveVy: 0, playerDied: false };
+      }
+
       default:
         // Safety fallback if attackKind was unset
         finishBossMove(boss, rt, isPhase2);
@@ -625,7 +783,15 @@ export function stepPaperJudgeBoss(
       return { moveVx, moveVy, playerDied: false };
     }
   }
-  startNextBossMove(boss, rt, angleToPlayer, dirToPlayerX, dirToPlayerY, isPhase2);
+  startNextBossMove(
+    boss,
+    rt,
+    angleToPlayer,
+    dirToPlayerX,
+    dirToPlayerY,
+    isPhase2,
+    isHighLampVariant,
+  );
 
   return { moveVx, moveVy, playerDied: false };
 }
@@ -637,10 +803,13 @@ function startNextBossMove(
   dirX: number,
   dirY: number,
   isPhase2: boolean,
+  isHighLampVariant: boolean = false,
 ): void {
-  const idx = (boss.bossPatternIdx ?? 0) % PATTERN_ORDER.length;
-  const move = PATTERN_ORDER[idx];
-  boss.bossPatternIdx = (idx + 1) % PATTERN_ORDER.length;
+  const order =
+    isHighLampVariant && isPhase2 ? PATTERN_ORDER_P2_HIGH_LAMP : PATTERN_ORDER;
+  const idx = (boss.bossPatternIdx ?? 0) % order.length;
+  const move = order[idx];
+  boss.bossPatternIdx = (idx + 1) % order.length;
 
   boss.aiState = 'telegraph';
   rt.exposeTimer = 0;
@@ -664,6 +833,14 @@ function startNextBossMove(
     case 'summon_minions':
       dur = isPhase2 ? SUMMON_TELEGRAPH_P2_SEC : SUMMON_TELEGRAPH_P1_SEC;
       boss.telegraphRadius = SUMMON_SEAL_RADIUS;
+      break;
+    case 'ink_verdict_cross':
+      dur = PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC;
+      boss.telegraphRadius = 0;
+      boss.chargeDirX = dirX;
+      boss.chargeDirY = dirY;
+      rt.lockedAimAngle = angleToPlayer;
+      rebuildCrossAimLines(rt.aimLines, boss, angleToPlayer, 0);
       break;
     default:
       dur = isPhase2 ? VERDICT_TELEGRAPH_P2_SEC : VERDICT_TELEGRAPH_P1_SEC;
@@ -750,12 +927,116 @@ function fireFanBullets(
   }
 }
 
+function rebuildCrossAimLines(
+  out: MutableBossTelemetryLine[],
+  boss: EnemyEntity,
+  centerAngle: number,
+  progress: number,
+): void {
+  const startR = boss.radius + 10;
+  const endR = startR + PAPER_JUDGE_VERDICT_CROSS_AIM_LINE_LEN;
+  for (let k = 0; k < 4; k++) {
+    const a = centerAngle + k * (Math.PI * 0.5);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const x1 = boss.x + cos * startR;
+    const y1 = boss.y + sin * startR;
+    const x2 = boss.x + cos * endR;
+    const y2 = boss.y + sin * endR;
+    if (k < out.length) {
+      const line = out[k];
+      line.x1 = x1;
+      line.y1 = y1;
+      line.x2 = x2;
+      line.y2 = y2;
+      line.progress = progress;
+    } else {
+      out.push({ x1, y1, x2, y2, progress });
+    }
+  }
+  out.length = 4;
+}
+
+function fireVerdictCrossBullets(
+  boss: EnemyEntity,
+  centerAngle: number,
+  cb: BossStepCallbacks,
+): void {
+  const baseR = boss.radius + 10;
+  for (let k = 0; k < 4; k++) {
+    const a = centerAngle + k * (Math.PI * 0.5);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    for (let s = 0; s < PAPER_JUDGE_VERDICT_CROSS_BULLET_SPEEDS.length; s++) {
+      const speed = PAPER_JUDGE_VERDICT_CROSS_BULLET_SPEEDS[s];
+      const spawnR = baseR + s * 6;
+      cb.spawnEnemyBullet(
+        boss.x + cos * spawnR,
+        boss.y + sin * spawnR,
+        cos * speed,
+        sin * speed,
+        7.5,
+        PAPER_JUDGE_VERDICT_CROSS_BULLET_DAMAGE,
+        2.8,
+      );
+    }
+  }
+}
+
+function spawnPaperJudgeVerdictSeal(
+  rt: BossRuntimeState,
+  player: Readonly<PlayerState>,
+  arena: ArenaConfig,
+): void {
+  const pad = arena.wallInset + 48;
+  const minX = Math.min(pad, arena.width * 0.5);
+  const maxX = Math.max(minX, arena.width - pad);
+  const minY = Math.min(pad, arena.height * 0.5);
+  const maxY = Math.max(minY, arena.height - pad);
+  const sx = clamp(player.x, minX, maxX);
+  const sy = clamp(player.y, minY, maxY);
+
+  rt.verdictSealX = sx;
+  rt.verdictSealY = sy;
+  rt.verdictSealRadius = PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS;
+  rt.verdictSealTimer = PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC;
+  rt.verdictSealResidualTimer = 0;
+  rt.verdictSealActive = false;
+
+  const slot = rt.verdictZoneSlot;
+  slot.x = sx;
+  slot.y = sy;
+  slot.radius = PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS;
+  slot.progress = 0;
+  slot.active = false;
+  rt.verdictZones[0] = slot;
+  rt.verdictZones.length = 1;
+}
+
 export function buildBossSnapshot(
   boss: EnemyEntity | null,
   rt: BossRuntimeState,
+  isHighLampVariant: boolean = false,
 ): BossStateSnapshot | null {
   if (!boss || boss.hp <= 0 || rt.enemyId !== boss.id) {
     return null;
+  }
+  if (!isHighLampVariant) {
+    return {
+      enemyId: boss.id,
+      bossId: rt.bossId,
+      nameZh: PAPER_JUDGE_NAME_ZH,
+      hp: boss.hp,
+      maxHp: boss.maxHp,
+      phase: boss.bossPhase ?? 1,
+      maxPhases: PAPER_JUDGE_MAX_PHASES,
+      phaseTransitionTimer: rt.phaseTransitionTimer,
+      attackKind: rt.attackKind,
+      attackTelegraphProgress: rt.attackTelegraphProgress,
+      aimLines: rt.aimLines,
+      exposeTimer: rt.exposeTimer,
+      exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+    };
   }
   return {
     enemyId: boss.id,
@@ -769,7 +1050,10 @@ export function buildBossSnapshot(
     attackKind: rt.attackKind,
     attackTelegraphProgress: rt.attackTelegraphProgress,
     aimLines: rt.aimLines,
+    zones: rt.verdictZones,
     exposeTimer: rt.exposeTimer,
     exposeDuration: PAPER_JUDGE_EXPOSE_DURATION_SEC,
+    isHighLampVariant: true,
+    exposeDamageMult: PAPER_JUDGE_EXPOSE_DAMAGE_MULT,
   };
 }

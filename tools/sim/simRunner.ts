@@ -11,12 +11,20 @@ import {
   type WalkerId,
   type WeaponId,
 } from '../../src/sim/contracts';
-import { SeededRng, SimEventBus } from '../../src/sim/core';
+import { SeededRng, SimEventBus, type CombatRunModifiers } from '../../src/sim/core';
 import {
   CombatSim,
   createStarterWeapons,
+  ENEMY_HP_NIGHT_BASE,
   isBossNightNumber,
+  resolveLampBossModifiers,
 } from '../../src/sim/combat';
+import {
+  clampLampTier,
+  createDefaultMetaSave,
+  createRunSessionSetup,
+  getCumulativeLampTierModifiers,
+} from '../../src/sim/meta';
 import { createInitialShopPlayer } from '../../src/sim/shop';
 import {
   BOT_POLICY_NAMES,
@@ -56,6 +64,69 @@ export interface SimRunnerConfig {
   walkerId: WalkerId;
   shop: boolean;
   json: boolean;
+  /** Optional Lamp Tier (1..10). Default 1 (zero-drift baseline; Lamp 7-10 enables high-lamp Boss variants). */
+  lampTier?: number;
+}
+
+/**
+ * Build compact `CombatRunModifiers` for headless simulator runs at `lampTier` (1..10).
+ * Lamp 1 returns `undefined`; Lamp 2-6 keeps `bossHighLampVariant` unset (zero drift);
+ * Lamp 7-10 enables `bossHighLampVariant: true` alongside §20.5 Boss HP/damage/cadence floors.
+ */
+export function buildSimRunnerLampRunModifiers(
+  lampTier: number,
+): CombatRunModifiers | undefined {
+  const clamped = clampLampTier(lampTier);
+  if (clamped <= 1) return undefined;
+  const lamp = getCumulativeLampTierModifiers(clamped);
+  const lampBossMods = resolveLampBossModifiers(
+    clamped,
+    lamp.bossHpMult,
+    lamp.bossDamageMult,
+  );
+  const mods: CombatRunModifiers = {};
+  let hasAny = false;
+  if (lamp.eliteSpawnRateDelta > 0) {
+    mods.eliteSpawnRateDelta = lamp.eliteSpawnRateDelta;
+    hasAny = true;
+  }
+  if (lamp.dualAffixEliteRate > 0) {
+    mods.dualAffixEliteRate = lamp.dualAffixEliteRate;
+    hasAny = true;
+  }
+  if (lamp.enemyMoveSpeedMult !== 1) {
+    mods.enemyMoveSpeedMult = lamp.enemyMoveSpeedMult;
+    hasAny = true;
+  }
+  if (lamp.enemyProjectileSpeedMult !== 1) {
+    mods.enemyProjectileSpeedMult = lamp.enemyProjectileSpeedMult;
+    hasAny = true;
+  }
+  if (lamp.enemyHpNightGrowthFactor !== ENEMY_HP_NIGHT_BASE) {
+    mods.enemyHpNightGrowthFactor = lamp.enemyHpNightGrowthFactor;
+    hasAny = true;
+  }
+  if (lampBossMods.bossHpMult !== 1) {
+    mods.bossHpMult = lampBossMods.bossHpMult;
+    hasAny = true;
+  }
+  if (lampBossMods.bossDamageMult !== 1) {
+    mods.bossDamageMult = lampBossMods.bossDamageMult;
+    hasAny = true;
+  }
+  if (lampBossMods.bossHighLampVariant) {
+    mods.bossHighLampVariant = true;
+    hasAny = true;
+  }
+  if (lamp.bossAttackRateMult !== 1) {
+    mods.bossAttackRateMult = lamp.bossAttackRateMult;
+    hasAny = true;
+  }
+  if (lamp.bossPhase3SpeedMult !== 1) {
+    mods.bossPhase3SpeedMult = lamp.bossPhase3SpeedMult;
+    hasAny = true;
+  }
+  return hasAny ? mods : undefined;
 }
 
 export interface PolicySummary {
@@ -191,10 +262,16 @@ export function runPolicySimulation(
   policy: BotPolicy,
   config: Pick<SimRunnerConfig, 'runs' | 'nights' | 'seedPrefix' | 'walkerId'> & {
     shop?: boolean;
+    lampTier?: number;
   },
 ): PolicySummary {
   const { runs, nights, seedPrefix, walkerId } = config;
   const shopEnabled = config.shop ?? nights > 1;
+  const lampTier =
+    config.lampTier !== undefined ? clampLampTier(config.lampTier) : 1;
+  const lampRunModifiers = buildSimRunnerLampRunModifiers(lampTier);
+  const simMetaSave =
+    lampTier > 1 ? createDefaultMetaSave('2026-12-01T00:00:00.000Z') : null;
   const nightSurvivalCounts = new Uint32Array(nights);
   const nightReachedCounts = new Uint32Array(nights);
   const nightEndHpSum = new Float64Array(nights);
@@ -323,13 +400,34 @@ export function runPolicySimulation(
     // Single CombatSim instance per run preserves wick stacks, hook counters, banked ink
     // (miser_lamp & settleNightEndEconomy), shattered glaze removals, and gambler temp wicks across nights.
     const shopRng = shopEnabled ? new SeededRng(`${seed}-shop`) : null;
-    const initialShopPlayer = createInitialShopPlayer(walkerId, 0);
+    const lampSessionSetup =
+      lampTier > 1 && simMetaSave
+        ? createRunSessionSetup({
+            walkerId,
+            lampTier,
+            seed,
+            save: simMetaSave,
+            wickPoolMode: 'full',
+            unlockAllOverride: true,
+            tutorialOpening: false,
+          })
+        : null;
+    const initialShopPlayer = lampSessionSetup
+      ? lampSessionSetup.initialPlayer
+      : createInitialShopPlayer(walkerId, 0);
     const sim = new CombatSim(
       {
         seed,
         walkerId,
         startingStats: initialShopPlayer.stats,
         startingWeapons: createStarterWeapons(),
+        ...(lampSessionSetup && lampSessionSetup.lampModifiers.startingWetInkCards > 0
+          ? { startingDeck: lampSessionSetup.initialDeck }
+          : {}),
+        ...(lampSessionSetup?.initialPlayer.extraStatModifiers
+          ? { extraStatModifiers: lampSessionSetup.initialPlayer.extraStatModifiers }
+          : {}),
+        ...(lampRunModifiers ? { runModifiers: lampRunModifiers } : {}),
       },
       bus,
     );
@@ -373,7 +471,13 @@ export function runPolicySimulation(
         if (snap.phase === 'shop') {
           if (shopEnabled) {
             const shopPlayer = sim.getShopPlayerSnapshot();
-            const shopRes = runGreedyNightShop(snap.night, shopPlayer, policy.name, shopRng!);
+            const shopRes = runGreedyNightShop(
+              snap.night,
+              shopPlayer,
+              policy.name,
+              shopRng!,
+              lampSessionSetup?.shopConfig,
+            );
             sim.applyShopSnapshot(shopRes.player);
             inkSpentInRun += shopRes.inkSpent;
             wicksAcquiredInRun += shopRes.wicksAcquired;
@@ -571,7 +675,7 @@ export function formatSummaryTable(
   lines.push('');
   lines.push('Inkwick Headless Balance Simulator');
   lines.push(
-    `Config: runs=${config.runs} | nights=${config.nights} | shop=${config.shop ? 'on' : 'off'} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
+    `Config: runs=${config.runs} | nights=${config.nights} | lamp=${config.lampTier ?? 1} | shop=${config.shop ? 'on' : 'off'} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
   );
   lines.push(
     'Acceptance targets (GDD §6): Casts/Night 6-10 | HighCard <50% | Burnout <25% | Decision <=2.0s',
@@ -795,6 +899,7 @@ Options:
   --policy <list>     Bot policy (or comma list): ${BOT_POLICY_NAMES.join(' | ')} | all (default: all)
   --seed-prefix <s>   Seed prefix for deterministic paired runs (default: m1)
   --walker <id>       Walker ID (default: lantern_bearer)
+  --lamp <1..10>      Lamp Tier difficulty 1..10 (default: 1; Lamp 7-10 enables high-lamp Boss variants)
   --shop              Enable greedy ShopEngine pass after cleared nights (default: on when nights > 1)
   --no-shop           Disable ShopEngine pass even when nights > 1
   --json              Output JSON instead of formatted table
@@ -808,6 +913,7 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
   let policies: readonly BotPolicyName[] = BOT_POLICY_NAMES;
   let seedPrefix = 'm1';
   let walkerId: WalkerId = 'lantern_bearer';
+  let lampTier: number | undefined;
   let shopExplicit: boolean | undefined;
   let json = false;
 
@@ -887,13 +993,29 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
       }
       walkerId = next as WalkerId;
       i += 1;
+    } else if (arg === '--lamp' || arg === '--lamp-tier') {
+      const parsed = Number.parseInt(next, 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+        throw new Error(`${arg} must be an integer in 1..10, got "${next}"`);
+      }
+      lampTier = parsed;
+      i += 1;
     } else {
       throw new Error(`Unknown CLI argument "${arg}". Run with --help for usage.`);
     }
   }
 
   const shop = shopExplicit ?? nights > 1;
-  return { runs, nights, policies, seedPrefix, walkerId, shop, json };
+  return {
+    runs,
+    nights,
+    policies,
+    seedPrefix,
+    walkerId,
+    shop,
+    json,
+    ...(lampTier !== undefined ? { lampTier } : {}),
+  };
 }
 
 function isDirectEntry(): boolean {
