@@ -65,10 +65,19 @@ export class ScoreAnimationUI {
     const header = createEl(doc, 'div', 'iw-score-header');
 
     const eq = createEl(doc, 'div', 'iw-score-equation');
+    const chipsCol = createEl(doc, 'div', 'iw-score-box-col');
+    chipsCol.appendChild(createEl(doc, 'span', 'iw-score-box-tag', '筹码'));
     const chipsBox = createEl(doc, 'div', 'iw-score-box is-chips', '0');
+    chipsCol.appendChild(chipsBox);
+
     const times = createEl(doc, 'span', 'iw-score-times', '×');
+
+    const multCol = createEl(doc, 'div', 'iw-score-box-col');
+    multCol.appendChild(createEl(doc, 'span', 'iw-score-box-tag', '倍率'));
     const multBox = createEl(doc, 'div', 'iw-score-box is-mult', '1');
-    eq.append(chipsBox, times, multBox);
+    multCol.appendChild(multBox);
+
+    eq.append(chipsCol, times, multCol);
 
     const flyZone = createEl(doc, 'div', 'iw-score-fly-zone');
     const finalStamp = createEl(doc, 'div', 'iw-score-final-stamp');

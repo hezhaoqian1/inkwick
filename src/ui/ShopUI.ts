@@ -1764,7 +1764,21 @@ export class ShopUI {
 
         cardBtn.append(ribbon, topRow, center, bottom);
         cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
-        choicesEl.appendChild(cardBtn);
+
+        const colWrap = createEl(doc, 'div', 'iw-pack-card-col');
+        colWrap.appendChild(cardBtn);
+        if (card.seal !== 'none') {
+          const sealMeta = WAX_SEALS[card.seal];
+          const sealDesc = createEl(
+            doc,
+            'div',
+            `iw-pack-seal-desc is-seal-${card.seal}`,
+            `${sealMeta.name} · ${sealMeta.shortEffect}`,
+          );
+          sealDesc.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
+          colWrap.appendChild(sealDesc);
+        }
+        choicesEl.appendChild(colWrap);
       });
 
       const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不选（不污染牌组）');
