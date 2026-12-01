@@ -26,6 +26,7 @@ import {
   type WeaponTier,
   type WickState,
 } from '../sim/contracts';
+import { countEquippedSects } from '../sim/cards';
 import {
   CombatSim,
   ENEMY_HP_NIGHT_BASE,
@@ -104,6 +105,8 @@ import {
   type RunUnlockReward,
 } from '../ui';
 import {
+  COMBAT_HUD_HIDDEN_CLASS,
+  injectOnboardingStyles,
   OnboardingGuideController,
   OnboardingSlipUI,
   readOnboardingCompleted,
@@ -782,6 +785,49 @@ export function shouldSuppressOnboardingSlipForShopGuide(
   return phase === 'shop' && night === 1 && firstShopGuideActive;
 }
 
+export interface CombatPauseOverlayInput {
+  readonly walkerSelectOpen: boolean;
+  readonly phase: GamePhase;
+  readonly settingsOpen: boolean;
+  readonly codexOpen: boolean;
+  readonly buildDrawerOpen: boolean;
+  readonly replaying: boolean;
+}
+
+/**
+ * Determines whether live combat simulation should pause for an open overlay.
+ * Includes the in-combat `[Tab]` Build Drawer (alongside Settings & Codex) so newcomers
+ * can read stats/wicks/resonances safely without getting chunked mid-wave.
+ */
+export function shouldPauseCombatForOverlay(
+  input: CombatPauseOverlayInput,
+): boolean {
+  if (input.walkerSelectOpen) {
+    return true;
+  }
+  if (input.phase !== 'combat') {
+    return false;
+  }
+  if (input.settingsOpen || input.codexOpen) {
+    return true;
+  }
+  return !input.replaying && input.buildDrawerOpen;
+}
+
+function countActiveSectResonances(wicks: readonly WickState[]): number {
+  if (wicks.length < 2) {
+    return 0;
+  }
+  const counts = countEquippedSects(wicks, WICKS_BY_ID);
+  let active = 0;
+  if (counts.ember >= 2) active += 1;
+  if (counts.frost >= 2) active += 1;
+  if (counts.thunder >= 2) active += 1;
+  if (counts.shadow >= 2) active += 1;
+  if (counts.misc >= 2) active += 1;
+  return active;
+}
+
 /**
  * Zero-allocation world-space AABB threat check for `.iw-hand-dock` translucency occlusion.
  * Covers enemies (with telegraph radius), Boss aimLines, Boss floor danger zones
@@ -1291,6 +1337,12 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingDashedCount = 0;
   private onboardingLastCastHandType: HandType | null = null;
   private onboardingHandHidden = false;
+  private onboardingWickBarHidden = false;
+  private combatLayerEl: HTMLElement | null = null;
+  private combatLayerHidden: boolean | null = null;
+  private buildPausePillEl: HTMLDivElement | null = null;
+  private buildPausePillVisible: boolean | null = null;
+  private walkerWelcomeStripEl: HTMLDivElement | null = null;
   private isNight1TutorialDeckRun = false;
   private night1TutorialPairCast = false;
   private night1TutorialStraightCast = false;
@@ -1428,6 +1480,29 @@ export class ArenaScene extends Phaser.Scene {
     // While any DOM modal (Walker Select, Night Market, Run Result, Settings, Codex) is open, ignore F9 & combat hotkeys
     if (this.hasOpenModal()) {
       return;
+    }
+
+    // If the in-combat Build Drawer ([Tab]) is open, Escape cleanly closes it instead of stacking Settings on top,
+    // and Space/Enter/F9 are suppressed while paused reading stats/wicks.
+    if (
+      !this.replayPlayer &&
+      this.sim.getPhase() === 'combat' &&
+      this.isBuildDrawerOpen()
+    ) {
+      if (code === 'Escape') {
+        event.preventDefault();
+        this.combatOverlay?.hud.toggleBuildDrawer(false);
+        return;
+      }
+      if (
+        code === 'Space' ||
+        code === 'Enter' ||
+        code === 'NumpadEnter' ||
+        code === 'F9'
+      ) {
+        event.preventDefault();
+        return;
+      }
     }
 
     // Match SettingsModalUI keybind cheatsheet ("音效与无障碍设置: Esc"): open Settings cleanly in live combat,
@@ -1722,12 +1797,17 @@ export class ArenaScene extends Phaser.Scene {
       this.lastObservedPhase = currentPhase;
     }
 
-    // Pause simulation cleanly while Walker Selection or any in-combat auxiliary modal (Settings / Codex) is open
+    // Pause simulation cleanly while Walker Selection or any in-combat auxiliary overlay (Settings / Codex / Tab Build Drawer) is open
     const auxModalOpen = this.isSettingsModalOpen() || this.isCodexModalOpen();
-    if (
-      this.walkerSelectUI !== null ||
-      (currentPhase === 'combat' && auxModalOpen)
-    ) {
+    const shouldPause = shouldPauseCombatForOverlay({
+      walkerSelectOpen: this.walkerSelectUI !== null,
+      phase: currentPhase,
+      settingsOpen: this.isSettingsModalOpen(),
+      codexOpen: this.isCodexModalOpen(),
+      buildDrawerOpen: this.isBuildDrawerOpen(),
+      replaying: this.replayPlayer !== null,
+    });
+    if (shouldPause) {
       this.pendingDash = false;
       this.pendingCast = false;
       this.pendingCastDeferred = false;
@@ -2186,6 +2266,59 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  private isBuildDrawerOpen(): boolean {
+    return this.combatOverlay?.hud.isBuildDrawerOpen() ?? false;
+  }
+
+  private resolveCombatLayerEl(): HTMLElement | null {
+    if (this.combatLayerEl && this.combatLayerEl.isConnected) {
+      return this.combatLayerEl;
+    }
+    this.combatLayerEl =
+      this.uiRoot?.querySelector<HTMLElement>('.iw-layer') ?? null;
+    return this.combatLayerEl;
+  }
+
+  private resolveShopBackdropEl(): HTMLElement | null {
+    if (this.shopUI === null || !this.uiRoot) {
+      return null;
+    }
+    return this.uiRoot.querySelector<HTMLElement>('.iw-shop-backdrop');
+  }
+
+  private syncCombatLayerVisibility(shouldHide: boolean): void {
+    const layer = this.resolveCombatLayerEl();
+    if (!layer) {
+      this.combatLayerHidden = null;
+      return;
+    }
+    if (this.combatLayerHidden === shouldHide) {
+      return;
+    }
+    if (layer.ownerDocument) {
+      injectOnboardingStyles(layer.ownerDocument);
+    }
+    layer.classList.toggle(COMBAT_HUD_HIDDEN_CLASS, shouldHide);
+    this.combatLayerHidden = shouldHide;
+  }
+
+  private syncBuildPausePill(snap: ReturnType<CombatSim['getSnapshot']>): void {
+    const pill = this.buildPausePillEl;
+    if (!pill) {
+      return;
+    }
+    const visible =
+      snap.phase === 'combat' &&
+      !this.replayPlayer &&
+      !this.hasOpenModal() &&
+      this.isBuildDrawerOpen();
+    if (visible !== this.buildPausePillVisible) {
+      pill.classList.toggle('is-visible', visible);
+      pill.setAttribute('aria-hidden', visible ? 'false' : 'true');
+      this.buildPausePillVisible = visible;
+    }
+  }
+
   private syncOnboarding(
     snap: ReturnType<CombatSim['getSnapshot']>,
     dt: number,
@@ -2201,7 +2334,7 @@ export class ArenaScene extends Phaser.Scene {
       this.isCodexModalOpen() ||
       hasPendingShopPack;
     const slipSuppressed =
-      (this.combatOverlay?.hud.isBuildDrawerOpen() ?? false) ||
+      this.isBuildDrawerOpen() ||
       shouldSuppressOnboardingSlipForShopGuide(
         snap.phase,
         snap.night,
@@ -2216,6 +2349,8 @@ export class ArenaScene extends Phaser.Scene {
       playerMovedDist: this.onboardingMovedDist,
       dashedCount: this.onboardingDashedCount,
       castsThisNight: snap.cards.castsThisNight,
+      castsTotalRun: snap.cards.castsThisRun,
+      activeSectResonanceCount: countActiveSectResonances(snap.wicks),
       lastCastHandType: this.onboardingLastCastHandType,
       hasWicks: snap.wicks.length > 0,
       modalOpen,
@@ -2226,6 +2361,10 @@ export class ArenaScene extends Phaser.Scene {
     });
 
     this.onboardingHandHidden = view.hideHandDock;
+    if (this.onboardingWickBarHidden !== view.hideWickBar) {
+      this.onboardingWickBarHidden = view.hideWickBar;
+      this.wickRectDirty = true;
+    }
     if (
       !this.replayPlayer &&
       this.sim.isAutoDrawPaused() &&
@@ -2235,14 +2374,20 @@ export class ArenaScene extends Phaser.Scene {
       this.recorder.recordAutoDrawResume(this.sim.getTick());
     }
     this.arenaRenderer?.setOnboardingSlipVisible(view.visible);
+    this.arenaRenderer?.setWickBarHidden(view.hideWickBar);
     this.arenaRenderer?.setNightBannerSuppressed(
       view.visible || slipSuppressed || this.hasOpenModal(),
     );
-    this.onboardingSlipUI?.update(view);
+    this.onboardingSlipUI?.update(view, this.resolveShopBackdropEl());
     this.onboardingSlipUI?.applyHandDockVisibility(
       this.resolveHandDockEl(),
       view.hideHandDock,
     );
+    this.onboardingSlipUI?.applyWickZoneVisibility(
+      this.resolveWickZoneEl(),
+      view.hideWickBar,
+    );
+    this.syncBuildPausePill(snap);
 
     if (view.handJustRevealed) {
       this.combatOverlay?.hand.clearSelection();
@@ -2348,7 +2493,14 @@ export class ArenaScene extends Phaser.Scene {
       hud: {
         onBuildDrawerToggle: () => {
           if (!this.suppressBuildDrawerSync && !this.cleanedUp) {
-            this.syncOnboarding(this.sim.getSnapshot(), 0);
+            const snap = this.sim.getSnapshot();
+            if (!this.isBuildDrawerOpen() && snap.phase === 'combat') {
+              this.clock.reset();
+            }
+            this.input?.keyboard?.resetKeys();
+            this.syncBuildPausePill(snap);
+            this.syncOnboarding(snap, 0);
+            this.syncCombatOverlay(snap);
           }
         },
         onOpenSettings: () => {
@@ -2393,6 +2545,23 @@ export class ArenaScene extends Phaser.Scene {
     onboardingSlipUI.mount(uiRoot);
     this.onboardingSlipUI = onboardingSlipUI;
 
+    // Lightweight Xuan-paper pause pill shown cleanly at top-center while [Tab] Build Drawer pauses combat
+    const pausePill = uiRoot.ownerDocument.createElement('div');
+    pausePill.className = 'iw-build-pause-pill';
+    pausePill.setAttribute('role', 'status');
+    pausePill.setAttribute('aria-live', 'polite');
+    pausePill.setAttribute('aria-hidden', 'true');
+    const pauseDot = uiRoot.ownerDocument.createElement('span');
+    pauseDot.className = 'iw-build-pause-dot';
+    pauseDot.setAttribute('aria-hidden', 'true');
+    const pauseText = uiRoot.ownerDocument.createElement('span');
+    pauseText.textContent = '已暂停 · 构筑速览中（按 Tab 或 Esc 返回战斗）';
+    pausePill.append(pauseDot, pauseText);
+    uiRoot.appendChild(pausePill);
+    this.buildPausePillEl = pausePill;
+    this.buildPausePillVisible = false;
+    this.resolveCombatLayerEl();
+
     // Single unified UI: hide ALL Phaser interim HUDs & switch score audio to visual-synced callbacks
     this.arenaRenderer.setCornerHudVisible(false);
     this.arenaRenderer.setHandHudVisible(false);
@@ -2408,6 +2577,7 @@ export class ArenaScene extends Phaser.Scene {
     if (
       this.replayPlayer ||
       this.hasOpenModal() ||
+      this.isBuildDrawerOpen() ||
       this.onboardingHandHidden ||
       this.pendingCast
     ) {
@@ -2443,12 +2613,20 @@ export class ArenaScene extends Phaser.Scene {
   private syncCombatOverlay(snap: ReturnType<CombatSim['getSnapshot']>): void {
     if (!this.combatOverlay) return;
 
+    const shouldHideCombatLayer =
+      this.walkerSelectUI !== null || snap.phase !== 'combat';
+    this.syncCombatLayerVisibility(shouldHideCombatLayer);
+    this.syncBuildPausePill(snap);
+
+    const buildDrawerOpen = !this.replayPlayer && this.isBuildDrawerOpen();
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
     const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const hasActiveBoss = inActiveCombat && snap.boss !== null && snap.boss.hp > 0;
     const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
     const needsWickRect =
-      inActiveCombat && (hasActiveBoss || isBossNight || snap.wicks.length > 0);
+      inActiveCombat &&
+      !this.onboardingWickBarHidden &&
+      (hasActiveBoss || isBossNight || snap.wicks.length > 0);
     const needsCanvasRect = handVisibleInCombat || needsWickRect;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
@@ -2600,7 +2778,10 @@ export class ArenaScene extends Phaser.Scene {
         isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
         deckCards: this.sim.getDeck(),
         interactive:
-          !this.replayPlayer && inActiveCombat && !this.onboardingHandHidden,
+          !this.replayPlayer &&
+          inActiveCombat &&
+          !this.onboardingHandHidden &&
+          !buildDrawerOpen,
         ...(tutorialGuidance ? { tutorialGuidance } : {}),
       },
       wickBar: {
@@ -3151,10 +3332,17 @@ export class ArenaScene extends Phaser.Scene {
     ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
     this.shopUI = ui;
     this.syncModalKeyboardCapture();
+    this.syncCombatLayerVisibility(true);
+    this.syncOnboarding(this.sim.getSnapshot(), 0);
   }
 
   private closeNightMarket(): void {
     if (this.shopUI) {
+      // Undock any shop-docked onboarding slip back to uiRoot before destroying shop DOM
+      this.onboardingSlipUI?.update(
+        this.onboardingGuide.getViewState(),
+        null,
+      );
       this.shopUI.destroy();
       this.shopUI = null;
     }
@@ -3303,13 +3491,52 @@ export class ArenaScene extends Phaser.Scene {
       initialLampRank: this.currentLampRank,
     });
     this.walkerSelectUI = ui;
+    this.mountWalkerWelcomeStrip();
     this.syncModalKeyboardCapture();
     const snap = this.sim.getSnapshot();
     this.syncOnboarding(snap, 0);
     this.syncCombatOverlay(snap);
   }
 
+  private mountWalkerWelcomeStrip(): void {
+    this.removeWalkerWelcomeStrip();
+    if (!this.uiRoot || !this.onboardingGuide.isActive()) {
+      return;
+    }
+    const shell = this.uiRoot.querySelector<HTMLElement>('.iw-walker-shell');
+    if (!shell || shell.querySelector('.iw-walker-first-run-guide')) {
+      return;
+    }
+    const body = shell.querySelector<HTMLElement>('.iw-walker-body');
+    if (!body) {
+      return;
+    }
+    const doc = shell.ownerDocument;
+    injectOnboardingStyles(doc);
+    const strip = doc.createElement('div');
+    strip.className = 'iw-walker-welcome-strip';
+    strip.setAttribute('role', 'note');
+    const badge = doc.createElement('span');
+    badge.className = 'iw-walker-welcome-badge';
+    badge.textContent = '初夜 3 步速览';
+    const text = doc.createElement('span');
+    text.className = 'iw-walker-welcome-text';
+    text.textContent =
+      '① WASD 走位自动挥砍、Space 冲刺  →  ② 1–8 选牌凑对子按 E 自动索敌施法  →  ③ 撑过每夜倒计时进夜市配灯芯（过夜自动回满血）· 首局直接点右侧「提灯入夜」即可开打';
+    strip.append(badge, text);
+    shell.insertBefore(strip, body);
+    this.walkerWelcomeStripEl = strip;
+  }
+
+  private removeWalkerWelcomeStrip(): void {
+    if (this.walkerWelcomeStripEl) {
+      this.walkerWelcomeStripEl.remove();
+      this.walkerWelcomeStripEl = null;
+    }
+  }
+
   private closeWalkerSelect(): void {
+    this.removeWalkerWelcomeStrip();
     if (this.walkerSelectUI) {
       this.walkerSelectUI.destroy();
       this.walkerSelectUI = null;
@@ -4663,7 +4890,15 @@ export class ArenaScene extends Phaser.Scene {
     this.resetHandDockOcclusion();
     this.onboardingSlipUI?.destroy();
     this.onboardingSlipUI = null;
+    this.buildPausePillEl?.remove();
+    this.buildPausePillEl = null;
+    this.buildPausePillVisible = null;
+    this.removeWalkerWelcomeStrip();
+    this.combatLayerEl?.classList.remove(COMBAT_HUD_HIDDEN_CLASS);
+    this.combatLayerEl = null;
+    this.combatLayerHidden = null;
     this.onboardingHandHidden = false;
+    this.onboardingWickBarHidden = false;
     this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;

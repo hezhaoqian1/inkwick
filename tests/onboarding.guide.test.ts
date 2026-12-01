@@ -19,6 +19,7 @@ import {
   resolveDeferredOverlayCastIndices,
   resolveNightShopConfigForRun,
   resolveReplayCancelShopState,
+  shouldPauseCombatForOverlay,
   shouldResetOnboardingOnReplayCancel,
   syncWickLayoutFingerprint,
 } from '../src/scenes/ArenaScene';
@@ -45,10 +46,12 @@ import {
   type ShopPlayerSnapshot,
 } from '../src/sim/shop';
 import {
+  COMBAT_HUD_HIDDEN_CLASS,
   ONBOARDING_HAND_HIDDEN_CLASS,
   ONBOARDING_HAND_MANAGED_CLASS,
   ONBOARDING_STORAGE_KEY,
   ONBOARDING_STYLE_ELEMENT_ID,
+  ONBOARDING_WICKS_HIDDEN_CLASS,
   OnboardingGuideController,
   OnboardingSlipUI,
   injectOnboardingStyles,
@@ -230,10 +233,43 @@ class FakeElement {
 
   appendChild<T extends FakeElement | FakeTextNode>(child: T): T {
     if (child.nodeType === 1) {
+      if (child.parentNode) {
+        child.remove();
+      }
       child.parentNode = this;
     }
     this.children.push(child);
     return child;
+  }
+
+  insertBefore<T extends FakeElement | FakeTextNode>(
+    child: T,
+    ref: FakeElement | FakeTextNode | null,
+  ): T {
+    if (child.nodeType === 1 && child.parentNode) {
+      child.remove();
+    }
+    if (child.nodeType === 1) {
+      child.parentNode = this;
+    }
+    if (!ref) {
+      this.children.push(child);
+      return child;
+    }
+    const idx = this.children.indexOf(ref);
+    if (idx < 0) {
+      this.children.push(child);
+    } else {
+      this.children.splice(idx, 0, child);
+    }
+    return child;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    if (selector.startsWith('.')) {
+      return this.findByClass(selector.slice(1));
+    }
+    return null;
   }
 
   append(...nodes: (FakeElement | FakeTextNode)[]): void {
@@ -1753,8 +1789,14 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(css).toContain('pointer-events: none');
     expect(css).toContain('.iw-onboarding-slip.is-visible .iw-onboarding-dismiss');
     expect(css).toContain('pointer-events: auto');
-    expect(css).toContain('top: 102px');
+    expect(css).toContain('top: 110px');
+    expect(css).toContain('top: 14px');
     expect(css).toContain('top: var(--iw-onboarding-top, 130px);');
+    expect(css).toContain(`.${ONBOARDING_WICKS_HIDDEN_CLASS}`);
+    expect(css).toContain(`.${COMBAT_HUD_HIDDEN_CLASS}`);
+    expect(css).toContain('.iw-build-pause-pill');
+    expect(css).toContain('.iw-walker-welcome-strip');
+    expect(css).toContain('.iw-onboarding-slip.is-shop.is-shop-docked');
     expect(css).not.toContain('100vw');
     expect(css).toContain('z-index: 44');
     // Shop slip uses compact two-row right-column width constraint so it never covers center deck cards at 1280x720
@@ -2061,7 +2103,7 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
     expect(root.classList.contains('is-shop')).toBe(true);
     expect(tagEl.textContent).toBe('初入夜市');
     expect(textEl.textContent).toBe(
-      '用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
+      '过夜已自动回满生命！用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
     );
 
     // Night 2 feedback tip copy reflects companion discard / card-swap + 8-card burnout
@@ -2082,13 +2124,13 @@ describe('OnboardingSlipUI DOM rendering, safety, dirty-checking & hand-dock int
       '挑 2 张同点凑对子，牌散多选杂牌顺手换牌；满 8 张最左燃尽',
     );
 
-    // Night 2 shop copy reflects 2/3/5 resonance + right-column drag reorder + center deck crafting
+    // Night 2 shop copy reflects full-HP clarity + 2/3/5 resonance + right-column drag reorder + center deck crafting
     const vShop2 = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.5 }));
     ui.update(vShop2);
     expect(root.classList.contains('is-lantern')).toBe(false);
     expect(tagEl.textContent).toBe('二夜夜市 · 灯芯与改牌');
     expect(textEl.textContent).toBe(
-      '购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
+      '过夜自动回满生命！购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
     );
 
     // All updated copy must contain zero internal English identifiers or underscore field names
@@ -2715,5 +2757,176 @@ describe('ArenaScene shopConfig resolution & generalized shop error copy', () =>
     expect(
       formatShopErrorMessage('牌组已达上限（52/52），无法继续加牌', 'MAX_DECK_SIZE_REACHED'),
     ).toBe('牌组已达上限（52/52），无法继续加牌');
+  });
+});
+
+// =========================================================================
+// 7. New-Player UX Walkthrough Top-5 Fixes Regressions
+// =========================================================================
+
+describe('New-player N1–N3 walkthrough Top-5 UX fixes', () => {
+  it('Fix #1: hides empty top wick bar on Night 1 onboarding, uses compact top placement, and aligns N1 reveal copy with auto-aim & bottom pair guide', () => {
+    const doc = new FakeDocument();
+    const uiRoot = doc.createElement('div');
+    const wickZone = doc.createElement('div');
+    wickZone.className = 'iw-wick-zone';
+    uiRoot.appendChild(wickZone);
+    doc.body.appendChild(uiRoot);
+
+    const ui = new OnboardingSlipUI();
+    ui.mount(uiRoot as unknown as HTMLElement);
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Night 1 combat with 0 wicks -> hideWickBar = true, slip gets .is-top-compact, wickZone hidden
+    const vN1Move = ctrl.update(makeCtx({ night: 1, phase: 'combat', hasWicks: false }));
+    expect(vN1Move.hideWickBar).toBe(true);
+    expect(vN1Move.text).toContain('倒计时');
+    expect(vN1Move.text).toContain('夜市');
+    ui.update(vN1Move);
+    ui.applyWickZoneVisibility(wickZone as unknown as HTMLElement, vN1Move.hideWickBar);
+    const root = ui.getRootElement() as unknown as FakeElement;
+    expect(root.classList.contains('is-top-compact')).toBe(true);
+    expect(wickZone.classList.contains(ONBOARDING_WICKS_HIDDEN_CLASS)).toBe(true);
+
+    // Hand reveal copy complements bottom pair prompt & explicitly explains auto-aim
+    ctrl.update(makeCtx({ night: 1, nightElapsedSec: 2.5, dt: 2.5, playerMovedDist: 100, hasWicks: false }));
+    const vReveal = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 6.0, dt: 3.5, dashedCount: 1, hasWicks: false }));
+    expect(vReveal.stage).toBe('n1_hand_reveal');
+    expect(vReveal.hideWickBar).toBe(true);
+    expect(vReveal.text).toContain('自动瞄准');
+    expect(vReveal.text).toContain('荐');
+    expect(vReveal.text).toContain('1–8');
+    expect(vReveal.text).toContain('E');
+
+    // Even after N1 first cast hides the slip, empty wick bar stays hidden for the rest of Night 1
+    const vPostCast = ctrl.update(makeCtx({ night: 1, nightElapsedSec: 8.0, dt: 2.0, castsThisNight: 1, hasWicks: false }));
+    expect(vPostCast.visible).toBe(false);
+    expect(vPostCast.hideWickBar).toBe(true);
+
+    // Night 2 (or equipping a wick) immediately restores wick bar visibility
+    const vN2 = ctrl.update(makeCtx({ night: 2, phase: 'combat', hasWicks: true, castsTotalRun: 5 }));
+    expect(vN2.hideWickBar).toBe(false);
+    ui.update(vN2);
+    ui.applyWickZoneVisibility(wickZone as unknown as HTMLElement, vN2.hideWickBar);
+    expect(root.classList.contains('is-top-compact')).toBe(false);
+    expect(wickZone.classList.contains(ONBOARDING_WICKS_HIDDEN_CLASS)).toBe(false);
+
+    ui.destroy();
+  });
+
+  it('Fix #2: docks Night 2 shop onboarding slip in flex flow right before .iw-shop-columns (zero stats overlap) and undocks cleanly on hide/combat', () => {
+    const doc = new FakeDocument();
+    const uiRoot = doc.createElement('div');
+    const shopBackdrop = doc.createElement('div');
+    shopBackdrop.className = 'iw-shop-backdrop';
+    const topbar = doc.createElement('div');
+    topbar.className = 'iw-shop-topbar';
+    const cols = doc.createElement('div');
+    cols.className = 'iw-shop-columns';
+    shopBackdrop.append(topbar, cols);
+    uiRoot.appendChild(shopBackdrop);
+    doc.body.appendChild(uiRoot);
+
+    const ui = new OnboardingSlipUI();
+    ui.mount(uiRoot as unknown as HTMLElement);
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    const vShop2 = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.2 }));
+    ui.update(vShop2, shopBackdrop as unknown as HTMLElement);
+
+    const root = ui.getRootElement() as unknown as FakeElement;
+    expect(root.parentNode).toBe(shopBackdrop);
+    expect(shopBackdrop.children.indexOf(root)).toBe(1); // Strictly between topbar (0) and cols (2)
+    expect(root.classList.contains('is-shop-docked')).toBe(true);
+    expect(vShop2.text).toContain('过夜自动回满生命');
+
+    // Dismissing undocks back to uiRoot so hidden slip occupies 0px inside shop flex layout
+    ctrl.dismissAll();
+    const vHidden = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.1 }));
+    ui.update(vHidden, shopBackdrop as unknown as HTMLElement);
+    expect(root.parentNode).toBe(uiRoot);
+    expect(root.classList.contains('is-shop-docked')).toBe(false);
+
+    ui.destroy();
+  });
+
+  it('Fix #3: pauses live combat when [Tab] Build Drawer is open without affecting replays or shop phase', () => {
+    expect(
+      shouldPauseCombatForOverlay({
+        walkerSelectOpen: false,
+        phase: 'combat',
+        settingsOpen: false,
+        codexOpen: false,
+        buildDrawerOpen: true,
+        replaying: false,
+      }),
+    ).toBe(true);
+
+    // Does NOT pause during F9 replay or inside shop
+    expect(
+      shouldPauseCombatForOverlay({
+        walkerSelectOpen: false,
+        phase: 'combat',
+        settingsOpen: false,
+        codexOpen: false,
+        buildDrawerOpen: true,
+        replaying: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPauseCombatForOverlay({
+        walkerSelectOpen: false,
+        phase: 'shop',
+        settingsOpen: false,
+        codexOpen: false,
+        buildDrawerOpen: true,
+        replaying: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPauseCombatForOverlay({
+        walkerSelectOpen: false,
+        phase: 'combat',
+        settingsOpen: false,
+        codexOpen: false,
+        buildDrawerOpen: false,
+        replaying: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('Fix #5: graduates Night 2 copy to wick preview + burnout for players who already cast in Night 1, and differentiates Night 3 active sect resonance', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // Experienced N1 caster entering N2 with wicks gets wick-preview & 8-card burnout copy
+    const vN2Grad = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 2,
+        dt: 0.1,
+        hasWicks: true,
+        castsTotalRun: 8,
+      }),
+    );
+    expect(vN2Grad.stage).toBe('n2_cast');
+    expect(vN2Grad.tag).toBe('次夜 · 灯芯与燃尽');
+    expect(vN2Grad.text).toContain('过夜已回满生命');
+    expect(vN2Grad.text).toContain('顶部灯芯亮暗');
+    expect(vN2Grad.text).toContain('满 8 张最左牌燃尽');
+
+    // Night 3 with active sect resonance celebrates activated resonance
+    const vN3Res = ctrl.update(
+      makeCtx({
+        phase: 'combat',
+        night: 3,
+        dt: 0.1,
+        hasWicks: true,
+        activeSectResonanceCount: 1,
+      }),
+    );
+    expect(vN3Res.stage).toBe('n3_wicks');
+    expect(vN3Res.tag).toBe('三夜 · 门派共鸣');
+    expect(vN3Res.text).toContain('门派共鸣已激活');
+    expect(vN3Res.text).toContain('从左到右');
   });
 });

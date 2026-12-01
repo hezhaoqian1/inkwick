@@ -5,6 +5,8 @@ export const ONBOARDING_STORAGE_KEY = 'inkwick_onboarding_v1';
 export const ONBOARDING_STYLE_ELEMENT_ID = 'inkwick-onboarding-styles';
 export const ONBOARDING_HAND_HIDDEN_CLASS = 'iw-onboarding-hand-hidden';
 export const ONBOARDING_HAND_MANAGED_CLASS = 'iw-onboarding-hand-managed';
+export const ONBOARDING_WICKS_HIDDEN_CLASS = 'iw-onboarding-wicks-hidden';
+export const COMBAT_HUD_HIDDEN_CLASS = 'iw-combat-hud-hidden';
 
 /** Minimal storage surface needed for onboarding persistence (compatible with StorageLike & localStorage). */
 export type OnboardingStorageLike = Pick<StorageLike, 'getItem' | 'setItem'>;
@@ -50,6 +52,10 @@ export interface OnboardingUpdateContext {
   readonly replaying: boolean;
   readonly night1LanternActive?: boolean;
   readonly night1LanternLitCount?: number;
+  /** Total spells cast so far across the current run (lets Night 2 graduate past redundant 1–8/E basics). */
+  readonly castsTotalRun?: number;
+  /** Count of activated 2/3/5 sect resonances (lets Night 3 tailor resonance vs trigger-order copy). */
+  readonly activeSectResonanceCount?: number;
 }
 
 export interface OnboardingViewState {
@@ -61,6 +67,8 @@ export interface OnboardingViewState {
   readonly placement: OnboardingPlacement;
   readonly offsetForWicks: boolean;
   readonly hideHandDock: boolean;
+  /** Hides the empty 5-slot top Wick bar during Night 1 onboarding so newcomers aren't puzzled by unlabeled empty slots. */
+  readonly hideWickBar: boolean;
   readonly handJustRevealed: boolean;
   readonly completed: boolean;
 }
@@ -94,7 +102,7 @@ const N3_WICKS_HOLD_SEC = 10.5;
 const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, StageCopy>> = {
   n1_move: {
     tag: '初夜 · 身法',
-    text: '按 WASD 或方向键移动，手执兵刃会自动挥砍近身墨灵',
+    text: '按 WASD 或方向键移动，手执兵刃会自动挥砍近身墨灵；撑过右上倒计时即可进入夜市',
     placement: 'combat-top',
   },
   n1_dash: {
@@ -104,7 +112,7 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
   },
   n1_hand_reveal: {
     tag: '初夜 · 符牌初现',
-    text: '下方符牌会自动摸入，本夜先稳住走位，也可按 1–8 选牌、E 试施',
+    text: '法术自动瞄准最近敌人！照下方「荐」标按 1–8 或点选两张同点牌，按 E 或右键施放',
     placement: 'combat-top',
   },
   n1_lantern: {
@@ -119,22 +127,22 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
   },
   n1_shop: {
     tag: '初入夜市',
-    text: '用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
+    text: '过夜已自动回满生命！用墨滴在左栏添置兵刃（同名自动升阶合成）、器物或灯芯；整备好后点右上角「继续出战」',
     placement: 'shop-bottom',
   },
   n2_cast: {
     tag: '次夜 · 出牌施法',
-    text: '按 1–8 或点击选牌，E 或右键出牌——凑对子伤害更高',
+    text: '过夜已回满生命！按 1–8 或点击选牌，E 或右键自动索敌出牌——凑对子伤害更高',
     placement: 'combat-top',
   },
   n2_shop_wicks: {
     tag: '二夜夜市 · 灯芯与改牌',
-    text: '购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
+    text: '过夜自动回满生命！购入同门派灯芯凑 2 / 3 / 5 共鸣（右侧可拖拽调顺位），中栏还可焚化精简、染墨或调点塑牌',
     placement: 'shop-bottom',
   },
   n3_wicks: {
     tag: '三夜 · 灯芯联动',
-    text: '顶部灯芯在出牌时从左到右依次触发；每夜收官后可在夜市重排与构筑',
+    text: '过夜已回满生命！顶部灯芯在出牌时从左到右依次触发；每夜收官可在夜市凑 2 件同门派亮共鸣',
     placement: 'combat-top',
   },
 };
@@ -142,6 +150,12 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
 const N1_LANTERN_WITH_KEYCAPS_COPY: StageCopy = {
   tag: '初夜 · 引灯阵',
   text: '暖金引灯阵亮起！进圈蓄力，或按 1–8 选成牌 E 瞬点清场',
+  placement: 'combat-top',
+};
+
+const N2_CAST_WICK_PREVIEW_COPY: StageCopy = {
+  tag: '次夜 · 灯芯与燃尽',
+  text: '过夜已回满生命！选牌时看顶部灯芯亮暗（满足条件才加伤），按 1–8 凑对子 E 自动索敌；满 8 张最左牌燃尽',
   placement: 'combat-top',
 };
 
@@ -157,9 +171,15 @@ const N2_FEEDBACK_TIP_COPY: StageCopy = {
   placement: 'combat-top',
 };
 
+const N3_RESONANCE_ACTIVE_COPY: StageCopy = {
+  tag: '三夜 · 门派共鸣',
+  text: '过夜已回满生命！门派共鸣已激活，出牌时顶部灯芯从左到右依次触发增伤',
+  placement: 'combat-top',
+};
+
 const N3_EMPTY_WICKS_COPY: StageCopy = {
   tag: '三夜 · 夜市灯芯',
-  text: '顶部灯芯槽尚空！本夜收官后可在夜市购入「灯芯」，出牌时将从左到右联动增伤',
+  text: '过夜已回满生命！顶部灯芯槽尚空，本夜收官后可在夜市购入「灯芯」，出牌时将从左到右联动增伤',
   placement: 'combat-top',
 };
 
@@ -185,6 +205,7 @@ function createHiddenView(
   completed: boolean,
   hideHandDock = false,
   handJustRevealed = false,
+  hideWickBar = false,
 ): OnboardingViewState {
   return Object.freeze({
     active,
@@ -195,6 +216,7 @@ function createHiddenView(
     placement: 'combat-top' as const,
     offsetForWicks: false,
     hideHandDock,
+    hideWickBar,
     handJustRevealed,
     completed,
   });
@@ -546,13 +568,25 @@ export class OnboardingGuideController {
     if (hideHandDock) {
       this.wasHandHidden = true;
     }
+    const hideWickBar = ctx.phase === 'combat' && ctx.night === 1 && !ctx.hasWicks;
 
     if (this.currentStage === null || this.stageDismissed) {
-      this.lastView = createHiddenView(true, false, hideHandDock, handJustRevealed);
+      this.lastView = createHiddenView(
+        true,
+        false,
+        hideHandDock,
+        handJustRevealed,
+        hideWickBar,
+      );
       return this.lastView;
     }
 
-    const copy = this.resolveStageCopy(this.currentStage, ctx.hasWicks);
+    const copy = this.resolveStageCopy(
+      this.currentStage,
+      ctx.hasWicks,
+      clampNonNegative(ctx.castsTotalRun ?? 0),
+      clampNonNegative(ctx.activeSectResonanceCount ?? 0),
+    );
     const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
 
     this.lastView = Object.freeze({
@@ -564,6 +598,7 @@ export class OnboardingGuideController {
       placement: copy.placement,
       offsetForWicks,
       hideHandDock,
+      hideWickBar,
       handJustRevealed,
       completed: false,
     });
@@ -804,17 +839,30 @@ export class OnboardingGuideController {
     writeOnboardingCompleted(this.storage, true);
   }
 
-  private resolveStageCopy(stage: OnboardingStageId, hasWicks: boolean): StageCopy {
+  private resolveStageCopy(
+    stage: OnboardingStageId,
+    hasWicks: boolean,
+    castsTotalRun = 0,
+    activeSectResonanceCount = 0,
+  ): StageCopy {
     if (stage === 'n1_lantern' && this.n1LanternNeedsKeycapHint) {
       return N1_LANTERN_WITH_KEYCAPS_COPY;
+    }
+    if (stage === 'n2_cast' && castsTotalRun > 0 && hasWicks) {
+      return N2_CAST_WICK_PREVIEW_COPY;
     }
     if (stage === 'n2_feedback') {
       return this.n2FeedbackMadeHand
         ? N2_FEEDBACK_MADE_HAND_COPY
         : N2_FEEDBACK_TIP_COPY;
     }
-    if (stage === 'n3_wicks' && !hasWicks) {
-      return N3_EMPTY_WICKS_COPY;
+    if (stage === 'n3_wicks') {
+      if (!hasWicks) {
+        return N3_EMPTY_WICKS_COPY;
+      }
+      if (activeSectResonanceCount > 0) {
+        return N3_RESONANCE_ACTIVE_COPY;
+      }
     }
     return STAGE_COPY[stage];
   }
@@ -879,12 +927,16 @@ const ONBOARDING_SLIP_CSS = `
 
 /* 战斗中：位于顶部灯芯栏正下方（z-index: 14 低于灯芯栏 15，悬停灯芯提示始终浮于其上） */
 .iw-onboarding-slip.is-combat {
-  top: 102px;
+  top: 110px;
   left: 50%;
   right: auto;
   bottom: auto;
   z-index: 14;
   transform: translateX(-50%);
+}
+/* 初夜无灯芯且已收起空灯芯栏时贴顶居中，彻底腾出中央战场与引灯阵视野 */
+.iw-onboarding-slip.is-combat.is-top-compact {
+  top: 14px;
 }
 .iw-onboarding-slip.is-combat.is-offset-wicks {
   top: var(--iw-onboarding-top, 130px);
@@ -894,8 +946,7 @@ const ONBOARDING_SLIP_CSS = `
   visibility: visible;
 }
 
-/* 夜市中：紧凑两行宣纸贴条，严格约束在右栏构筑总览底部只读属性区（1280×720 宽约 384px <= 右栏 400px，
-   z-index: 44 高于夜市底板 40、低于弹窗 50；零遮挡左栏货架/刷新、中栏可点击牌组及右上角「继续出战」） */
+/* 夜市中（独立回退定位）：紧凑两行宣纸贴条；若存在 .iw-shop-backdrop 则优先流式挂载于顶栏正下方（零遮挡三栏） */
 .iw-onboarding-slip.is-shop {
   top: auto;
   left: auto;
@@ -908,6 +959,20 @@ const ONBOARDING_SLIP_CSS = `
   row-gap: 4px;
   column-gap: 8px;
   padding: 7px 10px 8px 14px;
+  transform: none;
+}
+.iw-onboarding-slip.is-shop.is-shop-docked {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  width: 100%;
+  max-width: none;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  padding: 5px 12px 5px 14px;
+  min-height: 32px;
   transform: none;
 }
 .iw-onboarding-slip.is-shop.is-visible {
@@ -925,6 +990,15 @@ const ONBOARDING_SLIP_CSS = `
   order: 3;
   flex: 1 0 100%;
   font-size: 12.5px;
+}
+.iw-onboarding-slip.is-shop.is-shop-docked .iw-onboarding-text {
+  order: 2;
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+.iw-onboarding-slip.is-shop.is-shop-docked .iw-onboarding-dismiss {
+  order: 3;
+  margin-left: 8px;
 }
 
 .iw-onboarding-tag {
@@ -1011,6 +1085,84 @@ const ONBOARDING_SLIP_CSS = `
 .iw-hand-dock.${ONBOARDING_HAND_HIDDEN_CLASS} * {
   pointer-events: none !important;
 }
+
+/* 初夜无灯芯时收起空灯芯槽，避免新手面对五个无标题空框疑惑并腾出顶部引灯视野 */
+.iw-wick-zone.${ONBOARDING_WICKS_HIDDEN_CLASS} {
+  display: none !important;
+}
+
+/* 选人画面 / 夜市 / 结算期间彻底隐藏底层战斗 HUD，消除遮罩透出倒计时与底层元素残留 */
+.iw-layer.${COMBAT_HUD_HIDDEN_CLASS} {
+  display: none !important;
+}
+
+/* 战中按 Tab 查阅构筑速览时同步暂停战斗的轻量宣纸暂停提示条 */
+.iw-build-pause-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 6px;
+  background: #F3ECDD;
+  border: 1.5px solid #1A1714;
+  box-shadow: 0 4px 12px rgba(21, 18, 14, 0.28);
+  color: #1A1714;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Microsoft YaHei", serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  user-select: none;
+}
+.iw-build-pause-pill.is-visible {
+  display: flex;
+}
+.iw-build-pause-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #F2B35B;
+  border: 1px solid #1A1714;
+  flex-shrink: 0;
+}
+
+/* 新存档首屏极简三步入夜导引条（流式插于选人标题与行者网格之间，零遮挡、点开局自动移除） */
+.iw-walker-welcome-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: #F3ECDD;
+  border: 1.5px solid #96661C;
+  color: #1A1714;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Microsoft YaHei", serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.iw-walker-welcome-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #1A1714;
+  color: #F3ECDD;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+.iw-walker-welcome-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #1A1714;
+}
 `;
 
 /** Idempotently injects `<style id="inkwick-onboarding-styles">` once per Document. */
@@ -1067,6 +1219,7 @@ function renderSlipTextWithKeycaps(
 export class OnboardingSlipUI {
   private readonly callbacks: OnboardingSlipUICallbacks;
 
+  private homeContainerEl: HTMLElement | null = null;
   private rootEl: HTMLDivElement | null = null;
   private tagEl: HTMLSpanElement | null = null;
   private textEl: HTMLSpanElement | null = null;
@@ -1079,9 +1232,13 @@ export class OnboardingSlipUI {
   private lastText = '';
   private lastPlacement: OnboardingPlacement | null = null;
   private lastOffsetForWicks: boolean | null = null;
+  private lastTopCompact: boolean | null = null;
+  private isShopDocked = false;
 
   private lastHandDockEl: HTMLElement | null = null;
   private lastHideHandDock: boolean | null = null;
+  private lastWickZoneEl: HTMLElement | null = null;
+  private lastHideWickBar: boolean | null = null;
 
   constructor(callbacks: OnboardingSlipUICallbacks = {}) {
     this.callbacks = callbacks;
@@ -1127,6 +1284,7 @@ export class OnboardingSlipUI {
     root.append(accent, tag, text, dismissBtn);
     container.appendChild(root);
 
+    this.homeContainerEl = container;
     this.rootEl = root;
     this.tagEl = tag;
     this.textEl = text;
@@ -1139,18 +1297,25 @@ export class OnboardingSlipUI {
     this.lastText = '';
     this.lastPlacement = 'combat-top';
     this.lastOffsetForWicks = false;
+    this.lastTopCompact = false;
+    this.isShopDocked = false;
   }
 
   /**
    * Dirty-checked 60Hz update: performs ZERO DOM mutations when view fields are unchanged.
    * Preserves previous text during fade-out so the slip fades out smoothly without blanking.
+   * When `shopBackdropEl` is provided for a visible shop slip, docks cleanly in flex flow right
+   * under `.iw-shop-topbar` so all three Night Market columns remain 100% unobstructed.
    */
-  update(view: OnboardingViewState): void {
+  update(view: OnboardingViewState, shopBackdropEl: HTMLElement | null = null): void {
     if (!this.rootEl || !this.tagEl || !this.textEl) {
       return;
     }
 
     if (!view.visible) {
+      if (this.isShopDocked) {
+        this.syncShopDock(null, false);
+      }
       if (this.lastVisible !== false) {
         this.rootEl.classList.remove('is-visible');
         this.rootEl.setAttribute('aria-hidden', 'true');
@@ -1159,10 +1324,20 @@ export class OnboardingSlipUI {
       return;
     }
 
+    const shouldDockInShop =
+      view.placement === 'shop-bottom' && shopBackdropEl !== null;
+    this.syncShopDock(shopBackdropEl, shouldDockInShop);
+
     if (view.placement !== this.lastPlacement) {
       this.rootEl.classList.toggle('is-combat', view.placement === 'combat-top');
       this.rootEl.classList.toggle('is-shop', view.placement === 'shop-bottom');
       this.lastPlacement = view.placement;
+    }
+
+    const topCompact = view.placement === 'combat-top' && view.hideWickBar;
+    if (topCompact !== this.lastTopCompact) {
+      this.rootEl.classList.toggle('is-top-compact', topCompact);
+      this.lastTopCompact = topCompact;
     }
 
     if (view.offsetForWicks !== this.lastOffsetForWicks) {
@@ -1196,6 +1371,39 @@ export class OnboardingSlipUI {
       this.rootEl.classList.add('is-visible');
       this.rootEl.setAttribute('aria-hidden', 'false');
       this.lastVisible = true;
+    }
+  }
+
+  private syncShopDock(
+    shopBackdropEl: HTMLElement | null,
+    shouldDock: boolean,
+  ): void {
+    if (!this.rootEl) {
+      return;
+    }
+    if (shouldDock && shopBackdropEl) {
+      const colsEl =
+        typeof shopBackdropEl.querySelector === 'function'
+          ? shopBackdropEl.querySelector<HTMLElement>('.iw-shop-columns')
+          : null;
+      if (colsEl && typeof shopBackdropEl.insertBefore === 'function') {
+        if (this.rootEl.parentNode !== shopBackdropEl) {
+          shopBackdropEl.insertBefore(this.rootEl, colsEl);
+        }
+        if (!this.isShopDocked) {
+          this.rootEl.classList.add('is-shop-docked');
+          this.isShopDocked = true;
+        }
+        return;
+      }
+    }
+
+    if (this.isShopDocked) {
+      this.rootEl.classList.remove('is-shop-docked');
+      if (this.homeContainerEl && this.rootEl.parentNode !== this.homeContainerEl) {
+        this.homeContainerEl.appendChild(this.rootEl);
+      }
+      this.isShopDocked = false;
     }
   }
 
@@ -1244,6 +1452,48 @@ export class OnboardingSlipUI {
     }
   }
 
+  /**
+   * Hides the empty 5-slot `.iw-wick-zone` during Night 1 onboarding so newcomers aren't
+   * greeted by 5 unlabeled empty boxes and get an unobstructed view of the Guiding Lantern.
+   */
+  applyWickZoneVisibility(
+    wickZoneEl: HTMLElement | null,
+    hideWickBar: boolean,
+  ): void {
+    if (wickZoneEl === this.lastWickZoneEl && hideWickBar === this.lastHideWickBar) {
+      return;
+    }
+
+    const prevWickZoneEl = this.lastWickZoneEl;
+    if (prevWickZoneEl && prevWickZoneEl !== wickZoneEl) {
+      prevWickZoneEl.classList.remove(ONBOARDING_WICKS_HIDDEN_CLASS);
+    }
+
+    this.lastWickZoneEl = wickZoneEl;
+    this.lastHideWickBar = hideWickBar;
+
+    if (!wickZoneEl) {
+      return;
+    }
+
+    if (
+      !hideWickBar &&
+      prevWickZoneEl !== wickZoneEl &&
+      !wickZoneEl.classList.contains(ONBOARDING_WICKS_HIDDEN_CLASS)
+    ) {
+      return;
+    }
+
+    if (wickZoneEl.ownerDocument) {
+      injectOnboardingStyles(wickZoneEl.ownerDocument);
+    }
+    if (hideWickBar) {
+      wickZoneEl.classList.add(ONBOARDING_WICKS_HIDDEN_CLASS);
+    } else {
+      wickZoneEl.classList.remove(ONBOARDING_WICKS_HIDDEN_CLASS);
+    }
+  }
+
   destroy(): void {
     if (this.lastHandDockEl) {
       this.lastHandDockEl.classList.remove(ONBOARDING_HAND_HIDDEN_CLASS);
@@ -1251,8 +1501,14 @@ export class OnboardingSlipUI {
       this.lastHandDockEl = null;
       this.lastHideHandDock = null;
     }
+    if (this.lastWickZoneEl) {
+      this.lastWickZoneEl.classList.remove(ONBOARDING_WICKS_HIDDEN_CLASS);
+      this.lastWickZoneEl = null;
+      this.lastHideWickBar = null;
+    }
 
     this.rootEl?.remove();
+    this.homeContainerEl = null;
     this.rootEl = null;
     this.tagEl = null;
     this.textEl = null;
@@ -1265,6 +1521,8 @@ export class OnboardingSlipUI {
     this.lastText = '';
     this.lastPlacement = null;
     this.lastOffsetForWicks = null;
+    this.lastTopCompact = null;
+    this.isShopDocked = false;
   }
 
   /** Exposed strictly for tests/accessibility inspection without mutating layout. */

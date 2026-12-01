@@ -6792,6 +6792,27 @@ describe('Audit Regression 16: Tier-5 sect keystones (5-Ember detonate, 5-Frost 
     renderer.render(castRangeSnap, 1 / 60);
     expect(internal.night1LanternLabel.text).toContain('圈边出成牌瞬点');
 
+    // Top-right corner HUD protection even when empty Night 1 wick bar is hidden
+    renderer.setBossHudTopY(null);
+    renderer.setWickBarHidden(true);
+    renderer.setOnboardingSlipVisible(true);
+    const rightCornerTopSnap = {
+      ...n1Snap,
+      player: { ...n1Snap.player, x: mainCam.scrollX + 900, y: mainCam.scrollY + 340 },
+      night1Lantern: {
+        ...n1Snap.night1Lantern!,
+        x: mainCam.scrollX + mainCam.width - 210,
+        y: mainCam.scrollY + 200,
+        radius: 104,
+        playerInside: false,
+        chargeSec: 0,
+      },
+    };
+    renderer.render(rightCornerTopSnap, 1 / 60);
+    expect(internal.night1LanternLabel.y).toBeGreaterThan(rightCornerTopSnap.night1Lantern.y);
+    renderer.setWickBarHidden(false);
+    renderer.setBossHudTopY(134);
+
     // 3) resetTransientVfx() clears stale externalBossHudTopY across nights/runs
     expect(internal.externalBossHudTopY).toBe(134);
     renderer.resetTransientVfx(800, 600);
