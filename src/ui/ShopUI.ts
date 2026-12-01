@@ -822,6 +822,7 @@ export class ShopUI {
       this.renderTopbar(state, player);
       this.renderGuideStrip(state, player);
       this.renderShelf(state, player);
+      this.renderDeckCol(state, player);
     });
     right.appendChild(dismissBtn);
 
@@ -916,7 +917,10 @@ export class ShopUI {
       }
 
       const effectEl = createEl(doc, 'div', 'iw-shelf-effect', item.shortEffect);
-      effectEl.title = item.shortEffect;
+      effectEl.title =
+        item.category === 'wick'
+          ? WICKS_BY_ID[item.wickId]?.description ?? item.shortEffect
+          : item.shortEffect;
       body.appendChild(effectEl);
 
       if (vm.pros.length > 0 || vm.cons.length > 0) {
@@ -1064,6 +1068,10 @@ export class ShopUI {
     this.deckColBodyEl.replaceChildren();
 
     const services = createEl(doc, 'div', 'iw-deck-services');
+    services.classList.toggle(
+      'is-n1-deferred',
+      this.activeFirstShopGuide !== null && !this.activeFirstShopGuide.completed,
+    );
 
     // 第 1 行：加牌 / 焚化删牌 / 拓印
     const row1 = createEl(doc, 'div', 'iw-service-row');
@@ -1471,8 +1479,10 @@ export class ShopUI {
     );
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
-      const lv = player.manualLevels[h] ?? 1;
+      const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
       const meta = HAND_BASE_STATS[h];
+      const chips = meta.baseChips + (lv - 1) * meta.chipsPerLevel;
+      const mult = meta.baseMult + (lv - 1) * meta.multPerLevel;
       const isCore = Boolean(coreManualTypes?.has(h));
       const cellClass = [
         'iw-manual-cell',
@@ -1484,6 +1494,7 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
+      cell.title = `${meta.name} Lv.${lv} · 基础 ${chips}筹 × ${mult}倍 ｜ ${meta.description}`;
       const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
       nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
       if (isCore) {

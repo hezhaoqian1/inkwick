@@ -69,13 +69,17 @@ import {
   WEAPON_SHOP_AFFINITY_CONFIG,
 } from '../../src/data/shop';
 import type { WickDefinition, WickRarity } from '../../src/sim/cards/types';
+import { HAND_BASE_STATS } from '../../src/data/hands';
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
 import {
   buildDeckOverviewViewModel,
+  computeFirstShopGuidance,
   getDeckCardActionEligibility,
+  previewWickPurchaseResonance,
 } from '../../src/ui/shopViewModel';
+import { ShopUI } from '../../src/ui/ShopUI';
 
 describe('shop — 确定性开店、8 槽配比与 m1_core / full 灯芯池', () => {
   it('相同种子生成完全一致的 8 槽货架（武器×2、灯芯×2、道具×2、符牌包×1、诀谱×1）', () => {
@@ -3575,5 +3579,517 @@ describe('shop — 夜市第 5 类：兵刃货架池（职能与阶位词条 / �
       }
     }
     expect(fusionTwinAndEchoHits).toBeGreaterThan(shadowTwinAndEchoHits);
+  });
+});
+
+describe('shop — Track A：前两夜灯芯 minNight 门禁、Shop 2 共鸣桥接与信息清晰度回归', () => {
+  const SEAL_GATED_WICK_IDS = new Set([
+    'wick_scorch_seal',
+    'wick_celadon_glaze',
+  ]);
+  const SHOP1_GATED_WICK_IDS = new Set([
+    'wick_scorch_seal',
+    'wick_celadon_glaze',
+    'wick_dual_ember_frost',
+    'wick_dual_ember_thunder',
+    'wick_dual_frost_thunder',
+    'wick_dual_frost_shadow',
+    'wick_dual_ember_shadow',
+    'wick_dual_thunder_shadow',
+    'wick_snapped_string',
+    'wick_all_in_ink',
+  ]);
+
+  it('第 1–2 夜门禁：第 1 夜 200 种子零刷出蜡封/并蒂/断弦/泼墨全收，第 2 夜仍拦截零触发蜡封；持有对应蜡封或开启保底并蒂可提前放行，小目录安全回退', () => {
+    for (const id of SEAL_GATED_WICK_IDS) {
+      expect(WICKS_BY_ID[id]?.minNight).toBe(3);
+    }
+    for (const id of SHOP1_GATED_WICK_IDS) {
+      if (!SEAL_GATED_WICK_IDS.has(id)) {
+        expect(WICKS_BY_ID[id]?.minNight).toBe(2);
+      }
+    }
+
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const luckyStarter: ShopPlayerSnapshot = {
+      ...base,
+      stats: { ...base.stats, luck: 50 },
+    };
+
+    // 1. 初始无蜡封牌组：第 1 夜 200 种子严禁刷出全部 10 枚早期门禁灯芯；第 2 夜继续严禁刷出 2 枚零触发蜡封专属灯芯
+    for (let seed = 0; seed < 200; seed++) {
+      const shopN1 = openNightShop(
+        1,
+        luckyStarter,
+        [],
+        new SeededRng(`n1-early-gate-${seed}`),
+        { wickPoolMode: 'full' },
+      );
+      for (const slot of shopN1.slots) {
+        if (slot.category === 'wick') {
+          expect(SHOP1_GATED_WICK_IDS.has(slot.wickId)).toBe(false);
+        }
+      }
+
+      const shopN2 = openNightShop(
+        2,
+        luckyStarter,
+        [],
+        new SeededRng(`n2-early-gate-${seed}`),
+        { wickPoolMode: 'full' },
+      );
+      for (const slot of shopN2.slots) {
+        if (slot.category === 'wick') {
+          expect(SEAL_GATED_WICK_IDS.has(slot.wickId)).toBe(false);
+        }
+      }
+    }
+
+    // 2. 第 3 夜起正常解锁蜡封专属等全部门禁灯芯
+    let sawSealGatedOnNight3 = false;
+    const rngN3 = new SeededRng('n3-early-gate-unlock');
+    for (let i = 0; i < 200; i++) {
+      const shop = openNightShop(3, luckyStarter, [], rngN3, { wickPoolMode: 'full' });
+      for (const slot of shop.slots) {
+        if (slot.category === 'wick' && SEAL_GATED_WICK_IDS.has(slot.wickId)) {
+          sawSealGatedOnNight3 = true;
+        }
+      }
+    }
+    expect(sawSealGatedOnNight3).toBe(true);
+
+    // 3. 蜡封提前放行：牌组含朱砂蜡封 -> 第 1 夜可刷出烙印，但其余首夜门禁灯芯仍受拦截
+    const cinnabarPlayer: ShopPlayerSnapshot = {
+      ...luckyStarter,
+      deck: luckyStarter.deck.map((c, idx) =>
+        idx === 0 ? { ...c, seal: 'cinnabar' as const } : c,
+      ),
+    };
+    let sawScorchSealEarly = false;
+    const rngCinnabar = new SeededRng('n1-cinnabar-bypass');
+    for (let i = 0; i < 250; i++) {
+      const shop = openNightShop(1, cinnabarPlayer, [], rngCinnabar, { wickPoolMode: 'full' });
+      for (const slot of shop.slots) {
+        if (slot.category !== 'wick') continue;
+        if (slot.wickId === 'wick_scorch_seal') {
+          sawScorchSealEarly = true;
+        } else {
+          expect(SHOP1_GATED_WICK_IDS.has(slot.wickId)).toBe(false);
+        }
+      }
+    }
+    expect(sawScorchSealEarly).toBe(true);
+
+    // 牌组含琉璃蜡封 -> 第 2 夜可刷出青瓷脆，但烙印仍受门禁拦截
+    const glazePlayer: ShopPlayerSnapshot = {
+      ...luckyStarter,
+      deck: luckyStarter.deck.map((c, idx) =>
+        idx === 0 ? { ...c, seal: 'glaze' as const } : c,
+      ),
+    };
+    let sawCeladonGlazeEarly = false;
+    const rngGlaze = new SeededRng('n2-glaze-bypass');
+    for (let i = 0; i < 250; i++) {
+      const shop = openNightShop(2, glazePlayer, [], rngGlaze, { wickPoolMode: 'full' });
+      for (const slot of shop.slots) {
+        if (slot.category !== 'wick') continue;
+        if (slot.wickId === 'wick_celadon_glaze') {
+          sawCeladonGlazeEarly = true;
+        } else {
+          expect(SEAL_GATED_WICK_IDS.has(slot.wickId)).toBe(false);
+        }
+      }
+    }
+    expect(sawCeladonGlazeEarly).toBe(true);
+
+    // 4. 每日异象保底并蒂提前放行：第 1 夜开启 guaranteedFirstWickTwin 时，首灯芯槽必现专属并蒂
+    const rngTwin = new SeededRng('n1-guaranteed-twin-bypass');
+    for (let i = 0; i < 20; i++) {
+      const shop = openNightShop(1, luckyStarter, [], rngTwin, {
+        wickPoolMode: 'full',
+        guaranteedFirstWickTwin: true,
+      });
+      const firstWick = shop.slots.find((s) => s.category === 'wick') as WickShelfItem;
+      expect(firstWick.isTwin).toBe(true);
+      expect(firstWick.secondarySect).toBeDefined();
+    }
+
+    // 5. 极小自定义目录仅含 minNight=3 灯芯时安全回退不崩溃
+    const tinyGatedCatalog = [WICKS_BY_ID.wick_snapped_string!, WICKS_BY_ID.wick_all_in_ink!];
+    const tinyShop = openNightShop(1, luckyStarter, [], new SeededRng('tiny-gated-fallback'), {
+      wickCatalog: tinyGatedCatalog,
+    });
+    const tinyWicks = tinyShop.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+    expect(tinyWicks).toHaveLength(2);
+    expect(new Set(tinyWicks.map((w) => w.wickId))).toEqual(
+      new Set(['wick_snapped_string', 'wick_all_in_ink']),
+    );
+  });
+
+  it('第 2 夜 0 灯芯防陷阱门禁：无灯芯时不刷本门秘传卷与单色灵墨包；装备 1 枚灯芯后正常开放，极小目录安全回退', () => {
+    const wicklessPlayer: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [],
+    };
+    const oneWickPlayer: ShopPlayerSnapshot = {
+      ...wicklessPlayer,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+    };
+
+    // 0 灯芯第 2 夜跑 200 次：绝不出现 manual_sect_codex 与 pack_element_focused
+    for (let i = 0; i < 200; i++) {
+      const shop = openNightShop(2, wicklessPlayer, [], new SeededRng(`n2-wickless-${i}`));
+      const cardPack = shop.slots[6] as CardPackShelfItem;
+      const manual = shop.slots[7] as ManualShelfItem;
+      expect(cardPack.packId).not.toBe('pack_element_focused');
+      expect(manual.packId).not.toBe('manual_sect_codex');
+    }
+
+    // 持有 1 枚灯芯第 2 夜：两类定向包均可正常刷出
+    let sawElementPack = false;
+    let sawSectCodex = false;
+    const rngWithWick = new SeededRng('n2-with-wick-packs');
+    for (let i = 0; i < 150; i++) {
+      const shop = openNightShop(2, oneWickPlayer, [], rngWithWick);
+      const cardPack = shop.slots[6] as CardPackShelfItem;
+      const manual = shop.slots[7] as ManualShelfItem;
+      if (cardPack.packId === 'pack_element_focused') sawElementPack = true;
+      if (manual.packId === 'manual_sect_codex') sawSectCodex = true;
+    }
+    expect(sawElementPack).toBe(true);
+    expect(sawSectCodex).toBe(true);
+
+    // 极小自定义目录仅含被拦截包时安全回退
+    const fallbackShop = openNightShop(2, wicklessPlayer, [], new SeededRng('n2-wickless-tiny'), {
+      cardPackCatalog: [CARD_PACKS_BY_ID.pack_element_focused!],
+      manualPackCatalog: [MANUAL_PACKS_BY_ID.manual_sect_codex!],
+    });
+    expect((fallbackShop.slots[6] as CardPackShelfItem).packId).toBe('pack_element_focused');
+    expect((fallbackShop.slots[7] as ManualShelfItem).packId).toBe('manual_sect_codex');
+  });
+
+  it('第 2 夜单灯芯 2-门派共鸣桥接：单芯同门自然命中率抬升至约 50% 区间，且第 3 夜保持原 1.35× 亲和不变', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const singleWickSamples: readonly { readonly id: string; readonly sect: 'ember' | 'frost' | 'thunder' | 'shadow' | 'misc' }[] = [
+      { id: 'wick_remnant_ember', sect: 'ember' },
+      { id: 'wick_winter_ink', sect: 'frost' },
+      { id: 'wick_thunder_roar', sect: 'thunder' },
+      { id: 'wick_ghost_needle', sect: 'shadow' },
+      { id: 'wick_reverse_paper', sect: 'misc' },
+    ];
+
+    const trialsPerSect = 200;
+    let shop2Hits = 0;
+    let shop2NeutralHits = 0;
+    let shop3Hits = 0;
+
+    for (const sample of singleWickSamples) {
+      const oneWickPlayer: ShopPlayerSnapshot = {
+        ...base,
+        wicks: [{ id: sample.id, sect: sample.sect, stacks: 0 }],
+      };
+      const rngN2 = new SeededRng(`n2-bridge-${sample.sect}`);
+      const rngNeutral = new SeededRng(`n2-neutral-${sample.sect}`);
+      const rngN3 = new SeededRng(`n3-baseline-${sample.sect}`);
+
+      for (let i = 0; i < trialsPerSect; i++) {
+        const s2 = openNightShop(2, oneWickPlayer, [], rngN2, { wickPoolMode: 'full' });
+        const wicks2 = s2.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+        if (wicks2.some((w) => w.sect === sample.sect || w.secondarySect === sample.sect)) {
+          shop2Hits += 1;
+        }
+
+        const sNeutral = openNightShop(2, base, [], rngNeutral, { wickPoolMode: 'full' });
+        const wicksNeutral = sNeutral.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+        if (
+          wicksNeutral.some(
+            (w) =>
+              w.wickId !== sample.id &&
+              (w.sect === sample.sect || w.secondarySect === sample.sect),
+          )
+        ) {
+          shop2NeutralHits += 1;
+        }
+
+        const s3 = openNightShop(3, oneWickPlayer, [], rngN3, { wickPoolMode: 'full' });
+        const wicks3 = s3.slots.filter((s): s is WickShelfItem => s.category === 'wick');
+        if (wicks3.some((w) => w.sect === sample.sect || w.secondarySect === sample.sect)) {
+          shop3Hits += 1;
+        }
+      }
+    }
+
+    const totalTrials = singleWickSamples.length * trialsPerSect;
+    const shop2Rate = shop2Hits / totalTrials;
+    const neutralRate = shop2NeutralHits / totalTrials;
+    const shop3Rate = shop3Hits / totalTrials;
+
+    // Shop 2 自然同门 2-共鸣率落在 ~45%-65% 健康桥接区间，显著高于无芯中性与第 3 夜 1.35× 常规亲和
+    expect(shop2Rate).toBeGreaterThanOrEqual(0.45);
+    expect(shop2Rate).toBeLessThanOrEqual(0.65);
+    expect(shop2Rate).toBeGreaterThan(neutralRate + 0.14);
+    expect(shop2Rate).toBeGreaterThan(shop3Rate + 0.08);
+  });
+
+  it('deriveWickSynergyTag 精准修正误标：双响/余烬/朱砂炉/烙印/青瓷脆/断弦/空壳灯全量纯中文无误导', () => {
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_double_echo!)).toBe('推两对/葫芦');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('烬焰增幅');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_cinnabar_furnace!)).toBe('烬焰增幅');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_scorch_seal!)).toBe('朱砂蜡封');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_celadon_glaze!)).toBe('琉璃蜡封');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_snapped_string!)).toBe('清手爆发');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_hollow_lantern!)).toBe('空槽独立');
+  });
+
+  it('previewWickPurchaseResonance 绝不覆写灯芯本体说明，且 computeFirstShopGuidance 过滤零触发蜡封灯芯', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+
+    // 1. 激活 2 霜共鸣时：detailNote 同时保留灯芯本体 description 与共鸣激活说明
+    const oneFrostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+    };
+    const frozenSleeve = WICKS_BY_ID.wick_frozen_sleeve!;
+    const unlock2Frost = previewWickPurchaseResonance(oneFrostPlayer, {
+      wickId: frozenSleeve.id,
+      name: frozenSleeve.name,
+      sect: frozenSleeve.sect,
+      isTwin: false,
+    });
+    expect(unlock2Frost.unlockedTiers).toHaveLength(1);
+    expect(unlock2Frost.detailNote).toContain(frozenSleeve.description);
+    expect(unlock2Frost.detailNote).toContain('2霜 · 凝露封街');
+
+    // 2. 夜市商灯（85折）：detailNote 同时保留本体 description 与即时折扣说明
+    const peddler = WICKS_BY_ID.wick_night_peddler!;
+    const peddlerPreview = previewWickPurchaseResonance(base, {
+      wickId: peddler.id,
+      name: peddler.name,
+      sect: peddler.sect,
+      isTwin: false,
+    });
+    expect(peddlerPreview.detailNote).toContain(peddler.description);
+    expect(peddlerPreview.detailNote).toContain('购后本夜剩余货架立刻享 85 折');
+
+    // 3. computeFirstShopGuidance 纵深防御：即使货架被注入零触发烙印/青瓷脆，也不会被标为「荐 · 首选灯芯」
+    const n1Player: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 60,
+      wicks: [],
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    const rawShop = openNightShop(1, n1Player, [], new SeededRng('n1-dead-seal-guard'));
+    const scorchDef = WICKS_BY_ID.wick_scorch_seal!;
+    const celadonDef = WICKS_BY_ID.wick_celadon_glaze!;
+    const injectedShop: ShopState = {
+      ...rawShop,
+      slots: rawShop.slots.map((s, idx) => {
+        if (idx === 2) {
+          return {
+            slotIndex: 2,
+            category: 'wick' as const,
+            id: scorchDef.id,
+            wickId: scorchDef.id,
+            sect: scorchDef.sect,
+            rarity: scorchDef.rarity,
+            isTwin: false,
+            synergyTag: deriveWickSynergyTag(scorchDef),
+            name: scorchDef.name,
+            basePrice: scorchDef.price,
+            price: scorchDef.price,
+            locked: false,
+            sold: false,
+            shortEffect: scorchDef.shortEffect,
+          };
+        }
+        if (idx === 3) {
+          return {
+            slotIndex: 3,
+            category: 'wick' as const,
+            id: celadonDef.id,
+            wickId: celadonDef.id,
+            sect: celadonDef.sect,
+            rarity: celadonDef.rarity,
+            isTwin: false,
+            synergyTag: deriveWickSynergyTag(celadonDef),
+            name: celadonDef.name,
+            basePrice: celadonDef.price,
+            price: celadonDef.price,
+            locked: false,
+            sold: false,
+            shortEffect: celadonDef.shortEffect,
+          };
+        }
+        return s;
+      }),
+    };
+    const gNoSeal = computeFirstShopGuidance(injectedShop, n1Player)!;
+    expect(gNoSeal.recommendedSlotIndices).not.toContain(2);
+    expect(gNoSeal.recommendedSlotIndices).not.toContain(3);
+
+    // 牌组含朱砂蜡封后：仅推荐槽 2（烙印），槽 3（青瓷脆）仍不推荐
+    const withCinnabarPlayer: ShopPlayerSnapshot = {
+      ...n1Player,
+      deck: n1Player.deck.map((c, idx) => (idx === 0 ? { ...c, seal: 'cinnabar' as const } : c)),
+    };
+    const gWithCinnabar = computeFirstShopGuidance(injectedShop, withCinnabarPlayer)!;
+    expect(gWithCinnabar.stage).toBe('buy_wick');
+    expect(gWithCinnabar.recommendedSlotIndices).toEqual([2]);
+    expect(gWithCinnabar.recommendedBadgeBySlot[2]).toBe('荐 · 首选灯芯');
+  });
+
+  it('ShopUI 清晰度增强：灯芯短效悬停展示完整 description、首夜指引期中栏挂 is-n1-deferred、右栏诀谱格挂牌型数值与说明 title', () => {
+    type Listener = (ev: Record<string, unknown>) => void;
+    class ClarityMockEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: ClarityMockEl[] = [];
+      ownerDocument: ClarityMockDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: ClarityMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: ClarityMockEl): ClarityMockEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ClarityMockEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: ClarityMockEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({});
+      }
+      findByClass(cls: string): ClarityMockEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findAllByClass(cls: string): ClarityMockEl[] {
+        const out: ClarityMockEl[] = [];
+        if (this.classList.contains(cls)) out.push(this);
+        for (const c of this.children) out.push(...c.findAllByClass(cls));
+        return out;
+      }
+    }
+    class ClarityMockDoc {
+      defaultView = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+      };
+      head: ClarityMockEl;
+      private byId = new Map<string, ClarityMockEl>();
+      constructor() {
+        this.head = new ClarityMockEl(this, 'head');
+      }
+      getElementById(id: string): ClarityMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ClarityMockEl {
+        const el = new ClarityMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const base = createInitialShopPlayer('lantern_bearer', 60);
+    const n1Player: ShopPlayerSnapshot = {
+      ...base,
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      manualLevels: { ...base.manualLevels, two_pair: 2 },
+    };
+    const n1Shop = openNightShop(1, n1Player, [], new SeededRng('shop-ui-clarity-n1'), {
+      wickPoolMode: 'full',
+    });
+
+    const doc = new ClarityMockDoc();
+    const root = new ClarityMockEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(n1Shop, n1Player, { showFirstShopGuide: true });
+
+      // 1. 左栏灯芯卡片 effectEl.title 展示完整 description
+      const firstWickSlot = n1Shop.slots[2] as WickShelfItem;
+      const shelfCards = root.findAllByClass('iw-shelf-card');
+      const wickEffectEl = shelfCards[2]!.findByClass('iw-shelf-effect')!;
+      expect(wickEffectEl.title).toBe(WICKS_BY_ID[firstWickSlot.wickId]!.description);
+
+      // 2. 首夜未完成指引期间，中栏 .iw-deck-services 挂 is-n1-deferred；点击收起后立刻移除
+      const deckServices = root.findByClass('iw-deck-services')!;
+      expect(deckServices.classList.contains('is-n1-deferred')).toBe(true);
+
+      // 3. 右栏诀谱格挂完整 title（含牌型名、等级、实时筹码×倍率与牌型说明）
+      const manualCells = root.findAllByClass('iw-manual-cell');
+      const twoPairCell = manualCells.find((el) => el.dataset.handType === 'two_pair')!;
+      const twoPairMeta = HAND_BASE_STATS.two_pair;
+      expect(twoPairCell.title).toBe(
+        `两对 Lv.2 · 基础 ${twoPairMeta.baseChips + twoPairMeta.chipsPerLevel}筹 × ${twoPairMeta.baseMult + twoPairMeta.multPerLevel}倍 ｜ ${twoPairMeta.description}`,
+      );
+      const fullHouseCell = manualCells.find((el) => el.dataset.handType === 'full_house')!;
+      expect(fullHouseCell.title).toBe(
+        `葫芦 Lv.1 · 基础 ${HAND_BASE_STATS.full_house.baseChips}筹 × ${HAND_BASE_STATS.full_house.baseMult}倍 ｜ ${HAND_BASE_STATS.full_house.description}`,
+      );
+
+      // 点击「收起 ×」后 is-n1-deferred 移除
+      root.findByClass('iw-shop-guide-dismiss')!.click();
+      expect(root.findByClass('iw-deck-services')!.classList.contains('is-n1-deferred')).toBe(false);
+
+      // 第 2 夜不挂 is-n1-deferred
+      const n2Shop = openNightShop(2, n1Player, [], new SeededRng('shop-ui-clarity-n2'), {
+        wickPoolMode: 'full',
+      });
+      ui.update(n2Shop, n1Player);
+      expect(root.findByClass('iw-deck-services')!.classList.contains('is-n1-deferred')).toBe(false);
+    } finally {
+      ui.destroy();
+    }
   });
 });

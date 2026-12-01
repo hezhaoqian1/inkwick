@@ -1078,7 +1078,13 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_frozen_sleeve!)).toBe('留手增益');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_eternal_rime!)).toBe('留手增益');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_crimson_lotus!)).toBe('事件联动');
-    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('伴随弃牌');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_remnant_ember!)).toBe('烬焰增幅');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_cinnabar_furnace!)).toBe('烬焰增幅');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_double_echo!)).toBe('推两对/葫芦');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_scorch_seal!)).toBe('朱砂蜡封');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_celadon_glaze!)).toBe('琉璃蜡封');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_snapped_string!)).toBe('清手爆发');
+    expect(deriveWickSynergyTag(WICKS_BY_ID.wick_hollow_lantern!)).toBe('空槽独立');
     expect(deriveWickSynergyTag(WICKS_BY_ID.wick_miser_lamp!)).toBe('杂家通用');
   });
 

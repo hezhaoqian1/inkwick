@@ -363,6 +363,25 @@ export function deriveWickSynergyTag(
     ) {
       return '推融合';
     }
+    const sealOnlyRule = rules.find(
+      (rule) => rule.condition?.cardSeals !== undefined && rule.condition.cardSeals.length > 0,
+    );
+    if (sealOnlyRule?.condition?.cardSeals) {
+      const seals = sealOnlyRule.condition.cardSeals;
+      if (seals.length === 1 && seals[0] === 'cinnabar') {
+        return '朱砂蜡封';
+      }
+      if (seals.length === 1 && seals[0] === 'glaze') {
+        return '琉璃蜡封';
+      }
+      return '蜡封专精';
+    }
+    if (rules.some((rule) => rule.condition?.maxHandSizeAfterCast === 0)) {
+      return '清手爆发';
+    }
+    if (rules.some((rule) => rule.dynamic?.kind === 'per_empty_wick_slot')) {
+      return '空槽独立';
+    }
     if (
       rules.some((rule) => {
         const handTypes = rule.condition?.handTypes;
@@ -377,6 +396,16 @@ export function deriveWickSynergyTag(
     }
     if (rules.some((rule) => rule.condition?.handTypes?.includes('flush'))) {
       return '推同素';
+    }
+    if (
+      rules.some((rule) => {
+        const handTypes = rule.condition?.handTypes;
+        return Boolean(
+          handTypes && handTypes.includes('two_pair') && handTypes.includes('full_house'),
+        );
+      })
+    ) {
+      return '推两对/葫芦';
     }
     if (
       rules.some((rule) =>
@@ -398,6 +427,11 @@ export function deriveWickSynergyTag(
     ) {
       return '推对子/两对';
     }
+    const hasMultiScoringPrimaryRule = rules.some(
+      (rule) =>
+        (rule.condition?.minScoringCards ?? 0) >= 2 &&
+        !rule.condition?.handTypes?.includes('high_card'),
+    );
     if (
       rules.some(
         (rule) =>
@@ -406,7 +440,13 @@ export function deriveWickSynergyTag(
           rule.dynamic?.kind === 'per_non_scoring_card',
       )
     ) {
-      return '伴随弃牌';
+      if (
+        !hasMultiScoringPrimaryRule ||
+        rules.some((rule) => rule.dynamic?.kind === 'per_non_scoring_card')
+      ) {
+        return '伴随弃牌';
+      }
+      return def.sect === 'ember' ? '烬焰增幅' : '多牌增幅';
     }
     if (rules.some((rule) => rule.phase === 'on_held_card')) {
       return '留手增益';
