@@ -19,6 +19,13 @@ vi.mock('../src/render/InkTextures', async (importOriginal) => {
 
 import { ArenaRenderer, type GraphicsQuality } from '../src/render';
 import { normalizeGraphicsQuality } from '../src/scenes/ArenaScene';
+import {
+  DEFAULT_ARENA_RENDER_PREFS,
+  loadArenaRenderPrefs,
+  RENDER_PREFS_STORAGE_KEY,
+  sanitizeArenaRenderPrefs,
+  saveArenaRenderPrefs,
+} from '../src/scenes/ArenaSettingsControls';
 import { CombatSim, DEFAULT_ARENA_CONFIG } from '../src/sim/combat';
 import type { ScoreBreakdown } from '../src/sim/contracts';
 
@@ -390,5 +397,29 @@ describe('Settings: Reduced Screen Motion (减少屏幕震动) & Low-Spec Graphi
     expect(normalizeGraphicsQuality('LOW')).toBe('low');
     expect(normalizeGraphicsQuality('invalid')).toBe('high');
     expect(normalizeGraphicsQuality(undefined)).toBe('high');
+  });
+
+  it('persists and sanitizes graphicsQuality & reduceScreenMotion render prefs cleanly', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+
+    expect(loadArenaRenderPrefs(storage)).toEqual(DEFAULT_ARENA_RENDER_PREFS);
+    saveArenaRenderPrefs(storage, { graphicsQuality: 'low', reduceScreenMotion: true });
+    expect(store.has(RENDER_PREFS_STORAGE_KEY)).toBe(true);
+    expect(loadArenaRenderPrefs(storage)).toEqual({
+      graphicsQuality: 'low',
+      reduceScreenMotion: true,
+    });
+
+    // Corrupted or partial storage falls back safely
+    store.set(RENDER_PREFS_STORAGE_KEY, '{bad-json');
+    expect(loadArenaRenderPrefs(storage)).toEqual(DEFAULT_ARENA_RENDER_PREFS);
+    expect(
+      sanitizeArenaRenderPrefs({ graphicsQuality: 'MEDIUM' as GraphicsQuality, reduceScreenMotion: true }),
+    ).toEqual({ graphicsQuality: 'medium', reduceScreenMotion: true });
   });
 });
