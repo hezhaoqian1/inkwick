@@ -983,9 +983,21 @@ const INKWICK_UI_CSS = `
   white-space: nowrap;
 }
 .iw-wick-empty-label {
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: rgba(26, 23, 20, 0.56);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.iw-wick-empty-hint {
+  font-size: 9px;
   font-weight: 700;
-  color: rgba(26, 23, 20, 0.36);
+  color: rgba(26, 23, 20, 0.42);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.iw-wick-zone.is-inline .iw-wick-empty-hint {
+  display: none;
 }
 
 .iw-wick-pulse-float {
@@ -3033,6 +3045,50 @@ const INKWICK_UI_CSS = `
   opacity: 0.34;
   cursor: not-allowed;
   filter: grayscale(0.45);
+}
+.iw-deck-card.is-just-added {
+  border-color: ${UI_THEME.lanternWarm};
+  background: linear-gradient(170deg, #FFF9EB, #F5E7C6);
+  box-shadow: 0 0 0 1.5px ${UI_THEME.lanternWarm}, 0 3px 10px rgba(242, 179, 91, 0.35);
+}
+.iw-deck-card-new-tag {
+  position: absolute;
+  top: -6px;
+  right: -5px;
+  padding: 0 4px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 900;
+  background: ${UI_THEME.lanternWarm};
+  color: ${UI_THEME.inkBlack};
+  border: 1px solid ${UI_THEME.inkBlack};
+  pointer-events: none;
+  z-index: 4;
+}
+.iw-deck-added-banner {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(242, 179, 91, 0.14);
+  border: 1px solid rgba(242, 179, 91, 0.55);
+  color: #FFEBB8;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  margin-bottom: 6px;
+}
+.iw-shop-fullhp-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(94, 178, 152, 0.16);
+  border: 1px solid rgba(116, 204, 176, 0.52);
+  color: #C4F2E2;
+  white-space: nowrap;
 }
 .iw-deck-card-top {
   width: 100%;

@@ -658,7 +658,12 @@ export function mountCardsPreviewStage(
       const res = buyAddCard(shopState, player, rng);
       shopState = res.state;
       player = res.player;
-      shopUI.setToast(res.ok ? `已购入新符牌（消耗 ${res.cost} 墨）` : res.reason);
+      const addedLabel = res.ok
+        ? `${ELEMENT_META[res.addedCard.element].name} ${res.addedCard.rank}`
+        : '';
+      shopUI.setToast(
+        res.ok ? `已购入新符牌「${addedLabel}」（消耗 ${res.cost} 墨）` : res.reason,
+      );
       shopUI.update(shopState, player, {
         showFirstShopGuide: tutorialActive && night === 1,
       });

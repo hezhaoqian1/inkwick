@@ -699,7 +699,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       )[0];
       expect(codexBtn).toBeDefined();
       const settingsBtn = wsRootWithCodex.findAll(
-        (e) => e.tagName === 'BUTTON' && e.textContent === '音效与无障碍',
+        (e) => e.tagName === 'BUTTON' && e.textContent === '设置',
       )[0];
       expect(settingsBtn).toBeDefined();
       codexBtn!.listeners.get('click')?.forEach((fn) => fn({ target: codexBtn }));
@@ -972,7 +972,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       startBtnWax.listeners.get('click')?.forEach((fn) => fn({ target: startBtnWax }));
       expect(startedPayloads.at(-1)).toEqual({ mode: 'standard', starterDeckId: 'wax_sealed_32' });
 
-      // 3) 切到每日挑战模式：隐藏自选牌组网格，固定以素纸全帙启程
+      // 3) 切到每日挑战模式（固定未解锁行者「赌客」）：隐藏自选牌组网格、仅左侧赌客亮 is-daily-featured（非 is-locked）、其余 5 位暗化 is-daily-inactive，并固定素纸全帙启程
       walkerDeckUI.update({
         unlockedWalkerIds: new Set<WalkerId>(['lantern_bearer']),
         unlockedDeckIds: new Set(['standard_40', 'wax_sealed_32']),
@@ -981,7 +981,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
         dailyChallenge: {
           dateUtc: '2026-12-01',
           seed: '20261201',
-          walkerId: 'lantern_bearer',
+          walkerId: 'gambler',
           lampRank: 2,
           blessedWickId: 'wick_remnant_ember',
           anomalyTitle: '琉璃夜会',
@@ -997,9 +997,25 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       )[0]!;
       dailyTabBtn.listeners.get('click')?.forEach((fn) => fn({ target: dailyTabBtn }));
       expect(walkerDeckRoot.findAll((e) => e.classList.contains('iw-deck-card'))).toHaveLength(0);
+      const dailyWalkerCards = walkerDeckRoot.findAll((e) => e.classList.contains('iw-walker-card'));
+      expect(dailyWalkerCards).toHaveLength(6);
+      const featuredCards = dailyWalkerCards.filter((c) => c.classList.contains('is-daily-featured'));
+      const inactiveCards = dailyWalkerCards.filter((c) => c.classList.contains('is-daily-inactive'));
+      expect(featuredCards).toHaveLength(1);
+      expect(inactiveCards).toHaveLength(5);
+      expect(featuredCards[0]!.classList.contains('is-locked')).toBe(false);
+      expect(featuredCards[0]!.allText()).toContain('赌客');
+      expect(featuredCards[0]!.allText()).toContain('今日每日挑战限免出战');
       const startBtnDaily = walkerDeckRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
       startBtnDaily.listeners.get('click')?.forEach((fn) => fn({ target: startBtnDaily }));
       expect(startedPayloads.at(-1)).toEqual({ mode: 'daily', starterDeckId: 'standard_40' });
+
+      // CSS 防串扰与结算灯芯满宽守卫：起始牌组样式严限 .iw-walker-shell 内（绝不污染 ShopUI 40 张牌组网格），结算 5 槽拉满 100% 防截字
+      const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(metaCss).toContain('.iw-walker-shell .iw-deck-grid');
+      expect(metaCss).not.toMatch(/(^|\n)\.iw-deck-grid\s*\{/);
+      expect(metaCss).toContain('.iw-result-shell .iw-wick-row');
+      expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
     } finally {
       walkerDeckUI.destroy();
     }

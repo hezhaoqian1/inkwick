@@ -364,7 +364,12 @@ export class WickBarUI {
       slotEl.appendChild(createEl(doc, 'span', 'iw-wick-order-num', `#${i + 1}`));
 
       if (!wick) {
-        slotEl.appendChild(createEl(doc, 'span', 'iw-wick-empty-label', '空槽'));
+        slotEl.classList.add('is-empty');
+        slotEl.title = '灯芯空槽：夜市购入灯芯，出牌时按 #1 → #5 从左到右依次触发';
+        slotEl.appendChild(createEl(doc, 'span', 'iw-wick-empty-label', '灯芯空槽'));
+        if (wicks.length === 0) {
+          slotEl.appendChild(createEl(doc, 'span', 'iw-wick-empty-hint', '夜市购入'));
+        }
       } else {
         const def = wickCatalog[wick.id];
         const primarySect: SectType = wick.sect ?? def?.sect ?? 'misc';
