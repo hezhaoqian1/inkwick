@@ -76,7 +76,7 @@ import type {
 } from '../sim/shop/types';
 import { getWickPhaseLabels } from './WickBarUI';
 import { getSectColor, UI_THEME } from './styles';
-import { deriveBuildTargetProfile } from './viewModels';
+import { deriveBuildTargetProfile, getBossNightLabel } from './viewModels';
 
 export type DeckServiceInteractMode =
   | 'browse'
@@ -4193,7 +4193,7 @@ export interface ShopEconomyDeltaInput {
   readonly removeWickSlotIndex?: number;
 }
 
-export type ShopEconomyInterestTone = 'drop' | 'gain' | 'keep' | 'final_shop';
+export type ShopEconomyInterestTone = 'drop' | 'boss_eve' | 'gain' | 'keep' | 'final_shop';
 
 export interface ShopEconomyDeltaPreview {
   readonly beforeInk: number;
@@ -4210,6 +4210,8 @@ export interface ShopEconomyDeltaPreview {
   readonly inkToNextTierAfter: number | null;
   readonly crossedFloorInk: number | null;
   readonly isFinalShop: boolean;
+  /** 第 6 / 13 夜首领前夜（第 7 / 14 夜为首领战）：降息预演柔化为备战提示，不与下夜首领预告冲突 */
+  readonly isBossEve: boolean;
   readonly tone: ShopEconomyInterestTone;
   readonly inkPreviewText: string;
   readonly interestPreviewText: string;
@@ -4255,6 +4257,7 @@ export function previewShopEconomyDelta(
   const safeDelta = Number.isFinite(delta.inkDelta) ? Math.trunc(delta.inkDelta) : 0;
   const afterInk = Math.max(0, beforeInk + safeDelta);
   const isFinalShop = state.night >= MAX_NIGHTS - 1;
+  const isBossEve = !isFinalShop && getBossNightLabel(state.night + 1) !== null;
 
   let afterWicks: readonly WickState[] = player.wicks;
   if (
@@ -4329,6 +4332,7 @@ export function previewShopEconomyDelta(
       inkToNextTierAfter: null,
       crossedFloorInk: null,
       isFinalShop: true,
+      isBossEve: false,
       tone: 'final_shop',
       inkPreviewText,
       interestPreviewText: '终夜最后一市（免留息）',
@@ -4348,23 +4352,35 @@ export function previewShopEconomyDelta(
         )
       : null;
 
-  const tone: ShopEconomyInterestTone =
-    netPassiveDelta < 0 ? 'drop' : netPassiveDelta > 0 ? 'gain' : 'keep';
+  // 第 6 / 13 夜首领前夜：消费降息（非出售商灯）柔化为备战提醒，避免与顶栏「下夜预告：首领」信号打架
+  const isSoftenedBossEveDrop =
+    isBossEve && netPassiveDelta < 0 && interestDelta < 0 && wickBonusDelta >= 0;
+  const tone: ShopEconomyInterestTone = isSoftenedBossEveDrop
+    ? 'boss_eve'
+    : netPassiveDelta < 0
+      ? 'drop'
+      : netPassiveDelta > 0
+        ? 'gain'
+        : 'keep';
 
   const beforeInt = beforeEcon.interestEarned;
   const afterInt = afterEcon.interestEarned;
   const afterWickBonus = afterEcon.wickBonusInk;
   let interestPreviewText: string;
   if (interestDelta < 0 && wickBonusDelta > 0) {
-    const prefix = netPassiveDelta > 0 ? '✦ ' : netPassiveDelta < 0 ? '⚠ ' : '';
+    const prefix = netPassiveDelta > 0 ? '✦ ' : netPassiveDelta < 0 && !isSoftenedBossEveDrop ? '⚠ ' : '';
     interestPreviewText = `${prefix}息 +${beforeInt}→+${afterInt}·商灯+${afterWickBonus}`;
   } else if (interestDelta > 0 && wickBonusDelta < 0) {
     const prefix = netPassiveDelta < 0 ? '⚠ ' : netPassiveDelta > 0 ? '✦ ' : '';
     interestPreviewText = `${prefix}息 +${beforeInt}→+${afterInt}·失商灯-${Math.abs(wickBonusDelta)}`;
   } else if (interestDelta < 0) {
-    const floorTag = crossedFloorInk !== null ? `（破${crossedFloorInk}线）` : '';
-    const wickTag = wickBonusDelta < 0 ? `·失商灯-${Math.abs(wickBonusDelta)}` : '';
-    interestPreviewText = `⚠ 息 +${beforeInt}→+${afterInt}${floorTag}${wickTag}`;
+    if (isSoftenedBossEveDrop) {
+      interestPreviewText = `息 +${beforeInt}→+${afterInt}（宜备战）`;
+    } else {
+      const floorTag = crossedFloorInk !== null ? `（破${crossedFloorInk}线）` : '';
+      const wickTag = wickBonusDelta < 0 ? `·失商灯-${Math.abs(wickBonusDelta)}` : '';
+      interestPreviewText = `⚠ 息 +${beforeInt}→+${afterInt}${floorTag}${wickTag}`;
+    }
   } else if (interestDelta > 0) {
     const wickTag = wickBonusDelta > 0 ? `·商灯+${afterWickBonus}` : '';
     interestPreviewText = `✦ 息 +${beforeInt}→+${afterInt}（升档）${wickTag}`;
@@ -4401,6 +4417,7 @@ export function previewShopEconomyDelta(
     inkToNextTierAfter,
     crossedFloorInk,
     isFinalShop: false,
+    isBossEve,
     tone,
     inkPreviewText,
     interestPreviewText,

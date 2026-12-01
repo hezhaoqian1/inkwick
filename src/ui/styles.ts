@@ -2689,6 +2689,12 @@ const INKWICK_UI_CSS = `
   color: #FFF0C4;
   font-weight: 900;
 }
+.iw-shop-topbar .iw-interest-pill.is-econ-boss-eve {
+  background: rgba(233, 225, 207, 0.14);
+  border-color: rgba(233, 225, 207, 0.44);
+  color: #EFE6D4;
+  font-weight: 700;
+}
 .iw-shop-topbar .iw-interest-pill.is-econ-gain {
   background: rgba(61, 102, 96, 0.34);
   border-color: rgba(114, 175, 165, 0.85);

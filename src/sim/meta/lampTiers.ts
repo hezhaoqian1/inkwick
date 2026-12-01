@@ -73,9 +73,9 @@ export const LAMP_TIERS: readonly LampTierConfig[] = [
   {
     tier: 7,
     name: '双煞临巷',
-    shortEffect: '第 5 夜起 35% 双词缀精英，Boss 血 +40% / 伤 +20% / 节奏 +15%',
+    shortEffect: '第 5 夜起 35% 双词缀精英，三大首领解锁高灯真招且血 +40% / 伤 +20% / 节奏 +15%',
     description:
-      '自第 5 夜起 35% 精英将同时携带双词缀（前 4 夜保持单词缀）；第 7 / 14 / 20 夜灯魇血量提升 40%、伤害提升 20% 且攻势提速 15%。',
+      '自第 5 夜起 35% 精英将同时携带双词缀（前 4 夜保持单词缀）；第 7 / 14 / 20 夜三大灯魇解锁高灯变体真招（朱笔勾决 / 走马轮灯 / 墨印裂界），血量提升 40%、伤害提升 20% 且攻势提速 15%。',
     delta: {
       dualAffixEliteRate: 0.35,
       dualAffixEliteMinNight: 5,

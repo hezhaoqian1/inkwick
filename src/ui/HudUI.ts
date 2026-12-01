@@ -396,9 +396,11 @@ export class HudUI {
             this.interestEl.textContent = interestText;
           }
           const interestTitle =
-            econ.walkerInkLoss > 0
-              ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按余墨计息（上限 +${interestCap}）`
-              : `按当前墨滴每 25 墨 +1 利息（上限 +${interestCap}）`;
+            interestCap === 0
+              ? '本局无利息'
+              : econ.walkerInkLoss > 0
+                ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按届时总墨滴（含本夜战斗掉落）计息（上限 +${interestCap}）`
+                : `按夜末总墨滴（含本夜战斗掉落）每 25 墨 +1 利息（上限 +${interestCap}）`;
           if (interestTitle !== this.lastInterestTitle) {
             this.lastInterestTitle = interestTitle;
             this.interestEl.title = interestTitle;

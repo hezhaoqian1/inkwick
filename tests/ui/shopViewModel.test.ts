@@ -6295,9 +6295,59 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       interestCap: 0,
       beforeInterest: 0,
       afterInterest: 0,
+      isBossEve: false,
       tone: 'keep',
       interestPreviewText: '本局无利息',
     });
+
+    // 第 6 / 13 夜首领前夜（方案 1 消歧）：消费降息柔化为 boss_eve「息 +X→+Y（宜备战）」，但出售夜市商灯仍保留 ⚠ drop 警示
+    for (const bossEveNight of [6, 13] as const) {
+      const bossEveState: ShopState = { ...n4State, night: bossEveNight };
+      const softDrop = previewShopEconomyDelta(
+        bossEveState,
+        { ...basePlayer, inkDrops: 54 },
+        { inkDelta: -14 },
+      );
+      expect(softDrop).toMatchObject({
+        isFinalShop: false,
+        isBossEve: true,
+        interestDelta: -1,
+        crossedFloorInk: 50,
+        tone: 'boss_eve',
+        interestPreviewText: '息 +2→+1（宜备战）',
+      });
+      expect(softDrop.interestPreviewText).not.toContain('⚠');
+
+      // 首领前夜升档与保档保持既有正向/保档文案
+      const eveGain = previewShopEconomyDelta(
+        bossEveState,
+        { ...basePlayer, inkDrops: 46 },
+        { inkDelta: 7 },
+      );
+      expect(eveGain).toMatchObject({ isBossEve: true, tone: 'gain', interestPreviewText: '✦ 息 +1→+2（升档）' });
+      const eveKeep = previewShopEconomyDelta(
+        bossEveState,
+        { ...basePlayer, inkDrops: 60 },
+        { inkDelta: -8 },
+      );
+      expect(eveKeep).toMatchObject({ isBossEve: true, tone: 'keep', interestPreviewText: '息 +2（保档）' });
+
+      // 首领前夜出售夜市商灯仍为真实永久收益损失，保持 drop + ⚠ 提醒
+      const eveSellPeddler = previewShopEconomyDelta(
+        bossEveState,
+        {
+          ...basePlayer,
+          inkDrops: 46,
+          wicks: [{ id: 'wick_night_peddler', sect: 'misc', stacks: 0 }],
+        },
+        { inkDelta: 10, removeWickSlotIndex: 0 },
+      );
+      expect(eveSellPeddler).toMatchObject({
+        isBossEve: true,
+        tone: 'drop',
+        interestPreviewText: '⚠ 息 +1→+2·失商灯-8',
+      });
+    }
 
     // 购入与出售夜市商灯（+8 墨/夜）：反向叠加按净被动收益定调（净+7 为 gain，净-7 为 drop）
     const buyPeddler = previewShopEconomyDelta(
@@ -6604,6 +6654,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(inkBalanceEl.allText()).toContain('54 墨滴');
       expect(interestPillEl.textContent).toBe('第 5 夜战后息 +2');
       expect(interestPillEl.title).toContain('再存 21 墨升至 +3 息');
+      expect(interestPillEl.title).toContain('下夜战斗掉落墨滴也会一并计入结算，上限 +5');
+      expect(interestPillEl.title).not.toContain('宜优先强化备战');
 
       const firstShelfCard = domRoot.findAll((el) => el.classList.contains('iw-shelf-card'))[0]!;
       const firstShelfBody = firstShelfCard.findByClass('iw-shelf-body')!;
@@ -6689,11 +6741,35 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(wpBanner.classList.contains('is-sell-safe')).toBe(true);
       expect(wpBanner.allText()).toContain('安全腾槽');
 
-      // 3d. [P2-2 / P2-3] maxInterestOverride = 0 提示「本局无利息」；符牌包/秘籍弹窗开启期间后台聚焦不激活经济或兵刃预警
+      // 3d. [P2-2 / P2-3] maxInterestOverride = 0 提示「本局无利息」；N6/N13 首领前夜悬停降息切 .is-econ-boss-eve（无 .is-econ-drop）；符牌包/秘籍弹窗开启期间后台聚焦不激活经济或兵刃预警
       econUi.update({ ...stateWithDartOnShelf, maxInterestOverride: 0 }, { ...wpPlayer, inkDrops: 54 });
       const zeroCapPill = domRoot.findByClass('iw-interest-pill')!;
       expect(zeroCapPill.title).toContain('本局无利息');
       expect(zeroCapPill.title).not.toContain('已达利息上限');
+      expect(zeroCapPill.title).not.toContain('下夜战斗掉落墨滴也会一并计入结算');
+
+      econUi.update({ ...stateWithDartOnShelf, night: 6 }, { ...wpPlayer, inkDrops: 54 });
+      const n6Pill = domRoot.findByClass('iw-interest-pill')!;
+      expect(n6Pill.title).toContain('下夜战斗掉落墨滴也会一并计入结算，上限 +5');
+      expect(n6Pill.title).toContain('下夜为灯魇 · 纸面判官，宜优先强化备战');
+      const n6DartCard = domRoot.findAll((el) => el.classList.contains('iw-shelf-card'))[0]!;
+      n6DartCard.dispatch('mouseenter');
+      expect(n6Pill.textContent).toBe('息 +2→+1（宜备战）');
+      expect(n6Pill.classList.contains('is-econ-boss-eve')).toBe(true);
+      expect(n6Pill.classList.contains('is-econ-drop')).toBe(false);
+      n6DartCard.dispatch('mouseleave');
+      expect(n6Pill.classList.contains('is-econ-boss-eve')).toBe(false);
+      expect(n6Pill.textContent).toBe('第 7 夜战后息 +2');
+
+      econUi.update(
+        { ...stateWithDartOnShelf, night: 19 },
+        { ...wpPlayer, walkerId: 'faceless_actor', inkDrops: 54 },
+      );
+      const n19Pill = domRoot.findByClass('iw-interest-pill')!;
+      expect(n19Pill.title).toContain('本市为第 20 夜终夜决战前最后一市，无需留息');
+      expect(n19Pill.title).not.toContain('第 20 夜为终夜决战前最后一市');
+      expect(n19Pill.title).not.toContain('下夜战斗掉落墨滴也会一并计入结算');
+      expect(n19Pill.title).not.toContain('无面伶战后');
 
       econUi.update(
         {
@@ -6750,6 +6826,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(cssText).not.toMatch(/\d+(vw|vh)\b/i);
       for (const selRe of [
         /\.iw-shop-topbar\s+\.iw-interest-pill\.is-econ-drop\s*\{[^}]*\}/,
+        /\.iw-shop-topbar\s+\.iw-interest-pill\.is-econ-boss-eve\s*\{[^}]*\}/,
         /\.iw-shop-topbar\s+\.iw-interest-pill\.is-econ-gain\s*\{[^}]*\}/,
         /\.iw-weapon-slot\.is-weapon-sell-target\s*\{[^}]*\}/,
         /\.iw-weapon-preview-banner\.is-sell-safe\s*\{[^}]*\}/,

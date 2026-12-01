@@ -105,13 +105,18 @@ describe('meta/lampTiers — 灯阶 1–10 逐阶叠加修正', () => {
     expect(t6.bossHpMult).toBe(1);
     expect(t6.bossDamageMult).toBe(1);
 
-    // 灯阶 7（§20.5 对齐）：第 5 夜起 35% 双词缀精英，Boss 血 +40% / 伤 +20% / 节奏 +15%
+    // 灯阶 7（§20.5 对齐 + 高灯 Boss 变体文案同步）：第 5 夜起 35% 双词缀精英，Boss 血 +40% / 伤 +20% / 节奏 +15%
     const t7 = getCumulativeLampTierModifiers(7);
     expect(t7.dualAffixEliteRate).toBe(0.35);
     expect(t7.dualAffixEliteMinNight).toBe(5);
     expect(t7.bossHpMult).toBe(1.4);
     expect(t7.bossDamageMult).toBe(1.2);
     expect(t7.bossAttackRateMult).toBe(1.15);
+    const t7Cfg = getLampTierConfig(7);
+    expect(t7Cfg.shortEffect).toContain('高灯真招');
+    expect(t7Cfg.description).toContain('朱笔勾决');
+    expect(t7Cfg.description).toContain('走马轮灯');
+    expect(t7Cfg.description).toContain('墨印裂界');
 
     // 灯阶 10（§20.5 对齐）：全部 10 阶累积生效，Boss 血 +55% / 伤 +35%
     const t10 = getCumulativeLampTierModifiers(10);

@@ -912,7 +912,13 @@ export class ShopUI {
       inkValEl.textContent = this.baseInkBalanceText;
       inkEl.classList.remove('is-preview-spend', 'is-preview-gain');
       pillEl.textContent = this.baseInterestPillText;
-      pillEl.classList.remove('is-econ-drop', 'is-econ-gain', 'is-econ-keep', 'is-econ-final');
+      pillEl.classList.remove(
+        'is-econ-drop',
+        'is-econ-boss-eve',
+        'is-econ-gain',
+        'is-econ-keep',
+        'is-econ-final',
+      );
       pillEl.classList.toggle('is-max', this.baseInterestIsMax);
       return;
     }
@@ -924,6 +930,7 @@ export class ShopUI {
     pillEl.textContent = preview.interestPreviewText;
     pillEl.classList.remove('is-max');
     pillEl.classList.toggle('is-econ-drop', preview.tone === 'drop');
+    pillEl.classList.toggle('is-econ-boss-eve', preview.tone === 'boss_eve');
     pillEl.classList.toggle('is-econ-gain', preview.tone === 'gain');
     pillEl.classList.toggle('is-econ-keep', preview.tone === 'keep');
     pillEl.classList.toggle('is-econ-final', preview.tone === 'final_shop');
@@ -1036,19 +1043,23 @@ export class ShopUI {
       baseInterestText,
     );
     const idleEconPreview = previewShopEconomyDelta(state, player, { inkDelta: 0 }, WICKS_BY_ID);
-    const nextTierHint =
-      idleEconPreview.inkToNextTierBefore !== null
-        ? `；再存 ${idleEconPreview.inkToNextTierBefore} 墨升至 +${economy.interestEarned + 1} 息`
-        : idleEconPreview.isFinalShop
-          ? '；终夜决战前最后一市，无需留息'
-          : interestCap === 0
-            ? '；本局无利息'
-            : '；已达利息上限';
     const facelessHint =
       economy.walkerInkLoss > 0
         ? `（无面伶战后按届时余墨先失 3%，按当前余墨计约失 ${economy.walkerInkLoss} 墨）`
         : '';
-    interestPill.title = `本夜利息已于进店前入账；此处为第 ${nextNight} 夜存活结束时按当前余墨预计的战后利息（每 25 墨 +1，上限 +${interestCap}${nextTierHint}）${facelessHint}`;
+    if (idleEconPreview.isFinalShop) {
+      interestPill.title = `本夜利息已于进店前入账；本市为第 ${nextNight} 夜终夜决战前最后一市，无需留息`;
+    } else if (interestCap === 0) {
+      interestPill.title = `本夜利息已于进店前入账；本局无利息${facelessHint}`;
+    } else {
+      const nextTierHint =
+        idleEconPreview.inkToNextTierBefore !== null
+          ? `；再存 ${idleEconPreview.inkToNextTierBefore} 墨升至 +${economy.interestEarned + 1} 息`
+          : '；已达利息上限';
+      const bossEveHint =
+        idleEconPreview.isBossEve && nextBoss ? `；下夜为${nextBoss}，宜优先强化备战` : '';
+      interestPill.title = `本夜利息已于进店前入账；此处为第 ${nextNight} 夜存活结束时按当前余墨预计的战后利息（每 25 墨 +1，下夜战斗掉落墨滴也会一并计入结算，上限 +${interestCap}${nextTierHint}${bossEveHint}）${facelessHint}`;
+    }
 
     this.inkBalanceEl = inkBalance;
     this.inkBalanceValEl = inkValSpan;
