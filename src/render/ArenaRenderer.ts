@@ -493,7 +493,12 @@ export class ArenaRenderer {
   private lastBossAttackKind: BossAttackKind = 'none';
   private lastBossAimLineCount = 0;
   private paperJudgeFanLocked = false;
+  private paperJudgeCrossLocked = false;
   private paperJudgeLockGlintTimer = 0;
+  private lastPavilionSpinDir: 1 | -1 | 0 = 0;
+  private pavilionSpinFlipTimer = 0;
+  private readonly pavilionSpinFlipDuration = 0.45;
+  private lastPavilionAimMode: 'crossbeams' | 'carousel' = 'crossbeams';
   private readonly suppressedDotTotals = new Map<
     number,
     { amount: number; lastTime: number }
@@ -551,6 +556,8 @@ export class ArenaRenderer {
   private pavilionTransitionIgnitionTriggered = false;
   private inkSeaTransitionSurgePhase = 0;
   private readonly seenBossVerdictShakeIds = new Set<number>();
+  private readonly seenBossVerdictCrossShakeIds = new Set<number>();
+  private readonly seenBossSealCollapseShakeIds = new Set<number>();
   private readonly seenPavilionCinderShakeIds = new Set<number>();
   private lastPavilionCinderShakeTime = -999;
   private readonly seenInkTideShakeIds = new Set<number>();
@@ -695,6 +702,10 @@ export class ArenaRenderer {
   // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (dirty-checked single GPU upload)
   private readonly bossExposeLabel: Phaser.GameObjects.Text;
   private lastBossExposeLabelStr = '';
+  // Night 20 Ink Sea Lord Lamp 7+ 「内眼安全 / 外廊安全」 reusable world label (zero per-frame alloc)
+  private readonly bossSealZoneLabel: Phaser.GameObjects.Text;
+  private lastBossSealZoneLabelStr = '';
+  private lastBossSealZoneLabelColor = '';
 
   // Ceremonial calligraphic night-start ribbon banner (suppressed during active onboarding slips / modals)
   private readonly nightBannerContainer: Phaser.GameObjects.Container;
@@ -910,6 +921,22 @@ export class ArenaRenderer {
         resolution: 2,
       })
       .setOrigin(0.5, 1)
+      .setDepth(16.5)
+      .setVisible(false);
+
+    // Night 20 Ink Sea Lord Lamp 7+ 「内眼安全 / 外廊安全」 reusable world label (warm lantern gold, zero red)
+    this.bossSealZoneLabel = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#FFE6A8',
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 4.0,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 0.5)
       .setDepth(16.5)
       .setVisible(false);
 
@@ -1701,7 +1728,14 @@ export class ArenaRenderer {
     this.lastBossAttackKind = 'none';
     this.lastBossAimLineCount = 0;
     this.paperJudgeFanLocked = false;
+    this.paperJudgeCrossLocked = false;
     this.paperJudgeLockGlintTimer = 0;
+    this.lastPavilionSpinDir = 0;
+    this.pavilionSpinFlipTimer = 0;
+    this.lastPavilionAimMode = 'crossbeams';
+    this.bossSealZoneLabel.setVisible(false);
+    this.lastBossSealZoneLabelStr = '';
+    this.lastBossSealZoneLabelColor = '';
     this.bossDisplayHpRatio = 1;
     this.bossHudActive = false;
     this.externalBossHudTopY = null;
@@ -1727,6 +1761,8 @@ export class ArenaRenderer {
     this.pavilionTransitionIgnitionTriggered = false;
     this.inkSeaTransitionSurgePhase = 0;
     this.seenBossVerdictShakeIds.clear();
+    this.seenBossVerdictCrossShakeIds.clear();
+    this.seenBossSealCollapseShakeIds.clear();
     this.seenPavilionCinderShakeIds.clear();
     this.lastPavilionCinderShakeTime = -999;
     this.seenInkTideShakeIds.clear();
@@ -2589,6 +2625,7 @@ export class ArenaRenderer {
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
     this.syncBossExposeLabel(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
+    this.syncBossSealZoneLabel(activeBoss, snapshot.wicks.length > 0);
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
@@ -2632,6 +2669,7 @@ export class ArenaRenderer {
     this.night1LanternLabel.destroy();
     this.inkWellspringLabel.destroy();
     this.bossExposeLabel.destroy();
+    this.bossSealZoneLabel.destroy();
     this.viewportVignette.destroy();
     this.lowHpVeilGraphics.destroy();
     this.hudBgGraphics.destroy();
@@ -4217,7 +4255,7 @@ export class ArenaRenderer {
         );
       }
 
-      // 0b. Ground Cinder Zones (shrinking red-gold warning rings + crisp burst residual glow)
+      // 0b. Ground Cinder Zones / Paper Judge Lamp 7+ 「朱砂勾印」 delayed seal zone
       if (boss.zones && boss.zones.length > 0) {
         this.drawBossTelemetryZones(
           g,
@@ -4227,7 +4265,54 @@ export class ArenaRenderer {
           viewMaxX,
           viewMinY,
           viewMaxY,
+          boss.bossId === 'paper_judge',
         );
+      }
+
+      // 0b2. Night 20 Ink Sea Lord Lamp 7+ 「墨印裂界」 alternating inner_safe / outer_safe annulus
+      if (
+        boss.bossId === 'ink_sea_lord' &&
+        boss.ringSafeMode !== undefined &&
+        typeof boss.ringSafeBoundaryRadius === 'number' &&
+        Number.isFinite(boss.ringSafeBoundaryRadius) &&
+        boss.ringSafeBoundaryRadius > 0
+      ) {
+        this.drawInkSeaSealCollapseRing(g, boss);
+      }
+
+      // 0b3. Night 14 Thousand Lantern Pavilion Lamp 7+ pillar spin-reversal warm-gold pulse ring
+      if (
+        boss.bossId === 'thousand_lantern_pavilion' &&
+        this.pavilionSpinFlipTimer > 0
+      ) {
+        const flipFrac = clamp(
+          this.pavilionSpinFlipTimer / this.pavilionSpinFlipDuration,
+          0,
+          1,
+        );
+        const expand = 1 - flipFrac;
+        const spinDir = boss.pillarSpinDir ?? 1;
+        const ringR = bossEntity.radius + 26 + expand * 110;
+        g.lineStyle(3.6 * flipFrac + 1.0, PALETTE.lanternWarm, flipFrac * 0.92);
+        this.strokeRingFast(g, bossEntity.x, bossEntity.y, ringR);
+        g.lineStyle(1.8 * flipFrac + 0.5, 0xfff3d6, flipFrac * 0.84);
+        this.strokeRingFast(g, bossEntity.x, bossEntity.y, ringR * 0.88);
+        if (this.graphicsQuality !== 'low') {
+          const rotOffset = this.isMotionReduced() ? 0 : expand * spinDir * 0.55;
+          for (let k = 0; k < 4; k++) {
+            const a = k * (Math.PI * 0.5) + rotOffset;
+            const tipX = bossEntity.x + Math.cos(a) * ringR;
+            const tipY = bossEntity.y + Math.sin(a) * ringR;
+            const tangA = a + spinDir * (Math.PI * 0.5);
+            const tCos = Math.cos(tangA);
+            const tSin = Math.sin(tangA);
+            const rCos = Math.cos(a);
+            const rSin = Math.sin(a);
+            g.lineStyle(2.2 * flipFrac + 0.6, 0xfff3d6, flipFrac * 0.88);
+            g.lineBetween(tipX, tipY, tipX - tCos * 14 + rCos * 6, tipY - tSin * 14 + rSin * 6);
+            g.lineBetween(tipX, tipY, tipX - tCos * 14 - rCos * 6, tipY - tSin * 14 - rSin * 6);
+          }
+        }
       }
 
       // 0c. Paper Judge 0.42s first-sighting ink-descent floor ripples (ink + warm gold, zero red)
@@ -4286,17 +4371,112 @@ export class ArenaRenderer {
         g.strokeCircle(bossEntity.x, bossEntity.y, midR);
       }
 
-      // A. Vermilion / red-gold aim lines (Paper Judge fan_barrage, Thousand Lantern Pavilion crossbeams & Ink Sea Lord tendril cross)
+      // A. Vermilion / red-gold aim lines (Paper Judge fan_barrage/ink_verdict_cross, Thousand Lantern Pavilion crossbeams/carousel_sweep & Ink Sea Lord tendril cross)
       if (boss.aimLines.length > 0) {
         const isPaperJudge = boss.bossId === 'paper_judge';
+        const isPaperJudgeCross =
+          isPaperJudge && boss.attackKind === 'ink_verdict_cross';
         const isLanternBeams = boss.bossId === 'thousand_lantern_pavilion';
         const isInkSeaBeams = boss.bossId === 'ink_sea_lord';
         const isPaperJudgeWave2 = isPaperJudge && boss.attackKind === 'none';
         const isLanternWave2 = isLanternBeams && boss.attackKind === 'none';
+        const isLanternCarousel =
+          isLanternBeams &&
+          (boss.attackKind === 'lantern_carousel_sweep' ||
+            (isLanternWave2 && this.lastPavilionAimMode === 'carousel'));
         const isInkSeaWave2 = isInkSeaBeams && boss.attackKind === 'none';
+
+        // Night 14 Lamp 7+ Carousel Sweep: gilded violet-gold tether lines connecting 4 pillars to Pavilion core
+        if (isLanternCarousel && boss.pillars && boss.pillars.length > 0) {
+          const isLow = this.graphicsQuality === 'low';
+          const tetherAlpha = 0.55 + clamp(boss.aimLines[0].progress, 0, 1) * 0.4;
+          for (let pi = 0; pi < boss.pillars.length; pi++) {
+            const pil = boss.pillars[pi];
+            g.lineStyle(isLow ? 2.4 : 4.2, PALETTE.lanternWarm, tetherAlpha * 0.52);
+            g.lineBetween(bossEntity.x, bossEntity.y, pil.x, pil.y);
+            if (!isLow) {
+              g.lineStyle(1.8, 0xd8a8ff, tetherAlpha * 0.88);
+              g.lineBetween(bossEntity.x, bossEntity.y, pil.x, pil.y);
+            }
+          }
+          // Subtle core aura ring connecting the 4 tethers (zero earcut)
+          g.lineStyle(2.4, PALETTE.lanternWarm, tetherAlpha * 0.82);
+          this.strokeRingFast(g, bossEntity.x, bossEntity.y, bossEntity.radius + 10);
+          if (!isLow) {
+            g.lineStyle(1.4, 0xd8a8ff, tetherAlpha * 0.78);
+            this.strokeRingFast(g, bossEntity.x, bossEntity.y, bossEntity.radius + 15);
+          }
+        }
+
         for (let i = 0; i < boss.aimLines.length; i++) {
           const ln = boss.aimLines[i];
           const p = clamp(ln.progress, 0, 1);
+
+          if (isPaperJudgeCross) {
+            const isLocked = p >= 0.55;
+            const dx = ln.x2 - ln.x1;
+            const dy = ln.y2 - ln.y1;
+            const len = Math.hypot(dx, dy);
+            const ux = len > 1e-4 ? dx / len : 1;
+            const uy = len > 1e-4 ? dy / len : 0;
+            const px = -uy;
+            const py = ux;
+
+            if (!isLocked) {
+              // Tracking phase (< 55%): vermilion dashed orthogonal guides (zero fillCircle/fillTriangle)
+              const trackT = clamp(p / 0.55, 0, 1);
+              const dashAlpha = 0.28 + trackT * 0.42;
+              g.lineStyle(1.1, DANGER_VERMILION, 0.1 + trackT * 0.12);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+
+              g.lineStyle(1.8 + trackT * 1.0, DANGER_VERMILION, dashAlpha);
+              const segCount = this.graphicsQuality === 'low' ? 6 : 8;
+              for (let s = 0; s < segCount; s++) {
+                const t0 = s / segCount;
+                const t1 = t0 + 0.58 / segCount;
+                g.lineBetween(
+                  ln.x1 + dx * t0,
+                  ln.y1 + dy * t0,
+                  ln.x1 + dx * t1,
+                  ln.y1 + dy * t1,
+                );
+              }
+              g.lineStyle(1.6, DANGER_VERMILION, dashAlpha);
+              this.strokeRingFast(g, ln.x1, ln.y1, 3.6 + trackT * 1.8, CIRCLE_LUT_8);
+            } else {
+              // Locked phase (>= 55%): double solid vermilion + incandescent white-gold cross lock + lineBetween chevron feathers
+              const lockT = clamp((p - 0.55) / 0.45, 0, 1);
+              g.lineStyle(6.0 + lockT * 2.4, DANGER_VERMILION, 0.36 + lockT * 0.24);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(2.8 + lockT * 1.6, DANGER_VERMILION, 0.86 + lockT * 0.14);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+              g.lineStyle(1.4 + lockT * 0.7, 0xfff3d6, 0.74 + lockT * 0.26);
+              g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+
+              // Origin cinnabar-gold lock ring (zero fillCircle/fillTriangle)
+              g.lineStyle(2.0, DANGER_VERMILION, 0.88 + lockT * 0.12);
+              this.strokeRingFast(g, ln.x1, ln.y1, 6.0 + lockT * 2.4, CIRCLE_LUT_8);
+              g.lineStyle(1.3, 0xfff3d6, 0.9);
+              this.strokeRingFast(g, ln.x1, ln.y1, 3.0 + lockT * 1.0, CIRCLE_LUT_8);
+
+              // Terminal arrow feathers via lineBetween (NEVER fillTriangle!)
+              const featherBack = 15 + lockT * 4;
+              const featherHalf = 8 + lockT * 2.5;
+              const tipX = ln.x2;
+              const tipY = ln.y2;
+              const leftX = tipX - ux * featherBack + px * featherHalf;
+              const leftY = tipY - uy * featherBack + py * featherHalf;
+              const rightX = tipX - ux * featherBack - px * featherHalf;
+              const rightY = tipY - uy * featherBack - py * featherHalf;
+              g.lineStyle(2.6 + lockT * 0.8, DANGER_VERMILION, 0.92);
+              g.lineBetween(tipX, tipY, leftX, leftY);
+              g.lineBetween(tipX, tipY, rightX, rightY);
+              g.lineStyle(1.3, 0xfff3d6, 0.92);
+              g.lineBetween(tipX, tipY, leftX, leftY);
+              g.lineBetween(tipX, tipY, rightX, rightY);
+            }
+            continue;
+          }
 
           if (isPaperJudge) {
             const isLocked = isPaperJudgeWave2 || p >= 0.6;
@@ -4388,6 +4568,57 @@ export class ArenaRenderer {
               this.strokeRingFast(g, ln.x1, ln.y1, 7.5 + lockT * 3.0, CIRCLE_LUT_8);
               g.fillStyle(0xfff3d6, 0.9 + lockT * 0.1);
               this.fillDiamondFast(g, ln.x1, ln.y1, 3.6 + lockT * 1.4);
+            }
+            continue;
+          }
+
+          if (isLanternCarousel) {
+            // Night 14 Lamp 7+ 「走马轮灯」 tangent sweep rays: ink backing + amber-gold + incandescent white core + spin-dir chevrons (zero earcut/fillTriangle)
+            const dx = ln.x2 - ln.x1;
+            const dy = ln.y2 - ln.y1;
+            const len = Math.hypot(dx, dy);
+            const ux = len > 1e-4 ? dx / len : 1;
+            const uy = len > 1e-4 ? dy / len : 0;
+            const px = -uy;
+            const py = ux;
+            const isLow = this.graphicsQuality === 'low';
+
+            // Deep ink backing
+            g.lineStyle(5.6 + p * 2.2, PALETTE.inkBlack, 0.48 + p * 0.3);
+            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+            // Amber-gold outer sweep
+            g.lineStyle(2.8 + p * 1.6, PALETTE.lanternWarm, 0.82 + p * 0.16);
+            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+            // Incandescent white-gold core
+            g.lineStyle(1.3 + p * 0.65, 0xfff3d6, 0.72 + p * 0.26);
+            g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+
+            // Pillar origin amber-gold lock ring (zero fillCircle/fillTriangle)
+            g.lineStyle(2.2, PALETTE.lanternWarm, 0.88 + p * 0.12);
+            this.strokeRingFast(g, ln.x1, ln.y1, 8.2 + p * 3.0, CIRCLE_LUT_8);
+            if (!isLow) {
+              g.lineStyle(1.4, 0xd8a8ff, 0.82);
+              this.strokeRingFast(g, ln.x1, ln.y1, 12.0 + p * 3.2, CIRCLE_LUT_8);
+            }
+
+            // Directional tangential chevron feathers showing CW (+1) vs CCW (-1) orbit spin along the ring edge
+            const chevronMarks = isLow ? 1 : 2;
+            for (let m = 0; m < chevronMarks; m++) {
+              const frac = m === 0 ? 0.24 : 0.62;
+              const tipX = ln.x1 + dx * frac;
+              const tipY = ln.y1 + dy * frac;
+              const back = 13 + p * 3;
+              const wing = 7.5 + p * 2;
+              const lx = tipX - ux * back + px * wing;
+              const ly = tipY - uy * back + py * wing;
+              const rx = tipX - ux * back - px * wing;
+              const ry = tipY - uy * back - py * wing;
+              g.lineStyle(2.4, PALETTE.lanternWarm, 0.9);
+              g.lineBetween(tipX, tipY, lx, ly);
+              g.lineBetween(tipX, tipY, rx, ry);
+              g.lineStyle(1.2, 0xfff3d6, 0.88);
+              g.lineBetween(tipX, tipY, lx, ly);
+              g.lineBetween(tipX, tipY, rx, ry);
             }
             continue;
           }
@@ -5275,7 +5506,11 @@ export class ArenaRenderer {
       this.pavilionEntranceTimer = 0;
       this.inkSeaEntranceTimer = 0;
       this.paperJudgeFanLocked = false;
+      this.paperJudgeCrossLocked = false;
       this.paperJudgeLockGlintTimer = 0;
+      this.lastPavilionSpinDir = 0;
+      this.pavilionSpinFlipTimer = 0;
+      this.lastPavilionAimMode = 'crossbeams';
       return;
     }
     this.lastBossEnemyId = bossEntity.id;
@@ -5328,6 +5563,43 @@ export class ArenaRenderer {
       if (this.pavilionEntranceTimer > 0) {
         this.pavilionEntranceTimer = Math.max(0, this.pavilionEntranceTimer - dt);
       }
+      if (boss.attackKind === 'lantern_carousel_sweep') {
+        this.lastPavilionAimMode = 'carousel';
+      } else if (boss.attackKind === 'lantern_crossbeams') {
+        this.lastPavilionAimMode = 'crossbeams';
+      }
+      const curSpinDir = boss.pillarSpinDir;
+      if (curSpinDir === 1 || curSpinDir === -1) {
+        if (this.lastPavilionSpinDir !== 0 && this.lastPavilionSpinDir !== curSpinDir) {
+          this.pavilionSpinFlipTimer = this.pavilionSpinFlipDuration;
+          this.spawnInkBurst(
+            bossEntity.x,
+            bossEntity.y - 10,
+            12,
+            PALETTE.lanternWarm,
+            220,
+            0.72,
+            14,
+          );
+          if (boss.pillars && boss.pillars.length > 0) {
+            for (let pi = 0; pi < boss.pillars.length; pi++) {
+              this.spawnInkBurst(
+                boss.pillars[pi].x,
+                boss.pillars[pi].y - 26,
+                4,
+                0xfff3d6,
+                145,
+                0.45,
+                10,
+              );
+            }
+          }
+        }
+        this.lastPavilionSpinDir = curSpinDir;
+      }
+      if (this.pavilionSpinFlipTimer > 0) {
+        this.pavilionSpinFlipTimer = Math.max(0, this.pavilionSpinFlipTimer - dt);
+      }
       this.drawThousandLanternPavilion(bossEntity, boss);
       return;
     }
@@ -5349,7 +5621,7 @@ export class ArenaRenderer {
       this.paperJudgeEntranceTimer = Math.max(0, this.paperJudgeEntranceTimer - dt);
     }
 
-    // Track fan_barrage 60% lock glint edge
+    // Track fan_barrage 60% lock glint edge & Lamp 7+ ink_verdict_cross 55% lock glint edge
     if (boss.attackKind === 'fan_barrage') {
       if (!this.paperJudgeFanLocked && boss.attackTelegraphProgress >= 0.6) {
         this.paperJudgeFanLocked = true;
@@ -5357,6 +5629,14 @@ export class ArenaRenderer {
       }
     } else {
       this.paperJudgeFanLocked = false;
+    }
+    if (boss.attackKind === 'ink_verdict_cross') {
+      if (!this.paperJudgeCrossLocked && boss.attackTelegraphProgress >= 0.55) {
+        this.paperJudgeCrossLocked = true;
+        this.paperJudgeLockGlintTimer = 0.2;
+      }
+    } else {
+      this.paperJudgeCrossLocked = false;
     }
     if (this.paperJudgeLockGlintTimer > 0) {
       this.paperJudgeLockGlintTimer = Math.max(0, this.paperJudgeLockGlintTimer - dt);
@@ -5368,10 +5648,21 @@ export class ArenaRenderer {
       this.lastBossAimCenterAngle = Math.atan2(midLine.y2 - midLine.y1, midLine.x2 - midLine.x1);
     }
 
-    // Trigger crisp follow-through brush sweep on Wave 1 fire AND Phase 2 staggered Wave 2 fire
+    // Trigger crisp follow-through brush sweep on Wave 1 fire, Phase 2 Wave 2 fire, OR Lamp 7+ ink_verdict_cross release
     const inTransition = boss.phaseTransitionTimer > 0;
     const isWave2AimActive = boss.attackKind === 'none' && boss.aimLines.length > 0 && !inTransition;
     if (
+      this.lastBossAttackKind === 'ink_verdict_cross' &&
+      boss.attackKind !== 'ink_verdict_cross' &&
+      !inTransition
+    ) {
+      this.bossBrushSweepDuration = 0.3;
+      this.bossBrushSweepTimer = 0.3;
+      this.bossBrushSweepIsWave2 = true;
+      this.bossBrushSweepAngle = this.lastBossAimCenterAngle ?? bossEntity.facingAngle;
+      this.spawnInkBurst(this.bossBrushSprite.x, this.bossBrushSprite.y, 10, DANGER_VERMILION, 235, 0.55);
+      this.spawnInkBurst(this.bossBrushSprite.x, this.bossBrushSprite.y, 6, PALETTE.lanternWarm, 185, 0.42);
+    } else if (
       this.lastBossAttackKind === 'fan_barrage' &&
       boss.attackKind !== 'fan_barrage' &&
       !inTransition
@@ -5700,7 +5991,9 @@ export class ArenaRenderer {
     viewMaxX: number,
     viewMinY: number,
     viewMaxY: number,
+    isPaperJudgeSeal = false,
   ): void {
+    const isLow = this.graphicsQuality === 'low';
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i];
       const pad = z.radius + 16;
@@ -5715,6 +6008,83 @@ export class ArenaRenderer {
       }
 
       const p = clamp(z.progress, 0, 1);
+      if (isPaperJudgeSeal) {
+        if (z.active) {
+          // Paper Judge Lamp 7+ 「朱砂勾印」 0.22s post-detonation incandescent white-gold closure flash
+          const fade = p;
+          g.fillStyle(0xfff3d6, 0.22 * fade);
+          this.fillDiscFast(g, z.x, z.y, z.radius * (0.78 + (1 - fade) * 0.22));
+          g.fillStyle(EMBER_CINNABAR_FILL, 0.14 * fade);
+          this.fillDiscFast(g, z.x, z.y, z.radius);
+          g.lineStyle(3.2 * fade + 0.8, 0xfff3d6, 0.92 * fade);
+          this.strokeRingFast(g, z.x, z.y, z.radius);
+          g.lineStyle(2.0 * fade + 0.6, DANGER_VERMILION, 0.78 * fade);
+          this.strokeRingFast(g, z.x, z.y, z.radius * (0.7 + (1 - fade) * 0.26));
+          if (!isLow) {
+            g.lineStyle(2.0 * fade + 0.5, 0xfff3d6, 0.86 * fade);
+            for (let k = 0; k < 4; k++) {
+              const a = k * (Math.PI * 0.5);
+              const cos = Math.cos(a);
+              const sin = Math.sin(a);
+              g.lineBetween(
+                z.x + cos * (z.radius * 0.35),
+                z.y + sin * (z.radius * 0.35),
+                z.x + cos * (z.radius * 1.04),
+                z.y + sin * (z.radius * 1.04),
+              );
+            }
+          }
+        } else {
+          // Paper Judge Lamp 7+ 「朱砂勾印」 0.85s delayed seal telegraph (zero earcut)
+          const nearBurst = p > 0.78;
+          const flashBoost =
+            nearBurst && !this.isMotionReduced()
+              ? 0.24 * (0.5 + 0.5 * Math.sin(this.renderTime * 52))
+              : nearBurst
+                ? 0.14
+                : 0;
+          const shrinkR = Math.max(8, z.radius * (1 - p));
+
+          g.fillStyle(DANGER_VERMILION, 0.08 + p * 0.14 + flashBoost * 0.35);
+          this.fillDiscFast(g, z.x, z.y, z.radius);
+
+          g.lineStyle(3.0, DANGER_VERMILION, 0.84 + p * 0.16);
+          this.strokeRingFast(g, z.x, z.y, z.radius);
+          if (!isLow) {
+            g.lineStyle(1.4, PALETTE.lanternWarm, 0.56 + p * 0.34 + flashBoost);
+            this.strokeRingFast(g, z.x, z.y, Math.max(8, z.radius - 4));
+          }
+
+          // Exact linear shrinking countdown inner ring: r * (1 - progress)
+          g.lineStyle(
+            nearBurst ? 3.0 : 2.2,
+            nearBurst ? 0xfff3d6 : DANGER_VERMILION,
+            0.9,
+          );
+          this.strokeRingFast(g, z.x, z.y, shrinkR);
+
+          // Cardinal cinnabar seal ticks + crisp center crosshair
+          g.lineStyle(2.0, DANGER_VERMILION, 0.78 + p * 0.2);
+          for (let k = 0; k < 4; k++) {
+            const a = k * (Math.PI * 0.5);
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineBetween(
+              z.x + cos * (z.radius - 13),
+              z.y + sin * (z.radius - 13),
+              z.x + cos * (z.radius + 4),
+              z.y + sin * (z.radius + 4),
+            );
+          }
+          if (!isLow) {
+            g.lineStyle(1.6, nearBurst ? 0xfff3d6 : PALETTE.inkBlack, 0.65);
+            g.lineBetween(z.x - 10, z.y, z.x + 10, z.y);
+            g.lineBetween(z.x, z.y - 10, z.x, z.y + 10);
+          }
+        }
+        continue;
+      }
+
       if (z.active) {
         // Residual scorched ember bloom after detonation (0.35s clean fade, zero visual clutter)
         const fade = p;
@@ -5760,6 +6130,153 @@ export class ArenaRenderer {
             z.y + sin * (z.radius + 3),
           );
         }
+      }
+    }
+  }
+
+  /**
+   * Night 20 Ink Sea Lord Lamp 7+ 「墨印裂界」 alternating safe/danger ring overlay.
+   * 100% zero-earcut (`fillDiscFast` / `strokeRingFast` / `lineBetween`), zero per-frame allocations.
+   */
+  private drawInkSeaSealCollapseRing(
+    g: Phaser.GameObjects.Graphics,
+    boss: BossStateSnapshot,
+  ): void {
+    const mode = boss.ringSafeMode;
+    const rawR = boss.ringSafeBoundaryRadius;
+    if (!mode || typeof rawR !== 'number' || !Number.isFinite(rawR) || rawR <= 0) {
+      return;
+    }
+    const cx = this.arena.width * 0.5;
+    const cy = this.arena.height * 0.5;
+    const r = rawR;
+    const isCharging = boss.attackKind === 'ink_seal_collapse';
+    const p = isCharging ? clamp(boss.attackTelegraphProgress, 0, 1) : 1;
+    const isLow = this.graphicsQuality === 'low';
+    const fade = isCharging ? 1 : 0.45;
+    const nearDetonate = isCharging && p > 0.78;
+    const pulse =
+      nearDetonate && !this.isMotionReduced()
+        ? 0.16 * (0.5 + 0.5 * Math.sin(this.renderTime * 48))
+        : 0;
+
+    if (mode === 'inner_safe') {
+      // Inner safe eye (<= R): warm lantern-gold calm sanctuary glow + crisp gold boundary ring
+      g.fillStyle(PALETTE.lanternWarm, 0.11 * fade);
+      this.fillDiscFast(g, cx, cy, r);
+      g.lineStyle(3.4, PALETTE.lanternWarm, (0.86 + pulse * 0.5) * fade);
+      this.strokeRingFast(g, cx, cy, r);
+      if (!isLow) {
+        g.lineStyle(1.4, 0xfff3d6, 0.76 * fade);
+        this.strokeRingFast(g, cx, cy, Math.max(10, r - 4));
+      }
+
+      // Outer danger annulus (> R): outer cinnabar perimeter + contracting countdown ring toward R
+      const safeHalfSpan = Math.max(
+        r + 90,
+        Math.min(
+          cx - this.arena.wallInset - (boss.inkSeaInset ?? 0),
+          cy - this.arena.wallInset - (boss.inkSeaInset ?? 0),
+        ),
+      );
+      const outerWarnR = Math.min(r + 220, safeHalfSpan);
+      g.lineStyle(2.6, DANGER_VERMILION, (0.68 + p * 0.24) * fade);
+      this.strokeRingFast(g, cx, cy, outerWarnR);
+      if (isCharging) {
+        const contractR = outerWarnR - (outerWarnR - r) * p;
+        g.lineStyle(
+          nearDetonate ? 3.2 : 2.4,
+          nearDetonate ? 0xfff3d6 : DANGER_VERMILION,
+          0.86 + pulse * 0.5,
+        );
+        this.strokeRingFast(g, cx, cy, contractR);
+      }
+
+      // 4 inward-pointing warm lantern-gold arrows guiding player INTO the safe eye (lineBetween only)
+      const arrowOuter = r + 34;
+      const arrowTip = r + 8;
+      for (let k = 0; k < 4; k++) {
+        const a = k * (Math.PI * 0.5) + Math.PI * 0.25;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const perpX = -sin;
+        const perpY = cos;
+        const sx = cx + cos * arrowOuter;
+        const sy = cy + sin * arrowOuter;
+        const tx = cx + cos * arrowTip;
+        const ty = cy + sin * arrowTip;
+        g.lineStyle(2.4, PALETTE.lanternWarm, 0.9 * fade);
+        g.lineBetween(sx, sy, tx, ty);
+        g.lineBetween(tx, ty, tx + cos * 10 + perpX * 6.5, ty + sin * 10 + perpY * 6.5);
+        g.lineBetween(tx, ty, tx + cos * 10 - perpX * 6.5, ty + sin * 10 - perpY * 6.5);
+      }
+
+      if (!isLow) {
+        // Subtle outer danger radial warning ticks
+        g.lineStyle(1.8, DANGER_VERMILION, 0.44 * fade);
+        for (let k = 0; k < 4; k++) {
+          const a = k * (Math.PI * 0.5);
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          g.lineBetween(
+            cx + cos * (r + 18),
+            cy + sin * (r + 18),
+            cx + cos * (outerWarnR - 6),
+            cy + sin * (outerWarnR - 6),
+          );
+        }
+      }
+    } else {
+      // 'outer_safe': Inner danger core (<= R) in deep ink-vermilion + contracting countdown ring
+      g.fillStyle(PALETTE.nightInk, (0.14 + p * 0.1) * fade);
+      this.fillDiscFast(g, cx, cy, r);
+      g.fillStyle(DANGER_VERMILION, (0.09 + p * 0.14 + pulse * 0.4) * fade);
+      this.fillDiscFast(g, cx, cy, r);
+      g.lineStyle(2.4, DANGER_VERMILION, (0.76 + p * 0.2) * fade);
+      this.strokeRingFast(g, cx, cy, Math.max(10, r - 4));
+
+      if (isCharging) {
+        const shrinkR = Math.max(12, r * (1 - p * 0.86));
+        g.lineStyle(
+          nearDetonate ? 3.0 : 2.2,
+          nearDetonate ? 0xfff3d6 : DANGER_VERMILION,
+          0.88 + pulse * 0.5,
+        );
+        this.strokeRingFast(g, cx, cy, shrinkR);
+      }
+
+      if (!isLow) {
+        // Faint diagonal danger cross inside the unsafe inner circle (skipped on low quality)
+        const crossHalf = r * 0.62;
+        g.lineStyle(1.8, DANGER_VERMILION, (0.36 + p * 0.24) * fade);
+        g.lineBetween(cx - crossHalf, cy - crossHalf, cx + crossHalf, cy + crossHalf);
+        g.lineBetween(cx + crossHalf, cy - crossHalf, cx - crossHalf, cy + crossHalf);
+      }
+
+      // Outer safe perimeter boundary R highlighted in warm lantern gold + 4 outward-pointing gold arrows
+      g.lineStyle(3.4, PALETTE.lanternWarm, (0.88 + pulse * 0.4) * fade);
+      this.strokeRingFast(g, cx, cy, r);
+      if (!isLow) {
+        g.lineStyle(1.4, 0xfff3d6, 0.78 * fade);
+        this.strokeRingFast(g, cx, cy, r + 5);
+      }
+
+      const arrowStart = r + 8;
+      const arrowTip = r + 34;
+      for (let k = 0; k < 4; k++) {
+        const a = k * (Math.PI * 0.5) + Math.PI * 0.25;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const perpX = -sin;
+        const perpY = cos;
+        const sx = cx + cos * arrowStart;
+        const sy = cy + sin * arrowStart;
+        const tx = cx + cos * arrowTip;
+        const ty = cy + sin * arrowTip;
+        g.lineStyle(2.4, PALETTE.lanternWarm, 0.9 * fade);
+        g.lineBetween(sx, sy, tx, ty);
+        g.lineBetween(tx, ty, tx - cos * 10 + perpX * 6.5, ty - sin * 10 + perpY * 6.5);
+        g.lineBetween(tx, ty, tx - cos * 10 - perpX * 6.5, ty - sin * 10 - perpY * 6.5);
       }
     }
   }
@@ -5841,13 +6358,20 @@ export class ArenaRenderer {
         g.fillTriangle(px - 9, py - 43, px, py - 49, px + 9, py - 43);
         g.fillTriangle(px - 9, py - 43, px + 9, py - 43, px + 16, py - 37);
 
-        // Sympathetic golden-ivory resonance ring around pillar lantern when main pagoda takes heavy/expose blow
-        if (pillarResonance) {
-          const resR = 14 + (1 - recoilFrac) * 22;
+        // Sympathetic golden-ivory resonance ring around pillar lantern when main pagoda takes heavy/expose blow OR reverses orbit spin
+        if (pillarResonance || this.pavilionSpinFlipTimer > 0) {
+          const flipFrac =
+            this.pavilionSpinFlipTimer > 0
+              ? clamp(this.pavilionSpinFlipTimer / this.pavilionSpinFlipDuration, 0, 1)
+              : 0;
+          const activeFrac = Math.max(pillarResonance ? recoilFrac : 0, flipFrac);
+          const resR = 14 + (1 - activeFrac) * 24;
           g.lineStyle(
-            2.4 * recoilFrac + 0.6,
-            this.bossHitIsExpose ? 0xfff3d6 : PALETTE.lanternWarm,
-            recoilFrac * 0.88,
+            2.4 * activeFrac + 0.6,
+            flipFrac >= recoilFrac || this.bossHitIsExpose
+              ? 0xfff3d6
+              : PALETTE.lanternWarm,
+            activeFrac * 0.9,
           );
           this.strokeRingFast(g, px, py - 31, resR);
         }
@@ -9090,6 +9614,91 @@ export class ArenaRenderer {
         break;
       }
 
+      case 'boss_verdict_cross': {
+        // Night 7 Paper Judge Lamp 7+ 「朱笔勾决」 4-way cross-expanding vermilion-gold wave (+0.28 trauma, obeys isMotionReduced)
+        if (!this.seenBossVerdictCrossShakeIds.has(sw.id)) {
+          this.seenBossVerdictCrossShakeIds.add(sw.id);
+          if (this.seenBossVerdictCrossShakeIds.size > 16) {
+            this.seenBossVerdictCrossShakeIds.clear();
+            this.seenBossVerdictCrossShakeIds.add(sw.id);
+          }
+          this.addTrauma(0.28);
+          this.addCameraKick(0, 1, 3.6);
+          this.spawnInkBurst(sw.x, sw.y, 10, DANGER_VERMILION, 230, 0.86, 15);
+          this.spawnInkBurst(sw.x, sw.y, 8, PALETTE.lanternWarm, 200, 0.72, 13);
+        }
+        g.fillStyle(DANGER_VERMILION, fade * 0.12);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.82);
+        g.lineStyle(5.2 * fade + 1.4, DANGER_VERMILION, fade * 0.95);
+        this.strokeRingFast(g, sw.x, sw.y, curR);
+        g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, fade * 0.92);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.86);
+        // 4 orthogonal vermilion-gold cross expansion streaks (lineBetween only, zero earcut)
+        const armInner = curR * 0.25;
+        const armOuter = curR * 1.18;
+        for (let k = 0; k < 4; k++) {
+          const a = k * (Math.PI * 0.5);
+          const cos = Math.cos(a);
+          const sin = Math.sin(a);
+          g.lineStyle(4.2 * fade + 1.0, DANGER_VERMILION, fade * 0.94);
+          g.lineBetween(
+            sw.x + cos * armInner,
+            sw.y + sin * armInner,
+            sw.x + cos * armOuter,
+            sw.y + sin * armOuter,
+          );
+          g.lineStyle(1.8 * fade + 0.5, 0xfff3d6, fade * 0.9);
+          g.lineBetween(
+            sw.x + cos * armInner,
+            sw.y + sin * armInner,
+            sw.x + cos * (armOuter * 0.96),
+            sw.y + sin * (armOuter * 0.96),
+          );
+        }
+        break;
+      }
+
+      case 'boss_seal_collapse': {
+        // Night 20 Ink Sea Lord Lamp 7+ 「墨印裂界」 abyssal ink + vermilion-gold collapsing echo wave (+0.36 trauma, obeys isMotionReduced)
+        if (!this.seenBossSealCollapseShakeIds.has(sw.id)) {
+          this.seenBossSealCollapseShakeIds.add(sw.id);
+          if (this.seenBossSealCollapseShakeIds.size > 16) {
+            this.seenBossSealCollapseShakeIds.clear();
+            this.seenBossSealCollapseShakeIds.add(sw.id);
+          }
+          this.addTrauma(0.36);
+          this.addCameraKick(0, 1, 5.4);
+          this.spawnInkBurst(sw.x, sw.y, 14, PALETTE.nightInk, 250, 0.92, 16);
+          this.spawnInkBurst(sw.x, sw.y, 10, DANGER_VERMILION, 215, 0.78, 14);
+          this.spawnInkBurst(sw.x, sw.y, 6, PALETTE.lanternWarm, 185, 0.65, 12);
+        }
+        const echoContractR = Math.max(18, sw.radius * (1.55 - t * 0.95));
+        const echoExpandR = sw.radius * (0.85 + t * 0.95);
+        g.fillStyle(PALETTE.nightInk, fade * 0.22);
+        this.fillDiscFast(g, sw.x, sw.y, echoContractR);
+        g.lineStyle(6.4 * fade + 1.6, PALETTE.inkBlack, fade * 0.94);
+        this.strokeRingFast(g, sw.x, sw.y, echoContractR);
+        g.lineStyle(4.4 * fade + 1.2, DANGER_VERMILION, fade * 0.94);
+        this.strokeRingFast(g, sw.x, sw.y, echoExpandR);
+        g.lineStyle(2.4 * fade + 0.8, PALETTE.lanternWarm, fade * 0.9);
+        this.strokeRingFast(g, sw.x, sw.y, sw.radius);
+        if (this.graphicsQuality !== 'low') {
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2 + t * 0.35;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineStyle(2.2 * fade + 0.6, k % 2 === 0 ? DANGER_VERMILION : PALETTE.lanternWarm, fade * 0.82);
+            g.lineBetween(
+              sw.x + cos * (echoContractR * 0.78),
+              sw.y + sin * (echoContractR * 0.78),
+              sw.x + cos * (echoExpandR * 1.04),
+              sw.y + sin * (echoExpandR * 1.04),
+            );
+          }
+        }
+        break;
+      }
+
       case 'boss_phase_burst': {
         // Phase 2 transition shockwave: dramatic dual-ring ink-black & radiant lantern-gold pulse
         g.fillStyle(PALETTE.nightInk, fade * 0.16);
@@ -10822,20 +11431,33 @@ export class ArenaRenderer {
         : boss.phase >= 2
           ? '二阶'
           : '一阶';
+    const isHighLamp = boss.isHighLampVariant === true;
+    const isSealBacklash = isExposed && (boss.exposeDamageMult ?? 1.2) > 1.21;
+    const highLampTag = isHighLamp ? ' · 高灯' : '';
     const titleStr =
       boss.bossId === 'paper_judge' && inTransition
-        ? '灯魇 · 纸面判官 · 二阶觉醒（免伤）'
+        ? isHighLamp
+          ? '灯魇 · 纸面判官 · 高灯二相（免伤）'
+          : '灯魇 · 纸面判官 · 二阶觉醒（免伤）'
         : isInkSea && inTransition
           ? boss.phase >= 3
-            ? '灯魇 · 墨海之主 · 三相吞海（免伤）'
-            : '灯魇 · 墨海之主 · 二相破墨（免伤）'
+            ? isHighLamp
+              ? '灯魇 · 墨海之主 · 高灯三相（免伤）'
+              : '灯魇 · 墨海之主 · 三相吞海（免伤）'
+            : isHighLamp
+              ? '灯魇 · 墨海之主 · 高灯二相（免伤）'
+              : '灯魇 · 墨海之主 · 二相破墨（免伤）'
           : isPavilion && inTransition
-            ? '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'
+            ? isHighLamp
+              ? '灯魇 · 千灯阁 · 高灯二相（免伤）'
+              : '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'
             : isExposed
-              ? `灯魇 · ${boss.nameZh} · ${phaseLabel} · 露绽易伤`
+              ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel} · ${isSealBacklash ? '墨印反噬' : '露绽易伤'}`
               : isInkSea || isPavilion
-                ? `灯魇 · ${boss.nameZh} · ${phaseLabel}`
-                : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+                ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel}`
+                : isHighLamp
+                  ? `灯魇 · ${boss.nameZh} · 高灯（${phaseLabel}）`
+                  : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);
@@ -11037,21 +11659,34 @@ export class ArenaRenderer {
 
     const isInkSea = boss.bossId === 'ink_sea_lord';
     const isPavilion = boss.bossId === 'thousand_lantern_pavilion';
+    const isHighLamp = boss.isHighLampVariant === true;
     const isDarkClimax = isInkSea && boss.phase >= 3;
     const titleStr = isInkSea
       ? isDarkClimax
-        ? '「三相 · 墨海吞天」'
+        ? isHighLamp
+          ? '「三相 · 墨印裂界」'
+          : '「三相 · 墨海吞天」'
         : '「二相 · 裂纸破墨」'
       : isPavilion
-        ? '「二重檐 · 千灯齐明」'
-        : '「二阶 · 判官提笔」';
+        ? isHighLamp
+          ? '「二相 · 走马轮灯」'
+          : '「二重檐 · 千灯齐明」'
+        : isHighLamp
+          ? '「二相 · 朱笔勾决」'
+          : '「二阶 · 判官提笔」';
     const subStr = isInkSea
       ? isDarkClimax
-        ? '终局墨潮内侵 · 镇海漩涡三连发（转相免伤）'
+        ? isHighLamp
+          ? '高灯真招 · 内眼外廊交替裂界与回潮墨球（转相免伤）'
+          : '终局墨潮内侵 · 镇海漩涡三连发（转相免伤）'
         : '墨海内侵加速 · 深渊触须双波连斩（转相免伤）'
       : isPavilion
-        ? '四柱齐燃 · 灯阵双波与千灯轮转（转相免伤）'
-        : '扇阵二连追袭 · 镇纸扩散六星（转相免伤）';
+        ? isHighLamp
+          ? '高灯真招 · 四柱切线三连与公转自动逆旋（转相免伤）'
+          : '四柱齐燃 · 灯阵双波与千灯轮转（转相免伤）'
+        : isHighLamp
+          ? '高灯真招 · 十字朱笔四向连射与延迟勾印（转相免伤）'
+          : '扇阵二连追袭 · 镇纸扩散六星（转相免伤）';
 
     if (titleStr !== this.lastBossPhaseBannerTitle) {
       this.lastBossPhaseBannerTitle = titleStr;
@@ -11311,8 +11946,10 @@ export class ArenaRenderer {
       return;
     }
 
-    const labelStr =
-      boss.bossId === 'ink_sea_lord'
+    const isSealBacklash = (boss.exposeDamageMult ?? 1.2) > 1.21;
+    const labelStr = isSealBacklash
+      ? '「墨印反噬 · 易伤+25%」'
+      : boss.bossId === 'ink_sea_lord'
         ? '「潮汐竭力 · 易伤+20%」'
         : boss.bossId === 'thousand_lantern_pavilion'
           ? '「灯熄露绽 · 易伤+20%」'
@@ -11388,6 +12025,81 @@ export class ArenaRenderer {
 
     this.bossExposeLabel
       .setOrigin(0.5, placeBelow ? 0 : 1)
+      .setPosition(labelX, labelY)
+      .setAlpha(alpha)
+      .setVisible(true);
+  }
+
+  /**
+   * Positions & updates the reusable Night 20 Lamp 7+ 「内眼安全」 / 「外廊安全」 world callout
+   * during `ink_seal_collapse` windup, hiding immediately once the move ends (zero per-frame alloc).
+   */
+  private syncBossSealZoneLabel(
+    boss: BossStateSnapshot | null,
+    hasWicks: boolean,
+  ): void {
+    if (
+      !boss ||
+      boss.bossId !== 'ink_sea_lord' ||
+      boss.hp <= 0 ||
+      boss.phaseTransitionTimer > 0 ||
+      boss.attackKind !== 'ink_seal_collapse' ||
+      boss.ringSafeMode === undefined
+    ) {
+      if (this.bossSealZoneLabel.visible) {
+        this.bossSealZoneLabel.setVisible(false);
+      }
+      return;
+    }
+
+    const isInnerSafe = boss.ringSafeMode === 'inner_safe';
+    const labelStr = isInnerSafe ? '「内眼安全」' : '「外廊安全」';
+    const labelColor = isInnerSafe ? '#FFE6A8' : '#FFF3D6';
+    if (labelStr !== this.lastBossSealZoneLabelStr) {
+      this.bossSealZoneLabel.setText(labelStr);
+      this.lastBossSealZoneLabelStr = labelStr;
+    }
+    if (labelColor !== this.lastBossSealZoneLabelColor) {
+      this.bossSealZoneLabel.setColor(labelColor);
+      this.lastBossSealZoneLabelColor = labelColor;
+    }
+
+    const r =
+      typeof boss.ringSafeBoundaryRadius === 'number' &&
+      Number.isFinite(boss.ringSafeBoundaryRadius) &&
+      boss.ringSafeBoundaryRadius > 0
+        ? boss.ringSafeBoundaryRadius
+        : 148;
+    const p = clamp(boss.attackTelegraphProgress, 0, 1);
+    const alpha = clamp(0.76 + p * 0.24, 0.5, 1);
+    let labelX = this.arena.width * 0.5;
+    let labelY = isInnerSafe
+      ? this.arena.height * 0.5 - 12
+      : this.arena.height * 0.5 - r - 24;
+
+    const cam = this.scene.cameras?.main;
+    if (cam && cam.width > 0 && cam.height > 0) {
+      const zoom = cam.zoom > 0 ? cam.zoom : 1;
+      const invZoom = 1 / zoom;
+      const viewLeft = cam.scrollX + cam.width * 0.5 * (1 - invZoom);
+      const viewRight = viewLeft + cam.width * invZoom;
+      const viewTop = cam.scrollY + cam.height * 0.5 * (1 - invZoom);
+      const bossBarTop =
+        this.externalBossHudTopY !== null
+          ? this.externalBossHudTopY
+          : hasWicks
+            ? 134
+            : 104;
+      const topSafeWorldY = viewTop + (bossBarTop + 60) * invZoom;
+      const bottomSafeWorldY = viewTop + Math.max(bossBarTop + 88, cam.height - 196) * invZoom;
+      const halfPad = 92 * invZoom;
+      if (viewRight - viewLeft >= halfPad * 2) {
+        labelX = clamp(labelX, viewLeft + halfPad, viewRight - halfPad);
+      }
+      labelY = clamp(labelY, topSafeWorldY, Math.max(topSafeWorldY, bottomSafeWorldY));
+    }
+
+    this.bossSealZoneLabel
       .setPosition(labelX, labelY)
       .setAlpha(alpha)
       .setVisible(true);

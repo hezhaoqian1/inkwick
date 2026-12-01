@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FIXED_DT } from '../src/sim/contracts';
+import { FIXED_DT, type ScoreBreakdown } from '../src/sim/contracts';
 import {
   CombatSim,
+  DEFAULT_ARENA_CONFIG,
   INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
   INK_SEA_LORD_ID,
   INK_SEA_LORD_PHASE2_HP_FRAC,
@@ -38,7 +39,9 @@ import {
   THOUSAND_LANTERNS_CAROUSEL_LINE_LEN,
   THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT,
   THOUSAND_LANTERNS_ID,
+  type BossStateSnapshot,
   type EnemyEntity,
+  type ShockwaveEffect,
 } from '../src/sim/combat';
 import {
   parseReplay,
@@ -49,6 +52,7 @@ import {
   type ReplayInitialSetup,
 } from '../src/sim/core';
 import { createDefaultMetaSave, createRunSessionSetup } from '../src/sim/meta';
+import { SynthAudio } from '../src/audio/SynthAudio';
 import { buildSimRunnerLampRunModifiers } from '../tools/sim/simRunner';
 
 vi.mock('phaser', () => ({
@@ -58,9 +62,30 @@ vi.mock('phaser', () => ({
     Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
     Scale: { FIT: 3, CENTER_BOTH: 1 },
     AUTO: 0,
+    BlendModes: {
+      NORMAL: 0,
+      ADD: 1,
+      MULTIPLY: 2,
+      SCREEN: 3,
+    },
+    Display: {
+      Color: {
+        GetColor: (r: number, g: number, b: number) =>
+          ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff),
+      },
+    },
   },
 }));
 
+vi.mock('../src/render/InkTextures', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/InkTextures')>();
+  return {
+    ...actual,
+    generateInkTextures: vi.fn(),
+  };
+});
+
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
 import { buildCombatRunModifiersFromSetup } from '../src/scenes/ArenaScene';
 
 const IDLE = { moveX: 0, moveY: 0, dash: false } as const;
@@ -916,5 +941,1176 @@ describe('Lamp 7+ High-Lamp Boss Mechanical Variants (Commit 1: Core Sim + Repla
       },
     });
     expect(() => parseReplay(badJson)).toThrow(/bossHighLampVariant/i);
+  });
+
+  it('Commit 1 MINOR guardrails: Paper Judge kill clears pending seal with zero post-death damage, Pavilion carousel & Ink Sea collapse pause while frozen, and tiny-arena collapse orbs stay inside walls', () => {
+    // (a) Night 7 Paper Judge killed during delayed vermilion seal countdown -> seal clears immediately, 0 post-death damage
+    const simJudge = new CombatSim({
+      seed: 'minor-n7-kill-clear-seal',
+      night: 7,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999, armor: 0, dodge: 0, hpRegen: 0 },
+      runModifiers: { bossHighLampVariant: true, bossDamageMult: 1.2 },
+    });
+    const judge = simJudge.spawnBoss(PAPER_JUDGE_ID, 800, 420);
+    forceBossToPhase2(simJudge, judge);
+    judge.bossPatternIdx = 3;
+    judge.aiTimer = 0.02;
+    const pJudge = (simJudge as any).player as { x: number; y: number; invulnTimer: number };
+    pJudge.x = 800;
+    pJudge.y = 660;
+    for (let t = 0; t < 80; t++) {
+      simJudge.step(IDLE);
+      if ((simJudge.getSnapshot().boss?.zones?.length ?? 0) === 1) break;
+    }
+    expect(simJudge.getSnapshot().boss!.zones).toHaveLength(1);
+    const sealCenter = { ...simJudge.getSnapshot().boss!.zones![0] };
+    // Kill Paper Judge while the delayed seal is still ticking
+    judge.hp = 10;
+    hitBoss(simJudge, judge, 500);
+    expect(simJudge.getSnapshot().boss).toBeNull();
+    expect((simJudge as any).bossRuntime.verdictSealTimer).toBe(0);
+    expect((simJudge as any).bossRuntime.verdictZones).toHaveLength(0);
+
+    // Stand directly on top of the old seal center for 80 ticks (with zero i-frames) -> 0 post-death damage!
+    pJudge.x = sealCenter.x;
+    pJudge.y = sealCenter.y;
+    pJudge.invulnTimer = 0;
+    const hpAfterKill = simJudge.getSnapshot().player.hp;
+    for (let t = 0; t < 80; t++) {
+      pJudge.invulnTimer = 0;
+      simJudge.step(IDLE);
+    }
+    expect(simJudge.getSnapshot().player.hp).toBe(hpAfterKill);
+
+    // (b1) Night 14 Thousand Lantern Pavilion frozen between carousel waves pauses wave timer & does not fire Wave 2 early
+    const simPav = new CombatSim({
+      seed: 'minor-n14-freeze-carousel',
+      night: 14,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999, armor: 0, dodge: 0, hpRegen: 0 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    const pav = simPav.spawnBoss(THOUSAND_LANTERNS_ID, 1080, 560);
+    forceBossToPhase2(simPav, pav);
+    pav.bossPatternIdx = 2;
+    pav.aiTimer = 0.02;
+    // Advance until Wave 1 fires and Waves 2-3 are pending
+    for (let t = 0; t < 90; t++) {
+      simPav.step(IDLE);
+      if ((simPav as any).lanternCarouselWavesRemaining === 2) break;
+    }
+    expect((simPav as any).lanternCarouselWavesRemaining).toBe(2);
+    const timerBeforeFreeze = (simPav as any).lanternCarouselWaveTimer as number;
+    const projCountBeforeFreeze = simPav.getSnapshot().projectiles.length;
+    for (let t = 0; t < 15; t++) {
+      pav.frozenTimer = 0.3;
+      simPav.step(IDLE);
+    }
+    expect((simPav as any).lanternCarouselWavesRemaining).toBe(2);
+    expect((simPav as any).lanternCarouselWaveTimer).toBe(timerBeforeFreeze);
+    expect(simPav.getSnapshot().projectiles.length).toBeLessThanOrEqual(projCountBeforeFreeze);
+
+    // (b2) Night 20 Ink Sea Lord frozen during ink_seal_collapse windup pauses telegraph progress & does not detonate
+    const simSea = new CombatSim({
+      seed: 'minor-n20-freeze-collapse',
+      night: 20,
+      startingWeapons: [],
+      startingStats: { maxHp: 9999, armor: 0, dodge: 0, hpRegen: 0 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    const sea = simSea.spawnBoss(INK_SEA_LORD_ID, 1085, 560);
+    forceInkSeaToPhase3(simSea, sea);
+    sea.bossPatternIdx = 1;
+    sea.aiState = 'chase';
+    sea.aiTimer = 0.02;
+    for (let t = 0; t < 20; t++) {
+      simSea.step(IDLE);
+      if (simSea.getSnapshot().boss?.attackKind === 'ink_seal_collapse') break;
+    }
+    expect(simSea.getSnapshot().boss!.attackKind).toBe('ink_seal_collapse');
+    simSea.step(IDLE);
+    const progBeforeSeaFreeze = simSea.getSnapshot().boss!.attackTelegraphProgress;
+    for (let t = 0; t < 20; t++) {
+      sea.frozenTimer = 0.3;
+      simSea.step(IDLE);
+    }
+    expect(simSea.getSnapshot().boss!.attackKind).toBe('ink_seal_collapse');
+    expect(simSea.getSnapshot().boss!.attackTelegraphProgress).toBe(progBeforeSeaFreeze);
+
+    // (c) Tiny-arena fireInkSealCollapseOrbs clamps orb spawns strictly inside [wallInset + 4, size - wallInset - 4]
+    const tinySim = new CombatSim({
+      seed: 'minor-n20-tiny-arena',
+      night: 20,
+      arena: { width: 120, height: 120, wallInset: 48 },
+      startingWeapons: [],
+      startingStats: { maxHp: 9999 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    tinySim.spawnBoss(INK_SEA_LORD_ID, 60, 60);
+    (tinySim as any).fireInkSealCollapseOrbs();
+    const tinyOrbs = tinySim.getSnapshot().projectiles.filter((pr) => pr.owner === 'enemy');
+    expect(tinyOrbs).toHaveLength(4);
+    for (const orb of tinyOrbs) {
+      expect(orb.x).toBeGreaterThanOrEqual(48 + 4);
+      expect(orb.x).toBeLessThanOrEqual(120 - 48 - 4);
+      expect(orb.y).toBeGreaterThanOrEqual(48 + 4);
+      expect(orb.y).toBeLessThanOrEqual(120 - 48 - 4);
+    }
+  });
+});
+
+interface StubGraphicsRec {
+  depth: number;
+  visible: boolean;
+  clearCount: number;
+  lineColors: number[];
+  fillColors: number[];
+  ops: {
+    lineBetween: number;
+    strokePath: number;
+    fillPath: number;
+    strokeCircle: number;
+    fillCircle: number;
+    fillEllipse: number;
+    fillRoundedRect: number;
+    fillTriangle: number;
+  };
+  resetCounters(): void;
+}
+
+interface StubTextRec {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  visible: boolean;
+  alpha: number;
+}
+
+function createRendererStubScene(width = 1280, height = 720) {
+  const texts: StubTextRec[] = [];
+
+  const makeGraphics = (): StubGraphicsRec & Record<string, unknown> => ({
+    depth: 0,
+    visible: true,
+    clearCount: 0,
+    lineColors: [],
+    fillColors: [],
+    ops: {
+      lineBetween: 0,
+      strokePath: 0,
+      fillPath: 0,
+      strokeCircle: 0,
+      fillCircle: 0,
+      fillEllipse: 0,
+      fillRoundedRect: 0,
+      fillTriangle: 0,
+    },
+    resetCounters() {
+      this.clearCount = 0;
+      this.lineColors.length = 0;
+      this.fillColors.length = 0;
+      this.ops.lineBetween = 0;
+      this.ops.strokePath = 0;
+      this.ops.fillPath = 0;
+      this.ops.strokeCircle = 0;
+      this.ops.fillCircle = 0;
+      this.ops.fillEllipse = 0;
+      this.ops.fillRoundedRect = 0;
+      this.ops.fillTriangle = 0;
+    },
+    setDepth(d: number) {
+      this.depth = d;
+      return this;
+    },
+    setScrollFactor() {
+      return this;
+    },
+    setVisible(v: boolean) {
+      this.visible = v;
+      return this;
+    },
+    setAlpha() {
+      return this;
+    },
+    clear() {
+      this.clearCount += 1;
+      return this;
+    },
+    fillStyle(color: number) {
+      this.fillColors.push(color);
+      return this;
+    },
+    lineStyle(_w: number, color: number) {
+      this.lineColors.push(color);
+      return this;
+    },
+    fillRect() {
+      return this;
+    },
+    strokeRect() {
+      return this;
+    },
+    fillRoundedRect() {
+      this.ops.fillRoundedRect += 1;
+      return this;
+    },
+    strokeRoundedRect() {
+      return this;
+    },
+    fillCircle() {
+      this.ops.fillCircle += 1;
+      return this;
+    },
+    strokeCircle() {
+      this.ops.strokeCircle += 1;
+      return this;
+    },
+    fillEllipse() {
+      this.ops.fillEllipse += 1;
+      return this;
+    },
+    strokeEllipse() {
+      return this;
+    },
+    fillTriangle() {
+      this.ops.fillTriangle += 1;
+      return this;
+    },
+    lineBetween() {
+      this.ops.lineBetween += 1;
+      return this;
+    },
+    beginPath() {
+      return this;
+    },
+    moveTo() {
+      return this;
+    },
+    lineTo() {
+      return this;
+    },
+    arc() {
+      return this;
+    },
+    closePath() {
+      return this;
+    },
+    strokePath() {
+      this.ops.strokePath += 1;
+      return this;
+    },
+    fillPath() {
+      this.ops.fillPath += 1;
+      return this;
+    },
+    destroy: vi.fn(),
+  });
+
+  const makeImage = () => ({
+    x: 800,
+    y: 600,
+    scaleX: 1,
+    scaleY: 1,
+    alpha: 1,
+    rotation: 0,
+    tint: 0xffffff,
+    visible: true,
+    texture: { key: 'player_lantern' },
+    setOrigin() {
+      return this;
+    },
+    setDepth() {
+      return this;
+    },
+    setScale(sx: number, sy?: number) {
+      this.scaleX = sx;
+      this.scaleY = sy ?? sx;
+      return this;
+    },
+    setAlpha(a: number) {
+      this.alpha = a;
+      return this;
+    },
+    setVisible(v: boolean) {
+      this.visible = v;
+      return this;
+    },
+    setDisplaySize() {
+      return this;
+    },
+    setTint(c: number) {
+      this.tint = c;
+      return this;
+    },
+    setTintFill(c: number) {
+      this.tint = c;
+      return this;
+    },
+    clearTint() {
+      return this;
+    },
+    setBlendMode() {
+      return this;
+    },
+    setPosition(x: number, y: number) {
+      this.x = x;
+      this.y = y;
+      return this;
+    },
+    setRotation(r: number) {
+      this.rotation = r;
+      return this;
+    },
+    setScrollFactor() {
+      return this;
+    },
+    setTexture(k: string) {
+      this.texture = { key: k };
+      return this;
+    },
+    destroy: vi.fn(),
+  });
+
+  const makeText = () => {
+    const rec: StubTextRec & Record<string, unknown> = {
+      x: 0,
+      y: 0,
+      text: '',
+      color: '',
+      width: 40,
+      visible: true,
+      alpha: 1,
+      setOrigin() {
+        return this;
+      },
+      setDepth() {
+        return this;
+      },
+      setScrollFactor() {
+        return this;
+      },
+      setVisible(v: boolean) {
+        this.visible = v;
+        return this;
+      },
+      setPosition(x: number, y: number) {
+        this.x = x;
+        this.y = y;
+        return this;
+      },
+      setText(t: string) {
+        this.text = t;
+        return this;
+      },
+      setColor(c: string) {
+        this.color = c;
+        return this;
+      },
+      setFontSize() {
+        return this;
+      },
+      setFontFamily() {
+        return this;
+      },
+      setStroke() {
+        return this;
+      },
+      updateText() {
+        return this;
+      },
+      setScale() {
+        return this;
+      },
+      setAlpha(a: number) {
+        this.alpha = a;
+        return this;
+      },
+      destroy: vi.fn(),
+    };
+    texts.push(rec);
+    return rec;
+  };
+
+  const makeContainer = () => ({
+    x: 0,
+    y: 0,
+    visible: true,
+    setScrollFactor() {
+      return this;
+    },
+    setDepth() {
+      return this;
+    },
+    setPosition(x: number, y: number) {
+      this.x = x;
+      this.y = y;
+      return this;
+    },
+    setRotation() {
+      return this;
+    },
+    setY(ny: number) {
+      this.y = ny;
+      return this;
+    },
+    setVisible(v: boolean) {
+      this.visible = v;
+      return this;
+    },
+    add() {
+      return this;
+    },
+    destroy: vi.fn(),
+  });
+
+  const scene = {
+    scale: { width, height },
+    cameras: {
+      main: {
+        width,
+        height,
+        zoom: 1,
+        scrollX: 160,
+        scrollY: 240,
+        setBounds: vi.fn(),
+        setZoom: vi.fn(),
+        centerOn: vi.fn(),
+        setScroll: vi.fn(),
+      },
+    },
+    textures: { exists: () => true },
+    add: {
+      rectangle: () => makeImage(),
+      tileSprite: () => makeImage(),
+      graphics: () => makeGraphics(),
+      image: () => makeImage(),
+      text: () => makeText(),
+      container: () => makeContainer(),
+    },
+  };
+
+  return { scene: scene as unknown as import('phaser').Scene, texts };
+}
+
+function createStrictFiniteAudioContext(initialTime = 1.0) {
+  let oscCreated = 0;
+  let noiseCreated = 0;
+
+  const assertFiniteNonNegTime = (t: number, label: string) => {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new Error(`Non-finite or negative WebAudio time in ${label}: ${t}`);
+    }
+  };
+  const makeParam = (name: string) => ({
+    value: 1,
+    setValueAtTime(val: number, t: number) {
+      if (!Number.isFinite(val)) throw new Error(`Non-finite value in ${name}.setValueAtTime`);
+      assertFiniteNonNegTime(t, `${name}.setValueAtTime`);
+    },
+    linearRampToValueAtTime(val: number, t: number) {
+      if (!Number.isFinite(val)) throw new Error(`Non-finite value in ${name}.linearRamp`);
+      assertFiniteNonNegTime(t, `${name}.linearRamp`);
+    },
+    exponentialRampToValueAtTime(val: number, t: number) {
+      if (!Number.isFinite(val) || val <= 0) {
+        throw new Error(`Invalid exponentialRamp value in ${name}: ${val}`);
+      }
+      assertFiniteNonNegTime(t, `${name}.exponentialRamp`);
+    },
+  });
+
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: initialTime,
+    sampleRate: 44100,
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+    createBuffer: (_ch: number, len: number) => ({
+      getChannelData: () => new Float32Array(len),
+    }),
+    createGain: () => ({
+      gain: makeParam('gain'),
+      connect: vi.fn(),
+    }),
+    createBiquadFilter: () => ({
+      type: 'lowpass' as BiquadFilterType,
+      frequency: makeParam('filter.freq'),
+      Q: makeParam('filter.Q'),
+      connect: vi.fn(),
+    }),
+    createOscillator: () => {
+      oscCreated += 1;
+      return {
+        type: 'sine' as OscillatorType,
+        frequency: makeParam('osc.freq'),
+        connect: vi.fn(),
+        start(t?: number) {
+          if (t !== undefined) assertFiniteNonNegTime(t, 'osc.start');
+        },
+        stop(t?: number) {
+          if (t !== undefined) assertFiniteNonNegTime(t, 'osc.stop');
+        },
+      };
+    },
+    createBufferSource: () => {
+      noiseCreated += 1;
+      return {
+        buffer: null as unknown,
+        connect: vi.fn(),
+        start(t?: number, offset?: number, dur?: number) {
+          if (t !== undefined) assertFiniteNonNegTime(t, 'src.start');
+          if (offset !== undefined && (!Number.isFinite(offset) || offset < 0)) {
+            throw new Error(`Invalid src.start offset: ${offset}`);
+          }
+          if (dur !== undefined && (!Number.isFinite(dur) || dur <= 0)) {
+            throw new Error(`Invalid src.start duration: ${dur}`);
+          }
+        },
+        stop(t?: number) {
+          if (t !== undefined) assertFiniteNonNegTime(t, 'src.stop');
+        },
+      };
+    },
+  };
+
+  return {
+    ctx,
+    getOscCount: () => oscCreated,
+    getNoiseCount: () => noiseCreated,
+    resetCounts: () => {
+      oscCreated = 0;
+      noiseCreated = 0;
+    },
+  };
+}
+
+describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)', () => {
+  it('renders N7/N14/N20 high-lamp telegraphs, banners, HUD labels & shockwaves with zero earcut, intact guardrails & full reduceScreenMotion compliance', () => {
+    const { scene } = createRendererStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      hazardGraphics: StubGraphicsRec;
+      fxGraphics: StubGraphicsRec;
+      bossHudBarGraphics: StubGraphicsRec;
+      bossHudTitleText: StubTextRec;
+      bossPhaseBannerTitleText: StubTextRec;
+      bossPhaseBannerSubText: StubTextRec;
+      bossExposeLabel: StubTextRec;
+      bossSealZoneLabel: StubTextRec;
+      pavilionSpinFlipTimer: number;
+      trauma: number;
+      camKickX: number;
+      camKickY: number;
+      hitstopTimer: number;
+    };
+
+    // --- 1) Night 7 Paper Judge high-lamp HUD, Phase-2 banner, ink_verdict_cross, delayed seal & boss_verdict_cross shockwave ---
+    const sim7 = new CombatSim({
+      seed: 'render-hl-n7',
+      night: 7,
+      startingWeapons: [],
+      startingStats: { maxHp: 50000 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    const judge = sim7.spawnBoss(PAPER_JUDGE_ID, 800, 480);
+    const snap7 = sim7.getSnapshot();
+    const baseJudgeBoss = snap7.boss!;
+    // Advance past entrance ripples so entrance fillCircle does not taint zero-earcut check
+    for (let i = 0; i < 35; i++) {
+      renderer.render({ ...snap7, enemies: [judge], projectiles: [], hazards: [] }, 1 / 60);
+    }
+
+    // 1a) High-lamp Phase-2 transition banner shows 「二相 · 朱笔勾决」 (vs Lamp 1 「二阶 · 判官提笔」)
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          phaseTransitionTimer: 0.5,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossPhaseBannerTitleText.text).toBe('「二相 · 朱笔勾决」');
+    expect(internal.bossHudTitleText.text).toContain('纸面判官');
+    expect(internal.bossHudTitleText.text).toContain('高灯');
+
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          phaseTransitionTimer: 0.5,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+          isHighLampVariant: undefined,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossPhaseBannerTitleText.text).toBe('「二阶 · 判官提笔」');
+
+    // 1b) ink_verdict_cross tracking (<55%) & locked (>=55%): ZERO fillCircle / fillPath / fillEllipse / fillRoundedRect / fillTriangle on hazardGraphics!
+    const crossAimLines = [0, 1, 2, 3].map((k) => {
+      const a = k * Math.PI * 0.5;
+      return {
+        x1: judge.x + Math.cos(a) * 66,
+        y1: judge.y + Math.sin(a) * 66,
+        x2: judge.x + Math.cos(a) * 606,
+        y2: judge.y + Math.sin(a) * 606,
+        progress: 0.3,
+      };
+    });
+    internal.hazardGraphics.resetCounters();
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          attackKind: 'ink_verdict_cross',
+          attackTelegraphProgress: 0.3,
+          aimLines: crossAimLines,
+          zones: [],
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.hazardGraphics.ops.lineBetween).toBeGreaterThan(20);
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+    // Paper Judge retains exactly 1 guarded ground-shadow fillEllipse (boss.paper_judge triangleTips===6 guardrail); ink_verdict_cross adds 0!
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+    expect(internal.hazardGraphics.ops.fillRoundedRect).toBe(0);
+    expect(internal.hazardGraphics.ops.fillTriangle).toBe(0);
+
+    // Locked (>= 55%) + delayed seal zone + boss_verdict_cross shockwave
+    internal.hazardGraphics.resetCounters();
+    internal.fxGraphics.resetCounters();
+    const verdictCrossSw: ShockwaveEffect = {
+      id: 9001,
+      kind: 'boss_verdict_cross',
+      x: judge.x,
+      y: judge.y,
+      radius: 185,
+      timer: 0.3,
+      duration: 0.45,
+    };
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        shockwaves: [verdictCrossSw],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          attackKind: 'ink_verdict_cross',
+          attackTelegraphProgress: 0.8,
+          aimLines: crossAimLines.map((ln) => ({ ...ln, progress: 0.8 })),
+          zones: [{ x: 800, y: 600, radius: 115, progress: 0.65, active: false }],
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+    expect(internal.fxGraphics.ops.fillCircle).toBe(0);
+    expect(internal.fxGraphics.ops.fillPath).toBe(0);
+    expect(internal.fxGraphics.ops.lineBetween).toBeGreaterThanOrEqual(8);
+    expect(internal.trauma).toBeGreaterThanOrEqual(0.24);
+
+    // Delayed vermilion seal active residual flash (0.22s): zero earcut
+    internal.hazardGraphics.resetCounters();
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          attackKind: 'none',
+          aimLines: [],
+          zones: [{ x: 800, y: 600, radius: 115, progress: 0.7, active: true }],
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+
+    // --- 2) Night 14 Thousand Lantern Pavilion high-lamp banner, carousel_sweep & pillarSpinDir flip ---
+    const sim14 = new CombatSim({
+      seed: 'render-hl-n14',
+      night: 14,
+      startingWeapons: [],
+      startingStats: { maxHp: 50000 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    const pav = sim14.spawnBoss(THOUSAND_LANTERNS_ID, 800, 560);
+    const snap14 = sim14.getSnapshot();
+    const basePavBoss = snap14.boss!;
+    for (let i = 0; i < 35; i++) {
+      renderer.render({ ...snap14, enemies: [pav], projectiles: [], hazards: [] }, 1 / 60);
+    }
+
+    renderer.render(
+      {
+        ...snap14,
+        enemies: [pav],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...basePavBoss,
+          phase: 2,
+          phaseTransitionTimer: 0.7,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossPhaseBannerTitleText.text).toBe('「二相 · 走马轮灯」');
+    expect(internal.bossHudTitleText.text).toContain('千灯阁');
+    expect(internal.bossHudTitleText.text).toContain('高灯');
+
+    internal.hazardGraphics.resetCounters();
+    const carouselAimLines = basePavBoss.pillars!.map((pil) => ({
+      x1: pil.x,
+      y1: pil.y,
+      x2: pil.x + 260,
+      y2: pil.y + 180,
+      progress: 0.65,
+    }));
+    renderer.render(
+      {
+        ...snap14,
+        enemies: [pav],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...basePavBoss,
+          phase: 2,
+          attackKind: 'lantern_carousel_sweep',
+          attackTelegraphProgress: 0.65,
+          aimLines: carouselAimLines,
+          pillarSpinDir: 1,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.hazardGraphics.ops.lineBetween).toBeGreaterThan(20);
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+
+    // Flip pillarSpinDir +1 -> -1 triggers warm-gold spin-flip pulse timer
+    renderer.render(
+      {
+        ...snap14,
+        enemies: [pav],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...basePavBoss,
+          phase: 2,
+          attackKind: 'none',
+          aimLines: [],
+          pillarSpinDir: -1,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.pavilionSpinFlipTimer).toBeGreaterThan(0.35);
+
+    // --- 3) Night 20 Ink Sea Lord high-lamp HUD (triangleOps===2!), Phase-3 banner, inner/outer safe rings, labels & 1.25x expose ---
+    const sim20 = new CombatSim({
+      seed: 'render-hl-n20',
+      night: 20,
+      startingWeapons: [],
+      startingStats: { maxHp: 50000 },
+      runModifiers: { bossHighLampVariant: true },
+    });
+    const sea = sim20.spawnBoss(INK_SEA_LORD_ID, 800, 560);
+    const snap20 = sim20.getSnapshot();
+    const baseSeaBoss = snap20.boss!;
+    for (let i = 0; i < 40; i++) {
+      renderer.render({ ...snap20, enemies: [sea], projectiles: [], hazards: [] }, 1 / 60);
+    }
+
+    internal.bossHudBarGraphics.resetCounters();
+    renderer.render(
+      {
+        ...snap20,
+        enemies: [sea],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseSeaBoss,
+          phase: 3,
+          phaseTransitionTimer: 0.8,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossPhaseBannerTitleText.text).toBe('「三相 · 墨印裂界」');
+    expect(internal.bossHudTitleText.text).toContain('墨海之主');
+    expect(internal.bossHudTitleText.text).toContain('高灯');
+    // Guardrail: 3-phase Boss HP bar still renders EXACTLY 2 phase divider triangles!
+    expect(internal.bossHudBarGraphics.ops.fillTriangle).toBe(2);
+
+    // inner_safe ring + 「内眼安全」 label + zero earcut
+    internal.hazardGraphics.resetCounters();
+    renderer.render(
+      {
+        ...snap20,
+        enemies: [sea],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseSeaBoss,
+          phase: 3,
+          attackKind: 'ink_seal_collapse',
+          attackTelegraphProgress: 0.6,
+          ringSafeMode: 'inner_safe',
+          ringSafeBoundaryRadius: 148,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossSealZoneLabel.visible).toBe(true);
+    expect(internal.bossSealZoneLabel.text).toBe('「内眼安全」');
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(0);
+    expect(internal.hazardGraphics.ops.fillRoundedRect).toBe(0);
+
+    // outer_safe ring + 「外廊安全」 label
+    internal.hazardGraphics.resetCounters();
+    renderer.render(
+      {
+        ...snap20,
+        enemies: [sea],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseSeaBoss,
+          phase: 3,
+          attackKind: 'ink_seal_collapse',
+          attackTelegraphProgress: 0.7,
+          ringSafeMode: 'outer_safe',
+          ringSafeBoundaryRadius: 148,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossSealZoneLabel.visible).toBe(true);
+    expect(internal.bossSealZoneLabel.text).toBe('「外廊安全」');
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+
+    // Post-collapse expose: 「墨印反噬 · 易伤+25%」, bossSealZoneLabel hides immediately, boss_seal_collapse wave draws cleanly
+    internal.fxGraphics.resetCounters();
+    const sealCollapseSw: ShockwaveEffect = {
+      id: 9002,
+      kind: 'boss_seal_collapse',
+      x: 800,
+      y: 600,
+      radius: 148,
+      timer: 0.35,
+      duration: 0.5,
+    };
+    renderer.render(
+      {
+        ...snap20,
+        enemies: [sea],
+        projectiles: [],
+        hazards: [],
+        shockwaves: [sealCollapseSw],
+        boss: {
+          ...baseSeaBoss,
+          phase: 3,
+          attackKind: 'none',
+          exposeTimer: 0.9,
+          exposeDuration: 1.05,
+          exposeDamageMult: 1.25,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.bossSealZoneLabel.visible).toBe(false);
+    expect(internal.bossExposeLabel.visible).toBe(true);
+    expect(internal.bossExposeLabel.text).toBe('「墨印反噬 · 易伤+25%」');
+    expect(internal.fxGraphics.ops.fillCircle).toBe(0);
+    expect(internal.fxGraphics.ops.fillPath).toBe(0);
+
+    // --- 4) reduceScreenMotion & screenShakeScale === 0 strictly suppress trauma / kick / hitstop ---
+    for (const mode of ['reduceMotion', 'zeroShake'] as const) {
+      renderer.resetTransientVfx(800, 600);
+      renderer.setReduceScreenMotion(mode === 'reduceMotion');
+      renderer.setShakeScale(mode === 'zeroShake' ? 0 : 1);
+      renderer.render(
+        {
+          ...snap20,
+          enemies: [sea],
+          projectiles: [],
+          hazards: [],
+          shockwaves: [
+            { ...verdictCrossSw, id: mode === 'reduceMotion' ? 9101 : 9201 },
+            { ...sealCollapseSw, id: mode === 'reduceMotion' ? 9102 : 9202 },
+          ],
+          boss: { ...baseSeaBoss, phase: 3, isHighLampVariant: true },
+        },
+        1 / 60,
+      );
+      expect(internal.trauma).toBe(0);
+      expect(internal.camKickX).toBe(0);
+      expect(internal.camKickY).toBe(0);
+      expect(internal.hitstopTimer).toBe(0);
+    }
+
+    renderer.destroy();
+  });
+
+  it('SynthAudio plays all 3 high-lamp Boss cues & shockwaves with strict finite WebAudio validation and blocks negative/NaN currentTime cleanly', () => {
+    const strict = createStrictFiniteAudioContext(1.0);
+    const prevAudioCtx = (globalThis as Record<string, unknown>).AudioContext;
+    (globalThis as Record<string, unknown>).AudioContext = function MockAudioContext() {
+      return strict.ctx;
+    };
+
+    try {
+      const audio = new SynthAudio();
+      audio.unlock();
+
+      const makeBaseBoss = (
+        bossId: BossStateSnapshot['bossId'],
+        overrides: Partial<BossStateSnapshot> = {},
+      ): BossStateSnapshot => ({
+        enemyId: bossId === 'paper_judge' ? 101 : bossId === 'thousand_lantern_pavilion' ? 202 : 303,
+        bossId,
+        nameZh: bossId,
+        hp: 5000,
+        maxHp: 10000,
+        phase: bossId === 'ink_sea_lord' ? 3 : 2,
+        maxPhases: bossId === 'ink_sea_lord' ? 3 : 2,
+        phaseTransitionTimer: 0,
+        attackKind: 'none',
+        attackTelegraphProgress: 0,
+        aimLines: [],
+        isHighLampVariant: true,
+        ...overrides,
+      });
+
+      // 1) Night 7 Paper Judge: ink_verdict_cross 55% lock click + cross release + boss_verdict_cross wave
+      audio.handleBossState(makeBaseBoss('paper_judge'), 'combat');
+      strict.ctx.currentTime = 2.0;
+      strict.resetCounts();
+      audio.handleBossState(
+        makeBaseBoss('paper_judge', {
+          attackKind: 'ink_verdict_cross',
+          attackTelegraphProgress: 0.3,
+        }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBe(0); // < 55% no lock click yet
+      strict.ctx.currentTime = 2.5;
+      audio.handleBossState(
+        makeBaseBoss('paper_judge', {
+          attackKind: 'ink_verdict_cross',
+          attackTelegraphProgress: 0.6,
+        }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBeGreaterThan(0); // 55% lock click fired
+
+      strict.ctx.currentTime = 3.2;
+      strict.resetCounts();
+      audio.handleBossState(
+        makeBaseBoss('paper_judge', { attackKind: 'none', exposeTimer: 0 }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBeGreaterThan(0); // playPaperJudgeVerdictCross fired on release
+      expect(strict.getNoiseCount()).toBeGreaterThan(0);
+
+      // Shockwave boss_verdict_cross triggers cleanly when called independently
+      strict.ctx.currentTime = 4.0;
+      strict.resetCounts();
+      audio.handleShockwaves([
+        {
+          id: 501,
+          kind: 'boss_verdict_cross',
+          x: 800,
+          y: 500,
+          radius: 185,
+          timer: 0.45,
+          duration: 0.45,
+        },
+      ]);
+      expect(strict.getOscCount()).toBeGreaterThan(0);
+
+      // 2) Night 14 Thousand Lantern Pavilion: lantern_carousel_sweep windup + pillarSpinDir flip (+1 -> -1) + suppresses 165px gong
+      strict.ctx.currentTime = 5.0;
+      audio.handleBossState(makeBaseBoss('thousand_lantern_pavilion', { pillarSpinDir: 1 }), 'combat');
+      strict.ctx.currentTime = 6.0;
+      strict.resetCounts();
+      audio.handleBossState(
+        makeBaseBoss('thousand_lantern_pavilion', {
+          attackKind: 'lantern_carousel_sweep',
+          attackTelegraphProgress: 0.1,
+          pillarSpinDir: 1,
+        }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBe(4); // 4-note wind-chime spin
+      expect(strict.getNoiseCount()).toBe(1);
+
+      strict.ctx.currentTime = 7.0;
+      strict.resetCounts();
+      audio.handleBossState(
+        makeBaseBoss('thousand_lantern_pavilion', {
+          attackKind: 'none',
+          aimLines: [],
+          pillarSpinDir: -1,
+        }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBe(3); // 3-partial reverse bronze bell
+      // Matching 165px gong_pulse right after spin reverse is suppressed (no double gong!)
+      strict.resetCounts();
+      audio.handleShockwaves([
+        {
+          id: 502,
+          kind: 'gong_pulse',
+          x: 800,
+          y: 560,
+          radius: 165,
+          timer: 0.45,
+          duration: 0.45,
+        },
+      ]);
+      expect(strict.getOscCount()).toBe(0);
+
+      // 3) Night 20 Ink Sea Lord: ink_seal_collapse windup (inner_safe & outer_safe) + boss_seal_collapse detonation
+      strict.ctx.currentTime = 8.0;
+      audio.handleBossState(makeBaseBoss('ink_sea_lord'), 'combat');
+      strict.ctx.currentTime = 9.0;
+      strict.resetCounts();
+      audio.handleBossState(
+        makeBaseBoss('ink_sea_lord', {
+          attackKind: 'ink_seal_collapse',
+          ringSafeMode: 'inner_safe',
+          ringSafeBoundaryRadius: 148,
+        }),
+        'combat',
+      );
+      expect(strict.getOscCount()).toBe(2);
+
+      strict.ctx.currentTime = 10.2;
+      strict.resetCounts();
+      audio.handleShockwaves([
+        {
+          id: 503,
+          kind: 'boss_seal_collapse',
+          x: 800,
+          y: 600,
+          radius: 148,
+          timer: 0.5,
+          duration: 0.5,
+        },
+      ]);
+      expect(strict.getOscCount()).toBe(4); // sub-impact + 3-partial abyssal bell
+      expect(strict.getNoiseCount()).toBe(1);
+
+      // 4) Negative & NaN currentTime safety across new cues AND unified score/spell/keystone guards
+      const sampleBreakdown: ScoreBreakdown = {
+        handType: 'flush',
+        playedCardIds: ['c1', 'c2', 'c3', 'c4', 'c5'],
+        scoringCardIds: ['c1', 'c2', 'c3', 'c4', 'c5'],
+        baseChips: 35,
+        baseMult: 4,
+        finalChips: 120,
+        finalMult: 8,
+        finalScore: 960,
+        primaryElement: 'ember',
+        fusionType: null,
+        steps: [],
+        retriggerCount: 0,
+        shatteredCardIds: [],
+        returnedCardIds: [],
+        bonusDrawCount: 0,
+        inkDropDelta: 0,
+        spellModifiers: { emberDetonateKeystone: true },
+      };
+      for (const badTime of [-1, Number.NaN, Number.NEGATIVE_INFINITY]) {
+        strict.ctx.currentTime = badTime;
+        strict.resetCounts();
+        expect(() => audio.playPaperJudgeVerdictCross()).not.toThrow();
+        expect(() => audio.playPavilionCarouselSweep()).not.toThrow();
+        expect(() => audio.playPavilionSpinReverse()).not.toThrow();
+        expect(() => audio.playInkSeaSealWindup(true)).not.toThrow();
+        expect(() => audio.playInkSeaSealCollapse()).not.toThrow();
+        expect(() => audio.playScoreStep(2)).not.toThrow();
+        expect(() =>
+          audio.playScoreBurst(960, false, {
+            handType: 'flush',
+            primaryElement: 'ember',
+            synergyLevel: 2,
+            keystone: 'ember_detonate',
+          }),
+        ).not.toThrow();
+        expect(() => audio.playSpellCast(sampleBreakdown)).not.toThrow();
+        expect(strict.getOscCount()).toBe(0);
+        expect(strict.getNoiseCount()).toBe(0);
+      }
+
+      // 5) resetTransient cleanly clears high-lamp cooldowns & trackers
+      audio.resetTransient();
+      strict.ctx.currentTime = 11.0;
+      strict.resetCounts();
+      audio.playPaperJudgeVerdictCross();
+      audio.playPavilionCarouselSweep();
+      audio.playPavilionSpinReverse();
+      audio.playInkSeaSealWindup(true);
+      audio.playInkSeaSealCollapse();
+      expect(strict.getOscCount()).toBeGreaterThan(10);
+
+      audio.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>).AudioContext = prevAudioCtx;
+    }
   });
 });

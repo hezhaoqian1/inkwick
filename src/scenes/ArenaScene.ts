@@ -1729,6 +1729,7 @@ export class ArenaScene extends Phaser.Scene {
       initialWalkerDef.statModifiers,
     ]);
     let initialExtraStatModifiers: StatModifierSet[] | undefined;
+    let initialStartingDeck: Card[] | undefined;
     let initialRunModifiers: CombatRunModifiers | undefined;
     if (lampTier !== undefined && lampTier >= 2) {
       const lampDebugSetup = resolveRunSessionSetupForRun({
@@ -1747,6 +1748,9 @@ export class ArenaScene extends Phaser.Scene {
         initialExtraStatModifiers = lampDebugSetup.initialPlayer.extraStatModifiers.map(
           (m) => ({ ...m }),
         );
+      }
+      if (lampDebugSetup.lampModifiers.startingWetInkCards > 0) {
+        initialStartingDeck = lampDebugSetup.initialDeck.map((c) => ({ ...c }));
       }
       initialRunModifiers = buildCombatRunModifiersFromSetup(lampDebugSetup);
     }
@@ -1786,6 +1790,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialStartingDeck ? { startingDeck: initialStartingDeck } : {}),
       ...(initialExtraStatModifiers
         ? { extraStatModifiers: initialExtraStatModifiers }
         : {}),
@@ -1803,6 +1808,7 @@ export class ArenaScene extends Phaser.Scene {
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
+      ...(initialStartingDeck ? { startingDeck: initialStartingDeck } : {}),
       ...(initialExtraStatModifiers
         ? { extraStatModifiers: initialExtraStatModifiers }
         : {}),

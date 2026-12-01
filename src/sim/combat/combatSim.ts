@@ -9145,22 +9145,38 @@ export class CombatSim {
     const safeMaxX = this.arena.width - this.arena.wallInset - this.inkSeaInset;
     const safeMinY = this.arena.wallInset + this.inkSeaInset;
     const safeMaxY = this.arena.height - this.arena.wallInset - this.inkSeaInset;
-    const xL =
+    const wallMinX = this.arena.wallInset + 4;
+    const wallMaxX = Math.max(wallMinX, this.arena.width - this.arena.wallInset - 4);
+    const wallMinY = this.arena.wallInset + 4;
+    const wallMaxY = Math.max(wallMinY, this.arena.height - this.arena.wallInset - 4);
+    const xL = clamp(
       safeMinX + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX < cx
         ? safeMinX + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
-        : cx - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
-    const xR =
+        : cx - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX,
+      wallMinX,
+      wallMaxX,
+    );
+    const xR = clamp(
       safeMaxX - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX > cx
         ? safeMaxX - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
-        : cx + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
-    const yT =
+        : cx + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX,
+      wallMinX,
+      wallMaxX,
+    );
+    const yT = clamp(
       safeMinY + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX < cy
         ? safeMinY + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
-        : cy - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
-    const yB =
+        : cy - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX,
+      wallMinY,
+      wallMaxY,
+    );
+    const yB = clamp(
       safeMaxY - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX > cy
         ? safeMaxY - INK_SEAL_COLLAPSE_CORNER_OFFSET_PX
-        : cy + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX;
+        : cy + INK_SEAL_COLLAPSE_CORNER_OFFSET_PX,
+      wallMinY,
+      wallMaxY,
+    );
 
     for (let k = 0; k < 4; k++) {
       const ox = (k & 1) === 0 ? xL : xR;
