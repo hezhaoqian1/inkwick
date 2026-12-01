@@ -78,6 +78,8 @@ export interface ShopUICallbacks {
   readonly onSellWick?: (slotIndex: number) => void;
   readonly onSellWeapon?: (slotIndex: number) => void;
   readonly onNextNight?: () => void;
+  /** 可选一键打开「游戏设置 [Esc]」浮窗（传入时在夜市顶栏展示轻量设置按钮） */
+  readonly onOpenSettings?: () => void;
 }
 
 export interface ShopUIUpdateOptions {
@@ -760,7 +762,18 @@ export class ShopUI {
     }
     nextBtn.addEventListener('click', () => this.callbacks.onNextNight?.());
 
-    econCluster.append(inkBalance, interestPill, nextBtn);
+    econCluster.append(inkBalance, interestPill);
+    if (this.callbacks.onOpenSettings) {
+      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost iw-shop-settings-btn', '设置 [Esc]');
+      settingsBtn.type = 'button';
+      settingsBtn.title = '游戏设置 [Esc]（音量 / 画质 / 减少屏幕震动）';
+      settingsBtn.addEventListener('click', () => {
+        settingsBtn.blur?.();
+        this.callbacks.onOpenSettings?.();
+      });
+      econCluster.appendChild(settingsBtn);
+    }
+    econCluster.appendChild(nextBtn);
     this.topbarEl.append(titleGroup, econCluster);
   }
 

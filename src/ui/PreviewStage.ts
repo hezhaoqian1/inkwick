@@ -480,7 +480,9 @@ export function mountCardsPreviewStage(
   container.appendChild(layer);
 
   // 战斗 UI 实例
-  const hud = new HudUI();
+  const hud = new HudUI({
+    onOpenSettings: () => openSettingsModal(),
+  });
   const wickBar = new WickBarUI();
   const scoreAnim = new ScoreAnimationUI();
   let latestCombatPreview: HandPreviewModel | null = null;
@@ -572,6 +574,7 @@ export function mountCardsPreviewStage(
 
   // 三栏夜市
   const shopUI = new ShopUI({
+    onOpenSettings: () => openSettingsModal(),
     onBuySlot: (slotIndex) => {
       const res = buyShelfItem(shopState, player, slotIndex, rng, { wickPoolMode: 'full' });
       shopState = res.state;

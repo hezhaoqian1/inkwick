@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WalkerId } from '../../src/sim/contracts';
+import { SeededRng } from '../../src/sim/core/rng';
+import { createInitialShopPlayer, openNightShop } from '../../src/sim/shop/shopEngine';
 import { HudUI } from '../../src/ui/HudUI';
 import { RunResultUI } from '../../src/ui/RunResultUI';
+import { SettingsModalUI } from '../../src/ui/SettingsModalUI';
+import { ShopUI } from '../../src/ui/ShopUI';
 import { WalkerSelectUI } from '../../src/ui/WalkerSelectUI';
 import { META_STYLE_ELEMENT_ID } from '../../src/ui/metaStyles';
 import {
   DEFAULT_ACCESSIBILITY_SETTINGS,
   DEFAULT_LAMP_RANK_MODIFIERS,
+  GRAPHICS_QUALITY_OPTIONS,
   KEYBIND_CHEATSHEET,
   WEAPON_TIER_ACCENT_COLORS,
   buildWalkerSelectCards,
@@ -137,6 +142,8 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       masterVolume: 1.8,
       sfxVolume: -0.5,
       bgmEnabled: false,
+      graphicsQuality: 'medium',
+      reduceScreenMotion: true,
       screenShakeScale: Number.NaN,
       showDamageNumbers: false,
     });
@@ -145,6 +152,8 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       masterVolume: 1,
       sfxVolume: 0,
       bgmEnabled: false,
+      graphicsQuality: 'medium',
+      reduceScreenMotion: true,
       screenShakeScale: DEFAULT_ACCESSIBILITY_SETTINGS.screenShakeScale,
       showDamageNumbers: false,
     });
@@ -152,10 +161,25 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(sanitizeAccessibilitySettings({ screenShakeScale: Infinity }).screenShakeScale).toBe(
       DEFAULT_ACCESSIBILITY_SETTINGS.screenShakeScale,
     );
+    expect(
+      sanitizeAccessibilitySettings({
+        graphicsQuality: 'invalid' as unknown as 'high',
+        reduceScreenMotion: 'yes' as unknown as boolean,
+      }),
+    ).toMatchObject({
+      graphicsQuality: 'high',
+      reduceScreenMotion: false,
+    });
+    expect(GRAPHICS_QUALITY_OPTIONS.map((o) => [o.value, o.label])).toEqual([
+      ['high', '高'],
+      ['medium', '中'],
+      ['low', '低'],
+    ]);
 
     expect(KEYBIND_CHEATSHEET.length).toBeGreaterThanOrEqual(6);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Space'))).toBe(true);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Tab'))).toBe(true);
+    expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Esc'))).toBe(true);
   });
 
   it('builds T1-T4 weapon snapshots, owned Night Market items summary, and renders them cleanly in RunResultUI & HudUI Tab drawer', () => {
@@ -602,6 +626,93 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(codexBtns).toHaveLength(0);
     } finally {
       wsNoCodex.destroy();
+    }
+
+    // SettingsModalUI：画质三档（高/中/低）+ 减少屏幕震动开关（同步标注震屏强度被覆盖）+ 恢复默认设置
+    const emittedSettings: ReturnType<typeof sanitizeAccessibilitySettings>[] = [];
+    const settingsRoot = new MockEl(doc, 'div');
+    const settingsModal = new SettingsModalUI(DEFAULT_ACCESSIBILITY_SETTINGS, {
+      onChange: (next) => emittedSettings.push(next),
+    });
+    settingsModal.mount(settingsRoot as unknown as HTMLElement);
+    try {
+      settingsModal.open();
+      const qualityBtns = settingsRoot.findAll((e) => e.classList.contains('iw-quality-seg-btn'));
+      expect(qualityBtns.map((b) => b.textContent)).toEqual(['高', '中', '低']);
+      expect(qualityBtns[0]!.classList.contains('is-active')).toBe(true);
+
+      // 切换到「低」画质
+      const lowBtn = qualityBtns[2]!;
+      lowBtn.listeners.get('click')?.forEach((fn) => fn({ target: lowBtn }));
+      expect(lowBtn.classList.contains('is-active')).toBe(true);
+      expect(qualityBtns[0]!.classList.contains('is-active')).toBe(false);
+      expect(settingsModal.getSettings().graphicsQuality).toBe('low');
+
+      // 开启「减少屏幕震动」：立即同步标记震屏强度行为 .is-overridden 并切换提示文案
+      const reduceBtn = settingsRoot.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.setting === 'reduceScreenMotion',
+      )[0]!;
+      expect(reduceBtn.textContent).toBe('已关闭');
+      const shakeRow = settingsRoot.findAll(
+        (e) => e.classList.contains('iw-setting-row') && e.dataset.setting === 'screenShakeScale',
+      )[0]!;
+      expect(shakeRow.classList.contains('is-overridden')).toBe(false);
+
+      reduceBtn.listeners.get('click')?.forEach((fn) => fn({ target: reduceBtn }));
+      expect(reduceBtn.textContent).toBe('已开启');
+      expect(settingsModal.getSettings().reduceScreenMotion).toBe(true);
+      expect(shakeRow.classList.contains('is-overridden')).toBe(true);
+      expect(shakeRow.allText()).toContain('已被「减少屏幕震动」全面关闭');
+
+      // 恢复默认设置
+      const resetBtn = settingsRoot.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent === '恢复默认设置',
+      )[0]!;
+      resetBtn.listeners.get('click')?.forEach((fn) => fn({ target: resetBtn }));
+      expect(settingsModal.getSettings()).toEqual(DEFAULT_ACCESSIBILITY_SETTINGS);
+      expect(emittedSettings.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      settingsModal.destroy();
+    }
+
+    // HudUI & ShopUI 可选 onOpenSettings 入口按钮（传入时渲染且可点击，未传时不渲染）
+    let hudSettingsClicks = 0;
+    const hudSettingsRoot = new MockEl(doc, 'div');
+    const hudWithSettings = new HudUI({
+      onOpenSettings: () => {
+        hudSettingsClicks += 1;
+      },
+    });
+    hudWithSettings.mount(hudSettingsRoot as unknown as HTMLElement);
+    try {
+      const btn = hudSettingsRoot.findAll((e) => e.classList.contains('iw-hud-settings-btn'))[0];
+      expect(btn).toBeDefined();
+      expect(btn!.textContent).toBe('设置');
+      btn!.listeners.get('click')?.forEach((fn) => fn({ target: btn }));
+      expect(hudSettingsClicks).toBe(1);
+    } finally {
+      hudWithSettings.destroy();
+    }
+
+    let shopSettingsClicks = 0;
+    const shopSettingsRoot = new MockEl(doc, 'div');
+    const shopWithSettings = new ShopUI({
+      onOpenSettings: () => {
+        shopSettingsClicks += 1;
+      },
+    });
+    shopWithSettings.mount(shopSettingsRoot as unknown as HTMLElement);
+    try {
+      const sp = createInitialShopPlayer('lantern_bearer', 60);
+      const ss = openNightShop(1, sp, [], new SeededRng('shop-settings-btn'));
+      shopWithSettings.update(ss, sp);
+      const btn = shopSettingsRoot.findAll((e) => e.classList.contains('iw-shop-settings-btn'))[0];
+      expect(btn).toBeDefined();
+      expect(btn!.textContent).toBe('设置 [Esc]');
+      btn!.listeners.get('click')?.forEach((fn) => fn({ target: btn }));
+      expect(shopSettingsClicks).toBe(1);
+    } finally {
+      shopWithSettings.destroy();
     }
   });
 });

@@ -545,6 +545,15 @@ const INKWICK_UI_CSS = `
   font-size: 11px;
   color: ${UI_THEME.inkDarkMuted};
 }
+.iw-tr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.iw-hud-settings-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
 .iw-walker-chip {
   position: relative;
   display: inline-flex;
@@ -2525,6 +2534,10 @@ const INKWICK_UI_CSS = `
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.iw-shop-settings-btn {
+  padding: 5px 10px;
+  font-size: 12px;
 }
 .iw-shop-next-btn {
   cursor: pointer;

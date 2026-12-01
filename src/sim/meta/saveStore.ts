@@ -15,6 +15,7 @@ import {
   META_BACKUP_KEY,
   META_SAVE_KEY,
   type DailyRecord,
+  type GraphicsQuality,
   type LifetimeStats,
   type MetaSaveData,
   type MetaSettings,
@@ -25,9 +26,15 @@ export const DEFAULT_META_SETTINGS: Readonly<MetaSettings> = {
   masterVolume: 0.8,
   sfxVolume: 0.9,
   bgmEnabled: true,
+  graphicsQuality: 'high',
+  reduceScreenMotion: false,
   screenShakeScale: 1.0,
   showDamageNumbers: true,
 };
+
+export function isValidGraphicsQuality(value: unknown): value is GraphicsQuality {
+  return value === 'high' || value === 'medium' || value === 'low';
+}
 
 export const DEFAULT_LIFETIME_STATS: Readonly<LifetimeStats> = {
   totalRuns: 0,
@@ -109,6 +116,10 @@ function readStringArray(value: unknown): string[] {
   return out;
 }
 
+function readGraphicsQuality(value: unknown, fallback: GraphicsQuality): GraphicsQuality {
+  return isValidGraphicsQuality(value) ? value : fallback;
+}
+
 function sanitizeSettings(raw: unknown): MetaSettings {
   if (!isPlainObject(raw)) {
     return { ...DEFAULT_META_SETTINGS };
@@ -117,6 +128,14 @@ function sanitizeSettings(raw: unknown): MetaSettings {
     masterVolume: readClampedUnitFloat(raw.masterVolume, DEFAULT_META_SETTINGS.masterVolume),
     sfxVolume: readClampedUnitFloat(raw.sfxVolume, DEFAULT_META_SETTINGS.sfxVolume),
     bgmEnabled: readBoolean(raw.bgmEnabled, DEFAULT_META_SETTINGS.bgmEnabled),
+    graphicsQuality: readGraphicsQuality(
+      raw.graphicsQuality,
+      DEFAULT_META_SETTINGS.graphicsQuality,
+    ),
+    reduceScreenMotion: readBoolean(
+      raw.reduceScreenMotion,
+      DEFAULT_META_SETTINGS.reduceScreenMotion,
+    ),
     screenShakeScale: readClampedUnitFloat(
       raw.screenShakeScale,
       DEFAULT_META_SETTINGS.screenShakeScale,

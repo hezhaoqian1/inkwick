@@ -372,14 +372,42 @@ describe('meta/saveStore — 存档迁移、字段级清洗、损坏备份与 Qu
     expect(res.data.lifetimeStats.totalFrozenEnemies).toBe(42);
     expect(res.data.lifetimeStats.totalKills).toBe(0);
 
-    // 设置钳位 [0, 1]，损坏字段回退默认
+    // 设置钳位 [0, 1]，缺失/损坏字段自动回退默认（含新增 graphicsQuality 与 reduceScreenMotion 旧档兼容补齐）
     expect(res.data.settings).toEqual({
       masterVolume: 1,
       sfxVolume: 0,
       bgmEnabled: false,
+      graphicsQuality: DEFAULT_META_SETTINGS.graphicsQuality,
+      reduceScreenMotion: DEFAULT_META_SETTINGS.reduceScreenMotion,
       screenShakeScale: DEFAULT_META_SETTINGS.screenShakeScale,
       showDamageNumbers: DEFAULT_META_SETTINGS.showDamageNumbers,
     });
+
+    // 新增画质与减少屏幕震动字段：合法值完整持久化，非法值安全回退默认
+    const customSettingsSave = {
+      ...createDefaultMetaSave(),
+      settings: {
+        ...DEFAULT_META_SETTINGS,
+        graphicsQuality: 'low' as const,
+        reduceScreenMotion: true,
+      },
+    };
+    const memSettings = createMemoryStorage();
+    expect(saveMetaSave(memSettings, customSettingsSave).ok).toBe(true);
+    const loadedCustom = loadMetaSave(memSettings);
+    expect(loadedCustom.data.settings.graphicsQuality).toBe('low');
+    expect(loadedCustom.data.settings.reduceScreenMotion).toBe(true);
+
+    const badSettingsRes = migrateMetaSave({
+      ...createDefaultMetaSave(),
+      settings: {
+        ...DEFAULT_META_SETTINGS,
+        graphicsQuality: 'ultra_invalid',
+        reduceScreenMotion: 'yes',
+      },
+    });
+    expect(badSettingsRes.data.settings.graphicsQuality).toBe('high');
+    expect(badSettingsRes.data.settings.reduceScreenMotion).toBe(false);
 
     // 合法每日记录保留，损坏键与伪造日历日期（2026-02-31 / 2026-02-29）均被清洗
     expect(res.data.dailyRecords['2026-11-27']?.firstRunScore).toBe(12000);
