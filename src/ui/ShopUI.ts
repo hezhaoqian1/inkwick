@@ -29,11 +29,13 @@ import {
 import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { WickBarUI } from './WickBarUI';
 import {
+  analyzeWickOrderOptimization,
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
   computeFirstShopGuidance,
+  computeShopDeckCraftGuidance,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
@@ -43,6 +45,7 @@ import {
   previewItemPurchaseStats,
   previewWeaponPurchase,
   previewWickPurchaseResonance,
+  type ActiveDeckCraftMode,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
   type StatPreviewDelta,
@@ -163,6 +166,7 @@ export class ShopUI {
   private deckMode: DeckInteractMode = 'browse';
   private selectedSeal: ActiveWaxSeal = 'gold_wax';
   private selectedDyeElement: ElementType = 'ember';
+  private userPickedDyeElement = false;
   private hoveredWeaponSlotIndex: number | null = null;
   private weaponPreviewBannerEl: HTMLDivElement | null = null;
   private weaponGridEl: HTMLDivElement | null = null;
@@ -309,6 +313,8 @@ export class ShopUI {
       this.recentlyUpdatedWeaponIndices.clear();
       this.prevWeaponsSignature = null;
       this.hoveredWeaponSlotIndex = null;
+      this.deckMode = 'browse';
+      this.userPickedDyeElement = false;
       if (state.night === 1) {
         this.firstShopGuideDismissed = false;
         this.firstShopPowerAcquiredNight = null;
@@ -385,15 +391,20 @@ export class ShopUI {
 
     const currentWickIds = new Set(player.wicks.map((w) => w.id));
     if (this.prevEquippedWickIds !== null) {
+      let wickSetChanged = currentWickIds.size !== this.prevEquippedWickIds.size;
       for (const wickId of currentWickIds) {
         if (!this.prevEquippedWickIds.has(wickId)) {
           this.recentlyEquippedWickIds.add(wickId);
+          wickSetChanged = true;
         }
       }
       for (const wickId of [...this.recentlyEquippedWickIds]) {
         if (!currentWickIds.has(wickId)) {
           this.recentlyEquippedWickIds.delete(wickId);
         }
+      }
+      if (wickSetChanged) {
+        this.userPickedDyeElement = false;
       }
     }
     this.prevEquippedWickIds = currentWickIds;
@@ -1140,10 +1151,35 @@ export class ShopUI {
     this.deckColBodyEl.replaceChildren();
 
     const services = createEl(doc, 'div', 'iw-deck-services');
-    services.classList.toggle(
-      'is-n1-deferred',
-      this.activeFirstShopGuide !== null && !this.activeFirstShopGuide.completed,
-    );
+    const isFirstShopDeferred =
+      this.activeFirstShopGuide !== null && !this.activeFirstShopGuide.completed;
+    services.classList.toggle('is-n1-deferred', isFirstShopDeferred);
+
+    // 整个第 1 夜初入指引激活期与中栏副标题「第 1 夜可先跳过改牌」口径一致，第 2 夜或关闭指引后自动显现
+    const craftGuide =
+      this.activeFirstShopGuide === null
+        ? computeShopDeckCraftGuidance(state, player, WICKS_BY_ID, undefined, {
+            activeDyeElement:
+              this.deckMode === 'dye' && this.userPickedDyeElement
+                ? this.selectedDyeElement
+                : undefined,
+            activeSeal: this.deckMode === 'apply_seal' ? this.selectedSeal : undefined,
+          })
+        : null;
+    if (this.deckMode === 'dye' && !this.userPickedDyeElement && craftGuide) {
+      this.selectedDyeElement = craftGuide.defaultDyeElement;
+    }
+    const recModeSet = new Set<ActiveDeckCraftMode>(craftGuide?.recommendedModes ?? []);
+    const recSeal = craftGuide?.recommendedSeal ?? null;
+
+    if (craftGuide) {
+      const craftStrip = createEl(doc, 'div', 'iw-deck-craft-guide');
+      craftStrip.append(
+        createEl(doc, 'span', 'iw-deck-craft-badge', craftGuide.buildBadge),
+        createEl(doc, 'span', 'iw-deck-craft-text', craftGuide.summaryText),
+      );
+      services.appendChild(craftStrip);
+    }
 
     // 第 1 行：加牌 / 焚化删牌 / 拓印
     const row1 = createEl(doc, 'div', 'iw-service-row');
@@ -1156,7 +1192,7 @@ export class ShopUI {
     const incBtn = createEl(
       doc,
       'button',
-      `iw-btn-ghost${this.deckMode === 'incinerate' ? ' is-active' : ''}`,
+      `iw-btn-ghost${this.deckMode === 'incinerate' ? ' is-active' : ''}${vm.canIncinerate && recModeSet.has('incinerate') ? ' is-craft-service-rec' : ''}`,
       `焚化 ${vm.incineratePrice}墨 (${vm.incinerateRemainingThisNight}/${vm.incinerateMaxPerNight})`,
     );
     incBtn.type = 'button';
@@ -1170,7 +1206,7 @@ export class ShopUI {
     const dupBtn = createEl(
       doc,
       'button',
-      `iw-btn-ghost${this.deckMode === 'duplicate' ? ' is-active' : ''}`,
+      `iw-btn-ghost${this.deckMode === 'duplicate' ? ' is-active' : ''}${vm.canDuplicate && recModeSet.has('duplicate') ? ' is-craft-service-rec' : ''}`,
       `拓印 ${vm.duplicatePrice}墨 (${vm.duplicateRemainingThisNight}/${vm.duplicateMaxPerNight})`,
     );
     dupBtn.type = 'button';
@@ -1189,21 +1225,28 @@ export class ShopUI {
     const dyeBtn = createEl(
       doc,
       'button',
-      `iw-btn-ghost${this.deckMode === 'dye' ? ' is-active' : ''}`,
+      `iw-btn-ghost${this.deckMode === 'dye' ? ' is-active' : ''}${vm.canDye && recModeSet.has('dye') ? ' is-craft-service-rec' : ''}`,
       `染墨 ${vm.dyePrice}墨 (${vm.dyeRemainingThisNight}/${vm.dyeMaxPerNight})`,
     );
     dyeBtn.type = 'button';
     dyeBtn.disabled = !vm.canDye;
     dyeBtn.title = vm.dyeDisabledReason ?? '选择目标元素后点牌染色（保留点数与蜡封，禁点同色牌）';
     dyeBtn.addEventListener('click', () => {
-      this.deckMode = this.deckMode === 'dye' ? 'browse' : 'dye';
+      if (this.deckMode === 'dye') {
+        this.deckMode = 'browse';
+      } else {
+        if (!this.userPickedDyeElement && craftGuide) {
+          this.selectedDyeElement = craftGuide.defaultDyeElement;
+        }
+        this.deckMode = 'dye';
+      }
       this.renderDeckCol(state, player);
     });
 
     const tuneUpBtn = createEl(
       doc,
       'button',
-      `iw-btn-ghost${this.deckMode === 'tune_up' ? ' is-active' : ''}`,
+      `iw-btn-ghost${this.deckMode === 'tune_up' ? ' is-active' : ''}${vm.canTune && recModeSet.has('tune_up') ? ' is-craft-service-rec' : ''}`,
       `调点 +1 · ${vm.tunePrice}墨 (${vm.tuneRemainingThisNight}/${vm.tuneMaxPerNight})`,
     );
     tuneUpBtn.type = 'button';
@@ -1217,7 +1260,7 @@ export class ShopUI {
     const tuneDownBtn = createEl(
       doc,
       'button',
-      `iw-btn-ghost${this.deckMode === 'tune_down' ? ' is-active' : ''}`,
+      `iw-btn-ghost${this.deckMode === 'tune_down' ? ' is-active' : ''}${vm.canTune && recModeSet.has('tune_down') ? ' is-craft-service-rec' : ''}`,
       `调点 -1 · ${vm.tunePrice}墨`,
     );
     tuneDownBtn.type = 'button';
@@ -1235,9 +1278,16 @@ export class ShopUI {
       const sealDef = WAX_SEALS[sealId];
       const price = vm.sealPrices[sealId];
       const active = this.deckMode === 'apply_seal' && this.selectedSeal === sealId;
-      const btn = createEl(doc, 'button', `iw-btn-ghost${active ? ' is-active' : ''}`);
+      const canUseSeal = !hasPending && player.inkDrops >= price;
+      const isRecSeal =
+        canUseSeal && (recSeal === sealId || (recSeal === null && recModeSet.has('apply_seal') && sealId === 'cinnabar'));
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${active ? ' is-active' : ''}${isRecSeal ? ' is-craft-service-rec' : ''}`,
+      );
       btn.type = 'button';
-      btn.disabled = hasPending || player.inkDrops < price;
+      btn.disabled = !canUseSeal;
       btn.title = `${sealDef.shortEffect}（点击后任选牌组中一张牌施印）`;
       btn.append(
         createIconSpan(doc, renderSealSvg(sealId, 11)),
@@ -1304,6 +1354,7 @@ export class ShopUI {
           );
           elBtn.addEventListener('click', () => {
             this.selectedDyeElement = elId;
+            this.userPickedDyeElement = true;
             this.renderDeckCol(state, player);
           });
           leftGroup.appendChild(elBtn);
@@ -1340,6 +1391,10 @@ export class ShopUI {
 
     const grid = createEl(doc, 'div', 'iw-deck-grid');
     const inActionMode = this.deckMode !== 'browse';
+    const craftRecIds =
+      inActionMode && craftGuide
+        ? new Set(craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [])
+        : null;
 
     for (const card of vm.sortedCards) {
       const elMeta = ELEMENT_META[card.element];
@@ -1348,10 +1403,12 @@ export class ShopUI {
         sealTarget: this.selectedSeal,
       });
       const isJustAdded = this.recentlyAddedCardIds.has(card.id);
+      const isCraftRec = Boolean(inActionMode && check.eligible && craftRecIds?.has(card.id));
       const cls = [
         'iw-deck-card',
         inActionMode ? (check.eligible ? 'is-selectable' : 'is-ineligible') : '',
         isJustAdded ? 'is-just-added' : '',
+        isCraftRec ? 'is-craft-rec' : '',
       ]
         .filter(Boolean)
         .join(' ');
@@ -1361,8 +1418,12 @@ export class ShopUI {
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
           : `${elMeta.name} ${card.rank}（无蜡封）`;
-      cell.title = check.reason ? `${baseTitle}｜${check.reason}` : baseTitle;
+      const recNote = isCraftRec ? '｜当前构筑推荐改造目标' : '';
+      cell.title = check.reason ? `${baseTitle}｜${check.reason}` : `${baseTitle}${recNote}`;
 
+      if (isCraftRec) {
+        cell.appendChild(createEl(doc, 'span', 'iw-deck-card-rec-tag', '荐'));
+      }
       if (isJustAdded) {
         cell.appendChild(createEl(doc, 'span', 'iw-deck-card-new-tag', '新'));
       }
@@ -1470,6 +1531,41 @@ export class ShopUI {
     wickPreviewBanner.style.display = 'none';
     this.wickPreviewBannerEl = wickPreviewBanner;
     wickBlock.appendChild(wickPreviewBanner);
+
+    const suppressWickOrderForFirstShop =
+      this.activeFirstShopGuide !== null && !this.activeFirstShopGuide.completed;
+    const wickOrderOpt = !suppressWickOrderForFirstShop
+      ? analyzeWickOrderOptimization(player.wicks, WICKS_BY_ID)
+      : null;
+    if (wickOrderOpt) {
+      const orderBar = createEl(doc, 'div', 'iw-wick-order-bar');
+      const orderText = createEl(
+        doc,
+        'span',
+        'iw-wick-order-text',
+        `⚡ ${wickOrderOpt.phaseLabel}可增伤：${wickOrderOpt.tipText}`,
+      );
+      orderBar.appendChild(orderText);
+
+      if (this.callbacks.onReorderWicks) {
+        const optBtn = createEl(doc, 'button', 'iw-wick-opt-btn', '一键优化');
+        optBtn.type = 'button';
+        optBtn.disabled = hasPending;
+        optBtn.title = hasPending
+          ? pendingReason
+          : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）';
+        const steps = wickOrderOpt.moves;
+        optBtn.addEventListener('click', () => {
+          for (let i = 0; i < steps.length; i++) {
+            const step = steps[i]!;
+            this.callbacks.onReorderWicks?.(step.fromIndex, step.toIndex);
+          }
+          this.setToast('已按同阶段「先加后乘」优化灯芯顺位');
+        });
+        orderBar.appendChild(optBtn);
+      }
+      wickBlock.appendChild(orderBar);
+    }
 
     if (player.wicks.length > 0) {
       const sellRow = createEl(doc, 'div', 'iw-service-row');
@@ -1948,5 +2044,6 @@ export class ShopUI {
     this.recentlyAddedCardLabels = [];
     this.prevPriceMult = null;
     this.recentlyDiscountedShelf = false;
+    this.userPickedDyeElement = false;
   }
 }
