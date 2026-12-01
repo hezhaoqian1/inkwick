@@ -71,12 +71,35 @@ import {
   type CastSynergyLevel,
 } from './castImpactFeel';
 
+import {
+  createLowHpFeelScratch,
+  CRITICAL_HP_RECOVERY_HYSTERESIS,
+  CRITICAL_HP_THRESHOLD,
+  LOW_HP_RECOVERY_HYSTERESIS,
+  LOW_HP_THRESHOLD,
+  resolveLowHpFeel,
+  resolveLowHpFeelInto,
+  stepLowHpAudioWarning,
+  type LowHpFeelSpec,
+  type LowHpWarningCue,
+  type LowHpWarningState,
+  type MutableLowHpFeelSpec,
+} from './survivalFeel';
+
 export {
+  createLowHpFeelScratch,
+  CRITICAL_HP_RECOVERY_HYSTERESIS,
+  CRITICAL_HP_THRESHOLD,
   getCastBurstHandTier,
   isValidFusionType,
+  LOW_HP_RECOVERY_HYSTERESIS,
+  LOW_HP_THRESHOLD,
   resolveCastBurstVisualSpec,
   resolveCastImpactFeel,
   resolveCastSynergyLevel,
+  resolveLowHpFeel,
+  resolveLowHpFeelInto,
+  stepLowHpAudioWarning,
 };
 export type {
   CastBurstArchetypeKind,
@@ -87,6 +110,10 @@ export type {
   CastImpactFeelSpec,
   CastSynergyInput,
   CastSynergyLevel,
+  LowHpFeelSpec,
+  LowHpWarningCue,
+  LowHpWarningState,
+  MutableLowHpFeelSpec,
 };
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
@@ -144,6 +171,7 @@ interface DashAfterimage {
   active: boolean;
   life: number;
   maxLife: number;
+  startAlpha: number;
 }
 
 interface FloorStain {
@@ -565,6 +593,12 @@ export class ArenaRenderer {
   private displayHpRatio = 1;
   private hurtRingTimer = 0;
   private readonly hurtRingDuration = 0.26;
+  private dodgeArcTimer = 0;
+  private readonly dodgeArcDuration = 0.3;
+  private dodgeArcAngle = 0;
+  private dodgeArcX = 0;
+  private dodgeArcY = 0;
+  private lastPlayerMoveAngle = 0;
   private muted = false;
   private cornerHudVisible = true;
   private handHudVisible = true;
@@ -575,6 +609,16 @@ export class ArenaRenderer {
 
   // Smooth procedural viewport edge vignette (replaces stepped strokeRect rings)
   private readonly viewportVignette: Phaser.GameObjects.Image;
+  // Restrained 4-corner night-ink veil for low lantern oil (<30% HP), dirty-checked & hidden at healthy HP
+  private readonly lowHpVeilGraphics: Phaser.GameObjects.Graphics;
+  private readonly lowHpFeelScratch: MutableLowHpFeelSpec =
+    createLowHpFeelScratch();
+  private lowHpVeilVisible = false;
+  private lastLowHpVeilAlpha = -1;
+  private lastLowHpVeilW = -1;
+  private lastLowHpVeilH = -1;
+  private lastLowHpVeilCornerW = -1;
+  private lastLowHpVeilCornerH = -1;
 
   // Top-center toggleable 5-slot Wick Bar + Sect Counter
   private readonly wickBarContainer: Phaser.GameObjects.Container;
@@ -882,6 +926,12 @@ export class ArenaRenderer {
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(24);
+
+    this.lowHpVeilGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(24.5)
+      .setVisible(false);
 
     this.hudBgGraphics = scene.add.graphics().setScrollFactor(0).setDepth(30);
     this.hudDynamicGraphics = scene.add
@@ -1252,11 +1302,12 @@ export class ArenaRenderer {
       this.activeFloorStainCount = 0;
       for (let i = 0; i < this.afterimagePool.length; i++) {
         const a = this.afterimagePool[i];
-        if (a.active) {
-          a.active = false;
-          a.life = 0;
-          a.sprite.setVisible(false);
-        }
+        a.active = false;
+        a.life = 0;
+        a.startAlpha = this.currentWalkerStyle.afterimageAlpha;
+        a.sprite
+          .setTintFill(this.currentWalkerStyle.afterimageTint)
+          .setVisible(false);
       }
       this.activeAfterimageCount = 0;
     }
@@ -1558,7 +1609,10 @@ export class ArenaRenderer {
       const a = this.afterimagePool[i];
       a.active = false;
       a.life = 0;
-      a.sprite.setVisible(false);
+      a.startAlpha = this.currentWalkerStyle.afterimageAlpha;
+      a.sprite
+        .setTintFill(this.currentWalkerStyle.afterimageTint)
+        .setVisible(false);
     }
     this.activeAfterimageCount = 0;
 
@@ -1596,6 +1650,18 @@ export class ArenaRenderer {
     }
     this.enemyRadii.clear();
     this.hurtRingTimer = 0;
+    this.dodgeArcTimer = 0;
+    this.dodgeArcAngle = 0;
+    this.dodgeArcX = playerX;
+    this.dodgeArcY = playerY;
+    this.lastPlayerMoveAngle = 0;
+    this.lowHpVeilGraphics.clear().setVisible(false);
+    this.lowHpVeilVisible = false;
+    this.lastLowHpVeilAlpha = -1;
+    this.lastLowHpVeilW = -1;
+    this.lastLowHpVeilH = -1;
+    this.lastLowHpVeilCornerW = -1;
+    this.lastLowHpVeilCornerH = -1;
     this.currentWalkerId = null;
     this.bossBodySprite.setVisible(false).setAlpha(1).clearTint();
     this.bossBrushSprite.setVisible(false).setAlpha(1).clearTint();
@@ -2352,6 +2418,26 @@ export class ArenaRenderer {
 
         case 'player_damaged':
           if (ev.dodged) {
+            this.dodgeArcTimer = this.dodgeArcDuration;
+            this.dodgeArcX = this.playerSprite.x;
+            this.dodgeArcY = this.playerSprite.y;
+            this.dodgeArcAngle = this.lastPlayerMoveAngle;
+            this.playerCastPulse = Math.max(this.playerCastPulse, 0.52);
+            this.spawnAfterimage(
+              this.playerSprite.x,
+              this.playerSprite.y,
+              this.playerSway,
+              ELEMENT_COLORS.frost,
+              0.58,
+            );
+            this.spawnInkBurst(
+              this.playerSprite.x,
+              this.playerSprite.y,
+              5,
+              ELEMENT_COLORS.frost,
+              165,
+              0.56,
+            );
             if (this.showDamageNumbers) {
               this.spawnFloatingText(
                 this.playerSprite.x,
@@ -2453,7 +2539,13 @@ export class ArenaRenderer {
     const dt = clamp(deltaSec, 0, 0.1);
     this.renderTime += dt;
 
-    this.syncPlayer(snapshot.player, dt);
+    const lowHpFeel = resolveLowHpFeelInto(
+      snapshot.player.hp,
+      snapshot.player.maxHp,
+      snapshot.phase,
+      this.lowHpFeelScratch,
+    );
+    this.syncPlayer(snapshot.player, dt, lowHpFeel);
     this.drawGroundLayers(
       snapshot.hazards,
       snapshot.enemies,
@@ -2476,7 +2568,9 @@ export class ArenaRenderer {
       snapshot.drops,
       snapshot.player,
       snapshot.night,
+      lowHpFeel,
     );
+    this.updateLowHpVeil(lowHpFeel);
     this.updateCornerLanterns();
     this.updateVfxPools(dt);
     const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
@@ -2530,6 +2624,7 @@ export class ArenaRenderer {
     this.inkWellspringLabel.destroy();
     this.bossExposeLabel.destroy();
     this.viewportVignette.destroy();
+    this.lowHpVeilGraphics.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
     this.hpTitleText.destroy();
@@ -2742,6 +2837,7 @@ export class ArenaRenderer {
         active: false,
         life: 0,
         maxLife: 0.24,
+        startAlpha: this.currentWalkerStyle.afterimageAlpha,
       });
     }
   }
@@ -3031,7 +3127,13 @@ export class ArenaRenderer {
     }
   }
 
-  private spawnAfterimage(x: number, y: number, rotation: number): void {
+  private spawnAfterimage(
+    x: number,
+    y: number,
+    rotation: number,
+    tintOverride?: number,
+    alphaOverride?: number,
+  ): void {
     if (this.graphicsQuality === 'low') return;
     if (this.graphicsQuality === 'medium' && this.activeAfterimageCount >= 1) return;
     const style = this.currentWalkerStyle;
@@ -3052,11 +3154,13 @@ export class ArenaRenderer {
         ) {
           slot.sprite.setTexture(texKey);
         }
+        const startAlpha = alphaOverride ?? style.afterimageAlpha;
+        slot.startAlpha = startAlpha;
         slot.sprite
           .setPosition(x, y)
           .setRotation(rotation)
-          .setTintFill(style.afterimageTint)
-          .setAlpha(style.afterimageAlpha)
+          .setTintFill(tintOverride ?? style.afterimageTint)
+          .setAlpha(startAlpha)
           .setScale(0.98)
           .setVisible(true);
         return;
@@ -3526,7 +3630,11 @@ export class ArenaRenderer {
     }
   }
 
-  private syncPlayer(player: Readonly<PlayerState>, dt: number): void {
+  private syncPlayer(
+    player: Readonly<PlayerState>,
+    dt: number,
+    lowHpFeel?: LowHpFeelSpec,
+  ): void {
     this.syncWalkerAppearance(player.walkerId);
 
     if (this.playerCastPulse > 0) {
@@ -3538,6 +3646,9 @@ export class ArenaRenderer {
     let pScaleX = 1;
     let pScaleY = 1;
     if (player.dashActiveTimer > 0) {
+      if (player.dashDirX * player.dashDirX + player.dashDirY * player.dashDirY > 0.0001) {
+        this.lastPlayerMoveAngle = Math.atan2(player.dashDirY, player.dashDirX);
+      }
       targetSway = clamp(player.dashDirX * 0.2, -0.22, 0.22);
       pScaleX = 1.12;
       pScaleY = 0.9;
@@ -3549,6 +3660,7 @@ export class ArenaRenderer {
     } else {
       this.afterimageCooldown = 0;
       if (player.vx * player.vx + player.vy * player.vy > 100) {
+        this.lastPlayerMoveAngle = Math.atan2(player.vy, player.vx);
         this.walkPhase += dt * 11.5;
         const walkSin = Math.sin(this.walkPhase);
         targetSway = walkSin * 0.14;
@@ -3586,22 +3698,137 @@ export class ArenaRenderer {
     }
 
     const style = this.currentWalkerStyle;
-    const flicker =
-      1 +
-      Math.sin(this.renderTime * 6.8) * 0.055 +
-      Math.sin(this.renderTime * 13.1) * 0.025 +
-      this.playerCastPulse * 0.24;
+    const isLowHp = lowHpFeel?.isLowHp === true;
+    const reducedMotion = this.isMotionReduced();
+    let glowScale: number;
+    let glowAlpha: number;
+
+    if (isLowHp && lowHpFeel) {
+      if (reducedMotion) {
+        // Reduced-motion mode: steady dim lantern halo (zero flicker) to prevent visual discomfort
+        glowScale =
+          style.glowScale *
+          (1 + this.playerCastPulse * 0.24) *
+          lowHpFeel.lanternScaleMult;
+        glowAlpha = clamp(
+          (style.glowAlpha + this.playerCastPulse * 0.18) *
+            lowHpFeel.lanternAlphaMult,
+          0.12,
+          0.72,
+        );
+      } else {
+        const baseFlicker =
+          1 +
+          Math.sin(this.renderTime * 6.8) * 0.055 +
+          Math.sin(this.renderTime * 13.1) * 0.025 +
+          this.playerCastPulse * 0.24;
+        const oilFlicker =
+          (Math.sin(this.renderTime * 9.5) * 0.65 +
+            Math.sin(this.renderTime * 19.3) * 0.35) *
+          lowHpFeel.flickerAmp;
+        glowScale =
+          style.glowScale *
+          Math.max(0.55, baseFlicker * lowHpFeel.lanternScaleMult + oilFlicker);
+        glowAlpha = clamp(
+          (style.glowAlpha +
+            Math.sin(this.renderTime * 8.4) * 0.045 +
+            this.playerCastPulse * 0.18) *
+            lowHpFeel.lanternAlphaMult +
+            oilFlicker * 0.5,
+          0.12,
+          0.72,
+        );
+      }
+    } else {
+      const flicker =
+        1 +
+        Math.sin(this.renderTime * 6.8) * 0.055 +
+        Math.sin(this.renderTime * 13.1) * 0.025 +
+        this.playerCastPulse * 0.24;
+      glowScale = style.glowScale * flicker;
+      glowAlpha = Math.min(
+        0.72,
+        style.glowAlpha +
+          Math.sin(this.renderTime * 8.4) * 0.045 +
+          this.playerCastPulse * 0.18,
+      );
+    }
+
     this.playerLanternGlow
       .setPosition(player.x, player.y)
-      .setScale(style.glowScale * flicker)
-      .setAlpha(
-        Math.min(
-          0.72,
-          style.glowAlpha +
-            Math.sin(this.renderTime * 8.4) * 0.045 +
-            this.playerCastPulse * 0.18,
-        ),
-      );
+      .setScale(glowScale)
+      .setAlpha(glowAlpha);
+  }
+
+  /**
+   * Restrained 4-corner night-ink veil when lantern oil drops below 30% HP (depth 24.5).
+   * Dirty-checked & hidden at healthy HP / non-combat phases for zero idle draw overhead;
+   * strictly <= 0.18 alpha, zero danger-red framing (§7), and static under reduced motion.
+   */
+  private updateLowHpVeil(lowHpFeel: LowHpFeelSpec): void {
+    const w = this.scene.scale.width;
+    const h = this.scene.scale.height;
+    if (
+      !lowHpFeel.isLowHp ||
+      lowHpFeel.cornerVeilAlpha <= 0.001 ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      w <= 0 ||
+      h <= 0
+    ) {
+      if (this.lowHpVeilVisible) {
+        this.lowHpVeilGraphics.clear().setVisible(false);
+        this.lowHpVeilVisible = false;
+        this.lastLowHpVeilAlpha = -1;
+        this.lastLowHpVeilCornerW = -1;
+        this.lastLowHpVeilCornerH = -1;
+      }
+      return;
+    }
+
+    const reduced = this.isMotionReduced();
+    const rawAlpha = reduced
+      ? lowHpFeel.cornerVeilAlpha
+      : lowHpFeel.cornerVeilAlpha *
+        (0.84 +
+          0.16 *
+            (0.5 +
+              0.5 *
+                Math.sin(
+                  this.renderTime * (lowHpFeel.isCritical ? 4.8 : 2.9),
+                )));
+    const clampedAlpha = clamp(rawAlpha, 0, 0.18);
+    const qAlpha = Math.round(clampedAlpha * 250) / 250;
+    const cornerW = Math.round(w * (0.16 + lowHpFeel.severity * 0.05));
+    const cornerH = Math.round(h * (0.18 + lowHpFeel.severity * 0.05));
+
+    if (
+      this.lowHpVeilVisible &&
+      this.lastLowHpVeilAlpha === qAlpha &&
+      this.lastLowHpVeilW === w &&
+      this.lastLowHpVeilH === h &&
+      this.lastLowHpVeilCornerW === cornerW &&
+      this.lastLowHpVeilCornerH === cornerH
+    ) {
+      return;
+    }
+
+    const vg = this.lowHpVeilGraphics;
+    vg.clear();
+    vg.fillStyle(0x1c1915, qAlpha);
+    vg.fillTriangle(0, 0, cornerW, 0, 0, cornerH);
+    vg.fillTriangle(w, 0, w - cornerW, 0, w, cornerH);
+    vg.fillTriangle(0, h, cornerW, h, 0, h - cornerH);
+    vg.fillTriangle(w, h, w - cornerW, h, w, h - cornerH);
+    if (!this.lowHpVeilVisible) {
+      vg.setVisible(true);
+      this.lowHpVeilVisible = true;
+    }
+    this.lastLowHpVeilAlpha = qAlpha;
+    this.lastLowHpVeilW = w;
+    this.lastLowHpVeilH = h;
+    this.lastLowHpVeilCornerW = cornerW;
+    this.lastLowHpVeilCornerH = cornerH;
   }
 
   /**
@@ -6616,6 +6843,7 @@ export class ArenaRenderer {
     drops: readonly InkDropEntity[],
     player: Readonly<PlayerState>,
     night = 1,
+    lowHpFeel?: LowHpFeelSpec,
   ): void {
     const g = this.fxGraphics;
     g.clear();
@@ -6830,6 +7058,136 @@ export class ArenaRenderer {
           sx + Math.cos(a) * r1,
           sy + Math.sin(a) * r1,
         );
+      }
+    }
+
+    // Low lantern oil (<30% HP) restrained warm-gold ember ring underfoot (strict §7: zero danger-red stroke, zero earcut)
+    if (lowHpFeel?.isLowHp) {
+      const reduced = this.isMotionReduced();
+      const pulse = reduced
+        ? 0.5
+        : 0.5 +
+          0.5 * Math.sin(this.renderTime * (lowHpFeel.isCritical ? 7.2 : 4.4));
+      const ringR =
+        player.radius +
+        10 +
+        (reduced ? 0 : pulse * (lowHpFeel.isCritical ? 4.2 : 2.6));
+      const baseAlpha = 0.28 + lowHpFeel.severity * 0.3;
+      const ringAlpha = clamp(
+        reduced ? baseAlpha : baseAlpha * (0.72 + pulse * 0.28),
+        0.16,
+        0.64,
+      );
+      if (isLow) {
+        g.lineStyle(1.8, PALETTE.lanternWarm, ringAlpha);
+        this.strokeRingFast(g, player.x, player.y, ringR, CIRCLE_LUT_16);
+      } else {
+        g.lineStyle(3.0, PALETTE.inkBlack, ringAlpha * 0.42);
+        this.strokeRingFast(g, player.x, player.y, ringR + 1.2, CIRCLE_LUT_20);
+        g.lineStyle(1.9, PALETTE.lanternWarm, ringAlpha);
+        this.strokeRingFast(g, player.x, player.y, ringR, CIRCLE_LUT_20);
+      }
+    }
+
+    // Dash invulnerability-window slipstream arcs (high & medium quality only; skipped on low for 59.5fps)
+    if (player.dashActiveTimer > 0 && !isLow) {
+      const dashA =
+        player.dashDirX * player.dashDirX + player.dashDirY * player.dashDirY >
+        0.0001
+          ? Math.atan2(player.dashDirY, player.dashDirX)
+          : this.lastPlayerMoveAngle;
+      const windR = player.radius + 8;
+      const arcSpan = 1.15;
+      for (let side = 0; side < 2; side++) {
+        const midA = dashA + (side === 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+        const a0 = midA - arcSpan * 0.5;
+        g.lineStyle(
+          side === 0 ? 2.0 : 2.4,
+          side === 0 ? PALETTE.lanternWarm : PALETTE.inkBlack,
+          side === 0 ? 0.68 : 0.42,
+        );
+        g.beginPath();
+        for (let k = 0; k <= 6; k++) {
+          const a = a0 + (k / 6) * arcSpan;
+          const px = player.x + Math.cos(a) * windR;
+          const py = player.y + Math.sin(a) * windR;
+          if (k === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.strokePath();
+      }
+      const cosD = Math.cos(dashA);
+      const sinD = Math.sin(dashA);
+      const perpX = -sinD;
+      const perpY = cosD;
+      g.lineStyle(1.6, PALETTE.lanternWarm, 0.55);
+      g.lineBetween(
+        player.x + perpX * (player.radius * 0.7) - cosD * 6,
+        player.y + perpY * (player.radius * 0.7) - sinD * 6,
+        player.x + perpX * (player.radius * 0.7) - cosD * 28,
+        player.y + perpY * (player.radius * 0.7) - sinD * 28,
+      );
+      g.lineStyle(1.6, PALETTE.inkBlack, 0.36);
+      g.lineBetween(
+        player.x - perpX * (player.radius * 0.7) - cosD * 6,
+        player.y - perpY * (player.radius * 0.7) - sinD * 6,
+        player.x - perpX * (player.radius * 0.7) - cosD * 28,
+        player.y - perpY * (player.radius * 0.7) - sinD * 28,
+      );
+    }
+
+    // "避锋" successful dodge jade-frost & warm-gold crescent arc + wind streaks (visible even with damage numbers off)
+    if (this.dodgeArcTimer > 0) {
+      const t = clamp(1 - this.dodgeArcTimer / this.dodgeArcDuration, 0, 1);
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const fade = Math.pow(1 - t, 1.15);
+      const cx = this.dodgeArcX + (player.x - this.dodgeArcX) * 0.45;
+      const cy = this.dodgeArcY + (player.y - this.dodgeArcY) * 0.45;
+      const arcR = player.radius + 9 + easeOut * 24;
+      const baseA = this.dodgeArcAngle;
+      const span = 1.65;
+      const aStart = baseA - span * 0.5;
+      const segs = isLow ? 8 : 12;
+
+      g.lineStyle(4.2 * fade + 1.0, ELEMENT_COLORS.frost, fade * 0.94);
+      g.beginPath();
+      for (let k = 0; k <= segs; k++) {
+        const a = aStart + (k / segs) * span;
+        const px = cx + Math.cos(a) * arcR;
+        const py = cy + Math.sin(a) * arcR;
+        if (k === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.strokePath();
+
+      const innerR = Math.max(player.radius + 4, arcR - 4.2);
+      g.lineStyle(1.9 * fade + 0.5, PALETTE.lanternWarm, fade * 0.88);
+      g.beginPath();
+      for (let k = 0; k <= segs; k++) {
+        const a = aStart + 0.14 + (k / segs) * (span - 0.28);
+        const px = cx + Math.cos(a) * innerR;
+        const py = cy + Math.sin(a) * innerR;
+        if (k === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.strokePath();
+
+      if (!isLow) {
+        const cosD = Math.cos(baseA);
+        const sinD = Math.sin(baseA);
+        const perpX = -sinD;
+        const perpY = cosD;
+        const streakLen = 14 + easeOut * 18;
+        for (let s = -1; s <= 1; s += 2) {
+          const ox =
+            cx + perpX * s * (player.radius * 0.85) - cosD * (arcR * 0.45);
+          const oy =
+            cy + perpY * s * (player.radius * 0.85) - sinD * (arcR * 0.45);
+          g.lineStyle(1.6 * fade + 0.4, 0x9ce3ee, fade * 0.78);
+          g.lineBetween(ox, oy, ox - cosD * streakLen, oy - sinD * streakLen);
+        }
+        g.lineStyle(1.3 * fade + 0.3, PALETTE.lanternWarm, fade * 0.45);
+        this.strokeRingFast(g, cx, cy, arcR * 0.76, CIRCLE_LUT_16);
       }
     }
 
@@ -9169,13 +9527,14 @@ export class ArenaRenderer {
         a.life -= dt;
         if (a.life <= 0) {
           a.active = false;
+          a.startAlpha = this.currentWalkerStyle.afterimageAlpha;
           this.activeAfterimageCount = Math.max(0, this.activeAfterimageCount - 1);
           a.sprite.setVisible(false);
           continue;
         }
         const ratio = a.life / a.maxLife;
         a.sprite
-          .setAlpha(ratio * this.currentWalkerStyle.afterimageAlpha)
+          .setAlpha(ratio * a.startAlpha)
           .setScale(0.86 + ratio * 0.12);
       }
     }
@@ -9269,9 +9628,12 @@ export class ArenaRenderer {
       }
     }
 
-    // Vermilion contact-damage pulse ring around player
+    // Vermilion contact-damage pulse ring & jade dodge crescent arc around player
     if (this.hurtRingTimer > 0) {
       this.hurtRingTimer = Math.max(0, this.hurtRingTimer - dt);
+    }
+    if (this.dodgeArcTimer > 0) {
+      this.dodgeArcTimer = Math.max(0, this.dodgeArcTimer - dt);
     }
 
     // Boss impact recoil (decays gently at 0.35x during hitstop so kinetic vibration stays crisp!), rings & HUD kick

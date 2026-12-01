@@ -88,6 +88,8 @@ export class SynthAudio {
   private lastBossGongAt = -1;
   private lastSpellImpactAt = -1;
   private lastScoreStepAt = -1;
+  private lastDodgeAt = -1;
+  private lastLowHpBeatAt = -1;
   private lastInkPulseAt = -1;
   private lastInkTideAt = -1;
   private lastHealAt = -1;
@@ -219,6 +221,7 @@ export class SynthAudio {
     let spellImpactElement: ElementType | null = null;
     let spellImpactCrit = false;
     let sawDash = false;
+    let sawDodge = false;
     let sawHurt = false;
     let sawClear = false;
     let sawPaperJudgeDefeat = false;
@@ -289,7 +292,11 @@ export class SynthAudio {
           sawPickup = true;
           break;
         case 'player_damaged':
-          if (!ev.dodged) sawHurt = true;
+          if (ev.dodged) {
+            sawDodge = true;
+          } else {
+            sawHurt = true;
+          }
           break;
         case 'night_cleared':
           sawClear = true;
@@ -380,6 +387,7 @@ export class SynthAudio {
     }
     if (killCount > 0) this.playEnemyKill(killCount);
     if (sawPickup) this.playInkPickup();
+    if (sawDodge) this.playPlayerDodge();
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
     if (sawPaperJudgeDefeat) this.playBossPaperJudgeDefeat();
@@ -771,6 +779,8 @@ export class SynthAudio {
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
+    this.lastDodgeAt = -1;
+    this.lastLowHpBeatAt = -1;
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
@@ -1338,6 +1348,114 @@ export class SynthAudio {
       nGain.connect(this.masterGain);
       src.start(now, 0.4, 0.14);
       src.stop(now + 0.15);
+    }
+  }
+
+  /** Crisp silk-wind slipstream + pentatonic jade twin-chime ("避锋") when the player dodges an attack. */
+  playPlayerDodge(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDodgeAt >= 0 &&
+      now >= this.lastDodgeAt &&
+      now - this.lastDodgeAt < 0.08
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.18, true)) return;
+    this.lastDodgeAt = now;
+
+    // 1. Short high-pass silk-wind slipstream brush
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2400, now);
+      hp.frequency.exponentialRampToValueAtTime(1250, now + 0.085);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.11, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.06, 0.1);
+      src.stop(now + 0.11);
+    }
+
+    // 2. Crisp pentatonic jade twin-bell chime (1046.5Hz -> 1318.51Hz, ~0.14s)
+    const notes = [
+      { freq: 1046.5, offset: 0, amp: 0.15, dur: 0.11 },
+      { freq: 1318.51, offset: 0.036, amp: 0.13, dur: 0.12 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const t0 = now + n.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, t0);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(n.amp, t0 + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + n.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + n.dur + 0.025);
+    }
+  }
+
+  /**
+   * Restrained double-thump night-watch drum heartbeat ("灯油告急") on low/critical HP crossing.
+   * Built-in strict 6.0s cooldown prevents repetitive audio fatigue.
+   */
+  playLowHpHeartbeat(isCritical = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastLowHpBeatAt >= 0 &&
+      now >= this.lastLowHpBeatAt &&
+      now - this.lastLowHpBeatAt < 6.0
+    ) {
+      return;
+    }
+    this.reserveVoice(now, 0.38, true, true);
+    this.lastLowHpBeatAt = now;
+
+    const peakAmp = isCritical ? 0.24 : 0.19;
+    const beats = [
+      { offset: 0, startHz: 92, endHz: 52, amp: peakAmp, dur: 0.14 },
+      { offset: 0.16, startHz: 84, endHz: 48, amp: peakAmp * 0.86, dur: 0.16 },
+    ];
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i];
+      const t0 = now + b.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(b.startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(b.endHz, t0 + b.dur);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(b.amp, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + b.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + b.dur + 0.025);
     }
   }
 
@@ -3729,6 +3847,8 @@ export class SynthAudio {
     this.lastBossGongAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
+    this.lastDodgeAt = -1;
+    this.lastLowHpBeatAt = -1;
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;

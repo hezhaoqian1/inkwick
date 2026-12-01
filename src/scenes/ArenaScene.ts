@@ -13,10 +13,15 @@ import {
 } from '../data';
 import {
   ArenaRenderer,
+  createLowHpFeelScratch,
   DebugOverlay,
   isValidFusionType,
   resolveCastImpactFeel,
+  resolveLowHpFeelInto,
+  stepLowHpAudioWarning,
   type GraphicsQuality,
+  type LowHpWarningState,
+  type MutableLowHpFeelSpec,
 } from '../render';
 import {
   MAX_CAST_CARDS,
@@ -1424,6 +1429,12 @@ export class ArenaScene extends Phaser.Scene {
   private lastObservedPhase: GamePhase = 'combat';
   private lastObservedPlayerHp = 0;
   private lastObservedTick = -1;
+  private readonly lowHpFeelScratch: MutableLowHpFeelSpec =
+    createLowHpFeelScratch();
+  private readonly lowHpWarningState: LowHpWarningState = {
+    wasLowHp: false,
+    wasCritical: false,
+  };
   private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanedUp = false;
 
@@ -1643,6 +1654,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingSlipUI = null;
     this.onboardingHandHidden = false;
     this.suppressBuildDrawerSync = false;
+    this.resetLowHpWarningTrackers();
     this.resetRunTelemetry();
 
     const {
@@ -2210,7 +2222,41 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.hand.clearSelection();
     this.resetHandDockOcclusion();
+    this.resetLowHpWarningTrackers();
     this.lastObservedPhase = nextPhase;
+  }
+
+  private resetLowHpWarningTrackers(): void {
+    this.lowHpWarningState.wasLowHp = false;
+    this.lowHpWarningState.wasCritical = false;
+  }
+
+  private syncLowHpAudioWarning(snap: Readonly<CombatSnapshot>): void {
+    const isActiveCombat = snap.phase === 'combat' && snap.player.hp > 0;
+    if (
+      isActiveCombat &&
+      (this.hasOpenModal() ||
+        this.isBuildDrawerOpen() ||
+        (this.replayPlayer !== null && this.replayPlayer.isComplete(snap.tick)))
+    ) {
+      return;
+    }
+    const lowFeel = resolveLowHpFeelInto(
+      snap.player.hp,
+      snap.player.maxHp,
+      snap.phase,
+      this.lowHpFeelScratch,
+    );
+    const cue = stepLowHpAudioWarning(
+      this.lowHpWarningState,
+      lowFeel,
+      isActiveCombat,
+    );
+    if (cue === 'critical') {
+      this.audio.playLowHpHeartbeat(true);
+    } else if (cue === 'low') {
+      this.audio.playLowHpHeartbeat(false);
+    }
   }
 
   private renderAndSyncFrame(
@@ -3059,6 +3105,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.resetLowHpWarningTrackers();
 
     const showFirstShopGuide =
       snap.night === 1 &&
@@ -3480,6 +3527,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.resetLowHpWarningTrackers();
     this.clearPendingInputs();
 
     const unlocked = new Set<WalkerId>(['lantern_bearer']);
@@ -3696,6 +3744,7 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
+    this.resetLowHpWarningTrackers();
     this.syncModalKeyboardCapture();
     this.drainAndDispatchEvents();
     this.onboardingGuide.resetForNewRun(onboardingEnabled);
@@ -3716,6 +3765,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.resetLowHpWarningTrackers();
 
     const victory = snap.phase === 'victory';
     const nightsCleared = victory
@@ -3928,6 +3978,7 @@ export class ArenaScene extends Phaser.Scene {
     this.markViewportRectsDirty();
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.audio.resetTransient();
+    this.resetLowHpWarningTrackers();
     this.drainAndDispatchEvents();
     this.resetOnboardingNightTrackers(nextSnap);
     this.syncOnboarding(nextSnap, 0);
@@ -4016,6 +4067,7 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
+            this.resetLowHpWarningTrackers();
             const nextSnap = this.drainAndDispatchEvents();
             lastSnap = nextSnap;
             phase = nextSnap.phase;
@@ -4068,6 +4120,7 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
+            this.resetLowHpWarningTrackers();
             postSnap = this.drainAndDispatchEvents();
             this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
             this.audio.resetTransient();
@@ -4259,6 +4312,7 @@ export class ArenaScene extends Phaser.Scene {
     this.lastObservedPhase = snap.phase;
     this.arenaRenderer.resetTransientVfx(snap.player.x, snap.player.y);
     this.audio.resetTransient();
+    this.resetLowHpWarningTrackers();
     this.arenaRenderer.setReplayMode(true, 0, recording.totalTicks);
     this.drainAndDispatchEvents();
     this.syncOnboarding(snap, 0);
@@ -4528,6 +4582,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.resetLowHpWarningTrackers();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
@@ -4634,6 +4689,7 @@ export class ArenaScene extends Phaser.Scene {
 
     this.audio.handleBossState(snap.boss, snap.phase);
     this.audio.handleShockwaves(snap.shockwaves);
+    this.syncLowHpAudioWarning(snap);
     if (events.length === 0) return snap;
 
     const bossInTransition = (snap.boss?.phaseTransitionTimer ?? 0) > 0;
