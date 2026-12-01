@@ -481,6 +481,53 @@ const INKWICK_META_UI_CSS = `
   color: ${UI_THEME.lanternWarm};
 }
 
+/* 结算页复盘诊断条（严守 .iw-result-shell 作用域与 §7 禁红橙边） */
+.iw-result-shell .iw-result-diagnosis {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(61, 102, 96, 0.18);
+  border: 1px solid rgba(114, 175, 165, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.iw-result-shell .iw-result-diagnosis.is-victory {
+  background: rgba(242, 179, 91, 0.12);
+  border-color: rgba(242, 179, 91, 0.48);
+}
+.iw-result-shell .iw-result-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.iw-result-shell .iw-result-diag-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.38;
+}
+.iw-result-shell .iw-result-diag-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #234942;
+  border: 1px solid rgba(140, 200, 190, 0.5);
+  color: #E4F8F4;
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.iw-result-shell .iw-result-diagnosis.is-victory .iw-result-diag-badge {
+  background: ${UI_THEME.lanternWarm};
+  border-color: ${UI_THEME.inkBlack};
+  color: ${UI_THEME.inkBlack};
+}
+.iw-result-shell .iw-result-diag-text {
+  color: #EAE4D7;
+  font-weight: 600;
+}
+
 .iw-unlock-banner {
   padding: 7px 11px;
   border-radius: 7px;

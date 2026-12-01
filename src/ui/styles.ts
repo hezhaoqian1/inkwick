@@ -684,6 +684,22 @@ const INKWICK_UI_CSS = `
 .iw-paper-panel .iw-drawer-row-muted {
   color: ${UI_THEME.inkDarkMuted};
 }
+.iw-drawer-order-tip {
+  margin-top: 4px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(242, 179, 91, 0.16);
+  border: 1px solid rgba(150, 102, 28, 0.45);
+  color: #FFEBB8;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.32;
+}
+.iw-paper-panel .iw-drawer-order-tip {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: #96661C;
+  color: #4A3006;
+}
 
 /* --------------------- Top-Center 5-Slot Wick Bar + Sect Counts (宣纸墨线) --------------------- */
 .iw-wick-zone {

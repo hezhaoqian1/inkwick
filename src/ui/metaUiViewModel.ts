@@ -14,6 +14,7 @@ import {
   type StarterDeckId,
   type WalkerDefinition,
 } from '../data';
+import type { WickDefinition } from '../sim/cards/types';
 import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
@@ -36,12 +37,14 @@ import {
   type MetaSettings,
 } from '../sim/meta';
 import {
+  analyzeWickOrderOptimization,
   buildOwnedItemsSummary,
   type OwnedItemSummaryEntry,
 } from './shopViewModel';
 import { UI_THEME } from './styles';
 import {
   computeSectResonanceView,
+  deriveBuildTargetProfile,
   formatNightTimer,
   type SectResonanceItem,
 } from './viewModels';
@@ -168,16 +171,37 @@ export interface RunResultSummary {
   readonly runAchievementProgress?: Readonly<RunAchievementProgressSnapshot>;
 }
 
+export type RunDiagnosisTipKind =
+  | 'wick_order'
+  | 'wick_count'
+  | 'sect_resonance'
+  | 'mash_tempo'
+  | 'burnout'
+  | 'low_casts'
+  | 'weapons'
+  | 'manuals'
+  | 'night1_basics'
+  | 'victory';
+
+export interface RunDiagnosisTip {
+  readonly kind: RunDiagnosisTipKind;
+  readonly badge: string;
+  readonly text: string;
+}
+
 export interface RunMetricsViewModel {
   readonly outcomeStamp: string;
   readonly outcomeSubtitle: string;
   readonly nightProgressText: string;
   readonly durationText: string;
+  readonly totalCastsText: string;
   readonly avgCastsPerNightText: string;
   readonly burnoutRate: number;
   readonly burnoutRateText: string;
   /** 对齐 ART_UI_DIRECTION.md §6：满手燃尽占比 < 25% 为健康节奏 */
   readonly burnoutHealthy: boolean;
+  /** 是否持有主动依赖燃尽收益的灯芯（如燃灰窑 / 红莲灯芯），用于避免指标卡与复盘文案自相矛盾 */
+  readonly burnoutSynergyActive: boolean;
   readonly highestSingleScoreText: string;
   readonly totalKillsText: string;
   readonly sectResonances: readonly SectResonanceItem[];
@@ -191,6 +215,8 @@ export interface RunMetricsViewModel {
   }[];
   /** 最多 3 条最接近达成的未解锁下局冲刺目标（全解锁时为空数组） */
   readonly nextUnlockGoals: readonly NextUnlockGoalItem[];
+  /** 最多 2 条针对本局短板的可执行复盘突破建议（胜局则给出制胜构筑评语） */
+  readonly diagnosisTips: readonly RunDiagnosisTip[];
 }
 
 /** 直接复用 `src/sim/meta` 的 `MetaSettings`，与局外存档零转换直连 */
@@ -677,14 +703,221 @@ export function computeNextUnlockGoals(
   return candidates.slice(0, limit).map((c) => c.item);
 }
 
-/** 计算结算页所有核心指标、燃尽率健康度、最终构筑摘要与下局冲刺解锁目标 */
-export function computeRunMetricsView(summary: RunResultSummary): RunMetricsViewModel {
-  const maxNights = summary.maxNights ?? MAX_NIGHTS;
-  const reachedNight = Math.max(1, Math.min(maxNights, Math.floor(summary.reachedNight)));
-  const drawn = Math.max(0, summary.cardsDrawn);
-  const burned = Math.max(0, Math.min(drawn || summary.cardsBurnedOut, summary.cardsBurnedOut));
+function hasBurnoutSynergyWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): boolean {
+  for (const w of wicks) {
+    const def = wickCatalog[w.id];
+    if (!def) continue;
+    if (def.scoringRules?.some((r) => r.dynamic?.kind === 'per_burned_this_night')) {
+      return true;
+    }
+    if (def.eventHooks?.some((h) => h.event === 'on_burn')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDistinctSectSynergyWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): boolean {
+  for (const w of wicks) {
+    const def = wickCatalog[w.id];
+    if (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_distinct_sect')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasEmptySlotSynergyWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): boolean {
+  for (const w of wicks) {
+    const def = wickCatalog[w.id];
+    if (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_empty_wick_slot')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 基于本局真实数据提炼最多 2 条高信号复盘诊断（纯函数，零猜测、零改 ArenaScene）：
+ * - 败局：按「同阶段灯芯逆序 → 灯芯槽偏空（兼容首夜 1 灯芯指引与空壳灯单槽流）→ 未凑门派共鸣（豁免百家灯）→ 急躁甩散牌 → 满手燃尽（豁免燃灰窑/红莲灯芯）→ 出牌偏少（按实战时长防早死误报）→ 单把/空兵刃 → 全 Lv.1 诀谱 → 初夜稳步」
+ *   严格优先级提炼最直接的 1–2 条下局突破点；
+ * - 胜局：区分标准 / 满阶（10 阶）/ 每日挑战展示制胜构筑评语（若终局灯芯仍有同阶段顺位提升空间，顺带给 1 条进阶提示）。
+ */
+export function computeRunDiagnosisTips(
+  summary: RunResultSummary,
+  maxTips = 2,
+): readonly RunDiagnosisTip[] {
+  const limit = Number.isFinite(maxTips) ? Math.max(0, Math.floor(maxTips)) : 2;
+  if (limit === 0) return [];
+
+  const rawMaxNights = summary.maxNights ?? MAX_NIGHTS;
+  const maxNights = Number.isFinite(rawMaxNights) ? Math.max(1, Math.floor(rawMaxNights)) : MAX_NIGHTS;
+  const rawReached = Number.isFinite(summary.reachedNight) ? Math.floor(summary.reachedNight) : 1;
+  const reachedNight = Math.max(1, Math.min(maxNights, rawReached));
+  const drawn = Number.isFinite(summary.cardsDrawn) ? Math.max(0, summary.cardsDrawn) : 0;
+  const rawBurned = Number.isFinite(summary.cardsBurnedOut) ? Math.max(0, summary.cardsBurnedOut) : 0;
+  const burned = drawn > 0 ? Math.min(drawn, rawBurned) : rawBurned;
   const burnoutRate = drawn > 0 ? burned / drawn : 0;
-  const avgCasts = summary.totalCasts / Math.max(1, reachedNight);
+  const totalCasts = Number.isFinite(summary.totalCasts) ? Math.max(0, Math.floor(summary.totalCasts)) : 0;
+  const avgCasts = totalCasts / Math.max(1, reachedNight);
+  const safeDuration = Number.isFinite(summary.durationSeconds)
+    ? Math.max(0, summary.durationSeconds)
+    : 0;
+  const effectiveNights =
+    safeDuration > 0 ? Math.max(1, Math.min(reachedNight, safeDuration / 45)) : reachedNight;
+  const highestScore = Number.isFinite(summary.highestSingleScore)
+    ? Math.max(0, Math.round(summary.highestSingleScore))
+    : 0;
+  const highestText = highestScore.toLocaleString('en-US');
+  const sectResonances = computeSectResonanceView(summary.wicks, WICKS_BY_ID, SECTS);
+  const wickOrderOpt = analyzeWickOrderOptimization(summary.wicks, WICKS_BY_ID);
+  const tips: RunDiagnosisTip[] = [];
+
+  if (summary.victory) {
+    const buildProfile = deriveBuildTargetProfile(summary.wicks, WICKS_BY_ID, SECTS);
+    const activeSectLabel = sectResonances.find((r) => r.activeTier !== null)?.activeTier?.label;
+    const styleLabel = buildProfile?.summaryBadge ?? activeSectLabel ?? '自由混搭';
+    const clampedRank = clampLampRank(summary.lampRank);
+    const victoryText = summary.isDailyChallenge
+      ? `以「${styleLabel}」通关今日每日挑战 ${maxNights} 夜（单发峰值 ${highestText}）；可回标准模式冲刺更高灯阶或换流派再战`
+      : clampedRank >= MAX_LAMP_TIER
+        ? `以「${styleLabel}」征服最高 ${MAX_LAMP_TIER} 阶 ${maxNights} 夜（单发峰值 ${highestText}）；可换套行者、起始牌组或挑战每日异象刷新峰值`
+        : `以「${styleLabel}」活过 ${maxNights} 夜（单发峰值 ${highestText}）；下局可冲刺更高灯阶或换套行者/起始牌组体验新流派`;
+    tips.push({
+      kind: 'victory',
+      badge: '本局制胜构筑',
+      text: victoryText,
+    });
+    if (wickOrderOpt && tips.length < limit) {
+      tips.push({
+        kind: 'wick_order',
+        badge: '顺位进阶',
+        text: `终局${wickOrderOpt.phaseLabel}仍有增伤空间：${wickOrderOpt.tipText}，可进一步放大爆发`,
+      });
+    }
+    return tips.slice(0, limit);
+  }
+
+  if (wickOrderOpt) {
+    tips.push({
+      kind: 'wick_order',
+      badge: '灯芯顺位',
+      text: `${wickOrderOpt.phaseLabel}存在逆序：下局夜市${wickOrderOpt.tipText}（或点「一键优化」），每发都能吃满先加后乘`,
+    });
+  }
+
+  const isEmptySlotSoloBuild =
+    summary.wicks.length === 1 && hasEmptySlotSynergyWick(summary.wicks, WICKS_BY_ID);
+  if (reachedNight === 2 && summary.wicks.length === 0) {
+    tips.push({
+      kind: 'wick_count',
+      badge: '灯芯不足',
+      text: '尚未装备灯芯（0/5）：下局首夜夜市先买下第 1 枚灯芯，让筹码×倍率尽快滚起雪球',
+    });
+  } else if (reachedNight >= 3 && summary.wicks.length < 2 && !isEmptySlotSoloBuild) {
+    tips.push({
+      kind: 'wick_count',
+      badge: '灯芯不足',
+      text: `仅装 ${summary.wicks.length}/5 枚灯芯：前 2 夜优先在夜市购入灯芯，让筹码×倍率尽快滚起雪球`,
+    });
+  } else if (
+    reachedNight >= 2 &&
+    summary.wicks.length >= 2 &&
+    !sectResonances.some((r) => r.activeTier !== null) &&
+    !hasDistinctSectSynergyWick(summary.wicks, WICKS_BY_ID)
+  ) {
+    tips.push({
+      kind: 'sect_resonance',
+      badge: '未凑共鸣',
+      text: `已持 ${summary.wicks.length} 枚灯芯但未激活门派共鸣：下局优先凑齐 2 件同门派（或带「并蒂」双门派），解锁招牌牌型专属倍率`,
+    });
+  }
+
+  if (totalCasts >= 6 && avgCasts >= 14 && highestScore < Math.max(300, reachedNight * 320)) {
+    tips.push({
+      kind: 'mash_tempo',
+      badge: '出牌偏急',
+      text: `夜均施放 ${avgCasts.toFixed(1)} 次但单发峰值仅 ${highestText}：少甩单张散牌，留带「留」标核心牌凑成牌，或点击预览「改选」吃满构筑倍率`,
+    });
+  }
+
+  if (drawn >= 10 && burnoutRate >= 0.25 && !hasBurnoutSynergyWick(summary.wicks, WICKS_BY_ID)) {
+    tips.push({
+      kind: 'burnout',
+      badge: '满手燃尽',
+      text: `满手燃尽占比 ${(burnoutRate * 100).toFixed(1)}% 偏高：手牌将满上限时可多选 2–3 张杂牌顺手换牌，避免最旧核心牌溢出被烧掉`,
+    });
+  }
+
+  if (reachedNight >= 2 && avgCasts < 4.5 && totalCasts / effectiveNights < 4.5) {
+    tips.push({
+      kind: 'low_casts',
+      badge: '出牌偏少',
+      text: `夜均仅施放 ${avgCasts.toFixed(1)} 次：战斗中别忘了按 1–8 选牌、E 或右键持续施法清群，走位与出牌双线并行`,
+    });
+  }
+
+  const maxWeaponTier = summary.weapons.reduce<number>(
+    (mx, wp) => (Number.isFinite(wp.tier) && wp.tier > mx ? wp.tier : mx),
+    0,
+  );
+  if (reachedNight >= 3 && summary.weapons.length <= 1 && maxWeaponTier <= 1) {
+    tips.push({
+      kind: 'weapons',
+      badge: '兵刃单薄',
+      text:
+        summary.weapons.length === 0
+          ? `第 ${reachedNight} 夜尚未装备兵刃：前 3 夜顺手在夜市添置 1–2 把兵刃，稳住走位清群`
+          : `第 ${reachedNight} 夜仍仅持单把 T1 兵刃：前 3 夜顺手在夜市添置 1–2 把兵刃或同名合成 T2，稳住走位清群`,
+    });
+  }
+
+  const hasUpgradedManual = HAND_TYPES_ASCENDING.some((h) => (summary.manualLevels[h] ?? 1) > 1);
+  if (reachedNight >= 3 && !hasUpgradedManual) {
+    tips.push({
+      kind: 'manuals',
+      badge: '诀谱未升',
+      text: '十牌型诀谱仍全为 Lv.1：中段夜市购入「秘籍卷轴」升级主力牌型，让基础筹码与倍率常驻翻倍',
+    });
+  }
+
+  if (tips.length === 0 && reachedNight === 1) {
+    tips.push({
+      kind: 'night1_basics',
+      badge: '初夜稳步',
+      text: '首夜边走位边凑对子/顺子（初夜教学可按「荐」标选牌），按 E 或右键施放，撑过 45 秒进入夜市配灯芯即可起势',
+    });
+  }
+
+  return tips.slice(0, limit);
+}
+
+/** 计算结算页所有核心指标、燃尽率健康度、最终构筑摘要、复盘诊断与下局冲刺解锁目标 */
+export function computeRunMetricsView(summary: RunResultSummary): RunMetricsViewModel {
+  const rawMaxNights = summary.maxNights ?? MAX_NIGHTS;
+  const maxNights = Number.isFinite(rawMaxNights) ? Math.max(1, Math.floor(rawMaxNights)) : MAX_NIGHTS;
+  const rawReached = Number.isFinite(summary.reachedNight) ? Math.floor(summary.reachedNight) : 1;
+  const reachedNight = Math.max(1, Math.min(maxNights, rawReached));
+  const drawn = Number.isFinite(summary.cardsDrawn) ? Math.max(0, summary.cardsDrawn) : 0;
+  const rawBurned = Number.isFinite(summary.cardsBurnedOut) ? Math.max(0, summary.cardsBurnedOut) : 0;
+  const burned = drawn > 0 ? Math.min(drawn, rawBurned) : rawBurned;
+  const burnoutRate = drawn > 0 ? burned / drawn : 0;
+  const totalCasts = Number.isFinite(summary.totalCasts) ? Math.max(0, Math.floor(summary.totalCasts)) : 0;
+  const avgCasts = totalCasts / Math.max(1, reachedNight);
+  const highestSingleScore = Number.isFinite(summary.highestSingleScore)
+    ? Math.max(0, Math.round(summary.highestSingleScore))
+    : 0;
+  const totalKills = Number.isFinite(summary.totalKills) ? Math.max(0, Math.floor(summary.totalKills)) : 0;
+  const burnoutSynergyActive = hasBurnoutSynergyWick(summary.wicks, WICKS_BY_ID);
 
   const upgradedManuals = HAND_TYPES_ASCENDING.filter(
     (h) => (summary.manualLevels[h] ?? 1) > 1,
@@ -711,18 +944,21 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
       : '灯油暂歇，但已斩之墨与新悟之诀尽数留存。',
     nightProgressText: `${reachedNight} / ${maxNights} 夜`,
     durationText: formatNightTimer(summary.durationSeconds),
+    totalCastsText: `${totalCasts} 次`,
     avgCastsPerNightText: `${avgCasts.toFixed(1)} 次/夜`,
     burnoutRate,
     burnoutRateText: `${(burnoutRate * 100).toFixed(1)}%`,
     burnoutHealthy: burnoutRate < 0.25,
-    highestSingleScoreText: Math.max(0, Math.round(summary.highestSingleScore)).toLocaleString('en-US'),
-    totalKillsText: Math.max(0, Math.floor(summary.totalKills)).toLocaleString('en-US'),
+    burnoutSynergyActive,
+    highestSingleScoreText: highestSingleScore.toLocaleString('en-US'),
+    totalKillsText: totalKills.toLocaleString('en-US'),
     sectResonances: computeSectResonanceView(summary.wicks, WICKS_BY_ID, SECTS),
     weaponSnapshots,
     ownedItems,
     totalOwnedItemsCount,
     upgradedManuals,
     nextUnlockGoals: computeNextUnlockGoals(summary, 3),
+    diagnosisTips: computeRunDiagnosisTips(summary, 2),
   };
 }
 

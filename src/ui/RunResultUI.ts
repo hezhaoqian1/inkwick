@@ -222,13 +222,18 @@ export class RunResultUI {
     };
 
     addMetric('进度夜数', metrics.nightProgressText, `历时 ${metrics.durationText}`);
-    addMetric('总施放次数', `${summary.totalCasts} 次`, `夜均 ${metrics.avgCastsPerNightText}`);
+    addMetric('总施放次数', metrics.totalCastsText, `夜均 ${metrics.avgCastsPerNightText}`);
     addMetric('最高单发分数', metrics.highestSingleScoreText, '筹码 × 倍率 峰值');
+    const burnoutNote = metrics.burnoutHealthy
+      ? '节奏良好（< 25%）'
+      : metrics.burnoutSynergyActive
+        ? '主动燃尽流（已配燃尽灯芯）'
+        : '偏高（建议加快出牌或配燃灰窑）';
     addMetric(
       '满手燃尽占比',
       metrics.burnoutRateText,
-      metrics.burnoutHealthy ? '节奏良好（< 25%）' : '偏高（建议加快出牌或配燃灰窑）',
-      !metrics.burnoutHealthy,
+      burnoutNote,
+      !metrics.burnoutHealthy && !metrics.burnoutSynergyActive,
     );
     addMetric('总斩墨数', metrics.totalKillsText, '全场击杀墨灵与灯魇');
     addMetric(
@@ -239,6 +244,34 @@ export class RunResultUI {
         : '无激活门派',
     );
     bodyEl.appendChild(metricsGrid);
+
+    // 3.5 本局复盘诊断与下局突破建议（败局 1–2 条最尖锐可执行建议，胜局给制胜构筑评语）
+    if (metrics.diagnosisTips.length > 0) {
+      const diagBox = createEl(
+        doc,
+        'div',
+        `iw-result-diagnosis${summary.victory ? ' is-victory' : ''}`,
+      );
+      diagBox.appendChild(
+        createEl(
+          doc,
+          'div',
+          'iw-sb-h3',
+          summary.victory ? '✦ 本局构筑评语' : '✦ 本局复盘 · 下局突破建议',
+        ),
+      );
+      const diagList = createEl(doc, 'div', 'iw-result-diag-list');
+      for (const tip of metrics.diagnosisTips) {
+        const row = createEl(doc, 'div', 'iw-result-diag-item');
+        row.append(
+          createEl(doc, 'span', 'iw-result-diag-badge', tip.badge),
+          createEl(doc, 'span', 'iw-result-diag-text', tip.text),
+        );
+        diagList.appendChild(row);
+      }
+      diagBox.appendChild(diagList);
+      bodyEl.appendChild(diagBox);
+    }
 
     // 4. 本局最终构筑复盘快照
     const buildGrid = createEl(doc, 'div', 'iw-result-build-grid');
