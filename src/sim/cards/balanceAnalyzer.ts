@@ -831,10 +831,11 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
     ]);
   }
 
-  // 2. 专属融合条件（6 个专属并蒂灯芯等）
+  // 2. 专属融合条件（6 个专属并蒂灯芯等；若另含 requiresFusion: false 保底规则，追加非融合样本以完整纳入强弱扫描）
   const boundFusion = rules.find((r) => r.condition?.fusionTypes?.length)?.condition?.fusionTypes?.[0];
   if (boundFusion) {
     const [e1, e2] = FUSION_ELEMENTS_BY_TYPE[boundFusion];
+    const hasNonFusionFloor = rules.some((r) => r.condition?.requiresFusion === false);
     return applyHandSizeConstraints([
       {
         played: [
@@ -855,6 +856,24 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h3', e2, 2)],
       },
+      ...(hasNonFusionFloor
+        ? [
+            {
+              played: [makeSampleCard('nf1', e1, 7), makeSampleCard('nf2', e1, 7)],
+              held: [makeSampleCard('nf_h1', e2, 4)],
+            },
+            {
+              played: [
+                makeSampleCard('nf3', e1, 2),
+                makeSampleCard('nf4', e1, 5),
+                makeSampleCard('nf5', e1, 7),
+                makeSampleCard('nf6', e1, 9),
+                makeSampleCard('nf7', e1, 10),
+              ],
+              held: [makeSampleCard('nf_h2', e2, 4)],
+            },
+          ]
+        : []),
     ]);
   }
 
@@ -940,6 +959,11 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
   }
 
   if (requiredHands?.includes('straight') || requiredHands?.includes('straight_flush')) {
+    const hasNonStraightFloor = rules.some(
+      (r) =>
+        r.condition?.excludeHandTypes?.includes('straight') ||
+        r.condition?.excludeHandTypes?.includes('straight_flush'),
+    );
     return applyHandSizeConstraints([
       {
         played: [
@@ -951,6 +975,22 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
         ],
         held: [makeSampleCard('h1', el, 9), makeSampleCard('h2', el, 3)],
       },
+      ...(hasNonStraightFloor
+        ? [
+            {
+              played: [makeSampleCard('ns_p1', el, 7, seal), makeSampleCard('ns_p2', el, 7)],
+              held: [makeSampleCard('ns_h1', el, 4), makeSampleCard('ns_h2', altEl, 8)],
+            },
+            {
+              played: [
+                makeSampleCard('ns_t1', el, 8, seal),
+                makeSampleCard('ns_t2', el, 8),
+                makeSampleCard('ns_t3', altEl, 8),
+              ],
+              held: [makeSampleCard('ns_h3', el, 3), makeSampleCard('ns_h4', altEl, 5)],
+            },
+          ]
+        : []),
     ]);
   }
 
@@ -1050,7 +1090,7 @@ export function estimateMidGameStacks(def: WickDefinition): number {
     else if (hook.event === 'on_burn') totalStacks += Math.round(15 / every) * gain; // 前 10 夜累计燃尽 ~15 张
     else if (hook.event === 'on_crit') totalStacks += Math.round(120 / every) * gain; // 前 10 夜 ~120 次法术暴击
     else if (hook.event === 'on_chain') totalStacks += Math.round(100 / every) * gain; // 前 10 夜 ~100 次雷连锁（CardEngine.cast 实时自闭环驱动）
-    else if (hook.event === 'on_cast') totalStacks += Math.round(20 / every) * gain; // 前 10 夜 ~20 次合资格法术施放（CardEngine.cast 自闭环驱动）
+    else if (hook.event === 'on_cast') totalStacks += Math.round(48 / every) * gain; // 前 10 夜 ~48 次合资格法术施放（CardEngine.cast 自闭环驱动）
   }
   return totalStacks;
 }

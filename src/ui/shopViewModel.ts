@@ -23,7 +23,7 @@ import {
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { collectHandEvalOptions } from '../sim/cards/handEvaluator';
-import { countEquippedSects, countTwinWicks } from '../sim/cards/scoring';
+import { countEquippedSects, countTwinWicks, resolveHandPowerMult } from '../sim/cards/scoring';
 import type {
   ActiveWaxSeal,
   HandEvalOptions,
@@ -158,11 +158,17 @@ export interface ManualPackChoiceViewModel {
   readonly chipsPerLevel: number;
   readonly multPerLevel: number;
   readonly growthText: string;
-  /** 升级前后牌型基础分（筹码 × 倍率）与百分比增幅 */
+  /** 升级前后按 scoring.ts 实时口径（含牌型终乘威能、5 杂临时 +1 级与异象倍率）计算的牌型基础分与百分比增幅 */
   readonly currentBaseScore: number;
   readonly nextBaseScore: number;
   readonly baseScoreGainPct: number;
   readonly baseScoreJumpText: string;
+  /** 牌型终乘威能系数（散牌按单张 0.30 计；对子 1.10 → 五条 2.20） */
+  readonly handPowerMult: number;
+  /** 5 杂门派基石「墨海通玄」带来的临时牌型等级加成（0 或 1） */
+  readonly tempLevelBonus: number;
+  /** 每日异象（如「赤月焚纸」）附加的全局牌型基础倍率 */
+  readonly baseMultBonus: number;
   /** 传入当前牌组时，基于真实牌库结构与规则灯芯给出的 1 行适性评语 */
   readonly deckFitHint?: string;
   readonly deckFitTone?: ManualDeckFitTone;
@@ -1683,6 +1689,7 @@ export function buildManualPackChoicesViewModel(
   wicks?: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
   deck?: readonly Card[],
+  allHandBaseMultBonus = 0,
 ): readonly ManualPackChoiceViewModel[] {
   const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
   const buildProfile =
@@ -1690,6 +1697,12 @@ export function buildManualPackChoicesViewModel(
   const coreHandSet = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
   const hasDeck = Boolean(deck && deck.length > 0);
   const evalOpts = wicks && wicks.length > 0 ? collectHandEvalOptions(wicks, wickCatalog) : {};
+  const tempLevelBonus =
+    wicks && wicks.length > 0 && countEquippedSects(wicks, wickCatalog).misc >= 5 ? 1 : 0;
+  const baseMultBonus =
+    Number.isFinite(allHandBaseMultBonus) && allHandBaseMultBonus > 0
+      ? Math.floor(allHandBaseMultBonus)
+      : 0;
   const rankDist = hasDeck ? buildDeckRankDistributionView(deck!, wicks, wickCatalog) : null;
   const elementCounts: Record<ElementType, number> = {
     ember: 0,
@@ -1715,19 +1728,28 @@ export function buildManualPackChoicesViewModel(
     const base = HAND_BASE_STATS[handType];
     const currentLevel = Math.max(1, Math.floor(manualLevels[handType] ?? 1));
     const nextLevel = currentLevel + levelsPerPick;
-    const currentChips = base.baseChips + (currentLevel - 1) * base.chipsPerLevel;
-    const currentMult = base.baseMult + (currentLevel - 1) * base.multPerLevel;
+    const effectiveCurrentOffset = currentLevel - 1 + tempLevelBonus;
+    const currentChips = base.baseChips + effectiveCurrentOffset * base.chipsPerLevel;
+    const currentMult =
+      base.baseMult + baseMultBonus + effectiveCurrentOffset * base.multPerLevel;
     const deltaChips = base.chipsPerLevel * levelsPerPick;
     const deltaMult = base.multPerLevel * levelsPerPick;
     const nextChips = currentChips + deltaChips;
     const nextMult = currentMult + deltaMult;
-    const currentBaseScore = currentChips * currentMult;
-    const nextBaseScore = nextChips * nextMult;
+    const handPowerMult = resolveHandPowerMult(handType, 1, base.handPowerMult);
+    const currentBaseScore = Math.round(currentChips * Math.max(1, currentMult * handPowerMult));
+    const nextBaseScore = Math.round(nextChips * Math.max(1, nextMult * handPowerMult));
     const baseScoreGainPct =
       currentBaseScore > 0
         ? Math.round(((nextBaseScore - currentBaseScore) / currentBaseScore) * 100)
         : 0;
-    const baseScoreJumpText = `基础分 ${currentBaseScore} → ${nextBaseScore}（+${baseScoreGainPct}%）`;
+    const powerNote =
+      handType === 'high_card'
+        ? ` · 单张×${handPowerMult}`
+        : handPowerMult !== 1
+          ? ` · ×${handPowerMult}威能`
+          : '';
+    const baseScoreJumpText = `基础分 ${currentBaseScore} → ${nextBaseScore}（+${baseScoreGainPct}%${powerNote}）`;
     const growthText =
       levelsPerPick > 1
         ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
@@ -1758,6 +1780,9 @@ export function buildManualPackChoicesViewModel(
       nextBaseScore,
       baseScoreGainPct,
       baseScoreJumpText,
+      handPowerMult,
+      tempLevelBonus,
+      baseMultBonus,
       ...(fit ? { deckFitHint: fit.hint, deckFitTone: fit.tone } : {}),
       ...(isBuildCore
         ? { isBuildCore: true, buildBadge: buildProfile!.summaryBadge }
@@ -2786,34 +2811,85 @@ function canTwoRulesCoTrigger(
     allowedFusions = [...f2];
   }
 
-  if (requiresFusion) {
-    const fusableHands = commonHands.filter((h) => canHandTypeTriggerFusion(h, evalOptions));
-    if (fusableHands.length === 0) {
-      return false;
-    }
+  const fusableHands = requiresFusion
+    ? commonHands.filter((h) => canHandTypeTriggerFusion(h, evalOptions))
+    : commonHands;
+  if (requiresFusion && fusableHands.length === 0) {
+    return false;
   }
 
   // 特定融合元素与 spellElements / scoringContainsElement 兼容性检查
   if (allowedFusions !== null) {
-    const checkElementsAgainstFusions = (reqEls: readonly ElementType[] | undefined): boolean => {
-      if (!reqEls || reqEls.length === 0) return true;
-      const reqSet = new Set<ElementType>(reqEls);
-      return allowedFusions!.some((ft) => {
-        const pair = FUSION_META[ft]?.elements;
-        return Boolean(pair && (reqSet.has(pair[0]) || reqSet.has(pair[1])));
+    const sEl1 = c1?.scoringContainsElement;
+    const sEl2 = c2?.scoringContainsElement;
+    const hasCompatibleFusion = allowedFusions.some((ft) => {
+      const pair = FUSION_META[ft]?.elements;
+      if (!pair) return false;
+      const pairSet = new Set<ElementType>(pair);
+      if (c1?.spellElements?.length && !c1.spellElements.some((el) => pairSet.has(el))) {
+        return false;
+      }
+      if (c2?.spellElements?.length && !c2.spellElements.some((el) => pairSet.has(el))) {
+        return false;
+      }
+      const needExtra1 = sEl1 !== undefined && !pairSet.has(sEl1);
+      const needExtra2 = sEl2 !== undefined && !pairSet.has(sEl2);
+      const extraCardsNeeded =
+        needExtra1 && needExtra2 ? (sEl1 === sEl2 ? 1 : 2) : needExtra1 || needExtra2 ? 1 : 0;
+      if (extraCardsNeeded === 0) {
+        return true;
+      }
+      return fusableHands.some((h) => {
+        const baseFusionCards = h === 'pair' && evalOptions.allowPairFusion ? 2 : 4;
+        const maxScoringCards =
+          evalOptions.allCardsScore === true
+            ? 5
+            : h === 'pair'
+              ? 2
+              : h === 'two_pair' || h === 'four_of_a_kind'
+                ? 4
+                : 5;
+        return baseFusionCards + extraCardsNeeded <= maxScoringCards;
       });
-    };
-    if (
-      !checkElementsAgainstFusions(c1?.spellElements) ||
-      !checkElementsAgainstFusions(c2?.spellElements)
-    ) {
+    });
+    if (!hasCompatibleFusion) {
       return false;
     }
-  } else if (forbidsFusion && c1?.spellElements?.length && c2?.spellElements?.length) {
-    // 非融合法术仅具单一主元素：两规则 spellElements 若无交集则不可能共发
-    const s1 = new Set<ElementType>(c1.spellElements);
-    if (!c2.spellElements.some((el) => s1.has(el))) {
-      return false;
+  } else if (forbidsFusion) {
+    if (c1?.spellElements?.length && c2?.spellElements?.length) {
+      // 非融合法术仅具单一主元素：两规则 spellElements 若无交集则不可能共发
+      const s1 = new Set<ElementType>(c1.spellElements);
+      if (!c2.spellElements.some((el) => s1.has(el))) {
+        return false;
+      }
+    }
+    // 若共同牌型全是 5 张纯同元素牌型（非减门同素），全成牌仅含单一元素，spellElements 与 scoringContainsElement 必须兼容
+    const allPureFlush =
+      evalOptions.allCardsScore !== true &&
+      (evalOptions.flushMinCards ?? 5) >= 5 &&
+      commonHands.every((h) => h === 'flush' || h === 'straight_flush');
+    if (allPureFlush) {
+      if (
+        c1?.spellElements?.length &&
+        c2?.scoringContainsElement &&
+        !c1.spellElements.includes(c2.scoringContainsElement)
+      ) {
+        return false;
+      }
+      if (
+        c2?.spellElements?.length &&
+        c1?.scoringContainsElement &&
+        !c2.spellElements.includes(c1.scoringContainsElement)
+      ) {
+        return false;
+      }
+      if (
+        c1?.scoringContainsElement &&
+        c2?.scoringContainsElement &&
+        c1.scoringContainsElement !== c2.scoringContainsElement
+      ) {
+        return false;
+      }
     }
   }
 
@@ -2902,6 +2978,114 @@ function hasCompatibleMulBeforeAddPair(
   return false;
 }
 
+function estimateRuleMultParams(
+  rule: WickScoringRule,
+  wick: WickState,
+  distinctSectCount: number,
+  emptySlots: number,
+): { readonly addMult: number; readonly mulMult: number } {
+  let addMult = rule.addMult !== undefined && Number.isFinite(rule.addMult) && rule.addMult > 0 ? rule.addMult : 0;
+  let mulMult = rule.mulMult !== undefined && Number.isFinite(rule.mulMult) && rule.mulMult > 0 ? rule.mulMult : 1;
+
+  const dyn = rule.dynamic;
+  if (dyn) {
+    let units = 1;
+    switch (dyn.kind) {
+      case 'per_stack':
+        units = wick.stacks > 0 ? wick.stacks : 5;
+        break;
+      case 'per_empty_wick_slot':
+        units = Math.max(0, emptySlots);
+        break;
+      case 'per_distinct_sect':
+        units = Math.max(1, distinctSectCount);
+        break;
+      case 'per_burned_this_night':
+        units = 4;
+        break;
+      case 'per_non_scoring_card':
+        units = 2;
+        break;
+      case 'per_ink_drops':
+        units = 5;
+        break;
+      default:
+        units = 1;
+        break;
+    }
+    const dynMax = 'max' in dyn ? dyn.max : undefined;
+    const cap = (raw: number): number =>
+      dynMax !== undefined && Number.isFinite(dynMax) && dynMax > 0 ? Math.min(raw, dynMax) : raw;
+    if ('addMult' in dyn && dyn.addMult !== undefined && dyn.addMult > 0) {
+      addMult += cap(units * dyn.addMult);
+    }
+    if ('mulMultStep' in dyn && dyn.mulMultStep !== undefined && dyn.mulMultStep > 0) {
+      mulMult *= 1 + cap(units * dyn.mulMultStep);
+    }
+  }
+
+  return { addMult, mulMult };
+}
+
+function isWickPairInvertedInPhase(
+  leftWick: WickState,
+  leftDef: WickDefinition | undefined,
+  leftTier: 0 | 1 | 2,
+  rightWick: WickState,
+  rightDef: WickDefinition | undefined,
+  rightTier: 0 | 1 | 2,
+  phase: WickScoringPhaseKey,
+  evalOptions: HandEvalOptions,
+  emptySlots: number,
+  distinctSectCount: number,
+): boolean {
+  if (leftTier < rightTier) {
+    return false;
+  }
+  if (leftTier > rightTier) {
+    return hasCompatibleMulBeforeAddPair(leftDef, rightDef, phase, evalOptions, emptySlots);
+  }
+  // 同为纯 +倍(0) 或纯 ×倍(2) 满足交换律；仅同为 +/×倍(1) 混合型需按精确仿射净增伤 delta = aR*mR*(mL-1) - aL*mL*(mR-1) 判序
+  if (leftTier !== 1 || !leftDef?.scoringRules || !rightDef?.scoringRules) {
+    return false;
+  }
+  const leftRules = leftDef.scoringRules.filter(
+    (r) =>
+      r.phase === phase &&
+      isScoringRuleEffectiveForShopWicks(r, evalOptions, emptySlots) &&
+      (ruleProvidesAddMult(r) || ruleProvidesMulMult(r)),
+  );
+  const rightRules = rightDef.scoringRules.filter(
+    (r) =>
+      r.phase === phase &&
+      isScoringRuleEffectiveForShopWicks(r, evalOptions, emptySlots) &&
+      (ruleProvidesAddMult(r) || ruleProvidesMulMult(r)),
+  );
+  if (leftRules.length === 0 || rightRules.length === 0) {
+    return false;
+  }
+  let posGain = 0;
+  let negLoss = 0;
+  for (let i = 0; i < leftRules.length; i++) {
+    const rL = leftRules[i]!;
+    const pL = estimateRuleMultParams(rL, leftWick, distinctSectCount, emptySlots);
+    for (let j = 0; j < rightRules.length; j++) {
+      const rR = rightRules[j]!;
+      if (!canTwoRulesCoTrigger(rL, rR, phase, evalOptions)) {
+        continue;
+      }
+      const pR = estimateRuleMultParams(rR, rightWick, distinctSectCount, emptySlots);
+      const delta = pR.addMult * pR.mulMult * (pL.mulMult - 1) - pL.addMult * pL.mulMult * (pR.mulMult - 1);
+      if (delta > 1e-6) {
+        posGain += delta;
+      } else if (delta < -1e-6) {
+        negLoss += -delta;
+      }
+    }
+  }
+  return posGain > 1e-6 && posGain > negLoss * 1.5 + 1e-6;
+}
+
 function formatWickTierShort(tier: 0 | 1 | 2): string {
   if (tier === 0) return '+倍';
   if (tier === 1) return '+/×倍';
@@ -2913,6 +3097,7 @@ function countSamePhaseOrderInversions(
   wickCatalog: Readonly<Record<string, WickDefinition>>,
   evalOptions: HandEvalOptions,
   emptySlots: number,
+  distinctSectCount: number,
 ): number {
   let total = 0;
   for (let p = 0; p < WICK_ORDER_PHASES.length; p++) {
@@ -2929,8 +3114,18 @@ function countSamePhaseOrderInversions(
         if (
           tj !== null &&
           tj !== undefined &&
-          ti > tj &&
-          hasCompatibleMulBeforeAddPair(defs[i], defs[j], phase, evalOptions, emptySlots)
+          isWickPairInvertedInPhase(
+            wicks[i]!,
+            defs[i],
+            ti,
+            wicks[j]!,
+            defs[j],
+            tj,
+            phase,
+            evalOptions,
+            emptySlots,
+            distinctSectCount,
+          )
         ) {
           total += 1;
         }
@@ -2943,6 +3138,7 @@ function countSamePhaseOrderInversions(
 /**
  * 严格遵循 `scoring.ts` 三阶段从左到右结算规则与规则级同发兼容性的灯芯顺位诊断器（纯函数）：
  * - 仅在同一结算阶段（`on_score` / `on_held_card` / `on_card_scored`）内比较 `+倍`(0) < `+/×倍`(1) < `×倍`(2)，
+ *   并对同为 `+/×倍` 混合型灯芯按精确仿射增伤 `aR*mR*(mL-1) - aL*mL*(mR-1)` 判序，
  *   且逐条校验有效乘算/加法规则存在真实同发出牌交集（杜绝跨阶段、互斥融合/牌型、满槽空壳灯等零增益误报）；
  * - 若存在真实增伤逆序，返回 1 句面向玩家的增伤提示与与 `reorderWicks` 严格兼容的最少移位序列。
  */
@@ -2957,11 +3153,13 @@ export function analyzeWickOrderOptimization(
 
   const evalOptions = collectHandEvalOptions(clamped, wickCatalog);
   const emptySlots = Math.max(0, MAX_WICK_SLOTS - clamped.length);
+  const distinctSectCount = new Set(clamped.map((w) => w.sect)).size;
   const initialInversions = countSamePhaseOrderInversions(
     clamped,
     wickCatalog,
     evalOptions,
     emptySlots,
+    distinctSectCount,
   );
   if (initialInversions === 0) {
     return null;
@@ -2989,8 +3187,18 @@ export function analyzeWickOrderOptimization(
         if (
           tj !== null &&
           tj !== undefined &&
-          ti > tj &&
-          hasCompatibleMulBeforeAddPair(defs[i], defs[j], phase, evalOptions, emptySlots)
+          isWickPairInvertedInPhase(
+            clamped[i]!,
+            defs[i],
+            ti,
+            clamped[j]!,
+            defs[j],
+            tj,
+            phase,
+            evalOptions,
+            emptySlots,
+            distinctSectCount,
+          )
         ) {
           primaryPhase = phase;
           primaryPhaseLabel = label;
@@ -3031,6 +3239,7 @@ export function analyzeWickOrderOptimization(
           wickCatalog,
           evalOptions,
           emptySlots,
+          distinctSectCount,
         );
         const dist = Math.abs(from - to);
         if (
@@ -3059,6 +3268,10 @@ export function analyzeWickOrderOptimization(
 
   const leftWickName = wickCatalog[clamped[leftIdx]!.id]?.name ?? clamped[leftIdx]!.id;
   const rightWickName = wickCatalog[clamped[rightIdx]!.id]?.name ?? clamped[rightIdx]!.id;
+  const tipText =
+    leftTier === 1 && rightTier === 1
+      ? `将「${rightWickName}」(先加更优)移至「${leftWickName}」(高乘区)左侧`
+      : `将「${rightWickName}」(${formatWickTierShort(rightTier)})移至「${leftWickName}」(${formatWickTierShort(leftTier)})左侧`;
 
   return {
     phase: primaryPhase,
@@ -3067,7 +3280,7 @@ export function analyzeWickOrderOptimization(
     leftWickName,
     rightSlotIndex: rightIdx,
     rightWickName,
-    tipText: `将「${rightWickName}」(${formatWickTierShort(rightTier)})移至「${leftWickName}」(${formatWickTierShort(leftTier)})左侧`,
+    tipText,
     moves,
   };
 }

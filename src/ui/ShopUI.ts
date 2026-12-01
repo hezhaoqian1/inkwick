@@ -7,6 +7,7 @@ import {
   WAX_SEAL_ORDER,
   WICKS_BY_ID,
 } from '../data';
+import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import type { ActiveWaxSeal } from '../sim/cards/types';
 import {
   ELEMENTS,
@@ -192,6 +193,7 @@ export class ShopUI {
   private baseInkBalanceText = '';
   private baseInterestPillText = '';
   private baseInterestIsMax = false;
+  private baseInterestIsFinal = false;
   private hoveredEconomyDelta: ShopEconomyDeltaInput | null = null;
   private weaponGridEl: HTMLDivElement | null = null;
   private weaponSlotEls: {
@@ -917,8 +919,8 @@ export class ShopUI {
         'is-econ-boss-eve',
         'is-econ-gain',
         'is-econ-keep',
-        'is-econ-final',
       );
+      pillEl.classList.toggle('is-econ-final', this.baseInterestIsFinal);
       pillEl.classList.toggle('is-max', this.baseInterestIsMax);
       return;
     }
@@ -1033,21 +1035,24 @@ export class ShopUI {
     const inkValSpan = createEl(doc, 'span', undefined, baseInkText);
     inkBalance.append(createIconSpan(doc, renderInkDropSvg(18)), inkValSpan);
 
-    const wickBonusNote = economy.wickBonusInk > 0 ? ` · 商灯 +${economy.wickBonusInk}` : '';
-    const isMaxInterest = interestCap > 0 && economy.interestEarned >= interestCap;
-    const baseInterestText = `第 ${nextNight} 夜战后息 +${economy.interestEarned}${wickBonusNote}`;
-    const interestPill = createEl(
-      doc,
-      'span',
-      `iw-interest-pill${isMaxInterest ? ' is-max' : ''}`,
-      baseInterestText,
-    );
     const idleEconPreview = previewShopEconomyDelta(state, player, { inkDelta: 0 }, WICKS_BY_ID);
+    const wickBonusNote = economy.wickBonusInk > 0 ? ` · 商灯 +${economy.wickBonusInk}` : '';
+    const isFinalShop = idleEconPreview.isFinalShop;
+    const isMaxInterest = !isFinalShop && interestCap > 0 && economy.interestEarned >= interestCap;
+    const baseInterestText = isFinalShop
+      ? '终夜最后一市（免留息）'
+      : interestCap === 0
+        ? `本局无利息${wickBonusNote}`
+        : `第 ${nextNight} 夜战后息 +${economy.interestEarned}${wickBonusNote}`;
+    const interestPillClass = isFinalShop
+      ? 'iw-interest-pill is-econ-final'
+      : `iw-interest-pill${isMaxInterest ? ' is-max' : ''}`;
+    const interestPill = createEl(doc, 'span', interestPillClass, baseInterestText);
     const facelessHint =
       economy.walkerInkLoss > 0
         ? `（无面伶战后按届时余墨先失 3%，按当前余墨计约失 ${economy.walkerInkLoss} 墨）`
         : '';
-    if (idleEconPreview.isFinalShop) {
+    if (isFinalShop) {
       interestPill.title = `本夜利息已于进店前入账；本市为第 ${nextNight} 夜终夜决战前最后一市，无需留息`;
     } else if (interestCap === 0) {
       interestPill.title = `本夜利息已于进店前入账；本局无利息${facelessHint}`;
@@ -1067,6 +1072,7 @@ export class ShopUI {
     this.baseInkBalanceText = baseInkText;
     this.baseInterestPillText = baseInterestText;
     this.baseInterestIsMax = isMaxInterest;
+    this.baseInterestIsFinal = isFinalShop;
 
     const nextBtn = createEl(
       doc,
@@ -2201,22 +2207,32 @@ export class ShopUI {
     const manualBlock = createEl(doc, 'div', 'iw-overview-block');
     const buildProfile = deriveBuildTargetProfile(player.wicks);
     const coreManualTypes = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
-    manualBlock.appendChild(
-      makeSubtitle(
-        '十牌型诀谱等级',
-        buildProfile ? `当前构筑 · ${buildProfile.summaryBadge}` : '牌型升级常驻',
-      ),
-    );
+    const miscTempBonus = countEquippedSects(player.wicks, WICKS_BY_ID).misc >= 5 ? 1 : 0;
+    const allHandBaseMultBonus =
+      state.allHandBaseMultBonus !== undefined &&
+      Number.isFinite(state.allHandBaseMultBonus) &&
+      state.allHandBaseMultBonus > 0
+        ? Math.floor(state.allHandBaseMultBonus)
+        : 0;
+    const manualSubtitleRight = buildProfile
+      ? `当前构筑 · ${buildProfile.summaryBadge}${miscTempBonus > 0 ? ' · 全+1级' : ''}`
+      : miscTempBonus > 0
+        ? '墨海通玄 · 全牌型临时 +1 级'
+        : '牌型升级常驻';
+    manualBlock.appendChild(makeSubtitle('十牌型诀谱等级', manualSubtitleRight));
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
       const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
+      const effLv = lv + miscTempBonus;
       const meta = HAND_BASE_STATS[h];
-      const chips = meta.baseChips + (lv - 1) * meta.chipsPerLevel;
-      const mult = meta.baseMult + (lv - 1) * meta.multPerLevel;
+      const chips = meta.baseChips + (effLv - 1) * meta.chipsPerLevel;
+      const mult = meta.baseMult + allHandBaseMultBonus + (effLv - 1) * meta.multPerLevel;
+      const powerMult = resolveHandPowerMult(h, 1, meta.handPowerMult);
+      const baseScore = Math.round(chips * Math.max(1, mult * powerMult));
       const isCore = Boolean(coreManualTypes?.has(h));
       const cellClass = [
         'iw-manual-cell',
-        lv > 1 ? 'is-upgraded' : '',
+        lv > 1 || miscTempBonus > 0 ? 'is-upgraded' : '',
         isCore ? 'is-build-core' : '',
         this.recentlyUpgradedManuals.has(h) ? 'is-just-upgraded' : '',
       ]
@@ -2224,7 +2240,13 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
-      cell.title = `${meta.name} Lv.${lv} · 基础 ${chips}筹 × ${mult}倍 ｜ ${meta.description}`;
+      const lvTag = miscTempBonus > 0 ? `Lv.${lv}+${miscTempBonus}` : `Lv.${lv}`;
+      const powerHint =
+        h === 'high_card'
+          ? ` × ${powerMult}单张威能（基分 ${baseScore}，保底1×，5张解封×1.0）`
+          : ` × ${powerMult}威能（基分 ${baseScore}）`;
+      const anomalyHint = allHandBaseMultBonus > 0 ? `（含异象+${allHandBaseMultBonus}倍）` : '';
+      cell.title = `${meta.name} ${lvTag}${miscTempBonus > 0 ? '（墨海通玄）' : ''} · 基础 ${chips}筹 × ${mult}倍${anomalyHint}${powerHint} ｜ ${meta.description}`;
       const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
       nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
       if (isCore) {
@@ -2232,7 +2254,7 @@ export class ShopUI {
         coreTag.title = `契合当前构筑：${buildProfile!.summaryBadge}`;
         nameGroup.appendChild(coreTag);
       }
-      cell.append(nameGroup, createEl(doc, 'span', undefined, `Lv.${lv}`));
+      cell.append(nameGroup, createEl(doc, 'span', undefined, lvTag));
       manualGrid.appendChild(cell);
     }
     manualBlock.appendChild(manualGrid);
@@ -2537,6 +2559,7 @@ export class ShopUI {
       player.wicks,
       WICKS_BY_ID,
       player.deck,
+      state.allHandBaseMultBonus ?? 0,
     );
 
     for (const choice of choiceVms) {
@@ -2557,13 +2580,17 @@ export class ShopUI {
         }
         handGroup.appendChild(coreTag);
       }
+      const levelJumpLabel =
+        choice.tempLevelBonus > 0
+          ? `Lv.${choice.currentLevel}(+${choice.tempLevelBonus}) → Lv.${choice.nextLevel}(+${choice.tempLevelBonus})`
+          : `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`;
       cardHead.append(
         handGroup,
         createEl(
           doc,
           'span',
           `iw-manual-scroll-lv${levelsPerPick > 1 ? ' is-double-level' : ''}`,
-          `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`,
+          levelJumpLabel,
         ),
       );
 

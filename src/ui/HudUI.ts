@@ -1,5 +1,6 @@
 import { HAND_BASE_STATS, PLAYER_STAT_BOUNDS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
+import { countEquippedSects } from '../sim/cards/scoring';
 import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
@@ -375,37 +376,52 @@ export class HudUI {
           const w = wicks[i]!;
           wickKey += i > 0 ? `,${w.id}` : w.id;
         }
-        const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${state.walkerId}|${state.maxInterestOverride ?? ''}|${wickKey}`;
+        const isFinalNight = state.night >= (state.maxNights ?? MAX_NIGHTS);
+        const interestKey = `${Math.max(0, Math.floor(state.inkDrops))}|${state.night}|${isFinalNight ? 1 : 0}|${state.walkerId}|${state.maxInterestOverride ?? ''}|${wickKey}`;
         if (interestKey !== this.lastInterestKey) {
           this.lastInterestKey = interestKey;
-          const econ = settleNightEndEconomy(
-            state.inkDrops,
-            state.night,
-            state.walkerId,
-            wicks,
-            WICKS_BY_ID,
-            state.maxInterestOverride,
-          );
-          const interestCap = computeNightInterest(10_000, state.walkerId, state.maxInterestOverride);
-          const interestText =
-            econ.wickBonusInk > 0
-              ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
-              : `下夜利息 +${econ.interestEarned}`;
+          let interestText: string;
+          let interestTitle: string;
+          let isMaxed: boolean;
+          if (isFinalNight) {
+            interestText = '终夜决战';
+            interestTitle = '本夜为终夜决战，胜负已定无需留息';
+            isMaxed = false;
+          } else {
+            const econ = settleNightEndEconomy(
+              state.inkDrops,
+              state.night,
+              state.walkerId,
+              wicks,
+              WICKS_BY_ID,
+              state.maxInterestOverride,
+            );
+            const interestCap = computeNightInterest(10_000, state.walkerId, state.maxInterestOverride);
+            if (interestCap === 0) {
+              interestText =
+                econ.wickBonusInk > 0 ? `本局无利息 · 商灯 +${econ.wickBonusInk}` : '本局无利息';
+              interestTitle = '本局无利息';
+              isMaxed = false;
+            } else {
+              interestText =
+                econ.wickBonusInk > 0
+                  ? `下夜利息 +${econ.interestEarned} · 商灯 +${econ.wickBonusInk}`
+                  : `下夜利息 +${econ.interestEarned}`;
+              interestTitle =
+                econ.walkerInkLoss > 0
+                  ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按届时总墨滴（含本夜战斗掉落）计息（上限 +${interestCap}）`
+                  : `按夜末总墨滴（含本夜战斗掉落）每 25 墨 +1 利息（上限 +${interestCap}）`;
+              isMaxed = econ.interestEarned >= interestCap;
+            }
+          }
           if (interestText !== this.lastInterestText) {
             this.lastInterestText = interestText;
             this.interestEl.textContent = interestText;
           }
-          const interestTitle =
-            interestCap === 0
-              ? '本局无利息'
-              : econ.walkerInkLoss > 0
-                ? `无面伶夜末先失 ${econ.walkerInkLoss} 墨后按届时总墨滴（含本夜战斗掉落）计息（上限 +${interestCap}）`
-                : `按夜末总墨滴（含本夜战斗掉落）每 25 墨 +1 利息（上限 +${interestCap}）`;
           if (interestTitle !== this.lastInterestTitle) {
             this.lastInterestTitle = interestTitle;
             this.interestEl.title = interestTitle;
           }
-          const isMaxed = interestCap > 0 && econ.interestEarned >= interestCap;
           if (isMaxed !== this.lastInterestMaxed) {
             this.lastInterestMaxed = isMaxed;
             this.interestEl.classList.toggle('is-max', isMaxed);
@@ -639,23 +655,39 @@ export class HudUI {
     sectSec.appendChild(sectList);
 
     // 4. 已升级诀谱
-    const manualSec = makeSection('已升级诀谱');
+    const miscTempBonus = countEquippedSects(wicks, WICKS_BY_ID).misc >= 5 ? 1 : 0;
+    const manualSec = makeSection(
+      miscTempBonus > 0 ? '已升级诀谱（墨海通玄：全+1级）' : '已升级诀谱',
+    );
     const manualList = createEl(doc, 'div', 'iw-drawer-list');
     const upgradedHands = HAND_TYPES_ASCENDING.filter((h) => (state.manualLevels?.[h] ?? 1) > 1);
     if (upgradedHands.length === 0) {
-      manualList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '全部牌型均为 Lv.1'));
+      manualList.appendChild(
+        createEl(
+          doc,
+          'div',
+          'iw-drawer-row-muted',
+          miscTempBonus > 0 ? '全牌型基础 Lv.1（墨海通玄临时 +1 级）' : '全部牌型均为 Lv.1',
+        ),
+      );
     } else {
       for (const h of upgradedHands) {
         const entry = HAND_BASE_STATS[h];
         const lv = state.manualLevels?.[h] ?? 1;
+        const effLv = lv + miscTempBonus;
         const row = createEl(doc, 'div', 'iw-drawer-row');
         row.append(
-          createEl(doc, 'span', undefined, `${entry.name} Lv.${lv}`),
+          createEl(
+            doc,
+            'span',
+            undefined,
+            miscTempBonus > 0 ? `${entry.name} Lv.${lv}+${miscTempBonus}` : `${entry.name} Lv.${lv}`,
+          ),
           createEl(
             doc,
             'span',
             'iw-drawer-row-muted',
-            `${entry.baseChips + (lv - 1) * entry.chipsPerLevel}×${entry.baseMult + (lv - 1) * entry.multPerLevel}`,
+            `${entry.baseChips + (effLv - 1) * entry.chipsPerLevel}×${entry.baseMult + (effLv - 1) * entry.multPerLevel}`,
           ),
         );
         manualList.appendChild(row);

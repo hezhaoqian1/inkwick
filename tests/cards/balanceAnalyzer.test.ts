@@ -1915,5 +1915,65 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(compScan.overpoweredWickIds).toContain('w_test_op_pairfusion_low');
     expect(compScan.overpoweredWickIds).toContain('w_test_op_straight4_low');
     expect(compScan.overpoweredWickIds).toContain('w_test_op_even_after0');
+
+    // 红队 P1-5 回归：专属融合+非融合保底（requiresFusion:false）与顺子+非顺保底（excludeHandTypes）
+    // 均已纳入 buildTailoredScenariosForWick 扫描样本，超模保底规则必被精准抓出
+    const floorOpCatalog = [
+      ...WICKS,
+      {
+        id: 'w_test_op_nonfusion_floor',
+        name: '测试非融合保底超模',
+        sect: 'ember' as const,
+        secondarySect: 'thunder' as const,
+        rarity: 'rare' as const,
+        category: 'mul_mult' as const,
+        price: 26,
+        shortEffect: '测试',
+        description: '测试 requiresFusion:false 保底超模探针',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { requiresFusion: true, fusionTypes: ['ember_thunder' as const] },
+            mulMult: 1.2,
+          },
+          {
+            phase: 'on_score' as const,
+            condition: { requiresFusion: false, minScoringCards: 2, spellElements: ['ember' as const, 'thunder' as const] },
+            mulMult: 25,
+          },
+        ],
+      },
+      {
+        id: 'w_test_op_nonstraight_floor',
+        name: '测试非顺保底超模',
+        sect: 'thunder' as const,
+        rarity: 'legendary' as const,
+        category: 'mul_mult' as const,
+        price: 38,
+        shortEffect: '测试',
+        description: '测试 excludeHandTypes 保底超模探针',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score' as const,
+            condition: { handTypes: ['straight' as const, 'straight_flush' as const] },
+            mulMult: 1.1,
+          },
+          {
+            phase: 'on_score' as const,
+            condition: {
+              scoringContainsElement: 'thunder' as const,
+              minScoringCards: 2,
+              excludeHandTypes: ['straight' as const, 'straight_flush' as const],
+            },
+            mulMult: 25,
+          },
+        ],
+      },
+    ];
+    const floorScan = runWickPowerScan('audit-p1-5-floor-coverage', floorOpCatalog);
+    expect(floorScan.overpoweredWickIds).toContain('w_test_op_nonfusion_floor');
+    expect(floorScan.overpoweredWickIds).toContain('w_test_op_nonstraight_floor');
   });
 });

@@ -4066,16 +4066,23 @@ describe('shop — Track A：前两夜灯芯 minNight 门禁、Shop 2 共鸣桥�
       const deckServices = root.findByClass('iw-deck-services')!;
       expect(deckServices.classList.contains('is-n1-deferred')).toBe(true);
 
-      // 3. 右栏诀谱格挂完整 title（含牌型名、等级、实时筹码×倍率与牌型说明）
+      // 3. 右栏诀谱格挂完整 title（含牌型名、等级、实时筹码×倍率×牌型威能与基分、牌型说明）
       const manualCells = root.findAllByClass('iw-manual-cell');
       const twoPairCell = manualCells.find((el) => el.dataset.handType === 'two_pair')!;
       const twoPairMeta = HAND_BASE_STATS.two_pair;
+      const twoPairChips = twoPairMeta.baseChips + twoPairMeta.chipsPerLevel;
+      const twoPairMult = twoPairMeta.baseMult + twoPairMeta.multPerLevel;
+      const twoPairBaseScore = Math.round(twoPairChips * Math.max(1, twoPairMult * twoPairMeta.handPowerMult));
       expect(twoPairCell.title).toBe(
-        `两对 Lv.2 · 基础 ${twoPairMeta.baseChips + twoPairMeta.chipsPerLevel}筹 × ${twoPairMeta.baseMult + twoPairMeta.multPerLevel}倍 ｜ ${twoPairMeta.description}`,
+        `两对 Lv.2 · 基础 ${twoPairChips}筹 × ${twoPairMult}倍 × ${twoPairMeta.handPowerMult}威能（基分 ${twoPairBaseScore}） ｜ ${twoPairMeta.description}`,
       );
       const fullHouseCell = manualCells.find((el) => el.dataset.handType === 'full_house')!;
+      const fullHouseMeta = HAND_BASE_STATS.full_house;
+      const fullHouseBaseScore = Math.round(
+        fullHouseMeta.baseChips * Math.max(1, fullHouseMeta.baseMult * fullHouseMeta.handPowerMult),
+      );
       expect(fullHouseCell.title).toBe(
-        `葫芦 Lv.1 · 基础 ${HAND_BASE_STATS.full_house.baseChips}筹 × ${HAND_BASE_STATS.full_house.baseMult}倍 ｜ ${HAND_BASE_STATS.full_house.description}`,
+        `葫芦 Lv.1 · 基础 ${fullHouseMeta.baseChips}筹 × ${fullHouseMeta.baseMult}倍 × ${fullHouseMeta.handPowerMult}威能（基分 ${fullHouseBaseScore}） ｜ ${fullHouseMeta.description}`,
       );
 
       // 点击「收起 ×」后 is-n1-deferred 移除

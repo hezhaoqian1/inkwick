@@ -587,9 +587,18 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
         manualLevels: summary.manualLevels,
       };
       hud.update(basePerfState);
-      // maxInterestOverride=0 时利息上限为 0，不应误挂 is-max 金高亮
-      expect(interestEl.textContent).toBe('下夜利息 +0');
+      // maxInterestOverride=0 时显示「本局无利息」且绝不误挂 is-max 金高亮
+      expect(interestEl.textContent).toBe('本局无利息');
       expect(interestEl.classList.contains('is-max')).toBe(false);
+
+      // 终夜（第 20 夜）不再误显示「下夜利息 +5」金色高亮，改为「终夜决战」
+      hud.update({ ...basePerfState, night: 20, maxInterestOverride: undefined });
+      expect(interestEl.textContent).toBe('终夜决战');
+      expect(interestEl.title).toContain('无需留息');
+      expect(interestEl.classList.contains('is-max')).toBe(false);
+      // 切回普通第 12 夜供后续 60Hz 脏键回归继续验证
+      hud.update(basePerfState);
+      expect(interestEl.textContent).toBe('本局无利息');
 
       const firstSecBefore = drawer.children[0]!;
       const titleBefore = drawer.findAll((e) => e.classList.contains('iw-drawer-section-title'))[0]!;

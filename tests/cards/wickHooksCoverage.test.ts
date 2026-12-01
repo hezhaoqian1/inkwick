@@ -957,9 +957,9 @@ describe('P1-4 门禁：全量 40 灯芯 eventHooks 真实运行时覆盖验证�
       expect(rAfterReequip.returnedCardIds).toHaveLength(1);
     }
 
-    // 5. 直接深验 estimateMidGameStacks：覆盖全部 8 个带 eventHooks 灯芯（影随严禁给 120 虚拟层，红莲含 on_burn(15)+on_cast(10)=25 层）
+    // 5. 直接深验 estimateMidGameStacks：覆盖全部 8 个带 eventHooks 灯芯（影随严禁给 120 虚拟层，红莲含 on_burn(15)+on_cast(48/3=16)=31 层）
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_shadow_follow']!)).toBe(0);
-    expect(estimateMidGameStacks(WICKS_BY_ID['wick_crimson_lotus']!)).toBe(25);
+    expect(estimateMidGameStacks(WICKS_BY_ID['wick_crimson_lotus']!)).toBe(31);
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_gleaner']!)).toBe(15);
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_faceless_wick']!)).toBe(10);
     expect(estimateMidGameStacks(WICKS_BY_ID['wick_coil_lantern']!)).toBe(10);
@@ -3100,15 +3100,15 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(poisonRes.steps.filter((s) => s.sourceId === poisonWick.id)).toEqual([]);
   });
 
-  it('红莲灯芯 on_cast 成长闭环：烬对子与≥2伴弃每2发+1层、1-2张单甩/纯霜对0进账、卸载清余数、同ID去重且纳入确定性哈希', () => {
+  it('红莲灯芯 on_cast 成长闭环：烬对子与含烬≥2伴弃每3发+1层、纯非烬3牌伴弃/单甩/纯霜对0进账、卸载清余数、同ID去重且纳入确定性哈希', () => {
     const night1Deck: Card[] = [
-      // 0..1: 烬对子
+      // 0..1: 烬对子（合资格 #1）
       { id: 'cl_e6a', element: 'ember', rank: 6, seal: 'none' },
       { id: 'cl_e6b', element: 'ember', rank: 6, seal: 'none' },
       // 2..3: 纯霜对子（不应推进）
       { id: 'cl_f5a', element: 'frost', rank: 5, seal: 'none' },
       { id: 'cl_f5b', element: 'frost', rank: 5, seal: 'none' },
-      // 4..6: 3张散牌（含2张伴弃，应推进）
+      // 4..6: 纯非烬 3 张散牌（含 2 张伴弃但无烬牌，严禁非烬卡组白嫖！）
       { id: 'cl_s9', element: 'shadow', rank: 9, seal: 'none' },
       { id: 'cl_t3', element: 'thunder', rank: 3, seal: 'none' },
       { id: 'cl_f1', element: 'frost', rank: 1, seal: 'none' },
@@ -3141,7 +3141,7 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
 
     const findIdx = (id: string) => engine.getHand().findIndex((c) => c.id === id);
 
-    // 1. 单张烬牌与纯霜对子均不推进计数器
+    // 1. 单张烬牌、纯霜对子、以及纯非烬 3 张伴弃散牌均严禁推进计数器（堵死非烬卡组白嫖）
     const idxSingleEmber = findIdx('cl_e10');
     expect(idxSingleEmber).toBeGreaterThanOrEqual(0);
     expect(engine.cast([idxSingleEmber], makeCtx([lotus]), rng)).not.toBeNull();
@@ -3155,7 +3155,16 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(engine.cast([idxF1, idxF2], makeCtx([lotus]), rng)).not.toBeNull();
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
 
-    // 2. 1 次烬对子：计数器 0→1（哈希变化，层数仍 0）
+    engine.tick(2, 0.01, 8, rng);
+    const idxS9 = findIdx('cl_s9');
+    const idxT3 = findIdx('cl_t3');
+    const idxF1c = findIdx('cl_f1');
+    const hashBeforePureNonEmberDiscard = engine.getDeterminismHash();
+    expect(engine.cast([idxS9, idxT3, idxF1c], makeCtx([lotus]), rng)).not.toBeNull();
+    expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
+    expect(engine.getDeterminismHash()).not.toBe(hashBeforePureNonEmberDiscard);
+
+    // 2. 第 1 次烬对子：计数器 0→1（层数仍 0）
     const hashBeforePair = engine.getDeterminismHash();
     engine.tick(2, 0.01, 8, rng);
     const idxE1 = findIdx('cl_e6a');
@@ -3164,40 +3173,44 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
     expect(engine.getDeterminismHash()).not.toBe(hashBeforePair);
 
-    // 3. 再打 1 次 3 张散牌（含 2 张伴随弃牌）：计数器 1→2 满格，立刻永久 +1 层！
-    engine.tick(2, 0.01, 8, rng);
-    const idxS9 = findIdx('cl_s9');
-    const idxT3 = findIdx('cl_t3');
-    const idxF1c = findIdx('cl_f1');
-    expect(engine.cast([idxS9, idxT3, idxF1c], makeCtx([lotus]), rng)).not.toBeNull();
-    expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
-
-    // 4. 跨夜换入新牌组检验同 ID 双枚去重 + 卸载重装清空余数
+    // 3. 跨夜换入含烬伴弃 + 烬对子牌组：验证 1→2→3 满 3 次才 +1 层，且含烬 3 牌伴弃合法计入
     const night2Deck: Card[] = [
-      { id: 'cl_e7a', element: 'ember', rank: 7, seal: 'none' },
-      { id: 'cl_e7b', element: 'ember', rank: 7, seal: 'none' },
-      { id: 'cl_e8a', element: 'ember', rank: 8, seal: 'none' },
-      { id: 'cl_e8b', element: 'ember', rank: 8, seal: 'none' },
+      // 含 1 张烬牌的 3 张伴弃散牌（合资格 #2）
+      { id: 'cl2_s9', element: 'shadow', rank: 9, seal: 'none' },
+      { id: 'cl2_e2', element: 'ember', rank: 2, seal: 'none' },
+      { id: 'cl2_t4', element: 'thunder', rank: 4, seal: 'none' },
+      // 烬对子（合资格 #3 -> 满 3 次永久 +1 层！）
+      { id: 'cl2_e7a', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'cl2_e7b', element: 'ember', rank: 7, seal: 'none' },
+      // 另一组烬对子（用于同 ID 双枚去重与卸载清余数）
+      { id: 'cl2_e8a', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'cl2_e8b', element: 'ember', rank: 8, seal: 'none' },
     ];
-    engine.resetForNight(4, 'book_burner', rng, { deck: night2Deck, openingDrawCount: 4 });
-    const pairIndices = engine
+    engine.resetForNight(4, 'book_burner', rng, { deck: night2Deck, openingDrawCount: 7 });
+    const idx2S9 = findIdx('cl2_s9');
+    const idx2E2 = findIdx('cl2_e2');
+    const idx2T4 = findIdx('cl2_t4');
+    expect(engine.cast([idx2S9, idx2E2, idx2T4], makeCtx(engine.getEquippedWicks()), rng)).not.toBeNull();
+    // 计数器 1→2，未满 3 次，层数仍 0
+    expect(engine.getEquippedWicks()[0]!.stacks).toBe(0);
+
+    engine.tick(2, 0.01, 8, rng);
+    const pair7Indices = engine
       .getHand()
       .map((c, idx) => ({ c, idx }))
       .filter((x) => x.c.element === 'ember' && x.c.rank === 7)
       .map((x) => x.idx);
-    expect(pairIndices).toHaveLength(2);
+    expect(pair7Indices).toHaveLength(2);
+    expect(engine.cast(pair7Indices, makeCtx(engine.getEquippedWicks()), rng)).not.toBeNull();
+    // 计数器 2→3 满格，永久 +1 层！
+    expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
+
+    // 4. 检验同 ID 双枚去重 + 卸载重装清空余数（every=3）
     const dualLotus: WickState[] = [
       { id: 'wick_crimson_lotus', sect: 'ember', stacks: 1 },
       { id: 'wick_crimson_lotus', sect: 'ember', stacks: 1 },
     ];
     engine.setEquippedWicks(dualLotus);
-    expect(engine.cast(pairIndices, makeCtx(dualLotus), rng)).not.toBeNull();
-    // 同 ID 双枚每 2 发才 +1 层，单次施放绝不直接跳 +1 层（证明无双倍推进）
-    expect(engine.getEquippedWicks().map((w) => w.stacks)).toEqual([1, 1]);
-
-    // 卸载再重装会清除 1/2 余数，所以下一次单发烬对子仍停在 1 层（不会凑成 2/2）
-    engine.setEquippedWicks([]);
-    engine.setEquippedWicks([{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 1 }]);
     engine.tick(2, 0.01, 8, rng);
     const pair8Indices = engine
       .getHand()
@@ -3205,9 +3218,34 @@ describe('牌面状态机连锁触发边界（Cascading Triggers）', () => {
       .filter((x) => x.c.element === 'ember' && x.c.rank === 8)
       .map((x) => x.idx);
     expect(pair8Indices).toHaveLength(2);
-    expect(
-      engine.cast(pair8Indices, makeCtx([{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 1 }]), rng),
-    ).not.toBeNull();
+    expect(engine.cast(pair8Indices, makeCtx(dualLotus), rng)).not.toBeNull();
+    // 同 ID 双枚每 3 发才 +1 层，单次施放绝不直接跳 +1 层（证明无双倍推进）
+    expect(engine.getEquippedWicks().map((w) => w.stacks)).toEqual([1, 1]);
+
+    // 卸载再重装会清除 1/3 余数
+    engine.setEquippedWicks([]);
+    engine.setEquippedWicks([{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 1 }]);
+    const night3Deck: Card[] = [
+      { id: 'cl3_e9a', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'cl3_e9b', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'cl3_e10a', element: 'ember', rank: 10, seal: 'none' },
+      { id: 'cl3_e10b', element: 'ember', rank: 10, seal: 'none' },
+    ];
+    engine.resetForNight(5, 'book_burner', rng, { deck: night3Deck, openingDrawCount: 4 });
+    const p9 = engine
+      .getHand()
+      .map((c, idx) => ({ c, idx }))
+      .filter((x) => x.c.rank === 9)
+      .map((x) => x.idx);
+    expect(engine.cast(p9, makeCtx(engine.getEquippedWicks()), rng)).not.toBeNull();
+    engine.tick(2, 0.01, 8, rng);
+    const p10 = engine
+      .getHand()
+      .map((c, idx) => ({ c, idx }))
+      .filter((x) => x.c.rank === 10)
+      .map((x) => x.idx);
+    expect(engine.cast(p10, makeCtx(engine.getEquippedWicks()), rng)).not.toBeNull();
+    // 卸载后重装仅打 2 次（0→1→2 < 3），绝不借之前遗留的 1/3 凑满触发！
     expect(engine.getEquippedWicks()[0]!.stacks).toBe(1);
   });
 });

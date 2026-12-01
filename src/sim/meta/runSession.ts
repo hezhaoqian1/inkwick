@@ -288,6 +288,7 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     minDeckSize,
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
+    ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
   };
 
   const isNight1TutorialDeck =
