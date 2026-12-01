@@ -4879,6 +4879,30 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
       expect(css).toContain('.iw-manual-core-tag');
       expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+
+      // 2d. 顶栏过夜满血提示 + 灯芯空槽标题 + 通用加牌 Toast 自动补全具体牌名与新牌高亮（零侵入兼容 ArenaScene）
+      expect(root.findByClass('iw-shop-fullhp-pill')?.textContent).toBe('✦ 过夜已回满生命');
+      const emptyWickLabels = root
+        .findAll((el) => el.classList.contains('iw-wick-empty-label'))
+        .map((el) => el.textContent);
+      expect(emptyWickLabels.length).toBeGreaterThan(0);
+      expect(emptyWickLabels.every((t) => t === '灯芯空槽')).toBe(true);
+
+      const addedCard = { id: 'card_thunder_2_shop_new', element: 'thunder' as const, rank: 2, seal: 'none' as const };
+      shopUI.setToast('已购入新符牌（消耗 10 墨）');
+      shopUI.update(baseShop, {
+        ...frostPlayer,
+        deck: [...frostPlayer.deck, addedCard],
+      });
+      expect(root.findByClass('iw-shop-toast')?.textContent).toBe('已购入新符牌「雷 2」（消耗 10 墨）');
+      expect(root.findByClass('iw-deck-added-banner')?.textContent).toBe('✦ 刚收入牌库：雷 2');
+      const highlightedCards = root.findAll(
+        (el) => el.classList.contains('iw-deck-card') && el.classList.contains('is-just-added'),
+      );
+      expect(highlightedCards).toHaveLength(1);
+      expect(highlightedCards[0]!.dataset.cardId).toBe('card_thunder_2_shop_new');
+      expect(highlightedCards[0]!.findByClass('iw-deck-card-new-tag')?.textContent).toBe('新');
+
       expect(root.allText()).not.toMatch(
         /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc)\b/i,
       );

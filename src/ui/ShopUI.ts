@@ -196,6 +196,9 @@ export class ShopUI {
   private wickMountEl: HTMLDivElement | null = null;
   private prevEquippedWickIds: Set<string> | null = null;
   private recentlyEquippedWickIds = new Set<string>();
+  private prevDeckCardIds: Set<string> | null = null;
+  private recentlyAddedCardIds = new Set<string>();
+  private recentlyAddedCardLabels: string[] = [];
   private prevPriceMult: number | null = null;
   private recentlyDiscountedShelf = false;
   private toastMessage = '拖拽灯芯调序；悬停灯芯看共鸣、兵刃看合成、器物看属性';
@@ -297,6 +300,9 @@ export class ShopUI {
       this.prevManualLevels = null;
       this.recentlyEquippedWickIds.clear();
       this.prevEquippedWickIds = null;
+      this.recentlyAddedCardIds.clear();
+      this.recentlyAddedCardLabels = [];
+      this.prevDeckCardIds = null;
       this.recentlyDiscountedShelf = false;
       this.prevPriceMult = null;
       this.hoveredWickSlotIndex = null;
@@ -441,6 +447,43 @@ export class ShopUI {
 
     this.prevOwnedItemCounts = nextOwnedCounts;
     this.prevStatsSnapshot = { ...player.stats };
+
+    const nextDeckCardIds = new Set(player.deck.map((c) => c.id));
+    if (this.prevDeckCardIds !== null) {
+      const formatCardLabel = (c: (typeof player.deck)[number]): string => {
+        const elName = ELEMENT_META[c.element]?.name ?? c.element;
+        const sealSuffix = c.seal !== 'none' ? `·${WAX_SEALS[c.seal].name}` : '';
+        return `${elName} ${c.rank}${sealSuffix}`;
+      };
+      const newlyAddedCards = player.deck.filter((c) => !this.prevDeckCardIds!.has(c.id));
+      if (newlyAddedCards.length > 0) {
+        this.recentlyAddedCardIds = new Set(newlyAddedCards.map((c) => c.id));
+        this.recentlyAddedCardLabels = newlyAddedCards.map(formatCardLabel);
+        const joinedLabels = this.recentlyAddedCardLabels.join('、');
+        if (/^已购入新符牌（消耗 \d+ 墨）$/.test(this.toastMessage)) {
+          this.toastMessage = this.toastMessage.replace(
+            '已购入新符牌（',
+            `已购入新符牌「${joinedLabels}」（`,
+          );
+        } else if (/^拓印成功：牌组新增 1 张复制符牌（消耗 \d+ 墨）$/.test(this.toastMessage)) {
+          this.toastMessage = this.toastMessage.replace(
+            '牌组新增 1 张复制符牌（',
+            `「${joinedLabels}」已入牌组（`,
+          );
+        }
+      } else {
+        for (const id of [...this.recentlyAddedCardIds]) {
+          if (!nextDeckCardIds.has(id)) {
+            this.recentlyAddedCardIds.delete(id);
+          }
+        }
+        this.recentlyAddedCardLabels =
+          this.recentlyAddedCardIds.size > 0
+            ? player.deck.filter((c) => this.recentlyAddedCardIds.has(c.id)).map(formatCardLabel)
+            : [];
+      }
+    }
+    this.prevDeckCardIds = nextDeckCardIds;
 
     const hasPendingPack = state.pendingCardPack !== null || state.pendingManualPack !== null;
     const deckVm = buildDeckOverviewViewModel(state, player);
@@ -717,6 +760,10 @@ export class ShopUI {
     const walkerChip = createEl(doc, 'span', 'iw-walker-chip', walker.name);
     walkerChip.style.setProperty('--walker-accent', walker.accentColor);
     titleGroup.appendChild(walkerChip);
+
+    const fullHpPill = createEl(doc, 'span', 'iw-shop-fullhp-pill', '✦ 过夜已回满生命');
+    fullHpPill.title = `进入夜市已自动回满至最大生命 ${player.stats.maxHp}/${player.stats.maxHp}（下夜满血出战，无需另找回血药）`;
+    titleGroup.appendChild(fullHpPill);
 
     if (state.priceMult !== 1) {
       titleGroup.appendChild(
@@ -1300,17 +1347,25 @@ export class ShopUI {
         dyeTargetElement: this.selectedDyeElement,
         sealTarget: this.selectedSeal,
       });
-      const cls = inActionMode
-        ? check.eligible
-          ? 'iw-deck-card is-selectable'
-          : 'iw-deck-card is-ineligible'
-        : 'iw-deck-card';
+      const isJustAdded = this.recentlyAddedCardIds.has(card.id);
+      const cls = [
+        'iw-deck-card',
+        inActionMode ? (check.eligible ? 'is-selectable' : 'is-ineligible') : '',
+        isJustAdded ? 'is-just-added' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       const cell = createEl(doc, 'div', cls);
+      cell.dataset.cardId = card.id;
       const baseTitle =
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
           : `${elMeta.name} ${card.rank}（无蜡封）`;
       cell.title = check.reason ? `${baseTitle}｜${check.reason}` : baseTitle;
+
+      if (isJustAdded) {
+        cell.appendChild(createEl(doc, 'span', 'iw-deck-card-new-tag', '新'));
+      }
 
       const topRow = createEl(doc, 'div', 'iw-deck-card-top');
       const rankSpan = createEl(doc, 'span', undefined, String(card.rank));
@@ -1354,7 +1409,17 @@ export class ShopUI {
       grid.appendChild(cell);
     }
 
-    this.deckColBodyEl.append(services, statsStrip, grid);
+    if (this.recentlyAddedCardLabels.length > 0) {
+      const addedBanner = createEl(
+        doc,
+        'div',
+        'iw-deck-added-banner',
+        `✦ 刚收入牌库：${this.recentlyAddedCardLabels.join('、')}`,
+      );
+      this.deckColBodyEl.append(services, statsStrip, addedBanner, grid);
+    } else {
+      this.deckColBodyEl.append(services, statsStrip, grid);
+    }
   }
 
   private renderOverviewCol(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -1864,6 +1929,9 @@ export class ShopUI {
     this.wickMountEl = null;
     this.prevEquippedWickIds = null;
     this.recentlyEquippedWickIds.clear();
+    this.prevDeckCardIds = null;
+    this.recentlyAddedCardIds.clear();
+    this.recentlyAddedCardLabels = [];
     this.prevPriceMult = null;
     this.recentlyDiscountedShelf = false;
   }

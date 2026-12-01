@@ -127,8 +127,9 @@ export class WalkerSelectUI {
     }
 
     if (this.callbacks.onOpenSettings) {
-      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost', '音效与无障碍');
+      const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost', '设置');
       settingsBtn.type = 'button';
+      settingsBtn.title = '游戏设置（音量 / 画质 / 减少屏幕震动）';
       settingsBtn.addEventListener('click', () => this.callbacks.onOpenSettings?.());
       rightControls.appendChild(settingsBtn);
     }
@@ -244,15 +245,23 @@ export class WalkerSelectUI {
       effectiveSelectedId,
     );
 
+    const isDailyMode = this.mode === 'daily' && Boolean(state.dailyChallenge);
+
     for (const vm of cards) {
       const { walker } = vm;
       const card = createEl(doc, 'button', 'iw-walker-card');
       card.type = 'button';
       card.style.setProperty('--w-accent', walker.accentColor);
-      if (vm.isSelected) card.classList.add('is-selected');
-      if (!vm.unlocked) card.classList.add('is-locked');
-      if (this.mode === 'daily') {
+      if (isDailyMode) {
+        if (vm.isSelected) {
+          card.classList.add('is-selected', 'is-daily-featured');
+        } else {
+          card.classList.add('is-daily-inactive');
+        }
         card.disabled = true;
+      } else {
+        if (vm.isSelected) card.classList.add('is-selected');
+        if (!vm.unlocked) card.classList.add('is-locked');
       }
 
       const head = createEl(doc, 'div', 'iw-walker-card-head');
@@ -268,7 +277,17 @@ export class WalkerSelectUI {
 
       const metaPills = createEl(doc, 'div', 'iw-walker-meta-pills');
       metaPills.appendChild(createEl(doc, 'span', 'iw-tip-pill', vm.weaponSlotsLabel));
-      if (vm.highestClearedLampRank > 0) {
+      if (isDailyMode && vm.isSelected) {
+        const dailyBadge = createEl(
+          doc,
+          'span',
+          'iw-tip-pill',
+          vm.unlocked ? '✦ 今日固定' : '✦ 今日限免',
+        );
+        dailyBadge.style.borderColor = '#F2B35B';
+        dailyBadge.style.color = '#FFF2C8';
+        metaPills.appendChild(dailyBadge);
+      } else if (vm.highestClearedLampRank > 0) {
         metaPills.appendChild(
           createEl(doc, 'span', 'iw-tip-pill', `已通 ${vm.highestClearedLampRank} 阶`),
         );
@@ -285,7 +304,18 @@ export class WalkerSelectUI {
 
       card.append(head, traits);
 
-      if (!vm.unlocked) {
+      if (isDailyMode && vm.isSelected) {
+        card.appendChild(
+          createEl(
+            doc,
+            'div',
+            'iw-walker-daily-note',
+            vm.unlocked
+              ? '✦ 今日每日挑战固定出战行者'
+              : '✦ 今日每日挑战限免出战（无需提前解锁）',
+          ),
+        );
+      } else if (!vm.unlocked) {
         card.appendChild(createEl(doc, 'div', 'iw-walker-lock-note', `未解锁：${vm.unlockHint}`));
       } else {
         card.appendChild(createEl(doc, 'div', 'iw-walker-flavor', walker.flavor));

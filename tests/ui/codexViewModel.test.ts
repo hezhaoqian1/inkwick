@@ -803,5 +803,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
         expect(t).not.toMatch(forbidden);
       }
     }
+
+    // 牌型页筹/倍徽章严守单行不折行
+    expect(INKWICK_CODEX_CSS).toContain('.iw-codex-hand-top .iw-chip-badge');
+    expect(INKWICK_CODEX_CSS).toContain('white-space: nowrap');
   });
 });

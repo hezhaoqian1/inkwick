@@ -129,6 +129,11 @@ export const INKWICK_CODEX_CSS = `
   justify-content: space-between;
   gap: 8px;
 }
+.iw-codex-hand-top .iw-chip-badge,
+.iw-codex-hand-top .iw-mult-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .iw-codex-mini-cards {
   display: flex;
   gap: 5px;
@@ -910,6 +915,8 @@ export class CodexModalUI {
       mathEl.style.display = 'flex';
       mathEl.style.alignItems = 'center';
       mathEl.style.gap = '5px';
+      mathEl.style.flexShrink = '0';
+      mathEl.style.whiteSpace = 'nowrap';
       mathEl.append(
         createEl(doc, 'span', 'iw-chip-badge', `${entry.currentChips}筹`),
         createEl(doc, 'span', undefined, '×'),
