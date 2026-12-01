@@ -30,6 +30,7 @@ import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { WickBarUI } from './WickBarUI';
 import {
   analyzeWickOrderOptimization,
+  buildCardPackChoicesViewModel,
   buildDeckOverviewViewModel,
   buildManualPackChoicesViewModel,
   buildOwnedItemsSummary,
@@ -45,6 +46,7 @@ import {
   previewItemPurchaseStats,
   previewWeaponPurchase,
   previewWickPurchaseResonance,
+  previewWickSellImpact,
   type ActiveDeckCraftMode,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
@@ -196,6 +198,7 @@ export class ShopUI {
   private prevManualLevels: Partial<Record<HandType, number>> | null = null;
   private recentlyUpgradedManuals = new Set<HandType>();
   private hoveredWickSlotIndex: number | null = null;
+  private hoveredSellWickSlotIndex: number | null = null;
   private wickPreviewBannerEl: HTMLDivElement | null = null;
   private wickMountEl: HTMLDivElement | null = null;
   private prevEquippedWickIds: Set<string> | null = null;
@@ -310,6 +313,7 @@ export class ShopUI {
       this.recentlyDiscountedShelf = false;
       this.prevPriceMult = null;
       this.hoveredWickSlotIndex = null;
+      this.hoveredSellWickSlotIndex = null;
       this.recentlyUpdatedWeaponIndices.clear();
       this.prevWeaponsSignature = null;
       this.hoveredWeaponSlotIndex = null;
@@ -562,11 +566,20 @@ export class ShopUI {
 
     if (this.hoveredWickSlotIndex !== null) {
       const hoveredSlot = state.slots[this.hoveredWickSlotIndex];
-      if (!hoveredSlot || hoveredSlot.category !== 'wick' || hoveredSlot.sold) {
+      if (!hoveredSlot || hoveredSlot.category !== 'wick' || hoveredSlot.sold || hasPendingPack) {
         this.hoveredWickSlotIndex = null;
       }
-      this.syncWickHoverPreview();
     }
+    if (this.hoveredSellWickSlotIndex !== null) {
+      if (
+        hasPendingPack ||
+        this.hoveredSellWickSlotIndex < 0 ||
+        this.hoveredSellWickSlotIndex >= player.wicks.length
+      ) {
+        this.hoveredSellWickSlotIndex = null;
+      }
+    }
+    this.syncWickHoverPreview();
 
     if (this.hoveredWeaponSlotIndex !== null) {
       const hoveredSlot = state.slots[this.hoveredWeaponSlotIndex];
@@ -602,11 +615,18 @@ export class ShopUI {
   private syncWickHoverPreview(): void {
     const slotEls = this.collectWickSlotElements();
     for (let i = 0; i < slotEls.length; i++) {
-      slotEls[i]!.classList.remove('is-wick-target-slot');
+      slotEls[i]!.classList.remove('is-wick-target-slot', 'is-wick-sell-target', 'is-caution');
     }
 
     const banner = this.wickPreviewBannerEl;
     if (!banner) return;
+
+    if (this.lastState && !canLeaveShop(this.lastState)) {
+      banner.classList.remove('is-visible', 'is-tier-unlock', 'is-caution', 'is-blocked', 'is-sell-safe');
+      banner.replaceChildren();
+      banner.style.display = 'none';
+      return;
+    }
 
     const slot =
       this.hoveredWickSlotIndex !== null && this.lastState
@@ -625,6 +645,7 @@ export class ShopUI {
         banner.appendChild(createEl(doc, 'div', 'iw-wick-preview-detail', preview.detailNote));
       }
       banner.classList.add('is-visible');
+      banner.classList.remove('is-sell-safe');
       banner.classList.toggle(
         'is-tier-unlock',
         preview.canEquip &&
@@ -641,11 +662,49 @@ export class ShopUI {
           targetSlot.classList.add('is-wick-target-slot');
         }
       }
-    } else {
-      banner.classList.remove('is-visible', 'is-tier-unlock', 'is-caution', 'is-blocked');
-      banner.replaceChildren();
-      banner.style.display = 'none';
+      return;
     }
+
+    if (this.hoveredSellWickSlotIndex !== null && this.lastPlayer) {
+      const sellPreview = previewWickSellImpact(
+        this.lastPlayer,
+        this.hoveredSellWickSlotIndex,
+        WICKS_BY_ID,
+      );
+      if (sellPreview) {
+        const doc = banner.ownerDocument;
+        banner.replaceChildren();
+        banner.appendChild(createEl(doc, 'div', undefined, sellPreview.summaryText));
+        if (sellPreview.detailNote) {
+          banner.appendChild(
+            createEl(
+              doc,
+              'div',
+              sellPreview.hasWarning ? 'iw-wick-preview-caution' : 'iw-wick-preview-detail',
+              sellPreview.detailNote,
+            ),
+          );
+        }
+        banner.classList.add('is-visible');
+        banner.classList.remove('is-tier-unlock', 'is-blocked');
+        banner.classList.toggle('is-caution', sellPreview.hasWarning);
+        banner.classList.toggle('is-sell-safe', !sellPreview.hasWarning);
+        banner.style.display = 'flex';
+
+        const targetSlot = slotEls[sellPreview.slotIndex];
+        if (targetSlot) {
+          targetSlot.classList.add('is-wick-sell-target');
+          if (sellPreview.hasWarning) {
+            targetSlot.classList.add('is-caution');
+          }
+        }
+        return;
+      }
+    }
+
+    banner.classList.remove('is-visible', 'is-tier-unlock', 'is-caution', 'is-blocked', 'is-sell-safe');
+    banner.replaceChildren();
+    banner.style.display = 'none';
   }
 
   private syncWeaponHoverPreview(): void {
@@ -1061,6 +1120,7 @@ export class ShopUI {
 
       if (item.category === 'wick' && !item.sold) {
         const activateWickPreview = () => {
+          this.hoveredSellWickSlotIndex = null;
           this.hoveredWickSlotIndex = item.slotIndex;
           this.syncWickHoverPreview();
         };
@@ -1572,18 +1632,40 @@ export class ShopUI {
       player.wicks.forEach((w, idx) => {
         const def = WICKS_BY_ID[w.id];
         const refundInfo = computeWickSellRefund(w, WICKS_BY_ID);
+        const sellImpact = previewWickSellImpact(player, idx, WICKS_BY_ID);
         const btn = createEl(
           doc,
           'button',
-          'iw-btn-ghost',
+          `iw-btn-ghost${!hasPending && sellImpact?.hasWarning ? ' is-sell-caution' : ''}`,
           `#${idx + 1} ${def?.name ?? w.id} · ${refundInfo.label}`,
         );
         btn.type = 'button';
         btn.disabled = hasPending;
-        if (hasPending) {
-          btn.title = pendingReason;
+        btn.title = hasPending
+          ? pendingReason
+          : (sellImpact?.summaryText ?? `出售返还 +${refundInfo.refund} 墨滴`);
+        if (!hasPending) {
+          const activateSellPreview = () => {
+            this.hoveredWickSlotIndex = null;
+            this.hoveredSellWickSlotIndex = idx;
+            this.syncWickHoverPreview();
+          };
+          const clearSellPreview = () => {
+            if (this.hoveredSellWickSlotIndex === idx) {
+              this.hoveredSellWickSlotIndex = null;
+              this.syncWickHoverPreview();
+            }
+          };
+          btn.addEventListener('mouseenter', activateSellPreview);
+          btn.addEventListener('mouseleave', clearSellPreview);
+          btn.addEventListener('focusin', activateSellPreview);
+          btn.addEventListener('focusout', clearSellPreview);
         }
-        btn.addEventListener('click', () => this.callbacks.onSellWick?.(idx));
+        btn.addEventListener('click', () => {
+          this.hoveredSellWickSlotIndex = null;
+          this.syncWickHoverPreview();
+          this.callbacks.onSellWick?.(idx);
+        });
         sellRow.appendChild(btn);
       });
       wickBlock.appendChild(sellRow);
@@ -1784,6 +1866,11 @@ export class ShopUI {
     const doc = this.packModalHostEl.ownerDocument;
     const pendingCard = state.pendingCardPack;
     if (pendingCard) {
+      const packVm = buildCardPackChoicesViewModel(pendingCard, player, WICKS_BY_ID);
+      const anyTopTag = packVm.choices.some(
+        (c) => c.fitBadge !== null || c.disabledReason !== null,
+      );
+
       const modal = createEl(doc, 'div', 'iw-pack-modal');
       const box = createEl(doc, 'div', 'iw-panel iw-pack-box');
 
@@ -1813,18 +1900,36 @@ export class ShopUI {
       headSub.style.marginTop = '3px';
       head.appendChild(headSub);
 
+      const deckBar = createEl(doc, 'div', 'iw-pack-deck-bar');
+      if (packVm.buildBadge) {
+        deckBar.appendChild(createEl(doc, 'span', 'iw-pack-build-pill', packVm.buildBadge));
+      }
+      deckBar.appendChild(createEl(doc, 'span', undefined, packVm.deckSummaryText));
+      head.appendChild(deckBar);
+
       const choicesEl = createEl(
         doc,
         'div',
-        `iw-pack-choices${pendingCard.choices.length >= 4 ? ' is-wide' : ''}`,
+        `iw-pack-choices${packVm.choices.length >= 4 ? ' is-wide' : ''}`,
       );
 
-      pendingCard.choices.forEach((card, idx) => {
+      for (const choice of packVm.choices) {
+        const { card, choiceIndex: idx } = choice;
         const elMeta = ELEMENT_META[card.element];
-        const cardBtn = createEl(doc, 'div', 'iw-card');
+        const cardClass = [
+          'iw-card',
+          choice.isBuildFit ? 'is-pack-fit' : '',
+          !choice.canPick ? 'is-pack-disabled' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const cardBtn = createEl(doc, 'div', cardClass);
         cardBtn.style.setProperty('--card-accent', elMeta.primaryColor);
         cardBtn.style.width = '96px';
         cardBtn.style.height = '136px';
+        if (choice.disabledReason) {
+          cardBtn.title = choice.disabledReason;
+        }
 
         const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
 
@@ -1851,18 +1956,37 @@ export class ShopUI {
         const pickTag = createEl(
           doc,
           'span',
-          `iw-card-role-tag is-scoring${card.element === 'thunder' ? ' is-thunder-tone' : ''}`,
-          '选入牌组',
+          `iw-card-role-tag ${choice.canPick ? 'is-scoring' : 'is-discard'}${choice.canPick && card.element === 'thunder' ? ' is-thunder-tone' : ''}`,
+          choice.canPick ? '选入牌组' : '已达上限',
         );
         pickTag.style.width = '100%';
         pickTag.style.textAlign = 'center';
         bottom.appendChild(pickTag);
 
         cardBtn.append(ribbon, topRow, center, bottom);
-        cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
+        if (choice.canPick) {
+          cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
+        }
 
         const colWrap = createEl(doc, 'div', 'iw-pack-card-col');
+        if (anyTopTag) {
+          const topSlot = createEl(doc, 'div', 'iw-pack-fit-slot');
+          if (choice.fitBadge) {
+            topSlot.appendChild(createEl(doc, 'span', 'iw-pack-fit-badge', choice.fitBadge));
+          } else if (choice.disabledReason) {
+            topSlot.appendChild(createEl(doc, 'span', 'iw-pack-cap-badge', choice.disabledReason));
+          }
+          colWrap.appendChild(topSlot);
+        }
         colWrap.appendChild(cardBtn);
+        colWrap.appendChild(
+          createEl(
+            doc,
+            'div',
+            `iw-pack-deck-count${choice.sameCopyCount >= choice.maxSameCopies - 1 ? ' is-near-cap' : ''}`,
+            choice.deckCountText,
+          ),
+        );
         if (card.seal !== 'none') {
           const sealMeta = WAX_SEALS[card.seal];
           const sealDesc = createEl(
@@ -1875,7 +1999,7 @@ export class ShopUI {
           colWrap.appendChild(sealDesc);
         }
         choicesEl.appendChild(colWrap);
-      });
+      }
 
       const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不选（不污染牌组）');
       skipBtn.type = 'button';
@@ -2035,6 +2159,7 @@ export class ShopUI {
     this.prevManualLevels = null;
     this.recentlyUpgradedManuals.clear();
     this.hoveredWickSlotIndex = null;
+    this.hoveredSellWickSlotIndex = null;
     this.wickPreviewBannerEl = null;
     this.wickMountEl = null;
     this.prevEquippedWickIds = null;

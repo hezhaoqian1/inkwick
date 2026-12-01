@@ -61,6 +61,7 @@ import {
   tryAddOrMergeWeapon,
 } from '../sim/shop/shopEngine';
 import type {
+  PendingCardPack,
   PendingManualPack,
   ShopConfig,
   ShopPlayerSnapshot,
@@ -3004,5 +3005,485 @@ export function computeShopDeckCraftGuidance(
         4,
       ),
     },
+  };
+}
+
+export interface WickSellSectDrop {
+  readonly sect: SectType;
+  readonly sectName: string;
+  readonly beforeCount: number;
+  readonly afterCount: number;
+  readonly lostTierLabel: string;
+  readonly lostRequiredCount: number;
+  readonly fallbackTierLabel: string | null;
+  readonly fallbackRequiredCount: number | null;
+}
+
+export interface WickSellImpactPreview {
+  readonly slotIndex: number;
+  readonly wickId: string;
+  readonly wickName: string;
+  readonly refund: number;
+  readonly isTemporary: boolean;
+  readonly sectDrops: readonly WickSellSectDrop[];
+  readonly lostStacks: number;
+  readonly losesShopDiscount: boolean;
+  /** 若该灯芯提供不可替代的规则改写（4张成同素/顺子、顺子跳点、对子融合、全牌计分或 +手牌上限） */
+  readonly lostRuleNotes: readonly string[];
+  /** 若余下灯芯仍含「百家灯」(per_distinct_sect) 且本次出售降低了主门派种类数 */
+  readonly distinctSectDrop: { readonly before: number; readonly after: number } | null;
+  /** 是否存在会造成共鸣降档 / 失去规则改写 / 清空叠层 / 折扣失效 / 百家灯降档的不可逆损失 */
+  readonly hasWarning: boolean;
+  readonly summaryText: string;
+  readonly detailNote: string | null;
+}
+
+/**
+ * 预览出售已装备灯芯后的精确影响（与 `sellWickInShop` / `scoring.ts` 规则 100% 对齐）：
+ * - 精准计算单门派与并蒂双门派出售后的 2 / 3 / 5 档共鸣降档或失去；
+ * - 识别永久叠层清零、夜市货架折扣立即恢复原价、以及剩余「百家灯」主门派数下降；
+ * - 安全腾槽时给出明确安心提示，助力第 4–12 夜 5 槽满槽换装零误卖。
+ */
+export function previewWickSellImpact(
+  player: ShopPlayerSnapshot,
+  slotIndex: number,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): WickSellImpactPreview | null {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= player.wicks.length) {
+    return null;
+  }
+
+  const wick = player.wicks[slotIndex]!;
+  const def = wickCatalog[wick.id];
+  const wickName = def?.name ?? wick.id;
+  const refundInfo = computeWickSellRefund(wick, wickCatalog);
+  const isTemporary = Boolean(wick.temporary);
+
+  const beforeCounts = countEquippedSects(player.wicks, wickCatalog);
+  const afterWicks = player.wicks.filter((_, idx) => idx !== slotIndex);
+  const afterCounts = countEquippedSects(afterWicks, wickCatalog);
+
+  const rawSecondary = wick.secondarySect ?? def?.secondarySect;
+  const effectiveSecondary =
+    rawSecondary !== undefined && rawSecondary !== wick.sect ? rawSecondary : undefined;
+  const affectedSects: readonly SectType[] =
+    effectiveSecondary !== undefined ? [wick.sect, effectiveSecondary] : [wick.sect];
+
+  const findHighestTier = (sect: SectType, count: number) => {
+    const tiers = SECTS[sect].tiers;
+    let best: (typeof tiers)[number] | null = null;
+    for (let i = 0; i < tiers.length; i++) {
+      const t = tiers[i]!;
+      if (count >= t.requiredCount) {
+        best = t;
+      }
+    }
+    return best;
+  };
+
+  const sectDrops: WickSellSectDrop[] = [];
+  const sectStepNotes: string[] = [];
+  for (let i = 0; i < affectedSects.length; i++) {
+    const sect = affectedSects[i]!;
+    const sectEntry = SECTS[sect];
+    const beforeCount = beforeCounts[sect];
+    const afterCount = afterCounts[sect];
+    const beforeTier = findHighestTier(sect, beforeCount);
+    const afterTier = findHighestTier(sect, afterCount);
+    const shortSect = sectEntry.name.slice(0, 1);
+    sectStepNotes.push(`${shortSect} ${beforeCount}→${afterCount}`);
+
+    if (
+      beforeTier !== null &&
+      (afterTier === null || afterTier.requiredCount < beforeTier.requiredCount)
+    ) {
+      sectDrops.push({
+        sect,
+        sectName: sectEntry.name,
+        beforeCount,
+        afterCount,
+        lostTierLabel: beforeTier.label,
+        lostRequiredCount: beforeTier.requiredCount,
+        fallbackTierLabel: afterTier?.label ?? null,
+        fallbackRequiredCount: afterTier?.requiredCount ?? null,
+      });
+    }
+  }
+
+  const lostStacks = Number.isFinite(wick.stacks) ? Math.max(0, Math.floor(wick.stacks)) : 0;
+  const shopPriceMult = def?.ruleModifiers?.shopPriceMult;
+  const losesShopDiscount =
+    wick.id === 'wick_night_peddler' ||
+    (shopPriceMult !== undefined &&
+      Number.isFinite(shopPriceMult) &&
+      shopPriceMult > 0 &&
+      shopPriceMult < 1);
+
+  const remainingHasDistinctSect = afterWicks.some((w) =>
+    wickCatalog[w.id]?.scoringRules?.some((r) => r.dynamic?.kind === 'per_distinct_sect'),
+  );
+  let distinctSectDrop: { readonly before: number; readonly after: number } | null = null;
+  if (remainingHasDistinctSect) {
+    // 严格对齐 scoring.ts:483：百家灯仅统计每枚灯芯的主门派 wick.sect
+    const beforeDistinct = new Set(player.wicks.map((w) => w.sect)).size;
+    const afterDistinct = new Set(afterWicks.map((w) => w.sect)).size;
+    if (afterDistinct < beforeDistinct) {
+      distinctSectDrop = { before: beforeDistinct, after: afterDistinct };
+    }
+  }
+
+  // 数据驱动检查规则改写与 +手牌上限损失（仅当剩余灯芯不再提供同类规则时预警）
+  const lostRuleNotes: string[] = [];
+  const rm = def?.ruleModifiers;
+  if (rm) {
+    const afterMods = afterWicks
+      .map((w) => wickCatalog[w.id]?.ruleModifiers)
+      .filter((m): m is NonNullable<typeof m> => m !== undefined);
+    if (
+      rm.flushMinCards !== undefined &&
+      rm.flushMinCards < 5 &&
+      !afterMods.some((m) => m.flushMinCards !== undefined && m.flushMinCards <= rm.flushMinCards!)
+    ) {
+      lostRuleNotes.push(`将失去「${rm.flushMinCards} 张成同素」规则`);
+    }
+    if (
+      rm.straightMinCards !== undefined &&
+      rm.straightMinCards < 5 &&
+      !afterMods.some(
+        (m) => m.straightMinCards !== undefined && m.straightMinCards <= rm.straightMinCards!,
+      )
+    ) {
+      lostRuleNotes.push(`将失去「${rm.straightMinCards} 张成顺子」规则`);
+    }
+    if (
+      rm.straightMaxGap !== undefined &&
+      rm.straightMaxGap > 0 &&
+      !afterMods.some((m) => m.straightMaxGap !== undefined && m.straightMaxGap >= rm.straightMaxGap!)
+    ) {
+      lostRuleNotes.push('将失去「顺子跳点」规则');
+    }
+    if (rm.allowPairFusion && !afterMods.some((m) => m.allowPairFusion === true)) {
+      lostRuleNotes.push('将失去「对子 1+1 融合」规则');
+    }
+    if (rm.allCardsScore && !afterMods.some((m) => m.allCardsScore === true)) {
+      lostRuleNotes.push('将失去「全牌计分」规则');
+    }
+    if (
+      rm.maxHandSizeDelta !== undefined &&
+      Number.isFinite(rm.maxHandSizeDelta) &&
+      rm.maxHandSizeDelta > 0
+    ) {
+      lostRuleNotes.push(`手牌上限将 -${Math.floor(rm.maxHandSizeDelta)}`);
+    }
+  }
+
+  const extraWarnings: string[] = [];
+  if (sectDrops.some((d) => d.lostRequiredCount >= 5)) {
+    extraWarnings.push('将失去 5 门派终极质变');
+  }
+  extraWarnings.push(...lostRuleNotes);
+  if (lostStacks > 0) {
+    extraWarnings.push(`将清空已叠加 ×${lostStacks} 层永久成长`);
+  }
+  if (losesShopDiscount) {
+    extraWarnings.push('本夜剩余货架折扣将立即恢复原价');
+  }
+  if (distinctSectDrop !== null) {
+    extraWarnings.push(
+      `「百家灯」主门派数 ${distinctSectDrop.before}→${distinctSectDrop.after}`,
+    );
+  }
+
+  const hasWarning =
+    sectDrops.length > 0 ||
+    lostRuleNotes.length > 0 ||
+    lostStacks > 0 ||
+    losesShopDiscount ||
+    distinctSectDrop !== null;
+
+  let summaryText: string;
+  let detailParts: string[] = [];
+  if (sectDrops.length > 0) {
+    const dropTexts = sectDrops.map((d) =>
+      d.fallbackTierLabel
+        ? `「${d.lostTierLabel}」降为「${d.fallbackTierLabel}」`
+        : `失去「${d.lostTierLabel}」`,
+    );
+    summaryText = `⚠ 出售「#${slotIndex + 1} ${wickName}」返还 +${refundInfo.refund} 墨：${dropTexts.join('，')}`;
+    detailParts = [...extraWarnings];
+    if (isTemporary) {
+      detailParts.push('临时灯芯返还 0 墨（本夜结束后亦会消散）');
+    }
+  } else if (hasWarning) {
+    summaryText = `⚠ 出售「#${slotIndex + 1} ${wickName}」返还 +${refundInfo.refund} 墨：${extraWarnings[0]!}`;
+    detailParts = extraWarnings.slice(1);
+    if (sectStepNotes.length > 0) {
+      detailParts.push(`门派计数 ${sectStepNotes.join(' · ')}（未降共鸣档位）`);
+    }
+    if (isTemporary) {
+      detailParts.push('临时灯芯返还 0 墨');
+    }
+  } else {
+    summaryText = `出售「#${slotIndex + 1} ${wickName}」返还 +${refundInfo.refund} 墨 · 安全腾槽（不影响现有门派共鸣）`;
+    if (isTemporary) {
+      detailParts.push('临时灯芯返还 0 墨（本夜结束后亦会消散）');
+    } else if (sectStepNotes.length > 0) {
+      detailParts.push(`门派计数 ${sectStepNotes.join(' · ')}`);
+    }
+  }
+
+  return {
+    slotIndex,
+    wickId: wick.id,
+    wickName,
+    refund: refundInfo.refund,
+    isTemporary,
+    sectDrops,
+    lostStacks,
+    losesShopDiscount,
+    lostRuleNotes,
+    distinctSectDrop,
+    hasWarning,
+    summaryText,
+    detailNote: detailParts.length > 0 ? detailParts.join(' ｜ ') : null,
+  };
+}
+
+export interface CardPackChoiceViewModel {
+  readonly choiceIndex: number;
+  readonly card: Card;
+  readonly sameCopyCount: number;
+  readonly maxSameCopies: number;
+  readonly sameRankCount: number;
+  readonly canPick: boolean;
+  readonly disabledReason: string | null;
+  readonly isBuildFit: boolean;
+  readonly fitBadge: string | null;
+  readonly deckCountText: string;
+}
+
+export interface CardPackModalViewModel {
+  readonly buildBadge: string | null;
+  readonly deckSummaryText: string;
+  readonly choices: readonly CardPackChoiceViewModel[];
+}
+
+/**
+ * 构建符牌包（3 选 1 / 4 选 2）弹窗的构筑向选牌导引（纯函数，零改 shopEngine）：
+ * - 弹窗深色遮罩遮住中栏牌组时，顶部直出当前牌组总张数与四元素占比 + 构筑短标；
+ * - 逐张符牌标出构筑契合理由（并蒂补缺 / 同素提纯 / 顺子补缺连号 / 影门三条或1–3点暗针 / 伴弃与蜡封联动），
+ *   严守「泼墨全收不推墨封」与「6 张同名上限 / 52 张总牌上限」禁选防呆。
+ */
+export function buildCardPackChoicesViewModel(
+  pending: PendingCardPack,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): CardPackModalViewModel {
+  const maxDeckSize = DECK_SERVICE_PRICING.maxDeckSize;
+  const maxSameCopies = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
+  const deckLength = player.deck.length;
+  const deckAtCap = deckLength >= maxDeckSize;
+
+  const elementCounts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  const rankCounts = new Map<number, number>();
+  const signatureCounts = new Map<string, number>();
+  let maxDeckRank = 8;
+
+  for (let i = 0; i < deckLength; i++) {
+    const c = player.deck[i]!;
+    elementCounts[c.element] += 1;
+    rankCounts.set(c.rank, (rankCounts.get(c.rank) ?? 0) + 1);
+    const sig = `${c.element}:${c.rank}`;
+    signatureCounts.set(sig, (signatureCounts.get(sig) ?? 0) + 1);
+    if (c.rank > maxDeckRank) maxDeckRank = c.rank;
+  }
+
+  let maxRankCount = 0;
+  for (let r = 1; r <= maxDeckRank; r++) {
+    const cnt = rankCounts.get(r) ?? 0;
+    if (cnt > maxRankCount) maxRankCount = cnt;
+  }
+
+  const profile =
+    player.wicks.length > 0 ? deriveBuildTargetProfile(player.wicks, wickCatalog, sectCatalog) : null;
+  const wickIdSet = new Set(player.wicks.map((w) => w.id));
+  const hasAllInInk = wickIdSet.has('wick_all_in_ink');
+  const hasAshKiln = wickIdSet.has('wick_ash_kiln');
+  const hasCeladon = wickIdSet.has('wick_celadon_glaze');
+  const hasScorch = wickIdSet.has('wick_scorch_seal');
+  const prefersSmallRanks = wickIdSet.has('wick_ghost_needle');
+
+  const isFusion = Boolean(profile?.requiresFusion);
+  const isFlush = !isFusion && Boolean(profile?.targetHandTypes.includes('flush'));
+  const isStraight = !isFusion && !isFlush && Boolean(profile?.targetHandTypes.includes('straight'));
+  const isRankFocus =
+    !isFusion &&
+    !isFlush &&
+    !isStraight &&
+    Boolean(
+      profile?.targetHandTypes.some(
+        (h) =>
+          h === 'three_of_a_kind' ||
+          h === 'full_house' ||
+          h === 'four_of_a_kind' ||
+          h === 'two_pair',
+      ),
+    );
+  const isCompanion =
+    !isFusion && !isFlush && !isStraight && !isRankFocus && Boolean(profile?.prefersCompanionDiscard);
+
+  const fusionPair = isFusion
+    ? resolveFusionBuildElements(player.wicks, wickCatalog, elementCounts)
+    : null;
+  const flushEl = isFlush
+    ? resolveFlushBuildElement(player.wicks, wickCatalog, elementCounts)
+    : null;
+  const dominantBuildElement: ElementType | null = (() => {
+    if (player.wicks.length === 0) return null;
+    const sectCounts = countEquippedSects(player.wicks, wickCatalog);
+    let best: ElementType | null = null;
+    let bestCnt = 0;
+    for (let i = 0; i < ELEMENTS.length; i++) {
+      const el = ELEMENTS[i]!;
+      if (sectCounts[el] > bestCnt) {
+        bestCnt = sectCounts[el];
+        best = el;
+      }
+    }
+    return bestCnt > 0 ? best : null;
+  })();
+
+  const choices: CardPackChoiceViewModel[] = pending.choices.map((card, choiceIndex) => {
+    const sameCopyCount = signatureCounts.get(`${card.element}:${card.rank}`) ?? 0;
+    const sameRankCount = rankCounts.get(card.rank) ?? 0;
+    const copyAtCap = sameCopyCount >= maxSameCopies;
+    const canPick = !deckAtCap && !copyAtCap;
+    const disabledReason = deckAtCap
+      ? `牌组已满 (${deckLength}/${maxDeckSize})`
+      : copyAtCap
+        ? `同牌已满 (${sameCopyCount}/${maxSameCopies})`
+        : null;
+
+    const elName = ELEMENT_META[card.element].name;
+    const deckCountText =
+      isStraight || isRankFocus
+        ? `库内 ${sameCopyCount}/${maxSameCopies} · ${card.rank}点共 ${sameRankCount} 张`
+        : `库内 ${sameCopyCount}/${maxSameCopies} · ${elName} ${elementCounts[card.element]} 张`;
+
+    if (!canPick) {
+      return {
+        choiceIndex,
+        card,
+        sameCopyCount,
+        maxSameCopies,
+        sameRankCount,
+        canPick,
+        disabledReason,
+        isBuildFit: false,
+        fitBadge: null,
+        deckCountText,
+      };
+    }
+
+    let isBuildFit = false;
+    let fitBadge: string | null = null;
+
+    if (isFusion && fusionPair) {
+      const [e1, e2] = fusionPair;
+      const scarceEl: ElementType = elementCounts[e1] <= elementCounts[e2] ? e1 : e2;
+      if (card.element === e1 || card.element === e2) {
+        isBuildFit = true;
+        fitBadge =
+          elementCounts[e1] !== elementCounts[e2] && card.element === scarceEl
+            ? `✦ 补缺 · ${elName}牌`
+            : `✦ 契合 · ${elName}牌`;
+      }
+    } else if (isFlush && flushEl) {
+      if (card.element === flushEl) {
+        isBuildFit = true;
+        fitBadge =
+          card.seal !== 'none' && !(hasAllInInk && card.seal === 'ink_seal')
+            ? `✦ 契合 · ${elName}+蜡封`
+            : `✦ 契合 · ${elName}牌`;
+      }
+    } else if (isStraight) {
+      const isScarceRank =
+        card.rank <= maxDeckRank && (sameRankCount <= 2 || maxRankCount - sameRankCount >= 2);
+      if (isScarceRank && card.rank >= 2 && card.rank <= maxDeckRank - 1) {
+        isBuildFit = true;
+        fitBadge = `✦ 补缺 · ${card.rank}点连号`;
+      } else if (dominantBuildElement && card.element === dominantBuildElement) {
+        isBuildFit = true;
+        fitBadge = `✦ 契合 · ${elName}牌`;
+      }
+    } else if (isRankFocus) {
+      if (prefersSmallRanks && card.rank <= 3) {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 1–3点暗针';
+      } else if (maxRankCount >= 5 && sameRankCount >= maxRankCount - 1 && sameRankCount >= 5) {
+        isBuildFit = true;
+        fitBadge = `✦ 契合 · 聚${card.rank}点`;
+      } else if (dominantBuildElement && card.element === dominantBuildElement) {
+        isBuildFit = true;
+        fitBadge = `✦ 契合 · ${elName}牌`;
+      }
+    } else if (isCompanion) {
+      const highRankThreshold = Math.max(7, maxDeckRank - 2);
+      if (hasAllInInk) {
+        if (card.seal === 'cinnabar' || card.seal === 'glaze' || card.seal === 'gold_wax') {
+          isBuildFit = true;
+          fitBadge = `✦ 契合 · ${WAX_SEALS[card.seal].name}`;
+        } else if (card.seal !== 'ink_seal' && card.rank >= highRankThreshold) {
+          isBuildFit = true;
+          fitBadge = '✦ 契合 · 高点全收';
+        }
+      } else if (card.seal === 'ink_seal') {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 墨封伴弃';
+      } else if (card.element === 'ember') {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 烬牌';
+      }
+    }
+
+    // 专属蜡封灯芯兜底直连（严守泼墨全收不推墨封）
+    if (!isBuildFit) {
+      if (hasScorch && card.seal === 'cinnabar') {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 烙印朱砂';
+      } else if (hasCeladon && card.seal === 'glaze') {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 青瓷琉璃';
+      } else if (hasAshKiln && !hasAllInInk && card.seal === 'ink_seal') {
+        isBuildFit = true;
+        fitBadge = '✦ 契合 · 燃灰墨封';
+      }
+    }
+
+    return {
+      choiceIndex,
+      card,
+      sameCopyCount,
+      maxSameCopies,
+      sameRankCount,
+      canPick,
+      disabledReason,
+      isBuildFit,
+      fitBadge,
+      deckCountText,
+    };
+  });
+
+  const deckSummaryText = `当前牌组 ${deckLength}/${maxDeckSize} 张 · ${formatElementCountSummary(elementCounts)}`;
+  return {
+    buildBadge: profile?.summaryBadge ?? null,
+    deckSummaryText,
+    choices,
   };
 }

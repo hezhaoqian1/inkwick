@@ -3425,6 +3425,27 @@ const INKWICK_UI_CSS = `
   background: linear-gradient(180deg, rgba(44, 36, 20, 0.97), rgba(24, 20, 14, 0.97));
   color: #F4E6C5;
 }
+.iw-wick-preview-banner.is-sell-safe {
+  border-color: rgba(114, 175, 165, 0.62);
+  background: linear-gradient(180deg, rgba(25, 42, 39, 0.97), rgba(18, 25, 23, 0.97));
+  color: #E2F4F0;
+}
+.iw-wick-slot.is-wick-sell-target {
+  border-style: dashed;
+  border-color: rgba(114, 175, 165, 0.85);
+  box-shadow: 0 0 0 1.5px rgba(114, 175, 165, 0.45);
+  transform: translateY(-2px);
+}
+.iw-wick-slot.is-wick-sell-target.is-caution {
+  border-color: rgba(242, 179, 91, 0.92);
+  box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.55);
+}
+.iw-service-row .iw-btn-ghost.is-sell-caution:hover:not(:disabled),
+.iw-service-row .iw-btn-ghost.is-sell-caution:focus-visible:not(:disabled) {
+  border-color: rgba(242, 179, 91, 0.82);
+  background: rgba(242, 179, 91, 0.16);
+  color: #FFEBB8;
+}
 .iw-wick-preview-caution {
   font-size: 10.5px;
   font-weight: 700;
@@ -3823,6 +3844,31 @@ const INKWICK_UI_CSS = `
   justify-content: center;
   margin-top: 5px;
 }
+.iw-pack-deck-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: rgba(233, 225, 207, 0.08);
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  color: #DFD5C2;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.iw-pack-build-pill {
+  padding: 0.5px 6px;
+  border-radius: 4px;
+  background: ${UI_THEME.lanternWarm};
+  color: ${UI_THEME.inkBlack};
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
 .iw-pack-choices {
   display: flex;
   align-items: flex-start;
@@ -3839,6 +3885,58 @@ const INKWICK_UI_CSS = `
   flex-direction: column;
   align-items: center;
   gap: 6px;
+}
+.iw-pack-fit-slot {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.iw-pack-fit-badge {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: rgba(242, 179, 91, 0.22);
+  border: 1px solid rgba(242, 179, 91, 0.78);
+  color: #FFEBB8;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.iw-pack-cap-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(54, 52, 56, 0.85);
+  border: 1px solid rgba(233, 225, 207, 0.35);
+  color: #D5D2D8;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.iw-pack-card-col .iw-card.is-pack-fit {
+  box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.85), 0 8px 18px rgba(0, 0, 0, 0.42);
+}
+.iw-pack-card-col .iw-card.is-pack-disabled {
+  opacity: 0.48;
+  filter: grayscale(0.45);
+  cursor: not-allowed;
+  transform: none;
+}
+.iw-pack-card-col .iw-card.is-pack-disabled:hover {
+  transform: none;
+  box-shadow: 0 5px 12px rgba(26, 23, 20, 0.22);
+}
+.iw-pack-deck-count {
+  font-size: 10px;
+  font-weight: 700;
+  color: #BEB39E;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.iw-pack-deck-count.is-near-cap {
+  color: ${UI_THEME.lanternWarm};
+  font-weight: 800;
 }
 .iw-pack-seal-desc {
   max-width: 118px;
