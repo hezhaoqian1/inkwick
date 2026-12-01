@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WalkerId } from '../../src/sim/contracts';
 import { SeededRng } from '../../src/sim/core/rng';
+import { ACHIEVEMENTS, createDefaultMetaSave, META_SAVE_KEY } from '../../src/sim/meta';
 import { createInitialShopPlayer, openNightShop } from '../../src/sim/shop/shopEngine';
 import { HudUI } from '../../src/ui/HudUI';
 import { RunResultUI } from '../../src/ui/RunResultUI';
@@ -17,6 +18,7 @@ import {
   buildWalkerSelectCards,
   buildWeaponBuildSnapshot,
   clampLampRank,
+  computeNextUnlockGoals,
   computeRunMetricsView,
   formatOwnedItemTooltip,
   getCumulativeLampModifiers,
@@ -179,7 +181,93 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(KEYBIND_CHEATSHEET.length).toBeGreaterThanOrEqual(6);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Space'))).toBe(true);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Tab'))).toBe(true);
+    expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('C'))).toBe(true);
     expect(KEYBIND_CHEATSHEET.some((k) => k.keys.includes('Esc'))).toBe(true);
+  });
+
+  it('computes at most 3 closest next-unlock goals, excludes unlocked/newUnlocks, and hides cleanly when all 14 unlocked', () => {
+    const baseDefeat: RunResultSummary = {
+      victory: false,
+      reachedNight: 5,
+      walkerId: 'lantern_bearer',
+      lampRank: 1,
+      seed: 'NEXT-GOALS-1',
+      durationSeconds: 320,
+      totalCasts: 36,
+      cardsDrawn: 58,
+      cardsBurnedOut: 5,
+      highestSingleScore: 18_500,
+      totalKills: 340,
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+      manualLevels: { pair: 2 },
+      newUnlocks: [],
+      unlockedAchievementIds: [],
+      lifetimeStats: { totalFrozenEnemies: 64, totalFusionsTriggered: 0, highestSingleScore: 18_500 },
+      runAchievementProgress: {
+        nightsCleared: 4,
+        emberPrimaryCasts: 11,
+        fusionsTriggered: 0,
+        maxThunderChain: 3,
+      },
+    };
+
+    const top3 = computeNextUnlockGoals(baseDefeat);
+    expect(top3).toHaveLength(3);
+    const ids = top3.map((g) => g.achievementId);
+    expect(ids).toContain('ach_survive_night_5'); // 4/5 夜
+    expect(ids).toContain('ach_freeze_100_enemies'); // 64/100 跨局累计寒江客
+    expect(ids).toContain('ach_cast_15_ember_hands'); // 11/15 烬法焚书生
+    for (const g of top3) {
+      expect(g.progressRatio).toBeGreaterThanOrEqual(0);
+      expect(g.progressRatio).toBeLessThan(1);
+      expect(g.rewardTitle).not.toMatch(/\b(ach_|walker|weapon|wick_)\b/i);
+    }
+
+    // 传入 maxItems = 2 严格限制 2 项；传入更大值亦严守上限 3 项
+    expect(computeNextUnlockGoals(baseDefeat, 2)).toHaveLength(2);
+    expect(computeNextUnlockGoals(baseDefeat, 10)).toHaveLength(3);
+
+    // 本局刚解锁的成就（在 newUnlocks 中）绝不重复出现在下局冲刺列表
+    const withNewUnlock = computeNextUnlockGoals({
+      ...baseDefeat,
+      newUnlocks: [
+        {
+          kind: 'achievement',
+          id: 'ach_survive_night_5',
+          name: '五更不灭',
+          description: '单局存活并通过第 5 夜',
+        },
+      ],
+    });
+    expect(withNewUnlock.map((g) => g.achievementId)).not.toContain('ach_survive_night_5');
+
+    // 全部 14 项成就均已解锁 -> 返回空数组
+    const allUnlocked = computeNextUnlockGoals({
+      ...baseDefeat,
+      unlockedAchievementIds: ACHIEVEMENTS.map((a) => a.id),
+    });
+    expect(allUnlocked).toEqual([]);
+
+    // 审计回归 [P1-1 & P1-2]：仅寒江客为 isCrossRun=true（一局十万墨与首次融合绝不挂跨局累计），且万卷成灰 9/12 提示精准写「再多满手燃尽 3 张」
+    const singleAndBurnGoals = computeNextUnlockGoals({
+      ...baseDefeat,
+      cardsBurnedOut: 9,
+      highestSingleScore: 72_000,
+      lifetimeStats: { totalFrozenEnemies: 0, totalFusionsTriggered: 0, highestSingleScore: 72_000 },
+      runAchievementProgress: { nightsCleared: 0, fusionsTriggered: 0 },
+      unlockedAchievementIds: ACHIEVEMENTS.map((a) => a.id).filter(
+        (id) =>
+          id !== 'ach_burn_12_cards' &&
+          id !== 'ach_score_100k' &&
+          id !== 'ach_first_fusion',
+      ),
+    });
+    const byAchId = Object.fromEntries(singleAndBurnGoals.map((g) => [g.achievementId, g]));
+    expect(byAchId.ach_burn_12_cards!.remainingHint).toBe('单局再多满手燃尽 3 张即可解锁');
+    expect(byAchId.ach_score_100k!.isCrossRun).toBe(false);
+    expect(byAchId.ach_first_fusion!.isCrossRun).toBe(false);
+    expect(top3.find((g) => g.achievementId === 'ach_freeze_100_enemies')!.isCrossRun).toBe(true);
   });
 
   it('builds T1-T4 weapon snapshots, owned Night Market items summary, and renders them cleanly in RunResultUI & HudUI Tab drawer', () => {
@@ -675,16 +763,26 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       settingsModal.destroy();
     }
 
-    // HudUI & ShopUI 可选 onOpenSettings 入口按钮（传入时渲染且可点击，未传时不渲染）
+    // HudUI & ShopUI 可选 onOpenCodex + onOpenSettings 入口按钮（传入时渲染且可点击，未传时不渲染）
+    let hudCodexClicks = 0;
     let hudSettingsClicks = 0;
     const hudSettingsRoot = new MockEl(doc, 'div');
     const hudWithSettings = new HudUI({
+      onOpenCodex: () => {
+        hudCodexClicks += 1;
+      },
       onOpenSettings: () => {
         hudSettingsClicks += 1;
       },
     });
     hudWithSettings.mount(hudSettingsRoot as unknown as HTMLElement);
     try {
+      const codexBtn = hudSettingsRoot.findAll((e) => e.classList.contains('iw-hud-codex-btn'))[0];
+      expect(codexBtn).toBeDefined();
+      expect(codexBtn!.textContent).toBe('图鉴');
+      codexBtn!.listeners.get('click')?.forEach((fn) => fn({ target: codexBtn }));
+      expect(hudCodexClicks).toBe(1);
+
       const btn = hudSettingsRoot.findAll((e) => e.classList.contains('iw-hud-settings-btn'))[0];
       expect(btn).toBeDefined();
       expect(btn!.textContent).toBe('设置');
@@ -694,9 +792,13 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       hudWithSettings.destroy();
     }
 
+    let shopCodexClicks = 0;
     let shopSettingsClicks = 0;
     const shopSettingsRoot = new MockEl(doc, 'div');
     const shopWithSettings = new ShopUI({
+      onOpenCodex: () => {
+        shopCodexClicks += 1;
+      },
       onOpenSettings: () => {
         shopSettingsClicks += 1;
       },
@@ -706,6 +808,12 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       const sp = createInitialShopPlayer('lantern_bearer', 60);
       const ss = openNightShop(1, sp, [], new SeededRng('shop-settings-btn'));
       shopWithSettings.update(ss, sp);
+      const codexBtn = shopSettingsRoot.findAll((e) => e.classList.contains('iw-shop-codex-btn'))[0];
+      expect(codexBtn).toBeDefined();
+      expect(codexBtn!.textContent).toBe('图鉴 [C]');
+      codexBtn!.listeners.get('click')?.forEach((fn) => fn({ target: codexBtn }));
+      expect(shopCodexClicks).toBe(1);
+
       const btn = shopSettingsRoot.findAll((e) => e.classList.contains('iw-shop-settings-btn'))[0];
       expect(btn).toBeDefined();
       expect(btn!.textContent).toBe('设置 [Esc]');
@@ -713,6 +821,87 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(shopSettingsClicks).toBe(1);
     } finally {
       shopWithSettings.destroy();
+    }
+
+    // RunResultUI：下局可冲刺解锁卡渲染（<=3项、跨局累计标、scaleX进度条、点击图鉴跳转、全解锁时自动隐藏，且缺省时安全读取 localStorage）
+    const persistedSave = {
+      ...createDefaultMetaSave(),
+      unlockedAchievements: ['ach_first_fusion'],
+      lifetimeStats: {
+        ...createDefaultMetaSave().lifetimeStats,
+        totalFrozenEnemies: 72,
+      },
+    };
+    const fakeStore = new Map<string, string>([[META_SAVE_KEY, JSON.stringify(persistedSave)]]);
+    const prevDefaultView = doc.defaultView;
+    (doc as unknown as { defaultView: unknown }).defaultView = {
+      localStorage: {
+        getItem: (k: string) => fakeStore.get(k) ?? null,
+        setItem: (k: string, v: string) => fakeStore.set(k, v),
+        removeItem: (k: string) => fakeStore.delete(k),
+      },
+    };
+    let resultCodexTab: string | undefined;
+    const resultGoalsRoot = new MockEl(doc, 'div');
+    const resultGoalsUI = new RunResultUI({
+      onOpenCodex: (tab) => {
+        resultCodexTab = tab;
+      },
+    });
+    resultGoalsUI.mount(resultGoalsRoot as unknown as HTMLElement);
+    try {
+      resultGoalsUI.update({
+        victory: false,
+        reachedNight: 5,
+        walkerId: 'lantern_bearer',
+        lampRank: 1,
+        seed: 'RESULT-NEXT-GOALS',
+        durationSeconds: 310,
+        totalCasts: 34,
+        cardsDrawn: 56,
+        cardsBurnedOut: 5,
+        highestSingleScore: 22_000,
+        totalKills: 310,
+        wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+        weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+        manualLevels: { pair: 2 },
+        newUnlocks: [],
+      });
+      const goalItems = resultGoalsRoot.findAll((e) => e.classList.contains('iw-next-goal-item'));
+      expect(goalItems.length).toBeGreaterThanOrEqual(2);
+      expect(goalItems.length).toBeLessThanOrEqual(3);
+      const goalsText = resultGoalsRoot.findAll((e) => e.classList.contains('iw-next-goals-card'))[0]!.allText();
+      expect(goalsText).toContain('寒江客');
+      expect(goalsText).toContain('72 / 100');
+      expect(goalsText).not.toContain('二气相合'); // 已在 localStorage 解锁，绝不重复展示
+
+      const linkBtn = resultGoalsRoot.findAll((e) => e.classList.contains('iw-next-goals-codex-btn'))[0]!;
+      linkBtn.listeners.get('click')?.forEach((fn) => fn({ target: linkBtn }));
+      expect(resultCodexTab).toBe('achievements');
+
+      // 全部 14 项已解锁 -> 卡片隐藏不渲染
+      resultGoalsUI.update({
+        victory: true,
+        reachedNight: 20,
+        walkerId: 'lantern_bearer',
+        lampRank: 10,
+        seed: 'ALL-DONE',
+        durationSeconds: 1500,
+        totalCasts: 150,
+        cardsDrawn: 200,
+        cardsBurnedOut: 12,
+        highestSingleScore: 250_000,
+        totalKills: 2200,
+        wicks: [],
+        weapons: [],
+        manualLevels: {},
+        newUnlocks: [],
+        unlockedAchievementIds: ACHIEVEMENTS.map((a) => a.id),
+      });
+      expect(resultGoalsRoot.findAll((e) => e.classList.contains('iw-next-goals-card'))).toHaveLength(0);
+    } finally {
+      resultGoalsUI.destroy();
+      (doc as unknown as { defaultView: unknown }).defaultView = prevDefaultView;
     }
   });
 });

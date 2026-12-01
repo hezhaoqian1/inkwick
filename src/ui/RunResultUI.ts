@@ -1,4 +1,6 @@
 import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import { loadMetaSave } from '../sim/meta';
+import type { CodexTabId } from './codexViewModel';
 import { WickBarUI } from './WickBarUI';
 import { injectMetaUiStyles } from './metaStyles';
 import {
@@ -12,6 +14,8 @@ import { createEl } from './styles';
 export interface RunResultUICallbacks {
   readonly onPlayAgain?: (summary: RunResultSummary) => void;
   readonly onReturnToWalkerSelect?: () => void;
+  /** 可选一键打开「墨烛图鉴」查看全部成就与 6 种元素融合配方 */
+  readonly onOpenCodex?: (initialTab?: CodexTabId) => void;
 }
 
 const UNLOCK_KIND_LABELS: Readonly<Record<RunUnlockKind, string>> = {
@@ -57,7 +61,31 @@ export class RunResultUI {
     this.wickBar.destroy();
     this.shellEl.replaceChildren();
 
-    const metrics = computeRunMetricsView(summary);
+    let enrichedSummary = summary;
+    if (summary.unlockedAchievementIds === undefined || summary.lifetimeStats === undefined) {
+      let storage: Storage | null = null;
+      try {
+        storage = doc.defaultView?.localStorage ?? null;
+      } catch {
+        storage = null;
+      }
+      if (storage) {
+        const readOnlyStorage = {
+          getItem: (key: string) => storage!.getItem(key),
+          setItem: () => undefined,
+          removeItem: () => undefined,
+        };
+        const persisted = loadMetaSave(readOnlyStorage).data;
+        enrichedSummary = {
+          ...summary,
+          unlockedAchievementIds:
+            summary.unlockedAchievementIds ?? persisted.unlockedAchievements,
+          lifetimeStats: summary.lifetimeStats ?? persisted.lifetimeStats,
+        };
+      }
+    }
+
+    const metrics = computeRunMetricsView(enrichedSummary);
     const walker = WALKERS_BY_ID[summary.walkerId];
 
     // 1. 宣纸墨印横幅
@@ -116,6 +144,66 @@ export class RunResultUI {
       }
       unlockBox.appendChild(unlockList);
       bodyEl.appendChild(unlockBox);
+    }
+
+    // 2.5 下局可冲刺解锁（最多 2–3 条最接近达成的未解锁目标，拉动「再来一局」）
+    if (metrics.nextUnlockGoals.length > 0) {
+      const goalsBox = createEl(doc, 'div', 'iw-next-goals-card');
+      const goalsHead = createEl(doc, 'div', 'iw-next-goals-head');
+      goalsHead.appendChild(
+        createEl(
+          doc,
+          'div',
+          'iw-sb-h3',
+          `✦ 下局可冲刺解锁（最接近的 ${metrics.nextUnlockGoals.length} 项）`,
+        ),
+      );
+      if (this.callbacks.onOpenCodex) {
+        const codexLink = createEl(
+          doc,
+          'button',
+          'iw-btn-ghost iw-next-goals-codex-btn',
+          '查融合与成就图鉴 [C]',
+        );
+        codexLink.type = 'button';
+        codexLink.addEventListener('click', () => {
+          codexLink.blur?.();
+          this.callbacks.onOpenCodex?.('achievements');
+        });
+        goalsHead.appendChild(codexLink);
+      }
+      goalsBox.appendChild(goalsHead);
+
+      const colsClass =
+        metrics.nextUnlockGoals.length === 1
+          ? 'is-cols-1'
+          : metrics.nextUnlockGoals.length === 2
+            ? 'is-cols-2'
+            : 'is-cols-3';
+      const goalsGrid = createEl(doc, 'div', `iw-next-goals-grid ${colsClass}`);
+      for (const goal of metrics.nextUnlockGoals) {
+        const card = createEl(doc, 'div', 'iw-next-goal-item');
+        const topRow = createEl(doc, 'div', 'iw-next-goal-top');
+        topRow.appendChild(createEl(doc, 'span', 'iw-next-goal-title', goal.rewardTitle));
+        if (goal.isCrossRun) {
+          topRow.appendChild(createEl(doc, 'span', 'iw-next-goal-cross-tag', '跨局累计'));
+        }
+        const metaRow = createEl(doc, 'div', 'iw-next-goal-meta');
+        metaRow.append(
+          createEl(doc, 'span', 'iw-next-goal-ach', goal.achievementName),
+          createEl(doc, 'span', 'iw-next-goal-progress', goal.progressText),
+        );
+        const barTrack = createEl(doc, 'div', 'iw-next-goal-bar');
+        const barFill = createEl(doc, 'div', 'iw-next-goal-bar-fill');
+        barFill.style.transform = `scaleX(${Math.max(0.03, Math.min(0.99, goal.progressRatio))})`;
+        barTrack.appendChild(barFill);
+
+        const hintEl = createEl(doc, 'div', 'iw-next-goal-hint', goal.remainingHint);
+        card.append(topRow, metaRow, barTrack, hintEl);
+        goalsGrid.appendChild(card);
+      }
+      goalsBox.appendChild(goalsGrid);
+      bodyEl.appendChild(goalsBox);
     }
 
     // 3. 关键对局数据（6 格 tabular-nums）

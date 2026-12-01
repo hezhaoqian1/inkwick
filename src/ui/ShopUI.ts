@@ -78,6 +78,8 @@ export interface ShopUICallbacks {
   readonly onSellWick?: (slotIndex: number) => void;
   readonly onSellWeapon?: (slotIndex: number) => void;
   readonly onNextNight?: () => void;
+  /** 可选一键打开「墨烛图鉴 [C]」浮窗（传入时在夜市顶栏展示轻量图鉴按钮，查融合配方与灯芯） */
+  readonly onOpenCodex?: () => void;
   /** 可选一键打开「游戏设置 [Esc]」浮窗（传入时在夜市顶栏展示轻量设置按钮） */
   readonly onOpenSettings?: () => void;
 }
@@ -763,6 +765,16 @@ export class ShopUI {
     nextBtn.addEventListener('click', () => this.callbacks.onNextNight?.());
 
     econCluster.append(inkBalance, interestPill);
+    if (this.callbacks.onOpenCodex) {
+      const codexBtn = createEl(doc, 'button', 'iw-btn-ghost iw-shop-codex-btn', '图鉴 [C]');
+      codexBtn.type = 'button';
+      codexBtn.title = '墨烛图鉴 [C]（查 6 种元素融合配方、牌型、灯芯与夜市词条）';
+      codexBtn.addEventListener('click', () => {
+        codexBtn.blur?.();
+        this.callbacks.onOpenCodex?.();
+      });
+      econCluster.appendChild(codexBtn);
+    }
     if (this.callbacks.onOpenSettings) {
       const settingsBtn = createEl(doc, 'button', 'iw-btn-ghost iw-shop-settings-btn', '设置 [Esc]');
       settingsBtn.type = 'button';

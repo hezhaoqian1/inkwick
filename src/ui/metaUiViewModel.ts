@@ -4,6 +4,7 @@ import {
   SECTS,
   SHOP_WEAPON_SPECS_BY_ID,
   WALKERS,
+  WALKERS_BY_ID,
   WICKS_BY_ID,
   formatWeaponTierStatSummary,
   type WalkerDefinition,
@@ -19,12 +20,14 @@ import {
   type WickState,
 } from '../sim/contracts';
 import {
+  ACHIEVEMENTS,
   DEFAULT_META_SETTINGS,
   LAMP_TIERS,
   MAX_LAMP_TIER,
   MIN_LAMP_TIER,
   isValidGraphicsQuality,
   type GraphicsQuality,
+  type LifetimeStats,
   type MetaSettings,
 } from '../sim/meta';
 import {
@@ -101,6 +104,30 @@ export interface RunUnlockReward {
   readonly description: string;
 }
 
+export interface RunAchievementProgressSnapshot {
+  readonly nightsCleared?: number;
+  readonly emberPrimaryCasts?: number;
+  readonly fusionsTriggered?: number;
+  readonly maxThunderChain?: number;
+  readonly maxFrostHeldOnCast?: number;
+  readonly straightCasts?: number;
+  readonly critsTriggered?: number;
+  readonly maxDistinctSectsOnNightWin?: number;
+  readonly bossDefeatedNights?: readonly number[];
+}
+
+export interface NextUnlockGoalItem {
+  readonly achievementId: string;
+  readonly achievementName: string;
+  readonly rewardKind: RunUnlockKind;
+  readonly rewardTitle: string;
+  readonly progressText: string;
+  readonly remainingHint: string;
+  /** 严格位于 [0, 0.99] 区间，已达成的成就自动过滤不展示 */
+  readonly progressRatio: number;
+  readonly isCrossRun: boolean;
+}
+
 export interface RunResultSummary {
   readonly victory: boolean;
   readonly reachedNight: number;
@@ -120,6 +147,12 @@ export interface RunResultSummary {
   readonly ownedItemIds?: readonly string[];
   readonly manualLevels: Readonly<Partial<ManualLevelMap>>;
   readonly newUnlocks: readonly RunUnlockReward[];
+  /** 可选已解锁成就集合（用于精准过滤下局冲刺目标；缺省时由 RunResultUI 只读回退读取本地存档） */
+  readonly unlockedAchievementIds?: ReadonlySet<string> | readonly string[];
+  /** 可选跨局累计统计（如 totalFrozenEnemies、totalFusionsTriggered、highestSingleScore） */
+  readonly lifetimeStats?: Readonly<Partial<LifetimeStats>>;
+  /** 可选本局专项进度（如本局烬法次数、雷链最高跳数、顺子次数等） */
+  readonly runAchievementProgress?: Readonly<RunAchievementProgressSnapshot>;
 }
 
 export interface RunMetricsViewModel {
@@ -143,6 +176,8 @@ export interface RunMetricsViewModel {
     readonly level: number;
     readonly baseText: string;
   }[];
+  /** 最多 3 条最接近达成的未解锁下局冲刺目标（全解锁时为空数组） */
+  readonly nextUnlockGoals: readonly NextUnlockGoalItem[];
 }
 
 /** 直接复用 `src/sim/meta` 的 `MetaSettings`，与局外存档零转换直连 */
@@ -200,6 +235,7 @@ export const KEYBIND_CHEATSHEET: readonly KeybindHintEntry[] = [
   { keys: 'E / 鼠标右键', action: '施放牌型法术', detail: '1.0s 公共冷却，在斗场任意位置右键均可施放' },
   { keys: 'Q', action: '清空当前选牌', detail: '一键取消所有已抬起的手牌' },
   { keys: 'Tab', action: '构筑速览抽屉', detail: '2 秒速查行者属性、灯芯顺序、门派与诀谱' },
+  { keys: 'C', action: '墨烛图鉴', detail: '随时查阅 6 种 2+2 元素融合配方、牌型与灯芯' },
   { keys: 'Esc', action: '游戏设置', detail: '随时调节音量、画质与减少屏幕震动' },
 ];
 
@@ -313,7 +349,281 @@ export function formatOwnedItemTooltip(entry: OwnedItemSummaryEntry): string {
   return tipLines.join('\n');
 }
 
-/** 计算结算页所有核心指标、燃尽率健康度与最终构筑摘要 */
+function clampNonNegInt(val: number | undefined): number {
+  if (val === undefined || !Number.isFinite(val) || val <= 0) return 0;
+  return Math.floor(val);
+}
+
+/**
+ * 计算结算卷轴「下局可冲刺解锁」目标（纯函数，严格挑出最接近达成的 1–3 个未解锁目标）：
+ * - 自动排除已解锁与本局刚解锁成就，绝不展示已完成项；
+ * - 优先突出高进度（最接近门槛）、跨局累计（如寒江客冻结进度）以及行者/兵刃核心解锁，
+ *   对早期尚远的高灯阶/第 20 夜目标降权，避免给前几夜新手添负担。
+ */
+export function computeNextUnlockGoals(
+  summary: RunResultSummary,
+  maxItems = 3,
+): readonly NextUnlockGoalItem[] {
+  const limit = Math.max(1, Math.min(3, Math.floor(Number.isFinite(maxItems) ? maxItems : 3)));
+
+  const unlockedSet = new Set<string>();
+  if (summary.unlockedAchievementIds) {
+    for (const id of summary.unlockedAchievementIds) {
+      unlockedSet.add(id);
+    }
+  }
+  for (const reward of summary.newUnlocks) {
+    if (reward.kind === 'achievement') {
+      unlockedSet.add(reward.id);
+    }
+  }
+
+  const rp = summary.runAchievementProgress;
+  const lt = summary.lifetimeStats;
+  const maxNights = summary.maxNights ?? MAX_NIGHTS;
+  const reachedNight = Math.max(1, Math.min(maxNights, Math.floor(summary.reachedNight)));
+  const nightsCleared =
+    rp?.nightsCleared !== undefined
+      ? clampNonNegInt(rp.nightsCleared)
+      : summary.victory
+        ? reachedNight
+        : Math.max(0, reachedNight - 1);
+  const cardsBurned = clampNonNegInt(summary.cardsBurnedOut);
+  const bestScore = Math.max(
+    clampNonNegInt(summary.highestSingleScore),
+    clampNonNegInt(lt?.highestSingleScore),
+  );
+  const distinctSectsEquipped = computeSectResonanceView(summary.wicks, WICKS_BY_ID, SECTS).filter(
+    (s) => s.count > 0,
+  ).length;
+  const maxDistinctSects = Math.max(
+    clampNonNegInt(rp?.maxDistinctSectsOnNightWin),
+    distinctSectsEquipped,
+  );
+  const totalFrozen = clampNonNegInt(lt?.totalFrozenEnemies);
+  const totalFusions = Math.max(
+    clampNonNegInt(rp?.fusionsTriggered),
+    clampNonNegInt(lt?.totalFusionsTriggered),
+  );
+  const lampRank = clampLampRank(summary.lampRank, MAX_LAMP_RANK);
+  const boss7Defeated = Boolean(rp?.bossDefeatedNights?.includes(7)) || nightsCleared >= 7 || summary.victory;
+
+  interface CandidateGoal {
+    readonly item: NextUnlockGoalItem;
+    readonly sortScore: number;
+    readonly order: number;
+  }
+  const candidates: CandidateGoal[] = [];
+
+  for (let idx = 0; idx < ACHIEVEMENTS.length; idx++) {
+    const ach = ACHIEVEMENTS[idx]!;
+    if (unlockedSet.has(ach.id)) continue;
+
+    let rewardKind: RunUnlockKind = 'achievement';
+    let rewardTitle = `成就 · ${ach.name}`;
+    if (ach.reward.walkers && ach.reward.walkers.length > 0) {
+      rewardKind = 'walker';
+      const wName = WALKERS_BY_ID[ach.reward.walkers[0]!]?.name ?? ach.reward.walkers[0]!;
+      rewardTitle = `解锁行者 · ${wName}`;
+    } else if (ach.reward.weapons && ach.reward.weapons.length > 0) {
+      rewardKind = 'weapon';
+      const wpName = SHOP_WEAPON_SPECS_BY_ID[ach.reward.weapons[0]!]?.name ?? ach.reward.weapons[0]!;
+      rewardTitle =
+        ach.reward.wicks && ach.reward.wicks.length > 0
+          ? `解锁 ${wpName} + ${ach.reward.wicks.length} 并蒂`
+          : `解锁兵刃 · ${wpName}`;
+    } else if (ach.reward.wicks && ach.reward.wicks.length > 0) {
+      rewardKind = 'wick';
+      const wkName = WICKS_BY_ID[ach.reward.wicks[0]!]?.name ?? ach.reward.wicks[0]!;
+      rewardTitle = `解锁绝品 · ${wkName}`;
+    }
+
+    let current = 0;
+    let target = 1;
+    let progressText = '';
+    let remainingHint = '';
+    let isCrossRun = false;
+    let observed = true;
+    let bonus = 0;
+
+    switch (ach.id) {
+      case 'ach_first_fusion': {
+        current = totalFusions;
+        target = 1;
+        if (current >= target) continue;
+        progressText = '0 / 1 次融合';
+        remainingHint = '同发含 2+2 双元素成牌即可触发融合';
+        bonus += 0.14;
+        break;
+      }
+      case 'ach_survive_night_5': {
+        current = nightsCleared;
+        target = 5;
+        if (current >= target || summary.victory) continue;
+        progressText = `已过 ${current} / 5 夜`;
+        remainingHint =
+          current > 0 ? `单局再多撑过 ${target - current} 夜即可解锁` : '单局存活并通过第 5 夜';
+        break;
+      }
+      case 'ach_cast_15_ember_hands': {
+        observed = rp?.emberPrimaryCasts !== undefined;
+        current = clampNonNegInt(rp?.emberPrimaryCasts);
+        target = 15;
+        if (current >= target) continue;
+        progressText = observed ? `本局 ${current} / 15 次烬法` : '单局 0 / 15 次烬法';
+        remainingHint =
+          observed && current > 0
+            ? `单局再多打 ${target - current} 次烬主元素法术`
+            : '单局累计打出 15 次烬主元素牌型';
+        break;
+      }
+      case 'ach_freeze_100_enemies': {
+        current = totalFrozen;
+        target = 100;
+        if (current >= target) continue;
+        progressText = `累计 ${current} / 100 冻结`;
+        remainingHint = `再冻结 ${target - current} 名敌人（跨局累计保留）`;
+        isCrossRun = true;
+        break;
+      }
+      case 'ach_thunder_chain_6': {
+        observed = rp?.maxThunderChain !== undefined;
+        current = clampNonNegInt(rp?.maxThunderChain);
+        target = 6;
+        if (current >= target) continue;
+        progressText = observed ? `最高 ${current} / 6 跳` : '单发 0 / 6 跳';
+        remainingHint = `单发雷法术连锁弹跳达 ${target} 次（顺子/雷芯易成）`;
+        break;
+      }
+      case 'ach_defeat_night_7_boss': {
+        current = nightsCleared;
+        target = 7;
+        if (boss7Defeated) continue;
+        progressText = `已过 ${current} / 7 夜`;
+        remainingHint =
+          current >= 5
+            ? '再闯至第 7 夜击败「纸面判官」即可解锁'
+            : '推进至第 7 夜击败首领「纸面判官」';
+        if (current < 4) bonus -= 0.12;
+        break;
+      }
+      case 'ach_burn_12_cards': {
+        current = cardsBurned;
+        target = 12;
+        if (current >= target) continue;
+        progressText = `本局燃尽 ${current} / 12 张`;
+        remainingHint =
+          current > 0
+            ? `单局再多满手燃尽 ${target - current} 张即可解锁`
+            : '单局累计满手燃尽 12 张符牌';
+        break;
+      }
+      case 'ach_hold_4_frost': {
+        observed = rp?.maxFrostHeldOnCast !== undefined;
+        current = clampNonNegInt(rp?.maxFrostHeldOnCast);
+        target = 4;
+        if (current >= target) continue;
+        progressText = observed ? `最高留霜 ${current} / 4 张` : '留霜 0 / 4 张';
+        remainingHint = '出牌时手中同时留住 4 张霜牌';
+        break;
+      }
+      case 'ach_cast_8_straights': {
+        observed = rp?.straightCasts !== undefined;
+        current = clampNonNegInt(rp?.straightCasts);
+        target = 8;
+        if (current >= target) continue;
+        progressText = observed ? `本局顺子 ${current} / 8 次` : '单局顺子 0 / 8 次';
+        remainingHint =
+          observed && current > 0
+            ? `单局再多打 ${target - current} 次顺子或同素顺`
+            : '单局累计打出 8 次顺子或同元素顺子';
+        break;
+      }
+      case 'ach_crit_80_run': {
+        observed = rp?.critsTriggered !== undefined;
+        current = clampNonNegInt(rp?.critsTriggered);
+        target = 80;
+        if (current >= target) continue;
+        progressText = observed ? `本局暴击 ${current} / 80 次` : '单局暴击 0 / 80 次';
+        remainingHint = '单局累计触发 80 次暴击（影门构筑易成）';
+        break;
+      }
+      case 'ach_4_sects_win_night': {
+        current = maxDistinctSects;
+        target = 4;
+        if (rp?.maxDistinctSectsOnNightWin !== undefined && rp.maxDistinctSectsOnNightWin >= 4) {
+          continue;
+        }
+        // 仅依据当前已装备槽位估算时，即使装备了 4 门派但尚未通过当夜也不算已达成，封顶显示 3/4
+        const displayCurrent = Math.min(3, current);
+        progressText = `已配 ${displayCurrent} / 4 门派`;
+        remainingHint = '同时装备 4 个不同门派灯芯赢得一夜';
+        current = displayCurrent;
+        break;
+      }
+      case 'ach_clear_night_20': {
+        current = nightsCleared;
+        target = 20;
+        if (summary.victory && nightsCleared >= 20) continue;
+        progressText = `已过 ${current} / 20 夜`;
+        remainingHint = '活过第 20 夜击败终局首领「墨海之主」';
+        if (current < 10) bonus -= 0.28;
+        break;
+      }
+      case 'ach_score_100k': {
+        current = bestScore;
+        target = 100_000;
+        if (current >= target) continue;
+        progressText = `${current.toLocaleString('en-US')} / 100,000 分`;
+        remainingHint = `单发法术再提升 ${(target - current).toLocaleString('en-US')} 分`;
+        break;
+      }
+      case 'ach_clear_tier_10': {
+        current = lampRank;
+        target = 10;
+        if (summary.victory && lampRank >= 10) continue;
+        progressText = `当前灯阶 ${lampRank} / 10`;
+        remainingHint = '通关灯阶 10「墨海永夜」达成终极登极';
+        if (lampRank < 6) bonus -= 0.45;
+        break;
+      }
+      default:
+        continue;
+    }
+
+    const ratio = Number(Math.max(0, Math.min(0.99, current / Math.max(1, target))).toFixed(3));
+    const rewardBoost =
+      rewardKind === 'walker' ? 0.14 : rewardKind === 'weapon' ? 0.12 : rewardKind === 'wick' ? 0.05 : 0;
+    const crossRunBoost = isCrossRun && current > 0 ? 0.18 : 0;
+    const unobservedPenalty = !observed ? -0.18 : 0;
+
+    candidates.push({
+      item: {
+        achievementId: ach.id,
+        achievementName: ach.name,
+        rewardKind,
+        rewardTitle,
+        progressText,
+        remainingHint,
+        progressRatio: ratio,
+        isCrossRun,
+      },
+      sortScore: ratio + rewardBoost + crossRunBoost + bonus + unobservedPenalty,
+      order: idx,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (Math.abs(b.sortScore - a.sortScore) > 1e-6) {
+      return b.sortScore - a.sortScore;
+    }
+    return a.order - b.order;
+  });
+
+  return candidates.slice(0, limit).map((c) => c.item);
+}
+
+/** 计算结算页所有核心指标、燃尽率健康度、最终构筑摘要与下局冲刺解锁目标 */
 export function computeRunMetricsView(summary: RunResultSummary): RunMetricsViewModel {
   const maxNights = summary.maxNights ?? MAX_NIGHTS;
   const reachedNight = Math.max(1, Math.min(maxNights, Math.floor(summary.reachedNight)));
@@ -358,6 +668,7 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
     ownedItems,
     totalOwnedItemsCount,
     upgradedManuals,
+    nextUnlockGoals: computeNextUnlockGoals(summary, 3),
   };
 }
 

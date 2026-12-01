@@ -550,8 +550,9 @@ const INKWICK_UI_CSS = `
   align-items: center;
   gap: 5px;
 }
+.iw-hud-codex-btn,
 .iw-hud-settings-btn {
-  padding: 3px 8px;
+  padding: 3px 7px;
   font-size: 11px;
 }
 .iw-walker-chip {
@@ -2535,6 +2536,7 @@ const INKWICK_UI_CSS = `
   align-items: center;
   gap: 10px;
 }
+.iw-shop-codex-btn,
 .iw-shop-settings-btn {
   padding: 5px 10px;
   font-size: 12px;
