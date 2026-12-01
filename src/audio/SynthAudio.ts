@@ -1,6 +1,7 @@
 import type {
   ElementType,
   GamePhase,
+  HandType,
   ScoreBreakdown,
   SimEvent,
   WeaponId,
@@ -12,6 +13,23 @@ import type {
   ShockwaveEffect,
 } from '../sim/combat';
 import { SeededRng } from '../sim/core';
+import {
+  getCastBurstHandTier,
+  isValidFusionType,
+  resolveCastSynergyLevel,
+} from '../render/castImpactFeel';
+
+export interface ScoreStepAudioOptions {
+  readonly muted?: boolean;
+  readonly isWickOrSect?: boolean;
+  readonly isXMult?: boolean;
+}
+
+export interface ScoreBurstAudioOptions {
+  readonly handType?: HandType;
+  readonly primaryElement?: ElementType;
+  readonly synergyLevel?: 0 | 1 | 2;
+}
 
 const MAX_CONCURRENT_VOICES = 14;
 /** Subtle deterministic pitch cycle to keep rapid weapon impacts crisp and organic. */
@@ -69,6 +87,7 @@ export class SynthAudio {
   private lastBlastAt = -1;
   private lastBossGongAt = -1;
   private lastSpellImpactAt = -1;
+  private lastScoreStepAt = -1;
   private lastInkPulseAt = -1;
   private lastInkTideAt = -1;
   private lastHealAt = -1;
@@ -323,7 +342,36 @@ export class SynthAudio {
     }
     if (sawHit) this.playHit(sawCrit);
     if (spellImpactCount > 0 && spellImpactElement) {
-      this.playSpellImpact(spellImpactElement, spellImpactCount, spellImpactCrit);
+      let intensityScale: number | undefined;
+      if (spellCastBreakdown) {
+        const castIsFusion = isValidFusionType(spellCastBreakdown.fusionType);
+        const castTier = getCastBurstHandTier(
+          spellCastBreakdown.handType,
+          castIsFusion,
+        );
+        if (
+          castTier === 0 &&
+          resolveCastSynergyLevel(spellCastBreakdown) === 0
+        ) {
+          intensityScale = 0.62;
+        } else if (castIsFusion || castTier >= 3) {
+          intensityScale = 1.12;
+        }
+      }
+      if (intensityScale !== undefined) {
+        this.playSpellImpact(
+          spellImpactElement,
+          spellImpactCount,
+          spellImpactCrit,
+          intensityScale,
+        );
+      } else {
+        this.playSpellImpact(
+          spellImpactElement,
+          spellImpactCount,
+          spellImpactCrit,
+        );
+      }
     }
     if (bossImpactRank > 0) {
       this.playBossImpact(
@@ -722,6 +770,7 @@ export class SynthAudio {
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
+    this.lastScoreStepAt = -1;
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
@@ -950,16 +999,21 @@ export class SynthAudio {
     element: ElementType,
     hitCount = 1,
     crit = false,
+    intensityScale = 1,
   ): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
+    const safeHitCount = Number.isFinite(hitCount) ? hitCount : 1;
     if (now - this.lastSpellImpactAt < 0.055) return;
-    if (!this.reserveVoice(now, 0.18, crit || hitCount >= 3)) return;
+    if (!this.reserveVoice(now, 0.18, crit || safeHitCount >= 3)) return;
     this.lastSpellImpactAt = now;
 
-    const scale = hitCount >= 3 ? 1.18 : 1.0;
+    const clampedIntensity = Number.isFinite(intensityScale)
+      ? Math.max(0.2, Math.min(1.5, intensityScale))
+      : 1.0;
+    const scale = (safeHitCount >= 3 ? 1.18 : 1.0) * clampedIntensity;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
@@ -1323,65 +1377,381 @@ export class SynthAudio {
   /**
    * Single rising Chinese D-major pentatonic guzheng/bell pluck synced to each
    * scoring step in `ScoreAnimationUI.onStepTick`.
+   * - `options.muted`: dry bamboo/paper tap for unbuilt high-card casts.
+   * - `options.isWickOrSect` / `options.isXMult`: bright octave overtone highlight ding.
    */
-  playScoreStep(stepIndex: number): void {
+  playScoreStep(stepIndex: number, options?: ScoreStepAudioOptions): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
-    const clampedIdx = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(stepIndex)));
+    const minGap = options?.isXMult === true ? 0.024 : 0.032;
+    if (
+      this.lastScoreStepAt >= 0 &&
+      now >= this.lastScoreStepAt &&
+      now - this.lastScoreStepAt < minGap
+    ) {
+      return;
+    }
+    this.lastScoreStepAt = now;
+
+    if (options?.muted === true) {
+      this.reserveVoice(now, 0.08, true, true);
+      this.scheduleDryPaperTap(ctx, this.masterGain, now);
+      return;
+    }
+
+    const safeStep = Number.isFinite(stepIndex) ? Math.floor(stepIndex) : 0;
+    const clampedIdx = Math.max(
+      0,
+      Math.min(PENTATONIC_HZ.length - 1, safeStep),
+    );
     const freq = PENTATONIC_HZ[clampedIdx];
     const amp = 0.13 + (clampedIdx / Math.max(1, PENTATONIC_HZ.length - 1)) * 0.08;
+    this.reserveVoice(now, 0.22, true, true);
     this.schedulePentatonicPluck(ctx, this.masterGain, now, freq, amp);
+
+    if (options?.isWickOrSect === true || options?.isXMult === true) {
+      this.scheduleOctaveHighlightDing(
+        ctx,
+        this.masterGain,
+        now,
+        freq,
+        options.isXMult === true,
+      );
+    }
   }
 
   /**
-   * Resonant deep bass + cast-bronze gong climax scaled to `finalScore`,
-   * synced to `ScoreAnimationUI.onFinalBurst`.
+   * Resonant deep bass + cast-bronze gong climax scaled to `finalScore`, hand tier,
+   * synergy level & elemental archetype, synced to `ScoreAnimationUI.onFinalBurst`.
+   * Dry non-fusion high-card casts play a short dull flick instead of the bronze gong.
    */
-  playScoreBurst(finalScore: number, isFusion = false): void {
+  playScoreBurst(
+    finalScore: number,
+    isFusion = false,
+    options?: ScoreBurstAudioOptions,
+  ): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
+    const now = ctx.currentTime;
+    const safeScore = Number.isFinite(finalScore) ? Math.max(0, finalScore) : 0;
+
+    if (
+      options?.handType === 'high_card' &&
+      !isFusion &&
+      (options.synergyLevel ?? 0) === 0
+    ) {
+      this.reserveVoice(now, 0.12, true, true);
+      this.scheduleWeakHighCardFlick(ctx, this.masterGain, now);
+      return;
+    }
+
+    this.reserveVoice(now, 0.95, true, true);
     this.scheduleScoreGongClimax(
       ctx,
       this.masterGain,
-      ctx.currentTime,
-      finalScore,
+      now,
+      safeScore,
       isFusion,
+      options,
     );
   }
 
   /**
    * Rising Chinese pentatonic guzheng/bell arpeggio (one step per score step, capped at 8)
-   * culminating in a resonant bass + bronze gong impact scaled to finalScore.
+   * culminating in a resonant bass + bronze gong + archetype accent scaled to hand tier & synergy,
+   * or a dry subdued flick for unbuilt high-card casts.
    */
   playSpellCast(breakdown: ScoreBreakdown): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
-    const rawSteps = breakdown.steps.length > 0 ? breakdown.steps.length : 3;
+    const isFusion = isValidFusionType(breakdown.fusionType);
+    const handTier = getCastBurstHandTier(breakdown.handType, isFusion);
+    const synergyLevel = resolveCastSynergyLevel(breakdown);
+    const safeScore = Number.isFinite(breakdown.finalScore)
+      ? Math.max(0, breakdown.finalScore)
+      : 0;
+
+    if (handTier === 0 && synergyLevel === 0) {
+      this.reserveVoice(now, 0.17, true, true);
+      this.scheduleDryPaperTap(ctx, this.masterGain, now);
+      this.scheduleWeakHighCardFlick(ctx, this.masterGain, now + 0.045);
+      return;
+    }
+
+    const steps = Array.isArray(breakdown.steps) ? breakdown.steps : [];
+    const rawSteps = steps.length > 0 ? steps.length : 3;
     const noteCount = Math.max(2, Math.min(8, rawSteps));
     const stepSpacing = 0.044;
+    const impactAt = now + noteCount * stepSpacing + 0.015;
+    this.reserveVoice(now, noteCount * stepSpacing + 0.95, true, true);
 
-    // 1. Rising pentatonic guzheng pluck + bell shimmer
+    // 1. Rising pentatonic guzheng pluck + wick/sect/xMult octave overtone shimmer
     for (let i = 0; i < noteCount; i++) {
       const t = now + i * stepSpacing;
       const freq = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, i)];
       const noteAmp = 0.12 + (i / noteCount) * 0.08;
       this.schedulePentatonicPluck(ctx, this.masterGain, t, freq, noteAmp);
+
+      const step = steps[i];
+      if (step) {
+        const isXMult =
+          typeof step.xMult === 'number' &&
+          Number.isFinite(step.xMult) &&
+          step.xMult > 1.001;
+        const isWickOrSect =
+          step.sourceType === 'wick' ||
+          step.sourceType === 'sect' ||
+          step.sourceType === 'fusion';
+        if (isWickOrSect || isXMult) {
+          this.scheduleOctaveHighlightDing(ctx, this.masterGain, t, freq, isXMult);
+        }
+      }
     }
 
-    // 2. Climax resonant gong + bass impact scaled to finalScore
-    const impactAt = now + noteCount * stepSpacing + 0.015;
+    // 2. Climax resonant gong + bass impact + archetype accent scaled to finalScore & hand tier
     this.scheduleScoreGongClimax(
       ctx,
       this.masterGain,
       impactAt,
-      breakdown.finalScore,
-      breakdown.fusionType !== null,
+      safeScore,
+      isFusion,
+      {
+        handType: breakdown.handType,
+        primaryElement: breakdown.primaryElement,
+        synergyLevel,
+      },
     );
+  }
+
+  private scheduleDryPaperTap(
+    ctx: AudioContext,
+    dest: GainNode,
+    startTime: number,
+  ): void {
+    const t0 = Number.isFinite(startTime) ? Math.max(0, startTime) : ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, t0);
+    osc.frequency.exponentialRampToValueAtTime(155, t0 + 0.065);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.075, t0 + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.07);
+
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start(t0);
+    osc.stop(t0 + 0.075);
+  }
+
+  private scheduleOctaveHighlightDing(
+    ctx: AudioContext,
+    dest: GainNode,
+    startTime: number,
+    baseFreq: number,
+    isXMult: boolean,
+  ): void {
+    const t0 = Number.isFinite(startTime) ? Math.max(0, startTime) : ctx.currentTime;
+    const safeFreq =
+      Number.isFinite(baseFreq) && baseFreq > 0 ? baseFreq : PENTATONIC_HZ[0];
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(safeFreq * 2, t0);
+
+    const gain = ctx.createGain();
+    const amp = isXMult ? 0.06 : 0.042;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(amp, t0 + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.095);
+
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start(t0);
+    osc.stop(t0 + 0.105);
+  }
+
+  private scheduleWeakHighCardFlick(
+    ctx: AudioContext,
+    dest: GainNode,
+    impactAt: number,
+  ): void {
+    const t0 = Number.isFinite(impactAt) ? Math.max(0, impactAt) : ctx.currentTime;
+    // Short dry muffled flick (185 -> 110Hz, ~0.11s) without bronze gong or deep sub-bass
+    const thud = ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(185, t0);
+    thud.frequency.exponentialRampToValueAtTime(110, t0 + 0.095);
+
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, t0);
+    thudGain.gain.linearRampToValueAtTime(0.11, t0 + 0.005);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+
+    thud.connect(thudGain);
+    thudGain.connect(dest);
+    thud.start(t0);
+    thud.stop(t0 + 0.115);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(1.8, t0);
+      filter.frequency.setValueAtTime(1400, t0);
+      filter.frequency.exponentialRampToValueAtTime(700, t0 + 0.07);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, t0);
+      nGain.gain.linearRampToValueAtTime(0.045, t0 + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+
+      src.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(dest);
+      src.start(t0, 0.02, 0.08);
+      src.stop(t0 + 0.085);
+    }
+  }
+
+  private scheduleArchetypeClimaxAccent(
+    ctx: AudioContext,
+    dest: GainNode,
+    impactAt: number,
+    isFusion: boolean,
+    primaryElement?: ElementType,
+  ): void {
+    const baseAt = Number.isFinite(impactAt) ? Math.max(0, impactAt) : ctx.currentTime;
+    if (isFusion) {
+      // Twin-lotus octave jade chime harmony: stagger +0.014s with slight 882Hz detune
+      // to avoid in-phase summing with the 880Hz gong partial at t=impactAt while adding bell shimmer
+      const chimeNotes = [
+        { freq: 882.0, offset: 0.014, amp: 0.072 },
+        { freq: 1174.66, offset: 0.032, amp: 0.064 },
+      ];
+      for (let i = 0; i < chimeNotes.length; i++) {
+        const note = chimeNotes[i];
+        const t0 = baseAt + note.offset;
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(note.freq, t0);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(note.amp, t0 + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
+
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t0);
+        osc.stop(t0 + 0.38);
+      }
+      return;
+    }
+
+    if (!primaryElement) return;
+
+    switch (primaryElement) {
+      case 'thunder': {
+        // Amber arc crisp upper-fifth snap (880 -> 1174.66Hz)
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880.0, baseAt);
+        osc.frequency.exponentialRampToValueAtTime(1174.66, baseAt + 0.085);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, baseAt);
+        g.gain.linearRampToValueAtTime(0.075, baseAt + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, baseAt + 0.17);
+
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(baseAt);
+        osc.stop(baseAt + 0.19);
+        break;
+      }
+      case 'frost': {
+        // Crystalline twin ice-chime bell (1318.51Hz + 1760Hz)
+        const notes = [1318.51, 1760.0];
+        for (let i = 0; i < notes.length; i++) {
+          const t0 = baseAt + i * 0.024;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(notes[i], t0);
+
+          const g = ctx.createGain();
+          const amp = i === 0 ? 0.068 : 0.054;
+          const tail = i === 0 ? 0.28 : 0.32;
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(amp, t0 + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + tail);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t0);
+          osc.stop(t0 + tail + 0.03);
+        }
+        break;
+      }
+      case 'shadow': {
+        // Deep shadow ink-blade descending hum (220 -> 110Hz)
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(220.0, baseAt);
+        osc.frequency.exponentialRampToValueAtTime(110.0, baseAt + 0.22);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, baseAt);
+        g.gain.linearRampToValueAtTime(0.09, baseAt + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, baseAt + 0.26);
+
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(baseAt);
+        osc.stop(baseAt + 0.28);
+        break;
+      }
+      case 'ember':
+      default: {
+        // Warm lantern drum thump (196 -> 98Hz) + warm golden fifth resonance (440Hz)
+        const drum = ctx.createOscillator();
+        drum.type = 'triangle';
+        drum.frequency.setValueAtTime(196.0, baseAt);
+        drum.frequency.exponentialRampToValueAtTime(98.0, baseAt + 0.16);
+
+        const drumGain = ctx.createGain();
+        drumGain.gain.setValueAtTime(0.0001, baseAt);
+        drumGain.gain.linearRampToValueAtTime(0.092, baseAt + 0.007);
+        drumGain.gain.exponentialRampToValueAtTime(0.0001, baseAt + 0.2);
+
+        drum.connect(drumGain);
+        drumGain.connect(dest);
+        drum.start(baseAt);
+        drum.stop(baseAt + 0.22);
+
+        const fifth = ctx.createOscillator();
+        fifth.type = 'sine';
+        fifth.frequency.setValueAtTime(440.0, baseAt + 0.01);
+
+        const fifthGain = ctx.createGain();
+        fifthGain.gain.setValueAtTime(0.0001, baseAt + 0.01);
+        fifthGain.gain.linearRampToValueAtTime(0.062, baseAt + 0.02);
+        fifthGain.gain.exponentialRampToValueAtTime(0.0001, baseAt + 0.3);
+
+        fifth.connect(fifthGain);
+        fifthGain.connect(dest);
+        fifth.start(baseAt + 0.01);
+        fifth.stop(baseAt + 0.33);
+        break;
+      }
+    }
   }
 
   private schedulePentatonicPluck(
@@ -1391,25 +1761,29 @@ export class SynthAudio {
     freq: number,
     noteAmp: number,
   ): void {
+    const t0 = Number.isFinite(startTime) ? Math.max(0, startTime) : ctx.currentTime;
+    const safeFreq = Number.isFinite(freq) && freq > 0 ? freq : PENTATONIC_HZ[0];
+    const safeAmp = Number.isFinite(noteAmp) ? Math.max(0.0002, noteAmp) : 0.13;
+
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, startTime);
+    osc.frequency.setValueAtTime(safeFreq, t0);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(freq * 4.2, startTime);
-    filter.frequency.exponentialRampToValueAtTime(freq * 1.4, startTime + 0.16);
+    filter.frequency.setValueAtTime(safeFreq * 4.2, t0);
+    filter.frequency.exponentialRampToValueAtTime(safeFreq * 1.4, t0 + 0.16);
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(noteAmp, startTime + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.2);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(safeAmp, t0 + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
 
     osc.connect(filter);
     filter.connect(gain);
     gain.connect(dest);
-    osc.start(startTime);
-    osc.stop(startTime + 0.22);
+    osc.start(t0);
+    osc.stop(t0 + 0.22);
   }
 
   private scheduleScoreGongClimax(
@@ -1418,49 +1792,103 @@ export class SynthAudio {
     impactAt: number,
     finalScore: number,
     isFusion: boolean,
+    options?: ScoreBurstAudioOptions,
   ): void {
+    const safeScore = Number.isFinite(finalScore) ? Math.max(0, finalScore) : 0;
+    const safeImpactAt = Number.isFinite(impactAt)
+      ? Math.max(0, impactAt)
+      : ctx.currentTime;
     const scoreMag = Math.min(
       1,
-      Math.max(0.25, (Math.log10(Math.max(10, finalScore)) - 0.8) / 2.4),
+      Math.max(0.25, (Math.log10(Math.max(10, safeScore)) - 0.8) / 2.4),
     );
+    const hasHandType = options?.handType !== undefined;
+    const handTier = hasHandType
+      ? getCastBurstHandTier(options.handType!, isFusion)
+      : isFusion
+        ? 3
+        : 2;
+    const synergyLevel = options?.synergyLevel ?? 0;
+    const tierDecayScale = !hasHandType
+      ? 1.0
+      : handTier >= 4
+        ? 1.22
+        : handTier === 3
+          ? 1.1
+          : handTier === 2
+            ? 1.0
+            : 0.82;
+    const tierAmpScale = !hasHandType
+      ? 1.0
+      : handTier >= 4
+        ? 1.12
+        : handTier === 3
+          ? 1.05
+          : handTier === 2
+            ? 0.96
+            : 0.82;
 
     // Deep resonant strike
     const sub = ctx.createOscillator();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(isFusion ? 165 : 146.83, impactAt);
-    sub.frequency.exponentialRampToValueAtTime(55, impactAt + 0.34);
+    sub.frequency.setValueAtTime(isFusion ? 165 : 146.83, safeImpactAt);
+    sub.frequency.exponentialRampToValueAtTime(55, safeImpactAt + 0.34);
 
     const subGain = ctx.createGain();
-    subGain.gain.setValueAtTime(0.0001, impactAt);
-    subGain.gain.linearRampToValueAtTime(0.26 + scoreMag * 0.16, impactAt + 0.01);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, impactAt + 0.42);
+    subGain.gain.setValueAtTime(0.0001, safeImpactAt);
+    subGain.gain.linearRampToValueAtTime(
+      (0.26 + scoreMag * 0.16) * tierAmpScale,
+      safeImpactAt + 0.01,
+    );
+    subGain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      safeImpactAt + 0.42 * tierDecayScale,
+    );
 
     sub.connect(subGain);
     subGain.connect(dest);
-    sub.start(impactAt);
-    sub.stop(impactAt + 0.45);
+    sub.start(safeImpactAt);
+    sub.stop(safeImpactAt + 0.45 * tierDecayScale);
 
-    // Cast-bronze gong shimmering partials
+    // Cast-bronze gong shimmering partials scaled by hand tier & fusion richness
     const gongPartials = isFusion
       ? [293.66, 295.4, 440.0, 587.33, 880.0]
-      : [293.66, 295.2, 587.33];
-    const decay = 0.48 + scoreMag * 0.48;
+      : handTier >= 4
+        ? [293.66, 295.4, 440.0, 587.33]
+        : hasHandType && handTier <= 1
+          ? [293.66, 587.33]
+          : [293.66, 295.2, 587.33];
+    const decay = (0.48 + scoreMag * 0.48) * tierDecayScale;
 
     for (let p = 0; p < gongPartials.length; p++) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(gongPartials[p], impactAt);
+      osc.frequency.setValueAtTime(gongPartials[p], safeImpactAt);
 
       const g = ctx.createGain();
-      const amp = (0.14 / (p + 1)) * (0.7 + scoreMag * 0.5);
-      g.gain.setValueAtTime(0.0001, impactAt);
-      g.gain.linearRampToValueAtTime(amp, impactAt + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, impactAt + decay);
+      const amp = (0.14 / (p + 1)) * (0.7 + scoreMag * 0.5) * tierAmpScale;
+      g.gain.setValueAtTime(0.0001, safeImpactAt);
+      g.gain.linearRampToValueAtTime(amp, safeImpactAt + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, safeImpactAt + decay);
 
       osc.connect(g);
       g.connect(dest);
-      osc.start(impactAt);
-      osc.stop(impactAt + decay + 0.04);
+      osc.start(safeImpactAt);
+      osc.stop(safeImpactAt + decay + 0.04);
+    }
+
+    // Layered archetype signature accent on tier >= 2, fusion, or synergy >= 1
+    if (
+      (isFusion || options?.primaryElement !== undefined) &&
+      (handTier >= 2 || isFusion || synergyLevel >= 1)
+    ) {
+      this.scheduleArchetypeClimaxAccent(
+        ctx,
+        dest,
+        safeImpactAt,
+        isFusion,
+        options?.primaryElement,
+      );
     }
   }
 
@@ -3300,6 +3728,7 @@ export class SynthAudio {
     this.lastBlastAt = -1;
     this.lastBossGongAt = -1;
     this.lastSpellImpactAt = -1;
+    this.lastScoreStepAt = -1;
     this.lastInkPulseAt = -1;
     this.lastInkTideAt = -1;
     this.lastHealAt = -1;
