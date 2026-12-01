@@ -567,6 +567,8 @@ export class SynthAudio {
         this.trackedPavilionId = boss.enemyId;
         this.trackedPavilionTransitionPhase = 0;
         this.trackedPavilionPillarIgnited = false;
+        this.trackedPavilionSpinDir = 0;
+        this.trackedPavilionCarouselActive = false;
         this.playPavilionEntrance();
       }
 

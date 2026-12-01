@@ -1066,6 +1066,7 @@ interface StubGraphicsRec {
   clearCount: number;
   lineColors: number[];
   fillColors: number[];
+  strokeRectWidths: number[];
   ops: {
     lineBetween: number;
     strokePath: number;
@@ -1084,6 +1085,7 @@ interface StubTextRec {
   y: number;
   text: string;
   color: string;
+  width: number;
   visible: boolean;
   alpha: number;
 }
@@ -1097,6 +1099,7 @@ function createRendererStubScene(width = 1280, height = 720) {
     clearCount: 0,
     lineColors: [],
     fillColors: [],
+    strokeRectWidths: [],
     ops: {
       lineBetween: 0,
       strokePath: 0,
@@ -1111,6 +1114,7 @@ function createRendererStubScene(width = 1280, height = 720) {
       this.clearCount = 0;
       this.lineColors.length = 0;
       this.fillColors.length = 0;
+      this.strokeRectWidths.length = 0;
       this.ops.lineBetween = 0;
       this.ops.strokePath = 0;
       this.ops.fillPath = 0;
@@ -1136,6 +1140,7 @@ function createRendererStubScene(width = 1280, height = 720) {
     },
     clear() {
       this.clearCount += 1;
+      this.strokeRectWidths.length = 0;
       return this;
     },
     fillStyle(color: number) {
@@ -1149,7 +1154,8 @@ function createRendererStubScene(width = 1280, height = 720) {
     fillRect() {
       return this;
     },
-    strokeRect() {
+    strokeRect(_x: number, _y: number, w: number) {
+      this.strokeRectWidths.push(w);
       return this;
     },
     fillRoundedRect() {
@@ -1496,6 +1502,7 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
       fxGraphics: StubGraphicsRec;
       bossHudBarGraphics: StubGraphicsRec;
       bossHudTitleText: StubTextRec;
+      bossPhaseBannerGraphics: StubGraphicsRec;
       bossPhaseBannerTitleText: StubTextRec;
       bossPhaseBannerSubText: StubTextRec;
       bossExposeLabel: StubTextRec;
@@ -1544,6 +1551,32 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
     expect(internal.bossPhaseBannerTitleText.text).toBe('「二相 · 朱笔勾决」');
     expect(internal.bossHudTitleText.text).toContain('纸面判官');
     expect(internal.bossHudTitleText.text).toContain('高灯');
+    // Default stub width (40) preserves minimum 332px P2 banner frame width
+    expect(Math.max(...internal.bossPhaseBannerGraphics.strokeRectWidths)).toBe(332);
+
+    // Wide subtitle measurement (>= 380px) auto-expands banner frame to >= measuredW + 40 (no text overflow)
+    internal.bossPhaseBannerSubText.width = 380;
+    renderer.render(
+      {
+        ...snap7,
+        enemies: [judge],
+        projectiles: [],
+        hazards: [],
+        boss: {
+          ...baseJudgeBoss,
+          phase: 2,
+          phaseTransitionTimer: 0.5,
+          attackKind: 'phase_transition',
+          attackTelegraphProgress: 0.4,
+          isHighLampVariant: true,
+        },
+      },
+      1 / 60,
+    );
+    expect(Math.max(...internal.bossPhaseBannerGraphics.strokeRectWidths)).toBeGreaterThanOrEqual(
+      380 + 40,
+    );
+    internal.bossPhaseBannerSubText.width = 40;
 
     renderer.render(
       {
@@ -2023,6 +2056,30 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
         },
       ]);
       expect(strict.getOscCount()).toBe(0);
+
+      // New Pavilion enemyId whose first observed frame starts at pillarSpinDir === -1 records silently without false-firing playPavilionSpinReverse; subsequent flip to +1 fires once
+      const spinRevSpy = vi.spyOn(audio, 'playPavilionSpinReverse');
+      strict.ctx.currentTime = 7.4;
+      audio.handleBossState(
+        makeBaseBoss('thousand_lantern_pavilion', {
+          enemyId: 299,
+          attackKind: 'none',
+          pillarSpinDir: -1,
+        }),
+        'combat',
+      );
+      expect(spinRevSpy).toHaveBeenCalledTimes(0);
+      strict.ctx.currentTime = 7.7;
+      audio.handleBossState(
+        makeBaseBoss('thousand_lantern_pavilion', {
+          enemyId: 299,
+          attackKind: 'none',
+          pillarSpinDir: 1,
+        }),
+        'combat',
+      );
+      expect(spinRevSpy).toHaveBeenCalledTimes(1);
+      spinRevSpy.mockRestore();
 
       // 3) Night 20 Ink Sea Lord: ink_seal_collapse windup (inner_safe & outer_safe) + boss_seal_collapse detonation
       strict.ctx.currentTime = 8.0;

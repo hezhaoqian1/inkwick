@@ -11677,15 +11677,15 @@ export class ArenaRenderer {
     const subStr = isInkSea
       ? isDarkClimax
         ? isHighLamp
-          ? '高灯真招 · 内眼外廊交替裂界与回潮墨球（转相免伤）'
+          ? '高灯真招 · 内外裂界交替与回潮墨球（免伤）'
           : '终局墨潮内侵 · 镇海漩涡三连发（转相免伤）'
         : '墨海内侵加速 · 深渊触须双波连斩（转相免伤）'
       : isPavilion
         ? isHighLamp
-          ? '高灯真招 · 四柱切线三连与公转自动逆旋（转相免伤）'
+          ? '高灯真招 · 四柱切线三连与公转逆旋（免伤）'
           : '四柱齐燃 · 灯阵双波与千灯轮转（转相免伤）'
         : isHighLamp
-          ? '高灯真招 · 十字朱笔四向连射与延迟勾印（转相免伤）'
+          ? '高灯真招 · 十字连射与延迟朱砂勾印（免伤）'
           : '扇阵二连追袭 · 镇纸扩散六星（转相免伤）';
 
     if (titleStr !== this.lastBossPhaseBannerTitle) {
@@ -11713,7 +11713,17 @@ export class ArenaRenderer {
           ? 134
           : 104;
     const bannerTop = bossBarTop + 54;
-    const bannerW = isDarkClimax ? 356 : 332;
+    const minBannerW = isDarkClimax ? 356 : 332;
+    const rawTitleW = this.bossPhaseBannerTitleText.width;
+    const rawSubW = this.bossPhaseBannerSubText.width;
+    const measuredW = Math.max(
+      Number.isFinite(rawTitleW) ? rawTitleW : 0,
+      Number.isFinite(rawSubW) ? rawSubW : 0,
+    );
+    const bannerW = Math.min(
+      Math.max(minBannerW, viewW - 40),
+      Math.max(minBannerW, Math.ceil(measuredW) + 40),
+    );
     const bannerH = 48;
     const left = cx - bannerW * 0.5;
     const slideOffsetY = (1 - fadeIn) * -8;
