@@ -4793,6 +4793,7 @@ export class ArenaScene extends Phaser.Scene {
                   handType: b.handType,
                   primaryElement: b.primaryElement,
                   synergyLevel: feel.synergyLevel,
+                  keystone: feel.keystone,
                 },
               );
             } else {
@@ -4831,6 +4832,7 @@ export class ArenaScene extends Phaser.Scene {
                         handType: breakdown.handType,
                         primaryElement: breakdown.primaryElement,
                         synergyLevel: burstFeel.synergyLevel,
+                        keystone: burstFeel.keystone,
                       },
                     );
                   },

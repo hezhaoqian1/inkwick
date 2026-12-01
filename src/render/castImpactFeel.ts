@@ -18,19 +18,37 @@ export type CastBurstArchetypeKind =
   | 'shadow'
   | 'fusion';
 
+export type CastKeystoneKind =
+  | 'ember_detonate'
+  | 'frost_shatter'
+  | 'thunder_bounce'
+  | 'shadow_overcrit';
+
 export type CastHandTier = 0 | 1 | 2 | 3 | 4;
 export type CastSynergyLevel = 0 | 1 | 2;
 
 export type CastSynergyInput = Pick<ScoreBreakdown, 'handType' | 'fusionType'> &
   Partial<Pick<ScoreBreakdown, 'steps' | 'finalScore' | 'retriggerCount'>>;
 
+export type CastKeystoneInput = Pick<
+  ScoreBreakdown,
+  'handType' | 'fusionType'
+> &
+  Partial<Pick<ScoreBreakdown, 'primaryElement' | 'spellModifiers'>>;
+
 export type CastBurstVisualInput = Pick<
   ScoreBreakdown,
   'primaryElement' | 'fusionType' | 'handType'
 > &
-  Partial<Pick<ScoreBreakdown, 'steps' | 'finalScore' | 'retriggerCount'>>;
+  Partial<
+    Pick<
+      ScoreBreakdown,
+      'steps' | 'finalScore' | 'retriggerCount' | 'spellModifiers'
+    >
+  >;
 
-export type CastImpactFeelInput = CastSynergyInput;
+export type CastImpactFeelInput = CastSynergyInput &
+  Partial<Pick<ScoreBreakdown, 'primaryElement' | 'spellModifiers'>>;
 
 export interface CastBurstVisualSpec {
   readonly kind: CastBurstArchetypeKind;
@@ -39,6 +57,7 @@ export interface CastBurstVisualSpec {
   readonly highlightColor: number;
   readonly handTier: CastHandTier;
   readonly synergyLevel: CastSynergyLevel;
+  readonly keystone: CastKeystoneKind | null;
   readonly maxRadius: number;
   readonly duration: number;
   readonly isFusion: boolean;
@@ -47,6 +66,7 @@ export interface CastBurstVisualSpec {
 export interface CastImpactFeelSpec {
   readonly handTier: CastHandTier;
   readonly synergyLevel: CastSynergyLevel;
+  readonly keystone: CastKeystoneKind | null;
   readonly trauma: number;
   readonly hitstopSec: number;
   readonly heavyHitstop: boolean;
@@ -109,6 +129,78 @@ export function isValidFusionType(
   fusionType: FusionType | null | undefined,
 ): fusionType is FusionType {
   return resolveFusionMeta(fusionType) !== undefined;
+}
+
+/**
+ * Resolve which 5-sect endgame keystone (5 Ember / 5 Frost / 5 Thunder / 5 Shadow)
+ * is actively crowned on this cast.
+ * - Strictly returns `null` for dry non-fusion `high_card` (`handTier === 0`) to prevent mash-spam crowns.
+ * - Strictly gates each keystone against the actual element(s) carried by the cast (primaryElement or fusion elements).
+ * - Prioritizes `primaryElement`'s matching keystone before canonical fallback order (ember -> frost -> thunder -> shadow).
+ */
+export function resolveActiveCastKeystone(
+  breakdown: CastKeystoneInput,
+): CastKeystoneKind | null {
+  const mods = breakdown.spellModifiers;
+  if (!mods) return null;
+
+  const fusionMeta = resolveFusionMeta(breakdown.fusionType);
+  const isFusion = fusionMeta !== undefined;
+  const handTier = getCastBurstHandTier(breakdown.handType, isFusion);
+  if (handTier === 0) return null;
+
+  let hasEmber = false;
+  let hasFrost = false;
+  let hasThunder = false;
+  let hasShadow = false;
+
+  if (fusionMeta !== undefined) {
+    const [elA, elB] = fusionMeta.elements;
+    if (elA === 'ember' || elB === 'ember') hasEmber = true;
+    if (elA === 'frost' || elB === 'frost') hasFrost = true;
+    if (elA === 'thunder' || elB === 'thunder') hasThunder = true;
+    if (elA === 'shadow' || elB === 'shadow') hasShadow = true;
+  } else if (breakdown.primaryElement) {
+    if (breakdown.primaryElement === 'ember') hasEmber = true;
+    else if (breakdown.primaryElement === 'frost') hasFrost = true;
+    else if (breakdown.primaryElement === 'thunder') hasThunder = true;
+    else if (breakdown.primaryElement === 'shadow') hasShadow = true;
+  }
+
+  switch (breakdown.primaryElement) {
+    case 'ember':
+      if (hasEmber && mods.emberDetonateKeystone === true) {
+        return 'ember_detonate';
+      }
+      break;
+    case 'frost':
+      if (hasFrost && mods.frostShatterKeystone === true) {
+        return 'frost_shatter';
+      }
+      break;
+    case 'thunder':
+      if (hasThunder && mods.thunderBounceKeystone === true) {
+        return 'thunder_bounce';
+      }
+      break;
+    case 'shadow':
+      if (hasShadow && mods.shadowOvercritKeystone === true) {
+        return 'shadow_overcrit';
+      }
+      break;
+    default:
+      break;
+  }
+
+  if (hasEmber && mods.emberDetonateKeystone === true) return 'ember_detonate';
+  if (hasFrost && mods.frostShatterKeystone === true) return 'frost_shatter';
+  if (hasThunder && mods.thunderBounceKeystone === true) {
+    return 'thunder_bounce';
+  }
+  if (hasShadow && mods.shadowOvercritKeystone === true) {
+    return 'shadow_overcrit';
+  }
+  return null;
 }
 
 /**
@@ -179,7 +271,7 @@ export function resolveCastSynergyLevel(
 
 /**
  * Pure visual resolver mapping a combat `ScoreBreakdown` into its unmistakable
- * arena-center Canvas burst archetype (shape family, twin colors, tier, synergy & scale).
+ * arena-center Canvas burst archetype (shape family, twin colors, tier, synergy, keystone & scale).
  */
 export function resolveCastBurstVisualSpec(
   breakdown: CastBurstVisualInput,
@@ -187,7 +279,9 @@ export function resolveCastBurstVisualSpec(
   const fusionMeta = resolveFusionMeta(breakdown.fusionType);
   const isFusion = fusionMeta !== undefined;
   const handTier = getCastBurstHandTier(breakdown.handType, isFusion);
-  const synergyLevel = resolveCastSynergyLevel(breakdown);
+  const keystone = resolveActiveCastKeystone(breakdown);
+  const synergyLevel: CastSynergyLevel =
+    keystone !== null ? 2 : resolveCastSynergyLevel(breakdown);
   const baseRadius =
     handTier === 4
       ? 178
@@ -198,8 +292,9 @@ export function resolveCastBurstVisualSpec(
           : handTier === 1
             ? 92
             : 54;
-  const maxRadius = isFusion ? baseRadius + 20 : baseRadius;
-  const duration =
+  const maxRadius =
+    (isFusion ? baseRadius + 20 : baseRadius) + (keystone !== null ? 18 : 0);
+  const baseDuration =
     handTier === 4
       ? 0.74
       : handTier === 3
@@ -209,6 +304,7 @@ export function resolveCastBurstVisualSpec(
           : handTier === 1
             ? 0.56
             : 0.34;
+  const duration = keystone !== null ? baseDuration + 0.08 : baseDuration;
 
   if (fusionMeta !== undefined) {
     const [elA, elB] = fusionMeta.elements;
@@ -219,6 +315,7 @@ export function resolveCastBurstVisualSpec(
       highlightColor: 0xfff5db,
       handTier,
       synergyLevel,
+      keystone,
       maxRadius,
       duration,
       isFusion: true,
@@ -234,6 +331,7 @@ export function resolveCastBurstVisualSpec(
         highlightColor: 0xfffbe0,
         handTier,
         synergyLevel,
+        keystone,
         maxRadius,
         duration,
         isFusion: false,
@@ -246,6 +344,7 @@ export function resolveCastBurstVisualSpec(
         highlightColor: 0xe8fbff,
         handTier,
         synergyLevel,
+        keystone,
         maxRadius,
         duration,
         isFusion: false,
@@ -258,6 +357,7 @@ export function resolveCastBurstVisualSpec(
         highlightColor: 0xd4b6f8,
         handTier,
         synergyLevel,
+        keystone,
         maxRadius,
         duration,
         isFusion: false,
@@ -271,6 +371,7 @@ export function resolveCastBurstVisualSpec(
         highlightColor: 0xfff3d6,
         handTier,
         synergyLevel,
+        keystone,
         maxRadius,
         duration,
         isFusion: false,
@@ -280,14 +381,15 @@ export function resolveCastBurstVisualSpec(
 
 /**
  * Pure single-source-of-truth impact feel resolver mapping a cast `ScoreBreakdown`
- * to tiered screen trauma, hitstop, camera kick, player cast pulse & ink splatter scale.
+ * to tiered screen trauma, hitstop, camera kick, player cast pulse, keystone crown & ink splatter scale.
  */
 export function resolveCastImpactFeel(
   breakdown: CastImpactFeelInput,
 ): CastImpactFeelSpec {
   const isFusion = resolveFusionMeta(breakdown.fusionType) !== undefined;
   const handTier = getCastBurstHandTier(breakdown.handType, isFusion);
-  const synergyLevel = resolveCastSynergyLevel(breakdown);
+  const keystone = resolveActiveCastKeystone(breakdown);
+  let synergyLevel: CastSynergyLevel = resolveCastSynergyLevel(breakdown);
   const finalScore =
     typeof breakdown.finalScore === 'number' &&
     Number.isFinite(breakdown.finalScore)
@@ -368,9 +470,20 @@ export function resolveCastImpactFeel(
     splatScale = Math.max(splatScale, 0.92);
   }
 
+  if (keystone !== null) {
+    synergyLevel = 2;
+    trauma = Math.min(0.45, Math.max(trauma + 0.03, isFusion ? 0.43 : 0.39));
+    hitstopSec = Math.max(hitstopSec, isFusion ? 0.064 : 0.052);
+    heavyHitstop = true;
+    cameraKick = Math.max(cameraKick, isFusion ? 6.0 : 5.2);
+    splatCount = splatCount + 4;
+    playerPulse = 1.0;
+  }
+
   return {
     handTier,
     synergyLevel,
+    keystone,
     trauma,
     hitstopSec,
     heavyHitstop,

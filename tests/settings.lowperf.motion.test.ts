@@ -19,15 +19,15 @@ vi.mock('../src/render/InkTextures', async (importOriginal) => {
 
 import { ArenaRenderer, type GraphicsQuality } from '../src/render';
 import { normalizeGraphicsQuality } from '../src/scenes/ArenaScene';
-import {
-  DEFAULT_ARENA_RENDER_PREFS,
-  loadArenaRenderPrefs,
-  RENDER_PREFS_STORAGE_KEY,
-  sanitizeArenaRenderPrefs,
-  saveArenaRenderPrefs,
-} from '../src/scenes/ArenaSettingsControls';
 import { CombatSim, DEFAULT_ARENA_CONFIG } from '../src/sim/combat';
 import type { ScoreBreakdown } from '../src/sim/contracts';
+import {
+  createDefaultMetaSave,
+  DEFAULT_META_SETTINGS,
+  loadMetaSave,
+  META_SAVE_KEY,
+  saveMetaSave,
+} from '../src/sim/meta';
 
 const INK_SEA_LORD_ID = 'ink_sea_lord' as const;
 const INK_SEA_LORD_NIGHT = 20;
@@ -399,7 +399,7 @@ describe('Settings: Reduced Screen Motion (减少屏幕震动) & Low-Spec Graphi
     expect(normalizeGraphicsQuality(undefined)).toBe('high');
   });
 
-  it('persists and sanitizes graphicsQuality & reduceScreenMotion render prefs cleanly', () => {
+  it('persists and sanitizes native MetaSave graphicsQuality & reduceScreenMotion settings cleanly', () => {
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -407,19 +407,31 @@ describe('Settings: Reduced Screen Motion (减少屏幕震动) & Low-Spec Graphi
       removeItem: (k: string) => { store.delete(k); },
     };
 
-    expect(loadArenaRenderPrefs(storage)).toEqual(DEFAULT_ARENA_RENDER_PREFS);
-    saveArenaRenderPrefs(storage, { graphicsQuality: 'low', reduceScreenMotion: true });
-    expect(store.has(RENDER_PREFS_STORAGE_KEY)).toBe(true);
-    expect(loadArenaRenderPrefs(storage)).toEqual({
-      graphicsQuality: 'low',
-      reduceScreenMotion: true,
-    });
+    const initial = loadMetaSave(storage);
+    expect(initial.data.settings.graphicsQuality).toBe(DEFAULT_META_SETTINGS.graphicsQuality);
+    expect(initial.data.settings.reduceScreenMotion).toBe(DEFAULT_META_SETTINGS.reduceScreenMotion);
 
-    // Corrupted or partial storage falls back safely
-    store.set(RENDER_PREFS_STORAGE_KEY, '{bad-json');
-    expect(loadArenaRenderPrefs(storage)).toEqual(DEFAULT_ARENA_RENDER_PREFS);
-    expect(
-      sanitizeArenaRenderPrefs({ graphicsQuality: 'MEDIUM' as GraphicsQuality, reduceScreenMotion: true }),
-    ).toEqual({ graphicsQuality: 'medium', reduceScreenMotion: true });
+    const base = createDefaultMetaSave();
+    const updated = {
+      ...base,
+      settings: {
+        ...base.settings,
+        graphicsQuality: 'low' as const,
+        reduceScreenMotion: true,
+      },
+    };
+    expect(saveMetaSave(storage, updated).ok).toBe(true);
+    expect(store.has(META_SAVE_KEY)).toBe(true);
+
+    const reloaded = loadMetaSave(storage);
+    expect(reloaded.data.settings.graphicsQuality).toBe('low');
+    expect(reloaded.data.settings.reduceScreenMotion).toBe(true);
+
+    // Corrupted storage falls back safely to defaults
+    store.set(META_SAVE_KEY, '{bad-json');
+    const recovered = loadMetaSave(storage);
+    expect(recovered.recoveredFromCorruption).toBe(true);
+    expect(recovered.data.settings.graphicsQuality).toBe(DEFAULT_META_SETTINGS.graphicsQuality);
+    expect(recovered.data.settings.reduceScreenMotion).toBe(DEFAULT_META_SETTINGS.reduceScreenMotion);
   });
 });
