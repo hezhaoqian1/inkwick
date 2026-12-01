@@ -4733,6 +4733,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       children: ManualTagEl[] = [];
       ownerDocument: ManualTagDoc;
       private classes = new Set<string>();
+      private listeners = new Map<string, Array<() => void>>();
       classList = {
         add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
         remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
@@ -4766,7 +4767,14 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         nodes.forEach((n) => this.appendChild(n));
       }
       remove(): void {}
-      addEventListener(): void {}
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn();
+      }
       findAll(pred: (el: ManualTagEl) => boolean): ManualTagEl[] {
         const res: ManualTagEl[] = [];
         if (pred(this)) res.push(this);
@@ -4902,6 +4910,56 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(highlightedCards).toHaveLength(1);
       expect(highlightedCards[0]!.dataset.cardId).toBe('card_thunder_2_shop_new');
       expect(highlightedCards[0]!.findByClass('iw-deck-card-new-tag')?.textContent).toBe('新');
+
+      // 2e. 符牌包 4 选 2 弹窗：无蜡封牌不渲染说明，带蜡封牌下方精确直显中文蜡封名与 shortEffect
+      let pickedPackIdx = -1;
+      const packShopUI = new ShopUI({
+        onPickPackCard: (idx) => {
+          pickedPackIdx = idx;
+        },
+      });
+      const packRoot = new ManualTagEl(doc, 'div');
+      packShopUI.mount(packRoot as unknown as HTMLElement);
+      try {
+        const packState: ShopState = {
+          ...baseShop,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '四色封蜡包',
+            choices: [
+              { id: 'pk_plain', element: 'ember', rank: 6, seal: 'none' },
+              { id: 'pk_gold', element: 'thunder', rank: 8, seal: 'gold_wax' },
+              { id: 'pk_glaze', element: 'frost', rank: 9, seal: 'glaze' },
+              { id: 'pk_cinnabar', element: 'ember', rank: 7, seal: 'cinnabar' },
+            ],
+            remainingPicks: 2,
+          },
+        };
+        packShopUI.update(packState, frostPlayer);
+        const packCols = packRoot.findAll((el) => el.classList.contains('iw-pack-card-col'));
+        expect(packCols).toHaveLength(4);
+        expect(packCols[0]!.findByClass('iw-pack-seal-desc')).toBeNull();
+        expect(packCols[1]!.findByClass('iw-pack-seal-desc')?.textContent).toContain('金蜡 · ');
+        expect(packCols[1]!.findByClass('iw-pack-seal-desc')?.classList.contains('is-seal-gold_wax')).toBe(true);
+        expect(packCols[2]!.findByClass('iw-pack-seal-desc')?.textContent).toContain('琉璃 · ');
+        expect(packCols[2]!.findByClass('iw-pack-seal-desc')?.classList.contains('is-seal-glaze')).toBe(true);
+        expect(packCols[3]!.findByClass('iw-pack-seal-desc')?.textContent).toContain('朱砂 · ');
+        expect(packCols[3]!.findByClass('iw-pack-seal-desc')?.classList.contains('is-seal-cinnabar')).toBe(true);
+
+        const packCardEl = packCols[1]!.findByClass('iw-card')!;
+        packCardEl.click();
+        expect(pickedPackIdx).toBe(1);
+
+        const choicesRule = css.match(/\.iw-pack-choices\s*\{[^}]*\}/)?.[0] ?? '';
+        expect(choicesRule).toContain('align-items: flex-start');
+        const cinnabarPackRule = css.match(/\.iw-pack-seal-desc\.is-seal-cinnabar\s*\{[^}]*\}/)?.[0] ?? '';
+        expect(cinnabarPackRule).not.toMatch(/border-color:\s*(#C8|rgba?\(200|red|orange)/i);
+        expect(packRoot.allText()).not.toMatch(
+          /\b(gold_wax|glaze|cinnabar|ink_seal|ember|frost|thunder|shadow)\b/i,
+        );
+      } finally {
+        packShopUI.destroy();
+      }
 
       expect(root.allText()).not.toMatch(
         /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc)\b/i,

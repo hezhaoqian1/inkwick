@@ -1002,7 +1002,7 @@ const INKWICK_UI_CSS = `
 
 .iw-wick-pulse-float {
   position: absolute;
-  top: -8px;
+  top: 0px;
   left: 50%;
   transform: translateX(-50%);
   padding: 2px 7px;
@@ -1224,6 +1224,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-score-stage.is-above-hand .iw-score-times {
   font-size: 15px;
+  margin-top: 9px;
 }
 .iw-score-stage.is-above-hand .iw-score-fly-zone {
   width: auto;
@@ -1416,6 +1417,22 @@ const INKWICK_UI_CSS = `
   gap: 9px;
   font-variant-numeric: tabular-nums;
 }
+.iw-score-box-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.iw-score-box-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: rgba(26, 23, 20, 0.62);
+}
+.iw-score-stage.is-above-hand .iw-score-box-tag {
+  font-size: 9px;
+}
 .iw-score-box {
   min-width: 78px;
   padding: 4px 11px;
@@ -1443,6 +1460,7 @@ const INKWICK_UI_CSS = `
   font-size: 19px;
   font-weight: 900;
   color: #3A322A;
+  margin-top: 10px;
 }
 
 .iw-score-fly-zone {
@@ -1598,6 +1616,11 @@ const INKWICK_UI_CSS = `
   border-color: #96661C;
   box-shadow: 0 4px 12px rgba(26, 23, 20, 0.18);
 }
+.iw-preview-ribbon.is-build-near {
+  background: #EEF4F2;
+  border-color: #3D6660;
+  box-shadow: 0 3px 10px rgba(26, 23, 20, 0.14);
+}
 .iw-build-ready-badge {
   display: inline-flex;
   align-items: center;
@@ -1609,10 +1632,52 @@ const INKWICK_UI_CSS = `
   font-weight: 900;
   letter-spacing: 0.03em;
 }
+.iw-build-ready-badge.is-near {
+  background: #234942;
+  color: #DDF3EE;
+}
 .iw-build-ready-hint {
   font-size: 13px;
   font-weight: 800;
   color: ${UI_THEME.inkDarkText};
+}
+.iw-build-near-hint {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #1F433D;
+}
+.iw-preview-swap-btn {
+  cursor: pointer;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  background: linear-gradient(180deg, #F6CB7A, ${UI_THEME.lanternWarm});
+  color: ${UI_THEME.inkBlack};
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+.iw-preview-swap-btn:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.iw-preview-break-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #33261F;
+  border: 1px solid #7E5B45;
+  color: #FBE4C8;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
 }
 .iw-preview-ribbon.is-tutorial-coach {
   background: #FBF4E2;
@@ -2085,6 +2150,14 @@ const INKWICK_UI_CSS = `
   border: 1px solid #C6922B;
   color: #F6DC9E;
   letter-spacing: 0.02em;
+}
+.iw-card-build-pip.is-hold {
+  background: #E4ECE9;
+  border-color: #3D6660;
+  color: #1E443E;
+}
+.iw-card.is-build-hold:not(.is-selected) {
+  box-shadow: 0 4px 12px rgba(35, 73, 66, 0.24), inset 0 0 0 1px rgba(61, 102, 96, 0.36);
 }
 
 .iw-card-center {
@@ -3639,6 +3712,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-pack-choices {
   display: flex;
+  align-items: flex-start;
   justify-content: center;
   flex-wrap: nowrap;
   gap: 14px;
@@ -3646,6 +3720,41 @@ const INKWICK_UI_CSS = `
 }
 .iw-pack-choices.is-wide {
   gap: 12px;
+}
+.iw-pack-card-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.iw-pack-seal-desc {
+  max-width: 118px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(21, 18, 14, 0.86);
+  border: 1px solid rgba(233, 225, 207, 0.28);
+  color: #F3E4C6;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+.iw-pack-seal-desc.is-seal-gold_wax {
+  border-color: rgba(217, 167, 43, 0.65);
+  color: #FFEBB8;
+}
+.iw-pack-seal-desc.is-seal-glaze {
+  border-color: rgba(110, 198, 214, 0.65);
+  color: #C7EFF5;
+}
+.iw-pack-seal-desc.is-seal-cinnabar {
+  background: #3F1E18;
+  border-color: rgba(233, 225, 207, 0.42);
+  color: #FCE7D8;
+}
+.iw-pack-seal-desc.is-seal-ink_seal {
+  border-color: rgba(154, 107, 184, 0.65);
+  color: #E5D4F3;
 }
 .iw-manual-pack-box {
   max-width: min(760px, 94%);
