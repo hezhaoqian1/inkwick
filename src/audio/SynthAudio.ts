@@ -98,6 +98,11 @@ export class SynthAudio {
   private readonly activeLeapingFrogIds = new Set<number>();
   private readonly seenFanTelegraphIds = new Set<number>();
   private readonly activeFanTelegraphIds = new Set<number>();
+  private readonly trackedSplittingEliteIds = new Set<number>();
+  private readonly activeSplittingEliteIds = new Set<number>();
+  private readonly trackedResilientEliteIds = new Set<number>();
+  private readonly activeResilientEliteIds = new Set<number>();
+  private readonly activeArmorBrokenResilientIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -160,6 +165,8 @@ export class SynthAudio {
   private lastInkFrogLeapAt = -1;
   private lastFoldingFanSnapAt = -1;
   private lastShallowInkWadeAt = -1;
+  private lastResilientArmorClinkAt = -1;
+  private lastEliteSplitPopAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1074,6 +1081,84 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Zero-alloc edge-triggered audio feedback for Resilient elite armor clinks (non-crit, non-DoT,
+   * non-armor-broken hits) and Splitting elite death fission pops (matching CombatSim `!isSplitChild`).
+   */
+  handleEliteAffixFeedback(
+    events?: readonly SimEvent[],
+    enemies?: readonly EnemyEntity[],
+    phase?: GamePhase,
+  ): void {
+    if (phase && phase !== 'combat') {
+      if (this.trackedSplittingEliteIds.size > 0) this.trackedSplittingEliteIds.clear();
+      if (this.activeSplittingEliteIds.size > 0) this.activeSplittingEliteIds.clear();
+      if (this.trackedResilientEliteIds.size > 0) this.trackedResilientEliteIds.clear();
+      if (this.activeResilientEliteIds.size > 0) this.activeResilientEliteIds.clear();
+      if (this.activeArmorBrokenResilientIds.size > 0) {
+        this.activeArmorBrokenResilientIds.clear();
+      }
+      return;
+    }
+
+    this.activeSplittingEliteIds.clear();
+    this.activeResilientEliteIds.clear();
+    this.activeArmorBrokenResilientIds.clear();
+
+    const enemyCount = enemies ? enemies.length : 0;
+    if (enemies && enemyCount > 0) {
+      for (let i = 0; i < enemyCount; i++) {
+        const e = enemies[i]!;
+        if (e.hp <= 0 || e.affixes.length === 0) continue;
+        if (!e.isSplitChild && e.affixes.includes('splitting')) {
+          this.activeSplittingEliteIds.add(e.id);
+        }
+        if (e.affixes.includes('resilient')) {
+          if ((e.armorBreakTimer ?? 0) > 0) {
+            this.activeArmorBrokenResilientIds.add(e.id);
+          } else {
+            this.activeResilientEliteIds.add(e.id);
+          }
+        }
+      }
+    }
+
+    let sawSplitPop = false;
+    let sawResilientClink = false;
+    const evCount = events ? events.length : 0;
+    if (events && evCount > 0) {
+      for (let i = 0; i < evCount; i++) {
+        const ev = events[i]!;
+        if (ev.type === 'enemy_killed') {
+          if (this.trackedSplittingEliteIds.has(ev.enemyId)) {
+            sawSplitPop = true;
+          }
+        } else if (ev.type === 'damage_dealt') {
+          if (ev.isDot === true || ev.crit) continue;
+          if (
+            this.activeResilientEliteIds.has(ev.enemyId) ||
+            (this.trackedResilientEliteIds.has(ev.enemyId) &&
+              !this.activeArmorBrokenResilientIds.has(ev.enemyId))
+          ) {
+            sawResilientClink = true;
+          }
+        }
+      }
+    }
+
+    if (this.trackedSplittingEliteIds.size > 0) this.trackedSplittingEliteIds.clear();
+    for (const id of this.activeSplittingEliteIds) {
+      this.trackedSplittingEliteIds.add(id);
+    }
+    if (this.trackedResilientEliteIds.size > 0) this.trackedResilientEliteIds.clear();
+    for (const id of this.activeResilientEliteIds) {
+      this.trackedResilientEliteIds.add(id);
+    }
+
+    if (sawSplitPop) this.playEliteSplitPop();
+    if (sawResilientClink) this.playResilientArmorClink();
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1085,6 +1170,11 @@ export class SynthAudio {
     this.activeLeapingFrogIds.clear();
     this.seenFanTelegraphIds.clear();
     this.activeFanTelegraphIds.clear();
+    this.trackedSplittingEliteIds.clear();
+    this.activeSplittingEliteIds.clear();
+    this.trackedResilientEliteIds.clear();
+    this.activeResilientEliteIds.clear();
+    this.activeArmorBrokenResilientIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
@@ -1135,6 +1225,8 @@ export class SynthAudio {
     this.lastInkFrogLeapAt = -1;
     this.lastFoldingFanSnapAt = -1;
     this.lastShallowInkWadeAt = -1;
+    this.lastResilientArmorClinkAt = -1;
+    this.lastEliteSplitPopAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -5370,6 +5462,130 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Resilient elite (厚甲) non-crit deflection clink: crisp brushed-iron metallic ping.
+   */
+  playResilientArmorClink(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastResilientArmorClinkAt >= 0 &&
+      now >= this.lastResilientArmorClinkAt &&
+      now - this.lastResilientArmorClinkAt < 0.16
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.11, false)) return;
+    this.lastResilientArmorClinkAt = now;
+
+    const iron = ctx.createOscillator();
+    iron.type = 'triangle';
+    iron.frequency.setValueAtTime(1320, now);
+    iron.frequency.exponentialRampToValueAtTime(980, now + 0.055);
+
+    const ironGain = ctx.createGain();
+    ironGain.gain.setValueAtTime(0.0001, now);
+    ironGain.gain.linearRampToValueAtTime(0.048, now + 0.004);
+    ironGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.062);
+
+    iron.connect(ironGain);
+    ironGain.connect(this.masterGain);
+    iron.start(now);
+    iron.stop(now + 0.07);
+
+    const glint = ctx.createOscillator();
+    glint.type = 'sine';
+    glint.frequency.setValueAtTime(2480, now);
+    glint.frequency.exponentialRampToValueAtTime(2120, now + 0.048);
+
+    const glintGain = ctx.createGain();
+    glintGain.gain.setValueAtTime(0.0001, now);
+    glintGain.gain.linearRampToValueAtTime(0.026, now + 0.003);
+    glintGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+
+    glint.connect(glintGain);
+    glintGain.connect(this.masterGain);
+    glint.start(now);
+    glint.stop(now + 0.064);
+  }
+
+  /**
+   * Splitting elite (分裂) death fission cue: twin staggered wet ink-droplet pops.
+   */
+  playEliteSplitPop(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastEliteSplitPopAt >= 0 &&
+      now >= this.lastEliteSplitPopAt &&
+      now - this.lastEliteSplitPopAt < 0.15
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.19, false)) return;
+    this.lastEliteSplitPopAt = now;
+
+    // Pop 1
+    const pop1 = ctx.createOscillator();
+    pop1.type = 'sine';
+    pop1.frequency.setValueAtTime(230, now);
+    pop1.frequency.exponentialRampToValueAtTime(440, now + 0.068);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.088, now + 0.008);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.078);
+
+    pop1.connect(g1);
+    g1.connect(this.masterGain);
+    pop1.start(now);
+    pop1.stop(now + 0.086);
+
+    // Pop 2 (staggered 48ms)
+    const t2 = now + 0.048;
+    const pop2 = ctx.createOscillator();
+    pop2.type = 'sine';
+    pop2.frequency.setValueAtTime(293.66, t2);
+    pop2.frequency.exponentialRampToValueAtTime(587.33, t2 + 0.075);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, t2);
+    g2.gain.linearRampToValueAtTime(0.075, t2 + 0.008);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.088);
+
+    pop2.connect(g2);
+    g2.connect(this.masterGain);
+    pop2.start(t2);
+    pop2.stop(t2 + 0.096);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(960, now);
+      bp.Q.setValueAtTime(2.0, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.036, now + 0.008);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.08);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5389,6 +5605,11 @@ export class SynthAudio {
     this.activeLeapingFrogIds.clear();
     this.seenFanTelegraphIds.clear();
     this.activeFanTelegraphIds.clear();
+    this.trackedSplittingEliteIds.clear();
+    this.activeSplittingEliteIds.clear();
+    this.trackedResilientEliteIds.clear();
+    this.activeResilientEliteIds.clear();
+    this.activeArmorBrokenResilientIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
@@ -5452,6 +5673,8 @@ export class SynthAudio {
     this.lastInkFrogLeapAt = -1;
     this.lastFoldingFanSnapAt = -1;
     this.lastShallowInkWadeAt = -1;
+    this.lastResilientArmorClinkAt = -1;
+    this.lastEliteSplitPopAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;

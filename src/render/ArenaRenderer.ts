@@ -5081,6 +5081,14 @@ export class ArenaRenderer {
     let drawnUmbrellaShields = 0;
     let drawnWatchmanPassive = 0;
     let drawnFuseDecor = 0;
+    let drawnEliteAffixOrnaments = 0;
+    const maxEliteAffixOrnaments = isLow
+      ? enemies.length >= 60
+        ? 0
+        : 4
+      : this.graphicsQuality === 'medium'
+        ? 12
+        : 20;
     let bossEntity: EnemyEntity | null = null;
     const suppressTrashTelegraphsForDawn =
       !boss &&
@@ -5204,7 +5212,9 @@ export class ArenaRenderer {
               : (e.kind === 'ink_frog' || e.kind === 'folding_fan') &&
                   e.aiState === 'telegraph'
                 ? e.radius + 100
-                : e.radius + 22;
+                : e.elite
+                  ? e.radius + 38
+                  : e.radius + 22;
         if (
           e.x + reach < viewMinX ||
           e.x - reach > viewMaxX ||
@@ -5232,7 +5242,10 @@ export class ArenaRenderer {
           e.affixes.length > 0 &&
           e.affixes.includes('reflecting')
         ) {
-          const ringR = e.radius + 14;
+          const hasInnerAffixRing =
+            e.affixes.includes('resilient') ||
+            (!e.isSplitChild && e.affixes.includes('splitting'));
+          const ringR = e.radius + (hasInnerAffixRing ? 20.5 : 14);
           const motionReduced = this.isMotionReduced();
           const silenceLeft = e.reflectSilenceTimer ?? 0;
           if (silenceLeft > 0) {
@@ -5309,6 +5322,133 @@ export class ArenaRenderer {
               );
               this.strokeRingFast(g, e.x, e.y, outerR, CIRCLE_LUT_12);
             }
+          }
+        }
+
+        // Distinct zero-earcut battlefield tells for Resilient (玄铁四弧), Splitting (双核裂珠) & Swift (墨风尾羽) elites
+        if (
+          e.hp > 0 &&
+          e.affixes.length > 0 &&
+          drawnEliteAffixOrnaments < maxEliteAffixOrnaments
+        ) {
+          const motionReduced = this.isMotionReduced();
+          let drewAffixVisual = false;
+
+          // 1) Resilient (厚甲): 4 heavy iron-bronze octagonal shield brackets (fracture outward when armor-broken!)
+          if (e.affixes.includes('resilient')) {
+            drewAffixVisual = true;
+            const broken = (e.armorBreakTimer ?? 0) > 0;
+            const shieldR = e.radius + (broken ? 15.5 : 13);
+            if (isLow) {
+              // Ultra-light 4 tangent shield bars on low quality to stay strictly inside 110-swarm cmd buffer budget
+              const barHalf = broken ? 4.2 : 6.0;
+              g.lineStyle(broken ? 1.8 : 2.6, broken ? 0xf3c96b : 0x2a2d33, 0.88);
+              g.lineBetween(e.x - barHalf, e.y - shieldR, e.x + barHalf, e.y - shieldR);
+              g.lineBetween(e.x - barHalf, e.y + shieldR, e.x + barHalf, e.y + shieldR);
+              g.lineBetween(e.x - shieldR, e.y - barHalf, e.x - shieldR, e.y + barHalf);
+              g.lineBetween(e.x + shieldR, e.y - barHalf, e.x + shieldR, e.y + barHalf);
+            } else {
+              const halfArc = broken ? 0.28 : 0.44;
+              if (broken) {
+                g.lineStyle(2.2, 0xf3c96b, 0.9);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5) + 0.14;
+                  this.drawArcFast(g, e.x, e.y, shieldR, mid - halfArc, mid + halfArc, 2);
+                }
+              } else {
+                g.lineStyle(3.4, 0x2a2d33, 0.92);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5);
+                  this.drawArcFast(g, e.x, e.y, shieldR, mid - halfArc, mid + halfArc, 2);
+                }
+                g.lineStyle(1.6, 0xcad6de, 0.86);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5);
+                  this.drawArcFast(
+                    g,
+                    e.x,
+                    e.y,
+                    shieldR - 1.7,
+                    mid - halfArc + 0.06,
+                    mid + halfArc - 0.06,
+                    2,
+                  );
+                }
+              }
+            }
+          }
+
+          // 2) Splitting (分裂): twin opposing orbiting ink-violet core beads (excluded on split children 1:1 with CombatSim)
+          if (!e.isSplitChild && e.affixes.includes('splitting')) {
+            drewAffixVisual = true;
+            const orbitR = e.radius + 14.5;
+            const baseA = motionReduced ? 0.4 : this.renderTime * 1.65 + (e.id % 11) * 0.57;
+            const cos0 = Math.cos(baseA);
+            const sin0 = Math.sin(baseA);
+            const b1x = e.x + cos0 * orbitR;
+            const b1y = e.y + sin0 * orbitR;
+            const b2x = e.x - cos0 * orbitR;
+            const b2y = e.y - sin0 * orbitR;
+            if (isLow) {
+              g.fillStyle(0x3a2a5c, 0.92);
+              g.fillRect(b1x - 3.2, b1y - 3.2, 6.4, 6.4);
+              g.fillRect(b2x - 3.2, b2y - 3.2, 6.4, 6.4);
+            } else {
+              g.fillStyle(0x3a2a5c, 0.94);
+              this.fillDiscFast(g, b1x, b1y, 4.8, CIRCLE_LUT_6);
+              this.fillDiscFast(g, b2x, b2y, 4.8, CIRCLE_LUT_6);
+              g.fillStyle(0xf0e4ff, 0.96);
+              g.fillRect(b1x - 1.7, b1y - 1.7, 3.4, 3.4);
+              g.fillRect(b2x - 1.7, b2y - 1.7, 3.4, 3.4);
+              g.lineStyle(1.2, 0x6f57a0, 0.54);
+              g.lineBetween(
+                e.x + cos0 * (e.radius + 5),
+                e.y + sin0 * (e.radius + 5),
+                b1x,
+                b1y,
+              );
+              g.lineBetween(
+                e.x - cos0 * (e.radius + 5),
+                e.y - sin0 * (e.radius + 5),
+                b2x,
+                b2y,
+              );
+            }
+          }
+
+          // 3) Swift (疾行): swept slate-jade ink-wind slipstream chevrons trailing behind motion direction
+          if (e.affixes.includes('swift')) {
+            drewAffixVisual = true;
+            const spdSq = e.vx * e.vx + e.vy * e.vy;
+            let nx: number;
+            let ny: number;
+            if (spdSq > 400) {
+              const invSpd = 1 / Math.sqrt(spdSq);
+              nx = e.vx * invSpd;
+              ny = e.vy * invSpd;
+            } else {
+              nx = Math.cos(e.facingAngle);
+              ny = Math.sin(e.facingAngle);
+            }
+            const pulse = motionReduced
+              ? 0
+              : Math.sin(this.renderTime * 14 + e.id * 1.3) * 1.8;
+            const chevronCount = isLow ? 1 : 2;
+            for (let c = 0; c < chevronCount; c++) {
+              const backDist = e.radius + 14 + c * 9 + pulse;
+              const bx = e.x - nx * backDist;
+              const by = e.y - ny * backDist;
+              const wing = 8.5 - c * 1.4;
+              const tipX = bx - nx * 8.5;
+              const tipY = by - ny * 8.5;
+              g.lineStyle(c === 0 ? 2.4 : 1.7, c === 0 ? 0x52b8a8 : PALETTE.inkBlack, c === 0 ? 0.9 : 0.62);
+              g.lineBetween(bx - ny * wing, by + nx * wing, tipX, tipY);
+              g.lineBetween(bx + ny * wing, by - nx * wing, tipX, tipY);
+            }
+          }
+
+          if (drewAffixVisual) {
+            drawnEliteAffixOrnaments += 1;
           }
         }
       }
