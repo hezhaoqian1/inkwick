@@ -1,5 +1,6 @@
 import type {
   ElementType,
+  FusionType,
   GamePhase,
   HandType,
   ScoreBreakdown,
@@ -43,6 +44,7 @@ export interface ScoreStepAudioOptions {
 export interface ScoreBurstAudioOptions {
   readonly handType?: HandType;
   readonly primaryElement?: ElementType;
+  readonly fusionType?: FusionType;
   readonly synergyLevel?: 0 | 1 | 2;
   readonly keystone?: CastKeystoneKind | null;
 }
@@ -2360,6 +2362,7 @@ export class SynthAudio {
       {
         handType: breakdown.handType,
         primaryElement: breakdown.primaryElement,
+        fusionType: isFusion ? breakdown.fusionType! : undefined,
         synergyLevel,
         keystone,
       },
@@ -2465,6 +2468,7 @@ export class SynthAudio {
     impactAt: number,
     isFusion: boolean,
     primaryElement?: ElementType,
+    fusionType?: FusionType,
   ): void {
     const baseAt = Number.isFinite(impactAt) ? Math.max(0, impactAt) : ctx.currentTime;
     if (isFusion) {
@@ -2490,6 +2494,9 @@ export class SynthAudio {
         g.connect(dest);
         osc.start(t0);
         osc.stop(t0 + 0.38);
+      }
+      if (isValidFusionType(fusionType)) {
+        this.scheduleFusionTypeSignature(ctx, dest, baseAt, fusionType);
       }
       return;
     }
@@ -2624,6 +2631,232 @@ export class SynthAudio {
     osc.stop(t0 + 0.22);
   }
 
+  /**
+   * Six bespoke D-major pentatonic acoustic stamps distinguishing each dual-element Fusion:
+   * ember_frost (steam hiss), ember_thunder (arc+rumble), ember_shadow (ghost-flame beating),
+   * frost_thunder (crystal shatter), frost_shadow (ice-iron lock), thunder_shadow (void crack).
+   */
+  private scheduleFusionTypeSignature(
+    ctx: AudioContext,
+    dest: GainNode,
+    baseAt: number,
+    fusionType: FusionType,
+  ): void {
+    const t0 = Number.isFinite(baseAt) ? Math.max(0, baseAt) : ctx.currentTime;
+    switch (fusionType) {
+      case 'ember_frost': {
+        // 蒸汽爆: pressurized boiling drop (E5 -> D4) + filtered white-steam hiss
+        const drop = ctx.createOscillator();
+        drop.type = 'sine';
+        drop.frequency.setValueAtTime(659.25, t0 + 0.01);
+        drop.frequency.exponentialRampToValueAtTime(293.66, t0 + 0.22);
+
+        const dGain = ctx.createGain();
+        dGain.gain.setValueAtTime(0.0001, t0 + 0.01);
+        dGain.gain.linearRampToValueAtTime(0.068, t0 + 0.024);
+        dGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+
+        drop.connect(dGain);
+        dGain.connect(dest);
+        drop.start(t0 + 0.01);
+        drop.stop(t0 + 0.255);
+
+        if (this.noiseBuffer) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.Q.setValueAtTime(1.4, t0 + 0.008);
+          bp.frequency.setValueAtTime(2600, t0 + 0.008);
+          bp.frequency.exponentialRampToValueAtTime(720, t0 + 0.24);
+
+          const nGain = ctx.createGain();
+          nGain.gain.setValueAtTime(0.0001, t0 + 0.008);
+          nGain.gain.linearRampToValueAtTime(0.11, t0 + 0.026);
+          nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.25);
+
+          src.connect(bp);
+          bp.connect(nGain);
+          nGain.connect(dest);
+          src.start(t0 + 0.008, 0.05, 0.25);
+          src.stop(t0 + 0.265);
+        }
+        break;
+      }
+
+      case 'ember_thunder': {
+        // 雷火劫: crisp high-voltage square crack (E6 -> D5) + scorching sawtooth rumble (D3 -> D2)
+        const bolt = ctx.createOscillator();
+        bolt.type = 'square';
+        bolt.frequency.setValueAtTime(1318.51, t0 + 0.006);
+        bolt.frequency.exponentialRampToValueAtTime(587.33, t0 + 0.12);
+
+        const bGain = ctx.createGain();
+        bGain.gain.setValueAtTime(0.0001, t0 + 0.006);
+        bGain.gain.linearRampToValueAtTime(0.048, t0 + 0.012);
+        bGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.135);
+
+        bolt.connect(bGain);
+        bGain.connect(dest);
+        bolt.start(t0 + 0.006);
+        bolt.stop(t0 + 0.148);
+
+        const rumble = ctx.createOscillator();
+        rumble.type = 'sawtooth';
+        rumble.frequency.setValueAtTime(146.83, t0 + 0.01);
+        rumble.frequency.exponentialRampToValueAtTime(73.42, t0 + 0.22);
+
+        const rGain = ctx.createGain();
+        rGain.gain.setValueAtTime(0.0001, t0 + 0.01);
+        rGain.gain.linearRampToValueAtTime(0.056, t0 + 0.022);
+        rGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.235);
+
+        rumble.connect(rGain);
+        rGain.connect(dest);
+        rumble.start(t0 + 0.01);
+        rumble.stop(t0 + 0.25);
+        break;
+      }
+
+      case 'ember_shadow': {
+        // 冥烬: detuned ghost-flame beating shimmer (A4/A4+6.5Hz -> D4) + dark soot breath
+        const pairs = [
+          { start: 440.0, end: 293.66 },
+          { start: 446.5, end: 297.5 },
+        ];
+        for (let i = 0; i < pairs.length; i++) {
+          const p = pairs[i];
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(p.start, t0 + 0.012);
+          osc.frequency.exponentialRampToValueAtTime(p.end, t0 + 0.28);
+
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0 + 0.012);
+          g.gain.linearRampToValueAtTime(0.052, t0 + 0.032);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t0 + 0.012);
+          osc.stop(t0 + 0.315);
+        }
+
+        if (this.noiseBuffer) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(520, t0 + 0.012);
+          lp.frequency.exponentialRampToValueAtTime(180, t0 + 0.24);
+
+          const nGain = ctx.createGain();
+          nGain.gain.setValueAtTime(0.0001, t0 + 0.012);
+          nGain.gain.linearRampToValueAtTime(0.068, t0 + 0.03);
+          nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.25);
+
+          src.connect(lp);
+          lp.connect(nGain);
+          nGain.connect(dest);
+          src.start(t0 + 0.012, 0.1, 0.24);
+          src.stop(t0 + 0.265);
+        }
+        break;
+      }
+
+      case 'frost_thunder': {
+        // 霜雷破: brittle 3-shard crystalline ice-shatter arpeggio (F#6 -> A6 -> D7)
+        const shards = [1479.98, 1760.0, 2349.32];
+        for (let i = 0; i < shards.length; i++) {
+          const st = t0 + 0.01 + i * 0.026;
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(shards[i], st);
+
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, st);
+          g.gain.linearRampToValueAtTime(0.056 - i * 0.006, st + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, st + 0.11);
+
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.122);
+        }
+        break;
+      }
+
+      case 'frost_shadow': {
+        // 寒影缚: moonlit jade ring (F#5) + heavy iron-ice chain lock (B3 -> D3)
+        const ring = ctx.createOscillator();
+        ring.type = 'sine';
+        ring.frequency.setValueAtTime(739.99, t0 + 0.012);
+
+        const rGain = ctx.createGain();
+        rGain.gain.setValueAtTime(0.0001, t0 + 0.012);
+        rGain.gain.linearRampToValueAtTime(0.058, t0 + 0.022);
+        rGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.27);
+
+        ring.connect(rGain);
+        rGain.connect(dest);
+        ring.start(t0 + 0.012);
+        ring.stop(t0 + 0.285);
+
+        const lock = ctx.createOscillator();
+        lock.type = 'triangle';
+        lock.frequency.setValueAtTime(246.94, t0 + 0.018);
+        lock.frequency.exponentialRampToValueAtTime(146.83, t0 + 0.18);
+
+        const lGain = ctx.createGain();
+        lGain.gain.setValueAtTime(0.0001, t0 + 0.018);
+        lGain.gain.linearRampToValueAtTime(0.072, t0 + 0.026);
+        lGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.195);
+
+        lock.connect(lGain);
+        lGain.connect(dest);
+        lock.start(t0 + 0.018);
+        lock.stop(t0 + 0.21);
+        break;
+      }
+
+      case 'thunder_shadow': {
+        // 暗雷: deep sub-void drop (A2 -> A1) + piercing inverted shadow-bolt snap (F#6 -> F#5)
+        const subVoid = ctx.createOscillator();
+        subVoid.type = 'sine';
+        subVoid.frequency.setValueAtTime(110.0, t0 + 0.008);
+        subVoid.frequency.exponentialRampToValueAtTime(55.0, t0 + 0.24);
+
+        const sGain = ctx.createGain();
+        sGain.gain.setValueAtTime(0.0001, t0 + 0.008);
+        sGain.gain.linearRampToValueAtTime(0.095, t0 + 0.02);
+        sGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.255);
+
+        subVoid.connect(sGain);
+        sGain.connect(dest);
+        subVoid.start(t0 + 0.008);
+        subVoid.stop(t0 + 0.27);
+
+        const glint = ctx.createOscillator();
+        glint.type = 'triangle';
+        glint.frequency.setValueAtTime(1479.98, t0 + 0.014);
+        glint.frequency.exponentialRampToValueAtTime(739.99, t0 + 0.125);
+
+        const gGain = ctx.createGain();
+        gGain.gain.setValueAtTime(0.0001, t0 + 0.014);
+        gGain.gain.linearRampToValueAtTime(0.056, t0 + 0.02);
+        gGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.138);
+
+        glint.connect(gGain);
+        gGain.connect(dest);
+        glint.start(t0 + 0.014);
+        glint.stop(t0 + 0.152);
+        break;
+      }
+    }
+  }
+
   private scheduleScoreGongClimax(
     ctx: AudioContext,
     dest: GainNode,
@@ -2726,6 +2959,7 @@ export class SynthAudio {
         safeImpactAt,
         isFusion,
         options?.primaryElement,
+        options?.fusionType,
       );
     }
 

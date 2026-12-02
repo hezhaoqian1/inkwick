@@ -5391,12 +5391,16 @@ export class ArenaScene extends Phaser.Scene {
                 b.finalScore,
                 playerPt,
               );
+              const transitionFusion = isValidFusionType(b.fusionType)
+                ? b.fusionType
+                : undefined;
               this.audio.playScoreBurst(
                 b.finalScore,
-                isValidFusionType(b.fusionType),
+                transitionFusion !== undefined,
                 {
                   handType: b.handType,
                   primaryElement: b.primaryElement,
+                  fusionType: transitionFusion,
                   synergyLevel: feel.synergyLevel,
                   keystone: feel.keystone,
                 },
@@ -5430,12 +5434,16 @@ export class ArenaScene extends Phaser.Scene {
                   onFinalBurst: (breakdown) => {
                     const burstFeel =
                       breakdown === b ? feel : resolveCastImpactFeel(breakdown);
+                    const burstFusion = isValidFusionType(breakdown.fusionType)
+                      ? breakdown.fusionType
+                      : undefined;
                     this.audio.playScoreBurst(
                       breakdown.finalScore,
-                      isValidFusionType(breakdown.fusionType),
+                      burstFusion !== undefined,
                       {
                         handType: breakdown.handType,
                         primaryElement: breakdown.primaryElement,
+                        fusionType: burstFusion,
                         synergyLevel: burstFeel.synergyLevel,
                         keystone: burstFeel.keystone,
                       },
