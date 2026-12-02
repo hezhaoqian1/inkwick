@@ -644,6 +644,46 @@ export function planOverlayRectMeasurements(
   };
 }
 
+export interface CombatOverlaySyncCadenceInput {
+  readonly force: boolean;
+  readonly inActiveCombat: boolean;
+  readonly buildDrawerOpen: boolean;
+  readonly replaying: boolean;
+  readonly elapsedSinceLastSyncSec: number;
+  readonly enemyCount: number;
+  readonly discreteChanged: boolean;
+  readonly rectsDirty: boolean;
+}
+
+/**
+ * Adaptive DOM overlay sync gate for `ArenaScene.syncCombatOverlay()`:
+ * - Always flushes with 0ms latency on any discrete state change (card draw/cast/burn,
+ *   selection, HP/dash/phase/night/boss/modal/drawer/onboarding change, whole-second timer tick,
+ *   or pending DOMRect measurement).
+ * - Throttles purely continuous 60Hz bar/counter churn (progress fills, rapid swarm kills/ink)
+ *   to ~13.3Hz (75ms) under dense 40+ enemy swarms and ~30Hz (33ms) in lighter waves,
+ *   slashing Blink Layout/UpdateLayoutTree/Paint/Layerize overhead without touching `src/ui/*`.
+ */
+export function shouldSyncCombatOverlayThisFrame(
+  input: CombatOverlaySyncCadenceInput,
+): boolean {
+  if (
+    input.force ||
+    !input.inActiveCombat ||
+    input.buildDrawerOpen ||
+    input.replaying ||
+    input.discreteChanged ||
+    input.rectsDirty
+  ) {
+    return true;
+  }
+  const minIntervalSec = input.enemyCount >= 40 ? 0.075 : 0.033;
+  return (
+    Number.isFinite(input.elapsedSinceLastSyncSec) &&
+    input.elapsedSinceLastSyncSec >= minIntervalSec
+  );
+}
+
 export interface BuildPausePillTopInput {
   readonly wickBarHidden: boolean;
   readonly wickBottomGameY: number | null;
@@ -1479,6 +1519,22 @@ export class ArenaScene extends Phaser.Scene {
   private lastAppliedPausePillTopPx: number | null = null;
   private emptyDashFeedbackCooldown = 0;
   private handThreatOccluded = false;
+  private overlaySyncElapsedSec = 1;
+  private lastOverlayPhase: GamePhase | null = null;
+  private lastOverlayNight = -1;
+  private lastOverlayHandRef: readonly Card[] | null = null;
+  private lastOverlayHandLen = -1;
+  private lastOverlayBurned = -1;
+  private lastOverlayCastReady: boolean | null = null;
+  private lastOverlaySelectedCount = -1;
+  private lastOverlayHpRounded = -1;
+  private lastOverlayMaxHpRounded = -1;
+  private lastOverlayDashCharges = -1;
+  private lastOverlayWicksLen = -1;
+  private lastOverlayBossActive: boolean | null = null;
+  private lastOverlayOnboardingHandHidden: boolean | null = null;
+  private lastOverlayOnboardingWickHidden: boolean | null = null;
+  private lastOverlayRemainingWholeSec = -1;
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
@@ -2491,7 +2547,7 @@ export class ArenaScene extends Phaser.Scene {
     // Sync onboarding BEFORE rendering so night-banner suppression & lantern top-HUD clearance apply on the exact same frame
     this.syncOnboarding(snap, onboardingDt);
     this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
-    this.syncCombatOverlay(snap);
+    this.syncCombatOverlay(snap, dt);
     this.updateDebugPanel(snap, dt);
   }
 
@@ -2894,7 +2950,10 @@ export class ArenaScene extends Phaser.Scene {
     return true;
   }
 
-  private syncCombatOverlay(snap: ReturnType<CombatSim['getSnapshot']>): void {
+  private syncCombatOverlay(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+    frameDt?: number,
+  ): void {
     if (!this.combatOverlay) return;
 
     const shouldHideCombatLayer =
@@ -2904,8 +2963,74 @@ export class ArenaScene extends Phaser.Scene {
 
     const buildDrawerOpen = !this.replayPlayer && this.isBuildDrawerOpen();
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
-    const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const hasActiveBoss = inActiveCombat && snap.boss !== null && snap.boss.hp > 0;
+    const burnedThisNight = this.sim.getBurnedThisNight();
+    const castReady = snap.cards.castCooldownRemaining <= 0.001;
+    const hpRounded = Math.round(snap.player.hp);
+    const maxHpRounded = Math.round(snap.player.maxHp);
+    const remainingWholeSec = Math.ceil(snap.nightTimeRemaining);
+
+    const forceSync = frameDt === undefined;
+    if (frameDt !== undefined && Number.isFinite(frameDt) && frameDt > 0) {
+      this.overlaySyncElapsedSec += frameDt;
+    }
+
+    const discreteChanged =
+      snap.phase !== this.lastOverlayPhase ||
+      snap.night !== this.lastOverlayNight ||
+      snap.cards.hand !== this.lastOverlayHandRef ||
+      snap.cards.hand.length !== this.lastOverlayHandLen ||
+      burnedThisNight !== this.lastOverlayBurned ||
+      castReady !== this.lastOverlayCastReady ||
+      this.overlaySelectedCount !== this.lastOverlaySelectedCount ||
+      hpRounded !== this.lastOverlayHpRounded ||
+      maxHpRounded !== this.lastOverlayMaxHpRounded ||
+      snap.player.dashCharges !== this.lastOverlayDashCharges ||
+      snap.wicks.length !== this.lastOverlayWicksLen ||
+      hasActiveBoss !== this.lastOverlayBossActive ||
+      this.onboardingHandHidden !== this.lastOverlayOnboardingHandHidden ||
+      this.onboardingWickBarHidden !== this.lastOverlayOnboardingWickHidden ||
+      remainingWholeSec !== this.lastOverlayRemainingWholeSec;
+
+    const rectsDirty =
+      this.viewportRectsDirty ||
+      this.dockRectDirty ||
+      this.wickRectDirty ||
+      this.dockRevealSettleTimer > 0;
+
+    if (
+      !shouldSyncCombatOverlayThisFrame({
+        force: forceSync,
+        inActiveCombat,
+        buildDrawerOpen,
+        replaying: this.replayPlayer !== null,
+        elapsedSinceLastSyncSec: this.overlaySyncElapsedSec,
+        enemyCount: snap.enemies.length,
+        discreteChanged,
+        rectsDirty,
+      })
+    ) {
+      return;
+    }
+
+    this.overlaySyncElapsedSec = 0;
+    this.lastOverlayPhase = snap.phase;
+    this.lastOverlayNight = snap.night;
+    this.lastOverlayHandRef = snap.cards.hand;
+    this.lastOverlayHandLen = snap.cards.hand.length;
+    this.lastOverlayBurned = burnedThisNight;
+    this.lastOverlayCastReady = castReady;
+    this.lastOverlaySelectedCount = this.overlaySelectedCount;
+    this.lastOverlayHpRounded = hpRounded;
+    this.lastOverlayMaxHpRounded = maxHpRounded;
+    this.lastOverlayDashCharges = snap.player.dashCharges;
+    this.lastOverlayWicksLen = snap.wicks.length;
+    this.lastOverlayBossActive = hasActiveBoss;
+    this.lastOverlayOnboardingHandHidden = this.onboardingHandHidden;
+    this.lastOverlayOnboardingWickHidden = this.onboardingWickBarHidden;
+    this.lastOverlayRemainingWholeSec = remainingWholeSec;
+
+    const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
     const needsWickRect =
       inActiveCombat &&
@@ -2988,7 +3113,6 @@ export class ArenaScene extends Phaser.Scene {
     const missingHpPct =
       p.maxHp > 0 ? Math.max(0, Math.min(100, (1 - p.hp / p.maxHp) * 100)) : 0;
     const manualLevels = this.sim.getManualLevels();
-    const burnedThisNight = this.sim.getBurnedThisNight();
 
     const maxInterestOverride = this.sim.getMaxInterestOverride();
     const allHandBaseMultBonus = this.sim.getAllHandBaseMultBonus();

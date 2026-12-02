@@ -175,6 +175,7 @@ interface StubGraphics {
   fillTriangles: Array<{ x1: number; y1: number; x2: number; y2: number; x3: number; y3: number }>;
   fillRectCount: number;
   lineBetweenCount: number;
+  strokePathCount: number;
   clear(): StubGraphics;
   setDepth(d?: number): StubGraphics;
   setScrollFactor(): StubGraphics;
@@ -267,6 +268,7 @@ function createStubPhaserScene(width = 1280, height = 720) {
       fillTriangles: [],
       fillRectCount: 0,
       lineBetweenCount: 0,
+      strokePathCount: 0,
       clear() {
         g.clearCount += 1;
         g.strokeCircles.length = 0;
@@ -274,6 +276,7 @@ function createStubPhaserScene(width = 1280, height = 720) {
         g.fillTriangles.length = 0;
         g.fillRectCount = 0;
         g.lineBetweenCount = 0;
+        g.strokePathCount = 0;
         return g;
       },
       setDepth(d?: number) { if (typeof d === 'number') g.depth = d; return g; },
@@ -300,7 +303,7 @@ function createStubPhaserScene(width = 1280, height = 720) {
       lineTo() { return g; },
       arc() { return g; },
       closePath() { return g; },
-      strokePath() { return g; },
+      strokePath() { g.strokePathCount += 1; return g; },
       fillPath() { return g; },
       destroy() {},
     };
@@ -4780,9 +4783,18 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
       ],
     };
     renderer.render(frostSnap, 0.016);
+    const frostCx = px + 140;
+    const frostCy = py;
     const maxFrostCircle = Math.max(
       0,
       ...fxGraphics!.strokeCircles.map((c) => c.r),
+      ...fxGraphics!.fillTriangles.map((tr) =>
+        Math.max(
+          Math.hypot(tr.x1 - frostCx, tr.y1 - frostCy),
+          Math.hypot(tr.x2 - frostCx, tr.y2 - frostCy),
+          Math.hypot(tr.x3 - frostCx, tr.y3 - frostCy),
+        ),
+      ),
     );
     expect(maxFrostCircle).toBeCloseTo(90 * (0.28 + 0.72 * 0.75), 2);
 
@@ -4995,7 +5007,7 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
     // Render one clean baseline frame
     renderer.render(snap, 0.016);
     const baseLines = fxGraphics.lineBetweenCount;
-    const baseCircles = fxGraphics.strokeCircles.length;
+    const baseRings = fxGraphics.strokePathCount;
 
     // Emit direct hit, crit, and enemy kill events
     renderer.onSimEvents([
@@ -5005,14 +5017,15 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
     ]);
     renderer.render(snap, 0.016);
 
-    // Calligraphic impact sparks must draw visible hit-slashes & rings on fxGraphics
+    // Calligraphic impact sparks must draw visible hit-slashes & fast-polygon rings on fxGraphics (zero 32-seg strokeCircle)
     expect(fxGraphics.lineBetweenCount).toBeGreaterThan(baseLines + 2);
-    expect(fxGraphics.strokeCircles.length).toBeGreaterThan(baseCircles);
+    expect(fxGraphics.strokePathCount).toBeGreaterThan(baseRings);
+    expect(fxGraphics.strokeCircles.length).toBe(0);
 
     // resetTransientVfx clears all pooled impact sparks cleanly
     renderer.resetTransientVfx(px, py);
     renderer.render(snap, 0.016);
-    expect(fxGraphics.strokeCircles.length).toBe(baseCircles);
+    expect(fxGraphics.strokePathCount).toBe(baseRings);
 
     // Accessibility zero-shake: setShakeScale(0) suppresses both trauma AND directional camera kick
     renderer.setShakeScale(0);
