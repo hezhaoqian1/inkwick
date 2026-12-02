@@ -482,7 +482,7 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
 
     const renderer = new ArenaRenderer(scene as unknown as import('phaser').Scene, DEFAULT_ARENA_CONFIG);
     const formGfx = graphicsList.find((g) => g.depth === 6.0)!;
-    const formLabel = textList.find((t) => t.depth === 14.5)!;
+    const formLabel = textList.find((t) => t.depth === 6.2)!;
     expect(formGfx).toBeDefined();
     expect(formLabel).toBeDefined();
 

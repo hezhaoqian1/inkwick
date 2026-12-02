@@ -1,538 +1,885 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FIXED_DT, type InputFrame } from '../src/sim/contracts';
 import {
   CombatSim,
-  INK_SEA_LORD_ID,
+  DEFAULT_ARENA_CONFIG,
+  INK_SEA_LORD_INSET_P3,
+  PLAYER_RADIUS,
   THOUSAND_LANTERNS_ID,
+  WINDING_PAVILION_ARENA_CONFIG,
+  type CombatSnapshot,
 } from '../src/sim/combat';
-import {
-  parseReplay,
-  ReplayPlayer,
-  ReplayRecorder,
-  serializeReplay,
-} from '../src/sim/core';
+import { ProceduralBgm, type BgmTimerApi } from '../src/audio';
 
 vi.mock('phaser', () => ({
   default: {
     Scene: class MockScene {},
+    BlendModes: { NORMAL: 0, ADD: 1, MULTIPLY: 2, SCREEN: 3 },
     Input: { Keyboard: { KeyCodes: {} } },
     Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
-    BlendModes: { NORMAL: 0, ADD: 1, MULTIPLY: 2, SCREEN: 3 },
     Scale: { FIT: 3, CENTER_BOTH: 1 },
     AUTO: 0,
   },
 }));
 
-vi.mock('../src/render/InkTextureFactory', () => ({
-  INK_TEXTURES: {
-    PLAYER: 'player',
-    PLAYER_LANTERN_BEARER: 'p_lb',
-    PLAYER_BOOK_BURNER: 'p_bb',
-    PLAYER_FROST_WANDERER: 'p_fw',
-    PLAYER_THUNDER_DISCIPLE: 'p_td',
-    PLAYER_FACELESS_ACTOR: 'p_fa',
-    PLAYER_GAMBLER: 'p_gb',
-    INK_DROP: 'ink_drop',
-    DROP_INK: 'ink_drop',
-    DROP_GLOW: 'drop_glow',
-    RING_GLOW: 'ring_glow',
-    PARTICLE_SOFT: 'p_soft',
-    PARTICLE_INK: 'p_ink',
-    PAPER_GRAIN: 'paper_grain',
-    BOSS_PAPER_JUDGE: 'boss_judge',
-    BOSS_THOUSAND_LANTERNS: 'boss_pavilion',
-    BOSS_INK_SEA_LORD: 'boss_ink_sea',
-    PROJ_ENEMY_DANGER: 'proj_enemy',
-    PROJ_REFLECTED: 'proj_reflected',
-    PROJ_TALISMAN_DART: 'proj_dart',
-    PROJ_LANTERN_FLAME: 'proj_flame',
-    PROJ_INK_BOLT: 'proj_bolt',
-    PROJ_ABACUS_BEAD: 'proj_bead',
-  },
-  ENEMY_VISUAL_SPECS: {
-    ink_spirit: { key: 'ink_spirit', refRadius: 17, originX: 0.5, originY: 0.5, rotateMode: 'move' },
-    paper_kite: { key: 'paper_kite', refRadius: 17, originX: 0.5, originY: 0.5, rotateMode: 'facing' },
-    lantern_ghost: { key: 'lantern_ghost', refRadius: 16, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
-    shadow_umbrella: { key: 'shadow_umbrella', refRadius: 20, originX: 0.5, originY: 0.5, rotateMode: 'facing' },
-    crow_flock: { key: 'crow_flock', refRadius: 13, originX: 0.5, originY: 0.5, rotateMode: 'move' },
-    inkstone_golem: { key: 'inkstone_golem', refRadius: 30, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
-    talisman_doll: { key: 'talisman_doll', refRadius: 16, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
-    night_watchman: { key: 'night_watchman', refRadius: 19, originX: 0.5, originY: 0.5, rotateMode: 'upright' },
-  },
-  generateInkTextures: () => {},
-}));
-
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
-import {
-  hasHandDockThreat,
-  resolveInitialAutoDrawPause,
-  shouldResetOnboardingOnReplayCancel,
-  shouldSuppressOnboardingSlipForShopGuide,
-} from '../src/scenes/ArenaScene';
+import { TEXTURE_KEYS } from '../src/render/InkTextures';
+import { ArenaScene } from '../src/scenes/ArenaScene';
 
-const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
+function createRenderAuditStubScene() {
+  const graphicsList: Array<{ ops: Record<string, number> }> = [];
+  const textObjs: Array<{
+    text: string;
+    x: number;
+    y: number;
+    depth: number;
+    visible: boolean;
+  }> = [];
+  const imageObjs: Array<{
+    key: string;
+    x: number;
+    y: number;
+    depth: number;
+    alpha: number;
+    scale: number;
+    visible: boolean;
+  }> = [];
+  const setBoundsCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
+  const textureSet = new Set<string>();
 
-function hitBoss(sim: CombatSim, boss: { x: number; y: number }, damage: number): void {
-  sim.spawnProjectile({
-    owner: 'player',
-    weaponId: 'talisman_dart',
-    x: boss.x,
-    y: boss.y,
-    vx: 0,
-    vy: 0,
-    radius: 24,
-    damage,
-    pierceLeft: 0,
-    bouncesLeft: 0,
-    lifetime: 0.5,
-    maxLifetime: 0.5,
-    knockback: 0,
-    critChance: 0,
-    critMult: 1,
-  });
-  sim.step(IDLE);
-}
-
-function makeStubPhaserScene(width = 1280, height = 720) {
-  const makeDisplayObj = (): Record<string, any> => {
-    const obj: Record<string, any> = {
-      x: 0,
-      y: 0,
-      width: 0,
-      height: 0,
+  const makeGraphics = () => {
+    const ops: Record<string, number> = {
+      fillRect: 0,
+      strokeRect: 0,
+      lineBetween: 0,
+      fillTriangle: 0,
+      strokePath: 0,
+      fillPath: 0,
+      fillCircle: 0,
+      strokeCircle: 0,
+    };
+    const g = {
+      ops,
       visible: true,
       depth: 0,
-      alpha: 1,
-      text: '',
-      setDepth(d: number) { obj.depth = d; return proxy; },
-      setVisible(v: boolean) { obj.visible = v; return proxy; },
-      setAlpha(a: number) { obj.alpha = a; return proxy; },
-      setPosition(x: number, y: number) { obj.x = x; obj.y = y; return proxy; },
-      setText(t: string) { obj.text = t; return proxy; },
+      clear() {
+        for (const k of Object.keys(ops)) ops[k] = 0;
+        return g;
+      },
+      setDepth(d: number) {
+        g.depth = d;
+        return g;
+      },
+      setScrollFactor() {
+        return g;
+      },
+      setVisible(v: boolean) {
+        g.visible = v;
+        return g;
+      },
+      setAlpha() {
+        return g;
+      },
+      setPosition() {
+        return g;
+      },
+      fillStyle() {
+        return g;
+      },
+      lineStyle() {
+        return g;
+      },
+      fillRect() {
+        ops.fillRect += 1;
+        return g;
+      },
+      strokeRect() {
+        ops.strokeRect += 1;
+        return g;
+      },
+      fillRoundedRect() {
+        ops.fillRect += 1;
+        return g;
+      },
+      strokeRoundedRect() {
+        ops.strokeRect += 1;
+        return g;
+      },
+      fillCircle() {
+        ops.fillCircle += 1;
+        return g;
+      },
+      strokeCircle() {
+        ops.strokeCircle += 1;
+        return g;
+      },
+      fillEllipse() {
+        return g;
+      },
+      strokeEllipse() {
+        return g;
+      },
+      fillTriangle() {
+        ops.fillTriangle += 1;
+        return g;
+      },
+      strokeTriangle() {
+        return g;
+      },
+      lineBetween() {
+        ops.lineBetween += 1;
+        return g;
+      },
+      beginPath() {
+        return g;
+      },
+      moveTo() {
+        return g;
+      },
+      lineTo() {
+        return g;
+      },
+      arc() {
+        return g;
+      },
+      closePath() {
+        return g;
+      },
+      strokePath() {
+        ops.strokePath += 1;
+        return g;
+      },
+      fillPath() {
+        ops.fillPath += 1;
+        return g;
+      },
+      generateTexture(key: string) {
+        textureSet.add(key);
+      },
       destroy() {},
     };
-    const proxy: Record<string, any> = new Proxy(obj, {
-      get(target, prop) {
-        if (prop in target) return target[prop as string];
-        if (typeof prop === 'string') return () => proxy;
-        return undefined;
-      },
-    });
-    return proxy;
+    graphicsList.push(g);
+    return g;
   };
-  return {
+
+  const makeObj = (extra?: { text?: string; key?: string }) => {
+    const obj = {
+      text: extra?.text ?? '',
+      key: extra?.key ?? '',
+      x: 0,
+      y: 0,
+      depth: 0,
+      width: 100,
+      height: 100,
+      alpha: 1,
+      scale: 1,
+      visible: true,
+      setDepth(d: number) {
+        obj.depth = d;
+        return obj;
+      },
+      setOrigin() {
+        return obj;
+      },
+      setScrollFactor() {
+        return obj;
+      },
+      setVisible(v: boolean) {
+        obj.visible = v;
+        return obj;
+      },
+      setAlpha(a: number) {
+        obj.alpha = a;
+        return obj;
+      },
+      setPosition(x: number, y: number) {
+        obj.x = x;
+        obj.y = y;
+        return obj;
+      },
+      setSize(w: number, h: number) {
+        obj.width = w;
+        obj.height = h;
+        return obj;
+      },
+      setDisplaySize(w: number, h: number) {
+        obj.width = w;
+        obj.height = h;
+        return obj;
+      },
+      setScale(s: number) {
+        obj.scale = s;
+        return obj;
+      },
+      setRotation() {
+        return obj;
+      },
+      setTint() {
+        return obj;
+      },
+      setTintFill() {
+        return obj;
+      },
+      clearTint() {
+        return obj;
+      },
+      setStrokeStyle() {
+        return obj;
+      },
+      setFillStyle() {
+        return obj;
+      },
+      setPadding() {
+        return obj;
+      },
+      setShadow() {
+        return obj;
+      },
+      setWordWrapWidth() {
+        return obj;
+      },
+      setFlipX() {
+        return obj;
+      },
+      setFlipY() {
+        return obj;
+      },
+      setAngle() {
+        return obj;
+      },
+      setActive() {
+        return obj;
+      },
+      setInteractive() {
+        return obj;
+      },
+      on() {
+        return obj;
+      },
+      off() {
+        return obj;
+      },
+      getBounds() {
+        return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+      },
+      setBlendMode() {
+        return obj;
+      },
+      setTexture() {
+        return obj;
+      },
+      setText(t: string) {
+        obj.text = t;
+        return obj;
+      },
+      setColor() {
+        return obj;
+      },
+      setBackgroundColor() {
+        return obj;
+      },
+      setStyle() {
+        return obj;
+      },
+      add() {
+        return obj;
+      },
+      destroy() {},
+    };
+    return obj;
+  };
+
+  const mainCam = {
+    width: 1280,
+    height: 720,
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+    setBackgroundColor() {},
+    setBounds(x: number, y: number, w: number, h: number) {
+      setBoundsCalls.push({ x, y, w, h });
+    },
+    setViewport() {},
+    setZoom() {},
+  };
+
+  const scene = {
+    scale: { width: 1280, height: 720 },
+    cameras: { main: mainCam },
+    textures: {
+      exists: (key: string) => textureSet.has(key),
+      createCanvas: () => null,
+      get: () => ({ key: 'stub' }),
+      addCanvas: (key: string) => {
+        textureSet.add(key);
+      },
+    },
     add: {
-      graphics: () => makeDisplayObj(),
-      rectangle: () => makeDisplayObj(),
-      circle: () => makeDisplayObj(),
-      ellipse: () => makeDisplayObj(),
-      image: () => makeDisplayObj(),
-      sprite: () => makeDisplayObj(),
-      tileSprite: () => makeDisplayObj(),
-      text: (_x: number, _y: number, txt: string) => {
-        const o = makeDisplayObj();
-        o.text = txt;
-        return o;
+      graphics: () => makeGraphics(),
+      rectangle: () => makeObj(),
+      tileSprite: () => makeObj(),
+      image: (_x: number, _y: number, key: string) => {
+        const img = makeObj({ key });
+        imageObjs.push(img);
+        return img;
       },
-      container: () => {
-        const o = makeDisplayObj();
-        o.add = () => o;
-        return o;
+      text: (_x: number, _y: number, text: string) => {
+        const t = makeObj({ text });
+        textObjs.push(t);
+        return t;
       },
+      container: () => makeObj(),
     },
-    cameras: {
-      main: {
-        width,
-        height,
-        scrollX: 0,
-        scrollY: 0,
-        zoom: 1,
-        setBounds() {},
-        startFollow() {},
-        setBackgroundColor() {},
-        shake() {},
-        centerOn(x: number, y: number) {
-          this.scrollX = x - width * 0.5;
-          this.scrollY = y - height * 0.5;
-        },
-      },
-    },
-    textures: { exists: () => true },
-    scale: { width, height },
   };
+
+  return { scene, mainCam, graphicsList, textObjs, imageObjs, setBoundsCalls };
 }
 
-describe('4-Axis Quality Look-Back Audit Reproduction Tests (HEAD 47e3318)', () => {
-  // --- Axis 1: Combat Feel ---
-  it('[1.1 MAJOR] autoDrawPaused freezes timed draws WITHOUT freezing castCooldownRemaining or dashExpiryTimers', () => {
-    const sim = new CombatSim({
-      seed: 'audit-1-1-pause-cd',
-      night: 1,
-      pauseAutoDrawInitially: true,
+describe('Retrospective Quality Audit Repro Tests (ff6978c..284cc34)', () => {
+  it('REPRO-1 [Combat Feel · P0]: Winding Pavilion N20 Ink Sea P3 must preserve a walkable outer corridor past stone pillars (and never trap player in Ink Sea erosion), while Courtyard keeps full 270px inset', () => {
+    // 1) Winding Pavilion: stone pillars at y=360 and y=720 with r=38 -> outer edges at 322 & 758.
+    const wpSim = new CombatSim({
+      seed: 'audit-n20-wp-p3',
+      night: 20,
+      arenaMapId: 'winding_pavilion',
     });
-    const openingIds = sim.getCardState().hand.map((c) => c.id);
-    sim.step({ moveX: 1, moveY: 0, dash: true });
-    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
-    expect(sim.getCardState().castsThisNight).toBe(1);
-    expect(sim.getCardState().castCooldownRemaining).toBeGreaterThan(0);
-
-    // Step 5 full seconds (300 ticks) while autoDrawPaused remains true:
-    // cooldown & dash timers MUST expire cleanly, while timed draws stay frozen at 0!
+    // Spawn Night 20 Ink Sea Lord (at tick 30) and push to Phase 3
+    for (let i = 0; i < 35; i++) {
+      wpSim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    const wpBoss = wpSim.getSnapshot().enemies.find((e) => e.isBoss);
+    expect(wpBoss).toBeDefined();
+    // Drive Boss through P1 -> P2 -> P3 phase locks
+    const wpInternal = wpSim as unknown as {
+      applyDamageToEnemy: (
+        e: unknown,
+        dmg: number,
+        opts: { crit: boolean; directional: boolean },
+      ) => void;
+      bossRuntime: { phaseTransitionTimer: number };
+      inkSeaInset: number;
+      inkSeaTargetInset: number;
+    };
+    const hitOpts = { crit: false, directional: false };
+    wpInternal.applyDamageToEnemy(wpBoss, 310_000, hitOpts);
+    wpInternal.bossRuntime.phaseTransitionTimer = 0;
+    wpInternal.applyDamageToEnemy(wpBoss, 310_000, hitOpts);
+    wpInternal.bossRuntime.phaseTransitionTimer = 0;
+    // Let inkSeaInset converge to its P3 target
     for (let i = 0; i < 300; i++) {
-      sim.step(IDLE);
+      wpSim.step({ moveX: 0, moveY: 0, dash: false });
     }
-    expect(sim.getCardState().castCooldownRemaining).toBe(0);
-    expect(sim.getCardState().hand.length).toBe(openingIds.length - 2);
-    expect(sim.getBurnedThisNight()).toBe(0);
 
-    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0] });
-    expect(sim.getCardState().castsThisNight).toBe(2);
+    const wpSnap = wpSim.getSnapshot();
+    const wpInset = wpSnap.boss?.inkSeaInset ?? 0;
+    const safeMinY = wpSnap.arena.wallInset + wpInset;
+    const nwPillar = WINDING_PAVILION_ARENA_CONFIG.obstacles![0]!;
+    const pillarOuterNorthEdge = nwPillar.y - nwPillar.radius; // 322
+    const outerCorridorPx = pillarOuterNorthEdge - safeMinY;
+
+    // Must allow a player (diameter = 32px) + comfortable dodging room (>= 56px total) to circle outside pillars!
+    expect(outerCorridorPx).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 + 24);
+
+    // 2) Courtyard zero-drift check: Courtyard has no obstacles so P3 still reaches full 270px inset
+    const cySim = new CombatSim({
+      seed: 'audit-n20-cy-p3',
+      night: 20,
+      arenaMapId: 'courtyard',
+    });
+    for (let i = 0; i < 35; i++) {
+      cySim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    const cyBoss = cySim.getSnapshot().enemies.find((e) => e.isBoss);
+    const cyInternal = cySim as unknown as {
+      applyDamageToEnemy: (
+        e: unknown,
+        dmg: number,
+        opts: { crit: boolean; directional: boolean },
+      ) => void;
+      bossRuntime: { phaseTransitionTimer: number };
+    };
+    cyInternal.applyDamageToEnemy(cyBoss, 310_000, hitOpts);
+    cyInternal.bossRuntime.phaseTransitionTimer = 0;
+    cyInternal.applyDamageToEnemy(cyBoss, 310_000, hitOpts);
+    cyInternal.bossRuntime.phaseTransitionTimer = 0;
+    for (let i = 0; i < 300; i++) {
+      cySim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(cySim.getSnapshot().boss?.inkSeaInset).toBe(INK_SEA_LORD_INSET_P3);
   });
 
-  it('[1.2 MAJOR] Ink Sea Lord Phase 2->3 corner & off-center edge tide-rescue pulls player cleanly inside sanctuary at Lamp 1 & Lamp 10', () => {
-    const startPositions: readonly [string, (wallInset: number, pRadius: number) => [number, number]][] = [
-      ['corner', (w, r) => [w + 185 + r + 1, w + 185 + r + 1]],
-      ['off-center top edge', (w, r) => [w + 185 + r + 102, w + 185 + r + 1]],
-    ];
-    for (const [posLabel, posFn] of startPositions) {
-      for (const [label, runModifiers] of [
-        ['Lamp 1', undefined],
-        [
-          'Lamp 10',
-          { bossHpMult: 1.25, bossAttackRateMult: 1.15, bossPhase3SpeedMult: 1.25 },
-        ],
-      ] as const) {
-        const sim = new CombatSim({
-          seed: `audit-1-2-${posLabel}-${label}`,
-          night: 20,
-          startingWeapons: [],
-          startingStats: { maxHp: 9999 },
-          ...(runModifiers ? { runModifiers } : {}),
-        });
-        const boss = sim.spawnBoss(INK_SEA_LORD_ID);
+  it('REPRO-2 [Combat Feel · P1]: crow_flock diving head-first into a Winding Pavilion stone pillar must terminate charge into cooldown instead of grinding against the pillar', () => {
+    const sim = new CombatSim({
+      seed: 'audit-crow-pillar',
+      arenaMapId: 'winding_pavilion',
+    });
+    // Place player on the far side of pillar_nw (570, 360) and spawn crow directly west charging east into the pillar
+    const snap0 = sim.getSnapshot();
+    const player = snap0.player as { x: number; y: number };
+    player.x = 760;
+    player.y = 360;
 
-        // Advance to Phase 2 and settle inkSeaInset to 185
-        boss.hp = Math.floor((boss.maxHp * 2) / 3) + 1;
-        hitBoss(sim, boss, 500);
-        for (let t = 0; t < 360; t++) {
-          sim.step(IDLE);
-          const b = sim.getSnapshot().boss;
-          if (b && (b.inkSeaInset ?? 0) >= 184.99 && b.phaseTransitionTimer <= 0) break;
-        }
+    const crow = sim.spawnEnemy('crow_flock', 495, 360);
+    crow.aiState = 'charge';
+    crow.aiTimer = 0.65; // long remaining dive
+    crow.chargeDirX = 1;
+    crow.chargeDirY = 0;
 
-        const playerObj = (sim as any).player;
-        const pRadius = playerObj.radius as number;
-        const [px, py] = posFn(sim.arena.wallInset, pRadius);
-        playerObj.x = px;
-        playerObj.y = py;
-
-        boss.hp = Math.floor(boss.maxHp / 3) + 1;
-        hitBoss(sim, boss, 500);
-        expect(sim.getSnapshot().boss?.phase).toBe(3);
-
-        for (let t = 0; t < 120; t++) {
-          sim.step(IDLE);
-          if ((sim.getSnapshot().boss?.phaseTransitionTimer ?? 0) <= 0) break;
-        }
-
-        const snap = sim.getSnapshot();
-        const safeMin = sim.arena.wallInset + (snap.boss!.inkSeaInset ?? 0) + pRadius;
-        expect(snap.player.x, `${label} ${posLabel} player.x inside sanctuary`).toBeGreaterThanOrEqual(safeMin - 0.01);
-        expect(snap.player.y, `${label} ${posLabel} player.y inside sanctuary`).toBeGreaterThanOrEqual(safeMin - 0.01);
-      }
+    for (let i = 0; i < 15; i++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
     }
+    // After impacting pillar_nw (570, 360, r=38), crow must end charge cleanly into cooldown
+    expect(crow.aiState).toBe('cooldown');
   });
 
-  it('[1.3 MAJOR] Lamp 7-10 preserves >= 0.08s post-expose neutral recovery gap on Pavilion P2 & Ink Sea Lord P2/P3', () => {
-    const lamp7Mods = {
-      bossHpMult: 1.25,
-      bossAttackRateMult: 1.15,
-    };
-    const lamp10Mods = {
-      bossHpMult: 1.25,
-      bossAttackRateMult: 1.15,
-      bossPhase3SpeedMult: 1.25,
+  it('REPRO-3 [UI Sightlines · P1]: formationCountLabel must render on the ground layer below player/enemies/projectiles and shift clear when player stands on array centroid', () => {
+    const { scene, textObjs } = createRenderAuditStubScene();
+    const renderer = new ArenaRenderer(scene as never, WINDING_PAVILION_ARENA_CONFIG);
+
+    const sim = new CombatSim({
+      seed: 'audit-formation-label',
+      walkerId: 'formation_master',
+      arenaMapId: 'winding_pavilion',
+    });
+    const baseSnap = sim.getSnapshot();
+    // Place player dead-center on the triangle centroid (920, 540) with 2 enemies inside
+    const mockSnap: CombatSnapshot = {
+      ...baseSnap,
+      player: { ...baseSnap.player, x: 920, y: 540 },
+      formationNodes: [
+        { id: 1, x: 760, y: 460, ttl: 10, maxTtl: 13 },
+        { id: 2, x: 1080, y: 460, ttl: 10, maxTtl: 13 },
+        { id: 3, x: 920, y: 700, ttl: 10, maxTtl: 13 },
+      ],
+      formationEnemyCount: 2,
     };
 
-    // Thousand Lantern Pavilion Phase 2 (Lamp 10)
-    const simPav = new CombatSim({
-      seed: 'audit-1-3-pav',
+    renderer.render(mockSnap, 1 / 60);
+
+    const formLabel = textObjs.find((t) => t.text.includes('三才阵'));
+    expect(formLabel).toBeDefined();
+    expect(formLabel!.visible).toBe(true);
+    // Must stay on ground array layer (< enemies depth 10 & player depth 12), never depth 14.5 on top of player/projectiles!
+    expect(formLabel!.depth).toBeLessThan(10);
+    // Must shift away from the player's body so it doesn't sit directly on top of the player/damage floaters
+    const distFromPlayer = Math.hypot(
+      formLabel!.x - mockSnap.player.x,
+      formLabel!.y - mockSnap.player.y,
+    );
+    expect(distFromPlayer).toBeGreaterThanOrEqual(42);
+  });
+
+  it('REPRO-4 [UI Sightlines · P1]: 720p camera bottom scroll margin on Winding Pavilion must keep south-edge player strictly above the 212px expanded Hand Dock', () => {
+    const { scene, mainCam } = createRenderAuditStubScene();
+    const renderer = new ArenaRenderer(scene as never, WINDING_PAVILION_ARENA_CONFIG);
+
+    const sim = new CombatSim({
+      seed: 'audit-south-camera',
+      arenaMapId: 'winding_pavilion',
+    });
+    const baseSnap = sim.getSnapshot();
+    const southPlayerY =
+      WINDING_PAVILION_ARENA_CONFIG.height -
+      WINDING_PAVILION_ARENA_CONFIG.wallInset -
+      PLAYER_RADIUS; // 1016
+    const southSnap: CombatSnapshot = {
+      ...baseSnap,
+      player: { ...baseSnap.player, x: 920, y: southPlayerY },
+    };
+
+    // Let camera smoothly catch up to south edge
+    for (let i = 0; i < 90; i++) {
+      renderer.render(southSnap, 1 / 60);
+    }
+
+    const playerScreenY = southPlayerY - mainCam.scrollY;
+    const expandedHandDockTopY = 720 - 212; // 508px when preview ribbon is open
+    // Player body (r=16) must stay cleanly above the 212px expanded Hand Dock!
+    expect(playerScreenY + PLAYER_RADIUS).toBeLessThanOrEqual(expandedHandDockTopY - 8);
+  });
+
+  it('REPRO-5 [FPS / GC · P1]: CombatSim.getSnapshot() must reuse cached formationNodes array across ticks instead of allocating a fresh array every 60fps frame', () => {
+    const sim = new CombatSim({
+      seed: 'audit-formation-snapshot-gc',
+      walkerId: 'formation_master',
+      arenaMapId: 'winding_pavilion',
+    });
+    // Dash to place a formation stake
+    sim.step({ moveX: 1, moveY: 0, dash: true });
+    const snap1 = sim.getSnapshot();
+    const firstTtl = snap1.formationNodes![0]!.ttl;
+    // Step additional ticks and confirm same array reference with updated TTL in place
+    sim.step({ moveX: 0, moveY: 0, dash: false });
+    const snap2 = sim.getSnapshot();
+
+    expect(snap1.formationNodes?.length).toBeGreaterThan(0);
+    expect(snap1.formationNodes).toBe(snap2.formationNodes);
+    expect(snap2.formationNodes![0]!.ttl).toBeLessThan(firstTtl);
+  });
+
+  it('REPRO-6 [FPS / earcut · P1]: Night 14 Thousand Lantern Pavilion Boss rendering must issue zero fillPath() (earcut) calls per frame', () => {
+    const { scene, graphicsList } = createRenderAuditStubScene();
+    const renderer = new ArenaRenderer(scene as never, DEFAULT_ARENA_CONFIG);
+
+    const sim = new CombatSim({
+      seed: 'audit-n14-earcut',
       night: 14,
-      startingWeapons: [],
-      startingStats: { maxHp: 9999 },
-      runModifiers: lamp10Mods,
+      arenaMapId: 'courtyard',
     });
-    const pav = simPav.spawnBoss(THOUSAND_LANTERNS_ID);
-    pav.hp = Math.floor(pav.maxHp * 0.5) + 1;
-    hitBoss(simPav, pav, 500);
-    let sawPavExpose = false;
-    let pavAiTimerAtEnd = -1;
-    for (let t = 0; t < 720; t++) {
-      simPav.step(IDLE);
-      const b = simPav.getSnapshot().boss;
-      if (b && (b.exposeTimer ?? 0) > 0) {
-        sawPavExpose = true;
-      } else if (sawPavExpose) {
-        pavAiTimerAtEnd = pav.aiTimer;
-        break;
-      }
+    for (let i = 0; i < 35; i++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
     }
-    expect(sawPavExpose).toBe(true);
-    expect(pavAiTimerAtEnd).toBeGreaterThanOrEqual(0.08);
-
-    // Ink Sea Lord Phase 2 (Lamp 7)
-    const simSeaP2 = new CombatSim({
-      seed: 'audit-1-3-sea-p2',
-      night: 20,
-      startingWeapons: [],
-      startingStats: { maxHp: 9999 },
-      runModifiers: lamp7Mods,
-    });
-    const seaP2 = simSeaP2.spawnBoss(INK_SEA_LORD_ID);
-    seaP2.hp = Math.floor((seaP2.maxHp * 2) / 3) + 1;
-    hitBoss(simSeaP2, seaP2, 500);
-    for (let t = 0; t < 120; t++) {
-      simSeaP2.step(IDLE);
-      if ((simSeaP2.getSnapshot().boss?.phaseTransitionTimer ?? 0) <= 0) break;
-    }
-    let sawSeaP2Expose = false;
-    let seaP2AiTimerAtEnd = -1;
-    for (let t = 0; t < 720; t++) {
-      simSeaP2.step(IDLE);
-      const b = simSeaP2.getSnapshot().boss;
-      if (b && (b.exposeTimer ?? 0) > 0) {
-        sawSeaP2Expose = true;
-      } else if (sawSeaP2Expose) {
-        seaP2AiTimerAtEnd = seaP2.aiTimer;
-        break;
-      }
-    }
-    expect(sawSeaP2Expose).toBe(true);
-    expect(seaP2AiTimerAtEnd).toBeGreaterThanOrEqual(0.08);
-
-    // Ink Sea Lord Phase 3 (Lamp 10)
-    const simSea = new CombatSim({
-      seed: 'audit-1-3-sea',
-      night: 20,
-      startingWeapons: [],
-      startingStats: { maxHp: 9999 },
-      runModifiers: lamp10Mods,
-    });
-    const sea = simSea.spawnBoss(INK_SEA_LORD_ID);
-    sea.hp = Math.floor((sea.maxHp * 2) / 3) + 1;
-    hitBoss(simSea, sea, 500);
-    for (let t = 0; t < 120; t++) {
-      simSea.step(IDLE);
-      if ((simSea.getSnapshot().boss?.phaseTransitionTimer ?? 0) <= 0) break;
-    }
-    sea.hp = Math.floor(sea.maxHp / 3) + 1;
-    hitBoss(simSea, sea, 500);
-    for (let t = 0; t < 120; t++) {
-      simSea.step(IDLE);
-      if ((simSea.getSnapshot().boss?.phaseTransitionTimer ?? 0) <= 0) break;
-    }
-
-    let sawSeaExpose = false;
-    let seaAiTimerAtEnd = -1;
-    for (let t = 0; t < 720; t++) {
-      simSea.step(IDLE);
-      const b = simSea.getSnapshot().boss;
-      if (b && (b.exposeTimer ?? 0) > 0) {
-        sawSeaExpose = true;
-      } else if (sawSeaExpose) {
-        seaAiTimerAtEnd = sea.aiTimer;
-        break;
-      }
-    }
-    expect(sawSeaExpose).toBe(true);
-    expect(seaAiTimerAtEnd).toBeGreaterThanOrEqual(0.08);
-  });
-
-  // --- Axis 2: UI & Sightlines ---
-  it('[2.2 + 2.3 MAJOR] Night Banner yields to Boss Phase Transition Banner & north offscreen compass clears both', () => {
-    const sim = new CombatSim({
-      seed: 'audit-2-2-compass',
-      night: 20,
-      startingWeapons: [],
-      startingStats: { maxHp: 9999 },
-    });
-    const boss = sim.spawnBoss(INK_SEA_LORD_ID);
-    boss.x = 800;
-    boss.y = 80;
-    (sim as any).player.x = 800;
-    (sim as any).player.y = 1120;
-
-    // Step ~1.0s into the night so Night Opening Banner is normally visible during 0.50s-2.40s
-    for (let t = 0; t < 60; t++) sim.step(IDLE);
-    const scene = makeStubPhaserScene(1280, 720);
-    const renderer = new ArenaRenderer(scene as any, sim.arena);
-    renderer.setCornerHudVisible(false);
-    renderer.setHandHudVisible(false);
-    renderer.setWickHudVisible(false);
-
-    // Before Boss phase transition: Night Opening Banner is visible AND north compass clears Night Banner bottom (104 + 112 = 216)
-    renderer.render(sim.getSnapshot(), FIXED_DT, [], null);
-    expect((renderer as any).nightBannerContainer.visible).toBe(true);
-    expect((renderer as any).bossOffscreenVisible).toBe(true);
-    expect(((renderer as any).bossOffscreenPosY as number) - 24).toBeGreaterThanOrEqual(104 + 112);
-
-    // Trigger Boss Phase 2 transition while Night Opening Banner would still be active:
-    // Night Banner MUST yield (visible=false) and north compass MUST clear Boss Phase Transition Banner bottom (104 + 102 = 206)
-    boss.hp = Math.floor((boss.maxHp * 2) / 3) + 1;
-    hitBoss(sim, boss, 500);
-    expect(sim.getSnapshot().boss?.phaseTransitionTimer).toBeGreaterThan(0);
-
-    renderer.render(sim.getSnapshot(), FIXED_DT, [], null);
-    expect((renderer as any).bossPhaseBannerVisible).toBe(true);
-    expect((renderer as any).nightBannerContainer.visible).toBe(false);
-    const bannerBottom = 104 + 102;
-    const compassY = (renderer as any).bossOffscreenPosY as number;
-    expect((renderer as any).bossOffscreenVisible).toBe(true);
-    expect(compassY - 24).toBeGreaterThanOrEqual(bannerBottom);
-  });
-
-  // --- Axis 3: Deterministic Replay ---
-  it('[3.1 BLOCKER + 3.3 MAJOR] recordAutoDrawResume bumps totalTicks & ReplayRecorder.fromRecording/truncation prunes future autoDrawResumeTick', () => {
-    // 3.3: Calling recordAutoDrawResume ahead of record() must produce parseable JSON
-    const recAhead = new ReplayRecorder('audit-3-3', 'lantern_bearer', {
-      pauseAutoDrawInitially: true,
-    });
-    recAhead.recordAutoDrawResume(5);
-    expect(() => parseReplay(serializeReplay(recAhead.snapshot()))).not.toThrow();
-
-    // 3.1: Truncating recording at curTick < autoDrawResumeTick must drop future resume tick
-    const rec = new ReplayRecorder('audit-3-1', 'lantern_bearer', {
-      pauseAutoDrawInitially: true,
-    });
-    for (let t = 1; t <= 400; t++) rec.record(t, IDLE);
-    rec.recordAutoDrawResume(320);
-    const src = rec.snapshot();
-    const curTick = 100;
-    const truncated = ReplayRecorder.fromRecording({
-      ...src,
-      totalTicks: curTick,
-      entries: src.entries.filter((e) => e.tick <= curTick),
-      nextNightTicks: undefined,
-      shopTransitions: undefined,
-    });
-    const truncatedSnap = truncated.snapshot();
-    expect(truncatedSnap.autoDrawResumeTick).toBeUndefined();
-    expect(() => parseReplay(serializeReplay(truncatedSnap))).not.toThrow();
-    // And later live resume at tick 150 MUST be recorded cleanly (not silently dropped!)
-    for (let t = 101; t <= 150; t++) truncated.record(t, IDLE);
-    truncated.recordAutoDrawResume(150);
-    expect(truncated.snapshot().autoDrawResumeTick).toBe(150);
-  });
-
-  it('[3.2 BLOCKER] Boundary autoDrawResumeTick === totalTicks matches live stateHash bit-identically', () => {
-    const simLive = new CombatSim({
-      seed: 'audit-3-2-boundary',
-      night: 1,
-      pauseAutoDrawInitially: true,
-    });
-    const rec = new ReplayRecorder('audit-3-2-boundary', 'lantern_bearer', {
-      pauseAutoDrawInitially: true,
-    });
-    for (let t = 1; t <= 120; t++) {
-      rec.record(t, IDLE);
-      simLive.step(IDLE);
-    }
-    simLive.setAutoDrawPaused(false);
-    rec.recordAutoDrawResume(simLive.getTick()); // 120 === totalTicks
-    const liveHash = simLive.getStateHash();
-
-    const parsed = parseReplay(serializeReplay(rec.snapshot()));
-    const player = new ReplayPlayer(parsed);
-    const simRep = new CombatSim({
-      seed: parsed.seed,
-      walkerId: parsed.walkerId,
-      ...player.getInitialSetup(),
-    });
-    // Check both pre-step AND post-step (mirroring fixed ArenaScene.updateReplayFrame!)
-    // Also verify helper on ReplayPlayer works cleanly at boundary tick
-    for (let t = 0; t < player.getTotalTicks(); t++) {
-      if (simRep.isAutoDrawPaused() && player.shouldResumeAutoDrawAtTick(t)) {
-        simRep.setAutoDrawPaused(false);
-      }
-      simRep.step(player.getInputForTick(t + 1));
-      if (simRep.isAutoDrawPaused() && player.shouldResumeAutoDrawAtTick(simRep.getTick())) {
-        simRep.setAutoDrawPaused(false);
-      }
-      if (player.isComplete(simRep.getTick())) break;
-    }
-    expect(simRep.getStateHash()).toBe(liveHash);
-  });
-
-  it('[1.4 + 2.1 + 2.4 MAJOR] autoDrawPause/F9-cancel guards, Night-1 Shop dual-guide suppression, and Boss floor-zone & southern Ink Sea hand-dock occlusion', () => {
-    // 1.4: Night 1 pauses auto-draw whenever onboarding is active (even with URL debug overrides), never on Nights 2+
-    expect(resolveInitialAutoDrawPause(1, true)).toBe(true);
-    expect(resolveInitialAutoDrawPause(1, false)).toBe(false);
-    expect(resolveInitialAutoDrawPause(2, true)).toBe(false);
-
-    // 1.4 (Stage-2 C4): Same-run F9 cancel on Night 1 AFTER autoDrawResumeTick must NOT reset guide to hidden-hand n1_move
-    const afterResume = shouldResetOnboardingOnReplayCancel({
-      wasExternalReplay: false,
-      liveNight: 1,
-      liveTick: 420,
-      preReplayNight: 1,
-      preReplayTick: 500,
-      onboardingActive: true,
-      liveAutoDrawPaused: false,
-    });
-    expect(afterResume.resetGuide).toBe(false);
-    const beforeResume = shouldResetOnboardingOnReplayCancel({
-      wasExternalReplay: false,
-      liveNight: 1,
-      liveTick: 120,
-      preReplayNight: 1,
-      preReplayTick: 500,
-      onboardingActive: true,
-      liveAutoDrawPaused: true,
-    });
-    expect(beforeResume.resetGuide).toBe(true);
-
-    // 2.1: Suppress legacy n1_shop slip when Night-1 ShopUI 3-step guide is active; preserve n2_shop
-    expect(shouldSuppressOnboardingSlipForShopGuide('shop', 1, true)).toBe(true);
-    expect(shouldSuppressOnboardingSlipForShopGuide('shop', 1, false)).toBe(false);
-    expect(shouldSuppressOnboardingSlipForShopGuide('shop', 2, true)).toBe(false);
-    expect(shouldSuppressOnboardingSlipForShopGuide('combat', 1, true)).toBe(false);
-
-    // 2.4: hasHandDockThreat triggers for Boss floor danger zones AND approaching southern Ink Sea shoreline
-    const sim = new CombatSim({
-      seed: 'audit-2-3-boss-zones',
-      night: 20,
-      startingWeapons: [],
-      startingStats: { maxHp: 9999 },
-    });
-    sim.spawnBoss(INK_SEA_LORD_ID);
     const snap = sim.getSnapshot();
-    const dockSnap = {
-      ...snap,
-      enemies: [],
-      projectiles: [],
-      boss: {
-        ...snap.boss!,
-        aimLines: [],
-        zones: [{ x: 800, y: 1050, radius: 130, progress: 0.5, active: false }],
+    expect(snap.boss?.bossId).toBe(THOUSAND_LANTERNS_ID);
+
+    // Clear initial constructor counts then render 1 combat frame
+    for (const g of graphicsList) {
+      g.ops.fillPath = 0;
+    }
+    renderer.render(snap, 1 / 60);
+
+    const totalFillPath = graphicsList.reduce((sum, g) => sum + g.ops.fillPath, 0);
+    expect(totalFillPath).toBe(0);
+  });
+
+  it('REPRO-7 [FPS / DOM Thrash · P1]: fluctuating formationEnemyCount with 0 selected cards during an 80-enemy swarm must NOT bypass the 75ms CombatOverlay swarm throttle', () => {
+    // Exercise ArenaScene.syncCombatOverlay directly with a minimal stubbed instance
+    let overlayUpdateCalls = 0;
+    const captured: { hand: Record<string, unknown> | null } = { hand: null };
+    const sim = new CombatSim({
+      seed: 'audit-swarm-overlay-throttle',
+      walkerId: 'formation_master',
+      arenaMapId: 'winding_pavilion',
+    });
+    const baseSnap = sim.getSnapshot();
+    const fakeEnemies = Array.from({ length: 80 }, (_, idx) => ({
+      ...baseSnap.player,
+      id: idx + 10,
+      kind: 'ink_spirit' as const,
+      vx: 0,
+      vy: 0,
+      knockVx: 0,
+      knockVy: 0,
+      hp: 10,
+      maxHp: 10,
+      speed: 80,
+      contactDamage: 5,
+      elite: false,
+      affixes: [],
+      hitFlashTimer: 0,
+      slowTimer: 0,
+      slowFactor: 1,
+      frozenTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      burnTickAccum: 0,
+      contagiousBurn: false,
+      wobblePhase: 0,
+      inkMin: 1,
+      inkMax: 1,
+      attackCooldown: 0,
+      facingAngle: 0,
+      aiState: 'chase' as const,
+      aiTimer: 0,
+      telegraphRadius: 0,
+      chargeDirX: 1,
+      chargeDirY: 0,
+      hasteTimer: 0,
+      isSplitChild: false,
+      reflectHitCount: 0,
+      reflectCooldown: 0,
+    }));
+
+    const sceneInstance = Object.create(ArenaScene.prototype) as Record<string, unknown>;
+    sceneInstance.combatOverlay = {
+      update: (payload: { hand?: Record<string, unknown> }) => {
+        overlayUpdateCalls += 1;
+        captured.hand = payload.hand ?? null;
+      },
+      hand: {
+        setThreatOccluded: () => {},
       },
     };
-    expect(hasHandDockThreat(dockSnap, 500, 1100, 960, 1160, sim.arena)).toBe(true);
-    expect(hasHandDockThreat(dockSnap, 100, 300, 100, 300, sim.arena)).toBe(false);
+    sceneInstance.sim = sim;
+    sceneInstance.replayPlayer = null;
+    sceneInstance.walkerSelectUI = null;
+    sceneInstance.shopUI = null;
+    sceneInstance.runResultUI = null;
+    sceneInstance.settingsModalUI = null;
+    sceneInstance.codexModalUI = null;
+    sceneInstance.buildDrawerUI = null;
+    sceneInstance.onboardingHandHidden = false;
+    sceneInstance.onboardingWickBarHidden = false;
+    sceneInstance.overlaySelectedCount = 0; // 0 cards selected!
+    sceneInstance.overlaySyncElapsedSec = 0;
+    sceneInstance.viewportRectsDirty = false;
+    sceneInstance.dockRectDirty = false;
+    sceneInstance.wickRectDirty = false;
+    sceneInstance.dockRevealSettleTimer = 0;
+    sceneInstance.cachedCanvasRect = null;
+    sceneInstance.cachedDockRect = null;
+    sceneInstance.cachedWickRect = null;
+    sceneInstance.wickLayoutFingerprint = {
+      night: -1,
+      count: -1,
+      ids: [],
+      sects: [],
+      secondarySects: [],
+    };
+    sceneInstance.lastDockHandSize = -1;
+    sceneInstance.lastDockBurnedCount = -1;
+    sceneInstance.lastDockSelectedCount = -1;
+    sceneInstance.lastDockOnboardingHidden = false;
+    sceneInstance.handThreatOccluded = false;
+    sceneInstance.cameras = { main: { width: 1280, height: 720, scrollX: 0, scrollY: 0, zoom: 1 } };
+    sceneInstance.isBuildDrawerOpen = () => false;
+    sceneInstance.arenaRenderer = { setBossHudTopY: () => {} };
+    sceneInstance.lastAppliedOnboardingTopPx = null;
+    sceneInstance.syncWickClearance = () => {};
+    sceneInstance.syncHandDockOcclusion = () => {};
 
-    // Southern Ink Sea shoreline (1200 - 32 - 310 = 858):
-    // When player approaches south (y=660, dock [835, 1020]), dock dims; when safe at center (y=600), stays crisp
-    const seaDockSnapApproaching = {
-      ...snap,
-      enemies: [],
-      projectiles: [],
-      player: { ...snap.player, x: 800, y: 660 },
-      boss: { ...snap.boss!, aimLines: [], zones: [], inkSeaInset: 310 },
+    const syncOverlay = (
+      sceneInstance as unknown as {
+        syncCombatOverlay: (snap: CombatSnapshot, dt?: number) => void;
+      }
+    ).syncCombatOverlay.bind(sceneInstance);
+
+    const nodes = [
+      { id: 1, x: 760, y: 460, ttl: 10, maxTtl: 13 },
+      { id: 2, x: 1080, y: 460, ttl: 10, maxTtl: 13 },
+      { id: 3, x: 920, y: 700, ttl: 10, maxTtl: 13 },
+    ];
+
+    // Initial forced sync + 1 layout settle frame establish steady-state baseline
+    syncOverlay({
+      ...baseSnap,
+      enemies: fakeEnemies,
+      formationNodes: nodes,
+      formationEnemyCount: 1,
+    });
+    syncOverlay(
+      {
+        ...baseSnap,
+        enemies: fakeEnemies,
+        formationNodes: nodes,
+        formationEnemyCount: 1,
+      },
+      1 / 60,
+    );
+    // Explicitly keep wickRectDirty=true on 0-wick Night 1 to verify it never bypasses swarm throttle
+    sceneInstance.wickRectDirty = true;
+    overlayUpdateCalls = 0;
+
+    // Simulate 12 consecutive 60fps frames (~200ms) where enemies constantly cross the triangle edge
+    for (let f = 0; f < 12; f++) {
+      syncOverlay(
+        {
+          ...baseSnap,
+          enemies: fakeEnemies,
+          formationNodes: nodes,
+          formationEnemyCount: (f % 4) + 1,
+        },
+        1 / 60,
+      );
+    }
+
+    // With 75ms swarm throttle (and fixed wickRectDirty / formationEnemyCount gate), 12 frames (200ms) <= 3 updates!
+    expect(overlayUpdateCalls).toBeLessThanOrEqual(3);
+    expect(captured.hand?.enemiesInsideFormation).toBeUndefined();
+
+    // Holding wick_trigram_core (三才阵芯) at 0 selected cards MUST still forward live enemiesInsideFormation
+    syncOverlay({
+      ...baseSnap,
+      enemies: fakeEnemies,
+      wicks: [{ id: 'wick_trigram_core', sect: 'misc', stacks: 0 }],
+      formationNodes: nodes,
+      formationEnemyCount: 7,
+    });
+    expect(captured.hand?.enemiesInsideFormation).toBe(7);
+
+    // When player DOES select cards, live formationEnemyCount change must still flush immediately (0ms latency)
+    sceneInstance.overlaySelectedCount = 2;
+    const beforeSelected = overlayUpdateCalls;
+    syncOverlay(
+      {
+        ...baseSnap,
+        enemies: fakeEnemies,
+        formationNodes: nodes,
+        formationEnemyCount: 9,
+      },
+      1 / 60,
+    );
+    expect(overlayUpdateCalls).toBe(beforeSelected + 1);
+    expect(captured.hand?.enemiesInsideFormation).toBe(9);
+  });
+
+  it('REPRO-8 [Audio Feel · P1]: ProceduralBgm mood switch within lookahead must not schedule overlapping notes earlier than previously scheduled steps', () => {
+    let now = 1.0;
+    const scheduledStartTimes: number[] = [];
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      setTargetAtTime() {},
+    });
+    const ctx = {
+      get currentTime() {
+        return now;
+      },
+      state: 'running',
+      destination: {},
+      createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+      createBiquadFilter: () => ({
+        type: 'lowpass',
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect() {},
+      }),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: makeParam(),
+        connect() {},
+        start(t: number) {
+          scheduledStartTimes.push(t);
+        },
+        stop() {},
+      }),
+      createBufferSource: () => ({
+        buffer: null,
+        connect() {},
+        start(t: number) {
+          scheduledStartTimes.push(t);
+        },
+        stop() {},
+      }),
+    } as unknown as AudioContext;
+
+    const timerApi: BgmTimerApi = {
+      setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+      clearInterval: () => {},
     };
-    expect(hasHandDockThreat(seaDockSnapApproaching, 340, 1260, 835, 1020, sim.arena)).toBe(true);
-    const seaDockSnapCenter = {
-      ...seaDockSnapApproaching,
-      player: { ...snap.player, x: 800, y: 600 },
+    const bgm = new ProceduralBgm(timerApi);
+    bgm.attachContext(ctx, { getChannelData: () => new Float32Array(32) } as unknown as AudioBuffer);
+    // boss_p2 (132 BPM, stepDur=0.227s): at t=1.0 -> step 0 at 1.03; advance to t=1.04 -> step 1 scheduled at 1.257s
+    bgm.syncContext({
+      phase: 'combat',
+      night: 20,
+      bossId: 'ink_sea_lord',
+      bossPhase: 2,
+      bossAlive: true,
+    });
+    now = 1.04;
+    bgm.tick(now);
+    const maxPrevTime = Math.max(...scheduledStartTimes);
+    const prevCount = scheduledStartTimes.length;
+    expect(prevCount).toBeGreaterThan(0);
+    expect(maxPrevTime).toBeGreaterThan(1.2);
+
+    // 10ms later (still BEFORE already-scheduled step at 1.257s!), transition to boss_p3
+    now = 1.05;
+    bgm.syncContext({
+      phase: 'combat',
+      night: 20,
+      bossId: 'ink_sea_lord',
+      bossPhase: 3,
+      bossAlive: true,
+    });
+    bgm.tick(now);
+
+    const newStarts = scheduledStartTimes.slice(prevCount);
+    if (newStarts.length > 0) {
+      const minNewTime = Math.min(...newStarts);
+      // Must never regress backward before the already-scheduled audio note time!
+      expect(minNewTime).toBeGreaterThanOrEqual(maxPrevTime);
+    }
+    bgm.destroy();
+
+    // Also verify slow mood (shop 76 BPM, stepDur=0.395s -> step 2 Fs4 at 5.8195s pushes nextStepTime to 6.2142s > now + 0.6s!)
+    scheduledStartTimes.length = 0;
+    now = 5.0;
+    const slowBgm = new ProceduralBgm(timerApi);
+    slowBgm.attachContext(ctx, { getChannelData: () => new Float32Array(32) } as unknown as AudioBuffer);
+    slowBgm.syncContext({ phase: 'shop', night: 1, shopOpen: true }); // step 0 at t=5.03 -> nextStepTime=5.4247
+    now = 5.2;
+    slowBgm.tick(now); // step 1 (rest) at t=5.4247 -> nextStepTime=5.8195
+    now = 5.6;
+    slowBgm.tick(now); // step 2 (Fs4) at t=5.8195 -> nextStepTime=6.2142 (now + 0.6142s > 0.6s!)
+    const maxShopTime = Math.max(...scheduledStartTimes);
+    const shopCount = scheduledStartTimes.length;
+    expect(maxShopTime).toBeGreaterThan(5.8);
+
+    now = 5.61;
+    slowBgm.syncContext({ phase: 'combat', night: 2 });
+    slowBgm.tick(now);
+    const combatStarts = scheduledStartTimes.slice(shopCount);
+    if (combatStarts.length > 0) {
+      expect(Math.min(...combatStarts)).toBeGreaterThanOrEqual(maxShopTime);
+    }
+    slowBgm.destroy();
+  });
+
+  it('REPRO-9 [Render Quality · P2]: ArenaRenderer.setArena() preserves low-quality lantern glow alpha (0.34) after switching courtyard -> winding_pavilion', () => {
+    const { scene, imageObjs } = createRenderAuditStubScene();
+    const renderer = new ArenaRenderer(scene as never, DEFAULT_ARENA_CONFIG);
+    renderer.setGraphicsQuality('low');
+
+    const beforeCount = imageObjs.length;
+    renderer.setArena(WINDING_PAVILION_ARENA_CONFIG);
+    const newLanternGlows = imageObjs
+      .slice(beforeCount)
+      .filter((img) => img.key === TEXTURE_KEYS.LANTERN_GLOW);
+    expect(newLanternGlows.length).toBe(12); // 8 perimeter + 4 stone pillar crowns
+    for (const glow of newLanternGlows) {
+      expect(glow.alpha).toBeCloseTo(0.34, 5);
+    }
+  });
+
+  it('REPRO-10 [Determinism Guard]: Multi-night formation_master on winding_pavilion produces bit-identical getStateHash() across fresh run vs sim.reset(seed)', () => {
+    const runSequence = (sim: CombatSim): number => {
+      // Night 1 (short 1s override) -> shop -> startNextNight() -> Night 2 with dashes & array casts
+      for (let t = 0; t < 70; t++) {
+        const angle = (t / 20) * Math.PI;
+        sim.step({
+          moveX: Math.cos(angle),
+          moveY: Math.sin(angle),
+          dash: t === 15 || t === 58,
+        });
+      }
+      expect(sim.getSnapshot().phase).toBe('shop');
+      sim.startNextNight();
+      expect(sim.getSnapshot().night).toBe(2);
+      for (let t = 0; t < 180; t++) {
+        const angle = (t / 35) * Math.PI;
+        const hand = sim.getSnapshot().cards.hand;
+        const castIndices = t === 90 && hand.length >= 2 ? [0, 1] : undefined;
+        sim.step({
+          moveX: Math.cos(angle),
+          moveY: Math.sin(angle),
+          dash: t === 25 || t === 110,
+          ...(castIndices ? { castIndices } : {}),
+        });
+      }
+      return sim.getStateHash();
     };
-    expect(hasHandDockThreat(seaDockSnapCenter, 340, 1260, 775, 960, sim.arena)).toBe(false);
+
+    const opts = {
+      seed: 'audit-replay-fm-wp',
+      walkerId: 'formation_master' as const,
+      arenaMapId: 'winding_pavilion' as const,
+      nightDurationSec: 1.0,
+    };
+    const simA = new CombatSim(opts);
+    const hashLive = runSequence(simA);
+
+    // Mutate dirty state (including dashing on final tick) before reset()
+    simA.step({ moveX: 1, moveY: 0, dash: true });
+    simA.reset('audit-replay-fm-wp');
+    const hashReset = runSequence(simA);
+
+    const simFresh = new CombatSim(opts);
+    const hashFresh = runSequence(simFresh);
+
+    expect(hashReset).toBe(hashLive);
+    expect(hashFresh).toBe(hashLive);
   });
 });

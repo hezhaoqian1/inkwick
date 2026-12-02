@@ -228,7 +228,7 @@ const UI_LOGICAL_WIDTH = 1280;
 const UI_LOGICAL_HEIGHT = 720;
 const CAST_COOLDOWN_EPSILON_SEC = 0.001;
 const PHASE_LOCKOUT_SEC = 0.45;
-const HAND_DOCK_OCCLUDE_HEIGHT_PX = 185;
+const HAND_DOCK_OCCLUDE_HEIGHT_PX = 216;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 460;
 const HAND_DOCK_THREAT_PAD_PX = 18;
 const EMPTY_INDICES: readonly number[] = [];
@@ -3086,16 +3086,25 @@ export class ArenaScene extends Phaser.Scene {
       snap.wicks.length !== this.lastOverlayWicksLen ||
       hasActiveBoss !== this.lastOverlayBossActive ||
       (snap.formationNodes?.length ?? 0) !== this.lastOverlayFormationNodes ||
-      ((snap.formationNodes?.length ?? 0) > 0 &&
+      (this.overlaySelectedCount > 0 &&
+        (snap.formationNodes?.length ?? 0) > 0 &&
         (snap.formationEnemyCount ?? 0) !== this.lastOverlayFormationEnemies) ||
       this.onboardingHandHidden !== this.lastOverlayOnboardingHandHidden ||
       this.onboardingWickBarHidden !== this.lastOverlayOnboardingWickHidden ||
       remainingWholeSec !== this.lastOverlayRemainingWholeSec;
 
+    const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
+    const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
+    const needsWickRect =
+      inActiveCombat &&
+      !this.onboardingWickBarHidden &&
+      (hasActiveBoss || isBossNight || snap.wicks.length > 0 || buildDrawerOpen);
+    const needsCanvasRect = handVisibleInCombat || needsWickRect;
+
     const rectsDirty =
       this.viewportRectsDirty ||
-      this.dockRectDirty ||
-      this.wickRectDirty ||
+      (handVisibleInCombat && this.dockRectDirty) ||
+      (needsWickRect && this.wickRectDirty) ||
       this.dockRevealSettleTimer > 0;
 
     if (
@@ -3132,14 +3141,6 @@ export class ArenaScene extends Phaser.Scene {
     this.lastOverlayOnboardingHandHidden = this.onboardingHandHidden;
     this.lastOverlayOnboardingWickHidden = this.onboardingWickBarHidden;
     this.lastOverlayRemainingWholeSec = remainingWholeSec;
-
-    const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
-    const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
-    const needsWickRect =
-      inActiveCombat &&
-      !this.onboardingWickBarHidden &&
-      (hasActiveBoss || isBossNight || snap.wicks.length > 0 || buildDrawerOpen);
-    const needsCanvasRect = handVisibleInCombat || needsWickRect;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
     const plan = planOverlayRectMeasurements({
@@ -3292,7 +3293,10 @@ export class ArenaScene extends Phaser.Scene {
         ...(snap.formationNodes && snap.formationNodes.length > 0
           ? {
               activeFormationNodes: snap.formationNodes.length,
-              enemiesInsideFormation: snap.formationEnemyCount ?? 0,
+              ...(this.overlaySelectedCount > 0 ||
+              snap.wicks.some((w) => w.id === 'wick_trigram_core')
+                ? { enemiesInsideFormation: snap.formationEnemyCount ?? 0 }
+                : {}),
             }
           : {}),
         deckCards: this.sim.getDeck(),

@@ -22,7 +22,6 @@ import {
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 import {
-  computeFormationCentroid,
   DEFAULT_FORMATION_CONFIG,
   getInkWellspringBonusInkDrops,
   getTerrainMoveSpeedMult,
@@ -286,8 +285,8 @@ const CAMERA_PLAYER_OFFSET_Y = 56;
 const CAMERA_TOP_MARGIN_PX = 108;
 /** Additional north-edge camera clearance added dynamically while the Boss HP bar is active. */
 const CAMERA_BOSS_TOP_EXTRA_PX = 44;
-/** Extra south-edge camera margin so the player stays clear of the bottom 8-card hand dock near the south wall. */
-const CAMERA_BOTTOM_MARGIN_PX = 148;
+/** Extra south-edge camera margin so the south courtyard edge & bridges clear the 212px expanded Hand Dock. */
+const CAMERA_BOTTOM_MARGIN_PX = 216;
 /** Reserved cinnabar fill color for Ember spells (zero red-orange outer strokes per ART_UI_DIRECTION §7). */
 const EMBER_CINNABAR_FILL = 0xc8412d;
 /** Reserved vermilion danger telegraph color for enemy attacks/projectiles (§1 & §7). */
@@ -1000,7 +999,7 @@ export class ArenaRenderer {
         fontSize: '12px',
         fontStyle: 'bold',
         color: '#E9F7F1',
-        backgroundColor: 'rgba(20, 44, 38, 0.82)',
+        backgroundColor: 'rgba(20, 44, 38, 0.60)',
         padding: { left: 6, right: 6, top: 2, bottom: 2 },
         stroke: PALETTE_HEX.nightInk,
         strokeThickness: 2,
@@ -1008,7 +1007,7 @@ export class ArenaRenderer {
         resolution: 2,
       })
       .setOrigin(0.5, 0.5)
-      .setDepth(14.5)
+      .setDepth(6.2)
       .setVisible(false);
     this.diegeticGraphics = scene.add.graphics().setDepth(9);
     this.hpBarGraphics = scene.add.graphics().setDepth(11);
@@ -3120,6 +3119,12 @@ export class ArenaRenderer {
     }
     this.drawCourtyardArchitecture();
     this.createCornerLanterns();
+    if (this.graphicsQuality !== 'high') {
+      for (let i = 0; i < this.cornerLanterns.length; i++) {
+        const l = this.cornerLanterns[i]!;
+        l.glow.setScale(l.baseScale).setAlpha(0.34);
+      }
+    }
     this.bakeCourtyardArchitectureIfSupported();
     this.syncCameraBounds();
   }
@@ -3183,6 +3188,7 @@ export class ArenaRenderer {
       snapshot.phase === 'combat' ? snapshot.formationNodes : undefined,
       snapshot.phase === 'combat' ? (snapshot.formationEnemyCount ?? 0) : 0,
       snapshot.phase === 'combat' ? snapshot.formationDetonations : undefined,
+      snapshot.player,
     );
     this.syncEnemies(
       snapshot.enemies,
@@ -7866,19 +7872,14 @@ export class ArenaRenderer {
       g.fillRoundedRect(wx - 4.5, by + 5, 9, 13, 2);
     }
 
-    // C. Sweeping Lower Upturned Flying Eaves (一重飞檐翘角)
+    // C. Sweeping Lower Upturned Flying Eaves (一重飞檐翘角 — pre-triangulated, zero earcut)
     g.fillStyle(inkFill, 0.99);
-    g.beginPath();
-    g.moveTo(bx - 70, by - 2);
-    g.lineTo(bx - 52, by - 12);
-    g.lineTo(bx - 36, by - 22);
-    g.lineTo(bx + 36, by - 22);
-    g.lineTo(bx + 52, by - 12);
-    g.lineTo(bx + 70, by - 2);
-    g.lineTo(bx + 56, by + 3);
-    g.lineTo(bx - 56, by + 3);
-    g.closePath();
-    g.fillPath();
+    g.fillTriangle(bx - 36, by - 22, bx + 36, by - 22, bx + 56, by + 3);
+    g.fillTriangle(bx - 36, by - 22, bx + 56, by + 3, bx - 56, by + 3);
+    g.fillTriangle(bx - 70, by - 2, bx - 52, by - 12, bx - 56, by + 3);
+    g.fillTriangle(bx - 52, by - 12, bx - 36, by - 22, bx - 56, by + 3);
+    g.fillTriangle(bx + 70, by - 2, bx + 52, by - 12, bx + 56, by + 3);
+    g.fillTriangle(bx + 52, by - 12, bx + 36, by - 22, bx + 56, by + 3);
     g.lineStyle(isPhase2 ? 2.0 : 1.4, trimColor, isPhase2 ? 0.92 : 0.58);
     g.lineBetween(bx - 68, by - 2, bx - 36, by - 21);
     g.lineBetween(bx - 36, by - 21, bx + 36, by - 21);
@@ -7895,18 +7896,13 @@ export class ArenaRenderer {
     g.fillStyle(windowGlow, 0.96 * flicker);
     g.fillRoundedRect(bx - 8, by - 36, 16, 10, 2);
 
-    // E. Sweeping Upper Upturned Flying Eaves (二重飞檐) + Pagoda Spire Finial (宝顶)
+    // E. Sweeping Upper Upturned Flying Eaves (二重飞檐 — pre-triangulated, zero earcut) + Pagoda Spire Finial
     g.fillStyle(inkFill, 0.99);
-    g.beginPath();
-    g.moveTo(bx - 52, by - 40);
-    g.lineTo(bx - 34, by - 50);
-    g.lineTo(bx, by - 66);
-    g.lineTo(bx + 34, by - 50);
-    g.lineTo(bx + 52, by - 40);
-    g.lineTo(bx + 38, by - 36);
-    g.lineTo(bx - 38, by - 36);
-    g.closePath();
-    g.fillPath();
+    g.fillTriangle(bx - 34, by - 50, bx, by - 66, bx + 34, by - 50);
+    g.fillTriangle(bx - 34, by - 50, bx + 34, by - 50, bx + 38, by - 36);
+    g.fillTriangle(bx - 34, by - 50, bx + 38, by - 36, bx - 38, by - 36);
+    g.fillTriangle(bx - 52, by - 40, bx - 34, by - 50, bx - 38, by - 36);
+    g.fillTriangle(bx + 52, by - 40, bx + 34, by - 50, bx + 38, by - 36);
     g.lineStyle(isPhase2 ? 2.0 : 1.3, trimColor, isPhase2 ? 0.95 : 0.62);
     g.lineBetween(bx - 50, by - 40, bx, by - 65);
     g.lineBetween(bx, by - 65, bx + 50, by - 40);
@@ -8777,6 +8773,7 @@ export class ArenaRenderer {
     nodes: readonly FormationNode[] | undefined,
     enemyCount: number,
     detonations: readonly FormationDetonationEffect[] | undefined,
+    player?: Readonly<PlayerState>,
   ): void {
     const nodeCount = nodes ? nodes.length : 0;
     const detCount = detonations ? detonations.length : 0;
@@ -8806,7 +8803,18 @@ export class ArenaRenderer {
 
     // 1. Active Ink Array geometry (1 stake -> 2-stake chord -> 3-stake closed triangle)
     if (nodes && nodeCount > 0) {
-      const center = nodeCount >= 2 ? computeFormationCentroid(nodes) : null;
+      let hasCenter = false;
+      let centerX = 0;
+      let centerY = 0;
+      if (nodeCount >= 2) {
+        hasCenter = true;
+        for (let ci = 0; ci < nodeCount; ci++) {
+          centerX += nodes[ci]!.x;
+          centerY += nodes[ci]!.y;
+        }
+        centerX /= nodeCount;
+        centerY /= nodeCount;
+      }
       if (nodeCount >= 3) {
         const n0 = nodes[0]!;
         const n1 = nodes[1]!;
@@ -8836,10 +8844,10 @@ export class ArenaRenderer {
         this.drawFormationDashedLine(g, n2.x, n2.y, n0.x, n0.y, 10, 7);
 
         // Subtle centroid compass star
-        if (center) {
+        if (hasCenter) {
           g.lineStyle(1.2, GOLD_TRIM, 0.5);
-          g.lineBetween(center.x - 6, center.y, center.x + 6, center.y);
-          g.lineBetween(center.x, center.y - 6, center.x, center.y + 6);
+          g.lineBetween(centerX - 6, centerY, centerX + 6, centerY);
+          g.lineBetween(centerX, centerY - 6, centerX, centerY + 6);
         }
       } else if (nodeCount === 2) {
         const n0 = nodes[0]!;
@@ -8905,16 +8913,30 @@ export class ArenaRenderer {
         this.fillDiscFast(g, n.x - 1.4, n.y - 1.4, 1.8, CIRCLE_LUT_6);
       }
 
-      // World-space enclosed-enemy badge for 2+ stakes when >= 1 enemy is inside
-      if (center && safeEnemyCount > 0) {
+      // Ground-layer enclosed-enemy badge for 2+ stakes when >= 1 enemy is inside (clear of player & HUD)
+      if (hasCenter && safeEnemyCount > 0) {
         const label = nodeCount >= 3 ? `三才阵 · ${safeEnemyCount}敌` : `墨弦 · ${safeEnemyCount}敌`;
         if (label !== this.lastFormationLabelText) {
           this.formationCountLabel.setText(label);
           this.lastFormationLabelText = label;
         }
-        const pad = this.arena.wallInset + 48;
-        const lx = clamp(center.x, pad, this.arena.width - pad);
-        const ly = clamp(center.y - 16, pad, this.arena.height - pad);
+        const padX = this.arena.wallInset + 54;
+        const padTop = this.arena.wallInset + 56;
+        const padBottom = this.arena.wallInset + 56;
+        const lx = clamp(centerX, padX, this.arena.width - padX);
+        let ly = clamp(centerY - 16, padTop, this.arena.height - padBottom);
+        if (player) {
+          const pdx = lx - player.x;
+          const pdy = ly - player.y;
+          if (pdx * pdx + pdy * pdy < 48 * 48) {
+            const belowY = player.y + 52;
+            const aboveY = player.y - 52;
+            ly =
+              belowY <= this.arena.height - padBottom
+                ? belowY
+                : clamp(aboveY, padTop, this.arena.height - padBottom);
+          }
+        }
         this.formationCountLabel.setPosition(lx, ly).setVisible(true);
       } else if (this.formationCountLabel.visible) {
         this.formationCountLabel.setVisible(false);

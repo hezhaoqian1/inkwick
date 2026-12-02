@@ -55,13 +55,13 @@ import {
   findSafePointClearOfObstacles,
   getArenaMapConfig,
   getTerrainMoveSpeedMult,
+  hitsBlockingObstacle,
   isFlyingEnemyKind,
   resolveCircleObstacleCollision,
   segmentIntersectsBlockingObstacle,
 } from './arenaMaps';
 import {
   accumulateFormationWalk,
-  cloneFormationNodes,
   computeFormationCentroid,
   computeFormationDetonateDamageMult,
   consumeFormationNodesOnDetonate,
@@ -1128,6 +1128,13 @@ export class CombatSim {
   private chainLastHitId = -1;
   /** Walker #7 「阵图师」 deterministic Ink Array runtime state (strictly idle for all 6 other walkers) */
   private readonly formationState: FormationState = createFormationState();
+  private readonly formationNodesSnapshotCache: Array<{
+    id: number;
+    x: number;
+    y: number;
+    ttl: number;
+    maxTtl: number;
+  }> = [];
   private readonly formationDetonations: FormationDetonationEffect[] = [];
   private readonly formationHitBuf: EnemyEntity[] = [];
   private nextFormationDetonationId = 1;
@@ -1832,6 +1839,7 @@ export class CombatSim {
     this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
+    this.dashedThisTick = false;
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
@@ -1864,6 +1872,7 @@ export class CombatSim {
     this.chainVisitedIds.clear();
     this.chainLastHitId = -1;
     resetFormationState(this.formationState);
+    this.formationNodesSnapshotCache.length = 0;
     this.formationDetonations.length = 0;
     this.formationHitBuf.length = 0;
     this.nextFormationDetonationId = 1;
@@ -1935,6 +1944,7 @@ export class CombatSim {
     this.enemyInkDropCarry = 0;
     this.recentThunderChains = 0;
     this.dashHistoryTicks.length = 0;
+    this.dashedThisTick = false;
 
     this.enemies.length = 0;
     this.projectiles.length = 0;
@@ -1969,6 +1979,7 @@ export class CombatSim {
     this.chainVisitedIds.clear();
     this.chainLastHitId = -1;
     resetFormationState(this.formationState);
+    this.formationNodesSnapshotCache.length = 0;
     this.formationDetonations.length = 0;
     this.formationHitBuf.length = 0;
     this.nextFormationDetonationId = 1;
@@ -2521,7 +2532,7 @@ export class CombatSim {
       midgameDualLanterns: this.buildMidgameDualLanternSnapshot(),
       ...(hasFormNodes
         ? {
-            formationNodes: cloneFormationNodes(this.formationState.nodes),
+            formationNodes: this.syncFormationNodesSnapshotCache(),
             formationEnemyCount: countEnemiesInFormation(
               this.enemies,
               this.formationState.nodes,
@@ -2530,6 +2541,26 @@ export class CombatSim {
         : {}),
       ...(hasFormDets ? { formationDetonations: this.formationDetonations } : {}),
     };
+  }
+
+  private syncFormationNodesSnapshotCache(): readonly FormationNode[] {
+    const src = this.formationState.nodes;
+    const dst = this.formationNodesSnapshotCache;
+    for (let i = 0; i < src.length; i++) {
+      const n = src[i]!;
+      const slot = dst[i];
+      if (slot) {
+        slot.id = n.id;
+        slot.x = n.x;
+        slot.y = n.y;
+        slot.ttl = n.ttl;
+        slot.maxTtl = n.maxTtl;
+      } else {
+        dst.push({ id: n.id, x: n.x, y: n.y, ttl: n.ttl, maxTtl: n.maxTtl });
+      }
+    }
+    dst.length = src.length;
+    return dst;
   }
 
   private buildMidgameDualLanternSnapshot(): MidgameDualLanternSnapshot | null {
@@ -6775,7 +6806,9 @@ export class CombatSim {
                 nextX >= maxWallX - e.radius - 1 ||
                 nextY <= minWall + e.radius + 1 ||
                 nextY >= maxWallY - e.radius - 1;
-              if (e.aiTimer === 0 || hitWall) {
+              const hitObstacle =
+                hitsBlockingObstacle(nextX, nextY, e.radius, this.arena) !== null;
+              if (e.aiTimer === 0 || hitWall || hitObstacle) {
                 const cdMult =
                   e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
                 e.aiState = 'cooldown';
@@ -9171,7 +9204,36 @@ export class CombatSim {
       0,
       (this.arena.height - this.arena.wallInset * 2 - 220) * 0.5,
     );
-    const hardCap = Math.min(INK_SEA_LORD_INSET_P3, maxSafeInsetX, maxSafeInsetY);
+    let maxObstacleInsetX = maxSafeInsetX;
+    let maxObstacleInsetY = maxSafeInsetY;
+    const obstacles = this.arena.obstacles;
+    if (obstacles && obstacles.length > 0) {
+      // Preserve a full walkable outer corridor (>= player diameter + 28px = 60px) around solid pillars
+      // so Phase 3 Ink Sea encroachment never wedges players between a stone pillar and lethal erosion.
+      const minOuterCorridor = PLAYER_RADIUS * 2 + 28;
+      for (let i = 0; i < obstacles.length; i++) {
+        const obs = obstacles[i]!;
+        const northClear = obs.y - obs.radius - minOuterCorridor - this.arena.wallInset;
+        const southClear =
+          this.arena.height -
+          this.arena.wallInset -
+          (obs.y + obs.radius + minOuterCorridor);
+        const westClear = obs.x - obs.radius - minOuterCorridor - this.arena.wallInset;
+        const eastClear =
+          this.arena.width -
+          this.arena.wallInset -
+          (obs.x + obs.radius + minOuterCorridor);
+        maxObstacleInsetY = Math.min(maxObstacleInsetY, northClear, southClear);
+        maxObstacleInsetX = Math.min(maxObstacleInsetX, westClear, eastClear);
+      }
+    }
+    const hardCap = Math.min(
+      INK_SEA_LORD_INSET_P3,
+      maxSafeInsetX,
+      maxSafeInsetY,
+      maxObstacleInsetX,
+      maxObstacleInsetY,
+    );
     return clamp(desiredInset, 0, Math.max(0, hardCap));
   }
 

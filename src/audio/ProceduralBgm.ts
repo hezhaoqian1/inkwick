@@ -693,7 +693,19 @@ export class ProceduralBgm {
     if (moodChanged) {
       this.stepIndex = 0;
       if (this.ctx && Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0) {
-        this.nextStepTime = this.ctx.currentTime + 0.04;
+        const minNext = this.ctx.currentTime + 0.04;
+        // Preserve forward timeline continuity when already scheduling so new mood notes
+        // never regress backward into previously scheduled lookahead notes and clash.
+        if (
+          this.intervalId !== null &&
+          Number.isFinite(this.nextStepTime) &&
+          this.nextStepTime > minNext &&
+          this.nextStepTime <= this.ctx.currentTime + 1.0
+        ) {
+          // keep this.nextStepTime
+        } else {
+          this.nextStepTime = minNext;
+        }
       } else {
         this.nextStepTime = 0;
       }
