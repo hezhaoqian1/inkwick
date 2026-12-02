@@ -4091,6 +4091,11 @@ const INKWICK_UI_CSS = `
   font-size: 10.5px;
   line-height: 1.3;
   color: #FFEBB8;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.iw-wick-order-bar.is-previewable:hover {
+  background: rgba(242, 179, 91, 0.2);
+  border-color: rgba(242, 179, 91, 0.88);
 }
 .iw-wick-order-text {
   font-weight: 800;
@@ -4167,6 +4172,12 @@ const INKWICK_UI_CSS = `
 .iw-wick-slot.is-wick-sell-target.is-caution {
   border-color: rgba(242, 179, 91, 0.92);
   box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.55);
+}
+.iw-wick-slot.is-wick-reorder-target {
+  border-style: dashed;
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.52);
+  transform: translateY(-2px);
 }
 .iw-service-row .iw-btn-ghost.is-sell-caution:hover:not(:disabled),
 .iw-service-row .iw-btn-ghost.is-sell-caution:focus-visible:not(:disabled) {

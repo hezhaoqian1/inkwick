@@ -3555,6 +3555,68 @@ export function analyzeWickOrderOptimization(
   };
 }
 
+/**
+ * 严格对齐 `shopEngine.reorderWicks` 的纯函数灯芯调序应用器：
+ * 按 `moves` 顺序依次执行 `splice(fromIndex, 1)` + `splice(toIndex, 0, moved)`，不修改原数组。
+ */
+export function applyWickOrderMoves(
+  wicks: readonly WickState[],
+  moves: readonly WickReorderStep[],
+): WickState[] {
+  const next = wicks.slice();
+  for (let i = 0; i < moves.length; i++) {
+    const { fromIndex, toIndex } = moves[i]!;
+    if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
+      fromIndex < 0 ||
+      fromIndex >= next.length ||
+      toIndex < 0 ||
+      toIndex >= next.length ||
+      fromIndex === toIndex
+    ) {
+      continue;
+    }
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved!);
+  }
+  return next;
+}
+
+/**
+ * 计算按 `moves` 调序后实际发生槽位变化的原始灯芯槽位下标集合（用于 ShopUI 悬停「一键优化」高亮受影响槽位）。
+ */
+export function getWickOrderMovedIndices(
+  wicks: readonly WickState[],
+  moves: readonly WickReorderStep[],
+): ReadonlySet<number> {
+  const tagged = wicks.map((_, idx) => idx);
+  for (let i = 0; i < moves.length; i++) {
+    const { fromIndex, toIndex } = moves[i]!;
+    if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
+      fromIndex < 0 ||
+      fromIndex >= tagged.length ||
+      toIndex < 0 ||
+      toIndex >= tagged.length ||
+      fromIndex === toIndex
+    ) {
+      continue;
+    }
+    const [moved] = tagged.splice(fromIndex, 1);
+    tagged.splice(toIndex, 0, moved!);
+  }
+  const changed = new Set<number>();
+  for (let pos = 0; pos < tagged.length; pos++) {
+    const origIdx = tagged[pos]!;
+    if (origIdx !== pos) {
+      changed.add(origIdx);
+    }
+  }
+  return changed;
+}
+
 export type ActiveDeckCraftMode = Exclude<DeckServiceInteractMode, 'browse'>;
 
 export interface ShopDeckCraftGuidance {
@@ -6191,6 +6253,227 @@ export function formatShopLampTierPill(lampTier?: number): {
  * - 结合本局真实 `lampTier` / `bossHpMult` / `bossDamageMult`（灯阶 7 ×1.40、灯阶 10 ×1.55）与牌组结构、灯芯顺位、兵刃阶位和有效生命给出攻守两维评估与 1 句补强建议；
  * - 仅在 Boss 前夜返回结果，常规夜返回 `null` 零打扰。
  */
+interface SampledSpellCastMetrics {
+  readonly typicalSpellDamage: number;
+  readonly madeHandRate: number;
+  readonly typicalHandName: string;
+  readonly estimatedSpellWindowDamage: number;
+  readonly estimatedCasts: number;
+}
+
+type SampledSpellPlayerInput = Pick<
+  ShopPlayerSnapshot,
+  'walkerId' | 'deck' | 'maxWickSlots' | 'manualLevels' | 'stats'
+> & { readonly inkDrops?: number };
+
+/**
+ * 与 `estimateBossEveReadiness` 共用的确定性 16 组 CRN 牌组抽样施法评估器：
+ * 保证 Boss 前夜战力估测、槽序「一键优化」量化增幅与全夜免费增伤提示 100% 同口径零漂移。
+ */
+function evaluateDeterministicSampledSpellMetrics(
+  player: SampledSpellPlayerInput,
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  options: {
+    readonly nightNumber: number;
+    readonly isBossNight: boolean;
+    readonly bossSingleCastCap: number;
+    readonly allHandBaseMultBonus: number;
+    readonly effectiveWindowSec: number;
+  },
+): SampledSpellCastMetrics {
+  const damagePct = clampFinite(player.stats.damagePct, 1, 0.25, 5);
+  const drawSpeed = clampFinite(player.stats.drawSpeed, 1, 0.3, BOSS_ESTIMATE_MAX_DRAW_SPEED);
+  const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
+
+  const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
+  const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
+  const effectiveHandLimit = Math.max(
+    4,
+    Math.min(
+      12,
+      Math.floor(clampFinite(player.stats.handLimit, 8, 4, 12)) +
+        Math.trunc(passiveMods.maxHandSizeDelta ?? 0),
+    ),
+  );
+  const sampleHandSize = Math.min(player.deck.length, effectiveHandLimit);
+
+  if (player.deck.length === 0 || sampleHandSize <= 0) {
+    return {
+      typicalSpellDamage: 0,
+      madeHandRate: 0,
+      typicalHandName: '无牌',
+      estimatedSpellWindowDamage: 0,
+      estimatedCasts: 0,
+    };
+  }
+
+  const sampleDamages: number[] = [];
+  let totalCardsPlayed = 0;
+  let madeCount = 0;
+  const handTypeCounts = new Map<HandType, number>();
+  const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
+
+  for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
+    const drawnHand = drawDeterministicSampleHand(
+      player.deck,
+      sampleHandSize,
+      s,
+      options.nightNumber,
+    );
+    const candidates = collectCandidateIndexSets(drawnHand, evalOptions);
+    let bestDamage = 0;
+    let bestCardsLen = 1;
+    let bestHandType: HandType = 'high_card';
+
+    const formationCtx =
+      player.walkerId === 'formation_master'
+        ? {
+            activeFormationNodes: s % 2 === 0 ? 3 : 2,
+            enemiesInsideFormation: 1,
+          }
+        : undefined;
+
+    for (let c = 0; c < candidates.length; c++) {
+      const idxSet = candidates[c]!;
+      const playedIndexSet = new Set<number>(idxSet);
+      const playedCards: Card[] = [];
+      const heldCards: Card[] = [];
+      for (let hi = 0; hi < drawnHand.length; hi++) {
+        if (playedIndexSet.has(hi)) playedCards.push(drawnHand[hi]!);
+        else heldCards.push(drawnHand[hi]!);
+      }
+      const evalRes = evaluateHand(playedCards, evalOptions);
+      const scoreRng = new SeededRng(`boss-est:${options.nightNumber}:${s}:${c}`);
+      const breakdown = scoreHand(evalRes, {
+        wicks,
+        wickCatalog,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+        handLevels: player.manualLevels,
+        allHandBaseMultBonus: options.allHandBaseMultBonus,
+        maxWickSlots: player.maxWickSlots,
+        maxHandSize: effectiveHandLimit,
+        heldCards,
+        handSizeBeforeCast: drawnHand.length,
+        totalDeckSize: player.deck.length,
+        deckCards: player.deck,
+        nightNumber: options.nightNumber,
+        isBossNight: options.isBossNight,
+        walkerId: player.walkerId,
+        inkDrops: safeInkDrops,
+        rng: scoreRng,
+        ...(formationCtx ?? {}),
+      });
+      const metaMult = evalRes.fusionType
+        ? FUSION_META[evalRes.fusionType].spellMultiplier
+        : ELEMENT_META[evalRes.primaryElement].spellMultiplier;
+      // 对齐 CombatSim 真实法术暴击倍率（1.75）、影系/暗雷自带暴击与 5 影超暴击溢出封顶（<= 1.0 × 1.5）
+      const shadowInnateCrit =
+        evalRes.fusionType === 'thunder_shadow'
+          ? 0.3
+          : evalRes.fusionType === 'ember_shadow' ||
+              evalRes.fusionType === 'frost_shadow' ||
+              (evalRes.fusionType === null && evalRes.primaryElement === 'shadow')
+            ? 0.25
+            : 0;
+      const rawCritChance =
+        baseCritChance + shadowInnateCrit + (breakdown.spellModifiers.critChanceBonus ?? 0);
+      const effectiveCritChance = clampFinite(rawCritChance, baseCritChance, 0, 1);
+      const overcritOverflow =
+        breakdown.spellModifiers.shadowOvercritKeystone && rawCritChance > 1
+          ? Math.min(BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW, Math.max(0, rawCritChance - 1))
+          : 0;
+      const spellCritMult =
+        BOSS_ESTIMATE_SPELL_CRIT_MULT + overcritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO;
+      const castCritMult = 1 + effectiveCritChance * (spellCritMult - 1);
+      const triggers = 1 + Math.max(0, breakdown.retriggerCount);
+      const singleTriggerSpellDmg =
+        breakdown.finalScore *
+        BOSS_ESTIMATE_SPELL_DAMAGE_SCALE *
+        metaMult *
+        damagePct *
+        castCritMult;
+      // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，不随 retrigger 复乘）
+      let formationDetonateMult = 0;
+      if (
+        player.walkerId === 'formation_master' &&
+        evalRes.handType !== 'high_card' &&
+        formationCtx !== undefined
+      ) {
+        const baseDet =
+          formationCtx.activeFormationNodes >= 3
+            ? BOSS_ESTIMATE_FORMATION_DETONATE_3NODE
+            : BOSS_ESTIMATE_FORMATION_DETONATE_2NODE;
+        const bonusDet = Math.max(0, breakdown.spellModifiers.formationDetonateBonusMult ?? 0);
+        formationDetonateMult = Math.min(BOSS_ESTIMATE_FORMATION_DETONATE_CAP, baseDet + bonusDet);
+      }
+      const totalCastDmg = singleTriggerSpellDmg * (triggers + formationDetonateMult);
+      const effectiveDmg = Math.min(options.bossSingleCastCap, Math.max(0, totalCastDmg));
+      if (effectiveDmg > bestDamage) {
+        bestDamage = effectiveDmg;
+        bestCardsLen = playedCards.length;
+        bestHandType = evalRes.handType;
+      }
+    }
+
+    sampleDamages.push(bestDamage);
+    totalCardsPlayed += bestCardsLen;
+    if (bestHandType !== 'high_card') {
+      madeCount += 1;
+    }
+    handTypeCounts.set(bestHandType, (handTypeCounts.get(bestHandType) ?? 0) + 1);
+  }
+
+  const sortedDmg = sampleDamages.slice().sort((a, b) => a - b);
+  const meanDmg = sampleDamages.reduce((acc, v) => acc + v, 0) / sampleDamages.length;
+  const medianDmg =
+    (sortedDmg[Math.floor((sortedDmg.length - 1) / 2)]! +
+      sortedDmg[Math.ceil((sortedDmg.length - 1) / 2)]!) /
+    2;
+  const typicalSpellDamage = Math.round(meanDmg * 0.55 + medianDmg * 0.45);
+  const madeHandRate = madeCount / BOSS_ESTIMATE_SAMPLE_COUNT;
+
+  let topHandType: HandType = 'high_card';
+  let topCount = -1;
+  for (const [ht, count] of handTypeCounts.entries()) {
+    if (count > topCount) {
+      topCount = count;
+      topHandType = ht;
+    }
+  }
+  const typicalHandName = HAND_BASE_STATS[topHandType]?.name ?? '散牌';
+
+  const avgCardsPlayed = Math.max(1.5, totalCardsPlayed / BOSS_ESTIMATE_SAMPLE_COUNT);
+  const wickDrawIntervalMult = clampFinite(passiveMods.drawIntervalMult, 1, 0.4, 2.5);
+  const drawIntervalSec =
+    (BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC * wickDrawIntervalMult) / drawSpeed;
+  const drawSupplyCasts =
+    (sampleHandSize + options.effectiveWindowSec / drawIntervalSec) / avgCardsPlayed;
+  const tempoCapCasts = options.effectiveWindowSec / 2.6;
+  const estimatedCasts = clampFinite(Math.min(drawSupplyCasts, tempoCapCasts), 6, 3, 22);
+  const estimatedSpellWindowDamage = Math.round(meanDmg * estimatedCasts);
+
+  return {
+    typicalSpellDamage,
+    madeHandRate,
+    typicalHandName,
+    estimatedSpellWindowDamage,
+    estimatedCasts,
+  };
+}
+
+function formatDamageTransitionPair(beforeDmg: number, afterDmg: number): string {
+  const beforeCompact = formatCompactCnNumber(beforeDmg);
+  const afterCompact = formatCompactCnNumber(afterDmg);
+  if (beforeCompact === afterCompact) {
+    const delta = afterDmg - beforeDmg;
+    const sign = delta > 0 ? '+' : '-';
+    return `${beforeDmg.toLocaleString('en-US')} → ${afterDmg.toLocaleString('en-US')} (${sign}${Math.abs(delta).toLocaleString('en-US')})`;
+  }
+  return `~${beforeCompact} → ~${afterCompact}`;
+}
+
 export function estimateBossEveReadiness(
   state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'>,
   player: Pick<
@@ -6223,7 +6506,6 @@ export function estimateBossEveReadiness(
 
   const damagePct = clampFinite(player.stats.damagePct, 1, 0.25, 5);
   const attackSpeed = clampFinite(player.stats.attackSpeed, 1, 0.3, 4);
-  const drawSpeed = clampFinite(player.stats.drawSpeed, 1, 0.3, BOSS_ESTIMATE_MAX_DRAW_SPEED);
   const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
   const weaponCritMult = 1 + baseCritChance * (BOSS_ESTIMATE_SPELL_CRIT_MULT - 1);
   const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
@@ -6279,165 +6561,19 @@ export function estimateBossEveReadiness(
       ? Math.floor(state.allHandBaseMultBonus)
       : 0;
 
-  const evalOptions = collectHandEvalOptions(player.wicks, wickCatalog);
-  const passiveMods = collectPassiveRuleModifiers(player.wicks, wickCatalog);
-  const effectiveHandLimit = Math.max(
-    4,
-    Math.min(
-      12,
-      Math.floor(clampFinite(player.stats.handLimit, 8, 4, 12)) +
-        Math.trunc(passiveMods.maxHandSizeDelta ?? 0),
-    ),
-  );
-  const sampleHandSize = Math.min(player.deck.length, effectiveHandLimit);
-
-  let typicalSpellDamage = 0;
-  let madeHandRate = 0;
-  let typicalHandName = '无牌';
-  let estimatedSpellWindowDamage = 0;
-  let estimatedCasts = 0;
-
-  if (player.deck.length > 0 && sampleHandSize > 0) {
-    const sampleDamages: number[] = [];
-    let totalCardsPlayed = 0;
-    let madeCount = 0;
-    const handTypeCounts = new Map<HandType, number>();
-    const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
-
-    for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
-      const drawnHand = drawDeterministicSampleHand(player.deck, sampleHandSize, s, spec.night);
-      const candidates = collectCandidateIndexSets(drawnHand, evalOptions);
-      let bestDamage = 0;
-      let bestCardsLen = 1;
-      let bestHandType: HandType = 'high_card';
-
-      const formationCtx =
-        player.walkerId === 'formation_master'
-          ? {
-              activeFormationNodes: s % 2 === 0 ? 3 : 2,
-              enemiesInsideFormation: 1,
-            }
-          : undefined;
-
-      for (let c = 0; c < candidates.length; c++) {
-        const idxSet = candidates[c]!;
-        const playedIndexSet = new Set<number>(idxSet);
-        const playedCards: Card[] = [];
-        const heldCards: Card[] = [];
-        for (let hi = 0; hi < drawnHand.length; hi++) {
-          if (playedIndexSet.has(hi)) playedCards.push(drawnHand[hi]!);
-          else heldCards.push(drawnHand[hi]!);
-        }
-        const evalRes = evaluateHand(playedCards, evalOptions);
-        const scoreRng = new SeededRng(`boss-est:${spec.night}:${s}:${c}`);
-        const breakdown = scoreHand(evalRes, {
-          wicks: player.wicks,
-          wickCatalog,
-          sectCatalog: SECTS,
-          handStatsTable: HAND_BASE_STATS,
-          handLevels: player.manualLevels,
-          allHandBaseMultBonus: baseMultBonus,
-          maxWickSlots: player.maxWickSlots,
-          maxHandSize: effectiveHandLimit,
-          heldCards,
-          handSizeBeforeCast: drawnHand.length,
-          totalDeckSize: player.deck.length,
-          deckCards: player.deck,
-          nightNumber: spec.night,
-          isBossNight: true,
-          walkerId: player.walkerId,
-          inkDrops: safeInkDrops,
-          rng: scoreRng,
-          ...(formationCtx ?? {}),
-        });
-        const metaMult = evalRes.fusionType
-          ? FUSION_META[evalRes.fusionType].spellMultiplier
-          : ELEMENT_META[evalRes.primaryElement].spellMultiplier;
-        // 对齐 CombatSim 真实法术暴击倍率（1.75）、影系/暗雷自带暴击与 5 影超暴击溢出封顶（<= 1.0 × 1.5）
-        const shadowInnateCrit =
-          evalRes.fusionType === 'thunder_shadow'
-            ? 0.3
-            : evalRes.fusionType === 'ember_shadow' ||
-                evalRes.fusionType === 'frost_shadow' ||
-                (evalRes.fusionType === null && evalRes.primaryElement === 'shadow')
-              ? 0.25
-              : 0;
-        const rawCritChance =
-          baseCritChance + shadowInnateCrit + (breakdown.spellModifiers.critChanceBonus ?? 0);
-        const effectiveCritChance = clampFinite(rawCritChance, baseCritChance, 0, 1);
-        const overcritOverflow =
-          breakdown.spellModifiers.shadowOvercritKeystone && rawCritChance > 1
-            ? Math.min(BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW, Math.max(0, rawCritChance - 1))
-            : 0;
-        const spellCritMult =
-          BOSS_ESTIMATE_SPELL_CRIT_MULT + overcritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO;
-        const castCritMult = 1 + effectiveCritChance * (spellCritMult - 1);
-        const triggers = 1 + Math.max(0, breakdown.retriggerCount);
-        const singleTriggerSpellDmg =
-          breakdown.finalScore *
-          BOSS_ESTIMATE_SPELL_DAMAGE_SCALE *
-          metaMult *
-          damagePct *
-          castCritMult;
-        // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，不随 retrigger 复乘）
-        let formationDetonateMult = 0;
-        if (
-          player.walkerId === 'formation_master' &&
-          evalRes.handType !== 'high_card' &&
-          formationCtx !== undefined
-        ) {
-          const baseDet =
-            formationCtx.activeFormationNodes >= 3
-              ? BOSS_ESTIMATE_FORMATION_DETONATE_3NODE
-              : BOSS_ESTIMATE_FORMATION_DETONATE_2NODE;
-          const bonusDet = Math.max(0, breakdown.spellModifiers.formationDetonateBonusMult ?? 0);
-          formationDetonateMult = Math.min(BOSS_ESTIMATE_FORMATION_DETONATE_CAP, baseDet + bonusDet);
-        }
-        const totalCastDmg = singleTriggerSpellDmg * (triggers + formationDetonateMult);
-        const effectiveBossDmg = Math.min(bossSingleCastCap, Math.max(0, totalCastDmg));
-        if (effectiveBossDmg > bestDamage) {
-          bestDamage = effectiveBossDmg;
-          bestCardsLen = playedCards.length;
-          bestHandType = evalRes.handType;
-        }
-      }
-
-      sampleDamages.push(bestDamage);
-      totalCardsPlayed += bestCardsLen;
-      if (bestHandType !== 'high_card') {
-        madeCount += 1;
-      }
-      handTypeCounts.set(bestHandType, (handTypeCounts.get(bestHandType) ?? 0) + 1);
-    }
-
-    const sortedDmg = sampleDamages.slice().sort((a, b) => a - b);
-    const meanDmg = sampleDamages.reduce((acc, v) => acc + v, 0) / sampleDamages.length;
-    const medianDmg =
-      (sortedDmg[Math.floor((sortedDmg.length - 1) / 2)]! +
-        sortedDmg[Math.ceil((sortedDmg.length - 1) / 2)]!) /
-      2;
-    typicalSpellDamage = Math.round(meanDmg * 0.55 + medianDmg * 0.45);
-    madeHandRate = madeCount / BOSS_ESTIMATE_SAMPLE_COUNT;
-
-    let topHandType: HandType = 'high_card';
-    let topCount = -1;
-    for (const [ht, count] of handTypeCounts.entries()) {
-      if (count > topCount) {
-        topCount = count;
-        topHandType = ht;
-      }
-    }
-    typicalHandName = HAND_BASE_STATS[topHandType]?.name ?? '散牌';
-
-    const avgCardsPlayed = Math.max(1.5, totalCardsPlayed / BOSS_ESTIMATE_SAMPLE_COUNT);
-    const wickDrawIntervalMult = clampFinite(passiveMods.drawIntervalMult, 1, 0.4, 2.5);
-    const drawIntervalSec =
-      (BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC * wickDrawIntervalMult) / drawSpeed;
-    const drawSupplyCasts = (sampleHandSize + effectiveWindowSec / drawIntervalSec) / avgCardsPlayed;
-    const tempoCapCasts = effectiveWindowSec / 2.6;
-    estimatedCasts = clampFinite(Math.min(drawSupplyCasts, tempoCapCasts), 6, 3, 22);
-    estimatedSpellWindowDamage = Math.round(meanDmg * estimatedCasts);
-  }
+  const {
+    typicalSpellDamage,
+    madeHandRate,
+    typicalHandName,
+    estimatedSpellWindowDamage,
+    estimatedCasts,
+  } = evaluateDeterministicSampledSpellMetrics(player, player.wicks, wickCatalog, {
+    nightNumber: spec.night,
+    isBossNight: true,
+    bossSingleCastCap,
+    allHandBaseMultBonus: baseMultBonus,
+    effectiveWindowSec,
+  });
 
   const estimatedTotalWindowDamage = estimatedSpellWindowDamage + estimatedWeaponWindowDamage;
   const damageRatio = Number((estimatedTotalWindowDamage / bossMaxHp).toFixed(2));
@@ -6559,6 +6695,7 @@ export type BossEveReadinessPreviewAction =
   | { readonly kind: 'buy_item'; readonly itemId: string; readonly price?: number }
   | { readonly kind: 'sell_wick'; readonly slotIndex: number }
   | { readonly kind: 'sell_weapon'; readonly slotIndex: number }
+  | { readonly kind: 'optimize_wick_order'; readonly optimization?: WickOrderOptimization }
   | { readonly kind: 'pick_manual'; readonly handType: HandType; readonly levelsPerPick?: number }
   | { readonly kind: 'pick_card'; readonly card: Card }
   | {
@@ -6788,6 +6925,16 @@ export function previewBossEveReadinessAction(
       weapons: player.weapons.filter((_, idx) => idx !== action.slotIndex),
     };
     actionLabel = `预览出售 T${target.tier}「${spec?.name ?? target.id}」`;
+  } else if (action.kind === 'optimize_wick_order') {
+    const opt = action.optimization ?? analyzeWickOrderOptimization(player.wicks, wickCatalog);
+    if (!opt || opt.moves.length === 0) {
+      return null;
+    }
+    projectedPlayer = {
+      ...player,
+      wicks: applyWickOrderMoves(player.wicks, opt.moves),
+    };
+    actionLabel = '预览一键优化灯芯槽序（0 墨）';
   } else if (action.kind === 'pick_manual') {
     const levels = Math.max(1, Math.floor(Number.isFinite(action.levelsPerPick ?? 1) ? (action.levelsPerPick ?? 1) : 1));
     const currentLv = Math.max(1, Math.floor(player.manualLevels[action.handType] ?? 1));
@@ -6972,16 +7119,7 @@ export function previewBossEveReadinessAction(
 
   const deltaParts: string[] = [];
   if (spellDamageDelta !== 0) {
-    const beforeCompact = formatCompactCnNumber(before.typicalSpellDamage);
-    const afterCompact = formatCompactCnNumber(after.typicalSpellDamage);
-    if (beforeCompact === afterCompact) {
-      const sign = spellDamageDelta > 0 ? '+' : '-';
-      deltaParts.push(
-        `典型单发 ${before.typicalSpellDamage.toLocaleString('en-US')} → ${after.typicalSpellDamage.toLocaleString('en-US')} (${sign}${Math.abs(spellDamageDelta).toLocaleString('en-US')})`,
-      );
-    } else {
-      deltaParts.push(`典型单发 ~${beforeCompact} → ~${afterCompact}`);
-    }
+    deltaParts.push(`典型单发 ${formatDamageTransitionPair(before.typicalSpellDamage, after.typicalSpellDamage)}`);
   } else if (spellWindowDamageDelta !== 0) {
     const sign = spellWindowDamageDelta > 0 ? '+' : '-';
     deltaParts.push(`法术窗口 ${sign}${formatCompactCnNumber(Math.abs(spellWindowDamageDelta))}`);
@@ -7009,7 +7147,13 @@ export function previewBossEveReadinessAction(
           ? isAtSingleCastCap
             ? '当前单发已触及下夜首领 35% 扣血上限（升诀仍强化后续高夜与清怪）'
             : '该牌型未命中当前主力抽样手牌，对下夜首领直接收益微弱'
-          : action.kind === 'pick_card' || action.kind === 'deck_service'
+          : action.kind === 'optimize_wick_order'
+            ? isAtSingleCastCap
+              ? before.bossNight >= 20
+                ? '当前单发已触及终夜首领 35% 扣血上限（免费调序仍抬升终夜清怪爆发）'
+                : '当前单发已触及下夜首领 35% 扣血上限（免费调序仍抬升清怪与后续高夜上限）'
+              : '条件型灯芯在抽样主力手牌中未同时触发（免费按先加后乘排布仍有利长线爆发）'
+            : action.kind === 'pick_card' || action.kind === 'deck_service'
             ? isAtSingleCastCap
               ? '当前单发已触及下夜首领 35% 扣血上限，改牌主要优化牌组稳定度与周转'
               : '对下夜首领直接输出影响平缓（主要改善牌组结构 / 成牌稳定度）'
@@ -7098,5 +7242,231 @@ export function formatBossEvePackImpactBadge(
     tone: delta.tone,
     text,
     title: delta.detailText,
+  };
+}
+
+export interface WickOrderGainEstimate {
+  readonly beforeAvgDamage: number;
+  readonly afterAvgDamage: number;
+  readonly damageDelta: number;
+  /** 相对于优化前的单发增幅百分比（整数，最小 0；Boss 前夜严格对齐首领 35% 上限口径） */
+  readonly gainPct: number;
+  /** 触及下夜首领 35% 上限时保留的非上限清怪/后夜单发增幅百分比 */
+  readonly rawUncappedGainPct: number;
+  readonly cappedByBossSingleHitLimit: boolean;
+  readonly bossTierBefore: BossReadinessTier | null;
+  readonly bossTierAfter: BossReadinessTier | null;
+  readonly bossTierUpLabel: string | null;
+  /** 用于 `iw-wick-order-bar` 的 1 句精炼徽标文案（null 表示不展示虚假数字，沿用常规提示） */
+  readonly summaryBadge: string | null;
+  /** 点击一键优化后的 Toast 量化补充文案（空串表示沿用默认提示） */
+  readonly toastSuffix: string;
+  readonly tooltipText: string;
+}
+
+/**
+ * 量化评估「一键优化槽序」的 0 墨免费施法增幅（全夜通用）：
+ * - Boss 前夜（N6/N13/N19）与 `previewBossEveReadinessAction(..., { kind: 'optimize_wick_order' })` 严格同源，绝不与顶栏战力条口径打架；
+ * - 常规夜（N1–N5/N7–N12/N14–N18）复用同一确定性 16 组 CRN 牌组抽样器，零抖动量化单发法术增幅。
+ */
+export function estimateWickOrderGain(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  optimization: WickOrderOptimization | null,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  precomputedBossReadiness?: BossEveReadinessViewModel | null,
+): WickOrderGainEstimate | null {
+  if (!optimization || optimization.moves.length === 0 || player.deck.length === 0) {
+    return null;
+  }
+
+  const baseMultBonus =
+    state.allHandBaseMultBonus !== undefined &&
+    Number.isFinite(state.allHandBaseMultBonus) &&
+    state.allHandBaseMultBonus > 0
+      ? Math.floor(state.allHandBaseMultBonus)
+      : 0;
+  const nextNight = Math.max(2, Math.floor(Number.isFinite(state.night) ? state.night : 1) + 1);
+  const optimizedWicks = applyWickOrderMoves(player.wicks, optimization.moves);
+
+  const bossDelta =
+    BOSS_EVE_SPECS[nextNight] !== undefined
+      ? previewBossEveReadinessAction(
+          state,
+          player,
+          { kind: 'optimize_wick_order', optimization },
+          wickCatalog,
+          SHOP_ITEMS_BY_ID,
+          precomputedBossReadiness,
+        )
+      : null;
+
+  if (bossDelta) {
+    const beforeDmg = bossDelta.before.typicalSpellDamage;
+    const afterDmg = bossDelta.after.typicalSpellDamage;
+    const damageDelta = Math.max(0, afterDmg - beforeDmg);
+    const gainPct =
+      beforeDmg > 0 && damageDelta > 0 ? Math.round((damageDelta / beforeDmg) * 100) : 0;
+    const tierUpLabel =
+      bossDelta.tierDelta > 0
+        ? `${bossDelta.before.tierLabel}→${bossDelta.after.tierLabel}`
+        : null;
+    const isAtSingleCastCap =
+      beforeDmg >= Math.round(bossDelta.before.bossSingleCastCap * 0.98);
+
+    if (gainPct >= 1) {
+      const pairText = formatDamageTransitionPair(beforeDmg, afterDmg);
+      const tierSuffix = tierUpLabel ? ` · ${tierUpLabel}` : '';
+      return {
+        beforeAvgDamage: beforeDmg,
+        afterAvgDamage: afterDmg,
+        damageDelta,
+        gainPct,
+        rawUncappedGainPct: gainPct,
+        cappedByBossSingleHitLimit: false,
+        bossTierBefore: bossDelta.before.tier,
+        bossTierAfter: bossDelta.after.tier,
+        bossTierUpLabel: tierUpLabel,
+        summaryBadge: `免费 +${gainPct}%${tierSuffix}`,
+        toastSuffix: `（预期单发 +${gainPct}%）`,
+        tooltipText: `0 墨免费调序 · 下夜首领预期单发 ${pairText}（+${gainPct}%）${tierSuffix}`,
+      };
+    }
+
+    if (tierUpLabel) {
+      return {
+        beforeAvgDamage: beforeDmg,
+        afterAvgDamage: afterDmg,
+        damageDelta,
+        gainPct: 0,
+        rawUncappedGainPct: 0,
+        cappedByBossSingleHitLimit: false,
+        bossTierBefore: bossDelta.before.tier,
+        bossTierAfter: bossDelta.after.tier,
+        bossTierUpLabel: tierUpLabel,
+        summaryBadge: `免费调序 · ${tierUpLabel}`,
+        toastSuffix: `（下夜评级 ${tierUpLabel}）`,
+        tooltipText: `0 墨免费调序 · 下夜首领战力评级 ${tierUpLabel}`,
+      };
+    }
+
+    if (isAtSingleCastCap) {
+      const rawBefore = evaluateDeterministicSampledSpellMetrics(player, player.wicks, wickCatalog, {
+        nightNumber: nextNight,
+        isBossNight: true,
+        bossSingleCastCap: Number.POSITIVE_INFINITY,
+        allHandBaseMultBonus: baseMultBonus,
+        effectiveWindowSec: 45,
+      });
+      const rawAfter = evaluateDeterministicSampledSpellMetrics(
+        player,
+        optimizedWicks,
+        wickCatalog,
+        {
+          nightNumber: nextNight,
+          isBossNight: true,
+          bossSingleCastCap: Number.POSITIVE_INFINITY,
+          allHandBaseMultBonus: baseMultBonus,
+          effectiveWindowSec: 45,
+        },
+      );
+      const rawDelta = Math.max(0, rawAfter.typicalSpellDamage - rawBefore.typicalSpellDamage);
+      const rawUncappedGainPct =
+        rawBefore.typicalSpellDamage > 0 && rawDelta > 0
+          ? Math.round((rawDelta / rawBefore.typicalSpellDamage) * 100)
+          : 0;
+      if (rawUncappedGainPct >= 1) {
+        const isFinalNightEve = nextNight >= 20;
+        return {
+          beforeAvgDamage: beforeDmg,
+          afterAvgDamage: afterDmg,
+          damageDelta: 0,
+          gainPct: 0,
+          rawUncappedGainPct,
+          cappedByBossSingleHitLimit: true,
+          bossTierBefore: bossDelta.before.tier,
+          bossTierAfter: bossDelta.after.tier,
+          bossTierUpLabel: null,
+          summaryBadge: isFinalNightEve
+            ? `终夜已触35%上限 · 清怪 +${rawUncappedGainPct}%`
+            : `下夜已触35%上限 · 后夜 +${rawUncappedGainPct}%`,
+          toastSuffix: isFinalNightEve
+            ? `（终夜清怪单发 +${rawUncappedGainPct}%）`
+            : `（清怪与后夜单发 +${rawUncappedGainPct}%）`,
+          tooltipText: isFinalNightEve
+            ? `0 墨免费调序 · 终夜首领已触 35% 单发上限，终夜清怪预期单发 +${rawUncappedGainPct}%`
+            : `0 墨免费调序 · 下夜首领已触 35% 单发上限，清怪与后续高夜预期单发 +${rawUncappedGainPct}%`,
+        };
+      }
+    }
+
+    return {
+      beforeAvgDamage: beforeDmg,
+      afterAvgDamage: afterDmg,
+      damageDelta,
+      gainPct: 0,
+      rawUncappedGainPct: 0,
+      cappedByBossSingleHitLimit: isAtSingleCastCap,
+      bossTierBefore: bossDelta.before.tier,
+      bossTierAfter: bossDelta.after.tier,
+      bossTierUpLabel: null,
+      summaryBadge: null,
+      toastSuffix: '',
+      tooltipText: '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
+    };
+  }
+
+  const beforeRes = evaluateDeterministicSampledSpellMetrics(player, player.wicks, wickCatalog, {
+    nightNumber: nextNight,
+    isBossNight: false,
+    bossSingleCastCap: Number.POSITIVE_INFINITY,
+    allHandBaseMultBonus: baseMultBonus,
+    effectiveWindowSec: 45,
+  });
+  const afterRes = evaluateDeterministicSampledSpellMetrics(player, optimizedWicks, wickCatalog, {
+    nightNumber: nextNight,
+    isBossNight: false,
+    bossSingleCastCap: Number.POSITIVE_INFINITY,
+    allHandBaseMultBonus: baseMultBonus,
+    effectiveWindowSec: 45,
+  });
+
+  const beforeDmg = beforeRes.typicalSpellDamage;
+  const afterDmg = afterRes.typicalSpellDamage;
+  const damageDelta = Math.max(0, afterDmg - beforeDmg);
+  const gainPct =
+    beforeDmg > 0 && damageDelta > 0 ? Math.round((damageDelta / beforeDmg) * 100) : 0;
+
+  if (gainPct >= 1) {
+    const pairText = formatDamageTransitionPair(beforeDmg, afterDmg);
+    return {
+      beforeAvgDamage: beforeDmg,
+      afterAvgDamage: afterDmg,
+      damageDelta,
+      gainPct,
+      rawUncappedGainPct: gainPct,
+      cappedByBossSingleHitLimit: false,
+      bossTierBefore: null,
+      bossTierAfter: null,
+      bossTierUpLabel: null,
+      summaryBadge: `免费 +${gainPct}%`,
+      toastSuffix: `（预期单发 +${gainPct}%）`,
+      tooltipText: `0 墨免费调序 · 预期单发 ${pairText}（+${gainPct}%）`,
+    };
+  }
+
+  return {
+    beforeAvgDamage: beforeDmg,
+    afterAvgDamage: afterDmg,
+    damageDelta,
+    gainPct: 0,
+    rawUncappedGainPct: 0,
+    cappedByBossSingleHitLimit: false,
+    bossTierBefore: null,
+    bossTierAfter: null,
+    bossTierUpLabel: null,
+    summaryBadge: null,
+    toastSuffix: '',
+    tooltipText: '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
   };
 }

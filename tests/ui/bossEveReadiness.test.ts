@@ -12,6 +12,7 @@ import {
   openNightShop,
   pickCardFromPack,
   pickManualFromPack,
+  reorderWicks,
   rerollShop,
   syncShopPriceMult,
   type ShopPlayerSnapshot,
@@ -19,9 +20,13 @@ import {
 } from '../../src/sim/shop';
 import { ShopUI } from '../../src/ui/ShopUI';
 import {
+  analyzeWickOrderOptimization,
+  applyWickOrderMoves,
   estimateBossEveReadiness,
+  estimateWickOrderGain,
   formatBossEvePackImpactBadge,
   formatShopLampTierPill,
+  getWickOrderMovedIndices,
   previewBossEveReadinessAction,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
@@ -1311,6 +1316,218 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
         .find((e) => e.textContent === '取消')!;
       cancelBtn.dispatch('click');
       expect(stripAfterHover.classList.contains('is-preview-active')).toBe(false);
+    } finally {
+      shopUI.destroy();
+    }
+  });
+
+  it('一键优化灯芯槽序：applyWickOrderMoves 与 shopEngine.reorderWicks 比特一致，量化全夜/Boss 前夜/35% 封顶三态增幅并与 ShopUI 槽位高亮及顶栏预览联动', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 180);
+    const frostDeck = base.deck.map((c, i) => ({
+      ...c,
+      element: i < 26 ? ('frost' as const) : c.element,
+    }));
+    // 故意将 ×倍「断桥雪」放在 +倍「冰裂」左侧，构造同阶段（总分结算）可免费优化的灯芯排列
+    const invertedPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: frostDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [{ id: 'talisman_dart', tier: 2, cooldownRemaining: 0 }],
+      manualLevels: { ...base.manualLevels, flush: 3 },
+      stats: { ...base.stats, damagePct: 1.25 },
+    };
+
+    const opt = analyzeWickOrderOptimization(invertedPlayer.wicks, WICKS_BY_ID);
+    expect(opt).not.toBeNull();
+    expect(opt!.moves.length).toBeGreaterThan(0);
+
+    // 1. 比特级一致：applyWickOrderMoves 严格等价于逐步调用 shopEngine.reorderWicks
+    const predictedWicks = applyWickOrderMoves(invertedPlayer.wicks, opt!.moves);
+    let enginePlayer = invertedPlayer;
+    for (const step of opt!.moves) {
+      const res = reorderWicks(enginePlayer, step.fromIndex, step.toIndex);
+      expect(res.ok).toBe(true);
+      enginePlayer = res.player;
+    }
+    expect(predictedWicks.map((w) => w.id)).toEqual(enginePlayer.wicks.map((w) => w.id));
+    expect(analyzeWickOrderOptimization(enginePlayer.wicks, WICKS_BY_ID)).toBeNull();
+
+    const movedIndices = getWickOrderMovedIndices(invertedPlayer.wicks, opt!.moves);
+    expect(movedIndices.size).toBeGreaterThanOrEqual(2);
+    expect(movedIndices.has(1)).toBe(true);
+    expect(movedIndices.has(2)).toBe(true);
+
+    // 2. Boss 前夜（N13 · 灯阶 7）previewBossEveReadinessAction 与真实调序后 estimateBossEveReadiness 100% 比特一致
+    const rng = new SeededRng('wick-opt-boss-eve');
+    const n13State = openNightShop(13, invertedPlayer, [], rng, { lampTier: 7, bossHpMult: 1.4 });
+    const bossDelta = previewBossEveReadinessAction(n13State, invertedPlayer, {
+      kind: 'optimize_wick_order',
+    })!;
+    expect(bossDelta).not.toBeNull();
+    const actualAfter = estimateBossEveReadiness(n13State, enginePlayer)!;
+    expect(bossDelta.after).toEqual(actualAfter);
+    expect(bossDelta.spellDamageDelta).toBeGreaterThan(0);
+    expect(bossDelta.tone).toBe('upgrade');
+    expect(bossDelta.actionLabel).toBe('预览一键优化灯芯槽序（0 墨）');
+    // 调序已是最优时返回 null
+    expect(
+      previewBossEveReadinessAction(n13State, enginePlayer, { kind: 'optimize_wick_order' }),
+    ).toBeNull();
+
+    // 3. estimateWickOrderGain 三态验算：Boss 前夜未封顶 / 常规夜 N5 / N6 35% 封顶
+    const n13Gain = estimateWickOrderGain(n13State, invertedPlayer, opt, WICKS_BY_ID)!;
+    expect(n13Gain).not.toBeNull();
+    expect(n13Gain.cappedByBossSingleHitLimit).toBe(false);
+    expect(n13Gain.damageDelta).toBe(bossDelta.spellDamageDelta);
+    expect(n13Gain.gainPct).toBeGreaterThanOrEqual(1);
+    expect(n13Gain.summaryBadge).toContain(`免费 +${n13Gain.gainPct}%`);
+    expect(n13Gain.toastSuffix).toBe(`（预期单发 +${n13Gain.gainPct}%）`);
+
+    const n5State = openNightShop(5, invertedPlayer, [], rng, { lampTier: 1 });
+    const n5Gain = estimateWickOrderGain(n5State, invertedPlayer, opt, WICKS_BY_ID)!;
+    expect(n5Gain).not.toBeNull();
+    expect(n5Gain.bossTierBefore).toBeNull();
+    expect(n5Gain.gainPct).toBeGreaterThanOrEqual(1);
+    expect(n5Gain.summaryBadge).toBe(`免费 +${n5Gain.gainPct}%`);
+
+    // 构造 N6 纸面判官（单发 35% 上限 4,725）高爆发已封顶构筑，确认绝不输出自相矛盾的 Boss 前夜假增幅
+    const cappedInvertedPlayer: ShopPlayerSnapshot = {
+      ...invertedPlayer,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'misc', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 8, straight_flush: 8 },
+      stats: { ...base.stats, damagePct: 2.8, maxHp: 140, armor: 10 },
+    };
+    const cappedOpt = analyzeWickOrderOptimization(cappedInvertedPlayer.wicks, WICKS_BY_ID)!;
+    expect(cappedOpt).not.toBeNull();
+    const n6State = openNightShop(6, cappedInvertedPlayer, [], rng, { lampTier: 1 });
+    const n6CappedDelta = previewBossEveReadinessAction(n6State, cappedInvertedPlayer, {
+      kind: 'optimize_wick_order',
+    })!;
+    expect(n6CappedDelta.spellDamageDelta).toBe(0);
+    expect(n6CappedDelta.detailText).toContain('35%');
+    const n6CappedGain = estimateWickOrderGain(n6State, cappedInvertedPlayer, cappedOpt, WICKS_BY_ID)!;
+    expect(n6CappedGain.cappedByBossSingleHitLimit).toBe(true);
+    expect(n6CappedGain.gainPct).toBe(0);
+    expect(n6CappedGain.rawUncappedGainPct).toBeGreaterThanOrEqual(1);
+    expect(n6CappedGain.summaryBadge).toContain('35%上限');
+    expect(n6CappedGain.summaryBadge).toContain(`+${n6CappedGain.rawUncappedGainPct}%`);
+
+    // N19 终夜前最后一市若触及 35% 上限，文案改示「终夜清怪」，严禁出现「后夜 / 后续高夜」矛盾表述
+    const n19CappedPlayer: ShopPlayerSnapshot = {
+      ...cappedInvertedPlayer,
+      manualLevels: { ...base.manualLevels, flush: 12, straight_flush: 12 },
+      stats: { ...base.stats, damagePct: 4.5, maxHp: 180, armor: 18 },
+    };
+    const n19State = openNightShop(19, n19CappedPlayer, [], rng, { lampTier: 1 });
+    const n19CappedDelta = previewBossEveReadinessAction(n19State, n19CappedPlayer, {
+      kind: 'optimize_wick_order',
+      optimization: cappedOpt,
+    })!;
+    expect(n19CappedDelta.detailText).toContain('终夜清怪');
+    expect(n19CappedDelta.detailText).not.toContain('后续高夜');
+    const n19CappedGain = estimateWickOrderGain(n19State, n19CappedPlayer, cappedOpt, WICKS_BY_ID)!;
+    expect(n19CappedGain.cappedByBossSingleHitLimit).toBe(true);
+    expect(n19CappedGain.summaryBadge).toContain('终夜已触35%上限');
+    expect(n19CappedGain.summaryBadge).not.toContain('后夜');
+
+    // 4. ShopUI DOM 交互闭环：悬停「一键优化」点亮顶栏「调序预览」+ 槽位虚线高亮 + 悬浮预览条，点击一键优化后清零预览并弹量化 Toast
+    const doc = new MockDomDoc();
+    const root = new MockDomEl(doc, 'div');
+    let livePlayer = invertedPlayer;
+    const recordedMoves: Array<{ from: number; to: number }> = [];
+    const shopUI = new ShopUI({
+      onReorderWicks: (from, to) => {
+        recordedMoves.push({ from, to });
+        const r = reorderWicks(livePlayer, from, to);
+        if (r.ok) livePlayer = r.player;
+      },
+    });
+    shopUI.mount(root as unknown as HTMLElement);
+    try {
+      const styleCss = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(styleCss).not.toMatch(/\d+(vw|vh)\b/i);
+      const reorderRule = styleCss.match(/\.iw-wick-slot\.is-wick-reorder-target\s*\{[^}]+\}/)?.[0] ?? '';
+      expect(reorderRule).toContain('border-style: dashed;');
+      expect(reorderRule).not.toMatch(/#(?:C8412D|E03A2E|FF3322)\b/i);
+      const orderBarRule = styleCss.match(/\.iw-wick-order-bar\.is-previewable:hover\s*\{[^}]+\}/)?.[0] ?? '';
+      expect(orderBarRule).toContain('border-color:');
+      expect(orderBarRule).not.toMatch(/#(?:C8412D|E03A2E|FF3322)\b/i);
+
+      shopUI.update(n13State, livePlayer, { showFirstShopGuide: false });
+
+      const orderBar = root.findByClass('iw-wick-order-bar')!;
+      expect(orderBar).not.toBeNull();
+      expect(orderBar.collectAllText()).toContain('总分结算可增伤');
+      expect(orderBar.collectAllText()).toContain(`免费 +${n13Gain.gainPct}%`);
+
+      const optBtn = root.findByClass('iw-wick-opt-btn')!;
+      const strip = root.findByClass('iw-boss-readiness-strip')!;
+      const previewBanner = root.findByClass('iw-wick-preview-banner')!;
+      const baseStripText = strip.collectAllText();
+
+      // 悬停「一键优化」按钮 -> 顶栏切为「调序预览」+ 受影响灯芯槽亮起 .is-wick-reorder-target + 悬浮预览条显露
+      optBtn.dispatch('mouseenter');
+      expect(strip.classList.contains('is-preview-active')).toBe(true);
+      expect(strip.classList.contains('is-preview-upgrade')).toBe(true);
+      expect(strip.collectAllText()).toContain('调序预览');
+      expect(strip.collectAllText()).toContain('预览一键优化灯芯槽序（0 墨）');
+      expect(previewBanner.classList.contains('is-visible')).toBe(true);
+      expect(previewBanner.collectAllText()).toContain('免费调序预览');
+
+      const highlightedSlots = root.findAll((e) =>
+        e.classList.contains('is-wick-reorder-target'),
+      );
+      expect(highlightedSlots.length).toBe(movedIndices.size);
+
+      // 移出鼠标 -> 完整复原顶栏、槽位高亮与悬浮条
+      optBtn.dispatch('mouseleave');
+      expect(strip.classList.contains('is-preview-active')).toBe(false);
+      expect(strip.collectAllText()).toBe(baseStripText);
+      expect(previewBanner.classList.contains('is-visible')).toBe(false);
+      expect(
+        root.findAll((e) => e.classList.contains('is-wick-reorder-target')),
+      ).toHaveLength(0);
+
+      // 键盘 focusin 后直接点击「一键优化」-> 执行真实 reorderWicks、清空预览态、弹出含增幅百分比的 Toast，并在重绘后消除优化提示条
+      optBtn.dispatch('focusin');
+      expect(strip.classList.contains('is-preview-active')).toBe(true);
+      optBtn.dispatch('click');
+      expect(recordedMoves).toEqual(opt!.moves.map((m) => ({ from: m.fromIndex, to: m.toIndex })));
+      expect(strip.classList.contains('is-preview-active')).toBe(false);
+      const toastEl = root.findByClass('iw-shop-toast');
+      expect(toastEl?.textContent).toContain(`+${n13Gain.gainPct}%`);
+
+      shopUI.update(n13State, livePlayer, { showFirstShopGuide: false });
+      expect(root.findByClass('iw-wick-order-bar')).toBeNull();
+      expect(root.findByClass('iw-boss-readiness-strip')!.classList.contains('is-preview-active')).toBe(false);
+
+      // 开包弹窗打开期间（pendingManualPack 非空）禁用一键优化按钮且禁止悬停预览激活
+      const pendingState: ShopState = {
+        ...n13State,
+        pendingManualPack: {
+          slotIndex: 7,
+          packId: 'manual_standard',
+          packName: '残页秘籍',
+          remainingPicks: 1,
+          levelsPerPick: 1,
+          choices: ['flush', 'pair', 'straight'],
+        },
+      };
+      shopUI.update(pendingState, invertedPlayer, { showFirstShopGuide: false });
+      const lockedOptBtn = root.findByClass('iw-wick-opt-btn')!;
+      expect(lockedOptBtn.disabled).toBe(true);
+      lockedOptBtn.dispatch('mouseenter');
+      expect(root.findByClass('iw-boss-readiness-strip')!.classList.contains('is-preview-active')).toBe(false);
+      expect(root.findAll((e) => e.classList.contains('is-wick-reorder-target'))).toHaveLength(0);
     } finally {
       shopUI.destroy();
     }
