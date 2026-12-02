@@ -1664,6 +1664,7 @@ export class ArenaScene extends Phaser.Scene {
   private readonly bgmContextScratch: {
     phase: GamePhase;
     night: number;
+    arenaMapId: ArenaMapId;
     walkerSelectOpen: boolean;
     shopOpen: boolean;
     bossId: BgmSceneContext['bossId'];
@@ -1675,6 +1676,7 @@ export class ArenaScene extends Phaser.Scene {
   } = {
     phase: 'combat',
     night: 1,
+    arenaMapId: DEFAULT_ARENA_MAP_ID,
     walkerSelectOpen: false,
     shopOpen: false,
     bossId: null,
@@ -2621,6 +2623,7 @@ export class ArenaScene extends Phaser.Scene {
     const scratch = this.bgmContextScratch;
     scratch.phase = snap.phase;
     scratch.night = snap.night;
+    scratch.arenaMapId = snap.arena.id ?? DEFAULT_ARENA_MAP_ID;
     scratch.walkerSelectOpen = this.walkerSelectUI !== null;
     scratch.shopOpen = this.shopUI !== null;
     scratch.bossId = snap.boss?.bossId ?? null;

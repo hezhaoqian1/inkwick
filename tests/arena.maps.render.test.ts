@@ -116,7 +116,11 @@ function createStubScene() {
       off() { return obj; },
       getBounds() { return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }; },
       setBlendMode() { return obj; },
-      setTexture() { return obj; },
+      texture: { key: '' },
+      setTexture(key?: string) {
+        if (typeof key === 'string') obj.texture.key = key;
+        return obj;
+      },
       setText() { return obj; },
       setColor() { return obj; },
       setStyle() { return obj; },
@@ -348,5 +352,121 @@ describe('Map #2 「曲水墨庭」 Block 3 — ArenaRenderer zero-earcut visual
         (globalThis as { AudioContext?: unknown }).AudioContext = prevCtx;
       }
     }
+  });
+
+  it('renders reactive pillar block glow, drifting bamboo leaves, and grounded-only enemy wading ripples with zero earcut & clean low-quality/reset behavior', () => {
+    const stub = createStubScene();
+    const renderer = new ArenaRenderer(stub.scene, WINDING_PAVILION_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      hazardGraphics: { ops: Record<string, number> };
+      pillarFlashTimers: number[];
+    };
+
+    const sim = new CombatSim({
+      seed: 'wp-living-atmosphere-v1',
+      night: 2,
+      arenaMapId: 'winding_pavilion',
+      startingWeapons: [],
+    });
+    // Keep player on dry center so only stream/pillar/enemy effects are measured
+    const snapBase = sim.getSnapshot();
+    const dryPlayer = { ...snapBase.player, x: 920, y: 540, dashActiveTimer: 0 };
+
+    // 1) High-quality baseline: drifting bamboo leaves (8 fillRects across 4 streams) + 4 breathing lantern crowns
+    renderer.render({ ...snapBase, player: dryPlayer, shockwaves: [] }, 1 / 60, [], null);
+    const baseFillRect = internal.hazardGraphics.ops.fillRect;
+    const baseFillTri = internal.hazardGraphics.ops.fillTriangle;
+    const baseStrokePath = internal.hazardGraphics.ops.strokePath;
+    expect(baseFillRect).toBeGreaterThanOrEqual(8);
+    expect(baseFillTri).toBeGreaterThanOrEqual(4 * 6); // 4 pillars × (8 - 2) triangle-fan octagon crown
+    expect(baseStrokePath).toBe(0);
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.strokeCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.arc).toBe(0);
+
+    // 2) Enemy projectile blocked by pillar_nw (570, 360) triggers reactive lantern flare + jade guard ring
+    renderer.render(
+      {
+        ...snapBase,
+        player: dryPlayer,
+        shockwaves: [
+          { id: 91, kind: 'pillar_block', x: 562, y: 364, radius: 26, timer: 0.22, duration: 0.22 },
+        ],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internal.pillarFlashTimers[0]).toBeCloseTo(0.55, 2);
+    expect(internal.pillarFlashTimers[1]).toBe(0);
+    expect(internal.hazardGraphics.ops.strokePath).toBe(1); // jade guard ring on pillar_nw
+    expect(internal.hazardGraphics.ops.fillTriangle).toBeGreaterThan(baseFillTri);
+
+    // resetTransientVfx() clears pillar flash timers cleanly
+    renderer.resetTransientVfx(dryPlayer.x, dryPlayer.y);
+    expect(internal.pillarFlashTimers.every((t) => t === 0)).toBe(true);
+
+    // 3) Grounded wading enemy draws water ripple; flying folding_fan & leaping ink_frog do NOT
+    const spirit = sim.spawnEnemy('ink_spirit', 520, 160, false); // grounded in stream_nw -> +1 wading ring
+    const fan = sim.spawnEnemy('folding_fan', 580, 160, false); // flying -> 0 wading ring
+    const frog = sim.spawnEnemy('ink_frog', 640, 160, false);
+    frog.aiState = 'charge'; // airborne leap over shallow_ink -> 0 wading ring (only leap shadow)
+    frog.aiTimer = 0.14;
+    frog.chargeDirX = 1;
+    frog.chargeDirY = 0;
+
+    // Measure with only flying fan + leaping frog first (wait: frog charge shadow draws 1 strokeRingFast on !isLow)
+    renderer.setGraphicsQuality('low');
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        player: dryPlayer,
+        enemies: [fan, frog],
+        shockwaves: [],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    const lowNoWadeStrokes = internal.hazardGraphics.ops.strokePath;
+    // Low quality skips drifting bamboo leaves & idle pillar crowns
+    expect(internal.hazardGraphics.ops.fillRect).toBe(0);
+    expect(lowNoWadeStrokes).toBe(0);
+
+    // Adding grounded ink_spirit inside stream_nw adds exactly +1 wading ring!
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        player: dryPlayer,
+        enemies: [spirit, fan, frog],
+        shockwaves: [],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internal.hazardGraphics.ops.strokePath).toBe(1);
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.strokeCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.arc).toBe(0);
+
+    // On low quality, an active pillar_block flare STILL renders crisp feedback
+    renderer.render(
+      {
+        ...sim.getSnapshot(),
+        player: dryPlayer,
+        enemies: [],
+        shockwaves: [
+          { id: 92, kind: 'pillar_block', x: 1270, y: 720, radius: 26, timer: 0.22, duration: 0.22 },
+        ],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(internal.pillarFlashTimers[3]).toBeCloseTo(0.55, 2);
+    expect(internal.hazardGraphics.ops.strokePath).toBe(1);
+
+    renderer.destroy();
   });
 });
