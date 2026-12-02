@@ -17,8 +17,15 @@ import {
 } from '../data';
 import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
+  ALL_ARENA_MAP_IDS,
+  ARENA_MAPS,
+  SHALLOW_INK_SPEED_MULT,
+  normalizeArenaMapId,
+} from '../sim/combat';
+import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
+  type ArenaMapId,
   type ManualLevelMap,
   type WalkerId,
   type WeaponId,
@@ -166,6 +173,28 @@ export interface StarterDeckCardViewModel {
   readonly unlockHint: string;
 }
 
+export interface ArenaMapSelectOptionViewModel {
+  readonly id: ArenaMapId;
+  readonly name: string;
+  readonly shortCue: string;
+  readonly subtitle: string;
+  readonly dimensionsLabel: string;
+  readonly tags: readonly string[];
+  readonly accentColor: string;
+  readonly tooltipText: string;
+  readonly isSelected: boolean;
+}
+
+const ARENA_MAP_SHORT_CUES: Readonly<Record<ArenaMapId, string>> = {
+  courtyard: '开阔方庭 · 无遮拦',
+  winding_pavilion: '四灯柱挡弹 · 曲水石桥',
+};
+
+const ARENA_MAP_ACCENT_COLORS: Readonly<Record<ArenaMapId, string>> = {
+  courtyard: UI_THEME.lanternWarm,
+  winding_pavilion: '#52C4A8',
+};
+
 export type RunUnlockKind = 'achievement' | 'walker' | 'wick' | 'weapon' | 'deck';
 
 export interface RunUnlockReward {
@@ -204,6 +233,8 @@ export interface RunResultSummary {
   readonly reachedNight: number;
   readonly maxNights?: number;
   readonly walkerId: WalkerId;
+  /** 可选本局斗场地图 ID（传入时在结算顶部元信息条回显地图中文名与规则悬浮提示） */
+  readonly arenaMapId?: ArenaMapId;
   readonly lampRank: number;
   readonly seed: string;
   readonly isDailyChallenge?: boolean;
@@ -415,6 +446,50 @@ export function buildStarterDeckSelectCards(
       isSelected: deck.id === effectiveSelectedId,
       summaryChip,
       unlockHint: deck.unlockCondition.label,
+    };
+  });
+}
+
+/** 获取规范化后的斗场地图中文名（单一真相源直连 ARENA_MAPS，杜绝英文枚举泄漏） */
+export function formatArenaMapName(mapId?: ArenaMapId): string {
+  return ARENA_MAPS[normalizeArenaMapId(mapId)].nameZh;
+}
+
+/** 构造斗场地图悬浮规则详述（自动读取 ARENA_MAPS 尺寸、石柱数与曲水缓速倍率） */
+export function getArenaMapTooltip(mapId?: ArenaMapId): string {
+  const id = normalizeArenaMapId(mapId);
+  const meta = ARENA_MAPS[id];
+  const dims = `${meta.config.width}×${meta.config.height}`;
+  const lines = [`【${meta.nameZh} · ${dims}】`, meta.subtitleZh];
+  if (id === 'winding_pavilion') {
+    const pillarCount = meta.config.obstacles?.length ?? 0;
+    const shallowPct = Math.round(SHALLOW_INK_SPEED_MULT * 100);
+    lines.push(
+      `细则：${pillarCount} 座雕石灯柱可顺滑绕行并截停敌方弹幕（我方弹幕与法术无阻）；南北曲水浅滩涉水移速 ${shallowPct}%（冲刺、中央石桥、浮空敌与首领不受限）`,
+    );
+  } else {
+    lines.push(`特点：${meta.tagsZh.join(' / ')}`);
+  }
+  return lines.join('\n');
+}
+
+/** 构建选人界面的双斗场地图切换选项视图模型（单一真相源 ALL_ARENA_MAP_IDS / ARENA_MAPS） */
+export function buildArenaMapSelectOptions(
+  selectedMapId?: ArenaMapId,
+): readonly ArenaMapSelectOptionViewModel[] {
+  const effectiveMapId = normalizeArenaMapId(selectedMapId);
+  return ALL_ARENA_MAP_IDS.map((id) => {
+    const meta = ARENA_MAPS[id];
+    return {
+      id,
+      name: meta.nameZh,
+      shortCue: ARENA_MAP_SHORT_CUES[id],
+      subtitle: meta.subtitleZh,
+      dimensionsLabel: `${meta.config.width}×${meta.config.height}`,
+      tags: meta.tagsZh,
+      accentColor: ARENA_MAP_ACCENT_COLORS[id],
+      tooltipText: getArenaMapTooltip(id),
+      isSelected: id === effectiveMapId,
     };
   });
 }

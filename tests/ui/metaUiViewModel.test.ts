@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WalkerId } from '../../src/sim/contracts';
+import { ARENA_MAPS, ALL_ARENA_MAP_IDS, SHALLOW_INK_SPEED_MULT } from '../../src/sim/combat';
+import type { ArenaMapId, WalkerId } from '../../src/sim/contracts';
 import { SeededRng } from '../../src/sim/core/rng';
 import { ACHIEVEMENTS, createDefaultMetaSave, META_SAVE_KEY } from '../../src/sim/meta';
 import { createInitialShopPlayer, openNightShop } from '../../src/sim/shop/shopEngine';
@@ -7,7 +8,7 @@ import { HudUI } from '../../src/ui/HudUI';
 import { RunResultUI } from '../../src/ui/RunResultUI';
 import { SettingsModalUI } from '../../src/ui/SettingsModalUI';
 import { ShopUI } from '../../src/ui/ShopUI';
-import { WalkerSelectUI } from '../../src/ui/WalkerSelectUI';
+import { WalkerSelectUI, type RunStartPayload } from '../../src/ui/WalkerSelectUI';
 import { META_STYLE_ELEMENT_ID } from '../../src/ui/metaStyles';
 import {
   DEFAULT_ACCESSIBILITY_SETTINGS,
@@ -15,6 +16,7 @@ import {
   GRAPHICS_QUALITY_OPTIONS,
   KEYBIND_CHEATSHEET,
   WEAPON_TIER_ACCENT_COLORS,
+  buildArenaMapSelectOptions,
   buildStarterDeckSelectCards,
   buildWalkerSelectCards,
   buildWeaponBuildSnapshot,
@@ -22,14 +24,16 @@ import {
   computeNextUnlockGoals,
   computeRunDiagnosisTips,
   computeRunMetricsView,
+  formatArenaMapName,
   formatOwnedItemTooltip,
+  getArenaMapTooltip,
   getCumulativeLampModifiers,
   getExclusiveWicksForWalker,
   normalizeSeedInput,
   sanitizeAccessibilitySettings,
   type RunResultSummary,
 } from '../../src/ui/metaUiViewModel';
-import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
+import { UI_STYLE_ELEMENT_ID, renderArenaMapSvg } from '../../src/ui/styles';
 
 describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
   it('builds all 6 walker select cards, always keeps lantern_bearer unlocked, and tracks selectable lamp ranks', () => {
@@ -2017,6 +2021,326 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       );
     } finally {
       selectUI.destroy();
+    }
+  });
+
+  it('builds ArenaMap select options from ARENA_MAPS, wires WalkerSelectUI map toggle & daily fallback, and echoes map chip in RunResultUI', () => {
+    // 1. 视图模型：单一真相源直连 ARENA_MAPS / ALL_ARENA_MAP_IDS，含无效输入安全回退
+    const defaultOpts = buildArenaMapSelectOptions();
+    expect(defaultOpts.map((o) => o.id)).toEqual([...ALL_ARENA_MAP_IDS]);
+    expect(defaultOpts[0]!.id).toBe('courtyard');
+    expect(defaultOpts[0]!.name).toBe(ARENA_MAPS.courtyard.nameZh);
+    expect(defaultOpts[0]!.isSelected).toBe(true);
+    expect(defaultOpts[1]!.id).toBe('winding_pavilion');
+    expect(defaultOpts[1]!.name).toBe(ARENA_MAPS.winding_pavilion.nameZh);
+    expect(defaultOpts[1]!.isSelected).toBe(false);
+    expect(defaultOpts[1]!.dimensionsLabel).toBe(
+      `${ARENA_MAPS.winding_pavilion.config.width}×${ARENA_MAPS.winding_pavilion.config.height}`,
+    );
+    expect(defaultOpts[1]!.tooltipText).toContain(
+      `${Math.round(SHALLOW_INK_SPEED_MULT * 100)}%`,
+    );
+    expect(defaultOpts[1]!.tooltipText).toContain(
+      `${ARENA_MAPS.winding_pavilion.config.obstacles?.length ?? 0} 座雕石灯柱`,
+    );
+
+    const wpOpts = buildArenaMapSelectOptions('winding_pavilion');
+    expect(wpOpts[0]!.isSelected).toBe(false);
+    expect(wpOpts[1]!.isSelected).toBe(true);
+
+    expect(formatArenaMapName('winding_pavilion')).toBe('曲水墨庭');
+    expect(formatArenaMapName(undefined)).toBe('宣纸古庭');
+    expect(formatArenaMapName('invalid_map' as unknown as ArenaMapId)).toBe('宣纸古庭');
+    expect(getArenaMapTooltip('courtyard')).toContain('宣纸古庭');
+    expect(getArenaMapTooltip('winding_pavilion')).toContain('曲水墨庭');
+
+    // 静态 SVG 区分双地图格局且不含动态业务文案
+    expect(renderArenaMapSvg('courtyard', 15)).toContain('#F2B35B');
+    expect(renderArenaMapSvg('winding_pavilion', 15)).toContain('#52C4A8');
+
+    // 零英文枚举泄漏检查
+    const visibleMapText = [
+      ...wpOpts.map((o) => `${o.name} ${o.shortCue} ${o.subtitle} ${o.tooltipText} ${o.tags.join(' ')}`),
+      formatArenaMapName('courtyard'),
+      formatArenaMapName('winding_pavilion'),
+    ].join(' ');
+    expect(visibleMapText).not.toMatch(/\b(courtyard|winding_pavilion|stone_pillar|shallow_ink)\b/i);
+
+    // 2. 轻量 DOM 验证 WalkerSelectUI 双地图切换 + RunStartPayload 透传 + 每日挑战固定古庭
+    class MapDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      value = '';
+      placeholder = '';
+      maxLength = 0;
+      disabled = false;
+      scrollHeight = 0;
+      clientHeight = 0;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      children: MapDomEl[] = [];
+      parent: MapDomEl | null = null;
+      ownerDocument: MapDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: MapDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      setAttribute(name: string, val: string): void {
+        this.attrs.set(name, val);
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      appendChild(child: MapDomEl): MapDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MapDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: MapDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn();
+      }
+      findAll(pred: (el: MapDomEl) => boolean): MapDomEl[] {
+        const out: MapDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class MapDomDoc {
+      defaultView = null;
+      head: MapDomEl;
+      private byId = new Map<string, MapDomEl>();
+      constructor() {
+        this.head = new MapDomEl(this, 'head');
+      }
+      getElementById(id: string): MapDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MapDomEl {
+        const el = new MapDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MapDomDoc();
+    const selectRoot = new MapDomEl(doc, 'div');
+    const startedPayloads: RunStartPayload[] = [];
+    const selectUI = new WalkerSelectUI({
+      onStartRun: (payload) => startedPayloads.push(payload),
+    });
+    selectUI.mount(selectRoot as unknown as HTMLElement);
+    try {
+      const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(metaCss).toContain('.iw-map-row');
+      expect(metaCss).toContain('.iw-map-pill');
+      expect(metaCss).toContain('.iw-result-chip.is-map-featured');
+
+      selectUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+        highestClearedLampByWalker: { lantern_bearer: 6, formation_master: 6 },
+        initialWalkerId: 'formation_master',
+        initialLampRank: 7,
+        dailyChallenge: {
+          dateUtc: '2026-12-02',
+          seed: 'DAILY-20261202',
+          walkerId: 'lantern_bearer',
+          lampRank: 3,
+          blessedWickId: 'wick_remnant_ember',
+          anomalyTitle: '琉璃夜会',
+          anomalyDescription: '开局随机 3 张符牌封琉璃',
+          attemptedToday: false,
+          clearedToday: false,
+          firstRunScore: null,
+          bestScore: null,
+        },
+      });
+
+      const initialMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
+      expect(initialMapPills).toHaveLength(2);
+      expect(initialMapPills[0]!.dataset.mapId).toBe('courtyard');
+      expect(initialMapPills[0]!.classList.contains('is-selected')).toBe(true);
+      expect(initialMapPills[0]!.getAttribute('aria-pressed')).toBe('true');
+      expect(initialMapPills[1]!.dataset.mapId).toBe('winding_pavilion');
+      expect(initialMapPills[1]!.classList.contains('is-selected')).toBe(false);
+
+      const initialCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      expect(initialCta.textContent).not.toContain('曲水墨庭');
+
+      // 点击切换至「曲水墨庭」
+      initialMapPills[1]!.dispatch('click');
+      const updatedMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
+      expect(updatedMapPills[0]!.classList.contains('is-selected')).toBe(false);
+      expect(updatedMapPills[0]!.getAttribute('aria-pressed')).toBe('false');
+      expect(updatedMapPills[1]!.classList.contains('is-selected')).toBe(true);
+      expect(updatedMapPills[1]!.getAttribute('aria-pressed')).toBe('true');
+
+      const wpCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      expect(wpCta.textContent).toContain('阵图师');
+      expect(wpCta.textContent).toContain('曲水墨庭');
+      wpCta.dispatch('click');
+      expect(startedPayloads).toHaveLength(1);
+      expect(startedPayloads[0]!.mode).toBe('standard');
+      expect(startedPayloads[0]!.arenaMapId).toBe('winding_pavilion');
+
+      // 切到每日挑战模式：明确展示固定斗场为宣纸古庭，且开局固定透传 courtyard（不受标准局已选曲水墨庭污染）
+      const dailyTabBtn = selectRoot.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent.startsWith('每日挑战'),
+      )[0]!;
+      dailyTabBtn.dispatch('click');
+      expect(selectRoot.findAll((e) => e.classList.contains('iw-map-pill'))).toHaveLength(0);
+      expect(selectRoot.allText()).toContain('斗场：宣纸古庭');
+      const dailyCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      dailyCta.dispatch('click');
+      expect(startedPayloads).toHaveLength(2);
+      expect(startedPayloads[1]!.mode).toBe('daily');
+      expect(startedPayloads[1]!.arenaMapId).toBe('courtyard');
+    } finally {
+      selectUI.destroy();
+    }
+
+    // initialArenaMapId 预选生效验证
+    const preselectRoot = new MapDomEl(doc, 'div');
+    const preselectUI = new WalkerSelectUI();
+    preselectUI.mount(preselectRoot as unknown as HTMLElement);
+    try {
+      preselectUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer']),
+        highestClearedLampByWalker: {},
+        initialArenaMapId: 'winding_pavilion',
+      });
+      const wpPill = preselectRoot.findAll(
+        (e) => e.classList.contains('iw-map-pill') && e.dataset.mapId === 'winding_pavilion',
+      )[0]!;
+      expect(wpPill.classList.contains('is-selected')).toBe(true);
+      expect(wpPill.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      preselectUI.destroy();
+    }
+
+    // 3. RunResultUI 顶部元信息条：缺省不追加芯片；传入 winding_pavilion / courtyard 精确回显中文名
+    const resultRoot = new MapDomEl(doc, 'div');
+    const resultUI = new RunResultUI();
+    resultUI.mount(resultRoot as unknown as HTMLElement);
+    try {
+      const baseSummary: RunResultSummary = {
+        victory: true,
+        reachedNight: 20,
+        walkerId: 'formation_master',
+        lampRank: 7,
+        seed: 'MAP-ECHO-TEST',
+        durationSeconds: 1200,
+        totalCasts: 140,
+        cardsDrawn: 200,
+        cardsBurnedOut: 12,
+        highestSingleScore: 95_000,
+        totalKills: 1850,
+        wicks: [
+          { id: 'wick_array_stake', sect: 'misc', stacks: 0 },
+          { id: 'wick_trigram_core', sect: 'misc', stacks: 0 },
+        ],
+        weapons: [{ id: 'brush_edge', tier: 3, cooldownRemaining: 0 }],
+        manualLevels: { pair: 4 },
+        newUnlocks: [],
+      };
+
+      // 未传 arenaMapId -> 向后兼容不展示地图芯片
+      resultUI.update(baseSummary);
+      const chipsWithoutMap = resultRoot.findAll((e) => e.classList.contains('iw-result-chip'));
+      expect(chipsWithoutMap.some((c) => c.textContent.startsWith('斗场'))).toBe(false);
+
+      // 传入 winding_pavilion -> 渲染带 featured 样式的「斗场 · 曲水墨庭」及规则悬浮提示
+      resultUI.update({ ...baseSummary, arenaMapId: 'winding_pavilion' });
+      const wpChip = resultRoot.findAll(
+        (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
+      )[0];
+      expect(wpChip).toBeDefined();
+      expect(wpChip!.textContent).toBe('斗场 · 曲水墨庭');
+      expect(wpChip!.classList.contains('is-map-featured')).toBe(true);
+      expect(wpChip!.title).toContain('雕石灯柱');
+
+      // 传入 courtyard -> 渲染常规「斗场 · 宣纸古庭」（非 featured）
+      resultUI.update({ ...baseSummary, arenaMapId: 'courtyard' });
+      const cyChip = resultRoot.findAll(
+        (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
+      )[0];
+      expect(cyChip).toBeDefined();
+      expect(cyChip!.textContent).toBe('斗场 · 宣纸古庭');
+      expect(cyChip!.classList.contains('is-map-featured')).toBe(false);
+    } finally {
+      resultUI.destroy();
     }
   });
 });
