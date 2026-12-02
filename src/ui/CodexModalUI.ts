@@ -9,11 +9,14 @@ import {
   buildHandCodexEntries,
   buildNightMarketCodex,
   buildSectAndSealCodex,
+  filterEnemyCodexEntries,
   filterWickCodexEntries,
   formatSectSignatureHands,
   type AchievementCodexCategoryFilter,
   type BossCodexLampBand,
   type CodexTabId,
+  type EnemyCodexEntry,
+  type EnemyCodexRoleFilter,
   type MarketCodexSection,
   type MarketItemRarityFilter,
   type WickCodexPoolFilter,
@@ -111,6 +114,23 @@ export const INKWICK_CODEX_CSS = `
   flex-direction: column;
   gap: 12px;
   padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(242, 179, 91, 0.45) rgba(21, 18, 14, 0.45);
+}
+.iw-codex-body::-webkit-scrollbar {
+  width: 6px;
+}
+.iw-codex-body::-webkit-scrollbar-track {
+  background: rgba(21, 18, 14, 0.45);
+  border-radius: 999px;
+}
+.iw-codex-body::-webkit-scrollbar-thumb {
+  background: rgba(242, 179, 91, 0.45);
+  border-radius: 999px;
+  border: 1px solid rgba(21, 18, 14, 0.65);
+}
+.iw-codex-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(242, 179, 91, 0.72);
 }
 
 /* Tab 1: Hands & Manuals */
@@ -904,6 +924,115 @@ export const INKWICK_CODEX_CSS = `
   line-height: 1.36;
   color: #D2C8B5;
 }
+.iw-codex-enemy-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-codex-enemy-scaling {
+  font-size: 11px;
+  color: #DFD5C2;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-enemy-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.iw-codex-enemy-filters .iw-btn-ghost {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+.iw-codex-enemy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.iw-codex-enemy-card {
+  position: relative;
+  overflow: hidden;
+  padding: 8px 10px 8px 13px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.045);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-enemy-card.is-new-roster {
+  background: rgba(82, 196, 168, 0.07);
+  border-color: rgba(82, 196, 168, 0.42);
+}
+.iw-codex-enemy-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--en-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-enemy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.iw-codex-enemy-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.iw-codex-enemy-name {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+  white-space: nowrap;
+}
+.iw-codex-enemy-new-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(82, 196, 168, 0.22);
+  border: 1px solid rgba(82, 196, 168, 0.62);
+  color: #C7F7EB;
+  white-space: nowrap;
+}
+.iw-codex-enemy-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(21, 18, 14, 0.68);
+  border: 1px solid rgba(233, 225, 207, 0.11);
+  font-size: 10.5px;
+  color: #D9CEB8;
+}
+.iw-codex-enemy-stat-val {
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-enemy-stat-val.is-scaled {
+  color: ${UI_THEME.lanternWarm};
+}
+.iw-codex-enemy-behavior {
+  font-size: 11px;
+  line-height: 1.38;
+  color: #E5DCC8;
+}
+.iw-codex-enemy-counter {
+  font-size: 10.5px;
+  line-height: 1.34;
+  color: #B9E5EC;
+}
 `;
 
 const WEAPON_TIER_ACCENTS: Readonly<Record<WeaponTier, string>> = {
@@ -929,7 +1058,7 @@ function injectCodexStyles(doc: Document): void {
  * - 3. 门派 2/3/5 与四大蜡封（含并蒂双门派简明说明）
  * - 4. 灯芯图鉴（支持全部 / 初阶常驻 / 专属并蒂 / 行者专属、门派与关键字筛选）
  * - 5. 夜市图鉴（32 属性器物 + 8 兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条，支持分区/品阶/关键字筛选）
- * - 6. 首领与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯）
+ * - 6. 首领与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯 + 全 10 种夜域墨灵敌谱）
  * - 7. 成就与卷宗（15 项成就 + 生涯卷宗 + 行者灯阶进度）
  */
 export class CodexModalUI {
@@ -945,6 +1074,7 @@ export class CodexModalUI {
   private marketRarity: MarketItemRarityFilter = 'all';
   private marketQuery = '';
   private bossLampBand: BossCodexLampBand = 'standard';
+  private enemyRoleFilter: EnemyCodexRoleFilter = 'all';
   private achievementCategory: AchievementCodexCategoryFilter = 'all';
   private achievementQuery = '';
   private isOpenState = false;
@@ -1064,6 +1194,13 @@ export class CodexModalUI {
 
   setBossLampBand(band: BossCodexLampBand): void {
     this.bossLampBand = band;
+    if (this.activeTab === 'bosses_arenas') {
+      this.renderBossesAndArenasTabInPlace();
+    }
+  }
+
+  setEnemyRoleFilter(role: EnemyCodexRoleFilter): void {
+    this.enemyRoleFilter = role;
     if (this.activeTab === 'bosses_arenas') {
       this.renderBossesAndArenasTabInPlace();
     }
@@ -2306,6 +2443,69 @@ export class CodexModalUI {
       mechGrid.appendChild(card);
     }
 
+    // 5. 夜域墨灵敌谱（10 种常规/新登场敌种 · 单源读取 ENEMY_DEFS 与波次表）
+    const maxEnemyDebutNight = data.enemies.reduce(
+      (maxN, e) => (e.debutNight > maxN ? e.debutNight : maxN),
+      1,
+    );
+    const enemyHeader = createEl(doc, 'div', 'iw-codex-enemy-header');
+    enemyHeader.append(
+      createEl(
+        doc,
+        'h3',
+        'iw-sb-h3',
+        `夜域墨灵敌谱（${data.enemies.length} 种 · 第 1–${maxEnemyDebutNight} 夜悉数登场）`,
+      ),
+      createEl(doc, 'span', 'iw-codex-enemy-scaling', data.enemyLampScalingSummary),
+    );
+
+    const roleCounts = {
+      all: data.enemies.length,
+      melee_rush: data.enemies.filter((e) => e.roleCategory === 'melee_rush').length,
+      ranged_air: data.enemies.filter((e) => e.roleCategory === 'ranged_air').length,
+      special_support: data.enemies.filter((e) => e.roleCategory === 'special_support').length,
+    };
+    const roleFilterDefs: readonly [EnemyCodexRoleFilter, string][] = [
+      ['all', `全部 (${roleCounts.all})`],
+      ['melee_rush', `近战突进 (${roleCounts.melee_rush})`],
+      ['ranged_air', `浮空远射 (${roleCounts.ranged_air})`],
+      ['special_support', `特化辅助 (${roleCounts.special_support})`],
+    ];
+    const enemyFilterBar = createEl(doc, 'div', 'iw-codex-enemy-filters');
+    const enemyGrid = createEl(doc, 'div', 'iw-codex-enemy-grid');
+    const roleButtons: HTMLButtonElement[] = [];
+
+    const populateEnemyGrid = () => {
+      const filtered = filterEnemyCodexEntries(data.enemies, this.enemyRoleFilter);
+      for (const b of roleButtons) {
+        const active = b.dataset.enemyRole === this.enemyRoleFilter;
+        b.classList.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+      }
+      this.renderEnemyCards(enemyGrid, filtered);
+    };
+
+    for (const [roleId, label] of roleFilterDefs) {
+      const active = this.enemyRoleFilter === roleId;
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${active ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.dataset.enemyRole = roleId;
+      btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        if (this.enemyRoleFilter === roleId) return;
+        this.enemyRoleFilter = roleId;
+        populateEnemyGrid();
+      });
+      roleButtons.push(btn);
+      enemyFilterBar.appendChild(btn);
+    }
+    populateEnemyGrid();
+
     this.bodyEl.append(
       toolbar,
       bossTitle,
@@ -2314,13 +2514,73 @@ export class CodexModalUI {
       arenaGrid,
       mechTitle,
       mechGrid,
+      enemyHeader,
+      enemyFilterBar,
+      enemyGrid,
     );
+  }
+
+  private renderEnemyCards(gridEl: HTMLDivElement, entries: readonly EnemyCodexEntry[]): void {
+    const doc = gridEl.ownerDocument;
+    gridEl.replaceChildren();
+    for (const enemy of entries) {
+      const card = createEl(
+        doc,
+        'div',
+        `iw-codex-enemy-card${enemy.isNewRoster ? ' is-new-roster' : ''}`,
+      );
+      card.dataset.enemyId = enemy.id;
+      card.style.setProperty('--en-c', enemy.accentColor);
+
+      const head = createEl(doc, 'div', 'iw-codex-enemy-head');
+      const nameWrap = createEl(doc, 'div', 'iw-codex-enemy-name-wrap');
+      nameWrap.appendChild(createEl(doc, 'span', 'iw-codex-enemy-name', enemy.name));
+      if (enemy.isNewRoster) {
+        nameWrap.appendChild(createEl(doc, 'span', 'iw-codex-enemy-new-badge', '✦ 新登场'));
+      }
+      const tags = createEl(doc, 'div', 'iw-tip-tags');
+      tags.append(
+        createEl(doc, 'span', 'iw-tip-pill', enemy.debutLabel),
+        createEl(doc, 'span', 'iw-tip-pill', enemy.roleTag),
+      );
+      if (enemy.terrainTag) {
+        tags.appendChild(createEl(doc, 'span', 'iw-tip-pill', enemy.terrainTag));
+      }
+      head.append(nameWrap, tags);
+
+      const statBar = createEl(doc, 'div', 'iw-codex-enemy-stats');
+      const addEnemyStat = (label: string, val: string, scaled = false) => {
+        const item = createEl(doc, 'span');
+        item.append(
+          createEl(doc, 'span', undefined, `${label} `),
+          createEl(doc, 'span', `iw-codex-enemy-stat-val${scaled ? ' is-scaled' : ''}`, val),
+        );
+        statBar.appendChild(item);
+      };
+      addEnemyStat('基血', String(enemy.baseHp));
+      addEnemyStat('移速', String(enemy.scaledSpeed), enemy.speedScaled);
+      addEnemyStat('触伤', String(enemy.baseContactDamage));
+      addEnemyStat('掉墨', enemy.inkDropRangeLabel);
+      if (enemy.knockbackResistPct >= 25) {
+        addEnemyStat('抗击退', `${enemy.knockbackResistPct}%`);
+      }
+
+      card.append(
+        head,
+        statBar,
+        createEl(doc, 'div', 'iw-codex-enemy-behavior', enemy.behaviorSummary),
+        createEl(doc, 'div', 'iw-codex-enemy-counter', `对策：${enemy.counterplayTip}`),
+      );
+      gridEl.appendChild(card);
+    }
   }
 
   private renderBossesAndArenasTabInPlace(): void {
     if (!this.bodyEl) return;
+    const prevScrollTop = this.bodyEl.scrollTop ?? 0;
     this.bodyEl.replaceChildren();
     this.renderBossesAndArenasTab();
+    this.bodyEl.scrollTop = prevScrollTop;
   }
 
   destroy(): void {
@@ -2332,6 +2592,7 @@ export class CodexModalUI {
     this.backdropEl = null;
     this.tabsEl = null;
     this.bodyEl = null;
+    this.enemyRoleFilter = 'all';
     this.isOpenState = false;
   }
 }
