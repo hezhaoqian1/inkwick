@@ -6531,3 +6531,298 @@ export function estimateBossEveReadiness(
     bossHpText,
   };
 }
+
+export type BossEveReadinessPreviewAction =
+  | { readonly kind: 'buy_wick'; readonly slot: Pick<WickShelfItem, 'wickId' | 'name' | 'sect' | 'secondarySect' | 'isTwin' | 'price'> }
+  | { readonly kind: 'buy_weapon'; readonly slot: Pick<WeaponShelfItem, 'weaponId' | 'tier' | 'name' | 'price'> }
+  | { readonly kind: 'buy_item'; readonly itemId: string; readonly price?: number }
+  | { readonly kind: 'sell_wick'; readonly slotIndex: number }
+  | { readonly kind: 'sell_weapon'; readonly slotIndex: number };
+
+export type BossEveReadinessDeltaTone = 'upgrade' | 'downgrade' | 'neutral';
+
+export interface BossEveReadinessDeltaPreview {
+  readonly actionKind: BossEveReadinessPreviewAction['kind'];
+  readonly actionLabel: string;
+  readonly before: BossEveReadinessViewModel;
+  readonly after: BossEveReadinessViewModel;
+  readonly offensePctBefore: number;
+  readonly offensePctAfter: number;
+  readonly offensePctDelta: number;
+  readonly spellDamageDelta: number;
+  readonly weaponWindowDamageDelta: number;
+  readonly survivableHitsDelta: number;
+  readonly tierDelta: number;
+  readonly tone: BossEveReadinessDeltaTone;
+  readonly badgeText: string;
+  readonly offensePillText: string;
+  readonly defensePillText: string;
+  readonly detailText: string;
+}
+
+const BOSS_READINESS_TIER_RANK: Readonly<Record<BossReadinessTier, number>> = {
+  underpowered: 0,
+  tight: 1,
+  viable: 2,
+  abundant: 3,
+};
+
+function formatOffensePctCompact(pct: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(pct) ? pct : 0));
+  return safe >= 300 ? '300%+' : `${safe}%`;
+}
+
+/**
+ * Boss 前夜悬停购/售战力增减预览器（纯函数、无副作用、零 RNG 影响）：
+ * - 在 N6 / N13 / N19 夜市悬停可装灯芯、可买/合成兵刃、可购器物或右侧卖出按钮时，
+ *   即时投影购/售后的 `ShopPlayerSnapshot` 并对比前后 `estimateBossEveReadiness`；
+ * - 常规夜或不可装备/已达上限/不可出售最后兵刃时返回 `null`，绝不误报虚构收益。
+ */
+export function previewBossEveReadinessAction(
+  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'>,
+  player: ShopPlayerSnapshot,
+  action: BossEveReadinessPreviewAction,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
+  precomputedBefore?: BossEveReadinessViewModel | null,
+): BossEveReadinessDeltaPreview | null {
+  const before =
+    precomputedBefore !== undefined
+      ? precomputedBefore
+      : estimateBossEveReadiness(state, player, wickCatalog);
+  if (!before) {
+    return null;
+  }
+
+  let projectedPlayer: ShopPlayerSnapshot;
+  let actionLabel: string;
+
+  if (action.kind === 'buy_wick') {
+    const resPreview = previewWickPurchaseResonance(player, action.slot, wickCatalog);
+    if (!resPreview.canEquip) {
+      return null;
+    }
+    const def = wickCatalog[action.slot.wickId];
+    const secondarySect = action.slot.secondarySect ?? def?.secondarySect;
+    const addedWick: WickState = {
+      id: action.slot.wickId,
+      sect: action.slot.sect,
+      ...(secondarySect !== undefined && secondarySect !== action.slot.sect
+        ? { secondarySect }
+        : {}),
+      stacks: 0,
+    };
+    const spent = Math.max(0, Math.round(Number.isFinite(action.slot.price) ? action.slot.price : 0));
+    projectedPlayer = {
+      ...player,
+      inkDrops: Math.max(0, player.inkDrops - spent),
+      wicks: [...player.wicks, addedWick],
+    };
+    actionLabel = `预览购入「${def?.name ?? action.slot.name}」`;
+  } else if (action.kind === 'buy_weapon') {
+    const mergeCheck = tryAddOrMergeWeapon(
+      player.weapons,
+      { id: action.slot.weaponId, tier: action.slot.tier, cooldownRemaining: 0 },
+      player.maxWeaponSlots,
+    );
+    if (!mergeCheck.ok) {
+      return null;
+    }
+    const spec = SHOP_WEAPON_SPECS_BY_ID[action.slot.weaponId];
+    const weaponName = spec?.name ?? action.slot.name;
+    const spent = Math.max(0, Math.round(Number.isFinite(action.slot.price) ? action.slot.price : 0));
+    projectedPlayer = {
+      ...player,
+      inkDrops: Math.max(0, player.inkDrops - spent),
+      weapons: mergeCheck.weapons,
+    };
+    actionLabel = mergeCheck.merged
+      ? `预览合成 T${mergeCheck.resultingTier}「${weaponName}」`
+      : `预览购入 T${action.slot.tier}「${weaponName}」`;
+  } else if (action.kind === 'buy_item') {
+    const def = itemCatalog[action.itemId] ?? SHOP_ITEMS_BY_ID[action.itemId];
+    if (!def) {
+      return null;
+    }
+    if (def.maxOwned !== undefined && player.ownedItemIds !== undefined) {
+      let owned = 0;
+      for (let i = 0; i < player.ownedItemIds.length; i++) {
+        if (player.ownedItemIds[i] === def.id) owned += 1;
+      }
+      if (owned >= def.maxOwned) {
+        return null;
+      }
+    }
+    let projectedStats: PlayerStats;
+    if (player.ownedItemIds !== undefined) {
+      const walkerMods = WALKERS_BY_ID[player.walkerId].statModifiers;
+      const ownedItemMods: StatModifierSet[] = [];
+      for (let i = 0; i < player.ownedItemIds.length; i++) {
+        const id = player.ownedItemIds[i]!;
+        const ownedDef = itemCatalog[id] ?? SHOP_ITEMS_BY_ID[id];
+        if (ownedDef) ownedItemMods.push(ownedDef.statModifiers);
+      }
+      projectedStats = applyStatModifiers(BASE_PLAYER_STATS, [
+        walkerMods,
+        ...(player.extraStatModifiers ?? []),
+        ...ownedItemMods,
+        def.statModifiers,
+      ]);
+    } else {
+      projectedStats = applyStatModifiers(player.stats, [def.statModifiers]);
+    }
+    const spent = Math.max(0, Math.round(Number.isFinite(action.price ?? 0) ? (action.price ?? 0) : 0));
+    projectedPlayer = {
+      ...player,
+      inkDrops: Math.max(0, player.inkDrops - spent),
+      stats: projectedStats,
+      ...(player.ownedItemIds !== undefined
+        ? { ownedItemIds: [...player.ownedItemIds, def.id] }
+        : {}),
+    };
+    actionLabel = `预览购入「${def.name}」`;
+  } else if (action.kind === 'sell_wick') {
+    if (
+      !Number.isInteger(action.slotIndex) ||
+      action.slotIndex < 0 ||
+      action.slotIndex >= player.wicks.length
+    ) {
+      return null;
+    }
+    const target = player.wicks[action.slotIndex]!;
+    const def = wickCatalog[target.id];
+    const refund = computeWickSellRefund(target, wickCatalog).refund;
+    projectedPlayer = {
+      ...player,
+      inkDrops: player.inkDrops + refund,
+      wicks: player.wicks.filter((_, idx) => idx !== action.slotIndex),
+    };
+    actionLabel = `预览出售「${def?.name ?? target.id}」`;
+  } else {
+    if (
+      player.weapons.length <= 1 ||
+      !Number.isInteger(action.slotIndex) ||
+      action.slotIndex < 0 ||
+      action.slotIndex >= player.weapons.length
+    ) {
+      return null;
+    }
+    const target = player.weapons[action.slotIndex]!;
+    const spec = SHOP_WEAPON_SPECS_BY_ID[target.id];
+    const refund = computeWeaponSellRefund(target).refund;
+    projectedPlayer = {
+      ...player,
+      inkDrops: player.inkDrops + refund,
+      weapons: player.weapons.filter((_, idx) => idx !== action.slotIndex),
+    };
+    actionLabel = `预览出售 T${target.tier}「${spec?.name ?? target.id}」`;
+  }
+
+  const after = estimateBossEveReadiness(state, projectedPlayer, wickCatalog);
+  if (!after) {
+    return null;
+  }
+
+  const offensePctBefore = Math.round(before.damageRatio * 100);
+  const offensePctAfter = Math.round(after.damageRatio * 100);
+  const offensePctDelta = offensePctAfter - offensePctBefore;
+  const spellDamageDelta = after.typicalSpellDamage - before.typicalSpellDamage;
+  const spellWindowDamageDelta =
+    after.estimatedSpellWindowDamage - before.estimatedSpellWindowDamage;
+  const weaponWindowDamageDelta =
+    after.estimatedWeaponWindowDamage - before.estimatedWeaponWindowDamage;
+  const survivableHitsDelta = after.survivableHits - before.survivableHits;
+  const tierDelta =
+    BOSS_READINESS_TIER_RANK[after.tier] - BOSS_READINESS_TIER_RANK[before.tier];
+  const resolvedFragileSurvival =
+    before.survivalWeak && !after.survivalWeak && offensePctDelta >= -3;
+
+  let tone: BossEveReadinessDeltaTone = 'neutral';
+  if (tierDelta > 0) {
+    tone = 'upgrade';
+  } else if (tierDelta < 0) {
+    tone = 'downgrade';
+  } else if (
+    resolvedFragileSurvival ||
+    offensePctDelta > 0 ||
+    (survivableHitsDelta > 0 && offensePctDelta >= 0) ||
+    (offensePctDelta === 0 &&
+      survivableHitsDelta === 0 &&
+      (spellDamageDelta > 0 || spellWindowDamageDelta > 0 || weaponWindowDamageDelta > 0))
+  ) {
+    tone = 'upgrade';
+  } else if (
+    offensePctDelta < 0 ||
+    survivableHitsDelta < 0 ||
+    spellDamageDelta < 0 ||
+    spellWindowDamageDelta < 0 ||
+    weaponWindowDamageDelta < 0
+  ) {
+    tone = 'downgrade';
+  }
+
+  const badgeText =
+    tierDelta !== 0 ? `${before.tierLabel} → ${after.tierLabel}` : after.tierLabel;
+  const bothOverCap = offensePctBefore >= 300 && offensePctAfter >= 300;
+  const offensePillText =
+    offensePctDelta !== 0
+      ? bothOverCap
+        ? `火力 300%+ (${offensePctDelta > 0 ? '+' : ''}${offensePctDelta}%)`
+        : `火力 ${formatOffensePctCompact(offensePctBefore)} → ${formatOffensePctCompact(offensePctAfter)} (${offensePctDelta > 0 ? '+' : ''}${offensePctDelta}%)`
+      : after.offensePillText;
+  const defensePillText =
+    survivableHitsDelta !== 0
+      ? `承伤 ${before.survivableHits} → ${after.survivableHits} 击${after.survivalWeak ? '（偏脆）' : '（稳健）'}`
+      : after.defensePillText;
+
+  const deltaParts: string[] = [];
+  if (spellDamageDelta !== 0) {
+    deltaParts.push(
+      `典型单发 ~${formatCompactCnNumber(before.typicalSpellDamage)} → ~${formatCompactCnNumber(after.typicalSpellDamage)}`,
+    );
+  } else if (spellWindowDamageDelta !== 0) {
+    const sign = spellWindowDamageDelta > 0 ? '+' : '-';
+    deltaParts.push(`法术窗口 ${sign}${formatCompactCnNumber(Math.abs(spellWindowDamageDelta))}`);
+  }
+  if (weaponWindowDamageDelta !== 0) {
+    const sign = weaponWindowDamageDelta > 0 ? '+' : '-';
+    deltaParts.push(`兵刃窗口 ${sign}${formatCompactCnNumber(Math.abs(weaponWindowDamageDelta))}`);
+  }
+  if (survivableHitsDelta !== 0) {
+    deltaParts.push(
+      `承伤 ${before.survivableHits} 击 → ${after.survivableHits} 击${after.survivalWeak ? '（偏脆）' : '（稳健）'}`,
+    );
+  }
+  const isSellAction = action.kind === 'sell_wick' || action.kind === 'sell_weapon';
+  const summaryDetail =
+    deltaParts.length > 0
+      ? deltaParts.join(' · ')
+      : isSellAction
+        ? offensePctDelta === 0 &&
+          spellWindowDamageDelta === 0 &&
+          before.typicalSpellDamage >= Math.round(before.bossSingleCastCap * 0.98)
+          ? '当前单发已触及首领 35% 扣血上限，出售暂不拉低窗口斩杀线'
+          : '对下夜首领直接攻防影响微弱（请留意功能 / 经济收益流失）'
+        : '无直接首领攻防数值变动（偏功能 / 经济 / 走位增益）';
+  const prefix = tone === 'downgrade' ? '⚠ ' : '';
+  const detailText = `${prefix}${actionLabel}：${summaryDetail}`;
+
+  return {
+    actionKind: action.kind,
+    actionLabel,
+    before,
+    after,
+    offensePctBefore,
+    offensePctAfter,
+    offensePctDelta,
+    spellDamageDelta,
+    weaponWindowDamageDelta,
+    survivableHitsDelta,
+    tierDelta,
+    tone,
+    badgeText,
+    offensePillText,
+    defensePillText,
+    detailText,
+  };
+}

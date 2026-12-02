@@ -14,6 +14,7 @@ import { ShopUI } from '../../src/ui/ShopUI';
 import {
   estimateBossEveReadiness,
   formatShopLampTierPill,
+  previewBossEveReadinessAction,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
 
@@ -33,6 +34,7 @@ class MockDomEl {
   parent: MockDomEl | null = null;
   ownerDocument: MockDomDoc;
   style: Record<string, unknown> = { setProperty: () => undefined };
+  private listeners = new Map<string, ((ev?: unknown) => void)[]>();
   classList = {
     add: (...cls: string[]) => {
       const set = new Set(this._className.split(/\s+/).filter(Boolean));
@@ -89,7 +91,23 @@ class MockDomEl {
     this.parent = null;
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, handler: (ev?: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(handler);
+    this.listeners.set(type, list);
+  }
+
+  dispatch(type: string, ev?: unknown): void {
+    const list = this.listeners.get(type) ?? [];
+    for (const fn of list) fn(ev);
+  }
+
+  findAll(pred: (el: MockDomEl) => boolean): MockDomEl[] {
+    const res: MockDomEl[] = [];
+    if (pred(this)) res.push(this);
+    for (const c of this.children) res.push(...c.findAll(pred));
+    return res;
+  }
 
   findByClass(cls: string): MockDomEl | null {
     if (this.classList.contains(cls)) return this;
@@ -570,5 +588,305 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
       { ...base, deck: sfWithDupDeck, stats: { ...base.stats, handLimit: 6 } },
     )!;
     expect(sfEst.typicalHandName).toBe('同元素顺子');
+  });
+
+  it('previewBossEveReadinessAction 精准预测购灯芯/合成兵刃/购器物（保高灯减益不洗白）/卖灯芯/卖兵刃的战力增减，非法操作返回 null', () => {
+    const save = createDefaultMetaSave();
+    const setupL7 = createRunSessionSetup({
+      walkerId: 'frost_wanderer',
+      lampTier: 7,
+      seed: 'boss-hover-delta-l7',
+      save,
+      unlockAllOverride: true,
+    });
+    const basePlayer: ShopPlayerSnapshot = {
+      ...setupL7.initialPlayer,
+      inkDrops: 120,
+      ownedItemIds: [],
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'ink_bolt', tier: 2, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+      ],
+    };
+    const n6State = { night: 6, lampTier: 7, bossHpMult: 1.4 };
+
+    // 1. 常规夜返回 null
+    expect(
+      previewBossEveReadinessAction(
+        { night: 5, lampTier: 7, bossHpMult: 1.4 },
+        basePlayer,
+        { kind: 'buy_item', itemId: 'heavy_inkstone', price: 24 },
+      ),
+    ).toBeNull();
+
+    // 2. 购入第 3 枚霜灯芯「冰裂」激活 3 霜共鸣：单发与火力严格上升
+    const buyIceCrack = previewBossEveReadinessAction(n6State, basePlayer, {
+      kind: 'buy_wick',
+      slot: {
+        wickId: 'wick_ice_crack',
+        name: '冰裂',
+        sect: 'frost',
+        isTwin: false,
+        price: 22,
+      },
+    })!;
+    expect(buyIceCrack).not.toBeNull();
+    expect(buyIceCrack.tone).toBe('upgrade');
+    expect(buyIceCrack.spellDamageDelta).toBeGreaterThan(0);
+    expect(buyIceCrack.offensePctDelta).toBeGreaterThan(0);
+    expect(buyIceCrack.detailText).toContain('预览购入「冰裂」');
+
+    // 3. 5 槽已满 / 重复灯芯 返回 null，不误报虚构第 6 槽
+    const fullWicksPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        ...basePlayer.wicks,
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'misc', stacks: 0 },
+      ],
+    };
+    expect(
+      previewBossEveReadinessAction(n6State, fullWicksPlayer, {
+        kind: 'buy_wick',
+        slot: {
+          wickId: 'wick_remnant_ember',
+          name: '余烬',
+          sect: 'ember',
+          isTwin: false,
+          price: 16,
+        },
+      }),
+    ).toBeNull();
+
+    // 4. 购入同名 T2「墨弹」合成 T3：精确显示「预览合成 T3「墨弹」」且兵刃窗口伤严格上升
+    const mergeWeapon = previewBossEveReadinessAction(n6State, basePlayer, {
+      kind: 'buy_weapon',
+      slot: {
+        weaponId: 'ink_bolt',
+        tier: 2,
+        name: '墨弹',
+        price: 28,
+      },
+    })!;
+    expect(mergeWeapon.actionLabel).toBe('预览合成 T3「墨弹」');
+    expect(mergeWeapon.weaponWindowDamageDelta).toBeGreaterThan(0);
+    expect(mergeWeapon.tone).toBe('upgrade');
+
+    // 5. 购入「端溪镇纸」(+6 护甲 +20% 伤害)：严格保留灯阶 4 maxHp -15% 不洗白，且承伤与火力双升
+    const buyPaperweight = previewBossEveReadinessAction(n6State, basePlayer, {
+      kind: 'buy_item',
+      itemId: 'heavy_inkstone',
+      price: 24,
+    })!;
+    expect(buyPaperweight.tone).toBe('upgrade');
+    expect(buyPaperweight.survivableHitsDelta).toBeGreaterThan(0);
+    expect(buyPaperweight.offensePctDelta).toBeGreaterThan(0);
+    expect(buyPaperweight.defensePillText).toContain('承伤');
+
+    // 6. 出售核心灯芯 / 兵刃给出 downgrade 预警；仅剩 1 把兵刃不可出售返回 null
+    const sellWick = previewBossEveReadinessAction(n6State, fullWicksPlayer, {
+      kind: 'sell_wick',
+      slotIndex: 4, // wick_boss_shears (Boss 夜 ×2.0)
+    })!;
+    expect(sellWick.tone).toBe('downgrade');
+    expect(sellWick.offensePctDelta).toBeLessThan(0);
+    expect(sellWick.detailText).toContain('⚠ 预览出售「剪灯煞」');
+
+    const oneWeaponPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      weapons: [{ id: 'ink_bolt', tier: 2, cooldownRemaining: 0 }],
+    };
+    expect(
+      previewBossEveReadinessAction(n6State, oneWeaponPlayer, { kind: 'sell_weapon', slotIndex: 0 }),
+    ).toBeNull();
+
+    // 纯中文零英文枚举泄漏
+    const englishEnumRe = /\b(upgrade|downgrade|neutral|abundant|viable|tight|underpowered|buy_wick|sell_wick|buy_weapon|sell_weapon|buy_item)\b/i;
+    for (const p of [buyIceCrack, mergeWeapon, buyPaperweight, sellWick]) {
+      const visible = `${p.actionLabel} ${p.badgeText} ${p.offensePillText} ${p.defensePillText} ${p.detailText}`;
+      expect(visible).not.toMatch(englishEnumRe);
+    }
+  });
+
+  it('ShopUI 悬停货架器物/右侧卖出按钮即时驱动 Boss 估测条增减预览并移出复原，且 WickBar 叠层角标已置槽顶防遮字', () => {
+    const doc = new MockDomDoc();
+    const root = new MockDomEl(doc, 'div');
+    const shopUI = new ShopUI({ onSellWick: () => {}, onSellWeapon: () => {} });
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID)!;
+      expect(styleEl.textContent).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleEl.textContent).toContain('.iw-boss-readiness-strip.is-preview-active');
+      expect(styleEl.textContent).toContain('.iw-boss-ready-pill.is-delta-up');
+      expect(styleEl.textContent).toContain('.iw-boss-ready-pill.is-delta-down');
+      // 校验叠层角标已迁至槽顶居中（不再写死 bottom: 20px 遮挡灯芯名称）
+      const stackRuleMatch = styleEl.textContent.match(/\.iw-wick-stack-badge\s*\{[^}]+\}/);
+      expect(stackRuleMatch).not.toBeNull();
+      expect(stackRuleMatch![0]).toContain('top: -7px;');
+      expect(stackRuleMatch![0]).toContain('left: 50%;');
+      expect(stackRuleMatch![0]).not.toContain('bottom: 20px');
+
+      const rng = new SeededRng('boss-hover-dom-test');
+      const basePlayer = createInitialShopPlayer('frost_wanderer', 180);
+      const player: ShopPlayerSnapshot = {
+        ...basePlayer,
+        ownedItemIds: [],
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_boss_shears', sect: 'misc', stacks: 0 },
+        ],
+        weapons: [
+          { id: 'ink_bolt', tier: 2, cooldownRemaining: 0 },
+          { id: 'talisman_dart', tier: 1, cooldownRemaining: 0 },
+        ],
+      };
+      const opened = openNightShop(6, player, [], rng, { lampTier: 7, bossHpMult: 1.4 });
+      const customSlots = opened.slots.slice();
+      customSlots[4] = {
+        slotIndex: 4,
+        category: 'item',
+        id: 'heavy_inkstone',
+        itemId: 'heavy_inkstone',
+        rarity: 'uncommon',
+        name: '端溪镇纸',
+        basePrice: 24,
+        price: 24,
+        locked: false,
+        sold: false,
+        shortEffect: '+6 护甲 +20% 伤害 -10% 移速',
+      };
+      const state: ShopState = { ...opened, slots: customSlots };
+      shopUI.update(state, player, { showFirstShopGuide: false });
+
+      const strip = root.findByClass('iw-boss-readiness-strip')!;
+      const baseText = strip.collectAllText();
+      expect(strip.classList.contains('is-preview-active')).toBe(false);
+      expect(baseText).toContain('备战建议');
+
+      // 1. 悬停货架「端溪镇纸」：估测条即时切换为「购前预览」并显示承伤与火力提升
+      const itemCard = root
+        .findAll((e) => e.classList.contains('iw-shelf-card'))
+        .find((e) => e.collectAllText().includes('端溪镇纸'))!;
+      itemCard.dispatch('mouseenter');
+      expect(strip.classList.contains('is-preview-active')).toBe(true);
+      expect(strip.classList.contains('is-preview-upgrade')).toBe(true);
+      expect(strip.collectAllText()).toContain('购前预览');
+      expect(strip.collectAllText()).toContain('预览购入「端溪镇纸」');
+      expect(strip.collectAllText()).toContain('→');
+
+      // 移出后精准恢复基态
+      itemCard.dispatch('mouseleave');
+      expect(strip.classList.contains('is-preview-active')).toBe(false);
+      expect(strip.collectAllText()).toBe(baseText);
+
+      // 2. 悬停右侧「#2 剪灯煞 · 卖出」按钮：切换为「售前预览」并显示降档预警
+      const sellBtn = root
+        .findAll((e) => e.tagName === 'BUTTON')
+        .find((e) => e.textContent.includes('剪灯煞') && e.textContent.includes('卖出'))!;
+      sellBtn.dispatch('mouseenter');
+      expect(strip.classList.contains('is-preview-active')).toBe(true);
+      expect(strip.classList.contains('is-preview-downgrade')).toBe(true);
+      expect(strip.collectAllText()).toContain('售前预览');
+      expect(strip.collectAllText()).toContain('⚠ 预览出售「剪灯煞」');
+
+      sellBtn.dispatch('mouseleave');
+      expect(strip.classList.contains('is-preview-active')).toBe(false);
+      expect(strip.collectAllText()).toBe(baseText);
+    } finally {
+      shopUI.destroy();
+    }
+  });
+
+  it('R1 回归：35% 封顶构筑购/售摸牌提速灯芯准确展示法术窗口变动绝不自相矛盾，且降档器物严格判 downgrade', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 180);
+    const frostDeck = base.deck.filter((c) => c.element === 'frost');
+    // 1. 构造单发已稳稳触及 N7 首领 35% 硬上限（4,725）的极胡构筑 + 自定义纯摸牌提速灯芯（drawIntervalMult: 0.65）
+    const speedWickCatalog = {
+      ...WICKS_BY_ID,
+      test_draw_tempo_wick: {
+        ...WICKS_BY_ID.wick_night_peddler!,
+        id: 'test_draw_tempo_wick',
+        name: '疾墨签',
+        sect: 'misc' as const,
+        scoringRules: [],
+        eventHooks: [],
+        ruleModifiers: { drawIntervalMult: 0.65 },
+      },
+    };
+    const cappedPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: frostDeck,
+      weapons: [],
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'misc', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 8, straight_flush: 8 },
+      stats: { ...base.stats, damagePct: 2.5, drawSpeed: 0.6, maxHp: 140, armor: 10 },
+    };
+    const n6L1 = { night: 6, lampTier: 1 };
+
+    const buyTempo = previewBossEveReadinessAction(
+      n6L1,
+      cappedPlayer,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: 'test_draw_tempo_wick',
+          name: '疾墨签',
+          sect: 'misc',
+          isTwin: false,
+          price: 20,
+        },
+      },
+      speedWickCatalog,
+    )!;
+    expect(buyTempo.spellDamageDelta).toBe(0);
+    expect(buyTempo.offensePctDelta).toBeGreaterThan(0);
+    expect(buyTempo.tone).toBe('upgrade');
+    expect(buyTempo.detailText).toContain('法术窗口 +');
+    expect(buyTempo.detailText).not.toContain('无直接首领攻防数值变动');
+
+    const withTempoPlayer: ShopPlayerSnapshot = {
+      ...cappedPlayer,
+      wicks: [...cappedPlayer.wicks, { id: 'test_draw_tempo_wick', sect: 'misc', stacks: 0 }],
+    };
+    const sellTempo = previewBossEveReadinessAction(
+      n6L1,
+      withTempoPlayer,
+      { kind: 'sell_wick', slotIndex: 4 },
+      speedWickCatalog,
+    )!;
+    expect(sellTempo.spellDamageDelta).toBe(0);
+    expect(sellTempo.offensePctDelta).toBeLessThan(0);
+    expect(sellTempo.tone).toBe('downgrade');
+    expect(sellTempo.detailText).toContain('法术窗口 -');
+    expect(sellTempo.detailText).not.toContain('暂不拉低窗口斩杀线');
+
+    // 2. tierDelta < 0 && offensePctDelta > 0：高输出但恰好卡在 4 击承伤线（136 HP / 34 伤 = 4 击），购入扣血加伤器物「百劫丹炉」(-14 HP → 122 HP = 3 击偏脆) 致降档（胜算充裕 → 可堪一战），严格判 downgrade
+    const borderlineHpPlayer: ShopPlayerSnapshot = {
+      ...cappedPlayer,
+      ownedItemIds: [],
+      extraStatModifiers: [{ maxHp: 36 }],
+      stats: { ...cappedPlayer.stats, maxHp: 136, armor: 0, damagePct: 1.8 },
+    };
+    const buyFurnace = previewBossEveReadinessAction(
+      { night: 6, lampTier: 7, bossHpMult: 1.4 },
+      borderlineHpPlayer,
+      { kind: 'buy_item', itemId: 'crimson_alchemy_furnace', price: 48 },
+    )!;
+    expect(buyFurnace.before.tier).toBe('abundant');
+    expect(buyFurnace.after.tier).toBe('viable');
+    expect(buyFurnace.tierDelta).toBe(-1);
+    expect(buyFurnace.tone).toBe('downgrade');
+    expect(buyFurnace.badgeText).toBe('胜算充裕 → 可堪一战');
   });
 });
