@@ -5494,7 +5494,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       domRoot.findByClass('iw-wick-opt-btn')!.click();
       expect(livePlayer.wicks.map((w) => w.id)).toEqual(['wick_ice_crack', 'wick_snow_bridge']);
       expect(domRoot.findByClass('iw-wick-order-bar')).toBeNull();
-      expect(domRoot.findByClass('iw-shop-toast')?.textContent).toBe('已按同阶段「先加后乘」优化灯芯顺位');
+      expect(domRoot.findByClass('iw-shop-toast')?.textContent).toContain('已按同阶段「先加后乘」优化灯芯顺位');
+      expect(domRoot.findByClass('iw-shop-toast')?.textContent).toMatch(/\+\d+%/);
 
       // 3d. 点击「染墨」-> 自动预选当前构筑目标元素「霜」（取代旧硬编码「烬」），且给非霜牌打「荐」标
       const dyeBtnEl = domRoot.findAll(

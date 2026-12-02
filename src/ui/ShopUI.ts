@@ -44,12 +44,14 @@ import {
   computeWeaponSellRefund,
   computeWickSellRefund,
   estimateBossEveReadiness,
+  estimateWickOrderGain,
   formatBossEvePackImpactBadge,
   formatElementCountSummary,
   formatPlayerStatsView,
   formatShopLampTierPill,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
+  getWickOrderMovedIndices,
   previewBossEveReadinessAction,
   previewItemPurchaseStats,
   previewShopEconomyDelta,
@@ -67,6 +69,8 @@ import {
   type ShopDeckSortMode,
   type ShopEconomyDeltaInput,
   type StatPreviewDelta,
+  type WickOrderGainEstimate,
+  type WickOrderOptimization,
 } from './shopViewModel';
 import {
   createEl,
@@ -252,6 +256,9 @@ export class ShopUI {
   private recentlyUpgradedManuals = new Set<HandType>();
   private hoveredWickSlotIndex: number | null = null;
   private hoveredSellWickSlotIndex: number | null = null;
+  private hoveredOptimizeWickOrder = false;
+  private lastWickOrderOpt: WickOrderOptimization | null = null;
+  private lastWickOrderGain: WickOrderGainEstimate | null = null;
   private wickPreviewBannerEl: HTMLDivElement | null = null;
   private wickMountEl: HTMLDivElement | null = null;
   private prevEquippedWickIds: Set<string> | null = null;
@@ -373,6 +380,9 @@ export class ShopUI {
       this.prevPriceMult = null;
       this.hoveredWickSlotIndex = null;
       this.hoveredSellWickSlotIndex = null;
+      this.hoveredOptimizeWickOrder = false;
+      this.lastWickOrderOpt = null;
+      this.lastWickOrderGain = null;
       this.recentlyUpdatedWeaponIndices.clear();
       this.prevWeaponsSignature = null;
       this.hoveredWeaponSlotIndex = null;
@@ -700,7 +710,12 @@ export class ShopUI {
   private syncWickHoverPreview(): void {
     const slotEls = this.collectWickSlotElements();
     for (let i = 0; i < slotEls.length; i++) {
-      slotEls[i]!.classList.remove('is-wick-target-slot', 'is-wick-sell-target', 'is-caution');
+      slotEls[i]!.classList.remove(
+        'is-wick-target-slot',
+        'is-wick-sell-target',
+        'is-wick-reorder-target',
+        'is-caution',
+      );
     }
 
     const banner = this.wickPreviewBannerEl;
@@ -785,6 +800,29 @@ export class ShopUI {
         }
         return;
       }
+    }
+
+    if (this.hoveredOptimizeWickOrder && this.lastPlayer && this.lastWickOrderOpt) {
+      const opt = this.lastWickOrderOpt;
+      const gain = this.lastWickOrderGain;
+      const doc = banner.ownerDocument;
+      banner.replaceChildren();
+      banner.appendChild(createEl(doc, 'div', undefined, `⚡ 免费调序预览：${opt.tipText}`));
+      if (gain) {
+        banner.appendChild(createEl(doc, 'div', 'iw-wick-preview-detail', gain.tooltipText));
+      }
+      banner.classList.add('is-visible', 'is-tier-unlock');
+      banner.classList.remove('is-caution', 'is-blocked', 'is-sell-safe');
+      banner.style.display = 'flex';
+
+      const movedIndices = getWickOrderMovedIndices(this.lastPlayer.wicks, opt.moves);
+      for (const slotIdx of movedIndices) {
+        const slotEl = slotEls[slotIdx];
+        if (slotEl) {
+          slotEl.classList.add('is-wick-reorder-target');
+        }
+      }
+      return;
     }
 
     banner.classList.remove('is-visible', 'is-tier-unlock', 'is-caution', 'is-blocked', 'is-sell-safe');
@@ -1493,11 +1531,13 @@ export class ShopUI {
     this.bossReadyAdviceTagEl.textContent =
       delta.actionKind === 'sell_wick' || delta.actionKind === 'sell_weapon'
         ? '售前预览'
-        : delta.actionKind === 'deck_service'
-          ? '牌组预览'
-          : delta.actionKind === 'pick_manual' || delta.actionKind === 'pick_card'
-            ? '开包预览'
-            : '购前预览';
+        : delta.actionKind === 'optimize_wick_order'
+          ? '调序预览'
+          : delta.actionKind === 'deck_service'
+            ? '牌组预览'
+            : delta.actionKind === 'pick_manual' || delta.actionKind === 'pick_card'
+              ? '开包预览'
+              : '购前预览';
     this.bossReadyAdviceTextEl.textContent = delta.detailText;
     this.bossReadyHintEl.textContent = '移出恢复当前估测';
   }
@@ -1669,6 +1709,7 @@ export class ShopUI {
         const wickHoverAction: BossEveReadinessPreviewAction = { kind: 'buy_wick', slot: item };
         const activateWickPreview = () => {
           this.hoveredSellWickSlotIndex = null;
+          this.hoveredOptimizeWickOrder = false;
           this.hoveredWickSlotIndex = item.slotIndex;
           this.syncWickHoverPreview();
           this.setBossReadinessHoverAction(wickHoverAction);
@@ -2453,6 +2494,10 @@ export class ShopUI {
     const prevScroll = this.overviewBodyEl.scrollTop ?? 0;
     const doc = this.overviewBodyEl.ownerDocument;
     this.overviewBodyEl.replaceChildren();
+    this.hoveredOptimizeWickOrder = false;
+    if (this.hoveredBossReadinessAction?.kind === 'optimize_wick_order') {
+      this.setBossReadinessHoverAction(null);
+    }
     const hasPending = !canLeaveShop(state);
     const pendingReason =
       state.pendingManualPack !== null
@@ -2502,15 +2547,65 @@ export class ShopUI {
     const wickOrderOpt = !suppressWickOrderForFirstShop
       ? analyzeWickOrderOptimization(player.wicks, WICKS_BY_ID)
       : null;
+    const wickOrderGain = wickOrderOpt
+      ? estimateWickOrderGain(state, player, wickOrderOpt, WICKS_BY_ID, this.baseBossReadiness)
+      : null;
+    this.lastWickOrderOpt = wickOrderOpt;
+    this.lastWickOrderGain = wickOrderGain;
+
     if (wickOrderOpt) {
-      const orderBar = createEl(doc, 'div', 'iw-wick-order-bar');
+      const orderBar = createEl(
+        doc,
+        'div',
+        `iw-wick-order-bar${!hasPending ? ' is-previewable' : ''}`,
+      );
+      const orderLead = wickOrderGain?.summaryBadge
+        ? `${wickOrderOpt.phaseLabel}可增伤（${wickOrderGain.summaryBadge}）`
+        : `${wickOrderOpt.phaseLabel}可增伤`;
       const orderText = createEl(
         doc,
         'span',
         'iw-wick-order-text',
-        `⚡ ${wickOrderOpt.phaseLabel}可增伤：${wickOrderOpt.tipText}`,
+        `⚡ ${orderLead}：${wickOrderOpt.tipText}`,
       );
+      orderBar.title = hasPending
+        ? pendingReason
+        : (wickOrderGain?.tooltipText ??
+          '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）');
       orderBar.appendChild(orderText);
+
+      const optimizeAction: BossEveReadinessPreviewAction = { kind: 'optimize_wick_order' };
+      const activateOptimizePreview = () => {
+        if (hasPending) return;
+        this.hoveredWickSlotIndex = null;
+        this.hoveredSellWickSlotIndex = null;
+        this.hoveredOptimizeWickOrder = true;
+        this.syncWickHoverPreview();
+        this.setBossReadinessHoverAction(optimizeAction);
+      };
+      const clearOptimizePreview = (event?: Event) => {
+        const related = (event as MouseEvent | FocusEvent | undefined)?.relatedTarget as
+          | Node
+          | null
+          | undefined;
+        if (related && typeof orderBar.contains === 'function' && orderBar.contains(related)) {
+          return;
+        }
+        if (this.hoveredOptimizeWickOrder) {
+          this.hoveredOptimizeWickOrder = false;
+          this.syncWickHoverPreview();
+        }
+        if (this.hoveredBossReadinessAction === optimizeAction) {
+          this.setBossReadinessHoverAction(null);
+        }
+      };
+
+      if (!hasPending) {
+        orderBar.addEventListener('mouseenter', activateOptimizePreview);
+        orderBar.addEventListener('mouseleave', clearOptimizePreview);
+        orderBar.addEventListener('focusin', activateOptimizePreview);
+        orderBar.addEventListener('focusout', clearOptimizePreview);
+      }
 
       if (this.callbacks.onReorderWicks) {
         const optBtn = createEl(doc, 'button', 'iw-wick-opt-btn', '一键优化');
@@ -2518,15 +2613,25 @@ export class ShopUI {
         optBtn.disabled = hasPending;
         optBtn.title = hasPending
           ? pendingReason
-          : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）';
+          : (wickOrderGain?.tooltipText ??
+            '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）');
+        if (!hasPending) {
+          optBtn.addEventListener('mouseenter', activateOptimizePreview);
+          optBtn.addEventListener('mouseleave', clearOptimizePreview);
+          optBtn.addEventListener('focusin', activateOptimizePreview);
+          optBtn.addEventListener('focusout', clearOptimizePreview);
+        }
         const steps = wickOrderOpt.moves;
+        const toastSuffix = wickOrderGain?.toastSuffix ?? '';
         optBtn.addEventListener('click', () => {
+          this.hoveredOptimizeWickOrder = false;
+          this.syncWickHoverPreview();
           this.setBossReadinessHoverAction(null);
           for (let i = 0; i < steps.length; i++) {
             const step = steps[i]!;
             this.callbacks.onReorderWicks?.(step.fromIndex, step.toIndex);
           }
-          this.setToast('已按同阶段「先加后乘」优化灯芯顺位');
+          this.setToast(`已按同阶段「先加后乘」优化灯芯顺位${toastSuffix}`);
         });
         orderBar.appendChild(optBtn);
       }
@@ -2558,6 +2663,7 @@ export class ShopUI {
           const sellWickAction: BossEveReadinessPreviewAction = { kind: 'sell_wick', slotIndex: idx };
           const activateSellPreview = () => {
             this.hoveredWickSlotIndex = null;
+            this.hoveredOptimizeWickOrder = false;
             this.hoveredSellWickSlotIndex = idx;
             this.syncWickHoverPreview();
             this.setEconomyHoverPreview(sellEconDelta);
@@ -3298,6 +3404,9 @@ export class ShopUI {
     this.recentlyUpgradedManuals.clear();
     this.hoveredWickSlotIndex = null;
     this.hoveredSellWickSlotIndex = null;
+    this.hoveredOptimizeWickOrder = false;
+    this.lastWickOrderOpt = null;
+    this.lastWickOrderGain = null;
     this.wickPreviewBannerEl = null;
     this.wickMountEl = null;
     this.prevEquippedWickIds = null;
