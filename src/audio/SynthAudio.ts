@@ -148,6 +148,7 @@ export class SynthAudio {
   private lastDualLanternClearerAt = -1;
   private lastFormationPlaceAt = -1;
   private lastFormationDetonateAt = -1;
+  private lastPillarBlockAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -834,6 +835,7 @@ export class SynthAudio {
     let sawLanternCounterBlast = false;
     let sawDualLanternBreaker = false;
     let sawDualLanternClearer = false;
+    let sawPillarBlock = false;
     let highestWeaponSwTier: WeaponTier = 1;
 
     for (let i = 0; i < shockwaves.length; i++) {
@@ -877,6 +879,8 @@ export class SynthAudio {
         sawDualLanternBreaker = true;
       } else if (sw.kind === 'dual_lantern_clearer') {
         sawDualLanternClearer = true;
+      } else if (sw.kind === 'pillar_block') {
+        sawPillarBlock = true;
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'inkstone_slam'
@@ -904,6 +908,7 @@ export class SynthAudio {
     if (sawLanternCounterBlast) this.playLanternCounterBlast();
     if (sawDualLanternBreaker) this.playDualLanternBreaker();
     if (sawDualLanternClearer) this.playDualLanternClearer();
+    if (sawPillarBlock) this.playPillarBlock();
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -1035,6 +1040,7 @@ export class SynthAudio {
     this.lastDualLanternClearerAt = -1;
     this.lastFormationPlaceAt = -1;
     this.lastFormationDetonateAt = -1;
+    this.lastPillarBlockAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -5045,6 +5051,60 @@ export class SynthAudio {
     }
   }
 
+  /** Crisp muted ink-stone thud when a carved pavilion lantern pillar blocks an enemy projectile. */
+  playPillarBlock(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastPillarBlockAt >= 0 &&
+      now >= this.lastPillarBlockAt &&
+      now - this.lastPillarBlockAt < 0.065
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.09, false)) return;
+    this.lastPillarBlockAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(255, now);
+    osc.frequency.exponentialRampToValueAtTime(112, now + 0.062);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.078, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.082);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(880, now);
+      bp.Q.setValueAtTime(2.2, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.036, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.042);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5119,6 +5179,7 @@ export class SynthAudio {
     this.lastDualLanternClearerAt = -1;
     this.lastFormationPlaceAt = -1;
     this.lastFormationDetonateAt = -1;
+    this.lastPillarBlockAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;

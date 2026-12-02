@@ -25,6 +25,7 @@ import {
   computeFormationCentroid,
   DEFAULT_FORMATION_CONFIG,
   getInkWellspringBonusInkDrops,
+  getTerrainMoveSpeedMult,
   INK_WELLSPRING_CAST_RANGE_PX,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
@@ -578,7 +579,7 @@ function formatClock(seconds: number): string {
 
 export class ArenaRenderer {
   private readonly scene: Phaser.Scene;
-  private readonly arena: ArenaConfig;
+  private arena: ArenaConfig;
   private readonly vfxRng = new SeededRng('inkwick-vfx-v3');
 
   // World layers
@@ -3066,6 +3067,63 @@ export class ArenaRenderer {
     }
   }
 
+  private static readonly STREAM_RIPPLE_ROWS: readonly number[] = [0.28, 0.52, 0.74];
+
+  /** Switch live arena configuration cleanly (e.g. courtyard <-> winding_pavilion across runs/replays). */
+  setArena(arena: ArenaConfig): void {
+    const prev = this.arena;
+    const sameLayout =
+      (prev.id ?? 'courtyard') === (arena.id ?? 'courtyard') &&
+      prev.width === arena.width &&
+      prev.height === arena.height &&
+      prev.wallInset === arena.wallInset &&
+      (prev.obstacles?.length ?? 0) === (arena.obstacles?.length ?? 0) &&
+      (prev.terrainZones?.length ?? 0) === (arena.terrainZones?.length ?? 0) &&
+      (prev.bridges?.length ?? 0) === (arena.bridges?.length ?? 0);
+    this.arena = arena;
+    if (sameLayout) return;
+
+    const cx = arena.width * 0.5;
+    const cy = arena.height * 0.5;
+    this.camAnchorX = cx;
+    this.camAnchorY = cy;
+    this.lastCameraTopMargin = -1;
+
+    if (typeof this.voidBg.setPosition === 'function') {
+      this.voidBg.setPosition(cx, cy);
+    }
+    if (typeof this.voidBg.setSize === 'function') {
+      this.voidBg.setSize(arena.width + 640, arena.height + 640);
+    }
+    if (typeof this.floorTile.setPosition === 'function') {
+      this.floorTile.setPosition(cx, cy);
+    }
+    if (typeof this.floorTile.setSize === 'function') {
+      this.floorTile.setSize(arena.width, arena.height);
+    }
+    if (typeof this.arenaVignette.setPosition === 'function') {
+      this.arenaVignette.setPosition(cx, cy);
+    }
+    if (typeof this.arenaVignette.setDisplaySize === 'function') {
+      this.arenaVignette.setDisplaySize(arena.width, arena.height);
+    }
+
+    this.courtyardBakedImage?.destroy();
+    this.courtyardBakedImage = null;
+    for (let i = 0; i < this.cornerLanterns.length; i++) {
+      this.cornerLanterns[i]!.glow.destroy();
+    }
+    this.cornerLanterns.length = 0;
+
+    if (typeof this.courtyardGraphics.setVisible === 'function') {
+      this.courtyardGraphics.setVisible(true);
+    }
+    this.drawCourtyardArchitecture();
+    this.createCornerLanterns();
+    this.bakeCourtyardArchitectureIfSupported();
+    this.syncCameraBounds();
+  }
+
   /** Synchronize all visual layers, spell VFX, camera, corner HUD, and optional interim hand HUD. */
   render(
     snapshot: CombatSnapshot,
@@ -3073,6 +3131,14 @@ export class ArenaRenderer {
     selectedCardIndices: readonly number[] = [],
     castPreview: ScoreBreakdown | null = null,
   ): void {
+    if (
+      snapshot.arena &&
+      ((snapshot.arena.id ?? 'courtyard') !== (this.arena.id ?? 'courtyard') ||
+        snapshot.arena.width !== this.arena.width ||
+        snapshot.arena.height !== this.arena.height)
+    ) {
+      this.setArena(snapshot.arena);
+    }
     const dt = Number.isFinite(deltaSec) ? clamp(deltaSec, 0, 0.1) : 0;
     this.renderTime += dt;
     this.lastSwarmEnemyCount = snapshot.enemies.length;
@@ -3329,6 +3395,108 @@ export class ArenaRenderer {
       );
     }
 
+    // Optional terrain channels (e.g. Winding Pavilion 「曲水浅滩」 — zero earcut, baked once!)
+    const terrainZones = this.arena.terrainZones;
+    if (terrainZones && terrainZones.length > 0) {
+      for (let i = 0; i < terrainZones.length; i++) {
+        const z = terrainZones[i]!;
+        // Soft watercolor wet-ink bank bleed
+        g.fillStyle(0x243d45, 0.13);
+        g.fillRect(z.x - 6, z.y - 6, z.width + 12, z.height + 12);
+        // Translucent pale-teal ink water fill
+        g.fillStyle(0x2b505a, 0.25);
+        g.fillRect(z.x, z.y, z.width, z.height);
+        // Deeper center current ribbon
+        g.fillStyle(0x1b3740, 0.18);
+        g.fillRect(z.x + 8, z.y + z.height * 0.26, z.width - 16, z.height * 0.48);
+        // Inner Xuan-paper water gleam line
+        g.lineStyle(1.4, 0xdce8e6, 0.34);
+        g.strokeRect(z.x + 4, z.y + 4, z.width - 8, z.height - 8);
+        // Carved ink-stone canal embankment curb
+        g.lineStyle(2.4, PALETTE.inkBlack, 0.58);
+        g.strokeRect(z.x, z.y, z.width, z.height);
+        // Subtle submerged ink-wash bank hash marks
+        g.lineStyle(1.1, 0x172b32, 0.24);
+        const stepX = 72;
+        for (let sx = z.x + 32; sx < z.x + z.width - 28; sx += stepX) {
+          g.lineBetween(sx, z.y + 10, sx + 22, z.y + 10);
+          g.lineBetween(sx + 14, z.y + z.height - 10, sx + 38, z.y + z.height - 10);
+        }
+      }
+    }
+
+    // Optional dry stone/cedar arch bridges spanning winding ink streams (zero earcut)
+    const bridges = this.arena.bridges;
+    if (bridges && bridges.length > 0) {
+      for (let i = 0; i < bridges.length; i++) {
+        const b = bridges[i]!;
+        // Water drop shadow beneath bridge
+        g.fillStyle(PALETTE.inkBlack, 0.2);
+        g.fillRect(b.x - 4, b.y + 4, b.width + 8, b.height);
+        // Warm dry dressed-stone bridge deck (unmistakably dry & full-speed!)
+        g.fillStyle(0xd9cdb6, 0.96);
+        g.fillRect(b.x, b.y, b.width, b.height);
+        g.fillStyle(0xe5dbc6, 0.72);
+        g.fillRect(b.x + 14, b.y + 4, b.width - 28, b.height - 8);
+        // Horizontal stone-slab joints
+        g.lineStyle(1.2, 0x5d5041, 0.34);
+        const plankCount = 5;
+        for (let pIdx = 1; pIdx < plankCount; pIdx++) {
+          const py = b.y + (b.height * pIdx) / plankCount;
+          g.lineBetween(b.x + 10, py, b.x + b.width - 10, py);
+        }
+        // Bold ink-black left & right balustrades + 4 gilded corner posts
+        g.fillStyle(PALETTE.inkBlack, 0.88);
+        g.fillRect(b.x, b.y, 10, b.height);
+        g.fillRect(b.x + b.width - 10, b.y, 10, b.height);
+        g.lineStyle(1.4, 0x6f604e, 0.65);
+        g.strokeRect(b.x, b.y, b.width, b.height);
+
+        const postSize = 14;
+        const posts = [
+          { px: b.x - 2, py: b.y - 2 },
+          { px: b.x + b.width - postSize + 2, py: b.y - 2 },
+          { px: b.x - 2, py: b.y + b.height - postSize + 2 },
+          { px: b.x + b.width - postSize + 2, py: b.y + b.height - postSize + 2 },
+        ];
+        for (let pi = 0; pi < posts.length; pi++) {
+          const pt = posts[pi]!;
+          g.fillStyle(PALETTE.inkBlack, 0.94);
+          g.fillRect(pt.px, pt.py, postSize, postSize);
+          g.fillStyle(PALETTE.lanternWarm, 0.9);
+          g.fillRect(pt.px + 4, pt.py + 4, postSize - 8, postSize - 8);
+        }
+      }
+    }
+
+    // Optional solid cover obstacles (e.g. Winding Pavilion 4 sculpted octagonal stone lantern pillars)
+    const obstacles = this.arena.obstacles;
+    if (obstacles && obstacles.length > 0) {
+      for (let i = 0; i < obstacles.length; i++) {
+        const obs = obstacles[i]!;
+        // Grounded offset ink-wash contact shadow
+        g.fillStyle(PALETTE.nightInk, 0.25);
+        this.fillDiscFast(g, obs.x + 6, obs.y + 8, obs.radius + 5, CIRCLE_LUT_12);
+        // Outer stepped octagonal stone plinth (matches collision radius exactly!)
+        g.fillStyle(0x3a342e, 0.96);
+        this.fillDiscFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
+        g.lineStyle(3.2, PALETTE.inkBlack, 0.95);
+        this.strokeRingFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
+        // Mid carved stone drum with pale bevel highlight
+        g.fillStyle(0x595046, 0.94);
+        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
+        g.lineStyle(1.4, 0x998e7c, 0.65);
+        this.strokeRingFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
+        // Inner bronze lantern housing & warm amber flame core
+        g.fillStyle(PALETTE.inkBlack, 0.94);
+        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.44, CIRCLE_LUT_8);
+        g.fillStyle(PALETTE.lanternWarm, 0.96);
+        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.28, CIRCLE_LUT_8);
+        g.fillStyle(0xfff5d8, 0.96);
+        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.14, CIRCLE_LUT_6);
+      }
+    }
+
     // Deep Night-Ink margin strictly OUTSIDE wallInset (keeps playable corners crisp & readable!)
     g.fillStyle(PALETTE.nightInk, 0.88);
     g.fillRect(0, 0, width, wallInset);
@@ -3418,6 +3586,27 @@ export class ArenaRenderer {
         baseScale: pos.scale,
       });
     }
+
+    // Add gentle flickering warm amber crown glows atop carved stone lantern pillars
+    const obstacles = this.arena.obstacles;
+    if (obstacles && obstacles.length > 0) {
+      for (let i = 0; i < obstacles.length; i++) {
+        const obs = obstacles[i]!;
+        const glow = this.scene.add
+          .image(obs.x, obs.y, TEXTURE_KEYS.LANTERN_GLOW)
+          .setDepth(5)
+          .setBlendMode(Phaser.BlendModes.ADD)
+          .setScale(1.55)
+          .setAlpha(0.34);
+        this.cornerLanterns.push({
+          x: obs.x,
+          y: obs.y,
+          glow,
+          phase: (positions.length + i) * 1.13,
+          baseScale: 1.55,
+        });
+      }
+    }
   }
 
   /**
@@ -3441,7 +3630,11 @@ export class ArenaRenderer {
     ) {
       return;
     }
-    const key = `courtyard_arch_${w}x${h}_${Math.round(wallInset)}`;
+    const mapKey = this.arena.id ?? 'courtyard';
+    const key =
+      mapKey === 'courtyard'
+        ? `courtyard_arch_${w}x${h}_${Math.round(wallInset)}`
+        : `courtyard_arch_${mapKey}_${w}x${h}_${Math.round(wallInset)}`;
     if (!this.scene.textures.exists(key)) {
       g.generateTexture(key, w, h);
     }
@@ -4691,6 +4884,11 @@ export class ArenaRenderer {
   ): void {
     const g = this.hazardGraphics;
     g.clear();
+
+    // 00. Subtle animated water-current ripples & player wading rings on Winding Pavilion (zero ops on courtyard; zero earcut)
+    if (this.arena.terrainZones && this.arena.terrainZones.length > 0) {
+      this.drawWindingStreamDynamic(g, player);
+    }
 
     // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
     if (night1Lantern) {
@@ -11867,6 +12065,76 @@ export class ArenaRenderer {
         this.strokeRingFast(g, sw.x, sw.y, curR * 0.68);
         break;
       }
+
+      case 'pillar_block': {
+        // Crisp ink-splatter & warm stone deflection ring when a stone pillar blocks an enemy projectile
+        g.lineStyle(2.6 * fade + 0.8, PALETTE.inkBlack, fade * 0.86);
+        this.strokeRingFast(g, sw.x, sw.y, curR, CIRCLE_LUT_12);
+        g.lineStyle(1.5 * fade + 0.4, PALETTE.lanternWarm, fade * 0.72);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.62, CIRCLE_LUT_12);
+        g.lineStyle(1.6 * fade + 0.4, PALETTE.inkBlack, fade * 0.78);
+        const rInner = curR * 0.45;
+        const rOuter = curR * 1.18;
+        const baseA = (sw.id % 8) * 0.39;
+        for (let k = 0; k < 4; k++) {
+          const a = baseA + k * (Math.PI * 0.5);
+          g.lineBetween(
+            sw.x + Math.cos(a) * rInner,
+            sw.y + Math.sin(a) * rInner,
+            sw.x + Math.cos(a) * rOuter,
+            sw.y + Math.sin(a) * rOuter,
+          );
+        }
+        break;
+      }
+    }
+  }
+
+  /** Animated pale-cyan ink-current streaks & player wading ripples on Winding Pavilion (zero earcut). */
+  private drawWindingStreamDynamic(
+    g: Phaser.GameObjects.Graphics,
+    player?: Readonly<PlayerState>,
+  ): void {
+    const zones = this.arena.terrainZones;
+    if (!zones || zones.length === 0) return;
+
+    const driftPhase = this.reduceScreenMotion ? 0 : this.renderTime * 28;
+    const rows = ArenaRenderer.STREAM_RIPPLE_ROWS;
+    g.lineStyle(1.3, 0xd8ebe8, 0.34);
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i]!;
+      for (let r = 0; r < rows.length; r++) {
+        const ry = z.y + z.height * rows[r]!;
+        const dir = i % 2 === 0 ? 1 : -1;
+        const span = z.width - 56;
+        if (span <= 24) continue;
+        for (let k = 0; k < 3; k++) {
+          const rawOff = (k * 175 + r * 52 + driftPhase * dir) % span;
+          const off = rawOff < 0 ? rawOff + span : rawOff;
+          const x0 = z.x + 14 + off;
+          const x1 = Math.min(z.x + z.width - 14, x0 + 34);
+          if (x1 > x0 + 8) {
+            g.lineBetween(x0, ry, x1, ry);
+          }
+        }
+      }
+    }
+
+    // Subtle concentric wading ripple at player's feet while walking in shallow ink water
+    if (
+      player &&
+      player.dashActiveTimer <= 0 &&
+      getTerrainMoveSpeedMult(player.x, player.y, this.arena) < 1
+    ) {
+      const pulse = this.reduceScreenMotion ? 0.5 : (this.renderTime * 1.8) % 1;
+      const r1 = player.radius + 4 + pulse * 14;
+      const alpha1 = (1 - pulse) * 0.45;
+      g.lineStyle(1.6, 0xdcece9, alpha1);
+      this.strokeRingFast(g, player.x, player.y, r1, CIRCLE_LUT_16);
+      const pulse2 = (pulse + 0.5) % 1;
+      const r2 = player.radius + 4 + pulse2 * 14;
+      g.lineStyle(1.2, 0x2b505a, (1 - pulse2) * 0.42);
+      this.strokeRingFast(g, player.x, player.y, r2, CIRCLE_LUT_16);
     }
   }
 
