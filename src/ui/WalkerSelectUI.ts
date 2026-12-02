@@ -14,6 +14,7 @@ import {
   buildWalkerSelectCards,
   clampLampRank,
   getCumulativeLampModifiers,
+  getExclusiveWicksForWalker,
   normalizeSeedInput,
   type DailyChallengeViewInfo,
   type LampRankModifierInfo,
@@ -24,6 +25,7 @@ import {
   createEl,
   createIconSpan,
   renderElementSvg,
+  renderFormationSvg,
   renderLanternSvg,
 } from './styles';
 
@@ -60,9 +62,9 @@ export interface WalkerSelectUICallbacks {
 }
 
 /**
- * 6 行者开局 + 灯阶 1–10 + 自定义种子 / 每日挑战选择界面（纯 DOM API 安全构建）：
+ * 7 行者开局 + 灯阶 1–10 + 自定义种子 / 每日挑战选择界面（纯 DOM API 安全构建）：
  * - 严格遵守 ART_UI_DIRECTION.md 色板与零危色装饰规范
- * - 清晰展示 6 位原创行者正向加成、核心代价、武器槽数与解锁条件
+ * - 清晰展示 7 位原创行者正向加成、核心代价、武器槽数、专属灯芯池与解锁条件
  * - 支持灯阶 1–10 累计挑战词条查阅、自定义种子输入与每日挑战全貌展示
  */
 export class WalkerSelectUI {
@@ -266,9 +268,12 @@ export class WalkerSelectUI {
 
       const head = createEl(doc, 'div', 'iw-walker-card-head');
       const nameWrap = createEl(doc, 'div', 'iw-walker-name-wrap');
-      const iconSvg = walker.signatureElement
-        ? renderElementSvg(walker.signatureElement, 20)
-        : renderLanternSvg(true, 20);
+      const iconSvg =
+        walker.id === 'formation_master'
+          ? renderFormationSvg(20)
+          : walker.signatureElement
+            ? renderElementSvg(walker.signatureElement, 20)
+            : renderLanternSvg(true, 20);
       nameWrap.append(
         createIconSpan(doc, iconSvg),
         createEl(doc, 'span', 'iw-walker-name', walker.name),
@@ -375,6 +380,11 @@ export class WalkerSelectUI {
         dailyCard.appendChild(freeTrialPill);
       }
 
+      const dailyExclusiveBox = this.buildExclusiveWicksBox(doc, daily.walkerId);
+      if (dailyExclusiveBox) {
+        dailyCard.appendChild(dailyExclusiveBox);
+      }
+
       const firstScoreText =
         daily.firstRunScore !== null ? String(daily.firstRunScore) : '未完赛';
       const bestScoreText = daily.bestScore !== null ? String(daily.bestScore) : '—';
@@ -431,6 +441,10 @@ export class WalkerSelectUI {
     selectedDesc.style.color = '#D8CEBC';
     selectedDesc.style.marginTop = '3px';
     selectedHead.append(selectedTitle, selectedDesc);
+    const exclusiveWicksBox = this.buildExclusiveWicksBox(doc, activeVm.walker.id);
+    if (exclusiveWicksBox) {
+      selectedHead.appendChild(exclusiveWicksBox);
+    }
 
     // 起始牌组选择器（标准 40 张 vs 成就解锁 32 张蜡印残帙）
     const deckCards = buildStarterDeckSelectCards(state.unlockedDeckIds, this.selectedDeckId);
@@ -570,6 +584,41 @@ export class WalkerSelectUI {
       seedBox,
       startBtn,
     );
+  }
+
+  private buildExclusiveWicksBox(
+    doc: Document,
+    walkerId: WalkerId,
+  ): HTMLDivElement | null {
+    const exclusiveWicks = getExclusiveWicksForWalker(walkerId);
+    if (exclusiveWicks.length === 0) {
+      return null;
+    }
+
+    const box = createEl(doc, 'div', 'iw-walker-exclusive-box');
+    const head = createEl(doc, 'div', 'iw-walker-exclusive-head');
+    head.append(
+      createEl(doc, 'span', undefined, `✦ 专属灯芯池（${exclusiveWicks.length} 枚 · 夜市独享）`),
+      createEl(doc, 'span', 'iw-walker-exclusive-sub', '悬停看完整效果'),
+    );
+    const grid = createEl(doc, 'div', 'iw-walker-exclusive-grid');
+    for (const item of exclusiveWicks) {
+      const pill = createEl(doc, 'div', 'iw-walker-exclusive-pill');
+      pill.style.setProperty('--ew-accent', item.accentColor);
+      pill.title = item.tooltipText;
+      const nameRow = createEl(doc, 'div', 'iw-walker-exclusive-name-row');
+      nameRow.append(
+        createEl(doc, 'span', 'iw-walker-exclusive-name', item.name),
+        createEl(doc, 'span', 'iw-walker-exclusive-rarity', item.rarityLabel),
+      );
+      pill.append(
+        nameRow,
+        createEl(doc, 'div', 'iw-walker-exclusive-effect', item.shortEffect),
+      );
+      grid.appendChild(pill);
+    }
+    box.append(head, grid);
+    return box;
   }
 
   private buildLampModifierList(

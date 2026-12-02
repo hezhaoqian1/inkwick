@@ -171,6 +171,18 @@ export function renderLanternSvg(active: boolean, size = 18): string {
   </svg>`;
 }
 
+/** 阵图师专属八角罗盘三才墨阵 SVG（松玉青，零红橙危色） */
+export function renderFormationSvg(size = 20): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <polygon points="10,2 15.6,4.4 18,10 15.6,15.6 10,18 4.4,15.6 2,10 4.4,4.4" fill="#1C4F46" stroke="#52C4A8" stroke-width="1.25"/>
+    <polygon points="10,4.6 14.8,13.6 5.2,13.6" fill="rgba(82,196,168,0.28)" stroke="#D9F6ED" stroke-width="1.15" stroke-linejoin="round"/>
+    <circle cx="10" cy="4.6" r="1.45" fill="#F2B35B"/>
+    <circle cx="14.8" cy="13.6" r="1.45" fill="#F2B35B"/>
+    <circle cx="5.2" cy="13.6" r="1.45" fill="#F2B35B"/>
+    <circle cx="10" cy="10.6" r="1.2" fill="#D9F6ED"/>
+  </svg>`;
+}
+
 /** 墨滴货币 SVG（小而亮的黑色水滴带暖光高光） */
 export function renderInkDropSvg(size = 16): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
