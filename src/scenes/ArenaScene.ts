@@ -1532,6 +1532,8 @@ export class ArenaScene extends Phaser.Scene {
   private lastOverlayDashCharges = -1;
   private lastOverlayWicksLen = -1;
   private lastOverlayBossActive: boolean | null = null;
+  private lastOverlayFormationNodes = 0;
+  private lastOverlayFormationEnemies = 0;
   private lastOverlayOnboardingHandHidden: boolean | null = null;
   private lastOverlayOnboardingWickHidden: boolean | null = null;
   private lastOverlayRemainingWholeSec = -1;
@@ -2988,6 +2990,9 @@ export class ArenaScene extends Phaser.Scene {
       snap.player.dashCharges !== this.lastOverlayDashCharges ||
       snap.wicks.length !== this.lastOverlayWicksLen ||
       hasActiveBoss !== this.lastOverlayBossActive ||
+      (snap.formationNodes?.length ?? 0) !== this.lastOverlayFormationNodes ||
+      ((snap.formationNodes?.length ?? 0) > 0 &&
+        (snap.formationEnemyCount ?? 0) !== this.lastOverlayFormationEnemies) ||
       this.onboardingHandHidden !== this.lastOverlayOnboardingHandHidden ||
       this.onboardingWickBarHidden !== this.lastOverlayOnboardingWickHidden ||
       remainingWholeSec !== this.lastOverlayRemainingWholeSec;
@@ -3026,6 +3031,9 @@ export class ArenaScene extends Phaser.Scene {
     this.lastOverlayDashCharges = snap.player.dashCharges;
     this.lastOverlayWicksLen = snap.wicks.length;
     this.lastOverlayBossActive = hasActiveBoss;
+    this.lastOverlayFormationNodes = snap.formationNodes?.length ?? 0;
+    this.lastOverlayFormationEnemies =
+      this.lastOverlayFormationNodes > 0 ? (snap.formationEnemyCount ?? 0) : 0;
     this.lastOverlayOnboardingHandHidden = this.onboardingHandHidden;
     this.lastOverlayOnboardingWickHidden = this.onboardingWickBarHidden;
     this.lastOverlayRemainingWholeSec = remainingWholeSec;
@@ -3186,6 +3194,12 @@ export class ArenaScene extends Phaser.Scene {
         ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
         nightNumber: snap.night,
         isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
+        ...(snap.formationNodes && snap.formationNodes.length > 0
+          ? {
+              activeFormationNodes: snap.formationNodes.length,
+              enemiesInsideFormation: snap.formationEnemyCount ?? 0,
+            }
+          : {}),
         deckCards: this.sim.getDeck(),
         interactive:
           !this.replayPlayer &&

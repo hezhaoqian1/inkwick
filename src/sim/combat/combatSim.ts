@@ -3,6 +3,7 @@ import {
   ELEMENT_META,
   FUSION_META,
   HAND_BASE_STATS,
+  isWickAllowedForWalker,
   SECTS,
   WALKERS_BY_ID,
   WICKS,
@@ -1395,6 +1396,7 @@ export class CombatSim {
     let candidateCount = 0;
     for (let i = 0; i < WICKS.length; i++) {
       const candidate = WICKS[i];
+      if (!isWickAllowedForWalker(candidate, this.player.walkerId)) continue;
       const isDual =
         candidate.secondarySect !== undefined &&
         candidate.secondarySect !== candidate.sect;
@@ -1417,6 +1419,7 @@ export class CombatSim {
       candidateCount === WICKS.length
         ? WICKS
         : WICKS.filter((w) => {
+            if (!isWickAllowedForWalker(w, this.player.walkerId)) return false;
             const isDual =
               w.secondarySect !== undefined && w.secondarySect !== w.sect;
             if (twinCapReached && isDual) return false;
@@ -2448,7 +2451,7 @@ export class CombatSim {
   }
 
   private isFormationMaster(): boolean {
-    return (this.player.walkerId as string) === 'formation_master';
+    return this.player.walkerId === 'formation_master';
   }
 
   getSnapshot(): CombatSnapshot {
@@ -3171,6 +3174,7 @@ export class CombatSim {
     const p = this.player;
     const missingHpPct =
       p.maxHp > 0 ? clamp((1 - p.hp / p.maxHp) * 100, 0, 100) : 0;
+    const activeFormationNodes = this.formationState.nodes.length;
     return {
       night: this.night,
       inkDrops: this.inkDrops,
@@ -3182,6 +3186,15 @@ export class CombatSim {
       dashesRecently: this.dashHistoryTicks.length,
       thunderChainsContext: this.recentThunderChains,
       missingHpPct,
+      ...(activeFormationNodes > 0
+        ? {
+            activeFormationNodes,
+            enemiesInsideFormation: countEnemiesInFormation(
+              this.enemies,
+              this.formationState.nodes,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -3332,6 +3345,14 @@ export class CombatSim {
 
     const triggers = 1 + Math.max(0, breakdown.retriggerCount);
     const isMadeHandSpell = breakdown.handType !== 'high_card';
+    // Capture enclosed formation targets BEFORE the main spell lands so overkilling
+    // encircled enemies with the primary cast still credits `formation_detonated` & 八卦走马灯!
+    const preCastFormationEnemies =
+      this.isFormationMaster() &&
+      isMadeHandSpell &&
+      this.formationState.nodes.length > 0
+        ? countEnemiesInFormation(this.enemies, this.formationState.nodes)
+        : 0;
     let totalLifestealDamage = 0;
     let maxThunderHopsThisCast = -1;
 
@@ -3904,6 +3925,7 @@ export class CombatSim {
           p.stats.critChance + critBonus,
           frozenMult,
           shadowOvercritKeystone,
+          preCastFormationEnemies,
         );
       }
     } finally {
@@ -3937,16 +3959,14 @@ export class CombatSim {
     critChance: number,
     frozenMult: number,
     shadowOvercritKeystone: boolean,
+    preCastFormationEnemies = 0,
   ): number {
     const nodes = this.formationState.nodes;
     const nodeCount = nodes.length;
     if (nodeCount <= 0) return 0;
 
-    const extMods = breakdown.spellModifiers as
-      | Readonly<{ formationDetonateBonusMult?: number; formationKeepNodes?: number }>
-      | undefined;
-    const bonusMult = extMods?.formationDetonateBonusMult ?? 0;
-    const keepNodes = extMods?.formationKeepNodes ?? 0;
+    const bonusMult = breakdown.spellModifiers?.formationDetonateBonusMult ?? 0;
+    const keepNodes = breakdown.spellModifiers?.formationKeepNodes ?? 0;
     const detMult = computeFormationDetonateDamageMult(nodeCount, bonusMult);
     if (detMult <= 0) return 0;
 
@@ -3998,6 +4018,8 @@ export class CombatSim {
       hits.length = 0;
     }
 
+    const effectiveEnemiesHit = Math.max(enemiesHit, preCastFormationEnemies);
+
     if (this.formationDetonations.length >= 6) {
       this.formationDetonations.shift();
     }
@@ -4007,10 +4029,22 @@ export class CombatSim {
       centroidX: centroid.x,
       centroidY: centroid.y,
       element: elem,
-      enemiesHit,
+      enemiesHit: effectiveEnemiesHit,
       timer: 0.42,
       duration: 0.42,
     });
+
+    const detEv: SimEvent = {
+      type: 'formation_detonated',
+      tick: this.tick,
+      nodeCount,
+      enemiesHit: effectiveEnemiesHit,
+      x: centroid.x,
+      y: centroid.y,
+      element: elem,
+    };
+    this.events.emit(detEv);
+    this.forwardCombatEventToCards(detEv);
 
     return totalDealt;
   }
