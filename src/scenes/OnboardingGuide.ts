@@ -1099,9 +1099,10 @@ const ONBOARDING_SLIP_CSS = `
 /* 战中按 Tab 查阅构筑速览时同步暂停战斗的轻量宣纸暂停提示条 */
 .iw-build-pause-pill {
   position: absolute;
-  top: 14px;
+  top: var(--iw-pause-pill-top, 14px);
   left: 50%;
   transform: translateX(-50%);
+  transition: top 140ms ease;
   z-index: 26;
   pointer-events: none;
   display: none;

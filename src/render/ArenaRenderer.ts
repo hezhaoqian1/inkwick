@@ -470,6 +470,11 @@ export class ArenaRenderer {
   private bossOffscreenVisible = false;
   private bossOffscreenPosX = 0;
   private bossOffscreenPosY = 0;
+  private readonly bossPointerGraphics: Phaser.GameObjects.Graphics;
+  private readonly bossPointerLabel: Phaser.GameObjects.Text;
+  private bossPointerVisible = false;
+  private bossPointerPosX = 0;
+  private bossPointerPosY = 0;
   private lastBossX = 0;
   private lastBossY = 0;
   private hasLastBossPos = false;
@@ -594,6 +599,8 @@ export class ArenaRenderer {
   // Camera, Feel & Accessibility toggles
   private camAnchorX: number;
   private camAnchorY: number;
+  private bossCamLeadX = 0;
+  private bossCamLeadY = 0;
   private camKickX = 0;
   private camKickY = 0;
   private trauma = 0;
@@ -838,6 +845,30 @@ export class ArenaRenderer {
       .graphics()
       .setScrollFactor(0)
       .setDepth(36)
+      .setVisible(false);
+
+    // Independent Boss edge/top-HUD-occlusion directional pointer + pill label (depth 21 / 21.1, zero earcut)
+    this.bossPointerGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(21)
+      .setVisible(false);
+    this.bossPointerLabel = scene.add
+      .text(0, 0, '灯魔', {
+        fontFamily: FONT_SERIF,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#FFE6A8',
+        backgroundColor: 'rgba(26, 23, 20, 0.88)',
+        padding: { left: 6, right: 6, top: 2, bottom: 2 },
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 2,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setDepth(21.1)
       .setVisible(false);
 
     // Non-blocking calligraphic phase-transition banner positioned safely below top Boss HP bar
@@ -1333,6 +1364,8 @@ export class ArenaRenderer {
     this.trauma = 0;
     this.camKickX = 0;
     this.camKickY = 0;
+    this.bossCamLeadX = 0;
+    this.bossCamLeadY = 0;
     this.bossHudShakeTimer = 0;
     this.bossHudShakeAmp = 0;
   }
@@ -1756,6 +1789,7 @@ export class ArenaRenderer {
     this.bossOffscreenVisible = false;
     this.bossOffscreenPosX = 0;
     this.bossOffscreenPosY = 0;
+    this.hideBossPointer();
     this.hasLastBossPos = false;
     this.lastBossEnemyId = -1;
     this.paperJudgeEntranceSeenId = -1;
@@ -1911,6 +1945,8 @@ export class ArenaRenderer {
 
     this.camAnchorX = playerX;
     this.camAnchorY = playerY;
+    this.bossCamLeadX = 0;
+    this.bossCamLeadY = 0;
     this.syncCameraBounds();
     this.applyCameraPosition(0);
   }
@@ -2636,7 +2672,7 @@ export class ArenaRenderer {
     selectedCardIndices: readonly number[] = [],
     castPreview: ScoreBreakdown | null = null,
   ): void {
-    const dt = clamp(deltaSec, 0, 0.1);
+    const dt = Number.isFinite(deltaSec) ? clamp(deltaSec, 0, 0.1) : 0;
     this.renderTime += dt;
 
     const lowHpFeel = resolveLowHpFeelInto(
@@ -2683,8 +2719,32 @@ export class ArenaRenderer {
     this.updateVfxPools(dt);
     const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
     this.bossHudActive = activeBoss !== null && activeBoss.hp > 0;
+    let activeBossEntity: EnemyEntity | null = null;
+    if (this.bossHudActive && activeBoss) {
+      for (let i = 0; i < snapshot.enemies.length; i++) {
+        const e = snapshot.enemies[i];
+        if (e.id === activeBoss.enemyId && e.hp > 0) {
+          activeBossEntity = e;
+          break;
+        }
+      }
+      if (!activeBossEntity) {
+        for (let i = 0; i < snapshot.enemies.length; i++) {
+          const e = snapshot.enemies[i];
+          if (e.isBoss && e.hp > 0) {
+            activeBossEntity = e;
+            break;
+          }
+        }
+      }
+    }
     this.syncCameraBounds();
-    this.updateCamera(snapshot.player, dt);
+    this.updateCamera(
+      snapshot.player,
+      dt,
+      activeBossEntity,
+      snapshot.wicks.length > 0,
+    );
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
     this.syncMidgameDualLanternLabels(snapshot);
@@ -2702,8 +2762,9 @@ export class ArenaRenderer {
       this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     }
     this.updateNightBanner(snapshot);
-    // Run offscreen compass AFTER Boss Phase Banner & Night Banner so northClearanceY clears both on frame 1
+    // Run offscreen compass & top-HUD occlusion pointer AFTER Boss Phase Banner & Night Banner so north clearance is exact on frame 1
     this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
+    this.updateBossPointer(activeBoss, activeBossEntity, snapshot.wicks.length > 0);
     this.updateOverlayBanner(snapshot);
   }
 
@@ -2724,6 +2785,8 @@ export class ArenaRenderer {
     this.bossPavilionGraphics.destroy();
     this.bossInkSeaGraphics.destroy();
     this.bossOffscreenGraphics.destroy();
+    this.bossPointerGraphics.destroy();
+    this.bossPointerLabel.destroy();
     this.bossPhaseBannerGraphics.destroy();
     this.bossPhaseBannerTitleText.destroy();
     this.bossPhaseBannerSubText.destroy();
@@ -11289,17 +11352,94 @@ export class ArenaRenderer {
     }
   }
 
-  private updateCamera(player: Readonly<PlayerState>, dt: number): void {
-    const smooth = 1 - Math.exp(-8.5 * dt);
-    this.camAnchorX += (player.x - this.camAnchorX) * smooth;
-    this.camAnchorY += (player.y - this.camAnchorY) * smooth;
+  private updateCamera(
+    player: Readonly<PlayerState>,
+    dt: number,
+    bossEntity: Readonly<EnemyEntity> | null = null,
+    hasWicks = false,
+  ): void {
+    const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 0;
+    if (!Number.isFinite(this.camAnchorX)) {
+      this.camAnchorX = this.arena.width * 0.5;
+    }
+    if (!Number.isFinite(this.camAnchorY)) {
+      this.camAnchorY = this.arena.height * 0.5;
+    }
+    const playerPosFinite =
+      Number.isFinite(player.x) && Number.isFinite(player.y);
+    if (playerPosFinite) {
+      const smooth = 1 - Math.exp(-8.5 * safeDt);
+      this.camAnchorX += (player.x - this.camAnchorX) * smooth;
+      this.camAnchorY += (player.y - this.camAnchorY) * smooth;
+    }
+
+    const motionReduced = this.isMotionReduced();
+    let targetLeadX = 0;
+    let targetLeadY = 0;
+    if (
+      bossEntity &&
+      bossEntity.hp > 0 &&
+      !motionReduced &&
+      playerPosFinite &&
+      Number.isFinite(bossEntity.x) &&
+      Number.isFinite(bossEntity.y) &&
+      Number.isFinite(bossEntity.radius)
+    ) {
+      const cam = this.scene.cameras?.main;
+      const viewH =
+        cam && Number.isFinite(cam.height) && cam.height > 0 ? cam.height : 720;
+      const bossHudTopY =
+        this.externalBossHudTopY !== null &&
+        Number.isFinite(this.externalBossHudTopY)
+          ? this.externalBossHudTopY
+          : hasWicks
+            ? 134
+            : 104;
+      const bossHudBottomY = bossHudTopY + 44 + 14;
+
+      const dx = bossEntity.x - player.x;
+      const dy = bossEntity.y - player.y;
+      targetLeadX = clamp(dx * 0.22, -110, 110);
+
+      const basePlayerScreenY = viewH * 0.5 - CAMERA_PLAYER_OFFSET_Y;
+      const rawBossCenterY = basePlayerScreenY + dy;
+      const blendLeadY = clamp(dy * 0.36, -156, 72);
+      if (dy < 0 && rawBossCenterY - bossEntity.radius * 0.55 < bossHudBottomY) {
+        const clearHudLeadY =
+          rawBossCenterY - bossEntity.radius * 0.55 - bossHudBottomY;
+        targetLeadY = clamp(Math.min(blendLeadY, clearHudLeadY), -156, 72);
+      } else {
+        targetLeadY = blendLeadY;
+      }
+      if (!Number.isFinite(targetLeadX)) targetLeadX = 0;
+      if (!Number.isFinite(targetLeadY)) targetLeadY = 0;
+    }
+
+    if (motionReduced) {
+      this.bossCamLeadX = 0;
+      this.bossCamLeadY = 0;
+    } else {
+      if (!Number.isFinite(this.bossCamLeadX)) this.bossCamLeadX = 0;
+      if (!Number.isFinite(this.bossCamLeadY)) this.bossCamLeadY = 0;
+      const leadSmooth = 1 - Math.exp(-5.5 * safeDt);
+      this.bossCamLeadX += (targetLeadX - this.bossCamLeadX) * leadSmooth;
+      this.bossCamLeadY += (targetLeadY - this.bossCamLeadY) * leadSmooth;
+      if (!Number.isFinite(this.bossCamLeadX)) this.bossCamLeadX = 0;
+      if (!Number.isFinite(this.bossCamLeadY)) this.bossCamLeadY = 0;
+      if (targetLeadX === 0 && Math.abs(this.bossCamLeadX) < 0.05) {
+        this.bossCamLeadX = 0;
+      }
+      if (targetLeadY === 0 && Math.abs(this.bossCamLeadY) < 0.05) {
+        this.bossCamLeadY = 0;
+      }
+    }
 
     if (this.trauma > 0) {
-      this.trauma = Math.max(0, this.trauma - dt * 1.9);
+      this.trauma = Math.max(0, this.trauma - safeDt * 1.9);
     }
 
     if (this.camKickX !== 0 || this.camKickY !== 0) {
-      const kickDecay = Math.exp(-18 * dt);
+      const kickDecay = Math.exp(-18 * safeDt);
       this.camKickX *= kickDecay;
       this.camKickY *= kickDecay;
       if (Math.abs(this.camKickX) < 0.05) this.camKickX = 0;
@@ -11334,8 +11474,8 @@ export class ArenaRenderer {
     const viewW = cam.width;
     const viewH = cam.height;
 
-    let cx = this.camAnchorX;
-    let cy = this.camAnchorY + CAMERA_PLAYER_OFFSET_Y;
+    let cx = this.camAnchorX + this.bossCamLeadX;
+    let cy = this.camAnchorY + CAMERA_PLAYER_OFFSET_Y + this.bossCamLeadY;
 
     const halfW = viewW * 0.5;
     const halfH = viewH * 0.5;
@@ -12571,6 +12711,186 @@ export class ArenaRenderer {
     g.lineTo(rightX, rightY);
     g.closePath();
     g.strokePath();
+  }
+
+  private hideBossPointer(): void {
+    if (
+      this.bossPointerVisible ||
+      this.bossPointerGraphics.visible ||
+      this.bossPointerLabel.visible
+    ) {
+      this.bossPointerGraphics.clear().setVisible(false);
+      this.bossPointerLabel.setVisible(false);
+      this.bossPointerVisible = false;
+    }
+    this.bossPointerPosX = 0;
+    this.bossPointerPosY = 0;
+  }
+
+  /**
+   * Independent Boss edge / top-HUD-occlusion directional pointer + 「灯魔」 pill label
+   * (depth 21 / 21.1, strictly zero earcut, never touches bossHudBarGraphics or hazardGraphics).
+   * Strictly mutually exclusive with `bossOffscreenGraphics` so far-offscreen Bosses never draw double arrows.
+   */
+  private updateBossPointer(
+    boss: BossStateSnapshot | null,
+    bossEntity: Readonly<EnemyEntity> | null,
+    hasWicks: boolean,
+  ): void {
+    if (
+      !boss ||
+      boss.hp <= 0 ||
+      !bossEntity ||
+      bossEntity.hp <= 0 ||
+      this.bossOffscreenVisible ||
+      !Number.isFinite(bossEntity.x) ||
+      !Number.isFinite(bossEntity.y) ||
+      !Number.isFinite(bossEntity.radius)
+    ) {
+      this.hideBossPointer();
+      return;
+    }
+
+    const cam = this.scene.cameras?.main;
+    if (
+      !cam ||
+      !Number.isFinite(cam.width) ||
+      !Number.isFinite(cam.height) ||
+      !Number.isFinite(cam.scrollX) ||
+      !Number.isFinite(cam.scrollY) ||
+      !Number.isFinite(cam.zoom) ||
+      cam.width <= 0 ||
+      cam.height <= 0 ||
+      cam.zoom <= 0
+    ) {
+      this.hideBossPointer();
+      return;
+    }
+
+    const viewW = cam.width;
+    const viewH = cam.height;
+    const zoom = cam.zoom;
+    const halfViewW = viewW * 0.5;
+    const halfViewH = viewH * 0.5;
+    const sx = (bossEntity.x - cam.scrollX - halfViewW) * zoom + halfViewW;
+    const sy = (bossEntity.y - cam.scrollY - halfViewH) * zoom + halfViewH;
+    const br = Math.max(0, bossEntity.radius) * zoom;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(br)) {
+      this.hideBossPointer();
+      return;
+    }
+
+    const bossHudTopY =
+      this.externalBossHudTopY !== null &&
+      Number.isFinite(this.externalBossHudTopY)
+        ? this.externalBossHudTopY
+        : hasWicks
+          ? 134
+          : 104;
+    const bossHudBottomY = bossHudTopY + 44 + 14;
+
+    const isOutsideSafeView =
+      sy - br * 0.35 < bossHudBottomY - 6 ||
+      sx < 36 ||
+      sx > viewW - 36 ||
+      sy > viewH - 172;
+
+    if (!isOutsideSafeView || this.bossOffscreenVisible) {
+      this.hideBossPointer();
+      return;
+    }
+
+    // Outermost visual reach of chevron tip (18px) + diamond radius (3.8px) = 21.8px;
+    // pad safeMinY / safeMaxY by 24px so arrow tip NEVER intrudes into bossHudBottomY or bottom hand dock.
+    const tipDistScreen = 18;
+    const tipDiamondScreen = 3.8;
+    const tipMarginScreen = Math.ceil(tipDistScreen + tipDiamondScreen) + 2; // 24px
+    const bottomSafeY = viewH - 186;
+
+    const safeMinX = 48;
+    const safeMaxX = Math.max(safeMinX + 40, viewW - 48);
+    const bannerSafeMinY = this.nightBannerContainer.visible
+      ? Math.min(viewH * 0.46, bossHudTopY + 138)
+      : this.bossPhaseBannerVisible || boss.phaseTransitionTimer > 0
+        ? Math.min(viewH * 0.45, bossHudTopY + 128)
+        : 0;
+    const safeMinY = Math.max(bossHudBottomY + tipMarginScreen, bannerSafeMinY, 146);
+    const safeMaxY = Math.max(safeMinY + 40, Math.min(viewH - 216, bottomSafeY - tipMarginScreen));
+
+    const cx = (safeMinX + safeMaxX) * 0.5;
+    const cy = (safeMinY + safeMaxY) * 0.5;
+    const dx = sx - cx;
+    const dy = sy - cy;
+    const dist = Math.hypot(dx, dy);
+    const nx = dist > 1e-4 ? dx / dist : 0;
+    const ny = dist > 1e-4 ? dy / dist : -1;
+
+    const halfW = (safeMaxX - safeMinX) * 0.5;
+    const halfH = (safeMaxY - safeMinY) * 0.5;
+    const tx = Math.abs(nx) > 1e-5 ? halfW / Math.abs(nx) : Number.POSITIVE_INFINITY;
+    const ty = Math.abs(ny) > 1e-5 ? halfH / Math.abs(ny) : Number.POSITIVE_INFINITY;
+    const scaleT = Math.min(tx, ty);
+
+    this.bossPointerPosX = clamp(cx + nx * scaleT, safeMinX, safeMaxX);
+    this.bossPointerPosY = clamp(cy + ny * scaleT, safeMinY, safeMaxY);
+    this.bossPointerVisible = true;
+
+    const invZoom = 1 / zoom;
+    const drawX =
+      zoom === 1
+        ? this.bossPointerPosX
+        : (this.bossPointerPosX - halfViewW) * invZoom + halfViewW;
+    const drawY =
+      zoom === 1
+        ? this.bossPointerPosY
+        : (this.bossPointerPosY - halfViewH) * invZoom + halfViewH;
+
+    const pulse = this.isMotionReduced()
+      ? 0.9
+      : 0.78 + 0.22 * Math.sin(this.renderTime * 10);
+
+    const g = this.bossPointerGraphics;
+    g.clear().setVisible(true);
+
+    const perpX = -ny;
+    const perpY = nx;
+
+    // Crisp ink-gold + vermilion directional chevron + diamond tip (lineBetween + fillDiamondFast, zero earcut)
+    const tipDist = tipDistScreen * invZoom;
+    const wingBack = 5 * invZoom;
+    const wingSpan = 8.5 * invZoom;
+    const tipX = drawX + nx * tipDist;
+    const tipY = drawY + ny * tipDist;
+    const backX = drawX + nx * wingBack;
+    const backY = drawY + ny * wingBack;
+
+    g.lineStyle(3.6 * invZoom, PALETTE.nightInk, 0.88);
+    g.lineBetween(tipX, tipY, backX + perpX * wingSpan, backY + perpY * wingSpan);
+    g.lineBetween(tipX, tipY, backX - perpX * wingSpan, backY - perpY * wingSpan);
+
+    g.lineStyle(2.2 * invZoom, PALETTE.lanternWarm, pulse);
+    g.lineBetween(tipX, tipY, backX + perpX * wingSpan, backY + perpY * wingSpan);
+    g.lineBetween(tipX, tipY, backX - perpX * wingSpan, backY - perpY * wingSpan);
+
+    g.fillStyle(DANGER_VERMILION, pulse);
+    this.fillDiamondFast(g, tipX, tipY, tipDiamondScreen * invZoom);
+    g.fillStyle(0xffe6a8, 0.96);
+    this.fillDiamondFast(g, tipX, tipY, 1.9 * invZoom);
+
+    // Compact 「灯魔」 pill tucked cleanly inward from the pointer & scaled consistently at any cam.zoom
+    const labelInward = 22;
+    const labelX = clamp(this.bossPointerPosX - nx * labelInward, safeMinX + 24, safeMaxX - 24);
+    const labelY = clamp(this.bossPointerPosY - ny * labelInward, safeMinY + 14, safeMaxY - 14);
+    const drawLabelX =
+      zoom === 1 ? labelX : (labelX - halfViewW) * invZoom + halfViewW;
+    const drawLabelY =
+      zoom === 1 ? labelY : (labelY - halfViewH) * invZoom + halfViewH;
+
+    this.bossPointerLabel
+      .setPosition(drawLabelX, drawLabelY)
+      .setScale(invZoom)
+      .setAlpha(pulse)
+      .setVisible(true);
   }
 
   /**

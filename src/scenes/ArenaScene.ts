@@ -584,6 +584,8 @@ export interface OverlayRectPlanInput {
   readonly handVisibleInCombat: boolean;
   readonly hasActiveBoss: boolean;
   readonly hasWicks: boolean;
+  readonly buildDrawerOpen?: boolean;
+  readonly wickBarHidden?: boolean;
   readonly viewportRectsDirty: boolean;
   readonly dockRectDirty: boolean;
   readonly wickRectDirty: boolean;
@@ -613,7 +615,9 @@ export function planOverlayRectMeasurements(
   input: OverlayRectPlanInput,
 ): OverlayRectMeasurementPlan {
   const needsWickRect =
-    input.inActiveCombat && (input.hasActiveBoss || input.hasWicks);
+    input.inActiveCombat &&
+    input.wickBarHidden !== true &&
+    (input.hasActiveBoss || input.hasWicks || input.buildDrawerOpen === true);
   const needsCanvasRect = input.handVisibleInCombat || needsWickRect;
   const dockSettling = input.dockRevealSettleTimer > 0;
 
@@ -638,6 +642,47 @@ export function planOverlayRectMeasurements(
     measureWick:
       needsWickRect && (input.wickRectDirty || !input.hasCachedWickRect),
   };
+}
+
+export interface BuildPausePillTopInput {
+  readonly wickBarHidden: boolean;
+  readonly wickBottomGameY: number | null;
+  readonly hasActiveBoss: boolean;
+  readonly hasWicks: boolean;
+}
+
+/**
+ * Pure vertical clearance calculator for `.iw-build-pause-pill` (`--iw-pause-pill-top`)
+ * when `[Tab]` opens the in-combat build drawer:
+ * - Hidden top wick rack (Night 1 0-wick onboarding): returns `null` (CSS falls back to `14px`).
+ * - Measured finite `wickBottomGameY > 0`: places pill `8px` below the wick rack / sect strip,
+ *   plus an extra `52px` (`44px` Boss HP bar + `8px` gap) when a live Boss HP bar is active.
+ * - Missing/non-finite first-frame `wickBottomGameY`: returns safe non-overlapping fallback
+ *   (`190` with active Boss, `140` with wicks, `108` with 0-wick visible rack) so frame 1 never flashes at `14px`.
+ */
+export function computeBuildPausePillTopPx(
+  input: BuildPausePillTopInput,
+): number | null {
+  if (input.wickBarHidden) {
+    return null;
+  }
+  if (
+    input.wickBottomGameY !== null &&
+    Number.isFinite(input.wickBottomGameY) &&
+    input.wickBottomGameY > 0
+  ) {
+    const wickClearY = input.wickBottomGameY + 8;
+    if (input.hasActiveBoss) {
+      // ArenaRenderer.setBossHudTopY clamps Boss HP bar top to >= 104px (height 44px)
+      const bossHudTopY = Math.max(104, wickClearY);
+      return Math.min(480, Math.round(bossHudTopY + 44 + 8));
+    }
+    return Math.min(480, Math.max(14, Math.round(wickClearY)));
+  }
+  if (input.hasActiveBoss) {
+    return 190;
+  }
+  return input.hasWicks ? 140 : 108;
 }
 
 export interface WickLayoutFingerprint {
@@ -1369,6 +1414,7 @@ export class ArenaScene extends Phaser.Scene {
   private wickLayoutFingerprint: WickLayoutFingerprint =
     createWickLayoutFingerprint();
   private lastAppliedOnboardingTopPx: number | null = null;
+  private lastAppliedPausePillTopPx: number | null = null;
   private handThreatOccluded = false;
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
@@ -2570,6 +2616,10 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.wickLayoutFingerprint = createWickLayoutFingerprint();
     this.lastAppliedOnboardingTopPx = null;
+    if (this.lastAppliedPausePillTopPx !== null) {
+      this.uiRoot?.style.removeProperty('--iw-pause-pill-top');
+      this.lastAppliedPausePillTopPx = null;
+    }
   }
 
   private markViewportRectsDirty(): void {
@@ -2772,7 +2822,7 @@ export class ArenaScene extends Phaser.Scene {
     const needsWickRect =
       inActiveCombat &&
       !this.onboardingWickBarHidden &&
-      (hasActiveBoss || isBossNight || snap.wicks.length > 0);
+      (hasActiveBoss || isBossNight || snap.wicks.length > 0 || buildDrawerOpen);
     const needsCanvasRect = handVisibleInCombat || needsWickRect;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
@@ -2781,6 +2831,8 @@ export class ArenaScene extends Phaser.Scene {
       handVisibleInCombat,
       hasActiveBoss: hasActiveBoss || isBossNight,
       hasWicks: snap.wicks.length > 0,
+      buildDrawerOpen,
+      wickBarHidden: this.onboardingWickBarHidden,
       viewportRectsDirty: this.viewportRectsDirty,
       dockRectDirty: this.dockRectDirty,
       wickRectDirty: this.wickRectDirty,
@@ -2963,13 +3015,26 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     if (needsWickRect) {
-      this.syncWickClearance(canvasRect, wickRect);
+      this.syncWickClearance(
+        canvasRect,
+        wickRect,
+        hasActiveBoss,
+        snap.wicks.length > 0,
+      );
     } else {
       this.arenaRenderer.setBossHudTopY(null);
       if (this.lastAppliedOnboardingTopPx !== null) {
         this.uiRoot?.style.removeProperty('--iw-onboarding-top');
         this.lastAppliedOnboardingTopPx = null;
       }
+      this.applyBuildPausePillTop(
+        computeBuildPausePillTopPx({
+          wickBarHidden: this.onboardingWickBarHidden || !inActiveCombat,
+          wickBottomGameY: null,
+          hasActiveBoss,
+          hasWicks: snap.wicks.length > 0,
+        }),
+      );
     }
     if (handVisibleInCombat) {
       this.syncHandThreatOcclusion(snap, canvasRect, dockRect);
@@ -3012,33 +3077,63 @@ export class ArenaScene extends Phaser.Scene {
     return this.wickZoneEl;
   }
 
+  private applyBuildPausePillTop(nextTopPx: number | null): void {
+    if (!this.uiRoot || nextTopPx === this.lastAppliedPausePillTopPx) {
+      return;
+    }
+    if (nextTopPx === null) {
+      this.uiRoot.style.removeProperty('--iw-pause-pill-top');
+    } else {
+      this.uiRoot.style.setProperty('--iw-pause-pill-top', `${nextTopPx}px`);
+    }
+    this.lastAppliedPausePillTopPx = nextTopPx;
+  }
+
   private syncWickClearance(
     canvasRect: DOMRect | null,
     wickRect: DOMRect | null,
+    hasActiveBoss: boolean,
+    hasWicks: boolean,
   ): void {
     const cam = this.cameras?.main;
+    let wickBottomGameY: number | null = null;
     if (
-      !cam ||
-      !canvasRect ||
-      !wickRect ||
-      cam.height <= 0 ||
-      canvasRect.height <= 0 ||
-      wickRect.width <= 0 ||
-      wickRect.height <= 0
+      cam &&
+      canvasRect &&
+      wickRect &&
+      cam.height > 0 &&
+      canvasRect.height > 0 &&
+      wickRect.width > 0 &&
+      wickRect.height > 0
     ) {
-      this.arenaRenderer.setBossHudTopY(null);
-      return;
-    }
-    const wickBottomGameY =
-      ((wickRect.bottom - canvasRect.top) / canvasRect.height) * cam.height;
-    this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
-    if (this.uiRoot) {
-      const nextTopPx = Math.max(130, Math.round(wickBottomGameY + 8));
-      if (nextTopPx !== this.lastAppliedOnboardingTopPx) {
-        this.uiRoot.style.setProperty('--iw-onboarding-top', `${nextTopPx}px`);
-        this.lastAppliedOnboardingTopPx = nextTopPx;
+      const computed =
+        ((wickRect.bottom - canvasRect.top) / canvasRect.height) * cam.height;
+      if (Number.isFinite(computed) && computed > 0) {
+        wickBottomGameY = computed;
       }
     }
+
+    if (wickBottomGameY !== null) {
+      this.arenaRenderer.setBossHudTopY(wickBottomGameY + 8);
+      if (this.uiRoot) {
+        const nextTopPx = Math.max(130, Math.round(wickBottomGameY + 8));
+        if (nextTopPx !== this.lastAppliedOnboardingTopPx) {
+          this.uiRoot.style.setProperty('--iw-onboarding-top', `${nextTopPx}px`);
+          this.lastAppliedOnboardingTopPx = nextTopPx;
+        }
+      }
+    } else {
+      this.arenaRenderer.setBossHudTopY(null);
+    }
+
+    this.applyBuildPausePillTop(
+      computeBuildPausePillTopPx({
+        wickBarHidden: this.onboardingWickBarHidden,
+        wickBottomGameY,
+        hasActiveBoss,
+        hasWicks,
+      }),
+    );
   }
 
   private resetHandDockOcclusion(): void {
@@ -3192,6 +3287,9 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.applyBuildPausePillTop(null);
+    this.cachedWickRect = null;
+    this.wickRectDirty = true;
     this.resetLowHpWarningTrackers();
 
     const showFirstShopGuide =
@@ -3614,6 +3712,9 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.applyBuildPausePillTop(null);
+    this.cachedWickRect = null;
+    this.wickRectDirty = true;
     this.resetLowHpWarningTrackers();
     this.clearPendingInputs();
 
@@ -3824,6 +3925,9 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.applyBuildPausePillTop(null);
+    this.cachedWickRect = null;
+    this.wickRectDirty = true;
     this.phaseLockoutTimer = 0;
 
     const nextSnap = this.sim.getSnapshot();
@@ -3852,6 +3956,9 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.applyBuildPausePillTop(null);
+    this.cachedWickRect = null;
+    this.wickRectDirty = true;
     this.resetLowHpWarningTrackers();
 
     const victory = snap.phase === 'victory';
@@ -4669,6 +4776,9 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
     this.resetHandDockOcclusion();
+    this.applyBuildPausePillTop(null);
+    this.cachedWickRect = null;
+    this.wickRectDirty = true;
     this.resetLowHpWarningTrackers();
     this.phaseLockoutTimer = 0;
     this.replayStatus = '';
@@ -5131,6 +5241,7 @@ export class ArenaScene extends Phaser.Scene {
       this.uiRoot.style.top = '';
       this.uiRoot.style.transform = '';
       this.uiRoot.style.removeProperty('--iw-onboarding-top');
+      this.uiRoot.style.removeProperty('--iw-pause-pill-top');
     }
     this.uiRoot = null;
     this.resetViewportRectCache();

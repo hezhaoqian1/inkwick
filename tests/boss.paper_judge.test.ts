@@ -1841,30 +1841,37 @@ describe('Night 7 Paper Judge Core Feel & 「收笔露绽」 Counter-Attack Wind
     renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
     expect(internal.bossExposeLabel.visible).toBe(false);
 
-    // Near top & bottom edges (including cam.zoom = 1.25): expose label stays strictly inside [topSafe, bottomSafe]
+    // Near top & bottom edges (including cam.zoom = 1.25): expose label stays strictly inside live [topSafe, bottomSafe]
     cam.zoom = 1.25;
     const invZoom = 1 / cam.zoom;
-    const viewTopZ = cam.scrollY + cam.height * 0.5 * (1 - invZoom);
-    const topSafeZ = viewTopZ + (104 + 54) * invZoom;
-    const bottomSafeZ = viewTopZ + (cam.height - 190) * invZoom;
+    const computeSafeBandZ = () => {
+      const vt = cam.scrollY + cam.height * 0.5 * (1 - invZoom);
+      return {
+        viewTopZ: vt,
+        topSafeZ: vt + (104 + 54) * invZoom,
+        bottomSafeZ: vt + (cam.height - 190) * invZoom,
+      };
+    };
     const labelHeightZ = 22 * invZoom;
 
     // Top-edge Boss -> flips below (originY = 0), top edge >= topSafeZ & bottom edge <= bottomSafeZ
     boss.x = cam.scrollX + cam.width * 0.5;
-    boss.y = viewTopZ + 40;
+    boss.y = computeSafeBandZ().viewTopZ + 40;
     renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
+    const topBand = computeSafeBandZ();
     expect(internal.bossExposeLabel.visible).toBe(true);
     expect(internal.bossExposeLabel.originY).toBe(0);
-    expect(internal.bossExposeLabel.y).toBeGreaterThanOrEqual(topSafeZ - 0.1);
-    expect(internal.bossExposeLabel.y + labelHeightZ).toBeLessThanOrEqual(bottomSafeZ + 0.1);
+    expect(internal.bossExposeLabel.y).toBeGreaterThanOrEqual(topBand.topSafeZ - 0.1);
+    expect(internal.bossExposeLabel.y + labelHeightZ).toBeLessThanOrEqual(topBand.bottomSafeZ + 0.1);
 
     // Bottom-edge Boss -> stays above (originY = 1), top edge >= topSafeZ & bottom edge <= bottomSafeZ
-    boss.y = viewTopZ + cam.height * invZoom - 30;
+    boss.y = computeSafeBandZ().viewTopZ + cam.height * invZoom - 30;
     renderer.render({ ...exposeSnap, enemies: [boss] }, 1 / 60);
+    const botBand = computeSafeBandZ();
     expect(internal.bossExposeLabel.visible).toBe(true);
     expect(internal.bossExposeLabel.originY).toBe(1);
-    expect(internal.bossExposeLabel.y - labelHeightZ).toBeGreaterThanOrEqual(topSafeZ - 0.1);
-    expect(internal.bossExposeLabel.y).toBeLessThanOrEqual(bottomSafeZ + 0.1);
+    expect(internal.bossExposeLabel.y - labelHeightZ).toBeGreaterThanOrEqual(botBand.topSafeZ - 0.1);
+    expect(internal.bossExposeLabel.y).toBeLessThanOrEqual(botBand.bottomSafeZ + 0.1);
 
     // Restore zoom & Boss position
     cam.zoom = 1;
