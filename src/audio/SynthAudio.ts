@@ -11,6 +11,7 @@ import type {
 } from '../sim/contracts';
 import {
   getTerrainMoveSpeedMult,
+  PAPER_KITE_ELITE_MIN_NIGHT,
   type ArenaConfig,
   type BossAttackKind,
   type BossStateSnapshot,
@@ -117,6 +118,20 @@ export class SynthAudio {
   private readonly activeArmorBrokenResilientIds = new Set<number>();
   private readonly seenGrazedProjectileIds = new Set<number>();
   private readonly activeGrazedProjectileIds = new Set<number>();
+  private readonly seenFrozenEnemyIds = new Set<number>();
+  private readonly activeFrozenEnemyIds = new Set<number>();
+  private readonly seenContagiousEnemyIds = new Set<number>();
+  private readonly activeContagiousEnemyIds = new Set<number>();
+  private readonly seenFusingGhostIds = new Set<number>();
+  private readonly activeFusingGhostIds = new Set<number>();
+  private readonly seenChargingCrowIds = new Set<number>();
+  private readonly activeChargingCrowIds = new Set<number>();
+  private readonly seenGolemWindupIds = new Set<number>();
+  private readonly activeGolemWindupIds = new Set<number>();
+  private readonly seenKiteTelegraphIds = new Set<number>();
+  private readonly activeKiteTelegraphIds = new Set<number>();
+  private readonly trackedTalismanDollIds = new Set<number>();
+  private readonly activeTalismanDollIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -185,6 +200,13 @@ export class SynthAudio {
   private lastBulletGrazeAt = -1;
   private lastDawnTickAt = -1;
   private lastDawnCountdownSec = 0;
+  private lastFreezeSnapAt = -1;
+  private lastContagiousBurnAt = -1;
+  private lastLanternFuseAt = -1;
+  private lastCrowDiveAt = -1;
+  private lastGolemWindupAt = -1;
+  private lastKiteDrawAt = -1;
+  private lastTalismanSplitAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1269,6 +1291,198 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Edge-triggered elemental status audio cues: crystalline frost-lock snap when foes freeze,
+   * and eerie nether-ember whisper when contagious burn (冥烬) ignites or spreads.
+   * Zero per-frame allocations (reuses instance-owned Set buffers).
+   */
+  handleElementalStatusFeedback(
+    enemies: readonly EnemyEntity[],
+    phase: GamePhase = 'combat',
+  ): void {
+    if (phase !== 'combat' || enemies.length === 0) {
+      if (this.seenFrozenEnemyIds.size > 0) this.seenFrozenEnemyIds.clear();
+      if (this.activeFrozenEnemyIds.size > 0) this.activeFrozenEnemyIds.clear();
+      if (this.seenContagiousEnemyIds.size > 0) this.seenContagiousEnemyIds.clear();
+      if (this.activeContagiousEnemyIds.size > 0) this.activeContagiousEnemyIds.clear();
+      return;
+    }
+
+    this.activeFrozenEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
+    let newFrozenCount = 0;
+    let newContagiousCount = 0;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      if (e.frozenTimer > 0) {
+        this.activeFrozenEnemyIds.add(e.id);
+        if (!this.seenFrozenEnemyIds.has(e.id)) {
+          this.seenFrozenEnemyIds.add(e.id);
+          newFrozenCount += 1;
+        }
+      }
+      if (e.burnTimer > 0 && e.contagiousBurn) {
+        this.activeContagiousEnemyIds.add(e.id);
+        if (!this.seenContagiousEnemyIds.has(e.id)) {
+          this.seenContagiousEnemyIds.add(e.id);
+          newContagiousCount += 1;
+        }
+      }
+    }
+
+    if (this.seenFrozenEnemyIds.size > 0) {
+      for (const id of this.seenFrozenEnemyIds) {
+        if (!this.activeFrozenEnemyIds.has(id)) {
+          this.seenFrozenEnemyIds.delete(id);
+        }
+      }
+    }
+    if (this.seenContagiousEnemyIds.size > 0) {
+      for (const id of this.seenContagiousEnemyIds) {
+        if (!this.activeContagiousEnemyIds.has(id)) {
+          this.seenContagiousEnemyIds.delete(id);
+        }
+      }
+    }
+
+    if (newFrozenCount > 0) {
+      this.playFrostFreezeSnap(newFrozenCount);
+    }
+    if (newContagiousCount > 0) {
+      this.playContagiousBurnIgnite(newContagiousCount);
+    }
+  }
+
+  /**
+   * Edge-triggered audio tells for 5 mid/late signature tactical enemies:
+   * lantern_ghost fuse ignition, crow_flock dive whoosh, inkstone_golem slam windup,
+   * paper_kite aim-lock (with N4+ elite 3-way fan pitch lift), and talisman_doll paper-rip split.
+   * Zero per-frame allocations (reuses instance-owned Set buffers).
+   */
+  handleMidLateEnemyTells(
+    events: readonly SimEvent[],
+    enemies: readonly EnemyEntity[],
+    phase: GamePhase = 'combat',
+    night = 1,
+  ): void {
+    if (phase !== 'combat') {
+      this.seenFusingGhostIds.clear();
+      this.activeFusingGhostIds.clear();
+      this.seenChargingCrowIds.clear();
+      this.activeChargingCrowIds.clear();
+      this.seenGolemWindupIds.clear();
+      this.activeGolemWindupIds.clear();
+      this.seenKiteTelegraphIds.clear();
+      this.activeKiteTelegraphIds.clear();
+      this.trackedTalismanDollIds.clear();
+      this.activeTalismanDollIds.clear();
+      return;
+    }
+
+    // 1. Talisman doll paper-rip split when a tracked non-split, non-splitting-affix doll is killed
+    let sawDollSplit = false;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (
+        ev.type === 'enemy_killed' &&
+        ev.kind === 'talisman_doll' &&
+        this.trackedTalismanDollIds.has(ev.enemyId)
+      ) {
+        sawDollSplit = true;
+        this.trackedTalismanDollIds.delete(ev.enemyId);
+      }
+    }
+    if (sawDollSplit) {
+      this.playTalismanDollSplit();
+    }
+
+    this.activeFusingGhostIds.clear();
+    this.activeChargingCrowIds.clear();
+    this.activeGolemWindupIds.clear();
+    this.activeKiteTelegraphIds.clear();
+    this.activeTalismanDollIds.clear();
+
+    let sawFuse = false;
+    let sawCrowDive = false;
+    let sawGolemWindup = false;
+    let sawKiteDraw = false;
+    let sawEliteKiteDraw = false;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+
+      if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
+        this.activeFusingGhostIds.add(e.id);
+        if (!this.seenFusingGhostIds.has(e.id)) {
+          this.seenFusingGhostIds.add(e.id);
+          sawFuse = true;
+        }
+      } else if (e.kind === 'crow_flock' && e.aiState === 'charge') {
+        this.activeChargingCrowIds.add(e.id);
+        if (!this.seenChargingCrowIds.has(e.id)) {
+          this.seenChargingCrowIds.add(e.id);
+          sawCrowDive = true;
+        }
+      } else if (e.kind === 'inkstone_golem' && e.aiState === 'telegraph') {
+        this.activeGolemWindupIds.add(e.id);
+        if (!this.seenGolemWindupIds.has(e.id)) {
+          this.seenGolemWindupIds.add(e.id);
+          sawGolemWindup = true;
+        }
+      } else if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
+        this.activeKiteTelegraphIds.add(e.id);
+        if (!this.seenKiteTelegraphIds.has(e.id)) {
+          this.seenKiteTelegraphIds.add(e.id);
+          sawKiteDraw = true;
+          if (e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT) {
+            sawEliteKiteDraw = true;
+          }
+        }
+      } else if (
+        e.kind === 'talisman_doll' &&
+        !e.isSplitChild &&
+        !(e.affixes.length > 0 && e.affixes.includes('splitting'))
+      ) {
+        this.activeTalismanDollIds.add(e.id);
+        this.trackedTalismanDollIds.add(e.id);
+      }
+    }
+
+    if (this.seenFusingGhostIds.size > 0) {
+      for (const id of this.seenFusingGhostIds) {
+        if (!this.activeFusingGhostIds.has(id)) this.seenFusingGhostIds.delete(id);
+      }
+    }
+    if (this.seenChargingCrowIds.size > 0) {
+      for (const id of this.seenChargingCrowIds) {
+        if (!this.activeChargingCrowIds.has(id)) this.seenChargingCrowIds.delete(id);
+      }
+    }
+    if (this.seenGolemWindupIds.size > 0) {
+      for (const id of this.seenGolemWindupIds) {
+        if (!this.activeGolemWindupIds.has(id)) this.seenGolemWindupIds.delete(id);
+      }
+    }
+    if (this.seenKiteTelegraphIds.size > 0) {
+      for (const id of this.seenKiteTelegraphIds) {
+        if (!this.activeKiteTelegraphIds.has(id)) this.seenKiteTelegraphIds.delete(id);
+      }
+    }
+    if (this.trackedTalismanDollIds.size > 0) {
+      for (const id of this.trackedTalismanDollIds) {
+        if (!this.activeTalismanDollIds.has(id)) this.trackedTalismanDollIds.delete(id);
+      }
+    }
+
+    if (sawFuse) this.playLanternGhostFuse();
+    if (sawCrowDive) this.playCrowDiveWhoosh();
+    if (sawGolemWindup) this.playInkstoneWindup();
+    if (sawKiteDraw) this.playPaperKiteDraw(sawEliteKiteDraw);
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1287,8 +1501,29 @@ export class SynthAudio {
     this.activeArmorBrokenResilientIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.seenFrozenEnemyIds.clear();
+    this.activeFrozenEnemyIds.clear();
+    this.seenContagiousEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
+    this.seenFusingGhostIds.clear();
+    this.activeFusingGhostIds.clear();
+    this.seenChargingCrowIds.clear();
+    this.activeChargingCrowIds.clear();
+    this.seenGolemWindupIds.clear();
+    this.activeGolemWindupIds.clear();
+    this.seenKiteTelegraphIds.clear();
+    this.activeKiteTelegraphIds.clear();
+    this.trackedTalismanDollIds.clear();
+    this.activeTalismanDollIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
+    this.lastFreezeSnapAt = -1;
+    this.lastContagiousBurnAt = -1;
+    this.lastLanternFuseAt = -1;
+    this.lastCrowDiveAt = -1;
+    this.lastGolemWindupAt = -1;
+    this.lastKiteDrawAt = -1;
+    this.lastTalismanSplitAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -6220,6 +6455,342 @@ export class SynthAudio {
     bell.stop(now + 0.198);
   }
 
+  /** Crisp crystalline frost-lock snap when one or more enemies become frozen (A6 -> D6 + D7 glint). */
+  playFrostFreezeSnap(count = 1): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFreezeSnapAt >= 0 &&
+      now >= this.lastFreezeSnapAt &&
+      now - this.lastFreezeSnapAt < 0.2
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, false)) return;
+    this.lastFreezeSnapAt = now;
+
+    const safeCount = Number.isFinite(count)
+      ? Math.max(1, Math.min(6, Math.round(count)))
+      : 1;
+    const boost = Math.min(1.25, 1 + (safeCount - 1) * 0.06);
+
+    // 1. Crisp crystal lock snap (A6 -> D6)
+    const snap = ctx.createOscillator();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(1760.0, now);
+    snap.frequency.exponentialRampToValueAtTime(1174.66, now + 0.085);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.linearRampToValueAtTime(0.052 * boost, now + 0.004);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    snap.connect(sGain);
+    sGain.connect(this.masterGain);
+    snap.start(now);
+    snap.stop(now + 0.105);
+
+    // 2. High frost shimmer overtone (D7)
+    const glint = ctx.createOscillator();
+    glint.type = 'sine';
+    glint.frequency.setValueAtTime(2349.32, now + 0.014);
+
+    const gGain = ctx.createGain();
+    gGain.gain.setValueAtTime(0.0001, now + 0.014);
+    gGain.gain.linearRampToValueAtTime(0.036 * boost, now + 0.022);
+    gGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+    glint.connect(gGain);
+    gGain.connect(this.masterGain);
+    glint.start(now + 0.014);
+    glint.stop(now + 0.152);
+  }
+
+  /** Eerie ghost-fire beating whisper when contagious Nether-Ember burn (冥烬) ignites or spreads. */
+  playContagiousBurnIgnite(count = 1): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastContagiousBurnAt >= 0 &&
+      now >= this.lastContagiousBurnAt &&
+      now - this.lastContagiousBurnAt < 0.24
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.19, false)) return;
+    this.lastContagiousBurnAt = now;
+
+    const safeCount = Number.isFinite(count)
+      ? Math.max(1, Math.min(6, Math.round(count)))
+      : 1;
+    const boost = Math.min(1.25, 1 + (safeCount - 1) * 0.06);
+
+    const pairs = [
+      { start: 587.33, end: 440.0 },
+      { start: 593.0, end: 444.5 },
+    ];
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.start, now);
+      osc.frequency.exponentialRampToValueAtTime(p.end, now + 0.16);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.042 * boost, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.175);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.188);
+    }
+  }
+
+  /** Tense rising fuse-ignition sizzle when a Lantern Ghost starts its detonation countdown. */
+  playLanternGhostFuse(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastLanternFuseAt >= 0 &&
+      now >= this.lastLanternFuseAt &&
+      now - this.lastLanternFuseAt < 0.26
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.2, false)) return;
+    this.lastLanternFuseAt = now;
+
+    const rise = ctx.createOscillator();
+    rise.type = 'triangle';
+    rise.frequency.setValueAtTime(440.0, now);
+    rise.frequency.exponentialRampToValueAtTime(880.0, now + 0.17);
+
+    const rGain = ctx.createGain();
+    rGain.gain.setValueAtTime(0.0001, now);
+    rGain.gain.linearRampToValueAtTime(0.048, now + 0.012);
+    rGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.185);
+
+    rise.connect(rGain);
+    rGain.connect(this.masterGain);
+    rise.start(now);
+    rise.stop(now + 0.195);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2800, now);
+      hp.frequency.exponentialRampToValueAtTime(1600, now + 0.17);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.055, now + 0.015);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.12, 0.18);
+      src.stop(now + 0.192);
+    }
+  }
+
+  /** Sharp ink-crow swoop cry + wing-rush whoosh when Crow Flock launches a dive charge. */
+  playCrowDiveWhoosh(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastCrowDiveAt >= 0 &&
+      now >= this.lastCrowDiveAt &&
+      now - this.lastCrowDiveAt < 0.22
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.17, false)) return;
+    this.lastCrowDiveAt = now;
+
+    const caw = ctx.createOscillator();
+    caw.type = 'triangle';
+    caw.frequency.setValueAtTime(739.99, now);
+    caw.frequency.exponentialRampToValueAtTime(440.0, now + 0.12);
+
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.0001, now);
+    cGain.gain.linearRampToValueAtTime(0.048, now + 0.008);
+    cGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.145);
+
+    caw.connect(cGain);
+    cGain.connect(this.masterGain);
+    caw.start(now);
+    caw.stop(now + 0.158);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.5, now);
+      bp.frequency.setValueAtTime(1400, now);
+      bp.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.062, now + 0.01);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.08, 0.15);
+      src.stop(now + 0.162);
+    }
+  }
+
+  /** Heavy low stone-heave groan warning of an imminent Inkstone Golem slam. */
+  playInkstoneWindup(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastGolemWindupAt >= 0 &&
+      now >= this.lastGolemWindupAt &&
+      now - this.lastGolemWindupAt < 0.3
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.24, false)) return;
+    this.lastGolemWindupAt = now;
+
+    const heave = ctx.createOscillator();
+    heave.type = 'sine';
+    heave.frequency.setValueAtTime(110.0, now);
+    heave.frequency.exponentialRampToValueAtTime(146.83, now + 0.21);
+
+    const hGain = ctx.createGain();
+    hGain.gain.setValueAtTime(0.0001, now);
+    hGain.gain.linearRampToValueAtTime(0.09, now + 0.03);
+    hGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.225);
+
+    heave.connect(hGain);
+    hGain.connect(this.masterGain);
+    heave.start(now);
+    heave.stop(now + 0.236);
+  }
+
+  /** Taut bamboo-silk string draw cue when a Paper Kite aims (higher B5 lift for N4+ elite 3-way fan). */
+  playPaperKiteDraw(isEliteFan = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastKiteDrawAt >= 0 &&
+      now >= this.lastKiteDrawAt &&
+      now - this.lastKiteDrawAt < 0.26
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, false)) return;
+    this.lastKiteDrawAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(587.33, now);
+    osc.frequency.exponentialRampToValueAtTime(isEliteFan ? 987.77 : 880.0, now + 0.125);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(isEliteFan ? 0.056 : 0.044, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.145);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.155);
+  }
+
+  /** Crisp dry paper-tear + twin wooden clack when a Talisman Doll splits on death. */
+  playTalismanDollSplit(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastTalismanSplitAt >= 0 &&
+      now >= this.lastTalismanSplitAt &&
+      now - this.lastTalismanSplitAt < 0.2
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, false)) return;
+    this.lastTalismanSplitAt = now;
+
+    const clacks = [
+      { freq: 659.25, offset: 0 },
+      { freq: 739.99, offset: 0.036 },
+    ];
+    for (let i = 0; i < clacks.length; i++) {
+      const t0 = now + clacks[i].offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(clacks[i].freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(clacks[i].freq * 0.72, t0 + 0.048);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.05, t0 + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.056);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.064);
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.8, now);
+      bp.frequency.setValueAtTime(1900, now);
+      bp.frequency.exponentialRampToValueAtTime(950, now + 0.11);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.055, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.06, 0.12);
+      src.stop(now + 0.13);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -6246,8 +6817,29 @@ export class SynthAudio {
     this.activeArmorBrokenResilientIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.seenFrozenEnemyIds.clear();
+    this.activeFrozenEnemyIds.clear();
+    this.seenContagiousEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
+    this.seenFusingGhostIds.clear();
+    this.activeFusingGhostIds.clear();
+    this.seenChargingCrowIds.clear();
+    this.activeChargingCrowIds.clear();
+    this.seenGolemWindupIds.clear();
+    this.activeGolemWindupIds.clear();
+    this.seenKiteTelegraphIds.clear();
+    this.activeKiteTelegraphIds.clear();
+    this.trackedTalismanDollIds.clear();
+    this.activeTalismanDollIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
+    this.lastFreezeSnapAt = -1;
+    this.lastContagiousBurnAt = -1;
+    this.lastLanternFuseAt = -1;
+    this.lastCrowDiveAt = -1;
+    this.lastGolemWindupAt = -1;
+    this.lastKiteDrawAt = -1;
+    this.lastTalismanSplitAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;

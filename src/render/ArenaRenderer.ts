@@ -33,10 +33,15 @@ import {
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INK_WELLSPRING_CAST_RANGE_PX,
+  INKSTONE_SLAM_TELEGRAPH_SEC,
   isFlyingEnemyKind,
+  LANTERN_GHOST_FUSE_SEC,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
+  PAPER_KITE_ELITE_MIN_NIGHT,
+  PAPER_KITE_ELITE_SPREAD_RAD,
+  PAPER_KITE_TELEGRAPH_SEC,
   type ArenaConfig,
   type BossAttackKind,
   type BossLanternPillar,
@@ -5621,7 +5626,7 @@ export class ArenaRenderer {
         case 'lantern_ghost': {
           // Lantern Ghost fuse: unmistakable vermilion-outlined danger blast ring filling as fuse counts down!
           if (e.aiState === 'fuse' && e.telegraphRadius > 0) {
-            const pct = clamp(1 - e.aiTimer / 0.75, 0, 1);
+            const pct = clamp(1 - e.aiTimer / LANTERN_GHOST_FUSE_SEC, 0, 1);
             const motionReduced = this.isMotionReduced();
             const blink = motionReduced
               ? 0.88
@@ -5663,9 +5668,9 @@ export class ArenaRenderer {
         }
 
         case 'inkstone_golem': {
-          // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring
+          // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring + radial seismic cracks
           if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
-            const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
+            const pct = clamp(1 - e.aiTimer / INKSTONE_SLAM_TELEGRAPH_SEC, 0, 1);
             const fillR = e.telegraphRadius * (0.25 + pct * 0.75);
             const golemLut = isLow ? CIRCLE_LUT_10 : CIRCLE_LUT_12;
             g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
@@ -5675,15 +5680,30 @@ export class ArenaRenderer {
             if (!isLow) {
               g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
               this.strokeRingFast(g, e.x, e.y, fillR, CIRCLE_LUT_10);
+              const crackIn = e.radius + 6;
+              if (fillR > crackIn + 8) {
+                g.lineStyle(2.0, PALETTE.inkBlack, 0.4 + pct * 0.34);
+                for (let c = 0; c < 4; c++) {
+                  const ca = 0.45 + c * (Math.PI * 0.5) + (e.id % 5) * 0.12;
+                  const cos = Math.cos(ca);
+                  const sin = Math.sin(ca);
+                  g.lineBetween(
+                    e.x + cos * crackIn,
+                    e.y + sin * crackIn,
+                    e.x + cos * fillR,
+                    e.y + sin * fillR,
+                  );
+                }
+              }
             }
           }
           break;
         }
 
         case 'paper_kite': {
-          // Paper Kite aim telegraph: converging vermilion aiming gleam before firing danger bullet
+          // Paper Kite aim telegraph: converging vermilion aiming gleam + N4+ elite 3-way fan aim preview rays
           if (e.aiState === 'telegraph') {
-            const pct = clamp(1 - e.aiTimer / 0.45, 0, 1);
+            const pct = clamp(1 - e.aiTimer / PAPER_KITE_TELEGRAPH_SEC, 0, 1);
             const ax = e.x + e.chargeDirX * (e.radius + 9);
             const ay = e.y + e.chargeDirY * (e.radius + 9);
             const ringR = Math.max(3, 14 * (1 - pct));
@@ -5691,12 +5711,33 @@ export class ArenaRenderer {
             this.strokeRingFast(g, ax, ay, ringR, CIRCLE_LUT_8);
             g.fillStyle(0xffe7c8, 0.95);
             g.fillRect(ax - 2.6, ay - 2.6, 5.2, 5.2);
+
+            const isEliteFan = e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT;
+            if (isEliteFan || !isLow) {
+              const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
+              const rayCount = isEliteFan ? 3 : 1;
+              const r0 = e.radius + 10;
+              const r1 = r0 + (isEliteFan ? 38 + pct * 28 : 30 + pct * 22);
+              g.lineStyle(isEliteFan ? 1.8 : 1.5, DANGER_VERMILION, 0.42 + pct * 0.42);
+              for (let r = 0; r < rayCount; r++) {
+                const ang =
+                  rayCount > 1
+                    ? baseAim + (r - 1) * PAPER_KITE_ELITE_SPREAD_RAD
+                    : baseAim;
+                g.lineBetween(
+                  e.x + Math.cos(ang) * r0,
+                  e.y + Math.sin(ang) * r0,
+                  e.x + Math.cos(ang) * r1,
+                  e.y + Math.sin(ang) * r1,
+                );
+              }
+            }
           }
           break;
         }
 
         case 'crow_flock': {
-          // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
+          // Crow Flock dive telegraph (ink dashed line) + live dive slipstream wind streaks during charge
           if (e.aiState === 'telegraph') {
             const dashCount = isLow ? 3 : 5;
             const step = 32;
@@ -5711,6 +5752,34 @@ export class ArenaRenderer {
                 e.y + e.chargeDirY * s1,
               );
             }
+          } else if (e.aiState === 'charge' && !isLow) {
+            const backX = -e.chargeDirX;
+            const backY = -e.chargeDirY;
+            const perpX = -e.chargeDirY;
+            const perpY = e.chargeDirX;
+            const lat = e.radius * 0.56;
+            const tailStart = e.radius * 0.7;
+            const tailEnd = e.radius + 34;
+            g.lineStyle(1.8, PALETTE.inkBlack, 0.42);
+            g.lineBetween(
+              e.x + backX * tailStart + perpX * lat,
+              e.y + backY * tailStart + perpY * lat,
+              e.x + backX * tailEnd + perpX * (lat * 1.15),
+              e.y + backY * tailEnd + perpY * (lat * 1.15),
+            );
+            g.lineBetween(
+              e.x + backX * tailStart - perpX * lat,
+              e.y + backY * tailStart - perpY * lat,
+              e.x + backX * tailEnd - perpX * (lat * 1.15),
+              e.y + backY * tailEnd - perpY * (lat * 1.15),
+            );
+            g.lineStyle(1.4, 0x59666e, 0.34);
+            g.lineBetween(
+              e.x + backX * (tailStart + 4),
+              e.y + backY * (tailStart + 4),
+              e.x + backX * (tailEnd + 10),
+              e.y + backY * (tailEnd + 10),
+            );
           }
           break;
         }
@@ -6811,6 +6880,9 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 48 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 48 : Infinity;
     let visibleBurningCount = 0;
+    let visibleContagiousCount = 0;
+    let visibleFrozenGlintCount = 0;
+    let visibleChilledCount = 0;
     let visibleHpBars = 0;
     const fullHpBarBudget =
       this.graphicsQuality === 'high'
@@ -6995,10 +7067,12 @@ export class ArenaRenderer {
         sprite.clearTint();
       }
 
-      // Status overlays (frost crystal diamond or filled cinnabar burn sparks — zero red stroke ring per §7!)
+      // Status overlays: Frozen crystal + glints, Chilled rime chevron, and coexisting Burn / Contagious Nether-Ember
+      // (strictly zero fillTriangle / zero earcut / zero red stroke rings per §7 & swarm hpBarGraphics budget!)
       if (isFrozen) {
+        visibleFrozenGlintCount += 1;
         const cr = e.radius + 5;
-        hpG.lineStyle(1.6, ELEMENT_COLORS.frost, 0.85);
+        hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.9);
         hpG.beginPath();
         hpG.moveTo(e.x, e.y - cr);
         hpG.lineTo(e.x + cr * 0.85, e.y);
@@ -7006,7 +7080,44 @@ export class ArenaRenderer {
         hpG.lineTo(e.x - cr * 0.85, e.y);
         hpG.closePath();
         hpG.strokePath();
-      } else if (e.burnTimer > 0) {
+        const frozenGlintBudget =
+          this.graphicsQuality === 'high'
+            ? 16
+            : this.graphicsQuality === 'medium'
+              ? 10
+              : 0;
+        if (visibleFrozenGlintCount <= frozenGlintBudget) {
+          hpG.fillStyle(0xdff6ff, 0.94);
+          hpG.fillRect(e.x - 1.5, e.y - cr - 1.5, 3, 3);
+          hpG.fillRect(e.x + cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+          hpG.fillRect(e.x - 1.5, e.y + cr - 1.5, 3, 3);
+          hpG.fillRect(e.x - cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+        }
+      } else if (e.slowTimer > 0) {
+        visibleChilledCount += 1;
+        const chillBudget =
+          this.graphicsQuality === 'low'
+            ? enemies.length >= 60
+              ? 0
+              : 5
+            : this.graphicsQuality === 'medium'
+              ? 12
+              : 20;
+        if (visibleChilledCount <= chillBudget) {
+          const ry = e.y + e.radius + 4;
+          const halfW = Math.max(6, Math.min(11, e.radius * 0.45));
+          hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.88);
+          hpG.lineBetween(e.x - halfW, ry - 2, e.x, ry + 3);
+          hpG.lineBetween(e.x + halfW, ry - 2, e.x, ry + 3);
+          if (this.graphicsQuality !== 'low') {
+            hpG.fillStyle(0xb8e6f2, 0.92);
+            hpG.fillRect(e.x - 1.5, ry - 3.5, 3, 3);
+          }
+        }
+      }
+
+      // Independent burn / contagious Nether-Ember overlay so burning foes stay visible even while frozen/chilled
+      if (e.burnTimer > 0) {
         visibleBurningCount += 1;
         const sparkCount =
           this.graphicsQuality === 'low'
@@ -7022,14 +7133,46 @@ export class ArenaRenderer {
                 : visibleBurningCount > 8
                   ? 1
                   : 2;
-        const sparkR = e.radius + 3;
+        const sparkR = e.radius + (isFrozen ? 7 : 3);
+        const isContagious = Boolean(e.contagiousBurn);
+        const baseAngle = this.renderTime * (isContagious ? 6.0 : 5.2) + e.id * 1.1;
         for (let b = 0; b < sparkCount; b++) {
-          const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
+          const ba = baseAngle + (b / 3) * Math.PI * 2;
           const bx = e.x + Math.cos(ba) * sparkR;
           const by = e.y + Math.sin(ba) * sparkR - 3;
           const s = b === 0 ? 2.2 : 2.6;
-          hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
+          hpG.fillStyle(
+            isContagious
+              ? b === 0
+                ? 0xd8b8ff
+                : 0x7d4fb2
+              : b === 0
+                ? PALETTE.lanternWarm
+                : EMBER_CINNABAR_FILL,
+            0.92,
+          );
           hpG.fillRect(bx - s, by - s, s * 2, s * 2);
+        }
+        if (isContagious) {
+          visibleContagiousCount += 1;
+          const contagionArcBudget =
+            this.graphicsQuality === 'high'
+              ? 16
+              : this.graphicsQuality === 'medium'
+                ? 8
+                : 0;
+          if (visibleContagiousCount <= contagionArcBudget) {
+            hpG.lineStyle(1.8, ELEMENT_COLORS.shadow, 0.88);
+            this.drawArcFast(
+              hpG,
+              e.x,
+              e.y,
+              e.radius + 6.5,
+              baseAngle,
+              baseAngle + 1.55,
+              3,
+            );
+          }
         }
       }
 
