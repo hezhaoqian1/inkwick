@@ -2,6 +2,7 @@ export * from './types';
 export * from './stats';
 export * from './waves';
 export * from './bosses';
+export * from './formation';
 export { SpatialHash } from './spatialHash';
 export type { SpatialItem } from './spatialHash';
 export {

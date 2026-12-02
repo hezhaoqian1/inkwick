@@ -17,7 +17,7 @@ export const TEXTURE_KEYS = {
   ENEMY_INKSTONE_GOLEM: 'enemy-inkstone_golem',
   ENEMY_TALISMAN_DOLL: 'enemy-talisman_doll',
   ENEMY_NIGHT_WATCHMAN: 'enemy-night_watchman',
-  // Player & 6 Distinct Walker Silhouettes (PLAYER_LANTERN aliases Lantern Bearer)
+  // Player & 7 Distinct Walker Silhouettes (PLAYER_LANTERN aliases Lantern Bearer)
   PLAYER_LANTERN: 'player-lantern',
   WALKER_LANTERN_BEARER: 'player-lantern',
   WALKER_BOOK_BURNER: 'walker-book_burner',
@@ -25,6 +25,7 @@ export const TEXTURE_KEYS = {
   WALKER_THUNDER_DISCIPLE: 'walker-thunder_disciple',
   WALKER_FACELESS_ACTOR: 'walker-faceless_actor',
   WALKER_GAMBLER: 'walker-gambler',
+  WALKER_FORMATION: 'walker-formation',
   PLAYER_WALKER_GLOW: 'player-walker-glow',
   LANTERN_GLOW: 'lantern-glow',
   INK_DROP: 'ink-drop',
@@ -120,10 +121,18 @@ export type WalkerAmbientMotif =
   | 'frost_petals'
   | 'thunder_beads'
   | 'shadow_ribbons'
-  | 'coin_pips';
+  | 'coin_pips'
+  | 'formation_glyphs';
+
+/**
+ * Forward-compatible walker visual key union: collapses identically to `WalkerId`
+ * once Cards Team lands `'formation_master'` in `src/sim/contracts.ts`, guaranteeing
+ * 0 `tsc --noEmit` errors across both branches during two-step integration.
+ */
+export type SupportedWalkerVisualId = WalkerId | 'formation_master';
 
 export interface WalkerVisualStyle {
-  readonly walkerId: WalkerId;
+  readonly walkerId: SupportedWalkerVisualId;
   readonly textureKey: InkTextureKey;
   /** Soft additive halo tint — strictly NO danger red/crimson per ART_UI_DIRECTION §7 */
   readonly glowTint: number;
@@ -146,7 +155,7 @@ export const ALL_WALKER_VISUAL_IDS: readonly WalkerId[] = [
   'gambler',
 ] as const;
 
-export const WALKER_VISUAL_STYLES: Readonly<Record<WalkerId, WalkerVisualStyle>> = {
+export const WALKER_VISUAL_STYLES: Readonly<Record<SupportedWalkerVisualId, WalkerVisualStyle>> = {
   lantern_bearer: {
     walkerId: 'lantern_bearer',
     textureKey: TEXTURE_KEYS.WALKER_LANTERN_BEARER,
@@ -213,13 +222,24 @@ export const WALKER_VISUAL_STYLES: Readonly<Record<WalkerId, WalkerVisualStyle>>
     ambientColor: 0xc9963e,
     ambientMotif: 'coin_pips',
   },
+  formation_master: {
+    walkerId: 'formation_master',
+    textureKey: TEXTURE_KEYS.WALKER_FORMATION,
+    glowTint: 0x52c4a8, // soft pine-jade halo (§7-safe, distinct from frost cyan 0x68b8c9)
+    glowAlpha: 0.44,
+    glowScale: 1.08,
+    afterimageTint: 0x163830, // deep pine-ink
+    afterimageAlpha: 0.53,
+    ambientColor: 0x2e8b7a, // pine-jade accent (#2E8B7A)
+    ambientMotif: 'formation_glyphs',
+  },
 };
 
-export function getWalkerVisualStyle(walkerId: WalkerId): WalkerVisualStyle {
+export function getWalkerVisualStyle(walkerId: SupportedWalkerVisualId): WalkerVisualStyle {
   return WALKER_VISUAL_STYLES[walkerId] ?? WALKER_VISUAL_STYLES.lantern_bearer;
 }
 
-export function getWalkerTextureKey(walkerId: WalkerId): InkTextureKey {
+export function getWalkerTextureKey(walkerId: SupportedWalkerVisualId): InkTextureKey {
   return getWalkerVisualStyle(walkerId).textureKey;
 }
 
@@ -1474,6 +1494,106 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.fill();
 
     ctx.restore();
+  });
+
+  // W7. Formation Master (阵图师) — Octagonal pine-jade Bagua compass lantern + gold trigram ring & twin silk tassels
+  createCanvas(scene, TEXTURE_KEYS.WALKER_FORMATION, 64, 64, (ctx, w, h) => {
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+
+    // Soft pine-jade lantern halo (§7-safe: zero danger red)
+    const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+    halo.addColorStop(0, 'rgba(82, 196, 168, 0.44)');
+    halo.addColorStop(0.65, 'rgba(46, 139, 122, 0.14)');
+    halo.addColorStop(1, 'rgba(46, 139, 122, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Top jade finial ring (玉环顶扣)
+    ctx.strokeStyle = '#D8B15A';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(cx, 12.2, 4.6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, 12.2, 5.6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Twin deep-jade silk compass tassels below
+    ctx.strokeStyle = '#2E8B7A';
+    ctx.lineWidth = 2.3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 5.2, cy + 14.2);
+    ctx.lineTo(cx - 7.5, cy + 24.4);
+    ctx.moveTo(cx + 5.2, cy + 14.2);
+    ctx.lineTo(cx + 7.5, cy + 24.4);
+    ctx.stroke();
+    ctx.fillStyle = '#D8B15A';
+    ctx.beginPath();
+    ctx.arc(cx - 7.5, cy + 24.8, 2.0, 0, Math.PI * 2);
+    ctx.arc(cx + 7.5, cy + 24.8, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Distinct octagonal Bagua compass lantern body (八角罗盘阵灯)
+    const octR = 16.5;
+    const octGrad = ctx.createRadialGradient(cx - 2, cy - 2, 2, cx, cy, octR);
+    octGrad.addColorStop(0.0, '#F5FBF8');
+    octGrad.addColorStop(0.58, '#CFEBE2');
+    octGrad.addColorStop(1.0, '#72BBA7');
+    ctx.fillStyle = octGrad;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + Math.PI / 8;
+      const vx = cx + Math.cos(a) * octR;
+      const vy = cy + Math.sin(a) * octR;
+      if (i === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp sumi-e octagonal frame
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Inner antique-gold compass ring & 8 Bagua cardinal ticks
+    ctx.strokeStyle = '#C99B3B';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10.6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const r0 = 11.4;
+      const r1 = 14.0;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+
+    // Center ink-and-jade Go-stone compass core (落子阵眼)
+    ctx.fillStyle = '#2E8B7A';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#F5FBF8';
+    ctx.beginPath();
+    ctx.arc(cx - 1.5, cy - 1.5, 1.7, 0, Math.PI * 2);
+    ctx.fill();
   });
 
   // Neutral Pure-White Player Walker Halo — cleanly tintable to any Walker's §7-safe glowTint!
