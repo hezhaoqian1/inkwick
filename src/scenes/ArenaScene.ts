@@ -5268,6 +5268,7 @@ export class ArenaScene extends Phaser.Scene {
       snap.arena,
       snap.phase,
     );
+    this.audio.handleEliteAffixFeedback(events, snap.enemies, snap.phase);
     this.syncLowHpAudioWarning(snap);
     if (events.length === 0) return snap;
 

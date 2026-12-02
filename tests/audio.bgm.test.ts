@@ -721,4 +721,123 @@ describe('Procedural Sumi-e Pentatonic BGM Engine', () => {
     expect(shopWinding.oscCount).toBe(shopCourt.oscCount);
     expect(shopWinding.noiseCount).toBe(shopCourt.noiseCount);
   });
+
+  it('layers distinct signature acoustic motifs for Paper Judge (gavel), Thousand Lantern (chimes), and Ink Sea Lord (abyssal swell) within [40, 3000]Hz', () => {
+    const runBossCycle = (ctxSpec: Parameters<ProceduralBgm['syncContext']>[0]) => {
+      const mock = createMockAudio('running');
+      const timers = createFakeTimerApi();
+      const bgm = new ProceduralBgm(timers.api);
+      try {
+        bgm.attachContext(mock.ctx, mock.noiseBuffer);
+        bgm.syncContext(ctxSpec);
+        const bpm = bgm.getDebugState().bpm;
+        const stepDur = 60 / bpm / 2;
+        let t = 1.0;
+        for (let i = 0; i < 40 && bgm.getDebugState().scheduledSteps < 32; i++) {
+          t += stepDur;
+          mock.setTime(t);
+          bgm.tick();
+        }
+        expect(bgm.getDebugState().scheduledSteps).toBeGreaterThanOrEqual(32);
+        expect(mock.starts.length).toBe(mock.stops.length);
+        for (const hz of mock.oscFrequencies) {
+          expect(Number.isFinite(hz) && hz >= 40 && hz <= 3000).toBe(true);
+        }
+        const lastTimeByParam = new Map<number, number>();
+        for (const r of mock.ramps) {
+          expect(Number.isFinite(r.value) && Number.isFinite(r.time) && r.time >= 0).toBe(true);
+          if (r.kind === 'exp') expect(r.value).toBeGreaterThan(0);
+          const prev = lastTimeByParam.get(r.paramId);
+          if (prev !== undefined) expect(r.time).toBeGreaterThanOrEqual(prev - 1e-9);
+          lastTimeByParam.set(r.paramId, r.time);
+        }
+        return {
+          debug: bgm.getDebugState(),
+          oscCount: mock.oscCount,
+          noiseCount: mock.noiseCount,
+          oscFrequencies: mock.oscFrequencies,
+        };
+      } finally {
+        bgm.destroy();
+      }
+    };
+
+    // Compare all 3 Bosses under identical boss_p1 (32 steps):
+    // paper_judge (+4 osc, +4 noise), thousand_lantern_pavilion (+8 osc, +0 noise), ink_sea_lord (+3 osc, +3 noise)
+    const judgeP1 = runBossCycle({
+      phase: 'combat',
+      night: 7,
+      bossId: 'paper_judge',
+      bossAlive: true,
+      bossPhase: 1,
+    });
+    const pavP1 = runBossCycle({
+      phase: 'combat',
+      night: 14,
+      bossId: 'thousand_lantern_pavilion',
+      bossAlive: true,
+      bossPhase: 1,
+    });
+    const seaP1 = runBossCycle({
+      phase: 'combat',
+      night: 20,
+      bossId: 'ink_sea_lord',
+      bossAlive: true,
+      bossPhase: 1,
+    });
+    expect(judgeP1.debug.mood).toBe('boss_p1');
+    expect(judgeP1.debug.bossId).toBe('paper_judge');
+    expect(pavP1.debug.bossId).toBe('thousand_lantern_pavilion');
+    expect(seaP1.debug.bossId).toBe('ink_sea_lord');
+    expect(pavP1.oscCount - judgeP1.oscCount).toBe(4);
+    expect(judgeP1.noiseCount - pavP1.noiseCount).toBe(4);
+    expect(judgeP1.oscCount - seaP1.oscCount).toBe(1);
+    expect(judgeP1.noiseCount - seaP1.noiseCount).toBe(1);
+    // Signature acoustic pitch fingerprints unique to each Boss
+    expect(judgeP1.oscFrequencies.some((hz) => Math.abs(hz - 640) < 0.1)).toBe(true);
+    expect(pavP1.oscFrequencies.some((hz) => Math.abs(hz - 739.99 * 2.006) < 0.5)).toBe(true);
+    expect(seaP1.oscFrequencies.some((hz) => Math.abs(hz - 73.42) < 0.1)).toBe(true);
+    expect(pavP1.oscFrequencies.some((hz) => Math.abs(hz - 640) < 0.1)).toBe(false);
+    expect(judgeP1.oscFrequencies.some((hz) => Math.abs(hz - 73.42) < 0.1)).toBe(false);
+
+    // Under identical boss_p2 (32 steps):
+    // paper_judge (+4 osc, +4 noise), thousand_lantern_pavilion (+12 osc, +0 noise), ink_sea_lord (+4 osc, +4 noise)
+    const judgeP2 = runBossCycle({
+      phase: 'combat',
+      night: 7,
+      bossId: 'paper_judge',
+      bossAlive: true,
+      bossPhase: 2,
+    });
+    const pavP2 = runBossCycle({
+      phase: 'combat',
+      night: 14,
+      bossId: 'thousand_lantern_pavilion',
+      bossAlive: true,
+      bossPhase: 2,
+    });
+    const seaP2 = runBossCycle({
+      phase: 'combat',
+      night: 20,
+      bossId: 'ink_sea_lord',
+      bossAlive: true,
+      bossPhase: 2,
+    });
+    expect(pavP2.debug.mood).toBe('boss_p2');
+    expect(pavP2.oscCount - judgeP2.oscCount).toBe(8);
+    expect(judgeP2.noiseCount - pavP2.noiseCount).toBe(4);
+    expect(seaP2.oscCount).toBe(judgeP2.oscCount);
+    expect(seaP2.noiseCount).toBe(judgeP2.noiseCount);
+    expect(pavP2.oscFrequencies.some((hz) => Math.abs(hz - 987.77 * 2.006) < 0.5)).toBe(true);
+
+    // Dead boss clears bossId cleanly
+    const deadBoss = runBossCycle({
+      phase: 'combat',
+      night: 7,
+      bossId: 'paper_judge',
+      bossAlive: false,
+      bossPhase: 1,
+    });
+    expect(deadBoss.debug.bossId).toBeNull();
+  });
 });

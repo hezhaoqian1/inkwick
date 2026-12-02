@@ -4962,6 +4962,18 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
 
+    // 0d. Boss-specific drifting Sumi-e ambient atmosphere (zero ops on normal nights & low quality; zero earcut)
+    if (boss && boss.hp > 0 && this.graphicsQuality !== 'low') {
+      this.drawBossAmbientAtmosphere(
+        g,
+        boss,
+        viewMinX,
+        viewMaxX,
+        viewMinY,
+        viewMaxY,
+      );
+    }
+
     // 1. Incense Burner persistent ink-smoke fields (soft blue-charcoal slow/burn zones, frustum-culled)
     for (let i = 0; i < hazards.length; i++) {
       const h = hazards[i];
@@ -5081,6 +5093,14 @@ export class ArenaRenderer {
     let drawnUmbrellaShields = 0;
     let drawnWatchmanPassive = 0;
     let drawnFuseDecor = 0;
+    let drawnEliteAffixOrnaments = 0;
+    const maxEliteAffixOrnaments = isLow
+      ? enemies.length >= 60
+        ? 0
+        : 4
+      : this.graphicsQuality === 'medium'
+        ? 12
+        : 20;
     let bossEntity: EnemyEntity | null = null;
     const suppressTrashTelegraphsForDawn =
       !boss &&
@@ -5204,7 +5224,9 @@ export class ArenaRenderer {
               : (e.kind === 'ink_frog' || e.kind === 'folding_fan') &&
                   e.aiState === 'telegraph'
                 ? e.radius + 100
-                : e.radius + 22;
+                : e.elite
+                  ? e.radius + 38
+                  : e.radius + 22;
         if (
           e.x + reach < viewMinX ||
           e.x - reach > viewMaxX ||
@@ -5232,7 +5254,10 @@ export class ArenaRenderer {
           e.affixes.length > 0 &&
           e.affixes.includes('reflecting')
         ) {
-          const ringR = e.radius + 14;
+          const hasInnerAffixRing =
+            e.affixes.includes('resilient') ||
+            (!e.isSplitChild && e.affixes.includes('splitting'));
+          const ringR = e.radius + (hasInnerAffixRing ? 20.5 : 14);
           const motionReduced = this.isMotionReduced();
           const silenceLeft = e.reflectSilenceTimer ?? 0;
           if (silenceLeft > 0) {
@@ -5309,6 +5334,133 @@ export class ArenaRenderer {
               );
               this.strokeRingFast(g, e.x, e.y, outerR, CIRCLE_LUT_12);
             }
+          }
+        }
+
+        // Distinct zero-earcut battlefield tells for Resilient (玄铁四弧), Splitting (双核裂珠) & Swift (墨风尾羽) elites
+        if (
+          e.hp > 0 &&
+          e.affixes.length > 0 &&
+          drawnEliteAffixOrnaments < maxEliteAffixOrnaments
+        ) {
+          const motionReduced = this.isMotionReduced();
+          let drewAffixVisual = false;
+
+          // 1) Resilient (厚甲): 4 heavy iron-bronze octagonal shield brackets (fracture outward when armor-broken!)
+          if (e.affixes.includes('resilient')) {
+            drewAffixVisual = true;
+            const broken = (e.armorBreakTimer ?? 0) > 0;
+            const shieldR = e.radius + (broken ? 15.5 : 13);
+            if (isLow) {
+              // Ultra-light 4 tangent shield bars on low quality to stay strictly inside 110-swarm cmd buffer budget
+              const barHalf = broken ? 4.2 : 6.0;
+              g.lineStyle(broken ? 1.8 : 2.6, broken ? 0xf3c96b : 0x2a2d33, 0.88);
+              g.lineBetween(e.x - barHalf, e.y - shieldR, e.x + barHalf, e.y - shieldR);
+              g.lineBetween(e.x - barHalf, e.y + shieldR, e.x + barHalf, e.y + shieldR);
+              g.lineBetween(e.x - shieldR, e.y - barHalf, e.x - shieldR, e.y + barHalf);
+              g.lineBetween(e.x + shieldR, e.y - barHalf, e.x + shieldR, e.y + barHalf);
+            } else {
+              const halfArc = broken ? 0.28 : 0.44;
+              if (broken) {
+                g.lineStyle(2.2, 0xf3c96b, 0.9);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5) + 0.14;
+                  this.drawArcFast(g, e.x, e.y, shieldR, mid - halfArc, mid + halfArc, 2);
+                }
+              } else {
+                g.lineStyle(3.4, 0x2a2d33, 0.92);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5);
+                  this.drawArcFast(g, e.x, e.y, shieldR, mid - halfArc, mid + halfArc, 2);
+                }
+                g.lineStyle(1.6, 0xcad6de, 0.86);
+                for (let k = 0; k < 4; k++) {
+                  const mid = k * (Math.PI * 0.5);
+                  this.drawArcFast(
+                    g,
+                    e.x,
+                    e.y,
+                    shieldR - 1.7,
+                    mid - halfArc + 0.06,
+                    mid + halfArc - 0.06,
+                    2,
+                  );
+                }
+              }
+            }
+          }
+
+          // 2) Splitting (分裂): twin opposing orbiting ink-violet core beads (excluded on split children 1:1 with CombatSim)
+          if (!e.isSplitChild && e.affixes.includes('splitting')) {
+            drewAffixVisual = true;
+            const orbitR = e.radius + 14.5;
+            const baseA = motionReduced ? 0.4 : this.renderTime * 1.65 + (e.id % 11) * 0.57;
+            const cos0 = Math.cos(baseA);
+            const sin0 = Math.sin(baseA);
+            const b1x = e.x + cos0 * orbitR;
+            const b1y = e.y + sin0 * orbitR;
+            const b2x = e.x - cos0 * orbitR;
+            const b2y = e.y - sin0 * orbitR;
+            if (isLow) {
+              g.fillStyle(0x3a2a5c, 0.92);
+              g.fillRect(b1x - 3.2, b1y - 3.2, 6.4, 6.4);
+              g.fillRect(b2x - 3.2, b2y - 3.2, 6.4, 6.4);
+            } else {
+              g.fillStyle(0x3a2a5c, 0.94);
+              this.fillDiscFast(g, b1x, b1y, 4.8, CIRCLE_LUT_6);
+              this.fillDiscFast(g, b2x, b2y, 4.8, CIRCLE_LUT_6);
+              g.fillStyle(0xf0e4ff, 0.96);
+              g.fillRect(b1x - 1.7, b1y - 1.7, 3.4, 3.4);
+              g.fillRect(b2x - 1.7, b2y - 1.7, 3.4, 3.4);
+              g.lineStyle(1.2, 0x6f57a0, 0.54);
+              g.lineBetween(
+                e.x + cos0 * (e.radius + 5),
+                e.y + sin0 * (e.radius + 5),
+                b1x,
+                b1y,
+              );
+              g.lineBetween(
+                e.x - cos0 * (e.radius + 5),
+                e.y - sin0 * (e.radius + 5),
+                b2x,
+                b2y,
+              );
+            }
+          }
+
+          // 3) Swift (疾行): swept slate-jade ink-wind slipstream chevrons trailing behind motion direction
+          if (e.affixes.includes('swift')) {
+            drewAffixVisual = true;
+            const spdSq = e.vx * e.vx + e.vy * e.vy;
+            let nx: number;
+            let ny: number;
+            if (spdSq > 400) {
+              const invSpd = 1 / Math.sqrt(spdSq);
+              nx = e.vx * invSpd;
+              ny = e.vy * invSpd;
+            } else {
+              nx = Math.cos(e.facingAngle);
+              ny = Math.sin(e.facingAngle);
+            }
+            const pulse = motionReduced
+              ? 0
+              : Math.sin(this.renderTime * 14 + e.id * 1.3) * 1.8;
+            const chevronCount = isLow ? 1 : 2;
+            for (let c = 0; c < chevronCount; c++) {
+              const backDist = e.radius + 14 + c * 9 + pulse;
+              const bx = e.x - nx * backDist;
+              const by = e.y - ny * backDist;
+              const wing = 8.5 - c * 1.4;
+              const tipX = bx - nx * 8.5;
+              const tipY = by - ny * 8.5;
+              g.lineStyle(c === 0 ? 2.4 : 1.7, c === 0 ? 0x52b8a8 : PALETTE.inkBlack, c === 0 ? 0.9 : 0.62);
+              g.lineBetween(bx - ny * wing, by + nx * wing, tipX, tipY);
+              g.lineBetween(bx + ny * wing, by - nx * wing, tipX, tipY);
+            }
+          }
+
+          if (drewAffixVisual) {
+            drawnEliteAffixOrnaments += 1;
           }
         }
       }
@@ -12421,6 +12573,90 @@ export class ArenaRenderer {
       const r2 = player.radius + 4 + pulse2 * 14;
       g.lineStyle(1.2, 0x2b505a, (1 - pulse2) * 0.42);
       this.strokeRingFast(g, player.x, player.y, r2, CIRCLE_LUT_16);
+    }
+  }
+
+  /**
+   * Subtle, low-contrast Sumi-e ambient particles unique to each milestone Boss
+   * (N7 Paper Judge tumbling talisman slips, N14 Thousand Lantern rising gold cinders,
+   * N20 Ink Sea Lord sweeping abyssal storm streaks). Zero earcut, zero allocations,
+   * frustum-culled, skipped on low quality, and frozen cleanly on reduceScreenMotion.
+   */
+  private drawBossAmbientAtmosphere(
+    g: Phaser.GameObjects.Graphics,
+    boss: BossStateSnapshot,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number,
+  ): void {
+    const count = this.graphicsQuality === 'medium' ? 7 : 12;
+    const inset = this.arena.wallInset + 24;
+    const spanX = Math.max(120, this.arena.width - inset * 2);
+    const spanY = Math.max(120, this.arena.height - inset * 2);
+    const motionReduced = this.isMotionReduced();
+    const t = motionReduced ? 0 : this.renderTime;
+    const phase = boss.phase ?? 1;
+
+    if (boss.bossId === 'paper_judge') {
+      // N7 「落纸墨符」: tumbling pale xuan-paper judicial slips drifting diagonally
+      const speedMult = phase >= 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 271 + 93) % 1000) / 1000;
+        const seedY = ((i * 419 + 157) % 1000) / 1000;
+        const rawX = (seedX * spanX - t * (34 + (i % 4) * 8) * speedMult) % spanX;
+        const rawY = (seedY * spanY + t * (22 + (i % 3) * 7) * speedMult) % spanY;
+        const x = inset + (rawX < 0 ? rawX + spanX : rawX);
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const sway = motionReduced ? 0 : Math.sin(t * 2.4 + i * 1.7) * 5;
+        const px = x + sway;
+        const py = y;
+        g.fillStyle(0xf4ebd6, 0.58);
+        g.fillRect(px - 4.5, py - 2.2, 9, 4.4);
+        g.lineStyle(1.0, PALETTE.inkBlack, 0.36);
+        g.lineBetween(px - 4.5, py - 2.2, px + 4.5, py - 2.2);
+        g.fillStyle(0x8c3b2b, 0.42);
+        g.fillRect(px - 1.0, py - 1.0, 2.0, 2.0);
+      }
+    } else if (boss.bossId === 'thousand_lantern_pavilion') {
+      // N14 「千灯升烬」: warm golden lantern cinders drifting upward with gentle sway
+      const speedMult = phase >= 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 313 + 71) % 1000) / 1000;
+        const seedY = ((i * 547 + 211) % 1000) / 1000;
+        const rawY = (seedY * spanY - t * (28 + (i % 4) * 9) * speedMult) % spanY;
+        const sway = motionReduced ? 0 : Math.sin(t * 2.1 + i * 1.9) * 14;
+        const x = inset + seedX * spanX + sway;
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const twinkle = motionReduced ? 0.85 : 0.65 + 0.35 * Math.sin(t * 6.0 + i * 2.3);
+        g.lineStyle(1.1, PALETTE.lanternWarm, 0.28 * twinkle);
+        g.lineBetween(x, y + 2, x - sway * 0.12, y + 10);
+        g.fillStyle(PALETTE.lanternWarm, 0.54 * twinkle);
+        g.fillRect(x - 1.8, y - 1.8, 3.6, 3.6);
+        g.fillStyle(0xfff3d0, 0.78 * twinkle);
+        g.fillRect(x - 0.9, y - 0.9, 1.8, 1.8);
+      }
+    } else if (boss.bossId === 'ink_sea_lord') {
+      // N20 「墨海狂岚」: sweeping abyssal ink-wind streaks & pale foam flecks escalating across P1 -> P2 -> P3
+      const speedMult = phase >= 3 ? 1.75 : phase === 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 389 + 47) % 1000) / 1000;
+        const seedY = ((i * 613 + 131) % 1000) / 1000;
+        const rawX = (seedX * spanX - t * (96 + (i % 4) * 20) * speedMult) % spanX;
+        const rawY = (seedY * spanY + t * (28 + (i % 3) * 8) * speedMult) % spanY;
+        const x = inset + (rawX < 0 ? rawX + spanX : rawX);
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const len = 32 + (i % 3) * 11;
+        g.lineStyle(1.5, 0x1b2b34, 0.34);
+        g.lineBetween(x, y, x + len, y - len * 0.28);
+        if (i % 2 === 0) {
+          g.fillStyle(0xdce8e6, 0.46);
+          g.fillRect(x - 1.6, y - 1.0, 3.2, 2.0);
+        }
+      }
     }
   }
 

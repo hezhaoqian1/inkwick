@@ -51,6 +51,7 @@ export interface BgmGainInput {
 export interface BgmDebugState {
   readonly mood: BgmMood;
   readonly arenaMapId: ArenaMapId;
+  readonly bossId: BossId | null;
   readonly bpm: number;
   readonly playing: boolean;
   readonly paused: boolean;
@@ -116,6 +117,44 @@ const WINDING_BREEZE_XIAO: readonly number[] = [
   0, 0, 0, 0, 0, 0, 1174.66, 0,
   0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 880.0, 0,
+];
+
+/**
+ * Boss-specific signature acoustic ornament tables (32 eighth-note steps, strictly D-pentatonic
+ * within [40Hz, 3000Hz]) layered ONLY when the corresponding Boss is alive in boss_p1/p2/p3:
+ * - Paper Judge (N7): courtroom wooden gavel clacks (惊堂木)
+ * - Thousand Lantern Pavilion (N14): golden temple lantern chimes (千灯金铃)
+ * - Ink Sea Lord (N20): deep abyssal tidal sub-swells (瀚海雷鼓)
+ */
+const BOSS_JUDGE_GAVEL_STEPS: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0.78, 0,
+  0, 0, 0, 0, 0, 0, 0.92, 0,
+  0, 0, 0, 0, 0, 0, 0.78, 0,
+  0, 0, 0, 0, 0, 0, 1.0, 0,
+];
+const BOSS_PAVILION_CHIME_P1: readonly number[] = [
+  0, 0, 739.99, 0, 0, 0, 0, 0,
+  0, 0, 880.0, 0, 0, 0, 0, 0,
+  0, 0, 659.25, 0, 0, 0, 0, 0,
+  0, 0, 587.33, 0, 0, 0, 0, 0,
+];
+const BOSS_PAVILION_CHIME_P2: readonly number[] = [
+  0, 0, 739.99, 0, 0, 0, 987.77, 0,
+  0, 0, 880.0, 0, 0, 0, 0, 0,
+  0, 0, 659.25, 0, 0, 0, 739.99, 0,
+  0, 0, 587.33, 0, 0, 0, 0, 0,
+];
+const BOSS_INK_SEA_SWELL_P1: readonly number[] = [
+  73.42, 0, 0, 0, 0, 0, 0, 0,
+  110.0, 0, 0, 0, 0, 0, 0, 0,
+  73.42, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+const BOSS_INK_SEA_SWELL_P2P3: readonly number[] = [
+  73.42, 0, 0, 0, 0, 0, 0, 0,
+  110.0, 0, 0, 0, 0, 0, 0, 0,
+  73.42, 0, 0, 0, 0, 0, 0, 0,
+  73.42, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 // Shared D-major / B-minor pentatonic pitch collection (Hz) — consonant with SynthAudio.PENTATONIC_HZ
@@ -620,6 +659,7 @@ export class ProceduralBgm {
   private muted = false;
   private mood: BgmMood = 'silent';
   private arenaMapId: ArenaMapId = 'courtyard';
+  private bossId: BossId | null = null;
   private paused = false;
   private lowHp = false;
   private tabHidden = false;
@@ -700,6 +740,8 @@ export class ProceduralBgm {
     const nextMood = resolveBgmMood(context);
     const nextArenaMapId: ArenaMapId =
       context.arenaMapId === 'winding_pavilion' ? 'winding_pavilion' : 'courtyard';
+    const nextBossId: BossId | null =
+      context.bossAlive && context.bossId ? context.bossId : null;
     const nextPaused = Boolean(context.paused);
     const nextLowHp = Boolean(context.lowHp);
     const nextClimax = Boolean(context.bossDefeatedClimax);
@@ -707,6 +749,7 @@ export class ProceduralBgm {
     if (
       nextMood === this.mood &&
       nextArenaMapId === this.arenaMapId &&
+      nextBossId === this.bossId &&
       nextPaused === this.paused &&
       nextLowHp === this.lowHp &&
       nextClimax === this.climaxDuck
@@ -717,6 +760,7 @@ export class ProceduralBgm {
     const moodChanged = nextMood !== this.mood;
     this.mood = nextMood;
     this.arenaMapId = nextArenaMapId;
+    this.bossId = nextBossId;
     this.paused = nextPaused;
     this.lowHp = nextLowHp;
     this.climaxDuck = nextClimax;
@@ -789,6 +833,7 @@ export class ProceduralBgm {
     return {
       mood: this.mood,
       arenaMapId: this.arenaMapId,
+      bossId: this.bossId,
       bpm: getBgmMoodBpm(this.mood),
       playing: this.intervalId !== null,
       paused: this.paused,
@@ -998,6 +1043,43 @@ export class ProceduralBgm {
           Math.max(0.55, stepDurSec * 3.0),
           0.036,
         );
+      }
+    } else if (
+      this.bossId !== null &&
+      (this.mood === 'boss_p1' ||
+        this.mood === 'boss_p2' ||
+        this.mood === 'boss_p3')
+    ) {
+      if (this.bossId === 'paper_judge') {
+        const gavelVel = BOSS_JUDGE_GAVEL_STEPS[step] ?? 0;
+        if (gavelVel > 0) {
+          this.scheduleJudgeGavel(ctx, bus, time, gavelVel);
+        }
+      } else if (this.bossId === 'thousand_lantern_pavilion') {
+        const chimeTable =
+          this.mood === 'boss_p1'
+            ? BOSS_PAVILION_CHIME_P1
+            : BOSS_PAVILION_CHIME_P2;
+        const chimeHz = chimeTable[step] ?? 0;
+        if (chimeHz > 0) {
+          this.scheduleLanternChime(ctx, bus, chimeHz, time, 0.056);
+        }
+      } else if (this.bossId === 'ink_sea_lord') {
+        const swellTable =
+          this.mood === 'boss_p1'
+            ? BOSS_INK_SEA_SWELL_P1
+            : BOSS_INK_SEA_SWELL_P2P3;
+        const swellHz = swellTable[step] ?? 0;
+        if (swellHz > 0) {
+          this.scheduleAbyssalSwell(
+            ctx,
+            bus,
+            swellHz,
+            time,
+            Math.min(0.84, Math.max(0.45, stepDurSec * 2.8)),
+            0.14,
+          );
+        }
       }
     }
   }
@@ -1267,6 +1349,127 @@ export class ProceduralBgm {
 
       noise.connect(bp);
       bp.connect(nEnv);
+      nEnv.connect(bus);
+      noise.start(t0);
+      noise.stop(t0 + safeDur);
+    }
+  }
+
+  /** N7 Paper Judge (惊堂木): crisp dry courtroom hardwood gavel clack. */
+  private scheduleJudgeGavel(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    velocity: number,
+  ): void {
+    const vel = Math.max(0.1, Math.min(1, velocity));
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(640, t0);
+    osc.frequency.exponentialRampToValueAtTime(210, t0 + 0.055);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(0.12 * vel, t0 + 0.004);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + 0.075);
+
+    osc.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + 0.086);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1600, t0);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+      nEnv.gain.linearRampToValueAtTime(0.068 * vel, t0 + 0.003);
+      nEnv.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + 0.042);
+
+      noise.connect(hp);
+      hp.connect(nEnv);
+      nEnv.connect(bus);
+      noise.start(t0);
+      noise.stop(t0 + 0.052);
+    }
+  }
+
+  /** N14 Thousand Lantern Pavilion (千灯金铃): bright pentatonic golden temple bell shimmer. */
+  private scheduleLanternChime(
+    ctx: AudioContext,
+    bus: GainNode,
+    freqHz: number,
+    t0: number,
+    peakGain: number,
+  ): void {
+    const partials: readonly [number, number][] = [
+      [1, 1],
+      [2.006, 0.38],
+    ];
+    for (let i = 0; i < partials.length; i++) {
+      const [ratio, relAmp] = partials[i]!;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqHz * ratio, t0);
+
+      const env = ctx.createGain();
+      const decay = i === 0 ? 0.42 : 0.24;
+      env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+      env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain * relAmp), t0 + 0.008);
+      env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + decay);
+
+      osc.connect(env);
+      env.connect(bus);
+      osc.start(t0);
+      osc.stop(t0 + decay + 0.02);
+    }
+  }
+
+  /** N20 Ink Sea Lord (瀚海雷鼓): deep resonant sub-tidal swell & low ink-sea rumble. */
+  private scheduleAbyssalSwell(
+    ctx: AudioContext,
+    bus: GainNode,
+    freqHz: number,
+    t0: number,
+    durSec: number,
+    peakGain: number,
+  ): void {
+    const safeDur = Math.max(0.32, Math.min(0.84, durSec));
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(44, freqHz * 0.94), t0 + safeDur * 0.85);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + 0.06);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur);
+
+    osc.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + safeDur + 0.02);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(220, t0);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+      nEnv.gain.linearRampToValueAtTime(0.042, t0 + safeDur * 0.35);
+      nEnv.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur * 0.94);
+
+      noise.connect(lp);
+      lp.connect(nEnv);
       nEnv.connect(bus);
       noise.start(t0);
       noise.stop(t0 + safeDur);
