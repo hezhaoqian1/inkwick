@@ -19,6 +19,14 @@ vi.mock('phaser', () => ({
 }));
 
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
+import {
+  computeBuildPausePillTopPx,
+  planOverlayRectMeasurements,
+} from '../src/scenes/ArenaScene';
+import {
+  injectOnboardingStyles,
+  ONBOARDING_STYLE_ELEMENT_ID,
+} from '../src/scenes/OnboardingGuide';
 
 interface StubGraphicsOps {
   fillCircle: number;
@@ -525,5 +533,210 @@ describe('New-Player UX Audit — Fix #1: Boss Framing Camera & HUD-Occlusion Di
     expect(internal.hazardGraphics.ops.fillTriangle).toBe(0);
 
     renderer.destroy();
+  });
+});
+
+describe('New-Player UX Audit — Fix #2: In-Combat [Tab] Pause Pill Wick & Boss HUD Clearance', () => {
+  it('injects dynamic CSS variable var(--iw-pause-pill-top, 14px) and smooth top transition on .iw-build-pause-pill', () => {
+    const headChildren: Array<{ id: string; textContent: string }> = [];
+    const fakeDoc = {
+      getElementById: (id: string) => headChildren.find((n) => n.id === id) ?? null,
+      createElement: () => ({ id: '', textContent: '' }),
+      head: {
+        appendChild: (node: { id: string; textContent: string }) => {
+          headChildren.push(node);
+          return node;
+        },
+      },
+    };
+    injectOnboardingStyles(fakeDoc as unknown as Document);
+    const styleEl = headChildren.find((n) => n.id === ONBOARDING_STYLE_ELEMENT_ID);
+    expect(styleEl).toBeDefined();
+    expect(styleEl!.textContent).toMatch(
+      /\.iw-build-pause-pill\s*\{[^}]*top:\s*var\(--iw-pause-pill-top,\s*14px\);[^}]*transition:\s*top\s+140ms\s+ease;/,
+    );
+  });
+
+  it('computes exact non-overlapping pause-pill top offsets across all wick, Boss HUD, hidden-bar, and non-finite fallback cases', () => {
+    // 1) Night 1 hidden top wick bar -> null (removes CSS var, falls back cleanly to 14px)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: true,
+        wickBottomGameY: 96,
+        hasActiveBoss: false,
+        hasWicks: false,
+      }),
+    ).toBeNull();
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: true,
+        wickBottomGameY: null,
+        hasActiveBoss: true,
+        hasWicks: true,
+      }),
+    ).toBeNull();
+
+    // 2) Night 2 visible 0-wick empty rack (wickBottom = 96 -> 104px)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 96,
+        hasActiveBoss: false,
+        hasWicks: false,
+      }),
+    ).toBe(104);
+
+    // 3) Night 3+ visible wick rack + sect strip (wickBottom = 129 -> 137px)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 129,
+        hasActiveBoss: false,
+        hasWicks: true,
+      }),
+    ).toBe(137);
+
+    // 4) Boss fight with live Boss HP bar (wickBottom = 129 -> 129 + 8 + 44 + 8 = 189px)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 129,
+        hasActiveBoss: true,
+        hasWicks: true,
+      }),
+    ).toBe(189);
+    // Boss fight with 0 wicks (wickBottom = 96 -> 156px)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 96,
+        hasActiveBoss: true,
+        hasWicks: false,
+      }),
+    ).toBe(156);
+    // Boss fight with compact wick rack (wickBottom = 70 -> Boss HP bar clamps to >= 104..148px -> 156px clears it!)
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 70,
+        hasActiveBoss: true,
+        hasWicks: false,
+      }),
+    ).toBe(156);
+
+    // 5) First-frame missing / non-finite / non-positive wickBottomGameY -> safe non-overlapping fallback (never flashes 14px!)
+    for (const badY of [null, 0, -20, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        computeBuildPausePillTopPx({
+          wickBarHidden: false,
+          wickBottomGameY: badY,
+          hasActiveBoss: true,
+          hasWicks: true,
+        }),
+      ).toBe(190);
+      expect(
+        computeBuildPausePillTopPx({
+          wickBarHidden: false,
+          wickBottomGameY: badY,
+          hasActiveBoss: false,
+          hasWicks: true,
+        }),
+      ).toBe(140);
+      expect(
+        computeBuildPausePillTopPx({
+          wickBarHidden: false,
+          wickBottomGameY: badY,
+          hasActiveBoss: false,
+          hasWicks: false,
+        }),
+      ).toBe(108);
+    }
+
+    // 6) Degenerate extreme DOMRect bottom value clamped safely inside viewport
+    expect(
+      computeBuildPausePillTopPx({
+        wickBarHidden: false,
+        wickBottomGameY: 9999,
+        hasActiveBoss: false,
+        hasWicks: false,
+      }),
+    ).toBeLessThanOrEqual(480);
+  });
+
+  it('schedules wick measurement in planOverlayRectMeasurements when buildDrawerOpen=true even with 0 wicks, while obeying hidden-bar & read-before-write guards', () => {
+    // 1) Night 2 (0 wicks, no Boss, visible empty wick rack) + [Tab] buildDrawerOpen=true -> measures canvas & wick!
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: false,
+        hasActiveBoss: false,
+        hasWicks: false,
+        buildDrawerOpen: true,
+        wickBarHidden: false,
+        viewportRectsDirty: false,
+        dockRectDirty: false,
+        wickRectDirty: true,
+        hasCachedCanvasRect: false,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: false,
+      measureCanvas: true,
+      measureDock: false,
+      clearCachedDock: false,
+      measureWick: true,
+    });
+
+    // 2) Night 1 hidden wick bar (wickBarHidden=true) + buildDrawerOpen=true -> skips measuring hidden rack
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: false,
+        hasActiveBoss: false,
+        hasWicks: false,
+        buildDrawerOpen: true,
+        wickBarHidden: true,
+        viewportRectsDirty: false,
+        dockRectDirty: false,
+        wickRectDirty: true,
+        hasCachedCanvasRect: true,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: false,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: false,
+      measureWick: false,
+    });
+
+    // 3) Read-before-write guard still defers measureWick when viewportRectsDirty=true even with buildDrawerOpen=true
+    expect(
+      planOverlayRectMeasurements({
+        inActiveCombat: true,
+        handVisibleInCombat: true,
+        hasActiveBoss: false,
+        hasWicks: false,
+        buildDrawerOpen: true,
+        wickBarHidden: false,
+        viewportRectsDirty: true,
+        dockRectDirty: true,
+        wickRectDirty: true,
+        hasCachedCanvasRect: false,
+        hasCachedDockRect: false,
+        hasCachedWickRect: false,
+        dockRevealSettleTimer: 0,
+      }),
+    ).toEqual({
+      syncViewport: true,
+      measureCanvas: false,
+      measureDock: false,
+      clearCachedDock: false,
+      measureWick: false,
+    });
   });
 });
