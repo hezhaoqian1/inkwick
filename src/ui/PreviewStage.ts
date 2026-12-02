@@ -10,8 +10,15 @@ import {
   type StarterDeckId,
 } from '../data';
 import { CardEngine, DEFAULT_OPENING_DRAW_COUNT, createStarterDeck } from '../sim/cards';
+import { DEFAULT_ARENA_MAP_ID, normalizeArenaMapId } from '../sim/combat';
 import { SeededRng } from '../sim/core/rng';
-import { MAX_WICK_SLOTS, type Card, type WalkerId, type WickState } from '../sim/contracts';
+import {
+  MAX_WICK_SLOTS,
+  type ArenaMapId,
+  type Card,
+  type WalkerId,
+  type WickState,
+} from '../sim/contracts';
 import {
   DEFAULT_META_SETTINGS,
   INITIAL_UNLOCKED_WICKS,
@@ -55,7 +62,11 @@ import { SettingsModalUI } from './SettingsModalUI';
 import { ShopUI } from './ShopUI';
 import { WalkerSelectUI, type RunStartPayload } from './WalkerSelectUI';
 import { WickBarUI } from './WickBarUI';
-import type { DailyChallengeViewInfo, RunResultSummary } from './metaUiViewModel';
+import {
+  formatArenaMapName,
+  type DailyChallengeViewInfo,
+  type RunResultSummary,
+} from './metaUiViewModel';
 import { injectInkwickStyles } from './styles';
 import {
   computeNight1TutorialGuidance,
@@ -137,6 +148,7 @@ export function mountCardsPreviewStage(
   let currentLampRank = 1;
   let currentRunMode: 'standard' | 'daily' = 'standard';
   let currentDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
+  let currentArenaMapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
   let currentSeedText = String(baseSeed);
   let runCounter = 0;
 
@@ -907,6 +919,7 @@ export function mountCardsPreviewStage(
       victory,
       reachedNight,
       walkerId: player.walkerId,
+      arenaMapId: currentArenaMapId,
       lampRank: currentLampRank,
       seed: currentSeedText,
       isDailyChallenge: currentRunMode === 'daily',
@@ -985,6 +998,7 @@ export function mountCardsPreviewStage(
       dailyChallenge: dailyViewInfo,
       initialWalkerId: player.walkerId,
       initialDeckId: currentDeckId,
+      initialArenaMapId: currentArenaMapId,
       initialMode: currentRunMode,
       initialLampRank: currentLampRank,
       initialSeed: currentSeedText,
@@ -1073,6 +1087,11 @@ export function mountCardsPreviewStage(
         ? DEFAULT_STARTER_DECK_ID
         : (payload.starterDeckId ?? DEFAULT_STARTER_DECK_ID);
     currentDeckId = effectiveDeckId;
+    const effectiveArenaMapId: ArenaMapId =
+      payload.mode === 'daily'
+        ? DEFAULT_ARENA_MAP_ID
+        : normalizeArenaMapId(payload.arenaMapId);
+    currentArenaMapId = effectiveArenaMapId;
     const effectiveSeed =
       payload.customSeed ??
       (payload.mode === 'daily'
@@ -1110,8 +1129,14 @@ export function mountCardsPreviewStage(
       effectiveDeckId !== DEFAULT_STARTER_DECK_ID
         ? ` · ${STARTER_DECKS_BY_ID[effectiveDeckId].name}`
         : '';
+    const mapSuffix =
+      effectiveArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? ` · ${formatArenaMapName(effectiveArenaMapId)}`
+        : '';
     const modeSuffix = payload.mode === 'daily' ? ' · 每日挑战' : '';
-    shopUI.setToast(`已启程「${walkerName}」${deckSuffix} · 灯阶 ${payload.lampRank}${modeSuffix}`);
+    shopUI.setToast(
+      `已启程「${walkerName}」${deckSuffix}${mapSuffix} · 灯阶 ${payload.lampRank}${modeSuffix}`,
+    );
 
     closeWalkerModal();
     if (mode === 'shop') {

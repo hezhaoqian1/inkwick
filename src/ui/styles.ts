@@ -1,5 +1,5 @@
 import { INK_PALETTE } from '../data';
-import type { ElementType, SectType } from '../sim/contracts';
+import type { ArenaMapId, ElementType, SectType } from '../sim/contracts';
 import type { ActiveWaxSeal, WickCategory } from '../sim/cards/types';
 
 export const UI_STYLE_ELEMENT_ID = 'inkwick-ui-styles';
@@ -180,6 +180,30 @@ export function renderFormationSvg(size = 20): string {
     <circle cx="14.8" cy="13.6" r="1.45" fill="#F2B35B"/>
     <circle cx="5.2" cy="13.6" r="1.45" fill="#F2B35B"/>
     <circle cx="10" cy="10.6" r="1.2" fill="#D9F6ED"/>
+  </svg>`;
+}
+
+/** 斗场地图微型格局 SVG（宣纸古庭：开阔方庭；曲水墨庭：宽卷四灯柱 + 南北曲水与中央石桥） */
+export function renderArenaMapSvg(mapId: ArenaMapId, size = 16): string {
+  if (mapId === 'winding_pavilion') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <rect x="1.5" y="3.5" width="17" height="13" rx="2" fill="#1A2926" stroke="#52C4A8" stroke-width="1.2"/>
+      <rect x="2.6" y="4.8" width="5.4" height="2" rx="0.8" fill="#3E7C8C" opacity="0.85"/>
+      <rect x="12" y="4.8" width="5.4" height="2" rx="0.8" fill="#3E7C8C" opacity="0.85"/>
+      <rect x="2.6" y="13.2" width="5.4" height="2" rx="0.8" fill="#3E7C8C" opacity="0.85"/>
+      <rect x="12" y="13.2" width="5.4" height="2" rx="0.8" fill="#3E7C8C" opacity="0.85"/>
+      <rect x="8.6" y="4.4" width="2.8" height="2.6" rx="0.6" fill="#E9E1CF"/>
+      <rect x="8.6" y="13" width="2.8" height="2.6" rx="0.6" fill="#E9E1CF"/>
+      <circle cx="6.2" cy="8.4" r="1.3" fill="#F2B35B" stroke="#1A1714" stroke-width="0.7"/>
+      <circle cx="13.8" cy="8.4" r="1.3" fill="#F2B35B" stroke="#1A1714" stroke-width="0.7"/>
+      <circle cx="6.2" cy="11.6" r="1.3" fill="#F2B35B" stroke="#1A1714" stroke-width="0.7"/>
+      <circle cx="13.8" cy="11.6" r="1.3" fill="#F2B35B" stroke="#1A1714" stroke-width="0.7"/>
+    </svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="#2A241C" stroke="#F2B35B" stroke-width="1.2"/>
+    <path d="M5 6.5V5.5H6.5M15 6.5V5.5H13.5M5 13.5V14.5H6.5M15 13.5V14.5H13.5" stroke="#E9E1CF" stroke-width="1.05" stroke-linecap="round" opacity="0.75"/>
+    <circle cx="10" cy="10" r="1.8" fill="#F2B35B"/>
   </svg>`;
 }
 

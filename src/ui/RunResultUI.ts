@@ -1,11 +1,14 @@
 import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import { normalizeArenaMapId } from '../sim/combat';
 import { loadMetaSave } from '../sim/meta';
 import type { CodexTabId } from './codexViewModel';
 import { WickBarUI } from './WickBarUI';
 import { injectMetaUiStyles } from './metaStyles';
 import {
   computeRunMetricsView,
+  formatArenaMapName,
   formatOwnedItemTooltip,
+  getArenaMapTooltip,
   type RunResultSummary,
   type RunUnlockKind,
 } from './metaUiViewModel';
@@ -134,8 +137,19 @@ export class RunResultUI {
     );
 
     const metaStrip = createEl(doc, 'div', 'iw-result-meta-strip');
+    metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', `行者 · ${walker.name}`));
+    if (summary.arenaMapId !== undefined) {
+      const normalizedMapId = normalizeArenaMapId(summary.arenaMapId);
+      const mapChip = createEl(
+        doc,
+        'span',
+        `iw-result-chip${normalizedMapId === 'winding_pavilion' ? ' is-map-featured' : ''}`,
+        `斗场 · ${formatArenaMapName(normalizedMapId)}`,
+      );
+      mapChip.title = getArenaMapTooltip(normalizedMapId);
+      metaStrip.appendChild(mapChip);
+    }
     metaStrip.append(
-      createEl(doc, 'span', 'iw-result-chip', `行者 · ${walker.name}`),
       createEl(doc, 'span', 'iw-result-chip', `灯阶 ${summary.lampRank}`),
       createEl(doc, 'span', 'iw-result-chip', `种子 ${summary.seed}`),
     );

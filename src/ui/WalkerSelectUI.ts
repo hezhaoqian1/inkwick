@@ -5,14 +5,17 @@ import {
   WICKS_BY_ID,
   type StarterDeckId,
 } from '../data';
-import type { WalkerId } from '../sim/contracts';
+import { DEFAULT_ARENA_MAP_ID, normalizeArenaMapId } from '../sim/combat';
+import type { ArenaMapId, WalkerId } from '../sim/contracts';
 import {
   DEFAULT_LAMP_RANK_MODIFIERS,
   MAX_LAMP_RANK,
   MIN_LAMP_RANK,
+  buildArenaMapSelectOptions,
   buildStarterDeckSelectCards,
   buildWalkerSelectCards,
   clampLampRank,
+  formatArenaMapName,
   getCumulativeLampModifiers,
   getExclusiveWicksForWalker,
   normalizeSeedInput,
@@ -24,6 +27,7 @@ import { injectMetaUiStyles } from './metaStyles';
 import {
   createEl,
   createIconSpan,
+  renderArenaMapSvg,
   renderElementSvg,
   renderFormationSvg,
   renderLanternSvg,
@@ -38,6 +42,8 @@ export interface WalkerSelectUIState {
   readonly dailyChallenge?: DailyChallengeViewInfo | null;
   readonly initialWalkerId?: WalkerId;
   readonly initialDeckId?: StarterDeckId;
+  /** 可选初始斗场地图 ID（缺省为 `'courtyard'` 宣纸古庭） */
+  readonly initialArenaMapId?: ArenaMapId;
   readonly initialMode?: RunStartMode;
   readonly initialLampRank?: number;
   readonly initialSeed?: string;
@@ -48,6 +54,8 @@ export interface RunStartPayload {
   readonly walkerId: WalkerId;
   /** 选定的起始牌组（标准局透传已解锁选择，每日挑战固定 `'standard_40'`） */
   readonly starterDeckId?: StarterDeckId;
+  /** 选定的斗场地图（标准局透传 `'courtyard' | 'winding_pavilion'`，每日挑战固定 `'courtyard'`） */
+  readonly arenaMapId?: ArenaMapId;
   readonly lampRank: number;
   /** null 表示随机种子；每日挑战时自动填入 dailyChallenge.seed */
   readonly customSeed: string | null;
@@ -76,6 +84,7 @@ export class WalkerSelectUI {
   private mode: RunStartMode = 'standard';
   private selectedWalkerId: WalkerId = 'lantern_bearer';
   private selectedDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
+  private selectedArenaMapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
   private selectedLampRank = 1;
   private seedInputValue = '';
   private lastState: WalkerSelectUIState | null = null;
@@ -167,6 +176,9 @@ export class WalkerSelectUI {
       if (state.initialMode) this.mode = state.initialMode;
       if (state.initialWalkerId) this.selectedWalkerId = state.initialWalkerId;
       if (state.initialDeckId) this.selectedDeckId = state.initialDeckId;
+      if (state.initialArenaMapId !== undefined) {
+        this.selectedArenaMapId = normalizeArenaMapId(state.initialArenaMapId);
+      }
       if (state.initialLampRank !== undefined) {
         this.selectedLampRank = clampLampRank(state.initialLampRank, MAX_LAMP_RANK);
       }
@@ -356,7 +368,12 @@ export class WalkerSelectUI {
       dailyCard.append(
         dTitle,
         createEl(doc, 'div', undefined, `固定行者：${dailyWalker.name}（${dailyWalker.roleTag}）`),
-        createEl(doc, 'div', undefined, '固定牌组：素纸全帙（标准 40 张，全服同卷公平竞速）'),
+        createEl(
+          doc,
+          'div',
+          undefined,
+          `固定牌组：素纸全帙（标准 40 张） · 斗场：${formatArenaMapName(DEFAULT_ARENA_MAP_ID)}`,
+        ),
         createEl(doc, 'div', 'iw-num', `固定灯阶：第 ${daily.lampRank} 阶 · 种子 ${daily.seed}`),
         createEl(
           doc,
@@ -406,6 +423,7 @@ export class WalkerSelectUI {
           mode: 'daily',
           walkerId: daily.walkerId,
           starterDeckId: DEFAULT_STARTER_DECK_ID,
+          arenaMapId: DEFAULT_ARENA_MAP_ID,
           lampRank: daily.lampRank,
           customSeed: daily.seed,
           dailyChallengeDateUtc: daily.dateUtc,
@@ -498,6 +516,40 @@ export class WalkerSelectUI {
       deckGrid.appendChild(btn);
     }
 
+    // 斗场地图 2 选 1 紧凑胶囊（宣纸古庭 / 曲水墨庭）
+    const mapOptions = buildArenaMapSelectOptions(this.selectedArenaMapId);
+    const mapRow = createEl(doc, 'div', 'iw-map-row');
+    const mapLabel = createEl(doc, 'span', 'iw-map-row-label', '斗场');
+    mapLabel.title = '选择本局斗场地形：宣纸古庭（经典开阔）或 曲水墨庭（灯柱掩体 + 曲水石桥）';
+    const mapGrid = createEl(doc, 'div', 'iw-map-grid');
+    for (const mOpt of mapOptions) {
+      const mBtn = createEl(
+        doc,
+        'button',
+        `iw-map-pill${mOpt.isSelected ? ' is-selected' : ''}`,
+      );
+      mBtn.type = 'button';
+      mBtn.dataset.mapId = mOpt.id;
+      mBtn.setAttribute?.('aria-pressed', mOpt.isSelected ? 'true' : 'false');
+      mBtn.style.setProperty('--map-accent', mOpt.accentColor);
+      mBtn.title = mOpt.tooltipText;
+
+      const mHead = createEl(doc, 'div', 'iw-map-pill-head');
+      mHead.append(
+        createIconSpan(doc, renderArenaMapSvg(mOpt.id, 15)),
+        createEl(doc, 'span', 'iw-map-pill-name', mOpt.name),
+      );
+      const mCue = createEl(doc, 'div', 'iw-map-pill-cue', mOpt.shortCue);
+      mBtn.append(mHead, mCue);
+      mBtn.addEventListener('click', () => {
+        if (this.selectedArenaMapId === mOpt.id) return;
+        this.selectedArenaMapId = mOpt.id;
+        this.renderConfigPanel(state);
+      });
+      mapGrid.appendChild(mBtn);
+    }
+    mapRow.append(mapLabel, mapGrid);
+
     // 灯阶 1-10 网格选择器
     const lampTitle = createEl(
       doc,
@@ -528,13 +580,14 @@ export class WalkerSelectUI {
 
     const lampList = this.buildLampModifierList(doc, safeRank, modifiersCatalog);
 
-    // 自定义种子
-    const seedTitle = createEl(doc, 'h3', 'iw-sb-h3', '牌局种子（留空则随机生成）');
+    // 自定义种子（单行标签 + 输入 + 随机按钮，为斗场选图留出宽裕 720p 纵高）
     const seedBox = createEl(doc, 'div', 'iw-seed-box');
+    const seedLabel = createEl(doc, 'span', 'iw-seed-label', '种子');
+    seedLabel.title = '牌局种子：留空则随机生成，输入任意字符或数字可复现同款牌局';
     const seedInput = createEl(doc, 'input', 'iw-seed-input');
     seedInput.type = 'text';
     seedInput.maxLength = 32;
-    seedInput.placeholder = '输入任意字符或数字复现同款牌局…';
+    seedInput.placeholder = '留空随机，输入字符复现同款牌局…';
     seedInput.value = this.seedInputValue;
     seedInput.addEventListener('input', () => {
       this.seedInputValue = seedInput.value;
@@ -546,18 +599,22 @@ export class WalkerSelectUI {
       this.seedInputValue = '';
       seedInput.value = '';
     });
-    seedBox.append(seedInput, clearSeedBtn);
+    seedBox.append(seedLabel, seedInput, clearSeedBtn);
 
     const deckSuffix =
       activeDeckVm.deck.id !== DEFAULT_STARTER_DECK_ID
         ? ` · ${STARTER_DECKS_BY_ID[activeDeckVm.deck.id].name}`
+        : '';
+    const mapSuffix =
+      this.selectedArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? ` · ${formatArenaMapName(this.selectedArenaMapId)}`
         : '';
     const startBtn = createEl(
       doc,
       'button',
       'iw-primary-cta',
       activeVm.unlocked
-        ? `提灯入夜 · ${activeVm.walker.name}${deckSuffix}（${safeRank} 阶）→`
+        ? `提灯入夜 · ${activeVm.walker.name}${deckSuffix}${mapSuffix}（${safeRank} 阶）→`
         : `尚未解锁：${activeVm.unlockHint}`,
     );
     startBtn.type = 'button';
@@ -568,6 +625,7 @@ export class WalkerSelectUI {
         mode: 'standard',
         walkerId: activeVm.walker.id,
         starterDeckId: activeDeckVm.deck.id,
+        arenaMapId: this.selectedArenaMapId,
         lampRank: safeRank,
         customSeed: normalizeSeedInput(this.seedInputValue),
       });
@@ -577,10 +635,10 @@ export class WalkerSelectUI {
       selectedHead,
       deckTitle,
       deckGrid,
+      mapRow,
       lampTitle,
       lampGrid,
       lampList,
-      seedTitle,
       seedBox,
       startBtn,
     );

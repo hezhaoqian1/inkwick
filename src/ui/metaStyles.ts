@@ -30,11 +30,11 @@ const INKWICK_META_UI_CSS = `
 /* --------------------- Walker Select Screen --------------------- */
 .iw-walker-shell {
   width: min(1200px, 96%);
-  height: min(740px, 92%);
+  height: min(740px, 94%);
   display: flex;
   flex-direction: column;
-  padding: 16px 20px;
-  gap: 12px;
+  padding: 14px 18px;
+  gap: 10px;
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.borderStrong};
 }
@@ -44,7 +44,7 @@ const INKWICK_META_UI_CSS = `
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 10px;
+  padding-bottom: 8px;
 }
 .iw-meta-title {
   font-size: 21px;
@@ -198,16 +198,17 @@ const INKWICK_META_UI_CSS = `
 .iw-config-panel {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 11px;
+  gap: 4px;
+  padding: 6px 10px;
   border-radius: 8px;
   background: rgba(233, 225, 207, 0.04);
   border: 1px solid rgba(233, 225, 207, 0.16);
   overflow-y: auto;
 }
 .iw-config-panel .iw-primary-cta {
-  padding: 8px 16px;
-  font-size: 14px;
+  padding: 8px 14px;
+  font-size: 13.5px;
+  letter-spacing: 0.04em;
 }
 .iw-walker-shell .iw-walker-exclusive-box {
   margin-top: 4px;
@@ -289,7 +290,7 @@ const INKWICK_META_UI_CSS = `
   overflow: hidden;
   cursor: pointer;
   text-align: left;
-  padding: 5px 7px 5px 10px;
+  padding: 4px 7px 4px 10px;
   border-radius: 7px;
   background: rgba(21, 18, 14, 0.72);
   border: 1.5px solid rgba(233, 225, 207, 0.22);
@@ -298,7 +299,7 @@ const INKWICK_META_UI_CSS = `
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
+  gap: 1px;
   transition: border-color 130ms ease, background 130ms ease;
 }
 .iw-walker-shell .iw-deck-card::before {
@@ -365,6 +366,104 @@ const INKWICK_META_UI_CSS = `
   color: ${UI_THEME.lanternWarm};
   line-height: 1.3;
 }
+/* 双斗场地图紧凑单行选图胶囊（严守 .iw-walker-shell 作用域与 720p 右栏高度预算） */
+.iw-walker-shell .iw-map-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: stretch;
+  gap: 6px;
+}
+.iw-walker-shell .iw-map-row-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(233, 225, 207, 0.06);
+  border: 1px solid rgba(233, 225, 207, 0.14);
+  font-size: 11px;
+  font-weight: 800;
+  color: ${UI_THEME.inkMuted};
+  white-space: nowrap;
+}
+.iw-walker-shell .iw-map-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.iw-walker-shell .iw-map-pill {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  padding: 4px 7px 4px 9px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.72);
+  border: 1.5px solid rgba(233, 225, 207, 0.22);
+  color: ${UI_THEME.inkText};
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  transition: border-color 130ms ease, background 130ms ease;
+}
+.iw-walker-shell .iw-map-pill::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--map-accent, ${UI_THEME.lanternWarm});
+  opacity: 0.55;
+  pointer-events: none;
+}
+.iw-walker-shell .iw-map-pill:hover {
+  background: rgba(233, 225, 207, 0.09);
+  border-color: rgba(242, 179, 91, 0.52);
+}
+.iw-walker-shell .iw-map-pill.is-selected {
+  background: rgba(242, 179, 91, 0.13);
+  border-color: var(--map-accent, ${UI_THEME.lanternWarm});
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.35);
+}
+.iw-walker-shell .iw-map-pill.is-selected[data-map-id="winding_pavilion"] {
+  background: rgba(46, 139, 122, 0.18);
+  box-shadow: 0 0 0 1px rgba(82, 196, 168, 0.42);
+}
+.iw-walker-shell .iw-map-pill.is-selected::before {
+  opacity: 1;
+}
+.iw-walker-shell .iw-map-pill-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.iw-walker-shell .iw-map-pill-name {
+  font-size: 12px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-walker-shell .iw-map-pill-cue {
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: ${UI_THEME.inkMuted};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-walker-shell .iw-map-pill.is-selected[data-map-id="winding_pavilion"] .iw-map-pill-cue {
+  color: #BCEEE1;
+}
+.iw-walker-shell .iw-map-pill.is-selected[data-map-id="courtyard"] .iw-map-pill-cue {
+  color: #F3D9A6;
+}
 .iw-lamp-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -372,7 +471,7 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-lamp-btn {
   cursor: pointer;
-  padding: 4.5px 4px;
+  padding: 4px 4px;
   border-radius: 5px;
   border: 1px solid rgba(233, 225, 207, 0.22);
   background: rgba(21, 18, 14, 0.8);
@@ -418,15 +517,27 @@ const INKWICK_META_UI_CSS = `
   gap: 6px;
   align-items: center;
 }
+.iw-walker-shell .iw-seed-label {
+  flex-shrink: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(233, 225, 207, 0.06);
+  border: 1px solid rgba(233, 225, 207, 0.14);
+  font-size: 11px;
+  font-weight: 800;
+  color: ${UI_THEME.inkMuted};
+  white-space: nowrap;
+}
 .iw-seed-input {
   flex: 1;
+  min-width: 0;
   background: #1B1713;
   color: ${UI_THEME.xuanPaper};
   border: 1px solid rgba(233, 225, 207, 0.32);
   border-radius: 6px;
-  padding: 5px 9px;
+  padding: 4.5px 9px;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -524,6 +635,11 @@ const INKWICK_META_UI_CSS = `
   border-radius: 4px;
   background: rgba(26, 23, 20, 0.12);
   color: ${UI_THEME.inkBlack};
+}
+.iw-result-shell .iw-result-chip.is-map-featured {
+  background: rgba(35, 73, 66, 0.14);
+  border: 1px solid rgba(35, 73, 66, 0.38);
+  color: #183A34;
 }
 
 .iw-metrics-grid {
