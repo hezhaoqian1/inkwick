@@ -1,8 +1,10 @@
 import { WALKERS_BY_ID, WICKS } from '../data';
+import { ALL_ARENA_MAP_IDS } from '../sim/combat';
 import type { ManualLevelMap, WalkerId, WeaponTier } from '../sim/contracts';
 import { ACHIEVEMENTS, type LifetimeStats } from '../sim/meta';
 import {
   buildAchievementCodex,
+  buildBossAndArenaCodex,
   buildElementAndFusionCodex,
   buildHandCodexEntries,
   buildNightMarketCodex,
@@ -10,6 +12,7 @@ import {
   filterWickCodexEntries,
   formatSectSignatureHands,
   type AchievementCodexCategoryFilter,
+  type BossCodexLampBand,
   type CodexTabId,
   type MarketCodexSection,
   type MarketItemRarityFilter,
@@ -22,6 +25,7 @@ import {
   createIconSpan,
   getSectColor,
   injectInkwickStyles,
+  renderArenaMapSvg,
   renderDualLotusSvg,
   renderElementSvg,
   renderSealSvg,
@@ -83,16 +87,21 @@ export const INKWICK_CODEX_CSS = `
   padding-bottom: 9px;
 }
 .iw-codex-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 900;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: ${UI_THEME.xuanPaper};
   white-space: nowrap;
 }
 .iw-codex-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
+}
+.iw-codex-tabs .iw-btn-ghost {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 .iw-codex-body {
   flex: 1;
@@ -657,6 +666,244 @@ export const INKWICK_CODEX_CSS = `
   color: #FFF0CC;
   font-weight: 700;
 }
+
+/* Tab 6: Bosses & Arenas */
+.iw-codex-boss-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+}
+.iw-codex-boss-band-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.iw-codex-boss-band-summary {
+  font-size: 11px;
+  font-weight: 700;
+  color: #F4DCA8;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-boss-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.iw-codex-boss-card {
+  position: relative;
+  overflow: hidden;
+  padding: 9px 11px 9px 13px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-boss-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--b-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-boss-card.is-high-lamp {
+  border-color: rgba(154, 107, 184, 0.52);
+  background: rgba(107, 74, 138, 0.12);
+}
+.iw-codex-boss-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.iw-codex-boss-name {
+  font-size: 15px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-boss-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.iw-codex-boss-stat {
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(21, 18, 14, 0.72);
+  border: 1px solid rgba(233, 225, 207, 0.13);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.iw-codex-boss-stat-label {
+  font-size: 9.5px;
+  color: ${UI_THEME.inkMuted};
+}
+.iw-codex-boss-stat-val {
+  font-size: 12px;
+  font-weight: 900;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-boss-stat-val.is-scaled {
+  color: #F6CB7A;
+}
+.iw-codex-boss-patterns {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  font-size: 11px;
+  line-height: 1.36;
+  color: #DFD5C2;
+}
+.iw-codex-boss-variant {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.68);
+  border: 1px dashed rgba(233, 225, 207, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.iw-codex-boss-variant.is-active {
+  background: rgba(107, 74, 138, 0.22);
+  border-style: solid;
+  border-color: rgba(193, 152, 224, 0.62);
+}
+.iw-codex-boss-variant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #E7D6F8;
+}
+.iw-codex-boss-variant-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(233, 225, 207, 0.1);
+  color: #CFC6B4;
+  white-space: nowrap;
+}
+.iw-codex-boss-variant.is-active .iw-codex-boss-variant-tag {
+  background: rgba(242, 179, 91, 0.24);
+  border: 1px solid rgba(242, 179, 91, 0.62);
+  color: #FFF2C8;
+}
+.iw-codex-boss-variant-desc {
+  font-size: 10.5px;
+  line-height: 1.36;
+  color: #D8CEBC;
+}
+.iw-codex-boss-prep {
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid rgba(233, 225, 207, 0.12);
+  font-size: 10.5px;
+  line-height: 1.34;
+  color: #BCEEE1;
+}
+.iw-codex-arena-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.iw-codex-arena-card {
+  position: relative;
+  overflow: hidden;
+  padding: 9px 11px 9px 13px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.iw-codex-arena-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--m-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-arena-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-codex-arena-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.iw-codex-arena-rule {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #E5DCC8;
+}
+.iw-codex-arena-tip {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #B9E5EC;
+}
+.iw-codex-mech-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.iw-codex-mech-card {
+  position: relative;
+  overflow: hidden;
+  padding: 7px 10px 7px 12px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.72);
+  border: 1px solid rgba(233, 225, 207, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.iw-codex-mech-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--mc-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-mech-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-mech-desc {
+  font-size: 10.5px;
+  line-height: 1.36;
+  color: #D2C8B5;
+}
 `;
 
 const WEAPON_TIER_ACCENTS: Readonly<Record<WeaponTier, string>> = {
@@ -676,12 +923,14 @@ function injectCodexStyles(doc: Document): void {
 }
 
 /**
- * 「墨烛图鉴与牌型速查」五标签页水墨浮窗（纯 DOM API 安全构建，零 `.innerHTML`）：
+ * 「墨烛图鉴与牌型速查」七标签页水墨浮窗（纯 DOM API 安全构建，零动态 `.innerHTML`）：
  * - 1. 牌型与诀谱（10 牌型 + 实时等级 + 迷你符牌构成示意）
  * - 2. 元素与六大融合（4 元素无障碍符号 + 6 融合 + 专属并蒂反链）
  * - 3. 门派 2/3/5 与四大蜡封（含并蒂双门派简明说明）
- * - 4. 灯芯图鉴（支持 M1 首批 10 / 6 专属并蒂 / 全部 40、门派与关键字筛选）
+ * - 4. 灯芯图鉴（支持全部 / 初阶常驻 / 专属并蒂 / 行者专属、门派与关键字筛选）
  * - 5. 夜市图鉴（32 属性器物 + 8 兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条，支持分区/品阶/关键字筛选）
+ * - 6. 首领与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯）
+ * - 7. 成就与卷宗（15 项成就 + 生涯卷宗 + 行者灯阶进度）
  */
 export class CodexModalUI {
   private backdropEl: HTMLDivElement | null = null;
@@ -695,6 +944,7 @@ export class CodexModalUI {
   private marketSection: MarketCodexSection = 'all';
   private marketRarity: MarketItemRarityFilter = 'all';
   private marketQuery = '';
+  private bossLampBand: BossCodexLampBand = 'standard';
   private achievementCategory: AchievementCodexCategoryFilter = 'all';
   private achievementQuery = '';
   private isOpenState = false;
@@ -812,6 +1062,13 @@ export class CodexModalUI {
     }
   }
 
+  setBossLampBand(band: BossCodexLampBand): void {
+    this.bossLampBand = band;
+    if (this.activeTab === 'bosses_arenas') {
+      this.renderBossesAndArenasTabInPlace();
+    }
+  }
+
   isOpen(): boolean {
     return this.isOpenState;
   }
@@ -837,6 +1094,9 @@ export class CodexModalUI {
       case 'market':
         this.renderMarketTab();
         break;
+      case 'bosses_arenas':
+        this.renderBossesAndArenasTab();
+        break;
       case 'achievements':
         this.renderAchievementsTab();
         break;
@@ -848,12 +1108,14 @@ export class CodexModalUI {
     const doc = this.tabsEl.ownerDocument;
     this.tabsEl.replaceChildren();
 
+    const bossArenaCount = 3 + ALL_ARENA_MAP_IDS.length;
     const defs: readonly [CodexTabId, string][] = [
       ['hands', '牌型与诀谱 (10)'],
       ['elements', '元素与六大融合'],
       ['sects_seals', '门派 2/3/5 与蜡封'],
       ['wicks', `灯芯图鉴 (${WICKS.length})`],
       ['market', '夜市图鉴 (51)'],
+      ['bosses_arenas', `首领与斗场 (${bossArenaCount})`],
       ['achievements', `成就与卷宗 (${ACHIEVEMENTS.length})`],
     ];
 
@@ -1155,8 +1417,9 @@ export class CodexModalUI {
     const leftFilters = createEl(doc, 'div', 'iw-sb-row');
     const pools: readonly [WickCodexPoolFilter, string][] = [
       ['all', `全部 (${result.totalWicks})`],
-      ['m1', `M1 首批 (${result.m1Count})`],
+      ['m1', `初阶常驻 (${result.m1Count})`],
       ['dual', `专属并蒂 (${result.dualCount})`],
+      ['exclusive', `行者专属 (${result.exclusiveCount})`],
     ];
     for (const [poolId, label] of pools) {
       const btn = createEl(
@@ -1166,6 +1429,7 @@ export class CodexModalUI {
         label,
       );
       btn.type = 'button';
+      btn.dataset.wickPool = poolId;
       btn.addEventListener('click', () => {
         this.wickPool = poolId;
         this.renderWicksTabInPlace();
@@ -1696,7 +1960,7 @@ export class CodexModalUI {
     const overviewTop = createEl(doc, 'div', 'iw-codex-ach-overview-top');
     const progressTitle = this.state.unlockedAchievementIds
       ? `成就达成进度：${initial.unlockedCount} / ${initial.totalCount} 项（${initial.completionPct}%）`
-      : `全部局外成就总览（共 ${initial.totalCount} 项 · 解锁 5 位行者、1 套起始牌组、2 把兵刃与 8 枚灯芯）`;
+      : `全部局外成就总览（共 ${initial.totalCount} 项 · 解锁 6 位行者、1 套起始牌组、2 把兵刃与 8 枚灯芯）`;
     overviewTop.append(
       createEl(doc, 'span', undefined, progressTitle),
       createEl(
@@ -1734,7 +1998,7 @@ export class CodexModalUI {
 
     if (initial.walkerLampBadges.length > 0) {
       const lampRow = createEl(doc, 'div', 'iw-codex-walker-lamp-row');
-      lampRow.appendChild(createEl(doc, 'span', 'iw-codex-dossier-label', '六行者灯阶：'));
+      lampRow.appendChild(createEl(doc, 'span', 'iw-codex-dossier-label', '七行者灯阶：'));
       for (const wb of initial.walkerLampBadges) {
         const pill = createEl(
           doc,
@@ -1884,6 +2148,179 @@ export class CodexModalUI {
       grid.appendChild(card);
     }
     resultsEl.appendChild(grid);
+  }
+
+  private renderBossesAndArenasTab(): void {
+    if (!this.bodyEl) return;
+    const doc = this.bodyEl.ownerDocument;
+    const data = buildBossAndArenaCodex(this.bossLampBand);
+
+    // 1. 顶部灯阶档位实时换算栏
+    const toolbar = createEl(doc, 'div', 'iw-codex-boss-toolbar');
+    const bandGroup = createEl(doc, 'div', 'iw-codex-boss-band-group');
+    const bandDefs: readonly [BossCodexLampBand, string][] = [
+      ['standard', '灯阶 1–6 · 常规'],
+      ['high_lamp', '灯阶 7–9 · 高灯变招'],
+      ['eternal_night', '灯阶 10 · 墨海永夜'],
+    ];
+    for (const [bandId, label] of bandDefs) {
+      const active = data.lampBand === bandId;
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${active ? ' is-active' : ''}`,
+        label,
+      );
+      btn.type = 'button';
+      btn.dataset.bossLampBand = bandId;
+      btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        if (this.bossLampBand === bandId) return;
+        this.bossLampBand = bandId;
+        this.renderBossesAndArenasTabInPlace();
+      });
+      bandGroup.appendChild(btn);
+    }
+    const summaryEl = createEl(doc, 'span', 'iw-codex-boss-band-summary', data.lampBandSummary);
+    toolbar.append(bandGroup, summaryEl);
+
+    // 2. 三大夜域首领速查卡片
+    const bossTitle = createEl(
+      doc,
+      'h3',
+      'iw-sb-h3',
+      `三大夜域首领（${data.lampBandTitle} · 所有首领均带单发 ${data.bosses[0]?.singleHitCapPct ?? 35}% 血量上限）`,
+    );
+    const bossGrid = createEl(doc, 'div', 'iw-codex-boss-grid');
+    for (const boss of data.bosses) {
+      const card = createEl(
+        doc,
+        'div',
+        `iw-codex-boss-card${boss.highLampActive ? ' is-high-lamp' : ''}`,
+      );
+      card.dataset.bossId = boss.id;
+      card.style.setProperty('--b-c', boss.accentColor);
+
+      const head = createEl(doc, 'div', 'iw-codex-boss-head');
+      head.append(
+        createEl(doc, 'span', 'iw-codex-boss-name', boss.name),
+        createEl(doc, 'span', 'iw-tip-pill', `第 ${boss.night} 夜 · ${boss.phaseThresholdsText}`),
+      );
+
+      const stats = createEl(doc, 'div', 'iw-codex-boss-stats');
+      const addStat = (label: string, val: string, scaled = false) => {
+        const cell = createEl(doc, 'div', 'iw-codex-boss-stat');
+        cell.append(
+          createEl(doc, 'span', 'iw-codex-boss-stat-label', label),
+          createEl(doc, 'span', `iw-codex-boss-stat-val${scaled ? ' is-scaled' : ''}`, val),
+        );
+        stats.appendChild(cell);
+      };
+      addStat('首领生命', boss.scaledMaxHp.toLocaleString('en-US'), boss.highLampActive);
+      addStat(
+        `单发上限 (${boss.singleHitCapPct}%)`,
+        boss.singleCastCapDamage.toLocaleString('en-US'),
+        boss.highLampActive,
+      );
+      addStat('破防易伤窗', boss.exposeWindowText);
+      addStat('斩首赏金', `+${boss.killInkDrops} 墨（无衰减）`);
+
+      const patternList = createEl(doc, 'div', 'iw-codex-boss-patterns');
+      for (const p of boss.regularPatterns) {
+        patternList.appendChild(createEl(doc, 'div', undefined, `· ${p}`));
+      }
+
+      const variantBox = createEl(
+        doc,
+        'div',
+        `iw-codex-boss-variant${boss.highLampActive ? ' is-active' : ''}`,
+      );
+      const variantHead = createEl(doc, 'div', 'iw-codex-boss-variant-head');
+      variantHead.append(
+        createEl(doc, 'span', undefined, boss.highLampVariantTitle),
+        createEl(
+          doc,
+          'span',
+          'iw-codex-boss-variant-tag',
+          boss.highLampActive ? '✦ 当前灯阶生效' : '灯阶 7 解锁',
+        ),
+      );
+      variantBox.append(
+        variantHead,
+        createEl(doc, 'div', 'iw-codex-boss-variant-desc', boss.highLampVariantDetail),
+      );
+
+      const prepEl = createEl(doc, 'div', 'iw-codex-boss-prep', `备战：${boss.prepAdvice}`);
+      card.append(head, stats, patternList, variantBox, prepEl);
+      bossGrid.appendChild(card);
+    }
+
+    // 3. 两大斗场地形格局速查
+    const arenaTitle = createEl(
+      doc,
+      'h3',
+      'iw-sb-h3',
+      `两大斗场地形（${data.arenas.length} 张 · 选人页可随时切换，每日挑战固定宣纸古庭）`,
+    );
+    const arenaGrid = createEl(doc, 'div', 'iw-codex-arena-grid');
+    for (const arena of data.arenas) {
+      const card = createEl(doc, 'div', 'iw-codex-arena-card');
+      card.dataset.arenaId = arena.id;
+      card.style.setProperty('--m-c', arena.accentColor);
+
+      const head = createEl(doc, 'div', 'iw-codex-arena-head');
+      const nameWrap = createEl(doc, 'div', 'iw-codex-arena-name-wrap');
+      nameWrap.append(
+        createIconSpan(doc, renderArenaMapSvg(arena.id, 22)),
+        createEl(doc, 'strong', 'iw-codex-market-name', arena.name),
+      );
+      const tagRow = createEl(doc, 'div', 'iw-tip-tags');
+      tagRow.appendChild(createEl(doc, 'span', 'iw-tip-pill', arena.dimensionsLabel));
+      for (const t of arena.tags) {
+        if (t !== arena.dimensionsLabel) {
+          tagRow.appendChild(createEl(doc, 'span', 'iw-tip-pill', t));
+        }
+      }
+      head.append(nameWrap, tagRow);
+
+      card.append(
+        head,
+        createEl(doc, 'div', 'iw-codex-arena-rule', arena.ruleSummary),
+        createEl(doc, 'div', 'iw-codex-arena-tip', `战术：${arena.tacticalTip}`),
+      );
+      arenaGrid.appendChild(card);
+    }
+
+    // 4. 局内三大战术符灯
+    const mechTitle = createEl(doc, 'h3', 'iw-sb-h3', '局内三大符灯与战中反制');
+    const mechGrid = createEl(doc, 'div', 'iw-codex-mech-grid');
+    for (const mech of data.mechanics) {
+      const card = createEl(doc, 'div', 'iw-codex-mech-card');
+      card.style.setProperty('--mc-c', mech.accentColor);
+      const head = createEl(doc, 'div', 'iw-codex-mech-head');
+      head.append(
+        createEl(doc, 'span', undefined, mech.name),
+        createEl(doc, 'span', 'iw-tip-pill', mech.nightsLabel),
+      );
+      card.append(head, createEl(doc, 'div', 'iw-codex-mech-desc', mech.summary));
+      mechGrid.appendChild(card);
+    }
+
+    this.bodyEl.append(
+      toolbar,
+      bossTitle,
+      bossGrid,
+      arenaTitle,
+      arenaGrid,
+      mechTitle,
+      mechGrid,
+    );
+  }
+
+  private renderBossesAndArenasTabInPlace(): void {
+    if (!this.bodyEl) return;
+    this.bodyEl.replaceChildren();
+    this.renderBossesAndArenasTab();
   }
 
   destroy(): void {
