@@ -187,7 +187,48 @@ export interface ManualPackDeckSummary {
   readonly deckSummaryText: string;
 }
 
-export type ShopDeckSortMode = 'element' | 'rank';
+export type ShopDeckSortMode = 'element' | 'rank' | 'build';
+
+export type DeckBuildTier = 'core' | 'keep' | 'filler';
+
+export interface DeckBuildCardItem {
+  readonly card: Card;
+  readonly tier: DeckBuildTier;
+  /** 仅用于同组排序（越高越靠前；filler 组越高越优先焚化） */
+  readonly priorityScore: number;
+  /** 头部最配构筑的主力牌（最多 4 张，浏览态挂暖金「契」标） */
+  readonly isTopCore: boolean;
+  /** 一句话白话分级理由（用于悬停提示，零英文枚举） */
+  readonly reason: string;
+}
+
+export interface DeckBuildGroup {
+  readonly tier: DeckBuildTier;
+  readonly label: string;
+  readonly badgeText: string;
+  readonly items: readonly DeckBuildCardItem[];
+}
+
+export interface DeckPruneNudge {
+  readonly headline: string;
+  readonly detail: string;
+  readonly fillerCount: number;
+  readonly totalCards: number;
+  readonly canAffordNow: boolean;
+  readonly incineratePrice: number;
+  readonly ctaLabel: string;
+}
+
+export interface DeckBuildGroupsView {
+  readonly hasBuildProfile: boolean;
+  readonly buildLabel: string;
+  readonly groups: readonly DeckBuildGroup[];
+  readonly cardMetaById: Readonly<Record<string, DeckBuildCardItem>>;
+  readonly coreCount: number;
+  readonly keepCount: number;
+  readonly fillerCount: number;
+  readonly pruneNudge: DeckPruneNudge | null;
+}
 
 export type DeckRankTone = 'peak' | 'scarce' | 'normal';
 
@@ -1233,6 +1274,14 @@ function computeLongestRankChain(
  */
 export function sortDeckCards(cards: readonly Card[], sortMode: ShopDeckSortMode): Card[] {
   return [...cards].sort((a, b) => {
+    if (sortMode === 'build') {
+      const sealDiff = (b.seal !== 'none' ? 1 : 0) - (a.seal !== 'none' ? 1 : 0);
+      if (sealDiff !== 0) return sealDiff;
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      const elDiff = ELEMENT_RANK_ORDER[a.element] - ELEMENT_RANK_ORDER[b.element];
+      if (elDiff !== 0) return elDiff;
+      return a.id.localeCompare(b.id);
+    }
     if (sortMode === 'rank') {
       if (b.rank !== a.rank) return b.rank - a.rank;
       const elDiff = ELEMENT_RANK_ORDER[a.element] - ELEMENT_RANK_ORDER[b.element];
@@ -3642,6 +3691,7 @@ export function computeShopDeckCraftGuidance(
     recommendedSeal = 'cinnabar';
   }
 
+  const hasAllInWick = wickIdSet.has('wick_all_in_ink');
   const pickEligibleIds = (
     mode: ActiveDeckCraftMode,
     dyeTargetElement: ElementType,
@@ -3657,7 +3707,11 @@ export function computeShopDeckCraftGuidance(
         sealTarget,
       });
       if (!eligibility.eligible) continue;
-      const sc = scoreFn(card);
+      const mutexBonus =
+        mode === 'incinerate' && hasAllInWick && card.seal === 'ink_seal'
+          ? 220 + (11 - card.rank)
+          : 0;
+      const sc = Math.max(scoreFn(card), mutexBonus);
       if (sc <= 0) continue;
       scored.push({ id: card.id, score: sc });
     }
@@ -4151,6 +4205,619 @@ export function computeShopDeckCraftGuidance(
         4,
       ),
     },
+  };
+}
+
+const DECK_BUILD_TOP_CORE_LIMIT = 4;
+
+/**
+ * 中后期大牌库（第 10 夜起及全阶段「按构筑」视图）轻量理牌分类器（纯函数）：
+ * - 将全部牌按当前灯芯构筑分为「✦ 构筑核心 / 常规过渡 / 可焚化杂牌」三组，并给前 4 张最配主力牌标出 `isTopCore`；
+ * - 精准兼容双并蒂多色、混色副门派、蜡封专属灯芯（青瓷脆/烙印/燃灰窑）与「泼墨全收 + 墨封」互斥防踩坑；
+ * - 第 10 夜起当牌库偏厚（≥42 张或含 ≥6 张可焚化杂牌）且本夜仍余焚化次数时，生成轻量「删牌时机」提示。
+ */
+export function buildDeckBuildGroupsView(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): DeckBuildGroupsView {
+  const deckVm = buildDeckOverviewViewModel(state, player);
+  const cards = deckVm.sortedCards;
+  const total = deckVm.totalCards;
+  const elementCounts = deckVm.elementCounts;
+  const wickIdSet = new Set(player.wicks.map((w) => w.id));
+  const profile =
+    player.wicks.length > 0 ? deriveBuildTargetProfile(player.wicks, wickCatalog, sectCatalog) : null;
+  const hasAllIn = wickIdSet.has('wick_all_in_ink');
+  const hasAshKiln = wickIdSet.has('wick_ash_kiln');
+  const hasCeladon = wickIdSet.has('wick_celadon_glaze');
+  const hasScorch = wickIdSet.has('wick_scorch_seal');
+  const hasCrimsonLotus = wickIdSet.has('wick_crimson_lotus');
+  const hasReversePaper = wickIdSet.has('wick_reverse_paper');
+  const hasGhostNeedle = wickIdSet.has('wick_ghost_needle');
+  const hasBuildProfile = profile !== null || hasReversePaper;
+
+  const equippedElemSects = new Set<ElementType>();
+  const explicitFusionEls = new Set<ElementType>();
+  for (let i = 0; i < player.wicks.length; i++) {
+    const w = player.wicks[i]!;
+    const def = wickCatalog[w.id];
+    const p = w.sect ?? def?.sect;
+    const s = w.secondarySect ?? def?.secondarySect;
+    if (isElementSect(p)) equippedElemSects.add(p);
+    if (isElementSect(s)) equippedElemSects.add(s);
+    if (isElementSect(p) && isElementSect(s) && p !== s) {
+      explicitFusionEls.add(p);
+      explicitFusionEls.add(s);
+    }
+    const rules = def?.scoringRules ?? [];
+    for (let r = 0; r < rules.length; r++) {
+      const fts = rules[r]!.condition?.fusionTypes;
+      if (!fts) continue;
+      for (let k = 0; k < fts.length; k++) {
+        const meta = FUSION_META[fts[k]!];
+        if (meta) {
+          explicitFusionEls.add(meta.elements[0]);
+          explicitFusionEls.add(meta.elements[1]);
+        }
+      }
+    }
+  }
+
+  const rankCounts = new Map<number, number>();
+  let maxDeckRank = 8;
+  for (let i = 0; i < cards.length; i++) {
+    const r = cards[i]!.rank;
+    rankCounts.set(r, (rankCounts.get(r) ?? 0) + 1);
+    if (r > maxDeckRank) maxDeckRank = r;
+  }
+
+  // 预计算融合构筑成对点数与重牌构筑主攻点数
+  const fusionFocusPair = profile?.requiresFusion
+    ? resolveFusionBuildElements(player.wicks, wickCatalog, elementCounts)
+    : null;
+  const activeFusionElSet =
+    explicitFusionEls.size > 0
+      ? explicitFusionEls
+      : fusionFocusPair
+        ? new Set<ElementType>([fusionFocusPair[0], fusionFocusPair[1]])
+        : new Set<ElementType>();
+  const fusionRankMap = new Map<number, Set<ElementType>>();
+  if (profile?.requiresFusion) {
+    for (const c of cards) {
+      if (!activeFusionElSet.has(c.element)) continue;
+      const set = fusionRankMap.get(c.rank) ?? new Set<ElementType>();
+      set.add(c.element);
+      fusionRankMap.set(c.rank, set);
+    }
+  }
+
+  const flushTargetEl =
+    profile && !profile.requiresFusion && profile.targetHandTypes.includes('flush')
+      ? resolveFlushBuildElement(player.wicks, wickCatalog, elementCounts)
+      : null;
+
+  const hasExplicitHeavyHandWick = player.wicks.some((w) => {
+    const def = wickCatalog[w.id];
+    return (def?.scoringRules ?? []).some((r) => {
+      const hts = r.condition?.handTypes;
+      return Boolean(
+        hts &&
+          (hts.includes('three_of_a_kind') ||
+            hts.includes('two_pair') ||
+            hts.includes('four_of_a_kind') ||
+            hts.includes('full_house')),
+      );
+    });
+  });
+
+  const isTripsOrTwoPair = Boolean(
+    profile &&
+      !profile.requiresFusion &&
+      !profile.targetHandTypes.includes('flush') &&
+      !profile.targetHandTypes.includes('straight') &&
+      !(hasCrimsonLotus && !hasExplicitHeavyHandWick) &&
+      (profile.targetHandTypes.includes('three_of_a_kind') ||
+        profile.targetHandTypes.includes('two_pair')),
+  );
+  const heavyDefaultEl: ElementType | null = equippedElemSects.has('shadow')
+    ? 'shadow'
+    : equippedElemSects.has('ember')
+      ? 'ember'
+      : null;
+  let heavyFocusRank = hasGhostNeedle ? 3 : maxDeckRank;
+  if (isTripsOrTwoPair) {
+    let bestScore = -1;
+    for (let r = 1; r <= maxDeckRank; r++) {
+      const cnt = rankCounts.get(r) ?? 0;
+      if (cnt === 0) continue;
+      const rankCards = cards.filter((c) => c.rank === r);
+      const hasBound = heavyDefaultEl !== null && rankCards.some((c) => c.element === heavyDefaultEl);
+      const hasSealed = rankCards.some((c) => c.seal !== 'none');
+      const smallBonus = hasGhostNeedle && r <= 3 ? 250 : 0;
+      const sc = smallBonus + cnt * 40 + (hasBound ? 18 : 0) + (hasSealed ? 14 : 0) + r;
+      if (sc > bestScore) {
+        bestScore = sc;
+        heavyFocusRank = r;
+      }
+    }
+  }
+
+  const sealBonus = (c: Card): number =>
+    c.seal === 'cinnabar' ? 34 : c.seal === 'gold_wax' ? 30 : c.seal === 'glaze' ? 28 : c.seal === 'ink_seal' ? 22 : 0;
+
+  const rawClassified: {
+    readonly card: Card;
+    readonly tier: DeckBuildTier;
+    readonly priorityScore: number;
+    readonly reason: string;
+  }[] = [];
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i]!;
+    const cnt = rankCounts.get(c.rank) ?? 1;
+
+    // 0. 绝对互斥优先归入可焚化杂牌
+    if (hasAllIn && c.seal === 'ink_seal') {
+      rawClassified.push({
+        card: c,
+        tier: 'filler',
+        priorityScore: 220 + (11 - c.rank),
+        reason: '与「泼墨全收」互斥，主动出牌不触发伴弃墨爆（优先焚化）',
+      });
+      continue;
+    }
+
+    // 0.5 专属蜡封引擎核心卡保护（绝不误标为杂牌）
+    if (hasCeladon && c.seal === 'glaze') {
+      rawClassified.push({
+        card: c,
+        tier: 'core',
+        priorityScore: 155 + c.rank,
+        reason: '契合「青瓷脆」琉璃蜡封核心',
+      });
+      continue;
+    }
+    if (hasScorch && c.seal === 'cinnabar') {
+      rawClassified.push({
+        card: c,
+        tier: 'core',
+        priorityScore: 155 + c.rank,
+        reason: '契合「烙印」朱砂蜡封核心',
+      });
+      continue;
+    }
+    if (hasAshKiln && !hasAllIn && c.seal === 'ink_seal') {
+      rawClassified.push({
+        card: c,
+        tier: 'core',
+        priorityScore: 150 + (11 - c.rank),
+        reason: '契合「燃灰窑」墨封伴弃核心',
+      });
+      continue;
+    }
+
+    // 1. 融合 / 并蒂构筑
+    if (profile?.requiresFusion) {
+      const inFocus = activeFusionElSet.has(c.element);
+      const isDualPaired = (fusionRankMap.get(c.rank)?.size ?? 0) >= 2;
+      if (inFocus) {
+        if (isDualPaired || c.seal !== 'none' || c.rank >= 8) {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 100 + (isDualPaired ? 45 : 0) + sealBonus(c) + c.rank,
+            reason: isDualPaired
+              ? '并蒂双元成对核心牌'
+              : c.seal !== 'none'
+                ? '融合主力色带蜡封核心'
+                : '融合主力色高点核心',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 55 + c.rank,
+            reason: '融合主力色，可留作配对或封蜡',
+          });
+        }
+      } else if (explicitFusionEls.size > 0) {
+        if (c.seal !== 'none') {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 45 + sealBonus(c) + c.rank,
+            reason: '异色但带蜡封，建议「染墨」转为并蒂主力色',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 130 + (11 - c.rank),
+            reason: '非并蒂主力元素且素纸，会稀释融合摸牌（优先焚化/染墨）',
+          });
+        }
+      } else {
+        // 泛融合（纯双引 / 2杂）不锁死元素，仅把孤点低份弱色素纸归入杂牌
+        if (c.seal === 'none' && cnt <= 2 && c.rank <= 5) {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 95 + (11 - c.rank),
+            reason: '孤点低份素纸牌，拖慢双元成对（可优先焚化）',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 45 + sealBonus(c) + cnt * 6 + c.rank,
+            reason: '泛融合可用配对牌',
+          });
+        }
+      }
+      continue;
+    }
+
+    // 2. 同素构筑（霜门 / 断桥雪 / 玄冰魄 / 冰裂）
+    if (flushTargetEl !== null) {
+      const targetName = ELEMENT_META[flushTargetEl].name;
+      if (c.element === flushTargetEl) {
+        if (c.seal !== 'none' || c.rank >= 7) {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 105 + sealBonus(c) + c.rank,
+            reason:
+              c.seal !== 'none'
+                ? `${targetName}同素带蜡封主力牌`
+                : `${targetName}同素高点主力牌`,
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 60 + c.rank,
+            reason: `${targetName}同素常规牌，维持牌库同色浓度`,
+          });
+        }
+      } else if (equippedElemSects.has(c.element)) {
+        rawClassified.push({
+          card: c,
+          tier: 'keep',
+          priorityScore: 45 + sealBonus(c) + c.rank,
+          reason: `契合副门派${ELEMENT_META[c.element].name}灯芯，暂不建议删牌`,
+        });
+      } else if (c.seal !== 'none') {
+        rawClassified.push({
+          card: c,
+          tier: 'keep',
+          priorityScore: 40 + sealBonus(c) + c.rank,
+          reason: `异色但带蜡封，建议「染墨→${targetName}」转正`,
+        });
+      } else {
+        rawClassified.push({
+          card: c,
+          tier: 'filler',
+          priorityScore: 130 + (11 - c.rank),
+          reason: `非${targetName}素纸杂牌，稀释同素摸牌（优先焚化/染墨）`,
+        });
+      }
+      continue;
+    }
+
+    // 3. 顺子构筑（雷门 / 步雷诀 / 跳电弧 / 天鼓芯）
+    if (profile?.targetHandTypes.includes('straight')) {
+      const hasThunder = equippedElemSects.has('thunder');
+      const isMid = c.rank >= 3 && c.rank <= Math.min(8, maxDeckRank - 1);
+      const isEdge = c.rank === 1 || c.rank === maxDeckRank;
+      const isThunderMatch = hasThunder && c.element === 'thunder';
+      if (isMid && (c.seal !== 'none' || isThunderMatch || (c.rank >= 4 && c.rank <= 7 && cnt <= 4))) {
+        rawClassified.push({
+          card: c,
+          tier: 'core',
+          priorityScore:
+            100 +
+            sealBonus(c) +
+            (isThunderMatch ? 32 : 0) +
+            (c.rank >= 4 && c.rank <= 7 ? 16 : 0) +
+            Math.max(0, 5 - cnt) * 8,
+          reason: isThunderMatch ? '雷系中段顺子骨干核心' : '中段顺子骨干核心牌',
+        });
+      } else if (c.seal === 'none' && (isEdge || cnt >= 5)) {
+        rawClassified.push({
+          card: c,
+          tier: 'filler',
+          priorityScore:
+            95 + (isEdge ? 40 : 0) + cnt * 8 + (hasThunder && c.element !== 'thunder' ? 24 : 0),
+          reason: isEdge
+            ? '顺子边缘素纸牌，难衔接中段连号（优先焚化）'
+            : `「${c.rank}点」冗余素纸偏多，易卡顺子（可优先焚化）`,
+        });
+      } else {
+        rawClassified.push({
+          card: c,
+          tier: 'keep',
+          priorityScore: 50 + sealBonus(c) + (isMid ? 15 : 0) + c.rank,
+          reason: '常规连号衔接牌',
+        });
+      }
+      continue;
+    }
+
+    // 4. 三条 / 两对重牌构筑（影门 / 暗针 / 纸面具 / 剪灯煞 / 双响）
+    if (isTripsOrTwoPair) {
+      const isFocus = c.rank === heavyFocusRank;
+      const isSmallCore = hasGhostNeedle && c.rank <= 3;
+      const isBoundEl = heavyDefaultEl !== null && c.element === heavyDefaultEl;
+      if (isFocus || isSmallCore || (cnt >= 5 && c.seal !== 'none')) {
+        rawClassified.push({
+          card: c,
+          tier: 'core',
+          priorityScore:
+            105 +
+            (isFocus ? 45 : 0) +
+            (isSmallCore ? 35 : 0) +
+            sealBonus(c) +
+            (isBoundEl ? 18 : 0) +
+            cnt * 5,
+          reason: isSmallCore
+            ? '暗针 1–3 点核心牌'
+            : `主攻「${heavyFocusRank}点」重牌核心`,
+        });
+      } else if (
+        c.seal === 'none' &&
+        (hasGhostNeedle ? c.rank >= 7 : cnt <= 3 || (cnt <= 4 && c.rank <= 4))
+      ) {
+        rawClassified.push({
+          card: c,
+          tier: 'filler',
+          priorityScore:
+            105 +
+            (hasGhostNeedle ? c.rank * 6 : (11 - c.rank) * 4) +
+            Math.max(0, 5 - cnt) * 14 +
+            (heavyDefaultEl !== null && !isBoundEl ? 15 : 0),
+          reason: hasGhostNeedle
+            ? '大点素纸杂牌，稀释 1–3 点摸牌（优先焚化）'
+            : '零散低份素纸杂牌，拖慢聚对/三条（优先焚化）',
+        });
+      } else {
+        rawClassified.push({
+          card: c,
+          tier: 'keep',
+          priorityScore: 50 + sealBonus(c) + cnt * 8 + c.rank,
+          reason: '常规过渡牌，可调点向主叠靠拢',
+        });
+      }
+      continue;
+    }
+
+    // 5. 泼墨全收 / 红莲伴弃 / 逆纸 / 燃灰窑特化
+    if (hasAllIn || hasCrimsonLotus || hasReversePaper || profile?.prefersCompanionDiscard) {
+      if (hasAllIn) {
+        if (c.seal !== 'none' || c.rank >= 8) {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 105 + sealBonus(c) + c.rank * 4,
+            reason: '高点/蜡封大散牌全计分核心',
+          });
+        } else if (c.rank <= 4) {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 110 + (11 - c.rank) * 5,
+            reason: '低点素纸拉低大散牌均分（可优先焚化）',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 50 + c.rank * 3,
+            reason: '中段散牌，可封朱砂/金蜡提分',
+          });
+        }
+      } else if (hasCrimsonLotus) {
+        if (c.element === 'ember' || c.seal !== 'none') {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 105 + (c.element === 'ember' ? 30 : 0) + sealBonus(c) + c.rank,
+            reason:
+              c.element === 'ember' ? '契合「红莲灯芯」烬牌伴弃叠层' : '带蜡封高价值留用牌',
+          });
+        } else if (c.rank <= 5) {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 115 + (11 - c.rank) * 4,
+            reason: '非烬低点素纸，不提供红莲叠层所需的烬元素（可优先焚化）',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 50 + c.rank,
+            reason: '非烬高点牌，建议「染墨→烬」配合红莲',
+          });
+        }
+      } else if (hasReversePaper) {
+        const isOdd = c.rank % 2 === 1;
+        if (isOdd) {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 105 + sealBonus(c) + c.rank * 3,
+            reason: '契合「逆纸」奇数成牌 +36筹 +1倍',
+          });
+        } else if (c.seal !== 'none') {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 55 + sealBonus(c) + c.rank,
+            reason: '偶数带蜡封，建议「调点±1」转为奇点',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 115 + c.rank * 3,
+            reason: '偶数素纸触发「逆纸」-5筹减益（优先焚化或调点）',
+          });
+        }
+      } else {
+        if (c.seal !== 'none') {
+          rawClassified.push({
+            card: c,
+            tier: 'core',
+            priorityScore: 100 + sealBonus(c) + c.rank,
+            reason: '蜡封伴弃增幅主力牌',
+          });
+        } else if (c.rank <= 3) {
+          rawClassified.push({
+            card: c,
+            tier: 'filler',
+            priorityScore: 95 + (11 - c.rank) * 4,
+            reason: '无蜡封低点素纸，可封墨封或焚化瘦身',
+          });
+        } else {
+          rawClassified.push({
+            card: c,
+            tier: 'keep',
+            priorityScore: 50 + c.rank,
+            reason: '常规过渡牌',
+          });
+        }
+      }
+      continue;
+    }
+
+    // 6. 无明确流派画像 / 0 灯芯兜底：封蜡核心 -> 常规素纸 -> 低点素纸
+    if (c.seal !== 'none' || (player.wicks.length > 0 && c.rank >= 9)) {
+      rawClassified.push({
+        card: c,
+        tier: 'core',
+        priorityScore: 90 + sealBonus(c) + c.rank,
+        reason: c.seal !== 'none' ? '已封蜡高价值符牌' : '高点数主力符牌',
+      });
+    } else if (c.rank <= 2) {
+      rawClassified.push({
+        card: c,
+        tier: 'filler',
+        priorityScore: 85 + (11 - c.rank) * 5,
+        reason: '低点素纸牌，牌库偏厚时可优先焚化',
+      });
+    } else {
+      rawClassified.push({
+        card: c,
+        tier: 'keep',
+        priorityScore: 45 + c.rank,
+        reason: '常规过渡牌',
+      });
+    }
+  }
+
+  const compareWithinGroup = (
+    a: (typeof rawClassified)[number],
+    b: (typeof rawClassified)[number],
+  ): number => {
+    if (b.priorityScore !== a.priorityScore) return b.priorityScore - a.priorityScore;
+    if (b.card.rank !== a.card.rank) return b.card.rank - a.card.rank;
+    const elDiff = ELEMENT_RANK_ORDER[a.card.element] - ELEMENT_RANK_ORDER[b.card.element];
+    if (elDiff !== 0) return elDiff;
+    return a.card.id.localeCompare(b.card.id);
+  };
+
+  const coreRaw = rawClassified.filter((x) => x.tier === 'core').sort(compareWithinGroup);
+  const keepRaw = rawClassified.filter((x) => x.tier === 'keep').sort(compareWithinGroup);
+  const fillerRaw = rawClassified.filter((x) => x.tier === 'filler').sort(compareWithinGroup);
+
+  const cardMetaById: Record<string, DeckBuildCardItem> = {};
+  const toFinal = (
+    arr: readonly (typeof rawClassified)[number][],
+    markTopCore: boolean,
+  ): readonly DeckBuildCardItem[] =>
+    arr.map((item, idx) => {
+      const entry: DeckBuildCardItem = {
+        card: item.card,
+        tier: item.tier,
+        priorityScore: item.priorityScore,
+        isTopCore: markTopCore && hasBuildProfile && idx < DECK_BUILD_TOP_CORE_LIMIT,
+        reason: item.reason,
+      };
+      cardMetaById[item.card.id] = entry;
+      return entry;
+    });
+
+  const coreItems = toFinal(coreRaw, true);
+  const keepItems = toFinal(keepRaw, false);
+  const fillerItems = toFinal(fillerRaw, false);
+
+  const buildLabel = profile
+    ? profile.summaryBadge
+    : hasReversePaper
+      ? '逆纸·奇点流'
+      : '通用牌序';
+  const groups: DeckBuildGroup[] = [];
+  if (coreItems.length > 0) {
+    groups.push({
+      tier: 'core',
+      label: hasBuildProfile ? '✦ 构筑核心' : '✦ 封蜡高点',
+      badgeText: `${coreItems.length} 张`,
+      items: coreItems,
+    });
+  }
+  if (keepItems.length > 0) {
+    groups.push({
+      tier: 'keep',
+      label: '常规过渡',
+      badgeText: `${keepItems.length} 张`,
+      items: keepItems,
+    });
+  }
+  if (fillerItems.length > 0) {
+    groups.push({
+      tier: 'filler',
+      label: '可焚化杂牌',
+      badgeText: `${fillerItems.length} 张`,
+      items: fillerItems,
+    });
+  }
+
+  // 第 10 夜起「删牌时机」轻量提醒：仅在牌库偏厚（≥42 张）或杂牌 ≥6 张且本夜仍余焚化次数时出现
+  let pruneNudge: DeckPruneNudge | null = null;
+  if (
+    state.night >= 10 &&
+    total > deckVm.minDeckSize &&
+    deckVm.incinerateRemainingThisNight > 0 &&
+    fillerItems.length > 0 &&
+    (total >= 42 || fillerItems.length >= 6)
+  ) {
+    const canAffordNow = deckVm.canIncinerate;
+    pruneNudge = {
+      headline: `第 ${state.night} 夜瘦身时机：牌库 ${total} 张（含 ${fillerItems.length} 张杂牌）`,
+      detail: canAffordNow
+        ? `本夜尚余焚化次数，点击即可把 ${fillerItems.length} 张稀释摸牌的杂牌置顶并直接删牌`
+        : `本夜尚余焚化次数，凑够 ${deckVm.incineratePrice} 墨后可删 1 张杂牌稳住成牌率`,
+      fillerCount: fillerItems.length,
+      totalCards: total,
+      canAffordNow,
+      incineratePrice: deckVm.incineratePrice,
+      ctaLabel: canAffordNow
+        ? `去删杂牌 · ${deckVm.incineratePrice}墨 →`
+        : `需 ${deckVm.incineratePrice}墨焚化`,
+    };
+  }
+
+  return {
+    hasBuildProfile,
+    buildLabel,
+    groups,
+    cardMetaById,
+    coreCount: coreItems.length,
+    keepCount: keepItems.length,
+    fillerCount: fillerItems.length,
+    pruneNudge,
   };
 }
 

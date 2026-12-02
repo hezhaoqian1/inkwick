@@ -1,6 +1,6 @@
 import { HAND_BASE_STATS, PLAYER_STAT_BOUNDS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
-import { countEquippedSects } from '../sim/cards/scoring';
+import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
@@ -12,7 +12,11 @@ import {
 } from '../sim/contracts';
 import { computeNightInterest, settleNightEndEconomy } from '../sim/shop/shopEngine';
 import { buildWeaponBuildSnapshot, formatOwnedItemTooltip } from './metaUiViewModel';
-import { analyzeWickOrderOptimization, buildOwnedItemsSummary } from './shopViewModel';
+import {
+  analyzeWickOrderOptimization,
+  buildOwnedItemsSummary,
+  computeHyperbolicArmorReduction,
+} from './shopViewModel';
 import {
   createEl,
   createIconSpan,
@@ -49,6 +53,8 @@ export interface HudUIState {
   readonly weapons?: readonly WeaponInstance[];
   readonly ownedItemIds?: readonly string[];
   readonly manualLevels?: Readonly<Partial<ManualLevelMap>>;
+  /** 可选每日异象（如「赤月焚纸」）对全部牌型附加的基础倍率增量 */
+  readonly allHandBaseMultBonus?: number;
   readonly stats?: Readonly<Partial<PlayerStats>>;
   /** 是否显示左上/右上角 HUD（方便与斗场组无缝衔接防重叠，默认 true） */
   readonly showCornerHud?: boolean;
@@ -75,14 +81,20 @@ export interface HudUICallbacks {
   readonly onOpenSettings?: () => void;
 }
 
-function summarizeDrawerManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
-  if (!levels) return '';
-  return `${levels.high_card ?? 1},${levels.pair ?? 1},${levels.two_pair ?? 1},${levels.three_of_a_kind ?? 1},${levels.flush ?? 1},${levels.straight ?? 1},${levels.full_house ?? 1},${levels.four_of_a_kind ?? 1},${levels.straight_flush ?? 1},${levels.five_of_a_kind ?? 1}`;
+function normalizeManualLevel(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
 }
 
-function summarizeDrawerStats(stats?: Readonly<Partial<PlayerStats>>): string {
+function summarizeDrawerManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): string {
+  if (!levels) return '';
+  return `${normalizeManualLevel(levels.high_card)},${normalizeManualLevel(levels.pair)},${normalizeManualLevel(levels.two_pair)},${normalizeManualLevel(levels.three_of_a_kind)},${normalizeManualLevel(levels.flush)},${normalizeManualLevel(levels.straight)},${normalizeManualLevel(levels.full_house)},${normalizeManualLevel(levels.four_of_a_kind)},${normalizeManualLevel(levels.straight_flush)},${normalizeManualLevel(levels.five_of_a_kind)}`;
+}
+
+function summarizeDrawerStats(stats?: Readonly<Partial<PlayerStats>>, fallbackArmor?: number): string {
   if (!stats) return 'none';
-  return `${Math.round((stats.damagePct ?? 1) * 100)},${Math.round((stats.attackSpeed ?? 1) * 100)},${Math.round((stats.critChance ?? 0.05) * 100)},${Math.round((stats.dodge ?? 0) * 100)},${Math.round((stats.drawSpeed ?? 1) * 100)},${stats.handLimit ?? 8}`;
+  const armorVal = Math.round(stats.armor ?? fallbackArmor ?? 0);
+  const regenTenths = Math.round((stats.hpRegen ?? 0) * 10);
+  return `${Math.round((stats.damagePct ?? 1) * 100)},${Math.round((stats.attackSpeed ?? 1) * 100)},${Math.round((stats.critChance ?? 0.05) * 100)},${Math.round((stats.dodge ?? 0) * 100)},${Math.round((stats.drawSpeed ?? 1) * 100)},${stats.handLimit ?? 8},${armorVal},${regenTenths}`;
 }
 
 /**
@@ -116,6 +128,7 @@ export class HudUI {
   private drawerWalkerTitleEl: HTMLDivElement | null = null;
   private drawerWalkerName = '';
   private lastDrawerKills: number | null = null;
+  private drawerWickStackNodes: { readonly el: HTMLSpanElement; lastStacks: number }[] = [];
   // 60Hz 热路径 DOM 脏值缓存（仅展示值或状态变化时写入 DOM）
   private lastShowCorner: boolean | null = null;
   private lastHpTransform = '';
@@ -267,6 +280,7 @@ export class HudUI {
       this.lastDrawerKey = '';
       this.drawerWalkerTitleEl = null;
       this.lastDrawerKills = null;
+      this.drawerWickStackNodes = [];
       this.renderBuildDrawer(this.lastState);
     }
     this.callbacks.onBuildDrawerToggle?.(next);
@@ -526,16 +540,34 @@ export class HudUI {
       itemKey += i > 0 ? `,${ownedItemIds[i]!}` : ownedItemIds[i]!;
     }
     const isFinalNight = state.night >= (state.maxNights ?? MAX_NIGHTS);
-    const key = `${state.walkerId}|${isFinalNight ? 1 : 0}|${wickKey}|${weaponKey}|${itemKey}|${summarizeDrawerManualLevels(state.manualLevels)}|${summarizeDrawerStats(state.stats)}`;
+    const baseMultBonus =
+      typeof state.allHandBaseMultBonus === 'number' && Number.isFinite(state.allHandBaseMultBonus)
+        ? Math.max(0, Math.floor(state.allHandBaseMultBonus))
+        : 0;
+    const key = `${state.walkerId}|${isFinalNight ? 1 : 0}|${baseMultBonus}|${wickKey}|${weaponKey}|${itemKey}|${summarizeDrawerManualLevels(state.manualLevels)}|${summarizeDrawerStats(state.stats, state.armor)}`;
 
     if (key === this.lastDrawerKey) {
       if (this.drawerWalkerTitleEl && kills !== this.lastDrawerKills) {
         this.lastDrawerKills = kills;
         this.drawerWalkerTitleEl.textContent = `行者 · ${this.drawerWalkerName}（斩墨 ${kills}）`;
       }
+      for (let i = 0; i < this.drawerWickStackNodes.length; i++) {
+        const node = this.drawerWickStackNodes[i]!;
+        const rawStacks = wicks[i]?.stacks;
+        const nextStacks =
+          typeof rawStacks === 'number' && Number.isFinite(rawStacks)
+            ? Math.max(0, Math.floor(rawStacks))
+            : 0;
+        if (nextStacks !== node.lastStacks) {
+          node.lastStacks = nextStacks;
+          node.el.style.display = nextStacks > 0 ? '' : 'none';
+          node.el.textContent = nextStacks > 0 ? `叠 ${nextStacks} 层` : '';
+        }
+      }
       return;
     }
     this.lastDrawerKey = key;
+    this.drawerWickStackNodes = [];
 
     const doc = this.drawerEl.ownerDocument;
     this.drawerEl.replaceChildren();
@@ -594,6 +626,18 @@ export class HudUI {
         '暴击 / 闪避',
         `${Math.round((s.critChance ?? 0.05) * 100)}% / ${Math.round((s.dodge ?? 0) * 100)}%`,
       );
+      const rawArmor = s.armor ?? state.armor ?? 0;
+      const armorVal = Number.isFinite(rawArmor) ? Math.round(rawArmor) : 0;
+      const armorText =
+        armorVal > 0
+          ? `${armorVal} (减伤${Math.round(computeHyperbolicArmorReduction(armorVal) * 100)}%)`
+          : armorVal < 0
+            ? `${armorVal} (承伤+${Math.round(Math.min(1, Math.abs(armorVal) / 15) * 100)}%)`
+            : '0';
+      const rawRegen = s.hpRegen ?? 0;
+      const regenVal = Number.isFinite(rawRegen) ? Number(rawRegen.toFixed(1)) : 0;
+      const regenText = `${regenVal >= 0 ? '+' : ''}${regenVal}/s`;
+      addStatRow('护甲 / 生命回复', `${armorText} / ${regenText}`);
       addStatRow(
         '摸牌速度 / 手牌上限',
         `${Math.round(effectiveDrawSpeed * 100)}% / ${effectiveHandLimit}`,
@@ -601,7 +645,7 @@ export class HudUI {
     }
     walkerSec.appendChild(walkerList);
 
-    // 2. 灯芯顺序 + 当前构筑方向 + 同阶段顺位优化提示
+    // 2. 灯芯顺序 + 实时叠层数 + 当前构筑方向 + 同阶段顺位优化提示
     const buildProfile = deriveBuildTargetProfile(wicks, WICKS_BY_ID, SECTS);
     const wickSec = makeSection(
       buildProfile
@@ -614,11 +658,20 @@ export class HudUI {
     } else {
       wicks.forEach((w, idx) => {
         const def = WICKS_BY_ID[w.id];
+        const stacks = Number.isFinite(w.stacks) ? Math.max(0, Math.floor(w.stacks)) : 0;
         const r = createEl(doc, 'div', 'iw-drawer-row');
-        r.append(
-          createEl(doc, 'span', undefined, `#${idx + 1} ${def?.name ?? w.id}`),
-          createEl(doc, 'span', 'iw-drawer-row-muted', def?.shortEffect ?? ''),
+        const nameWrap = createEl(doc, 'span', 'iw-drawer-wick-name');
+        nameWrap.appendChild(createEl(doc, 'span', undefined, `#${idx + 1} ${def?.name ?? w.id}`));
+        const stackPill = createEl(
+          doc,
+          'span',
+          'iw-drawer-stack-pill',
+          stacks > 0 ? `叠 ${stacks} 层` : '',
         );
+        stackPill.style.display = stacks > 0 ? '' : 'none';
+        nameWrap.appendChild(stackPill);
+        this.drawerWickStackNodes.push({ el: stackPill, lastStacks: stacks });
+        r.append(nameWrap, createEl(doc, 'span', 'iw-drawer-row-muted', def?.shortEffect ?? ''));
         wickList.appendChild(r);
       });
     }
@@ -654,13 +707,22 @@ export class HudUI {
     }
     sectSec.appendChild(sectList);
 
-    // 4. 已升级诀谱
+    // 4. 已升级诀谱（严格对齐 handPowerMult、5 杂临时 +1 级与每日异象全局倍率加成，标出当前构筑主力牌型）
     const miscTempBonus = countEquippedSects(wicks, WICKS_BY_ID).misc >= 5 ? 1 : 0;
+    const coreHandSet = buildProfile ? new Set(buildProfile.targetHandTypes) : null;
+    const manualNotes: string[] = [];
+    if (miscTempBonus > 0) manualNotes.push('墨海通玄：全+1级');
+    if (baseMultBonus > 0) manualNotes.push(`赤月焚纸：全+${baseMultBonus}倍`);
     const manualSec = makeSection(
-      miscTempBonus > 0 ? '已升级诀谱（墨海通玄：全+1级）' : '已升级诀谱',
+      manualNotes.length > 0 ? `已升级诀谱（${manualNotes.join(' · ')}）` : '已升级诀谱',
     );
     const manualList = createEl(doc, 'div', 'iw-drawer-list');
-    const upgradedHands = HAND_TYPES_ASCENDING.filter((h) => (state.manualLevels?.[h] ?? 1) > 1);
+    const upgradedHands = HAND_TYPES_ASCENDING.filter(
+      (h) => normalizeManualLevel(state.manualLevels?.[h]) > 1,
+    );
+    if (coreHandSet && upgradedHands.length > 1) {
+      upgradedHands.sort((a, b) => (coreHandSet.has(b) ? 1 : 0) - (coreHandSet.has(a) ? 1 : 0));
+    }
     if (upgradedHands.length === 0) {
       manualList.appendChild(
         createEl(
@@ -673,23 +735,30 @@ export class HudUI {
     } else {
       for (const h of upgradedHands) {
         const entry = HAND_BASE_STATS[h];
-        const lv = state.manualLevels?.[h] ?? 1;
+        const lv = normalizeManualLevel(state.manualLevels?.[h]);
         const effLv = lv + miscTempBonus;
+        const chips = entry.baseChips + (effLv - 1) * entry.chipsPerLevel;
+        const mult = Math.max(1, entry.baseMult + (effLv - 1) * entry.multPerLevel + baseMultBonus);
+        const powerMult = resolveHandPowerMult(h, 1, entry.handPowerMult);
+        const effectiveBase = Math.round(chips * Math.max(1, mult * powerMult));
+        const scoreSummary =
+          powerMult !== 1
+            ? `${chips}×${mult}×${powerMult} → ${effectiveBase}`
+            : `${chips}×${mult} = ${effectiveBase}`;
         const row = createEl(doc, 'div', 'iw-drawer-row');
-        row.append(
+        const leftWrap = createEl(doc, 'span', 'iw-drawer-manual-name');
+        leftWrap.appendChild(
           createEl(
             doc,
             'span',
             undefined,
             miscTempBonus > 0 ? `${entry.name} Lv.${lv}+${miscTempBonus}` : `${entry.name} Lv.${lv}`,
           ),
-          createEl(
-            doc,
-            'span',
-            'iw-drawer-row-muted',
-            `${entry.baseChips + (effLv - 1) * entry.chipsPerLevel}×${entry.baseMult + (effLv - 1) * entry.multPerLevel}`,
-          ),
         );
+        if (coreHandSet?.has(h)) {
+          leftWrap.appendChild(createEl(doc, 'span', 'iw-drawer-core-pill', '✦ 主力'));
+        }
+        row.append(leftWrap, createEl(doc, 'span', 'iw-drawer-row-muted', scoreSummary));
         manualList.appendChild(row);
       }
     }
@@ -773,6 +842,7 @@ export class HudUI {
     this.drawerWalkerTitleEl = null;
     this.drawerWalkerName = '';
     this.lastDrawerKills = null;
+    this.drawerWickStackNodes = [];
     this.lastShowCorner = null;
     this.lastHpTransform = '';
     this.lastHpLow = null;

@@ -631,16 +631,17 @@ const INKWICK_UI_CSS = `
 
 /* --------------------- Build Quick-Peek Drawer (宣纸卷轴) --------------------- */
 .iw-build-drawer {
+  box-sizing: border-box;
   position: absolute;
-  top: 110px;
+  top: 106px;
   right: 14px;
   width: 336px;
-  max-height: calc(100% - 268px);
+  max-height: calc(100% - 288px);
   overflow-y: auto;
-  padding: 8px 11px;
+  padding: 7px 10px;
   display: none;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   z-index: 26;
 }
 .iw-build-drawer.is-open {
@@ -652,8 +653,8 @@ const INKWICK_UI_CSS = `
   font-weight: 800;
   color: ${UI_THEME.lanternWarm};
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 2px;
-  margin-bottom: 3px;
+  padding-bottom: 1.5px;
+  margin-bottom: 2px;
   letter-spacing: 0.05em;
 }
 .iw-paper-panel .iw-drawer-section-title {
@@ -664,9 +665,9 @@ const INKWICK_UI_CSS = `
 .iw-drawer-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
   font-size: 11px;
-  line-height: 1.28;
+  line-height: 1.24;
 }
 .iw-drawer-row {
   display: flex;
@@ -685,8 +686,8 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.inkDarkMuted};
 }
 .iw-drawer-order-tip {
-  margin-top: 4px;
-  padding: 3px 6px;
+  margin-top: 3px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(150, 102, 28, 0.45);
@@ -699,6 +700,36 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.24);
   border-color: #96661C;
   color: #4A3006;
+}
+.iw-drawer-wick-name,
+.iw-drawer-manual-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.iw-drawer-stack-pill {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  background: rgba(242, 179, 91, 0.22);
+  border: 1px solid rgba(150, 102, 28, 0.52);
+  color: #5C3D0C;
+  font-variant-numeric: tabular-nums;
+}
+.iw-drawer-core-pill {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1.35;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  border: 1px solid rgba(242, 179, 91, 0.72);
+  white-space: nowrap;
 }
 
 /* --------------------- Top-Center 5-Slot Wick Bar + Sect Counts (宣纸墨线) --------------------- */
@@ -3467,6 +3498,120 @@ const INKWICK_UI_CSS = `
 .iw-deck-card.is-craft-rec {
   border-color: ${UI_THEME.lanternWarm};
   box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.65), 0 0 10px rgba(242, 179, 91, 0.28);
+}
+.iw-shop-col .iw-deck-card.is-build-core {
+  border-color: #C99438;
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.45);
+}
+.iw-shop-col .iw-deck-card.is-build-filler {
+  opacity: 0.78;
+  border-style: dashed;
+  border-color: rgba(26, 23, 20, 0.68);
+}
+.iw-deck-card-core-tag {
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  padding: 0 4px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 900;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  border: 1px solid ${UI_THEME.lanternWarm};
+  pointer-events: none;
+  z-index: 3;
+}
+.iw-deck-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.iw-deck-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.iw-deck-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.35;
+  background: rgba(233, 225, 207, 0.06);
+  border: 1px solid rgba(233, 225, 207, 0.16);
+  color: #D2C7B2;
+}
+.iw-deck-group-head.is-core {
+  background: rgba(242, 179, 91, 0.14);
+  border-color: rgba(242, 179, 91, 0.48);
+  color: #FFEBB8;
+}
+.iw-deck-group-head.is-filler {
+  background: rgba(217, 167, 43, 0.1);
+  border-style: dashed;
+  border-color: rgba(217, 167, 43, 0.46);
+  color: #E8D2A2;
+}
+.iw-deck-group-count {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #B8AC97;
+  font-variant-numeric: tabular-nums;
+}
+.iw-deck-group-head.is-core .iw-deck-group-count {
+  color: #F6DC9E;
+}
+.iw-deck-group-head.is-filler .iw-deck-group-count {
+  color: #E6C989;
+}
+.iw-deck-prune-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(242, 179, 91, 0.11);
+  border: 1px solid rgba(242, 179, 91, 0.46);
+}
+.iw-deck-prune-text {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #F5E2B8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-deck-prune-cta {
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 179, 91, 0.72);
+  background: rgba(242, 179, 91, 0.22);
+  color: #FFF4D4;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.iw-deck-prune-cta:hover:not(:disabled) {
+  background: rgba(242, 179, 91, 0.34);
+  border-color: ${UI_THEME.lanternWarm};
+}
+.iw-deck-prune-cta:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 .iw-shop-col .iw-deck-card.is-rank-match:not(.is-ineligible) {
   border-color: ${UI_THEME.lanternWarm};
