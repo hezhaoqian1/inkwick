@@ -4757,6 +4757,67 @@ const INKWICK_UI_CSS = `
   border-color: rgba(154, 107, 184, 0.65);
   color: #E5D4F3;
 }
+/* Boss 前夜开包弹窗内联首领战力预览（严守 §7：零 vw/vh、零红橙危色边框） */
+.iw-pack-boss-context {
+  margin-top: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(233, 225, 207, 0.08);
+  border: 1px solid rgba(242, 179, 91, 0.44);
+  font-size: 11px;
+  font-weight: 800;
+  color: #F6DFB0;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.iw-pack-boss-context.is-abundant {
+  background: rgba(46, 139, 122, 0.2);
+  border-color: rgba(82, 196, 168, 0.56);
+  color: #C7F5E9;
+}
+.iw-pack-boss-context.is-underpowered {
+  background: rgba(94, 62, 86, 0.28);
+  border-color: rgba(176, 134, 168, 0.54);
+  color: #F1DCEB;
+}
+.iw-pack-boss-context.is-preview-upgrade {
+  background: rgba(46, 139, 122, 0.28);
+  border-color: #52C4A8;
+  color: #DDFBF2;
+}
+.iw-pack-boss-context.is-preview-downgrade {
+  background: rgba(94, 62, 86, 0.34);
+  border-color: #B482AC;
+  color: #F6E2F1;
+}
+.iw-pack-boss-impact {
+  max-width: 122px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.28;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-pack-boss-impact.is-upgrade {
+  background: rgba(46, 139, 122, 0.24);
+  border: 1px solid rgba(82, 196, 168, 0.62);
+  color: #BCEEE1;
+}
+.iw-pack-boss-impact.is-downgrade {
+  background: rgba(94, 62, 86, 0.3);
+  border: 1px solid rgba(176, 134, 168, 0.58);
+  color: #F0D6EA;
+}
+.iw-pack-boss-impact.is-neutral {
+  background: rgba(233, 225, 207, 0.08);
+  border: 1px solid rgba(233, 225, 207, 0.24);
+  color: #C5BA9F;
+}
 .iw-manual-pack-box {
   max-width: min(760px, 94%);
 }
@@ -4896,6 +4957,29 @@ const INKWICK_UI_CSS = `
   background: rgba(26, 23, 20, 0.06);
   border: 1px solid rgba(26, 23, 20, 0.2);
   color: #4A4036;
+}
+.iw-manual-boss-impact {
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-manual-boss-impact.is-upgrade {
+  background: rgba(46, 139, 122, 0.17);
+  border: 1px solid #2E8B7A;
+  color: #15493E;
+}
+.iw-manual-boss-impact.is-downgrade {
+  background: rgba(94, 62, 86, 0.16);
+  border: 1px solid #5E3E56;
+  color: #452A3F;
+}
+.iw-manual-boss-impact.is-neutral {
+  background: rgba(26, 23, 20, 0.06);
+  border: 1px solid rgba(26, 23, 20, 0.2);
+  color: #554A3E;
 }
 .iw-manual-scroll-desc {
   font-size: 11px;

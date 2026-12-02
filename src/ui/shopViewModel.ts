@@ -5907,7 +5907,7 @@ const BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW = 1.0;
 const BOSS_ESTIMATE_FORMATION_DETONATE_2NODE = 0.45;
 const BOSS_ESTIMATE_FORMATION_DETONATE_3NODE = 0.72;
 const BOSS_ESTIMATE_FORMATION_DETONATE_CAP = 2.0;
-const BOSS_ESTIMATE_SAMPLE_COUNT = 12;
+const BOSS_ESTIMATE_SAMPLE_COUNT = 16;
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
@@ -5924,34 +5924,57 @@ function formatCompactCnNumber(value: number): string {
   return safe.toLocaleString('en-US');
 }
 
-function nextEstimatorSeed(state: number): number {
-  return (Math.imul(state, 1664525) + 1013904223) >>> 0;
+function hashCardSampleKey(cardId: string, sampleIndex: number, night: number): number {
+  let h = (2166136261 ^ Math.imul(night + 1, 0x9e3779b1) ^ Math.imul(sampleIndex + 1, 0x85ebca6b)) >>> 0;
+  for (let i = 0; i < cardId.length; i++) {
+    h ^= cardId.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
 }
 
+/**
+ * 牌组长度无关的顺序统计量确定性抽样（Common Random Numbers）：
+ * - 每张牌在样本 `sampleIndex` 下由自身 `card.id` 计算独立均匀 32 位哈希键，取最小 `handSize` 张；
+ * - 增删单张牌（符牌包 / 焚化 / 拓印）仅影响命中该牌的少数样本，彻底消除 Fisher-Yates 模数重排抖动，
+ *   且与点击执行后的实时重算 100% 比特级一致。
+ */
 function drawDeterministicSampleHand(
   deck: readonly Card[],
   handSize: number,
-  seedIn: number,
-): { readonly hand: Card[]; readonly nextSeed: number } {
+  sampleIndex: number,
+  night: number,
+): readonly Card[] {
   const n = deck.length;
   const take = Math.min(n, Math.max(1, handSize));
-  const indices = new Array<number>(n);
-  for (let i = 0; i < n; i++) indices[i] = i;
-  let seed = seedIn >>> 0;
-  for (let i = 0; i < take; i++) {
-    seed = nextEstimatorSeed(seed);
-    const remaining = n - i;
-    const swapOffset = seed % remaining;
-    const j = i + swapOffset;
-    const tmp = indices[i]!;
-    indices[i] = indices[j]!;
-    indices[j] = tmp;
+  const keyed = new Array<{ readonly key: number; readonly card: Card; readonly idx: number }>(n);
+  for (let i = 0; i < n; i++) {
+    const card = deck[i]!;
+    keyed[i] = {
+      key: hashCardSampleKey(card.id, sampleIndex, night),
+      card,
+      idx: i,
+    };
   }
-  const hand: Card[] = [];
+  keyed.sort((a, b) =>
+    a.key !== b.key
+      ? a.key - b.key
+      : a.card.id < b.card.id
+        ? -1
+        : a.card.id > b.card.id
+          ? 1
+          : a.idx - b.idx,
+  );
+  const hand: Card[] = new Array<Card>(take);
   for (let i = 0; i < take; i++) {
-    hand.push(deck[indices[i]!]!);
+    hand[i] = keyed[i]!.card;
   }
-  return { hand, nextSeed: seed };
+  return hand;
 }
 
 function collectCandidateIndexSets(
@@ -6191,7 +6214,7 @@ export function estimateBossEveReadiness(
   const bossHpMult = Number(Math.max(stateBossHpMult, lampMods.bossHpMult).toFixed(4));
   const bossDamageMult = lampMods.bossDamageMult;
   const bossMaxHp = Math.max(1, Math.round(spec.baseHp * bossHpMult));
-  const bossSingleCastCap = Math.max(1, Math.round(bossMaxHp * BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC));
+  const bossSingleCastCap = Math.max(1, Math.floor(bossMaxHp * BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC));
   const bossHitDamage = Math.max(1, Math.round(spec.baseHitDamage * bossDamageMult));
 
   // 高灯阶首领攻势提速，玩家走位躲弹幕占比上升，折算略收紧的有效输出窗口
@@ -6275,7 +6298,6 @@ export function estimateBossEveReadiness(
   let estimatedCasts = 0;
 
   if (player.deck.length > 0 && sampleHandSize > 0) {
-    let seed = (0x517cc1b7 ^ Math.imul(spec.night, 0x9e3779b1)) >>> 0;
     const sampleDamages: number[] = [];
     let totalCardsPlayed = 0;
     let madeCount = 0;
@@ -6283,9 +6305,8 @@ export function estimateBossEveReadiness(
     const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
 
     for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
-      const drawn = drawDeterministicSampleHand(player.deck, sampleHandSize, seed);
-      seed = drawn.nextSeed;
-      const candidates = collectCandidateIndexSets(drawn.hand, evalOptions);
+      const drawnHand = drawDeterministicSampleHand(player.deck, sampleHandSize, s, spec.night);
+      const candidates = collectCandidateIndexSets(drawnHand, evalOptions);
       let bestDamage = 0;
       let bestCardsLen = 1;
       let bestHandType: HandType = 'high_card';
@@ -6303,9 +6324,9 @@ export function estimateBossEveReadiness(
         const playedIndexSet = new Set<number>(idxSet);
         const playedCards: Card[] = [];
         const heldCards: Card[] = [];
-        for (let hi = 0; hi < drawn.hand.length; hi++) {
-          if (playedIndexSet.has(hi)) playedCards.push(drawn.hand[hi]!);
-          else heldCards.push(drawn.hand[hi]!);
+        for (let hi = 0; hi < drawnHand.length; hi++) {
+          if (playedIndexSet.has(hi)) playedCards.push(drawnHand[hi]!);
+          else heldCards.push(drawnHand[hi]!);
         }
         const evalRes = evaluateHand(playedCards, evalOptions);
         const scoreRng = new SeededRng(`boss-est:${spec.night}:${s}:${c}`);
@@ -6319,7 +6340,7 @@ export function estimateBossEveReadiness(
           maxWickSlots: player.maxWickSlots,
           maxHandSize: effectiveHandLimit,
           heldCards,
-          handSizeBeforeCast: drawn.hand.length,
+          handSizeBeforeCast: drawnHand.length,
           totalDeckSize: player.deck.length,
           deckCards: player.deck,
           nightNumber: spec.night,
@@ -6537,7 +6558,17 @@ export type BossEveReadinessPreviewAction =
   | { readonly kind: 'buy_weapon'; readonly slot: Pick<WeaponShelfItem, 'weaponId' | 'tier' | 'name' | 'price'> }
   | { readonly kind: 'buy_item'; readonly itemId: string; readonly price?: number }
   | { readonly kind: 'sell_wick'; readonly slotIndex: number }
-  | { readonly kind: 'sell_weapon'; readonly slotIndex: number };
+  | { readonly kind: 'sell_weapon'; readonly slotIndex: number }
+  | { readonly kind: 'pick_manual'; readonly handType: HandType; readonly levelsPerPick?: number }
+  | { readonly kind: 'pick_card'; readonly card: Card }
+  | {
+      readonly kind: 'deck_service';
+      readonly mode: ActiveDeckCraftMode;
+      readonly cardId: string;
+      readonly price?: number;
+      readonly targetElement?: ElementType;
+      readonly targetSeal?: ActiveWaxSeal;
+    };
 
 export type BossEveReadinessDeltaTone = 'upgrade' | 'downgrade' | 'neutral';
 
@@ -6550,6 +6581,7 @@ export interface BossEveReadinessDeltaPreview {
   readonly offensePctAfter: number;
   readonly offensePctDelta: number;
   readonly spellDamageDelta: number;
+  readonly spellWindowDamageDelta: number;
   readonly weaponWindowDamageDelta: number;
   readonly survivableHitsDelta: number;
   readonly tierDelta: number;
@@ -6558,6 +6590,12 @@ export interface BossEveReadinessDeltaPreview {
   readonly offensePillText: string;
   readonly defensePillText: string;
   readonly detailText: string;
+}
+
+export interface BossEvePackImpactBadge {
+  readonly tone: BossEveReadinessDeltaTone;
+  readonly text: string;
+  readonly title: string;
 }
 
 const BOSS_READINESS_TIER_RANK: Readonly<Record<BossReadinessTier, number>> = {
@@ -6572,14 +6610,48 @@ function formatOffensePctCompact(pct: number): string {
   return safe >= 300 ? '300%+' : `${safe}%`;
 }
 
+function resolvePreviewUniqueCardId(deck: readonly Card[], baseId: string): string {
+  const existing = new Set<string>();
+  for (let i = 0; i < deck.length; i++) {
+    existing.add(deck[i]!.id);
+  }
+  if (!existing.has(baseId)) return baseId;
+  let suffix = 1;
+  while (existing.has(`${baseId}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${baseId}_${suffix}`;
+}
+
+function countDeckSignatureCopies(
+  deck: readonly Card[],
+  element: ElementType,
+  rank: number,
+): number {
+  let count = 0;
+  for (let i = 0; i < deck.length; i++) {
+    const c = deck[i]!;
+    if (c.element === element && c.rank === rank) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
- * Boss 前夜悬停购/售战力增减预览器（纯函数、无副作用、零 RNG 影响）：
- * - 在 N6 / N13 / N19 夜市悬停可装灯芯、可买/合成兵刃、可购器物或右侧卖出按钮时，
- *   即时投影购/售后的 `ShopPlayerSnapshot` 并对比前后 `estimateBossEveReadiness`；
- * - 常规夜或不可装备/已达上限/不可出售最后兵刃时返回 `null`，绝不误报虚构收益。
+ * Boss 前夜悬停购/售、开包（秘籍卷轴 / 符牌包）与牌组服务（焚化 / 封蜡 / 染墨 / 调点 / 拓印）战力增减预览器
+ * （纯函数、无副作用、零 RNG 影响）：
+ * - 在 N6 / N13 / N19 夜市即时投影操作后的 `ShopPlayerSnapshot` 并对比前后 `estimateBossEveReadiness`；
+ * - 常规夜或不可执行（已达上限 / 槽位已满 / 不可出售最后兵刃）时返回 `null`，绝不误报虚构收益。
  */
 export function previewBossEveReadinessAction(
-  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'>,
+  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'> & {
+    readonly minDeckSize?: number;
+    readonly incinerateCountThisNight?: number;
+    readonly dyeCountThisNight?: number;
+    readonly tuneCountThisNight?: number;
+    readonly duplicateCountThisNight?: number;
+  },
   player: ShopPlayerSnapshot,
   action: BossEveReadinessPreviewAction,
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
@@ -6698,7 +6770,7 @@ export function previewBossEveReadinessAction(
       wicks: player.wicks.filter((_, idx) => idx !== action.slotIndex),
     };
     actionLabel = `预览出售「${def?.name ?? target.id}」`;
-  } else {
+  } else if (action.kind === 'sell_weapon') {
     if (
       player.weapons.length <= 1 ||
       !Number.isInteger(action.slotIndex) ||
@@ -6716,6 +6788,129 @@ export function previewBossEveReadinessAction(
       weapons: player.weapons.filter((_, idx) => idx !== action.slotIndex),
     };
     actionLabel = `预览出售 T${target.tier}「${spec?.name ?? target.id}」`;
+  } else if (action.kind === 'pick_manual') {
+    const levels = Math.max(1, Math.floor(Number.isFinite(action.levelsPerPick ?? 1) ? (action.levelsPerPick ?? 1) : 1));
+    const currentLv = Math.max(1, Math.floor(player.manualLevels[action.handType] ?? 1));
+    const nextLv = currentLv + levels;
+    const handName = HAND_BASE_STATS[action.handType]?.name ?? action.handType;
+    projectedPlayer = {
+      ...player,
+      manualLevels: {
+        ...player.manualLevels,
+        [action.handType]: nextLv,
+      },
+    };
+    actionLabel = `预览研习「${handName}」+${levels} 级`;
+  } else if (action.kind === 'pick_card') {
+    if (player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
+      return null;
+    }
+    if (
+      countDeckSignatureCopies(player.deck, action.card.element, action.card.rank) >=
+      DECK_SERVICE_PRICING.maxCopiesPerRankElement
+    ) {
+      return null;
+    }
+    const safeCard: Card = {
+      ...action.card,
+      id: resolvePreviewUniqueCardId(player.deck, action.card.id),
+    };
+    const elName = ELEMENT_META[action.card.element].name;
+    const sealTag = action.card.seal !== 'none' ? `·${WAX_SEALS[action.card.seal].name}` : '';
+    projectedPlayer = {
+      ...player,
+      deck: [...player.deck, safeCard],
+    };
+    actionLabel = `预览收入「${elName} ${action.card.rank}${sealTag}」`;
+  } else {
+    const idx = player.deck.findIndex((c) => c.id === action.cardId);
+    if (idx < 0) {
+      return null;
+    }
+    const card = player.deck[idx]!;
+    const elName = ELEMENT_META[card.element].name;
+    const spent = Math.max(0, Math.round(Number.isFinite(action.price ?? 0) ? (action.price ?? 0) : 0));
+    const minDeckSize = Math.max(
+      resolveMinDeckSize(
+        undefined,
+        state.minDeckSize !== undefined ? { minDeckSize: state.minDeckSize } : undefined,
+      ),
+      getCumulativeLampTierModifiers(clampLampTier(state.lampTier ?? 1)).minDeckSize,
+    );
+    let nextDeck: Card[];
+
+    if (action.mode === 'incinerate') {
+      if (
+        (state.incinerateCountThisNight ?? 0) >= DECK_SERVICE_PRICING.incineratePerNightLimit ||
+        player.deck.length <= minDeckSize
+      ) {
+        return null;
+      }
+      nextDeck = player.deck.filter((_, i) => i !== idx);
+      actionLabel = `预览焚化「${elName} ${card.rank}」`;
+    } else if (action.mode === 'apply_seal') {
+      const targetSeal = action.targetSeal;
+      if (!targetSeal || card.seal === targetSeal) {
+        return null;
+      }
+      nextDeck = player.deck.map((c, i) => (i === idx ? { ...c, seal: targetSeal } : c));
+      actionLabel = `预览${WAX_SEALS[targetSeal].name}封蜡「${elName} ${card.rank}」`;
+    } else if (action.mode === 'dye') {
+      if ((state.dyeCountThisNight ?? 0) >= DECK_SERVICE_PRICING.dyePerNightLimit) {
+        return null;
+      }
+      const targetEl = action.targetElement;
+      if (!targetEl || card.element === targetEl) {
+        return null;
+      }
+      if (
+        countDeckSignatureCopies(player.deck, targetEl, card.rank) >=
+        DECK_SERVICE_PRICING.maxCopiesPerRankElement
+      ) {
+        return null;
+      }
+      nextDeck = player.deck.map((c, i) => (i === idx ? { ...c, element: targetEl } : c));
+      actionLabel = `预览染墨「${elName} ${card.rank} → ${ELEMENT_META[targetEl].name} ${card.rank}」`;
+    } else if (action.mode === 'tune_up' || action.mode === 'tune_down') {
+      if ((state.tuneCountThisNight ?? 0) >= DECK_SERVICE_PRICING.tunePerNightLimit) {
+        return null;
+      }
+      const nextRank = action.mode === 'tune_up' ? card.rank + 1 : card.rank - 1;
+      if (nextRank < 1 || nextRank > 10) {
+        return null;
+      }
+      if (
+        countDeckSignatureCopies(player.deck, card.element, nextRank) >=
+        DECK_SERVICE_PRICING.maxCopiesPerRankElement
+      ) {
+        return null;
+      }
+      nextDeck = player.deck.map((c, i) => (i === idx ? { ...c, rank: nextRank } : c));
+      actionLabel = `预览调点「${elName} ${card.rank} → ${nextRank}」`;
+    } else {
+      if (
+        (state.duplicateCountThisNight ?? 0) >= DECK_SERVICE_PRICING.duplicatePerNightLimit ||
+        player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize
+      ) {
+        return null;
+      }
+      if (
+        countDeckSignatureCopies(player.deck, card.element, card.rank) >=
+        DECK_SERVICE_PRICING.maxCopiesPerRankElement
+      ) {
+        return null;
+      }
+      const seq = player.nextCardSeq ?? 1;
+      const newId = resolvePreviewUniqueCardId(player.deck, `${card.id}_dup_n${state.night}_${seq}`);
+      nextDeck = [...player.deck, { ...card, id: newId }];
+      actionLabel = `预览拓印「${elName} ${card.rank}」`;
+    }
+
+    projectedPlayer = {
+      ...player,
+      inkDrops: Math.max(0, player.inkDrops - spent),
+      deck: nextDeck,
+    };
   }
 
   const after = estimateBossEveReadiness(state, projectedPlayer, wickCatalog);
@@ -6777,9 +6972,16 @@ export function previewBossEveReadinessAction(
 
   const deltaParts: string[] = [];
   if (spellDamageDelta !== 0) {
-    deltaParts.push(
-      `典型单发 ~${formatCompactCnNumber(before.typicalSpellDamage)} → ~${formatCompactCnNumber(after.typicalSpellDamage)}`,
-    );
+    const beforeCompact = formatCompactCnNumber(before.typicalSpellDamage);
+    const afterCompact = formatCompactCnNumber(after.typicalSpellDamage);
+    if (beforeCompact === afterCompact) {
+      const sign = spellDamageDelta > 0 ? '+' : '-';
+      deltaParts.push(
+        `典型单发 ${before.typicalSpellDamage.toLocaleString('en-US')} → ${after.typicalSpellDamage.toLocaleString('en-US')} (${sign}${Math.abs(spellDamageDelta).toLocaleString('en-US')})`,
+      );
+    } else {
+      deltaParts.push(`典型单发 ~${beforeCompact} → ~${afterCompact}`);
+    }
   } else if (spellWindowDamageDelta !== 0) {
     const sign = spellWindowDamageDelta > 0 ? '+' : '-';
     deltaParts.push(`法术窗口 ${sign}${formatCompactCnNumber(Math.abs(spellWindowDamageDelta))}`);
@@ -6794,16 +6996,24 @@ export function previewBossEveReadinessAction(
     );
   }
   const isSellAction = action.kind === 'sell_wick' || action.kind === 'sell_weapon';
+  const isAtSingleCastCap =
+    before.typicalSpellDamage >= Math.round(before.bossSingleCastCap * 0.98);
   const summaryDetail =
     deltaParts.length > 0
       ? deltaParts.join(' · ')
       : isSellAction
-        ? offensePctDelta === 0 &&
-          spellWindowDamageDelta === 0 &&
-          before.typicalSpellDamage >= Math.round(before.bossSingleCastCap * 0.98)
+        ? offensePctDelta === 0 && spellWindowDamageDelta === 0 && isAtSingleCastCap
           ? '当前单发已触及首领 35% 扣血上限，出售暂不拉低窗口斩杀线'
           : '对下夜首领直接攻防影响微弱（请留意功能 / 经济收益流失）'
-        : '无直接首领攻防数值变动（偏功能 / 经济 / 走位增益）';
+        : action.kind === 'pick_manual'
+          ? isAtSingleCastCap
+            ? '当前单发已触及下夜首领 35% 扣血上限（升诀仍强化后续高夜与清怪）'
+            : '该牌型未命中当前主力抽样手牌，对下夜首领直接收益微弱'
+          : action.kind === 'pick_card' || action.kind === 'deck_service'
+            ? isAtSingleCastCap
+              ? '当前单发已触及下夜首领 35% 扣血上限，改牌主要优化牌组稳定度与周转'
+              : '对下夜首领直接输出影响平缓（主要改善牌组结构 / 成牌稳定度）'
+            : '无直接首领攻防数值变动（偏功能 / 经济 / 走位增益）';
   const prefix = tone === 'downgrade' ? '⚠ ' : '';
   const detailText = `${prefix}${actionLabel}：${summaryDetail}`;
 
@@ -6816,6 +7026,7 @@ export function previewBossEveReadinessAction(
     offensePctAfter,
     offensePctDelta,
     spellDamageDelta,
+    spellWindowDamageDelta,
     weaponWindowDamageDelta,
     survivableHitsDelta,
     tierDelta,
@@ -6824,5 +7035,68 @@ export function previewBossEveReadinessAction(
     offensePillText,
     defensePillText,
     detailText,
+  };
+}
+
+/**
+ * 将开包弹窗（秘籍卷轴 / 符牌包）的 Boss 前夜战力投影格式化为 1 行紧凑内联徽标。
+ */
+export function formatBossEvePackImpactBadge(
+  delta: BossEveReadinessDeltaPreview | null,
+  options: { readonly compact?: boolean } = {},
+): BossEvePackImpactBadge | null {
+  if (!delta) return null;
+  const compact = options.compact === true;
+  const head = compact ? '首领' : '对首领';
+  const signPct = delta.offensePctDelta > 0 ? `+${delta.offensePctDelta}%` : `${delta.offensePctDelta}%`;
+
+  let text: string;
+  if (delta.tierDelta > 0) {
+    text =
+      !compact && delta.offensePctDelta > 0
+        ? `${head} · 升至 ${delta.after.tierLabel} (${signPct})`
+        : `${head} · 升至 ${delta.after.tierLabel}`;
+  } else if (delta.tierDelta < 0) {
+    text =
+      !compact && delta.offensePctDelta < 0
+        ? `⚠ ${head} · 降至 ${delta.after.tierLabel} (${signPct})`
+        : `⚠ ${head} · 降至 ${delta.after.tierLabel}`;
+  } else if (delta.offensePctDelta !== 0) {
+    const pctLabel =
+      compact && delta.offensePctDelta < 0
+        ? `⚠ ${head} · 稀释 ${signPct}`
+        : `${delta.offensePctDelta < 0 ? '⚠ ' : ''}${head} · 火力 ${signPct}`;
+    if (!compact && delta.spellDamageDelta !== 0) {
+      const sdSign = delta.spellDamageDelta > 0 ? '+' : '-';
+      text = `${pctLabel} · 单发 ${sdSign}${formatCompactCnNumber(Math.abs(delta.spellDamageDelta))}`;
+    } else {
+      text = pctLabel;
+    }
+  } else if (delta.spellDamageDelta !== 0) {
+    const sdSign = delta.spellDamageDelta > 0 ? '+' : '-';
+    const warn = delta.spellDamageDelta < 0 ? '⚠ ' : '';
+    text = `${warn}${head} · 单发 ${sdSign}${formatCompactCnNumber(Math.abs(delta.spellDamageDelta))}`;
+  } else if (delta.spellWindowDamageDelta !== 0) {
+    const swSign = delta.spellWindowDamageDelta > 0 ? '+' : '-';
+    const warn = delta.spellWindowDamageDelta < 0 ? '⚠ ' : '';
+    text = `${warn}${head} · 窗口 ${swSign}${formatCompactCnNumber(Math.abs(delta.spellWindowDamageDelta))}`;
+  } else if (delta.actionKind === 'pick_manual') {
+    const isAtSingleCastCap =
+      delta.before.typicalSpellDamage >= Math.round(delta.before.bossSingleCastCap * 0.98);
+    text = isAtSingleCastCap
+      ? compact
+        ? `${head} · 已触35%上限`
+        : `${head} · 已触 35% 上限（备战后夜）`
+      : compact
+        ? `${head} · 非主力牌`
+        : `${head} · 收益微弱（非主力牌型）`;
+  } else {
+    text = `${head} · 战力持平`;
+  }
+
+  return {
+    tone: delta.tone,
+    text,
+    title: delta.detailText,
   };
 }

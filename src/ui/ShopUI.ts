@@ -44,6 +44,7 @@ import {
   computeWeaponSellRefund,
   computeWickSellRefund,
   estimateBossEveReadiness,
+  formatBossEvePackImpactBadge,
   formatElementCountSummary,
   formatPlayerStatsView,
   formatShopLampTierPill,
@@ -180,6 +181,9 @@ export class ShopUI {
   private bossReadyHintEl: HTMLSpanElement | null = null;
   private baseBossReadiness: BossEveReadinessViewModel | null = null;
   private hoveredBossReadinessAction: BossEveReadinessPreviewAction | null = null;
+  private packBossContextEl: HTMLDivElement | null = null;
+  private packBossContextBaseText = '';
+  private packBossContextBaseTier = '';
   private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
@@ -1340,7 +1344,7 @@ export class ShopUI {
     const adviceRow = createEl(doc, 'div', 'iw-boss-ready-advice-row');
     const adviceTagEl = createEl(doc, 'span', 'iw-boss-ready-advice-tag', '备战建议');
     const adviceTextEl = createEl(doc, 'span', 'iw-boss-ready-advice-text', readiness.adviceText);
-    const hintEl = createEl(doc, 'span', 'iw-boss-ready-hint', '悬停货架可预览增减 · 随购置实时重算');
+    const hintEl = createEl(doc, 'span', 'iw-boss-ready-hint', '悬停货架/牌组服务可预览增减 · 随购置实时重算');
     adviceRow.append(adviceTagEl, adviceTextEl, hintEl);
 
     strip.append(topRow, adviceRow);
@@ -1361,6 +1365,24 @@ export class ShopUI {
     this.syncBossReadinessHoverPreview();
   }
 
+  private bindBossReadinessHover(
+    el: HTMLElement,
+    action: BossEveReadinessPreviewAction,
+    enabled: boolean,
+  ): void {
+    if (!enabled) return;
+    const activate = () => this.setBossReadinessHoverAction(action);
+    const clear = () => {
+      if (this.hoveredBossReadinessAction === action) {
+        this.setBossReadinessHoverAction(null);
+      }
+    };
+    el.addEventListener('mouseenter', activate);
+    el.addEventListener('mouseleave', clear);
+    el.addEventListener('focusin', activate);
+    el.addEventListener('focusout', clear);
+  }
+
   private syncBossReadinessHoverPreview(): void {
     const strip = this.bossReadinessStripEl;
     const base = this.baseBossReadiness;
@@ -1379,8 +1401,14 @@ export class ShopUI {
     }
 
     const action = this.hoveredBossReadinessAction;
+    const actionAllowed =
+      action !== null &&
+      this.lastState !== null &&
+      (action.kind === 'pick_card' || action.kind === 'pick_manual'
+        ? !canLeaveShop(this.lastState)
+        : canLeaveShop(this.lastState));
     const delta =
-      action !== null && this.lastState && this.lastPlayer && canLeaveShop(this.lastState)
+      action !== null && actionAllowed && this.lastState && this.lastPlayer
         ? previewBossEveReadinessAction(
             this.lastState,
             this.lastPlayer,
@@ -1390,6 +1418,31 @@ export class ShopUI {
             base,
           )
         : null;
+
+    // 同步更新开包弹窗内联首领提示栏（当弹窗遮罩盖住主界面顶栏时仍可直视悬停变化）
+    const packCtxEl = this.packBossContextEl;
+    if (packCtxEl) {
+      packCtxEl.classList.remove(
+        'is-abundant',
+        'is-viable',
+        'is-tight',
+        'is-underpowered',
+        'is-preview-upgrade',
+        'is-preview-downgrade',
+        'is-preview-neutral',
+      );
+      if (delta && (delta.actionKind === 'pick_card' || delta.actionKind === 'pick_manual')) {
+        packCtxEl.classList.add(`is-${delta.after.tier}`, `is-preview-${delta.tone}`);
+        packCtxEl.textContent = `✦ ${delta.badgeText} · ${delta.offensePillText} ｜ ${delta.detailText}`;
+        packCtxEl.title = delta.after.tooltipText;
+      } else {
+        if (this.packBossContextBaseTier) {
+          packCtxEl.classList.add(`is-${this.packBossContextBaseTier}`);
+        }
+        packCtxEl.textContent = this.packBossContextBaseText;
+        packCtxEl.title = base.tooltipText;
+      }
+    }
 
     strip.classList.remove(
       'is-abundant',
@@ -1418,7 +1471,7 @@ export class ShopUI {
       this.bossReadyDefensePillEl.classList.toggle('is-caution', base.survivalWeak);
       this.bossReadyAdviceTagEl.textContent = '备战建议';
       this.bossReadyAdviceTextEl.textContent = base.adviceText;
-      this.bossReadyHintEl.textContent = '悬停货架可预览增减 · 随购置实时重算';
+      this.bossReadyHintEl.textContent = '悬停货架/牌组服务可预览增减 · 随购置实时重算';
       return;
     }
 
@@ -1438,7 +1491,13 @@ export class ShopUI {
     this.bossReadyDefensePillEl.classList.toggle('is-delta-up', delta.survivableHitsDelta > 0);
     this.bossReadyDefensePillEl.classList.toggle('is-delta-down', delta.survivableHitsDelta < 0);
     this.bossReadyAdviceTagEl.textContent =
-      delta.actionKind === 'sell_wick' || delta.actionKind === 'sell_weapon' ? '售前预览' : '购前预览';
+      delta.actionKind === 'sell_wick' || delta.actionKind === 'sell_weapon'
+        ? '售前预览'
+        : delta.actionKind === 'deck_service'
+          ? '牌组预览'
+          : delta.actionKind === 'pick_manual' || delta.actionKind === 'pick_card'
+            ? '开包预览'
+            : '购前预览';
     this.bossReadyAdviceTextEl.textContent = delta.detailText;
     this.bossReadyHintEl.textContent = '移出恢复当前估测';
   }
@@ -1749,6 +1808,7 @@ export class ShopUI {
       : `本夜已刷新 ${state.rerollCount} 次；下次再刷需 ${nextRerollPrice} 墨（第 3 夜起第 4 刷加速涨价，5 杂共鸣首刷免费）`;
     rerollBtn.addEventListener('click', () => {
       this.setEconomyHoverPreview(null);
+      this.setBossReadinessHoverAction(null);
       this.callbacks.onReroll?.();
     });
     if (canReroll && rerollPrice > 0) {
@@ -1766,6 +1826,9 @@ export class ShopUI {
     this.hoveredRankFilter = null;
     if (this.hoveredEconomyDelta !== null) {
       this.setEconomyHoverPreview(null);
+    }
+    if (this.hoveredBossReadinessAction?.kind === 'deck_service') {
+      this.setBossReadinessHoverAction(null);
     }
     const doc = this.deckColBodyEl.ownerDocument;
     const vm = buildDeckOverviewViewModel(state, player);
@@ -1850,6 +1913,7 @@ export class ShopUI {
     addBtn.title = vm.addCardDisabledReason ?? `花费 ${vm.addCardPrice} 墨滴随机加入 1 张新符牌`;
     addBtn.addEventListener('click', () => {
       this.setEconomyHoverPreview(null);
+      this.setBossReadinessHoverAction(null);
       this.callbacks.onAddCard?.();
     });
     this.bindEconomyHover(addBtn, { inkDelta: -vm.addCardPrice }, vm.canAddCard && vm.addCardPrice > 0);
@@ -2287,11 +2351,24 @@ export class ShopUI {
       }
 
       if (inActionMode && check.eligible) {
+        cell.tabIndex = 0;
         if (canAffordActiveDeckMode) {
           this.bindEconomyHover(cell, { inkDelta: -activeDeckModePrice }, true);
         }
+        if (this.baseBossReadiness !== null) {
+          const deckServiceAction: BossEveReadinessPreviewAction = {
+            kind: 'deck_service',
+            mode: this.deckMode as ActiveDeckCraftMode,
+            cardId: card.id,
+            price: activeDeckModePrice,
+            ...(this.deckMode === 'dye' ? { targetElement: this.selectedDyeElement } : {}),
+            ...(this.deckMode === 'apply_seal' ? { targetSeal: this.selectedSeal } : {}),
+          };
+          this.bindBossReadinessHover(cell, deckServiceAction, true);
+        }
         cell.addEventListener('click', () => {
           this.setEconomyHoverPreview(null);
+          this.setBossReadinessHoverAction(null);
           if (this.deckMode === 'incinerate') {
             this.callbacks.onIncinerateCard?.(card.id);
           } else if (this.deckMode === 'apply_seal') {
@@ -2444,6 +2521,7 @@ export class ShopUI {
           : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）';
         const steps = wickOrderOpt.moves;
         optBtn.addEventListener('click', () => {
+          this.setBossReadinessHoverAction(null);
           for (let i = 0; i < steps.length; i++) {
             const step = steps[i]!;
             this.callbacks.onReorderWicks?.(step.fromIndex, step.toIndex);
@@ -2760,8 +2838,23 @@ export class ShopUI {
   private renderPackModal(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.packModalHostEl) return;
     this.packModalHostEl.replaceChildren();
+    this.packBossContextEl = null;
+    this.packBossContextBaseText = '';
+    this.packBossContextBaseTier = '';
 
     const doc = this.packModalHostEl.ownerDocument;
+    const bossBase = this.baseBossReadiness;
+    const attachBossContextBar = (hostHead: HTMLElement): void => {
+      if (!bossBase) return;
+      const baseText = `✦ 下夜：第 ${bossBase.bossNight} 夜 · ${bossBase.bossName}（当前 ${bossBase.tierLabel} · ${bossBase.offensePillText}）· 悬停选项看详细增减`;
+      const ctxEl = createEl(doc, 'div', `iw-pack-boss-context is-${bossBase.tier}`, baseText);
+      ctxEl.title = bossBase.tooltipText;
+      hostHead.appendChild(ctxEl);
+      this.packBossContextEl = ctxEl;
+      this.packBossContextBaseText = baseText;
+      this.packBossContextBaseTier = bossBase.tier;
+    };
+
     const pendingCard = state.pendingCardPack;
     if (pendingCard) {
       const packVm = buildCardPackChoicesViewModel(pendingCard, player, WICKS_BY_ID);
@@ -2804,6 +2897,7 @@ export class ShopUI {
       }
       deckBar.appendChild(createEl(doc, 'span', undefined, packVm.deckSummaryText));
       head.appendChild(deckBar);
+      attachBossContextBar(head);
 
       const choicesEl = createEl(
         doc,
@@ -2861,8 +2955,28 @@ export class ShopUI {
         bottom.appendChild(pickTag);
 
         cardBtn.append(ribbon, topRow, center, bottom);
+        const cardBossAction: BossEveReadinessPreviewAction | null =
+          choice.canPick && bossBase !== null ? { kind: 'pick_card', card } : null;
+        const cardBossDelta = cardBossAction
+          ? previewBossEveReadinessAction(
+              state,
+              player,
+              cardBossAction,
+              WICKS_BY_ID,
+              SHOP_ITEMS_BY_ID,
+              bossBase,
+            )
+          : null;
+        const cardBossBadge = formatBossEvePackImpactBadge(cardBossDelta, { compact: true });
         if (choice.canPick) {
-          cardBtn.addEventListener('click', () => this.callbacks.onPickPackCard?.(idx));
+          cardBtn.tabIndex = 0;
+          if (cardBossAction) {
+            this.bindBossReadinessHover(cardBtn, cardBossAction, true);
+          }
+          cardBtn.addEventListener('click', () => {
+            this.setBossReadinessHoverAction(null);
+            this.callbacks.onPickPackCard?.(idx);
+          });
         }
 
         const colWrap = createEl(doc, 'div', 'iw-pack-card-col');
@@ -2916,12 +3030,26 @@ export class ShopUI {
           sealDesc.title = `${sealMeta.name}：${sealMeta.shortEffect}`;
           colWrap.appendChild(sealDesc);
         }
+        if (cardBossBadge) {
+          const bossPill = createEl(
+            doc,
+            'div',
+            `iw-pack-boss-impact is-${cardBossBadge.tone}`,
+            cardBossBadge.text,
+          );
+          bossPill.dataset.bossImpactTone = cardBossBadge.tone;
+          bossPill.title = cardBossBadge.title;
+          colWrap.appendChild(bossPill);
+        }
         choicesEl.appendChild(colWrap);
       }
 
       const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', '跳过不选（不污染牌组）');
       skipBtn.type = 'button';
-      skipBtn.addEventListener('click', () => this.callbacks.onSkipPack?.());
+      skipBtn.addEventListener('click', () => {
+        this.setBossReadinessHoverAction(null);
+        this.callbacks.onSkipPack?.();
+      });
 
       box.append(head, choicesEl, skipBtn);
       modal.appendChild(box);
@@ -2981,6 +3109,7 @@ export class ShopUI {
     }
     manualDeckBar.appendChild(createEl(doc, 'span', undefined, manualDeckBarVm.deckSummaryText));
     head.appendChild(manualDeckBar);
+    attachBossContextBar(head);
 
     const choicesEl = createEl(
       doc,
@@ -3057,15 +3186,54 @@ export class ShopUI {
           ),
         );
       }
+      const manualBossAction: BossEveReadinessPreviewAction | null =
+        bossBase !== null
+          ? {
+              kind: 'pick_manual',
+              handType: choice.handType,
+              levelsPerPick,
+            }
+          : null;
+      const manualBossDelta = manualBossAction
+        ? previewBossEveReadinessAction(
+            state,
+            player,
+            manualBossAction,
+            WICKS_BY_ID,
+            SHOP_ITEMS_BY_ID,
+            bossBase,
+          )
+        : null;
+      const manualBossBadge = formatBossEvePackImpactBadge(manualBossDelta, { compact: false });
+      if (manualBossBadge) {
+        const bossPill = createEl(
+          doc,
+          'div',
+          `iw-manual-boss-impact is-${manualBossBadge.tone}`,
+          manualBossBadge.text,
+        );
+        bossPill.dataset.bossImpactTone = manualBossBadge.tone;
+        bossPill.title = manualBossBadge.title;
+        cardBtn.appendChild(bossPill);
+      }
+      if (manualBossAction) {
+        this.bindBossReadinessHover(cardBtn, manualBossAction, true);
+      }
       cardBtn.append(descEl, ctaEl);
-      cardBtn.addEventListener('click', () => this.callbacks.onPickManual?.(choice.choiceIndex));
+      cardBtn.addEventListener('click', () => {
+        this.setBossReadinessHoverAction(null);
+        this.callbacks.onPickManual?.(choice.choiceIndex);
+      });
       choicesEl.appendChild(cardBtn);
     }
 
     const skipLabel = remainingPicks > 1 ? '跳过剩余选择' : '跳过不学';
     const skipBtn = createEl(doc, 'button', 'iw-btn-ghost', skipLabel);
     skipBtn.type = 'button';
-    skipBtn.addEventListener('click', () => this.callbacks.onSkipManual?.());
+    skipBtn.addEventListener('click', () => {
+      this.setBossReadinessHoverAction(null);
+      this.callbacks.onSkipManual?.();
+    });
 
     box.append(head, choicesEl, skipBtn);
     modal.appendChild(box);
@@ -3088,6 +3256,9 @@ export class ShopUI {
     this.bossReadyHintEl = null;
     this.baseBossReadiness = null;
     this.hoveredBossReadinessAction = null;
+    this.packBossContextEl = null;
+    this.packBossContextBaseText = '';
+    this.packBossContextBaseTier = '';
     this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;
