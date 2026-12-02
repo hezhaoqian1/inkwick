@@ -631,16 +631,17 @@ const INKWICK_UI_CSS = `
 
 /* --------------------- Build Quick-Peek Drawer (宣纸卷轴) --------------------- */
 .iw-build-drawer {
+  box-sizing: border-box;
   position: absolute;
-  top: 110px;
+  top: 106px;
   right: 14px;
   width: 336px;
-  max-height: calc(100% - 268px);
+  max-height: calc(100% - 288px);
   overflow-y: auto;
-  padding: 8px 11px;
+  padding: 7px 10px;
   display: none;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   z-index: 26;
 }
 .iw-build-drawer.is-open {
@@ -652,8 +653,8 @@ const INKWICK_UI_CSS = `
   font-weight: 800;
   color: ${UI_THEME.lanternWarm};
   border-bottom: 1px solid rgba(233, 225, 207, 0.18);
-  padding-bottom: 2px;
-  margin-bottom: 3px;
+  padding-bottom: 1.5px;
+  margin-bottom: 2px;
   letter-spacing: 0.05em;
 }
 .iw-paper-panel .iw-drawer-section-title {
@@ -664,9 +665,9 @@ const INKWICK_UI_CSS = `
 .iw-drawer-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
   font-size: 11px;
-  line-height: 1.28;
+  line-height: 1.24;
 }
 .iw-drawer-row {
   display: flex;
@@ -685,8 +686,8 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.inkDarkMuted};
 }
 .iw-drawer-order-tip {
-  margin-top: 4px;
-  padding: 3px 6px;
+  margin-top: 3px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(150, 102, 28, 0.45);
@@ -699,6 +700,36 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.24);
   border-color: #96661C;
   color: #4A3006;
+}
+.iw-drawer-wick-name,
+.iw-drawer-manual-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.iw-drawer-stack-pill {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  background: rgba(242, 179, 91, 0.22);
+  border: 1px solid rgba(150, 102, 28, 0.52);
+  color: #5C3D0C;
+  font-variant-numeric: tabular-nums;
+}
+.iw-drawer-core-pill {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1.35;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  border: 1px solid rgba(242, 179, 91, 0.72);
+  white-space: nowrap;
 }
 
 /* --------------------- Top-Center 5-Slot Wick Bar + Sect Counts (宣纸墨线) --------------------- */

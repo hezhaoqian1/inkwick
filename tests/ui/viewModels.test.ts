@@ -32,6 +32,7 @@ import {
 } from '../../src/ui/viewModels';
 import { mountCardsPreviewStage, shouldToggleDevBarKey } from '../../src/ui/PreviewStage';
 import {
+  UI_STYLE_ELEMENT_ID,
   injectInkwickStyles,
   renderCastBurstEmblemSvg,
   renderElementSvg,
@@ -6570,5 +6571,233 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     const straightVsShearsSlots = deriveWickPreviewStates(drumWithShearsWicks, straightVsShears)!;
     expect(straightVsShearsSlots[1]!.badgeText).toBe('连放×1.12');
     expect(straightVsShears.triggeredWickSummary).toContain('天鼓芯 连放×1.12');
+  });
+
+  it('战中 [Tab] 构筑速览抽屉对齐升级：升级诀谱计入 handPowerMult 与 ✦ 主力标、灯芯 60Hz 原地刷新叠层数与护甲双曲线减伤%', () => {
+    class DrawerEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      style: Record<string, unknown> = { display: '', transform: '', setProperty: () => {} };
+      children: DrawerEl[] = [];
+      ownerDocument: DrawerDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Array<() => void>>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: DrawerDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: DrawerEl): DrawerEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: DrawerEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: DrawerEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      findAll(pred: (el: DrawerEl) => boolean): DrawerEl[] {
+        const out: DrawerEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class DrawerDoc {
+      defaultView = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      head: DrawerEl;
+      private byId = new Map<string, DrawerEl>();
+      constructor() {
+        this.head = new DrawerEl(this, 'head');
+      }
+      getElementById(id: string): DrawerEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): DrawerEl {
+        const el = new DrawerEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new DrawerDoc();
+    const root = new DrawerEl(doc, 'div');
+    const hud = new HudUI();
+    hud.mount(root as unknown as HTMLElement);
+    try {
+      const baseHudState = {
+        night: 12,
+        maxNights: 20,
+        remainingSeconds: 32,
+        hp: 88,
+        maxHp: 110,
+        armor: 15,
+        dashCharges: 2,
+        inkDrops: 130,
+        kills: 120,
+        walkerId: 'frost_wanderer' as const,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost' as const, stacks: 0 },
+          { id: 'wick_crimson_lotus', sect: 'ember' as const, stacks: 18 },
+        ],
+        manualLevels: {
+          high_card: 2,
+          pair: 2,
+          flush: 3,
+          five_of_a_kind: 2,
+        },
+        allHandBaseMultBonus: 1,
+        stats: {
+          damagePct: 1.25,
+          attackSpeed: 1.15,
+          critChance: 0.12,
+          dodge: 0.08,
+          drawSpeed: 1.1,
+          handLimit: 8,
+          armor: 15,
+          hpRegen: 1.5,
+        },
+      };
+      hud.update(baseHudState);
+      hud.toggleBuildDrawer(true);
+
+      const drawer = root.findAll((el) => el.classList.contains('iw-build-drawer'))[0]!;
+      const text = drawer.allText();
+      // 1. 护甲双曲线减伤%（15甲=50%）与生命回复精确展示
+      expect(text).toContain('护甲 / 生命回复');
+      expect(text).toContain('15 (减伤50%) / +1.5/s');
+      // 2. 灯芯实时叠层胶囊显示且 60Hz 原地更新（不重建抽屉 DOM）
+      const stackPills = drawer.findAll((el) => el.classList.contains('iw-drawer-stack-pill'));
+      expect(stackPills).toHaveLength(2);
+      expect(stackPills[0]!.style.display).toBe('none');
+      expect(stackPills[1]!.style.display).toBe('');
+      expect(stackPills[1]!.textContent).toBe('叠 18 层');
+      const lotusPillRef = stackPills[1]!;
+      hud.update({
+        ...baseHudState,
+        kills: 135,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost' as const, stacks: 0 },
+          { id: 'wick_crimson_lotus', sect: 'ember' as const, stacks: 24 },
+        ],
+      });
+      // 原节点原地更新（零抽屉重建），归零 / 负数 / NaN 均安全原地隐去
+      expect(lotusPillRef.textContent).toBe('叠 24 层');
+      expect(drawer.allText()).toContain('斩墨 135');
+      for (const badStacks of [0, -3, Number.NaN]) {
+        hud.update({
+          ...baseHudState,
+          kills: 136,
+          wicks: [
+            { id: 'wick_snow_bridge', sect: 'frost' as const, stacks: 0 },
+            { id: 'wick_crimson_lotus', sect: 'ember' as const, stacks: badStacks },
+          ],
+        });
+        expect(lotusPillRef.style.display).toBe('none');
+        expect(lotusPillRef.textContent).toBe('');
+      }
+      // 恢复叠层验证可重新显现
+      hud.update({
+        ...baseHudState,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost' as const, stacks: 0 },
+          { id: 'wick_crimson_lotus', sect: 'ember' as const, stacks: 18 },
+        ],
+      });
+      expect(lotusPillRef.style.display).toBe('');
+      expect(lotusPillRef.textContent).toBe('叠 18 层');
+
+      // 3. 升级诀谱严格计入 handPowerMult（含散牌 1× 倍率保底）+ 赤月焚纸 +1倍，并给当前构筑主力牌型（同元素）挂 ✦ 主力标
+      expect(text).toContain('赤月焚纸：全+1倍');
+      // 散牌 Lv.2: 20 chips × max(1, (2+1=3) * 0.3 = 0.9 -> 1) = 20
+      expect(text).toContain('20×3×0.3 → 20');
+      // 对子 Lv.2: 30 chips × (3+1=4) mult × 1.1 = 132
+      expect(text).toContain('30×4×1.1 → 132');
+      // 同元素 Lv.3: 102 × 11 × 1.52 = 1705（且标 ✦ 主力）
+      expect(text).toContain('102×11×1.52 → 1705');
+      // 五条 Lv.2: 185 × 20 × 2.2 = 8140
+      expect(text).toContain('185×20×2.2 → 8140');
+      const corePills = drawer.findAll((el) => el.classList.contains('iw-drawer-core-pill'));
+      expect(corePills.length).toBeGreaterThanOrEqual(1);
+      expect(corePills[0]!.textContent).toBe('✦ 主力');
+      // 构筑主力牌型在「已升级诀谱」中优先置顶，避免在 720p 下被散牌/对子挤至折线外
+      const manualRows = drawer.findAll((el) => el.classList.contains('iw-drawer-manual-name'));
+      expect(manualRows[0]!.allText()).toContain('同元素');
+      expect(manualRows[0]!.allText()).toContain('✦ 主力');
+
+      // 4. 负护甲承伤%对齐 ShopUI 口径；负数 allHandBaseMultBonus 钳制为 0 且浮点 manualLevels 向下取整；未传 stats 不渲染护甲行
+      hud.update({
+        ...baseHudState,
+        armor: -6,
+        allHandBaseMultBonus: -5,
+        manualLevels: { pair: 2.9 },
+        stats: { ...baseHudState.stats, armor: -6, hpRegen: 0 },
+      });
+      expect(drawer.allText()).toContain('-6 (承伤+40%) / +0/s');
+      expect(drawer.allText()).toContain('对子 Lv.2');
+      expect(drawer.allText()).toContain('30×3×1.1 → 99');
+
+      hud.update({
+        ...baseHudState,
+        stats: undefined,
+      });
+      expect(drawer.allText()).not.toContain('护甲 / 生命回复');
+
+      // 5. ART_UI_DIRECTION.md §7：新增样式零 vw/vh、零红橙
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-drawer-stack-pill\s*\{[^}]*\}/,
+        /\.iw-drawer-core-pill\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      hud.destroy();
+    }
   });
 });
