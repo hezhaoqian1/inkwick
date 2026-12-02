@@ -117,6 +117,10 @@ export class SynthAudio {
   private readonly activeArmorBrokenResilientIds = new Set<number>();
   private readonly seenGrazedProjectileIds = new Set<number>();
   private readonly activeGrazedProjectileIds = new Set<number>();
+  private readonly seenFrozenEnemyIds = new Set<number>();
+  private readonly activeFrozenEnemyIds = new Set<number>();
+  private readonly seenContagiousEnemyIds = new Set<number>();
+  private readonly activeContagiousEnemyIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -185,6 +189,8 @@ export class SynthAudio {
   private lastBulletGrazeAt = -1;
   private lastDawnTickAt = -1;
   private lastDawnCountdownSec = 0;
+  private lastFreezeSnapAt = -1;
+  private lastContagiousBurnAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1269,6 +1275,70 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Edge-triggered elemental status audio cues: crystalline frost-lock snap when foes freeze,
+   * and eerie nether-ember whisper when contagious burn (冥烬) ignites or spreads.
+   * Zero per-frame allocations (reuses instance-owned Set buffers).
+   */
+  handleElementalStatusFeedback(
+    enemies: readonly EnemyEntity[],
+    phase: GamePhase = 'combat',
+  ): void {
+    if (phase !== 'combat' || enemies.length === 0) {
+      if (this.seenFrozenEnemyIds.size > 0) this.seenFrozenEnemyIds.clear();
+      if (this.activeFrozenEnemyIds.size > 0) this.activeFrozenEnemyIds.clear();
+      if (this.seenContagiousEnemyIds.size > 0) this.seenContagiousEnemyIds.clear();
+      if (this.activeContagiousEnemyIds.size > 0) this.activeContagiousEnemyIds.clear();
+      return;
+    }
+
+    this.activeFrozenEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
+    let newFrozenCount = 0;
+    let newContagiousCount = 0;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      if (e.frozenTimer > 0) {
+        this.activeFrozenEnemyIds.add(e.id);
+        if (!this.seenFrozenEnemyIds.has(e.id)) {
+          this.seenFrozenEnemyIds.add(e.id);
+          newFrozenCount += 1;
+        }
+      }
+      if (e.burnTimer > 0 && e.contagiousBurn) {
+        this.activeContagiousEnemyIds.add(e.id);
+        if (!this.seenContagiousEnemyIds.has(e.id)) {
+          this.seenContagiousEnemyIds.add(e.id);
+          newContagiousCount += 1;
+        }
+      }
+    }
+
+    if (this.seenFrozenEnemyIds.size > 0) {
+      for (const id of this.seenFrozenEnemyIds) {
+        if (!this.activeFrozenEnemyIds.has(id)) {
+          this.seenFrozenEnemyIds.delete(id);
+        }
+      }
+    }
+    if (this.seenContagiousEnemyIds.size > 0) {
+      for (const id of this.seenContagiousEnemyIds) {
+        if (!this.activeContagiousEnemyIds.has(id)) {
+          this.seenContagiousEnemyIds.delete(id);
+        }
+      }
+    }
+
+    if (newFrozenCount > 0) {
+      this.playFrostFreezeSnap(newFrozenCount);
+    }
+    if (newContagiousCount > 0) {
+      this.playContagiousBurnIgnite(newContagiousCount);
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1287,8 +1357,14 @@ export class SynthAudio {
     this.activeArmorBrokenResilientIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.seenFrozenEnemyIds.clear();
+    this.activeFrozenEnemyIds.clear();
+    this.seenContagiousEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
+    this.lastFreezeSnapAt = -1;
+    this.lastContagiousBurnAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -6220,6 +6296,105 @@ export class SynthAudio {
     bell.stop(now + 0.198);
   }
 
+  /** Crisp crystalline frost-lock snap when one or more enemies become frozen (A6 -> D6 + D7 glint). */
+  playFrostFreezeSnap(count = 1): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFreezeSnapAt >= 0 &&
+      now >= this.lastFreezeSnapAt &&
+      now - this.lastFreezeSnapAt < 0.2
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, false)) return;
+    this.lastFreezeSnapAt = now;
+
+    const safeCount = Number.isFinite(count)
+      ? Math.max(1, Math.min(6, Math.round(count)))
+      : 1;
+    const boost = Math.min(1.25, 1 + (safeCount - 1) * 0.06);
+
+    // 1. Crisp crystal lock snap (A6 -> D6)
+    const snap = ctx.createOscillator();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(1760.0, now);
+    snap.frequency.exponentialRampToValueAtTime(1174.66, now + 0.085);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.linearRampToValueAtTime(0.052 * boost, now + 0.004);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    snap.connect(sGain);
+    sGain.connect(this.masterGain);
+    snap.start(now);
+    snap.stop(now + 0.105);
+
+    // 2. High frost shimmer overtone (D7)
+    const glint = ctx.createOscillator();
+    glint.type = 'sine';
+    glint.frequency.setValueAtTime(2349.32, now + 0.014);
+
+    const gGain = ctx.createGain();
+    gGain.gain.setValueAtTime(0.0001, now + 0.014);
+    gGain.gain.linearRampToValueAtTime(0.036 * boost, now + 0.022);
+    gGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+    glint.connect(gGain);
+    gGain.connect(this.masterGain);
+    glint.start(now + 0.014);
+    glint.stop(now + 0.152);
+  }
+
+  /** Eerie ghost-fire beating whisper when contagious Nether-Ember burn (冥烬) ignites or spreads. */
+  playContagiousBurnIgnite(count = 1): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastContagiousBurnAt >= 0 &&
+      now >= this.lastContagiousBurnAt &&
+      now - this.lastContagiousBurnAt < 0.24
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.19, false)) return;
+    this.lastContagiousBurnAt = now;
+
+    const safeCount = Number.isFinite(count)
+      ? Math.max(1, Math.min(6, Math.round(count)))
+      : 1;
+    const boost = Math.min(1.25, 1 + (safeCount - 1) * 0.06);
+
+    const pairs = [
+      { start: 587.33, end: 440.0 },
+      { start: 593.0, end: 444.5 },
+    ];
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.start, now);
+      osc.frequency.exponentialRampToValueAtTime(p.end, now + 0.16);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.042 * boost, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.175);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.188);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -6246,8 +6421,14 @@ export class SynthAudio {
     this.activeArmorBrokenResilientIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.seenFrozenEnemyIds.clear();
+    this.activeFrozenEnemyIds.clear();
+    this.seenContagiousEnemyIds.clear();
+    this.activeContagiousEnemyIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
+    this.lastFreezeSnapAt = -1;
+    this.lastContagiousBurnAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;

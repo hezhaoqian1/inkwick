@@ -6811,6 +6811,9 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 48 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 48 : Infinity;
     let visibleBurningCount = 0;
+    let visibleContagiousCount = 0;
+    let visibleFrozenGlintCount = 0;
+    let visibleChilledCount = 0;
     let visibleHpBars = 0;
     const fullHpBarBudget =
       this.graphicsQuality === 'high'
@@ -6995,10 +6998,12 @@ export class ArenaRenderer {
         sprite.clearTint();
       }
 
-      // Status overlays (frost crystal diamond or filled cinnabar burn sparks — zero red stroke ring per §7!)
+      // Status overlays: Frozen crystal + glints, Chilled rime chevron, and coexisting Burn / Contagious Nether-Ember
+      // (strictly zero fillTriangle / zero earcut / zero red stroke rings per §7 & swarm hpBarGraphics budget!)
       if (isFrozen) {
+        visibleFrozenGlintCount += 1;
         const cr = e.radius + 5;
-        hpG.lineStyle(1.6, ELEMENT_COLORS.frost, 0.85);
+        hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.9);
         hpG.beginPath();
         hpG.moveTo(e.x, e.y - cr);
         hpG.lineTo(e.x + cr * 0.85, e.y);
@@ -7006,7 +7011,44 @@ export class ArenaRenderer {
         hpG.lineTo(e.x - cr * 0.85, e.y);
         hpG.closePath();
         hpG.strokePath();
-      } else if (e.burnTimer > 0) {
+        const frozenGlintBudget =
+          this.graphicsQuality === 'high'
+            ? 16
+            : this.graphicsQuality === 'medium'
+              ? 10
+              : 0;
+        if (visibleFrozenGlintCount <= frozenGlintBudget) {
+          hpG.fillStyle(0xdff6ff, 0.94);
+          hpG.fillRect(e.x - 1.5, e.y - cr - 1.5, 3, 3);
+          hpG.fillRect(e.x + cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+          hpG.fillRect(e.x - 1.5, e.y + cr - 1.5, 3, 3);
+          hpG.fillRect(e.x - cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+        }
+      } else if (e.slowTimer > 0) {
+        visibleChilledCount += 1;
+        const chillBudget =
+          this.graphicsQuality === 'low'
+            ? enemies.length >= 60
+              ? 0
+              : 5
+            : this.graphicsQuality === 'medium'
+              ? 12
+              : 20;
+        if (visibleChilledCount <= chillBudget) {
+          const ry = e.y + e.radius + 4;
+          const halfW = Math.max(6, Math.min(11, e.radius * 0.45));
+          hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.88);
+          hpG.lineBetween(e.x - halfW, ry - 2, e.x, ry + 3);
+          hpG.lineBetween(e.x + halfW, ry - 2, e.x, ry + 3);
+          if (this.graphicsQuality !== 'low') {
+            hpG.fillStyle(0xb8e6f2, 0.92);
+            hpG.fillRect(e.x - 1.5, ry - 3.5, 3, 3);
+          }
+        }
+      }
+
+      // Independent burn / contagious Nether-Ember overlay so burning foes stay visible even while frozen/chilled
+      if (e.burnTimer > 0) {
         visibleBurningCount += 1;
         const sparkCount =
           this.graphicsQuality === 'low'
@@ -7022,14 +7064,46 @@ export class ArenaRenderer {
                 : visibleBurningCount > 8
                   ? 1
                   : 2;
-        const sparkR = e.radius + 3;
+        const sparkR = e.radius + (isFrozen ? 7 : 3);
+        const isContagious = Boolean(e.contagiousBurn);
+        const baseAngle = this.renderTime * (isContagious ? 6.0 : 5.2) + e.id * 1.1;
         for (let b = 0; b < sparkCount; b++) {
-          const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
+          const ba = baseAngle + (b / 3) * Math.PI * 2;
           const bx = e.x + Math.cos(ba) * sparkR;
           const by = e.y + Math.sin(ba) * sparkR - 3;
           const s = b === 0 ? 2.2 : 2.6;
-          hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
+          hpG.fillStyle(
+            isContagious
+              ? b === 0
+                ? 0xd8b8ff
+                : 0x7d4fb2
+              : b === 0
+                ? PALETTE.lanternWarm
+                : EMBER_CINNABAR_FILL,
+            0.92,
+          );
           hpG.fillRect(bx - s, by - s, s * 2, s * 2);
+        }
+        if (isContagious) {
+          visibleContagiousCount += 1;
+          const contagionArcBudget =
+            this.graphicsQuality === 'high'
+              ? 16
+              : this.graphicsQuality === 'medium'
+                ? 8
+                : 0;
+          if (visibleContagiousCount <= contagionArcBudget) {
+            hpG.lineStyle(1.8, ELEMENT_COLORS.shadow, 0.88);
+            this.drawArcFast(
+              hpG,
+              e.x,
+              e.y,
+              e.radius + 6.5,
+              baseAngle,
+              baseAngle + 1.55,
+              3,
+            );
+          }
         }
       }
 
