@@ -175,8 +175,21 @@ export interface HandCodexEntry {
   readonly exampleCards: readonly CodexMiniCard[];
 }
 
+export type ElementalStatusId = 'burn' | 'slow' | 'frozen' | 'contagious_burn';
+
+export interface ElementalStatusCodexEntry {
+  readonly id: ElementalStatusId;
+  readonly name: string;
+  readonly tag: string;
+  readonly accentColor: string;
+  readonly sourcesSummary: string;
+  readonly mechanicsSummary: string;
+  readonly synergyTip: string;
+}
+
 export interface FusionCodexEntry extends FusionMeta {
   readonly elementNames: readonly [string, string];
+  readonly exclusiveDualWickId: string | null;
   readonly exclusiveDualWickName: string | null;
 }
 
@@ -184,6 +197,8 @@ export interface ElementAndFusionCodex {
   readonly elements: readonly ElementMeta[];
   readonly fusions: readonly FusionCodexEntry[];
   readonly fusionRuleSummary: string;
+  readonly elementalStatuses: readonly ElementalStatusCodexEntry[];
+  readonly statusCoexistenceRule: string;
 }
 
 export interface SectAndSealCodex {
@@ -542,14 +557,67 @@ export function buildHandCodexEntries(
   });
 }
 
-/** 2. 构建 4 大元素与 6 大双元素融合技图鉴（自动反查关联的专属并蒂灯芯名） */
+export const ALL_ELEMENTAL_STATUS_IDS: readonly ElementalStatusId[] = [
+  'burn',
+  'slow',
+  'frozen',
+  'contagious_burn',
+];
+
+const ELEMENTAL_STATUS_CODEX_METADATA: Readonly<
+  Record<ElementalStatusId, Omit<ElementalStatusCodexEntry, 'id'>>
+> = {
+  burn: {
+    name: '灼烧',
+    tag: '每 0.25s 跳伤 · 不触反弹',
+    accentColor: '#D9822B',
+    sourcesSummary: '烬法、蒸汽爆、雷火劫、冥烬、灯笼鬼反爆与「灯火」兵刃',
+    mechanicsSummary:
+      '每 0.25s 结算一次持续火伤，重复施加保留更高秒伤与更长剩余时间；对「坚韧」精英受 0.75× 减伤，且跳伤不触发「反弹」精英回射墨矢。',
+    synergyTip:
+      '可与寒霜减速并存；5 烬基石引爆未完灼烧 65% 剩余伤害（最多按 3.0s 计）并附带 115px 亡语爆燃。',
+  },
+  slow: {
+    name: '寒霜减速',
+    tag: '移速 0.45×–0.50× · 可与灼烧共存',
+    accentColor: '#6FB8E0',
+    sourcesSummary:
+      '霜法 / 寒影缚 / 霜雷破（55% 减速 3.5s）、蒸汽爆（50% 减速 3.0s）与清街灯 / 香炉 / 墨阵暂缚',
+    mechanicsSummary:
+      '按「取更强减速系数 + 取更长持续时间」叠加，显著压低近战突进与墨蛙落地后的追击压迫，且与灼烧完全共存不互吞。',
+    synergyTip:
+      '冰火「蒸汽爆」可同时挂减速与灼烧，既拉扯身位又持续压血。',
+  },
+  frozen: {
+    name: '冰封',
+    tag: '完全定身 · 首领单次上限 0.35s',
+    accentColor: '#8EE0F0',
+    sourcesSummary: '霜法（1.6s）、寒影缚（2.0s）、霜雷破主目标（1.8s / 溅射 0.75s）',
+    mechanicsSummary:
+      '令普通与精英墨灵彻底停步无法近身；为防无限控杀，三大首领单次冰封硬封顶 0.35s；命中冰封目标可吃满霜系碎冰增伤。',
+    synergyTip:
+      '5 霜基石命中冰封目标触发 45% 碎冰溅射（125px）并顺带冰封周边 1.1s；蒸汽爆命中冰封目标会融冰增伤并转挂减速+灼烧。',
+  },
+  contagious_burn: {
+    name: '冥烬传染鬼火',
+    tag: '阵亡传染 130px 最多 3 敌',
+    accentColor: '#A67BD4',
+    sourcesSummary: '双元素融合「烬 + 影 → 冥烬」专属施加',
+    mechanicsSummary:
+      '为目标打上可传染鬼火烙印（即使一击秒杀非首领载体亦会触发）；阵亡时向周围 130px 内最多 3 名存活墨灵传染 2.5s、75% 原秒伤的普通灼烧。',
+    synergyTip:
+      '被传染的次级目标不会二次传染（防无限滚雪球），最适合先点杀残血前排引燃整片墨潮。',
+  },
+};
+
+/** 2. 构建 4 大元素、6 大双元素融合技与 4 大战地异常状态图鉴（自动反查关联的专属并蒂灯芯 ID 与名称） */
 export function buildElementAndFusionCodex(): ElementAndFusionCodex {
-  const dualNameByFusion = new Map<FusionType, string>();
+  const dualWickByFusion = new Map<FusionType, { readonly id: string; readonly name: string }>();
   for (const wick of DUAL_SECT_WICKS) {
     if (!wick.secondarySect || wick.sect === 'misc' || wick.secondarySect === 'misc') continue;
     const fusion = resolveFusionType(wick.sect, wick.secondarySect);
     if (fusion) {
-      dualNameByFusion.set(fusion, wick.name);
+      dualWickByFusion.set(fusion, { id: wick.id, name: wick.name });
     }
   }
 
@@ -557,14 +625,22 @@ export function buildElementAndFusionCodex(): ElementAndFusionCodex {
     elements: ELEMENT_ORDER.map((el) => ELEMENT_META[el]),
     fusions: FUSION_ORDER.map((fusionId) => {
       const meta = FUSION_META[fusionId];
+      const dual = dualWickByFusion.get(fusionId) ?? null;
       return {
         ...meta,
         elementNames: [ELEMENT_META[meta.elements[0]].name, ELEMENT_META[meta.elements[1]].name],
-        exclusiveDualWickName: dualNameByFusion.get(fusionId) ?? null,
+        exclusiveDualWickId: dual?.id ?? null,
+        exclusiveDualWickName: dual?.name ?? null,
       };
     }),
     fusionRuleSummary:
       '成牌中任意两种元素各至少 2 张（双元 ≥ 2）时触发唯一融合技；装备杂家规则灯芯「双引」后，对子 1+1 亦可解锁融合。',
+    elementalStatuses: ALL_ELEMENTAL_STATUS_IDS.map((id) => ({
+      id,
+      ...ELEMENTAL_STATUS_CODEX_METADATA[id],
+    })),
+    statusCoexistenceRule:
+      '【战地异常与基石联动】寒霜减速与灼烧可共存不互吞；影法与含影融合自带 8% 法术吸血（5 影基石溢爆按 1:1.5 至高额外 +1.5× 暴伤，封顶 3.25×）；5 雷基石允许电链反复回弹（单跳 0.78× 衰减）。',
   };
 }
 
