@@ -52,6 +52,14 @@ import { SeededRng, SimEventBus } from '../core';
 import { settleNightEndEconomy, type ShopPlayerSnapshot } from '../shop';
 import { SpatialHash } from './spatialHash';
 import {
+  findSafePointClearOfObstacles,
+  getArenaMapConfig,
+  getTerrainMoveSpeedMult,
+  isFlyingEnemyKind,
+  resolveCircleObstacleCollision,
+  segmentIntersectsBlockingObstacle,
+} from './arenaMaps';
+import {
   accumulateFormationWalk,
   cloneFormationNodes,
   computeFormationCentroid,
@@ -104,7 +112,6 @@ import {
   TALISMAN_DART_COUNT_BY_TIER,
 } from './stats';
 import {
-  DEFAULT_ARENA_CONFIG,
   type ArenaConfig,
   type BossAttackKind,
   type BossStateSnapshot,
@@ -1189,10 +1196,27 @@ export class CombatSim {
     this.events = eventBus ?? new SimEventBus();
     this.initialSeed = options.seed ?? 'inkwick-m0';
     this.rng = new SeededRng(this.initialSeed);
+    const baseArena = getArenaMapConfig(options.arenaMapId ?? options.arena?.id);
     this.arena = {
-      width: options.arena?.width ?? DEFAULT_ARENA_CONFIG.width,
-      height: options.arena?.height ?? DEFAULT_ARENA_CONFIG.height,
-      wallInset: options.arena?.wallInset ?? DEFAULT_ARENA_CONFIG.wallInset,
+      ...(baseArena.id !== undefined ? { id: baseArena.id } : {}),
+      width: options.arena?.width ?? baseArena.width,
+      height: options.arena?.height ?? baseArena.height,
+      wallInset: options.arena?.wallInset ?? baseArena.wallInset,
+      ...(options.arena?.obstacles !== undefined
+        ? { obstacles: options.arena.obstacles }
+        : baseArena.obstacles
+          ? { obstacles: baseArena.obstacles }
+          : {}),
+      ...(options.arena?.terrainZones !== undefined
+        ? { terrainZones: options.arena.terrainZones }
+        : baseArena.terrainZones
+          ? { terrainZones: baseArena.terrainZones }
+          : {}),
+      ...(options.arena?.bridges !== undefined
+        ? { bridges: options.arena.bridges }
+        : baseArena.bridges
+          ? { bridges: baseArena.bridges }
+          : {}),
     };
 
     this.initialWalkerId = options.walkerId ?? 'lantern_bearer';
@@ -1712,6 +1736,10 @@ export class CombatSim {
     this.updateEnemyBurnDot(dt);
     this.processEnemyDeaths();
     const hadSelfDestruct = this.updateEnemies(dt);
+    if (this.arena.obstacles && this.arena.obstacles.length > 0) {
+      // Guard player position after Boss phase pushes / Ink Sea inward nudges
+      resolveCircleObstacleCollision(this.player, this.player.radius, this.arena);
+    }
     if (hadSelfDestruct) {
       this.processEnemyDeaths();
     }
@@ -2022,8 +2050,13 @@ export class CombatSim {
     const maxX = this.arena.width - this.arena.wallInset - radius;
     const minY = this.arena.wallInset + radius;
     const maxY = this.arena.height - this.arena.wallInset - radius;
-    const clampedX = clamp(x, minX, maxX);
-    const clampedY = clamp(y, minY, maxY);
+    let clampedX = clamp(x, minX, maxX);
+    let clampedY = clamp(y, minY, maxY);
+    if (this.arena.obstacles && this.arena.obstacles.length > 0) {
+      const safe = findSafePointClearOfObstacles(clampedX, clampedY, radius, this.arena);
+      clampedX = safe.x;
+      clampedY = safe.y;
+    }
 
     const facingAngle =
       opts.facingAngle ??
@@ -2678,6 +2711,11 @@ export class CombatSim {
     h = fnvMixInt32(h, this.nightElapsedTicks);
     h = fnvMixInt32(h, phaseToCode(this.phase));
     h = fnvMixInt32(h, this.night);
+    if (this.arena.id && this.arena.id !== 'courtyard') {
+      for (let ci = 0; ci < this.arena.id.length; ci++) {
+        h = fnvMixInt32(h, this.arena.id.charCodeAt(ci));
+      }
+    }
     h = fnvMixInt32(h, this.nextEntityId);
     h = fnvMixInt32(h, this.swingToggle === 1 ? 1 : 0);
     h = fnvMixInt32(h, this.recentThunderChains);
@@ -4919,10 +4957,11 @@ export class CombatSim {
     } else {
       this.dashedThisTick = false;
       const baseMoveSpeed = clampMoveSpeed(p.stats.moveSpeed);
+      const terrainMult = getTerrainMoveSpeedMult(p.x, p.y, this.arena);
       const effMoveSpeed =
-        this.clearerBuffTimer > 0
+        (this.clearerBuffTimer > 0
           ? baseMoveSpeed * MIDGAME_CLEARER_MOVE_MULT
-          : baseMoveSpeed;
+          : baseMoveSpeed) * terrainMult;
       p.vx = mx * effMoveSpeed;
       p.vy = my * effMoveSpeed;
     }
@@ -4937,6 +4976,7 @@ export class CombatSim {
 
     p.x = clamp(p.x, minX, maxX);
     p.y = clamp(p.y, minY, maxY);
+    resolveCircleObstacleCollision(p, p.radius, this.arena);
 
     if (this.isFormationMaster() && !this.dashedThisTick) {
       accumulateFormationWalk(
@@ -5949,6 +5989,8 @@ export class CombatSim {
 
         let expired = proj.lifetime <= 0;
         if (!expired) {
+          const prevProjX = proj.x;
+          const prevProjY = proj.y;
           proj.x += proj.vx * dt;
           proj.y += proj.vy * dt;
 
@@ -5968,6 +6010,25 @@ export class CombatSim {
               proj.bouncesLeft -= 1;
             } else {
               expired = true;
+            }
+          }
+          if (
+            !expired &&
+            proj.owner === 'enemy' &&
+            this.arena.obstacles &&
+            this.arena.obstacles.length > 0
+          ) {
+            const hitObs = segmentIntersectsBlockingObstacle(
+              prevProjX,
+              prevProjY,
+              proj.x,
+              proj.y,
+              proj.radius,
+              this.arena,
+            );
+            if (hitObs) {
+              expired = true;
+              this.pushShockwave('pillar_block', proj.x, proj.y, 26, 0.22);
             }
           }
         }
@@ -6525,7 +6586,11 @@ export class CombatSim {
         const angleToPlayer = Math.atan2(dirToPlayerY, dirToPlayerX);
         const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
         const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
-        const effSpeed = e.speed * slowFactor * hasteFactor;
+        const terrainMult = getTerrainMoveSpeedMult(e.x, e.y, this.arena, {
+          isFlying: isFlyingEnemyKind(e.kind),
+          isBoss: e.isBoss === true,
+        });
+        const effSpeed = e.speed * slowFactor * hasteFactor * terrainMult;
         // Boss-Night Vanguard Commanders periodically unleash a 5-bullet aimed danger fan
         if (
           e.isVanguard &&
@@ -6923,6 +6988,9 @@ export class CombatSim {
 
       e.x = clamp(e.x + e.vx * dt, minWall + e.radius, maxWallX - e.radius);
       e.y = clamp(e.y + e.vy * dt, minWall + e.radius, maxWallY - e.radius);
+      if (!e.isBoss && this.arena.obstacles && this.arena.obstacles.length > 0) {
+        resolveCircleObstacleCollision(e, e.radius, this.arena);
+      }
 
       // Contact damage check (fast-skipped while player is invuln, enemy on cooldown, or Boss transitioning)
       if (
@@ -7065,6 +7133,9 @@ export class CombatSim {
 
       d.x = clamp(d.x + d.vx * dt, minX, maxX);
       d.y = clamp(d.y + d.vy * dt, minY, maxY);
+      if (!d.magnetized && this.arena.obstacles && this.arena.obstacles.length > 0) {
+        resolveCircleObstacleCollision(d, 8, this.arena);
+      }
 
       const ndx = p.x - d.x;
       const ndy = p.y - d.y;
@@ -7165,6 +7236,18 @@ export class CombatSim {
             lx = clamp(cx + 225, minX, maxX);
             ly = clamp(cy, minY, maxY);
           }
+        }
+
+        if (this.arena.obstacles && this.arena.obstacles.length > 0) {
+          const safeL = findSafePointClearOfObstacles(
+            lx,
+            ly,
+            NIGHT1_LANTERN_RADIUS_PX * 0.45,
+            this.arena,
+            { minX, maxX, minY, maxY },
+          );
+          lx = safeL.x;
+          ly = safeL.y;
         }
 
         this.night1Lantern = {
@@ -7354,6 +7437,18 @@ export class CombatSim {
             bestY = fy;
           }
         }
+      }
+
+      if (this.arena.obstacles && this.arena.obstacles.length > 0) {
+        const safeWs = findSafePointClearOfObstacles(
+          bestX,
+          bestY,
+          INK_WELLSPRING_RADIUS_PX * 0.45,
+          this.arena,
+          { minX, maxX, minY, maxY },
+        );
+        bestX = safeWs.x;
+        bestY = safeWs.y;
       }
 
       this.inkWellspring = {
@@ -7562,12 +7657,51 @@ export class CombatSim {
         }
       }
 
+      const hasObstacles = Boolean(this.arena.obstacles && this.arena.obstacles.length > 0);
+      const dualClearance = MIDGAME_DUAL_LANTERN_RADIUS_PX * 0.45;
+      const dualBounds = { minX, maxX, minY, maxY };
+      if (hasObstacles) {
+        const safeB = findSafePointClearOfObstacles(
+          breakerX,
+          breakerY,
+          dualClearance,
+          this.arena,
+          dualBounds,
+        );
+        breakerX = safeB.x;
+        breakerY = safeB.y;
+      }
+
       // 2) Clearer Lantern (青玉清街灯): opposite-direction 12-spoke search guaranteeing pair sep >= 260px
       const oppAng = baseAng + Math.PI;
       let clearerX = clamp(this.player.x + Math.cos(oppAng) * targetDist, minX, maxX);
       let clearerY = clamp(this.player.y + Math.sin(oppAng) * targetDist, minY, maxY);
+      if (hasObstacles) {
+        const safeC0 = findSafePointClearOfObstacles(
+          clearerX,
+          clearerY,
+          dualClearance,
+          this.arena,
+          dualBounds,
+        );
+        clearerX = safeC0.x;
+        clearerY = safeC0.y;
+      }
       let bestClearerScore = Number.POSITIVE_INFINITY;
-      const evalClearerCandidate = (cx: number, cy: number): void => {
+      const evalClearerCandidate = (rawCx: number, rawCy: number): void => {
+        let cx = rawCx;
+        let cy = rawCy;
+        if (hasObstacles) {
+          const safeC = findSafePointClearOfObstacles(
+            cx,
+            cy,
+            dualClearance,
+            this.arena,
+            dualBounds,
+          );
+          cx = safeC.x;
+          cy = safeC.y;
+        }
         const pairDist = Math.hypot(cx - breakerX, cy - breakerY);
         const sepErr = Math.max(0, MIDGAME_DUAL_LANTERN_MIN_PAIR_SEP_PX - pairDist);
         const d = Math.hypot(cx - this.player.x, cy - this.player.y);

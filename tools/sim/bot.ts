@@ -216,6 +216,24 @@ function scanArena(
     wallY -= f * f * 2.4;
   }
 
+  // Smooth steering repulsion around solid arena pillars (zero cost on obstacle-free maps)
+  const obstacles = snap.arena.obstacles;
+  if (obstacles && obstacles.length > 0) {
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i]!;
+      const clearDist = obs.radius + p.radius + 52;
+      const dx = px - obs.x;
+      const dy = py - obs.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < clearDist * clearDist) {
+        const d = Math.sqrt(Math.max(1e-4, dSq));
+        const f = 1 - d / clearDist;
+        wallX += (dx / d) * f * f * 2.6;
+        wallY += (dy / d) * f * f * 2.6;
+      }
+    }
+  }
+
   // Single-pass enemy projectile lateral evasion & 0.25s imminent-impact detection
   let bulletDodgeX = 0;
   let bulletDodgeY = 0;

@@ -2,6 +2,7 @@ import {
   ELEMENTS,
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
+  type ArenaMapId,
   type Card,
   type ElementType,
   type HandType,
@@ -27,6 +28,11 @@ const VALID_WALKER_IDS: ReadonlySet<string> = new Set<WalkerId>([
   'faceless_actor',
   'gambler',
   'formation_master',
+]);
+
+const VALID_ARENA_MAP_IDS: ReadonlySet<string> = new Set<ArenaMapId>([
+  'courtyard',
+  'winding_pavilion',
 ]);
 
 const VALID_ELEMENTS: ReadonlySet<string> = new Set<ElementType>(ELEMENTS);
@@ -138,6 +144,7 @@ export interface CombatRunModifiers {
 
 export interface ReplayInitialSetup {
   night?: number;
+  arenaMapId?: ArenaMapId;
   startingStats?: Partial<PlayerStats>;
   startingWeapons?: WeaponInstance[];
   startingWicks?: WickState[];
@@ -383,6 +390,10 @@ function cloneInitialSetup(
   let hasAny = false;
   if (setup.night !== undefined) {
     copy.night = setup.night;
+    hasAny = true;
+  }
+  if (setup.arenaMapId !== undefined && setup.arenaMapId !== 'courtyard') {
+    copy.arenaMapId = setup.arenaMapId;
     hasAny = true;
   }
   if (setup.startingStats !== undefined) {
@@ -1095,6 +1106,18 @@ function parseInitialSetup(raw: unknown): ReplayInitialSetup | undefined {
     }
     setup.night = raw.night;
     hasAny = true;
+  }
+
+  if (raw.arenaMapId !== undefined) {
+    if (typeof raw.arenaMapId !== 'string' || !VALID_ARENA_MAP_IDS.has(raw.arenaMapId)) {
+      throw new Error(
+        `Invalid replay initialSetup.arenaMapId: unknown map "${String(raw.arenaMapId)}"`,
+      );
+    }
+    if (raw.arenaMapId !== 'courtyard') {
+      setup.arenaMapId = raw.arenaMapId as ArenaMapId;
+      hasAny = true;
+    }
   }
 
   if (raw.startingStats !== undefined) {

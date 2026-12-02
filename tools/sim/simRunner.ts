@@ -5,6 +5,7 @@ import {
   ELEMENTS,
   FIXED_DT,
   MAX_NIGHTS,
+  type ArenaMapId,
   type ElementType,
   type FusionType,
   type HandType,
@@ -17,6 +18,7 @@ import {
   createStarterWeapons,
   ENEMY_HP_NIGHT_BASE,
   isBossNightNumber,
+  isValidArenaMapId,
   resolveLampBossModifiers,
 } from '../../src/sim/combat';
 import {
@@ -66,6 +68,8 @@ export interface SimRunnerConfig {
   json: boolean;
   /** Optional Lamp Tier (1..10). Default 1 (zero-drift baseline; Lamp 7-10 enables high-lamp Boss variants). */
   lampTier?: number;
+  /** Optional Arena Map ID ('courtyard' | 'winding_pavilion'). Default 'courtyard' (zero-drift baseline). */
+  arenaMapId?: ArenaMapId;
 }
 
 /**
@@ -264,6 +268,7 @@ export function runPolicySimulation(
   config: Pick<SimRunnerConfig, 'runs' | 'nights' | 'seedPrefix' | 'walkerId'> & {
     shop?: boolean;
     lampTier?: number;
+    arenaMapId?: ArenaMapId;
   },
 ): PolicySummary {
   const { runs, nights, seedPrefix, walkerId } = config;
@@ -429,6 +434,9 @@ export function runPolicySimulation(
           ? { extraStatModifiers: lampSessionSetup.initialPlayer.extraStatModifiers }
           : {}),
         ...(lampRunModifiers ? { runModifiers: lampRunModifiers } : {}),
+        ...(config.arenaMapId && config.arenaMapId !== 'courtyard'
+          ? { arenaMapId: config.arenaMapId }
+          : {}),
       },
       bus,
     );
@@ -676,7 +684,7 @@ export function formatSummaryTable(
   lines.push('');
   lines.push('Inkwick Headless Balance Simulator');
   lines.push(
-    `Config: runs=${config.runs} | nights=${config.nights} | lamp=${config.lampTier ?? 1} | shop=${config.shop ? 'on' : 'off'} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
+    `Config: runs=${config.runs} | nights=${config.nights} | lamp=${config.lampTier ?? 1} | map=${config.arenaMapId ?? 'courtyard'} | shop=${config.shop ? 'on' : 'off'} | walker=${config.walkerId} | seedPrefix=${config.seedPrefix}`,
   );
   lines.push(
     'Acceptance targets (GDD §6): Casts/Night 6-10 | HighCard <50% | Burnout <25% | Decision <=2.0s',
@@ -901,6 +909,7 @@ Options:
   --seed-prefix <s>   Seed prefix for deterministic paired runs (default: m1)
   --walker <id>       Walker ID (default: lantern_bearer)
   --lamp <1..10>      Lamp Tier difficulty 1..10 (default: 1; Lamp 7-10 enables high-lamp Boss variants)
+  --map <id>          Arena Map ID: courtyard | winding_pavilion (default: courtyard)
   --shop              Enable greedy ShopEngine pass after cleared nights (default: on when nights > 1)
   --no-shop           Disable ShopEngine pass even when nights > 1
   --json              Output JSON instead of formatted table
@@ -915,6 +924,7 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
   let seedPrefix = 'm1';
   let walkerId: WalkerId = 'lantern_bearer';
   let lampTier: number | undefined;
+  let arenaMapId: ArenaMapId | undefined;
   let shopExplicit: boolean | undefined;
   let json = false;
 
@@ -1001,6 +1011,12 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
       }
       lampTier = parsed;
       i += 1;
+    } else if (arg === '--map' || arg === '--arena-map') {
+      if (!isValidArenaMapId(next)) {
+        throw new Error(`Unknown ${arg} "${next}". Expected: courtyard | winding_pavilion`);
+      }
+      arenaMapId = next;
+      i += 1;
     } else {
       throw new Error(`Unknown CLI argument "${arg}". Run with --help for usage.`);
     }
@@ -1016,6 +1032,7 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
     shop,
     json,
     ...(lampTier !== undefined ? { lampTier } : {}),
+    ...(arenaMapId !== undefined ? { arenaMapId } : {}),
   };
 }
 

@@ -336,27 +336,45 @@ export function getTerrainMoveSpeedMult(
   return mult;
 }
 
+export interface SafePointBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
 /**
- * Clamps `(x, y)` inside playable arena walls AND pushes clear of every solid obstacle
- * by `obstacle.radius + clearanceRadius + 4px`, ensuring beacons, enemies, drops, and stakes
- * never spawn embedded inside a stone pillar.
+ * Clamps `(x, y)` inside playable arena walls (or explicit asymmetric bounds) AND pushes clear
+ * of every solid obstacle by `obstacle.radius + clearanceRadius + 4px`, ensuring beacons,
+ * enemies, drops, and stakes never spawn embedded inside a stone pillar or outside HUD margins.
  */
 export function findSafePointClearOfObstacles(
   x: number,
   y: number,
   clearanceRadius: number,
   arena: ArenaConfig,
-  wallMarginOverride?: number,
+  boundsOrWallMargin?: number | SafePointBounds,
 ): { x: number; y: number } {
   const r = Number.isFinite(clearanceRadius) && clearanceRadius > 0 ? clearanceRadius : 0;
-  const wallMargin =
-    wallMarginOverride !== undefined && Number.isFinite(wallMarginOverride)
-      ? Math.max(arena.wallInset, wallMarginOverride)
-      : arena.wallInset + r;
-  const minX = wallMargin;
-  const maxX = arena.width - wallMargin;
-  const minY = wallMargin;
-  const maxY = arena.height - wallMargin;
+  let minX: number;
+  let maxX: number;
+  let minY: number;
+  let maxY: number;
+  if (typeof boundsOrWallMargin === 'object' && boundsOrWallMargin !== null) {
+    minX = Math.max(arena.wallInset, boundsOrWallMargin.minX);
+    maxX = Math.min(arena.width - arena.wallInset, boundsOrWallMargin.maxX);
+    minY = Math.max(arena.wallInset, boundsOrWallMargin.minY);
+    maxY = Math.min(arena.height - arena.wallInset, boundsOrWallMargin.maxY);
+  } else {
+    const wallMargin =
+      boundsOrWallMargin !== undefined && Number.isFinite(boundsOrWallMargin)
+        ? Math.max(arena.wallInset, boundsOrWallMargin)
+        : arena.wallInset + r;
+    minX = wallMargin;
+    maxX = arena.width - wallMargin;
+    minY = wallMargin;
+    maxY = arena.height - wallMargin;
+  }
 
   const pt = {
     x: clampCoord(x, minX, maxX),
@@ -369,6 +387,8 @@ export function findSafePointClearOfObstacles(
   }
 
   const paddedClearance = r + 4;
+  const centerX = arena.width * 0.5;
+  const centerY = arena.height * 0.5;
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
     for (let i = 0; i < obstacles.length; i++) {
@@ -378,27 +398,61 @@ export function findSafePointClearOfObstacles(
       const dy = pt.y - obs.y;
       const distSq = dx * dx + dy * dy;
       if (distSq < minDist * minDist) {
+        let candX: number;
+        let candY: number;
         if (distSq > 1e-8) {
           const dist = Math.sqrt(distSq);
-          pt.x = obs.x + (dx / dist) * minDist;
-          pt.y = obs.y + (dy / dist) * minDist;
+          candX = clampCoord(obs.x + (dx / dist) * minDist, minX, maxX);
+          candY = clampCoord(obs.y + (dy / dist) * minDist, minY, maxY);
         } else {
-          // Push deterministically toward arena center so spawned object stays well inside walls
-          const toCenterX = arena.width * 0.5 - obs.x;
-          const toCenterY = arena.height * 0.5 - obs.y;
-          const cLen = Math.hypot(toCenterX, toCenterY);
-          if (cLen > 1e-6) {
-            pt.x = obs.x + (toCenterX / cLen) * minDist;
-            pt.y = obs.y + (toCenterY / cLen) * minDist;
-          } else {
-            pt.x = obs.x + minDist;
+          const toCx = centerX - obs.x;
+          const toCy = centerY - obs.y;
+          const cLen = Math.hypot(toCx, toCy);
+          candX = clampCoord(
+            cLen > 1e-6 ? obs.x + (toCx / cLen) * minDist : obs.x + minDist,
+            minX,
+            maxX,
+          );
+          candY = clampCoord(
+            cLen > 1e-6 ? obs.y + (toCy / cLen) * minDist : obs.y,
+            minY,
+            maxY,
+          );
+        }
+
+        // If wall/HUD-bound clamping pushed the radial candidate back inside the obstacle,
+        // redirect along deterministic escape spokes (toward center, then cardinal directions).
+        if (Math.hypot(candX - obs.x, candY - obs.y) < minDist - 1e-3) {
+          const toCx = centerX - obs.x;
+          const toCy = centerY - obs.y;
+          const cLen = Math.hypot(toCx, toCy);
+          const dirs: readonly [number, number][] = [
+            cLen > 1e-6 ? [toCx / cLen, toCy / cLen] : [1, 0],
+            [0, -1],
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+          ];
+          let bestDist = Math.hypot(candX - obs.x, candY - obs.y);
+          for (let dIdx = 0; dIdx < dirs.length; dIdx++) {
+            const [ux, uy] = dirs[dIdx]!;
+            const ex = clampCoord(obs.x + ux * minDist, minX, maxX);
+            const ey = clampCoord(obs.y + uy * minDist, minY, maxY);
+            const ed = Math.hypot(ex - obs.x, ey - obs.y);
+            if (ed > bestDist) {
+              bestDist = ed;
+              candX = ex;
+              candY = ey;
+              if (ed >= minDist - 1e-3) break;
+            }
           }
         }
+
+        pt.x = candX;
+        pt.y = candY;
         moved = true;
       }
     }
-    pt.x = clampCoord(pt.x, minX, maxX);
-    pt.y = clampCoord(pt.y, minY, maxY);
     if (!moved) break;
   }
   return pt;
