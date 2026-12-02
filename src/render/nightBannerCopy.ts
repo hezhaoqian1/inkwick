@@ -97,6 +97,38 @@ export function formatNightBannerCopy(nightInput: number): NightBannerCopy {
       isNight1: false,
     };
   }
+  if (night === 5) {
+    return {
+      title: '第五夜 · 聚墨阵眼',
+      subtitle: '中段松烟阵眼将启 · 入圈或近距出成牌点亮，爆墨清场补墨抽牌',
+      isBoss: false,
+      isNight1: false,
+    };
+  }
+  if (night === 8) {
+    return {
+      title: '第八夜 · 双灯破劫',
+      subtitle: '成牌破「反」精英 · 临爆斩灯鬼借火 · 中段破军与清街双灯二选一',
+      isBoss: false,
+      isNight1: false,
+    };
+  }
+  if (night === 10 || night === 11 || night === 13) {
+    return {
+      title: `${toChineseNightLabel(night)} · 双灯破劫`,
+      subtitle: '中段破军灯与清街灯二选一点亮 · 破盾破反或清弹回闪按需抉择',
+      isBoss: false,
+      isNight1: false,
+    };
+  }
+  if (night === 9 || night === 12 || night === 16 || night === 18) {
+    return {
+      title: `${toChineseNightLabel(night)} · 聚墨阵眼`,
+      subtitle: '松烟聚墨阵眼再临 · 入圈或近距出成牌点亮，清场补墨稳阵脚',
+      isBoss: false,
+      isNight1: false,
+    };
+  }
   if (night <= 6) {
     return {
       title: `${toChineseNightLabel(night)} · 墨潮初涌`,
