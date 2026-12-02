@@ -5256,7 +5256,7 @@ export class ArenaScene extends Phaser.Scene {
           tierCache[w.id] = w.tier;
         }
       }
-      this.audio.handleEvents(events, tierCache, snap.boss);
+      this.audio.handleEvents(events, tierCache, snap.boss, snap.player.walkerId);
     }
 
     this.audio.handleBossState(snap.boss, snap.phase);
@@ -5269,6 +5269,7 @@ export class ArenaScene extends Phaser.Scene {
       snap.phase,
     );
     this.audio.handleEliteAffixFeedback(events, snap.enemies, snap.phase);
+    this.audio.handleBulletGraze(snap.projectiles, snap.player, snap.phase);
     this.syncLowHpAudioWarning(snap);
     if (events.length === 0) return snap;
 

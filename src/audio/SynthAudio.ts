@@ -4,6 +4,7 @@ import type {
   HandType,
   ScoreBreakdown,
   SimEvent,
+  WalkerId,
   WeaponId,
   WeaponTier,
 } from '../sim/contracts';
@@ -16,6 +17,7 @@ import {
   type FormationDetonationEffect,
   type FormationNode,
   type PlayerState,
+  type ProjectileEntity,
   type ShockwaveEffect,
 } from '../sim/combat';
 import { SeededRng } from '../sim/core';
@@ -103,6 +105,8 @@ export class SynthAudio {
   private readonly trackedResilientEliteIds = new Set<number>();
   private readonly activeResilientEliteIds = new Set<number>();
   private readonly activeArmorBrokenResilientIds = new Set<number>();
+  private readonly seenGrazedProjectileIds = new Set<number>();
+  private readonly activeGrazedProjectileIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -121,6 +125,7 @@ export class SynthAudio {
   private lastBossGongAt = -1;
   private lastSpellImpactAt = -1;
   private lastScoreStepAt = -1;
+  private lastDashAt = -1;
   private lastDodgeAt = -1;
   private lastLowHpBeatAt = -1;
   private lastInkPulseAt = -1;
@@ -167,6 +172,7 @@ export class SynthAudio {
   private lastShallowInkWadeAt = -1;
   private lastResilientArmorClinkAt = -1;
   private lastEliteSplitPopAt = -1;
+  private lastBulletGrazeAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -286,6 +292,7 @@ export class SynthAudio {
     events: readonly SimEvent[],
     weaponTiers?: Partial<Record<WeaponId, WeaponTier>>,
     activeBoss?: BossStateSnapshot | null,
+    walkerId?: WalkerId,
   ): void {
     if (events.length === 0) return;
 
@@ -390,7 +397,7 @@ export class SynthAudio {
       }
     }
 
-    if (sawDash) this.playDash();
+    if (sawDash) this.playDash(walkerId);
     if (this.firedWeapons.size > 0) {
       for (const wId of this.firedWeapons) {
         const tier: WeaponTier = weaponTiers?.[wId] ?? 1;
@@ -1159,6 +1166,68 @@ export class SynthAudio {
     if (sawResilientClink) this.playResilientArmorClink();
   }
 
+  /**
+   * Zero-alloc edge-triggered Near-Miss Bullet Graze ("墨影擦弹") cue when an enemy projectile
+   * skims within 24px of the player perimeter (or passes through during dash i-frames) without damage.
+   */
+  handleBulletGraze(
+    projectiles?: readonly ProjectileEntity[],
+    player?: Readonly<PlayerState> | null,
+    phase?: GamePhase,
+  ): void {
+    if (phase && phase !== 'combat') {
+      if (this.seenGrazedProjectileIds.size > 0) this.seenGrazedProjectileIds.clear();
+      if (this.activeGrazedProjectileIds.size > 0) this.activeGrazedProjectileIds.clear();
+      return;
+    }
+
+    const count = projectiles ? projectiles.length : 0;
+    if (!projectiles || count === 0 || !player || player.hp <= 0) {
+      if (this.seenGrazedProjectileIds.size > 0) this.seenGrazedProjectileIds.clear();
+      if (this.activeGrazedProjectileIds.size > 0) this.activeGrazedProjectileIds.clear();
+      return;
+    }
+
+    const isDashing = player.dashActiveTimer > 0;
+    const isHurt = player.hurtTimer > 0;
+    let sawGraze = false;
+    let sawDashGraze = false;
+    this.activeGrazedProjectileIds.clear();
+
+    for (let i = 0; i < count; i++) {
+      const proj = projectiles[i]!;
+      if (proj.owner !== 'enemy') continue;
+      const contactR = player.radius + proj.radius;
+      const grazeR = contactR + 24;
+      const dx = proj.x - player.x;
+      const dy = proj.y - player.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > grazeR * grazeR) continue;
+      if (!isDashing && distSq <= contactR * contactR) continue;
+
+      this.activeGrazedProjectileIds.add(proj.id);
+      if (!this.seenGrazedProjectileIds.has(proj.id)) {
+        this.seenGrazedProjectileIds.add(proj.id);
+        if (!isHurt) {
+          sawGraze = true;
+          if (isDashing) sawDashGraze = true;
+        }
+      }
+    }
+
+    if (this.seenGrazedProjectileIds.size > 0) {
+      for (const id of this.seenGrazedProjectileIds) {
+        if (!this.activeGrazedProjectileIds.has(id)) {
+          this.seenGrazedProjectileIds.delete(id);
+        }
+      }
+    }
+
+    if (sawGraze) {
+      this.playBulletGraze(sawDashGraze);
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1175,11 +1244,14 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
+    this.lastDashAt = -1;
     this.lastDodgeAt = -1;
     this.lastLowHpBeatAt = -1;
     this.lastInkPulseAt = -1;
@@ -1227,6 +1299,7 @@ export class SynthAudio {
     this.lastShallowInkWadeAt = -1;
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
+    this.lastBulletGrazeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -1645,33 +1718,203 @@ export class SynthAudio {
     }
   }
 
-  /** Airy wind-and-cloak whoosh on dash. */
-  playDash(): void {
+  /**
+   * Airy wind-and-cloak whoosh on dash layered with each Walker's signature Sumi-e acoustic motif.
+   * Guarded by finite non-negative time, 0.09s rate limit, and voice budget.
+   */
+  playDash(walkerId?: WalkerId): void {
     const ctx = this.getReadyContext();
-    if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDashAt >= 0 &&
+      now >= this.lastDashAt &&
+      now - this.lastDashAt < 0.09
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.2, false)) return;
+    this.lastDashAt = now;
 
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.Q.setValueAtTime(1.5, now);
-    filter.frequency.setValueAtTime(420, now);
-    filter.frequency.exponentialRampToValueAtTime(1650, now + 0.055);
-    filter.frequency.exponentialRampToValueAtTime(520, now + 0.16);
+    const id: WalkerId = walkerId ?? 'lantern_bearer';
 
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.26, now + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    // 1) Base airy cloak-whoosh tuned subtly per Walker (requires noiseBuffer)
+    if (this.noiseBuffer) {
+      let startCut = 420;
+      let peakCut = 1650;
+      let endCut = 520;
+      let whooshGain = 0.24;
+      if (id === 'book_burner') {
+        startCut = 620;
+        peakCut = 2300;
+        endCut = 780;
+        whooshGain = 0.22;
+      } else if (id === 'frost_wanderer') {
+        startCut = 880;
+        peakCut = 2500;
+        endCut = 1150;
+        whooshGain = 0.2;
+      } else if (id === 'thunder_disciple') {
+        startCut = 1050;
+        peakCut = 2750;
+        endCut = 640;
+        whooshGain = 0.21;
+      } else if (id === 'faceless_actor') {
+        startCut = 740;
+        peakCut = 1900;
+        endCut = 960;
+        whooshGain = 0.2;
+      }
 
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
 
-    src.start(now, 0.25, 0.18);
-    src.stop(now + 0.19);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(1.5, now);
+      filter.frequency.setValueAtTime(startCut, now);
+      filter.frequency.exponentialRampToValueAtTime(peakCut, now + 0.055);
+      filter.frequency.exponentialRampToValueAtTime(endCut, now + 0.16);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(whooshGain, now + 0.024);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+
+      src.start(now, 0.25, 0.18);
+      src.stop(now + 0.19);
+    }
+
+    // 2) Walker-specific signature tonal accent (strictly consonant D-pentatonic, positive exp ramps)
+    if (id === 'book_burner') {
+      // Charred parchment ember-flick (D4 -> D3)
+      const ember = ctx.createOscillator();
+      ember.type = 'triangle';
+      ember.frequency.setValueAtTime(293.66, now);
+      ember.frequency.exponentialRampToValueAtTime(146.83, now + 0.1);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.068, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+      ember.connect(g);
+      g.connect(this.masterGain);
+      ember.start(now);
+      ember.stop(now + 0.125);
+    } else if (id === 'frost_wanderer') {
+      // Crystalline ice-petal wind shimmer (D6 -> F#6)
+      const ice = ctx.createOscillator();
+      ice.type = 'sine';
+      ice.frequency.setValueAtTime(1174.66, now);
+      ice.frequency.exponentialRampToValueAtTime(1479.98, now + 0.11);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.056, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.135);
+      ice.connect(g);
+      g.connect(this.masterGain);
+      ice.start(now);
+      ice.stop(now + 0.145);
+    } else if (id === 'thunder_disciple') {
+      // Crisp lightning-step snap zip
+      const zip = ctx.createOscillator();
+      zip.type = 'triangle';
+      zip.frequency.setValueAtTime(1480, now);
+      zip.frequency.exponentialRampToValueAtTime(370, now + 0.06);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.072, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
+      zip.connect(g);
+      g.connect(this.masterGain);
+      zip.start(now);
+      zip.stop(now + 0.082);
+    } else if (id === 'faceless_actor') {
+      // Opera silk water-sleeve curved glide (A5 -> E5 -> B5)
+      const silk = ctx.createOscillator();
+      silk.type = 'sine';
+      silk.frequency.setValueAtTime(880, now);
+      silk.frequency.exponentialRampToValueAtTime(659.25, now + 0.055);
+      silk.frequency.exponentialRampToValueAtTime(987.77, now + 0.13);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.052, now + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.145);
+      silk.connect(g);
+      g.connect(this.masterGain);
+      silk.start(now);
+      silk.stop(now + 0.155);
+    } else if (id === 'gambler') {
+      // Brisk twin antique-brass coin flick (A6 -> D7-octave-safe 2349Hz)
+      const c1 = ctx.createOscillator();
+      c1.type = 'sine';
+      c1.frequency.setValueAtTime(1760, now);
+      const g1 = ctx.createGain();
+      g1.gain.setValueAtTime(0.0001, now);
+      g1.gain.linearRampToValueAtTime(0.052, now + 0.004);
+      g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+      c1.connect(g1);
+      g1.connect(this.masterGain);
+      c1.start(now);
+      c1.stop(now + 0.076);
+
+      const t2 = now + 0.038;
+      const c2 = ctx.createOscillator();
+      c2.type = 'sine';
+      c2.frequency.setValueAtTime(2349.32, t2);
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.0001, t2);
+      g2.gain.linearRampToValueAtTime(0.048, t2 + 0.004);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.068);
+      c2.connect(g2);
+      g2.connect(this.masterGain);
+      c2.start(t2);
+      c2.stop(t2 + 0.078);
+    } else if (id === 'formation_master') {
+      // Resonant pine-jade compass-glyph ping (F#5 + D6 D-pentatonic shimmer)
+      const jade = ctx.createOscillator();
+      jade.type = 'sine';
+      jade.frequency.setValueAtTime(739.99, now);
+      const jg = ctx.createGain();
+      jg.gain.setValueAtTime(0.0001, now);
+      jg.gain.linearRampToValueAtTime(0.056, now + 0.008);
+      jg.gain.exponentialRampToValueAtTime(0.0001, now + 0.135);
+      jade.connect(jg);
+      jg.connect(this.masterGain);
+      jade.start(now);
+      jade.stop(now + 0.145);
+
+      const over = ctx.createOscillator();
+      over.type = 'triangle';
+      over.frequency.setValueAtTime(1174.66, now);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.0001, now);
+      og.gain.linearRampToValueAtTime(0.026, now + 0.008);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+      over.connect(og);
+      og.connect(this.masterGain);
+      over.start(now);
+      over.stop(now + 0.105);
+    } else {
+      // lantern_bearer: warm candle-gold wisp lift (D5 -> F#5)
+      const wisp = ctx.createOscillator();
+      wisp.type = 'sine';
+      wisp.frequency.setValueAtTime(587.33, now);
+      wisp.frequency.exponentialRampToValueAtTime(739.99, now + 0.085);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.05, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      wisp.connect(g);
+      g.connect(this.masterGain);
+      wisp.start(now);
+      wisp.stop(now + 0.12);
+    }
   }
 
   /** Gentle Chinese pentatonic chime rising in pitch across pickup streaks. */
@@ -5586,6 +5829,64 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Near-Miss Bullet Graze ("墨影擦弹") cue: delicate D-pentatonic silk-glint chime + crisp wind brush.
+   */
+  playBulletGraze(isDashThrough = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastBulletGrazeAt >= 0 &&
+      now >= this.lastBulletGrazeAt &&
+      now - this.lastBulletGrazeAt < 0.18
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.13, false)) return;
+    this.lastBulletGrazeAt = now;
+
+    // Silky D-pentatonic high glint (A6/F#6 -> D6)
+    const glint = ctx.createOscillator();
+    glint.type = 'sine';
+    glint.frequency.setValueAtTime(isDashThrough ? 1760 : 1479.98, now);
+    glint.frequency.exponentialRampToValueAtTime(1174.66, now + 0.088);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(isDashThrough ? 0.056 : 0.044, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.098);
+
+    glint.connect(g);
+    g.connect(this.masterGain);
+    glint.start(now);
+    glint.stop(now + 0.108);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400, now);
+      bp.frequency.exponentialRampToValueAtTime(1400, now + 0.052);
+      bp.Q.setValueAtTime(2.6, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.036, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.056);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.064);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5610,6 +5911,8 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
@@ -5628,6 +5931,7 @@ export class SynthAudio {
     this.lastBossGongAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
+    this.lastDashAt = -1;
     this.lastDodgeAt = -1;
     this.lastLowHpBeatAt = -1;
     this.lastInkPulseAt = -1;
@@ -5675,6 +5979,7 @@ export class SynthAudio {
     this.lastShallowInkWadeAt = -1;
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
+    this.lastBulletGrazeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;

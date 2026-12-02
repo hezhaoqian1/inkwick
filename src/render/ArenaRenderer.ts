@@ -820,6 +820,17 @@ export class ArenaRenderer {
   private playerSway = 0;
   private playerCastPulse = 0;
   private afterimageCooldown = 0;
+  private static readonly WALKER_DASH_BURST_DURATION = 0.28;
+  private walkerDashBurstTimer = 0;
+  private walkerDashOriginX = 0;
+  private walkerDashOriginY = 0;
+  private walkerDashAngle = 0;
+  private static readonly GRAZE_GLINT_DURATION = 0.22;
+  private grazeGlintTimer = 0;
+  private grazeGlintAngle = 0;
+  private grazeGlintDashThrough = false;
+  private readonly seenGrazedProjectileIds = new Set<number>();
+  private readonly activeGrazedProjectileIds = new Set<number>();
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -2087,6 +2098,15 @@ export class ArenaRenderer {
     this.dodgeArcX = playerX;
     this.dodgeArcY = playerY;
     this.lastPlayerMoveAngle = 0;
+    this.walkerDashBurstTimer = 0;
+    this.walkerDashOriginX = playerX;
+    this.walkerDashOriginY = playerY;
+    this.walkerDashAngle = 0;
+    this.grazeGlintTimer = 0;
+    this.grazeGlintAngle = 0;
+    this.grazeGlintDashThrough = false;
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -2337,10 +2357,20 @@ export class ArenaRenderer {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
-        case 'player_dashed':
+        case 'player_dashed': {
           batchTrauma += 0.16;
-          this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.inkBlack, 130, 0.72);
+          const style = this.currentWalkerStyle;
+          this.spawnInkBurst(ev.x, ev.y, 3, style.afterimageTint, 125, 0.68);
+          this.spawnInkBurst(ev.x, ev.y, 4, style.ambientColor, 150, 0.82);
+          this.walkerDashOriginX = ev.x;
+          this.walkerDashOriginY = ev.y;
+          this.walkerDashAngle =
+            ev.dirX * ev.dirX + ev.dirY * ev.dirY > 0.0001
+              ? Math.atan2(ev.dirY, ev.dirX)
+              : this.lastPlayerMoveAngle;
+          this.walkerDashBurstTimer = ArenaRenderer.WALKER_DASH_BURST_DURATION;
           break;
+        }
 
         case 'weapon_fired':
           if (ev.weaponId === 'brush_edge') {
@@ -2353,6 +2383,28 @@ export class ArenaRenderer {
           } else if (ev.weaponId === 'bronze_bell') {
             batchTrauma += 0.14;
             this.addCameraKick(0, -1, 2.2);
+          } else if (this.activeSplatCount < this.splatPool.length * 0.7) {
+            const aimDx = ev.targetX - ev.x;
+            const aimDy = ev.targetY - ev.y;
+            const aimLen = Math.hypot(aimDx, aimDy);
+            const nx = aimLen > 1 ? aimDx / aimLen : 0;
+            const ny = aimLen > 1 ? aimDy / aimLen : -1;
+            const mx = ev.x + nx * 12;
+            const my = ev.y + ny * 12;
+            if (ev.weaponId === 'talisman_dart') {
+              this.spawnInkBurst(mx, my, 2, 0xf2d99b, 145, 0.42);
+              this.playerCastPulse = Math.max(this.playerCastPulse, 0.12);
+            } else if (ev.weaponId === 'lantern_flame') {
+              this.spawnInkBurst(mx, my, 3, PALETTE.lanternWarm, 130, 0.5);
+              this.playerCastPulse = Math.max(this.playerCastPulse, 0.18);
+            } else if (ev.weaponId === 'ink_bolt') {
+              this.spawnInkBurst(mx, my, 2, PALETTE.inkBlack, 155, 0.44);
+              this.playerCastPulse = Math.max(this.playerCastPulse, 0.14);
+            } else if (ev.weaponId === 'abacus_bead') {
+              this.spawnInkBurst(mx, my, 2, 0xd4a45a, 140, 0.42);
+            } else if (ev.weaponId === 'incense_burner') {
+              this.spawnInkBurst(ev.x, ev.y, 3, 0x3a474c, 85, 0.52);
+            }
           }
           break;
 
@@ -3192,6 +3244,7 @@ export class ArenaRenderer {
       this.lowHpFeelScratch,
     );
     this.syncPlayer(snapshot.player, dt, lowHpFeel);
+    this.updateBulletGraze(snapshot.projectiles, snapshot.player, snapshot.phase, dt);
     this.updatePillarBlockFlashes(snapshot.shockwaves, dt);
     this.drawGroundLayers(
       snapshot.hazards,
@@ -3372,6 +3425,15 @@ export class ArenaRenderer {
     this.pillarFlashTimers.length = 0;
     this.seenPillarBlockIds.clear();
     this.activePillarBlockIds.clear();
+    this.walkerDashBurstTimer = 0;
+    this.walkerDashOriginX = 0;
+    this.walkerDashOriginY = 0;
+    this.walkerDashAngle = 0;
+    this.grazeGlintTimer = 0;
+    this.grazeGlintAngle = 0;
+    this.grazeGlintDashThrough = false;
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4542,6 +4604,9 @@ export class ArenaRenderer {
     if (this.playerCastPulse > 0) {
       this.playerCastPulse = Math.max(0, this.playerCastPulse - dt * 6.5);
     }
+    if (this.walkerDashBurstTimer > 0) {
+      this.walkerDashBurstTimer = Math.max(0, this.walkerDashBurstTimer - dt);
+    }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
 
     let targetSway = 0;
@@ -4550,6 +4615,7 @@ export class ArenaRenderer {
     if (player.dashActiveTimer > 0) {
       if (player.dashDirX * player.dashDirX + player.dashDirY * player.dashDirY > 0.0001) {
         this.lastPlayerMoveAngle = Math.atan2(player.dashDirY, player.dashDirX);
+        this.walkerDashAngle = this.lastPlayerMoveAngle;
       }
       targetSway = clamp(player.dashDirX * 0.2, -0.22, 0.22);
       pScaleX = 1.12;
@@ -9297,6 +9363,16 @@ export class ArenaRenderer {
       }
     }
 
+    // Walker-specific zero-earcut dash launch sigil & directional wake (strictly §7 non-danger colors)
+    if (this.walkerDashBurstTimer > 0) {
+      this.drawWalkerDashSignature(g, player);
+    }
+
+    // Near-Miss Bullet Graze ("墨影擦弹") crescent glint facing the skimmed projectile (zero earcut, §7-safe)
+    if (this.grazeGlintTimer > 0) {
+      this.drawBulletGrazeGlint(g, player);
+    }
+
     const pipY = py + player.radius + 17;
     const spacing = 12;
     const totalW = (player.maxDashCharges - 1) * spacing;
@@ -12656,6 +12732,307 @@ export class ArenaRenderer {
           g.fillStyle(0xdce8e6, 0.46);
           g.fillRect(x - 1.6, y - 1.0, 3.2, 2.0);
         }
+      }
+    }
+  }
+
+  /**
+   * Seven-Walker signature Sumi-e dash launch sigil & directional wake (zero earcut, zero allocations,
+   * strictly §7-safe non-danger colors, simplified cleanly on low quality and dampened under reduceScreenMotion).
+   */
+  private drawWalkerDashSignature(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+  ): void {
+    const fade = clamp(
+      this.walkerDashBurstTimer / ArenaRenderer.WALKER_DASH_BURST_DURATION,
+      0,
+      1,
+    );
+    if (fade <= 0.02) return;
+
+    const progress = 1 - fade;
+    const isLow = this.graphicsQuality === 'low';
+    const reduced = this.isMotionReduced();
+    const ox = this.walkerDashOriginX;
+    const oy = this.walkerDashOriginY;
+    const px = player.x;
+    const py = player.y;
+    const dx = px - ox;
+    const dy = py - oy;
+    const dist = Math.hypot(dx, dy);
+    const angle = dist > 4 ? Math.atan2(dy, dx) : this.walkerDashAngle;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
+    const wStyle = this.currentWalkerStyle;
+    const spreadScale = reduced ? 0.6 : 1;
+
+    switch (wStyle.ambientMotif) {
+      case 'scroll_ash': {
+        // Book Burner (焚书人): charred walnut ring + warm-amber burnt parchment ash slips
+        g.lineStyle(2.0 * fade + 0.5, wStyle.ambientColor, 0.72 * fade);
+        this.strokeRingFast(g, ox, oy, 14 + progress * 22 * spreadScale, CIRCLE_LUT_8);
+        const slips = isLow ? 2 : 5;
+        for (let i = 0; i < slips; i++) {
+          const frac = (i + 0.5) / slips;
+          const side = i % 2 === 0 ? 1 : -1;
+          const sx = ox + dx * frac + perpX * side * (6 + progress * 14 * spreadScale);
+          const sy = oy + dy * frac + perpY * side * (6 + progress * 14 * spreadScale);
+          g.fillStyle(i % 2 === 0 ? wStyle.ambientColor : wStyle.afterimageTint, 0.78 * fade);
+          g.fillRect(sx - 3.5, sy - 1.8, 7, 3.6);
+        }
+        break;
+      }
+
+      case 'frost_petals': {
+        // Frost Wanderer (霜行客): 6-ray crystalline snowflake bloom at launch + pale frost-cyan ring
+        const starR = 14 + progress * 22 * spreadScale;
+        g.lineStyle(1.8 * fade + 0.5, 0x68b8c9, 0.85 * fade);
+        this.strokeRingFast(g, ox, oy, starR * 0.78, CIRCLE_LUT_6);
+        const rays = isLow ? 2 : 3;
+        g.lineStyle(1.7, 0xdbf4fa, 0.88 * fade);
+        for (let k = 0; k < rays; k++) {
+          const a = angle + (k / rays) * Math.PI;
+          const rx = Math.cos(a) * starR;
+          const ry = Math.sin(a) * starR;
+          g.lineBetween(ox - rx, oy - ry, ox + rx, oy + ry);
+        }
+        break;
+      }
+
+      case 'thunder_beads': {
+        // Thunder Disciple (雷门弟子): jagged golden-lightning zigzag bolt snapping from launch to player
+        const segs = isLow ? 2 : 3;
+        const amp = (reduced ? 5 : 10) * fade;
+        let prevX = ox;
+        let prevY = oy;
+        g.lineStyle(2.6 * fade + 0.6, wStyle.glowTint, 0.92 * fade);
+        for (let s = 1; s <= segs; s++) {
+          const frac = s / segs;
+          const jitter = s === segs ? 0 : (s % 2 === 0 ? -amp : amp);
+          const nx = ox + dx * frac + perpX * jitter;
+          const ny = oy + dy * frac + perpY * jitter;
+          g.lineBetween(prevX, prevY, nx, ny);
+          prevX = nx;
+          prevY = ny;
+        }
+        if (!isLow) {
+          g.lineStyle(1.2, 0xfff5c0, 0.85 * fade);
+          g.lineBetween(ox, oy, px, py);
+        }
+        break;
+      }
+
+      case 'shadow_ribbons': {
+        // Faceless Actor (无面伶人): twin sweeping plum-violet silk water-sleeve ribbons
+        const ribbonCount = isLow ? 1 : 2;
+        for (let r = 0; r < ribbonCount; r++) {
+          const side = r === 0 ? 1 : -1;
+          const midWave = side * (10 + progress * 10 * spreadScale);
+          const mx = ox + dx * 0.5 + perpX * midWave;
+          const my = oy + dy * 0.5 + perpY * midWave;
+          g.lineStyle(r === 0 ? 2.4 : 1.7, r === 0 ? wStyle.glowTint : wStyle.afterimageTint, 0.82 * fade);
+          g.lineBetween(ox, oy, mx, my);
+          g.lineBetween(mx, my, px, py);
+        }
+        break;
+      }
+
+      case 'coin_pips': {
+        // Gambler (赌徒): 3 spinning antique-brass square-hole coins scattering along dash wake
+        const coins = isLow ? 2 : 3;
+        for (let c = 0; c < coins; c++) {
+          const frac = (c + 0.4) / coins;
+          const side = c === 1 ? -1 : 1;
+          const cx = ox + dx * frac + perpX * side * (7 + progress * 12 * spreadScale);
+          const cy = oy + dy * frac + perpY * side * (7 + progress * 12 * spreadScale);
+          g.lineStyle(1.8, wStyle.glowTint, 0.9 * fade);
+          this.strokeRingFast(g, cx, cy, 5.2, CIRCLE_LUT_6);
+          if (!isLow) {
+            g.fillStyle(0xfff1c4, 0.85 * fade);
+            g.fillRect(cx - 1.4, cy - 1.4, 2.8, 2.8);
+          }
+        }
+        break;
+      }
+
+      case 'formation_glyphs': {
+        // Formation Master (阵图师): pine-jade octagonal compass launch seal + 4 cardinal ticks
+        const sealR = 16 + progress * 18 * spreadScale;
+        g.lineStyle(2.2 * fade + 0.5, wStyle.glowTint, 0.88 * fade);
+        this.strokeRingFast(g, ox, oy, sealR, CIRCLE_LUT_8);
+        if (!isLow) {
+          g.lineStyle(1.5, 0xd8b15a, 0.86 * fade);
+          for (let k = 0; k < 4; k++) {
+            const a = angle + k * (Math.PI * 0.5);
+            const ca = Math.cos(a);
+            const sa = Math.sin(a);
+            g.lineBetween(
+              ox + ca * (sealR - 4),
+              oy + sa * (sealR - 4),
+              ox + ca * (sealR + 5),
+              oy + sa * (sealR + 5),
+            );
+          }
+        }
+        break;
+      }
+
+      default: {
+        // Lantern Bearer (提灯人): warm candle-gold expanding launch halo + 4 radial spark needles
+        const haloR = 14 + progress * 20 * spreadScale;
+        g.lineStyle(2.0 * fade + 0.5, wStyle.glowTint, 0.84 * fade);
+        this.strokeRingFast(g, ox, oy, haloR, CIRCLE_LUT_8);
+        if (!isLow) {
+          g.lineStyle(1.5, 0xfff3d0, 0.86 * fade);
+          for (let k = 0; k < 4; k++) {
+            const a = angle + Math.PI * 0.25 + k * (Math.PI * 0.5);
+            const ca = Math.cos(a);
+            const sa = Math.sin(a);
+            g.lineBetween(
+              ox + ca * (haloR - 2),
+              oy + sa * (haloR - 2),
+              ox + ca * (haloR + 7),
+              oy + sa * (haloR + 7),
+            );
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  /**
+   * Detect newly grazed enemy projectiles within 24px of player perimeter (or skimmed during dash i-frames)
+   * with zero per-frame allocations.
+   */
+  private updateBulletGraze(
+    projectiles: readonly ProjectileEntity[],
+    player: Readonly<PlayerState>,
+    phase: GamePhase,
+    dt: number,
+  ): void {
+    if (this.grazeGlintTimer > 0) {
+      this.grazeGlintTimer = Math.max(0, this.grazeGlintTimer - dt);
+    }
+    if (phase !== 'combat' || player.hp <= 0 || projectiles.length === 0) {
+      if (this.seenGrazedProjectileIds.size > 0) this.seenGrazedProjectileIds.clear();
+      if (this.activeGrazedProjectileIds.size > 0) this.activeGrazedProjectileIds.clear();
+      return;
+    }
+
+    const isDashing = player.dashActiveTimer > 0;
+    const isHurt = player.hurtTimer > 0;
+    this.activeGrazedProjectileIds.clear();
+    let bestAngle = 0;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let triggered = false;
+    let triggeredDash = false;
+
+    for (let i = 0; i < projectiles.length; i++) {
+      const proj = projectiles[i]!;
+      if (proj.owner !== 'enemy') continue;
+      const contactR = player.radius + proj.radius;
+      const grazeR = contactR + 24;
+      const dx = proj.x - player.x;
+      const dy = proj.y - player.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > grazeR * grazeR) continue;
+      if (!isDashing && distSq <= contactR * contactR) continue;
+
+      this.activeGrazedProjectileIds.add(proj.id);
+      if (!this.seenGrazedProjectileIds.has(proj.id)) {
+        this.seenGrazedProjectileIds.add(proj.id);
+        if (!isHurt) {
+          triggered = true;
+          triggeredDash = triggeredDash || isDashing;
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestAngle = Math.atan2(dy, dx);
+          }
+        }
+      }
+    }
+
+    if (this.seenGrazedProjectileIds.size > 0) {
+      for (const id of this.seenGrazedProjectileIds) {
+        if (!this.activeGrazedProjectileIds.has(id)) {
+          this.seenGrazedProjectileIds.delete(id);
+        }
+      }
+    }
+
+    if (triggered) {
+      this.grazeGlintTimer = ArenaRenderer.GRAZE_GLINT_DURATION;
+      this.grazeGlintAngle = bestAngle;
+      this.grazeGlintDashThrough = triggeredDash;
+      if (
+        this.graphicsQuality !== 'low' &&
+        !this.isMotionReduced() &&
+        this.activeSplatCount < this.splatPool.length * 0.75
+      ) {
+        const gx = player.x + Math.cos(bestAngle) * (player.radius + 9);
+        const gy = player.y + Math.sin(bestAngle) * (player.radius + 9);
+        this.spawnInkBurst(
+          gx,
+          gy,
+          triggeredDash ? 3 : 2,
+          triggeredDash ? PALETTE.lanternWarm : 0xdbf4fa,
+          135,
+          0.42,
+        );
+      }
+    }
+  }
+
+  /** Crisp silver-jade / warm-gold crescent graze glint on diegeticGraphics (zero earcut, §7-safe). */
+  private drawBulletGrazeGlint(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+  ): void {
+    const fade = clamp(
+      this.grazeGlintTimer / ArenaRenderer.GRAZE_GLINT_DURATION,
+      0,
+      1,
+    );
+    if (fade <= 0.02) return;
+
+    const inv = 1 - fade;
+    const isLow = this.graphicsQuality === 'low';
+    const reduced = this.isMotionReduced();
+    const angle = this.grazeGlintAngle;
+    const arcR = player.radius + 12 + inv * (reduced ? 3 : 8);
+    const halfSpan = 0.62;
+    // High-contrast Sumi-e ink-teal / antique-gold blade glint legible against warm rice paper & lantern aura (§7-safe)
+    const primaryColor = this.grazeGlintDashThrough ? 0xc98a22 : 0x1f6e78;
+    const gleamColor = this.grazeGlintDashThrough ? 0xffe49a : 0x68c4d4;
+
+    g.lineStyle(3.0 * fade + 0.8, primaryColor, 0.94 * fade);
+    this.drawArcFast(g, player.x, player.y, arcR, angle - halfSpan, angle + halfSpan, 4);
+
+    if (!isLow) {
+      const gx = player.x + Math.cos(angle) * arcR;
+      const gy = player.y + Math.sin(angle) * arcR;
+      const cross = 4.6 + fade * 4.2;
+      g.lineStyle(1.6, primaryColor, 0.9 * fade);
+      g.lineBetween(gx - cross, gy, gx + cross, gy);
+      g.lineBetween(gx, gy - cross, gx, gy + cross);
+      g.fillStyle(gleamColor, 0.94 * fade);
+      this.fillDiamondFast(g, gx, gy, 2.8 * fade + 1.0);
+
+      if (this.grazeGlintDashThrough) {
+        g.lineStyle(1.8, 0x1f6e78, 0.78 * fade);
+        this.drawArcFast(
+          g,
+          player.x,
+          player.y,
+          arcR + 4.5,
+          angle - halfSpan * 0.78,
+          angle + halfSpan * 0.78,
+          3,
+        );
       }
     }
   }
