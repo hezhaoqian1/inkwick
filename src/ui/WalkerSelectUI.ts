@@ -79,13 +79,19 @@ export class WalkerSelectUI {
   private backdropEl: HTMLDivElement | null = null;
   private modeTabsEl: HTMLDivElement | null = null;
   private walkerGridEl: HTMLDivElement | null = null;
+  private walkerScrollHintEl: HTMLButtonElement | null = null;
   private configPanelEl: HTMLDivElement | null = null;
+
+  private walkerGridScrollHandler: (() => void) | null = null;
+  private windowResizeHandler: (() => void) | null = null;
+  private walkerGridResizeObserver: ResizeObserver | null = null;
+  private scrollCheckRafId: number | null = null;
 
   private mode: RunStartMode = 'standard';
   private selectedWalkerId: WalkerId = 'lantern_bearer';
   private selectedDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
   private selectedArenaMapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
-  private selectedLampRank = 1;
+  private selectedLampRank = MIN_LAMP_RANK;
   private seedInputValue = '';
   private lastState: WalkerSelectUIState | null = null;
 
@@ -93,6 +99,54 @@ export class WalkerSelectUI {
 
   constructor(callbacks: WalkerSelectUICallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  private detachWalkerGridScrollWatcher(): void {
+    const win = this.walkerGridEl?.ownerDocument?.defaultView ?? null;
+    if (this.scrollCheckRafId !== null) {
+      win?.cancelAnimationFrame?.(this.scrollCheckRafId);
+      this.scrollCheckRafId = null;
+    }
+    if (this.walkerGridEl && this.walkerGridScrollHandler) {
+      this.walkerGridEl.removeEventListener?.('scroll', this.walkerGridScrollHandler);
+    }
+    if (win && this.windowResizeHandler) {
+      win.removeEventListener?.('resize', this.windowResizeHandler);
+    }
+    if (this.walkerGridResizeObserver) {
+      this.walkerGridResizeObserver.disconnect();
+      this.walkerGridResizeObserver = null;
+    }
+    this.walkerGridScrollHandler = null;
+    this.windowResizeHandler = null;
+  }
+
+  private syncWalkerGridScrollHint(): void {
+    const grid = this.walkerGridEl;
+    const hint = this.walkerScrollHintEl;
+    if (!grid || !hint) return;
+    const scrollH = grid.scrollHeight ?? 0;
+    const clientH = grid.clientHeight ?? 0;
+    const scrollTop = grid.scrollTop ?? 0;
+    const hasMoreBelow = scrollH > clientH + 6 && scrollTop + clientH < scrollH - 6;
+    hint.classList.toggle('is-visible', hasMoreBelow);
+    hint.style.display = hasMoreBelow ? 'flex' : 'none';
+  }
+
+  private scheduleWalkerGridScrollCheck(): void {
+    this.syncWalkerGridScrollHint();
+    const win = this.walkerGridEl?.ownerDocument?.defaultView ?? null;
+    if (!win || typeof win.requestAnimationFrame !== 'function') {
+      return;
+    }
+    if (this.scrollCheckRafId !== null) {
+      win.cancelAnimationFrame?.(this.scrollCheckRafId);
+      this.scrollCheckRafId = null;
+    }
+    this.scrollCheckRafId = win.requestAnimationFrame(() => {
+      this.scrollCheckRafId = null;
+      this.syncWalkerGridScrollHint();
+    });
   }
 
   mount(container: HTMLElement): void {
@@ -155,9 +209,30 @@ export class WalkerSelectUI {
     header.append(titleWrap, rightControls);
 
     const body = createEl(doc, 'div', 'iw-walker-body');
+    const walkerGridCol = createEl(doc, 'div', 'iw-walker-grid-col');
     const walkerGrid = createEl(doc, 'div', 'iw-walker-grid');
+    const scrollHintBtn = createEl(
+      doc,
+      'button',
+      'iw-walker-grid-scroll-hint',
+      '↓ 向下滚动查看全部行者',
+    );
+    scrollHintBtn.type = 'button';
+    scrollHintBtn.setAttribute?.('aria-label', '向下滚动查看下方行者');
+    scrollHintBtn.style.display = 'none';
+    scrollHintBtn.addEventListener('click', () => {
+      const step = Math.max(140, Math.round((walkerGrid.clientHeight || 220) * 0.65));
+      if (typeof walkerGrid.scrollBy === 'function') {
+        walkerGrid.scrollBy({ top: step, behavior: 'smooth' });
+      } else {
+        walkerGrid.scrollTop = (walkerGrid.scrollTop ?? 0) + step;
+      }
+      this.syncWalkerGridScrollHint();
+    });
+    walkerGridCol.append(walkerGrid, scrollHintBtn);
+
     const configPanel = createEl(doc, 'div', 'iw-config-panel');
-    body.append(walkerGrid, configPanel);
+    body.append(walkerGridCol, configPanel);
 
     shell.append(header, body);
     backdrop.appendChild(shell);
@@ -166,7 +241,30 @@ export class WalkerSelectUI {
     this.backdropEl = backdrop;
     this.modeTabsEl = modeTabs;
     this.walkerGridEl = walkerGrid;
+    this.walkerScrollHintEl = scrollHintBtn;
     this.configPanelEl = configPanel;
+
+    this.walkerGridScrollHandler = () => this.syncWalkerGridScrollHint();
+    walkerGrid.addEventListener?.('scroll', this.walkerGridScrollHandler, { passive: true });
+
+    const win = doc.defaultView;
+    if (win) {
+      this.windowResizeHandler = () => this.syncWalkerGridScrollHint();
+      win.addEventListener?.('resize', this.windowResizeHandler, { passive: true });
+      const ResizeObserverCtor = (
+        win as Window & { ResizeObserver?: typeof ResizeObserver }
+      ).ResizeObserver;
+      if (typeof ResizeObserverCtor === 'function') {
+        try {
+          const ro = new ResizeObserverCtor(() => this.syncWalkerGridScrollHint());
+          ro.observe(walkerGrid);
+          this.walkerGridResizeObserver = ro;
+        } catch {
+          this.walkerGridResizeObserver = null;
+        }
+      }
+    }
+    this.scheduleWalkerGridScrollCheck();
   }
 
   update(state: WalkerSelectUIState): void {
@@ -282,10 +380,10 @@ export class WalkerSelectUI {
       const nameWrap = createEl(doc, 'div', 'iw-walker-name-wrap');
       const iconSvg =
         walker.id === 'formation_master'
-          ? renderFormationSvg(20)
+          ? renderFormationSvg(19)
           : walker.signatureElement
-            ? renderElementSvg(walker.signatureElement, 20)
-            : renderLanternSvg(true, 20);
+            ? renderElementSvg(walker.signatureElement, 19)
+            : renderLanternSvg(true, 19);
       nameWrap.append(
         createIconSpan(doc, iconSvg),
         createEl(doc, 'span', 'iw-walker-name', walker.name),
@@ -346,6 +444,11 @@ export class WalkerSelectUI {
 
       this.walkerGridEl.appendChild(card);
     }
+
+    if (this.walkerScrollHintEl) {
+      this.walkerScrollHintEl.textContent = `↓ 向下滚动查看全部 ${cards.length} 位行者`;
+    }
+    this.scheduleWalkerGridScrollCheck();
   }
 
   private renderConfigPanel(state: WalkerSelectUIState): void {
@@ -698,11 +801,19 @@ export class WalkerSelectUI {
   }
 
   destroy(): void {
+    this.detachWalkerGridScrollWatcher();
     this.backdropEl?.remove();
     this.backdropEl = null;
     this.modeTabsEl = null;
     this.walkerGridEl = null;
+    this.walkerScrollHintEl = null;
     this.configPanelEl = null;
+    this.mode = 'standard';
+    this.selectedWalkerId = 'lantern_bearer';
+    this.selectedDeckId = DEFAULT_STARTER_DECK_ID;
+    this.selectedArenaMapId = DEFAULT_ARENA_MAP_ID;
+    this.selectedLampRank = MIN_LAMP_RANK;
+    this.seedInputValue = '';
     this.lastState = null;
   }
 }
