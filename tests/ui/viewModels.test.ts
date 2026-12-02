@@ -7,7 +7,7 @@ import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
 import { ScoreAnimationUI } from '../../src/ui/ScoreAnimationUI';
 import { ScoringSandbox } from '../../src/ui/ScoringSandbox';
-import { WickBarUI, getWickPhaseLabels } from '../../src/ui/WickBarUI';
+import { WickBarUI, formatWickOrderTip, getWickPhaseLabels } from '../../src/ui/WickBarUI';
 import {
   FLOATING_SCORE_DURATION_MS,
   buildSortedHandView,
@@ -7171,6 +7171,297 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       }
     } finally {
       handUI.destroy();
+    }
+  });
+
+  it('战中施法动画零回流重构与灯芯栏顺位可读性：双关键帧交替零 offsetWidth 读取 + 40 枚灯芯排位口径校验', () => {
+    // 1. formatWickOrderTip：遍历全量 40 枚灯芯 + 全 6 条分支，严格纯中文零英文、不误导纯筹码
+    const allWicks = Object.values(WICKS_BY_ID);
+    expect(allWicks.length).toBeGreaterThanOrEqual(40);
+    for (const def of allWicks) {
+      const combatTip = formatWickOrderTip(def, false);
+      const shopTip = formatWickOrderTip(def, true);
+      expect(combatTip.length).toBeGreaterThan(8);
+      expect(combatTip).not.toContain('可拖拽换序');
+      expect(shopTip).toContain('（可拖拽换序）');
+      expect(combatTip).not.toMatch(/\b(on_score|on_card_scored|on_held_card|addMult|mulMult|addChips)\b/i);
+    }
+
+    // 精确核对 6 类规则分支（含纯筹码绝不误导「放左收益更高」）
+    const mkDef = (scoringRules: (typeof allWicks)[number]['scoringRules']): (typeof allWicks)[number] => ({
+      ...allWicks[0]!,
+      scoringRules,
+    });
+    expect(formatWickOrderTip(mkDef([{ phase: 'on_score', mulMult: 1.5 }]), true)).toContain('总分 ×倍率 宜放靠右槽位');
+    expect(formatWickOrderTip(mkDef([{ phase: 'on_score', addMult: 6 }]), false)).toContain('总分 +倍率 宜放靠左槽位');
+    expect(formatWickOrderTip(mkDef([{ phase: 'on_score', addMult: 4, mulMult: 1.4 }]), true)).toContain('兼含总分 +倍率 与 ×倍率');
+    expect(formatWickOrderTip(mkDef([{ phase: 'on_card_scored', mulMult: 1.25 }]), false)).toContain('逐牌/留手 ×倍率');
+    expect(formatWickOrderTip(mkDef([{ phase: 'on_held_card', addMult: 3 }]), true)).toContain('逐牌/留手 +倍率');
+    const pureChipsTip = formatWickOrderTip(mkDef([{ phase: 'on_score', addChips: 60 }]), true);
+    expect(pureChipsTip).toContain('同阶段按 #1 → #5 从左到右依次生效（可拖拽换序）');
+    expect(pureChipsTip).not.toContain('放靠左');
+    expect(formatWickOrderTip(undefined, false)).toContain('触发顺位：同阶段按 #1 → #5 从左到右依次生效');
+
+    // 2. 运行时零回流陷阱 DOM：任何读取 offsetWidth / offsetHeight / getBoundingClientRect 立即计数
+    let reflowReads = 0;
+    const scheduled = new Map<number, () => void>();
+    let nextTimerId = 1;
+
+    class ZeroReflowEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = {
+        display: '',
+        left: '',
+        top: '',
+        bottom: '',
+        fontSize: '',
+        color: '',
+        borderColor: '',
+        alignItems: '',
+        justifyContent: '',
+        gap: '',
+        setProperty: () => {},
+      };
+      children: ZeroReflowEl[] = [];
+      parentElement: ZeroReflowEl | null = null;
+      ownerDocument: ZeroReflowDoc;
+      private classes = new Set<string>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      get offsetWidth(): number {
+        reflowReads++;
+        return 100;
+      }
+      get offsetHeight(): number {
+        reflowReads++;
+        return 60;
+      }
+      getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        reflowReads++;
+        return { left: 0, top: 0, width: 100, height: 60 };
+      }
+      set innerHTML(_v: string) {}
+      constructor(doc: ZeroReflowDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: ZeroReflowEl): ZeroReflowEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ZeroReflowEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: ZeroReflowEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+          this.parentElement = null;
+        }
+      }
+      addEventListener(): void {}
+      findAll(pred: (el: ZeroReflowEl) => boolean): ZeroReflowEl[] {
+        const out: ZeroReflowEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+
+    class ZeroReflowDoc {
+      defaultView = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          scheduled.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          scheduled.delete(id);
+        },
+      };
+      head: ZeroReflowEl;
+      private byId = new Map<string, ZeroReflowEl>();
+      constructor() {
+        this.head = new ZeroReflowEl(this, 'head');
+      }
+      getElementById(id: string): ZeroReflowEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ZeroReflowEl {
+        const el = new ZeroReflowEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new ZeroReflowDoc();
+    const root = new ZeroReflowEl(doc, 'div');
+    const wickBar = new WickBarUI();
+    const scoreUI = new ScoreAnimationUI();
+    wickBar.mount(root as unknown as HTMLElement);
+    scoreUI.mount(root as unknown as HTMLElement);
+    try {
+      const sampleWicks: WickState[] = [
+        { id: 'wick_hearth_coal', sect: 'ember', stacks: 0 },
+        { id: 'wick_thunder_drum', sect: 'thunder', stacks: 0 },
+      ];
+      wickBar.update({ wicks: sampleWicks, reorderEnabled: true });
+
+      const orderTips = root.findAll((el) => el.classList.contains('iw-tip-order'));
+      expect(orderTips).toHaveLength(2);
+      expect(orderTips[0]!.textContent).toContain('（可拖拽换序）');
+      expect(orderTips[1]!.textContent).toContain('（可拖拽换序）');
+
+      // WickBarUI.pulseSlot 连续脉冲 + 切换减益态：alt 类严格交替、定时器到期清理干净、0 次回流读取
+      const slots = root.findAll((el) => el.classList.contains('iw-wick-slot'));
+      reflowReads = 0;
+      wickBar.pulseSlot(0, '+12筹', 'chips');
+      expect(slots[0]!.classList.contains('is-pulsing')).toBe(true);
+      expect(slots[0]!.classList.contains('is-pulsing-alt')).toBe(true);
+
+      wickBar.pulseSlot(0, '+5倍', 'add_mult');
+      expect(slots[0]!.classList.contains('is-pulsing')).toBe(true);
+      expect(slots[0]!.classList.contains('is-pulsing-alt')).toBe(false);
+
+      wickBar.pulseSlot(0, '×0.75', 'nerf_mult');
+      expect(slots[0]!.classList.contains('is-pulsing')).toBe(false);
+      expect(slots[0]!.classList.contains('is-pulsing-nerf')).toBe(true);
+      expect(slots[0]!.classList.contains('is-pulsing-alt')).toBe(true);
+      expect(reflowReads).toBe(0);
+
+      // 到期清理全部 3 个脉冲类
+      for (const fn of [...scheduled.values()]) fn();
+      scheduled.clear();
+      expect(slots[0]!.classList.contains('is-pulsing')).toBe(false);
+      expect(slots[0]!.classList.contains('is-pulsing-nerf')).toBe(false);
+      expect(slots[0]!.classList.contains('is-pulsing-alt')).toBe(false);
+
+      // ScoreAnimationUI.play 连续两轮播完所有步进 + 终章印章 + clear()：alt 类严格交替、0 次回流读取
+      const breakdown: ScoreBreakdown = {
+        handType: 'straight',
+        playedCardIds: ['t4'],
+        scoringCardIds: ['t4'],
+        primaryElement: 'thunder',
+        fusionType: null,
+        baseChips: 45,
+        baseMult: 5,
+        steps: [
+          {
+            sourceType: 'wick',
+            sourceId: 'wick_hearth_coal',
+            label: '炉心炭',
+            chipsDelta: 20,
+            multDelta: 4,
+            chipsAfter: 65,
+            multAfter: 9,
+          },
+          {
+            sourceType: 'wick',
+            sourceId: 'wick_thunder_drum',
+            label: '天鼓芯',
+            xMult: 1.5,
+            chipsAfter: 65,
+            multAfter: 13.5,
+          },
+        ],
+        finalChips: 65,
+        finalMult: 13.5,
+        finalScore: 878,
+        retriggerCount: 0,
+        shatteredCardIds: [],
+        returnedCardIds: [],
+        bonusDrawCount: 0,
+        inkDropDelta: 0,
+      };
+
+      const chipsBox = root.findAll((el) => el.classList.contains('iw-score-box') && el.classList.contains('is-chips'))[0]!;
+      const multBox = root.findAll((el) => el.classList.contains('iw-score-box') && el.classList.contains('is-mult'))[0]!;
+      const finalStamp = root.findAll((el) => el.classList.contains('iw-score-final-stamp'))[0]!;
+
+      reflowReads = 0;
+      scoreUI.play(breakdown, { equippedWicks: sampleWicks, placement: 'above-hand', emitOverheadNumber: false });
+      const round1Fns = [...scheduled.values()];
+      scheduled.clear();
+      // 执行 step 0, step 1, finalBurst（跳过最后的 hideTimer）
+      round1Fns[0]!();
+      const chipsAltAfterStep0 = chipsBox.classList.contains('is-pop-alt');
+      const multAltAfterStep0 = multBox.classList.contains('is-pop-alt');
+      expect(chipsBox.classList.contains('is-pop')).toBe(true);
+      expect(multBox.classList.contains('is-pop')).toBe(true);
+      round1Fns[1]!();
+      expect(multBox.classList.contains('is-pop-alt')).toBe(!multAltAfterStep0);
+      round1Fns[2]!();
+      expect(chipsBox.classList.contains('is-pop-alt')).toBe(!chipsAltAfterStep0);
+      expect(finalStamp.classList.contains('is-visible')).toBe(true);
+      const stampAltAfterRound1 = finalStamp.classList.contains('is-visible-alt');
+
+      // 第二次连续施放：印章 is-visible-alt 翻转，且全程 0 回流读取
+      scoreUI.play(breakdown, { equippedWicks: sampleWicks, placement: 'above-hand', emitOverheadNumber: false });
+      expect(finalStamp.classList.contains('is-visible')).toBe(false);
+      const round2Fns = [...scheduled.values()];
+      scheduled.clear();
+      round2Fns[2]!();
+      expect(finalStamp.classList.contains('is-visible')).toBe(true);
+      expect(finalStamp.classList.contains('is-visible-alt')).toBe(!stampAltAfterRound1);
+      expect(reflowReads).toBe(0);
+
+      // clear() 清理状态类
+      scoreUI.clear();
+      expect(finalStamp.classList.contains('is-visible')).toBe(false);
+      expect(finalStamp.classList.contains('is-visible-alt')).toBe(false);
+      expect(chipsBox.classList.contains('is-pop')).toBe(false);
+      expect(multBox.classList.contains('is-pop')).toBe(false);
+
+      // CSS 双关键帧与 ART_UI_DIRECTION.md §7 防回归
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(cssText).toMatch(/\.iw-wick-slot\.is-pulsing\.is-pulsing-alt\s*\{[^}]*animation-name:\s*iw-wick-pulse-alt/);
+      expect(cssText).toMatch(/\.iw-wick-slot\.is-pulsing-nerf\.is-pulsing-alt\s*\{[^}]*animation-name:\s*iw-wick-pulse-alt/);
+      expect(cssText).toMatch(/\.iw-score-box\.is-pop\.is-pop-alt\s*\{[^}]*animation-name:\s*iw-num-pop-alt/);
+      expect(cssText).toMatch(/\.iw-score-final-stamp\.is-visible\.is-visible-alt\s*\{[^}]*animation-name:\s*iw-seal-slam-alt/);
+      expect(cssText).toContain('@keyframes iw-wick-pulse-alt');
+      expect(cssText).toContain('@keyframes iw-num-pop-alt');
+      expect(cssText).toContain('@keyframes iw-seal-slam-alt');
+      const tipOrderRule = cssText.match(/\.iw-tip-order\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(tipOrderRule.length).toBeGreaterThan(0);
+      expect(tipOrderRule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      expect(tipOrderRule).not.toMatch(/\d+(vw|vh)\b/);
+    } finally {
+      wickBar.destroy();
+      scoreUI.destroy();
     }
   });
 });

@@ -74,6 +74,61 @@ export function getWickPhaseLabels(def: WickDefinition | undefined): readonly st
 }
 
 /**
+ * 依据灯芯真实的结算阶段与 +倍率 / ×倍率 规则生成简明中文排位技巧（100% 对齐 scoring.ts 阶段序）：
+ * - 仅对同阶段存在 +倍率 / ×倍率 顺序敏感的灯芯提示「左加右乘」；
+ * - 纯筹码、事件钩子或改规则灯芯仅客观说明同阶段从左到右生效，绝不误导。
+ */
+export function formatWickOrderTip(
+  def: WickDefinition | undefined,
+  reorderEnabled: boolean,
+): string {
+  const dragSuffix = reorderEnabled ? '（可拖拽换序）' : '';
+  let hasScoreAddMult = false;
+  let hasScoreMulMult = false;
+  let hasCardOrHeldAddMult = false;
+  let hasCardOrHeldMulMult = false;
+
+  if (def?.scoringRules) {
+    for (let i = 0; i < def.scoringRules.length; i++) {
+      const rule = def.scoringRules[i]!;
+      const dyn = rule.dynamic;
+      const dynAddMult = dyn && 'addMult' in dyn ? dyn.addMult : undefined;
+      const dynMulMultStep = dyn && 'mulMultStep' in dyn ? dyn.mulMultStep : undefined;
+      const addsMult =
+        (rule.addMult !== undefined && rule.addMult > 0) ||
+        (dynAddMult !== undefined && dynAddMult > 0);
+      const mulsMult =
+        (rule.mulMult !== undefined && rule.mulMult > 1) ||
+        (dynMulMultStep !== undefined && dynMulMultStep > 0);
+      if (rule.phase === 'on_score') {
+        if (addsMult) hasScoreAddMult = true;
+        if (mulsMult) hasScoreMulMult = true;
+      } else if (rule.phase === 'on_card_scored' || rule.phase === 'on_held_card') {
+        if (addsMult) hasCardOrHeldAddMult = true;
+        if (mulsMult) hasCardOrHeldMulMult = true;
+      }
+    }
+  }
+
+  if (hasScoreMulMult && !hasScoreAddMult) {
+    return `排位技巧：总分 ×倍率 宜放靠右槽位，吃满左侧 +倍率 后再放大${dragSuffix}`;
+  }
+  if (hasScoreAddMult && !hasScoreMulMult) {
+    return `排位技巧：总分 +倍率 宜放靠左槽位，供右侧 ×倍率 放大${dragSuffix}`;
+  }
+  if (hasScoreAddMult && hasScoreMulMult) {
+    return `排位技巧：兼含总分 +倍率 与 ×倍率，宜放纯 +倍率 右侧、纯 ×倍率 左侧${dragSuffix}`;
+  }
+  if (hasCardOrHeldMulMult && !hasCardOrHeldAddMult) {
+    return `排位技巧：逐牌/留手 ×倍率 宜放同阶段 +倍率 右侧以放大倍率${dragSuffix}`;
+  }
+  if (hasCardOrHeldAddMult && !hasCardOrHeldMulMult) {
+    return `排位技巧：逐牌/留手 +倍率 宜放同阶段 ×倍率 左侧以供放大${dragSuffix}`;
+  }
+  return `触发顺位：同阶段按 #1 → #5 从左到右依次生效${dragSuffix}`;
+}
+
+/**
  * 判定带层数上限的成长灯芯（如盘龙电灯 50 层满 +600 筹、红莲灯芯 42 层满、无面灯芯 17 层满）
  * 是否已吃满全部 per_stack 动态规则的 `dynamic.max` 上限，避免槽角只写 `×65` 误导玩家继续刷层。
  */
@@ -140,6 +195,7 @@ export class WickBarUI {
     number,
     { timerId: number | null; floatEl: HTMLDivElement | null }
   >();
+  private readonly pulseAltBySlot = new Map<number, boolean>();
   private readonly callbacks: WickBarUICallbacks;
 
   constructor(callbacks: WickBarUICallbacks = {}) {
@@ -292,9 +348,17 @@ export class WickBarUI {
 
     const isNerf = tone === 'nerf_mult';
     const pulseClass = isNerf ? 'is-pulsing-nerf' : 'is-pulsing';
-    slotEl.classList.remove('is-pulsing', 'is-pulsing-nerf');
-    void slotEl.offsetWidth;
+    const otherPulseClass = isNerf ? 'is-pulsing' : 'is-pulsing-nerf';
+    // 双关键帧交替类触发重播，彻底避免读取 offsetWidth 引起激战期同步回流
+    const nextAlt = !(this.pulseAltBySlot.get(slotIndex) ?? false);
+    this.pulseAltBySlot.set(slotIndex, nextAlt);
+    slotEl.classList.remove(otherPulseClass);
     slotEl.classList.add(pulseClass);
+    if (nextAlt) {
+      slotEl.classList.add('is-pulsing-alt');
+    } else {
+      slotEl.classList.remove('is-pulsing-alt');
+    }
 
     let floatEl: HTMLDivElement | null = null;
     if (badgeText) {
@@ -315,7 +379,7 @@ export class WickBarUI {
       const timerId = win.setTimeout(() => {
         if (this.activePulses.get(slotIndex) === entry) {
           this.activePulses.delete(slotIndex);
-          slotEl.classList.remove('is-pulsing', 'is-pulsing-nerf');
+          slotEl.classList.remove('is-pulsing', 'is-pulsing-nerf', 'is-pulsing-alt');
         }
         floatEl?.remove();
       }, 620);
@@ -345,6 +409,7 @@ export class WickBarUI {
   ): void {
     if (!this.barEl) return;
     this.clearPulseTimers();
+    this.pulseAltBySlot.clear();
 
     const doc = this.barEl.ownerDocument;
     this.barEl.replaceChildren();
@@ -482,6 +547,7 @@ export class WickBarUI {
           tipTags,
           createEl(doc, 'div', 'iw-tip-short', def?.shortEffect ?? ''),
           createEl(doc, 'div', 'iw-tip-desc', def?.description ?? ''),
+          createEl(doc, 'div', 'iw-tip-order', formatWickOrderTip(def, reorderEnabled)),
         );
         if (def?.flavor) {
           tooltip.appendChild(createEl(doc, 'div', 'iw-tip-flavor', def.flavor));
@@ -610,6 +676,7 @@ export class WickBarUI {
 
   destroy(): void {
     this.clearPulseTimers();
+    this.pulseAltBySlot.clear();
     this.root?.remove();
     this.root = null;
     this.barEl = null;

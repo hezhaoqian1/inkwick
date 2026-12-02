@@ -54,6 +54,9 @@ export class ScoreAnimationUI {
   private readonly floatTimers = new Set<number>();
   private readonly burstTimers = new Set<number>();
   private readonly burstEls = new Set<HTMLElement>();
+  private finalStampAlt = false;
+  private chipsPopAlt = false;
+  private multPopAlt = false;
 
   mount(container: HTMLElement): void {
     this.destroy();
@@ -324,8 +327,10 @@ export class ScoreAnimationUI {
 
     this.stageEl.classList.remove('is-hidden');
     this.flyZoneEl.replaceChildren();
-    this.finalStampEl.classList.remove('is-visible');
+    this.finalStampEl.classList.remove('is-visible', 'is-visible-alt');
     this.finalStampEl.textContent = '';
+    this.chipsBoxEl.classList.remove('is-pop', 'is-pop-alt');
+    this.multBoxEl.classList.remove('is-pop', 'is-pop-alt');
     this.subtagsEl.replaceChildren();
     this.headerEl.replaceChildren();
 
@@ -442,9 +447,14 @@ export class ScoreAnimationUI {
     this.popBox(this.multBoxEl);
 
     this.finalStampEl.textContent = `${breakdown.finalScore.toLocaleString('en-US')}`;
-    this.finalStampEl.classList.remove('is-visible');
-    void this.finalStampEl.offsetWidth;
+    // 双关键帧交替类触发重播，避免激战期读取 offsetWidth 触发同步回流
+    this.finalStampAlt = !this.finalStampAlt;
     this.finalStampEl.classList.add('is-visible');
+    if (this.finalStampAlt) {
+      this.finalStampEl.classList.add('is-visible-alt');
+    } else {
+      this.finalStampEl.classList.remove('is-visible-alt');
+    }
 
     const tags: string[] = [];
     if (breakdown.retriggerCount > 0) {
@@ -473,15 +483,30 @@ export class ScoreAnimationUI {
   }
 
   private popBox(el: HTMLDivElement): void {
-    el.classList.remove('is-pop');
-    void el.offsetWidth;
+    // 双关键帧交替类触发数字弹跳，避免激战期读取 offsetWidth 触发同步回流
+    let nextAlt: boolean;
+    if (el === this.chipsBoxEl) {
+      this.chipsPopAlt = !this.chipsPopAlt;
+      nextAlt = this.chipsPopAlt;
+    } else {
+      this.multPopAlt = !this.multPopAlt;
+      nextAlt = this.multPopAlt;
+    }
     el.classList.add('is-pop');
+    if (nextAlt) {
+      el.classList.add('is-pop-alt');
+    } else {
+      el.classList.remove('is-pop-alt');
+    }
   }
 
   clear(): void {
     this.clearTimers();
     this.clearBurstTimers();
     this.stageEl?.classList.add('is-hidden');
+    this.finalStampEl?.classList.remove('is-visible', 'is-visible-alt');
+    this.chipsBoxEl?.classList.remove('is-pop', 'is-pop-alt');
+    this.multBoxEl?.classList.remove('is-pop', 'is-pop-alt');
     this.flyZoneEl?.replaceChildren();
     for (const el of this.burstEls) {
       el.remove();
@@ -534,5 +559,8 @@ export class ScoreAnimationUI {
     this.flyZoneEl = null;
     this.finalStampEl = null;
     this.subtagsEl = null;
+    this.finalStampAlt = false;
+    this.chipsPopAlt = false;
+    this.multPopAlt = false;
   }
 }
