@@ -40,6 +40,12 @@ import {
   ALL_ARENA_MAP_IDS,
   ARENA_MAPS,
   DEFAULT_ARENA_MAP_ID,
+  DUAL_AFFIX_ELITE_MIN_NIGHT,
+  ENEMY_DEFS,
+  FOLDING_FAN_ELITE_MIN_NIGHT,
+  FOLDING_FAN_TELEGRAPH_SEC,
+  INK_FROG_LEAP_SEC,
+  INK_FROG_TELEGRAPH_SEC,
   INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
   INK_SEA_LORD_EXPOSE_DURATION_SEC,
   INK_SEA_LORD_ID,
@@ -59,9 +65,12 @@ import {
   INK_WELLSPRING_NIGHTS,
   INK_WELLSPRING_SPAWN_TIME_SEC,
   LAMP_HIGH_VARIANT_MIN_TIER,
+  LANTERN_GHOST_COUNTER_BLAST_BURN_SEC,
+  LANTERN_GHOST_COUNTER_BLAST_HP_FRAC,
   MIDGAME_BREAKER_VULN_MULT,
   MIDGAME_CLEARER_BUFF_SEC,
   MIDGAME_CLEARER_MOVE_MULT,
+  MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_NIGHTS,
   MIDGAME_DUAL_LANTERN_SPAWN_TIME_SEC,
   NIGHT1_LANTERN_SPAWN_TIMES_SEC,
@@ -92,13 +101,17 @@ import {
   THOUSAND_LANTERNS_NIGHT,
   THOUSAND_LANTERNS_PHASE2_HP_FRAC,
   THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+  getNightWaveSpec,
+  isFlyingEnemyKind,
   resolveLampBossModifiers,
 } from '../sim/combat';
 import {
   HAND_TYPES_ASCENDING,
+  MAX_NIGHTS,
   type ArenaMapId,
   type BossId,
   type ElementType,
+  type EnemyId,
   type FusionType,
   type HandType,
   type ManualLevelMap,
@@ -126,6 +139,7 @@ export type CodexTabId =
   | 'achievements';
 export type WickCodexPoolFilter = 'all' | 'm1' | 'dual' | 'exclusive';
 export type BossCodexLampBand = 'standard' | 'high_lamp' | 'eternal_night';
+export type EnemyCodexRoleFilter = 'all' | 'melee_rush' | 'ranged_air' | 'special_support';
 export type WickCodexSectFilter = 'all' | SectType;
 export type MarketCodexSection = 'all' | 'items' | 'weapons' | 'packs' | 'manuals';
 export type MarketItemRarityFilter = 'all' | WickRarity;
@@ -233,6 +247,28 @@ export interface ArenaMilestoneMechanicEntry {
   readonly summary: string;
 }
 
+export interface EnemyCodexEntry {
+  readonly id: EnemyId;
+  readonly name: string;
+  readonly debutNight: number;
+  readonly debutLabel: string;
+  readonly roleCategory: Exclude<EnemyCodexRoleFilter, 'all'>;
+  readonly roleTag: string;
+  readonly isFlying: boolean;
+  readonly terrainTag: string | null;
+  readonly baseHp: number;
+  readonly baseSpeed: number;
+  readonly scaledSpeed: number;
+  readonly speedScaled: boolean;
+  readonly baseContactDamage: number;
+  readonly inkDropRangeLabel: string;
+  readonly knockbackResistPct: number;
+  readonly behaviorSummary: string;
+  readonly counterplayTip: string;
+  readonly accentColor: string;
+  readonly isNewRoster: boolean;
+}
+
 export interface BossAndArenaCodexResult {
   readonly lampBand: BossCodexLampBand;
   readonly previewLampTier: number;
@@ -243,9 +279,15 @@ export interface BossAndArenaCodexResult {
   readonly bossAttackRateMult: number;
   readonly bossPhase3SpeedMult: number;
   readonly highLampActive: boolean;
+  readonly enemyMoveSpeedMult: number;
+  readonly enemyProjectileSpeedMult: number;
+  readonly enemyHpNightGrowthFactor: number;
+  readonly dualAffixEliteRatePct: number;
+  readonly enemyLampScalingSummary: string;
   readonly bosses: readonly BossCodexEntry[];
   readonly arenas: readonly ArenaMapCodexEntry[];
   readonly mechanics: readonly ArenaMilestoneMechanicEntry[];
+  readonly enemies: readonly EnemyCodexEntry[];
   readonly totalMajorEntries: number;
 }
 
@@ -1081,6 +1123,124 @@ export function buildAchievementCodex(
   };
 }
 
+const ENEMY_CODEX_METADATA: Readonly<
+  Record<
+    EnemyId,
+    {
+      readonly roleCategory: Exclude<EnemyCodexRoleFilter, 'all'>;
+      readonly roleTag: string;
+      readonly accentColor: string;
+      readonly isNewRoster: boolean;
+      readonly behaviorSummary: string;
+      readonly counterplayTip: string;
+    }
+  >
+> = {
+  ink_spirit: {
+    roleCategory: 'melee_rush',
+    roleTag: '近战基础',
+    accentColor: '#B8AC97',
+    isNewRoster: false,
+    behaviorSummary: '直追压近的常规夜域墨潮，初夜前段（0–35%）安全教学窗内唯一常驻目标。',
+    counterplayTip: '靠基础兵刃与任意成牌清场收墨，顺手试炼牌型手感与灯芯触发顺序。',
+  },
+  ink_frog: {
+    roleCategory: 'melee_rush',
+    roleTag: '两栖跃扑',
+    accentColor: '#52C4A8',
+    isNewRoster: true,
+    behaviorSummary: `近中距蹲伏锁角 ${INK_FROG_TELEGRAPH_SEC}s 后高速跃扑 ${INK_FROG_LEAP_SEC}s；跃扑跨越「曲水墨庭」浅滩免疫涉水减速，撞墙或灯柱即时收招硬直。`,
+    counterplayTip: '见朱红虚线即横移侧闪或借石柱截停，趁落定后硬直空档稳健收割。',
+  },
+  crow_flock: {
+    roleCategory: 'ranged_air',
+    roleTag: '浮空俯冲',
+    accentColor: '#7B9AB8',
+    isNewRoster: false,
+    behaviorSummary: '结队高速逼近，锁角蓄力后沿直线猛扑；全程浮空无视曲水浅滩，撞灯柱即时停顿。',
+    counterplayTip: '切勿直线倒退，横切闪过扑线或绕石柱打断冲势，范围法术可成群清扫。',
+  },
+  paper_kite: {
+    roleCategory: 'ranged_air',
+    roleTag: '浮空单镖',
+    accentColor: '#6EA8C8',
+    isNewRoster: false,
+    behaviorSummary: '中远距悬停蓄力发射高速朱红墨矢（第 4 夜起精英齐射 3 矢扇形）；全程浮空无视曲水浅滩。',
+    counterplayTip: '善用曲水灯柱挡镖，斜向切近优先点清以减轻中后夜远程弹幕压迫。',
+  },
+  folding_fan: {
+    roleCategory: 'ranged_air',
+    roleTag: '浮空扇镖',
+    accentColor: '#52C4A8',
+    isNewRoster: true,
+    behaviorSummary: `中距弧形绕行，${FOLDING_FAN_TELEGRAPH_SEC}s 开扇蓄力（前半追踪、后半锁角）后齐射 3 连缓速扇镖（第 ${FOLDING_FAN_ELITE_MIN_NIGHT} 夜起精英扩至 5 连），全程浮空无视浅滩。`,
+    counterplayTip: '趁开扇后半锁角瞬间微步横切穿出镖缝，或贴曲水石柱截停整排扇镖。',
+  },
+  talisman_doll: {
+    roleCategory: 'melee_rush',
+    roleTag: '亡语分裂',
+    accentColor: UI_THEME.lanternWarm,
+    isNewRoster: false,
+    behaviorSummary: '阵亡时向四周散射分裂为 2 只高速小符纸（精英分裂 3 只，子体不二次分裂）。',
+    counterplayTip: '尽量在范围法术或三才墨阵中成片收割，避免零散残血小纸人贴脸蹭伤。',
+  },
+  lantern_ghost: {
+    roleCategory: 'special_support',
+    roleTag: '引信爆裂',
+    accentColor: '#D9A72B',
+    isNewRoster: false,
+    behaviorSummary: `贴近后点燃引信缓行膨胀，读条结束自爆高伤（自爆无墨滴）；第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜起引信期被击杀可触发反爆友伤（${Math.round(LANTERN_GHOST_COUNTER_BLAST_HP_FRAC * 100)}% 血爆裂 + ${LANTERN_GHOST_COUNTER_BLAST_BURN_SEC}s 灼烧）且更易被击退。`,
+    counterplayTip: '切勿放任贴脸引爆；中后期在怪群中故意点杀引信灯笼鬼，借反爆顺势清场！',
+  },
+  shadow_umbrella: {
+    roleCategory: 'special_support',
+    roleTag: '正面格挡',
+    accentColor: '#9A6BB8',
+    isNewRoster: false,
+    behaviorSummary: '展开 130° 正面墨伞大幅减免定向兵刃伤害（正面减伤 70%），转身速度受限。',
+    counterplayTip: '冲刺绕背集火，或直接以范围法术 / 「破军灯」破甲正面穿盾速杀。',
+  },
+  inkstone_golem: {
+    roleCategory: 'special_support',
+    roleTag: '重甲震地',
+    accentColor: '#C79858',
+    isNewRoster: false,
+    behaviorSummary: `厚血重甲且高达 ${Math.round(ENEMY_DEFS.inkstone_golem.knockbackResist * 100)}% 抗击退，近身原地停步蓄力后释放大范围高伤震地。`,
+    counterplayTip: '见地面震荡预警圈立即抽身，留高倍率成牌或借易伤窗集中斩杀。',
+  },
+  night_watchman: {
+    roleCategory: 'special_support',
+    roleTag: '敲锣提速',
+    accentColor: '#B59B6B',
+    isNewRoster: false,
+    behaviorSummary: '游走于中距辅助位，周期性举锣敲响大范围提速光环，大幅加快周遭墨灵移速。',
+    counterplayTip: '一经入场优先点杀，防止成群提速墨灵合围压缩走位空间。',
+  },
+};
+
+function resolveEnemyDebutNight(id: EnemyId): number {
+  for (let night = 1; night <= MAX_NIGHTS; night++) {
+    const spec = getNightWaveSpec(night);
+    if (spec.enemyPool.some((entry) => entry.kind === id)) {
+      return night;
+    }
+  }
+  return 1;
+}
+
+/**
+ * 按职责分类筛选夜域墨灵图鉴条目（默认 'all' 返回全 10 种）。
+ */
+export function filterEnemyCodexEntries(
+  enemies: readonly EnemyCodexEntry[],
+  roleFilter: EnemyCodexRoleFilter = 'all',
+): readonly EnemyCodexEntry[] {
+  if (roleFilter === 'all') {
+    return enemies;
+  }
+  return enemies.filter((entry) => entry.roleCategory === roleFilter);
+}
+
 const BOSS_LAMP_BAND_PRESETS: Readonly<
   Record<
     BossCodexLampBand,
@@ -1286,6 +1446,69 @@ export function buildBossAndArenaCodex(
     },
   ];
 
+  const enemyMoveSpeedMult = lampMods.enemyMoveSpeedMult;
+  const enemyProjectileSpeedMult = lampMods.enemyProjectileSpeedMult;
+  const enemyHpNightGrowthFactor = lampMods.enemyHpNightGrowthFactor;
+  const dualAffixEliteRatePct = Math.round(lampMods.dualAffixEliteRate * 100);
+  const enemyScalingParts = [
+    safeBand === 'high_lamp'
+      ? `每夜血量 ×${enemyHpNightGrowthFactor.toFixed(2)}（9 阶起 ×1.40）`
+      : `每夜血量 ×${enemyHpNightGrowthFactor.toFixed(2)}`,
+    enemyMoveSpeedMult > 1
+      ? `敌速 +${Math.round((enemyMoveSpeedMult - 1) * 100)}%`
+      : '移速 ×1.00（5 阶起 +10%）',
+  ];
+  if (enemyProjectileSpeedMult > 1) {
+    enemyScalingParts.push(`弹速 +${Math.round((enemyProjectileSpeedMult - 1) * 100)}%`);
+  }
+  enemyScalingParts.push(
+    dualAffixEliteRatePct > 0
+      ? `第 ${DUAL_AFFIX_ELITE_MIN_NIGHT} 夜起 ${dualAffixEliteRatePct}% 双词缀精英`
+      : '单词缀精英',
+  );
+  const enemyLampScalingSummary = `${preset.previewLampTier} 阶${safeBand === 'standard' ? '基准' : safeBand === 'high_lamp' ? '高灯' : '永夜'}：${enemyScalingParts.join(' · ')}`;
+
+  const enemies: EnemyCodexEntry[] = (Object.keys(ENEMY_CODEX_METADATA) as EnemyId[])
+    .map((id, orderIndex) => {
+    const def = ENEMY_DEFS[id];
+    const meta = ENEMY_CODEX_METADATA[id];
+    const debutNight = resolveEnemyDebutNight(id);
+    const isFlying = isFlyingEnemyKind(id);
+    const terrainTag = isFlying
+      ? '浮空 · 无视浅滩'
+      : id === 'ink_frog'
+        ? '跃扑免疫浅滩'
+        : null;
+    const inkDropRangeLabel =
+      def.inkMin === def.inkMax ? `${def.inkMin} 墨` : `${def.inkMin}–${def.inkMax} 墨`;
+    return {
+      orderIndex,
+      entry: {
+        id,
+        name: def.nameZh,
+        debutNight,
+        debutLabel: `第 ${debutNight} 夜登场`,
+        roleCategory: meta.roleCategory,
+        roleTag: meta.roleTag,
+        isFlying,
+        terrainTag,
+        baseHp: def.baseHp,
+        baseSpeed: def.baseSpeed,
+        scaledSpeed: Math.round(def.baseSpeed * enemyMoveSpeedMult),
+        speedScaled: enemyMoveSpeedMult > 1,
+        baseContactDamage: def.baseContactDamage,
+        inkDropRangeLabel,
+        knockbackResistPct: Math.round(def.knockbackResist * 100),
+        behaviorSummary: meta.behaviorSummary,
+        counterplayTip: meta.counterplayTip,
+        accentColor: meta.accentColor,
+        isNewRoster: meta.isNewRoster,
+      } satisfies EnemyCodexEntry,
+    };
+  })
+    .sort((a, b) => a.entry.debutNight - b.entry.debutNight || a.orderIndex - b.orderIndex)
+    .map((x) => x.entry);
+
   return {
     lampBand: safeBand,
     previewLampTier: preset.previewLampTier,
@@ -1296,9 +1519,15 @@ export function buildBossAndArenaCodex(
     bossAttackRateMult: atkRateMult,
     bossPhase3SpeedMult: p3SpeedMult,
     highLampActive,
+    enemyMoveSpeedMult,
+    enemyProjectileSpeedMult,
+    enemyHpNightGrowthFactor,
+    dualAffixEliteRatePct,
+    enemyLampScalingSummary,
     bosses,
     arenas,
     mechanics,
+    enemies,
     totalMajorEntries: bosses.length + arenas.length,
   };
 }

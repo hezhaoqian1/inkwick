@@ -3,14 +3,20 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ARENA_MAPS,
+  ENEMY_DEFS,
+  FOLDING_FAN_ELITE_MIN_NIGHT,
+  FOLDING_FAN_TELEGRAPH_SEC,
+  INK_FROG_LEAP_SEC,
+  INK_FROG_TELEGRAPH_SEC,
   INK_SEA_LORD_MAX_HP,
   LAMP10_BOSS_HP_MULT,
   LAMP7_BOSS_HP_MULT,
   PAPER_JUDGE_MAX_HP,
   SHALLOW_INK_SPEED_MULT,
   THOUSAND_LANTERNS_MAX_HP,
+  isFlyingEnemyKind,
 } from '../../src/sim/combat';
-import { HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
+import { HAND_TYPES_ASCENDING, type EnemyId } from '../../src/sim/contracts';
 import { INITIAL_UNLOCKED_WICKS } from '../../src/sim/meta';
 import {
   CODEX_STYLE_ELEMENT_ID,
@@ -24,6 +30,7 @@ import {
   buildHandCodexEntries,
   buildNightMarketCodex,
   buildSectAndSealCodex,
+  filterEnemyCodexEntries,
   filterWickCodexEntries,
   formatSectSignatureHands,
 } from '../../src/ui/codexViewModel';
@@ -985,6 +992,62 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(wp.ruleSummary).toContain(`${Math.round(SHALLOW_INK_SPEED_MULT * 100)}%`);
     expect(std.mechanics).toHaveLength(3);
 
+    // 夜域墨灵敌谱（全 10 敌种单源对齐 ENEMY_DEFS / waves / arenaMaps + 灯阶 1–6 / 7–9 / 10 实时换算）
+    const allEnemyIds = Object.keys(ENEMY_DEFS) as EnemyId[];
+    expect(std.enemies).toHaveLength(allEnemyIds.length);
+    expect(std.enemies).toHaveLength(10);
+    expect(new Set(std.enemies.map((e) => e.id))).toEqual(new Set(allEnemyIds));
+    // 按登场夜升序排布（第 1 夜 -> 第 6 夜）
+    for (let i = 1; i < std.enemies.length; i++) {
+      expect(std.enemies[i]!.debutNight).toBeGreaterThanOrEqual(std.enemies[i - 1]!.debutNight);
+    }
+    const frog = std.enemies.find((e) => e.id === 'ink_frog')!;
+    expect(frog).toMatchObject({
+      name: ENEMY_DEFS.ink_frog.nameZh,
+      debutNight: 1,
+      isFlying: false,
+      terrainTag: '跃扑免疫浅滩',
+      baseHp: ENEMY_DEFS.ink_frog.baseHp,
+      baseSpeed: ENEMY_DEFS.ink_frog.baseSpeed,
+      scaledSpeed: ENEMY_DEFS.ink_frog.baseSpeed,
+      speedScaled: false,
+      isNewRoster: true,
+    });
+    expect(frog.behaviorSummary).toContain(`${INK_FROG_TELEGRAPH_SEC}s`);
+    expect(frog.behaviorSummary).toContain(`${INK_FROG_LEAP_SEC}s`);
+
+    const fan = std.enemies.find((e) => e.id === 'folding_fan')!;
+    expect(fan).toMatchObject({
+      name: ENEMY_DEFS.folding_fan.nameZh,
+      debutNight: 2,
+      isFlying: isFlyingEnemyKind('folding_fan'),
+      terrainTag: '浮空 · 无视浅滩',
+      baseHp: ENEMY_DEFS.folding_fan.baseHp,
+      baseSpeed: ENEMY_DEFS.folding_fan.baseSpeed,
+      isNewRoster: true,
+    });
+    expect(fan.behaviorSummary).toContain(`${FOLDING_FAN_TELEGRAPH_SEC}s`);
+    expect(fan.behaviorSummary).toContain(`第 ${FOLDING_FAN_ELITE_MIN_NIGHT} 夜`);
+
+    // 灯阶 7–9 & 灯阶 10 实时敌速 +10%、双词缀 35% 与永夜血量 ×1.40 换算
+    expect(std.enemyMoveSpeedMult).toBe(1);
+    expect(std.dualAffixEliteRatePct).toBe(0);
+    expect(high.enemyMoveSpeedMult).toBe(1.1);
+    expect(high.enemyProjectileSpeedMult).toBe(1.12);
+    expect(high.dualAffixEliteRatePct).toBe(35);
+    expect(eternal.enemyHpNightGrowthFactor).toBe(1.4);
+    const highFrog = high.enemies.find((e) => e.id === 'ink_frog')!;
+    expect(highFrog.speedScaled).toBe(true);
+    expect(highFrog.scaledSpeed).toBe(Math.round(ENEMY_DEFS.ink_frog.baseSpeed * 1.1));
+    const highFan = high.enemies.find((e) => e.id === 'folding_fan')!;
+    expect(highFan.scaledSpeed).toBe(Math.round(ENEMY_DEFS.folding_fan.baseSpeed * 1.1));
+
+    // 职责分类筛选（3 + 3 + 4 = 10）
+    expect(filterEnemyCodexEntries(std.enemies, 'all')).toHaveLength(10);
+    expect(filterEnemyCodexEntries(std.enemies, 'melee_rush')).toHaveLength(3);
+    expect(filterEnemyCodexEntries(std.enemies, 'ranged_air')).toHaveLength(3);
+    expect(filterEnemyCodexEntries(std.enemies, 'special_support')).toHaveLength(4);
+
     // 严守 §7：CSS 零 vw/vh、零红橙边框与零英文枚举泄漏
     expect(INKWICK_CODEX_CSS).not.toMatch(/\d+(vw|vh)\b/i);
     expect(INKWICK_CODEX_CSS).not.toMatch(/#(?:C8412D|E03A2E|FF3322)/i);
@@ -993,6 +1056,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       std.lampBandSummary,
       high.lampBandSummary,
       eternal.lampBandSummary,
+      std.enemyLampScalingSummary,
+      high.enemyLampScalingSummary,
+      eternal.enemyLampScalingSummary,
       ...eternal.bosses.flatMap((b) => [
         b.name,
         b.phaseThresholdsText,
@@ -1004,9 +1070,188 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       ]),
       ...std.arenas.flatMap((a) => [a.name, a.subtitle, a.ruleSummary, a.tacticalTip, ...a.tags]),
       ...std.mechanics.flatMap((m) => [m.name, m.nightsLabel, m.summary]),
+      ...eternal.enemies.flatMap((e) => [
+        e.name,
+        e.debutLabel,
+        e.roleTag,
+        e.terrainTag ?? '',
+        e.inkDropRangeLabel,
+        e.behaviorSummary,
+        e.counterplayTip,
+      ]),
     ].join(' ');
     expect(allVisible).not.toMatch(
-      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|undefined|null|NaN)\b/i,
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|ink_spirit|ink_frog|crow_flock|paper_kite|folding_fan|talisman_doll|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|melee_rush|ranged_air|special_support|undefined|null|NaN)\b/i,
     );
+  });
+
+  it('CodexModalUI Tab #6 渲染全 10 种夜域墨灵敌谱、新敌角标、职责筛选（保滚动位置）与灯阶换算联动', () => {
+    class EnemyMockEl {
+      tagName: string;
+      private _className = '';
+      id = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      value = '';
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      children: EnemyMockEl[] = [];
+      parent: EnemyMockEl | null = null;
+      ownerDocument: EnemyMockDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      listeners = new Map<string, ((e: unknown) => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: EnemyMockDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      getAttribute(k: string): string | null {
+        return this.attrs.get(k) ?? null;
+      }
+      appendChild(child: EnemyMockEl): EnemyMockEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: EnemyMockEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: EnemyMockEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: (e: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn({ target: this });
+      }
+      findAll(pred: (el: EnemyMockEl) => boolean): EnemyMockEl[] {
+        const out: EnemyMockEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      collectText(): string {
+        return [this.textContent, ...this.children.map((c) => c.collectText())]
+          .filter(Boolean)
+          .join(' ');
+      }
+    }
+    class EnemyMockDoc {
+      defaultView = null;
+      head: EnemyMockEl;
+      private byId = new Map<string, EnemyMockEl>();
+      constructor() {
+        this.head = new EnemyMockEl(this, 'head');
+      }
+      getElementById(id: string): EnemyMockEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): EnemyMockEl {
+        const el = new EnemyMockEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new EnemyMockDoc();
+    const root = new EnemyMockEl(doc, 'div');
+    const codexUI = new CodexModalUI();
+    codexUI.mount(root as unknown as HTMLElement);
+    try {
+      codexUI.open('bosses_arenas');
+      const body = root.findAll((e) => e.classList.contains('iw-codex-body'))[0]!;
+      const enemyGrid = root.findAll((e) => e.classList.contains('iw-codex-enemy-grid'))[0]!;
+      expect(enemyGrid.findAll((e) => e.innerHTML.length > 0)).toHaveLength(0);
+
+      const enemyCards = root.findAll((e) => e.classList.contains('iw-codex-enemy-card'));
+      expect(enemyCards).toHaveLength(10);
+      const newRosterCards = enemyCards.filter((e) => e.classList.contains('is-new-roster'));
+      expect(newRosterCards.map((c) => c.dataset.enemyId)).toEqual(['ink_frog', 'folding_fan']);
+
+      // 点击「浮空远射 (3)」职责筛选 -> 原地更新网格仅留 3 种浮空敌（群鸦/纸鸢/折扇傀）
+      const rangedBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.enemyRole === 'ranged_air',
+      )[0]!;
+      rangedBtn.dispatch('click');
+      expect(rangedBtn.classList.contains('is-active')).toBe(true);
+      expect(rangedBtn.getAttribute('aria-pressed')).toBe('true');
+      const rangedCards = root.findAll((e) => e.classList.contains('iw-codex-enemy-card'));
+      expect(rangedCards.map((c) => c.dataset.enemyId)).toEqual([
+        'crow_flock',
+        'paper_kite',
+        'folding_fan',
+      ]);
+
+      // 切换灯阶至「灯阶 7–9 · 高灯变招」并验证保留 body.scrollTop 与折扇傀移速实时换算（82 -> 90）
+      body.scrollTop = 420;
+      const highLampBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.bossLampBand === 'high_lamp',
+      )[0]!;
+      highLampBtn.dispatch('click');
+      expect(body.scrollTop).toBe(420);
+      const fanCardHigh = root.findAll(
+        (e) => e.classList.contains('iw-codex-enemy-card') && e.dataset.enemyId === 'folding_fan',
+      )[0]!;
+      expect(fanCardHigh.collectText()).toContain('90');
+      expect(fanCardHigh.findAll((e) => e.classList.contains('is-scaled')).length).toBeGreaterThan(0);
+
+      // 切回全部 -> 恢复全 10 种，且零英文枚举泄漏
+      codexUI.setEnemyRoleFilter('all');
+      expect(root.findAll((e) => e.classList.contains('iw-codex-enemy-card'))).toHaveLength(10);
+      expect(body.collectText()).not.toMatch(
+        /\b(ink_frog|folding_fan|melee_rush|ranged_air|special_support|undefined|null|NaN)\b/i,
+      );
+    } finally {
+      codexUI.destroy();
+    }
   });
 });
