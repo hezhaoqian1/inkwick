@@ -205,6 +205,16 @@ const CROW_CHARGE_SEC = 0.85;
 const CROW_CHARGE_SPEED_MULT = 2.15;
 const CROW_COOLDOWN_SEC = 1.1;
 
+const INK_FROG_TRIGGER_RANGE = 275;
+const INK_FROG_TELEGRAPH_SEC = 0.62;
+const INK_FROG_LEAP_SEC = 0.28;
+const INK_FROG_LEAP_SPEED_MULT = 3.25;
+const INK_FROG_COOLDOWN_SEC = 0.78;
+
+const FOLDING_FAN_TELEGRAPH_SEC = 0.7;
+const FOLDING_FAN_COOLDOWN_SEC = 3.2;
+const FOLDING_FAN_SPREAD_RAD = 0.28;
+
 const INKSTONE_SLAM_TRIGGER_RANGE = 190;
 const INKSTONE_SLAM_TELEGRAPH_SEC = 0.85;
 const INKSTONE_SLAM_RADIUS = 135;
@@ -2086,6 +2096,10 @@ export class CombatSim {
       initialAiTimer = this.rng.nextFloat(1.0, 1.7) * cdMult;
     } else if (kind === 'crow_flock') {
       initialAiTimer = 0.2 * cdMult;
+    } else if (kind === 'ink_frog') {
+      initialAiTimer = this.rng.nextFloat(0.45, 0.95) * cdMult;
+    } else if (kind === 'folding_fan') {
+      initialAiTimer = this.rng.nextFloat(1.3, 2.1) * kiteDelayScale * cdMult;
     }
 
     const eliteDmgMult = elite && this.night > 1 ? 1.25 : 1.0;
@@ -6618,7 +6632,9 @@ export class CombatSim {
         const slowFactor = e.slowTimer > 0 ? e.slowFactor : 1.0;
         const hasteFactor = e.hasteTimer > 0 ? WATCHMAN_HASTE_SPEED_MULT : 1.0;
         const terrainMult = getTerrainMoveSpeedMult(e.x, e.y, this.arena, {
-          isFlying: isFlyingEnemyKind(e.kind),
+          isFlying:
+            isFlyingEnemyKind(e.kind) ||
+            (e.kind === 'ink_frog' && e.aiState === 'charge'),
           isBoss: e.isBoss === true,
         });
         const effSpeed = e.speed * slowFactor * hasteFactor * terrainMult;
@@ -6954,6 +6970,145 @@ export class CombatSim {
             break;
           }
 
+          case 'ink_frog': {
+            // Ink Frog (墨蛙): rhythmic stalk -> 0.62s crouch telegraph -> 0.28s locked amphibious leap -> 0.78s recovery
+            if (e.aiState === 'telegraph') {
+              moveVx = e.chargeDirX * effSpeed * 0.08;
+              moveVy = e.chargeDirY * effSpeed * 0.08;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                e.aiState = 'charge';
+                e.aiTimer = INK_FROG_LEAP_SEC;
+              }
+            } else if (e.aiState === 'charge') {
+              const leapSpeed = effSpeed * INK_FROG_LEAP_SPEED_MULT;
+              moveVx = e.chargeDirX * leapSpeed;
+              moveVy = e.chargeDirY * leapSpeed;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              const nextX = e.x + moveVx * dt;
+              const nextY = e.y + moveVy * dt;
+              const hitWall =
+                nextX <= minWall + e.radius + 1 ||
+                nextX >= maxWallX - e.radius - 1 ||
+                nextY <= minWall + e.radius + 1 ||
+                nextY >= maxWallY - e.radius - 1;
+              const hitObstacle =
+                hitsBlockingObstacle(nextX, nextY, e.radius, this.arena) !== null;
+              if (e.aiTimer === 0 || hitWall || hitObstacle) {
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
+                e.aiState = 'cooldown';
+                e.aiTimer = INK_FROG_COOLDOWN_SEC * cdMult;
+              }
+            } else if (e.aiState === 'cooldown') {
+              e.facingAngle = angleToPlayer;
+              moveVx = dirToPlayerX * effSpeed * 0.22;
+              moveVy = dirToPlayerY * effSpeed * 0.22;
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
+                e.aiState = 'chase';
+                e.aiTimer = 0.35 * cdMult;
+              }
+            } else {
+              e.facingAngle = angleToPlayer;
+              if (distToPlayer > 1e-4) {
+                moveVx = dirToPlayerX * effSpeed;
+                moveVy = dirToPlayerY * effSpeed;
+              }
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              }
+              if (
+                e.aiTimer === 0 &&
+                distToPlayer <= INK_FROG_TRIGGER_RANGE &&
+                distToPlayer >= 48
+              ) {
+                e.aiState = 'telegraph';
+                e.aiTimer = INK_FROG_TELEGRAPH_SEC;
+                e.chargeDirX = dirToPlayerX;
+                e.chargeDirY = dirToPlayerY;
+                e.facingAngle = angleToPlayer;
+              }
+            }
+            break;
+          }
+
+          case 'folding_fan': {
+            // Folding Fan Puppet (折扇傀): arc-strafe at mid-range -> 0.70s open-fan windup -> 3-dart spread fan
+            if (e.aiState === 'telegraph') {
+              moveVx = dirToPlayerX * effSpeed * 0.12;
+              moveVy = dirToPlayerY * effSpeed * 0.12;
+              // Track during first 55% of windup, then lock aim cleanly for final 45% dodge window
+              if (e.aiTimer > FOLDING_FAN_TELEGRAPH_SEC * 0.45) {
+                e.chargeDirX = dirToPlayerX;
+                e.chargeDirY = dirToPlayerY;
+                e.facingAngle = angleToPlayer;
+              }
+              e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              if (e.aiTimer === 0) {
+                const bulletSpeed = Math.min(255, 190 + Math.max(0, this.night - 1) * 4.5);
+                const dmg = Math.max(4, Math.round(e.contactDamage * 0.65));
+                const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
+                const shotCount = e.elite && this.night >= 4 ? 5 : 3;
+                const spreadStep = shotCount >= 5 ? 0.22 : FOLDING_FAN_SPREAD_RAD;
+                for (let s = 0; s < shotCount; s++) {
+                  const a = baseAim + (s - (shotCount - 1) * 0.5) * spreadStep;
+                  const sx = Math.cos(a);
+                  const sy = Math.sin(a);
+                  this.spawnProjectile({
+                    owner: 'enemy',
+                    x: e.x + sx * (e.radius + 5),
+                    y: e.y + sy * (e.radius + 5),
+                    vx: sx * bulletSpeed,
+                    vy: sy * bulletSpeed,
+                    radius: 6.5,
+                    damage: dmg,
+                    pierceLeft: 0,
+                    bouncesLeft: 0,
+                    lifetime: 1.9,
+                    maxLifetime: 1.9,
+                    knockback: 0,
+                    critChance: 0,
+                    critMult: 1,
+                  });
+                }
+                const cdMult =
+                  e.affixes.length > 0 && e.affixes.includes('swift') ? 0.75 : 1.0;
+                const fanCd =
+                  this.night <= 2
+                    ? FOLDING_FAN_COOLDOWN_SEC
+                    : Math.max(2.35, FOLDING_FAN_COOLDOWN_SEC - (this.night - 2) * 0.05);
+                e.aiState = 'chase';
+                e.aiTimer = fanCd * cdMult;
+              }
+            } else {
+              e.facingAngle = angleToPlayer;
+              const orbitDir = e.id % 2 === 0 ? 1 : -1;
+              if (distToPlayer > 330) {
+                moveVx = dirToPlayerX * effSpeed * 0.88 - dirToPlayerY * effSpeed * 0.35 * orbitDir;
+                moveVy = dirToPlayerY * effSpeed * 0.88 + dirToPlayerX * effSpeed * 0.35 * orbitDir;
+              } else if (distToPlayer < 215) {
+                moveVx = -dirToPlayerX * effSpeed * 0.7 - dirToPlayerY * effSpeed * 0.45 * orbitDir;
+                moveVy = -dirToPlayerY * effSpeed * 0.7 + dirToPlayerX * effSpeed * 0.45 * orbitDir;
+              } else {
+                moveVx = -dirToPlayerY * effSpeed * 0.58 * orbitDir;
+                moveVy = dirToPlayerX * effSpeed * 0.58 * orbitDir;
+              }
+              if (e.aiTimer > 0) {
+                e.aiTimer = tickDownTimer(e.aiTimer, dt);
+              }
+              if (e.aiTimer === 0 && distToPlayer <= 420) {
+                e.aiState = 'telegraph';
+                e.aiTimer = FOLDING_FAN_TELEGRAPH_SEC;
+                e.chargeDirX = dirToPlayerX;
+                e.chargeDirY = dirToPlayerY;
+              }
+            }
+            break;
+          }
+
           default: {
             // ink_spirit & talisman_doll: direct relentless pursuit
             e.facingAngle = angleToPlayer;
@@ -7002,7 +7157,7 @@ export class CombatSim {
           ? 15
           : isFrozen
             ? 45
-            : e.kind === 'crow_flock' && e.aiState === 'charge'
+            : (e.kind === 'crow_flock' || e.kind === 'ink_frog') && e.aiState === 'charge'
               ? 55
               : 135;
         e.vx = moveVx + sepX * sepStrength + e.knockVx;

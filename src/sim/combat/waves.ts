@@ -64,13 +64,13 @@ const NIGHT_WAVE_SPEC_CACHE: Array<NightWaveSpec | undefined> = new Array(
 );
 
 /**
- * Deterministic 20-night progressive Wave Director spec (M1.2c difficulty calibration):
- * - Night 1: friendly onboarding (ink_spirit + late-half 3-crow V-packs)
- * - Night 2: + paper_kite crossfire ramp
+ * Deterministic 20-night progressive Wave Director spec (10-species calibration):
+ * - Night 1: friendly onboarding (0-35% ink_spirit -> ink_frog crouch-leap -> late 3-crow V-packs)
+ * - Night 2: + paper_kite crossfire & folding_fan 3-dart spread ramp
  * - Night 3: + talisman_doll & lantern_ghost (impatient spam starts bleeding out!)
  * - Night 4: + shadow_umbrella & steady elites (punishes unfocused low-tier single-target spam)
  * - Night 5: + inkstone_golem (patient builds begin feeling genuine survival pressure)
- * - Night 6: + night_watchman haste packs (full 8-species roster before Boss Night 7!)
+ * - Night 6: + night_watchman haste packs (full 10-species roster before Boss Night 7!)
  * - Nights 7 / 14 / 20: Boss Nights with high-HP barrage-firing Elite Vanguard Commanders
  * - Nights 8–20: tight spawn cadence, dual-affix elites & horde scaling capped <= MAX_ACTIVE_ENEMIES (500)
  */
@@ -104,10 +104,11 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   let maxAffixes = 0;
 
   if (night === 1) {
-    // Keep Night 1 welcoming and faithful to M0/M1 onboarding baseline
+    // Welcoming Night 1: pure ink_spirit opening (0-35%) -> ink_frog crouch-leap -> late 3-crow V-packs
     pool.push(
-      { kind: 'ink_spirit', weight: 82 },
-      { kind: 'crow_flock', weight: 18, minProgress: 0.45 },
+      { kind: 'ink_spirit', weight: 70 },
+      { kind: 'ink_frog', weight: 15, minProgress: 0.35 },
+      { kind: 'crow_flock', weight: 15, minProgress: 0.45 },
     );
     spawnIntervalStart = 1.1;
     spawnIntervalEnd = 0.5;
@@ -116,12 +117,13 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   } else if (night === 2) {
     // Segmented Night 2 onboarding-to-combat curve (45s):
     // 0%–22% (0–9.9s): ink_spirit-only opening window (1/batch through p <= 0.15) for n2_cast -> n2_feedback
-    // 22%–32% (9.9–14.4s): paper_kite ranged crossfire joins to reward spell AoE clearing
-    // 32%–100% (14.4–45s): 3-crow V-formations join with monotonic N1 < N2 < N3 cadence & capped 88 active enemies
+    // 22%–32%: paper_kite & ink_frog enter; 32%+: crow_flock 3-packs; 42%+: folding_fan 3-dart spread puppet
     pool.push(
-      { kind: 'ink_spirit', weight: 56 },
-      { kind: 'paper_kite', weight: 24, minProgress: 0.22 },
-      { kind: 'crow_flock', weight: 20, minProgress: 0.32 },
+      { kind: 'ink_spirit', weight: 52 },
+      { kind: 'paper_kite', weight: 14, minProgress: 0.22 },
+      { kind: 'ink_frog', weight: 12, minProgress: 0.26 },
+      { kind: 'crow_flock', weight: 12, minProgress: 0.32 },
+      { kind: 'folding_fan', weight: 10, minProgress: 0.42 },
     );
     spawnIntervalStart = 0.88;
     spawnIntervalEnd = 0.38;
@@ -130,15 +132,17 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxActiveEnemies = 88;
   } else if (night === 3) {
     // Segmented Night 2->3 newcomer transition (46s):
-    // 0%–18% (0–8.28s): ink_spirit + paper_kite + talisman_doll opener
-    // 18%–24% (8.28–11.04s): crow_flock joins while lantern_ghost stays gated past 10.5s n3_wicks window
-    // 24%–100% (11.04–46s): lantern_ghost joins with 124 active enemy cap bridging Night 2 (88) -> Night 4 (184)
+    // 0%–18%: ink_spirit + paper_kite + talisman_doll + ink_frog opener
+    // 18%–24%: crow_flock & folding_fan join while lantern_ghost stays gated past 10.5s n3_wicks window
+    // 24%–100%: lantern_ghost joins with 124 active enemy cap bridging Night 2 (88) -> Night 4 (152)
     pool.push(
-      { kind: 'ink_spirit', weight: 22 },
-      { kind: 'paper_kite', weight: 22 },
-      { kind: 'talisman_doll', weight: 18 },
-      { kind: 'crow_flock', weight: 18, minProgress: 0.18 },
-      { kind: 'lantern_ghost', weight: 20, minProgress: 0.24 },
+      { kind: 'ink_spirit', weight: 25 },
+      { kind: 'paper_kite', weight: 12 },
+      { kind: 'talisman_doll', weight: 15 },
+      { kind: 'ink_frog', weight: 11 },
+      { kind: 'folding_fan', weight: 9, minProgress: 0.18 },
+      { kind: 'crow_flock', weight: 12, minProgress: 0.18 },
+      { kind: 'lantern_ghost', weight: 16, minProgress: 0.24 },
     );
     spawnIntervalStart = 0.72;
     spawnIntervalEnd = 0.26;
@@ -148,12 +152,14 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   } else if (night === 4) {
     // Smooth bridge from N3 (124 cap / 0% elites) into mid-game without an abrupt damage cliff
     pool.push(
-      { kind: 'ink_spirit', weight: 19 },
-      { kind: 'paper_kite', weight: 18 },
-      { kind: 'lantern_ghost', weight: 16, minProgress: 0.12 },
-      { kind: 'talisman_doll', weight: 15 },
-      { kind: 'shadow_umbrella', weight: 16 },
-      { kind: 'crow_flock', weight: 16 },
+      { kind: 'ink_spirit', weight: 20 },
+      { kind: 'paper_kite', weight: 10 },
+      { kind: 'ink_frog', weight: 10 },
+      { kind: 'folding_fan', weight: 8 },
+      { kind: 'lantern_ghost', weight: 14, minProgress: 0.12 },
+      { kind: 'talisman_doll', weight: 12 },
+      { kind: 'shadow_umbrella', weight: 14 },
+      { kind: 'crow_flock', weight: 12 },
     );
     spawnIntervalStart = 0.64;
     spawnIntervalEnd = 0.24;
@@ -166,12 +172,14 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     // Introduce inkstone_golem cleanly while deferring the 3-5 pack jump to Night 6
     pool.push(
       { kind: 'ink_spirit', weight: 18 },
-      { kind: 'paper_kite', weight: 16 },
-      { kind: 'lantern_ghost', weight: 14, minProgress: 0.08 },
-      { kind: 'talisman_doll', weight: 14 },
-      { kind: 'shadow_umbrella', weight: 15 },
+      { kind: 'paper_kite', weight: 9 },
+      { kind: 'ink_frog', weight: 9 },
+      { kind: 'folding_fan', weight: 8 },
+      { kind: 'lantern_ghost', weight: 12, minProgress: 0.08 },
+      { kind: 'talisman_doll', weight: 11 },
+      { kind: 'shadow_umbrella', weight: 12 },
       { kind: 'inkstone_golem', weight: 11, minProgress: 0.15 },
-      { kind: 'crow_flock', weight: 12 },
+      { kind: 'crow_flock', weight: 10 },
     );
     spawnIntervalStart = 0.58;
     spawnIntervalEnd = 0.22;
@@ -181,16 +189,18 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxAffixes = 1;
     maxActiveEnemies = 184;
   } else if (night === 6) {
-    // Full 8-species roster debuts before Night 7 Boss with measured watchman ramp
+    // Full 10-species roster debuts before Night 7 Boss with measured watchman ramp
     pool.push(
       { kind: 'ink_spirit', weight: 16 },
-      { kind: 'paper_kite', weight: 13 },
-      { kind: 'talisman_doll', weight: 12 },
-      { kind: 'lantern_ghost', weight: 13 },
-      { kind: 'shadow_umbrella', weight: 13 },
-      { kind: 'inkstone_golem', weight: 11 },
-      { kind: 'night_watchman', weight: 10, minProgress: 0.15 },
-      { kind: 'crow_flock', weight: 12 },
+      { kind: 'paper_kite', weight: 8 },
+      { kind: 'ink_frog', weight: 8 },
+      { kind: 'folding_fan', weight: 8 },
+      { kind: 'talisman_doll', weight: 10 },
+      { kind: 'lantern_ghost', weight: 11 },
+      { kind: 'shadow_umbrella', weight: 11 },
+      { kind: 'inkstone_golem', weight: 10 },
+      { kind: 'night_watchman', weight: 9, minProgress: 0.15 },
+      { kind: 'crow_flock', weight: 9 },
     );
     spawnIntervalStart = 0.53;
     spawnIntervalEnd = 0.21;
@@ -200,12 +210,14 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxAffixes = 1;
     maxActiveEnemies = 212;
   } else if (night === 7) {
-    // Night 7 dedicated Boss Fight (纸面判官): gentle thematic escort waves maintain combat cadence
+    // Night 7 dedicated Boss Fight (纸面判官): gentle thematic escort waves (incl. folding_fan & ink_frog)
     pool.push(
-      { kind: 'ink_spirit', weight: 36 },
-      { kind: 'paper_kite', weight: 24 },
-      { kind: 'talisman_doll', weight: 24 },
-      { kind: 'crow_flock', weight: 16 },
+      { kind: 'ink_spirit', weight: 30 },
+      { kind: 'paper_kite', weight: 16 },
+      { kind: 'folding_fan', weight: 14 },
+      { kind: 'talisman_doll', weight: 18 },
+      { kind: 'ink_frog', weight: 12 },
+      { kind: 'crow_flock', weight: 10 },
     );
     spawnIntervalStart = 2.6;
     spawnIntervalEnd = 1.65;
@@ -247,17 +259,19 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
     maxAffixes = 2;
     maxActiveEnemies = 36;
   } else {
-    // Nights 6..20: full 8-species tactical war with playable, kiteable late-game pressure
+    // Nights 8..19: full 10-species tactical war with playable, kiteable late-game pressure
     const lateShift = clamp((night - 6) / 14, 0, 1);
     pool.push(
-      { kind: 'ink_spirit', weight: Math.round(14 - lateShift * 6) },
-      { kind: 'paper_kite', weight: Math.round(13 + lateShift * 2) },
-      { kind: 'talisman_doll', weight: 12 },
-      { kind: 'lantern_ghost', weight: Math.round(14 + lateShift * 2) },
-      { kind: 'shadow_umbrella', weight: Math.round(13 + lateShift * 2) },
-      { kind: 'inkstone_golem', weight: Math.round(11 + lateShift * 4) },
-      { kind: 'night_watchman', weight: Math.round(11 + lateShift * 2) },
-      { kind: 'crow_flock', weight: Math.round(12 - lateShift * 2) },
+      { kind: 'ink_spirit', weight: Math.round(15 - lateShift * 4) },
+      { kind: 'paper_kite', weight: Math.round(8 + lateShift * 1) },
+      { kind: 'ink_frog', weight: Math.round(8 - lateShift * 2) },
+      { kind: 'folding_fan', weight: Math.round(8 + lateShift * 1) },
+      { kind: 'talisman_doll', weight: 10 },
+      { kind: 'lantern_ghost', weight: Math.round(12 + lateShift * 2) },
+      { kind: 'shadow_umbrella', weight: Math.round(11 + lateShift * 1) },
+      { kind: 'inkstone_golem', weight: Math.round(9 + lateShift * 3) },
+      { kind: 'night_watchman', weight: Math.round(9 + lateShift * 2) },
+      { kind: 'crow_flock', weight: Math.round(10 - lateShift * 2) },
     );
 
     spawnIntervalStart = Math.max(0.3, 0.5 - lateShift * 0.2);

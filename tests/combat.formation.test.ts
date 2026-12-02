@@ -813,12 +813,12 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
   });
 
   it('wires CombatSim Ink Array lifecycle (dash/walk stakes, high_card preserve, made-hand detonate, Boss 35% shared cap, and zero drift on existing 6 walkers)', () => {
-    // 1) Zero-drift check on existing 6 walkers (exact pre-change N7 stateHashes!)
+    // 1) Zero-drift check on existing 6 walkers (exact 10-species N7 stateHashes!)
     const expectedN7Hashes: ReadonlyArray<readonly [import('../src/sim/contracts').WalkerId, number]> = [
       ['lantern_bearer', 3361683747],
-      ['book_burner', 1069154428],
+      ['book_burner', 2756059078],
       ['frost_wanderer', 19990754],
-      ['thunder_disciple', 613051239],
+      ['thunder_disciple', 4206466341],
       ['faceless_actor', 2014611766],
       ['gambler', 2652177792],
     ];

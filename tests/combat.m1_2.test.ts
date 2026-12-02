@@ -1012,11 +1012,13 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     }
   });
 
-  it('progressively unlocks all 8 enemy species by Night 6 and flags Boss Nights 7, 14, 20 with Vanguards', () => {
+  it('progressively unlocks all 10 enemy species by Night 6 and flags Boss Nights 7, 14, 20 with Vanguards', () => {
     const allExpected: EnemyId[] = [
       'ink_spirit',
+      'ink_frog',
       'crow_flock',
       'paper_kite',
+      'folding_fan',
       'talisman_doll',
       'lantern_ghost',
       'shadow_umbrella',
@@ -1027,8 +1029,9 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     const poolAt = (n: number) =>
       new Set(getNightWaveSpec(n).enemyPool.map((e) => e.kind));
 
-    expect(poolAt(1)).toEqual(new Set(['ink_spirit', 'crow_flock']));
+    expect(poolAt(1)).toEqual(new Set(['ink_spirit', 'ink_frog', 'crow_flock']));
     expect(poolAt(2).has('paper_kite')).toBe(true);
+    expect(poolAt(2).has('folding_fan')).toBe(true);
     expect(poolAt(3).has('talisman_doll')).toBe(true);
     expect(poolAt(3).has('lantern_ghost')).toBe(true);
     expect(poolAt(4).has('shadow_umbrella')).toBe(true);
@@ -1036,7 +1039,7 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(poolAt(5).has('inkstone_golem')).toBe(true);
 
     const night6Pool = poolAt(6);
-    expect(night6Pool.size).toBe(8);
+    expect(night6Pool.size).toBe(10);
     for (const id of allExpected) {
       expect(night6Pool.has(id)).toBe(true);
     }
@@ -1114,7 +1117,9 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
         expect(batch!.count).toBe(3);
       }
     }
-    expect(lateKinds).toEqual(new Set(['ink_spirit', 'paper_kite', 'crow_flock']));
+    expect(lateKinds).toEqual(
+      new Set(['ink_spirit', 'paper_kite', 'ink_frog', 'crow_flock', 'folding_fan']),
+    );
     expect(crowBatches).toBeGreaterThan(5);
   });
 
@@ -1142,7 +1147,7 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(weightSum).toBe(100);
     expect(0.24 * spec3.durationSec).toBeGreaterThanOrEqual(10.5);
 
-    // Segment 1 (0%–18%): ink_spirit / paper_kite / talisman_doll only (NO crow_flock, NO lantern_ghost)
+    // Segment 1 (0%–18%): ink_spirit / paper_kite / talisman_doll / ink_frog only (NO crow_flock, NO folding_fan, NO lantern_ghost)
     const rngEarly = new SeededRng('m12-n3-early');
     const earlyKinds = new Set<EnemyId>();
     for (let i = 0; i < 160; i++) {
@@ -1152,8 +1157,11 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
       earlyKinds.add(batch!.kind);
     }
     expect(earlyKinds.has('crow_flock')).toBe(false);
+    expect(earlyKinds.has('folding_fan')).toBe(false);
     expect(earlyKinds.has('lantern_ghost')).toBe(false);
-    expect(earlyKinds).toEqual(new Set(['ink_spirit', 'paper_kite', 'talisman_doll']));
+    expect(earlyKinds).toEqual(
+      new Set(['ink_spirit', 'paper_kite', 'talisman_doll', 'ink_frog']),
+    );
 
     // Segment 2 (18%–24%): crow_flock enters while lantern_ghost stays gated out
     const rngMid = new SeededRng('m12-n3-mid');
@@ -1167,7 +1175,7 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(midKinds.has('crow_flock')).toBe(true);
     expect(midKinds.has('lantern_ghost')).toBe(false);
 
-    // Segment 3 (>= 24%): lantern_ghost joins the full 5-species Night 3 roster
+    // Segment 3 (>= 24%): lantern_ghost joins the full 7-species Night 3 roster
     const rngLate = new SeededRng('m12-n3-late');
     const lateKinds = new Set<EnemyId>();
     for (let i = 0; i < 200; i++) {
@@ -1182,7 +1190,9 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
         'ink_spirit',
         'paper_kite',
         'talisman_doll',
+        'ink_frog',
         'crow_flock',
+        'folding_fan',
         'lantern_ghost',
       ]),
     );
