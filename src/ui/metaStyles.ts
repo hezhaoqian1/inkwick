@@ -537,10 +537,48 @@ const INKWICK_META_UI_CSS = `
   flex-direction: column;
   gap: 5px;
 }
+.iw-unlock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-unlock-toggle-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .iw-unlock-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+.iw-unlock-list.is-compact {
+  gap: 4px 6px;
+}
+.iw-unlock-list.is-compact .iw-unlock-item {
+  padding: 4px 7px;
+}
+.iw-result-scroll-hint {
+  align-self: center;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 12px;
+  margin-top: -2px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 179, 91, 0.5);
+  background: rgba(242, 179, 91, 0.14);
+  color: #F8DCA3;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.iw-result-scroll-hint:hover {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: ${UI_THEME.lanternWarm};
 }
 .iw-unlock-item {
   padding: 5px 8px;
