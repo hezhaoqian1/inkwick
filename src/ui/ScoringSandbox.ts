@@ -1,11 +1,14 @@
 import {
   DUAL_SECT_SHOP_CONFIG,
+  DUAL_SECT_WICKS,
   ELEMENT_META,
+  EXCLUSIVE_WICKS,
   FUSION_META,
   HAND_BASE_STATS,
   M1_WICKS,
   SECTS,
   WALKERS,
+  WALKERS_BY_ID,
   WAX_SEALS,
   WICKS,
   WICKS_BY_ID,
@@ -14,6 +17,23 @@ import { createInitialDeck } from '../sim/cards/deck';
 import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
 import { scoreHand } from '../sim/cards/scoring';
 import type { ScoringResult, WickDefinition } from '../sim/cards/types';
+import {
+  DEFAULT_FORMATION_CONFIG,
+  INK_SEA_LORD_MAX_HP,
+  INK_SEA_LORD_NAME_ZH,
+  INK_SEA_LORD_NIGHT,
+  INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
+  PAPER_JUDGE_MAX_HP,
+  PAPER_JUDGE_NAME_ZH,
+  PAPER_JUDGE_NIGHT,
+  PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
+  THOUSAND_LANTERNS_MAX_HP,
+  THOUSAND_LANTERNS_NAME_ZH,
+  THOUSAND_LANTERNS_NIGHT,
+  THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+  computeFormationDetonateDamageMult,
+  shouldHandDetonateFormation,
+} from '../sim/combat';
 import {
   ELEMENTS,
   MAX_CAST_CARDS,
@@ -32,8 +52,173 @@ import { WickBarUI } from './WickBarUI';
 import { createEl, getSectColor, injectInkwickStyles } from './styles';
 import { formatScoreStepBadge, formatScoreStepLabel } from './viewModels';
 
-type CatalogFilterTab = 'm1' | 'all' | 'dual';
+type CatalogFilterTab = 'm1' | 'all' | 'dual' | 'exclusive';
 type SectFilter = 'all' | SectType;
+
+/** 对齐 CombatSim.ts (`SPELL_SCORE_DAMAGE_SCALE = 0.55`) 的实战法术伤害折算系数 */
+export const SANDBOX_SPELL_SCORE_DAMAGE_SCALE = 0.55;
+
+export interface SandboxBossCapInfo {
+  readonly night: number;
+  readonly bossName: string;
+  readonly bossMaxHp: number;
+  readonly capFrac: number;
+  readonly singleCastCap: number;
+  readonly effectiveBurstDamage: number;
+  readonly capped: boolean;
+}
+
+export interface SandboxFormationPreview {
+  readonly activeNodes: number;
+  readonly enemiesInside: number;
+  readonly willDetonate: boolean;
+  readonly baseDetonateMult: number;
+  readonly bonusDetonateMult: number;
+  readonly totalDetonateMult: number;
+  readonly echoDamage: number;
+  readonly keepNodesOnDetonate: number;
+}
+
+export interface SandboxCombatPreview {
+  readonly spellCoefficient: number;
+  readonly triggers: number;
+  readonly singleTriggerDamage: number;
+  readonly mainCastTotalDamage: number;
+  readonly totalBurstDamage: number;
+  readonly formation: SandboxFormationPreview | null;
+  readonly bossCap: SandboxBossCapInfo | null;
+}
+
+export interface SandboxCombatPreviewOptions {
+  readonly walkerId: WalkerId;
+  readonly nightNumber: number;
+  readonly activeFormationNodes?: number;
+  readonly enemiesInsideFormation?: number;
+  readonly spellCoefficient?: number;
+}
+
+interface SandboxBossSpec {
+  readonly night: number;
+  readonly name: string;
+  readonly maxHp: number;
+  readonly capFrac: number;
+}
+
+const SANDBOX_BOSS_SPECS: Readonly<Record<number, SandboxBossSpec>> = {
+  [PAPER_JUDGE_NIGHT]: {
+    night: PAPER_JUDGE_NIGHT,
+    name: PAPER_JUDGE_NAME_ZH,
+    maxHp: PAPER_JUDGE_MAX_HP,
+    capFrac: PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
+  },
+  [THOUSAND_LANTERNS_NIGHT]: {
+    night: THOUSAND_LANTERNS_NIGHT,
+    name: THOUSAND_LANTERNS_NAME_ZH,
+    maxHp: THOUSAND_LANTERNS_MAX_HP,
+    capFrac: THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+  },
+  [INK_SEA_LORD_NIGHT]: {
+    night: INK_SEA_LORD_NIGHT,
+    name: INK_SEA_LORD_NAME_ZH,
+    maxHp: INK_SEA_LORD_MAX_HP,
+    capFrac: INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
+  },
+};
+
+/**
+ * 纯函数实战伤害与首领单发上限预估（100% 单源对齐 `CombatSim.ts` 与 `formation.ts`）：
+ * - 单次触发实战法术伤害 = `finalScore * 0.55 * spellCoefficient`（100% 伤害倍率基线）；
+ * - 阵图师引阵回响每手施法仅触发一次（不随连放 `extraCasts` 复乘），散牌不引阵以保桩；
+ * - 灯魇夜（第 7 / 14 / 20 夜）按灯阶 1 基线血量 × `0.35` 展示单次施法（含连放与引阵）共享上限。
+ */
+export function computeSandboxCombatPreview(
+  result: ScoringResult,
+  options: SandboxCombatPreviewOptions,
+): SandboxCombatPreview {
+  const spellCoefficient =
+    options.spellCoefficient !== undefined && Number.isFinite(options.spellCoefficient)
+      ? Math.max(0, options.spellCoefficient)
+      : result.fusionType !== null
+        ? FUSION_META[result.fusionType].spellMultiplier
+        : ELEMENT_META[result.primaryElement].spellMultiplier;
+
+  const rawBaseDamage = Math.max(
+    0,
+    result.finalScore * SANDBOX_SPELL_SCORE_DAMAGE_SCALE * spellCoefficient,
+  );
+  const triggers = 1 + Math.max(0, Math.floor(result.extraCasts));
+  const singleTriggerDamage = Math.round(rawBaseDamage);
+  const mainCastTotalDamage = singleTriggerDamage * triggers;
+
+  let formation: SandboxFormationPreview | null = null;
+  let echoDamage = 0;
+
+  if (options.walkerId === 'formation_master') {
+    const rawNodes = options.activeFormationNodes ?? 0;
+    const activeNodes = Number.isFinite(rawNodes)
+      ? Math.max(0, Math.min(DEFAULT_FORMATION_CONFIG.maxNodes, Math.floor(rawNodes)))
+      : 0;
+    const rawEnemies = options.enemiesInsideFormation ?? 0;
+    const enemiesInside = Number.isFinite(rawEnemies) ? Math.max(0, Math.floor(rawEnemies)) : 0;
+    const willDetonate = activeNodes > 0 && shouldHandDetonateFormation(result.handType);
+    const rawBonusMult = result.spellModifiers.formationDetonateBonusMult ?? 0;
+    const bonusDetonateMult =
+      willDetonate && Number.isFinite(rawBonusMult) && rawBonusMult > 0 ? rawBonusMult : 0;
+    const baseDetonateMult = willDetonate
+      ? computeFormationDetonateDamageMult(activeNodes, 0, DEFAULT_FORMATION_CONFIG)
+      : 0;
+    const totalDetonateMult = willDetonate
+      ? computeFormationDetonateDamageMult(activeNodes, bonusDetonateMult, DEFAULT_FORMATION_CONFIG)
+      : 0;
+    echoDamage =
+      willDetonate && totalDetonateMult > 0 ? Math.round(rawBaseDamage * totalDetonateMult) : 0;
+
+    const fullFormation = activeNodes >= Math.max(2, Math.floor(DEFAULT_FORMATION_CONFIG.maxNodes));
+    const rawKeep = result.spellModifiers.formationKeepNodes ?? 0;
+    const keepNodesOnDetonate =
+      willDetonate && fullFormation && Number.isFinite(rawKeep) && rawKeep > 0
+        ? Math.min(Math.floor(rawKeep), activeNodes - 1)
+        : 0;
+
+    formation = {
+      activeNodes,
+      enemiesInside,
+      willDetonate,
+      baseDetonateMult,
+      bonusDetonateMult,
+      totalDetonateMult,
+      echoDamage,
+      keepNodesOnDetonate,
+    };
+  }
+
+  const totalBurstDamage = mainCastTotalDamage + echoDamage;
+  const bossSpec = SANDBOX_BOSS_SPECS[Math.floor(options.nightNumber)];
+  const bossCap: SandboxBossCapInfo | null = bossSpec
+    ? (() => {
+        const singleCastCap = Math.max(1, Math.floor(bossSpec.maxHp * bossSpec.capFrac));
+        return {
+          night: bossSpec.night,
+          bossName: bossSpec.name,
+          bossMaxHp: bossSpec.maxHp,
+          capFrac: bossSpec.capFrac,
+          singleCastCap,
+          effectiveBurstDamage: Math.min(totalBurstDamage, singleCastCap),
+          capped: totalBurstDamage > singleCastCap,
+        };
+      })()
+    : null;
+
+  return {
+    spellCoefficient,
+    triggers,
+    singleTriggerDamage,
+    mainCastTotalDamage,
+    totalBurstDamage,
+    formation,
+    bossCap,
+  };
+}
 
 export interface ScoringSandboxCallbacks {
   readonly onClose?: () => void;
@@ -53,12 +238,14 @@ interface SandboxPreset {
   readonly burnedThisNight?: number;
   readonly dashesRecently?: number;
   readonly missingHpPct?: number;
+  readonly activeFormationNodes?: number;
+  readonly enemiesInsideFormation?: number;
   readonly night?: number;
 }
 
 const SANDBOX_PRESETS: readonly SandboxPreset[] = [
   {
-    label: 'M1 对子爆发',
+    label: '对子爆发',
     cards: [
       { id: 'sb_1', element: 'ember', rank: 7, seal: 'cinnabar' },
       { id: 'sb_2', element: 'ember', rank: 7, seal: 'gold_wax' },
@@ -122,6 +309,28 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     thunderChains: 5,
     night: 12,
   },
+  {
+    label: '阵图师 · 三才引阵',
+    walkerId: 'formation_master',
+    cards: [
+      { id: 'sb_1', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'sb_2', element: 'frost', rank: 4, seal: 'gold_wax' },
+      { id: 'sb_3', element: 'frost', rank: 6, seal: 'cinnabar' },
+      { id: 'sb_4', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'sb_5', element: 'frost', rank: 10, seal: 'glaze' },
+    ],
+    wicks: [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_array_stake', sect: 'misc', stacks: 0 },
+      { id: 'wick_trigram_core', sect: 'misc', stacks: 0 },
+      { id: 'wick_bagua_lantern', sect: 'misc', stacks: 4 },
+    ],
+    handLevel: 3,
+    heldFrostCount: 1,
+    activeFormationNodes: 3,
+    enemiesInsideFormation: 6,
+    night: 14,
+  },
 ];
 
 const SEAL_OPTIONS: readonly { readonly id: WaxSealType; readonly label: string }[] = [
@@ -182,6 +391,10 @@ export class ScoringSandbox {
   private catalogGridEl: HTMLDivElement | null = null;
   private summaryEl: HTMLDivElement | null = null;
   private logBodyEl: HTMLTableSectionElement | null = null;
+  private formationNodesFieldEl: HTMLLabelElement | null = null;
+  private formationEnemiesFieldEl: HTMLLabelElement | null = null;
+  private formationNodesInputEl: HTMLInputElement | null = null;
+  private formationEnemiesInputEl: HTMLInputElement | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private wickBar = new WickBarUI({
@@ -200,11 +413,14 @@ export class ScoringSandbox {
   private burnedThisNight = 0;
   private dashesRecently = 0;
   private missingHpPct = 0;
+  private activeFormationNodes = 0;
+  private enemiesInsideFormation = 0;
   private nightNumber = 5;
   private catalogTab: CatalogFilterTab = 'm1';
   private sectFilter: SectFilter = 'all';
   private nextCardSeq = 100;
   private lastResult: ScoringResult | null = null;
+  private lastCombatPreview: SandboxCombatPreview | null = null;
 
   private readonly callbacks: ScoringSandboxCallbacks;
 
@@ -247,7 +463,7 @@ export class ScoringSandbox {
     );
     const wickMount = createEl(doc, 'div');
     const eqControls = createEl(doc, 'div', 'iw-sb-equipped-controls');
-    const catTabs = createEl(doc, 'div', 'iw-sb-row');
+    const catTabs = createEl(doc, 'div', 'iw-sb-catalog-filters');
     const catGrid = createEl(doc, 'div', 'iw-sb-wick-catalog');
     midCol.append(midTitle, wickMount, eqControls, catTabs, catGrid);
 
@@ -263,7 +479,7 @@ export class ScoringSandbox {
     playBtn.type = 'button';
     playBtn.addEventListener('click', () => this.replayAnimation());
 
-    const tableTitle = createEl(doc, 'h3', 'iw-sb-h3', '有序计分事件流水表（ScoreBreakdown.steps）');
+    const tableTitle = createEl(doc, 'h3', 'iw-sb-h3', '有序计分事件流水表（按左→右结算顺序）');
     const table = createEl(doc, 'table', 'iw-sb-log-table');
     const thead = createEl(doc, 'thead');
     const headTr = createEl(doc, 'tr');
@@ -348,6 +564,10 @@ export class ScoringSandbox {
     return this.lastResult;
   }
 
+  getLastCombatPreview(): SandboxCombatPreview | null {
+    return this.lastCombatPreview;
+  }
+
   private loadPreset(preset: SandboxPreset): void {
     this.cards = preset.cards.map((c) => ({ ...c }));
     this.wicks = preset.wicks.map((w) => ({ ...w }));
@@ -359,7 +579,21 @@ export class ScoringSandbox {
     this.burnedThisNight = preset.burnedThisNight ?? 0;
     this.dashesRecently = preset.dashesRecently ?? 0;
     this.missingHpPct = preset.missingHpPct ?? 0;
+    this.activeFormationNodes = preset.activeFormationNodes ?? 0;
+    this.enemiesInsideFormation = preset.enemiesInsideFormation ?? 0;
     this.nightNumber = preset.night ?? 5;
+  }
+
+  private syncFormationInputs(): void {
+    const isFormation = this.walkerId === 'formation_master';
+    if (this.formationNodesInputEl) {
+      this.formationNodesInputEl.disabled = !isFormation;
+    }
+    if (this.formationEnemiesInputEl) {
+      this.formationEnemiesInputEl.disabled = !isFormation;
+    }
+    this.formationNodesFieldEl?.classList.toggle('is-muted', !isFormation);
+    this.formationEnemiesFieldEl?.classList.toggle('is-muted', !isFormation);
   }
 
   private reorderWicks(fromIndex: number, toIndex: number): void {
@@ -433,15 +667,16 @@ export class ScoringSandbox {
 
     const presetTitle = createEl(doc, 'h3', 'iw-sb-h3', '快捷牌局场景预设');
     const presetRow = createEl(doc, 'div', 'iw-sb-row');
-    for (const preset of SANDBOX_PRESETS) {
+    SANDBOX_PRESETS.forEach((preset, presetIdx) => {
       const btn = createEl(doc, 'button', 'iw-btn-ghost', preset.label);
       btn.type = 'button';
+      btn.dataset.presetIndex = String(presetIdx);
       btn.addEventListener('click', () => {
         this.loadPreset(preset);
         this.renderAll();
       });
       presetRow.appendChild(btn);
-    }
+    });
 
     const cardsHead = createEl(doc, 'div', 'iw-sb-field');
     const cardsTitle = createEl(
@@ -537,6 +772,7 @@ export class ScoringSandbox {
     const walkerField = createEl(doc, 'label', 'iw-sb-field');
     walkerField.appendChild(createEl(doc, 'span', undefined, '行者'));
     const walkerSel = createEl(doc, 'select', 'iw-sb-select');
+    walkerSel.dataset.ctxField = 'walkerId';
     for (const w of WALKERS) {
       const opt = createEl(doc, 'option', undefined, w.name);
       opt.value = w.id;
@@ -545,6 +781,7 @@ export class ScoringSandbox {
     }
     walkerSel.addEventListener('change', () => {
       this.walkerId = walkerSel.value as WalkerId;
+      this.syncFormationInputs();
       this.recomputeAndRenderRightCol();
     });
     walkerField.appendChild(walkerSel);
@@ -552,15 +789,17 @@ export class ScoringSandbox {
 
     const makeNumberField = (
       label: string,
+      fieldKey: string,
       value: number,
       min: number,
       max: number,
       onChange: (val: number) => void,
-    ): HTMLLabelElement => {
+    ): { readonly row: HTMLLabelElement; readonly input: HTMLInputElement } => {
       const row = createEl(doc, 'label', 'iw-sb-field');
       row.appendChild(createEl(doc, 'span', undefined, label));
       const input = createEl(doc, 'input', 'iw-sb-input');
       input.type = 'number';
+      input.dataset.ctxField = fieldKey;
       input.style.width = '72px';
       input.min = String(min);
       input.max = String(max);
@@ -579,34 +818,62 @@ export class ScoringSandbox {
         this.recomputeAndRenderRightCol();
       });
       row.appendChild(input);
-      return row;
+      return { row, input };
     };
 
+    const formationNodesField = makeNumberField(
+      `场上墨阵桩数（0–${DEFAULT_FORMATION_CONFIG.maxNodes} · 阵图师）`,
+      'activeFormationNodes',
+      this.activeFormationNodes,
+      0,
+      DEFAULT_FORMATION_CONFIG.maxNodes,
+      (v) => {
+        this.activeFormationNodes = v;
+      },
+    );
+    const formationEnemiesField = makeNumberField(
+      '阵内敌人数（三才阵芯）',
+      'enemiesInsideFormation',
+      this.enemiesInsideFormation,
+      0,
+      20,
+      (v) => {
+        this.enemiesInsideFormation = v;
+      },
+    );
+    this.formationNodesFieldEl = formationNodesField.row;
+    this.formationNodesInputEl = formationNodesField.input;
+    this.formationEnemiesFieldEl = formationEnemiesField.row;
+    this.formationEnemiesInputEl = formationEnemiesField.input;
+    this.syncFormationInputs();
+
     ctxList.append(
-      makeNumberField('诀谱等级（全牌型）', this.handLevel, 1, 15, (v) => {
+      formationNodesField.row,
+      formationEnemiesField.row,
+      makeNumberField('诀谱等级（全牌型）', 'handLevel', this.handLevel, 1, 15, (v) => {
         this.handLevel = v;
-      }),
-      makeNumberField('第几夜（7/14/20为灯魇）', this.nightNumber, 1, 20, (v) => {
+      }).row,
+      makeNumberField('第几夜（7/14/20为灯魇）', 'nightNumber', this.nightNumber, 1, 20, (v) => {
         this.nightNumber = v;
-      }),
-      makeNumberField('施放后手留霜牌数', this.heldFrostCount, 0, 7, (v) => {
+      }).row,
+      makeNumberField('施放后手留霜牌数', 'heldFrostCount', this.heldFrostCount, 0, 7, (v) => {
         this.heldFrostCount = v;
-      }),
-      makeNumberField('持有墨滴（守财灯）', this.inkDrops, 0, 400, (v) => {
+      }).row,
+      makeNumberField('持有墨滴（守财灯）', 'inkDrops', this.inkDrops, 0, 400, (v) => {
         this.inkDrops = v;
-      }),
-      makeNumberField('雷连锁次数（雷鸣）', this.thunderChains, 0, 12, (v) => {
+      }).row,
+      makeNumberField('雷连锁次数（雷鸣）', 'thunderChains', this.thunderChains, 0, 12, (v) => {
         this.thunderChains = v;
-      }),
-      makeNumberField('本夜燃尽张数（燃灰窑）', this.burnedThisNight, 0, 20, (v) => {
+      }).row,
+      makeNumberField('本夜燃尽张数（燃灰窑）', 'burnedThisNight', this.burnedThisNight, 0, 20, (v) => {
         this.burnedThisNight = v;
-      }),
-      makeNumberField('近期冲刺次数（步雷诀）', this.dashesRecently, 0, 5, (v) => {
+      }).row,
+      makeNumberField('近期冲刺次数（步雷诀）', 'dashesRecently', this.dashesRecently, 0, 5, (v) => {
         this.dashesRecently = v;
-      }),
-      makeNumberField('已损生命%（0–90）', this.missingHpPct, 0, 90, (v) => {
+      }).row,
+      makeNumberField('已损生命%（0–90）', 'missingHpPct', this.missingHpPct, 0, 90, (v) => {
         this.missingHpPct = v;
-      }),
+      }).row,
     );
 
     this.leftColEl.append(presetTitle, presetRow, cardsHead, cardList, ctxTitle, ctxList);
@@ -645,10 +912,12 @@ export class ScoringSandbox {
     });
 
     this.catalogTabsEl.replaceChildren();
+    const poolRow = createEl(doc, 'div', 'iw-sb-row');
     const tabs: readonly [CatalogFilterTab, string][] = [
-      ['m1', `M1 首批 (${M1_WICKS.length})`],
+      ['m1', `初阶常驻 (${M1_WICKS.length})`],
       ['all', `全部灯芯 (${WICKS.length})`],
-      ['dual', '专属并蒂 (6)'],
+      ['dual', `双门并蒂 (${DUAL_SECT_WICKS.length})`],
+      ['exclusive', `行者专属 (${EXCLUSIVE_WICKS.length})`],
     ];
     for (const [tabId, label] of tabs) {
       const btn = createEl(
@@ -658,13 +927,15 @@ export class ScoringSandbox {
         label,
       );
       btn.type = 'button';
+      btn.dataset.catalogTab = tabId;
       btn.addEventListener('click', () => {
         this.catalogTab = tabId;
         this.renderMidCol();
       });
-      this.catalogTabsEl.appendChild(btn);
+      poolRow.appendChild(btn);
     }
 
+    const sectRow = createEl(doc, 'div', 'iw-sb-row');
     const sectFilters: readonly [SectFilter, string][] = [
       ['all', '全门'],
       ['ember', '烬'],
@@ -681,19 +952,23 @@ export class ScoringSandbox {
         label,
       );
       btn.type = 'button';
+      btn.dataset.sectFilter = sf;
       btn.addEventListener('click', () => {
         this.sectFilter = sf;
         this.renderMidCol();
       });
-      this.catalogTabsEl.appendChild(btn);
+      sectRow.appendChild(btn);
     }
+    this.catalogTabsEl.append(poolRow, sectRow);
 
     const basePool =
       this.catalogTab === 'm1'
         ? M1_WICKS
         : this.catalogTab === 'dual'
-          ? WICKS.filter((w) => w.secondarySect !== undefined)
-          : WICKS;
+          ? DUAL_SECT_WICKS
+          : this.catalogTab === 'exclusive'
+            ? EXCLUSIVE_WICKS
+            : WICKS;
 
     const filtered =
       this.sectFilter === 'all'
@@ -702,27 +977,48 @@ export class ScoringSandbox {
 
     const equippedIds = new Set(this.wicks.map((w) => w.id));
     this.catalogGridEl.replaceChildren();
+    if (filtered.length === 0) {
+      const emptyEl = createEl(
+        doc,
+        'div',
+        'iw-sb-catalog-empty',
+        '当前门派筛选下暂无匹配灯芯，可切换「全门」查看完整灯池',
+      );
+      this.catalogGridEl.appendChild(emptyEl);
+      return;
+    }
     for (const def of filtered) {
       const alreadyEquipped = equippedIds.has(def.id);
       const btn = createEl(doc, 'button', 'iw-sb-wick-item');
       btn.type = 'button';
+      btn.dataset.wickId = def.id;
       btn.disabled = alreadyEquipped || this.wicks.length >= MAX_WICK_SLOTS;
       btn.style.setProperty('--w-accent', getSectColor(def.sect));
       if (alreadyEquipped) {
         btn.style.opacity = '0.48';
       }
 
-      const dualTag = def.secondarySect
+      const exclusiveNames =
+        def.exclusiveWalkerIds && def.exclusiveWalkerIds.length > 0
+          ? def.exclusiveWalkerIds.map((wid) => WALKERS_BY_ID[wid]?.name ?? wid).join('/')
+          : null;
+      const catalogTag = def.secondarySect
         ? `并蒂·${SECTS[def.sect].name.slice(0, 1)}${SECTS[def.secondarySect].name.slice(0, 1)}`
-        : SECTS[def.sect].name;
+        : exclusiveNames
+          ? `${exclusiveNames}专属`
+          : SECTS[def.sect].name;
 
       const head = createEl(doc, 'div', 'iw-sb-wick-item-head');
+      const tagEl = createEl(
+        doc,
+        'span',
+        exclusiveNames ? 'iw-sb-wick-tag is-exclusive' : 'iw-sb-wick-tag',
+        catalogTag,
+      );
       head.append(
         createEl(doc, 'span', undefined, `${def.name}${def.inM1 ? ' ★' : ''}${alreadyEquipped ? ' [已装]' : ''}`),
-        createEl(doc, 'span', undefined, dualTag),
+        tagEl,
       );
-      (head.lastChild as HTMLElement).style.fontSize = '10px';
-      (head.lastChild as HTMLElement).style.color = '#B8AC97';
 
       btn.append(head, createEl(doc, 'div', 'iw-sb-wick-item-eff', def.shortEffect));
       btn.addEventListener('click', () => this.addWick(def));
@@ -753,7 +1049,14 @@ export class ScoringSandbox {
         ? FUSION_META[evaluation.fusionType].spellMultiplier
         : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
 
-    const isBossNight = this.nightNumber === 7 || this.nightNumber === 14 || this.nightNumber === 20;
+    const isBossNight =
+      this.nightNumber === PAPER_JUDGE_NIGHT ||
+      this.nightNumber === THOUSAND_LANTERNS_NIGHT ||
+      this.nightNumber === INK_SEA_LORD_NIGHT;
+    const effectiveFormationNodes =
+      this.walkerId === 'formation_master' ? this.activeFormationNodes : 0;
+    const effectiveFormationEnemies =
+      this.walkerId === 'formation_master' ? this.enemiesInsideFormation : 0;
 
     const result = scoreHand(evaluation, {
       handLevels: manualLevels,
@@ -772,12 +1075,23 @@ export class ScoringSandbox {
       thunderChainsContext: this.thunderChains,
       overrideThunderChains: true,
       missingHpPct: this.missingHpPct,
+      activeFormationNodes: effectiveFormationNodes,
+      enemiesInsideFormation: effectiveFormationEnemies,
       nightNumber: this.nightNumber,
       isBossNight,
       spellCoefficient,
       rng: createSandboxRng(),
     });
     this.lastResult = result;
+
+    const preview = computeSandboxCombatPreview(result, {
+      walkerId: this.walkerId,
+      nightNumber: this.nightNumber,
+      activeFormationNodes: effectiveFormationNodes,
+      enemiesInsideFormation: effectiveFormationEnemies,
+      spellCoefficient,
+    });
+    this.lastCombatPreview = preview;
 
     const handMeta = HAND_BASE_STATS[result.handType];
     const spellText =
@@ -800,25 +1114,89 @@ export class ScoringSandbox {
       doc,
       'div',
       'iw-sb-summary-big',
-      `${handMeta.name} · 筹码 ${result.finalChips} × 倍率 ${Number(result.finalMult.toFixed(2))} = ${result.finalScore}`,
+      `${handMeta.name} · 筹码 ${result.finalChips} × 倍率 ${Number(result.finalMult.toFixed(2))} = ${result.finalScore.toLocaleString('en-US')}`,
     );
-    const spellLine = createEl(doc, 'div');
-    spellLine.style.fontSize = '12px';
+    const spellLine = createEl(doc, 'div', 'iw-sb-summary-line');
     spellLine.append(
       createEl(doc, 'span', undefined, '法术：'),
       createEl(doc, 'strong', undefined, spellText),
-      createEl(doc, 'span', undefined, ' → 预估法术伤害 '),
-      createEl(doc, 'strong', undefined, String(result.spellDamage)),
+      createEl(doc, 'span', undefined, ' → 实战单发 '),
+      createEl(doc, 'strong', undefined, preview.singleTriggerDamage.toLocaleString('en-US')),
     );
+    if (preview.triggers > 1) {
+      spellLine.append(
+        createEl(
+          doc,
+          'span',
+          undefined,
+          `（连放 ×${preview.triggers} 共 ${preview.mainCastTotalDamage.toLocaleString('en-US')}）`,
+        ),
+      );
+    }
+    this.summaryEl.append(bigLine, spellLine);
+
+    if (preview.formation !== null) {
+      const f = preview.formation;
+      const formationLine = createEl(doc, 'div', 'iw-sb-summary-formation');
+      formationLine.dataset.summaryPart = 'formation';
+      if (f.activeNodes === 0) {
+        formationLine.textContent =
+          '墨阵回响：当前 0 桩（布下 1–3 桩后，打出对子及以上成牌触发额外引爆）';
+      } else if (!f.willDetonate) {
+        formationLine.textContent = `墨阵回响：散牌不引阵，安心保 ${f.activeNodes} 桩（打出对子及以上成牌即引爆）`;
+      } else {
+        const multStr = Number(f.totalDetonateMult.toFixed(2));
+        const bonusNote =
+          f.bonusDetonateMult > 0
+            ? `，含阵芯 +${Number(f.bonusDetonateMult.toFixed(2))}×`
+            : '';
+        const keepNote =
+          f.keepNodesOnDetonate > 0 ? ` · 爆后留 ${f.keepNodesOnDetonate} 桩` : '';
+        formationLine.textContent =
+          `墨阵引爆（${f.activeNodes} 桩 ×${multStr}${bonusNote}）：+${f.echoDamage.toLocaleString('en-US')} 伤 → 单次总爆发 ${preview.totalBurstDamage.toLocaleString('en-US')}${keepNote}`;
+      }
+      this.summaryEl.appendChild(formationLine);
+    } else if (
+      this.wicks.some((w) => {
+        const ex = WICKS_BY_ID[w.id]?.exclusiveWalkerIds;
+        return ex !== undefined && ex.includes('formation_master');
+      })
+    ) {
+      const hintLine = createEl(doc, 'div', 'iw-sb-summary-formation');
+      hintLine.dataset.summaryPart = 'formation-hint';
+      hintLine.textContent =
+        '提示：已装配阵图师专属灯芯（实局仅阵图师可获），将左侧行者切换为「阵图师」即可开启布桩与引阵模拟';
+      this.summaryEl.appendChild(hintLine);
+    }
+
+    if (preview.bossCap !== null) {
+      const b = preview.bossCap;
+      const capPct = Math.round(b.capFrac * 100);
+      const bossLine = createEl(
+        doc,
+        'div',
+        `iw-sb-summary-boss${b.capped ? ' is-capped' : ''}`,
+      );
+      bossLine.dataset.summaryPart = 'boss-cap';
+      if (b.capped) {
+        const overflow = preview.totalBurstDamage - b.singleCastCap;
+        bossLine.textContent =
+          `第 ${b.night} 夜「${b.bossName}」单发 ${capPct}% 上限：${b.singleCastCap.toLocaleString('en-US')}（灯阶1基线 · 已截断，溢出 ${overflow.toLocaleString('en-US')}）`;
+      } else {
+        const hpPct = Number(((preview.totalBurstDamage / b.bossMaxHp) * 100).toFixed(1));
+        bossLine.textContent =
+          `第 ${b.night} 夜「${b.bossName}」单发 ${capPct}% 上限：${b.singleCastCap.toLocaleString('en-US')}（灯阶1基线 · 当前占血 ${hpPct}%）`;
+      }
+      this.summaryEl.appendChild(bossLine);
+    }
+
     const sectLine = createEl(
       doc,
       'div',
-      undefined,
+      'iw-sb-summary-meta',
       `门派共鸣：${sectsText}${extras.length > 0 ? ` ｜ ${extras.join(' · ')}` : ''}`,
     );
-    sectLine.style.fontSize = '11px';
-    sectLine.style.color = '#473D34';
-    this.summaryEl.append(bigLine, spellLine, sectLine);
+    this.summaryEl.appendChild(sectLine);
 
     this.logBodyEl.replaceChildren();
     result.steps.forEach((step, idx) => {
@@ -886,6 +1264,10 @@ export class ScoringSandbox {
     this.catalogGridEl = null;
     this.summaryEl = null;
     this.logBodyEl = null;
+    this.formationNodesFieldEl = null;
+    this.formationEnemiesFieldEl = null;
+    this.formationNodesInputEl = null;
+    this.formationEnemiesInputEl = null;
     this.isOpenState = false;
   }
 }
