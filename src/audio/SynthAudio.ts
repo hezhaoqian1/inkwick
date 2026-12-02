@@ -39,6 +39,11 @@ const MAX_CONCURRENT_VOICES = 14;
 const HIT_PITCH_CYCLE: readonly number[] = [0.95, 1.0, 1.06, 0.98, 1.04] as const;
 /** Calm pentatonic jade double-chime frequencies (D5 -> A5) for spell lifesteal healing. */
 const SPELL_HEAL_NOTES_HZ: readonly number[] = [587.33, 880.0] as const;
+/** Soft double wooden-block muted knock (木鱼低哑双扣 ~220Hz -> 172Hz, ~0.06s, low gain ~0.09). */
+const ACTION_UNAVAILABLE_TAPS = [
+  { delay: 0, startHz: 220, endHz: 192, amp: 0.09, dur: 0.026 },
+  { delay: 0.032, startHz: 184, endHz: 172, amp: 0.075, dur: 0.028 },
+] as const;
 
 /** Chinese pentatonic scale (D major pentatonic across 2 octaves) for rising chimes. */
 const PENTATONIC_HZ: readonly number[] = [
@@ -129,6 +134,7 @@ export class SynthAudio {
   private lastLanternCounterBlastAt = -1;
   private lastDualLanternBreakerAt = -1;
   private lastDualLanternClearerAt = -1;
+  private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
   private trackedPaperJudgeTabletSlammed = false;
@@ -916,6 +922,7 @@ export class SynthAudio {
     this.lastLanternCounterBlastAt = -1;
     this.lastDualLanternBreakerAt = -1;
     this.lastDualLanternClearerAt = -1;
+    this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;
@@ -4735,6 +4742,52 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Restrained double wooden-clapper muted knock (木鱼低哑双扣 ~220Hz -> 172Hz, ~0.06s,
+   * peak gain ~0.09) when an action such as Dash is pressed while recharging — zero harsh buzz.
+   */
+  playActionUnavailable(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastActionUnavailableAt >= 0 &&
+      now >= this.lastActionUnavailableAt &&
+      now - this.lastActionUnavailableAt < 0.14
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.08, false)) return;
+    this.lastActionUnavailableAt = now;
+
+    for (let i = 0; i < ACTION_UNAVAILABLE_TAPS.length; i++) {
+      const tap = ACTION_UNAVAILABLE_TAPS[i];
+      const t0 = now + tap.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(tap.startHz, t0);
+      osc.frequency.exponentialRampToValueAtTime(tap.endHz, t0 + tap.dur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(680, t0);
+      lp.Q.setValueAtTime(0.8, t0);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(tap.amp, t0 + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + tap.dur);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + tap.dur + 0.008);
+    }
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -4802,6 +4855,7 @@ export class SynthAudio {
     this.lastLanternCounterBlastAt = -1;
     this.lastDualLanternBreakerAt = -1;
     this.lastDualLanternClearerAt = -1;
+    this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
     this.trackedPaperJudgeTabletSlammed = false;

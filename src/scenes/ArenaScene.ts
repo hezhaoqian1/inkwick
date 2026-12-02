@@ -897,10 +897,48 @@ function countActiveSectResonances(wicks: readonly WickState[]): number {
   return active;
 }
 
+const BOSS_PILLAR_THREAT_RADIUS_UNLIT = 34;
+const BOSS_PILLAR_THREAT_RADIUS_LIT = 40;
+
+export const EMPTY_DASH_FEEDBACK_COOLDOWN_SEC = 0.38;
+
+export interface EmptyDashFeedbackInput {
+  readonly phase: string;
+  readonly replaying: boolean;
+  readonly dashCharges: number;
+  readonly dashActiveTimer: number;
+  readonly cooldownRemaining: number;
+}
+
+/**
+ * Pure presentation-only gate for the "dash recharging" cue when `[Space]` is pressed
+ * with 0 dash charges in live combat (never alters `CombatSim` or `ReplayRecorder` inputs).
+ */
+export function shouldTriggerEmptyDashFeedback(
+  input: EmptyDashFeedbackInput,
+): boolean {
+  if (input.phase !== 'combat' || input.replaying) {
+    return false;
+  }
+  if (
+    !Number.isFinite(input.dashCharges) ||
+    !Number.isFinite(input.dashActiveTimer) ||
+    !Number.isFinite(input.cooldownRemaining)
+  ) {
+    return false;
+  }
+  return (
+    input.dashCharges <= 0 &&
+    input.dashActiveTimer <= 0 &&
+    input.cooldownRemaining <= 0
+  );
+}
+
 /**
  * Zero-allocation world-space AABB threat check for `.iw-hand-dock` translucency occlusion.
  * Covers enemies (with telegraph radius), Boss aimLines, Boss floor danger zones
- * (`lantern_cinder_zones` / `ink_tide_surge`), hostile projectiles, and Night-1/Wellspring beacons.
+ * (`lantern_cinder_zones` / `ink_tide_surge`), N14 Boss lantern pillars (`pillars`),
+ * hostile projectiles, Night-1/Wellspring beacons, and N8/10/11/13 Dual Talisman Lanterns.
  */
 export function hasHandDockThreat(
   snap: CombatSnapshot,
@@ -953,6 +991,30 @@ export function hasHandDockThreat(
           z.y - r <= worldBottom &&
           z.x + r >= worldLeft &&
           z.x - r <= worldRight
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // N14 Thousand Lantern Pavilion cardinal lantern pillars (zero-alloc AABB overlap)
+    const pillars = snap.boss.pillars;
+    if (pillars && pillars.length > 0) {
+      for (let i = 0; i < pillars.length; i++) {
+        const pl = pillars[i];
+        if (!Number.isFinite(pl.x) || !Number.isFinite(pl.y)) continue;
+        const chargeProgress = Number.isFinite(pl.chargeProgress)
+          ? pl.chargeProgress
+          : 0;
+        const r =
+          pl.lit || chargeProgress > 0
+            ? BOSS_PILLAR_THREAT_RADIUS_LIT
+            : BOSS_PILLAR_THREAT_RADIUS_UNLIT;
+        if (
+          pl.y + r >= worldTop &&
+          pl.y - r <= worldBottom &&
+          pl.x + r >= worldLeft &&
+          pl.x - r <= worldRight
         ) {
           return true;
         }
@@ -1415,6 +1477,7 @@ export class ArenaScene extends Phaser.Scene {
     createWickLayoutFingerprint();
   private lastAppliedOnboardingTopPx: number | null = null;
   private lastAppliedPausePillTopPx: number | null = null;
+  private emptyDashFeedbackCooldown = 0;
   private handThreatOccluded = false;
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
@@ -1647,9 +1710,26 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     if (code === 'Space') {
-      const phase = this.sim.getSnapshot().phase;
+      const snap = this.sim.getSnapshot();
+      const phase = snap.phase;
       if (phase === 'combat' && !this.replayPlayer) {
         this.pendingDash = true;
+        if (
+          shouldTriggerEmptyDashFeedback({
+            phase,
+            replaying: this.replayPlayer !== null,
+            dashCharges: snap.player.dashCharges,
+            dashActiveTimer: snap.player.dashActiveTimer,
+            cooldownRemaining: this.emptyDashFeedbackCooldown,
+          })
+        ) {
+          this.emptyDashFeedbackCooldown = EMPTY_DASH_FEEDBACK_COOLDOWN_SEC;
+          this.arenaRenderer.showDashRechargingCue(
+            snap.player.x,
+            snap.player.y,
+          );
+          this.audio.playActionUnavailable();
+        }
       } else if (phase === 'shop' && !this.replayPlayer) {
         this.pendingShopAdvance = true;
       }
@@ -1986,6 +2066,13 @@ export class ArenaScene extends Phaser.Scene {
     if (this.replayPlayer) {
       this.updateReplayFrame(dt);
       return;
+    }
+
+    if (this.emptyDashFeedbackCooldown > 0 && Number.isFinite(dt) && dt > 0) {
+      this.emptyDashFeedbackCooldown = Math.max(
+        0,
+        this.emptyDashFeedbackCooldown - dt,
+      );
     }
 
     // Live combat vs non-combat phases (shop / victory / defeat)
@@ -2349,6 +2436,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingDash = false;
     this.pendingCast = false;
     this.pendingCastDeferred = false;
+    this.emptyDashFeedbackCooldown = 0;
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.overlaySelectedCount = 0;
@@ -4189,6 +4277,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingConfirm = false;
     this.pendingReset = false;
     this.pendingReplayToggle = false;
+    this.emptyDashFeedbackCooldown = 0;
   }
 
   private toggleCardByIndex(index: number): void {
@@ -5244,6 +5333,7 @@ export class ArenaScene extends Phaser.Scene {
       this.uiRoot.style.removeProperty('--iw-pause-pill-top');
     }
     this.uiRoot = null;
+    this.emptyDashFeedbackCooldown = 0;
     this.resetViewportRectCache();
     this.activeShopConfig = undefined;
     this.nightStartShopCheckpoints = [];
