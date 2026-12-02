@@ -32,6 +32,7 @@ import { WickBarUI } from './WickBarUI';
 import {
   analyzeWickOrderOptimization,
   buildCardPackChoicesViewModel,
+  buildDeckBuildGroupsView,
   buildDeckOverviewViewModel,
   buildDeckRankDistributionView,
   buildManualPackChoicesViewModel,
@@ -1575,6 +1576,7 @@ export class ShopUI {
     }
     const recModeSet = new Set<ActiveDeckCraftMode>(craftGuide?.recommendedModes ?? []);
     const recSeal = craftGuide?.recommendedSeal ?? null;
+    const buildGroups = buildDeckBuildGroupsView(state, player, WICKS_BY_ID);
 
     if (craftGuide) {
       const craftStrip = createEl(doc, 'div', 'iw-deck-craft-guide');
@@ -1583,6 +1585,38 @@ export class ShopUI {
         createEl(doc, 'span', 'iw-deck-craft-text', craftGuide.summaryText),
       );
       services.appendChild(craftStrip);
+    }
+
+    if (
+      this.activeFirstShopGuide === null &&
+      buildGroups.pruneNudge !== null &&
+      this.deckMode !== 'incinerate'
+    ) {
+      const nudge = buildGroups.pruneNudge;
+      const pruneRow = createEl(doc, 'div', 'iw-deck-prune-nudge');
+      pruneRow.title = nudge.detail;
+      const pruneText = createEl(doc, 'span', 'iw-deck-prune-text', nudge.headline);
+      const pruneBtn = createEl(doc, 'button', 'iw-deck-prune-cta', nudge.ctaLabel);
+      pruneBtn.type = 'button';
+      pruneBtn.disabled = !nudge.canAffordNow || hasPending;
+      pruneBtn.title = nudge.detail;
+      pruneBtn.addEventListener('click', () => {
+        if (!nudge.canAffordNow || hasPending) return;
+        this.setEconomyHoverPreview(null);
+        this.deckSortMode = 'build';
+        this.deckMode = 'incinerate';
+        if (this.deckColBodyEl) {
+          this.deckColBodyEl.scrollTop = 0;
+        }
+        this.renderDeckCol(state, player);
+      });
+      this.bindEconomyHover(
+        pruneBtn,
+        { inkDelta: -nudge.incineratePrice },
+        nudge.canAffordNow && !hasPending && nudge.incineratePrice > 0,
+      );
+      pruneRow.append(pruneText, pruneBtn);
+      services.appendChild(pruneRow);
     }
 
     // 第 1 行：加牌 / 焚化删牌 / 拓印
@@ -1864,7 +1898,23 @@ export class ShopUI {
       this.deckSortMode = 'rank';
       this.renderDeckCol(state, player);
     });
-    sortToggle.append(sortByElBtn, sortByRankBtn);
+    const sortByBuildBtn = createEl(
+      doc,
+      'button',
+      `iw-deck-sort-btn${this.deckSortMode === 'build' ? ' is-active' : ''}`,
+      '按构筑',
+    );
+    sortByBuildBtn.type = 'button';
+    sortByBuildBtn.disabled = hasPending;
+    sortByBuildBtn.title = buildGroups.hasBuildProfile
+      ? `按当前构筑（${buildGroups.buildLabel}）分为核心 / 过渡 / 可焚化杂牌三组`
+      : '按封蜡高点 / 过渡 / 低点素纸分组（装上灯芯后自动按流派细分）';
+    sortByBuildBtn.addEventListener('click', () => {
+      if (this.deckSortMode === 'build') return;
+      this.deckSortMode = 'build';
+      this.renderDeckCol(state, player);
+    });
+    sortToggle.append(sortByElBtn, sortByRankBtn, sortByBuildBtn);
     rankHead.append(rankStatusEl, sortToggle);
 
     const rankGrid = createEl(doc, 'div', 'iw-deck-rank-grid');
@@ -1919,7 +1969,6 @@ export class ShopUI {
     }
     rankStrip.append(rankHead, rankGrid);
 
-    const grid = createEl(doc, 'div', 'iw-deck-grid');
     const inActionMode = this.deckMode !== 'browse';
     const activeDeckModePrice =
       this.deckMode === 'incinerate'
@@ -1939,12 +1988,8 @@ export class ShopUI {
       inActionMode && craftGuide
         ? new Set(craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [])
         : null;
-    const displayCards =
-      this.deckSortMode === 'element'
-        ? vm.sortedCards
-        : sortDeckCards(vm.sortedCards, this.deckSortMode);
 
-    for (const card of displayCards) {
+    const renderDeckCardCell = (card: (typeof vm.sortedCards)[number]): HTMLDivElement => {
       const elMeta = ELEMENT_META[card.element];
       const check = getDeckCardActionEligibility(card, this.deckMode, vm, {
         dyeTargetElement: this.selectedDyeElement,
@@ -1952,26 +1997,46 @@ export class ShopUI {
       });
       const isJustAdded = this.recentlyAddedCardIds.has(card.id);
       const isCraftRec = Boolean(inActionMode && check.eligible && craftRecIds?.has(card.id));
+      const buildMeta = buildGroups.cardMetaById[card.id];
+      const showTopCoreBadge = Boolean(
+        !inActionMode && this.activeFirstShopGuide === null && buildMeta?.isTopCore,
+      );
+      const showFillerTone = Boolean(
+        !inActionMode && this.deckSortMode === 'build' && buildMeta?.tier === 'filler',
+      );
       const cls = [
         'iw-deck-card',
         inActionMode ? (check.eligible ? 'is-selectable' : 'is-ineligible') : '',
         isJustAdded ? 'is-just-added' : '',
         isCraftRec ? 'is-craft-rec' : '',
+        showTopCoreBadge ? 'is-build-core' : '',
+        showFillerTone ? 'is-build-filler' : '',
       ]
         .filter(Boolean)
         .join(' ');
       const cell = createEl(doc, 'div', cls);
       cell.dataset.cardId = card.id;
       cell.dataset.rank = String(card.rank);
+      if (buildMeta) {
+        cell.dataset.buildTier = buildMeta.tier;
+      }
       const baseTitle =
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
           : `${elMeta.name} ${card.rank}（无蜡封）`;
       const recNote = isCraftRec ? '｜当前构筑推荐改造目标' : '';
-      cell.title = check.reason ? `${baseTitle}｜${check.reason}` : `${baseTitle}${recNote}`;
+      const buildNote =
+        !check.reason && this.activeFirstShopGuide === null && buildMeta?.reason
+          ? `｜${buildMeta.reason}`
+          : '';
+      cell.title = check.reason
+        ? `${baseTitle}｜${check.reason}`
+        : `${baseTitle}${recNote}${buildNote}`;
 
       if (isCraftRec) {
         cell.appendChild(createEl(doc, 'span', 'iw-deck-card-rec-tag', '荐'));
+      } else if (showTopCoreBadge) {
+        cell.appendChild(createEl(doc, 'span', 'iw-deck-card-core-tag', '契'));
       }
       if (isJustAdded) {
         cell.appendChild(createEl(doc, 'span', 'iw-deck-card-new-tag', '新'));
@@ -2021,7 +2086,51 @@ export class ShopUI {
       }
 
       this.deckCardEls.push({ el: cell, rank: card.rank });
-      grid.appendChild(cell);
+      return cell;
+    };
+
+    let deckContentEl: HTMLDivElement;
+    if (this.deckSortMode === 'build') {
+      const groupsWrap = createEl(doc, 'div', 'iw-deck-groups');
+      const prioritizeFiller = this.deckMode === 'incinerate';
+      const tierOrder = prioritizeFiller
+        ? (['filler', 'keep', 'core'] as const)
+        : (['core', 'keep', 'filler'] as const);
+      for (const tier of tierOrder) {
+        const grp = buildGroups.groups.find((g) => g.tier === tier);
+        if (!grp || grp.items.length === 0) continue;
+        const section = createEl(doc, 'div', `iw-deck-group is-${grp.tier}`);
+        section.dataset.tier = grp.tier;
+        const head = createEl(doc, 'div', `iw-deck-group-head is-${grp.tier}`);
+        head.append(
+          createEl(doc, 'span', 'iw-deck-group-label', grp.label),
+          createEl(
+            doc,
+            'span',
+            'iw-deck-group-count',
+            prioritizeFiller && grp.tier === 'filler'
+              ? `${grp.badgeText} · 优先点选`
+              : grp.badgeText,
+          ),
+        );
+        const subGrid = createEl(doc, 'div', 'iw-deck-grid');
+        for (const item of grp.items) {
+          subGrid.appendChild(renderDeckCardCell(item.card));
+        }
+        section.append(head, subGrid);
+        groupsWrap.appendChild(section);
+      }
+      deckContentEl = groupsWrap;
+    } else {
+      const grid = createEl(doc, 'div', 'iw-deck-grid');
+      const displayCards =
+        this.deckSortMode === 'element'
+          ? vm.sortedCards
+          : sortDeckCards(vm.sortedCards, this.deckSortMode);
+      for (const card of displayCards) {
+        grid.appendChild(renderDeckCardCell(card));
+      }
+      deckContentEl = grid;
     }
 
     if (this.recentlyAddedCardLabels.length > 0) {
@@ -2031,9 +2140,9 @@ export class ShopUI {
         'iw-deck-added-banner',
         `✦ 刚收入牌库：${this.recentlyAddedCardLabels.join('、')}`,
       );
-      this.deckColBodyEl.append(services, statsStrip, rankStrip, addedBanner, grid);
+      this.deckColBodyEl.append(services, statsStrip, rankStrip, addedBanner, deckContentEl);
     } else {
-      this.deckColBodyEl.append(services, statsStrip, rankStrip, grid);
+      this.deckColBodyEl.append(services, statsStrip, rankStrip, deckContentEl);
     }
     this.syncDeckRankHighlight();
     this.deckColBodyEl.scrollTop = prevScroll;

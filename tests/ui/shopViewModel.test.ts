@@ -36,6 +36,7 @@ import {
   WEAPON_TIER_RARITY,
   analyzeWickOrderOptimization,
   buildCardPackChoicesViewModel,
+  buildDeckBuildGroupsView,
   buildDeckOverviewViewModel,
   buildDeckRankDistributionView,
   buildFirstShopMechanicTips,
@@ -8309,6 +8310,314 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         /\.iw-shop-guide-mechanics\s*\{[^}]*\}/,
         /\.iw-shop-guide-mech\s*\{[^}]*\}/,
         /\.iw-interest-pill\.is-guide-spotlight[\s\S]*?\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('第 10 夜后大牌库轻量理牌：buildDeckBuildGroupsView 多流派三分组/互斥保护/瘦身时机与 ShopUI 一键去删杂牌置顶', () => {
+    const rng = new SeededRng('late-deck-triage-20261202');
+    const base = createInitialShopPlayer('frost_wanderer', 140);
+    const bloatedDeck: Card[] = [
+      ...base.deck.map((c, idx) =>
+        idx === 10
+          ? { ...c, element: 'frost' as const, rank: 10, seal: 'gold_wax' as const }
+          : idx === 11
+            ? { ...c, element: 'frost' as const, rank: 9, seal: 'cinnabar' as const }
+            : idx === 0
+              ? { ...c, element: 'ember' as const, rank: 8, seal: 'cinnabar' as const }
+              : c,
+      ),
+      { id: 'extra_f9', element: 'frost', rank: 9, seal: 'glaze' },
+      { id: 'extra_f8', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'extra_e2', element: 'ember', rank: 2, seal: 'none' },
+      { id: 'extra_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'extra_s3', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'extra_ink_mutex', element: 'frost', rank: 7, seal: 'ink_seal' },
+    ];
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: bloatedDeck,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ],
+    };
+
+    // 1. 第 9 夜不弹瘦身时机；第 12 夜 46 张大牌库触发瘦身时机，且泼墨+墨封必排在杂牌最顶、异色蜡封留过渡、头部 4 张核心标 isTopCore
+    const n9Shop = openNightShop(9, frostPlayer, [], rng);
+    const n9Groups = buildDeckBuildGroupsView(n9Shop, frostPlayer);
+    expect(n9Groups.pruneNudge).toBeNull();
+
+    const n12Shop = openNightShop(12, frostPlayer, [], rng);
+    const n12Groups = buildDeckBuildGroupsView(n12Shop, frostPlayer);
+    expect(n12Groups.hasBuildProfile).toBe(true);
+    expect(n12Groups.coreCount + n12Groups.keepCount + n12Groups.fillerCount).toBe(
+      bloatedDeck.length,
+    );
+    const topCores = Object.values(n12Groups.cardMetaById).filter((m) => m.isTopCore);
+    expect(topCores).toHaveLength(4);
+    expect(n12Groups.cardMetaById['extra_ink_mutex']!.tier).toBe('filler');
+    expect(n12Groups.cardMetaById['extra_ink_mutex']!.reason).toContain('互斥');
+    const fillerGroup = n12Groups.groups.find((g) => g.tier === 'filler')!;
+    expect(fillerGroup.items[0]!.card.id).toBe('extra_ink_mutex');
+    // 异色带朱砂蜡封保留在过渡组建议染墨，不误删
+    expect(n12Groups.cardMetaById[bloatedDeck[0]!.id]!.tier).toBe('keep');
+    expect(n12Groups.cardMetaById['extra_e2']!.tier).toBe('filler');
+    expect(n12Groups.pruneNudge).not.toBeNull();
+    expect(n12Groups.pruneNudge!.canAffordNow).toBe(true);
+    expect(n12Groups.pruneNudge!.headline).toContain('第 12 夜瘦身时机');
+    expect(n12Groups.pruneNudge!.ctaLabel).toContain('去删杂牌');
+
+    // 本夜焚化已用完或墨不足时的边界行为
+    const usedUpGroups = buildDeckBuildGroupsView(
+      { ...n12Shop, incinerateCountThisNight: 1 },
+      frostPlayer,
+    );
+    expect(usedUpGroups.pruneNudge).toBeNull();
+    const lowInkGroups = buildDeckBuildGroupsView(n12Shop, { ...frostPlayer, inkDrops: 5 });
+    expect(lowInkGroups.pruneNudge).not.toBeNull();
+    expect(lowInkGroups.pruneNudge!.canAffordNow).toBe(false);
+
+    // 2. 混色副门派（断桥雪+2影）与双并蒂三色（雷火炉+霜电铃）零误报；暗针/顺子/无灯芯均正常分组
+    const mixedFrostShadow: ShopPlayerSnapshot = {
+      ...frostPlayer,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ],
+    };
+    const mixedGroups = buildDeckBuildGroupsView(n12Shop, mixedFrostShadow);
+    expect(mixedGroups.cardMetaById['extra_s3']!.tier).toBe('keep');
+    expect(mixedGroups.cardMetaById['extra_e2']!.tier).toBe('filler');
+
+    const doubleTwin: ShopPlayerSnapshot = {
+      ...frostPlayer,
+      wicks: [
+        { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+      ],
+    };
+    const doubleTwinGroups = buildDeckBuildGroupsView(n12Shop, doubleTwin);
+    expect(doubleTwinGroups.cardMetaById['extra_f8']!.tier).toBe('core');
+    expect(doubleTwinGroups.cardMetaById['extra_s3']!.tier).toBe('filler');
+
+    const zeroWickGroups = buildDeckBuildGroupsView(n12Shop, { ...frostPlayer, wicks: [] });
+    expect(zeroWickGroups.hasBuildProfile).toBe(false);
+    expect(Object.values(zeroWickGroups.cardMetaById).filter((m) => m.isTopCore)).toHaveLength(0);
+
+    // 2.5 [R1 严审 P1-1/P1-2/P2-1 回归] 逆纸奇偶点、红莲灯芯可达性、单装双响零烬偏置
+    const reversePaperGroups = buildDeckBuildGroupsView(n12Shop, {
+      ...frostPlayer,
+      wicks: [{ id: 'wick_reverse_paper', sect: 'misc', stacks: 0 }],
+    });
+    expect(reversePaperGroups.hasBuildProfile).toBe(true);
+    expect(reversePaperGroups.buildLabel).toBe('逆纸·奇点流');
+    expect(
+      Object.values(reversePaperGroups.cardMetaById).filter((m) => m.isTopCore),
+    ).toHaveLength(4);
+    expect(reversePaperGroups.cardMetaById['extra_f9']!.tier).toBe('core');
+    expect(reversePaperGroups.cardMetaById['extra_f9']!.reason).toContain('奇数');
+    expect(reversePaperGroups.cardMetaById[bloatedDeck[0]!.id]!.tier).toBe('keep');
+    expect(reversePaperGroups.cardMetaById[bloatedDeck[0]!.id]!.reason).toContain('调点');
+    expect(reversePaperGroups.cardMetaById['extra_e2']!.tier).toBe('filler');
+    expect(reversePaperGroups.cardMetaById['extra_e2']!.reason).toContain('-5筹');
+
+    const crimsonLotusGroups = buildDeckBuildGroupsView(n12Shop, {
+      ...frostPlayer,
+      wicks: [{ id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 }],
+    });
+    expect(crimsonLotusGroups.cardMetaById['extra_e2']!.tier).toBe('core');
+    expect(crimsonLotusGroups.cardMetaById['extra_e2']!.reason).toContain('红莲灯芯');
+    expect(crimsonLotusGroups.cardMetaById['extra_t2']!.tier).toBe('filler');
+    expect(crimsonLotusGroups.cardMetaById['extra_t2']!.reason).toContain('不提供红莲叠层所需的烬元素');
+    expect(crimsonLotusGroups.cardMetaById['extra_f8']!.tier).toBe('keep');
+    expect(crimsonLotusGroups.cardMetaById['extra_f8']!.reason).toContain('染墨→烬');
+
+    const doubleEchoDeck: Card[] = [
+      { id: 'de_e5', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'de_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'de_t2', element: 'thunder', rank: 2, seal: 'none' },
+    ];
+    const doubleEchoGroups = buildDeckBuildGroupsView(n12Shop, {
+      ...frostPlayer,
+      deck: doubleEchoDeck,
+      wicks: [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+    });
+    expect(doubleEchoGroups.cardMetaById['de_e5']!.priorityScore).toBe(
+      doubleEchoGroups.cardMetaById['de_f5']!.priorityScore,
+    );
+
+    // 3. ShopUI DOM：按构筑三分组 + 浏览态 4 张「契」标 + 点「去删杂牌」一键切换按构筑并把杂牌置顶且切换「荐」标
+    type TriageListener = (ev?: { target?: unknown; stopPropagation?: () => void }) => void;
+    class TriageEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      tabIndex = -1;
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: TriageEl[] = [];
+      ownerDocument: TriageDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, TriageListener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: TriageDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: TriageEl): TriageEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: TriageEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: TriageEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: TriageListener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn({ target: this, stopPropagation: () => {} });
+      }
+      findAll(pred: (el: TriageEl) => boolean): TriageEl[] {
+        const out: TriageEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class TriageDoc {
+      defaultView: {
+        localStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+      };
+      head: TriageEl;
+      storage = new Map<string, string>();
+      private byId = new Map<string, TriageEl>();
+      constructor() {
+        this.head = new TriageEl(this, 'head');
+        const map = this.storage;
+        this.defaultView = {
+          localStorage: {
+            getItem: (k: string) => map.get(k) ?? null,
+            setItem: (k: string, v: string) => {
+              map.set(k, v);
+            },
+          },
+        };
+      }
+      getElementById(id: string): TriageEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): TriageEl {
+        const el = new TriageEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new TriageDoc();
+    const root = new TriageEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(n12Shop, frostPlayer);
+      const sortBtns = root.findAll((el) => el.classList.contains('iw-deck-sort-btn'));
+      expect(sortBtns.map((b) => b.textContent)).toEqual(['按元素', '按点数', '按构筑']);
+      // 浏览态显示 4 枚「契」标与第 12 夜瘦身时机条
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-core-tag'))).toHaveLength(4);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-prune-nudge'))).toHaveLength(1);
+
+      // 切换「按构筑」-> 浏览态按 core -> keep -> filler 分组
+      sortBtns[2]!.emit('click');
+      const browseGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(browseGroups.map((g) => g.dataset.tier)).toEqual(['core', 'keep', 'filler']);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-core-tag'))).toHaveLength(4);
+
+      // 点「去删杂牌」-> 自动进焚化模式、隐藏瘦身条、把「可焚化杂牌」组置顶并切为「荐」标（零叠标）
+      const pruneBtn = root.findAll((el) => el.classList.contains('iw-deck-prune-cta'))[0]!;
+      pruneBtn.emit('click');
+      expect(root.findAll((el) => el.classList.contains('iw-deck-prune-nudge'))).toHaveLength(0);
+      const pruneGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(pruneGroups.map((g) => g.dataset.tier)).toEqual(['filler', 'keep', 'core']);
+      expect(pruneGroups[0]!.allText()).toContain('优先点选');
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-core-tag'))).toHaveLength(0);
+      const firstFillerCard = pruneGroups[0]!.findAll((el) => el.classList.contains('iw-deck-card'))[0]!;
+      expect(firstFillerCard.dataset.cardId).toBe('extra_ink_mutex');
+      expect(firstFillerCard.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'))).toHaveLength(
+        1,
+      );
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag')).length).toBeGreaterThan(
+        0,
+      );
+      expect(pruneGroups[0]!.allText()).not.toMatch(
+        /\b(core|keep|filler|ember|frost|thunder|shadow|ink_seal)\b/i,
+      );
+
+      // [R1 严审 P1-3 回归] 按构筑下切入「染墨」模式时保持 core -> keep -> filler 自然序，不误把「可焚化杂牌」置顶标优先点选
+      const dyeServiceBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('染墨 '),
+      )[0]!;
+      dyeServiceBtn.emit('click');
+      const dyeGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(dyeGroups.map((g) => g.dataset.tier)).toEqual(['core', 'keep', 'filler']);
+      expect(dyeGroups[2]!.allText()).not.toContain('优先点选');
+
+      // ART_UI_DIRECTION.md §7 校验：零 vw/vh、零红橙
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-deck-card-core-tag\s*\{[^}]*\}/,
+        /\.iw-deck-group-head\.is-core\s*\{[^}]*\}/,
+        /\.iw-deck-group-head\.is-filler\s*\{[^}]*\}/,
+        /\.iw-deck-prune-nudge\s*\{[^}]*\}/,
+        /\.iw-deck-prune-cta\s*\{[^}]*\}/,
       ]) {
         const rule = cssText.match(selRe)?.[0] ?? '';
         expect(rule.length).toBeGreaterThan(0);
