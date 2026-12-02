@@ -22,6 +22,7 @@ import {
   deriveWickPreviewStates,
   doesSpellUseAoeRadius,
   findBetterHandOpportunity,
+  formatCombatCardTooltip,
   formatNightTimer,
   formatScoreStepBadge,
   formatScoreStepLabel,
@@ -6798,6 +6799,378 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       }
     } finally {
       hud.destroy();
+    }
+  });
+
+  it('战中手牌交互与牌面可读性升级：大牌已齐一键「选中」不自动施放、牌面中文悬停解释与满手燃尽温和提示', () => {
+    // 1. 纯函数 formatCombatCardTooltip：覆盖元素词条、蜡封、计分/伴弃角色、最旧牌燃尽与零英文枚举
+    const scoringFrost: ReturnType<typeof buildSortedHandView>[number] = {
+      card: { id: 'c_f8', element: 'frost', rank: 8, seal: 'glaze' },
+      handIndex: 1,
+      displayIndex: 1,
+      hotkey: 2,
+      isSelected: true,
+      scoreRole: 'scoring',
+      isOldestBurnCandidate: false,
+    };
+    const tipScoring = formatCombatCardTooltip(scoringFrost, 'flush');
+    expect(tipScoring).toContain('霜 8（霜牌 · 冻结减速）');
+    expect(tipScoring).toContain('琉璃：');
+    expect(tipScoring).toContain('当前参与成牌计分');
+    expect(tipScoring).not.toMatch(/\b(frost|glaze|scoring|flush)\b/i);
+
+    const tipHighCard = formatCombatCardTooltip(scoringFrost, 'high_card');
+    expect(tipHighCard).toContain('当前参与散牌计分');
+
+    const burnPlain: ReturnType<typeof buildSortedHandView>[number] = {
+      card: { id: 'c_e2', element: 'ember', rank: 2, seal: 'none' },
+      handIndex: 0,
+      displayIndex: 0,
+      hotkey: 1,
+      isSelected: true,
+      scoreRole: 'discard_plain',
+      isOldestBurnCandidate: true,
+    };
+    const tipBurnPlain = formatCombatCardTooltip(burnPlain, 'pair');
+    expect(tipBurnPlain).toContain('不参与计分，施放时一并伴弃换新牌');
+    expect(tipBurnPlain).toContain('满手再摸牌将燃尽入弃牌堆，打出牌腾位可免燃尽');
+    expect(tipBurnPlain).not.toContain('烧毁');
+
+    const burnInk: ReturnType<typeof buildSortedHandView>[number] = {
+      card: { id: 'c_s3', element: 'shadow', rank: 3, seal: 'ink_seal' },
+      handIndex: 0,
+      displayIndex: 0,
+      hotkey: 1,
+      isSelected: true,
+      scoreRole: 'discard_ink_seal',
+      isOldestBurnCandidate: true,
+    };
+    const tipBurnInk = formatCombatCardTooltip(burnInk, 'pair');
+    expect(tipBurnInk).toContain('引爆墨爆并补 1 牌');
+    expect(tipBurnInk).toContain('燃尽弃置并仅触发墨爆（不补牌）');
+
+    // 2. HandUI DOM 闭环：buildReady 一键「选中」仅选牌不施放 + 牌面 title + 满手燃尽提示（素纸 vs 墨封）
+    type HandListener = (ev?: { stopPropagation?: () => void }) => void;
+    class HandReadEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', transform: '', setProperty: () => {} };
+      children: HandReadEl[] = [];
+      parentElement: HandReadEl | null = null;
+      ownerDocument: HandReadDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, HandListener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: HandReadDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: HandReadEl): HandReadEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: HandReadEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: HandReadEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      blur(): void {}
+      addEventListener(type: string, fn: HandListener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({ stopPropagation: () => {} });
+      }
+      findAll(pred: (el: HandReadEl) => boolean): HandReadEl[] {
+        const out: HandReadEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class HandReadDoc {
+      defaultView = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+      head: HandReadEl;
+      private byId = new Map<string, HandReadEl>();
+      constructor() {
+        this.head = new HandReadEl(this, 'head');
+      }
+      getElementById(id: string): HandReadEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): HandReadEl {
+        const el = new HandReadEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new HandReadDoc();
+    const root = new HandReadEl(doc, 'div');
+    let castCalls = 0;
+    const selectionHistory: number[][] = [];
+    const handUI = new HandUI({
+      bindGlobalContextMenu: false,
+      onCast: () => {
+        castCalls++;
+        return true;
+      },
+      onSelectionChange: (indices) => selectionHistory.push([...indices]),
+    });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const readyHand: Card[] = [
+        { id: 'r1', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 'r2', element: 'thunder', rank: 5, seal: 'gold_wax' },
+        { id: 'r3', element: 'frost', rank: 6, seal: 'none' },
+        { id: 'r4', element: 'ember', rank: 7, seal: 'none' },
+        { id: 'r5', element: 'shadow', rank: 8, seal: 'none' },
+      ];
+      handUI.update({
+        hand: readyHand,
+        handLimit: 8,
+        drawPileCount: 25,
+        discardPileCount: 2,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+      });
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      const selectBtn = root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]!;
+      expect(selectBtn.textContent).toBe('选中「顺子」');
+
+      // 牌面自带纯中文悬停解释
+      const cards = root.findAll((el) => el.classList.contains('iw-card'));
+      expect(cards[1]!.title).toContain('雷 5（雷牌 · 弹跳连锁）');
+      expect(cards[1]!.title).toContain('金蜡');
+
+      // interactive=false 时点「选中」被安全忽略
+      handUI.update({
+        hand: readyHand,
+        handLimit: 8,
+        drawPileCount: 25,
+        discardPileCount: 2,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+        interactive: false,
+      });
+      root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]!.click();
+      expect(root.findAll((el) => el.classList.contains('is-selected'))).toHaveLength(0);
+
+      // interactive=true 时点「选中「顺子」」-> 瞬间选中对应牌并展示实算预览，绝不自动施放
+      handUI.update({
+        hand: readyHand,
+        handLimit: 8,
+        drawPileCount: 25,
+        discardPileCount: 2,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+        interactive: true,
+      });
+      root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]!.click();
+      expect(castCalls).toBe(0);
+      expect(root.findAll((el) => el.classList.contains('is-selected')).length).toBeGreaterThanOrEqual(4);
+      expect(selectionHistory.length).toBeGreaterThanOrEqual(1);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(ribbon.allText()).toContain('顺子');
+
+      // 满手 8/8 无灯芯空选 -> 温和展示「满手将燃尽」提示，且最旧牌带燃尽解释；最旧牌为墨封时切「满手墨爆」
+      handUI.clearSelection();
+      const fullPlainHand: Card[] = [
+        { id: 'fp0', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'fp1', element: 'frost', rank: 3, seal: 'none' },
+        { id: 'fp2', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'fp3', element: 'shadow', rank: 7, seal: 'none' },
+        { id: 'fp4', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'fp5', element: 'frost', rank: 2, seal: 'none' },
+        { id: 'fp6', element: 'thunder', rank: 4, seal: 'none' },
+        { id: 'fp7', element: 'shadow', rank: 10, seal: 'none' },
+      ];
+      handUI.update({
+        hand: fullPlainHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.65,
+        castCooldownRemaining: 0,
+        wicks: [],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      expect(ribbon.classList.contains('is-empty')).toBe(false);
+      expect(ribbon.allText()).toContain('满手将燃尽');
+      expect(ribbon.allText()).toContain('燃尽最旧牌入弃牌堆');
+      const fullCards = root.findAll((el) => el.classList.contains('iw-card'));
+      expect(fullCards[0]!.title).toContain('最旧牌：满手再摸牌将燃尽入弃牌堆');
+
+      handUI.update({
+        hand: [{ ...fullPlainHand[0]!, seal: 'ink_seal' }, ...fullPlainHand.slice(1)],
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.65,
+        castCooldownRemaining: 0,
+        wicks: [],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      expect(ribbon.allText()).toContain('满手墨爆');
+      expect(ribbon.allText()).toContain('仅引爆墨爆（不补牌）');
+
+      // 抽牌堆为空但弃牌堆非空时仍会洗回抽牌并触发溢出燃尽 -> 正确展示 is-burnout-warn
+      handUI.update({
+        hand: fullPlainHand,
+        handLimit: 8,
+        drawPileCount: 0,
+        discardPileCount: 5,
+        drawProgress: 0.65,
+        castCooldownRemaining: 0,
+        wicks: [],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      expect(root.findAll((el) => el.classList.contains('iw-card'))[0]!.classList.contains('is-burning-soon')).toBe(true);
+
+      // 从 is-burnout-warn 点选手牌进入预览态时，is-burnout-warn 被彻底清理
+      root.findAll((el) => el.classList.contains('iw-card'))[0]!.click();
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(false);
+      handUI.clearSelection();
+
+      // 抽牌堆与弃牌堆均空时（对齐 deck.ts:319 绝不燃尽规则），预览条、首张手牌燃尽条与 title 同步静默不误报
+      handUI.update({
+        hand: fullPlainHand,
+        handLimit: 8,
+        drawPileCount: 0,
+        discardPileCount: 0,
+        drawProgress: 0.65,
+        castCooldownRemaining: 0,
+        wicks: [],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(false);
+      expect(ribbon.classList.contains('is-empty')).toBe(true);
+      const emptyPileCards = root.findAll((el) => el.classList.contains('iw-card'));
+      expect(emptyPileCards[0]!.classList.contains('is-burning-soon')).toBe(false);
+      expect(emptyPileCards[0]!.title).not.toContain('满手再摸牌将燃尽');
+
+      // 持有灯芯但既未齐牌也未听牌时，8/8 满手应走 empty_build|plain 并在降回 7/8 时无残留切空态
+      const scatter8Hand: Card[] = [
+        { id: 'sc0', element: 'ember', rank: 1, seal: 'none' },
+        { id: 'sc1', element: 'frost', rank: 3, seal: 'none' },
+        { id: 'sc2', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'sc3', element: 'shadow', rank: 7, seal: 'none' },
+        { id: 'sc4', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'sc5', element: 'frost', rank: 10, seal: 'none' },
+        { id: 'sc6', element: 'thunder', rank: 2, seal: 'none' },
+        { id: 'sc7', element: 'shadow', rank: 4, seal: 'none' },
+      ];
+      handUI.update({
+        hand: scatter8Hand,
+        handLimit: 8,
+        drawPileCount: 18,
+        discardPileCount: 0,
+        drawProgress: 0.5,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_ember_furnace', sect: 'ember', stacks: 0 }],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      handUI.update({
+        hand: scatter8Hand.slice(0, 7),
+        handLimit: 8,
+        drawPileCount: 18,
+        discardPileCount: 0,
+        drawProgress: 0.5,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_ember_furnace', sect: 'ember', stacks: 0 }],
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(false);
+      expect(ribbon.classList.contains('is-empty')).toBe(true);
+
+      // 初夜教学激活时，即使手牌满足 buildReady 或 8/8 满手，也保持 is-tutorial-coach 不抢占
+      const tutorialMock = {
+        targetHandType: 'pair' as const,
+        completed: false,
+        pairDone: false,
+        straightDone: false,
+        recommendedAction: 'cast' as const,
+        recommendedCardIds: ['fp0', 'fp1'],
+        idleTitle: '初夜牌型 · 1/2',
+        idleHint: '点选两张同点符牌凑出【对子】施放',
+      };
+      handUI.update({
+        hand: fullPlainHand,
+        handLimit: 8,
+        drawPileCount: 15,
+        discardPileCount: 0,
+        drawProgress: 0.5,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+        tutorialGuidance: tutorialMock,
+      });
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(false);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))).toHaveLength(0);
+
+      // ART_UI_DIRECTION.md §7 & 透传约定：预览条本体 pointer-events: none、仅按钮 pointer-events: auto，新增样式零 vw/vh、零红橙
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      const ribbonBaseRule = cssText.match(/\.iw-preview-ribbon\s*\{[^}]*\}/)?.[0] ?? '';
+      const swapBtnRule = cssText.match(/\.iw-preview-swap-btn\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(ribbonBaseRule).toMatch(/pointer-events:\s*none\b/);
+      expect(swapBtnRule).toMatch(/pointer-events:\s*auto\b/);
+      for (const selRe of [
+        /\.iw-preview-ribbon\.is-burnout-warn\s*\{[^}]*\}/,
+        /\.iw-burnout-cue-badge\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      handUI.destroy();
     }
   });
 });

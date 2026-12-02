@@ -2229,12 +2229,13 @@ export function buildSortedHandView(
   sortMode: HandSortMode,
   handLimit: number,
   preview: HandPreviewModel | null,
+  canOverflowDraw = true,
 ): readonly SortedHandEntry[] {
   const selectedSet = new Set(selectedHandIndices);
   const scoringSet = new Set(preview?.scoringCardIds ?? []);
   const nonScoringSet = new Set(preview?.nonScoringCardIds ?? []);
   const inkDiscardSet = new Set(preview?.inkSealDiscardCardIds ?? []);
-  const isAtOrOverLimit = hand.length >= Math.max(1, handLimit);
+  const isAtOrOverLimit = canOverflowDraw && hand.length >= Math.max(1, handLimit);
 
   const indexed = hand.map((card, handIndex) => ({ card, handIndex }));
 
@@ -3974,4 +3975,53 @@ export function computeNight1TutorialGuidance(
       ? `手牌已有「${runText}」${bestRun.length} 张连点（先「留」着），再等摸 ${missingCount} 张即成【顺子】`
       : '继续摸牌凑齐 5 张连续点数，即可施放高威能【顺子】',
   };
+}
+
+const COMBAT_CARD_ELEMENT_HINTS: Readonly<Record<ElementType, string>> = {
+  ember: '烬牌 · 灼烧伤害',
+  frost: '霜牌 · 冻结减速',
+  thunder: '雷牌 · 弹跳连锁',
+  shadow: '影牌 · 吸血续航',
+};
+
+/**
+ * 构建战中手牌单张符牌的纯中文悬停解释（零英文枚举、零副作用）：
+ * 依次说明元素战斗词条、蜡封效果、当前选牌计分/伴弃角色与满手燃尽后果。
+ */
+export function formatCombatCardTooltip(
+  entry: SortedHandEntry,
+  previewHandType?: HandType | null,
+): string {
+  const { card } = entry;
+  const elMeta = ELEMENT_META[card.element];
+  const parts: string[] = [
+    `${elMeta.name} ${card.rank}（${COMBAT_CARD_ELEMENT_HINTS[card.element]}）`,
+  ];
+
+  if (card.seal !== 'none') {
+    const sealMeta = WAX_SEALS[card.seal];
+    if (sealMeta) {
+      parts.push(`${sealMeta.name}：${sealMeta.shortEffect}`);
+    }
+  }
+
+  if (entry.scoreRole === 'scoring') {
+    parts.push(
+      previewHandType === 'high_card' ? '当前参与散牌计分' : '当前参与成牌计分',
+    );
+  } else if (entry.scoreRole === 'discard_ink_seal') {
+    parts.push('施放时伴随弃置：引爆墨爆并补 1 牌');
+  } else if (entry.scoreRole === 'discard_plain') {
+    parts.push('不参与计分，施放时一并伴弃换新牌');
+  }
+
+  if (entry.isOldestBurnCandidate) {
+    parts.push(
+      card.seal === 'ink_seal'
+        ? '最旧牌：满手再摸牌将燃尽弃置并仅触发墨爆（不补牌）'
+        : '最旧牌：满手再摸牌将燃尽入弃牌堆，打出牌腾位可免燃尽',
+    );
+  }
+
+  return parts.join('｜');
 }

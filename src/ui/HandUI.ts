@@ -24,6 +24,7 @@ import {
   computeBuildReadyHandCue,
   computeHandPreview,
   doesSpellUseAoeRadius,
+  formatCombatCardTooltip,
   isNight1TutorialPairSatisfied,
   isNight1TutorialStraightSatisfied,
   shouldTuckHandIdle,
@@ -422,6 +423,14 @@ export class HandUI {
       }
     }
 
+    const canOverflowDraw = state.drawPileCount > 0 || state.discardPileCount > 0;
+    const burnoutCueMode: 'none' | 'plain' | 'ink_seal' =
+      state.hand.length >= handLimit && state.hand.length > 0 && canOverflowDraw
+        ? state.hand[0]!.seal === 'ink_seal'
+          ? 'ink_seal'
+          : 'plain'
+        : 'none';
+
     let previewKey: string;
     if (selectedIndices.length > 0) {
       previewKey = [
@@ -447,6 +456,7 @@ export class HandUI {
     } else if (wicks.length > 0) {
       previewKey = [
         'empty_build',
+        burnoutCueMode,
         handLimit,
         handSig,
         wickSig,
@@ -462,6 +472,8 @@ export class HandUI {
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
         summarizeManualLevels(state.manualLevels),
       ].join('|');
+    } else if (burnoutCueMode !== 'none') {
+      previewKey = `empty_burnout|${burnoutCueMode}`;
     } else {
       previewKey = 'empty';
     }
@@ -500,7 +512,13 @@ export class HandUI {
         this.lastBuildNearReady = null;
         this.lastPreview = computeHandPreview(state.hand, selectedIndices, previewCtx);
       }
-      this.renderPreview(this.lastPreview, tutorial, this.lastBuildReady, this.lastBuildNearReady);
+      this.renderPreview(
+        this.lastPreview,
+        tutorial,
+        this.lastBuildReady,
+        this.lastBuildNearReady,
+        burnoutCueMode,
+      );
       this.notifyPreviewChange();
     }
 
@@ -550,6 +568,7 @@ export class HandUI {
     const cardsKey = [
       this.sortMode,
       handLimit,
+      canOverflowDraw ? 1 : 0,
       handSig,
       selectedSig,
       this.lastPreview ? this.lastPreview.handType : '',
@@ -568,6 +587,7 @@ export class HandUI {
         this.sortMode,
         handLimit,
         this.lastPreview,
+        canOverflowDraw,
       );
       this.renderCards(
         this.lastEntries,
@@ -717,6 +737,7 @@ export class HandUI {
     tutorial: Night1TutorialGuidance | null = null,
     buildReady: BuildReadyHandCue | null = null,
     buildNearReady: BuildNearReadyCue | null = null,
+    burnoutCueMode: 'none' | 'plain' | 'ink_seal' = 'none',
   ): void {
     if (!this.previewEl) return;
     const doc = this.previewEl.ownerDocument;
@@ -731,6 +752,7 @@ export class HandUI {
           'is-build-miss',
           'is-build-ready',
           'is-build-near',
+          'is-burnout-warn',
         );
         this.previewEl.classList.add('is-tutorial-coach');
         this.previewEl.classList.toggle('is-tutorial-done', tutorial.completed);
@@ -759,6 +781,7 @@ export class HandUI {
           'is-mash-warn',
           'is-build-miss',
           'is-build-near',
+          'is-burnout-warn',
           'is-tutorial-coach',
           'is-tutorial-done',
         );
@@ -779,6 +802,23 @@ export class HandUI {
             `手牌已齐【${readyHandLabel}】${scorePart} · 点选带「契」标符牌施放`,
           ),
         );
+        if (buildReady.recommendedCardIds.length > 0) {
+          const selectBtn = createEl(
+            doc,
+            'button',
+            'iw-preview-swap-btn iw-build-ready-select-btn',
+            `选中「${readyHandLabel}」`,
+          );
+          selectBtn.type = 'button';
+          selectBtn.title = '一键选中构筑主力牌查看实算预览（仅选牌，不自动施放）';
+          const readyIds = buildReady.recommendedCardIds;
+          selectBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            selectBtn.blur?.();
+            this.selectCardIds(readyIds);
+          });
+          this.previewEl.appendChild(selectBtn);
+        }
         return;
       }
       if (buildNearReady) {
@@ -788,6 +828,7 @@ export class HandUI {
           'is-mash-warn',
           'is-build-miss',
           'is-build-ready',
+          'is-burnout-warn',
           'is-tutorial-coach',
           'is-tutorial-done',
         );
@@ -803,6 +844,37 @@ export class HandUI {
         );
         return;
       }
+      if (burnoutCueMode !== 'none') {
+        this.previewEl.classList.remove(
+          'is-empty',
+          'is-synergy-hit',
+          'is-mash-warn',
+          'is-build-miss',
+          'is-build-ready',
+          'is-build-near',
+          'is-tutorial-coach',
+          'is-tutorial-done',
+        );
+        this.previewEl.classList.add('is-burnout-warn');
+        const isInk = burnoutCueMode === 'ink_seal';
+        this.previewEl.append(
+          createEl(
+            doc,
+            'span',
+            `iw-burnout-cue-badge${isInk ? ' is-ink-seal' : ''}`,
+            isInk ? '满手墨爆' : '满手将燃尽',
+          ),
+          createEl(
+            doc,
+            'span',
+            'iw-burnout-cue-hint',
+            isInk
+              ? '最旧牌带【墨封】，满手再摸牌将燃尽弃置并仅引爆墨爆（不补牌）· 亦可主动选牌施放'
+              : '满手再摸牌将燃尽最旧牌入弃牌堆 · 选 1–5 张施放（可搭杂牌伴弃清手）',
+          ),
+        );
+        return;
+      }
       this.previewEl.classList.add('is-empty');
       this.previewEl.classList.remove(
         'is-synergy-hit',
@@ -810,6 +882,7 @@ export class HandUI {
         'is-build-miss',
         'is-build-ready',
         'is-build-near',
+        'is-burnout-warn',
         'is-tutorial-coach',
         'is-tutorial-done',
       );
@@ -822,6 +895,7 @@ export class HandUI {
       'is-tutorial-done',
       'is-build-ready',
       'is-build-near',
+      'is-burnout-warn',
     );
     const isSynergyHit = preview.buildSynergyLabels.length > 0;
     const isMashWarn =
@@ -1112,6 +1186,7 @@ export class HandUI {
       cardEl.style.setProperty('--fan-rot', `${fanRot}deg`);
       cardEl.style.setProperty('--fan-y', `${fanDropPx}px`);
       cardEl.dataset.cardId = card.id;
+      cardEl.title = formatCombatCardTooltip(entry, this.lastPreview?.handType);
 
       if (entry.isSelected) cardEl.classList.add('is-selected');
       if (isTutorialCast) cardEl.classList.add('is-tutorial-rec');
