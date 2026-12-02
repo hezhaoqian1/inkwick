@@ -706,6 +706,24 @@ const INKWICK_META_UI_CSS = `
   background: rgba(26, 23, 20, 0.12);
   color: ${UI_THEME.inkBlack};
 }
+.iw-result-chip.iw-result-seed-btn {
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  border: 1px dashed rgba(26, 23, 20, 0.36);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.iw-result-chip.iw-result-seed-btn:hover {
+  background: rgba(26, 23, 20, 0.2);
+  border-color: rgba(26, 23, 20, 0.65);
+}
+.iw-result-chip.iw-result-seed-btn.is-copied {
+  background: rgba(46, 138, 132, 0.18);
+  border-style: solid;
+  border-color: rgba(28, 94, 89, 0.58);
+  color: #165954;
+}
 .iw-result-shell .iw-result-chip.is-map-featured {
   background: rgba(35, 73, 66, 0.14);
   border: 1px solid rgba(35, 73, 66, 0.38);
@@ -1032,17 +1050,69 @@ const INKWICK_META_UI_CSS = `
   right: 0;
   transform: none;
 }
+.iw-result-share-fallback {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(21, 18, 14, 0.9);
+  border: 1px solid rgba(233, 225, 207, 0.24);
+}
+.iw-result-share-fallback-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: ${UI_THEME.lanternWarm};
+  font-weight: 700;
+}
+.iw-result-share-close {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.iw-result-share-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #14110E;
+  color: ${UI_THEME.xuanPaper};
+  border: 1px solid rgba(233, 225, 207, 0.22);
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.iw-result-share-textarea:focus {
+  outline: none;
+  border-color: ${UI_THEME.lanternWarm};
+}
 .iw-result-actions {
   flex-shrink: 0;
   display: flex;
   justify-content: center;
-  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   padding-top: 4px;
   border-top: 1px solid rgba(233, 225, 207, 0.14);
 }
 .iw-result-actions .iw-primary-cta {
   padding: 8px 20px;
   font-size: 14px;
+}
+.iw-result-copy-btn {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+.iw-result-copy-btn.is-copied {
+  color: #9EE2D6;
+  border-color: rgba(114, 198, 190, 0.72);
+  background: rgba(46, 138, 132, 0.22);
 }
 
 /* --------------------- Accessibility & Audio Settings Modal --------------------- */

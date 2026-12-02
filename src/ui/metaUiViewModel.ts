@@ -1161,6 +1161,78 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
   };
 }
 
+/** 规范化可复制的牌局种子文本（去除首尾空白；空串时返回空字符串，由展示层回退为「—」） */
+export function normalizeRunShareSeed(seed: string | undefined): string {
+  if (typeof seed !== 'string') return '';
+  return seed.trim();
+}
+
+/**
+ * 生成可一键复制分享的「墨烛牌局」水墨战报纯文本（100% 复用 computeRunMetricsView 单一真相源）：
+ * - 完整收录胜负印章、行者、斗场、灯阶、种子（含每日挑战标记）、进度与历时、峰值单发与燃尽率、
+ *   门派共鸣、左→右 5 槽灯芯与层数、兵刃阶位、升级诀谱与夜市器物件数；
+ * - 零英文枚举、零 NaN/undefined、可直接粘贴分享或提取种子复现牌局。
+ */
+export function formatRunShareText(summary: RunResultSummary): string {
+  const metrics = computeRunMetricsView(summary);
+  const walkerName = WALKERS_BY_ID[summary.walkerId]?.name ?? '提灯人';
+  const safeLampRank = clampLampRank(summary.lampRank, MAX_LAMP_RANK);
+  const safeSeed = normalizeRunShareSeed(summary.seed);
+
+  const metaParts: string[] = [`行者：${walkerName}`];
+  if (summary.arenaMapId !== undefined) {
+    metaParts.push(`斗场：${formatArenaMapName(normalizeArenaMapId(summary.arenaMapId))}`);
+  }
+  metaParts.push(`灯阶 ${safeLampRank}`);
+  const seedDisplay = safeSeed.length > 0 ? safeSeed : '—';
+  metaParts.push(`种子：${seedDisplay}${summary.isDailyChallenge ? '（每日挑战）' : ''}`);
+
+  const activeSectLabels = metrics.sectResonances
+    .filter((r) => r.activeTier !== null)
+    .map((r) => r.activeTier!.label);
+  const sectText = activeSectLabels.length > 0 ? activeSectLabels.join(' / ') : '自由混搭';
+
+  const wickText =
+    summary.wicks.length > 0
+      ? summary.wicks
+          .map((w) => {
+            const name = WICKS_BY_ID[w.id]?.name ?? w.id;
+            const stacks = Number.isFinite(w.stacks) ? Math.max(0, Math.floor(w.stacks)) : 0;
+            return stacks > 0 ? `${name}(×${stacks})` : name;
+          })
+          .join(' → ')
+      : '无';
+
+  const gearParts: string[] = [];
+  if (metrics.weaponSnapshots.length > 0) {
+    gearParts.push(
+      `兵刃：${metrics.weaponSnapshots.map((wp) => `${wp.name} T${wp.tier}`).join(' / ')}`,
+    );
+  }
+  if (metrics.upgradedManuals.length > 0) {
+    gearParts.push(
+      `诀谱：${metrics.upgradedManuals.map((m) => `${m.name} Lv.${m.level}`).join(' · ')}`,
+    );
+  }
+  if (metrics.totalOwnedItemsCount > 0) {
+    gearParts.push(`器物：${metrics.totalOwnedItemsCount} 件`);
+  }
+
+  const lines: string[] = [
+    `【墨烛牌局 · ${metrics.outcomeStamp}】`,
+    metaParts.join(' ｜ '),
+    `进度：${metrics.nightProgressText}（历时 ${metrics.durationText}） ｜ 施放：${metrics.totalCastsText}（${metrics.avgCastsPerNightText}） ｜ 斩墨：${metrics.totalKillsText}`,
+    `峰值单发：${metrics.highestSingleScoreText} ｜ 满手燃尽：${metrics.burnoutRateText} ｜ 共鸣：${sectText}`,
+    `灯芯（左→右）：${wickText}`,
+  ];
+
+  if (gearParts.length > 0) {
+    lines.push(gearParts.join(' ｜ '));
+  }
+
+  return lines.join('\n');
+}
+
 function clampUnitInterval(val: number | undefined, fallback: number): number {
   if (val === undefined || !Number.isFinite(val)) return fallback;
   return Number(Math.max(0, Math.min(1, val)).toFixed(2));
