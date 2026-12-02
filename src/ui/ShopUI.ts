@@ -49,6 +49,7 @@ import {
   formatShopLampTierPill,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
+  previewBossEveReadinessAction,
   previewItemPurchaseStats,
   previewShopEconomyDelta,
   previewWeaponPurchase,
@@ -57,6 +58,8 @@ import {
   previewWickSellImpact,
   sortDeckCards,
   type ActiveDeckCraftMode,
+  type BossEveReadinessPreviewAction,
+  type BossEveReadinessViewModel,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
   type FirstShopMechanicId,
@@ -168,6 +171,15 @@ export class ShopUI {
   private topbarEl: HTMLDivElement | null = null;
   private guideStripEl: HTMLDivElement | null = null;
   private bossReadinessStripEl: HTMLDivElement | null = null;
+  private bossReadyBadgeEl: HTMLSpanElement | null = null;
+  private bossReadySummaryEl: HTMLSpanElement | null = null;
+  private bossReadyOffensePillEl: HTMLSpanElement | null = null;
+  private bossReadyDefensePillEl: HTMLSpanElement | null = null;
+  private bossReadyAdviceTagEl: HTMLSpanElement | null = null;
+  private bossReadyAdviceTextEl: HTMLSpanElement | null = null;
+  private bossReadyHintEl: HTMLSpanElement | null = null;
+  private baseBossReadiness: BossEveReadinessViewModel | null = null;
+  private hoveredBossReadinessAction: BossEveReadinessPreviewAction | null = null;
   private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
@@ -342,6 +354,7 @@ export class ShopUI {
 
     this.hoveredItemId = null;
     this.hoveredEconomyDelta = null;
+    this.hoveredBossReadinessAction = null;
     this.hoveredRankFilter = null;
 
     if (prevNight !== null && prevNight !== state.night) {
@@ -1270,53 +1283,164 @@ export class ShopUI {
       this.activeFirstShopGuide === null
         ? estimateBossEveReadiness(state, player, WICKS_BY_ID)
         : null;
+    this.baseBossReadiness = readiness;
     if (!readiness) {
       strip.replaceChildren();
       strip.style.display = 'none';
       if (strip.dataset) {
         delete strip.dataset.tier;
+        delete strip.dataset.previewTone;
       }
-      strip.classList.remove('is-abundant', 'is-viable', 'is-tight', 'is-underpowered');
+      strip.classList.remove(
+        'is-abundant',
+        'is-viable',
+        'is-tight',
+        'is-underpowered',
+        'is-preview-active',
+        'is-preview-upgrade',
+        'is-preview-downgrade',
+        'is-preview-neutral',
+      );
+      this.bossReadyBadgeEl = null;
+      this.bossReadySummaryEl = null;
+      this.bossReadyOffensePillEl = null;
+      this.bossReadyDefensePillEl = null;
+      this.bossReadyAdviceTagEl = null;
+      this.bossReadyAdviceTextEl = null;
+      this.bossReadyHintEl = null;
       return;
     }
 
     const doc = strip.ownerDocument;
     strip.replaceChildren();
     strip.style.display = 'flex';
-    if (strip.dataset) {
-      strip.dataset.tier = readiness.tier;
-    }
-    strip.title = readiness.tooltipText;
-    strip.classList.remove('is-abundant', 'is-viable', 'is-tight', 'is-underpowered');
-    strip.classList.add(`is-${readiness.tier}`);
 
     const topRow = createEl(doc, 'div', 'iw-boss-ready-top');
     const main = createEl(doc, 'div', 'iw-boss-ready-main');
-    main.append(
-      createEl(doc, 'span', 'iw-boss-ready-badge', readiness.tierLabel),
-      createEl(doc, 'span', 'iw-boss-ready-summary', readiness.summaryText),
-    );
+    const badgeEl = createEl(doc, 'span', 'iw-boss-ready-badge', readiness.tierLabel);
+    const summaryEl = createEl(doc, 'span', 'iw-boss-ready-summary', readiness.summaryText);
+    main.append(badgeEl, summaryEl);
 
     const pills = createEl(doc, 'div', 'iw-boss-ready-pills');
-    pills.append(
-      createEl(doc, 'span', 'iw-boss-ready-pill is-offense', readiness.offensePillText),
-      createEl(
-        doc,
-        'span',
-        `iw-boss-ready-pill is-defense${readiness.survivalWeak ? ' is-caution' : ''}`,
-        readiness.defensePillText,
-      ),
+    const offensePillEl = createEl(
+      doc,
+      'span',
+      'iw-boss-ready-pill is-offense',
+      readiness.offensePillText,
     );
+    const defensePillEl = createEl(
+      doc,
+      'span',
+      `iw-boss-ready-pill is-defense${readiness.survivalWeak ? ' is-caution' : ''}`,
+      readiness.defensePillText,
+    );
+    pills.append(offensePillEl, defensePillEl);
     topRow.append(main, pills);
 
     const adviceRow = createEl(doc, 'div', 'iw-boss-ready-advice-row');
-    adviceRow.append(
-      createEl(doc, 'span', 'iw-boss-ready-advice-tag', '备战建议'),
-      createEl(doc, 'span', 'iw-boss-ready-advice-text', readiness.adviceText),
-      createEl(doc, 'span', 'iw-boss-ready-hint', '悬停看明细 · 随购置实时重算'),
-    );
+    const adviceTagEl = createEl(doc, 'span', 'iw-boss-ready-advice-tag', '备战建议');
+    const adviceTextEl = createEl(doc, 'span', 'iw-boss-ready-advice-text', readiness.adviceText);
+    const hintEl = createEl(doc, 'span', 'iw-boss-ready-hint', '悬停货架可预览增减 · 随购置实时重算');
+    adviceRow.append(adviceTagEl, adviceTextEl, hintEl);
 
     strip.append(topRow, adviceRow);
+
+    this.bossReadyBadgeEl = badgeEl;
+    this.bossReadySummaryEl = summaryEl;
+    this.bossReadyOffensePillEl = offensePillEl;
+    this.bossReadyDefensePillEl = defensePillEl;
+    this.bossReadyAdviceTagEl = adviceTagEl;
+    this.bossReadyAdviceTextEl = adviceTextEl;
+    this.bossReadyHintEl = hintEl;
+
+    this.syncBossReadinessHoverPreview();
+  }
+
+  private setBossReadinessHoverAction(action: BossEveReadinessPreviewAction | null): void {
+    this.hoveredBossReadinessAction = action;
+    this.syncBossReadinessHoverPreview();
+  }
+
+  private syncBossReadinessHoverPreview(): void {
+    const strip = this.bossReadinessStripEl;
+    const base = this.baseBossReadiness;
+    if (
+      !strip ||
+      !base ||
+      !this.bossReadyBadgeEl ||
+      !this.bossReadySummaryEl ||
+      !this.bossReadyOffensePillEl ||
+      !this.bossReadyDefensePillEl ||
+      !this.bossReadyAdviceTagEl ||
+      !this.bossReadyAdviceTextEl ||
+      !this.bossReadyHintEl
+    ) {
+      return;
+    }
+
+    const action = this.hoveredBossReadinessAction;
+    const delta =
+      action !== null && this.lastState && this.lastPlayer && canLeaveShop(this.lastState)
+        ? previewBossEveReadinessAction(
+            this.lastState,
+            this.lastPlayer,
+            action,
+            WICKS_BY_ID,
+            SHOP_ITEMS_BY_ID,
+            base,
+          )
+        : null;
+
+    strip.classList.remove(
+      'is-abundant',
+      'is-viable',
+      'is-tight',
+      'is-underpowered',
+      'is-preview-active',
+      'is-preview-upgrade',
+      'is-preview-downgrade',
+      'is-preview-neutral',
+    );
+    this.bossReadyOffensePillEl.classList.remove('is-delta-up', 'is-delta-down');
+    this.bossReadyDefensePillEl.classList.remove('is-delta-up', 'is-delta-down');
+
+    if (!delta) {
+      strip.classList.add(`is-${base.tier}`);
+      strip.title = base.tooltipText;
+      if (strip.dataset) {
+        strip.dataset.tier = base.tier;
+        delete strip.dataset.previewTone;
+      }
+      this.bossReadyBadgeEl.textContent = base.tierLabel;
+      this.bossReadySummaryEl.textContent = base.summaryText;
+      this.bossReadyOffensePillEl.textContent = base.offensePillText;
+      this.bossReadyDefensePillEl.textContent = base.defensePillText;
+      this.bossReadyDefensePillEl.classList.toggle('is-caution', base.survivalWeak);
+      this.bossReadyAdviceTagEl.textContent = '备战建议';
+      this.bossReadyAdviceTextEl.textContent = base.adviceText;
+      this.bossReadyHintEl.textContent = '悬停货架可预览增减 · 随购置实时重算';
+      return;
+    }
+
+    strip.classList.add(`is-${delta.after.tier}`, 'is-preview-active', `is-preview-${delta.tone}`);
+    strip.title = delta.after.tooltipText;
+    if (strip.dataset) {
+      strip.dataset.tier = delta.after.tier;
+      strip.dataset.previewTone = delta.tone;
+    }
+    this.bossReadyBadgeEl.textContent = delta.badgeText;
+    this.bossReadySummaryEl.textContent = delta.after.summaryText;
+    this.bossReadyOffensePillEl.textContent = delta.offensePillText;
+    this.bossReadyOffensePillEl.classList.toggle('is-delta-up', delta.offensePctDelta > 0);
+    this.bossReadyOffensePillEl.classList.toggle('is-delta-down', delta.offensePctDelta < 0);
+    this.bossReadyDefensePillEl.textContent = delta.defensePillText;
+    this.bossReadyDefensePillEl.classList.toggle('is-caution', delta.after.survivalWeak);
+    this.bossReadyDefensePillEl.classList.toggle('is-delta-up', delta.survivableHitsDelta > 0);
+    this.bossReadyDefensePillEl.classList.toggle('is-delta-down', delta.survivableHitsDelta < 0);
+    this.bossReadyAdviceTagEl.textContent =
+      delta.actionKind === 'sell_wick' || delta.actionKind === 'sell_weapon' ? '售前预览' : '购前预览';
+    this.bossReadyAdviceTextEl.textContent = delta.detailText;
+    this.bossReadyHintEl.textContent = '移出恢复当前估测';
   }
 
   private renderShelf(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -1453,19 +1577,25 @@ export class ShopUI {
       }
       buyBtn.addEventListener('click', () => {
         this.setEconomyHoverPreview(null);
+        this.setBossReadinessHoverAction(null);
         this.callbacks.onBuySlot?.(item.slotIndex);
       });
 
       if (item.category === 'weapon' && !item.sold) {
+        const weaponHoverAction: BossEveReadinessPreviewAction = { kind: 'buy_weapon', slot: item };
         const activateWeaponPreview = () => {
           this.hoveredSellWeaponSlotIndex = null;
           this.hoveredWeaponSlotIndex = item.slotIndex;
           this.syncWeaponHoverPreview();
+          this.setBossReadinessHoverAction(weaponHoverAction);
         };
         const clearWeaponPreview = () => {
           if (this.hoveredWeaponSlotIndex === item.slotIndex) {
             this.hoveredWeaponSlotIndex = null;
             this.syncWeaponHoverPreview();
+          }
+          if (this.hoveredBossReadinessAction === weaponHoverAction) {
+            this.setBossReadinessHoverAction(null);
           }
         };
         card.addEventListener('mouseenter', activateWeaponPreview);
@@ -1477,15 +1607,20 @@ export class ShopUI {
       }
 
       if (item.category === 'wick' && !item.sold) {
+        const wickHoverAction: BossEveReadinessPreviewAction = { kind: 'buy_wick', slot: item };
         const activateWickPreview = () => {
           this.hoveredSellWickSlotIndex = null;
           this.hoveredWickSlotIndex = item.slotIndex;
           this.syncWickHoverPreview();
+          this.setBossReadinessHoverAction(wickHoverAction);
         };
         const clearWickPreview = () => {
           if (this.hoveredWickSlotIndex === item.slotIndex) {
             this.hoveredWickSlotIndex = null;
             this.syncWickHoverPreview();
+          }
+          if (this.hoveredBossReadinessAction === wickHoverAction) {
+            this.setBossReadinessHoverAction(null);
           }
         };
         card.addEventListener('mouseenter', activateWickPreview);
@@ -1497,18 +1632,29 @@ export class ShopUI {
       }
 
       if (item.category === 'item' && !item.sold) {
+        const itemHoverAction: BossEveReadinessPreviewAction = {
+          kind: 'buy_item',
+          itemId: item.itemId,
+          price: item.price,
+        };
         const activateItemPreview = () => {
           this.hoveredItemId = item.itemId;
           this.syncItemHoverPreview();
+          this.setBossReadinessHoverAction(itemHoverAction);
         };
         const clearItemPreview = () => {
           if (this.hoveredItemId === item.itemId) {
             this.hoveredItemId = null;
             this.syncItemHoverPreview();
           }
+          if (this.hoveredBossReadinessAction === itemHoverAction) {
+            this.setBossReadinessHoverAction(null);
+          }
         };
         card.addEventListener('mouseenter', activateItemPreview);
         card.addEventListener('mouseleave', clearItemPreview);
+        card.addEventListener('focusin', activateItemPreview);
+        card.addEventListener('focusout', clearItemPreview);
         buyBtn.addEventListener('focusin', activateItemPreview);
         buyBtn.addEventListener('focusout', clearItemPreview);
       }
@@ -1524,6 +1670,7 @@ export class ShopUI {
       lockBtn.title = item.locked ? '取消锁定' : '锁定留到下一夜';
       lockBtn.addEventListener('click', () => {
         this.setEconomyHoverPreview(null);
+        this.setBossReadinessHoverAction(null);
         this.callbacks.onToggleLock?.(item.slotIndex);
       });
 
@@ -2330,11 +2477,13 @@ export class ShopUI {
             inkDelta: refundInfo.refund,
             removeWickSlotIndex: idx,
           };
+          const sellWickAction: BossEveReadinessPreviewAction = { kind: 'sell_wick', slotIndex: idx };
           const activateSellPreview = () => {
             this.hoveredWickSlotIndex = null;
             this.hoveredSellWickSlotIndex = idx;
             this.syncWickHoverPreview();
             this.setEconomyHoverPreview(sellEconDelta);
+            this.setBossReadinessHoverAction(sellWickAction);
           };
           const clearSellPreview = () => {
             if (this.hoveredSellWickSlotIndex === idx) {
@@ -2343,6 +2492,9 @@ export class ShopUI {
             }
             if (this.hoveredEconomyDelta === sellEconDelta) {
               this.setEconomyHoverPreview(null);
+            }
+            if (this.hoveredBossReadinessAction === sellWickAction) {
+              this.setBossReadinessHoverAction(null);
             }
           };
           btn.addEventListener('mouseenter', activateSellPreview);
@@ -2354,6 +2506,7 @@ export class ShopUI {
           this.hoveredSellWickSlotIndex = null;
           this.syncWickHoverPreview();
           this.setEconomyHoverPreview(null);
+          this.setBossReadinessHoverAction(null);
           this.callbacks.onSellWick?.(idx);
         });
         sellRow.appendChild(btn);
@@ -2414,11 +2567,13 @@ export class ShopUI {
               : '至少需保留 1 把防身兵刃';
           if (canSellWeapon && !hasPending) {
             const sellWpEconDelta: ShopEconomyDeltaInput = { inkDelta: refundInfo.refund };
+            const sellWpAction: BossEveReadinessPreviewAction = { kind: 'sell_weapon', slotIndex: i };
             const activateWpSell = () => {
               this.hoveredWeaponSlotIndex = null;
               this.hoveredSellWeaponSlotIndex = i;
               this.syncWeaponHoverPreview();
               this.setEconomyHoverPreview(sellWpEconDelta);
+              this.setBossReadinessHoverAction(sellWpAction);
             };
             const clearWpSell = () => {
               if (this.hoveredSellWeaponSlotIndex === i) {
@@ -2427,6 +2582,9 @@ export class ShopUI {
               }
               if (this.hoveredEconomyDelta === sellWpEconDelta) {
                 this.setEconomyHoverPreview(null);
+              }
+              if (this.hoveredBossReadinessAction === sellWpAction) {
+                this.setBossReadinessHoverAction(null);
               }
             };
             sellBtn.addEventListener('mouseenter', activateWpSell);
@@ -2438,6 +2596,7 @@ export class ShopUI {
             this.hoveredSellWeaponSlotIndex = null;
             this.syncWeaponHoverPreview();
             this.setEconomyHoverPreview(null);
+            this.setBossReadinessHoverAction(null);
             this.callbacks.onSellWeapon?.(i);
           });
           rightGroup.appendChild(sellBtn);
@@ -2920,6 +3079,15 @@ export class ShopUI {
     this.topbarEl = null;
     this.guideStripEl = null;
     this.bossReadinessStripEl = null;
+    this.bossReadyBadgeEl = null;
+    this.bossReadySummaryEl = null;
+    this.bossReadyOffensePillEl = null;
+    this.bossReadyDefensePillEl = null;
+    this.bossReadyAdviceTagEl = null;
+    this.bossReadyAdviceTextEl = null;
+    this.bossReadyHintEl = null;
+    this.baseBossReadiness = null;
+    this.hoveredBossReadinessAction = null;
     this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;

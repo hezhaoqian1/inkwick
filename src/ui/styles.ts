@@ -1006,13 +1006,19 @@ const INKWICK_UI_CSS = `
 
 .iw-wick-stack-badge {
   position: absolute;
-  bottom: 20px;
-  right: 3px;
+  top: -7px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+  white-space: nowrap;
   font-size: 9px;
   font-weight: 800;
   line-height: 1.2;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: 999px;
   background: ${UI_THEME.lanternWarm};
   border: 1px solid ${UI_THEME.inkBlack};
   color: ${UI_THEME.inkBlack};
@@ -3174,6 +3180,30 @@ const INKWICK_UI_CSS = `
   color: #6B5D4D;
   white-space: nowrap;
 }
+.iw-boss-readiness-strip.is-preview-active {
+  box-shadow: inset 0 0 0 1px rgba(46, 139, 122, 0.28), 0 3px 10px rgba(15, 12, 9, 0.28);
+}
+.iw-boss-readiness-strip.is-preview-neutral {
+  box-shadow: inset 0 0 0 1px rgba(94, 72, 46, 0.28), 0 3px 10px rgba(15, 12, 9, 0.28);
+}
+.iw-boss-readiness-strip.is-preview-downgrade {
+  box-shadow: inset 0 0 0 1px rgba(94, 62, 86, 0.34), 0 3px 10px rgba(15, 12, 9, 0.28);
+}
+.iw-boss-readiness-strip.is-preview-active .iw-boss-ready-advice-tag {
+  background: ${UI_THEME.inkBlack};
+  border-color: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+}
+.iw-boss-ready-pill.is-delta-up {
+  background: rgba(46, 139, 122, 0.18);
+  border-color: #2E8B7A;
+  color: #164C41;
+}
+.iw-boss-ready-pill.is-delta-down {
+  background: rgba(94, 62, 86, 0.15);
+  border-color: #5E3E56;
+  color: #452A3F;
+}
 
 .iw-shop-columns {
   flex: 1;
@@ -3942,7 +3972,7 @@ const INKWICK_UI_CSS = `
 .iw-shop-col .iw-wick-bar {
   width: 100%;
   max-width: 100%;
-  padding: 4px 4px;
+  padding: 7px 4px 4px;
   gap: 2px;
   justify-content: space-between;
 }
@@ -3976,6 +4006,11 @@ const INKWICK_UI_CSS = `
 .iw-shop-col .iw-wick-sect-dot {
   top: 2px;
   right: 2px;
+}
+.iw-shop-col .iw-wick-slot .iw-wick-stack-badge {
+  top: -6px;
+  font-size: 8.5px;
+  padding: 0 3px;
 }
 .iw-shop-col .iw-wick-slot:first-child .iw-wick-tooltip {
   left: 0;
