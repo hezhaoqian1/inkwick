@@ -1007,6 +1007,7 @@ export class CardEngine implements CardEnginePort {
       event.type === 'player_dashed' ||
       event.type === 'enemy_killed' ||
       event.type === 'card_burned_out' ||
+      event.type === 'formation_detonated' ||
       (event.type === 'card_drawn' && this.hasEquippedOnDrawHook) ||
       (event.type === 'damage_dealt' && event.crit === true);
     if (!hasCardEventHandler) {
@@ -1560,6 +1561,66 @@ export class CardEngine implements CardEnginePort {
         break;
       }
 
+      case 'formation_detonated': {
+        const nodeCount = Number.isFinite(event.nodeCount)
+          ? Math.max(0, Math.floor(event.nodeCount))
+          : 0;
+        const enemiesHit = Number.isFinite(event.enemiesHit)
+          ? Math.max(0, Math.floor(event.enemiesHit))
+          : 0;
+        const formationAddedStacksByWickId = new Map<string, number>();
+        for (let i = 0; i < nextWicks.length; i++) {
+          const wick = nextWicks[i]!;
+          const hooks = resolveEventHooksForWick(wick.id, 'on_formation_detonate', this.wickCatalog);
+          if (hooks.length === 0) continue;
+          let addedStacks = formationAddedStacksByWickId.get(wick.id);
+          if (addedStacks === undefined) {
+            addedStacks = 0;
+            for (let hIdx = 0; hIdx < hooks.length; hIdx++) {
+              const hook = hooks[hIdx]!;
+              if (hook.effect !== 'gain_stack_every_n') {
+                continue;
+              }
+              const rawMinNodes = Number(hook.params?.minNodeCount ?? 1);
+              const minNodeCount = Number.isFinite(rawMinNodes) ? Math.max(0, Math.floor(rawMinNodes)) : 1;
+              const rawMinEnemies = Number(hook.params?.minEnemiesHit ?? 0);
+              const minEnemiesHit = Number.isFinite(rawMinEnemies) ? Math.max(0, Math.floor(rawMinEnemies)) : 0;
+              if (nodeCount < minNodeCount || enemiesHit < minEnemiesHit) {
+                continue;
+              }
+              const maxPerTick = toClampedHookTickCap(hook.params?.maxPerTick);
+              if (maxPerTick > 0) {
+                const tickKey =
+                  hIdx === 0 ? `formation_tick:${wick.id}` : `formation_tick:${wick.id}#${hIdx}`;
+                const prev = this.hookTickCounts.get(tickKey);
+                const used = prev && prev.tick === safeTick ? prev.count : 0;
+                if (used >= maxPerTick) {
+                  continue;
+                }
+                this.hookTickCounts.set(tickKey, { tick: safeTick, count: used + 1 });
+              }
+              const every = toPositiveInt(hook.params?.every, 1);
+              const gain = toPositiveInt(hook.params?.stacks, 1);
+              const counterKey = hIdx === 0 ? `formation:${wick.id}` : `formation:${wick.id}#${hIdx}`;
+              const nextCount = (this.hookCounters.get(counterKey) ?? 0) + 1;
+              if (nextCount >= every) {
+                const triggers = Math.floor(nextCount / every);
+                this.hookCounters.set(counterKey, nextCount % every);
+                addedStacks += triggers * gain;
+              } else {
+                this.hookCounters.set(counterKey, nextCount);
+              }
+            }
+            formationAddedStacksByWickId.set(wick.id, addedStacks);
+          }
+          if (addedStacks > 0) {
+            nextWicks[i] = { ...wick, stacks: wick.stacks + addedStacks };
+            wickTriggers.push({ wickId: wick.id, trigger: 'on_formation_detonate' });
+          }
+        }
+        break;
+      }
+
       case 'card_drawn': {
         // 若该抽牌已于同 tick 在内部连锁（player_dashed / on_burn / on_draw）结算过，按引用计数精确去重
         if (safeTick === this.lastInternalDrawTick) {
@@ -1928,6 +1989,8 @@ export class CardEngine implements CardEnginePort {
       missingHpPct: (ctx as { readonly missingHpPct?: number }).missingHpPct ?? 0,
       nightNumber,
       isBossNight: BOSS_NIGHTS.has(nightNumber),
+      activeFormationNodes: ctx.activeFormationNodes,
+      enemiesInsideFormation: ctx.enemiesInsideFormation,
       rng,
     });
   }

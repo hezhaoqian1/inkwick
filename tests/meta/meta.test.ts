@@ -159,10 +159,10 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
   it('默认存档精确解锁 1 行者、6 基础武器、32 灯芯（含全 10 M1 核心 + 前 3 并蒂），全部成就对齐 walkers.ts', () => {
     expect(INITIAL_UNLOCKED_WALKERS).toEqual(['lantern_bearer']);
     expect(INITIAL_UNLOCKED_WEAPONS).toHaveLength(6);
-    expect(INITIAL_UNLOCKED_WICKS).toHaveLength(32);
+    expect(INITIAL_UNLOCKED_WICKS).toHaveLength(35);
     expect(LEGENDARY_UNLOCKABLE_WICKS).toHaveLength(5);
     expect(FUSION_UNLOCKABLE_DUAL_WICKS).toHaveLength(3);
-    expect(ACHIEVEMENTS).toHaveLength(14);
+    expect(ACHIEVEMENTS).toHaveLength(15);
 
     const initialWickSet = new Set(INITIAL_UNLOCKED_WICKS);
     // 全 10 个 M1 核心灯芯必在初始解锁池内
@@ -190,7 +190,7 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
     const lockedPools = getUnlockedPools(defSave);
     expect(lockedPools.walkers.size).toBe(1);
     expect(lockedPools.weapons.size).toBe(6);
-    expect(lockedPools.wicks.size).toBe(32);
+    expect(lockedPools.wicks.size).toBe(35);
 
     const allPools = getUnlockedPools(defSave, { unlockAllOverride: true });
     expect(allPools.walkers.size).toBe(ALL_WALKER_IDS.length);
@@ -282,6 +282,7 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
     );
     expect(run2.newlyUnlockedAchievements).toEqual(
       expect.arrayContaining([
+        'ach_defeat_night_14_boss',
         'ach_burn_12_cards',
         'ach_hold_4_frost',
         'ach_cast_8_straights',
@@ -291,7 +292,9 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
         'ach_score_100k',
       ]),
     );
-    expect(run2.newlyUnlockedWalkers).toContain('gambler');
+    expect(run2.newlyUnlockedWalkers).toEqual(
+      expect.arrayContaining(['formation_master', 'gambler']),
+    );
     expect(run2.newlyUnlockedWicks).toEqual(
       expect.arrayContaining([...LEGENDARY_UNLOCKABLE_WICKS]),
     );
@@ -316,10 +319,10 @@ describe('meta/achievements — 初始解锁池、全部 14 成就、跨局冻�
     expect(run3.newlyUnlockedAchievements).toEqual(
       expect.arrayContaining(['ach_clear_tier_10', 'ach_freeze_100_enemies']),
     );
-    expect(run3.save.unlockedAchievements).toHaveLength(14);
-    expect(run3.save.unlockedWalkers).toHaveLength(6);
+    expect(run3.save.unlockedAchievements).toHaveLength(15);
+    expect(run3.save.unlockedWalkers).toHaveLength(7);
     expect(run3.save.unlockedWeapons).toHaveLength(8);
-    expect(run3.save.unlockedWicks).toHaveLength(40);
+    expect(run3.save.unlockedWicks).toHaveLength(43);
     expect(getMaxSelectableLampTier(run3.save, 'lantern_bearer')).toBe(10);
 
     // 防跳级红线：每日挑战周末灯阶 5 通关绝不推进标准模式该行者 maxClearedTierByWalker

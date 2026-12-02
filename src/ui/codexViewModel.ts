@@ -407,7 +407,7 @@ export function buildSectAndSealCodex(): SectAndSealCodex {
   };
 }
 
-/** 4. 按池子（全部 40 / M1 首批 10 / 6 专属并蒂）、门派（含并蒂副门派）与关键字筛选灯芯图鉴 */
+/** 4. 按池子（全部 43 / M1 首批 10 / 6 专属并蒂）、门派（含并蒂副门派）与关键字筛选灯芯图鉴 */
 export function filterWickCodexEntries(options: {
   readonly pool?: WickCodexPoolFilter;
   readonly sect?: WickCodexSectFilter;
@@ -439,7 +439,16 @@ export function filterWickCodexEntries(options: {
     }
     if (query.length > 0) {
       const synergyTag = deriveWickSynergyTag(wick);
-      const hay = `${wick.name} ${synergyTag} ${wick.shortEffect} ${wick.description}`.toLowerCase();
+      const exclusiveTags =
+        wick.exclusiveWalkerIds && wick.exclusiveWalkerIds.length > 0
+          ? wick.exclusiveWalkerIds
+              .map((wid) => {
+                const name = WALKERS_BY_ID[wid]?.name ?? '';
+                return name ? `${name} ${name}专属` : '';
+              })
+              .join(' ')
+          : '';
+      const hay = `${wick.name} ${synergyTag} ${exclusiveTags} ${wick.shortEffect} ${wick.description}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -825,6 +834,8 @@ function buildAchievementProgress(
       return makeNightProgress(5, '通过第 5 夜');
     case 'ach_defeat_night_7_boss':
       return makeNightProgress(7, '击败纸面判官');
+    case 'ach_defeat_night_14_boss':
+      return makeNightProgress(14, '击败千灯阁');
     case 'ach_clear_night_20':
       return makeNightProgress(20, '通关破晓');
     default:
@@ -832,7 +843,7 @@ function buildAchievementProgress(
   }
 }
 
-/** 构建 Tab #6「成就与卷宗 (14)」视图模型（100% 单一真相源自 `src/sim/meta/achievements.ts`） */
+/** 构建 Tab #6「成就与卷宗 (15)」视图模型（100% 单一真相源自 `src/sim/meta/achievements.ts`） */
 export function buildAchievementCodex(
   options: AchievementCodexFilterOptions = {},
 ): AchievementCodexViewModel {

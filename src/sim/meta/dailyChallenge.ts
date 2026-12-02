@@ -57,9 +57,11 @@ export const DAILY_ANOMALIES: readonly DailyAnomalyDefinition[] = [
   },
 ];
 
-/** 每日起始赐福灯芯候选池（覆盖普通/罕见/稀有常规与并蒂灯芯，排除高随机极端规则项外均可选） */
+/** 每日起始赐福灯芯候选池（覆盖普通/罕见/稀有通用与并蒂灯芯，排除绝品与行者专属芯避免错配与种子漂移） */
 const DAILY_BLESSING_WICK_POOL: readonly string[] = WICKS.filter(
-  (w) => w.rarity !== 'legendary',
+  (w) =>
+    w.rarity !== 'legendary' &&
+    (!w.exclusiveWalkerIds || w.exclusiveWalkerIds.length === 0),
 ).map((w) => w.id);
 
 const DATE_KEY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -109,7 +111,7 @@ export function isUtcWeekend(dateKey: string): boolean {
 
 /**
  * 基于 UTC `YYYY-MM-DD` 确定性生成当日每日挑战配置：
- * - 固定行者（6 选 1，无视玩家局外是否已解锁）；
+ * - 固定行者（7 选 1，无视玩家局外是否已解锁）；
  * - 工作日固定灯阶 2–3，周末固定灯阶 4–5；
  * - 1 个非临时起始赐福灯芯；
  * - 1 条原创每日异象词条（6 选 1）；

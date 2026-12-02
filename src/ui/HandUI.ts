@@ -65,6 +65,10 @@ export interface HandUIState {
   readonly allHandBaseMultBonus?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
+  /** 阵图师当前场上存活墨阵桩数（0..3，供墨阵灯芯实时预览与缓存刷新） */
+  readonly activeFormationNodes?: number;
+  /** 阵图师当前墨阵域/包络内敌人数量 */
+  readonly enemiesInsideFormation?: number;
   readonly deckCards?: readonly Card[];
   /** 是否允许键鼠交互（暂停/商店阶段可设为 false） */
   readonly interactive?: boolean;
@@ -448,6 +452,8 @@ export class HandUI {
         summarizeDeckElements(state.deckCards),
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
+        state.activeFormationNodes ?? 0,
+        state.enemiesInsideFormation ?? 0,
         summarizeManualLevels(state.manualLevels),
         tutorialSig,
       ].join('|');
@@ -470,6 +476,8 @@ export class HandUI {
         summarizeDeckElements(state.deckCards),
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
+        state.activeFormationNodes ?? 0,
+        state.enemiesInsideFormation ?? 0,
         summarizeManualLevels(state.manualLevels),
       ].join('|');
     } else if (burnoutCueMode !== 'none') {
@@ -494,6 +502,8 @@ export class HandUI {
         allHandBaseMultBonus: state.allHandBaseMultBonus,
         nightNumber: state.nightNumber,
         isBossNight: state.isBossNight,
+        activeFormationNodes: state.activeFormationNodes,
+        enemiesInsideFormation: state.enemiesInsideFormation,
         deckCards: state.deckCards,
         effectiveMaxHandSize: handLimit,
       };

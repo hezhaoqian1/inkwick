@@ -65,6 +65,7 @@ function createDefaultClearedTiers(): Record<WalkerId, number> {
     thunder_disciple: 0,
     faceless_actor: 0,
     gambler: 0,
+    formation_master: 0,
   };
 }
 

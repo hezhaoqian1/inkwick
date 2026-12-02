@@ -2779,8 +2779,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(twinBlocked.blockReason).toBe('并蒂已达上限 (2/2)');
     expect(twinBlocked.summaryText).toContain('并蒂已达上限 (2/2)');
 
-    // 6. 全量 40 个灯芯巡检：绝不泄漏英文枚举，全部拥有中文触发阶段与协同标签
-    expect(WICKS).toHaveLength(40);
+    // 6. 全量 43 个灯芯巡检（40 通用 + 3 阵图师专属）：绝不泄漏英文枚举，全部拥有中文触发阶段与协同标签
+    expect(WICKS).toHaveLength(43);
     const englishEnumRe =
       /\b(common|uncommon|rare|legendary|ember|frost|thunder|shadow|misc|on_card_scored|on_held_card|on_score|card_pack|gold_wax|cinnabar|glaze|ink_seal)\b/i;
     for (const def of WICKS) {

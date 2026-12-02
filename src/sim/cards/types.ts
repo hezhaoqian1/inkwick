@@ -174,6 +174,8 @@ export interface WickCondition {
   readonly exactUniqueElementsScored?: number;
   readonly nightParity?: 'odd' | 'even';
   readonly isBossNight?: boolean;
+  /** 阵图师场上至少存活的墨阵桩数（如 >= 2 双桩墨弦、>= 3 三才墨阵） */
+  readonly minFormationNodes?: number;
 }
 
 /** 语义别名，兼容灯芯数据表命名约定 */
@@ -241,6 +243,13 @@ export type WickDynamicScaling =
       readonly addMult?: number;
       readonly mulMultStep?: number;
       readonly max?: number;
+    }
+  | {
+      readonly kind: 'per_enemies_inside_formation';
+      readonly addChips?: number;
+      readonly addMult?: number;
+      readonly mulMultStep?: number;
+      readonly max?: number;
     };
 
 export interface SpellModifierPatch {
@@ -255,6 +264,8 @@ export interface SpellModifierPatch {
   readonly frostShatterKeystone?: boolean;
   readonly thunderBounceKeystone?: boolean;
   readonly shadowOvercritKeystone?: boolean;
+  readonly formationDetonateBonusMult?: number;
+  readonly formationKeepNodes?: number;
 }
 
 export interface WickScoringRule {
@@ -290,6 +301,7 @@ export interface WickEventHook {
     | 'on_crit'
     | 'on_kill'
     | 'on_chain'
+    | 'on_formation_detonate'
     | 'on_night_start'
     | 'on_night_end'
     | 'on_shop_buy'
@@ -304,6 +316,8 @@ export interface WickDefinition {
   readonly sect: SectType;
   /** 可选定义级「并蒂」(Dual-Sect) 副门派 */
   readonly secondarySect?: SectType;
+  /** 可选专属行者白名单（仅指定行者在夜市/随机池中可见，保障既有行者零漂移与零废槽） */
+  readonly exclusiveWalkerIds?: readonly WalkerId[];
   readonly rarity: WickRarity;
   readonly category: WickCategory;
   readonly price: number;
@@ -366,6 +380,8 @@ export interface SpellModifiers {
   readonly frostShatterKeystone?: boolean;
   readonly thunderBounceKeystone?: boolean;
   readonly shadowOvercritKeystone?: boolean;
+  readonly formationDetonateBonusMult?: number;
+  readonly formationKeepNodes?: number;
 }
 
 export type InkSealTriggerReason = 'unscored_discard' | 'overflow_burn';
@@ -428,6 +444,10 @@ export interface ScoringContext {
   readonly missingHpPct?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
+  /** 阵图师当前场上存活墨阵桩数（0..3） */
+  readonly activeFormationNodes?: number;
+  /** 阵图师当前墨阵域/包络内敌人数量 */
+  readonly enemiesInsideFormation?: number;
   readonly deckCards?: readonly Card[];
   /** 法术伤害系数，默认 1.0 */
   readonly spellCoefficient?: number;

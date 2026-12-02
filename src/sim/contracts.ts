@@ -109,6 +109,7 @@ export type WickTrigger =
   | 'on_kill'
   | 'on_crit'
   | 'on_chain'
+  | 'on_formation_detonate'
   | 'on_night_start'
   | 'on_night_end';
 
@@ -155,6 +156,10 @@ export interface SpellModifiers {
   thunderBounceKeystone?: boolean;
   /** 5 影基石：超出 100% 溢出暴击率按 1:1.5 转额外暴伤 */
   shadowOvercritKeystone?: boolean;
+  /** 阵图师墨阵二次引爆倍率加法增益（如三才阵芯 +0.18） */
+  formationDetonateBonusMult?: number;
+  /** 阵图师引爆三才墨阵后保留的最新墨阵桩数（如八卦走马灯 1） */
+  formationKeepNodes?: number;
 }
 
 export interface ScoreBreakdown {
@@ -269,7 +274,8 @@ export type WalkerId =
   | 'frost_wanderer'
   | 'thunder_disciple'
   | 'faceless_actor'
-  | 'gambler';
+  | 'gambler'
+  | 'formation_master';
 
 export type GamePhase = 'combat' | 'shop' | 'victory' | 'defeat';
 
@@ -320,6 +326,7 @@ export type SimEvent =
   | { type: 'card_burned_out'; tick: number; card: Card }
   | { type: 'spell_cast'; tick: number; breakdown: ScoreBreakdown }
   | { type: 'wick_triggered'; tick: number; wickId: string; trigger: WickTrigger }
+  | { type: 'formation_detonated'; tick: number; nodeCount: number; enemiesHit: number; x: number; y: number; element?: ElementType }
   | { type: 'boss_phase_changed'; tick: number; bossId: BossId; phase: number };
 
 // --- Adapter Port for Cards Engine Integration ---
@@ -343,6 +350,10 @@ export interface CardCastContext {
   thunderChainsContext?: number;
   /** Optional player missing HP percentage in 0..100 scale (e.g. 50 = half HP lost, matching scoring.ts / CardEngine) */
   readonly missingHpPct?: number;
+  /** Optional count of active Ink Array nodes on field for 阵图师 (0..3) */
+  readonly activeFormationNodes?: number;
+  /** Optional count of enemies currently inside the Ink Array envelope for 阵图师 */
+  readonly enemiesInsideFormation?: number;
 }
 
 export interface CardCombatEventResult {

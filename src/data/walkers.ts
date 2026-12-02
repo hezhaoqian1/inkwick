@@ -336,6 +336,39 @@ export const WALKERS: readonly WalkerDefinition[] = [
     description: '热衷临场应变的夜市常客，每一夜都要围绕白来的临时灯芯重写打法，代价是摊主总要多收几成墨钱。',
     flavor: '“袖中藏三枚旧铜钱，夜市起价再高，也挡不住他每夜换一副新牌局。”',
   },
+  {
+    id: 'formation_master',
+    name: '阵图师',
+    title: '落子布阵客',
+    roleTag: '走位布阵',
+    signatureElement: null,
+    accentColor: '#2E8B7A',
+    weaponSlots: 5,
+    statModifiers: {
+      moveSpeedPct: 0.1,
+      attackSpeed: -0.15,
+      maxHp: -10,
+    },
+    emberCardChipMult: 1,
+    startingNightExtraFrostCards: 0,
+    thunderChainBonus: 0,
+    shadowDrawWeightMult: 1,
+    nightEndInkLossRate: 0,
+    nightStartRandomTempWick: false,
+    shopPriceMult: 1,
+    pros: [
+      '移速 +10%，冲刺或移动 260px 自动脚下落墨阵桩（最多 3 桩）',
+      '施放成牌引爆场上墨阵追加同元素回响（散牌不引阵，可安心留阵）',
+    ],
+    cons: ['兵刃槽上限 -1（5 槽）', '被动武器攻速 -15%，最大生命 -10'],
+    unlockCondition: {
+      type: 'achievement',
+      achievementId: 'ach_defeat_night_14_boss',
+      label: '以任意行者击败第 14 夜「千灯阁」',
+    },
+    description: '以步为笔、以桩成阵的游方奇人；擅长借走位圈怪布下三才墨阵，用散牌理牌留阵、再借高阶成牌一击引阵清场。',
+    flavor: '“三步一落子，八卦自成局；牌未落纸，敌潮已入瓮中。”',
+  },
 ];
 
 export const WALKERS_BY_ID: Readonly<Record<WalkerId, WalkerDefinition>> = {
@@ -345,4 +378,5 @@ export const WALKERS_BY_ID: Readonly<Record<WalkerId, WalkerDefinition>> = {
   thunder_disciple: WALKERS[3],
   faceless_actor: WALKERS[4],
   gambler: WALKERS[5],
+  formation_master: WALKERS[6],
 };

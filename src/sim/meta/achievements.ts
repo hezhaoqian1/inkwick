@@ -60,13 +60,13 @@ const LOCKED_AT_START_WICK_SET = new Set<string>([
   ...LEGENDARY_UNLOCKABLE_WICKS,
 ]);
 
-/** 初始解锁灯芯（精确 32 个：完整包含全部 10 个 M1 核心灯芯 + 前 3 个专属并蒂灯芯） */
+/** 初始解锁灯芯（32 通用 + 3 阵图师专属 = 35 个；专属灯芯由 exclusiveWalkerIds 天然隔离，既有 6 行者不可见） */
 export const INITIAL_UNLOCKED_WICKS: readonly string[] = WICKS.filter(
   (w) => !LOCKED_AT_START_WICK_SET.has(w.id),
 ).map((w) => w.id);
 
 /**
- * 14 项核心局外成就（严格对齐 walkers.ts / wicks.ts / BALANCE.md §7.2）。
+ * 15 项核心局外成就（严格对齐 walkers.ts / wicks.ts / BALANCE.md §7.2，补齐 N7/N14/N20 三段 Boss 行者线）。
  */
 export const ACHIEVEMENTS: readonly AchievementDefinition[] = [
   {
@@ -131,6 +131,17 @@ export const ACHIEVEMENTS: readonly AchievementDefinition[] = [
     },
     check: (run) =>
       Boolean(run.bossDefeatedNights?.includes(7)) || run.nightsCleared >= 7 || run.victory,
+  },
+  {
+    id: 'ach_defeat_night_14_boss',
+    name: '千灯熄尽',
+    description: '以任意行者击败第 14 夜 Boss「千灯阁」。',
+    category: 'walker',
+    reward: {
+      walkers: ['formation_master'],
+    },
+    check: (run) =>
+      Boolean(run.bossDefeatedNights?.includes(14)) || run.nightsCleared >= 14 || run.victory,
   },
   {
     id: 'ach_burn_12_cards',

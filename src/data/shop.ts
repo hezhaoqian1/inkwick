@@ -354,6 +354,15 @@ export function deriveWickSynergyTag(
 
   const rules = def.scoringRules;
   if (rules && rules.length > 0) {
+    if (rules.some((rule) => (rule.spellModifier?.formationKeepNodes ?? 0) > 0)) {
+      return '三才留桩';
+    }
+    if (rules.some((rule) => rule.dynamic?.kind === 'per_enemies_inside_formation')) {
+      return '三才聚阵';
+    }
+    if (rules.some((rule) => (rule.condition?.minFormationNodes ?? 0) > 0)) {
+      return '墨阵引爆';
+    }
     if (
       rules.some(
         (rule) =>

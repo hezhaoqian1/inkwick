@@ -1,4 +1,5 @@
 import type { WickDefinition } from '../sim/cards/types';
+import type { WalkerId } from '../sim/contracts';
 
 /**
  * 《墨烛牌局》(Inkwick) 完整 40 个原创灯芯数据表（已按 designer M0 审校全量修订）
@@ -1130,11 +1131,148 @@ export const WICKS: readonly WickDefinition[] = [
       },
     ],
   },
+  // ==================== 阵图师专属灯芯（3 枚，仅 formation_master 商店可见，既有 6 行者零漂移） ====================
+  {
+    id: 'wick_array_stake',
+    name: '落子灯',
+    sect: 'misc',
+    exclusiveWalkerIds: ['formation_master'],
+    rarity: 'common',
+    category: 'add_mult',
+    price: 16,
+    shortEffect: '双桩+28筹+4倍，三才+7倍',
+    description:
+      '阵图师专属：场上至少有 2 枚墨阵桩且打出成牌引阵时，+28 筹码、+4 倍率；构成 3 桩「三才墨阵」时再额外 +3 倍率（合计 +28 筹码、+7 倍率）。',
+    flavor: '“落子铿然，灯桩初立便已有雷霆之势。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          excludeHandTypes: ['high_card'],
+          minFormationNodes: 2,
+        },
+        addChips: 28,
+        addMult: 4,
+      },
+      {
+        phase: 'on_score',
+        condition: {
+          excludeHandTypes: ['high_card'],
+          minFormationNodes: 3,
+        },
+        addMult: 3,
+      },
+    ],
+  },
+  {
+    id: 'wick_trigram_core',
+    name: '三才阵芯',
+    sect: 'misc',
+    exclusiveWalkerIds: ['formation_master'],
+    rarity: 'rare',
+    category: 'mul_mult',
+    price: 28,
+    minNight: 2,
+    shortEffect: '三才每怪+0.12×·引阵增伤',
+    description:
+      '阵图师专属：引爆 3 桩「三才墨阵」时，阵内每圈住 1 名敌人提供 +0.12× 总倍率（硬封顶 +0.84× 即 ×1.84），且墨阵二次引爆倍率额外 +0.18×。',
+    flavor: '“天地人三才合围，圈中群魅皆为薪柴。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          excludeHandTypes: ['high_card'],
+          minFormationNodes: 3,
+        },
+        dynamic: {
+          kind: 'per_enemies_inside_formation',
+          mulMultStep: 0.12,
+          max: 0.84,
+        },
+        spellModifier: {
+          formationDetonateBonusMult: 0.18,
+        },
+      },
+    ],
+  },
+  {
+    id: 'wick_bagua_lantern',
+    name: '八卦走马灯',
+    sect: 'misc',
+    exclusiveWalkerIds: ['formation_master'],
+    rarity: 'legendary',
+    category: 'rule_changer',
+    price: 42,
+    minNight: 3,
+    shortEffect: '三才留1桩；引阵叠+0.08×',
+    description:
+      '阵图师专属：引爆 3 桩「三才墨阵」后保留最新落下的 1 枚墨阵桩并刷新存续；每次引爆至少 2 桩墨阵并命中敌人时永久 +1 层，每层 +0.08× 总倍率（硬封顶 +1.12× 即 ×2.12）。',
+    flavor: '“走马灯转，旧桩不灭，八方卦阵连环相扣。”',
+    scoringRules: [
+      {
+        phase: 'on_score',
+        condition: {
+          excludeHandTypes: ['high_card'],
+          minFormationNodes: 3,
+        },
+        spellModifier: {
+          formationKeepNodes: 1,
+        },
+      },
+      {
+        phase: 'on_score',
+        dynamic: {
+          kind: 'per_stack',
+          mulMultStep: 0.08,
+          max: 1.12,
+        },
+      },
+    ],
+    eventHooks: [
+      {
+        event: 'on_formation_detonate',
+        effect: 'gain_stack_every_n',
+        params: {
+          minNodeCount: 2,
+          minEnemiesHit: 1,
+          every: 1,
+          stacks: 1,
+          maxPerTick: 1,
+        },
+      },
+    ],
+  },
 ];
 
 export const WICKS_BY_ID: Readonly<Record<string, WickDefinition>> = Object.fromEntries(
   WICKS.map((wick) => [wick.id, wick]),
 );
+
+/** 全部通用灯芯（40 枚，严格每门 8 枚，对所有行者开放） */
+export const UNIVERSAL_WICKS: readonly WickDefinition[] = WICKS.filter(
+  (wick) => !wick.exclusiveWalkerIds || wick.exclusiveWalkerIds.length === 0,
+);
+
+/** 全部行者专属灯芯（当前 3 枚阵图师专属，仅白名单行者在商店/随机池可见） */
+export const EXCLUSIVE_WICKS: readonly WickDefinition[] = WICKS.filter(
+  (wick) => wick.exclusiveWalkerIds !== undefined && wick.exclusiveWalkerIds.length > 0,
+);
+
+/**
+ * 统一判定某灯芯是否允许对指定行者现身（供 ShopEngine / CombatSim 赌客临时灯芯 / 每日挑战同源调用）：
+ * - 未声明 `exclusiveWalkerIds` 的通用灯芯对全部行者放行；
+ * - 声明了 `exclusiveWalkerIds` 的专属灯芯仅对白名单行者放行，确保既有行者 0 漂移、0 废槽。
+ */
+export function isWickAllowedForWalker(
+  wick: Pick<WickDefinition, 'exclusiveWalkerIds'>,
+  walkerId: WalkerId | undefined,
+): boolean {
+  const list = wick.exclusiveWalkerIds;
+  if (!list || list.length === 0) {
+    return true;
+  }
+  return walkerId !== undefined && list.includes(walkerId);
+}
 
 export const M1_WICKS: readonly WickDefinition[] = WICKS.filter((wick) => wick.inM1 === true);
 

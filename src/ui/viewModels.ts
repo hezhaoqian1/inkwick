@@ -74,6 +74,10 @@ export interface HandPreviewContext {
   readonly allHandBaseMultBonus?: number;
   readonly nightNumber?: number;
   readonly isBossNight?: boolean;
+  /** 阵图师当前场上存活墨阵桩数（0..3，供墨阵灯芯实时预览） */
+  readonly activeFormationNodes?: number;
+  /** 阵图师当前墨阵域/包络内敌人数量（供三才阵芯实时预览） */
+  readonly enemiesInsideFormation?: number;
   readonly deckCards?: readonly Card[];
   /** 可选基础手牌上限（未含灯芯 maxHandSizeDelta，内部会自动叠加被动修正） */
   readonly maxHandSize?: number;
@@ -1537,6 +1541,8 @@ export function computeBuildReadyHandCue(
       missingHpPct: previewCtx.missingHpPct,
       nightNumber,
       isBossNight,
+      activeFormationNodes: previewCtx.activeFormationNodes,
+      enemiesInsideFormation: previewCtx.enemiesInsideFormation,
       deckCards: previewCtx.deckCards,
       spellCoefficient,
       rng: createPreviewRng(),
@@ -1969,6 +1975,8 @@ export function computeHandPreview(
       missingHpPct: ctx.missingHpPct,
       nightNumber,
       isBossNight,
+      activeFormationNodes: ctx.activeFormationNodes,
+      enemiesInsideFormation: ctx.enemiesInsideFormation,
       deckCards: ctx.deckCards,
       spellCoefficient: targetSpellCoefficient,
       rng: createPreviewRng(),
@@ -2435,6 +2443,8 @@ function formatSpellModifierBadge(mod: {
   readonly lifestealBonus?: number;
   readonly aoeRadiusMult?: number;
   readonly chipsPerChain?: number;
+  readonly formationDetonateBonusMult?: number;
+  readonly formationKeepNodes?: number;
 }): string | null {
   const tokens: string[] = [];
   if (
@@ -2484,6 +2494,20 @@ function formatSpellModifierBadge(mod: {
   if (hasLifesteal) {
     const pct = Math.round(mod.lifestealBonus! * 100);
     tokens.push(compact ? `吸+${pct}%` : `吸血 +${pct}%`);
+  }
+  if (
+    mod.formationKeepNodes !== undefined &&
+    Number.isFinite(mod.formationKeepNodes) &&
+    mod.formationKeepNodes > 0
+  ) {
+    tokens.push(`留${Math.floor(mod.formationKeepNodes)}桩`);
+  }
+  if (
+    mod.formationDetonateBonusMult !== undefined &&
+    Number.isFinite(mod.formationDetonateBonusMult) &&
+    mod.formationDetonateBonusMult > 0
+  ) {
+    tokens.push(`引阵+${Math.round(mod.formationDetonateBonusMult * 100)}%`);
   }
   return tokens.length > 0 ? tokens.join(' ') : null;
 }
@@ -2705,6 +2729,20 @@ function formatCompactNonNumericWickBadge(
         }
         if (hasLifesteal) {
           return `吸血+${Math.round(mod.lifestealBonus! * 100)}%`;
+        }
+        if (
+          mod.formationKeepNodes !== undefined &&
+          Number.isFinite(mod.formationKeepNodes) &&
+          mod.formationKeepNodes > 0
+        ) {
+          return `留${Math.floor(mod.formationKeepNodes)}桩`;
+        }
+        if (
+          mod.formationDetonateBonusMult !== undefined &&
+          Number.isFinite(mod.formationDetonateBonusMult) &&
+          mod.formationDetonateBonusMult > 0
+        ) {
+          return `引阵+${Math.round(mod.formationDetonateBonusMult * 100)}%`;
         }
       }
     }
@@ -2955,6 +2993,7 @@ function derivePassiveOrEventWickCue(def: WickDefinition | undefined): string {
     if (first.event === 'on_night_start') return '开夜生效';
     if (first.event === 'on_draw') return '摸牌触发';
     if (first.event === 'on_shop_buy') return '购货触发';
+    if (first.event === 'on_formation_detonate') return '引阵触发';
   }
   if (mods && Object.values(mods).some((v) => v !== undefined && v !== false)) {
     return '改规生效';
@@ -2972,7 +3011,33 @@ function deriveUnmetWickCue(
     return '未满足条件';
   }
 
-  // 1. 纯成长 / 经济 / 槽位 / 燃尽动态规则（无前置条件或条件已满足但计数为 0）
+  // 1. 阵图师墨阵桩条件优先（含兼含 per_stack 的八卦走马灯在 0 层时给出可操作的引阵/三才指引，严控 ≤5 字防截断）
+  let minRequiredFormationNodes: number | undefined;
+  let requiresMadeHandForFormation = false;
+  for (const rule of rules) {
+    const cond = rule.condition;
+    if (!cond || cond.minFormationNodes === undefined) continue;
+    if (
+      minRequiredFormationNodes === undefined ||
+      cond.minFormationNodes < minRequiredFormationNodes
+    ) {
+      minRequiredFormationNodes = cond.minFormationNodes;
+    }
+    if (cond.excludeHandTypes?.includes('high_card')) {
+      requiresMadeHandForFormation = true;
+    }
+  }
+  if (minRequiredFormationNodes !== undefined) {
+    if (requiresMadeHandForFormation && preview.handType === 'high_card') {
+      return '需成牌引阵';
+    }
+    if (minRequiredFormationNodes >= 3) {
+      return '需三才3桩';
+    }
+    return `需≥${minRequiredFormationNodes}墨桩`;
+  }
+
+  // 1.5 纯成长 / 经济 / 槽位 / 燃尽动态规则（无前置条件或条件已满足但计数为 0）
   const hasPerStack = rules.some((r) => r.dynamic?.kind === 'per_stack');
   if (hasPerStack && wick.stacks <= 0) {
     return '0层待叠';

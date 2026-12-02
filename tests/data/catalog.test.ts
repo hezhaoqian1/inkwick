@@ -57,7 +57,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     expect(report.errors).toEqual([]);
     expect(report.ok).toBe(true);
     expect(report.stats).toEqual({
-      wickCount: 40,
+      wickCount: 43,
       m1WickCount: 10,
       dualSectWickCount: 6,
       wicksPerSect: {
@@ -65,9 +65,9 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
         frost: 8,
         thunder: 8,
         shadow: 8,
-        misc: 8,
+        misc: 11,
       },
-      walkerCount: 6,
+      walkerCount: 7,
       handCount: 10,
       fusionCount: 6,
       sealCount: 4,
@@ -78,12 +78,12 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
   });
 
-  it('contains 40 unique wicks, balanced 8 per sect, strict 5-slot invariant, and shortEffects <= 16 chars', () => {
-    expect(WICKS).toHaveLength(40);
+  it('contains 43 unique wicks (40 universal balanced 8 per sect + 3 formation_master exclusive), strict 5-slot invariant, and shortEffects <= 16 chars', () => {
+    expect(WICKS).toHaveLength(43);
     const ids = new Set(WICKS.map((w) => w.id));
     const names = new Set(WICKS.map((w) => w.name));
-    expect(ids.size).toBe(40);
-    expect(names.size).toBe(40);
+    expect(ids.size).toBe(43);
+    expect(names.size).toBe(43);
 
     for (const wick of WICKS) {
       expect(WICKS_BY_ID[wick.id]).toBe(wick);
@@ -648,7 +648,7 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
   });
 
-  it('covers all 6 contracts.WalkerId entries and enforces PlayerStats units & clamp bounds', () => {
+  it('covers all 7 contracts.WalkerId entries and enforces PlayerStats units & clamp bounds', () => {
     const expectedIds: WalkerId[] = [
       'lantern_bearer',
       'book_burner',
@@ -656,8 +656,18 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
       'thunder_disciple',
       'faceless_actor',
       'gambler',
+      'formation_master',
     ];
     expect(WALKERS.map((w) => w.id)).toEqual(expectedIds);
+
+    // 阵图师第 7 位行者属性与专属灯芯护栏校验
+    const fm = WALKERS_BY_ID.formation_master;
+    expect(fm.weaponSlots).toBe(5);
+    expect(fm.unlockCondition.achievementId).toBe('ach_defeat_night_14_boss');
+    const fmStart = applyStatModifiers(BASE_PLAYER_STATS, [fm.statModifiers]);
+    expect(fmStart.maxHp).toBe(90);
+    expect(fmStart.moveSpeed).toBe(264);
+    expect(fmStart.attackSpeed).toBeCloseTo(0.85, 4);
 
     // 焚书生方案 A：烬牌筹码翻倍（×2，与 scoring.ts 常量单一真相源对齐）、+8% 伤倍、固定初始生命 -15 且后续加血器物全额不打折
     expect(WALKERS_BY_ID.book_burner.emberCardChipMult).toBe(BOOK_BURNER_EMBER_CHIP_MULT);

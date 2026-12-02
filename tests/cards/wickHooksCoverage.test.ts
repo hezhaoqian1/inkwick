@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createCardEngine,
+  createInitialDeck,
   estimateMidGameStacks,
   evaluateHand,
   MAX_BURN_DRAW_CASCADES_PER_TICK,
@@ -299,6 +300,44 @@ function verifySingleWickHookRuntime(wickDef: WickDefinition, hook: WickEventHoo
         const breakdown = engine.cast([0, 1], castCtx, rng);
         expect(breakdown).not.toBeNull();
       }
+      expect(engine.getEquippedWicks()[0]!.stacks).toBeGreaterThan(0);
+      return;
+    }
+
+    case 'on_formation_detonate': {
+      const minNodes = Math.max(1, Number(hook.params?.minNodeCount ?? 2));
+      const minEnemies = Math.max(1, Number(hook.params?.minEnemiesHit ?? 1));
+      const every = Math.max(1, Number(hook.params?.every ?? 1));
+      const rng = new SeededRng(`hook-${wickDef.id}-formation`);
+      const engine = createCardEngine({
+        deck: createInitialDeck(),
+        rng,
+        walkerId: 'formation_master',
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+      });
+      engine.setEquippedWicks([initialWick]);
+      let triggered = false;
+      for (let i = 0; i < every; i++) {
+        const res = engine.onCombatEvent(
+          {
+            type: 'formation_detonated',
+            tick: 100 + i * 10,
+            nodeCount: minNodes,
+            enemiesHit: minEnemies,
+            x: 300,
+            y: 260,
+            element: 'ember',
+          },
+          8,
+          rng,
+        );
+        if (res.wickTriggers.some((t) => t.wickId === wickDef.id && t.trigger === 'on_formation_detonate')) {
+          triggered = true;
+        }
+      }
+      expect(triggered).toBe(true);
       expect(engine.getEquippedWicks()[0]!.stacks).toBeGreaterThan(0);
       return;
     }

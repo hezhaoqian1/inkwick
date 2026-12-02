@@ -50,6 +50,10 @@ export const MIN_SPELL_LIFESTEAL_BONUS = -0.5;
 export const MAX_SPELL_LIFESTEAL_BONUS = 1;
 export const MIN_SPELL_CHIPS_PER_CHAIN = -100;
 export const MAX_SPELL_CHIPS_PER_CHAIN = 500;
+export const MIN_SPELL_FORMATION_DETONATE_BONUS_MULT = 0;
+export const MAX_SPELL_FORMATION_DETONATE_BONUS_MULT = 1.5;
+export const MIN_SPELL_FORMATION_KEEP_NODES = 0;
+export const MAX_SPELL_FORMATION_KEEP_NODES = 2;
 
 /** 琉璃蜡封每次计分打出的碎裂概率 (1/5) */
 export const GLAZE_SHATTER_CHANCE = 0.2;
@@ -212,6 +216,8 @@ interface MutableSpellModifiers {
   frostShatterKeystone?: boolean;
   thunderBounceKeystone?: boolean;
   shadowOvercritKeystone?: boolean;
+  formationDetonateBonusMult?: number;
+  formationKeepNodes?: number;
 }
 
 function createDefaultSpellModifiers(): MutableSpellModifiers {
@@ -371,6 +377,38 @@ function mergeSpellModifier(
   if (patch.shadowOvercritKeystone === true && target.shadowOvercritKeystone !== true) {
     target.shadowOvercritKeystone = true;
     changed = true;
+  }
+  if (
+    patch.formationDetonateBonusMult !== undefined &&
+    Number.isFinite(patch.formationDetonateBonusMult) &&
+    patch.formationDetonateBonusMult > 0
+  ) {
+    const prev = target.formationDetonateBonusMult ?? 0;
+    const next = clampFinite(
+      Number((prev + patch.formationDetonateBonusMult).toFixed(4)),
+      MIN_SPELL_FORMATION_DETONATE_BONUS_MULT,
+      MAX_SPELL_FORMATION_DETONATE_BONUS_MULT,
+    );
+    if (next !== prev) {
+      target.formationDetonateBonusMult = next;
+      changed = true;
+    }
+  }
+  if (
+    patch.formationKeepNodes !== undefined &&
+    Number.isFinite(patch.formationKeepNodes) &&
+    patch.formationKeepNodes > 0
+  ) {
+    const prev = target.formationKeepNodes ?? 0;
+    const next = clampFinite(
+      Math.floor(prev + Math.floor(patch.formationKeepNodes)),
+      MIN_SPELL_FORMATION_KEEP_NODES,
+      MAX_SPELL_FORMATION_KEEP_NODES,
+    );
+    if (next !== prev) {
+      target.formationKeepNodes = next;
+      changed = true;
+    }
   }
   return changed;
 }
@@ -683,6 +721,15 @@ function matchesCondition(
   }
   if (condition.isBossNight !== undefined) {
     if (Boolean(context.isBossNight) !== condition.isBossNight) {
+      return false;
+    }
+  }
+  if (condition.minFormationNodes !== undefined) {
+    const activeNodes =
+      context.activeFormationNodes !== undefined && Number.isFinite(context.activeFormationNodes)
+        ? Math.max(0, Math.floor(context.activeFormationNodes))
+        : 0;
+    if (activeNodes < condition.minFormationNodes) {
       return false;
     }
   }
@@ -1000,6 +1047,23 @@ function resolveDynamicScaling(
     }
     case 'per_non_scoring_card': {
       const units = metrics.nonScoringCardCount;
+      const deltaChips = dynamic.addChips
+        ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
+        : 0;
+      const deltaMult = dynamic.addMult
+        ? capContribution(units * finiteOrZero(dynamic.addMult), dynamic.max)
+        : 0;
+      const mulInc = dynamic.mulMultStep
+        ? capContribution(units * finiteOrZero(dynamic.mulMultStep), dynamic.max)
+        : 0;
+      return { deltaChips, deltaMult, mulMult: finitePositiveMultOrOne(1 + mulInc) };
+    }
+    case 'per_enemies_inside_formation': {
+      const rawEnemies = context.enemiesInsideFormation;
+      const units =
+        rawEnemies !== undefined && Number.isFinite(rawEnemies) && rawEnemies > 0
+          ? Math.floor(rawEnemies)
+          : 0;
       const deltaChips = dynamic.addChips
         ? capContribution(units * finiteOrZero(dynamic.addChips), dynamic.max)
         : 0;

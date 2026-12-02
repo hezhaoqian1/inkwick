@@ -43,9 +43,12 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       'book_burner',
     );
 
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(7);
 
     const byId = Object.fromEntries(cards.map((c) => [c.walker.id, c]));
+    expect(byId.formation_master!.unlocked).toBe(false);
+    expect(byId.formation_master!.weaponSlotsLabel).toBe('5 兵刃槽');
+    expect(byId.formation_master!.unlockHint).toContain('千灯阁');
     // 提灯人保底解锁，通关 3 阶 -> 最高可选 4 阶
     expect(byId.lantern_bearer!.unlocked).toBe(true);
     expect(byId.lantern_bearer!.maxSelectableLampRank).toBe(4);
@@ -1008,11 +1011,11 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       dailyTabBtn.listeners.get('click')?.forEach((fn) => fn({ target: dailyTabBtn }));
       expect(walkerDeckRoot.findAll((e) => e.classList.contains('iw-deck-card'))).toHaveLength(0);
       const dailyWalkerCards = walkerDeckRoot.findAll((e) => e.classList.contains('iw-walker-card'));
-      expect(dailyWalkerCards).toHaveLength(6);
+      expect(dailyWalkerCards).toHaveLength(7);
       const featuredCards = dailyWalkerCards.filter((c) => c.classList.contains('is-daily-featured'));
       const inactiveCards = dailyWalkerCards.filter((c) => c.classList.contains('is-daily-inactive'));
       expect(featuredCards).toHaveLength(1);
-      expect(inactiveCards).toHaveLength(5);
+      expect(inactiveCards).toHaveLength(6);
       expect(featuredCards[0]!.classList.contains('is-locked')).toBe(false);
       expect(featuredCards[0]!.allText()).toContain('赌客');
       expect(featuredCards[0]!.allText()).toContain('今日每日挑战限免出战');

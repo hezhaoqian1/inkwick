@@ -72,6 +72,8 @@ const INKWICK_META_UI_CSS = `
 .iw-walker-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 10px;
   overflow-y: auto;
   padding-right: 4px;

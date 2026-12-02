@@ -59,7 +59,7 @@ import {
   BASE_PLAYER_STATS,
   WALKERS_BY_ID,
 } from '../../data/walkers';
-import { M1_WICKS, WICKS, WICKS_BY_ID } from '../../data/wicks';
+import { isWickAllowedForWalker, M1_WICKS, WICKS, WICKS_BY_ID } from '../../data/wicks';
 import type {
   CardPackShelfItem,
   ManualShelfItem,
@@ -493,13 +493,21 @@ function buildWickLookup(config?: ShopConfig): Readonly<Record<string, WickDefin
   return map;
 }
 
-function resolveWickPool(config?: ShopConfig): readonly WickDefinition[] {
-  const basePool =
+function resolveWickPool(
+  config?: ShopConfig,
+  walkerId?: WalkerId,
+): readonly WickDefinition[] {
+  const rawPool =
     config?.wickCatalog && config.wickCatalog.length > 0
       ? config.wickCatalog
       : config?.wickPoolMode === 'm1_core'
         ? M1_WICKS
         : WICKS;
+  const walkerScoped =
+    walkerId !== undefined
+      ? rawPool.filter((w) => isWickAllowedForWalker(w, walkerId))
+      : rawPool.filter((w) => isWickAllowedForWalker(w, undefined));
+  const basePool = walkerScoped.length > 0 ? walkerScoped : rawPool;
 
   if (!config?.unlockedWickIds) {
     return basePool;
@@ -579,6 +587,7 @@ function pickRarityWeight(
 }
 
 const SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT = 2.0;
+const EXCLUSIVE_WALKER_WICK_AFFINITY_MULT = 1.45;
 
 function isWickEligibleForNight(
   wick: WickDefinition,
@@ -586,6 +595,9 @@ function isWickEligibleForNight(
   player: ShopPlayerSnapshot,
   allowEarlyTwins: boolean,
 ): boolean {
+  if (!isWickAllowedForWalker(wick, player.walkerId)) {
+    return false;
+  }
   if (wick.minNight === undefined || night >= wick.minNight) {
     return true;
   }
@@ -614,11 +626,18 @@ function computeWickBuildAffinityMult(
     candidateSects.push(wick.secondarySect);
   }
 
+  const isExclusiveForPlayer =
+    wick.exclusiveWalkerIds !== undefined &&
+    wick.exclusiveWalkerIds.includes(player.walkerId);
+  const exclusiveFloor = isExclusiveForPlayer ? EXCLUSIVE_WALKER_WICK_AFFINITY_MULT : 1;
+
   if (player.wicks.length === 0) {
     const sig = WALKER_SIGNATURE_SECT[player.walkerId];
-    return sig !== undefined && candidateSects.includes(sig)
-      ? WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult
-      : 1;
+    const base =
+      sig !== undefined && candidateSects.includes(sig)
+        ? WICK_SHOP_AFFINITY_CONFIG.walkerSignatureMult
+        : 1;
+    return Math.max(base, exclusiveFloor);
   }
 
   let matched = 0;
@@ -672,14 +691,14 @@ function computeWickBuildAffinityMult(
       : baseMult;
   }
 
-  if (matched >= 2) return WICK_SHOP_AFFINITY_CONFIG.multiMatchMult;
+  if (matched >= 2) return Math.max(WICK_SHOP_AFFINITY_CONFIG.multiMatchMult, exclusiveFloor);
   if (matched === 1) {
     if (night === 2 && player.wicks.length === 1) {
-      return SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT;
+      return Math.max(SHOP2_SINGLE_WICK_RESONANCE_BRIDGE_MULT, exclusiveFloor);
     }
-    return WICK_SHOP_AFFINITY_CONFIG.singleMatchMult;
+    return Math.max(WICK_SHOP_AFFINITY_CONFIG.singleMatchMult, exclusiveFloor);
   }
-  return 1;
+  return exclusiveFloor;
 }
 
 function pickItemRarityWeight(
@@ -1637,7 +1656,7 @@ function generateShelfSlots(
   guaranteedFirstWickTwin = false,
 ): ShopShelfItem[] {
   const weaponPool = resolveWeaponPool(config);
-  const wickPool = resolveWickPool(config);
+  const wickPool = resolveWickPool(config, player.walkerId);
   const itemPool = resolveItemPool(config);
   const cardPackPool = resolveCardPackPool(config);
   const manualPackPool = resolveManualPackPool(config);

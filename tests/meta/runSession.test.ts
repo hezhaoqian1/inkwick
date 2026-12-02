@@ -63,8 +63,8 @@ describe('meta/runSession — 单局开局编排器与结算闭环', () => {
     expect(setup.metaShopPriceMult).toBe(1.1);
     expect(setup.initialPlayer.wicks).toHaveLength(0);
 
-    // 夜市 shopConfig 严格继承初始解锁池（32 灯芯 / 6 武器）
-    expect(setup.shopConfig.unlockedWickIds!.size).toBe(32);
+    // 夜市 shopConfig 严格继承初始解锁池（32 通用 + 3 阵图师专属 = 35 灯芯 / 6 武器；其他行者由 exclusiveWalkerIds 自动隔离）
+    expect(setup.shopConfig.unlockedWickIds!.size).toBe(35);
     expect(setup.shopConfig.unlockedWeaponIds!.size).toBe(6);
 
     // 可直接无摩擦接入 openNightShop 生成货架，且绝不刷出未解锁灯芯或武器
@@ -88,7 +88,7 @@ describe('meta/runSession — 单局开局编排器与结算闭环', () => {
       save,
       unlockAllOverride: true,
     });
-    expect(simSetup.shopConfig.unlockedWickIds!.size).toBe(40);
+    expect(simSetup.shopConfig.unlockedWickIds!.size).toBe(43);
     expect(simSetup.shopConfig.unlockedWeaponIds!.size).toBe(8);
 
     // RS-B1 回归防洗白测试：灯阶 10 开局进夜市购买 bamboo_sandals（青竹草履），

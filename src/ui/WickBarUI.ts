@@ -1,4 +1,4 @@
-import { SECTS, WICKS_BY_ID, type SectCatalogEntry } from '../data';
+import { SECTS, WALKERS_BY_ID, WICKS_BY_ID, type SectCatalogEntry } from '../data';
 import type { WickDefinition } from '../sim/cards/types';
 import { MAX_WICK_SLOTS, type SectType, type WickState } from '../sim/contracts';
 import {
@@ -535,6 +535,15 @@ export class WickBarUI {
         );
         for (const phaseLabel of getWickPhaseLabels(def)) {
           tipTags.appendChild(createEl(doc, 'span', 'iw-tip-pill iw-tip-phase-pill', phaseLabel));
+        }
+        if (def?.exclusiveWalkerIds && def.exclusiveWalkerIds.length > 0) {
+          const walkerNames = def.exclusiveWalkerIds
+            .map((wid) => WALKERS_BY_ID[wid]?.name ?? '专属')
+            .join('/');
+          const exclusiveTag = createEl(doc, 'span', 'iw-tip-pill', `${walkerNames}专属`);
+          exclusiveTag.style.borderColor = '#2E8B7A';
+          exclusiveTag.style.color = '#1B5E52';
+          tipTags.appendChild(exclusiveTag);
         }
         if (wick.temporary) {
           const tempTag = createEl(doc, 'span', 'iw-tip-pill', '本夜临时');

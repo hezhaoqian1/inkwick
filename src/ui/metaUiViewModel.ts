@@ -303,7 +303,7 @@ export function getCumulativeLampModifiers(
     .sort((a, b) => a.rank - b.rank);
 }
 
-/** 构建 6 位原创行者的开局选人卡片视图模型（提灯人永远保底解锁） */
+/** 构建 7 位原创行者的开局选人卡片视图模型（提灯人永远保底解锁） */
 export function buildWalkerSelectCards(
   unlockedWalkerIds: ReadonlySet<WalkerId>,
   highestClearedLampByWalker: Readonly<Partial<Record<WalkerId, number>>>,
@@ -473,6 +473,7 @@ export function computeNextUnlockGoals(
   );
   const lampRank = clampLampRank(summary.lampRank, MAX_LAMP_RANK);
   const boss7Defeated = Boolean(rp?.bossDefeatedNights?.includes(7)) || nightsCleared >= 7 || summary.victory;
+  const boss14Defeated = Boolean(rp?.bossDefeatedNights?.includes(14)) || nightsCleared >= 14 || summary.victory;
 
   interface CandidateGoal {
     readonly item: NextUnlockGoalItem;
@@ -579,6 +580,18 @@ export function computeNextUnlockGoals(
             ? '再闯至第 7 夜击败「纸面判官」即可解锁'
             : '推进至第 7 夜击败首领「纸面判官」';
         if (current < 4) bonus -= 0.12;
+        break;
+      }
+      case 'ach_defeat_night_14_boss': {
+        current = nightsCleared;
+        target = 14;
+        if (boss14Defeated) continue;
+        progressText = `已过 ${current} / 14 夜`;
+        remainingHint =
+          current >= 11
+            ? '再闯至第 14 夜击败「千灯阁」即可解锁'
+            : '推进至第 14 夜击败首领「千灯阁」';
+        if (current < 9) bonus -= 0.16;
         break;
       }
       case 'ach_burn_12_cards': {

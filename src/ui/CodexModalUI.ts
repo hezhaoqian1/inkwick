@@ -1,5 +1,6 @@
+import { WALKERS_BY_ID, WICKS } from '../data';
 import type { ManualLevelMap, WalkerId, WeaponTier } from '../sim/contracts';
-import type { LifetimeStats } from '../sim/meta';
+import { ACHIEVEMENTS, type LifetimeStats } from '../sim/meta';
 import {
   buildAchievementCodex,
   buildElementAndFusionCodex,
@@ -851,9 +852,9 @@ export class CodexModalUI {
       ['hands', '牌型与诀谱 (10)'],
       ['elements', '元素与六大融合'],
       ['sects_seals', '门派 2/3/5 与蜡封'],
-      ['wicks', '灯芯图鉴 (40)'],
+      ['wicks', `灯芯图鉴 (${WICKS.length})`],
       ['market', '夜市图鉴 (51)'],
-      ['achievements', '成就与卷宗 (14)'],
+      ['achievements', `成就与卷宗 (${ACHIEVEMENTS.length})`],
     ];
 
     for (const [id, label] of defs) {
@@ -1271,8 +1272,17 @@ export class CodexModalUI {
         ),
         createEl(doc, 'span', 'iw-tip-pill', item.rarityLabel),
         createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', item.synergyTag),
-        createEl(doc, 'span', 'iw-tip-pill', item.unlocked ? '已解锁' : '未解锁'),
       );
+      if (wick.exclusiveWalkerIds && wick.exclusiveWalkerIds.length > 0) {
+        const walkerNames = wick.exclusiveWalkerIds
+          .map((wid) => WALKERS_BY_ID[wid]?.name ?? '专属')
+          .join('/');
+        const exPill = createEl(doc, 'span', 'iw-tip-pill', `${walkerNames}专属`);
+        exPill.style.borderColor = '#52C4A8';
+        exPill.style.color = '#A6EFE0';
+        tags.appendChild(exPill);
+      }
+      tags.appendChild(createEl(doc, 'span', 'iw-tip-pill', item.unlocked ? '已解锁' : '未解锁'));
 
       const shortEl = createEl(doc, 'div', undefined, wick.shortEffect);
       shortEl.style.color = '#F2B35B';

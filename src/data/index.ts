@@ -18,7 +18,14 @@ import {
 } from './shop';
 import { ELEMENT_META, ELEMENT_ORDER, FUSION_META, FUSION_ORDER, resolveFusionType } from './spells';
 import { WALKERS, WALKERS_BY_ID } from './walkers';
-import { DUAL_SECT_WICKS, M1_WICKS, WICKS, WICKS_BY_ID } from './wicks';
+import {
+  DUAL_SECT_WICKS,
+  EXCLUSIVE_WICKS,
+  M1_WICKS,
+  UNIVERSAL_WICKS,
+  WICKS,
+  WICKS_BY_ID,
+} from './wicks';
 
 export * from './hands';
 export * from './spells';
@@ -55,21 +62,29 @@ const EXPECTED_WALKER_IDS: readonly WalkerId[] = [
   'thunder_disciple',
   'faceless_actor',
   'gambler',
+  'formation_master',
 ];
 
 const ELEMENT_SET = new Set<string>(ELEMENT_ORDER);
 
 /**
  * 纯函数数据完整性校验器：
- * 校验 40 灯芯唯一性、每主门派 8 个、M1 首批 10 个、6 个互异双元素「并蒂」灯芯（严禁杂家/同门并蒂）、
- * 6 行者完整覆盖 `contracts.WalkerId`、10 牌型、6 融合、4 蜡封、5 门派 2/3/5 档位与 32 属性道具。
+ * 校验 40 通用灯芯（每主门派严格 8 个）+ 3 阵图师专属灯芯 = 43 灯芯唯一性、M1 首批 10 个、
+ * 6 个互异双元素「并蒂」灯芯（严禁杂家/同门并蒂）、7 行者完整覆盖 `contracts.WalkerId`、
+ * 10 牌型、6 融合、4 蜡封、5 门派 2/3/5 档位与 32 属性道具。
  */
 export function validateCatalogIntegrity(): CatalogValidationReport {
   const errors: string[] = [];
 
-  // 1. 40 个灯芯 & ID 唯一性 & 门派分布
-  if (WICKS.length !== 40) {
-    errors.push(`Expected 40 wicks, got ${WICKS.length}`);
+  // 1. 40 通用 + 3 专属 = 43 个灯芯 & ID 唯一性 & 通用门派分布
+  if (UNIVERSAL_WICKS.length !== 40) {
+    errors.push(`Expected 40 universal wicks, got ${UNIVERSAL_WICKS.length}`);
+  }
+  if (EXCLUSIVE_WICKS.length !== 3) {
+    errors.push(`Expected 3 walker-exclusive wicks, got ${EXCLUSIVE_WICKS.length}`);
+  }
+  if (WICKS.length !== 43) {
+    errors.push(`Expected 43 total wicks (40 universal + 3 exclusive), got ${WICKS.length}`);
   }
 
   const wickIds = new Set<string>();
@@ -81,6 +96,14 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     shadow: 0,
     misc: 0,
   };
+  const universalWicksPerSect: Record<SectType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+    misc: 0,
+  };
+  const expectedWalkerIdSet = new Set<WalkerId>(EXPECTED_WALKER_IDS);
 
   for (const wick of WICKS) {
     if (wickIds.has(wick.id)) {
@@ -116,6 +139,19 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
       errors.push(`Wick "${wick.id}" synergyTag contains ASCII token: "${synergyTag}"`);
     }
 
+    if (wick.exclusiveWalkerIds && wick.exclusiveWalkerIds.length > 0) {
+      for (const wid of wick.exclusiveWalkerIds) {
+        if (!expectedWalkerIdSet.has(wid)) {
+          errors.push(`Wick "${wick.id}" references unknown exclusiveWalkerId "${wid}"`);
+        }
+      }
+      if (wick.secondarySect !== undefined) {
+        errors.push(`Exclusive wick "${wick.id}" must not be dual-sect`);
+      }
+    } else {
+      universalWicksPerSect[wick.sect] += 1;
+    }
+
     wicksPerSect[wick.sect] += 1;
   }
 
@@ -145,8 +181,10 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
   }
 
   for (const sect of SECT_IDS) {
-    if (wicksPerSect[sect] !== 8) {
-      errors.push(`Sect "${sect}" expected 8 primary wicks, got ${wicksPerSect[sect]}`);
+    if (universalWicksPerSect[sect] !== 8) {
+      errors.push(
+        `Sect "${sect}" expected 8 universal primary wicks, got ${universalWicksPerSect[sect]}`,
+      );
     }
   }
 
@@ -214,9 +252,9 @@ export function validateCatalogIntegrity(): CatalogValidationReport {
     }
   }
 
-  // 5. 6 行者覆盖 contracts.WalkerId
-  if (WALKERS.length !== 6) {
-    errors.push(`Expected 6 walkers, got ${WALKERS.length}`);
+  // 5. 7 行者覆盖 contracts.WalkerId
+  if (WALKERS.length !== 7) {
+    errors.push(`Expected 7 walkers, got ${WALKERS.length}`);
   }
   const walkerIdSet = new Set(WALKERS.map((w) => w.id));
   for (const expectedId of EXPECTED_WALKER_IDS) {

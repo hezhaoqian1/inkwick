@@ -86,9 +86,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(codex.dualSectRuleSummary).toContain('最多同时装备 2 个');
   });
 
-  it('filters all 40 wicks by pool (all/m1/dual), sect (including dual secondarySect), keyword, and unlock set', () => {
+  it('filters all 43 wicks by pool (all/m1/dual), sect (including dual secondarySect), keyword, and unlock set', () => {
     const allRes = filterWickCodexEntries();
-    expect(allRes.entries).toHaveLength(40);
+    expect(allRes.entries).toHaveLength(43);
     expect(allRes.m1Count).toBe(10);
     expect(allRes.dualCount).toBe(6);
 
@@ -107,12 +107,12 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     const searchRes = filterWickCodexEntries({ query: '蒸汽爆' });
     expect(searchRes.entries.map((e) => e.wick.id)).toContain('wick_dual_ember_frost');
 
-    // 传入 INITIAL_UNLOCKED_WICKS 时，直接按 unlockedSet.has(wick.id) 精确对齐 32/40！
+    // 传入 INITIAL_UNLOCKED_WICKS 时，直接按 unlockedSet.has(wick.id) 精确对齐 35/43！
     const initialPoolRes = filterWickCodexEntries({
       unlockedWickIds: new Set(INITIAL_UNLOCKED_WICKS),
     });
     expect(initialPoolRes.unlockedTotal).toBe(INITIAL_UNLOCKED_WICKS.length);
-    expect(initialPoolRes.unlockedTotal).toBe(32);
+    expect(initialPoolRes.unlockedTotal).toBe(35);
     const lotus = initialPoolRes.entries.find((e) => e.wick.id === 'wick_crimson_lotus')!;
     expect(lotus.unlocked).toBe(false);
     const ember = initialPoolRes.entries.find((e) => e.wick.id === 'wick_remnant_ember')!;
@@ -368,9 +368,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
 
     expect(codex.phaseSummaryText).not.toMatch(forbiddenEnumPattern);
 
-    // 40 灯芯 synergyTag 全部非空且零英文枚举泄漏
+    // 43 灯芯 synergyTag 全部非空且零英文枚举泄漏
     const allWicks = filterWickCodexEntries();
-    expect(allWicks.entries).toHaveLength(40);
+    expect(allWicks.entries).toHaveLength(43);
     for (const entry of allWicks.entries) {
       expect(entry.synergyTag.trim().length).toBeGreaterThan(0);
       expect(entry.synergyTag).not.toMatch(forbiddenEnumPattern);
@@ -553,17 +553,21 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '牌型与诀谱 (10)',
       '元素与六大融合',
       '门派 2/3/5 与蜡封',
-      '灯芯图鉴 (40)',
+      '灯芯图鉴 (43)',
       '夜市图鉴 (51)',
-      '成就与卷宗 (14)',
+      '成就与卷宗 (15)',
     ]);
 
-    // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标
+    // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标与阵图师专属标签
     codexUI.setTab('wicks');
     const wickSynergyPills = root.findAll((el) => el.classList.contains('iw-codex-synergy-pill'));
-    expect(wickSynergyPills).toHaveLength(40);
+    expect(wickSynergyPills).toHaveLength(43);
     expect(wickSynergyPills.some((p) => p.textContent === '全场85折')).toBe(true);
     expect(wickSynergyPills.some((p) => p.textContent === '双门融合')).toBe(true);
+    expect(wickSynergyPills.some((p) => p.textContent === '三才留桩')).toBe(true);
+    expect(
+      root.findAll((el) => el.classList.contains('iw-tip-pill') && el.textContent === '阵图师专属'),
+    ).toHaveLength(3);
 
     // 5. 切入 Tab #5 「夜市图鉴 (51)」
     codexUI.open('market');
@@ -654,10 +658,10 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '未找到匹配的夜市商品，请调整筛选条件。',
     );
 
-    // 9. 切入 Tab #6 「成就与卷宗 (14)」：验证未传入存档时优雅展示全部 14 项，传入存档后渲染进度条、生涯卷宗、6 行者灯阶与不丢焦搜索
+    // 9. 切入 Tab #6 「成就与卷宗 (15)」：验证未传入存档时优雅展示全部 15 项，传入存档后渲染进度条、生涯卷宗、7 行者灯阶与不丢焦搜索
     codexUI.open('achievements');
-    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 14 / 14 项');
-    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(14);
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 15 / 15 项');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(15);
     expect(root.findAll((el) => el.classList.contains('iw-codex-dossier-card'))).toHaveLength(0);
 
     codexUI.update({
@@ -681,29 +685,30 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     });
 
     expect(root.findAll((el) => el.classList.contains('iw-codex-dossier-card'))).toHaveLength(5);
-    expect(root.findAll((el) => el.classList.contains('iw-codex-walker-lamp-pill'))).toHaveLength(6);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-walker-lamp-pill'))).toHaveLength(7);
     expect(
       root.findAll((el) => el.classList.contains('iw-codex-ach-card') && el.classList.contains('is-unlocked')),
     ).toHaveLength(3);
     const achBodyText = root.findByClass('iw-codex-body')!.collectText();
-    expect(achBodyText).toContain('成就达成进度：3 / 14 项（21%）');
+    expect(achBodyText).toContain('成就达成进度：3 / 15 项（20%）');
     expect(achBodyText).toContain('跨局累计冻结 64 / 100');
     expect(achBodyText).toContain('历史最高单发 76,500 / 100,000');
     expect(achBodyText).toContain('解锁行者 · 寒江客');
+    expect(achBodyText).toContain('解锁行者 · 阵图师');
     expect(achBodyText).toContain('解锁兵刃 · 算盘珠');
     expect(achBodyText).not.toMatch(
-      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|abacus_bead|incense_burner|undefined|null|NaN)\b/i,
+      /\b(milestone|walker|wick|mastery|lantern_bearer|book_burner|frost_wanderer|thunder_disciple|faceless_actor|gambler|formation_master|abacus_bead|incense_burner|undefined|null|NaN)\b/i,
     );
 
-    // 分类筛选：切至「行者解锁 (5)」
+    // 分类筛选：切至「行者解锁 (6)」
     const walkerCatBtn = root.findAll(
       (el) => el.tagName === 'BUTTON' && el.dataset.achievementCategory === 'walker',
     )[0]!;
     walkerCatBtn.dispatch('click');
-    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 5 / 14 项');
-    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(5);
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 6 / 15 项');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(6);
 
-    // 切回「全部 (14)」并使用搜索框：保持同一 input 节点不丢焦
+    // 切回「全部 (15)」并使用搜索框：保持同一 input 节点不丢焦
     const allCatBtn = root.findAll(
       (el) => el.tagName === 'BUTTON' && el.dataset.achievementCategory === 'all',
     )[0]!;
@@ -712,21 +717,21 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     achSearch.value = '算盘珠';
     achSearch.dispatch('input');
     expect(root.findByClass('iw-codex-search')).toBe(achSearch);
-    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 1 / 14 项');
+    expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 1 / 15 项');
     expect(root.findByClass('iw-codex-ach-results')!.collectText()).toContain('二气相合');
 
     codexUI.destroy();
   });
 
-  it('builds Achievement & Lifetime Dossier viewmodel (14 achievements, 4 categories, cross-run progress capping, zero English enums)', () => {
+  it('builds Achievement & Lifetime Dossier viewmodel (15 achievements, 4 categories, cross-run progress capping, zero English enums)', () => {
     const base = buildAchievementCodex();
-    expect(base.totalCount).toBe(14);
-    expect(base.matchedCount).toBe(14);
+    expect(base.totalCount).toBe(15);
+    expect(base.matchedCount).toBe(15);
     expect(base.unlockedCount).toBe(0);
     expect(base.completionPct).toBe(0);
     expect(base.categoryCounts).toEqual({
       milestone: 2,
-      walker: 5,
+      walker: 6,
       wick: 5,
       mastery: 2,
     });
@@ -752,7 +757,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       },
     });
     expect(withSave.unlockedCount).toBe(2);
-    expect(withSave.completionPct).toBe(14);
+    expect(withSave.completionPct).toBe(13);
     const freezeEntry = withSave.entries.find((e) => e.achievement.id === 'ach_freeze_100_enemies')!;
     expect(freezeEntry.unlocked).toBe(true);
     expect(freezeEntry.progress).toEqual({

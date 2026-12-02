@@ -1091,6 +1091,7 @@ export function estimateMidGameStacks(def: WickDefinition): number {
     else if (hook.event === 'on_crit') totalStacks += Math.round(120 / every) * gain; // 前 10 夜 ~120 次法术暴击
     else if (hook.event === 'on_chain') totalStacks += Math.round(100 / every) * gain; // 前 10 夜 ~100 次雷连锁（CardEngine.cast 实时自闭环驱动）
     else if (hook.event === 'on_cast') totalStacks += Math.round(48 / every) * gain; // 前 10 夜 ~48 次合资格法术施放（CardEngine.cast 自闭环驱动）
+    else if (hook.event === 'on_formation_detonate') totalStacks += Math.round(10 / every) * gain; // 前 10 夜 ~10 次墨阵引爆叠层
   }
   return totalStacks;
 }
@@ -1117,7 +1118,7 @@ function isPureUtilityOrEconomyWick(def: WickDefinition): boolean {
 }
 
 /**
- * 2. 1–20 夜乘算曲线、全 40 灯芯强弱扫描与并蒂防膨胀横评。
+ * 2. 1–20 夜乘算曲线、全 43 灯芯强弱扫描与并蒂防膨胀横评。
  */
 export function runWickPowerScan(
   seed: string | number = 'inkwick-power-scan-v1',
@@ -1164,6 +1165,7 @@ export function runWickPowerScan(
       const evalBase = evaluateHand(sc.played, evalOptsBase);
       const evalWith = evaluateHand(sc.played, evalOptsWith);
 
+      const isFormationWick = Boolean(def.exclusiveWalkerIds?.includes('formation_master'));
       const commonCtx = {
         handLevels: midLevels,
         handStatsTable: HAND_BASE_STATS,
@@ -1177,6 +1179,13 @@ export function runWickPowerScan(
         missingHpPct: 35,
         nightNumber: 9, // 奇数夜（让奇夜/偶夜类灯芯公平触发）
         isBossNight: true,
+        ...(isFormationWick
+          ? {
+              walkerId: 'formation_master' as const,
+              activeFormationNodes: 3,
+              enemiesInsideFormation: 4,
+            }
+          : {}),
         deckCards: standardDeck,
         totalDeckSize: 40,
       };
