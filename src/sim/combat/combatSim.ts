@@ -51,6 +51,24 @@ import { SeededRng, SimEventBus } from '../core';
 import { settleNightEndEconomy, type ShopPlayerSnapshot } from '../shop';
 import { SpatialHash } from './spatialHash';
 import {
+  accumulateFormationWalk,
+  cloneFormationNodes,
+  computeFormationCentroid,
+  computeFormationDetonateDamageMult,
+  consumeFormationNodesOnDetonate,
+  countEnemiesInFormation,
+  createFormationState,
+  DEFAULT_FORMATION_CONFIG,
+  isEnemyHitByFormation,
+  mixFormationStateHash,
+  resetFormationState,
+  shouldHandDetonateFormation,
+  tickFormationNodes,
+  tryPlaceFormationNode,
+  type FormationNode,
+  type FormationState,
+} from './formation';
+import {
   ABACUS_BEAD_BOUNCE_RANGE_PX,
   ABACUS_BEAD_BOUNCES_BY_TIER,
   BRONZE_BELL_RADIUS_BY_TIER,
@@ -95,6 +113,7 @@ import {
   type CombatSnapshot,
   type EnemyAiState,
   type EnemyEntity,
+  type FormationDetonationEffect,
   type HazardEntity,
   type InkDropEntity,
   type InkWellspringState,
@@ -1099,6 +1118,11 @@ export class CombatSim {
   private readonly activeSpellCastBossDamage = new Map<number, number>();
   private readonly chainVisitedIds = new Set<number>();
   private chainLastHitId = -1;
+  /** Walker #7 「阵图师」 deterministic Ink Array runtime state (strictly idle for all 6 other walkers) */
+  private readonly formationState: FormationState = createFormationState();
+  private readonly formationDetonations: FormationDetonationEffect[] = [];
+  private readonly formationHitBuf: EnemyEntity[] = [];
+  private nextFormationDetonationId = 1;
   private readonly isLiveUnvisitedEnemy = (e: EnemyEntity): boolean =>
     e.hp > 0 && !this.chainVisitedIds.has(e.id);
   private readonly isLiveNotLastChainEnemy = (e: EnemyEntity): boolean =>
@@ -1705,6 +1729,9 @@ export class CombatSim {
     this.tickDownTimedList(this.slashes, dt);
     this.tickDownTimedList(this.shockwaves, dt);
     this.tickDownTimedList(this.spellEffects, dt);
+    if (this.formationDetonations.length > 0) {
+      this.tickDownTimedList(this.formationDetonations, dt);
+    }
     this.updateDrops(dt);
     this.updateNightTimer(dt);
   }
@@ -1805,6 +1832,10 @@ export class CombatSim {
     this.activeSpellCastBossDamage.clear();
     this.chainVisitedIds.clear();
     this.chainLastHitId = -1;
+    resetFormationState(this.formationState);
+    this.formationDetonations.length = 0;
+    this.formationHitBuf.length = 0;
+    this.nextFormationDetonationId = 1;
     this.enemyHash.clear();
     this.deckCacheDirty = true;
     this.cachedDeckDrawRef = null;
@@ -1906,6 +1937,10 @@ export class CombatSim {
     this.activeSpellCastBossDamage.clear();
     this.chainVisitedIds.clear();
     this.chainLastHitId = -1;
+    resetFormationState(this.formationState);
+    this.formationDetonations.length = 0;
+    this.formationHitBuf.length = 0;
+    this.nextFormationDetonationId = 1;
     this.enemyHash.clear();
     this.events.clear();
 
@@ -2402,7 +2437,23 @@ export class CombatSim {
     };
   }
 
+  /** Active Ink Array stakes for Walker #7 「阵图师」 (always empty for all other walkers). */
+  getFormationNodes(): readonly FormationNode[] {
+    return this.formationState.nodes;
+  }
+
+  /** Alive enemies currently inside or on the envelope of the active Ink Array (0 when empty). */
+  getFormationEnemyCount(): number {
+    return countEnemiesInFormation(this.enemies, this.formationState.nodes);
+  }
+
+  private isFormationMaster(): boolean {
+    return (this.player.walkerId as string) === 'formation_master';
+  }
+
   getSnapshot(): CombatSnapshot {
+    const hasFormNodes = this.formationState.nodes.length > 0;
+    const hasFormDets = this.formationDetonations.length > 0;
     return {
       tick: this.tick,
       elapsedSec: this.tick * FIXED_DT,
@@ -2432,6 +2483,16 @@ export class CombatSim {
       inkWellspring: this.buildInkWellspringSnapshot(),
       inkWellspringsLit: this.inkWellspringsLit,
       midgameDualLanterns: this.buildMidgameDualLanternSnapshot(),
+      ...(hasFormNodes
+        ? {
+            formationNodes: cloneFormationNodes(this.formationState.nodes),
+            formationEnemyCount: countEnemiesInFormation(
+              this.enemies,
+              this.formationState.nodes,
+            ),
+          }
+        : {}),
+      ...(hasFormDets ? { formationDetonations: this.formationDetonations } : {}),
     };
   }
 
@@ -2695,6 +2756,7 @@ export class CombatSim {
       h = fnvMixInt32(h, this.enemyInkDropsSpawnedThisNight);
       h = fnvMixInt32(h, Math.round(this.enemyInkDropCarry * 10000));
     }
+    h = mixFormationStateHash(h, this.formationState);
     h = fnvMixInt32(h, Math.round(this.nightTimeRemaining * 100));
     if (this.autoDrawPaused) {
       h = fnvMixInt32(h, 0x51a7);
@@ -3830,6 +3892,20 @@ export class CombatSim {
       if (this.pendingFrostShatters.length > 0) {
         totalLifestealDamage += this.resolvePendingFrostShatters(isMadeHandSpell);
       }
+
+      if (
+        this.isFormationMaster() &&
+        shouldHandDetonateFormation(breakdown.handType) &&
+        this.formationState.nodes.length > 0
+      ) {
+        totalLifestealDamage += this.detonateFormationArray(
+          breakdown,
+          baseDamage,
+          p.stats.critChance + critBonus,
+          frozenMult,
+          shadowOvercritKeystone,
+        );
+      }
     } finally {
       this.activeSpellCastBossCapActive = false;
       this.preCastBurnMarks.clear();
@@ -3848,6 +3924,95 @@ export class CombatSim {
         p.hp = Math.min(p.maxHp, p.hp + heal);
       }
     }
+  }
+
+  /**
+   * Detonate active Ink Array stakes for Walker #7 「阵图师」 on made-hand casts.
+   * Executes inside `activeSpellCastBossCapActive = true` so Boss single-cast damage
+   * strictly shares the existing 35% cap across main spell + array follow-up.
+   */
+  private detonateFormationArray(
+    breakdown: ScoreBreakdown,
+    baseDamage: number,
+    critChance: number,
+    frozenMult: number,
+    shadowOvercritKeystone: boolean,
+  ): number {
+    const nodes = this.formationState.nodes;
+    const nodeCount = nodes.length;
+    if (nodeCount <= 0) return 0;
+
+    const extMods = breakdown.spellModifiers as
+      | Readonly<{ formationDetonateBonusMult?: number; formationKeepNodes?: number }>
+      | undefined;
+    const bonusMult = extMods?.formationDetonateBonusMult ?? 0;
+    const keepNodes = extMods?.formationKeepNodes ?? 0;
+    const detMult = computeFormationDetonateDamageMult(nodeCount, bonusMult);
+    if (detMult <= 0) return 0;
+
+    const centroid = computeFormationCentroid(nodes);
+    const hits = this.formationHitBuf;
+    hits.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!(e.hp > 0)) continue;
+      if (isEnemyHitByFormation(e.x, e.y, e.radius, nodes)) {
+        hits.push(e);
+      }
+    }
+    if (hits.length > 1) {
+      hits.sort(compareEnemyById);
+    }
+
+    // Consume stakes BEFORE applying damage (re-entrancy safe)
+    const { detonatedNodes } = consumeFormationNodesOnDetonate(
+      this.formationState,
+      keepNodes,
+    );
+
+    let totalDealt = 0;
+    let enemiesHit = 0;
+    const elem = breakdown.primaryElement;
+    try {
+      for (let i = 0; i < hits.length; i++) {
+        const e = hits[i];
+        if (!(e.hp > 0)) continue;
+        const fMult = e.frozenTimer > 0 ? frozenMult : 1.0;
+        const dealt = this.dealSpellDamage(
+          e,
+          baseDamage * detMult * fMult,
+          critChance,
+          elem,
+          centroid.x,
+          centroid.y,
+          160,
+          shadowOvercritKeystone,
+          true,
+        );
+        if (dealt > 0) {
+          totalDealt += dealt;
+          enemiesHit += 1;
+        }
+      }
+    } finally {
+      hits.length = 0;
+    }
+
+    if (this.formationDetonations.length >= 6) {
+      this.formationDetonations.shift();
+    }
+    this.formationDetonations.push({
+      id: this.nextFormationDetonationId++,
+      nodes: detonatedNodes.map((n) => ({ x: n.x, y: n.y })),
+      centroidX: centroid.x,
+      centroidY: centroid.y,
+      element: elem,
+      enemiesHit,
+      timer: 0.42,
+      duration: 0.42,
+    });
+
+    return totalDealt;
   }
 
   private querySortedLiveEnemies(
@@ -4638,6 +4803,10 @@ export class CombatSim {
         p.hp = Math.min(p.maxHp, p.hp + heal);
       }
     }
+
+    if (this.formationState.nodes.length > 0) {
+      tickFormationNodes(this.formationState, dt);
+    }
   }
 
   private updatePlayerMovement(input: InputFrame, dt: number): void {
@@ -4691,8 +4860,19 @@ export class CombatSim {
       };
       this.events.emit(dashEv);
       this.forwardCombatEventToCards(dashEv);
+      if (this.isFormationMaster()) {
+        tryPlaceFormationNode(
+          this.formationState,
+          p.x,
+          p.y,
+          DEFAULT_FORMATION_CONFIG,
+          true,
+        );
+      }
     }
 
+    const prevX = p.x;
+    const prevY = p.y;
     if (p.dashActiveTimer > 0) {
       this.dashedThisTick = true;
       p.dashActiveTimer = tickDownTimer(p.dashActiveTimer, dt);
@@ -4719,6 +4899,17 @@ export class CombatSim {
 
     p.x = clamp(p.x, minX, maxX);
     p.y = clamp(p.y, minY, maxY);
+
+    if (this.isFormationMaster() && !this.dashedThisTick) {
+      accumulateFormationWalk(
+        this.formationState,
+        p.x - prevX,
+        p.y - prevY,
+        p.x,
+        p.y,
+        DEFAULT_FORMATION_CONFIG,
+      );
+    }
   }
 
   private updateSpawning(dt: number): void {

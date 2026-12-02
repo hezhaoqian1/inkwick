@@ -22,6 +22,7 @@ import {
 } from '../sim/contracts';
 import { SeededRng } from '../sim/core';
 import {
+  computeFormationCentroid,
   getInkWellspringBonusInkDrops,
   INK_WELLSPRING_CAST_RANGE_PX,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
@@ -34,6 +35,8 @@ import {
   type BossTelemetryZone,
   type CombatSnapshot,
   type EnemyEntity,
+  type FormationDetonationEffect,
+  type FormationNode,
   type HazardEntity,
   type InkDropEntity,
   type InkWellspringState,
@@ -584,6 +587,10 @@ export class ArenaRenderer {
   private courtyardBakedImage: Phaser.GameObjects.Image | null = null;
   private readonly arenaVignette: Phaser.GameObjects.Image;
   private readonly hazardGraphics: Phaser.GameObjects.Graphics;
+  private readonly formationGraphics: Phaser.GameObjects.Graphics;
+  private formationGraphicsDirty = false;
+  private readonly formationCountLabel: Phaser.GameObjects.Text;
+  private lastFormationLabelText = '';
   private readonly diegeticGraphics: Phaser.GameObjects.Graphics;
   private readonly hpBarGraphics: Phaser.GameObjects.Graphics;
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
@@ -984,6 +991,23 @@ export class ArenaRenderer {
 
     // Dynamic world graphics layers
     this.hazardGraphics = scene.add.graphics().setDepth(5.5);
+    this.formationGraphics = scene.add.graphics().setDepth(6.0);
+    this.formationCountLabel = scene.add
+      .text(arena.width * 0.5, arena.height * 0.5, '', {
+        fontFamily: FONT_SERIF,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#E9F7F1',
+        backgroundColor: 'rgba(20, 44, 38, 0.82)',
+        padding: { left: 6, right: 6, top: 2, bottom: 2 },
+        stroke: PALETTE_HEX.nightInk,
+        strokeThickness: 2,
+        align: 'center',
+        resolution: 2,
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(14.5)
+      .setVisible(false);
     this.diegeticGraphics = scene.add.graphics().setDepth(9);
     this.hpBarGraphics = scene.add.graphics().setDepth(11);
     this.fxGraphics = scene.add.graphics().setDepth(15);
@@ -2039,6 +2063,10 @@ export class ArenaRenderer {
 
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
+    this.formationGraphics.clear();
+    this.formationGraphicsDirty = false;
+    this.formationCountLabel.setVisible(false);
+    this.lastFormationLabelText = '';
 
     for (let i = 0; i < this.wickSlots.length; i++) {
       this.wickSlots[i].flashTimer = 0;
@@ -3084,6 +3112,11 @@ export class ArenaRenderer {
       snapshot.night,
       snapshot.phase === 'combat' ? (snapshot.midgameDualLanterns ?? null) : null,
     );
+    this.drawFormationArray(
+      snapshot.phase === 'combat' ? snapshot.formationNodes : undefined,
+      snapshot.phase === 'combat' ? (snapshot.formationEnemyCount ?? 0) : 0,
+      snapshot.phase === 'combat' ? snapshot.formationDetonations : undefined,
+    );
     this.syncEnemies(
       snapshot.enemies,
       snapshot.player,
@@ -3174,6 +3207,8 @@ export class ArenaRenderer {
     this.courtyardGraphics.destroy();
     this.arenaVignette.destroy();
     this.hazardGraphics.destroy();
+    this.formationGraphics.destroy();
+    this.formationCountLabel.destroy();
     this.diegeticGraphics.destroy();
     this.hpBarGraphics.destroy();
     this.fxGraphics.destroy();
@@ -8446,6 +8481,250 @@ export class ArenaRenderer {
     }
   }
 
+  private drawFormationDashedLine(
+    g: Phaser.GameObjects.Graphics,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    dashLen: number,
+    gapLen: number,
+  ): void {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (!Number.isFinite(dist) || dist < 1e-3) return;
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const step = dashLen + gapLen;
+    for (let d = 0; d < dist; d += step) {
+      const end = Math.min(dist, d + dashLen);
+      g.lineBetween(x1 + ux * d, y1 + uy * d, x1 + ux * end, y1 + uy * end);
+    }
+  }
+
+  /**
+   * Render Walker #7 「阵图师」 active Ink Array stakes, chords, closed 三才墨阵 triangle,
+   * live enclosed enemy count pill, and made-hand detonation flashes.
+   * Zero `earcut` (native `fillTriangle` / `lineBetween` / `strokeRingFast` / `drawArcFast` only),
+   * zero danger-red (§7), and 0 draw ops when inactive (all 6 other walkers).
+   */
+  private drawFormationArray(
+    nodes: readonly FormationNode[] | undefined,
+    enemyCount: number,
+    detonations: readonly FormationDetonationEffect[] | undefined,
+  ): void {
+    const nodeCount = nodes ? nodes.length : 0;
+    const detCount = detonations ? detonations.length : 0;
+    if (nodeCount === 0 && detCount === 0) {
+      if (this.formationGraphicsDirty) {
+        this.formationGraphics.clear();
+        this.formationGraphicsDirty = false;
+      }
+      if (this.formationCountLabel.visible) {
+        this.formationCountLabel.setVisible(false);
+        this.lastFormationLabelText = '';
+      }
+      return;
+    }
+
+    const g = this.formationGraphics;
+    g.clear();
+    this.formationGraphicsDirty = true;
+
+    const safeEnemyCount = Number.isFinite(enemyCount) ? Math.max(0, Math.floor(enemyCount)) : 0;
+    const reduced = this.isMotionReduced();
+    const isLow = this.graphicsQuality === 'low';
+    const pulse = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(this.renderTime * 4.2);
+    const JADE_DEEP = 0x2e8b7a;
+    const JADE_BRIGHT = 0x52c4a8;
+    const GOLD_TRIM = 0xd8b15a;
+
+    // 1. Active Ink Array geometry (1 stake -> 2-stake chord -> 3-stake closed triangle)
+    if (nodes && nodeCount > 0) {
+      const center = nodeCount >= 2 ? computeFormationCentroid(nodes) : null;
+      if (nodeCount >= 3) {
+        const n0 = nodes[0]!;
+        const n1 = nodes[1]!;
+        const n2 = nodes[2]!;
+        const washAlpha =
+          safeEnemyCount > 0
+            ? (reduced ? 0.16 : 0.14 + pulse * 0.06)
+            : (reduced ? 0.10 : 0.09 + pulse * 0.03);
+        g.fillStyle(JADE_BRIGHT, washAlpha);
+        g.fillTriangle(n0.x, n0.y, n1.x, n1.y, n2.x, n2.y);
+
+        // Outer soft pine-jade perimeter aura + crisp inner antique-gold/jade ink lines
+        if (!isLow) {
+          g.lineStyle(5.0, JADE_BRIGHT, safeEnemyCount > 0 ? 0.28 : 0.18);
+          g.lineBetween(n0.x, n0.y, n1.x, n1.y);
+          g.lineBetween(n1.x, n1.y, n2.x, n2.y);
+          g.lineBetween(n2.x, n2.y, n0.x, n0.y);
+        }
+        g.lineStyle(2.0, JADE_DEEP, 0.84);
+        g.lineBetween(n0.x, n0.y, n1.x, n1.y);
+        g.lineBetween(n1.x, n1.y, n2.x, n2.y);
+        g.lineBetween(n2.x, n2.y, n0.x, n0.y);
+
+        g.lineStyle(1.1, GOLD_TRIM, 0.72);
+        this.drawFormationDashedLine(g, n0.x, n0.y, n1.x, n1.y, 10, 7);
+        this.drawFormationDashedLine(g, n1.x, n1.y, n2.x, n2.y, 10, 7);
+        this.drawFormationDashedLine(g, n2.x, n2.y, n0.x, n0.y, 10, 7);
+
+        // Subtle centroid compass star
+        if (center) {
+          g.lineStyle(1.2, GOLD_TRIM, 0.5);
+          g.lineBetween(center.x - 6, center.y, center.x + 6, center.y);
+          g.lineBetween(center.x, center.y - 6, center.x, center.y + 6);
+        }
+      } else if (nodeCount === 2) {
+        const n0 = nodes[0]!;
+        const n1 = nodes[1]!;
+        if (!isLow) {
+          g.lineStyle(7.5, JADE_BRIGHT, safeEnemyCount > 0 ? 0.24 : 0.14);
+          g.lineBetween(n0.x, n0.y, n1.x, n1.y);
+        }
+        g.lineStyle(2.1, JADE_DEEP, 0.8);
+        this.drawFormationDashedLine(g, n0.x, n0.y, n1.x, n1.y, 12, 6);
+        g.lineStyle(1.1, GOLD_TRIM, 0.65);
+        g.lineBetween(n0.x, n0.y, n1.x, n1.y);
+      } else {
+        // 1 stake: subtle echo radius guide ring (95px)
+        const n0 = nodes[0]!;
+        g.lineStyle(1.2, JADE_DEEP, 0.2);
+        this.strokeRingFast(g, n0.x, n0.y, 95, isLow ? CIRCLE_LUT_16 : CIRCLE_LUT_24);
+      }
+
+      // Draw each Ink Array stake marker (octagonal compass frame + Go-stone core + TTL arc)
+      for (let i = 0; i < nodeCount; i++) {
+        const n = nodes[i]!;
+        const ttlFrac =
+          Number.isFinite(n.ttl) && Number.isFinite(n.maxTtl) && n.maxTtl > 0
+            ? clamp(n.ttl / n.maxTtl, 0, 1)
+            : 1;
+        const fade = ttlFrac < 0.2 ? 0.35 + (ttlFrac / 0.2) * 0.65 : 1;
+        const ringR = 13.5;
+
+        // Soft jade aura base
+        g.fillStyle(JADE_BRIGHT, 0.2 * fade);
+        this.fillDiscFast(g, n.x, n.y, ringR + 3, CIRCLE_LUT_8);
+
+        // Octagonal dark-ink stake ring
+        g.lineStyle(1.8, PALETTE.inkBlack, 0.72 * fade);
+        this.strokeRingFast(g, n.x, n.y, ringR, CIRCLE_LUT_8);
+
+        // Remaining TTL arc in antique gold
+        if (ttlFrac > 0.02) {
+          const startA = -Math.PI * 0.5;
+          const endA = startA + Math.PI * 2 * ttlFrac;
+          g.lineStyle(2.2, GOLD_TRIM, 0.9 * fade);
+          this.drawArcFast(g, n.x, n.y, ringR + 2.6, startA, endA, isLow ? 8 : 12);
+        }
+
+        // 4 cardinal compass ticks
+        g.lineStyle(1.3, JADE_DEEP, 0.85 * fade);
+        g.lineBetween(n.x - ringR - 2, n.y, n.x - ringR + 3, n.y);
+        g.lineBetween(n.x + ringR - 3, n.y, n.x + ringR + 2, n.y);
+        g.lineBetween(n.x, n.y - ringR - 2, n.x, n.y - ringR + 3);
+        g.lineBetween(n.x, n.y + ringR - 3, n.x, n.y + ringR + 2);
+
+        // Center Go-stone core (pine-jade filled + ivory specular)
+        g.fillStyle(JADE_DEEP, 0.94 * fade);
+        this.fillDiscFast(g, n.x, n.y, 5.6, CIRCLE_LUT_8);
+        g.fillStyle(0xf5fbf8, 0.92 * fade);
+        this.fillDiscFast(g, n.x - 1.4, n.y - 1.4, 1.8, CIRCLE_LUT_6);
+      }
+
+      // World-space enclosed-enemy badge for 2+ stakes when >= 1 enemy is inside
+      if (center && safeEnemyCount > 0) {
+        const label = nodeCount >= 3 ? `三才阵 · ${safeEnemyCount}敌` : `墨弦 · ${safeEnemyCount}敌`;
+        if (label !== this.lastFormationLabelText) {
+          this.formationCountLabel.setText(label);
+          this.lastFormationLabelText = label;
+        }
+        const pad = this.arena.wallInset + 48;
+        const lx = clamp(center.x, pad, this.arena.width - pad);
+        const ly = clamp(center.y - 16, pad, this.arena.height - pad);
+        this.formationCountLabel.setPosition(lx, ly).setVisible(true);
+      } else if (this.formationCountLabel.visible) {
+        this.formationCountLabel.setVisible(false);
+        this.lastFormationLabelText = '';
+      }
+    } else if (this.formationCountLabel.visible) {
+      this.formationCountLabel.setVisible(false);
+      this.lastFormationLabelText = '';
+    }
+
+    // 2. Made-hand detonation visual bursts (expanding jade + §7-safe element flash, zero earcut)
+    if (detonations && detCount > 0) {
+      const ringLut = isLow ? CIRCLE_LUT_16 : CIRCLE_LUT_24;
+      for (let i = 0; i < detCount; i++) {
+        const det = detonations[i]!;
+        if (
+          !Number.isFinite(det.timer) ||
+          !Number.isFinite(det.duration) ||
+          det.timer <= 0 ||
+          det.duration <= 0
+        ) {
+          continue;
+        }
+        const progress = clamp(1 - det.timer / det.duration, 0, 1);
+        const inv = 1 - progress;
+        // ART_UI_DIRECTION.md §7: never paint danger vermilion (#C8412D) on player VFX rings/glows!
+        // Remap Ember accents to warm lantern gold (#F2B35B), matching player spell VFX convention.
+        const safeElemColor =
+          det.element === 'ember'
+            ? PALETTE.lanternWarm
+            : (ELEMENT_COLORS[det.element] ?? JADE_BRIGHT);
+        const burstScale = reduced ? 0.65 : 1.0;
+
+        if (det.nodes.length >= 3) {
+          const a = det.nodes[0]!;
+          const b = det.nodes[1]!;
+          const c = det.nodes[2]!;
+          g.fillStyle(JADE_BRIGHT, 0.34 * inv * inv * burstScale);
+          g.fillTriangle(a.x, a.y, b.x, b.y, c.x, c.y);
+
+          g.fillStyle(safeElemColor, 0.22 * inv * inv * burstScale);
+          g.fillTriangle(a.x, a.y, b.x, b.y, c.x, c.y);
+
+          g.lineStyle(3.2 * inv + 0.8, GOLD_TRIM, 0.9 * inv);
+          g.lineBetween(a.x, a.y, b.x, b.y);
+          g.lineBetween(b.x, b.y, c.x, c.y);
+          g.lineBetween(c.x, c.y, a.x, a.y);
+
+          // Expanding jade shockwave ring from triangle centroid
+          const waveR = 26 + progress * (reduced ? 120 : 185);
+          g.lineStyle(2.6 * inv + 0.8, JADE_BRIGHT, 0.78 * inv);
+          this.strokeRingFast(g, det.centroidX, det.centroidY, waveR, ringLut);
+
+          if (!reduced && !isLow) {
+            g.lineStyle(1.8 * inv + 0.6, GOLD_TRIM, 0.72 * inv);
+            this.strokeRingFast(g, det.centroidX, det.centroidY, waveR * 0.62, CIRCLE_LUT_16);
+          }
+        } else if (det.nodes.length === 2) {
+          const a = det.nodes[0]!;
+          const b = det.nodes[1]!;
+          g.lineStyle(14 * inv + 2, JADE_BRIGHT, 0.42 * inv * burstScale);
+          g.lineBetween(a.x, a.y, b.x, b.y);
+          g.lineStyle(4 * inv + 1, GOLD_TRIM, 0.85 * inv);
+          g.lineBetween(a.x, a.y, b.x, b.y);
+          const endR = 14 + progress * (reduced ? 38 : 58);
+          g.lineStyle(2.0 * inv + 0.6, safeElemColor, 0.72 * inv);
+          this.strokeRingFast(g, a.x, a.y, endR, CIRCLE_LUT_12);
+          this.strokeRingFast(g, b.x, b.y, endR, CIRCLE_LUT_12);
+        } else if (det.nodes.length === 1) {
+          const a = det.nodes[0]!;
+          const echoR = 22 + progress * (reduced ? 76 : 102);
+          g.lineStyle(2.8 * inv + 0.8, JADE_BRIGHT, 0.78 * inv);
+          this.strokeRingFast(g, a.x, a.y, echoR, ringLut);
+          g.lineStyle(1.6 * inv + 0.5, safeElemColor, 0.65 * inv);
+          this.strokeRingFast(g, a.x, a.y, echoR * 0.72, CIRCLE_LUT_16);
+        }
+      }
+    }
+  }
+
   private drawDiegeticPlayerHud(player: Readonly<PlayerState>): void {
     const g = this.diegeticGraphics;
     g.clear();
@@ -8503,6 +8782,14 @@ export class ArenaRenderer {
           const oy = py + Math.sin(a) * orbitR;
           g.lineStyle(1.4, wStyle.ambientColor, 0.65);
           this.strokeRingFast(g, ox, oy, 2.6, CIRCLE_LUT_6);
+        } else if (wStyle.ambientMotif === 'formation_glyphs') {
+          const a = t * 1.65 + phase;
+          const ox = px + Math.cos(a) * orbitR;
+          const oy = py + Math.sin(a) * orbitR;
+          g.fillStyle(wStyle.ambientColor, 0.72);
+          this.fillDiamondFast(g, ox, oy, 2.8);
+          g.fillStyle(0xd8b15a, 0.85);
+          this.fillDiamondFast(g, ox, oy, 1.3);
         } else {
           const a = t * 1.55 + phase;
           const ox = px + Math.cos(a) * (orbitR - 1);
