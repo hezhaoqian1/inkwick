@@ -6495,5 +6495,35 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     })!;
     expect(drumStraightPreview.buildSynergyLabels.some((s) => s.includes('天鼓芯'))).toBe(true);
     expect(drumStraightPreview.isBuildMismatch).toBe(false);
+
+    // 6. 红队 P1-4 回归：天鼓芯顺子步携带 extraCasts=1，步骤飘字显示「连放+1 ×1.12」，灯芯槽胶囊显示「连放×1.12」
+    //    不再吞掉连放导致顺子(×1.12)看起来反比雷对子(×1.2)更弱；双响纯连放仍保持「连放 +1」
+    const drumStraightStep = drumStraightPreview.scoringResult.steps.find(
+      (s) => s.sourceId === 'wick_heaven_drum',
+    )!;
+    expect((drumStraightStep as { extraCasts?: number }).extraCasts).toBe(1);
+    const straightStepBadge = formatScoreStepBadge(drumStraightStep);
+    expect(straightStepBadge.badgeText).toBe('连放+1 ×1.12');
+    expect(straightStepBadge.tone).toBe('mul_mult');
+
+    const straightSlotView = deriveWickPreviewStates(drumBuildWicks, drumStraightPreview)!;
+    expect(straightSlotView[0]!.badgeText).toBe('连放×1.12');
+    expect(straightSlotView[0]!.badgeText.length).toBeLessThanOrEqual(7);
+    expect(straightSlotView[0]!.tone).toBe('mul_mult');
+
+    const pairSlotView = deriveWickPreviewStates(drumBuildWicks, drumPairPreview)!;
+    expect(pairSlotView[0]!.badgeText).toBe('×1.2');
+    // 天鼓芯顺子（连放×1.12，等效×2.24）的显著度严格高于普通 ×1.4 剪灯煞，且排序靠前
+    const drumWithShearsWicks: readonly WickState[] = [
+      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      wicks[0]!,
+    ];
+    const straightVsShears = computeHandPreview(straightReadyHand, [0, 2, 3, 4, 5], {
+      wicks: drumWithShearsWicks,
+      nightNumber: 1,
+    })!;
+    const straightVsShearsSlots = deriveWickPreviewStates(drumWithShearsWicks, straightVsShears)!;
+    expect(straightVsShearsSlots[1]!.badgeText).toBe('连放×1.12');
+    expect(straightVsShears.triggeredWickSummary).toContain('天鼓芯 连放×1.12');
   });
 });

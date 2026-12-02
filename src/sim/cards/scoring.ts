@@ -1225,6 +1225,7 @@ export function scoreHand(
     const totalMulMult = Number.isFinite(rawMulMult) && rawMulMult > 0 ? rawMulMult : 1;
 
     let hasEffect = false;
+    let grantedExtraCasts = 0;
 
     if (
       rule.extraCasts !== undefined &&
@@ -1235,6 +1236,7 @@ export function scoreHand(
       if (addedCasts > 0) {
         const nextCasts = Math.min(MAX_SPELL_RETRIGGERS, extraCasts + addedCasts);
         if (nextCasts > extraCasts) {
+          grantedExtraCasts = nextCasts - extraCasts;
           extraCasts = nextCasts;
           hasEffect = true;
         }
@@ -1261,16 +1263,18 @@ export function scoreHand(
     }
 
     if (hasEffect) {
-      steps.push({
+      const wickStep: ScoreStep & { readonly extraCasts?: number } = {
         sourceType: 'wick',
         sourceId: wickDef.id,
         label: wickDef.name,
         ...(totalDeltaChips !== 0 ? { chipsDelta: totalDeltaChips } : {}),
         ...(totalDeltaMult !== 0 ? { multDelta: totalDeltaMult } : {}),
         ...(totalMulMult !== 1 ? { xMult: totalMulMult } : {}),
+        ...(grantedExtraCasts > 0 ? { extraCasts: grantedExtraCasts } : {}),
         chipsAfter: chips,
         multAfter: mult,
-      });
+      };
+      steps.push(wickStep);
     }
   };
 

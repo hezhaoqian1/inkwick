@@ -147,6 +147,8 @@ export interface ShopConfig {
   readonly guaranteedFirstWickTwin?: boolean;
   /** 每日异象「惜墨守财」等规则覆盖每夜存款利息上限（未传时默认采用 SHOP_INTEREST_CONFIG.maxInterest = 5） */
   readonly maxInterestOverride?: number;
+  /** 每日异象「赤月焚纸」等规则赋予的全局牌型基础倍率附加（默认 0，供夜市诀谱与秘籍卷轴对齐实时算分） */
+  readonly allHandBaseMultBonus?: number;
 }
 
 export interface ShopPlayerSnapshot {
@@ -199,6 +201,8 @@ export interface ShopState {
   readonly guaranteedFirstWickTwin?: boolean;
   /** 每日异象「惜墨守财」等规则覆盖利息上限（由 openNightShop / syncShopPriceMult 持久化，供 ShopUI / settleNightEndEconomy 读取） */
   readonly maxInterestOverride?: number;
+  /** 每日异象「赤月焚纸」等规则赋予的全局牌型基础倍率附加（由 openNightShop / syncShopPriceMult 持久化，供 ShopUI / 秘籍卷轴预览对齐真实算分） */
+  readonly allHandBaseMultBonus?: number;
   /** 5 杂门派基石「墨海通玄」：每夜首次刷新免费（由 openNightShop / syncShopPriceMult 实时同步） */
   readonly freeFirstReroll?: boolean;
   readonly pendingCardPack: PendingCardPack | null;

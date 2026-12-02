@@ -232,10 +232,10 @@ export const WICKS: readonly WickDefinition[] = [
     sect: 'ember',
     rarity: 'legendary',
     category: 'mul_mult',
-    price: 36,
-    shortEffect: '燃尽/2烬伴弃+0.06×',
+    price: 38,
+    shortEffect: '燃尽/3烬伴弃+0.06×',
     description:
-      '摸牌间隔缩短 15%；整局每有 1 张牌燃尽，或每施放 2 次烬系/含烬融合法术（至少 2 张成牌）或伴随弃置至少 2 张牌的法术，永久叠加 +0.06× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
+      '摸牌间隔缩短 15%；整局每有 1 张牌燃尽，或每施放 3 次烬系/含烬融合法术（至少 2 张成牌）或含烬牌且伴随弃置至少 2 张牌的法术，永久叠加 +0.06× 乘算倍率（额外上限 +2.5×，最高 ×3.5）。',
     flavor: '“焚尽万卷方见红莲，一瓣一倍，烧穿长夜。”',
     unlockCondition: '单局内累计燃尽至少 12 张符牌',
     ruleModifiers: {
@@ -261,11 +261,12 @@ export const WICKS: readonly WickDefinition[] = [
         event: 'on_cast',
         effect: 'gain_stack_every_n',
         params: {
-          every: 2,
+          every: 3,
           stacks: 1,
           spellElement: 'ember',
           minScoringCards: 2,
           orMinNonScoringCards: 2,
+          companionRequiresPlayedElement: true,
         },
       },
     ],

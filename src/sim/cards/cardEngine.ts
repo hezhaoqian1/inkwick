@@ -1734,12 +1734,19 @@ export class CardEngine implements CardEnginePort {
       }
     }
 
-    // 自闭环 on_cast 成长（如「红莲灯芯」每 2 次烬系/含烬融合法术(成牌≥2) 或含≥2 伴弃施放永久 +1 层），整局跨夜保留进度
+    // 自闭环 on_cast 成长（如「红莲灯芯」每 3 次烬系/含烬融合法术(成牌≥2) 或含烬牌且≥2 伴弃施放永久 +1 层），整局跨夜保留进度
     {
       const nonScoringCount = Math.max(
         0,
         result.playedCardIds.length - result.scoringCardIds.length,
       );
+      const playedElements = new Set<ElementType>();
+      for (let i = 0; i < indices.length; i++) {
+        const card = this.state.hand[indices[i]!];
+        if (card) {
+          playedElements.add(card.element);
+        }
+      }
       let castStacksChanged = false;
       // 同 ID 灯芯在单次 cast() 内只推进一次计数器，杜绝同 ID 多枚共享计数翻倍刷层
       const castAddedStacksByWickId = new Map<string, number>();
@@ -1763,15 +1770,20 @@ export class CardEngine implements CardEnginePort {
                 hook.params?.orMinNonScoringCards !== undefined
                   ? toPositiveInt(hook.params.orMinNonScoringCards, 1)
                   : undefined;
+              const companionRequiresPlayedElement =
+                hook.params?.companionRequiresPlayedElement === true;
               const elementMatches =
                 spellEl === undefined ||
                 result.primaryElement === spellEl ||
                 (result.fusionType !== null &&
                   fusionContainsElement(result.fusionType, spellEl));
+              const playedHasElement = spellEl === undefined || playedElements.has(spellEl);
               const primaryQualified =
                 elementMatches && result.scoringCardIds.length >= minScoring;
               const companionQualified =
-                orMinNonScoring !== undefined && nonScoringCount >= orMinNonScoring;
+                orMinNonScoring !== undefined &&
+                nonScoringCount >= orMinNonScoring &&
+                (!companionRequiresPlayedElement || playedHasElement);
               if (!primaryQualified && !companionQualified) {
                 continue;
               }

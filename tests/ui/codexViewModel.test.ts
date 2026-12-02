@@ -529,7 +529,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       .replace(/\/\/.*$/gm, '');
     expect(codexCodeOnly).not.toMatch(/\.innerHTML\b/);
 
-    // 2. 校验 Tab #1 规则横幅更新为 5 种分品阶卷轴 + N8+ 中夜反制（成牌破反与灯笼鬼借火清场）文案
+    // 2. 校验 Tab #1 规则横幅更新为 5 种分品阶卷轴 + N8+ 中夜反制 + N8/10/11/13 中夜互斥双符灯文案
     codexUI.open('hands');
     const handsBanner = root.findByClass('iw-codex-rule-banner')!;
     expect(handsBanner.textContent).toContain('「秘籍卷轴」「大牌秘典」「宗师孤本」等 5 种分品阶卷轴');
@@ -538,6 +538,12 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(handsBanner.textContent).toContain('3.5 秒');
     expect(handsBanner.textContent).toContain('「灯笼鬼」');
     expect(handsBanner.textContent).toContain('借火清场');
+    expect(handsBanner.textContent).toContain('第 8/10/11/13 夜');
+    expect(handsBanner.textContent).toContain('破军灯');
+    expect(handsBanner.textContent).toContain('清街灯');
+    expect(handsBanner.textContent).toContain('1.25×');
+    expect(handsBanner.textContent).toContain('+22%');
+    expect(handsBanner.textContent).not.toMatch(/\b(breaker|clearer|armorBreak|high_card)\b/);
     expect(handsBanner.textContent).not.toContain('16 墨三选一');
 
     // 3. 校验 6 个标签页完整渲染（含 Tab #6 成就与卷宗）

@@ -284,6 +284,21 @@ function resolveMaxInterestOverride(
   return undefined;
 }
 
+function resolveAllHandBaseMultBonus(
+  config?: ShopConfig,
+  state?: ShopState,
+): number | undefined {
+  const fromConfig = config?.allHandBaseMultBonus;
+  if (fromConfig !== undefined && Number.isFinite(fromConfig) && fromConfig > 0) {
+    return Math.floor(fromConfig);
+  }
+  const fromState = state?.allHandBaseMultBonus;
+  if (fromState !== undefined && Number.isFinite(fromState) && fromState > 0) {
+    return Math.floor(fromState);
+  }
+  return undefined;
+}
+
 export function applyPriceMultiplier(basePrice: number, priceMult: number): number {
   return Math.max(1, Math.round(basePrice * priceMult));
 }
@@ -442,6 +457,7 @@ export function syncShopPriceMult(
   const minDeckSize = resolveMinDeckSize(config, state);
   const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config, state);
   const maxInterestOverride = resolveMaxInterestOverride(config, state);
+  const allHandBaseMultBonus = resolveAllHandBaseMultBonus(config, state);
   const nextPriceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const freeFirstReroll = countEquippedSects(player.wicks, wickLookup).misc >= 5;
   const nextSlots = state.slots.map((slot) =>
@@ -460,6 +476,7 @@ export function syncShopPriceMult(
     minDeckSize,
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
+    ...(allHandBaseMultBonus !== undefined ? { allHandBaseMultBonus } : {}),
     freeFirstReroll,
     slots: nextSlots,
   };
@@ -1747,6 +1764,7 @@ export function openNightShop(
   const minDeckSize = resolveMinDeckSize(config);
   const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config);
   const maxInterestOverride = resolveMaxInterestOverride(config);
+  const allHandBaseMultBonus = resolveAllHandBaseMultBonus(config);
   const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
   const twinCapped =
@@ -1839,6 +1857,7 @@ export function openNightShop(
     minDeckSize,
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
+    ...(allHandBaseMultBonus !== undefined ? { allHandBaseMultBonus } : {}),
     freeFirstReroll: countEquippedSects(player.wicks, wickLookup).misc >= 5,
     pendingCardPack: null,
     pendingManualPack: null,

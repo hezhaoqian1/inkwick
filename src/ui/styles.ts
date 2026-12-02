@@ -4139,6 +4139,17 @@ const INKWICK_UI_CSS = `
   line-height: 1.3;
   white-space: nowrap;
 }
+.iw-pack-caution-badge {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: rgba(217, 167, 43, 0.16);
+  border: 1px solid rgba(217, 167, 43, 0.56);
+  color: #F2DB9F;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+}
 .iw-pack-cap-badge {
   padding: 1px 6px;
   border-radius: 4px;
@@ -4152,6 +4163,12 @@ const INKWICK_UI_CSS = `
 }
 .iw-pack-card-col .iw-card.is-pack-fit {
   box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.85), 0 8px 18px rgba(0, 0, 0, 0.42);
+}
+.iw-pack-card-col .iw-card.is-pack-caution {
+  opacity: 0.82;
+}
+.iw-pack-card-col .iw-card.is-pack-caution:hover {
+  opacity: 1;
 }
 .iw-pack-card-col .iw-card.is-pack-disabled {
   opacity: 0.48;
@@ -4173,6 +4190,24 @@ const INKWICK_UI_CSS = `
 .iw-pack-deck-count.is-near-cap {
   color: ${UI_THEME.lanternWarm};
   font-weight: 800;
+}
+.iw-pack-fit-reason {
+  max-width: 122px;
+  font-size: 10px;
+  line-height: 1.32;
+  text-align: center;
+  color: #BEB39E;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.iw-pack-fit-reason.is-fit {
+  color: #F4DEAA;
+  font-weight: 700;
+}
+.iw-pack-fit-reason.is-caution {
+  color: #E7CF94;
 }
 .iw-pack-seal-desc {
   max-width: 118px;

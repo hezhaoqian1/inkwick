@@ -2564,6 +2564,11 @@ export function formatScoreStepBadge(
   const chipsDelta = step.chipsDelta ?? 0;
   const multDelta = step.multDelta ?? 0;
   const xMult = step.xMult ?? 1;
+  const rawExtraCasts = (step as ExtendedScoreStep).extraCasts;
+  const extraCasts =
+    rawExtraCasts !== undefined && Number.isFinite(rawExtraCasts) && rawExtraCasts > 0
+      ? Math.floor(rawExtraCasts)
+      : 0;
 
   if (chipsDelta !== 0) {
     parts.push(`${chipsDelta > 0 ? '+' : ''}${chipsDelta}筹`);
@@ -2585,6 +2590,14 @@ export function formatScoreStepBadge(
     xMult <= 1
   ) {
     tone = 'nerf_mult';
+  }
+
+  if (extraCasts > 0) {
+    if (parts.length === 0) {
+      return { badgeText: `连放 +${extraCasts}`, tone: 'neutral' };
+    }
+    parts.unshift(`连放+${extraCasts}`);
+    return { badgeText: parts.join(' '), tone };
   }
 
   if (parts.length === 0) {
@@ -2853,7 +2866,10 @@ function collectSlotWickTriggerAggregates(
       }
     } else if (hasXMult && totalXMult > 1) {
       tone = 'mul_mult';
-      badgeText = xMultPart;
+      badgeText = totalExtraCasts > 0 ? `连放${xMultPart}` : xMultPart;
+    } else if (totalExtraCasts > 0 && (hasChips || hasMult)) {
+      tone = hasMult && totalMult > 0 ? 'add_mult' : 'chips';
+      badgeText = `连放+${totalExtraCasts}`;
     } else if (hasChips && hasMult) {
       tone = totalMult > 0 ? 'add_mult' : totalChips > 0 ? 'chips' : 'nerf_mult';
       const combined = `${chipPart}${multPart}`;
@@ -2888,9 +2904,9 @@ function collectSlotWickTriggerAggregates(
     let impactScore = 0;
     if (isPositive) {
       if (totalXMult > 1 + 1e-6) {
-        impactScore = 1_000_000 + totalXMult * 10_000;
+        impactScore = 1_000_000 + totalXMult * 10_000 * (1 + totalExtraCasts);
       } else if (totalExtraCasts > 0 || badgeText.startsWith('连放')) {
-        impactScore = 900_000;
+        impactScore = 900_000 + totalExtraCasts * 10_000;
       } else if (totalMult > 0) {
         impactScore = 100_000 + totalMult * 100 + Math.max(0, totalChips);
       } else if (totalChips > 0) {
