@@ -12,6 +12,7 @@ import {
   type ElementType,
   type EnemyAffix,
   type EnemyId,
+  type FusionType,
   type GamePhase,
   type ScoreBreakdown,
   type SectType,
@@ -13174,7 +13175,9 @@ export class ArenaRenderer {
       return;
     }
 
-    const elements = FUSION_META[fx.fusionType].elements;
+    if (!isValidFusionType(fx.fusionType)) return;
+    const fusionMeta = FUSION_META[fx.fusionType];
+    const elements = fusionMeta.elements;
     const hasEmber = elements[0] === 'ember' || elements[1] === 'ember';
     const hasFrost = elements[0] === 'frost' || elements[1] === 'frost';
     const hasThunder = elements[0] === 'thunder' || elements[1] === 'thunder';
@@ -13185,8 +13188,8 @@ export class ArenaRenderer {
       const boltColor = hasShadow ? ELEMENT_COLORS.shadow : ELEMENT_COLORS.thunder;
       this.drawCalligraphicLightning(g, fx.chainPoints, fx.id, boltColor, fade);
 
-      // Per-hop fusion bursts (ember_thunder fire rings / frost_thunder ice bursts).
-      // Pass fx.radius directly because drawEmberFlameBurst / drawFrostWeb already perform
+      // Per-hop fusion bursts (ember_thunder fire+corona / frost_thunder ice+shatter / thunder_shadow eclipse+slash).
+      // Pass fx.radius directly because drawEmberFlameBurst / drawFrostWeb / drawShadowVortex already perform
       // the single easeOut time expansion (0.28 + 0.72 * easeOut) -> 1:1 visual/hitbox alignment!
       const hopR = fx.radius;
       const maxFullHopBursts =
@@ -13204,6 +13207,19 @@ export class ArenaRenderer {
           if (hasFrost) {
             this.drawFrostWeb(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
           }
+          if (hasShadow) {
+            this.drawShadowVortex(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
+          }
+          this.drawFusionSignatureOverlay(
+            g,
+            fx.fusionType,
+            pt.x,
+            pt.y,
+            hopR,
+            t,
+            fade * 0.95,
+            fx.id + i,
+          );
         } else {
           // Compact ring burst on deep chain hops to avoid 6,000+ Graphics command spikes under dense swarms
           const compactR = hopR * (0.28 + 0.72 * (1 - (1 - t) * (1 - t)));
@@ -13217,12 +13233,18 @@ export class ArenaRenderer {
             g.lineStyle(2.2, ELEMENT_COLORS.frost, fade * 0.82);
             this.strokeRingFast(g, pt.x, pt.y, compactR * 0.82, CIRCLE_LUT_8);
           }
+          if (hasShadow) {
+            g.fillStyle(PALETTE.inkBlack, fade * 0.42);
+            this.fillDiscFast(g, pt.x, pt.y, compactR * 0.52, CIRCLE_LUT_8);
+            g.lineStyle(2.2, ELEMENT_COLORS.shadow, fade * 0.86);
+            this.strokeRingFast(g, pt.x, pt.y, compactR * 0.78, CIRCLE_LUT_8);
+          }
         }
       }
       return;
     }
 
-    // 2. Ember: vermilion calligraphic flame brush arcs + expanding ember ring
+    // 2. Ember: vermilion calligraphic flame brush arcs
     if (hasEmber) {
       this.drawEmberFlameBurst(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
     }
@@ -13235,6 +13257,202 @@ export class ArenaRenderer {
     // 4. Shadow: purple swirling calligraphic smoke & dark crescent sweep
     if (hasShadow) {
       this.drawShadowVortex(g, fx.x, fx.y, fx.radius, t, fade, fx.id);
+    }
+
+    // 5. Bespoke dual-element fusion signature centerpiece (all 6 fusions, zero earcut, §7-safe)
+    this.drawFusionSignatureOverlay(
+      g,
+      fx.fusionType,
+      fx.x,
+      fx.y,
+      fx.radius,
+      t,
+      fade,
+      fx.id,
+    );
+  }
+
+  /**
+   * Bespoke Sumi-e visual centerpieces distinguishing all 6 dual-element Fusions:
+   * ember_frost (蒸汽爆), ember_thunder (雷火劫), ember_shadow (冥烬),
+   * frost_thunder (霜雷破), frost_shadow (寒影缚), thunder_shadow (暗雷).
+   * Strictly zero-earcut primitives & §7 danger-red free strokes; quality-adaptive.
+   */
+  private drawFusionSignatureOverlay(
+    g: Phaser.GameObjects.Graphics,
+    fusionType: FusionType,
+    cx: number,
+    cy: number,
+    maxR: number,
+    t: number,
+    fade: number,
+    seed: number,
+  ): void {
+    const q = this.graphicsQuality;
+    const isLow = q === 'low';
+    const easeOut = 1 - (1 - t) * (1 - t);
+    const r = Math.max(12, maxR * (0.28 + 0.72 * easeOut));
+
+    switch (fusionType) {
+      case 'ember_frost': {
+        // 蒸汽爆 (Steam Burst): billowing rice-white/pale-jade vapor cloud + misty-teal pressure ring
+        const puffCount = isLow ? 2 : q === 'medium' ? 4 : 6;
+        for (let i = 0; i < puffCount; i++) {
+          const ang = (i / puffCount) * Math.PI * 2 + seed * 0.73 + t * 0.55;
+          const dist = r * (0.34 + (i % 2) * 0.16);
+          const pr = r * (0.26 + (i % 3) * 0.05);
+          const px = cx + Math.cos(ang) * dist;
+          const py = cy + Math.sin(ang) * dist;
+          g.fillStyle(i % 2 === 0 ? 0xf5f1e6 : 0xb8d7dc, fade * 0.48);
+          this.fillDiscFast(g, px, py, pr, CIRCLE_LUT_8);
+        }
+        g.lineStyle(isLow ? 2.2 : 3.2, 0x5293a0, fade * 0.86);
+        this.strokeRingFast(g, cx, cy, r * 0.92, isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16);
+        if (!isLow) {
+          g.lineStyle(1.8, 0xf7f3e8, fade * 0.72);
+          for (let i = 0; i < 4; i++) {
+            const a0 = i * (Math.PI * 0.5) + seed * 0.4 + t * 1.1;
+            this.drawArcFast(g, cx, cy, r * 0.66, a0, a0 + 0.78, 3);
+          }
+        }
+        break;
+      }
+
+      case 'ember_thunder': {
+        // 雷火劫 (Thunder-Fire Calamity): blazing solar-gold crossed lightning spears + golden corona ring
+        g.lineStyle(isLow ? 2.2 : 3.0, ELEMENT_COLORS.thunder, fade * 0.9);
+        this.strokeRingFast(g, cx, cy, r * 0.84, isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16);
+        const rayCount = isLow ? 4 : 8;
+        for (let i = 0; i < rayCount; i++) {
+          const ang = (i / rayCount) * Math.PI * 2 + seed * 0.51;
+          const inner = r * 0.22;
+          const outer = r * (i % 2 === 0 ? 0.96 : 0.72);
+          g.lineStyle(
+            i % 2 === 0 ? 2.6 : 1.7,
+            i % 2 === 0 ? ELEMENT_COLORS.thunder : PALETTE.lanternWarm,
+            fade * 0.9,
+          );
+          g.lineBetween(
+            cx + Math.cos(ang) * inner,
+            cy + Math.sin(ang) * inner,
+            cx + Math.cos(ang) * outer,
+            cy + Math.sin(ang) * outer,
+          );
+        }
+        g.fillStyle(PALETTE.lanternWarm, fade * 0.92);
+        this.fillDiamondFast(g, cx, cy, r * 0.24);
+        break;
+      }
+
+      case 'ember_shadow': {
+        // 冥烬 (Nether Ember): dark ink-violet eclipse core + swirling ghost-fire violet-gold lotus embers
+        g.fillStyle(0x21152c, fade * 0.54);
+        this.fillDiscFast(g, cx, cy, r * 0.42, CIRCLE_LUT_10);
+        g.lineStyle(isLow ? 2.0 : 2.8, ELEMENT_COLORS.shadow, fade * 0.86);
+        this.drawArcFast(g, cx, cy, r * 0.68, seed + t * 1.6, seed + t * 1.6 + 2.2, 5);
+        g.lineStyle(isLow ? 1.8 : 2.4, PALETTE.lanternWarm, fade * 0.82);
+        this.drawArcFast(
+          g,
+          cx,
+          cy,
+          r * 0.68,
+          seed + t * 1.6 + Math.PI,
+          seed + t * 1.6 + Math.PI + 2.2,
+          5,
+        );
+        const wispCount = isLow ? 3 : q === 'medium' ? 4 : 6;
+        for (let i = 0; i < wispCount; i++) {
+          const ang = (i / wispCount) * Math.PI * 2 + seed * 0.9 - t * 1.2;
+          const wx = cx + Math.cos(ang) * (r * 0.76);
+          const wy = cy + Math.sin(ang) * (r * 0.76);
+          g.fillStyle(i % 2 === 0 ? 0xd8b8ff : PALETTE.lanternWarm, fade * 0.92);
+          this.fillDiamondFast(g, wx, wy, Math.max(4, r * 0.11));
+        }
+        break;
+      }
+
+      case 'frost_thunder': {
+        // 霜雷破 (Frost-Thunder Shatter): flying crystalline ice-prism shards + golden electric fracture bolts
+        const shardCount = isLow ? 3 : q === 'medium' ? 4 : 6;
+        for (let i = 0; i < shardCount; i++) {
+          const ang = (i / shardCount) * Math.PI * 2 + seed * 0.63;
+          const cos = Math.cos(ang);
+          const sin = Math.sin(ang);
+          const px = -sin;
+          const py = cos;
+          const baseR = r * (0.42 + t * 0.16);
+          const tipR = r * (0.78 + t * 0.18);
+          const halfW = Math.max(3.5, r * 0.085);
+          g.fillStyle(i % 2 === 0 ? 0xdff6ff : ELEMENT_COLORS.frost, fade * 0.88);
+          g.fillTriangle(
+            cx + cos * tipR,
+            cy + sin * tipR,
+            cx + cos * baseR + px * halfW,
+            cy + sin * baseR + py * halfW,
+            cx + cos * baseR - px * halfW,
+            cy + sin * baseR - py * halfW,
+          );
+          if (!isLow) {
+            const nextAng = ((i + 1) / shardCount) * Math.PI * 2 + seed * 0.63;
+            const bridgeR = r * 0.72;
+            g.lineStyle(1.8, ELEMENT_COLORS.thunder, fade * 0.85);
+            g.lineBetween(
+              cx + cos * bridgeR,
+              cy + sin * bridgeR,
+              cx + Math.cos(nextAng) * bridgeR,
+              cy + Math.sin(nextAng) * bridgeR,
+            );
+          }
+        }
+        break;
+      }
+
+      case 'frost_shadow': {
+        // 寒影缚 (Frost-Shadow Bind): concentric ink-teal shackle ring + 4 inward-clamping binding brackets
+        const clampR = r * (0.94 - t * 0.16);
+        g.lineStyle(isLow ? 2.2 : 3.0, 0x1f6e78, fade * 0.88);
+        this.strokeRingFast(g, cx, cy, clampR, isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16);
+        for (let i = 0; i < 4; i++) {
+          const ang = i * (Math.PI * 0.5) + Math.PI * 0.25 + seed * 0.35;
+          const cos = Math.cos(ang);
+          const sin = Math.sin(ang);
+          const px = -sin;
+          const py = cos;
+          const ax = cx + cos * clampR;
+          const ay = cy + sin * clampR;
+          const innerX = cx + cos * (clampR * 0.68);
+          const innerY = cy + sin * (clampR * 0.68);
+          g.lineStyle(2.4, ELEMENT_COLORS.shadow, fade * 0.9);
+          g.lineBetween(ax, ay, innerX, innerY);
+          if (!isLow) {
+            const wing = Math.max(6, clampR * 0.16);
+            g.lineStyle(1.8, ELEMENT_COLORS.frost, fade * 0.84);
+            g.lineBetween(ax - px * wing, ay - py * wing, ax + px * wing, ay + py * wing);
+            g.fillStyle(0xdff6ff, fade * 0.92);
+            this.fillDiamondFast(g, ax, ay, 4.2);
+          }
+        }
+        break;
+      }
+
+      case 'thunder_shadow': {
+        // 暗雷 (Dark Thunder): ink-black eclipse core + twin opposed silver-violet crescent slashes + void cross-bolt
+        g.fillStyle(PALETTE.inkBlack, fade * 0.62);
+        this.fillDiscFast(g, cx, cy, r * 0.4, CIRCLE_LUT_10);
+        const rot = seed * 0.85 + t * 0.9;
+        g.lineStyle(isLow ? 2.4 : 3.2, 0xd8b8ff, fade * 0.92);
+        this.drawArcFast(g, cx, cy, r * 0.72, rot - 0.85, rot + 0.85, 4);
+        g.lineStyle(isLow ? 2.2 : 2.8, ELEMENT_COLORS.shadow, fade * 0.88);
+        this.drawArcFast(g, cx, cy, r * 0.72, rot + Math.PI - 0.85, rot + Math.PI + 0.85, 4);
+        const crossLen = r * 0.92;
+        g.lineStyle(isLow ? 1.8 : 2.4, ELEMENT_COLORS.thunder, fade * 0.88);
+        g.lineBetween(cx, cy - crossLen, cx, cy + crossLen);
+        if (!isLow) {
+          g.lineStyle(1.8, 0xd8b8ff, fade * 0.8);
+          g.lineBetween(cx - crossLen * 0.65, cy, cx + crossLen * 0.65, cy);
+        }
+        break;
+      }
     }
   }
 
