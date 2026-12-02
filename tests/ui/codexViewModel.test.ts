@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ALL_ENEMY_AFFIXES,
   ARENA_MAPS,
   ENEMY_DEFS,
   FOLDING_FAN_ELITE_MIN_NIGHT,
@@ -11,7 +12,9 @@ import {
   INK_SEA_LORD_MAX_HP,
   LAMP10_BOSS_HP_MULT,
   LAMP7_BOSS_HP_MULT,
+  MIDGAME_BREAKER_DURATION_SEC,
   PAPER_JUDGE_MAX_HP,
+  REFLECT_SILENCE_DURATION_SEC,
   SHALLOW_INK_SPEED_MULT,
   THOUSAND_LANTERNS_MAX_HP,
   isFlyingEnemyKind,
@@ -580,7 +583,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '门派 2/3/5 与蜡封',
       '灯芯图鉴 (43)',
       '夜市图鉴 (51)',
-      '首领与斗场 (5)',
+      '首领敌谱与斗场',
       '成就与卷宗 (15)',
     ]);
 
@@ -1048,6 +1051,32 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(filterEnemyCodexEntries(std.enemies, 'ranged_air')).toHaveLength(3);
     expect(filterEnemyCodexEntries(std.enemies, 'special_support')).toHaveLength(4);
 
+    // 四大精英词缀单源对齐 ALL_ENEMY_AFFIXES、CombatSim 实机数值与战内头标「疾/韧/裂/反」
+    expect(std.eliteFirstNight).toBe(4);
+    expect(std.standardDualAffixFirstNight).toBe(8);
+    expect(std.eliteAffixes.map((a) => a.id)).toEqual([...ALL_ENEMY_AFFIXES]);
+    expect(std.eliteAffixes.map((a) => a.name)).toEqual(['疾行', '坚韧', '分裂', '反弹']);
+    expect(std.eliteAffixes.map((a) => a.headGlyph)).toEqual(['疾', '韧', '裂', '反']);
+    expect(std.eliteRuleSummary).toContain('第 8 夜起现双词缀');
+    expect(std.eliteRuleSummary).toContain('全夜精英率 +10%');
+    expect(std.eliteRuleSummary).not.toContain('灯阶 7 起解锁双词缀');
+    expect(high.eliteRuleSummary).toContain('全夜精英率 +10%');
+    expect(high.eliteRuleSummary).toContain('第 5 夜起双词缀保底 35%');
+    const reflecting = std.eliteAffixes.find((a) => a.id === 'reflecting')!;
+    expect(reflecting.name).toBe('反弹');
+    expect(reflecting.effectSummary).toContain(`${REFLECT_SILENCE_DURATION_SEC}s`);
+    expect(reflecting.effectSummary).toContain(`${MIDGAME_BREAKER_DURATION_SEC}s`);
+    expect(reflecting.effectSummary).toContain('沉默反弹');
+    expect(reflecting.effectSummary).not.toContain('反伤');
+    const resilient = std.eliteAffixes.find((a) => a.id === 'resilient')!;
+    expect(resilient.name).toBe('坚韧');
+    expect(resilient.effectSummary).toContain('80%');
+    expect(resilient.counterplayTip).toContain('暴击');
+    expect(resilient.counterplayTip).toContain('坚韧直伤减免');
+    const swift = std.eliteAffixes.find((a) => a.id === 'swift')!;
+    expect(swift.effectSummary).toContain('40%');
+    expect(swift.effectSummary).toContain('25%');
+
     // 严守 §7：CSS 零 vw/vh、零红橙边框与零英文枚举泄漏
     expect(INKWICK_CODEX_CSS).not.toMatch(/\d+(vw|vh)\b/i);
     expect(INKWICK_CODEX_CSS).not.toMatch(/#(?:C8412D|E03A2E|FF3322)/i);
@@ -1059,6 +1088,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       std.enemyLampScalingSummary,
       high.enemyLampScalingSummary,
       eternal.enemyLampScalingSummary,
+      std.eliteRuleSummary,
+      high.eliteRuleSummary,
+      eternal.eliteRuleSummary,
       ...eternal.bosses.flatMap((b) => [
         b.name,
         b.phaseThresholdsText,
@@ -1079,9 +1111,16 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
         e.behaviorSummary,
         e.counterplayTip,
       ]),
+      ...std.eliteAffixes.flatMap((a) => [
+        a.name,
+        a.headGlyph,
+        a.shortBadge,
+        a.effectSummary,
+        a.counterplayTip,
+      ]),
     ].join(' ');
     expect(allVisible).not.toMatch(
-      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|ink_spirit|ink_frog|crow_flock|paper_kite|folding_fan|talisman_doll|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|melee_rush|ranged_air|special_support|undefined|null|NaN)\b/i,
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|ink_spirit|ink_frog|crow_flock|paper_kite|folding_fan|talisman_doll|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|melee_rush|ranged_air|special_support|swift|resilient|splitting|reflecting|undefined|null|NaN)\b/i,
     );
   });
 
@@ -1231,7 +1270,15 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
         'folding_fan',
       ]);
 
-      // 切换灯阶至「灯阶 7–9 · 高灯变招」并验证保留 body.scrollTop 与折扇傀移速实时换算（82 -> 90）
+      // 校验 4 张精英词缀卡片渲染与 0 innerHTML
+      const affixGrid = root.findAll((e) => e.classList.contains('iw-codex-affix-grid'))[0]!;
+      expect(affixGrid.findAll((e) => e.innerHTML.length > 0)).toHaveLength(0);
+      const affixCards = root.findAll((e) => e.classList.contains('iw-codex-affix-card'));
+      expect(affixCards.map((c) => c.dataset.affixId)).toEqual([...ALL_ENEMY_AFFIXES]);
+      const stdAffixRule = root.findAll((e) => e.classList.contains('iw-codex-affix-rule'))[0]!;
+      expect(stdAffixRule.classList.contains('is-dual-active')).toBe(false);
+
+      // 切换灯阶至「灯阶 7–9 · 高灯变招」并验证保留 body.scrollTop、折扇傀移速换算（82 -> 90）与双词缀精英亮起
       body.scrollTop = 420;
       const highLampBtn = root.findAll(
         (e) => e.tagName === 'BUTTON' && e.dataset.bossLampBand === 'high_lamp',
@@ -1243,12 +1290,15 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       )[0]!;
       expect(fanCardHigh.collectText()).toContain('90');
       expect(fanCardHigh.findAll((e) => e.classList.contains('is-scaled')).length).toBeGreaterThan(0);
+      const highAffixRule = root.findAll((e) => e.classList.contains('iw-codex-affix-rule'))[0]!;
+      expect(highAffixRule.classList.contains('is-dual-active')).toBe(true);
+      expect(highAffixRule.textContent).toContain('双词缀');
 
       // 切回全部 -> 恢复全 10 种，且零英文枚举泄漏
       codexUI.setEnemyRoleFilter('all');
       expect(root.findAll((e) => e.classList.contains('iw-codex-enemy-card'))).toHaveLength(10);
       expect(body.collectText()).not.toMatch(
-        /\b(ink_frog|folding_fan|melee_rush|ranged_air|special_support|undefined|null|NaN)\b/i,
+        /\b(ink_frog|folding_fan|melee_rush|ranged_air|special_support|swift|resilient|splitting|reflecting|undefined|null|NaN)\b/i,
       );
     } finally {
       codexUI.destroy();
