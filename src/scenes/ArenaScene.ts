@@ -1673,6 +1673,7 @@ export class ArenaScene extends Phaser.Scene {
     bossDefeatedClimax: boolean;
     paused: boolean;
     lowHp: boolean;
+    finalStretch: boolean;
   } = {
     phase: 'combat',
     night: 1,
@@ -1685,6 +1686,7 @@ export class ArenaScene extends Phaser.Scene {
     bossDefeatedClimax: false,
     paused: false,
     lowHp: false,
+    finalStretch: false,
   };
   private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanedUp = false;
@@ -2620,6 +2622,20 @@ export class ArenaScene extends Phaser.Scene {
       this.isCodexModalOpen() ||
       this.isBuildDrawerOpen();
 
+    const finalStretch =
+      snap.phase === 'combat' &&
+      ((!bossAlive &&
+        Number.isFinite(snap.nightTimeRemaining) &&
+        snap.nightTimeRemaining > 0 &&
+        snap.nightTimeRemaining <= 10) ||
+        (bossAlive &&
+          snap.boss !== null &&
+          snap.boss.phase >= snap.boss.maxPhases &&
+          Number.isFinite(snap.boss.hp) &&
+          Number.isFinite(snap.boss.maxHp) &&
+          snap.boss.maxHp > 0 &&
+          snap.boss.hp / snap.boss.maxHp <= 0.25));
+
     const scratch = this.bgmContextScratch;
     scratch.phase = snap.phase;
     scratch.night = snap.night;
@@ -2632,6 +2648,7 @@ export class ArenaScene extends Phaser.Scene {
     scratch.bossDefeatedClimax = bossDefeatedClimax;
     scratch.paused = paused;
     scratch.lowHp = lowHp;
+    scratch.finalStretch = finalStretch;
     this.audio.syncBgmState(scratch);
   }
 
@@ -5270,6 +5287,11 @@ export class ArenaScene extends Phaser.Scene {
     );
     this.audio.handleEliteAffixFeedback(events, snap.enemies, snap.phase);
     this.audio.handleBulletGraze(snap.projectiles, snap.player, snap.phase);
+    this.audio.handleDawnCountdown(
+      snap.nightTimeRemaining,
+      snap.phase,
+      Boolean(snap.boss && snap.boss.hp > 0),
+    );
     this.syncLowHpAudioWarning(snap);
     if (events.length === 0) return snap;
 

@@ -29,6 +29,8 @@ export interface BgmSceneContext {
   readonly bossDefeatedClimax?: boolean;
   readonly paused?: boolean;
   readonly lowHp?: boolean;
+  /** True during final 10s of a normal night or final-phase Boss <= 25% HP execute stretch. */
+  readonly finalStretch?: boolean;
 }
 
 export interface BgmSettingsPatch {
@@ -57,6 +59,7 @@ export interface BgmDebugState {
   readonly paused: boolean;
   readonly tabHidden: boolean;
   readonly climaxDuck: boolean;
+  readonly finalStretch: boolean;
   readonly effectiveGain: number;
   readonly stepIndex: number;
   readonly scheduledSteps: number;
@@ -664,6 +667,7 @@ export class ProceduralBgm {
   private lowHp = false;
   private tabHidden = false;
   private climaxDuck = false;
+  private finalStretch = false;
   private destroyed = false;
 
   private intervalId: ReturnType<typeof setInterval> | null = null;
@@ -745,6 +749,7 @@ export class ProceduralBgm {
     const nextPaused = Boolean(context.paused);
     const nextLowHp = Boolean(context.lowHp);
     const nextClimax = Boolean(context.bossDefeatedClimax);
+    const nextFinalStretch = Boolean(context.finalStretch);
 
     if (
       nextMood === this.mood &&
@@ -752,7 +757,8 @@ export class ProceduralBgm {
       nextBossId === this.bossId &&
       nextPaused === this.paused &&
       nextLowHp === this.lowHp &&
-      nextClimax === this.climaxDuck
+      nextClimax === this.climaxDuck &&
+      nextFinalStretch === this.finalStretch
     ) {
       return;
     }
@@ -764,6 +770,7 @@ export class ProceduralBgm {
     this.paused = nextPaused;
     this.lowHp = nextLowHp;
     this.climaxDuck = nextClimax;
+    this.finalStretch = nextFinalStretch;
 
     if (moodChanged) {
       this.stepIndex = 0;
@@ -839,6 +846,7 @@ export class ProceduralBgm {
       paused: this.paused,
       tabHidden: this.tabHidden,
       climaxDuck: this.climaxDuck,
+      finalStretch: this.finalStretch,
       effectiveGain: this.getEffectiveGain(),
       stepIndex: this.stepIndex,
       scheduledSteps: this.scheduledSteps,
@@ -1012,6 +1020,18 @@ export class ProceduralBgm {
     if (woodVel > 0) {
       const pitchHz = step % 4 === 2 ? 920 : 740;
       this.scheduleWoodblock(ctx, bus, time, pitchHz, woodVel);
+    } else if (
+      this.finalStretch &&
+      (this.mood === 'combat_early' ||
+        this.mood === 'combat_mid' ||
+        this.mood === 'combat_late' ||
+        this.mood === 'boss_p1' ||
+        this.mood === 'boss_p2' ||
+        this.mood === 'boss_p3') &&
+      (step === 0 || step === 8 || step === 16 || step === 24)
+    ) {
+      // Crisp night-watchman woodblock downbeat accent during final-10s dawn stretch / Boss execute window
+      this.scheduleWoodblock(ctx, bus, time, step === 24 ? 987.77 : 739.99, 0.42);
     }
 
     const bellHz = pattern.bell[step] ?? 0;

@@ -52,6 +52,14 @@ const MAX_CONCURRENT_VOICES = 14;
 const HIT_PITCH_CYCLE: readonly number[] = [0.95, 1.0, 1.06, 0.98, 1.04] as const;
 /** Calm pentatonic jade double-chime frequencies (D5 -> A5) for spell lifesteal healing. */
 const SPELL_HEAL_NOTES_HZ: readonly number[] = [587.33, 880.0] as const;
+/** Rising D-major pentatonic dawn countdown chimes (5s -> 1s: D5, E5, F#5, A5, D6). */
+const DAWN_COUNTDOWN_CHIME_HZ: readonly number[] = [
+  1174.66, // 1s: D6
+  880.0, // 2s: A5
+  739.99, // 3s: F#5
+  659.25, // 4s: E5
+  587.33, // 5s: D5
+] as const;
 /** Soft double wooden-block muted knock (木鱼低哑双扣 ~220Hz -> 172Hz, ~0.06s, low gain ~0.09). */
 const ACTION_UNAVAILABLE_TAPS = [
   { delay: 0, startHz: 220, endHz: 192, amp: 0.09, dur: 0.026 },
@@ -173,6 +181,8 @@ export class SynthAudio {
   private lastResilientArmorClinkAt = -1;
   private lastEliteSplitPopAt = -1;
   private lastBulletGrazeAt = -1;
+  private lastDawnTickAt = -1;
+  private lastDawnCountdownSec = 0;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1228,6 +1238,35 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Edge-triggered final-5s dawn countdown watchman cue ("五更打更") on non-Boss combat nights.
+   * Fires strictly once per whole second crossing (5 -> 4 -> 3 -> 2 -> 1).
+   */
+  handleDawnCountdown(
+    nightTimeRemaining: number,
+    phase: GamePhase,
+    bossAlive: boolean,
+  ): void {
+    if (
+      phase !== 'combat' ||
+      bossAlive ||
+      !Number.isFinite(nightTimeRemaining) ||
+      nightTimeRemaining <= 0 ||
+      nightTimeRemaining > 5
+    ) {
+      this.lastDawnCountdownSec = 0;
+      return;
+    }
+
+    const sec = Math.ceil(nightTimeRemaining);
+    if (sec >= 1 && sec <= 5 && sec !== this.lastDawnCountdownSec) {
+      if (this.lastDawnCountdownSec === 0 || sec < this.lastDawnCountdownSec) {
+        this.lastDawnCountdownSec = sec;
+        this.playDawnCountdownTick(sec);
+      }
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1300,6 +1339,8 @@ export class SynthAudio {
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
     this.lastBulletGrazeAt = -1;
+    this.lastDawnTickAt = -1;
+    this.lastDawnCountdownSec = 0;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -2131,6 +2172,7 @@ export class SynthAudio {
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
     // Slight detuning on paired fundamental gives authentic cast-bronze beating shimmer
     const partials: readonly { freq: number; gain: number; decay: number }[] = [
       { freq: 220.0, gain: 0.22, decay: 1.45 },
@@ -5887,6 +5929,63 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Night-watchman dawn countdown tick ("五更打更"): crisp hardwood clapper + rising D-pentatonic morning chime.
+   */
+  playDawnCountdownTick(secondsLeft: number): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDawnTickAt >= 0 &&
+      now >= this.lastDawnTickAt &&
+      now - this.lastDawnTickAt < 0.25
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.22, false)) return;
+    this.lastDawnTickAt = now;
+
+    const clampedSec = Number.isFinite(secondsLeft)
+      ? Math.max(1, Math.min(5, Math.round(secondsLeft)))
+      : 5;
+    const chimeHz = DAWN_COUNTDOWN_CHIME_HZ[clampedSec - 1] ?? 587.33;
+    const urgency = (6 - clampedSec) / 5; // 0.2 at 5s -> 1.0 at 1s
+
+    // 1. Crisp watchman hardwood clapper (打更梆子)
+    const wood = ctx.createOscillator();
+    wood.type = 'triangle';
+    wood.frequency.setValueAtTime(820, now);
+    wood.frequency.exponentialRampToValueAtTime(580, now + 0.036);
+
+    const wGain = ctx.createGain();
+    wGain.gain.setValueAtTime(0.0001, now);
+    wGain.gain.linearRampToValueAtTime(0.05 + urgency * 0.018, now + 0.004);
+    wGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.044);
+
+    wood.connect(wGain);
+    wGain.connect(this.masterGain);
+    wood.start(now);
+    wood.stop(now + 0.052);
+
+    // 2. Delicate rising D-pentatonic dawn bell harmonic
+    const bell = ctx.createOscillator();
+    bell.type = 'sine';
+    bell.frequency.setValueAtTime(chimeHz, now + 0.004);
+
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.0001, now + 0.004);
+    bGain.gain.linearRampToValueAtTime(0.044 + urgency * 0.026, now + 0.014);
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.185);
+
+    bell.connect(bGain);
+    bGain.connect(this.masterGain);
+    bell.start(now + 0.004);
+    bell.stop(now + 0.198);
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5980,6 +6079,8 @@ export class SynthAudio {
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
     this.lastBulletGrazeAt = -1;
+    this.lastDawnTickAt = -1;
+    this.lastDawnCountdownSec = 0;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
