@@ -4068,6 +4068,7 @@ export class ArenaScene extends Phaser.Scene {
         ? this.currentDeckId
         : DEFAULT_STARTER_DECK_ID,
       initialLampRank: this.currentLampRank,
+      initialArenaMapId: this.currentArenaMapId,
     });
     this.walkerSelectUI = ui;
     this.mountWalkerWelcomeStrip();
@@ -4158,8 +4159,7 @@ export class ArenaScene extends Phaser.Scene {
     this.currentWalkerId = walkerId;
     this.currentDeckId = sessionSetup.starterDeckId;
     this.currentLampRank = sessionSetup.lampTier;
-    const requestedMapId = (payload as RunStartPayload & { readonly arenaMapId?: ArenaMapId })
-      .arenaMapId;
+    const requestedMapId = payload.arenaMapId;
     this.currentArenaMapId = isDaily
       ? DEFAULT_ARENA_MAP_ID
       : requestedMapId !== undefined
@@ -4398,6 +4398,7 @@ export class ArenaScene extends Phaser.Scene {
       reachedNight: snap.night,
       maxNights: MAX_NIGHTS,
       walkerId: snap.player.walkerId,
+      arenaMapId: this.currentArenaMapId,
       lampRank: this.currentLampRank,
       seed: this.currentSeed,
       isDailyChallenge: this.isDailyChallengeRun,
@@ -4443,6 +4444,9 @@ export class ArenaScene extends Phaser.Scene {
             ? DEFAULT_STARTER_DECK_ID
             : this.currentDeckId,
           lampRank: this.currentLampRank,
+          arenaMapId: this.isDailyChallengeRun
+            ? DEFAULT_ARENA_MAP_ID
+            : this.currentArenaMapId,
           customSeed: this.isDailyChallengeRun ? this.currentSeed : null,
           ...(this.dailyDateKey
             ? { dailyChallengeDateUtc: this.dailyDateKey }
