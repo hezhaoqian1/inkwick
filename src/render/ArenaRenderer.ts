@@ -223,6 +223,10 @@ interface FloatingNumber {
   lastColor: string;
   lastStroke: string;
   lastStrokeThickness: number;
+  /** Cooldown (s) before a merged popup re-uploads Canvas2D text to WebGL (caps gl.texImage2D at ~10Hz per mob) */
+  textFlushCooldown: number;
+  /** True when accumulatedAmount changed while textFlushCooldown > 0 */
+  textDirty: boolean;
 }
 
 interface ImpactSpark {
@@ -405,6 +409,7 @@ export class ArenaRenderer {
   private readonly voidBg: Phaser.GameObjects.Rectangle;
   private readonly floorTile: Phaser.GameObjects.TileSprite;
   private readonly courtyardGraphics: Phaser.GameObjects.Graphics;
+  private courtyardBakedImage: Phaser.GameObjects.Image | null = null;
   private readonly arenaVignette: Phaser.GameObjects.Image;
   private readonly hazardGraphics: Phaser.GameObjects.Graphics;
   private readonly diegeticGraphics: Phaser.GameObjects.Graphics;
@@ -607,6 +612,8 @@ export class ArenaRenderer {
   private shakeScale = 1.0;
   private reduceScreenMotion = false;
   private graphicsQuality: GraphicsQuality = 'high';
+  /** Live enemy count from most recent render() frame, enabling adaptive density under 60+ swarms while keeping normal & Boss waves at 100% full detail. */
+  private lastSwarmEnemyCount = 0;
   private showDamageNumbers = true;
   private renderTime = 0;
   private walkPhase = 0;
@@ -787,6 +794,8 @@ export class ArenaRenderer {
 
     // Perimeter paper lanterns with flickering warm #F2B35B additive glow
     this.createCornerLanterns();
+    // Bake static courtyard architecture + perimeter lantern bases to 1 cached texture (1,552 -> 0 Graphics cmds/frame)
+    this.bakeCourtyardArchitectureIfSupported();
 
     // Dynamic world graphics layers
     this.hazardGraphics = scene.add.graphics().setDepth(5.5);
@@ -1465,7 +1474,11 @@ export class ArenaRenderer {
 
   private scaleParticleCount(count: number): number {
     if (count <= 0) return 0;
-    if (this.graphicsQuality === 'high') return count;
+    if (this.graphicsQuality === 'high') {
+      return this.lastSwarmEnemyCount >= 60
+        ? Math.max(1, Math.round(count * 0.55))
+        : count;
+    }
     if (this.graphicsQuality === 'medium') {
       return Math.max(1, Math.round(count * 0.55));
     }
@@ -1569,7 +1582,14 @@ export class ArenaRenderer {
     r: number,
     lut?: UnitCircleLut,
   ): void {
-    if (r <= 0.1) return;
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0.1
+    ) {
+      return;
+    }
     const table = lut ?? this.resolveCircleLut(r, true);
     const n = table.count;
     const cos = table.cos;
@@ -1580,6 +1600,43 @@ export class ArenaRenderer {
       g.lineTo(cx + cos[i] * r, cy + sin[i] * r);
     }
     g.closePath();
+    g.strokePath();
+  }
+
+  /**
+   * Zero-allocation polygonal arc stroke replacing Phaser's 32-segment `g.arc()` in hot loops
+   * (`beginPath -> moveTo -> segments x lineTo -> strokePath`).
+   */
+  private drawArcFast(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+    startAngle: number,
+    endAngle: number,
+    segments = 6,
+  ): void {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      !Number.isFinite(startAngle) ||
+      !Number.isFinite(endAngle) ||
+      !Number.isFinite(segments) ||
+      r <= 0.1
+    ) {
+      return;
+    }
+    const segs = Math.max(2, Math.floor(segments));
+    const span = endAngle - startAngle;
+    if (Math.abs(span) <= 1e-6) return;
+    const step = span / segs;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(startAngle) * r, cy + Math.sin(startAngle) * r);
+    for (let i = 1; i <= segs; i++) {
+      const a = startAngle + step * i;
+      g.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    }
     g.strokePath();
   }
 
@@ -1775,10 +1832,13 @@ export class ArenaRenderer {
       fn.isMajor = false;
       fn.baseAlpha = 1;
       fn.life = 0;
+      fn.textFlushCooldown = 0;
+      fn.textDirty = false;
       fn.text.setVisible(false);
     }
     this.activeFloatingCount = 0;
     this.suppressedDotTotals.clear();
+    this.lastSwarmEnemyCount = 0;
 
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
@@ -2002,6 +2062,27 @@ export class ArenaRenderer {
     let batchTrauma = 0;
     let batchTraumaCap = 0.35;
     let batchNonCritSparks = 0;
+    let batchCritSparks = 0;
+    const maxBatchCritSparks =
+      this.graphicsQuality === 'high'
+        ? 5
+        : this.graphicsQuality === 'medium'
+          ? 3
+          : 2;
+    let batchNonCritTexts = 0;
+    const maxBatchNonCritTexts =
+      this.graphicsQuality === 'high'
+        ? 5
+        : this.graphicsQuality === 'medium'
+          ? 3
+          : 2;
+    let batchCritTexts = 0;
+    const maxBatchCritTexts =
+      this.graphicsQuality === 'high'
+        ? 3
+        : this.graphicsQuality === 'medium'
+          ? 2
+          : 2;
     let batchNonEliteKills = 0;
     let lastKillX = this.playerSprite.x;
     let lastKillY = this.playerSprite.y;
@@ -2135,26 +2216,30 @@ export class ArenaRenderer {
               ev.y - this.playerSprite.y,
               ev.x - this.playerSprite.x,
             );
-            this.spawnDirectionalInkBurst(
-              ev.x,
-              ev.y,
-              hitAngle,
-              ev.crit ? 8 : ev.isSpell ? 6 : 5,
-              ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
-              ev.crit ? 215 : 150,
-              ev.crit ? 0.94 : 0.68,
-            );
+            const isBossHitEv = activeBossId >= 0 && ev.enemyId === activeBossId;
             if (ev.crit) {
-              this.spawnDirectionalInkBurst(
-                ev.x,
-                ev.y,
-                hitAngle,
-                4,
-                elemColor,
-                185,
-                0.72,
-              );
-              this.spawnImpactSpark('crit', ev.x, ev.y, hitAngle, elemColor, true);
+              if (isBossHitEv || batchCritSparks < maxBatchCritSparks) {
+                batchCritSparks += 1;
+                this.spawnDirectionalInkBurst(
+                  ev.x,
+                  ev.y,
+                  hitAngle,
+                  8,
+                  ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
+                  215,
+                  0.94,
+                );
+                this.spawnDirectionalInkBurst(
+                  ev.x,
+                  ev.y,
+                  hitAngle,
+                  4,
+                  elemColor,
+                  185,
+                  0.72,
+                );
+                this.spawnImpactSpark('crit', ev.x, ev.y, hitAngle, elemColor, true);
+              }
               batchTrauma += 0.22;
               this.addCameraKick(
                 ev.x - this.playerSprite.x,
@@ -2166,12 +2251,23 @@ export class ArenaRenderer {
             } else {
               const maxNonCritSparks =
                 this.graphicsQuality === 'high'
-                  ? MAX_NON_CRIT_SPARKS_PER_BATCH
+                  ? this.lastSwarmEnemyCount >= 60
+                    ? 6
+                    : MAX_NON_CRIT_SPARKS_PER_BATCH
                   : this.graphicsQuality === 'medium'
                     ? 5
                     : 0;
-              if (batchNonCritSparks < maxNonCritSparks) {
-                batchNonCritSparks += 1;
+              if (isBossHitEv || batchNonCritSparks < maxNonCritSparks) {
+                if (!isBossHitEv) batchNonCritSparks += 1;
+                this.spawnDirectionalInkBurst(
+                  ev.x,
+                  ev.y,
+                  hitAngle,
+                  ev.isSpell ? 6 : 5,
+                  ev.isSpell && ev.element ? elemColor : PALETTE.inkBlack,
+                  150,
+                  0.68,
+                );
                 this.spawnImpactSpark(
                   ev.isSpell ? 'spell' : 'hit',
                   ev.x,
@@ -2404,16 +2500,35 @@ export class ArenaRenderer {
 
           if (this.showDamageNumbers) {
             const isDirectSpell = ev.isSpell === true && !isBurnDot;
-            this.recordEnemyDamageNumber(
-              ev.enemyId,
-              ev.x,
-              ev.y,
-              ev.amount,
-              ev.crit,
-              isDirectSpell,
-              isBurnDot,
-              ev.element,
-            );
+            const isBossTarget = activeBossId >= 0 && ev.enemyId === activeBossId;
+            const allowCritText = isBossTarget || batchCritTexts < maxBatchCritTexts;
+            const allowNewNonCritText =
+              isBossTarget ||
+              (ev.crit
+                ? allowCritText
+                : this.activeFloatingCount < 16 ||
+                  batchNonCritTexts < maxBatchNonCritTexts);
+            if (
+              !(ev.crit && !allowCritText) &&
+              this.recordEnemyDamageNumber(
+                ev.enemyId,
+                ev.x,
+                ev.y,
+                ev.amount,
+                ev.crit,
+                isDirectSpell,
+                isBurnDot,
+                ev.element,
+                isBossTarget,
+                allowNewNonCritText,
+              )
+            ) {
+              if (ev.crit && !isBossTarget) {
+                batchCritTexts += 1;
+              } else {
+                batchNonCritTexts += 1;
+              }
+            }
           }
           break;
         }
@@ -2699,6 +2814,7 @@ export class ArenaRenderer {
   ): void {
     const dt = Number.isFinite(deltaSec) ? clamp(deltaSec, 0, 0.1) : 0;
     this.renderTime += dt;
+    this.lastSwarmEnemyCount = snapshot.enemies.length;
 
     const lowHpFeel = resolveLowHpFeelInto(
       snapshot.player.hp,
@@ -2796,6 +2912,8 @@ export class ArenaRenderer {
   destroy(): void {
     this.voidBg.destroy();
     this.floorTile.destroy();
+    this.courtyardBakedImage?.destroy();
+    this.courtyardBakedImage = null;
     this.courtyardGraphics.destroy();
     this.arenaVignette.destroy();
     this.hazardGraphics.destroy();
@@ -3007,6 +3125,38 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Bakes the 100% static courtyard architecture & perimeter lantern bases into a single cached
+   * GPU texture when Phaser's `generateTexture` is available, dropping per-frame Graphics replay
+   * from ~1,552 commands to 0 while falling back seamlessly on headless unit-test stubs.
+   */
+  private bakeCourtyardArchitectureIfSupported(): void {
+    const g = this.courtyardGraphics;
+    const { width, height, wallInset } = this.arena;
+    const w = Math.round(width);
+    const h = Math.round(height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return;
+    }
+    if (
+      typeof g.generateTexture !== 'function' ||
+      !this.scene.textures ||
+      typeof this.scene.textures.exists !== 'function' ||
+      typeof this.scene.add?.image !== 'function'
+    ) {
+      return;
+    }
+    const key = `courtyard_arch_${w}x${h}_${Math.round(wallInset)}`;
+    if (!this.scene.textures.exists(key)) {
+      g.generateTexture(key, w, h);
+    }
+    this.courtyardBakedImage = this.scene.add
+      .image(0, 0, key)
+      .setOrigin(0, 0)
+      .setDepth(2);
+    g.clear().setVisible(false);
+  }
+
   // --- VFX Pools ---
 
   private initFloorStainPool(count: number): void {
@@ -3078,7 +3228,7 @@ export class ArenaRenderer {
           color: PALETTE_HEX.inkBlack,
           stroke: '#F8F4EA',
           strokeThickness: 3,
-          resolution: 1.5,
+          resolution: 1,
         })
         .setOrigin(0.5)
         .setDepth(18)
@@ -3105,6 +3255,8 @@ export class ArenaRenderer {
         lastColor: PALETTE_HEX.inkBlack,
         lastStroke: '#F8F4EA',
         lastStrokeThickness: 3,
+        textFlushCooldown: 0,
+        textDirty: false,
       });
     }
   }
@@ -3263,7 +3415,7 @@ export class ArenaRenderer {
   private spawnFloorStain(x: number, y: number, scaleMult: number): void {
     if (this.graphicsQuality === 'low' || this.floorStains.length === 0) return;
     const stainLimit =
-      this.graphicsQuality === 'medium'
+      this.graphicsQuality === 'medium' || this.lastSwarmEnemyCount >= 60
         ? Math.min(18, this.floorStains.length)
         : this.floorStains.length;
     const slotIdx = this.floorStainCursor % stainLimit;
@@ -3493,16 +3645,23 @@ export class ArenaRenderer {
     isDirectSpell: boolean,
     isBurnDot: boolean,
     element?: ElementType,
-  ): void {
+    isBossTarget = false,
+    allowNewNonCritText = true,
+  ): boolean {
     const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
     const anchorY = ey - targetRadius - 26;
+    const isExemptMajor = crit || isBossTarget;
     const isMajor = crit || (isDirectSpell && amount > 4);
-    if (!isMajor) {
+    if (!isMajor && !isBossTarget) {
       if (this.graphicsQuality === 'low') {
-        return;
+        return false;
       }
-      if (this.graphicsQuality === 'medium' && isBurnDot && amount < 12) {
-        return;
+      if (
+        (this.graphicsQuality === 'medium' || this.lastSwarmEnemyCount >= 60) &&
+        isBurnDot &&
+        amount < 12
+      ) {
+        return false;
       }
     }
     const isTinyDot = isBurnDot && !crit && !isDirectSpell && amount < DOT_SUPPRESS_THRESHOLD;
@@ -3513,8 +3672,8 @@ export class ArenaRenderer {
           ? ELEMENT_HEX[element]
           : PALETTE_HEX.inkBlack;
 
-    // 1. Crits & direct spell bursts always pop independently and vividly
-    if (isMajor) {
+    // 1. Crits & Boss hits always pop independently; non-crit AoE spell hits respect swarm batch budget
+    if (isMajor && (isExemptMajor || allowNewNonCritText)) {
       const color = crit ? ELEMENT_HEX.thunder : numColor;
       this.spawnFloatingText(
         ex,
@@ -3526,7 +3685,7 @@ export class ArenaRenderer {
         false,
         { enemyId, amount, isMajor: true, baseAlpha: 1.0 },
       );
-      return;
+      return !isBossTarget;
     }
 
     // 2. Check for an active mergeable (non-major) floating number on the same target within 0.35s & 1.6s chain cap
@@ -3553,6 +3712,8 @@ export class ArenaRenderer {
             fn.baseScale = 0.94;
             fn.maxLife = 0.56;
             fn.life = 0.56;
+            fn.textFlushCooldown = 0.085;
+            fn.textDirty = false;
             this.applyFloatingTextStyleAndLabel(
               fn,
               `${fn.accumulatedAmount}`,
@@ -3560,7 +3721,9 @@ export class ArenaRenderer {
               numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
               3,
             );
-          } else {
+          } else if (fn.textFlushCooldown <= 0) {
+            fn.textFlushCooldown = 0.085;
+            fn.textDirty = false;
             this.applyFloatingTextStyleAndLabel(
               fn,
               `${fn.accumulatedAmount}`,
@@ -3568,12 +3731,14 @@ export class ArenaRenderer {
               fn.lastStroke,
               fn.lastStrokeThickness,
             );
+          } else {
+            fn.textDirty = true;
           }
           fn.text
             .setPosition(fn.x, fn.y)
             .setScale(fn.baseScale * 1.16)
             .setAlpha(fn.baseAlpha);
-          return;
+          return false;
         }
       }
     }
@@ -3588,7 +3753,10 @@ export class ArenaRenderer {
       bucket.amount += amount;
       bucket.lastTime = this.renderTime;
       if (bucket.amount < DOT_SUPPRESS_THRESHOLD) {
-        return;
+        return false;
+      }
+      if (!isExemptMajor && !allowNewNonCritText) {
+        return false;
       }
       const flushed = bucket.amount;
       this.suppressedDotTotals.delete(enemyId);
@@ -3604,10 +3772,13 @@ export class ArenaRenderer {
         true,
         { enemyId, amount: flushed, isMajor: false, baseAlpha: 0.72 },
       );
-      return;
+      return !isExemptMajor;
     }
 
-    // 4. Fresh non-major popup (absorbs any pending suppressed DoT ticks)
+    // 4. Fresh non-major popup (throttled under swarm load to prevent texImage2D spikes; crits & Boss exempt)
+    if (!isExemptMajor && !allowNewNonCritText) {
+      return false;
+    }
     const totalAmount = amount + this.consumeSuppressedDot(enemyId);
     if (isBurnDot) {
       const dotSlot = enemyId % 3;
@@ -3622,7 +3793,7 @@ export class ArenaRenderer {
         true,
         { enemyId, amount: totalAmount, isMajor: false, baseAlpha: 0.72 },
       );
-      return;
+      return !isExemptMajor;
     }
 
     this.spawnFloatingText(
@@ -3635,6 +3806,7 @@ export class ArenaRenderer {
       false,
       { enemyId, amount: totalAmount, isMajor: false, baseAlpha: 1.0 },
     );
+    return !isExemptMajor;
   }
 
   private consumeSuppressedDot(enemyId: number): number {
@@ -3720,6 +3892,8 @@ export class ArenaRenderer {
     fn.life = fn.maxLife;
     fn.isCrit = isCrit;
     fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
+    fn.textFlushCooldown = 0.085;
+    fn.textDirty = false;
 
     const darkStroke = isCrit || color === ELEMENT_HEX.thunder;
     const strokeColor = darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA';
@@ -4104,41 +4278,43 @@ export class ArenaRenderer {
       const rot = this.renderTime * 0.7 + h.id * 1.3;
 
       const isLow = this.graphicsQuality === 'low';
+      const hazardFillLut = isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16;
+      const hazardRingLut = isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16;
       g.fillStyle(0x2d383d, 0.14 * fade);
-      this.fillDiscFast(g, h.x, h.y, h.radius);
-      g.fillStyle(PALETTE.inkBlack, 0.08 * fade);
-      this.fillDiscFast(g, h.x, h.y, h.radius * 0.64);
-
-      // Gently swirling ink-smoke wisps along perimeter (skipped on low quality)
+      this.fillDiscFast(g, h.x, h.y, h.radius, hazardFillLut);
       if (!isLow) {
-        const wispCount = this.graphicsQuality === 'medium' ? 2 : 4;
+        g.fillStyle(PALETTE.inkBlack, 0.08 * fade);
+        this.fillDiscFast(g, h.x, h.y, h.radius * 0.64, CIRCLE_LUT_12);
+      }
+
+      // Gently swirling ink-smoke wisps along perimeter (skipped on low quality; zero g.arc 32-seg fallback)
+      if (!isLow) {
+        const wispCount = this.graphicsQuality === 'medium' ? 2 : 3;
         for (let w = 0; w < wispCount; w++) {
           const a = rot + (w / wispCount) * Math.PI * 2;
           const wx = h.x + Math.cos(a) * (h.radius * 0.45);
           const wy = h.y + Math.sin(a) * (h.radius * 0.45);
           g.fillStyle(0x3a474c, 0.13 * fade);
-          this.fillDiscFast(g, wx, wy, h.radius * 0.34);
+          this.fillDiscFast(g, wx, wy, h.radius * 0.34, CIRCLE_LUT_10);
 
           g.lineStyle(2.0, PALETTE.inkBlack, 0.24 * fade);
-          g.beginPath();
-          g.arc(h.x, h.y, h.radius * 0.96, a, a + 0.85, false);
-          g.strokePath();
+          this.drawArcFast(g, h.x, h.y, h.radius * 0.96, a, a + 0.85, 5);
         }
       }
 
-      // T3 / T4 Incense Burner mastery evolution: gilded seal-script rim & rotating 8-way compass ticks
+      // T3 / T4 Incense Burner mastery evolution: gilded seal-script rim & rotating compass ticks
       const hTier = h.weaponTier ?? 1;
       if (hTier >= 3) {
         g.lineStyle(1.6, PALETTE.lanternWarm, 0.56 * fade);
-        this.strokeRingFast(g, h.x, h.y, h.radius * 0.98);
+        this.strokeRingFast(g, h.x, h.y, h.radius * 0.98, hazardRingLut);
         if (!isLow) {
           g.lineStyle(1.1, PALETTE.lanternWarm, 0.36 * fade);
-          this.strokeRingFast(g, h.x, h.y, h.radius * 0.26);
+          this.strokeRingFast(g, h.x, h.y, h.radius * 0.26, CIRCLE_LUT_10);
         }
       }
       if (hTier >= 4 && !isLow) {
         const tickRot = this.renderTime * 0.45 + h.id * 0.7;
-        const tickCount = this.graphicsQuality === 'medium' ? 4 : 8;
+        const tickCount = this.graphicsQuality === 'medium' ? 4 : 6;
         for (let k = 0; k < tickCount; k++) {
           const ka = tickRot + (k / tickCount) * Math.PI * 2;
           const cos = Math.cos(ka);
@@ -4153,14 +4329,14 @@ export class ArenaRenderer {
           g.lineBetween(h.x + cos * r0, h.y + sin * r0, h.x + cos * r1, h.y + sin * r1);
         }
         g.lineStyle(1.2, 0xfff3d6, 0.62 * fade);
-        this.strokeRingFast(g, h.x, h.y, h.radius * 0.93);
+        this.strokeRingFast(g, h.x, h.y, h.radius * 0.93, hazardRingLut);
       }
 
       // Small central bronze incense-burner seal dot
       g.fillStyle(PALETTE.inkBlack, 0.85 * fade);
-      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 8.5 : 7);
+      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 8.5 : 7, CIRCLE_LUT_8);
       g.fillStyle(hTier >= 4 ? 0xfff3d6 : PALETTE.lanternWarm, 0.88 * fade);
-      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 4.4 : 3.6);
+      this.fillDiscFast(g, h.x, h.y, hTier >= 4 ? 4.4 : 3.6, CIRCLE_LUT_6);
       if (hTier >= 4 && !isLow) {
         this.drawFourPointStar(g, h.x, h.y, 7.5, PALETTE.lanternWarm, 0.84 * fade);
       }
@@ -4168,6 +4344,42 @@ export class ArenaRenderer {
 
     // 2. Grounded enemy telegraphs, shadow_umbrella 130° shield arc, haste winds & elite crowns
 
+    const isLow = this.graphicsQuality === 'low';
+    const maxHasteRings =
+      this.graphicsQuality === 'high'
+        ? 10
+        : this.graphicsQuality === 'medium'
+          ? 7
+          : 4;
+    const maxHasteChevrons =
+      this.graphicsQuality === 'high'
+        ? 10
+        : this.graphicsQuality === 'medium'
+          ? 6
+          : 3;
+    const maxUmbrellaInnerArcs =
+      this.graphicsQuality === 'high'
+        ? 8
+        : this.graphicsQuality === 'medium'
+          ? 5
+          : 0;
+    const maxWatchmanPassiveRings =
+      this.graphicsQuality === 'high'
+        ? 7
+        : this.graphicsQuality === 'medium'
+          ? 4
+          : 2;
+    const maxFuseDecor =
+      this.graphicsQuality === 'high'
+        ? 2
+        : this.graphicsQuality === 'medium'
+          ? 1
+          : 0;
+    let drawnHasteRings = 0;
+    let drawnHasteChevrons = 0;
+    let drawnUmbrellaShields = 0;
+    let drawnWatchmanPassive = 0;
+    let drawnFuseDecor = 0;
     let bossEntity: EnemyEntity | null = null;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -4278,10 +4490,12 @@ export class ArenaRenderer {
       // Elite double ink-gold crown ring around base
       if (e.elite) {
         const er = e.radius + 6;
-        g.lineStyle(2.2, PALETTE.inkBlack, 0.78);
-        g.strokeCircle(e.x, e.y, er + 2.5);
+        if (this.graphicsQuality === 'high') {
+          g.lineStyle(2.2, PALETTE.inkBlack, 0.78);
+          this.strokeRingFast(g, e.x, e.y, er + 2.5, CIRCLE_LUT_8);
+        }
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.92);
-        g.strokeCircle(e.x, e.y, er);
+        this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
 
         // N8+ Reflecting elite counterplay ring (3-segment charge telegraph vs jade fractured silence ring; zero earcut)
         if (
@@ -4301,22 +4515,22 @@ export class ArenaRenderer {
             for (let k = 0; k < 4; k++) {
               const a0 = rot + k * (Math.PI * 0.5) + 0.28;
               const a1 = a0 + 1.01;
-              g.beginPath();
-              g.arc(e.x, e.y, ringR, a0, a1, false);
-              g.strokePath();
+              this.drawArcFast(g, e.x, e.y, ringR, a0, a1, 3);
             }
-            // Subtle jade crack glints at the 4 gap centers (lineBetween only)
-            g.lineStyle(1.5, 0x9ef0e2, 0.76 * fadeAlpha);
-            for (let k = 0; k < 4; k++) {
-              const ca = rot + k * (Math.PI * 0.5);
-              const cos = Math.cos(ca);
-              const sin = Math.sin(ca);
-              g.lineBetween(
-                e.x + cos * (ringR - 3.4),
-                e.y + sin * (ringR - 3.4),
-                e.x + cos * (ringR + 3.4),
-                e.y + sin * (ringR + 3.4),
-              );
+            if (!isLow) {
+              // Subtle jade crack glints at the 4 gap centers (lineBetween only)
+              g.lineStyle(1.5, 0x9ef0e2, 0.76 * fadeAlpha);
+              for (let k = 0; k < 4; k++) {
+                const ca = rot + k * (Math.PI * 0.5);
+                const cos = Math.cos(ca);
+                const sin = Math.sin(ca);
+                g.lineBetween(
+                  e.x + cos * (ringR - 3.4),
+                  e.y + sin * (ringR - 3.4),
+                  e.x + cos * (ringR + 3.4),
+                  e.y + sin * (ringR + 3.4),
+                );
+              }
             }
           } else {
             const hits = e.reflectHitCount;
@@ -4333,31 +4547,27 @@ export class ArenaRenderer {
               const py = e.y + Math.sin(midA) * ringR;
               if (hits >= 2 && k < 2) {
                 g.lineStyle(3.4, DANGER_VERMILION, warnPulse);
-                g.beginPath();
-                g.arc(e.x, e.y, ringR, a0, a1, false);
-                g.strokePath();
-                g.lineStyle(1.4, PALETTE.lanternWarm, warnPulse * 0.92);
-                g.beginPath();
-                g.arc(e.x, e.y, ringR - 1.7, a0 + 0.06, a1 - 0.06, false);
-                g.strokePath();
+                this.drawArcFast(g, e.x, e.y, ringR, a0, a1, 4);
+                if (!isLow) {
+                  g.lineStyle(1.4, PALETTE.lanternWarm, warnPulse * 0.92);
+                  this.drawArcFast(g, e.x, e.y, ringR - 1.7, a0 + 0.06, a1 - 0.06, 3);
+                }
                 g.fillStyle(DANGER_VERMILION, warnPulse);
-                this.fillDiamondFast(g, px, py, 4.8);
+                g.fillRect(px - 3.5, py - 3.5, 7, 7);
                 g.fillStyle(0xfff0b8, 0.96);
-                this.fillDiamondFast(g, px, py, 2.6);
+                g.fillRect(px - 1.8, py - 1.8, 3.6, 3.6);
               } else if (hits === 1 && k === 0) {
                 g.lineStyle(3.0, PALETTE.lanternWarm, 0.94);
-                g.beginPath();
-                g.arc(e.x, e.y, ringR, a0, a1, false);
-                g.strokePath();
+                this.drawArcFast(g, e.x, e.y, ringR, a0, a1, 4);
                 g.fillStyle(0xffe08a, 0.96);
-                this.fillDiamondFast(g, px, py, 4.0);
+                g.fillRect(px - 3, py - 3, 6, 6);
               } else {
                 g.lineStyle(2.2, 0x9e7d45, hits === 0 ? 0.58 : 0.36);
-                g.beginPath();
-                g.arc(e.x, e.y, ringR, a0, a1, false);
-                g.strokePath();
-                g.fillStyle(0x8c6d3b, hits === 0 ? 0.72 : 0.46);
-                this.fillDiamondFast(g, px, py, 3.2);
+                this.drawArcFast(g, e.x, e.y, ringR, a0, a1, 3);
+                if (!isLow) {
+                  g.fillStyle(0x8c6d3b, hits === 0 ? 0.72 : 0.46);
+                  g.fillRect(px - 2.4, py - 2.4, 4.8, 4.8);
+                }
               }
             }
             if (hits >= 2) {
@@ -4369,44 +4579,52 @@ export class ArenaRenderer {
                 DANGER_VERMILION,
                 motionReduced ? 0.78 : warnPulse * 0.85,
               );
-              this.strokeRingFast(g, e.x, e.y, outerR, CIRCLE_LUT_24);
+              this.strokeRingFast(g, e.x, e.y, outerR, CIRCLE_LUT_12);
             }
           }
         }
       }
 
-      // Hasted enemies buffed by night_watchman gong: subtle golden ink-wind halo & wake chevron
+      // Hasted enemies buffed by night_watchman gong: quality-capped golden ink-wind halo & wake chevron
       if (e.hasteTimer > 0) {
-        const pulse = 0.45 + Math.sin(this.renderTime * 16 + e.id) * 0.2;
-        g.lineStyle(1.8, PALETTE.lanternWarm, pulse);
-        g.strokeCircle(e.x, e.y, e.radius + 4);
-        const spdSq = e.vx * e.vx + e.vy * e.vy;
-        if (spdSq > 1225) {
-          const invSpd = 1 / Math.sqrt(spdSq);
-          const nx = e.vx * invSpd;
-          const ny = e.vy * invSpd;
-          const bx = e.x - nx * (e.radius + 8);
-          const by = e.y - ny * (e.radius + 8);
-          g.lineStyle(1.8, PALETTE.lanternWarm, 0.55);
-          g.lineBetween(bx - ny * 6, by + nx * 6, bx - nx * 9, by - ny * 9);
-          g.lineBetween(bx + ny * 6, by - nx * 6, bx - nx * 9, by - ny * 9);
+        if (drawnHasteRings < maxHasteRings) {
+          drawnHasteRings += 1;
+          const pulse = 0.45 + Math.sin(this.renderTime * 16 + e.id) * 0.2;
+          g.lineStyle(1.8, PALETTE.lanternWarm, pulse);
+          this.strokeRingFast(g, e.x, e.y, e.radius + 4, CIRCLE_LUT_8);
+        }
+        if (drawnHasteChevrons < maxHasteChevrons) {
+          const spdSq = e.vx * e.vx + e.vy * e.vy;
+          if (spdSq > 1225) {
+            drawnHasteChevrons += 1;
+            const invSpd = 1 / Math.sqrt(spdSq);
+            const nx = e.vx * invSpd;
+            const ny = e.vy * invSpd;
+            const bx = e.x - nx * (e.radius + 8);
+            const by = e.y - ny * (e.radius + 8);
+            g.lineStyle(1.8, PALETTE.lanternWarm, 0.55);
+            g.lineBetween(bx - ny * 6, by + nx * 6, bx - nx * 9, by - ny * 9);
+            g.lineBetween(bx + ny * 6, by - nx * 6, bx - nx * 9, by - ny * 9);
+          }
         }
       }
 
       switch (e.kind) {
         case 'shadow_umbrella': {
           // Crisp 130° front dark ink-paper oil-umbrella shield arc (back stays visibly open!)
+          drawnUmbrellaShields += 1;
           const shieldR = e.radius + 7;
           const a0 = e.facingAngle - SHADOW_SHIELD_HALF_RAD;
           const a1 = e.facingAngle + SHADOW_SHIELD_HALF_RAD;
-          g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
-          g.beginPath();
-          g.arc(e.x, e.y, shieldR, a0, a1, false);
-          g.strokePath();
-          g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
-          g.beginPath();
-          g.arc(e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, false);
-          g.strokePath();
+          if (isLow || drawnUmbrellaShields > maxUmbrellaInnerArcs) {
+            g.lineStyle(6.0, PALETTE.inkBlack, 0.9);
+            this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
+          } else {
+            g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
+            this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
+            g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
+            this.drawArcFast(g, e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, 4);
+          }
           break;
         }
 
@@ -4419,34 +4637,35 @@ export class ArenaRenderer {
               ? 0.88
               : 0.72 + Math.sin(this.renderTime * 36) * 0.26;
             const fillR = e.telegraphRadius * (0.2 + pct * 0.8);
+            const ghostFillLut = isLow ? CIRCLE_LUT_8 : CIRCLE_LUT_10;
+            const ghostRingLut = isLow ? CIRCLE_LUT_10 : CIRCLE_LUT_12;
             g.fillStyle(DANGER_VERMILION, 0.08 + pct * 0.16);
-            this.fillDiscFast(g, e.x, e.y, fillR);
+            this.fillDiscFast(g, e.x, e.y, fillR, ghostFillLut);
             g.lineStyle(2.6, DANGER_VERMILION, blink);
-            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius);
-            g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
-            this.strokeRingFast(g, e.x, e.y, fillR);
+            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius, ghostRingLut);
+            drawnFuseDecor += 1;
+            const showDecor = drawnFuseDecor <= maxFuseDecor;
+            if (showDecor) {
+              g.lineStyle(1.4, 0xffe4d6, blink * 0.75);
+              this.strokeRingFast(g, e.x, e.y, fillR, CIRCLE_LUT_10);
+            }
 
-            // N8+ 「借火清场」 opportunity cue: warm lantern-gold 4-way outer arcs + 4 gold diamond corner markers
-            if (night >= MIDGAME_COUNTERPLAY_MIN_NIGHT) {
+            // N8+ 「借火清场」 opportunity cue: warm lantern-gold 4-way outer arcs (capped decor under heavy swarm)
+            if (night >= MIDGAME_COUNTERPLAY_MIN_NIGHT && (showDecor || !isLow)) {
               const goldR = e.telegraphRadius + 5;
               const rot = motionReduced ? 0 : this.renderTime * 1.1;
               const goldAlpha = motionReduced
                 ? 0.88
                 : 0.78 + Math.sin(this.renderTime * 16) * 0.18;
               g.lineStyle(2.4, PALETTE.lanternWarm, goldAlpha);
-              for (let k = 0; k < 4; k++) {
-                const a0 = rot + k * (Math.PI * 0.5) + 0.24;
-                const a1 = a0 + 1.09;
-                g.beginPath();
-                g.arc(e.x, e.y, goldR, a0, a1, false);
-                g.strokePath();
-              }
-              g.fillStyle(0xffe69c, Math.min(1, goldAlpha + 0.08));
-              for (let k = 0; k < 4; k++) {
-                const ma = rot + k * (Math.PI * 0.5);
-                const mx = e.x + Math.cos(ma) * (goldR + 2);
-                const my = e.y + Math.sin(ma) * (goldR + 2);
-                this.fillDiamondFast(g, mx, my, 4.0);
+              if (showDecor) {
+                for (let k = 0; k < 4; k++) {
+                  const a0 = rot + k * (Math.PI * 0.5) + 0.24;
+                  const a1 = a0 + 1.09;
+                  this.drawArcFast(g, e.x, e.y, goldR, a0, a1, 3);
+                }
+              } else {
+                this.strokeRingFast(g, e.x, e.y, goldR, CIRCLE_LUT_10);
               }
             }
           }
@@ -4458,12 +4677,15 @@ export class ArenaRenderer {
           if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
             const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
             const fillR = e.telegraphRadius * (0.25 + pct * 0.75);
+            const golemLut = isLow ? CIRCLE_LUT_10 : CIRCLE_LUT_12;
             g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
-            this.fillDiscFast(g, e.x, e.y, fillR);
+            this.fillDiscFast(g, e.x, e.y, fillR, golemLut);
             g.lineStyle(3.0, DANGER_VERMILION, 0.9);
-            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius);
-            g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
-            this.strokeRingFast(g, e.x, e.y, fillR);
+            this.strokeRingFast(g, e.x, e.y, e.telegraphRadius, golemLut);
+            if (!isLow) {
+              g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
+              this.strokeRingFast(g, e.x, e.y, fillR, CIRCLE_LUT_10);
+            }
           }
           break;
         }
@@ -4478,7 +4700,7 @@ export class ArenaRenderer {
             g.lineStyle(2.0, DANGER_VERMILION, 0.92);
             this.strokeRingFast(g, ax, ay, ringR, CIRCLE_LUT_8);
             g.fillStyle(0xffe7c8, 0.95);
-            this.fillDiamondFast(g, ax, ay, 3.4);
+            g.fillRect(ax - 2.6, ay - 2.6, 5.2, 5.2);
           }
           break;
         }
@@ -4486,12 +4708,12 @@ export class ArenaRenderer {
         case 'crow_flock': {
           // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
           if (e.aiState === 'telegraph') {
-            const dashCount = 6;
-            const step = 28;
+            const dashCount = isLow ? 3 : 5;
+            const step = 32;
             g.lineStyle(2.0, PALETTE.inkBlack, 0.42);
             for (let d = 0; d < dashCount; d++) {
               const s0 = e.radius + 6 + d * step;
-              const s1 = s0 + 14;
+              const s1 = s0 + 16;
               g.lineBetween(
                 e.x + e.chargeDirX * s0,
                 e.y + e.chargeDirY * s0,
@@ -4505,13 +4727,22 @@ export class ArenaRenderer {
 
         case 'night_watchman': {
           // Night Watchman: gentle bronze-gold rhythmic ring (+ 240px gong preview during telegraph)
-          const breath = 0.25 + Math.sin(this.renderTime * 4.5 + e.id) * 0.1;
-          g.lineStyle(1.6, 0xd9a72b, breath);
-          g.strokeCircle(e.x, e.y, e.radius + 9);
+          if (drawnWatchmanPassive < maxWatchmanPassiveRings) {
+            drawnWatchmanPassive += 1;
+            const breath = 0.25 + Math.sin(this.renderTime * 4.5 + e.id) * 0.1;
+            g.lineStyle(1.6, 0xd9a72b, breath);
+            this.strokeRingFast(g, e.x, e.y, e.radius + 9, CIRCLE_LUT_8);
+          }
           if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
             const pct = clamp(1 - e.aiTimer / 0.35, 0, 1);
             g.lineStyle(2.0, PALETTE.lanternWarm, 0.55);
-            g.strokeCircle(e.x, e.y, e.telegraphRadius * (0.4 + pct * 0.6));
+            this.strokeRingFast(
+              g,
+              e.x,
+              e.y,
+              e.telegraphRadius * (0.4 + pct * 0.6),
+              CIRCLE_LUT_12,
+            );
           }
           break;
         }
@@ -5519,6 +5750,19 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 48 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 48 : Infinity;
     let visibleBurningCount = 0;
+    let visibleHpBars = 0;
+    const fullHpBarBudget =
+      this.graphicsQuality === 'high'
+        ? 18
+        : this.graphicsQuality === 'medium'
+          ? 14
+          : 8;
+    const compactHpBarBudget =
+      this.graphicsQuality === 'high'
+        ? 48
+        : this.graphicsQuality === 'medium'
+          ? 36
+          : 22;
     let bossEntity: EnemyEntity | null = null;
 
     for (let i = 0; i < enemies.length; i++) {
@@ -5669,23 +5913,26 @@ export class ArenaRenderer {
         visibleBurningCount += 1;
         const sparkCount =
           this.graphicsQuality === 'low'
-            ? visibleBurningCount > 24
+            ? visibleBurningCount > 10
               ? 0
               : 1
             : this.graphicsQuality === 'medium'
-              ? visibleBurningCount > 40
-                ? 1
-                : 2
-              : visibleBurningCount > 60
-                ? 1
-                : 3;
+              ? visibleBurningCount > 20
+                ? 0
+                : 1
+              : visibleBurningCount > 28
+                ? 0
+                : visibleBurningCount > 8
+                  ? 1
+                  : 2;
         const sparkR = e.radius + 3;
         for (let b = 0; b < sparkCount; b++) {
           const ba = this.renderTime * 5.2 + e.id * 1.1 + (b / 3) * Math.PI * 2;
           const bx = e.x + Math.cos(ba) * sparkR;
           const by = e.y + Math.sin(ba) * sparkR - 3;
+          const s = b === 0 ? 2.2 : 2.6;
           hpG.fillStyle(b === 0 ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.9);
-          this.fillDiamondFast(hpG, bx, by, b === 0 ? 2.6 : 3.1);
+          hpG.fillRect(bx - s, by - s, s * 2, s * 2);
         }
       }
 
@@ -5705,20 +5952,31 @@ export class ArenaRenderer {
         hpG.lineBetween(mx - 4.2, my - 3.6, mx + 4.2, my + 3.6);
       }
 
-      // Batched mini HP bar for damaged enemies
+      // Batched mini HP bar for damaged enemies (full 3-rect for elites + first 24/16/10; 2-rect to 64/44/28; 1-rect ultra-swarm)
       if (e.hp < e.maxHp && e.hp > 0) {
+        visibleHpBars += 1;
         const barW = Math.max(24, e.radius * 1.7);
         const barH = 4;
         const bx = e.x - barW * 0.5;
         const by = e.y - e.radius - 12;
         const ratio = clamp(e.hp / e.maxHp, 0, 1);
 
-        hpG.fillStyle(PALETTE.nightInk, 0.8);
-        hpG.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-        hpG.fillStyle(PALETTE.ricePaper, 0.85);
-        hpG.fillRect(bx, by, barW, barH);
-        hpG.fillStyle(e.elite ? PALETTE.lanternWarm : PALETTE.inkBlack, 0.95);
-        hpG.fillRect(bx, by, barW * ratio, barH);
+        if (e.elite || visibleHpBars <= fullHpBarBudget) {
+          hpG.fillStyle(PALETTE.nightInk, 0.8);
+          hpG.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+          hpG.fillStyle(PALETTE.ricePaper, 0.85);
+          hpG.fillRect(bx, by, barW, barH);
+          hpG.fillStyle(e.elite ? PALETTE.lanternWarm : PALETTE.inkBlack, 0.95);
+          hpG.fillRect(bx, by, barW * ratio, barH);
+        } else if (visibleHpBars <= compactHpBarBudget) {
+          hpG.fillStyle(PALETTE.nightInk, 0.78);
+          hpG.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+          hpG.fillStyle(0xebe2ce, 0.92);
+          hpG.fillRect(bx, by, barW * ratio, barH);
+        } else {
+          hpG.fillStyle(PALETTE.inkBlack, 0.84);
+          hpG.fillRect(bx, by, Math.max(2, barW * ratio), barH);
+        }
       }
 
       // Compact pooled elite affix tag (疾 / 韧 / 裂 / 反, or 反✕ in jade when reflect-silenced on N8+)
@@ -7712,13 +7970,16 @@ export class ArenaRenderer {
     const q = this.graphicsQuality;
     const isLow = q === 'low';
 
-    // Stretching swoosh magnet trails on magnetized ink drops pulling into the player (skipped on low)
+    // Stretching swoosh magnet trails on magnetized ink drops pulling into the player (skipped on low; capped under heavy swarm)
     if (!isLow) {
-      for (let i = 0; i < drops.length; i++) {
+      const maxDropTrails = q === 'high' ? 18 : 10;
+      let drawnDropTrails = 0;
+      for (let i = 0; i < drops.length && drawnDropTrails < maxDropTrails; i++) {
         const d = drops[i];
         if (!d.magnetized) continue;
         const spdSq = d.vx * d.vx + d.vy * d.vy;
         if (spdSq < 1225) continue;
+        drawnDropTrails += 1;
         const spd = Math.sqrt(spdSq);
         const nx = d.vx / spd;
         const ny = d.vy / spd;
@@ -7753,36 +8014,31 @@ export class ArenaRenderer {
             PALETTE.lanternWarm,
             oTier >= 3 ? 0.62 : 0.42,
           );
-          g.beginPath();
-          g.arc(player.x, player.y, orbitR, orb.angle - trailSpan, orb.angle, false);
-          g.strokePath();
+          this.drawArcFast(g, player.x, player.y, orbitR, orb.angle - trailSpan, orb.angle, 6);
           if (q === 'high') {
             g.lineStyle(1.1, PALETTE.inkBlack, 0.25);
-            g.beginPath();
-            g.arc(player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, false);
-            g.strokePath();
+            this.drawArcFast(g, player.x, player.y, orbitR + 2, orb.angle - 0.4, orb.angle, 5);
             if (oTier >= 4) {
               g.lineStyle(1.6, 0xfff3d6, 0.78);
-              g.beginPath();
-              g.arc(player.x, player.y, orbitR - 2, orb.angle - 0.85, orb.angle, false);
-              g.strokePath();
+              this.drawArcFast(g, player.x, player.y, orbitR - 2, orb.angle - 0.85, orb.angle, 5);
             }
           }
         }
       }
       if (oTier >= 3) {
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.82);
-        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 3.5);
+        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 3.5, CIRCLE_LUT_8);
       }
       if (oTier >= 4 && !isLow) {
         g.lineStyle(1.3, 0xfff3d6, 0.78);
-        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 5.8);
+        this.strokeRingFast(g, orb.x, orb.y, orb.radius + 5.8, CIRCLE_LUT_8);
         this.drawFourPointStar(g, orb.x, orb.y, 7.2, 0xfff3d6, 0.9);
       }
     }
 
+    const denseShockwaves = shockwaves.length > 4;
     for (let i = 0; i < shockwaves.length; i++) {
-      this.drawShockwave(g, shockwaves[i], night);
+      this.drawShockwave(g, shockwaves[i], night, denseShockwaves);
     }
 
     for (let i = 0; i < spellEffects.length; i++) {
@@ -7807,7 +8063,7 @@ export class ArenaRenderer {
       const gx = this.bossBrushSprite.x;
       const gy = this.bossBrushSprite.y - 12;
       g.lineStyle(2.2 * glintFade + 0.6, DANGER_VERMILION, glintFade * 0.92);
-      g.strokeCircle(gx, gy, 10 + (1 - glintFade) * 18);
+      this.strokeRingFast(g, gx, gy, 10 + (1 - glintFade) * 18, CIRCLE_LUT_10);
       this.drawFourPointStar(g, gx, gy, 11 + (1 - glintFade) * 9, 0xfff3d6, glintFade * 0.96);
     }
 
@@ -7857,13 +8113,13 @@ export class ArenaRenderer {
         this.bossImpactRingColor,
         fade * 0.94,
       );
-      g.strokeCircle(ix, iy, curR);
+      this.strokeRingFast(g, ix, iy, curR, CIRCLE_LUT_16);
       g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.8);
-      g.strokeCircle(ix, iy, curR * 0.8);
+      this.strokeRingFast(g, ix, iy, curR * 0.8, CIRCLE_LUT_12);
 
       if (this.bossImpactRingIsExpose) {
         g.lineStyle(2.0 * fade + 0.5, 0xfff3d6, fade * 0.92);
-        g.strokeCircle(ix, iy, curR * 1.07);
+        this.strokeRingFast(g, ix, iy, curR * 1.07, CIRCLE_LUT_16);
         if (tImp < 0.55) {
           const starFade = clamp(1 - tImp / 0.55, 0, 1);
           this.drawFourPointStar(
@@ -8058,9 +8314,15 @@ export class ArenaRenderer {
       const fade = 1 - t;
       const pulseR = player.radius + 7 + t * 28;
       g.lineStyle(4.2 * fade + 1.2, DANGER_VERMILION, fade * 0.96);
-      g.strokeCircle(player.x, player.y, pulseR);
+      this.strokeRingFast(g, player.x, player.y, pulseR, CIRCLE_LUT_12);
       g.lineStyle(1.8 * fade + 0.6, 0xffe4d8, fade * 0.72);
-      g.strokeCircle(player.x, player.y, Math.max(player.radius + 3, pulseR - 3.5));
+      this.strokeRingFast(
+        g,
+        player.x,
+        player.y,
+        Math.max(player.radius + 3, pulseR - 3.5),
+        CIRCLE_LUT_12,
+      );
     }
 
     // Lightweight projectile wake trails + T3/T4 ink-gold mastery trails (zero alloc, frustum-culled, §7 safe)
@@ -8433,20 +8695,14 @@ export class ArenaRenderer {
             const aEnd = aStart + 2.25;
             // Bold sumi-e ink outer crescent
             g.lineStyle(9.4 * fade + 2.2, PALETTE.inkBlack, fade * 0.95);
-            g.beginPath();
-            g.arc(cx, cy, curR, aStart, aEnd, false);
-            g.strokePath();
+            this.drawArcFast(g, cx, cy, curR, aStart, aEnd, 9);
             // Vivid royal violet inner blade edge
             g.lineStyle(5.6 * fade + 1.4, shadowDeep, fade * 0.99);
-            g.beginPath();
-            g.arc(cx, cy, curR * 0.93, aStart + 0.06, aEnd - 0.06, false);
-            g.strokePath();
+            this.drawArcFast(g, cx, cy, curR * 0.93, aStart + 0.06, aEnd - 0.06, 9);
             // Luminous lilac razor highlight
             if (!isLowQ) {
               g.lineStyle(2.4 * fade + 0.6, cb.highlightColor, fade * 0.96);
-              g.beginPath();
-              g.arc(cx, cy, curR * 0.86, aStart + 0.16, aEnd - 0.16, false);
-              g.strokePath();
+              this.drawArcFast(g, cx, cy, curR * 0.86, aStart + 0.16, aEnd - 0.16, 8);
             }
           }
 
@@ -8631,25 +8887,17 @@ export class ArenaRenderer {
           const arcSpan = 2.65;
           if (!isLowQ) {
             g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
-            g.beginPath();
-            g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
-            g.strokePath();
+            this.drawArcFast(g, cx, cy, taijiR, rot, rot + arcSpan, 10);
           }
           g.lineStyle(6.0 * fade + 1.6, colA, fade * 0.99);
-          g.beginPath();
-          g.arc(cx, cy, taijiR, rot, rot + arcSpan, false);
-          g.strokePath();
+          this.drawArcFast(g, cx, cy, taijiR, rot, rot + arcSpan, 10);
 
           if (!isLowQ) {
             g.lineStyle(8.4 * fade + 2.0, PALETTE.inkBlack, fade * 0.78);
-            g.beginPath();
-            g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
-            g.strokePath();
+            this.drawArcFast(g, cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, 10);
           }
           g.lineStyle(6.0 * fade + 1.6, colB, fade * 0.99);
-          g.beginPath();
-          g.arc(cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, false);
-          g.strokePath();
+          this.drawArcFast(g, cx, cy, taijiR, rot + Math.PI, rot + Math.PI + arcSpan, 10);
 
           const head1X = cx + Math.cos(rot + arcSpan) * taijiR;
           const head1Y = cy + Math.sin(rot + arcSpan) * taijiR;
@@ -9024,128 +9272,199 @@ export class ArenaRenderer {
   }
 
   private drawImpactSparks(g: Phaser.GameObjects.Graphics): void {
-    for (let i = 0; i < this.impactSparks.length; i++) {
-      const sp = this.impactSparks[i];
-      if (!sp.active) continue;
-      const t = clamp(1 - sp.life / sp.maxLife, 0, 1);
-      const ease = 1 - (1 - t) * (1 - t);
-      const fade = Math.pow(1 - t, 1.3);
-      if (fade <= 0.02) continue;
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined &&
+      Number.isFinite(cam.width) &&
+      Number.isFinite(cam.height) &&
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY) &&
+      cam.width > 0 &&
+      cam.height > 0;
+    const zoom =
+      hasCamCull && Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
+    const invZoom = 1 / zoom;
+    const viewMinX = hasCamCull
+      ? cam.scrollX + cam.width * 0.5 * (1 - invZoom) - 64
+      : -Infinity;
+    const viewMaxX = hasCamCull ? viewMinX + cam.width * invZoom + 128 : Infinity;
+    const viewMinY = hasCamCull
+      ? cam.scrollY + cam.height * 0.5 * (1 - invZoom) - 64
+      : -Infinity;
+    const viewMaxY = hasCamCull ? viewMinY + cam.height * invZoom + 128 : Infinity;
 
-      const r = sp.startRadius + (sp.endRadius - sp.startRadius) * ease;
-      const cos = Math.cos(sp.angle);
-      const sin = Math.sin(sp.angle);
-      const perpX = -sin;
-      const perpY = cos;
+    const isLow = this.graphicsQuality === 'low';
+    const maxSparks =
+      this.graphicsQuality === 'high'
+        ? this.lastSwarmEnemyCount >= 60
+          ? 16
+          : 20
+        : this.graphicsQuality === 'medium'
+          ? 12
+          : 6;
+    const halfBudget = maxSparks >> 1;
+    let drawn = 0;
 
-      switch (sp.kind) {
-        case 'hit': {
-          // Crisp ink-brush impact slash cross + subtle dry-brush hit ring
-          const slashLen = r * 0.95;
-          const crossLen = r * 0.48;
-          g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.88);
-          g.lineBetween(
-            sp.x - cos * slashLen * 0.45,
-            sp.y - sin * slashLen * 0.45,
-            sp.x + cos * slashLen,
-            sp.y + sin * slashLen,
-          );
-          g.lineStyle(1.6 * fade + 0.5, PALETTE.ricePaper, fade * 0.82);
-          g.lineBetween(
-            sp.x - perpX * crossLen,
-            sp.y - perpY * crossLen,
-            sp.x + perpX * crossLen,
-            sp.y + perpY * crossLen,
-          );
-          g.lineStyle(1.4 * fade + 0.4, PALETTE.inkBlack, fade * 0.42);
-          g.strokeCircle(sp.x, sp.y, r * 0.72);
-          break;
+    // 2-pass priority loop (zero alloc): heavy / crit / kill / heal sparks draw before regular hit sparks
+    for (let pass = 0; pass < 2 && drawn < maxSparks; pass++) {
+      const wantPriority = pass === 0;
+      for (let i = 0; i < this.impactSparks.length && drawn < maxSparks; i++) {
+        const sp = this.impactSparks[i];
+        if (!sp.active) continue;
+        const isPriority =
+          sp.isHeavy ||
+          sp.kind === 'crit' ||
+          sp.kind === 'kill' ||
+          sp.kind === 'heal';
+        if (isPriority !== wantPriority) continue;
+
+        if (
+          hasCamCull &&
+          (sp.x < viewMinX ||
+            sp.x > viewMaxX ||
+            sp.y < viewMinY ||
+            sp.y > viewMaxY)
+        ) {
+          continue;
         }
 
-        case 'spell': {
-          const isEmber = sp.color === ELEMENT_COLORS.ember;
-          const ringColor = isEmber ? PALETTE.lanternWarm : sp.color;
-          const slashLen = r * 0.92;
-          g.fillStyle(sp.color, fade * 0.28);
-          this.fillDiscFast(g, sp.x, sp.y, r * 0.45);
-          g.lineStyle(2.8 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
-          g.lineBetween(
-            sp.x - cos * slashLen * 0.4,
-            sp.y - sin * slashLen * 0.4,
-            sp.x + cos * slashLen,
-            sp.y + sin * slashLen,
-          );
-          g.lineStyle(2.0 * fade + 0.6, ringColor, fade * 0.88);
-          g.strokeCircle(sp.x, sp.y, r * 0.82);
-          break;
-        }
+        const t = clamp(1 - sp.life / sp.maxLife, 0, 1);
+        const ease = 1 - (1 - t) * (1 - t);
+        const fade = Math.pow(1 - t, 1.3);
+        if (fade <= 0.02) continue;
 
-        case 'crit': {
-          // Incandescent rice-paper & lantern-gold 4-point calligraphic crit star + bold ink outer ring
-          const starLen = r * 1.08;
-          const sideLen = r * 0.64;
-          g.fillStyle(0xfff3d6, fade * 0.78);
-          this.fillDiscFast(g, sp.x, sp.y, Math.max(4, r * 0.26 * (1 - t * 0.4)), CIRCLE_LUT_8);
-          g.lineStyle(3.8 * fade + 1.0, PALETTE.lanternWarm, fade * 0.96);
-          g.lineBetween(
-            sp.x - cos * starLen,
-            sp.y - sin * starLen,
-            sp.x + cos * starLen,
-            sp.y + sin * starLen,
-          );
-          g.lineBetween(
-            sp.x - perpX * sideLen,
-            sp.y - perpY * sideLen,
-            sp.x + perpX * sideLen,
-            sp.y + perpY * sideLen,
-          );
-          g.lineStyle(1.6 * fade + 0.5, 0xfff8e6, fade * 0.92);
-          g.lineBetween(
-            sp.x - cos * starLen * 0.75,
-            sp.y - sin * starLen * 0.75,
-            sp.x + cos * starLen * 0.75,
-            sp.y + sin * starLen * 0.75,
-          );
-          g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
-          g.strokeCircle(sp.x, sp.y, r * 0.92);
-          break;
-        }
+        const r = sp.startRadius + (sp.endRadius - sp.startRadius) * ease;
+        const cos = Math.cos(sp.angle);
+        const sin = Math.sin(sp.angle);
+        const perpX = -sin;
+        const perpY = cos;
+        const drawHitOuterRing = !isLow && drawn < halfBudget;
+        drawn += 1;
 
-        case 'kill': {
-          // Punchy ink-dispersion ring + 4 radial brush-whip streaks
-          const ringColor = sp.isHeavy ? PALETTE.lanternWarm : PALETTE.inkBlack;
-          g.lineStyle(
-            (sp.isHeavy ? 4.0 : 2.6) * fade + 0.8,
-            PALETTE.inkBlack,
-            fade * 0.86,
-          );
-          g.strokeCircle(sp.x, sp.y, r);
-          if (sp.isHeavy) {
-            g.lineStyle(2.4 * fade + 0.6, ringColor, fade * 0.92);
-            g.strokeCircle(sp.x, sp.y, r * 0.76);
-          }
-          g.lineStyle(2.0 * fade + 0.5, ringColor, fade * 0.78);
-          for (let k = 0; k < 4; k++) {
-            const a = sp.angle + (k / 4) * Math.PI * 2 + 0.35;
-            const ca = Math.cos(a);
-            const sa = Math.sin(a);
+        switch (sp.kind) {
+          case 'hit': {
+            // Crisp ink-brush impact slash cross + optional dry-brush hit ring (8-gon fast ring)
+            const slashLen = r * 0.95;
+            const crossLen = r * 0.48;
+            g.lineStyle(2.6 * fade + 0.7, PALETTE.inkBlack, fade * 0.88);
             g.lineBetween(
-              sp.x + ca * (r * 0.52),
-              sp.y + sa * (r * 0.52),
-              sp.x + ca * (r * 1.18),
-              sp.y + sa * (r * 1.18),
+              sp.x - cos * slashLen * 0.45,
+              sp.y - sin * slashLen * 0.45,
+              sp.x + cos * slashLen,
+              sp.y + sin * slashLen,
             );
+            g.lineStyle(1.6 * fade + 0.5, PALETTE.ricePaper, fade * 0.82);
+            g.lineBetween(
+              sp.x - perpX * crossLen,
+              sp.y - perpY * crossLen,
+              sp.x + perpX * crossLen,
+              sp.y + perpY * crossLen,
+            );
+            if (drawHitOuterRing) {
+              g.lineStyle(1.4 * fade + 0.4, PALETTE.inkBlack, fade * 0.42);
+              this.strokeRingFast(g, sp.x, sp.y, r * 0.72, CIRCLE_LUT_8);
+            }
+            break;
           }
-          break;
-        }
 
-        case 'heal': {
-          // Calm pine-jade expanding vitality ring around the player
-          g.lineStyle(2.8 * fade + 0.8, PLAYER_HEAL_COLOR, fade * 0.9);
-          g.strokeCircle(sp.x, sp.y, r);
-          g.lineStyle(1.4 * fade + 0.4, 0xd9f3e8, fade * 0.72);
-          g.strokeCircle(sp.x, sp.y, r * 0.78);
-          break;
+          case 'spell': {
+            const isEmber = sp.color === ELEMENT_COLORS.ember;
+            const ringColor = isEmber ? PALETTE.lanternWarm : sp.color;
+            const slashLen = r * 0.92;
+            g.fillStyle(sp.color, fade * 0.34);
+            this.fillDiamondFast(g, sp.x, sp.y, r * 0.42);
+            g.lineStyle(2.8 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
+            g.lineBetween(
+              sp.x - cos * slashLen * 0.4,
+              sp.y - sin * slashLen * 0.4,
+              sp.x + cos * slashLen,
+              sp.y + sin * slashLen,
+            );
+            if (!isLow && drawn <= halfBudget + 4) {
+              g.lineStyle(2.0 * fade + 0.6, ringColor, fade * 0.88);
+              this.strokeRingFast(g, sp.x, sp.y, r * 0.82, CIRCLE_LUT_8);
+            }
+            break;
+          }
+
+          case 'crit': {
+            // Incandescent rice-paper & lantern-gold 4-point calligraphic crit star + bold ink outer ring
+            const starLen = r * 1.08;
+            const sideLen = r * 0.64;
+            g.fillStyle(0xfff3d6, fade * 0.82);
+            this.fillDiamondFast(g, sp.x, sp.y, Math.max(4, r * 0.28 * (1 - t * 0.4)));
+            g.lineStyle(3.8 * fade + 1.0, PALETTE.lanternWarm, fade * 0.96);
+            g.lineBetween(
+              sp.x - cos * starLen,
+              sp.y - sin * starLen,
+              sp.x + cos * starLen,
+              sp.y + sin * starLen,
+            );
+            g.lineBetween(
+              sp.x - perpX * sideLen,
+              sp.y - perpY * sideLen,
+              sp.x + perpX * sideLen,
+              sp.y + perpY * sideLen,
+            );
+            if (!isLow) {
+              g.lineStyle(1.6 * fade + 0.5, 0xfff8e6, fade * 0.92);
+              g.lineBetween(
+                sp.x - cos * starLen * 0.75,
+                sp.y - sin * starLen * 0.75,
+                sp.x + cos * starLen * 0.75,
+                sp.y + sin * starLen * 0.75,
+              );
+            }
+            g.lineStyle(2.4 * fade + 0.7, PALETTE.inkBlack, fade * 0.78);
+            this.strokeRingFast(g, sp.x, sp.y, r * 0.92, CIRCLE_LUT_8);
+            break;
+          }
+
+          case 'kill': {
+            // Punchy ink-dispersion ring + radial brush-whip streaks (2 opposite streaks under low/heavy load)
+            const ringColor = sp.isHeavy ? PALETTE.lanternWarm : PALETTE.inkBlack;
+            g.lineStyle(
+              (sp.isHeavy ? 4.0 : 2.6) * fade + 0.8,
+              PALETTE.inkBlack,
+              fade * 0.86,
+            );
+            this.strokeRingFast(
+              g,
+              sp.x,
+              sp.y,
+              r,
+              CIRCLE_LUT_8,
+            );
+            if (sp.isHeavy && !isLow) {
+              g.lineStyle(2.4 * fade + 0.6, ringColor, fade * 0.92);
+              this.strokeRingFast(g, sp.x, sp.y, r * 0.76, CIRCLE_LUT_8);
+            }
+            g.lineStyle(2.0 * fade + 0.5, ringColor, fade * 0.78);
+            const streakCount = sp.isHeavy || (!isLow && drawn <= halfBudget) ? 4 : 2;
+            for (let k = 0; k < streakCount; k++) {
+              const a = sp.angle + (k / streakCount) * Math.PI * 2 + 0.35;
+              const ca = Math.cos(a);
+              const sa = Math.sin(a);
+              g.lineBetween(
+                sp.x + ca * (r * 0.52),
+                sp.y + sa * (r * 0.52),
+                sp.x + ca * (r * 1.18),
+                sp.y + sa * (r * 1.18),
+              );
+            }
+            break;
+          }
+
+          case 'heal': {
+            // Calm pine-jade expanding vitality ring around the player
+            g.lineStyle(2.8 * fade + 0.8, PLAYER_HEAL_COLOR, fade * 0.9);
+            this.strokeRingFast(g, sp.x, sp.y, r, CIRCLE_LUT_8);
+            if (!isLow) {
+              g.lineStyle(1.4 * fade + 0.4, 0xd9f3e8, fade * 0.72);
+              this.strokeRingFast(g, sp.x, sp.y, r * 0.78, CIRCLE_LUT_8);
+            }
+            break;
+          }
         }
       }
     }
@@ -9433,17 +9752,17 @@ export class ArenaRenderer {
     const playerDist = player ? Math.hypot(x - player.x, y - player.y) : Infinity;
     const inCastRange = !playerInside && playerDist <= INK_WELLSPRING_CAST_RANGE_PX;
 
-    // 1. Pine-jade liquid-ink spring fill + luminous central jade-gold pool
+    // 1. Pine-jade liquid-ink spring fill + luminous central jade-gold pool (zero earcut)
     g.fillStyle(
       WELLSPRING_JADE,
       (playerInside ? 0.24 : inCastRange ? 0.16 + pulse * 0.04 : 0.12 + pulse * 0.04) * visAlpha,
     );
-    g.fillCircle(x, y, radius);
+    this.fillDiscFast(g, x, y, radius, CIRCLE_LUT_20);
     g.fillStyle(WELLSPRING_JADE_MIST, (0.16 + pulse * 0.08) * visAlpha);
-    g.fillCircle(x, y, 32 + pulse * 5);
+    this.fillDiscFast(g, x, y, 32 + pulse * 5, CIRCLE_LUT_12);
 
-    // 1b. Rotating dashed outer instant-cast ring (195px Path B range; chord lineBetween avoids 28 arc paths/frame)
-    const castDashCount = 28;
+    // 1b. Rotating dashed outer instant-cast ring (195px Path B range; chord lineBetween avoids arc paths/frame)
+    const castDashCount = this.graphicsQuality === 'low' ? 16 : 24;
     const castArcStep = (Math.PI * 2) / castDashCount;
     const castDashAlpha = (inCastRange ? 0.68 + pulse * 0.16 : 0.34) * visAlpha;
     g.lineStyle(
@@ -9464,11 +9783,11 @@ export class ArenaRenderer {
 
     // 2. Crisp dark-ink calligraphy base circle + pine-jade rim + subtle warm-gold inner seal ring
     g.lineStyle(3.0, PALETTE.inkBlack, 0.58 * visAlpha);
-    g.strokeCircle(x, y, radius + 2);
+    this.strokeRingFast(g, x, y, radius + 2, CIRCLE_LUT_24);
     g.lineStyle(playerInside ? 3.4 : 2.4, WELLSPRING_JADE, (playerInside ? 0.96 : 0.84) * visAlpha);
-    g.strokeCircle(x, y, radius);
+    this.strokeRingFast(g, x, y, radius, CIRCLE_LUT_24);
     g.lineStyle(1.3, PALETTE.lanternWarm, (playerInside ? 0.65 : 0.42) * visAlpha);
-    g.strokeCircle(x, y, radius - 11);
+    this.strokeRingFast(g, x, y, radius - 11, CIRCLE_LUT_20);
 
     // 3. Eight rotating octagonal jade-gold calligraphy compass ticks
     for (let k = 0; k < 8; k++) {
@@ -9482,43 +9801,37 @@ export class ArenaRenderer {
       );
     }
 
-    // 4. Outer remaining-time arc (deep pine-jade)
+    // 4. Outer remaining-time arc (deep pine-jade, fast segmented arc)
     if (timeFrac > 0.01) {
       g.lineStyle(2.0, WELLSPRING_JADE_DEEP, 0.66 * visAlpha);
-      g.beginPath();
-      g.arc(x, y, radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * timeFrac, false);
-      g.strokePath();
+      this.drawArcFast(g, x, y, radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * timeFrac, 16);
     }
 
     // 5. 60Hz bold jade-gold stand-charge arc
     if (chargeFrac > 0.01) {
+      const chargeEnd = -Math.PI / 2 + Math.PI * 2 * chargeFrac;
       g.lineStyle(5.2, WELLSPRING_JADE, 0.96 * visAlpha);
-      g.beginPath();
-      g.arc(x, y, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * chargeFrac, false);
-      g.strokePath();
+      this.drawArcFast(g, x, y, radius - 5, -Math.PI / 2, chargeEnd, 14);
       g.lineStyle(1.8, PALETTE.lanternWarm, 0.9 * visAlpha);
-      g.beginPath();
-      g.arc(x, y, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * chargeFrac, false);
-      g.strokePath();
+      this.drawArcFast(g, x, y, radius - 5, -Math.PI / 2, chargeEnd, 14);
     }
 
-    // 6. Floating carved Jade Inkstone (玉砚台) centerpiece silhouette (gently bobbing)
+    // 6. Floating carved Jade Inkstone (玉砚台) centerpiece silhouette (gently bobbing, zero earcut)
     const bobY = y - 5 + Math.sin(this.renderTime * 3.5) * 3;
-    // Outer dark-ink carved inkstone slab with warm-gold bevel rim
     g.fillStyle(PALETTE.inkBlack, 0.94 * visAlpha);
-    g.fillRoundedRect(x - 20, bobY - 13, 40, 26, 6);
+    g.fillRect(x - 20, bobY - 13, 40, 26);
     g.lineStyle(2.0, PALETTE.lanternWarm, 0.85 * visAlpha);
-    g.strokeRoundedRect(x - 20, bobY - 13, 40, 26, 6);
+    g.strokeRect(x - 20, bobY - 13, 40, 26);
     // Inner recessed jade ink pool
     g.fillStyle(WELLSPRING_JADE, (0.86 + pulse * 0.14) * visAlpha);
-    g.fillEllipse(x - 2, bobY, 24, 15);
+    this.fillEllipseFast(g, x - 2, bobY, 24, 15, CIRCLE_LUT_12);
     g.lineStyle(1.4, WELLSPRING_JADE_MIST, 0.9 * visAlpha);
-    g.strokeEllipse(x - 2, bobY, 24, 15);
+    this.strokeRingFast(g, x - 2, bobY, 9.5, CIRCLE_LUT_12);
     // Liquid shimmer dot + warm-gold carved seal notch on right shoulder of inkstone
     g.fillStyle(0xd6f5eb, (0.8 + pulse * 0.2) * visAlpha);
-    g.fillCircle(x - 5, bobY - 2, 3.2 + pulse * 0.9);
+    this.fillDiscFast(g, x - 5, bobY - 2, 3.2 + pulse * 0.9, CIRCLE_LUT_8);
     g.fillStyle(PALETTE.lanternWarm, 0.9 * visAlpha);
-    g.fillRoundedRect(x + 12, bobY - 6, 4, 12, 1.5);
+    g.fillRect(x + 12, bobY - 6, 4, 12);
     // Floating four-point gold-jade sparkle crest above the inkstone
     this.drawFourPointStar(g, x, bobY - 19, 5.2 + pulse * 1.4, PALETTE.lanternWarm, 0.88 * visAlpha);
 
@@ -10027,6 +10340,7 @@ export class ArenaRenderer {
     g: Phaser.GameObjects.Graphics,
     sw: ShockwaveEffect,
     night = 1,
+    denseBurst = false,
   ): void {
     const t = sw.duration > 0 ? clamp(1 - sw.timer / sw.duration, 0, 1) : 1;
     const fade = Math.pow(1 - t, 1.25);
@@ -10034,29 +10348,32 @@ export class ArenaRenderer {
 
     const ease = 1 - (1 - t) * (1 - t);
     const curR = sw.radius * (0.2 + 0.8 * ease);
+    const isLow = this.graphicsQuality === 'low';
+    const compactSw = denseBurst || isLow;
+    const swFillLut = compactSw ? CIRCLE_LUT_12 : CIRCLE_LUT_16;
+    const swRingLut = compactSw ? CIRCLE_LUT_12 : CIRCLE_LUT_16;
 
     switch (sw.kind) {
       case 'bronze_bell': {
         // Expanding double warm bronze-gold harmonic sonic rings + crisp ink inner ripple
         const bTier = sw.weaponTier ?? 1;
-        const isLow = this.graphicsQuality === 'low';
         g.fillStyle(PALETTE.lanternWarm, fade * (bTier >= 4 ? 0.14 : 0.1));
-        this.fillDiscFast(g, sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR, swFillLut);
         g.lineStyle(4.8 * fade + 1.2, 0xd9a72b, fade * 0.94);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
         g.lineStyle(2.2 * fade + 0.8, PALETTE.lanternWarm, fade * 0.85);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8);
-        if (!isLow) {
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8, swRingLut);
+        if (!compactSw) {
           g.lineStyle(1.4, PALETTE.inkBlack, fade * 0.55);
-          this.strokeRingFast(g, sw.x, sw.y, curR * 0.64);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.64, CIRCLE_LUT_12);
         }
 
-        if (bTier >= 3 && !isLow) {
+        if (bTier >= 3 && !compactSw) {
           // T3: concentric warm-gold outer filigree + crisp ink resonance ring & 4 cardinal ticks
           g.lineStyle(2.4 * fade + 0.6, PALETTE.lanternWarm, fade * 0.86);
-          this.strokeRingFast(g, sw.x, sw.y, curR * 1.04);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 1.04, swRingLut);
           g.lineStyle(1.5, PALETTE.inkBlack, fade * 0.62);
-          this.strokeRingFast(g, sw.x, sw.y, curR * 0.9);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.9, CIRCLE_LUT_12);
           for (let c = 0; c < 4; c++) {
             const a = (c / 4) * Math.PI * 2 + t * 0.5;
             const cos = Math.cos(a);
@@ -10070,10 +10387,10 @@ export class ArenaRenderer {
             );
           }
         }
-        if (bTier >= 4 && !isLow) {
+        if (bTier >= 4 && !compactSw) {
           // T4: incandescent ivory-gold crest ring + 4 cardinal 4-point star glints
           g.lineStyle(2.2 * fade + 0.6, 0xfff3d6, fade * 0.92);
-          this.strokeRingFast(g, sw.x, sw.y, curR * 0.96);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.96, swRingLut);
           for (let c = 0; c < 4; c++) {
             const a = (c / 4) * Math.PI * 2 + Math.PI * 0.25 + t * 0.4;
             this.drawFourPointStar(
@@ -10093,7 +10410,7 @@ export class ArenaRenderer {
         // §7 compliant pure filled cinnabar flame blossom (ZERO red/orange outer stroke ring!)
         this.drawEmberFlameBurst(g, sw.x, sw.y, sw.radius, t, fade, sw.id);
         const eTier = sw.weaponTier ?? 1;
-        if (eTier >= 3 && this.graphicsQuality !== 'low') {
+        if (eTier >= 3 && !compactSw) {
           // T3/T4: radiant warm-gold ink sparks (strictly gold/ivory, zero red strokes!)
           for (let k = 0; k < 6; k++) {
             const a = (k / 6) * Math.PI * 2 + sw.id * 0.5 + t * 0.45;
@@ -10108,7 +10425,7 @@ export class ArenaRenderer {
             );
           }
         }
-        if (eTier >= 4 && this.graphicsQuality !== 'low') {
+        if (eTier >= 4 && !compactSw) {
           this.drawFourPointStar(g, sw.x, sw.y, 12 * fade + 3, 0xfff3d6, fade * 0.95);
         }
         break;
@@ -10118,64 +10435,70 @@ export class ArenaRenderer {
       case 'inkstone_slam': {
         // Enemy danger shockwave: bold vermilion danger ring + ink shockwave dust
         g.fillStyle(DANGER_VERMILION, fade * 0.18);
-        this.fillDiscFast(g, sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR, swFillLut);
         g.lineStyle(5.2 * fade + 1.4, DANGER_VERMILION, fade * 0.96);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
-        g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.76);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
+        if (!compactSw) {
+          g.lineStyle(2.4 * fade + 0.8, PALETTE.inkBlack, fade * 0.72);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.76, CIRCLE_LUT_12);
+        }
         break;
       }
 
       case 'lantern_counter_blast': {
-        // N8+ Friendly-fire lantern ghost counter-blast: warm lantern-gold outer ring + jade-white inner ring + 8 outward golden fire rays (zero earcut, zero danger-red)
+        // N8+ Friendly-fire lantern ghost counter-blast: warm lantern-gold outer ring + jade-white inner ring + golden fire rays (zero earcut, zero danger-red)
         g.fillStyle(PALETTE.lanternWarm, fade * 0.14);
-        this.fillDiscFast(g, sw.x, sw.y, curR * 0.9);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.9, swFillLut);
         g.lineStyle(4.8 * fade + 1.4, PALETTE.lanternWarm, fade * 0.96);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
-        g.lineStyle(2.4 * fade + 0.8, 0xfaf7ee, fade * 0.92);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.78);
-        const r0 = curR * 0.62;
-        const r1 = curR * 1.14;
-        g.lineStyle(2.6 * fade + 0.8, 0xffe08a, fade * 0.94);
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2 + t * 0.4;
-          const cos = Math.cos(a);
-          const sin = Math.sin(a);
-          g.lineBetween(
-            sw.x + cos * r0,
-            sw.y + sin * r0,
-            sw.x + cos * r1,
-            sw.y + sin * r1,
-          );
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
+        if (!compactSw) {
+          g.lineStyle(2.4 * fade + 0.8, 0xfaf7ee, fade * 0.92);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.78, CIRCLE_LUT_12);
+          const r0 = curR * 0.62;
+          const r1 = curR * 1.14;
+          g.lineStyle(2.6 * fade + 0.8, 0xffe08a, fade * 0.94);
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2 + t * 0.4;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineBetween(
+              sw.x + cos * r0,
+              sw.y + sin * r0,
+              sw.x + cos * r1,
+              sw.y + sin * r1,
+            );
+          }
         }
         break;
       }
 
       case 'reflect_silenced': {
-        // N8+ Reflecting elite silence break: jade-teal + pale-gold fractured ring + 6 outward flying-white shards (zero earcut)
+        // N8+ Reflecting elite silence break: jade-teal + pale-gold fractured ring + outward flying-white shards (zero earcut, zero 32-seg g.arc)
         const rot = t * 0.65;
         g.lineStyle(3.4 * fade + 1.1, 0x3fb8a8, fade * 0.94);
-        for (let k = 0; k < 6; k++) {
-          const a0 = rot + (k / 6) * Math.PI * 2 + 0.12;
-          g.beginPath();
-          g.arc(sw.x, sw.y, curR, a0, a0 + 0.72, false);
-          g.strokePath();
-        }
-        g.lineStyle(1.8 * fade + 0.6, 0xffe4a8, fade * 0.88);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
-        const r0 = curR * 0.74;
-        const r1 = curR * 1.16;
-        g.lineStyle(2.0 * fade + 0.6, 0xebf9f5, fade * 0.92);
-        for (let k = 0; k < 6; k++) {
-          const a = rot + ((k + 0.5) / 6) * Math.PI * 2;
-          const cos = Math.cos(a);
-          const sin = Math.sin(a);
-          g.lineBetween(
-            sw.x + cos * r0,
-            sw.y + sin * r0,
-            sw.x + cos * r1,
-            sw.y + sin * r1,
-          );
+        if (compactSw) {
+          this.strokeRingFast(g, sw.x, sw.y, curR, CIRCLE_LUT_12);
+        } else {
+          for (let k = 0; k < 6; k++) {
+            const a0 = rot + (k / 6) * Math.PI * 2 + 0.12;
+            this.drawArcFast(g, sw.x, sw.y, curR, a0, a0 + 0.72, 4);
+          }
+          g.lineStyle(1.8 * fade + 0.6, 0xffe4a8, fade * 0.88);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.82, CIRCLE_LUT_12);
+          const r0 = curR * 0.74;
+          const r1 = curR * 1.16;
+          g.lineStyle(2.0 * fade + 0.6, 0xebf9f5, fade * 0.92);
+          for (let k = 0; k < 6; k++) {
+            const a = rot + ((k + 0.5) / 6) * Math.PI * 2;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            g.lineBetween(
+              sw.x + cos * r0,
+              sw.y + sin * r0,
+              sw.x + cos * r1,
+              sw.y + sin * r1,
+            );
+          }
         }
         break;
       }
@@ -10183,42 +10506,44 @@ export class ArenaRenderer {
       case 'dual_lantern_breaker': {
         // N8/10/11/13 Breaker Lantern burst: warm cinnabar-gold double ring + 8 armor-piercing diamond rays (zero earcut)
         g.fillStyle(0xe38b3c, fade * 0.13);
-        this.fillDiscFast(g, sw.x, sw.y, curR * 0.92);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.92, swFillLut);
         g.lineStyle(5.2 * fade + 1.4, 0xe38b3c, fade * 0.96);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
         g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, fade * 0.92);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
-        const r0 = curR * 0.58;
-        const r1 = curR * 1.06;
-        g.lineStyle(2.6 * fade + 0.8, 0xfff0c2, fade * 0.94);
-        g.fillStyle(0xffe08a, fade * 0.95);
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2 + t * 0.35;
-          const cos = Math.cos(a);
-          const sin = Math.sin(a);
-          const tx = sw.x + cos * r1;
-          const ty = sw.y + sin * r1;
-          g.lineBetween(sw.x + cos * r0, sw.y + sin * r0, tx, ty);
-          this.fillDiamondFast(g, tx, ty, 3.8 * fade + 1.4);
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82, swRingLut);
+        if (!compactSw) {
+          const r0 = curR * 0.58;
+          const r1 = curR * 1.06;
+          g.lineStyle(2.6 * fade + 0.8, 0xfff0c2, fade * 0.94);
+          g.fillStyle(0xffe08a, fade * 0.95);
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2 + t * 0.35;
+            const cos = Math.cos(a);
+            const sin = Math.sin(a);
+            const tx = sw.x + cos * r1;
+            const ty = sw.y + sin * r1;
+            g.lineBetween(sw.x + cos * r0, sw.y + sin * r0, tx, ty);
+            this.fillDiamondFast(g, tx, ty, 3.8 * fade + 1.4);
+          }
         }
         break;
       }
 
       case 'dual_lantern_clearer': {
-        // N8/10/11/13 Clearer Lantern burst: jade-teal + ivory-white cleansing double ring + 6 sweeping wind arcs (zero earcut)
+        // N8/10/11/13 Clearer Lantern burst: jade-teal + ivory-white cleansing double ring + 6 sweeping wind arcs (zero earcut, zero 32-seg g.arc)
         g.fillStyle(0x3fb8a8, fade * 0.12);
-        this.fillDiscFast(g, sw.x, sw.y, curR * 0.9);
+        this.fillDiscFast(g, sw.x, sw.y, curR * 0.9, swFillLut);
         g.lineStyle(4.8 * fade + 1.4, 0x3fb8a8, fade * 0.95);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
         g.lineStyle(2.4 * fade + 0.8, 0xfaf7ee, fade * 0.92);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8);
-        const rot = -t * 1.1;
-        g.lineStyle(2.4 * fade + 0.7, 0x8fe8da, fade * 0.9);
-        for (let k = 0; k < 6; k++) {
-          const a0 = rot + (k / 6) * Math.PI * 2;
-          g.beginPath();
-          g.arc(sw.x, sw.y, curR * 0.9, a0, a0 + 0.58, false);
-          g.strokePath();
+        this.strokeRingFast(g, sw.x, sw.y, curR * 0.8, swRingLut);
+        if (!compactSw) {
+          const rot = -t * 1.1;
+          g.lineStyle(2.4 * fade + 0.7, 0x8fe8da, fade * 0.9);
+          for (let k = 0; k < 6; k++) {
+            const a0 = rot + (k / 6) * Math.PI * 2;
+            this.drawArcFast(g, sw.x, sw.y, curR * 0.9, a0, a0 + 0.58, 4);
+          }
         }
         break;
       }
@@ -10226,20 +10551,24 @@ export class ArenaRenderer {
       case 'gong_pulse': {
         // Watchman haste gong wave: pale warm gold + ink harmonic double ring
         g.lineStyle(3.2 * fade + 1.0, 0xd9a72b, fade * 0.78);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
-        g.lineStyle(1.6, PALETTE.inkBlack, fade * 0.42);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.84);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
+        if (!compactSw) {
+          g.lineStyle(1.6, PALETTE.inkBlack, fade * 0.42);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.84, CIRCLE_LUT_12);
+        }
         break;
       }
 
       case 'ink_seal_pulse': {
         // Ink Seal overflow burst: pine-soot dark ink wash + crisp ink-black & lavender-ink ripple (zero red danger cue)
         g.fillStyle(0x353038, fade * 0.14);
-        this.fillDiscFast(g, sw.x, sw.y, curR);
+        this.fillDiscFast(g, sw.x, sw.y, curR, swFillLut);
         g.lineStyle(4.2 * fade + 1.2, PALETTE.inkBlack, fade * 0.88);
-        this.strokeRingFast(g, sw.x, sw.y, curR);
-        g.lineStyle(2.2 * fade + 0.8, 0xb8a6c9, fade * 0.82);
-        this.strokeRingFast(g, sw.x, sw.y, curR * 0.82);
+        this.strokeRingFast(g, sw.x, sw.y, curR, swRingLut);
+        if (!compactSw) {
+          g.lineStyle(2.2 * fade + 0.8, 0xb8a6c9, fade * 0.82);
+          this.strokeRingFast(g, sw.x, sw.y, curR * 0.82, CIRCLE_LUT_12);
+        }
         break;
       }
 
@@ -10593,13 +10922,34 @@ export class ArenaRenderer {
       // Pass fx.radius directly because drawEmberFlameBurst / drawFrostWeb already perform
       // the single easeOut time expansion (0.28 + 0.72 * easeOut) -> 1:1 visual/hitbox alignment!
       const hopR = fx.radius;
+      const maxFullHopBursts =
+        this.graphicsQuality === 'high'
+          ? 3
+          : this.graphicsQuality === 'medium'
+            ? 2
+            : 1;
       for (let i = 1; i < fx.chainPoints.length; i++) {
         const pt = fx.chainPoints[i];
-        if (hasEmber) {
-          this.drawEmberFlameBurst(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
-        }
-        if (hasFrost) {
-          this.drawFrostWeb(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
+        if (i <= maxFullHopBursts) {
+          if (hasEmber) {
+            this.drawEmberFlameBurst(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
+          }
+          if (hasFrost) {
+            this.drawFrostWeb(g, pt.x, pt.y, hopR, t, fade * 0.9, fx.id + i);
+          }
+        } else {
+          // Compact ring burst on deep chain hops to avoid 6,000+ Graphics command spikes under dense swarms
+          const compactR = hopR * (0.28 + 0.72 * (1 - (1 - t) * (1 - t)));
+          if (hasEmber) {
+            g.fillStyle(EMBER_CINNABAR_FILL, fade * 0.34);
+            this.fillDiscFast(g, pt.x, pt.y, compactR * 0.7, CIRCLE_LUT_8);
+            g.fillStyle(PALETTE.lanternWarm, fade * 0.72);
+            this.fillDiamondFast(g, pt.x, pt.y, compactR * 0.36);
+          }
+          if (hasFrost) {
+            g.lineStyle(2.2, ELEMENT_COLORS.frost, fade * 0.82);
+            this.strokeRingFast(g, pt.x, pt.y, compactR * 0.82, CIRCLE_LUT_8);
+          }
         }
       }
       return;
@@ -10641,19 +10991,19 @@ export class ArenaRenderer {
 
     // 1. Soft warm ink-smoke wash (irregular overlapping ink-soot halos, zero stroke, zero earcut)
     g.fillStyle(0x2b1c17, fade * 0.14);
-    this.fillDiscFast(g, cx, cy, r * 0.94);
+    this.fillDiscFast(g, cx, cy, r * 0.94, isLow ? CIRCLE_LUT_8 : CIRCLE_LUT_12);
     if (q === 'high') {
-      for (let s = 0; s < 3; s++) {
-        const sa = seed * 1.13 + (s / 3) * Math.PI * 2 + t * 0.25;
+      for (let s = 0; s < 2; s++) {
+        const sa = seed * 1.13 + s * Math.PI + t * 0.25;
         const sx = cx + Math.cos(sa) * (r * 0.22);
         const sy = cy + Math.sin(sa) * (r * 0.22);
         g.fillStyle(0x3a241b, fade * 0.1);
-        this.fillDiscFast(g, sx, sy, r * (0.68 + (s % 2) * 0.14));
+        this.fillDiscFast(g, sx, sy, r * (0.68 + s * 0.12), CIRCLE_LUT_8);
       }
     }
 
     // 2. Outer irregular cinnabar (#C8412D) sumi-e flame tongues licking outward
-    const outerTongues = isLow ? 5 : q === 'medium' ? 6 : 7;
+    const outerTongues = isLow ? 4 : q === 'medium' ? 5 : 6;
     for (let i = 0; i < outerTongues; i++) {
       const jitter = Math.sin(seed * 3.1 + i * 2.37) * 0.16;
       const angle = (i / outerTongues) * Math.PI * 2 + seed * 0.67 + jitter + t * 0.24;
@@ -10674,7 +11024,7 @@ export class ArenaRenderer {
     }
 
     // 3. Secondary inner deep-vermilion flame petals for layered ink-brush volume
-    const innerTongues = isLow ? 0 : q === 'medium' ? 3 : 5;
+    const innerTongues = isLow ? 0 : q === 'medium' ? 2 : 3;
     for (let i = 0; i < innerTongues; i++) {
       const angle =
         (i / innerTongues) * Math.PI * 2 + seed * 1.19 + 0.38 - t * 0.18;
@@ -10695,7 +11045,7 @@ export class ArenaRenderer {
     }
 
     // 4. Incandescent warm lantern core (#F2B35B / #FFF3D6)
-    const coreTongues = isLow ? 3 : q === 'medium' ? 3 : 5;
+    const coreTongues = isLow ? 2 : 3;
     for (let i = 0; i < coreTongues; i++) {
       const angle = (i / coreTongues) * Math.PI * 2 + seed * 0.53 + t * 0.32;
       this.drawFlameTongue(
@@ -10714,12 +11064,12 @@ export class ArenaRenderer {
 
     const coreFlashR = r * clamp(0.29 - t * 0.12, 0.11, 0.29);
     g.fillStyle(PALETTE.lanternWarm, fade * 0.62);
-    this.fillDiscFast(g, cx, cy, coreFlashR * 1.45);
+    this.fillDiscFast(g, cx, cy, coreFlashR * 1.45, CIRCLE_LUT_10);
     g.fillStyle(0xfff3d6, fade * 0.95);
-    this.fillDiscFast(g, cx, cy, coreFlashR);
+    this.fillDiscFast(g, cx, cy, coreFlashR, CIRCLE_LUT_8);
 
     // 5. Outward-flung jet-ink smoke dots & "飞白" pale spark embers (zero earcut)
-    const particleCount = isLow ? 0 : q === 'medium' ? 6 : 12;
+    const particleCount = isLow ? 0 : q === 'medium' ? 4 : 6;
     for (let i = 0; i < particleCount; i++) {
       const a = seed * 1.73 + i * 2.39996 + t * (i % 2 === 0 ? 0.2 : -0.15);
       const speedVar = 0.68 + ((i * 7 + seed) % 5) * 0.13;
@@ -10821,10 +11171,10 @@ export class ArenaRenderer {
     const r = maxR * expand;
 
     g.fillStyle(ELEMENT_COLORS.frost, fade * 0.14);
-    this.fillDiscFast(g, cx, cy, r);
+    this.fillDiscFast(g, cx, cy, r, CIRCLE_LUT_12);
 
     g.lineStyle(2.6, ELEMENT_COLORS.frost, fade * 0.88);
-    g.strokeCircle(cx, cy, r);
+    this.strokeRingFast(g, cx, cy, r, CIRCLE_LUT_16);
 
     // Hexagonal frost crystal web + branching ice cracks
     const spokes = 6;
@@ -10875,7 +11225,9 @@ export class ArenaRenderer {
     fade: number,
   ): void {
     // Outer rattan-gold calligraphic stroke + crisp bright white inner lightning spine
-    this.drawBoltPass(g, points, seed, 7.5, outerColor, fade * 0.35);
+    if (this.graphicsQuality !== 'low') {
+      this.drawBoltPass(g, points, seed, 7.5, outerColor, fade * 0.35);
+    }
     this.drawBoltPass(g, points, seed, 3.8, outerColor, fade * 0.95);
     this.drawBoltPass(g, points, seed, 1.6, 0xfff8dc, fade * 0.95);
 
@@ -10883,9 +11235,9 @@ export class ArenaRenderer {
     for (let i = 1; i < points.length; i++) {
       const pt = points[i];
       g.fillStyle(outerColor, fade * 0.4);
-      this.fillDiscFast(g, pt.x, pt.y, 16);
+      this.fillDiscFast(g, pt.x, pt.y, 16, CIRCLE_LUT_8);
       g.fillStyle(0xfff8dc, fade * 0.9);
-      this.fillDiscFast(g, pt.x, pt.y, 5, CIRCLE_LUT_6);
+      this.fillDiamondFast(g, pt.x, pt.y, 5.5);
     }
   }
 
@@ -10936,22 +11288,18 @@ export class ArenaRenderer {
     const r = maxR * expand;
 
     g.fillStyle(ELEMENT_COLORS.shadow, fade * 0.18);
-    this.fillDiscFast(g, cx, cy, r);
+    this.fillDiscFast(g, cx, cy, r, CIRCLE_LUT_12);
 
-    // Swirling ink-purple smoke crescents
-    const wisps = 4;
+    // Swirling ink-purple smoke crescents (fast 6-segment arcs, zero 32-seg g.arc)
+    const wisps = this.graphicsQuality === 'low' ? 2 : 4;
     for (let i = 0; i < wisps; i++) {
       const start = seed * 0.9 + (i / wisps) * Math.PI * 2 + t * 2.2;
       const rad = r * (0.55 + (i % 2) * 0.35);
       g.lineStyle(7 * fade, ELEMENT_COLORS.shadow, fade * 0.78);
-      g.beginPath();
-      g.arc(cx, cy, rad, start, start + 1.35, false);
-      g.strokePath();
+      this.drawArcFast(g, cx, cy, rad, start, start + 1.35, 6);
 
       g.lineStyle(2.5 * fade, PALETTE.inkBlack, fade * 0.72);
-      g.beginPath();
-      g.arc(cx, cy, rad - 4, start + 0.15, start + 1.25, false);
-      g.strokePath();
+      this.drawArcFast(g, cx, cy, rad - 4, start + 0.15, start + 1.25, 5);
     }
   }
 
@@ -11080,80 +11428,75 @@ export class ArenaRenderer {
       );
     }
 
-    // Vivid dry-brush "飞白" wispy outer & inner bristle arcs across the full ~110-126px arc
+    // Vivid dry-brush "飞白" wispy outer & inner bristle arcs across the full ~110-126px arc (fast 7-seg arcs)
     const a0 = startA + (endA - startA) * tailT;
     const a1 = startA + (endA - startA) * headT;
     const arcStart = Math.min(a0, a1);
     const arcEnd = Math.max(a0, a1);
 
     g.lineStyle(2.4, PALETTE.inkBlack, fade * 0.78);
-    g.beginPath();
-    g.arc(cx, cy, rBase + 13, arcStart, arcEnd, false);
-    g.strokePath();
+    this.drawArcFast(g, cx, cy, rBase + 13, arcStart, arcEnd, 7);
 
     if (!isLow) {
       g.lineStyle(1.9, 0xf8f4ea, fade * 0.9);
-      g.beginPath();
-      g.arc(
+      this.drawArcFast(
+        g,
         cx,
         cy,
         rBase + 9,
         arcStart + 0.03,
         Math.max(arcStart + 0.04, arcEnd - 0.04),
-        false,
+        7,
       );
-      g.strokePath();
 
-      g.lineStyle(1.6, 0xf8f4ea, fade * 0.84);
-      g.beginPath();
-      g.arc(
-        cx,
-        cy,
-        rBase - 7,
-        arcStart + 0.07,
-        Math.max(arcStart + 0.08, arcEnd - 0.08),
-        false,
-      );
-      g.strokePath();
+      if (this.graphicsQuality === 'high') {
+        g.lineStyle(1.6, 0xf8f4ea, fade * 0.84);
+        this.drawArcFast(
+          g,
+          cx,
+          cy,
+          rBase - 7,
+          arcStart + 0.07,
+          Math.max(arcStart + 0.08, arcEnd - 0.08),
+          6,
+        );
 
-      g.lineStyle(1.3, PALETTE.inkBlack, fade * 0.5);
-      g.beginPath();
-      g.arc(
-        cx,
-        cy,
-        rBase - 14,
-        arcStart + 0.12,
-        Math.max(arcStart + 0.13, arcEnd - 0.12),
-        false,
-      );
-      g.strokePath();
+        g.lineStyle(1.3, PALETTE.inkBlack, fade * 0.5);
+        this.drawArcFast(
+          g,
+          cx,
+          cy,
+          rBase - 14,
+          arcStart + 0.12,
+          Math.max(arcStart + 0.13, arcEnd - 0.12),
+          6,
+        );
+      }
     }
 
     if (sTier >= 3 && !isLow) {
       // T3: crisp warm-gold inner blade edge line + outer gilded filigree arc
       g.lineStyle(2.2, PALETTE.lanternWarm, fade * 0.92);
-      g.beginPath();
-      g.arc(
+      this.drawArcFast(
+        g,
         cx,
         cy,
         rBase - 10.5,
         arcStart + 0.05,
         Math.max(arcStart + 0.06, arcEnd - 0.05),
-        false,
+        7,
       );
-      g.strokePath();
 
       g.lineStyle(1.6, PALETTE.lanternWarm, fade * 0.85);
-      g.beginPath();
-      g.arc(
+      this.drawArcFast(
+        g,
         cx,
         cy,
         rBase + 11.5,
         arcStart + 0.02,
         Math.max(arcStart + 0.03, arcEnd - 0.02),
-        false,
+        7,
       );
-      g.strokePath();
     }
 
     if (sTier >= 4 && fade > 0.25 && !isLow) {
@@ -11331,6 +11674,8 @@ export class ArenaRenderer {
     // Floating damage numbers (fast-skip when 0 active)
     if (this.activeFloatingCount > 0) {
       const floatVyDamp = Math.exp(-3.5 * dt);
+      let deferredTextFlushes = 0;
+      const maxDeferredFlushes = this.graphicsQuality === 'low' ? 2 : 4;
       for (let i = 0; i < this.floatingNumbers.length; i++) {
         const fn = this.floatingNumbers[i];
         if (!fn.active) continue;
@@ -11340,13 +11685,34 @@ export class ArenaRenderer {
         if (fn.popTimer > 0) {
           fn.popTimer = Math.max(0, fn.popTimer - dt);
         }
+        if (fn.textFlushCooldown > 0) {
+          fn.textFlushCooldown = Math.max(0, fn.textFlushCooldown - dt);
+        }
         if (fn.life <= 0) {
           fn.active = false;
           this.activeFloatingCount = Math.max(0, this.activeFloatingCount - 1);
           fn.enemyId = -1;
           fn.chainAge = 0;
+          fn.textFlushCooldown = 0;
+          fn.textDirty = false;
           fn.text.setVisible(false);
           continue;
+        }
+        if (
+          fn.textDirty &&
+          fn.textFlushCooldown <= 0 &&
+          deferredTextFlushes < maxDeferredFlushes
+        ) {
+          deferredTextFlushes += 1;
+          fn.textDirty = false;
+          fn.textFlushCooldown = 0.085;
+          this.applyFloatingTextStyleAndLabel(
+            fn,
+            `${fn.accumulatedAmount}`,
+            fn.lastColor,
+            fn.lastStroke,
+            fn.lastStrokeThickness,
+          );
         }
         const t = 1 - fn.life / fn.maxLife;
         fn.x += fn.vx * dt;
