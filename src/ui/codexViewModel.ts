@@ -3,6 +3,7 @@ import {
   DUAL_SECT_WICKS,
   ELEMENT_META,
   ELEMENT_ORDER,
+  EXCLUSIVE_WICKS,
   FUSION_META,
   FUSION_ORDER,
   HAND_BASE_STATS,
@@ -36,7 +37,67 @@ import {
 import { resolveHandSpellModifiers } from '../sim/cards/scoring';
 import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
+  ALL_ARENA_MAP_IDS,
+  ARENA_MAPS,
+  DEFAULT_ARENA_MAP_ID,
+  INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
+  INK_SEA_LORD_EXPOSE_DURATION_SEC,
+  INK_SEA_LORD_ID,
+  INK_SEA_LORD_INSET_P3,
+  INK_SEA_LORD_KILL_INK_DROPS,
+  INK_SEA_LORD_MAX_HP,
+  INK_SEA_LORD_MAX_PHASES,
+  INK_SEA_LORD_NAME_ZH,
+  INK_SEA_LORD_NIGHT,
+  INK_SEA_LORD_PHASE2_HP_FRAC,
+  INK_SEA_LORD_PHASE3_HP_FRAC,
+  INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
+  INK_SEAL_COLLAPSE_BOUNDARY_R,
+  INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT,
+  INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC,
+  INK_SEAL_COLLAPSE_TELEGRAPH_SEC,
+  INK_WELLSPRING_NIGHTS,
+  INK_WELLSPRING_SPAWN_TIME_SEC,
+  LAMP_HIGH_VARIANT_MIN_TIER,
+  MIDGAME_BREAKER_VULN_MULT,
+  MIDGAME_CLEARER_BUFF_SEC,
+  MIDGAME_CLEARER_MOVE_MULT,
+  MIDGAME_DUAL_LANTERN_NIGHTS,
+  MIDGAME_DUAL_LANTERN_SPAWN_TIME_SEC,
+  NIGHT1_LANTERN_SPAWN_TIMES_SEC,
+  PAPER_JUDGE_EXPOSE_DAMAGE_MULT,
+  PAPER_JUDGE_EXPOSE_DURATION_SEC,
+  PAPER_JUDGE_ID,
+  PAPER_JUDGE_KILL_INK_DROPS,
+  PAPER_JUDGE_MAX_HP,
+  PAPER_JUDGE_MAX_PHASES,
+  PAPER_JUDGE_NAME_ZH,
+  PAPER_JUDGE_NIGHT,
+  PAPER_JUDGE_PHASE2_HP_FRAC,
+  PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
+  PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC,
+  PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS,
+  PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC,
+  SHALLOW_INK_SPEED_MULT,
+  THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC,
+  THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC,
+  THOUSAND_LANTERNS_CAROUSEL_WAVES,
+  THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT,
+  THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
+  THOUSAND_LANTERNS_ID,
+  THOUSAND_LANTERNS_KILL_INK_DROPS,
+  THOUSAND_LANTERNS_MAX_HP,
+  THOUSAND_LANTERNS_MAX_PHASES,
+  THOUSAND_LANTERNS_NAME_ZH,
+  THOUSAND_LANTERNS_NIGHT,
+  THOUSAND_LANTERNS_PHASE2_HP_FRAC,
+  THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+  resolveLampBossModifiers,
+} from '../sim/combat';
+import {
   HAND_TYPES_ASCENDING,
+  type ArenaMapId,
+  type BossId,
   type ElementType,
   type FusionType,
   type HandType,
@@ -48,6 +109,7 @@ import {
 import {
   ACHIEVEMENTS,
   MAX_LAMP_TIER,
+  getCumulativeLampTierModifiers,
   type AchievementCategory,
   type AchievementDefinition,
   type LifetimeStats,
@@ -60,8 +122,10 @@ export type CodexTabId =
   | 'sects_seals'
   | 'wicks'
   | 'market'
+  | 'bosses_arenas'
   | 'achievements';
-export type WickCodexPoolFilter = 'all' | 'm1' | 'dual';
+export type WickCodexPoolFilter = 'all' | 'm1' | 'dual' | 'exclusive';
+export type BossCodexLampBand = 'standard' | 'high_lamp' | 'eternal_night';
 export type WickCodexSectFilter = 'all' | SectType;
 export type MarketCodexSection = 'all' | 'items' | 'weapons' | 'packs' | 'manuals';
 export type MarketItemRarityFilter = 'all' | WickRarity;
@@ -125,6 +189,64 @@ export interface WickCodexResult {
   readonly unlockedTotal: number;
   readonly m1Count: number;
   readonly dualCount: number;
+  readonly exclusiveCount: number;
+}
+
+export interface BossCodexEntry {
+  readonly id: BossId;
+  readonly name: string;
+  readonly night: number;
+  readonly eveNight: number;
+  readonly phases: number;
+  readonly phaseThresholdsText: string;
+  readonly baseMaxHp: number;
+  readonly scaledMaxHp: number;
+  readonly singleCastCapDamage: number;
+  readonly singleHitCapPct: number;
+  readonly killInkDrops: number;
+  readonly exposeWindowText: string;
+  readonly regularPatterns: readonly string[];
+  readonly highLampVariantTitle: string;
+  readonly highLampVariantDetail: string;
+  readonly highLampActive: boolean;
+  readonly prepAdvice: string;
+  readonly accentColor: string;
+}
+
+export interface ArenaMapCodexEntry {
+  readonly id: ArenaMapId;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly dimensionsLabel: string;
+  readonly tags: readonly string[];
+  readonly ruleSummary: string;
+  readonly tacticalTip: string;
+  readonly accentColor: string;
+  readonly isDefault: boolean;
+}
+
+export interface ArenaMilestoneMechanicEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly nightsLabel: string;
+  readonly accentColor: string;
+  readonly summary: string;
+}
+
+export interface BossAndArenaCodexResult {
+  readonly lampBand: BossCodexLampBand;
+  readonly previewLampTier: number;
+  readonly lampBandTitle: string;
+  readonly lampBandSummary: string;
+  readonly bossHpMult: number;
+  readonly bossDamageMult: number;
+  readonly bossAttackRateMult: number;
+  readonly bossPhase3SpeedMult: number;
+  readonly highLampActive: boolean;
+  readonly bosses: readonly BossCodexEntry[];
+  readonly arenas: readonly ArenaMapCodexEntry[];
+  readonly mechanics: readonly ArenaMilestoneMechanicEntry[];
+  readonly totalMajorEntries: number;
 }
 
 export interface ItemCodexEntry {
@@ -407,7 +529,7 @@ export function buildSectAndSealCodex(): SectAndSealCodex {
   };
 }
 
-/** 4. 按池子（全部 43 / M1 首批 10 / 6 专属并蒂）、门派（含并蒂副门派）与关键字筛选灯芯图鉴 */
+/** 4. 按池子（全部 43 / 初阶常驻 10 / 6 专属并蒂 / 3 行者专属）、门派（含并蒂副门派）与关键字筛选灯芯图鉴 */
 export function filterWickCodexEntries(options: {
   readonly pool?: WickCodexPoolFilter;
   readonly sect?: WickCodexSectFilter;
@@ -431,7 +553,13 @@ export function filterWickCodexEntries(options: {
   }
 
   const baseList =
-    pool === 'm1' ? M1_WICKS : pool === 'dual' ? DUAL_SECT_WICKS : WICKS;
+    pool === 'm1'
+      ? M1_WICKS
+      : pool === 'dual'
+        ? DUAL_SECT_WICKS
+        : pool === 'exclusive'
+          ? EXCLUSIVE_WICKS
+          : WICKS;
 
   const filtered = baseList.filter((wick) => {
     if (sect !== 'all' && wick.sect !== sect && wick.secondarySect !== sect) {
@@ -469,6 +597,7 @@ export function filterWickCodexEntries(options: {
     unlockedTotal,
     m1Count: M1_WICKS.length,
     dualCount: DUAL_SECT_WICKS.length,
+    exclusiveCount: EXCLUSIVE_WICKS.length,
   };
 }
 
@@ -843,7 +972,7 @@ function buildAchievementProgress(
   }
 }
 
-/** 构建 Tab #6「成就与卷宗 (15)」视图模型（100% 单一真相源自 `src/sim/meta/achievements.ts`） */
+/** 构建 Tab #7「成就与卷宗 (15)」视图模型（100% 单一真相源自 `src/sim/meta/achievements.ts`） */
 export function buildAchievementCodex(
   options: AchievementCodexFilterOptions = {},
 ): AchievementCodexViewModel {
@@ -949,5 +1078,227 @@ export function buildAchievementCodex(
     categoryCounts,
     dossierCards,
     walkerLampBadges,
+  };
+}
+
+const BOSS_LAMP_BAND_PRESETS: Readonly<
+  Record<
+    BossCodexLampBand,
+    {
+      readonly previewLampTier: number;
+      readonly title: string;
+    }
+  >
+> = {
+  standard: { previewLampTier: 1, title: '灯阶 1–6 · 常规试炼' },
+  high_lamp: { previewLampTier: LAMP_HIGH_VARIANT_MIN_TIER, title: '灯阶 7–9 · 高灯变招' },
+  eternal_night: { previewLampTier: MAX_LAMP_TIER, title: '灯阶 10 · 墨海永夜' },
+};
+
+/**
+ * 7. 构建「首领与斗场」速查图鉴（100% 单源复用 src/sim/combat 首领/地形/符灯常量与灯阶修正）：
+ * - 支持切换灯阶 1–6 / 7–9 / 10 实时换算三大首领血量、单发 35% 伤害上限与高灯变体真招激活态；
+ * - 汇总双斗场地形规则（宣纸古庭 / 曲水墨庭）与局内三大符灯机制。
+ */
+export function buildBossAndArenaCodex(
+  lampBand: BossCodexLampBand = 'standard',
+): BossAndArenaCodexResult {
+  const safeBand: BossCodexLampBand =
+    lampBand === 'high_lamp' || lampBand === 'eternal_night' ? lampBand : 'standard';
+  const preset = BOSS_LAMP_BAND_PRESETS[safeBand];
+  const lampMods = getCumulativeLampTierModifiers(preset.previewLampTier);
+  const resolvedBoss = resolveLampBossModifiers(
+    preset.previewLampTier,
+    lampMods.bossHpMult,
+    lampMods.bossDamageMult,
+  );
+  const hpMult = resolvedBoss.bossHpMult;
+  const dmgMult = resolvedBoss.bossDamageMult;
+  const atkRateMult = lampMods.bossAttackRateMult;
+  const p3SpeedMult = lampMods.bossPhase3SpeedMult;
+  const highLampActive = resolvedBoss.bossHighLampVariant;
+
+  const formatMult = (m: number): string => `×${Number(m.toFixed(2))}`;
+  const summaryParts = [
+    `首领血量 ${formatMult(hpMult)}`,
+    `首领伤害 ${formatMult(dmgMult)}`,
+  ];
+  if (atkRateMult > 1) {
+    summaryParts.push(`攻势提速 +${Math.round((atkRateMult - 1) * 100)}%`);
+  }
+  if (p3SpeedMult > 1) {
+    summaryParts.push(`三阶吞噬 +${Math.round((p3SpeedMult - 1) * 100)}%`);
+  }
+  summaryParts.push(
+    highLampActive
+      ? `第 ${LAMP_HIGH_VARIANT_MIN_TIER} 阶起解锁全部三大高灯变体真招`
+      : `常规招式（升至灯阶 ${LAMP_HIGH_VARIANT_MIN_TIER} 起解锁高灯变体真招）`,
+  );
+
+  const makeBoss = (spec: {
+    readonly id: BossId;
+    readonly name: string;
+    readonly night: number;
+    readonly phases: number;
+    readonly phaseThresholdsText: string;
+    readonly baseMaxHp: number;
+    readonly singleHitCapFrac: number;
+    readonly killInkDrops: number;
+    readonly exposeWindowText: string;
+    readonly regularPatterns: readonly string[];
+    readonly highLampVariantTitle: string;
+    readonly highLampVariantDetail: string;
+    readonly prepAdvice: string;
+    readonly accentColor: string;
+  }): BossCodexEntry => {
+    const scaledMaxHp = Math.round(spec.baseMaxHp * hpMult);
+    const singleCastCapDamage = Math.max(1, Math.floor(scaledMaxHp * spec.singleHitCapFrac));
+    return {
+      id: spec.id,
+      name: spec.name,
+      night: spec.night,
+      eveNight: Math.max(1, spec.night - 1),
+      phases: spec.phases,
+      phaseThresholdsText: spec.phaseThresholdsText,
+      baseMaxHp: spec.baseMaxHp,
+      scaledMaxHp,
+      singleCastCapDamage,
+      singleHitCapPct: Math.round(spec.singleHitCapFrac * 100),
+      killInkDrops: spec.killInkDrops,
+      exposeWindowText: spec.exposeWindowText,
+      regularPatterns: spec.regularPatterns,
+      highLampVariantTitle: spec.highLampVariantTitle,
+      highLampVariantDetail: spec.highLampVariantDetail,
+      highLampActive,
+      prepAdvice: spec.prepAdvice,
+      accentColor: spec.accentColor,
+    };
+  };
+
+  const bosses: BossCodexEntry[] = [
+    makeBoss({
+      id: PAPER_JUDGE_ID,
+      name: PAPER_JUDGE_NAME_ZH,
+      night: PAPER_JUDGE_NIGHT,
+      phases: PAPER_JUDGE_MAX_PHASES,
+      phaseThresholdsText: `${Math.round(PAPER_JUDGE_PHASE2_HP_FRAC * 100)}% 血入二阶`,
+      baseMaxHp: PAPER_JUDGE_MAX_HP,
+      singleHitCapFrac: PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
+      killInkDrops: PAPER_JUDGE_KILL_INK_DROPS,
+      exposeWindowText: `${PAPER_JUDGE_EXPOSE_DURATION_SEC}s · ${formatMult(PAPER_JUDGE_EXPOSE_DAMAGE_MULT)} 易伤`,
+      regularPatterns: [
+        '扇形弹幕齐射（二阶强化为 9 矢双波）',
+        '墨判裁决环封位与召唤墨灵护卫',
+      ],
+      highLampVariantTitle: '二阶真招 · 朱笔勾决',
+      highLampVariantDetail: `${PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC}s 追踪定线后十字齐射阶梯速墨矢，随后在行者脚下延迟 ${PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC}s 引爆半径 ${PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS} 墨印；侧闪切出十字线并走离脚下印圈，趁收招破防窗口反击。`,
+      prepAdvice: `第 ${PAPER_JUDGE_NIGHT - 1} 夜夜市查看「战力估测条」，配齐基础筹/倍灯芯与 T2 兵刃即可稳压阶段。`,
+      accentColor: UI_THEME.lanternWarm,
+    }),
+    makeBoss({
+      id: THOUSAND_LANTERNS_ID,
+      name: THOUSAND_LANTERNS_NAME_ZH,
+      night: THOUSAND_LANTERNS_NIGHT,
+      phases: THOUSAND_LANTERNS_MAX_PHASES,
+      phaseThresholdsText: `${Math.round(THOUSAND_LANTERNS_PHASE2_HP_FRAC * 100)}% 血入二阶`,
+      baseMaxHp: THOUSAND_LANTERNS_MAX_HP,
+      singleHitCapFrac: THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+      killInkDrops: THOUSAND_LANTERNS_KILL_INK_DROPS,
+      exposeWindowText: highLampActive
+        ? `常规 ${THOUSAND_LANTERNS_EXPOSE_DURATION_SEC}s / 真招 ${THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC}s · ${formatMult(THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT)} 易伤`
+        : `${THOUSAND_LANTERNS_EXPOSE_DURATION_SEC}s · ${formatMult(THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT)} 易伤`,
+      regularPatterns: [
+        '四座环绕灯柱交叉光束与烬印灼区封位',
+        '二阶追加环幕齐射与灯笼鬼/纸鸢护卫',
+      ],
+      highLampVariantTitle: '二阶真招 · 走马轮灯',
+      highLampVariantDetail: `${THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC}s 预警后四灯柱连续 ${THOUSAND_LANTERNS_CAROUSEL_WAVES} 波旋扫齐射，随后四柱反转旋向并开 ${THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC}s 破防窗；顺柱旋向绕行，趁露绽瞬间倾泻乘算成牌。`,
+      prepAdvice: `第 ${THOUSAND_LANTERNS_NIGHT - 1} 夜夜市务必配齐「×倍率」灯芯并置于「+倍」右侧，借破防窗两轮成牌速压二阶。`,
+      accentColor: '#9A6BB8',
+    }),
+    makeBoss({
+      id: INK_SEA_LORD_ID,
+      name: INK_SEA_LORD_NAME_ZH,
+      night: INK_SEA_LORD_NIGHT,
+      phases: INK_SEA_LORD_MAX_PHASES,
+      phaseThresholdsText: `${Math.round(INK_SEA_LORD_PHASE2_HP_FRAC * 100)}% / ${Math.round(INK_SEA_LORD_PHASE3_HP_FRAC * 100)}% 三阶段`,
+      baseMaxHp: INK_SEA_LORD_MAX_HP,
+      singleHitCapFrac: INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
+      killInkDrops: INK_SEA_LORD_KILL_INK_DROPS,
+      exposeWindowText: highLampActive
+        ? `常规 ${INK_SEA_LORD_EXPOSE_DURATION_SEC}s (${formatMult(INK_SEA_LORD_EXPOSE_DAMAGE_MULT)}) / 真招 ${INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC}s (${formatMult(INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT)})`
+        : `${INK_SEA_LORD_EXPOSE_DURATION_SEC}s · ${formatMult(INK_SEA_LORD_EXPOSE_DAMAGE_MULT)} 易伤`,
+      regularPatterns: [
+        `墨海蚀岸逐阶缩圈（三阶安全框内缩 ${INK_SEA_LORD_INSET_P3}）`,
+        '深渊触须十字斩、墨潮涌区与二/三阶漩涡弹幕',
+      ],
+      highLampVariantTitle: '三阶真招 · 墨印裂界',
+      highLampVariantDetail: `${INK_SEAL_COLLAPSE_TELEGRAPH_SEC}s 预警交替判定内圈（半径 ${INK_SEAL_COLLAPSE_BOUNDARY_R}）或外环安全区并伴四隅缓速墨球，躲入安全区即可趁收招 ${INK_SEAL_COLLAPSE_EXPOSE_DURATION_SEC}s 的 ${formatMult(INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT)} 强化破防猛攻！`,
+      prepAdvice: `第 ${INK_SEA_LORD_NIGHT - 1} 夜夜市兼顾 3–4 次硬扛容错与摸牌周转，单发触及 ${Math.round(INK_SEA_LORD_SINGLE_HIT_CAP_FRAC * 100)}% 上限时靠高频成牌连打稳斩。`,
+      accentColor: '#52C4A8',
+    }),
+  ];
+
+  const shallowPct = Math.round(SHALLOW_INK_SPEED_MULT * 100);
+  const arenas: ArenaMapCodexEntry[] = ALL_ARENA_MAP_IDS.map((id) => {
+    const meta = ARENA_MAPS[id];
+    const isDefault = id === DEFAULT_ARENA_MAP_ID;
+    const pillarCount = meta.config.obstacles?.length ?? 0;
+    return {
+      id,
+      name: meta.nameZh,
+      subtitle: meta.subtitleZh,
+      dimensionsLabel: `${meta.config.width}×${meta.config.height}`,
+      tags: meta.tagsZh,
+      ruleSummary: isDefault
+        ? '四方无遮拦宣纸庭院，走位与弹幕轨迹完全直观透明；全部每日挑战均固定于本场公平竞速。'
+        : `宽画卷格局内置 ${pillarCount} 座八角雕石灯柱（顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）与南北曲水浅滩（地面涉水移速 ${shallowPct}%，冲刺、中央干爽石桥、浮空敌与首领不受限）。`,
+      tacticalTip: isDefault
+        ? '适合全流派大开大合绕圈风筝与大范围清场，无视地形阻隔。'
+        : '借石柱天然挡掉纸鸢/判官弹幕，绕中央石桥卡口极利阵图师布设三才墨阵。',
+      accentColor: isDefault ? UI_THEME.lanternWarm : '#52C4A8',
+      isDefault,
+    };
+  });
+
+  const clearerPct = Math.round((MIDGAME_CLEARER_MOVE_MULT - 1) * 100);
+  const mechanics: ArenaMilestoneMechanicEntry[] = [
+    {
+      id: 'night1_lantern',
+      name: '初夜指引纸灯',
+      nightsLabel: `第 1 夜（${NIGHT1_LANTERN_SPAWN_TIMES_SEC.map((s) => `${s}s`).join(' / ')}）`,
+      accentColor: UI_THEME.lanternWarm,
+      summary: '站圈蓄能或近距出成牌即可引爆清场冲击波、补摸 1 牌并额外掉落墨滴，助新手稳过首夜并充实首店启动资金。',
+    },
+    {
+      id: 'ink_wellspring',
+      name: '聚墨阵眼',
+      nightsLabel: `第 ${INK_WELLSPRING_NIGHTS.join('/')} 夜（${INK_WELLSPRING_SPAWN_TIME_SEC}s）`,
+      accentColor: '#52C4A8',
+      summary: '中后期里程碑夜刷出聚墨阵眼，蓄满或近距出成牌激活即炸散周遭墨灵并爆出丰厚墨滴补足构筑资金。',
+    },
+    {
+      id: 'midgame_dual_lanterns',
+      name: '中夜互斥双符灯',
+      nightsLabel: `第 ${MIDGAME_DUAL_LANTERN_NIGHTS.join('/')} 夜（${MIDGAME_DUAL_LANTERN_SPAWN_TIME_SEC}s）`,
+      accentColor: '#9A6BB8',
+      summary: `站圈或冲刺穿圈点亮（破军灯亦可近距出成牌），点一消一按需择一：「破军灯」施 ${formatMult(MIDGAME_BREAKER_VULN_MULT)} 破甲易伤、破盾并沉默反弹（首领免疫）；「清街灯」清弹幕减速、回满冲刺并享 ${MIDGAME_CLEARER_BUFF_SEC}s 移速/摸牌 +${clearerPct}%。`,
+    },
+  ];
+
+  return {
+    lampBand: safeBand,
+    previewLampTier: preset.previewLampTier,
+    lampBandTitle: preset.title,
+    lampBandSummary: summaryParts.join(' · '),
+    bossHpMult: hpMult,
+    bossDamageMult: dmgMult,
+    bossAttackRateMult: atkRateMult,
+    bossPhase3SpeedMult: p3SpeedMult,
+    highLampActive,
+    bosses,
+    arenas,
+    mechanics,
+    totalMajorEntries: bosses.length + arenas.length,
   };
 }

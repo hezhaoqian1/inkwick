@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  ARENA_MAPS,
+  INK_SEA_LORD_MAX_HP,
+  LAMP10_BOSS_HP_MULT,
+  LAMP7_BOSS_HP_MULT,
+  PAPER_JUDGE_MAX_HP,
+  SHALLOW_INK_SPEED_MULT,
+  THOUSAND_LANTERNS_MAX_HP,
+} from '../../src/sim/combat';
 import { HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
 import { INITIAL_UNLOCKED_WICKS } from '../../src/sim/meta';
 import {
@@ -10,6 +19,7 @@ import {
 } from '../../src/ui/CodexModalUI';
 import {
   buildAchievementCodex,
+  buildBossAndArenaCodex,
   buildElementAndFusionCodex,
   buildHandCodexEntries,
   buildNightMarketCodex,
@@ -86,17 +96,25 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(codex.dualSectRuleSummary).toContain('最多同时装备 2 个');
   });
 
-  it('filters all 43 wicks by pool (all/m1/dual), sect (including dual secondarySect), keyword, and unlock set', () => {
+  it('filters all 43 wicks by pool (all/m1/dual/exclusive), sect (including dual secondarySect), keyword, and unlock set', () => {
     const allRes = filterWickCodexEntries();
     expect(allRes.entries).toHaveLength(43);
     expect(allRes.m1Count).toBe(10);
     expect(allRes.dualCount).toBe(6);
+    expect(allRes.exclusiveCount).toBe(3);
 
     const m1Res = filterWickCodexEntries({ pool: 'm1' });
     expect(m1Res.entries).toHaveLength(10);
 
     const dualRes = filterWickCodexEntries({ pool: 'dual' });
     expect(dualRes.entries).toHaveLength(6);
+
+    const exclusiveRes = filterWickCodexEntries({ pool: 'exclusive' });
+    expect(exclusiveRes.entries.map((e) => e.wick.id)).toEqual([
+      'wick_array_stake',
+      'wick_trigram_core',
+      'wick_bagua_lantern',
+    ]);
 
     // 筛选霜门时应包含主属霜门(8) + 副属霜门的「并蒂·冰火盏」(1) = 9
     const frostRes = filterWickCodexEntries({ sect: 'frost' });
@@ -546,7 +564,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(handsBanner.textContent).not.toMatch(/\b(breaker|clearer|armorBreak|high_card)\b/);
     expect(handsBanner.textContent).not.toContain('16 墨三选一');
 
-    // 3. 校验 6 个标签页完整渲染（含 Tab #6 成就与卷宗）
+    // 3. 校验 7 个标签页完整渲染（含 Tab #6 首领与斗场、Tab #7 成就与卷宗）
     const tabsContainer = root.findByClass('iw-codex-tabs')!;
     const tabButtons = tabsContainer.findAll((el) => el.tagName === 'BUTTON');
     expect(tabButtons.map((b) => b.textContent)).toEqual([
@@ -555,11 +573,19 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '门派 2/3/5 与蜡封',
       '灯芯图鉴 (43)',
       '夜市图鉴 (51)',
+      '首领与斗场 (5)',
       '成就与卷宗 (15)',
     ]);
 
-    // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标与阵图师专属标签
+    // 4. 校验 Tab #4 灯芯图鉴渲染 synergyTag 徽标、阵图师专属标签与「行者专属 (3)」筛选胶囊（且去除 M1 内部里程碑术语）
     codexUI.setTab('wicks');
+    const poolButtons = root.findAll((el) => el.tagName === 'BUTTON' && Boolean(el.dataset.wickPool));
+    expect(poolButtons.map((b) => b.textContent)).toEqual([
+      '全部 (43)',
+      '初阶常驻 (10)',
+      '专属并蒂 (6)',
+      '行者专属 (3)',
+    ]);
     const wickSynergyPills = root.findAll((el) => el.classList.contains('iw-codex-synergy-pill'));
     expect(wickSynergyPills).toHaveLength(43);
     expect(wickSynergyPills.some((p) => p.textContent === '全场85折')).toBe(true);
@@ -568,6 +594,17 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(
       root.findAll((el) => el.classList.contains('iw-tip-pill') && el.textContent === '阵图师专属'),
     ).toHaveLength(3);
+
+    const exclusivePoolBtn = poolButtons.find((b) => b.dataset.wickPool === 'exclusive')!;
+    exclusivePoolBtn.dispatch('click');
+    const filteredWickCards = root.findAll((el) => el.classList.contains('iw-codex-wick-card'));
+    expect(filteredWickCards).toHaveLength(3);
+    const filteredWickText = filteredWickCards.map((c) => c.collectText()).join(' ');
+    expect(filteredWickText).toContain('落子灯');
+    expect(filteredWickText).toContain('三才阵芯');
+    expect(filteredWickText).toContain('八卦走马灯');
+    // 复原至全部池以免干扰后续测试
+    root.findAll((el) => el.tagName === 'BUTTON' && el.dataset.wickPool === 'all')[0]!.dispatch('click');
 
     // 5. 切入 Tab #5 「夜市图鉴 (51)」
     codexUI.open('market');
@@ -658,7 +695,46 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '未找到匹配的夜市商品，请调整筛选条件。',
     );
 
-    // 9. 切入 Tab #6 「成就与卷宗 (15)」：验证未传入存档时优雅展示全部 15 项，传入存档后渲染进度条、生涯卷宗、7 行者灯阶与不丢焦搜索
+    // 8.5 切入 Tab #6 「首领与斗场 (5)」：验证三首领 + 双斗场 + 三符灯渲染及灯阶 1–6 / 7–9 / 10 实时血量与变招切换
+    codexUI.open('bosses_arenas');
+    expect(root.findAll((el) => el.classList.contains('iw-codex-boss-card'))).toHaveLength(3);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-arena-card'))).toHaveLength(2);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-mech-card'))).toHaveLength(3);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-boss-variant') && el.classList.contains('is-active'))).toHaveLength(0);
+    expect(root.findByClass('iw-codex-body')!.collectText()).toContain(
+      PAPER_JUDGE_MAX_HP.toLocaleString('en-US'),
+    );
+
+    // 点击「灯阶 7–9 · 高灯变招」
+    const highLampBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.bossLampBand === 'high_lamp',
+    )[0]!;
+    highLampBtn.dispatch('click');
+    expect(
+      root.findAll((el) => el.classList.contains('iw-codex-boss-variant') && el.classList.contains('is-active')),
+    ).toHaveLength(3);
+    const highLampText = root.findByClass('iw-codex-body')!.collectText();
+    expect(highLampText).toContain(Math.round(PAPER_JUDGE_MAX_HP * LAMP7_BOSS_HP_MULT).toLocaleString('en-US'));
+    expect(highLampText).toContain(Math.round(THOUSAND_LANTERNS_MAX_HP * LAMP7_BOSS_HP_MULT).toLocaleString('en-US'));
+    expect(highLampText).toContain(Math.round(INK_SEA_LORD_MAX_HP * LAMP7_BOSS_HP_MULT).toLocaleString('en-US'));
+    expect(highLampText).toContain('朱笔勾决');
+    expect(highLampText).toContain('走马轮灯');
+    expect(highLampText).toContain('墨印裂界');
+    expect(highLampText).toContain('曲水墨庭');
+    expect(highLampText).not.toMatch(
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|undefined|null|NaN)\b/i,
+    );
+
+    // 点击「灯阶 10 · 墨海永夜」
+    const eternalBtn = root.findAll(
+      (el) => el.tagName === 'BUTTON' && el.dataset.bossLampBand === 'eternal_night',
+    )[0]!;
+    eternalBtn.dispatch('click');
+    const eternalText = root.findByClass('iw-codex-body')!.collectText();
+    expect(eternalText).toContain(Math.round(INK_SEA_LORD_MAX_HP * LAMP10_BOSS_HP_MULT).toLocaleString('en-US'));
+    expect(eternalText).toContain('三阶吞噬 +25%');
+
+    // 9. 切入 Tab #7 「成就与卷宗 (15)」：验证未传入存档时优雅展示全部 15 项，传入存档后渲染进度条、生涯卷宗、7 行者灯阶与不丢焦搜索
     codexUI.open('achievements');
     expect(root.findByClass('iw-codex-ach-count')!.textContent).toBe('显示 15 / 15 项');
     expect(root.findAll((el) => el.classList.contains('iw-codex-ach-card'))).toHaveLength(15);
@@ -849,5 +925,88 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(pairEntry.description).toContain('「反弹」精英');
     expect(pairEntry.description).toContain('3.5 秒');
     expect(pairEntry.description).not.toMatch(/\b(high_card|pair|reflecting)\b/i);
+  });
+
+  it('builds Boss & Arena Codex from single-source combat constants across Lamp 1–6 / 7–9 / 10 bands with zero English enum leaks', () => {
+    const std = buildBossAndArenaCodex('standard');
+    const high = buildBossAndArenaCodex('high_lamp');
+    const eternal = buildBossAndArenaCodex('eternal_night');
+
+    expect(std.totalMajorEntries).toBe(5);
+    expect(std.highLampActive).toBe(false);
+    expect(std.bossHpMult).toBe(1);
+    expect(std.bosses.map((b) => b.scaledMaxHp)).toEqual([
+      PAPER_JUDGE_MAX_HP,
+      THOUSAND_LANTERNS_MAX_HP,
+      INK_SEA_LORD_MAX_HP,
+    ]);
+    expect(std.bosses.map((b) => b.singleCastCapDamage)).toEqual([
+      Math.max(1, Math.floor(PAPER_JUDGE_MAX_HP * 0.35)),
+      Math.max(1, Math.floor(THOUSAND_LANTERNS_MAX_HP * 0.35)),
+      Math.max(1, Math.floor(INK_SEA_LORD_MAX_HP * 0.35)),
+    ]);
+
+    expect(high.highLampActive).toBe(true);
+    expect(high.bossHpMult).toBe(LAMP7_BOSS_HP_MULT);
+    expect(high.bossDamageMult).toBe(1.2);
+    expect(high.bossAttackRateMult).toBe(1.15);
+    expect(high.bosses.every((b) => b.highLampActive)).toBe(true);
+    expect(high.bosses.map((b) => b.scaledMaxHp)).toEqual([
+      Math.round(PAPER_JUDGE_MAX_HP * LAMP7_BOSS_HP_MULT),
+      Math.round(THOUSAND_LANTERNS_MAX_HP * LAMP7_BOSS_HP_MULT),
+      Math.round(INK_SEA_LORD_MAX_HP * LAMP7_BOSS_HP_MULT),
+    ]);
+
+    expect(eternal.highLampActive).toBe(true);
+    expect(eternal.bossHpMult).toBe(LAMP10_BOSS_HP_MULT);
+    expect(eternal.bossDamageMult).toBe(1.35);
+    expect(eternal.bossPhase3SpeedMult).toBe(1.25);
+    // 严格对齐 CombatSim/bosses.ts Math.floor(maxHp * 0.35)：灯阶 10 纸面判官 20,925 × 0.35 = 7,323.75 -> 7,323
+    expect(eternal.bosses[0]!.scaledMaxHp).toBe(20_925);
+    expect(eternal.bosses[0]!.singleCastCapDamage).toBe(7_323);
+    expect(eternal.bosses[2]!.scaledMaxHp).toBe(
+      Math.round(INK_SEA_LORD_MAX_HP * LAMP10_BOSS_HP_MULT),
+    );
+    // 精准核验实机机制措辞（纸面判官脚下迟爆、千灯阁四柱反转、初夜纸灯无冲刺穿圈）
+    expect(high.bosses[0]!.highLampVariantDetail).toContain('行者脚下');
+    expect(high.bosses[1]!.highLampVariantDetail).toContain('反转旋向');
+    expect(high.bosses[2]!.highLampVariantDetail).toContain('躲入安全区');
+    expect(std.mechanics[0]!.summary).toContain('近距出成牌');
+    expect(std.mechanics[0]!.summary).not.toContain('冲刺穿圈');
+    expect(std.mechanics[2]!.summary).toContain('冲刺穿圈');
+
+    // 双斗场地形单源校验
+    expect(std.arenas).toHaveLength(2);
+    const wp = std.arenas.find((a) => a.id === 'winding_pavilion')!;
+    expect(wp.name).toBe(ARENA_MAPS.winding_pavilion.nameZh);
+    expect(wp.dimensionsLabel).toBe(
+      `${ARENA_MAPS.winding_pavilion.config.width}×${ARENA_MAPS.winding_pavilion.config.height}`,
+    );
+    expect(wp.ruleSummary).toContain(`${Math.round(SHALLOW_INK_SPEED_MULT * 100)}%`);
+    expect(std.mechanics).toHaveLength(3);
+
+    // 严守 §7：CSS 零 vw/vh、零红橙边框与零英文枚举泄漏
+    expect(INKWICK_CODEX_CSS).not.toMatch(/\d+(vw|vh)\b/i);
+    expect(INKWICK_CODEX_CSS).not.toMatch(/#(?:C8412D|E03A2E|FF3322)/i);
+    const allVisible = [
+      std.lampBandTitle,
+      std.lampBandSummary,
+      high.lampBandSummary,
+      eternal.lampBandSummary,
+      ...eternal.bosses.flatMap((b) => [
+        b.name,
+        b.phaseThresholdsText,
+        b.exposeWindowText,
+        ...b.regularPatterns,
+        b.highLampVariantTitle,
+        b.highLampVariantDetail,
+        b.prepAdvice,
+      ]),
+      ...std.arenas.flatMap((a) => [a.name, a.subtitle, a.ruleSummary, a.tacticalTip, ...a.tags]),
+      ...std.mechanics.flatMap((m) => [m.name, m.nightsLabel, m.summary]),
+    ].join(' ');
+    expect(allVisible).not.toMatch(
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|undefined|null|NaN)\b/i,
+    );
   });
 });

@@ -3,8 +3,15 @@ import { WICKS_BY_ID } from '../../src/data';
 import { SeededRng } from '../../src/sim/core/rng';
 import { createDefaultMetaSave, createRunSessionSetup } from '../../src/sim/meta';
 import {
+  buyApplyWaxSeal,
+  buyDuplicateCard,
+  buyDyeCardElement,
+  buyIncinerateCard,
+  buyTuneCardRank,
   createInitialShopPlayer,
   openNightShop,
+  pickCardFromPack,
+  pickManualFromPack,
   rerollShop,
   syncShopPriceMult,
   type ShopPlayerSnapshot,
@@ -13,6 +20,7 @@ import {
 import { ShopUI } from '../../src/ui/ShopUI';
 import {
   estimateBossEveReadiness,
+  formatBossEvePackImpactBadge,
   formatShopLampTierPill,
   previewBossEveReadinessAction,
 } from '../../src/ui/shopViewModel';
@@ -888,5 +896,423 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     expect(buyFurnace.tierDelta).toBe(-1);
     expect(buyFurnace.tone).toBe('downgrade');
     expect(buyFurnace.badgeText).toBe('胜算充裕 → 可堪一战');
+  });
+
+  it('开包（秘籍卷轴 / 符牌包）与牌组服务（焚化 / 封蜡 / 染墨 / 调点 / 拓印）投影与实际执行 100% 比特级一致且严守上下限', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 260);
+    // 保留 10 张烬牌供后续焚化校验，其余转为霜牌并预升同元素至 Lv.3 确保同元素为主力牌型
+    const frostDeck = base.deck.map((c, idx) => ({
+      ...c,
+      element: idx >= 10 && idx < 34 ? ('frost' as const) : c.element,
+    }));
+    const player: ShopPlayerSnapshot = {
+      ...base,
+      deck: frostDeck,
+      manualLevels: {
+        ...base.manualLevels,
+        flush: 3,
+      },
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [{ id: 'talisman_dart', tier: 2, cooldownRemaining: 0 }],
+    };
+
+    const rng = new SeededRng('pack-deck-parity');
+    // 选第 13 夜（千灯阁，单发 35% 上限 39,200）验证正常成长区间的开包/牌组服务精确增减与 100% 比特级一致
+    const baseShop = openNightShop(13, player, [], rng, { lampTier: 7, bossHpMult: 1.4 });
+
+    // 1. 秘籍卷轴（pick_manual）预览 vs pickManualFromPack 实际结果 100% 精确一致
+    const manualShop: ShopState = {
+      ...baseShop,
+      pendingManualPack: {
+        slotIndex: 7,
+        packId: 'manual_double_scroll',
+        packName: '双卷秘籍',
+        packTag: '同卷 +2 级',
+        remainingPicks: 1,
+        levelsPerPick: 2,
+        choices: ['flush', 'five_of_a_kind', 'pair'],
+      },
+    };
+    const manualPreview = previewBossEveReadinessAction(manualShop, player, {
+      kind: 'pick_manual',
+      handType: 'flush',
+      levelsPerPick: 2,
+    })!;
+    expect(manualPreview.tone).toBe('upgrade');
+    expect(manualPreview.spellDamageDelta).toBeGreaterThan(0);
+    const manualApplied = pickManualFromPack(manualShop, player, 0);
+    expect(manualApplied.ok).toBe(true);
+    const manualActualAfter = estimateBossEveReadiness(manualApplied.state, manualApplied.player)!;
+    expect(manualPreview.after).toEqual(manualActualAfter);
+
+    const manualBadge = formatBossEvePackImpactBadge(manualPreview, { compact: false })!;
+    expect(manualBadge.tone).toBe('upgrade');
+    expect(manualBadge.text).toContain('对首领');
+    expect(manualBadge.title).toContain('预览研习「同元素」+2 级');
+
+    // 未命中主力牌型（如当前无 5 同点时的五条）给出温和中性徽标，不误报收益
+    const offBuildManual = previewBossEveReadinessAction(manualShop, player, {
+      kind: 'pick_manual',
+      handType: 'five_of_a_kind',
+      levelsPerPick: 2,
+    })!;
+    expect(offBuildManual.tone).toBe('neutral');
+    expect(formatBossEvePackImpactBadge(offBuildManual)!.text).toContain('非主力牌型');
+
+    // 已触及第 6 夜首领 35% 单发硬上限时，秘籍提示「已触 35% 上限」而不误报「非主力牌型」
+    const n6CappedPlayer: ShopPlayerSnapshot = {
+      ...player,
+      deck: player.deck.map((c) => ({ ...c, element: 'frost' as const })),
+      stats: { ...player.stats, damagePct: 2.2 },
+    };
+    const n6CappedShop = openNightShop(6, n6CappedPlayer, [], new SeededRng('n6-cap'), {
+      lampTier: 1,
+    });
+    const cappedManual = previewBossEveReadinessAction(n6CappedShop, n6CappedPlayer, {
+      kind: 'pick_manual',
+      handType: 'flush',
+      levelsPerPick: 2,
+    })!;
+    expect(cappedManual.before.typicalSpellDamage).toBeGreaterThanOrEqual(
+      Math.round(cappedManual.before.bossSingleCastCap * 0.98),
+    );
+    expect(formatBossEvePackImpactBadge(cappedManual)!.text).toContain('35% 上限');
+    expect(cappedManual.detailText).toContain('35% 扣血上限');
+
+    // 2. 符牌包（pick_card）预览 vs pickCardFromPack 实际结果 100% 比特级一致
+    const packCard = {
+      id: 'pack_n6_frost_cinnabar_10',
+      element: 'frost' as const,
+      rank: 10,
+      seal: 'cinnabar' as const,
+    };
+    const cardPackShop: ShopState = {
+      ...baseShop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        packId: 'pack_wax_sealed',
+        packName: '蜡封珍匣',
+        packTag: '全封蜡',
+        remainingPicks: 1,
+        choices: [
+          packCard,
+          { id: 'pack_n6_ember_1', element: 'ember', rank: 1, seal: 'none' },
+          { id: 'pack_n6_thunder_2', element: 'thunder', rank: 2, seal: 'none' },
+        ],
+      },
+    };
+    const cardPreview = previewBossEveReadinessAction(cardPackShop, player, {
+      kind: 'pick_card',
+      card: packCard,
+    })!;
+    const cardApplied = pickCardFromPack(cardPackShop, player, 0);
+    expect(cardApplied.ok).toBe(true);
+    const cardActualAfter = estimateBossEveReadiness(cardApplied.state, cardApplied.player)!;
+    expect(cardPreview.after).toEqual(cardActualAfter);
+
+    const compactCardBadge = formatBossEvePackImpactBadge(cardPreview, { compact: true })!;
+    expect(compactCardBadge.text).toContain('首领');
+
+    // 3. 中栏牌组服务（焚化 / 封蜡 / 拓印）预览 vs 真实 shopEngine 执行 100% 比特级一致
+    const targetEmberCard = player.deck.find((c) => c.element === 'ember')!;
+    const incinPreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'incinerate',
+      cardId: targetEmberCard.id,
+      price: 15,
+    })!;
+    const incinApplied = buyIncinerateCard(baseShop, player, targetEmberCard.id);
+    expect(incinApplied.ok).toBe(true);
+    expect(incinPreview.after).toEqual(
+      estimateBossEveReadiness(incinApplied.state, incinApplied.player)!,
+    );
+
+    const targetFrostCard = player.deck.find((c) => c.element === 'frost' && c.seal === 'none')!;
+    const sealPreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'apply_seal',
+      cardId: targetFrostCard.id,
+      price: 25,
+      targetSeal: 'cinnabar',
+    })!;
+    const sealApplied = buyApplyWaxSeal(baseShop, player, targetFrostCard.id, 'cinnabar');
+    expect(sealApplied.ok).toBe(true);
+    expect(sealPreview.after).toEqual(
+      estimateBossEveReadiness(sealApplied.state, sealApplied.player)!,
+    );
+
+    const dupPreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'duplicate',
+      cardId: targetFrostCard.id,
+      price: 24,
+    })!;
+    const dupApplied = buyDuplicateCard(baseShop, player, targetFrostCard.id, new SeededRng('dup'));
+    expect(dupApplied.ok).toBe(true);
+    expect(dupPreview.after).toEqual(
+      estimateBossEveReadiness(dupApplied.state, dupApplied.player)!,
+    );
+
+    // 补全染墨（dye）与调点（tune_up / tune_down）100% 比特级一致
+    const dyePreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'dye',
+      cardId: targetEmberCard.id,
+      price: 12,
+      targetElement: 'frost',
+    })!;
+    const dyeApplied = buyDyeCardElement(baseShop, player, targetEmberCard.id, 'frost');
+    expect(dyeApplied.ok).toBe(true);
+    expect(dyePreview.after).toEqual(
+      estimateBossEveReadiness(dyeApplied.state, dyeApplied.player)!,
+    );
+
+    const tunableCard = player.deck.find((c) => c.element === 'frost' && c.rank === 5)!;
+    const tuneUpPreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'tune_up',
+      cardId: tunableCard.id,
+      price: 10,
+    })!;
+    const tuneUpApplied = buyTuneCardRank(baseShop, player, tunableCard.id, 1);
+    expect(tuneUpApplied.ok).toBe(true);
+    expect(tuneUpPreview.after).toEqual(
+      estimateBossEveReadiness(tuneUpApplied.state, tuneUpApplied.player)!,
+    );
+
+    const tuneDownPreview = previewBossEveReadinessAction(baseShop, player, {
+      kind: 'deck_service',
+      mode: 'tune_down',
+      cardId: tunableCard.id,
+      price: 10,
+    })!;
+    const tuneDownApplied = buyTuneCardRank(baseShop, player, tunableCard.id, -1);
+    expect(tuneDownApplied.ok).toBe(true);
+    expect(tuneDownPreview.after).toEqual(
+      estimateBossEveReadiness(tuneDownApplied.state, tuneDownApplied.player)!,
+    );
+
+    // R1 回归：ID 冲突场景（符牌包卡片 ID 已存在于牌组中）后缀从 _1 起步对齐 shopEngine，100% 比特级一致
+    const collidingCard = {
+      id: player.deck[0]!.id,
+      element: 'frost' as const,
+      rank: 9,
+      seal: 'cinnabar' as const,
+    };
+    const collidingPackShop: ShopState = {
+      ...baseShop,
+      pendingCardPack: {
+        sourceSlotIndex: 6,
+        packId: 'pack_wax_sealed',
+        remainingPicks: 1,
+        choices: [collidingCard],
+      },
+    };
+    const collidingPreview = previewBossEveReadinessAction(collidingPackShop, player, {
+      kind: 'pick_card',
+      card: collidingCard,
+    })!;
+    const collidingApplied = pickCardFromPack(collidingPackShop, player, 0);
+    expect(collidingApplied.ok).toBe(true);
+    expect(collidingPreview.after).toEqual(
+      estimateBossEveReadiness(collidingApplied.state, collidingApplied.player)!,
+    );
+
+    // R1 回归：当夜服务次数用尽（incinerate/dye/tune/duplicate）与灯阶 8+ minDeckSize=18 隐式守卫均严格返回 null
+    expect(
+      previewBossEveReadinessAction(
+        { ...baseShop, incinerateCountThisNight: 1 },
+        player,
+        { kind: 'deck_service', mode: 'incinerate', cardId: targetEmberCard.id },
+      ),
+    ).toBeNull();
+    expect(
+      previewBossEveReadinessAction(
+        { ...baseShop, dyeCountThisNight: 1 },
+        player,
+        { kind: 'deck_service', mode: 'dye', cardId: targetEmberCard.id, targetElement: 'frost' },
+      ),
+    ).toBeNull();
+    expect(
+      previewBossEveReadinessAction(
+        { ...baseShop, tuneCountThisNight: 1 },
+        player,
+        { kind: 'deck_service', mode: 'tune_up', cardId: tunableCard.id },
+      ),
+    ).toBeNull();
+    expect(
+      previewBossEveReadinessAction(
+        { ...baseShop, duplicateCountThisNight: 1 },
+        player,
+        { kind: 'deck_service', mode: 'duplicate', cardId: targetFrostCard.id },
+      ),
+    ).toBeNull();
+
+    // 边界防御：灯阶 8 未显式传 minDeckSize 时仍自动按 18 张下限守卫；已具同蜡封/同元素返回 null
+    const minDeckPlayer: ShopPlayerSnapshot = {
+      ...player,
+      deck: player.deck.slice(0, 18),
+    };
+    expect(
+      previewBossEveReadinessAction(
+        { night: 13, lampTier: 8 },
+        minDeckPlayer,
+        { kind: 'deck_service', mode: 'incinerate', cardId: minDeckPlayer.deck[0]!.id },
+      ),
+    ).toBeNull();
+    expect(
+      previewBossEveReadinessAction(baseShop, player, {
+        kind: 'deck_service',
+        mode: 'dye',
+        cardId: targetFrostCard.id,
+        targetElement: 'frost',
+      }),
+    ).toBeNull();
+
+    // P2 回归：bossSingleCastCap 与 CombatSim Math.floor 全局统一（灯阶 10 纸面判官 20,925 × 0.35 = 7,323）
+    const n6L10CapCheck = estimateBossEveReadiness({ night: 6, lampTier: 10 }, player)!;
+    expect(n6L10CapCheck.bossMaxHp).toBe(20_925);
+    expect(n6L10CapCheck.bossSingleCastCap).toBe(7_323);
+  });
+
+  it('ShopUI 在 Boss 前夜开包弹窗内联展示对首领收益与顶栏联动、常规夜隐藏，且中栏牌组服务悬停即时刷新战力条', () => {
+    const doc = new MockDomDoc();
+    const root = new MockDomEl(doc, 'div');
+    const shopUI = new ShopUI();
+    shopUI.mount(root as unknown as HTMLElement);
+
+    try {
+      const styleCss = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(styleCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(styleCss).toContain('.iw-pack-boss-context');
+      expect(styleCss).toContain('.iw-pack-boss-impact');
+      expect(styleCss).toContain('.iw-manual-boss-impact');
+
+      const base = createInitialShopPlayer('frost_wanderer', 240);
+      const player: ShopPlayerSnapshot = {
+        ...base,
+        deck: base.deck.map((c, i) => ({
+          ...c,
+          element: i < 24 ? ('frost' as const) : c.element,
+        })),
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+        weapons: [{ id: 'talisman_dart', tier: 2, cooldownRemaining: 0 }],
+      };
+      const rng = new SeededRng('pack-modal-ui');
+
+      // 1. 常规夜（第 5 夜）开秘籍包 -> 不渲染任何 Boss 前夜开包徽标或顶栏
+      const n5ManualShop: ShopState = {
+        ...openNightShop(5, player, [], rng, { lampTier: 7, bossHpMult: 1.4 }),
+        pendingManualPack: {
+          slotIndex: 7,
+          packId: 'manual_standard',
+          packName: '残页秘籍',
+          remainingPicks: 1,
+          levelsPerPick: 1,
+          choices: ['flush', 'pair', 'straight'],
+        },
+      };
+      shopUI.update(n5ManualShop, player, { showFirstShopGuide: false });
+      expect(root.findByClass('iw-pack-boss-context')).toBeNull();
+      expect(root.findAll((e) => e.classList.contains('iw-manual-boss-impact'))).toHaveLength(0);
+
+      // 2. Boss 前夜（第 13 夜 · 灯阶 7）开秘籍卷轴 -> 渲染首领上下文栏 + 3 个内联对首领收益徽标，悬停实时切换弹窗上下文与顶栏
+      const n13ManualShop: ShopState = {
+        ...openNightShop(13, player, [], rng, { lampTier: 7, bossHpMult: 1.4 }),
+        pendingManualPack: {
+          slotIndex: 7,
+          packId: 'manual_double_scroll',
+          packName: '双卷秘籍',
+          packTag: '同卷 +2 级',
+          remainingPicks: 1,
+          levelsPerPick: 2,
+          choices: ['flush', 'five_of_a_kind', 'pair'],
+        },
+      };
+      shopUI.update(n13ManualShop, player, { showFirstShopGuide: false });
+      const ctxBar = root.findByClass('iw-pack-boss-context')!;
+      expect(ctxBar).not.toBeNull();
+      const baseCtxText = ctxBar.textContent;
+      expect(baseCtxText).toContain('千灯阁');
+
+      const manualImpactBadges = root.findAll((e) => e.classList.contains('iw-manual-boss-impact'));
+      expect(manualImpactBadges).toHaveLength(3);
+      expect(manualImpactBadges[0]!.dataset.bossImpactTone).toBe('upgrade');
+      expect(manualImpactBadges[1]!.dataset.bossImpactTone).toBe('neutral');
+
+      // 悬停第一张「同元素」秘籍卡 -> 弹窗上下文栏与背后战力条同步切为「开包预览」
+      const manualCards = root.findAll((e) => e.classList.contains('iw-manual-scroll-card'));
+      manualCards[0]!.dispatch('mouseenter');
+      expect(ctxBar.classList.contains('is-preview-upgrade')).toBe(true);
+      expect(ctxBar.textContent).toContain('预览研习「同元素」+2 级');
+      const strip = root.findByClass('iw-boss-readiness-strip')!;
+      expect(strip.collectAllText()).toContain('开包预览');
+      manualCards[0]!.dispatch('mouseleave');
+      expect(ctxBar.textContent).toBe(baseCtxText);
+
+      // 3. Boss 前夜符牌包弹窗 -> 渲染 3 个紧凑对首领徽标且零英文枚举泄漏
+      const n13CardShop: ShopState = {
+        ...openNightShop(13, player, [], rng, { lampTier: 7, bossHpMult: 1.4 }),
+        pendingCardPack: {
+          sourceSlotIndex: 6,
+          packId: 'pack_wax_sealed',
+          packName: '蜡封珍匣',
+          packTag: '全封蜡',
+          remainingPicks: 1,
+          choices: [
+            { id: 'c_p1', element: 'frost', rank: 10, seal: 'cinnabar' },
+            { id: 'c_p2', element: 'ember', rank: 1, seal: 'gold_wax' },
+            { id: 'c_p3', element: 'frost', rank: 8, seal: 'glaze' },
+          ],
+        },
+      };
+      shopUI.update(n13CardShop, player, { showFirstShopGuide: false });
+      const cardImpacts = root.findAll((e) => e.classList.contains('iw-pack-boss-impact'));
+      expect(cardImpacts).toHaveLength(3);
+      const allPackModalText = root.findByClass('iw-pack-modal')!.collectAllText();
+      expect(allPackModalText).not.toMatch(
+        /\b(pick_manual|pick_card|deck_service|upgrade|downgrade|neutral|abundant|viable|tight|underpowered|undefined|null|NaN)\b/i,
+      );
+
+      // 4. Boss 前夜中栏点击「朱砂」封蜡按钮并悬停合格牌 -> 战力条切为「牌组预览」并显示「预览朱砂封蜡」
+      const n13BrowseShop = openNightShop(13, player, [], rng, { lampTier: 7, bossHpMult: 1.4 });
+      shopUI.update(n13BrowseShop, player, { showFirstShopGuide: false });
+      const cinnabarBtn = root
+        .findAll((e) => e.tagName === 'BUTTON')
+        .find((e) => e.collectAllText().includes('朱砂'))!;
+      cinnabarBtn.dispatch('click');
+      const eligibleDeckCard = root.findAll(
+        (e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-selectable'),
+      )[0]!;
+      eligibleDeckCard.dispatch('mouseenter');
+      const stripAfterHover = root.findByClass('iw-boss-readiness-strip')!;
+      expect(stripAfterHover.classList.contains('is-preview-active')).toBe(true);
+      expect(stripAfterHover.collectAllText()).toContain('牌组预览');
+      expect(stripAfterHover.collectAllText()).toContain('朱砂封蜡');
+      // 严禁出现前后舍入碰撞（如 "~2万 → ~2万"）
+      expect(stripAfterHover.collectAllText()).not.toMatch(/~(\d+(?:\.\d+)?万)\s*→\s*~\1/);
+      eligibleDeckCard.dispatch('mouseleave');
+      expect(stripAfterHover.classList.contains('is-preview-active')).toBe(false);
+
+      // R1 回归：键盘 focusin 激活「牌组预览」后直接点「取消」（不补发 focusout），renderDeckCol 必须立即清零顶栏预览态
+      eligibleDeckCard.dispatch('focusin');
+      expect(stripAfterHover.classList.contains('is-preview-active')).toBe(true);
+      expect(stripAfterHover.collectAllText()).toContain('牌组预览');
+      const cancelBtn = root
+        .findAll((e) => e.tagName === 'BUTTON')
+        .find((e) => e.textContent === '取消')!;
+      cancelBtn.dispatch('click');
+      expect(stripAfterHover.classList.contains('is-preview-active')).toBe(false);
+    } finally {
+      shopUI.destroy();
+    }
   });
 });
