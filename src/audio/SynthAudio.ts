@@ -3886,78 +3886,112 @@ export class SynthAudio {
 
   /**
    * Triumphant dawn temple-bell & ascending D-pentatonic chime chord (破晓长明钟磬)
-   * when Night 20 Ink Sea Lord is vanquished.
+   * spanning the full 1.5s receding-tide victory climax when Night 20 Ink Sea Lord falls.
    */
   playInkSeaVictoryChime(): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
     if (now - this.lastInkSeaVictoryAt < 0.8) return;
-    this.reserveVoice(now, 1.35, true, true);
+    this.reserveVoice(now, 1.6, true, true);
     this.lastInkSeaVictoryAt = now;
 
-    // 0. Abyssal ink-seal shatter sub-drop + clearing crash at t=0
+    // 0. Abyssal ink-seal shatter sub-drop + sweeping clearing crash at t=0
     const shatterSub = ctx.createOscillator();
     shatterSub.type = 'triangle';
-    shatterSub.frequency.setValueAtTime(98, now);
-    shatterSub.frequency.exponentialRampToValueAtTime(30, now + 0.34);
+    shatterSub.frequency.setValueAtTime(110, now);
+    shatterSub.frequency.exponentialRampToValueAtTime(28, now + 0.42);
     const shatterSubG = ctx.createGain();
     shatterSubG.gain.setValueAtTime(0.0001, now);
-    shatterSubG.gain.linearRampToValueAtTime(0.28, now + 0.01);
-    shatterSubG.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    shatterSubG.gain.linearRampToValueAtTime(0.32, now + 0.01);
+    shatterSubG.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
     shatterSub.connect(shatterSubG);
     shatterSubG.connect(this.masterGain);
     shatterSub.start(now);
-    shatterSub.stop(now + 0.38);
+    shatterSub.stop(now + 0.46);
 
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.Q.setValueAtTime(1.6, now);
-      bp.frequency.setValueAtTime(1450, now);
-      bp.frequency.exponentialRampToValueAtTime(280, now + 0.32);
+      bp.Q.setValueAtTime(1.5, now);
+      bp.frequency.setValueAtTime(1600, now);
+      bp.frequency.exponentialRampToValueAtTime(240, now + 0.38);
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.0001, now);
-      ng.gain.linearRampToValueAtTime(0.2, now + 0.012);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      ng.gain.linearRampToValueAtTime(0.22, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
       src.connect(bp);
       bp.connect(ng);
       ng.connect(this.masterGain);
-      src.start(now, 0.04, 0.36);
-      src.stop(now + 0.38);
+      src.start(now, 0.04, 0.42);
+      src.stop(now + 0.44);
     }
 
-    // 1. Warm clearing bronze bell fundamental (D3 -> D4)
-    const bell = ctx.createOscillator();
-    bell.type = 'triangle';
-    bell.frequency.setValueAtTime(146.83, now + 0.025);
-    bell.frequency.exponentialRampToValueAtTime(145.5, now + 1.18);
-    const bellG = ctx.createGain();
-    bellG.gain.setValueAtTime(0.0001, now + 0.025);
-    bellG.gain.linearRampToValueAtTime(0.21, now + 0.045);
-    bellG.gain.exponentialRampToValueAtTime(0.0001, now + 1.24);
-    bell.connect(bellG);
-    bellG.connect(this.masterGain);
-    bell.start(now + 0.025);
-    bell.stop(now + 1.28);
+    // 1. Twin ceremonial bronze dawn temple bell strikes (t=0.03s fundamental + t=0.44s radiant octave bloom)
+    const bellStrikes: readonly {
+      delay: number;
+      freq: number;
+      endFreq: number;
+      gain: number;
+      dur: number;
+      type: OscillatorType;
+    }[] = [
+      { delay: 0.025, freq: 146.83, endFreq: 145.5, gain: 0.24, dur: 1.42, type: 'triangle' },
+      { delay: 0.025, freq: 220.0, endFreq: 218.5, gain: 0.13, dur: 1.18, type: 'sine' },
+      { delay: 0.44, freq: 293.66, endFreq: 292.0, gain: 0.17, dur: 1.08, type: 'triangle' },
+      { delay: 0.44, freq: 440.0, endFreq: 438.0, gain: 0.1, dur: 0.96, type: 'sine' },
+    ];
+    for (let i = 0; i < bellStrikes.length; i++) {
+      const bs = bellStrikes[i];
+      const t0 = now + bs.delay;
+      const bell = ctx.createOscillator();
+      bell.type = bs.type;
+      bell.frequency.setValueAtTime(bs.freq, t0);
+      bell.frequency.exponentialRampToValueAtTime(bs.endFreq, t0 + bs.dur);
+      const bellG = ctx.createGain();
+      bellG.gain.setValueAtTime(0.0001, t0);
+      bellG.gain.linearRampToValueAtTime(bs.gain, t0 + 0.022);
+      bellG.gain.exponentialRampToValueAtTime(0.0001, t0 + bs.dur);
+      bell.connect(bellG);
+      bellG.connect(this.masterGain);
+      bell.start(t0);
+      bell.stop(t0 + bs.dur + 0.04);
+    }
 
-    // 2. Ascending radiant pentatonic dawn arpeggio (D5 -> F#5 -> A5 -> D6 -> A6)
-    const notes = [587.33, 739.99, 880.0, 1174.66, 1760.0];
+    // 2. Sweeping 7-note radiant D-pentatonic sunrise chime cascade (D5 -> E5 -> F#5 -> A5 -> D6 -> F#6 -> A6)
+    const notes = [587.33, 659.25, 739.99, 880.0, 1174.66, 1479.98, 1760.0];
     for (let i = 0; i < notes.length; i++) {
-      const t0 = now + 0.08 + i * 0.075;
+      const t0 = now + 0.1 + i * 0.09;
       const osc = ctx.createOscillator();
-      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.type = i === 0 || i === 4 ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(notes[i], t0);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.linearRampToValueAtTime(0.14 - i * 0.015, t0 + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.72);
+      g.gain.linearRampToValueAtTime(Math.max(0.055, 0.14 - i * 0.012), t0 + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.82);
       osc.connect(g);
       g.connect(this.masterGain);
       osc.start(t0);
-      osc.stop(t0 + 0.75);
+      osc.stop(t0 + 0.86);
+    }
+
+    // 3. Warm sustained sunrise triad shimmer (D4 + F#4 + A4) swelling as the ink sea withdraws
+    const triad = [293.66, 369.99, 440.0];
+    for (let i = 0; i < triad.length; i++) {
+      const t0 = now + 0.24;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(triad[i], t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.06, t0 + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.24);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 1.28);
     }
   }
 

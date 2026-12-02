@@ -300,6 +300,178 @@ const IMPACT_SPARK_POOL_SIZE = 72;
 const CAST_BURST_POOL_SIZE = 6;
 const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
 
+export type BossVictoryClimaxKind =
+  | 'ink_sea_lord'
+  | 'thousand_lantern_pavilion';
+
+export interface EndgameVictoryClimaxState {
+  /** Normalized elapsed progress in [0, 1]. */
+  readonly progress: number;
+  /** Smoothly receding Ink Sea border inset (px); 0 for N14 Pavilion or once fully cleared. */
+  readonly recedingInset: number;
+  /** Warm dawn-gold leading crest intensity [0, 1] along the receding tide edge. */
+  readonly tideCrestAlpha: number;
+  /** Screen-space warm sunrise wash alpha (capped <= 0.22 normal / <= 0.14 reduced-motion). */
+  readonly dawnWashAlpha: number;
+  /** Grand calligraphic victory banner alpha [0, 1]. */
+  readonly bannerAlpha: number;
+  /** Visual dissolve alpha for leftover non-Boss escort sprites during N20 victory buffer. */
+  readonly escortFadeAlpha: number;
+}
+
+/**
+ * Pure deterministic curve resolver for the Night 20 Ink Sea Lord (1.5s) & Night 14 Pavilion (1.15s)
+ * killing-blow climax sequence: smoothly rolls the encroaching Ink Sea outward with a dawn-gold crest
+ * instead of hard-snapping `inkSeaInset -> 0` in 1 frame, while honoring `motionReduced` and NaN safety.
+ */
+export function computeEndgameVictoryClimaxState(
+  kind: BossVictoryClimaxKind,
+  elapsedSec: number,
+  durationSec: number,
+  startInset: number,
+  motionReduced: boolean,
+): EndgameVictoryClimaxState {
+  const safeDur =
+    Number.isFinite(durationSec) && durationSec > 0.01 ? durationSec : 1.5;
+  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const progress = clamp(safeElapsed / safeDur, 0, 1);
+
+  const safeStartInset =
+    kind === 'ink_sea_lord' && Number.isFinite(startInset) && startInset > 0
+      ? startInset
+      : 0;
+
+  // Roll the black Ink Sea smoothly outward across t in [0.06, 0.80] using cubic ease-in-out
+  const recedeU = clamp((progress - 0.06) / 0.74, 0, 1);
+  const easeInOut =
+    recedeU < 0.5
+      ? 4 * recedeU * recedeU * recedeU
+      : 1 - Math.pow(-2 * recedeU + 2, 3) * 0.5;
+  const recedingInset = safeStartInset * (1 - easeInOut);
+  const tideCrestAlpha =
+    safeStartInset > 0.5 && recedingInset > 0.5
+      ? Math.sin(clamp(recedeU, 0, 1) * Math.PI) * 0.65 + 0.35 * (1 - recedeU)
+      : 0;
+
+  // Soft warm sunrise veil peaking as the darkness withdraws, then gently settling
+  const washRise = clamp(progress / 0.22, 0, 1);
+  const washTail = clamp((1 - progress) / 0.24, 0, 1);
+  const washPeak =
+    kind === 'ink_sea_lord'
+      ? motionReduced
+        ? 0.14
+        : 0.22
+      : motionReduced
+        ? 0.07
+        : 0.11;
+  const dawnWashAlpha = washPeak * Math.min(washRise, washTail);
+
+  const bannerFadeIn = clamp(progress / 0.14, 0, 1);
+  const bannerFadeOut = clamp((1 - progress) / 0.18, 0, 1);
+  const bannerAlpha = Math.min(bannerFadeIn, bannerFadeOut);
+
+  const escortFadeAlpha =
+    kind === 'ink_sea_lord' ? clamp(1 - progress * 2.4, 0.14, 1) : 1;
+
+  return {
+    progress,
+    recedingInset,
+    tideCrestAlpha,
+    dawnWashAlpha,
+    bannerAlpha,
+    escortFadeAlpha,
+  };
+}
+
+export interface EndgamePressureAtmosphere {
+  /** Subtle feathered night-ink perimeter vignette alpha (0 on Nights 1-13). */
+  readonly inkFrameAlpha: number;
+  /** Subtle crimson-ink corner pressure alpha on Night 20 Phase 2-3 (0 on Nights 1-19). */
+  readonly crimsonCornerAlpha: number;
+  /** True during Night 20 Ink Sea Lord Phase 3 <= 20% HP final stretch (outside phase transition). */
+  readonly isFinalStretch: boolean;
+  /** Pulsing [0, 1] urgency factor for Boss HUD & shoreline gleam during final stretch. */
+  readonly bossBarUrgency: number;
+}
+
+/**
+ * Pure escalating endgame atmosphere resolver for Nights 14-20:
+ * - Nights 1-13 (or non-combat): strictly 0 (zero early/mid-game visual drift).
+ * - Nights 14-19: progressively deepens outer night-ink perimeter framing without dimming the playable center.
+ * - Night 20 Ink Sea Lord: escalates P1 -> P2 -> P3 -> P3 <= 20% HP final stretch (`决胜残息`).
+ */
+export function computeEndgamePressureAtmosphere(
+  night: number,
+  boss: BossStateSnapshot | null,
+  phase: CombatSnapshot['phase'],
+  renderTime: number,
+  motionReduced: boolean,
+): EndgamePressureAtmosphere {
+  if (phase !== 'combat' || !Number.isFinite(night) || night < 14) {
+    return {
+      inkFrameAlpha: 0,
+      crimsonCornerAlpha: 0,
+      isFinalStretch: false,
+      bossBarUrgency: 0,
+    };
+  }
+
+  const safeTime = Number.isFinite(renderTime) ? renderTime : 0;
+  if (night < 20) {
+    const step = clamp((night - 14) / 5, 0, 1);
+    return {
+      inkFrameAlpha: 0.045 + step * 0.065,
+      crimsonCornerAlpha: 0,
+      isFinalStretch: false,
+      bossBarUrgency: 0,
+    };
+  }
+
+  // Night 20: Ink Sea Lord progressive phase pressure
+  if (!boss || boss.hp <= 0 || boss.bossId !== 'ink_sea_lord') {
+    return {
+      inkFrameAlpha: 0.11,
+      crimsonCornerAlpha: 0,
+      isFinalStretch: false,
+      bossBarUrgency: 0,
+    };
+  }
+
+  const hpRatio = boss.maxHp > 0 ? clamp(boss.hp / boss.maxHp, 0, 1) : 1;
+  const isFinalStretch =
+    boss.phase >= 3 && boss.phaseTransitionTimer <= 0 && hpRatio <= 0.2;
+  const bossBarUrgency = isFinalStretch
+    ? motionReduced
+      ? 0.8
+      : 0.55 + 0.45 * Math.sin(safeTime * 7.5)
+    : 0;
+
+  if (boss.phase >= 3) {
+    return {
+      inkFrameAlpha: 0.22,
+      crimsonCornerAlpha: isFinalStretch
+        ? 0.11 + 0.04 * bossBarUrgency
+        : 0.095,
+      isFinalStretch,
+      bossBarUrgency,
+    };
+  }
+  if (boss.phase === 2) {
+    return {
+      inkFrameAlpha: 0.18,
+      crimsonCornerAlpha: 0.06,
+      isFinalStretch: false,
+      bossBarUrgency: 0,
+    };
+  }
+  return {
+    inkFrameAlpha: 0.13,
+    crimsonCornerAlpha: 0,
+    isFinalStretch: false,
+    bossBarUrgency: 0,
+  };
+}
+
 interface CastArchetypeBurst {
   active: boolean;
   kind: CastBurstArchetypeKind;
@@ -500,6 +672,19 @@ export class ArenaRenderer {
   private lastBossPhaseBannerTitle = '';
   private lastBossPhaseBannerSub = '';
   private lastBossPhaseBannerDark: boolean | null = null;
+  private lastInkSeaInset = 0;
+  private bossVictoryClimaxKind: BossVictoryClimaxKind | null = null;
+  private bossVictoryClimaxTimer = 0;
+  private bossVictoryClimaxDuration = 1.5;
+  private bossVictoryClimaxX = 0;
+  private bossVictoryClimaxY = 0;
+  private bossVictoryStartInset = 0;
+  private readonly endgameClimaxGraphics: Phaser.GameObjects.Graphics;
+  private endgameClimaxVisible = false;
+  private readonly endgamePressureGraphics: Phaser.GameObjects.Graphics;
+  private endgamePressureVisible = false;
+  private lastEndgamePressureKey = '';
+  private lastBossBarUrgencyQ = -1;
   private bossBrushSweepTimer = 0;
   private bossBrushSweepDuration = 0.28;
   private bossBrushSweepIsWave2 = false;
@@ -1062,10 +1247,22 @@ export class ArenaRenderer {
       .setScrollFactor(0)
       .setDepth(24);
 
+    this.endgamePressureGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(24.2)
+      .setVisible(false);
+
     this.lowHpVeilGraphics = scene.add
       .graphics()
       .setScrollFactor(0)
       .setDepth(24.5)
+      .setVisible(false);
+
+    this.endgameClimaxGraphics = scene.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(24.6)
       .setVisible(false);
 
     this.hudBgGraphics = scene.add.graphics().setScrollFactor(0).setDepth(30);
@@ -1886,6 +2083,17 @@ export class ArenaRenderer {
     this.lastBossPhaseBannerTitle = '';
     this.lastBossPhaseBannerSub = '';
     this.lastBossPhaseBannerDark = null;
+    this.lastInkSeaInset = 0;
+    this.bossVictoryClimaxKind = null;
+    this.bossVictoryClimaxTimer = 0;
+    this.bossVictoryClimaxDuration = 1.5;
+    this.bossVictoryStartInset = 0;
+    this.endgameClimaxGraphics.clear().setVisible(false);
+    this.endgameClimaxVisible = false;
+    this.endgamePressureGraphics.clear().setVisible(false);
+    this.endgamePressureVisible = false;
+    this.lastEndgamePressureKey = '';
+    this.lastBossBarUrgencyQ = -1;
     this.bossBrushSweepTimer = 0;
     this.bossBrushSweepDuration = 0.28;
     this.bossBrushSweepIsWave2 = false;
@@ -2569,10 +2777,34 @@ export class ArenaRenderer {
             } else if (ev.kind === 'thousand_lantern_pavilion') {
               this.spawnInkBurst(ev.x, ev.y, 14, EMBER_CINNABAR_FILL, 265, 0.96, 22);
               this.spawnInkBurst(ev.x, ev.y, 12, 0xfff3d6, 240, 0.86, 20);
+              this.bossVictoryClimaxKind = 'thousand_lantern_pavilion';
+              this.bossVictoryClimaxDuration = 1.15;
+              this.bossVictoryClimaxTimer = 1.15;
+              this.bossVictoryClimaxX = ev.x;
+              this.bossVictoryClimaxY = ev.y;
+              this.bossVictoryStartInset = 0;
             } else if (isFinalBossKill) {
               this.spawnInkBurst(ev.x, ev.y, 18, DANGER_VERMILION, 305, 1.06, 26);
               this.spawnInkBurst(ev.x, ev.y, 16, 0xfff3d6, 275, 0.96, 24);
               this.spawnInkBurst(ev.x, ev.y, 14, PALETTE.nightInk, 290, 1.12, 24);
+              this.bossVictoryClimaxKind = 'ink_sea_lord';
+              this.bossVictoryClimaxDuration = 1.5;
+              this.bossVictoryClimaxTimer = 1.5;
+              this.bossVictoryClimaxX = ev.x;
+              this.bossVictoryClimaxY = ev.y;
+              this.bossVictoryStartInset = Math.max(90, this.lastInkSeaInset);
+              // Clear distracting leftover trash damage popups so the 1.5s dawn climax breathes cleanly
+              for (let fi = 0; fi < this.floatingNumbers.length; fi++) {
+                const fn = this.floatingNumbers[fi];
+                if (fn.active && fn.enemyId !== -1 && fn.enemyId !== ev.enemyId) {
+                  fn.active = false;
+                  this.activeFloatingCount = Math.max(0, this.activeFloatingCount - 1);
+                  fn.enemyId = -1;
+                  fn.textFlushCooldown = 0;
+                  fn.textDirty = false;
+                  fn.text.setVisible(false);
+                }
+              }
             }
             this.spawnImpactSpark('kill', ev.x, ev.y, killAngle, PALETTE.lanternWarm, true);
             this.bossPhaseSealRingDuration = isFinalBossKill ? 0.62 : 0.52;
@@ -2816,6 +3048,25 @@ export class ArenaRenderer {
     this.renderTime += dt;
     this.lastSwarmEnemyCount = snapshot.enemies.length;
 
+    if (snapshot.phase !== 'combat') {
+      if (this.bossVictoryClimaxTimer > 0 || this.bossVictoryClimaxKind !== null) {
+        this.bossVictoryClimaxTimer = 0;
+        this.bossVictoryClimaxKind = null;
+      }
+      this.lastInkSeaInset = 0;
+    } else if (
+      snapshot.boss &&
+      snapshot.boss.bossId === 'ink_sea_lord' &&
+      snapshot.boss.hp > 0
+    ) {
+      const liveInset = snapshot.boss.inkSeaInset ?? 0;
+      if (Number.isFinite(liveInset) && liveInset > 0) {
+        this.lastInkSeaInset = liveInset;
+      }
+    } else if (snapshot.night !== 20 && this.bossVictoryClimaxKind !== 'ink_sea_lord') {
+      this.lastInkSeaInset = 0;
+    }
+
     const lowHpFeel = resolveLowHpFeelInto(
       snapshot.player.hp,
       snapshot.player.maxHp,
@@ -2856,6 +3107,8 @@ export class ArenaRenderer {
       lowHpFeel,
     );
     this.updateLowHpVeil(lowHpFeel);
+    this.updateEndgamePressureOverlay(snapshot);
+    this.updateEndgameClimaxOverlay(snapshot.phase === 'combat');
     this.updateCornerLanterns();
     this.updateVfxPools(dt);
     const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
@@ -2895,7 +3148,11 @@ export class ArenaRenderer {
       this.updateHud(snapshot, dt);
     }
     this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
-    this.updateBossPhaseBanner(activeBoss, snapshot.wicks.length > 0);
+    this.updateBossPhaseBanner(
+      activeBoss,
+      snapshot.wicks.length > 0,
+      snapshot.phase === 'combat',
+    );
     if (this.wickHudVisible) {
       this.updateWickBarHud(snapshot.wicks, dt);
     }
@@ -2944,7 +3201,9 @@ export class ArenaRenderer {
     this.bossExposeLabel.destroy();
     this.bossSealZoneLabel.destroy();
     this.viewportVignette.destroy();
+    this.endgamePressureGraphics.destroy();
     this.lowHpVeilGraphics.destroy();
+    this.endgameClimaxGraphics.destroy();
     this.hudBgGraphics.destroy();
     this.hudDynamicGraphics.destroy();
     this.hpTitleText.destroy();
@@ -3648,6 +3907,13 @@ export class ArenaRenderer {
     isBossTarget = false,
     allowNewNonCritText = true,
   ): boolean {
+    if (
+      !isBossTarget &&
+      this.bossVictoryClimaxKind === 'ink_sea_lord' &&
+      this.bossVictoryClimaxTimer > 0
+    ) {
+      return false;
+    }
     const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
     const anchorY = ey - targetRadius - 26;
     const isExemptMajor = crit || isBossTarget;
@@ -4144,6 +4410,169 @@ export class ArenaRenderer {
    * Dirty-checked & hidden at healthy HP / non-combat phases for zero idle draw overhead;
    * strictly <= 0.18 alpha, zero danger-red framing (§7), and static under reduced motion.
    */
+  /**
+   * Escalating late-game (Nights 14-20) night-ink perimeter pressure & Night 20 P2/P3 crimson-gold
+   * tension corners (`endgamePressureGraphics`, depth 24.2, scrollFactor 0, zero earcut, dirty-checked).
+   * Strictly 0 draw calls on Nights 1-13 and yields cleanly to the dawn veil on Boss defeat.
+   */
+  private updateEndgamePressureOverlay(snapshot: CombatSnapshot): void {
+    const g = this.endgamePressureGraphics;
+    const hideForDawn =
+      this.bossVictoryClimaxKind === 'ink_sea_lord' &&
+      this.bossVictoryClimaxTimer > 0;
+    const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
+    const atm = hideForDawn
+      ? {
+          inkFrameAlpha: 0,
+          crimsonCornerAlpha: 0,
+          isFinalStretch: false,
+          bossBarUrgency: 0,
+        }
+      : computeEndgamePressureAtmosphere(
+          snapshot.night,
+          activeBoss,
+          snapshot.phase,
+          this.renderTime,
+          this.isMotionReduced(),
+        );
+
+    if (atm.inkFrameAlpha <= 0.004 && atm.crimsonCornerAlpha <= 0.004) {
+      if (this.endgamePressureVisible) {
+        g.clear().setVisible(false);
+        this.endgamePressureVisible = false;
+        this.lastEndgamePressureKey = '';
+      }
+      return;
+    }
+
+    const viewW = this.scene.scale.width || 1280;
+    const viewH = this.scene.scale.height || 720;
+    const inkQ = Math.round(atm.inkFrameAlpha * 200);
+    const crimsonQ = Math.round(atm.crimsonCornerAlpha * 200);
+    const urgQ = atm.isFinalStretch ? Math.round(atm.bossBarUrgency * 12) : 0;
+    const nextKey = `${viewW}x${viewH}:${inkQ}:${crimsonQ}:${atm.isFinalStretch ? 1 : 0}:${urgQ}`;
+    if (this.endgamePressureVisible && nextKey === this.lastEndgamePressureKey) {
+      return;
+    }
+    this.lastEndgamePressureKey = nextKey;
+
+    g.clear();
+    if (!this.endgamePressureVisible) {
+      g.setVisible(true);
+      this.endgamePressureVisible = true;
+    }
+
+    // 1. Soft 3-step feathered deep night-ink perimeter framing (keeps center 100% clear)
+    for (let s = 0; s < 3; s++) {
+      const frac = (s + 1) / 3;
+      const bandH = Math.round(viewH * 0.14 * frac);
+      const bandW = Math.round(viewW * 0.095 * frac);
+      const stepAlpha = atm.inkFrameAlpha * (0.44 - s * 0.12);
+      g.fillStyle(PALETTE.nightInk, stepAlpha);
+      g.fillRect(0, 0, viewW, bandH);
+      g.fillRect(0, viewH - bandH, viewW, bandH);
+      const midH = Math.max(0, viewH - bandH * 2);
+      if (midH > 0) {
+        g.fillRect(0, bandH, bandW, midH);
+        g.fillRect(viewW - bandW, bandH, bandW, midH);
+      }
+    }
+
+    // 2. Night 20 P2/P3 subtle crimson-ink corner tension wash & final-stretch gilded brackets
+    if (atm.crimsonCornerAlpha > 0.004) {
+      const cw = Math.round(viewW * 0.16);
+      const ch = Math.round(viewH * 0.16);
+      g.fillStyle(DANGER_VERMILION, atm.crimsonCornerAlpha * 0.45);
+      g.fillRect(0, 0, cw, ch);
+      g.fillRect(viewW - cw, 0, cw, ch);
+      g.fillRect(0, viewH - ch, cw, ch);
+      g.fillRect(viewW - cw, viewH - ch, cw, ch);
+
+      const inset = 10;
+      const arm = atm.isFinalStretch ? 38 : 26;
+      const accentColor = atm.isFinalStretch
+        ? PALETTE.lanternWarm
+        : DANGER_VERMILION;
+      const accentAlpha = atm.isFinalStretch
+        ? 0.45 + 0.35 * atm.bossBarUrgency
+        : 0.38;
+      g.lineStyle(atm.isFinalStretch ? 2.4 : 1.8, accentColor, accentAlpha);
+      // Four crisp calligraphic corner brackets framing the viewport without obstructing HUD
+      g.lineBetween(inset, inset + arm, inset, inset);
+      g.lineBetween(inset, inset, inset + arm, inset);
+      g.lineBetween(viewW - inset - arm, inset, viewW - inset, inset);
+      g.lineBetween(viewW - inset, inset, viewW - inset, inset + arm);
+      g.lineBetween(inset, viewH - inset - arm, inset, viewH - inset);
+      g.lineBetween(inset, viewH - inset, inset + arm, viewH - inset);
+      g.lineBetween(viewW - inset - arm, viewH - inset, viewW - inset, viewH - inset);
+      g.lineBetween(viewW - inset, viewH - inset - arm, viewW - inset, viewH - inset);
+    }
+  }
+
+  /**
+   * Warm golden sunrise screen veil (`endgameClimaxGraphics`, depth 24.6, scrollFactor 0, zero earcut)
+   * framing the Night 20 Ink Sea Lord 1.5s receding-tide climax and Night 14 Pavilion lantern-clearing climax.
+   */
+  private updateEndgameClimaxOverlay(inCombat: boolean): void {
+    const g = this.endgameClimaxGraphics;
+    if (
+      !inCombat ||
+      !this.bossVictoryClimaxKind ||
+      this.bossVictoryClimaxTimer <= 0
+    ) {
+      if (this.endgameClimaxVisible) {
+        g.clear().setVisible(false);
+        this.endgameClimaxVisible = false;
+      }
+      return;
+    }
+
+    const st = computeEndgameVictoryClimaxState(
+      this.bossVictoryClimaxKind,
+      this.bossVictoryClimaxDuration - this.bossVictoryClimaxTimer,
+      this.bossVictoryClimaxDuration,
+      this.bossVictoryStartInset,
+      this.isMotionReduced(),
+    );
+    if (st.dawnWashAlpha <= 0.004) {
+      if (this.endgameClimaxVisible) {
+        g.clear().setVisible(false);
+        this.endgameClimaxVisible = false;
+      }
+      return;
+    }
+
+    const viewW = this.scene.scale.width || 1280;
+    const viewH = this.scene.scale.height || 720;
+    const isFinal = this.bossVictoryClimaxKind === 'ink_sea_lord';
+    g.clear();
+    if (!this.endgameClimaxVisible) {
+      g.setVisible(true);
+      this.endgameClimaxVisible = true;
+    }
+
+    // 1. Subtle warm sunrise screen wash (pure fillRect, zero earcut, never obscures victorious lantern)
+    g.fillStyle(0xfff4d6, st.dawnWashAlpha * (isFinal ? 0.85 : 0.72));
+    g.fillRect(0, 0, viewW, viewH);
+
+    // 2. Soft 3-step feathered golden sunrise edge glow (zero visible hard rectangle seam)
+    const steps = isFinal ? 3 : 2;
+    for (let s = 0; s < steps; s++) {
+      const frac = (s + 1) / steps;
+      const bandH = Math.round(viewH * (isFinal ? 0.16 : 0.1) * frac);
+      const bandW = Math.round(viewW * (isFinal ? 0.1 : 0.06) * frac);
+      const stepAlpha = st.dawnWashAlpha * (isFinal ? 0.24 : 0.18) * (1 - s * 0.26);
+      g.fillStyle(PALETTE.lanternWarm, stepAlpha);
+      g.fillRect(0, 0, viewW, bandH);
+      g.fillRect(0, viewH - bandH, viewW, bandH);
+      const midH = Math.max(0, viewH - bandH * 2);
+      if (midH > 0) {
+        g.fillRect(0, bandH, bandW, midH);
+        g.fillRect(viewW - bandW, bandH, bandW, midH);
+      }
+    }
+  }
+
   private updateLowHpVeil(lowHpFeel: LowHpFeelSpec): void {
     const w = this.scene.scale.width;
     const h = this.scene.scale.height;
@@ -4249,6 +4678,13 @@ export class ArenaRenderer {
       ((boss.inkSeaInset ?? 0) > 0.5 || (boss.inkSeaTargetInset ?? 0) > 0.5)
     ) {
       this.drawInkSeaBoundary(g, boss);
+    } else if (
+      !boss &&
+      this.bossVictoryClimaxKind === 'ink_sea_lord' &&
+      this.bossVictoryClimaxTimer > 0 &&
+      this.bossVictoryStartInset > 0.5
+    ) {
+      this.drawRecedingInkSeaTide(g);
     }
 
     // Camera frustum bounds shared across ground hazards & enemy telegraphs (60Hz zero-alloc cull)
@@ -4381,9 +4817,14 @@ export class ArenaRenderer {
     let drawnWatchmanPassive = 0;
     let drawnFuseDecor = 0;
     let bossEntity: EnemyEntity | null = null;
+    const suppressTrashTelegraphsForDawn =
+      !boss &&
+      this.bossVictoryClimaxKind === 'ink_sea_lord' &&
+      this.bossVictoryClimaxTimer > 0;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
+      if (suppressTrashTelegraphsForDawn && !e.isBoss) continue;
 
       if (e.isBoss) {
         bossEntity = e;
@@ -4424,6 +4865,25 @@ export class ArenaRenderer {
               const rx1 = e.x + Math.cos(a0) * (e.radius + 34);
               const ry1 = e.y + Math.sin(a0) * (e.radius + 34);
               g.lineBetween(rx0, ry0, rx1, ry1);
+            }
+            // Phase 3 Final Stretch (<= 20% HP): electric outer dawn-gold & vermilion climax arcs (zero earcut)
+            if (e.maxHp > 0 && e.hp / e.maxHp <= 0.2) {
+              const urg = this.isMotionReduced()
+                ? 0.8
+                : 0.55 + 0.45 * Math.sin(this.renderTime * 9.5);
+              const outerR = e.radius + 45 + urg * 4;
+              g.lineStyle(2.4, PALETTE.lanternWarm, 0.72 + 0.24 * urg);
+              for (let k = 0; k < 4; k++) {
+                const a0 = rot * 1.4 + k * (Math.PI * 0.5) + 0.22;
+                this.drawArcFast(g, e.x, e.y, outerR, a0, a0 + 0.92, 5);
+                const ca = rot * 1.4 + k * (Math.PI * 0.5);
+                g.lineBetween(
+                  e.x + Math.cos(ca) * (e.radius + 36),
+                  e.y + Math.sin(ca) * (e.radius + 36),
+                  e.x + Math.cos(ca) * (outerR + 8),
+                  e.y + Math.sin(ca) * (outerR + 8),
+                );
+              }
             }
           }
           continue;
@@ -5763,6 +6223,18 @@ export class ArenaRenderer {
         : this.graphicsQuality === 'medium'
           ? 36
           : 22;
+    const isInkSeaVictoryDissolve =
+      this.bossVictoryClimaxKind === 'ink_sea_lord' &&
+      this.bossVictoryClimaxTimer > 0;
+    const escortFadeAlpha = isInkSeaVictoryDissolve
+      ? computeEndgameVictoryClimaxState(
+          'ink_sea_lord',
+          this.bossVictoryClimaxDuration - this.bossVictoryClimaxTimer,
+          this.bossVictoryClimaxDuration,
+          this.bossVictoryStartInset,
+          this.isMotionReduced(),
+        ).escortFadeAlpha
+      : 1;
     let bossEntity: EnemyEntity | null = null;
 
     for (let i = 0; i < enemies.length; i++) {
@@ -5885,6 +6357,11 @@ export class ArenaRenderer {
       sprite.setPosition(drawX, drawY);
       sprite.setScale(scaleX, scaleY);
       sprite.setRotation(rotation);
+      if (isInkSeaVictoryDissolve) {
+        sprite.setAlpha(escortFadeAlpha);
+      } else if (sprite.alpha < 0.999) {
+        sprite.setAlpha(1);
+      }
 
       // Crisp ~3-frame (50ms) white hit flash on direct hits (Burn DoT = 0.05 stays strictly below);
       // lantern_ghost fuse flash; frost status tint (burning stays pure ink + rising sparks)
@@ -5952,8 +6429,8 @@ export class ArenaRenderer {
         hpG.lineBetween(mx - 4.2, my - 3.6, mx + 4.2, my + 3.6);
       }
 
-      // Batched mini HP bar for damaged enemies (full 3-rect for elites + first 24/16/10; 2-rect to 64/44/28; 1-rect ultra-swarm)
-      if (e.hp < e.maxHp && e.hp > 0) {
+      // Batched mini HP bar for damaged enemies (full 3-rect for elites + first 18/14/8; 2-rect to 48/36/22; 1-rect ultra-swarm; hidden on N20 dawn dissolve)
+      if (!isInkSeaVictoryDissolve && e.hp < e.maxHp && e.hp > 0) {
         visibleHpBars += 1;
         const barW = Math.max(24, e.radius * 1.7);
         const barH = 4;
@@ -7257,10 +7734,28 @@ export class ArenaRenderer {
       }
 
       // Crisp inner highlight border framing the playable safe sanctuary
-      g.lineStyle(2.0, rimColor, phase >= 2 ? 0.78 : 0.62);
+      const isFinalStretchSea =
+        phase >= 3 &&
+        boss.phaseTransitionTimer <= 0 &&
+        boss.maxHp > 0 &&
+        boss.hp / boss.maxHp <= 0.2;
+      const seaUrg = isFinalStretchSea
+        ? this.isMotionReduced()
+          ? 0.82
+          : 0.58 + 0.42 * Math.sin(this.renderTime * 7.5)
+        : 0;
+      g.lineStyle(
+        isFinalStretchSea ? 3.2 : 2.0,
+        rimColor,
+        isFinalStretchSea ? 0.8 + 0.18 * seaUrg : phase >= 2 ? 0.78 : 0.62,
+      );
       g.strokeRect(safeMinX, safeMinY, safeW, safeH);
       if (q !== 'low') {
-        g.lineStyle(1.1, PALETTE.lanternWarm, phase >= 3 ? 0.55 : 0.3);
+        g.lineStyle(
+          isFinalStretchSea ? 1.8 : 1.1,
+          isFinalStretchSea ? 0xfff3d6 : PALETTE.lanternWarm,
+          isFinalStretchSea ? 0.52 + 0.36 * seaUrg : phase >= 3 ? 0.55 : 0.3,
+        );
         g.strokeRect(safeMinX + 2, safeMinY + 2, Math.max(0, safeW - 4), Math.max(0, safeH - 4));
       }
     }
@@ -7335,6 +7830,107 @@ export class ArenaRenderer {
           g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
         }
       }
+    }
+  }
+
+  /**
+   * Night 20 Victory Climax — Receding Ink Sea Tide Animation (墨海尽退):
+   * Smoothly rolls the encroaching black Ink Sea outward from `bossVictoryStartInset -> 0`
+   * with a radiant warm-gold & dawn-ivory leading wave crest (strictly depth 5.5, zero earcut).
+   */
+  private drawRecedingInkSeaTide(g: Phaser.GameObjects.Graphics): void {
+    if (
+      this.bossVictoryClimaxKind !== 'ink_sea_lord' ||
+      this.bossVictoryClimaxTimer <= 0
+    ) {
+      return;
+    }
+    const st = computeEndgameVictoryClimaxState(
+      'ink_sea_lord',
+      this.bossVictoryClimaxDuration - this.bossVictoryClimaxTimer,
+      this.bossVictoryClimaxDuration,
+      this.bossVictoryStartInset,
+      this.isMotionReduced(),
+    );
+    const wi = this.arena.wallInset;
+    const w = this.arena.width;
+    const h = this.arena.height;
+    const innerW = w - wi * 2;
+    const innerH = h - wi * 2;
+    const inset = clamp(st.recedingInset, 0, Math.min(innerW, innerH) * 0.45);
+    if (inset <= 0.5) return;
+
+    const midH = Math.max(0, innerH - inset * 2);
+    const fadeFactor = clamp(inset / Math.max(1, this.bossVictoryStartInset), 0.15, 1);
+    const baseAlpha = 0.68 * fadeFactor;
+
+    // 1. Retreating non-overlapping 4-sided night-ink sea strips
+    g.fillStyle(PALETTE.nightInk, baseAlpha);
+    g.fillRect(wi, wi, innerW, inset);
+    g.fillRect(wi, h - wi - inset, innerW, inset);
+    if (midH > 0) {
+      g.fillRect(wi, wi + inset, inset, midH);
+      g.fillRect(w - wi - inset, wi + inset, inset, midH);
+    }
+
+    // 2. Radiant warm-gold & ivory dawn leading edge visibly pushing the ink tide back
+    const safeMinX = wi + inset;
+    const safeMaxX = w - wi - inset;
+    const safeMinY = wi + inset;
+    const safeMaxY = h - wi - inset;
+    const safeW = Math.max(0, safeMaxX - safeMinX);
+    const safeH = Math.max(0, safeMaxY - safeMinY);
+    const crestAlpha = clamp(st.tideCrestAlpha, 0, 1);
+    const dawnGlowBand = Math.min(26, 12 + crestAlpha * 16);
+
+    g.fillStyle(PALETTE.lanternWarm, 0.24 * crestAlpha);
+    g.fillRect(safeMinX, safeMinY, safeW, dawnGlowBand);
+    g.fillRect(safeMinX, Math.max(safeMinY, safeMaxY - dawnGlowBand), safeW, dawnGlowBand);
+    const innerGlowH = Math.max(0, safeH - dawnGlowBand * 2);
+    if (innerGlowH > 0) {
+      g.fillRect(safeMinX, safeMinY + dawnGlowBand, dawnGlowBand, innerGlowH);
+      g.fillRect(
+        Math.max(safeMinX, safeMaxX - dawnGlowBand),
+        safeMinY + dawnGlowBand,
+        dawnGlowBand,
+        innerGlowH,
+      );
+    }
+
+    g.lineStyle(4.2, PALETTE.lanternWarm, 0.94 * crestAlpha);
+    g.strokeRect(safeMinX, safeMinY, safeW, safeH);
+    g.lineStyle(2.0, 0xfff3d6, 0.96 * crestAlpha);
+    g.strokeRect(
+      safeMinX + 3,
+      safeMinY + 3,
+      Math.max(0, safeW - 6),
+      Math.max(0, safeH - 6),
+    );
+
+    // 3. Outward-pushing dawn wave crests along all 4 retreating shorelines (zero earcut)
+    const q = this.graphicsQuality;
+    const waveAmp = this.isMotionReduced() ? 2.0 : 5.0 * crestAlpha;
+    const waveT = this.renderTime * 5.2;
+    const hSegs = q === 'low' ? 8 : q === 'medium' ? 12 : 18;
+    const hStep = safeW / hSegs;
+    g.lineStyle(2.4, 0xfff3d6, 0.85 * crestAlpha);
+    for (let s = 0; s < hSegs; s++) {
+      const x0 = safeMinX + s * hStep;
+      const x1 = x0 + hStep;
+      const off0 = Math.sin(waveT + s * 0.85) * waveAmp;
+      const off1 = Math.sin(waveT + (s + 1) * 0.85) * waveAmp;
+      g.lineBetween(x0, safeMinY + off0, x1, safeMinY + off1);
+      g.lineBetween(x0, safeMaxY - off0, x1, safeMaxY - off1);
+    }
+    const vSegs = q === 'low' ? 6 : q === 'medium' ? 8 : 12;
+    const vStep = safeH / vSegs;
+    for (let s = 0; s < vSegs; s++) {
+      const y0 = safeMinY + s * vStep;
+      const y1 = y0 + vStep;
+      const off0 = Math.cos(waveT + s * 0.85) * waveAmp;
+      const off1 = Math.cos(waveT + (s + 1) * 0.85) * waveAmp;
+      g.lineBetween(safeMinX + off0, y0, safeMinX + off1, y1);
+      g.lineBetween(safeMaxX - off0, y0, safeMaxX - off1, y1);
     }
   }
 
@@ -8178,6 +8774,11 @@ export class ArenaRenderer {
       }
     }
 
+    // Endgame Boss killing-blow climax: multi-wave golden shatter & radial dawn rays (zero earcut)
+    if (this.bossVictoryClimaxKind && this.bossVictoryClimaxTimer > 0) {
+      this.drawBossVictoryClimaxFx(g);
+    }
+
     // Low lantern oil (<30% HP) restrained warm-gold ember ring underfoot (strict §7: zero danger-red stroke, zero earcut)
     if (lowHpFeel?.isLowHp) {
       const reduced = this.isMotionReduced();
@@ -8418,6 +9019,108 @@ export class ArenaRenderer {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Multi-wave golden core shatter & radial calligraphic dawn rays on `fxGraphics` (depth 15)
+   * when Night 20 Ink Sea Lord or Night 14 Thousand Lantern Pavilion falls (zero earcut).
+   */
+  private drawBossVictoryClimaxFx(g: Phaser.GameObjects.Graphics): void {
+    const kind = this.bossVictoryClimaxKind;
+    if (!kind || this.bossVictoryClimaxTimer <= 0) return;
+    const elapsed = this.bossVictoryClimaxDuration - this.bossVictoryClimaxTimer;
+    const st = computeEndgameVictoryClimaxState(
+      kind,
+      elapsed,
+      this.bossVictoryClimaxDuration,
+      this.bossVictoryStartInset,
+      this.isMotionReduced(),
+    );
+    const t = st.progress;
+    const cx = this.bossVictoryClimaxX;
+    const cy = this.bossVictoryClimaxY;
+    const isFinal = kind === 'ink_sea_lord';
+    const q = this.graphicsQuality;
+    const ringLut = q === 'low' ? CIRCLE_LUT_16 : CIRCLE_LUT_24;
+    const reduced = this.isMotionReduced();
+
+    // 1. Staggered expanding golden-ivory & ink shockwaves erupting from the Boss core
+    const waveStarts = isFinal ? [0, 0.13, 0.27] : [0, 0.16];
+    const waveMaxR = isFinal ? [380, 520, 660] : [260, 380];
+    for (let w = 0; w < waveStarts.length; w++) {
+      const localT = clamp((t - waveStarts[w]) / 0.58, 0, 1);
+      if (localT <= 0 || localT >= 1) continue;
+      const easeOut = 1 - Math.pow(1 - localT, 3);
+      const fade = Math.pow(1 - localT, 1.35);
+      const curR = 24 + easeOut * waveMaxR[w];
+
+      if (w === 0) {
+        g.fillStyle(PALETTE.lanternWarm, fade * (isFinal ? 0.22 : 0.16));
+        this.fillDiscFast(g, cx, cy, curR * 0.65, CIRCLE_LUT_16);
+      }
+      g.lineStyle(
+        (w === 0 ? 6.4 : w === 1 ? 4.4 : 3.2) * fade + 1.0,
+        w === 1 ? 0xfff3d6 : PALETTE.lanternWarm,
+        fade * 0.96,
+      );
+      this.strokeRingFast(g, cx, cy, curR, ringLut);
+      if (w === 0) {
+        g.lineStyle(3.0 * fade + 0.8, PALETTE.inkBlack, fade * 0.78);
+        this.strokeRingFast(g, cx, cy, curR * 0.86, CIRCLE_LUT_16);
+      }
+    }
+
+    // 2. Radiant calligraphic sunrise rays fanning across the clearing courtyard
+    const rayFade = Math.sin(clamp(t / 0.82, 0, 1) * Math.PI);
+    if (rayFade > 0.03) {
+      const rayCount = isFinal
+        ? q === 'low'
+          ? 6
+          : q === 'medium'
+            ? 8
+            : 12
+        : q === 'low'
+          ? 4
+          : 8;
+      const rot = reduced ? 0.18 : t * (isFinal ? 0.42 : 0.28);
+      const reach = (isFinal ? 520 : 320) * (0.28 + 0.72 * Math.min(1, t * 2.2));
+      for (let k = 0; k < rayCount; k++) {
+        const a = rot + (k / rayCount) * Math.PI * 2;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const isMajor = k % 2 === 0;
+        const r0 = isMajor ? 22 : 44;
+        const r1 = reach * (isMajor ? 1.0 : 0.74);
+        g.lineStyle(
+          (isMajor ? 3.8 : 2.2) * rayFade + 0.6,
+          isMajor ? PALETTE.lanternWarm : 0xfff3d6,
+          rayFade * (isFinal ? 0.82 : 0.68),
+        );
+        g.lineBetween(cx + cos * r0, cy + sin * r0, cx + cos * r1, cy + sin * r1);
+        if (isMajor && q !== 'low') {
+          g.lineStyle(1.4 * rayFade + 0.3, 0xfff8e6, rayFade * 0.86);
+          g.lineBetween(
+            cx + cos * (r0 + 8),
+            cy + sin * (r0 + 8),
+            cx + cos * (r1 * 0.88),
+            cy + sin * (r1 * 0.88),
+          );
+        }
+      }
+
+      // Luminous golden dawn core flare at the Boss's death site
+      const coreR = (isFinal ? 46 : 32) * (1 - t * 0.45);
+      g.fillStyle(0xfff3d6, rayFade * (isFinal ? 0.82 : 0.68));
+      this.fillDiscFast(g, cx, cy, Math.max(8, coreR), CIRCLE_LUT_12);
+      this.drawFourPointStar(
+        g,
+        cx,
+        cy,
+        (isFinal ? 68 : 46) * rayFade + 12,
+        PALETTE.lanternWarm,
+        rayFade * 0.94,
+      );
     }
   }
 
@@ -11787,6 +12490,12 @@ export class ArenaRenderer {
     if (this.bossPhaseSealRingTimer > 0) {
       this.bossPhaseSealRingTimer = Math.max(0, this.bossPhaseSealRingTimer - dt);
     }
+    if (this.bossVictoryClimaxTimer > 0) {
+      this.bossVictoryClimaxTimer = Math.max(0, this.bossVictoryClimaxTimer - dt);
+      if (this.bossVictoryClimaxTimer <= 0) {
+        this.bossVictoryClimaxKind = null;
+      }
+    }
     if (this.bossExposeCalloutCooldown > 0) {
       this.bossExposeCalloutCooldown = Math.max(
         0,
@@ -12707,6 +13416,13 @@ export class ArenaRenderer {
     const isHighLamp = boss.isHighLampVariant === true;
     const isSealBacklash = isExposed && (boss.exposeDamageMult ?? 1.2) > 1.21;
     const highLampTag = isHighLamp ? ' · 高灯' : '';
+    const isFinalStretchHud =
+      isInkSea && boss.phase >= 3 && !inTransition && ratio <= 0.2;
+    const finalStretchUrgency = isFinalStretchHud
+      ? this.isMotionReduced()
+        ? 0.8
+        : 0.55 + 0.45 * Math.sin(this.renderTime * 7.5)
+      : 0;
     const titleStr =
       boss.bossId === 'paper_judge' && inTransition
         ? isHighLamp
@@ -12726,11 +13442,13 @@ export class ArenaRenderer {
               : '灯魇 · 千灯阁 · 二重檐觉醒（免伤）'
             : isExposed
               ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel} · ${isSealBacklash ? '墨印反噬' : '露绽易伤'}`
-              : isInkSea || isPavilion
-                ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel}`
-                : isHighLamp
-                  ? `灯魇 · ${boss.nameZh} · 高灯（${phaseLabel}）`
-                  : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
+              : isFinalStretchHud
+                ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel} · 决胜残息`
+                : isInkSea || isPavilion
+                  ? `灯魇 · ${boss.nameZh}${highLampTag} · ${phaseLabel}`
+                  : isHighLamp
+                    ? `灯魇 · ${boss.nameZh} · 高灯（${phaseLabel}）`
+                    : `灯魇 · ${boss.nameZh}（${phaseLabel}）`;
     if (titleStr !== this.lastBossTitleStr) {
       this.lastBossTitleStr = titleStr;
       this.bossHudTitleText.setText(titleStr);
@@ -12744,12 +13462,14 @@ export class ArenaRenderer {
 
     const qRatio = Math.round(ratio * 2000);
     const qDisplayRatio = Math.round(this.bossDisplayHpRatio * 2000);
+    const qUrgency = isFinalStretchHud ? Math.round(finalStretchUrgency * 12) : -1;
     if (
       this.lastBossBarVisible &&
       !flashActive &&
       !this.lastBossBarFlashActive &&
       qRatio === this.lastBossBarRatio &&
       qDisplayRatio === this.lastBossBarDisplayRatio &&
+      qUrgency === this.lastBossBarUrgencyQ &&
       inTransition === this.lastBossBarInTransition &&
       isExposed === this.lastBossBarExposed &&
       boss.phase === this.lastBossBarPhase &&
@@ -12760,6 +13480,7 @@ export class ArenaRenderer {
     this.lastBossBarVisible = true;
     this.lastBossBarRatio = qRatio;
     this.lastBossBarDisplayRatio = qDisplayRatio;
+    this.lastBossBarUrgencyQ = qUrgency;
     this.lastBossBarInTransition = inTransition;
     this.lastBossBarExposed = isExposed;
     this.lastBossBarFlashActive = flashActive;
@@ -12773,21 +13494,36 @@ export class ArenaRenderer {
     g.fillStyle(PALETTE.nightInk, 0.28);
     g.fillRect(left + 2, top + 3, panelW, panelH);
 
-    // Warm Xuan-paper card backdrop (#F3ECDD) + crisp ink/lantern-gold border
+    // Warm Xuan-paper card backdrop (#F3ECDD) + crisp ink/lantern-gold/final-stretch border
     g.fillStyle(0xf3ecdd, 0.96);
     g.fillRect(left, top, panelW, panelH);
 
     const highlightBorder =
       inTransition || isExposed || this.bossHudPhaseBreakFlashTimer > 0;
     g.lineStyle(
-      highlightBorder ? 2.2 : 1.5,
-      highlightBorder ? PALETTE.lanternWarm : PALETTE.inkBlack,
-      0.96,
+      highlightBorder || isFinalStretchHud ? 2.4 : 1.5,
+      highlightBorder
+        ? PALETTE.lanternWarm
+        : isFinalStretchHud
+          ? DANGER_VERMILION
+          : PALETTE.inkBlack,
+      isFinalStretchHud ? 0.78 + 0.22 * finalStretchUrgency : 0.96,
     );
     g.strokeRect(left, top, panelW, panelH);
 
+    if (isFinalStretchHud) {
+      // Inner gilded final-stretch rim + twin corner urgency accents (pure strokeRect/fillRect -> preserves triangleOps === 2!)
+      g.lineStyle(1.3, PALETTE.lanternWarm, 0.6 + 0.35 * finalStretchUrgency);
+      g.strokeRect(left + 2.5, top + 2.5, panelW - 5, panelH - 5);
+      g.fillStyle(PALETTE.lanternWarm, 0.78 + 0.22 * finalStretchUrgency);
+      g.fillRect(left + panelW - 10, top + 7, 4, 9);
+    }
+
     // Subtle decorative cinnabar/gold seal square beside title
-    g.fillStyle(isExposed ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL, 0.94);
+    g.fillStyle(
+      isExposed || isFinalStretchHud ? PALETTE.lanternWarm : EMBER_CINNABAR_FILL,
+      0.94,
+    );
     g.fillRect(left + 6, top + 7, 4, 9);
 
     // HP bar trough
@@ -12904,13 +13640,124 @@ export class ArenaRenderer {
   }
 
   /**
-   * Non-blocking calligraphic phase-transition banner positioned safely beneath the top Boss HP bar.
-   * Fires during Paper Judge (P2), Thousand Lantern Pavilion (P2), and Ink Sea Lord (P2 & P3) transitions.
+   * Non-blocking calligraphic phase-transition banner AND endgame Boss killing-blow seal banner
+   * (`「墨海尽退 · 破晓长明」` on Night 20, `「千灯熄尽 · 夜雾初散」` on Night 14), positioned safely
+   * beneath the top wick rack / Boss HP bar (zero earcut).
    */
   private updateBossPhaseBanner(
     boss: BossStateSnapshot | null,
     hasWicks: boolean,
+    inCombat = true,
   ): void {
+    // 1. Endgame Boss Killing-Blow Victory Seal Banner (takes over cleanly during the 1.15s–1.50s victory buffer!)
+    if (
+      (!boss || boss.hp <= 0) &&
+      inCombat &&
+      this.bossVictoryClimaxKind !== null &&
+      this.bossVictoryClimaxTimer > 0
+    ) {
+      const st = computeEndgameVictoryClimaxState(
+        this.bossVictoryClimaxKind,
+        this.bossVictoryClimaxDuration - this.bossVictoryClimaxTimer,
+        this.bossVictoryClimaxDuration,
+        this.bossVictoryStartInset,
+        this.isMotionReduced(),
+      );
+      const alpha = st.bannerAlpha;
+      if (alpha <= 0.02) {
+        this.hideBossPhaseBanner();
+        return;
+      }
+      const isFinal = this.bossVictoryClimaxKind === 'ink_sea_lord';
+      const titleStr = isFinal
+        ? '「墨海尽退 · 破晓长明」'
+        : '「千灯熄尽 · 夜雾初散」';
+      const subStr = isFinal
+        ? '墨海之主已伏 · 二十夜长夜破晓'
+        : '四象灯阵已破 · 终夜征途启程';
+
+      if (titleStr !== this.lastBossPhaseBannerTitle) {
+        this.lastBossPhaseBannerTitle = titleStr;
+        this.bossPhaseBannerTitleText.setText(titleStr);
+      }
+      if (subStr !== this.lastBossPhaseBannerSub) {
+        this.lastBossPhaseBannerSub = subStr;
+        this.bossPhaseBannerSubText.setText(subStr);
+      }
+      if (this.lastBossPhaseBannerDark !== isFinal) {
+        this.lastBossPhaseBannerDark = isFinal;
+        this.bossPhaseBannerTitleText.setColor(
+          isFinal ? PALETTE_HEX.lanternWarm : PALETTE_HEX.inkBlack,
+        );
+        this.bossPhaseBannerSubText.setColor(isFinal ? '#F3ECDD' : '#5C4A38');
+      }
+
+      const viewW = this.scene.scale.width || 1280;
+      const cx = viewW * 0.5;
+      const wickSafeTop =
+        this.externalBossHudTopY !== null
+          ? this.externalBossHudTopY
+          : hasWicks
+            ? 134
+            : 104;
+      const bannerTop = wickSafeTop + 14;
+      const minBannerW = isFinal ? 416 : 360;
+      const rawTitleW = this.bossPhaseBannerTitleText.width;
+      const rawSubW = this.bossPhaseBannerSubText.width;
+      const measuredW = Math.max(
+        Number.isFinite(rawTitleW) ? rawTitleW : 0,
+        Number.isFinite(rawSubW) ? rawSubW : 0,
+      );
+      const bannerW = Math.min(
+        Math.max(minBannerW, viewW - 40),
+        Math.max(minBannerW, Math.ceil(measuredW) + 56),
+      );
+      const bannerH = isFinal ? 56 : 50;
+      const left = cx - bannerW * 0.5;
+      const riseOffsetY = this.isMotionReduced() ? 0 : (1 - clamp(st.progress / 0.16, 0, 1)) * 8;
+      const top = bannerTop + riseOffsetY;
+
+      const g = this.bossPhaseBannerGraphics;
+      g.clear();
+      if (!this.bossPhaseBannerVisible) {
+        g.setVisible(true);
+        this.bossPhaseBannerTitleText.setVisible(true);
+        this.bossPhaseBannerSubText.setVisible(true);
+        this.bossPhaseBannerVisible = true;
+      }
+
+      // Ceremonial scroll plaque + double gilded border + calligraphic dawn wing rules (zero earcut)
+      g.fillStyle(PALETTE.nightInk, 0.36 * alpha);
+      g.fillRect(left + 3, top + 4, bannerW, bannerH);
+      g.fillStyle(isFinal ? PALETTE.nightInk : 0xf6f0e2, 0.96 * alpha);
+      g.fillRect(left, top, bannerW, bannerH);
+      g.lineStyle(isFinal ? 2.6 : 2.0, PALETTE.lanternWarm, 0.98 * alpha);
+      g.strokeRect(left, top, bannerW, bannerH);
+      g.lineStyle(1.2, isFinal ? 0xfff3d6 : PALETTE.inkBlack, (isFinal ? 0.78 : 0.65) * alpha);
+      g.strokeRect(left + 5, top + 5, bannerW - 10, bannerH - 10);
+
+      // Twin side dawn-gold seal accents + extending calligraphic flourish wings
+      g.fillStyle(PALETTE.lanternWarm, 0.92 * alpha);
+      g.fillRect(left + 10, top + 12, 4, bannerH - 24);
+      g.fillRect(left + bannerW - 14, top + 12, 4, bannerH - 24);
+      const wingLen = (isFinal ? 72 : 44) * clamp(st.progress / 0.22, 0.25, 1);
+      const midY = top + bannerH * 0.5;
+      g.lineStyle(2.2, PALETTE.lanternWarm, 0.88 * alpha);
+      g.lineBetween(left - 6, midY, left - 6 - wingLen, midY);
+      g.lineBetween(left + bannerW + 6, midY, left + bannerW + 6 + wingLen, midY);
+      g.lineStyle(1.1, 0xfff3d6, 0.82 * alpha);
+      g.lineBetween(left - 6, midY - 4, left - 6 - wingLen * 0.62, midY - 4);
+      g.lineBetween(left + bannerW + 6, midY - 4, left + bannerW + 6 + wingLen * 0.62, midY - 4);
+
+      this.bossPhaseBannerTitleText
+        .setPosition(cx, top + (isFinal ? 20 : 18))
+        .setAlpha(alpha);
+      this.bossPhaseBannerSubText
+        .setPosition(cx, top + (isFinal ? 40 : 36))
+        .setAlpha(alpha * 0.94);
+      return;
+    }
+
     if (
       !boss ||
       boss.hp <= 0 ||
