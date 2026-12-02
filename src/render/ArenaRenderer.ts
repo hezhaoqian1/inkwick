@@ -33,10 +33,15 @@ import {
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INK_WELLSPRING_CAST_RANGE_PX,
+  INKSTONE_SLAM_TELEGRAPH_SEC,
   isFlyingEnemyKind,
+  LANTERN_GHOST_FUSE_SEC,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
+  PAPER_KITE_ELITE_MIN_NIGHT,
+  PAPER_KITE_ELITE_SPREAD_RAD,
+  PAPER_KITE_TELEGRAPH_SEC,
   type ArenaConfig,
   type BossAttackKind,
   type BossLanternPillar,
@@ -5621,7 +5626,7 @@ export class ArenaRenderer {
         case 'lantern_ghost': {
           // Lantern Ghost fuse: unmistakable vermilion-outlined danger blast ring filling as fuse counts down!
           if (e.aiState === 'fuse' && e.telegraphRadius > 0) {
-            const pct = clamp(1 - e.aiTimer / 0.75, 0, 1);
+            const pct = clamp(1 - e.aiTimer / LANTERN_GHOST_FUSE_SEC, 0, 1);
             const motionReduced = this.isMotionReduced();
             const blink = motionReduced
               ? 0.88
@@ -5663,9 +5668,9 @@ export class ArenaRenderer {
         }
 
         case 'inkstone_golem': {
-          // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring
+          // Inkstone Golem slam telegraph: expanding vermilion-outlined heavy slam warning ring + radial seismic cracks
           if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
-            const pct = clamp(1 - e.aiTimer / 0.85, 0, 1);
+            const pct = clamp(1 - e.aiTimer / INKSTONE_SLAM_TELEGRAPH_SEC, 0, 1);
             const fillR = e.telegraphRadius * (0.25 + pct * 0.75);
             const golemLut = isLow ? CIRCLE_LUT_10 : CIRCLE_LUT_12;
             g.fillStyle(DANGER_VERMILION, 0.07 + pct * 0.15);
@@ -5675,15 +5680,30 @@ export class ArenaRenderer {
             if (!isLow) {
               g.lineStyle(1.8, PALETTE.inkBlack, 0.55);
               this.strokeRingFast(g, e.x, e.y, fillR, CIRCLE_LUT_10);
+              const crackIn = e.radius + 6;
+              if (fillR > crackIn + 8) {
+                g.lineStyle(2.0, PALETTE.inkBlack, 0.4 + pct * 0.34);
+                for (let c = 0; c < 4; c++) {
+                  const ca = 0.45 + c * (Math.PI * 0.5) + (e.id % 5) * 0.12;
+                  const cos = Math.cos(ca);
+                  const sin = Math.sin(ca);
+                  g.lineBetween(
+                    e.x + cos * crackIn,
+                    e.y + sin * crackIn,
+                    e.x + cos * fillR,
+                    e.y + sin * fillR,
+                  );
+                }
+              }
             }
           }
           break;
         }
 
         case 'paper_kite': {
-          // Paper Kite aim telegraph: converging vermilion aiming gleam before firing danger bullet
+          // Paper Kite aim telegraph: converging vermilion aiming gleam + N4+ elite 3-way fan aim preview rays
           if (e.aiState === 'telegraph') {
-            const pct = clamp(1 - e.aiTimer / 0.45, 0, 1);
+            const pct = clamp(1 - e.aiTimer / PAPER_KITE_TELEGRAPH_SEC, 0, 1);
             const ax = e.x + e.chargeDirX * (e.radius + 9);
             const ay = e.y + e.chargeDirY * (e.radius + 9);
             const ringR = Math.max(3, 14 * (1 - pct));
@@ -5691,12 +5711,33 @@ export class ArenaRenderer {
             this.strokeRingFast(g, ax, ay, ringR, CIRCLE_LUT_8);
             g.fillStyle(0xffe7c8, 0.95);
             g.fillRect(ax - 2.6, ay - 2.6, 5.2, 5.2);
+
+            const isEliteFan = e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT;
+            if (isEliteFan || !isLow) {
+              const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
+              const rayCount = isEliteFan ? 3 : 1;
+              const r0 = e.radius + 10;
+              const r1 = r0 + (isEliteFan ? 38 + pct * 28 : 30 + pct * 22);
+              g.lineStyle(isEliteFan ? 1.8 : 1.5, DANGER_VERMILION, 0.42 + pct * 0.42);
+              for (let r = 0; r < rayCount; r++) {
+                const ang =
+                  rayCount > 1
+                    ? baseAim + (r - 1) * PAPER_KITE_ELITE_SPREAD_RAD
+                    : baseAim;
+                g.lineBetween(
+                  e.x + Math.cos(ang) * r0,
+                  e.y + Math.sin(ang) * r0,
+                  e.x + Math.cos(ang) * r1,
+                  e.y + Math.sin(ang) * r1,
+                );
+              }
+            }
           }
           break;
         }
 
         case 'crow_flock': {
-          // Crow Flock dive telegraph: crisp faint-ink dashed dive line along locked dive direction
+          // Crow Flock dive telegraph (ink dashed line) + live dive slipstream wind streaks during charge
           if (e.aiState === 'telegraph') {
             const dashCount = isLow ? 3 : 5;
             const step = 32;
@@ -5711,6 +5752,34 @@ export class ArenaRenderer {
                 e.y + e.chargeDirY * s1,
               );
             }
+          } else if (e.aiState === 'charge' && !isLow) {
+            const backX = -e.chargeDirX;
+            const backY = -e.chargeDirY;
+            const perpX = -e.chargeDirY;
+            const perpY = e.chargeDirX;
+            const lat = e.radius * 0.56;
+            const tailStart = e.radius * 0.7;
+            const tailEnd = e.radius + 34;
+            g.lineStyle(1.8, PALETTE.inkBlack, 0.42);
+            g.lineBetween(
+              e.x + backX * tailStart + perpX * lat,
+              e.y + backY * tailStart + perpY * lat,
+              e.x + backX * tailEnd + perpX * (lat * 1.15),
+              e.y + backY * tailEnd + perpY * (lat * 1.15),
+            );
+            g.lineBetween(
+              e.x + backX * tailStart - perpX * lat,
+              e.y + backY * tailStart - perpY * lat,
+              e.x + backX * tailEnd - perpX * (lat * 1.15),
+              e.y + backY * tailEnd - perpY * (lat * 1.15),
+            );
+            g.lineStyle(1.4, 0x59666e, 0.34);
+            g.lineBetween(
+              e.x + backX * (tailStart + 4),
+              e.y + backY * (tailStart + 4),
+              e.x + backX * (tailEnd + 10),
+              e.y + backY * (tailEnd + 10),
+            );
           }
           break;
         }

@@ -196,8 +196,12 @@ const SHADOW_UMBRELLA_TURN_RATE = 2.6; // rad/s so player can dash behind it
 const SHADOW_UMBRELLA_SHIELD_DAMAGE_MULT = 0.3;
 
 const LANTERN_GHOST_FUSE_TRIGGER_DIST = 95;
-const LANTERN_GHOST_FUSE_SEC = 0.75;
+export const LANTERN_GHOST_FUSE_SEC = 0.75;
 const LANTERN_GHOST_BLAST_RADIUS = 108;
+
+export const PAPER_KITE_TELEGRAPH_SEC = 0.45;
+export const PAPER_KITE_ELITE_MIN_NIGHT = 4;
+export const PAPER_KITE_ELITE_SPREAD_RAD = 0.24;
 
 const CROW_TELEGRAPH_RANGE = 290;
 const CROW_TELEGRAPH_SEC = 0.35;
@@ -218,7 +222,7 @@ export const FOLDING_FAN_ELITE_SPREAD_RAD = 0.22;
 export const FOLDING_FAN_ELITE_MIN_NIGHT = 4;
 
 const INKSTONE_SLAM_TRIGGER_RANGE = 190;
-const INKSTONE_SLAM_TELEGRAPH_SEC = 0.85;
+export const INKSTONE_SLAM_TELEGRAPH_SEC = 0.85;
 const INKSTONE_SLAM_RADIUS = 135;
 const INKSTONE_SLAM_COOLDOWN_SEC = 4.0;
 
@@ -6692,8 +6696,8 @@ export class CombatSim {
                   this.night <= 1 ? 260 : Math.min(350, 260 + (this.night - 1) * 9);
                 const dmg = Math.max(6, Math.round(e.contactDamage * 1.05));
                 const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
-                const shotCount = e.elite && this.night >= 4 ? 3 : 1;
-                const spreadStep = 0.24; // ~13.7° elite fan
+                const shotCount = e.elite && this.night >= PAPER_KITE_ELITE_MIN_NIGHT ? 3 : 1;
+                const spreadStep = PAPER_KITE_ELITE_SPREAD_RAD; // ~13.7° elite fan
                 for (let s = 0; s < shotCount; s++) {
                   const a =
                     shotCount > 1
@@ -6744,7 +6748,7 @@ export class CombatSim {
               }
               if (distToPlayer <= 480) {
                 e.aiState = 'telegraph';
-                e.aiTimer = 0.45;
+                e.aiTimer = PAPER_KITE_TELEGRAPH_SEC;
                 e.chargeDirX = dirToPlayerX;
                 e.chargeDirY = dirToPlayerY;
               }
