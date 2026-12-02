@@ -24,6 +24,7 @@ vi.mock('phaser', () => ({
 
 import {
   ArenaRenderer,
+  computeEndgamePressureAtmosphere,
   computeEndgameVictoryClimaxState,
 } from '../src/render/ArenaRenderer';
 
@@ -309,10 +310,11 @@ describe('Endgame Boss Killing-Blow Dawn Victory Climax', () => {
     expect(escortSprite).toBeDefined();
     expect(escortSprite!.alpha).toBeLessThan(0.4);
 
-    // 6. Transitioning out of combat clears overlay & banner immediately
+    // 6. Transitioning out of combat clears overlay & banner immediately and restores escort alpha to 1
     renderer.render({ ...postKillSnap, phase: 'victory' }, 1 / 60);
     expect(internal.endgameClimaxGraphics.visible).toBe(false);
     expect(internal.bossPhaseBannerTitleText.visible).toBe(false);
+    expect(escortSprite!.alpha).toBe(1);
 
     renderer.destroy();
   });
@@ -361,5 +363,92 @@ describe('Endgame Boss Killing-Blow Dawn Victory Climax', () => {
     const audio = new SynthAudio();
     expect(() => audio.playInkSeaVictoryChime()).not.toThrow();
     audio.destroy();
+  });
+
+  it('escalates N14-N20 endgame pressure atmosphere while keeping N1-N13 strictly untouched, and adds N20 P3 <= 20% final-stretch urgency without disturbing Boss HUD triangleOps', () => {
+    const sim = new CombatSim({
+      seed: 'endgame-pressure-test',
+      night: INK_SEA_LORD_NIGHT,
+      startingWeapons: [],
+      startingStats: { maxHp: 50_000 },
+    });
+    sim.spawnBoss(INK_SEA_LORD_ID, 800, 480);
+    const baseBoss = sim.getSnapshot().boss!;
+
+    // 1. Pure resolver checks: N1-N13 = 0, N14 < N19 < N20 P1 < P2 < P3 < P3 final stretch
+    const n7 = computeEndgamePressureAtmosphere(7, null, 'combat', 1.0, false);
+    const n13 = computeEndgamePressureAtmosphere(13, null, 'combat', 1.0, false);
+    const n14 = computeEndgamePressureAtmosphere(14, null, 'combat', 1.0, false);
+    const n19 = computeEndgamePressureAtmosphere(19, null, 'combat', 1.0, false);
+    const n20P1 = computeEndgamePressureAtmosphere(20, { ...baseBoss, phase: 1, hp: 750_000 }, 'combat', 1.0, false);
+    const n20P2 = computeEndgamePressureAtmosphere(20, { ...baseBoss, phase: 2, hp: 450_000 }, 'combat', 1.0, false);
+    const n20P3 = computeEndgamePressureAtmosphere(20, { ...baseBoss, phase: 3, hp: 250_000 }, 'combat', 1.0, false);
+    const n20Final = computeEndgamePressureAtmosphere(20, { ...baseBoss, phase: 3, hp: 120_000, phaseTransitionTimer: 0 }, 'combat', 0.2, false);
+    const n20FinalReduced = computeEndgamePressureAtmosphere(20, { ...baseBoss, phase: 3, hp: 120_000, phaseTransitionTimer: 0 }, 'combat', 0.2, true);
+    const nanSafe = computeEndgamePressureAtmosphere(Number.NaN, null, 'combat', Number.NaN, false);
+
+    expect(n7.inkFrameAlpha).toBe(0);
+    expect(n13.inkFrameAlpha).toBe(0);
+    expect(n14.inkFrameAlpha).toBeGreaterThan(0);
+    expect(n19.inkFrameAlpha).toBeGreaterThan(n14.inkFrameAlpha);
+    expect(n20P1.inkFrameAlpha).toBeGreaterThan(n19.inkFrameAlpha);
+    expect(n20P2.inkFrameAlpha).toBeGreaterThan(n20P1.inkFrameAlpha);
+    expect(n20P2.crimsonCornerAlpha).toBeGreaterThan(0);
+    expect(n20P3.inkFrameAlpha).toBeGreaterThan(n20P2.inkFrameAlpha);
+    expect(n20P3.isFinalStretch).toBe(false);
+    expect(n20Final.isFinalStretch).toBe(true);
+    expect(n20Final.bossBarUrgency).toBeGreaterThan(0);
+    expect(n20FinalReduced.bossBarUrgency).toBeCloseTo(0.8, 3);
+    expect(nanSafe.inkFrameAlpha).toBe(0);
+
+    // 2. Renderer integration: N13 hidden (0 ops), N20 P3 <= 20% visible with zero earcut, 决胜残息 HUD title & exact 2 Boss HUD triangles
+    const scene = createStubScene();
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      endgamePressureGraphics: { visible: boolean; ops: { fillRect: number; lineBetween: number; fillCircle: number; arc: number } };
+      bossHudBarGraphics: { ops: { fillTriangle: number; strokeRect: number } };
+      bossHudTitleText: { text: string };
+    };
+
+    const baseSnap = sim.getSnapshot();
+    renderer.render({ ...baseSnap, night: 13, boss: null }, 1 / 60);
+    expect(internal.endgamePressureGraphics.visible).toBe(false);
+
+    const p3FinalBoss = {
+      ...baseBoss,
+      phase: 3,
+      hp: 120_000,
+      maxHp: 900_000,
+      phaseTransitionTimer: 0,
+      exposeTimer: 0,
+      inkSeaInset: 270,
+      inkSeaTargetInset: 270,
+    };
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 20,
+        boss: p3FinalBoss,
+        enemies: baseSnap.enemies.map((e) => (e.isBoss ? { ...e, hp: 120_000, maxHp: 900_000, bossPhase: 3 } : e)),
+      },
+      1 / 60,
+    );
+    expect(internal.endgamePressureGraphics.visible).toBe(true);
+    expect(internal.endgamePressureGraphics.ops.fillRect).toBeGreaterThanOrEqual(8);
+    expect(internal.endgamePressureGraphics.ops.lineBetween).toBe(8);
+    expect(internal.endgamePressureGraphics.ops.fillCircle).toBe(0);
+    expect(internal.endgamePressureGraphics.ops.arc).toBe(0);
+    expect(internal.bossHudTitleText.text).toBe('灯魇 · 墨海之主 · 三相 · 决胜残息');
+    expect(internal.bossHudBarGraphics.ops.fillTriangle).toBe(2);
+
+    // 3. Killing Ink Sea Lord immediately yields dark pressure overlay to the golden dawn climax
+    renderer.onSimEvents(
+      [{ type: 'enemy_killed', tick: 200, enemyId: baseBoss.enemyId, kind: INK_SEA_LORD_ID, x: 800, y: 480, elite: false }],
+      null,
+    );
+    renderer.render({ ...baseSnap, night: 20, boss: null, enemies: [] }, 1 / 60);
+    expect(internal.endgamePressureGraphics.visible).toBe(false);
+
+    renderer.destroy();
   });
 });
