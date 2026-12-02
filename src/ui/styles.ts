@@ -2773,10 +2773,10 @@ const INKWICK_UI_CSS = `
 
 .iw-shop-guide-strip {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 5px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 5px 11px;
   min-height: 32px;
   background: #FBF4E2;
   border-color: #96661C;
@@ -2785,6 +2785,69 @@ const INKWICK_UI_CSS = `
 .iw-shop-guide-strip.is-ready {
   background: #EDF3E8;
   border-color: #365C47;
+}
+.iw-shop-guide-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.iw-shop-guide-mechanics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(150, 102, 28, 0.34);
+}
+.iw-shop-guide-strip.is-ready .iw-shop-guide-mechanics {
+  border-top-color: rgba(54, 92, 71, 0.34);
+}
+.iw-shop-guide-mech {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(26, 23, 20, 0.055);
+  border: 1px solid rgba(150, 102, 28, 0.24);
+  cursor: help;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.iw-shop-guide-mech:hover,
+.iw-shop-guide-mech:focus-visible {
+  outline: none;
+  background: rgba(242, 179, 91, 0.24);
+  border-color: #96661C;
+}
+.iw-shop-guide-mech-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+.iw-shop-guide-mech-text {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #362C22;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-interest-pill.is-guide-spotlight,
+.iw-weapon-slots.is-guide-spotlight,
+.iw-shop-reroll-btn.is-guide-spotlight {
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 2px rgba(242, 179, 91, 0.85), 0 0 12px rgba(242, 179, 91, 0.36);
+}
+.iw-weapon-slots.is-guide-spotlight {
+  border-radius: 6px;
 }
 .iw-shop-guide-main {
   display: flex;

@@ -9,6 +9,7 @@ import {
   MANUAL_PACKS_BY_ID,
   PLAYER_STAT_BOUNDS,
   SECTS,
+  SHOP_INTEREST_CONFIG,
   SHOP_ITEMS_BY_ID,
   SHOP_WEAPON_SPECS_BY_ID,
   WALKERS_BY_ID,
@@ -53,6 +54,7 @@ import {
   computeNightInterest,
   getAddCardPrice,
   getApplySealPrice,
+  getCurrentRerollPrice,
   getDuplicateCardPrice,
   getDyeCardPrice,
   getIncineratePrice,
@@ -2531,6 +2533,18 @@ export function formatElementCountSummary(counts: Readonly<Record<ElementType, n
 
 export type FirstShopGuideStage = 'buy_wick' | 'buy_power' | 'resolve_pack' | 'ready';
 
+export type FirstShopMechanicId = 'interest' | 'sell_weapon' | 'reroll';
+
+export interface FirstShopMechanicTip {
+  readonly id: FirstShopMechanicId;
+  /** 短角标（利息 / 卖兵刃 / 刷新） */
+  readonly label: string;
+  /** 2 秒速读单行白话规则（全部数值动态对齐单一数据源） */
+  readonly summary: string;
+  /** 悬停补充说明 */
+  readonly detail: string;
+}
+
 export interface FirstShopGuidance {
   readonly stage: FirstShopGuideStage;
   readonly completed: boolean;
@@ -2540,6 +2554,8 @@ export interface FirstShopGuidance {
   readonly stepLabel: string;
   readonly hintText: string;
   readonly deckColHint: string;
+  /** 首次进店 3 项核心经济/操作速读提示（利息 / 卖兵刃 / 刷新），仅首访展示 */
+  readonly mechanicTips: readonly FirstShopMechanicTip[];
   /** 左栏货架优先推荐的槽位索引（严格仅含当前可买且未售罄的槽位） */
   readonly recommendedSlotIndices: readonly number[];
   /** 每个推荐槽位对应的短标文案（如「荐 · 首选灯芯」「荐 · 合成T2」） */
@@ -2550,6 +2566,69 @@ export interface FirstShopGuidance {
 export interface FirstShopGuidanceOptions {
   /** 由 ShopUI 记住本夜曾购入过非灯芯货品（例如符牌包/秘籍打开后点击跳过再刷新货架），防止刷新后指引倒退 */
   readonly powerAcquiredThisNight?: boolean;
+}
+
+/**
+ * 构建首次进入夜市时的 3 条轻量经济/操作速读提示（利息、卖兵刃、刷新货架）：
+ * 全部数值实时派生自 SHOP_INTEREST_CONFIG / computeNightInterest / getCurrentRerollPrice，零硬编码漂移。
+ */
+export function buildFirstShopMechanicTips(
+  state: ShopState,
+  player: ShopPlayerSnapshot,
+): readonly FirstShopMechanicTip[] {
+  const inkPerInterest = SHOP_INTEREST_CONFIG.inkPerInterest;
+  const interestCap = computeNightInterest(10_000, player.walkerId, state.maxInterestOverride);
+  const currentInterest = computeNightInterest(
+    player.inkDrops,
+    player.walkerId,
+    state.maxInterestOverride,
+  );
+  const interestTip: FirstShopMechanicTip =
+    interestCap <= 0
+      ? {
+          id: 'interest',
+          label: '利息',
+          summary: '本局无利息，余墨可放心花',
+          detail: '当前异象或规则关闭了战后利息，可将余墨全部投入本夜构筑强化',
+        }
+      : {
+          id: 'interest',
+          label: '利息',
+          summary: `每留 ${inkPerInterest} 墨下夜 +1 息（封顶 +${interestCap}，${inkPerInterest * interestCap} 墨满）`,
+          detail: `当前 ${player.inkDrops} 墨预计战后息 +${currentInterest}；悬停货架或卖出按钮时，右上角会实时预览利息增减`,
+        };
+
+  const refundPct = Math.round(DECK_SERVICE_PRICING.wickSellRefundRate * 100);
+  const refundWord = refundPct === 50 ? '半价' : `${refundPct}% `;
+  const sellWeaponTip: FirstShopMechanicTip = {
+    id: 'sell_weapon',
+    label: '卖兵刃',
+    summary: `右栏多余兵刃可${refundWord}卖墨（至少留 1 把，同名自动合阶）`,
+    detail:
+      player.weapons.length === 0
+        ? `当前尚未装备兵刃；添置 2 把以上兵刃后可在右栏点「卖」${refundWord}返墨腾槽或凑整吃息（灯芯同理）`
+        : player.weapons.length === 1
+          ? `当前仅 1 把防身兵刃暂不可卖；添置第 2 把后可在右栏点「卖」${refundWord}返墨腾槽或凑整吃息（灯芯同理）`
+          : `当前持 ${player.weapons.length} 把兵刃，可在右栏点「卖」返还${refundWord}墨滴；悬停会预警是否打断同名合成`,
+  };
+
+  const rerollPrice = getCurrentRerollPrice(state, player);
+  const nextRerollPrice = getCurrentRerollPrice(
+    { ...state, rerollCount: state.rerollCount + 1 },
+    player,
+  );
+  const rerollTip: FirstShopMechanicTip = {
+    id: 'reroll',
+    label: '刷新',
+    summary:
+      rerollPrice === 0
+        ? `左下首刷免费（下刷 ${nextRerollPrice} 墨，次夜回落；点「锁」留货）`
+        : `左下换货本夜递增（现 ${rerollPrice}→下 ${nextRerollPrice} 墨，次夜回落；点「锁」留货）`,
+    detail:
+      '没刷到契合货品可点左下刷新重抽 8 格货架；同夜连刷价格渐增、次夜回落，心仪货可先点「锁」留到下夜',
+  };
+
+  return [interestTip, sellWeaponTip, rerollTip];
 }
 
 /**
@@ -2586,6 +2665,7 @@ export function computeFirstShopGuidance(
     hasExtraPower || hasNonWickSold || Boolean(options?.powerAcquiredThisNight);
 
   const deckColHint = '第 1 夜可先跳过改牌，留墨买灯芯/兵刃';
+  const mechanicTips = buildFirstShopMechanicTips(state, player);
 
   // 若玩家先买了符牌包或秘籍卷轴，优先引导完成当前弹窗选牌，避免与弹窗口径打架
   if (state.pendingCardPack !== null || state.pendingManualPack !== null) {
@@ -2601,6 +2681,7 @@ export function computeFirstShopGuidance(
         ? '在当前卷轴中挑 1 个常用牌型（如对子或顺子）永久升级，也可点跳过'
         : '在当前符牌包中挑 1 张收入牌组（也可点跳过保持精简）',
       deckColHint,
+      mechanicTips,
       recommendedSlotIndices: [],
       recommendedBadgeBySlot: {},
       highlightNextBtn: false,
@@ -2648,6 +2729,7 @@ export function computeFirstShopGuidance(
         hintText:
           '先在左栏买 1 枚带「荐」标的【灯芯】，出牌会自动叠加筹码/倍率（中栏改牌第 2 夜后再用即可）',
         deckColHint,
+        mechanicTips,
         recommendedSlotIndices: indices,
         recommendedBadgeBySlot: badgeMap,
         highlightNextBtn: false,
@@ -2678,6 +2760,7 @@ export function computeFirstShopGuidance(
         stepLabel: '初入夜市 · 1/3',
         hintText: '当前余墨可先在左栏添置 1 件带「荐」标的兵刃或器物，站稳第 2 夜后再攒灯芯',
         deckColHint,
+        mechanicTips,
         recommendedSlotIndices: [idx],
         recommendedBadgeBySlot: { [idx]: badge },
         highlightNextBtn: false,
@@ -2694,6 +2777,7 @@ export function computeFirstShopGuidance(
       stepLabel: '初入夜市 · 整备就绪',
       hintText: '当前余墨已妥善整备（留满 25 墨可吃战后利息），点右上角「继续出战：第 2 夜 →」！',
       deckColHint,
+      mechanicTips,
       recommendedSlotIndices: [],
       recommendedBadgeBySlot: {},
       highlightNextBtn: true,
@@ -2754,6 +2838,7 @@ export function computeFirstShopGuidance(
       stepLabel: '初入夜市 · 2/3',
       hintText,
       deckColHint,
+      mechanicTips,
       recommendedSlotIndices: [idx],
       recommendedBadgeBySlot: { [idx]: badge },
       highlightNextBtn: false,
@@ -2770,6 +2855,7 @@ export function computeFirstShopGuidance(
     stepLabel: '初入夜市 · 整备就绪',
     hintText: '首夜整备已完成！点右上角「继续出战：第 2 夜 →」体验灯芯与牌型联动威能',
     deckColHint,
+    mechanicTips,
     recommendedSlotIndices: [],
     recommendedBadgeBySlot: {},
     highlightNextBtn: true,

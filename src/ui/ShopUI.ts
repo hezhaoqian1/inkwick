@@ -56,6 +56,7 @@ import {
   type ActiveDeckCraftMode,
   type DeckServiceInteractMode,
   type FirstShopGuidance,
+  type FirstShopMechanicId,
   type ShopDeckSortMode,
   type ShopEconomyDeltaInput,
   type StatPreviewDelta,
@@ -121,10 +122,16 @@ function readFirstShopGuideSuppressed(storage?: Pick<Storage, 'getItem'> | null)
     const rawMeta = storage.getItem(META_SAVE_KEY);
     if (rawMeta) {
       const parsedMeta = JSON.parse(rawMeta) as {
-        lifetimeStats?: { totalRuns?: unknown } | null;
+        lifetimeStats?: { totalRuns?: unknown; highestNightReached?: unknown } | null;
       } | null;
       const totalRuns = parsedMeta?.lifetimeStats?.totalRuns;
-      if (typeof totalRuns === 'number' && Number.isFinite(totalRuns) && totalRuns >= 1) {
+      const highestNightReached = parsedMeta?.lifetimeStats?.highestNightReached;
+      if (
+        (typeof totalRuns === 'number' && Number.isFinite(totalRuns) && totalRuns >= 1) ||
+        (typeof highestNightReached === 'number' &&
+          Number.isFinite(highestNightReached) &&
+          highestNightReached >= 2)
+      ) {
         return true;
       }
     }
@@ -168,6 +175,8 @@ export class ShopUI {
   private firstShopPowerAcquiredNight: number | null = null;
   private lastShowFirstShopGuideOption: boolean | undefined = undefined;
   private activeFirstShopGuide: FirstShopGuidance | null = null;
+  private hoveredGuideMechanic: FirstShopMechanicId | null = null;
+  private rerollBtnEl: HTMLButtonElement | null = null;
 
   private wickBar = new WickBarUI({
     onReorder: (from, to) => this.callbacks.onReorderWicks?.(from, to),
@@ -628,6 +637,17 @@ export class ShopUI {
     this.syncWeaponHoverPreview();
     this.syncEconomyHoverPreview();
     this.syncDeckRankHighlight();
+    if (this.activeFirstShopGuide === null || hasPendingPack) {
+      this.hoveredGuideMechanic = null;
+    }
+    this.syncGuideMechanicSpotlight();
+  }
+
+  private syncGuideMechanicSpotlight(): void {
+    const active = this.activeFirstShopGuide !== null ? this.hoveredGuideMechanic : null;
+    this.interestPillEl?.classList.toggle('is-guide-spotlight', active === 'interest');
+    this.weaponGridEl?.classList.toggle('is-guide-spotlight', active === 'sell_weapon');
+    this.rerollBtnEl?.classList.toggle('is-guide-spotlight', active === 'reroll');
   }
 
   private collectWickSlotElements(): HTMLElement[] {
@@ -1088,7 +1108,15 @@ export class ShopUI {
           ? '请先完成或跳过秘籍卷轴'
           : '请先完成或跳过当前符牌包选择';
     }
-    nextBtn.addEventListener('click', () => this.callbacks.onNextNight?.());
+    nextBtn.addEventListener('click', () => {
+      if (this.activeFirstShopGuide !== null && this.lastShowFirstShopGuideOption !== true) {
+        this.firstShopGuideDismissed = true;
+        this.hoveredGuideMechanic = null;
+        writeFirstShopGuideDismissed(doc.defaultView?.localStorage ?? null);
+        this.syncGuideMechanicSpotlight();
+      }
+      this.callbacks.onNextNight?.();
+    });
 
     econCluster.append(inkBalance, interestPill);
     if (this.callbacks.onOpenCodex) {
@@ -1130,6 +1158,7 @@ export class ShopUI {
     this.guideStripEl.style.display = 'flex';
     this.guideStripEl.classList.toggle('is-ready', guide.completed);
 
+    const topRow = createEl(doc, 'div', 'iw-shop-guide-top');
     const left = createEl(doc, 'div', 'iw-shop-guide-main');
     left.append(
       createEl(doc, 'span', 'iw-shop-guide-badge', guide.stepLabel),
@@ -1163,6 +1192,7 @@ export class ShopUI {
     dismissBtn.title = '关闭初入夜市新手指引（后续不再自动弹出）';
     dismissBtn.addEventListener('click', () => {
       this.firstShopGuideDismissed = true;
+      this.hoveredGuideMechanic = null;
       if (this.lastShowFirstShopGuideOption !== true) {
         writeFirstShopGuideDismissed(doc.defaultView?.localStorage ?? null);
       }
@@ -1174,10 +1204,42 @@ export class ShopUI {
       this.renderGuideStrip(state, player);
       this.renderShelf(state, player);
       this.renderDeckCol(state, player);
+      this.syncGuideMechanicSpotlight();
     });
     right.appendChild(dismissBtn);
+    topRow.append(left, right);
+    this.guideStripEl.appendChild(topRow);
 
-    this.guideStripEl.append(left, right);
+    const hasPendingPack = state.pendingCardPack !== null || state.pendingManualPack !== null;
+    if (guide.mechanicTips.length > 0 && !hasPendingPack) {
+      const mechRow = createEl(doc, 'div', 'iw-shop-guide-mechanics');
+      for (const tip of guide.mechanicTips) {
+        const chip = createEl(doc, 'div', 'iw-shop-guide-mech');
+        chip.tabIndex = 0;
+        chip.dataset.mech = tip.id;
+        chip.title = tip.detail;
+        chip.append(
+          createEl(doc, 'span', 'iw-shop-guide-mech-tag', tip.label),
+          createEl(doc, 'span', 'iw-shop-guide-mech-text', tip.summary),
+        );
+        const activateSpotlight = () => {
+          this.hoveredGuideMechanic = tip.id;
+          this.syncGuideMechanicSpotlight();
+        };
+        const clearSpotlight = () => {
+          if (this.hoveredGuideMechanic === tip.id) {
+            this.hoveredGuideMechanic = null;
+            this.syncGuideMechanicSpotlight();
+          }
+        };
+        chip.addEventListener('mouseenter', activateSpotlight);
+        chip.addEventListener('mouseleave', clearSpotlight);
+        chip.addEventListener('focusin', activateSpotlight);
+        chip.addEventListener('focusout', clearSpotlight);
+        mechRow.appendChild(chip);
+      }
+      this.guideStripEl.appendChild(mechRow);
+    }
   }
 
   private renderShelf(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -1451,7 +1513,7 @@ export class ShopUI {
     toast.title = this.toastMessage;
 
     const rerollLabel = rerollPrice === 0 ? '免费首刷 (0 墨)' : `刷新货架 · ${rerollPrice} 墨`;
-    const rerollBtn = createEl(doc, 'button', 'iw-btn-ghost', rerollLabel);
+    const rerollBtn = createEl(doc, 'button', 'iw-btn-ghost iw-shop-reroll-btn', rerollLabel);
     rerollBtn.type = 'button';
     rerollBtn.disabled = !canReroll;
     const nextRerollPrice = getCurrentRerollPrice(
@@ -1469,7 +1531,9 @@ export class ShopUI {
       this.bindEconomyHover(rerollBtn, { inkDelta: -rerollPrice }, true);
     }
 
+    this.rerollBtnEl = rerollBtn;
     this.shelfFooterEl.append(toast, rerollBtn);
+    this.syncGuideMechanicSpotlight();
   }
 
   private renderDeckCol(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -2678,6 +2742,8 @@ export class ShopUI {
     this.overviewBodyEl = null;
     this.packModalHostEl = null;
     this.activeFirstShopGuide = null;
+    this.hoveredGuideMechanic = null;
+    this.rerollBtnEl = null;
     this.firstShopPowerAcquiredNight = null;
     this.lastShowFirstShopGuideOption = undefined;
     this.lastState = null;

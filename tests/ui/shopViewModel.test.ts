@@ -38,6 +38,7 @@ import {
   buildCardPackChoicesViewModel,
   buildDeckOverviewViewModel,
   buildDeckRankDistributionView,
+  buildFirstShopMechanicTips,
   buildManualPackChoicesViewModel,
   buildManualPackDeckSummary,
   buildOwnedItemsSummary,
@@ -8058,6 +8059,264 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       }
     } finally {
       fitUi.destroy();
+    }
+  });
+
+  it('首次进夜市轻量三机制提示（利息 / 卖兵刃 / 刷新）：动态数值、联动聚焦高亮、离店自动标记已看与老玩家零打扰', () => {
+    const rng = new SeededRng('first-shop-mech-guide-20261202');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 55);
+    const n1Player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [],
+      weapons: [{ id: SHOP_WEAPON_SPECS[0]!.id, tier: 1, cooldownRemaining: 0 }],
+    };
+    const n1Shop = openNightShop(1, n1Player, [], rng);
+
+    // 1. 纯函数 buildFirstShopMechanicTips + computeFirstShopGuidance 实时数值核验
+    const guide1 = computeFirstShopGuidance(n1Shop, n1Player)!;
+    expect(guide1).not.toBeNull();
+    expect(guide1.mechanicTips.map((t) => t.id)).toEqual(['interest', 'sell_weapon', 'reroll']);
+    expect(guide1.mechanicTips[0]!.summary).toContain('每留 25 墨下夜 +1 息');
+    expect(guide1.mechanicTips[0]!.summary).toContain('封顶 +5，125 墨满');
+    expect(guide1.mechanicTips[1]!.summary).toContain('半价卖墨');
+    expect(guide1.mechanicTips[1]!.summary).toContain('至少留 1 把');
+    expect(guide1.mechanicTips[1]!.detail).toContain('当前仅 1 把防身兵刃');
+    expect(guide1.mechanicTips[2]!.summary).toContain('现 4→下 6 墨');
+    expect(guide1.mechanicTips[2]!.summary).toContain('锁');
+    for (const tip of guide1.mechanicTips) {
+      expect(`${tip.label} ${tip.summary} ${tip.detail}`).not.toMatch(
+        /\b(interest|sell_weapon|reroll|ember|frost|thunder|shadow)\b/i,
+      );
+    }
+
+    // 2. 动态分支：连刷 1 次后刷新价实时跳为 6→8；关闭利息异象切无息文案；2 把兵刃切可卖文案；0 把兵刃不误称 1 把
+    const zeroWeaponTips = buildFirstShopMechanicTips(n1Shop, { ...n1Player, weapons: [] });
+    expect(zeroWeaponTips[1]!.detail).toContain('尚未装备兵刃');
+    const rerolledTips = buildFirstShopMechanicTips(
+      { ...n1Shop, rerollCount: 1, maxInterestOverride: 0 },
+      {
+        ...n1Player,
+        weapons: [
+          { id: SHOP_WEAPON_SPECS[0]!.id, tier: 1, cooldownRemaining: 0 },
+          { id: SHOP_WEAPON_SPECS[1]!.id, tier: 1, cooldownRemaining: 0 },
+        ],
+      },
+    );
+    expect(rerolledTips[0]!.summary).toContain('本局无利息');
+    expect(rerolledTips[1]!.detail).toContain('当前持 2 把兵刃');
+    expect(rerolledTips[2]!.summary).toContain('现 6→下 8 墨');
+
+    // 3. ShopUI DOM 渲染：3 机制条渲染、悬停/聚焦精准高亮目标控件、开包隐去、离店自动持久化且老存档零打扰
+    type MechListener = (ev?: { target?: unknown; stopPropagation?: () => void }) => void;
+    class MechDomEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      tabIndex = -1;
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: MechDomEl[] = [];
+      ownerDocument: MechDomDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, MechListener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: MechDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: MechDomEl): MechDomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: MechDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: MechDomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: MechListener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn({ target: this, stopPropagation: () => {} });
+      }
+      findAll(pred: (el: MechDomEl) => boolean): MechDomEl[] {
+        const out: MechDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+    class MechDomDoc {
+      defaultView: {
+        localStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+      };
+      head: MechDomEl;
+      storage = new Map<string, string>();
+      private byId = new Map<string, MechDomEl>();
+      constructor() {
+        this.head = new MechDomEl(this, 'head');
+        const map = this.storage;
+        this.defaultView = {
+          localStorage: {
+            getItem: (k: string) => map.get(k) ?? null,
+            setItem: (k: string, v: string) => {
+              map.set(k, v);
+            },
+          },
+        };
+      }
+      getElementById(id: string): MechDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): MechDomEl {
+        const el = new MechDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new MechDomDoc();
+    const root = new MechDomEl(doc, 'div');
+    let nextNightClicks = 0;
+    const ui = new ShopUI({ onNextNight: () => nextNightClicks++ });
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(n1Shop, n1Player);
+      const chips = root.findAll((el) => el.classList.contains('iw-shop-guide-mech'));
+      expect(chips).toHaveLength(3);
+      expect(chips.map((c) => c.dataset.mech)).toEqual(['interest', 'sell_weapon', 'reroll']);
+
+      const interestPill = root.findAll((el) => el.classList.contains('iw-interest-pill'))[0]!;
+      const weaponSlots = root.findAll((el) => el.classList.contains('iw-weapon-slots'))[0]!;
+      const rerollBtn = root.findAll((el) => el.classList.contains('iw-shop-reroll-btn'))[0]!;
+
+      // 悬停/聚焦各机制条精准亮对应控件，移出后清空
+      chips[0]!.emit('mouseenter');
+      expect(interestPill.classList.contains('is-guide-spotlight')).toBe(true);
+      expect(weaponSlots.classList.contains('is-guide-spotlight')).toBe(false);
+      expect(rerollBtn.classList.contains('is-guide-spotlight')).toBe(false);
+      chips[0]!.emit('mouseleave');
+      expect(interestPill.classList.contains('is-guide-spotlight')).toBe(false);
+
+      chips[1]!.emit('focusin');
+      expect(weaponSlots.classList.contains('is-guide-spotlight')).toBe(true);
+      chips[1]!.emit('focusout');
+      expect(weaponSlots.classList.contains('is-guide-spotlight')).toBe(false);
+
+      chips[2]!.emit('mouseenter');
+      expect(rerollBtn.classList.contains('is-guide-spotlight')).toBe(true);
+
+      // 打开符牌包弹窗时自动隐藏三机制行并清掉聚焦光环
+      ui.update(
+        {
+          ...n1Shop,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            remainingPicks: 1,
+            choices: [{ id: 'p1', element: 'ember', rank: 5, seal: 'none' }],
+          },
+        },
+        n1Player,
+      );
+      expect(root.findAll((el) => el.classList.contains('iw-shop-guide-mech'))).toHaveLength(0);
+      expect(
+        root.findAll((el) => el.classList.contains('iw-shop-reroll-btn'))[0]!.classList.contains(
+          'is-guide-spotlight',
+        ),
+      ).toBe(false);
+
+      // 回到货架态后，直接点「继续出战：第 2 夜 →」离店，即使没点「收起 ×」也自动写入已看标记
+      ui.update(n1Shop, n1Player);
+      const nextBtn = root.findAll((el) => el.classList.contains('iw-shop-next-btn'))[0]!;
+      nextBtn.emit('click');
+      expect(nextNightClicks).toBe(1);
+      expect(doc.storage.get('inkwick_shop_guide_dismissed_v1')).toBe('1');
+
+      // 重开新局第 1 夜再次进店 -> 绝不重复弹出
+      const uiRepeat = new ShopUI();
+      const rootRepeat = new MechDomEl(doc, 'div');
+      uiRepeat.mount(rootRepeat as unknown as HTMLElement);
+      try {
+        uiRepeat.update(n1Shop, n1Player);
+        expect(
+          rootRepeat.findAll((el) => el.classList.contains('iw-shop-guide-strip'))[0]!.style.display,
+        ).toBe('none');
+        expect(rootRepeat.findAll((el) => el.classList.contains('iw-shop-guide-mech'))).toHaveLength(
+          0,
+        );
+      } finally {
+        uiRepeat.destroy();
+      }
+
+      // 老玩家存档（仅 highestNightReached >= 2，尚未结过局）同样零打扰；显式预览模式不污染存储
+      const vetDoc = new MechDomDoc();
+      vetDoc.storage.set(
+        META_SAVE_KEY,
+        JSON.stringify({ lifetimeStats: { totalRuns: 0, highestNightReached: 2 } }),
+      );
+      const vetRoot = new MechDomEl(vetDoc, 'div');
+      const vetUi = new ShopUI();
+      vetUi.mount(vetRoot as unknown as HTMLElement);
+      try {
+        vetUi.update(n1Shop, n1Player);
+        expect(
+          vetRoot.findAll((el) => el.classList.contains('iw-shop-guide-strip'))[0]!.style.display,
+        ).toBe('none');
+        vetUi.update(n1Shop, n1Player, { showFirstShopGuide: true });
+        expect(vetRoot.findAll((el) => el.classList.contains('iw-shop-guide-mech'))).toHaveLength(3);
+        vetRoot.findAll((el) => el.classList.contains('iw-shop-next-btn'))[0]!.emit('click');
+        expect(vetDoc.storage.get('inkwick_shop_guide_dismissed_v1')).toBeUndefined();
+      } finally {
+        vetUi.destroy();
+      }
+
+      // ART_UI_DIRECTION.md §7：新增样式零 vw/vh、零红橙警示
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-shop-guide-mechanics\s*\{[^}]*\}/,
+        /\.iw-shop-guide-mech\s*\{[^}]*\}/,
+        /\.iw-interest-pill\.is-guide-spotlight[\s\S]*?\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
     }
   });
 });
