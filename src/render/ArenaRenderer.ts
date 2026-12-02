@@ -32,6 +32,7 @@ import {
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INK_WELLSPRING_CAST_RANGE_PX,
+  isFlyingEnemyKind,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
@@ -2133,6 +2134,9 @@ export class ArenaRenderer {
     this.bossBrushSweepDuration = 0.28;
     this.bossBrushSweepIsWave2 = false;
     this.bossBrushSweepAngle = Math.PI * 0.5;
+    this.pillarFlashTimers.fill(0);
+    this.seenPillarBlockIds.clear();
+    this.activePillarBlockIds.clear();
     this.lastBossAimCenterAngle = null;
     this.lastBossAttackKind = 'none';
     this.lastBossAimLineCount = 0;
@@ -3073,6 +3077,10 @@ export class ArenaRenderer {
   }
 
   private static readonly STREAM_RIPPLE_ROWS: readonly number[] = [0.28, 0.52, 0.74];
+  private static readonly PILLAR_BLOCK_FLASH_SEC = 0.55;
+  private readonly pillarFlashTimers: number[] = [];
+  private readonly seenPillarBlockIds = new Set<number>();
+  private readonly activePillarBlockIds = new Set<number>();
 
   /** Switch live arena configuration cleanly (e.g. courtyard <-> winding_pavilion across runs/replays). */
   setArena(arena: ArenaConfig): void {
@@ -3087,6 +3095,10 @@ export class ArenaRenderer {
       (prev.bridges?.length ?? 0) === (arena.bridges?.length ?? 0);
     this.arena = arena;
     if (sameLayout) return;
+    this.pillarFlashTimers.length = arena.obstacles?.length ?? 0;
+    this.pillarFlashTimers.fill(0);
+    this.seenPillarBlockIds.clear();
+    this.activePillarBlockIds.clear();
 
     const cx = arena.width * 0.5;
     const cy = arena.height * 0.5;
@@ -3180,6 +3192,7 @@ export class ArenaRenderer {
       this.lowHpFeelScratch,
     );
     this.syncPlayer(snapshot.player, dt, lowHpFeel);
+    this.updatePillarBlockFlashes(snapshot.shockwaves, dt);
     this.drawGroundLayers(
       snapshot.hazards,
       snapshot.enemies,
@@ -3356,6 +3369,9 @@ export class ArenaRenderer {
     for (const a of this.afterimagePool) a.sprite.destroy();
     for (const f of this.floorStains) f.sprite.destroy();
     for (const t of this.floatingNumbers) t.text.destroy();
+    this.pillarFlashTimers.length = 0;
+    this.seenPillarBlockIds.clear();
+    this.activePillarBlockIds.clear();
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4897,9 +4913,12 @@ export class ArenaRenderer {
     const g = this.hazardGraphics;
     g.clear();
 
-    // 00. Subtle animated water-current ripples & player wading rings on Winding Pavilion (zero ops on courtyard; zero earcut)
+    // 00. Subtle animated water-current ripples, drifting leaves & wading rings on Winding Pavilion (zero ops on courtyard; zero earcut)
     if (this.arena.terrainZones && this.arena.terrainZones.length > 0) {
-      this.drawWindingStreamDynamic(g, player);
+      this.drawWindingStreamDynamic(g, player, enemies);
+    }
+    if (this.arena.obstacles && this.arena.obstacles.length > 0) {
+      this.drawWindingPillarDynamic(g);
     }
 
     // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
@@ -12211,24 +12230,132 @@ export class ArenaRenderer {
     }
   }
 
-  /** Animated pale-cyan ink-current streaks & player wading ripples on Winding Pavilion (zero earcut). */
+  /** Track per-pillar warm lantern flares whenever enemy projectiles are blocked by solid stone pillars. */
+  private updatePillarBlockFlashes(
+    shockwaves: readonly ShockwaveEffect[],
+    dt: number,
+  ): void {
+    const obstacles = this.arena.obstacles;
+    if (!obstacles || obstacles.length === 0) {
+      if (this.pillarFlashTimers.length > 0) this.pillarFlashTimers.length = 0;
+      if (this.seenPillarBlockIds.size > 0) this.seenPillarBlockIds.clear();
+      return;
+    }
+
+    if (this.pillarFlashTimers.length !== obstacles.length) {
+      this.pillarFlashTimers.length = obstacles.length;
+      this.pillarFlashTimers.fill(0);
+    }
+    for (let i = 0; i < this.pillarFlashTimers.length; i++) {
+      const next = this.pillarFlashTimers[i]! - dt;
+      this.pillarFlashTimers[i] = next > 0 ? next : 0;
+    }
+
+    let sawAnyBlock = false;
+    this.activePillarBlockIds.clear();
+    for (let i = 0; i < shockwaves.length; i++) {
+      const sw = shockwaves[i]!;
+      if (sw.kind !== 'pillar_block') continue;
+      sawAnyBlock = true;
+      this.activePillarBlockIds.add(sw.id);
+      if (!this.seenPillarBlockIds.has(sw.id)) {
+        this.seenPillarBlockIds.add(sw.id);
+        let bestIdx = 0;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        for (let oi = 0; oi < obstacles.length; oi++) {
+          const obs = obstacles[oi]!;
+          const dx = sw.x - obs.x;
+          const dy = sw.y - obs.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestIdx = oi;
+          }
+        }
+        this.pillarFlashTimers[bestIdx] = ArenaRenderer.PILLAR_BLOCK_FLASH_SEC;
+      }
+    }
+
+    if (!sawAnyBlock) {
+      if (this.seenPillarBlockIds.size > 0) this.seenPillarBlockIds.clear();
+    } else if (this.seenPillarBlockIds.size > 0) {
+      for (const id of this.seenPillarBlockIds) {
+        if (!this.activePillarBlockIds.has(id)) {
+          this.seenPillarBlockIds.delete(id);
+        }
+      }
+    }
+  }
+
+  /** Warm breathing lantern crowns & reactive block-guard flares on Winding Pavilion stone pillars (zero earcut). */
+  private drawWindingPillarDynamic(g: Phaser.GameObjects.Graphics): void {
+    const obstacles = this.arena.obstacles;
+    if (!obstacles || obstacles.length === 0) return;
+
+    const isLow = this.graphicsQuality === 'low';
+    const motionReduced = this.isMotionReduced();
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i]!;
+      const timer = i < this.pillarFlashTimers.length ? this.pillarFlashTimers[i]! : 0;
+      const flash = clamp(timer / ArenaRenderer.PILLAR_BLOCK_FLASH_SEC, 0, 1);
+
+      if (!isLow) {
+        const breath = motionReduced
+          ? 0.5
+          : 0.5 + 0.5 * Math.sin(this.renderTime * 2.4 + i * 1.45);
+        g.fillStyle(PALETTE.lanternWarm, 0.14 + breath * 0.08);
+        this.fillDiscFast(
+          g,
+          obs.x,
+          obs.y,
+          obs.radius * (0.42 + breath * 0.08),
+          CIRCLE_LUT_8,
+        );
+      }
+
+      if (flash > 0.01) {
+        const inv = 1 - flash;
+        g.fillStyle(PALETTE.lanternWarm, 0.38 * flash);
+        this.fillDiscFast(
+          g,
+          obs.x,
+          obs.y,
+          obs.radius * (0.56 + inv * 0.24),
+          CIRCLE_LUT_8,
+        );
+        g.lineStyle(2.4 * flash + 0.6, 0x6cd4bc, 0.85 * flash);
+        this.strokeRingFast(
+          g,
+          obs.x,
+          obs.y,
+          obs.radius + 4 + inv * 14,
+          CIRCLE_LUT_8,
+        );
+      }
+    }
+  }
+
+  /** Animated pale-cyan ink-current streaks, drifting bamboo leaves & wading ripples on Winding Pavilion (zero earcut). */
   private drawWindingStreamDynamic(
     g: Phaser.GameObjects.Graphics,
     player?: Readonly<PlayerState>,
+    enemies?: readonly EnemyEntity[],
   ): void {
     const zones = this.arena.terrainZones;
     if (!zones || zones.length === 0) return;
 
-    const driftPhase = this.reduceScreenMotion ? 0 : this.renderTime * 28;
+    const isLow = this.graphicsQuality === 'low';
+    const motionReduced = this.isMotionReduced();
+    const driftPhase = motionReduced ? 0 : this.renderTime * 28;
     const rows = ArenaRenderer.STREAM_RIPPLE_ROWS;
     g.lineStyle(1.3, 0xd8ebe8, 0.34);
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i]!;
+      const dir = i % 2 === 0 ? 1 : -1;
+      const span = z.width - 56;
+      if (span <= 24) continue;
       for (let r = 0; r < rows.length; r++) {
         const ry = z.y + z.height * rows[r]!;
-        const dir = i % 2 === 0 ? 1 : -1;
-        const span = z.width - 56;
-        if (span <= 24) continue;
         for (let k = 0; k < 3; k++) {
           const rawOff = (k * 175 + r * 52 + driftPhase * dir) % span;
           const off = rawOff < 0 ? rawOff + span : rawOff;
@@ -12239,6 +12366,44 @@ export class ArenaRenderer {
           }
         }
       }
+
+      // Subtle drifting pale-jade bamboo leaves riding the ink current (skipped on low quality; zero earcut)
+      if (!isLow) {
+        for (let l = 0; l < 2; l++) {
+          const rawLeaf = (l * 265 + i * 97 + driftPhase * 0.72 * dir) % span;
+          const leafOff = rawLeaf < 0 ? rawLeaf + span : rawLeaf;
+          const lx = z.x + 22 + leafOff;
+          const bob = motionReduced
+            ? 0
+            : Math.sin(this.renderTime * 1.6 + i * 2.1 + l * 3.0) * 3.5;
+          const ly = z.y + z.height * (l === 0 ? 0.34 : 0.68) + bob;
+          g.fillStyle(0x5da995, 0.44);
+          g.fillRect(lx - 3.5, ly - 1.3, 7, 2.6);
+          g.lineStyle(1.0, 0x1b3740, 0.42);
+          g.lineBetween(lx - 4.5, ly + 0.5, lx + 4.5, ly - 0.5);
+        }
+        g.lineStyle(1.3, 0xd8ebe8, 0.34);
+      }
+    }
+
+    // Quality-capped wading ripples around grounded non-flying, non-leaping enemies trudging in shallow ink
+    if (enemies && enemies.length > 0) {
+      const maxEnemyWade = isLow ? 3 : this.graphicsQuality === 'medium' ? 6 : 10;
+      let drawnEnemyWade = 0;
+      for (let i = 0; i < enemies.length && drawnEnemyWade < maxEnemyWade; i++) {
+        const e = enemies[i]!;
+        if (e.hp <= 0 || e.isBoss) continue;
+        if (isFlyingEnemyKind(e.kind)) continue;
+        if (e.kind === 'ink_frog' && e.aiState === 'charge') continue;
+        if (getTerrainMoveSpeedMult(e.x, e.y, this.arena) >= 1) continue;
+        drawnEnemyWade += 1;
+        const ep = motionReduced
+          ? 0.45
+          : (this.renderTime * 1.55 + (e.id % 7) * 0.14) % 1;
+        const er = e.radius + 3 + ep * 10;
+        g.lineStyle(1.3, 0xd8ebe8, (1 - ep) * 0.36);
+        this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
+      }
     }
 
     // Subtle concentric wading ripple at player's feet while walking in shallow ink water
@@ -12247,7 +12412,7 @@ export class ArenaRenderer {
       player.dashActiveTimer <= 0 &&
       getTerrainMoveSpeedMult(player.x, player.y, this.arena) < 1
     ) {
-      const pulse = this.reduceScreenMotion ? 0.5 : (this.renderTime * 1.8) % 1;
+      const pulse = motionReduced ? 0.5 : (this.renderTime * 1.8) % 1;
       const r1 = player.radius + 4 + pulse * 14;
       const alpha1 = (1 - pulse) * 0.45;
       g.lineStyle(1.6, 0xdcece9, alpha1);

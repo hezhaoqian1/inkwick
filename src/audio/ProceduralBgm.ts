@@ -1,4 +1,4 @@
-import type { BossId, GamePhase } from '../sim/contracts';
+import type { ArenaMapId, BossId, GamePhase } from '../sim/contracts';
 
 /**
  * Adaptive musical mood for the pure Web Audio procedural Sumi-e pentatonic BGM engine.
@@ -20,6 +20,7 @@ export type BgmMood =
 export interface BgmSceneContext {
   readonly phase: GamePhase;
   readonly night: number;
+  readonly arenaMapId?: ArenaMapId;
   readonly walkerSelectOpen?: boolean;
   readonly shopOpen?: boolean;
   readonly bossId?: BossId | null;
@@ -49,6 +50,7 @@ export interface BgmGainInput {
 
 export interface BgmDebugState {
   readonly mood: BgmMood;
+  readonly arenaMapId: ArenaMapId;
   readonly bpm: number;
   readonly playing: boolean;
   readonly paused: boolean;
@@ -91,6 +93,30 @@ const TICK_INTERVAL_MS = 90;
 const LOOKAHEAD_SEC = 0.24;
 const MAX_STEPS_PER_TICK = 4;
 const MIN_EXP_GAIN = 0.0001;
+
+/**
+ * 「曲水青岚」 Winding Pavilion combat ornament tables (32 eighth-note steps, D-major pentatonic):
+ * sparse crystalline water-drop harmonics + airy pavilion breeze-xiao swells layered ONLY on
+ * `winding_pavilion` combat moods (`courtyard` remains 100% bit-identical).
+ */
+const WINDING_WATER_CHIME_EARLY: readonly number[] = [
+  0, 0, 0, 1174.66, 0, 0, 0, 0,
+  0, 0, 0, 1479.98, 0, 0, 0, 0,
+  0, 0, 0, 1318.51, 0, 0, 0, 0,
+  0, 0, 0, 987.77, 0, 0, 0, 0,
+];
+const WINDING_WATER_CHIME_MIDLATE: readonly number[] = [
+  0, 0, 0, 1174.66, 0, 0, 0, 1760.0,
+  0, 0, 0, 1479.98, 0, 0, 0, 0,
+  0, 0, 0, 1318.51, 0, 0, 0, 1479.98,
+  0, 0, 0, 987.77, 0, 0, 0, 0,
+];
+const WINDING_BREEZE_XIAO: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 1174.66, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 880.0, 0,
+];
 
 // Shared D-major / B-minor pentatonic pitch collection (Hz) — consonant with SynthAudio.PENTATONIC_HZ
 const _ = 0;
@@ -593,6 +619,7 @@ export class ProceduralBgm {
   private bgmEnabled = true;
   private muted = false;
   private mood: BgmMood = 'silent';
+  private arenaMapId: ArenaMapId = 'courtyard';
   private paused = false;
   private lowHp = false;
   private tabHidden = false;
@@ -671,12 +698,15 @@ export class ProceduralBgm {
   syncContext(context: BgmSceneContext): void {
     if (this.destroyed) return;
     const nextMood = resolveBgmMood(context);
+    const nextArenaMapId: ArenaMapId =
+      context.arenaMapId === 'winding_pavilion' ? 'winding_pavilion' : 'courtyard';
     const nextPaused = Boolean(context.paused);
     const nextLowHp = Boolean(context.lowHp);
     const nextClimax = Boolean(context.bossDefeatedClimax);
 
     if (
       nextMood === this.mood &&
+      nextArenaMapId === this.arenaMapId &&
       nextPaused === this.paused &&
       nextLowHp === this.lowHp &&
       nextClimax === this.climaxDuck
@@ -686,6 +716,7 @@ export class ProceduralBgm {
 
     const moodChanged = nextMood !== this.mood;
     this.mood = nextMood;
+    this.arenaMapId = nextArenaMapId;
     this.paused = nextPaused;
     this.lowHp = nextLowHp;
     this.climaxDuck = nextClimax;
@@ -757,6 +788,7 @@ export class ProceduralBgm {
   getDebugState(): BgmDebugState {
     return {
       mood: this.mood,
+      arenaMapId: this.arenaMapId,
       bpm: getBgmMoodBpm(this.mood),
       playing: this.intervalId !== null,
       paused: this.paused,
@@ -940,6 +972,33 @@ export class ProceduralBgm {
     const bellHz = pattern.bell[step] ?? 0;
     if (bellHz > 0) {
       this.scheduleBellAccent(ctx, bus, bellHz, time, 0.85, 0.09);
+    }
+
+    if (
+      this.arenaMapId === 'winding_pavilion' &&
+      (this.mood === 'combat_early' ||
+        this.mood === 'combat_mid' ||
+        this.mood === 'combat_late')
+    ) {
+      const chimeTable =
+        this.mood === 'combat_early'
+          ? WINDING_WATER_CHIME_EARLY
+          : WINDING_WATER_CHIME_MIDLATE;
+      const waterHz = chimeTable[step] ?? 0;
+      if (waterHz > 0) {
+        this.scheduleWaterChime(ctx, bus, waterHz, time, 0.048);
+      }
+      const breezeHz = WINDING_BREEZE_XIAO[step] ?? 0;
+      if (breezeHz > 0) {
+        this.schedulePavilionBreeze(
+          ctx,
+          bus,
+          breezeHz,
+          time,
+          Math.max(0.55, stepDurSec * 3.0),
+          0.036,
+        );
+      }
     }
   }
 
@@ -1141,6 +1200,76 @@ export class ProceduralBgm {
       env.connect(bus);
       osc.start(t0);
       osc.stop(t0 + partialDecay + 0.02);
+    }
+  }
+
+  /** Delicate jade water-drop harmonic shimmer for Winding Pavilion (「曲水青岚」). */
+  private scheduleWaterChime(
+    ctx: AudioContext,
+    bus: GainNode,
+    freqHz: number,
+    t0: number,
+    peakGain: number,
+  ): void {
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz * 0.992, t0);
+    osc.frequency.exponentialRampToValueAtTime(freqHz, t0 + 0.025);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + 0.012);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + 0.34);
+
+    osc.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + 0.36);
+  }
+
+  /** Airy pavilion breeze-xiao swell layered sparingly across Winding Pavilion streams. */
+  private schedulePavilionBreeze(
+    ctx: AudioContext,
+    bus: GainNode,
+    freqHz: number,
+    t0: number,
+    durSec: number,
+    peakGain: number,
+  ): void {
+    const safeDur = Math.max(0.24, durSec);
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz, t0);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + safeDur * 0.35);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur);
+
+    osc.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + safeDur + 0.02);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(Math.min(2600, Math.max(600, freqHz * 1.4)), t0);
+      bp.Q.setValueAtTime(3.2, t0);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+      nEnv.gain.linearRampToValueAtTime(0.012, t0 + safeDur * 0.32);
+      nEnv.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur * 0.92);
+
+      noise.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(bus);
+      noise.start(t0);
+      noise.stop(t0 + safeDur);
     }
   }
 }

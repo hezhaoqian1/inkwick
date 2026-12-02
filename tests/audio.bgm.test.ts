@@ -643,4 +643,82 @@ describe('Procedural Sumi-e Pentatonic BGM Engine', () => {
     }
     expect(audio.getBgmState().playing).toBe(false);
   });
+
+  it('layers 「曲水青岚」 water-chime & breeze-xiao ornaments strictly on winding_pavilion combat moods with zero courtyard/boss drift', () => {
+    const runFullCycle = (ctxSpec: Parameters<ProceduralBgm['syncContext']>[0]) => {
+      const mock = createMockAudio('running');
+      const timers = createFakeTimerApi();
+      const bgm = new ProceduralBgm(timers.api);
+      try {
+        bgm.attachContext(mock.ctx, mock.noiseBuffer);
+        bgm.syncContext(ctxSpec);
+        const bpm = bgm.getDebugState().bpm;
+        const stepDur = 60 / bpm / 2;
+        let t = 1.0;
+        for (let i = 0; i < 40 && bgm.getDebugState().scheduledSteps < 32; i++) {
+          t += stepDur;
+          mock.setTime(t);
+          bgm.tick();
+        }
+        expect(bgm.getDebugState().scheduledSteps).toBeGreaterThanOrEqual(32);
+
+        // Verify all ramps are finite, positive for exp, and monotonic per AudioParam
+        const lastTimeByParam = new Map<number, number>();
+        for (const r of mock.ramps) {
+          expect(Number.isFinite(r.value) && Number.isFinite(r.time) && r.time >= 0).toBe(true);
+          if (r.kind === 'exp') expect(r.value).toBeGreaterThan(0);
+          const prev = lastTimeByParam.get(r.paramId);
+          if (prev !== undefined) expect(r.time).toBeGreaterThanOrEqual(prev - 1e-9);
+          lastTimeByParam.set(r.paramId, r.time);
+        }
+
+        return {
+          debug: bgm.getDebugState(),
+          oscCount: mock.oscCount,
+          noiseCount: mock.noiseCount,
+        };
+      } finally {
+        bgm.destroy();
+      }
+    };
+
+    // 1) combat_early: winding_pavilion adds 4 water chimes + 2 breeze-xiao (+6 osc, +2 noise) vs courtyard
+    const earlyCourt = runFullCycle({ phase: 'combat', night: 2, arenaMapId: 'courtyard' });
+    const earlyWinding = runFullCycle({ phase: 'combat', night: 2, arenaMapId: 'winding_pavilion' });
+    expect(earlyCourt.debug.arenaMapId).toBe('courtyard');
+    expect(earlyWinding.debug.arenaMapId).toBe('winding_pavilion');
+    expect(earlyWinding.oscCount - earlyCourt.oscCount).toBe(6);
+    expect(earlyWinding.noiseCount - earlyCourt.noiseCount).toBe(2);
+
+    // 2) combat_mid: winding_pavilion adds 6 water chimes + 2 breeze-xiao (+8 osc, +2 noise)
+    const midCourt = runFullCycle({ phase: 'combat', night: 8, arenaMapId: 'courtyard' });
+    const midWinding = runFullCycle({ phase: 'combat', night: 8, arenaMapId: 'winding_pavilion' });
+    expect(midWinding.oscCount - midCourt.oscCount).toBe(8);
+    expect(midWinding.noiseCount - midCourt.noiseCount).toBe(2);
+
+    // 3) Boss & Shop moods remain bit-identical across both arenas (zero extra voices)
+    const bossCourt = runFullCycle({
+      phase: 'combat',
+      night: 7,
+      arenaMapId: 'courtyard',
+      bossId: 'paper_judge',
+      bossAlive: true,
+      bossPhase: 1,
+    });
+    const bossWinding = runFullCycle({
+      phase: 'combat',
+      night: 7,
+      arenaMapId: 'winding_pavilion',
+      bossId: 'paper_judge',
+      bossAlive: true,
+      bossPhase: 1,
+    });
+    expect(bossWinding.oscCount).toBe(bossCourt.oscCount);
+    expect(bossWinding.noiseCount).toBe(bossCourt.noiseCount);
+
+    const shopCourt = runFullCycle({ phase: 'shop', night: 2, shopOpen: true, arenaMapId: 'courtyard' });
+    const shopWinding = runFullCycle({ phase: 'shop', night: 2, shopOpen: true, arenaMapId: 'winding_pavilion' });
+    expect(shopWinding.oscCount).toBe(shopCourt.oscCount);
+    expect(shopWinding.noiseCount).toBe(shopCourt.noiseCount);
+  });
 });
