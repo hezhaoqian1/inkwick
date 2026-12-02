@@ -23,8 +23,14 @@ import {
 import { SeededRng } from '../sim/core';
 import {
   DEFAULT_FORMATION_CONFIG,
+  FOLDING_FAN_ELITE_MIN_NIGHT,
+  FOLDING_FAN_ELITE_SPREAD_RAD,
+  FOLDING_FAN_SPREAD_RAD,
+  FOLDING_FAN_TELEGRAPH_SEC,
   getInkWellspringBonusInkDrops,
   getTerrainMoveSpeedMult,
+  INK_FROG_LEAP_SEC,
+  INK_FROG_TELEGRAPH_SEC,
   INK_WELLSPRING_CAST_RANGE_PX,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
   MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
@@ -5176,7 +5182,10 @@ export class ArenaRenderer {
             ? e.telegraphRadius + 10
             : e.kind === 'crow_flock' && e.aiState === 'telegraph'
               ? 180
-              : e.radius + 22;
+              : (e.kind === 'ink_frog' || e.kind === 'folding_fan') &&
+                  e.aiState === 'telegraph'
+                ? e.radius + 100
+                : e.radius + 22;
         if (
           e.x + reach < viewMinX ||
           e.x - reach > viewMaxX ||
@@ -5426,9 +5435,9 @@ export class ArenaRenderer {
         }
 
         case 'ink_frog': {
-          // Ink Frog crouch-to-leap telegraph: grounded spring ring + crisp ink leap trajectory dashes (zero earcut)
+          // Ink Frog crouch-to-leap telegraph & airborne leap shadow (zero earcut)
           if (e.aiState === 'telegraph') {
-            const pct = clamp(1 - e.aiTimer / 0.55, 0, 1);
+            const pct = clamp(1 - e.aiTimer / INK_FROG_TELEGRAPH_SEC, 0, 1);
             const ringR = e.radius + 8 - pct * 6;
             g.lineStyle(2.0, PALETTE.inkBlack, 0.48 + pct * 0.34);
             this.strokeRingFast(g, e.x, e.y, ringR, CIRCLE_LUT_12);
@@ -5445,19 +5454,40 @@ export class ArenaRenderer {
                 e.y + e.chargeDirY * s1,
               );
             }
+          } else if (e.aiState === 'charge') {
+            const leapPct = clamp(1 - e.aiTimer / INK_FROG_LEAP_SEC, 0, 1);
+            const arc = Math.sin(leapPct * Math.PI);
+            const shadowR = e.radius * (0.84 - arc * 0.24);
+            g.fillStyle(PALETTE.nightInk, 0.22 + (1 - arc) * 0.14);
+            this.fillDiscFast(g, e.x, e.y + 4, shadowR, CIRCLE_LUT_10);
+            if (!isLow) {
+              g.lineStyle(1.4, PALETTE.inkBlack, 0.26 * (1 - arc * 0.45));
+              this.strokeRingFast(g, e.x, e.y + 4, shadowR + 2.5, CIRCLE_LUT_10);
+            }
           }
           break;
         }
 
         case 'folding_fan': {
-          // Folding Fan 3-dart spread telegraph: 3 crisp radiating aim lines (-0.28 / 0 / +0.28 rad; zero earcut)
+          // Folding Fan dart spread telegraph: 3 aim rays (normal) or 5 aim rays (N4+ elite), 1:1 with CombatSim (zero earcut)
           if (e.aiState === 'telegraph') {
-            const pct = clamp(1 - e.aiTimer / 0.62, 0, 1);
+            const pct = clamp(1 - e.aiTimer / FOLDING_FAN_TELEGRAPH_SEC, 0, 1);
             const baseA = Math.atan2(e.chargeDirY, e.chargeDirX);
+            const isEliteSpread =
+              e.elite && night >= FOLDING_FAN_ELITE_MIN_NIGHT;
+            const shotCount = isEliteSpread ? 5 : 3;
+            const halfSpan = (shotCount - 1) * 0.5;
+            const spreadStep = isEliteSpread
+              ? FOLDING_FAN_ELITE_SPREAD_RAD
+              : FOLDING_FAN_SPREAD_RAD;
             const rayLen = 42 + pct * 44;
-            g.lineStyle(1.8, DANGER_VERMILION, 0.38 + pct * 0.48);
-            for (let k = -1; k <= 1; k++) {
-              const a = baseA + k * 0.28;
+            g.lineStyle(
+              isEliteSpread ? 2.0 : 1.8,
+              DANGER_VERMILION,
+              0.38 + pct * 0.48,
+            );
+            for (let s = 0; s < shotCount; s++) {
+              const a = baseA + (s - halfSpan) * spreadStep;
               const cos = Math.cos(a);
               const sin = Math.sin(a);
               g.lineBetween(
@@ -6598,21 +6628,25 @@ export class ArenaRenderer {
         scaleY = baseScale * (1 - wobble);
       }
       let rotation = 0;
+      let leapLiftY = 0;
 
       if (spec.rotateMode === 'facing') {
         rotation = e.facingAngle;
         if (e.kind === 'ink_frog') {
           if (e.aiState === 'telegraph') {
-            const pct = clamp(1 - e.aiTimer / 0.55, 0, 1);
+            const pct = clamp(1 - e.aiTimer / INK_FROG_TELEGRAPH_SEC, 0, 1);
             scaleX = baseScale * (0.84 - pct * 0.1);
             scaleY = baseScale * (1.18 + pct * 0.14);
           } else if (e.aiState === 'charge') {
+            const leapPct = clamp(1 - e.aiTimer / INK_FROG_LEAP_SEC, 0, 1);
+            const arc = Math.sin(leapPct * Math.PI);
             rotation = Math.atan2(e.chargeDirY, e.chargeDirX);
-            scaleX = baseScale * 1.28;
-            scaleY = baseScale * 0.78;
+            scaleX = baseScale * (1.16 + arc * 0.16);
+            scaleY = baseScale * (0.86 - arc * 0.1);
+            leapLiftY = arc * (this.isMotionReduced() ? 4 : 9);
           }
         } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
-          const pct = clamp(1 - e.aiTimer / 0.62, 0, 1);
+          const pct = clamp(1 - e.aiTimer / FOLDING_FAN_TELEGRAPH_SEC, 0, 1);
           scaleX = baseScale * (1.02 + pct * 0.1);
           scaleY = baseScale * (1.06 + pct * 0.18);
         }
@@ -6646,7 +6680,7 @@ export class ArenaRenderer {
 
       // Direct-hit tactile elastic squash-stretch & micro-recoil shudder (excludes 0.05s Burn DoT!)
       let drawX = e.x;
-      let drawY = e.y;
+      let drawY = e.y - leapLiftY;
       if (e.hitFlashTimer > 0.055) {
         const hitPunch = clamp((e.hitFlashTimer - 0.055) / 0.055, 0, 1);
         scaleX *= 1 + 0.24 * hitPunch;

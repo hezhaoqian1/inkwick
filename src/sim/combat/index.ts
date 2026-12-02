@@ -8,10 +8,16 @@ export { SpatialHash } from './spatialHash';
 export type { SpatialItem } from './spatialHash';
 export {
   CombatSim,
+  FOLDING_FAN_ELITE_MIN_NIGHT,
+  FOLDING_FAN_ELITE_SPREAD_RAD,
+  FOLDING_FAN_SPREAD_RAD,
+  FOLDING_FAN_TELEGRAPH_SEC,
   getEnemyInkDropKeepWeight,
   getEnemyInkDropSoftParams,
   getInkWellspringBonusInkDrops,
   getInkWellspringBurstDamage,
+  INK_FROG_LEAP_SEC,
+  INK_FROG_TELEGRAPH_SEC,
   type EnemyInkDropSoftParams,
   INK_SEAL_COLLAPSE_BOUNDARY_R,
   INK_SEAL_COLLAPSE_DAMAGE,

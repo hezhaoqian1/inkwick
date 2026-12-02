@@ -7,12 +7,16 @@ import type {
   WeaponId,
   WeaponTier,
 } from '../sim/contracts';
-import type {
-  BossAttackKind,
-  BossStateSnapshot,
-  FormationDetonationEffect,
-  FormationNode,
-  ShockwaveEffect,
+import {
+  getTerrainMoveSpeedMult,
+  type ArenaConfig,
+  type BossAttackKind,
+  type BossStateSnapshot,
+  type EnemyEntity,
+  type FormationDetonationEffect,
+  type FormationNode,
+  type PlayerState,
+  type ShockwaveEffect,
 } from '../sim/combat';
 import { SeededRng } from '../sim/core';
 import {
@@ -90,6 +94,10 @@ export class SynthAudio {
   private readonly activeFormationNodeIds = new Set<number>();
   private readonly seenFormationDetonationIds = new Set<number>();
   private readonly activeFormationDetonationIds = new Set<number>();
+  private readonly seenLeapingFrogIds = new Set<number>();
+  private readonly activeLeapingFrogIds = new Set<number>();
+  private readonly seenFanTelegraphIds = new Set<number>();
+  private readonly activeFanTelegraphIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -149,6 +157,9 @@ export class SynthAudio {
   private lastFormationPlaceAt = -1;
   private lastFormationDetonateAt = -1;
   private lastPillarBlockAt = -1;
+  private lastInkFrogLeapAt = -1;
+  private lastFoldingFanSnapAt = -1;
+  private lastShallowInkWadeAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -987,6 +998,82 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Edge-triggered cues for early/mid-game Sumi-e enemies (Ink Frog leap, Folding Fan snap-open)
+   * and Winding Pavilion shallow-ink wading footsteps. Zero per-frame allocation.
+   */
+  handleEarlyEnemiesAndTerrain(
+    enemies?: readonly EnemyEntity[],
+    player?: Readonly<PlayerState> | null,
+    arena?: ArenaConfig | null,
+    phase?: GamePhase,
+  ): void {
+    if (phase && phase !== 'combat') {
+      if (this.seenLeapingFrogIds.size > 0) this.seenLeapingFrogIds.clear();
+      if (this.seenFanTelegraphIds.size > 0) this.seenFanTelegraphIds.clear();
+      return;
+    }
+
+    let sawFrogLeap = false;
+    let sawFanSnap = false;
+    const count = enemies ? enemies.length : 0;
+    if (enemies && count > 0) {
+      this.activeLeapingFrogIds.clear();
+      this.activeFanTelegraphIds.clear();
+      for (let i = 0; i < count; i++) {
+        const e = enemies[i]!;
+        if (e.hp <= 0) continue;
+        if (e.kind === 'ink_frog' && e.aiState === 'charge') {
+          this.activeLeapingFrogIds.add(e.id);
+          if (!this.seenLeapingFrogIds.has(e.id)) {
+            this.seenLeapingFrogIds.add(e.id);
+            sawFrogLeap = true;
+          }
+        } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
+          this.activeFanTelegraphIds.add(e.id);
+          if (!this.seenFanTelegraphIds.has(e.id)) {
+            this.seenFanTelegraphIds.add(e.id);
+            sawFanSnap = true;
+          }
+        }
+      }
+      if (this.seenLeapingFrogIds.size > 0) {
+        for (const id of this.seenLeapingFrogIds) {
+          if (!this.activeLeapingFrogIds.has(id)) {
+            this.seenLeapingFrogIds.delete(id);
+          }
+        }
+      }
+      if (this.seenFanTelegraphIds.size > 0) {
+        for (const id of this.seenFanTelegraphIds) {
+          if (!this.activeFanTelegraphIds.has(id)) {
+            this.seenFanTelegraphIds.delete(id);
+          }
+        }
+      }
+    } else {
+      if (this.seenLeapingFrogIds.size > 0) this.seenLeapingFrogIds.clear();
+      if (this.seenFanTelegraphIds.size > 0) this.seenFanTelegraphIds.clear();
+    }
+
+    if (sawFrogLeap) this.playInkFrogLeap();
+    if (sawFanSnap) this.playFoldingFanSnap();
+
+    if (
+      arena &&
+      arena.terrainZones &&
+      arena.terrainZones.length > 0 &&
+      player &&
+      player.hp > 0 &&
+      player.dashActiveTimer <= 0
+    ) {
+      const speedSq = player.vx * player.vx + player.vy * player.vy;
+      if (speedSq > 625 && getTerrainMoveSpeedMult(player.x, player.y, arena) < 0.99) {
+        this.playShallowInkWade();
+      }
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -994,6 +1081,10 @@ export class SynthAudio {
     this.activeFormationNodeIds.clear();
     this.seenFormationDetonationIds.clear();
     this.activeFormationDetonationIds.clear();
+    this.seenLeapingFrogIds.clear();
+    this.activeLeapingFrogIds.clear();
+    this.seenFanTelegraphIds.clear();
+    this.activeFanTelegraphIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
@@ -1041,6 +1132,9 @@ export class SynthAudio {
     this.lastFormationPlaceAt = -1;
     this.lastFormationDetonateAt = -1;
     this.lastPillarBlockAt = -1;
+    this.lastInkFrogLeapAt = -1;
+    this.lastFoldingFanSnapAt = -1;
+    this.lastShallowInkWadeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -5105,6 +5199,177 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Ink Frog (墨蛙) leap cue: hollow bamboo-reed spring pop + subtle shallow-ink splash.
+   */
+  playInkFrogLeap(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastInkFrogLeapAt >= 0 &&
+      now >= this.lastInkFrogLeapAt &&
+      now - this.lastInkFrogLeapAt < 0.14
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, false)) return;
+    this.lastInkFrogLeapAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(310, now + 0.042);
+    osc.frequency.exponentialRampToValueAtTime(195, now + 0.115);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.095, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.125);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(680, now);
+      bp.Q.setValueAtTime(2.4, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.032, now + 0.008);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.075);
+    }
+  }
+
+  /**
+   * Folding Fan (折扇傀) open-fan telegraph cue: crisp bamboo-rib wood click + paper fan snap.
+   */
+  playFoldingFanSnap(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFoldingFanSnapAt >= 0 &&
+      now >= this.lastFoldingFanSnapAt &&
+      now - this.lastFoldingFanSnapAt < 0.14
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.14, false)) return;
+    this.lastFoldingFanSnapAt = now;
+
+    const rib = ctx.createOscillator();
+    rib.type = 'triangle';
+    rib.frequency.setValueAtTime(1080, now);
+    rib.frequency.exponentialRampToValueAtTime(420, now + 0.038);
+
+    const ribGain = ctx.createGain();
+    ribGain.gain.setValueAtTime(0.0001, now);
+    ribGain.gain.linearRampToValueAtTime(0.062, now + 0.004);
+    ribGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.044);
+
+    rib.connect(ribGain);
+    ribGain.connect(this.masterGain);
+    rib.start(now);
+    rib.stop(now + 0.048);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(1350, now + 0.06);
+      bp.Q.setValueAtTime(1.9, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.088, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.076);
+    }
+  }
+
+  /**
+   * Winding Pavilion (曲水墨庭) shallow-ink wading footstep: soft translucent water ripple.
+   */
+  playShallowInkWade(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShallowInkWadeAt >= 0 &&
+      now >= this.lastShallowInkWadeAt &&
+      now - this.lastShallowInkWadeAt < 0.28
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.12, false)) return;
+    this.lastShallowInkWadeAt = now;
+
+    const drop = ctx.createOscillator();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(440, now + 0.008);
+    drop.frequency.exponentialRampToValueAtTime(587.33, now + 0.072);
+
+    const dropGain = ctx.createGain();
+    dropGain.gain.setValueAtTime(0.0001, now + 0.008);
+    dropGain.gain.linearRampToValueAtTime(0.022, now + 0.02);
+    dropGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.078);
+
+    drop.connect(dropGain);
+    dropGain.connect(this.masterGain);
+    drop.start(now + 0.008);
+    drop.stop(now + 0.082);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(520, now);
+      bp.frequency.exponentialRampToValueAtTime(940, now + 0.078);
+      bp.Q.setValueAtTime(1.8, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.034, now + 0.016);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.086);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.094);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5120,6 +5385,10 @@ export class SynthAudio {
     this.activeFormationNodeIds.clear();
     this.seenFormationDetonationIds.clear();
     this.activeFormationDetonationIds.clear();
+    this.seenLeapingFrogIds.clear();
+    this.activeLeapingFrogIds.clear();
+    this.seenFanTelegraphIds.clear();
+    this.activeFanTelegraphIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
@@ -5180,6 +5449,9 @@ export class SynthAudio {
     this.lastFormationPlaceAt = -1;
     this.lastFormationDetonateAt = -1;
     this.lastPillarBlockAt = -1;
+    this.lastInkFrogLeapAt = -1;
+    this.lastFoldingFanSnapAt = -1;
+    this.lastShallowInkWadeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
