@@ -5,20 +5,28 @@ import type { CodexTabId } from './codexViewModel';
 import { WickBarUI } from './WickBarUI';
 import { injectMetaUiStyles } from './metaStyles';
 import {
+  MAX_LAMP_RANK,
+  clampLampRank,
   computeRunMetricsView,
   formatArenaMapName,
   formatOwnedItemTooltip,
+  formatRunShareText,
   getArenaMapTooltip,
+  normalizeRunShareSeed,
   type RunResultSummary,
   type RunUnlockKind,
 } from './metaUiViewModel';
 import { createEl } from './styles';
+
+export type RunCopyKind = 'report' | 'seed';
 
 export interface RunResultUICallbacks {
   readonly onPlayAgain?: (summary: RunResultSummary) => void;
   readonly onReturnToWalkerSelect?: () => void;
   /** 可选一键打开「墨烛图鉴」查看全部成就与 6 种元素融合配方 */
   readonly onOpenCodex?: (initialTab?: CodexTabId) => void;
+  /** 可选自定义复制回调（便于测试或宿主接管剪贴板；返回 true 表示复制成功） */
+  readonly onCopyText?: (text: string, kind: RunCopyKind) => boolean | Promise<boolean>;
 }
 
 const UNLOCK_KIND_LABELS: Readonly<Record<RunUnlockKind, string>> = {
@@ -42,13 +50,176 @@ export class RunResultUI {
   private shellEl: HTMLDivElement | null = null;
   private bodyEl: HTMLDivElement | null = null;
   private scrollHintEl: HTMLButtonElement | null = null;
+  private shareFallbackEl: HTMLDivElement | null = null;
   private bodyScrollHandler: (() => void) | null = null;
   private scrollCheckRafId: number | null = null;
+  private seedFeedbackTimerId: ReturnType<typeof setTimeout> | null = null;
+  private reportFeedbackTimerId: ReturnType<typeof setTimeout> | null = null;
+  private renderVersion = 0;
   private wickBar = new WickBarUI();
   private readonly callbacks: RunResultUICallbacks;
 
   constructor(callbacks: RunResultUICallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  private clearFeedbackTimers(): void {
+    const win = this.shellEl?.ownerDocument.defaultView;
+    if (this.seedFeedbackTimerId !== null) {
+      if (win && typeof win.clearTimeout === 'function') {
+        win.clearTimeout(this.seedFeedbackTimerId);
+      } else {
+        clearTimeout(this.seedFeedbackTimerId);
+      }
+      this.seedFeedbackTimerId = null;
+    }
+    if (this.reportFeedbackTimerId !== null) {
+      if (win && typeof win.clearTimeout === 'function') {
+        win.clearTimeout(this.reportFeedbackTimerId);
+      } else {
+        clearTimeout(this.reportFeedbackTimerId);
+      }
+      this.reportFeedbackTimerId = null;
+    }
+  }
+
+  private async tryCopyText(doc: Document, text: string, kind: RunCopyKind): Promise<boolean> {
+    if (this.callbacks.onCopyText) {
+      try {
+        return Boolean(await this.callbacks.onCopyText(text, kind));
+      } catch {
+        return false;
+      }
+    }
+
+    const win = doc.defaultView;
+    const clipboard = win?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(text);
+        return true;
+      } catch {
+        // 降级到隐藏 textarea + execCommand
+      }
+    }
+
+    const body = doc.body;
+    if (body && typeof doc.execCommand === 'function') {
+      const ta = createEl(doc, 'textarea');
+      ta.value = text;
+      ta.setAttribute?.('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      ta.style.opacity = '0';
+      body.appendChild(ta);
+      try {
+        ta.focus?.();
+        ta.select?.();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+
+    return false;
+  }
+
+  private resetButtonFeedback(
+    doc: Document,
+    kind: RunCopyKind,
+    btn: HTMLButtonElement,
+    defaultLabel: string,
+  ): void {
+    const win = doc.defaultView;
+    const clearTimer =
+      win && typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+    if (kind === 'seed' && this.seedFeedbackTimerId !== null) {
+      clearTimer(this.seedFeedbackTimerId);
+      this.seedFeedbackTimerId = null;
+    }
+    if (kind === 'report' && this.reportFeedbackTimerId !== null) {
+      clearTimer(this.reportFeedbackTimerId);
+      this.reportFeedbackTimerId = null;
+    }
+    btn.classList.remove('is-copied');
+    btn.textContent = defaultLabel;
+  }
+
+  private hideShareFallback(): void {
+    if (!this.shareFallbackEl) return;
+    const wasVisible = this.shareFallbackEl.style.display !== 'none';
+    this.shareFallbackEl.style.display = 'none';
+    this.shareFallbackEl.replaceChildren();
+    if (wasVisible) {
+      this.syncScrollHintVisibility();
+    }
+  }
+
+  private showShareFallback(doc: Document, text: string, label: string): void {
+    if (!this.shareFallbackEl) return;
+    this.shareFallbackEl.replaceChildren();
+
+    const head = createEl(doc, 'div', 'iw-result-share-fallback-head');
+    head.appendChild(
+      createEl(doc, 'span', undefined, `剪贴板权限受限，请按 Ctrl+C 手动复制${label}：`),
+    );
+    const closeBtn = createEl(doc, 'button', 'iw-btn-ghost iw-result-share-close', '收起');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => this.hideShareFallback());
+    head.appendChild(closeBtn);
+
+    const ta = createEl(doc, 'textarea', 'iw-result-share-textarea');
+    ta.readOnly = true;
+    ta.rows = Math.min(6, Math.max(1, text.split('\n').length));
+    ta.value = text;
+    ta.addEventListener('click', () => {
+      ta.select?.();
+      ta.scrollTop = 0;
+    });
+
+    this.shareFallbackEl.append(head, ta);
+    this.shareFallbackEl.style.display = 'flex';
+    this.syncScrollHintVisibility();
+    ta.focus?.();
+    ta.select?.();
+    ta.scrollTop = 0;
+  }
+
+  private scheduleButtonReset(
+    doc: Document,
+    kind: RunCopyKind,
+    btn: HTMLButtonElement,
+    defaultLabel: string,
+    version: number,
+  ): void {
+    const win = doc.defaultView;
+    const setTimer =
+      win && typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+    const clearTimer =
+      win && typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+
+    if (kind === 'seed' && this.seedFeedbackTimerId !== null) {
+      clearTimer(this.seedFeedbackTimerId);
+      this.seedFeedbackTimerId = null;
+    }
+    if (kind === 'report' && this.reportFeedbackTimerId !== null) {
+      clearTimer(this.reportFeedbackTimerId);
+      this.reportFeedbackTimerId = null;
+    }
+
+    const timerId = setTimer(() => {
+      if (kind === 'seed') this.seedFeedbackTimerId = null;
+      else this.reportFeedbackTimerId = null;
+      if (this.renderVersion !== version) return;
+      btn.classList.remove('is-copied');
+      btn.textContent = defaultLabel;
+    }, 1800);
+
+    if (kind === 'seed') this.seedFeedbackTimerId = timerId;
+    else this.reportFeedbackTimerId = timerId;
   }
 
   private detachBodyScrollWatcher(): void {
@@ -94,7 +265,11 @@ export class RunResultUI {
   update(summary: RunResultSummary): void {
     if (!this.shellEl) return;
     const doc = this.shellEl.ownerDocument;
+    this.renderVersion += 1;
+    const currentVersion = this.renderVersion;
+    this.clearFeedbackTimers();
     this.detachBodyScrollWatcher();
+    this.shareFallbackEl = null;
     this.wickBar.destroy();
     this.shellEl.replaceChildren();
 
@@ -123,7 +298,8 @@ export class RunResultUI {
     }
 
     const metrics = computeRunMetricsView(enrichedSummary);
-    const walker = WALKERS_BY_ID[summary.walkerId];
+    const walkerName = WALKERS_BY_ID[summary.walkerId]?.name ?? '提灯人';
+    const safeLampRank = clampLampRank(summary.lampRank, MAX_LAMP_RANK);
 
     // 1. 宣纸墨印横幅
     const banner = createEl(
@@ -137,7 +313,7 @@ export class RunResultUI {
     );
 
     const metaStrip = createEl(doc, 'div', 'iw-result-meta-strip');
-    metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', `行者 · ${walker.name}`));
+    metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', `行者 · ${walkerName}`));
     if (summary.arenaMapId !== undefined) {
       const normalizedMapId = normalizeArenaMapId(summary.arenaMapId);
       const mapChip = createEl(
@@ -149,10 +325,32 @@ export class RunResultUI {
       mapChip.title = getArenaMapTooltip(normalizedMapId);
       metaStrip.appendChild(mapChip);
     }
-    metaStrip.append(
-      createEl(doc, 'span', 'iw-result-chip', `灯阶 ${summary.lampRank}`),
-      createEl(doc, 'span', 'iw-result-chip', `种子 ${summary.seed}`),
-    );
+    const safeSeed = normalizeRunShareSeed(summary.seed);
+    metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', `灯阶 ${safeLampRank}`));
+    if (safeSeed.length > 0) {
+      const seedDefaultLabel = `种子 ${safeSeed} ⧉`;
+      const seedBtn = createEl(doc, 'button', 'iw-result-chip iw-result-seed-btn', seedDefaultLabel);
+      seedBtn.type = 'button';
+      seedBtn.dataset.action = 'copy-seed';
+      seedBtn.title = '点击复制本局种子，可在开局界面输入复现同款牌局';
+      seedBtn.addEventListener('click', () => {
+        void this.tryCopyText(doc, safeSeed, 'seed').then((copied) => {
+          if (this.renderVersion !== currentVersion) return;
+          if (copied) {
+            this.hideShareFallback();
+            seedBtn.classList.add('is-copied');
+            seedBtn.textContent = `✓ 已复制种子 ${safeSeed}`;
+            this.scheduleButtonReset(doc, 'seed', seedBtn, seedDefaultLabel, currentVersion);
+          } else {
+            this.resetButtonFeedback(doc, 'seed', seedBtn, seedDefaultLabel);
+            this.showShareFallback(doc, safeSeed, '本局种子');
+          }
+        });
+      });
+      metaStrip.appendChild(seedBtn);
+    } else {
+      metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', '种子 —'));
+    }
     if (summary.isDailyChallenge) {
       metaStrip.appendChild(createEl(doc, 'span', 'iw-result-chip', '每日挑战'));
     }
@@ -480,11 +678,43 @@ export class RunResultUI {
       });
     }
 
+    // 4.8 剪贴板权限受限时的只读兜底复制条（默认隐藏，零侵入 720p 首屏高度）
+    const shareFallback = createEl(doc, 'div', 'iw-result-share-fallback');
+    shareFallback.style.display = 'none';
+    this.shareFallbackEl = shareFallback;
+    this.shellEl.appendChild(shareFallback);
+
     // 5. 底部操作按钮（固定底栏，720p 下恒可见）
     const actions = createEl(doc, 'div', 'iw-result-actions');
     const replayBtn = createEl(doc, 'button', 'iw-primary-cta', '原阵再来一局');
     replayBtn.type = 'button';
     replayBtn.addEventListener('click', () => this.callbacks.onPlayAgain?.(summary));
+
+    const copyDefaultLabel = '复制本局战报';
+    const copyReportBtn = createEl(
+      doc,
+      'button',
+      'iw-btn-ghost iw-result-copy-btn',
+      copyDefaultLabel,
+    );
+    copyReportBtn.type = 'button';
+    copyReportBtn.dataset.action = 'copy-report';
+    copyReportBtn.title = '一键复制水墨战报（含行者、种子、峰值单发与 5 槽灯芯构筑）';
+    copyReportBtn.addEventListener('click', () => {
+      const shareText = formatRunShareText(enrichedSummary);
+      void this.tryCopyText(doc, shareText, 'report').then((copied) => {
+        if (this.renderVersion !== currentVersion) return;
+        if (copied) {
+          this.hideShareFallback();
+          copyReportBtn.classList.add('is-copied');
+          copyReportBtn.textContent = '✓ 已复制水墨战报';
+          this.scheduleButtonReset(doc, 'report', copyReportBtn, copyDefaultLabel, currentVersion);
+        } else {
+          this.resetButtonFeedback(doc, 'report', copyReportBtn, copyDefaultLabel);
+          this.showShareFallback(doc, shareText, '本局战报');
+        }
+      });
+    });
 
     const backBtn = createEl(doc, 'button', 'iw-btn-ghost', '返回重选行者');
     backBtn.type = 'button';
@@ -492,12 +722,15 @@ export class RunResultUI {
     backBtn.style.fontSize = '13px';
     backBtn.addEventListener('click', () => this.callbacks.onReturnToWalkerSelect?.());
 
-    actions.append(replayBtn, backBtn);
+    actions.append(replayBtn, copyReportBtn, backBtn);
     this.shellEl.appendChild(actions);
   }
 
   destroy(): void {
+    this.renderVersion += 1;
+    this.clearFeedbackTimers();
     this.detachBodyScrollWatcher();
+    this.shareFallbackEl = null;
     this.wickBar.destroy();
     this.backdropEl?.remove();
     this.backdropEl = null;
