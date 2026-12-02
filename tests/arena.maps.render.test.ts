@@ -1,0 +1,352 @@
+import { describe, expect, it, vi } from 'vitest';
+import { SynthAudio } from '../src/audio';
+import {
+  CombatSim,
+  DEFAULT_ARENA_CONFIG,
+  WINDING_PAVILION_ARENA_CONFIG,
+  type CombatSnapshot,
+} from '../src/sim/combat';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockScene {},
+    BlendModes: { NORMAL: 0, ADD: 1, MULTIPLY: 2, SCREEN: 3 },
+    Input: { Keyboard: { KeyCodes: {} } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    Scale: { FIT: 3, CENTER_BOTH: 1 },
+    AUTO: 0,
+  },
+}));
+
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
+
+function createStubScene() {
+  let imageDestroyedCount = 0;
+  const generatedTextureKeys: string[] = [];
+  const textureSet = new Set<string>();
+  const setBoundsCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+  const makeGraphics = () => {
+    const ops = {
+      fillRect: 0,
+      strokeRect: 0,
+      lineBetween: 0,
+      fillTriangle: 0,
+      strokePath: 0,
+      fillPath: 0,
+      fillCircle: 0,
+      strokeCircle: 0,
+      fillEllipse: 0,
+      arc: 0,
+    };
+    const g = {
+      ops,
+      visible: true,
+      depth: 0,
+      clear() {
+        for (const k of Object.keys(ops) as Array<keyof typeof ops>) ops[k] = 0;
+        return g;
+      },
+      setDepth(d: number) { g.depth = d; return g; },
+      setScrollFactor() { return g; },
+      setVisible(v: boolean) { g.visible = v; return g; },
+      setAlpha() { return g; },
+      setPosition() { return g; },
+      fillStyle() { return g; },
+      lineStyle() { return g; },
+      fillRect() { ops.fillRect += 1; return g; },
+      strokeRect() { ops.strokeRect += 1; return g; },
+      fillRoundedRect() { ops.fillRect += 1; return g; },
+      strokeRoundedRect() { ops.strokeRect += 1; return g; },
+      fillCircle() { ops.fillCircle += 1; return g; },
+      strokeCircle() { ops.strokeCircle += 1; return g; },
+      fillEllipse() { ops.fillEllipse += 1; return g; },
+      strokeEllipse() { return g; },
+      fillTriangle() { ops.fillTriangle += 1; return g; },
+      strokeTriangle() { return g; },
+      lineBetween() { ops.lineBetween += 1; return g; },
+      beginPath() { return g; },
+      moveTo() { return g; },
+      lineTo() { return g; },
+      arc() { ops.arc += 1; return g; },
+      closePath() { return g; },
+      strokePath() { ops.strokePath += 1; return g; },
+      fillPath() { ops.fillPath += 1; return g; },
+      generateTexture(key: string) {
+        generatedTextureKeys.push(key);
+        textureSet.add(key);
+      },
+      destroy() {},
+    };
+    return g;
+  };
+
+  const makeDisplayObj = () => {
+    const obj = {
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      visible: true,
+      alpha: 1,
+      setDepth() { return obj; },
+      setOrigin() { return obj; },
+      setScrollFactor() { return obj; },
+      setVisible(v: boolean) { obj.visible = v; return obj; },
+      setAlpha(a: number) { obj.alpha = a; return obj; },
+      setPosition(x: number, y: number) { obj.x = x; obj.y = y; return obj; },
+      setSize(w: number, h: number) { obj.width = w; obj.height = h; return obj; },
+      setDisplaySize(w: number, h: number) { obj.width = w; obj.height = h; return obj; },
+      setScale() { return obj; },
+      setRotation() { return obj; },
+      setTint() { return obj; },
+      setTintFill() { return obj; },
+      clearTint() { return obj; },
+      setStrokeStyle() { return obj; },
+      setFillStyle() { return obj; },
+      setPadding() { return obj; },
+      setShadow() { return obj; },
+      setWordWrapWidth() { return obj; },
+      setFlipX() { return obj; },
+      setFlipY() { return obj; },
+      setAngle() { return obj; },
+      setActive() { return obj; },
+      setInteractive() { return obj; },
+      on() { return obj; },
+      off() { return obj; },
+      getBounds() { return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }; },
+      setBlendMode() { return obj; },
+      setTexture() { return obj; },
+      setText() { return obj; },
+      setColor() { return obj; },
+      setStyle() { return obj; },
+      setBackgroundColor() { return obj; },
+      setFontSize() { return obj; },
+      add() { return obj; },
+      destroy() { imageDestroyedCount += 1; },
+    };
+    return obj;
+  };
+
+  const scene = {
+    add: {
+      graphics: () => makeGraphics(),
+      image: () => makeDisplayObj(),
+      rectangle: () => makeDisplayObj(),
+      tileSprite: () => makeDisplayObj(),
+      text: () => makeDisplayObj(),
+      container: () => makeDisplayObj(),
+    },
+    textures: {
+      exists: (k: string) => textureSet.has(k),
+      createCanvas: () => ({
+        getContext: () => ({
+          clearRect() {},
+          fillRect() {},
+          strokeRect() {},
+          roundRect() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          arc() {},
+          ellipse() {},
+          quadraticCurveTo() {},
+          bezierCurveTo() {},
+          fill() {},
+          stroke() {},
+          clip() {},
+          save() {},
+          restore() {},
+          translate() {},
+          rotate() {},
+          scale() {},
+          createRadialGradient: () => ({ addColorStop() {} }),
+          createLinearGradient: () => ({ addColorStop() {} }),
+          setLineDash() {},
+          fillText() {},
+          strokeText() {},
+        }),
+        refresh() {},
+      }),
+    },
+    scale: {
+      width: 1280,
+      height: 720,
+    },
+    cameras: {
+      main: {
+        width: 1280,
+        height: 720,
+        scrollX: 0,
+        scrollY: 0,
+        setBounds(x: number, y: number, w: number, h: number) {
+          setBoundsCalls.push({ x, y, w, h });
+        },
+        centerOn() {},
+        setScroll() {},
+      },
+    },
+  };
+
+  return {
+    scene: scene as unknown as Phaser.Scene,
+    generatedTextureKeys,
+    setBoundsCalls,
+    getImageDestroyedCount: () => imageDestroyedCount,
+  };
+}
+
+describe('Map #2 「曲水墨庭」 Block 3 — ArenaRenderer zero-earcut visuals & SynthAudio pillar block SFX', () => {
+  it('renders Winding Pavilion streams, bridges, 4 stone pillars, wading ripples, and pillar_block shockwaves with zero earcut and clean setArena() map switching', () => {
+    const stub = createStubScene();
+    const renderer = new ArenaRenderer(stub.scene, DEFAULT_ARENA_CONFIG);
+
+    const internal = renderer as unknown as {
+      courtyardGraphics: { ops: Record<string, number> };
+      hazardGraphics: { ops: Record<string, number> };
+      fxGraphics: { ops: Record<string, number> };
+      cornerLanterns: Array<{ x: number; y: number }>;
+    };
+
+    // Courtyard starts with 8 perimeter lanterns, legacy courtyard-keyed texture, and 1600+56 camera bounds
+    expect(internal.cornerLanterns.length).toBe(8);
+    expect(stub.generatedTextureKeys.some((k) => k === 'courtyard_arch_1600x1200_48')).toBe(true);
+    expect(stub.setBoundsCalls.length).toBeGreaterThanOrEqual(1);
+    expect(stub.setBoundsCalls[stub.setBoundsCalls.length - 1]!.w).toBe(1600 + 56);
+
+    // Switching to Winding Pavilion destroys previous glows cleanly, bakes distinct texture, updates camera bounds to 1840+56, and adds 4 pillar crown glows (= 12 total)
+    const destroyedBefore = stub.getImageDestroyedCount();
+    const boundsBefore = stub.setBoundsCalls.length;
+    renderer.setArena(WINDING_PAVILION_ARENA_CONFIG);
+    expect(stub.getImageDestroyedCount()).toBeGreaterThanOrEqual(destroyedBefore + 9); // 8 old glows + 1 old baked image
+    expect(internal.cornerLanterns.length).toBe(12);
+    expect(stub.generatedTextureKeys.some((k) => k.includes('courtyard_arch_winding_pavilion_1840x1080'))).toBe(true);
+    expect(stub.setBoundsCalls.length).toBeGreaterThan(boundsBefore);
+    const pavilionBounds = stub.setBoundsCalls[stub.setBoundsCalls.length - 1]!;
+    expect(pavilionBounds.w).toBe(1840 + 56);
+    expect(pavilionBounds.h).toBeGreaterThanOrEqual(1080 + 56);
+
+    // Render live Winding Pavilion snapshot with wading player + pillar_block shockwave -> zero earcut!
+    const sim = new CombatSim({
+      seed: 'wp-render-v1',
+      arenaMapId: 'winding_pavilion',
+      walkerId: 'formation_master',
+    });
+    const baseSnap = sim.getSnapshot();
+    const snap: CombatSnapshot = {
+      ...baseSnap,
+      player: { ...baseSnap.player, x: 420, y: 160, dashActiveTimer: 0 }, // inside stream_nw
+      shockwaves: [
+        {
+          id: 777,
+          kind: 'pillar_block',
+          x: 570,
+          y: 360,
+          radius: 26,
+          timer: 0.14,
+          duration: 0.22,
+        },
+      ],
+    };
+
+    renderer.render(snap, 1 / 60, [], null);
+    // Stream currents + wading ripples rendered on hazardGraphics with zero earcut
+    expect(internal.hazardGraphics.ops.lineBetween).toBeGreaterThanOrEqual(12);
+    expect(internal.hazardGraphics.ops.strokePath).toBeGreaterThanOrEqual(2);
+    expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.strokeCircle).toBe(0);
+    expect(internal.hazardGraphics.ops.arc).toBe(0);
+
+    // pillar_block shockwave rendered on fxGraphics with zero earcut
+    expect(internal.fxGraphics.ops.strokePath).toBeGreaterThanOrEqual(2);
+    expect(internal.fxGraphics.ops.lineBetween).toBeGreaterThanOrEqual(4);
+    expect(internal.fxGraphics.ops.fillCircle).toBe(0);
+    expect(internal.fxGraphics.ops.strokeCircle).toBe(0);
+    expect(internal.fxGraphics.ops.arc).toBe(0);
+
+    // Switching back to courtyard resets lantern count to 8 and restores 1600+56 camera bounds cleanly
+    renderer.setArena(DEFAULT_ARENA_CONFIG);
+    expect(internal.cornerLanterns.length).toBe(8);
+    expect(stub.setBoundsCalls[stub.setBoundsCalls.length - 1]!.w).toBe(1600 + 56);
+    renderer.destroy();
+  });
+
+  it('plays finite rate-limited stone thud SFX in SynthAudio on pillar_block shockwaves and ignores negative/NaN currentTime', () => {
+    let oscCount = 0;
+    let noiseCount = 0;
+    const ramps: Array<{ kind: string; v: number; t: number }> = [];
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime(v: number, t: number) { ramps.push({ kind: 'set', v, t }); },
+      linearRampToValueAtTime(v: number, t: number) { ramps.push({ kind: 'lin', v, t }); },
+      exponentialRampToValueAtTime(v: number, t: number) { ramps.push({ kind: 'exp', v, t }); },
+      setTargetAtTime() {},
+    });
+    const fakeCtx = {
+      currentTime: 3.0,
+      state: 'running' as AudioContextState,
+      sampleRate: 44100,
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createBuffer: (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) }),
+      createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+      createBiquadFilter: () => ({ type: 'bandpass', Q: makeParam(), frequency: makeParam(), connect() {} }),
+      createBufferSource: () => {
+        noiseCount += 1;
+        return { buffer: null, connect() {}, start() {}, stop() {} };
+      },
+      createOscillator: () => {
+        oscCount += 1;
+        return { type: 'triangle', frequency: makeParam(), connect() {}, start() {}, stop() {} };
+      },
+    };
+
+    const prevCtx = (globalThis as { AudioContext?: unknown }).AudioContext;
+    (globalThis as { AudioContext?: unknown }).AudioContext = function MockCtor() {
+      return fakeCtx;
+    };
+    const audio = new SynthAudio();
+    try {
+      audio.unlock();
+      audio.handleShockwaves([
+        { id: 1, kind: 'pillar_block', x: 570, y: 360, radius: 26, timer: 0.22, duration: 0.22 },
+      ]);
+      expect(oscCount).toBe(1);
+      expect(noiseCount).toBe(1);
+      for (const r of ramps) {
+        expect(Number.isFinite(r.v) && Number.isFinite(r.t) && r.t >= 0).toBe(true);
+        if (r.kind === 'exp') expect(r.v).toBeGreaterThan(0);
+      }
+
+      // Rate-limited within 0.065s window
+      fakeCtx.currentTime = 3.03;
+      audio.handleShockwaves([
+        { id: 2, kind: 'pillar_block', x: 570, y: 360, radius: 26, timer: 0.22, duration: 0.22 },
+      ]);
+      expect(oscCount).toBe(1);
+
+      // Fires again after cooldown
+      fakeCtx.currentTime = 3.12;
+      audio.handleShockwaves([
+        { id: 3, kind: 'pillar_block', x: 570, y: 360, radius: 26, timer: 0.22, duration: 0.22 },
+      ]);
+      expect(oscCount).toBe(2);
+
+      // Blocks negative / NaN currentTime safely
+      fakeCtx.currentTime = Number.NaN;
+      audio.playPillarBlock();
+      fakeCtx.currentTime = -1;
+      audio.playPillarBlock();
+      expect(oscCount).toBe(2);
+    } finally {
+      audio.destroy();
+      if (prevCtx === undefined) {
+        delete (globalThis as { AudioContext?: unknown }).AudioContext;
+      } else {
+        (globalThis as { AudioContext?: unknown }).AudioContext = prevCtx;
+      }
+    }
+  });
+});

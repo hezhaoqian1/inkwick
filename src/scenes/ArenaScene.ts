@@ -29,6 +29,7 @@ import {
   MAX_NIGHTS,
   MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
+  type ArenaMapId,
   type Card,
   type ElementType,
   type GamePhase,
@@ -44,7 +45,10 @@ import {
 import { countEquippedSects } from '../sim/cards';
 import {
   CombatSim,
+  DEFAULT_ARENA_MAP_ID,
   ENEMY_HP_NIGHT_BASE,
+  isValidArenaMapId,
+  normalizeArenaMapId,
   resolveLampBossModifiers,
   WEAPON_DEFS,
   type CombatRunModifiers,
@@ -171,6 +175,7 @@ export interface InkwickDebugSnapshot {
   reduceScreenMotion: boolean;
   fps: number;
   muted: boolean;
+  arenaMapId?: ArenaMapId;
   bgmMood?: BgmMood;
   bgmPlaying?: boolean;
   stateHash: number;
@@ -1339,6 +1344,7 @@ function readUrlParams(): {
   night?: number;
   lampTier?: number;
   highLamp: boolean;
+  arenaMapId?: ArenaMapId;
   startingWeapons: WeaponInstance[];
   startingWicks: WickState[];
 } {
@@ -1364,7 +1370,9 @@ function readUrlParams(): {
       params.has('weapons') ||
       params.has('wicks') ||
       params.has('lampTier') ||
-      params.has('highLamp');
+      params.has('highLamp') ||
+      params.has('map') ||
+      params.has('arenaMap');
     const rawSelect = params.get('select')?.trim().toLowerCase();
     const forceSelect = rawSelect === '1' || rawSelect === 'true';
     const disableSelect = rawSelect === '0' || rawSelect === 'false';
@@ -1415,6 +1423,11 @@ function readUrlParams(): {
     const rawHighLamp = params.get('highLamp')?.trim().toLowerCase();
     const highLamp = rawHighLamp === '1' || rawHighLamp === 'true';
 
+    const rawArenaMap = (params.get('map') ?? params.get('arenaMap'))?.trim();
+    const arenaMapId: ArenaMapId | undefined = isValidArenaMapId(rawArenaMap)
+      ? rawArenaMap
+      : undefined;
+
     const startingWeapons: WeaponInstance[] = [];
     const rawWeapons = params.get('weapons')?.trim();
     if (rawWeapons) {
@@ -1462,6 +1475,7 @@ function readUrlParams(): {
       reduceMotionOverride,
       ...(night !== undefined ? { night } : {}),
       ...(lampTier !== undefined ? { lampTier } : {}),
+      ...(arenaMapId !== undefined ? { arenaMapId } : {}),
       highLamp,
       startingWeapons,
       startingWicks,
@@ -1585,6 +1599,7 @@ export class ArenaScene extends Phaser.Scene {
   private metaSave!: MetaSaveData;
   private currentSeed = DEFAULT_SEED;
   private currentWalkerId: WalkerId = 'lantern_bearer';
+  private currentArenaMapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
   private currentDeckId: StarterDeckId = DEFAULT_STARTER_DECK_ID;
   private currentLampRank = 1;
   private isDailyChallengeRun = false;
@@ -1924,6 +1939,7 @@ export class ArenaScene extends Phaser.Scene {
       night,
       lampTier,
       highLamp,
+      arenaMapId,
       startingWeapons,
       startingWicks,
     } = readUrlParams();
@@ -1944,6 +1960,7 @@ export class ArenaScene extends Phaser.Scene {
     });
     this.currentSeed = seed;
     this.currentWalkerId = 'lantern_bearer';
+    this.currentArenaMapId = normalizeArenaMapId(arenaMapId);
     this.currentLampRank = lampTier ?? 1;
     this.isDailyChallengeRun = false;
     this.dailyDateKey = null;
@@ -2020,6 +2037,9 @@ export class ArenaScene extends Phaser.Scene {
     const initialSetup: ReplayInitialSetup = {
       startingStats: initialStartingStats,
       ...(night !== undefined ? { night } : {}),
+      ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? { arenaMapId: this.currentArenaMapId }
+        : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(initialStartingDeck ? { startingDeck: initialStartingDeck } : {}),
@@ -2036,6 +2056,9 @@ export class ArenaScene extends Phaser.Scene {
     this.sim = new CombatSim({
       seed,
       walkerId: this.currentWalkerId,
+      ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? { arenaMapId: this.currentArenaMapId }
+        : {}),
       startingStats: initialStartingStats,
       ...(night !== undefined ? { night } : {}),
       ...(startingWeapons.length > 0 ? { startingWeapons } : {}),
@@ -4135,6 +4158,13 @@ export class ArenaScene extends Phaser.Scene {
     this.currentWalkerId = walkerId;
     this.currentDeckId = sessionSetup.starterDeckId;
     this.currentLampRank = sessionSetup.lampTier;
+    const requestedMapId = (payload as RunStartPayload & { readonly arenaMapId?: ArenaMapId })
+      .arenaMapId;
+    this.currentArenaMapId = isDaily
+      ? DEFAULT_ARENA_MAP_ID
+      : requestedMapId !== undefined
+        ? normalizeArenaMapId(requestedMapId)
+        : this.currentArenaMapId;
     this.currentSeed = seed;
     this.isDailyChallengeRun = sessionSetup.isDailyChallenge;
     this.dailyDateKey = sessionSetup.isDailyChallenge ? dailyDateKey : null;
@@ -4188,6 +4218,9 @@ export class ArenaScene extends Phaser.Scene {
 
     const initialSetup: ReplayInitialSetup = {
       startingStats,
+      ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? { arenaMapId: this.currentArenaMapId }
+        : {}),
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
       ...(night1OpeningCardIds ? { night1OpeningCardIds } : {}),
@@ -4200,6 +4233,9 @@ export class ArenaScene extends Phaser.Scene {
     this.sim = new CombatSim({
       seed,
       walkerId,
+      ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+        ? { arenaMapId: this.currentArenaMapId }
+        : {}),
       startingStats,
       ...(startingWicks.length > 0 ? { startingWicks } : {}),
       ...(startingDeck ? { startingDeck } : {}),
@@ -4230,6 +4266,7 @@ export class ArenaScene extends Phaser.Scene {
 
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
+    this.arenaRenderer.setArena(this.sim.arena);
     this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.bgmBossDefeatedNight = null;
@@ -4720,8 +4757,15 @@ export class ArenaScene extends Phaser.Scene {
     this.replayStatus = '';
 
     const initialSetup = this.replayPlayer.getInitialSetup();
-    if (recording.walkerId !== this.currentWalkerId || expectedHash === null) {
+    const replayMapId = normalizeArenaMapId(initialSetup?.arenaMapId);
+    const currentSimMapId = normalizeArenaMapId(this.sim.arena.id);
+    if (
+      recording.walkerId !== this.currentWalkerId ||
+      replayMapId !== currentSimMapId ||
+      expectedHash === null
+    ) {
       this.currentWalkerId = recording.walkerId;
+      this.currentArenaMapId = replayMapId;
       if (expectedHash === null) {
         this.currentLampRank = 1;
         this.isDailyChallengeRun = false;
@@ -4749,6 +4793,9 @@ export class ArenaScene extends Phaser.Scene {
       this.sim = new CombatSim({
         seed: recording.seed,
         walkerId: recording.walkerId,
+        ...(initialSetup?.arenaMapId !== undefined
+          ? { arenaMapId: initialSetup.arenaMapId }
+          : {}),
         ...(startingStats ? { startingStats } : {}),
         ...(initialSetup?.night !== undefined ? { night: initialSetup.night } : {}),
         ...(initialSetup?.startingWeapons
@@ -4783,6 +4830,7 @@ export class ArenaScene extends Phaser.Scene {
     } else {
       this.sim.reset(recording.seed);
     }
+    this.arenaRenderer.setArena(this.sim.arena);
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
     this.night1TutorialGuidanceDismissed = false;
@@ -5050,17 +5098,24 @@ export class ArenaScene extends Phaser.Scene {
       );
       resetInitialSetup = {
         startingStats,
+        ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+          ? { arenaMapId: this.currentArenaMapId }
+          : {}),
         ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       };
       this.sim = new CombatSim({
         seed: this.currentSeed,
         walkerId: this.currentWalkerId,
+        ...(this.currentArenaMapId !== DEFAULT_ARENA_MAP_ID
+          ? { arenaMapId: this.currentArenaMapId }
+          : {}),
         startingStats,
         ...(pauseAutoDrawInitially ? { pauseAutoDrawInitially: true } : {}),
       });
     } else {
       this.sim.reset(this.currentSeed);
     }
+    this.arenaRenderer.setArena(this.sim.arena);
     this.night1TutorialPairCast = false;
     this.night1TutorialStraightCast = false;
     this.night1TutorialGuidanceDismissed = false;
@@ -5449,6 +5504,7 @@ export class ArenaScene extends Phaser.Scene {
         reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
+        arenaMapId: this.sim.arena.id ?? DEFAULT_ARENA_MAP_ID,
         bgmMood: this.audio.getBgmState().mood,
         bgmPlaying: this.audio.getBgmState().playing,
         stateHash: this.sim.getStateHash(),
