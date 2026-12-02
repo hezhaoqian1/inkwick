@@ -840,4 +840,72 @@ describe('Procedural Sumi-e Pentatonic BGM Engine', () => {
     });
     expect(deadBoss.debug.bossId).toBeNull();
   });
+
+  it('adds 4 night-watchman woodblock downbeat accents per 32-step cycle on finalStretch across all combat/boss moods, and 0 on shop', () => {
+    type CtxSpec = Parameters<ProceduralBgm['syncContext']>[0];
+    const runFinalStretchCycle = (ctxSpec: CtxSpec) => {
+      const mock = createMockAudio('running');
+      const timers = createFakeTimerApi();
+      const bgm = new ProceduralBgm(timers.api);
+      try {
+        bgm.attachContext(mock.ctx, mock.noiseBuffer);
+        bgm.setSettings({ bgmEnabled: true, muted: false, masterVolume: 1 });
+        bgm.syncContext(ctxSpec);
+        const bpm = bgm.getDebugState().bpm;
+        const stepDur = 60 / bpm / 2;
+        let t = 1.0;
+        for (let i = 0; i < 40 && bgm.getDebugState().scheduledSteps < 32; i++) {
+          t += stepDur;
+          mock.setTime(t);
+          bgm.tick();
+        }
+        expect(bgm.getDebugState().scheduledSteps).toBeGreaterThanOrEqual(32);
+        expect(mock.starts.length).toBe(mock.stops.length);
+        for (const hz of mock.oscFrequencies) {
+          expect(Number.isFinite(hz) && hz >= 40 && hz <= 3000).toBe(true);
+        }
+        const lastTimeByParam = new Map<number, number>();
+        for (const r of mock.ramps) {
+          expect(Number.isFinite(r.value) && Number.isFinite(r.time) && r.time >= 0).toBe(true);
+          if (r.kind === 'exp') expect(r.value).toBeGreaterThan(0);
+          const prev = lastTimeByParam.get(r.paramId);
+          if (prev !== undefined) expect(r.time).toBeGreaterThanOrEqual(prev - 1e-9);
+          lastTimeByParam.set(r.paramId, r.time);
+        }
+        return {
+          debug: bgm.getDebugState(),
+          oscCount: mock.oscCount,
+          oscFrequencies: mock.oscFrequencies,
+        };
+      } finally {
+        bgm.destroy();
+      }
+    };
+
+    const combatSpecs: readonly CtxSpec[] = [
+      { phase: 'combat', night: 2 }, // combat_early
+      { phase: 'combat', night: 10 }, // combat_mid
+      { phase: 'combat', night: 17 }, // combat_late
+      { phase: 'combat', night: 7, bossId: 'paper_judge', bossAlive: true, bossPhase: 1 }, // boss_p1
+      { phase: 'combat', night: 14, bossId: 'thousand_lantern_pavilion', bossAlive: true, bossPhase: 2 }, // boss_p2
+      { phase: 'combat', night: 20, bossId: 'ink_sea_lord', bossAlive: true, bossPhase: 3 }, // boss_p3
+    ];
+
+    for (const spec of combatSpecs) {
+      const normal = runFinalStretchCycle({ ...spec, finalStretch: false });
+      const tense = runFinalStretchCycle({ ...spec, finalStretch: true });
+      expect(normal.debug.finalStretch).toBe(false);
+      expect(tense.debug.finalStretch).toBe(true);
+      expect(tense.oscCount - normal.oscCount).toBe(4);
+      const countHz = (arr: readonly number[], target: number) =>
+        arr.filter((hz) => Math.abs(hz - target) < 0.1).length;
+      expect(countHz(tense.oscFrequencies, 739.99) - countHz(normal.oscFrequencies, 739.99)).toBe(3);
+      expect(countHz(tense.oscFrequencies, 987.77) - countHz(normal.oscFrequencies, 987.77)).toBe(1);
+    }
+
+    // Shop mood ignores finalStretch completely (zero extra oscillators)
+    const shopNormal = runFinalStretchCycle({ phase: 'shop', night: 3, shopOpen: true, finalStretch: false });
+    const shopTense = runFinalStretchCycle({ phase: 'shop', night: 3, shopOpen: true, finalStretch: true });
+    expect(shopTense.oscCount).toBe(shopNormal.oscCount);
+  });
 });

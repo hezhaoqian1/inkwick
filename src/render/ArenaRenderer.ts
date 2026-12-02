@@ -831,6 +831,10 @@ export class ArenaRenderer {
   private grazeGlintDashThrough = false;
   private readonly seenGrazedProjectileIds = new Set<number>();
   private readonly activeGrazedProjectileIds = new Set<number>();
+  private static readonly NIGHT_CLEAR_DAWN_DURATION = 0.55;
+  private nightClearDawnTimer = 0;
+  private nightClearDawnX = 0;
+  private nightClearDawnY = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -2107,6 +2111,9 @@ export class ArenaRenderer {
     this.grazeGlintDashThrough = false;
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.nightClearDawnTimer = 0;
+    this.nightClearDawnX = playerX;
+    this.nightClearDawnY = playerY;
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -3083,6 +3090,17 @@ export class ArenaRenderer {
 
         case 'night_cleared':
           batchTrauma += 0.14;
+          this.nightClearDawnTimer = ArenaRenderer.NIGHT_CLEAR_DAWN_DURATION;
+          this.nightClearDawnX = this.playerSprite.x;
+          this.nightClearDawnY = this.playerSprite.y;
+          this.spawnInkBurst(
+            this.playerSprite.x,
+            this.playerSprite.y,
+            10,
+            PALETTE.lanternWarm,
+            220,
+            0.72,
+          );
           break;
 
         case 'player_died':
@@ -3255,6 +3273,8 @@ export class ArenaRenderer {
       snapshot.phase === 'combat' ? snapshot.inkWellspring : null,
       snapshot.night,
       snapshot.phase === 'combat' ? (snapshot.midgameDualLanterns ?? null) : null,
+      snapshot.nightTimeRemaining,
+      snapshot.phase,
     );
     this.drawFormationArray(
       snapshot.phase === 'combat' ? snapshot.formationNodes : undefined,
@@ -3434,6 +3454,9 @@ export class ArenaRenderer {
     this.grazeGlintDashThrough = false;
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
+    this.nightClearDawnTimer = 0;
+    this.nightClearDawnX = 0;
+    this.nightClearDawnY = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4607,6 +4630,9 @@ export class ArenaRenderer {
     if (this.walkerDashBurstTimer > 0) {
       this.walkerDashBurstTimer = Math.max(0, this.walkerDashBurstTimer - dt);
     }
+    if (this.nightClearDawnTimer > 0) {
+      this.nightClearDawnTimer = Math.max(0, this.nightClearDawnTimer - dt);
+    }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
 
     let targetSway = 0;
@@ -4975,6 +5001,8 @@ export class ArenaRenderer {
     inkWellspring: InkWellspringState | null = null,
     night = 1,
     midgameDualLanterns: MidgameDualLanternSnapshot | null = null,
+    nightTimeRemaining = 999,
+    phase: GamePhase = 'combat',
   ): void {
     const g = this.hazardGraphics;
     g.clear();
@@ -4985,6 +5013,21 @@ export class ArenaRenderer {
     }
     if (this.arena.obstacles && this.arena.obstacles.length > 0) {
       this.drawWindingPillarDynamic(g);
+    }
+
+    // 00b. Fifth-watch dawn perimeter shimmer during final 5s of non-Boss combat & night-clear golden ring (zero earcut, §7-safe)
+    if (
+      phase === 'combat' &&
+      !(boss && boss.hp > 0) &&
+      Number.isFinite(nightTimeRemaining) &&
+      nightTimeRemaining > 0 &&
+      nightTimeRemaining <= 5 &&
+      this.graphicsQuality !== 'low'
+    ) {
+      this.drawDawnHorizonGlow(g, nightTimeRemaining);
+    }
+    if (this.nightClearDawnTimer > 0) {
+      this.drawNightClearDawnPulse(g);
     }
 
     // 0a. Night 1 dedicated Guiding Lantern beacon (warm lantern-gold calligraphy ring + paper lantern silhouette; zero danger-red)
@@ -13034,6 +13077,66 @@ export class ArenaRenderer {
           3,
         );
       }
+    }
+  }
+
+  /** Fifth-watch dawn perimeter shimmer during the final 5s of non-Boss nights (zero earcut, §7-safe antique & lantern gold). */
+  private drawDawnHorizonGlow(
+    g: Phaser.GameObjects.Graphics,
+    nightTimeRemaining: number,
+  ): void {
+    const urgency = clamp((5 - nightTimeRemaining) / 5, 0, 1);
+    const reduced = this.isMotionReduced();
+    const frac = nightTimeRemaining - Math.floor(nightTimeRemaining);
+    const beat = reduced ? 0.25 : Math.pow(clamp(frac, 0, 1), 2.2);
+
+    const inset = this.arena.wallInset + 5;
+    const w = this.arena.width - inset * 2;
+    const h = this.arena.height - inset * 2;
+    if (w <= 4 || h <= 4) return;
+
+    g.lineStyle(2.4 + urgency * 2.2, 0xc98a22, 0.14 + urgency * 0.22 + beat * 0.14);
+    g.strokeRect(inset, inset, w, h);
+
+    const innerInset = inset + 6;
+    const iw = this.arena.width - innerInset * 2;
+    const ih = this.arena.height - innerInset * 2;
+    if (iw > 4 && ih > 4) {
+      g.lineStyle(1.6 + urgency * 1.4, PALETTE.lanternWarm, 0.12 + urgency * 0.2 + beat * 0.16);
+      g.strokeRect(innerInset, innerInset, iw, ih);
+    }
+  }
+
+  /** Expanding candle-gold concentric rings & cardinal rays when a night is cleared (zero earcut, §7-safe). */
+  private drawNightClearDawnPulse(g: Phaser.GameObjects.Graphics): void {
+    const progress = clamp(
+      1 - this.nightClearDawnTimer / ArenaRenderer.NIGHT_CLEAR_DAWN_DURATION,
+      0,
+      1,
+    );
+    const fade = 1 - progress;
+    if (fade <= 0.02) return;
+
+    const easeOut = 1 - fade * fade;
+    const reduced = this.isMotionReduced();
+    const cx = this.nightClearDawnX;
+    const cy = this.nightClearDawnY;
+    const primaryR = 26 + easeOut * (reduced ? 120 : 260);
+
+    g.lineStyle(4.2 * fade + 1.0, 0xc98a22, 0.82 * fade);
+    this.strokeRingFast(g, cx, cy, primaryR);
+
+    if (this.graphicsQuality !== 'low') {
+      g.lineStyle(2.6 * fade + 0.8, PALETTE.lanternWarm, 0.68 * fade);
+      this.strokeRingFast(g, cx, cy, primaryR * 0.74);
+
+      const rayIn = primaryR * 0.84;
+      const rayOut = primaryR * 1.08;
+      g.lineStyle(1.6, 0xc98a22, 0.58 * fade);
+      g.lineBetween(cx, cy - rayIn, cx, cy - rayOut);
+      g.lineBetween(cx, cy + rayIn, cx, cy + rayOut);
+      g.lineBetween(cx - rayIn, cy, cx - rayOut, cy);
+      g.lineBetween(cx + rayIn, cy, cx + rayOut, cy);
     }
   }
 
