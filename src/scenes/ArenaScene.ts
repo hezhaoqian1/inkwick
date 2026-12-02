@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { SynthAudio } from '../audio';
+import { SynthAudio, type BgmMood, type BgmSceneContext } from '../audio';
 import {
   applyStatModifiers,
   BASE_PLAYER_STATS,
@@ -171,6 +171,8 @@ export interface InkwickDebugSnapshot {
   reduceScreenMotion: boolean;
   fps: number;
   muted: boolean;
+  bgmMood?: BgmMood;
+  bgmPlaying?: boolean;
   stateHash: number;
 }
 
@@ -1601,6 +1603,7 @@ export class ArenaScene extends Phaser.Scene {
   private runMaxThunderChain = 0;
   private readonly runFrozenEnemyIds = new Set<number>();
   private runBossDefeatedNights: number[] = [];
+  private bgmBossDefeatedNight: number | null = null;
   private runMaxDistinctSectsOnNightWin = 0;
   private readonly audioWeaponTiersCache: Record<WeaponId, WeaponTier> = {
     brush_edge: 1,
@@ -1643,11 +1646,39 @@ export class ArenaScene extends Phaser.Scene {
     wasLowHp: false,
     wasCritical: false,
   };
+  private readonly bgmContextScratch: {
+    phase: GamePhase;
+    night: number;
+    walkerSelectOpen: boolean;
+    shopOpen: boolean;
+    bossId: BgmSceneContext['bossId'];
+    bossPhase: number;
+    bossAlive: boolean;
+    bossDefeatedClimax: boolean;
+    paused: boolean;
+    lowHp: boolean;
+  } = {
+    phase: 'combat',
+    night: 1,
+    walkerSelectOpen: false,
+    shopOpen: false,
+    bossId: null,
+    bossPhase: 1,
+    bossAlive: false,
+    bossDefeatedClimax: false,
+    paused: false,
+    lowHp: false,
+  };
   private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanedUp = false;
 
   private readonly handleWindowPointerDown = (): void => {
     this.audio.unlock();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (this.cleanedUp || typeof document === 'undefined') return;
+    this.audio.setBgmTabHidden(document.visibilityState === 'hidden');
   };
 
   private readonly handleViewportResize = (): void => {
@@ -2058,6 +2089,7 @@ export class ArenaScene extends Phaser.Scene {
       this.syncOnboarding(initialSnap, 0);
       this.syncCombatOverlay(initialSnap);
     }
+    this.syncAudioBgm(initialSnap);
     this.updateDebugPanel(initialSnap, 0);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanup, this);
@@ -2502,6 +2534,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay?.hand.clearSelection();
     this.resetHandDockOcclusion();
     this.resetLowHpWarningTrackers();
+    this.bgmBossDefeatedNight = null;
     this.lastObservedPhase = nextPhase;
   }
 
@@ -2538,6 +2571,44 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  private syncAudioBgm(snap: Readonly<CombatSnapshot>): void {
+    const bossAlive = Boolean(snap.boss && snap.boss.hp > 0);
+    if (
+      this.bgmBossDefeatedNight !== null &&
+      (snap.phase !== 'combat' ||
+        snap.night !== this.bgmBossDefeatedNight ||
+        bossAlive)
+    ) {
+      this.bgmBossDefeatedNight = null;
+    }
+    const bossDefeatedClimax =
+      snap.phase === 'combat' &&
+      !bossAlive &&
+      this.bgmBossDefeatedNight === snap.night;
+    const lowHp =
+      snap.phase === 'combat' &&
+      snap.player.maxHp > 0 &&
+      snap.player.hp > 0 &&
+      snap.player.hp / snap.player.maxHp <= 0.3;
+    const paused =
+      this.isSettingsModalOpen() ||
+      this.isCodexModalOpen() ||
+      this.isBuildDrawerOpen();
+
+    const scratch = this.bgmContextScratch;
+    scratch.phase = snap.phase;
+    scratch.night = snap.night;
+    scratch.walkerSelectOpen = this.walkerSelectUI !== null;
+    scratch.shopOpen = this.shopUI !== null;
+    scratch.bossId = snap.boss?.bossId ?? null;
+    scratch.bossPhase = snap.boss?.phase ?? 1;
+    scratch.bossAlive = bossAlive;
+    scratch.bossDefeatedClimax = bossDefeatedClimax;
+    scratch.paused = paused;
+    scratch.lowHp = lowHp;
+    this.audio.syncBgmState(scratch);
+  }
+
   private renderAndSyncFrame(
     snap: ReturnType<CombatSim['getSnapshot']>,
     visualDt: number,
@@ -2550,6 +2621,7 @@ export class ArenaScene extends Phaser.Scene {
     this.syncOnboarding(snap, onboardingDt);
     this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
     this.syncCombatOverlay(snap, dt);
+    this.syncAudioBgm(snap);
     this.updateDebugPanel(snap, dt);
   }
 
@@ -4160,6 +4232,7 @@ export class ArenaScene extends Phaser.Scene {
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.bgmBossDefeatedNight = null;
     this.audio.resetTransient();
     this.resetLowHpWarningTrackers();
     this.syncModalKeyboardCapture();
@@ -4397,6 +4470,7 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.markViewportRectsDirty();
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.bgmBossDefeatedNight = null;
     this.audio.resetTransient();
     this.resetLowHpWarningTrackers();
     this.drainAndDispatchEvents();
@@ -4494,6 +4568,7 @@ export class ArenaScene extends Phaser.Scene {
             phase = nextSnap.phase;
             tick = nextSnap.tick;
             this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+            this.bgmBossDefeatedNight = null;
             this.audio.resetTransient();
           }
         }
@@ -4544,6 +4619,7 @@ export class ArenaScene extends Phaser.Scene {
             this.resetLowHpWarningTrackers();
             postSnap = this.drainAndDispatchEvents();
             this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
+            this.bgmBossDefeatedNight = null;
             this.audio.resetTransient();
           }
         }
@@ -4732,6 +4808,7 @@ export class ArenaScene extends Phaser.Scene {
     }
     this.lastObservedPhase = snap.phase;
     this.arenaRenderer.resetTransientVfx(snap.player.x, snap.player.y);
+    this.bgmBossDefeatedNight = null;
     this.audio.resetTransient();
     this.resetLowHpWarningTrackers();
     this.arenaRenderer.setReplayMode(true, 0, recording.totalTicks);
@@ -5014,6 +5091,7 @@ export class ArenaScene extends Phaser.Scene {
     this.lastObservedPhase = nextSnap.phase;
     this.arenaRenderer.setReplayMode(false);
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
+    this.bgmBossDefeatedNight = null;
     this.audio.resetTransient();
     this.drainAndDispatchEvents();
     this.onboardingGuide.resetForNewRun(
@@ -5062,6 +5140,10 @@ export class ArenaScene extends Phaser.Scene {
       window.addEventListener('pointerdown', this.handleWindowPointerDown, {
         passive: true,
       });
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      this.audio.setBgmTabHidden(document.visibilityState === 'hidden');
     }
   }
 
@@ -5142,12 +5224,14 @@ export class ArenaScene extends Phaser.Scene {
           break;
         case 'enemy_killed':
           if (
-            (ev.kind === 'paper_judge' ||
-              ev.kind === 'thousand_lantern_pavilion' ||
-              ev.kind === 'ink_sea_lord') &&
-            !this.runBossDefeatedNights.includes(snap.night)
+            ev.kind === 'paper_judge' ||
+            ev.kind === 'thousand_lantern_pavilion' ||
+            ev.kind === 'ink_sea_lord'
           ) {
-            this.runBossDefeatedNights.push(snap.night);
+            this.bgmBossDefeatedNight = snap.night;
+            if (!this.runBossDefeatedNights.includes(snap.night)) {
+              this.runBossDefeatedNights.push(snap.night);
+            }
           }
           break;
         case 'night_cleared': {
@@ -5365,6 +5449,8 @@ export class ArenaScene extends Phaser.Scene {
         reduceScreenMotion: this.arenaRenderer.getReduceScreenMotion(),
         fps: Math.round(this.game.loop.actualFps),
         muted: this.audio.isMuted(),
+        bgmMood: this.audio.getBgmState().mood,
+        bgmPlaying: this.audio.getBgmState().playing,
         stateHash: this.sim.getStateHash(),
       };
     };
@@ -5440,6 +5526,9 @@ export class ArenaScene extends Phaser.Scene {
       delete win.__INKWICK_DEBUG__;
       delete win.__INKWICK_REPLAY__;
       delete win.__INKWICK_SETTINGS__;
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
 
     this.destroyAuxModals();

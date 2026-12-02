@@ -22,6 +22,11 @@ import {
   resolveCastSynergyLevel,
   type CastKeystoneKind,
 } from '../render/castImpactFeel';
+import {
+  ProceduralBgm,
+  type BgmDebugState,
+  type BgmSceneContext,
+} from './ProceduralBgm';
 
 export interface ScoreStepAudioOptions {
   readonly muted?: boolean;
@@ -75,6 +80,7 @@ export class SynthAudio {
   private bgmEnabled = true;
   private unavailable = false;
   private externalScoreAudio = false;
+  private readonly bgm = new ProceduralBgm();
 
   // Rate limiting & voice-budget tracking (in AudioContext seconds) to keep dense crowds crisp
   private readonly voiceEndTimes: number[] = [];
@@ -174,9 +180,16 @@ export class SynthAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {
-        // Ignore browser autoplay policy rejection until next gesture
-      });
+      void ctx
+        .resume()
+        .then(() => {
+          this.bgm.onContextRunning();
+        })
+        .catch(() => {
+          // Ignore browser autoplay policy rejection until next gesture
+        });
+    } else if (ctx.state === 'running') {
+      this.bgm.onContextRunning();
     }
   }
 
@@ -223,6 +236,21 @@ export class SynthAudio {
       sfxVolume: this.sfxVolume,
       bgmEnabled: this.bgmEnabled,
     };
+  }
+
+  /** Synchronize the adaptive procedural pentatonic BGM mood & pause/climax ducking with live scene state. */
+  syncBgmState(context: BgmSceneContext): void {
+    this.bgm.syncContext(context);
+  }
+
+  /** Pause/resume procedural BGM cleanly when the browser tab loses or regains visibility. */
+  setBgmTabHidden(hidden: boolean): void {
+    this.bgm.setTabHidden(hidden);
+  }
+
+  /** Read-only snapshot of procedural BGM mood, BPM, gain, and active scheduler status. */
+  getBgmState(): BgmDebugState {
+    return this.bgm.getDebugState();
   }
 
   /**
@@ -422,6 +450,9 @@ export class SynthAudio {
     if (sawDodge) this.playPlayerDodge();
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
+    if (sawPaperJudgeDefeat || sawPavilionDefeat || sawInkSeaVictory) {
+      this.bgm.setClimaxDuck(true);
+    }
     if (sawPaperJudgeDefeat) this.playBossPaperJudgeDefeat();
     if (sawPavilionDefeat) this.playPavilionDefeat();
     if (sawInkSeaVictory) this.playInkSeaVictoryChime();
@@ -1026,6 +1057,7 @@ export class SynthAudio {
     this.trackedBossExposed = false;
     this.suppressNextGongPulse = false;
     this.hitPitchIdx = 0;
+    this.bgm.setClimaxDuck(false);
   }
 
   /**
@@ -5014,6 +5046,7 @@ export class SynthAudio {
   }
 
   destroy(): void {
+    this.bgm.destroy();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -5155,6 +5188,16 @@ export class SynthAudio {
       this.ctx = ctx;
       this.masterGain = master;
       this.noiseBuffer = this.buildNoiseBuffer(ctx);
+      try {
+        this.bgm.attachContext(ctx, this.noiseBuffer);
+        this.bgm.setSettings({
+          masterVolume: this.masterVolume,
+          bgmEnabled: this.bgmEnabled,
+          muted: this.muted,
+        });
+      } catch {
+        // Keep SFX AudioContext healthy even if a minimal mock/host fails BGM bus setup
+      }
       return ctx;
     } catch {
       this.unavailable = true;
@@ -5172,13 +5215,23 @@ export class SynthAudio {
     const ctx = this.ensureContext();
     if (!ctx) return null;
     if (ctx.state !== 'running') {
-      void ctx.resume().catch(() => {});
+      void ctx
+        .resume()
+        .then(() => {
+          this.bgm.onContextRunning();
+        })
+        .catch(() => {});
       return null;
     }
     return ctx;
   }
 
   private syncMasterGain(): void {
+    this.bgm.setSettings({
+      masterVolume: this.masterVolume,
+      bgmEnabled: this.bgmEnabled,
+      muted: this.muted,
+    });
     if (!this.ctx || !this.masterGain) return;
     this.masterGain.gain.setTargetAtTime(
       this.getEffectiveMasterGain(),
