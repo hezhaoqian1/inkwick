@@ -1340,6 +1340,17 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Show lightweight action-unavailable feedback above the player when `[Space]` is pressed
+   * while Dash has 0/2 charges. Intentionally bypasses `showDamageNumbers` so operational cues
+   * remain readable when combat damage popups are hidden; uses deep pine-slate ink (#2C3E4A)
+   * with warm xuan-paper stroke (#F8F4EA) for AAA contrast on #F4EFE2 and zero §7 red/orange.
+   */
+  showDashRechargingCue(x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    this.spawnFloatingText(x, y - 36, '冲刺充能中', '#2C3E4A', false, 0.96, true);
+  }
+
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
     if (magnitude <= 0 || this.isMotionReduced()) return;
     const lenSq = dx * dx + dy * dy;

@@ -20,9 +20,13 @@ vi.mock('phaser', () => ({
 
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
 import { formatNightBannerCopy } from '../src/render/nightBannerCopy';
+import { SynthAudio } from '../src/audio/SynthAudio';
 import {
   computeBuildPausePillTopPx,
+  EMPTY_DASH_FEEDBACK_COOLDOWN_SEC,
+  hasHandDockThreat,
   planOverlayRectMeasurements,
+  shouldTriggerEmptyDashFeedback,
 } from '../src/scenes/ArenaScene';
 import {
   injectOnboardingStyles,
@@ -134,13 +138,16 @@ function createStubScene(width = 1280, height = 720) {
       alpha: 1,
       width: 40,
       height: 16,
+      color: '',
+      strokeColor: '',
+      strokeThickness: 0,
       setTextCount: 0,
       setText(next: string) {
         t.text = next;
         t.setTextCount += 1;
         return t;
       },
-      setColor() { return t; },
+      setColor(c: string) { t.color = c; return t; },
       setOrigin() { return t; },
       setDepth(d: number) { t.depth = d; return t; },
       setScrollFactor(x: number, y?: number) {
@@ -158,9 +165,22 @@ function createStubScene(width = 1280, height = 720) {
       setAlpha(a: number) { t.alpha = a; return t; },
       setFontSize() { return t; },
       setFontFamily() { return t; },
-      setStroke() { return t; },
+      setStroke(c: string, thickness: number) {
+        t.strokeColor = c;
+        t.strokeThickness = thickness;
+        return t;
+      },
       updateText() { return t; },
-      setStyle() { return t; },
+      setStyle(nextStyle?: Record<string, unknown>) {
+        if (nextStyle) {
+          if (typeof nextStyle.color === 'string') t.color = nextStyle.color;
+          if (typeof nextStyle.stroke === 'string') t.strokeColor = nextStyle.stroke;
+          if (typeof nextStyle.strokeThickness === 'number') {
+            t.strokeThickness = nextStyle.strokeThickness;
+          }
+        }
+        return t;
+      },
       setWordWrapWidth() { return t; },
       destroy() {},
     };
@@ -1363,5 +1383,325 @@ describe('New-Player UX Audit — Fix #3: Milestone Night Banners, Depth Elevati
     expect(internal.dualLanternBreakerLabel.x).toBeCloseTo(640, 4);
 
     renderer.destroy();
+  });
+});
+
+describe('New-Player UX Audit — Fix #4: N14 Pillars Hand-Dock Threat & Empty-Dash Audio/Visual Feedback', () => {
+  it('detects N14 Thousand Lantern Pavilion pillars in hasHandDockThreat() with unlit r=34, lit/charging r=40, non-overlap false, and non-finite guard', () => {
+    const sim = new CombatSim({ seed: 'ux-fix4-pillars', night: 14, startingWeapons: [] });
+    const cleanBase: CombatSnapshot = {
+      ...sim.getSnapshot(),
+      enemies: [],
+      projectiles: [],
+      night1Lantern: null,
+      inkWellspring: null,
+      midgameDualLanterns: null,
+    };
+    const makeBossSnap = (
+      pillars: Array<{ x: number; y: number; lit: boolean; chargeProgress: number }>,
+    ): CombatSnapshot => ({
+      ...cleanBase,
+      boss: {
+        bossId: 'thousand_lantern_pavilion',
+        enemyId: 99,
+        nameZh: '千灯阁',
+        hp: 4000,
+        maxHp: 4000,
+        phase: 1,
+        maxPhases: 2,
+        phaseTransitionTimer: 0,
+        attackKind: 'none',
+        attackTelegraphProgress: 0,
+        aimLines: [],
+        zones: [],
+        pillars,
+      },
+    });
+
+    // Dock world AABB: x in [500, 1100], y in [800, 960]
+    const L = 500;
+    const R = 1100;
+    const T = 800;
+    const B = 960;
+
+    // 1) Unlit pillar (r=34): touching at y = 800 - 34 = 766 -> true; 1px outside at y = 765 -> false
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([{ x: 800, y: 766, lit: false, chargeProgress: 0 }]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(true);
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([{ x: 800, y: 765, lit: false, chargeProgress: 0 }]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(false);
+
+    // 2) Lit pillar (r=40): touching at y = 800 - 38 = 762 -> true; outside at y = 759 -> false
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([{ x: 800, y: 762, lit: true, chargeProgress: 0 }]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(true);
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([{ x: 800, y: 759, lit: true, chargeProgress: 0 }]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(false);
+
+    // 3) Charging unlit pillar (chargeProgress > 0 -> r=40): y = 762 -> true
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([{ x: 800, y: 762, lit: false, chargeProgress: 0.45 }]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(true);
+
+    // 4) Non-finite coordinates safely skipped; valid subsequent pillar still detected
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([
+          { x: Number.NaN, y: 850, lit: true, chargeProgress: 1 },
+          { x: 800, y: Number.POSITIVE_INFINITY, lit: true, chargeProgress: 1 },
+        ]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(false);
+    expect(
+      hasHandDockThreat(
+        makeBossSnap([
+          { x: Number.NaN, y: 850, lit: true, chargeProgress: 1 },
+          { x: 800, y: 850, lit: false, chargeProgress: 0 },
+        ]),
+        L,
+        R,
+        T,
+        B,
+      ),
+    ).toBe(true);
+  });
+
+  it('gates empty-dash feedback strictly on live combat, 0 charges, inactive dash, expired cooldown, and finite inputs', () => {
+    expect(EMPTY_DASH_FEEDBACK_COOLDOWN_SEC).toBe(0.38);
+
+    // True when live combat, not replaying, 0 charges, not mid-dash, cooldown <= 0
+    expect(
+      shouldTriggerEmptyDashFeedback({
+        phase: 'combat',
+        replaying: false,
+        dashCharges: 0,
+        dashActiveTimer: 0,
+        cooldownRemaining: 0,
+      }),
+    ).toBe(true);
+
+    // False across non-combat phases, replay, remaining charges, active dash, or active cooldown
+    for (const bad of [
+      { phase: 'shop', replaying: false, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'victory', replaying: false, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'defeat', replaying: false, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: true, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 1, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 2, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 0, dashActiveTimer: 0.12, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: 0.15 },
+      { phase: 'combat', replaying: false, dashCharges: Number.NaN, dashActiveTimer: 0, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 0, dashActiveTimer: Number.NaN, cooldownRemaining: 0 },
+      { phase: 'combat', replaying: false, dashCharges: 0, dashActiveTimer: 0, cooldownRemaining: Number.NaN },
+      { phase: 'combat', replaying: false, dashCharges: Number.NEGATIVE_INFINITY, dashActiveTimer: 0, cooldownRemaining: 0 },
+    ]) {
+      expect(shouldTriggerEmptyDashFeedback(bad)).toBe(false);
+    }
+  });
+
+  it('displays ArenaRenderer.showDashRechargingCue() even when showDamageNumbers=false, uses high-contrast non-red ink, and ignores non-finite coordinates', () => {
+    const { scene } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      floatingNumbers: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        text: {
+          text: string;
+          visible: boolean;
+          style: {
+            color?: string;
+            stroke?: string;
+            strokeThickness?: number;
+          };
+        };
+      }>;
+      activeFloatingCount: number;
+    };
+
+    // Explicitly turn OFF combat damage numbers
+    renderer.setShowDamageNumbers(false);
+    expect(renderer.getShowDamageNumbers()).toBe(false);
+
+    // Non-finite coords safely ignored
+    renderer.showDashRechargingCue(Number.NaN, 400);
+    renderer.showDashRechargingCue(500, Number.POSITIVE_INFINITY);
+    renderer.showDashRechargingCue(Number.NEGATIVE_INFINITY, Number.NaN);
+    expect(internal.activeFloatingCount).toBe(0);
+
+    // Valid player position spawns 「冲刺充能中」 despite showDamageNumbers === false
+    renderer.showDashRechargingCue(500, 420);
+    expect(internal.activeFloatingCount).toBe(1);
+    const cue = internal.floatingNumbers.find((fn) => fn.active);
+    expect(cue).toBeDefined();
+    expect(cue!.text.visible).toBe(true);
+    expect(cue!.text.text).toBe('冲刺充能中');
+    expect(cue!.y).toBe(384); // player y - 36
+    // Deep pine-slate ink (#2C3E4A) + warm xuan-paper stroke (#F8F4EA): AAA contrast on #F4EFE2, zero §7 red/orange
+    expect(cue!.text.style.color).toBe('#2C3E4A');
+    expect(cue!.text.style.stroke).toBe('#F8F4EA');
+    expect(cue!.text.style.strokeThickness).toBeGreaterThanOrEqual(2);
+
+    // Advances & fades cleanly to inactive over 0.6s of render ticks
+    const sim = new CombatSim({ seed: 'ux-fix4-cue', night: 1, startingWeapons: [] });
+    const snap = sim.getSnapshot();
+    for (let i = 0; i < 40; i++) {
+      renderer.render(snap, 1 / 60);
+    }
+    expect(internal.activeFloatingCount).toBe(0);
+    expect(cue!.text.visible).toBe(false);
+
+    renderer.destroy();
+  });
+
+  it('plays restrained wooden double-knock in SynthAudio.playActionUnavailable() safely across un-unlocked, muted, mock WebAudio, throttled & non-finite clock states', () => {
+    // 1) Safe no-op without WebAudio AudioContext
+    const bareAudio = new SynthAudio();
+    expect(() => bareAudio.playActionUnavailable()).not.toThrow();
+    bareAudio.setMuted(true);
+    expect(() => bareAudio.playActionUnavailable()).not.toThrow();
+    bareAudio.destroy();
+
+    // 2) Mock WebAudio context verifies finite low-gain muted wooden double-knock, 0.14s throttle & mute/NaN guards
+    const audio = new SynthAudio();
+    const oscStarts: number[] = [];
+    const oscStops: number[] = [];
+    const freqParams: number[] = [];
+    const gainParams: number[] = [];
+    let currentTime = 1.5;
+
+    const makeParam = (sink: number[]) => ({
+      value: 0,
+      setValueAtTime(v: number, t: number) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(Number.isFinite(t)).toBe(true);
+        sink.push(v);
+      },
+      linearRampToValueAtTime(v: number, t: number) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(Number.isFinite(t)).toBe(true);
+        sink.push(v);
+      },
+      exponentialRampToValueAtTime(v: number, t: number) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(Number.isFinite(t)).toBe(true);
+        sink.push(v);
+      },
+      setTargetAtTime(v: number, t: number) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(Number.isFinite(t)).toBe(true);
+        sink.push(v);
+      },
+    });
+
+    const mockMasterGain = { gain: makeParam([]), connect() {} };
+    const mockCtx = {
+      get currentTime() { return currentTime; },
+      state: 'running',
+      destination: {},
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: makeParam(freqParams),
+        connect() {},
+        start(t: number) {
+          expect(Number.isFinite(t)).toBe(true);
+          oscStarts.push(t);
+        },
+        stop(t: number) {
+          expect(Number.isFinite(t)).toBe(true);
+          oscStops.push(t);
+        },
+      }),
+      createBiquadFilter: () => ({
+        type: 'lowpass',
+        frequency: makeParam([]),
+        Q: makeParam([]),
+        connect() {},
+      }),
+      createGain: () => ({
+        gain: makeParam(gainParams),
+        connect() {},
+      }),
+    };
+
+    const internal = audio as unknown as {
+      ctx: unknown;
+      masterGain: unknown;
+    };
+    internal.ctx = mockCtx;
+    internal.masterGain = mockMasterGain;
+
+    // First trigger produces 2 short wooden taps (~220Hz -> 172Hz, peak gain <= 0.1, total span ~0.06s)
+    audio.playActionUnavailable();
+    expect(oscStarts.length).toBe(2);
+    expect(oscStops.length).toBe(2);
+    expect(Math.max(...freqParams)).toBeLessThanOrEqual(240);
+    expect(Math.min(...freqParams)).toBeGreaterThanOrEqual(160);
+    expect(Math.max(...gainParams)).toBeLessThanOrEqual(0.1);
+    expect(oscStops[1] - oscStarts[0]).toBeLessThanOrEqual(0.08);
+
+    // Immediate repeat within 0.14s throttle is suppressed
+    currentTime = 1.55;
+    audio.playActionUnavailable();
+    expect(oscStarts.length).toBe(2);
+
+    // After 0.14s throttle window expires, plays again cleanly
+    currentTime = 1.72;
+    audio.playActionUnavailable();
+    expect(oscStarts.length).toBe(4);
+
+    // Muted or non-finite / negative audio clock safely suppressed
+    audio.setMuted(true);
+    currentTime = 2.0;
+    audio.playActionUnavailable();
+    expect(oscStarts.length).toBe(4);
+
+    audio.setMuted(false);
+    currentTime = Number.NaN;
+    audio.playActionUnavailable();
+    currentTime = -1;
+    audio.playActionUnavailable();
+    expect(oscStarts.length).toBe(4);
+
+    audio.destroy();
   });
 });
