@@ -19,6 +19,8 @@ import {
   getCumulativeLampModifiers,
   getExclusiveWicksForWalker,
   normalizeSeedInput,
+  parseRunShareImport,
+  resolveRunShareImport,
   type DailyChallengeViewInfo,
   type LampRankModifierInfo,
   type RunStartMode,
@@ -67,6 +69,10 @@ export interface WalkerSelectUICallbacks {
   readonly onOpenCodex?: () => void;
   readonly onOpenSettings?: () => void;
   readonly onClose?: () => void;
+  /** 可选自定义剪贴板读取回调（用于测试或宿主接管「粘贴战报/种子」） */
+  readonly onReadClipboardText?: () => string | null | Promise<string | null>;
+  /** 可选自定义剪贴板写入回调（用于测试或宿主接管每日挑战种子复制） */
+  readonly onCopyText?: (text: string) => boolean | Promise<boolean>;
 }
 
 /**
@@ -81,11 +87,14 @@ export class WalkerSelectUI {
   private walkerGridEl: HTMLDivElement | null = null;
   private walkerScrollHintEl: HTMLButtonElement | null = null;
   private configPanelEl: HTMLDivElement | null = null;
+  private seedInputEl: HTMLInputElement | null = null;
 
   private walkerGridScrollHandler: (() => void) | null = null;
   private windowResizeHandler: (() => void) | null = null;
   private walkerGridResizeObserver: ResizeObserver | null = null;
   private scrollCheckRafId: number | null = null;
+  private dailySeedTimerId: ReturnType<typeof setTimeout> | null = null;
+  private renderVersion = 0;
 
   private mode: RunStartMode = 'standard';
   private selectedWalkerId: WalkerId = 'lantern_bearer';
@@ -93,12 +102,126 @@ export class WalkerSelectUI {
   private selectedArenaMapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
   private selectedLampRank = MIN_LAMP_RANK;
   private seedInputValue = '';
+  private seedFeedback: {
+    readonly text: string;
+    readonly tone: 'success' | 'partial' | 'hint';
+  } | null = null;
   private lastState: WalkerSelectUIState | null = null;
 
   private readonly callbacks: WalkerSelectUICallbacks;
 
   constructor(callbacks: WalkerSelectUICallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  private clearDailySeedTimer(): void {
+    if (this.dailySeedTimerId === null) return;
+    const win = this.backdropEl?.ownerDocument?.defaultView ?? null;
+    if (win && typeof win.clearTimeout === 'function') {
+      win.clearTimeout(this.dailySeedTimerId);
+    } else {
+      clearTimeout(this.dailySeedTimerId);
+    }
+    this.dailySeedTimerId = null;
+  }
+
+  private async tryReadClipboardText(doc: Document): Promise<string | null> {
+    if (this.callbacks.onReadClipboardText) {
+      try {
+        const val = await this.callbacks.onReadClipboardText();
+        return typeof val === 'string' ? val : null;
+      } catch {
+        return null;
+      }
+    }
+    const clipboard = doc.defaultView?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.readText === 'function') {
+      try {
+        const val = await clipboard.readText();
+        return typeof val === 'string' ? val : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async tryCopyText(doc: Document, text: string): Promise<boolean> {
+    if (this.callbacks.onCopyText) {
+      try {
+        return Boolean(await this.callbacks.onCopyText(text));
+      } catch {
+        return false;
+      }
+    }
+    const clipboard = doc.defaultView?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(text);
+        return true;
+      } catch {
+        // 降级 execCommand
+      }
+    }
+    const body = doc.body;
+    if (body && typeof doc.execCommand === 'function') {
+      const ta = createEl(doc, 'textarea');
+      ta.value = text;
+      ta.setAttribute?.('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      ta.style.opacity = '0';
+      body.appendChild(ta);
+      try {
+        ta.focus?.();
+        ta.select?.();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  }
+
+  private applyPastedShareOrSeed(raw: string, allowPlainSeedFallback: boolean): boolean {
+    if (!this.lastState) return false;
+    const parsed = parseRunShareImport(raw);
+    if (parsed !== null) {
+      const resolved = resolveRunShareImport(parsed, {
+        unlockedWalkerIds: this.lastState.unlockedWalkerIds,
+        highestClearedLampByWalker: this.lastState.highestClearedLampByWalker,
+        currentWalkerId: this.selectedWalkerId,
+        currentArenaMapId: this.selectedArenaMapId,
+        currentLampRank: this.selectedLampRank,
+        currentSeed: this.seedInputValue,
+      });
+      this.selectedWalkerId = resolved.walkerId;
+      this.selectedArenaMapId = resolved.arenaMapId;
+      this.selectedLampRank = resolved.lampRank;
+      this.seedInputValue = resolved.seed;
+      this.seedFeedback = {
+        text: resolved.feedbackText,
+        tone: resolved.tone,
+      };
+      this.render();
+      return true;
+    }
+    if (allowPlainSeedFallback && !/[\r\n]/.test(raw.trim())) {
+      const plainSeed = normalizeSeedInput(raw);
+      if (plainSeed !== null) {
+        this.seedInputValue = plainSeed;
+        this.seedFeedback = {
+          text: `✦ 已填入种子：${plainSeed}`,
+          tone: 'success',
+        };
+        this.renderConfigPanel(this.lastState);
+        return true;
+      }
+    }
+    return false;
   }
 
   private detachWalkerGridScrollWatcher(): void {
@@ -454,6 +577,10 @@ export class WalkerSelectUI {
   private renderConfigPanel(state: WalkerSelectUIState): void {
     if (!this.configPanelEl) return;
     const doc = this.configPanelEl.ownerDocument;
+    this.renderVersion += 1;
+    const currentVersion = this.renderVersion;
+    this.clearDailySeedTimer();
+    this.seedInputEl = null;
     this.configPanelEl.replaceChildren();
 
     const modifiersCatalog = state.lampRankModifiers ?? DEFAULT_LAMP_RANK_MODIFIERS;
@@ -468,6 +595,39 @@ export class WalkerSelectUI {
       const dailyCard = createEl(doc, 'div', 'iw-daily-card');
       const dTitle = createEl(doc, 'div', 'iw-sb-h3', `每日挑战 · UTC ${daily.dateUtc}`);
       dTitle.style.fontSize = '15px';
+      const dailySeedRow = createEl(doc, 'div', 'iw-daily-seed-row iw-num');
+      dailySeedRow.appendChild(
+        createEl(doc, 'span', undefined, `固定灯阶：第 ${daily.lampRank} 阶 · `),
+      );
+      const dailySeedDefaultLabel = `种子 ${daily.seed} ⧉`;
+      const dailySeedBtn = createEl(
+        doc,
+        'button',
+        'iw-daily-seed-btn',
+        dailySeedDefaultLabel,
+      );
+      dailySeedBtn.type = 'button';
+      dailySeedBtn.dataset.action = 'copy-daily-seed';
+      dailySeedBtn.title = '点击复制今日每日挑战种子';
+      dailySeedBtn.addEventListener('click', () => {
+        void this.tryCopyText(doc, daily.seed).then((copied) => {
+          if (this.renderVersion !== currentVersion || !copied) return;
+          dailySeedBtn.classList.add('is-copied');
+          dailySeedBtn.textContent = '✓ 已复制今日种子';
+          this.clearDailySeedTimer();
+          const win = doc.defaultView;
+          const setTimer =
+            win && typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+          this.dailySeedTimerId = setTimer(() => {
+            this.dailySeedTimerId = null;
+            if (this.renderVersion !== currentVersion) return;
+            dailySeedBtn.classList.remove('is-copied');
+            dailySeedBtn.textContent = dailySeedDefaultLabel;
+          }, 1800);
+        });
+      });
+      dailySeedRow.appendChild(dailySeedBtn);
+
       dailyCard.append(
         dTitle,
         createEl(doc, 'div', undefined, `固定行者：${dailyWalker.name}（${dailyWalker.roleTag}）`),
@@ -477,7 +637,7 @@ export class WalkerSelectUI {
           undefined,
           `固定牌组：素纸全帙（标准 40 张） · 斗场：${formatArenaMapName(DEFAULT_ARENA_MAP_ID)}`,
         ),
-        createEl(doc, 'div', 'iw-num', `固定灯阶：第 ${daily.lampRank} 阶 · 种子 ${daily.seed}`),
+        dailySeedRow,
         createEl(
           doc,
           'div',
@@ -683,17 +843,51 @@ export class WalkerSelectUI {
 
     const lampList = this.buildLampModifierList(doc, safeRank, modifiersCatalog);
 
-    // 自定义种子（单行标签 + 输入 + 随机按钮，为斗场选图留出宽裕 720p 纵高）
+    // 自定义种子（单行标签 + 输入 + 粘贴战报 + 随机按钮，为斗场选图留出宽裕 720p 纵高）
     const seedBox = createEl(doc, 'div', 'iw-seed-box');
     const seedLabel = createEl(doc, 'span', 'iw-seed-label', '种子');
-    seedLabel.title = '牌局种子：留空则随机生成，输入任意字符或数字可复现同款牌局';
+    seedLabel.title = '牌局种子：留空随机；支持直接粘贴「墨烛牌局」水墨战报自动回填行者/斗场/灯阶与种子';
     const seedInput = createEl(doc, 'input', 'iw-seed-input');
     seedInput.type = 'text';
     seedInput.maxLength = 32;
-    seedInput.placeholder = '留空随机，输入字符复现同款牌局…';
+    seedInput.placeholder = '留空随机，或直接粘贴种子 / 战报…';
     seedInput.value = this.seedInputValue;
+    this.seedInputEl = seedInput;
+    seedInput.addEventListener('paste', (ev) => {
+      const pasted = ev.clipboardData?.getData('text') ?? '';
+      if (pasted.length === 0) return;
+      if (parseRunShareImport(pasted) !== null) {
+        ev.preventDefault();
+        this.applyPastedShareOrSeed(pasted, false);
+      }
+    });
     seedInput.addEventListener('input', () => {
+      if (this.applyPastedShareOrSeed(seedInput.value, false)) {
+        return;
+      }
       this.seedInputValue = seedInput.value;
+    });
+
+    const pasteSeedBtn = createEl(doc, 'button', 'iw-btn-ghost iw-seed-paste-btn', '粘贴战报');
+    pasteSeedBtn.type = 'button';
+    pasteSeedBtn.dataset.action = 'paste-share';
+    pasteSeedBtn.title = '从剪贴板导入好友水墨战报或种子，自动回填行者、斗场、灯阶与种子';
+    pasteSeedBtn.addEventListener('click', () => {
+      void this.tryReadClipboardText(doc).then((clipText) => {
+        if (this.renderVersion !== currentVersion) return;
+        if (clipText !== null && this.applyPastedShareOrSeed(clipText, true)) {
+          return;
+        }
+        this.seedFeedback = {
+          text:
+            clipText !== null && clipText.trim().length === 0
+              ? '剪贴板为空，可先在结算卷轴点击「复制本局战报」'
+              : '请直接在种子框按 Ctrl+V 粘贴战报或种子',
+          tone: 'hint',
+        };
+        this.renderConfigPanel(state);
+        this.seedInputEl?.focus?.();
+      });
     });
 
     const clearSeedBtn = createEl(doc, 'button', 'iw-btn-ghost', '随机');
@@ -701,8 +895,34 @@ export class WalkerSelectUI {
     clearSeedBtn.addEventListener('click', () => {
       this.seedInputValue = '';
       seedInput.value = '';
+      if (this.seedFeedback !== null) {
+        this.seedFeedback = null;
+        this.renderConfigPanel(state);
+      }
     });
-    seedBox.append(seedLabel, seedInput, clearSeedBtn);
+    seedBox.append(seedLabel, seedInput, pasteSeedBtn, clearSeedBtn);
+
+    let seedFeedbackEl: HTMLDivElement | null = null;
+    if (this.seedFeedback !== null) {
+      seedFeedbackEl = createEl(
+        doc,
+        'div',
+        `iw-seed-feedback is-${this.seedFeedback.tone}`,
+      );
+      seedFeedbackEl.dataset.feedbackTone = this.seedFeedback.tone;
+      seedFeedbackEl.title = this.seedFeedback.text;
+      seedFeedbackEl.appendChild(
+        createEl(doc, 'span', 'iw-seed-feedback-text', this.seedFeedback.text),
+      );
+      const dismissBtn = createEl(doc, 'button', 'iw-seed-feedback-dismiss', '×');
+      dismissBtn.type = 'button';
+      dismissBtn.title = '关闭提示';
+      dismissBtn.addEventListener('click', () => {
+        this.seedFeedback = null;
+        this.renderConfigPanel(state);
+      });
+      seedFeedbackEl.appendChild(dismissBtn);
+    }
 
     const deckSuffix =
       activeDeckVm.deck.id !== DEFAULT_STARTER_DECK_ID
@@ -743,6 +963,7 @@ export class WalkerSelectUI {
       lampGrid,
       lampList,
       seedBox,
+      ...(seedFeedbackEl ? [seedFeedbackEl] : []),
       startBtn,
     );
   }
@@ -801,6 +1022,8 @@ export class WalkerSelectUI {
   }
 
   destroy(): void {
+    this.renderVersion += 1;
+    this.clearDailySeedTimer();
     this.detachWalkerGridScrollWatcher();
     this.backdropEl?.remove();
     this.backdropEl = null;
@@ -808,12 +1031,14 @@ export class WalkerSelectUI {
     this.walkerGridEl = null;
     this.walkerScrollHintEl = null;
     this.configPanelEl = null;
+    this.seedInputEl = null;
     this.mode = 'standard';
     this.selectedWalkerId = 'lantern_bearer';
     this.selectedDeckId = DEFAULT_STARTER_DECK_ID;
     this.selectedArenaMapId = DEFAULT_ARENA_MAP_ID;
     this.selectedLampRank = MIN_LAMP_RANK;
     this.seedInputValue = '';
+    this.seedFeedback = null;
     this.lastState = null;
   }
 }
