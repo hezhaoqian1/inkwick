@@ -173,6 +173,9 @@ export class HandUI {
   private lastHandCapText = '';
   private lastCanCast: boolean | null = null;
   private lastIsCooldown: boolean | null = null;
+  private emptyCastHintActive = false;
+  private emptyCastHintPulseAlt = false;
+  private emptyCastHintTimer: ReturnType<typeof setTimeout> | null = null;
   private lastCastCdTransform = '';
   private lastCastTitle = '';
   private lastCastSub = '';
@@ -621,6 +624,10 @@ export class HandUI {
     const isCooldown = cdRem > CAST_COOLDOWN_READY_EPSILON;
     const canCast = interactive && selectedIndices.length > 0 && !isCooldown;
 
+    if ((isCooldown || selectedIndices.length > 0 || !interactive) && this.emptyCastHintActive) {
+      this.clearEmptyCastHint();
+    }
+
     if (this.castBtnEl) {
       if (canCast !== this.lastCanCast) {
         this.lastCanCast = canCast;
@@ -681,6 +688,14 @@ export class HandUI {
           nextSub = '可多选杂牌顺手换牌';
         } else {
           nextSub = `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+        }
+      } else if (this.emptyCastHintActive) {
+        if (state.hand.length === 0) {
+          nextTitle = '等待摸牌中';
+          nextSub = '手牌为空，稍候自动补牌';
+        } else {
+          nextTitle = '先选牌再按 [E]';
+          nextSub = state.hand.length > 8 ? '先按数字键 / 点牌选牌' : '先按 1–8 / 点牌选牌';
         }
       } else {
         nextTitle = '施放法术 [E]';
@@ -1274,11 +1289,61 @@ export class HandUI {
     this.callbacks.onSelectionChange?.(this.getSelectedHandIndices(), this.lastPreview);
   }
 
+  private clearEmptyCastHint(): void {
+    if (this.emptyCastHintTimer !== null) {
+      clearTimeout(this.emptyCastHintTimer);
+      this.emptyCastHintTimer = null;
+    }
+    this.emptyCastHintActive = false;
+    this.castBtnEl?.classList.remove('is-need-select', 'is-need-select-alt');
+  }
+
+  private flashEmptyCastHint(): void {
+    if (!this.lastState || !this.castBtnEl) return;
+    if (this.emptyCastHintTimer !== null) {
+      clearTimeout(this.emptyCastHintTimer);
+      this.emptyCastHintTimer = null;
+    }
+    this.emptyCastHintActive = true;
+    this.emptyCastHintPulseAlt = !this.emptyCastHintPulseAlt;
+    // 交替切换两个等价关键帧类名，零强制同步回流即可重放轻抖提示
+    this.castBtnEl.classList.toggle('is-need-select', this.emptyCastHintPulseAlt);
+    this.castBtnEl.classList.toggle('is-need-select-alt', !this.emptyCastHintPulseAlt);
+
+    const nextTitle = this.lastState.hand.length === 0 ? '等待摸牌中' : '先选牌再按 [E]';
+    const nextSub =
+      this.lastState.hand.length === 0
+        ? '手牌为空，稍候自动补牌'
+        : this.lastState.hand.length > 8
+          ? '先按数字键 / 点牌选牌'
+          : '先按 1–8 / 点牌选牌';
+    if (this.castBtnTitleEl && nextTitle !== this.lastCastTitle) {
+      this.lastCastTitle = nextTitle;
+      this.castBtnTitleEl.textContent = nextTitle;
+    }
+    if (this.castBtnSubEl && nextSub !== this.lastCastSub) {
+      this.lastCastSub = nextSub;
+      this.castBtnSubEl.textContent = nextSub;
+    }
+
+    this.emptyCastHintTimer = setTimeout(() => {
+      this.emptyCastHintTimer = null;
+      if (!this.root) return;
+      this.clearEmptyCastHint();
+      if (this.lastState) {
+        this.update(this.lastState);
+      }
+    }, 1400);
+  }
+
   private tryCast(): void {
     if (!this.lastState || this.lastState.interactive === false) return;
     if (this.lastState.castCooldownRemaining > CAST_COOLDOWN_READY_EPSILON) return;
     const indices = this.getSelectedHandIndices();
-    if (indices.length === 0) return;
+    if (indices.length === 0) {
+      this.flashEmptyCastHint();
+      return;
+    }
 
     const prevSelectedIds = [...this.selectedCardIds];
     const preview = this.lastPreview;
@@ -1361,6 +1426,8 @@ export class HandUI {
   }
 
   destroy(): void {
+    this.clearEmptyCastHint();
+    this.emptyCastHintPulseAlt = false;
     const win = this.root?.ownerDocument.defaultView;
     if (win) {
       if (this.keydownHandler) {

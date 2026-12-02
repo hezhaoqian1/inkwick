@@ -1541,4 +1541,203 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(victoryWithOrder.map((t) => t.kind)).toEqual(['victory', 'wick_order']);
     expect(victoryWithOrder[1]!.badge).toBe('顺位进阶');
   });
+
+  it('斗场新玩家体检 #5c：首通 9 项新解锁默认折叠至前 4 项保核心战绩在折线内、支持一键展开收起与溢出滚动引导', () => {
+    class ResEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      scrollTop = 0;
+      scrollHeight = 400;
+      clientHeight = 400;
+      children: ResEl[] = [];
+      parent: ResEl | null = null;
+      ownerDocument: ResDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      listeners = new Map<string, Array<() => void>>();
+      classList = {
+        add: (...cls: string[]) => {
+          const s = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.add(c);
+          this._className = [...s].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const s = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) s.delete(c);
+          this._className = [...s].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const s = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !s.has(c);
+          if (next) s.add(c);
+          else s.delete(c);
+          this._className = [...s].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: ResDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: ResEl): ResEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ResEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: ResEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: () => void): void {
+        this.listeners.set(
+          type,
+          (this.listeners.get(type) ?? []).filter((f) => f !== fn),
+        );
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn();
+      }
+      findAll(pred: (el: ResEl) => boolean): ResEl[] {
+        const out: ResEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class ResDoc {
+      defaultView = {
+        requestAnimationFrame: (cb: () => void) => {
+          cb();
+          return 1;
+        },
+        cancelAnimationFrame: () => undefined,
+      };
+      head: ResEl;
+      private byId = new Map<string, ResEl>();
+      constructor() {
+        this.head = new ResEl(this, 'head');
+      }
+      getElementById(id: string): ResEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ResEl {
+        const el = new ResEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const resDoc = new ResDoc();
+    const resRoot = new ResEl(resDoc, 'div');
+    const ui = new RunResultUI();
+    ui.mount(resRoot as unknown as HTMLElement);
+    try {
+      const nineUnlocks = Array.from({ length: 9 }, (_, i) => ({
+        kind: (i % 2 === 0 ? 'achievement' : 'wick') as 'achievement' | 'wick',
+        id: `u_${i}`,
+        name: `首通收获${i + 1}`,
+        description: `首通奖励说明 ${i + 1}`,
+      }));
+      ui.update({
+        victory: true,
+        reachedNight: 20,
+        durationSeconds: 980,
+        lampRank: 1,
+        walkerId: 'lantern_bearer',
+        seed: 'first-clear-9-unlocks',
+        isDailyChallenge: false,
+        totalCasts: 320,
+        cardsDrawn: 1200,
+        cardsBurnedOut: 12,
+        highestSingleScore: 145_000,
+        totalKills: 1850,
+        wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+        weapons: [{ id: 'talisman_dart', tier: 3, cooldownRemaining: 0 }],
+        manualLevels: {
+          high_card: 1,
+          pair: 4,
+          two_pair: 2,
+          three_of_a_kind: 1,
+          flush: 3,
+          straight: 1,
+          full_house: 1,
+          four_of_a_kind: 1,
+          straight_flush: 1,
+          five_of_a_kind: 1,
+        },
+        newUnlocks: nineUnlocks,
+        unlockedAchievementIds: [],
+        lifetimeStats: createDefaultMetaSave().lifetimeStats,
+      });
+
+      // 默认折叠至前 4 项，不将下方 6 格核心战绩挤出 720p 首屏
+      expect(resRoot.findAll((el) => el.classList.contains('iw-unlock-item'))).toHaveLength(4);
+      const toggleBtn = resRoot.findAll((el) => el.classList.contains('iw-unlock-toggle-btn'))[0]!;
+      expect(toggleBtn.textContent).toBe('展开全部 9 项 ▾');
+
+      // 点击展开至全部 9 项，再点击收起回前 4 项
+      toggleBtn.dispatch('click');
+      expect(resRoot.findAll((el) => el.classList.contains('iw-unlock-item'))).toHaveLength(9);
+      expect(toggleBtn.textContent).toBe('收起至前 4 项 ▴');
+      toggleBtn.dispatch('click');
+      expect(resRoot.findAll((el) => el.classList.contains('iw-unlock-item'))).toHaveLength(4);
+
+      // 主体溢出时显现滚动引导按钮，点击下滑，滚到底部自动隐藏
+      const bodyEl = resRoot.findAll((el) => el.classList.contains('iw-result-body'))[0]!;
+      const scrollHint = resRoot.findAll((el) => el.classList.contains('iw-result-scroll-hint'))[0]!;
+      bodyEl.clientHeight = 476;
+      bodyEl.scrollHeight = 820;
+      bodyEl.scrollTop = 0;
+      bodyEl.dispatch('scroll');
+      expect(scrollHint.classList.contains('is-visible')).toBe(true);
+      expect(scrollHint.style.display).toBe('flex');
+
+      scrollHint.dispatch('click');
+      expect(bodyEl.scrollTop).toBeGreaterThan(0);
+
+      bodyEl.scrollTop = 344;
+      bodyEl.dispatch('scroll');
+      expect(scrollHint.classList.contains('is-visible')).toBe(false);
+      expect(scrollHint.style.display).toBe('none');
+    } finally {
+      ui.destroy();
+    }
+  });
 });

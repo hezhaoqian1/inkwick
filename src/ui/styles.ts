@@ -2323,6 +2323,34 @@ const INKWICK_UI_CSS = `
   color: ${UI_THEME.inkBlack};
   box-shadow: none;
 }
+.iw-cast-btn.is-need-select,
+.iw-cast-btn.is-need-select-alt {
+  border-color: ${UI_THEME.lanternWarm};
+  background: linear-gradient(180deg, #FBF0D2 0%, #EFE0B8 100%);
+  box-shadow: 0 0 0 2px rgba(242, 179, 91, 0.42);
+}
+.iw-cast-btn.is-need-select {
+  animation: iw-cast-nudge-a 0.26s ease-out;
+}
+.iw-cast-btn.is-need-select-alt {
+  animation: iw-cast-nudge-b 0.26s ease-out;
+}
+@keyframes iw-cast-nudge-a {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  65% { transform: translateX(3px); }
+}
+@keyframes iw-cast-nudge-b {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  65% { transform: translateX(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iw-cast-btn.is-need-select,
+  .iw-cast-btn.is-need-select-alt {
+    animation: none;
+  }
+}
 .iw-cast-btn-sub {
   font-size: 9.5px;
   font-weight: 700;

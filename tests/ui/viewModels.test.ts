@@ -3114,6 +3114,51 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     } finally {
       handC.destroy();
     }
+
+    // 4d. 斗场新玩家体检 #5a：未选牌直接按 [E] 给予施放钮轻抖高亮与「先选牌再按 [E]」明确提示，
+    //     连续按 [E] 交替类名零回流重放、60Hz 刷新保活、选牌后立即恢复正常且 destroy 安全清定时器
+    let keydownCb: ((e: { key: string; repeat?: boolean; preventDefault: () => void }) => void) | null = null;
+    const docD = new RedDoc();
+    (docD.defaultView as unknown as { addEventListener: (t: string, fn: unknown) => void }).addEventListener = (
+      t: string,
+      fn: unknown,
+    ) => {
+      if (t === 'keydown') {
+        keydownCb = fn as typeof keydownCb;
+      }
+    };
+    const rootD = new RedEl(docD, 'div');
+    const handD = new HandUI({ bindGlobalContextMenu: false });
+    handD.mount(rootD as unknown as HTMLElement);
+    try {
+      handD.update(baseState);
+      const castBtn = rootD.findByClass('iw-cast-btn')!;
+      const castSub = rootD.findByClass('iw-cast-btn-sub')!;
+      expect(keydownCb).not.toBeNull();
+
+      // 首次空选按 [E]
+      keydownCb!({ key: 'e', repeat: false, preventDefault: () => undefined });
+      expect(castBtn.classList.contains('is-need-select')).toBe(true);
+      expect(castBtn.allText()).toContain('先选牌再按 [E]');
+      expect(castSub.textContent).toBe('先按 1–8 / 点牌选牌');
+
+      // 60Hz update 期间提示不被立即洗掉
+      handD.update({ ...baseState, drawProgress: 0.4 });
+      expect(castBtn.allText()).toContain('先选牌再按 [E]');
+
+      // 再次连按 [E] 切换 alt 类名以零回流重放
+      keydownCb!({ key: 'E', repeat: false, preventDefault: () => undefined });
+      expect(castBtn.classList.contains('is-need-select-alt')).toBe(true);
+      expect(castBtn.classList.contains('is-need-select')).toBe(false);
+
+      // 选 1 张牌后立刻清除提示态并切回真实施放预览
+      rootD.findAllByClass('iw-card')[0]!.click();
+      expect(castBtn.classList.contains('is-need-select')).toBe(false);
+      expect(castBtn.classList.contains('is-need-select-alt')).toBe(false);
+      expect(castBtn.allText()).not.toContain('先选牌再按 [E]');
+    } finally {
+      handD.destroy();
+    }
   });
 
   it('独立严审红测 #8：9 张扩手牌结构扫描不得漏掉同素顺子（4顺+5同素）、双元融合顺子与 2杂融合葫芦', () => {

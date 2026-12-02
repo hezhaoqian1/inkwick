@@ -26,20 +26,52 @@ const UNLOCK_KIND_LABELS: Readonly<Record<RunUnlockKind, string>> = {
   deck: '新起始牌组解锁',
 };
 
+const COLLAPSED_UNLOCK_VISIBLE_COUNT = 4;
+
 /**
  * 胜利 / 陨落水墨卷轴结算与构筑复盘界面（纯 DOM API 安全构建）：
  * - 展示通关/陨落印章、6 项关键对局指标（含燃尽率 <25% 节奏健康评估）
- * - 展示本次新解锁成就/行者/灯芯/武器庆贺条
- * - 嵌入 5 槽灯芯构筑快照 + 门派共鸣 + 武器 + 升级诀谱
+ * - 展示本次新解锁成就/行者/灯芯/武器庆贺条（>4 项时默认折叠至前 4 项可一键展开，保证 720p 下核心战绩恒在首屏折线内）
+ * - 嵌入 5 槽灯芯构筑快照 + 门派共鸣 + 武器 + 升级诀谱，并在内容可滚动时展示明确滚动引导
  */
 export class RunResultUI {
   private backdropEl: HTMLDivElement | null = null;
   private shellEl: HTMLDivElement | null = null;
+  private bodyEl: HTMLDivElement | null = null;
+  private scrollHintEl: HTMLButtonElement | null = null;
+  private bodyScrollHandler: (() => void) | null = null;
+  private scrollCheckRafId: number | null = null;
   private wickBar = new WickBarUI();
   private readonly callbacks: RunResultUICallbacks;
 
   constructor(callbacks: RunResultUICallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  private detachBodyScrollWatcher(): void {
+    if (this.scrollCheckRafId !== null) {
+      const win = this.shellEl?.ownerDocument.defaultView;
+      win?.cancelAnimationFrame?.(this.scrollCheckRafId);
+      this.scrollCheckRafId = null;
+    }
+    if (this.bodyEl && this.bodyScrollHandler) {
+      this.bodyEl.removeEventListener?.('scroll', this.bodyScrollHandler);
+    }
+    this.bodyScrollHandler = null;
+    this.bodyEl = null;
+    this.scrollHintEl = null;
+  }
+
+  private syncScrollHintVisibility(): void {
+    const body = this.bodyEl;
+    const hint = this.scrollHintEl;
+    if (!body || !hint) return;
+    const scrollH = body.scrollHeight ?? 0;
+    const clientH = body.clientHeight ?? 0;
+    const scrollTop = body.scrollTop ?? 0;
+    const hasMoreBelow = scrollH > clientH + 6 && scrollTop + clientH < scrollH - 12;
+    hint.classList.toggle('is-visible', hasMoreBelow);
+    hint.style.display = hasMoreBelow ? 'flex' : 'none';
   }
 
   mount(container: HTMLElement): void {
@@ -59,6 +91,7 @@ export class RunResultUI {
   update(summary: RunResultSummary): void {
     if (!this.shellEl) return;
     const doc = this.shellEl.ownerDocument;
+    this.detachBodyScrollWatcher();
     this.wickBar.destroy();
     this.shellEl.replaceChildren();
 
@@ -115,35 +148,72 @@ export class RunResultUI {
     // 2–4. 可滚动主体区（固定顶部横幅与底部操作按钮，保证 720p 下「再来一局」恒在屏内）
     const bodyEl = createEl(doc, 'div', 'iw-result-body');
 
-    // 2. 新解锁庆贺条
+    // 2. 新解锁庆贺条（>4 项时默认折叠至前 4 项并提供展开/收起按钮，确保 720p 下核心战绩 6 格恒在首屏折线之上）
     if (summary.newUnlocks.length > 0) {
       const unlockBox = createEl(doc, 'div', 'iw-unlock-banner');
-      unlockBox.appendChild(
+      const totalUnlocks = summary.newUnlocks.length;
+      const canCollapse = totalUnlocks > COLLAPSED_UNLOCK_VISIBLE_COUNT;
+      let expanded = !canCollapse;
+
+      const unlockHead = createEl(doc, 'div', 'iw-unlock-head');
+      unlockHead.appendChild(
         createEl(
           doc,
           'div',
           'iw-sb-h3',
-          `✦ 本局新解锁收获（+${summary.newUnlocks.length}）`,
+          `✦ 本局新解锁收获（+${totalUnlocks}）`,
         ),
       );
-      const unlockList = createEl(doc, 'div', 'iw-unlock-list');
-      for (const reward of summary.newUnlocks) {
-        const item = createEl(doc, 'div', 'iw-unlock-item');
-        const head = createEl(doc, 'div');
-        head.style.display = 'flex';
-        head.style.justifyContent = 'space-between';
-        head.style.gap = '6px';
-        head.append(
-          createEl(doc, 'strong', undefined, reward.name),
-          createEl(doc, 'span', 'iw-tip-pill', UNLOCK_KIND_LABELS[reward.kind]),
+      const unlockList = createEl(
+        doc,
+        'div',
+        `iw-unlock-list${canCollapse ? ' is-compact' : ''}`,
+      );
+
+      const renderUnlockItems = () => {
+        unlockList.replaceChildren();
+        const visibleRewards = expanded
+          ? summary.newUnlocks
+          : summary.newUnlocks.slice(0, COLLAPSED_UNLOCK_VISIBLE_COUNT);
+        for (const reward of visibleRewards) {
+          const item = createEl(doc, 'div', 'iw-unlock-item');
+          const head = createEl(doc, 'div');
+          head.style.display = 'flex';
+          head.style.justifyContent = 'space-between';
+          head.style.gap = '6px';
+          head.append(
+            createEl(doc, 'strong', undefined, reward.name),
+            createEl(doc, 'span', 'iw-tip-pill', UNLOCK_KIND_LABELS[reward.kind]),
+          );
+          const desc = createEl(doc, 'div', undefined, reward.description);
+          desc.style.fontSize = '10.5px';
+          desc.style.color = '#B8AC97';
+          item.append(head, desc);
+          unlockList.appendChild(item);
+        }
+      };
+
+      if (canCollapse) {
+        const toggleBtn = createEl(
+          doc,
+          'button',
+          'iw-btn-ghost iw-unlock-toggle-btn',
+          `展开全部 ${totalUnlocks} 项 ▾`,
         );
-        const desc = createEl(doc, 'div', undefined, reward.description);
-        desc.style.fontSize = '10.5px';
-        desc.style.color = '#B8AC97';
-        item.append(head, desc);
-        unlockList.appendChild(item);
+        toggleBtn.type = 'button';
+        toggleBtn.addEventListener('click', () => {
+          expanded = !expanded;
+          toggleBtn.textContent = expanded
+            ? `收起至前 ${COLLAPSED_UNLOCK_VISIBLE_COUNT} 项 ▴`
+            : `展开全部 ${totalUnlocks} 项 ▾`;
+          renderUnlockItems();
+          this.syncScrollHintVisibility();
+        });
+        unlockHead.appendChild(toggleBtn);
       }
-      unlockBox.appendChild(unlockList);
+
+      renderUnlockItems();
+      unlockBox.append(unlockHead, unlockList);
       bodyEl.appendChild(unlockBox);
     }
 
@@ -363,6 +433,39 @@ export class RunResultUI {
     bodyEl.appendChild(buildGrid);
     this.shellEl.appendChild(bodyEl);
 
+    // 4.5 溢出滚动引导（仅在 720p 等屏高下主体区下方仍有未展示构筑时显现，滑到底自动隐去）
+    const scrollHintBtn = createEl(
+      doc,
+      'button',
+      'iw-result-scroll-hint',
+      '↓ 向下滚动查看完整构筑复盘',
+    );
+    scrollHintBtn.type = 'button';
+    scrollHintBtn.style.display = 'none';
+    scrollHintBtn.addEventListener('click', () => {
+      const step = Math.max(180, Math.round((bodyEl.clientHeight || 240) * 0.75));
+      if (typeof bodyEl.scrollBy === 'function') {
+        bodyEl.scrollBy({ top: step, behavior: 'smooth' });
+      } else {
+        bodyEl.scrollTop = (bodyEl.scrollTop ?? 0) + step;
+      }
+      this.syncScrollHintVisibility();
+    });
+    this.shellEl.appendChild(scrollHintBtn);
+
+    this.bodyEl = bodyEl;
+    this.scrollHintEl = scrollHintBtn;
+    this.bodyScrollHandler = () => this.syncScrollHintVisibility();
+    bodyEl.addEventListener?.('scroll', this.bodyScrollHandler, { passive: true });
+    this.syncScrollHintVisibility();
+    const win = doc.defaultView;
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      this.scrollCheckRafId = win.requestAnimationFrame(() => {
+        this.scrollCheckRafId = null;
+        this.syncScrollHintVisibility();
+      });
+    }
+
     // 5. 底部操作按钮（固定底栏，720p 下恒可见）
     const actions = createEl(doc, 'div', 'iw-result-actions');
     const replayBtn = createEl(doc, 'button', 'iw-primary-cta', '原阵再来一局');
@@ -380,6 +483,7 @@ export class RunResultUI {
   }
 
   destroy(): void {
+    this.detachBodyScrollWatcher();
     this.wickBar.destroy();
     this.backdropEl?.remove();
     this.backdropEl = null;
