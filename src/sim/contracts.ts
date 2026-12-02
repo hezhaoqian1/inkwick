@@ -262,7 +262,9 @@ export type EnemyId =
   | 'crow_flock'
   | 'inkstone_golem'
   | 'talisman_doll'
-  | 'night_watchman';
+  | 'night_watchman'
+  | 'ink_frog'
+  | 'folding_fan';
 
 export type EnemyAffix = 'swift' | 'resilient' | 'splitting' | 'reflecting';
 

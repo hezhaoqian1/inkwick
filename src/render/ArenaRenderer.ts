@@ -5419,6 +5419,56 @@ export class ArenaRenderer {
           break;
         }
 
+        case 'ink_frog': {
+          // Ink Frog crouch-to-leap telegraph: grounded spring ring + crisp ink leap trajectory dashes (zero earcut)
+          if (e.aiState === 'telegraph') {
+            const pct = clamp(1 - e.aiTimer / 0.55, 0, 1);
+            const ringR = e.radius + 8 - pct * 6;
+            g.lineStyle(2.0, PALETTE.inkBlack, 0.48 + pct * 0.34);
+            this.strokeRingFast(g, e.x, e.y, ringR, CIRCLE_LUT_12);
+            const dashCount = isLow ? 2 : 3;
+            const step = 26;
+            g.lineStyle(2.2, DANGER_VERMILION, 0.52 + pct * 0.35);
+            for (let d = 0; d < dashCount; d++) {
+              const s0 = e.radius + 5 + d * step;
+              const s1 = s0 + 14;
+              g.lineBetween(
+                e.x + e.chargeDirX * s0,
+                e.y + e.chargeDirY * s0,
+                e.x + e.chargeDirX * s1,
+                e.y + e.chargeDirY * s1,
+              );
+            }
+          }
+          break;
+        }
+
+        case 'folding_fan': {
+          // Folding Fan 3-dart spread telegraph: 3 crisp radiating aim lines (-0.28 / 0 / +0.28 rad; zero earcut)
+          if (e.aiState === 'telegraph') {
+            const pct = clamp(1 - e.aiTimer / 0.62, 0, 1);
+            const baseA = Math.atan2(e.chargeDirY, e.chargeDirX);
+            const rayLen = 42 + pct * 44;
+            g.lineStyle(1.8, DANGER_VERMILION, 0.38 + pct * 0.48);
+            for (let k = -1; k <= 1; k++) {
+              const a = baseA + k * 0.28;
+              const cos = Math.cos(a);
+              const sin = Math.sin(a);
+              g.lineBetween(
+                e.x + cos * (e.radius + 4),
+                e.y + sin * (e.radius + 4),
+                e.x + cos * (e.radius + rayLen),
+                e.y + sin * (e.radius + rayLen),
+              );
+            }
+            const gleamX = e.x + Math.cos(baseA) * (e.radius + 7);
+            const gleamY = e.y + Math.sin(baseA) * (e.radius + 7);
+            g.fillStyle(0xffe7c8, 0.92);
+            g.fillRect(gleamX - 2.6, gleamY - 2.6, 5.2, 5.2);
+          }
+          break;
+        }
+
         case 'night_watchman': {
           // Night Watchman: gentle bronze-gold rhythmic ring (+ 240px gong preview during telegraph)
           if (drawnWatchmanPassive < maxWatchmanPassiveRings) {
@@ -6545,6 +6595,21 @@ export class ArenaRenderer {
 
       if (spec.rotateMode === 'facing') {
         rotation = e.facingAngle;
+        if (e.kind === 'ink_frog') {
+          if (e.aiState === 'telegraph') {
+            const pct = clamp(1 - e.aiTimer / 0.55, 0, 1);
+            scaleX = baseScale * (0.84 - pct * 0.1);
+            scaleY = baseScale * (1.18 + pct * 0.14);
+          } else if (e.aiState === 'charge') {
+            rotation = Math.atan2(e.chargeDirY, e.chargeDirX);
+            scaleX = baseScale * 1.28;
+            scaleY = baseScale * 0.78;
+          }
+        } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
+          const pct = clamp(1 - e.aiTimer / 0.62, 0, 1);
+          scaleX = baseScale * (1.02 + pct * 0.1);
+          scaleY = baseScale * (1.06 + pct * 0.18);
+        }
       } else if (spec.rotateMode === 'move') {
         if (e.kind === 'crow_flock' && e.aiState === 'charge') {
           rotation = Math.atan2(e.chargeDirY, e.chargeDirX);

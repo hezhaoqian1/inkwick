@@ -8,7 +8,7 @@ export const TEXTURE_KEYS = {
   VIEWPORT_VIGNETTE: 'viewport-vignette',
   // Legacy alias kept for backward compatibility
   INK_SPIRIT: 'enemy-ink_spirit',
-  // 8 unmistakable ink-wash enemy silhouettes
+  // 10 unmistakable ink-wash enemy silhouettes
   ENEMY_INK_SPIRIT: 'enemy-ink_spirit',
   ENEMY_PAPER_KITE: 'enemy-paper_kite',
   ENEMY_LANTERN_GHOST: 'enemy-lantern_ghost',
@@ -17,6 +17,8 @@ export const TEXTURE_KEYS = {
   ENEMY_INKSTONE_GOLEM: 'enemy-inkstone_golem',
   ENEMY_TALISMAN_DOLL: 'enemy-talisman_doll',
   ENEMY_NIGHT_WATCHMAN: 'enemy-night_watchman',
+  ENEMY_INK_FROG: 'enemy-ink_frog',
+  ENEMY_FOLDING_FAN: 'enemy-folding_fan',
   // Player & 7 Distinct Walker Silhouettes (PLAYER_LANTERN aliases Lantern Bearer)
   PLAYER_LANTERN: 'player-lantern',
   WALKER_LANTERN_BEARER: 'player-lantern',
@@ -112,6 +114,20 @@ export const ENEMY_VISUAL_SPECS: Readonly<Record<EnemyId, EnemyVisualSpec>> = {
     originY: 0.52,
     refRadius: 19,
     rotateMode: 'upright',
+  },
+  ink_frog: {
+    key: TEXTURE_KEYS.ENEMY_INK_FROG,
+    originX: 0.52,
+    originY: 0.5,
+    refRadius: 16,
+    rotateMode: 'facing',
+  },
+  folding_fan: {
+    key: TEXTURE_KEYS.ENEMY_FOLDING_FAN,
+    originX: 0.48,
+    originY: 0.5,
+    refRadius: 18,
+    rotateMode: 'facing',
   },
 };
 
@@ -897,6 +913,146 @@ export function generateInkTextures(scene: Phaser.Scene): void {
     ctx.moveTo(cx - 9, cy + 4);
     ctx.lineTo(cx + 9, cy + 4);
     ctx.stroke();
+  });
+
+  // E9. Ink Frog (墨蛙) — Squat sumi-e leaping toad facing +X with coiled muscular hind legs & golden-amber eyes
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_INK_FROG, 72, 64, (ctx, w, h) => {
+    const cx = w * 0.52;
+    const cy = h * 0.5;
+
+    // Coiled muscular hind legs folded at rear (-X) ready to leap
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(cx - 10, cy + s * 14, 12, 7.5, s * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      // Webbed hind foot splayed outward
+      ctx.strokeStyle = PALETTE_HEX.inkBlack;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - 16, cy + s * 17);
+      ctx.lineTo(cx - 25, cy + s * 22);
+      ctx.moveTo(cx - 16, cy + s * 17);
+      ctx.lineTo(cx - 24, cy + s * 14);
+      ctx.stroke();
+    }
+
+    // Planted front forelegs (+X)
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 3.2;
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + 6, cy + s * 10);
+      ctx.lineTo(cx + 15, cy + s * 15);
+      ctx.lineTo(cx + 21, cy + s * 12);
+      ctx.stroke();
+    }
+
+    // Squat round ink-wash torso (wider silhouette than ink_spirit teardrop)
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.ellipse(cx + 1, cy, 18.5, 14.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pale pine-teal ink-wash back mottling & subtle Xuan rim
+    ctx.fillStyle = '#2A594E';
+    ctx.beginPath();
+    ctx.ellipse(cx - 3, cy, 10.5, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(233, 225, 207, 0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(cx + 1, cy, 16.5, 12.6, 0, -1.1, 1.1);
+    ctx.stroke();
+
+    // Two prominent raised dorsal eyes facing +X with gleaming amber-gold irises
+    for (const s of [-1, 1]) {
+      ctx.fillStyle = PALETTE_HEX.inkBlack;
+      ctx.beginPath();
+      ctx.arc(cx + 11.5, cy + s * 7.2, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE_HEX.lanternWarm;
+      ctx.beginPath();
+      ctx.arc(cx + 12.2, cy + s * 7.2, 3.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE_HEX.inkBlack;
+      ctx.beginPath();
+      ctx.arc(cx + 13.1, cy + s * 7.2, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // E10. Folding Fan Puppet (折扇傀) — Wide arched sumi-e paper folding fan opening toward +X with bamboo ribs & tassel
+  createCanvas(scene, TEXTURE_KEYS.ENEMY_FOLDING_FAN, 76, 68, (ctx, w, h) => {
+    const pivX = w * 0.32;
+    const pivY = h * 0.5;
+    const outerR = 31;
+    const innerR = 11;
+    const halfSpread = 1.12; // ~128° wide iconic folding fan arc
+
+    // Trailing warm amber-cinnabar silk tassel behind the fan pivot (-X)
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(pivX - 2, pivY);
+    ctx.quadraticCurveTo(pivX - 11, pivY + 4, pivX - 18, pivY + 1);
+    ctx.stroke();
+    ctx.fillStyle = '#D96236';
+    ctx.beginPath();
+    ctx.moveTo(pivX - 16, pivY - 1);
+    ctx.lineTo(pivX - 22, pivY - 5);
+    ctx.lineTo(pivX - 22, pivY + 7);
+    ctx.lineTo(pivX - 16, pivY + 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp Xuan-paper fan leaf framed in bold ink-black outline
+    ctx.fillStyle = '#ECE4D2';
+    ctx.beginPath();
+    ctx.arc(pivX, pivY, outerR, -halfSpread, halfSpread);
+    ctx.arc(pivX, pivY, innerR, halfSpread, -halfSpread, true);
+    ctx.closePath();
+    ctx.fill();
+
+    // Miniature dark sumi-e mountain ridge wash painted across the paper fan leaf
+    ctx.fillStyle = 'rgba(26, 23, 20, 0.72)';
+    ctx.beginPath();
+    ctx.arc(pivX, pivY, outerR - 4, -0.78, 0.78);
+    ctx.arc(pivX, pivY, innerR + 7, 0.78, -0.78, true);
+    ctx.closePath();
+    ctx.fill();
+
+    // 7 radiating ink-black bamboo fan ribs + thick outer guard sticks
+    ctx.strokeStyle = PALETTE_HEX.inkBlack;
+    for (let i = 0; i < 7; i++) {
+      const a = -halfSpread + (i / 6) * (halfSpread * 2);
+      ctx.lineWidth = i === 0 || i === 6 ? 3.2 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(pivX, pivY);
+      ctx.lineTo(pivX + Math.cos(a) * outerR, pivY + Math.sin(a) * outerR);
+      ctx.stroke();
+    }
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(pivX, pivY, outerR, -halfSpread, halfSpread);
+    ctx.stroke();
+
+    // Dark ink fan pivot clasp & glowing spirit slit eyes on upper fan face
+    ctx.fillStyle = PALETTE_HEX.inkBlack;
+    ctx.beginPath();
+    ctx.arc(pivX, pivY, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE_HEX.lanternWarm;
+    ctx.beginPath();
+    ctx.arc(pivX, pivY, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF5D6';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(pivX + 19, pivY + s * 6.5, 3.2, 1.7, s * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
   // =========================================================================
