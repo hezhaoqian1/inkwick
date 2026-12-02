@@ -17,6 +17,7 @@ import {
   type FormationDetonationEffect,
   type FormationNode,
   type PlayerState,
+  type ProjectileEntity,
   type ShockwaveEffect,
 } from '../sim/combat';
 import { SeededRng } from '../sim/core';
@@ -104,6 +105,8 @@ export class SynthAudio {
   private readonly trackedResilientEliteIds = new Set<number>();
   private readonly activeResilientEliteIds = new Set<number>();
   private readonly activeArmorBrokenResilientIds = new Set<number>();
+  private readonly seenGrazedProjectileIds = new Set<number>();
+  private readonly activeGrazedProjectileIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -169,6 +172,7 @@ export class SynthAudio {
   private lastShallowInkWadeAt = -1;
   private lastResilientArmorClinkAt = -1;
   private lastEliteSplitPopAt = -1;
+  private lastBulletGrazeAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1162,6 +1166,68 @@ export class SynthAudio {
     if (sawResilientClink) this.playResilientArmorClink();
   }
 
+  /**
+   * Zero-alloc edge-triggered Near-Miss Bullet Graze ("墨影擦弹") cue when an enemy projectile
+   * skims within 24px of the player perimeter (or passes through during dash i-frames) without damage.
+   */
+  handleBulletGraze(
+    projectiles?: readonly ProjectileEntity[],
+    player?: Readonly<PlayerState> | null,
+    phase?: GamePhase,
+  ): void {
+    if (phase && phase !== 'combat') {
+      if (this.seenGrazedProjectileIds.size > 0) this.seenGrazedProjectileIds.clear();
+      if (this.activeGrazedProjectileIds.size > 0) this.activeGrazedProjectileIds.clear();
+      return;
+    }
+
+    const count = projectiles ? projectiles.length : 0;
+    if (!projectiles || count === 0 || !player || player.hp <= 0) {
+      if (this.seenGrazedProjectileIds.size > 0) this.seenGrazedProjectileIds.clear();
+      if (this.activeGrazedProjectileIds.size > 0) this.activeGrazedProjectileIds.clear();
+      return;
+    }
+
+    const isDashing = player.dashActiveTimer > 0;
+    const isHurt = player.hurtTimer > 0;
+    let sawGraze = false;
+    let sawDashGraze = false;
+    this.activeGrazedProjectileIds.clear();
+
+    for (let i = 0; i < count; i++) {
+      const proj = projectiles[i]!;
+      if (proj.owner !== 'enemy') continue;
+      const contactR = player.radius + proj.radius;
+      const grazeR = contactR + 24;
+      const dx = proj.x - player.x;
+      const dy = proj.y - player.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > grazeR * grazeR) continue;
+      if (!isDashing && distSq <= contactR * contactR) continue;
+
+      this.activeGrazedProjectileIds.add(proj.id);
+      if (!this.seenGrazedProjectileIds.has(proj.id)) {
+        this.seenGrazedProjectileIds.add(proj.id);
+        if (!isHurt) {
+          sawGraze = true;
+          if (isDashing) sawDashGraze = true;
+        }
+      }
+    }
+
+    if (this.seenGrazedProjectileIds.size > 0) {
+      for (const id of this.seenGrazedProjectileIds) {
+        if (!this.activeGrazedProjectileIds.has(id)) {
+          this.seenGrazedProjectileIds.delete(id);
+        }
+      }
+    }
+
+    if (sawGraze) {
+      this.playBulletGraze(sawDashGraze);
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
@@ -1178,6 +1244,8 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
@@ -1231,6 +1299,7 @@ export class SynthAudio {
     this.lastShallowInkWadeAt = -1;
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
+    this.lastBulletGrazeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -5760,6 +5829,64 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Near-Miss Bullet Graze ("墨影擦弹") cue: delicate D-pentatonic silk-glint chime + crisp wind brush.
+   */
+  playBulletGraze(isDashThrough = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastBulletGrazeAt >= 0 &&
+      now >= this.lastBulletGrazeAt &&
+      now - this.lastBulletGrazeAt < 0.18
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.13, false)) return;
+    this.lastBulletGrazeAt = now;
+
+    // Silky D-pentatonic high glint (A6/F#6 -> D6)
+    const glint = ctx.createOscillator();
+    glint.type = 'sine';
+    glint.frequency.setValueAtTime(isDashThrough ? 1760 : 1479.98, now);
+    glint.frequency.exponentialRampToValueAtTime(1174.66, now + 0.088);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(isDashThrough ? 0.056 : 0.044, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.098);
+
+    glint.connect(g);
+    g.connect(this.masterGain);
+    glint.start(now);
+    glint.stop(now + 0.108);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400, now);
+      bp.frequency.exponentialRampToValueAtTime(1400, now + 0.052);
+      bp.Q.setValueAtTime(2.6, now);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.036, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.056);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      noise.start(now);
+      noise.stop(now + 0.064);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -5784,6 +5911,8 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.seenGrazedProjectileIds.clear();
+    this.activeGrazedProjectileIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;
@@ -5850,6 +5979,7 @@ export class SynthAudio {
     this.lastShallowInkWadeAt = -1;
     this.lastResilientArmorClinkAt = -1;
     this.lastEliteSplitPopAt = -1;
+    this.lastBulletGrazeAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
