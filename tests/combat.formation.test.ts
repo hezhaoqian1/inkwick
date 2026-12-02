@@ -32,6 +32,9 @@ import {
   TEXTURE_KEYS,
   WALKER_VISUAL_STYLES,
 } from '../src/render/InkTextures';
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
+import { SynthAudio } from '../src/audio/SynthAudio';
+import { CombatSim, DEFAULT_ARENA_CONFIG } from '../src/sim/combat';
 
 describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
   it('enforces 72px min spacing, FIFO 3-node cap, dash TTL refresh, and 12s TTL expiry', () => {
@@ -337,5 +340,440 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     expect(computeFormationDetonateDamageMult(Number.POSITIVE_INFINITY)).toBe(0);
     expect(computeFormationDetonateDamageMult(0.5)).toBe(0);
     expect(computeFormationDetonateDamageMult(3, Number.NaN)).toBeCloseTo(0.72, 5);
+  });
+
+  it('renders 1/2/3-node Ink Arrays and Ember/Frost detonations with zero earcut, zero ART §7 danger-red strokes, reduced-motion & reset safety', () => {
+    const isDangerRed = (hex: number) => {
+      const r = (hex >> 16) & 0xff;
+      const g = (hex >> 8) & 0xff;
+      const b = hex & 0xff;
+      return r >= 180 && g <= 115 && b <= 95;
+    };
+
+    const graphicsList: Array<{
+      depth: number;
+      clearCount: number;
+      triangleOps: number;
+      lineOps: number;
+      earcutOps: number;
+      strokeColors: number[];
+      fillColors: number[];
+    }> = [];
+    const textList: Array<{ text: string; visible: boolean; depth: number }> = [];
+
+    const makeGraphics = () => {
+      const rec = {
+        depth: 0,
+        clearCount: 0,
+        triangleOps: 0,
+        lineOps: 0,
+        earcutOps: 0,
+        strokeColors: [] as number[],
+        fillColors: [] as number[],
+      };
+      graphicsList.push(rec);
+      const g: Record<string, unknown> = {
+        visible: true,
+        setDepth(d: number) { rec.depth = d; return g; },
+        setScrollFactor() { return g; },
+        setVisible(v: boolean) { g.visible = v; return g; },
+        clear() { rec.clearCount += 1; return g; },
+        fillStyle(color: number) { rec.fillColors.push(color); return g; },
+        fillRect() { return g; },
+        fillRoundedRect() { return g; },
+        fillCircle() { rec.earcutOps += 1; return g; },
+        fillEllipse() { return g; },
+        fillTriangle() { rec.triangleOps += 1; return g; },
+        lineStyle(_w: number, color: number) { rec.strokeColors.push(color); return g; },
+        strokeRect() { return g; },
+        strokeRoundedRect() { return g; },
+        strokeCircle() { rec.earcutOps += 1; return g; },
+        lineBetween() { rec.lineOps += 1; return g; },
+        beginPath() { return g; },
+        moveTo() { return g; },
+        lineTo() { rec.lineOps += 1; return g; },
+        arc() { rec.earcutOps += 1; return g; },
+        closePath() { return g; },
+        strokePath() { return g; },
+        fillPath() { rec.earcutOps += 1; return g; },
+        destroy() {},
+      };
+      return g;
+    };
+
+    const makeImage = () => {
+      const img: Record<string, unknown> = {
+        visible: true,
+        texture: { key: '' },
+        setOrigin() { return img; },
+        setDepth() { return img; },
+        setBlendMode() { return img; },
+        setDisplaySize() { return img; },
+        setScrollFactor() { return img; },
+        setScale() { return img; },
+        setAlpha() { return img; },
+        setVisible(v: boolean) { img.visible = v; return img; },
+        setPosition() { return img; },
+        setRotation() { return img; },
+        setTint() { return img; },
+        setTintFill() { return img; },
+        clearTint() { return img; },
+        setTexture(k: string) { (img.texture as { key: string }).key = k; return img; },
+        destroy() {},
+      };
+      return img;
+    };
+
+    const makeText = (_x: number, _y: number, txt: string) => {
+      const rec = { text: txt, visible: true, depth: 0 };
+      textList.push(rec);
+      const t: Record<string, unknown> = {
+        get text() { return rec.text; },
+        get visible() { return rec.visible; },
+        width: 40,
+        setText(v: string) { rec.text = v; return t; },
+        setColor() { return t; },
+        setStroke() { return t; },
+        setFontFamily() { return t; },
+        setFontSize() { return t; },
+        setOrigin() { return t; },
+        setDepth(d: number) { rec.depth = d; return t; },
+        setScrollFactor() { return t; },
+        setVisible(v: boolean) { rec.visible = v; return t; },
+        setPosition() { return t; },
+        setScale() { return t; },
+        setAlpha() { return t; },
+        setResolution() { return t; },
+        destroy() {},
+      };
+      return t;
+    };
+
+    const makeContainer = () => {
+      const c: Record<string, unknown> = {
+        visible: true,
+        setScrollFactor() { return c; },
+        setDepth() { return c; },
+        setVisible(v: boolean) { c.visible = v; return c; },
+        setPosition() { return c; },
+        setRotation() { return c; },
+        setY() { return c; },
+        setAlpha() { return c; },
+        setScale() { return c; },
+        add() { return c; },
+        destroy() {},
+      };
+      return c;
+    };
+
+    const scene = {
+      scale: { width: 1280, height: 720 },
+      cameras: { main: { width: 1280, height: 720, scrollX: 0, scrollY: 0, setBounds() {} } },
+      textures: { exists: () => true },
+      add: {
+        rectangle: () => ({ setDepth() { return this; }, destroy() {} }),
+        tileSprite: () => ({ setDepth() { return this; }, destroy() {} }),
+        graphics: makeGraphics,
+        image: makeImage,
+        text: makeText,
+        container: makeContainer,
+      },
+    };
+
+    const renderer = new ArenaRenderer(scene as unknown as import('phaser').Scene, DEFAULT_ARENA_CONFIG);
+    const formGfx = graphicsList.find((g) => g.depth === 6.0)!;
+    const formLabel = textList.find((t) => t.depth === 14.5)!;
+    expect(formGfx).toBeDefined();
+    expect(formLabel).toBeDefined();
+
+    const sim = new CombatSim({ seed: 'form-render-test', walkerId: 'lantern_bearer' });
+    const baseSnap = sim.getSnapshot();
+
+    // 1) Idle (non-formation walker): 0 clear/draw ops and label remains hidden
+    renderer.render(baseSnap, 1 / 60, [], null);
+    expect(formGfx.clearCount).toBe(0);
+    expect(formGfx.triangleOps).toBe(0);
+    expect(formGfx.earcutOps).toBe(0);
+    expect(formLabel.visible).toBe(false);
+
+    // 2) 1-node array + 1-node Ember detonation: guide ring drawn, label hidden, ZERO danger-red strokes
+    renderer.render(
+      {
+        ...baseSnap,
+        formationNodes: [{ id: 1, x: 400, y: 300, ttl: 10, maxTtl: 12 }],
+        formationEnemyCount: 2,
+        formationDetonations: [
+          {
+            id: 10,
+            nodes: [{ x: 400, y: 300 }],
+            centroidX: 400,
+            centroidY: 300,
+            element: 'ember',
+            enemiesHit: 2,
+            timer: 0.2,
+            duration: 0.42,
+          },
+        ],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(formGfx.earcutOps).toBe(0);
+    expect(formLabel.visible).toBe(false);
+    expect(formGfx.strokeColors.some(isDangerRed)).toBe(false);
+    expect(formGfx.fillColors.some(isDangerRed)).toBe(false);
+
+    // 3) 2-node chord (墨弦) + 2-node Ember detonation + fractional enemyCount guard
+    renderer.render(
+      {
+        ...baseSnap,
+        formationNodes: [
+          { id: 1, x: 400, y: 300, ttl: 10, maxTtl: 12 },
+          { id: 2, x: 640, y: 300, ttl: 11, maxTtl: 12 },
+        ],
+        formationEnemyCount: 0.5, // fractional < 1 must NOT show "0敌"
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(formLabel.visible).toBe(false);
+
+    renderer.render(
+      {
+        ...baseSnap,
+        formationNodes: [
+          { id: 1, x: 400, y: 300, ttl: 10, maxTtl: 12 },
+          { id: 2, x: 640, y: 300, ttl: 11, maxTtl: 12 },
+        ],
+        formationEnemyCount: 3,
+        formationDetonations: [
+          {
+            id: 11,
+            nodes: [
+              { x: 400, y: 300 },
+              { x: 640, y: 300 },
+            ],
+            centroidX: 520,
+            centroidY: 300,
+            element: 'ember',
+            enemiesHit: 3,
+            timer: 0.22,
+            duration: 0.42,
+          },
+          {
+            // NaN timer detonation must be skipped cleanly
+            id: 12,
+            nodes: [{ x: 400, y: 300 }],
+            centroidX: 400,
+            centroidY: 300,
+            element: 'ember',
+            enemiesHit: 1,
+            timer: Number.NaN,
+            duration: 0.42,
+          },
+        ],
+      },
+      1 / 60,
+      [],
+      null,
+    );
+    expect(formLabel.visible).toBe(true);
+    expect(formLabel.text).toBe('墨弦 · 3敌');
+    expect(formGfx.strokeColors.some(isDangerRed)).toBe(false);
+
+    // 4) 3-node 三才墨阵 + 3-node Ember detonation (normal vs reduced-motion)
+    const active3Snap = {
+      ...baseSnap,
+      formationNodes: [
+        { id: 1, x: 400, y: 300, ttl: 10, maxTtl: 12 },
+        { id: 2, x: 640, y: 300, ttl: 11, maxTtl: 12 },
+        { id: 3, x: 520, y: 500, ttl: 12, maxTtl: 12 },
+      ],
+      formationEnemyCount: 4,
+      formationDetonations: [
+        {
+          id: 13,
+          nodes: [
+            { x: 400, y: 300 },
+            { x: 640, y: 300 },
+            { x: 520, y: 500 },
+          ],
+          centroidX: 520,
+          centroidY: 366,
+          element: 'ember' as const,
+          enemiesHit: 4,
+          timer: 0.25,
+          duration: 0.42,
+        },
+      ],
+    };
+    const linesBeforeNormal = formGfx.lineOps;
+    renderer.render(active3Snap, 1 / 60, [], null);
+    const linesNormal = formGfx.lineOps - linesBeforeNormal;
+    expect(formGfx.earcutOps).toBe(0);
+    expect(formGfx.triangleOps).toBeGreaterThanOrEqual(3);
+    expect(formLabel.visible).toBe(true);
+    expect(formLabel.text).toBe('三才阵 · 4敌');
+    expect(formGfx.strokeColors.some(isDangerRed)).toBe(false);
+    expect(formGfx.fillColors.some(isDangerRed)).toBe(false);
+
+    // Reduced motion skips the secondary gold inner shockwave ring (strictly fewer line ops)
+    renderer.setReduceScreenMotion(true);
+    const linesBeforeReduced = formGfx.lineOps;
+    renderer.render(active3Snap, 1 / 60, [], null);
+    const linesReduced = formGfx.lineOps - linesBeforeReduced;
+    expect(linesReduced).toBeLessThan(linesNormal);
+    renderer.setReduceScreenMotion(false);
+
+    // 5) resetTransientVfx clears graphics and hides label cleanly
+    renderer.resetTransientVfx(baseSnap.player.x, baseSnap.player.y);
+    expect(formLabel.visible).toBe(false);
+
+    // 6) Returning to empty clears once and skips redundant clears on subsequent frames
+    renderer.render(active3Snap, 1 / 60, [], null);
+    renderer.render(baseSnap, 1 / 60, [], null);
+    const clearsAfterReturn = formGfx.clearCount;
+    expect(formLabel.visible).toBe(false);
+    renderer.render(baseSnap, 1 / 60, [], null);
+    expect(formGfx.clearCount).toBe(clearsAfterReturn);
+
+    renderer.destroy();
+  });
+
+  it('exercises SynthAudio.playFormationNodePlace and playFormationDetonate with a mock running Web AudioContext', () => {
+    interface MockOsc {
+      type: string;
+      startTime: number;
+      stopTime: number;
+      freqValues: number[];
+      gainRamps: Array<{ kind: string; value: number; time: number }>;
+    }
+    const createdOscs: MockOsc[] = [];
+    let mockTime = 1.0;
+
+    class MockAudioContext {
+      state = 'running';
+      sampleRate = 44100;
+      destination = {};
+      get currentTime() {
+        return mockTime;
+      }
+      resume() {
+        return Promise.resolve();
+      }
+      close() {
+        return Promise.resolve();
+      }
+      createBuffer(_ch: number, len: number) {
+        const arr = new Float32Array(len);
+        return { getChannelData: () => arr };
+      }
+      createGain() {
+        const ramps: Array<{ kind: string; value: number; time: number }> = [];
+        return {
+          gain: {
+            value: 1,
+            setValueAtTime(v: number, t: number) { ramps.push({ kind: 'set', value: v, time: t }); },
+            linearRampToValueAtTime(v: number, t: number) { ramps.push({ kind: 'lin', value: v, time: t }); },
+            exponentialRampToValueAtTime(v: number, t: number) { ramps.push({ kind: 'exp', value: v, time: t }); },
+            setTargetAtTime(v: number, t: number) { ramps.push({ kind: 'tgt', value: v, time: t }); },
+          },
+          _ramps: ramps,
+          connect() {},
+        };
+      }
+      createOscillator() {
+        const rec: MockOsc = { type: 'sine', startTime: -1, stopTime: -1, freqValues: [], gainRamps: [] };
+        createdOscs.push(rec);
+        return {
+          get type() { return rec.type; },
+          set type(v: string) { rec.type = v; },
+          frequency: {
+            setValueAtTime(v: number) { rec.freqValues.push(v); },
+            exponentialRampToValueAtTime(v: number) { rec.freqValues.push(v); },
+          },
+          connect(node: { _ramps?: Array<{ kind: string; value: number; time: number }> }) {
+            if (node && node._ramps) rec.gainRamps = node._ramps;
+          },
+          start(t: number) { rec.startTime = t; },
+          stop(t: number) { rec.stopTime = t; },
+        };
+      }
+    }
+
+    const gObj = globalThis as unknown as { AudioContext?: unknown };
+    const prevAudioCtx = gObj.AudioContext;
+    gObj.AudioContext = MockAudioContext;
+
+    try {
+      const audio = new SynthAudio();
+
+      // Invalid / fractional < 1 nodeCounts rejected cleanly (0 oscillators)
+      audio.playFormationNodePlace(Number.NaN);
+      audio.playFormationNodePlace(0);
+      audio.playFormationNodePlace(0.5);
+      audio.playFormationDetonate(Number.NaN, 3);
+      audio.playFormationDetonate(0.9, 3);
+      expect(createdOscs).toHaveLength(0);
+
+      // Negative currentTime rejected cleanly
+      mockTime = -0.5;
+      audio.playFormationNodePlace(2);
+      audio.playFormationDetonate(3, 4);
+      expect(createdOscs).toHaveLength(0);
+
+      // Muted silences cleanly
+      mockTime = 1.0;
+      audio.setMuted(true);
+      audio.playFormationNodePlace(3);
+      audio.playFormationDetonate(3, 4);
+      expect(createdOscs).toHaveLength(0);
+      audio.setMuted(false);
+
+      // 1-node place -> 1 oscillator; immediate repeat within 0.075s throttled
+      audio.playFormationNodePlace(1);
+      expect(createdOscs).toHaveLength(1);
+      mockTime = 1.03;
+      audio.playFormationNodePlace(2);
+      expect(createdOscs).toHaveLength(1);
+
+      // After cooldown, 3-node place -> 2 oscillators (click + closure shimmer)
+      mockTime = 1.2;
+      audio.playFormationNodePlace(3);
+      expect(createdOscs).toHaveLength(3);
+
+      // 3-node detonate -> 4 pentatonic oscillators; immediate repeat within 0.12s throttled
+      mockTime = 1.5;
+      audio.playFormationDetonate(3, 5);
+      expect(createdOscs).toHaveLength(7);
+      mockTime = 1.55;
+      audio.playFormationDetonate(2, 2);
+      expect(createdOscs).toHaveLength(7);
+
+      // resetTransient resets cooldowns so immediate detonate works again
+      audio.resetTransient();
+      audio.playFormationDetonate(2, 2);
+      expect(createdOscs).toHaveLength(9);
+
+      // Every scheduled oscillator has strictly positive gain targets and valid increasing times
+      for (const osc of createdOscs) {
+        expect(osc.startTime).toBeGreaterThanOrEqual(0);
+        expect(osc.stopTime).toBeGreaterThan(osc.startTime);
+        for (const r of osc.gainRamps) {
+          expect(r.value).toBeGreaterThan(0);
+          expect(Number.isFinite(r.time)).toBe(true);
+        }
+      }
+
+      audio.destroy();
+    } finally {
+      if (prevAudioCtx === undefined) {
+        delete gObj.AudioContext;
+      } else {
+        gObj.AudioContext = prevAudioCtx;
+      }
+    }
   });
 });

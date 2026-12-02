@@ -134,6 +134,8 @@ export class SynthAudio {
   private lastLanternCounterBlastAt = -1;
   private lastDualLanternBreakerAt = -1;
   private lastDualLanternClearerAt = -1;
+  private lastFormationPlaceAt = -1;
+  private lastFormationDetonateAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -922,6 +924,8 @@ export class SynthAudio {
     this.lastLanternCounterBlastAt = -1;
     this.lastDualLanternBreakerAt = -1;
     this.lastDualLanternClearerAt = -1;
+    this.lastFormationPlaceAt = -1;
+    this.lastFormationDetonateAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;
@@ -4822,6 +4826,115 @@ export class SynthAudio {
     }
   }
 
+  /**
+   * Crisp jade Go-stone placement click + ascending pentatonic harmonic for Walker #7 「阵图师」.
+   * Pitch ascends as stakes #1 (C5) -> #2 (E5) -> #3 (G5 + C6 triad shimmer) complete 「三才墨阵」.
+   */
+  playFormationNodePlace(nodeCount: number): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    if (!Number.isFinite(nodeCount) || Math.floor(nodeCount) <= 0) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFormationPlaceAt >= 0 &&
+      now >= this.lastFormationPlaceAt &&
+      now - this.lastFormationPlaceAt < 0.075
+    ) {
+      return;
+    }
+    const clampedCount = Math.min(3, Math.max(1, Math.floor(nodeCount)));
+    if (!this.reserveVoice(now, clampedCount >= 3 ? 0.24 : 0.14, false)) return;
+    this.lastFormationPlaceAt = now;
+
+    // 1) Crisp jade/wood Go-stone click transient
+    const click = ctx.createOscillator();
+    click.type = 'triangle';
+    const baseHz = clampedCount >= 3 ? 783.99 : clampedCount === 2 ? 659.25 : 523.25;
+    click.frequency.setValueAtTime(baseHz * 1.45, now);
+    click.frequency.exponentialRampToValueAtTime(baseHz, now + 0.032);
+
+    const gClick = ctx.createGain();
+    gClick.gain.setValueAtTime(0.0001, now);
+    gClick.gain.linearRampToValueAtTime(0.088, now + 0.005);
+    gClick.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+
+    click.connect(gClick);
+    gClick.connect(this.masterGain);
+    click.start(now);
+    click.stop(now + 0.125);
+
+    // 2) Full 3-node 「三才墨阵」 closure harmonic shimmer
+    if (clampedCount >= 3) {
+      const shimmer = ctx.createOscillator();
+      shimmer.type = 'sine';
+      shimmer.frequency.setValueAtTime(1046.5, now + 0.025);
+      const gShim = ctx.createGain();
+      gShim.gain.setValueAtTime(0.0001, now + 0.025);
+      gShim.gain.linearRampToValueAtTime(0.062, now + 0.042);
+      gShim.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      shimmer.connect(gShim);
+      gShim.connect(this.masterGain);
+      shimmer.start(now + 0.025);
+      shimmer.stop(now + 0.23);
+    }
+  }
+
+  /**
+   * Resonant jade-guqin detonation chord for Walker #7 「阵图师」 made-hand array release.
+   * Scales cleanly from 1-node echo ping -> 2-node chord dyad -> 3-node 三才墨阵 pentatonic bloom.
+   */
+  playFormationDetonate(nodeCount: number, enemiesHit = 0): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+    if (!Number.isFinite(nodeCount) || Math.floor(nodeCount) <= 0) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFormationDetonateAt >= 0 &&
+      now >= this.lastFormationDetonateAt &&
+      now - this.lastFormationDetonateAt < 0.12
+    ) {
+      return;
+    }
+    const clampedCount = Math.min(3, Math.max(1, Math.floor(nodeCount)));
+    const safeHits = Number.isFinite(enemiesHit) && enemiesHit > 0 ? Math.floor(enemiesHit) : 0;
+    const dur = clampedCount >= 3 ? 0.44 : clampedCount === 2 ? 0.30 : 0.20;
+    if (!this.reserveVoice(now, clampedCount >= 3 ? dur + 0.08 : dur + 0.03, clampedCount >= 3)) {
+      return;
+    }
+    this.lastFormationDetonateAt = now;
+
+    // D-pentatonic chord voicing (D4=293.66, A4=440.0, D5=587.33, F#5=739.99)
+    const notes =
+      clampedCount >= 3
+        ? [293.66, 440.0, 587.33, 739.99]
+        : clampedCount === 2
+          ? [392.0, 587.33]
+          : [523.25];
+    const hitBoost = safeHits >= 3 ? 1.18 : safeHits >= 1 ? 1.06 : 0.9;
+
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.022;
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(notes[i]!, t0);
+
+      const g = ctx.createGain();
+      const peak = (i === 0 ? 0.095 : 0.068) * hitBoost;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + 0.009);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur - i * 0.02);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
   destroy(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
@@ -4889,6 +5002,8 @@ export class SynthAudio {
     this.lastLanternCounterBlastAt = -1;
     this.lastDualLanternBreakerAt = -1;
     this.lastDualLanternClearerAt = -1;
+    this.lastFormationPlaceAt = -1;
+    this.lastFormationDetonateAt = -1;
     this.lastActionUnavailableAt = -1;
     this.trackedPaperJudgeId = -1;
     this.trackedPaperJudgeTransitionPhase = 0;

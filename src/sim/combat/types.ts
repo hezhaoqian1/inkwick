@@ -1,5 +1,6 @@
 import type { StatModifierSet } from '../../data/walkers';
 import type { CombatRunModifiers } from '../core';
+import type { FormationNode } from './formation';
 import type {
   BossId,
   Card,
@@ -490,6 +491,17 @@ export interface EnemyDef {
   readonly knockbackResist: number;
 }
 
+export interface FormationDetonationEffect {
+  readonly id: number;
+  readonly nodes: readonly { readonly x: number; readonly y: number }[];
+  readonly centroidX: number;
+  readonly centroidY: number;
+  readonly element: ElementType;
+  readonly enemiesHit: number;
+  timer: number;
+  readonly duration: number;
+}
+
 export interface CombatSnapshot {
   readonly tick: number;
   readonly elapsedSec: number;
@@ -525,6 +537,12 @@ export interface CombatSnapshot {
   readonly inkWellspringsLit: number;
   /** Active/resolved midgame mutually-exclusive dual talisman lanterns on Nights 8/10/11/13 (null otherwise) */
   readonly midgameDualLanterns?: MidgameDualLanternSnapshot | null;
+  /** Active Ink Array stakes for Walker #7 「阵图师」 (omitted for other 6 walkers) */
+  readonly formationNodes?: readonly FormationNode[];
+  /** Count of alive enemies currently enclosed in the active Ink Array */
+  readonly formationEnemyCount?: number;
+  /** Active Ink Array detonation visual bursts */
+  readonly formationDetonations?: readonly FormationDetonationEffect[];
 }
 
 export type { CombatRunModifiers };
