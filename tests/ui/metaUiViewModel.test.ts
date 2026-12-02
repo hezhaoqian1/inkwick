@@ -24,6 +24,7 @@ import {
   computeRunMetricsView,
   formatOwnedItemTooltip,
   getCumulativeLampModifiers,
+  getExclusiveWicksForWalker,
   normalizeSeedInput,
   sanitizeAccessibilitySettings,
   type RunResultSummary,
@@ -1741,6 +1742,281 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(scrollHint.style.display).toBe('none');
     } finally {
       ui.destroy();
+    }
+  });
+
+  it('选角页展示阵图师专属 3 灯芯池与松玉罗盘图标，结算页补齐高灯阶首领战/缺乘算/阵图联动复盘诊断且纯中文零英文泄漏', () => {
+    // 1. getExclusiveWicksForWalker：阵图师精确返回 3 枚专属灯芯，其余 6 行者均返回空数组
+    const fmWicks = getExclusiveWicksForWalker('formation_master');
+    expect(fmWicks.map((w) => w.id)).toEqual([
+      'wick_array_stake',
+      'wick_trigram_core',
+      'wick_bagua_lantern',
+    ]);
+    expect(fmWicks.map((w) => w.rarityLabel)).toEqual(['凡品', '珍品', '绝品']);
+    for (const other of [
+      'lantern_bearer',
+      'book_burner',
+      'frost_wanderer',
+      'thunder_disciple',
+      'faceless_actor',
+      'gambler',
+    ] as const) {
+      expect(getExclusiveWicksForWalker(other)).toEqual([]);
+    }
+
+    // 2. computeRunDiagnosisTips：高灯阶 N14 缺 ×倍率 + 首领夜、N7 灯阶 1 首领夜、阵图师未配专属灯芯
+    const baseCleanLoss: RunResultSummary = {
+      victory: false,
+      reachedNight: 14,
+      walkerId: 'lantern_bearer',
+      lampRank: 7,
+      seed: 'BOSS-DIAG-L7',
+      durationSeconds: 700,
+      totalCasts: 112,
+      cardsDrawn: 180,
+      cardsBurnedOut: 12,
+      highestSingleScore: 28_000,
+      totalKills: 980,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'talisman_dart', tier: 3, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 2, cooldownRemaining: 0 },
+      ],
+      manualLevels: { flush: 4, pair: 3 },
+      newUnlocks: [],
+    };
+    const l7N14Tips = computeRunDiagnosisTips(baseCleanLoss, 2);
+    expect(l7N14Tips.map((t) => t.kind)).toEqual(['boss_mul_mult', 'boss_high_lamp']);
+    expect(l7N14Tips[0]!.badge).toBe('缺乘算核');
+    expect(l7N14Tips[1]!.badge).toBe('高灯首领');
+    expect(l7N14Tips[1]!.text).toContain('灯阶 7');
+    expect(l7N14Tips[1]!.text).toContain('1.40');
+    expect(l7N14Tips[1]!.text).toContain('第 13 夜夜市');
+    expect(l7N14Tips[1]!.text).toContain('战力估测条');
+
+    const l1N7Tips = computeRunDiagnosisTips(
+      {
+        ...baseCleanLoss,
+        reachedNight: 7,
+        lampRank: 1,
+        wicks: [
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        ],
+      },
+      2,
+    );
+    expect(l1N7Tips.map((t) => t.kind)).toEqual(['boss_high_lamp']);
+    expect(l1N7Tips[0]!.badge).toBe('首领备战');
+    expect(l1N7Tips[0]!.text).toContain('第 6 夜夜市');
+
+    const fmNoExclusiveTips = computeRunDiagnosisTips(
+      {
+        ...baseCleanLoss,
+        reachedNight: 5,
+        walkerId: 'formation_master',
+        lampRank: 3,
+      },
+      2,
+    );
+    expect(fmNoExclusiveTips.map((t) => t.kind)).toContain('formation_synergy');
+    expect(fmNoExclusiveTips[0]!.text).toContain('落子灯');
+
+    const fmHasExclusiveTips = computeRunDiagnosisTips(
+      {
+        ...baseCleanLoss,
+        reachedNight: 5,
+        walkerId: 'formation_master',
+        lampRank: 3,
+        wicks: [
+          { id: 'wick_array_stake', sect: 'misc', stacks: 0 },
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+        ],
+      },
+      2,
+    );
+    expect(fmHasExclusiveTips.map((t) => t.kind)).not.toContain('formation_synergy');
+
+    // R1 P1 回归：阵图师在高灯阶首领夜（N14 灯阶 7）且缺乘算核、未配专属灯芯时，高灯首领优先于阵图联动不被 maxTips=2 截断
+    const fmBossLossTips = computeRunDiagnosisTips(
+      {
+        ...baseCleanLoss,
+        walkerId: 'formation_master',
+        reachedNight: 14,
+        lampRank: 7,
+      },
+      2,
+    );
+    expect(fmBossLossTips.map((t) => t.kind)).toEqual(['boss_mul_mult', 'boss_high_lamp']);
+    expect(fmBossLossTips[1]!.badge).toBe('高灯首领');
+    expect(fmBossLossTips[1]!.text).toContain('灯阶 7');
+    expect(fmBossLossTips[1]!.text).toContain('战力估测条');
+
+    // 3. WalkerSelectUI DOM 渲染：阵图师显示松玉罗盘 SVG 与 3 枚专属灯芯池，切回提灯人自动隐藏
+    class SelectEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      value = '';
+      placeholder = '';
+      maxLength = 0;
+      disabled = false;
+      dataset: Record<string, string> = {};
+      children: SelectEl[] = [];
+      parent: SelectEl | null = null;
+      ownerDocument: SelectDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      private listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: SelectDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: SelectEl): SelectEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: SelectEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: SelectEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn();
+      }
+      findAll(pred: (el: SelectEl) => boolean): SelectEl[] {
+        const out: SelectEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class SelectDoc {
+      defaultView = null;
+      head: SelectEl;
+      private byId = new Map<string, SelectEl>();
+      constructor() {
+        this.head = new SelectEl(this, 'head');
+      }
+      getElementById(id: string): SelectEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): SelectEl {
+        const el = new SelectEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new SelectDoc();
+    const root = new SelectEl(doc, 'div');
+    const selectUI = new WalkerSelectUI();
+    selectUI.mount(root as unknown as HTMLElement);
+    try {
+      const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(metaCss).toContain('.iw-walker-exclusive-box');
+
+      selectUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+        highestClearedLampByWalker: { formation_master: 7 },
+        initialWalkerId: 'formation_master',
+      });
+      const exBoxes = root.findAll((el) => el.classList.contains('iw-walker-exclusive-box'));
+      expect(exBoxes).toHaveLength(1);
+      const exPills = exBoxes[0]!.findAll((el) => el.classList.contains('iw-walker-exclusive-pill'));
+      expect(exPills).toHaveLength(3);
+      expect(exBoxes[0]!.allText()).toContain('落子灯');
+      expect(exBoxes[0]!.allText()).toContain('三才阵芯');
+      expect(exBoxes[0]!.allText()).toContain('八卦走马灯');
+
+      // 阵图师卡片渲染八角松玉罗盘 SVG
+      const fmCard = root
+        .findAll((el) => el.classList.contains('iw-walker-card'))
+        .find((el) => el.allText().includes('阵图师'))!;
+      const fmIconHtml = fmCard
+        .findAll((el) => el.innerHTML.length > 0)
+        .map((el) => el.innerHTML)
+        .join('');
+      expect(fmIconHtml).toContain('#52C4A8');
+
+      // 切换点击「提灯人」后专属灯芯池区块自动隐藏
+      const lbCard = root
+        .findAll((el) => el.classList.contains('iw-walker-card'))
+        .find((el) => el.allText().includes('提灯人'))!;
+      lbCard.dispatch('click');
+      expect(root.findAll((el) => el.classList.contains('iw-walker-exclusive-box'))).toHaveLength(0);
+
+      // 纯中文零英文枚举泄漏校验
+      const combinedVisible = [
+        ...fmWicks.map((w) => `${w.name} ${w.rarityLabel} ${w.shortEffect} ${w.tooltipText}`),
+        ...l7N14Tips.map((t) => `${t.badge} ${t.text}`),
+        ...fmNoExclusiveTips.map((t) => `${t.badge} ${t.text}`),
+      ].join(' ');
+      expect(combinedVisible).not.toMatch(
+        /\b(common|uncommon|rare|legendary|formation_master|boss_mul_mult|boss_high_lamp|formation_synergy)\b/i,
+      );
+    } finally {
+      selectUI.destroy();
     }
   });
 });

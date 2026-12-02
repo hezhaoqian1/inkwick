@@ -1,6 +1,7 @@
 import {
   DEFAULT_STARTER_DECK_ID,
   ELEMENT_META,
+  EXCLUSIVE_WICKS,
   HAND_BASE_STATS,
   SECTS,
   SHOP_WEAPON_SPECS_BY_ID,
@@ -14,7 +15,7 @@ import {
   type StarterDeckId,
   type WalkerDefinition,
 } from '../data';
-import type { WickDefinition } from '../sim/cards/types';
+import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
@@ -31,6 +32,7 @@ import {
   LAMP_TIERS,
   MAX_LAMP_TIER,
   MIN_LAMP_TIER,
+  getCumulativeLampTierModifiers,
   isValidGraphicsQuality,
   type GraphicsQuality,
   type LifetimeStats,
@@ -46,6 +48,7 @@ import {
   computeSectResonanceView,
   deriveBuildTargetProfile,
   formatNightTimer,
+  getBossNightLabel,
   type SectResonanceItem,
 } from './viewModels';
 
@@ -73,6 +76,58 @@ export interface LampRankModifierInfo {
   readonly rank: number;
   readonly name: string;
   readonly summary: string;
+}
+
+export interface WalkerExclusiveWickBadgeItem {
+  readonly id: string;
+  readonly name: string;
+  readonly rarity: WickRarity;
+  readonly rarityLabel: string;
+  readonly accentColor: string;
+  readonly shortEffect: string;
+  readonly tooltipText: string;
+  readonly minNight?: number;
+}
+
+const EXCLUSIVE_WICK_RARITY_LABELS: Readonly<Record<WickRarity, string>> = {
+  common: '凡品',
+  uncommon: '良品',
+  rare: '珍品',
+  legendary: '绝品',
+};
+
+const EXCLUSIVE_WICK_RARITY_COLORS: Readonly<Record<WickRarity, string>> = {
+  common: '#BFA272',
+  uncommon: UI_THEME.elements.frost,
+  rare: '#9A6BB8',
+  legendary: UI_THEME.lanternWarm,
+};
+
+/**
+ * 查询指定行者在夜市独享的专属灯芯列表（数据驱动自 EXCLUSIVE_WICKS，无专属灯芯时返回空数组）。
+ */
+export function getExclusiveWicksForWalker(
+  walkerId: WalkerId,
+): readonly WalkerExclusiveWickBadgeItem[] {
+  const out: WalkerExclusiveWickBadgeItem[] = [];
+  for (let i = 0; i < EXCLUSIVE_WICKS.length; i++) {
+    const def = EXCLUSIVE_WICKS[i]!;
+    if (!def.exclusiveWalkerIds?.includes(walkerId)) continue;
+    const rarityLabel = EXCLUSIVE_WICK_RARITY_LABELS[def.rarity];
+    const nightNote =
+      def.minNight !== undefined && def.minNight > 1 ? ` · 第 ${def.minNight} 夜起现世` : '';
+    out.push({
+      id: def.id,
+      name: def.name,
+      rarity: def.rarity,
+      rarityLabel,
+      accentColor: EXCLUSIVE_WICK_RARITY_COLORS[def.rarity],
+      shortEffect: def.shortEffect,
+      tooltipText: `【${rarityLabel} · ${def.name}】${def.price} 墨${nightNote}\n${def.description}`,
+      ...(def.minNight !== undefined ? { minNight: def.minNight } : {}),
+    });
+  }
+  return out;
 }
 
 export interface WalkerCardViewModel {
@@ -180,6 +235,9 @@ export type RunDiagnosisTipKind =
   | 'low_casts'
   | 'weapons'
   | 'manuals'
+  | 'boss_mul_mult'
+  | 'formation_synergy'
+  | 'boss_high_lamp'
   | 'night1_basics'
   | 'victory';
 
@@ -761,7 +819,7 @@ function hasEmptySlotSynergyWick(
 
 /**
  * 基于本局真实数据提炼最多 2 条高信号复盘诊断（纯函数，零猜测、零改 ArenaScene）：
- * - 败局：按「同阶段灯芯逆序 → 灯芯槽偏空（兼容首夜 1 灯芯指引与空壳灯单槽流）→ 未凑门派共鸣（豁免百家灯）→ 急躁甩散牌 → 满手燃尽（豁免燃灰窑/红莲灯芯）→ 出牌偏少（按实战时长防早死误报）→ 单把/空兵刃 → 全 Lv.1 诀谱 → 初夜稳步」
+ * - 败局：按「同阶段灯芯逆序 → 灯芯槽偏空（兼容首夜 1 灯芯指引与空壳灯单槽流）→ 未凑门派共鸣（豁免百家灯）→ 急躁甩散牌 → 满手燃尽（豁免燃灰窑/红莲灯芯）→ 出牌偏少（按实战时长防早死误报）→ 单把/空兵刃 → 全 Lv.1 诀谱 → 缺乘算核（N14+）→ 高灯首领/首领备战（N7/14/20）→ 阵图联动（阵图师未配专属）→ 初夜稳步」
  *   严格优先级提炼最直接的 1–2 条下局突破点；
  * - 胜局：区分标准 / 满阶（10 阶）/ 每日挑战展示制胜构筑评语（若终局灯芯仍有同阶段顺位提升空间，顺带给 1 条进阶提示）。
  */
@@ -900,6 +958,59 @@ export function computeRunDiagnosisTips(
       kind: 'manuals',
       badge: '诀谱未升',
       text: '十牌型诀谱仍全为 Lv.1：中段夜市购入「秘籍卷轴」升级主力牌型，让基础筹码与倍率常驻翻倍',
+    });
+  }
+
+  const hasMulMultWick = summary.wicks.some((w) => {
+    const def = WICKS_BY_ID[w.id];
+    if (!def) return false;
+    if (def.category === 'mul_mult') return true;
+    return (def.scoringRules ?? []).some((r) => {
+      const dyn = r.dynamic;
+      const hasDynMul =
+        dyn !== undefined &&
+        'mulMultStep' in dyn &&
+        typeof dyn.mulMultStep === 'number' &&
+        dyn.mulMultStep > 0;
+      return (r.mulMult !== undefined && r.mulMult > 1) || hasDynMul;
+    });
+  });
+  if (reachedNight >= 14 && summary.wicks.length >= 2 && !hasMulMultWick) {
+    tips.push({
+      kind: 'boss_mul_mult',
+      badge: '缺乘算核',
+      text: `第 ${reachedNight} 夜敌血大幅跃升，当前灯芯缺少 ×倍率 乘区：中后期夜市优先寻珍/绝品乘算灯芯并置右，方能滚出指数爆发`,
+    });
+  }
+
+  const bossLabel = getBossNightLabel(reachedNight);
+  if (bossLabel !== null) {
+    const clampedRank = clampLampRank(summary.lampRank);
+    const lampMods = getCumulativeLampTierModifiers(clampedRank);
+    const eveNight = Math.max(1, reachedNight - 1);
+    if (clampedRank >= 7) {
+      tips.push({
+        kind: 'boss_high_lamp',
+        badge: '高灯首领',
+        text: `陨落于灯阶 ${clampedRank} 第 ${reachedNight} 夜「${bossLabel}」（血量 ×${lampMods.bossHpMult.toFixed(2)} / 伤 ×${lampMods.bossDamageMult.toFixed(2)}）：下局在第 ${eveNight} 夜夜市可借顶栏下「战力估测条」悬停比对购入增减，补足火力与护甲承伤`,
+      });
+    } else {
+      tips.push({
+        kind: 'boss_high_lamp',
+        badge: '首领备战',
+        text: `陨落于第 ${reachedNight} 夜「${bossLabel}」：下局在第 ${eveNight} 夜夜市可借顶栏下「战力估测条」悬停对比货架，临战前优先补齐乘算灯芯、兵刃升阶与护甲`,
+      });
+    }
+  }
+
+  const hasFormationExclusive = summary.wicks.some((w) =>
+    WICKS_BY_ID[w.id]?.exclusiveWalkerIds?.includes('formation_master'),
+  );
+  if (summary.walkerId === 'formation_master' && reachedNight >= 3 && !hasFormationExclusive) {
+    tips.push({
+      kind: 'formation_synergy',
+      badge: '阵图联动',
+      text: '阵图师宜借闪避与步距稳铺 2–3 桩再以成牌引阵，夜市可优先留意专属「落子灯 / 三才阵芯 / 八卦走马灯」放大引阵爆发',
     });
   }
 
