@@ -4962,6 +4962,18 @@ export class ArenaRenderer {
     const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
 
+    // 0d. Boss-specific drifting Sumi-e ambient atmosphere (zero ops on normal nights & low quality; zero earcut)
+    if (boss && boss.hp > 0 && this.graphicsQuality !== 'low') {
+      this.drawBossAmbientAtmosphere(
+        g,
+        boss,
+        viewMinX,
+        viewMaxX,
+        viewMinY,
+        viewMaxY,
+      );
+    }
+
     // 1. Incense Burner persistent ink-smoke fields (soft blue-charcoal slow/burn zones, frustum-culled)
     for (let i = 0; i < hazards.length; i++) {
       const h = hazards[i];
@@ -12561,6 +12573,90 @@ export class ArenaRenderer {
       const r2 = player.radius + 4 + pulse2 * 14;
       g.lineStyle(1.2, 0x2b505a, (1 - pulse2) * 0.42);
       this.strokeRingFast(g, player.x, player.y, r2, CIRCLE_LUT_16);
+    }
+  }
+
+  /**
+   * Subtle, low-contrast Sumi-e ambient particles unique to each milestone Boss
+   * (N7 Paper Judge tumbling talisman slips, N14 Thousand Lantern rising gold cinders,
+   * N20 Ink Sea Lord sweeping abyssal storm streaks). Zero earcut, zero allocations,
+   * frustum-culled, skipped on low quality, and frozen cleanly on reduceScreenMotion.
+   */
+  private drawBossAmbientAtmosphere(
+    g: Phaser.GameObjects.Graphics,
+    boss: BossStateSnapshot,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number,
+  ): void {
+    const count = this.graphicsQuality === 'medium' ? 7 : 12;
+    const inset = this.arena.wallInset + 24;
+    const spanX = Math.max(120, this.arena.width - inset * 2);
+    const spanY = Math.max(120, this.arena.height - inset * 2);
+    const motionReduced = this.isMotionReduced();
+    const t = motionReduced ? 0 : this.renderTime;
+    const phase = boss.phase ?? 1;
+
+    if (boss.bossId === 'paper_judge') {
+      // N7 「落纸墨符」: tumbling pale xuan-paper judicial slips drifting diagonally
+      const speedMult = phase >= 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 271 + 93) % 1000) / 1000;
+        const seedY = ((i * 419 + 157) % 1000) / 1000;
+        const rawX = (seedX * spanX - t * (34 + (i % 4) * 8) * speedMult) % spanX;
+        const rawY = (seedY * spanY + t * (22 + (i % 3) * 7) * speedMult) % spanY;
+        const x = inset + (rawX < 0 ? rawX + spanX : rawX);
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const sway = motionReduced ? 0 : Math.sin(t * 2.4 + i * 1.7) * 5;
+        const px = x + sway;
+        const py = y;
+        g.fillStyle(0xf4ebd6, 0.58);
+        g.fillRect(px - 4.5, py - 2.2, 9, 4.4);
+        g.lineStyle(1.0, PALETTE.inkBlack, 0.36);
+        g.lineBetween(px - 4.5, py - 2.2, px + 4.5, py - 2.2);
+        g.fillStyle(0x8c3b2b, 0.42);
+        g.fillRect(px - 1.0, py - 1.0, 2.0, 2.0);
+      }
+    } else if (boss.bossId === 'thousand_lantern_pavilion') {
+      // N14 「千灯升烬」: warm golden lantern cinders drifting upward with gentle sway
+      const speedMult = phase >= 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 313 + 71) % 1000) / 1000;
+        const seedY = ((i * 547 + 211) % 1000) / 1000;
+        const rawY = (seedY * spanY - t * (28 + (i % 4) * 9) * speedMult) % spanY;
+        const sway = motionReduced ? 0 : Math.sin(t * 2.1 + i * 1.9) * 14;
+        const x = inset + seedX * spanX + sway;
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const twinkle = motionReduced ? 0.85 : 0.65 + 0.35 * Math.sin(t * 6.0 + i * 2.3);
+        g.lineStyle(1.1, PALETTE.lanternWarm, 0.28 * twinkle);
+        g.lineBetween(x, y + 2, x - sway * 0.12, y + 10);
+        g.fillStyle(PALETTE.lanternWarm, 0.54 * twinkle);
+        g.fillRect(x - 1.8, y - 1.8, 3.6, 3.6);
+        g.fillStyle(0xfff3d0, 0.78 * twinkle);
+        g.fillRect(x - 0.9, y - 0.9, 1.8, 1.8);
+      }
+    } else if (boss.bossId === 'ink_sea_lord') {
+      // N20 「墨海狂岚」: sweeping abyssal ink-wind streaks & pale foam flecks escalating across P1 -> P2 -> P3
+      const speedMult = phase >= 3 ? 1.75 : phase === 2 ? 1.35 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const seedX = ((i * 389 + 47) % 1000) / 1000;
+        const seedY = ((i * 613 + 131) % 1000) / 1000;
+        const rawX = (seedX * spanX - t * (96 + (i % 4) * 20) * speedMult) % spanX;
+        const rawY = (seedY * spanY + t * (28 + (i % 3) * 8) * speedMult) % spanY;
+        const x = inset + (rawX < 0 ? rawX + spanX : rawX);
+        const y = inset + (rawY < 0 ? rawY + spanY : rawY);
+        if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+        const len = 32 + (i % 3) * 11;
+        g.lineStyle(1.5, 0x1b2b34, 0.34);
+        g.lineBetween(x, y, x + len, y - len * 0.28);
+        if (i % 2 === 0) {
+          g.fillStyle(0xdce8e6, 0.46);
+          g.fillRect(x - 1.6, y - 1.0, 3.2, 2.0);
+        }
+      }
     }
   }
 
