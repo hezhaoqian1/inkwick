@@ -846,6 +846,9 @@ const INKWICK_UI_CSS = `
   border-color: ${UI_THEME.lanternWarm};
   box-shadow: 0 0 0 1.5px ${UI_THEME.lanternWarm}, 0 0 18px rgba(242, 179, 91, 0.76);
 }
+.iw-wick-slot.is-pulsing.is-pulsing-alt {
+  animation-name: iw-wick-pulse-alt;
+}
 .iw-wick-slot.is-pulsing-nerf {
   animation: iw-wick-pulse 380ms cubic-bezier(0.22, 1.2, 0.36, 1);
   opacity: 1;
@@ -853,6 +856,9 @@ const INKWICK_UI_CSS = `
   background: #E2DFD9;
   border-color: #4E515B;
   box-shadow: 0 0 0 1.5px #5E616C, 0 4px 12px rgba(26, 23, 20, 0.32);
+}
+.iw-wick-slot.is-pulsing-nerf.is-pulsing-alt {
+  animation-name: iw-wick-pulse-alt;
 }
 .iw-wick-slot.is-filled.is-preview-hit {
   opacity: 1;
@@ -1143,6 +1149,15 @@ const INKWICK_UI_CSS = `
   font-size: 11px;
   line-height: 1.45;
   color: #362E26;
+}
+.iw-tip-order {
+  margin-top: 1px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(26, 23, 20, 0.2);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.38;
+  color: #5C4420;
 }
 .iw-tip-flavor {
   font-size: 10px;
@@ -1503,6 +1518,9 @@ const INKWICK_UI_CSS = `
 .iw-score-box.is-pop {
   animation: iw-num-pop 150ms cubic-bezier(0.22, 1.5, 0.36, 1);
 }
+.iw-score-box.is-pop.is-pop-alt {
+  animation-name: iw-num-pop-alt;
+}
 .iw-score-times {
   font-size: 19px;
   font-weight: 900;
@@ -1569,6 +1587,9 @@ const INKWICK_UI_CSS = `
 .iw-score-final-stamp.is-visible {
   display: inline-flex;
   animation: iw-seal-slam 260ms cubic-bezier(0.22, 1.5, 0.36, 1) forwards;
+}
+.iw-score-final-stamp.is-visible.is-visible-alt {
+  animation-name: iw-seal-slam-alt;
 }
 .iw-score-subtags {
   display: flex;
@@ -4732,6 +4753,11 @@ const INKWICK_UI_CSS = `
   40% { transform: translateY(-6px) scale(1.09); }
   100% { transform: scale(1); }
 }
+@keyframes iw-wick-pulse-alt {
+  0% { transform: scale(1); }
+  40% { transform: translateY(-6px) scale(1.09); }
+  100% { transform: scale(1); }
+}
 @keyframes iw-float-up {
   0% { opacity: 0; transform: translate(-50%, 6px) scale(0.86); }
   28% { opacity: 1; transform: translate(-50%, -2px) scale(1.06); }
@@ -4742,12 +4768,22 @@ const INKWICK_UI_CSS = `
   50% { transform: scale(1.18); }
   100% { transform: scale(1); }
 }
+@keyframes iw-num-pop-alt {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
 @keyframes iw-step-fly {
   0% { opacity: 0; transform: translateY(10px) scale(0.86); }
   30% { opacity: 1; transform: translateY(-2px) scale(1.05); }
   100% { opacity: 0; transform: translateY(-13px) scale(0.92); }
 }
 @keyframes iw-seal-slam {
+  0% { opacity: 0; transform: scale(1.55) rotate(-4deg); }
+  70% { opacity: 1; transform: scale(0.95) rotate(1deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes iw-seal-slam-alt {
   0% { opacity: 0; transform: scale(1.55) rotate(-4deg); }
   70% { opacity: 1; transform: scale(0.95) rotate(1deg); }
   100% { opacity: 1; transform: scale(1) rotate(0deg); }
