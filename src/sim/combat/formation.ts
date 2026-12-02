@@ -27,17 +27,17 @@ export interface FormationState {
 export interface FormationConfig {
   /** Maximum simultaneous active Ink Array nodes (default 3 = 三才墨阵) */
   readonly maxNodes: number;
-  /** Lifetime of each node in seconds (default 12.0s) */
+  /** Lifetime of each node in seconds (default 13.0s) */
   readonly nodeTtlSec: number;
   /** Walk distance required to auto-drop a node (default 260px) */
   readonly walkDistancePerNodePx: number;
   /** Minimum spacing between active nodes to prevent stacking on spot (default 72px) */
   readonly minNodeSpacingPx: number;
-  /** 1-node detonation echo radius in pixels (default 95px) */
+  /** 1-node detonation echo radius in pixels (default 105px) */
   readonly singleNodeRadiusPx: number;
-  /** 2-node chord ("双桩墨弦") capsule half-width in pixels (default 24px) */
+  /** 2-node chord ("双桩墨弦") capsule half-width in pixels (default 28px) */
   readonly chordHalfWidthPx: number;
-  /** 3-node triangle ("三才墨阵") outer vertex/edge forgiveness envelope in pixels (default 42px) */
+  /** 3-node triangle ("三才墨阵") outer vertex/edge forgiveness envelope in pixels (default 48px) */
   readonly triangleEnvelopePx: number;
   /** Base spell damage multiplier when detonating 1 / 2 / 3 nodes */
   readonly detonateDamageMult1: number;
@@ -49,12 +49,12 @@ export interface FormationConfig {
 
 export const DEFAULT_FORMATION_CONFIG: Readonly<FormationConfig> = {
   maxNodes: 3,
-  nodeTtlSec: 12.0,
+  nodeTtlSec: 13.0,
   walkDistancePerNodePx: 260,
   minNodeSpacingPx: 72,
-  singleNodeRadiusPx: 95,
-  chordHalfWidthPx: 24,
-  triangleEnvelopePx: 42,
+  singleNodeRadiusPx: 105,
+  chordHalfWidthPx: 28,
+  triangleEnvelopePx: 48,
   detonateDamageMult1: 0.28,
   detonateDamageMult2: 0.45,
   detonateDamageMult3: 0.72,

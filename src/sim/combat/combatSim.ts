@@ -4005,13 +4005,17 @@ export class CombatSim {
           elem,
           centroid.x,
           centroid.y,
-          160,
+          nodeCount >= 2 ? 240 : 160,
           shadowOvercritKeystone,
           true,
         );
         if (dealt > 0) {
           totalDealt += dealt;
           enemiesHit += 1;
+          if (nodeCount >= 2 && e.hp > 0) {
+            // 「墨阵暂缚」: 2+ stake detonation briefly binds surviving targets (30% slow = 0.70x speed)
+            this.applySlowToEnemy(e, nodeCount >= 3 ? 1.8 : 1.2, 0.7);
+          }
         }
       }
     } finally {

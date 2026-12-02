@@ -23,6 +23,7 @@ import {
 import { SeededRng } from '../sim/core';
 import {
   computeFormationCentroid,
+  DEFAULT_FORMATION_CONFIG,
   getInkWellspringBonusInkDrops,
   INK_WELLSPRING_CAST_RANGE_PX,
   MIDGAME_COUNTERPLAY_MIN_NIGHT,
@@ -8589,10 +8590,16 @@ export class ArenaRenderer {
         g.lineStyle(1.1, GOLD_TRIM, 0.65);
         g.lineBetween(n0.x, n0.y, n1.x, n1.y);
       } else {
-        // 1 stake: subtle echo radius guide ring (95px)
+        // 1 stake: subtle echo radius guide ring (aligned with DEFAULT_FORMATION_CONFIG.singleNodeRadiusPx)
         const n0 = nodes[0]!;
         g.lineStyle(1.2, JADE_DEEP, 0.2);
-        this.strokeRingFast(g, n0.x, n0.y, 95, isLow ? CIRCLE_LUT_16 : CIRCLE_LUT_24);
+        this.strokeRingFast(
+          g,
+          n0.x,
+          n0.y,
+          DEFAULT_FORMATION_CONFIG.singleNodeRadiusPx,
+          isLow ? CIRCLE_LUT_16 : CIRCLE_LUT_24,
+        );
       }
 
       // Draw each Ink Array stake marker (octagonal compass frame + Go-stone core + TTL arc)

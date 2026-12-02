@@ -37,7 +37,7 @@ import { SynthAudio } from '../src/audio/SynthAudio';
 import { CombatSim, DEFAULT_ARENA_CONFIG } from '../src/sim/combat';
 
 describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
-  it('enforces 72px min spacing, FIFO 3-node cap, dash TTL refresh, and 12s TTL expiry', () => {
+  it('enforces 72px min spacing, FIFO 3-node cap, dash TTL refresh, and 13s TTL expiry', () => {
     const state = createFormationState();
 
     const p1 = tryPlaceFormationNode(state, 100, 100);
@@ -51,9 +51,9 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     expect(tooClose.refreshed).toBe(false);
     expect(state.nodes).toHaveLength(1);
 
-    // Advance TTL by 5s, then dash near existing stake -> refreshes TTL back to 12s
+    // Advance TTL by 5s, then dash near existing stake -> refreshes TTL back to nodeTtlSec (13s)
     expect(tickFormationNodes(state, 5.0)).toBe(false);
-    expect(state.nodes[0]!.ttl).toBeCloseTo(7.0, 5);
+    expect(state.nodes[0]!.ttl).toBeCloseTo(DEFAULT_FORMATION_CONFIG.nodeTtlSec - 5.0, 5);
     const dashRefresh = tryPlaceFormationNode(state, 120, 110, DEFAULT_FORMATION_CONFIG, true);
     expect(dashRefresh.placed).toBe(false);
     expect(dashRefresh.refreshed).toBe(true);
@@ -102,24 +102,24 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     const state = createFormationState();
     tryPlaceFormationNode(state, 0, 0);
 
-    // 1 node: radius 95 + enemyRadius 15 = 110
-    expect(isEnemyHitByFormation(109, 0, 15, state.nodes)).toBe(true);
-    expect(isEnemyHitByFormation(112, 0, 15, state.nodes)).toBe(false);
+    // 1 node: radius 105 + enemyRadius 15 = 120
+    expect(isEnemyHitByFormation(119, 0, 15, state.nodes)).toBe(true);
+    expect(isEnemyHitByFormation(122, 0, 15, state.nodes)).toBe(false);
 
-    // 2 nodes: chord (0,0)-(200,0), halfWidth 24 + enemyRadius 16 = 40
+    // 2 nodes: chord (0,0)-(200,0), halfWidth 28 + enemyRadius 16 = 44
     tryPlaceFormationNode(state, 200, 0);
-    expect(isEnemyHitByFormation(100, 39, 16, state.nodes)).toBe(true);
-    expect(isEnemyHitByFormation(100, 42, 16, state.nodes)).toBe(false);
+    expect(isEnemyHitByFormation(100, 43, 16, state.nodes)).toBe(true);
+    expect(isEnemyHitByFormation(100, 46, 16, state.nodes)).toBe(false);
     // Round end-cap around (200,0)
-    expect(isEnemyHitByFormation(239, 0, 16, state.nodes)).toBe(true);
+    expect(isEnemyHitByFormation(243, 0, 16, state.nodes)).toBe(true);
 
     // 3 nodes: triangle (0,0), (200,0), (100,180)
     tryPlaceFormationNode(state, 100, 180);
     // Strict interior
     expect(isEnemyHitByFormation(100, 60, 10, state.nodes)).toBe(true);
-    // Just outside edge y=0 within 42px envelope + 10px radius = 52px
-    expect(isEnemyHitByFormation(100, -50, 10, state.nodes)).toBe(true);
-    expect(isEnemyHitByFormation(100, -55, 10, state.nodes)).toBe(false);
+    // Just outside edge y=0 within 48px envelope + 10px radius = 58px
+    expect(isEnemyHitByFormation(100, -56, 10, state.nodes)).toBe(true);
+    expect(isEnemyHitByFormation(100, -61, 10, state.nodes)).toBe(false);
 
     // Both CW and CCW windings agree
     expect(isPointInTriangleOrEnvelope(100, 60, 0, 0, 200, 0, 100, 180, 0)).toBe(true);
@@ -167,13 +167,13 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     expect(res2.keptNodes).toHaveLength(0);
     expect(state2.nodes).toHaveLength(0);
 
-    // 3-node detonation with keepNodes=1 retains newest stake with refreshed 12s TTL
+    // 3-node detonation with keepNodes=1 retains newest stake with refreshed 13s TTL
     const state3 = createFormationState();
     tryPlaceFormationNode(state3, 0, 0);
     tryPlaceFormationNode(state3, 200, 0);
     tryPlaceFormationNode(state3, 100, 180);
     tickFormationNodes(state3, 8.0);
-    expect(state3.nodes[2]!.ttl).toBeCloseTo(4.0, 5);
+    expect(state3.nodes[2]!.ttl).toBeCloseTo(DEFAULT_FORMATION_CONFIG.nodeTtlSec - 8.0, 5);
 
     const res3 = consumeFormationNodesOnDetonate(state3, 1);
     expect(res3.detonatedNodes).toHaveLength(3);
@@ -837,12 +837,12 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
       seed: 'form-sim-lifecycle',
       walkerId: 'formation_master',
       startingDeck: [
-        { id: 'c1', element: 'frost', rank: 5, seal: 'none' },
-        { id: 'c2', element: 'frost', rank: 5, seal: 'none' },
-        { id: 'c3', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'c1', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'c2', element: 'ember', rank: 5, seal: 'none' },
+        { id: 'c3', element: 'thunder', rank: 9, seal: 'none' },
         { id: 'c4', element: 'thunder', rank: 2, seal: 'none' },
         { id: 'c5', element: 'shadow', rank: 8, seal: 'none' },
-        { id: 'c6', element: 'frost', rank: 7, seal: 'none' },
+        { id: 'c6', element: 'ember', rank: 7, seal: 'none' },
       ],
       startingWeapons: [],
       openingDrawCount: 6,
@@ -899,6 +899,10 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: pairIndices });
     expect(sim.getFormationNodes()).toHaveLength(0);
     expect(enemy.hp).toBeLessThan(hpBeforeDet);
+    // Non-frost 3-node 三才墨阵 detonation applies 「墨阵暂缚」 tactical 30% slow (0.70x speed for ~1.8s)
+    expect(enemy.slowTimer).toBeGreaterThanOrEqual(1.7);
+    expect(enemy.slowTimer).toBeLessThanOrEqual(1.85);
+    expect(enemy.slowFactor).toBeCloseTo(0.7, 5);
     const detSnap = sim.getSnapshot();
     expect(detSnap.formationDetonations).toHaveLength(1);
     expect(detSnap.formationDetonations![0]!.nodes).toHaveLength(3);
@@ -992,7 +996,7 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     expect(totalDealt).toBeGreaterThan(0);
     expect(totalDealt).toBeLessThanOrEqual(singleCastCap);
 
-    // formationKeepNodes: 1 retains newest 1 stake with refreshed 12s TTL!
+    // formationKeepNodes: 1 retains newest 1 stake with refreshed 13s TTL!
     expect(sim.getFormationNodes()).toHaveLength(1);
     expect(sim.getFormationNodes()[0]!.ttl).toBeCloseTo(DEFAULT_FORMATION_CONFIG.nodeTtlSec, 1);
   });
