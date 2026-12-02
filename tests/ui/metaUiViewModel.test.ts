@@ -2267,6 +2267,28 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(startedPayloads).toHaveLength(2);
       expect(startedPayloads[1]!.mode).toBe('daily');
       expect(startedPayloads[1]!.arenaMapId).toBe('courtyard');
+
+      // 切回标准局，并在后续 update(...) 后依然保留先前选中的「曲水墨庭」
+      const stdTabBtn = selectRoot.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent.startsWith('标准局'),
+      )[0]!;
+      stdTabBtn.dispatch('click');
+      selectUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+        highestClearedLampByWalker: { lantern_bearer: 6, formation_master: 6 },
+        initialArenaMapId: 'courtyard',
+      });
+      const restoredWpPill = selectRoot.findAll(
+        (e) => e.classList.contains('iw-map-pill') && e.dataset.mapId === 'winding_pavilion',
+      )[0]!;
+      expect(restoredWpPill.classList.contains('is-selected')).toBe(true);
+      expect(restoredWpPill.getAttribute('aria-pressed')).toBe('true');
+      const restoredCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      expect(restoredCta.textContent).toContain('曲水墨庭');
+      restoredCta.dispatch('click');
+      expect(startedPayloads).toHaveLength(3);
+      expect(startedPayloads[2]!.mode).toBe('standard');
+      expect(startedPayloads[2]!.arenaMapId).toBe('winding_pavilion');
     } finally {
       selectUI.destroy();
     }
@@ -2339,8 +2361,275 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(cyChip).toBeDefined();
       expect(cyChip!.textContent).toBe('斗场 · 宣纸古庭');
       expect(cyChip!.classList.contains('is-map-featured')).toBe(false);
+
+      // 传入未知/非法 arenaMapId -> 安全归一化回非 featured「斗场 · 宣纸古庭」
+      resultUI.update({
+        ...baseSummary,
+        arenaMapId: 'invalid_corrupt_map' as unknown as ArenaMapId,
+      });
+      const fallbackChip = resultRoot.findAll(
+        (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
+      )[0];
+      expect(fallbackChip).toBeDefined();
+      expect(fallbackChip!.textContent).toBe('斗场 · 宣纸古庭');
+      expect(fallbackChip!.classList.contains('is-map-featured')).toBe(false);
     } finally {
       resultUI.destroy();
+    }
+  });
+
+  it('manages WalkerSelectUI 7-walker grid scroll-hint lifecycle, cleans up watchers, and resets internal state on destroy', () => {
+    let rafSeq = 0;
+    const pendingRafs = new Map<number, () => void>();
+    const cancelledRafIds: number[] = [];
+    const windowListeners = new Map<string, Set<() => void>>();
+    let observedTargets = 0;
+    let resizeObserverCallbacks: (() => void)[] = [];
+    let resizeObserverDisconnected = 0;
+
+    class MockResizeObserver {
+      constructor(cb: () => void) {
+        resizeObserverCallbacks.push(cb);
+      }
+      observe(): void {
+        observedTargets += 1;
+      }
+      disconnect(): void {
+        resizeObserverDisconnected += 1;
+      }
+    }
+
+    const mockWindow = {
+      requestAnimationFrame: (cb: () => void) => {
+        rafSeq += 1;
+        pendingRafs.set(rafSeq, cb);
+        return rafSeq;
+      },
+      cancelAnimationFrame: (id: number) => {
+        if (pendingRafs.delete(id)) {
+          cancelledRafIds.push(id);
+        }
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        const set = windowListeners.get(type) ?? new Set();
+        set.add(fn);
+        windowListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        windowListeners.get(type)?.delete(fn);
+      },
+      ResizeObserver: MockResizeObserver,
+    };
+
+    class ScrollDomEl {
+      tagName: string;
+      private _className = '';
+      id = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      value = '';
+      placeholder = '';
+      maxLength = 0;
+      disabled = false;
+      scrollHeight = 520;
+      clientHeight = 560;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      children: ScrollDomEl[] = [];
+      parent: ScrollDomEl | null = null;
+      ownerDocument: ScrollDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      listeners = new Map<string, (() => void)[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: ScrollDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      setAttribute(name: string, val: string): void {
+        this.attrs.set(name, val);
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      appendChild(child: ScrollDomEl): ScrollDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ScrollDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: ScrollDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        this.listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      }
+      dispatch(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn();
+      }
+      findAll(pred: (el: ScrollDomEl) => boolean): ScrollDomEl[] {
+        const out: ScrollDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+
+    class ScrollDomDoc {
+      defaultView = mockWindow;
+      head: ScrollDomEl;
+      private byId = new Map<string, ScrollDomEl>();
+      constructor() {
+        this.head = new ScrollDomEl(this, 'head');
+      }
+      getElementById(id: string): ScrollDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ScrollDomEl {
+        const el = new ScrollDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new ScrollDomDoc();
+    const root = new ScrollDomEl(doc, 'div');
+    const started: RunStartPayload[] = [];
+    const ui = new WalkerSelectUI({ onStartRun: (p) => started.push(p) });
+
+    ui.mount(root as unknown as HTMLElement);
+    const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
+    expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+    expect(metaCss).not.toMatch(/#(?:C8412D|E03A2E|FF3322)\b/i);
+    expect(metaCss).toContain('.iw-walker-grid-col');
+    expect(metaCss).toContain('.iw-walker-grid-scroll-hint');
+    expect(metaCss).toContain('.iw-walker-grid::-webkit-scrollbar');
+
+    ui.update({
+      unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+      unlockedDeckIds: new Set(['standard_40', 'wax_sealed_32']),
+      highestClearedLampByWalker: { lantern_bearer: 6, formation_master: 6 },
+      initialWalkerId: 'formation_master',
+      initialDeckId: 'wax_sealed_32',
+      initialArenaMapId: 'winding_pavilion',
+      initialLampRank: 5,
+      initialSeed: 'CUSTOM-720P',
+    });
+
+    const gridCol = root.findAll((e) => e.classList.contains('iw-walker-grid-col'))[0];
+    const grid = root.findAll((e) => e.classList.contains('iw-walker-grid'))[0]!;
+    const hint = root.findAll((e) => e.classList.contains('iw-walker-grid-scroll-hint'))[0]!;
+    expect(gridCol).toBeDefined();
+    expect(observedTargets).toBe(1);
+    expect(hint.textContent).toBe('↓ 向下滚动查看全部 7 位行者');
+
+    // 1. 完整装下（520 <= 560）时隐藏滚动提示
+    expect(hint.classList.contains('is-visible')).toBe(false);
+    expect(hint.style.display).toBe('none');
+
+    // 2. 容器变矮出现溢出（820 > 460）时，ResizeObserver 触发后自动显露提示
+    grid.scrollHeight = 820;
+    grid.clientHeight = 460;
+    grid.scrollTop = 0;
+    for (const cb of resizeObserverCallbacks) cb();
+    expect(hint.classList.contains('is-visible')).toBe(true);
+    expect(hint.style.display).toBe('flex');
+
+    // 3. 点击滚动提示推进 scrollTop（未到底仍保持可见），滚到底部派发 scroll 事件后自动隐藏
+    hint.dispatch('click');
+    expect(grid.scrollTop).toBeGreaterThanOrEqual(140);
+    expect(hint.classList.contains('is-visible')).toBe(true);
+    expect(hint.style.display).toBe('flex');
+    grid.scrollTop = 360;
+    grid.dispatch('scroll');
+    expect(hint.classList.contains('is-visible')).toBe(false);
+    expect(hint.style.display).toBe('none');
+
+    // 4. destroy() 彻底拆除 scroll / resize / ResizeObserver / rAF，并重置内部选中状态
+    expect(pendingRafs.size).toBeGreaterThan(0);
+    ui.destroy();
+    expect(pendingRafs.size).toBe(0);
+    expect(cancelledRafIds.length).toBeGreaterThan(0);
+    expect(grid.listeners.get('scroll') ?? []).toHaveLength(0);
+    expect(windowListeners.get('resize')?.size ?? 0).toBe(0);
+    expect(resizeObserverDisconnected).toBe(1);
+
+    // 5. 同一实例重新 mount + update（不传任何 initial*）时，所有内部字段均已重置回默认值
+    resizeObserverCallbacks = [];
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update({
+        unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+        unlockedDeckIds: new Set(['standard_40', 'wax_sealed_32']),
+        highestClearedLampByWalker: { lantern_bearer: 6, formation_master: 6 },
+      });
+      const cta = root.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      cta.dispatch('click');
+      expect(started).toHaveLength(1);
+      expect(started[0]).toMatchObject({
+        mode: 'standard',
+        walkerId: 'lantern_bearer',
+        starterDeckId: 'standard_40',
+        arenaMapId: 'courtyard',
+        lampRank: 1,
+        customSeed: null,
+      });
+    } finally {
+      ui.destroy();
     }
   });
 });

@@ -30,13 +30,19 @@ const INKWICK_META_UI_CSS = `
 /* --------------------- Walker Select Screen --------------------- */
 .iw-walker-shell {
   width: min(1200px, 96%);
-  height: min(740px, 94%);
+  height: min(740px, 98%);
   display: flex;
   flex-direction: column;
-  padding: 14px 18px;
-  gap: 10px;
+  padding: 10px 16px;
+  gap: 8px;
   background: ${UI_THEME.inkSurfaceStrong};
   border: 1.5px solid ${UI_THEME.borderStrong};
+}
+.iw-walker-shell .iw-meta-header {
+  padding-bottom: 6px;
+}
+.iw-walker-shell .iw-meta-title {
+  font-size: 20px;
 }
 .iw-meta-header {
   display: flex;
@@ -67,23 +73,80 @@ const INKWICK_META_UI_CSS = `
   min-height: 0;
   display: grid;
   grid-template-columns: 1.45fr 1fr;
-  gap: 14px;
+  gap: 12px;
+}
+.iw-walker-grid-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 4px;
 }
 .iw-walker-grid {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: max-content;
   align-content: start;
-  gap: 10px;
+  gap: 9px 10px;
   overflow-y: auto;
   padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(242, 179, 91, 0.48) rgba(21, 18, 14, 0.45);
+}
+.iw-walker-grid::-webkit-scrollbar,
+.iw-config-panel::-webkit-scrollbar,
+.iw-lamp-list::-webkit-scrollbar {
+  width: 6px;
+}
+.iw-walker-grid::-webkit-scrollbar-track,
+.iw-config-panel::-webkit-scrollbar-track,
+.iw-lamp-list::-webkit-scrollbar-track {
+  background: rgba(21, 18, 14, 0.45);
+  border-radius: 999px;
+}
+.iw-walker-grid::-webkit-scrollbar-thumb,
+.iw-config-panel::-webkit-scrollbar-thumb,
+.iw-lamp-list::-webkit-scrollbar-thumb {
+  background: rgba(242, 179, 91, 0.45);
+  border-radius: 999px;
+  border: 1px solid rgba(21, 18, 14, 0.65);
+}
+.iw-walker-grid::-webkit-scrollbar-thumb:hover,
+.iw-config-panel::-webkit-scrollbar-thumb:hover,
+.iw-lamp-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(242, 179, 91, 0.72);
+}
+.iw-walker-grid-scroll-hint {
+  align-self: center;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 179, 91, 0.5);
+  background: rgba(242, 179, 91, 0.14);
+  color: #F8DCA3;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.iw-walker-grid-scroll-hint.is-visible {
+  display: flex;
+}
+.iw-walker-grid-scroll-hint:hover {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: ${UI_THEME.lanternWarm};
 }
 .iw-walker-card {
   position: relative;
   overflow: hidden;
   cursor: pointer;
   text-align: left;
-  padding: 11px 12px 11px 15px;
+  padding: 9px 12px 9px 14px;
   border-radius: 8px;
   background: rgba(233, 225, 207, 0.05);
   border: 1.5px solid rgba(233, 225, 207, 0.2);
@@ -92,7 +155,7 @@ const INKWICK_META_UI_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
   transition: transform 130ms ease, border-color 130ms ease, background 130ms ease;
 }
 .iw-walker-card::before {
@@ -131,9 +194,10 @@ const INKWICK_META_UI_CSS = `
   cursor: default;
 }
 .iw-walker-daily-note {
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.3;
   font-weight: 800;
-  padding: 4px 7px;
+  padding: 3.5px 7px;
   border-radius: 5px;
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(242, 179, 91, 0.62);
@@ -151,7 +215,7 @@ const INKWICK_META_UI_CSS = `
   gap: 6px;
 }
 .iw-walker-name {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 900;
   color: ${UI_THEME.xuanPaper};
 }
@@ -171,9 +235,9 @@ const INKWICK_META_UI_CSS = `
 .iw-walker-traits {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2.5px;
   font-size: 11px;
-  line-height: 1.38;
+  line-height: 1.34;
 }
 .iw-trait-pro {
   color: #C7ECF2;
@@ -182,8 +246,9 @@ const INKWICK_META_UI_CSS = `
   color: #C9B99F;
 }
 .iw-walker-lock-note {
-  font-size: 11px;
-  padding: 4px 7px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 3.5px 7px;
   border-radius: 5px;
   background: rgba(21, 18, 14, 0.85);
   border: 1px dashed rgba(242, 179, 91, 0.45);
@@ -191,6 +256,7 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-walker-flavor {
   font-size: 10px;
+  line-height: 1.28;
   font-style: italic;
   color: #9C8F7C;
 }
@@ -204,6 +270,8 @@ const INKWICK_META_UI_CSS = `
   background: rgba(233, 225, 207, 0.04);
   border: 1px solid rgba(233, 225, 207, 0.16);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(242, 179, 91, 0.42) rgba(21, 18, 14, 0.4);
 }
 .iw-config-panel .iw-primary-cta {
   padding: 8px 14px;
@@ -502,6 +570,8 @@ const INKWICK_META_UI_CSS = `
   border-radius: 6px;
   background: rgba(21, 18, 14, 0.65);
   border: 1px solid rgba(233, 225, 207, 0.12);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(242, 179, 91, 0.42) rgba(21, 18, 14, 0.4);
 }
 .iw-lamp-item {
   font-size: 11px;
