@@ -135,8 +135,10 @@ export interface ShelfCardViewModel {
   readonly isLegendary?: boolean;
   readonly synergyTag?: string;
   readonly synergyMatched?: boolean;
-  /** 若该货架项与玩家现有灯芯/牌组存在核心机制互斥（如泼墨全收↔燃灰窑/墨封牌组），标记为 true */
+  /** 若该货架项与玩家现有灯芯/牌组存在核心机制互斥（如泼墨全收↔燃灰窑/墨封牌组、满槽空壳灯），标记为 true */
   readonly hasConflict?: boolean;
+  /** 面向新玩家的 1 句白话构筑配适理由（说明为什么契合当前构筑、或为何不配/需前置条件） */
+  readonly fitReason?: string;
   readonly ownedBadge?: string;
 }
 
@@ -755,6 +757,37 @@ export function previewWickPurchaseResonance(
       conflictWarning = `互斥提醒：当前牌组含 ${inkSealCount} 张「墨封」，全牌计分会令主动打牌时的伴弃墨爆失效（仅剩满手燃尽可触发）`;
     }
   }
+  if (
+    !alreadyEquipped &&
+    conflictWarning === null &&
+    canEquip &&
+    item.wickId === 'wick_hollow_lantern' &&
+    player.wicks.length >= player.maxWickSlots - 1
+  ) {
+    conflictBadgeLabel = '满槽将失效';
+    conflictWarning = `空槽提醒：购入后 ${player.maxWickSlots} 槽将全部占满（空槽归零），「空壳灯」倍率会降为 ×1.0，需保留空槽才能生效`;
+  }
+
+  let prerequisiteNote: string | null = null;
+  if (!alreadyEquipped) {
+    if (
+      item.wickId === 'wick_scorch_seal' &&
+      !player.deck.some((c) => c.seal === 'cinnabar')
+    ) {
+      prerequisiteNote = '前置提示：当前牌组 0 张朱砂牌，买后需在中栏封「朱砂」蜡封才会触发';
+    } else if (
+      item.wickId === 'wick_celadon_glaze' &&
+      !player.deck.some((c) => c.seal === 'glaze')
+    ) {
+      prerequisiteNote = '前置提示：当前牌组 0 张琉璃牌，买后需在中栏封「琉璃」蜡封才会触发';
+    }
+  }
+  const finalDetailNote =
+    prerequisiteNote !== null
+      ? detailNote !== null
+        ? `${detailNote} ｜ ${prerequisiteNote}`
+        : prerequisiteNote
+      : detailNote;
 
   return {
     wickId: item.wickId,
@@ -766,7 +799,7 @@ export function previewWickPurchaseResonance(
     instantDiscountNote,
     badgeLabel,
     summaryText,
-    detailNote,
+    detailNote: finalDetailNote,
     conflictWarning,
     conflictBadgeLabel,
     canEquip,
@@ -891,7 +924,11 @@ export function buildShopShelfViewModels(
     let synergyTag: string | undefined;
     let synergyMatched: boolean | undefined;
     let hasConflict: boolean | undefined;
+    let fitReason: string | undefined;
     let ownedBadge: string | undefined;
+
+    const formatSectListCn = (sects: readonly SectType[]): string =>
+      sects.map((s) => SECTS[s].name).join('/');
 
     if (item.sold) {
       disabledReason = '已售罄';
@@ -916,9 +953,21 @@ export function buildShopShelfViewModels(
         subtitle = `T${item.tier} 兵刃 · ${tierSummary.damage} 伤 · ${tierSummary.cooldownSec}s`;
         mergePreviewTier = !item.sold && preview.isMerge ? preview.resultingTier : null;
         synergyTag = item.roleTag ?? spec.roleTag;
+        const matchedWeaponSects =
+          spec.affinitySects?.filter((s) => equippedSects.has(s)) ?? [];
         synergyMatched =
-          !item.sold &&
-          (preview.isMerge || Boolean(spec.affinitySects?.some((s) => equippedSects.has(s))));
+          !item.sold && (preview.isMerge || matchedWeaponSects.length > 0);
+        if (!item.sold) {
+          if (preview.isMerge) {
+            fitReason = `可与现有「${spec.name}」合成升至 T${preview.resultingTier}`;
+          } else if (matchedWeaponSects.length > 0) {
+            fitReason = `契合当前${formatSectListCn(matchedWeaponSects)}构筑节奏`;
+          } else if (spec.affinitySects && spec.affinitySects.length > 0 && player.wicks.length > 0) {
+            fitReason = `偏向${formatSectListCn(spec.affinitySects)}节奏，也可按需补自动火力`;
+          } else {
+            fitReason = `${spec.roleTag}：自动攻击稳定补输出`;
+          }
+        }
         ownedBadge = item.tierPerk ?? tierSummary.perk;
 
         if (!disabledReason && preview.blockReason) {
@@ -946,6 +995,14 @@ export function buildShopShelfViewModels(
           item.synergyTag ?? (wickDef ? deriveWickSynergyTag(wickDef) : undefined);
         const alreadyEquipped = preview.blockReason === '已装备同名灯芯';
         const wickConflict = !item.sold && !alreadyEquipped && preview.conflictWarning !== null;
+        const missingSealPrereq =
+          !item.sold && !alreadyEquipped && !wickConflict
+            ? item.wickId === 'wick_scorch_seal' && !player.deck.some((c) => c.seal === 'cinnabar')
+              ? '当前牌组 0 张朱砂牌，买后需在中栏封「朱砂」蜡封才会触发'
+              : item.wickId === 'wick_celadon_glaze' && !player.deck.some((c) => c.seal === 'glaze')
+                ? '当前牌组 0 张琉璃牌，买后需在中栏封「琉璃」蜡封才会触发'
+                : null
+            : null;
         hasConflict = wickConflict;
         synergyTag =
           item.sold || alreadyEquipped
@@ -959,6 +1016,32 @@ export function buildShopShelfViewModels(
             preview.sectDeltas.some((d) => d.beforeCount > 0) ||
             preview.instantDiscountNote !== null ||
             item.wickId === 'wick_night_peddler');
+        if (!item.sold && !alreadyEquipped) {
+          if (wickConflict && preview.conflictWarning) {
+            fitReason = preview.conflictWarning;
+          } else if (missingSealPrereq) {
+            fitReason = missingSealPrereq;
+          } else if (preview.unlockedTiers.length > 0) {
+            fitReason = `购入即激活「${preview.unlockedTiers.map((u) => u.label).join(' + ')}」门派共鸣`;
+          } else if (preview.instantDiscountNote) {
+            fitReason = preview.instantDiscountNote;
+          } else {
+            const matchedDeltas = preview.sectDeltas.filter((d) => d.beforeCount > 0);
+            if (matchedDeltas.length > 0) {
+              fitReason = `推进现有${matchedDeltas.map((d) => `${d.sectName}(${d.beforeCount}→${d.afterCount})`).join('、')}共鸣进度`;
+            } else if (player.wicks.length > 0) {
+              const wickSects: SectType[] = item.secondarySect
+                ? [item.sect, item.secondarySect]
+                : [item.sect];
+              fitReason =
+                item.sect === 'misc' && !item.secondarySect
+                  ? '通用杂家灯芯，不挑元素，可补功能或凑 2/3 杂共鸣'
+                  : `属${formatSectListCn(wickSects)}，与当前已装门派不同色（可双修或留墨刷新）`;
+            } else {
+              fitReason = `可作本局${SECTS[item.sect].name}起手核心，后续同门派可凑 2/3/5 共鸣`;
+            }
+          }
+        }
         ownedBadge = preview.phaseLabels[0];
 
         if (!disabledReason && preview.blockReason) {
@@ -981,9 +1064,18 @@ export function buildShopShelfViewModels(
             ? `${RARITY_CN[item.rarity]} · 唯一器物`
             : `${RARITY_CN[item.rarity]}器物`;
         synergyTag = item.synergyTag ?? itemDef?.synergyTag;
-        synergyMatched = Boolean(
-          itemDef?.affinitySects && itemDef.affinitySects.some((sect) => equippedSects.has(sect)),
-        );
+        const matchedItemSects =
+          itemDef?.affinitySects?.filter((sect) => equippedSects.has(sect)) ?? [];
+        synergyMatched = matchedItemSects.length > 0;
+        if (!item.sold) {
+          if (matchedItemSects.length > 0) {
+            fitReason = `契合当前${formatSectListCn(matchedItemSects)}构筑需求`;
+          } else if (itemDef?.affinitySects && itemDef.affinitySects.length > 0 && player.wicks.length > 0) {
+            fitReason = `偏配${formatSectListCn(itemDef.affinitySects)}，也可按面板缺口补属性`;
+          } else {
+            fitReason = '通用属性器物，悬停可对比右侧 13 项属性变化';
+          }
+        }
         ownedBadge = formatOwnedBadge(ownedCount, effectiveMaxOwned);
 
         if (itemDef) {
@@ -1011,12 +1103,25 @@ export function buildShopShelfViewModels(
         accentColor = CARD_PACK_RARITY_ACCENT[packRarity];
         subtitle = `${RARITY_CN[packRarity]} · ${item.offerCount} 选 ${item.pickCount}${guaranteedSeal ? '（全封蜡）' : ''}`;
         synergyTag = item.synergyTag ?? packDef?.synergyTag;
-        synergyMatched = Boolean(
-          affinitySects &&
+        const matchedPackSects =
+          affinitySects && affinitySects.length >= 1 && affinitySects.length <= 4
+            ? affinitySects.filter((sect) => equippedSects.has(sect))
+            : [];
+        synergyMatched = matchedPackSects.length > 0;
+        if (!item.sold) {
+          if (matchedPackSects.length > 0) {
+            fitReason = `偏出${formatSectListCn(matchedPackSects)}构筑所需符牌，打开后逐张标明配适理由`;
+          } else if (
+            affinitySects &&
             affinitySects.length >= 1 &&
             affinitySects.length <= 4 &&
-            affinitySects.some((sect) => equippedSects.has(sect)),
-        );
+            player.wicks.length > 0
+          ) {
+            fitReason = `偏出${formatSectListCn(affinitySects)}符牌，与当前门派不同色（怕稀释牌组可跳过）`;
+          } else {
+            fitReason = '开包后逐张标出构筑配适度与库内张数，不合适可跳过保精简';
+          }
+        }
         if (!disabledReason && player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
           disabledReason = `牌组已达上限 (${player.deck.length}/${DECK_SERVICE_PRICING.maxDeckSize})`;
         }
@@ -1041,12 +1146,34 @@ export function buildShopShelfViewModels(
         accentColor = MANUAL_PACK_RARITY_ACCENT[packRarity];
         subtitle = `${RARITY_CN[packRarity]} · ${offerCount} 选 ${pickCount}${levelsPerPick > 1 ? ` · 每本 +${levelsPerPick} 级` : ' · +1 级'}`;
         synergyTag = item.synergyTag ?? packDef?.synergyTag;
-        if (affinitySects && affinitySects.length >= 1 && affinitySects.length <= 4) {
-          synergyMatched = affinitySects.some((sect) => equippedSects.has(sect));
+        const matchedManualSects =
+          affinitySects && affinitySects.length >= 1 && affinitySects.length <= 4
+            ? affinitySects.filter((sect) => equippedSects.has(sect))
+            : [];
+        if (matchedManualSects.length > 0) {
+          synergyMatched = true;
+          if (!item.sold) {
+            fitReason = `含当前${formatSectListCn(matchedManualSects)}主力牌型诀谱，永久拉高牌型基分`;
+          }
         } else if (packKind === 'sect_codex') {
           synergyMatched = player.wicks.length >= 1;
+          if (!item.sold) {
+            fitReason =
+              player.wicks.length >= 1
+                ? '按当前已装门派定向出卷，直升主力牌型等级'
+                : '装上门派灯芯后可定向出对应主力牌型诀谱';
+          }
         } else {
           synergyMatched = false;
+          if (!item.sold) {
+            fitReason =
+              affinitySects &&
+              affinitySects.length >= 1 &&
+              affinitySects.length <= 4 &&
+              player.wicks.length > 0
+                ? `偏重${formatSectListCn(affinitySects)}牌型，打开后可对照牌库适性再选`
+                : '打开后逐张标出当前构筑主力牌型与真实基础分跃迁';
+          }
         }
         break;
       }
@@ -1069,6 +1196,7 @@ export function buildShopShelfViewModels(
       ...(synergyTag !== undefined ? { synergyTag } : {}),
       ...(synergyMatched !== undefined ? { synergyMatched } : {}),
       ...(hasConflict ? { hasConflict: true } : {}),
+      ...(fitReason !== undefined ? { fitReason } : {}),
       ...(ownedBadge !== undefined ? { ownedBadge } : {}),
     };
   });
@@ -4181,6 +4309,8 @@ export function previewWickSellImpact(
   };
 }
 
+export type CardPackFitTone = 'fit' | 'neutral' | 'caution';
+
 export interface CardPackChoiceViewModel {
   readonly choiceIndex: number;
   readonly card: Card;
@@ -4191,6 +4321,12 @@ export interface CardPackChoiceViewModel {
   readonly disabledReason: string | null;
   readonly isBuildFit: boolean;
   readonly fitBadge: string | null;
+  /** 面向新玩家的 3 态配适分级：契合 / 中性 / 稀释或互斥预警 */
+  readonly fitTone: CardPackFitTone;
+  /** 不配或互斥时的短预警徽标（如「⚠ 互斥·墨封失效」「⚠ 非主力色」），无预警时为 null */
+  readonly cautionBadge: string | null;
+  /** 1 句白话中文说明：为什么这张牌配/不配当前构筑（或可跳过保持牌组精简） */
+  readonly fitReason: string;
   readonly deckCountText: string;
 }
 
@@ -4200,10 +4336,20 @@ export interface CardPackModalViewModel {
   readonly choices: readonly CardPackChoiceViewModel[];
 }
 
+const WALKER_BUILD_ELEMENT_HINT: Readonly<
+  Partial<Record<ShopPlayerSnapshot['walkerId'], { readonly element: ElementType; readonly reason: string }>>
+> = {
+  book_burner: { element: 'ember', reason: '契合「焚书生」烬牌筹码翻倍' },
+  frost_wanderer: { element: 'frost', reason: '契合「寒江客」开局赠霜与霜控体系' },
+  thunder_disciple: { element: 'thunder', reason: '契合「雷公徒」雷连锁 +2 跳' },
+  faceless_actor: { element: 'shadow', reason: '契合「无面伶」影牌摸牌权重 ×2' },
+};
+
 /**
  * 构建符牌包（3 选 1 / 4 选 2）弹窗的构筑向选牌导引（纯函数，零改 shopEngine）：
  * - 弹窗深色遮罩遮住中栏牌组时，顶部直出当前牌组总张数与四元素占比 + 构筑短标；
- * - 逐张符牌标出构筑契合理由（并蒂补缺 / 同素提纯 / 顺子补缺连号 / 影门三条或1–3点暗针 / 伴弃与蜡封联动），
+ * - 逐张符牌给出 3 态分级（`fit` / `neutral` / `caution`）、徽标与 1 句白话理由（并蒂补缺 / 同素提纯 /
+ *   顺子补缺连号 / 影门三条或1–3点暗针 / 逆纸单点 / 红莲叠层 / 行者本命色 / 蜡封直连 / 异色稀释与泼墨墨封互斥提醒），
  *   严守「泼墨全收不推墨封」与「6 张同名上限 / 52 张总牌上限」禁选防呆。
  */
 export function buildCardPackChoicesViewModel(
@@ -4250,6 +4396,8 @@ export function buildCardPackChoicesViewModel(
   const hasCeladon = wickIdSet.has('wick_celadon_glaze');
   const hasScorch = wickIdSet.has('wick_scorch_seal');
   const prefersSmallRanks = wickIdSet.has('wick_ghost_needle');
+  const hasReversePaper = wickIdSet.has('wick_reverse_paper');
+  const hasCrimsonLotus = wickIdSet.has('wick_crimson_lotus');
 
   const isFusion = Boolean(profile?.requiresFusion);
   const isFlush = !isFusion && Boolean(profile?.targetHandTypes.includes('flush'));
@@ -4270,22 +4418,69 @@ export function buildCardPackChoicesViewModel(
   const isCompanion =
     !isFusion && !isFlush && !isStraight && !isRankFocus && Boolean(profile?.prefersCompanionDiscard);
 
-  const fusionPair = isFusion
-    ? resolveFusionBuildElements(player.wicks, wickCatalog, elementCounts)
+  const sectCounts = countEquippedSects(player.wicks, wickCatalog);
+  const explicitFusionElements = new Set<ElementType>();
+  for (let i = 0; i < player.wicks.length; i++) {
+    const w = player.wicks[i]!;
+    const def = wickCatalog[w.id];
+    const rules = def?.scoringRules;
+    if (rules) {
+      for (let r = 0; r < rules.length; r++) {
+        const fts = rules[r]!.condition?.fusionTypes;
+        if (!fts) continue;
+        for (let f = 0; f < fts.length; f++) {
+          const pair = FUSION_META[fts[f]!]?.elements;
+          if (pair) {
+            explicitFusionElements.add(pair[0]);
+            explicitFusionElements.add(pair[1]);
+          }
+        }
+      }
+    }
+    const s1 = w.sect ?? def?.sect;
+    const s2 = w.secondarySect ?? def?.secondarySect;
+    if (s1 && s1 !== 'misc' && s2 && s2 !== 'misc' && s1 !== s2) {
+      explicitFusionElements.add(s1);
+      explicitFusionElements.add(s2);
+    }
+  }
+  const equippedElementSects = ELEMENTS.filter((el) => sectCounts[el] > 0);
+  // 严格限定的融合元素集合：仅当显式并蒂/融合绑定覆盖 2–3 色，或已装元素门派恰好锁定 2 色时启用稀释预警；
+  // 纯双引 / 2杂等泛融合构筑（可任意双色融合）或 4 色全包双并蒂绝不误报「非融合色」
+  const strictFusionElements: readonly ElementType[] | null =
+    explicitFusionElements.size >= 2 && explicitFusionElements.size < 4
+      ? ELEMENTS.filter((el) => explicitFusionElements.has(el))
+      : explicitFusionElements.size === 0 && equippedElementSects.length === 2
+        ? equippedElementSects
+        : null;
+  const fusionTargetElements: readonly ElementType[] | null = isFusion
+    ? explicitFusionElements.size >= 2
+      ? ELEMENTS.filter((el) => explicitFusionElements.has(el))
+      : resolveFusionBuildElements(player.wicks, wickCatalog, elementCounts)
     : null;
   const flushEl = isFlush
     ? resolveFlushBuildElement(player.wicks, wickCatalog, elementCounts)
     : null;
   const dominantBuildElement: ElementType | null = (() => {
     if (player.wicks.length === 0) return null;
-    const sectCounts = countEquippedSects(player.wicks, wickCatalog);
     let best: ElementType | null = null;
     let bestCnt = 0;
-    for (let i = 0; i < ELEMENTS.length; i++) {
-      const el = ELEMENTS[i]!;
-      if (sectCounts[el] > bestCnt) {
-        bestCnt = sectCounts[el];
-        best = el;
+    const seen = new Set<ElementType>();
+    for (let i = 0; i < player.wicks.length; i++) {
+      const w = player.wicks[i]!;
+      const def = wickCatalog[w.id];
+      const candidates: (SectType | undefined)[] = [
+        w.sect ?? def?.sect,
+        w.secondarySect ?? def?.secondarySect,
+      ];
+      for (let c = 0; c < candidates.length; c++) {
+        const sect = candidates[c];
+        if (!sect || sect === 'misc' || seen.has(sect)) continue;
+        seen.add(sect);
+        if (sectCounts[sect] > bestCnt) {
+          bestCnt = sectCounts[sect];
+          best = sect;
+        }
       }
     }
     return bestCnt > 0 ? best : null;
@@ -4303,10 +4498,11 @@ export function buildCardPackChoicesViewModel(
         : null;
 
     const elName = ELEMENT_META[card.element].name;
+    const elCount = elementCounts[card.element];
     const deckCountText =
       isStraight || isRankFocus
         ? `库内 ${sameCopyCount}/${maxSameCopies} · ${card.rank}点共 ${sameRankCount} 张`
-        : `库内 ${sameCopyCount}/${maxSameCopies} · ${elName} ${elementCounts[card.element]} 张`;
+        : `库内 ${sameCopyCount}/${maxSameCopies} · ${elName} ${elCount} 张`;
 
     if (!canPick) {
       return {
@@ -4319,82 +4515,183 @@ export function buildCardPackChoicesViewModel(
         disabledReason,
         isBuildFit: false,
         fitBadge: null,
+        fitTone: 'neutral',
+        cautionBadge: null,
+        fitReason: disabledReason ?? '暂不可选',
         deckCountText,
       };
     }
 
     let isBuildFit = false;
     let fitBadge: string | null = null;
+    let fitTone: CardPackFitTone = 'neutral';
+    let cautionBadge: string | null = null;
+    let fitReason = '';
 
-    if (isFusion && fusionPair) {
-      const [e1, e2] = fusionPair;
-      const scarceEl: ElementType = elementCounts[e1] <= elementCounts[e2] ? e1 : e2;
-      if (card.element === e1 || card.element === e2) {
+    // 0. 强机制互斥先判（泼墨全收装在身上时，主动出牌墨封伴弃失效，显式给出警示而非空白）
+    if (hasAllInInk && card.seal === 'ink_seal') {
+      fitTone = 'caution';
+      cautionBadge = '⚠ 互斥·墨封失效';
+      fitReason = '已装「泼墨全收」，主动出牌不触发伴弃墨爆';
+    } else if (isFusion && fusionTargetElements && fusionTargetElements.length > 0) {
+      if (fusionTargetElements.includes(card.element)) {
+        let minElCount = Number.POSITIVE_INFINITY;
+        let maxElCount = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < fusionTargetElements.length; i++) {
+          const cnt = elementCounts[fusionTargetElements[i]!];
+          if (cnt < minElCount) minElCount = cnt;
+          if (cnt > maxElCount) maxElCount = cnt;
+        }
+        const isScarce = minElCount < maxElCount && elCount === minElCount;
         isBuildFit = true;
-        fitBadge =
-          elementCounts[e1] !== elementCounts[e2] && card.element === scarceEl
-            ? `✦ 补缺 · ${elName}牌`
-            : `✦ 契合 · ${elName}牌`;
+        fitTone = 'fit';
+        fitBadge = isScarce ? `✦ 补缺 · ${elName}牌` : `✦ 契合 · ${elName}牌`;
+        const fusionLabel = fusionTargetElements.map((e) => ELEMENT_META[e].name).join('+');
+        fitReason = isScarce
+          ? `补齐融合偏少色（${elName} ${elCount}→${elCount + 1} 张）`
+          : `契合${fusionLabel}融合（${elName} ${elCount}→${elCount + 1} 张）`;
       }
     } else if (isFlush && flushEl) {
       if (card.element === flushEl) {
         isBuildFit = true;
-        fitBadge =
-          card.seal !== 'none' && !(hasAllInInk && card.seal === 'ink_seal')
-            ? `✦ 契合 · ${elName}+蜡封`
-            : `✦ 契合 · ${elName}牌`;
+        fitTone = 'fit';
+        const hasUsefulSeal = card.seal !== 'none' && !(hasAllInInk && card.seal === 'ink_seal');
+        fitBadge = hasUsefulSeal ? `✦ 契合 · ${elName}+蜡封` : `✦ 契合 · ${elName}牌`;
+        fitReason = hasUsefulSeal
+          ? `补强${elName}同素浓度（${elCount}→${elCount + 1} 张）并带${WAX_SEALS[card.seal as ActiveWaxSeal].name}`
+          : `补强${elName}同素浓度（${elCount}→${elCount + 1} 张）`;
       }
     } else if (isStraight) {
       const isScarceRank =
         card.rank <= maxDeckRank && (sameRankCount <= 2 || maxRankCount - sameRankCount >= 2);
       if (isScarceRank && card.rank >= 2 && card.rank <= maxDeckRank - 1) {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = `✦ 补缺 · ${card.rank}点连号`;
+        fitReason = `填补顺子薄弱 ${card.rank} 点（${sameRankCount}→${sameRankCount + 1} 张）`;
       } else if (dominantBuildElement && card.element === dominantBuildElement) {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = `✦ 契合 · ${elName}牌`;
+        fitReason = `同属主力${elName}门派，更易凑顺子与共鸣`;
       }
     } else if (isRankFocus) {
       if (prefersSmallRanks && card.rank <= 3) {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 1–3点暗针';
+        fitReason = '触发「暗针」1–3 点成牌 +3 倍';
       } else if (maxRankCount >= 5 && sameRankCount >= maxRankCount - 1 && sameRankCount >= 5) {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = `✦ 契合 · 聚${card.rank}点`;
+        fitReason = `继续堆厚主点 ${card.rank} 点（${sameRankCount}→${sameRankCount + 1} 张）`;
       } else if (dominantBuildElement && card.element === dominantBuildElement) {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = `✦ 契合 · ${elName}牌`;
+        fitReason = `同属主力${elName}门派，兼顾门派共鸣`;
       }
     } else if (isCompanion) {
       const highRankThreshold = Math.max(7, maxDeckRank - 2);
       if (hasAllInInk) {
         if (card.seal === 'cinnabar' || card.seal === 'glaze' || card.seal === 'gold_wax') {
           isBuildFit = true;
+          fitTone = 'fit';
           fitBadge = `✦ 契合 · ${WAX_SEALS[card.seal].name}`;
+          fitReason = `全牌计分必吃「${WAX_SEALS[card.seal].name}」稳定触发`;
         } else if (card.seal !== 'ink_seal' && card.rank >= highRankThreshold) {
           isBuildFit = true;
+          fitTone = 'fit';
           fitBadge = '✦ 契合 · 高点全收';
+          fitReason = `${card.rank} 点高筹码，全牌计分吃满点数`;
         }
       } else if (card.seal === 'ink_seal') {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 墨封伴弃';
+        fitReason = '伴随弃置触发墨爆 +35 筹与补摸 1 牌';
       } else if (card.element === 'ember') {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 烬牌';
+        fitReason = `契合烬门体系（烬 ${elCount}→${elCount + 1} 张）`;
       }
     }
 
-    // 专属蜡封灯芯兜底直连（严守泼墨全收不推墨封）
-    if (!isBuildFit) {
+    // 专属蜡封与特化灯芯兜底直连（严守泼墨全收不推墨封）
+    if (!isBuildFit && cautionBadge === null) {
       if (hasScorch && card.seal === 'cinnabar') {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 烙印朱砂';
+        fitReason = '触发「烙印」朱砂成牌额外重触发 1 次';
       } else if (hasCeladon && card.seal === 'glaze') {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 青瓷琉璃';
+        fitReason = '触发「青瓷脆」琉璃成牌 ×1.15 与碎牌返墨';
       } else if (hasAshKiln && !hasAllInInk && card.seal === 'ink_seal') {
         isBuildFit = true;
+        fitTone = 'fit';
         fitBadge = '✦ 契合 · 燃灰墨封';
+        fitReason = '配合「燃灰窑」伴弃触发墨爆补牌';
+      } else if (hasCrimsonLotus && card.element === 'ember' && !(hasAllInInk && card.seal === 'ink_seal')) {
+        isBuildFit = true;
+        fitTone = 'fit';
+        fitBadge = '✦ 契合 · 红莲叠层';
+        fitReason = '含烬施放可叠「红莲灯芯」永久倍率';
+      } else if (hasReversePaper && card.rank % 2 === 1 && !(hasAllInInk && card.seal === 'ink_seal')) {
+        isBuildFit = true;
+        fitTone = 'fit';
+        fitBadge = '✦ 契合 · 逆纸单点';
+        fitReason = '触发「逆纸」单数成牌 +1 倍';
+      } else if (prefersSmallRanks && card.rank <= 3 && !(hasAllInInk && card.seal === 'ink_seal')) {
+        isBuildFit = true;
+        fitTone = 'fit';
+        fitBadge = '✦ 契合 · 1–3点暗针';
+        fitReason = '触发「暗针」1–3 点成牌 +3 倍';
+      }
+    }
+
+    // 无灯芯早期回退：按行者本命元素或自带高价值蜡封给出温和指引（仅设 fitTone/fitBadge/fitReason，保留 isBuildFit=false 表示尚未定型灯芯构筑）
+    if (!isBuildFit && cautionBadge === null && profile === null) {
+      const walkerHint = WALKER_BUILD_ELEMENT_HINT[player.walkerId];
+      if (walkerHint && card.element === walkerHint.element) {
+        fitTone = 'fit';
+        fitBadge = `✦ 行者 · ${elName}牌`;
+        fitReason = walkerHint.reason;
+      } else if (card.seal !== 'none') {
+        fitTone = 'fit';
+        fitBadge = `✦ 带蜡封 · ${WAX_SEALS[card.seal].name}`;
+        fitReason = `自带「${WAX_SEALS[card.seal].name}」即插即用，不挑门派`;
+      }
+    }
+
+    // 未命中的异色/偏牌：仅当构筑存在严格主力色且该牌不属于任何已装元素门派时，提示「非主力色/非融合色」
+    if (!isBuildFit && fitTone !== 'fit' && cautionBadge === null) {
+      if (isFlush && flushEl && card.element !== flushEl && sectCounts[card.element] === 0) {
+        fitTone = 'caution';
+        cautionBadge = '⚠ 非主力色';
+        fitReason = `非${ELEMENT_META[flushEl].name}主力色，入库会稀释摸牌，可跳过`;
+      } else if (
+        isFusion &&
+        strictFusionElements !== null &&
+        !strictFusionElements.includes(card.element)
+      ) {
+        fitTone = 'caution';
+        cautionBadge = '⚠ 非融合色';
+        const fusionList = strictFusionElements.map((e) => ELEMENT_META[e].name).join('/');
+        fitReason = `非${fusionList}融合色，怕稀释可跳过`;
+      } else if (card.seal !== 'none') {
+        fitTone = 'neutral';
+        fitReason = `非主力路线，但自带「${WAX_SEALS[card.seal].name}」可酌情拿`;
+      } else if (profile !== null) {
+        fitTone = 'neutral';
+        fitReason = '非当前核心路线，不想拉厚牌组可点跳过';
+      } else {
+        fitTone = 'neutral';
+        fitReason = '暂无门派构筑，可按手感入库或跳过保精简';
       }
     }
 
@@ -4408,6 +4705,9 @@ export function buildCardPackChoicesViewModel(
       disabledReason,
       isBuildFit,
       fitBadge,
+      fitTone,
+      cautionBadge,
+      fitReason,
       deckCountText,
     };
   });

@@ -1216,7 +1216,11 @@ export class ShopUI {
       topRow.append(nameWrap, createEl(doc, 'span', 'iw-shelf-cat', vm.categoryLabel));
       body.appendChild(topRow);
 
-      body.appendChild(createEl(doc, 'div', 'iw-shelf-sub', vm.subtitle));
+      const subtitleEl = createEl(doc, 'div', 'iw-shelf-sub', vm.subtitle);
+      if (vm.fitReason) {
+        subtitleEl.title = vm.fitReason;
+      }
+      body.appendChild(subtitleEl);
 
       const showMergeBadge = vm.mergePreviewTier !== null && !item.sold;
       if (guideBadge || vm.synergyTag || vm.ownedBadge || showMergeBadge) {
@@ -1243,7 +1247,9 @@ export class ShopUI {
             tagClass,
             isConflict ? `⚠ ${vm.synergyTag}` : matched ? `✦ ${vm.synergyTag}` : vm.synergyTag,
           );
-          if (isConflict) {
+          if (vm.fitReason) {
+            tagEl.title = vm.fitReason;
+          } else if (isConflict) {
             tagEl.title = '与当前已装灯芯或牌组存在机制互斥（悬停看详情）';
           } else if (matched) {
             tagEl.title =
@@ -2352,7 +2358,7 @@ export class ShopUI {
     if (pendingCard) {
       const packVm = buildCardPackChoicesViewModel(pendingCard, player, WICKS_BY_ID);
       const anyTopTag = packVm.choices.some(
-        (c) => c.fitBadge !== null || c.disabledReason !== null,
+        (c) => c.fitBadge !== null || c.cautionBadge !== null || c.disabledReason !== null,
       );
 
       const modal = createEl(doc, 'div', 'iw-pack-modal');
@@ -2402,7 +2408,8 @@ export class ShopUI {
         const elMeta = ELEMENT_META[card.element];
         const cardClass = [
           'iw-card',
-          choice.isBuildFit ? 'is-pack-fit' : '',
+          choice.isBuildFit || choice.fitTone === 'fit' ? 'is-pack-fit' : '',
+          choice.canPick && choice.fitTone === 'caution' ? 'is-pack-caution' : '',
           !choice.canPick ? 'is-pack-disabled' : '',
         ]
           .filter(Boolean)
@@ -2411,9 +2418,7 @@ export class ShopUI {
         cardBtn.style.setProperty('--card-accent', elMeta.primaryColor);
         cardBtn.style.width = '96px';
         cardBtn.style.height = '136px';
-        if (choice.disabledReason) {
-          cardBtn.title = choice.disabledReason;
-        }
+        cardBtn.title = choice.disabledReason ?? choice.fitReason;
 
         const ribbon = createEl(doc, 'div', 'iw-card-ribbon');
 
@@ -2456,7 +2461,13 @@ export class ShopUI {
         if (anyTopTag) {
           const topSlot = createEl(doc, 'div', 'iw-pack-fit-slot');
           if (choice.fitBadge) {
-            topSlot.appendChild(createEl(doc, 'span', 'iw-pack-fit-badge', choice.fitBadge));
+            const fitBadgeEl = createEl(doc, 'span', 'iw-pack-fit-badge', choice.fitBadge);
+            fitBadgeEl.title = choice.fitReason;
+            topSlot.appendChild(fitBadgeEl);
+          } else if (choice.cautionBadge) {
+            const cautionBadgeEl = createEl(doc, 'span', 'iw-pack-caution-badge', choice.cautionBadge);
+            cautionBadgeEl.title = choice.fitReason;
+            topSlot.appendChild(cautionBadgeEl);
           } else if (choice.disabledReason) {
             topSlot.appendChild(createEl(doc, 'span', 'iw-pack-cap-badge', choice.disabledReason));
           }
@@ -2471,6 +2482,21 @@ export class ShopUI {
             choice.deckCountText,
           ),
         );
+        if (choice.canPick && choice.fitReason) {
+          const reasonClass = [
+            'iw-pack-fit-reason',
+            choice.fitTone === 'fit'
+              ? 'is-fit'
+              : choice.fitTone === 'caution'
+                ? 'is-caution'
+                : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const reasonEl = createEl(doc, 'div', reasonClass, choice.fitReason);
+          reasonEl.title = choice.fitReason;
+          colWrap.appendChild(reasonEl);
+        }
         if (card.seal !== 'none') {
           const sealMeta = WAX_SEALS[card.seal];
           const sealDesc = createEl(

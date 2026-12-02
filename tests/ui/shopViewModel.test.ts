@@ -7698,4 +7698,366 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       ui.destroy();
     }
   });
+
+  it('新玩家构筑选卡配适度升级：符牌包 3 态分级（契合/中性/稀释互斥）与白话理由、行者/灯芯直连、空壳灯满槽与零蜡封灯芯防踩坑', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer');
+
+    // 1. 符牌包 3 态配适：纯霜同素构筑下，霜牌=fit+浓度说明，异色烬牌=caution+非主力色+可跳过
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const frostChoices = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'nf_f7', element: 'frost', rank: 7, seal: 'gold_wax' },
+          { id: 'nf_e4', element: 'ember', rank: 4, seal: 'none' },
+        ],
+      },
+      frostPlayer,
+    );
+    expect(frostChoices.choices[0]).toMatchObject({
+      isBuildFit: true,
+      fitTone: 'fit',
+      cautionBadge: null,
+    });
+    expect(frostChoices.choices[0]!.fitReason).toContain('10→11');
+    expect(frostChoices.choices[1]).toMatchObject({
+      isBuildFit: false,
+      fitTone: 'caution',
+      cautionBadge: '⚠ 非主力色',
+    });
+    expect(frostChoices.choices[1]!.fitReason).toContain('稀释');
+    expect(frostChoices.choices[1]!.fitReason).toContain('跳过');
+
+    // 2. 泼墨全收 + 墨封牌：显式给出「⚠ 互斥·墨封失效」而非空白占位
+    const allInChoices = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [{ id: 'nf_ink', element: 'ember', rank: 9, seal: 'ink_seal' }],
+      },
+      { ...basePlayer, wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }] },
+    );
+    expect(allInChoices.choices[0]).toMatchObject({
+      isBuildFit: false,
+      fitTone: 'caution',
+      cautionBadge: '⚠ 互斥·墨封失效',
+    });
+    expect(allInChoices.choices[0]!.fitReason).toContain('泼墨全收');
+
+    // 3. 逆纸单点 & 红莲烬牌直连 + 0 灯芯行者本命色/蜡封早期指引
+    const lotusReverseChoices = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'nf_e6', element: 'ember', rank: 6, seal: 'none' },
+          { id: 'nf_s5', element: 'shadow', rank: 5, seal: 'none' },
+        ],
+      },
+      {
+        ...basePlayer,
+        wicks: [
+          { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+          { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+          { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+        ],
+      },
+    );
+    expect(lotusReverseChoices.choices[0]!.fitBadge).toBe('✦ 契合 · 红莲叠层');
+    expect(lotusReverseChoices.choices[1]!.fitBadge).toBe('✦ 契合 · 逆纸单点');
+
+    const burnerStarterChoices = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'nf_b_e5', element: 'ember', rank: 5, seal: 'none' },
+          { id: 'nf_b_f5', element: 'frost', rank: 5, seal: 'cinnabar' },
+        ],
+      },
+      { ...createInitialShopPlayer('book_burner'), wicks: [] },
+    );
+    expect(burnerStarterChoices.choices[0]!.fitBadge).toBe('✦ 行者 · 烬牌');
+    expect(burnerStarterChoices.choices[0]!.fitReason).toContain('焚书生');
+    expect(burnerStarterChoices.choices[1]!.fitBadge).toBe('✦ 带蜡封 · 朱砂');
+    expect(burnerStarterChoices.choices[1]!.fitReason).toContain('即插即用');
+
+    // 3b. [designer P1-1 / P1-2 回归] 泛融合（纯双引）不误报「非融合色」；双并蒂（冰火盏+霜电铃）3色均契合、仅第4色影标「非融合色」；
+    //     混色同素（断桥雪+2影）不把已装2影主力色误标为「非主力色」
+    const twinChannelOnlyVm = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'tc_t6', element: 'thunder', rank: 6, seal: 'none' },
+          { id: 'tc_s6', element: 'shadow', rank: 6, seal: 'none' },
+        ],
+      },
+      { ...basePlayer, wicks: [{ id: 'wick_twin_channel', sect: 'misc', stacks: 0 }] },
+    );
+    expect(twinChannelOnlyVm.choices[0]!.cautionBadge).toBeNull();
+    expect(twinChannelOnlyVm.choices[1]!.cautionBadge).toBeNull();
+
+    const dualTwinVm = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'dt_t7', element: 'thunder', rank: 7, seal: 'none' },
+          { id: 'dt_s7', element: 'shadow', rank: 7, seal: 'none' },
+        ],
+      },
+      {
+        ...basePlayer,
+        wicks: [
+          { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+          { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+        ],
+      },
+    );
+    expect(dualTwinVm.choices[0]!.isBuildFit).toBe(true);
+    expect(dualTwinVm.choices[0]!.fitTone).toBe('fit');
+    expect(dualTwinVm.choices[1]!.cautionBadge).toBe('⚠ 非融合色');
+    expect(dualTwinVm.choices[1]!.fitReason).toContain('烬/霜/雷');
+
+    const mixedSnowShadowVm = buildCardPackChoicesViewModel(
+      {
+        sourceSlotIndex: 6,
+        remainingPicks: 1,
+        choices: [
+          { id: 'ms_s7', element: 'shadow', rank: 7, seal: 'none' },
+          { id: 'ms_e7', element: 'ember', rank: 7, seal: 'none' },
+        ],
+      },
+      {
+        ...basePlayer,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+          { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+        ],
+      },
+    );
+    expect(mixedSnowShadowVm.choices[0]!.cautionBadge).toBeNull();
+    expect(mixedSnowShadowVm.choices[1]!.cautionBadge).toBe('⚠ 非主力色');
+
+    // 4. 货架防踩坑：4/5 槽时买「空壳灯」亮满槽失效预警；0 朱砂/琉璃牌买「烙印/青瓷脆」给前置提示；全卡带 fitReason
+    const fourWickPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      inkDrops: 120,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const hollowPreview = previewWickPurchaseResonance(fourWickPlayer, {
+      wickId: 'wick_hollow_lantern',
+      sect: 'shadow',
+      name: '空壳灯',
+      isTwin: false,
+    });
+    expect(hollowPreview.conflictBadgeLabel).toBe('满槽将失效');
+    expect(hollowPreview.conflictWarning).toContain('空槽归零');
+
+    const scorchPreview = previewWickPurchaseResonance(basePlayer, {
+      wickId: 'wick_scorch_seal',
+      sect: 'ember',
+      name: '烙印',
+      isTwin: false,
+    });
+    expect(scorchPreview.conflictWarning).toBeNull();
+    expect(scorchPreview.detailNote).toContain('0 张朱砂牌');
+
+    const baseShop = openNightShop(4, fourWickPlayer, [], new SeededRng('shelf-fit-clarity'));
+    const customSlots: ShopState['slots'] = baseShop.slots.map((s, idx) =>
+      idx === 2
+        ? {
+            id: 'slot_hollow_test',
+            slotIndex: 2,
+            category: 'wick' as const,
+            wickId: 'wick_hollow_lantern',
+            name: '空壳灯',
+            sect: 'shadow' as const,
+            isTwin: false,
+            rarity: 'uncommon' as const,
+            price: 24,
+            basePrice: 24,
+            shortEffect: '每空1灯芯槽 +0.6×倍率',
+            sold: false,
+            locked: false,
+          }
+        : s,
+    );
+    const shelfVms = buildShopShelfViewModels(
+      { ...baseShop, slots: customSlots },
+      fourWickPlayer,
+    );
+    expect(shelfVms[2]!.hasConflict).toBe(true);
+    expect(shelfVms[2]!.synergyTag).toBe('满槽将失效');
+    expect(shelfVms[2]!.fitReason).toContain('空槽归零');
+    for (const vm of shelfVms) {
+      if (!vm.item.sold) {
+        expect(vm.fitReason && vm.fitReason.length > 0).toBe(true);
+      }
+    }
+
+    // 5. ShopUI DOM 渲染验证（契合 / 稀释预警徽标 + 白话理由 + 货架标签悬停提示）与 CSS §7 守卫
+    class FitDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: FitDomEl[] = [];
+      parent: FitDomEl | null = null;
+      ownerDocument: FitDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const has = set.has(c);
+          const next = force ?? !has;
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: FitDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: FitDomEl): FitDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: FitDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: FitDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {
+        // noop
+      }
+      findAll(pred: (el: FitDomEl) => boolean): FitDomEl[] {
+        const res: FitDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class FitDomDoc {
+      defaultView = null;
+      head: FitDomEl;
+      private byId = new Map<string, FitDomEl>();
+      constructor() {
+        this.head = new FitDomEl(this, 'head');
+      }
+      getElementById(id: string): FitDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): FitDomEl {
+        const el = new FitDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+    const fitDoc = new FitDomDoc();
+    const fitRoot = new FitDomEl(fitDoc, 'div');
+    const fitUi = new ShopUI();
+    fitUi.mount(fitRoot as unknown as HTMLElement);
+    try {
+      fitUi.update(
+        {
+          ...baseShop,
+          slots: customSlots,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            remainingPicks: 1,
+            choices: [
+              { id: 'dom_f7', element: 'frost', rank: 7, seal: 'gold_wax' },
+              { id: 'dom_e4', element: 'ember', rank: 4, seal: 'none' },
+            ],
+          },
+        },
+        frostPlayer,
+      );
+      const packModal = fitRoot.findAll((el) => el.classList.contains('iw-pack-modal'))[0]!;
+      expect(packModal.findAll((el) => el.classList.contains('iw-pack-fit-badge'))).toHaveLength(1);
+      const cautionBadges = packModal.findAll((el) => el.classList.contains('iw-pack-caution-badge'));
+      expect(cautionBadges).toHaveLength(1);
+      expect(cautionBadges[0]!.textContent).toBe('⚠ 非主力色');
+      expect(packModal.findAll((el) => el.classList.contains('is-pack-caution'))).toHaveLength(1);
+      const reasonEls = packModal.findAll((el) => el.classList.contains('iw-pack-fit-reason'));
+      expect(reasonEls).toHaveLength(2);
+      expect(reasonEls[0]!.textContent).toContain('10→11');
+      expect(reasonEls[1]!.textContent).toContain('稀释');
+      expect(packModal.allText()).not.toMatch(
+        /\b(ember|frost|thunder|shadow|gold_wax|glaze|cinnabar|ink_seal)\b/i,
+      );
+
+      const cssText = fitDoc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-pack-caution-badge\s*\{[^}]*\}/,
+        /\.iw-pack-fit-reason\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      fitUi.destroy();
+    }
+  });
 });
