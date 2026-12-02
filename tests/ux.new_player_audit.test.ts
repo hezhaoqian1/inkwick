@@ -19,6 +19,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
+import { formatNightBannerCopy } from '../src/render/nightBannerCopy';
 import {
   computeBuildPausePillTopPx,
   planOverlayRectMeasurements,
@@ -49,8 +50,12 @@ function createStubScene(width = 1280, height = 720) {
       lineBetween: 0,
       strokePath: 0,
     };
+    const roundedRects: Array<{ x: number; y: number; w: number; h: number; r: number }> = [];
+    const lines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     const g = {
       ops,
+      roundedRects,
+      lines,
       visible: true,
       depth: 0,
       scrollFactorX: 1,
@@ -63,6 +68,8 @@ function createStubScene(width = 1280, height = 720) {
         ops.fillTriangle = 0;
         ops.lineBetween = 0;
         ops.strokePath = 0;
+        roundedRects.length = 0;
+        lines.length = 0;
       },
       clear() { g.resetCounters(); return g; },
       setDepth(d: number) { g.depth = d; return g; },
@@ -78,14 +85,23 @@ function createStubScene(width = 1280, height = 720) {
       lineStyle() { return g; },
       fillRect() { return g; },
       strokeRect() { return g; },
-      fillRoundedRect() { ops.fillRoundedRect += 1; return g; },
+      fillRoundedRect(x = 0, y = 0, w = 0, h = 0, r = 0) {
+        ops.fillRoundedRect += 1;
+        roundedRects.push({ x, y, w, h, r });
+        return g;
+      },
       strokeRoundedRect() { return g; },
       fillCircle() { ops.fillCircle += 1; return g; },
       strokeCircle() { return g; },
       fillEllipse() { ops.fillEllipse += 1; return g; },
       strokeEllipse() { return g; },
       fillTriangle() { ops.fillTriangle += 1; return g; },
-      lineBetween() { ops.lineBetween += 1; return g; },
+      strokeTriangle() { return g; },
+      lineBetween(x1 = 0, y1 = 0, x2 = 0, y2 = 0) {
+        ops.lineBetween += 1;
+        lines.push({ x1, y1, x2, y2 });
+        return g;
+      },
       beginPath() { return g; },
       moveTo() { return g; },
       lineTo() { return g; },
@@ -98,9 +114,15 @@ function createStubScene(width = 1280, height = 720) {
     return g;
   };
 
-  const makeText = (_x: number, _y: number, initialText: string) => {
+  const makeText = (
+    _x: number,
+    _y: number,
+    initialText: string,
+    style?: Record<string, unknown>,
+  ) => {
     const t = {
       text: initialText,
+      style: style ?? {},
       visible: true,
       depth: 0,
       scrollFactorX: 1,
@@ -112,7 +134,12 @@ function createStubScene(width = 1280, height = 720) {
       alpha: 1,
       width: 40,
       height: 16,
-      setText(next: string) { t.text = next; return t; },
+      setTextCount: 0,
+      setText(next: string) {
+        t.text = next;
+        t.setTextCount += 1;
+        return t;
+      },
       setColor() { return t; },
       setOrigin() { return t; },
       setDepth(d: number) { t.depth = d; return t; },
@@ -209,7 +236,8 @@ function createStubScene(width = 1280, height = 720) {
     add: {
       rectangle: (x: number, y: number) => makeImage(x, y, 'rect'),
       graphics: () => makeGraphics(),
-      text: (x: number, y: number, txt: string) => makeText(x, y, txt),
+      text: (x: number, y: number, txt: string, style?: Record<string, unknown>) =>
+        makeText(x, y, txt, style),
       image: (x: number, y: number, k: string) => makeImage(x, y, k),
       tileSprite: (x: number, y: number, _w: number, _h: number, k: string) => makeImage(x, y, k),
       container: () => makeContainer(),
@@ -738,5 +766,602 @@ describe('New-Player UX Audit — Fix #2: In-Combat [Tab] Pause Pill Wick & Boss
       clearCachedDock: false,
       measureWick: false,
     });
+  });
+});
+
+describe('New-Player UX Audit — Fix #3: Milestone Night Banners, Depth Elevation & High-Contrast Arena Callouts', () => {
+  it('upgrades N5/N8/N9/N10/N11/N12/N13/N16/N18 banner copy with pure Chinese mechanism hints while preserving N1/2/3/7/14/20 verbatim', () => {
+    // 1) All 20 nights strictly pure Chinese (zero ASCII letters)
+    for (let night = 1; night <= 20; night++) {
+      const copy = formatNightBannerCopy(night);
+      expect(copy.title.length).toBeGreaterThan(0);
+      expect(copy.subtitle.length).toBeGreaterThan(0);
+      expect(/[a-zA-Z]/.test(copy.title)).toBe(false);
+      expect(/[a-zA-Z]/.test(copy.subtitle)).toBe(false);
+    }
+
+    // 2) Preserved nights 1 / 2 / 3 / 7 / 14 / 20 exact title & subtitle
+    expect(formatNightBannerCopy(1)).toEqual({
+      title: '初夜 · 引灯试锋',
+      subtitle: '暖金引灯阵亮起时，站圈或近距出成牌可瞬点清场并获墨滴',
+      isBoss: false,
+      isNight1: true,
+    });
+    expect(formatNightBannerCopy(2)).toEqual({
+      title: '第二夜 · 纸鸢巡空',
+      subtitle: '过夜生命已回满 · 远程纸鸢与鸦阵渐至，巧用成牌范围清场',
+      isBoss: false,
+      isNight1: false,
+    });
+    expect(formatNightBannerCopy(3)).toEqual({
+      title: '第三夜 · 幽灯压境',
+      subtitle: '过夜生命已回满 · 提防爆燃灯鬼，凑齐门派共鸣稳步推进',
+      isBoss: false,
+      isNight1: false,
+    });
+    expect(formatNightBannerCopy(7)).toEqual({
+      title: '第七夜 · 纸面判官',
+      subtitle: '留心墨笔直斩与定罪红环，借走位破局',
+      isBoss: true,
+      isNight1: false,
+    });
+    expect(formatNightBannerCopy(14)).toEqual({
+      title: '第十四夜 · 千灯阁',
+      subtitle: '规避四象灯阵与燃灯灼域，稳守阵脚',
+      isBoss: true,
+      isNight1: false,
+    });
+    expect(formatNightBannerCopy(20)).toEqual({
+      title: '第二十夜 · 墨海之主',
+      subtitle: '三段墨潮合围庭院，破晓终战将启',
+      isBoss: true,
+      isNight1: false,
+    });
+
+    // 3) Milestone Ink Wellspring nights (5, 9, 12, 16, 18) — strictly accurate (no false heal claim!)
+    const n5 = formatNightBannerCopy(5);
+    expect(n5.title).toBe('第五夜 · 聚墨阵眼');
+    expect(n5.subtitle).toBe('中段松烟阵眼将启 · 入圈或近距出成牌点亮，爆墨清场补墨抽牌');
+    expect(n5.subtitle).not.toContain('回血');
+    for (const wellNight of [9, 12, 16, 18]) {
+      const c = formatNightBannerCopy(wellNight);
+      expect(c.title).toContain('聚墨阵眼');
+      expect(c.subtitle).toContain('聚墨阵眼');
+      expect(c.subtitle).toContain('出成牌点亮');
+    }
+
+    // 4) Milestone Dual Talisman Lantern & midgame counterplay nights (8, 10, 11, 13)
+    const n8 = formatNightBannerCopy(8);
+    expect(n8.title).toBe('第八夜 · 双灯破劫');
+    expect(n8.subtitle).toContain('成牌破「反」精英');
+    expect(n8.subtitle).toContain('斩灯鬼借火');
+    expect(n8.subtitle).toContain('二选一');
+    for (const dualNight of [10, 11, 13]) {
+      const c = formatNightBannerCopy(dualNight);
+      expect(c.title).toContain('双灯破劫');
+      expect(c.subtitle).toContain('破军灯与清街灯二选一');
+      expect(c.subtitle).toContain('破盾破反');
+    }
+  });
+
+  it('elevates all 6 arena callout labels & dual-lantern offscreen arrows above floating numbers (18 < depth < 24), applies ink-pill backdrop styling, and adapts night banner width safely', () => {
+    const { scene } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      night1LanternLabel: { depth: number; style: Record<string, unknown> };
+      inkWellspringLabel: { depth: number; style: Record<string, unknown> };
+      dualLanternOffscreenGraphics: { depth: number };
+      dualLanternBreakerLabel: { depth: number; style: Record<string, unknown> };
+      dualLanternClearerLabel: { depth: number; style: Record<string, unknown> };
+      bossExposeLabel: { depth: number; style: Record<string, unknown> };
+      bossSealZoneLabel: { depth: number; style: Record<string, unknown> };
+      nightBannerTitle: { width: number | undefined; setTextCount: number };
+      nightBannerSubtitle: { width: number | undefined; setTextCount: number };
+      nightBannerBg: {
+        roundedRects: Array<{ x: number; y: number; w: number; h: number; r: number }>;
+      };
+      bossHudBarGraphics: { ops: StubGraphicsOps };
+      hazardGraphics: { ops: StubGraphicsOps };
+    };
+
+    // 1) Depth hierarchy: strictly above floating damage numbers (18) and below vignette (24)
+    expect(internal.dualLanternOffscreenGraphics.depth).toBe(20.1);
+    expect(internal.night1LanternLabel.depth).toBe(20.2);
+    expect(internal.inkWellspringLabel.depth).toBe(20.2);
+    expect(internal.dualLanternBreakerLabel.depth).toBe(20.3);
+    expect(internal.dualLanternClearerLabel.depth).toBe(20.3);
+    expect(internal.bossExposeLabel.depth).toBe(20.4);
+    expect(internal.bossSealZoneLabel.depth).toBe(20.4);
+    for (const d of [
+      internal.dualLanternOffscreenGraphics.depth,
+      internal.night1LanternLabel.depth,
+      internal.inkWellspringLabel.depth,
+      internal.dualLanternBreakerLabel.depth,
+      internal.dualLanternClearerLabel.depth,
+      internal.bossExposeLabel.depth,
+      internal.bossSealZoneLabel.depth,
+    ]) {
+      expect(d).toBeGreaterThan(18);
+      expect(d).toBeLessThan(24);
+    }
+
+    // 2) Unified high-contrast ink-paper pill backdrop on all 6 Text labels
+    for (const label of [
+      internal.night1LanternLabel,
+      internal.inkWellspringLabel,
+      internal.dualLanternBreakerLabel,
+      internal.dualLanternClearerLabel,
+      internal.bossExposeLabel,
+      internal.bossSealZoneLabel,
+    ]) {
+      expect(label.style.backgroundColor).toBe('rgba(26, 23, 20, 0.84)');
+      expect(label.style.padding).toEqual({ left: 8, right: 8, top: 3, bottom: 3 });
+      expect(label.style.strokeThickness).toBe(2);
+    }
+
+    // 3) Adaptive night banner width: wide text expands cleanly within [minW=460, maxW=845],
+    //    ultra-wide clamps at maxW=845, and headless mock width=0/NaN/undefined falls back to minW=460
+    const sim = new CombatSim({ seed: 'ux-fix3-banner', night: 5, startingWeapons: [] });
+    const baseSnap: CombatSnapshot = {
+      ...sim.getSnapshot(),
+      nightDurationSec: 60,
+      nightTimeRemaining: 59, // elapsed = 1.0s (peak alpha)
+    };
+
+    // Normal wide subtitle (500px -> 500 + 56 = 556px)
+    internal.nightBannerTitle.width = 180;
+    internal.nightBannerSubtitle.width = 500;
+    renderer.render({ ...baseSnap, night: 8 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(556);
+    const uploadsAfterN8 = internal.nightBannerSubtitle.setTextCount;
+
+    // Same-night async webfont width growth (500 -> 620) redraws background WITHOUT re-uploading text!
+    internal.nightBannerSubtitle.width = 620;
+    renderer.render({ ...baseSnap, night: 8, nightTimeRemaining: 58.9 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(676);
+    expect(internal.nightBannerSubtitle.setTextCount).toBe(uploadsAfterN8);
+
+    // Ultra-wide subtitle (1000px -> clamped at maxW = round(1280 * 0.66) = 845)
+    internal.nightBannerSubtitle.width = 1000;
+    renderer.render({ ...baseSnap, night: 10 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(845);
+
+    // Mock width = 0 -> finite fallback minW = 460
+    internal.nightBannerTitle.width = 0;
+    internal.nightBannerSubtitle.width = 0;
+    renderer.render({ ...baseSnap, night: 5 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(460);
+
+    // Mock width = undefined -> finite fallback minW = 460
+    internal.nightBannerTitle.width = undefined;
+    internal.nightBannerSubtitle.width = undefined;
+    renderer.render({ ...baseSnap, night: 11 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(460);
+
+    // Mock width = NaN -> finite fallback minW = 460
+    internal.nightBannerTitle.width = Number.NaN;
+    internal.nightBannerSubtitle.width = Number.NaN;
+    renderer.render({ ...baseSnap, night: 9 }, 1 / 60);
+    expect(Number.isFinite(internal.nightBannerBg.roundedRects[0]?.w)).toBe(true);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(460);
+
+    // Degenerate scale.width = 0 / NaN falls back cleanly to 1280 -> minW = 460
+    scene.scale.width = 0;
+    renderer.render({ ...baseSnap, night: 12 }, 1 / 60);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(460);
+    scene.scale.width = Number.NaN;
+    renderer.render({ ...baseSnap, night: 13 }, 1 / 60);
+    expect(Number.isFinite(internal.nightBannerBg.roundedRects[0]?.w)).toBe(true);
+    expect(internal.nightBannerBg.roundedRects[0]?.w).toBe(460);
+    scene.scale.width = 1280;
+
+    // Zero triangle guardrail pollution
+    expect(internal.bossHudBarGraphics.ops.fillTriangle).toBe(0);
+    expect(internal.hazardGraphics.ops.fillTriangle).toBe(0);
+
+    renderer.destroy();
+  });
+
+  it('renders high-clarity Wellspring & Dual Lantern callout copy and clamps wide ink-pill labels safely inside the viewport', () => {
+    const { scene, mainCam } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      night1LanternLabel: { text: string; visible: boolean; x: number; y: number; width: number };
+      inkWellspringLabel: { text: string; visible: boolean; x: number; y: number; width: number };
+      dualLanternBreakerLabel: { text: string; visible: boolean; x: number; y: number; width: number };
+      dualLanternClearerLabel: { text: string; visible: boolean; x: number; y: number; width: number };
+    };
+
+    const sim = new CombatSim({ seed: 'ux-fix3-callouts', night: 8, startingWeapons: [] });
+    const baseSnap: CombatSnapshot = {
+      ...sim.getSnapshot(),
+      player: { ...sim.getSnapshot().player, x: 800, y: 600 },
+      nightDurationSec: 60,
+      nightTimeRemaining: 40,
+    };
+    renderer.resetTransientVfx(800, 600);
+
+    // 1) Ink Wellspring: all 3 states preserve legacy substrings + include 「爆墨清场」, and wide pill clamps cleanly
+    internal.inkWellspringLabel.width = 440; // halfPad = ceil(220 + 14) = 234
+    const wellBase = {
+      x: 180, // very near viewport left edge
+      y: 600,
+      radius: 76,
+      timeRemaining: 10,
+      maxDuration: 15,
+      chargeSec: 0.5,
+      chargeRequired: 1.0,
+      playerInside: false,
+      bonusInkDrops: 12,
+      litCount: 0,
+    };
+
+    // Far state near left edge -> clamped >= scrollX + 234
+    renderer.render({ ...baseSnap, night: 5, inkWellspring: wellBase }, 1 / 60);
+    expect(internal.inkWellspringLabel.visible).toBe(true);
+    expect(internal.inkWellspringLabel.text).toContain('聚墨阵眼 · 靠近入阵或圈边出成牌');
+    expect(internal.inkWellspringLabel.text).toContain('爆墨清场');
+    expect(internal.inkWellspringLabel.x).toBeGreaterThanOrEqual(mainCam.scrollX + 234);
+
+    // In-cast-range state
+    renderer.render(
+      { ...baseSnap, night: 5, inkWellspring: { ...wellBase, x: 860, y: 600 } },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.text).toContain('聚墨阵眼 · 圈边出成牌瞬点');
+    expect(internal.inkWellspringLabel.text).toContain('爆墨清场');
+
+    // Charging state
+    renderer.render(
+      { ...baseSnap, night: 5, inkWellspring: { ...wellBase, x: 800, y: 600, playerInside: true } },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.text).toContain('聚墨阵眼 · 充能中');
+    expect(internal.inkWellspringLabel.text).toContain('爆墨清场');
+
+    // Extreme ultra-wide pill (> viewport width) falls back to viewport horizontal center
+    internal.inkWellspringLabel.width = 2000;
+    renderer.render(
+      { ...baseSnap, night: 5, inkWellspring: { ...wellBase, x: 200, y: 600 } },
+      1 / 60,
+    );
+    expect(internal.inkWellspringLabel.x).toBeCloseTo(mainCam.scrollX + mainCam.width * 0.5, 4);
+
+    // 2) Night 1 Guiding Lantern wide pill clamps cleanly near right edge and centers on ultra-wide
+    internal.night1LanternLabel.width = 440;
+    const n1Base = {
+      index: 1,
+      x: mainCam.scrollX + mainCam.width - 20,
+      y: 600,
+      radius: 72,
+      timeRemaining: 10,
+      maxDuration: 15,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+      litCount: 0,
+    };
+    renderer.render({ ...baseSnap, night: 1, inkWellspring: null, night1Lantern: n1Base }, 1 / 60);
+    expect(internal.night1LanternLabel.visible).toBe(true);
+    expect(internal.night1LanternLabel.x).toBeLessThanOrEqual(
+      mainCam.scrollX + mainCam.width - 234,
+    );
+
+    internal.night1LanternLabel.width = 2000;
+    renderer.render({ ...baseSnap, night: 1, inkWellspring: null, night1Lantern: n1Base }, 1 / 60);
+    expect(internal.night1LanternLabel.x).toBeCloseTo(mainCam.scrollX + mainCam.width * 0.5, 4);
+
+    // 3) Midgame Dual Lanterns: onscreen copy + offscreen exact copy + wide-pill clamping inside [112, 720-186]
+    internal.dualLanternBreakerLabel.width = 460; // halfPadOn = max(122, 230+14) = 244
+    internal.dualLanternClearerLabel.width = 460;
+    const breakerNode = {
+      kind: 'breaker' as const,
+      x: mainCam.scrollX + 30, // right at left edge of screen
+      y: 580,
+      radius: 62,
+      timeRemaining: 12,
+      maxDuration: 16,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+    };
+    const clearerNode = {
+      kind: 'clearer' as const,
+      x: mainCam.scrollX + mainCam.width - 30, // right at right edge of screen
+      y: 580,
+      radius: 62,
+      timeRemaining: 12,
+      maxDuration: 16,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+    };
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        inkWellspring: null,
+        midgameDualLanterns: {
+          active: [breakerNode, clearerNode],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.visible).toBe(true);
+    expect(internal.dualLanternBreakerLabel.text).toContain('「破军灯 · 破盾破反」');
+    expect(internal.dualLanternBreakerLabel.text).toContain('二选一·');
+    expect(internal.dualLanternBreakerLabel.text).toContain('入圈/冲刺/成牌');
+    expect(internal.dualLanternBreakerLabel.x).toBeGreaterThanOrEqual(244);
+    expect(internal.dualLanternBreakerLabel.y).toBeGreaterThanOrEqual(112);
+    expect(internal.dualLanternBreakerLabel.y).toBeLessThanOrEqual(720 - 186);
+
+    expect(internal.dualLanternClearerLabel.visible).toBe(true);
+    expect(internal.dualLanternClearerLabel.text).toContain('「清街灯 · 清弹回闪」');
+    expect(internal.dualLanternClearerLabel.text).toContain('二选一·');
+    expect(internal.dualLanternClearerLabel.text).toContain('入圈/冲刺');
+    expect(internal.dualLanternClearerLabel.x).toBeLessThanOrEqual(1280 - 244);
+    expect(internal.dualLanternClearerLabel.y).toBeGreaterThanOrEqual(112);
+    expect(internal.dualLanternClearerLabel.y).toBeLessThanOrEqual(720 - 186);
+
+    // Breaker near player (within cast range) shows 成牌/冲刺瞬启
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        midgameDualLanterns: {
+          active: [{ ...breakerNode, x: 850, y: 600 }, clearerNode],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.text).toBe('「破军灯 · 破盾破反」二选一·成牌/冲刺瞬启');
+
+    // Offscreen dual lanterns keep exact '破军灯' / '清街灯'
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        midgameDualLanterns: {
+          active: [
+            { ...breakerNode, x: -400, y: 50 },
+            { ...clearerNode, x: 2400, y: 1200 },
+          ],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.text).toBe('破军灯');
+    expect(internal.dualLanternClearerLabel.text).toBe('清街灯');
+
+    // Ultra-wide onscreen dual lantern falls back cleanly to viewport center (640)
+    internal.dualLanternBreakerLabel.width = 1600;
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        midgameDualLanterns: {
+          active: [breakerNode],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.x).toBeCloseTo(640, 4);
+
+    renderer.destroy();
+  });
+
+  it('aligns centered-zoom view bounds and inverse-zoom scrollFactor(0) projection across all 4 callouts at cam.zoom = 1.25', () => {
+    const { scene, mainCam } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    const internal = renderer as unknown as {
+      night1LanternLabel: { visible: boolean; x: number; y: number; width: number };
+      inkWellspringLabel: { visible: boolean; x: number; y: number; width: number };
+      dualLanternOffscreenGraphics: {
+        lines: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+      };
+      dualLanternBreakerLabel: {
+        visible: boolean;
+        x: number;
+        y: number;
+        scaleX: number;
+        scaleY: number;
+        width: number;
+      };
+      dualLanternClearerLabel: {
+        visible: boolean;
+        x: number;
+        y: number;
+        scaleX: number;
+        scaleY: number;
+        width: number;
+      };
+    };
+
+    const sim = new CombatSim({ seed: 'ux-fix3-zoom125', night: 8, startingWeapons: [] });
+    const baseSnap: CombatSnapshot = {
+      ...sim.getSnapshot(),
+      player: { ...sim.getSnapshot().player, x: 800, y: 600 },
+      nightDurationSec: 60,
+      nightTimeRemaining: 40,
+    };
+    renderer.resetTransientVfx(800, 600);
+    renderer.setReduceScreenMotion(true);
+    mainCam.zoom = 1.25;
+    const invZoom = 1 / 1.25; // 0.8
+
+    // 1) World-space Ink Wellspring at cam.zoom = 1.25: centered-zoom viewLeft/viewRight & ultra-wide center fallback
+    internal.inkWellspringLabel.width = 440; // halfPadWorld = max(152*0.8=121.6, 220+14*0.8=231.2) = 231.2
+    const wellZoom = {
+      x: 310, // inside centered zoomed view (viewLeft ~ 288) near left edge
+      y: 600,
+      radius: 76,
+      timeRemaining: 10,
+      maxDuration: 15,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+      bonusInkDrops: 12,
+      litCount: 0,
+    };
+    renderer.render({ ...baseSnap, night: 5, inkWellspring: wellZoom }, 1 / 60);
+    const liveViewLeftW = mainCam.scrollX + mainCam.width * 0.5 * (1 - invZoom);
+    const liveViewRightW = liveViewLeftW + mainCam.width * invZoom;
+    expect(internal.inkWellspringLabel.visible).toBe(true);
+    // Clamped inside centered zoomed viewport with full 220 + 11.2 world half-pad (14 screen px margin!)
+    expect(internal.inkWellspringLabel.x).toBeGreaterThanOrEqual(liveViewLeftW + 231.2 - 0.01);
+    expect(internal.inkWellspringLabel.x).toBeLessThanOrEqual(liveViewRightW - 231.2 + 0.01);
+
+    // Ultra-wide pill falls back to exact centered zoomed midpoint (viewLeft + viewRight) * 0.5
+    internal.inkWellspringLabel.width = 2000;
+    renderer.render({ ...baseSnap, night: 5, inkWellspring: wellZoom }, 1 / 60);
+    const liveMidW =
+      mainCam.scrollX + mainCam.width * 0.5 * (1 - invZoom) + mainCam.width * invZoom * 0.5;
+    expect(internal.inkWellspringLabel.x).toBeCloseTo(liveMidW, 4);
+
+    // 2) World-space Night 1 Guiding Lantern at cam.zoom = 1.25 near right edge & ultra-wide fallback
+    internal.night1LanternLabel.width = 440;
+    const n1Zoom = {
+      index: 1,
+      x: 1290, // inside centered zoomed view near right edge (viewRight ~ 1312)
+      y: 600,
+      radius: 72,
+      timeRemaining: 10,
+      maxDuration: 15,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+      litCount: 0,
+    };
+    renderer.render({ ...baseSnap, night: 1, inkWellspring: null, night1Lantern: n1Zoom }, 1 / 60);
+    const liveViewLeftN1 = mainCam.scrollX + mainCam.width * 0.5 * (1 - invZoom);
+    const liveViewRightN1 = liveViewLeftN1 + mainCam.width * invZoom;
+    expect(internal.night1LanternLabel.visible).toBe(true);
+    expect(internal.night1LanternLabel.x).toBeLessThanOrEqual(liveViewRightN1 - 231.2 + 0.01);
+
+    internal.night1LanternLabel.width = 2000;
+    renderer.render({ ...baseSnap, night: 1, inkWellspring: null, night1Lantern: n1Zoom }, 1 / 60);
+    const liveMidN1 =
+      mainCam.scrollX + mainCam.width * 0.5 * (1 - invZoom) + mainCam.width * invZoom * 0.5;
+    expect(internal.night1LanternLabel.x).toBeCloseTo(liveMidN1, 4);
+
+    // 3) Screen-space scrollFactor(0) Dual Lanterns onscreen at cam.zoom = 1.25:
+    //    setScale(0.8) & inverse-projected screen coordinates keep true rendered screen x in [244, 1036]
+    internal.dualLanternBreakerLabel.width = 460;
+    internal.dualLanternClearerLabel.width = 460;
+    const zoomBreakerOn = {
+      kind: 'breaker' as const,
+      x: liveViewLeftN1 + 20, // near zoomed left edge
+      y: 600,
+      radius: 62,
+      timeRemaining: 12,
+      maxDuration: 16,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+    };
+    const zoomClearerOn = {
+      kind: 'clearer' as const,
+      x: liveViewRightN1 - 20, // near zoomed right edge
+      y: 600,
+      radius: 62,
+      timeRemaining: 12,
+      maxDuration: 16,
+      chargeSec: 0,
+      chargeRequired: 1.0,
+      playerInside: false,
+    };
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        inkWellspring: null,
+        midgameDualLanterns: {
+          active: [zoomBreakerOn, zoomClearerOn],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.visible).toBe(true);
+    expect(internal.dualLanternBreakerLabel.scaleX).toBeCloseTo(invZoom, 5);
+    expect(internal.dualLanternBreakerLabel.scaleY).toBeCloseTo(invZoom, 5);
+    // Recover rendered screen X after Phaser applies zoom=1.25 around (640, 360)
+    const renderedBreakerX = (internal.dualLanternBreakerLabel.x - 640) * 1.25 + 640;
+    const renderedClearerX = (internal.dualLanternClearerLabel.x - 640) * 1.25 + 640;
+    expect(renderedBreakerX).toBeGreaterThanOrEqual(244 - 0.1);
+    expect(renderedClearerX).toBeLessThanOrEqual(1280 - 244 + 0.1);
+    expect(internal.dualLanternClearerLabel.scaleX).toBeCloseTo(invZoom, 5);
+
+    // 4) Offscreen Dual Lanterns at cam.zoom = 1.25: both arrow graphics & label are inverse-projected around (640, 360)
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        midgameDualLanterns: {
+          active: [
+            { ...zoomBreakerOn, x: -400, y: 100 },
+            { ...zoomClearerOn, x: 2400, y: 1100 },
+          ],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.scaleX).toBeCloseTo(invZoom, 5);
+    expect(internal.dualLanternClearerLabel.scaleX).toBeCloseTo(invZoom, 5);
+    const renderedOffBreakerX = (internal.dualLanternBreakerLabel.x - 640) * 1.25 + 640;
+    const renderedOffBreakerY = (internal.dualLanternBreakerLabel.y - 360) * 1.25 + 360;
+    const renderedOffClearerX = (internal.dualLanternClearerLabel.x - 640) * 1.25 + 640;
+    const renderedOffClearerY = (internal.dualLanternClearerLabel.y - 360) * 1.25 + 360;
+    expect(renderedOffBreakerX).toBeGreaterThanOrEqual(82);
+    expect(renderedOffBreakerY).toBeGreaterThanOrEqual(112);
+    expect(renderedOffClearerX).toBeLessThanOrEqual(1280 - 82);
+    expect(renderedOffClearerY).toBeLessThanOrEqual(720 - 186);
+
+    // Offscreen chevron tips also re-project strictly inside the HUD-safe viewport!
+    expect(internal.dualLanternOffscreenGraphics.lines.length).toBeGreaterThanOrEqual(8);
+    for (const seg of internal.dualLanternOffscreenGraphics.lines) {
+      const tipScreenX = (seg.x1 - 640) * 1.25 + 640;
+      const tipScreenY = (seg.y1 - 360) * 1.25 + 360;
+      expect(tipScreenX).toBeGreaterThanOrEqual(60);
+      expect(tipScreenX).toBeLessThanOrEqual(1220);
+      expect(tipScreenY).toBeGreaterThanOrEqual(90);
+      expect(tipScreenY).toBeLessThanOrEqual(560);
+    }
+
+    // Ultra-wide onscreen dual lantern at zoom = 1.25 falls back cleanly to exact center (640)
+    internal.dualLanternBreakerLabel.width = 1600;
+    renderer.render(
+      {
+        ...baseSnap,
+        night: 8,
+        night1Lantern: null,
+        midgameDualLanterns: {
+          active: [zoomBreakerOn],
+          litKind: null,
+          clearerBuffRemaining: 0,
+        },
+      },
+      1 / 60,
+    );
+    expect(internal.dualLanternBreakerLabel.x).toBeCloseTo(640, 4);
+
+    renderer.destroy();
   });
 });

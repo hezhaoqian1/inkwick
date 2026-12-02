@@ -736,6 +736,7 @@ export class ArenaRenderer {
   private wickBarHidden = false;
   private lastNightBannerNight = -1;
   private lastNightBannerWidth = -1;
+  private lastNightBannerPanelW = -1;
 
   constructor(scene: Phaser.Scene, arena: ArenaConfig) {
     this.scene = scene;
@@ -926,13 +927,15 @@ export class ArenaRenderer {
         fontSize: '14px',
         fontStyle: 'bold',
         color: PALETTE_HEX.lanternWarm,
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 3.5,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 1)
-      .setDepth(16)
+      .setDepth(20.2)
       .setVisible(false);
 
     // Mid/late milestone Ink Wellspring world label (Nights 5/9/12/16/18; pine-jade luminous tint)
@@ -942,34 +945,38 @@ export class ArenaRenderer {
         fontSize: '14px',
         fontStyle: 'bold',
         color: '#7CE8CC',
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 3.8,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 1)
-      .setDepth(16)
+      .setDepth(20.2)
       .setVisible(false);
 
     // Midgame mutually-exclusive Dual Talisman Lanterns (N8/10/11/13) screen-projected labels & offscreen arrows
     this.dualLanternOffscreenGraphics = scene.add
       .graphics()
       .setScrollFactor(0)
-      .setDepth(16.1);
+      .setDepth(20.1);
     this.dualLanternBreakerLabel = scene.add
       .text(0, 0, '', {
         fontFamily: FONT_SERIF,
         fontSize: '13px',
         fontStyle: 'bold',
         color: '#FFD48A',
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 3.6,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 1)
       .setScrollFactor(0)
-      .setDepth(16.2)
+      .setDepth(20.3)
       .setVisible(false);
     this.dualLanternClearerLabel = scene.add
       .text(0, 0, '', {
@@ -977,14 +984,16 @@ export class ArenaRenderer {
         fontSize: '13px',
         fontStyle: 'bold',
         color: '#8FE8DA',
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 3.6,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 1)
       .setScrollFactor(0)
-      .setDepth(16.2)
+      .setDepth(20.3)
       .setVisible(false);
 
     // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (warm lantern ivory-gold, zero red)
@@ -994,13 +1003,15 @@ export class ArenaRenderer {
         fontSize: '14px',
         fontStyle: 'bold',
         color: '#FFF3D6',
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 3.8,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 1)
-      .setDepth(16.5)
+      .setDepth(20.4)
       .setVisible(false);
 
     // Night 20 Ink Sea Lord Lamp 7+ 「内眼安全 / 外廊安全」 reusable world label (warm lantern gold, zero red)
@@ -1010,13 +1021,15 @@ export class ArenaRenderer {
         fontSize: '15px',
         fontStyle: 'bold',
         color: '#FFE6A8',
+        backgroundColor: 'rgba(26, 23, 20, 0.84)',
+        padding: { left: 8, right: 8, top: 3, bottom: 3 },
         stroke: PALETTE_HEX.nightInk,
-        strokeThickness: 4.0,
+        strokeThickness: 2,
         align: 'center',
         resolution: 2,
       })
       .setOrigin(0.5, 0.5)
-      .setDepth(16.5)
+      .setDepth(20.4)
       .setVisible(false);
 
     // Pre-allocate VFX pools
@@ -1942,6 +1955,7 @@ export class ArenaRenderer {
     this.lastBossExposeLabelStr = '';
     this.nightBannerContainer.setVisible(false);
     this.lastNightBannerNight = -1;
+    this.lastNightBannerPanelW = -1;
 
     this.camAnchorX = playerX;
     this.camAnchorY = playerY;
@@ -9266,14 +9280,29 @@ export class ArenaRenderer {
     const inCastRange = !playerInside && playerDist <= NIGHT1_LANTERN_CAST_RANGE_PX;
 
     const cam = this.scene.cameras?.main;
-    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
-    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
+    const hasCamViewport =
+      cam !== undefined &&
+      Number.isFinite(cam.width) &&
+      Number.isFinite(cam.height) &&
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY) &&
+      cam.width > 0 &&
+      cam.height > 0;
+    const zoom =
+      hasCamViewport && Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
+    const invZoom = 1 / zoom;
+    const viewW = hasCamViewport ? cam.width * invZoom : 0;
+    const viewH = hasCamViewport ? cam.height * invZoom : 0;
+    const viewLeft = hasCamViewport
+      ? cam.scrollX + cam.width * 0.5 * (1 - invZoom)
+      : 0;
+    const viewTop = hasCamViewport
+      ? cam.scrollY + cam.height * 0.5 * (1 - invZoom)
+      : 0;
+    const viewRight = viewLeft + viewW;
+    const viewBottom = viewTop + viewH;
     let isOffScreen = false;
     if (hasCamViewport) {
-      const viewTop = cam.scrollY;
-      const viewBottom = cam.scrollY + cam.height * invZoom;
-      const viewLeft = cam.scrollX;
-      const viewRight = cam.scrollX + cam.width * invZoom;
       isOffScreen =
         y + radius < viewTop ||
         y - radius > viewBottom ||
@@ -9305,7 +9334,7 @@ export class ArenaRenderer {
           : snapshot.wicks.length > 0
             ? 134
             : 104;
-    const screenX = hasCamViewport ? (x - cam.scrollX) / invZoom : x;
+    const screenX = hasCamViewport ? (x - viewLeft) / invZoom : x;
     const nearCornerHud =
       hasCamViewport &&
       (screenX < 280 || screenX > cam.width - 340);
@@ -9316,7 +9345,9 @@ export class ArenaRenderer {
       ? Math.max(centerTopSafeY, 124)
       : centerTopSafeY;
     const labelHeightWorld = 22 * invZoom;
-    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY * invZoom : topSafeScreenY;
+    const topSafeWorldY = hasCamViewport
+      ? viewTop + topSafeScreenY * invZoom
+      : topSafeScreenY;
 
     let labelX: number;
     let labelY: number;
@@ -9333,15 +9364,22 @@ export class ArenaRenderer {
     }
 
     if (hasCamViewport) {
-      const halfPadWorld = 152 * invZoom;
-      const viewW = cam.width * invZoom;
-      if (viewW >= halfPadWorld * 2) {
-        labelX = clamp(labelX, cam.scrollX + halfPadWorld, cam.scrollX + viewW - halfPadWorld);
+      const measuredW =
+        typeof this.night1LanternLabel.width === 'number' &&
+        Number.isFinite(this.night1LanternLabel.width) &&
+        this.night1LanternLabel.width > 0
+          ? this.night1LanternLabel.width
+          : 0;
+      const halfPadWorld = Math.max(152 * invZoom, measuredW * 0.5 + 14 * invZoom);
+      const minX = viewLeft + halfPadWorld;
+      const maxX = viewRight - halfPadWorld;
+      if (minX <= maxX) {
+        labelX = clamp(labelX, minX, maxX);
       } else {
-        labelX = cam.scrollX + viewW * 0.5;
+        labelX = (viewLeft + viewRight) * 0.5;
       }
       const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
-      const bottomSafeWorldY = cam.scrollY + bottomSafeScreenY * invZoom;
+      const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
         labelY = clamp(labelY, topSafeWorldY, maxBelowY);
@@ -9517,11 +9555,11 @@ export class ArenaRenderer {
     let nextLabel: string;
     if (playerInside) {
       const chargePctStep = Math.min(100, Math.floor(chargeFrac * 5) * 20);
-      nextLabel = `聚墨阵眼 · 充能中 ${chargePctStep}%`;
+      nextLabel = `聚墨阵眼 · 充能中 ${chargePctStep}%（爆墨清场）`;
     } else if (inCastRange) {
-      nextLabel = `聚墨阵眼 · 圈边出成牌瞬点 (${Math.ceil(timeRemaining)}s)`;
+      nextLabel = `聚墨阵眼 · 圈边出成牌瞬点→爆墨清场 (${Math.ceil(timeRemaining)}s)`;
     } else {
-      nextLabel = `聚墨阵眼 · 靠近入阵或圈边出成牌 (${Math.ceil(timeRemaining)}s)`;
+      nextLabel = `聚墨阵眼 · 靠近入阵或圈边出成牌→爆墨清场 (${Math.ceil(timeRemaining)}s)`;
     }
     if (nextLabel !== this.lastInkWellspringLabelStr) {
       this.inkWellspringLabel.setText(nextLabel);
@@ -9529,13 +9567,28 @@ export class ArenaRenderer {
     }
 
     const cam = this.scene.cameras?.main;
-    const hasCamViewport = cam !== undefined && cam.width > 0 && cam.height > 0;
-    const invZoom = hasCamViewport && cam.zoom > 0 ? 1 / cam.zoom : 1;
+    const hasCamViewport =
+      cam !== undefined &&
+      Number.isFinite(cam.width) &&
+      Number.isFinite(cam.height) &&
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY) &&
+      cam.width > 0 &&
+      cam.height > 0;
+    const zoom =
+      hasCamViewport && Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
+    const invZoom = 1 / zoom;
+    const viewW = hasCamViewport ? cam.width * invZoom : 0;
+    const viewH = hasCamViewport ? cam.height * invZoom : 0;
+    const viewLeft = hasCamViewport
+      ? cam.scrollX + cam.width * 0.5 * (1 - invZoom)
+      : 0;
+    const viewTop = hasCamViewport
+      ? cam.scrollY + cam.height * 0.5 * (1 - invZoom)
+      : 0;
+    const viewRight = viewLeft + viewW;
+    const viewBottom = viewTop + viewH;
     if (hasCamViewport) {
-      const viewTop = cam.scrollY;
-      const viewBottom = cam.scrollY + cam.height * invZoom;
-      const viewLeft = cam.scrollX;
-      const viewRight = cam.scrollX + cam.width * invZoom;
       // Hide world label when beacon disk is completely off-screen (player-side directional arrow guides back)
       if (
         y + radius < viewTop ||
@@ -9560,21 +9613,30 @@ export class ArenaRenderer {
       ? Math.max(174, hudBottomScreenY + 64)
       : Math.max(124, hudBottomScreenY + 14);
     const labelHeightWorld = 22 * invZoom;
-    const topSafeWorldY = cam ? cam.scrollY + topSafeScreenY * invZoom : topSafeScreenY;
+    const topSafeWorldY = hasCamViewport
+      ? viewTop + topSafeScreenY * invZoom
+      : topSafeScreenY;
     const placeBelow = y - radius - 28 < topSafeWorldY;
 
     let labelX = x;
     let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
     if (hasCamViewport) {
-      const halfPadWorld = 152 * invZoom;
-      const viewW = cam.width * invZoom;
-      if (viewW >= halfPadWorld * 2) {
-        labelX = clamp(labelX, cam.scrollX + halfPadWorld, cam.scrollX + viewW - halfPadWorld);
+      const measuredW =
+        typeof this.inkWellspringLabel.width === 'number' &&
+        Number.isFinite(this.inkWellspringLabel.width) &&
+        this.inkWellspringLabel.width > 0
+          ? this.inkWellspringLabel.width
+          : 0;
+      const halfPadWorld = Math.max(152 * invZoom, measuredW * 0.5 + 14 * invZoom);
+      const minX = viewLeft + halfPadWorld;
+      const maxX = viewRight - halfPadWorld;
+      if (minX <= maxX) {
+        labelX = clamp(labelX, minX, maxX);
       } else {
-        labelX = cam.scrollX + viewW * 0.5;
+        labelX = (viewLeft + viewRight) * 0.5;
       }
       const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
-      const bottomSafeWorldY = cam.scrollY + bottomSafeScreenY * invZoom;
+      const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
         labelY = clamp(labelY, topSafeWorldY, maxBelowY);
@@ -9783,11 +9845,17 @@ export class ArenaRenderer {
     }
 
     const cam = this.scene.cameras?.main;
-    const viewW = cam && cam.width > 0 ? cam.width : 1280;
-    const viewH = cam && cam.height > 0 ? cam.height : 720;
-    const zoom = cam && cam.zoom > 0 ? cam.zoom : 1;
-    const scrollX = cam ? cam.scrollX : 0;
-    const scrollY = cam ? cam.scrollY : 0;
+    const viewW =
+      cam && Number.isFinite(cam.width) && cam.width > 0 ? cam.width : 1280;
+    const viewH =
+      cam && Number.isFinite(cam.height) && cam.height > 0 ? cam.height : 720;
+    const zoom =
+      cam && Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
+    const invZoom = 1 / zoom;
+    const scrollX = cam && Number.isFinite(cam.scrollX) ? cam.scrollX : 0;
+    const scrollY = cam && Number.isFinite(cam.scrollY) ? cam.scrollY : 0;
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
 
     // HUD-safe screen viewport box (avoids HP bar top-left, wick/sect bar top-center, wave HUD top-right & hand dock bottom)
     const baseTopSafeY = snapshot.wicks.length > 0 ? 142 : 112;
@@ -9805,6 +9873,9 @@ export class ArenaRenderer {
 
     for (let i = 0; i < dual.active.length; i++) {
       const node = dual.active[i];
+      if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) {
+        continue;
+      }
       const isBreaker = node.kind === 'breaker';
       const label = isBreaker ? this.dualLanternBreakerLabel : this.dualLanternClearerLabel;
       if (isBreaker) sawBreaker = true;
@@ -9816,11 +9887,11 @@ export class ArenaRenderer {
       const sx =
         zoom === 1
           ? node.x - scrollX
-          : (node.x - scrollX - viewW * 0.5) * zoom + viewW * 0.5;
+          : (node.x - scrollX - halfW) * zoom + halfW;
       const sy =
         zoom === 1
           ? node.y - scrollY
-          : (node.y - scrollY - viewH * 0.5) * zoom + viewH * 0.5;
+          : (node.y - scrollY - halfH) * zoom + halfH;
       const screenR = node.radius * zoom;
       const isOffscreen =
         sx + screenR < 24 ||
@@ -9828,6 +9899,7 @@ export class ArenaRenderer {
         sy + screenR < 24 ||
         sy - screenR > viewH - 24;
 
+      const mutualPrefix = dual.active.length > 1 ? '二选一·' : '';
       let nextStr: string;
       if (isOffscreen) {
         nextStr = isBreaker ? '破军灯' : '清街灯';
@@ -9838,10 +9910,10 @@ export class ArenaRenderer {
         const d = Math.hypot(node.x - snapshot.player.x, node.y - snapshot.player.y);
         nextStr =
           d <= MIDGAME_DUAL_LANTERN_CAST_RANGE_PX
-            ? `「破军灯 · 破盾易伤」成牌/冲刺瞬启`
-            : `「破军灯 · 破盾易伤」(${Math.ceil(node.timeRemaining)}s)`;
+            ? `「破军灯 · 破盾破反」${mutualPrefix}成牌/冲刺瞬启`
+            : `「破军灯 · 破盾破反」${mutualPrefix}入圈/冲刺/成牌 (${Math.ceil(node.timeRemaining)}s)`;
       } else {
-        nextStr = `「清街灯 · 清弹回闪」(${Math.ceil(node.timeRemaining)}s)`;
+        nextStr = `「清街灯 · 清弹回闪」${mutualPrefix}入圈/冲刺 (${Math.ceil(node.timeRemaining)}s)`;
       }
 
       if (isBreaker) {
@@ -9854,51 +9926,79 @@ export class ArenaRenderer {
         this.lastDualLanternClearerLabelStr = nextStr;
       }
 
+      const measuredW =
+        typeof label.width === 'number' &&
+        Number.isFinite(label.width) &&
+        label.width > 0
+          ? label.width
+          : 0;
+
       if (isOffscreen) {
-        const cx = viewW * 0.5;
+        const cx = halfW;
         const cy = (topSafeY + bottomSafeY) * 0.5;
         const dx = sx - cx;
         const dy = sy - cy;
         const ang = Math.atan2(dy, dx);
         const clampedX = clamp(sx, leftSafeX, rightSafeX);
         const clampedY = clamp(sy, topSafeY + 20, bottomSafeY - 20);
+        const drawClampedX =
+          zoom === 1 ? clampedX : (clampedX - halfW) * invZoom + halfW;
+        const drawClampedY =
+          zoom === 1 ? clampedY : (clampedY - halfH) * invZoom + halfH;
 
         const arrowColor = isBreaker ? 0xe38b3c : 0x3fb8a8;
         const arrowBright = isBreaker ? 0xffe49e : 0x8fe8da;
         const cos = Math.cos(ang);
         const sin = Math.sin(ang);
-        const tipX = clampedX + cos * 16;
-        const tipY = clampedY + sin * 16;
-        const backX = clampedX + cos * 4;
-        const backY = clampedY + sin * 4;
-        const perpX = -sin * 7;
-        const perpY = cos * 7;
+        const tipX = drawClampedX + cos * 16 * invZoom;
+        const tipY = drawClampedY + sin * 16 * invZoom;
+        const backX = drawClampedX + cos * 4 * invZoom;
+        const backY = drawClampedY + sin * 4 * invZoom;
+        const perpX = -sin * 7 * invZoom;
+        const perpY = cos * 7 * invZoom;
         // Crisp directional chevron + diamond tip (zero earcut, zero fillTriangle on hazardGraphics)
-        og.lineStyle(3.2, PALETTE.nightInk, 0.85 * visAlpha);
+        og.lineStyle(3.2 * invZoom, PALETTE.nightInk, 0.85 * visAlpha);
         og.lineBetween(tipX, tipY, backX + perpX, backY + perpY);
         og.lineBetween(tipX, tipY, backX - perpX, backY - perpY);
-        og.lineStyle(2.2, arrowColor, 0.96 * visAlpha);
+        og.lineStyle(2.2 * invZoom, arrowColor, 0.96 * visAlpha);
         og.lineBetween(tipX, tipY, backX + perpX, backY + perpY);
         og.lineBetween(tipX, tipY, backX - perpX, backY - perpY);
         og.fillStyle(arrowBright, 0.96 * visAlpha);
-        this.fillDiamondFast(og, tipX, tipY, 3.4);
+        this.fillDiamondFast(og, tipX, tipY, 3.4 * invZoom);
 
-        const textOffsetX = clamp(clampedX - cos * 18, leftSafeX + 24, rightSafeX - 24);
+        const halfPadOff = Math.max(leftSafeX + 24, Math.ceil(measuredW * 0.5 + 14));
+        const minXOff = halfPadOff;
+        const maxXOff = viewW - halfPadOff;
+        const textOffsetX =
+          minXOff <= maxXOff
+            ? clamp(clampedX - cos * 18, minXOff, maxXOff)
+            : halfW;
         const textOffsetY = clamp(clampedY - sin * 14, topSafeY + 18, bottomSafeY - 12);
+        const drawLabelX =
+          zoom === 1 ? textOffsetX : (textOffsetX - halfW) * invZoom + halfW;
+        const drawLabelY =
+          zoom === 1 ? textOffsetY : (textOffsetY - halfH) * invZoom + halfH;
         label
           .setOrigin(0.5, 0.5)
-          .setPosition(textOffsetX, textOffsetY)
+          .setScale(invZoom)
+          .setPosition(drawLabelX, drawLabelY)
           .setAlpha(visAlpha)
           .setVisible(true);
       } else {
         const placeBelow = sy - screenR - 24 < topSafeY;
-        const lx = clamp(sx, leftSafeX + 40, rightSafeX - 40);
+        const halfPadOn = Math.max(leftSafeX + 40, Math.ceil(measuredW * 0.5 + 14));
+        const minXOn = halfPadOn;
+        const maxXOn = viewW - halfPadOn;
+        const lx = minXOn <= maxXOn ? clamp(sx, minXOn, maxXOn) : halfW;
         const ly = placeBelow
           ? clamp(sy + screenR + 10, topSafeY, bottomSafeY - 22)
           : clamp(sy - screenR - 8, topSafeY + 22, bottomSafeY);
+        const drawLabelX = zoom === 1 ? lx : (lx - halfW) * invZoom + halfW;
+        const drawLabelY = zoom === 1 ? ly : (ly - halfH) * invZoom + halfH;
         label
           .setOrigin(0.5, placeBelow ? 0 : 1)
-          .setPosition(lx, ly)
+          .setScale(invZoom)
+          .setPosition(drawLabelX, drawLabelY)
           .setAlpha(visAlpha)
           .setVisible(true);
       }
@@ -12991,10 +13091,18 @@ export class ArenaRenderer {
       ? bossEntity.y + bossEntity.radius + 32
       : bossEntity.y - bossEntity.radius - 28;
     if (hasCamViewport) {
-      const halfPadWorld = 124 * invZoom;
+      const measuredW =
+        typeof this.bossExposeLabel.width === 'number' &&
+        Number.isFinite(this.bossExposeLabel.width) &&
+        this.bossExposeLabel.width > 0
+          ? this.bossExposeLabel.width
+          : 0;
+      const halfPadWorld = Math.max(124 * invZoom, measuredW * 0.5 + 14 * invZoom);
       const viewW = cam.width * invZoom;
-      if (viewW >= halfPadWorld * 2) {
-        labelX = clamp(labelX, viewLeft + halfPadWorld, viewRight - halfPadWorld);
+      const minX = viewLeft + halfPadWorld;
+      const maxX = viewRight - halfPadWorld;
+      if (minX <= maxX) {
+        labelX = clamp(labelX, minX, maxX);
       } else {
         labelX = viewLeft + viewW * 0.5;
       }
@@ -13078,9 +13186,19 @@ export class ArenaRenderer {
             : 104;
       const topSafeWorldY = viewTop + (bossBarTop + 60) * invZoom;
       const bottomSafeWorldY = viewTop + Math.max(bossBarTop + 88, cam.height - 196) * invZoom;
-      const halfPad = 92 * invZoom;
-      if (viewRight - viewLeft >= halfPad * 2) {
-        labelX = clamp(labelX, viewLeft + halfPad, viewRight - halfPad);
+      const measuredW =
+        typeof this.bossSealZoneLabel.width === 'number' &&
+        Number.isFinite(this.bossSealZoneLabel.width) &&
+        this.bossSealZoneLabel.width > 0
+          ? this.bossSealZoneLabel.width
+          : 0;
+      const halfPad = Math.max(92 * invZoom, measuredW * 0.5 + 14 * invZoom);
+      const minX = viewLeft + halfPad;
+      const maxX = viewRight - halfPad;
+      if (minX <= maxX) {
+        labelX = clamp(labelX, minX, maxX);
+      } else {
+        labelX = (viewLeft + viewRight) * 0.5;
       }
       labelY = clamp(labelY, topSafeWorldY, Math.max(topSafeWorldY, bottomSafeWorldY));
     }
@@ -13249,7 +13367,13 @@ export class ArenaRenderer {
       return;
     }
 
-    const scaleWidth = this.scene.scale?.width ?? 1280;
+    const rawScaleWidth = this.scene.scale?.width;
+    const scaleWidth =
+      typeof rawScaleWidth === 'number' &&
+      Number.isFinite(rawScaleWidth) &&
+      rawScaleWidth > 0
+        ? rawScaleWidth
+        : 1280;
     const cx = Math.round(scaleWidth * 0.5);
     const copy = formatNightBannerCopy(snapshot.night);
     const baseTopY =
@@ -13262,19 +13386,42 @@ export class ArenaRenderer {
     const reserveBossHud = this.bossHudActive || copy.isBoss;
     const topY = reserveBossHud ? baseTopY + 44 + 40 : baseTopY + 40;
 
-    if (
-      snapshot.night !== this.lastNightBannerNight ||
-      scaleWidth !== this.lastNightBannerWidth
-    ) {
+    const nightChanged = snapshot.night !== this.lastNightBannerNight;
+    const scaleWidthChanged = scaleWidth !== this.lastNightBannerWidth;
+    if (nightChanged) {
       this.lastNightBannerNight = snapshot.night;
-      this.lastNightBannerWidth = scaleWidth;
       this.nightBannerTitle.setText(copy.title);
       this.nightBannerSubtitle.setText(copy.subtitle);
       this.nightBannerTitle.setColor(
         copy.isBoss ? '#9E2A1C' : PALETTE_HEX.inkBlack,
       );
+    }
 
-      const panelW = Math.min(460, Math.max(300, Math.round(scaleWidth * 0.42)));
+    const minW = Math.min(460, Math.max(300, Math.round(scaleWidth * 0.42)));
+    const maxW = Math.max(minW, Math.round(scaleWidth * 0.66));
+    const titleW =
+      typeof this.nightBannerTitle.width === 'number' &&
+      Number.isFinite(this.nightBannerTitle.width) &&
+      this.nightBannerTitle.width > 0
+        ? this.nightBannerTitle.width
+        : 0;
+    const subW =
+      typeof this.nightBannerSubtitle.width === 'number' &&
+      Number.isFinite(this.nightBannerSubtitle.width) &&
+      this.nightBannerSubtitle.width > 0
+        ? this.nightBannerSubtitle.width
+        : 0;
+    const contentW = Math.max(titleW, subW);
+    const panelW =
+      contentW > 0 ? clamp(Math.ceil(contentW + 56), minW, maxW) : minW;
+
+    if (
+      nightChanged ||
+      scaleWidthChanged ||
+      panelW !== this.lastNightBannerPanelW
+    ) {
+      this.lastNightBannerWidth = scaleWidth;
+      this.lastNightBannerPanelW = panelW;
       const panelH = 56;
       const accentColor = copy.isBoss
         ? DANGER_VERMILION
