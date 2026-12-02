@@ -124,15 +124,8 @@ export type WalkerAmbientMotif =
   | 'coin_pips'
   | 'formation_glyphs';
 
-/**
- * Forward-compatible walker visual key union: collapses identically to `WalkerId`
- * once Cards Team lands `'formation_master'` in `src/sim/contracts.ts`, guaranteeing
- * 0 `tsc --noEmit` errors across both branches during two-step integration.
- */
-export type SupportedWalkerVisualId = WalkerId | 'formation_master';
-
 export interface WalkerVisualStyle {
-  readonly walkerId: SupportedWalkerVisualId;
+  readonly walkerId: WalkerId;
   readonly textureKey: InkTextureKey;
   /** Soft additive halo tint — strictly NO danger red/crimson per ART_UI_DIRECTION §7 */
   readonly glowTint: number;
@@ -153,9 +146,10 @@ export const ALL_WALKER_VISUAL_IDS: readonly WalkerId[] = [
   'thunder_disciple',
   'faceless_actor',
   'gambler',
+  'formation_master',
 ] as const;
 
-export const WALKER_VISUAL_STYLES: Readonly<Record<SupportedWalkerVisualId, WalkerVisualStyle>> = {
+export const WALKER_VISUAL_STYLES: Readonly<Record<WalkerId, WalkerVisualStyle>> = {
   lantern_bearer: {
     walkerId: 'lantern_bearer',
     textureKey: TEXTURE_KEYS.WALKER_LANTERN_BEARER,
@@ -235,11 +229,11 @@ export const WALKER_VISUAL_STYLES: Readonly<Record<SupportedWalkerVisualId, Walk
   },
 };
 
-export function getWalkerVisualStyle(walkerId: SupportedWalkerVisualId): WalkerVisualStyle {
+export function getWalkerVisualStyle(walkerId: WalkerId): WalkerVisualStyle {
   return WALKER_VISUAL_STYLES[walkerId] ?? WALKER_VISUAL_STYLES.lantern_bearer;
 }
 
-export function getWalkerTextureKey(walkerId: SupportedWalkerVisualId): InkTextureKey {
+export function getWalkerTextureKey(walkerId: WalkerId): InkTextureKey {
   return getWalkerVisualStyle(walkerId).textureKey;
 }
 

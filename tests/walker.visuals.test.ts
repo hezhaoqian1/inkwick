@@ -28,6 +28,7 @@ const EXPECTED_WALKERS: readonly WalkerId[] = [
   'thunder_disciple',
   'faceless_actor',
   'gambler',
+  'formation_master',
 ] as const;
 
 function isDangerRedColor(hex: number): boolean {
@@ -385,8 +386,8 @@ function createStubSceneWithTextures() {
   return { scene, createdTextures };
 }
 
-describe('6-Walker arena visual identity (InkTextures + ArenaRenderer)', () => {
-  it('defines unique texture keys, unique visual palettes, and zero danger-red halos for all 6 WalkerIds', () => {
+describe('7-Walker arena visual identity (InkTextures + ArenaRenderer)', () => {
+  it('defines unique texture keys, unique visual palettes, and zero danger-red halos for all 7 WalkerIds', () => {
     expect(ALL_WALKER_VISUAL_IDS).toEqual(EXPECTED_WALKERS);
 
     const textureKeys = new Set<string>();
@@ -415,11 +416,11 @@ describe('6-Walker arena visual identity (InkTextures + ArenaRenderer)', () => {
       expect(isDangerRedColor(style.ambientColor)).toBe(false);
     }
 
-    expect(textureKeys.size).toBe(6);
-    expect(glowTints.size).toBe(6);
-    expect(afterimageTints.size).toBe(6);
-    expect(ambientColors.size).toBe(6);
-    expect(motifs.size).toBe(6);
+    expect(textureKeys.size).toBe(7);
+    expect(glowTints.size).toBe(7);
+    expect(afterimageTints.size).toBe(7);
+    expect(ambientColors.size).toBe(7);
+    expect(motifs.size).toBe(7);
 
     // Lantern Bearer preserves PLAYER_LANTERN key; Book Burner uses §7-safe warm amber gold glow
     expect(getWalkerTextureKey('lantern_bearer')).toBe(TEXTURE_KEYS.PLAYER_LANTERN);

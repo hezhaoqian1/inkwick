@@ -207,6 +207,7 @@ const VALID_WALKERS: ReadonlySet<WalkerId> = new Set<WalkerId>([
   'thunder_disciple',
   'faceless_actor',
   'gambler',
+  'formation_master',
 ]);
 
 const MAX_TICKS_PER_NIGHT_GUARD = 60 * 120; // safety guard: 120s per night max

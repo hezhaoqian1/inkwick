@@ -969,7 +969,12 @@ export class PatientBotPolicy implements BotPolicy {
     const evalOpts = collectHandEvalOptions(snap.wicks, WICKS_BY_ID);
     const crisis = isGenuineCrisis(snap, s);
     const nearPressure = s.nearestEnemyDist < 95;
+    const formationReady =
+      snap.player.walkerId === 'formation_master' &&
+      (snap.formationNodes?.length ?? 0) >= 3 &&
+      (snap.formationEnemyCount ?? 0) >= 2;
     const modeFlag =
+      (formationReady ? 8 : 0) |
       (nearPressure ? 4 : 0) |
       (crisis ? 2 : 0) |
       (n >= handLimit ? 1 : 0);
@@ -989,9 +994,9 @@ export class PatientBotPolicy implements BotPolicy {
     if (strong) {
       chosen = applyNearBurnoutCompanionCycle(hand, strong, handLimit, evalOpts);
     } else {
-      // 2) Cast Pair once hand has 6+ cards or enemy pressures < 95px (holds 4-5 card Pair to fish for Two Pair / Trips / Full House)
+      // 2) Cast Pair once hand has 6+ cards, pressured < 95px, or Formation Master has a loaded 3-node 三才墨阵
       const pair = selectOptimalCastIndices(hand, handLimit + 99, 'pair', false, evalOpts);
-      if (pair && (n >= 6 || nearPressure || crisis)) {
+      if (pair && (n >= 6 || nearPressure || crisis || formationReady)) {
         chosen = applyNearBurnoutCompanionCycle(hand, pair, handLimit, evalOpts);
       } else if (n >= handLimit) {
         // 3) Full 8/8 hand with no Pair+: cycle 4 mismatched singletons (or full-scoring 5-card hand under allCardsScore)
@@ -1478,6 +1483,10 @@ function scoreShelfItemForBot(
         return -1;
       }
       let score = 72 + (RARITY_SCORE[item.rarity] ?? 0);
+      const wickDef = wickLookup[item.wickId];
+      if (wickDef?.exclusiveWalkerIds?.includes(player.walkerId)) {
+        score += 22;
+      }
       // Synergy bonus if matching an already-equipped sect (primary or twin secondary)
       if (
         item.sect !== 'misc' &&

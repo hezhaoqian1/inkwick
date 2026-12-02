@@ -26,6 +26,7 @@ const VALID_WALKER_IDS: ReadonlySet<string> = new Set<WalkerId>([
   'thunder_disciple',
   'faceless_actor',
   'gambler',
+  'formation_master',
 ]);
 
 const VALID_ELEMENTS: ReadonlySet<string> = new Set<ElementType>(ELEMENTS);

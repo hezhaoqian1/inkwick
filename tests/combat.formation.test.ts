@@ -832,11 +832,10 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
       expect(sim.getSnapshot().formationNodes).toBeUndefined();
     }
 
-    // 2) Formation Master runtime lifecycle (uses cast-to-WalkerId until Cards lands WalkerId union)
-    const formationWalkerId = 'formation_master' as unknown as import('../src/sim/contracts').WalkerId;
+    // 2) Formation Master runtime lifecycle (strongly typed WalkerId = 'formation_master')
     const sim = new CombatSim({
       seed: 'form-sim-lifecycle',
-      walkerId: formationWalkerId,
+      walkerId: 'formation_master',
       startingDeck: [
         { id: 'c1', element: 'frost', rank: 5, seal: 'none' },
         { id: 'c2', element: 'frost', rank: 5, seal: 'none' },
@@ -846,7 +845,7 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
         { id: 'c6', element: 'frost', rank: 7, seal: 'none' },
       ],
       startingWeapons: [],
-      openingDrawCount: 5,
+      openingDrawCount: 6,
     });
 
     // Dash drops stake #1 at player origin
@@ -920,7 +919,6 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
   });
 
   it('enforces shared 35% Boss single-cast cap across main spell + array detonation and honors formationKeepNodes/BonusMult modifiers', () => {
-    const formationWalkerId = 'formation_master' as unknown as import('../src/sim/contracts').WalkerId;
     const stubCardEngine: import('../src/sim/contracts').CardEnginePort = {
       getHand: () => [
         { id: 's1', element: 'ember', rank: 10, seal: 'none' },
@@ -952,13 +950,13 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
         spellModifiers: {
           formationDetonateBonusMult: 0.18,
           formationKeepNodes: 1,
-        } as import('../src/sim/contracts').SpellModifiers,
+        },
       }),
     };
 
     const sim = new CombatSim({
       seed: 'form-boss-cap',
-      walkerId: formationWalkerId,
+      walkerId: 'formation_master',
       night: 7,
       startingWeapons: [],
       startingStats: { damagePct: 50 },
@@ -997,5 +995,106 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
     // formationKeepNodes: 1 retains newest 1 stake with refreshed 12s TTL!
     expect(sim.getFormationNodes()).toHaveLength(1);
     expect(sim.getFormationNodes()[0]!.ttl).toBeCloseTo(DEFAULT_FORMATION_CONFIG.nodeTtlSec, 1);
+  });
+
+  it('integrates real CardEngine + 3 companion wicks (live preview, formation_detonated stack gain, Gambler exclusion, Replay round-trip)', async () => {
+    const { parseReplay, serializeReplay } = await import('../src/sim/core/replay');
+    const { EXCLUSIVE_WICKS } = await import('../src/data/wicks');
+
+    // 1) Real CardEngine + all 3 exclusive companion wicks on formation_master
+    const sim = new CombatSim({
+      seed: 'form-full-wicks-e2e',
+      walkerId: 'formation_master',
+      startingWicks: [
+        { id: 'wick_array_stake', sect: 'misc', stacks: 0 },
+        { id: 'wick_trigram_core', sect: 'misc', stacks: 0 },
+        { id: 'wick_bagua_lantern', sect: 'misc', stacks: 0 },
+      ],
+      startingDeck: [
+        { id: 'f1', element: 'frost', rank: 6, seal: 'none' },
+        { id: 'f2', element: 'frost', rank: 6, seal: 'none' },
+        { id: 'f3', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'f4', element: 'thunder', rank: 3, seal: 'none' },
+        { id: 'f5', element: 'shadow', rank: 8, seal: 'none' },
+        { id: 'f6', element: 'frost', rank: 4, seal: 'none' },
+      ],
+      startingWeapons: [],
+      openingDrawCount: 6,
+    });
+
+    const findPair = () => {
+      const h = sim.getSnapshot().cards.hand;
+      const idxs: number[] = [];
+      for (let i = 0; i < h.length; i++) if (h[i]!.rank === 6) idxs.push(i);
+      return idxs;
+    };
+
+    // Preview with 0 nodes -> baseline pair score
+    const pair0 = findPair();
+    expect(pair0).toHaveLength(2);
+    const preview0 = sim.previewCast(pair0);
+    expect(preview0).not.toBeNull();
+
+    // Build 3-node 三才墨阵 and place 3 enemies inside centroid
+    sim.step({ moveX: 1, moveY: 0, dash: true });
+    for (let t = 0; t < 80; t++) sim.step({ moveX: 1, moveY: 0, dash: false });
+    for (let t = 0; t < 80; t++) sim.step({ moveX: 0, moveY: 1, dash: false });
+    if (sim.getFormationNodes().length < 3) {
+      sim.step({ moveX: -1, moveY: 0, dash: true });
+    }
+    expect(sim.getFormationNodes()).toHaveLength(3);
+
+    const nodes = sim.getFormationNodes();
+    const cx = (nodes[0]!.x + nodes[1]!.x + nodes[2]!.x) / 3;
+    const cy = (nodes[0]!.y + nodes[1]!.y + nodes[2]!.y) / 3;
+    sim.spawnEnemy('inkstone_golem', cx - 10, cy, { hpMult: 10 });
+    sim.spawnEnemy('inkstone_golem', cx + 10, cy, { hpMult: 10 });
+    sim.spawnEnemy('inkstone_golem', cx, cy + 10, { hpMult: 10 });
+    expect(sim.getFormationEnemyCount()).toBeGreaterThanOrEqual(3);
+
+    // Live preview with 3 nodes & 3 enemies MUST include 落子灯 + 三才阵芯 bonus!
+    const pair3 = findPair();
+    const preview3 = sim.previewCast(pair3);
+    expect(preview3).not.toBeNull();
+    expect(preview3!.finalScore).toBeGreaterThan(preview0!.finalScore);
+    expect(preview3!.steps.some((s) => s.sourceId === 'wick_array_stake')).toBe(true);
+    expect(preview3!.steps.some((s) => s.sourceId === 'wick_trigram_core')).toBe(true);
+    expect(preview3!.spellModifiers?.formationKeepNodes).toBe(1);
+    expect(preview3!.spellModifiers?.formationDetonateBonusMult).toBeCloseTo(0.18, 5);
+
+    // Drain prior events, then cast made hand -> emits formation_detonated, stacks 八卦走马灯 to 1, keeps newest 1 stake!
+    sim.events.drain();
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: pair3 });
+    const evs = sim.events.drain();
+    const detEv = evs.find((e) => e.type === 'formation_detonated');
+    expect(detEv).toBeDefined();
+    if (detEv && detEv.type === 'formation_detonated') {
+      expect(detEv.nodeCount).toBe(3);
+      expect(detEv.enemiesHit).toBeGreaterThanOrEqual(3);
+    }
+    // 八卦走马灯 gained +1 stack via CardEngine.onCombatEvent and kept newest 1 stake!
+    const bagua = sim.getSnapshot().wicks.find((w) => w.id === 'wick_bagua_lantern');
+    expect(bagua?.stacks).toBe(1);
+    expect(sim.getFormationNodes()).toHaveLength(1);
+
+    // 2) Gambler temporary wick pool NEVER rolls any formation_master-exclusive wick
+    const exclusiveIds = new Set(EXCLUSIVE_WICKS.map((w) => w.id));
+    for (let s = 0; s < 40; s++) {
+      const gSim = new CombatSim({ seed: `gambler-excl-${s}`, walkerId: 'gambler' });
+      for (const w of gSim.getSnapshot().wicks) {
+        expect(exclusiveIds.has(w.id)).toBe(false);
+      }
+    }
+
+    // 3) Replay JSON validates & round-trips walkerId: 'formation_master' cleanly
+    const json = serializeReplay({
+      version: 1,
+      seed: 'replay-formation-test',
+      walkerId: 'formation_master',
+      totalTicks: 1,
+      entries: [{ tick: 1, moveX: 1, moveY: 0, dash: true }],
+    });
+    const parsed = parseReplay(json);
+    expect(parsed.walkerId).toBe('formation_master');
   });
 });
