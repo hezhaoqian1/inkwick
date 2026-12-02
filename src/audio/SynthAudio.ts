@@ -10,6 +10,8 @@ import type {
 import type {
   BossAttackKind,
   BossStateSnapshot,
+  FormationDetonationEffect,
+  FormationNode,
   ShockwaveEffect,
 } from '../sim/combat';
 import { SeededRng } from '../sim/core';
@@ -78,6 +80,10 @@ export class SynthAudio {
   private readonly voiceEndTimes: number[] = [];
   private readonly seenShockwaveIds = new Set<number>();
   private readonly activeShockwaveIds = new Set<number>();
+  private readonly seenFormationNodeIds = new Set<number>();
+  private readonly activeFormationNodeIds = new Set<number>();
+  private readonly seenFormationDetonationIds = new Set<number>();
+  private readonly activeFormationDetonationIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -877,9 +883,81 @@ export class SynthAudio {
     }
   }
 
+  /** Trigger Walker #7 「阵图师」 stake-placement and array-detonation cues once per newly created id. */
+  handleFormation(
+    nodes?: readonly FormationNode[],
+    detonations?: readonly FormationDetonationEffect[],
+  ): void {
+    const nodeCount = nodes ? nodes.length : 0;
+    const detCount = detonations ? detonations.length : 0;
+    if (nodeCount === 0 && detCount === 0) {
+      if (this.seenFormationNodeIds.size > 0) {
+        this.seenFormationNodeIds.clear();
+      }
+      if (this.seenFormationDetonationIds.size > 0) {
+        this.seenFormationDetonationIds.clear();
+      }
+      return;
+    }
+
+    let placedCount = 0;
+    if (nodes && nodeCount > 0) {
+      this.activeFormationNodeIds.clear();
+      for (let i = 0; i < nodeCount; i++) {
+        const id = nodes[i]!.id;
+        this.activeFormationNodeIds.add(id);
+        if (!this.seenFormationNodeIds.has(id)) {
+          this.seenFormationNodeIds.add(id);
+          placedCount = nodeCount;
+        }
+      }
+      for (const id of this.seenFormationNodeIds) {
+        if (!this.activeFormationNodeIds.has(id)) {
+          this.seenFormationNodeIds.delete(id);
+        }
+      }
+    } else if (this.seenFormationNodeIds.size > 0) {
+      this.seenFormationNodeIds.clear();
+    }
+
+    let detNodeCount = 0;
+    let detEnemiesHit = 0;
+    if (detonations && detCount > 0) {
+      this.activeFormationDetonationIds.clear();
+      for (let i = 0; i < detCount; i++) {
+        const det = detonations[i]!;
+        this.activeFormationDetonationIds.add(det.id);
+        if (!this.seenFormationDetonationIds.has(det.id)) {
+          this.seenFormationDetonationIds.add(det.id);
+          if (det.nodes.length >= detNodeCount) {
+            detNodeCount = det.nodes.length;
+            detEnemiesHit = det.enemiesHit;
+          }
+        }
+      }
+      for (const id of this.seenFormationDetonationIds) {
+        if (!this.activeFormationDetonationIds.has(id)) {
+          this.seenFormationDetonationIds.delete(id);
+        }
+      }
+    } else if (this.seenFormationDetonationIds.size > 0) {
+      this.seenFormationDetonationIds.clear();
+    }
+
+    if (detNodeCount > 0) {
+      this.playFormationDetonate(detNodeCount, detEnemiesHit);
+    } else if (placedCount > 0) {
+      this.playFormationNodePlace(placedCount);
+    }
+  }
+
   resetTransient(): void {
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
+    this.seenFormationNodeIds.clear();
+    this.activeFormationNodeIds.clear();
+    this.seenFormationDetonationIds.clear();
+    this.activeFormationDetonationIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastPickupAt = -1;
@@ -4945,6 +5023,10 @@ export class SynthAudio {
     this.voiceEndTimes.length = 0;
     this.seenShockwaveIds.clear();
     this.activeShockwaveIds.clear();
+    this.seenFormationNodeIds.clear();
+    this.activeFormationNodeIds.clear();
+    this.seenFormationDetonationIds.clear();
+    this.activeFormationDetonationIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastHitAt = -1;

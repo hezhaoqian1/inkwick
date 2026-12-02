@@ -757,6 +757,41 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
       audio.playFormationDetonate(2, 2);
       expect(createdOscs).toHaveLength(9);
 
+      // handleFormation dispatches stake placement & detonation once per unique id and ignores repeats
+      mockTime = 2.0;
+      const beforeHandle = createdOscs.length;
+      const sampleNodes = [{ id: 101, x: 300, y: 300, ttl: 12, maxTtl: 12 }];
+      audio.handleFormation(sampleNodes, undefined);
+      expect(createdOscs.length).toBe(beforeHandle + 1);
+      mockTime = 2.3;
+      audio.handleFormation(sampleNodes, undefined); // same id -> no duplicate SFX
+      expect(createdOscs.length).toBe(beforeHandle + 1);
+
+      const sampleDets = [
+        {
+          id: 201,
+          nodes: [
+            { x: 300, y: 300 },
+            { x: 500, y: 300 },
+            { x: 400, y: 480 },
+          ],
+          centroidX: 400,
+          centroidY: 360,
+          element: 'frost' as const,
+          enemiesHit: 3,
+          timer: 0.4,
+          duration: 0.42,
+        },
+      ];
+      audio.handleFormation(sampleNodes, sampleDets);
+      expect(createdOscs.length).toBe(beforeHandle + 5); // 3-node detonate = 4 pentatonic oscillators
+      mockTime = 2.8;
+      audio.handleFormation(sampleNodes, sampleDets); // same det id -> no duplicate SFX
+      expect(createdOscs.length).toBe(beforeHandle + 5);
+
+      // Clearing both empties seen sets cleanly
+      audio.handleFormation(undefined, undefined);
+
       // Every scheduled oscillator has strictly positive gain targets and valid increasing times
       for (const osc of createdOscs) {
         expect(osc.startTime).toBeGreaterThanOrEqual(0);
@@ -775,5 +810,192 @@ describe('Ink Array formation engine (src/sim/combat/formation.ts)', () => {
         gObj.AudioContext = prevAudioCtx;
       }
     }
+  });
+
+  it('wires CombatSim Ink Array lifecycle (dash/walk stakes, high_card preserve, made-hand detonate, Boss 35% shared cap, and zero drift on existing 6 walkers)', () => {
+    // 1) Zero-drift check on existing 6 walkers (exact pre-change N7 stateHashes!)
+    const expectedN7Hashes: ReadonlyArray<readonly [import('../src/sim/contracts').WalkerId, number]> = [
+      ['lantern_bearer', 3361683747],
+      ['book_burner', 1069154428],
+      ['frost_wanderer', 19990754],
+      ['thunder_disciple', 613051239],
+      ['faceless_actor', 2014611766],
+      ['gambler', 2652177792],
+    ];
+    for (const [walkerId, expectedHash] of expectedN7Hashes) {
+      const sim = new CombatSim({ seed: `hash-n7-${walkerId}`, walkerId, night: 7 });
+      for (let t = 0; t < 360; t++) {
+        sim.step({ moveX: Math.cos(t * 0.05), moveY: Math.sin(t * 0.05), dash: t % 90 === 0 });
+      }
+      expect(sim.getStateHash()).toBe(expectedHash);
+      expect(sim.getFormationNodes()).toHaveLength(0);
+      expect(sim.getSnapshot().formationNodes).toBeUndefined();
+    }
+
+    // 2) Formation Master runtime lifecycle (uses cast-to-WalkerId until Cards lands WalkerId union)
+    const formationWalkerId = 'formation_master' as unknown as import('../src/sim/contracts').WalkerId;
+    const sim = new CombatSim({
+      seed: 'form-sim-lifecycle',
+      walkerId: formationWalkerId,
+      startingDeck: [
+        { id: 'c1', element: 'frost', rank: 5, seal: 'none' },
+        { id: 'c2', element: 'frost', rank: 5, seal: 'none' },
+        { id: 'c3', element: 'ember', rank: 9, seal: 'none' },
+        { id: 'c4', element: 'thunder', rank: 2, seal: 'none' },
+        { id: 'c5', element: 'shadow', rank: 8, seal: 'none' },
+        { id: 'c6', element: 'frost', rank: 7, seal: 'none' },
+      ],
+      startingWeapons: [],
+      openingDrawCount: 5,
+    });
+
+    // Dash drops stake #1 at player origin
+    sim.step({ moveX: 1, moveY: 0, dash: true });
+    expect(sim.getFormationNodes()).toHaveLength(1);
+    const snap1 = sim.getSnapshot();
+    expect(snap1.formationNodes).toHaveLength(1);
+
+    // Walk right then down to build 3-node 三才墨阵
+    for (let t = 0; t < 80; t++) {
+      sim.step({ moveX: 1, moveY: 0, dash: false });
+    }
+    for (let t = 0; t < 80; t++) {
+      sim.step({ moveX: 0, moveY: 1, dash: false });
+    }
+    expect(sim.getFormationNodes().length).toBeGreaterThanOrEqual(2);
+    // Drop final stake via dash if still 2
+    if (sim.getFormationNodes().length < 3) {
+      sim.step({ moveX: -1, moveY: 0, dash: true });
+    }
+    expect(sim.getFormationNodes()).toHaveLength(3);
+
+    // Spawn a high-HP enemy inside the triangle centroid
+    const nodes = sim.getFormationNodes();
+    const cx = (nodes[0]!.x + nodes[1]!.x + nodes[2]!.x) / 3;
+    const cy = (nodes[0]!.y + nodes[1]!.y + nodes[2]!.y) / 3;
+    const enemy = sim.spawnEnemy('inkstone_golem', cx, cy, { hpMult: 20 });
+    expect(sim.getFormationEnemyCount()).toBeGreaterThanOrEqual(1);
+    expect(sim.getSnapshot().formationEnemyCount).toBeGreaterThanOrEqual(1);
+
+    // Casting a High Card (single card) MUST preserve the 3-node array!
+    const hand = sim.getSnapshot().cards.hand;
+    const singleIdx = hand.findIndex((c) => c.rank !== 5);
+    expect(singleIdx).toBeGreaterThanOrEqual(0);
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [singleIdx] });
+    expect(sim.getFormationNodes()).toHaveLength(3);
+
+    // Wait out 1.0s cast cooldown
+    for (let t = 0; t < 70; t++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+
+    // Find pair (rank 5) and cast made hand -> MUST detonate all 3 stakes, damage enclosed enemy, and spawn detonation VFX!
+    const handAfter = sim.getSnapshot().cards.hand;
+    const pairIndices: number[] = [];
+    for (let i = 0; i < handAfter.length; i++) {
+      if (handAfter[i]!.rank === 5) pairIndices.push(i);
+    }
+    expect(pairIndices.length).toBe(2);
+    const hpBeforeDet = enemy.hp;
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: pairIndices });
+    expect(sim.getFormationNodes()).toHaveLength(0);
+    expect(enemy.hp).toBeLessThan(hpBeforeDet);
+    const detSnap = sim.getSnapshot();
+    expect(detSnap.formationDetonations).toHaveLength(1);
+    expect(detSnap.formationDetonations![0]!.nodes).toHaveLength(3);
+    expect(detSnap.formationDetonations![0]!.enemiesHit).toBeGreaterThanOrEqual(1);
+
+    // Detonation burst expires cleanly after 0.42s (26 ticks at 60Hz)
+    for (let t = 0; t < 28; t++) {
+      sim.step({ moveX: 0, moveY: 0, dash: false });
+    }
+    expect(sim.getSnapshot().formationDetonations).toBeUndefined();
+
+    // Reset clears active stakes & bursts cleanly
+    sim.step({ moveX: 1, moveY: 0, dash: true });
+    expect(sim.getFormationNodes()).toHaveLength(1);
+    sim.reset();
+    expect(sim.getFormationNodes()).toHaveLength(0);
+    expect(sim.getSnapshot().formationNodes).toBeUndefined();
+  });
+
+  it('enforces shared 35% Boss single-cast cap across main spell + array detonation and honors formationKeepNodes/BonusMult modifiers', () => {
+    const formationWalkerId = 'formation_master' as unknown as import('../src/sim/contracts').WalkerId;
+    const stubCardEngine: import('../src/sim/contracts').CardEnginePort = {
+      getHand: () => [
+        { id: 's1', element: 'ember', rank: 10, seal: 'none' },
+        { id: 's2', element: 'ember', rank: 10, seal: 'none' },
+      ],
+      getDrawPileCount: () => 10,
+      getDiscardPileCount: () => 0,
+      getCastCooldownRemaining: () => 0,
+      getDrawProgress: () => 0,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
+      cast: () => ({
+        handType: 'pair',
+        playedCardIds: ['s1', 's2'],
+        scoringCardIds: ['s1', 's2'],
+        baseChips: 1000,
+        baseMult: 100,
+        finalChips: 1000,
+        finalMult: 100,
+        finalScore: 100_000,
+        primaryElement: 'ember',
+        fusionType: null,
+        steps: [],
+        retriggerCount: 0,
+        shatteredCardIds: [],
+        returnedCardIds: [],
+        bonusDrawCount: 0,
+        inkDropDelta: 0,
+        spellModifiers: {
+          formationDetonateBonusMult: 0.18,
+          formationKeepNodes: 1,
+        } as import('../src/sim/contracts').SpellModifiers,
+      }),
+    };
+
+    const sim = new CombatSim({
+      seed: 'form-boss-cap',
+      walkerId: formationWalkerId,
+      night: 7,
+      startingWeapons: [],
+      startingStats: { damagePct: 50 },
+      cardEngine: stubCardEngine,
+    });
+
+    // Advance past N7 Paper Judge spawn tick (t=90 ticks = 1.5s) while building 3 stakes around arena center
+    for (let t = 0; t < 110; t++) {
+      const angle = t * 0.06;
+      sim.step({
+        moveX: Math.cos(angle),
+        moveY: Math.sin(angle),
+        dash: t === 10 || t === 55 || t === 95,
+      });
+    }
+    expect(sim.getFormationNodes()).toHaveLength(3);
+
+    // Move Paper Judge Boss inside the triangle centroid to test combined main-spell + detonation damage
+    const boss = sim.getSnapshot().enemies.find((e) => e.isBoss);
+    expect(boss).toBeDefined();
+    const nodes = sim.getFormationNodes();
+    const cx = (nodes[0]!.x + nodes[1]!.x + nodes[2]!.x) / 3;
+    const cy = (nodes[0]!.y + nodes[1]!.y + nodes[2]!.y) / 3;
+    (boss as { x: number; y: number }).x = cx;
+    (boss as { x: number; y: number }).y = cy;
+
+    const hpBefore = boss!.hp;
+    const singleCastCap = Math.floor(boss!.maxHp * 0.35);
+    sim.step({ moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
+
+    // Combined main spell + 3-node detonation MUST respect the single 35% Boss cap!
+    const totalDealt = hpBefore - boss!.hp;
+    expect(totalDealt).toBeGreaterThan(0);
+    expect(totalDealt).toBeLessThanOrEqual(singleCastCap);
+
+    // formationKeepNodes: 1 retains newest 1 stake with refreshed 12s TTL!
+    expect(sim.getFormationNodes()).toHaveLength(1);
+    expect(sim.getFormationNodes()[0]!.ttl).toBeCloseTo(DEFAULT_FORMATION_CONFIG.nodeTtlSec, 1);
   });
 });
