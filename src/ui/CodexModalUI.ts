@@ -1,5 +1,4 @@
 import { WALKERS_BY_ID, WICKS } from '../data';
-import { ALL_ARENA_MAP_IDS } from '../sim/combat';
 import type { ManualLevelMap, WalkerId, WeaponTier } from '../sim/contracts';
 import { ACHIEVEMENTS, type LifetimeStats } from '../sim/meta';
 import {
@@ -1033,6 +1032,65 @@ export const INKWICK_CODEX_CSS = `
   line-height: 1.34;
   color: #B9E5EC;
 }
+.iw-codex-affix-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iw-codex-affix-rule {
+  font-size: 11px;
+  color: #DFD5C2;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-affix-rule.is-dual-active {
+  color: ${UI_THEME.lanternWarm};
+  font-weight: 700;
+}
+.iw-codex-affix-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.iw-codex-affix-card {
+  position: relative;
+  overflow: hidden;
+  padding: 8px 10px 8px 13px;
+  border-radius: 7px;
+  background: rgba(21, 18, 14, 0.72);
+  border: 1px solid rgba(233, 225, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-affix-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--af-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-affix-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.iw-codex-affix-glyph {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(242, 179, 91, 0.14);
+  border: 1px solid rgba(242, 179, 91, 0.48);
+  color: #F8DCA3;
+  white-space: nowrap;
+}
 `;
 
 const WEAPON_TIER_ACCENTS: Readonly<Record<WeaponTier, string>> = {
@@ -1058,7 +1116,7 @@ function injectCodexStyles(doc: Document): void {
  * - 3. 门派 2/3/5 与四大蜡封（含并蒂双门派简明说明）
  * - 4. 灯芯图鉴（支持全部 / 初阶常驻 / 专属并蒂 / 行者专属、门派与关键字筛选）
  * - 5. 夜市图鉴（32 属性器物 + 8 兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条，支持分区/品阶/关键字筛选）
- * - 6. 首领与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯 + 全 10 种夜域墨灵敌谱）
+ * - 6. 首领敌谱与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯 + 全 10 种夜域墨灵敌谱 + 四大精英词缀速查）
  * - 7. 成就与卷宗（15 项成就 + 生涯卷宗 + 行者灯阶进度）
  */
 export class CodexModalUI {
@@ -1245,14 +1303,13 @@ export class CodexModalUI {
     const doc = this.tabsEl.ownerDocument;
     this.tabsEl.replaceChildren();
 
-    const bossArenaCount = 3 + ALL_ARENA_MAP_IDS.length;
     const defs: readonly [CodexTabId, string][] = [
       ['hands', '牌型与诀谱 (10)'],
       ['elements', '元素与六大融合'],
       ['sects_seals', '门派 2/3/5 与蜡封'],
       ['wicks', `灯芯图鉴 (${WICKS.length})`],
       ['market', '夜市图鉴 (51)'],
-      ['bosses_arenas', `首领与斗场 (${bossArenaCount})`],
+      ['bosses_arenas', '首领敌谱与斗场'],
       ['achievements', `成就与卷宗 (${ACHIEVEMENTS.length})`],
     ];
 
@@ -2506,6 +2563,42 @@ export class CodexModalUI {
     }
     populateEnemyGrid();
 
+    // 6. 四大精英词缀速查（常规第 4 夜起登场 · 单源对齐 ALL_ENEMY_AFFIXES 与 CombatSim）
+    const affixHeader = createEl(doc, 'div', 'iw-codex-affix-header');
+    affixHeader.append(
+      createEl(
+        doc,
+        'h3',
+        'iw-sb-h3',
+        `四大精英词缀（常规第 ${data.eliteFirstNight} 夜起 · 精英 2.4× 血量 / 1.25× 伤害 / +8% 移速）`,
+      ),
+      createEl(
+        doc,
+        'span',
+        `iw-codex-affix-rule${data.dualAffixEliteRatePct > 0 ? ' is-dual-active' : ''}`,
+        data.eliteRuleSummary,
+      ),
+    );
+    const affixGrid = createEl(doc, 'div', 'iw-codex-affix-grid');
+    for (const affix of data.eliteAffixes) {
+      const card = createEl(doc, 'div', 'iw-codex-affix-card');
+      card.dataset.affixId = affix.id;
+      card.style.setProperty('--af-c', affix.accentColor);
+      const head = createEl(doc, 'div', 'iw-codex-affix-head');
+      const nameWrap = createEl(doc, 'div', 'iw-codex-enemy-name-wrap');
+      nameWrap.append(
+        createEl(doc, 'span', 'iw-codex-enemy-name', affix.name),
+        createEl(doc, 'span', 'iw-codex-affix-glyph', `头标「${affix.headGlyph}」`),
+      );
+      head.append(nameWrap, createEl(doc, 'span', 'iw-tip-pill', affix.shortBadge));
+      card.append(
+        head,
+        createEl(doc, 'div', 'iw-codex-enemy-behavior', affix.effectSummary),
+        createEl(doc, 'div', 'iw-codex-enemy-counter', `对策：${affix.counterplayTip}`),
+      );
+      affixGrid.appendChild(card);
+    }
+
     this.bodyEl.append(
       toolbar,
       bossTitle,
@@ -2517,6 +2610,8 @@ export class CodexModalUI {
       enemyHeader,
       enemyFilterBar,
       enemyGrid,
+      affixHeader,
+      affixGrid,
     );
   }
 

@@ -38,6 +38,7 @@ import { resolveHandSpellModifiers } from '../sim/cards/scoring';
 import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   ALL_ARENA_MAP_IDS,
+  ALL_ENEMY_AFFIXES,
   ARENA_MAPS,
   DEFAULT_ARENA_MAP_ID,
   DUAL_AFFIX_ELITE_MIN_NIGHT,
@@ -67,6 +68,7 @@ import {
   LAMP_HIGH_VARIANT_MIN_TIER,
   LANTERN_GHOST_COUNTER_BLAST_BURN_SEC,
   LANTERN_GHOST_COUNTER_BLAST_HP_FRAC,
+  MIDGAME_BREAKER_DURATION_SEC,
   MIDGAME_BREAKER_VULN_MULT,
   MIDGAME_CLEARER_BUFF_SEC,
   MIDGAME_CLEARER_MOVE_MULT,
@@ -87,6 +89,7 @@ import {
   PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC,
   PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS,
   PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC,
+  REFLECT_SILENCE_DURATION_SEC,
   SHALLOW_INK_SPEED_MULT,
   THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC,
   THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC,
@@ -111,6 +114,7 @@ import {
   type ArenaMapId,
   type BossId,
   type ElementType,
+  type EnemyAffix,
   type EnemyId,
   type FusionType,
   type HandType,
@@ -269,6 +273,16 @@ export interface EnemyCodexEntry {
   readonly isNewRoster: boolean;
 }
 
+export interface EliteAffixCodexEntry {
+  readonly id: EnemyAffix;
+  readonly name: string;
+  readonly headGlyph: string;
+  readonly shortBadge: string;
+  readonly effectSummary: string;
+  readonly counterplayTip: string;
+  readonly accentColor: string;
+}
+
 export interface BossAndArenaCodexResult {
   readonly lampBand: BossCodexLampBand;
   readonly previewLampTier: number;
@@ -284,10 +298,14 @@ export interface BossAndArenaCodexResult {
   readonly enemyHpNightGrowthFactor: number;
   readonly dualAffixEliteRatePct: number;
   readonly enemyLampScalingSummary: string;
+  readonly eliteFirstNight: number;
+  readonly standardDualAffixFirstNight: number;
+  readonly eliteRuleSummary: string;
   readonly bosses: readonly BossCodexEntry[];
   readonly arenas: readonly ArenaMapCodexEntry[];
   readonly mechanics: readonly ArenaMilestoneMechanicEntry[];
   readonly enemies: readonly EnemyCodexEntry[];
+  readonly eliteAffixes: readonly EliteAffixCodexEntry[];
   readonly totalMajorEntries: number;
 }
 
@@ -1228,6 +1246,71 @@ function resolveEnemyDebutNight(id: EnemyId): number {
   return 1;
 }
 
+function resolveEliteFirstNight(): number {
+  for (let night = 1; night <= MAX_NIGHTS; night++) {
+    if (getNightWaveSpec(night).eliteChance > 0) {
+      return night;
+    }
+  }
+  return 4;
+}
+
+function resolveStandardDualAffixFirstNight(): number {
+  for (let night = 1; night <= MAX_NIGHTS; night++) {
+    if (getNightWaveSpec(night).maxAffixes >= 2) {
+      return night;
+    }
+  }
+  return 8;
+}
+
+const ELITE_AFFIX_CODEX_METADATA: Readonly<
+  Record<
+    EnemyAffix,
+    {
+      readonly name: string;
+      readonly headGlyph: string;
+      readonly shortBadge: string;
+      readonly effectSummary: string;
+      readonly counterplayTip: string;
+      readonly accentColor: string;
+    }
+  >
+> = {
+  swift: {
+    name: '疾行',
+    headGlyph: '疾',
+    shortBadge: '移速 ×1.40 · 冷却 -25%',
+    effectSummary: '移速额外提高 40%，且突进、震地、敲锣、扇镖等技能冷却缩短 25%。',
+    counterplayTip: '优先以霜系减速/冻结控场，或借曲水浅滩与石柱拉扯风筝，避免被贴身追击。',
+    accentColor: '#6EA8C8',
+  },
+  resilient: {
+    name: '坚韧',
+    headGlyph: '韧',
+    shortBadge: '血量 ×1.80 · 非暴减伤 25%',
+    effectSummary: '生命额外提高 80%，非暴击直接伤害与灼烧减免 25%，且抗击退额外 +45%（上限 95%）。',
+    counterplayTip: '暴击伤害与「破军灯」破甲（×1.25 易伤）均可穿透 25% 坚韧直伤减免，靠暴击或破军灯速破！',
+    accentColor: '#C79858',
+  },
+  splitting: {
+    name: '分裂',
+    headGlyph: '裂',
+    shortBadge: '阵亡分裂 2 小体',
+    effectSummary: '阵亡时分裂出 2 只同种小体（保留 40% 最大生命、1.15× 移速、0.75× 触伤），子体不再二次分裂。',
+    counterplayTip: '留好范围法术或三才墨阵一并清收，避免贴脸斩杀后被分裂小体瞬间夹击。',
+    accentColor: '#52C4A8',
+  },
+  reflecting: {
+    name: '反弹',
+    headGlyph: '反',
+    shortBadge: `每 3 弹反镖 · 成牌沉默 ${REFLECT_SILENCE_DURATION_SEC}s`,
+    effectSummary: `每承受 3 次我方弹幕命中（冷却 1.5s）即回射 1 枚高速墨矢；第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜起命中任意成牌法术沉默反弹 ${REFLECT_SILENCE_DURATION_SEC}s（头标「反✕」），「破军灯」亦可破反 ${MIDGAME_BREAKER_DURATION_SEC}s。`,
+    counterplayTip: `切忌仅靠高频小镖盲射硬吃反镖！第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜起先甩「对子」等成牌沉默反弹再集火，或借曲水石柱挡反镖。`,
+    accentColor: '#9A6BB8',
+  },
+};
+
 /**
  * 按职责分类筛选夜域墨灵图鉴条目（默认 'all' 返回全 10 种）。
  */
@@ -1446,6 +1529,9 @@ export function buildBossAndArenaCodex(
     },
   ];
 
+  const eliteFirstNight = resolveEliteFirstNight();
+  const standardDualAffixFirstNight = resolveStandardDualAffixFirstNight();
+
   const enemyMoveSpeedMult = lampMods.enemyMoveSpeedMult;
   const enemyProjectileSpeedMult = lampMods.enemyProjectileSpeedMult;
   const enemyHpNightGrowthFactor = lampMods.enemyHpNightGrowthFactor;
@@ -1463,8 +1549,8 @@ export function buildBossAndArenaCodex(
   }
   enemyScalingParts.push(
     dualAffixEliteRatePct > 0
-      ? `第 ${DUAL_AFFIX_ELITE_MIN_NIGHT} 夜起 ${dualAffixEliteRatePct}% 双词缀精英`
-      : '单词缀精英',
+      ? `第 ${DUAL_AFFIX_ELITE_MIN_NIGHT} 夜起双词缀保底 ${dualAffixEliteRatePct}%`
+      : `第 ${standardDualAffixFirstNight} 夜起现双词缀精英`,
   );
   const enemyLampScalingSummary = `${preset.previewLampTier} 阶${safeBand === 'standard' ? '基准' : safeBand === 'high_lamp' ? '高灯' : '永夜'}：${enemyScalingParts.join(' · ')}`;
 
@@ -1509,6 +1595,25 @@ export function buildBossAndArenaCodex(
     .sort((a, b) => a.entry.debutNight - b.entry.debutNight || a.orderIndex - b.orderIndex)
     .map((x) => x.entry);
 
+  const eliteRateBonusPct = Math.round(lampMods.eliteSpawnRateDelta * 100);
+  const eliteRuleSummary =
+    dualAffixEliteRatePct > 0
+      ? `全夜精英率 +${eliteRateBonusPct}% · 第 ${DUAL_AFFIX_ELITE_MIN_NIGHT} 夜起双词缀保底 ${dualAffixEliteRatePct}%（第 ${standardDualAffixFirstNight} 夜起随夜递增）`
+      : `常规第 ${eliteFirstNight} 夜起出精英、第 ${standardDualAffixFirstNight} 夜起现双词缀（灯阶 2 起全夜精英率 +10%，灯阶 ${LAMP_HIGH_VARIANT_MIN_TIER} 起第 ${DUAL_AFFIX_ELITE_MIN_NIGHT} 夜即保底双词缀）`;
+
+  const eliteAffixes: EliteAffixCodexEntry[] = ALL_ENEMY_AFFIXES.map((id) => {
+    const meta = ELITE_AFFIX_CODEX_METADATA[id];
+    return {
+      id,
+      name: meta.name,
+      headGlyph: meta.headGlyph,
+      shortBadge: meta.shortBadge,
+      effectSummary: meta.effectSummary,
+      counterplayTip: meta.counterplayTip,
+      accentColor: meta.accentColor,
+    };
+  });
+
   return {
     lampBand: safeBand,
     previewLampTier: preset.previewLampTier,
@@ -1524,10 +1629,14 @@ export function buildBossAndArenaCodex(
     enemyHpNightGrowthFactor,
     dualAffixEliteRatePct,
     enemyLampScalingSummary,
+    eliteFirstNight,
+    standardDualAffixFirstNight,
+    eliteRuleSummary,
     bosses,
     arenas,
     mechanics,
     enemies,
+    eliteAffixes,
     totalMajorEntries: bosses.length + arenas.length,
   };
 }
