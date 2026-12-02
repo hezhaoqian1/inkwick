@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WalkerId } from '../src/sim/contracts';
+import { SynthAudio } from '../src/audio';
+import type { SimEvent, WalkerId } from '../src/sim/contracts';
 import { CombatSim, DEFAULT_ARENA_CONFIG } from '../src/sim/combat';
 
 vi.mock('phaser', () => ({
@@ -165,10 +166,21 @@ function createStubSceneWithTextures() {
   };
 
   const makeGraphics = () => {
+    const ops = {
+      fillRect: 0,
+      fillCircle: 0,
+      strokeCircle: 0,
+      fillTriangle: 0,
+      lineBetween: 0,
+      arc: 0,
+      strokePath: 0,
+    };
     const g = {
+      ops,
       depth: 0,
       visible: true,
       clear() {
+        for (const k of Object.keys(ops) as Array<keyof typeof ops>) ops[k] = 0;
         return g;
       },
       setDepth(d?: number) {
@@ -186,18 +198,22 @@ function createStubSceneWithTextures() {
         return g;
       },
       fillRect() {
+        ops.fillRect += 1;
         return g;
       },
       fillRoundedRect() {
+        ops.fillRect += 1;
         return g;
       },
       fillCircle() {
+        ops.fillCircle += 1;
         return g;
       },
       fillEllipse() {
         return g;
       },
       fillTriangle() {
+        ops.fillTriangle += 1;
         return g;
       },
       lineStyle() {
@@ -210,9 +226,11 @@ function createStubSceneWithTextures() {
         return g;
       },
       strokeCircle() {
+        ops.strokeCircle += 1;
         return g;
       },
       lineBetween() {
+        ops.lineBetween += 1;
         return g;
       },
       beginPath() {
@@ -225,12 +243,14 @@ function createStubSceneWithTextures() {
         return g;
       },
       arc() {
+        ops.arc += 1;
         return g;
       },
       closePath() {
         return g;
       },
       strokePath() {
+        ops.strokePath += 1;
         return g;
       },
       fillPath() {
@@ -502,5 +522,231 @@ describe('7-Walker arena visual identity (InkTextures + ArenaRenderer)', () => {
     }
 
     renderer.destroy();
+  });
+
+  it('renders distinct zero-earcut dash launch sigils & directional wakes for all 7 walkers and resets cleanly', () => {
+    const { scene } = createStubSceneWithTextures();
+    const renderer = new ArenaRenderer(
+      scene as unknown as import('phaser').Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    try {
+      const internal = renderer as unknown as {
+        diegeticGraphics: { ops: Record<string, number> };
+        walkerDashBurstTimer: number;
+      };
+
+      for (const walkerId of EXPECTED_WALKERS) {
+        const sim = new CombatSim({ seed: `walker-dash-vfx-${walkerId}`, walkerId });
+        const snapInit = sim.getSnapshot();
+        renderer.resetTransientVfx(snapInit.player.x, snapInit.player.y);
+        renderer.render(snapInit, 1 / 60, [], null);
+
+        // Trigger real dash event & advance 2 ticks so player displaces from dash origin
+        sim.step({ moveX: 1, moveY: 0, dash: true });
+        const events = sim.events.drain();
+        sim.step({ moveX: 1, moveY: 0, dash: false });
+        const snapDash = sim.getSnapshot();
+
+        // 1) Render WITH active walker dash burst
+        renderer.onSimEvents(events, snapDash.boss);
+        expect(internal.walkerDashBurstTimer).toBeGreaterThan(0);
+        renderer.render(snapDash, 1 / 60, [], null);
+        const burstOps = { ...internal.diegeticGraphics.ops };
+        const burstTotal = burstOps.lineBetween + burstOps.strokePath + burstOps.fillRect;
+
+        // 2) Reset transient VFX and re-render the EXACT SAME snapDash so the recharging dash pip
+        // cancels out identically — proving non-vacuously that drawWalkerDashSignature() drew primitives!
+        renderer.resetTransientVfx(snapDash.player.x, snapDash.player.y);
+        expect(internal.walkerDashBurstTimer).toBe(0);
+        renderer.render(snapDash, 1 / 60, [], null);
+        const postResetOps = { ...internal.diegeticGraphics.ops };
+        const postResetTotal =
+          postResetOps.lineBetween + postResetOps.strokePath + postResetOps.fillRect;
+
+        expect(burstTotal).toBeGreaterThan(postResetTotal + 1);
+        // Zero new earcut circles or arcs added by drawWalkerDashSignature (exact parity!)
+        expect(burstOps.fillCircle + burstOps.strokeCircle).toBe(
+          postResetOps.fillCircle + postResetOps.strokeCircle,
+        );
+        expect(burstOps.arc).toBe(postResetOps.arc);
+
+        // 3) Low quality & reduced motion also render cleanly with zero earcut (compare against same low-quality post-reset baseline!)
+        renderer.setGraphicsQuality('low');
+        renderer.setReduceScreenMotion(true);
+        renderer.resetTransientVfx(snapDash.player.x, snapDash.player.y);
+        renderer.render(snapDash, 1 / 60, [], null);
+        const lowBaseTotal =
+          internal.diegeticGraphics.ops.lineBetween +
+          internal.diegeticGraphics.ops.strokePath +
+          internal.diegeticGraphics.ops.fillRect;
+        renderer.onSimEvents(events, snapDash.boss);
+        renderer.render(snapDash, 1 / 60, [], null);
+        const lowBurstTotal =
+          internal.diegeticGraphics.ops.lineBetween +
+          internal.diegeticGraphics.ops.strokePath +
+          internal.diegeticGraphics.ops.fillRect;
+        expect(lowBurstTotal).toBeGreaterThan(lowBaseTotal);
+        expect(internal.diegeticGraphics.ops.arc).toBe(postResetOps.arc);
+        renderer.setGraphicsQuality('high');
+        renderer.setReduceScreenMotion(false);
+      }
+    } finally {
+      renderer.destroy();
+    }
+  });
+
+  it('plays distinct rate-limited dash audio fingerprints for all 7 walkers with finite time guards & resetTransient()', () => {
+    let mockNow = 1.5;
+    let oscCount = 0;
+    let noiseCount = 0;
+    const starts: number[] = [];
+    const stops: number[] = [];
+    const oscStartHz: number[] = [];
+    const expValues: number[] = [];
+
+    const makeParam = (recordFreq = false) => ({
+      value: 0,
+      setValueAtTime(v: number) {
+        if (recordFreq) oscStartHz.push(v);
+      },
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime(v: number) {
+        expValues.push(v);
+      },
+      setTargetAtTime() {},
+    });
+
+    class MockAudioContext {
+      state: AudioContextState = 'running';
+      sampleRate = 44100;
+      destination = {};
+      get currentTime() {
+        return mockNow;
+      }
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createBuffer(_c: number, len: number) {
+        return { getChannelData: () => new Float32Array(len) };
+      }
+      createGain() {
+        return { gain: makeParam(), connect() {}, disconnect() {} };
+      }
+      createBiquadFilter() {
+        return { type: 'bandpass', frequency: makeParam(), Q: makeParam(), connect() {}, disconnect() {} };
+      }
+      createOscillator() {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: makeParam(true),
+          connect() {},
+          start(t = 0) { starts.push(t); },
+          stop(t = 0) { stops.push(t); },
+        };
+      }
+      createBufferSource() {
+        noiseCount += 1;
+        return {
+          buffer: null,
+          connect() {},
+          start(t = 0) { starts.push(t); },
+          stop(t = 0) { stops.push(t); },
+        };
+      }
+    }
+
+    const gObj = globalThis as unknown as { AudioContext?: unknown };
+    const prevCtx = gObj.AudioContext;
+    gObj.AudioContext = MockAudioContext;
+    let audio: SynthAudio | null = null;
+
+    try {
+      audio = new SynthAudio();
+      audio.unlock();
+
+      const expectedFingerprints: Record<WalkerId, number> = {
+        lantern_bearer: 587.33,
+        book_burner: 293.66,
+        frost_wanderer: 1174.66,
+        thunder_disciple: 1480,
+        faceless_actor: 880,
+        gambler: 1760,
+        formation_master: 739.99,
+      };
+
+      const dashEvent: SimEvent = {
+        type: 'player_dashed',
+        tick: 1,
+        x: 400,
+        y: 400,
+        dirX: 1,
+        dirY: 0,
+      };
+      for (const walkerId of EXPECTED_WALKERS) {
+        const beforeOsc = oscCount;
+        const beforeNoise = noiseCount;
+        const hzStartIdx = oscStartHz.length;
+        mockNow += 0.2;
+        audio.handleEvents([dashEvent], undefined, null, walkerId);
+        expect(oscCount).toBeGreaterThan(beforeOsc);
+        expect(noiseCount).toBe(beforeNoise + 1);
+        const emittedHz = oscStartHz.slice(hzStartIdx);
+        expect(
+          emittedHz.some((hz) => Math.abs(hz - expectedFingerprints[walkerId]) < 0.2),
+        ).toBe(true);
+      }
+
+      // Rate limit blocks immediate dash within 0.09s
+      const beforeRate = oscCount;
+      mockNow += 0.03;
+      audio.playDash('thunder_disciple');
+      expect(oscCount).toBe(beforeRate);
+
+      // Non-vacuous resetTransient(): clears lastDashAt so a dash only +0.02s later fires immediately
+      audio.resetTransient();
+      mockNow += 0.02;
+      audio.playDash('thunder_disciple');
+      expect(oscCount).toBe(beforeRate + 1);
+
+      // Omitted walkerId defaults cleanly to lantern_bearer (587.33 Hz)
+      const defaultHzIdx = oscStartHz.length;
+      mockNow += 0.2;
+      audio.playDash();
+      expect(
+        oscStartHz.slice(defaultHzIdx).some((hz) => Math.abs(hz - 587.33) < 0.2),
+      ).toBe(true);
+
+      // Missing noiseBuffer still plays the Walker's tonal signature without throwing
+      const beforeNoNoiseOsc = oscCount;
+      const beforeNoNoiseBuf = noiseCount;
+      (audio as unknown as { noiseBuffer: AudioBuffer | null }).noiseBuffer = null;
+      mockNow += 0.2;
+      audio.playDash('formation_master');
+      expect(oscCount).toBe(beforeNoNoiseOsc + 2);
+      expect(noiseCount).toBe(beforeNoNoiseBuf);
+
+      // Guards NaN & negative currentTime cleanly
+      const beforeInvalid = oscCount;
+      mockNow = Number.NaN;
+      audio.playDash('frost_wanderer');
+      mockNow = -1;
+      audio.playDash('frost_wanderer');
+      expect(oscCount).toBe(beforeInvalid);
+
+      // All audio nodes cleanly paired & strictly positive exponential targets
+      expect(starts.length).toBe(stops.length);
+      for (let i = 0; i < starts.length; i++) {
+        expect(stops[i]!).toBeGreaterThan(starts[i]!);
+        expect(stops[i]! - starts[i]!).toBeLessThanOrEqual(0.2 + 1e-6);
+      }
+      expect(expValues.length).toBeGreaterThan(0);
+      for (const v of expValues) {
+        expect(Number.isFinite(v) && v > 0).toBe(true);
+      }
+    } finally {
+      audio?.destroy();
+      gObj.AudioContext = prevCtx;
+    }
   });
 });
