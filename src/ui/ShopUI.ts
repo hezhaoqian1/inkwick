@@ -43,8 +43,10 @@ import {
   computeShopDeckCraftGuidance,
   computeWeaponSellRefund,
   computeWickSellRefund,
+  estimateBossEveReadiness,
   formatElementCountSummary,
   formatPlayerStatsView,
+  formatShopLampTierPill,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   previewItemPurchaseStats,
@@ -165,6 +167,7 @@ export class ShopUI {
   private rootEl: HTMLDivElement | null = null;
   private topbarEl: HTMLDivElement | null = null;
   private guideStripEl: HTMLDivElement | null = null;
+  private bossReadinessStripEl: HTMLDivElement | null = null;
   private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
@@ -261,6 +264,8 @@ export class ShopUI {
     const topbar = createEl(doc, 'div', 'iw-panel iw-shop-topbar');
     const guideStrip = createEl(doc, 'div', 'iw-paper-panel iw-shop-guide-strip');
     guideStrip.style.display = 'none';
+    const bossReadinessStrip = createEl(doc, 'div', 'iw-paper-panel iw-boss-readiness-strip');
+    bossReadinessStrip.style.display = 'none';
     const cols = createEl(doc, 'div', 'iw-shop-columns');
 
     const makeColHead = (
@@ -301,12 +306,13 @@ export class ShopUI {
     cols.append(leftCol, midCol, rightCol);
 
     const packHost = createEl(doc, 'div');
-    root.append(topbar, guideStrip, cols, packHost);
+    root.append(topbar, guideStrip, bossReadinessStrip, cols, packHost);
     container.appendChild(root);
 
     this.rootEl = root;
     this.topbarEl = topbar;
     this.guideStripEl = guideStrip;
+    this.bossReadinessStripEl = bossReadinessStrip;
     this.shelfPhaseEl = shelfPhaseEl;
     this.shelfColBodyEl = shelfBody;
     this.shelfFooterEl = shelfFooter;
@@ -596,6 +602,7 @@ export class ShopUI {
 
     this.renderTopbar(state, player);
     this.renderGuideStrip(state, player);
+    this.renderBossReadinessStrip(state, player);
     this.renderShelf(state, player);
     this.renderShelfFooter(state, player);
     this.renderDeckCol(state, player);
@@ -1037,6 +1044,18 @@ export class ShopUI {
     walkerChip.style.setProperty('--walker-accent', walker.accentColor);
     titleGroup.appendChild(walkerChip);
 
+    const lampPillInfo = formatShopLampTierPill(state.lampTier);
+    if (lampPillInfo) {
+      const lampPill = createEl(
+        doc,
+        'span',
+        `iw-lamp-tier-pill${lampPillInfo.isHighLamp ? ' is-high' : ''}`,
+        lampPillInfo.label,
+      );
+      lampPill.title = lampPillInfo.title;
+      titleGroup.appendChild(lampPill);
+    }
+
     const fullHpPill = createEl(doc, 'span', 'iw-shop-fullhp-pill', '✦ 过夜已回满生命');
     fullHpPill.title = `进入夜市已自动回满至最大生命 ${player.stats.maxHp}/${player.stats.maxHp}（下夜满血出战，无需另找回血药）`;
     titleGroup.appendChild(fullHpPill);
@@ -1241,6 +1260,63 @@ export class ShopUI {
       }
       this.guideStripEl.appendChild(mechRow);
     }
+  }
+
+  private renderBossReadinessStrip(state: ShopState, player: ShopPlayerSnapshot): void {
+    const strip = this.bossReadinessStripEl;
+    if (!strip) return;
+
+    const readiness =
+      this.activeFirstShopGuide === null
+        ? estimateBossEveReadiness(state, player, WICKS_BY_ID)
+        : null;
+    if (!readiness) {
+      strip.replaceChildren();
+      strip.style.display = 'none';
+      if (strip.dataset) {
+        delete strip.dataset.tier;
+      }
+      strip.classList.remove('is-abundant', 'is-viable', 'is-tight', 'is-underpowered');
+      return;
+    }
+
+    const doc = strip.ownerDocument;
+    strip.replaceChildren();
+    strip.style.display = 'flex';
+    if (strip.dataset) {
+      strip.dataset.tier = readiness.tier;
+    }
+    strip.title = readiness.tooltipText;
+    strip.classList.remove('is-abundant', 'is-viable', 'is-tight', 'is-underpowered');
+    strip.classList.add(`is-${readiness.tier}`);
+
+    const topRow = createEl(doc, 'div', 'iw-boss-ready-top');
+    const main = createEl(doc, 'div', 'iw-boss-ready-main');
+    main.append(
+      createEl(doc, 'span', 'iw-boss-ready-badge', readiness.tierLabel),
+      createEl(doc, 'span', 'iw-boss-ready-summary', readiness.summaryText),
+    );
+
+    const pills = createEl(doc, 'div', 'iw-boss-ready-pills');
+    pills.append(
+      createEl(doc, 'span', 'iw-boss-ready-pill is-offense', readiness.offensePillText),
+      createEl(
+        doc,
+        'span',
+        `iw-boss-ready-pill is-defense${readiness.survivalWeak ? ' is-caution' : ''}`,
+        readiness.defensePillText,
+      ),
+    );
+    topRow.append(main, pills);
+
+    const adviceRow = createEl(doc, 'div', 'iw-boss-ready-advice-row');
+    adviceRow.append(
+      createEl(doc, 'span', 'iw-boss-ready-advice-tag', '备战建议'),
+      createEl(doc, 'span', 'iw-boss-ready-advice-text', readiness.adviceText),
+      createEl(doc, 'span', 'iw-boss-ready-hint', '悬停看明细 · 随购置实时重算'),
+    );
+
+    strip.append(topRow, adviceRow);
   }
 
   private renderShelf(state: ShopState, player: ShopPlayerSnapshot): void {
@@ -2843,6 +2919,7 @@ export class ShopUI {
     this.rootEl = null;
     this.topbarEl = null;
     this.guideStripEl = null;
+    this.bossReadinessStripEl = null;
     this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;

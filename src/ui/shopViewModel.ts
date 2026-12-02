@@ -23,8 +23,13 @@ import {
   type StatModifierSet,
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
-import { collectHandEvalOptions } from '../sim/cards/handEvaluator';
-import { countEquippedSects, countTwinWicks, resolveHandPowerMult } from '../sim/cards/scoring';
+import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
+import {
+  countEquippedSects,
+  countTwinWicks,
+  resolveHandPowerMult,
+  scoreHand,
+} from '../sim/cards/scoring';
 import type {
   ActiveWaxSeal,
   HandEvalOptions,
@@ -32,6 +37,8 @@ import type {
   WickRarity,
   WickScoringRule,
 } from '../sim/cards/types';
+import { clampLampTier, getCumulativeLampTierModifiers } from '../sim/meta/lampTiers';
+import { SeededRng } from '../sim/core/rng';
 import {
   ELEMENTS,
   HAND_TYPES_ASCENDING,
@@ -5803,5 +5810,724 @@ export function previewWeaponSellImpact(
     hasWarning,
     summaryText,
     detailNote,
+  };
+}
+
+export type BossReadinessTier = 'abundant' | 'viable' | 'tight' | 'underpowered';
+
+export interface BossEveReadinessViewModel {
+  /** 下夜 Boss 夜数（7 / 14 / 20） */
+  readonly bossNight: 7 | 14 | 20;
+  readonly bossName: string;
+  readonly lampTier: number;
+  readonly bossHpMult: number;
+  readonly bossDamageMult: number;
+  readonly bossMaxHp: number;
+  readonly bossSingleCastCap: number;
+  readonly tier: BossReadinessTier;
+  /** 印章级纯中文定性标签：胜算充裕 / 可堪一战 / 略显吃紧 / 火力不足 */
+  readonly tierLabel: string;
+  /** 1 句核心战力对比摘要（用于夜市单行估测条） */
+  readonly summaryText: string;
+  /** 1 句当前夜市可执行补强建议 */
+  readonly adviceText: string;
+  /** 悬停完整明细（含口径说明、首领血线、单发上限、成牌率、兵刃与承伤） */
+  readonly tooltipText: string;
+  /** 典型主力牌型中文名 */
+  readonly typicalHandName: string;
+  /** 抽样典型单发有效首领伤（已按 35% 首领单发硬上限封顶） */
+  readonly typicalSpellDamage: number;
+  /** 抽样预估成牌率（0–1，非散牌占比） */
+  readonly madeHandRate: number;
+  /** 估算窗口期法术总伤 */
+  readonly estimatedSpellWindowDamage: number;
+  /** 估算窗口期兵刃持续总伤 */
+  readonly estimatedWeaponWindowDamage: number;
+  /** 估算窗口期总输出 / 首领总血量比值 */
+  readonly damageRatio: number;
+  /** 预估斩杀所需有效出牌发数 */
+  readonly estimatedCastsToKill: number;
+  /** 按护甲减伤与闪避折算可扛首领重击次数 */
+  readonly survivableHits: number;
+  readonly survivalWeak: boolean;
+  /** 短标签：攻守状态胶囊 */
+  readonly offensePillText: string;
+  readonly defensePillText: string;
+  readonly bossHpText: string;
+}
+
+interface BossEveSpec {
+  readonly night: 7 | 14 | 20;
+  readonly name: string;
+  readonly baseHp: number;
+  readonly baseHitDamage: number;
+  readonly baseWindowSec: number;
+  readonly expectedMinWicks: number;
+  readonly requiresMulMult: boolean;
+}
+
+const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
+  7: {
+    night: 7,
+    name: '纸面判官',
+    baseHp: 13_500,
+    baseHitDamage: 28,
+    baseWindowSec: 50,
+    expectedMinWicks: 2,
+    requiresMulMult: false,
+  },
+  14: {
+    night: 14,
+    name: '千灯阁',
+    baseHp: 80_000,
+    baseHitDamage: 38,
+    baseWindowSec: 50,
+    expectedMinWicks: 3,
+    requiresMulMult: true,
+  },
+  20: {
+    night: 20,
+    name: '墨海之主',
+    baseHp: 900_000,
+    baseHitDamage: 52,
+    baseWindowSec: 52,
+    expectedMinWicks: 4,
+    requiresMulMult: true,
+  },
+};
+
+/** 对齐 CombatSim 真实法术折算系数、暴击/超暴击、摸牌上限、阵图引爆与 Boss 单发 35% 硬上限 */
+const BOSS_ESTIMATE_SPELL_DAMAGE_SCALE = 0.55;
+const BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC = 0.35;
+const BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC = 2.2;
+const BOSS_ESTIMATE_MAX_DRAW_SPEED = 2.0;
+const BOSS_ESTIMATE_SPELL_CRIT_MULT = 1.75;
+const BOSS_ESTIMATE_OVERCRIT_RATIO = 1.5;
+const BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW = 1.0;
+const BOSS_ESTIMATE_FORMATION_DETONATE_2NODE = 0.45;
+const BOSS_ESTIMATE_FORMATION_DETONATE_3NODE = 0.72;
+const BOSS_ESTIMATE_FORMATION_DETONATE_CAP = 2.0;
+const BOSS_ESTIMATE_SAMPLE_COUNT = 12;
+
+function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function formatCompactCnNumber(value: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
+  if (safe >= 10_000) {
+    const wan = safe / 10_000;
+    const formatted = wan >= 100 ? Math.round(wan).toString() : wan.toFixed(1).replace(/\.0$/, '');
+    return `${formatted}万`;
+  }
+  return safe.toLocaleString('en-US');
+}
+
+function nextEstimatorSeed(state: number): number {
+  return (Math.imul(state, 1664525) + 1013904223) >>> 0;
+}
+
+function drawDeterministicSampleHand(
+  deck: readonly Card[],
+  handSize: number,
+  seedIn: number,
+): { readonly hand: Card[]; readonly nextSeed: number } {
+  const n = deck.length;
+  const take = Math.min(n, Math.max(1, handSize));
+  const indices = new Array<number>(n);
+  for (let i = 0; i < n; i++) indices[i] = i;
+  let seed = seedIn >>> 0;
+  for (let i = 0; i < take; i++) {
+    seed = nextEstimatorSeed(seed);
+    const remaining = n - i;
+    const swapOffset = seed % remaining;
+    const j = i + swapOffset;
+    const tmp = indices[i]!;
+    indices[i] = indices[j]!;
+    indices[j] = tmp;
+  }
+  const hand: Card[] = [];
+  for (let i = 0; i < take; i++) {
+    hand.push(deck[indices[i]!]!);
+  }
+  return { hand, nextSeed: seed };
+}
+
+function collectCandidateIndexSets(
+  hand: readonly Card[],
+  evalOptions: HandEvalOptions,
+): readonly (readonly number[])[] {
+  const len = hand.length;
+  if (len === 0) return [];
+
+  const seenMasks = new Set<number>();
+  const out: number[][] = [];
+  const push = (indices: number[]): void => {
+    if (indices.length === 0 || indices.length > 5) return;
+    let mask = 0;
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i]!;
+      if (idx < 0 || idx >= len) return;
+      mask |= 1 << idx;
+    }
+    if (mask === 0 || seenMasks.has(mask)) return;
+    seenMasks.add(mask);
+    out.push(indices.slice().sort((a, b) => a - b));
+  };
+
+  const sortedByRank = hand
+    .map((c, idx) => ({ c, idx }))
+    .sort((a, b) => b.c.rank - a.c.rank || a.idx - b.idx);
+
+  // 1. 最高单张与最高 5 张兜底（兼顾单牌清手/散牌灯芯）
+  push([sortedByRank[0]!.idx]);
+  push(sortedByRank.slice(0, Math.min(5, len)).map((x) => x.idx));
+
+  // 2. 同素候选（各元素最高牌组，含同素门槛与全素 5 张）
+  const byElement = new Map<ElementType, { c: Card; idx: number }[]>();
+  for (let i = 0; i < sortedByRank.length; i++) {
+    const entry = sortedByRank[i]!;
+    const list = byElement.get(entry.c.element);
+    if (list) list.push(entry);
+    else byElement.set(entry.c.element, [entry]);
+  }
+  const flushMin = Math.max(3, Math.min(5, evalOptions.flushMinCards ?? 5));
+  for (const list of byElement.values()) {
+    if (list.length >= flushMin) {
+      push(list.slice(0, Math.min(5, list.length)).map((x) => x.idx));
+      if (list.length > flushMin && flushMin < 5) {
+        push(list.slice(0, flushMin).map((x) => x.idx));
+      }
+    }
+  }
+
+  // 3. 双元素融合候选（2+2 或 3+2，兼顾并蒂灯芯与双元素构筑）
+  const elementLists = [...byElement.values()].sort((a, b) => b.length - a.length);
+  if (elementLists.length >= 2) {
+    for (let a = 0; a < Math.min(3, elementLists.length); a++) {
+      for (let b = a + 1; b < Math.min(4, elementLists.length); b++) {
+        const la = elementLists[a]!;
+        const lb = elementLists[b]!;
+        if (la.length >= 2 && lb.length >= 2) {
+          const takeA = Math.min(3, la.length);
+          const takeB = Math.min(5 - takeA, lb.length);
+          push([
+            ...la.slice(0, takeA).map((x) => x.idx),
+            ...lb.slice(0, takeB).map((x) => x.idx),
+          ]);
+        }
+      }
+    }
+  }
+
+  // 4. 同点数牌型候选（对子 / 两对 / 三条 / 葫芦 / 四条 / 五条）
+  const byRank = new Map<number, { c: Card; idx: number }[]>();
+  for (let i = 0; i < sortedByRank.length; i++) {
+    const entry = sortedByRank[i]!;
+    const list = byRank.get(entry.c.rank);
+    if (list) list.push(entry);
+    else byRank.set(entry.c.rank, [entry]);
+  }
+  const rankGroups = [...byRank.values()].sort(
+    (a, b) => b.length - a.length || b[0]!.c.rank - a[0]!.c.rank,
+  );
+  if (rankGroups.length > 0 && rankGroups[0]!.length >= 2) {
+    const g0 = rankGroups[0]!;
+    push(g0.slice(0, Math.min(5, g0.length)).map((x) => x.idx));
+    if (rankGroups.length >= 2 && rankGroups[1]!.length >= 2) {
+      const g1 = rankGroups[1]!;
+      // 两对或葫芦
+      const take0 = Math.min(3, g0.length);
+      const take1 = Math.min(5 - take0, g1.length);
+      push([...g0.slice(0, take0).map((x) => x.idx), ...g1.slice(0, take1).map((x) => x.idx)]);
+    }
+  }
+
+  // 5. 顺子与同元素顺子候选（按不重复点数连续窗口扫描，兼容 4 张顺子、缺 1 顺与同色同点优选）
+  const straightMin = Math.max(3, Math.min(5, evalOptions.straightMinCards ?? 5));
+  const maxGapSpan = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
+  const scanStraightFromEntries = (entries: readonly { rank: number; idx: number }[]): void => {
+    for (let start = 0; start < entries.length; start++) {
+      const picked: number[] = [entries[start]!.idx];
+      let prevRank = entries[start]!.rank;
+      for (let j = start + 1; j < entries.length && picked.length < 5; j++) {
+        const diff = prevRank - entries[j]!.rank;
+        if (diff >= 1 && diff <= 1 + maxGapSpan) {
+          picked.push(entries[j]!.idx);
+          prevRank = entries[j]!.rank;
+        } else {
+          break;
+        }
+      }
+      if (picked.length >= straightMin) {
+        push(picked);
+      }
+    }
+  };
+
+  const uniqueRankEntries: { rank: number; idx: number }[] = [];
+  for (const [rank, list] of byRank.entries()) {
+    // 同点数存在多张时优先带蜡封牌，提升顺子候选得分上限
+    const bestEntry = list.find((item) => item.c.seal !== 'none') ?? list[0]!;
+    uniqueRankEntries.push({ rank, idx: bestEntry.idx });
+  }
+  uniqueRankEntries.sort((a, b) => b.rank - a.rank);
+  scanStraightFromEntries(uniqueRankEntries);
+
+  // 同元素顺子专用扫描：防止同点数异色牌遮蔽同素顺子
+  for (const list of byElement.values()) {
+    if (list.length < straightMin) continue;
+    const seenRank = new Set<number>();
+    const suitEntries: { rank: number; idx: number }[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]!;
+      if (seenRank.has(item.c.rank)) continue;
+      seenRank.add(item.c.rank);
+      suitEntries.push({ rank: item.c.rank, idx: item.idx });
+    }
+    if (suitEntries.length >= straightMin) {
+      suitEntries.sort((a, b) => b.rank - a.rank);
+      scanStraightFromEntries(suitEntries);
+    }
+  }
+
+  return out;
+}
+
+function hasMultiplicativeWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  for (let i = 0; i < wicks.length; i++) {
+    const def = wickCatalog[wicks[i]!.id];
+    if (!def) continue;
+    if (def.category === 'mul_mult') return true;
+    const rules = def.scoringRules ?? [];
+    for (let j = 0; j < rules.length; j++) {
+      const r = rules[j]!;
+      const dyn = r.dynamic;
+      const hasDynamicMul =
+        dyn !== undefined &&
+        'mulMultStep' in dyn &&
+        typeof dyn.mulMultStep === 'number' &&
+        dyn.mulMultStep > 0;
+      if ((r.mulMult !== undefined && r.mulMult > 1) || hasDynamicMul) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 格式化夜市顶栏高灯阶胶囊文案（灯阶 1 返回 null 保持初阶清爽；灯阶 2–10 返回精准灯阶与首领修正提示）。
+ */
+export function formatShopLampTierPill(lampTier?: number): {
+  readonly label: string;
+  readonly title: string;
+  readonly isHighLamp: boolean;
+} | null {
+  if (lampTier === undefined || !Number.isFinite(lampTier) || Math.floor(lampTier) < 2) {
+    return null;
+  }
+  const tier = clampLampTier(lampTier);
+  const mods = getCumulativeLampTierModifiers(tier);
+  const parts: string[] = [];
+  if (mods.bossHpMult > 1) {
+    parts.push(`首领血量 ×${mods.bossHpMult.toFixed(2)}`);
+  }
+  if (mods.bossDamageMult > 1) {
+    parts.push(`首领伤害 ×${mods.bossDamageMult.toFixed(2)}`);
+  }
+  if (mods.handLimitDelta < 0) {
+    parts.push(`手牌上限 ${mods.handLimitDelta}`);
+  }
+  if (mods.shopPriceMult > 1) {
+    parts.push(`夜市物价 +${Math.round((mods.shopPriceMult - 1) * 100)}%`);
+  }
+  if (mods.minDeckSize > DECK_SERVICE_PRICING.minDeckSize) {
+    parts.push(`牌组下限 ${mods.minDeckSize} 张`);
+  }
+  if (mods.drawIntervalBonusSec > 0) {
+    parts.push(`摸牌 +${mods.drawIntervalBonusSec}s`);
+  }
+  return {
+    label: `灯阶 ${tier}`,
+    title:
+      parts.length > 0
+        ? `当前处于灯阶 ${tier}：${parts.join(' · ')}`
+        : `当前处于灯阶 ${tier}`,
+    isHighLamp: tier >= 7,
+  };
+}
+
+/**
+ * Boss 前夜（第 6 / 13 / 19 夜夜市）轻量战力估测器（纯确定性、无副作用、零 RNG 影响）：
+ * - 严格复用 `evaluateHand` / `scoreHand`、`CombatSim` 法术折算系数（`0.55`）与首领 `35%` 单发扣血硬上限；
+ * - 结合本局真实 `lampTier` / `bossHpMult` / `bossDamageMult`（灯阶 7 ×1.40、灯阶 10 ×1.55）与牌组结构、灯芯顺位、兵刃阶位和有效生命给出攻守两维评估与 1 句补强建议；
+ * - 仅在 Boss 前夜返回结果，常规夜返回 `null` 零打扰。
+ */
+export function estimateBossEveReadiness(
+  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'>,
+  player: Pick<
+    ShopPlayerSnapshot,
+    'walkerId' | 'deck' | 'wicks' | 'maxWickSlots' | 'weapons' | 'manualLevels' | 'stats'
+  > & { readonly inkDrops?: number },
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): BossEveReadinessViewModel | null {
+  const nextNight = Math.floor(state.night) + 1;
+  const spec = BOSS_EVE_SPECS[nextNight];
+  if (!spec) {
+    return null;
+  }
+
+  const lampTier = clampLampTier(state.lampTier ?? 1);
+  const lampMods = getCumulativeLampTierModifiers(lampTier);
+  const stateBossHpMult =
+    state.bossHpMult !== undefined && Number.isFinite(state.bossHpMult) && state.bossHpMult > 0
+      ? state.bossHpMult
+      : 1;
+  const bossHpMult = Number(Math.max(stateBossHpMult, lampMods.bossHpMult).toFixed(4));
+  const bossDamageMult = lampMods.bossDamageMult;
+  const bossMaxHp = Math.max(1, Math.round(spec.baseHp * bossHpMult));
+  const bossSingleCastCap = Math.max(1, Math.round(bossMaxHp * BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC));
+  const bossHitDamage = Math.max(1, Math.round(spec.baseHitDamage * bossDamageMult));
+
+  // 高灯阶首领攻势提速，玩家走位躲弹幕占比上升，折算略收紧的有效输出窗口
+  const pressureWindowMult = lampTier >= 10 ? 0.9 : lampTier >= 7 ? 0.94 : 1;
+  const effectiveWindowSec = spec.baseWindowSec * pressureWindowMult;
+
+  const damagePct = clampFinite(player.stats.damagePct, 1, 0.25, 5);
+  const attackSpeed = clampFinite(player.stats.attackSpeed, 1, 0.3, 4);
+  const drawSpeed = clampFinite(player.stats.drawSpeed, 1, 0.3, BOSS_ESTIMATE_MAX_DRAW_SPEED);
+  const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
+  const weaponCritMult = 1 + baseCritChance * (BOSS_ESTIMATE_SPELL_CRIT_MULT - 1);
+  const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
+  const armor = clampFinite(player.stats.armor, 0, -10, 200);
+  const dodgeChance = clampFinite(player.stats.dodge, 0, 0, 0.65);
+
+  // 1. 有效承伤评估（对齐 src/sim/combat/stats.ts computeMitigatedDamage）
+  const armorFactor =
+    armor >= 0 ? 15 / (15 + armor) : 1 + Math.min(1, Math.abs(armor) / 15);
+  const mitigatedHit = Math.max(1, Math.round(bossHitDamage * armorFactor));
+  const dodgeSurvivalMult = Math.min(1.6, 1 / Math.max(0.35, 1 - dodgeChance));
+  const survivableHits = Math.max(1, Math.floor((maxHp / mitigatedHit) * dodgeSurvivalMult));
+  const survivalWeak = survivableHits <= (lampTier >= 7 ? 3 : 2);
+
+  // 2. 兵刃持续输出估算（按兵刃射程与类型区分对首领实际命中率）
+  let totalWeaponDps = 0;
+  let maxWeaponTier: WeaponTier = 1;
+  for (let i = 0; i < player.weapons.length; i++) {
+    const wp = player.weapons[i]!;
+    if (wp.tier > maxWeaponTier) maxWeaponTier = wp.tier;
+    const wSpec = SHOP_WEAPON_SPECS_BY_ID[wp.id];
+    if (!wSpec) continue;
+    const tierScale = wSpec.tierDamageScale[wp.tier] ?? 1;
+    const multishotScale =
+      wp.id === 'talisman_dart' && wp.tier >= 4
+        ? 3
+        : wp.id === 'talisman_dart' && wp.tier >= 3
+          ? 2
+          : wp.id === 'paper_umbrella' && wp.tier >= 4
+            ? 2.1
+            : wp.id === 'paper_umbrella' && wp.tier >= 2
+              ? 1.5
+              : 1;
+    const bossUptime =
+      wSpec.roleKind === 'projectile' ? 0.72 : wSpec.roleKind === 'hazard' ? 0.62 : 0.45;
+    const rawDps =
+      ((wSpec.baseDamage * tierScale * multishotScale) / Math.max(0.15, wSpec.cooldownSec)) *
+      attackSpeed *
+      damagePct *
+      weaponCritMult *
+      bossUptime;
+    if (Number.isFinite(rawDps) && rawDps > 0) {
+      totalWeaponDps += rawDps;
+    }
+  }
+  const estimatedWeaponWindowDamage = Math.round(totalWeaponDps * effectiveWindowSec);
+
+  // 3. 真实牌组确定性抽样估算核心法术单发与窗口输出（固定按 Boss 夜种子，买灯芯/调序绝对单调零抖动）
+  const baseMultBonus =
+    state.allHandBaseMultBonus !== undefined &&
+    Number.isFinite(state.allHandBaseMultBonus) &&
+    state.allHandBaseMultBonus > 0
+      ? Math.floor(state.allHandBaseMultBonus)
+      : 0;
+
+  const evalOptions = collectHandEvalOptions(player.wicks, wickCatalog);
+  const passiveMods = collectPassiveRuleModifiers(player.wicks, wickCatalog);
+  const effectiveHandLimit = Math.max(
+    4,
+    Math.min(
+      12,
+      Math.floor(clampFinite(player.stats.handLimit, 8, 4, 12)) +
+        Math.trunc(passiveMods.maxHandSizeDelta ?? 0),
+    ),
+  );
+  const sampleHandSize = Math.min(player.deck.length, effectiveHandLimit);
+
+  let typicalSpellDamage = 0;
+  let madeHandRate = 0;
+  let typicalHandName = '无牌';
+  let estimatedSpellWindowDamage = 0;
+  let estimatedCasts = 0;
+
+  if (player.deck.length > 0 && sampleHandSize > 0) {
+    let seed = (0x517cc1b7 ^ Math.imul(spec.night, 0x9e3779b1)) >>> 0;
+    const sampleDamages: number[] = [];
+    let totalCardsPlayed = 0;
+    let madeCount = 0;
+    const handTypeCounts = new Map<HandType, number>();
+    const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
+
+    for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
+      const drawn = drawDeterministicSampleHand(player.deck, sampleHandSize, seed);
+      seed = drawn.nextSeed;
+      const candidates = collectCandidateIndexSets(drawn.hand, evalOptions);
+      let bestDamage = 0;
+      let bestCardsLen = 1;
+      let bestHandType: HandType = 'high_card';
+
+      const formationCtx =
+        player.walkerId === 'formation_master'
+          ? {
+              activeFormationNodes: s % 2 === 0 ? 3 : 2,
+              enemiesInsideFormation: 1,
+            }
+          : undefined;
+
+      for (let c = 0; c < candidates.length; c++) {
+        const idxSet = candidates[c]!;
+        const playedIndexSet = new Set<number>(idxSet);
+        const playedCards: Card[] = [];
+        const heldCards: Card[] = [];
+        for (let hi = 0; hi < drawn.hand.length; hi++) {
+          if (playedIndexSet.has(hi)) playedCards.push(drawn.hand[hi]!);
+          else heldCards.push(drawn.hand[hi]!);
+        }
+        const evalRes = evaluateHand(playedCards, evalOptions);
+        const scoreRng = new SeededRng(`boss-est:${spec.night}:${s}:${c}`);
+        const breakdown = scoreHand(evalRes, {
+          wicks: player.wicks,
+          wickCatalog,
+          sectCatalog: SECTS,
+          handStatsTable: HAND_BASE_STATS,
+          handLevels: player.manualLevels,
+          allHandBaseMultBonus: baseMultBonus,
+          maxWickSlots: player.maxWickSlots,
+          maxHandSize: effectiveHandLimit,
+          heldCards,
+          handSizeBeforeCast: drawn.hand.length,
+          totalDeckSize: player.deck.length,
+          deckCards: player.deck,
+          nightNumber: spec.night,
+          isBossNight: true,
+          walkerId: player.walkerId,
+          inkDrops: safeInkDrops,
+          rng: scoreRng,
+          ...(formationCtx ?? {}),
+        });
+        const metaMult = evalRes.fusionType
+          ? FUSION_META[evalRes.fusionType].spellMultiplier
+          : ELEMENT_META[evalRes.primaryElement].spellMultiplier;
+        // 对齐 CombatSim 真实法术暴击倍率（1.75）、影系/暗雷自带暴击与 5 影超暴击溢出封顶（<= 1.0 × 1.5）
+        const shadowInnateCrit =
+          evalRes.fusionType === 'thunder_shadow'
+            ? 0.3
+            : evalRes.fusionType === 'ember_shadow' ||
+                evalRes.fusionType === 'frost_shadow' ||
+                (evalRes.fusionType === null && evalRes.primaryElement === 'shadow')
+              ? 0.25
+              : 0;
+        const rawCritChance =
+          baseCritChance + shadowInnateCrit + (breakdown.spellModifiers.critChanceBonus ?? 0);
+        const effectiveCritChance = clampFinite(rawCritChance, baseCritChance, 0, 1);
+        const overcritOverflow =
+          breakdown.spellModifiers.shadowOvercritKeystone && rawCritChance > 1
+            ? Math.min(BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW, Math.max(0, rawCritChance - 1))
+            : 0;
+        const spellCritMult =
+          BOSS_ESTIMATE_SPELL_CRIT_MULT + overcritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO;
+        const castCritMult = 1 + effectiveCritChance * (spellCritMult - 1);
+        const triggers = 1 + Math.max(0, breakdown.retriggerCount);
+        const singleTriggerSpellDmg =
+          breakdown.finalScore *
+          BOSS_ESTIMATE_SPELL_DAMAGE_SCALE *
+          metaMult *
+          damagePct *
+          castCritMult;
+        // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，不随 retrigger 复乘）
+        let formationDetonateMult = 0;
+        if (
+          player.walkerId === 'formation_master' &&
+          evalRes.handType !== 'high_card' &&
+          formationCtx !== undefined
+        ) {
+          const baseDet =
+            formationCtx.activeFormationNodes >= 3
+              ? BOSS_ESTIMATE_FORMATION_DETONATE_3NODE
+              : BOSS_ESTIMATE_FORMATION_DETONATE_2NODE;
+          const bonusDet = Math.max(0, breakdown.spellModifiers.formationDetonateBonusMult ?? 0);
+          formationDetonateMult = Math.min(BOSS_ESTIMATE_FORMATION_DETONATE_CAP, baseDet + bonusDet);
+        }
+        const totalCastDmg = singleTriggerSpellDmg * (triggers + formationDetonateMult);
+        const effectiveBossDmg = Math.min(bossSingleCastCap, Math.max(0, totalCastDmg));
+        if (effectiveBossDmg > bestDamage) {
+          bestDamage = effectiveBossDmg;
+          bestCardsLen = playedCards.length;
+          bestHandType = evalRes.handType;
+        }
+      }
+
+      sampleDamages.push(bestDamage);
+      totalCardsPlayed += bestCardsLen;
+      if (bestHandType !== 'high_card') {
+        madeCount += 1;
+      }
+      handTypeCounts.set(bestHandType, (handTypeCounts.get(bestHandType) ?? 0) + 1);
+    }
+
+    const sortedDmg = sampleDamages.slice().sort((a, b) => a - b);
+    const meanDmg = sampleDamages.reduce((acc, v) => acc + v, 0) / sampleDamages.length;
+    const medianDmg =
+      (sortedDmg[Math.floor((sortedDmg.length - 1) / 2)]! +
+        sortedDmg[Math.ceil((sortedDmg.length - 1) / 2)]!) /
+      2;
+    typicalSpellDamage = Math.round(meanDmg * 0.55 + medianDmg * 0.45);
+    madeHandRate = madeCount / BOSS_ESTIMATE_SAMPLE_COUNT;
+
+    let topHandType: HandType = 'high_card';
+    let topCount = -1;
+    for (const [ht, count] of handTypeCounts.entries()) {
+      if (count > topCount) {
+        topCount = count;
+        topHandType = ht;
+      }
+    }
+    typicalHandName = HAND_BASE_STATS[topHandType]?.name ?? '散牌';
+
+    const avgCardsPlayed = Math.max(1.5, totalCardsPlayed / BOSS_ESTIMATE_SAMPLE_COUNT);
+    const wickDrawIntervalMult = clampFinite(passiveMods.drawIntervalMult, 1, 0.4, 2.5);
+    const drawIntervalSec =
+      (BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC * wickDrawIntervalMult) / drawSpeed;
+    const drawSupplyCasts = (sampleHandSize + effectiveWindowSec / drawIntervalSec) / avgCardsPlayed;
+    const tempoCapCasts = effectiveWindowSec / 2.6;
+    estimatedCasts = clampFinite(Math.min(drawSupplyCasts, tempoCapCasts), 6, 3, 22);
+    estimatedSpellWindowDamage = Math.round(meanDmg * estimatedCasts);
+  }
+
+  const estimatedTotalWindowDamage = estimatedSpellWindowDamage + estimatedWeaponWindowDamage;
+  const damageRatio = Number((estimatedTotalWindowDamage / bossMaxHp).toFixed(2));
+  const avgDmgPerCastWithWeapon =
+    typicalSpellDamage +
+    (estimatedCasts > 0 ? estimatedWeaponWindowDamage / estimatedCasts : estimatedWeaponWindowDamage);
+  const estimatedCastsToKill =
+    avgDmgPerCastWithWeapon > 0
+      ? Math.min(99, Math.max(3, Math.ceil(bossMaxHp / avgDmgPerCastWithWeapon)))
+      : 99;
+
+  // 4. 综合定级（兼顾高灯阶攻守双线）
+  let tier: BossReadinessTier;
+  let tierLabel: string;
+  if (damageRatio >= 1.3 && !survivalWeak) {
+    tier = 'abundant';
+    tierLabel = '胜算充裕';
+  } else if (damageRatio >= 0.9) {
+    tier = 'viable';
+    tierLabel = '可堪一战';
+  } else if (damageRatio >= 0.55) {
+    tier = 'tight';
+    tierLabel = '略显吃紧';
+  } else {
+    tier = 'underpowered';
+    tierLabel = '火力不足';
+  }
+
+  // 5. 生成 1 句面向当前夜市的精准补强建议
+  const hasMulMult = hasMultiplicativeWick(player.wicks, wickCatalog);
+  const wickOrderOpt = analyzeWickOrderOptimization(player.wicks, wickCatalog);
+  let adviceText: string;
+  if (wickOrderOpt !== null && damageRatio < 1.3) {
+    adviceText = '灯芯顺位未优，先在右栏点「一键优化」（+倍放左、×倍放右）免费提伤';
+  } else if (player.wicks.length < Math.min(spec.expectedMinWicks, player.maxWickSlots)) {
+    adviceText = `灯芯尚缺（${player.wicks.length}/${player.maxWickSlots}），优先补核心灯芯或凑齐 2/3 门派共鸣`;
+  } else if (spec.requiresMulMult && !hasMulMult) {
+    adviceText = '中后期首领缺 ×倍率 乘区，优先寻珍/绝品乘算灯芯并置右';
+  } else if (madeHandRate < 0.72) {
+    adviceText = `牌库杂牌偏多（成牌率 ${Math.round(madeHandRate * 100)}%），宜焚化/染墨提纯主力牌型`;
+  } else if (survivalWeak) {
+    adviceText =
+      lampTier >= 7
+        ? `高灯首领伤痛（约扛 ${survivableHits} 击），宜补器物护甲或最大生命`
+        : `身板偏脆（约扛 ${survivableHits} 击），顺手补器物护甲或生命更稳`;
+  } else if (damageRatio < 0.9) {
+    if (spec.night === 7 && maxWeaponTier <= 1 && player.weapons.length <= 2) {
+      adviceText = '优先补齐 1 枚灯芯或合成 T2 兵刃、升级主力诀谱拉高单发';
+    } else {
+      adviceText = '优先升主力牌型诀谱、贴红/琉璃蜡封或补乘算灯芯抬高单发';
+    }
+  } else if (tier === 'abundant') {
+    adviceText = '输出与承伤均已压线，可补容错器物或直接迎战首领';
+  } else {
+    adviceText = '火力已过斩杀线，可再升 1 级主力诀谱或补护甲稳妥过关';
+  }
+
+  const bossHpText = formatCompactCnNumber(bossMaxHp);
+  const lampSuffix =
+    lampTier >= 7
+      ? ` · 灯阶 ${lampTier}（血×${bossHpMult.toFixed(2)}）`
+      : lampTier >= 2
+        ? ` · 灯阶 ${lampTier}`
+        : '';
+  const castReadout =
+    typicalSpellDamage <= 0
+      ? '暂无有效牌型单发'
+      : estimatedCastsToKill > 30
+        ? `典型${typicalHandName}单发 ~${formatCompactCnNumber(typicalSpellDamage)}（>30 发难压线）`
+        : `典型${typicalHandName}单发 ~${formatCompactCnNumber(typicalSpellDamage)}（约 ${estimatedCastsToKill} 发斩杀）`;
+  const summaryText = `下夜第 ${spec.night} 夜「${spec.name}」${lampSuffix} · 血线 ${bossHpText} ｜ ${castReadout}`;
+  const rawOffensePct = Math.round(damageRatio * 100);
+  const offensePillText =
+    rawOffensePct >= 300 ? '估测火力 300%+' : `估测火力 ${Math.max(0, rawOffensePct)}%`;
+  const defensePillText = survivalWeak
+    ? `承伤偏脆（约 ${survivableHits} 击）`
+    : `承伤稳健（约 ${survivableHits} 击）`;
+
+  const tooltipLines = [
+    `【第 ${spec.night} 夜首领 · ${spec.name} 战前估测】`,
+    `• 首领参数：灯阶 ${lampTier} · 总血量 ${bossMaxHp.toLocaleString('en-US')}（×${bossHpMult.toFixed(2)}）· 单发扣血上限 ${bossSingleCastCap.toLocaleString('en-US')}（35%）· 重击约 ${bossHitDamage} 伤`,
+    `• 牌局法术：按当前 ${player.deck.length} 张牌库确定性抽样 ${BOSS_ESTIMATE_SAMPLE_COUNT} 手，主力「${typicalHandName}」，成牌率 ${Math.round(madeHandRate * 100)}%，典型单发有效首领伤约 ${typicalSpellDamage.toLocaleString('en-US')}（窗口预估 ${estimatedSpellWindowDamage.toLocaleString('en-US')}）`,
+    `• 兵刃持续：${player.weapons.length} 把兵刃在首领战窗口预估贡献约 ${estimatedWeaponWindowDamage.toLocaleString('en-US')} 伤`,
+    `• 生存承伤：最大生命 ${maxHp} / 护甲 ${Math.round(armor)} / 闪避 ${Math.round(dodgeChance * 100)}%，约可承受 ${survivableHits} 次首领重击`,
+    `• 提示：此为按当前牌组与构筑计算的参考估测，实际战果仍受走位、发牌与临场反应影响。`,
+  ];
+
+  return {
+    bossNight: spec.night,
+    bossName: spec.name,
+    lampTier,
+    bossHpMult,
+    bossDamageMult,
+    bossMaxHp,
+    bossSingleCastCap,
+    tier,
+    tierLabel,
+    summaryText,
+    adviceText,
+    tooltipText: tooltipLines.join('\n'),
+    typicalHandName,
+    typicalSpellDamage,
+    madeHandRate,
+    estimatedSpellWindowDamage,
+    estimatedWeaponWindowDamage,
+    damageRatio,
+    estimatedCastsToKill,
+    survivableHits,
+    survivalWeak,
+    offensePillText,
+    defensePillText,
+    bossHpText,
   };
 }

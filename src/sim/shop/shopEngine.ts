@@ -299,6 +299,28 @@ function resolveAllHandBaseMultBonus(
   return undefined;
 }
 
+function resolveShopLampTier(config?: ShopConfig, state?: ShopState): number | undefined {
+  const fromConfig = config?.lampTier;
+  if (fromConfig !== undefined && Number.isFinite(fromConfig) && fromConfig >= 1) {
+    return Math.min(10, Math.max(1, Math.floor(fromConfig)));
+  }
+  const fromState = state?.lampTier;
+  if (fromState !== undefined && Number.isFinite(fromState) && fromState >= 1) {
+    return Math.min(10, Math.max(1, Math.floor(fromState)));
+  }
+  return undefined;
+}
+
+function resolveShopBossHpMult(config?: ShopConfig, state?: ShopState): number | undefined {
+  if (isValidPositiveMult(config?.bossHpMult)) {
+    return config.bossHpMult;
+  }
+  if (isValidPositiveMult(state?.bossHpMult)) {
+    return state.bossHpMult;
+  }
+  return undefined;
+}
+
 export function applyPriceMultiplier(basePrice: number, priceMult: number): number {
   return Math.max(1, Math.round(basePrice * priceMult));
 }
@@ -458,6 +480,8 @@ export function syncShopPriceMult(
   const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config, state);
   const maxInterestOverride = resolveMaxInterestOverride(config, state);
   const allHandBaseMultBonus = resolveAllHandBaseMultBonus(config, state);
+  const lampTier = resolveShopLampTier(config, state);
+  const bossHpMult = resolveShopBossHpMult(config, state);
   const nextPriceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const freeFirstReroll = countEquippedSects(player.wicks, wickLookup).misc >= 5;
   const nextSlots = state.slots.map((slot) =>
@@ -477,6 +501,8 @@ export function syncShopPriceMult(
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
     ...(allHandBaseMultBonus !== undefined ? { allHandBaseMultBonus } : {}),
+    ...(lampTier !== undefined ? { lampTier } : {}),
+    ...(bossHpMult !== undefined ? { bossHpMult } : {}),
     freeFirstReroll,
     slots: nextSlots,
   };
@@ -1784,6 +1810,8 @@ export function openNightShop(
   const guaranteedFirstWickTwin = resolveGuaranteedFirstWickTwin(config);
   const maxInterestOverride = resolveMaxInterestOverride(config);
   const allHandBaseMultBonus = resolveAllHandBaseMultBonus(config);
+  const lampTier = resolveShopLampTier(config);
+  const bossHpMult = resolveShopBossHpMult(config);
   const priceMult = computeShopPriceMult(player, wickLookup, externalPriceMult);
   const equippedWickIds = new Set(player.wicks.map((w) => w.id));
   const twinCapped =
@@ -1877,6 +1905,8 @@ export function openNightShop(
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
     ...(allHandBaseMultBonus !== undefined ? { allHandBaseMultBonus } : {}),
+    ...(lampTier !== undefined ? { lampTier } : {}),
+    ...(bossHpMult !== undefined ? { bossHpMult } : {}),
     freeFirstReroll: countEquippedSects(player.wicks, wickLookup).misc >= 5,
     pendingCardPack: null,
     pendingManualPack: null,

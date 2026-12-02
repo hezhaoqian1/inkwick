@@ -149,6 +149,10 @@ export interface ShopConfig {
   readonly maxInterestOverride?: number;
   /** 每日异象「赤月焚纸」等规则赋予的全局牌型基础倍率附加（默认 0，供夜市诀谱与秘籍卷轴对齐实时算分） */
   readonly allHandBaseMultBonus?: number;
+  /** 本局当前灯阶 1–10（仅只读展示与 Boss 前夜战力估测用，不影响商店随机数序列） */
+  readonly lampTier?: number;
+  /** 本局首领血量倍率（如灯阶 7 ×1.40、灯阶 10 ×1.55；仅用于 Boss 前夜战力估测，不影响随机数） */
+  readonly bossHpMult?: number;
 }
 
 export interface ShopPlayerSnapshot {
@@ -203,6 +207,10 @@ export interface ShopState {
   readonly maxInterestOverride?: number;
   /** 每日异象「赤月焚纸」等规则赋予的全局牌型基础倍率附加（由 openNightShop / syncShopPriceMult 持久化，供 ShopUI / 秘籍卷轴预览对齐真实算分） */
   readonly allHandBaseMultBonus?: number;
+  /** 本局当前灯阶 1–10（由 openNightShop / syncShopPriceMult 持久化，供夜市展示与 Boss 前夜战力估测对齐） */
+  readonly lampTier?: number;
+  /** 本局首领血量倍率（由 openNightShop / syncShopPriceMult 持久化，供 Boss 前夜战力估测使用） */
+  readonly bossHpMult?: number;
   /** 5 杂门派基石「墨海通玄」：每夜首次刷新免费（由 openNightShop / syncShopPriceMult 实时同步） */
   readonly freeFirstReroll?: boolean;
   readonly pendingCardPack: PendingCardPack | null;

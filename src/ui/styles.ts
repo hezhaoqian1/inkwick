@@ -2748,6 +2748,7 @@ const INKWICK_UI_CSS = `
 .iw-shop-topbar .iw-shop-fullhp-pill,
 .iw-shop-topbar .iw-tip-pill,
 .iw-shop-topbar .iw-boss-tag,
+.iw-shop-topbar .iw-lamp-tier-pill,
 .iw-shop-topbar .iw-ink-balance,
 .iw-shop-topbar .iw-interest-pill,
 .iw-shop-topbar .iw-shop-codex-btn,
@@ -2768,6 +2769,24 @@ const INKWICK_UI_CSS = `
 .iw-shop-topbar .iw-boss-tag {
   padding: 2px 6px;
   font-size: 10px;
+}
+.iw-lamp-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: rgba(233, 225, 207, 0.14);
+  border: 1px solid rgba(242, 179, 91, 0.48);
+  color: #F2D79A;
+  cursor: help;
+}
+.iw-lamp-tier-pill.is-high {
+  background: rgba(71, 40, 64, 0.72);
+  border-color: #B48EB0;
+  color: #F6E6F2;
 }
 .iw-shop-econ-cluster {
   display: flex;
@@ -3007,6 +3026,152 @@ const INKWICK_UI_CSS = `
   background: #2A1F0E;
   border: 1px solid #C6922B;
   color: #FFE8AC;
+  white-space: nowrap;
+}
+
+.iw-boss-readiness-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 5px 11px;
+  background: #FBF4E2;
+  border-color: #96661C;
+  box-shadow: 0 3px 10px rgba(15, 12, 9, 0.24);
+  cursor: help;
+}
+.iw-boss-readiness-strip.is-abundant {
+  background: #EAF4EE;
+  border-color: #2E8B7A;
+}
+.iw-boss-readiness-strip.is-viable {
+  background: #FBF4E2;
+  border-color: #96661C;
+}
+.iw-boss-readiness-strip.is-tight {
+  background: #F6EFE2;
+  border-color: #8A602C;
+}
+.iw-boss-readiness-strip.is-underpowered {
+  background: #F1EBF0;
+  border-color: #5E3E56;
+}
+.iw-boss-ready-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.iw-boss-ready-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.iw-boss-ready-badge {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.iw-boss-readiness-strip.is-abundant .iw-boss-ready-badge {
+  background: #1B5E4E;
+  color: #F2FBF6;
+}
+.iw-boss-readiness-strip.is-tight .iw-boss-ready-badge {
+  background: #5B3E1C;
+  color: #FBF0D9;
+}
+.iw-boss-readiness-strip.is-underpowered .iw-boss-ready-badge {
+  background: #452A3F;
+  color: #F7ECF4;
+}
+.iw-boss-ready-summary {
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: ${UI_THEME.inkDarkText};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.iw-boss-ready-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.iw-boss-ready-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: rgba(26, 23, 20, 0.08);
+  border: 1px solid rgba(26, 23, 20, 0.3);
+  color: #362C22;
+}
+.iw-boss-readiness-strip.is-abundant .iw-boss-ready-pill.is-offense {
+  background: rgba(46, 139, 122, 0.16);
+  border-color: #2E8B7A;
+  color: #164C41;
+}
+.iw-boss-ready-pill.is-defense.is-caution {
+  background: rgba(94, 62, 86, 0.13);
+  border-color: #5E3E56;
+  color: #452A3F;
+}
+.iw-boss-ready-advice-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 3px;
+  border-top: 1px dashed rgba(94, 72, 46, 0.28);
+  min-width: 0;
+}
+.iw-boss-readiness-strip.is-abundant .iw-boss-ready-advice-row {
+  border-top-color: rgba(46, 139, 122, 0.3);
+}
+.iw-boss-readiness-strip.is-underpowered .iw-boss-ready-advice-row {
+  border-top-color: rgba(94, 62, 86, 0.3);
+}
+.iw-boss-ready-advice-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(26, 23, 20, 0.1);
+  border: 1px solid rgba(26, 23, 20, 0.22);
+  color: #362C22;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.iw-boss-ready-advice-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #3E3328;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iw-boss-ready-hint {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: #6B5D4D;
   white-space: nowrap;
 }
 
