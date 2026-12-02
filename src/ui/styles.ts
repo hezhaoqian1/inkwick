@@ -1637,6 +1637,7 @@ const INKWICK_UI_CSS = `
   max-width: min(100%, 1120px);
   min-height: 36px;
   font-size: 13px;
+  pointer-events: none;
   transition: opacity 130ms ease, transform 130ms ease;
 }
 .iw-preview-ribbon.is-empty {
@@ -1667,6 +1668,31 @@ const INKWICK_UI_CSS = `
   background: #EEF4F2;
   border-color: #3D6660;
   box-shadow: 0 3px 10px rgba(26, 23, 20, 0.14);
+}
+.iw-preview-ribbon.is-burnout-warn {
+  background: #F7EFE0;
+  border-color: #8F6422;
+  box-shadow: 0 3px 10px rgba(26, 23, 20, 0.16);
+}
+.iw-burnout-cue-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: ${UI_THEME.inkBlack};
+  color: #F6DC9E;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+.iw-burnout-cue-badge.is-ink-seal {
+  background: #2D263E;
+  color: #E8DCFF;
+}
+.iw-burnout-cue-hint {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: ${UI_THEME.inkDarkText};
 }
 .iw-build-ready-badge {
   display: inline-flex;
