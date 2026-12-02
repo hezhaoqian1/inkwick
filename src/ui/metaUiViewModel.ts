@@ -1233,6 +1233,185 @@ export function formatRunShareText(summary: RunResultSummary): string {
   return lines.join('\n');
 }
 
+export interface ParsedRunShareImport {
+  readonly seed: string | null;
+  readonly walkerId: WalkerId | null;
+  readonly arenaMapId: ArenaMapId | null;
+  readonly lampRank: number | null;
+}
+
+export interface RunShareImportContext {
+  readonly unlockedWalkerIds: ReadonlySet<WalkerId>;
+  readonly highestClearedLampByWalker: Readonly<Partial<Record<WalkerId, number>>>;
+  readonly currentWalkerId: WalkerId;
+  readonly currentArenaMapId: ArenaMapId;
+  readonly currentLampRank: number;
+  readonly currentSeed: string;
+}
+
+export interface RunShareImportResolution {
+  readonly walkerId: WalkerId;
+  readonly arenaMapId: ArenaMapId;
+  readonly lampRank: number;
+  readonly seed: string;
+  readonly tone: 'success' | 'partial';
+  readonly feedbackText: string;
+  readonly lockedWalkerName: string | null;
+  readonly clampedLampFrom: number | null;
+}
+
+const SHARE_IMPORT_MARKER_RE = /(?:【墨烛牌局|行者[：:]|斗场[：:]|种子[：:]|灯阶\s*[：:]?\s*\d{1,2})/;
+const SHARE_SEED_PLACEHOLDERS = new Set(['—', '-', '无', '随机']);
+
+/**
+ * 解析玩家粘贴的「墨烛牌局」水墨战报（或含关键字的分享片段）：
+ * - 仅当包含结构化标识（`行者：`/`斗场：`/`灯阶 N`/`种子：`）时解析；普通纯种子返回 `null`，不干扰正常输入；
+ * - 行者名与斗场名 100% 单源匹配 `WALKERS` 与 `ARENA_MAPS`，零硬编码枚举映射。
+ */
+export function parseRunShareImport(raw: string): ParsedRunShareImport | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (text.length === 0 || !SHARE_IMPORT_MARKER_RE.test(text)) {
+    return null;
+  }
+
+  let seed: string | null = null;
+  const seedMatch = /种子[：:]\s*([^\s｜|（(\n]+)/.exec(text);
+  if (seedMatch && seedMatch[1]) {
+    const rawSeed = seedMatch[1].trim();
+    if (!SHARE_SEED_PLACEHOLDERS.has(rawSeed)) {
+      seed = normalizeSeedInput(rawSeed);
+    }
+  }
+
+  let walkerId: WalkerId | null = null;
+  const walkerMatch = /行者[：:]\s*([^\s｜|（(\n]+)/.exec(text);
+  if (walkerMatch && walkerMatch[1]) {
+    const rawWalker = walkerMatch[1].trim();
+    const matchedWalker = WALKERS.find((w) => w.name === rawWalker);
+    if (matchedWalker) {
+      walkerId = matchedWalker.id;
+    }
+  }
+
+  let arenaMapId: ArenaMapId | null = null;
+  const mapMatch = /斗场[：:]\s*([^\s｜|（(\n]+)/.exec(text);
+  if (mapMatch && mapMatch[1]) {
+    const rawMap = mapMatch[1].trim();
+    const matchedMapId = ALL_ARENA_MAP_IDS.find((id) => formatArenaMapName(id) === rawMap);
+    if (matchedMapId) {
+      arenaMapId = matchedMapId;
+    }
+  }
+
+  let lampRank: number | null = null;
+  const lampMatch = /灯阶\s*[：:]?\s*(\d{1,2})/.exec(text);
+  if (lampMatch && lampMatch[1]) {
+    const parsedNum = Number(lampMatch[1]);
+    if (Number.isFinite(parsedNum) && parsedNum >= MIN_LAMP_RANK) {
+      lampRank = clampLampRank(parsedNum, MAX_LAMP_RANK);
+    }
+  }
+
+  if (seed === null && walkerId === null && arenaMapId === null && lampRank === null) {
+    return null;
+  }
+
+  return {
+    seed,
+    walkerId,
+    arenaMapId,
+    lampRank,
+  };
+}
+
+/**
+ * 将解析出的战报参数安全应用到当前开局配置（尊重已解锁行者与对应行者的最高灯阶上限）：
+ * - 未解锁行者不强行切换，保留当前行者并在提示中明确告知；
+ * - 超出目标行者已解锁灯阶上限时自动夹取至上限并告知；
+ * - 返回单行中文反馈，便于 720p 开局界面零挤占呈现。
+ */
+export function resolveRunShareImport(
+  parsed: ParsedRunShareImport,
+  context: RunShareImportContext,
+): RunShareImportResolution {
+  let nextWalkerId = context.currentWalkerId;
+  let lockedWalkerName: string | null = null;
+
+  if (parsed.walkerId !== null) {
+    if (
+      parsed.walkerId === 'lantern_bearer' ||
+      context.unlockedWalkerIds.has(parsed.walkerId)
+    ) {
+      nextWalkerId = parsed.walkerId;
+    } else {
+      lockedWalkerName = WALKERS_BY_ID[parsed.walkerId]?.name ?? null;
+    }
+  }
+
+  const nextArenaMapId = parsed.arenaMapId ?? context.currentArenaMapId;
+  const nextSeed = parsed.seed ?? context.currentSeed;
+
+  const walkerCards = buildWalkerSelectCards(
+    context.unlockedWalkerIds,
+    context.highestClearedLampByWalker,
+    nextWalkerId,
+  );
+  const targetCard = walkerCards.find((c) => c.walker.id === nextWalkerId) ?? walkerCards[0]!;
+  const maxAllowedRank = targetCard.maxSelectableLampRank;
+
+  let nextLampRank = clampLampRank(context.currentLampRank, maxAllowedRank);
+  let clampedLampFrom: number | null = null;
+  if (parsed.lampRank !== null) {
+    if (parsed.lampRank > maxAllowedRank) {
+      nextLampRank = maxAllowedRank;
+      clampedLampFrom = parsed.lampRank;
+    } else {
+      nextLampRank = clampLampRank(parsed.lampRank, maxAllowedRank);
+    }
+  }
+
+  const appliedParts: string[] = [];
+  if (parsed.walkerId !== null && lockedWalkerName === null) {
+    appliedParts.push(WALKERS_BY_ID[nextWalkerId].name);
+  }
+  if (parsed.arenaMapId !== null) {
+    appliedParts.push(formatArenaMapName(nextArenaMapId));
+  }
+  if (parsed.lampRank !== null && clampedLampFrom === null) {
+    appliedParts.push(`灯阶 ${nextLampRank}`);
+  }
+  if (parsed.seed !== null) {
+    appliedParts.push(`种子 ${parsed.seed}`);
+  }
+
+  const caveatParts: string[] = [];
+  if (lockedWalkerName !== null) {
+    caveatParts.push(`行者「${lockedWalkerName}」未解锁`);
+  }
+  if (clampedLampFrom !== null) {
+    caveatParts.push(`灯阶上限已调至 ${nextLampRank} 阶`);
+  }
+
+  const hasCaveats = caveatParts.length > 0;
+  const appliedText =
+    appliedParts.length > 0 ? `✦ 已导入：${appliedParts.join(' · ')}` : '✦ 战报已识别';
+  const feedbackText = hasCaveats
+    ? `${appliedText}（${caveatParts.join('，')}）`
+    : appliedText;
+
+  return {
+    walkerId: nextWalkerId,
+    arenaMapId: nextArenaMapId,
+    lampRank: nextLampRank,
+    seed: nextSeed,
+    tone: hasCaveats ? 'partial' : 'success',
+    feedbackText,
+    lockedWalkerName,
+    clampedLampFrom,
+  };
+}
+
 function clampUnitInterval(val: number | undefined, fallback: number): number {
   if (val === undefined || !Number.isFinite(val)) return fallback;
   return Number(Math.max(0, Math.min(1, val)).toFixed(2));

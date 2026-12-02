@@ -610,6 +610,80 @@ const INKWICK_META_UI_CSS = `
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.iw-seed-paste-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.iw-seed-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(114, 198, 190, 0.45);
+  background: rgba(46, 138, 132, 0.16);
+  color: #A8E5DA;
+}
+.iw-seed-feedback.is-partial,
+.iw-seed-feedback.is-hint {
+  border-color: rgba(242, 179, 91, 0.48);
+  background: rgba(242, 179, 91, 0.12);
+  color: #F6D89C;
+}
+.iw-seed-feedback-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iw-seed-feedback-dismiss {
+  flex-shrink: 0;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.iw-seed-feedback-dismiss:hover {
+  opacity: 1;
+}
+.iw-daily-seed-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.iw-daily-seed-btn {
+  cursor: pointer;
+  padding: 1.5px 7px;
+  border-radius: 4px;
+  border: 1px dashed rgba(242, 179, 91, 0.52);
+  background: rgba(242, 179, 91, 0.1);
+  color: #FCE0A2;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.iw-daily-seed-btn:hover {
+  background: rgba(242, 179, 91, 0.2);
+  border-color: ${UI_THEME.lanternWarm};
+}
+.iw-daily-seed-btn.is-copied {
+  border-style: solid;
+  border-color: rgba(114, 198, 190, 0.72);
+  background: rgba(46, 138, 132, 0.22);
+  color: #9EE2D6;
+}
 
 .iw-daily-card {
   padding: 12px;

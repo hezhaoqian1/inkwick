@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { RunResultUI, type RunCopyKind } from '../../src/ui/RunResultUI';
+import { WalkerSelectUI, type RunStartPayload } from '../../src/ui/WalkerSelectUI';
 import {
   formatRunShareText,
   normalizeRunShareSeed,
+  parseRunShareImport,
+  resolveRunShareImport,
   type RunResultSummary,
 } from '../../src/ui/metaUiViewModel';
 
@@ -112,6 +115,10 @@ class ShareEl {
 
   click(): void {
     for (const fn of this.listeners.get('click') ?? []) fn();
+  }
+
+  dispatch(type: string, ev?: unknown): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
   }
 
   focus(): void {
@@ -446,5 +453,169 @@ describe('RunResultUI · One-Click Sumi-e Run Share & Seed Copy', () => {
     } finally {
       ui.destroy();
     }
+  });
+
+  it('round-trips formatRunShareText -> parseRunShareImport -> WalkerSelectUI auto-fill (with locked-walker & lamp-cap safe fallbacks) and Daily Challenge seed copy', async () => {
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    // 1. Plain seed strings return null from parseRunShareImport (never interfere with normal typing)
+    expect(parseRunShareImport('INK-20261203')).toBeNull();
+    expect(parseRunShareImport('   ')).toBeNull();
+    expect(parseRunShareImport('行者：不存在的角色')).toBeNull();
+
+    // 2. Round-trip parsing of real formatRunShareText output
+    const shareText = formatRunShareText(makeSampleSummary());
+    const parsed = parseRunShareImport(shareText);
+    expect(parsed).toEqual({
+      seed: 'INK-20261203',
+      walkerId: 'formation_master',
+      arenaMapId: 'winding_pavilion',
+      lampRank: 7,
+    });
+
+    // Placeholder seed (—) resolves to seed: null while still extracting walker/lamp
+    const noSeedText = formatRunShareText(
+      makeSampleSummary({ seed: '', arenaMapId: undefined, lampRank: 4 }),
+    );
+    expect(parseRunShareImport(noSeedText)).toEqual({
+      seed: null,
+      walkerId: 'formation_master',
+      arenaMapId: null,
+      lampRank: 4,
+    });
+
+    // 3. resolveRunShareImport clamps locked walker & over-cap lamp cleanly
+    const partialRes = resolveRunShareImport(parsed!, {
+      unlockedWalkerIds: new Set(['lantern_bearer']),
+      highestClearedLampByWalker: { lantern_bearer: 2 }, // maxUnlockedLampRank = 3
+      currentWalkerId: 'lantern_bearer',
+      currentArenaMapId: 'courtyard',
+      currentLampRank: 1,
+      currentSeed: '',
+    });
+    expect(partialRes.walkerId).toBe('lantern_bearer');
+    expect(partialRes.arenaMapId).toBe('winding_pavilion');
+    expect(partialRes.lampRank).toBe(3);
+    expect(partialRes.seed).toBe('INK-20261203');
+    expect(partialRes.tone).toBe('partial');
+    expect(partialRes.lockedWalkerName).toBe('阵图师');
+    expect(partialRes.clampedLampFrom).toBe(7);
+    expect(partialRes.feedbackText).toContain('行者「阵图师」未解锁');
+    expect(partialRes.feedbackText).toContain('灯阶上限已调至 3 阶');
+
+    // 4. WalkerSelectUI paste event + paste button + start payload + daily seed copy + destroy cleanup
+    const doc = new ShareDoc();
+    const root = new ShareEl(doc, 'div');
+    let startedPayload: RunStartPayload | null = null;
+    let clipToRead: string | null = shareText;
+    const copiedDailySeeds: string[] = [];
+
+    const selectUI = new WalkerSelectUI({
+      onStartRun: (payload) => {
+        startedPayload = payload;
+      },
+      onReadClipboardText: () => clipToRead,
+      onCopyText: (text) => {
+        copiedDailySeeds.push(text);
+        return true;
+      },
+    });
+    selectUI.mount(root as unknown as HTMLElement);
+
+    try {
+      selectUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
+        highestClearedLampByWalker: { lantern_bearer: 2, formation_master: 7 },
+        dailyChallenge: {
+          dateUtc: '2026-12-03',
+          seed: 'DAILY-20261203',
+          walkerId: 'formation_master',
+          lampRank: 5,
+          blessedWickId: 'wick_winter_ink',
+          anomalyTitle: '霜夜惊蛰',
+          anomalyDescription: '霜法持续冻结延长',
+          attemptedToday: false,
+          clearedToday: false,
+          firstRunScore: null,
+          bestScore: null,
+        },
+      });
+
+      // Default load has NO feedback strip (0px layout impact on standard 720p)
+      expect(root.findAll((el) => el.classList.contains('iw-seed-feedback'))).toHaveLength(0);
+
+      // Click 「粘贴战报」 button -> auto-fills walker, arenaMap, lampRank, seed!
+      const pasteBtn = root.findAll((el) => el.dataset.action === 'paste-share')[0]!;
+      pasteBtn.click();
+      await flushMicrotasks();
+
+      const fb = root.findAll((el) => el.classList.contains('iw-seed-feedback'))[0]!;
+      expect(fb.dataset.feedbackTone).toBe('success');
+      expect(fb.findAll((el) => el.classList.contains('iw-seed-feedback-text'))[0]!.textContent).toContain(
+        '阵图师 · 曲水墨庭 · 灯阶 7 · 种子 INK-20261203',
+      );
+
+      // Click start button -> payload matches imported run 1:1
+      root.findAll((el) => el.classList.contains('iw-primary-cta'))[0]!.click();
+      expect(startedPayload).toMatchObject({
+        mode: 'standard',
+        walkerId: 'formation_master',
+        arenaMapId: 'winding_pavilion',
+        lampRank: 7,
+        customSeed: 'INK-20261203',
+      });
+
+      // Multi-line non-share text is rejected cleanly with Ctrl+V hint (not truncated into seedInput)
+      clipToRead = '随便第一行\n随便第二行';
+      root.findAll((el) => el.dataset.action === 'paste-share')[0]!.click();
+      await flushMicrotasks();
+      expect(
+        root.findAll((el) => el.classList.contains('iw-seed-feedback'))[0]!.dataset.feedbackTone,
+      ).toBe('hint');
+
+      // Clipboard permission denied -> shows friendly Ctrl+V hint and focuses seed input
+      clipToRead = null;
+      root.findAll((el) => el.dataset.action === 'paste-share')[0]!.click();
+      await flushMicrotasks();
+      const hintFb = root.findAll((el) => el.classList.contains('iw-seed-feedback'))[0]!;
+      expect(hintFb.dataset.feedbackTone).toBe('hint');
+      expect(root.findAll((el) => el.classList.contains('iw-seed-input'))[0]!.focusedCount).toBeGreaterThanOrEqual(1);
+
+      // Native paste event directly on seedInput bypasses 32-char truncation & calls preventDefault
+      let prevented = false;
+      const seedInput = root.findAll((el) => el.classList.contains('iw-seed-input'))[0]!;
+      seedInput.dispatch('paste', {
+        clipboardData: { getData: () => shareText },
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented).toBe(true);
+      expect(
+        root.findAll((el) => el.classList.contains('iw-seed-feedback'))[0]!.dataset.feedbackTone,
+      ).toBe('success');
+
+      // Switch to Daily Challenge tab -> click copy daily seed button
+      const dailyTabBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('每日挑战'),
+      )[0]!;
+      dailyTabBtn.click();
+      const dailySeedBtn = root.findAll((el) => el.dataset.action === 'copy-daily-seed')[0]!;
+      expect(dailySeedBtn.textContent).toBe('种子 DAILY-20261203 ⧉');
+      dailySeedBtn.click();
+      await flushMicrotasks();
+      expect(copiedDailySeeds).toEqual(['DAILY-20261203']);
+      expect(dailySeedBtn.classList.contains('is-copied')).toBe(true);
+      expect(dailySeedBtn.textContent).toBe('✓ 已复制今日种子');
+      expect(doc.activeTimers.size).toBe(1);
+    } finally {
+      selectUI.destroy();
+    }
+
+    expect(doc.activeTimers.size).toBe(0);
+    expect(root.children).toHaveLength(0);
   });
 });
