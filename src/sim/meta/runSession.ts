@@ -286,6 +286,8 @@ export function createRunSessionSetup(input: RunSessionInitInput): RunSessionSet
     externalPriceMult: metaShopPriceMult,
     incineratePriceMult,
     minDeckSize,
+    lampTier,
+    ...(lampModifiers.bossHpMult !== 1 ? { bossHpMult: lampModifiers.bossHpMult } : {}),
     ...(guaranteedFirstWickTwin ? { guaranteedFirstWickTwin: true } : {}),
     ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
     ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
