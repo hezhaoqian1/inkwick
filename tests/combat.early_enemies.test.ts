@@ -3,11 +3,19 @@ import {
   CombatSim,
   DEFAULT_ARENA_CONFIG,
   ENEMY_DEFS,
+  FOLDING_FAN_ELITE_MIN_NIGHT,
+  FOLDING_FAN_ELITE_SPREAD_RAD,
+  FOLDING_FAN_SPREAD_RAD,
+  FOLDING_FAN_TELEGRAPH_SEC,
+  getArenaMapConfig,
   getNightWaveSpec,
+  INK_FROG_LEAP_SEC,
+  INK_FROG_TELEGRAPH_SEC,
   isFlyingEnemyKind,
   pickWaveSpawnBatch,
   type CombatSnapshot,
 } from '../src/sim/combat';
+import { SynthAudio } from '../src/audio';
 import {
   ReplayPlayer,
   ReplayRecorder,
@@ -94,7 +102,11 @@ function createStubScene() {
       setScrollFactor() { return obj; },
       setVisible() { return obj; },
       setAlpha() { return obj; },
-      setPosition() { return obj; },
+      setPosition(x: number, y: number) {
+        obj.x = x;
+        obj.y = y;
+        return obj;
+      },
       setSize() { return obj; },
       setDisplaySize() { return obj; },
       setScale() { return obj; },
@@ -103,7 +115,11 @@ function createStubScene() {
       setTintFill() { return obj; },
       clearTint() { return obj; },
       setBlendMode() { return obj; },
-      setTexture() { return obj; },
+      setTexture(key?: string) {
+        obj.texture.key = key ?? obj.texture.key;
+        return obj;
+      },
+      texture: { key: '' },
       setText() { return obj; },
       setColor() { return obj; },
       setStyle() { return obj; },
@@ -457,5 +473,281 @@ describe('Early/Mid-Game New Sumi-e Enemies Block 1 — Ink Frog (墨蛙) & Fold
       replaySim.step(player.getInputForTick(t));
     }
     expect(replaySim.getStateHash()).toBe(live.getStateHash());
+  });
+
+  it('aligns 5-ray N4+ elite folding_fan telegraph, airborne ink_frog leap shadow/lift, and single-source timing constants', () => {
+    expect(INK_FROG_TELEGRAPH_SEC).toBe(0.62);
+    expect(INK_FROG_LEAP_SEC).toBe(0.28);
+    expect(FOLDING_FAN_TELEGRAPH_SEC).toBe(0.7);
+    expect(FOLDING_FAN_SPREAD_RAD).toBe(0.28);
+    expect(FOLDING_FAN_ELITE_SPREAD_RAD).toBe(0.22);
+    expect(FOLDING_FAN_ELITE_MIN_NIGHT).toBe(4);
+
+    // 1) Normal / N3 elite folding_fan renders exactly 3 spread aim lines; N4+ elite renders 5
+    const stub3 = createStubScene();
+    const renderer3 = new ArenaRenderer(stub3.scene, DEFAULT_ARENA_CONFIG);
+    const simN3 = new CombatSim({ seed: 'fan-3ray', night: 3, startingWeapons: [] });
+    const fanN3 = simN3.spawnEnemy('folding_fan', 960, 560, { elite: true });
+    fanN3.aiState = 'telegraph';
+    fanN3.aiTimer = FOLDING_FAN_TELEGRAPH_SEC * 0.5;
+    fanN3.chargeDirX = -1;
+    fanN3.chargeDirY = 0;
+    renderer3.render(simN3.getSnapshot(), 1 / 60, [], null);
+    const g3 = (renderer3 as unknown as { hazardGraphics: { ops: Record<string, number> } })
+      .hazardGraphics.ops;
+    expect(g3.lineBetween).toBe(3);
+    expect(g3.fillCircle).toBe(0);
+    expect(g3.arc).toBe(0);
+    renderer3.destroy();
+
+    const stub5 = createStubScene();
+    const renderer5 = new ArenaRenderer(stub5.scene, DEFAULT_ARENA_CONFIG);
+    const simN4 = new CombatSim({ seed: 'fan-5ray', night: 4, startingWeapons: [] });
+    const fanN4 = simN4.spawnEnemy('folding_fan', 960, 560, { elite: true });
+    fanN4.aiState = 'telegraph';
+    fanN4.aiTimer = FOLDING_FAN_TELEGRAPH_SEC * 0.5;
+    fanN4.chargeDirX = -1;
+    fanN4.chargeDirY = 0;
+    renderer5.render(simN4.getSnapshot(), 1 / 60, [], null);
+    const g5 = (renderer5 as unknown as { hazardGraphics: { ops: Record<string, number> } })
+      .hazardGraphics.ops;
+    expect(g5.lineBetween).toBe(5);
+    expect(g5.fillCircle).toBe(0);
+    expect(g5.arc).toBe(0);
+    renderer5.destroy();
+
+    // Non-elite folding_fan on Night 4+ still renders 3 spread aim lines (not 5)
+    const stubN4Normal = createStubScene();
+    const rendererN4Normal = new ArenaRenderer(stubN4Normal.scene, DEFAULT_ARENA_CONFIG);
+    const simN4Normal = new CombatSim({ seed: 'fan-n4-normal', night: 4, startingWeapons: [] });
+    const fanN4Normal = simN4Normal.spawnEnemy('folding_fan', 960, 560, { elite: false });
+    fanN4Normal.aiState = 'telegraph';
+    fanN4Normal.aiTimer = FOLDING_FAN_TELEGRAPH_SEC * 0.5;
+    fanN4Normal.chargeDirX = -1;
+    fanN4Normal.chargeDirY = 0;
+    rendererN4Normal.render(simN4Normal.getSnapshot(), 1 / 60, [], null);
+    const gN4Normal = (
+      rendererN4Normal as unknown as { hazardGraphics: { ops: Record<string, number> } }
+    ).hazardGraphics.ops;
+    expect(gN4Normal.lineBetween).toBe(3);
+    rendererN4Normal.destroy();
+
+    // 2) Airborne ink_frog (aiState === 'charge') renders zero-earcut ground shadow & lifts sprite vertically
+    const stubLeap = createStubScene();
+    const rendererLeap = new ArenaRenderer(stubLeap.scene, DEFAULT_ARENA_CONFIG);
+    const simLeap = new CombatSim({ seed: 'frog-leap-vfx', night: 1, startingWeapons: [] });
+    const frog = simLeap.spawnEnemy('ink_frog', 820, 560, false);
+    frog.aiState = 'charge';
+    frog.aiTimer = INK_FROG_LEAP_SEC * 0.5; // peak of parabolic hop arc
+    frog.chargeDirX = 1;
+    frog.chargeDirY = 0;
+    rendererLeap.render(simLeap.getSnapshot(), 1 / 60, [], null);
+    const internalLeap = rendererLeap as unknown as {
+      hazardGraphics: { ops: Record<string, number> };
+      enemySprites: Map<number, { x: number; y: number }>;
+    };
+    expect(internalLeap.hazardGraphics.ops.fillTriangle).toBeGreaterThanOrEqual(8);
+    expect(internalLeap.hazardGraphics.ops.fillCircle).toBe(0);
+    const frogSprite = internalLeap.enemySprites.get(frog.id);
+    expect(frogSprite).toBeDefined();
+    expect(frogSprite!.y).toBeCloseTo(frog.y - 9, 1);
+
+    // Reduced screen motion dampens parabolic leap lift from 9px to 4px
+    rendererLeap.setReduceScreenMotion(true);
+    rendererLeap.render(simLeap.getSnapshot(), 1 / 60, [], null);
+    expect(frogSprite!.y).toBeCloseTo(frog.y - 4, 1);
+    rendererLeap.destroy();
+  });
+
+  it('triggers edge-detected Ink Frog leap, Folding Fan snap-open, and Winding Pavilion shallow-ink wade SFX with clean rate-limiting and reset', () => {
+    let mockNow = 1.0;
+    let oscCount = 0;
+    let noiseCount = 0;
+    const expValues: number[] = [];
+
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime(v: number) {
+        expValues.push(v);
+      },
+      setTargetAtTime() {},
+    });
+
+    class MockAudioContext {
+      state: AudioContextState = 'running';
+      sampleRate = 44100;
+      destination = {};
+      get currentTime() {
+        return mockNow;
+      }
+      resume() {
+        return Promise.resolve();
+      }
+      close() {
+        return Promise.resolve();
+      }
+      createBuffer(_ch: number, len: number) {
+        return { getChannelData: () => new Float32Array(len) };
+      }
+      createGain() {
+        return { gain: makeParam(), connect() {}, disconnect() {} };
+      }
+      createBiquadFilter() {
+        return { type: 'bandpass', frequency: makeParam(), Q: makeParam(), connect() {}, disconnect() {} };
+      }
+      createOscillator() {
+        oscCount += 1;
+        return { type: 'sine', frequency: makeParam(), connect() {}, start() {}, stop() {} };
+      }
+      createBufferSource() {
+        noiseCount += 1;
+        return { buffer: null, connect() {}, start() {}, stop() {} };
+      }
+    }
+
+    const gObj = globalThis as unknown as { AudioContext?: unknown };
+    const prevAudioCtx = gObj.AudioContext;
+    gObj.AudioContext = MockAudioContext;
+    let audio: SynthAudio | null = null;
+
+    try {
+      audio = new SynthAudio();
+      audio.unlock();
+
+      const sim = new CombatSim({
+        seed: 'audio-early-enemies-v1',
+        night: 2,
+        arenaMapId: 'winding_pavilion',
+        startingWeapons: [],
+      });
+      const frog = sim.spawnEnemy('ink_frog', 520, 520, false);
+      const fan = sim.spawnEnemy('folding_fan', 820, 520, false);
+
+      // 1) Idle/chase enemies + stationary player on dry center -> zero SFX
+      const snapIdle = sim.getSnapshot();
+      audio.handleEarlyEnemiesAndTerrain(snapIdle.enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(0);
+      expect(noiseCount).toBe(0);
+
+      // 2) Ink Frog enters charge -> triggers leap SFX once; staying in charge does NOT re-trigger
+      frog.aiState = 'charge';
+      frog.aiTimer = INK_FROG_LEAP_SEC;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(1);
+      expect(noiseCount).toBe(1);
+
+      mockNow += 0.3;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(1); // still same leap
+
+      // Leaves charge -> re-enters charge after rate limit -> triggers again
+      frog.aiState = 'cooldown';
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      frog.aiState = 'charge';
+      mockNow += 0.2;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(2);
+
+      // 3) Folding Fan enters telegraph -> triggers bamboo-paper snap once
+      mockNow += 0.2;
+      fan.aiState = 'telegraph';
+      fan.aiTimer = FOLDING_FAN_TELEGRAPH_SEC;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(3);
+      expect(noiseCount).toBe(3);
+      mockNow += 0.2;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(3); // edge-triggered
+
+      // 3b) Dead enemies (hp <= 0) emit 0 SFX and are pruned from edge trackers
+      const savedFrogHp = frog.hp;
+      frog.hp = 0;
+      mockNow += 0.2;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(3);
+      frog.hp = savedFrogHp;
+      mockNow += 0.2;
+      audio.handleEarlyEnemiesAndTerrain(sim.getSnapshot().enemies, snapIdle.player, snapIdle.arena, 'combat');
+      expect(oscCount).toBe(4); // pruned while dead -> fresh alive charge triggers once
+
+      // 4) Shallow-ink wading on Winding Pavilion (NW stream at x=560, y=160)
+      const wpArena = getArenaMapConfig('winding_pavilion');
+      const movingInStream = { ...snapIdle.player, x: 560, y: 160, vx: 120, vy: 0, dashActiveTimer: 0 };
+      const activeEnemies = sim.getSnapshot().enemies;
+      mockNow += 0.35;
+      audio.handleEarlyEnemiesAndTerrain(activeEnemies, movingInStream, wpArena, 'combat');
+      expect(oscCount).toBe(5);
+      // Rate-limited within 0.28s
+      mockNow += 0.1;
+      audio.handleEarlyEnemiesAndTerrain(activeEnemies, movingInStream, wpArena, 'combat');
+      expect(oscCount).toBe(5);
+      // Stationary player in shallow ink stays silent
+      mockNow += 0.35;
+      audio.handleEarlyEnemiesAndTerrain(
+        activeEnemies,
+        { ...movingInStream, vx: 0, vy: 0 },
+        wpArena,
+        'combat',
+      );
+      expect(oscCount).toBe(5);
+      // Dry stone bridge over Winding Pavilion (x=920, y=160) stays silent
+      audio.handleEarlyEnemiesAndTerrain(
+        activeEnemies,
+        { ...movingInStream, x: 920, y: 160 },
+        wpArena,
+        'combat',
+      );
+      expect(oscCount).toBe(5);
+      // Dashing over shallow ink skips wade sound
+      audio.handleEarlyEnemiesAndTerrain(
+        activeEnemies,
+        { ...movingInStream, dashActiveTimer: 0.15 },
+        wpArena,
+        'combat',
+      );
+      expect(oscCount).toBe(5);
+      // Dry Courtyard never triggers wade sound
+      audio.handleEarlyEnemiesAndTerrain(activeEnemies, movingInStream, DEFAULT_ARENA_CONFIG, 'combat');
+      expect(oscCount).toBe(5);
+
+      // 5) Genuine non-vacuous resetTransient() test:
+      // Ensure frog & fan are STILL tracked and recently triggered (within 0.14s rate-limit window)
+      // right before resetTransient(), verify zero re-trigger beforehand, then resetTransient() WITHOUT
+      // advancing mockNow past 0.14s and verify BOTH edge trackers AND rate-limit timestamps cleared!
+      const freshFrog = sim.spawnEnemy('ink_frog', 600, 520, false);
+      freshFrog.aiState = 'charge';
+      freshFrog.aiTimer = INK_FROG_LEAP_SEC;
+      const freshFan = sim.spawnEnemy('folding_fan', 860, 520, false);
+      freshFan.aiState = 'telegraph';
+      freshFan.aiTimer = FOLDING_FAN_TELEGRAPH_SEC;
+      mockNow += 0.2;
+      const populatedEnemies = sim.getSnapshot().enemies;
+      audio.handleEarlyEnemiesAndTerrain(populatedEnemies, snapIdle.player, wpArena, 'combat');
+      expect(oscCount).toBe(7); // +1 frog leap, +1 fan snap (timestamps now == mockNow)
+      // Immediately re-calling at same timestamp produces 0 triggers (both tracked & rate-limited)
+      audio.handleEarlyEnemiesAndTerrain(populatedEnemies, snapIdle.player, wpArena, 'combat');
+      expect(oscCount).toBe(7);
+      // Now call resetTransient() and advance only +0.02s (< 0.14s rate-limit window!)
+      audio.resetTransient();
+      mockNow += 0.02;
+      audio.handleEarlyEnemiesAndTerrain(populatedEnemies, snapIdle.player, wpArena, 'combat');
+      expect(oscCount).toBe(9); // proves BOTH seen* Sets AND last*At timestamps were reset!
+
+      // Non-combat phase stays silent and clears seen* Sets
+      mockNow += 0.35;
+      audio.handleEarlyEnemiesAndTerrain(populatedEnemies, movingInStream, wpArena, 'shop');
+      expect(oscCount).toBe(9);
+
+      // All exponential ramp values must be strictly positive finite numbers
+      expect(expValues.length).toBeGreaterThan(0);
+      for (const v of expValues) {
+        expect(Number.isFinite(v) && v > 0).toBe(true);
+      }
+    } finally {
+      audio?.destroy();
+      gObj.AudioContext = prevAudioCtx;
+    }
   });
 });

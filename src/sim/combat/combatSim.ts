@@ -206,14 +206,16 @@ const CROW_CHARGE_SPEED_MULT = 2.15;
 const CROW_COOLDOWN_SEC = 1.1;
 
 const INK_FROG_TRIGGER_RANGE = 275;
-const INK_FROG_TELEGRAPH_SEC = 0.62;
-const INK_FROG_LEAP_SEC = 0.28;
+export const INK_FROG_TELEGRAPH_SEC = 0.62;
+export const INK_FROG_LEAP_SEC = 0.28;
 const INK_FROG_LEAP_SPEED_MULT = 3.25;
 const INK_FROG_COOLDOWN_SEC = 0.78;
 
-const FOLDING_FAN_TELEGRAPH_SEC = 0.7;
+export const FOLDING_FAN_TELEGRAPH_SEC = 0.7;
 const FOLDING_FAN_COOLDOWN_SEC = 3.2;
-const FOLDING_FAN_SPREAD_RAD = 0.28;
+export const FOLDING_FAN_SPREAD_RAD = 0.28;
+export const FOLDING_FAN_ELITE_SPREAD_RAD = 0.22;
+export const FOLDING_FAN_ELITE_MIN_NIGHT = 4;
 
 const INKSTONE_SLAM_TRIGGER_RANGE = 190;
 const INKSTONE_SLAM_TELEGRAPH_SEC = 0.85;
@@ -7051,8 +7053,12 @@ export class CombatSim {
                 const bulletSpeed = Math.min(255, 190 + Math.max(0, this.night - 1) * 4.5);
                 const dmg = Math.max(4, Math.round(e.contactDamage * 0.65));
                 const baseAim = Math.atan2(e.chargeDirY, e.chargeDirX);
-                const shotCount = e.elite && this.night >= 4 ? 5 : 3;
-                const spreadStep = shotCount >= 5 ? 0.22 : FOLDING_FAN_SPREAD_RAD;
+                const shotCount =
+                  e.elite && this.night >= FOLDING_FAN_ELITE_MIN_NIGHT ? 5 : 3;
+                const spreadStep =
+                  shotCount >= 5
+                    ? FOLDING_FAN_ELITE_SPREAD_RAD
+                    : FOLDING_FAN_SPREAD_RAD;
                 for (let s = 0; s < shotCount; s++) {
                   const a = baseAim + (s - (shotCount - 1) * 0.5) * spreadStep;
                   const sx = Math.cos(a);
