@@ -158,7 +158,7 @@ export function getArenaMapConfig(mapId?: ArenaMapId): ArenaConfig {
 }
 
 export function isFlyingEnemyKind(kind: EnemyId | BossId): boolean {
-  return kind === 'crow_flock' || kind === 'paper_kite';
+  return kind === 'crow_flock' || kind === 'paper_kite' || kind === 'folding_fan';
 }
 
 function clampCoord(v: number, min: number, max: number): number {

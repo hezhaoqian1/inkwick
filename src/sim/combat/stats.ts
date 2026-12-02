@@ -357,6 +357,30 @@ export const ENEMY_DEFS: Readonly<Record<EnemyId, EnemyDef>> = {
     inkMax: 4,
     knockbackResist: 0.25,
   },
+  ink_frog: {
+    id: 'ink_frog',
+    nameZh: '墨蛙',
+    nameEn: 'Ink Frog',
+    radius: 16,
+    baseHp: 26,
+    baseSpeed: 64,
+    baseContactDamage: 9,
+    inkMin: 1,
+    inkMax: 2,
+    knockbackResist: 0.05,
+  },
+  folding_fan: {
+    id: 'folding_fan',
+    nameZh: '折扇傀',
+    nameEn: 'Folding Fan',
+    radius: 18,
+    baseHp: 30,
+    baseSpeed: 82,
+    baseContactDamage: 9,
+    inkMin: 2,
+    inkMax: 3,
+    knockbackResist: 0.12,
+  },
 };
 
 export function getWeaponDef(id: WeaponId): WeaponDef {
