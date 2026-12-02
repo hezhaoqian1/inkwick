@@ -1,0 +1,405 @@
+import type { ArenaMapId, BossId, EnemyId } from '../contracts';
+import {
+  DEFAULT_ARENA_CONFIG,
+  type ArenaBridgeVisual,
+  type ArenaConfig,
+  type ArenaObstacle,
+  type ArenaTerrainZone,
+} from './types';
+
+export const DEFAULT_ARENA_MAP_ID: ArenaMapId = 'courtyard';
+
+export const ALL_ARENA_MAP_IDS: readonly ArenaMapId[] = [
+  'courtyard',
+  'winding_pavilion',
+] as const;
+
+export const SHALLOW_INK_SPEED_MULT = 0.78;
+export const STONE_PILLAR_RADIUS_PX = 38;
+
+export interface ArenaMapMeta {
+  readonly id: ArenaMapId;
+  readonly nameZh: string;
+  readonly subtitleZh: string;
+  readonly tagsZh: readonly string[];
+  readonly config: ArenaConfig;
+}
+
+const WINDING_PAVILION_OBSTACLES: readonly ArenaObstacle[] = [
+  {
+    id: 'pillar_nw',
+    kind: 'stone_pillar',
+    x: 570,
+    y: 360,
+    radius: STONE_PILLAR_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'pillar_ne',
+    kind: 'stone_pillar',
+    x: 1270,
+    y: 360,
+    radius: STONE_PILLAR_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'pillar_sw',
+    kind: 'stone_pillar',
+    x: 570,
+    y: 720,
+    radius: STONE_PILLAR_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'pillar_se',
+    kind: 'stone_pillar',
+    x: 1270,
+    y: 720,
+    radius: STONE_PILLAR_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+] as const;
+
+const WINDING_PAVILION_TERRAIN_ZONES: readonly ArenaTerrainZone[] = [
+  {
+    id: 'stream_nw',
+    kind: 'shallow_ink',
+    x: 220,
+    y: 120,
+    width: 590,
+    height: 84,
+    speedMult: SHALLOW_INK_SPEED_MULT,
+  },
+  {
+    id: 'stream_ne',
+    kind: 'shallow_ink',
+    x: 1030,
+    y: 120,
+    width: 590,
+    height: 84,
+    speedMult: SHALLOW_INK_SPEED_MULT,
+  },
+  {
+    id: 'stream_sw',
+    kind: 'shallow_ink',
+    x: 220,
+    y: 876,
+    width: 590,
+    height: 84,
+    speedMult: SHALLOW_INK_SPEED_MULT,
+  },
+  {
+    id: 'stream_se',
+    kind: 'shallow_ink',
+    x: 1030,
+    y: 876,
+    width: 590,
+    height: 84,
+    speedMult: SHALLOW_INK_SPEED_MULT,
+  },
+] as const;
+
+const WINDING_PAVILION_BRIDGES: readonly ArenaBridgeVisual[] = [
+  {
+    id: 'bridge_north',
+    x: 810,
+    y: 112,
+    width: 220,
+    height: 100,
+    orientation: 'vertical',
+  },
+  {
+    id: 'bridge_south',
+    x: 810,
+    y: 868,
+    width: 220,
+    height: 100,
+    orientation: 'vertical',
+  },
+] as const;
+
+export const WINDING_PAVILION_ARENA_CONFIG: ArenaConfig = {
+  id: 'winding_pavilion',
+  width: 1840,
+  height: 1080,
+  wallInset: 48,
+  obstacles: WINDING_PAVILION_OBSTACLES,
+  terrainZones: WINDING_PAVILION_TERRAIN_ZONES,
+  bridges: WINDING_PAVILION_BRIDGES,
+};
+
+export const ARENA_MAPS: Readonly<Record<ArenaMapId, ArenaMapMeta>> = {
+  courtyard: {
+    id: 'courtyard',
+    nameZh: '宣纸古庭',
+    subtitleZh: '开阔方庭 · 无遮拦经典走位场',
+    tagsZh: ['1600×1200', '开阔走位', '标准基准'],
+    config: DEFAULT_ARENA_CONFIG,
+  },
+  winding_pavilion: {
+    id: 'winding_pavilion',
+    nameZh: '曲水墨庭',
+    subtitleZh: '宽卷回廊 · 四灯柱掩体挡敌弹 · 南北曲水涉浅缓行',
+    tagsZh: ['1840×1080', '灯柱挡弹', '曲水石桥'],
+    config: WINDING_PAVILION_ARENA_CONFIG,
+  },
+};
+
+export function isValidArenaMapId(value: unknown): value is ArenaMapId {
+  return value === 'courtyard' || value === 'winding_pavilion';
+}
+
+export function normalizeArenaMapId(value: unknown): ArenaMapId {
+  return isValidArenaMapId(value) ? value : DEFAULT_ARENA_MAP_ID;
+}
+
+export function getArenaMapConfig(mapId?: ArenaMapId): ArenaConfig {
+  return ARENA_MAPS[normalizeArenaMapId(mapId)].config;
+}
+
+export function isFlyingEnemyKind(kind: EnemyId | BossId): boolean {
+  return kind === 'crow_flock' || kind === 'paper_kite';
+}
+
+function clampCoord(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
+  if (min > max) return (min + max) * 0.5;
+  return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Resolve circle-vs-solid-obstacle overlap smoothly in place (up to 2 relaxation passes),
+ * then clamp inside the playable arena walls.
+ * Zero-cost fast path on maps without obstacles (`courtyard`).
+ */
+export function resolveCircleObstacleCollision(
+  entity: { x: number; y: number },
+  entityRadius: number,
+  arena: ArenaConfig,
+): boolean {
+  const obstacles = arena.obstacles;
+  if (!obstacles || obstacles.length === 0) return false;
+
+  const r = Number.isFinite(entityRadius) && entityRadius > 0 ? entityRadius : 0;
+  const minX = arena.wallInset + r;
+  const maxX = arena.width - arena.wallInset - r;
+  const minY = arena.wallInset + r;
+  const maxY = arena.height - arena.wallInset - r;
+  if (!Number.isFinite(entity.x) || !Number.isFinite(entity.y)) {
+    entity.x = clampCoord(entity.x, minX, maxX);
+    entity.y = clampCoord(entity.y, minY, maxY);
+  }
+
+  let collided = false;
+  for (let pass = 0; pass < 2; pass++) {
+    let passHit = false;
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i]!;
+      const minDist = obs.radius + r;
+      const dx = entity.x - obs.x;
+      const dy = entity.y - obs.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < minDist * minDist) {
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = minDist - dist;
+          entity.x += (dx / dist) * push;
+          entity.y += (dy / dist) * push;
+        } else {
+          // Deterministic fallback when spawned at exact obstacle center
+          entity.x = obs.x + minDist;
+        }
+        collided = true;
+        passHit = true;
+      }
+    }
+    if (!passHit) break;
+    entity.x = clampCoord(entity.x, minX, maxX);
+    entity.y = clampCoord(entity.y, minY, maxY);
+  }
+  return collided;
+}
+
+/**
+ * Returns the first solid blocking obstacle hit by a circle projectile at `(x, y)` with `radius`,
+ * or `null` if clear.
+ */
+export function hitsBlockingObstacle(
+  x: number,
+  y: number,
+  radius: number,
+  arena: ArenaConfig,
+): ArenaObstacle | null {
+  const obstacles = arena.obstacles;
+  if (!obstacles || obstacles.length === 0) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i]!;
+    if (!obs.blocksEnemyProjectiles) continue;
+    const hitR = obs.radius + r;
+    const dx = x - obs.x;
+    const dy = y - obs.y;
+    if (dx * dx + dy * dy <= hitR * hitR) {
+      return obs;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the nearest solid blocking obstacle intersected by the segment `(x1, y1) -> (x2, y2)`
+ * expanded by `padRadius`, or `null` if clear (used for swept projectile checks & line-of-sight tests).
+ */
+export function segmentIntersectsBlockingObstacle(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  padRadius: number,
+  arena: ArenaConfig,
+): ArenaObstacle | null {
+  const obstacles = arena.obstacles;
+  if (!obstacles || obstacles.length === 0) return null;
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return null;
+  }
+  const pad = Number.isFinite(padRadius) && padRadius > 0 ? padRadius : 0;
+  const segX = x2 - x1;
+  const segY = y2 - y1;
+  const segLenSq = segX * segX + segY * segY;
+
+  let bestObs: ArenaObstacle | null = null;
+  let bestT = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i]!;
+    if (!obs.blocksEnemyProjectiles) continue;
+    const hitR = obs.radius + pad;
+    let t = 0;
+    if (segLenSq > 1e-8) {
+      t = ((obs.x - x1) * segX + (obs.y - y1) * segY) / segLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+    }
+    const cx = x1 + segX * t;
+    const cy = y1 + segY * t;
+    const dx = obs.x - cx;
+    const dy = obs.y - cy;
+    if (dx * dx + dy * dy <= hitR * hitR && t < bestT) {
+      bestT = t;
+      bestObs = obs;
+    }
+  }
+  return bestObs;
+}
+
+export interface TerrainSpeedOptions {
+  readonly isFlying?: boolean;
+  readonly isBoss?: boolean;
+  readonly isDashing?: boolean;
+}
+
+/**
+ * Returns the terrain movement speed multiplier at `(x, y)` (1.0 on dry ground, bridges,
+ * dashing, flying enemies, Bosses, or maps with no terrain zones; 0.78 inside shallow ink streams).
+ */
+export function getTerrainMoveSpeedMult(
+  x: number,
+  y: number,
+  arena: ArenaConfig,
+  opts?: TerrainSpeedOptions,
+): number {
+  const zones = arena.terrainZones;
+  if (!zones || zones.length === 0) return 1;
+  if (opts?.isFlying || opts?.isBoss || opts?.isDashing) return 1;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
+
+  let mult = 1;
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i]!;
+    if (
+      x >= z.x &&
+      x <= z.x + z.width &&
+      y >= z.y &&
+      y <= z.y + z.height &&
+      z.speedMult < mult
+    ) {
+      mult = z.speedMult;
+    }
+  }
+  return mult;
+}
+
+/**
+ * Clamps `(x, y)` inside playable arena walls AND pushes clear of every solid obstacle
+ * by `obstacle.radius + clearanceRadius + 4px`, ensuring beacons, enemies, drops, and stakes
+ * never spawn embedded inside a stone pillar.
+ */
+export function findSafePointClearOfObstacles(
+  x: number,
+  y: number,
+  clearanceRadius: number,
+  arena: ArenaConfig,
+  wallMarginOverride?: number,
+): { x: number; y: number } {
+  const r = Number.isFinite(clearanceRadius) && clearanceRadius > 0 ? clearanceRadius : 0;
+  const wallMargin =
+    wallMarginOverride !== undefined && Number.isFinite(wallMarginOverride)
+      ? Math.max(arena.wallInset, wallMarginOverride)
+      : arena.wallInset + r;
+  const minX = wallMargin;
+  const maxX = arena.width - wallMargin;
+  const minY = wallMargin;
+  const maxY = arena.height - wallMargin;
+
+  const pt = {
+    x: clampCoord(x, minX, maxX),
+    y: clampCoord(y, minY, maxY),
+  };
+
+  const obstacles = arena.obstacles;
+  if (!obstacles || obstacles.length === 0) {
+    return pt;
+  }
+
+  const paddedClearance = r + 4;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i]!;
+      const minDist = obs.radius + paddedClearance;
+      const dx = pt.x - obs.x;
+      const dy = pt.y - obs.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < minDist * minDist) {
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          pt.x = obs.x + (dx / dist) * minDist;
+          pt.y = obs.y + (dy / dist) * minDist;
+        } else {
+          // Push deterministically toward arena center so spawned object stays well inside walls
+          const toCenterX = arena.width * 0.5 - obs.x;
+          const toCenterY = arena.height * 0.5 - obs.y;
+          const cLen = Math.hypot(toCenterX, toCenterY);
+          if (cLen > 1e-6) {
+            pt.x = obs.x + (toCenterX / cLen) * minDist;
+            pt.y = obs.y + (toCenterY / cLen) * minDist;
+          } else {
+            pt.x = obs.x + minDist;
+          }
+        }
+        moved = true;
+      }
+    }
+    pt.x = clampCoord(pt.x, minX, maxX);
+    pt.y = clampCoord(pt.y, minY, maxY);
+    if (!moved) break;
+  }
+  return pt;
+}

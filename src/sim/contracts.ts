@@ -277,6 +277,8 @@ export type WalkerId =
   | 'gambler'
   | 'formation_master';
 
+export type ArenaMapId = 'courtyard' | 'winding_pavilion';
+
 export type GamePhase = 'combat' | 'shop' | 'victory' | 'defeat';
 
 // --- Deterministic RNG & Input Replay ---

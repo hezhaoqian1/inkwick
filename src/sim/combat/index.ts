@@ -1,4 +1,5 @@
 export * from './types';
+export * from './arenaMaps';
 export * from './stats';
 export * from './waves';
 export * from './bosses';

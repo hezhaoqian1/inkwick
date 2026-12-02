@@ -2,6 +2,7 @@ import type { StatModifierSet } from '../../data/walkers';
 import type { CombatRunModifiers } from '../core';
 import type { FormationNode } from './formation';
 import type {
+  ArenaMapId,
   BossId,
   Card,
   CardEnginePort,
@@ -21,14 +22,57 @@ import type {
   WickState,
 } from '../contracts';
 
+export type ArenaObstacleKind = 'stone_pillar';
+
+export interface ArenaObstacle {
+  readonly id: string;
+  readonly kind: ArenaObstacleKind;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  /** True when this solid pillar intercepts enemy projectiles with an ink-splash impact */
+  readonly blocksEnemyProjectiles: boolean;
+}
+
+export type ArenaTerrainZoneKind = 'shallow_ink';
+
+export interface ArenaTerrainZone {
+  readonly id: string;
+  readonly kind: ArenaTerrainZoneKind;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** Movement speed multiplier for grounded walking units inside this zone (e.g. 0.78) */
+  readonly speedMult: number;
+}
+
+export interface ArenaBridgeVisual {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly orientation: 'vertical' | 'horizontal';
+}
+
 export interface ArenaConfig {
+  /** Authoritative map identifier (defaults to `'courtyard'` when omitted) */
+  readonly id?: ArenaMapId;
   readonly width: number;
   readonly height: number;
   /** Playable boundary inset inside the courtyard ink border */
   readonly wallInset: number;
+  /** Optional solid circular obstacles (e.g. carved stone lantern pillars) */
+  readonly obstacles?: readonly ArenaObstacle[];
+  /** Optional ground terrain zones (e.g. shallow ink-stream wading basins) */
+  readonly terrainZones?: readonly ArenaTerrainZone[];
+  /** Optional dry bridge visual spans framing dry corridors over streams */
+  readonly bridges?: readonly ArenaBridgeVisual[];
 }
 
 export const DEFAULT_ARENA_CONFIG: ArenaConfig = {
+  id: 'courtyard',
   width: 1600,
   height: 1200,
   wallInset: 48,
@@ -277,7 +321,8 @@ export type ShockwaveKind =
   | 'boss_verdict_ring'
   | 'boss_verdict_cross'
   | 'boss_seal_collapse'
-  | 'boss_phase_burst';
+  | 'boss_phase_burst'
+  | 'pillar_block';
 
 export interface Night1LanternState {
   /** 1-based beacon index (1 or 2) spawned during Night 1 */
@@ -549,6 +594,7 @@ export type { CombatRunModifiers };
 
 export interface CombatSimOptions {
   seed?: string | number;
+  arenaMapId?: ArenaMapId;
   arena?: Partial<ArenaConfig>;
   walkerId?: WalkerId;
   startingStats?: Partial<PlayerStats>;
