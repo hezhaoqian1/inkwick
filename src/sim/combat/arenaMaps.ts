@@ -12,10 +12,13 @@ export const DEFAULT_ARENA_MAP_ID: ArenaMapId = 'courtyard';
 export const ALL_ARENA_MAP_IDS: readonly ArenaMapId[] = [
   'courtyard',
   'winding_pavilion',
+  'bamboo_grove',
 ] as const;
 
 export const SHALLOW_INK_SPEED_MULT = 0.78;
 export const STONE_PILLAR_RADIUS_PX = 38;
+export const FROST_GLAZE_SPEED_MULT = 1.18;
+export const BAMBOO_CLUMP_RADIUS_PX = 30;
 
 export interface ArenaMapMeta {
   readonly id: ArenaMapId;
@@ -128,6 +131,105 @@ export const WINDING_PAVILION_ARENA_CONFIG: ArenaConfig = {
   bridges: WINDING_PAVILION_BRIDGES,
 };
 
+const BAMBOO_GROVE_OBSTACLES: readonly ArenaObstacle[] = [
+  {
+    id: 'bamboo_nw',
+    kind: 'bamboo_clump',
+    x: 550,
+    y: 370,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'bamboo_ne',
+    kind: 'bamboo_clump',
+    x: 1170,
+    y: 370,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'bamboo_w',
+    kind: 'bamboo_clump',
+    x: 376,
+    y: 640,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'bamboo_e',
+    kind: 'bamboo_clump',
+    x: 1344,
+    y: 640,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'bamboo_sw',
+    kind: 'bamboo_clump',
+    x: 550,
+    y: 910,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+  {
+    id: 'bamboo_se',
+    kind: 'bamboo_clump',
+    x: 1170,
+    y: 910,
+    radius: BAMBOO_CLUMP_RADIUS_PX,
+    blocksEnemyProjectiles: true,
+  },
+] as const;
+
+const BAMBOO_GROVE_TERRAIN_ZONES: readonly ArenaTerrainZone[] = [
+  {
+    id: 'frost_west',
+    kind: 'frost_glaze',
+    x: 136,
+    y: 240,
+    width: 112,
+    height: 800,
+    speedMult: FROST_GLAZE_SPEED_MULT,
+  },
+  {
+    id: 'frost_east',
+    kind: 'frost_glaze',
+    x: 1472,
+    y: 240,
+    width: 112,
+    height: 800,
+    speedMult: FROST_GLAZE_SPEED_MULT,
+  },
+  {
+    id: 'frost_north',
+    kind: 'frost_glaze',
+    x: 640,
+    y: 120,
+    width: 440,
+    height: 92,
+    speedMult: FROST_GLAZE_SPEED_MULT,
+  },
+  {
+    id: 'frost_south',
+    kind: 'frost_glaze',
+    x: 640,
+    y: 1068,
+    width: 440,
+    height: 92,
+    speedMult: FROST_GLAZE_SPEED_MULT,
+  },
+] as const;
+
+export const BAMBOO_GROVE_ARENA_CONFIG: ArenaConfig = {
+  id: 'bamboo_grove',
+  width: 1720,
+  height: 1280,
+  wallInset: 48,
+  obstacles: BAMBOO_GROVE_OBSTACLES,
+  terrainZones: BAMBOO_GROVE_TERRAIN_ZONES,
+};
+
 export const ARENA_MAPS: Readonly<Record<ArenaMapId, ArenaMapMeta>> = {
   courtyard: {
     id: 'courtyard',
@@ -143,10 +245,17 @@ export const ARENA_MAPS: Readonly<Record<ArenaMapId, ArenaMapMeta>> = {
     tagsZh: ['1840×1080', '灯柱挡弹', '曲水石桥'],
     config: WINDING_PAVILION_ARENA_CONFIG,
   },
+  bamboo_grove: {
+    id: 'bamboo_grove',
+    nameZh: '墨竹寒庭',
+    subtitleZh: '竹影寒庭 · 六簇墨竹挡弹 · 霜径踏冰疾行',
+    tagsZh: ['1720×1280', '墨竹挡弹', '霜径疾行'],
+    config: BAMBOO_GROVE_ARENA_CONFIG,
+  },
 };
 
 export function isValidArenaMapId(value: unknown): value is ArenaMapId {
-  return value === 'courtyard' || value === 'winding_pavilion';
+  return value === 'courtyard' || value === 'winding_pavilion' || value === 'bamboo_grove';
 }
 
 export function normalizeArenaMapId(value: unknown): ArenaMapId {
@@ -306,8 +415,33 @@ export interface TerrainSpeedOptions {
 }
 
 /**
+ * Returns the first active ground terrain zone containing `(x, y)` for the querying unit,
+ * or `null` on dry ground, bridges, dashing, flying enemies, Bosses, or maps with no zones.
+ */
+export function getTerrainZoneAt(
+  x: number,
+  y: number,
+  arena: ArenaConfig,
+  opts?: TerrainSpeedOptions,
+): ArenaTerrainZone | null {
+  const zones = arena.terrainZones;
+  if (!zones || zones.length === 0) return null;
+  if (opts?.isFlying || opts?.isBoss || opts?.isDashing) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i]!;
+    if (x >= z.x && x <= z.x + z.width && y >= z.y && y <= z.y + z.height) {
+      return z;
+    }
+  }
+  return null;
+}
+
+/**
  * Returns the terrain movement speed multiplier at `(x, y)` (1.0 on dry ground, bridges,
- * dashing, flying enemies, Bosses, or maps with no terrain zones; 0.78 inside shallow ink streams).
+ * dashing, flying enemies, Bosses, or maps with no terrain zones; 0.78 inside shallow ink
+ * streams; 1.18 on frost-glaze speed lanes).
  */
 export function getTerrainMoveSpeedMult(
   x: number,
@@ -323,14 +457,10 @@ export function getTerrainMoveSpeedMult(
   let mult = 1;
   for (let i = 0; i < zones.length; i++) {
     const z = zones[i]!;
-    if (
-      x >= z.x &&
-      x <= z.x + z.width &&
-      y >= z.y &&
-      y <= z.y + z.height &&
-      z.speedMult < mult
-    ) {
-      mult = z.speedMult;
+    if (x >= z.x && x <= z.x + z.width && y >= z.y && y <= z.y + z.height) {
+      if (Number.isFinite(z.speedMult) && z.speedMult > 0) {
+        mult *= z.speedMult;
+      }
     }
   }
   return mult;

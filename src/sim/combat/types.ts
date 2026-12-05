@@ -22,7 +22,7 @@ import type {
   WickState,
 } from '../contracts';
 
-export type ArenaObstacleKind = 'stone_pillar';
+export type ArenaObstacleKind = 'stone_pillar' | 'bamboo_clump';
 
 export interface ArenaObstacle {
   readonly id: string;
@@ -34,7 +34,7 @@ export interface ArenaObstacle {
   readonly blocksEnemyProjectiles: boolean;
 }
 
-export type ArenaTerrainZoneKind = 'shallow_ink';
+export type ArenaTerrainZoneKind = 'shallow_ink' | 'frost_glaze';
 
 export interface ArenaTerrainZone {
   readonly id: string;

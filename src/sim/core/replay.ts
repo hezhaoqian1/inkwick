@@ -33,6 +33,7 @@ const VALID_WALKER_IDS: ReadonlySet<string> = new Set<WalkerId>([
 const VALID_ARENA_MAP_IDS: ReadonlySet<string> = new Set<ArenaMapId>([
   'courtyard',
   'winding_pavilion',
+  'bamboo_grove',
 ]);
 
 const VALID_ELEMENTS: ReadonlySet<string> = new Set<ElementType>(ELEMENTS);

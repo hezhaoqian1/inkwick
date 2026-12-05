@@ -2236,7 +2236,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       });
 
       const initialMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
-      expect(initialMapPills).toHaveLength(2);
+      expect(initialMapPills).toHaveLength(ALL_ARENA_MAP_IDS.length);
       expect(initialMapPills[0]!.dataset.mapId).toBe('courtyard');
       expect(initialMapPills[0]!.classList.contains('is-selected')).toBe(true);
       expect(initialMapPills[0]!.getAttribute('aria-pressed')).toBe('true');
