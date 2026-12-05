@@ -123,6 +123,31 @@ const WINDING_BREEZE_XIAO: readonly number[] = [
 ];
 
 /**
+ * 「墨竹清霜」 Bamboo Grove combat ornament tables (32 eighth-note steps, D-major pentatonic):
+ * crisp woody bamboo clapper taps (竹梆) + delicate airy frost-xiao notes (寒箫) layered ONLY
+ * on `bamboo_grove` combat moods (`courtyard`, `winding_pavilion`, non-combat & Boss moods
+ * remain 100% bit-identical).
+ */
+const BAMBOO_CLAPPER_EARLY_MID: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 1, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 1, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+const BAMBOO_CLAPPER_LATE: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0, 1,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 1,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+const BAMBOO_FROST_XIAO: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 1174.66, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 880.0, 0, 0, 0, 0, 0,
+];
+
+/**
  * Boss-specific signature acoustic ornament tables (32 eighth-note steps, strictly D-pentatonic
  * within [40Hz, 3000Hz]) layered ONLY when the corresponding Boss is alive in boss_p1/p2/p3:
  * - Paper Judge (N7): courtroom wooden gavel clacks (惊堂木)
@@ -743,7 +768,9 @@ export class ProceduralBgm {
     if (this.destroyed) return;
     const nextMood = resolveBgmMood(context);
     const nextArenaMapId: ArenaMapId =
-      context.arenaMapId === 'winding_pavilion' ? 'winding_pavilion' : 'courtyard';
+      context.arenaMapId === 'winding_pavilion' || context.arenaMapId === 'bamboo_grove'
+        ? context.arenaMapId
+        : 'courtyard';
     const nextBossId: BossId | null =
       context.bossAlive && context.bossId ? context.bossId : null;
     const nextPaused = Boolean(context.paused);
@@ -1065,6 +1092,30 @@ export class ProceduralBgm {
         );
       }
     } else if (
+      this.arenaMapId === 'bamboo_grove' &&
+      (this.mood === 'combat_early' ||
+        this.mood === 'combat_mid' ||
+        this.mood === 'combat_late')
+    ) {
+      const clapperTable =
+        this.mood === 'combat_late'
+          ? BAMBOO_CLAPPER_LATE
+          : BAMBOO_CLAPPER_EARLY_MID;
+      if ((clapperTable[step] ?? 0) > 0) {
+        this.scheduleBambooClapper(ctx, bus, time, 0.026);
+      }
+      const frostXiaoHz = BAMBOO_FROST_XIAO[step] ?? 0;
+      if (frostXiaoHz > 0) {
+        this.scheduleFrostXiao(
+          ctx,
+          bus,
+          frostXiaoHz,
+          time,
+          Math.max(0.22, Math.min(0.3, stepDurSec)),
+          0.024,
+        );
+      }
+    } else if (
       this.bossId !== null &&
       (this.mood === 'boss_p1' ||
         this.mood === 'boss_p2' ||
@@ -1366,6 +1417,81 @@ export class ProceduralBgm {
       nEnv.gain.setValueAtTime(MIN_EXP_GAIN, t0);
       nEnv.gain.linearRampToValueAtTime(0.012, t0 + safeDur * 0.32);
       nEnv.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur * 0.92);
+
+      noise.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(bus);
+      noise.start(t0);
+      noise.stop(t0 + safeDur);
+    }
+  }
+
+  /** Crisp hollow bamboo-clapper tap (竹梆) for Bamboo Grove (「墨竹清霜」). */
+  private scheduleBambooClapper(
+    ctx: AudioContext,
+    bus: GainNode,
+    t0: number,
+    peakGain: number,
+  ): void {
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(739.99, t0);
+    osc.frequency.exponentialRampToValueAtTime(587.33, t0 + 0.036);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(739.99, t0);
+    bp.Q.setValueAtTime(2.6, t0);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + 0.003);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + 0.045);
+
+    osc.connect(bp);
+    bp.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + 0.052);
+  }
+
+  /** Delicate airy frost-xiao wind-flute ornament (寒箫) for Bamboo Grove (「墨竹清霜」). */
+  private scheduleFrostXiao(
+    ctx: AudioContext,
+    bus: GainNode,
+    freqHz: number,
+    t0: number,
+    durSec: number,
+    peakGain: number,
+  ): void {
+    const safeDur = Math.max(0.2, Math.min(0.32, durSec));
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz, t0);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+    env.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + safeDur * 0.32);
+    env.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur);
+
+    osc.connect(env);
+    env.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + safeDur + 0.02);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(Math.min(2600, Math.max(600, freqHz * 1.4)), t0);
+      bp.Q.setValueAtTime(3.6, t0);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(MIN_EXP_GAIN, t0);
+      nEnv.gain.linearRampToValueAtTime(0.008, t0 + safeDur * 0.3);
+      nEnv.gain.exponentialRampToValueAtTime(MIN_EXP_GAIN, t0 + safeDur * 0.9);
 
       noise.connect(bp);
       bp.connect(nEnv);

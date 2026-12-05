@@ -29,7 +29,7 @@ import {
   FOLDING_FAN_SPREAD_RAD,
   FOLDING_FAN_TELEGRAPH_SEC,
   getInkWellspringBonusInkDrops,
-  getTerrainMoveSpeedMult,
+  getTerrainZoneAt,
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INK_WELLSPRING_CAST_RANGE_PX,
@@ -3430,6 +3430,19 @@ export class ArenaRenderer {
   }
 
   private static readonly STREAM_RIPPLE_ROWS: readonly number[] = [0.28, 0.52, 0.74];
+  private static readonly BAMBOO_CULMS: ReadonlyArray<{
+    readonly dx: number;
+    readonly dy: number;
+    readonly r: number;
+    readonly nodeR: number;
+    readonly fill: number;
+  }> = [
+    { dx: -9.5, dy: -8.5, r: 7.4, nodeR: 4.1, fill: 0x1b3b34 },
+    { dx: 10.0, dy: -6.5, r: 6.6, nodeR: 3.6, fill: 0x2a594e },
+    { dx: -1.0, dy: 1.0, r: 7.8, nodeR: 4.4, fill: 0x2a594e },
+    { dx: -10.5, dy: 8.0, r: 6.2, nodeR: 3.2, fill: 0x1b3b34 },
+    { dx: 9.5, dy: 9.0, r: 7.0, nodeR: 3.8, fill: 0x1b3b34 },
+  ];
   private static readonly PILLAR_BLOCK_FLASH_SEC = 0.55;
   private readonly pillarFlashTimers: number[] = [];
   private readonly seenPillarBlockIds = new Set<number>();
@@ -3805,32 +3818,100 @@ export class ArenaRenderer {
       );
     }
 
-    // Optional terrain channels (e.g. Winding Pavilion 「曲水浅滩」 — zero earcut, baked once!)
+    // Optional terrain channels (Winding Pavilion 「曲水浅滩」 & Bamboo Grove 「霜径」 — zero earcut, baked once!)
     const terrainZones = this.arena.terrainZones;
     if (terrainZones && terrainZones.length > 0) {
       for (let i = 0; i < terrainZones.length; i++) {
         const z = terrainZones[i]!;
-        // Soft watercolor wet-ink bank bleed
-        g.fillStyle(0x243d45, 0.13);
-        g.fillRect(z.x - 6, z.y - 6, z.width + 12, z.height + 12);
-        // Translucent pale-teal ink water fill
-        g.fillStyle(0x2b505a, 0.25);
-        g.fillRect(z.x, z.y, z.width, z.height);
-        // Deeper center current ribbon
-        g.fillStyle(0x1b3740, 0.18);
-        g.fillRect(z.x + 8, z.y + z.height * 0.26, z.width - 16, z.height * 0.48);
-        // Inner Xuan-paper water gleam line
-        g.lineStyle(1.4, 0xdce8e6, 0.34);
-        g.strokeRect(z.x + 4, z.y + 4, z.width - 8, z.height - 8);
-        // Carved ink-stone canal embankment curb
-        g.lineStyle(2.4, PALETTE.inkBlack, 0.58);
-        g.strokeRect(z.x, z.y, z.width, z.height);
-        // Subtle submerged ink-wash bank hash marks
-        g.lineStyle(1.1, 0x172b32, 0.24);
-        const stepX = 72;
-        for (let sx = z.x + 32; sx < z.x + z.width - 28; sx += stepX) {
-          g.lineBetween(sx, z.y + 10, sx + 22, z.y + 10);
-          g.lineBetween(sx + 14, z.y + z.height - 10, sx + 38, z.y + z.height - 10);
+        if (z.kind === 'shallow_ink') {
+          // Soft watercolor wet-ink bank bleed
+          g.fillStyle(0x243d45, 0.13);
+          g.fillRect(z.x - 6, z.y - 6, z.width + 12, z.height + 12);
+          // Translucent pale-teal ink water fill
+          g.fillStyle(0x2b505a, 0.25);
+          g.fillRect(z.x, z.y, z.width, z.height);
+          // Deeper center current ribbon
+          g.fillStyle(0x1b3740, 0.18);
+          g.fillRect(z.x + 8, z.y + z.height * 0.26, z.width - 16, z.height * 0.48);
+          // Inner Xuan-paper water gleam line
+          g.lineStyle(1.4, 0xdce8e6, 0.34);
+          g.strokeRect(z.x + 4, z.y + 4, z.width - 8, z.height - 8);
+          // Carved ink-stone canal embankment curb
+          g.lineStyle(2.4, PALETTE.inkBlack, 0.58);
+          g.strokeRect(z.x, z.y, z.width, z.height);
+          // Subtle submerged ink-wash bank hash marks
+          g.lineStyle(1.1, 0x172b32, 0.24);
+          const stepX = 72;
+          for (let sx = z.x + 32; sx < z.x + z.width - 28; sx += stepX) {
+            g.lineBetween(sx, z.y + 10, sx + 22, z.y + 10);
+            g.lineBetween(sx + 14, z.y + z.height - 10, sx + 38, z.y + z.height - 10);
+          }
+        } else if (z.kind === 'frost_glaze') {
+          const isVertical = z.height > z.width;
+          // Soft pale-frost bluestone wash
+          g.fillStyle(0xdbe9ee, 0.74);
+          g.fillRect(z.x, z.y, z.width, z.height);
+          // Inner cooler core band along the lane's long axis
+          const corePadX = isVertical ? Math.max(8, z.width * 0.18) : Math.min(12, z.width * 0.04);
+          const corePadY = isVertical ? Math.min(12, z.height * 0.04) : Math.max(8, z.height * 0.18);
+          g.fillStyle(0xc7dfe8, 0.42);
+          g.fillRect(
+            z.x + corePadX,
+            z.y + corePadY,
+            Math.max(4, z.width - corePadX * 2),
+            Math.max(4, z.height - corePadY * 2),
+          );
+          // Subtle pale ice inner gleam + crisp pine-jade / frost-slate perimeter stroke
+          if (z.width > 12 && z.height > 12) {
+            g.lineStyle(1.0, 0xe8f9ff, 0.42);
+            g.strokeRect(z.x + 3, z.y + 3, z.width - 6, z.height - 6);
+          }
+          g.lineStyle(1.8, 0x5a8d9b, 0.62);
+          g.strokeRect(z.x, z.y, z.width, z.height);
+          // Stone slab joints spaced every ~68px perpendicular to the lane's long axis
+          g.lineStyle(1.2, 0x7eaab8, 0.34);
+          const slabStep = 68;
+          if (isVertical) {
+            for (let sy = z.y + slabStep; sy < z.y + z.height - 20; sy += slabStep) {
+              g.lineBetween(z.x + 6, sy, z.x + z.width - 6, sy);
+            }
+          } else {
+            for (let sx = z.x + slabStep; sx < z.x + z.width - 20; sx += slabStep) {
+              g.lineBetween(sx, z.y + 6, sx, z.y + z.height - 6);
+            }
+          }
+          // 3 subtle frost-wind chevron pairs indicating speed-lane footing
+          const dir = i % 2 === 0 ? 1 : -1;
+          for (let c = 0; c < 3; c++) {
+            const frac = 0.22 + c * 0.28;
+            if (isVertical) {
+              const cxLane = z.x + z.width * 0.5;
+              const cyLane = z.y + z.height * frac;
+              const halfW = Math.min(18, z.width * 0.2);
+              const tipDy = 8 * dir;
+              const yA = cyLane - 5 * dir;
+              g.lineStyle(1.6, 0x52c4a8, 0.45);
+              g.lineBetween(cxLane - halfW, yA, cxLane, yA + tipDy);
+              g.lineBetween(cxLane + halfW, yA, cxLane, yA + tipDy);
+              const yB = cyLane + 5 * dir;
+              g.lineStyle(1.4, 0x3e7c8c, 0.45);
+              g.lineBetween(cxLane - halfW * 0.82, yB, cxLane, yB + tipDy * 0.85);
+              g.lineBetween(cxLane + halfW * 0.82, yB, cxLane, yB + tipDy * 0.85);
+            } else {
+              const cxLane = z.x + z.width * frac;
+              const cyLane = z.y + z.height * 0.5;
+              const halfH = Math.min(16, z.height * 0.2);
+              const tipDx = 8 * dir;
+              const xA = cxLane - 5 * dir;
+              g.lineStyle(1.6, 0x52c4a8, 0.45);
+              g.lineBetween(xA, cyLane - halfH, xA + tipDx, cyLane);
+              g.lineBetween(xA, cyLane + halfH, xA + tipDx, cyLane);
+              const xB = cxLane + 5 * dir;
+              g.lineStyle(1.4, 0x3e7c8c, 0.45);
+              g.lineBetween(xB, cyLane - halfH * 0.82, xB + tipDx * 0.85, cyLane);
+              g.lineBetween(xB, cyLane + halfH * 0.82, xB + tipDx * 0.85, cyLane);
+            }
+          }
         }
       }
     }
@@ -3879,31 +3960,88 @@ export class ArenaRenderer {
       }
     }
 
-    // Optional solid cover obstacles (e.g. Winding Pavilion 4 sculpted octagonal stone lantern pillars)
+    // Optional solid cover obstacles (Winding Pavilion stone lantern pillars & Bamboo Grove 5-culm bamboo clusters)
     const obstacles = this.arena.obstacles;
     if (obstacles && obstacles.length > 0) {
       for (let i = 0; i < obstacles.length; i++) {
         const obs = obstacles[i]!;
-        // Grounded offset ink-wash contact shadow
-        g.fillStyle(PALETTE.nightInk, 0.25);
-        this.fillDiscFast(g, obs.x + 6, obs.y + 8, obs.radius + 5, CIRCLE_LUT_12);
-        // Outer stepped octagonal stone plinth (matches collision radius exactly!)
-        g.fillStyle(0x3a342e, 0.96);
-        this.fillDiscFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
-        g.lineStyle(3.2, PALETTE.inkBlack, 0.95);
-        this.strokeRingFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
-        // Mid carved stone drum with pale bevel highlight
-        g.fillStyle(0x595046, 0.94);
-        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
-        g.lineStyle(1.4, 0x998e7c, 0.65);
-        this.strokeRingFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
-        // Inner bronze lantern housing & warm amber flame core
-        g.fillStyle(PALETTE.inkBlack, 0.94);
-        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.44, CIRCLE_LUT_8);
-        g.fillStyle(PALETTE.lanternWarm, 0.96);
-        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.28, CIRCLE_LUT_8);
-        g.fillStyle(0xfff5d8, 0.96);
-        this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.14, CIRCLE_LUT_6);
+        if (obs.kind === 'stone_pillar') {
+          // Grounded offset ink-wash contact shadow
+          g.fillStyle(PALETTE.nightInk, 0.25);
+          this.fillDiscFast(g, obs.x + 6, obs.y + 8, obs.radius + 5, CIRCLE_LUT_12);
+          // Outer stepped octagonal stone plinth (matches collision radius exactly!)
+          g.fillStyle(0x3a342e, 0.96);
+          this.fillDiscFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
+          g.lineStyle(3.2, PALETTE.inkBlack, 0.95);
+          this.strokeRingFast(g, obs.x, obs.y, obs.radius, CIRCLE_LUT_8);
+          // Mid carved stone drum with pale bevel highlight
+          g.fillStyle(0x595046, 0.94);
+          this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
+          g.lineStyle(1.4, 0x998e7c, 0.65);
+          this.strokeRingFast(g, obs.x, obs.y, obs.radius * 0.77, CIRCLE_LUT_8);
+          // Inner bronze lantern housing & warm amber flame core
+          g.fillStyle(PALETTE.inkBlack, 0.94);
+          this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.44, CIRCLE_LUT_8);
+          g.fillStyle(PALETTE.lanternWarm, 0.96);
+          this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.28, CIRCLE_LUT_8);
+          g.fillStyle(0xfff5d8, 0.96);
+          this.fillDiscFast(g, obs.x, obs.y, obs.radius * 0.14, CIRCLE_LUT_6);
+        } else if (obs.kind === 'bamboo_clump') {
+          const r = obs.radius;
+          const scale = r / 30;
+          // Soft offset ground shadow
+          g.fillStyle(PALETTE.inkBlack, 0.15);
+          this.fillDiscFast(g, obs.x + 4, obs.y + 5, r + 4, CIRCLE_LUT_12);
+          // Dark moss-slate plinth base + crisp 1:1 outer collision rim + subtle pine-jade inner rim
+          g.fillStyle(0x223632, 0.9);
+          this.fillDiscFast(g, obs.x, obs.y, r, CIRCLE_LUT_12);
+          g.lineStyle(2.4, 0x162421, 0.9);
+          this.strokeRingFast(g, obs.x, obs.y, r, CIRCLE_LUT_12);
+          g.lineStyle(1.3, 0x52c4a8, 0.55);
+          this.strokeRingFast(g, obs.x, obs.y, Math.max(4, r - 3.5), CIRCLE_LUT_12);
+          // 5 staggered calligraphic bamboo culms strictly inside r - 7
+          const culms = ArenaRenderer.BAMBOO_CULMS;
+          for (let c = 0; c < culms.length; c++) {
+            const culm = culms[c]!;
+            const bx = obs.x + culm.dx * scale;
+            const by = obs.y + culm.dy * scale;
+            const cr = culm.r * scale;
+            const nr = culm.nodeR * scale;
+            g.fillStyle(culm.fill, 0.96);
+            this.fillDiscFast(g, bx, by, cr, CIRCLE_LUT_8);
+            g.lineStyle(1.3, 0x111f1c, 0.85);
+            this.strokeRingFast(g, bx, by, cr, CIRCLE_LUT_8);
+            g.lineStyle(1.2, 0x8ac9b8, 0.78);
+            this.strokeRingFast(g, bx, by, nr, CIRCLE_LUT_8);
+            g.fillStyle(0x132622, 0.85);
+            this.fillDiscFast(g, bx, by, nr * 0.45, CIRCLE_LUT_6);
+          }
+          // 8 crisp radiating Sumi-e bamboo-leaf strokes cleanly within <= r + 7px
+          for (let k = 0; k < 8; k++) {
+            const a = i * 0.41 + (k / 8) * Math.PI * 2 + (k % 2 === 0 ? 0.08 : -0.06);
+            const ca = Math.cos(a);
+            const sa = Math.sin(a);
+            const leafIn = r * (k % 2 === 0 ? 0.56 : 0.64);
+            const leafOut = r + (k % 2 === 0 ? 6.5 : 4.5);
+            g.lineStyle(k % 2 === 0 ? 2.5 : 2.0, k % 2 === 0 ? 0x1d3f37 : 0x3b7365, 0.88);
+            g.lineBetween(
+              obs.x + ca * leafIn,
+              obs.y + sa * leafIn,
+              obs.x + ca * leafOut,
+              obs.y + sa * leafOut,
+            );
+            const sideA = a + (k % 2 === 0 ? 0.07 : -0.07);
+            const sc = Math.cos(sideA);
+            const ss = Math.sin(sideA);
+            g.lineStyle(1.2, k % 2 === 0 ? 0x3b7365 : 0x1d3f37, 0.62);
+            g.lineBetween(
+              obs.x + sc * (leafIn + 3),
+              obs.y + ss * (leafIn + 3),
+              obs.x + sc * (leafOut - 3.5),
+              obs.y + ss * (leafOut - 3.5),
+            );
+          }
+        }
       }
     }
 
@@ -4002,6 +4140,7 @@ export class ArenaRenderer {
     if (obstacles && obstacles.length > 0) {
       for (let i = 0; i < obstacles.length; i++) {
         const obs = obstacles[i]!;
+        if (obs.kind !== 'stone_pillar') continue;
         const glow = this.scene.add
           .image(obs.x, obs.y, TEXTURE_KEYS.LANTERN_GLOW)
           .setDepth(5)
@@ -13072,12 +13211,25 @@ export class ArenaRenderer {
       }
 
       case 'pillar_block': {
-        // Crisp ink-splatter & warm stone deflection ring when a stone pillar blocks an enemy projectile
-        g.lineStyle(2.6 * fade + 0.8, PALETTE.inkBlack, fade * 0.86);
+        // Crisp ink-splatter & stone/bamboo deflection ring when cover blocks an enemy projectile
+        const isBambooGrove = this.arena.id === 'bamboo_grove';
+        g.lineStyle(
+          2.6 * fade + 0.8,
+          isBambooGrove ? 0x52c4a8 : PALETTE.inkBlack,
+          fade * 0.86,
+        );
         this.strokeRingFast(g, sw.x, sw.y, curR, CIRCLE_LUT_12);
-        g.lineStyle(1.5 * fade + 0.4, PALETTE.lanternWarm, fade * 0.72);
+        g.lineStyle(
+          1.5 * fade + 0.4,
+          isBambooGrove ? 0xdff6ff : PALETTE.lanternWarm,
+          fade * (isBambooGrove ? 0.82 : 0.72),
+        );
         this.strokeRingFast(g, sw.x, sw.y, curR * 0.62, CIRCLE_LUT_12);
-        g.lineStyle(1.6 * fade + 0.4, PALETTE.inkBlack, fade * 0.78);
+        g.lineStyle(
+          1.6 * fade + 0.4,
+          isBambooGrove ? 0x52c4a8 : PALETTE.inkBlack,
+          fade * 0.78,
+        );
         const rInner = curR * 0.45;
         const rOuter = curR * 1.18;
         const baseA = (sw.id % 8) * 0.39;
@@ -13152,7 +13304,7 @@ export class ArenaRenderer {
     }
   }
 
-  /** Warm breathing lantern crowns & reactive block-guard flares on Winding Pavilion stone pillars (zero earcut). */
+  /** Warm breathing lantern crowns / drifting bamboo leaves & reactive block-guard flares on cover obstacles (zero earcut). */
   private drawWindingPillarDynamic(g: Phaser.GameObjects.Graphics): void {
     const obstacles = this.arena.obstacles;
     if (!obstacles || obstacles.length === 0) return;
@@ -13163,6 +13315,68 @@ export class ArenaRenderer {
       const obs = obstacles[i]!;
       const timer = i < this.pillarFlashTimers.length ? this.pillarFlashTimers[i]! : 0;
       const flash = clamp(timer / ArenaRenderer.PILLAR_BLOCK_FLASH_SEC, 0, 1);
+
+      if (obs.kind === 'bamboo_clump') {
+        if (!isLow) {
+          // 2 subtle gliding bamboo-leaf flecks drifting gently near each bamboo clump
+          const driftT = motionReduced ? 0 : this.renderTime;
+          for (let l = 0; l < 2; l++) {
+            const phase = i * 1.9 + l * 3.14;
+            const orbitA = phase + driftT * (l === 0 ? 0.55 : -0.42);
+            const dist =
+              obs.radius +
+              7 +
+              (l === 0 ? 4 : 9) +
+              (motionReduced ? 0 : Math.sin(driftT * 1.8 + phase) * 3.2);
+            const lx = obs.x + Math.cos(orbitA) * dist;
+            const ly = obs.y + Math.sin(orbitA) * (dist * 0.85);
+            const leafA = orbitA + 1.1;
+            const lc = Math.cos(leafA);
+            const ls = Math.sin(leafA);
+            g.lineStyle(1.5, l === 0 ? 0x2f6356 : 0x52c4a8, l === 0 ? 0.52 : 0.46);
+            g.lineBetween(lx - lc * 4.5, ly - ls * 4.5, lx + lc * 4.5, ly + ls * 4.5);
+            g.fillStyle(l === 0 ? 0x52c4a8 : 0x2f6356, 0.48);
+            this.fillDiamondFast(g, lx, ly, 1.8);
+          }
+        }
+
+        if (flash > 0.01) {
+          const inv = 1 - flash;
+          const guardR = obs.radius + 3 + (motionReduced ? 4 : inv * 13);
+          g.lineStyle(2.4 * flash + 0.7, 0x52c4a8, 0.88 * flash);
+          this.strokeRingFast(g, obs.x, obs.y, guardR, CIRCLE_LUT_12);
+          g.lineStyle(1.5 * flash + 0.4, 0xdff6ff, 0.78 * flash);
+          this.strokeRingFast(
+            g,
+            obs.x,
+            obs.y,
+            Math.max(4, guardR - 3.5),
+            CIRCLE_LUT_12,
+          );
+          if (!isLow) {
+            const tickIn = obs.radius + 2 + (motionReduced ? 2 : inv * 5);
+            const tickOut = guardR + 7;
+            const baseA = i * 0.65 + (motionReduced ? 0 : inv * 0.3);
+            for (let k = 0; k < 4; k++) {
+              const a = baseA + k * (Math.PI * 0.5);
+              const ca = Math.cos(a);
+              const sa = Math.sin(a);
+              g.lineStyle(
+                1.7 * flash + 0.4,
+                k % 2 === 0 ? 0x52c4a8 : 0xdff6ff,
+                0.86 * flash,
+              );
+              g.lineBetween(
+                obs.x + ca * tickIn,
+                obs.y + sa * tickIn,
+                obs.x + ca * tickOut,
+                obs.y + sa * tickOut,
+              );
+            }
+          }
+        }
+        continue;
+      }
 
       if (!isLow) {
         const breath = motionReduced
@@ -13200,7 +13414,7 @@ export class ArenaRenderer {
     }
   }
 
-  /** Animated pale-cyan ink-current streaks, drifting bamboo leaves & wading ripples on Winding Pavilion (zero earcut). */
+  /** Animated pale-cyan ink-current streaks / frost-glaze wind streaks, drifting leaves & footing ripples (zero earcut). */
   private drawWindingStreamDynamic(
     g: Phaser.GameObjects.Graphics,
     player?: Readonly<PlayerState>,
@@ -13212,80 +13426,238 @@ export class ArenaRenderer {
     const isLow = this.graphicsQuality === 'low';
     const motionReduced = this.isMotionReduced();
     const driftPhase = motionReduced ? 0 : this.renderTime * 28;
+    const frostPhase = motionReduced ? 0 : this.renderTime * 54;
     const rows = ArenaRenderer.STREAM_RIPPLE_ROWS;
-    g.lineStyle(1.3, 0xd8ebe8, 0.34);
+    let hasShallowInk = false;
+    let hasFrostGlaze = false;
+
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i]!;
       const dir = i % 2 === 0 ? 1 : -1;
-      const span = z.width - 56;
-      if (span <= 24) continue;
-      for (let r = 0; r < rows.length; r++) {
-        const ry = z.y + z.height * rows[r]!;
-        for (let k = 0; k < 3; k++) {
-          const rawOff = (k * 175 + r * 52 + driftPhase * dir) % span;
-          const off = rawOff < 0 ? rawOff + span : rawOff;
-          const x0 = z.x + 14 + off;
-          const x1 = Math.min(z.x + z.width - 14, x0 + 34);
-          if (x1 > x0 + 8) {
-            g.lineBetween(x0, ry, x1, ry);
+      if (z.kind === 'shallow_ink') {
+        hasShallowInk = true;
+        const span = z.width - 56;
+        if (span <= 24) continue;
+        g.lineStyle(1.3, 0xd8ebe8, 0.34);
+        for (let r = 0; r < rows.length; r++) {
+          const ry = z.y + z.height * rows[r]!;
+          for (let k = 0; k < 3; k++) {
+            const rawOff = (k * 175 + r * 52 + driftPhase * dir) % span;
+            const off = rawOff < 0 ? rawOff + span : rawOff;
+            const x0 = z.x + 14 + off;
+            const x1 = Math.min(z.x + z.width - 14, x0 + 34);
+            if (x1 > x0 + 8) {
+              g.lineBetween(x0, ry, x1, ry);
+            }
+          }
+        }
+
+        // Subtle drifting pale-jade bamboo leaves riding the ink current (skipped on low quality; zero earcut)
+        if (!isLow) {
+          for (let l = 0; l < 2; l++) {
+            const rawLeaf = (l * 265 + i * 97 + driftPhase * 0.72 * dir) % span;
+            const leafOff = rawLeaf < 0 ? rawLeaf + span : rawLeaf;
+            const lx = z.x + 22 + leafOff;
+            const bob = motionReduced
+              ? 0
+              : Math.sin(this.renderTime * 1.6 + i * 2.1 + l * 3.0) * 3.5;
+            const ly = z.y + z.height * (l === 0 ? 0.34 : 0.68) + bob;
+            g.fillStyle(0x5da995, 0.44);
+            g.fillRect(lx - 3.5, ly - 1.3, 7, 2.6);
+            g.lineStyle(1.0, 0x1b3740, 0.42);
+            g.lineBetween(lx - 4.5, ly + 0.5, lx + 4.5, ly - 0.5);
+          }
+        }
+      } else if (z.kind === 'frost_glaze') {
+        hasFrostGlaze = true;
+        if (!isLow) {
+          const isVertical = z.height > z.width;
+          const streakCount = this.graphicsQuality === 'medium' ? 2 : 3;
+          if (isVertical) {
+            const span = z.height - 64;
+            if (span > 24) {
+              for (let r = 0; r < rows.length; r++) {
+                const sx = z.x + z.width * rows[r]!;
+                for (let k = 0; k < streakCount; k++) {
+                  const rawOff = (k * 240 + r * 74 + frostPhase * dir) % span;
+                  const off = rawOff < 0 ? rawOff + span : rawOff;
+                  const y0 = z.y + 16 + off;
+                  const y1 = Math.min(z.y + z.height - 16, y0 + 38);
+                  if (y1 > y0 + 8) {
+                    g.lineStyle(1.4, 0x68c4d4, 0.42);
+                    g.lineBetween(sx, y0, sx, y1);
+                    g.lineStyle(1.0, 0xe8f9ff, 0.52);
+                    g.lineBetween(sx + 1.5, y0 + 4, sx + 1.5, Math.max(y0 + 6, y1 - 10));
+                  }
+                }
+              }
+            }
+          } else {
+            const span = z.width - 64;
+            if (span > 24) {
+              for (let r = 0; r < rows.length; r++) {
+                const sy = z.y + z.height * rows[r]!;
+                for (let k = 0; k < streakCount; k++) {
+                  const rawOff = (k * 145 + r * 48 + frostPhase * dir) % span;
+                  const off = rawOff < 0 ? rawOff + span : rawOff;
+                  const x0 = z.x + 16 + off;
+                  const x1 = Math.min(z.x + z.width - 16, x0 + 36);
+                  if (x1 > x0 + 8) {
+                    g.lineStyle(1.4, 0x68c4d4, 0.42);
+                    g.lineBetween(x0, sy, x1, sy);
+                    g.lineStyle(1.0, 0xe8f9ff, 0.52);
+                    g.lineBetween(x0 + 4, sy - 1.5, Math.max(x0 + 6, x1 - 10), sy - 1.5);
+                  }
+                }
+              }
+            }
           }
         }
       }
-
-      // Subtle drifting pale-jade bamboo leaves riding the ink current (skipped on low quality; zero earcut)
-      if (!isLow) {
-        for (let l = 0; l < 2; l++) {
-          const rawLeaf = (l * 265 + i * 97 + driftPhase * 0.72 * dir) % span;
-          const leafOff = rawLeaf < 0 ? rawLeaf + span : rawLeaf;
-          const lx = z.x + 22 + leafOff;
-          const bob = motionReduced
-            ? 0
-            : Math.sin(this.renderTime * 1.6 + i * 2.1 + l * 3.0) * 3.5;
-          const ly = z.y + z.height * (l === 0 ? 0.34 : 0.68) + bob;
-          g.fillStyle(0x5da995, 0.44);
-          g.fillRect(lx - 3.5, ly - 1.3, 7, 2.6);
-          g.lineStyle(1.0, 0x1b3740, 0.42);
-          g.lineBetween(lx - 4.5, ly + 0.5, lx + 4.5, ly - 0.5);
-        }
-        g.lineStyle(1.3, 0xd8ebe8, 0.34);
-      }
     }
 
-    // Quality-capped wading ripples around grounded non-flying, non-leaping enemies trudging in shallow ink
-    if (enemies && enemies.length > 0) {
-      const maxEnemyWade = isLow ? 3 : this.graphicsQuality === 'medium' ? 6 : 10;
+    // Quality-capped footing ripples around grounded non-flying, non-leaping enemies in terrain zones
+    const maxEnemyWade = hasShallowInk
+      ? isLow
+        ? 3
+        : this.graphicsQuality === 'medium'
+          ? 6
+          : 10
+      : 0;
+    const maxEnemyFrost = hasFrostGlaze
+      ? isLow
+        ? 0
+        : this.graphicsQuality === 'medium'
+          ? 4
+          : 8
+      : 0;
+    if (enemies && enemies.length > 0 && (maxEnemyWade > 0 || maxEnemyFrost > 0)) {
       let drawnEnemyWade = 0;
-      for (let i = 0; i < enemies.length && drawnEnemyWade < maxEnemyWade; i++) {
+      let drawnEnemyFrost = 0;
+      for (
+        let i = 0;
+        i < enemies.length &&
+        (drawnEnemyWade < maxEnemyWade || drawnEnemyFrost < maxEnemyFrost);
+        i++
+      ) {
         const e = enemies[i]!;
         if (e.hp <= 0 || e.isBoss) continue;
         if (isFlyingEnemyKind(e.kind)) continue;
         if (e.kind === 'ink_frog' && e.aiState === 'charge') continue;
-        if (getTerrainMoveSpeedMult(e.x, e.y, this.arena) >= 1) continue;
-        drawnEnemyWade += 1;
-        const ep = motionReduced
-          ? 0.45
-          : (this.renderTime * 1.55 + (e.id % 7) * 0.14) % 1;
-        const er = e.radius + 3 + ep * 10;
-        g.lineStyle(1.3, 0xd8ebe8, (1 - ep) * 0.36);
-        this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
+        const zone = getTerrainZoneAt(e.x, e.y, this.arena);
+        if (!zone) continue;
+
+        if (zone.kind === 'shallow_ink') {
+          if (drawnEnemyWade >= maxEnemyWade) continue;
+          drawnEnemyWade += 1;
+          const ep = motionReduced
+            ? 0.45
+            : (this.renderTime * 1.55 + (e.id % 7) * 0.14) % 1;
+          const er = e.radius + 3 + ep * 10;
+          g.lineStyle(1.3, 0xd8ebe8, (1 - ep) * 0.36);
+          this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
+        } else if (zone.kind === 'frost_glaze') {
+          if (drawnEnemyFrost >= maxEnemyFrost) continue;
+          drawnEnemyFrost += 1;
+          const ep = motionReduced
+            ? 0.35
+            : (this.renderTime * 2.1 + (e.id % 7) * 0.17) % 1;
+          const er = e.radius + 3 + (motionReduced ? 3 : ep * 8);
+          const ringAlpha = motionReduced ? 0.62 : (1 - ep * 0.45) * 0.62;
+          g.lineStyle(1.5, 0x68c4d4, ringAlpha);
+          this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
+          const spdSq = e.vx * e.vx + e.vy * e.vy;
+          let nx: number;
+          let ny: number;
+          if (Number.isFinite(spdSq) && spdSq > 25) {
+            const inv = 1 / Math.sqrt(spdSq);
+            nx = e.vx * inv;
+            ny = e.vy * inv;
+          } else {
+            const fa = Number.isFinite(e.facingAngle) ? e.facingAngle : 0;
+            nx = Math.cos(fa);
+            ny = Math.sin(fa);
+          }
+          const wakeIn = e.radius + 2;
+          const wakeOut = e.radius + (motionReduced ? 11 : 10 + ep * 5);
+          g.lineStyle(1.4, 0xe6f8ff, ringAlpha * 0.92);
+          g.lineBetween(
+            e.x - nx * wakeIn,
+            e.y - ny * wakeIn,
+            e.x - nx * wakeOut,
+            e.y - ny * wakeOut,
+          );
+        }
       }
     }
 
-    // Subtle concentric wading ripple at player's feet while walking in shallow ink water
-    if (
-      player &&
-      player.dashActiveTimer <= 0 &&
-      getTerrainMoveSpeedMult(player.x, player.y, this.arena) < 1
-    ) {
-      const pulse = motionReduced ? 0.5 : (this.renderTime * 1.8) % 1;
-      const r1 = player.radius + 4 + pulse * 14;
-      const alpha1 = (1 - pulse) * 0.45;
-      g.lineStyle(1.6, 0xdcece9, alpha1);
-      this.strokeRingFast(g, player.x, player.y, r1, CIRCLE_LUT_16);
-      const pulse2 = (pulse + 0.5) % 1;
-      const r2 = player.radius + 4 + pulse2 * 14;
-      g.lineStyle(1.2, 0x2b505a, (1 - pulse2) * 0.42);
-      this.strokeRingFast(g, player.x, player.y, r2, CIRCLE_LUT_16);
+    // Subtle footing cues at player's feet while walking in shallow ink water or frost-glaze speed lanes
+    if (player && player.dashActiveTimer <= 0) {
+      const playerZone = getTerrainZoneAt(player.x, player.y, this.arena);
+      if (playerZone?.kind === 'shallow_ink') {
+        const pulse = motionReduced ? 0.5 : (this.renderTime * 1.8) % 1;
+        const r1 = player.radius + 4 + pulse * 14;
+        const alpha1 = (1 - pulse) * 0.45;
+        g.lineStyle(1.6, 0xdcece9, alpha1);
+        this.strokeRingFast(g, player.x, player.y, r1, CIRCLE_LUT_16);
+        const pulse2 = (pulse + 0.5) % 1;
+        const r2 = player.radius + 4 + pulse2 * 14;
+        g.lineStyle(1.2, 0x2b505a, (1 - pulse2) * 0.42);
+        this.strokeRingFast(g, player.x, player.y, r2, CIRCLE_LUT_16);
+      } else if (playerZone?.kind === 'frost_glaze') {
+        const pulse = motionReduced ? 0.35 : (this.renderTime * 2.2) % 1;
+        const r1 = player.radius + 4 + (motionReduced ? 3 : pulse * 11);
+        const ringAlpha = motionReduced ? 0.62 : (1 - pulse * 0.4) * 0.62;
+        g.lineStyle(1.8, 0x68c4d4, ringAlpha);
+        this.strokeRingFast(
+          g,
+          player.x,
+          player.y,
+          r1,
+          isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_16,
+        );
+        const spdSq = player.vx * player.vx + player.vy * player.vy;
+        let nx: number;
+        let ny: number;
+        if (Number.isFinite(spdSq) && spdSq > 25) {
+          const inv = 1 / Math.sqrt(spdSq);
+          nx = player.vx * inv;
+          ny = player.vy * inv;
+        } else {
+          const a = Number.isFinite(this.lastPlayerMoveAngle)
+            ? this.lastPlayerMoveAngle
+            : Math.atan2(player.facingY || 0, player.facingX || 1);
+          nx = Math.cos(a);
+          ny = Math.sin(a);
+        }
+        const wakeIn = player.radius + 3;
+        const wakeOut = player.radius + (motionReduced ? 15 : 14 + pulse * 7);
+        const wakeAlpha = motionReduced ? 0.72 : (1 - pulse * 0.35) * 0.72;
+        g.lineStyle(1.6, 0xe6f8ff, wakeAlpha);
+        g.lineBetween(
+          player.x - nx * wakeIn,
+          player.y - ny * wakeIn,
+          player.x - nx * wakeOut,
+          player.y - ny * wakeOut,
+        );
+        if (!isLow) {
+          const perpX = -ny * 7.5;
+          const perpY = nx * 7.5;
+          g.lineStyle(1.2, 0x68c4d4, wakeAlpha * 0.72);
+          g.lineBetween(
+            player.x + perpX - nx * (wakeIn + 1),
+            player.y + perpY - ny * (wakeIn + 1),
+            player.x + perpX - nx * (wakeOut - 3),
+            player.y + perpY - ny * (wakeOut - 3),
+          );
+          g.lineBetween(
+            player.x - perpX - nx * (wakeIn + 1),
+            player.y - perpY - ny * (wakeIn + 1),
+            player.x - perpX - nx * (wakeOut - 3),
+            player.y - perpY - ny * (wakeOut - 3),
+          );
+        }
+      }
     }
   }
 

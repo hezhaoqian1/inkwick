@@ -908,4 +908,84 @@ describe('Procedural Sumi-e Pentatonic BGM Engine', () => {
     const shopTense = runFinalStretchCycle({ phase: 'shop', night: 3, shopOpen: true, finalStretch: true });
     expect(shopTense.oscCount).toBe(shopNormal.oscCount);
   });
+
+  it('layers 「墨竹清霜」 bamboo clapper + cold frost-xiao ornaments strictly on bamboo_grove combat moods with 0 drift on courtyard, winding_pavilion, shop, and Boss moods', () => {
+    type CtxSpec = Parameters<ProceduralBgm['syncContext']>[0];
+    const runMapCycle = (ctxSpec: CtxSpec) => {
+      const mock = createMockAudio('running');
+      const timers = createFakeTimerApi();
+      const bgm = new ProceduralBgm(timers.api);
+      try {
+        bgm.attachContext(mock.ctx, mock.noiseBuffer);
+        bgm.setSettings({ bgmEnabled: true, muted: false, masterVolume: 1 });
+        bgm.syncContext(ctxSpec);
+        const bpm = bgm.getDebugState().bpm;
+        const stepDur = 60 / bpm / 2;
+        let t = 1.0;
+        for (let i = 0; i < 40 && bgm.getDebugState().scheduledSteps < 32; i++) {
+          t += stepDur;
+          mock.setTime(t);
+          bgm.tick();
+        }
+        expect(bgm.getDebugState().scheduledSteps).toBeGreaterThanOrEqual(32);
+        expect(mock.starts.length).toBe(mock.stops.length);
+        for (let i = 0; i < mock.starts.length; i++) {
+          expect(mock.stops[i]!).toBeGreaterThan(mock.starts[i]!);
+        }
+        for (const hz of mock.oscFrequencies) {
+          expect(Number.isFinite(hz) && hz >= 40 && hz <= 3000).toBe(true);
+        }
+        const lastTimeByParam = new Map<number, number>();
+        for (const r of mock.ramps) {
+          expect(Number.isFinite(r.value) && Number.isFinite(r.time) && r.time >= 0).toBe(true);
+          if (r.kind === 'exp') expect(r.value).toBeGreaterThan(0);
+          const prev = lastTimeByParam.get(r.paramId);
+          if (prev !== undefined) expect(r.time).toBeGreaterThanOrEqual(prev - 1e-9);
+          lastTimeByParam.set(r.paramId, r.time);
+        }
+        return {
+          debug: bgm.getDebugState(),
+          oscCount: mock.oscCount,
+          noiseCount: mock.noiseCount,
+          oscFrequencies: mock.oscFrequencies,
+        };
+      } finally {
+        bgm.destroy();
+      }
+    };
+
+    const countHz = (arr: readonly number[], target: number) =>
+      arr.filter((hz) => Math.abs(hz - target) < 0.2).length;
+
+    // 1) All 3 combat moods on bamboo_grove add +4 oscillators (2 bamboo clappers + 2 frost xiao) and +2 breath noises
+    const combatSpecs: readonly CtxSpec[] = [
+      { phase: 'combat', night: 2 },
+      { phase: 'combat', night: 10 },
+      { phase: 'combat', night: 17 },
+    ];
+    for (const spec of combatSpecs) {
+      const base = runMapCycle({ ...spec, arenaMapId: 'courtyard' });
+      const grove = runMapCycle({ ...spec, arenaMapId: 'bamboo_grove' });
+      expect(grove.debug.arenaMapId).toBe('bamboo_grove');
+      expect(grove.oscCount - base.oscCount).toBe(4);
+      expect(grove.noiseCount - base.noiseCount).toBe(2);
+      expect(countHz(grove.oscFrequencies, 739.99) - countHz(base.oscFrequencies, 739.99)).toBe(2);
+      expect(countHz(grove.oscFrequencies, 1174.66) - countHz(base.oscFrequencies, 1174.66)).toBe(1);
+      expect(countHz(grove.oscFrequencies, 880.0) - countHz(base.oscFrequencies, 880.0)).toBe(1);
+    }
+
+    // 2) Zero drift on shop and Boss moods (boss_p1, boss_p2, boss_p3)
+    const neutralSpecs: readonly CtxSpec[] = [
+      { phase: 'shop', night: 2, shopOpen: true },
+      { phase: 'combat', night: 7, bossId: 'paper_judge', bossAlive: true, bossPhase: 1 },
+      { phase: 'combat', night: 14, bossId: 'thousand_lantern_pavilion', bossAlive: true, bossPhase: 2 },
+      { phase: 'combat', night: 20, bossId: 'ink_sea_lord', bossAlive: true, bossPhase: 3 },
+    ];
+    for (const spec of neutralSpecs) {
+      const base = runMapCycle({ ...spec, arenaMapId: 'courtyard' });
+      const grove = runMapCycle({ ...spec, arenaMapId: 'bamboo_grove' });
+      expect(grove.oscCount).toBe(base.oscCount);
+      expect(grove.noiseCount).toBe(base.noiseCount);
+    }
+  });
 });

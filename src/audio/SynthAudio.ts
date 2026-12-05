@@ -10,7 +10,7 @@ import type {
   WeaponTier,
 } from '../sim/contracts';
 import {
-  getTerrainMoveSpeedMult,
+  getTerrainZoneAt,
   PAPER_KITE_ELITE_MIN_NIGHT,
   SHADOW_UMBRELLA_SHIELD_HALF_RAD,
   type ArenaConfig,
@@ -217,6 +217,8 @@ export class SynthAudio {
   private lastHandRevealChimeAt = -1;
   private lastLanternSpawnAt = -1;
   private lastLanternRangeAt = -1;
+  private lastFrostGlideAt = -1;
+  private lastBambooBlockAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -900,7 +902,10 @@ export class SynthAudio {
   }
 
   /** Trigger enemy mechanism & ink-seal cues once per newly spawned shockwave. */
-  handleShockwaves(shockwaves: readonly ShockwaveEffect[]): void {
+  handleShockwaves(
+    shockwaves: readonly ShockwaveEffect[],
+    arena?: ArenaConfig | null,
+  ): void {
     let suppressOneBossSummonGong = this.suppressNextGongPulse;
     this.suppressNextGongPulse = false;
 
@@ -998,7 +1003,13 @@ export class SynthAudio {
     if (sawLanternCounterBlast) this.playLanternCounterBlast();
     if (sawDualLanternBreaker) this.playDualLanternBreaker();
     if (sawDualLanternClearer) this.playDualLanternClearer();
-    if (sawPillarBlock) this.playPillarBlock();
+    if (sawPillarBlock) {
+      if (arena?.id === 'bamboo_grove') {
+        this.playBambooBlock();
+      } else {
+        this.playPillarBlock();
+      }
+    }
     if (sawBlast) this.playHeavyBlast();
     if (highestWeaponSwTier >= 3) {
       const ctx = this.getReadyContext();
@@ -1079,7 +1090,8 @@ export class SynthAudio {
 
   /**
    * Edge-triggered cues for early/mid-game Sumi-e enemies (Ink Frog leap, Folding Fan snap-open)
-   * and Winding Pavilion shallow-ink wading footsteps. Zero per-frame allocation.
+   * and arena terrain footsteps (Winding Pavilion shallow-ink wade, Bamboo Grove frost-glaze glide).
+   * Zero per-frame allocation.
    */
   handleEarlyEnemiesAndTerrain(
     enemies?: readonly EnemyEntity[],
@@ -1147,8 +1159,13 @@ export class SynthAudio {
       player.dashActiveTimer <= 0
     ) {
       const speedSq = player.vx * player.vx + player.vy * player.vy;
-      if (speedSq > 625 && getTerrainMoveSpeedMult(player.x, player.y, arena) < 0.99) {
-        this.playShallowInkWade();
+      if (speedSq > 625) {
+        const zone = getTerrainZoneAt(player.x, player.y, arena);
+        if (zone?.kind === 'shallow_ink') {
+          this.playShallowInkWade();
+        } else if (zone?.kind === 'frost_glaze') {
+          this.playFrostGlideStep();
+        }
       }
     }
   }
@@ -1610,6 +1627,8 @@ export class SynthAudio {
     this.lastHandRevealChimeAt = -1;
     this.lastLanternSpawnAt = -1;
     this.lastLanternRangeAt = -1;
+    this.lastFrostGlideAt = -1;
+    this.lastBambooBlockAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -7236,6 +7255,134 @@ export class SynthAudio {
     osc.stop(now + 0.13);
   }
 
+  /**
+   * Bamboo Grove (墨竹寒庭) frost-glaze speed-lane step: crisp icy bluestone-glide shimmer.
+   */
+  playFrostGlideStep(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastFrostGlideAt >= 0 &&
+      now >= this.lastFrostGlideAt &&
+      now - this.lastFrostGlideAt < 0.28
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.1, false)) return;
+    this.lastFrostGlideAt = now;
+
+    const glide = ctx.createOscillator();
+    glide.type = 'sine';
+    glide.frequency.setValueAtTime(1174.66, now);
+    glide.frequency.exponentialRampToValueAtTime(1479.98, now + 0.06);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.022, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
+
+    glide.connect(g);
+    g.connect(this.masterGain);
+    glide.start(now);
+    glide.stop(now + 0.08);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(3200, now);
+      hp.frequency.exponentialRampToValueAtTime(4400, now + 0.055);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.024, now + 0.008);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.062);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.03, 0.06);
+      src.stop(now + 0.07);
+    }
+  }
+
+  /**
+   * Bamboo Grove (墨竹寒庭) bamboo-clump deflection knock when blocking an enemy projectile.
+   */
+  playBambooBlock(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastBambooBlockAt >= 0 &&
+      now >= this.lastBambooBlockAt &&
+      now - this.lastBambooBlockAt < 0.11
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.12, false)) return;
+    this.lastBambooBlockAt = now;
+
+    const knock = ctx.createOscillator();
+    knock.type = 'triangle';
+    knock.frequency.setValueAtTime(587.33, now);
+    knock.frequency.exponentialRampToValueAtTime(440.0, now + 0.065);
+
+    const kGain = ctx.createGain();
+    kGain.gain.setValueAtTime(0.0001, now);
+    kGain.gain.linearRampToValueAtTime(0.072, now + 0.005);
+    kGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.082);
+
+    knock.connect(kGain);
+    kGain.connect(this.masterGain);
+    knock.start(now);
+    knock.stop(now + 0.09);
+
+    const overtone = ctx.createOscillator();
+    overtone.type = 'sine';
+    overtone.frequency.setValueAtTime(1174.66, now);
+    overtone.frequency.exponentialRampToValueAtTime(880.0, now + 0.05);
+
+    const oGain = ctx.createGain();
+    oGain.gain.setValueAtTime(0.0001, now);
+    oGain.gain.linearRampToValueAtTime(0.036, now + 0.004);
+    oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.066);
+
+    overtone.connect(oGain);
+    oGain.connect(this.masterGain);
+    overtone.start(now);
+    overtone.stop(now + 0.075);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.0, now);
+      bp.frequency.setValueAtTime(2400, now);
+      bp.frequency.exponentialRampToValueAtTime(1600, now + 0.052);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.034, now + 0.005);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.05, 0.055);
+      src.stop(now + 0.068);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -7294,6 +7441,8 @@ export class SynthAudio {
     this.lastHandRevealChimeAt = -1;
     this.lastLanternSpawnAt = -1;
     this.lastLanternRangeAt = -1;
+    this.lastFrostGlideAt = -1;
+    this.lastBambooBlockAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
