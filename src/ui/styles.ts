@@ -3689,10 +3689,74 @@ const INKWICK_UI_CSS = `
 .iw-deck-stats-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 4px 6px;
   font-size: 11px;
   color: ${UI_THEME.inkMuted};
   font-variant-numeric: tabular-nums;
+}
+.iw-deck-filter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+.iw-deck-filter-pill {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(233, 225, 207, 0.2);
+  background: rgba(21, 18, 14, 0.62);
+  color: #DFD5C2;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.iw-deck-filter-pill:hover:not(:disabled) {
+  border-color: rgba(242, 179, 91, 0.72);
+  background: rgba(242, 179, 91, 0.16);
+  color: #FFF2CC;
+}
+.iw-deck-filter-pill.is-active,
+.iw-deck-filter-pill.is-pinned {
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.28);
+  color: #FFF6DC;
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
+.iw-deck-filter-pill.is-zero,
+.iw-deck-filter-pill:disabled {
+  opacity: 0.44;
+  cursor: default;
+}
+.iw-deck-filter-clear {
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 179, 91, 0.62);
+  background: rgba(242, 179, 91, 0.14);
+  color: #FFE8B0;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.iw-deck-filter-clear:hover {
+  background: rgba(242, 179, 91, 0.28);
+  border-color: ${UI_THEME.lanternWarm};
 }
 .iw-deck-rank-strip {
   display: flex;
@@ -3707,9 +3771,10 @@ const INKWICK_UI_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
 }
 .iw-deck-rank-status {
+  flex: 1 1 auto;
   font-size: 10px;
   font-weight: 700;
   color: #D2C7B2;
