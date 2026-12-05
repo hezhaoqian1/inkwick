@@ -846,6 +846,18 @@ export class ArenaRenderer {
   private static readonly UMBRELLA_BLOCK_FLASH_DURATION = 0.22;
   private readonly umbrellaFacingById = new Map<number, number>();
   private readonly umbrellaBlockFlashTimers = new Map<number, number>();
+  private static readonly CARD_DRAW_GLINT_DURATION = 0.2;
+  private cardDrawGlintTimer = 0;
+  private cardDrawAccentColor: number = PALETTE.lanternWarm;
+  private static readonly CARD_BURNOUT_VFX_DURATION = 0.36;
+  private cardBurnoutTimer = 0;
+  private cardBurnoutElemColor: number = PALETTE.lanternWarm;
+  private cardBurnoutWasInkSeal = false;
+  private static readonly INK_ABSORB_GLOW_DURATION = 0.26;
+  private static readonly INK_ABSORB_STREAK_WINDOW = 0.9;
+  private inkAbsorbGlowTimer = 0;
+  private inkAbsorbStreak = 0;
+  private inkAbsorbStreakResetTimer = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -2127,6 +2139,14 @@ export class ArenaRenderer {
     this.nightClearDawnY = playerY;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
+    this.cardDrawGlintTimer = 0;
+    this.cardDrawAccentColor = PALETTE.lanternWarm;
+    this.cardBurnoutTimer = 0;
+    this.cardBurnoutElemColor = PALETTE.lanternWarm;
+    this.cardBurnoutWasInkSeal = false;
+    this.inkAbsorbGlowTimer = 0;
+    this.inkAbsorbStreak = 0;
+    this.inkAbsorbStreakResetTimer = 0;
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -2373,6 +2393,13 @@ export class ArenaRenderer {
     let batchNonEliteKills = 0;
     let lastKillX = this.playerSprite.x;
     let lastKillY = this.playerSprite.y;
+    let batchHasNightStarted = false;
+    let batchCardDrawn = false;
+    let batchCardDrawElement: ElementType | undefined;
+    let batchCardBurnedOut = false;
+    let batchBurnoutElem: ElementType | undefined;
+    let batchBurnoutWasInkSeal = false;
+    let batchInkStreakBurstSpawned = false;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -3116,6 +3143,45 @@ export class ArenaRenderer {
             65,
             0.38,
           );
+          this.inkAbsorbGlowTimer = ArenaRenderer.INK_ABSORB_GLOW_DURATION;
+          this.inkAbsorbStreak = Math.min(6, this.inkAbsorbStreak + 1);
+          this.inkAbsorbStreakResetTimer = ArenaRenderer.INK_ABSORB_STREAK_WINDOW;
+          if (
+            !batchInkStreakBurstSpawned &&
+            this.inkAbsorbStreak >= 3 &&
+            this.graphicsQuality !== 'low' &&
+            !this.isMotionReduced() &&
+            this.activeSplatCount < this.splatPool.length * 0.7
+          ) {
+            batchInkStreakBurstSpawned = true;
+            this.spawnInkBurst(
+              this.playerSprite.x,
+              this.playerSprite.y,
+              2,
+              PALETTE.lanternWarm,
+              95,
+              0.42,
+            );
+          }
+          break;
+
+        case 'night_started':
+          batchHasNightStarted = true;
+          break;
+
+        case 'card_drawn':
+          batchCardDrawn = true;
+          batchCardDrawElement = ev.card?.element ?? batchCardDrawElement;
+          break;
+
+        case 'card_burned_out':
+          batchCardBurnedOut = true;
+          if (ev.card?.seal === 'ink_seal') {
+            batchBurnoutWasInkSeal = true;
+            batchBurnoutElem = ev.card.element;
+          } else if (!batchBurnoutWasInkSeal) {
+            batchBurnoutElem = ev.card?.element ?? batchBurnoutElem;
+          }
           break;
 
         case 'night_cleared':
@@ -3167,6 +3233,30 @@ export class ArenaRenderer {
         lastKillY - this.playerSprite.y,
         3.2,
       );
+    }
+
+    if (batchCardBurnedOut) {
+      this.cardBurnoutTimer = ArenaRenderer.CARD_BURNOUT_VFX_DURATION;
+      this.cardBurnoutElemColor = this.resolveSafeDiegeticCardColor(batchBurnoutElem);
+      this.cardBurnoutWasInkSeal = batchBurnoutWasInkSeal;
+      this.cardDrawGlintTimer = 0;
+      if (
+        this.graphicsQuality !== 'low' &&
+        !this.isMotionReduced() &&
+        this.activeSplatCount < this.splatPool.length * 0.75
+      ) {
+        this.spawnInkBurst(
+          this.playerSprite.x,
+          this.playerSprite.y - 10,
+          4,
+          batchBurnoutWasInkSeal ? 0x1f6e78 : 0x3a2e25,
+          115,
+          0.44,
+        );
+      }
+    } else if (batchCardDrawn && !batchHasNightStarted) {
+      this.cardDrawGlintTimer = ArenaRenderer.CARD_DRAW_GLINT_DURATION;
+      this.cardDrawAccentColor = this.resolveSafeDiegeticCardColor(batchCardDrawElement);
     }
 
     if (batchTrauma > 0) {
@@ -3489,6 +3579,14 @@ export class ArenaRenderer {
     this.nightClearDawnY = 0;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
+    this.cardDrawGlintTimer = 0;
+    this.cardDrawAccentColor = PALETTE.lanternWarm;
+    this.cardBurnoutTimer = 0;
+    this.cardBurnoutElemColor = PALETTE.lanternWarm;
+    this.cardBurnoutWasInkSeal = false;
+    this.inkAbsorbGlowTimer = 0;
+    this.inkAbsorbStreak = 0;
+    this.inkAbsorbStreakResetTimer = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4673,6 +4771,21 @@ export class ArenaRenderer {
         } else {
           this.umbrellaBlockFlashTimers.set(id, next);
         }
+      }
+    }
+    if (this.cardDrawGlintTimer > 0) {
+      this.cardDrawGlintTimer = Math.max(0, this.cardDrawGlintTimer - dt);
+    }
+    if (this.cardBurnoutTimer > 0) {
+      this.cardBurnoutTimer = Math.max(0, this.cardBurnoutTimer - dt);
+    }
+    if (this.inkAbsorbGlowTimer > 0) {
+      this.inkAbsorbGlowTimer = Math.max(0, this.inkAbsorbGlowTimer - dt);
+    }
+    if (this.inkAbsorbStreakResetTimer > 0) {
+      this.inkAbsorbStreakResetTimer = Math.max(0, this.inkAbsorbStreakResetTimer - dt);
+      if (this.inkAbsorbStreakResetTimer <= 0) {
+        this.inkAbsorbStreak = 0;
       }
     }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
@@ -9651,6 +9764,25 @@ export class ArenaRenderer {
       this.drawBulletGrazeGlint(g, player);
     }
 
+    // Ink-drop magnet absorption lantern convergence ring & streak cardinal ticks (zero earcut, §7-safe)
+    if (this.inkAbsorbGlowTimer > 0) {
+      this.drawInkAbsorbLanternPulse(g, player);
+    }
+
+    // Live combat card-draw parchment slip glint (yields to burn-out; skipped on low; zero earcut, §7-safe)
+    if (
+      this.cardDrawGlintTimer > 0 &&
+      this.cardBurnoutTimer <= 0 &&
+      this.graphicsQuality !== 'low'
+    ) {
+      this.drawCardDrawSlipGlint(g, player);
+    }
+
+    // Hand-overflow card burn-out charred parchment & ink-seal empowerment talisman cue (zero earcut, §7-safe)
+    if (this.cardBurnoutTimer > 0) {
+      this.drawCardBurnoutAshCues(g, player);
+    }
+
     const pipY = py + player.radius + 17;
     const spacing = 12;
     const totalW = (player.maxDashCharges - 1) * spacing;
@@ -13311,6 +13443,162 @@ export class ArenaRenderer {
           angle + halfSpan * 0.78,
           3,
         );
+      }
+    }
+  }
+
+  /** §7-safe elemental accent for player diegetic card cues (never danger vermilion #C8412D). */
+  private resolveSafeDiegeticCardColor(element: ElementType | undefined): number {
+    if (element === 'ember') return 0xd88c28;
+    return element ? (ELEMENT_COLORS[element] ?? PALETTE.lanternWarm) : PALETTE.lanternWarm;
+  }
+
+  /** Inward-contracting antique-gold spirit convergence ring & streak ticks when absorbing ink drops (zero earcut, §7-safe). */
+  private drawInkAbsorbLanternPulse(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+  ): void {
+    const fade = clamp(
+      this.inkAbsorbGlowTimer / ArenaRenderer.INK_ABSORB_GLOW_DURATION,
+      0,
+      1,
+    );
+    if (fade <= 0.02) return;
+
+    const inv = 1 - fade;
+    const isLow = this.graphicsQuality === 'low';
+    const reduced = this.isMotionReduced();
+    const px = player.x;
+    const py = player.y;
+    const streakBoost = Math.min(1, Math.max(0, (this.inkAbsorbStreak - 1) / 4));
+    const contractR = reduced
+      ? player.radius + 14
+      : player.radius + 21 - inv * 11;
+
+    g.lineStyle(
+      isLow ? 1.8 : 2.1 * fade + 0.8 + streakBoost * 0.6,
+      0xc98a22,
+      (isLow ? 0.58 : 0.76 + streakBoost * 0.14) * fade,
+    );
+    this.strokeRingFast(g, px, py, contractR, CIRCLE_LUT_16);
+
+    if (!isLow && this.inkAbsorbStreak >= 3) {
+      const innerR = player.radius + 10.5;
+      g.lineStyle(1.6, PALETTE.lanternWarm, 0.82 * fade);
+      this.strokeRingFast(g, px, py, innerR, CIRCLE_LUT_12);
+
+      const baseAngle = reduced ? 0 : (this.inkAbsorbStreak - 3) * 0.28 + inv * 0.25;
+      const tickOuter = contractR + 5.5;
+      const tickInner = Math.max(innerR + 1.5, contractR - 2.5);
+      for (let i = 0; i < 4; i++) {
+        const a = baseAngle + i * (Math.PI * 0.5);
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        g.lineStyle(1.7, 0xc98a22, 0.86 * fade);
+        g.lineBetween(
+          px + ca * tickOuter,
+          py + sa * tickOuter,
+          px + ca * tickInner,
+          py + sa * tickInner,
+        );
+        if (this.inkAbsorbStreak >= 4) {
+          g.fillStyle(PALETTE.lanternWarm, 0.9 * fade);
+          this.fillDiamondFast(
+            g,
+            px + ca * (tickOuter + 2),
+            py + sa * (tickOuter + 2),
+            2.1 * fade + 0.7,
+          );
+        }
+      }
+    }
+  }
+
+  /** Feather-light rising parchment talisman slip glint when drawing a live combat card (zero earcut, §7-safe). */
+  private drawCardDrawSlipGlint(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+  ): void {
+    const fade = clamp(
+      this.cardDrawGlintTimer / ArenaRenderer.CARD_DRAW_GLINT_DURATION,
+      0,
+      1,
+    );
+    if (fade <= 0.02) return;
+
+    const inv = 1 - fade;
+    const reduced = this.isMotionReduced();
+    const cx = player.x - player.radius - 13;
+    const cy = player.y - 7 - inv * (reduced ? 3 : 10);
+    const w = 8;
+    const h = 12;
+
+    g.lineStyle(1.6, 0x2b241d, 0.76 * fade);
+    g.strokeRect(cx - w * 0.5, cy - h * 0.5, w, h);
+    g.lineStyle(1.2, this.cardDrawAccentColor, 0.85 * fade);
+    g.lineBetween(cx - 2.2, cy - 2.4, cx + 2.2, cy - 2.4);
+    g.fillStyle(this.cardDrawAccentColor, 0.9 * fade);
+    this.fillDiamondFast(g, cx, cy + 1.4, 2.0 * fade + 0.6);
+  }
+
+  /** Rising charred parchment burn-out cue (or empowered ink-teal ink_seal discharge cue) beside player (zero earcut, §7-safe). */
+  private drawCardBurnoutAshCues(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+  ): void {
+    const fade = clamp(
+      this.cardBurnoutTimer / ArenaRenderer.CARD_BURNOUT_VFX_DURATION,
+      0,
+      1,
+    );
+    if (fade <= 0.02) return;
+
+    const inv = 1 - fade;
+    const isLow = this.graphicsQuality === 'low';
+    const reduced = this.isMotionReduced();
+    const cx = player.x + player.radius + 14;
+    const cy = player.y - 10 - inv * (reduced ? 4 : 18);
+    const w = 11;
+    const h = 15;
+
+    if (this.cardBurnoutWasInkSeal) {
+      g.lineStyle(2.0, 0x1f6e78, 0.92 * fade);
+      g.strokeRect(cx - w * 0.5, cy - h * 0.5, w, h);
+      g.lineStyle(1.3, 0x68c4d4, 0.88 * fade);
+      g.strokeRect(cx - w * 0.34, cy - h * 0.34, w * 0.68, h * 0.68);
+      g.fillStyle(0x68c4d4, 0.94 * fade);
+      this.fillDiamondFast(g, cx, cy, 2.6 * fade + 0.8);
+
+      if (!isLow) {
+        const pulseR = 9 + inv * (reduced ? 4 : 11);
+        g.lineStyle(1.7, 0x1f6e78, 0.78 * fade);
+        this.strokeRingFast(g, cx, cy, pulseR, CIRCLE_LUT_12);
+        for (let i = 0; i < 3; i++) {
+          const drift = inv * (reduced ? 3 : 10 + i * 4);
+          const ax = cx + (i - 1) * 6.5 + drift * 0.45;
+          const ay = cy - 7 - i * 3.5 - drift * 0.7;
+          g.fillStyle(i === 1 ? 0x68c4d4 : 0x1f6e78, 0.85 * fade);
+          this.fillDiamondFast(g, ax, ay, (2.2 - i * 0.25) * fade + 0.6);
+        }
+      }
+      return;
+    }
+
+    // Normal hand-overflow burn-out: charred sepia talisman + antique gold scorch rim + rising soot flecks (ZERO red!)
+    g.lineStyle(2.0, 0x3a2e25, 0.9 * fade);
+    g.strokeRect(cx - w * 0.5, cy - h * 0.5, w, h);
+    g.lineStyle(1.4, 0xc98a22, 0.84 * fade);
+    g.lineBetween(cx - w * 0.38, cy + h * 0.22, cx + w * 0.38, cy - h * 0.32);
+
+    if (!isLow) {
+      g.lineStyle(1.2, this.cardBurnoutElemColor, 0.78 * fade);
+      g.strokeRect(cx - w * 0.34, cy - h * 0.34, w * 0.68, h * 0.68);
+      for (let i = 0; i < 3; i++) {
+        const drift = inv * (reduced ? 3 : 11 + i * 4.5);
+        const ax = cx + (i - 1) * 5.5 + drift * 0.55;
+        const ay = cy - 7 - i * 3.8 - drift * 0.75;
+        g.fillStyle(i === 1 ? 0xc98a22 : 0x3a2e25, 0.84 * fade);
+        this.fillDiamondFast(g, ax, ay, (2.3 - i * 0.3) * fade + 0.5);
       }
     }
   }
