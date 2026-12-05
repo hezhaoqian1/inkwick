@@ -14,6 +14,11 @@ import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
 import { countEquippedSects, scoreHand } from '../sim/cards/scoring';
 import {
+  DEFAULT_FORMATION_CONFIG,
+  computeFormationDetonateDamageMult,
+  shouldHandDetonateFormation,
+} from '../sim/combat/formation';
+import {
   SECT_IDS,
   type HandEvaluation,
   type ScoringResult,
@@ -163,6 +168,41 @@ export type PreferredHandPreference =
       readonly fusionTypes?: readonly FusionType[];
     };
 
+export interface HandFormationPreviewOptions {
+  readonly walkerId?: WalkerId;
+  readonly handType: HandType;
+  readonly activeFormationNodes?: number;
+  /** 单次主施法最终计分（引阵回响每手仅结算 1 次，不随 extraCasts 复乘） */
+  readonly finalScore: number;
+  /** 可选连放额外触发次数（用于计算折合总分 equivalentTotalScore 时保证引阵仅加一次，默认 0） */
+  readonly extraCasts?: number;
+  /** 可选引阵倍率加成（如「三才阵芯」+0.18，对齐 formation.ts / ScoringSandbox） */
+  readonly bonusDetonateMult?: number;
+  /** 可选三才引爆后保留桩数（如「八卦走马灯」留 1 桩，对齐 formation.ts / ScoringSandbox） */
+  readonly keepNodesOnDetonate?: number;
+}
+
+export interface HandFormationPreview {
+  readonly willDetonate: boolean;
+  readonly activeNodes: number;
+  /** 生效引阵倍率（来自 formation.ts：1/2/3 桩基线 0.28/0.45/0.72 + 灯芯加成，硬封顶 2.0） */
+  readonly detonateMult: number;
+  /** 基础引阵倍率（不含灯芯加成：1/2/3 桩为 0.28 / 0.45 / 0.72） */
+  readonly baseDetonateMult: number;
+  /** 灯芯引阵倍率加成（如「三才阵芯」+0.18；散牌或未触发为 0） */
+  readonly bonusDetonateMult: number;
+  /** 引爆后保留的墨阵桩数（仅 3 桩全阵且持有留桩修正如「八卦走马灯」时 > 0；散牌为 0） */
+  readonly retainNodes: number;
+  /** 引阵回响折算分（单次结算，绝不随 extraCasts 复乘；散牌为 0） */
+  readonly echoScoreBonus: number;
+  /** 含主施法（含连放）与单次引阵回响的折合总分 */
+  readonly equivalentTotalScore: number;
+  /** 预览条决策胶囊纯中文紧凑文案 */
+  readonly badgeText: string;
+  /** 悬停详述纯中文文案 */
+  readonly tooltipText: string;
+}
+
 export interface HandPreviewModel {
   readonly evaluation: HandEvaluation;
   readonly scoringResult: ScoringResult;
@@ -200,6 +240,8 @@ export interface HandPreviewModel {
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
   readonly extraCasts: number;
+  /** 阵图师场上 ≥1 桩时的实时引阵回响 / 散牌保桩决策预估（其他 6 名行者或 0 桩恒为 null） */
+  readonly formationPreview: HandFormationPreview | null;
   readonly hasGlazeRisk: boolean;
   readonly isFusion: boolean;
   readonly primaryElement: ElementType;
@@ -1882,6 +1924,101 @@ function resolveSectSpecialtyTag(activeTier: SectTierBonus | null): string | nul
 }
 
 /**
+ * 阵图师实时引阵回响预估 & 散牌保桩决策模型（纯函数，100% 单源对齐 `formation.ts` 与 `ScoringSandbox.ts`）：
+ * - 严格零漂移：仅当 `walkerId === 'formation_master'` 且场上墨阵桩数 ≥ 1（夹取至 `0..maxNodes`）时返回非空；
+ *   其余 6 名行者或 0 桩一律返回 `null`。
+ * - 倍率真源：1/2/3 桩基线由 `computeFormationDetonateDamageMult` 动态计算（`0.28` / `0.45` / `0.72`），
+ *   成牌引爆时自动叠加 `formationDetonateBonusMult`（如「三才阵芯」`+0.18` → `+90%`）并读取 `formationKeepNodes`（如「八卦走马灯」留 1 桩）。
+ * - 引阵回响每手施法仅结算 1 次，绝不随 `extraCasts` 连放复乘。
+ */
+export function computeHandFormationPreview(
+  options: HandFormationPreviewOptions,
+): HandFormationPreview | null {
+  if (options.walkerId !== 'formation_master') {
+    return null;
+  }
+
+  const maxNodes = Math.max(1, Math.floor(DEFAULT_FORMATION_CONFIG.maxNodes));
+  const rawNodes = options.activeFormationNodes ?? 0;
+  const activeNodes = Number.isFinite(rawNodes)
+    ? Math.max(0, Math.min(maxNodes, Math.floor(rawNodes)))
+    : 0;
+  if (activeNodes < 1) {
+    return null;
+  }
+
+  const willDetonate = shouldHandDetonateFormation(options.handType);
+  const baseDetonateMult = Number(
+    computeFormationDetonateDamageMult(activeNodes, 0, DEFAULT_FORMATION_CONFIG).toFixed(4),
+  );
+  const rawBonus = options.bonusDetonateMult ?? 0;
+  const bonusDetonateMult =
+    willDetonate && Number.isFinite(rawBonus) && rawBonus > 0
+      ? Number(rawBonus.toFixed(4))
+      : 0;
+  const detonateMult = Number(
+    computeFormationDetonateDamageMult(
+      activeNodes,
+      bonusDetonateMult,
+      DEFAULT_FORMATION_CONFIG,
+    ).toFixed(4),
+  );
+
+  const fullFormation = activeNodes >= Math.max(2, maxNodes);
+  const rawKeep = options.keepNodesOnDetonate ?? 0;
+  const retainNodes =
+    willDetonate && fullFormation && Number.isFinite(rawKeep) && rawKeep > 0
+      ? Math.min(Math.floor(rawKeep), activeNodes - 1)
+      : 0;
+
+  const safeFinalScore = Number.isFinite(options.finalScore)
+    ? Math.max(0, Math.round(options.finalScore))
+    : 0;
+  const rawExtraCasts = options.extraCasts ?? 0;
+  const extraCasts =
+    Number.isFinite(rawExtraCasts) && rawExtraCasts > 0 ? Math.floor(rawExtraCasts) : 0;
+  const triggers = 1 + extraCasts;
+  const echoScoreBonus =
+    willDetonate && detonateMult > 0 ? Math.round(safeFinalScore * detonateMult) : 0;
+  const equivalentTotalScore = safeFinalScore * triggers + echoScoreBonus;
+
+  const detonatePct = Math.round(detonateMult * 100);
+  const formationName = fullFormation ? `${activeNodes} 桩「三才墨阵」` : `${activeNodes} 桩墨阵`;
+
+  let badgeText: string;
+  let tooltipText: string;
+
+  if (willDetonate) {
+    const stageLabel = fullFormation ? '三才' : `${activeNodes}桩`;
+    const retainSuffix = retainNodes > 0 ? `（留${retainNodes}桩）` : '';
+    badgeText = `✦ 引阵·${stageLabel} +${detonatePct}%${retainSuffix}`;
+
+    const bonusPct = Math.round(bonusDetonateMult * 100);
+    const bonusNote = bonusPct > 0 ? `（含阵芯 +${bonusPct}%）` : ' ';
+    const extraCastNote =
+      extraCasts > 0 ? `；引阵回响每手仅结算 1 次，不随连放 ×${triggers} 复乘` : '';
+    const retainNote = retainNodes > 0 ? `；引爆后保留最新 ${retainNodes} 桩快速续阵` : '';
+    tooltipText = `引爆 ${formationName}，附加 +${detonatePct}%${bonusNote}同元素范围回响（+${echoScoreBonus.toLocaleString('en-US')}，折合总分约 ${equivalentTotalScore.toLocaleString('en-US')}）${extraCastNote}${retainNote}。`;
+  } else {
+    badgeText = `保桩·不引阵（留${activeNodes}桩）`;
+    tooltipText = `散牌不会引爆场上 ${formationName}，可安心伴弃换牌并保留全部 ${activeNodes} 桩；凑出对子及以上成牌即可引阵爆发至少 +${detonatePct}% 范围回响！`;
+  }
+
+  return {
+    willDetonate,
+    activeNodes,
+    detonateMult,
+    baseDetonateMult,
+    bonusDetonateMult,
+    retainNodes,
+    echoScoreBonus,
+    equivalentTotalScore,
+    badgeText,
+    tooltipText,
+  };
+}
+
+/**
  * 实时完整预估分数计算（纯函数，调用真实 `evaluateHand` + `scoreHand`）：
  * 返回 `对子 · 筹码 32 × 倍率 4 ≈ 128` 等即读文案，确保动作节奏下玩家零心算。
  */
@@ -2143,6 +2280,15 @@ export function computeHandPreview(
 
   const estimatedMultDisplay = Number(scoringResult.finalMult.toFixed(2));
   const previewHeadline = `${handStats.name} · 筹码 ${scoringResult.finalChips} × 倍率 ${estimatedMultDisplay} ≈ ${scoringResult.finalScore}`;
+  const formationPreview = computeHandFormationPreview({
+    walkerId: ctx.walkerId,
+    handType: evaluation.handType,
+    activeFormationNodes: ctx.activeFormationNodes,
+    finalScore: scoringResult.finalScore,
+    extraCasts: scoringResult.extraCasts,
+    bonusDetonateMult: scoringResult.spellModifiers.formationDetonateBonusMult,
+    keepNodesOnDetonate: scoringResult.spellModifiers.formationKeepNodes,
+  });
 
   if (evaluation.fusionType !== null) {
     const fusion = FUSION_META[evaluation.fusionType];
@@ -2171,6 +2317,7 @@ export function computeHandPreview(
       ...(nearReadyHoldCardIds ? { nearReadyHoldCardIds } : {}),
       previewHeadline,
       extraCasts: scoringResult.extraCasts,
+      formationPreview,
       hasGlazeRisk,
       isFusion: true,
       primaryElement: evaluation.primaryElement,
@@ -2212,6 +2359,7 @@ export function computeHandPreview(
     ...(nearReadyHoldCardIds ? { nearReadyHoldCardIds } : {}),
     previewHeadline,
     extraCasts: scoringResult.extraCasts,
+    formationPreview,
     hasGlazeRisk,
     isFusion: false,
     primaryElement: evaluation.primaryElement,

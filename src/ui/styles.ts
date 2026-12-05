@@ -2043,6 +2043,29 @@ const INKWICK_UI_CSS = `
   border: 1px solid ${UI_THEME.inkBlack};
   color: ${UI_THEME.inkBlack};
 }
+.iw-preview-formation-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.iw-preview-formation-pill.is-detonate {
+  background: linear-gradient(180deg, #1F574F 0%, #17413B 100%);
+  border: 1px solid #52C4A8;
+  color: #C7F2E6;
+  box-shadow: 0 2px 6px rgba(26, 23, 20, 0.22), inset 0 1px 0 rgba(199, 242, 230, 0.22);
+}
+.iw-preview-formation-pill.is-preserve {
+  background: rgba(46, 138, 132, 0.14);
+  border: 1px solid #2E8A84;
+  color: #1A4E48;
+}
 .iw-preview-risk-pill {
   padding: 1px 6px;
   border-radius: 4px;

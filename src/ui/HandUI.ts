@@ -1045,6 +1045,19 @@ export class HandUI {
       );
     }
 
+    if (preview.formationPreview !== null) {
+      const fp = preview.formationPreview;
+      const formationPill = createEl(
+        doc,
+        'span',
+        `iw-preview-formation-pill ${fp.willDetonate ? 'is-detonate' : 'is-preserve'}`,
+        fp.badgeText,
+      );
+      formationPill.dataset.formationMode = fp.willDetonate ? 'detonate' : 'preserve';
+      formationPill.title = fp.tooltipText;
+      this.previewEl.appendChild(formationPill);
+    }
+
     const spellMods = preview.scoringResult.spellModifiers;
     const hasThunderSpell =
       preview.primaryElement === 'thunder' ||
