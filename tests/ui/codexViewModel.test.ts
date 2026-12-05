@@ -27,6 +27,7 @@ import {
   INKWICK_CODEX_CSS,
 } from '../../src/ui/CodexModalUI';
 import {
+  ALL_ELEMENTAL_STATUS_IDS,
   buildAchievementCodex,
   buildBossAndArenaCodex,
   buildElementAndFusionCodex,
@@ -36,6 +37,7 @@ import {
   filterEnemyCodexEntries,
   filterWickCodexEntries,
   formatSectSignatureHands,
+  getSectWickCount,
 } from '../../src/ui/codexViewModel';
 import { UI_THEME } from '../../src/ui/styles';
 
@@ -1300,6 +1302,145 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       expect(body.collectText()).not.toMatch(
         /\b(ink_frog|folding_fan|melee_rush|ranged_air|special_support|swift|resilient|splitting|reflecting|undefined|null|NaN)\b/i,
       );
+
+      // Tab #2 元素与六大融合：4 大战地异常状态速查 + 专属并蒂按钮跳转至 Tab #4 并高亮目标灯芯
+      codexUI.open('elements');
+      const elCodex = buildElementAndFusionCodex();
+      expect(elCodex.elementalStatuses.map((s) => s.id)).toEqual([...ALL_ELEMENTAL_STATUS_IDS]);
+      expect(elCodex.fusions.every((f) => Boolean(f.exclusiveDualWickId && f.exclusiveDualWickName))).toBe(true);
+
+      const statusGrid = root.findAll((e) => e.classList.contains('iw-codex-status-grid'))[0]!;
+      expect(statusGrid.findAll((e) => e.innerHTML.length > 0)).toHaveLength(0);
+      const statusCards = root.findAll((e) => e.classList.contains('iw-codex-status-card'));
+      expect(statusCards.map((c) => c.dataset.statusId)).toEqual([...ALL_ELEMENTAL_STATUS_IDS]);
+      const statusRuleText = root.findAll((e) => e.classList.contains('iw-codex-status-rule'))[0]!
+        .textContent;
+      expect(statusRuleText).toContain('+1.5× 暴伤，封顶 3.25×');
+      const statusText = statusGrid.collectText();
+      expect(statusText).toContain('0.25s');
+      expect(statusText).toContain('0.35s');
+      expect(statusText).toContain('130px');
+      expect(statusText).toContain('灯笼鬼');
+      expect(statusText).toContain('灯火');
+      expect(statusText).toContain('清街灯');
+      expect(statusText).toContain('香炉');
+      expect(statusText).not.toContain('燃灯鬼');
+      expect(statusText).not.toContain('炎灯');
+      expect(statusText).not.toContain('净域灯');
+      expect(statusText).not.toContain('反伤');
+      expect(statusText).not.toMatch(
+        /\b(burn|slow|frozen|contagious_burn|DPS|undefined|null|NaN)\b/i,
+      );
+
+      // 点击「蒸汽爆」卡上的「专属并蒂：并蒂·冰火盏 →」跳转 Tab #4 双门并蒂并高亮目标卡
+      const steamJumpBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.jumpWickId === 'wick_dual_ember_frost',
+      )[0]!;
+      expect(steamJumpBtn.textContent).toContain('专属并蒂：');
+      steamJumpBtn.dispatch('click');
+
+      const highlightedCards = root.findAll(
+        (e) =>
+          e.classList.contains('iw-codex-wick-card') && e.classList.contains('is-highlighted'),
+      );
+      expect(highlightedCards).toHaveLength(1);
+      expect(highlightedCards[0]!.dataset.wickId).toBe('wick_dual_ember_frost');
+      expect(highlightedCards[0]!.collectText()).toContain('✦ 刚跳转');
+
+      // 切换灯芯筛选池后自动清除高亮避免残留，但保留「← 返回来源页签」面包屑并可一键跳回
+      const allPoolBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.wickPool === 'all',
+      )[0]!;
+      allPoolBtn.dispatch('click');
+      expect(
+        root.findAll(
+          (e) =>
+            e.classList.contains('iw-codex-wick-card') && e.classList.contains('is-highlighted'),
+        ),
+      ).toHaveLength(0);
+      const backBtn1 = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.action === 'codex-jump-back',
+      )[0]!;
+      expect(backBtn1.textContent).toBe('← 返回「元素与六大融合」');
+      backBtn1.dispatch('click');
+      expect(root.findAll((e) => e.classList.contains('iw-codex-status-grid'))).toHaveLength(1);
+      expect(root.findAll((e) => e.dataset.action === 'codex-jump-back')).toHaveLength(0);
+
+      // Tab #3 五大门派：全部 5 门派计数与 filterWickCodexEntries 1:1 吻合，点击霜门直达 Tab #4 + 返回面包屑
+      for (const sect of ['ember', 'frost', 'thunder', 'shadow', 'misc'] as const) {
+        expect(getSectWickCount(sect)).toBe(
+          filterWickCodexEntries({ pool: 'all', sect }).entries.length,
+        );
+      }
+      codexUI.open('sects_seals');
+      const frostCount = getSectWickCount('frost');
+      const frostSectBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.jumpSect === 'frost',
+      )[0]!;
+      expect(frostSectBtn.textContent).toBe(`查看霜门灯芯 (${frostCount}) →`);
+      frostSectBtn.dispatch('click');
+      expect(root.findAll((e) => e.classList.contains('iw-codex-wick-card'))).toHaveLength(
+        frostCount,
+      );
+      const backBtnSect = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.action === 'codex-jump-back',
+      )[0]!;
+      expect(backBtnSect.textContent).toBe('← 返回「门派 2/3/5 与蜡封」');
+
+      // Tab #7 成就与卷宗：点击「解锁兵刃 · 算盘珠 →」直达 Tab #5 兵刃页并暖金高亮，setMarketFilter 清高亮，点返回回到 Tab #7
+      codexUI.open('achievements');
+      const weaponJumpBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.jumpWeaponId === 'abacus_bead',
+      )[0]!;
+      expect(weaponJumpBtn.textContent).toBe('解锁兵刃 · 算盘珠 →');
+      weaponJumpBtn.dispatch('click');
+      const highlightedWeapons = root.findAll(
+        (e) =>
+          e.classList.contains('iw-codex-weapon-card') && e.classList.contains('is-highlighted'),
+      );
+      expect(highlightedWeapons).toHaveLength(1);
+      expect(highlightedWeapons[0]!.dataset.weaponId).toBe('abacus_bead');
+      expect(highlightedWeapons[0]!.collectText()).toContain('✦ 刚跳转');
+      codexUI.setMarketFilter({ section: 'weapons' });
+      expect(
+        root.findAll(
+          (e) =>
+            e.classList.contains('iw-codex-weapon-card') && e.classList.contains('is-highlighted'),
+        ),
+      ).toHaveLength(0);
+      const backBtnAch = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.action === 'codex-jump-back',
+      )[0]!;
+      expect(backBtnAch.textContent).toBe('← 返回「成就与卷宗 (15)」');
+      backBtnAch.dispatch('click');
+      expect(root.findAll((e) => e.classList.contains('iw-codex-ach-card')).length).toBeGreaterThan(
+        0,
+      );
+
+      // Tab #7 点击单灯芯成就奖励（「红莲灯芯」）直达 Tab #4 并暖金高亮，可返回 Tab #7
+      const singleWickJump = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.jumpWickId === 'wick_crimson_lotus',
+      )[0]!;
+      expect(singleWickJump.textContent).toBe('解锁灯芯 · 红莲灯芯 →');
+      singleWickJump.dispatch('click');
+      const highlightedSingleWick = root.findAll(
+        (e) =>
+          e.classList.contains('iw-codex-wick-card') && e.classList.contains('is-highlighted'),
+      );
+      expect(highlightedSingleWick).toHaveLength(1);
+      expect(highlightedSingleWick[0]!.dataset.wickId).toBe('wick_crimson_lotus');
+      expect(highlightedSingleWick[0]!.collectText()).toContain('✦ 刚跳转');
+      root
+        .findAll((e) => e.tagName === 'BUTTON' && e.dataset.action === 'codex-jump-back')[0]!
+        .dispatch('click');
+
+      // Tab #7 点击多并蒂成就奖励「解锁 3 枚并蒂灯芯 →」直达 Tab #4 双门并蒂池（展示全部 6 枚并蒂灯芯）
+      const dualUnlockJump = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.dataset.jumpWickPool === 'dual',
+      )[0]!;
+      expect(dualUnlockJump.textContent).toBe('解锁 3 枚并蒂灯芯 →');
+      dualUnlockJump.dispatch('click');
+      expect(root.findAll((e) => e.classList.contains('iw-codex-wick-card'))).toHaveLength(6);
     } finally {
       codexUI.destroy();
     }

@@ -11,6 +11,7 @@ import {
   filterEnemyCodexEntries,
   filterWickCodexEntries,
   formatSectSignatureHands,
+  getSectWickCount,
   type AchievementCodexCategoryFilter,
   type BossCodexLampBand,
   type CodexTabId,
@@ -254,6 +255,134 @@ export const INKWICK_CODEX_CSS = `
   background: linear-gradient(90deg, var(--f-c1) 0%, var(--f-c1) 50%, var(--f-c2) 50%, var(--f-c2) 100%);
   pointer-events: none;
 }
+.iw-codex-jump-pill {
+  cursor: pointer;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 179, 91, 0.62);
+  background: rgba(242, 179, 91, 0.12);
+  color: #FCE0A2;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.iw-codex-jump-pill:hover {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: ${UI_THEME.lanternWarm};
+}
+.iw-codex-back-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #231D15;
+  border: 1px solid rgba(242, 179, 91, 0.52);
+  box-shadow: 0 4px 12px rgba(10, 8, 6, 0.55);
+  font-size: 11.5px;
+  color: #FCE0A2;
+}
+.iw-codex-back-btn {
+  cursor: pointer;
+  padding: 2px 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 179, 91, 0.65);
+  background: rgba(21, 18, 14, 0.72);
+  color: #FFE4A8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.iw-codex-back-btn:hover {
+  background: rgba(242, 179, 91, 0.24);
+  border-color: ${UI_THEME.lanternWarm};
+}
+.iw-codex-weapon-card.is-highlighted {
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.14);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
+.iw-codex-ach-reward-jump {
+  font-size: 10.5px;
+  padding: 1.5px 7px;
+}
+.iw-codex-status-rule {
+  padding: 7px 11px;
+  border-radius: 6px;
+  background: rgba(46, 138, 132, 0.12);
+  border: 1px solid rgba(114, 198, 190, 0.32);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #CDECE6;
+}
+.iw-codex-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.iw-codex-status-card {
+  position: relative;
+  overflow: hidden;
+  padding: 9px 11px 9px 13px;
+  border-radius: 7px;
+  background: rgba(233, 225, 207, 0.05);
+  border: 1px solid rgba(233, 225, 207, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.42;
+}
+.iw-codex-status-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3.5px;
+  background: var(--st-c, ${UI_THEME.lanternWarm});
+  pointer-events: none;
+}
+.iw-codex-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.iw-codex-status-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: ${UI_THEME.xuanPaper};
+}
+.iw-codex-status-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #FCE0A2;
+  background: rgba(242, 179, 91, 0.12);
+  border: 1px solid rgba(242, 179, 91, 0.34);
+  font-variant-numeric: tabular-nums;
+}
+.iw-codex-status-sources {
+  font-size: 10.5px;
+  color: #B8AC97;
+}
+.iw-codex-status-mech {
+  color: #E2D9C6;
+}
+.iw-codex-status-synergy {
+  font-size: 11px;
+  color: #9EE2D6;
+}
 
 /* Tab 3: Sects & Seals */
 .iw-codex-sect-grid {
@@ -316,6 +445,7 @@ export const INKWICK_CODEX_CSS = `
 .iw-codex-wick-card {
   position: relative;
   overflow: hidden;
+  scroll-margin-top: 46px;
   padding: 10px 11px 10px 14px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
@@ -339,6 +469,19 @@ export const INKWICK_CODEX_CSS = `
 .iw-codex-wick-card.is-locked {
   opacity: 0.56;
   border-style: dashed;
+}
+.iw-codex-wick-card.is-highlighted {
+  border-color: ${UI_THEME.lanternWarm};
+  background: rgba(242, 179, 91, 0.14);
+  box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
+.iw-codex-highlight-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #1A1714;
+  background: ${UI_THEME.lanternWarm};
 }
 .iw-codex-search {
   background: #1B1713;
@@ -436,6 +579,7 @@ export const INKWICK_CODEX_CSS = `
 .iw-codex-weapon-card {
   position: relative;
   overflow: hidden;
+  scroll-margin-top: 46px;
   padding: 10px 12px 10px 15px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
@@ -1128,6 +1272,9 @@ export class CodexModalUI {
   private wickPool: WickCodexPoolFilter = 'all';
   private wickSect: WickCodexSectFilter = 'all';
   private wickQuery = '';
+  private highlightedWickId: string | null = null;
+  private highlightedWeaponId: string | null = null;
+  private backNav: { readonly fromTab: CodexTabId; readonly fromLabel: string } | null = null;
   private marketSection: MarketCodexSection = 'all';
   private marketRarity: MarketItemRarityFilter = 'all';
   private marketQuery = '';
@@ -1201,6 +1348,9 @@ export class CodexModalUI {
     if (initialTab) {
       this.activeTab = initialTab;
     }
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = null;
+    this.backNav = null;
     this.isOpenState = true;
     this.backdropEl?.classList.add('is-open');
     this.render();
@@ -1209,6 +1359,9 @@ export class CodexModalUI {
   close(): void {
     if (!this.isOpenState) return;
     this.isOpenState = false;
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = null;
+    this.backNav = null;
     this.backdropEl?.classList.remove('is-open');
     this.callbacks.onClose?.();
   }
@@ -1222,7 +1375,120 @@ export class CodexModalUI {
   }
 
   setTab(tab: CodexTabId): void {
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = null;
+    this.backNav = null;
     this.activeTab = tab;
+    this.render();
+  }
+
+  private getTabLabel(tab: CodexTabId): string {
+    switch (tab) {
+      case 'hands':
+        return '牌型与诀谱 (10)';
+      case 'elements':
+        return '元素与六大融合';
+      case 'sects_seals':
+        return '门派 2/3/5 与蜡封';
+      case 'wicks':
+        return `灯芯图鉴 (${WICKS.length})`;
+      case 'market':
+        return '夜市图鉴 (51)';
+      case 'bosses_arenas':
+        return '首领敌谱与斗场';
+      case 'achievements':
+        return `成就与卷宗 (${ACHIEVEMENTS.length})`;
+    }
+  }
+
+  private prependBackBarIfNeeded(): void {
+    if (!this.bodyEl || !this.backNav) return;
+    const doc = this.bodyEl.ownerDocument;
+    const bar = createEl(doc, 'div', 'iw-codex-back-bar');
+    bar.dataset.backFromTab = this.backNav.fromTab;
+    const backBtn = createEl(
+      doc,
+      'button',
+      'iw-codex-back-btn',
+      `← 返回「${this.backNav.fromLabel}」`,
+    );
+    backBtn.type = 'button';
+    backBtn.dataset.action = 'codex-jump-back';
+    backBtn.addEventListener('click', () => this.goBackFromJump());
+    bar.append(
+      backBtn,
+      createEl(doc, 'span', undefined, '跨页直达定位 · 点此一键返回来源页签'),
+    );
+    this.bodyEl.appendChild(bar);
+  }
+
+  jumpToWickInCodex(
+    wickId: string | null,
+    pool: WickCodexPoolFilter = 'dual',
+    sect: WickCodexSectFilter = 'all',
+  ): void {
+    if (this.activeTab !== 'wicks') {
+      this.backNav = {
+        fromTab: this.activeTab,
+        fromLabel: this.getTabLabel(this.activeTab),
+      };
+    }
+    this.activeTab = 'wicks';
+    this.wickPool = pool;
+    this.wickSect = sect;
+    this.wickQuery = '';
+    this.highlightedWickId = wickId;
+    this.highlightedWeaponId = null;
+    this.render();
+    if (this.bodyEl) {
+      const target = wickId
+        ? (this.bodyEl.querySelector?.(`[data-wick-id="${wickId}"]`) as
+            | HTMLElement
+            | null
+            | undefined)
+        : null;
+      if (target) {
+        target.scrollIntoView?.({ block: 'nearest' });
+      } else {
+        this.bodyEl.scrollTop = 0;
+      }
+    }
+  }
+
+  jumpToWeaponInCodex(weaponId: string): void {
+    if (this.activeTab !== 'market') {
+      this.backNav = {
+        fromTab: this.activeTab,
+        fromLabel: this.getTabLabel(this.activeTab),
+      };
+    }
+    this.activeTab = 'market';
+    this.marketSection = 'weapons';
+    this.marketRarity = 'all';
+    this.marketQuery = '';
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = weaponId;
+    this.render();
+    if (this.bodyEl) {
+      const target = this.bodyEl.querySelector?.(`[data-weapon-id="${weaponId}"]`) as
+        | HTMLElement
+        | null
+        | undefined;
+      if (target) {
+        target.scrollIntoView?.({ block: 'nearest' });
+      } else {
+        this.bodyEl.scrollTop = 0;
+      }
+    }
+  }
+
+  goBackFromJump(): void {
+    if (!this.backNav) return;
+    const prevTab = this.backNav.fromTab;
+    this.backNav = null;
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = null;
+    this.activeTab = prevTab;
     this.render();
   }
 
@@ -1231,6 +1497,7 @@ export class CodexModalUI {
     readonly rarity?: MarketItemRarityFilter;
     readonly query?: string;
   }): void {
+    this.highlightedWeaponId = null;
     if (filter.section !== undefined) this.marketSection = filter.section;
     if (filter.rarity !== undefined) this.marketRarity = filter.rarity;
     if (filter.query !== undefined) this.marketQuery = filter.query;
@@ -1273,6 +1540,8 @@ export class CodexModalUI {
     this.renderTabs();
     this.bodyEl.replaceChildren();
 
+    this.prependBackBarIfNeeded();
+
     switch (this.activeTab) {
       case 'hands':
         this.renderHandsTab();
@@ -1303,22 +1572,22 @@ export class CodexModalUI {
     const doc = this.tabsEl.ownerDocument;
     this.tabsEl.replaceChildren();
 
-    const defs: readonly [CodexTabId, string][] = [
-      ['hands', '牌型与诀谱 (10)'],
-      ['elements', '元素与六大融合'],
-      ['sects_seals', '门派 2/3/5 与蜡封'],
-      ['wicks', `灯芯图鉴 (${WICKS.length})`],
-      ['market', '夜市图鉴 (51)'],
-      ['bosses_arenas', '首领敌谱与斗场'],
-      ['achievements', `成就与卷宗 (${ACHIEVEMENTS.length})`],
+    const tabOrder: readonly CodexTabId[] = [
+      'hands',
+      'elements',
+      'sects_seals',
+      'wicks',
+      'market',
+      'bosses_arenas',
+      'achievements',
     ];
 
-    for (const [id, label] of defs) {
+    for (const id of tabOrder) {
       const btn = createEl(
         doc,
         'button',
         `iw-btn-ghost${this.activeTab === id ? ' is-active' : ''}`,
-        label,
+        this.getTabLabel(id),
       );
       btn.type = 'button';
       btn.addEventListener('click', () => this.setTab(id));
@@ -1493,16 +1762,53 @@ export class CodexModalUI {
       descEl.style.color = '#D2C8B5';
 
       card.append(head, shortEl, descEl);
-      if (f.exclusiveDualWickName) {
-        const link = createEl(doc, 'span', 'iw-tip-pill', `专属并蒂：${f.exclusiveDualWickName}`);
-        link.style.alignSelf = 'flex-start';
-        link.style.borderColor = '#F2B35B';
-        card.appendChild(link);
+      if (f.exclusiveDualWickName && f.exclusiveDualWickId) {
+        const jumpBtn = createEl(
+          doc,
+          'button',
+          'iw-codex-jump-pill',
+          `专属并蒂：${f.exclusiveDualWickName} →`,
+        );
+        jumpBtn.type = 'button';
+        jumpBtn.dataset.jumpWickId = f.exclusiveDualWickId;
+        jumpBtn.title = `跳转至灯芯图鉴高亮查看「${f.exclusiveDualWickName}」完整效果`;
+        const targetId = f.exclusiveDualWickId;
+        jumpBtn.addEventListener('click', () => {
+          this.jumpToWickInCodex(targetId, 'dual');
+        });
+        card.appendChild(jumpBtn);
       }
       fusionGrid.appendChild(card);
     }
 
-    this.bodyEl.append(elGrid, fusionTitle, fusionGrid);
+    const statusTitle = createEl(
+      doc,
+      'h3',
+      'iw-sb-h3',
+      `四大元素战地异常与基石联动（${data.elementalStatuses.length} 项）`,
+    );
+    const statusRule = createEl(doc, 'div', 'iw-codex-status-rule', data.statusCoexistenceRule);
+    const statusGrid = createEl(doc, 'div', 'iw-codex-status-grid');
+    for (const st of data.elementalStatuses) {
+      const stCard = createEl(doc, 'div', 'iw-codex-status-card');
+      stCard.dataset.statusId = st.id;
+      stCard.style.setProperty('--st-c', st.accentColor);
+
+      const stHead = createEl(doc, 'div', 'iw-codex-status-head');
+      stHead.append(
+        createEl(doc, 'span', 'iw-codex-status-name', st.name),
+        createEl(doc, 'span', 'iw-codex-status-tag', st.tag),
+      );
+      stCard.append(
+        stHead,
+        createEl(doc, 'div', 'iw-codex-status-sources', `触发来源：${st.sourcesSummary}`),
+        createEl(doc, 'div', 'iw-codex-status-mech', st.mechanicsSummary),
+        createEl(doc, 'div', 'iw-codex-status-synergy', `联动：${st.synergyTip}`),
+      );
+      statusGrid.appendChild(stCard);
+    }
+
+    this.bodyEl.append(elGrid, fusionTitle, fusionGrid, statusTitle, statusRule, statusGrid);
   }
 
   private renderSectsAndSealsTab(): void {
@@ -1554,13 +1860,29 @@ export class CodexModalUI {
       for (const tier of sect.tiers) {
         const tierRow = createEl(doc, 'div');
         tierRow.style.fontSize = '11px';
+        const tierLabel = createEl(doc, 'strong', undefined, `[${tier.requiredCount}] ${tier.label}：`);
+        tierLabel.style.color = '#F2B35B';
         tierRow.append(
-          createEl(doc, 'strong', undefined, `[${tier.requiredCount}] ${tier.label}：`),
+          tierLabel,
           createEl(doc, 'span', undefined, tier.description),
         );
-        (tierRow.firstChild as HTMLElement).style.color = '#F2B35B';
         card.appendChild(tierRow);
       }
+
+      const sectWickCount = getSectWickCount(sect.id);
+      const sectJumpBtn = createEl(
+        doc,
+        'button',
+        'iw-codex-jump-pill',
+        `查看${sect.name}灯芯 (${sectWickCount}) →`,
+      );
+      sectJumpBtn.type = 'button';
+      sectJumpBtn.dataset.jumpSect = sect.id;
+      sectJumpBtn.title = `跳转至灯芯图鉴筛选全部「${sect.name}」相关灯芯`;
+      sectJumpBtn.addEventListener('click', () => {
+        this.jumpToWickInCodex(null, 'all', sect.id);
+      });
+      card.appendChild(sectJumpBtn);
 
       sectGrid.appendChild(card);
     }
@@ -1625,6 +1947,7 @@ export class CodexModalUI {
       btn.type = 'button';
       btn.dataset.wickPool = poolId;
       btn.addEventListener('click', () => {
+        this.highlightedWickId = null;
         this.wickPool = poolId;
         this.renderWicksTabInPlace();
       });
@@ -1648,6 +1971,7 @@ export class CodexModalUI {
       );
       btn.type = 'button';
       btn.addEventListener('click', () => {
+        this.highlightedWickId = null;
         this.wickSect = sId;
         this.renderWicksTabInPlace();
       });
@@ -1665,6 +1989,7 @@ export class CodexModalUI {
 
     const wickGrid = createEl(doc, 'div', 'iw-codex-wick-grid');
     search.addEventListener('input', () => {
+      this.highlightedWickId = null;
       this.wickQuery = search.value;
       this.populateWickGrid(wickGrid);
     });
@@ -1678,6 +2003,7 @@ export class CodexModalUI {
   private renderWicksTabInPlace(): void {
     if (!this.bodyEl) return;
     this.bodyEl.replaceChildren();
+    this.prependBackBarIfNeeded();
     this.renderWicksTab();
   }
 
@@ -1701,7 +2027,13 @@ export class CodexModalUI {
       const color = getSectColor(wick.sect);
       const secColor = wick.secondarySect ? getSectColor(wick.secondarySect) : undefined;
 
-      const card = createEl(doc, 'div', `iw-codex-wick-card${item.unlocked ? '' : ' is-locked'}`);
+      const isHighlighted = this.highlightedWickId === wick.id;
+      const card = createEl(
+        doc,
+        'div',
+        `iw-codex-wick-card${item.unlocked ? '' : ' is-locked'}${isHighlighted ? ' is-highlighted' : ''}`,
+      );
+      card.dataset.wickId = wick.id;
       card.style.setProperty('--w-c', color);
 
       const head = createEl(doc, 'div', 'iw-codex-hand-top');
@@ -1715,6 +2047,9 @@ export class CodexModalUI {
       );
       if (wick.secondarySect) {
         left.appendChild(createIconSpan(doc, renderDualLotusSvg(wick.sect, wick.secondarySect, 15)));
+      }
+      if (isHighlighted) {
+        left.appendChild(createEl(doc, 'span', 'iw-codex-highlight-pill', '✦ 刚跳转'));
       }
       head.append(left, createEl(doc, 'span', 'iw-tip-pill', `${wick.price} 墨`));
 
@@ -1799,6 +2134,7 @@ export class CodexModalUI {
       btn.type = 'button';
       btn.dataset.marketSection = secId;
       btn.addEventListener('click', () => {
+        this.highlightedWeaponId = null;
         this.marketSection = secId;
         this.renderMarketTabInPlace();
       });
@@ -1841,6 +2177,7 @@ export class CodexModalUI {
         btn.type = 'button';
         btn.dataset.marketRarity = rarityId;
         btn.addEventListener('click', () => {
+          this.highlightedWeaponId = null;
           this.marketRarity = rarityId;
           this.renderMarketTabInPlace();
         });
@@ -1860,6 +2197,7 @@ export class CodexModalUI {
 
     const marketResultsEl = createEl(doc, 'div', 'iw-codex-market-results');
     search.addEventListener('input', () => {
+      this.highlightedWeaponId = null;
       this.marketQuery = search.value;
       this.populateMarketResults(marketResultsEl, countBadgeEl);
     });
@@ -1871,6 +2209,7 @@ export class CodexModalUI {
   private renderMarketTabInPlace(): void {
     if (!this.bodyEl) return;
     this.bodyEl.replaceChildren();
+    this.prependBackBarIfNeeded();
     this.renderMarketTab();
   }
 
@@ -1974,7 +2313,13 @@ export class CodexModalUI {
       const grid = createEl(doc, 'div', 'iw-codex-weapon-grid');
       for (const entry of codex.weapons) {
         const { spec } = entry;
-        const card = createEl(doc, 'div', 'iw-codex-weapon-card');
+        const isHighlighted = this.highlightedWeaponId === spec.id;
+        const card = createEl(
+          doc,
+          'div',
+          `iw-codex-weapon-card${isHighlighted ? ' is-highlighted' : ''}`,
+        );
+        card.dataset.weaponId = spec.id;
 
         const head = createEl(doc, 'div', 'iw-codex-hand-top');
         const left = createEl(doc, 'div');
@@ -1985,6 +2330,9 @@ export class CodexModalUI {
           createEl(doc, 'strong', 'iw-codex-market-name', spec.name),
           createEl(doc, 'span', 'iw-tip-pill iw-codex-synergy-pill', spec.roleTag),
         );
+        if (isHighlighted) {
+          left.appendChild(createEl(doc, 'span', 'iw-codex-highlight-pill', '✦ 刚跳转'));
+        }
         head.append(
           left,
           createEl(doc, 'span', 'iw-tip-pill iw-codex-price-pill', `T1 起 ${spec.basePrice} 墨`),
@@ -2331,11 +2679,48 @@ export class CodexModalUI {
 
       const rewardsRow = createEl(doc, 'div', 'iw-tip-tags');
       for (const reward of entry.rewards) {
-        const rPill = createEl(doc, 'span', 'iw-tip-pill iw-codex-ach-reward-pill', reward.label);
-        if (reward.detailTitle) {
-          rPill.title = reward.detailTitle;
+        if (reward.kind === 'wick' && (reward.targetId || reward.targetPool)) {
+          const jumpBtn = createEl(
+            doc,
+            'button',
+            'iw-codex-jump-pill iw-codex-ach-reward-jump',
+            `${reward.label} →`,
+          );
+          jumpBtn.type = 'button';
+          if (reward.targetId) {
+            jumpBtn.dataset.jumpWickId = reward.targetId;
+          } else if (reward.targetPool) {
+            jumpBtn.dataset.jumpWickPool = reward.targetPool;
+          }
+          jumpBtn.title = reward.detailTitle
+            ? `${reward.detailTitle}（点击直达灯芯图鉴）`
+            : '点击直达灯芯图鉴查看详情';
+          jumpBtn.addEventListener('click', () => {
+            this.jumpToWickInCodex(reward.targetId ?? null, reward.targetPool ?? 'all', 'all');
+          });
+          rewardsRow.appendChild(jumpBtn);
+        } else if (reward.kind === 'weapon' && reward.targetId) {
+          const weaponTargetId = reward.targetId;
+          const jumpBtn = createEl(
+            doc,
+            'button',
+            'iw-codex-jump-pill iw-codex-ach-reward-jump',
+            `${reward.label} →`,
+          );
+          jumpBtn.type = 'button';
+          jumpBtn.dataset.jumpWeaponId = weaponTargetId;
+          jumpBtn.title = '点击直达夜市兵刃图鉴高亮查看 T1–T4 曲线';
+          jumpBtn.addEventListener('click', () => {
+            this.jumpToWeaponInCodex(weaponTargetId);
+          });
+          rewardsRow.appendChild(jumpBtn);
+        } else {
+          const rPill = createEl(doc, 'span', 'iw-tip-pill iw-codex-ach-reward-pill', reward.label);
+          if (reward.detailTitle) {
+            rPill.title = reward.detailTitle;
+          }
+          rewardsRow.appendChild(rPill);
         }
-        rewardsRow.appendChild(rPill);
       }
       card.appendChild(rewardsRow);
 
@@ -2687,6 +3072,9 @@ export class CodexModalUI {
     this.backdropEl = null;
     this.tabsEl = null;
     this.bodyEl = null;
+    this.highlightedWickId = null;
+    this.highlightedWeaponId = null;
+    this.backNav = null;
     this.enemyRoleFilter = 'all';
     this.isOpenState = false;
   }
