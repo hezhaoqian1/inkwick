@@ -3806,6 +3806,14 @@ const INKWICK_UI_CSS = `
   text-overflow: ellipsis;
   min-width: 0;
 }
+.iw-deck-rank-status.is-shelf-spotlight {
+  color: #C7EFE8;
+  font-weight: 800;
+}
+.iw-deck-rank-status.is-shelf-warn {
+  color: #FFE2A8;
+  text-shadow: 0 0 6px rgba(242, 179, 91, 0.35);
+}
 .iw-deck-sort-toggle {
   display: inline-flex;
   align-items: center;
@@ -3886,6 +3894,15 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.28);
   color: #FFF6DC;
   box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
+.iw-deck-filter-pill.is-pinned.is-suspended,
+.iw-deck-rank-pill.is-pinned.is-suspended {
+  border-style: dashed;
+  border-color: rgba(242, 179, 91, 0.52);
+  background: rgba(242, 179, 91, 0.1);
+  color: #D7C8AA;
+  box-shadow: none;
+  opacity: 0.72;
 }
 .iw-deck-rank-num {
   font-size: 10px;

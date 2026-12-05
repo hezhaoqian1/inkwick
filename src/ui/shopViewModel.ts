@@ -14,6 +14,7 @@ import {
   SHOP_WEAPON_SPECS_BY_ID,
   WALKERS_BY_ID,
   WAX_SEALS,
+  WAX_SEAL_ORDER,
   WICKS_BY_ID,
   applyStatModifiers,
   deriveWickSynergyTag,
@@ -7583,4 +7584,524 @@ export function formatShopDeckFilterStatus(options: {
     return `聚焦 ${label}（${countText} · 再点取消）`;
   }
   return isMultiDim ? `聚焦 ${label}（${countText}）` : `已聚焦 ${label}（${countText}）`;
+}
+
+export interface ShopShelfDeckSpotlight {
+  readonly itemName: string;
+  readonly category: 'wick' | 'card_pack';
+  readonly matchedCardIds: readonly string[];
+  readonly matchedCount: number;
+  readonly totalCards: number;
+  readonly targetLabel: string;
+  readonly statusText: string;
+  readonly tooltipText: string;
+  readonly tone: 'synergy' | 'warn';
+}
+
+function isPositiveWickCardRule(rule: WickScoringRule): boolean {
+  return (
+    (rule.addChips ?? 0) > 0 ||
+    (rule.addMult ?? 0) > 0 ||
+    (rule.mulMult ?? 1) > 1 ||
+    (rule.retriggerCard ?? 0) > 0 ||
+    (rule.extraCasts ?? 0) > 0 ||
+    rule.spellModifier !== undefined ||
+    rule.dynamic !== undefined
+  );
+}
+
+function formatCompactRankSetLabel(ranks: readonly number[]): string {
+  const sorted = [...new Set(ranks)].filter((r) => r >= 1 && r <= 10).sort((a, b) => a - b);
+  if (sorted.length === 0) return '特定点';
+  if (sorted.length === 1) return `${sorted[0]}点`;
+  const isContiguous = sorted.every((r, idx) => idx === 0 || r === sorted[idx - 1]! + 1);
+  if (isContiguous && sorted.length >= 3) {
+    return `${sorted[0]}–${sorted[sorted.length - 1]}点`;
+  }
+  return `${sorted.join('/')}点`;
+}
+
+function resolveDominantElementsForCardPack(
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): readonly ElementType[] {
+  const equippedCounts = countEquippedSects(player.wicks, wickCatalog);
+  let maxWickElCount = 0;
+  for (let i = 0; i < ELEMENTS.length; i++) {
+    const el = ELEMENTS[i]!;
+    if (equippedCounts[el] > maxWickElCount) {
+      maxWickElCount = equippedCounts[el];
+    }
+  }
+  if (maxWickElCount <= 0) {
+    return [];
+  }
+  return ELEMENTS.filter((el) => equippedCounts[el] === maxWickElCount);
+}
+
+/**
+ * 计算「夜市左栏货架 ↔ 中栏牌库实时悬停联动聚光」视图模型（100% 单源推导，零英文枚举）：
+ * - 已售罄或非灯芯 / 符牌包返回 null；
+ * - 灯芯按 特定蜡封强前置 → 双元素并蒂 → 单元素门派 → 杂家明确单源牌面条件 优先级聚光，
+ *   对强前置蜡封灯芯在牌库 0 命中时切入 `tone: 'warn'` 提示先封蜡防买废；
+ * - 符牌包按 `CARD_PACK_CATALOG` 真实 `packKind` / `guaranteedSeal` 聚光对应牌库结构，常规随机包返回 null。
+ */
+export function computeShopShelfDeckSpotlight(
+  item: ShopShelfItem,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): ShopShelfDeckSpotlight | null {
+  if (item.sold) return null;
+  if (item.category !== 'wick' && item.category !== 'card_pack') return null;
+
+  const deck = player.deck;
+  const totalCards = deck.length;
+
+  if (item.category === 'wick') {
+    const wickDef = wickCatalog[item.wickId];
+    const rules = wickDef?.scoringRules ?? [];
+    const positiveRules = rules.filter(isPositiveWickCardRule);
+    const hasIndependentRuleModifier =
+      wickDef?.ruleModifiers !== undefined && Object.keys(wickDef.ruleModifiers).length > 0;
+
+    // 1. 显式依赖特定蜡封（或任意蜡封）的灯芯规则（如烙印→朱砂、青瓷脆→琉璃）
+    const sealRuleSet = new Set<ActiveWaxSeal>();
+    let sealRuleCount = 0;
+    let anySealRuleCount = 0;
+    for (let i = 0; i < positiveRules.length; i++) {
+      const cond = positiveRules[i]!.condition;
+      if (cond?.cardSeals && cond.cardSeals.length > 0) {
+        sealRuleCount += 1;
+        for (let s = 0; s < cond.cardSeals.length; s++) {
+          sealRuleSet.add(cond.cardSeals[s]!);
+        }
+      } else if (cond?.cardHasSeal === true) {
+        anySealRuleCount += 1;
+      }
+    }
+
+    if (sealRuleSet.size > 0) {
+      const orderedSeals = WAX_SEAL_ORDER.filter((s) => sealRuleSet.has(s));
+      const matchedCardIds = deck
+        .filter((card) => card.seal !== 'none' && sealRuleSet.has(card.seal))
+        .map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const sealName = orderedSeals.map((s) => WAX_SEALS[s].name).join('/');
+      const isStrictSealPrerequisite =
+        positiveRules.length > 0 &&
+        sealRuleCount === positiveRules.length &&
+        !hasIndependentRuleModifier;
+      const isWarn = matchedCount === 0 && isStrictSealPrerequisite;
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${sealName}蜡封牌`,
+        statusText: isWarn
+          ? `⚠ ${item.name}：0/${totalCards}张${sealName}（需封蜡）`
+          : `货架·${item.name}：${matchedCount}/${totalCards}张${sealName}`,
+        tooltipText: isWarn
+          ? `注意：当前牌库尚无「${sealName}」蜡封牌（0/${totalCards} 张），购入「${item.name}」后暂时无法触发，需先在中栏为符牌施加「${sealName}」蜡封`
+          : matchedCount > 0
+            ? `货架「${item.name}」依赖「${sealName}」蜡封牌：当前牌库已命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`
+            : `货架「${item.name}」可与「${sealName}」蜡封牌联动：当前牌库尚无「${sealName}」蜡封牌（0/${totalCards} 张）`,
+        tone: isWarn ? 'warn' : 'synergy',
+      };
+    }
+
+    if (anySealRuleCount > 0) {
+      const matchedCardIds = deck.filter((card) => card.seal !== 'none').map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const isStrictSealPrerequisite =
+        positiveRules.length > 0 &&
+        anySealRuleCount === positiveRules.length &&
+        !hasIndependentRuleModifier;
+      const isWarn = matchedCount === 0 && isStrictSealPrerequisite;
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: '蜡封符牌',
+        statusText: isWarn
+          ? `⚠ ${item.name}：0/${totalCards}张蜡封（需封蜡）`
+          : `货架·${item.name}：${matchedCount}/${totalCards}张蜡封`,
+        tooltipText: isWarn
+          ? `注意：当前牌库尚无蜡封符牌（0/${totalCards} 张），购入「${item.name}」后需先在中栏为符牌施蜡才能触发`
+          : `货架「${item.name}」依赖蜡封符牌：当前牌库已命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`,
+        tone: isWarn ? 'warn' : 'synergy',
+      };
+    }
+
+    // 2. 双元素并蒂灯芯（主门与副门均为元素门派）
+    const primarySect = item.sect;
+    const rawSecondary = item.secondarySect ?? wickDef?.secondarySect;
+    const secondarySect =
+      rawSecondary !== undefined && rawSecondary !== primarySect ? rawSecondary : undefined;
+
+    if (isElementSect(primarySect) && isElementSect(secondarySect)) {
+      let c1 = 0;
+      let c2 = 0;
+      const matchedCardIds: string[] = [];
+      for (let i = 0; i < deck.length; i++) {
+        const card = deck[i]!;
+        if (card.element === primarySect) {
+          c1 += 1;
+          matchedCardIds.push(card.id);
+        } else if (card.element === secondarySect) {
+          c2 += 1;
+          matchedCardIds.push(card.id);
+        }
+      }
+      const matchedCount = matchedCardIds.length;
+      const el1 = ELEMENT_META[primarySect].name;
+      const el2 = ELEMENT_META[secondarySect].name;
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${el1}/${el2}双系符牌`,
+        statusText: `货架·${item.name}：${el1}/${el2}共${matchedCount}/${totalCards}张`,
+        tooltipText: `并蒂双门「${item.name}」联动${el1}与${el2}符牌：当前牌库含${el1} ${c1} 张、${el2} ${c2} 张（共 ${matchedCount}/${totalCards} 张），中栏已聚光全部双系符牌`,
+        tone: 'synergy',
+      };
+    }
+
+    // 3. 显式单源牌面点数/奇偶条件优先于单元素门派兜底（如影门「暗针」定向增益 1–3 点、杂家「逆纸」定向增益奇数点）
+    const paritySet = new Set<'odd' | 'even'>();
+    const rankSet = new Set<number>();
+    const cardElSet = new Set<ElementType>();
+    for (let i = 0; i < positiveRules.length; i++) {
+      const cond = positiveRules[i]!.condition;
+      if (!cond) continue;
+      if (cond.cardParity) {
+        paritySet.add(cond.cardParity);
+      }
+      if (cond.cardRanks && cond.cardRanks.length > 0) {
+        for (let r = 0; r < cond.cardRanks.length; r++) {
+          rankSet.add(cond.cardRanks[r]!);
+        }
+      }
+      if (cond.cardElements && cond.cardElements.length > 0) {
+        for (let e = 0; e < cond.cardElements.length; e++) {
+          cardElSet.add(cond.cardElements[e]!);
+        }
+      }
+    }
+
+    if (rankSet.size > 0 && rankSet.size < 10) {
+      const targetRanks = [...rankSet].sort((a, b) => a - b);
+      const matchedCardIds = deck.filter((card) => rankSet.has(card.rank)).map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const rankLabel = formatCompactRankSetLabel(targetRanks);
+      const isWarn = matchedCount === 0;
+      const sectPrefix = isElementSect(primarySect) ? `属${SECTS[primarySect].name}且` : '';
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${rankLabel}符牌`,
+        statusText: isWarn
+          ? `⚠ ${item.name}：0/${totalCards}张${rankLabel}`
+          : `货架·${item.name}：${matchedCount}/${totalCards}张${rankLabel}`,
+        tooltipText: isWarn
+          ? `注意：「${item.name}」${sectPrefix}定向增益 ${rankLabel}成牌，当前牌库尚无 ${rankLabel}符牌（0/${totalCards} 张），购入后暂时无法触发`
+          : `货架「${item.name}」${sectPrefix}定向增益 ${rankLabel}成牌：当前牌库命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`,
+        tone: isWarn ? 'warn' : 'synergy',
+      };
+    }
+
+    if (paritySet.size === 1) {
+      const parity = paritySet.has('odd') ? 'odd' : 'even';
+      const matchedCardIds = deck
+        .filter((card) => (parity === 'odd' ? card.rank % 2 === 1 : card.rank % 2 === 0))
+        .map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const parityShort = parity === 'odd' ? '奇数' : '偶数';
+      const parityRanksText = parity === 'odd' ? '1/3/5/7/9' : '2/4/6/8/10';
+      const isWarn = matchedCount === 0;
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${parityShort}点牌`,
+        statusText: isWarn
+          ? `⚠ ${item.name}：0/${totalCards}张${parityShort}牌`
+          : `货架·${item.name}：${matchedCount}/${totalCards}张${parityShort}牌`,
+        tooltipText: isWarn
+          ? `注意：当前牌库尚无${parityShort}点（${parityRanksText}）符牌（0/${totalCards} 张），购入「${item.name}」后暂时难以受益`
+          : `货架「${item.name}」增益${parityShort}点（${parityRanksText}）成牌：当前牌库含 ${matchedCount}/${totalCards} 张${parityShort}牌，中栏已聚光对应符牌`,
+        tone: isWarn ? 'warn' : 'synergy',
+      };
+    }
+
+    // 4. 单元素门派灯芯兜底
+    if (isElementSect(primarySect)) {
+      const matchedCardIds = deck
+        .filter((card) => card.element === primarySect)
+        .map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const elName = ELEMENT_META[primarySect].name;
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${elName}系符牌`,
+        statusText: `货架·${item.name}：${matchedCount}/${totalCards}张${elName}牌`,
+        tooltipText: `货架「${item.name}」属${SECTS[primarySect].name}：当前牌库含 ${matchedCount}/${totalCards} 张${elName}牌，中栏已聚光对应符牌`,
+        tone: 'synergy',
+      };
+    }
+
+    // 5. 杂家灯芯若含显式元素子集条件则聚光，纯通用规则返回 null
+    if (cardElSet.size > 0 && cardElSet.size < ELEMENTS.length) {
+      const orderedEls = ELEMENTS.filter((el) => cardElSet.has(el));
+      const matchedCardIds = deck.filter((card) => cardElSet.has(card.element)).map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const elLabel = orderedEls.map((el) => ELEMENT_META[el].name).join('/');
+
+      return {
+        itemName: item.name,
+        category: 'wick',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${elLabel}系符牌`,
+        statusText: `货架·${item.name}：${matchedCount}/${totalCards}张${elLabel}牌`,
+        tooltipText: `货架「${item.name}」定向增益${elLabel}符牌：当前牌库命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`,
+        tone: 'synergy',
+      };
+    }
+
+    return null;
+  }
+
+  // 符牌包（card_pack）：严格依据 CARD_PACK_CATALOG 真实 packKind 与 guaranteedSeal 推导
+  const packDef = item.packId ? CARD_PACKS_BY_ID[item.packId] : undefined;
+  const packKind = item.packKind ?? packDef?.kind ?? 'standard';
+  const guaranteedSeal = Boolean(
+    item.guaranteedSeal ||
+      packDef?.guaranteedSeal ||
+      packKind === 'wax_sealed' ||
+      packKind === 'imperial_treasury',
+  );
+
+  if (guaranteedSeal) {
+    const matchedCardIds = deck.filter((card) => card.seal !== 'none').map((card) => card.id);
+    const matchedCount = matchedCardIds.length;
+
+    return {
+      itemName: item.name,
+      category: 'card_pack',
+      matchedCardIds,
+      matchedCount,
+      totalCards,
+      targetLabel: '已有蜡封牌',
+      statusText: `货架·${item.name}：已有${matchedCount}/${totalCards}张蜡封`,
+      tooltipText: `「${item.name}」必出带蜡封符牌（${item.offerCount} 选 ${item.pickCount}）：当前牌库已有 ${matchedCount}/${totalCards} 张蜡封牌，中栏已聚光全部已有蜡封牌`,
+      tone: 'synergy',
+    };
+  }
+
+  if (packKind === 'element_focused') {
+    const dominantEls = resolveDominantElementsForCardPack(player, wickCatalog);
+    if (dominantEls.length === 0) {
+      // 无非杂家灯芯时 shopEngine 随机择一元素，避免给出虚假确定聚光
+      return null;
+    }
+    if (dominantEls.length === 1) {
+      const dominantEl = dominantEls[0]!;
+      const elName = ELEMENT_META[dominantEl].name;
+      const matchedCardIds = deck
+        .filter((card) => card.element === dominantEl)
+        .map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+
+      return {
+        itemName: item.name,
+        category: 'card_pack',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${elName}系符牌`,
+        statusText: `货架·${item.name}：已有${matchedCount}/${totalCards}张${elName}牌`,
+        tooltipText: `「${item.name}」定向补强当前主元素符牌：当前牌库已有 ${matchedCount}/${totalCards} 张${elName}牌，开包可 ${item.offerCount} 选 ${item.pickCount} 提升同元素浓度`,
+        tone: 'synergy',
+      };
+    }
+
+    const elSet = new Set<ElementType>(dominantEls);
+    const elLabels = dominantEls.map((el) => ELEMENT_META[el].name).join('/');
+    const matchedCardIds = deck.filter((card) => elSet.has(card.element)).map((card) => card.id);
+    const matchedCount = matchedCardIds.length;
+
+    return {
+      itemName: item.name,
+      category: 'card_pack',
+      matchedCardIds,
+      matchedCount,
+      totalCards,
+      targetLabel: `${elLabels}并列候选牌`,
+      statusText: `货架·${item.name}：${elLabels}择一(${matchedCount}张)`,
+      tooltipText: `「${item.name}」在当前并列最多的元素门派（${elLabels}）中随机择一定向出牌：牌库相关符牌共 ${matchedCount}/${totalCards} 张`,
+      tone: 'synergy',
+    };
+  }
+
+  if (packKind === 'straight_scroll' || packKind === 'heavy_rank') {
+    const rankCounts: Record<number, number> = {
+      1: 0,
+      2: 0,
+      3: 0,
+      4: 0,
+      5: 0,
+      6: 0,
+      7: 0,
+      8: 0,
+      9: 0,
+      10: 0,
+    };
+    for (let i = 0; i < deck.length; i++) {
+      const r = deck[i]!.rank;
+      if (r >= 1 && r <= 10) {
+        rankCounts[r] = (rankCounts[r] ?? 0) + 1;
+      }
+    }
+    const activeMaxRank = totalCards > 0 && rankCounts[9] === 0 && rankCounts[10] === 0 ? 8 : 10;
+    let minActiveCount = Number.POSITIVE_INFINITY;
+    let maxActiveCount = 0;
+    for (let r = 1; r <= activeMaxRank; r++) {
+      const c = rankCounts[r] ?? 0;
+      if (c < minActiveCount) minActiveCount = c;
+      if (c > maxActiveCount) maxActiveCount = c;
+    }
+
+    if (packKind === 'straight_scroll') {
+      if (totalCards > 0 && minActiveCount < maxActiveCount) {
+        const scarceRanks: number[] = [];
+        for (let r = 1; r <= activeMaxRank; r++) {
+          const c = rankCounts[r] ?? 0;
+          if (c <= 2 && c < maxActiveCount) {
+            scarceRanks.push(r);
+          }
+        }
+        if (scarceRanks.length === 0) {
+          for (let r = 1; r <= activeMaxRank; r++) {
+            if ((rankCounts[r] ?? 0) === minActiveCount) {
+              scarceRanks.push(r);
+            }
+          }
+        }
+        const scarceSet = new Set(scarceRanks);
+        const matchedCardIds = deck
+          .filter((card) => scarceSet.has(card.rank))
+          .map((card) => card.id);
+        const matchedCount = matchedCardIds.length;
+        const scarceLabel = formatCompactRankSetLabel(scarceRanks);
+
+        return {
+          itemName: item.name,
+          category: 'card_pack',
+          matchedCardIds,
+          matchedCount,
+          totalCards,
+          targetLabel: '稀缺点数牌',
+          statusText:
+            matchedCount === 0
+              ? `货架·${item.name}：缺口0/${totalCards}张`
+              : `货架·${item.name}：稀缺点${matchedCount}/${totalCards}张`,
+          tooltipText: `「${item.name}」出连续点数补顺子缺口：当前 ${scarceLabel} 偏薄（命中 ${matchedCount}/${totalCards} 张），中栏已聚光对应薄弱点数牌`,
+          tone: 'synergy',
+        };
+      }
+
+      const highMinRank = activeMaxRank === 8 ? 6 : 8;
+      const matchedCardIds = deck
+        .filter((card) => card.rank >= highMinRank && card.rank <= activeMaxRank)
+        .map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const rangeLabel = `${highMinRank}–${activeMaxRank}点`;
+
+      return {
+        itemName: item.name,
+        category: 'card_pack',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: `${rangeLabel}符牌`,
+        statusText: `货架·${item.name}：${rangeLabel}${matchedCount}/${totalCards}张`,
+        tooltipText: `「${item.name}」出连续点数补强顺子：当前各点数分布均衡，中栏已聚光 ${rangeLabel} 高连段符牌（${matchedCount}/${totalCards} 张）`,
+        tone: 'synergy',
+      };
+    }
+
+    // heavy_rank（重影叠点包）：有明确高峰叠点时聚光高频点，分布均匀时聚光 8–10 点高点牌（短卷 6–8 点）
+    const peakRanks: number[] = [];
+    if (totalCards > 0 && maxActiveCount > minActiveCount) {
+      for (let r = activeMaxRank; r >= 1; r--) {
+        if ((rankCounts[r] ?? 0) === maxActiveCount) {
+          peakRanks.push(r);
+        }
+      }
+    }
+    if (peakRanks.length >= 1 && peakRanks.length <= 3) {
+      const peakSet = new Set(peakRanks);
+      const matchedCardIds = deck.filter((card) => peakSet.has(card.rank)).map((card) => card.id);
+      const matchedCount = matchedCardIds.length;
+      const peakLabel = formatCompactRankSetLabel(peakRanks);
+
+      return {
+        itemName: item.name,
+        category: 'card_pack',
+        matchedCardIds,
+        matchedCount,
+        totalCards,
+        targetLabel: '高频叠点牌',
+        statusText:
+          peakRanks.length === 1
+            ? `货架·${item.name}：主点${peakRanks[0]}共${matchedCount}/${totalCards}张`
+            : `货架·${item.name}：叠点${matchedCount}/${totalCards}张`,
+        tooltipText: `「${item.name}」围绕当前高频点数出 3 张同点牌直推三条/葫芦：当前最高叠点为 ${peakLabel}（共 ${matchedCount}/${totalCards} 张），中栏已聚光对应符牌`,
+        tone: 'synergy',
+      };
+    }
+
+    const highMinRank = activeMaxRank === 8 ? 6 : 8;
+    const matchedCardIds = deck
+      .filter((card) => card.rank >= highMinRank && card.rank <= activeMaxRank)
+      .map((card) => card.id);
+    const matchedCount = matchedCardIds.length;
+    const rangeLabel = `${highMinRank}–${activeMaxRank}点`;
+
+    return {
+      itemName: item.name,
+      category: 'card_pack',
+      matchedCardIds,
+      matchedCount,
+      totalCards,
+      targetLabel: '高点符牌',
+      statusText: `货架·${item.name}：高点${matchedCount}/${totalCards}张`,
+      tooltipText: `「${item.name}」出同点数符牌推三条/葫芦：当前各点数分布均衡，中栏已聚光 ${rangeLabel} 高点符牌（${matchedCount}/${totalCards} 张）`,
+      tone: 'synergy',
+    };
+  }
+
+  return null;
 }

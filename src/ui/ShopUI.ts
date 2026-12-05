@@ -44,6 +44,7 @@ import {
   buildShopShelfViewModels,
   computeFirstShopGuidance,
   computeShopDeckCraftGuidance,
+  computeShopShelfDeckSpotlight,
   computeWeaponSellRefund,
   computeWickSellRefund,
   estimateBossEveReadiness,
@@ -76,6 +77,7 @@ import {
   type ShopDeckSealFilter,
   type ShopDeckSortMode,
   type ShopEconomyDeltaInput,
+  type ShopShelfDeckSpotlight,
   type StatPreviewDelta,
   type WickOrderGainEstimate,
   type WickOrderOptimization,
@@ -222,10 +224,12 @@ export class ShopUI {
   private pinnedElementFilter: ElementType | null = null;
   private hoveredSealFilter: ShopDeckSealFilter | null = null;
   private pinnedSealFilter: ShopDeckSealFilter | null = null;
+  private hoveredShelfDeckSpotlight: ShopShelfDeckSpotlight | null = null;
   private deckRankSummaryHint = '';
   private deckRankStatusEl: HTMLSpanElement | null = null;
   private deckFilterClearBtnEl: HTMLButtonElement | null = null;
   private deckCardEls: {
+    readonly id: string;
     readonly el: HTMLDivElement;
     readonly element: ElementType;
     readonly seal: ShopDeckSealFilter;
@@ -389,6 +393,7 @@ export class ShopUI {
     this.hoveredRankFilter = null;
     this.hoveredElementFilter = null;
     this.hoveredSealFilter = null;
+    this.hoveredShelfDeckSpotlight = null;
 
     if (prevNight !== null && prevNight !== state.night) {
       this.recentlyUpgradedManuals.clear();
@@ -976,53 +981,77 @@ export class ShopUI {
             ? 'rank'
             : null;
 
+    const spotlight =
+      canInteract && hoveredDimension === null ? this.hoveredShelfDeckSpotlight : null;
     const filterActive = hasActiveShopDeckFilter(effective);
     const hasPinned = hasActiveShopDeckFilter(pinned);
 
-    let matchedCount = 0;
-    for (let i = 0; i < this.deckCardEls.length; i++) {
-      const entry = this.deckCardEls[i]!;
-      const matched = filterActive && matchesShopDeckCardFilter(entry, effective);
-      if (matched) matchedCount += 1;
-      entry.el.classList.toggle('is-rank-match', matched);
-      entry.el.classList.toggle('is-rank-dimmed', filterActive && !matched);
-    }
+    if (spotlight !== null) {
+      const matchedIdSet = new Set(spotlight.matchedCardIds);
+      for (let i = 0; i < this.deckCardEls.length; i++) {
+        const entry = this.deckCardEls[i]!;
+        const matched = matchedIdSet.has(entry.id);
+        entry.el.classList.toggle('is-rank-match', matched);
+        entry.el.classList.toggle('is-rank-dimmed', !matched);
+      }
 
-    if (this.deckRankStatusEl) {
-      const statusText = formatShopDeckFilterStatus({
-        effective,
-        pinned,
-        hoveredDimension,
-        matchedCount,
-        totalCards: this.deckCardEls.length,
-        rankSummaryHint: this.deckRankSummaryHint,
-      });
-      this.deckRankStatusEl.textContent = statusText;
-      this.deckRankStatusEl.title = statusText;
+      if (this.deckRankStatusEl) {
+        this.deckRankStatusEl.textContent = spotlight.statusText;
+        this.deckRankStatusEl.title = spotlight.tooltipText;
+        this.deckRankStatusEl.classList.add('is-shelf-spotlight');
+        this.deckRankStatusEl.classList.toggle('is-shelf-warn', spotlight.tone === 'warn');
+      }
+    } else {
+      let matchedCount = 0;
+      for (let i = 0; i < this.deckCardEls.length; i++) {
+        const entry = this.deckCardEls[i]!;
+        const matched = filterActive && matchesShopDeckCardFilter(entry, effective);
+        if (matched) matchedCount += 1;
+        entry.el.classList.toggle('is-rank-match', matched);
+        entry.el.classList.toggle('is-rank-dimmed', filterActive && !matched);
+      }
+
+      if (this.deckRankStatusEl) {
+        const statusText = formatShopDeckFilterStatus({
+          effective,
+          pinned,
+          hoveredDimension,
+          matchedCount,
+          totalCards: this.deckCardEls.length,
+          rankSummaryHint: this.deckRankSummaryHint,
+        });
+        this.deckRankStatusEl.textContent = statusText;
+        this.deckRankStatusEl.title = statusText;
+        this.deckRankStatusEl.classList.remove('is-shelf-spotlight', 'is-shelf-warn');
+      }
     }
 
     if (this.deckFilterClearBtnEl) {
       this.deckFilterClearBtnEl.style.display = hasPinned && canInteract ? 'inline-flex' : 'none';
     }
 
+    const isSpotlightTakeover = spotlight !== null;
     for (const [rank, pill] of this.deckRankPillEls.entries()) {
       const isPinned = canInteract && this.pinnedRankFilter === rank;
-      pill.classList.toggle('is-active', effective.rank === rank);
+      pill.classList.toggle('is-active', !isSpotlightTakeover && effective.rank === rank);
       pill.classList.toggle('is-pinned', isPinned);
+      pill.classList.toggle('is-suspended', isPinned && isSpotlightTakeover);
       pill.setAttribute?.('aria-pressed', String(isPinned));
     }
 
     for (const [elId, pill] of this.deckElementPillEls.entries()) {
       const isPinned = canInteract && this.pinnedElementFilter === elId;
-      pill.classList.toggle('is-active', effective.element === elId);
+      pill.classList.toggle('is-active', !isSpotlightTakeover && effective.element === elId);
       pill.classList.toggle('is-pinned', isPinned);
+      pill.classList.toggle('is-suspended', isPinned && isSpotlightTakeover);
       pill.setAttribute?.('aria-pressed', String(isPinned));
     }
 
     for (const [sealId, pill] of this.deckSealPillEls.entries()) {
       const isPinned = canInteract && this.pinnedSealFilter === sealId;
-      pill.classList.toggle('is-active', effective.seal === sealId);
+      pill.classList.toggle('is-active', !isSpotlightTakeover && effective.seal === sealId);
       pill.classList.toggle('is-pinned', isPinned);
+      pill.classList.toggle('is-suspended', isPinned && isSpotlightTakeover);
       pill.setAttribute?.('aria-pressed', String(isPinned));
     }
   }
@@ -1613,8 +1642,13 @@ export class ShopUI {
 
   private renderShelf(state: ShopState, player: ShopPlayerSnapshot): void {
     if (!this.shelfColBodyEl) return;
+    if (this.hoveredShelfDeckSpotlight !== null) {
+      this.hoveredShelfDeckSpotlight = null;
+      this.syncDeckRankHighlight();
+    }
     const doc = this.shelfColBodyEl.ownerDocument;
     const models = buildShopShelfViewModels(state, player, WICKS_BY_ID);
+    const hasPending = !canLeaveShop(state);
 
     this.shelfColBodyEl.replaceChildren();
     const grid = createEl(doc, 'div', 'iw-shelf-grid');
@@ -1744,10 +1778,58 @@ export class ShopUI {
         buyBtn.classList.add('is-price-discounted');
       }
       buyBtn.addEventListener('click', () => {
+        if (this.hoveredShelfDeckSpotlight !== null) {
+          this.hoveredShelfDeckSpotlight = null;
+          this.syncDeckRankHighlight();
+        }
         this.setEconomyHoverPreview(null);
         this.setBossReadinessHoverAction(null);
         this.callbacks.onBuySlot?.(item.slotIndex);
       });
+
+      if (!item.sold && !hasPending && (item.category === 'wick' || item.category === 'card_pack')) {
+        let activeSpotlight: ShopShelfDeckSpotlight | null = null;
+        let pointerInside = false;
+        const activateShelfSpotlight = () => {
+          const next = computeShopShelfDeckSpotlight(item, player, WICKS_BY_ID);
+          if (activeSpotlight !== null && this.hoveredShelfDeckSpotlight === activeSpotlight && next !== null) {
+            return;
+          }
+          activeSpotlight = next;
+          this.hoveredShelfDeckSpotlight = next;
+          this.syncDeckRankHighlight();
+        };
+        const clearShelfSpotlight = () => {
+          if (activeSpotlight !== null && this.hoveredShelfDeckSpotlight === activeSpotlight) {
+            this.hoveredShelfDeckSpotlight = null;
+            activeSpotlight = null;
+            this.syncDeckRankHighlight();
+          }
+        };
+        card.addEventListener('mouseenter', () => {
+          pointerInside = true;
+          activateShelfSpotlight();
+        });
+        card.addEventListener('mouseleave', () => {
+          pointerInside = false;
+          const activeEl = doc.activeElement as Node | null | undefined;
+          if (activeEl && typeof card.contains === 'function' && card.contains(activeEl)) {
+            return;
+          }
+          clearShelfSpotlight();
+        });
+        card.addEventListener('focusin', activateShelfSpotlight);
+        card.addEventListener('focusout', (event?: Event) => {
+          const related = (event as FocusEvent | undefined)?.relatedTarget as Node | null | undefined;
+          if (related && typeof card.contains === 'function' && card.contains(related)) {
+            return;
+          }
+          if (pointerInside) {
+            return;
+          }
+          clearShelfSpotlight();
+        });
+      }
 
       if (item.category === 'weapon' && !item.sold) {
         const weaponHoverAction: BossEveReadinessPreviewAction = { kind: 'buy_weapon', slot: item };
@@ -1838,6 +1920,10 @@ export class ShopUI {
       lockBtn.disabled = item.sold;
       lockBtn.title = item.locked ? '取消锁定' : '锁定留到下一夜';
       lockBtn.addEventListener('click', () => {
+        if (this.hoveredShelfDeckSpotlight !== null) {
+          this.hoveredShelfDeckSpotlight = null;
+          this.syncDeckRankHighlight();
+        }
         this.setEconomyHoverPreview(null);
         this.setBossReadinessHoverAction(null);
         this.callbacks.onToggleLock?.(item.slotIndex);
@@ -1936,6 +2022,7 @@ export class ShopUI {
     this.hoveredRankFilter = null;
     this.hoveredElementFilter = null;
     this.hoveredSealFilter = null;
+    this.hoveredShelfDeckSpotlight = null;
     if (this.hoveredEconomyDelta !== null) {
       this.setEconomyHoverPreview(null);
     }
@@ -2385,6 +2472,7 @@ export class ShopUI {
       this.hoveredElementFilter = null;
       this.hoveredSealFilter = null;
       this.hoveredRankFilter = null;
+      this.hoveredShelfDeckSpotlight = null;
       this.syncDeckRankHighlight();
     });
     this.deckFilterClearBtnEl = clearFilterBtn;
@@ -2639,6 +2727,7 @@ export class ShopUI {
       }
 
       this.deckCardEls.push({
+        id: card.id,
         el: cell,
         element: card.element,
         seal: card.seal,
@@ -3641,6 +3730,7 @@ export class ShopUI {
     this.pinnedElementFilter = null;
     this.hoveredSealFilter = null;
     this.pinnedSealFilter = null;
+    this.hoveredShelfDeckSpotlight = null;
     this.deckRankSummaryHint = '';
     this.deckRankStatusEl = null;
     this.deckFilterClearBtnEl = null;

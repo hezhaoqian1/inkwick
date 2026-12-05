@@ -47,6 +47,7 @@ import {
   computeFirstShopGuidance,
   computeHyperbolicArmorReduction,
   computeShopDeckCraftGuidance,
+  computeShopShelfDeckSpotlight,
   computeWeaponSellRefund,
   computeWickSellRefund,
   formatElementCountSummary,
@@ -8761,14 +8762,21 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         nodes.forEach((n) => this.appendChild(n));
       }
       remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
       addEventListener(type: string, fn: Listener): void {
         const list = this.listeners.get(type) ?? [];
         list.push(fn);
         this.listeners.set(type, list);
       }
-      emit(type: string): void {
+      emit(type: string, extra: Record<string, unknown> = {}): void {
         for (const fn of this.listeners.get(type) ?? []) {
-          fn({ target: this, stopPropagation: () => {} });
+          fn({ target: this, stopPropagation: () => {}, ...extra });
         }
       }
       findAll(pred: (el: FilterEl) => boolean): FilterEl[] {
@@ -8984,6 +8992,609 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         /\.iw-deck-filter-pill:hover:not\(:disabled\)\s*\{[^}]*\}/,
         /\.iw-deck-filter-pill\.is-active,\s*\.iw-deck-filter-pill\.is-pinned\s*\{[^}]*\}/,
         /\.iw-deck-filter-clear\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('夜市左栏货架 ↔ 中栏牌库实时悬停联动聚光（单源灯芯/并蒂/强前置蜡封防买废/符牌包纯函数 + ShopUI DOM 闭环）', () => {
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 220);
+    // 构造无朱砂、含 2 张金蜡 + 1 张琉璃 的 40 张牌库
+    const noCinnabarDeck: Card[] = basePlayer.deck.map((c) => {
+      if (c.element === 'frost' && c.rank === 9) return { ...c, seal: 'gold_wax' };
+      if (c.element === 'frost' && c.rank === 10) return { ...c, seal: 'gold_wax' };
+      if (c.element === 'thunder' && c.rank === 7) return { ...c, seal: 'glaze' };
+      return { ...c, seal: 'none' };
+    });
+    const playerNoCinnabar: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+      deck: noCinnabarDeck,
+    };
+
+    const withCinnabarDeck: Card[] = noCinnabarDeck.map((c) => {
+      if (c.element === 'ember' && (c.rank === 8 || c.rank === 9)) {
+        return { ...c, seal: 'cinnabar' };
+      }
+      return c;
+    });
+    const playerWithCinnabar: ShopPlayerSnapshot = {
+      ...playerNoCinnabar,
+      deck: withCinnabarDeck,
+    };
+
+    const makeWickSlot = (
+      slotIndex: number,
+      wickId: string,
+      overrides: Partial<{ sold: boolean; secondarySect: 'ember' | 'frost' | 'thunder' | 'shadow' }> = {},
+    ) => {
+      const def = WICKS_BY_ID[wickId]!;
+      return {
+        slotIndex,
+        category: 'wick' as const,
+        id: `slot_${wickId}`,
+        wickId: def.id,
+        name: def.name,
+        sect: def.sect,
+        ...(overrides.secondarySect !== undefined
+          ? { secondarySect: overrides.secondarySect }
+          : def.secondarySect !== undefined
+            ? { secondarySect: def.secondarySect }
+            : {}),
+        rarity: def.rarity,
+        isTwin: Boolean(overrides.secondarySect ?? def.secondarySect),
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold: overrides.sold ?? false,
+        shortEffect: def.shortEffect,
+      };
+    };
+
+    const makePackSlot = (slotIndex: number, packId: string, sold = false) => {
+      const def = CARD_PACK_CATALOG.find((p) => p.id === packId)!;
+      return {
+        slotIndex,
+        category: 'card_pack' as const,
+        id: `slot_${packId}`,
+        packId: def.id,
+        packKind: def.kind,
+        name: def.name,
+        rarity: def.rarity,
+        offerCount: def.offerCount,
+        pickCount: def.pickCount,
+        guaranteedSeal: def.guaranteedSeal,
+        synergyTag: def.synergyTag,
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold,
+        shortEffect: def.shortEffect,
+      };
+    };
+
+    // 1. 纯函数校验：单元素灯芯（霜门寒砚）
+    const frostSpot = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_winter_ink'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(frostSpot).not.toBeNull();
+    expect(frostSpot!.category).toBe('wick');
+    expect(frostSpot!.tone).toBe('synergy');
+    expect(frostSpot!.matchedCount).toBe(10);
+    expect(frostSpot!.totalCards).toBe(40);
+    expect(frostSpot!.matchedCardIds).toHaveLength(10);
+    expect(frostSpot!.statusText).toBe('货架·寒砚：10/40张霜牌');
+
+    // 2. 双元素并蒂灯芯（冰火盏）
+    const twinSpot = computeShopShelfDeckSpotlight(
+      makeWickSlot(3, 'wick_dual_ember_frost'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(twinSpot).not.toBeNull();
+    expect(twinSpot!.tone).toBe('synergy');
+    expect(twinSpot!.matchedCount).toBe(20);
+    expect(twinSpot!.totalCards).toBe(40);
+    expect(twinSpot!.statusText).toBe('货架·并蒂·冰火盏：烬/霜共20/40张');
+    expect(twinSpot!.tooltipText).toContain('烬 10 张');
+    expect(twinSpot!.tooltipText).toContain('霜 10 张');
+
+    // 3. 强前置蜡封灯芯：0 张朱砂 warn 态 vs 2 张朱砂 synergy 态
+    const scorchWarn = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_scorch_seal'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(scorchWarn).not.toBeNull();
+    expect(scorchWarn!.tone).toBe('warn');
+    expect(scorchWarn!.matchedCount).toBe(0);
+    expect(scorchWarn!.matchedCardIds).toEqual([]);
+    expect(scorchWarn!.statusText).toBe('⚠ 烙印：0/40张朱砂（需封蜡）');
+    expect(scorchWarn!.tooltipText).toContain('朱砂');
+    expect(scorchWarn!.tooltipText).toContain('中栏');
+
+    const scorchSynergy = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_scorch_seal'),
+      playerWithCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(scorchSynergy).not.toBeNull();
+    expect(scorchSynergy!.tone).toBe('synergy');
+    expect(scorchSynergy!.matchedCount).toBe(2);
+    expect(scorchSynergy!.matchedCardIds).toHaveLength(2);
+    expect(scorchSynergy!.statusText).toBe('货架·烙印：2/40张朱砂');
+
+    // 青瓷脆在有 1 张琉璃时 synergy，0 张琉璃时 warn
+    const glazeSynergy = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_celadon_glaze'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(glazeSynergy!.tone).toBe('synergy');
+    expect(glazeSynergy!.matchedCount).toBe(1);
+    expect(glazeSynergy!.statusText).toBe('货架·青瓷脆：1/40张琉璃');
+
+    const playerNoSeals: ShopPlayerSnapshot = {
+      ...playerNoCinnabar,
+      deck: noCinnabarDeck.map((c) => ({ ...c, seal: 'none' })),
+    };
+    const glazeWarn = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_celadon_glaze'),
+      playerNoSeals,
+      WICKS_BY_ID,
+    );
+    expect(glazeWarn!.tone).toBe('warn');
+    expect(glazeWarn!.matchedCount).toBe(0);
+    expect(glazeWarn!.statusText).toBe('⚠ 青瓷脆：0/40张琉璃（需封蜡）');
+
+    // 4. 显式牌面条件优先于单元素兜底：影门「暗针」定向增益 1–3 点（12/40张，0 张进 warn）；杂家「逆纸」正向奇数牌（20 张）；纯通用杂家（守财灯）返回 null
+    const ghostNeedleSpot = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_ghost_needle'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(ghostNeedleSpot).not.toBeNull();
+    expect(ghostNeedleSpot!.tone).toBe('synergy');
+    expect(ghostNeedleSpot!.matchedCount).toBe(12);
+    expect(ghostNeedleSpot!.statusText).toBe('货架·暗针：12/40张1–3点');
+    expect(ghostNeedleSpot!.tooltipText).toContain('影门');
+    expect(ghostNeedleSpot!.tooltipText).toContain('1–3点');
+
+    const noLowRankPlayer: ShopPlayerSnapshot = {
+      ...playerNoCinnabar,
+      deck: noCinnabarDeck.filter((c) => c.rank > 3),
+    };
+    const ghostNeedleWarn = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_ghost_needle'),
+      noLowRankPlayer,
+      WICKS_BY_ID,
+    );
+    expect(ghostNeedleWarn).not.toBeNull();
+    expect(ghostNeedleWarn!.tone).toBe('warn');
+    expect(ghostNeedleWarn!.matchedCount).toBe(0);
+    expect(ghostNeedleWarn!.statusText).toBe(`⚠ 暗针：0/${noLowRankPlayer.deck.length}张1–3点`);
+
+    const reversePaperSpot = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_reverse_paper'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(reversePaperSpot).not.toBeNull();
+    expect(reversePaperSpot!.tone).toBe('synergy');
+    expect(reversePaperSpot!.matchedCount).toBe(20);
+    expect(reversePaperSpot!.statusText).toBe('货架·逆纸：20/40张奇数牌');
+    expect(
+      computeShopShelfDeckSpotlight(makeWickSlot(2, 'wick_miser_lamp'), playerNoCinnabar, WICKS_BY_ID),
+    ).toBeNull();
+
+    // 5. 符牌包：封蜡包 / 单色包 / 连号包 / 重影叠点包 / 常规包
+    const waxPackSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_wax_sealed'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(waxPackSpot).not.toBeNull();
+    expect(waxPackSpot!.category).toBe('card_pack');
+    expect(waxPackSpot!.tone).toBe('synergy');
+    expect(waxPackSpot!.matchedCount).toBe(3);
+    expect(waxPackSpot!.statusText).toBe('货架·御赐蜡封匣：已有3/40张蜡封');
+
+    const focusedPackSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_element_focused'),
+      playerNoCinnabar,
+      WICKS_BY_ID,
+    );
+    expect(focusedPackSpot).not.toBeNull();
+    expect(focusedPackSpot!.matchedCount).toBe(10);
+    expect(focusedPackSpot!.statusText).toBe('货架·单色灵墨包：已有10/40张霜牌');
+
+    // 单色灵墨包在无非杂家灯芯时 shopEngine 随机择一，故不虚报确定元素（返回 null）；双门并列时聚光并列候选
+    expect(
+      computeShopShelfDeckSpotlight(
+        makePackSlot(6, 'pack_element_focused'),
+        { ...playerNoCinnabar, wicks: [] },
+        WICKS_BY_ID,
+      ),
+    ).toBeNull();
+    const tiedFocusedSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_element_focused'),
+      {
+        ...playerNoCinnabar,
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      },
+      WICKS_BY_ID,
+    );
+    expect(tiedFocusedSpot).not.toBeNull();
+    expect(tiedFocusedSpot!.matchedCount).toBe(20);
+    expect(tiedFocusedSpot!.statusText).toBe('货架·单色灵墨包：烬/霜择一(20张)');
+
+    const scarceDeck: Card[] = noCinnabarDeck.filter((c) => !(c.rank === 4 && c.element !== 'frost'));
+    const straightPackSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_straight_scroll'),
+      { ...playerNoCinnabar, deck: scarceDeck },
+      WICKS_BY_ID,
+    );
+    expect(straightPackSpot).not.toBeNull();
+    expect(straightPackSpot!.matchedCount).toBe(1);
+    expect(straightPackSpot!.statusText).toBe(`货架·连号行云包：稀缺点1/${scarceDeck.length}张`);
+
+    const stackedDeck: Card[] = [
+      ...noCinnabarDeck,
+      { id: 'extra_8_a', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'extra_8_b', element: 'ember', rank: 8, seal: 'none' },
+    ];
+    const heavyPackSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_heavy_rank'),
+      { ...playerNoCinnabar, deck: stackedDeck },
+      WICKS_BY_ID,
+    );
+    expect(heavyPackSpot).not.toBeNull();
+    expect(heavyPackSpot!.matchedCount).toBe(6);
+    expect(heavyPackSpot!.statusText).toBe(`货架·重影叠点包：主点8共6/${stackedDeck.length}张`);
+
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_standard'), playerNoCinnabar, WICKS_BY_ID),
+    ).toBeNull();
+
+    // 6. 已售出与非灯芯/符牌包返回 null
+    expect(
+      computeShopShelfDeckSpotlight(
+        makeWickSlot(2, 'wick_winter_ink', { sold: true }),
+        playerNoCinnabar,
+        WICKS_BY_ID,
+      ),
+    ).toBeNull();
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_wax_sealed', true), playerNoCinnabar, WICKS_BY_ID),
+    ).toBeNull();
+
+    const baseShop = openNightShop(4, playerNoCinnabar, [], new SeededRng('shelf-spotlight-check'));
+    const weaponSlot = baseShop.slots.find((s) => s.category === 'weapon')!;
+    const itemSlot = baseShop.slots.find((s) => s.category === 'item')!;
+    const manualSlot = baseShop.slots.find((s) => s.category === 'manual')!;
+    expect(computeShopShelfDeckSpotlight(weaponSlot, playerNoCinnabar, WICKS_BY_ID)).toBeNull();
+    expect(computeShopShelfDeckSpotlight(itemSlot, playerNoCinnabar, WICKS_BY_ID)).toBeNull();
+    expect(computeShopShelfDeckSpotlight(manualSlot, playerNoCinnabar, WICKS_BY_ID)).toBeNull();
+
+    // 7. 全量 43 灯芯 + 6 符牌包：零英文枚举 & 紧凑字数防 720p 截断
+    const forbiddenAsciiRe =
+      /\b(ember|frost|thunder|shadow|misc|cinnabar|glaze|ink_seal|gold_wax|wick|card_pack|synergy|warn|standard|element_focused|straight_scroll|heavy_rank|wax_sealed|imperial_treasury)\b/i;
+    for (const wick of WICKS) {
+      const spot = computeShopShelfDeckSpotlight(
+        makeWickSlot(2, wick.id),
+        playerNoCinnabar,
+        WICKS_BY_ID,
+      );
+      if (!spot) continue;
+      expect(spot.statusText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.tooltipText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.targetLabel).not.toMatch(forbiddenAsciiRe);
+      expect(spot.statusText.length).toBeLessThanOrEqual(21);
+    }
+    for (const pack of CARD_PACK_CATALOG) {
+      const spot = computeShopShelfDeckSpotlight(
+        makePackSlot(6, pack.id),
+        playerNoCinnabar,
+        WICKS_BY_ID,
+      );
+      if (!spot) continue;
+      expect(spot.statusText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.tooltipText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.targetLabel).not.toMatch(forbiddenAsciiRe);
+      expect(spot.statusText.length).toBeLessThanOrEqual(21);
+    }
+
+    // 8. 真实 ShopUI DOM 闭环测试
+    type Listener = (e?: unknown) => void;
+    class SpotEl {
+      tagName: string;
+      ownerDocument: SpotDoc;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: SpotEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: SpotDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: SpotEl): SpotEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: SpotEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: SpotEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, extra: Record<string, unknown> = {}): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({ target: this, stopPropagation: () => {}, ...extra });
+        }
+      }
+      findAll(pred: (el: SpotEl) => boolean): SpotEl[] {
+        const out: SpotEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class SpotDoc {
+      activeElement: SpotEl | null = null;
+      defaultView = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+      };
+      head: SpotEl;
+      private byId = new Map<string, SpotEl>();
+      constructor() {
+        this.head = new SpotEl(this, 'head');
+      }
+      getElementById(id: string): SpotEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): SpotEl {
+        const el = new SpotEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const customShop: ShopState = {
+      ...baseShop,
+      slots: [
+        baseShop.slots[0]!,
+        baseShop.slots[1]!,
+        makeWickSlot(2, 'wick_scorch_seal'),
+        makeWickSlot(3, 'wick_winter_ink'),
+        baseShop.slots[4]!,
+        baseShop.slots[5]!,
+        makePackSlot(6, 'pack_wax_sealed'),
+        baseShop.slots[7]!,
+      ],
+    };
+
+    const boughtSlots: number[] = [];
+    const doc = new SpotDoc();
+    const root = new SpotEl(doc, 'div');
+    const ui = new ShopUI({
+      onBuySlot: (idx) => boughtSlots.push(idx),
+    });
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(customShop, playerNoCinnabar);
+
+      const shelfCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      expect(shelfCards).toHaveLength(8);
+      const scorchCard = shelfCards[2]!;
+      const frostWickCard = shelfCards[3]!;
+      const waxPackCard = shelfCards[6]!;
+      const statusEl = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      const deckCards = root.findAll((e) => e.classList.contains('iw-deck-card'));
+      const frostFilterPill = root.findAll((e) => e.dataset.filterElement === 'frost')[0]!;
+      const wickPreviewBanner = root.findAll((e) => e.classList.contains('iw-wick-preview-banner'))[0]!;
+
+      // 先锁定中栏「霜系」筛选（10 张霜牌亮，30 张暗）
+      frostFilterPill.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(10);
+      expect(statusEl.textContent).toBe('已聚焦 霜系（10/40张）');
+
+      // 悬停左栏 wick_scorch_seal（0 张朱砂）→ 中栏 0 亮 / 全 40 暗 + .is-shelf-spotlight.is-shelf-warn，已锁霜胶囊暂挂 .is-suspended 防交集误解
+      scorchCard.emit('mouseenter');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(40);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      expect(statusEl.textContent).toBe('⚠ 烙印：0/40张朱砂（需封蜡）');
+      expect(statusEl.title).toContain('中栏');
+      expect(wickPreviewBanner.classList.contains('is-visible')).toBe(true);
+      expect(frostFilterPill.classList.contains('is-pinned')).toBe(true);
+      expect(frostFilterPill.classList.contains('is-active')).toBe(false);
+      expect(frostFilterPill.classList.contains('is-suspended')).toBe(true);
+
+      // 鼠标仍在卡内时子按钮失焦（relatedTarget 为 null 或卡内锁按钮）不撤光
+      const scorchLockBtn = scorchCard.findAll((e) => e.tagName === 'BUTTON' && e.textContent === '锁')[0]!;
+      scorchCard.emit('focusout', { relatedTarget: scorchLockBtn });
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      scorchCard.emit('focusout', { relatedTarget: null });
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+
+      // 移出后自动移除聚光样式并无损恢复玩家原锁定霜系筛选（含 .is-active 恢复与 .is-suspended 清除）
+      scorchCard.emit('mouseleave');
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(frostFilterPill.classList.contains('is-active')).toBe(true);
+      expect(frostFilterPill.classList.contains('is-suspended')).toBe(false);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(10);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(30);
+      expect(statusEl.textContent).toBe('已聚焦 霜系（10/40张）');
+
+      // 键盘焦点进入卡内 → 切至卡内另一按钮（relatedTarget 在卡内）保持聚光；切出卡片（relatedTarget 在卡外）才撤光
+      scorchCard.emit('focusin');
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      scorchCard.emit('focusout', { relatedTarget: scorchLockBtn });
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      scorchCard.emit('focusout', { relatedTarget: frostWickCard });
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(statusEl.textContent).toBe('已聚焦 霜系（10/40张）');
+
+      // 点击锁按钮同样防御性清聚光
+      scorchCard.emit('focusin');
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      scorchLockBtn.emit('click');
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+
+      // 清除中栏锁定筛选后，悬停霜门灯芯（寒砚）→ 中栏精确亮起全部 10 张霜牌
+      root.findAll((e) => e.dataset.action === 'clear-deck-filters')[0]!.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+
+      frostWickCard.emit('mouseenter');
+      const matchedFrost = deckCards.filter((c) => c.classList.contains('is-rank-match'));
+      expect(matchedFrost).toHaveLength(10);
+      expect(matchedFrost.every((c) => c.dataset.element === 'frost')).toBe(true);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(30);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(statusEl.textContent).toBe('货架·寒砚：10/40张霜牌');
+      frostWickCard.emit('mouseleave');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+
+      // 悬停封蜡符牌包（御赐蜡封匣）→ 中栏精确亮起 3 张已有蜡封牌；点买按钮立即清空聚光态防残留
+      waxPackCard.emit('mouseenter');
+      const matchedSealed = deckCards.filter((c) => c.classList.contains('is-rank-match'));
+      expect(matchedSealed).toHaveLength(3);
+      expect(matchedSealed.every((c) => c.dataset.seal !== 'none')).toBe(true);
+      expect(statusEl.textContent).toBe('货架·御赐蜡封匣：已有3/40张蜡封');
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+
+      const packBuyBtn = waxPackCard.findAll((e) => e.classList.contains('iw-shelf-buy-btn'))[0]!;
+      packBuyBtn.emit('click');
+      expect(boughtSlots).toEqual([6]);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+
+      // 开包态（pendingCardPack）抑制货架联动
+      ui.update(
+        {
+          ...customShop,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '御赐蜡封匣',
+            packTag: '必带蜡封',
+            remainingPicks: 1,
+            choices: [noCinnabarDeck[0]!, noCinnabarDeck[1]!, noCinnabarDeck[2]!],
+          },
+        },
+        playerNoCinnabar,
+      );
+      const pendingShelfCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      pendingShelfCards[2]!.emit('mouseenter');
+      const pendingStatusEl = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      expect(pendingStatusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(pendingStatusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-dimmed')),
+      ).toHaveLength(0);
+
+      // 恢复正常夜悬停后跨夜自动清理聚光态
+      ui.update(customShop, playerNoCinnabar);
+      root.findAll((e) => e.classList.contains('iw-shelf-card'))[2]!.emit('mouseenter');
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!.classList.contains(
+          'is-shelf-warn',
+        ),
+      ).toBe(true);
+      const n5Shop = openNightShop(5, playerNoCinnabar, [], new SeededRng('shelf-spotlight-n5'));
+      ui.update(n5Shop, playerNoCinnabar);
+      const n5StatusEl = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      expect(n5StatusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(n5StatusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-dimmed')),
+      ).toHaveLength(0);
+
+      // §7 CSS 正则校验：零 vw/vh、零红橙
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-deck-rank-status\.is-shelf-spotlight\s*\{[^}]*\}/,
+        /\.iw-deck-rank-status\.is-shelf-warn\s*\{[^}]*\}/,
+        /\.iw-deck-filter-pill\.is-pinned\.is-suspended,\s*\.iw-deck-rank-pill\.is-pinned\.is-suspended\s*\{[^}]*\}/,
       ]) {
         const rule = cssText.match(selRe)?.[0] ?? '';
         expect(rule.length).toBeGreaterThan(0);
