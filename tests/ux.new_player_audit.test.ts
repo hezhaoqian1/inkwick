@@ -1795,4 +1795,83 @@ describe('Nights 2–3 First-Encounter Diegetic Threat Callouts (Onboarding Bloc
       renderer.destroy();
     }
   });
+
+  it('spawns §7-safe burnout (normal vs ink_seal) and first elemental fusion discovery cues with per-night vs per-run deduplication, prototype guards, and clean resets', () => {
+    const { scene } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(
+      scene as unknown as Phaser.Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    try {
+      const internal = renderer as unknown as {
+        floatingNumbers: Array<{
+          active: boolean;
+          y: number;
+          maxLife: number;
+          isMajor: boolean;
+          text: { text: string; style: { color?: string; stroke?: string } };
+        }>;
+        activeFloatingCount: number;
+      };
+      renderer.setShowDamageNumbers(false);
+
+      // Non-finite coords & invalid / prototype-chain fusion keys MUST return false without consuming flags
+      expect(renderer.showCardBurnoutDiscoveryCue(Number.NaN, 400, false)).toBe(false);
+      expect(renderer.showFirstFusionDiscoveryCue(Number.NaN, 400, 'ember_frost')).toBe(false);
+      expect(
+        renderer.showFirstFusionDiscoveryCue(
+          500,
+          400,
+          'toString' as unknown as 'ember_frost',
+        ),
+      ).toBe(false);
+      expect(internal.activeFloatingCount).toBe(0);
+
+      // 1) Normal burnout fires once per night, then dedups
+      expect(renderer.showCardBurnoutDiscoveryCue(700, 500, false)).toBe(true);
+      expect(renderer.showCardBurnoutDiscoveryCue(700, 500, true)).toBe(false);
+      const normalBurn = internal.floatingNumbers.find(
+        (fn) => fn.active && fn.text.text === '满手 8 张 · 最左牌燃尽',
+      );
+      expect(normalBurn).toBeDefined();
+      expect(normalBurn!.text.style.color).toBe('#6B4710');
+      expect(normalBurn!.text.style.stroke).toBe('#F8F4EA');
+      expect(normalBurn!.isMajor).toBe(true);
+      expect(normalBurn!.maxLife).toBeCloseTo(1.35, 2);
+
+      // 2) First elemental fusion fires once per run with single-source FUSION_META name & clears player-overhead score float (y - 58)
+      expect(renderer.showFirstFusionDiscoveryCue(700, 500, 'ember_frost')).toBe(true);
+      expect(renderer.showFirstFusionDiscoveryCue(700, 500, 'frost_thunder')).toBe(false);
+      const fusionCue = internal.floatingNumbers.find(
+        (fn) => fn.active && fn.text.text === '双元融合 · 【蒸汽爆】',
+      );
+      expect(fusionCue).toBeDefined();
+      expect(fusionCue!.y).toBe(442);
+      expect(fusionCue!.text.style.color).toBe('#2B4A6F');
+      expect(fusionCue!.text.style.stroke).toBe('#F8F4EA');
+      expect(fusionCue!.maxLife).toBeCloseTo(1.45, 2);
+
+      // 3) resetTransientVfx() (next night) re-arms per-night burnout cue (ink_seal variant!) while preserving per-run fusion dedup
+      renderer.resetTransientVfx(700, 500);
+      expect(renderer.showFirstFusionDiscoveryCue(700, 500, 'ember_shadow')).toBe(false);
+      expect(renderer.showCardBurnoutDiscoveryCue(700, 500, true)).toBe(true);
+      const sealBurn = internal.floatingNumbers.find(
+        (fn) => fn.active && fn.text.text === '墨封燃尽 · 溢墨增威',
+      );
+      expect(sealBurn).toBeDefined();
+      expect(sealBurn!.text.style.color).toBe('#1F6E78');
+
+      // 4) resetFirstEncounterCues() (fresh run) re-arms BOTH burnout and fusion cues
+      renderer.resetFirstEncounterCues();
+      expect(renderer.showCardBurnoutDiscoveryCue(700, 500, false)).toBe(true);
+      expect(renderer.showFirstFusionDiscoveryCue(700, 500, 'frost_thunder')).toBe(true);
+      expect(
+        internal.floatingNumbers.some(
+          (fn) => fn.active && fn.text.text === '双元融合 · 【霜雷破】',
+        ),
+      ).toBe(true);
+    } finally {
+      renderer.destroy();
+    }
+  });
 });

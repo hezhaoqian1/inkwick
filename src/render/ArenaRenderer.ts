@@ -865,6 +865,8 @@ export class ArenaRenderer {
   private inkAbsorbStreakResetTimer = 0;
   private handReadyCueCooldown = 0;
   private seenFirstEncounterCueMask = 0;
+  private shownBurnoutCueThisNight = false;
+  private shownFirstFusionCueThisRun = false;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -1707,9 +1709,83 @@ export class ArenaRenderer {
     return true;
   }
 
-  /** Reset per-run first-encounter threat callout deduplication (run start / retry / replay). */
+  /** Reset per-run first-encounter & discovery callout deduplication (run start / retry / replay). */
   resetFirstEncounterCues(): void {
     this.seenFirstEncounterCueMask = 0;
+    this.shownBurnoutCueThisNight = false;
+    this.shownFirstFusionCueThisRun = false;
+  }
+
+  /**
+   * Show one-shot per-night discovery callout above the player when a full 8-card hand burns out
+   * its leftmost card (with distinct Ink Seal callout copy/tint). Bypasses `showDamageNumbers`,
+   * clamps safely inside arena bounds, and uses §7-safe AAA ink hues with `#F8F4EA` xuan-paper stroke.
+   */
+  showCardBurnoutDiscoveryCue(
+    x: number,
+    y: number,
+    isInkSeal = false,
+  ): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (this.shownBurnoutCueThisNight) return false;
+    this.shownBurnoutCueThisNight = true;
+
+    const minX = this.arena.wallInset + 72;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
+    const minY = this.arena.wallInset + 64;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
+    const cx = clamp(x, minX, maxX);
+    const cy = clamp(y - 40, minY, maxY);
+
+    const label = isInkSeal ? '墨封燃尽 · 溢墨增威' : '满手 8 张 · 最左牌燃尽';
+    const color = isInkSeal ? '#1F6E78' : '#6B4710';
+
+    this.spawnFloatingText(cx, cy, label, color, false, 1.0, true, {
+      enemyId: -1,
+      amount: 0,
+      isMajor: true,
+      baseAlpha: 1.0,
+      lifeSec: 1.35,
+      vy: -20,
+    });
+    return true;
+  }
+
+  /**
+   * Show one-shot per-run discovery callout above the player on their first dual-element fusion cast.
+   * Bypasses `showDamageNumbers`, validates `fusionType` against prototype-chain keys via `isValidFusionType`,
+   * clamps `(x, y - 58)` safely inside arena bounds, and uses §7-safe deep royal-indigo `#2B4A6F`
+   * with `#F8F4EA` xuan-paper stroke.
+   */
+  showFirstFusionDiscoveryCue(
+    x: number,
+    y: number,
+    fusionType: FusionType,
+  ): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (!isValidFusionType(fusionType)) return false;
+    if (this.shownFirstFusionCueThisRun) return false;
+    this.shownFirstFusionCueThisRun = true;
+
+    const fusionName = FUSION_META[fusionType].name;
+    const label = `双元融合 · 【${fusionName}】`;
+
+    const minX = this.arena.wallInset + 72;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
+    const minY = this.arena.wallInset + 64;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
+    const cx = clamp(x, minX, maxX);
+    const cy = clamp(y - 58, minY, maxY);
+
+    this.spawnFloatingText(cx, cy, label, '#2B4A6F', false, 1.04, true, {
+      enemyId: -1,
+      amount: 0,
+      isMajor: true,
+      baseAlpha: 1.0,
+      lifeSec: 1.45,
+      vy: -18,
+    });
+    return true;
   }
 
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
@@ -2233,6 +2309,7 @@ export class ArenaRenderer {
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
     this.handReadyCueCooldown = 0;
+    this.shownBurnoutCueThisNight = false;
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -3675,6 +3752,8 @@ export class ArenaRenderer {
     this.inkAbsorbStreakResetTimer = 0;
     this.handReadyCueCooldown = 0;
     this.seenFirstEncounterCueMask = 0;
+    this.shownBurnoutCueThisNight = false;
+    this.shownFirstFusionCueThisRun = false;
   }
 
   // --- Static Courtyard & Lantern Setup ---

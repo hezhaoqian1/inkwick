@@ -2959,4 +2959,83 @@ describe('New-player N1–N3 walkthrough Top-5 UX fixes', () => {
     expect(vRetry.text).toContain('凑对子');
     expect(vRetry.text).toContain('E');
   });
+
+  it('reactively upgrades Night 2 Shop slip for active 2-sect resonance and post-reorder confirmation while preserving default copy when omitted', () => {
+    const ctrl = new OnboardingGuideController({ enabled: true });
+
+    // 1) Default / omitted shop fields -> preserves locked n2_shop_wicks default copy verbatim
+    const vDefault = ctrl.update(makeCtx({ phase: 'shop', night: 2, dt: 0.1 }));
+    expect(vDefault.stage).toBe('n2_shop_wicks');
+    expect(vDefault.tag).toBe('二夜夜市 · 灯芯与改牌');
+    expect(vDefault.text).toContain('过夜自动回满生命');
+
+    // 2) Only 1 wick or 2 wicks with 0 resonances -> stays on default copy
+    const vOneWick = ctrl.update(
+      makeCtx({
+        phase: 'shop',
+        night: 2,
+        dt: 0.1,
+        shopWickCount: 1,
+        shopActiveResonanceCount: 0,
+        shopWicksReordered: false,
+      }),
+    );
+    expect(vOneWick.tag).toBe('二夜夜市 · 灯芯与改牌');
+
+    const vTwoNoRes = ctrl.update(
+      makeCtx({
+        phase: 'shop',
+        night: 2,
+        dt: 0.1,
+        shopWickCount: 2,
+        shopActiveResonanceCount: 0,
+        shopWicksReordered: false,
+      }),
+    );
+    expect(vTwoNoRes.tag).toBe('二夜夜市 · 灯芯与改牌');
+
+    // 3) >= 2 wicks + >= 1 active resonance -> celebrates resonance & guides right-column drag reorder
+    const vRes = ctrl.update(
+      makeCtx({
+        phase: 'shop',
+        night: 2,
+        dt: 0.1,
+        shopWickCount: 2,
+        shopActiveResonanceCount: 1,
+        shopWicksReordered: false,
+      }),
+    );
+    expect(vRes.stage).toBe('n2_shop_wicks');
+    expect(vRes.tag).toBe('二夜夜市 · 共鸣已亮');
+    expect(vRes.text).toContain('门派共鸣已点亮');
+    expect(vRes.text).toContain('拖拽调顺位');
+
+    // 4) After reordering wicks (>= 2 wicks) -> confirms L->R order & directs to Night 3; selling below 2 falls back to default
+    const vReordered = ctrl.update(
+      makeCtx({
+        phase: 'shop',
+        night: 2,
+        dt: 0.1,
+        shopWickCount: 2,
+        shopActiveResonanceCount: 1,
+        shopWicksReordered: true,
+      }),
+    );
+    expect(vReordered.stage).toBe('n2_shop_wicks');
+    expect(vReordered.tag).toBe('二夜夜市 · 顺位已调');
+    expect(vReordered.text).toContain('左先右后');
+    expect(vReordered.text).toContain('第 3 夜');
+
+    const vSoldDown = ctrl.update(
+      makeCtx({
+        phase: 'shop',
+        night: 2,
+        dt: 0.1,
+        shopWickCount: 1,
+        shopActiveResonanceCount: 0,
+        shopWicksReordered: true,
+      }),
+    );
+    expect(vSoldDown.tag).toBe('二夜夜市 · 灯芯与改牌');
+  });
 });

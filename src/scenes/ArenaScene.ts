@@ -32,6 +32,7 @@ import {
   type ArenaMapId,
   type Card,
   type ElementType,
+  type FusionType,
   type GamePhase,
   type HandType,
   type InputFrame,
@@ -1583,6 +1584,7 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingLastLanternActive = false;
   private onboardingLastLanternInCastRange = false;
   private firstEncounterCuesEnabledForRun = false;
+  private onboardingN2ShopWicksReordered = false;
   private combatLayerEl: HTMLElement | null = null;
   private combatLayerHidden: boolean | null = null;
   private buildPausePillEl: HTMLDivElement | null = null;
@@ -2821,6 +2823,16 @@ export class ArenaScene extends Phaser.Scene {
       night1LanternLitCount: snap.night1LanternsLit,
       hasTutorialCardBadges:
         this.isNight1TutorialDeckRun && !this.night1TutorialGuidanceDismissed,
+      shopWickCount:
+        snap.phase === 'shop' && this.shopPlayer !== null
+          ? this.shopPlayer.wicks.length
+          : undefined,
+      shopActiveResonanceCount:
+        snap.phase === 'shop' && this.shopPlayer !== null
+          ? countActiveSectResonances(this.shopPlayer.wicks)
+          : undefined,
+      shopWicksReordered:
+        snap.phase === 'shop' ? this.onboardingN2ShopWicksReordered : undefined,
     });
 
     this.onboardingHandHidden = view.hideHandDock;
@@ -3727,6 +3739,7 @@ export class ArenaScene extends Phaser.Scene {
       snap.night === 1 &&
       (this.onboardingGuide.isActive() || this.isNight1TutorialDeckRun);
     this.activeFirstShopGuide = showFirstShopGuide;
+    this.onboardingN2ShopWicksReordered = false;
     const shopUiUpdateOptions = { showFirstShopGuide };
 
     const ui = new ShopUI({
@@ -3950,12 +3963,16 @@ export class ArenaScene extends Phaser.Scene {
         if (!this.shopState || !this.shopPlayer) return;
         const res = reorderWicks(this.shopPlayer, fromIndex, toIndex);
         this.shopPlayer = res.player;
+        if (res.ok && fromIndex !== toIndex) {
+          this.onboardingN2ShopWicksReordered = true;
+        }
         ui.setToast(
           res.ok
             ? `已调换灯芯顺位 #${fromIndex + 1} ↔ #${toIndex + 1}`
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSellWick: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -3973,6 +3990,7 @@ export class ArenaScene extends Phaser.Scene {
             : formatShopErrorMessage(res.reason, res.error),
         );
         ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
+        this.syncOnboarding(this.sim.getSnapshot(), 0);
       },
       onSellWeapon: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
@@ -4023,6 +4041,7 @@ export class ArenaScene extends Phaser.Scene {
       this.shopUI = null;
     }
     this.activeFirstShopGuide = false;
+    this.onboardingN2ShopWicksReordered = false;
     this.shopState = null;
     this.shopPlayer = null;
     this.markViewportRectsDirty();
@@ -5400,6 +5419,9 @@ export class ArenaScene extends Phaser.Scene {
     if (events.length === 0) return snap;
 
     const bossInTransition = (snap.boss?.phaseTransitionTimer ?? 0) > 0;
+    let batchOnboardingBurnout = false;
+    let batchOnboardingBurnoutInkSeal = false;
+    let batchOnboardingFusion: FusionType | null = null;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -5418,6 +5440,10 @@ export class ArenaScene extends Phaser.Scene {
           break;
         case 'card_burned_out':
           this.runCardsBurnedOut += 1;
+          batchOnboardingBurnout = true;
+          if (ev.card?.seal === 'ink_seal') {
+            batchOnboardingBurnoutInkSeal = true;
+          }
           break;
         case 'damage_dealt':
           if (ev.crit) this.runCritsTriggered += 1;
@@ -5470,6 +5496,9 @@ export class ArenaScene extends Phaser.Scene {
           }
           if (b.fusionType !== null) {
             this.runFusionsTriggered += 1;
+            if (batchOnboardingFusion === null && isValidFusionType(b.fusionType)) {
+              batchOnboardingFusion = b.fusionType;
+            }
           }
           if (b.handType === 'straight' || b.handType === 'straight_flush') {
             this.runStraightCasts += 1;
@@ -5561,6 +5590,30 @@ export class ArenaScene extends Phaser.Scene {
         }
         default:
           break;
+      }
+    }
+
+    if (
+      this.firstEncounterCuesEnabledForRun &&
+      !this.replayPlayer &&
+      !this.hasOpenModal() &&
+      snap.phase === 'combat' &&
+      snap.night >= 1 &&
+      snap.night <= 3
+    ) {
+      if (batchOnboardingBurnout) {
+        this.arenaRenderer.showCardBurnoutDiscoveryCue(
+          snap.player.x,
+          snap.player.y,
+          batchOnboardingBurnoutInkSeal,
+        );
+      }
+      if (batchOnboardingFusion !== null) {
+        this.arenaRenderer.showFirstFusionDiscoveryCue(
+          snap.player.x,
+          snap.player.y,
+          batchOnboardingFusion,
+        );
       }
     }
 
@@ -5759,6 +5812,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingLastLanternActive = false;
     this.onboardingLastLanternInCastRange = false;
     this.firstEncounterCuesEnabledForRun = false;
+    this.onboardingN2ShopWicksReordered = false;
     this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;

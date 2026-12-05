@@ -58,6 +58,12 @@ export interface OnboardingUpdateContext {
   readonly activeSectResonanceCount?: number;
   /** Whether the curated Night 1 「荐」/「留」 tutorial card badges are currently displayed in HandUI (defaults true). */
   readonly hasTutorialCardBadges?: boolean;
+  /** Count of equipped wicks in the Night 2 Shop (drives reactive Night 2 Shop slip copy). */
+  readonly shopWickCount?: number;
+  /** Count of active 2/3/5 sect resonances in the Night 2 Shop (drives reactive Night 2 Shop slip copy). */
+  readonly shopActiveResonanceCount?: number;
+  /** True once the player has reordered wicks inside the Night 2 Shop. */
+  readonly shopWicksReordered?: boolean;
 }
 
 export interface OnboardingViewState {
@@ -189,6 +195,18 @@ const N3_EMPTY_WICKS_COPY: StageCopy = {
   tag: '三夜 · 夜市灯芯',
   text: '过夜已回满生命！顶部灯芯槽尚空，本夜收官后可在夜市购入「灯芯」，出牌时将从左到右联动增伤',
   placement: 'combat-top',
+};
+
+const N2_SHOP_RESONANCE_READY_COPY: StageCopy = {
+  tag: '二夜夜市 · 共鸣已亮',
+  text: '门派共鸣已点亮！出牌时顶部灯芯从左到右依次触发——试着在右侧拖拽调顺位，把加底分灯芯放前、乘算灯芯放后',
+  placement: 'shop-bottom',
+};
+
+const N2_SHOP_REORDERED_COPY: StageCopy = {
+  tag: '二夜夜市 · 顺位已调',
+  text: '漂亮！顺位已就绪（左先右后结算），可顺手在中栏焚化或染墨塑牌，整备好后点右上角出战第 3 夜',
+  placement: 'shop-bottom',
 };
 
 const KEYCAP_TOKEN_PATTERN =
@@ -595,6 +613,9 @@ export class OnboardingGuideController {
       clampNonNegative(ctx.castsTotalRun ?? 0),
       clampNonNegative(ctx.activeSectResonanceCount ?? 0),
       ctx.hasTutorialCardBadges !== false,
+      clampNonNegative(ctx.shopWickCount ?? 0),
+      clampNonNegative(ctx.shopActiveResonanceCount ?? 0),
+      ctx.shopWicksReordered === true,
     );
     const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
 
@@ -854,6 +875,9 @@ export class OnboardingGuideController {
     castsTotalRun = 0,
     activeSectResonanceCount = 0,
     hasTutorialCardBadges = true,
+    shopWickCount = 0,
+    shopActiveResonanceCount = 0,
+    shopWicksReordered = false,
   ): StageCopy {
     if (stage === 'n1_hand_reveal' && !hasTutorialCardBadges) {
       return N1_HAND_REVEAL_NO_BADGES_COPY;
@@ -868,6 +892,14 @@ export class OnboardingGuideController {
       return this.n2FeedbackMadeHand
         ? N2_FEEDBACK_MADE_HAND_COPY
         : N2_FEEDBACK_TIP_COPY;
+    }
+    if (stage === 'n2_shop_wicks') {
+      if (shopWicksReordered && shopWickCount >= 2) {
+        return N2_SHOP_REORDERED_COPY;
+      }
+      if (shopWickCount >= 2 && shopActiveResonanceCount >= 1) {
+        return N2_SHOP_RESONANCE_READY_COPY;
+      }
     }
     if (stage === 'n3_wicks') {
       if (!hasWicks) {
