@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DUAL_SECT_SHOP_CONFIG,
   DUAL_SECT_WICKS,
   ELEMENT_META,
   EXCLUSIVE_WICKS,
@@ -7,7 +8,7 @@ import {
   SECTS,
   WICKS_BY_ID,
 } from '../../src/data';
-import { evaluateHand } from '../../src/sim/cards/handEvaluator';
+import { collectHandEvalOptions, evaluateHand } from '../../src/sim/cards/handEvaluator';
 import { scoreHand } from '../../src/sim/cards/scoring';
 import {
   DEFAULT_FORMATION_CONFIG,
@@ -24,12 +25,21 @@ import {
   THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
   computeFormationDetonateDamageMult,
 } from '../../src/sim/combat';
-import type { Card, Rng, WickState } from '../../src/sim/contracts';
+import { MAX_WICK_SLOTS, type Card, type Rng, type WickState } from '../../src/sim/contracts';
 import {
+  SANDBOX_PRESETS,
   SANDBOX_SPELL_SCORE_DAMAGE_SCALE,
   ScoringSandbox,
+  buildCanonicalSandboxHand,
+  buildCanonicalSandboxSamples,
+  computeSandboxBuildMatrix,
   computeSandboxCombatPreview,
+  evaluateSandboxHandSnapshot,
+  resolveSandboxBuildElements,
+  type SandboxEvalContext,
+  type SandboxPreset,
 } from '../../src/ui/ScoringSandbox';
+import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
 
 function createDetRng(): Rng {
   let s = 0x2468ace1;
@@ -500,6 +510,509 @@ describe('ScoringSandbox · Formation Master & Boss 35% Cap Upgrade', () => {
     }
 
     // Keydown listener cleanly detached on destroy
+    expect(doc.winListeners.get('keydown') ?? []).toHaveLength(0);
+    expect(root.children).toHaveLength(0);
+  });
+});
+
+function buildCtxFromPreset(preset: SandboxPreset): SandboxEvalContext {
+  return {
+    wicks: preset.wicks,
+    walkerId: preset.walkerId ?? 'lantern_bearer',
+    handLevel: preset.handLevel ?? 1,
+    heldFrostCount: preset.heldFrostCount ?? 1,
+    inkDrops: preset.inkDrops ?? 100,
+    thunderChains: preset.thunderChains ?? 3,
+    burnedThisNight: preset.burnedThisNight ?? 0,
+    dashesRecently: preset.dashesRecently ?? 0,
+    missingHpPct: preset.missingHpPct ?? 0,
+    activeFormationNodes: preset.activeFormationNodes ?? 0,
+    enemiesInsideFormation: preset.enemiesInsideFormation ?? 0,
+    nightNumber: preset.night ?? 5,
+    referenceCards: preset.cards,
+  };
+}
+
+describe('ScoringSandbox · 7 Archetype Presets & 6-Hand Build Synergy Matrix', () => {
+  it('validates all 7 SANDBOX_PRESETS integrity and verifies all 5 core archetype presets crush their mindless mash baseline (>= 3.0x)', () => {
+    expect(SANDBOX_PRESETS).toHaveLength(7);
+    expect(SANDBOX_PRESETS[0]!.walkerId).toBeUndefined();
+    expect(SANDBOX_PRESETS[4]!.label).toBe('阵图师 · 三才引阵');
+    expect(SANDBOX_PRESETS[4]!.walkerId).toBe('formation_master');
+
+    const presetIds = new Set<string>();
+    for (const preset of SANDBOX_PRESETS) {
+      expect(preset.id.length).toBeGreaterThan(0);
+      expect(presetIds.has(preset.id)).toBe(false);
+      presetIds.add(preset.id);
+      expect(preset.label.length).toBeGreaterThan(0);
+      expect(preset.archetypeTag.length).toBeGreaterThan(0);
+      expect(preset.cards.length).toBeGreaterThanOrEqual(1);
+      expect(preset.cards.length).toBeLessThanOrEqual(5);
+      expect(preset.wicks.length).toBeLessThanOrEqual(MAX_WICK_SLOTS);
+
+      const seenWicks = new Set<string>();
+      let dualCount = 0;
+      for (const w of preset.wicks) {
+        const def = WICKS_BY_ID[w.id];
+        expect(def).toBeDefined();
+        expect(seenWicks.has(w.id)).toBe(false);
+        seenWicks.add(w.id);
+        if ((w.secondarySect ?? def?.secondarySect) !== undefined) {
+          dualCount += 1;
+        }
+      }
+      expect(dualCount).toBeLessThanOrEqual(DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks);
+    }
+
+    // Five core archetype presets must all beat their own mindless mash baseline by >= 3.0x
+    // and every tier must carry real 5-sample min/max/mean/variance/stdDev statistics
+    const coreArchetypeLabels = [
+      '蒸汽爆 · 并蒂',
+      '雷链顺子',
+      '阵图师 · 三才引阵',
+      '影针葫芦 · 重牌',
+      '断桥雪 · 同花',
+    ];
+    for (const label of coreArchetypeLabels) {
+      const preset = SANDBOX_PRESETS.find((p) => p.label === label)!;
+      expect(preset).toBeDefined();
+      const ctx = buildCtxFromPreset(preset);
+      const snap = evaluateSandboxHandSnapshot(preset.cards, ctx);
+      const matrix = computeSandboxBuildMatrix(preset.cards, snap, ctx);
+      expect(matrix.currentVsMash.ratioVsMash).toBeGreaterThanOrEqual(3.0);
+      expect(matrix.currentVsMash.damageGain).toBeGreaterThan(0);
+
+      for (const entry of matrix.entries) {
+        expect(entry.sampleCount).toBe(5);
+        expect(entry.sampleHands).toHaveLength(5);
+        expect(entry.sampleScores).toHaveLength(5);
+        expect(entry.sampleBursts).toHaveLength(5);
+
+        expect(entry.minScore).toBeLessThanOrEqual(entry.meanScore);
+        expect(entry.meanScore).toBeLessThanOrEqual(entry.maxScore);
+        expect(entry.minBurst).toBeLessThanOrEqual(entry.meanBurst);
+        expect(entry.meanBurst).toBeLessThanOrEqual(entry.maxBurst);
+
+        // Real non-zero draw variance across 5 deterministic hands
+        expect(entry.maxScore).toBeGreaterThan(entry.minScore);
+        expect(entry.scoreVariance).toBeGreaterThan(0);
+
+        // Exact population variance & stdDev identity
+        const expectedMean =
+          entry.sampleScores.reduce((acc, s) => acc + s, 0) / entry.sampleScores.length;
+        const expectedVariance =
+          entry.sampleScores.reduce((acc, s) => acc + (s - expectedMean) ** 2, 0) /
+          entry.sampleScores.length;
+        expect(entry.meanScore).toBeCloseTo(expectedMean, 8);
+        expect(entry.scoreVariance).toBeCloseTo(expectedVariance, 8);
+        expect(entry.scoreStdDev).toBe(Math.sqrt(entry.scoreVariance));
+        expect(entry.burstStdDev).toBe(Math.sqrt(entry.burstVariance));
+      }
+    }
+  });
+
+  it('pushes different builds toward different optimal hand types in computeSandboxBuildMatrix', () => {
+    const getMatrix = (presetIdx: number) => {
+      const preset = SANDBOX_PRESETS[presetIdx]!;
+      const ctx = buildCtxFromPreset(preset);
+      const snap = evaluateSandboxHandSnapshot(preset.cards, ctx);
+      return computeSandboxBuildMatrix(preset.cards, snap, ctx);
+    };
+
+    // Preset 6 (断桥雪 · 同花) -> flush is best & crushes mash >= 5x; single-element straight must NOT force fusion
+    const frostMatrix = getMatrix(6);
+    const frostFlush = frostMatrix.entries.find((e) => e.id === 'flush')!;
+    const frostStraight = frostMatrix.entries.find((e) => e.id === 'straight')!;
+    expect(frostMatrix.elements.hasMultiElementWicks).toBe(false);
+    expect(frostStraight.hasFusion).toBe(false);
+    expect(frostFlush.isBest).toBe(true);
+    expect(frostMatrix.bestEntry.id).toBe('flush');
+    expect(frostFlush.ratioVsMash).toBeGreaterThanOrEqual(5);
+
+    // Preset 3 (雷链顺子) -> straight is best & crushes mash >= 5x; dual-sect straight triggers fusion
+    const thunderMatrix = getMatrix(3);
+    const thunderStraight = thunderMatrix.entries.find((e) => e.id === 'straight')!;
+    expect(thunderMatrix.elements.hasMultiElementWicks).toBe(true);
+    expect(thunderStraight.isBest).toBe(true);
+    expect(thunderMatrix.bestEntry.id).toBe('straight');
+    expect(thunderStraight.ratioVsMash).toBeGreaterThanOrEqual(5);
+    expect(thunderStraight.hasFusion).toBe(true);
+
+    // Preset 5 (影针葫芦 · 重牌) -> full_house is best & crushes mash >= 8x; single-element straight must NOT force fusion
+    const shadowMatrix = getMatrix(5);
+    const shadowFullHouse = shadowMatrix.entries.find((e) => e.id === 'full_house')!;
+    const shadowStraight = shadowMatrix.entries.find((e) => e.id === 'straight')!;
+    expect(shadowMatrix.elements.hasMultiElementWicks).toBe(false);
+    expect(shadowStraight.hasFusion).toBe(false);
+    expect(shadowFullHouse.isBest).toBe(true);
+    expect(shadowMatrix.bestEntry.id).toBe('full_house');
+    expect(shadowFullHouse.ratioVsMash).toBeGreaterThanOrEqual(8);
+
+    // Preset 1 (蒸汽爆 · 并蒂) -> fusion_two_pair beats mash (>= 4x) and un-fused pair (> 2x); dual-sect straight triggers fusion
+    const steamMatrix = getMatrix(1);
+    const steamFusion = steamMatrix.entries.find((e) => e.id === 'fusion_two_pair')!;
+    const steamPair = steamMatrix.entries.find((e) => e.id === 'pair')!;
+    const steamStraight = steamMatrix.entries.find((e) => e.id === 'straight')!;
+    expect(steamMatrix.elements.primary).toBe('ember');
+    expect(steamMatrix.elements.secondary).toBe('frost');
+    expect(steamMatrix.elements.hasMultiElementWicks).toBe(true);
+    expect(steamStraight.hasFusion).toBe(true);
+    expect(steamFusion.hasFusion).toBe(true);
+    expect(steamFusion.ratioVsMash).toBeGreaterThanOrEqual(4);
+    expect(steamFusion.meanBurst / steamPair.meanBurst).toBeGreaterThan(2);
+
+    // Preset 4 (阵图师 · 三才引阵) -> flush detonates 3 nodes and crushes mash (which preserves stakes)
+    const formationMatrix = getMatrix(4);
+    const formationFlush = formationMatrix.entries.find((e) => e.id === 'flush')!;
+    const formationMash = formationMatrix.entries.find((e) => e.id === 'mash')!;
+    expect(formationFlush.snapshot.preview.formation?.willDetonate).toBe(true);
+    expect(formationFlush.snapshot.preview.formation?.activeNodes).toBe(3);
+    expect(formationFlush.snapshot.preview.formation?.keepNodesOnDetonate).toBe(1);
+    expect(formationMash.snapshot.preview.formation?.willDetonate).toBe(false);
+    expect(formationMash.snapshot.preview.formation?.echoDamage).toBe(0);
+    expect(formationFlush.ratioVsMash).toBeGreaterThanOrEqual(5);
+
+    // Distinct best hand types across the archetype builds
+    const distinctBestHands = new Set([
+      frostMatrix.bestEntry.id,
+      thunderMatrix.bestEntry.id,
+      shadowMatrix.bestEntry.id,
+    ]);
+    expect(distinctBestHands.size).toBe(3);
+
+    // resolveSandboxBuildElements fallback when 0 elemental wicks equipped
+    const miscFallback = resolveSandboxBuildElements(
+      [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }],
+      [
+        { id: 'r1', element: 'shadow', rank: 5, seal: 'none' },
+        { id: 'r2', element: 'shadow', rank: 6, seal: 'none' },
+      ],
+    );
+    expect(miscFallback.primary).toBe('shadow');
+    expect(miscFallback.secondary).not.toBe('shadow');
+    expect(miscFallback.nonPrimary).not.toBe('shadow');
+    expect(miscFallback.nonPrimary).not.toBe(miscFallback.secondary);
+  });
+
+  it('guarantees canonical 6-hand type immunity and zero mash fusion even under all rule-changer wicks combined', () => {
+    const allRuleChangers: readonly WickState[] = [
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+      { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+    ];
+    const ctx: SandboxEvalContext = {
+      wicks: allRuleChangers,
+      walkerId: 'lantern_bearer',
+      handLevel: 2,
+      heldFrostCount: 1,
+      inkDrops: 100,
+      thunderChains: 4,
+      burnedThisNight: 0,
+      dashesRecently: 2,
+      missingHpPct: 0,
+      activeFormationNodes: 0,
+      enemiesInsideFormation: 0,
+      nightNumber: 10,
+    };
+
+    const elements = resolveSandboxBuildElements(allRuleChangers);
+    const seedCards = buildCanonicalSandboxHand('straight', elements);
+    const seedSnap = evaluateSandboxHandSnapshot(seedCards, ctx);
+    const matrix = computeSandboxBuildMatrix(seedCards, seedSnap, ctx);
+
+    const expectedTypes = [
+      'high_card',
+      'pair',
+      'two_pair',
+      'straight',
+      'flush',
+      'full_house',
+    ] as const;
+    expect(matrix.entries.map((e) => e.handType)).toEqual(expectedTypes);
+    expect(matrix.mashEntry.handType).toBe('high_card');
+    expect(matrix.mashEntry.hasFusion).toBe(false);
+    expect(matrix.mashEntry.snapshot.result.fusionType).toBeNull();
+
+    // Verify ALL 6 tiers x 5 samples = 30 hands stay 100% immune under all rule-changer wicks combined
+    // (both multi-element and single-element straight branches)
+    const evalOpts = collectHandEvalOptions(allRuleChangers, WICKS_BY_ID);
+    const verifyAll30 = (els: ReturnType<typeof resolveSandboxBuildElements>, expectStraightFusion: boolean) => {
+      let totalVerifiedHands = 0;
+      matrix.entries.forEach((entry, tierIdx) => {
+        const sampleSet = buildCanonicalSandboxSamples(entry.id, els);
+        expect(sampleSet.samples).toHaveLength(5);
+        for (const sampleCards of sampleSet.samples) {
+          totalVerifiedHands += 1;
+          expect(sampleCards.every((c) => c.seal === 'none')).toBe(true);
+          const ev = evaluateHand(sampleCards, evalOpts);
+          expect(ev.handType).toBe(expectedTypes[tierIdx]);
+          if (entry.id === 'mash') {
+            expect(ev.fusionType).toBeNull();
+          }
+          if (entry.id === 'fusion_two_pair') {
+            expect(ev.fusionType).not.toBeNull();
+          }
+          if (entry.id === 'straight') {
+            expect(ev.fusionType !== null).toBe(expectStraightFusion);
+          }
+        }
+      });
+      expect(totalVerifiedHands).toBe(30);
+    };
+
+    verifyAll30(elements, true);
+    verifyAll30({ ...elements, hasMultiElementWicks: false }, false);
+  });
+
+  it('supports DOM quick-compare mash toggle, matrix row试打, card restore, zero English enum leaks, and clean CSS', () => {
+    const doc = new MockSbDoc();
+    const root = new MockSbEl(doc, 'div');
+    const sandbox = new ScoringSandbox();
+    sandbox.mount(root as unknown as HTMLElement);
+
+    try {
+      // 1. Click Preset 5 (影针葫芦 · 重牌)
+      const preset5Btn = root.collectAll((el) => el.dataset.presetIndex === '5')[0]!;
+      expect(preset5Btn.textContent).toBe('影针葫芦 · 重牌');
+      expect(preset5Btn.dataset.presetId).toBe('shadow_full_house');
+      preset5Btn.click();
+      expect(
+        root
+          .collectAll((el) => el.dataset.presetIndex === '5')[0]!
+          .classList.contains('is-active'),
+      ).toBe(true);
+
+      const preset5Score = sandbox.getLastResult()!.finalScore;
+      const preset5Matrix = sandbox.getLastBuildMatrix()!;
+      expect(preset5Score).toBeGreaterThan(preset5Matrix.mashEntry.maxScore);
+      expect(preset5Matrix.bestEntry.id).toBe('full_house');
+
+      const compareCard = root.collectAll((el) => el.classList.contains('iw-sb-compare-card'))[0]!;
+      expect(compareCard.dataset.compareTone).toBe('strong');
+      expect(compareCard.classList.contains('is-strong')).toBe(true);
+      const compareRatioText = compareCard
+        .collectAll((el) => el.classList.contains('iw-sb-compare-ratio'))[0]!
+        .textContent;
+      expect(compareRatioText).toContain('当前 ÷ 乱按均 ');
+      expect(compareRatioText).not.toMatch(/×[\d,.]+\s*倍/);
+
+      const matrixHintText = root
+        .collectAll((el) => el.classList.contains('iw-sb-matrix-hint'))[0]!
+        .textContent;
+      expect(matrixHintText).toBe('条=均伤 · 下行=得分 · 点按试打');
+
+      const matrixRows = root.collectAll((el) => el.classList.contains('iw-sb-matrix-row'));
+      expect(matrixRows).toHaveLength(6);
+      const bestRows5 = matrixRows.filter((r) => r.dataset.isBest === 'true');
+      expect(bestRows5).toHaveLength(1);
+      expect(bestRows5[0]!.dataset.matrixHand).toBe('full_house');
+
+      // Single-element Preset 5 straight row must NOT show spurious 「融」 badge
+      const preset5StraightRow = matrixRows.find((r) => r.dataset.matrixHand === 'straight')!;
+      expect(
+        preset5StraightRow.collectAll((el) => el.classList.contains('is-fusion')),
+      ).toHaveLength(0);
+
+      // Every matrix row renders 伤均, 分 min–max, σ±, 方差, stem + range + mean bars, and complete datasets
+      for (const row of matrixRows) {
+        const rowText = row.collectText();
+        expect(rowText).toContain('伤均');
+        expect(rowText).toMatch(/分\s+[\d,]+–[\d,]+/);
+        expect(rowText).toContain('σ±');
+        expect(rowText).toContain('方差');
+        expect(row.dataset.scoreMin).toBeTruthy();
+        expect(row.dataset.scoreMax).toBeTruthy();
+        expect(row.dataset.scoreVariance).toBeTruthy();
+        expect(row.dataset.scoreStdDev).toBeTruthy();
+        expect(Number(row.dataset.scoreMax)).toBeGreaterThan(Number(row.dataset.scoreMin));
+        expect(Number(row.dataset.scoreVariance)).toBeGreaterThan(0);
+        expect(row.title).toContain('方差');
+        expect(row.collectAll((el) => el.classList.contains('iw-sb-matrix-bar-stem'))).toHaveLength(1);
+        expect(row.collectAll((el) => el.classList.contains('iw-sb-matrix-bar-range'))).toHaveLength(1);
+        expect(row.collectAll((el) => el.classList.contains('iw-sb-matrix-bar-mean'))).toHaveLength(1);
+      }
+
+      // 2. Click Preset 6 (断桥雪 · 同花) -> flush is best
+      const preset6Btn = root.collectAll((el) => el.dataset.presetIndex === '6')[0]!;
+      expect(preset6Btn.textContent).toBe('断桥雪 · 同花');
+      expect(preset6Btn.dataset.presetId).toBe('frost_flush');
+      preset6Btn.click();
+
+      const preset6Score = sandbox.getLastResult()!.finalScore;
+      const preset6CardCount = root.collectAll((el) =>
+        el.classList.contains('iw-sb-card-editor'),
+      ).length;
+      expect(preset6CardCount).toBe(5);
+      expect(compareCard.dataset.compareTone).toBe('strong');
+      const bestRows6 = root
+        .collectAll((el) => el.classList.contains('iw-sb-matrix-row'))
+        .filter((r) => r.dataset.isBest === 'true');
+      expect(bestRows6).toHaveLength(1);
+      expect(bestRows6[0]!.dataset.matrixHand).toBe('flush');
+
+      // 3. Click 「⇄ 试打乱按」 -> swaps left cards to 3-card mash, score drops sharply, tone becomes weak, button becomes restore
+      const mashToggleBtn = root.collectAll((el) => el.dataset.action === 'toggle-mash')[0]!;
+      expect(mashToggleBtn.textContent).toBe('⇄ 试打乱按');
+      mashToggleBtn.click();
+
+      const mashCardsCount = root.collectAll((el) =>
+        el.classList.contains('iw-sb-card-editor'),
+      ).length;
+      expect(mashCardsCount).toBe(3);
+      const mashScore = sandbox.getLastResult()!.finalScore;
+      expect(sandbox.getLastResult()!.handType).toBe('high_card');
+      expect(mashScore).toBeLessThan(preset6Score * 0.25);
+      expect(compareCard.dataset.compareTone).toBe('weak');
+      expect(compareCard.classList.contains('is-weak')).toBe(true);
+
+      const mashRow = root.collectAll((el) => el.dataset.matrixHand === 'mash')[0]!;
+      expect(mashRow.classList.contains('is-current')).toBe(true);
+
+      const restoreBtn = root.collectAll((el) => el.dataset.action === 'restore-cards')[0]!;
+      expect(restoreBtn.textContent).toBe('↺ 还原原牌');
+      restoreBtn.click();
+
+      // Restores exact original Preset 6 cards & score
+      expect(sandbox.getLastResult()!.finalScore).toBe(preset6Score);
+      expect(
+        root.collectAll((el) => el.classList.contains('iw-sb-card-editor')),
+      ).toHaveLength(5);
+      expect(compareCard.dataset.compareTone).toBe('strong');
+      expect(root.collectAll((el) => el.dataset.action === 'toggle-mash')).toHaveLength(1);
+
+      // 4. Click matrix row 「连号顺子」 -> loads representative straight with exact score match, updates .is-current, restore brings back Preset 6
+      const expectedStraightScore = sandbox
+        .getLastBuildMatrix()!
+        .entries.find((e) => e.id === 'straight')!.finalScore;
+      const straightRow = root.collectAll((el) => el.dataset.matrixHand === 'straight')[0]!;
+      straightRow.click();
+      expect(sandbox.getLastResult()!.handType).toBe('straight');
+      expect(sandbox.getLastResult()!.finalScore).toBe(expectedStraightScore);
+      const straightRowAfter = root.collectAll((el) => el.dataset.matrixHand === 'straight')[0]!;
+      expect(straightRowAfter.classList.contains('is-current')).toBe(true);
+
+      const restoreAfterMatrix = root.collectAll(
+        (el) => el.dataset.action === 'restore-cards',
+      )[0]!;
+      restoreAfterMatrix.click();
+      expect(sandbox.getLastResult()!.finalScore).toBe(preset6Score);
+      expect(sandbox.getLastResult()!.handType).toBe('flush');
+
+      // 5. Manual card edit while in quick-compare clears saved restore state
+      root.collectAll((el) => el.dataset.matrixHand === 'pair')[0]!.click();
+      expect(root.collectAll((el) => el.dataset.action === 'restore-cards')).toHaveLength(1);
+      const firstCardSelect = root.collectAll((el) =>
+        el.classList.contains('iw-sb-card-editor'),
+      )[0]!.children[0]!;
+      firstCardSelect.value = 'ember';
+      firstCardSelect.dispatch('change');
+      expect(root.collectAll((el) => el.dataset.action === 'restore-cards')).toHaveLength(0);
+      expect(root.collectAll((el) => el.dataset.action === 'toggle-mash')).toHaveLength(1);
+
+      // 5b. Context input edit (handLevel / walkerId) clears preset .is-active WITHOUT rebuilding left form
+      root.collectAll((el) => el.dataset.presetIndex === '6')[0]!.click();
+      const preset6BtnActive = root.collectAll((el) => el.dataset.presetIndex === '6')[0]!;
+      expect(preset6BtnActive.classList.contains('is-active')).toBe(true);
+      const handLevelInput = root.collectAll((el) => el.dataset.ctxField === 'handLevel')[0]!;
+      handLevelInput.value = '4';
+      handLevelInput.dispatch('input');
+      expect(preset6BtnActive.classList.contains('is-active')).toBe(false);
+      // Same DOM node preserved (left form NOT rebuilt -> no focus loss)
+      expect(root.collectAll((el) => el.dataset.ctxField === 'handLevel')[0]).toBe(handLevelInput);
+
+      root.collectAll((el) => el.dataset.presetIndex === '5')[0]!.click();
+      const preset5BtnActive = root.collectAll((el) => el.dataset.presetIndex === '5')[0]!;
+      expect(preset5BtnActive.classList.contains('is-active')).toBe(true);
+      const walkerSel = root.collectAll((el) => el.dataset.ctxField === 'walkerId')[0]!;
+      walkerSel.value = 'formation_master';
+      walkerSel.dispatch('change');
+      expect(preset5BtnActive.classList.contains('is-active')).toBe(false);
+      expect(root.collectAll((el) => el.dataset.ctxField === 'walkerId')[0]).toBe(walkerSel);
+
+      // 5c. After clicking a matrix row (quickCompareMode), adding/removing wicks clears quickCompareMode & restores live matching
+      root.collectAll((el) => el.dataset.presetIndex === '6')[0]!.click();
+      root.collectAll((el) => el.dataset.matrixHand === 'straight')[0]!.click();
+      expect(
+        root
+          .collectAll((el) => el.dataset.matrixHand === 'straight')[0]!
+          .collectAll((el) => el.classList.contains('is-fusion')),
+      ).toHaveLength(0);
+      // Equip an ember wick (wick_remnant_ember) -> build switches to multi-element, straight row gains 「融」 & preset highlight clears
+      const emberWickBtn = root.collectAll((el) => el.dataset.wickId === 'wick_remnant_ember')[0]!;
+      emberWickBtn.click();
+      expect(
+        root
+          .collectAll((el) => el.dataset.presetIndex === '6')[0]!
+          .classList.contains('is-active'),
+      ).toBe(false);
+      const straightAfterAdd = root.collectAll((el) => el.dataset.matrixHand === 'straight')[0]!;
+      expect(straightAfterAdd.classList.contains('is-current')).toBe(true);
+      expect(straightAfterAdd.collectAll((el) => el.classList.contains('is-fusion'))).toHaveLength(1);
+      // Remove the last equipped wick (wick_remnant_ember) -> returns to single-element frost & clears 「融」
+      const removeBtns = root.collectAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent === '卸下',
+      );
+      removeBtns[removeBtns.length - 1]!.click();
+      expect(
+        root
+          .collectAll((el) => el.dataset.matrixHand === 'straight')[0]!
+          .collectAll((el) => el.classList.contains('is-fusion')),
+      ).toHaveLength(0);
+
+      // Dual-sect Preset 3 straight row DOES display 「融」 badge
+      root.collectAll((el) => el.dataset.presetIndex === '3')[0]!.click();
+      expect(
+        root
+          .collectAll((el) => el.dataset.matrixHand === 'straight')[0]!
+          .collectAll((el) => el.classList.contains('is-fusion')),
+      ).toHaveLength(1);
+
+      // 6. Zero dynamic .innerHTML & zero English enum leaks in visible text across presets
+      const forbiddenEnums = [
+        'high_card',
+        'full_house',
+        'straight_flush',
+        'two_pair',
+        'three_of_a_kind',
+        'four_of_a_kind',
+        'five_of_a_kind',
+      ];
+      for (let i = 0; i < SANDBOX_PRESETS.length; i++) {
+        root.collectAll((el) => el.dataset.presetIndex === String(i))[0]!.click();
+        const visibleText = root.collectText();
+        for (const token of forbiddenEnums) {
+          expect(visibleText).not.toContain(token);
+        }
+      }
+      const nonEmptyHtmlNodes = root.collectAll((n) => n.innerHTML !== '');
+      expect(nonEmptyHtmlNodes.every((n) => n.innerHTML.trim().startsWith('<svg'))).toBe(true);
+
+      // 7. New compare & matrix CSS rules contain zero vw/vh units and zero red-orange border/glow hexes
+      const styleEl = doc.getElementById(UI_STYLE_ELEMENT_ID);
+      expect(styleEl).not.toBeNull();
+      const css = styleEl!.textContent;
+      const compareIdx = css.indexOf('.iw-sb-compare-card');
+      const tableIdx = css.indexOf('.iw-sb-log-table');
+      expect(compareIdx).toBeGreaterThan(-1);
+      expect(tableIdx).toBeGreaterThan(compareIdx);
+      const newCssBlock = css.slice(compareIdx, tableIdx);
+      expect(newCssBlock).not.toMatch(/\b\d+(?:\.\d+)?v[wh]\b/i);
+      expect(newCssBlock.toUpperCase()).not.toContain('#C8412D');
+      expect(newCssBlock.toUpperCase()).not.toContain('#E03A2E');
+      expect(newCssBlock.toUpperCase()).not.toContain('#FF3322');
+      expect(newCssBlock).toContain('.iw-sb-matrix-row');
+      expect(newCssBlock).toContain('.iw-sb-mash-toggle');
+    } finally {
+      sandbox.destroy();
+    }
+
+    // State cleanly reset after destroy
+    expect(sandbox.getLastResult()).toBeNull();
+    expect(sandbox.getLastCombatPreview()).toBeNull();
+    expect(sandbox.getLastBuildMatrix()).toBeNull();
     expect(doc.winListeners.get('keydown') ?? []).toHaveLength(0);
     expect(root.children).toHaveLength(0);
   });

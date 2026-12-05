@@ -40,6 +40,7 @@ import {
   MAX_WICK_SLOTS,
   type Card,
   type ElementType,
+  type HandType,
   type ManualLevelMap,
   type Rng,
   type SectType,
@@ -226,8 +227,10 @@ export interface ScoringSandboxCallbacks {
   readonly onReplayBreakdown?: (result: ScoringResult, wicks: readonly WickState[]) => void;
 }
 
-interface SandboxPreset {
+export interface SandboxPreset {
+  readonly id: string;
   readonly label: string;
+  readonly archetypeTag: string;
   readonly cards: readonly Card[];
   readonly wicks: readonly WickState[];
   readonly walkerId?: WalkerId;
@@ -243,9 +246,11 @@ interface SandboxPreset {
   readonly night?: number;
 }
 
-const SANDBOX_PRESETS: readonly SandboxPreset[] = [
+export const SANDBOX_PRESETS: readonly SandboxPreset[] = [
   {
+    id: 'pair_burst',
     label: '对子爆发',
+    archetypeTag: '奇点对子',
     cards: [
       { id: 'sb_1', element: 'ember', rank: 7, seal: 'cinnabar' },
       { id: 'sb_2', element: 'ember', rank: 7, seal: 'gold_wax' },
@@ -261,7 +266,9 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     night: 5,
   },
   {
+    id: 'steam_fusion',
     label: '蒸汽爆 · 并蒂',
+    archetypeTag: '双元融合',
     cards: [
       { id: 'sb_1', element: 'ember', rank: 9, seal: 'cinnabar' },
       { id: 'sb_2', element: 'ember', rank: 9, seal: 'none' },
@@ -272,12 +279,15 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
       { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
       { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
       { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
     ],
     inkDrops: 80,
     night: 7,
   },
   {
+    id: 'snapped_string_clear',
     label: '断弦清手 ×3.0',
+    archetypeTag: '清手终结',
     cards: [
       { id: 'sb_1', element: 'ember', rank: 9, seal: 'cinnabar' },
       { id: 'sb_2', element: 'ember', rank: 9, seal: 'glaze' },
@@ -292,7 +302,9 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     night: 14,
   },
   {
+    id: 'thunder_straight',
     label: '雷链顺子',
+    archetypeTag: '雷链顺子',
     cards: [
       { id: 'sb_1', element: 'thunder', rank: 3, seal: 'none' },
       { id: 'sb_2', element: 'thunder', rank: 4, seal: 'gold_wax' },
@@ -303,14 +315,19 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     wicks: [
       { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
       { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
       { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
       { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
     ],
+    handLevel: 2,
     thunderChains: 5,
+    dashesRecently: 2,
     night: 12,
   },
   {
+    id: 'formation_trigram',
     label: '阵图师 · 三才引阵',
+    archetypeTag: '三才引阵',
     walkerId: 'formation_master',
     cards: [
       { id: 'sb_1', element: 'frost', rank: 2, seal: 'none' },
@@ -331,6 +348,159 @@ const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     enemiesInsideFormation: 6,
     night: 14,
   },
+  {
+    id: 'shadow_full_house',
+    label: '影针葫芦 · 重牌',
+    archetypeTag: '重牌葫芦',
+    cards: [
+      { id: 'sb_1', element: 'shadow', rank: 3, seal: 'cinnabar' },
+      { id: 'sb_2', element: 'shadow', rank: 3, seal: 'gold_wax' },
+      { id: 'sb_3', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'sb_4', element: 'shadow', rank: 2, seal: 'glaze' },
+      { id: 'sb_5', element: 'shadow', rank: 2, seal: 'none' },
+    ],
+    wicks: [
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+    ],
+    handLevel: 2,
+    night: 10,
+  },
+  {
+    id: 'frost_flush',
+    label: '断桥雪 · 同花',
+    archetypeTag: '霜门同花',
+    cards: [
+      { id: 'sb_1', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'sb_2', element: 'frost', rank: 4, seal: 'gold_wax' },
+      { id: 'sb_3', element: 'frost', rank: 6, seal: 'cinnabar' },
+      { id: 'sb_4', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'sb_5', element: 'frost', rank: 10, seal: 'glaze' },
+    ],
+    wicks: [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+    ],
+    handLevel: 2,
+    heldFrostCount: 3,
+    night: 10,
+  },
+];
+
+export type SandboxMatrixHandId =
+  | 'mash'
+  | 'pair'
+  | 'fusion_two_pair'
+  | 'straight'
+  | 'flush'
+  | 'full_house';
+
+export interface SandboxBuildElements {
+  readonly primary: ElementType;
+  readonly secondary: ElementType;
+  readonly nonPrimary: ElementType;
+  readonly hasMultiElementWicks: boolean;
+}
+
+export interface SandboxEvalContext {
+  readonly wicks: readonly WickState[];
+  readonly walkerId: WalkerId;
+  readonly handLevel: number;
+  readonly heldFrostCount: number;
+  readonly inkDrops: number;
+  readonly thunderChains: number;
+  readonly burnedThisNight: number;
+  readonly dashesRecently: number;
+  readonly missingHpPct: number;
+  readonly activeFormationNodes: number;
+  readonly enemiesInsideFormation: number;
+  readonly nightNumber: number;
+  readonly referenceCards?: readonly Card[];
+}
+
+export interface SandboxHandSnapshot {
+  readonly cards: readonly Card[];
+  readonly result: ScoringResult;
+  readonly preview: SandboxCombatPreview;
+  readonly activeWickCount: number;
+}
+
+export type SandboxCompareTone = 'strong' | 'moderate' | 'weak';
+
+export interface SandboxBuildMatrixEntry {
+  readonly id: SandboxMatrixHandId;
+  readonly label: string;
+  readonly cards: readonly Card[];
+  readonly handType: HandType;
+  readonly hasFusion: boolean;
+  readonly fusionName: string | null;
+  readonly finalScore: number;
+  readonly totalBurstDamage: number;
+  readonly singleTriggerDamage: number;
+  readonly triggers: number;
+  readonly sampleCount: number;
+  readonly sampleHands: readonly (readonly Card[])[];
+  readonly sampleScores: readonly number[];
+  readonly sampleBursts: readonly number[];
+  readonly minScore: number;
+  readonly maxScore: number;
+  readonly meanScore: number;
+  readonly scoreVariance: number;
+  readonly scoreStdDev: number;
+  readonly minBurst: number;
+  readonly maxBurst: number;
+  readonly meanBurst: number;
+  readonly burstVariance: number;
+  readonly burstStdDev: number;
+  readonly ratioVsMash: number;
+  readonly activeWickCount: number;
+  readonly totalWicks: number;
+  readonly isBest: boolean;
+  readonly snapshot: SandboxHandSnapshot;
+}
+
+export interface SandboxCurrentVsMash {
+  readonly currentScore: number;
+  readonly currentBurstDamage: number;
+  readonly mashBurstDamage: number;
+  readonly mashMinBurst: number;
+  readonly mashMaxBurst: number;
+  readonly mashMeanBurst: number;
+  readonly mashMinScore: number;
+  readonly mashMaxScore: number;
+  readonly mashMeanScore: number;
+  readonly mashScoreVariance: number;
+  readonly mashScoreStdDev: number;
+  readonly damageGain: number;
+  readonly ratioVsMash: number;
+  readonly currentActiveWicks: number;
+  readonly mashActiveWicks: number;
+  readonly totalWicks: number;
+  readonly verdictTone: SandboxCompareTone;
+  readonly verdictLabel: string;
+  readonly reasonText: string;
+}
+
+export interface SandboxBuildMatrix {
+  readonly elements: SandboxBuildElements;
+  readonly entries: readonly SandboxBuildMatrixEntry[];
+  readonly mashEntry: SandboxBuildMatrixEntry;
+  readonly bestEntry: SandboxBuildMatrixEntry;
+  readonly maxBurstDamage: number;
+  readonly currentVsMash: SandboxCurrentVsMash;
+}
+
+const MATRIX_HAND_SPECS: readonly { readonly id: SandboxMatrixHandId; readonly label: string }[] = [
+  { id: 'mash', label: '乱按散牌' },
+  { id: 'pair', label: '顺手对子' },
+  { id: 'fusion_two_pair', label: '双元融合' },
+  { id: 'straight', label: '连号顺子' },
+  { id: 'flush', label: '单色同花' },
+  { id: 'full_house', label: '重牌葫芦' },
 ];
 
 const SEAL_OPTIONS: readonly { readonly id: WaxSealType; readonly label: string }[] = [
@@ -354,8 +524,11 @@ const SOURCE_TYPE_LABELS: Readonly<Record<string, string>> = {
 
 const DEFAULT_SANDBOX_DECK: readonly Card[] = createInitialDeck();
 
-function createSandboxRng(): Rng {
-  let s = 0x12345678;
+const SANDBOX_BASE_SEED = 0x12345678;
+const SANDBOX_SAMPLE_SEED_STRIDE = 0x9e3779b1;
+
+function createSandboxRng(seed = SANDBOX_BASE_SEED): Rng {
+  let s = seed | 0;
   const next = (): number => {
     s = (s + 0x6d2b79f5) | 0;
     let t = Math.imul(s ^ (s >>> 15), 1 | s);
@@ -377,6 +550,637 @@ function createSandboxRng(): Rng {
 }
 
 /**
+ * 确定性推断当前构筑的主/副/非主元素（供 6 牌型同灯芯横评与乱按基线生成）：
+ * - 优先统计非杂家灯芯的主/副门派计数，并蒂双门派优先对齐其精准双元；
+ * - 仅当 0 枚元素灯芯时回退至 `referenceCards` 主导元素，再兜底 `'ember'`；
+ * - `nonPrimary` 避开 `primary` 与 `secondary`，确保乱按散牌最高点不白嫖主构筑元素。
+ */
+export function resolveSandboxBuildElements(
+  wicks: readonly WickState[],
+  referenceCards?: readonly Card[],
+): SandboxBuildElements {
+  const counts: Record<ElementType, number> = {
+    ember: 0,
+    frost: 0,
+    thunder: 0,
+    shadow: 0,
+  };
+  let dualPair: readonly [ElementType, ElementType] | null = null;
+  let totalElementalWicks = 0;
+
+  for (const w of wicks) {
+    const def = WICKS_BY_ID[w.id];
+    const primarySect = w.sect;
+    const secondarySect = w.secondarySect ?? def?.secondarySect;
+    if (primarySect !== 'misc') {
+      counts[primarySect] += 1;
+      totalElementalWicks += 1;
+    }
+    if (secondarySect && secondarySect !== 'misc' && secondarySect !== primarySect) {
+      counts[secondarySect] += 1;
+      totalElementalWicks += 1;
+      if (dualPair === null && primarySect !== 'misc') {
+        dualPair = [primarySect, secondarySect];
+      }
+    }
+  }
+
+  let primary: ElementType;
+  let secondary: ElementType;
+
+  if (totalElementalWicks > 0) {
+    const sorted = [...ELEMENTS].sort((a, b) => {
+      if (counts[b] !== counts[a]) {
+        return counts[b] - counts[a];
+      }
+      if (dualPair) {
+        const aRank = a === dualPair[0] ? 0 : a === dualPair[1] ? 1 : 2;
+        const bRank = b === dualPair[0] ? 0 : b === dualPair[1] ? 1 : 2;
+        if (aRank !== bRank) {
+          return aRank - bRank;
+        }
+      }
+      return ELEMENTS.indexOf(a) - ELEMENTS.indexOf(b);
+    });
+    primary = sorted[0]!;
+    if (dualPair && (primary === dualPair[0] || primary === dualPair[1])) {
+      secondary = primary === dualPair[0] ? dualPair[1] : dualPair[0];
+    } else {
+      secondary = sorted.find((el) => el !== primary)!;
+    }
+  } else {
+    const cardCounts: Record<ElementType, number> = {
+      ember: 0,
+      frost: 0,
+      thunder: 0,
+      shadow: 0,
+    };
+    if (referenceCards) {
+      for (const c of referenceCards) {
+        cardCounts[c.element] += 1;
+      }
+    }
+    const sortedByCards = [...ELEMENTS].sort((a, b) => {
+      if (cardCounts[b] !== cardCounts[a]) {
+        return cardCounts[b] - cardCounts[a];
+      }
+      return ELEMENTS.indexOf(a) - ELEMENTS.indexOf(b);
+    });
+    primary = sortedByCards[0]!;
+    secondary = sortedByCards.find((el) => el !== primary)!;
+  }
+
+  const nonPrimary =
+    ELEMENTS.find((el) => el !== primary && el !== secondary) ??
+    ELEMENTS.find((el) => el !== primary)!;
+
+  let distinctWickElements = 0;
+  for (const el of ELEMENTS) {
+    if (counts[el] > 0) {
+      distinctWickElements += 1;
+    }
+  }
+  const hasMultiElementWicks = dualPair !== null || distinctWickElements >= 2;
+
+  return { primary, secondary, nonPrimary, hasMultiElementWicks };
+}
+
+export interface SandboxCanonicalSampleSet {
+  readonly samples: readonly (readonly Card[])[];
+  readonly representativeIndex: number;
+}
+
+/**
+ * 生成指定牌型档位的 5 手无蜡封（`seal: 'none'`）真实确定性来牌样本（覆盖低点到高点波动）：
+ * - 全部 6 档 × 5 手 = 30 手样本严格数学免疫全部改规则灯芯（`wick_sky_bridge` / `wick_step_lightning` /
+ *   `wick_snow_bridge` / `wick_twin_channel` / `wick_all_in_ink`），确保 100% 精准命中目标牌型且乱按绝不融合。
+ */
+export function buildCanonicalSandboxSamples(
+  handId: SandboxMatrixHandId,
+  elements: SandboxBuildElements,
+): SandboxCanonicalSampleSet {
+  const { primary, secondary, nonPrimary } = elements;
+  switch (handId) {
+    case 'mash': {
+      const others = ELEMENTS.filter((el) => el !== nonPrimary);
+      const prioritized = [
+        ...others.filter((el) => el !== primary && el !== secondary),
+        ...others.filter((el) => el === secondary),
+        ...others.filter((el) => el === primary),
+      ];
+      const midElement = prioritized[0]!;
+      const lowElement = prioritized[1]!;
+
+      // 第 5 手将最高点落到 secondary（仍保持 3 张互异元素且不含 primary），体现真实随机波动
+      const altHigh = secondary !== primary ? secondary : nonPrimary;
+      const altOthers = ELEMENTS.filter((el) => el !== altHigh);
+      const altPrioritized = [
+        ...altOthers.filter((el) => el !== primary && el !== nonPrimary),
+        ...altOthers.filter((el) => el === nonPrimary),
+        ...altOthers.filter((el) => el === primary),
+      ];
+      const altMid = altPrioritized[0]!;
+      const altLow = altPrioritized[1]!;
+
+      const specs: readonly {
+        readonly ranks: readonly [number, number, number];
+        readonly els: readonly [ElementType, ElementType, ElementType];
+      }[] = [
+        { ranks: [1, 4, 7], els: [lowElement, midElement, nonPrimary] },
+        { ranks: [1, 5, 9], els: [lowElement, midElement, nonPrimary] },
+        { ranks: [2, 6, 10], els: [lowElement, midElement, nonPrimary] },
+        { ranks: [2, 5, 8], els: [lowElement, midElement, nonPrimary] },
+        { ranks: [3, 7, 10], els: [altLow, altMid, altHigh] },
+      ];
+      return {
+        representativeIndex: 2,
+        samples: specs.map((sp, sIdx) => [
+          { id: `sb_m_mash_${sIdx}_1`, element: sp.els[0], rank: sp.ranks[0], seal: 'none' },
+          { id: `sb_m_mash_${sIdx}_2`, element: sp.els[1], rank: sp.ranks[1], seal: 'none' },
+          { id: `sb_m_mash_${sIdx}_3`, element: sp.els[2], rank: sp.ranks[2], seal: 'none' },
+        ]),
+      };
+    }
+    case 'pair': {
+      const ranks: readonly number[] = [2, 3, 5, 7, 10];
+      return {
+        representativeIndex: 3,
+        samples: ranks.map((r, sIdx) => [
+          { id: `sb_m_pair_${sIdx}_1`, element: primary, rank: r, seal: 'none' },
+          { id: `sb_m_pair_${sIdx}_2`, element: primary, rank: r, seal: 'none' },
+        ]),
+      };
+    }
+    case 'fusion_two_pair': {
+      const pairs: readonly (readonly [number, number])[] = [
+        [2, 1],
+        [4, 3],
+        [6, 5],
+        [8, 6],
+        [10, 9],
+      ];
+      return {
+        representativeIndex: 3,
+        samples: pairs.map(([r1, r2], sIdx) => [
+          { id: `sb_m_f2p_${sIdx}_1`, element: primary, rank: r1, seal: 'none' },
+          { id: `sb_m_f2p_${sIdx}_2`, element: primary, rank: r1, seal: 'none' },
+          { id: `sb_m_f2p_${sIdx}_3`, element: secondary, rank: r2, seal: 'none' },
+          { id: `sb_m_f2p_${sIdx}_4`, element: secondary, rank: r2, seal: 'none' },
+        ]),
+      };
+    }
+    case 'straight': {
+      const starts: readonly number[] = [1, 2, 3, 4, 6];
+      // 双门/并蒂构筑展示 3+2 融合顺子；纯单门/杂家构筑用 3+1+1 保持纯单素顺子（免疫 4 张同素且不误触融合）
+      const fifthElement = elements.hasMultiElementWicks ? secondary : nonPrimary;
+      return {
+        representativeIndex: 2,
+        samples: starts.map((start, sIdx) => [
+          { id: `sb_m_str_${sIdx}_1`, element: primary, rank: start, seal: 'none' },
+          { id: `sb_m_str_${sIdx}_2`, element: primary, rank: start + 1, seal: 'none' },
+          { id: `sb_m_str_${sIdx}_3`, element: primary, rank: start + 2, seal: 'none' },
+          { id: `sb_m_str_${sIdx}_4`, element: secondary, rank: start + 3, seal: 'none' },
+          { id: `sb_m_str_${sIdx}_5`, element: fifthElement, rank: start + 4, seal: 'none' },
+        ]),
+      };
+    }
+    case 'flush': {
+      // 每组均含 >=3 断档，确保 maxStep=2 时最长链 <=3 < straightMinCards(4)
+      const rankSets: readonly (readonly [number, number, number, number, number])[] = [
+        [1, 2, 3, 7, 10],
+        [1, 2, 6, 9, 10],
+        [1, 3, 7, 9, 10],
+        [2, 5, 8, 9, 10],
+        [4, 5, 8, 9, 10],
+      ];
+      return {
+        representativeIndex: 1,
+        samples: rankSets.map((rs, sIdx) =>
+          rs.map((r, cIdx) => ({
+            id: `sb_m_flu_${sIdx}_${cIdx + 1}`,
+            element: primary,
+            rank: r,
+            seal: 'none' as const,
+          })),
+        ),
+      };
+    }
+    case 'full_house': {
+      const rankPairs: readonly (readonly [number, number])[] = [
+        [1, 2],
+        [3, 2],
+        [5, 4],
+        [7, 6],
+        [10, 9],
+      ];
+      return {
+        representativeIndex: 1,
+        samples: rankPairs.map(([r3, r2], sIdx) => [
+          { id: `sb_m_fh_${sIdx}_1`, element: primary, rank: r3, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_2`, element: primary, rank: r3, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_3`, element: primary, rank: r3, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_4`, element: primary, rank: r2, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_5`, element: primary, rank: r2, seal: 'none' },
+        ]),
+      };
+    }
+  }
+}
+
+/**
+ * 生成 6 组无蜡封（`seal: 'none'`）标准横评代表试打牌（与 `buildCanonicalSandboxSamples` 代表手 100% 同源）。
+ */
+export function buildCanonicalSandboxHand(
+  handId: SandboxMatrixHandId,
+  elements: SandboxBuildElements,
+): readonly Card[] {
+  const set = buildCanonicalSandboxSamples(handId, elements);
+  return set.samples[set.representativeIndex]!;
+}
+
+interface PopulationStats {
+  readonly min: number;
+  readonly max: number;
+  readonly mean: number;
+  readonly variance: number;
+  readonly stdDev: number;
+}
+
+function computePopulationStats(values: readonly number[]): PopulationStats {
+  if (values.length === 0) {
+    return { min: 0, max: 0, mean: 0, variance: 0, stdDev: 0 };
+  }
+  let min = values[0]!;
+  let max = values[0]!;
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]!;
+    if (v < min) min = v;
+    if (v > max) max = v;
+    sum += v;
+  }
+  const mean = sum / values.length;
+  let sqDiffSum = 0;
+  for (let i = 0; i < values.length; i++) {
+    const diff = values[i]! - mean;
+    sqDiffSum += diff * diff;
+  }
+  const variance = sqDiffSum / values.length;
+  const stdDev = Math.sqrt(variance);
+  return { min, max, mean, variance, stdDev };
+}
+
+function formatCompactVariance(variance: number): string {
+  if (!Number.isFinite(variance) || variance <= 0) return '0';
+  if (variance >= 100_000_000) {
+    return `${Number((variance / 100_000_000).toFixed(2))}亿`;
+  }
+  if (variance >= 10_000) {
+    return `${Number((variance / 10_000).toFixed(1))}万`;
+  }
+  if (variance >= 10) {
+    return Math.round(variance).toLocaleString('en-US');
+  }
+  return String(Number(variance.toFixed(1)));
+}
+
+function formatCompactRatio(ratio: number): string {
+  if (!Number.isFinite(ratio)) return '1';
+  if (ratio >= 100) {
+    return Math.round(ratio).toLocaleString('en-US');
+  }
+  return String(Number(ratio.toFixed(1)));
+}
+
+function formatCompactStdDev(stdDev: number): string {
+  if (!Number.isFinite(stdDev) || stdDev <= 0) return '0';
+  if (stdDev >= 10) {
+    return Math.round(stdDev).toLocaleString('en-US');
+  }
+  return String(Number(stdDev.toFixed(1)));
+}
+
+function countTriggeredWicks(
+  result: ScoringResult,
+  preview: SandboxCombatPreview,
+  wicks: readonly WickState[],
+): number {
+  const triggeredWickIds = new Set<string>();
+  for (const step of result.steps) {
+    if (step.sourceType === 'wick' && step.sourceId) {
+      triggeredWickIds.add(step.sourceId);
+    }
+  }
+  const keepNodes = preview.formation?.keepNodesOnDetonate ?? 0;
+  let active = 0;
+  for (const w of wicks) {
+    if (triggeredWickIds.has(w.id) || (w.id === 'wick_bagua_lantern' && keepNodes > 0)) {
+      active += 1;
+    }
+  }
+  return active;
+}
+
+/**
+ * 单源计分 + 实战预估快照（`recomputeAndRenderRightCol` 与 `computeSandboxBuildMatrix` 共用，杜绝双口径漂移）。
+ */
+export function evaluateSandboxHandSnapshot(
+  cards: readonly Card[],
+  ctx: SandboxEvalContext,
+  seed = SANDBOX_BASE_SEED,
+): SandboxHandSnapshot {
+  const evalOptions = collectHandEvalOptions(ctx.wicks, WICKS_BY_ID);
+  const evaluation = evaluateHand(cards, evalOptions);
+
+  const manualLevels: Partial<ManualLevelMap> = {
+    [evaluation.handType]: ctx.handLevel,
+  };
+
+  const heldCards: Card[] = Array.from({ length: ctx.heldFrostCount }, (_, i) => ({
+    id: `sb_held_${i}`,
+    element: 'frost',
+    rank: 5,
+    seal: 'none',
+  }));
+
+  const spellCoefficient =
+    evaluation.fusionType !== null
+      ? FUSION_META[evaluation.fusionType].spellMultiplier
+      : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
+
+  const isBossNight =
+    ctx.nightNumber === PAPER_JUDGE_NIGHT ||
+    ctx.nightNumber === THOUSAND_LANTERNS_NIGHT ||
+    ctx.nightNumber === INK_SEA_LORD_NIGHT;
+  const effectiveFormationNodes =
+    ctx.walkerId === 'formation_master' ? ctx.activeFormationNodes : 0;
+  const effectiveFormationEnemies =
+    ctx.walkerId === 'formation_master' ? ctx.enemiesInsideFormation : 0;
+
+  const result = scoreHand(evaluation, {
+    handLevels: manualLevels,
+    handStatsTable: HAND_BASE_STATS,
+    wicks: ctx.wicks,
+    wickCatalog: WICKS_BY_ID,
+    sectCatalog: SECTS,
+    heldCards,
+    handSizeBeforeCast: cards.length + heldCards.length,
+    deckCards: DEFAULT_SANDBOX_DECK,
+    totalDeckSize: DEFAULT_SANDBOX_DECK.length,
+    walkerId: ctx.walkerId,
+    inkDrops: ctx.inkDrops,
+    burnedThisNight: ctx.burnedThisNight,
+    dashesRecently: ctx.dashesRecently,
+    thunderChainsContext: ctx.thunderChains,
+    overrideThunderChains: true,
+    missingHpPct: ctx.missingHpPct,
+    activeFormationNodes: effectiveFormationNodes,
+    enemiesInsideFormation: effectiveFormationEnemies,
+    nightNumber: ctx.nightNumber,
+    isBossNight,
+    spellCoefficient,
+    rng: createSandboxRng(seed),
+  });
+
+  const preview = computeSandboxCombatPreview(result, {
+    walkerId: ctx.walkerId,
+    nightNumber: ctx.nightNumber,
+    activeFormationNodes: effectiveFormationNodes,
+    enemiesInsideFormation: effectiveFormationEnemies,
+    spellCoefficient,
+  });
+
+  const activeWickCount = countTriggeredWicks(result, preview, ctx.wicks);
+
+  return {
+    cards: cards.map((c) => ({ ...c })),
+    result,
+    preview,
+    activeWickCount,
+  };
+}
+
+function buildCompareReasonText(
+  verdictTone: SandboxCompareTone,
+  currentSnapshot: SandboxHandSnapshot,
+  currentActiveWicks: number,
+  mashActiveWicks: number,
+  totalWicks: number,
+): string {
+  if (verdictTone === 'weak') {
+    if (
+      currentSnapshot.result.handType === 'high_card' &&
+      currentSnapshot.preview.formation !== null &&
+      currentSnapshot.preview.formation.activeNodes > 0 &&
+      !currentSnapshot.preview.formation.willDetonate
+    ) {
+      return '当前为散牌（保桩未引阵），建议切左侧流派预设或点下方牌型试打';
+    }
+    return '当前为散牌/弱协同，建议切左侧流派预设或点下方牌型试打';
+  }
+
+  const parts: string[] = [];
+  if (totalWicks > 0) {
+    if (currentActiveWicks > mashActiveWicks) {
+      parts.push(`灯芯触发 ${currentActiveWicks}/${totalWicks}（乱按仅 ${mashActiveWicks}/${totalWicks}）`);
+    } else {
+      parts.push(`灯芯触发 ${currentActiveWicks}/${totalWicks}`);
+    }
+  }
+
+  if (currentSnapshot.result.fusionType !== null) {
+    parts.push(`触发双元融合·${FUSION_META[currentSnapshot.result.fusionType].name}`);
+  }
+  if (currentSnapshot.preview.triggers > 1) {
+    parts.push(`连放 ×${currentSnapshot.preview.triggers}`);
+  }
+  if (currentSnapshot.preview.formation?.willDetonate) {
+    const f = currentSnapshot.preview.formation;
+    const detPrefix =
+      f.activeNodes >= DEFAULT_FORMATION_CONFIG.maxNodes ? '三才引爆' : `${f.activeNodes}桩引爆`;
+    parts.push(`${detPrefix} ×${Number(f.totalDetonateMult.toFixed(2))}`);
+  }
+  if (parts.length < 2 && currentSnapshot.result.activeSectBonuses.length > 0) {
+    parts.push(currentSnapshot.result.activeSectBonuses[0]!.tier.label);
+  }
+
+  return parts.length > 0 ? parts.slice(0, 3).join(' · ') : '成牌威能与牌型基础显著领先乱按散牌';
+}
+
+/**
+ * 纯函数同灯芯 6 牌型横评 + 「动脑成牌 vs 乱按散牌」实时收益对照矩阵（每档 5 手真实来牌采样，100% 走真实计分引擎）。
+ */
+export function computeSandboxBuildMatrix(
+  currentCards: readonly Card[],
+  currentSnapshot: SandboxHandSnapshot,
+  ctx: SandboxEvalContext,
+): SandboxBuildMatrix {
+  const elements = resolveSandboxBuildElements(ctx.wicks, ctx.referenceCards ?? currentCards);
+  const totalWicks = ctx.wicks.length;
+
+  const rawEntries = MATRIX_HAND_SPECS.map((spec) => {
+    const sampleSet = buildCanonicalSandboxSamples(spec.id, elements);
+    const sampleSnapshots = sampleSet.samples.map((sampleCards, sampleIndex) => {
+      const sampleSeed = (SANDBOX_BASE_SEED + Math.imul(sampleIndex, SANDBOX_SAMPLE_SEED_STRIDE)) | 0;
+      return evaluateSandboxHandSnapshot(sampleCards, ctx, sampleSeed);
+    });
+    const repCards = sampleSet.samples[sampleSet.representativeIndex]!;
+    const repSnapshot = sampleSnapshots[sampleSet.representativeIndex]!;
+    const sampleScores = sampleSnapshots.map((s) => s.result.finalScore);
+    const sampleBursts = sampleSnapshots.map((s) => s.preview.totalBurstDamage);
+    const scoreStats = computePopulationStats(sampleScores);
+    const burstStats = computePopulationStats(sampleBursts);
+
+    return {
+      spec,
+      sampleHands: sampleSet.samples,
+      cards: repCards,
+      snapshot: repSnapshot,
+      sampleScores,
+      sampleBursts,
+      scoreStats,
+      burstStats,
+    };
+  });
+
+  const mashRaw = rawEntries.find((e) => e.spec.id === 'mash')!;
+  const mashMeanBurst = mashRaw.burstStats.mean;
+
+  let bestIndex = 0;
+  let maxBurstDamage = 0;
+  for (let i = 0; i < rawEntries.length; i++) {
+    const cand = rawEntries[i]!;
+    if (cand.burstStats.max > maxBurstDamage) {
+      maxBurstDamage = cand.burstStats.max;
+    }
+    if (i === 0) {
+      bestIndex = 0;
+      continue;
+    }
+    const best = rawEntries[bestIndex]!;
+    if (cand.burstStats.mean > best.burstStats.mean) {
+      bestIndex = i;
+    } else if (cand.burstStats.mean === best.burstStats.mean) {
+      const candIsMash = cand.spec.id === 'mash';
+      const bestIsMash = best.spec.id === 'mash';
+      if (!candIsMash && bestIsMash) {
+        bestIndex = i;
+      } else if (candIsMash === bestIsMash && cand.burstStats.max > best.burstStats.max) {
+        bestIndex = i;
+      }
+    }
+  }
+
+  const entries: SandboxBuildMatrixEntry[] = rawEntries.map((raw, idx) => {
+    const { result, preview, activeWickCount } = raw.snapshot;
+    const ratioVsMash =
+      mashMeanBurst > 0 ? Number((raw.burstStats.mean / mashMeanBurst).toFixed(2)) : 1;
+    return {
+      id: raw.spec.id,
+      label: raw.spec.label,
+      cards: raw.cards,
+      handType: result.handType,
+      hasFusion: result.fusionType !== null,
+      fusionName: result.fusionType !== null ? FUSION_META[result.fusionType].name : null,
+      finalScore: result.finalScore,
+      totalBurstDamage: preview.totalBurstDamage,
+      singleTriggerDamage: preview.singleTriggerDamage,
+      triggers: preview.triggers,
+      sampleCount: raw.sampleHands.length,
+      sampleHands: raw.sampleHands,
+      sampleScores: raw.sampleScores,
+      sampleBursts: raw.sampleBursts,
+      minScore: raw.scoreStats.min,
+      maxScore: raw.scoreStats.max,
+      meanScore: raw.scoreStats.mean,
+      scoreVariance: raw.scoreStats.variance,
+      scoreStdDev: raw.scoreStats.stdDev,
+      minBurst: raw.burstStats.min,
+      maxBurst: raw.burstStats.max,
+      meanBurst: raw.burstStats.mean,
+      burstVariance: raw.burstStats.variance,
+      burstStdDev: raw.burstStats.stdDev,
+      ratioVsMash,
+      activeWickCount,
+      totalWicks,
+      isBest: idx === bestIndex,
+      snapshot: raw.snapshot,
+    };
+  });
+
+  const mashEntry = entries.find((e) => e.id === 'mash')!;
+  const bestEntry = entries[bestIndex]!;
+
+  const currentScore = currentSnapshot.result.finalScore;
+  const currentBurstDamage = currentSnapshot.preview.totalBurstDamage;
+  const mashBurstDamage = Math.round(mashEntry.meanBurst);
+  const damageGain = currentBurstDamage - mashBurstDamage;
+  const currentRatioVsMash =
+    mashEntry.meanBurst > 0 ? Number((currentBurstDamage / mashEntry.meanBurst).toFixed(2)) : 1;
+  const currentActiveWicks = countTriggeredWicks(
+    currentSnapshot.result,
+    currentSnapshot.preview,
+    ctx.wicks,
+  );
+  const mashActiveWicks = mashEntry.activeWickCount;
+
+  const verdictTone: SandboxCompareTone =
+    currentRatioVsMash >= 4.0 && currentSnapshot.result.handType !== 'high_card'
+      ? 'strong'
+      : currentRatioVsMash >= 1.8
+        ? 'moderate'
+        : 'weak';
+  const verdictLabel =
+    verdictTone === 'strong' ? '构筑碾压' : verdictTone === 'moderate' ? '成型增效' : '接近乱按';
+  const reasonText = buildCompareReasonText(
+    verdictTone,
+    currentSnapshot,
+    currentActiveWicks,
+    mashActiveWicks,
+    totalWicks,
+  );
+
+  return {
+    elements,
+    entries,
+    mashEntry,
+    bestEntry,
+    maxBurstDamage,
+    currentVsMash: {
+      currentScore,
+      currentBurstDamage,
+      mashBurstDamage,
+      mashMinBurst: mashEntry.minBurst,
+      mashMaxBurst: mashEntry.maxBurst,
+      mashMeanBurst: mashEntry.meanBurst,
+      mashMinScore: mashEntry.minScore,
+      mashMaxScore: mashEntry.maxScore,
+      mashMeanScore: mashEntry.meanScore,
+      mashScoreVariance: mashEntry.scoreVariance,
+      mashScoreStdDev: mashEntry.scoreStdDev,
+      damageGain,
+      ratioVsMash: currentRatioVsMash,
+      currentActiveWicks,
+      mashActiveWicks,
+      totalWicks,
+      verdictTone,
+      verdictLabel,
+      reasonText,
+    },
+  };
+}
+
+function matchesMatrixEntry(result: ScoringResult, entry: SandboxBuildMatrixEntry): boolean {
+  if (entry.id === 'mash') {
+    return result.handType === 'high_card';
+  }
+  if (entry.id === 'fusion_two_pair') {
+    return result.handType === 'two_pair' && result.fusionType !== null;
+  }
+  return result.handType === entry.handType;
+}
+
+/**
  * 计分沙盒面板（纯 DOM API 安全构建，M1 核心验收 & 调优利器）：
  * - 手动配置 1–5 张牌（元素/点数/蜡封）、0–5 个不重复灯芯（拖拽调换左右顺序）、诀谱等级与上下文
  * - 调数字输入框仅触发右侧实时重算，绝不重建左侧表单丢焦点
@@ -390,7 +1194,10 @@ export class ScoringSandbox {
   private catalogTabsEl: HTMLDivElement | null = null;
   private catalogGridEl: HTMLDivElement | null = null;
   private summaryEl: HTMLDivElement | null = null;
+  private compareCardEl: HTMLDivElement | null = null;
+  private matrixEl: HTMLDivElement | null = null;
   private logBodyEl: HTMLTableSectionElement | null = null;
+  private presetBtnEls: HTMLButtonElement[] = [];
   private formationNodesFieldEl: HTMLLabelElement | null = null;
   private formationEnemiesFieldEl: HTMLLabelElement | null = null;
   private formationNodesInputEl: HTMLInputElement | null = null;
@@ -403,6 +1210,9 @@ export class ScoringSandbox {
   private animUI = new ScoreAnimationUI();
 
   private isOpenState = false;
+  private activePresetIndex: number | null = 0;
+  private savedPreQuickCards: Card[] | null = null;
+  private quickCompareMode: SandboxMatrixHandId | null = null;
   private cards: Card[] = [];
   private wicks: WickState[] = [];
   private walkerId: WalkerId = 'lantern_bearer';
@@ -421,12 +1231,13 @@ export class ScoringSandbox {
   private nextCardSeq = 100;
   private lastResult: ScoringResult | null = null;
   private lastCombatPreview: SandboxCombatPreview | null = null;
+  private lastBuildMatrix: SandboxBuildMatrix | null = null;
 
   private readonly callbacks: ScoringSandboxCallbacks;
 
   constructor(callbacks: ScoringSandboxCallbacks = {}) {
     this.callbacks = callbacks;
-    this.loadPreset(SANDBOX_PRESETS[0]!);
+    this.loadPreset(SANDBOX_PRESETS[0]!, 0);
   }
 
   mount(container: HTMLElement): void {
@@ -469,6 +1280,8 @@ export class ScoringSandbox {
 
     const rightCol = createEl(doc, 'div', 'iw-sandbox-col');
     const summary = createEl(doc, 'div', 'iw-sb-summary');
+    const compareCard = createEl(doc, 'div', 'iw-sb-compare-card');
+    const matrixBox = createEl(doc, 'div', 'iw-sb-matrix');
 
     const playBtn = createEl(
       doc,
@@ -490,7 +1303,7 @@ export class ScoringSandbox {
     const logBody = createEl(doc, 'tbody');
     table.append(thead, logBody);
 
-    rightCol.append(summary, playBtn, tableTitle, table);
+    rightCol.append(summary, compareCard, matrixBox, playBtn, tableTitle, table);
     grid.append(leftCol, midCol, rightCol);
     shell.append(header, grid);
 
@@ -510,6 +1323,8 @@ export class ScoringSandbox {
     this.catalogTabsEl = catTabs;
     this.catalogGridEl = catGrid;
     this.summaryEl = summary;
+    this.compareCardEl = compareCard;
+    this.matrixEl = matrixBox;
     this.logBodyEl = logBody;
 
     this.wickBar.mount(wickMount);
@@ -568,7 +1383,14 @@ export class ScoringSandbox {
     return this.lastCombatPreview;
   }
 
-  private loadPreset(preset: SandboxPreset): void {
+  getLastBuildMatrix(): SandboxBuildMatrix | null {
+    return this.lastBuildMatrix;
+  }
+
+  private loadPreset(preset: SandboxPreset, presetIndex: number | null): void {
+    this.activePresetIndex = presetIndex;
+    this.savedPreQuickCards = null;
+    this.quickCompareMode = null;
     this.cards = preset.cards.map((c) => ({ ...c }));
     this.wicks = preset.wicks.map((w) => ({ ...w }));
     this.walkerId = preset.walkerId ?? 'lantern_bearer';
@@ -582,6 +1404,44 @@ export class ScoringSandbox {
     this.activeFormationNodes = preset.activeFormationNodes ?? 0;
     this.enemiesInsideFormation = preset.enemiesInsideFormation ?? 0;
     this.nightNumber = preset.night ?? 5;
+  }
+
+  private syncPresetButtons(): void {
+    this.presetBtnEls.forEach((btn, idx) => {
+      btn.classList.toggle('is-active', this.activePresetIndex === idx);
+    });
+  }
+
+  private clearActivePresetHighlight(): void {
+    if (this.activePresetIndex !== null) {
+      this.activePresetIndex = null;
+      this.syncPresetButtons();
+    }
+  }
+
+  private clearQuickCompareOnManualCardEdit(): void {
+    this.savedPreQuickCards = null;
+    this.quickCompareMode = null;
+    this.clearActivePresetHighlight();
+  }
+
+  private applyQuickCompareHand(entry: SandboxBuildMatrixEntry): void {
+    if (this.savedPreQuickCards === null) {
+      this.savedPreQuickCards = this.cards.map((c) => ({ ...c }));
+    }
+    this.cards = entry.cards.map((c) => ({ ...c }));
+    this.quickCompareMode = entry.id;
+    this.renderLeftCol();
+    this.recomputeAndRenderRightCol();
+  }
+
+  private restorePreQuickCards(): void {
+    if (this.savedPreQuickCards === null) return;
+    this.cards = this.savedPreQuickCards.map((c) => ({ ...c }));
+    this.savedPreQuickCards = null;
+    this.quickCompareMode = null;
+    this.renderLeftCol();
+    this.recomputeAndRenderRightCol();
   }
 
   private syncFormationInputs(): void {
@@ -610,6 +1470,8 @@ export class ScoringSandbox {
     if (!moved) return;
     next.splice(toIndex, 0, moved);
     this.wicks = next;
+    this.quickCompareMode = null;
+    this.clearActivePresetHighlight();
     this.renderMidCol();
     this.recomputeAndRenderRightCol();
   }
@@ -635,12 +1497,16 @@ export class ScoringSandbox {
         stacks: 0,
       },
     ];
+    this.quickCompareMode = null;
+    this.clearActivePresetHighlight();
     this.renderMidCol();
     this.recomputeAndRenderRightCol();
   }
 
   private removeWick(index: number): void {
     this.wicks = this.wicks.filter((_, idx) => idx !== index);
+    this.quickCompareMode = null;
+    this.clearActivePresetHighlight();
     this.renderMidCol();
     this.recomputeAndRenderRightCol();
   }
@@ -649,6 +1515,8 @@ export class ScoringSandbox {
     this.wicks = this.wicks.map((w, idx) =>
       idx === index ? { ...w, stacks: Math.max(0, w.stacks + delta) } : w,
     );
+    this.quickCompareMode = null;
+    this.clearActivePresetHighlight();
     this.renderMidCol();
     this.recomputeAndRenderRightCol();
   }
@@ -665,16 +1533,25 @@ export class ScoringSandbox {
     const doc = this.leftColEl.ownerDocument;
     this.leftColEl.replaceChildren();
 
-    const presetTitle = createEl(doc, 'h3', 'iw-sb-h3', '快捷牌局场景预设');
+    const presetTitle = createEl(doc, 'h3', 'iw-sb-h3', '快捷牌局场景预设（含五大构筑流派）');
     const presetRow = createEl(doc, 'div', 'iw-sb-row');
+    this.presetBtnEls = [];
     SANDBOX_PRESETS.forEach((preset, presetIdx) => {
-      const btn = createEl(doc, 'button', 'iw-btn-ghost', preset.label);
+      const btn = createEl(
+        doc,
+        'button',
+        `iw-btn-ghost${this.activePresetIndex === presetIdx ? ' is-active' : ''}`,
+        preset.label,
+      );
       btn.type = 'button';
       btn.dataset.presetIndex = String(presetIdx);
+      btn.dataset.presetId = preset.id;
+      btn.title = `${preset.archetypeTag} · ${preset.label}`;
       btn.addEventListener('click', () => {
-        this.loadPreset(preset);
+        this.loadPreset(preset, presetIdx);
         this.renderAll();
       });
+      this.presetBtnEls.push(btn);
       presetRow.appendChild(btn);
     });
 
@@ -690,6 +1567,7 @@ export class ScoringSandbox {
     addCardBtn.disabled = this.cards.length >= MAX_CAST_CARDS;
     addCardBtn.addEventListener('click', () => {
       if (this.cards.length >= MAX_CAST_CARDS) return;
+      this.clearQuickCompareOnManualCardEdit();
       this.nextCardSeq += 1;
       this.cards.push({
         id: `sb_${this.nextCardSeq}`,
@@ -720,6 +1598,7 @@ export class ScoringSandbox {
       }
       elSelect.addEventListener('change', () => {
         const nextEl = elSelect.value as ElementType;
+        this.clearQuickCompareOnManualCardEdit();
         this.cards[idx] = { ...this.cards[idx]!, element: nextEl };
         row.style.setProperty('--c-accent', ELEMENT_META[nextEl].primaryColor);
         this.recomputeAndRenderRightCol();
@@ -733,6 +1612,7 @@ export class ScoringSandbox {
         rankSelect.appendChild(opt);
       }
       rankSelect.addEventListener('change', () => {
+        this.clearQuickCompareOnManualCardEdit();
         this.cards[idx] = { ...this.cards[idx]!, rank: Number(rankSelect.value) };
         this.recomputeAndRenderRightCol();
       });
@@ -745,6 +1625,7 @@ export class ScoringSandbox {
         sealSelect.appendChild(opt);
       }
       sealSelect.addEventListener('change', () => {
+        this.clearQuickCompareOnManualCardEdit();
         this.cards[idx] = { ...this.cards[idx]!, seal: sealSelect.value as WaxSealType };
         this.recomputeAndRenderRightCol();
       });
@@ -754,6 +1635,7 @@ export class ScoringSandbox {
       delBtn.disabled = this.cards.length <= 1;
       delBtn.addEventListener('click', () => {
         if (this.cards.length <= 1) return;
+        this.clearQuickCompareOnManualCardEdit();
         this.cards.splice(idx, 1);
         this.renderLeftCol();
         this.recomputeAndRenderRightCol();
@@ -781,6 +1663,7 @@ export class ScoringSandbox {
     }
     walkerSel.addEventListener('change', () => {
       this.walkerId = walkerSel.value as WalkerId;
+      this.clearActivePresetHighlight();
       this.syncFormationInputs();
       this.recomputeAndRenderRightCol();
     });
@@ -807,7 +1690,8 @@ export class ScoringSandbox {
       const applyVal = () => {
         const parsed = Math.max(min, Math.min(max, Math.floor(Number(input.value) || min)));
         onChange(parsed);
-        // 仅更新右侧计分流水，不重建左侧表单，彻底防止丢焦点
+        this.clearActivePresetHighlight();
+        // 仅更新右侧计分流水与预设高亮，不重建左侧表单，彻底防止丢焦点
         this.recomputeAndRenderRightCol();
       };
       input.addEventListener('input', applyVal);
@@ -815,6 +1699,7 @@ export class ScoringSandbox {
         const parsed = Math.max(min, Math.min(max, Math.floor(Number(input.value) || min)));
         input.value = String(parsed);
         onChange(parsed);
+        this.clearActivePresetHighlight();
         this.recomputeAndRenderRightCol();
       });
       row.appendChild(input);
@@ -1030,68 +1915,30 @@ export class ScoringSandbox {
     if (!this.summaryEl || !this.logBodyEl || this.cards.length === 0) return;
     const doc = this.summaryEl.ownerDocument;
 
-    const evalOptions = collectHandEvalOptions(this.wicks, WICKS_BY_ID);
-    const evaluation = evaluateHand(this.cards, evalOptions);
-
-    const manualLevels: Partial<ManualLevelMap> = {
-      [evaluation.handType]: this.handLevel,
-    };
-
-    const heldCards: Card[] = Array.from({ length: this.heldFrostCount }, (_, i) => ({
-      id: `sb_held_${i}`,
-      element: 'frost',
-      rank: 5,
-      seal: 'none',
-    }));
-
-    const spellCoefficient =
-      evaluation.fusionType !== null
-        ? FUSION_META[evaluation.fusionType].spellMultiplier
-        : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
-
-    const isBossNight =
-      this.nightNumber === PAPER_JUDGE_NIGHT ||
-      this.nightNumber === THOUSAND_LANTERNS_NIGHT ||
-      this.nightNumber === INK_SEA_LORD_NIGHT;
-    const effectiveFormationNodes =
-      this.walkerId === 'formation_master' ? this.activeFormationNodes : 0;
-    const effectiveFormationEnemies =
-      this.walkerId === 'formation_master' ? this.enemiesInsideFormation : 0;
-
-    const result = scoreHand(evaluation, {
-      handLevels: manualLevels,
-      handStatsTable: HAND_BASE_STATS,
+    const evalCtx: SandboxEvalContext = {
       wicks: this.wicks,
-      wickCatalog: WICKS_BY_ID,
-      sectCatalog: SECTS,
-      heldCards,
-      handSizeBeforeCast: this.cards.length + heldCards.length,
-      deckCards: DEFAULT_SANDBOX_DECK,
-      totalDeckSize: DEFAULT_SANDBOX_DECK.length,
       walkerId: this.walkerId,
+      handLevel: this.handLevel,
+      heldFrostCount: this.heldFrostCount,
       inkDrops: this.inkDrops,
+      thunderChains: this.thunderChains,
       burnedThisNight: this.burnedThisNight,
       dashesRecently: this.dashesRecently,
-      thunderChainsContext: this.thunderChains,
-      overrideThunderChains: true,
       missingHpPct: this.missingHpPct,
-      activeFormationNodes: effectiveFormationNodes,
-      enemiesInsideFormation: effectiveFormationEnemies,
+      activeFormationNodes: this.activeFormationNodes,
+      enemiesInsideFormation: this.enemiesInsideFormation,
       nightNumber: this.nightNumber,
-      isBossNight,
-      spellCoefficient,
-      rng: createSandboxRng(),
-    });
-    this.lastResult = result;
+      referenceCards: this.savedPreQuickCards ?? this.cards,
+    };
 
-    const preview = computeSandboxCombatPreview(result, {
-      walkerId: this.walkerId,
-      nightNumber: this.nightNumber,
-      activeFormationNodes: effectiveFormationNodes,
-      enemiesInsideFormation: effectiveFormationEnemies,
-      spellCoefficient,
-    });
+    const snapshot = evaluateSandboxHandSnapshot(this.cards, evalCtx);
+    const { result, preview } = snapshot;
+    const spellCoefficient = preview.spellCoefficient;
+    this.lastResult = result;
     this.lastCombatPreview = preview;
+
+    const matrix = computeSandboxBuildMatrix(this.cards, snapshot, evalCtx);
+    this.lastBuildMatrix = matrix;
 
     const handMeta = HAND_BASE_STATS[result.handType];
     const spellText =
@@ -1198,6 +2045,9 @@ export class ScoringSandbox {
     );
     this.summaryEl.appendChild(sectLine);
 
+    this.renderCompareCard(doc, matrix);
+    this.renderBuildMatrix(doc, matrix, result);
+
     this.logBodyEl.replaceChildren();
     result.steps.forEach((step, idx) => {
       const stepLabel = formatScoreStepLabel(step);
@@ -1218,6 +2068,178 @@ export class ScoringSandbox {
       );
       this.logBodyEl?.appendChild(tr);
     });
+  }
+
+  private renderCompareCard(doc: Document, matrix: SandboxBuildMatrix): void {
+    if (!this.compareCardEl) return;
+    const cmp = matrix.currentVsMash;
+    this.compareCardEl.className = `iw-sb-compare-card is-${cmp.verdictTone}`;
+    this.compareCardEl.dataset.compareTone = cmp.verdictTone;
+    this.compareCardEl.dataset.compareRatio = String(cmp.ratioVsMash);
+    this.compareCardEl.replaceChildren();
+
+    const head = createEl(doc, 'div', 'iw-sb-compare-head');
+    const main = createEl(doc, 'div', 'iw-sb-compare-main');
+    const ratioStr = formatCompactRatio(cmp.ratioVsMash);
+    const ratioText =
+      cmp.verdictTone === 'weak'
+        ? `${cmp.verdictLabel} ${ratioStr}×`
+        : `当前 ÷ 乱按均 ${ratioStr} 倍 · ${cmp.verdictLabel}`;
+    const ratioBadge = createEl(doc, 'span', 'iw-sb-compare-ratio', ratioText);
+    const headline = createEl(
+      doc,
+      'div',
+      'iw-sb-compare-headline',
+      `当前 ${cmp.currentBurstDamage.toLocaleString('en-US')} 伤 vs 乱按 ${cmp.mashMinBurst.toLocaleString('en-US')}–${cmp.mashMaxBurst.toLocaleString('en-US')} 伤（均 ${cmp.mashBurstDamage.toLocaleString('en-US')}）`,
+    );
+    main.append(ratioBadge, headline);
+
+    const toggleBtn = createEl(
+      doc,
+      'button',
+      this.savedPreQuickCards !== null ? 'iw-sb-mash-toggle is-restore' : 'iw-sb-mash-toggle',
+      this.savedPreQuickCards !== null ? '↺ 还原原牌' : '⇄ 试打乱按',
+    );
+    toggleBtn.type = 'button';
+    if (this.savedPreQuickCards !== null) {
+      toggleBtn.dataset.action = 'restore-cards';
+      toggleBtn.addEventListener('click', () => this.restorePreQuickCards());
+    } else {
+      toggleBtn.dataset.action = 'toggle-mash';
+      toggleBtn.addEventListener('click', () => this.applyQuickCompareHand(matrix.mashEntry));
+    }
+
+    head.append(main, toggleBtn);
+    const reason = createEl(
+      doc,
+      'div',
+      'iw-sb-compare-reason',
+      `${cmp.reasonText} · 乱按分 ${cmp.mashMinScore.toLocaleString('en-US')}–${cmp.mashMaxScore.toLocaleString('en-US')}（σ±${formatCompactStdDev(cmp.mashScoreStdDev)}）`,
+    );
+    this.compareCardEl.append(head, reason);
+  }
+
+  private renderBuildMatrix(
+    doc: Document,
+    matrix: SandboxBuildMatrix,
+    currentResult: ScoringResult,
+  ): void {
+    if (!this.matrixEl) return;
+    this.matrixEl.replaceChildren();
+
+    const head = createEl(doc, 'div', 'iw-sb-matrix-head');
+    head.append(
+      createEl(doc, 'span', 'iw-sb-matrix-title', '6 牌型 · 5 手真实横评'),
+      createEl(doc, 'span', 'iw-sb-matrix-hint', '条=均伤 · 下行=得分 · 点按试打'),
+    );
+
+    const list = createEl(doc, 'div', 'iw-sb-matrix-list');
+    const globalMax = matrix.maxBurstDamage;
+    for (const entry of matrix.entries) {
+      const isCurrent =
+        this.quickCompareMode !== null
+          ? this.quickCompareMode === entry.id
+          : matchesMatrixEntry(currentResult, entry);
+      const classes = [
+        'iw-sb-matrix-row',
+        entry.isBest ? 'is-best' : '',
+        entry.id === 'mash' ? 'is-mash' : '',
+        isCurrent ? 'is-current' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const rowBtn = createEl(doc, 'button', classes);
+      rowBtn.type = 'button';
+      rowBtn.dataset.matrixHand = entry.id;
+      rowBtn.dataset.isBest = entry.isBest ? 'true' : 'false';
+      rowBtn.dataset.scoreMin = String(entry.minScore);
+      rowBtn.dataset.scoreMax = String(entry.maxScore);
+      rowBtn.dataset.scoreVariance = String(Number(entry.scoreVariance.toFixed(2)));
+      rowBtn.dataset.scoreStdDev = String(Number(entry.scoreStdDev.toFixed(2)));
+      rowBtn.title =
+        `${entry.label}（${entry.sampleCount} 手真实采样）\n` +
+        `得分：区间 ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')} · 均值 ${Math.round(entry.meanScore).toLocaleString('en-US')} · 标准差 ±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${Math.round(entry.scoreVariance).toLocaleString('en-US')}\n` +
+        `实战伤：区间 ${entry.minBurst.toLocaleString('en-US')}–${entry.maxBurst.toLocaleString('en-US')} · 均值 ${Math.round(entry.meanBurst).toLocaleString('en-US')} · 相对乱按均 ${Number(entry.ratioVsMash.toFixed(1))}×`;
+      rowBtn.addEventListener('click', () => this.applyQuickCompareHand(entry));
+
+      // 第一行：牌型 + 真实区间范围条（含均值刻度点）+ 均值实战伤与倍率
+      const topLine = createEl(doc, 'span', 'iw-sb-matrix-top');
+      const labelWrap = createEl(doc, 'span', 'iw-sb-matrix-label');
+      labelWrap.appendChild(createEl(doc, 'span', 'iw-sb-matrix-name', entry.label));
+      if (entry.isBest) {
+        labelWrap.appendChild(createEl(doc, 'span', 'iw-sb-matrix-tag is-best', '★最优'));
+      } else if (entry.id === 'mash') {
+        labelWrap.appendChild(createEl(doc, 'span', 'iw-sb-matrix-tag is-mash', '基线'));
+      }
+      if (entry.hasFusion && entry.id !== 'fusion_two_pair') {
+        labelWrap.appendChild(createEl(doc, 'span', 'iw-sb-matrix-tag is-fusion', '融'));
+      }
+
+      const barTrack = createEl(doc, 'span', 'iw-sb-matrix-bar-track');
+      const leftPct =
+        globalMax > 0 ? Math.max(0, Math.min(96, (entry.minBurst / globalMax) * 100)) : 0;
+      const rightPct =
+        globalMax > 0
+          ? Math.max(leftPct + 4, Math.min(100, (entry.maxBurst / globalMax) * 100))
+          : 4;
+      const widthPct = Math.max(4, Math.min(100 - leftPct, rightPct - leftPct));
+      const meanPct =
+        globalMax > 0 ? Math.max(2, Math.min(98, (entry.meanBurst / globalMax) * 100)) : 2;
+
+      const barStem = createEl(doc, 'span', 'iw-sb-matrix-bar-stem');
+      barStem.style.width = `${Number(leftPct.toFixed(1))}%`;
+
+      const barRange = createEl(doc, 'span', 'iw-sb-matrix-bar-range');
+      barRange.style.left = `${Number(leftPct.toFixed(1))}%`;
+      barRange.style.width = `${Number(widthPct.toFixed(1))}%`;
+
+      const barMean = createEl(doc, 'span', 'iw-sb-matrix-bar-mean');
+      barMean.style.left = `${Number(meanPct.toFixed(1))}%`;
+
+      barTrack.append(barStem, barRange, barMean);
+
+      const metrics = createEl(doc, 'span', 'iw-sb-matrix-metrics');
+      metrics.appendChild(
+        createEl(
+          doc,
+          'span',
+          'iw-sb-matrix-dmg',
+          `伤均 ${Math.round(entry.meanBurst).toLocaleString('en-US')}`,
+        ),
+      );
+      const ratioEl = createEl(
+        doc,
+        'span',
+        'iw-sb-matrix-ratio',
+        `${formatCompactRatio(entry.ratioVsMash)}×`,
+      );
+      ratioEl.dataset.matrixRatio = String(entry.ratioVsMash);
+      metrics.appendChild(ratioEl);
+
+      topLine.append(labelWrap, barTrack, metrics);
+
+      // 第二行：实际得分区间（min–max）+ 标准差 σ± / 方差
+      const statsLine = createEl(doc, 'span', 'iw-sb-matrix-stats');
+      statsLine.append(
+        createEl(
+          doc,
+          'span',
+          'iw-sb-matrix-range-text',
+          `分 ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')}`,
+        ),
+        createEl(
+          doc,
+          'span',
+          'iw-sb-matrix-var-text',
+          `σ±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${formatCompactVariance(entry.scoreVariance)}`,
+        ),
+      );
+
+      rowBtn.append(topLine, statsLine);
+      list.appendChild(rowBtn);
+    }
+
+    this.matrixEl.append(head, list);
   }
 
   private replayAnimation(): void {
@@ -1263,11 +2285,19 @@ export class ScoringSandbox {
     this.catalogTabsEl = null;
     this.catalogGridEl = null;
     this.summaryEl = null;
+    this.compareCardEl = null;
+    this.matrixEl = null;
     this.logBodyEl = null;
+    this.presetBtnEls = [];
     this.formationNodesFieldEl = null;
     this.formationEnemiesFieldEl = null;
     this.formationNodesInputEl = null;
     this.formationEnemiesInputEl = null;
+    this.savedPreQuickCards = null;
+    this.quickCompareMode = null;
+    this.lastResult = null;
+    this.lastCombatPreview = null;
+    this.lastBuildMatrix = null;
     this.isOpenState = false;
   }
 }
