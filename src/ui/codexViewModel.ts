@@ -45,6 +45,7 @@ import {
   ENEMY_DEFS,
   FOLDING_FAN_ELITE_MIN_NIGHT,
   FOLDING_FAN_TELEGRAPH_SEC,
+  FROST_GLAZE_SPEED_MULT,
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INKSTONE_SLAM_TELEGRAPH_SEC,
@@ -1583,6 +1584,7 @@ export function buildBossAndArenaCodex(
   ];
 
   const shallowPct = Math.round(SHALLOW_INK_SPEED_MULT * 100);
+  const frostPct = Math.round(FROST_GLAZE_SPEED_MULT * 100);
   const arenas: ArenaMapCodexEntry[] = ALL_ARENA_MAP_IDS.map((id) => {
     const meta = ARENA_MAPS[id];
     const isDefault = id === DEFAULT_ARENA_MAP_ID;
@@ -1600,6 +1602,10 @@ export function buildBossAndArenaCodex(
     } else if (isWindingPavilion) {
       ruleSummary = `宽画卷格局内置 ${pillarCount} 座八角雕石灯柱（顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）与南北曲水浅滩（地面涉水移速 ${shallowPct}%，冲刺、中央干爽石桥、浮空敌与首领不受限）。`;
       tacticalTip = '借石柱天然挡掉纸鸢/判官弹幕，绕中央石桥卡口极利阵图师布设三才墨阵。';
+    } else if (id === 'bamboo_grove') {
+      ruleSummary = `竹影寒庭格局内置 ${pillarCount} 簇六向寒竹掩体（顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）与外环 ${terrainZones.length} 条霜径加速带（地面踏霜移速 ${frostPct}%，冲刺、浮空敌与首领不受限）。`;
+      tacticalTip =
+        '借六簇寒竹切线遮挡纸鸢/判官直线弹幕，贴外环霜径提速风筝拉扯怪潮或快速拉开阵图师三才桩距。';
     } else {
       const blockingCount = obstacles.filter((o) => o.blocksEnemyProjectiles).length;
       const featureParts: string[] = [];

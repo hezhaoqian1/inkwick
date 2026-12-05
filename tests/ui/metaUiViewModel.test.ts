@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ARENA_MAPS,
   ALL_ARENA_MAP_IDS,
+  FROST_GLAZE_SPEED_MULT,
   SHALLOW_INK_SPEED_MULT,
   type ArenaMapMeta,
 } from '../../src/sim/combat';
@@ -2035,6 +2036,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     // 1. 视图模型：单一真相源直连 ARENA_MAPS / ALL_ARENA_MAP_IDS，含无效输入安全回退
     const defaultOpts = buildArenaMapSelectOptions();
     expect(defaultOpts.map((o) => o.id)).toEqual([...ALL_ARENA_MAP_IDS]);
+    expect(defaultOpts).toHaveLength(3);
     expect(defaultOpts[0]!.id).toBe('courtyard');
     expect(defaultOpts[0]!.name).toBe(ARENA_MAPS.courtyard.nameZh);
     expect(defaultOpts[0]!.isSelected).toBe(true);
@@ -2050,28 +2052,70 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(defaultOpts[1]!.tooltipText).toContain(
       `${ARENA_MAPS.winding_pavilion.config.obstacles?.length ?? 0} 座雕石灯柱`,
     );
+    expect(defaultOpts[2]!.id).toBe('bamboo_grove');
+    expect(defaultOpts[2]!.name).toBe(ARENA_MAPS.bamboo_grove.nameZh);
+    expect(defaultOpts[2]!.shortCue).toBe('六竹挡弹 · 霜径疾行');
+    expect(defaultOpts[2]!.accentColor).toBe('#63B8D6');
+    expect(defaultOpts[2]!.isSelected).toBe(false);
+    expect(defaultOpts[2]!.dimensionsLabel).toBe(
+      `${ARENA_MAPS.bamboo_grove.config.width}×${ARENA_MAPS.bamboo_grove.config.height}`,
+    );
 
     const wpOpts = buildArenaMapSelectOptions('winding_pavilion');
     expect(wpOpts[0]!.isSelected).toBe(false);
     expect(wpOpts[1]!.isSelected).toBe(true);
+    expect(wpOpts[2]!.isSelected).toBe(false);
+
+    const bgOpts = buildArenaMapSelectOptions('bamboo_grove');
+    expect(bgOpts[0]!.isSelected).toBe(false);
+    expect(bgOpts[1]!.isSelected).toBe(false);
+    expect(bgOpts[2]!.isSelected).toBe(true);
+    expect(bgOpts[2]!.shortCue).toBe('六竹挡弹 · 霜径疾行');
+    expect(bgOpts[2]!.accentColor).toBe('#63B8D6');
+    expect(bgOpts[2]!.tooltipText).toContain(
+      `${ARENA_MAPS.bamboo_grove.config.obstacles?.length ?? 0} 簇寒竹掩体`,
+    );
+    expect(bgOpts[2]!.tooltipText).toContain(
+      `${ARENA_MAPS.bamboo_grove.config.terrainZones?.length ?? 0} 条霜径`,
+    );
+    expect(bgOpts[2]!.tooltipText).toContain(`${Math.round(FROST_GLAZE_SPEED_MULT * 100)}%`);
 
     expect(formatArenaMapName('winding_pavilion')).toBe('曲水墨庭');
+    expect(formatArenaMapName('bamboo_grove')).toBe('墨竹寒庭');
     expect(formatArenaMapName(undefined)).toBe('宣纸古庭');
     expect(formatArenaMapName('invalid_map' as unknown as ArenaMapId)).toBe('宣纸古庭');
     expect(getArenaMapTooltip('courtyard')).toContain('宣纸古庭');
     expect(getArenaMapTooltip('winding_pavilion')).toContain('曲水墨庭');
+    expect(getArenaMapTooltip('bamboo_grove')).toContain('墨竹寒庭');
+    expect(getArenaMapTooltip('bamboo_grove')).toContain('6 簇寒竹掩体');
+    expect(getArenaMapTooltip('bamboo_grove')).toContain('4 条霜径');
+    expect(getArenaMapTooltip('bamboo_grove')).toContain(`${Math.round(FROST_GLAZE_SPEED_MULT * 100)}%`);
 
-    // 静态 SVG 区分双地图格局且不含动态业务文案
-    expect(renderArenaMapSvg('courtyard', 15)).toContain('#F2B35B');
-    expect(renderArenaMapSvg('winding_pavilion', 15)).toContain('#52C4A8');
+    // 静态 SVG 区分三张地图格局、零红橙危色且不含动态业务文案
+    const cySvg = renderArenaMapSvg('courtyard', 18);
+    const wpSvg = renderArenaMapSvg('winding_pavilion', 18);
+    const bgSvg = renderArenaMapSvg('bamboo_grove', 18);
+    expect(cySvg).toContain('#F2B35B');
+    expect(wpSvg).toContain('#52C4A8');
+    expect(bgSvg.startsWith('<svg')).toBe(true);
+    expect(bgSvg).not.toBe(cySvg);
+    expect(bgSvg).not.toBe(wpSvg);
+    expect(bgSvg).toContain('#63B8D6');
+    expect(bgSvg.match(/<circle\b[^>]*fill="#65C59A"/g)).toHaveLength(6);
+    expect(bgSvg.match(/<rect\b[^>]*fill="#7DD0EC"/g)).toHaveLength(4);
+    expect(bgSvg).toContain('fill="#F2B35B"');
+    expect(bgSvg).not.toMatch(/#(?:C8412D|E03A2E|FF3322|FF4500|D9381E)/i);
 
     // 零英文枚举泄漏检查
     const visibleMapText = [
-      ...wpOpts.map((o) => `${o.name} ${o.shortCue} ${o.subtitle} ${o.tooltipText} ${o.tags.join(' ')}`),
+      ...bgOpts.map((o) => `${o.name} ${o.shortCue} ${o.subtitle} ${o.tooltipText} ${o.tags.join(' ')}`),
       formatArenaMapName('courtyard'),
       formatArenaMapName('winding_pavilion'),
+      formatArenaMapName('bamboo_grove'),
     ].join(' ');
-    expect(visibleMapText).not.toMatch(/\b(courtyard|winding_pavilion|stone_pillar|shallow_ink)\b/i);
+    expect(visibleMapText).not.toMatch(
+      /\b(courtyard|winding_pavilion|bamboo_grove|stone_pillar|shallow_ink|bamboo_clump|frost_glaze)\b/i,
+    );
 
     // 2. 轻量 DOM 验证 WalkerSelectUI 双地图切换 + RunStartPayload 透传 + 每日挑战固定古庭
     class MapDomEl {
@@ -2211,8 +2255,11 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     try {
       const metaCss = doc.getElementById(META_STYLE_ELEMENT_ID)?.textContent ?? '';
       expect(metaCss).not.toMatch(/\d+(vw|vh)\b/i);
+      expect(metaCss).not.toMatch(/#(?:C8412D|E03A2E|FF3322)\b/i);
       expect(metaCss).toContain('.iw-map-row');
       expect(metaCss).toContain('.iw-map-pill');
+      expect(metaCss).toMatch(/\.iw-walker-shell\s+\.iw-map-grid\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+      expect(metaCss).toContain('[data-map-id="bamboo_grove"]');
       expect(metaCss).toContain('.iw-result-chip.is-map-featured');
 
       selectUI.update({
@@ -2235,32 +2282,61 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
         },
       });
 
+      const mapLabelEl = selectRoot.findAll((e) => e.classList.contains('iw-map-row-label'))[0]!;
+      expect(mapLabelEl.title).toContain('宣纸古庭');
+      expect(mapLabelEl.title).toContain('曲水墨庭');
+      expect(mapLabelEl.title).toContain('墨竹寒庭');
+
       const initialMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
-      expect(initialMapPills).toHaveLength(ALL_ARENA_MAP_IDS.length);
-      expect(initialMapPills[0]!.dataset.mapId).toBe('courtyard');
+      expect(initialMapPills).toHaveLength(3);
+      expect(initialMapPills.map((p) => p.dataset.mapId)).toEqual([
+        'courtyard',
+        'winding_pavilion',
+        'bamboo_grove',
+      ]);
       expect(initialMapPills[0]!.classList.contains('is-selected')).toBe(true);
       expect(initialMapPills[0]!.getAttribute('aria-pressed')).toBe('true');
-      expect(initialMapPills[1]!.dataset.mapId).toBe('winding_pavilion');
       expect(initialMapPills[1]!.classList.contains('is-selected')).toBe(false);
+      expect(initialMapPills[2]!.classList.contains('is-selected')).toBe(false);
 
       const initialCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
       expect(initialCta.textContent).not.toContain('曲水墨庭');
+      expect(initialCta.textContent).not.toContain('墨竹寒庭');
+
+      // 点击切换至「墨竹寒庭」
+      initialMapPills[2]!.dispatch('click');
+      const bambooMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
+      expect(bambooMapPills[0]!.classList.contains('is-selected')).toBe(false);
+      expect(bambooMapPills[0]!.getAttribute('aria-pressed')).toBe('false');
+      expect(bambooMapPills[1]!.classList.contains('is-selected')).toBe(false);
+      expect(bambooMapPills[1]!.getAttribute('aria-pressed')).toBe('false');
+      expect(bambooMapPills[2]!.classList.contains('is-selected')).toBe(true);
+      expect(bambooMapPills[2]!.getAttribute('aria-pressed')).toBe('true');
+      const bgCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
+      expect(bgCta.textContent).toContain('阵图师');
+      expect(bgCta.textContent).toContain('墨竹寒庭');
+      bgCta.dispatch('click');
+      expect(startedPayloads).toHaveLength(1);
+      expect(startedPayloads[0]!.mode).toBe('standard');
+      expect(startedPayloads[0]!.arenaMapId).toBe('bamboo_grove');
 
       // 点击切换至「曲水墨庭」
-      initialMapPills[1]!.dispatch('click');
+      bambooMapPills[1]!.dispatch('click');
       const updatedMapPills = selectRoot.findAll((e) => e.classList.contains('iw-map-pill'));
       expect(updatedMapPills[0]!.classList.contains('is-selected')).toBe(false);
       expect(updatedMapPills[0]!.getAttribute('aria-pressed')).toBe('false');
       expect(updatedMapPills[1]!.classList.contains('is-selected')).toBe(true);
       expect(updatedMapPills[1]!.getAttribute('aria-pressed')).toBe('true');
+      expect(updatedMapPills[2]!.classList.contains('is-selected')).toBe(false);
+      expect(updatedMapPills[2]!.getAttribute('aria-pressed')).toBe('false');
 
       const wpCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
       expect(wpCta.textContent).toContain('阵图师');
       expect(wpCta.textContent).toContain('曲水墨庭');
       wpCta.dispatch('click');
-      expect(startedPayloads).toHaveLength(1);
-      expect(startedPayloads[0]!.mode).toBe('standard');
-      expect(startedPayloads[0]!.arenaMapId).toBe('winding_pavilion');
+      expect(startedPayloads).toHaveLength(2);
+      expect(startedPayloads[1]!.mode).toBe('standard');
+      expect(startedPayloads[1]!.arenaMapId).toBe('winding_pavilion');
 
       // 切到每日挑战模式：明确展示固定斗场为宣纸古庭，且开局固定透传 courtyard（不受标准局已选曲水墨庭污染）
       const dailyTabBtn = selectRoot.findAll(
@@ -2271,9 +2347,9 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(selectRoot.allText()).toContain('斗场：宣纸古庭');
       const dailyCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
       dailyCta.dispatch('click');
-      expect(startedPayloads).toHaveLength(2);
-      expect(startedPayloads[1]!.mode).toBe('daily');
-      expect(startedPayloads[1]!.arenaMapId).toBe('courtyard');
+      expect(startedPayloads).toHaveLength(3);
+      expect(startedPayloads[2]!.mode).toBe('daily');
+      expect(startedPayloads[2]!.arenaMapId).toBe('courtyard');
 
       // 切回标准局，并在后续 update(...) 后依然保留先前选中的「曲水墨庭」
       const stdTabBtn = selectRoot.findAll(
@@ -2293,14 +2369,14 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       const restoredCta = selectRoot.findAll((e) => e.classList.contains('iw-primary-cta'))[0]!;
       expect(restoredCta.textContent).toContain('曲水墨庭');
       restoredCta.dispatch('click');
-      expect(startedPayloads).toHaveLength(3);
-      expect(startedPayloads[2]!.mode).toBe('standard');
-      expect(startedPayloads[2]!.arenaMapId).toBe('winding_pavilion');
+      expect(startedPayloads).toHaveLength(4);
+      expect(startedPayloads[3]!.mode).toBe('standard');
+      expect(startedPayloads[3]!.arenaMapId).toBe('winding_pavilion');
     } finally {
       selectUI.destroy();
     }
 
-    // initialArenaMapId 预选生效验证
+    // initialArenaMapId 预选生效验证（曲水墨庭 / 墨竹寒庭）
     const preselectRoot = new MapDomEl(doc, 'div');
     const preselectUI = new WalkerSelectUI();
     preselectUI.mount(preselectRoot as unknown as HTMLElement);
@@ -2317,6 +2393,30 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(wpPill.getAttribute('aria-pressed')).toBe('true');
     } finally {
       preselectUI.destroy();
+    }
+
+    const preselectBambooRoot = new MapDomEl(doc, 'div');
+    const preselectBambooUI = new WalkerSelectUI();
+    preselectBambooUI.mount(preselectBambooRoot as unknown as HTMLElement);
+    try {
+      preselectBambooUI.update({
+        unlockedWalkerIds: new Set(['lantern_bearer']),
+        highestClearedLampByWalker: {},
+        initialArenaMapId: 'bamboo_grove',
+      });
+      const bgPill = preselectBambooRoot.findAll(
+        (e) => e.classList.contains('iw-map-pill') && e.dataset.mapId === 'bamboo_grove',
+      )[0]!;
+      expect(bgPill.classList.contains('is-selected')).toBe(true);
+      expect(bgPill.getAttribute('aria-pressed')).toBe('true');
+      expect(
+        bgPill
+          .findAll((e) => e.innerHTML.length > 0)
+          .map((e) => e.innerHTML)
+          .join(''),
+      ).toContain('#63B8D6');
+    } finally {
+      preselectBambooUI.destroy();
     }
 
     // 3. RunResultUI 顶部元信息条：缺省不追加芯片；传入 winding_pavilion / courtyard 精确回显中文名
@@ -2641,38 +2741,42 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
   });
 
   it('forward-compatibly resolves ArenaMap short cues, accent colors, and generic terrain tooltips for future maps without English enum leaks', () => {
-    // 1. 既有双图精确返回值保持零回归
+    // 1. 既有三图精确返回值保持零回归
     expect(getArenaMapShortCue('courtyard')).toBe('开阔方庭 · 无遮拦');
     expect(getArenaMapShortCue('winding_pavilion')).toBe('四灯柱挡弹 · 曲水石桥');
+    expect(getArenaMapShortCue('bamboo_grove')).toBe('六竹挡弹 · 霜径疾行');
     expect(getArenaMapAccentColor('courtyard')).toBe(UI_THEME.lanternWarm);
     expect(getArenaMapAccentColor('winding_pavilion')).toBe('#52C4A8');
+    expect(getArenaMapAccentColor('bamboo_grove')).toBe('#63B8D6');
 
     const opts = buildArenaMapSelectOptions();
     expect(opts[0]!.shortCue).toBe(getArenaMapShortCue('courtyard'));
     expect(opts[0]!.accentColor).toBe(getArenaMapAccentColor('courtyard'));
     expect(opts[1]!.shortCue).toBe(getArenaMapShortCue('winding_pavilion'));
     expect(opts[1]!.accentColor).toBe(getArenaMapAccentColor('winding_pavilion'));
+    expect(opts[2]!.shortCue).toBe(getArenaMapShortCue('bamboo_grove'));
+    expect(opts[2]!.accentColor).toBe(getArenaMapAccentColor('bamboo_grove'));
 
-    // 2. 未知未来图 ID（尚未注册于 ARENA_MAPS）：安全中文与 §7 松玉青兜底，不崩、不返 undefined、无英文枚举
-    const futureMapId = 'bamboo_court' as unknown as ArenaMapId;
+    // 2. 未知未来第 4 张图 ID（尚未注册于 ARENA_MAPS）：安全中文与 §7 松玉青兜底，不崩、不返 undefined、无英文枚举
+    const futureMapId = 'future_test_map' as unknown as ArenaMapId;
     const unknownCue = getArenaMapShortCue(futureMapId);
     expect(typeof unknownCue).toBe('string');
     expect(unknownCue.trim().length).toBeGreaterThan(0);
     expect(unknownCue).not.toMatch(/[a-zA-Z]{2,}/);
-    expect(unknownCue).not.toMatch(/\b(bamboo_court|undefined|null|NaN)\b/i);
+    expect(unknownCue).not.toMatch(/\b(future_test_map|undefined|null|NaN)\b/i);
 
     const unknownAccent = getArenaMapAccentColor(futureMapId);
     expect(unknownAccent).toBe('#52C4A8');
     expect(unknownAccent).not.toMatch(/^#(?:C8412D|E03A2E|FF3322)$/i);
 
-    // 3. 模拟斗场组未来合入第 3 张地图「墨竹寒庭」：自动按 tagsZh / subtitleZh 与通用地形配置生成纯中文文案
+    // 3. 模拟未来合入第 4 张地图：自动按 tagsZh / subtitleZh 与通用地形配置生成纯中文文案
     const mutableMaps = ARENA_MAPS as Record<string, ArenaMapMeta>;
     try {
       mutableMaps[futureMapId] = {
         id: futureMapId,
-        nameZh: '墨竹寒庭',
-        subtitleZh: '竹影寒庭 · 翠竹挡镖 · 霜径缓行',
-        tagsZh: ['1720×1120', '寒竹掩体', '霜径缓行'],
+        nameZh: '墨梅石苑',
+        subtitleZh: '梅影石苑 · 残碑挡镖 · 雾径缓行',
+        tagsZh: ['1720×1120', '残碑掩体', '雾径缓行'],
         config: {
           id: futureMapId,
           width: 1720,
@@ -2680,7 +2784,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
           wallInset: 48,
           obstacles: [
             {
-              id: 'bamboo_1',
+              id: 'stele_1',
               kind: 'stone_pillar',
               x: 600,
               y: 560,
@@ -2688,7 +2792,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
               blocksEnemyProjectiles: true,
             },
             {
-              id: 'bamboo_2',
+              id: 'stele_2',
               kind: 'stone_pillar',
               x: 1120,
               y: 560,
@@ -2698,7 +2802,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
           ],
           terrainZones: [
             {
-              id: 'frost_lane_1',
+              id: 'mist_lane_1',
               kind: 'shallow_ink',
               x: 420,
               y: 200,
@@ -2710,25 +2814,25 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
         },
       };
 
-      expect(getArenaMapShortCue(futureMapId)).toBe('寒竹掩体 · 霜径缓行');
+      expect(getArenaMapShortCue(futureMapId)).toBe('残碑掩体 · 雾径缓行');
       expect(getArenaMapAccentColor(futureMapId)).toBe('#52C4A8');
 
       const futureTooltip = getArenaMapTooltip(futureMapId);
-      expect(futureTooltip).toContain('【墨竹寒庭 · 1720×1120】');
-      expect(futureTooltip).toContain('竹影寒庭 · 翠竹挡镖 · 霜径缓行');
+      expect(futureTooltip).toContain('【墨梅石苑 · 1720×1120】');
+      expect(futureTooltip).toContain('梅影石苑 · 残碑挡镖 · 雾径缓行');
       expect(futureTooltip).toContain('2 处场内掩体');
       expect(futureTooltip).toContain('1 处地形缓行区');
       expect(futureTooltip).toContain('82%');
-      expect(futureTooltip).toContain('1720×1120 / 寒竹掩体 / 霜径缓行');
+      expect(futureTooltip).toContain('1720×1120 / 残碑掩体 / 雾径缓行');
       expect(futureTooltip).not.toContain('曲水');
-      expect(futureTooltip).not.toMatch(/\b(bamboo_court|stone_pillar|shallow_ink|undefined|null|NaN)\b/i);
+      expect(futureTooltip).not.toMatch(/\b(future_test_map|stone_pillar|shallow_ink|undefined|null|NaN)\b/i);
 
       // tagsZh 为空时自动回退 subtitleZh
       mutableMaps[futureMapId] = {
         ...mutableMaps[futureMapId]!,
         tagsZh: [],
       };
-      expect(getArenaMapShortCue(futureMapId)).toBe('竹影寒庭 · 翠竹挡镖 · 霜径缓行');
+      expect(getArenaMapShortCue(futureMapId)).toBe('梅影石苑 · 残碑挡镖 · 雾径缓行');
     } finally {
       delete mutableMaps[futureMapId];
     }

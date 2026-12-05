@@ -19,6 +19,7 @@ import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   ALL_ARENA_MAP_IDS,
   ARENA_MAPS,
+  FROST_GLAZE_SPEED_MULT,
   SHALLOW_INK_SPEED_MULT,
   normalizeArenaMapId,
 } from '../sim/combat';
@@ -190,11 +191,13 @@ const DEFAULT_ARENA_MAP_ACCENT_COLOR = '#52C4A8';
 const ARENA_MAP_SHORT_CUES: Readonly<Partial<Record<ArenaMapId, string>>> = {
   courtyard: '开阔方庭 · 无遮拦',
   winding_pavilion: '四灯柱挡弹 · 曲水石桥',
+  bamboo_grove: '六竹挡弹 · 霜径疾行',
 };
 
 const ARENA_MAP_ACCENT_COLORS: Readonly<Partial<Record<ArenaMapId, string>>> = {
   courtyard: UI_THEME.lanternWarm,
   winding_pavilion: '#52C4A8',
+  bamboo_grove: '#63B8D6',
 };
 
 /**
@@ -506,6 +509,13 @@ export function getArenaMapTooltip(mapId?: ArenaMapId): string {
     const shallowPct = Math.round(SHALLOW_INK_SPEED_MULT * 100);
     lines.push(
       `细则：${pillarCount} 座雕石灯柱可顺滑绕行并截停敌方弹幕（我方弹幕与法术无阻）；南北曲水浅滩涉水移速 ${shallowPct}%（冲刺、中央石桥、浮空敌与首领不受限）`,
+    );
+  } else if (id === 'bamboo_grove') {
+    const bambooCount = meta.config.obstacles?.length ?? 0;
+    const frostZoneCount = meta.config.terrainZones?.length ?? 0;
+    const frostPct = Math.round(FROST_GLAZE_SPEED_MULT * 100);
+    lines.push(
+      `细则：${bambooCount} 簇寒竹掩体可顺滑绕行并截停敌方弹幕（我方弹幕与法术无阻）；外环 ${frostZoneCount} 条霜径地面移速 ${frostPct}%（冲刺、浮空敌与首领不受限）`,
     );
   } else if (id === 'courtyard') {
     lines.push(`特点：${meta.tagsZh.join(' / ')}`);

@@ -8,6 +8,7 @@ import {
   ENEMY_DEFS,
   FOLDING_FAN_ELITE_MIN_NIGHT,
   FOLDING_FAN_TELEGRAPH_SEC,
+  FROST_GLAZE_SPEED_MULT,
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
   INKSTONE_SLAM_TELEGRAPH_SEC,
@@ -718,13 +719,34 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       '未找到匹配的夜市商品，请调整筛选条件。',
     );
 
-    // 8.5 切入 Tab #6 「首领与斗场 (5)」：验证三首领 + 双斗场 + 三符灯渲染及灯阶 1–6 / 7–9 / 10 实时血量与变招切换
+    // 8.5 切入 Tab #6 「首领敌谱与斗场」：验证三首领 + 三斗场 + 三符灯渲染、动态张数标题及灯阶 1–6 / 7–9 / 10 实时血量与变招切换
     codexUI.open('bosses_arenas');
     expect(root.findAll((el) => el.classList.contains('iw-codex-boss-card'))).toHaveLength(3);
-    expect(root.findAll((el) => el.classList.contains('iw-codex-arena-card'))).toHaveLength(ALL_ARENA_MAP_IDS.length);
+    const arenaCards = root.findAll((el) => el.classList.contains('iw-codex-arena-card'));
+    expect(arenaCards).toHaveLength(3);
+    expect(arenaCards.map((c) => c.dataset.arenaId)).toEqual([
+      'courtyard',
+      'winding_pavilion',
+      'bamboo_grove',
+    ]);
+    const bambooCard = arenaCards.find((c) => c.dataset.arenaId === 'bamboo_grove')!;
+    expect(bambooCard.collectText()).toContain('墨竹寒庭');
+    expect(bambooCard.collectText()).toContain('6 簇六向寒竹掩体');
+    expect(bambooCard.collectText()).toContain('4 条霜径加速带');
+    expect(bambooCard.collectText()).toContain(`${Math.round(FROST_GLAZE_SPEED_MULT * 100)}%`);
+    const bambooIconHtml = bambooCard
+      .findAll((el) => el.innerHTML.length > 0)
+      .map((el) => el.innerHTML)
+      .join('');
+    expect(bambooIconHtml).toContain('#63B8D6');
+    expect(bambooIconHtml).toContain('#65C59A');
+    expect(bambooIconHtml).toContain('#7DD0EC');
+    const stdBossArenaText = root.findByClass('iw-codex-body')!.collectText();
+    expect(stdBossArenaText).toContain('斗场地形格局（3 张');
+    expect(stdBossArenaText).not.toContain('两大斗场');
     expect(root.findAll((el) => el.classList.contains('iw-codex-mech-card'))).toHaveLength(3);
     expect(root.findAll((el) => el.classList.contains('iw-codex-boss-variant') && el.classList.contains('is-active'))).toHaveLength(0);
-    expect(root.findByClass('iw-codex-body')!.collectText()).toContain(
+    expect(stdBossArenaText).toContain(
       PAPER_JUDGE_MAX_HP.toLocaleString('en-US'),
     );
 
@@ -744,8 +766,9 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(highLampText).toContain('走马轮灯');
     expect(highLampText).toContain('墨印裂界');
     expect(highLampText).toContain('曲水墨庭');
+    expect(highLampText).toContain('墨竹寒庭');
     expect(highLampText).not.toMatch(
-      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|undefined|null|NaN)\b/i,
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|bamboo_grove|bamboo_clump|frost_glaze|high_lamp|eternal_night|undefined|null|NaN)\b/i,
     );
 
     // 点击「灯阶 10 · 墨海永夜」
@@ -998,14 +1021,27 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(std.mechanics[0]!.summary).not.toContain('冲刺穿圈');
     expect(std.mechanics[2]!.summary).toContain('冲刺穿圈');
 
-    // 全斗场地形单源校验
+    // 全斗场地形单源校验（三图齐备）
     expect(std.arenas).toHaveLength(ALL_ARENA_MAP_IDS.length);
+    expect(std.arenas).toHaveLength(3);
     const wp = std.arenas.find((a) => a.id === 'winding_pavilion')!;
     expect(wp.name).toBe(ARENA_MAPS.winding_pavilion.nameZh);
     expect(wp.dimensionsLabel).toBe(
       `${ARENA_MAPS.winding_pavilion.config.width}×${ARENA_MAPS.winding_pavilion.config.height}`,
     );
     expect(wp.ruleSummary).toContain(`${Math.round(SHALLOW_INK_SPEED_MULT * 100)}%`);
+    const bg = std.arenas.find((a) => a.id === 'bamboo_grove')!;
+    expect(bg.name).toBe(ARENA_MAPS.bamboo_grove.nameZh);
+    expect(bg.dimensionsLabel).toBe(
+      `${ARENA_MAPS.bamboo_grove.config.width}×${ARENA_MAPS.bamboo_grove.config.height}`,
+    );
+    expect(bg.accentColor).toBe('#63B8D6');
+    expect(bg.isDefault).toBe(false);
+    expect(bg.ruleSummary).toContain('6 簇六向寒竹掩体');
+    expect(bg.ruleSummary).toContain('4 条霜径加速带');
+    expect(bg.ruleSummary).toContain(`${Math.round(FROST_GLAZE_SPEED_MULT * 100)}%`);
+    expect(bg.tacticalTip).toContain('六簇寒竹');
+    expect(bg.tacticalTip).toContain('霜径');
     expect(std.mechanics).toHaveLength(3);
 
     // 夜域墨灵敌谱（全 10 敌种单源对齐 ENEMY_DEFS / waves / arenaMaps + 灯阶 1–6 / 7–9 / 10 实时换算）
@@ -1090,7 +1126,11 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(swift.effectSummary).toContain('40%');
     expect(swift.effectSummary).toContain('25%');
 
-    // 严守 §7：CSS 零 vw/vh、零红橙边框与零英文枚举泄漏
+    // 严守 §7：CSS 三列斗场格局、零 vw/vh、零红橙边框与零英文枚举泄漏
+    expect(INKWICK_CODEX_CSS).toMatch(
+      /\.iw-codex-arena-grid\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/,
+    );
+    expect(INKWICK_CODEX_CSS).toMatch(/\.iw-codex-arena-head\s*\{[^}]*flex-wrap:\s*wrap/);
     expect(INKWICK_CODEX_CSS).not.toMatch(/\d+(vw|vh)\b/i);
     expect(INKWICK_CODEX_CSS).not.toMatch(/#(?:C8412D|E03A2E|FF3322)/i);
     const allVisible = [
@@ -1133,7 +1173,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       ]),
     ].join(' ');
     expect(allVisible).not.toMatch(
-      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|high_lamp|eternal_night|stone_pillar|shallow_ink|ink_spirit|ink_frog|crow_flock|paper_kite|folding_fan|talisman_doll|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|melee_rush|ranged_air|special_support|swift|resilient|splitting|reflecting|undefined|null|NaN)\b/i,
+      /\b(paper_judge|thousand_lantern_pavilion|thousand_lanterns|ink_sea_lord|courtyard|winding_pavilion|bamboo_grove|bamboo_clump|frost_glaze|high_lamp|eternal_night|stone_pillar|shallow_ink|ink_spirit|ink_frog|crow_flock|paper_kite|folding_fan|talisman_doll|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|melee_rush|ranged_air|special_support|swift|resilient|splitting|reflecting|undefined|null|NaN)\b/i,
     );
   });
 

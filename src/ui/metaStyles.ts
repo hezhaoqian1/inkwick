@@ -434,7 +434,7 @@ const INKWICK_META_UI_CSS = `
   color: ${UI_THEME.lanternWarm};
   line-height: 1.3;
 }
-/* 双斗场地图紧凑单行选图胶囊（严守 .iw-walker-shell 作用域与 720p 右栏高度预算） */
+/* 多斗场地图紧凑单行选图胶囊（严守 .iw-walker-shell 作用域与 720p 右栏高度预算） */
 .iw-walker-shell .iw-map-row {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -456,15 +456,15 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-walker-shell .iw-map-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 .iw-walker-shell .iw-map-pill {
   position: relative;
   overflow: hidden;
   cursor: pointer;
   text-align: left;
-  padding: 4px 7px 4px 9px;
+  padding: 4px 5px 4px 8px;
   border-radius: 6px;
   background: rgba(21, 18, 14, 0.72);
   border: 1.5px solid rgba(233, 225, 207, 0.22);
@@ -501,17 +501,21 @@ const INKWICK_META_UI_CSS = `
   background: rgba(46, 139, 122, 0.18);
   box-shadow: 0 0 0 1px rgba(82, 196, 168, 0.42);
 }
+.iw-walker-shell .iw-map-pill.is-selected[data-map-id="bamboo_grove"] {
+  background: rgba(46, 118, 148, 0.2);
+  box-shadow: 0 0 0 1px rgba(99, 184, 214, 0.45);
+}
 .iw-walker-shell .iw-map-pill.is-selected::before {
   opacity: 1;
 }
 .iw-walker-shell .iw-map-pill-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 .iw-walker-shell .iw-map-pill-name {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 900;
   color: ${UI_THEME.xuanPaper};
   white-space: nowrap;
@@ -519,7 +523,7 @@ const INKWICK_META_UI_CSS = `
   text-overflow: ellipsis;
 }
 .iw-walker-shell .iw-map-pill-cue {
-  font-size: 9.5px;
+  font-size: 9px;
   line-height: 1.25;
   color: ${UI_THEME.inkMuted};
   white-space: nowrap;
@@ -528,6 +532,9 @@ const INKWICK_META_UI_CSS = `
 }
 .iw-walker-shell .iw-map-pill.is-selected[data-map-id="winding_pavilion"] .iw-map-pill-cue {
   color: #BCEEE1;
+}
+.iw-walker-shell .iw-map-pill.is-selected[data-map-id="bamboo_grove"] .iw-map-pill-cue {
+  color: #CBEAF6;
 }
 .iw-walker-shell .iw-map-pill.is-selected[data-map-id="courtyard"] .iw-map-pill-cue {
   color: #F3D9A6;
