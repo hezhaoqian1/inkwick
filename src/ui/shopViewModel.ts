@@ -6,6 +6,7 @@ import {
   ELEMENT_META,
   FUSION_META,
   HAND_BASE_STATS,
+  MANUAL_PACK_CATALOG,
   MANUAL_PACKS_BY_ID,
   PLAYER_STAT_BOUNDS,
   SECTS,
@@ -8104,4 +8105,456 @@ export function computeShopShelfDeckSpotlight(
   }
 
   return null;
+}
+
+/**
+ * 计算「右栏已装灯芯槽 ↔ 中栏牌库实时悬停联动聚光」视图模型：
+ * 直接复用 `computeShopShelfDeckSpotlight` 单源推导，零重复逻辑，仅将文案前缀对齐为「已装· / 已装「...」」。
+ */
+export function computeEquippedWickDeckSpotlight(
+  wick: WickState,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): ShopShelfDeckSpotlight | null {
+  const wickDef = wickCatalog[wick.id];
+  const rawSecondary = wick.secondarySect ?? wickDef?.secondarySect;
+  const effectiveSecondary =
+    rawSecondary !== undefined && rawSecondary !== wick.sect ? rawSecondary : undefined;
+
+  const syntheticItem: WickShelfItem = {
+    slotIndex: -1,
+    category: 'wick',
+    id: `equipped_${wick.id}`,
+    wickId: wick.id,
+    name: wickDef?.name ?? '已装灯芯',
+    sect: wick.sect,
+    ...(effectiveSecondary !== undefined ? { secondarySect: effectiveSecondary } : {}),
+    rarity: wickDef?.rarity ?? 'common',
+    isTwin: effectiveSecondary !== undefined,
+    basePrice: wickDef?.price ?? 0,
+    price: wickDef?.price ?? 0,
+    locked: false,
+    sold: false,
+    shortEffect: wickDef?.shortEffect ?? '',
+  };
+
+  const base = computeShopShelfDeckSpotlight(syntheticItem, player, wickCatalog);
+  if (!base) return null;
+
+  const statusText = base.statusText.startsWith('货架·')
+    ? `已装·${base.statusText.slice('货架·'.length)}`
+    : base.statusText.startsWith('⚠ ')
+      ? `⚠ 已装·${base.statusText.slice('⚠ '.length)}`
+      : `已装·${base.statusText}`;
+
+  let tooltipText = base.tooltipText;
+  if (tooltipText.startsWith('货架「')) {
+    tooltipText = `已装「${tooltipText.slice('货架「'.length)}`;
+  } else if (tooltipText.startsWith('并蒂双门「')) {
+    tooltipText = `已装「${tooltipText.slice('并蒂双门「'.length)}`;
+  } else if (tooltipText.startsWith(`注意：「${base.itemName}」`)) {
+    tooltipText = `已装「${base.itemName}」${tooltipText.slice(`注意：「${base.itemName}」`.length)}`;
+  } else if (tooltipText.startsWith('注意：')) {
+    tooltipText = `已装「${base.itemName}」提示：${tooltipText.slice('注意：'.length)}`;
+  } else if (!tooltipText.startsWith('已装「')) {
+    tooltipText = `已装「${base.itemName}」：${tooltipText}`;
+  }
+  tooltipText = tooltipText
+    .replace(`购入「${base.itemName}」后`, '')
+    .replace('购入后', '');
+
+  return {
+    ...base,
+    statusText,
+    tooltipText,
+  };
+}
+
+export interface ManualPackShelfHoverPreview {
+  readonly packName: string;
+  readonly offerCount: number;
+  readonly pickCount: number;
+  readonly levelsPerPick: number;
+  readonly guaranteedAffinityCount: number;
+  readonly eligibleHandTypes: readonly HandType[];
+  readonly priorityHandTypes: readonly HandType[];
+  readonly excludedHandTypes: readonly HandType[];
+  readonly bannerText: string;
+  readonly tooltipText: string;
+}
+
+const MANUAL_PREVIEW_HIGH_HAND_SET: ReadonlySet<HandType> = new Set<HandType>([
+  'three_of_a_kind',
+  'straight',
+  'flush',
+  'full_house',
+  'four_of_a_kind',
+  'straight_flush',
+  'five_of_a_kind',
+]);
+
+const MANUAL_PREVIEW_SECT_SIGNATURES: Readonly<Record<SectType, readonly HandType[]>> = {
+  ember: ['high_card', 'two_pair'],
+  frost: ['flush', 'straight_flush'],
+  thunder: ['straight', 'straight_flush'],
+  shadow: ['three_of_a_kind', 'full_house', 'four_of_a_kind', 'five_of_a_kind'],
+  misc: ['two_pair', 'full_house'],
+};
+
+const HAND_TYPE_ASC_INDEX: Readonly<Record<HandType, number>> = Object.fromEntries(
+  HAND_TYPES_ASCENDING.map((ht, idx) => [ht, idx]),
+) as Readonly<Record<HandType, number>>;
+
+/** 与 `src/sim/shop/shopEngine.ts` `hasHighCardBuildAffinity` 保持 100% 一致 */
+function hasManualHighCardBuildAffinity(
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  if ((player.manualLevels.high_card ?? 1) >= 2) {
+    return true;
+  }
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickCatalog[wick.id];
+    if (!def) continue;
+    if (def.ruleModifiers?.allCardsScore) {
+      return true;
+    }
+    if (def.scoringRules) {
+      const hasMultiScoringPrimaryRule = def.scoringRules.some(
+        (rule) =>
+          (rule.condition?.minScoringCards ?? 0) >= 2 &&
+          !rule.condition?.handTypes?.includes('high_card'),
+      );
+      for (let r = 0; r < def.scoringRules.length; r++) {
+        const rule = def.scoringRules[r]!;
+        const cond = rule.condition;
+        if (rule.dynamic?.kind === 'per_non_scoring_card') {
+          return true;
+        }
+        if (hasMultiScoringPrimaryRule) {
+          continue;
+        }
+        if (cond?.handTypes?.includes('high_card')) {
+          return true;
+        }
+        if (cond?.minNonScoringCards !== undefined && cond.minNonScoringCards > 0) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** 与 `src/sim/shop/shopEngine.ts` `collectManualAffinityWeights` 保持 100% 一致 */
+function collectManualAffinityWeightsForPreview(
+  eligible: readonly HandType[],
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): Map<HandType, number> {
+  const eligibleSet = new Set<HandType>(eligible);
+  const weights = new Map<HandType, number>();
+  const addWeight = (ht: HandType, delta: number): void => {
+    if (!eligibleSet.has(ht) || delta <= 0) return;
+    weights.set(ht, (weights.get(ht) ?? 0) + delta);
+  };
+
+  for (let i = 0; i < player.wicks.length; i++) {
+    const wick = player.wicks[i]!;
+    const def = wickCatalog[wick.id];
+    const isDualSectWick =
+      (wick.secondarySect ?? def?.secondarySect) !== undefined &&
+      (wick.secondarySect ?? def?.secondarySect) !== wick.sect;
+
+    if (def?.scoringRules) {
+      const hasMultiScoringPrimaryRule = def.scoringRules.some(
+        (rule) =>
+          (rule.condition?.minScoringCards ?? 0) >= 2 &&
+          !rule.condition?.handTypes?.includes('high_card'),
+      );
+      const hasHighImpactHandRule = def.scoringRules.some(
+        (rule) =>
+          (rule.condition?.handTypes?.length ?? 0) > 0 &&
+          ((rule.extraCasts ?? 0) > 0 || (rule.mulMult !== undefined && rule.mulMult > 1)),
+      );
+      for (let r = 0; r < def.scoringRules.length; r++) {
+        const rule = def.scoringRules[r]!;
+        const cond = rule.condition;
+        if (cond?.handTypes) {
+          const isConsolationPairRule =
+            hasHighImpactHandRule &&
+            cond.handTypes.length === 1 &&
+            cond.handTypes[0] === 'pair' &&
+            (rule.extraCasts ?? 0) === 0 &&
+            (rule.mulMult === undefined || rule.mulMult <= 1);
+          const isSecondaryHighCardBranch =
+            hasMultiScoringPrimaryRule &&
+            cond.handTypes.length === 1 &&
+            cond.handTypes[0] === 'high_card';
+          const baseRuleWeight =
+            isConsolationPairRule || isSecondaryHighCardBranch
+              ? 1
+              : (rule.extraCasts ?? 0) > 0 || (rule.mulMult !== undefined && rule.mulMult > 1)
+                ? 6
+                : 5;
+          for (let h = 0; h < cond.handTypes.length; h++) {
+            const ht = cond.handTypes[h]!;
+            const scaled =
+              ht === 'five_of_a_kind' || ht === 'straight_flush'
+                ? Math.min(2, baseRuleWeight)
+                : ht === 'four_of_a_kind'
+                  ? Math.min(3, baseRuleWeight)
+                  : baseRuleWeight;
+            addWeight(ht, scaled);
+          }
+        }
+        if (cond?.requiresFusion || (cond?.fusionTypes && cond.fusionTypes.length > 0)) {
+          const fusionWeight = isDualSectWick ? 6 : 4;
+          addWeight('two_pair', fusionWeight);
+          addWeight('full_house', fusionWeight);
+        }
+        if (
+          rule.dynamic?.kind === 'per_non_scoring_card' ||
+          (cond?.minNonScoringCards !== undefined &&
+            cond.minNonScoringCards > 0 &&
+            (!cond.handTypes || cond.handTypes.length === 0))
+        ) {
+          addWeight('high_card', 3);
+          addWeight('three_of_a_kind', 3);
+        }
+      }
+    }
+
+    const mod = def?.ruleModifiers;
+    if (mod) {
+      if (mod.straightMinCards !== undefined || mod.straightMaxGap !== undefined) {
+        addWeight('straight', 6);
+        addWeight('straight_flush', 3);
+      }
+      if (mod.flushMinCards !== undefined) {
+        addWeight('flush', 6);
+        addWeight('straight_flush', 3);
+      }
+      if (mod.allowPairFusion) {
+        addWeight('pair', 1);
+        addWeight('two_pair', 6);
+        addWeight('full_house', 4);
+      }
+      if (mod.allCardsScore) {
+        addWeight('high_card', 3);
+        addWeight('three_of_a_kind', 3);
+      }
+    }
+
+    const sects: SectType[] = [wick.sect];
+    const sec = wick.secondarySect ?? def?.secondarySect;
+    if (sec && sec !== wick.sect) {
+      sects.push(sec);
+    }
+    for (let s = 0; s < sects.length; s++) {
+      const sectId = sects[s]!;
+      const sectDef = SECTS[sectId];
+      const sectHandTypes = new Set<HandType>();
+      if (sectDef) {
+        for (let t = 0; t < sectDef.tiers.length; t++) {
+          const htb = sectDef.tiers[t]!.handTypeBonus;
+          if (htb && htb.handTypes.length > 0) {
+            for (let h = 0; h < htb.handTypes.length; h++) {
+              sectHandTypes.add(htb.handTypes[h]!);
+            }
+          }
+        }
+      }
+      if (sectHandTypes.size === 0) {
+        const sigs = MANUAL_PREVIEW_SECT_SIGNATURES[sectId];
+        for (let h = 0; h < sigs.length; h++) {
+          sectHandTypes.add(sigs[h]!);
+        }
+      }
+      for (const ht of sectHandTypes) {
+        const baseSectWeight =
+          ht === 'straight_flush' || ht === 'five_of_a_kind'
+            ? 1
+            : ht === 'four_of_a_kind'
+              ? 2
+              : 4;
+        const weight = isDualSectWick ? Math.min(1, baseSectWeight) : baseSectWeight;
+        addWeight(ht, weight);
+      }
+    }
+  }
+
+  let maxLevel = 1;
+  for (let i = 0; i < eligible.length; i++) {
+    const lv = player.manualLevels[eligible[i]!] ?? 1;
+    if (lv > maxLevel) {
+      maxLevel = lv;
+    }
+  }
+  if (maxLevel > 1) {
+    for (let i = 0; i < eligible.length; i++) {
+      const ht = eligible[i]!;
+      const lv = player.manualLevels[ht] ?? 1;
+      if (lv === maxLevel) {
+        addWeight(ht, (lv - 1) * 4);
+      }
+    }
+  }
+
+  return weights;
+}
+
+function formatCompactManualHandName(ht: HandType): string {
+  return ht === 'straight_flush' ? '同顺' : HAND_BASE_STATS[ht].name;
+}
+
+/**
+ * 预览「左栏秘籍卷轴 ↔ 右栏十牌型诀谱等级」实时候选与升阶范围（100% 对齐 `shopEngine.ts` 抽卷逻辑，零英文枚举）：
+ * - 已售罄或非 `manual` 槽返回 `null`；
+ * - 精准复刻 `highHandOnly`、`excludeHighCardUnlessBuild`、`guaranteedAffinityCount` 及可选 `night` 门控下的候选/亲和/排除牌型集合。
+ */
+export function previewManualPackShelfHover(
+  item: ShopShelfItem,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  night?: number,
+): ManualPackShelfHoverPreview | null {
+  if (item.sold || item.category !== 'manual') {
+    return null;
+  }
+
+  const packDef =
+    (item.packId ? MANUAL_PACKS_BY_ID[item.packId] : undefined) ??
+    (item.packKind ? MANUAL_PACK_CATALOG.find((p) => p.kind === item.packKind) : undefined) ??
+    (item.id === 'shop_manual_pack'
+      ? MANUAL_PACKS_BY_ID.manual_standard
+      : MANUAL_PACKS_BY_ID[item.id]);
+
+  const packName = item.name || packDef?.name || '秘籍卷轴';
+  const offerCount = Math.max(1, Math.floor(item.offerCount ?? packDef?.offerCount ?? 3));
+  const pickCount = Math.min(
+    offerCount,
+    Math.max(1, Math.floor(item.pickCount ?? packDef?.pickCount ?? 1)),
+  );
+  const levelsPerPick = Math.max(1, Math.floor(item.levelsPerPick ?? packDef?.levelsPerPick ?? 1));
+  const guaranteedAffinityCount = Math.max(
+    0,
+    Math.min(offerCount, Math.floor(packDef?.guaranteedAffinityCount ?? 1)),
+  );
+  const highHandOnly = Boolean(packDef?.highHandOnly ?? item.packKind === 'high_hand');
+  const excludeHighCardUnlessBuild = Boolean(packDef?.excludeHighCardUnlessBuild);
+
+  let fiveOfAKindGated = false;
+  let baseEligible: readonly HandType[] = HAND_TYPES_ASCENDING;
+  if (night !== undefined) {
+    const rankCounts = new Map<number, number>();
+    let hasFiveSameRank = false;
+    for (let i = 0; i < player.deck.length; i++) {
+      const rank = player.deck[i]!.rank;
+      const next = (rankCounts.get(rank) ?? 0) + 1;
+      rankCounts.set(rank, next);
+      if (next >= 5) {
+        hasFiveSameRank = true;
+      }
+    }
+    if (night < 10 && !hasFiveSameRank) {
+      fiveOfAKindGated = true;
+      baseEligible = HAND_TYPES_ASCENDING.filter((ht) => ht !== 'five_of_a_kind');
+    }
+  }
+
+  const hasHighCardAffinity = hasManualHighCardBuildAffinity(player, wickCatalog);
+  let eligibleHandTypes: readonly HandType[] = baseEligible;
+  if (highHandOnly) {
+    const highHands = baseEligible.filter((ht) => MANUAL_PREVIEW_HIGH_HAND_SET.has(ht));
+    eligibleHandTypes = highHands.length >= offerCount ? highHands : baseEligible;
+  } else if (excludeHighCardUnlessBuild && !hasHighCardAffinity) {
+    const withoutHighCard = baseEligible.filter((ht) => ht !== 'high_card');
+    eligibleHandTypes = withoutHighCard.length >= offerCount ? withoutHighCard : baseEligible;
+  }
+
+  const eligibleSet = new Set<HandType>(eligibleHandTypes);
+  const excludedHandTypes = HAND_TYPES_ASCENDING.filter((ht) => !eligibleSet.has(ht));
+
+  const affinityWeights = collectManualAffinityWeightsForPreview(
+    eligibleHandTypes,
+    player,
+    wickCatalog,
+  );
+  const priorityHandTypes = eligibleHandTypes
+    .filter((ht) => (affinityWeights.get(ht) ?? 0) > 0)
+    .sort((a, b) => {
+      const weightDiff = (affinityWeights.get(b) ?? 0) - (affinityWeights.get(a) ?? 0);
+      if (weightDiff !== 0) return weightDiff;
+      return HAND_TYPE_ASC_INDEX[a] - HAND_TYPE_ASC_INDEX[b];
+    });
+
+  const effectiveGuaranteed = Math.min(guaranteedAffinityCount, priorityHandTypes.length);
+  const compactPriorityNames =
+    priorityHandTypes.length <= 2
+      ? priorityHandTypes.map(formatCompactManualHandName).join('/')
+      : `${priorityHandTypes.slice(0, 2).map(formatCompactManualHandName).join('/')}等`;
+
+  const bannerText =
+    effectiveGuaranteed > 0
+      ? `预览「${packName}」：${offerCount}选${pickCount}·+${levelsPerPick}级 · 保底${effectiveGuaranteed}亲和（${compactPriorityNames}）`
+      : `预览「${packName}」：${offerCount}选${pickCount}·+${levelsPerPick}级 · 候选${eligibleHandTypes.length}种牌型`;
+
+  const pickDesc =
+    pickCount >= 2 && levelsPerPick >= 2
+      ? `双选且每本直升 +${levelsPerPick} 级`
+      : pickCount >= 2
+        ? `任选 ${pickCount} 本各升 +${levelsPerPick} 级`
+        : levelsPerPick >= 2
+          ? `任选 1 本直升 +${levelsPerPick} 级`
+          : `任选 1 本升 +${levelsPerPick} 级`;
+
+  const tooltipParts: string[] = [
+    `「${packName}」从 ${eligibleHandTypes.length} 种候选牌型中抽出 ${offerCount} 本不重复诀谱，${pickDesc}`,
+  ];
+  if (effectiveGuaranteed > 0) {
+    const fullPriorityNames = priorityHandTypes.map((ht) => HAND_BASE_STATS[ht].name).join('、');
+    tooltipParts.push(`保底 ${effectiveGuaranteed} 本构筑亲和诀谱（优先池：${fullPriorityNames}）`);
+  } else {
+    tooltipParts.push('当前无构筑亲和命中候选池，将从全部候选牌型随机抽取');
+  }
+  if (highHandOnly) {
+    tooltipParts.push(
+      fiveOfAKindGated
+        ? '仅含三条及以上大牌，排除散牌、对子、两对（五条需第 10 夜或牌库含 5 张同点解锁）'
+        : '仅含三条及以上大牌，排除散牌、对子、两对',
+    );
+  } else if (excludeHighCardUnlessBuild) {
+    if (!hasHighCardAffinity) {
+      tooltipParts.push(
+        fiveOfAKindGated
+          ? '非散牌构筑时自动排除散牌（五条需第 10 夜或牌库含 5 张同点解锁）'
+          : '非散牌构筑时自动排除散牌',
+      );
+    } else {
+      tooltipParts.push(
+        fiveOfAKindGated
+          ? '已激活散牌构筑亲和，保留散牌入池（五条需第 10 夜或牌库含 5 张同点解锁）'
+          : '已激活散牌构筑亲和，全 10 种牌型皆可入池',
+      );
+    }
+  } else if (fiveOfAKindGated) {
+    tooltipParts.push('第 10 夜或牌库集齐 5 张同点后解锁五条入池');
+  } else {
+    tooltipParts.push('全 10 种牌型皆可入池');
+  }
+
+  return {
+    packName,
+    offerCount,
+    pickCount,
+    levelsPerPick,
+    guaranteedAffinityCount,
+    eligibleHandTypes,
+    priorityHandTypes,
+    excludedHandTypes,
+    bannerText,
+    tooltipText: tooltipParts.join('；'),
+  };
 }

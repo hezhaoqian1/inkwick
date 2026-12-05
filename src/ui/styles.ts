@@ -4502,6 +4502,37 @@ const INKWICK_UI_CSS = `
   color: #FFEBB8;
   font-variant-numeric: tabular-nums;
 }
+.iw-manual-preview-banner {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 25;
+  pointer-events: none;
+  display: none;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(102, 198, 179, 0.62);
+  background: linear-gradient(180deg, rgba(24, 42, 38, 0.97), rgba(18, 25, 23, 0.97));
+  color: #DDF4EE;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.72);
+}
+.iw-manual-preview-banner.is-visible {
+  display: block;
+}
+.iw-manual-preview-banner.is-high-tier {
+  border-color: rgba(242, 179, 91, 0.85);
+  background: linear-gradient(180deg, rgba(46, 35, 19, 0.97), rgba(26, 21, 15, 0.97));
+  color: #FFF4D2;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.76), 0 0 10px rgba(242, 179, 91, 0.28);
+}
 .iw-manual-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4519,12 +4550,17 @@ const INKWICK_UI_CSS = `
   border: 1px solid transparent;
   background: rgba(21, 18, 14, 0.55);
   color: ${UI_THEME.inkMuted};
+  transition: opacity 120ms ease, border-color 120ms ease, background 120ms ease;
 }
 .iw-manual-name-group {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+.iw-manual-lv {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .iw-manual-cell.is-build-core {
   color: #F4E7CA;
@@ -4540,6 +4576,32 @@ const INKWICK_UI_CSS = `
   border-color: ${UI_THEME.lanternWarm};
   background: rgba(242, 179, 91, 0.22);
   box-shadow: 0 0 0 1px rgba(242, 179, 91, 0.55);
+}
+.iw-manual-cell.is-manual-candidate {
+  border-color: rgba(242, 179, 91, 0.58);
+  background: rgba(242, 179, 91, 0.14);
+  color: #F6E9CE;
+}
+.iw-manual-cell.is-manual-candidate .iw-manual-lv {
+  color: #FFE5A3;
+  font-weight: 800;
+}
+.iw-manual-cell.is-manual-priority {
+  border-color: rgba(102, 198, 179, 0.88);
+  background: linear-gradient(135deg, rgba(58, 134, 120, 0.28) 0%, rgba(242, 179, 91, 0.16) 100%);
+  color: #E8FBF6;
+  box-shadow: 0 0 0 1px rgba(102, 198, 179, 0.44);
+}
+.iw-manual-cell.is-manual-priority .iw-manual-lv {
+  color: #B8F5E8;
+  font-weight: 900;
+}
+.iw-manual-cell.is-manual-excluded {
+  opacity: 0.36;
+  border-color: rgba(233, 225, 207, 0.12);
+  background: rgba(18, 15, 12, 0.45);
+  color: ${UI_THEME.inkMuted};
+  box-shadow: none;
 }
 .iw-manual-core-tag {
   display: inline-flex;
