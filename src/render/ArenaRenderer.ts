@@ -146,6 +146,11 @@ export type {
 };
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
+export type FirstEncounterCueKind =
+  | 'paper_kite'
+  | 'folding_fan'
+  | 'talisman_doll'
+  | 'lantern_ghost';
 
 interface UnitCircleLut {
   readonly count: number;
@@ -859,6 +864,7 @@ export class ArenaRenderer {
   private inkAbsorbStreak = 0;
   private inkAbsorbStreakResetTimer = 0;
   private handReadyCueCooldown = 0;
+  private seenFirstEncounterCueMask = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -1638,6 +1644,72 @@ export class ArenaRenderer {
     if (this.handReadyCueCooldown > 0) return;
     this.handReadyCueCooldown = 0.6;
     this.spawnFloatingText(x, y - 34, '符牌展开 · 凑对施法', '#6B4710', false, 1.0, true);
+  }
+
+  /**
+   * Show one-shot per-run diegetic threat callout above a Night 2–3 new enemy archetype on first encounter.
+   * Bypasses `showDamageNumbers`, clamps safely inside arena bounds, and uses §7-safe AAA-contrast ink hues
+   * with `#F8F4EA` xuan-paper stroke (zero danger vermilion, zero extra Graphics/earcut primitives).
+   */
+  showFirstEncounterCue(
+    kind: FirstEncounterCueKind,
+    x: number,
+    y: number,
+  ): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+
+    let bit: number;
+    let label: string;
+    let color: string;
+    switch (kind) {
+      case 'paper_kite':
+        bit = 1 << 0;
+        label = '纸鸢狙击 · 走位避弹';
+        color = '#2C3E4A';
+        break;
+      case 'folding_fan':
+        bit = 1 << 1;
+        label = '折扇三镖 · 错身闪避';
+        color = '#2C3E4A';
+        break;
+      case 'talisman_doll':
+        bit = 1 << 2;
+        label = '符纸分裂 · 范围清场';
+        color = '#6B4710';
+        break;
+      case 'lantern_ghost':
+        bit = 1 << 3;
+        label = '灯鬼将爆 · 速离红圈！';
+        color = '#5E2C12';
+        break;
+      default:
+        return false;
+    }
+
+    if ((this.seenFirstEncounterCueMask & bit) !== 0) return false;
+    this.seenFirstEncounterCueMask |= bit;
+
+    const minX = this.arena.wallInset + 72;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
+    const minY = this.arena.wallInset + 64;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
+    const cx = clamp(x, minX, maxX);
+    const cy = clamp(y - 34, minY, maxY);
+
+    this.spawnFloatingText(cx, cy, label, color, false, 1.02, true, {
+      enemyId: -1,
+      amount: 0,
+      isMajor: true,
+      baseAlpha: 1.0,
+      lifeSec: 1.25,
+      vy: -20,
+    });
+    return true;
+  }
+
+  /** Reset per-run first-encounter threat callout deduplication (run start / retry / replay). */
+  resetFirstEncounterCues(): void {
+    this.seenFirstEncounterCueMask = 0;
   }
 
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
@@ -3602,6 +3674,7 @@ export class ArenaRenderer {
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
     this.handReadyCueCooldown = 0;
+    this.seenFirstEncounterCueMask = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4583,6 +4656,8 @@ export class ArenaRenderer {
       readonly amount: number;
       readonly isMajor: boolean;
       readonly baseAlpha: number;
+      readonly lifeSec?: number;
+      readonly vy?: number;
     },
   ): void {
     const incomingIsMajor = meta?.isMajor ?? true;
@@ -4640,8 +4715,8 @@ export class ArenaRenderer {
     fn.vx = tightJitter
       ? this.vfxRng.nextFloat(-8, 8)
       : this.vfxRng.nextFloat(-16, 16);
-    fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
-    fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.48 : 0.56;
+    fn.vy = meta?.vy ?? (isCrit ? -68 : tightJitter ? -34 : -46);
+    fn.maxLife = meta?.lifeSec ?? (isCrit ? 0.72 : tightJitter ? 0.48 : 0.56);
     fn.life = fn.maxLife;
     fn.isCrit = isCrit;
     fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;

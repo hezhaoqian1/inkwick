@@ -1582,6 +1582,7 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingWickBarHidden = false;
   private onboardingLastLanternActive = false;
   private onboardingLastLanternInCastRange = false;
+  private firstEncounterCuesEnabledForRun = false;
   private combatLayerEl: HTMLElement | null = null;
   private combatLayerHidden: boolean | null = null;
   private buildPausePillEl: HTMLDivElement | null = null;
@@ -2110,6 +2111,8 @@ export class ArenaScene extends Phaser.Scene {
 
     // Drain initial card_drawn / night_started events cleanly and reuse the snapshot
     const initialSnap = this.drainAndDispatchEvents();
+    this.firstEncounterCuesEnabledForRun = this.onboardingGuide.isActive();
+    this.arenaRenderer.resetFirstEncounterCues();
     this.resetOnboardingNightTrackers(initialSnap);
     this.arenaRenderer.render(initialSnap, 0, [], null);
     // Default player landing on root URL (or ?select=1): open 6-Walker selection screen first
@@ -2900,6 +2903,46 @@ export class ArenaScene extends Phaser.Scene {
     } else {
       this.onboardingLastLanternInCastRange = false;
     }
+
+    this.syncFirstEncounterCues(snap, modalOpen);
+  }
+
+  /**
+   * Fires one-shot diegetic world threat cues for debuting Nights 2–3 enemies
+   * (paper_kite, folding_fan, talisman_doll split, lantern_ghost fuse) while newcomer guidance
+   * was active for the run — seamlessly bridging Night 3's 10.5s slip graduation before lantern_ghost's 11.04s debut.
+   */
+  private syncFirstEncounterCues(
+    snap: ReturnType<CombatSim['getSnapshot']>,
+    modalOpen: boolean,
+  ): void {
+    if (snap.night >= 4 || snap.phase === 'victory') {
+      this.firstEncounterCuesEnabledForRun = false;
+      return;
+    }
+    if (
+      !this.firstEncounterCuesEnabledForRun ||
+      this.replayPlayer !== null ||
+      modalOpen ||
+      snap.phase !== 'combat' ||
+      (snap.night !== 2 && snap.night !== 3)
+    ) {
+      return;
+    }
+    const enemies = snap.enemies;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
+        this.arenaRenderer?.showFirstEncounterCue('paper_kite', e.x, e.y);
+      } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
+        this.arenaRenderer?.showFirstEncounterCue('folding_fan', e.x, e.y);
+      } else if (e.kind === 'talisman_doll' && e.isSplitChild === true) {
+        this.arenaRenderer?.showFirstEncounterCue('talisman_doll', e.x, e.y);
+      } else if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
+        this.arenaRenderer?.showFirstEncounterCue('lantern_ghost', e.x, e.y);
+      }
+    }
   }
 
   // --- Cards Team #ui-root Combat Overlay & Night Market ---
@@ -3033,6 +3076,7 @@ export class ArenaScene extends Phaser.Scene {
     const onboardingSlipUI = new OnboardingSlipUI({
       onDismissAll: () => {
         this.onboardingGuide.dismissAll();
+        this.firstEncounterCuesEnabledForRun = false;
         this.night1TutorialGuidanceDismissed = true;
         this.cachedTutorialGuidanceHandRef = null;
         this.cachedTutorialGuidanceValue = null;
@@ -4341,6 +4385,8 @@ export class ArenaScene extends Phaser.Scene {
     this.syncModalKeyboardCapture();
     this.drainAndDispatchEvents();
     this.onboardingGuide.resetForNewRun(onboardingEnabled);
+    this.firstEncounterCuesEnabledForRun = this.onboardingGuide.isActive();
+    this.arenaRenderer.resetFirstEncounterCues();
     this.resetOnboardingNightTrackers(nextSnap);
     this.arenaRenderer.render(nextSnap, 0, [], null);
     this.syncOnboarding(nextSnap, 0);
@@ -4998,6 +5044,8 @@ export class ArenaScene extends Phaser.Scene {
     this.arenaRenderer.setReplayMode(false);
     if (wasExternalReplay) {
       this.onboardingGuide.resetForNewRun(false);
+      this.firstEncounterCuesEnabledForRun = false;
+      this.arenaRenderer.resetFirstEncounterCues();
       this.resetOnboardingNightTrackers(snap);
       this.nightStartShopCheckpoints = [];
       this.recordNightStartShopCheckpoint(snap.night);
@@ -5058,6 +5106,8 @@ export class ArenaScene extends Phaser.Scene {
     if (wasExternalReplay) {
       this.runMetaFinalized = true;
       this.onboardingGuide.resetForNewRun(false);
+      this.firstEncounterCuesEnabledForRun = false;
+      this.arenaRenderer.resetFirstEncounterCues();
       this.nightStartShopCheckpoints = [];
       this.recordNightStartShopCheckpoint(liveSnap.night);
       this.activeShopConfig = this.buildCurrentRunShopConfig();
@@ -5128,6 +5178,8 @@ export class ArenaScene extends Phaser.Scene {
       this.onboardingGuide.resetForNewRun(
         this.resolveCurrentRunOnboardingEnabled(),
       );
+      this.firstEncounterCuesEnabledForRun = this.onboardingGuide.isActive();
+      this.arenaRenderer.resetFirstEncounterCues();
     }
 
     this.replayStatus = 'LIVE RESUMED';
@@ -5222,6 +5274,8 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingGuide.resetForNewRun(
       this.resolveCurrentRunOnboardingEnabled(),
     );
+    this.firstEncounterCuesEnabledForRun = this.onboardingGuide.isActive();
+    this.arenaRenderer.resetFirstEncounterCues();
     this.resetOnboardingNightTrackers(nextSnap);
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
@@ -5704,6 +5758,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingWickBarHidden = false;
     this.onboardingLastLanternActive = false;
     this.onboardingLastLanternInCastRange = false;
+    this.firstEncounterCuesEnabledForRun = false;
     this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;

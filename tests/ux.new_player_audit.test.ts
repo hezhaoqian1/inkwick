@@ -1705,3 +1705,94 @@ describe('New-Player UX Audit — Fix #4: N14 Pillars Hand-Dock Threat & Empty-D
     audio.destroy();
   });
 });
+
+describe('Nights 2–3 First-Encounter Diegetic Threat Callouts (Onboarding Block 2)', () => {
+  it('spawns one-shot §7-safe first-encounter threat cues for paper_kite, folding_fan, talisman_doll & lantern_ghost, clamps edges, preserves mask across resetTransientVfx(), and resets via resetFirstEncounterCues()', () => {
+    const { scene } = createStubScene(1280, 720);
+    const renderer = new ArenaRenderer(
+      scene as unknown as Phaser.Scene,
+      DEFAULT_ARENA_CONFIG,
+    );
+    try {
+      const internal = renderer as unknown as {
+        floatingNumbers: Array<{
+          active: boolean;
+          x: number;
+          y: number;
+          vy: number;
+          maxLife: number;
+          isMajor: boolean;
+          text: {
+            visible: boolean;
+            text: string;
+            style: { color?: string; stroke?: string; strokeThickness?: number };
+          };
+        }>;
+        activeFloatingCount: number;
+        hazardGraphics: { ops: StubGraphicsOps };
+        bossHudBarGraphics: { ops: StubGraphicsOps };
+      };
+
+      // Bypasses showDamageNumbers=false
+      renderer.setShowDamageNumbers(false);
+
+      // Non-finite coords MUST return false WITHOUT consuming bitmask
+      expect(renderer.showFirstEncounterCue('paper_kite', Number.NaN, 300)).toBe(false);
+      expect(renderer.showFirstEncounterCue('lantern_ghost', 500, Number.POSITIVE_INFINITY)).toBe(false);
+      expect(internal.activeFloatingCount).toBe(0);
+
+      // Edge-clamping test on paper_kite (spawned at extreme corner 0, 0)
+      expect(renderer.showFirstEncounterCue('paper_kite', 0, 0)).toBe(true);
+      // Immediate duplicate MUST be suppressed
+      expect(renderer.showFirstEncounterCue('paper_kite', 500, 500)).toBe(false);
+
+      expect(renderer.showFirstEncounterCue('folding_fan', 900, 420)).toBe(true);
+      expect(renderer.showFirstEncounterCue('talisman_doll', 600, 480)).toBe(true);
+      expect(renderer.showFirstEncounterCue('lantern_ghost', 2000, 2000)).toBe(true);
+      expect(internal.activeFloatingCount).toBe(4);
+
+      const active = internal.floatingNumbers.filter((fn) => fn.active);
+      const byLabel = new Map(active.map((fn) => [fn.text.text, fn]));
+
+      expect(byLabel.has('纸鸢狙击 · 走位避弹')).toBe(true);
+      expect(byLabel.has('折扇三镖 · 错身闪避')).toBe(true);
+      expect(byLabel.has('符纸分裂 · 范围清场')).toBe(true);
+      expect(byLabel.has('灯鬼将爆 · 速离红圈！')).toBe(true);
+
+      // Edge clamping bounds (wallInset + 72..width - wallInset - 72, wallInset + 64..height - wallInset - 72)
+      const kiteCue = byLabel.get('纸鸢狙击 · 走位避弹')!;
+      const ghostCue = byLabel.get('灯鬼将爆 · 速离红圈！')!;
+      expect(kiteCue.x).toBeGreaterThanOrEqual(DEFAULT_ARENA_CONFIG.wallInset + 69);
+      expect(kiteCue.y).toBeGreaterThanOrEqual(DEFAULT_ARENA_CONFIG.wallInset + 64);
+      expect(ghostCue.x).toBeLessThanOrEqual(DEFAULT_ARENA_CONFIG.width - DEFAULT_ARENA_CONFIG.wallInset - 69);
+      expect(ghostCue.y).toBeLessThanOrEqual(DEFAULT_ARENA_CONFIG.height - DEFAULT_ARENA_CONFIG.wallInset - 72);
+
+      // §7-safe non-red colors, warm xuan-paper outline, major priority & 1.25s readable lifespan
+      for (const fn of active) {
+        expect(fn.isMajor).toBe(true);
+        expect(fn.maxLife).toBeCloseTo(1.25, 2);
+        expect(fn.vy).toBe(-20);
+        expect(fn.text.style.stroke).toBe('#F8F4EA');
+        expect((fn.text.style.color ?? '').toLowerCase()).not.toBe('#c8412d');
+      }
+
+      // Zero hazardGraphics / bossHudBarGraphics triangle or earcut pollution
+      expect(internal.hazardGraphics.ops.fillTriangle).toBe(0);
+      expect(internal.hazardGraphics.ops.fillPath).toBe(0);
+      expect(internal.bossHudBarGraphics.ops.fillTriangle).toBe(0);
+      expect(internal.bossHudBarGraphics.ops.fillPath).toBe(0);
+
+      // resetTransientVfx() (e.g. Night 2 -> Night 3 shop transition) MUST preserve seen mask so N2 cues don't repeat on N3
+      renderer.resetTransientVfx(700, 500);
+      expect(renderer.showFirstEncounterCue('paper_kite', 700, 500)).toBe(false);
+      expect(renderer.showFirstEncounterCue('lantern_ghost', 700, 500)).toBe(false);
+
+      // resetFirstEncounterCues() (fresh run / retry) clears mask cleanly
+      renderer.resetFirstEncounterCues();
+      expect(renderer.showFirstEncounterCue('paper_kite', 700, 500)).toBe(true);
+      expect(renderer.showFirstEncounterCue('lantern_ghost', 700, 500)).toBe(true);
+    } finally {
+      renderer.destroy();
+    }
+  });
+});
