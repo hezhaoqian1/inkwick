@@ -48,6 +48,7 @@ import {
   DEFAULT_ARENA_MAP_ID,
   ENEMY_HP_NIGHT_BASE,
   isValidArenaMapId,
+  NIGHT1_LANTERN_CAST_RANGE_PX,
   normalizeArenaMapId,
   resolveLampBossModifiers,
   WEAPON_DEFS,
@@ -1579,6 +1580,8 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingLastCastHandType: HandType | null = null;
   private onboardingHandHidden = false;
   private onboardingWickBarHidden = false;
+  private onboardingLastLanternActive = false;
+  private onboardingLastLanternInCastRange = false;
   private combatLayerEl: HTMLElement | null = null;
   private combatLayerHidden: boolean | null = null;
   private buildPausePillEl: HTMLDivElement | null = null;
@@ -2678,6 +2681,8 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingLastPlayerY = snap.player.y;
     this.onboardingDashedCount = 0;
     this.onboardingLastCastHandType = null;
+    this.onboardingLastLanternActive = false;
+    this.onboardingLastLanternInCastRange = false;
   }
 
   private resolveRunOnboardingEnabled(
@@ -2811,6 +2816,8 @@ export class ArenaScene extends Phaser.Scene {
       replaying: this.replayPlayer !== null,
       night1LanternActive: snap.night1Lantern !== null,
       night1LanternLitCount: snap.night1LanternsLit,
+      hasTutorialCardBadges:
+        this.isNight1TutorialDeckRun && !this.night1TutorialGuidanceDismissed,
     });
 
     this.onboardingHandHidden = view.hideHandDock;
@@ -2852,11 +2859,46 @@ export class ArenaScene extends Phaser.Scene {
       this.dockRevealSettleTimer = 0.42;
       this.cachedDockRect = null;
       this.dockRectDirty = true;
+      if (
+        !this.replayPlayer &&
+        !modalOpen &&
+        !view.completed &&
+        snap.phase === 'combat' &&
+        snap.night === 1
+      ) {
+        this.audio?.playHandRevealChime();
+        this.arenaRenderer?.showHandReadyCue(snap.player.x, snap.player.y);
+      }
     } else if (this.dockRevealSettleTimer > 0 && dt > 0) {
       this.dockRevealSettleTimer = Math.max(0, this.dockRevealSettleTimer - dt);
       if (this.dockRevealSettleTimer === 0) {
         this.dockRectDirty = true;
       }
+    }
+
+    // Night 1 Guiding Lantern sensory anchors: spawn bell + entering 185px cast-ignition range cue
+    const rawLantern =
+      snap.phase === 'combat' && snap.night === 1 && !this.replayPlayer
+        ? snap.night1Lantern
+        : null;
+    const lanternActiveNow = rawLantern !== null;
+    if (lanternActiveNow && !this.onboardingLastLanternActive && !modalOpen) {
+      this.audio?.playGuidingLanternSpawn();
+    }
+    this.onboardingLastLanternActive = lanternActiveNow;
+
+    if (rawLantern !== null) {
+      const ldx = snap.player.x - rawLantern.x;
+      const ldy = snap.player.y - rawLantern.y;
+      const inCastRangeNow =
+        ldx * ldx + ldy * ldy <=
+        NIGHT1_LANTERN_CAST_RANGE_PX * NIGHT1_LANTERN_CAST_RANGE_PX;
+      if (inCastRangeNow && !this.onboardingLastLanternInCastRange && !modalOpen) {
+        this.audio?.playLanternCastRangeCue();
+      }
+      this.onboardingLastLanternInCastRange = inCastRangeNow;
+    } else {
+      this.onboardingLastLanternInCastRange = false;
     }
   }
 
@@ -5660,6 +5702,8 @@ export class ArenaScene extends Phaser.Scene {
     this.combatLayerHidden = null;
     this.onboardingHandHidden = false;
     this.onboardingWickBarHidden = false;
+    this.onboardingLastLanternActive = false;
+    this.onboardingLastLanternInCastRange = false;
     this.suppressBuildDrawerSync = false;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;

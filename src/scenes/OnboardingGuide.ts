@@ -56,6 +56,8 @@ export interface OnboardingUpdateContext {
   readonly castsTotalRun?: number;
   /** Count of activated 2/3/5 sect resonances (lets Night 3 tailor resonance vs trigger-order copy). */
   readonly activeSectResonanceCount?: number;
+  /** Whether the curated Night 1 「荐」/「留」 tutorial card badges are currently displayed in HandUI (defaults true). */
+  readonly hasTutorialCardBadges?: boolean;
 }
 
 export interface OnboardingViewState {
@@ -150,6 +152,12 @@ const STAGE_COPY: Readonly<Record<Exclude<OnboardingStageId, 'n2_feedback'>, Sta
 const N1_LANTERN_WITH_KEYCAPS_COPY: StageCopy = {
   tag: '初夜 · 引灯阵',
   text: '暖金引灯阵亮起！进圈蓄力，或按 1–8 选成牌 E 瞬点清场',
+  placement: 'combat-top',
+};
+
+const N1_HAND_REVEAL_NO_BADGES_COPY: StageCopy = {
+  tag: '初夜 · 符牌初现',
+  text: '法术自动瞄准最近敌人！按 1–8 或点选两张同点牌凑对子，按 E 或右键施放',
   placement: 'combat-top',
 };
 
@@ -586,6 +594,7 @@ export class OnboardingGuideController {
       ctx.hasWicks,
       clampNonNegative(ctx.castsTotalRun ?? 0),
       clampNonNegative(ctx.activeSectResonanceCount ?? 0),
+      ctx.hasTutorialCardBadges !== false,
     );
     const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
 
@@ -844,7 +853,11 @@ export class OnboardingGuideController {
     hasWicks: boolean,
     castsTotalRun = 0,
     activeSectResonanceCount = 0,
+    hasTutorialCardBadges = true,
   ): StageCopy {
+    if (stage === 'n1_hand_reveal' && !hasTutorialCardBadges) {
+      return N1_HAND_REVEAL_NO_BADGES_COPY;
+    }
     if (stage === 'n1_lantern' && this.n1LanternNeedsKeycapHint) {
       return N1_LANTERN_WITH_KEYCAPS_COPY;
     }

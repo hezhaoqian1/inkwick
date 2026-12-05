@@ -858,6 +858,7 @@ export class ArenaRenderer {
   private inkAbsorbGlowTimer = 0;
   private inkAbsorbStreak = 0;
   private inkAbsorbStreakResetTimer = 0;
+  private handReadyCueCooldown = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -1627,6 +1628,18 @@ export class ArenaRenderer {
     this.spawnFloatingText(x, y - 36, '冲刺充能中', '#2C3E4A', false, 0.96, true);
   }
 
+  /**
+   * Show lightweight onboarding cue above the player when the Night 1 hand dock first unfolds.
+   * Intentionally bypasses `showDamageNumbers`, rate-limited to 0.6s, and uses high-contrast
+   * dark antique-gold ink (#6B4710) with warm xuan-paper stroke (#F8F4EA) — zero §7 danger red.
+   */
+  showHandReadyCue(x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (this.handReadyCueCooldown > 0) return;
+    this.handReadyCueCooldown = 0.6;
+    this.spawnFloatingText(x, y - 34, '符牌展开 · 凑对施法', '#6B4710', false, 1.0, true);
+  }
+
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
     if (magnitude <= 0 || this.isMotionReduced()) return;
     const lenSq = dx * dx + dy * dy;
@@ -2147,6 +2160,7 @@ export class ArenaRenderer {
     this.inkAbsorbGlowTimer = 0;
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
+    this.handReadyCueCooldown = 0;
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -3587,6 +3601,7 @@ export class ArenaRenderer {
     this.inkAbsorbGlowTimer = 0;
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
+    this.handReadyCueCooldown = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4787,6 +4802,9 @@ export class ArenaRenderer {
       if (this.inkAbsorbStreakResetTimer <= 0) {
         this.inkAbsorbStreak = 0;
       }
+    }
+    if (this.handReadyCueCooldown > 0) {
+      this.handReadyCueCooldown = Math.max(0, this.handReadyCueCooldown - dt);
     }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
 
@@ -11484,6 +11502,61 @@ export class ArenaRenderer {
         x + Math.cos(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
         y + Math.sin(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
       );
+    }
+
+    // 1c. Warm antique-gold dashed spirit tether when player is in Path B cast-ignition range (lineBetween only, zero earcut)
+    if (
+      inCastRange &&
+      player &&
+      Number.isFinite(playerDist) &&
+      Number.isFinite(player.radius) &&
+      playerDist > Math.max(0, player.radius) + 14
+    ) {
+      const playerRadius = Math.max(0, player.radius);
+      const invDist = 1 / playerDist;
+      const dirX = (x - player.x) * invDist;
+      const dirY = (y - player.y) * invDist;
+      const startX = player.x + dirX * playerRadius;
+      const startY = player.y + dirY * playerRadius;
+      const endX = x - dirX * 12;
+      const endY = y - dirY * 12;
+      const spanX = endX - startX;
+      const spanY = endY - startY;
+      const isLow = this.graphicsQuality === 'low';
+      const dashCount = isLow ? 3 : 5;
+      const dashLen = 1 / (dashCount + (dashCount - 1) * 0.6);
+      const dashStride = dashLen * 1.6;
+      g.lineStyle(isLow ? 1.8 : 2.2, 0xc98a22, (isLow ? 0.68 : 0.84) * visAlpha);
+      for (let k = 0; k < dashCount; k++) {
+        const t0 = k * dashStride;
+        const t1 = Math.min(1, t0 + dashLen);
+        g.lineBetween(
+          startX + spanX * t0,
+          startY + spanY * t0,
+          startX + spanX * t1,
+          startY + spanY * t1,
+        );
+      }
+      if (!isLow) {
+        const motionReduced = this.isMotionReduced();
+        const perpX = -dirY * 3.5;
+        const perpY = dirX * 3.5;
+        const sparkAlpha = (motionReduced ? 0.92 : 0.84 + pulse * 0.14) * visAlpha;
+        g.lineStyle(1.8, PALETTE.lanternWarm, sparkAlpha);
+        for (let s = 0; s < 2; s++) {
+          const rawU = (this.renderTime * 0.9 + s * 0.5) % 1;
+          const u = motionReduced
+            ? s === 0
+              ? 0.38
+              : 0.62
+            : rawU < 0
+              ? rawU + 1
+              : rawU;
+          const sx = startX + spanX * u;
+          const sy = startY + spanY * u;
+          g.lineBetween(sx - perpX, sy - perpY, sx + perpX, sy + perpY);
+        }
+      }
     }
 
     // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)

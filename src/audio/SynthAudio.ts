@@ -214,6 +214,9 @@ export class SynthAudio {
   private lastWatchmanWindupAt = -1;
   private lastCardDrawAt = -1;
   private lastCardBurnoutAt = -1;
+  private lastHandRevealChimeAt = -1;
+  private lastLanternSpawnAt = -1;
+  private lastLanternRangeAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1604,6 +1607,9 @@ export class SynthAudio {
     this.lastWatchmanWindupAt = -1;
     this.lastCardDrawAt = -1;
     this.lastCardBurnoutAt = -1;
+    this.lastHandRevealChimeAt = -1;
+    this.lastLanternSpawnAt = -1;
+    this.lastLanternRangeAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -7110,6 +7116,126 @@ export class SynthAudio {
     }
   }
 
+  /** Warm D-pentatonic rising 2-note chime when the Night 1 hand dock reveals. */
+  playHandRevealChime(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastHandRevealChimeAt >= 0 &&
+      now >= this.lastHandRevealChimeAt &&
+      now - this.lastHandRevealChimeAt < 0.45
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.24, false)) return;
+    this.lastHandRevealChimeAt = now;
+
+    const notes = [
+      { freq: 587.33, offset: 0, peak: 0.055, decay: 0.145, stop: 0.155 },
+      { freq: 880.0, offset: 0.065, peak: 0.048, decay: 0.145, stop: 0.155 },
+    ];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const t0 = now + n.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, t0);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(n.peak, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + n.decay);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + n.stop);
+    }
+  }
+
+  /** Warm resonant lantern brass bell when a Night 1 Guiding Lantern activates. */
+  playGuidingLanternSpawn(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastLanternSpawnAt >= 0 &&
+      now >= this.lastLanternSpawnAt &&
+      now - this.lastLanternSpawnAt < 0.45
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.28, false)) return;
+    this.lastLanternSpawnAt = now;
+
+    const bell = ctx.createOscillator();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(739.99, now);
+
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.0001, now);
+    bGain.gain.linearRampToValueAtTime(0.058, now + 0.01);
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+    bell.connect(bGain);
+    bGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.26);
+
+    const shimmerStart = now + 0.03;
+    const shimmer = ctx.createOscillator();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(1174.66, shimmerStart);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, shimmerStart);
+    sGain.gain.linearRampToValueAtTime(0.032, shimmerStart + 0.012);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, shimmerStart + 0.22);
+
+    shimmer.connect(sGain);
+    sGain.connect(this.masterGain);
+    shimmer.start(shimmerStart);
+    shimmer.stop(shimmerStart + 0.23);
+  }
+
+  /** Subtle tactile crystal-gold ping when entering a Night 1 Guiding Lantern cast-ignition radius. */
+  playLanternCastRangeCue(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastLanternRangeAt >= 0 &&
+      now >= this.lastLanternRangeAt &&
+      now - this.lastLanternRangeAt < 0.45
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.14, false)) return;
+    this.lastLanternRangeAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880.0, now);
+    osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.09);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.04, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -7165,6 +7291,9 @@ export class SynthAudio {
     this.lastWatchmanWindupAt = -1;
     this.lastCardDrawAt = -1;
     this.lastCardBurnoutAt = -1;
+    this.lastHandRevealChimeAt = -1;
+    this.lastLanternSpawnAt = -1;
+    this.lastLanternRangeAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
