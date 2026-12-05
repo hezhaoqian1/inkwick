@@ -42,6 +42,8 @@ import {
   PAPER_KITE_ELITE_MIN_NIGHT,
   PAPER_KITE_ELITE_SPREAD_RAD,
   PAPER_KITE_TELEGRAPH_SEC,
+  SHADOW_UMBRELLA_SHIELD_HALF_RAD,
+  WATCHMAN_GONG_TELEGRAPH_SEC,
   type ArenaConfig,
   type BossAttackKind,
   type BossLanternPillar,
@@ -505,7 +507,7 @@ interface CastArchetypeBurst {
   keystone: CastKeystoneKind | null;
   seedAngle: number;
 }
-const SHADOW_SHIELD_HALF_RAD = (65 * Math.PI) / 180;
+const SHADOW_SHIELD_HALF_RAD = SHADOW_UMBRELLA_SHIELD_HALF_RAD;
 /** Same-target non-crit damage number merge window & DoT noise suppression thresholds. */
 const DAMAGE_MERGE_WINDOW_SEC = 0.35;
 const DAMAGE_MERGE_MAX_CHAIN_SEC = 1.6;
@@ -841,6 +843,9 @@ export class ArenaRenderer {
   private nightClearDawnTimer = 0;
   private nightClearDawnX = 0;
   private nightClearDawnY = 0;
+  private static readonly UMBRELLA_BLOCK_FLASH_DURATION = 0.22;
+  private readonly umbrellaFacingById = new Map<number, number>();
+  private readonly umbrellaBlockFlashTimers = new Map<number, number>();
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -2120,6 +2125,8 @@ export class ArenaRenderer {
     this.nightClearDawnTimer = 0;
     this.nightClearDawnX = playerX;
     this.nightClearDawnY = playerY;
+    this.umbrellaFacingById.clear();
+    this.umbrellaBlockFlashTimers.clear();
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -2529,6 +2536,23 @@ export class ArenaRenderer {
               ev.x - this.playerSprite.x,
             );
             const isBossHitEv = activeBossId >= 0 && ev.enemyId === activeBossId;
+            if (!ev.isDot && !ev.isSpell) {
+              const umbrellaFacing = this.umbrellaFacingById.get(ev.enemyId);
+              if (umbrellaFacing !== undefined) {
+                const incoming = Math.atan2(
+                  this.playerSprite.y - ev.y,
+                  this.playerSprite.x - ev.x,
+                );
+                const dAngle = incoming - umbrellaFacing;
+                const diff = Math.abs(Math.atan2(Math.sin(dAngle), Math.cos(dAngle)));
+                if (diff <= SHADOW_SHIELD_HALF_RAD) {
+                  this.umbrellaBlockFlashTimers.set(
+                    ev.enemyId,
+                    ArenaRenderer.UMBRELLA_BLOCK_FLASH_DURATION,
+                  );
+                }
+              }
+            }
             if (ev.crit) {
               if (isBossHitEv || batchCritSparks < maxBatchCritSparks) {
                 batchCritSparks += 1;
@@ -3463,6 +3487,8 @@ export class ArenaRenderer {
     this.nightClearDawnTimer = 0;
     this.nightClearDawnX = 0;
     this.nightClearDawnY = 0;
+    this.umbrellaFacingById.clear();
+    this.umbrellaBlockFlashTimers.clear();
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4639,6 +4665,16 @@ export class ArenaRenderer {
     if (this.nightClearDawnTimer > 0) {
       this.nightClearDawnTimer = Math.max(0, this.nightClearDawnTimer - dt);
     }
+    if (this.umbrellaBlockFlashTimers.size > 0) {
+      for (const [id, rem] of this.umbrellaBlockFlashTimers) {
+        const next = rem - dt;
+        if (next <= 0) {
+          this.umbrellaBlockFlashTimers.delete(id);
+        } else {
+          this.umbrellaBlockFlashTimers.set(id, next);
+        }
+      }
+    }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
 
     let targetSway = 0;
@@ -5207,8 +5243,11 @@ export class ArenaRenderer {
     let drawnHasteChevrons = 0;
     let drawnUmbrellaShields = 0;
     let drawnWatchmanPassive = 0;
+    let drawnWatchmanTelegraphDecor = 0;
     let drawnFuseDecor = 0;
+    const maxWatchmanTelegraphDecor = isLow || enemies.length >= 60 ? 0 : 4;
     let drawnEliteAffixOrnaments = 0;
+    this.umbrellaFacingById.clear();
     const maxEliteAffixOrnaments = isLow
       ? enemies.length >= 60
         ? 0
@@ -5330,18 +5369,30 @@ export class ArenaRenderer {
         continue;
       }
 
+      if (
+        e.kind === 'shadow_umbrella' &&
+        e.hp > 0 &&
+        !(e.armorBreakTimer !== undefined && e.armorBreakTimer > 0)
+      ) {
+        this.umbrellaFacingById.set(e.id, e.facingAngle);
+      }
+
       if (hasCamCull) {
         const reach =
           e.telegraphRadius > e.radius
             ? e.telegraphRadius + 10
             : e.kind === 'crow_flock' && e.aiState === 'telegraph'
               ? 180
-              : (e.kind === 'ink_frog' || e.kind === 'folding_fan') &&
+              : (e.kind === 'ink_frog' ||
+                    e.kind === 'folding_fan' ||
+                    e.kind === 'paper_kite') &&
                   e.aiState === 'telegraph'
                 ? e.radius + 100
-                : e.elite
-                  ? e.radius + 38
-                  : e.radius + 22;
+                : e.kind === 'crow_flock' && e.aiState === 'charge'
+                  ? e.radius + 54
+                  : e.elite
+                    ? e.radius + 38
+                    : e.radius + 22;
         if (
           e.x + reach < viewMinX ||
           e.x - reach > viewMaxX ||
@@ -5606,19 +5657,46 @@ export class ArenaRenderer {
 
       switch (e.kind) {
         case 'shadow_umbrella': {
-          // Crisp 130° front dark ink-paper oil-umbrella shield arc (back stays visibly open!)
+          // Crisp 130° front dark ink-paper oil-umbrella shield arc (splits into gold fractured arcs when armor-broken; flashes ivory-gold on frontal block!)
           drawnUmbrellaShields += 1;
           const shieldR = e.radius + 7;
           const a0 = e.facingAngle - SHADOW_SHIELD_HALF_RAD;
           const a1 = e.facingAngle + SHADOW_SHIELD_HALF_RAD;
-          if (isLow || drawnUmbrellaShields > maxUmbrellaInnerArcs) {
-            g.lineStyle(6.0, PALETTE.inkBlack, 0.9);
-            this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
+          const isUmbrellaBroken =
+            e.armorBreakTimer !== undefined && e.armorBreakTimer > 0;
+          if (isUmbrellaBroken) {
+            // Fractured antique-gold split arcs signal the 130° shield is cracked open by Breaker Lantern
+            const splitGap = 0.24;
+            g.lineStyle(3.2, 0xe38b3c, 0.88);
+            this.drawArcFast(g, e.x, e.y, shieldR + 2, a0, e.facingAngle - splitGap, 3);
+            this.drawArcFast(g, e.x, e.y, shieldR + 2, e.facingAngle + splitGap, a1, 3);
           } else {
-            g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
-            this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
-            g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
-            this.drawArcFast(g, e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, 4);
+            const blockFlashRem = this.umbrellaBlockFlashTimers.get(e.id) ?? 0;
+            if (isLow || drawnUmbrellaShields > maxUmbrellaInnerArcs) {
+              g.lineStyle(6.0, PALETTE.inkBlack, 0.9);
+              this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
+            } else {
+              g.lineStyle(5.2, PALETTE.inkBlack, 0.86);
+              this.drawArcFast(g, e.x, e.y, shieldR, a0, a1, 4);
+              g.lineStyle(1.8, PALETTE.ricePaper, 0.85);
+              this.drawArcFast(g, e.x, e.y, shieldR - 2.5, a0 + 0.06, a1 - 0.06, 4);
+            }
+            if (blockFlashRem > 0) {
+              const bf = clamp(
+                blockFlashRem / ArenaRenderer.UMBRELLA_BLOCK_FLASH_DURATION,
+                0,
+                1,
+              );
+              g.lineStyle(3.2, 0xc98a22, 0.94 * bf);
+              this.drawArcFast(g, e.x, e.y, shieldR + 1.5, a0 + 0.06, a1 - 0.06, 4);
+              if (!isLow) {
+                const rippleR = shieldR + 4 + (1 - bf) * 8;
+                g.lineStyle(2.2, 0xfff3d6, 0.9 * bf);
+                this.drawArcFast(g, e.x, e.y, shieldR + 0.5, a0 + 0.1, a1 - 0.1, 4);
+                g.lineStyle(2.0, 0xb07218, 0.85 * bf);
+                this.drawArcFast(g, e.x, e.y, rippleR, a0 + 0.14, a1 - 0.14, 4);
+              }
+            }
           }
           break;
         }
@@ -5864,8 +5942,8 @@ export class ArenaRenderer {
             this.strokeRingFast(g, e.x, e.y, e.radius + 9, CIRCLE_LUT_8);
           }
           if (e.aiState === 'telegraph' && e.telegraphRadius > 0) {
-            const pct = clamp(1 - e.aiTimer / 0.35, 0, 1);
-            g.lineStyle(2.0, PALETTE.lanternWarm, 0.55);
+            const pct = clamp(1 - e.aiTimer / WATCHMAN_GONG_TELEGRAPH_SEC, 0, 1);
+            g.lineStyle(2.2, PALETTE.lanternWarm, 0.55 + pct * 0.25);
             this.strokeRingFast(
               g,
               e.x,
@@ -5873,6 +5951,19 @@ export class ArenaRenderer {
               e.telegraphRadius * (0.4 + pct * 0.6),
               CIRCLE_LUT_12,
             );
+            if (drawnWatchmanTelegraphDecor < maxWatchmanTelegraphDecor) {
+              drawnWatchmanTelegraphDecor += 1;
+              // Full 240px bronze target haste-zone boundary + 4 cardinal gong resonance ticks
+              g.lineStyle(1.6, 0xd9a72b, 0.3 + pct * 0.28);
+              this.strokeRingFast(g, e.x, e.y, e.telegraphRadius, CIRCLE_LUT_12);
+              const rIn = e.telegraphRadius - 8;
+              const rOut = e.telegraphRadius + 4;
+              g.lineStyle(1.8, PALETTE.lanternWarm, 0.5 + pct * 0.3);
+              g.lineBetween(e.x, e.y - rIn, e.x, e.y - rOut);
+              g.lineBetween(e.x, e.y + rIn, e.x, e.y + rOut);
+              g.lineBetween(e.x - rIn, e.y, e.x - rOut, e.y);
+              g.lineBetween(e.x + rIn, e.y, e.x + rOut, e.y);
+            }
           }
           break;
         }

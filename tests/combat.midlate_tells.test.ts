@@ -8,6 +8,8 @@ import {
   PAPER_KITE_ELITE_MIN_NIGHT,
   PAPER_KITE_ELITE_SPREAD_RAD,
   PAPER_KITE_TELEGRAPH_SEC,
+  SHADOW_UMBRELLA_SHIELD_HALF_RAD,
+  WATCHMAN_GONG_TELEGRAPH_SEC,
   type EnemyEntity,
 } from '../src/sim/combat';
 import type { SimEvent } from '../src/sim/contracts';
@@ -39,11 +41,14 @@ function createStubScene() {
       strokePath: 0,
       fillPath: 0,
     };
+    const strokeColors: number[] = [];
     const g = {
       ops,
+      strokeColors,
       visible: true,
       clear() {
         for (const k of Object.keys(ops) as Array<keyof typeof ops>) ops[k] = 0;
+        strokeColors.length = 0;
         return g;
       },
       setDepth() { return g; },
@@ -52,7 +57,7 @@ function createStubScene() {
       setAlpha() { return g; },
       setPosition() { return g; },
       fillStyle() { return g; },
-      lineStyle() { return g; },
+      lineStyle(_w: number, color: number) { strokeColors.push(color); return g; },
       fillRect() { ops.fillRect += 1; return g; },
       strokeRect() { ops.strokeRect += 1; return g; },
       fillRoundedRect() { ops.fillRect += 1; return g; },
@@ -86,6 +91,8 @@ function createStubScene() {
       alpha: 1,
       isTinted: false,
       texture: { key: '' },
+      style: { color: '', stroke: '', strokeThickness: 0 },
+      updateText() { return obj; },
       setDepth() { return obj; },
       setOrigin() { return obj; },
       setScrollFactor() { return obj; },
@@ -547,6 +554,247 @@ describe('Mid/Late Five Tactical Enemy Visual & Audio Tells', () => {
       audio.playTalismanDollSplit();
       expect(mock.noiseStarts).toBe(0);
       expect(mock.oscLogs.length).toBe(4); // 1 fuse + 1 crow + 2 doll clacks
+      assertLifecycle();
+    } finally {
+      audio.destroy();
+      (globalThis as { AudioContext?: unknown }).AudioContext = prevCtor;
+    }
+  });
+
+  it('completes 10/10 roster tells: shadow_umbrella frontal block flare/thump & armor-break split shield + night_watchman 240px boundary & mallet windup', () => {
+    expect(SHADOW_UMBRELLA_SHIELD_HALF_RAD).toBeCloseTo((65 * Math.PI) / 180, 6);
+    expect(WATCHMAN_GONG_TELEGRAPH_SEC).toBe(0.35);
+
+    const stub = createStubScene();
+    const renderer = new ArenaRenderer(stub.scene, DEFAULT_ARENA_CONFIG);
+    try {
+      const internal = renderer as unknown as {
+        hazardGraphics: { ops: Record<string, number>; strokeColors: number[] };
+      };
+      const sim = new CombatSim({ seed: 'umbrella-watchman-v1', night: 8, startingWeapons: [] });
+      const baseSnap = sim.getSnapshot();
+      const playerFront = { ...baseSnap.player, x: 700, y: 520 };
+      const playerBehind = { ...baseSnap.player, x: 900, y: 520 };
+
+      // Umbrella at (800, 520) facing left (PI) -> playerFront at (700, 520) is dead-center inside 130° shield!
+      const intactUmbrella = makeEnemy(60, {
+        kind: 'shadow_umbrella',
+        x: 800,
+        y: 520,
+        facingAngle: Math.PI,
+      });
+
+      const renderScene = (
+        enemies: EnemyEntity[],
+        player = playerFront,
+        quality: 'high' | 'low' = 'high',
+        dt = 1 / 60,
+      ) => {
+        renderer.setGraphicsQuality(quality);
+        renderer.render(
+          { ...baseSnap, night: 8, player, enemies, hazards: [], projectiles: [], spellEffects: [] },
+          dt,
+          [],
+          null,
+        );
+        return {
+          ops: { ...internal.hazardGraphics.ops },
+          strokeColors: [...internal.hazardGraphics.strokeColors],
+        };
+      };
+
+      // 1) Baseline intact umbrella (populates umbrellaFacingById): 2 arcs on high, 0 earcut
+      const baseUmbrella = renderScene([intactUmbrella], playerFront, 'high');
+      expect(baseUmbrella.ops.strokePath).toBe(2);
+      expect(baseUmbrella.ops.arc + baseUmbrella.ops.fillCircle + baseUmbrella.ops.strokeCircle).toBe(0);
+
+      // 2) Frontal non-spell non-dot damage triggers bronze/ivory deflection flare (+3 arcs on high, +1 on low)
+      const frontalHit: SimEvent[] = [
+        { type: 'damage_dealt', tick: 10, enemyId: 60, x: 800, y: 520, amount: 4, crit: false },
+      ];
+      renderer.onSimEvents(frontalHit, null);
+      const flareHi = renderScene([intactUmbrella], playerFront, 'high');
+      expect(flareHi.ops.strokePath).toBe(5);
+      expect(flareHi.strokeColors).toContain(0xc98a22);
+      expect(flareHi.strokeColors).toContain(0xfff3d6);
+      expect(flareHi.strokeColors).toContain(0xb07218);
+      expect(flareHi.ops.arc).toBe(0);
+
+      const flareLo = renderScene([intactUmbrella], playerFront, 'low');
+      expect(flareLo.ops.strokePath).toBe(2); // 1 base ink arc + 1 bronze flare arc
+
+      // Decays cleanly after > 0.22s via syncPlayer() timer pruning (render clamps per-frame dt <= 0.05s)
+      for (let f = 0; f < 5; f++) {
+        renderScene([intactUmbrella], playerFront, 'high', 0.05);
+      }
+      expect(internal.hazardGraphics.ops.strokePath).toBe(2);
+
+      // Re-triggered flare also clears immediately on resetTransientVfx()
+      renderer.onSimEvents(frontalHit, null);
+      renderer.resetTransientVfx(playerFront.x, playerFront.y);
+      renderScene([intactUmbrella], playerFront, 'high'); // re-seed facing map
+      expect(internal.hazardGraphics.ops.strokePath).toBe(2);
+
+      // Spell / DoT / backstab hits do NOT trigger frontal block flare
+      renderer.onSimEvents(
+        [
+          { type: 'damage_dealt', tick: 11, enemyId: 60, x: 800, y: 520, amount: 40, crit: false, isSpell: true },
+          { type: 'damage_dealt', tick: 11, enemyId: 60, x: 800, y: 520, amount: 6, crit: false, isDot: true },
+        ],
+        null,
+      );
+      expect(renderScene([intactUmbrella], playerFront, 'high').ops.strokePath).toBe(2);
+
+      renderScene([intactUmbrella], playerBehind, 'high');
+      renderer.onSimEvents(frontalHit, null);
+      expect(renderScene([intactUmbrella], playerBehind, 'high').ops.strokePath).toBe(2);
+
+      // 3) Armor-broken umbrella renders fractured antique-gold split arcs (0xe38b3c) & does NOT flare
+      const brokenUmbrella = makeEnemy(61, {
+        kind: 'shadow_umbrella',
+        x: 800,
+        y: 520,
+        facingAngle: Math.PI,
+        armorBreakTimer: 3.0,
+      });
+      const brokenRes = renderScene([brokenUmbrella], playerFront, 'high');
+      expect(brokenRes.ops.strokePath).toBe(2);
+      expect(brokenRes.strokeColors).toContain(0xe38b3c);
+      renderer.onSimEvents(
+        [{ type: 'damage_dealt', tick: 12, enemyId: 61, x: 800, y: 520, amount: 20, crit: false }],
+        null,
+      );
+      expect(renderScene([brokenUmbrella], playerFront, 'high').ops.strokePath).toBe(2);
+
+      // 4) Night Watchman telegraph: full 240px bronze outer boundary + 4 cardinal ticks on high (skipped on low), 0 earcut
+      const watchman = makeEnemy(70, {
+        kind: 'night_watchman',
+        x: 800,
+        y: 520,
+        aiState: 'telegraph',
+        aiTimer: 0.15,
+        telegraphRadius: 240,
+      });
+      const wmHi = renderScene([watchman], playerFront, 'high');
+      expect(wmHi.ops.strokePath).toBe(3); // passive ring + expanding pulse + outer 240px boundary
+      expect(wmHi.ops.lineBetween).toBe(4); // 4 cardinal resonance ticks
+      expect(wmHi.ops.arc + wmHi.ops.fillCircle + wmHi.ops.strokeCircle).toBe(0);
+
+      const wmLo = renderScene([watchman], playerFront, 'low');
+      expect(wmLo.ops.strokePath).toBe(2);
+      expect(wmLo.ops.lineBetween).toBe(0);
+    } finally {
+      renderer.destroy();
+    }
+
+    // 5) SynthAudio: Shadow Umbrella frontal block thump & Night Watchman mallet windup
+    const prevCtor = (globalThis as { AudioContext?: unknown }).AudioContext;
+    const mock = createMockAudioContext();
+    (globalThis as { AudioContext?: unknown }).AudioContext = function MockAudioCtor() {
+      return mock.ctx;
+    };
+    const audio = new SynthAudio();
+    try {
+      audio.setAudioSettings({ masterVolume: 1, sfxVolume: 1, bgmEnabled: false });
+      audio.unlock();
+
+      const assertLifecycle = () => {
+        expect(mock.noiseStarts).toBe(mock.noiseStops);
+        for (const n of mock.noiseLogs) {
+          expect(n.startWhen).toBeLessThan(n.stopWhen);
+        }
+        for (const o of mock.oscLogs) {
+          expect(o.starts).toBe(1);
+          expect(o.stops).toBe(1);
+          expect(o.startWhen).toBeLessThan(o.stopWhen);
+        }
+        for (const v of mock.expValues) expect(Number.isFinite(v) && v > 0).toBe(true);
+        for (const tm of mock.allTimes) expect(Number.isFinite(tm) && tm >= 0).toBe(true);
+      };
+
+      const sim = new CombatSim({ seed: 'audio-umb-wm', night: 8, startingWeapons: [] });
+      const snap = sim.getSnapshot();
+      const playerFront = { ...snap.player, x: 700, y: 520 };
+      const playerBehind = { ...snap.player, x: 900, y: 520 };
+      const intactUmbrella = makeEnemy(60, {
+        kind: 'shadow_umbrella',
+        x: 800,
+        y: 520,
+        facingAngle: Math.PI,
+      });
+      const hitEv: SimEvent[] = [
+        { type: 'damage_dealt', tick: 20, enemyId: 60, x: 800, y: 520, amount: 4, crit: false },
+      ];
+
+      // Backstab / armor-broken / spell / DoT stay silent
+      audio.handleMidLateEnemyTells(hitEv, [intactUmbrella], 'combat', 8, playerBehind);
+      audio.handleMidLateEnemyTells(
+        hitEv,
+        [{ ...intactUmbrella, armorBreakTimer: 2.0 }],
+        'combat',
+        8,
+        playerFront,
+      );
+      audio.handleMidLateEnemyTells(
+        [{ ...hitEv[0], isSpell: true } as SimEvent],
+        [intactUmbrella],
+        'combat',
+        8,
+        playerFront,
+      );
+      audio.handleMidLateEnemyTells(
+        [{ ...hitEv[0], isDot: true } as SimEvent],
+        [intactUmbrella],
+        'combat',
+        8,
+        playerFront,
+      );
+      expect(mock.oscLogs.length).toBe(0);
+
+      // Frontal directional weapon hit triggers hollow oiled-paper thump (293.66 -> 185 triangle + bandpass slap)
+      audio.handleMidLateEnemyTells(hitEv, [intactUmbrella], 'combat', 8, playerFront);
+      expect(mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(293.66) && o.freqs.includes(185))).toBe(true);
+      expect(mock.noiseStarts).toBe(1);
+      assertLifecycle();
+
+      // Umbrella 0.14s rate-limit suppresses overly rapid re-trigger
+      mock.clearLogs();
+      mock.setTime(4.06);
+      audio.playUmbrellaShieldBlock();
+      expect(mock.oscLogs.length).toBe(0);
+
+      // Night Watchman telegraph edge-triggers dual mallet tap (880 + 739.99)
+      mock.clearLogs();
+      mock.setTime(5.0);
+      const watchman = makeEnemy(70, { kind: 'night_watchman', aiState: 'telegraph', telegraphRadius: 240 });
+      audio.handleMidLateEnemyTells([], [watchman], 'combat', 8, playerFront);
+      expect(mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(880))).toBe(true);
+      expect(mock.oscLogs.some((o) => o.type === 'triangle' && o.freqs.includes(739.99))).toBe(true);
+      assertLifecycle();
+
+      // Steady telegraph stays silent; rate-limit + non-vacuous resetTransient() verified
+      mock.clearLogs();
+      mock.setTime(5.08);
+      audio.handleMidLateEnemyTells([], [watchman], 'combat', 8, playerFront);
+      audio.playWatchmanWindup();
+      expect(mock.oscLogs.length).toBe(0);
+
+      audio.resetTransient();
+      audio.handleMidLateEnemyTells([], [watchman], 'combat', 8, playerFront);
+      expect(mock.oscLogs.length).toBe(2);
+
+      // Safe null noiseBuffer fallback + NaN currentTime guard
+      (audio as unknown as { noiseBuffer: AudioBuffer | null }).noiseBuffer = null;
+      mock.clearLogs();
+      mock.setTime(Number.NaN);
+      audio.playUmbrellaShieldBlock();
+      audio.playWatchmanWindup();
+      expect(mock.oscLogs.length).toBe(0);
+
+      mock.setTime(7.0);
+      audio.playUmbrellaShieldBlock();
+      expect(mock.noiseStarts).toBe(0);
+      expect(mock.oscLogs.length).toBe(1);
       assertLifecycle();
     } finally {
       audio.destroy();

@@ -12,6 +12,7 @@ import type {
 import {
   getTerrainMoveSpeedMult,
   PAPER_KITE_ELITE_MIN_NIGHT,
+  SHADOW_UMBRELLA_SHIELD_HALF_RAD,
   type ArenaConfig,
   type BossAttackKind,
   type BossStateSnapshot,
@@ -132,6 +133,8 @@ export class SynthAudio {
   private readonly activeKiteTelegraphIds = new Set<number>();
   private readonly trackedTalismanDollIds = new Set<number>();
   private readonly activeTalismanDollIds = new Set<number>();
+  private readonly seenWatchmanWindupIds = new Set<number>();
+  private readonly activeWatchmanWindupIds = new Set<number>();
   private readonly firedWeapons = new Set<WeaponId>();
   private lastSlashAt = -1;
   private lastHitAt = -1;
@@ -207,6 +210,8 @@ export class SynthAudio {
   private lastGolemWindupAt = -1;
   private lastKiteDrawAt = -1;
   private lastTalismanSplitAt = -1;
+  private lastUmbrellaBlockAt = -1;
+  private lastWatchmanWindupAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1356,9 +1361,10 @@ export class SynthAudio {
   }
 
   /**
-   * Edge-triggered audio tells for 5 mid/late signature tactical enemies:
+   * Edge-triggered audio tells for 7 mid/late signature tactical enemies:
    * lantern_ghost fuse ignition, crow_flock dive whoosh, inkstone_golem slam windup,
-   * paper_kite aim-lock (with N4+ elite 3-way fan pitch lift), and talisman_doll paper-rip split.
+   * paper_kite aim-lock (with N4+ elite 3-way fan pitch lift), talisman_doll paper-rip split,
+   * shadow_umbrella frontal 130° shield block thump, and night_watchman gong mallet windup.
    * Zero per-frame allocations (reuses instance-owned Set buffers).
    */
   handleMidLateEnemyTells(
@@ -1366,6 +1372,7 @@ export class SynthAudio {
     enemies: readonly EnemyEntity[],
     phase: GamePhase = 'combat',
     night = 1,
+    player?: Readonly<PlayerState>,
   ): void {
     if (phase !== 'combat') {
       this.seenFusingGhostIds.clear();
@@ -1378,11 +1385,14 @@ export class SynthAudio {
       this.activeKiteTelegraphIds.clear();
       this.trackedTalismanDollIds.clear();
       this.activeTalismanDollIds.clear();
+      this.seenWatchmanWindupIds.clear();
+      this.activeWatchmanWindupIds.clear();
       return;
     }
 
-    // 1. Talisman doll paper-rip split when a tracked non-split, non-splitting-affix doll is killed
+    // 1. Talisman doll paper-rip split + Shadow Umbrella frontal 130° shield block deflection
     let sawDollSplit = false;
+    let sawUmbrellaBlock = false;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (
@@ -1392,10 +1402,37 @@ export class SynthAudio {
       ) {
         sawDollSplit = true;
         this.trackedTalismanDollIds.delete(ev.enemyId);
+      } else if (
+        !sawUmbrellaBlock &&
+        player &&
+        ev.type === 'damage_dealt' &&
+        !ev.isDot &&
+        !ev.isSpell
+      ) {
+        for (let j = 0; j < enemies.length; j++) {
+          const e = enemies[j];
+          if (e.id !== ev.enemyId) continue;
+          if (
+            e.kind === 'shadow_umbrella' &&
+            e.hp > 0 &&
+            !(e.armorBreakTimer !== undefined && e.armorBreakTimer > 0)
+          ) {
+            const incoming = Math.atan2(player.y - e.y, player.x - e.x);
+            const dAngle = incoming - e.facingAngle;
+            const diff = Math.abs(Math.atan2(Math.sin(dAngle), Math.cos(dAngle)));
+            if (diff <= SHADOW_UMBRELLA_SHIELD_HALF_RAD) {
+              sawUmbrellaBlock = true;
+            }
+          }
+          break;
+        }
       }
     }
     if (sawDollSplit) {
       this.playTalismanDollSplit();
+    }
+    if (sawUmbrellaBlock) {
+      this.playUmbrellaShieldBlock();
     }
 
     this.activeFusingGhostIds.clear();
@@ -1403,12 +1440,14 @@ export class SynthAudio {
     this.activeGolemWindupIds.clear();
     this.activeKiteTelegraphIds.clear();
     this.activeTalismanDollIds.clear();
+    this.activeWatchmanWindupIds.clear();
 
     let sawFuse = false;
     let sawCrowDive = false;
     let sawGolemWindup = false;
     let sawKiteDraw = false;
     let sawEliteKiteDraw = false;
+    let sawWatchmanWindup = false;
 
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -1440,6 +1479,12 @@ export class SynthAudio {
           if (e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT) {
             sawEliteKiteDraw = true;
           }
+        }
+      } else if (e.kind === 'night_watchman' && e.aiState === 'telegraph') {
+        this.activeWatchmanWindupIds.add(e.id);
+        if (!this.seenWatchmanWindupIds.has(e.id)) {
+          this.seenWatchmanWindupIds.add(e.id);
+          sawWatchmanWindup = true;
         }
       } else if (
         e.kind === 'talisman_doll' &&
@@ -1476,11 +1521,17 @@ export class SynthAudio {
         if (!this.activeTalismanDollIds.has(id)) this.trackedTalismanDollIds.delete(id);
       }
     }
+    if (this.seenWatchmanWindupIds.size > 0) {
+      for (const id of this.seenWatchmanWindupIds) {
+        if (!this.activeWatchmanWindupIds.has(id)) this.seenWatchmanWindupIds.delete(id);
+      }
+    }
 
     if (sawFuse) this.playLanternGhostFuse();
     if (sawCrowDive) this.playCrowDiveWhoosh();
     if (sawGolemWindup) this.playInkstoneWindup();
     if (sawKiteDraw) this.playPaperKiteDraw(sawEliteKiteDraw);
+    if (sawWatchmanWindup) this.playWatchmanWindup();
   }
 
   resetTransient(): void {
@@ -1515,6 +1566,8 @@ export class SynthAudio {
     this.activeKiteTelegraphIds.clear();
     this.trackedTalismanDollIds.clear();
     this.activeTalismanDollIds.clear();
+    this.seenWatchmanWindupIds.clear();
+    this.activeWatchmanWindupIds.clear();
     this.firedWeapons.clear();
     this.autoPickupStreak = 0;
     this.lastFreezeSnapAt = -1;
@@ -1524,6 +1577,8 @@ export class SynthAudio {
     this.lastGolemWindupAt = -1;
     this.lastKiteDrawAt = -1;
     this.lastTalismanSplitAt = -1;
+    this.lastUmbrellaBlockAt = -1;
+    this.lastWatchmanWindupAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -6791,6 +6846,101 @@ export class SynthAudio {
     }
   }
 
+  /** Hollow oiled-paper & bamboo-rib thump when a Shadow Umbrella blocks a frontal hit. */
+  playUmbrellaShieldBlock(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastUmbrellaBlockAt >= 0 &&
+      now >= this.lastUmbrellaBlockAt &&
+      now - this.lastUmbrellaBlockAt < 0.14
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.14, false)) return;
+    this.lastUmbrellaBlockAt = now;
+
+    const thump = ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(293.66, now);
+    thump.frequency.exponentialRampToValueAtTime(185.0, now + 0.095);
+
+    const tGain = ctx.createGain();
+    tGain.gain.setValueAtTime(0.0001, now);
+    tGain.gain.linearRampToValueAtTime(0.082, now + 0.005);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+
+    thump.connect(tGain);
+    tGain.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.128);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.6, now);
+      bp.frequency.setValueAtTime(1250, now);
+      bp.frequency.exponentialRampToValueAtTime(520, now + 0.08);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.065, now + 0.005);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.04, 0.09);
+      src.stop(now + 0.102);
+    }
+  }
+
+  /** Crisp hardwood mallet-lift warning double-tap right before a Night Watchman strikes its haste gong. */
+  playWatchmanWindup(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastWatchmanWindupAt >= 0 &&
+      now >= this.lastWatchmanWindupAt &&
+      now - this.lastWatchmanWindupAt < 0.26
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.14, false)) return;
+    this.lastWatchmanWindupAt = now;
+
+    const taps = [
+      { freq: 880.0, offset: 0 },
+      { freq: 739.99, offset: 0.048 },
+    ];
+    for (let i = 0; i < taps.length; i++) {
+      const t0 = now + taps[i].offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(taps[i].freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(taps[i].freq * 0.78, t0 + 0.042);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.048, t0 + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.052);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.062);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -6831,6 +6981,8 @@ export class SynthAudio {
     this.activeKiteTelegraphIds.clear();
     this.trackedTalismanDollIds.clear();
     this.activeTalismanDollIds.clear();
+    this.seenWatchmanWindupIds.clear();
+    this.activeWatchmanWindupIds.clear();
     this.firedWeapons.clear();
     this.lastSlashAt = -1;
     this.lastFreezeSnapAt = -1;
@@ -6840,6 +6992,8 @@ export class SynthAudio {
     this.lastGolemWindupAt = -1;
     this.lastKiteDrawAt = -1;
     this.lastTalismanSplitAt = -1;
+    this.lastUmbrellaBlockAt = -1;
+    this.lastWatchmanWindupAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
