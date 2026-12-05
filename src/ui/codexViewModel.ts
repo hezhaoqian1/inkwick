@@ -655,6 +655,11 @@ export function formatSectSignatureHands(sect: SectCatalogEntry): string {
   return names.join(' / ');
 }
 
+/** 统计包含该门派（含并蒂副门派与专属）的全部灯芯总数（单源驱动图鉴门派卡跳转计数） */
+export function getSectWickCount(sectId: SectType): number {
+  return WICKS.filter((w) => w.sect === sectId || w.secondarySect === sectId).length;
+}
+
 /** 3. 构建 5 大门派 2/3/5 共鸣与 4 枚蜡封图鉴 */
 export function buildSectAndSealCodex(): SectAndSealCodex {
   return {
@@ -915,6 +920,10 @@ export interface AchievementRewardBadge {
   readonly kind: 'walker' | 'weapon' | 'wick' | 'deck' | 'mastery';
   readonly label: string;
   readonly detailTitle?: string;
+  /** 可选图鉴内直达目标 ID（灯芯 ID 或兵刃 ID，供成就页一键跳转并高亮） */
+  readonly targetId?: string;
+  /** 可选灯芯图鉴筛选池（多并蒂解锁直达 `'dual'`，单灯芯直达 `'all'`） */
+  readonly targetPool?: WickCodexPoolFilter;
 }
 
 export interface AchievementCodexEntry {
@@ -985,6 +994,7 @@ function formatAchievementRewards(ach: AchievementDefinition): readonly Achievem
       badges.push({
         kind: 'weapon',
         label: `解锁兵刃 · ${spec?.name ?? weaponId}`,
+        targetId: weaponId,
       });
     }
   }
@@ -994,12 +1004,15 @@ function formatAchievementRewards(ach: AchievementDefinition): readonly Achievem
       badges.push({
         kind: 'wick',
         label: `解锁灯芯 · ${names[0]}`,
+        targetId: ach.reward.wicks[0],
+        targetPool: 'all',
       });
     } else {
       badges.push({
         kind: 'wick',
         label: `解锁 ${names.length} 枚并蒂灯芯`,
         detailTitle: names.join(' / '),
+        targetPool: 'dual',
       });
     }
   }
