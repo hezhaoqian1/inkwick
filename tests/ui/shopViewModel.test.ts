@@ -51,8 +51,11 @@ import {
   computeWickSellRefund,
   formatElementCountSummary,
   formatPlayerStatsView,
+  formatShopDeckFilterStatus,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
+  hasActiveShopDeckFilter,
+  matchesShopDeckCardFilter,
   previewItemPurchaseStats,
   previewShopEconomyDelta,
   previewWeaponPurchase,
@@ -8623,6 +8626,368 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         const rule = cssText.match(selRe)?.[0] ?? '';
         expect(rule.length).toBeGreaterThan(0);
         expect(rule).not.toMatch(/#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('夜市牌组多维速筛高亮（元素 / 蜡封 / 素纸 / 点数三维 AND 交集联动、悬停预览、一键清筛、零张自动撤锁与开包禁态）', () => {
+    // 1. 纯函数校验：空态 / 单点数兼容 / 多维交集 / 0 匹配诚实文案 / 零英文枚举
+    const emptyFilter = { element: null, seal: null, rank: null } as const;
+    expect(hasActiveShopDeckFilter(emptyFilter)).toBe(false);
+    expect(
+      formatShopDeckFilterStatus({
+        effective: emptyFilter,
+        pinned: emptyFilter,
+        hoveredDimension: null,
+        matchedCount: 0,
+        totalCards: 40,
+        rankSummaryHint: '最高叠点 8点×5',
+      }),
+    ).toBe('点数分布 · 最高叠点 8点×5');
+
+    const rankOnly = { element: null, seal: null, rank: 8 } as const;
+    expect(
+      formatShopDeckFilterStatus({
+        effective: rankOnly,
+        pinned: emptyFilter,
+        hoveredDimension: 'rank',
+        matchedCount: 4,
+        totalCards: 40,
+        rankSummaryHint: '',
+      }),
+    ).toBe('预览 8 点（点击锁定）');
+    expect(
+      formatShopDeckFilterStatus({
+        effective: rankOnly,
+        pinned: rankOnly,
+        hoveredDimension: null,
+        matchedCount: 4,
+        totalCards: 40,
+        rankSummaryHint: '',
+      }),
+    ).toBe('已聚焦 8 点（再点取消）');
+
+    const tripleFilter = { element: 'frost', seal: 'cinnabar', rank: 8 } as const;
+    expect(hasActiveShopDeckFilter(tripleFilter)).toBe(true);
+    expect(matchesShopDeckCardFilter({ element: 'frost', seal: 'cinnabar', rank: 8 }, tripleFilter)).toBe(
+      true,
+    );
+    expect(matchesShopDeckCardFilter({ element: 'frost', seal: 'gold_wax', rank: 8 }, tripleFilter)).toBe(
+      false,
+    );
+    expect(matchesShopDeckCardFilter({ element: 'ember', seal: 'cinnabar', rank: 8 }, tripleFilter)).toBe(
+      false,
+    );
+    const tripleStatus = formatShopDeckFilterStatus({
+      effective: tripleFilter,
+      pinned: tripleFilter,
+      hoveredDimension: null,
+      matchedCount: 1,
+      totalCards: 40,
+      rankSummaryHint: '',
+    });
+    expect(tripleStatus).toBe('聚焦 霜·朱砂·8点（1/40张）');
+    expect(tripleStatus).not.toMatch(/\b(frost|cinnabar|ember|none)\b/i);
+
+    const unsealedStatus = formatShopDeckFilterStatus({
+      effective: { element: 'thunder', seal: 'none', rank: null },
+      pinned: { element: 'thunder', seal: null, rank: null },
+      hoveredDimension: 'seal',
+      matchedCount: 9,
+      totalCards: 40,
+      rankSummaryHint: '',
+    });
+    expect(unsealedStatus).toBe('预览 雷·素纸（9/40张）');
+
+    // 2. ShopUI 真实 DOM 三维交互闭环
+    type Listener = (e?: unknown) => void;
+    class FilterEl {
+      tagName: string;
+      ownerDocument: FilterDoc;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: FilterEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: FilterDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: FilterEl): FilterEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: FilterEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: FilterEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({ target: this, stopPropagation: () => {} });
+        }
+      }
+      findAll(pred: (el: FilterEl) => boolean): FilterEl[] {
+        const out: FilterEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class FilterDoc {
+      defaultView = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+      };
+      head: FilterEl;
+      private byId = new Map<string, FilterEl>();
+      constructor() {
+        this.head = new FilterEl(this, 'head');
+      }
+      getElementById(id: string): FilterEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): FilterEl {
+        const el = new FilterEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const base = createInitialShopPlayer('frost_wanderer', 180);
+    // 构造精确可控蜡封：霜 8 朱砂×1、霜 6 朱砂×1、烬 8 朱砂×1、雷 5 琉璃×1，其余全为素纸
+    const customDeck: Card[] = base.deck.map((c) => {
+      if (c.element === 'frost' && c.rank === 8) return { ...c, seal: 'cinnabar' };
+      if (c.element === 'frost' && c.rank === 6) return { ...c, seal: 'cinnabar' };
+      if (c.element === 'ember' && c.rank === 8) return { ...c, seal: 'cinnabar' };
+      if (c.element === 'thunder' && c.rank === 5) return { ...c, seal: 'glaze' };
+      return { ...c, seal: 'none' };
+    });
+    const player: ShopPlayerSnapshot = { ...base, deck: customDeck };
+    const n4Shop = openNightShop(4, player, [], new SeededRng('multi-filter-n4'));
+
+    const doc = new FilterDoc();
+    const root = new FilterEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(n4Shop, player);
+
+      const elPills = root.findAll((e) => e.classList.contains('iw-deck-filter-pill') && e.classList.contains('is-element'));
+      const sealPills = root.findAll((e) => e.classList.contains('iw-deck-filter-pill') && e.classList.contains('is-seal'));
+      expect(elPills).toHaveLength(4);
+      expect(sealPills).toHaveLength(5);
+
+      const frostPill = elPills.find((p) => p.dataset.filterElement === 'frost')!;
+      const cinnabarPill = sealPills.find((p) => p.dataset.filterSeal === 'cinnabar')!;
+      const glazePill = sealPills.find((p) => p.dataset.filterSeal === 'glaze')!;
+      const goldPill = sealPills.find((p) => p.dataset.filterSeal === 'gold_wax')!;
+      const unsealedPill = sealPills.find((p) => p.dataset.filterSeal === 'none')!;
+      const rank8Pill = root.findAll((e) => e.classList.contains('iw-deck-rank-pill') && e.dataset.rank === '8')[0]!;
+      const clearBtn = root.findAll((e) => e.dataset.action === 'clear-deck-filters')[0]!;
+      const statusEl = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      const deckCards = root.findAll((e) => e.classList.contains('iw-deck-card'));
+
+      // 0 张的金蜡禁用并带 is-zero；初始未筛选时「× 清筛」隐藏
+      expect(goldPill.disabled).toBe(true);
+      expect(goldPill.classList.contains('is-zero')).toBe(true);
+      expect(unsealedPill.textContent).toBe('素36');
+      expect(clearBtn.style.display).toBe('none');
+
+      // 悬停霜系仅预览高亮 10 张霜牌，移出恢复
+      frostPill.emit('mouseenter');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(10);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(30);
+      expect(statusEl.textContent).toContain('预览 霜系（10/40张');
+      frostPill.emit('mouseleave');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+
+      // 三维 AND 交集：锁定 霜系 (10) -> 叠加 朱砂 (2) -> 叠加 8 点 (1)
+      frostPill.emit('click');
+      expect(frostPill.classList.contains('is-pinned')).toBe(true);
+      expect(frostPill.attrs.get('aria-pressed')).toBe('true');
+      expect(clearBtn.style.display).toBe('inline-flex');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(10);
+
+      cinnabarPill.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(2);
+      expect(statusEl.textContent).toBe('聚焦 霜·朱砂（2/40张）');
+
+      rank8Pill.emit('click');
+      const matchedTriple = deckCards.filter((c) => c.classList.contains('is-rank-match'));
+      expect(matchedTriple).toHaveLength(1);
+      expect(matchedTriple[0]!.dataset.element).toBe('frost');
+      expect(matchedTriple[0]!.dataset.seal).toBe('cinnabar');
+      expect(matchedTriple[0]!.dataset.rank).toBe('8');
+      expect(statusEl.textContent).toBe('聚焦 霜·朱砂·8点（1/40张）');
+
+      // 再点已锁定的 8 点胶囊单独取消该维度，保留 霜系 · 朱砂（toggle-unpin 回归）
+      rank8Pill.emit('click');
+      expect(rank8Pill.classList.contains('is-pinned')).toBe(false);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(2);
+      expect(statusEl.textContent).toBe('聚焦 霜·朱砂（2/40张）');
+
+      // 一键「× 清筛」恢复全牌组无高亮，并隐藏清筛按钮
+      clearBtn.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(0);
+      expect(clearBtn.style.display).toBe('none');
+      expect(frostPill.attrs.get('aria-pressed')).toBe('false');
+
+      // 非空双维交集为 0 张（烬 + 琉璃）时诚实展示 0/40张 计数而非静默失效
+      const emberPill = elPills.find((p) => p.dataset.filterElement === 'ember')!;
+      emberPill.emit('click');
+      glazePill.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(40);
+      expect(statusEl.textContent).toBe('聚焦 烬·琉璃（0/40张）');
+      clearBtn.emit('click');
+
+      // 锁定琉璃蜡(1张) 后若玩家焚化/移除该琉璃牌导致数量归 0，自动撤锁不卡死
+      glazePill.emit('click');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(1);
+      const noGlazePlayer: ShopPlayerSnapshot = {
+        ...player,
+        deck: player.deck.filter((c) => c.seal !== 'glaze'),
+      };
+      ui.update(n4Shop, noGlazePlayer);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-dimmed')),
+      ).toHaveLength(0);
+      expect(
+        root.findAll((e) => e.dataset.filterSeal === 'glaze')[0]!.disabled,
+      ).toBe(true);
+
+      // 锁定素纸后开启开包弹窗：禁用全部元素/蜡封/点数胶囊及清筛按钮并抑制高亮
+      root.findAll((e) => e.dataset.filterSeal === 'none')[0]!.emit('click');
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match'))
+          .length,
+      ).toBe(36);
+      ui.update(
+        {
+          ...n4Shop,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '霜墨符包',
+            packTag: '3选1',
+            remainingPicks: 1,
+            choices: [customDeck[0]!, customDeck[1]!, customDeck[2]!],
+          },
+        },
+        noGlazePlayer,
+      );
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-filter-pill')).every((p) => p.disabled),
+      ).toBe(true);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-rank-pill')).every((p) => p.disabled),
+      ).toBe(true);
+      expect(root.findAll((e) => e.dataset.action === 'clear-deck-filters')[0]!.disabled).toBe(true);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+      expect(root.findAll((e) => e.dataset.action === 'clear-deck-filters')[0]!.style.display).toBe(
+        'none',
+      );
+
+      // 同夜秘籍卷轴弹窗亦抑制高亮，关闭弹窗后自动恢复原素纸锁定
+      ui.update(
+        {
+          ...n4Shop,
+          pendingManualPack: {
+            slotIndex: 7,
+            packName: '秘籍卷轴',
+            packTag: '3选1',
+            remainingPicks: 1,
+            levelsPerPick: 1,
+            choices: ['pair', 'flush', 'straight'],
+          },
+        },
+        noGlazePlayer,
+      );
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+      ui.update(n4Shop, noGlazePlayer);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match')),
+      ).toHaveLength(36);
+
+      // 跨夜自动清零全部锁定筛选
+      ui.update(openNightShop(5, noGlazePlayer, [], new SeededRng('multi-filter-n5')), noGlazePlayer);
+      expect(
+        root.findAll((e) => e.classList.contains('iw-deck-card') && e.classList.contains('is-rank-match')),
+      ).toHaveLength(0);
+
+      // ART_UI_DIRECTION.md §7 校验：零 vw/vh、零红橙描边/外发光
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-deck-filter-pill\s*\{[^}]*\}/,
+        /\.iw-deck-filter-pill:hover:not\(:disabled\)\s*\{[^}]*\}/,
+        /\.iw-deck-filter-pill\.is-active,\s*\.iw-deck-filter-pill\.is-pinned\s*\{[^}]*\}/,
+        /\.iw-deck-filter-clear\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i);
         expect(rule).not.toMatch(/\d+(vw|vh)\b/);
       }
     } finally {

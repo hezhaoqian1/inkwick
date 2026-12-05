@@ -30,6 +30,9 @@ import {
 import type { ShopPlayerSnapshot, ShopState } from '../sim/shop/types';
 import { WickBarUI } from './WickBarUI';
 import {
+  SHOP_DECK_SEAL_FILTER_ORDER,
+  SHOP_DECK_SEAL_FULL_LABELS,
+  SHOP_DECK_SEAL_SHORT_LABELS,
   analyzeWickOrderOptimization,
   buildCardPackChoicesViewModel,
   buildDeckBuildGroupsView,
@@ -46,12 +49,14 @@ import {
   estimateBossEveReadiness,
   estimateWickOrderGain,
   formatBossEvePackImpactBadge,
-  formatElementCountSummary,
   formatPlayerStatsView,
+  formatShopDeckFilterStatus,
   formatShopLampTierPill,
   formatShopPhaseBadge,
   getDeckCardActionEligibility,
   getWickOrderMovedIndices,
+  hasActiveShopDeckFilter,
+  matchesShopDeckCardFilter,
   previewBossEveReadinessAction,
   previewItemPurchaseStats,
   previewShopEconomyDelta,
@@ -66,6 +71,9 @@ import {
   type DeckServiceInteractMode,
   type FirstShopGuidance,
   type FirstShopMechanicId,
+  type ShopDeckFilterDimension,
+  type ShopDeckFilterState,
+  type ShopDeckSealFilter,
   type ShopDeckSortMode,
   type ShopEconomyDeltaInput,
   type StatPreviewDelta,
@@ -210,10 +218,22 @@ export class ShopUI {
   private deckSortMode: ShopDeckSortMode = 'element';
   private hoveredRankFilter: number | null = null;
   private pinnedRankFilter: number | null = null;
+  private hoveredElementFilter: ElementType | null = null;
+  private pinnedElementFilter: ElementType | null = null;
+  private hoveredSealFilter: ShopDeckSealFilter | null = null;
+  private pinnedSealFilter: ShopDeckSealFilter | null = null;
   private deckRankSummaryHint = '';
   private deckRankStatusEl: HTMLSpanElement | null = null;
-  private deckCardEls: { readonly el: HTMLDivElement; readonly rank: number }[] = [];
+  private deckFilterClearBtnEl: HTMLButtonElement | null = null;
+  private deckCardEls: {
+    readonly el: HTMLDivElement;
+    readonly element: ElementType;
+    readonly seal: ShopDeckSealFilter;
+    readonly rank: number;
+  }[] = [];
   private deckRankPillEls = new Map<number, HTMLButtonElement>();
+  private deckElementPillEls = new Map<ElementType, HTMLButtonElement>();
+  private deckSealPillEls = new Map<ShopDeckSealFilter, HTMLButtonElement>();
   private selectedSeal: ActiveWaxSeal = 'gold_wax';
   private selectedDyeElement: ElementType = 'ember';
   private userPickedDyeElement = false;
@@ -367,6 +387,8 @@ export class ShopUI {
     this.hoveredEconomyDelta = null;
     this.hoveredBossReadinessAction = null;
     this.hoveredRankFilter = null;
+    this.hoveredElementFilter = null;
+    this.hoveredSealFilter = null;
 
     if (prevNight !== null && prevNight !== state.night) {
       this.recentlyUpgradedManuals.clear();
@@ -389,6 +411,8 @@ export class ShopUI {
       this.hoveredSellWeaponSlotIndex = null;
       this.deckMode = 'browse';
       this.pinnedRankFilter = null;
+      this.pinnedElementFilter = null;
+      this.pinnedSealFilter = null;
       this.userPickedDyeElement = false;
       if (state.night === 1) {
         this.firstShopGuideDismissed = false;
@@ -671,7 +695,6 @@ export class ShopUI {
     }
     this.syncWeaponHoverPreview();
     this.syncEconomyHoverPreview();
-    this.syncDeckRankHighlight();
     if (this.activeFirstShopGuide === null || hasPendingPack) {
       this.hoveredGuideMechanic = null;
     }
@@ -929,32 +952,78 @@ export class ShopUI {
 
   private syncDeckRankHighlight(): void {
     const canInteract = !this.lastState || canLeaveShop(this.lastState);
-    const activeRank = canInteract ? (this.hoveredRankFilter ?? this.pinnedRankFilter) : null;
+    const pinned: ShopDeckFilterState = canInteract
+      ? {
+          element: this.pinnedElementFilter,
+          seal: this.pinnedSealFilter,
+          rank: this.pinnedRankFilter,
+        }
+      : { element: null, seal: null, rank: null };
+    const effective: ShopDeckFilterState = canInteract
+      ? {
+          element: this.hoveredElementFilter ?? this.pinnedElementFilter,
+          seal: this.hoveredSealFilter ?? this.pinnedSealFilter,
+          rank: this.hoveredRankFilter ?? this.pinnedRankFilter,
+        }
+      : { element: null, seal: null, rank: null };
+    const hoveredDimension: ShopDeckFilterDimension | null = !canInteract
+      ? null
+      : this.hoveredElementFilter !== null
+        ? 'element'
+        : this.hoveredSealFilter !== null
+          ? 'seal'
+          : this.hoveredRankFilter !== null
+            ? 'rank'
+            : null;
+
+    const filterActive = hasActiveShopDeckFilter(effective);
+    const hasPinned = hasActiveShopDeckFilter(pinned);
+
+    let matchedCount = 0;
+    for (let i = 0; i < this.deckCardEls.length; i++) {
+      const entry = this.deckCardEls[i]!;
+      const matched = filterActive && matchesShopDeckCardFilter(entry, effective);
+      if (matched) matchedCount += 1;
+      entry.el.classList.toggle('is-rank-match', matched);
+      entry.el.classList.toggle('is-rank-dimmed', filterActive && !matched);
+    }
 
     if (this.deckRankStatusEl) {
-      if (canInteract && this.hoveredRankFilter !== null) {
-        this.deckRankStatusEl.textContent =
-          this.pinnedRankFilter === this.hoveredRankFilter
-            ? `已聚焦 ${this.hoveredRankFilter} 点（再点取消）`
-            : `预览 ${this.hoveredRankFilter} 点（点击锁定）`;
-      } else if (canInteract && this.pinnedRankFilter !== null) {
-        this.deckRankStatusEl.textContent = `已聚焦 ${this.pinnedRankFilter} 点（再点取消）`;
-      } else {
-        this.deckRankStatusEl.textContent = this.deckRankSummaryHint
-          ? `点数分布 · ${this.deckRankSummaryHint}`
-          : '点数分布';
-      }
+      const statusText = formatShopDeckFilterStatus({
+        effective,
+        pinned,
+        hoveredDimension,
+        matchedCount,
+        totalCards: this.deckCardEls.length,
+        rankSummaryHint: this.deckRankSummaryHint,
+      });
+      this.deckRankStatusEl.textContent = statusText;
+      this.deckRankStatusEl.title = statusText;
+    }
+
+    if (this.deckFilterClearBtnEl) {
+      this.deckFilterClearBtnEl.style.display = hasPinned && canInteract ? 'inline-flex' : 'none';
     }
 
     for (const [rank, pill] of this.deckRankPillEls.entries()) {
-      pill.classList.toggle('is-active', activeRank === rank);
-      pill.classList.toggle('is-pinned', canInteract && this.pinnedRankFilter === rank);
+      const isPinned = canInteract && this.pinnedRankFilter === rank;
+      pill.classList.toggle('is-active', effective.rank === rank);
+      pill.classList.toggle('is-pinned', isPinned);
+      pill.setAttribute?.('aria-pressed', String(isPinned));
     }
 
-    for (let i = 0; i < this.deckCardEls.length; i++) {
-      const entry = this.deckCardEls[i]!;
-      entry.el.classList.toggle('is-rank-match', activeRank !== null && entry.rank === activeRank);
-      entry.el.classList.toggle('is-rank-dimmed', activeRank !== null && entry.rank !== activeRank);
+    for (const [elId, pill] of this.deckElementPillEls.entries()) {
+      const isPinned = canInteract && this.pinnedElementFilter === elId;
+      pill.classList.toggle('is-active', effective.element === elId);
+      pill.classList.toggle('is-pinned', isPinned);
+      pill.setAttribute?.('aria-pressed', String(isPinned));
+    }
+
+    for (const [sealId, pill] of this.deckSealPillEls.entries()) {
+      const isPinned = canInteract && this.pinnedSealFilter === sealId;
+      pill.classList.toggle('is-active', effective.seal === sealId);
+      pill.classList.toggle('is-pinned', isPinned);
+      pill.setAttribute?.('aria-pressed', String(isPinned));
     }
   }
 
@@ -1865,6 +1934,8 @@ export class ShopUI {
     if (!this.deckColBodyEl) return;
     const prevScroll = this.deckColBodyEl.scrollTop ?? 0;
     this.hoveredRankFilter = null;
+    this.hoveredElementFilter = null;
+    this.hoveredSealFilter = null;
     if (this.hoveredEconomyDelta !== null) {
       this.setEconomyHoverPreview(null);
     }
@@ -1877,10 +1948,28 @@ export class ShopUI {
     if (this.pinnedRankFilter !== null && (vm.rankCounts[this.pinnedRankFilter] ?? 0) <= 0) {
       this.pinnedRankFilter = null;
     }
+    if (
+      this.pinnedElementFilter !== null &&
+      (vm.elementCounts[this.pinnedElementFilter] ?? 0) <= 0
+    ) {
+      this.pinnedElementFilter = null;
+    }
+    if (this.pinnedSealFilter !== null) {
+      const pinnedSealCount =
+        this.pinnedSealFilter === 'none'
+          ? vm.unsealedCount
+          : (vm.sealCounts[this.pinnedSealFilter] ?? 0);
+      if (pinnedSealCount <= 0) {
+        this.pinnedSealFilter = null;
+      }
+    }
 
     this.deckColBodyEl.replaceChildren();
     this.deckCardEls = [];
     this.deckRankPillEls.clear();
+    this.deckElementPillEls.clear();
+    this.deckSealPillEls.clear();
+    this.deckFilterClearBtnEl = null;
 
     const services = createEl(doc, 'div', 'iw-deck-services');
     const isFirstShopDeferred =
@@ -2174,16 +2263,133 @@ export class ShopUI {
       createEl(doc, 'strong', undefined, `${vm.totalCards}/${vm.maxDeckSize}`),
       createEl(doc, 'span', undefined, ' 张'),
     );
-    statsStrip.append(
-      totalSpan,
-      createEl(doc, 'span', undefined, formatElementCountSummary(vm.elementCounts)),
-      createEl(
+
+    const elementFilterGroup = createEl(doc, 'div', 'iw-deck-filter-group');
+    for (const elId of ELEMENTS) {
+      const count = vm.elementCounts[elId] ?? 0;
+      const elMeta = ELEMENT_META[elId];
+      const pillBtn = createEl(
         doc,
-        'span',
-        undefined,
-        `金${vm.sealCounts.gold_wax} 朱${vm.sealCounts.cinnabar} 琉${vm.sealCounts.glaze} 墨${vm.sealCounts.ink_seal}`,
-      ),
-    );
+        'button',
+        `iw-deck-filter-pill is-element${count === 0 ? ' is-zero' : ''}`,
+      );
+      pillBtn.type = 'button';
+      pillBtn.dataset.filterElement = elId;
+      pillBtn.disabled = count === 0 || hasPending;
+      pillBtn.title =
+        count > 0
+          ? `${elMeta.name}系（${count} 张）· 悬停预览，点击锁定筛选（可与蜡封/点数叠加）`
+          : `${elMeta.name}系（当前 0 张）`;
+      pillBtn.append(
+        createIconSpan(doc, renderElementSvg(elId, 10)),
+        createEl(doc, 'span', undefined, `${elMeta.name}${count}`),
+      );
+      if (count > 0 && !hasPending) {
+        pillBtn.addEventListener('mouseenter', () => {
+          this.hoveredElementFilter = elId;
+          this.hoveredSealFilter = null;
+          this.hoveredRankFilter = null;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('mouseleave', () => {
+          if (this.hoveredElementFilter === elId) {
+            this.hoveredElementFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('focusin', () => {
+          this.hoveredElementFilter = elId;
+          this.hoveredSealFilter = null;
+          this.hoveredRankFilter = null;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('focusout', () => {
+          if (this.hoveredElementFilter === elId) {
+            this.hoveredElementFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('click', () => {
+          this.pinnedElementFilter = this.pinnedElementFilter === elId ? null : elId;
+          this.hoveredElementFilter = null;
+          this.syncDeckRankHighlight();
+        });
+      }
+      this.deckElementPillEls.set(elId, pillBtn);
+      elementFilterGroup.appendChild(pillBtn);
+    }
+
+    const sealFilterGroup = createEl(doc, 'div', 'iw-deck-filter-group');
+    for (const sealId of SHOP_DECK_SEAL_FILTER_ORDER) {
+      const count = sealId === 'none' ? vm.unsealedCount : (vm.sealCounts[sealId] ?? 0);
+      const shortLabel = SHOP_DECK_SEAL_SHORT_LABELS[sealId];
+      const fullLabel = SHOP_DECK_SEAL_FULL_LABELS[sealId];
+      const pillBtn = createEl(
+        doc,
+        'button',
+        `iw-deck-filter-pill is-seal${count === 0 ? ' is-zero' : ''}`,
+        `${shortLabel}${count}`,
+      );
+      pillBtn.type = 'button';
+      pillBtn.dataset.filterSeal = sealId;
+      pillBtn.disabled = count === 0 || hasPending;
+      pillBtn.title =
+        count > 0
+          ? `${fullLabel}（${count} 张）${sealId !== 'none' ? ` · ${WAX_SEALS[sealId].shortEffect}` : ' · 尚未封蜡的符牌'}｜悬停预览，点击锁定筛选`
+          : `${fullLabel}（当前 0 张）`;
+      if (count > 0 && !hasPending) {
+        pillBtn.addEventListener('mouseenter', () => {
+          this.hoveredSealFilter = sealId;
+          this.hoveredElementFilter = null;
+          this.hoveredRankFilter = null;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('mouseleave', () => {
+          if (this.hoveredSealFilter === sealId) {
+            this.hoveredSealFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('focusin', () => {
+          this.hoveredSealFilter = sealId;
+          this.hoveredElementFilter = null;
+          this.hoveredRankFilter = null;
+          this.syncDeckRankHighlight();
+        });
+        pillBtn.addEventListener('focusout', () => {
+          if (this.hoveredSealFilter === sealId) {
+            this.hoveredSealFilter = null;
+            this.syncDeckRankHighlight();
+          }
+        });
+        pillBtn.addEventListener('click', () => {
+          this.pinnedSealFilter = this.pinnedSealFilter === sealId ? null : sealId;
+          this.hoveredSealFilter = null;
+          this.syncDeckRankHighlight();
+        });
+      }
+      this.deckSealPillEls.set(sealId, pillBtn);
+      sealFilterGroup.appendChild(pillBtn);
+    }
+
+    const clearFilterBtn = createEl(doc, 'button', 'iw-deck-filter-clear', '× 清筛');
+    clearFilterBtn.type = 'button';
+    clearFilterBtn.disabled = hasPending;
+    clearFilterBtn.dataset.action = 'clear-deck-filters';
+    clearFilterBtn.title = '一键清除全部已锁定的元素 / 蜡封 / 点数筛选';
+    clearFilterBtn.addEventListener('click', () => {
+      if (hasPending) return;
+      this.pinnedElementFilter = null;
+      this.pinnedSealFilter = null;
+      this.pinnedRankFilter = null;
+      this.hoveredElementFilter = null;
+      this.hoveredSealFilter = null;
+      this.hoveredRankFilter = null;
+      this.syncDeckRankHighlight();
+    });
+    this.deckFilterClearBtnEl = clearFilterBtn;
+
+    statsStrip.append(totalSpan, elementFilterGroup, sealFilterGroup, clearFilterBtn);
 
     const rankDist = buildDeckRankDistributionView(player.deck, player.wicks, WICKS_BY_ID);
     this.deckRankSummaryHint = rankDist.summaryHint;
@@ -2268,6 +2474,8 @@ export class ShopUI {
         const rankNum = entry.rank;
         pillBtn.addEventListener('mouseenter', () => {
           this.hoveredRankFilter = rankNum;
+          this.hoveredElementFilter = null;
+          this.hoveredSealFilter = null;
           this.syncDeckRankHighlight();
         });
         pillBtn.addEventListener('mouseleave', () => {
@@ -2278,6 +2486,8 @@ export class ShopUI {
         });
         pillBtn.addEventListener('focusin', () => {
           this.hoveredRankFilter = rankNum;
+          this.hoveredElementFilter = null;
+          this.hoveredSealFilter = null;
           this.syncDeckRankHighlight();
         });
         pillBtn.addEventListener('focusout', () => {
@@ -2344,6 +2554,8 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cls);
       cell.dataset.cardId = card.id;
+      cell.dataset.element = card.element;
+      cell.dataset.seal = card.seal;
       cell.dataset.rank = String(card.rank);
       if (buildMeta) {
         cell.dataset.buildTier = buildMeta.tier;
@@ -2426,7 +2638,12 @@ export class ShopUI {
         });
       }
 
-      this.deckCardEls.push({ el: cell, rank: card.rank });
+      this.deckCardEls.push({
+        el: cell,
+        element: card.element,
+        seal: card.seal,
+        rank: card.rank,
+      });
       return cell;
     };
 
@@ -3420,10 +3637,17 @@ export class ShopUI {
     this.deckSortMode = 'element';
     this.hoveredRankFilter = null;
     this.pinnedRankFilter = null;
+    this.hoveredElementFilter = null;
+    this.pinnedElementFilter = null;
+    this.hoveredSealFilter = null;
+    this.pinnedSealFilter = null;
     this.deckRankSummaryHint = '';
     this.deckRankStatusEl = null;
+    this.deckFilterClearBtnEl = null;
     this.deckCardEls = [];
     this.deckRankPillEls.clear();
+    this.deckElementPillEls.clear();
+    this.deckSealPillEls.clear();
     this.userPickedDyeElement = false;
   }
 }

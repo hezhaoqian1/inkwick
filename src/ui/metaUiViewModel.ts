@@ -185,15 +185,52 @@ export interface ArenaMapSelectOptionViewModel {
   readonly isSelected: boolean;
 }
 
-const ARENA_MAP_SHORT_CUES: Readonly<Record<ArenaMapId, string>> = {
+const DEFAULT_ARENA_MAP_ACCENT_COLOR = '#52C4A8';
+
+const ARENA_MAP_SHORT_CUES: Readonly<Partial<Record<ArenaMapId, string>>> = {
   courtyard: '开阔方庭 · 无遮拦',
   winding_pavilion: '四灯柱挡弹 · 曲水石桥',
 };
 
-const ARENA_MAP_ACCENT_COLORS: Readonly<Record<ArenaMapId, string>> = {
+const ARENA_MAP_ACCENT_COLORS: Readonly<Partial<Record<ArenaMapId, string>>> = {
   courtyard: UI_THEME.lanternWarm,
   winding_pavilion: '#52C4A8',
 };
+
+/**
+ * 获取斗场地图精简特征标语（前向兼容未来新图）：
+ * 优先查 ARENA_MAP_SHORT_CUES，缺失时自动读取 ARENA_MAPS[mapId] 的前 2 个 tagsZh 或 subtitleZh，
+ * 绝不返回 undefined 或英文枚举。
+ */
+export function getArenaMapShortCue(mapId: ArenaMapId): string {
+  const explicit = Object.prototype.hasOwnProperty.call(ARENA_MAP_SHORT_CUES, mapId)
+    ? ARENA_MAP_SHORT_CUES[mapId]
+    : undefined;
+  if (explicit) return explicit;
+  const meta = Object.prototype.hasOwnProperty.call(ARENA_MAPS, mapId)
+    ? ARENA_MAPS[mapId]
+    : undefined;
+  if (meta) {
+    const trimmedTags = meta.tagsZh.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+    const featureTags = trimmedTags.filter((tag) => !tag.includes('×'));
+    const tagCue = (featureTags.length > 0 ? featureTags : trimmedTags).slice(0, 2).join(' · ');
+    if (tagCue.length > 0) return tagCue;
+    const sub = meta.subtitleZh.trim();
+    if (sub.length > 0) return sub;
+  }
+  return '特色夜域斗场';
+}
+
+/**
+ * 获取斗场地图强调色（前向兼容未来新图）：
+ * 优先查 ARENA_MAP_ACCENT_COLORS，缺失时兜底 §7 安全色松玉青 `#52C4A8`（非红橙）。
+ */
+export function getArenaMapAccentColor(mapId: ArenaMapId): string {
+  const explicit = Object.prototype.hasOwnProperty.call(ARENA_MAP_ACCENT_COLORS, mapId)
+    ? ARENA_MAP_ACCENT_COLORS[mapId]
+    : undefined;
+  return explicit ?? DEFAULT_ARENA_MAP_ACCENT_COLOR;
+}
 
 export type RunUnlockKind = 'achievement' | 'walker' | 'wick' | 'weapon' | 'deck';
 
@@ -455,9 +492,12 @@ export function formatArenaMapName(mapId?: ArenaMapId): string {
   return ARENA_MAPS[normalizeArenaMapId(mapId)].nameZh;
 }
 
-/** 构造斗场地图悬浮规则详述（自动读取 ARENA_MAPS 尺寸、石柱数与曲水缓速倍率） */
+/** 构造斗场地图悬浮规则详述（自动读取 ARENA_MAPS 尺寸、掩体、地形区与标签，前向兼容未来新图） */
 export function getArenaMapTooltip(mapId?: ArenaMapId): string {
-  const id = normalizeArenaMapId(mapId);
+  const id =
+    mapId !== undefined && Object.prototype.hasOwnProperty.call(ARENA_MAPS, mapId)
+      ? mapId
+      : normalizeArenaMapId(mapId);
   const meta = ARENA_MAPS[id];
   const dims = `${meta.config.width}×${meta.config.height}`;
   const lines = [`【${meta.nameZh} · ${dims}】`, meta.subtitleZh];
@@ -467,13 +507,49 @@ export function getArenaMapTooltip(mapId?: ArenaMapId): string {
     lines.push(
       `细则：${pillarCount} 座雕石灯柱可顺滑绕行并截停敌方弹幕（我方弹幕与法术无阻）；南北曲水浅滩涉水移速 ${shallowPct}%（冲刺、中央石桥、浮空敌与首领不受限）`,
     );
-  } else {
+  } else if (id === 'courtyard') {
     lines.push(`特点：${meta.tagsZh.join(' / ')}`);
+  } else {
+    const obstacles = meta.config.obstacles ?? [];
+    const terrainZones = meta.config.terrainZones ?? [];
+    const detailParts: string[] = [];
+    if (obstacles.length > 0) {
+      const blockingCount = obstacles.filter((o) => o.blocksEnemyProjectiles).length;
+      detailParts.push(
+        blockingCount > 0
+          ? `${obstacles.length} 处场内掩体可顺滑绕行并截停敌方弹幕（我方弹幕与法术无阻）`
+          : `${obstacles.length} 处场内地形阻隔需顺滑绕行`,
+      );
+    }
+    if (terrainZones.length > 0) {
+      const finiteMults = terrainZones
+        .map((z) => z.speedMult)
+        .filter((m) => Number.isFinite(m));
+      const minSpeedMult = finiteMults.length > 0 ? Math.min(...finiteMults) : 1;
+      const maxSpeedMult = finiteMults.length > 0 ? Math.max(...finiteMults) : 1;
+      if (minSpeedMult < 1 && maxSpeedMult <= 1) {
+        detailParts.push(
+          `${terrainZones.length} 处地形缓行区（地面移速 ${Math.round(minSpeedMult * 100)}%，冲刺、浮空敌与首领不受限）`,
+        );
+      } else if (maxSpeedMult > 1 && minSpeedMult >= 1) {
+        detailParts.push(
+          `${terrainZones.length} 处地形增速区（地面移速 ${Math.round(maxSpeedMult * 100)}%）`,
+        );
+      } else {
+        detailParts.push(`${terrainZones.length} 处特殊地形区域`);
+      }
+    }
+    if (detailParts.length > 0) {
+      lines.push(`细则：${detailParts.join('；')}`);
+    }
+    if (meta.tagsZh.length > 0) {
+      lines.push(`特点：${meta.tagsZh.join(' / ')}`);
+    }
   }
   return lines.join('\n');
 }
 
-/** 构建选人界面的双斗场地图切换选项视图模型（单一真相源 ALL_ARENA_MAP_IDS / ARENA_MAPS） */
+/** 构建选人界面的斗场地图切换选项视图模型（单一真相源 ALL_ARENA_MAP_IDS / ARENA_MAPS，前向兼容未来新图） */
 export function buildArenaMapSelectOptions(
   selectedMapId?: ArenaMapId,
 ): readonly ArenaMapSelectOptionViewModel[] {
@@ -483,11 +559,11 @@ export function buildArenaMapSelectOptions(
     return {
       id,
       name: meta.nameZh,
-      shortCue: ARENA_MAP_SHORT_CUES[id],
+      shortCue: getArenaMapShortCue(id),
       subtitle: meta.subtitleZh,
       dimensionsLabel: `${meta.config.width}×${meta.config.height}`,
       tags: meta.tagsZh,
-      accentColor: ARENA_MAP_ACCENT_COLORS[id],
+      accentColor: getArenaMapAccentColor(id),
       tooltipText: getArenaMapTooltip(id),
       isSelected: id === effectiveMapId,
     };

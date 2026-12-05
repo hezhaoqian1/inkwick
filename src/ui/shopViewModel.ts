@@ -7470,3 +7470,117 @@ export function estimateWickOrderGain(
     tooltipText: '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
   };
 }
+
+export type ShopDeckSealFilter = ActiveWaxSeal | 'none';
+
+export type ShopDeckFilterDimension = 'element' | 'seal' | 'rank';
+
+export interface ShopDeckFilterState {
+  readonly element: ElementType | null;
+  readonly seal: ShopDeckSealFilter | null;
+  readonly rank: number | null;
+}
+
+export const SHOP_DECK_SEAL_FILTER_ORDER: readonly ShopDeckSealFilter[] = [
+  'gold_wax',
+  'cinnabar',
+  'glaze',
+  'ink_seal',
+  'none',
+];
+
+export const SHOP_DECK_SEAL_SHORT_LABELS: Readonly<Record<ShopDeckSealFilter, string>> = {
+  gold_wax: '金',
+  cinnabar: '朱',
+  glaze: '琉',
+  ink_seal: '墨',
+  none: '素',
+};
+
+export const SHOP_DECK_SEAL_FULL_LABELS: Readonly<Record<ShopDeckSealFilter, string>> = {
+  gold_wax: WAX_SEALS.gold_wax.name,
+  cinnabar: WAX_SEALS.cinnabar.name,
+  glaze: WAX_SEALS.glaze.name,
+  ink_seal: WAX_SEALS.ink_seal.name,
+  none: '素纸',
+};
+
+/** 判断夜市牌组多维速筛（元素 / 蜡封 / 点数）是否至少开启了一项 */
+export function hasActiveShopDeckFilter(filter: ShopDeckFilterState): boolean {
+  return filter.element !== null || filter.seal !== null || filter.rank !== null;
+}
+
+/** 校验单张符牌是否满足当前夜市牌组多维速筛条件（非空维度按 AND 交集判定） */
+export function matchesShopDeckCardFilter(
+  card: Pick<Card, 'element' | 'seal' | 'rank'>,
+  filter: ShopDeckFilterState,
+): boolean {
+  if (filter.element !== null && card.element !== filter.element) {
+    return false;
+  }
+  if (filter.seal !== null && card.seal !== filter.seal) {
+    return false;
+  }
+  if (filter.rank !== null && card.rank !== filter.rank) {
+    return false;
+  }
+  return true;
+}
+
+/** 格式化夜市牌组多维速筛状态文案（纯中文零英文枚举；单点数筛选严格兼容既有文案口径） */
+export function formatShopDeckFilterStatus(options: {
+  readonly effective: ShopDeckFilterState;
+  readonly pinned: ShopDeckFilterState;
+  readonly hoveredDimension: ShopDeckFilterDimension | null;
+  readonly matchedCount: number;
+  readonly totalCards: number;
+  readonly rankSummaryHint: string;
+}): string {
+  const { effective, pinned, hoveredDimension, matchedCount, totalCards, rankSummaryHint } = options;
+  if (!hasActiveShopDeckFilter(effective)) {
+    return rankSummaryHint ? `点数分布 · ${rankSummaryHint}` : '点数分布';
+  }
+
+  const isRankOnly =
+    effective.element === null && effective.seal === null && effective.rank !== null;
+  const isHoveringPinnedSame =
+    (hoveredDimension === 'element' &&
+      effective.element !== null &&
+      pinned.element === effective.element) ||
+    (hoveredDimension === 'seal' && effective.seal !== null && pinned.seal === effective.seal) ||
+    (hoveredDimension === 'rank' && effective.rank !== null && pinned.rank === effective.rank);
+
+  if (isRankOnly) {
+    const r = effective.rank!;
+    if (hoveredDimension === 'rank' && !isHoveringPinnedSame) {
+      return `预览 ${r} 点（点击锁定）`;
+    }
+    return `已聚焦 ${r} 点（再点取消）`;
+  }
+
+  const parts: string[] = [];
+  if (effective.element !== null) {
+    parts.push(
+      effective.seal !== null || effective.rank !== null
+        ? ELEMENT_META[effective.element].name
+        : `${ELEMENT_META[effective.element].name}系`,
+    );
+  }
+  if (effective.seal !== null) {
+    parts.push(SHOP_DECK_SEAL_FULL_LABELS[effective.seal]);
+  }
+  if (effective.rank !== null) {
+    parts.push(`${effective.rank}点`);
+  }
+  const isMultiDim = parts.length >= 2;
+  const label = parts.join('·');
+  const countText = `${Math.max(0, matchedCount)}/${Math.max(0, totalCards)}张`;
+
+  if (hoveredDimension !== null && !isHoveringPinnedSame) {
+    return isMultiDim ? `预览 ${label}（${countText}）` : `预览 ${label}（${countText} · 点锁）`;
+  }
+  if (hoveredDimension !== null && isHoveringPinnedSame) {
+    return `聚焦 ${label}（${countText} · 再点取消）`;
+  }
+  return isMultiDim ? `聚焦 ${label}（${countText}）` : `已聚焦 ${label}（${countText}）`;
+}

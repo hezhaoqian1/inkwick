@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SECTS, WICKS_BY_ID } from '../../src/data';
 import { NIGHT1_TUTORIAL_OPENING_CARD_IDS, createInitialDeck } from '../../src/sim/cards';
-import type { Card, ScoreBreakdown, WickState } from '../../src/sim/contracts';
+import { DEFAULT_FORMATION_CONFIG } from '../../src/sim/combat/formation';
+import type { Card, ScoreBreakdown, WalkerId, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
@@ -14,6 +15,7 @@ import {
   computeBuildNearReadyCue,
   computeBuildReadyHandCue,
   computeFloatingScoreTier,
+  computeHandFormationPreview,
   computeHandPreview,
   computeNight1TutorialGuidance,
   computeScoreAnimationPlan,
@@ -7462,6 +7464,347 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     } finally {
       wickBar.destroy();
       scoreUI.destroy();
+    }
+  });
+
+  it('阵图师实时引阵回响预估 + 散牌保桩 vs 成牌引阵决策胶囊（单源对齐 formation.ts + HandUI 60Hz 刷新 + §7 CSS）', () => {
+    const handWithPairAndStraight: Card[] = [
+      { id: 'fm_e6', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'fm_f6', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'fm_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'fm_s3', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'fm_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'fm_f5', element: 'frost', rank: 5, seal: 'none' },
+    ];
+
+    // 1. 严格零漂移：其他 6 名行者即便带 3 桩也恒返回 null；阵图师 0 / 负 / NaN 桩也恒返回 null
+    const nonFormationWalkers: readonly WalkerId[] = [
+      'lantern_bearer',
+      'book_burner',
+      'frost_wanderer',
+      'thunder_disciple',
+      'faceless_actor',
+      'gambler',
+    ];
+    for (const wid of nonFormationWalkers) {
+      expect(
+        computeHandFormationPreview({
+          walkerId: wid,
+          handType: 'pair',
+          activeFormationNodes: 3,
+          finalScore: 500,
+        }),
+      ).toBeNull();
+      const nonFmPreview = computeHandPreview(handWithPairAndStraight, [0, 1], {
+        walkerId: wid,
+        activeFormationNodes: 3,
+      })!;
+      expect(nonFmPreview.formationPreview).toBeNull();
+    }
+    for (const zeroNodes of [undefined, 0, -1, Number.NaN]) {
+      expect(
+        computeHandFormationPreview({
+          walkerId: 'formation_master',
+          handType: 'pair',
+          activeFormationNodes: zeroNodes,
+          finalScore: 500,
+        }),
+      ).toBeNull();
+    }
+    expect(
+      computeHandPreview(handWithPairAndStraight, [0, 1], {
+        walkerId: 'formation_master',
+        activeFormationNodes: 0,
+      })!.formationPreview,
+    ).toBeNull();
+
+    // 2. 阵图师 1 / 2 / 3 桩 + 成牌（对子与顺子）：100% 单源对齐 DEFAULT_FORMATION_CONFIG (0.28 / 0.45 / 0.72)
+    const expectedMults: readonly [number, number, string][] = [
+      [1, DEFAULT_FORMATION_CONFIG.detonateDamageMult1, '✦ 引阵·1桩 +28%'],
+      [2, DEFAULT_FORMATION_CONFIG.detonateDamageMult2, '✦ 引阵·2桩 +45%'],
+      [3, DEFAULT_FORMATION_CONFIG.detonateDamageMult3, '✦ 引阵·三才 +72%'],
+    ];
+    for (const [nodes, expectedMult, expectedBadge] of expectedMults) {
+      const pairPrev = computeHandPreview(handWithPairAndStraight, [0, 1], {
+        walkerId: 'formation_master',
+        activeFormationNodes: nodes,
+      })!;
+      const fp = pairPrev.formationPreview!;
+      expect(fp).not.toBeNull();
+      expect(fp.willDetonate).toBe(true);
+      expect(fp.activeNodes).toBe(nodes);
+      expect(fp.detonateMult).toBe(expectedMult);
+      expect(fp.baseDetonateMult).toBe(expectedMult);
+      expect(fp.bonusDetonateMult).toBe(0);
+      expect(fp.retainNodes).toBe(0);
+      expect(fp.echoScoreBonus).toBe(Math.round(pairPrev.estimatedScore * expectedMult));
+      expect(fp.equivalentTotalScore).toBe(pairPrev.estimatedScore + fp.echoScoreBonus);
+      expect(fp.badgeText).toBe(expectedBadge);
+      expect(fp.tooltipText).toContain(`+${Math.round(expectedMult * 100)}%`);
+      expect(fp.tooltipText).toContain(fp.equivalentTotalScore.toLocaleString('en-US'));
+      expect(fp.badgeText).not.toMatch(/[a-zA-Z_]/);
+      expect(fp.tooltipText).not.toMatch(/[a-zA-Z_]/);
+    }
+
+    // 超上限桩数夹取至 maxNodes (3)，且顺子同样引爆
+    const straightPrev = computeHandPreview(handWithPairAndStraight, [2, 3, 4, 5, 0], {
+      walkerId: 'formation_master',
+      activeFormationNodes: 9,
+    })!;
+    expect(straightPrev.handType).toBe('straight');
+    expect(straightPrev.formationPreview!.activeNodes).toBe(DEFAULT_FORMATION_CONFIG.maxNodes);
+    expect(straightPrev.formationPreview!.willDetonate).toBe(true);
+    expect(straightPrev.formationPreview!.detonateMult).toBe(
+      DEFAULT_FORMATION_CONFIG.detonateDamageMult3,
+    );
+
+    // 3. 阵图师专属灯芯联动：「三才阵芯」(+18% -> +90%) 与「八卦走马灯」(3 桩留 1 桩)
+    const fullComboPrev = computeHandPreview(handWithPairAndStraight, [0, 1], {
+      walkerId: 'formation_master',
+      activeFormationNodes: 3,
+      enemiesInsideFormation: 4,
+      wicks: [
+        { id: 'wick_trigram_core', sect: 'misc', stacks: 0 },
+        { id: 'wick_bagua_lantern', sect: 'misc', stacks: 2 },
+      ],
+    })!;
+    const comboFp = fullComboPrev.formationPreview!;
+    expect(comboFp.willDetonate).toBe(true);
+    expect(comboFp.baseDetonateMult).toBe(0.72);
+    expect(comboFp.bonusDetonateMult).toBe(0.18);
+    expect(comboFp.detonateMult).toBe(0.9);
+    expect(comboFp.retainNodes).toBe(1);
+    expect(comboFp.echoScoreBonus).toBe(Math.round(fullComboPrev.estimatedScore * 0.9));
+    expect(comboFp.equivalentTotalScore).toBe(fullComboPrev.estimatedScore + comboFp.echoScoreBonus);
+    expect(comboFp.badgeText).toBe('✦ 引阵·三才 +90%（留1桩）');
+    expect(comboFp.tooltipText).toContain('含阵芯 +18%');
+    expect(comboFp.tooltipText).toContain('保留最新 1 桩快速续阵');
+    expect(comboFp.badgeText).not.toMatch(/[a-zA-Z_]/);
+    expect(comboFp.tooltipText).not.toMatch(/[a-zA-Z_]/);
+
+    // 4. 引阵回响单次结算不随 extraCasts 连放复乘（「双响」两对连放 ×2）
+    const twoPairHand: Card[] = [
+      { id: 'tp1', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'tp2', element: 'ember', rank: 8, seal: 'none' },
+      { id: 'tp3', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'tp4', element: 'frost', rank: 5, seal: 'none' },
+    ];
+    const doubleEchoPrev = computeHandPreview(twoPairHand, [0, 1, 2, 3], {
+      walkerId: 'formation_master',
+      activeFormationNodes: 3,
+      wicks: [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+    })!;
+    expect(doubleEchoPrev.extraCasts).toBe(1);
+    expect(doubleEchoPrev.formationPreview!.echoScoreBonus).toBe(
+      Math.round(doubleEchoPrev.estimatedScore * DEFAULT_FORMATION_CONFIG.detonateDamageMult3),
+    );
+    expect(doubleEchoPrev.formationPreview!.equivalentTotalScore).toBe(
+      doubleEchoPrev.estimatedScore * 2 + doubleEchoPrev.formationPreview!.echoScoreBonus,
+    );
+    expect(doubleEchoPrev.formationPreview!.tooltipText).toContain('不随连放 ×2 复乘');
+
+    // 5. 阵图师 3 桩 + 散牌（同时手牌可凑对子/顺子）-> 保桩不引阵 + betterHandHint 并存
+    const highCardPrev = computeHandPreview(handWithPairAndStraight, [2], {
+      walkerId: 'formation_master',
+      activeFormationNodes: 3,
+    })!;
+    expect(highCardPrev.handType).toBe('high_card');
+    expect(highCardPrev.betterHandHint).not.toBeNull();
+    const preserveFp = highCardPrev.formationPreview!;
+    expect(preserveFp.willDetonate).toBe(false);
+    expect(preserveFp.activeNodes).toBe(3);
+    expect(preserveFp.detonateMult).toBe(DEFAULT_FORMATION_CONFIG.detonateDamageMult3);
+    expect(preserveFp.retainNodes).toBe(0);
+    expect(preserveFp.echoScoreBonus).toBe(0);
+    expect(preserveFp.equivalentTotalScore).toBe(highCardPrev.estimatedScore);
+    expect(preserveFp.badgeText).toBe('保桩·不引阵（留3桩）');
+    expect(preserveFp.tooltipText).toContain('散牌不会引爆');
+    expect(preserveFp.tooltipText).toContain('保留全部 3 桩');
+    expect(preserveFp.tooltipText).toContain('+72%');
+    expect(preserveFp.badgeText).not.toMatch(/[a-zA-Z_]/);
+    expect(preserveFp.tooltipText).not.toMatch(/[a-zA-Z_]/);
+
+    // 6. 真实 HandUI DOM 渲染、改选切换、60Hz 桩数实时刷新（3 -> 2 -> 1 -> 0 立即移除）、§7 CSS 校验
+    type FmListener = (ev?: unknown) => void;
+    class FmEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      offsetWidth = 100;
+      offsetHeight = 100;
+      dataset: Record<string, string> = {};
+      children: FmEl[] = [];
+      parentElement: FmEl | null = null;
+      ownerDocument: FmDoc;
+      listeners = new Map<string, FmListener[]>();
+      style: Record<string, unknown> = { setProperty: () => {} };
+      private classes = new Set<string>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: FmDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: FmEl): FmEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: FmEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: FmEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      blur(): void {}
+      addEventListener(type: string, fn: FmListener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) fn({ stopPropagation: () => {} });
+      }
+      findAll(pred: (el: FmEl) => boolean): FmEl[] {
+        const out: FmEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+    class FmDoc {
+      defaultView = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+      head: FmEl;
+      private byId = new Map<string, FmEl>();
+      constructor() {
+        this.head = new FmEl(this, 'head');
+      }
+      getElementById(id: string): FmEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): FmEl {
+        const el = new FmEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new FmDoc();
+    const root = new FmEl(doc, 'div');
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const baseState = {
+        hand: handWithPairAndStraight,
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0,
+        walkerId: 'formation_master' as WalkerId,
+        activeFormationNodes: 3,
+      };
+      handUI.update(baseState);
+
+      // 选中第 3 张散牌 (fm_t2)：同时渲染「保桩·不引阵（留3桩）」与「可凑更强牌型 + 改选按钮」
+      const cards = root.findAll((el) => el.classList.contains('iw-card'));
+      cards[2]!.click();
+      let pill = root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))[0]!;
+      expect(pill).toBeDefined();
+      expect(pill.classList.contains('is-preserve')).toBe(true);
+      expect(pill.classList.contains('is-detonate')).toBe(false);
+      expect(pill.dataset.formationMode).toBe('preserve');
+      expect(pill.textContent).toBe('保桩·不引阵（留3桩）');
+      expect(pill.title).toContain('保留全部 3 桩');
+      expect(root.findAll((el) => el.classList.contains('iw-preview-hint-pill'))).toHaveLength(1);
+      const swapBtn = root.findAll((el) => el.classList.contains('iw-preview-swap-btn'))[0]!;
+      expect(swapBtn).toBeDefined();
+
+      // 一键改选成牌：胶囊瞬间翻转成 .is-detonate（✦ 引阵·三才 +72%）
+      swapBtn.click();
+      pill = root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))[0]!;
+      expect(pill.classList.contains('is-detonate')).toBe(true);
+      expect(pill.classList.contains('is-preserve')).toBe(false);
+      expect(pill.dataset.formationMode).toBe('detonate');
+      expect(pill.textContent).toBe('✦ 引阵·三才 +72%');
+      expect(pill.title).toContain('三才墨阵');
+
+      // 装配三才阵芯 + 八卦走马灯后即时升级为「✦ 引阵·三才 +90%（留1桩）」
+      handUI.update({
+        ...baseState,
+        enemiesInsideFormation: 3,
+        wicks: [
+          { id: 'wick_trigram_core', sect: 'misc', stacks: 0 },
+          { id: 'wick_bagua_lantern', sect: 'misc', stacks: 1 },
+        ],
+      });
+      pill = root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))[0]!;
+      expect(pill.textContent).toBe('✦ 引阵·三才 +90%（留1桩）');
+
+      // 桩数变化 3 -> 2 -> 1 -> 0 时 60Hz previewKey 即时刷新并在 0 桩立刻移除胶囊
+      handUI.update({ ...baseState, activeFormationNodes: 2 });
+      pill = root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))[0]!;
+      expect(pill.textContent).toBe('✦ 引阵·2桩 +45%');
+
+      handUI.update({ ...baseState, activeFormationNodes: 1 });
+      pill = root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))[0]!;
+      expect(pill.textContent).toBe('✦ 引阵·1桩 +28%');
+
+      handUI.update({ ...baseState, activeFormationNodes: 0 });
+      expect(root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))).toHaveLength(0);
+
+      // 切回非阵图师行者即使传 3 桩也不渲染胶囊
+      handUI.update({ ...baseState, walkerId: 'lantern_bearer', activeFormationNodes: 3 });
+      expect(root.findAll((el) => el.classList.contains('iw-preview-formation-pill'))).toHaveLength(0);
+
+      // ART_UI_DIRECTION.md §7 CSS 正则校验（0 vw/vh、0 红橙描边/外发光）
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-preview-formation-pill\s*\{[^}]*\}/,
+        /\.iw-preview-formation-pill\.is-detonate\s*\{[^}]*\}/,
+        /\.iw-preview-formation-pill\.is-preserve\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/i);
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i);
+      }
+    } finally {
+      handUI.destroy();
     }
   });
 });

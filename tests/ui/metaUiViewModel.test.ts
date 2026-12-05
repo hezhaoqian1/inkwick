@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ARENA_MAPS, ALL_ARENA_MAP_IDS, SHALLOW_INK_SPEED_MULT } from '../../src/sim/combat';
+import {
+  ARENA_MAPS,
+  ALL_ARENA_MAP_IDS,
+  SHALLOW_INK_SPEED_MULT,
+  type ArenaMapMeta,
+} from '../../src/sim/combat';
 import type { ArenaMapId, WalkerId } from '../../src/sim/contracts';
 import { SeededRng } from '../../src/sim/core/rng';
 import { ACHIEVEMENTS, createDefaultMetaSave, META_SAVE_KEY } from '../../src/sim/meta';
@@ -26,6 +31,8 @@ import {
   computeRunMetricsView,
   formatArenaMapName,
   formatOwnedItemTooltip,
+  getArenaMapAccentColor,
+  getArenaMapShortCue,
   getArenaMapTooltip,
   getCumulativeLampModifiers,
   getExclusiveWicksForWalker,
@@ -33,7 +40,7 @@ import {
   sanitizeAccessibilitySettings,
   type RunResultSummary,
 } from '../../src/ui/metaUiViewModel';
-import { UI_STYLE_ELEMENT_ID, renderArenaMapSvg } from '../../src/ui/styles';
+import { UI_STYLE_ELEMENT_ID, UI_THEME, renderArenaMapSvg } from '../../src/ui/styles';
 
 describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
   it('builds all 6 walker select cards, always keeps lantern_bearer unlocked, and tracks selectable lamp ranks', () => {
@@ -2630,6 +2637,100 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       });
     } finally {
       ui.destroy();
+    }
+  });
+
+  it('forward-compatibly resolves ArenaMap short cues, accent colors, and generic terrain tooltips for future maps without English enum leaks', () => {
+    // 1. 既有双图精确返回值保持零回归
+    expect(getArenaMapShortCue('courtyard')).toBe('开阔方庭 · 无遮拦');
+    expect(getArenaMapShortCue('winding_pavilion')).toBe('四灯柱挡弹 · 曲水石桥');
+    expect(getArenaMapAccentColor('courtyard')).toBe(UI_THEME.lanternWarm);
+    expect(getArenaMapAccentColor('winding_pavilion')).toBe('#52C4A8');
+
+    const opts = buildArenaMapSelectOptions();
+    expect(opts[0]!.shortCue).toBe(getArenaMapShortCue('courtyard'));
+    expect(opts[0]!.accentColor).toBe(getArenaMapAccentColor('courtyard'));
+    expect(opts[1]!.shortCue).toBe(getArenaMapShortCue('winding_pavilion'));
+    expect(opts[1]!.accentColor).toBe(getArenaMapAccentColor('winding_pavilion'));
+
+    // 2. 未知未来图 ID（尚未注册于 ARENA_MAPS）：安全中文与 §7 松玉青兜底，不崩、不返 undefined、无英文枚举
+    const futureMapId = 'bamboo_court' as unknown as ArenaMapId;
+    const unknownCue = getArenaMapShortCue(futureMapId);
+    expect(typeof unknownCue).toBe('string');
+    expect(unknownCue.trim().length).toBeGreaterThan(0);
+    expect(unknownCue).not.toMatch(/[a-zA-Z]{2,}/);
+    expect(unknownCue).not.toMatch(/\b(bamboo_court|undefined|null|NaN)\b/i);
+
+    const unknownAccent = getArenaMapAccentColor(futureMapId);
+    expect(unknownAccent).toBe('#52C4A8');
+    expect(unknownAccent).not.toMatch(/^#(?:C8412D|E03A2E|FF3322)$/i);
+
+    // 3. 模拟斗场组未来合入第 3 张地图「墨竹寒庭」：自动按 tagsZh / subtitleZh 与通用地形配置生成纯中文文案
+    const mutableMaps = ARENA_MAPS as Record<string, ArenaMapMeta>;
+    try {
+      mutableMaps[futureMapId] = {
+        id: futureMapId,
+        nameZh: '墨竹寒庭',
+        subtitleZh: '竹影寒庭 · 翠竹挡镖 · 霜径缓行',
+        tagsZh: ['1720×1120', '寒竹掩体', '霜径缓行'],
+        config: {
+          id: futureMapId,
+          width: 1720,
+          height: 1120,
+          wallInset: 48,
+          obstacles: [
+            {
+              id: 'bamboo_1',
+              kind: 'stone_pillar',
+              x: 600,
+              y: 560,
+              radius: 34,
+              blocksEnemyProjectiles: true,
+            },
+            {
+              id: 'bamboo_2',
+              kind: 'stone_pillar',
+              x: 1120,
+              y: 560,
+              radius: 34,
+              blocksEnemyProjectiles: true,
+            },
+          ],
+          terrainZones: [
+            {
+              id: 'frost_lane_1',
+              kind: 'shallow_ink',
+              x: 420,
+              y: 200,
+              width: 880,
+              height: 90,
+              speedMult: 0.82,
+            },
+          ],
+        },
+      };
+
+      expect(getArenaMapShortCue(futureMapId)).toBe('寒竹掩体 · 霜径缓行');
+      expect(getArenaMapAccentColor(futureMapId)).toBe('#52C4A8');
+
+      const futureTooltip = getArenaMapTooltip(futureMapId);
+      expect(futureTooltip).toContain('【墨竹寒庭 · 1720×1120】');
+      expect(futureTooltip).toContain('竹影寒庭 · 翠竹挡镖 · 霜径缓行');
+      expect(futureTooltip).toContain('2 处场内掩体');
+      expect(futureTooltip).toContain('1 处地形缓行区');
+      expect(futureTooltip).toContain('82%');
+      expect(futureTooltip).toContain('1720×1120 / 寒竹掩体 / 霜径缓行');
+      expect(futureTooltip).not.toContain('曲水');
+      expect(futureTooltip).not.toMatch(/\b(bamboo_court|stone_pillar|shallow_ink|undefined|null|NaN)\b/i);
+
+      // tagsZh 为空时自动回退 subtitleZh
+      mutableMaps[futureMapId] = {
+        ...mutableMaps[futureMapId]!,
+        tagsZh: [],
+      };
+      expect(getArenaMapShortCue(futureMapId)).toBe('竹影寒庭 · 翠竹挡镖 · 霜径缓行');
+    } finally {
+      delete mutableMaps[futureMapId];
     }
   });
 });
