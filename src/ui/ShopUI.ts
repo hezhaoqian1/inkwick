@@ -42,6 +42,7 @@ import {
   buildManualPackDeckSummary,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
+  computeEquippedWickDeckSpotlight,
   computeFirstShopGuidance,
   computeShopDeckCraftGuidance,
   computeShopShelfDeckSpotlight,
@@ -60,6 +61,7 @@ import {
   matchesShopDeckCardFilter,
   previewBossEveReadinessAction,
   previewItemPurchaseStats,
+  previewManualPackShelfHover,
   previewShopEconomyDelta,
   previewWeaponPurchase,
   previewWeaponSellImpact,
@@ -278,6 +280,17 @@ export class ShopUI {
   private recentlyChangedStats = new Set<keyof PlayerStats>();
   private prevManualLevels: Partial<Record<HandType, number>> | null = null;
   private recentlyUpgradedManuals = new Set<HandType>();
+  private hoveredManualSlotIndex: number | null = null;
+  private manualPreviewBannerEl: HTMLDivElement | null = null;
+  private manualCellEls = new Map<
+    HandType,
+    {
+      readonly cell: HTMLDivElement;
+      readonly lvEl: HTMLSpanElement;
+      readonly baseLvText: string;
+      readonly baseTitle: string;
+    }
+  >();
   private hoveredWickSlotIndex: number | null = null;
   private hoveredSellWickSlotIndex: number | null = null;
   private hoveredOptimizeWickOrder = false;
@@ -394,10 +407,12 @@ export class ShopUI {
     this.hoveredElementFilter = null;
     this.hoveredSealFilter = null;
     this.hoveredShelfDeckSpotlight = null;
+    this.hoveredManualSlotIndex = null;
 
     if (prevNight !== null && prevNight !== state.night) {
       this.recentlyUpgradedManuals.clear();
       this.prevManualLevels = null;
+      this.hoveredManualSlotIndex = null;
       this.recentlyEquippedWickIds.clear();
       this.prevEquippedWickIds = null;
       this.recentlyAddedCardIds.clear();
@@ -699,6 +714,7 @@ export class ShopUI {
       }
     }
     this.syncWeaponHoverPreview();
+    this.syncManualHoverPreview();
     this.syncEconomyHoverPreview();
     if (this.activeFirstShopGuide === null || hasPendingPack) {
       this.hoveredGuideMechanic = null;
@@ -1165,6 +1181,64 @@ export class ShopUI {
         this.statPreviewBannerEl.classList.remove('is-visible', 'is-danger');
         this.statPreviewBannerEl.textContent = '';
         this.statPreviewBannerEl.style.display = 'none';
+      }
+    }
+  }
+
+  private syncManualHoverPreview(): void {
+    const canInteract = !this.lastState || canLeaveShop(this.lastState);
+    const slot =
+      canInteract && this.hoveredManualSlotIndex !== null && this.lastState
+        ? this.lastState.slots[this.hoveredManualSlotIndex]
+        : undefined;
+    const preview =
+      slot && slot.category === 'manual' && !slot.sold && this.lastPlayer
+        ? previewManualPackShelfHover(slot, this.lastPlayer, WICKS_BY_ID, this.lastState?.night)
+        : null;
+
+    const banner = this.manualPreviewBannerEl;
+    if (banner) {
+      if (preview) {
+        banner.textContent = preview.bannerText;
+        banner.title = preview.tooltipText;
+        banner.classList.add('is-visible');
+        banner.classList.toggle('is-high-tier', preview.levelsPerPick >= 2);
+        banner.style.display = 'block';
+      } else {
+        banner.classList.remove('is-visible', 'is-high-tier');
+        banner.textContent = '';
+        banner.title = '';
+        banner.style.display = 'none';
+      }
+    }
+
+    const eligibleSet = preview ? new Set<HandType>(preview.eligibleHandTypes) : null;
+    const prioritySet = preview ? new Set<HandType>(preview.priorityHandTypes) : null;
+
+    for (const [handType, entry] of this.manualCellEls.entries()) {
+      entry.cell.classList.remove(
+        'is-manual-candidate',
+        'is-manual-priority',
+        'is-manual-excluded',
+      );
+      if (!preview || !eligibleSet || !prioritySet) {
+        entry.lvEl.textContent = entry.baseLvText;
+        entry.cell.title = entry.baseTitle;
+        continue;
+      }
+
+      if (prioritySet.has(handType)) {
+        entry.cell.classList.add('is-manual-candidate', 'is-manual-priority');
+        entry.lvEl.textContent = `${entry.baseLvText} +${preview.levelsPerPick}`;
+        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」构筑亲和优先候选（选中 +${preview.levelsPerPick} 级）`;
+      } else if (eligibleSet.has(handType)) {
+        entry.cell.classList.add('is-manual-candidate');
+        entry.lvEl.textContent = `${entry.baseLvText} +${preview.levelsPerPick}`;
+        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」候选池内（选中 +${preview.levelsPerPick} 级）`;
+      } else {
+        entry.cell.classList.add('is-manual-excluded');
+        entry.lvEl.textContent = entry.baseLvText;
+        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型`;
       }
     }
   }
@@ -1646,6 +1720,10 @@ export class ShopUI {
       this.hoveredShelfDeckSpotlight = null;
       this.syncDeckRankHighlight();
     }
+    if (this.hoveredManualSlotIndex !== null) {
+      this.hoveredManualSlotIndex = null;
+      this.syncManualHoverPreview();
+    }
     const doc = this.shelfColBodyEl.ownerDocument;
     const models = buildShopShelfViewModels(state, player, WICKS_BY_ID);
     const hasPending = !canLeaveShop(state);
@@ -1782,6 +1860,10 @@ export class ShopUI {
           this.hoveredShelfDeckSpotlight = null;
           this.syncDeckRankHighlight();
         }
+        if (this.hoveredManualSlotIndex !== null) {
+          this.hoveredManualSlotIndex = null;
+          this.syncManualHoverPreview();
+        }
         this.setEconomyHoverPreview(null);
         this.setBossReadinessHoverAction(null);
         this.callbacks.onBuySlot?.(item.slotIndex);
@@ -1828,6 +1910,46 @@ export class ShopUI {
             return;
           }
           clearShelfSpotlight();
+        });
+      }
+
+      if (!item.sold && !hasPending && item.category === 'manual') {
+        let pointerInside = false;
+        const activateManualPreview = () => {
+          if (this.hoveredManualSlotIndex === item.slotIndex) {
+            return;
+          }
+          this.hoveredManualSlotIndex = item.slotIndex;
+          this.syncManualHoverPreview();
+        };
+        const clearManualPreview = () => {
+          if (this.hoveredManualSlotIndex === item.slotIndex) {
+            this.hoveredManualSlotIndex = null;
+            this.syncManualHoverPreview();
+          }
+        };
+        card.addEventListener('mouseenter', () => {
+          pointerInside = true;
+          activateManualPreview();
+        });
+        card.addEventListener('mouseleave', () => {
+          pointerInside = false;
+          const activeEl = doc.activeElement as Node | null | undefined;
+          if (activeEl && typeof card.contains === 'function' && card.contains(activeEl)) {
+            return;
+          }
+          clearManualPreview();
+        });
+        card.addEventListener('focusin', activateManualPreview);
+        card.addEventListener('focusout', (event?: Event) => {
+          const related = (event as FocusEvent | undefined)?.relatedTarget as Node | null | undefined;
+          if (related && typeof card.contains === 'function' && card.contains(related)) {
+            return;
+          }
+          if (pointerInside) {
+            return;
+          }
+          clearManualPreview();
         });
       }
 
@@ -1923,6 +2045,10 @@ export class ShopUI {
         if (this.hoveredShelfDeckSpotlight !== null) {
           this.hoveredShelfDeckSpotlight = null;
           this.syncDeckRankHighlight();
+        }
+        if (this.hoveredManualSlotIndex !== null) {
+          this.hoveredManualSlotIndex = null;
+          this.syncManualHoverPreview();
         }
         this.setEconomyHoverPreview(null);
         this.setBossReadinessHoverAction(null);
@@ -2801,6 +2927,11 @@ export class ShopUI {
     const doc = this.overviewBodyEl.ownerDocument;
     this.overviewBodyEl.replaceChildren();
     this.hoveredOptimizeWickOrder = false;
+    this.hoveredManualSlotIndex = null;
+    if (this.hoveredShelfDeckSpotlight !== null) {
+      this.hoveredShelfDeckSpotlight = null;
+      this.syncDeckRankHighlight();
+    }
     if (this.hoveredBossReadinessAction?.kind === 'optimize_wick_order') {
       this.setBossReadinessHoverAction(null);
     }
@@ -2838,9 +2969,60 @@ export class ShopUI {
     const wickSlotEls = this.collectWickSlotElements();
     player.wicks.forEach((w, idx) => {
       const slotEl = wickSlotEls[idx];
-      if (slotEl) {
-        slotEl.classList.toggle('is-just-bought', this.recentlyEquippedWickIds.has(w.id));
-      }
+      if (!slotEl) return;
+      slotEl.classList.toggle('is-just-bought', this.recentlyEquippedWickIds.has(w.id));
+      if (hasPending) return;
+      slotEl.tabIndex = 0;
+
+      let activeSpotlight: ShopShelfDeckSpotlight | null = null;
+      let pointerInside = false;
+      const activateEquippedSpotlight = () => {
+        const next = computeEquippedWickDeckSpotlight(w, player, WICKS_BY_ID);
+        if (
+          activeSpotlight !== null &&
+          this.hoveredShelfDeckSpotlight === activeSpotlight &&
+          next !== null
+        ) {
+          return;
+        }
+        activeSpotlight = next;
+        this.hoveredShelfDeckSpotlight = next;
+        this.syncDeckRankHighlight();
+      };
+      const clearEquippedSpotlight = () => {
+        if (activeSpotlight !== null && this.hoveredShelfDeckSpotlight === activeSpotlight) {
+          this.hoveredShelfDeckSpotlight = null;
+          activeSpotlight = null;
+          this.syncDeckRankHighlight();
+        }
+      };
+      slotEl.addEventListener('mouseenter', () => {
+        pointerInside = true;
+        activateEquippedSpotlight();
+      });
+      slotEl.addEventListener('mouseleave', () => {
+        pointerInside = false;
+        const activeEl = doc.activeElement as Node | null | undefined;
+        if (activeEl && typeof slotEl.contains === 'function' && slotEl.contains(activeEl)) {
+          return;
+        }
+        clearEquippedSpotlight();
+      });
+      slotEl.addEventListener('focusin', activateEquippedSpotlight);
+      slotEl.addEventListener('focusout', (event?: Event) => {
+        const related = (event as FocusEvent | undefined)?.relatedTarget as Node | null | undefined;
+        if (related && typeof slotEl.contains === 'function' && slotEl.contains(related)) {
+          return;
+        }
+        if (pointerInside) {
+          return;
+        }
+        clearEquippedSpotlight();
+      });
+      slotEl.addEventListener('dragstart', () => {
+        pointerInside = false;
+        clearEquippedSpotlight();
+      });
     });
 
     const wickPreviewBanner = createEl(doc, 'div', 'iw-wick-preview-banner');
@@ -2932,6 +3114,10 @@ export class ShopUI {
         optBtn.addEventListener('click', () => {
           this.hoveredOptimizeWickOrder = false;
           this.syncWickHoverPreview();
+          if (this.hoveredShelfDeckSpotlight !== null) {
+            this.hoveredShelfDeckSpotlight = null;
+            this.syncDeckRankHighlight();
+          }
           this.setBossReadinessHoverAction(null);
           for (let i = 0; i < steps.length; i++) {
             const step = steps[i]!;
@@ -2995,6 +3181,10 @@ export class ShopUI {
         btn.addEventListener('click', () => {
           this.hoveredSellWickSlotIndex = null;
           this.syncWickHoverPreview();
+          if (this.hoveredShelfDeckSpotlight !== null) {
+            this.hoveredShelfDeckSpotlight = null;
+            this.syncDeckRankHighlight();
+          }
           this.setEconomyHoverPreview(null);
           this.setBossReadinessHoverAction(null);
           this.callbacks.onSellWick?.(idx);
@@ -3124,6 +3314,12 @@ export class ShopUI {
         ? '墨海通玄 · 全牌型临时 +1 级'
         : '牌型升级常驻';
     manualBlock.appendChild(makeSubtitle('十牌型诀谱等级', manualSubtitleRight));
+    const manualPreviewBanner = createEl(doc, 'div', 'iw-manual-preview-banner');
+    manualPreviewBanner.style.display = 'none';
+    this.manualPreviewBannerEl = manualPreviewBanner;
+    manualBlock.appendChild(manualPreviewBanner);
+
+    this.manualCellEls.clear();
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
       const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
@@ -3158,7 +3354,14 @@ export class ShopUI {
         coreTag.title = `契合当前构筑：${buildProfile!.summaryBadge}`;
         nameGroup.appendChild(coreTag);
       }
-      cell.append(nameGroup, createEl(doc, 'span', undefined, lvTag));
+      const lvEl = createEl(doc, 'span', 'iw-manual-lv', lvTag);
+      cell.append(nameGroup, lvEl);
+      this.manualCellEls.set(h, {
+        cell,
+        lvEl,
+        baseLvText: lvTag,
+        baseTitle: cell.title,
+      });
       manualGrid.appendChild(cell);
     }
     manualBlock.appendChild(manualGrid);
@@ -3708,6 +3911,9 @@ export class ShopUI {
     this.recentlyChangedStats.clear();
     this.prevManualLevels = null;
     this.recentlyUpgradedManuals.clear();
+    this.hoveredManualSlotIndex = null;
+    this.manualPreviewBannerEl = null;
+    this.manualCellEls.clear();
     this.hoveredWickSlotIndex = null;
     this.hoveredSellWickSlotIndex = null;
     this.hoveredOptimizeWickOrder = false;

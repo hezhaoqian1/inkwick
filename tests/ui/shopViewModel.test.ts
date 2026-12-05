@@ -44,6 +44,7 @@ import {
   buildManualPackDeckSummary,
   buildOwnedItemsSummary,
   buildShopShelfViewModels,
+  computeEquippedWickDeckSpotlight,
   computeFirstShopGuidance,
   computeHyperbolicArmorReduction,
   computeShopDeckCraftGuidance,
@@ -58,6 +59,7 @@ import {
   hasActiveShopDeckFilter,
   matchesShopDeckCardFilter,
   previewItemPurchaseStats,
+  previewManualPackShelfHover,
   previewShopEconomyDelta,
   previewWeaponPurchase,
   previewWeaponSellImpact,
@@ -9601,6 +9603,829 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i);
         expect(rule).not.toMatch(/\d+(vw|vh)\b/);
       }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('左栏秘籍卷轴 ↔ 右栏十诀谱实时候选升阶预览（全 5 卷轴纯函数 + ShopUI DOM 闭环 + §7 CSS 校验）', () => {
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 260);
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_ice_crack', sect: 'frost', stacks: 0 }],
+    };
+    const wicklessPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [],
+    };
+    const allInInkPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+    };
+    const emberRemnantPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+    };
+
+    const makeManualSlot = (slotIndex: number, packId: string, sold = false) => {
+      const def = MANUAL_PACK_CATALOG.find((p) => p.id === packId)!;
+      return {
+        slotIndex,
+        category: 'manual' as const,
+        id: def.id === 'manual_standard' ? 'shop_manual_pack' : def.id,
+        packId: def.id,
+        packKind: def.kind,
+        rarity: def.rarity,
+        levelsPerPick: def.levelsPerPick,
+        synergyTag: def.synergyTag,
+        handType: 'flush' as const,
+        manualName: def.name,
+        name: def.name,
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold,
+        offerCount: def.offerCount,
+        pickCount: def.pickCount,
+        shortEffect: def.shortEffect,
+      };
+    };
+
+    const forbiddenAsciiRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|misc|manual_standard|manual_sect_codex|manual_high_hand|manual_double_scroll|manual_grandmaster_tome|highHandOnly|excludeHighCardUnlessBuild)\b/i;
+
+    // 1. 全 5 种 MANUAL_PACK_CATALOG 精确校验
+    const stdPreview = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_standard'),
+      frostPlayer,
+      WICKS_BY_ID,
+    );
+    expect(stdPreview).not.toBeNull();
+    expect(stdPreview!.offerCount).toBe(3);
+    expect(stdPreview!.pickCount).toBe(1);
+    expect(stdPreview!.levelsPerPick).toBe(1);
+    expect(stdPreview!.guaranteedAffinityCount).toBe(1);
+    expect(stdPreview!.eligibleHandTypes).toHaveLength(10);
+    expect(stdPreview!.excludedHandTypes).toEqual([]);
+    expect(stdPreview!.priorityHandTypes).toEqual(['flush', 'straight_flush']);
+    expect(stdPreview!.bannerText).toContain('3选1·+1级');
+    expect(stdPreview!.bannerText).toContain('保底1亲和');
+
+    // 无灯芯第 1 夜无构筑亲和命中
+    const wicklessStd = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_standard'),
+      wicklessPlayer,
+      WICKS_BY_ID,
+    );
+    expect(wicklessStd).not.toBeNull();
+    expect(wicklessStd!.priorityHandTypes).toEqual([]);
+    expect(wicklessStd!.bannerText).toBe('预览「秘籍卷轴」：3选1·+1级 · 候选10种牌型');
+
+    // manual_sect_codex：常规排除 high_card；装 wick_remnant_ember（主规则 ≥2 成牌）仍排除；装 wick_all_in_ink（泼墨全收）时包含 high_card！
+    const codexFrost = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_sect_codex'),
+      frostPlayer,
+      WICKS_BY_ID,
+    );
+    expect(codexFrost).not.toBeNull();
+    expect(codexFrost!.offerCount).toBe(3);
+    expect(codexFrost!.pickCount).toBe(1);
+    expect(codexFrost!.levelsPerPick).toBe(1);
+    expect(codexFrost!.guaranteedAffinityCount).toBe(2);
+    expect(codexFrost!.eligibleHandTypes).toHaveLength(9);
+    expect(codexFrost!.excludedHandTypes).toEqual(['high_card']);
+    expect(codexFrost!.priorityHandTypes).toEqual(['flush', 'straight_flush']);
+
+    const codexRemnant = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_sect_codex'),
+      emberRemnantPlayer,
+      WICKS_BY_ID,
+    );
+    expect(codexRemnant!.excludedHandTypes).toEqual(['high_card']);
+    expect(codexRemnant!.priorityHandTypes).toEqual(['two_pair']);
+
+    const codexAllInInk = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_sect_codex'),
+      allInInkPlayer,
+      WICKS_BY_ID,
+    );
+    expect(codexAllInInk).not.toBeNull();
+    expect(codexAllInInk!.eligibleHandTypes).toHaveLength(10);
+    expect(codexAllInInk!.eligibleHandTypes).toContain('high_card');
+    expect(codexAllInInk!.excludedHandTypes).toEqual([]);
+    expect(codexAllInInk!.priorityHandTypes[0]).toBe('high_card');
+
+    // manual_high_hand：精确 7 候选 + 排除 high_card/pair/two_pair + +2级
+    const highHandPreview = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_high_hand'),
+      frostPlayer,
+      WICKS_BY_ID,
+    );
+    expect(highHandPreview).not.toBeNull();
+    expect(highHandPreview!.offerCount).toBe(3);
+    expect(highHandPreview!.pickCount).toBe(1);
+    expect(highHandPreview!.levelsPerPick).toBe(2);
+    expect(highHandPreview!.guaranteedAffinityCount).toBe(1);
+    expect(highHandPreview!.eligibleHandTypes).toHaveLength(7);
+    expect(highHandPreview!.excludedHandTypes).toEqual(['high_card', 'pair', 'two_pair']);
+    expect(highHandPreview!.priorityHandTypes).toEqual(['flush', 'straight_flush']);
+    expect(highHandPreview!.bannerText).toContain('3选1·+2级');
+    expect(highHandPreview!.tooltipText).toContain('排除散牌、对子、两对');
+
+    // 显式传入 night < 10 且无 5 张同点时，对齐 shopEngine.collectEligibleManualHandTypes 同步门控 five_of_a_kind
+    const highHandNight5 = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_high_hand'),
+      frostPlayer,
+      WICKS_BY_ID,
+      5,
+    );
+    expect(highHandNight5!.eligibleHandTypes).toHaveLength(6);
+    expect(highHandNight5!.excludedHandTypes).toEqual([
+      'high_card',
+      'pair',
+      'two_pair',
+      'five_of_a_kind',
+    ]);
+    const fiveRankDeck: Card[] = [
+      ...frostPlayer.deck,
+      { id: 'dup_9_extra', element: 'frost', rank: 9, seal: 'none' },
+    ];
+    const highHandNight5WithFive = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_high_hand'),
+      { ...frostPlayer, deck: fiveRankDeck },
+      WICKS_BY_ID,
+      5,
+    );
+    expect(highHandNight5WithFive!.eligibleHandTypes).toHaveLength(7);
+    expect(highHandNight5WithFive!.excludedHandTypes).toEqual(['high_card', 'pair', 'two_pair']);
+
+    // manual_double_scroll：4选2 + +1级 + 保底2亲和 + 常规排除 high_card
+    const doubleScrollPreview = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_double_scroll'),
+      frostPlayer,
+      WICKS_BY_ID,
+    );
+    expect(doubleScrollPreview).not.toBeNull();
+    expect(doubleScrollPreview!.offerCount).toBe(4);
+    expect(doubleScrollPreview!.pickCount).toBe(2);
+    expect(doubleScrollPreview!.levelsPerPick).toBe(1);
+    expect(doubleScrollPreview!.guaranteedAffinityCount).toBe(2);
+    expect(doubleScrollPreview!.eligibleHandTypes).toHaveLength(9);
+    expect(doubleScrollPreview!.excludedHandTypes).toEqual(['high_card']);
+    expect(doubleScrollPreview!.priorityHandTypes).toEqual(['flush', 'straight_flush']);
+
+    // manual_grandmaster_tome：4选2 + +2级 + 保底2亲和 + 常规排除 high_card
+    const grandmasterPreview = previewManualPackShelfHover(
+      makeManualSlot(7, 'manual_grandmaster_tome'),
+      frostPlayer,
+      WICKS_BY_ID,
+    );
+    expect(grandmasterPreview).not.toBeNull();
+    expect(grandmasterPreview!.offerCount).toBe(4);
+    expect(grandmasterPreview!.pickCount).toBe(2);
+    expect(grandmasterPreview!.levelsPerPick).toBe(2);
+    expect(grandmasterPreview!.guaranteedAffinityCount).toBe(2);
+    expect(grandmasterPreview!.eligibleHandTypes).toHaveLength(9);
+    expect(grandmasterPreview!.excludedHandTypes).toEqual(['high_card']);
+    expect(grandmasterPreview!.priorityHandTypes).toEqual(['flush', 'straight_flush']);
+    expect(grandmasterPreview!.tooltipText).toContain('+2 级');
+
+    // 全 5 卷轴零英文枚举校验
+    for (const pack of MANUAL_PACK_CATALOG) {
+      for (const p of [frostPlayer, wicklessPlayer, allInInkPlayer]) {
+        const res = previewManualPackShelfHover(makeManualSlot(7, pack.id), p, WICKS_BY_ID);
+        expect(res).not.toBeNull();
+        expect(res!.bannerText).not.toMatch(forbiddenAsciiRe);
+        expect(res!.tooltipText).not.toMatch(forbiddenAsciiRe);
+      }
+    }
+
+    // 已售出与非 manual 槽返回 null
+    expect(
+      previewManualPackShelfHover(
+        makeManualSlot(7, 'manual_high_hand', true),
+        frostPlayer,
+        WICKS_BY_ID,
+      ),
+    ).toBeNull();
+    const baseShopN10 = openNightShop(10, frostPlayer, [], new SeededRng('manual-hover-n10'));
+    for (const nonManual of baseShopN10.slots.filter((s) => s.category !== 'manual')) {
+      expect(previewManualPackShelfHover(nonManual, frostPlayer, WICKS_BY_ID)).toBeNull();
+    }
+
+    // 2. 真实 ShopUI DOM 闭环测试
+    type Listener = (e?: unknown) => void;
+    class ManualDomEl {
+      tagName: string;
+      ownerDocument: ManualDomDoc;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: ManualDomEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: ManualDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: ManualDomEl): ManualDomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ManualDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: ManualDomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, extra: Record<string, unknown> = {}): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: this,
+            stopPropagation: () => {},
+            preventDefault: () => {},
+            dataTransfer: { setData: () => {}, effectAllowed: '' },
+            ...extra,
+          });
+        }
+      }
+      findAll(pred: (el: ManualDomEl) => boolean): ManualDomEl[] {
+        const out: ManualDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+    class ManualDomDoc {
+      activeElement: ManualDomEl | null = null;
+      defaultView = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+      };
+      head: ManualDomEl;
+      private byId = new Map<string, ManualDomEl>();
+      constructor() {
+        this.head = new ManualDomEl(this, 'head');
+      }
+      getElementById(id: string): ManualDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ManualDomEl {
+        const el = new ManualDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const customShop: ShopState = {
+      ...baseShopN10,
+      slots: [
+        ...baseShopN10.slots.slice(0, 7),
+        makeManualSlot(7, 'manual_high_hand'),
+      ],
+    };
+
+    const boughtSlots: number[] = [];
+    const lockedSlots: number[] = [];
+    const doc = new ManualDomDoc();
+    const root = new ManualDomEl(doc, 'div');
+    const ui = new ShopUI({
+      onBuySlot: (idx) => boughtSlots.push(idx),
+      onToggleLock: (idx) => lockedSlots.push(idx),
+    });
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(customShop, frostPlayer);
+
+      const shelfCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      expect(shelfCards).toHaveLength(8);
+      const otherCard = shelfCards[0]!;
+      const manualCard = shelfCards[7]!;
+      const manualBuyBtn = manualCard.findAll((e) => e.classList.contains('iw-shelf-buy-btn'))[0]!;
+      const manualLockBtn = manualCard.findAll((e) => e.tagName === 'BUTTON' && e.textContent === '锁')[0]!;
+      const bannerEl = root.findAll((e) => e.classList.contains('iw-manual-preview-banner'))[0]!;
+      const manualCells = root.findAll((e) => e.classList.contains('iw-manual-cell'));
+      expect(manualCells).toHaveLength(10);
+
+      // 静默态：banner 默认 display: none（0px 静默占高）
+      expect(bannerEl.style.display).toBe('none');
+      expect(bannerEl.classList.contains('is-visible')).toBe(false);
+
+      const cellByHand = new Map(manualCells.map((c) => [c.dataset.handType, c]));
+      const lvOf = (ht: string) =>
+        cellByHand.get(ht)!.findAll((e) => e.classList.contains('iw-manual-lv'))[0]!.textContent;
+
+      // 悬停左栏大牌秘典（manual_high_hand）→ banner 显现 + 7 候选 Lv.1 +2 + 霜门双主力 priority + 3 小牌 excluded 保持 Lv.1
+      manualCard.emit('mouseenter');
+      expect(bannerEl.style.display).toBe('block');
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      expect(bannerEl.classList.contains('is-high-tier')).toBe(true);
+      expect(bannerEl.textContent).toContain('大牌秘典');
+      expect(bannerEl.textContent).toContain('3选1·+2级');
+      expect(bannerEl.textContent).not.toMatch(forbiddenAsciiRe);
+
+      const candidateCells = manualCells.filter((c) => c.classList.contains('is-manual-candidate'));
+      const priorityCells = manualCells.filter((c) => c.classList.contains('is-manual-priority'));
+      const excludedCells = manualCells.filter((c) => c.classList.contains('is-manual-excluded'));
+      expect(candidateCells).toHaveLength(7);
+      expect(priorityCells.map((c) => c.dataset.handType).sort()).toEqual([
+        'flush',
+        'straight_flush',
+      ]);
+      expect(excludedCells.map((c) => c.dataset.handType)).toEqual([
+        'high_card',
+        'pair',
+        'two_pair',
+      ]);
+      for (const cell of candidateCells) {
+        expect(lvOf(cell.dataset.handType!)).toBe('Lv.1 +2');
+      }
+      for (const cell of excludedCells) {
+        expect(lvOf(cell.dataset.handType!)).toBe('Lv.1');
+      }
+
+      // 鼠标在卡内时子按钮 focusout(relatedTarget: lockBtn / null) 不撤预览
+      manualCard.emit('focusout', { relatedTarget: manualLockBtn });
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      manualCard.emit('focusout', { relatedTarget: null });
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+
+      // 移出后彻底还原
+      manualCard.emit('mouseleave');
+      expect(bannerEl.style.display).toBe('none');
+      expect(bannerEl.classList.contains('is-visible')).toBe(false);
+      expect(bannerEl.classList.contains('is-high-tier')).toBe(false);
+      for (const cell of manualCells) {
+        expect(cell.classList.contains('is-manual-candidate')).toBe(false);
+        expect(cell.classList.contains('is-manual-priority')).toBe(false);
+        expect(cell.classList.contains('is-manual-excluded')).toBe(false);
+        expect(lvOf(cell.dataset.handType!)).toBe('Lv.1');
+      }
+
+      // 键盘焦点进入卡内 → 卡内 focusout(relatedTarget: lockBtn) 不撤预览 → 卡外 focusout(relatedTarget: otherCard) 彻底还原
+      manualCard.emit('focusin');
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      manualCard.emit('focusout', { relatedTarget: manualLockBtn });
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      manualCard.emit('focusout', { relatedTarget: otherCard });
+      expect(bannerEl.classList.contains('is-visible')).toBe(false);
+
+      // 点锁与点买按钮均防御性清零预览
+      manualCard.emit('focusin');
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      manualLockBtn.emit('click');
+      expect(lockedSlots).toEqual([7]);
+      expect(bannerEl.classList.contains('is-visible')).toBe(false);
+
+      manualCard.emit('mouseenter');
+      expect(bannerEl.classList.contains('is-visible')).toBe(true);
+      manualBuyBtn.emit('click');
+      expect(boughtSlots).toEqual([7]);
+      expect(bannerEl.classList.contains('is-visible')).toBe(false);
+
+      // 开包态（pendingManualPack）抑制秘籍卷轴悬停预览
+      ui.update(
+        {
+          ...customShop,
+          pendingManualPack: {
+            slotIndex: 7,
+            choices: ['flush', 'straight', 'full_house'],
+            remainingPicks: 1,
+            levelsPerPick: 2,
+            packId: 'manual_high_hand',
+            packName: '大牌秘典',
+          },
+        },
+        frostPlayer,
+      );
+      const pendingManualCard = root.findAll((e) => e.classList.contains('iw-shelf-card'))[7]!;
+      pendingManualCard.emit('mouseenter');
+      const pendingBanner = root.findAll((e) => e.classList.contains('iw-manual-preview-banner'))[0]!;
+      expect(pendingBanner.style.display).toBe('none');
+      expect(pendingBanner.classList.contains('is-visible')).toBe(false);
+      expect(
+        root.findAll(
+          (e) =>
+            e.classList.contains('iw-manual-cell') &&
+            (e.classList.contains('is-manual-candidate') ||
+              e.classList.contains('is-manual-priority') ||
+              e.classList.contains('is-manual-excluded')),
+        ),
+      ).toHaveLength(0);
+
+      // 单源交叉护栏：全 5 种 MANUAL_PACK_CATALOG 实际调用 buyShelfItem 开包，抽出的 choices 必须是 previewManualPackShelfHover.eligibleHandTypes 的严格子集
+      for (const pack of MANUAL_PACK_CATALOG) {
+        const probeSlot = makeManualSlot(7, pack.id);
+        const previewRes = previewManualPackShelfHover(probeSlot, frostPlayer, WICKS_BY_ID, 10)!;
+        const eligibleSet = new Set(previewRes.eligibleHandTypes);
+        const probeShop: ShopState = {
+          ...baseShopN10,
+          night: 10,
+          slots: baseShopN10.slots.map((s) => (s.slotIndex === 7 ? probeSlot : s)),
+        };
+        const buyRes = buyShelfItem(
+          probeShop,
+          { ...frostPlayer, inkDrops: 999 },
+          7,
+          new SeededRng(`cross-manual-${pack.id}`),
+        );
+        expect(buyRes.ok).toBe(true);
+        const choices = buyRes.state.pendingManualPack?.choices ?? [];
+        expect(choices.length).toBe(pack.offerCount);
+        for (const h of choices) {
+          expect(eligibleSet.has(h)).toBe(true);
+        }
+      }
+
+      // §7 CSS 正则校验全部新增类：零 vw/vh、零红橙，且 .iw-manual-preview-banner 零跳动悬浮定位
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      const manualBannerRule = cssText.match(/\.iw-manual-preview-banner\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(manualBannerRule).toContain('position: absolute');
+      expect(manualBannerRule).toContain('pointer-events: none');
+      for (const selRe of [
+        /\.iw-manual-preview-banner\s*\{[^}]*\}/,
+        /\.iw-manual-preview-banner\.is-visible\s*\{[^}]*\}/,
+        /\.iw-manual-preview-banner\.is-high-tier\s*\{[^}]*\}/,
+        /\.iw-manual-cell\.is-manual-candidate\s*\{[^}]*\}/,
+        /\.iw-manual-cell\.is-manual-priority\s*\{[^}]*\}/,
+        /\.iw-manual-cell\.is-manual-excluded\s*\{[^}]*\}/,
+      ]) {
+        const rule = cssText.match(selRe)?.[0] ?? '';
+        expect(rule.length).toBeGreaterThan(0);
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i);
+        expect(rule).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('右栏已装灯芯槽 ↔ 中栏牌库实时悬停联动聚光（纯函数全量校验 + ShopUI DOM 闭环含拖拽/卖出清理）', () => {
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 220);
+    const noCinnabarDeck: Card[] = basePlayer.deck.map((c) => ({ ...c, seal: 'none' }));
+    const equippedWicks: WickState[] = [
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+    ];
+    const player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: equippedWicks,
+      deck: noCinnabarDeck,
+    };
+
+    // 1. 纯函数校验：已装霜门 / 已装影门点数 / 已装 0 朱砂 warn / 双色并蒂 / 杂家 null
+    const iceSpot = computeEquippedWickDeckSpotlight(
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      player,
+      WICKS_BY_ID,
+    );
+    expect(iceSpot).not.toBeNull();
+    expect(iceSpot!.tone).toBe('synergy');
+    expect(iceSpot!.matchedCount).toBe(10);
+    expect(iceSpot!.statusText).toBe('已装·冰裂：10/40张霜牌');
+    expect(iceSpot!.tooltipText.startsWith('已装「冰裂」')).toBe(true);
+
+    const needleSpot = computeEquippedWickDeckSpotlight(
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      player,
+      WICKS_BY_ID,
+    );
+    expect(needleSpot).not.toBeNull();
+    expect(needleSpot!.tone).toBe('synergy');
+    expect(needleSpot!.matchedCount).toBe(12);
+    expect(needleSpot!.statusText).toBe('已装·暗针：12/40张1–3点');
+    expect(needleSpot!.tooltipText.startsWith('已装「暗针」')).toBe(true);
+
+    const scorchWarn = computeEquippedWickDeckSpotlight(
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+      player,
+      WICKS_BY_ID,
+    );
+    expect(scorchWarn).not.toBeNull();
+    expect(scorchWarn!.tone).toBe('warn');
+    expect(scorchWarn!.matchedCount).toBe(0);
+    expect(scorchWarn!.statusText).toBe('⚠ 已装·烙印：0/40张朱砂（需封蜡）');
+    expect(scorchWarn!.tooltipText.startsWith('已装「烙印」')).toBe(true);
+    expect(scorchWarn!.tooltipText).not.toContain('购入');
+
+    const twinSpot = computeEquippedWickDeckSpotlight(
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+      player,
+      WICKS_BY_ID,
+    );
+    expect(twinSpot).not.toBeNull();
+    expect(twinSpot!.matchedCount).toBe(20);
+    expect(twinSpot!.statusText).toBe('已装·并蒂·冰火盏：烬/霜共20/40张');
+    expect(twinSpot!.tooltipText.startsWith('已装「并蒂·冰火盏」')).toBe(true);
+
+    expect(
+      computeEquippedWickDeckSpotlight(
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        player,
+        WICKS_BY_ID,
+      ),
+    ).toBeNull();
+
+    // 全量 43 灯芯校验：零英文枚举 + 紧凑长度 ≤ 22 字符 + 已装前缀
+    const forbiddenAsciiRe =
+      /\b(ember|frost|thunder|shadow|misc|cinnabar|glaze|ink_seal|gold_wax|wick|synergy|warn)\b/i;
+    for (const def of WICKS) {
+      const spot = computeEquippedWickDeckSpotlight(
+        {
+          id: def.id,
+          sect: def.sect,
+          ...(def.secondarySect !== undefined ? { secondarySect: def.secondarySect } : {}),
+          stacks: 0,
+        },
+        player,
+        WICKS_BY_ID,
+      );
+      if (!spot) continue;
+      expect(spot.statusText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.tooltipText).not.toMatch(forbiddenAsciiRe);
+      expect(spot.statusText.length).toBeLessThanOrEqual(22);
+      expect(spot.statusText.startsWith('已装·') || spot.statusText.startsWith('⚠ 已装·')).toBe(true);
+      expect(spot.tooltipText.startsWith('已装「')).toBe(true);
+    }
+
+    // 2. 真实 ShopUI DOM 闭环测试：先锁定中栏雷系筛选，悬停右栏已装灯芯槽 → 聚光 10 张霜牌 & 雷胶囊暂休 → dragstart / mouseleave / sellWick 无损还原
+    type Listener = (e?: unknown) => void;
+    class WickSpotEl {
+      tagName: string;
+      ownerDocument: WickSpotDoc;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: WickSpotEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: WickSpotDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: WickSpotEl): WickSpotEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: WickSpotEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: WickSpotEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, extra: Record<string, unknown> = {}): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: this,
+            stopPropagation: () => {},
+            preventDefault: () => {},
+            dataTransfer: { setData: () => {}, effectAllowed: '' },
+            ...extra,
+          });
+        }
+      }
+      findAll(pred: (el: WickSpotEl) => boolean): WickSpotEl[] {
+        const out: WickSpotEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+    class WickSpotDoc {
+      activeElement: WickSpotEl | null = null;
+      defaultView = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+      };
+      head: WickSpotEl;
+      private byId = new Map<string, WickSpotEl>();
+      constructor() {
+        this.head = new WickSpotEl(this, 'head');
+      }
+      getElementById(id: string): WickSpotEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): WickSpotEl {
+        const el = new WickSpotEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const soldWickIndices: number[] = [];
+    const shopState = openNightShop(4, player, [], new SeededRng('equipped-wick-spotlight'));
+    const doc = new WickSpotDoc();
+    const root = new WickSpotEl(doc, 'div');
+    const ui = new ShopUI({
+      onSellWick: (idx) => soldWickIndices.push(idx),
+    });
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(shopState, player);
+
+      const deckCards = root.findAll((e) => e.classList.contains('iw-deck-card'));
+      const statusEl = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      const thunderFilterPill = root.findAll((e) => e.dataset.filterElement === 'thunder')[0]!;
+      const wickSlots = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      expect(wickSlots).toHaveLength(5);
+
+      const frostSlot = wickSlots[0]!;
+      const scorchSlot = wickSlots[1]!;
+
+      // 先锁定中栏「雷系」筛选（10 张雷牌亮）
+      thunderFilterPill.emit('click');
+      const thunderMatched = deckCards.filter((c) => c.classList.contains('is-rank-match'));
+      expect(thunderMatched).toHaveLength(10);
+      expect(thunderMatched.every((c) => c.dataset.element === 'thunder')).toBe(true);
+      expect(statusEl.textContent).toBe('已聚焦 雷系（10/40张）');
+
+      // 悬停右栏已装霜门灯芯槽 → 中栏精准亮起 10 张霜牌、状态条显示「已装·冰裂：10/40张霜牌」、雷胶囊暂挂 .is-suspended
+      frostSlot.emit('mouseenter');
+      const frostMatched = deckCards.filter((c) => c.classList.contains('is-rank-match'));
+      expect(frostMatched).toHaveLength(10);
+      expect(frostMatched.every((c) => c.dataset.element === 'frost')).toBe(true);
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-dimmed'))).toHaveLength(30);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(statusEl.textContent).toBe('已装·冰裂：10/40张霜牌');
+      expect(thunderFilterPill.classList.contains('is-pinned')).toBe(true);
+      expect(thunderFilterPill.classList.contains('is-suspended')).toBe(true);
+      expect(thunderFilterPill.classList.contains('is-active')).toBe(false);
+
+      // 槽内 focusout(relatedTarget 在槽内) 不撤光
+      const frostSlotChild = frostSlot.children[0]!;
+      frostSlot.emit('focusout', { relatedTarget: frostSlotChild });
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+
+      // dragstart 防御性清空聚光并无损还原雷系筛选
+      frostSlot.emit('dragstart');
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(statusEl.textContent).toBe('已聚焦 雷系（10/40张）');
+      expect(thunderFilterPill.classList.contains('is-suspended')).toBe(false);
+      expect(thunderFilterPill.classList.contains('is-active')).toBe(true);
+      expect(
+        deckCards
+          .filter((c) => c.classList.contains('is-rank-match'))
+          .every((c) => c.dataset.element === 'thunder'),
+      ).toBe(true);
+
+      // 再次悬停后 mouseleave 无损还原雷系筛选
+      frostSlot.emit('mouseenter');
+      expect(statusEl.textContent).toBe('已装·冰裂：10/40张霜牌');
+      frostSlot.emit('mouseleave');
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(statusEl.textContent).toBe('已聚焦 雷系（10/40张）');
+      expect(thunderFilterPill.classList.contains('is-suspended')).toBe(false);
+      expect(thunderFilterPill.classList.contains('is-active')).toBe(true);
+
+      // 悬停右栏 0 朱砂烙印灯芯槽 → warn 态；点击卖出按钮同样防御性清空聚光并还原雷系筛选
+      scorchSlot.emit('mouseenter');
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(true);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(true);
+      expect(statusEl.textContent).toBe('⚠ 已装·烙印：0/40张朱砂（需封蜡）');
+      expect(deckCards.filter((c) => c.classList.contains('is-rank-match'))).toHaveLength(0);
+
+      const sellScorchBtn = root.findAll(
+        (e) => e.tagName === 'BUTTON' && e.textContent.includes('#2 烙印'),
+      )[0]!;
+      sellScorchBtn.emit('click');
+      expect(soldWickIndices).toEqual([1]);
+      expect(statusEl.classList.contains('is-shelf-spotlight')).toBe(false);
+      expect(statusEl.classList.contains('is-shelf-warn')).toBe(false);
+      expect(statusEl.textContent).toBe('已聚焦 雷系（10/40张）');
+
+      // 开包态抑制右栏灯芯槽悬停聚光
+      ui.update(
+        {
+          ...shopState,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '夜市符牌包',
+            remainingPicks: 1,
+            choices: [noCinnabarDeck[0]!, noCinnabarDeck[1]!, noCinnabarDeck[2]!],
+          },
+        },
+        player,
+      );
+      const pendingWickSlots = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      pendingWickSlots[0]!.emit('mouseenter');
+      const pendingStatus = root.findAll((e) => e.classList.contains('iw-deck-rank-status'))[0]!;
+      expect(pendingStatus.classList.contains('is-shelf-spotlight')).toBe(false);
     } finally {
       ui.destroy();
     }
