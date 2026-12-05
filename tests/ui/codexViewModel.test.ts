@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ALL_ARENA_MAP_IDS,
   ALL_ENEMY_AFFIXES,
   ARENA_MAPS,
   ENEMY_DEFS,
@@ -9,17 +10,27 @@ import {
   FOLDING_FAN_TELEGRAPH_SEC,
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
+  INKSTONE_SLAM_TELEGRAPH_SEC,
   INK_SEA_LORD_MAX_HP,
   LAMP10_BOSS_HP_MULT,
   LAMP7_BOSS_HP_MULT,
+  LANTERN_GHOST_COUNTER_BLAST_BURN_SEC,
+  LANTERN_GHOST_COUNTER_BLAST_HP_FRAC,
+  LANTERN_GHOST_FUSE_SEC,
   MIDGAME_BREAKER_DURATION_SEC,
+  MIDGAME_COUNTERPLAY_MIN_NIGHT,
   PAPER_JUDGE_MAX_HP,
+  PAPER_KITE_ELITE_MIN_NIGHT,
+  PAPER_KITE_TELEGRAPH_SEC,
   REFLECT_SILENCE_DURATION_SEC,
+  SHADOW_UMBRELLA_SHIELD_HALF_RAD,
   SHALLOW_INK_SPEED_MULT,
   THOUSAND_LANTERNS_MAX_HP,
+  WATCHMAN_GONG_TELEGRAPH_SEC,
   isFlyingEnemyKind,
+  type ArenaMapMeta,
 } from '../../src/sim/combat';
-import { HAND_TYPES_ASCENDING, type EnemyId } from '../../src/sim/contracts';
+import { HAND_TYPES_ASCENDING, type ArenaMapId, type EnemyId } from '../../src/sim/contracts';
 import { INITIAL_UNLOCKED_WICKS } from '../../src/sim/meta';
 import {
   CODEX_STYLE_ELEMENT_ID,
@@ -1443,6 +1454,116 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       expect(root.findAll((e) => e.classList.contains('iw-codex-wick-card'))).toHaveLength(6);
     } finally {
       codexUI.destroy();
+    }
+  });
+
+  it('single-source aligns Tab #6 mid/late tactical enemy telegraphs, angles, and elite nights to CombatSim constants and forward-compatibly renders future arena maps', () => {
+    const codex = buildBossAndArenaCodex('standard');
+    const byId = Object.fromEntries(codex.enemies.map((e) => [e.id, e]));
+
+    // 1. 纸鸢：单源蓄力前摇 + 精英三向扇弹起始夜数
+    const kite = byId.paper_kite!;
+    expect(kite.behaviorSummary).toContain(`${PAPER_KITE_TELEGRAPH_SEC}s`);
+    expect(kite.behaviorSummary).toContain(`第 ${PAPER_KITE_ELITE_MIN_NIGHT} 夜`);
+    expect(kite.behaviorSummary).toContain('三向扇弹');
+
+    // 2. 灯笼鬼：单源引信时长（保留现有反爆与中夜反制数值）
+    const ghost = byId.lantern_ghost!;
+    expect(ghost.behaviorSummary).toContain(`${LANTERN_GHOST_FUSE_SEC}s`);
+    expect(ghost.behaviorSummary).toContain(`第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜`);
+    expect(ghost.behaviorSummary).toContain(
+      `${Math.round(LANTERN_GHOST_COUNTER_BLAST_HP_FRAC * 100)}%`,
+    );
+    expect(ghost.behaviorSummary).toContain(`${LANTERN_GHOST_COUNTER_BLAST_BURN_SEC}s`);
+
+    // 3. 影伞：单源公式推导正面格挡角度（130°）+ 破军灯破甲伞盾裂开直伤
+    const umbrella = byId.shadow_umbrella!;
+    const expectedShieldDeg = Math.round((SHADOW_UMBRELLA_SHIELD_HALF_RAD * 2 * 180) / Math.PI);
+    expect(expectedShieldDeg).toBe(130);
+    expect(umbrella.behaviorSummary).toContain(`${expectedShieldDeg}°`);
+    expect(umbrella.behaviorSummary).toContain('70%');
+    expect(umbrella.behaviorSummary).toContain('破军灯');
+    expect(umbrella.behaviorSummary).toContain('伞盾裂开');
+    expect(umbrella.behaviorSummary).toContain('正面可直伤');
+
+    // 4. 砚台怪：单源震地蓄力前摇 + 四向裂纹预警
+    const golem = byId.inkstone_golem!;
+    expect(golem.behaviorSummary).toContain(`${INKSTONE_SLAM_TELEGRAPH_SEC}s`);
+    expect(golem.behaviorSummary).toContain('四向裂纹');
+    expect(golem.counterplayTip).toContain('四向裂纹');
+
+    // 5. 更夫：单源敲锣前摇 + 半径 240 加速锣预警区
+    const watchman = byId.night_watchman!;
+    expect(watchman.behaviorSummary).toContain(`${WATCHMAN_GONG_TELEGRAPH_SEC}s`);
+    expect(watchman.behaviorSummary).toContain('240');
+    expect(watchman.behaviorSummary).toContain('加速锣预警区');
+
+    // 6. 5 种战术敌怪文案 0 英文枚举/代码词泄漏（含 px / undefined / null / NaN）
+    const tacticalTexts = [kite, ghost, umbrella, golem, watchman]
+      .flatMap((e) => [e.name, e.roleTag, e.behaviorSummary, e.counterplayTip])
+      .join(' ');
+    expect(tacticalTexts).not.toMatch(
+      /\b(paper_kite|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|undefined|null|NaN|px)\b/i,
+    );
+
+    // 7. 图鉴斗场列表前向兼容未来第 3 张地图「墨竹寒庭」（同时 100% 保留宣纸古庭与曲水墨庭原貌）
+    const futureMapId = 'bamboo_court' as unknown as ArenaMapId;
+    const mutableMaps = ARENA_MAPS as Record<string, ArenaMapMeta>;
+    const mutableIds = ALL_ARENA_MAP_IDS as unknown as ArenaMapId[];
+    try {
+      mutableMaps[futureMapId] = {
+        id: futureMapId,
+        nameZh: '墨竹寒庭',
+        subtitleZh: '竹影寒庭 · 翠竹掩体遮镖 · 霜径缓行',
+        tagsZh: ['1720×1120', '寒竹掩体', '霜径缓行'],
+        config: {
+          id: futureMapId,
+          width: 1720,
+          height: 1120,
+          wallInset: 48,
+          obstacles: [
+            {
+              id: 'bamboo_nw',
+              kind: 'stone_pillar',
+              x: 560,
+              y: 380,
+              radius: 34,
+              blocksEnemyProjectiles: true,
+            },
+          ],
+          terrainZones: [
+            {
+              id: 'frost_path',
+              kind: 'shallow_ink',
+              x: 400,
+              y: 800,
+              width: 920,
+              height: 84,
+              speedMult: 0.8,
+            },
+          ],
+        },
+      };
+      mutableIds.push(futureMapId);
+
+      const codexWithThird = buildBossAndArenaCodex('standard');
+      expect(codexWithThird.arenas).toHaveLength(3);
+      const bamboo = codexWithThird.arenas.find((a) => a.id === futureMapId)!;
+      expect(bamboo.name).toBe('墨竹寒庭');
+      expect(bamboo.isDefault).toBe(false);
+      expect(bamboo.accentColor).toBe('#52C4A8');
+      expect(bamboo.ruleSummary).toContain('竹影寒庭');
+      expect(bamboo.ruleSummary).toContain('1 处场内掩体');
+      expect(bamboo.ruleSummary).toContain('80%');
+      expect(bamboo.ruleSummary).not.toContain('曲水');
+      expect(bamboo.tacticalTip).not.toContain('曲水');
+      expect(`${bamboo.ruleSummary} ${bamboo.tacticalTip}`).not.toMatch(
+        /\b(bamboo_court|stone_pillar|shallow_ink|undefined|null|NaN)\b/i,
+      );
+    } finally {
+      const idx = mutableIds.indexOf(futureMapId);
+      if (idx >= 0) mutableIds.splice(idx, 1);
+      delete mutableMaps[futureMapId];
     }
   });
 });

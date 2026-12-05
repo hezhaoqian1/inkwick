@@ -47,6 +47,7 @@ import {
   FOLDING_FAN_TELEGRAPH_SEC,
   INK_FROG_LEAP_SEC,
   INK_FROG_TELEGRAPH_SEC,
+  INKSTONE_SLAM_TELEGRAPH_SEC,
   INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
   INK_SEA_LORD_EXPOSE_DURATION_SEC,
   INK_SEA_LORD_ID,
@@ -68,6 +69,7 @@ import {
   LAMP_HIGH_VARIANT_MIN_TIER,
   LANTERN_GHOST_COUNTER_BLAST_BURN_SEC,
   LANTERN_GHOST_COUNTER_BLAST_HP_FRAC,
+  LANTERN_GHOST_FUSE_SEC,
   MIDGAME_BREAKER_DURATION_SEC,
   MIDGAME_BREAKER_VULN_MULT,
   MIDGAME_CLEARER_BUFF_SEC,
@@ -89,7 +91,10 @@ import {
   PAPER_JUDGE_VERDICT_CROSS_SEAL_DELAY_SEC,
   PAPER_JUDGE_VERDICT_CROSS_SEAL_RADIUS,
   PAPER_JUDGE_VERDICT_CROSS_TELEGRAPH_SEC,
+  PAPER_KITE_ELITE_MIN_NIGHT,
+  PAPER_KITE_TELEGRAPH_SEC,
   REFLECT_SILENCE_DURATION_SEC,
+  SHADOW_UMBRELLA_SHIELD_HALF_RAD,
   SHALLOW_INK_SPEED_MULT,
   THOUSAND_LANTERNS_CAROUSEL_EXPOSE_DURATION_SEC,
   THOUSAND_LANTERNS_CAROUSEL_TELEGRAPH_SEC,
@@ -104,6 +109,7 @@ import {
   THOUSAND_LANTERNS_NIGHT,
   THOUSAND_LANTERNS_PHASE2_HP_FRAC,
   THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+  WATCHMAN_GONG_TELEGRAPH_SEC,
   getNightWaveSpec,
   isFlyingEnemyKind,
   resolveLampBossModifiers,
@@ -131,6 +137,7 @@ import {
   type AchievementDefinition,
   type LifetimeStats,
 } from '../sim/meta';
+import { getArenaMapAccentColor } from './metaUiViewModel';
 import { UI_THEME } from './styles';
 
 export type CodexTabId =
@@ -1230,6 +1237,10 @@ export function buildAchievementCodex(
   };
 }
 
+const SHADOW_UMBRELLA_SHIELD_DEG = Math.round(
+  (SHADOW_UMBRELLA_SHIELD_HALF_RAD * 2 * 180) / Math.PI,
+);
+
 const ENEMY_CODEX_METADATA: Readonly<
   Record<
     EnemyId,
@@ -1272,8 +1283,8 @@ const ENEMY_CODEX_METADATA: Readonly<
     roleTag: '浮空单镖',
     accentColor: '#6EA8C8',
     isNewRoster: false,
-    behaviorSummary: '中远距悬停蓄力发射高速朱红墨矢（第 4 夜起精英齐射 3 矢扇形）；全程浮空无视曲水浅滩。',
-    counterplayTip: '善用曲水灯柱挡镖，斜向切近优先点清以减轻中后夜远程弹幕压迫。',
+    behaviorSummary: `中远距悬停蓄力 ${PAPER_KITE_TELEGRAPH_SEC}s 后发射高速朱红墨矢（第 ${PAPER_KITE_ELITE_MIN_NIGHT} 夜起精英三向扇弹齐射）；全程浮空无视曲水浅滩。`,
+    counterplayTip: '见悬停蓄力闪光即横移变向，善用曲水灯柱挡镖并斜向切近优先点清。',
   },
   folding_fan: {
     roleCategory: 'ranged_air',
@@ -1296,7 +1307,7 @@ const ENEMY_CODEX_METADATA: Readonly<
     roleTag: '引信爆裂',
     accentColor: '#D9A72B',
     isNewRoster: false,
-    behaviorSummary: `贴近后点燃引信缓行膨胀，读条结束自爆高伤（自爆无墨滴）；第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜起引信期被击杀可触发反爆友伤（${Math.round(LANTERN_GHOST_COUNTER_BLAST_HP_FRAC * 100)}% 血爆裂 + ${LANTERN_GHOST_COUNTER_BLAST_BURN_SEC}s 灼烧）且更易被击退。`,
+    behaviorSummary: `贴近后点燃 ${LANTERN_GHOST_FUSE_SEC}s 引信缓行膨胀，读条结束自爆高伤（自爆无墨滴）；第 ${MIDGAME_COUNTERPLAY_MIN_NIGHT} 夜起引信期被击杀可触发反爆友伤（${Math.round(LANTERN_GHOST_COUNTER_BLAST_HP_FRAC * 100)}% 血爆裂 + ${LANTERN_GHOST_COUNTER_BLAST_BURN_SEC}s 灼烧）且更易被击退。`,
     counterplayTip: '切勿放任贴脸引爆；中后期在怪群中故意点杀引信灯笼鬼，借反爆顺势清场！',
   },
   shadow_umbrella: {
@@ -1304,24 +1315,24 @@ const ENEMY_CODEX_METADATA: Readonly<
     roleTag: '正面格挡',
     accentColor: '#9A6BB8',
     isNewRoster: false,
-    behaviorSummary: '展开 130° 正面墨伞大幅减免定向兵刃伤害（正面减伤 70%），转身速度受限。',
-    counterplayTip: '冲刺绕背集火，或直接以范围法术 / 「破军灯」破甲正面穿盾速杀。',
+    behaviorSummary: `展开 ${SHADOW_UMBRELLA_SHIELD_DEG}° 正面墨伞大幅减免定向兵刃伤害（正面减伤 70%），转身速度受限；受「破军灯」破甲后伞盾裂开、正面可直伤。`,
+    counterplayTip: '冲刺绕背集火，或直接以范围法术 / 「破军灯」破甲令伞盾裂开、正面直伤速杀。',
   },
   inkstone_golem: {
     roleCategory: 'special_support',
     roleTag: '重甲震地',
     accentColor: '#C79858',
     isNewRoster: false,
-    behaviorSummary: `厚血重甲且高达 ${Math.round(ENEMY_DEFS.inkstone_golem.knockbackResist * 100)}% 抗击退，近身原地停步蓄力后释放大范围高伤震地。`,
-    counterplayTip: '见地面震荡预警圈立即抽身，留高倍率成牌或借易伤窗集中斩杀。',
+    behaviorSummary: `厚血重甲且高达 ${Math.round(ENEMY_DEFS.inkstone_golem.knockbackResist * 100)}% 抗击退，近身原地停步蓄力 ${INKSTONE_SLAM_TELEGRAPH_SEC}s（地面浮现预警圈与四向裂纹）后释放大范围高伤震地。`,
+    counterplayTip: '见地面震荡预警圈与四向裂纹立即抽身，留高倍率成牌或借易伤窗集中斩杀。',
   },
   night_watchman: {
     roleCategory: 'special_support',
     roleTag: '敲锣提速',
     accentColor: '#B59B6B',
     isNewRoster: false,
-    behaviorSummary: '游走于中距辅助位，周期性举锣敲响大范围提速光环，大幅加快周遭墨灵移速。',
-    counterplayTip: '一经入场优先点杀，防止成群提速墨灵合围压缩走位空间。',
+    behaviorSummary: `游走于中距辅助位，周期性举锣蓄力 ${WATCHMAN_GONG_TELEGRAPH_SEC}s 展开半径 240 的大范围加速锣预警区，敲响后大幅加快周遭墨灵移速（+45%）。`,
+    counterplayTip: '见其举锣亮起大范围加速锣预警区即优先点杀，防止成群提速墨灵合围压缩走位空间。',
   },
 };
 
@@ -1575,20 +1586,83 @@ export function buildBossAndArenaCodex(
   const arenas: ArenaMapCodexEntry[] = ALL_ARENA_MAP_IDS.map((id) => {
     const meta = ARENA_MAPS[id];
     const isDefault = id === DEFAULT_ARENA_MAP_ID;
-    const pillarCount = meta.config.obstacles?.length ?? 0;
+    const isWindingPavilion = id === 'winding_pavilion';
+    const obstacles = meta.config.obstacles ?? [];
+    const terrainZones = meta.config.terrainZones ?? [];
+    const pillarCount = obstacles.length;
+
+    let ruleSummary: string;
+    let tacticalTip: string;
+    if (isDefault) {
+      ruleSummary =
+        '四方无遮拦宣纸庭院，走位与弹幕轨迹完全直观透明；全部每日挑战均固定于本场公平竞速。';
+      tacticalTip = '适合全流派大开大合绕圈风筝与大范围清场，无视地形阻隔。';
+    } else if (isWindingPavilion) {
+      ruleSummary = `宽画卷格局内置 ${pillarCount} 座八角雕石灯柱（顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）与南北曲水浅滩（地面涉水移速 ${shallowPct}%，冲刺、中央干爽石桥、浮空敌与首领不受限）。`;
+      tacticalTip = '借石柱天然挡掉纸鸢/判官弹幕，绕中央石桥卡口极利阵图师布设三才墨阵。';
+    } else {
+      const blockingCount = obstacles.filter((o) => o.blocksEnemyProjectiles).length;
+      const featureParts: string[] = [];
+      if (pillarCount > 0) {
+        featureParts.push(
+          blockingCount > 0
+            ? `内置 ${pillarCount} 处场内掩体（可顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）`
+            : `内置 ${pillarCount} 处场内地形阻隔（可顺滑绕行规避追击）`,
+        );
+      }
+      if (terrainZones.length > 0) {
+        const finiteMults = terrainZones
+          .map((z) => z.speedMult)
+          .filter((m) => Number.isFinite(m));
+        const minSpeedMult = finiteMults.length > 0 ? Math.min(...finiteMults) : 1;
+        const maxSpeedMult = finiteMults.length > 0 ? Math.max(...finiteMults) : 1;
+        if (minSpeedMult < 1 && maxSpeedMult <= 1) {
+          featureParts.push(
+            `${terrainZones.length} 处地形缓行区（地面移速 ${Math.round(minSpeedMult * 100)}%，冲刺、浮空敌与首领不受限）`,
+          );
+        } else if (maxSpeedMult > 1 && minSpeedMult >= 1) {
+          featureParts.push(
+            `${terrainZones.length} 处地形增速区（地面移速 ${Math.round(maxSpeedMult * 100)}%）`,
+          );
+        } else {
+          featureParts.push(`${terrainZones.length} 处特色地形区域`);
+        }
+      }
+      const tagSummary = meta.tagsZh
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0)
+        .join(' / ');
+      ruleSummary =
+        featureParts.length > 0
+          ? `${meta.subtitleZh}；${featureParts.join('，')}。`
+          : tagSummary.length > 0
+            ? `${meta.subtitleZh}（格局特征：${tagSummary}）。`
+            : `${meta.subtitleZh}。`;
+
+      const featureTags = meta.tagsZh
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0 && !t.includes('×'))
+        .slice(0, 2);
+      if (blockingCount > 0 && terrainZones.length > 0) {
+        tacticalTip = '善用场内掩体挡掉远程弹幕，并结合地形分区拉扯怪潮节奏与走位路径。';
+      } else if (blockingCount > 0) {
+        tacticalTip = '善用场内掩体截停远程弹幕，贴掩体绕行拉扯近战墨潮并稳抓出牌时机。';
+      } else if (terrainZones.length > 0) {
+        tacticalTip = '留意地面特殊地形区移速变化，善用纸灯冲刺跨越并借地形风筝追兵。';
+      } else {
+        tacticalTip = `结合本场「${featureTags.length > 0 ? featureTags.join('、') : meta.nameZh}」格局特征灵活走位清场。`;
+      }
+    }
+
     return {
       id,
       name: meta.nameZh,
       subtitle: meta.subtitleZh,
       dimensionsLabel: `${meta.config.width}×${meta.config.height}`,
       tags: meta.tagsZh,
-      ruleSummary: isDefault
-        ? '四方无遮拦宣纸庭院，走位与弹幕轨迹完全直观透明；全部每日挑战均固定于本场公平竞速。'
-        : `宽画卷格局内置 ${pillarCount} 座八角雕石灯柱（顺滑绕行并截停敌方弹幕，我方弹幕与法术无阻）与南北曲水浅滩（地面涉水移速 ${shallowPct}%，冲刺、中央干爽石桥、浮空敌与首领不受限）。`,
-      tacticalTip: isDefault
-        ? '适合全流派大开大合绕圈风筝与大范围清场，无视地形阻隔。'
-        : '借石柱天然挡掉纸鸢/判官弹幕，绕中央石桥卡口极利阵图师布设三才墨阵。',
-      accentColor: isDefault ? UI_THEME.lanternWarm : '#52C4A8',
+      ruleSummary,
+      tacticalTip,
+      accentColor: getArenaMapAccentColor(id),
       isDefault,
     };
   });
