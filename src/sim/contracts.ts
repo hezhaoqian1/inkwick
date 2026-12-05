@@ -279,7 +279,7 @@ export type WalkerId =
   | 'gambler'
   | 'formation_master';
 
-export type ArenaMapId = 'courtyard' | 'winding_pavilion';
+export type ArenaMapId = 'courtyard' | 'winding_pavilion' | 'bamboo_grove';
 
 export type GamePhase = 'combat' | 'shop' | 'victory' | 'defeat';
 

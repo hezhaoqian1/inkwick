@@ -14,6 +14,7 @@ import {
 } from '../../src/sim/contracts';
 import { SeededRng, SimEventBus, type CombatRunModifiers } from '../../src/sim/core';
 import {
+  ALL_ARENA_MAP_IDS,
   CombatSim,
   createStarterWeapons,
   ENEMY_HP_NIGHT_BASE,
@@ -909,7 +910,7 @@ Options:
   --seed-prefix <s>   Seed prefix for deterministic paired runs (default: m1)
   --walker <id>       Walker ID (default: lantern_bearer)
   --lamp <1..10>      Lamp Tier difficulty 1..10 (default: 1; Lamp 7-10 enables high-lamp Boss variants)
-  --map <id>          Arena Map ID: courtyard | winding_pavilion (default: courtyard)
+  --map <id>          Arena Map ID: ${ALL_ARENA_MAP_IDS.join(' | ')} (default: courtyard)
   --shop              Enable greedy ShopEngine pass after cleared nights (default: on when nights > 1)
   --no-shop           Disable ShopEngine pass even when nights > 1
   --json              Output JSON instead of formatted table
@@ -1013,7 +1014,7 @@ function parseCliArgs(argv: readonly string[]): SimRunnerConfig | null {
       i += 1;
     } else if (arg === '--map' || arg === '--arena-map') {
       if (!isValidArenaMapId(next)) {
-        throw new Error(`Unknown ${arg} "${next}". Expected: courtyard | winding_pavilion`);
+        throw new Error(`Unknown ${arg} "${next}". Expected: ${ALL_ARENA_MAP_IDS.join(' | ')}`);
       }
       arenaMapId = next;
       i += 1;

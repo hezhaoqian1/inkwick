@@ -721,7 +721,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     // 8.5 切入 Tab #6 「首领与斗场 (5)」：验证三首领 + 双斗场 + 三符灯渲染及灯阶 1–6 / 7–9 / 10 实时血量与变招切换
     codexUI.open('bosses_arenas');
     expect(root.findAll((el) => el.classList.contains('iw-codex-boss-card'))).toHaveLength(3);
-    expect(root.findAll((el) => el.classList.contains('iw-codex-arena-card'))).toHaveLength(2);
+    expect(root.findAll((el) => el.classList.contains('iw-codex-arena-card'))).toHaveLength(ALL_ARENA_MAP_IDS.length);
     expect(root.findAll((el) => el.classList.contains('iw-codex-mech-card'))).toHaveLength(3);
     expect(root.findAll((el) => el.classList.contains('iw-codex-boss-variant') && el.classList.contains('is-active'))).toHaveLength(0);
     expect(root.findByClass('iw-codex-body')!.collectText()).toContain(
@@ -955,7 +955,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     const high = buildBossAndArenaCodex('high_lamp');
     const eternal = buildBossAndArenaCodex('eternal_night');
 
-    expect(std.totalMajorEntries).toBe(5);
+    expect(std.totalMajorEntries).toBe(3 + ALL_ARENA_MAP_IDS.length);
     expect(std.highLampActive).toBe(false);
     expect(std.bossHpMult).toBe(1);
     expect(std.bosses.map((b) => b.scaledMaxHp)).toEqual([
@@ -998,8 +998,8 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(std.mechanics[0]!.summary).not.toContain('冲刺穿圈');
     expect(std.mechanics[2]!.summary).toContain('冲刺穿圈');
 
-    // 双斗场地形单源校验
-    expect(std.arenas).toHaveLength(2);
+    // 全斗场地形单源校验
+    expect(std.arenas).toHaveLength(ALL_ARENA_MAP_IDS.length);
     const wp = std.arenas.find((a) => a.id === 'winding_pavilion')!;
     expect(wp.name).toBe(ARENA_MAPS.winding_pavilion.nameZh);
     expect(wp.dimensionsLabel).toBe(
@@ -1547,7 +1547,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       mutableIds.push(futureMapId);
 
       const codexWithThird = buildBossAndArenaCodex('standard');
-      expect(codexWithThird.arenas).toHaveLength(3);
+      expect(codexWithThird.arenas).toHaveLength(ALL_ARENA_MAP_IDS.length);
       const bamboo = codexWithThird.arenas.find((a) => a.id === futureMapId)!;
       expect(bamboo.name).toBe('墨竹寒庭');
       expect(bamboo.isDefault).toBe(false);
