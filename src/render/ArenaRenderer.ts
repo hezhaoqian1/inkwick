@@ -146,6 +146,11 @@ export type {
 };
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
+export type FirstEncounterCueKind =
+  | 'paper_kite'
+  | 'folding_fan'
+  | 'talisman_doll'
+  | 'lantern_ghost';
 
 interface UnitCircleLut {
   readonly count: number;
@@ -858,6 +863,8 @@ export class ArenaRenderer {
   private inkAbsorbGlowTimer = 0;
   private inkAbsorbStreak = 0;
   private inkAbsorbStreakResetTimer = 0;
+  private handReadyCueCooldown = 0;
+  private seenFirstEncounterCueMask = 0;
   private hitstopTimer = 0;
   private hitstopNormalCooldown = 0;
   private hitstopHeavyCooldown = 0;
@@ -1627,6 +1634,84 @@ export class ArenaRenderer {
     this.spawnFloatingText(x, y - 36, '冲刺充能中', '#2C3E4A', false, 0.96, true);
   }
 
+  /**
+   * Show lightweight onboarding cue above the player when the Night 1 hand dock first unfolds.
+   * Intentionally bypasses `showDamageNumbers`, rate-limited to 0.6s, and uses high-contrast
+   * dark antique-gold ink (#6B4710) with warm xuan-paper stroke (#F8F4EA) — zero §7 danger red.
+   */
+  showHandReadyCue(x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (this.handReadyCueCooldown > 0) return;
+    this.handReadyCueCooldown = 0.6;
+    this.spawnFloatingText(x, y - 34, '符牌展开 · 凑对施法', '#6B4710', false, 1.0, true);
+  }
+
+  /**
+   * Show one-shot per-run diegetic threat callout above a Night 2–3 new enemy archetype on first encounter.
+   * Bypasses `showDamageNumbers`, clamps safely inside arena bounds, and uses §7-safe AAA-contrast ink hues
+   * with `#F8F4EA` xuan-paper stroke (zero danger vermilion, zero extra Graphics/earcut primitives).
+   */
+  showFirstEncounterCue(
+    kind: FirstEncounterCueKind,
+    x: number,
+    y: number,
+  ): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+
+    let bit: number;
+    let label: string;
+    let color: string;
+    switch (kind) {
+      case 'paper_kite':
+        bit = 1 << 0;
+        label = '纸鸢狙击 · 走位避弹';
+        color = '#2C3E4A';
+        break;
+      case 'folding_fan':
+        bit = 1 << 1;
+        label = '折扇三镖 · 错身闪避';
+        color = '#2C3E4A';
+        break;
+      case 'talisman_doll':
+        bit = 1 << 2;
+        label = '符纸分裂 · 范围清场';
+        color = '#6B4710';
+        break;
+      case 'lantern_ghost':
+        bit = 1 << 3;
+        label = '灯鬼将爆 · 速离红圈！';
+        color = '#5E2C12';
+        break;
+      default:
+        return false;
+    }
+
+    if ((this.seenFirstEncounterCueMask & bit) !== 0) return false;
+    this.seenFirstEncounterCueMask |= bit;
+
+    const minX = this.arena.wallInset + 72;
+    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
+    const minY = this.arena.wallInset + 64;
+    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
+    const cx = clamp(x, minX, maxX);
+    const cy = clamp(y - 34, minY, maxY);
+
+    this.spawnFloatingText(cx, cy, label, color, false, 1.02, true, {
+      enemyId: -1,
+      amount: 0,
+      isMajor: true,
+      baseAlpha: 1.0,
+      lifeSec: 1.25,
+      vy: -20,
+    });
+    return true;
+  }
+
+  /** Reset per-run first-encounter threat callout deduplication (run start / retry / replay). */
+  resetFirstEncounterCues(): void {
+    this.seenFirstEncounterCueMask = 0;
+  }
+
   private addCameraKick(dx: number, dy: number, magnitude: number): void {
     if (magnitude <= 0 || this.isMotionReduced()) return;
     const lenSq = dx * dx + dy * dy;
@@ -2147,6 +2232,7 @@ export class ArenaRenderer {
     this.inkAbsorbGlowTimer = 0;
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
+    this.handReadyCueCooldown = 0;
     this.lowHpVeilGraphics.clear().setVisible(false);
     this.lowHpVeilVisible = false;
     this.lastLowHpVeilAlpha = -1;
@@ -3587,6 +3673,8 @@ export class ArenaRenderer {
     this.inkAbsorbGlowTimer = 0;
     this.inkAbsorbStreak = 0;
     this.inkAbsorbStreakResetTimer = 0;
+    this.handReadyCueCooldown = 0;
+    this.seenFirstEncounterCueMask = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -4568,6 +4656,8 @@ export class ArenaRenderer {
       readonly amount: number;
       readonly isMajor: boolean;
       readonly baseAlpha: number;
+      readonly lifeSec?: number;
+      readonly vy?: number;
     },
   ): void {
     const incomingIsMajor = meta?.isMajor ?? true;
@@ -4625,8 +4715,8 @@ export class ArenaRenderer {
     fn.vx = tightJitter
       ? this.vfxRng.nextFloat(-8, 8)
       : this.vfxRng.nextFloat(-16, 16);
-    fn.vy = isCrit ? -68 : tightJitter ? -34 : -46;
-    fn.maxLife = isCrit ? 0.72 : tightJitter ? 0.48 : 0.56;
+    fn.vy = meta?.vy ?? (isCrit ? -68 : tightJitter ? -34 : -46);
+    fn.maxLife = meta?.lifeSec ?? (isCrit ? 0.72 : tightJitter ? 0.48 : 0.56);
     fn.life = fn.maxLife;
     fn.isCrit = isCrit;
     fn.baseScale = (isCrit ? 1.32 : 0.94) * scaleMult;
@@ -4787,6 +4877,9 @@ export class ArenaRenderer {
       if (this.inkAbsorbStreakResetTimer <= 0) {
         this.inkAbsorbStreak = 0;
       }
+    }
+    if (this.handReadyCueCooldown > 0) {
+      this.handReadyCueCooldown = Math.max(0, this.handReadyCueCooldown - dt);
     }
     const pulseBoost = this.playerCastPulse * this.playerCastPulse * 0.12;
 
@@ -11484,6 +11577,61 @@ export class ArenaRenderer {
         x + Math.cos(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
         y + Math.sin(a1) * NIGHT1_LANTERN_CAST_RANGE_PX,
       );
+    }
+
+    // 1c. Warm antique-gold dashed spirit tether when player is in Path B cast-ignition range (lineBetween only, zero earcut)
+    if (
+      inCastRange &&
+      player &&
+      Number.isFinite(playerDist) &&
+      Number.isFinite(player.radius) &&
+      playerDist > Math.max(0, player.radius) + 14
+    ) {
+      const playerRadius = Math.max(0, player.radius);
+      const invDist = 1 / playerDist;
+      const dirX = (x - player.x) * invDist;
+      const dirY = (y - player.y) * invDist;
+      const startX = player.x + dirX * playerRadius;
+      const startY = player.y + dirY * playerRadius;
+      const endX = x - dirX * 12;
+      const endY = y - dirY * 12;
+      const spanX = endX - startX;
+      const spanY = endY - startY;
+      const isLow = this.graphicsQuality === 'low';
+      const dashCount = isLow ? 3 : 5;
+      const dashLen = 1 / (dashCount + (dashCount - 1) * 0.6);
+      const dashStride = dashLen * 1.6;
+      g.lineStyle(isLow ? 1.8 : 2.2, 0xc98a22, (isLow ? 0.68 : 0.84) * visAlpha);
+      for (let k = 0; k < dashCount; k++) {
+        const t0 = k * dashStride;
+        const t1 = Math.min(1, t0 + dashLen);
+        g.lineBetween(
+          startX + spanX * t0,
+          startY + spanY * t0,
+          startX + spanX * t1,
+          startY + spanY * t1,
+        );
+      }
+      if (!isLow) {
+        const motionReduced = this.isMotionReduced();
+        const perpX = -dirY * 3.5;
+        const perpY = dirX * 3.5;
+        const sparkAlpha = (motionReduced ? 0.92 : 0.84 + pulse * 0.14) * visAlpha;
+        g.lineStyle(1.8, PALETTE.lanternWarm, sparkAlpha);
+        for (let s = 0; s < 2; s++) {
+          const rawU = (this.renderTime * 0.9 + s * 0.5) % 1;
+          const u = motionReduced
+            ? s === 0
+              ? 0.38
+              : 0.62
+            : rawU < 0
+              ? rawU + 1
+              : rawU;
+          const sx = startX + spanX * u;
+          const sy = startY + spanY * u;
+          g.lineBetween(sx - perpX, sy - perpY, sx + perpX, sy + perpY);
+        }
+      }
     }
 
     // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)

@@ -2929,4 +2929,34 @@ describe('New-player N1–N3 walkthrough Top-5 UX fixes', () => {
     expect(vN3Res.text).toContain('门派共鸣已激活');
     expect(vN3Res.text).toContain('从左到右');
   });
+
+  it('switches n1_hand_reveal copy cleanly when hasTutorialCardBadges is false (retry run without 「荐」 badges) while preserving default copy', () => {
+    const ctrlDefault = new OnboardingGuideController({ enabled: true });
+    ctrlDefault.update(makeCtx({ night: 1, nightElapsedSec: 0, dt: 0 }));
+    const vDefault = ctrlDefault.update(
+      makeCtx({ night: 1, nightElapsedSec: 9.5, dt: 9.5 }),
+    );
+    expect(vDefault.stage).toBe('n1_hand_reveal');
+    expect(vDefault.text).toContain('「荐」');
+
+    const ctrlRetry = new OnboardingGuideController({ enabled: true });
+    ctrlRetry.update(
+      makeCtx({ night: 1, nightElapsedSec: 0, dt: 0, hasTutorialCardBadges: false }),
+    );
+    const vRetry = ctrlRetry.update(
+      makeCtx({
+        night: 1,
+        nightElapsedSec: 9.5,
+        dt: 9.5,
+        hasTutorialCardBadges: false,
+      }),
+    );
+    expect(vRetry.stage).toBe('n1_hand_reveal');
+    expect(vRetry.tag).toBe('初夜 · 符牌初现');
+    expect(vRetry.text).not.toContain('荐');
+    expect(vRetry.text).toContain('自动瞄准');
+    expect(vRetry.text).toContain('1–8');
+    expect(vRetry.text).toContain('凑对子');
+    expect(vRetry.text).toContain('E');
+  });
 });
