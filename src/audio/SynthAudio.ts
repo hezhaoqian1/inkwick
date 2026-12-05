@@ -212,6 +212,8 @@ export class SynthAudio {
   private lastTalismanSplitAt = -1;
   private lastUmbrellaBlockAt = -1;
   private lastWatchmanWindupAt = -1;
+  private lastCardDrawAt = -1;
+  private lastCardBurnoutAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -351,6 +353,10 @@ export class SynthAudio {
     let sawInkSeaVictory = false;
     let bossPhaseChangedTo = 0;
     let sawPickup = false;
+    let sawNightStarted = false;
+    let sawCardDrawn = false;
+    let sawCardBurnedOut = false;
+    let cardBurnedOutWasInkSeal = false;
     let spellCastBreakdown: ScoreBreakdown | null = null;
     if (this.firedWeapons.size > 0) {
       this.firedWeapons.clear();
@@ -412,6 +418,18 @@ export class SynthAudio {
           break;
         case 'ink_collected':
           sawPickup = true;
+          break;
+        case 'night_started':
+          sawNightStarted = true;
+          break;
+        case 'card_drawn':
+          sawCardDrawn = true;
+          break;
+        case 'card_burned_out':
+          sawCardBurnedOut = true;
+          if (ev.card?.seal === 'ink_seal') {
+            cardBurnedOutWasInkSeal = true;
+          }
           break;
         case 'player_damaged':
           if (ev.dodged) {
@@ -512,6 +530,11 @@ export class SynthAudio {
     }
     if (killCount > 0) this.playEnemyKill(killCount);
     if (sawPickup) this.playInkPickup();
+    if (sawCardBurnedOut) {
+      this.playCardBurnout(cardBurnedOutWasInkSeal);
+    } else if (sawCardDrawn && !sawNightStarted) {
+      this.playCardDraw();
+    }
     if (sawDodge) this.playPlayerDodge();
     if (sawHurt) this.playPlayerHurt();
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
@@ -1579,6 +1602,8 @@ export class SynthAudio {
     this.lastTalismanSplitAt = -1;
     this.lastUmbrellaBlockAt = -1;
     this.lastWatchmanWindupAt = -1;
+    this.lastCardDrawAt = -1;
+    this.lastCardBurnoutAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -6941,6 +6966,150 @@ export class SynthAudio {
     }
   }
 
+  /** Feather-light rice-paper slide & bamboo flick when a live combat card enters the hand. */
+  playCardDraw(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastCardDrawAt >= 0 &&
+      now >= this.lastCardDrawAt &&
+      now - this.lastCardDrawAt < 0.18
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.08, false)) return;
+    this.lastCardDrawAt = now;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880.0, now);
+    osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.045);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.018, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.4, now);
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(3100, now + 0.04);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.026, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.02, 0.048);
+      src.stop(now + 0.056);
+    }
+  }
+
+  /**
+   * Distinct audio cue when a hand-overflow card burns out:
+   * muted charred-parchment descending singe for normal burn-out, or ascending D-pentatonic ink-seal chime when ink_seal procs.
+   */
+  playCardBurnout(isInkSeal = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastCardBurnoutAt >= 0 &&
+      now >= this.lastCardBurnoutAt &&
+      now - this.lastCardBurnoutAt < 0.22
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.19, false)) return;
+    this.lastCardBurnoutAt = now;
+
+    if (isInkSeal) {
+      const seal = ctx.createOscillator();
+      seal.type = 'triangle';
+      seal.frequency.setValueAtTime(293.66, now);
+      seal.frequency.exponentialRampToValueAtTime(587.33, now + 0.14);
+
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.0001, now);
+      sGain.gain.linearRampToValueAtTime(0.068, now + 0.008);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.165);
+
+      seal.connect(sGain);
+      sGain.connect(this.masterGain);
+      seal.start(now);
+      seal.stop(now + 0.175);
+
+      const glint = ctx.createOscillator();
+      glint.type = 'sine';
+      glint.frequency.setValueAtTime(880.0, now);
+      glint.frequency.exponentialRampToValueAtTime(1174.66, now + 0.11);
+
+      const gGain = ctx.createGain();
+      gGain.gain.setValueAtTime(0.0001, now);
+      gGain.gain.linearRampToValueAtTime(0.042, now + 0.01);
+      gGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+      glint.connect(gGain);
+      gGain.connect(this.masterGain);
+      glint.start(now);
+      glint.stop(now + 0.14);
+    } else {
+      const singe = ctx.createOscillator();
+      singe.type = 'triangle';
+      singe.frequency.setValueAtTime(440.0, now);
+      singe.frequency.exponentialRampToValueAtTime(220.0, now + 0.14);
+
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.0001, now);
+      sGain.gain.linearRampToValueAtTime(0.064, now + 0.008);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+      singe.connect(sGain);
+      sGain.connect(this.masterGain);
+      singe.start(now);
+      singe.stop(now + 0.17);
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2600, now);
+      hp.frequency.exponentialRampToValueAtTime(1100, now + 0.11);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.046, now + 0.007);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+
+      src.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(this.masterGain);
+      src.start(now, 0.06, 0.11);
+      src.stop(now + 0.125);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -6994,6 +7163,8 @@ export class SynthAudio {
     this.lastTalismanSplitAt = -1;
     this.lastUmbrellaBlockAt = -1;
     this.lastWatchmanWindupAt = -1;
+    this.lastCardDrawAt = -1;
+    this.lastCardBurnoutAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
