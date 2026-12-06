@@ -921,6 +921,7 @@ export class SynthAudio {
   handleShockwaves(
     shockwaves: readonly ShockwaveEffect[],
     arena?: ArenaConfig | null,
+    player?: Readonly<PlayerState> | null,
   ): void {
     let suppressOneBossSummonGong = this.suppressNextGongPulse;
     this.suppressNextGongPulse = false;
@@ -958,7 +959,10 @@ export class SynthAudio {
       if (sw.kind === 'gong_pulse') {
         if (suppressOneBossSummonGong && sw.radius <= 170) {
           suppressOneBossSummonGong = false;
-        } else {
+        } else if (
+          sw.radius <= 170 ||
+          this.isWithinAudibleRange(sw.x, sw.y, player)
+        ) {
           sawGong = true;
         }
       } else if (sw.kind === 'ink_seal_pulse') {
@@ -991,12 +995,16 @@ export class SynthAudio {
       } else if (sw.kind === 'dual_lantern_clearer') {
         sawDualLanternClearer = true;
       } else if (sw.kind === 'pillar_block') {
-        sawPillarBlock = true;
+        if (this.isWithinAudibleRange(sw.x, sw.y, player)) {
+          sawPillarBlock = true;
+        }
       } else if (
         sw.kind === 'lantern_blast' ||
         sw.kind === 'inkstone_slam'
       ) {
-        sawBlast = true;
+        if (this.isWithinAudibleRange(sw.x, sw.y, player)) {
+          sawBlast = true;
+        }
       }
     }
 

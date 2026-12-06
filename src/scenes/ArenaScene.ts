@@ -3579,6 +3579,7 @@ export class ArenaScene extends Phaser.Scene {
         weapons: p.weapons,
         ownedItemIds: this.sim.getOwnedItemIds(),
         manualLevels,
+        ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
         stats: p.stats,
         showCornerHud: true,
         interactive: !this.replayPlayer && inActiveCombat,
@@ -4738,6 +4739,9 @@ export class ArenaScene extends Phaser.Scene {
       weapons: snap.player.weapons,
       ownedItemIds: this.sim.getOwnedItemIds(),
       manualLevels: this.sim.getManualLevels(),
+      ...(this.sim.getAllHandBaseMultBonus() > 0
+        ? { allHandBaseMultBonus: this.sim.getAllHandBaseMultBonus() }
+        : {}),
       newUnlocks,
       unlockedAchievementIds: this.metaSave.unlockedAchievements,
       lifetimeStats: this.metaSave.lifetimeStats,
@@ -5587,7 +5591,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this.audio.handleBossState(snap.boss, snap.phase);
-    this.audio.handleShockwaves(snap.shockwaves, snap.arena);
+    this.audio.handleShockwaves(snap.shockwaves, snap.arena, snap.player);
     this.audio.handleFormation(snap.formationNodes, snap.formationDetonations);
     this.audio.handleEarlyEnemiesAndTerrain(
       snap.enemies,

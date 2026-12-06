@@ -628,6 +628,9 @@ export class ArenaRenderer {
   private formationGraphicsDirty = false;
   private readonly formationCountLabel: Phaser.GameObjects.Text;
   private lastFormationLabelText = '';
+  private formationBadgePending = false;
+  private formationBadgeRawX = 0;
+  private formationBadgeRawY = 0;
   private readonly diegeticGraphics: Phaser.GameObjects.Graphics;
   private readonly hpBarGraphics: Phaser.GameObjects.Graphics;
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
@@ -1826,15 +1829,20 @@ export class ArenaRenderer {
           extTop !== null ? extTop : this.wickBarHidden ? 104 : 134;
         topHudInset = Math.max(topHudInset, bannerBaseTop + 82);
       }
-      const bottomHudInset = 196;
       const camMinX = cam.scrollX + safeHalfW;
       const camMaxX = Math.max(camMinX, cam.scrollX + cam.width - safeHalfW);
+      cx = clamp(cx, camMinX, camMaxX);
+      // Clear top-left (.iw-hud-tl: x 14..268, y 12..108) and top-right (.iw-hud-tr: y 12..118) corner HUDs
+      const screenX = cx - cam.scrollX;
+      if (screenX - safeHalfW < 268 || screenX + safeHalfW > cam.width - 320) {
+        topHudInset = Math.max(topHudInset, 124);
+      }
+      const bottomHudInset = 196;
       const camMinY = cam.scrollY + topHudInset;
       const camMaxY = Math.max(
         camMinY,
         cam.scrollY + cam.height - bottomHudInset,
       );
-      cx = clamp(cx, camMinX, camMaxX);
       cy = clamp(cy, camMinY, camMaxY);
     }
 
@@ -2536,6 +2544,9 @@ export class ArenaRenderer {
     this.formationGraphicsDirty = false;
     this.formationCountLabel.setVisible(false);
     this.lastFormationLabelText = '';
+    this.formationBadgePending = false;
+    this.formationBadgeRawX = 0;
+    this.formationBadgeRawY = 0;
 
     for (let i = 0; i < this.wickSlots.length; i++) {
       this.wickSlots[i].flashTimer = 0;
@@ -3963,6 +3974,7 @@ export class ArenaRenderer {
       activeBossEntity,
       snapshot.wicks.length > 0,
     );
+    this.syncFormationCountLabel();
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
     this.syncMidgameDualLanternLabels(snapshot);
@@ -4109,6 +4121,9 @@ export class ArenaRenderer {
     this.dualLabelSlots[0].label = null;
     this.dualLabelSlots[1].active = false;
     this.dualLabelSlots[1].label = null;
+    this.formationBadgePending = false;
+    this.formationBadgeRawX = 0;
+    this.formationBadgeRawY = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -10227,6 +10242,7 @@ export class ArenaRenderer {
     detonations: readonly FormationDetonationEffect[] | undefined,
     player?: Readonly<PlayerState>,
   ): void {
+    this.formationBadgePending = false;
     const nodeCount = nodes ? nodes.length : 0;
     const detCount = detonations ? detonations.length : 0;
     if (nodeCount === 0 && detCount === 0) {
@@ -10389,8 +10405,10 @@ export class ArenaRenderer {
                 : clamp(aboveY, padTop, this.arena.height - padBottom);
           }
         }
-        const clamped = this.clampCalloutToHudSafeViewport(lx, ly, 88);
-        this.formationCountLabel.setPosition(clamped.x, clamped.y).setVisible(true);
+        this.formationBadgePending = true;
+        this.formationBadgeRawX = lx;
+        this.formationBadgeRawY = ly;
+        this.formationCountLabel.setVisible(true);
       } else if (this.formationCountLabel.visible) {
         this.formationCountLabel.setVisible(false);
         this.lastFormationLabelText = '';
@@ -10468,6 +10486,21 @@ export class ArenaRenderer {
         }
       }
     }
+  }
+
+  /**
+   * Positions the Ink Array enclosed-enemy badge AFTER updateCamera() so HUD-safe clamping
+   * always reads the current frame's camera scroll with zero 1-frame lag and zero allocation.
+   */
+  private syncFormationCountLabel(): void {
+    if (!this.formationBadgePending) return;
+    this.formationBadgePending = false;
+    const clamped = this.clampCalloutToHudSafeViewport(
+      this.formationBadgeRawX,
+      this.formationBadgeRawY,
+      88,
+    );
+    this.formationCountLabel.setPosition(clamped.x, clamped.y);
   }
 
   private drawDiegeticPlayerHud(player: Readonly<PlayerState>): void {
@@ -12508,50 +12541,29 @@ export class ArenaRenderer {
       this.lastNight1LanternLabelStr = nextLabel;
     }
 
-    const hudBottomScreenY =
-      this.externalBossHudTopY !== null
-        ? this.externalBossHudTopY
-        : this.wickBarHidden
-          ? 14
-          : snapshot.wicks.length > 0
-            ? 134
-            : 104;
-    const screenX = hasCamViewport ? (x - viewLeft) / invZoom : x;
-    const nearCornerHud =
-      hasCamViewport &&
-      (screenX < 280 || screenX > cam.width - 340);
-    const centerTopSafeY = this.onboardingSlipVisible
-      ? Math.max(this.wickBarHidden ? 68 : 174, hudBottomScreenY + (this.wickBarHidden ? 52 : 64))
-      : Math.max(this.wickBarHidden ? 24 : 124, hudBottomScreenY + 14);
-    const topSafeScreenY = nearCornerHud
-      ? Math.max(centerTopSafeY, 124)
-      : centerTopSafeY;
-    const labelHeightWorld = 22 * invZoom;
-    const topSafeWorldY = hasCamViewport
-      ? viewTop + topSafeScreenY * invZoom
-      : topSafeScreenY;
+    const measuredW =
+      typeof this.night1LanternLabel.width === 'number' &&
+      Number.isFinite(this.night1LanternLabel.width) &&
+      this.night1LanternLabel.width > 0
+        ? this.night1LanternLabel.width
+        : 0;
+    const measuredH =
+      typeof this.night1LanternLabel.height === 'number' &&
+      Number.isFinite(this.night1LanternLabel.height) &&
+      this.night1LanternLabel.height > 0
+        ? this.night1LanternLabel.height
+        : 0;
 
     let labelX: number;
-    let labelY: number;
-    let placeBelow: boolean;
+    let offScreenAng = 0;
     if (isOffScreen) {
-      const ang = Math.atan2(y - snapshot.player.y, x - snapshot.player.x);
-      labelX = snapshot.player.x + Math.cos(ang) * 92;
-      labelY = snapshot.player.y + Math.sin(ang) * 92;
-      placeBelow = Math.sin(ang) >= 0;
+      offScreenAng = Math.atan2(y - snapshot.player.y, x - snapshot.player.x);
+      labelX = snapshot.player.x + Math.cos(offScreenAng) * 92;
     } else {
-      placeBelow = y - radius - 28 < topSafeWorldY;
       labelX = x;
-      labelY = placeBelow ? y + radius + 12 : y - radius - 10;
     }
 
     if (hasCamViewport) {
-      const measuredW =
-        typeof this.night1LanternLabel.width === 'number' &&
-        Number.isFinite(this.night1LanternLabel.width) &&
-        this.night1LanternLabel.width > 0
-          ? this.night1LanternLabel.width
-          : 0;
       const halfPadWorld = Math.max(152 * invZoom, measuredW * 0.5 + 14 * invZoom);
       const minX = viewLeft + halfPadWorld;
       const maxX = viewRight - halfPadWorld;
@@ -12560,6 +12572,46 @@ export class ArenaRenderer {
       } else {
         labelX = (viewLeft + viewRight) * 0.5;
       }
+    }
+
+    const hudBottomScreenY =
+      this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : this.wickBarHidden
+          ? 14
+          : snapshot.wicks.length > 0
+            ? 134
+            : 104;
+    const labelWorldW = measuredW > 0 ? measuredW : 240;
+    const labelHalfScreenW = Math.max(40, labelWorldW * 0.5 * zoom);
+    const labelScreenX = hasCamViewport ? (labelX - viewLeft) * zoom : labelX;
+    const nearCornerHud =
+      hasCamViewport &&
+      (labelScreenX - labelHalfScreenW < 276 ||
+        labelScreenX + labelHalfScreenW > cam.width - 320);
+    const centerTopSafeY = this.onboardingSlipVisible
+      ? Math.max(this.wickBarHidden ? 68 : 174, hudBottomScreenY + (this.wickBarHidden ? 52 : 64))
+      : Math.max(this.wickBarHidden ? 24 : 124, hudBottomScreenY + 14);
+    const topSafeScreenY = nearCornerHud
+      ? Math.max(centerTopSafeY, 124)
+      : centerTopSafeY;
+    const labelHeightWorld = Math.max(24 * invZoom, measuredH);
+    const topSafeWorldY = hasCamViewport
+      ? viewTop + topSafeScreenY * invZoom
+      : topSafeScreenY;
+
+    let labelY: number;
+    let placeBelow: boolean;
+    if (isOffScreen) {
+      labelY = snapshot.player.y + Math.sin(offScreenAng) * 92;
+      placeBelow = Math.sin(offScreenAng) >= 0;
+    } else {
+      const candidateAboveY = y - radius - 10;
+      placeBelow = candidateAboveY - labelHeightWorld < topSafeWorldY;
+      labelY = placeBelow ? y + radius + 12 : candidateAboveY;
+    }
+
+    if (hasCamViewport) {
       const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
@@ -12793,6 +12845,31 @@ export class ArenaRenderer {
       }
     }
 
+    const measuredW =
+      typeof this.inkWellspringLabel.width === 'number' &&
+      Number.isFinite(this.inkWellspringLabel.width) &&
+      this.inkWellspringLabel.width > 0
+        ? this.inkWellspringLabel.width
+        : 0;
+    const measuredH =
+      typeof this.inkWellspringLabel.height === 'number' &&
+      Number.isFinite(this.inkWellspringLabel.height) &&
+      this.inkWellspringLabel.height > 0
+        ? this.inkWellspringLabel.height
+        : 0;
+
+    let labelX = x;
+    if (hasCamViewport) {
+      const halfPadWorld = Math.max(152 * invZoom, measuredW * 0.5 + 14 * invZoom);
+      const minX = viewLeft + halfPadWorld;
+      const maxX = viewRight - halfPadWorld;
+      if (minX <= maxX) {
+        labelX = clamp(labelX, minX, maxX);
+      } else {
+        labelX = (viewLeft + viewRight) * 0.5;
+      }
+    }
+
     const hudBottomScreenY =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
@@ -12801,10 +12878,13 @@ export class ArenaRenderer {
           : snapshot.wicks.length > 0
             ? 134
             : 104;
-    const screenX = hasCamViewport ? (x - viewLeft) / invZoom : x;
+    const labelWorldW = measuredW > 0 ? measuredW : 240;
+    const labelHalfScreenW = Math.max(40, labelWorldW * 0.5 * zoom);
+    const labelScreenX = hasCamViewport ? (labelX - viewLeft) * zoom : labelX;
     const nearCornerHud =
       hasCamViewport &&
-      (screenX < 280 || screenX > cam.width - 340);
+      (labelScreenX - labelHalfScreenW < 276 ||
+        labelScreenX + labelHalfScreenW > cam.width - 320);
     const centerTopSafeY = this.onboardingSlipVisible
       ? Math.max(
           this.wickBarHidden ? 68 : 174,
@@ -12814,29 +12894,15 @@ export class ArenaRenderer {
     const topSafeScreenY = nearCornerHud
       ? Math.max(centerTopSafeY, 124)
       : centerTopSafeY;
-    const labelHeightWorld = 22 * invZoom;
+    const labelHeightWorld = Math.max(24 * invZoom, measuredH);
     const topSafeWorldY = hasCamViewport
       ? viewTop + topSafeScreenY * invZoom
       : topSafeScreenY;
-    const placeBelow = y - radius - 28 < topSafeWorldY;
+    const candidateAboveY = y - radius - 10;
+    const placeBelow = candidateAboveY - labelHeightWorld < topSafeWorldY;
 
-    let labelX = x;
-    let labelY = placeBelow ? y + radius + 12 : y - radius - 10;
+    let labelY = placeBelow ? y + radius + 12 : candidateAboveY;
     if (hasCamViewport) {
-      const measuredW =
-        typeof this.inkWellspringLabel.width === 'number' &&
-        Number.isFinite(this.inkWellspringLabel.width) &&
-        this.inkWellspringLabel.width > 0
-          ? this.inkWellspringLabel.width
-          : 0;
-      const halfPadWorld = Math.max(152 * invZoom, measuredW * 0.5 + 14 * invZoom);
-      const minX = viewLeft + halfPadWorld;
-      const maxX = viewRight - halfPadWorld;
-      if (minX <= maxX) {
-        labelX = clamp(labelX, minX, maxX);
-      } else {
-        labelX = (viewLeft + viewRight) * 0.5;
-      }
       const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
