@@ -4106,8 +4106,8 @@ export class ArenaRenderer {
       activeBossEntity,
       snapshot.wicks.length > 0,
     );
-    // Update top-center Boss HUD, Boss Phase Banner & Night Opening Banner BEFORE world label sync
-    // so frame-1 banner visibility/position is exact for callout & world-label top-HUD clearance
+    // Update top-center Boss HUD, Boss Phase Banner, Night Opening Banner & Boss compass/pointer BEFORE world label sync
+    // so frame-1 banner & pointer visibility/positions are exact for callout & world-label HUD clearance
     this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
     this.updateBossPhaseBanner(
       activeBoss,
@@ -4115,6 +4115,8 @@ export class ArenaRenderer {
       snapshot.phase === 'combat',
     );
     this.updateNightBanner(snapshot);
+    this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
+    this.updateBossPointer(activeBoss, activeBossEntity, snapshot.wicks.length > 0);
     this.syncFormationCountLabel();
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
@@ -4130,9 +4132,6 @@ export class ArenaRenderer {
     if (this.handHudVisible) {
       this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     }
-    // Run offscreen compass & top-HUD occlusion pointer AFTER Boss Phase Banner & Night Banner so north clearance is exact on frame 1
-    this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
-    this.updateBossPointer(activeBoss, activeBossEntity, snapshot.wicks.length > 0);
     this.updateOverlayBanner(snapshot);
   }
 
@@ -18493,7 +18492,7 @@ export class ArenaRenderer {
       (measuredW > 0 ? measuredW * 0.5 : 110) * zoom,
     );
     const labelScreenX = hasCamViewport ? (labelX - viewLeft) * zoom : labelX;
-    const topSafeScreenY = hasCamViewport
+    let topSafeScreenY = hasCamViewport
       ? this.getActiveTopBannerClearanceY(
           labelScreenX,
           labelHalfScreenW,
@@ -18502,6 +18501,29 @@ export class ArenaRenderer {
           bossBarTop,
         )
       : baseTopSafeScreenY;
+    let bottomSafeScreenY = hasCamViewport
+      ? Math.max(topSafeScreenY + 28, cam.height - CAMERA_BOTTOM_MARGIN_PX)
+      : 0; // clears expanded 216px hand dock
+    if (hasCamViewport) {
+      if (
+        this.bossPointerVisible &&
+        Math.abs(labelScreenX - this.bossPointerPosX) < labelHalfScreenW + 46
+      ) {
+        if (this.bossPointerPosY < cam.height * 0.5) {
+          topSafeScreenY = Math.max(topSafeScreenY, this.bossPointerPosY + 42);
+        } else {
+          bottomSafeScreenY = Math.min(bottomSafeScreenY, this.bossPointerPosY - 40);
+        }
+      }
+      if (
+        this.bossOffscreenVisible &&
+        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28 &&
+        this.bossOffscreenPosY < cam.height * 0.5
+      ) {
+        topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 34);
+      }
+      bottomSafeScreenY = Math.max(topSafeScreenY + 28, bottomSafeScreenY);
+    }
     const topSafeWorldY = hasCamViewport ? viewTop + topSafeScreenY * invZoom : topSafeScreenY;
     const placeBelow = bossEntity.y - bossEntity.radius - 28 - labelHeightWorld < topSafeWorldY;
 
@@ -18509,10 +18531,6 @@ export class ArenaRenderer {
       ? bossEntity.y + bossEntity.radius + 32
       : bossEntity.y - bossEntity.radius - 28;
     if (hasCamViewport) {
-      const bottomSafeScreenY = Math.max(
-        topSafeScreenY + 28,
-        cam.height - CAMERA_BOTTOM_MARGIN_PX,
-      ); // clears expanded 216px hand dock
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
@@ -18609,17 +18627,35 @@ export class ArenaRenderer {
         (measuredW > 0 ? measuredW * 0.5 : 78) * zoom,
       );
       const labelScreenX = (labelX - viewLeft) * zoom;
-      const topSafeScreenY = this.getActiveTopBannerClearanceY(
+      let topSafeScreenY = this.getActiveTopBannerClearanceY(
         labelScreenX,
         labelHalfScreenW,
         cam.width,
         bossBarTop + 60,
         bossBarTop,
       );
-      const bottomSafeScreenY = Math.max(
+      let bottomSafeScreenY = Math.max(
         topSafeScreenY + 28,
         cam.height - CAMERA_BOTTOM_MARGIN_PX,
       );
+      if (
+        this.bossPointerVisible &&
+        Math.abs(labelScreenX - this.bossPointerPosX) < labelHalfScreenW + 46
+      ) {
+        if (this.bossPointerPosY < cam.height * 0.5) {
+          topSafeScreenY = Math.max(topSafeScreenY, this.bossPointerPosY + 53);
+        } else {
+          bottomSafeScreenY = Math.min(bottomSafeScreenY, this.bossPointerPosY - 51);
+        }
+      }
+      if (
+        this.bossOffscreenVisible &&
+        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28 &&
+        this.bossOffscreenPosY < cam.height * 0.5
+      ) {
+        topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 45);
+      }
+      bottomSafeScreenY = Math.max(topSafeScreenY + 24, bottomSafeScreenY);
       const topSafeWorldY = viewTop + topSafeScreenY * invZoom;
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       labelY = clamp(labelY, topSafeWorldY, Math.max(topSafeWorldY, bottomSafeWorldY));
