@@ -115,6 +115,7 @@ import {
   type ArenaConfig,
   type BossAttackKind,
   type BossStateSnapshot,
+  type BossTelemetryLine,
   type CardStateSnapshot,
   type CombatRunModifiers,
   type CombatSimOptions,
@@ -173,6 +174,7 @@ const RECENT_DASH_WINDOW_TICKS = 180; // 3.0s @ 60Hz
 const BURN_TICK_INTERVAL_SEC = 0.25;
 const SPELL_SCORE_DAMAGE_SCALE = 0.55;
 const SPELL_CRIT_MULT = 1.75;
+const EMPTY_BOSS_AIM_LINES: readonly BossTelemetryLine[] = [];
 const EMBER_KEYSTONE_DETONATE_MAX_TIME_SEC = 3.0;
 const EMBER_KEYSTONE_DETONATE_RATIO = 0.65;
 const EMBER_KEYSTONE_DEATH_RADIUS_BASE = 115;
@@ -984,8 +986,10 @@ export class CombatSim {
   private readonly inkSeaZonePool: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZoneTimers: number[] = [];
-  private readonly bossSnapshotCache: MutableBossStateSnapshot =
-    createEmptyBossSnapshotCache();
+  private readonly bossSnapshotCaches: readonly [
+    MutableBossStateSnapshot,
+    MutableBossStateSnapshot,
+  ] = [createEmptyBossSnapshotCache(), createEmptyBossSnapshotCache()];
   private night1Lantern: MutableNight1Lantern | null = null;
   private readonly night1LanternSnapshotCache: MutableNight1Lantern & { litCount: number } = {
     index: 0,
@@ -1852,6 +1856,7 @@ export class CombatSim {
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
     this.resetInkSeaBossState();
+    this.resetBossSnapshotCaches();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
     this.resetMidgameDualLanternState();
@@ -1957,6 +1962,7 @@ export class CombatSim {
     resetBossRuntime(this.bossRuntime);
     this.resetLanternBossState();
     this.resetInkSeaBossState();
+    this.resetBossSnapshotCaches();
     this.resetNight1LanternState();
     this.resetInkWellspringState();
     this.resetMidgameDualLanternState();
@@ -2654,11 +2660,39 @@ export class CombatSim {
     return out;
   }
 
+  private resetBossSnapshotCaches(): void {
+    for (let i = 0; i < this.bossSnapshotCaches.length; i++) {
+      const slot = this.bossSnapshotCaches[i];
+      slot.enemyId = -1;
+      slot.bossId = PAPER_JUDGE_ID;
+      slot.nameZh = '';
+      slot.hp = 0;
+      slot.maxHp = 0;
+      slot.phase = 1;
+      slot.maxPhases = 1;
+      slot.phaseTransitionTimer = 0;
+      slot.attackKind = 'none';
+      slot.attackTelegraphProgress = 0;
+      slot.aimLines = EMPTY_BOSS_AIM_LINES;
+      slot.pillars = undefined;
+      slot.zones = undefined;
+      slot.inkSeaInset = undefined;
+      slot.inkSeaTargetInset = undefined;
+      slot.exposeTimer = undefined;
+      slot.exposeDuration = undefined;
+      slot.isHighLampVariant = undefined;
+      slot.pillarSpinDir = undefined;
+      slot.ringSafeMode = undefined;
+      slot.ringSafeBoundaryRadius = undefined;
+      slot.exposeDamageMult = undefined;
+    }
+  }
+
   private buildActiveBossSnapshot(): BossStateSnapshot | null {
     const boss = this.findActiveBoss();
     if (!boss) return null;
     const isHighLamp = this.resolvedRunModifiers.bossHighLampVariant;
-    const out = this.bossSnapshotCache;
+    const out = this.bossSnapshotCaches[this.tick & 1];
     if (boss.kind === INK_SEA_LORD_ID) {
       out.enemyId = boss.id;
       out.bossId = INK_SEA_LORD_ID;
