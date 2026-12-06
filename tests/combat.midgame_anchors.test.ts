@@ -452,16 +452,16 @@ describe('Midgame Milestone Anchors (N4–N8): Wellspring/Breaker Tethers, N4 Cu
       env.audio.playDualLanternSpawn();
       expect(env.oscillators.length).toBe(4);
 
-      // Voice-pool cap: suppressed when MAX_CONCURRENT_VOICES (14) saturated AND does NOT consume rate-limit timestamps
+      // Voice-pool priority lane: plays through 14 regular voices, suppresses at priority ceiling (18) WITHOUT burning cooldown
       env.audio.resetTransient();
       env.clear();
       env.setTime(5.0);
       const audioInternal = env.audio as unknown as { voiceEndTimes: number[] };
-      audioInternal.voiceEndTimes = Array.from({ length: 14 }, () => 5.04);
+      audioInternal.voiceEndTimes = Array.from({ length: 18 }, () => 5.04);
       env.audio.playWellspringSpawn();
       env.audio.playDualLanternSpawn();
       expect(env.oscillators.length).toBe(0);
-      // 0.05s later (voices expired, well within 0.45s rate limit) -> both fire immediately because cap did not burn cooldown
+      // 0.05s later (voices expired, well within 0.45s rate limit) -> both fire immediately because priority cap did not burn cooldown
       env.setTime(5.05);
       env.audio.playWellspringSpawn();
       env.audio.playDualLanternSpawn();
