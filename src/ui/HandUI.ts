@@ -100,7 +100,8 @@ const ELEMENT_COMBAT_KEYWORDS: Readonly<Record<ElementType, string>> = {
 };
 
 function summarizeDeckElements(deckCards?: readonly Card[]): string {
-  if (!deckCards || deckCards.length === 0) return '0';
+  if (deckCards === undefined) return 'u';
+  if (deckCards.length === 0) return '0';
   let e = 0;
   let f = 0;
   let t = 0;
@@ -799,9 +800,22 @@ export class HandUI {
         const readyHandLabel = buildReady.fusionName
           ? `${buildReady.handName}·${buildReady.fusionName}`
           : buildReady.handName;
+        const readyExtraCasts =
+          buildReady.extraCasts !== undefined && buildReady.extraCasts > 0
+            ? buildReady.extraCasts
+            : 0;
+        const readyDisplayScore =
+          readyExtraCasts > 0
+            ? (buildReady.estimatedEffectiveScore ??
+              (buildReady.estimatedScore !== undefined
+                ? buildReady.estimatedScore * (1 + readyExtraCasts)
+                : undefined))
+            : buildReady.estimatedScore;
         const scorePart =
-          buildReady.estimatedScore !== undefined && buildReady.estimatedScore > 0
-            ? ` ≈ ${buildReady.estimatedScore.toLocaleString('en-US')}`
+          readyDisplayScore !== undefined && readyDisplayScore > 0
+            ? readyExtraCasts > 0
+              ? ` ≈ ${readyDisplayScore.toLocaleString('en-US')}（连放×${1 + readyExtraCasts}）`
+              : ` ≈ ${readyDisplayScore.toLocaleString('en-US')}`
             : '';
         this.previewEl.append(
           createEl(doc, 'span', 'iw-build-ready-badge', buildReady.buildBadge),
@@ -996,17 +1010,36 @@ export class HandUI {
       const hint = preview.betterHandHint;
       const hintTarget =
         hint.isFusion && hint.fusionName ? `${hint.handName}·${hint.fusionName}` : hint.handName;
+      const hintExtraCasts =
+        hint.estimatedBestExtraCasts !== undefined && hint.estimatedBestExtraCasts > 0
+          ? hint.estimatedBestExtraCasts
+          : 0;
+      const hintDisplayScore =
+        hintExtraCasts > 0
+          ? (hint.estimatedBestEffectiveScore ??
+            (hint.estimatedBestScore !== undefined
+              ? hint.estimatedBestScore * (1 + hintExtraCasts)
+              : undefined))
+          : hint.estimatedBestScore;
       const hasRealScoreDiff =
-        hint.estimatedBestScore !== undefined &&
+        hintDisplayScore !== undefined &&
         hint.scoreRatioVsCurrent !== undefined &&
         hint.scoreRatioVsCurrent >= 1.5;
+      const scoreSummary =
+        hintDisplayScore !== undefined && hint.scoreRatioVsCurrent !== undefined
+          ? hintExtraCasts > 0
+            ? `≈${hintDisplayScore}（连放×${1 + hintExtraCasts}，${hint.scoreRatioVsCurrent}×分）`
+            : `≈${hintDisplayScore}（${hint.scoreRatioVsCurrent}×分）`
+          : '';
       let hintText: string;
       if (preview.isBuildMismatch && preview.buildTargetSummary) {
         hintText = hasRealScoreDiff
-          ? `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」≈${hint.estimatedBestScore}（${hint.scoreRatioVsCurrent}×分）`
-          : `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」`;
+          ? `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」${scoreSummary}`
+          : hintExtraCasts > 0 && hintDisplayScore !== undefined
+            ? `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」≈${hintDisplayScore}（连放×${1 + hintExtraCasts}）`
+            : `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」`;
       } else if (hasRealScoreDiff) {
-        hintText = `可凑「${hintTarget}」≈${hint.estimatedBestScore}（${hint.scoreRatioVsCurrent}×分）`;
+        hintText = `可凑「${hintTarget}」${scoreSummary}`;
       } else if (preview.isHandPowerFloored && hint.powerRatioVsCurrent < 1.2) {
         hintText = `可凑「${hintTarget}」`;
       } else {

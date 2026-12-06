@@ -177,12 +177,20 @@ export function isWickStackCapped(
  * - 支持「并蒂」(Dual-Sect) 双色并蒂莲徽与双门派同时计数
  * - 重建槽位前自动清理残留 pulseTimers 防游离回调
  */
+interface SlotStackCache {
+  readonly def: WickDefinition | undefined;
+  badgeEl: HTMLSpanElement | null;
+  lastStacks: number;
+}
+
 export class WickBarUI {
   private root: HTMLDivElement | null = null;
   private barEl: HTMLDivElement | null = null;
   private sectStripEl: HTMLDivElement | null = null;
   private slotElements: HTMLDivElement[] = [];
   private previewPillEls: (HTMLDivElement | null)[] = [];
+  private slotStackCaches: (SlotStackCache | null)[] = [];
+  private currentWicks: (WickState | null)[] = [];
 
   private lastKey = '';
   private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
@@ -234,12 +242,12 @@ export class WickBarUI {
       this.root.classList.toggle('is-inline', inline);
     }
 
-    // 严守 5 槽铁律：60Hz 零 slice/map 数组分配拼接缓存键
+    // 严守 5 槽铁律：60Hz 零 slice/map 数组分配拼接缓存键（剔除高频成长的 stacks，结构未变时原地更新层数角标以保全脉冲动效）
     const wickCount = Math.min(state.wicks.length, MAX_WICK_SLOTS);
     let wickKey = '';
     for (let i = 0; i < wickCount; i++) {
       const w = state.wicks[i]!;
-      wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.secondarySect ?? ''}:${w.stacks}:${w.temporary ? 1 : 0}`;
+      wickKey += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.secondarySect ?? ''}:${w.temporary ? 1 : 0}`;
     }
     const key = `${reorderEnabled ? '1' : '0'}|${inline ? '1' : '0'}|${wickKey}`;
 
@@ -248,6 +256,7 @@ export class WickBarUI {
       wickCatalog === this.lastWickCatalog &&
       sectCatalog === this.lastSectCatalog
     ) {
+      this.syncSlotStacksInPlace(state.wicks, wickCount);
       return;
     }
     const clampedWicks = state.wicks.slice(0, MAX_WICK_SLOTS);
@@ -401,6 +410,41 @@ export class WickBarUI {
     this.activePulses.clear();
   }
 
+  private syncSlotStacksInPlace(wicks: readonly WickState[], wickCount: number): void {
+    for (let i = 0; i < wickCount; i++) {
+      const wick = wicks[i]!;
+      this.currentWicks[i] = wick;
+      const cache = this.slotStackCaches[i];
+      const slotEl = this.slotElements[i];
+      if (!cache || !slotEl) continue;
+
+      const nextStacks =
+        typeof wick.stacks === 'number' && Number.isFinite(wick.stacks)
+          ? Math.max(0, Math.floor(wick.stacks))
+          : 0;
+      if (nextStacks === cache.lastStacks) {
+        continue;
+      }
+      cache.lastStacks = nextStacks;
+
+      if (nextStacks > 0) {
+        const capped = isWickStackCapped(cache.def, nextStacks);
+        if (!cache.badgeEl) {
+          cache.badgeEl = createEl(slotEl.ownerDocument, 'span', 'iw-wick-stack-badge');
+          slotEl.appendChild(cache.badgeEl);
+        }
+        cache.badgeEl.className = capped
+          ? 'iw-wick-stack-badge is-capped'
+          : 'iw-wick-stack-badge';
+        cache.badgeEl.textContent = capped ? `×${nextStacks} 满` : `×${nextStacks}`;
+        cache.badgeEl.title = capped ? '层数收益已达上限' : '';
+      } else if (cache.badgeEl) {
+        cache.badgeEl.remove();
+        cache.badgeEl = null;
+      }
+    }
+  }
+
   private renderSlots(
     wicks: readonly WickState[],
     reorderEnabled: boolean,
@@ -415,6 +459,8 @@ export class WickBarUI {
     this.barEl.replaceChildren();
     this.slotElements = [];
     this.previewPillEls = new Array<HTMLDivElement | null>(MAX_WICK_SLOTS).fill(null);
+    this.slotStackCaches = new Array<SlotStackCache | null>(MAX_WICK_SLOTS).fill(null);
+    this.currentWicks = new Array<WickState | null>(MAX_WICK_SLOTS).fill(null);
 
     for (let i = 0; i < MAX_WICK_SLOTS; i++) {
       if (i > 0) {
@@ -424,6 +470,7 @@ export class WickBarUI {
       }
 
       const wick = wicks[i] ?? null;
+      this.currentWicks[i] = wick;
       const slotEl = createEl(doc, 'div', 'iw-wick-slot');
       slotEl.dataset.slotIndex = String(i);
       slotEl.appendChild(createEl(doc, 'span', 'iw-wick-order-num', `#${i + 1}`));
@@ -491,19 +538,29 @@ export class WickBarUI {
         const wickName = def?.name ?? wick.id;
         slotEl.appendChild(createEl(doc, 'span', 'iw-wick-name', wickName));
 
-        if (wick.stacks > 0) {
-          const capped = isWickStackCapped(def, wick.stacks);
-          const stackBadge = createEl(
+        const initialStacks =
+          typeof wick.stacks === 'number' && Number.isFinite(wick.stacks)
+            ? Math.max(0, Math.floor(wick.stacks))
+            : 0;
+        let stackBadge: HTMLSpanElement | null = null;
+        if (initialStacks > 0) {
+          const capped = isWickStackCapped(def, initialStacks);
+          stackBadge = createEl(
             doc,
             'span',
             capped ? 'iw-wick-stack-badge is-capped' : 'iw-wick-stack-badge',
-            capped ? `×${wick.stacks} 满` : `×${wick.stacks}`,
+            capped ? `×${initialStacks} 满` : `×${initialStacks}`,
           );
           if (capped) {
             stackBadge.title = '层数收益已达上限';
           }
           slotEl.appendChild(stackBadge);
         }
+        this.slotStackCaches[i] = {
+          def,
+          badgeEl: stackBadge,
+          lastStacks: initialStacks,
+        };
 
         // 纯 DOM API 构建 2 秒可读悬浮卡（绝不使用红橙边框）
         const tooltip = createEl(doc, 'div', 'iw-wick-tooltip');
@@ -565,7 +622,7 @@ export class WickBarUI {
       }
 
       slotEl.addEventListener('click', () => {
-        this.callbacks.onSlotClick?.(i, wick);
+        this.callbacks.onSlotClick?.(i, this.currentWicks[i] ?? null);
       });
 
       if (reorderEnabled) {
@@ -692,6 +749,8 @@ export class WickBarUI {
     this.sectStripEl = null;
     this.slotElements = [];
     this.previewPillEls = [];
+    this.slotStackCaches = [];
+    this.currentWicks = [];
     this.lastKey = '';
     this.lastWickCatalog = null;
     this.lastSectCatalog = null;

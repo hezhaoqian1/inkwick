@@ -12,7 +12,11 @@ import {
 } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
-import { countEquippedSects, scoreHand } from '../sim/cards/scoring';
+import {
+  MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+  countEquippedSects,
+  scoreHand,
+} from '../sim/cards/scoring';
 import {
   DEFAULT_FORMATION_CONFIG,
   computeFormationDetonateDamageMult,
@@ -101,9 +105,13 @@ export interface BetterHandHint {
   readonly fusionName: string | null;
   /** 凑出该牌型相比当前实际有效威能的倍率差（如 未保底 顺子 1.62 / 0.3 = 5.4；保底 1× 时 1.52 / 1.0 = 1.5） */
   readonly powerRatioVsCurrent: number;
-  /** 经真实无副作用计分引擎结算后的最佳候选牌型预估总分 */
+  /** 经真实无副作用计分引擎结算后的最佳候选牌型单次施放预估总分 */
   readonly estimatedBestScore?: number;
-  /** 最佳候选牌型真实预估总分与当前选中牌预估总分的倍率差（保留 1 位小数） */
+  /** 最佳候选牌型触发的额外连放次数（如天鼓芯 / 双响 +1） */
+  readonly estimatedBestExtraCasts?: number;
+  /** 最佳候选牌型计入额外连放后的等效总分（estimatedBestScore * (1 + estimatedBestExtraCasts)） */
+  readonly estimatedBestEffectiveScore?: number;
+  /** 最佳候选牌型真实等效总分（含连放）与当前选中牌等效总分的倍率差（保留 1 位小数） */
   readonly scoreRatioVsCurrent?: number;
   /** 可直接改选组成该更强牌型的手牌 ID 列表 */
   readonly recommendedCardIds?: readonly string[];
@@ -133,8 +141,12 @@ export interface BuildReadyHandCue {
   readonly handName: string;
   /** 若为融合构筑且该招牌大牌触发元素融合，附中文融合名 */
   readonly fusionName?: string | null;
-  /** 经真实无副作用计分引擎结算后的构筑主力大牌预估总分（传入 previewCtx 时提供） */
+  /** 经真实无副作用计分引擎结算后的构筑主力大牌单次施放预估总分（传入 previewCtx 时提供） */
   readonly estimatedScore?: number;
+  /** 构筑主力大牌触发的额外连放次数（传入 previewCtx 时提供） */
+  readonly extraCasts?: number;
+  /** 构筑主力大牌计入额外连放后的等效总分（传入 previewCtx 时提供） */
+  readonly estimatedEffectiveScore?: number;
   /** 手牌中可直接点选组成该构筑主力大牌型的卡牌 ID 列表 */
   readonly recommendedCardIds: readonly string[];
 }
@@ -1536,6 +1548,8 @@ export function computeBuildReadyHandCue(
       : null;
 
   let estimatedScore: number | undefined;
+  let extraCasts: number | undefined;
+  let estimatedEffectiveScore: number | undefined;
   if (previewCtx) {
     const playedIds = new Set(resolved.playedCards.map((c) => c.id));
     const heldCards = hand.filter((c) => !playedIds.has(c.id));
@@ -1590,6 +1604,8 @@ export function computeBuildReadyHandCue(
       rng: createPreviewRng(),
     });
     estimatedScore = res.finalScore;
+    extraCasts = res.extraCasts;
+    estimatedEffectiveScore = res.finalScore * (1 + res.extraCasts);
   }
 
   return {
@@ -1598,6 +1614,8 @@ export function computeBuildReadyHandCue(
     handName: HAND_BASE_STATS[resolved.handType].name,
     fusionName,
     ...(estimatedScore !== undefined ? { estimatedScore } : {}),
+    ...(extraCasts !== undefined ? { extraCasts } : {}),
+    ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),
     recommendedCardIds: resolved.scoringCards.map((c) => c.id),
   };
 }
@@ -2223,13 +2241,17 @@ export function computeHandPreview(
     );
     if (bestCand && !suppressForNearReady) {
       const bestScoring = scoreCandidate(bestCand.evaluation);
+      const currentEffectiveOutput = scoringResult.finalScore * (1 + scoringResult.extraCasts);
+      const bestEffectiveOutput = bestScoring.finalScore * (1 + bestScoring.extraCasts);
       const estimatedBestScore = bestScoring.finalScore;
       const scoreRatioVsCurrent = Number(
-        (estimatedBestScore / Math.max(1, scoringResult.finalScore)).toFixed(1),
+        (bestEffectiveOutput / Math.max(1, currentEffectiveOutput)).toFixed(1),
       );
       betterHandHint = {
         ...bestCand.hint,
         estimatedBestScore,
+        estimatedBestExtraCasts: bestScoring.extraCasts,
+        estimatedBestEffectiveScore: bestEffectiveOutput,
         scoreRatioVsCurrent,
       };
     }
@@ -2260,11 +2282,13 @@ export function computeHandPreview(
         isBuildMismatch = true;
         const estimatedBestScore = bestScoring.finalScore;
         const scoreRatioVsCurrent = Number(
-          (estimatedBestScore / Math.max(1, scoringResult.finalScore)).toFixed(1),
+          (bestEffectiveOutput / Math.max(1, currentEffectiveOutput)).toFixed(1),
         );
         betterHandHint = {
           ...bestBuildCand.hint,
           estimatedBestScore,
+          estimatedBestExtraCasts: bestScoring.extraCasts,
+          estimatedBestEffectiveScore: bestEffectiveOutput,
           scoreRatioVsCurrent,
         };
       }
@@ -2276,7 +2300,10 @@ export function computeHandPreview(
   const inkSealDiscardCardIds = evaluation.nonScoringCards
     .filter((c) => c.seal === 'ink_seal')
     .map((c) => c.id);
-  const hasGlazeRisk = evaluation.scoringCards.some((c) => c.seal === 'glaze');
+  const canGlazeShatter =
+    ctx.deckCards === undefined || ctx.deckCards.length > MIN_DECK_SIZE_FOR_GLAZE_SHATTER;
+  const hasGlazeRisk =
+    canGlazeShatter && evaluation.scoringCards.some((c) => c.seal === 'glaze');
 
   const estimatedMultDisplay = Number(scoringResult.finalMult.toFixed(2));
   const previewHeadline = `${handStats.name} · 筹码 ${scoringResult.finalChips} × 倍率 ${estimatedMultDisplay} ≈ ${scoringResult.finalScore}`;
@@ -3527,7 +3554,7 @@ export function computeScoreAnimationPlan(
 
   const visibleSteps = breakdown.steps.filter((s, idx) => {
     if (idx === 0 || s.sourceType === 'hand_base') return true;
-    if (s.sourceType === 'wick' || s.sourceType === 'sect') return true;
+    if (s.sourceType === 'wick' || s.sourceType === 'sect' || s.sourceType === 'fusion') return true;
     return (
       (s.chipsDelta !== undefined && s.chipsDelta !== 0) ||
       (s.multDelta !== undefined && s.multDelta !== 0) ||
@@ -3562,11 +3589,21 @@ export function computeScoreAnimationPlan(
     const { badgeText, tone } = formatScoreStepBadge(step, wickCatalog);
     let wickSlotIndex: number | null = null;
     if (step.sourceType === 'wick') {
-      const slots = wickSlotsById.get(step.sourceId);
-      if (slots && slots.length > 0) {
-        const cursor = wickCursor.get(step.sourceId) ?? 0;
-        wickSlotIndex = slots[cursor % slots.length]!;
-        wickCursor.set(step.sourceId, cursor + 1);
+      const extStep = step as ExtendedScoreStep;
+      if (
+        typeof extStep.wickSlotIndex === 'number' &&
+        Number.isInteger(extStep.wickSlotIndex) &&
+        extStep.wickSlotIndex >= 0 &&
+        extStep.wickSlotIndex < equippedWicks.length
+      ) {
+        wickSlotIndex = extStep.wickSlotIndex;
+      } else {
+        const slots = wickSlotsById.get(step.sourceId);
+        if (slots && slots.length > 0) {
+          const cursor = wickCursor.get(step.sourceId) ?? 0;
+          wickSlotIndex = slots[cursor % slots.length]!;
+          wickCursor.set(step.sourceId, cursor + 1);
+        }
       }
     }
     const delayMs = isCompressed

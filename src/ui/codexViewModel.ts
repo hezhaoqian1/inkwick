@@ -529,8 +529,16 @@ export function buildHandCodexEntries(
       const m3 = resolveHandSpellModifiers('high_card', 3);
       const aoe1 = Number((m1.aoeRadiusMult ?? 1).toFixed(2));
       const aoe3 = (m3.aoeRadiusMult ?? 1).toFixed(1);
+      const parts: string[] = [`范围 1张${aoe1}×→3张${aoe3}×`];
+      const chain1 = m1.chainBonus ?? 0;
+      if (chain1 !== 0) {
+        parts.push(`1张雷${chain1 > 0 ? `+${chain1}` : chain1}跳`);
+      }
       const ls1 = Math.round((m1.lifestealBonus ?? 0) * 100);
-      spellFeelBadgeText = `范围 1张${aoe1}×→3张${aoe3}× · 1张影吸${ls1}%`;
+      if (ls1 !== 0) {
+        parts.push(`1张影吸${ls1 > 0 ? `+${ls1}` : ls1}%`);
+      }
+      spellFeelBadgeText = parts.join(' · ');
     } else {
       const mods = resolveHandSpellModifiers(handType, HAND_SCORING_CARD_COUNT[handType]);
       const parts: string[] = [`范围 ${Number((mods.aoeRadiusMult ?? 1).toFixed(2))}×`];
@@ -587,7 +595,7 @@ const ELEMENTAL_STATUS_CODEX_METADATA: Readonly<
   },
   slow: {
     name: '寒霜减速',
-    tag: '移速 0.45×–0.50× · 可与灼烧共存',
+    tag: '移速 0.45×–0.70× · 可与灼烧共存',
     accentColor: '#6FB8E0',
     sourcesSummary:
       '霜法 / 寒影缚 / 霜雷破（55% 减速 3.5s）、蒸汽爆（50% 减速 3.0s）与清街灯 / 香炉 / 墨阵暂缚',
@@ -1268,32 +1276,32 @@ const ENEMY_CODEX_METADATA: Readonly<
     roleTag: '两栖跃扑',
     accentColor: '#52C4A8',
     isNewRoster: true,
-    behaviorSummary: `近中距蹲伏锁角 ${INK_FROG_TELEGRAPH_SEC}s 后高速跃扑 ${INK_FROG_LEAP_SEC}s；跃扑跨越「曲水墨庭」浅滩免疫涉水减速，撞墙或灯柱即时收招硬直。`,
-    counterplayTip: '见朱红虚线即横移侧闪或借石柱截停，趁落定后硬直空档稳健收割。',
+    behaviorSummary: `近中距蹲伏锁角 ${INK_FROG_TELEGRAPH_SEC}s 后高速跃扑 ${INK_FROG_LEAP_SEC}s；跃扑无视浅滩/霜径等地面地形，撞墙或灯柱/寒竹等场内掩体即时收招硬直。`,
+    counterplayTip: '见朱红虚线即横移侧闪或借灯柱/寒竹等掩体截停，趁落定后硬直空档稳健收割。',
   },
   crow_flock: {
     roleCategory: 'ranged_air',
     roleTag: '浮空俯冲',
     accentColor: '#7B9AB8',
     isNewRoster: false,
-    behaviorSummary: '结队高速逼近，锁角蓄力后沿直线猛扑；全程浮空无视曲水浅滩，撞灯柱即时停顿。',
-    counterplayTip: '切勿直线倒退，横切闪过扑线或绕石柱打断冲势，范围法术可成群清扫。',
+    behaviorSummary: '结队高速逼近，锁角蓄力后沿直线猛扑；全程浮空无视浅滩/霜径等地面地形，撞灯柱/寒竹等场内掩体即时停顿。',
+    counterplayTip: '切勿直线倒退，横切闪过扑线或绕灯柱/寒竹等掩体打断冲势，范围法术可成群清扫。',
   },
   paper_kite: {
     roleCategory: 'ranged_air',
     roleTag: '浮空单镖',
     accentColor: '#6EA8C8',
     isNewRoster: false,
-    behaviorSummary: `中远距悬停蓄力 ${PAPER_KITE_TELEGRAPH_SEC}s 后发射高速朱红墨矢（第 ${PAPER_KITE_ELITE_MIN_NIGHT} 夜起精英三向扇弹齐射）；全程浮空无视曲水浅滩。`,
-    counterplayTip: '见悬停蓄力闪光即横移变向，善用曲水灯柱挡镖并斜向切近优先点清。',
+    behaviorSummary: `中远距悬停蓄力 ${PAPER_KITE_TELEGRAPH_SEC}s 后发射高速朱红墨矢（第 ${PAPER_KITE_ELITE_MIN_NIGHT} 夜起精英三向扇弹齐射）；全程浮空无视浅滩/霜径等地面地形。`,
+    counterplayTip: '见悬停蓄力闪光即横移变向，善用灯柱/寒竹等掩体挡镖并斜向切近优先点清。',
   },
   folding_fan: {
     roleCategory: 'ranged_air',
     roleTag: '浮空扇镖',
     accentColor: '#52C4A8',
     isNewRoster: true,
-    behaviorSummary: `中距弧形绕行，${FOLDING_FAN_TELEGRAPH_SEC}s 开扇蓄力（前半追踪、后半锁角）后齐射 3 连缓速扇镖（第 ${FOLDING_FAN_ELITE_MIN_NIGHT} 夜起精英扩至 5 连），全程浮空无视浅滩。`,
-    counterplayTip: '趁开扇后半锁角瞬间微步横切穿出镖缝，或贴曲水石柱截停整排扇镖。',
+    behaviorSummary: `中距弧形绕行，${FOLDING_FAN_TELEGRAPH_SEC}s 开扇蓄力（前半追踪、后半锁角）后齐射 3 连缓速扇镖（第 ${FOLDING_FAN_ELITE_MIN_NIGHT} 夜起精英扩至 5 连），全程浮空无视浅滩/霜径等地面地形。`,
+    counterplayTip: '趁开扇后半锁角瞬间微步横切穿出镖缝，或贴灯柱/寒竹等掩体截停整排扇镖。',
   },
   talisman_doll: {
     roleCategory: 'melee_rush',
@@ -1732,7 +1740,7 @@ export function buildBossAndArenaCodex(
     const terrainTag = isFlying
       ? '浮空 · 无视地形'
       : id === 'ink_frog'
-        ? '跃扑免疫浅滩'
+        ? '跃扑无视地形'
         : null;
     const inkDropRangeLabel =
       def.inkMin === def.inkMax ? `${def.inkMin} 墨` : `${def.inkMin}–${def.inkMax} 墨`;

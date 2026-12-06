@@ -32,6 +32,7 @@ import {
   computeRunMetricsView,
   formatArenaMapName,
   formatOwnedItemTooltip,
+  formatRunShareText,
   getArenaMapAccentColor,
   getArenaMapShortCue,
   getArenaMapTooltip,
@@ -2854,5 +2855,145 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     } finally {
       delete mutableMaps[futureMapId];
     }
+  });
+
+  it('Round 2 [P1-4] regression: aligns computeRunMetricsView upgradedManuals 1:1 with HudUI (allHandBaseMultBonus, 5-misc temp +1 level, handPowerMult, and 1x floor)', () => {
+    const baseSummary: RunResultSummary = {
+      victory: true,
+      reachedNight: 20,
+      walkerId: 'frost_wanderer',
+      lampRank: 4,
+      seed: 'P1-4-MANUAL-ALIGN',
+      durationSeconds: 1200,
+      totalCasts: 120,
+      cardsDrawn: 180,
+      cardsBurnedOut: 10,
+      highestSingleScore: 150_000,
+      totalKills: 1600,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 12 },
+      ],
+      weapons: [{ id: 'brush_edge', tier: 3, cooldownRemaining: 0 }],
+      manualLevels: {
+        high_card: 2,
+        pair: 2,
+        flush: 3,
+      },
+      allHandBaseMultBonus: 1,
+      newUnlocks: [],
+    };
+
+    // 1. 赤月焚纸（allHandBaseMultBonus = +1）+ 非 5 杂构筑：严格对齐 HudUI.ts:711-747
+    const anomalyVm = computeRunMetricsView(baseSummary);
+    expect(anomalyVm.upgradedManuals).toHaveLength(3);
+    const highCardEntry = anomalyVm.upgradedManuals.find((m) => m.name === '散牌')!;
+    const pairEntry = anomalyVm.upgradedManuals.find((m) => m.name === '对子')!;
+    const flushEntry = anomalyVm.upgradedManuals.find((m) => m.name === '同元素')!;
+
+    // 散牌 Lv.2: 20 chips × max(1, (2 + 1) * 0.3 = 0.9 -> 1) = 20
+    expect(highCardEntry).toMatchObject({
+      handType: 'high_card',
+      name: '散牌',
+      level: 2,
+      effectiveLevel: 2,
+      tempLevelBonus: 0,
+      baseChips: 20,
+      baseMult: 3,
+      handPowerMult: 0.3,
+      effectiveBaseScore: 20,
+      baseText: '20×3×0.3 → 20',
+    });
+    // 对子 Lv.2: 30 chips × (3 + 1 = 4) mult × 1.1 = 132
+    expect(pairEntry).toMatchObject({
+      handType: 'pair',
+      name: '对子',
+      level: 2,
+      effectiveLevel: 2,
+      tempLevelBonus: 0,
+      baseChips: 30,
+      baseMult: 4,
+      handPowerMult: 1.1,
+      effectiveBaseScore: 132,
+      baseText: '30×4×1.1 → 132',
+    });
+    // 同元素 Lv.3: 102 chips × (10 + 1 = 11) mult × 1.52 = 1705
+    expect(flushEntry).toMatchObject({
+      handType: 'flush',
+      name: '同元素',
+      level: 3,
+      effectiveLevel: 3,
+      tempLevelBonus: 0,
+      baseChips: 102,
+      baseMult: 11,
+      handPowerMult: 1.52,
+      effectiveBaseScore: 1705,
+      baseText: '102×11×1.52 → 1705',
+    });
+    expect(formatRunShareText(baseSummary)).toContain('诀谱：散牌 Lv.2 · 对子 Lv.2 · 同元素 Lv.3');
+
+    // 2. 5 杂门派「墨海通玄」临时全牌型 +1 级（仍仅展示实际已升级 manualLevels > 1 的诀谱，Lv.1 不污染列表）
+    const fiveMiscWicks = [
+      { id: 'wick_double_echo', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_all_in_ink', sect: 'misc' as const, stacks: 0 },
+    ];
+    const fiveMiscSummary: RunResultSummary = {
+      ...baseSummary,
+      wicks: fiveMiscWicks,
+      manualLevels: { high_card: 1, pair: 2 },
+      allHandBaseMultBonus: 0,
+    };
+    const fiveMiscVm = computeRunMetricsView(fiveMiscSummary);
+    expect(fiveMiscVm.upgradedManuals).toHaveLength(1);
+    // 对子 Lv.2 + 墨海通玄 +1 = 生效 Lv.3: 44 chips × 4 mult × 1.1 = 194
+    expect(fiveMiscVm.upgradedManuals[0]).toMatchObject({
+      handType: 'pair',
+      name: '对子',
+      level: 2,
+      effectiveLevel: 3,
+      tempLevelBonus: 1,
+      baseChips: 44,
+      baseMult: 4,
+      handPowerMult: 1.1,
+      effectiveBaseScore: 194,
+      baseText: '44×4×1.1 → 194',
+    });
+    expect(formatRunShareText(fiveMiscSummary)).toContain('诀谱：对子 Lv.2+1');
+
+    // 3. 5 杂「墨海通玄」(+1级) + 「赤月焚纸」(+1倍) 叠加：对子 Lv.2 -> 生效 Lv.3 (44×5×1.1 → 242)
+    const combinedVm = computeRunMetricsView({
+      ...fiveMiscSummary,
+      allHandBaseMultBonus: 1,
+    });
+    expect(combinedVm.upgradedManuals[0]).toMatchObject({
+      level: 2,
+      effectiveLevel: 3,
+      tempLevelBonus: 1,
+      baseChips: 44,
+      baseMult: 5,
+      handPowerMult: 1.1,
+      effectiveBaseScore: 242,
+      baseText: '44×5×1.1 → 242',
+    });
+
+    // 4. 边界防御：负数/NaN 异象加成钳制为 0，浮点 manualLevels 向下取整
+    const sanitizedVm = computeRunMetricsView({
+      ...baseSummary,
+      manualLevels: { pair: 2.9, high_card: Number.NaN },
+      allHandBaseMultBonus: -5,
+    });
+    expect(sanitizedVm.upgradedManuals).toHaveLength(1);
+    expect(sanitizedVm.upgradedManuals[0]).toMatchObject({
+      level: 2,
+      effectiveLevel: 2,
+      baseChips: 30,
+      baseMult: 3,
+      handPowerMult: 1.1,
+      effectiveBaseScore: 99,
+      baseText: '30×3×1.1 → 99',
+    });
   });
 });

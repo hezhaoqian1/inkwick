@@ -15,6 +15,7 @@ import {
   type StarterDeckId,
   type WalkerDefinition,
 } from '../data';
+import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import type { WickDefinition, WickRarity } from '../sim/cards/types';
 import {
   ALL_ARENA_MAP_IDS,
@@ -27,6 +28,7 @@ import {
   HAND_TYPES_ASCENDING,
   MAX_NIGHTS,
   type ArenaMapId,
+  type HandType,
   type ManualLevelMap,
   type WalkerId,
   type WeaponId,
@@ -288,6 +290,8 @@ export interface RunResultSummary {
   readonly weapons: readonly WeaponInstance[];
   readonly ownedItemIds?: readonly string[];
   readonly manualLevels: Readonly<Partial<ManualLevelMap>>;
+  /** 可选每日异象（如「赤月焚纸」）对全部牌型附加的基础倍率增量 */
+  readonly allHandBaseMultBonus?: number;
   readonly newUnlocks: readonly RunUnlockReward[];
   /** 可选已解锁成就集合（用于精准过滤下局冲刺目标；缺省时由 RunResultUI 只读回退读取本地存档） */
   readonly unlockedAchievementIds?: ReadonlySet<string> | readonly string[];
@@ -318,6 +322,19 @@ export interface RunDiagnosisTip {
   readonly text: string;
 }
 
+export interface UpgradedManualViewItem {
+  readonly handType: HandType;
+  readonly name: string;
+  readonly level: number;
+  readonly effectiveLevel: number;
+  readonly tempLevelBonus: number;
+  readonly baseChips: number;
+  readonly baseMult: number;
+  readonly handPowerMult: number;
+  readonly effectiveBaseScore: number;
+  readonly baseText: string;
+}
+
 export interface RunMetricsViewModel {
   readonly outcomeStamp: string;
   readonly outcomeSubtitle: string;
@@ -337,11 +354,7 @@ export interface RunMetricsViewModel {
   readonly weaponSnapshots: readonly WeaponBuildSnapshotItem[];
   readonly ownedItems: readonly OwnedItemSummaryEntry[];
   readonly totalOwnedItemsCount: number;
-  readonly upgradedManuals: readonly {
-    readonly name: string;
-    readonly level: number;
-    readonly baseText: string;
-  }[];
+  readonly upgradedManuals: readonly UpgradedManualViewItem[];
   /** 最多 3 条最接近达成的未解锁下局冲刺目标（全解锁时为空数组） */
   readonly nextUnlockGoals: readonly NextUnlockGoalItem[];
   /** 最多 2 条针对本局短板的可执行复盘突破建议（胜局则给出制胜构筑评语） */
@@ -1204,17 +1217,44 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
   const totalKills = Number.isFinite(summary.totalKills) ? Math.max(0, Math.floor(summary.totalKills)) : 0;
   const burnoutSynergyActive = hasBurnoutSynergyWick(summary.wicks, WICKS_BY_ID);
 
-  const upgradedManuals = HAND_TYPES_ASCENDING.filter(
-    (h) => (summary.manualLevels[h] ?? 1) > 1,
+  // 对齐 HudUI.ts:711-747 单一真相源：计入 5 杂「墨海通玄」临时 +1 级、每日异象全牌型基础倍率与牌型威能系数（含 1× 保底）
+  const normalizeManualLevel = (raw: unknown): number =>
+    typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+  const miscTempBonus = countEquippedSects(summary.wicks, WICKS_BY_ID).misc >= 5 ? 1 : 0;
+  const anomalyMultBonus =
+    typeof summary.allHandBaseMultBonus === 'number' &&
+    Number.isFinite(summary.allHandBaseMultBonus)
+      ? Math.max(0, Math.floor(summary.allHandBaseMultBonus))
+      : 0;
+
+  const upgradedManuals: UpgradedManualViewItem[] = HAND_TYPES_ASCENDING.filter(
+    (h) => normalizeManualLevel(summary.manualLevels[h]) > 1,
   ).map((h) => {
-    const level = summary.manualLevels[h] ?? 1;
+    const level = normalizeManualLevel(summary.manualLevels[h]);
+    const effectiveLevel = level + miscTempBonus;
     const stats = HAND_BASE_STATS[h];
-    const chips = stats.baseChips + (level - 1) * stats.chipsPerLevel;
-    const mult = stats.baseMult + (level - 1) * stats.multPerLevel;
+    const baseChips = stats.baseChips + (effectiveLevel - 1) * stats.chipsPerLevel;
+    const baseMult = Math.max(
+      1,
+      stats.baseMult + (effectiveLevel - 1) * stats.multPerLevel + anomalyMultBonus,
+    );
+    const handPowerMult = resolveHandPowerMult(h, 1, stats.handPowerMult);
+    const effectiveBaseScore = Math.round(baseChips * Math.max(1, baseMult * handPowerMult));
+    const baseText =
+      handPowerMult !== 1
+        ? `${baseChips}×${baseMult}×${handPowerMult} → ${effectiveBaseScore}`
+        : `${baseChips}×${baseMult} = ${effectiveBaseScore}`;
     return {
+      handType: h,
       name: stats.name,
       level,
-      baseText: `${chips}×${mult}`,
+      effectiveLevel,
+      tempLevelBonus: miscTempBonus,
+      baseChips,
+      baseMult,
+      handPowerMult,
+      effectiveBaseScore,
+      baseText,
     };
   });
 
@@ -1297,7 +1337,11 @@ export function formatRunShareText(summary: RunResultSummary): string {
   }
   if (metrics.upgradedManuals.length > 0) {
     gearParts.push(
-      `诀谱：${metrics.upgradedManuals.map((m) => `${m.name} Lv.${m.level}`).join(' · ')}`,
+      `诀谱：${metrics.upgradedManuals
+        .map((m) =>
+          m.tempLevelBonus > 0 ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}` : `${m.name} Lv.${m.level}`,
+        )
+        .join(' · ')}`,
     );
   }
   if (metrics.totalOwnedItemsCount > 0) {
