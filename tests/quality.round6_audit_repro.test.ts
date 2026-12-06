@@ -10,6 +10,8 @@ import {
   type OnboardingViewState,
 } from '../src/scenes/OnboardingGuide';
 
+const countEquippedSectsSpy = vi.fn();
+
 vi.mock('phaser', () => ({
   default: {
     Scene: class MockScene {},
@@ -21,7 +23,19 @@ vi.mock('phaser', () => ({
   },
 }));
 
+vi.mock('../src/sim/cards', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/sim/cards')>();
+  return {
+    ...actual,
+    countEquippedSects: (...args: Parameters<typeof actual.countEquippedSects>) => {
+      countEquippedSectsSpy(...args);
+      return actual.countEquippedSects(...args);
+    },
+  };
+});
+
 import { ArenaRenderer } from '../src/render/ArenaRenderer';
+import { ArenaScene } from '../src/scenes/ArenaScene';
 
 function makeFluentProxy(base: Record<string, unknown>) {
   const proxy: Record<string, unknown> = new Proxy(base, {
@@ -355,5 +369,78 @@ describe('Round 6 Independent Read-Only Quality Audit Reproduction Tests ([R6-01
 
     expect(querySelectorSpy).toHaveBeenCalledTimes(1);
     ui.destroy();
+  });
+
+  it('[R6-03 P2] ArenaScene.syncOnboarding counts active sect resonances at 60Hz with zero countEquippedSects allocations', () => {
+    const scene = new ArenaScene();
+    const s = scene as unknown as Record<string, unknown>;
+    const observedCounts: number[] = [];
+
+    s.onboardingGuide = {
+      isActive: () => true,
+      update: vi.fn((ctx: { activeSectResonanceCount: number }) => {
+        observedCounts.push(ctx.activeSectResonanceCount);
+        return {
+          active: true,
+          visible: false,
+          stage: null,
+          tag: '',
+          text: '',
+          placement: 'combat-top',
+          offsetForWicks: false,
+          hideHandDock: false,
+          hideWickBar: false,
+          handJustRevealed: false,
+          completed: false,
+        };
+      }),
+    };
+    s.sim = { isAutoDrawPaused: () => false, getTick: () => 1 };
+    s.replayPlayer = null;
+    s.shopState = null;
+    s.shopPlayer = null;
+    s.walkerSelectUI = null;
+    s.runResultUI = null;
+    s.settingsModalUI = null;
+    s.codexModalUI = null;
+    s.combatOverlay = null;
+    s.onboardingSlipUI = null;
+    s.arenaRenderer = {
+      setOnboardingSlipVisible: vi.fn(),
+      setWickBarHidden: vi.fn(),
+      setNightBannerSuppressed: vi.fn(),
+    };
+    s.resolveShopBackdropEl = () => null;
+    s.resolveHandDockEl = () => null;
+    s.resolveWickZoneEl = () => null;
+    s.syncBuildPausePill = vi.fn();
+    s.syncFirstEncounterCues = vi.fn();
+
+    const snap = {
+      phase: 'combat',
+      night: 2,
+      nightDurationSec: 45,
+      nightTimeRemaining: 30,
+      player: { x: 400, y: 300 },
+      cards: { castsThisNight: 1, castsThisRun: 2 },
+      wicks: [
+        { id: 'ember_01', sect: 'ember', stacks: 0 },
+        { id: 'twin_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'frost_01', sect: 'frost', stacks: 0 },
+      ],
+      night1Lantern: null,
+      night1LanternsLit: 0,
+      inkWellspring: null,
+      midgameDualLanterns: null,
+    } as unknown as CombatSnapshot;
+
+    countEquippedSectsSpy.mockClear();
+    for (let i = 0; i < 60; i++) {
+      (s.syncOnboarding as (sn: CombatSnapshot, dt: number) => void).call(scene, snap, 1 / 60);
+    }
+
+    // Both ember (2) and frost (2 via secondarySect) resonate -> activeSectResonanceCount === 2, ZERO countEquippedSects calls
+    expect(observedCounts[0]).toBe(2);
+    expect(countEquippedSectsSpy).toHaveBeenCalledTimes(0);
   });
 });

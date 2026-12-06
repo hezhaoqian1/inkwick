@@ -43,7 +43,6 @@ import {
   type WeaponTier,
   type WickState,
 } from '../sim/contracts';
-import { countEquippedSects } from '../sim/cards';
 import {
   CombatSim,
   DEFAULT_ARENA_MAP_ID,
@@ -940,13 +939,35 @@ function countActiveSectResonances(wicks: readonly WickState[]): number {
   if (wicks.length < 2) {
     return 0;
   }
-  const counts = countEquippedSects(wicks, WICKS_BY_ID);
+  let ember = 0;
+  let frost = 0;
+  let thunder = 0;
+  let shadow = 0;
+  let misc = 0;
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i];
+    const primary = w.sect;
+    if (primary === 'ember') ember += 1;
+    else if (primary === 'frost') frost += 1;
+    else if (primary === 'thunder') thunder += 1;
+    else if (primary === 'shadow') shadow += 1;
+    else if (primary === 'misc') misc += 1;
+
+    const secondary = w.secondarySect ?? WICKS_BY_ID[w.id]?.secondarySect;
+    if (secondary !== undefined && secondary !== primary) {
+      if (secondary === 'ember') ember += 1;
+      else if (secondary === 'frost') frost += 1;
+      else if (secondary === 'thunder') thunder += 1;
+      else if (secondary === 'shadow') shadow += 1;
+      else if (secondary === 'misc') misc += 1;
+    }
+  }
   let active = 0;
-  if (counts.ember >= 2) active += 1;
-  if (counts.frost >= 2) active += 1;
-  if (counts.thunder >= 2) active += 1;
-  if (counts.shadow >= 2) active += 1;
-  if (counts.misc >= 2) active += 1;
+  if (ember >= 2) active += 1;
+  if (frost >= 2) active += 1;
+  if (thunder >= 2) active += 1;
+  if (shadow >= 2) active += 1;
+  if (misc >= 2) active += 1;
   return active;
 }
 
