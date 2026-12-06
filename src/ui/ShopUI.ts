@@ -44,6 +44,7 @@ import {
   buildShopShelfViewModels,
   computeEquippedWickDeckSpotlight,
   computeFirstShopGuidance,
+  computePackChoicesBuildHealthImpacts,
   computeShopDeckBuildHealth,
   computeShopDeckCraftGuidance,
   computeShopShelfDeckSpotlight,
@@ -77,6 +78,7 @@ import {
   type FirstShopGuidance,
   type FirstShopMechanicId,
   type ShopDeckBuildHealth,
+  type ShopDeckBuildHealthDelta,
   type ShopDeckFilterDimension,
   type ShopDeckFilterState,
   type ShopDeckSealFilter,
@@ -200,6 +202,7 @@ export class ShopUI {
   private bossReadyHintEl: HTMLSpanElement | null = null;
   private baseBossReadiness: BossEveReadinessViewModel | null = null;
   private baseDeckBuildHealth: ShopDeckBuildHealth | null = null;
+  private activeDeckBuildHealthDelta: ShopDeckBuildHealthDelta | null = null;
   private deckHealthSlotEl: HTMLDivElement | null = null;
   private deckHealthBarEl: HTMLDivElement | null = null;
   private deckHealthPillEl: HTMLSpanElement | null = null;
@@ -472,6 +475,7 @@ export class ShopUI {
     this.hoveredItemId = null;
     this.hoveredEconomyDelta = null;
     this.hoveredBossReadinessAction = null;
+    this.activeDeckBuildHealthDelta = null;
     this.hoveredRankFilter = null;
     this.hoveredElementFilter = null;
     this.hoveredSealFilter = null;
@@ -827,6 +831,8 @@ export class ShopUI {
     for (let i = 0; i < slotEls.length; i++) {
       slotEls[i]!.classList.remove(
         'is-wick-target-slot',
+        'is-swap-target',
+        'is-downgrade',
         'is-wick-sell-target',
         'is-wick-reorder-target',
         'is-caution',
@@ -850,9 +856,31 @@ export class ShopUI {
 
     if (slot && slot.category === 'wick' && !slot.sold && this.lastPlayer) {
       const preview = previewWickPurchaseResonance(this.lastPlayer, slot, WICKS_BY_ID);
+      const swapDelta =
+        !preview.canEquip &&
+        this.lastState !== null &&
+        this.lastPlayer.wicks.length >= this.lastPlayer.maxWickSlots
+          ? this.hoveredBossReadinessAction?.kind === 'buy_wick' &&
+            this.hoveredBossReadinessAction.slot === slot
+            ? this.activeDeckBuildHealthDelta
+            : previewShopDeckBuildHealthAction(
+                this.lastState,
+                this.lastPlayer,
+                { kind: 'buy_wick', slot },
+                WICKS_BY_ID,
+                SHOP_ITEMS_BY_ID,
+                this.baseDeckBuildHealth,
+              )
+          : null;
       const doc = banner.ownerDocument;
       banner.replaceChildren();
       banner.appendChild(createEl(doc, 'div', undefined, preview.summaryText));
+      if (swapDelta && swapDelta.swapTargetSlotIndex !== undefined) {
+        const swapNote = swapDelta.swapResonanceNote
+          ? `✦ 换芯建议：${swapDelta.previewText}（${swapDelta.swapResonanceNote}）`
+          : `✦ 换芯建议：${swapDelta.previewText}`;
+        banner.appendChild(createEl(doc, 'div', `iw-wick-preview-swap is-${swapDelta.tone}`, swapNote));
+      }
       if (preview.conflictWarning) {
         banner.appendChild(createEl(doc, 'div', 'iw-wick-preview-caution', preview.conflictWarning));
       }
@@ -875,6 +903,14 @@ export class ShopUI {
         const targetSlot = slotEls[this.lastPlayer.wicks.length];
         if (targetSlot) {
           targetSlot.classList.add('is-wick-target-slot');
+        }
+      } else if (swapDelta && swapDelta.swapTargetSlotIndex !== undefined) {
+        const swapSlot = slotEls[swapDelta.swapTargetSlotIndex];
+        if (swapSlot) {
+          swapSlot.classList.add('is-swap-target');
+          if (swapDelta.tone === 'downgrade') {
+            swapSlot.classList.add('is-downgrade');
+          }
         }
       }
       return;
@@ -1680,6 +1716,7 @@ export class ShopUI {
     const packHealthEl = this.packHealthContextEl;
     const base = this.baseDeckBuildHealth;
     if (!base || ((!healthBar || !healthPill || !healthMetric) && !packHealthEl)) {
+      this.activeDeckBuildHealthDelta = null;
       return;
     }
 
@@ -1701,8 +1738,10 @@ export class ShopUI {
             base,
           )
         : null;
+    this.activeDeckBuildHealthDelta = delta;
+    const swapResSuffix = delta?.swapResonanceNote ? `（共鸣：${delta.swapResonanceNote}）` : '';
     const previewTitle = delta
-      ? `${delta.previewTag}：${delta.previewText}\n${delta.after.tooltipText}`
+      ? `${delta.previewTag}：${delta.previewText}${swapResSuffix}\n${delta.after.tooltipText}`
       : base.tooltipText;
 
     // 同步更新常规夜开包弹窗内联构筑成型度提示栏（弹窗遮罩盖住底层中栏时仍可直视悬停变化）
@@ -2183,18 +2222,18 @@ export class ShopUI {
           this.hoveredSellWickSlotIndex = null;
           this.hoveredOptimizeWickOrder = false;
           this.hoveredWickSlotIndex = item.slotIndex;
-          this.syncWickHoverPreview();
           if (hasActionPreview) {
             this.setBossReadinessHoverAction(wickHoverAction);
           }
+          this.syncWickHoverPreview();
         };
         const clearWickPreview = () => {
+          if (this.hoveredBossReadinessAction === wickHoverAction) {
+            this.setBossReadinessHoverAction(null);
+          }
           if (this.hoveredWickSlotIndex === item.slotIndex) {
             this.hoveredWickSlotIndex = null;
             this.syncWickHoverPreview();
-          }
-          if (this.hoveredBossReadinessAction === wickHoverAction) {
-            this.setBossReadinessHoverAction(null);
           }
         };
         card.addEventListener('mouseenter', activateWickPreview);
@@ -3758,6 +3797,17 @@ export class ShopUI {
         'div',
         `iw-pack-choices${packVm.choices.length >= 4 ? ' is-wide' : ''}`,
       );
+      const cardHealthImpacts =
+        healthBase !== null && bossBase === null
+          ? computePackChoicesBuildHealthImpacts(
+              state,
+              player,
+              { kind: 'card', pack: pendingCard },
+              WICKS_BY_ID,
+              SHOP_ITEMS_BY_ID,
+              healthBase,
+            )
+          : null;
 
       for (const choice of packVm.choices) {
         const { card, choiceIndex: idx } = choice;
@@ -3896,6 +3946,24 @@ export class ShopUI {
           bossPill.dataset.bossImpactTone = cardBossBadge.tone;
           bossPill.title = cardBossBadge.title;
           colWrap.appendChild(bossPill);
+        } else {
+          const cardHealthImpact = cardHealthImpacts?.[choice.choiceIndex] ?? null;
+          if (cardHealthImpact) {
+            const healthPill = createEl(
+              doc,
+              'div',
+              `iw-pack-health-impact is-${cardHealthImpact.tone}`,
+              cardHealthImpact.impactText,
+            );
+            if (healthPill.dataset) {
+              healthPill.dataset.healthImpactTone = cardHealthImpact.tone;
+              if (cardHealthImpact.isBestInPack) {
+                healthPill.dataset.bestInPack = 'true';
+              }
+            }
+            healthPill.title = cardHealthImpact.title;
+            colWrap.appendChild(healthPill);
+          }
         }
         choicesEl.appendChild(colWrap);
       }
@@ -3981,6 +4049,17 @@ export class ShopUI {
       player.deck,
       state.allHandBaseMultBonus ?? 0,
     );
+    const manualHealthImpacts =
+      healthBase !== null && bossBase === null
+        ? computePackChoicesBuildHealthImpacts(
+            state,
+            player,
+            { kind: 'manual', pack: pendingManual },
+            WICKS_BY_ID,
+            SHOP_ITEMS_BY_ID,
+            healthBase,
+          )
+        : null;
 
     for (const choice of choiceVms) {
       const cardBtn = createEl(
@@ -4073,6 +4152,24 @@ export class ShopUI {
         bossPill.dataset.bossImpactTone = manualBossBadge.tone;
         bossPill.title = manualBossBadge.title;
         cardBtn.appendChild(bossPill);
+      } else {
+        const manualHealthImpact = manualHealthImpacts?.[choice.choiceIndex] ?? null;
+        if (manualHealthImpact) {
+          const healthPill = createEl(
+            doc,
+            'div',
+            `iw-pack-health-impact is-${manualHealthImpact.tone}`,
+            manualHealthImpact.impactText,
+          );
+          if (healthPill.dataset) {
+            healthPill.dataset.healthImpactTone = manualHealthImpact.tone;
+            if (manualHealthImpact.isBestInPack) {
+              healthPill.dataset.bestInPack = 'true';
+            }
+          }
+          healthPill.title = manualHealthImpact.title;
+          cardBtn.appendChild(healthPill);
+        }
       }
       if (manualHoverAction) {
         this.bindBossReadinessHover(cardBtn, manualHoverAction, true);
@@ -4119,6 +4216,7 @@ export class ShopUI {
     this.bossReadyHintEl = null;
     this.baseBossReadiness = null;
     this.baseDeckBuildHealth = null;
+    this.activeDeckBuildHealthDelta = null;
     this.deckHealthSlotEl = null;
     this.deckHealthBarEl = null;
     this.deckHealthPillEl = null;

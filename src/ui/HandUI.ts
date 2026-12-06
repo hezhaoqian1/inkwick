@@ -150,6 +150,12 @@ function summarizeManualLevels(levels?: Readonly<Partial<ManualLevelMap>>): stri
   return `${levels.high_card ?? 1},${levels.pair ?? 1},${levels.two_pair ?? 1},${levels.three_of_a_kind ?? 1},${levels.flush ?? 1},${levels.straight ?? 1},${levels.full_house ?? 1},${levels.four_of_a_kind ?? 1},${levels.straight_flush ?? 1},${levels.five_of_a_kind ?? 1}`;
 }
 
+function formatHintRatio(ratio: number): string {
+  if (ratio >= 100) return String(Math.round(ratio));
+  if (ratio < 1.2) return String(Number(ratio.toFixed(2)));
+  return String(Number(ratio.toFixed(1)));
+}
+
 /**
  * 底部中间手牌扇形栏与实时预估施放区（严守 ART_UI_DIRECTION.md §4 与纯 DOM API 安全规范）：
  * - 最多展示 8 张宣纸符牌，扇形排开，选中弹性抬起，支持 1–8 选牌 / E 或全局右键施放 / Q 清空
@@ -331,6 +337,7 @@ export class HandUI {
     }
     this.callbacks.onSortChange?.(mode);
     if (this.lastState) {
+      this.lastPreviewKey = '';
       this.lastCardsKey = '';
       this.update(this.lastState);
     }
@@ -452,6 +459,7 @@ export class HandUI {
     let previewKey: string;
     if (selectedIndices.length > 0) {
       previewKey = [
+        this.sortMode,
         handLimit,
         handSig,
         selectedSig,
@@ -476,6 +484,7 @@ export class HandUI {
     } else if (wicks.length > 0) {
       previewKey = [
         'empty_build',
+        this.sortMode,
         burnoutCueMode,
         handLimit,
         handSig,
@@ -520,6 +529,7 @@ export class HandUI {
         enemiesInsideFormation: state.enemiesInsideFormation,
         deckCards: state.deckCards,
         effectiveMaxHandSize: handLimit,
+        sortMode: this.sortMode,
       };
       if (selectedIndices.length === 0) {
         this.lastPreview = null;
@@ -713,6 +723,34 @@ export class HandUI {
             nextSub = hasRealScoreRatio
               ? `未吃构筑·凑${hint.handName} ${ratioStr}×`
               : `未吃构筑·可凑「${hint.handName}」`;
+          } else if (this.lastPreview.handPowerMult >= 1) {
+            const optTarget =
+              this.lastPreview.handType === hint.handType && hint.sealHighlightLabel
+                ? hint.sealHighlightLabel
+                : hint.isFusion && hint.fusionName
+                  ? hint.fusionName
+                  : hint.handName;
+            const currentEffOut =
+              this.lastPreview.estimatedScore * (1 + Math.max(0, this.lastPreview.extraCasts));
+            const bestEffOut =
+              hint.estimatedBestEffectiveScore ??
+              (hint.estimatedBestScore !== undefined
+                ? hint.estimatedBestScore * (1 + Math.max(0, hint.estimatedBestExtraCasts ?? 0))
+                : undefined);
+            const isSpellDmgDriven =
+              bestEffOut !== undefined &&
+              bestEffOut <= currentEffOut &&
+              hint.spellDamageRatio !== undefined &&
+              hint.spellDamageRatio >= 1.15;
+            const optRatioStr =
+              hint.scoreRatioVsCurrent !== undefined && hint.scoreRatioVsCurrent >= 1.15
+                ? formatHintRatio(hint.scoreRatioVsCurrent)
+                : '';
+            nextSub = optRatioStr
+              ? `可优化·${optTarget} ${optRatioStr}×`
+              : isSpellDmgDriven && hint.spellDamageRatio !== undefined
+                ? `可优化·${optTarget} 法伤${formatHintRatio(hint.spellDamageRatio)}×`
+                : `可优化·改选${optTarget}`;
           } else if (hasRealScoreRatio) {
             nextSub = this.lastPreview.isHandPowerFloored
               ? `偏亏·凑${hint.handName} ${ratioStr}×`
@@ -849,6 +887,16 @@ export class HandUI {
             `手牌已齐【${readyHandLabel}】${scorePart} · 点选带「契」标符牌施放`,
           ),
         );
+        if (buildReady.sealHighlightLabel) {
+          const sealPill = createEl(
+            doc,
+            'span',
+            'iw-preview-power-pill is-boost iw-build-ready-seal-pill',
+            buildReady.sealHighlightLabel,
+          );
+          sealPill.title = '推荐成牌含主动计分蜡封，已按真实计分优先选入';
+          this.previewEl.appendChild(sealPill);
+        }
         if (buildReady.recommendedCardIds.length > 0) {
           const selectBtn = createEl(
             doc,
@@ -1082,6 +1130,27 @@ export class HandUI {
             ? `≈${hintDisplayScore}（连放×${1 + hintExtraCasts}，${hint.scoreRatioVsCurrent}×分）`
             : `≈${hintDisplayScore}（${hint.scoreRatioVsCurrent}×分）`
           : '';
+      const isValidHandOptimization = !preview.isBuildMismatch && preview.handPowerMult >= 1;
+      const isSameHandSealUpgrade =
+        isValidHandOptimization &&
+        preview.handType === hint.handType &&
+        Boolean(hint.sealHighlightLabel);
+      const optTargetLabel = isSameHandSealUpgrade
+        ? `${hintTarget}（${hint.sealHighlightLabel}）`
+        : hintTarget;
+      const currentEffectiveScore =
+        preview.estimatedScore * (1 + Math.max(0, preview.extraCasts));
+      const bestEffectiveScore =
+        hint.estimatedBestEffectiveScore ??
+        (hint.estimatedBestScore !== undefined
+          ? hint.estimatedBestScore * (1 + hintExtraCasts)
+          : undefined);
+      const isSpellDamageDriven =
+        isValidHandOptimization &&
+        bestEffectiveScore !== undefined &&
+        bestEffectiveScore <= currentEffectiveScore &&
+        hint.spellDamageRatio !== undefined &&
+        hint.spellDamageRatio >= 1.15;
       let hintText: string;
       if (preview.isBuildMismatch && preview.buildTargetSummary) {
         hintText = hasRealScoreDiff
@@ -1089,6 +1158,28 @@ export class HandUI {
           : hintExtraCasts > 0 && hintDisplayScore !== undefined
             ? `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」≈${hintDisplayScore}（连放×${1 + hintExtraCasts}）`
             : `未吃【${preview.buildTargetSummary}】构筑 · 可凑「${hintTarget}」`;
+      } else if (isValidHandOptimization) {
+        const hasOptScoreRatio =
+          hintDisplayScore !== undefined &&
+          hint.scoreRatioVsCurrent !== undefined &&
+          hint.scoreRatioVsCurrent >= 1.15;
+        if (hasOptScoreRatio) {
+          hintText = `更优「${optTargetLabel}」${scoreSummary}`;
+        } else if (isSpellDamageDriven && hint.spellDamageRatio !== undefined) {
+          const dmgRatioStr = formatHintRatio(hint.spellDamageRatio);
+          const bestEffDmg = hint.estimatedBestEffectiveSpellDamage;
+          hintText =
+            bestEffDmg !== undefined
+              ? hintExtraCasts > 0
+                ? `更优「${optTargetLabel}」法伤≈${bestEffDmg}（连放×${1 + hintExtraCasts}，${dmgRatioStr}×伤）`
+                : `更优「${optTargetLabel}」法伤≈${bestEffDmg}（${dmgRatioStr}×伤）`
+              : `更优「${optTargetLabel}」法伤 ×${dmgRatioStr}`;
+        } else {
+          hintText =
+            hintDisplayScore !== undefined
+              ? `更优「${optTargetLabel}」≈${hintDisplayScore}`
+              : `更优「${optTargetLabel}」`;
+        }
       } else if (hasRealScoreDiff) {
         hintText = `可凑「${hintTarget}」${scoreSummary}`;
       } else if (preview.isHandPowerFloored && hint.powerRatioVsCurrent < 1.2) {
@@ -1097,13 +1188,24 @@ export class HandUI {
         hintText = `可凑「${hintTarget}」威能 ${hint.powerRatioVsCurrent}×`;
       }
       const isTutorialActive = Boolean(tutorial && !tutorial.completed);
-      this.previewEl.appendChild(createEl(doc, 'span', 'iw-preview-hint-pill', hintText));
+      const hintPillEl = createEl(doc, 'span', 'iw-preview-hint-pill', hintText);
+      if (isSpellDamageDriven && hint.recommendedSpellMultiplier !== undefined) {
+        hintPillEl.title = `推荐组合法术系数 ×${Number(hint.recommendedSpellMultiplier.toFixed(2))}，虽牌面分较低但实算法伤更高`;
+      }
+      this.previewEl.appendChild(hintPillEl);
       if (!isTutorialActive && hint.recommendedCardIds && hint.recommendedCardIds.length > 0) {
-        const swapBtn = createEl(doc, 'button', 'iw-preview-swap-btn', `改选「${hintTarget}」`);
+        const swapBtnLabel = isSameHandSealUpgrade
+          ? `改选「${hint.sealHighlightLabel}」`
+          : `改选「${hintTarget}」`;
+        const swapBtn = createEl(doc, 'button', 'iw-preview-swap-btn', swapBtnLabel);
         swapBtn.type = 'button';
         swapBtn.title = preview.isBuildMismatch
           ? '一键改选此构筑大牌对比分数与灯芯触发（仅换选，不自动施放）'
-          : '一键改选此更强牌型对比分数与灯芯触发（仅换选，不自动施放）';
+          : isValidHandOptimization
+            ? isSpellDamageDriven
+              ? '一键改选实算法伤更高组合对比法伤与元素/融合系数（仅换选，不自动施放）'
+              : '一键改选实算更高分组合对比分数与蜡封触发（仅换选，不自动施放）'
+            : '一键改选此更强牌型对比分数与灯芯触发（仅换选，不自动施放）';
         const targetIds = hint.recommendedCardIds;
         swapBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();

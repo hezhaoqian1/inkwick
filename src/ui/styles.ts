@@ -4868,6 +4868,16 @@ const INKWICK_UI_CSS = `
   box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.52);
   transform: translateY(-2px);
 }
+.iw-wick-slot.is-swap-target {
+  border-style: dashed;
+  border-color: #52C4A8;
+  box-shadow: 0 0 0 1.5px rgba(82, 196, 168, 0.58), 0 0 10px rgba(82, 196, 168, 0.34);
+  transform: translateY(-2px);
+}
+.iw-wick-slot.is-swap-target.is-downgrade {
+  border-color: ${UI_THEME.lanternWarm};
+  box-shadow: 0 0 0 1.5px rgba(242, 179, 91, 0.52), 0 0 8px rgba(242, 179, 91, 0.28);
+}
 .iw-service-row .iw-btn-ghost.is-sell-caution:hover:not(:disabled),
 .iw-service-row .iw-btn-ghost.is-sell-caution:focus-visible:not(:disabled) {
   border-color: rgba(242, 179, 91, 0.82);
@@ -4883,9 +4893,30 @@ const INKWICK_UI_CSS = `
   border-top: 1px solid rgba(233, 225, 207, 0.14);
 }
 .iw-wick-preview-banner.is-blocked {
-  border-color: rgba(212, 118, 102, 0.72);
-  background: linear-gradient(180deg, rgba(50, 24, 20, 0.97), rgba(28, 18, 16, 0.97));
-  color: #F6CFC8;
+  border-color: rgba(217, 167, 43, 0.68);
+  background: linear-gradient(180deg, rgba(35, 34, 44, 0.97), rgba(22, 22, 29, 0.97));
+  color: #F2E3BF;
+}
+.iw-wick-preview-swap {
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.28;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(82, 196, 168, 0.58);
+  background: rgba(28, 72, 65, 0.52);
+  color: #D7F8EE;
+  text-wrap: balance;
+}
+.iw-wick-preview-swap.is-downgrade {
+  border-color: rgba(162, 152, 176, 0.52);
+  background: rgba(58, 54, 68, 0.58);
+  color: #EAE4F2;
+}
+.iw-wick-preview-swap.is-neutral {
+  border-color: rgba(217, 167, 43, 0.52);
+  background: rgba(68, 55, 32, 0.46);
+  color: #F5E6C2;
 }
 .iw-wick-preview-detail {
   font-size: 10px;
@@ -5627,6 +5658,42 @@ const INKWICK_UI_CSS = `
   border: 1px solid rgba(233, 225, 207, 0.24);
   color: #C5BA9F;
 }
+/* 常规夜开包弹窗卡片级实战均分收益胶囊（严守 §7：零 vw/vh、零红橙危色边框） */
+.iw-pack-health-impact {
+  max-width: 138px;
+  box-sizing: border-box;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.24;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+.iw-pack-health-impact.is-best {
+  background: rgba(46, 139, 122, 0.34);
+  border: 1px solid #52C4A8;
+  color: #E2FDF5;
+  box-shadow: 0 0 8px rgba(82, 196, 168, 0.26);
+}
+.iw-pack-health-impact.is-upgrade {
+  background: rgba(46, 139, 122, 0.22);
+  border: 1px solid rgba(82, 196, 168, 0.58);
+  color: #BCEEE1;
+}
+.iw-pack-health-impact.is-neutral {
+  background: rgba(233, 225, 207, 0.08);
+  border: 1px solid rgba(233, 225, 207, 0.24);
+  color: #C5BA9F;
+}
+.iw-pack-health-impact.is-downgrade {
+  background: rgba(94, 62, 86, 0.3);
+  border: 1px solid rgba(176, 134, 168, 0.58);
+  color: #F0D6EA;
+}
 .iw-manual-pack-box {
   max-width: min(760px, 94%);
 }
@@ -5789,6 +5856,38 @@ const INKWICK_UI_CSS = `
   background: rgba(26, 23, 20, 0.06);
   border: 1px solid rgba(26, 23, 20, 0.2);
   color: #554A3E;
+}
+.iw-manual-scroll-card .iw-pack-health-impact {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  padding: 3px 6px;
+  border-radius: 4px;
+  text-align: left;
+  box-shadow: none;
+}
+.iw-manual-scroll-card .iw-pack-health-impact.is-best {
+  background: rgba(46, 139, 122, 0.22);
+  border: 1px solid #1E7A68;
+  color: #0F4036;
+}
+.iw-manual-scroll-card .iw-pack-health-impact.is-upgrade {
+  background: rgba(46, 139, 122, 0.14);
+  border: 1px solid #2E8B7A;
+  color: #15493E;
+}
+.iw-manual-scroll-card .iw-pack-health-impact.is-neutral {
+  background: rgba(26, 23, 20, 0.06);
+  border: 1px solid rgba(26, 23, 20, 0.2);
+  color: #554A3E;
+}
+.iw-manual-scroll-card .iw-pack-health-impact.is-downgrade {
+  background: rgba(94, 62, 86, 0.16);
+  border: 1px solid #5E3E56;
+  color: #452A3F;
 }
 .iw-manual-scroll-desc {
   font-size: 11px;

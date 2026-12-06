@@ -12,6 +12,7 @@ import {
 import type { ActiveWaxSeal, WickDefinition, WickRarity } from '../cards/types';
 import {
   ELEMENTS,
+  MAX_WEAPON_SLOTS,
   MAX_WICK_SLOTS,
   type Card,
   type ElementType,
@@ -1000,11 +1001,15 @@ function findHighestEligibleOwnedWeaponTier(
   return best;
 }
 
+const LATE_FULL_WEAPON_MERGE_WEIGHT_MULT = 4.5;
+const LATE_FULL_WEAPON_TIER_BOOST = 0.82;
+
 function rollWeaponTier(
   night: number,
   luck: number,
   rng: Rng,
   ownedTiersForWeapon?: readonly WeaponTier[],
+  matchOwnedTierBoost: number = WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost,
 ): WeaponTier {
   if (night <= 5) {
     return 1;
@@ -1016,7 +1021,7 @@ function rollWeaponTier(
     if (
       targetTier !== undefined &&
       targetTier !== baseTier &&
-      rng.chance(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost)
+      rng.chance(matchOwnedTierBoost)
     ) {
       return targetTier;
     }
@@ -1030,7 +1035,7 @@ function rollWeaponTier(
   if (
     targetTier !== undefined &&
     targetTier !== baseTier &&
-    rng.chance(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost)
+    rng.chance(matchOwnedTierBoost)
   ) {
     return targetTier;
   }
@@ -1049,10 +1054,26 @@ function generateWeaponSlot(
 ): WeaponShelfItem {
   const unused = pool.filter((w) => !usedWeaponIds.has(w.id));
   const candidates = unused.length > 0 ? unused : pool;
-  const weighted = candidates.map((entry) => ({
-    value: entry,
-    weight: computeWeaponBuildAffinityMult(entry, player, wickLookup),
-  }));
+  const weaponSlotCap = Math.min(MAX_WEAPON_SLOTS, Math.max(1, player.maxWeaponSlots));
+  const maxRollableTier: WeaponTier = night <= 12 ? 2 : 3;
+  const isFullSlotMergeTilt =
+    slotIndex === 0 &&
+    night >= 10 &&
+    player.weapons.length >= weaponSlotCap &&
+    player.weapons.some((w) => w.tier <= maxRollableTier);
+  const weighted = candidates.map((entry) => {
+    let weight = computeWeaponBuildAffinityMult(entry, player, wickLookup);
+    if (
+      isFullSlotMergeTilt &&
+      player.weapons.some((w) => w.id === entry.id && w.tier <= maxRollableTier)
+    ) {
+      weight *= LATE_FULL_WEAPON_MERGE_WEIGHT_MULT;
+    }
+    return {
+      value: entry,
+      weight,
+    };
+  });
   const chosen = weighted.every((e) => !Number.isFinite(e.weight) || e.weight <= 0)
     ? rng.pick(candidates)
     : weightedPick(weighted, rng);
@@ -1066,7 +1087,10 @@ function generateWeaponSlot(
     }
   }
 
-  const tier = rollWeaponTier(night, player.stats.luck, rng, ownedTiersForWeapon);
+  const tierBoost = isFullSlotMergeTilt
+    ? Math.max(WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost, LATE_FULL_WEAPON_TIER_BOOST)
+    : WEAPON_SHOP_AFFINITY_CONFIG.matchOwnedTierBoost;
+  const tier = rollWeaponTier(night, player.stats.luck, rng, ownedTiersForWeapon, tierBoost);
   const basePrice = Math.round(chosen.basePrice * WEAPON_TIER_PRICE_MULT[tier]);
   const spec = SHOP_WEAPON_SPECS_BY_ID[chosen.id];
   const roleTag = chosen.roleTag ?? spec?.roleTag;
