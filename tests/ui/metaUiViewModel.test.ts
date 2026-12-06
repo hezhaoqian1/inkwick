@@ -3203,4 +3203,71 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       ui.destroy();
     }
   });
+
+  it('[RT7-P2-2] computeNextUnlockGoals 与 achievements.ts 同步：N7/N14 到点过夜未真击杀 Boss 不得静默隐藏无面伶/阵图师目标，且不出现超上限进度文案', () => {
+    const otherUnlocked = ACHIEVEMENTS.map((a) => a.id).filter(
+      (id) => id !== 'ach_defeat_night_7_boss' && id !== 'ach_defeat_night_14_boss',
+    );
+    const makeSummary = (overrides: Partial<RunResultSummary>): RunResultSummary => ({
+      victory: false,
+      walkerId: 'lantern_bearer',
+      lampRank: 1,
+      seed: 'RT7-P2-2-BOSS-GOAL',
+      reachedNight: 11,
+      maxNights: 20,
+      durationSeconds: 480,
+      totalKills: 620,
+      highestSingleScore: 42000,
+      totalCasts: 70,
+      cardsDrawn: 120,
+      cardsBurnedOut: 2,
+      wicks: [],
+      weapons: [],
+      manualLevels: {},
+      newUnlocks: [],
+      unlockedAchievementIds: otherUnlocked,
+      ...overrides,
+    });
+
+    // N10 过关但 bossDefeatedNights 为空 → 保留 N7/N14 两个未解锁首领目标，且 N7 不显示「10 / 7 夜」
+    const missedBoth = computeNextUnlockGoals(
+      makeSummary({
+        reachedNight: 11,
+        runAchievementProgress: { nightsCleared: 10, bossDefeatedNights: [] },
+      }),
+      3,
+    );
+    const goal7 = missedBoth.find((g) => g.achievementId === 'ach_defeat_night_7_boss');
+    expect(goal7).toBeDefined();
+    expect(goal7!.progressText).not.toContain('10 / 7');
+    expect(goal7!.progressText).toContain('待击败纸面判官');
+    expect(goal7!.progressRatio).toBeLessThan(1);
+
+    // N20 通关（victory: true）但 bossDefeatedNights 仅含 [7] → 隐藏 N7、保留 N14 且不显示「20 / 14 夜」
+    const missedN14 = computeNextUnlockGoals(
+      makeSummary({
+        victory: true,
+        reachedNight: 20,
+        runAchievementProgress: { nightsCleared: 20, bossDefeatedNights: [7] },
+      }),
+      3,
+    );
+    expect(missedN14.find((g) => g.achievementId === 'ach_defeat_night_7_boss')).toBeUndefined();
+    const goal14 = missedN14.find((g) => g.achievementId === 'ach_defeat_night_14_boss');
+    expect(goal14).toBeDefined();
+    expect(goal14!.progressText).not.toContain('20 / 14');
+    expect(goal14!.progressText).toContain('待击败千灯阁');
+    expect(goal14!.progressRatio).toBeLessThan(1);
+
+    // 真实双杀 [7, 14] → 两者均隐藏
+    const killedBoth = computeNextUnlockGoals(
+      makeSummary({
+        victory: true,
+        reachedNight: 20,
+        runAchievementProgress: { nightsCleared: 20, bossDefeatedNights: [7, 14] },
+      }),
+      3,
+    );
+    expect(killedBoth).toHaveLength(0);
+  });
 });

@@ -21,6 +21,7 @@ import {
 import { ShopUI } from '../../src/ui/ShopUI';
 import {
   analyzeWickOrderOptimization,
+  computePackChoicesBuildHealthImpacts,
   computeShopDeckBuildHealth,
   previewShopDeckBuildHealthAction,
   type BossEveReadinessPreviewAction,
@@ -586,22 +587,44 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
       ),
     ).toBeNull();
 
-    // 5/5 满灯芯槽购芯返回 null
+    // 5/5 满灯芯槽：重复持有返回 null，非重复灯芯返回换芯对比
     const fullWicks: readonly WickState[] = [
       ...player.wicks,
       { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
       { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
     ];
-    if (wickSlot.category === 'wick') {
-      expect(
-        previewShopDeckBuildHealthAction(
-          shopState,
-          { ...player, wicks: fullWicks },
-          { kind: 'buy_wick', slot: wickSlot },
-          WICKS_BY_ID,
-          SHOP_ITEMS_BY_ID,
-        ),
-      ).toBeNull();
+    const dupWickDef = WICKS_BY_ID.wick_winter_ink!;
+    expect(
+      previewShopDeckBuildHealthAction(
+        shopState,
+        { ...player, wicks: fullWicks },
+        {
+          kind: 'buy_wick',
+          slot: {
+            wickId: dupWickDef.id,
+            name: dupWickDef.name,
+            sect: dupWickDef.sect,
+            isTwin: false,
+            price: dupWickDef.price,
+          },
+        },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      ),
+    ).toBeNull();
+    if (wickSlot.category === 'wick' && !fullWicks.some((w) => w.id === wickSlot.wickId)) {
+      const fullSwapPreview = previewShopDeckBuildHealthAction(
+        shopState,
+        { ...player, wicks: fullWicks },
+        { kind: 'buy_wick', slot: wickSlot },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      );
+      expect(fullSwapPreview).not.toBeNull();
+      expect(fullSwapPreview!.previewTag).toBe('换芯对比');
+      expect(fullSwapPreview!.swapTargetSlotIndex).toBeGreaterThanOrEqual(0);
+      expect(fullSwapPreview!.swapTargetSlotIndex).toBeLessThan(5);
+      assertPureChineseDelta(fullSwapPreview!);
     }
   });
 
@@ -1102,5 +1125,769 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     } finally {
       ui.destroy();
     }
+  });
+
+  it('N14 满 5 芯换芯对比：悬停「青瓷脆」推荐替 #5 夜市商灯（upgrade），全替均降与并蒂上限正确处理，且 DOM 亮 .is-swap-target 并无损清除', () => {
+    type Listener = (e?: unknown) => void;
+    class SwapDomEl {
+      id = '';
+      tagName: string;
+      ownerDocument: SwapDomDoc;
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      tabIndex = -1;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: SwapDomEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: SwapDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: SwapDomEl): SwapDomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: SwapDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: SwapDomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, extra: Record<string, unknown> = {}): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: this,
+            stopPropagation: () => {},
+            preventDefault: () => {},
+            stopImmediatePropagation: () => {},
+            dataTransfer: { setData: () => {}, effectAllowed: '' },
+            ...extra,
+          });
+        }
+      }
+      findAll(pred: (el: SwapDomEl) => boolean): SwapDomEl[] {
+        const out: SwapDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      collectAllText(): string {
+        return [this.textContent, ...this.children.map((c) => c.collectAllText())]
+          .filter(Boolean)
+          .join(' ');
+      }
+    }
+    class SwapDomDoc {
+      activeElement: SwapDomEl | null = null;
+      defaultView = {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      head: SwapDomEl;
+      private byId = new Map<string, SwapDomEl>();
+      constructor() {
+        this.head = new SwapDomEl(this, 'head');
+      }
+      getElementById(id: string): SwapDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): SwapDomEl {
+        const el = new SwapDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const base = createInitialShopPlayer('frost_wanderer', 180);
+    // N14 霜流：24 张霜牌（其中 6 张带琉璃蜡封）+ 4 张杂牌；已满 5 芯（4 霜芯 + #5 夜市商灯）
+    const n14FrostDeck: Card[] = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        mkCard(`n14_fg_${i}`, 'frost', ((i % 6) + 5) as Card['rank'], 'glaze'),
+      ),
+      ...Array.from({ length: 18 }, (_, i) =>
+        mkCard(`n14_f_${i}`, 'frost', ((i % 10) + 1) as Card['rank'], 'none'),
+      ),
+      mkCard('n14_e1', 'ember', 2),
+      mkCard('n14_t1', 'thunder', 3),
+      mkCard('n14_s1', 'shadow', 4),
+      mkCard('n14_e2', 'ember', 5),
+    ];
+    const n14Player: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 180,
+      deck: n14FrostDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 5 },
+    };
+
+    const celadonDef = WICKS_BY_ID.wick_celadon_glaze!;
+    const celadonSlot = {
+      slotIndex: 2,
+      category: 'wick' as const,
+      id: 'slot_celadon_n14',
+      wickId: celadonDef.id,
+      name: celadonDef.name,
+      sect: celadonDef.sect,
+      rarity: celadonDef.rarity,
+      isTwin: false,
+      basePrice: celadonDef.price,
+      price: celadonDef.price,
+      locked: false,
+      sold: false,
+      shortEffect: celadonDef.shortEffect,
+    };
+    const rawN14 = openNightShop(14, n14Player, [], new SeededRng('n14-swap-wick-repro'));
+    const shopN14: ShopState = {
+      ...rawN14,
+      slots: rawN14.slots.map((s) => (s.slotIndex === 2 ? celadonSlot : s)),
+    };
+
+    // 1. 纯函数校验：悬停「青瓷脆」返回换芯对比，推荐替 #5 夜市商灯（index 4），upgrade 且均分显著上升
+    const swapDelta = previewShopDeckBuildHealthAction(
+      shopN14,
+      n14Player,
+      { kind: 'buy_wick', slot: celadonSlot },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(swapDelta).not.toBeNull();
+    expect(swapDelta!.previewTag).toBe('换芯对比');
+    expect(swapDelta!.swapTargetSlotIndex).toBe(4);
+    expect(swapDelta!.swapTargetWickName).toBe('夜市商灯');
+    expect(swapDelta!.tone).toBe('upgrade');
+    expect(swapDelta!.smartScoreDelta).toBeGreaterThan(0);
+    expect(swapDelta!.previewText).toContain('#5 夜市商灯');
+    assertPureChineseDelta(swapDelta!);
+
+    // 2. 重复持有灯芯仍返回 null
+    const dupDef = WICKS_BY_ID.wick_winter_ink!;
+    expect(
+      previewShopDeckBuildHealthAction(
+        shopN14,
+        n14Player,
+        {
+          kind: 'buy_wick',
+          slot: {
+            wickId: dupDef.id,
+            name: dupDef.name,
+            sect: dupDef.sect,
+            isTwin: false,
+            price: dupDef.price,
+          },
+        },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      ),
+    ).toBeNull();
+
+    // 3. 5 槽全核心霜芯悬停低收益异门「余烬」→ 全替均降 downgrade
+    const fiveFrostPlayer: ShopPlayerSnapshot = {
+      ...n14Player,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const emberDef = WICKS_BY_ID.wick_remnant_ember!;
+    const downgradeDelta = previewShopDeckBuildHealthAction(
+      shopN14,
+      fiveFrostPlayer,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: emberDef.id,
+          name: emberDef.name,
+          sect: emberDef.sect,
+          isTwin: false,
+          price: emberDef.price,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(downgradeDelta).not.toBeNull();
+    expect(downgradeDelta!.previewTag).toBe('换芯对比');
+    expect(downgradeDelta!.tone).toBe('downgrade');
+    expect(downgradeDelta!.previewText).toContain('全替均降');
+    expect(downgradeDelta!.swapTargetSlotIndex).toBeGreaterThanOrEqual(0);
+    expect(downgradeDelta!.swapTargetSlotIndex).toBeLessThan(5);
+    assertPureChineseDelta(downgradeDelta!);
+
+    // 4. 并蒂上限保护：已满 2 枚并蒂（槽 1、槽 3），悬停第 3 枚并蒂仅可替换已有并蒂槽位（1 或 3）
+    const twoTwinPlayer: ShopPlayerSnapshot = {
+      ...n14Player,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const thirdTwinDef = WICKS_BY_ID.wick_dual_frost_shadow!;
+    const twinSwapDelta = previewShopDeckBuildHealthAction(
+      shopN14,
+      twoTwinPlayer,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: thirdTwinDef.id,
+          name: thirdTwinDef.name,
+          sect: thirdTwinDef.sect,
+          secondarySect: thirdTwinDef.secondarySect,
+          isTwin: true,
+          price: thirdTwinDef.price,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(twinSwapDelta).not.toBeNull();
+    expect([1, 3]).toContain(twinSwapDelta!.swapTargetSlotIndex);
+    assertPureChineseDelta(twinSwapDelta!);
+
+    // 5. DOM 端到端闭环：5 槽满（购买按钮禁用）悬停「青瓷脆」卡 → 中栏切「换芯对比」+ 右栏第 5 槽挂 .is-swap-target + 横幅附「✦ 换芯建议：」→ 移开无损清除
+    const doc = new SwapDomDoc();
+    const root = new SwapDomEl(doc, 'div');
+    const ui = new ShopUI({});
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(shopN14, n14Player);
+      const shelfCards = root.findAll((e) => e.classList.contains('iw-shelf-card'));
+      const celadonCard = shelfCards[2]!;
+      const celadonBuyBtn = celadonCard.findAll((e) => e.classList.contains('iw-shelf-buy-btn'))[0]!;
+      expect(celadonBuyBtn.disabled).toBe(true);
+
+      celadonCard.emit('mouseenter');
+      const healthBar = root.findAll((e) => e.classList.contains('iw-deck-health-bar'))[0]!;
+      const healthPill = healthBar.findAll((e) => e.classList.contains('iw-deck-health-pill'))[0]!;
+      const healthMetric = healthBar.findAll((e) =>
+        e.classList.contains('iw-deck-health-metric'),
+      )[0]!;
+      expect(healthPill.textContent).toBe('换芯对比');
+      expect(healthBar.classList.contains('is-preview-upgrade')).toBe(true);
+      expect(healthMetric.textContent).toContain('#5 夜市商灯');
+      expect(healthMetric.textContent).not.toMatch(FORBIDDEN_EN_RE);
+
+      const wickSlots = root.findAll((e) => e.classList.contains('iw-wick-slot'));
+      expect(wickSlots).toHaveLength(5);
+      expect(wickSlots[4]!.classList.contains('is-swap-target')).toBe(true);
+      expect(wickSlots.filter((s) => s.classList.contains('is-swap-target'))).toHaveLength(1);
+
+      const previewBanner = root.findAll((e) => e.classList.contains('iw-wick-preview-banner'))[0]!;
+      expect(previewBanner.classList.contains('is-visible')).toBe(true);
+      expect(previewBanner.collectAllText()).toContain('✦ 换芯建议：');
+      expect(previewBanner.collectAllText()).not.toMatch(FORBIDDEN_EN_RE);
+
+      celadonCard.emit('mouseleave');
+      expect(wickSlots.filter((s) => s.classList.contains('is-swap-target'))).toHaveLength(0);
+      expect(healthBar.classList.contains('is-preview-upgrade')).toBe(false);
+      expect(healthBar.dataset.previewTone).toBeUndefined();
+      expect(previewBanner.classList.contains('is-visible')).toBe(false);
+
+      // §7 CSS 合规检查（零 vw/vh、零红橙边框/背景）
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-wick-slot\.is-swap-target\s*\{([^}]*)\}/,
+        /\.iw-wick-preview-banner\.is-blocked\s*\{([^}]*)\}/,
+        /\.iw-wick-preview-swap\s*\{([^}]*)\}/,
+      ]) {
+        const match = cssText.match(selRe);
+        const body = match?.[1] ?? '';
+        expect(body.length).toBeGreaterThan(0);
+        expect(body).not.toMatch(
+          /#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|212,\s*118,\s*102|255,\s*60|\b(red|orange)\b/i,
+        );
+        expect(body).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('N12 常规夜秘籍卷轴与符牌包卡片直出实战均分收益胶囊（computePackChoicesBuildHealthImpacts + DOM + §7 CSS）', () => {
+    type Listener = (e?: unknown) => void;
+    class PackDomEl {
+      id = '';
+      tagName: string;
+      ownerDocument: PackDomDoc;
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      tabIndex = -1;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: PackDomEl[] = [];
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: PackDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: PackDomEl): PackDomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: PackDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: PackDomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      findAll(pred: (el: PackDomEl) => boolean): PackDomEl[] {
+        const out: PackDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+    class PackDomDoc {
+      activeElement: PackDomEl | null = null;
+      defaultView = {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      head: PackDomEl;
+      private byId = new Map<string, PackDomEl>();
+      constructor() {
+        this.head = new PackDomEl(this, 'head');
+      }
+      getElementById(id: string): PackDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): PackDomEl {
+        const el = new PackDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const base = createInitialShopPlayer('frost_wanderer', 200);
+    // 24 张纯霜高分散点牌组（无四条/顺子干扰）：主攻同元素
+    const frostDeckN12: Card[] = [
+      ...Array.from({ length: 22 }, (_, i) =>
+        mkCard(`n12_f_${i}`, 'frost', ([1, 3, 5, 7, 9, 10][i % 6]!) as Card['rank']),
+      ),
+      mkCard('n12_e2', 'ember', 2),
+      mkCard('n12_s4', 'shadow', 4),
+    ];
+    const frostPlayerN12: ShopPlayerSnapshot = {
+      ...base,
+      deck: frostDeckN12,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 3 },
+    };
+
+    const shopN12 = openNightShop(12, frostPlayerN12, [], new SeededRng('n12-pack-health-impact'));
+    const masterPack = {
+      slotIndex: 7,
+      packId: 'manual_master',
+      packName: '宗师孤本',
+      remainingPicks: 1,
+      levelsPerPick: 2,
+      choices: ['flush', 'four_of_a_kind', 'full_house', 'straight'] as const,
+    };
+
+    // 1. 纯函数校验：flush 获本包最优，four_of_a_kind 与 straight 为 neutral (+0%)
+    const manualImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      frostPlayerN12,
+      { kind: 'manual', pack: masterPack },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(manualImpacts).toHaveLength(4);
+    expect(manualImpacts[0]).not.toBeNull();
+    expect(manualImpacts[0]!.isBestInPack).toBe(true);
+    expect(manualImpacts[0]!.tone).toBe('best');
+    expect(manualImpacts[0]!.impactText).toContain('★ 本包最优');
+    expect(manualImpacts[0]!.delta!.smartScoreDelta).toBeGreaterThan(0);
+
+    expect(manualImpacts[1]).not.toBeNull();
+    expect(manualImpacts[1]!.isBestInPack).toBe(false);
+    expect(manualImpacts[1]!.tone).toBe('neutral');
+    expect(manualImpacts[1]!.impactText).toContain('+0%');
+
+    expect(manualImpacts[3]).not.toBeNull();
+    expect(manualImpacts[3]!.isBestInPack).toBe(false);
+    expect(manualImpacts[3]!.tone).toBe('neutral');
+    expect(manualImpacts[3]!.impactText).toContain('+0%');
+
+    for (const item of manualImpacts) {
+      expect(item).not.toBeNull();
+      expect(item!.impactText).not.toMatch(FORBIDDEN_EN_RE);
+      expect(item!.title).not.toMatch(FORBIDDEN_EN_RE);
+    }
+
+    // 2. 常规夜符牌包纯函数校验：高收益霜琉璃 10 拿 best，异元素烬 1 稀释牌库拿 downgrade
+    const cardPackN12 = {
+      sourceSlotIndex: 6,
+      packName: '奇珍符牌包',
+      remainingPicks: 1,
+      choices: [
+        mkCard('n12_offer_f10', 'frost', 10, 'cinnabar'),
+        mkCard('n12_offer_e1', 'ember', 1, 'none'),
+        mkCard('n12_offer_s2', 'shadow', 2, 'none'),
+      ],
+    };
+    const cardImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      frostPlayerN12,
+      { kind: 'card', pack: cardPackN12 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(cardImpacts).toHaveLength(3);
+    expect(cardImpacts[0]!.isBestInPack).toBe(true);
+    expect(cardImpacts[0]!.tone).toBe('best');
+    expect(cardImpacts[0]!.impactText).toContain('★ 本包最优');
+    expect(cardImpacts[1]!.tone).toBe('downgrade');
+    expect(cardImpacts[1]!.impactText).toContain('稀释牌库');
+    for (const item of cardImpacts) {
+      expect(item!.impactText).not.toMatch(FORBIDDEN_EN_RE);
+      expect(item!.title).not.toMatch(FORBIDDEN_EN_RE);
+    }
+
+    // 3. DOM 端到端校验：常规夜秘籍包 4 张卡各挂 1 枚 .iw-pack-health-impact、零英文泄漏、Boss 前夜不叠加
+    const doc = new PackDomDoc();
+    const root = new PackDomEl(doc, 'div');
+    const ui = new ShopUI({});
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(
+        {
+          ...shopN12,
+          pendingManualPack: {
+            ...masterPack,
+            choices: [...masterPack.choices],
+          },
+        },
+        frostPlayerN12,
+      );
+      const manualCards = root.findAll((e) => e.classList.contains('iw-manual-scroll-card'));
+      expect(manualCards).toHaveLength(4);
+      const manualPills = root.findAll((e) => e.classList.contains('iw-pack-health-impact'));
+      expect(manualPills).toHaveLength(4);
+      expect(root.findAll((e) => e.classList.contains('iw-manual-boss-impact'))).toHaveLength(0);
+      expect(manualPills[0]!.classList.contains('is-best')).toBe(true);
+      expect(manualPills[0]!.textContent).toContain('★ 本包最优');
+      expect(manualPills[1]!.classList.contains('is-neutral')).toBe(true);
+      expect(manualPills[3]!.classList.contains('is-neutral')).toBe(true);
+      for (const pill of manualPills) {
+        expect(pill.innerHTML).toBe('');
+        expect(pill.textContent).not.toMatch(FORBIDDEN_EN_RE);
+        expect(pill.title).not.toMatch(FORBIDDEN_EN_RE);
+      }
+
+      // 常规夜符牌包 DOM
+      ui.update(
+        {
+          ...shopN12,
+          pendingCardPack: cardPackN12,
+        },
+        frostPlayerN12,
+      );
+      const cardPills = root.findAll((e) => e.classList.contains('iw-pack-health-impact'));
+      expect(cardPills).toHaveLength(3);
+      expect(root.findAll((e) => e.classList.contains('iw-pack-boss-impact'))).toHaveLength(0);
+      expect(cardPills[0]!.classList.contains('is-best')).toBe(true);
+      expect(cardPills[1]!.classList.contains('is-downgrade')).toBe(true);
+
+      // Boss 前夜（N13）保持原有 .iw-manual-boss-impact / .iw-pack-boss-impact，严禁叠加 .iw-pack-health-impact
+      const shopN13 = openNightShop(13, frostPlayerN12, [], new SeededRng('n13-no-dup-impact'));
+      ui.update(
+        {
+          ...shopN13,
+          pendingManualPack: {
+            ...masterPack,
+            choices: [...masterPack.choices],
+          },
+        },
+        frostPlayerN12,
+      );
+      expect(root.findAll((e) => e.classList.contains('iw-manual-boss-impact'))).toHaveLength(4);
+      expect(root.findAll((e) => e.classList.contains('iw-pack-health-impact'))).toHaveLength(0);
+
+      // §7 CSS 正则全过
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      for (const selRe of [
+        /\.iw-pack-health-impact\s*\{([^}]*)\}/,
+        /\.iw-pack-health-impact\.is-best\s*\{([^}]*)\}/,
+        /\.iw-pack-health-impact\.is-upgrade\s*\{([^}]*)\}/,
+        /\.iw-pack-health-impact\.is-neutral\s*\{([^}]*)\}/,
+        /\.iw-pack-health-impact\.is-downgrade\s*\{([^}]*)\}/,
+        /\.iw-manual-scroll-card\s+\.iw-pack-health-impact\s*\{([^}]*)\}/,
+      ]) {
+        const match = cssText.match(selRe);
+        const body = match?.[1] ?? '';
+        expect(body.length).toBeGreaterThan(0);
+        expect(body).not.toMatch(
+          /#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|\b(red|orange)\b/i,
+        );
+        expect(body).not.toMatch(/\d+(vw|vh)\b/);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('[P2-3] 满 5 芯替换「夜市商灯」时同步重算涨回原价后的购价（与 sellWickInShop+buyShelfItem 比特一致，且差墨时显示「差 X 墨」）', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 63);
+    const frostDeck: Card[] = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        mkCard(`p23_fg_${i}`, 'frost', ((i % 6) + 5) as Card['rank'], 'glaze'),
+      ),
+      ...Array.from({ length: 18 }, (_, i) =>
+        mkCard(`p23_f_${i}`, 'frost', ((i % 10) + 1) as Card['rank'], 'none'),
+      ),
+    ];
+    // 夜市商灯 price=16 (sell refund=8, shopPriceMult=0.85)，青瓷脆 basePrice=24 (85折=20)
+    // 初始 63 墨：卖夜市商灯 +8 -> 71 墨；涨回原价 24 墨购入 -> 剩 47 墨（守财灯 +4 倍率）
+    // 若误用 85 折 20 墨：剩 51 墨（守财灯虚高为 +5 倍率！）
+    const peddlerMiserPlayer: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 63,
+      deck: frostDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 4 },
+    };
+    const celadonDef = WICKS_BY_ID.wick_celadon_glaze!;
+    const discountedPrice = Math.max(1, Math.round(celadonDef.price * 0.85));
+    expect(celadonDef.price).toBe(24);
+    expect(discountedPrice).toBe(20);
+
+    const celadonSlot = {
+      slotIndex: 2,
+      category: 'wick' as const,
+      id: 'slot_celadon_p23',
+      wickId: celadonDef.id,
+      name: celadonDef.name,
+      sect: celadonDef.sect,
+      rarity: celadonDef.rarity,
+      isTwin: false,
+      basePrice: celadonDef.price,
+      price: discountedPrice,
+      locked: false,
+      sold: false,
+      shortEffect: celadonDef.shortEffect,
+    };
+    const rawShop = openNightShop(10, peddlerMiserPlayer, [], new SeededRng('p23-peddler-swap'));
+    const shopState: ShopState = {
+      ...rawShop,
+      slots: rawShop.slots.map((s) => (s.slotIndex === 2 ? celadonSlot : s)),
+    };
+
+    // 真实引擎：先卖 #5 夜市商灯（价格涨回 24），再买青瓷脆 -> 剩 47 墨
+    const sellRes = sellWickInShop(shopState, peddlerMiserPlayer, 4);
+    expect(sellRes.ok).toBe(true);
+    if (!sellRes.ok) throw new Error('sell failed');
+    const repricedSlot = sellRes.state.slots[2]!;
+    expect(repricedSlot.price).toBe(24);
+    const buyRes = buyShelfItem(sellRes.state, sellRes.player, 2, new SeededRng('p23-buy'));
+    expect(buyRes.ok).toBe(true);
+    if (!buyRes.ok) throw new Error('buy failed');
+    expect(buyRes.player.inkDrops).toBe(47);
+
+    const realAfter = computeShopDeckBuildHealth(buyRes.state, buyRes.player, WICKS_BY_ID)!;
+    const inflatedAfter = computeShopDeckBuildHealth(
+      buyRes.state,
+      { ...buyRes.player, inkDrops: 51 },
+      WICKS_BY_ID,
+    )!;
+    expect(inflatedAfter.avgSmartScore).toBeGreaterThan(realAfter.avgSmartScore);
+
+    // A1. 带 basePrice 悬停预览：与真实引擎 100% 比特一致，且资金充足时不出现「差 X 墨」
+    const previewWithBase = previewShopDeckBuildHealthAction(
+      shopState,
+      peddlerMiserPlayer,
+      { kind: 'buy_wick', slot: celadonSlot },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    )!;
+    expect(previewWithBase).not.toBeNull();
+    expect(previewWithBase.swapTargetSlotIndex).toBe(4);
+    expect(previewWithBase.after).toEqual(realAfter);
+    expect(previewWithBase.previewText).not.toContain('差 ');
+    assertPureChineseDelta(previewWithBase);
+
+    // A2. 未显式提供 basePrice（仅提供 85 折 price=20）时同样准确反推/折算为 24 墨
+    const previewWithoutBase = previewShopDeckBuildHealthAction(
+      shopState,
+      peddlerMiserPlayer,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: celadonDef.id,
+          name: celadonDef.name,
+          sect: celadonDef.sect,
+          isTwin: false,
+          price: discountedPrice,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    )!;
+    expect(previewWithoutBase).not.toBeNull();
+    expect(previewWithoutBase.swapTargetSlotIndex).toBe(4);
+    expect(previewWithoutBase.after).toEqual(realAfter);
+
+    // B. 临界资金：13 墨 + 卖夜市商灯 8 墨 = 21 墨（看似够买 85 折 20 墨，但涨回原价 24 墨后实差 3 墨！）
+    const tightInkPlayer: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 13,
+      deck: frostDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 4 },
+    };
+    const tightPreview = previewShopDeckBuildHealthAction(
+      shopState,
+      tightInkPlayer,
+      { kind: 'buy_wick', slot: celadonSlot },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    )!;
+    expect(tightPreview).not.toBeNull();
+    expect(tightPreview.swapTargetSlotIndex).toBe(4);
+    expect(tightPreview.previewText).toContain('（差 3 墨）');
+    assertPureChineseDelta(tightPreview);
   });
 });

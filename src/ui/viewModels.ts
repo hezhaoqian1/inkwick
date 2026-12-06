@@ -97,6 +97,8 @@ export interface HandPreviewContext {
    * 传此字段将直接使用而不再二次相加；同时提供时优先于 maxHandSize）
    */
   readonly effectiveMaxHandSize?: number;
+  /** 可选手牌视觉排序模式（默认 `'draw_order'`）；非 `'draw_order'` 时候选/选牌均复用 `compareCardsForSortMode` */
+  readonly sortMode?: HandSortMode;
 }
 
 export interface BetterHandHint {
@@ -115,6 +117,14 @@ export interface BetterHandHint {
   readonly estimatedBestEffectiveScore?: number;
   /** 最佳候选牌型真实等效总分（含连放）与当前选中牌等效总分的倍率差（保留 1 位小数） */
   readonly scoreRatioVsCurrent?: number;
+  /** 最佳候选牌型计入额外连放后的等效法伤（spellDamage * (1 + extraCasts)） */
+  readonly estimatedBestEffectiveSpellDamage?: number;
+  /** 最佳候选牌型真实等效法伤（含法术系数与连放）与当前选中牌等效法伤的倍率差（保留 2 位小数） */
+  readonly spellDamageRatio?: number;
+  /** 最佳候选牌型生效的元素/融合法术伤害系数（如雷火劫 1.35、霜 0.95） */
+  readonly recommendedSpellMultiplier?: number;
+  /** 若推荐成牌含主动计分蜡封（琉璃 / 朱砂 / 金蜡），附紧凑中文标签（如「含琉璃·朱砂」「含琉璃」） */
+  readonly sealHighlightLabel?: string;
   /** 可直接改选组成该更强牌型的手牌 ID 列表 */
   readonly recommendedCardIds?: readonly string[];
 }
@@ -149,6 +159,8 @@ export interface BuildReadyHandCue {
   readonly extraCasts?: number;
   /** 构筑主力大牌计入额外连放后的等效总分（传入 previewCtx 时提供） */
   readonly estimatedEffectiveScore?: number;
+  /** 若推荐成牌含主动计分蜡封（琉璃 / 朱砂 / 金蜡），附紧凑中文标签（如「含琉璃·朱砂」「含琉璃」） */
+  readonly sealHighlightLabel?: string;
   /** 手牌中可直接点选组成该构筑主力大牌型的卡牌 ID 列表 */
   readonly recommendedCardIds: readonly string[];
 }
@@ -960,16 +972,19 @@ export function matchesBoundElement(
 
 function matchesSinglePreferredRule(ev: HandEvaluation, rule: PreferredSectRule): boolean {
   if (!matchesBoundElement(ev, rule.boundElement)) return false;
+  const regularFusionEligible =
+    !rule.excludesPairFusion ||
+    (ev.spell.mode === 'fusion' &&
+      ev.spell.isPairFusion !== true &&
+      ev.scoringCards.length >= 4);
   if (rule.fusionTypes && rule.fusionTypes.length > 0) {
-    return ev.fusionType !== null && rule.fusionTypes.includes(ev.fusionType);
+    return (
+      ev.fusionType !== null &&
+      rule.fusionTypes.includes(ev.fusionType) &&
+      regularFusionEligible
+    );
   }
-  const fusionMatched =
-    rule.prefersFusion &&
-    ev.fusionType !== null &&
-    (!rule.excludesPairFusion ||
-      (ev.spell.mode === 'fusion' &&
-        ev.spell.isPairFusion !== true &&
-        ev.scoringCards.length >= 4));
+  const fusionMatched = rule.prefersFusion && ev.fusionType !== null && regularFusionEligible;
   return rule.handTypes.has(ev.handType) || fusionMatched;
 }
 
@@ -1037,15 +1052,175 @@ function findRankChains(
   return chains;
 }
 
+const CANDIDATE_SEAL_PRIORITY: Readonly<Record<Card['seal'], number>> = {
+  glaze: 4,
+  cinnabar: 3,
+  gold_wax: 2,
+  ink_seal: 1,
+  none: 0,
+};
+
+const SCORING_SEAL_PRIORITY: Readonly<Record<Card['seal'], number>> = {
+  glaze: 3,
+  cinnabar: 2,
+  gold_wax: 1,
+  ink_seal: 0,
+  none: 0,
+};
+
+const SCORING_ACTIVE_SEAL_ORDER: readonly ('glaze' | 'cinnabar' | 'gold_wax')[] = [
+  'glaze',
+  'cinnabar',
+  'gold_wax',
+];
+
+function buildSealHighlightLabel(scoringCards: readonly Card[]): string | undefined {
+  const present: string[] = [];
+  for (let i = 0; i < SCORING_ACTIVE_SEAL_ORDER.length; i++) {
+    const seal = SCORING_ACTIVE_SEAL_ORDER[i]!;
+    if (scoringCards.some((c) => c.seal === seal)) {
+      present.push(WAX_SEALS[seal].name);
+    }
+  }
+  return present.length > 0 ? `含${present.join('·')}` : undefined;
+}
+
+function compareCardsSealFirst(
+  a: Card,
+  b: Card,
+  indexById: ReadonlyMap<string, number>,
+): number {
+  const sealDiff = CANDIDATE_SEAL_PRIORITY[b.seal] - CANDIDATE_SEAL_PRIORITY[a.seal];
+  if (sealDiff !== 0) return sealDiff;
+  if (b.rank !== a.rank) return b.rank - a.rank;
+  return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+}
+
+function compareCardsScoringSealFirst(
+  a: Card,
+  b: Card,
+  indexById: ReadonlyMap<string, number>,
+): number {
+  const sealDiff = SCORING_SEAL_PRIORITY[b.seal] - SCORING_SEAL_PRIORITY[a.seal];
+  if (sealDiff !== 0) return sealDiff;
+  if (b.rank !== a.rank) return b.rank - a.rank;
+  return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+}
+
+function compareCardsRankFirst(
+  a: Card,
+  b: Card,
+  indexById: ReadonlyMap<string, number>,
+): number {
+  if (b.rank !== a.rank) return b.rank - a.rank;
+  const sealDiff = SCORING_SEAL_PRIORITY[b.seal] - SCORING_SEAL_PRIORITY[a.seal];
+  if (sealDiff !== 0) return sealDiff;
+  return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+}
+
+function resolvePreviewEffectiveMaxHandSize(
+  handLength: number,
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  ctx: HandPreviewContext,
+): number {
+  if (ctx.effectiveMaxHandSize !== undefined && Number.isFinite(ctx.effectiveMaxHandSize)) {
+    return Math.min(12, Math.max(1, Math.floor(ctx.effectiveMaxHandSize)));
+  }
+  const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
+  return Math.min(
+    12,
+    Math.max(
+      1,
+      ctx.maxHandSize !== undefined && Number.isFinite(ctx.maxHandSize)
+        ? Math.floor(ctx.maxHandSize) + passiveMods.maxHandSizeDelta
+        : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, handLength),
+    ),
+  );
+}
+
+function createPreviewScoreEvaluator(
+  hand: readonly Card[],
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>>,
+  ctx: HandPreviewContext,
+): {
+  readonly effectiveMaxHand: number;
+  readonly scoreWithHeld: (
+    targetEval: HandEvaluation,
+    targetHeldCards: readonly Card[],
+    targetSpellCoefficient: number,
+  ) => ScoringResult;
+  readonly scoreCandidate: (targetEval: HandEvaluation) => ScoringResult;
+} {
+  const effectiveMaxHand = resolvePreviewEffectiveMaxHandSize(hand.length, wicks, wickCatalog, ctx);
+  const nightNumber = ctx.nightNumber ?? 1;
+  const isBossNight =
+    ctx.isBossNight ?? (nightNumber === 7 || nightNumber === 14 || nightNumber === 20);
+
+  const scoreWithHeld = (
+    targetEval: HandEvaluation,
+    targetHeldCards: readonly Card[],
+    targetSpellCoefficient: number,
+  ): ScoringResult =>
+    scoreHand(targetEval, {
+      handLevels: ctx.manualLevels,
+      handStatsTable: HAND_BASE_STATS,
+      allHandBaseMultBonus: ctx.allHandBaseMultBonus,
+      wicks,
+      wickCatalog,
+      sectCatalog,
+      maxHandSize: effectiveMaxHand,
+      heldCards: targetHeldCards,
+      handSizeBeforeCast: hand.length,
+      totalDeckSize: ctx.deckCards?.length,
+      walkerId: ctx.walkerId,
+      inkDrops: ctx.inkDrops,
+      burnedThisNight: ctx.burnedThisNight,
+      dashesRecently: ctx.dashesRecently,
+      ...(ctx.overrideThunderChains === true
+        ? { thunderChainsContext: ctx.thunderChainsContext, overrideThunderChains: true }
+        : {}),
+      frozenTargetCount: ctx.frozenTargetCount,
+      missingHpPct: ctx.missingHpPct,
+      nightNumber,
+      isBossNight,
+      activeFormationNodes: ctx.activeFormationNodes,
+      enemiesInsideFormation: ctx.enemiesInsideFormation,
+      deckCards: ctx.deckCards,
+      spellCoefficient: targetSpellCoefficient,
+      rng: createPreviewRng(),
+    });
+
+  const scoreCandidate = (targetEval: HandEvaluation): ScoringResult => {
+    const playedIds = new Set(targetEval.playedCards.map((c) => c.id));
+    const heldCards = hand.filter((c) => !playedIds.has(c.id));
+    const spellCoefficient =
+      targetEval.fusionType !== null
+        ? FUSION_META[targetEval.fusionType].spellMultiplier
+        : ELEMENT_META[targetEval.primaryElement].spellMultiplier;
+    return scoreWithHeld(targetEval, heldCards, spellCoefficient);
+  };
+
+  return { effectiveMaxHand, scoreWithHeld, scoreCandidate };
+}
+
 function buildPairRepsForRank(
   cards: readonly Card[],
   activeBoundElements: readonly ElementType[],
+  indexById: ReadonlyMap<string, number>,
 ): Card[][] {
   const reps: Card[][] = [];
   if (cards.length < 2) return reps;
 
+  const sealSorted = [...cards].sort((a, b) => compareCardsSealFirst(a, b, indexById));
+  const scoringSealSorted = [...cards].sort((a, b) =>
+    compareCardsScoringSealFirst(a, b, indexById),
+  );
+
   const byEl = new Map<ElementType, Card[]>();
-  for (const c of cards) {
+  for (const c of scoringSealSorted) {
     const arr = byEl.get(c.element) ?? [];
     arr.push(c);
     byEl.set(c.element, arr);
@@ -1053,23 +1228,28 @@ function buildPairRepsForRank(
 
   const seen = new Set<string>();
   const addRep = (pair: Card[]): void => {
-    const sig = `${pair[0]!.id}|${pair[1]!.id}`;
+    const aIdx = indexById.get(pair[0]!.id) ?? 0;
+    const bIdx = indexById.get(pair[1]!.id) ?? 0;
+    const ordered = aIdx <= bIdx ? [pair[0]!, pair[1]!] : [pair[1]!, pair[0]!];
+    const sig = `${ordered[0]!.id}|${ordered[1]!.id}`;
     if (!seen.has(sig)) {
       seen.add(sig);
-      reps.push(pair);
+      reps.push(ordered);
     }
   };
 
   addRep([cards[0]!, cards[1]!]);
+  addRep([sealSorted[0]!, sealSorted[1]!]);
+  addRep([scoringSealSorted[0]!, scoringSealSorted[1]!]);
 
-  // 同元素对子代表（支撑 2+2 纯色组合融合，如 [烬,烬]+[霜,霜]）
+  // 同元素对子代表（支撑 2+2 纯色组合融合，如 [烬,烬]+[霜,霜]，优先选蜡封牌）
   for (const arr of byEl.values()) {
     if (arr.length >= 2) {
       addRep([arr[0]!, arr[1]!]);
     }
   }
 
-  // 跨元素对子代表（覆盖双引 1+1 融合、混色 2+2 融合与绑定元素偏好）
+  // 跨元素对子代表（覆盖双引 1+1 融合、混色 2+2 融合与绑定元素偏好，优先选蜡封牌）
   const presentEls = [...byEl.keys()];
   for (let i = 0; i < presentEls.length; i++) {
     for (let j = i + 1; j < presentEls.length; j++) {
@@ -1081,7 +1261,7 @@ function buildPairRepsForRank(
   for (const be of activeBoundElements) {
     const hit = byEl.get(be)?.[0];
     if (hit) {
-      const other = cards.find((c) => c.id !== hit.id);
+      const other = scoringSealSorted.find((c) => c.id !== hit.id);
       if (other) addRep([hit, other]);
     }
   }
@@ -1093,6 +1273,7 @@ function buildGroupRepsOfSize(
   cards: readonly Card[],
   size: number,
   activeBoundElements: readonly ElementType[],
+  indexById: ReadonlyMap<string, number>,
 ): Card[][] {
   const reps: Card[][] = [];
   if (cards.length < size) return reps;
@@ -1100,31 +1281,38 @@ function buildGroupRepsOfSize(
   const seen = new Set<string>();
   const addRep = (pick: Card[]): void => {
     if (pick.length !== size) return;
-    const sig = pick
-      .map((c) => c.id)
-      .sort()
-      .join('|');
+    const ordered = [...pick].sort(
+      (a, b) => (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0),
+    );
+    const sig = ordered.map((c) => c.id).join('|');
     if (!seen.has(sig)) {
       seen.add(sig);
-      reps.push(pick);
+      reps.push(ordered);
     }
   };
 
   addRep(cards.slice(0, size));
 
   if (cards.length > size) {
-    // 优先纳入每个活跃绑定元素
+    const sealSorted = [...cards].sort((a, b) => compareCardsSealFirst(a, b, indexById));
+    const scoringSealSorted = [...cards].sort((a, b) =>
+      compareCardsScoringSealFirst(a, b, indexById),
+    );
+    addRep(sealSorted.slice(0, size));
+    addRep(scoringSealSorted.slice(0, size));
+
+    // 优先纳入每个活跃绑定元素（含蜡封优先）
     for (const be of activeBoundElements) {
-      const matching = cards.filter((c) => c.element === be);
+      const matching = scoringSealSorted.filter((c) => c.element === be);
       if (matching.length > 0) {
-        const rest = cards.filter((c) => c.element !== be);
+        const rest = scoringSealSorted.filter((c) => c.element !== be);
         addRep([...matching, ...rest].slice(0, size));
       }
     }
 
-    // 三条/四条/五条按元素分组，确保无绑定元素（如 2杂）时也覆盖双元素融合与多元素配比
+    // 三条/四条/五条按元素分组（每桶按蜡封优先），确保无绑定元素（如 2杂）时也覆盖双元素融合与多元素配比
     const byEl = new Map<ElementType, Card[]>();
-    for (const c of cards) {
+    for (const c of scoringSealSorted) {
       const arr = byEl.get(c.element) ?? [];
       arr.push(c);
       byEl.set(c.element, arr);
@@ -1132,14 +1320,14 @@ function buildGroupRepsOfSize(
 
     if (size === 3) {
       for (const [, elCards] of byEl.entries()) {
-        const rest = cards.filter((c) => c.element !== elCards[0]!.element);
+        const rest = scoringSealSorted.filter((c) => c.element !== elCards[0]!.element);
         addRep([...elCards, ...rest].slice(0, 3));
       }
       for (const [e1, e2] of ELEMENT_PAIRS) {
         const a1 = byEl.get(e1) ?? [];
         const a2 = byEl.get(e2) ?? [];
         if (a1.length >= 1 && a2.length >= 1) {
-          const rest = cards.filter((c) => c.element !== e1 && c.element !== e2);
+          const rest = scoringSealSorted.filter((c) => c.element !== e1 && c.element !== e2);
           if (a1.length + a2.length >= 3) {
             const take1 = Math.min(2, a1.length);
             const take2 = 3 - take1;
@@ -1177,13 +1365,15 @@ function buildGroupRepsOfSize(
 
 /**
  * 覆盖全手牌（含扩手上限至 9–12+ 张，零盲区）的 O(N) 结构化候选生成器：
- * 按点数/元素/顺子链枚举五条、同素顺子、四条、葫芦、同素、顺子（含跳顺）、三条、两对、对子及融合变体。
+ * 按点数/元素/顺子链枚举五条、同素顺子、四条、葫芦、同素、顺子（含跳顺）、三条、两对、对子及融合变体，
+ * 并补充蜡封优先（琉璃 > 朱砂 > 金蜡 > 墨封 > 素纸）变体与高阶牌型降档保留子集（去重、轻量不爆炸）。
  */
 function scanStructuredHandCandidates(
   hand: readonly Card[],
   evalOptions: ReturnType<typeof collectHandEvalOptions>,
   activeBoundElements: readonly ElementType[],
   consider: (candidate: readonly Card[]) => void,
+  sortMode: HandSortMode = 'draw_order',
 ): void {
   const flushMin = Math.min(MAX_CAST_CARDS, Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5)));
   const straightMin = Math.min(
@@ -1192,6 +1382,7 @@ function scanStructuredHandCandidates(
   );
   const straightMaxGap = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
 
+  const indexById = new Map<string, number>();
   const byRank = new Map<number, Card[]>();
   const byElement: Record<ElementType, Card[]> = {
     ember: [],
@@ -1202,43 +1393,68 @@ function scanStructuredHandCandidates(
 
   for (let i = 0; i < hand.length; i++) {
     const card = hand[i]!;
+    indexById.set(card.id, i);
     const rankList = byRank.get(card.rank) ?? [];
     rankList.push(card);
     byRank.set(card.rank, rankList);
     byElement[card.element].push(card);
   }
 
-  // 1. 按点数分组：五条 / 四条 / 三条 / 对子 / 两对 / 葫芦
+  // 统一按当前视觉排序模式规范化并去重（与 HandUI.getSelectedHandIndices() 共享 compareCardsForSortMode），
+  // 确保朱砂(+4倍)/琉璃(×1.5) 左→右结算顺序与玩家真实施放 100% 比特一致
+  const seenCandidates = new Set<string>();
+  const emitCandidate = (raw: readonly Card[]): void => {
+    if (raw.length < 2 || raw.length > MAX_CAST_CARDS) return;
+    const ordered = [...raw].sort((a, b) =>
+      compareCardsForSortMode(a, indexById.get(a.id) ?? 0, b, indexById.get(b.id) ?? 0, sortMode),
+    );
+    const sig = ordered.map((c) => c.id).join('|');
+    if (seenCandidates.has(sig)) return;
+    seenCandidates.add(sig);
+    consider(ordered);
+  };
+
+  // 1. 按点数分组：五条 / 四条 / 三条 / 对子 / 两对 / 葫芦（天然涵盖 5→4→3→2 降档与蜡封优先变体）
   const pairRanks: number[] = [];
   const tripleRanks: number[] = [];
   const pairRepsByRank = new Map<number, Card[][]>();
   const tripleRepsByRank = new Map<number, Card[][]>();
+  const byRankSeal = new Map<number, Card[]>();
+  const byRankScoringSeal = new Map<number, Card[]>();
 
   for (const [rank, cards] of byRank.entries()) {
+    byRankSeal.set(
+      rank,
+      [...cards].sort((a, b) => compareCardsSealFirst(a, b, indexById)),
+    );
+    byRankScoringSeal.set(
+      rank,
+      [...cards].sort((a, b) => compareCardsScoringSealFirst(a, b, indexById)),
+    );
     if (cards.length >= 5) {
-      for (const rep of buildGroupRepsOfSize(cards, 5, activeBoundElements)) {
-        consider(rep);
+      for (const rep of buildGroupRepsOfSize(cards, 5, activeBoundElements, indexById)) {
+        emitCandidate(rep);
       }
     }
     if (cards.length >= 4) {
-      for (const rep of buildGroupRepsOfSize(cards, 4, activeBoundElements)) {
-        consider(rep);
+      for (const rep of buildGroupRepsOfSize(cards, 4, activeBoundElements, indexById)) {
+        emitCandidate(rep);
       }
     }
     if (cards.length >= 3) {
       tripleRanks.push(rank);
-      const tReps = buildGroupRepsOfSize(cards, 3, activeBoundElements);
+      const tReps = buildGroupRepsOfSize(cards, 3, activeBoundElements, indexById);
       tripleRepsByRank.set(rank, tReps);
       for (const rep of tReps) {
-        consider(rep);
+        emitCandidate(rep);
       }
     }
     if (cards.length >= 2) {
       pairRanks.push(rank);
-      const pReps = buildPairRepsForRank(cards, activeBoundElements);
+      const pReps = buildPairRepsForRank(cards, activeBoundElements, indexById);
       pairRepsByRank.set(rank, pReps);
       for (const rep of pReps) {
-        consider(rep);
+        emitCandidate(rep);
       }
     }
   }
@@ -1251,7 +1467,7 @@ function scanStructuredHandCandidates(
       const pReps = pairRepsByRank.get(r2)!;
       for (const t of tReps) {
         for (const p of pReps) {
-          consider([...t, ...p]);
+          emitCandidate([...t, ...p]);
         }
       }
     }
@@ -1266,30 +1482,84 @@ function scanStructuredHandCandidates(
       const p2Reps = pairRepsByRank.get(r2)!;
       for (const p1 of p1Reps) {
         for (const p2 of p2Reps) {
-          consider([...p1, ...p2]);
+          emitCandidate([...p1, ...p2]);
         }
       }
     }
   }
 
-  // 2. 按元素分组：同元素 & 同元素顺子
+  // 2. 按元素分组：同元素（高点优先 + 蜡封优先 + 同顺降档普通同素） & 同元素顺子
   for (const el of ALL_ELEMENTS) {
     const elCards = byElement[el];
     if (elCards.length < flushMin) continue;
 
-    // 同元素候选（高点优先，覆盖 flushMin 张与最多 5 张）
-    const sortedEl = [...elCards].sort((a, b) => b.rank - a.rank);
-    consider(sortedEl.slice(0, flushMin));
-    if (sortedEl.length > flushMin) {
-      consider(sortedEl.slice(0, Math.min(MAX_CAST_CARDS, sortedEl.length)));
+    const plainRankSorted = [...elCards].sort((a, b) => b.rank - a.rank);
+    const rankSealSorted = [...elCards].sort((a, b) => compareCardsRankFirst(a, b, indexById));
+    const sealSorted = [...elCards].sort((a, b) => compareCardsSealFirst(a, b, indexById));
+    const scoringSealSorted = [...elCards].sort((a, b) =>
+      compareCardsScoringSealFirst(a, b, indexById),
+    );
+
+    const flushSizes: number[] = [flushMin];
+    const maxFlushSize = Math.min(MAX_CAST_CARDS, elCards.length);
+    if (maxFlushSize > flushMin) {
+      flushSizes.push(maxFlushSize);
     }
 
-    // 同元素顺子候选（按 max(flushMin, straightMin) 直接滑窗寻找真正同素顺子链，避免杂高点补位打断顺子）
-    const elByRank = new Map<number, Card>();
-    for (const c of elCards) {
-      if (!elByRank.has(c.rank)) elByRank.set(c.rank, c);
+    const emitFlushWithDowngrade = (orderedPool: readonly Card[], targetLen: number): void => {
+      const pick = orderedPool.slice(0, targetLen);
+      emitCandidate(pick);
+      if (elCards.length <= targetLen) return;
+
+      // 高阶牌型降档保留子集：若所选恰好构成同元素顺子且手里仍有冗余同色牌，
+      // 逐位替换冗余同色牌以产出非顺普通同素（应对 flush 高级、straight_flush 1 级诀谱倒挂）
+      const pickEval = evaluateHand(pick, evalOptions);
+      if (pickEval.handType !== 'straight_flush') return;
+
+      const pickIds = new Set(pick.map((c) => c.id));
+      const extras: Card[] = [];
+      const addExtra = (c: Card | undefined): void => {
+        if (!c || pickIds.has(c.id)) return;
+        if (!extras.some((x) => x.id === c.id)) extras.push(c);
+      };
+      addExtra(scoringSealSorted.find((c) => !pickIds.has(c.id)));
+      addExtra(rankSealSorted.find((c) => !pickIds.has(c.id)));
+      if (extras.length < 2) {
+        for (const c of scoringSealSorted) {
+          addExtra(c);
+          if (extras.length >= 2) break;
+        }
+      }
+      for (const extra of extras) {
+        for (let pos = targetLen - 1; pos >= 0; pos--) {
+          const swapped = pick.slice();
+          swapped[pos] = extra;
+          emitCandidate(swapped);
+        }
+      }
+    };
+
+    for (const fSize of flushSizes) {
+      emitFlushWithDowngrade(plainRankSorted, fSize);
+      emitFlushWithDowngrade(rankSealSorted, fSize);
+      emitFlushWithDowngrade(sealSorted, fSize);
+      emitFlushWithDowngrade(scoringSealSorted, fSize);
     }
-    const elUniqueRanks = [...elByRank.keys()].sort((a, b) => a - b);
+
+    // 同元素顺子候选（同点数多张时覆盖原序 + 蜡封优先变体）
+    const elByRankFirst = new Map<number, Card>();
+    const elByRankSeal = new Map<number, Card>();
+    const elByRankScoringSeal = new Map<number, Card>();
+    for (const c of elCards) {
+      if (!elByRankFirst.has(c.rank)) elByRankFirst.set(c.rank, c);
+    }
+    for (const c of sealSorted) {
+      if (!elByRankSeal.has(c.rank)) elByRankSeal.set(c.rank, c);
+    }
+    for (const c of scoringSealSorted) {
+      if (!elByRankScoringSeal.has(c.rank)) elByRankScoringSeal.set(c.rank, c);
+    }
+    const elUniqueRanks = [...elByRankFirst.keys()].sort((a, b) => a - b);
     const minSfSize = Math.max(flushMin, straightMin);
     const sfLengths =
       minSfSize < MAX_CAST_CARDS && elUniqueRanks.length >= MAX_CAST_CARDS
@@ -1298,29 +1568,57 @@ function scanStructuredHandCandidates(
     for (const sfLen of sfLengths) {
       const sfChains = findRankChains(elUniqueRanks, sfLen, straightMaxGap);
       for (const chain of sfChains) {
-        consider(chain.map((r) => elByRank.get(r)!));
+        emitCandidate(chain.map((r) => elByRankFirst.get(r)!));
+        emitCandidate(chain.map((r) => elByRankSeal.get(r)!));
+        emitCandidate(chain.map((r) => elByRankScoringSeal.get(r)!));
       }
     }
   }
 
-  // 3. 按去重点数滑窗：顺子 / 跳顺（含绑定元素与融合变体；与 <=8 张 DFS 同口径全跑融合候选）
+  // 3. 按去重点数滑窗：顺子 / 跳顺（含蜡封优先、绑定元素、融合变体及同顺降档普通顺子）
   const uniqueRanks = [...byRank.keys()].sort((a, b) => a - b);
   const straightLengths =
     straightMin < MAX_CAST_CARDS && uniqueRanks.length >= MAX_CAST_CARDS
       ? [straightMin, MAX_CAST_CARDS]
       : [straightMin];
 
+  const emitStraightWithDowngrade = (chain: readonly number[], pick: readonly Card[]): void => {
+    emitCandidate(pick);
+    if (evaluateHand(pick, evalOptions).handType !== 'straight_flush') return;
+    const baseEl = pick[0]!.element;
+    for (let idx = 0; idx < chain.length; idx++) {
+      const alt = byRankScoringSeal.get(chain[idx]!)!.find((c) => c.element !== baseEl);
+      if (alt) {
+        const swapped = pick.slice();
+        swapped[idx] = alt;
+        emitCandidate(swapped);
+        break;
+      }
+    }
+  };
+
   for (const chainLen of straightLengths) {
     const chains = findRankChains(uniqueRanks, chainLen, straightMaxGap);
     for (const chain of chains) {
-      // 默认代表
-      consider(chain.map((r) => byRank.get(r)![0]!));
+      // 默认代表 + 蜡封优先代表
+      emitStraightWithDowngrade(
+        chain,
+        chain.map((r) => byRank.get(r)![0]!),
+      );
+      emitStraightWithDowngrade(
+        chain,
+        chain.map((r) => byRankSeal.get(r)![0]!),
+      );
+      emitStraightWithDowngrade(
+        chain,
+        chain.map((r) => byRankScoringSeal.get(r)![0]!),
+      );
 
-      // 绑定元素变体（确保 2 雷激活时顺子优先选中含雷牌）
+      // 绑定元素变体（确保 2 雷激活时顺子优先选中含雷牌，且优先挑带蜡封牌）
       for (const be of activeBoundElements) {
         let hit = false;
         const pick = chain.map((r) => {
-          const cardsAtRank = byRank.get(r)!;
+          const cardsAtRank = byRankScoringSeal.get(r)!;
           const match = cardsAtRank.find((c) => c.element === be);
           if (match) {
             hit = true;
@@ -1328,10 +1626,10 @@ function scanStructuredHandCandidates(
           }
           return cardsAtRank[0]!;
         });
-        if (hit) consider(pick);
+        if (hit) emitStraightWithDowngrade(chain, pick);
       }
 
-      // 融合顺子变体（两阶段分配：先锁定单元素点数，再把双元素点数补给较少方，杜绝顺序贪心漏融合）
+      // 融合顺子变体（两阶段分配：先锁定单元素点数，再把双元素点数补给较少方，杜绝顺序贪心漏融合，且优先带蜡封牌）
       if (chainLen >= 4) {
         for (const [e1, e2] of ELEMENT_PAIRS) {
           let c1 = 0;
@@ -1339,7 +1637,7 @@ function scanStructuredHandCandidates(
           const pick: Card[] = new Array<Card>(chain.length);
           const dualSlots: { idx: number; m1: Card; m2: Card }[] = [];
           for (let idx = 0; idx < chain.length; idx++) {
-            const cardsAtRank = byRank.get(chain[idx]!)!;
+            const cardsAtRank = byRankScoringSeal.get(chain[idx]!)!;
             const m1 = cardsAtRank.find((c) => c.element === e1);
             const m2 = cardsAtRank.find((c) => c.element === e2);
             if (m1 && m2) {
@@ -1364,35 +1662,44 @@ function scanStructuredHandCandidates(
             }
           }
           if (c1 >= 2 && c2 >= 2) {
-            consider(pick);
+            emitCandidate(pick);
           }
         }
       }
     }
   }
 
-  // 4. [RT5-P1-2] 泼墨全收（allCardsScore）9–12 张扩手牌：枚举无对子 2+2 双元素融合候选（4 张与 +1 最高点 5 张）
+  // 4. [RT5-P1-2] 泼墨全收（allCardsScore）9–12 张扩手牌：枚举无对子 2+2 双元素融合候选（含高点与蜡封优先）
   if (evalOptions.allCardsScore === true) {
-    for (const [e1, e2] of ELEMENT_PAIRS) {
-      const a1 = byElement[e1];
-      const a2 = byElement[e2];
-      if (a1.length < 2 || a2.length < 2) continue;
-      const top1 = [...a1].sort((a, b) => b.rank - a.rank);
-      const top2 = [...a2].sort((a, b) => b.rank - a.rank);
+    const emitAllInFusion = (
+      a1: readonly Card[],
+      a2: readonly Card[],
+      cmp: (a: Card, b: Card) => number,
+    ): void => {
+      const top1 = [...a1].sort(cmp);
+      const top2 = [...a2].sort(cmp);
       const core4 = [top1[0]!, top1[1]!, top2[0]!, top2[1]!];
-      consider(core4);
+      emitCandidate(core4);
       const coreIds = new Set(core4.map((c) => c.id));
       let bestFifth: Card | null = null;
       for (let i = 0; i < hand.length; i++) {
         const cand = hand[i]!;
         if (coreIds.has(cand.id)) continue;
-        if (bestFifth === null || cand.rank > bestFifth.rank) {
+        if (bestFifth === null || cmp(cand, bestFifth) < 0) {
           bestFifth = cand;
         }
       }
       if (bestFifth !== null) {
-        consider([...core4, bestFifth]);
+        emitCandidate([...core4, bestFifth]);
       }
+    };
+
+    for (const [e1, e2] of ELEMENT_PAIRS) {
+      const a1 = byElement[e1];
+      const a2 = byElement[e2];
+      if (a1.length < 2 || a2.length < 2) continue;
+      emitAllInFusion(a1, a2, (a, b) => b.rank - a.rank);
+      emitAllInFusion(a1, a2, (a, b) => compareCardsScoringSealFirst(a, b, indexById));
     }
   }
 }
@@ -1400,6 +1707,7 @@ function scanStructuredHandCandidates(
 interface BestHandCandidate {
   readonly hint: BetterHandHint;
   readonly evaluation: HandEvaluation;
+  readonly scoringResult?: ScoringResult;
 }
 
 interface FindBestHandCandidateOptions {
@@ -1409,6 +1717,14 @@ interface FindBestHandCandidateOptions {
   readonly requireBigHand?: boolean;
   /** 是否允许融合对子（如携带双引 1+1 触发真实融合）通过主力大牌筛选 */
   readonly allowFusionPair?: boolean;
+  /** 允许在 `currentHandPowerMult >= 1` 时仍扫描更优候选（用于已选合法大牌时的蜡封/高诀谱实分优化） */
+  readonly allowWhenPowerAtLeastOne?: boolean;
+  /** 仅在提供 `scoreCandidate` 且 `onlyMatchingRules` 为 false 时生效：优先推荐命中当前构筑目标规则的候选，保证乱按提示与空选构筑提示一致 */
+  readonly preferMatchingRules?: boolean;
+  /** 真实无副作用计分回调：提供时按真实等效总伤（spellDamage * (1 + extraCasts)）择优；未提供时保持原有静态威能择优 100% 兼容 */
+  readonly scoreCandidate?: (evaluation: HandEvaluation) => ScoringResult;
+  /** 手牌视觉排序模式（默认 `'draw_order'`），严格复用 `compareCardsForSortMode` 排列候选牌顺序 */
+  readonly sortMode?: HandSortMode;
 }
 
 function isBuildReadyBigHand(ev: HandEvaluation, allowFusionPair: boolean): boolean {
@@ -1429,6 +1745,19 @@ function sumScoringRanks(ev: HandEvaluation): number {
   return sum;
 }
 
+function hasSameCardIdSet(a: readonly Card[], b: readonly Card[]): boolean {
+  if (a.length !== b.length) return false;
+  const aIds = new Set<string>();
+  for (let i = 0; i < a.length; i++) {
+    aIds.add(a[i]!.id);
+  }
+  if (aIds.size !== b.length) return false;
+  for (let i = 0; i < b.length; i++) {
+    if (!aIds.has(b[i]!.id)) return false;
+  }
+  return true;
+}
+
 function findBestHandCandidate(
   hand: readonly Card[],
   evalOptions: ReturnType<typeof collectHandEvalOptions>,
@@ -1440,8 +1769,15 @@ function findBestHandCandidate(
   const onlyMatchingRules = options.onlyMatchingRules === true;
   const requireBigHand = options.requireBigHand === true;
   const allowFusionPair = options.allowFusionPair === true;
+  const allowWhenPowerAtLeastOne = options.allowWhenPowerAtLeastOne === true;
+  const preferMatchingRules = options.preferMatchingRules === true;
+  const scoreCandidate = options.scoreCandidate;
+  const sortMode: HandSortMode = options.sortMode ?? 'draw_order';
 
-  if (hand.length < 2 || (!onlyMatchingRules && currentHandPowerMult >= 1)) {
+  if (
+    hand.length < 2 ||
+    (!onlyMatchingRules && !allowWhenPowerAtLeastOne && currentHandPowerMult >= 1)
+  ) {
     return null;
   }
 
@@ -1463,6 +1799,11 @@ function findBestHandCandidate(
   }
 
   let bestEval: HandEvaluation | null = null;
+  let bestScoring: ScoringResult | undefined;
+  let bestEffectiveDamage = -1;
+  let bestEffectiveScore = -1;
+  let bestMatchedRuleTier = -1;
+  let bestPrefBonus = -1;
   let bestPriority = onlyMatchingRules ? -1 : currentHandPowerMult;
   let bestPower = currentHandPowerMult;
   let bestRank = 0;
@@ -1486,9 +1827,43 @@ function findBestHandCandidate(
       ev.playedCards.length,
       HAND_BASE_STATS[ev.handType].handPowerMult,
     );
-    const priority = power + prefBonus;
     const rank = HAND_TYPE_STRENGTH_RANK[ev.handType];
     const rankSum = sumScoringRanks(ev);
+
+    if (scoreCandidate) {
+      // 真实算分择优仅评估纯计分成牌子集（零伴随杂牌虚增），确保 recommendedCardIds 与实算结果 1:1 精确一致
+      if (ev.nonScoringCards.length > 0) return;
+      const scoring = scoreCandidate(ev);
+      const effectiveDamage = scoring.spellDamage * (1 + scoring.extraCasts);
+      const effectiveScore = scoring.finalScore * (1 + scoring.extraCasts);
+      const matchedRuleTier =
+        preferMatchingRules && prefRules.length > 0 ? (prefBonus > 0 ? 1 : 0) : 0;
+      const isBetter =
+        bestEval === null ||
+        matchedRuleTier > bestMatchedRuleTier ||
+        (matchedRuleTier === bestMatchedRuleTier &&
+          (effectiveDamage > bestEffectiveDamage ||
+            (effectiveDamage === bestEffectiveDamage &&
+              (effectiveScore > bestEffectiveScore ||
+                (effectiveScore === bestEffectiveScore &&
+                  (prefBonus > bestPrefBonus + 1e-6 ||
+                    (Math.abs(prefBonus - bestPrefBonus) <= 1e-6 &&
+                      (rankSum > bestRankSum || (rankSum === bestRankSum && rank > bestRank)))))))));
+      if (isBetter) {
+        bestEval = ev;
+        bestScoring = scoring;
+        bestEffectiveDamage = effectiveDamage;
+        bestEffectiveScore = effectiveScore;
+        bestMatchedRuleTier = matchedRuleTier;
+        bestPrefBonus = prefBonus;
+        bestPower = power;
+        bestRank = rank;
+        bestRankSum = rankSum;
+      }
+      return;
+    }
+
+    const priority = power + prefBonus;
     const nonScoringCount = ev.nonScoringCards.length;
     const bestNonScoringCount = bestEval ? bestEval.nonScoringCards.length : Number.POSITIVE_INFINITY;
     const isBetter =
@@ -1511,15 +1886,24 @@ function findBestHandCandidate(
   };
 
   if (hand.length <= 8) {
-    const maxSubset = Math.min(MAX_CAST_CARDS, hand.length);
+    const dfsHand =
+      sortMode === 'draw_order'
+        ? hand
+        : hand
+            .map((card, handIndex) => ({ card, handIndex }))
+            .sort((a, b) =>
+              compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+            )
+            .map((entry) => entry.card);
+    const maxSubset = Math.min(MAX_CAST_CARDS, dfsHand.length);
     const chosen: Card[] = [];
     const dfs = (start: number): void => {
       if (chosen.length >= 2) {
         consider(chosen);
       }
       if (chosen.length === maxSubset) return;
-      for (let i = start; i < hand.length; i++) {
-        chosen.push(hand[i]!);
+      for (let i = start; i < dfsHand.length; i++) {
+        chosen.push(dfsHand[i]!);
         dfs(i + 1);
         chosen.pop();
       }
@@ -1530,7 +1914,7 @@ function findBestHandCandidate(
     for (const r of prefRules) {
       if (r.boundElement !== null) boundElementSet.add(r.boundElement);
     }
-    scanStructuredHandCandidates(hand, evalOptions, [...boundElementSet], consider);
+    scanStructuredHandCandidates(hand, evalOptions, [...boundElementSet], consider, sortMode);
   }
 
   if (!bestEval) {
@@ -1539,8 +1923,10 @@ function findBestHandCandidate(
 
   const resolved: HandEvaluation = bestEval;
   const safeCurrent = Math.max(0.1, ratioDenominator ?? currentHandPowerMult);
+  const sealHighlightLabel = buildSealHighlightLabel(resolved.scoringCards);
   return {
     evaluation: resolved,
+    ...(bestScoring ? { scoringResult: bestScoring } : {}),
     hint: {
       handType: resolved.handType,
       handName: HAND_BASE_STATS[resolved.handType].name,
@@ -1548,6 +1934,7 @@ function findBestHandCandidate(
       isFusion: resolved.fusionType !== null,
       fusionName: resolved.fusionType ? FUSION_META[resolved.fusionType].name : null,
       powerRatioVsCurrent: Number((bestPower / safeCurrent).toFixed(1)),
+      ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
       recommendedCardIds: resolved.scoringCards.map((c) => c.id),
     },
   };
@@ -1598,10 +1985,16 @@ export function computeBuildReadyHandCue(
   }
 
   const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
+  const candidateScorer = previewCtx
+    ? createPreviewScoreEvaluator(hand, wicks, wickCatalog, sectCatalog, previewCtx).scoreCandidate
+    : undefined;
+  const sortMode: HandSortMode = previewCtx?.sortMode ?? 'draw_order';
   const best = findBestHandCandidate(hand, evalOptions, 0, details.rules, 1, {
     onlyMatchingRules: true,
     requireBigHand: true,
     allowFusionPair: details.profile.requiresFusion,
+    sortMode,
+    ...(candidateScorer ? { scoreCandidate: candidateScorer } : {}),
   });
   if (!best) {
     return null;
@@ -1616,63 +2009,14 @@ export function computeBuildReadyHandCue(
   let estimatedScore: number | undefined;
   let extraCasts: number | undefined;
   let estimatedEffectiveScore: number | undefined;
-  if (previewCtx) {
-    const playedIds = new Set(resolved.playedCards.map((c) => c.id));
-    const heldCards = hand.filter((c) => !playedIds.has(c.id));
-    const spellCoefficient =
-      resolved.fusionType !== null
-        ? FUSION_META[resolved.fusionType].spellMultiplier
-        : ELEMENT_META[resolved.primaryElement].spellMultiplier;
-    const nightNumber = previewCtx.nightNumber ?? 1;
-    const isBossNight =
-      previewCtx.isBossNight ?? (nightNumber === 7 || nightNumber === 14 || nightNumber === 20);
-    let maxHandSize: number;
-    if (
-      previewCtx.effectiveMaxHandSize !== undefined &&
-      Number.isFinite(previewCtx.effectiveMaxHandSize)
-    ) {
-      maxHandSize = Math.min(12, Math.max(1, Math.floor(previewCtx.effectiveMaxHandSize)));
-    } else {
-      const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
-      maxHandSize = Math.min(
-        12,
-        Math.max(
-          1,
-          previewCtx.maxHandSize !== undefined && Number.isFinite(previewCtx.maxHandSize)
-            ? Math.floor(previewCtx.maxHandSize) + passiveMods.maxHandSizeDelta
-            : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, hand.length),
-        ),
-      );
-    }
-    const res = scoreHand(resolved, {
-      handLevels: previewCtx.manualLevels,
-      handStatsTable: HAND_BASE_STATS,
-      allHandBaseMultBonus: previewCtx.allHandBaseMultBonus,
-      wicks,
-      wickCatalog,
-      sectCatalog,
-      maxHandSize,
-      heldCards,
-      handSizeBeforeCast: hand.length,
-      totalDeckSize: previewCtx.deckCards?.length,
-      walkerId: previewCtx.walkerId,
-      inkDrops: previewCtx.inkDrops,
-      burnedThisNight: previewCtx.burnedThisNight,
-      dashesRecently: previewCtx.dashesRecently,
-      frozenTargetCount: previewCtx.frozenTargetCount,
-      missingHpPct: previewCtx.missingHpPct,
-      nightNumber,
-      isBossNight,
-      activeFormationNodes: previewCtx.activeFormationNodes,
-      enemiesInsideFormation: previewCtx.enemiesInsideFormation,
-      deckCards: previewCtx.deckCards,
-      spellCoefficient,
-      rng: createPreviewRng(),
-    });
+  if (candidateScorer) {
+    const res = best.scoringResult ?? candidateScorer(resolved);
     estimatedScore = res.finalScore;
     extraCasts = res.extraCasts;
     estimatedEffectiveScore = res.finalScore * (1 + res.extraCasts);
   }
+
+  const sealHighlightLabel = buildSealHighlightLabel(resolved.scoringCards);
 
   return {
     buildBadge: details.profile.summaryBadge,
@@ -1682,6 +2026,7 @@ export function computeBuildReadyHandCue(
     ...(estimatedScore !== undefined ? { estimatedScore } : {}),
     ...(extraCasts !== undefined ? { extraCasts } : {}),
     ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),
+    ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
     recommendedCardIds: resolved.scoringCards.map((c) => c.id),
   };
 }
@@ -2701,35 +3046,28 @@ export function computeHandPreview(
   const wickCatalog = ctx.wickCatalog ?? WICKS_BY_ID;
   const sectCatalog = ctx.sectCatalog ?? SECTS;
 
+  const sortMode: HandSortMode = ctx.sortMode ?? 'draw_order';
   const seen = new Set<number>();
-  const playedCards: Card[] = [];
+  const playedEntries: { readonly card: Card; readonly handIndex: number }[] = [];
   for (const idx of selectedHandIndices) {
     if (!Number.isInteger(idx) || idx < 0 || idx >= hand.length || seen.has(idx)) continue;
     seen.add(idx);
-    playedCards.push(hand[idx]!);
-    if (playedCards.length >= MAX_CAST_CARDS) break;
+    playedEntries.push({ card: hand[idx]!, handIndex: idx });
+    if (playedEntries.length >= MAX_CAST_CARDS) break;
   }
 
-  if (playedCards.length === 0) {
+  if (playedEntries.length === 0) {
     return null;
   }
 
-  const heldCards = hand.filter((_, idx) => !seen.has(idx));
-  let effectiveMaxHand: number;
-  if (ctx.effectiveMaxHandSize !== undefined && Number.isFinite(ctx.effectiveMaxHandSize)) {
-    effectiveMaxHand = Math.min(12, Math.max(1, Math.floor(ctx.effectiveMaxHandSize)));
-  } else {
-    const passiveMods = collectPassiveRuleModifiers(wicks, wickCatalog);
-    effectiveMaxHand = Math.min(
-      12,
-      Math.max(
-        1,
-        ctx.maxHandSize !== undefined && Number.isFinite(ctx.maxHandSize)
-          ? Math.floor(ctx.maxHandSize) + passiveMods.maxHandSizeDelta
-          : Math.max(DEFAULT_HAND_LIMIT + passiveMods.maxHandSizeDelta, hand.length),
-      ),
+  if (sortMode !== 'draw_order') {
+    playedEntries.sort((a, b) =>
+      compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
     );
   }
+  const playedCards = playedEntries.map((entry) => entry.card);
+
+  const heldCards = hand.filter((_, idx) => !seen.has(idx));
   const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
   const evaluation = evaluateHand(playedCards, evalOptions);
   const handStats = HAND_BASE_STATS[evaluation.handType];
@@ -2747,45 +3085,14 @@ export function computeHandPreview(
       ? FUSION_META[evaluation.fusionType].spellMultiplier
       : ELEMENT_META[evaluation.primaryElement].spellMultiplier;
 
-  const nightNumber = ctx.nightNumber ?? 1;
-  const isBossNight =
-    ctx.isBossNight ?? (nightNumber === 7 || nightNumber === 14 || nightNumber === 20);
-
-  const scoreEvaluationForPreview = (
-    targetEval: HandEvaluation,
-    targetHeldCards: readonly Card[],
-    targetSpellCoefficient: number,
-  ): ScoringResult =>
-    scoreHand(targetEval, {
-      handLevels: ctx.manualLevels,
-      handStatsTable: HAND_BASE_STATS,
-      allHandBaseMultBonus: ctx.allHandBaseMultBonus,
-      wicks,
-      wickCatalog,
-      sectCatalog,
-      maxHandSize: effectiveMaxHand,
-      heldCards: targetHeldCards,
-      handSizeBeforeCast: hand.length,
-      totalDeckSize: ctx.deckCards?.length,
-      walkerId: ctx.walkerId,
-      inkDrops: ctx.inkDrops,
-      burnedThisNight: ctx.burnedThisNight,
-      dashesRecently: ctx.dashesRecently,
-      ...(ctx.overrideThunderChains === true
-        ? { thunderChainsContext: ctx.thunderChainsContext, overrideThunderChains: true }
-        : {}),
-      frozenTargetCount: ctx.frozenTargetCount,
-      missingHpPct: ctx.missingHpPct,
-      nightNumber,
-      isBossNight,
-      activeFormationNodes: ctx.activeFormationNodes,
-      enemiesInsideFormation: ctx.enemiesInsideFormation,
-      deckCards: ctx.deckCards,
-      spellCoefficient: targetSpellCoefficient,
-      rng: createPreviewRng(),
-    });
-
-  const scoringResult = scoreEvaluationForPreview(evaluation, heldCards, spellCoefficient);
+  const { scoreWithHeld, scoreCandidate } = createPreviewScoreEvaluator(
+    hand,
+    wicks,
+    wickCatalog,
+    sectCatalog,
+    ctx,
+  );
+  const scoringResult = scoreWithHeld(evaluation, heldCards, spellCoefficient);
 
   const baseChips = scoringResult.baseChips;
   const baseMult = scoringResult.baseMult;
@@ -2849,15 +3156,8 @@ export function computeHandPreview(
       evaluation.handType !== 'high_card' &&
       hasPositiveEquippedWickTrigger);
 
-  const scoreCandidate = (candEval: HandEvaluation): ScoringResult => {
-    const candIds = new Set(candEval.playedCards.map((c) => c.id));
-    const candHeld = hand.filter((c) => !candIds.has(c.id));
-    const candSpellCoeff =
-      candEval.fusionType !== null
-        ? FUSION_META[candEval.fusionType].spellMultiplier
-        : ELEMENT_META[candEval.primaryElement].spellMultiplier;
-    return scoreEvaluationForPreview(candEval, candHeld, candSpellCoeff);
-  };
+  const currentEffectiveOutput = scoringResult.finalScore * (1 + scoringResult.extraCasts);
+  const currentEffectiveDamage = scoringResult.spellDamage * (1 + scoringResult.extraCasts);
 
   let betterHandHint: BetterHandHint | null = null;
   let isBuildMismatch = false;
@@ -2877,6 +3177,11 @@ export function computeHandPreview(
       handPowerMult,
       buildDetails?.rules ?? [],
       effectiveCurrentPower,
+      {
+        preferMatchingRules: true,
+        scoreCandidate,
+        sortMode,
+      },
     );
     const holdSet = nearReady ? new Set(nearReady.holdCardIds) : null;
     // [R26-P1-1] 对偶听牌守卫：处于构筑差 1 张听牌时，凡属于 shouldYieldToNearReadyDraw 的非构筑中低阶牌型
@@ -2889,8 +3194,7 @@ export function computeHandPreview(
         shouldYieldToNearReadyDraw(bestCand.evaluation, buildDetails, holdSet),
     );
     if (bestCand && !suppressForNearReady) {
-      const bestScoring = scoreCandidate(bestCand.evaluation);
-      const currentEffectiveOutput = scoringResult.finalScore * (1 + scoringResult.extraCasts);
+      const bestScoring = bestCand.scoringResult ?? scoreCandidate(bestCand.evaluation);
       const bestEffectiveOutput = bestScoring.finalScore * (1 + bestScoring.extraCasts);
       const estimatedBestScore = bestScoring.finalScore;
       const scoreRatioVsCurrent = Number(
@@ -2923,13 +3227,18 @@ export function computeHandPreview(
         onlyMatchingRules: true,
         requireBigHand: true,
         allowFusionPair: buildDetails.profile.requiresFusion,
+        scoreCandidate,
+        sortMode,
       },
     );
     if (bestBuildCand) {
-      const bestScoring = scoreCandidate(bestBuildCand.evaluation);
-      const currentEffectiveOutput = scoringResult.finalScore * (1 + scoringResult.extraCasts);
+      const bestScoring = bestBuildCand.scoringResult ?? scoreCandidate(bestBuildCand.evaluation);
       const bestEffectiveOutput = bestScoring.finalScore * (1 + bestScoring.extraCasts);
-      if (bestEffectiveOutput > currentEffectiveOutput) {
+      const bestEffectiveDamage = bestScoring.spellDamage * (1 + bestScoring.extraCasts);
+      if (
+        bestEffectiveOutput > currentEffectiveOutput &&
+        bestEffectiveDamage > currentEffectiveDamage
+      ) {
         isBuildMismatch = true;
         const estimatedBestScore = bestScoring.finalScore;
         const scoreRatioVsCurrent = Number(
@@ -2942,6 +3251,69 @@ export function computeHandPreview(
           estimatedBestEffectiveScore: bestEffectiveOutput,
           scoreRatioVsCurrent,
         };
+      }
+    }
+  }
+
+  // 已选合法牌（如 handPowerMult >= 1）但手里仍有实算总伤高出 >= 15% 的蜡封/高诀谱更优打法时给出优化提示
+  // （严格尊重听牌防拆牌守卫 shouldYieldToNearReadyDraw，且已选最优时必为 null，零死循环/零乒乓）
+  if (!isMashHighCard && betterHandHint === null && handPowerMult >= 1) {
+    const bestOptCand = findBestHandCandidate(
+      hand,
+      evalOptions,
+      0,
+      buildDetails?.rules ?? [],
+      effectiveCurrentPower,
+      {
+        allowWhenPowerAtLeastOne: true,
+        scoreCandidate,
+        sortMode,
+      },
+    );
+    if (bestOptCand && !hasSameCardIdSet(bestOptCand.evaluation.playedCards, playedCards)) {
+      const bestScoring = bestOptCand.scoringResult ?? scoreCandidate(bestOptCand.evaluation);
+      const bestEffectiveDamage = bestScoring.spellDamage * (1 + bestScoring.extraCasts);
+      if (bestEffectiveDamage * 100 >= currentEffectiveDamage * 115) {
+        let suppressOptForNearReady = false;
+        if (buildDetails !== null && buildDetails.rules.length > 0) {
+          const nearReady = computeBuildNearReadyCue(
+            hand,
+            wicks,
+            wickCatalog,
+            sectCatalog,
+            ctx.deckCards,
+          );
+          if (nearReady) {
+            suppressOptForNearReady = shouldYieldToNearReadyDraw(
+              bestOptCand.evaluation,
+              buildDetails,
+              new Set(nearReady.holdCardIds),
+            );
+          }
+        }
+        if (!suppressOptForNearReady) {
+          const bestEffectiveOutput = bestScoring.finalScore * (1 + bestScoring.extraCasts);
+          const scoreRatioVsCurrent = Number(
+            (bestEffectiveOutput / Math.max(1, currentEffectiveOutput)).toFixed(1),
+          );
+          const spellDamageRatio = Number(
+            (bestEffectiveDamage / Math.max(1, currentEffectiveDamage)).toFixed(2),
+          );
+          const recommendedSpellMultiplier =
+            bestOptCand.evaluation.fusionType !== null
+              ? FUSION_META[bestOptCand.evaluation.fusionType].spellMultiplier
+              : ELEMENT_META[bestOptCand.evaluation.primaryElement].spellMultiplier;
+          betterHandHint = {
+            ...bestOptCand.hint,
+            estimatedBestScore: bestScoring.finalScore,
+            estimatedBestExtraCasts: bestScoring.extraCasts,
+            estimatedBestEffectiveScore: bestEffectiveOutput,
+            scoreRatioVsCurrent,
+            estimatedBestEffectiveSpellDamage: bestEffectiveDamage,
+            spellDamageRatio,
+            recommendedSpellMultiplier,
+          };
+        }
       }
     }
   }

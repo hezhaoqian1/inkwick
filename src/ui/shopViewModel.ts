@@ -70,7 +70,9 @@ import {
   SHOP_WEAPON_CATALOG,
   analyzeHeavyRankCandidates,
   analyzeStraightScrollWindows,
+  applyPriceMultiplier,
   computeNightInterest,
+  computeShopPriceMult,
   getAddCardPrice,
   getApplySealPrice,
   getCurrentRerollPrice,
@@ -668,11 +670,116 @@ export function previewWickPurchaseResonance(
     readonly description: string;
   }[] = [];
 
+  const isSlotsFull = player.wicks.length >= player.maxWickSlots;
+  const dualLimitReached =
+    isTwin && currentTwinCount >= DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks;
+  const requiresSwap = !alreadyEquipped && (isSlotsFull || dualLimitReached);
+
+  let selectedAfterCounts: Record<SectType, number> | null = null;
+  if (requiresSwap) {
+    const addedWick: WickState = {
+      id: item.wickId,
+      sect: item.sect,
+      ...(effectiveSecondary !== undefined ? { secondarySect: effectiveSecondary } : {}),
+      stacks: 0,
+    };
+    const allSects: readonly SectType[] = ['ember', 'frost', 'thunder', 'shadow', 'misc'];
+    let bestSlot: {
+      readonly afterCounts: Record<SectType, number>;
+      readonly unlockedCount: number;
+      readonly maxUnlockedRequired: number;
+      readonly candidateNetGain: number;
+      readonly lostTierCount: number;
+      readonly lostTierWeight: number;
+    } | null = null;
+
+    for (let idx = 0; idx < player.wicks.length; idx++) {
+      const remainingWicks = player.wicks.filter((_, i) => i !== idx);
+      if (
+        isTwin &&
+        countTwinWicks(remainingWicks, wickCatalog) >=
+          DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks
+      ) {
+        continue;
+      }
+      const afterCounts = countEquippedSects([...remainingWicks, addedWick], wickCatalog);
+      let unlockedCount = 0;
+      let maxUnlockedRequired = 0;
+      let candidateNetGain = 0;
+      for (let c = 0; c < candidateSects.length; c++) {
+        const sect = candidateSects[c]!;
+        const beforeCount = equippedCounts[sect];
+        const afterCount = afterCounts[sect];
+        candidateNetGain += afterCount - beforeCount;
+        const tiers = SECTS[sect].tiers;
+        for (let t = 0; t < tiers.length; t++) {
+          const req = tiers[t]!.requiredCount;
+          if (beforeCount < req && afterCount >= req) {
+            unlockedCount += 1;
+            if (req > maxUnlockedRequired) {
+              maxUnlockedRequired = req;
+            }
+          }
+        }
+      }
+      let lostTierCount = 0;
+      let lostTierWeight = 0;
+      for (let s = 0; s < allSects.length; s++) {
+        const sect = allSects[s]!;
+        const beforeCount = equippedCounts[sect];
+        const afterCount = afterCounts[sect];
+        if (afterCount >= beforeCount) continue;
+        const tiers = SECTS[sect].tiers;
+        for (let t = 0; t < tiers.length; t++) {
+          const req = tiers[t]!.requiredCount;
+          if (beforeCount >= req && afterCount < req) {
+            lostTierCount += 1;
+            lostTierWeight += req;
+          }
+        }
+      }
+
+      if (
+        bestSlot === null ||
+        unlockedCount > bestSlot.unlockedCount ||
+        (unlockedCount === bestSlot.unlockedCount &&
+          maxUnlockedRequired > bestSlot.maxUnlockedRequired) ||
+        (unlockedCount === bestSlot.unlockedCount &&
+          maxUnlockedRequired === bestSlot.maxUnlockedRequired &&
+          candidateNetGain > bestSlot.candidateNetGain) ||
+        (unlockedCount === bestSlot.unlockedCount &&
+          maxUnlockedRequired === bestSlot.maxUnlockedRequired &&
+          candidateNetGain === bestSlot.candidateNetGain &&
+          lostTierCount < bestSlot.lostTierCount) ||
+        (unlockedCount === bestSlot.unlockedCount &&
+          maxUnlockedRequired === bestSlot.maxUnlockedRequired &&
+          candidateNetGain === bestSlot.candidateNetGain &&
+          lostTierCount === bestSlot.lostTierCount &&
+          lostTierWeight < bestSlot.lostTierWeight)
+      ) {
+        bestSlot = {
+          afterCounts,
+          unlockedCount,
+          maxUnlockedRequired,
+          candidateNetGain,
+          lostTierCount,
+          lostTierWeight,
+        };
+      }
+    }
+
+    selectedAfterCounts = bestSlot ? bestSlot.afterCounts : equippedCounts;
+  }
+
   for (let i = 0; i < candidateSects.length; i++) {
     const sect = candidateSects[i]!;
     const sectEntry = SECTS[sect];
     const beforeCount = equippedCounts[sect];
-    const afterCount = beforeCount + 1;
+    const afterCount = alreadyEquipped
+      ? beforeCount
+      : selectedAfterCounts !== null
+        ? selectedAfterCounts[sect]
+        : Math.min(player.maxWickSlots, beforeCount + 1);
 
     let unlockedTier: WickSectDelta['unlockedTier'] = null;
     let nextTierRequired: number | null = null;
@@ -7254,7 +7361,15 @@ export function estimateBossEveReadiness(
 }
 
 export type BossEveReadinessPreviewAction =
-  | { readonly kind: 'buy_wick'; readonly slot: Pick<WickShelfItem, 'wickId' | 'name' | 'sect' | 'secondarySect' | 'isTwin' | 'price'> }
+  | {
+      readonly kind: 'buy_wick';
+      readonly slot: Pick<
+        WickShelfItem,
+        'wickId' | 'name' | 'sect' | 'secondarySect' | 'isTwin' | 'price'
+      > & {
+        readonly basePrice?: number;
+      };
+    }
   | { readonly kind: 'buy_weapon'; readonly slot: Pick<WeaponShelfItem, 'weaponId' | 'tier' | 'name' | 'price'> }
   | { readonly kind: 'buy_item'; readonly itemId: string; readonly price?: number }
   | { readonly kind: 'sell_wick'; readonly slotIndex: number }
@@ -7343,6 +7458,8 @@ type ShopPreviewStateInput = Pick<ShopState, 'night'> &
   Partial<
     Pick<
       ShopState,
+      | 'priceMult'
+      | 'externalPriceMult'
       | 'allHandBaseMultBonus'
       | 'lampTier'
       | 'bossHpMult'
@@ -8116,36 +8233,123 @@ export interface ShopDeckBuildHealthDelta {
   readonly tone: 'upgrade' | 'downgrade' | 'neutral';
   readonly previewTag: string;
   readonly previewText: string;
+  readonly swapTargetSlotIndex?: number;
+  readonly swapTargetWickName?: string;
+  readonly swapResonanceNote?: string;
 }
+
+export type PackChoiceHealthImpactTone = 'best' | 'upgrade' | 'neutral' | 'downgrade';
+
+export interface PackChoiceBuildHealthImpact {
+  readonly choiceIndex: number;
+  readonly delta: ShopDeckBuildHealthDelta | null;
+  readonly isBestInPack: boolean;
+  readonly tone: PackChoiceHealthImpactTone;
+  readonly impactText: string;
+  readonly title: string;
+}
+
+export type PackChoicesBuildHealthInput =
+  | {
+      readonly kind: 'manual';
+      readonly pack: Pick<PendingManualPack, 'choices' | 'levelsPerPick'>;
+    }
+  | {
+      readonly kind: 'card';
+      readonly pack: Pick<PendingCardPack, 'choices'>;
+    };
 
 function formatBuildHealthScore(score: number): string {
   const safe = Math.max(0, Math.round(Number.isFinite(score) ? score : 0));
   return safe >= 100_000 ? formatCompactCnNumber(safe) : safe.toLocaleString('en-US');
 }
 
-function hasUnboundCompanionDiscardWick(
+interface CompanionDiscardConstraint {
+  readonly hasCompanionSource: boolean;
+  readonly allowsAnyElement: boolean;
+  readonly boundElements: readonly ElementType[];
+}
+
+function resolveCompanionDiscardConstraint(
   wicks: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>>,
-): boolean {
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): CompanionDiscardConstraint {
+  let hasCompanionSource = false;
+  let allowsAnyElement = false;
+  const boundSet = new Set<ElementType>();
+
+  // 1. 仅汇总真正触发伴弃收益的门派专精规则自身 boundElement，严禁借用其他门派规则元素
+  const sectCounts = countEquippedSects(wicks, wickCatalog);
+  const sectKeys: readonly SectType[] = ['ember', 'frost', 'thunder', 'shadow', 'misc'];
+  for (let i = 0; i < sectKeys.length; i++) {
+    const sectId = sectKeys[i]!;
+    const entry = sectCatalog[sectId];
+    const count = sectCounts[sectId];
+    let activeTier: SectCatalogEntry['tiers'][number] | null = null;
+    for (let t = 0; t < entry.tiers.length; t++) {
+      const tier = entry.tiers[t]!;
+      if (count >= tier.requiredCount) {
+        activeTier = tier;
+      }
+    }
+    if ((activeTier?.handTypeBonus?.addChipsPerNonScoringCard ?? 0) > 0) {
+      hasCompanionSource = true;
+      if (entry.boundElement === null) {
+        allowsAnyElement = true;
+      } else {
+        boundSet.add(entry.boundElement);
+      }
+    }
+  }
+
+  // 2. 汇总显式触发伴弃/全牌计分的单件灯芯自身元素约束
   for (let i = 0; i < wicks.length; i++) {
     const w = wicks[i]!;
     const def = wickCatalog[w.id];
-    if (
-      w.id === 'wick_ash_kiln' ||
-      w.id === 'wick_all_in_ink' ||
-      def?.ruleModifiers?.allCardsScore === true ||
-      (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_non_scoring_card') ?? false)
-    ) {
-      return true;
+    if (w.id === 'wick_all_in_ink' || def?.ruleModifiers?.allCardsScore === true) {
+      hasCompanionSource = true;
+      allowsAnyElement = true;
+      continue;
+    }
+    const companionRules =
+      def?.scoringRules?.filter((r) => r.dynamic?.kind === 'per_non_scoring_card') ?? [];
+    if (w.id === 'wick_ash_kiln' && companionRules.length === 0) {
+      hasCompanionSource = true;
+      allowsAnyElement = true;
+      continue;
+    }
+    if (companionRules.length > 0) {
+      hasCompanionSource = true;
+      for (let r = 0; r < companionRules.length; r++) {
+        const cond = companionRules[r]!.condition;
+        const ruleEls: ElementType[] = [];
+        if (cond?.cardElements) ruleEls.push(...cond.cardElements);
+        if (cond?.spellElements) ruleEls.push(...cond.spellElements);
+        if (cond?.playedContainsElement !== undefined) ruleEls.push(cond.playedContainsElement);
+        if (cond?.scoringContainsElement !== undefined) ruleEls.push(cond.scoringContainsElement);
+        if (ruleEls.length === 0) {
+          allowsAnyElement = true;
+        } else {
+          for (let e = 0; e < ruleEls.length; e++) {
+            boundSet.add(ruleEls[e]!);
+          }
+        }
+      }
     }
   }
-  return false;
+
+  return {
+    hasCompanionSource,
+    allowsAnyElement,
+    boundElements: [...boundSet],
+  };
 }
 
 function matchesBuildHealthTarget(
   evalRes: ReturnType<typeof evaluateHand>,
   details: DerivedBuildTargetDetails | null,
-  hasUnboundCompanionWick: boolean,
+  companionConstraint: CompanionDiscardConstraint,
 ): boolean {
   if (!details) {
     return evalRes.handType !== 'high_card';
@@ -8158,16 +8362,13 @@ function matchesBuildHealthTarget(
     evalRes.handType === 'high_card' &&
     evalRes.playedCards.length >= 3
   ) {
-    if (hasUnboundCompanionWick) {
+    if (companionConstraint.allowsAnyElement) {
       return true;
     }
-    const boundElements = details.rules
-      .map((r) => r.boundElement)
-      .filter((el): el is ElementType => el !== null);
-    if (boundElements.length === 0) {
-      return true;
+    if (companionConstraint.boundElements.length > 0) {
+      return companionConstraint.boundElements.some((el) => matchesBoundElement(evalRes, el));
     }
-    return boundElements.some((el) => matchesBoundElement(evalRes, el));
+    return !companionConstraint.hasCompanionSource;
   }
   return false;
 }
@@ -8216,7 +8417,7 @@ export function computeShopDeckBuildHealth(
   const profile = details?.profile ?? null;
   const buildBadge = profile ? profile.summaryBadge : '通用成牌';
   const targetHandLabel = profile ? profile.targetLabel : '成牌';
-  const unboundCompanion = hasUnboundCompanionDiscardWick(player.wicks, wickCatalog);
+  const companionConstraint = resolveCompanionDiscardConstraint(player.wicks, wickCatalog, SECTS);
   const preferredElements = collectPreferredWickElements(player.wicks, wickCatalog);
   const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
 
@@ -8279,7 +8480,7 @@ export function computeShopDeckBuildHealth(
       if (c === 0) {
         mashScore = effectiveScore;
       }
-      const hitsTarget = matchesBuildHealthTarget(evalRes, details, unboundCompanion);
+      const hitsTarget = matchesBuildHealthTarget(evalRes, details, companionConstraint);
       if (
         effectiveScore > bestScore ||
         (effectiveScore === bestScore && hitsTarget && !bestHitsTarget)
@@ -8295,7 +8496,7 @@ export function computeShopDeckBuildHealth(
     if (bestEvalRes && bestEvalRes.handType !== 'high_card') {
       madeHitCount += 1;
     }
-    if (bestEvalRes && matchesBuildHealthTarget(bestEvalRes, details, unboundCompanion)) {
+    if (bestEvalRes && matchesBuildHealthTarget(bestEvalRes, details, companionConstraint)) {
       targetHitCount += 1;
     }
   }
@@ -8390,9 +8591,86 @@ function resolveBuildHealthPreviewTag(action: BossEveReadinessPreviewAction): st
   }
 }
 
+function summarizeWickSwapResonance(
+  beforeWicks: readonly WickState[],
+  afterWicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): string | undefined {
+  const beforeCounts = countEquippedSects(beforeWicks, wickCatalog);
+  const afterCounts = countEquippedSects(afterWicks, wickCatalog);
+  const sectKeys: readonly SectType[] = ['ember', 'frost', 'thunder', 'shadow', 'misc'];
+  const gained: string[] = [];
+  const lost: string[] = [];
+
+  for (let i = 0; i < sectKeys.length; i++) {
+    const sect = sectKeys[i]!;
+    const b = beforeCounts[sect];
+    const a = afterCounts[sect];
+    if (b === a) continue;
+    const entry = SECTS[sect];
+    const shortSect = entry.name.slice(0, 1);
+
+    let highestBefore = 0;
+    let highestAfter = 0;
+    for (let t = 0; t < entry.tiers.length; t++) {
+      const req = entry.tiers[t]!.requiredCount;
+      if (b >= req) highestBefore = req;
+      if (a >= req) highestAfter = req;
+    }
+
+    if (highestAfter > highestBefore) {
+      gained.push(
+        highestAfter >= 5 ? `满 ${highestAfter}${shortSect}质变` : `激活 ${highestAfter}${shortSect}`,
+      );
+    } else if (highestAfter < highestBefore) {
+      lost.push(`失 ${highestBefore}${shortSect}`);
+    }
+  }
+
+  const parts = [...gained, ...lost];
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+function resolveBuildHealthDeltaTone(
+  before: ShopDeckBuildHealth,
+  after: ShopDeckBuildHealth,
+  hitRateDeltaPct: number,
+  smartScoreDelta: number,
+  smartScoreDeltaPct: number,
+): 'upgrade' | 'downgrade' | 'neutral' {
+  const sameTargetLabel = before.targetHandLabel === after.targetHandLabel;
+  if (!sameTargetLabel) {
+    if (smartScoreDelta > 0) return 'upgrade';
+    if (smartScoreDelta < 0) return 'downgrade';
+    return 'neutral';
+  }
+  if (
+    (smartScoreDelta > 0 && hitRateDeltaPct >= 0) ||
+    (hitRateDeltaPct > 0 && smartScoreDelta >= 0) ||
+    smartScoreDeltaPct >= 3
+  ) {
+    return 'upgrade';
+  }
+  if (
+    (smartScoreDelta < 0 && hitRateDeltaPct <= 0) ||
+    (hitRateDeltaPct < 0 && smartScoreDelta <= 0) ||
+    smartScoreDeltaPct <= -3
+  ) {
+    return 'downgrade';
+  }
+  if (smartScoreDelta > 0 || (smartScoreDelta === 0 && hitRateDeltaPct > 0)) {
+    return 'upgrade';
+  }
+  if (smartScoreDelta < 0 || (smartScoreDelta === 0 && hitRateDeltaPct < 0)) {
+    return 'downgrade';
+  }
+  return 'neutral';
+}
+
 /**
  * 全夜悬停动作构筑成型度变动预览器（纯函数、无副作用、零 RNG 影响）：
  * - 复用 `projectShopPlayerForPreviewAction`（与 `shopEngine` 100% 比特级一致）；
+ * - 满 5 芯槽悬停可装新灯芯时自动遍历 5 槽做「卖旧换新」最优替换对比（含双并蒂上限校验与真实换后门派共鸣增减）；
  * - `buy_weapon` / `sell_weapon` 不影响手牌计分直接返回 `null`；非法操作返回 `null`。
  */
 export function previewShopDeckBuildHealthAction(
@@ -8419,6 +8697,190 @@ export function previewShopDeckBuildHealthAction(
     return null;
   }
 
+  const fmtSignedPct = (pct: number): string => (pct > 0 ? `+${pct}%` : `${pct}%`);
+  const fmtScoreDeltaTag = (delta: number, pct: number): string => {
+    if (pct !== 0) return fmtSignedPct(pct);
+    if (delta > 0) return `+${formatBuildHealthScore(delta)}`;
+    if (delta < 0) return `-${formatBuildHealthScore(Math.abs(delta))}`;
+    return '0%';
+  };
+
+  // 满槽（5/5）悬停货架未持有灯芯：遍历全部可合法替换的槽位，给出最优换芯对比
+  if (action.kind === 'buy_wick' && player.wicks.length >= player.maxWickSlots) {
+    if (player.wicks.some((w) => w.id === action.slot.wickId)) {
+      return null;
+    }
+    const def = wickCatalog[action.slot.wickId];
+    if (
+      def?.exclusiveWalkerIds !== undefined &&
+      def.exclusiveWalkerIds.length > 0 &&
+      !def.exclusiveWalkerIds.includes(player.walkerId)
+    ) {
+      return null;
+    }
+    const rawSecondary = action.slot.secondarySect ?? def?.secondarySect;
+    const effectiveSecondary =
+      rawSecondary !== undefined && rawSecondary !== action.slot.sect ? rawSecondary : undefined;
+    const isCandidateTwin = effectiveSecondary !== undefined || action.slot.isTwin;
+    const addedWick: WickState = {
+      id: action.slot.wickId,
+      sect: action.slot.sect,
+      ...(effectiveSecondary !== undefined ? { secondarySect: effectiveSecondary } : {}),
+      stacks: 0,
+    };
+    const externalPriceMult = resolveExternalPriceMult(undefined, state);
+    const currentPriceMult = computeShopPriceMult(player, wickCatalog, externalPriceMult);
+    const rawSlotPrice = Math.max(
+      0,
+      Math.round(Number.isFinite(action.slot.price) ? action.slot.price : 0),
+    );
+    const rawBasePrice =
+      action.slot.basePrice !== undefined &&
+      Number.isFinite(action.slot.basePrice) &&
+      action.slot.basePrice > 0
+        ? action.slot.basePrice
+        : undefined;
+
+    let bestCandidate: {
+      readonly slotIndex: number;
+      readonly removedWick: WickState;
+      readonly nextWicks: readonly WickState[];
+      readonly after: ShopDeckBuildHealth;
+      readonly affordable: boolean;
+      readonly shortfall: number;
+    } | null = null;
+
+    for (let idx = 0; idx < player.wicks.length; idx++) {
+      const removed = player.wicks[idx]!;
+      const remainingWicks = player.wicks.filter((_, i) => i !== idx);
+      if (
+        isCandidateTwin &&
+        countTwinWicks(remainingWicks, wickCatalog) >=
+          DUAL_SECT_SHOP_CONFIG.maxEquippedDualSectWicks
+      ) {
+        continue;
+      }
+      const nextPriceMult = computeShopPriceMult(
+        { ...player, wicks: remainingWicks },
+        wickCatalog,
+        externalPriceMult,
+      );
+      let effectiveBuyPrice: number;
+      if (nextPriceMult === currentPriceMult) {
+        effectiveBuyPrice = rawSlotPrice;
+      } else if (rawBasePrice !== undefined) {
+        effectiveBuyPrice = applyPriceMultiplier(rawBasePrice, nextPriceMult);
+      } else if (
+        def?.price !== undefined &&
+        Number.isFinite(def.price) &&
+        def.price > 0 &&
+        applyPriceMultiplier(def.price, currentPriceMult) === rawSlotPrice
+      ) {
+        effectiveBuyPrice = applyPriceMultiplier(def.price, nextPriceMult);
+      } else if (currentPriceMult > 0 && rawSlotPrice > 0) {
+        const inferredBase = Math.round(rawSlotPrice / currentPriceMult);
+        effectiveBuyPrice = applyPriceMultiplier(inferredBase, nextPriceMult);
+      } else {
+        effectiveBuyPrice = rawSlotPrice;
+      }
+      const sellRefund = computeWickSellRefund(removed, wickCatalog).refund;
+      const availableInk = player.inkDrops + sellRefund;
+      const shortfall = Math.max(0, effectiveBuyPrice - availableInk);
+      const affordable = shortfall === 0;
+      const nextWicks: readonly WickState[] = [...remainingWicks, addedWick];
+      const projectedPlayer: ShopPlayerSnapshot = {
+        ...player,
+        inkDrops: Math.max(0, availableInk - effectiveBuyPrice),
+        wicks: nextWicks,
+      };
+      const after = computeShopDeckBuildHealth(state, projectedPlayer, wickCatalog);
+      if (!after) continue;
+
+      if (
+        bestCandidate === null ||
+        after.avgSmartScore > bestCandidate.after.avgSmartScore ||
+        (after.avgSmartScore === bestCandidate.after.avgSmartScore &&
+          after.targetHitRatePct > bestCandidate.after.targetHitRatePct) ||
+        (after.avgSmartScore === bestCandidate.after.avgSmartScore &&
+          after.targetHitRatePct === bestCandidate.after.targetHitRatePct &&
+          affordable &&
+          !bestCandidate.affordable)
+      ) {
+        bestCandidate = {
+          slotIndex: idx,
+          removedWick: removed,
+          nextWicks,
+          after,
+          affordable,
+          shortfall,
+        };
+      }
+    }
+
+    if (!bestCandidate) {
+      return null;
+    }
+
+    const { after } = bestCandidate;
+    const hitRateDeltaPct = after.targetHitRatePct - before.targetHitRatePct;
+    const smartScoreDelta = after.avgSmartScore - before.avgSmartScore;
+    const smartScoreDeltaPct =
+      before.avgSmartScore > 0
+        ? Math.round((smartScoreDelta / before.avgSmartScore) * 100)
+        : after.avgSmartScore > 0
+          ? 100
+          : 0;
+    const tone = resolveBuildHealthDeltaTone(
+      before,
+      after,
+      hitRateDeltaPct,
+      smartScoreDelta,
+      smartScoreDeltaPct,
+    );
+    const slotNum = bestCandidate.slotIndex + 1;
+    const targetName = wickCatalog[bestCandidate.removedWick.id]?.name ?? '灯芯';
+    const swapResonanceNote = summarizeWickSwapResonance(
+      player.wicks,
+      bestCandidate.nextWicks,
+      wickCatalog,
+    );
+
+    let previewText: string;
+    if (tone === 'downgrade') {
+      if (smartScoreDelta !== 0) {
+        previewText = `全替均降 · 最佳替 #${slotNum} ${targetName} 仍 ${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}`;
+      } else if (hitRateDeltaPct < 0) {
+        previewText = `全替均降 · 最佳替 #${slotNum} ${targetName} 成型 ${fmtSignedPct(hitRateDeltaPct)}`;
+      } else {
+        previewText = `全替均降 · 最佳替 #${slotNum} ${targetName}`;
+      }
+    } else if (smartScoreDelta !== 0) {
+      previewText = `替 #${slotNum} ${targetName} → 均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)})`;
+    } else if (hitRateDeltaPct !== 0) {
+      previewText = `替 #${slotNum} ${targetName} → ${after.targetHandLabel} ${before.targetHitRatePct}%→${after.targetHitRatePct}% (${fmtSignedPct(hitRateDeltaPct)})`;
+    } else {
+      previewText = `替 #${slotNum} ${targetName} → 均分持平 (${formatBuildHealthScore(after.avgSmartScore)})`;
+    }
+    if (!bestCandidate.affordable) {
+      previewText = `${previewText}（差 ${bestCandidate.shortfall} 墨）`;
+    }
+
+    return {
+      actionKind: action.kind,
+      before,
+      after,
+      hitRateDeltaPct,
+      smartScoreDelta,
+      smartScoreDeltaPct,
+      tone,
+      previewTag: '换芯对比',
+      previewText,
+      swapTargetSlotIndex: bestCandidate.slotIndex,
+      swapTargetWickName: targetName,
+      ...(swapResonanceNote !== undefined ? { swapResonanceNote } : {}),
+    };
+  }
+
   const projected = projectShopPlayerForPreviewAction(state, player, action, wickCatalog, itemCatalog);
   if (!projected) {
     return null;
@@ -8439,35 +8901,14 @@ export function previewShopDeckBuildHealthAction(
         : 0;
 
   const sameTargetLabel = before.targetHandLabel === after.targetHandLabel;
-  let tone: 'upgrade' | 'downgrade' | 'neutral' = 'neutral';
-  if (!sameTargetLabel) {
-    if (smartScoreDelta > 0) tone = 'upgrade';
-    else if (smartScoreDelta < 0) tone = 'downgrade';
-  } else if (
-    (smartScoreDelta > 0 && hitRateDeltaPct >= 0) ||
-    (hitRateDeltaPct > 0 && smartScoreDelta >= 0) ||
-    smartScoreDeltaPct >= 3
-  ) {
-    tone = 'upgrade';
-  } else if (
-    (smartScoreDelta < 0 && hitRateDeltaPct <= 0) ||
-    (hitRateDeltaPct < 0 && smartScoreDelta <= 0) ||
-    smartScoreDeltaPct <= -3
-  ) {
-    tone = 'downgrade';
-  } else if (smartScoreDelta > 0 || (smartScoreDelta === 0 && hitRateDeltaPct > 0)) {
-    tone = 'upgrade';
-  } else if (smartScoreDelta < 0 || (smartScoreDelta === 0 && hitRateDeltaPct < 0)) {
-    tone = 'downgrade';
-  }
+  const tone = resolveBuildHealthDeltaTone(
+    before,
+    after,
+    hitRateDeltaPct,
+    smartScoreDelta,
+    smartScoreDeltaPct,
+  );
 
-  const fmtSignedPct = (pct: number): string => (pct > 0 ? `+${pct}%` : `${pct}%`);
-  const fmtScoreDeltaTag = (delta: number, pct: number): string => {
-    if (pct !== 0) return fmtSignedPct(pct);
-    if (delta > 0) return `+${formatBuildHealthScore(delta)}`;
-    if (delta < 0) return `-${formatBuildHealthScore(Math.abs(delta))}`;
-    return '0%';
-  };
   const previewTag = resolveBuildHealthPreviewTag(action);
 
   let previewText: string;
@@ -8496,6 +8937,146 @@ export function previewShopDeckBuildHealthAction(
     previewTag,
     previewText,
   };
+}
+
+/**
+ * 常规夜秘籍卷轴与符牌包卡片级实战均分收益胶囊纯函数计算器：
+ * - 对包内每个可选项用真实 `previewShopDeckBuildHealthAction` 投影当前牌库 + 灯芯的实战均分与成型率增减；
+ * - 标出包内严格正向最优项（`★ 本包最优`）、次优正向项、零提升非主力陷阱项与稀释牌库降分项，零英文枚举泄漏。
+ */
+export function computePackChoicesBuildHealthImpacts(
+  state: ShopPreviewStateInput,
+  player: ShopPlayerSnapshot,
+  input: PackChoicesBuildHealthInput,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
+  baseHealth?: ShopDeckBuildHealth | null,
+): readonly (PackChoiceBuildHealthImpact | null)[] {
+  const before =
+    baseHealth !== undefined ? baseHealth : computeShopDeckBuildHealth(state, player, wickCatalog);
+  const count = input.pack.choices.length;
+  if (!before || count === 0) {
+    return Array.from({ length: count }, () => null);
+  }
+
+  const deltas: (ShopDeckBuildHealthDelta | null)[] = [];
+  if (input.kind === 'manual') {
+    const levelsPerPick = Math.max(
+      1,
+      Math.floor(Number.isFinite(input.pack.levelsPerPick ?? 1) ? (input.pack.levelsPerPick ?? 1) : 1),
+    );
+    for (let i = 0; i < count; i++) {
+      const handType = input.pack.choices[i]!;
+      deltas.push(
+        previewShopDeckBuildHealthAction(
+          state,
+          player,
+          { kind: 'pick_manual', handType, levelsPerPick },
+          wickCatalog,
+          itemCatalog,
+          before,
+        ),
+      );
+    }
+  } else {
+    for (let i = 0; i < count; i++) {
+      const card = input.pack.choices[i]!;
+      deltas.push(
+        previewShopDeckBuildHealthAction(
+          state,
+          player,
+          { kind: 'pick_card', card },
+          wickCatalog,
+          itemCatalog,
+          before,
+        ),
+      );
+    }
+  }
+
+  let bestIdx = -1;
+  let bestSmartDelta = -Infinity;
+  let bestHitDelta = -Infinity;
+  for (let i = 0; i < deltas.length; i++) {
+    const d = deltas[i];
+    if (!d || d.tone !== 'upgrade') continue;
+    if (!(d.smartScoreDelta > 0 || d.hitRateDeltaPct > 0)) continue;
+    if (
+      d.smartScoreDelta > bestSmartDelta ||
+      (d.smartScoreDelta === bestSmartDelta && d.hitRateDeltaPct > bestHitDelta)
+    ) {
+      bestIdx = i;
+      bestSmartDelta = d.smartScoreDelta;
+      bestHitDelta = d.hitRateDeltaPct;
+    }
+  }
+
+  const fmtPctOrAbs = (delta: ShopDeckBuildHealthDelta): string => {
+    if (delta.smartScoreDeltaPct !== 0) {
+      return delta.smartScoreDeltaPct > 0
+        ? `+${delta.smartScoreDeltaPct}%`
+        : `${delta.smartScoreDeltaPct}%`;
+    }
+    if (delta.smartScoreDelta > 0) {
+      return `+${formatBuildHealthScore(delta.smartScoreDelta)}`;
+    }
+    if (delta.smartScoreDelta < 0) {
+      return `-${formatBuildHealthScore(Math.abs(delta.smartScoreDelta))}`;
+    }
+    return '+0%';
+  };
+
+  const hasCoreBuild = player.wicks.length > 0;
+  return deltas.map((delta, choiceIndex) => {
+    if (!delta) return null;
+    const isBestInPack = choiceIndex === bestIdx;
+    const tone: PackChoiceHealthImpactTone = isBestInPack ? 'best' : delta.tone;
+    let impactText: string;
+
+    if (isBestInPack) {
+      if (delta.smartScoreDelta > 0) {
+        impactText =
+          input.kind === 'manual'
+            ? `★ 本包最优 · 实战均分 ${fmtPctOrAbs(delta)}`
+            : `★ 本包最优 · 均分 ${fmtPctOrAbs(delta)}`;
+      } else {
+        impactText = `★ 本包最优 · 成型 +${delta.hitRateDeltaPct}%`;
+      }
+    } else if (delta.tone === 'upgrade') {
+      if (delta.smartScoreDelta > 0) {
+        impactText = `实战均分 ${fmtPctOrAbs(delta)}`;
+      } else {
+        impactText = `成型 +${delta.hitRateDeltaPct}%`;
+      }
+    } else if (delta.tone === 'downgrade') {
+      if (input.kind === 'card') {
+        if (delta.smartScoreDelta < 0) {
+          impactText = `⚠ 稀释牌库 · 均分 ${fmtPctOrAbs(delta)}`;
+        } else if (delta.hitRateDeltaPct < 0) {
+          impactText = `⚠ 稀释牌库 · 成型 ${delta.hitRateDeltaPct}%`;
+        } else {
+          impactText = '⚠ 稀释牌库';
+        }
+      } else if (delta.smartScoreDelta < 0) {
+        impactText = `实战均分 ${fmtPctOrAbs(delta)}`;
+      } else {
+        impactText = `成型 ${delta.hitRateDeltaPct}%`;
+      }
+    } else {
+      impactText =
+        input.kind === 'manual' && hasCoreBuild ? '实战均分 +0%（非主力）' : '实战均分 +0%';
+    }
+
+    const title = `${delta.previewTag}：${delta.previewText}\n${delta.after.tooltipText}`;
+    return {
+      choiceIndex,
+      delta,
+      isBestInPack,
+      tone,
+      impactText,
+      title,
+    };
+  });
 }
 
 export type ShopDeckSealFilter = ActiveWaxSeal | 'none';

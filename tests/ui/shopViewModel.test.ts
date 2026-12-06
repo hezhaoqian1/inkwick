@@ -29,6 +29,7 @@ import {
   rerollShop,
   sellWickInShop,
   syncShopPriceMult,
+  tryAddOrMergeWeapon,
 } from '../../src/sim/shop/shopEngine';
 import { META_SAVE_KEY } from '../../src/sim/meta';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
@@ -11471,5 +11472,444 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(multSwap).toBeLessThan(multKeep);
 
     expect(analyzeWickOrderOptimization(keepWicks, catalogB, 5)).toBeNull();
+  });
+
+  it('N14 满 6 刃合成倾斜：第 1 武器格大幅抬升可合成命中率（20 轮 40 格 >= 35%），第 2 格保留换装空间且 100% 确定性', () => {
+    const frostN14Player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('frost_wanderer', 500),
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'talisman_dart', tier: 3, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 3, cooldownRemaining: 0 },
+        { id: 'bronze_bell', tier: 2, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 2, cooldownRemaining: 0 },
+        { id: 'lantern_flame', tier: 4, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 4, cooldownRemaining: 0 },
+      ],
+    };
+
+    const shadowN14Player: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('faceless_actor', 500),
+      wicks: [
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      ],
+      weapons: [
+        { id: 'abacus_bead', tier: 3, cooldownRemaining: 0 },
+        { id: 'brush_edge', tier: 3, cooldownRemaining: 0 },
+        { id: 'talisman_dart', tier: 2, cooldownRemaining: 0 },
+        { id: 'incense_burner', tier: 2, cooldownRemaining: 0 },
+        { id: 'ink_bolt', tier: 4, cooldownRemaining: 0 },
+        { id: 'bronze_bell', tier: 4, cooldownRemaining: 0 },
+      ],
+    };
+
+    const measureMergeRate = (player: ShopPlayerSnapshot, seed: string) => {
+      const rng = new SeededRng(seed);
+      let totalWeaponSlots = 0;
+      let mergeableSlots = 0;
+      let slot0Mergeable = 0;
+      let slot1NonMergeable = 0;
+      for (let round = 0; round < 20; round++) {
+        const shop = openNightShop(14, player, [], rng);
+        for (const slot of shop.slots) {
+          if (slot.category !== 'weapon') continue;
+          totalWeaponSlots += 1;
+          const res = tryAddOrMergeWeapon(
+            player.weapons,
+            { id: slot.weaponId, tier: slot.tier, cooldownRemaining: 0 },
+            player.maxWeaponSlots,
+          );
+          if (res.ok && res.merged) {
+            mergeableSlots += 1;
+            if (slot.slotIndex === 0) slot0Mergeable += 1;
+          } else if (slot.slotIndex === 1) {
+            slot1NonMergeable += 1;
+          }
+        }
+      }
+      return {
+        totalWeaponSlots,
+        mergeableSlots,
+        rate: mergeableSlots / Math.max(1, totalWeaponSlots),
+        slot0Mergeable,
+        slot1NonMergeable,
+      };
+    };
+
+    const frostStats = measureMergeRate(frostN14Player, 'n14-full6-frost-merge');
+    const shadowStats = measureMergeRate(shadowN14Player, 'n14-full6-shadow-merge');
+
+    expect(frostStats.totalWeaponSlots).toBe(40);
+    expect(shadowStats.totalWeaponSlots).toBe(40);
+    expect(frostStats.rate).toBeGreaterThanOrEqual(0.35);
+    expect(shadowStats.rate).toBeGreaterThanOrEqual(0.35);
+    expect(frostStats.slot0Mergeable).toBeGreaterThanOrEqual(11);
+    expect(shadowStats.slot0Mergeable).toBeGreaterThanOrEqual(11);
+    // 第 2 武器格保持常规分布，保留换装空间
+    expect(frostStats.slot1NonMergeable).toBeGreaterThanOrEqual(10);
+    expect(shadowStats.slot1NonMergeable).toBeGreaterThanOrEqual(10);
+
+    // 确定性验证：相同种子生成完全一致的货架
+    const detA = openNightShop(14, frostN14Player, [], new SeededRng('n14-full6-det'));
+    const detB = openNightShop(14, frostN14Player, [], new SeededRng('n14-full6-det'));
+    expect(detA.slots).toEqual(detB.slots);
+
+    // N10–N12 满 6 刃仍严格严禁刷出 T3
+    const rngN11 = new SeededRng('n11-full6-no-t3');
+    for (let i = 0; i < 30; i++) {
+      const s = openNightShop(11, frostN14Player, [], rngN11);
+      for (const slot of s.slots) {
+        if (slot.category === 'weapon') {
+          expect(slot.tier).toBeLessThanOrEqual(2);
+        }
+      }
+    }
+  });
+
+  it('真 Bug 1 回归：matchesBuildHealthTarget 严禁伴弃元素串门（2烬+2霜混搭下纯霜散牌伴弃不得借用霜规则误判命中 2烬伴弃）', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    // 4 张纯霜异点牌库（无同素 5 张、无顺子、无对子），只能打出纯霜 3–4 张高牌伴弃
+    const pureFrostHighCardDeck: Card[] = [
+      { id: 'bug1_f1', element: 'frost', rank: 1, seal: 'none' },
+      { id: 'bug1_f3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'bug1_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'bug1_f10', element: 'frost', rank: 10, seal: 'none' },
+    ];
+    // 2烬（余烬 + 朱砂炉，2烬伴弃绑定 ember）+ 2霜（寒墨 + 冰裂，2霜同素绑定 frost）
+    const mixedEmberFrostWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const healthPureFrost = computeShopDeckBuildHealth(
+      { night: 5 },
+      {
+        ...base,
+        deck: pureFrostHighCardDeck,
+        wicks: mixedEmberFrostWicks,
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(healthPureFrost).not.toBeNull();
+    // 纯霜散牌伴弃既不是同元素也不是含烬伴弃，绝不能借用 2霜 的 boundElement='frost' 误判命中！
+    expect(healthPureFrost.targetHitRatePct).toBe(0);
+    expect(healthPureFrost.healthTier).toBe('scattered');
+
+    // 对照：把其中 1 张换为烬牌后，含烬 3+ 张散牌伴弃真实命中 2烬伴弃（100%）
+    const withEmberDeck: Card[] = [
+      { id: 'bug1_e10', element: 'ember', rank: 10, seal: 'none' },
+      ...pureFrostHighCardDeck.slice(0, 3),
+    ];
+    const healthWithEmber = computeShopDeckBuildHealth(
+      { night: 5 },
+      {
+        ...base,
+        deck: withEmberDeck,
+        wicks: mixedEmberFrostWicks,
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(healthWithEmber.targetHitRatePct).toBe(100);
+  });
+
+  it('真 Bug 2 回归：满 5 芯 previewWickPurchaseResonance 不虚算第 6 槽（5/5 纯霜悬停第 6 枚霜芯不得算出 afterCount=6；swap_wick 准确评估换后真实共鸣增减）', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 200);
+    const fivePureFrostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+      ],
+    };
+
+    // 1. 5/5 纯霜悬停第 6 枚单门霜芯「青瓷脆」：单槽替换后仍为 5 霜，绝不可虚算 afterCount=6
+    const sixthFrost = previewWickPurchaseResonance(fivePureFrostPlayer, {
+      wickId: 'wick_celadon_glaze',
+      name: '青瓷脆',
+      sect: 'frost',
+      isTwin: false,
+    });
+    expect(sixthFrost.canEquip).toBe(false);
+    expect(sixthFrost.sectDeltas).toHaveLength(1);
+    expect(sixthFrost.sectDeltas[0]).toMatchObject({
+      sect: 'frost',
+      beforeCount: 5,
+      afterCount: 5,
+      unlockedTier: null,
+    });
+    expect(sixthFrost.unlockedTiers).toHaveLength(0);
+
+    // 2. 5/5 纯霜悬停并蒂「并蒂·冰火盏」(ember + frost)：ember 可 0→1，frost 仍保持 5→5（绝不为 6）
+    const twinOnFiveFrost = previewWickPurchaseResonance(fivePureFrostPlayer, {
+      wickId: 'wick_dual_ember_frost',
+      name: '并蒂·冰火盏',
+      sect: 'ember',
+      secondarySect: 'frost',
+      isTwin: true,
+    });
+    const emberDelta = twinOnFiveFrost.sectDeltas.find((d) => d.sect === 'ember')!;
+    const frostDelta = twinOnFiveFrost.sectDeltas.find((d) => d.sect === 'frost')!;
+    expect(emberDelta).toMatchObject({ beforeCount: 0, afterCount: 1 });
+    expect(frostDelta).toMatchObject({ beforeCount: 5, afterCount: 5 });
+
+    // 3. 满 5 槽且已带 2 并蒂（均含 frost）悬停第 3 枚含 frost 并蒂：因只能替掉现有并蒂，frost 保持 2→2 不虚报激活 3霜
+    const twoFrostTwinsFullPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+        { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const thirdFrostTwin = previewWickPurchaseResonance(twoFrostTwinsFullPlayer, {
+      wickId: 'wick_dual_frost_shadow',
+      name: '并蒂·玄霜印',
+      sect: 'frost',
+      secondarySect: 'shadow',
+      isTwin: true,
+    });
+    expect(thirdFrostTwin.sectDeltas.find((d) => d.sect === 'frost')).toMatchObject({
+      beforeCount: 2,
+      afterCount: 2,
+      unlockedTier: null,
+    });
+    expect(thirdFrostTwin.sectDeltas.find((d) => d.sect === 'shadow')).toMatchObject({
+      beforeCount: 0,
+      afterCount: 1,
+    });
+
+    // 4. 换芯对比（4 霜 + #5 夜市商灯 悬停第 5 霜「青瓷脆」）：基于真实替换 #5 后的 nextWicks 准确给出「满 5霜质变」共鸣注记
+    const n14FrostDeck: Card[] = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `bug2_fg_${i}`,
+        element: 'frost' as const,
+        rank: (((i % 6) + 5) as Card['rank']),
+        seal: 'glaze' as const,
+      })),
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: `bug2_f_${i}`,
+        element: 'frost' as const,
+        rank: (((i % 10) + 1) as Card['rank']),
+        seal: 'none' as const,
+      })),
+    ];
+    const fourFrostPeddler: ShopPlayerSnapshot = {
+      ...base,
+      deck: n14FrostDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+    };
+    const celadonDef = WICKS_BY_ID.wick_celadon_glaze!;
+    const swapDelta = previewShopDeckBuildHealthAction(
+      { night: 14 },
+      fourFrostPeddler,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: celadonDef.id,
+          name: celadonDef.name,
+          sect: celadonDef.sect,
+          isTwin: false,
+          price: celadonDef.price,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(swapDelta).not.toBeNull();
+    expect(swapDelta!.swapTargetSlotIndex).toBe(4);
+    expect(swapDelta!.swapResonanceNote).toContain('5霜');
+  });
+
+  it('[P1-2] previewWickPurchaseResonance 满槽或 4/5 双并蒂上限时严禁跨不同旧芯拼接双档激活', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 200);
+
+    // ① 5/5 满槽：4 枚单门霜芯 + 1 枚单门烬芯 悬停「并蒂·冰火盏」(ember+frost)
+    // 替烬芯得 5霜+1烬（解锁 5霜）；替霜芯得 4霜+2烬（解锁 2烬）→ 绝不得拼接同时解锁 2烬+5霜！
+    const fourFrostOneEmber: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      ],
+    };
+    const p1 = previewWickPurchaseResonance(fourFrostOneEmber, {
+      wickId: 'wick_dual_ember_frost',
+      name: '并蒂·冰火盏',
+      sect: 'ember',
+      secondarySect: 'frost',
+      isTwin: true,
+    });
+    expect(p1.unlockedTiers).toHaveLength(1);
+    expect(p1.badgeLabel).not.toContain('2烬+5霜');
+    expect(p1.badgeLabel).toBe('满 5霜质变！');
+    expect(p1.sectDeltas.find((d) => d.sect === 'frost')).toMatchObject({
+      beforeCount: 4,
+      afterCount: 5,
+      unlockedTier: expect.objectContaining({ requiredCount: 5 }),
+    });
+    expect(p1.sectDeltas.find((d) => d.sect === 'ember')).toMatchObject({
+      beforeCount: 1,
+      afterCount: 1,
+      unlockedTier: null,
+    });
+
+    // ② 5/5 满槽且 2/2 并蒂：3 霜 + 并蒂(烬+霜) + 并蒂(霜+雷) 悬停「并蒂·雷火炉」(ember+thunder)
+    // 仅能替掉 1 枚旧并蒂 → 绝不得同时解锁 2烬+2雷！
+    const fiveSlotTwoTwin: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+      ],
+    };
+    const p2 = previewWickPurchaseResonance(fiveSlotTwoTwin, {
+      wickId: 'wick_dual_ember_thunder',
+      name: '并蒂·雷火炉',
+      sect: 'ember',
+      secondarySect: 'thunder',
+      isTwin: true,
+    });
+    expect(p2.unlockedTiers).toHaveLength(1);
+    expect(p2.badgeLabel).not.toContain('2烬+2雷');
+    const p2Ember = p2.sectDeltas.find((d) => d.sect === 'ember')!;
+    const p2Thunder = p2.sectDeltas.find((d) => d.sect === 'thunder')!;
+    expect((p2Ember.afterCount - p2Ember.beforeCount) + (p2Thunder.afterCount - p2Thunder.beforeCount)).toBe(1);
+
+    // ③ 4/5 槽但已装 2/2 并蒂（均含 frost）悬停第 3 枚含 frost 并蒂「并蒂·玄霜印」(frost+shadow)
+    // 必须替掉一枚现有并蒂，frost 的 afterCount 保持 2→2 不得虚增 +1 变成 3！
+    const fourOfFiveTwoTwin: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+        { id: 'wick_dual_frost_thunder', sect: 'frost', secondarySect: 'thunder', stacks: 0 },
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+        { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+      ],
+    };
+    expect(fourOfFiveTwoTwin.wicks).toHaveLength(4);
+    expect(fourOfFiveTwoTwin.maxWickSlots).toBe(5);
+    const p3 = previewWickPurchaseResonance(fourOfFiveTwoTwin, {
+      wickId: 'wick_dual_frost_shadow',
+      name: '并蒂·玄霜印',
+      sect: 'frost',
+      secondarySect: 'shadow',
+      isTwin: true,
+    });
+    expect(p3.canEquip).toBe(false);
+    expect(p3.sectDeltas.find((d) => d.sect === 'frost')).toMatchObject({
+      beforeCount: 2,
+      afterCount: 2,
+      unlockedTier: null,
+    });
+    expect(p3.sectDeltas.find((d) => d.sect === 'shadow')).toMatchObject({
+      beforeCount: 0,
+      afterCount: 1,
+    });
+    expect(p3.unlockedTiers).toHaveLength(0);
+  });
+
+  it('[P2-4] N12 满 6 刃合成倾斜过滤不可刷出的 T3 武器：4 把不同 T3 + 1 把 T2 + 1 把 T4 刷新 40 轮显著倾向唯一可合成 T2', () => {
+    const t3Ids = ['talisman_dart', 'ink_bolt', 'bronze_bell', 'brush_edge'] as const;
+    const t2Id = 'incense_burner' as const;
+    const playerN12: ShopPlayerSnapshot = {
+      ...createInitialShopPlayer('lantern_bearer', 500),
+      wicks: [],
+      weapons: [
+        { id: t3Ids[0], tier: 3, cooldownRemaining: 0 },
+        { id: t3Ids[1], tier: 3, cooldownRemaining: 0 },
+        { id: t3Ids[2], tier: 3, cooldownRemaining: 0 },
+        { id: t3Ids[3], tier: 3, cooldownRemaining: 0 },
+        { id: t2Id, tier: 2, cooldownRemaining: 0 },
+        { id: 'paper_umbrella', tier: 4, cooldownRemaining: 0 },
+      ],
+    };
+    const rng = new SeededRng('n12-full6-filter-t3-tilt');
+    let slot0T2IdHits = 0;
+    let slot0T2Merged = 0;
+    const slot0T3IdHits: Record<string, number> = Object.fromEntries(t3Ids.map((id) => [id, 0]));
+    for (let round = 0; round < 40; round++) {
+      const shop = openNightShop(12, playerN12, [], rng);
+      for (const slot of shop.slots) {
+        if (slot.category !== 'weapon') continue;
+        expect(slot.tier).toBeLessThanOrEqual(2);
+        if (slot.slotIndex === 0) {
+          if (slot.weaponId === t2Id) {
+            slot0T2IdHits += 1;
+            const res = tryAddOrMergeWeapon(
+              playerN12.weapons,
+              { id: slot.weaponId, tier: slot.tier, cooldownRemaining: 0 },
+              playerN12.maxWeaponSlots,
+            );
+            if (res.ok && res.merged) {
+              slot0T2Merged += 1;
+            }
+          } else if (slot.weaponId in slot0T3IdHits) {
+            slot0T3IdHits[slot.weaponId]! += 1;
+          }
+        }
+      }
+    }
+    const maxSingleT3Hits = Math.max(...Object.values(slot0T3IdHits));
+    const totalT3Hits = Object.values(slot0T3IdHits).reduce((sum, n) => sum + n, 0);
+    const avgSingleT3Hits = totalT3Hits / t3Ids.length;
+    // 唯一可合成 T2 武器独占 4.5× 倾斜，40 轮 slot 0 命中显著领先 T3 武器（修复前同 seed 仅 11/40）
+    expect(slot0T2IdHits).toBeGreaterThanOrEqual(12);
+    expect(slot0T2Merged).toBeGreaterThanOrEqual(8);
+    expect(slot0T2IdHits).toBeGreaterThan(maxSingleT3Hits);
+    expect(slot0T2IdHits).toBeGreaterThanOrEqual(avgSingleT3Hits * 2);
+
+    // 跨 4 组独立 40 轮（共 160 轮）去方差校验：理论值 T2=43.1%（修复前仅 18.4%）、单把 T2/T3=4.5×（修复前 1.0×）
+    let aggT2Hits = 0;
+    let aggT2Merged = 0;
+    let aggT3Total = 0;
+    for (const seed of ['n12-full6-filter-t3-tilt', 'n12-full6-t2-a', 'n12-full6-t2-b', 'n12-full6-t2-c']) {
+      const seedRng = new SeededRng(seed);
+      for (let round = 0; round < 40; round++) {
+        const shop = openNightShop(12, playerN12, [], seedRng);
+        const slot0 = shop.slots[0]!;
+        if (slot0.category !== 'weapon') continue;
+        expect(slot0.tier).toBeLessThanOrEqual(2);
+        if (slot0.weaponId === t2Id) {
+          aggT2Hits += 1;
+          const res = tryAddOrMergeWeapon(
+            playerN12.weapons,
+            { id: slot0.weaponId, tier: slot0.tier, cooldownRemaining: 0 },
+            playerN12.maxWeaponSlots,
+          );
+          if (res.ok && res.merged) {
+            aggT2Merged += 1;
+          }
+        } else if ((t3Ids as readonly string[]).includes(slot0.weaponId)) {
+          aggT3Total += 1;
+        }
+      }
+    }
+    expect(aggT2Hits / 160).toBeGreaterThanOrEqual(0.35);
+    expect(aggT2Merged / 160).toBeGreaterThanOrEqual(0.28);
+    expect(aggT2Hits).toBeGreaterThanOrEqual((aggT3Total / t3Ids.length) * 3);
   });
 });

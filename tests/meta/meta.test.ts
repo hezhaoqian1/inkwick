@@ -642,3 +642,61 @@ describe('meta/starterDecks — 第二套起始牌组「蜡印残帙」成就解
     expect(legacyUnachieved.data.unlockedDecks).toEqual(['standard_40']);
   });
 });
+
+describe('meta/achievements — 首领击杀成就严格校验 bossDefeatedNights（绝不因到点过夜误发）', () => {
+  it('N7/N14 到点过关但未真击杀 Boss（bossDefeatedNights 为空）不得解锁墨判伏诛/千灯熄尽；仅真击杀才解锁', () => {
+    const fresh = createDefaultMetaSave();
+
+    // 复现实机 N7 剩 37% 血到点放行、N14 未击杀、乃至 N20 放行通关但 bossDefeatedNights 为空
+    const timeoutPass = recordRunResult(
+      fresh,
+      makeBaseRun({
+        walkerId: 'lantern_bearer',
+        lampTier: 1,
+        victory: true,
+        nightReached: 20,
+        nightsCleared: 20,
+        bossDefeatedNights: [],
+      }),
+      '2026-12-06T22:22:00.000Z',
+    );
+    expect(timeoutPass.newlyUnlockedAchievements).not.toContain('ach_defeat_night_7_boss');
+    expect(timeoutPass.newlyUnlockedAchievements).not.toContain('ach_defeat_night_14_boss');
+    expect(timeoutPass.newlyUnlockedWalkers).not.toContain('faceless_actor');
+    expect(timeoutPass.newlyUnlockedWalkers).not.toContain('formation_master');
+
+    // 仅当真实击杀第 7 夜纸面判官时解锁墨判伏诛与无面伶（不误发千灯熄尽）
+    const killN7 = recordRunResult(
+      fresh,
+      makeBaseRun({
+        walkerId: 'lantern_bearer',
+        lampTier: 1,
+        victory: false,
+        nightReached: 8,
+        nightsCleared: 7,
+        bossDefeatedNights: [7],
+      }),
+      '2026-12-06T22:25:00.000Z',
+    );
+    expect(killN7.newlyUnlockedAchievements).toContain('ach_defeat_night_7_boss');
+    expect(killN7.newlyUnlockedAchievements).not.toContain('ach_defeat_night_14_boss');
+    expect(killN7.newlyUnlockedWalkers).toContain('faceless_actor');
+
+    // 仅当真实击杀第 14 夜千灯阁时解锁千灯熄尽与阵图师
+    const killN14 = recordRunResult(
+      fresh,
+      makeBaseRun({
+        walkerId: 'lantern_bearer',
+        lampTier: 1,
+        victory: false,
+        nightReached: 15,
+        nightsCleared: 14,
+        bossDefeatedNights: [14],
+      }),
+      '2026-12-06T22:28:00.000Z',
+    );
+    expect(killN14.newlyUnlockedAchievements).toContain('ach_defeat_night_14_boss');
+    expect(killN14.newlyUnlockedAchievements).not.toContain('ach_defeat_night_7_boss');
+    expect(killN14.newlyUnlockedWalkers).toContain('formation_master');
+  });
+});
