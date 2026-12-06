@@ -1630,8 +1630,8 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
     expect(internal.hazardGraphics.ops.lineBetween).toBeGreaterThan(20);
     expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
     expect(internal.hazardGraphics.ops.fillPath).toBe(0);
-    // Paper Judge retains exactly 1 guarded ground-shadow fillEllipse (boss.paper_judge triangleTips===6 guardrail); ink_verdict_cross adds 0!
-    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+    // Paper Judge ground shadow uses zero-Earcut fillShadowOvalRects (0 fillEllipse, 0 fillTriangle); ink_verdict_cross adds 0!
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(0);
     expect(internal.hazardGraphics.ops.fillRoundedRect).toBe(0);
     expect(internal.hazardGraphics.ops.fillTriangle).toBe(0);
 
@@ -1668,7 +1668,7 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
     );
     expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
     expect(internal.hazardGraphics.ops.fillPath).toBe(0);
-    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(0);
     expect(internal.fxGraphics.ops.fillCircle).toBe(0);
     expect(internal.fxGraphics.ops.fillPath).toBe(0);
     expect(internal.fxGraphics.ops.lineBetween).toBeGreaterThanOrEqual(8);
@@ -1695,7 +1695,7 @@ describe('Lamp 7+ High-Lamp Boss Visuals, Banners & Procedural Audio (Commit 2)'
     );
     expect(internal.hazardGraphics.ops.fillCircle).toBe(0);
     expect(internal.hazardGraphics.ops.fillPath).toBe(0);
-    expect(internal.hazardGraphics.ops.fillEllipse).toBe(1);
+    expect(internal.hazardGraphics.ops.fillEllipse).toBe(0);
 
     // --- 2) Night 14 Thousand Lantern Pavilion high-lamp banner, carousel_sweep & pillarSpinDir flip ---
     const sim14 = new CombatSim({

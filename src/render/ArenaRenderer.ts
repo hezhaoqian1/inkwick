@@ -434,6 +434,86 @@ export interface EndgamePressureAtmosphere {
   readonly bossBarUrgency: number;
 }
 
+export interface MutableEndgamePressureAtmosphere {
+  inkFrameAlpha: number;
+  crimsonCornerAlpha: number;
+  isFinalStretch: boolean;
+  bossBarUrgency: number;
+}
+
+/**
+ * Zero-allocation in-place escalating endgame atmosphere resolver for Nights 14-20:
+ * - Nights 1-13 (or non-combat): strictly 0 (zero early/mid-game visual drift).
+ * - Nights 14-19: progressively deepens outer night-ink perimeter framing without dimming the playable center.
+ * - Night 20 Ink Sea Lord: escalates P1 -> P2 -> P3 -> P3 <= 20% HP final stretch (`决胜残息`).
+ */
+export function computeEndgamePressureAtmosphereInto(
+  night: number,
+  boss: BossStateSnapshot | null,
+  phase: CombatSnapshot['phase'],
+  renderTimeSec: number,
+  motionReduced: boolean,
+  out: MutableEndgamePressureAtmosphere,
+): EndgamePressureAtmosphere {
+  if (phase !== 'combat' || !Number.isFinite(night) || night < 14) {
+    out.inkFrameAlpha = 0;
+    out.crimsonCornerAlpha = 0;
+    out.isFinalStretch = false;
+    out.bossBarUrgency = 0;
+    return out;
+  }
+
+  const safeTime = Number.isFinite(renderTimeSec) ? renderTimeSec : 0;
+  if (night < 20) {
+    const step = clamp((night - 14) / 5, 0, 1);
+    out.inkFrameAlpha = 0.045 + step * 0.065;
+    out.crimsonCornerAlpha = 0;
+    out.isFinalStretch = false;
+    out.bossBarUrgency = 0;
+    return out;
+  }
+
+  // Night 20: Ink Sea Lord progressive phase pressure
+  if (!boss || boss.hp <= 0 || boss.bossId !== 'ink_sea_lord') {
+    out.inkFrameAlpha = 0.11;
+    out.crimsonCornerAlpha = 0;
+    out.isFinalStretch = false;
+    out.bossBarUrgency = 0;
+    return out;
+  }
+
+  const hpRatio = boss.maxHp > 0 ? clamp(boss.hp / boss.maxHp, 0, 1) : 1;
+  const isFinalStretch =
+    boss.phase >= 3 && boss.phaseTransitionTimer <= 0 && hpRatio <= 0.2;
+  const bossBarUrgency = isFinalStretch
+    ? motionReduced
+      ? 0.8
+      : 0.55 + 0.45 * Math.sin(safeTime * 7.5)
+    : 0;
+
+  if (boss.phase >= 3) {
+    out.inkFrameAlpha = 0.22;
+    out.crimsonCornerAlpha = isFinalStretch
+      ? 0.11 + 0.04 * bossBarUrgency
+      : 0.095;
+    out.isFinalStretch = isFinalStretch;
+    out.bossBarUrgency = bossBarUrgency;
+    return out;
+  }
+  if (boss.phase === 2) {
+    out.inkFrameAlpha = 0.18;
+    out.crimsonCornerAlpha = 0.06;
+    out.isFinalStretch = false;
+    out.bossBarUrgency = 0;
+    return out;
+  }
+  out.inkFrameAlpha = 0.13;
+  out.crimsonCornerAlpha = 0;
+  out.isFinalStretch = false;
+  out.bossBarUrgency = 0;
+  return out;
+}
+
 /**
  * Pure escalating endgame atmosphere resolver for Nights 14-20:
  * - Nights 1-13 (or non-combat): strictly 0 (zero early/mid-game visual drift).
@@ -447,69 +527,19 @@ export function computeEndgamePressureAtmosphere(
   renderTime: number,
   motionReduced: boolean,
 ): EndgamePressureAtmosphere {
-  if (phase !== 'combat' || !Number.isFinite(night) || night < 14) {
-    return {
+  return computeEndgamePressureAtmosphereInto(
+    night,
+    boss,
+    phase,
+    renderTime,
+    motionReduced,
+    {
       inkFrameAlpha: 0,
       crimsonCornerAlpha: 0,
       isFinalStretch: false,
       bossBarUrgency: 0,
-    };
-  }
-
-  const safeTime = Number.isFinite(renderTime) ? renderTime : 0;
-  if (night < 20) {
-    const step = clamp((night - 14) / 5, 0, 1);
-    return {
-      inkFrameAlpha: 0.045 + step * 0.065,
-      crimsonCornerAlpha: 0,
-      isFinalStretch: false,
-      bossBarUrgency: 0,
-    };
-  }
-
-  // Night 20: Ink Sea Lord progressive phase pressure
-  if (!boss || boss.hp <= 0 || boss.bossId !== 'ink_sea_lord') {
-    return {
-      inkFrameAlpha: 0.11,
-      crimsonCornerAlpha: 0,
-      isFinalStretch: false,
-      bossBarUrgency: 0,
-    };
-  }
-
-  const hpRatio = boss.maxHp > 0 ? clamp(boss.hp / boss.maxHp, 0, 1) : 1;
-  const isFinalStretch =
-    boss.phase >= 3 && boss.phaseTransitionTimer <= 0 && hpRatio <= 0.2;
-  const bossBarUrgency = isFinalStretch
-    ? motionReduced
-      ? 0.8
-      : 0.55 + 0.45 * Math.sin(safeTime * 7.5)
-    : 0;
-
-  if (boss.phase >= 3) {
-    return {
-      inkFrameAlpha: 0.22,
-      crimsonCornerAlpha: isFinalStretch
-        ? 0.11 + 0.04 * bossBarUrgency
-        : 0.095,
-      isFinalStretch,
-      bossBarUrgency,
-    };
-  }
-  if (boss.phase === 2) {
-    return {
-      inkFrameAlpha: 0.18,
-      crimsonCornerAlpha: 0.06,
-      isFinalStretch: false,
-      bossBarUrgency: 0,
-    };
-  }
-  return {
-    inkFrameAlpha: 0.13,
-    crimsonCornerAlpha: 0,
-    isFinalStretch: false,
-    bossBarUrgency: 0,
-  };
+    },
+  );
 }
 
 interface CastArchetypeBurst {
@@ -730,8 +760,19 @@ export class ArenaRenderer {
   private readonly endgameClimaxGraphics: Phaser.GameObjects.Graphics;
   private endgameClimaxVisible = false;
   private readonly endgamePressureGraphics: Phaser.GameObjects.Graphics;
+  private readonly endgamePressureScratch: MutableEndgamePressureAtmosphere = {
+    inkFrameAlpha: 0,
+    crimsonCornerAlpha: 0,
+    isFinalStretch: false,
+    bossBarUrgency: 0,
+  };
   private endgamePressureVisible = false;
-  private lastEndgamePressureKey = '';
+  private lastEndgameViewW = -1;
+  private lastEndgameViewH = -1;
+  private lastEndgameInkQ = -1;
+  private lastEndgameCrimsonQ = -1;
+  private lastEndgameFinalStretch = -1;
+  private lastEndgameUrgQ = -1;
   private lastBossBarUrgencyQ = -1;
   private bossBrushSweepTimer = 0;
   private bossBrushSweepDuration = 0.28;
@@ -1771,6 +1812,34 @@ export class ArenaRenderer {
   }
 
   /**
+   * Compute dynamic top-of-screen safe Y clearing the active Night Opening Banner (when overlapping
+   * horizontally) and active Boss Phase / Killing-Blow Banner, with zero allocations.
+   */
+  private getActiveTopBannerClearanceY(
+    screenX: number,
+    halfW: number,
+    viewW: number,
+    baseTopSafeY: number,
+    bossBarTop?: number,
+  ): number {
+    let topY = baseTopSafeY;
+    if (this.nightBannerContainer.visible) {
+      const bannerHalfW =
+        this.lastNightBannerPanelW > 0 ? this.lastNightBannerPanelW * 0.5 : 260;
+      if (Math.abs(screenX - viewW * 0.5) < bannerHalfW + halfW) {
+        topY = Math.max(topY, this.nightBannerContainer.y + 38);
+      }
+    }
+    if (
+      (this.bossPhaseBannerActiveNow || this.bossPhaseBannerVisible) &&
+      bossBarTop !== undefined
+    ) {
+      topY = Math.max(topY, bossBarTop + 114);
+    }
+    return topY;
+  }
+
+  /**
    * Clamp a world-space callout anchor inside both the arena interior and the active camera's
    * HUD-safe viewport band (clearing top wick/onboarding HUD and bottom hand dock) with zero allocation.
    */
@@ -1820,13 +1889,11 @@ export class ArenaRenderer {
           extTop !== null ? extTop + 60 : 178,
         );
       }
+      let bossBarTop: number | undefined;
       if (this.bossHudActive) {
-        const bossBarTop =
+        bossBarTop =
           extTop !== null ? extTop : this.wickBarHidden ? 104 : 134;
         topHudInset = Math.max(topHudInset, bossBarTop + 68);
-        if (this.bossPhaseBannerActiveNow || this.bossPhaseBannerVisible) {
-          topHudInset = Math.max(topHudInset, bossBarTop + 114);
-        }
       } else if (this.bossPhaseBannerActiveNow || this.bossPhaseBannerVisible) {
         const bannerBaseTop =
           extTop !== null ? extTop : this.wickBarHidden ? 104 : 134;
@@ -1840,15 +1907,14 @@ export class ArenaRenderer {
       if (screenX - safeHalfW < 268 || screenX + safeHalfW > cam.width - 320) {
         topHudInset = Math.max(topHudInset, 124);
       }
-      if (this.nightBannerContainer.visible) {
-        const bannerHalfW =
-          this.lastNightBannerPanelW > 0 ? this.lastNightBannerPanelW * 0.5 : 260;
-        if (Math.abs(screenX - cam.width * 0.5) < bannerHalfW + safeHalfW) {
-          // nightBannerContainer is panelH=56 centered on container.y (depth 36)
-          topHudInset = Math.max(topHudInset, this.nightBannerContainer.y + 38);
-        }
-      }
-      const bottomHudInset = 196;
+      topHudInset = this.getActiveTopBannerClearanceY(
+        screenX,
+        safeHalfW,
+        cam.width,
+        topHudInset,
+        bossBarTop,
+      );
+      const bottomHudInset = CAMERA_BOTTOM_MARGIN_PX;
       const camMinY = cam.scrollY + topHudInset;
       const camMaxY = Math.max(
         camMinY,
@@ -2641,7 +2707,12 @@ export class ArenaRenderer {
     this.endgameClimaxVisible = false;
     this.endgamePressureGraphics.clear().setVisible(false);
     this.endgamePressureVisible = false;
-    this.lastEndgamePressureKey = '';
+    this.lastEndgameViewW = -1;
+    this.lastEndgameViewH = -1;
+    this.lastEndgameInkQ = -1;
+    this.lastEndgameCrimsonQ = -1;
+    this.lastEndgameFinalStretch = -1;
+    this.lastEndgameUrgQ = -1;
     this.lastBossBarUrgencyQ = -1;
     this.bossBrushSweepTimer = 0;
     this.bossBrushSweepDuration = 0.28;
@@ -3667,34 +3738,62 @@ export class ArenaRenderer {
           }
           break;
 
-        case 'formation_detonated':
-          batchTrauma += 0.2;
+        case 'formation_detonated': {
+          const nodes = Number.isFinite(ev.nodeCount)
+            ? Math.max(1, Math.floor(ev.nodeCount))
+            : 3;
+          let formLabel: string;
+          let formJadeCount: number;
+          let formGoldCount: number;
+          let formScale: number;
+          let formIsCrit: boolean;
+          let formIsMajor: boolean;
+          if (nodes >= 3) {
+            batchTrauma += 0.2;
+            formLabel = '三才阵爆';
+            formJadeCount = 10;
+            formGoldCount = 6;
+            formScale = 1.08;
+            formIsCrit = true;
+            formIsMajor = true;
+          } else if (nodes === 2) {
+            batchTrauma += 0.13;
+            formLabel = '墨弦阵爆';
+            formJadeCount = 6;
+            formGoldCount = 4;
+            formScale = 1.0;
+            formIsCrit = true;
+            formIsMajor = true;
+          } else {
+            batchTrauma += 0.07;
+            formLabel = '孤桩回响';
+            formJadeCount = 4;
+            formGoldCount = 2;
+            formScale = 0.94;
+            formIsCrit = false;
+            formIsMajor = false;
+          }
           if (Number.isFinite(ev.x) && Number.isFinite(ev.y)) {
             if (this.graphicsQuality !== 'low') {
-              this.spawnInkBurst(ev.x, ev.y, 10, 0x2f8f76, 210, 0.7);
-              this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.lanternWarm, 175, 0.58);
+              this.spawnInkBurst(ev.x, ev.y, formJadeCount, 0x2f8f76, 210, 0.7);
+              this.spawnInkBurst(ev.x, ev.y, formGoldCount, PALETTE.lanternWarm, 175, 0.58);
             }
             const pos = this.clampCalloutToHudSafeViewport(ev.x, ev.y - 34, 88);
             this.spawnFloatingText(
               pos.x,
               pos.y,
-              '三才阵爆',
+              formLabel,
               '#1B5E53',
+              formIsCrit,
+              formScale,
               true,
-              1.08,
-              true,
-              {
-                enemyId: -1,
-                amount: 0,
-                isMajor: true,
-                baseAlpha: 1.0,
-                lifeSec: 1.05,
-                vy: -24,
-                strokeColor: '#F8F4EA',
-              },
+              formIsMajor
+                ? ArenaRenderer.FORMATION_CALLOUT_META_MAJOR
+                : ArenaRenderer.FORMATION_CALLOUT_META_MINOR,
             );
           }
           break;
+        }
 
         case 'night_cleared':
           batchTrauma += 0.14;
@@ -3778,6 +3877,24 @@ export class ArenaRenderer {
     }
   }
 
+  private static readonly FORMATION_CALLOUT_META_MAJOR = {
+    enemyId: -1,
+    amount: 0,
+    isMajor: true,
+    baseAlpha: 1.0,
+    lifeSec: 1.05,
+    vy: -24,
+    strokeColor: '#F8F4EA',
+  } as const;
+  private static readonly FORMATION_CALLOUT_META_MINOR = {
+    enemyId: -1,
+    amount: 0,
+    isMajor: false,
+    baseAlpha: 1.0,
+    lifeSec: 1.05,
+    vy: -24,
+    strokeColor: '#F8F4EA',
+  } as const;
   private static readonly STREAM_RIPPLE_ROWS: readonly number[] = [0.28, 0.52, 0.74];
   private static readonly BAMBOO_CULMS: ReadonlyArray<{
     readonly dx: number;
@@ -4143,6 +4260,13 @@ export class ArenaRenderer {
     this.formationBadgePending = false;
     this.formationBadgeRawX = 0;
     this.formationBadgeRawY = 0;
+    this.endgamePressureVisible = false;
+    this.lastEndgameViewW = -1;
+    this.lastEndgameViewH = -1;
+    this.lastEndgameInkQ = -1;
+    this.lastEndgameCrimsonQ = -1;
+    this.lastEndgameFinalStretch = -1;
+    this.lastEndgameUrgQ = -1;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -5631,27 +5755,34 @@ export class ArenaRenderer {
     const hideForDawn =
       this.bossVictoryClimaxKind === 'ink_sea_lord' &&
       this.bossVictoryClimaxTimer > 0;
-    const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
-    const atm = hideForDawn
-      ? {
-          inkFrameAlpha: 0,
-          crimsonCornerAlpha: 0,
-          isFinalStretch: false,
-          bossBarUrgency: 0,
-        }
-      : computeEndgamePressureAtmosphere(
-          snapshot.night,
-          activeBoss,
-          snapshot.phase,
-          this.renderTime,
-          this.isMotionReduced(),
-        );
+    const atm = this.endgamePressureScratch;
+    if (hideForDawn) {
+      atm.inkFrameAlpha = 0;
+      atm.crimsonCornerAlpha = 0;
+      atm.isFinalStretch = false;
+      atm.bossBarUrgency = 0;
+    } else {
+      const activeBoss = snapshot.phase === 'combat' ? snapshot.boss : null;
+      computeEndgamePressureAtmosphereInto(
+        snapshot.night,
+        activeBoss,
+        snapshot.phase,
+        this.renderTime,
+        this.isMotionReduced(),
+        atm,
+      );
+    }
 
     if (atm.inkFrameAlpha <= 0.004 && atm.crimsonCornerAlpha <= 0.004) {
       if (this.endgamePressureVisible) {
         g.clear().setVisible(false);
         this.endgamePressureVisible = false;
-        this.lastEndgamePressureKey = '';
+        this.lastEndgameViewW = -1;
+        this.lastEndgameViewH = -1;
+        this.lastEndgameInkQ = -1;
+        this.lastEndgameCrimsonQ = -1;
+        this.lastEndgameFinalStretch = -1;
+        this.lastEndgameUrgQ = -1;
       }
       return;
     }
@@ -5660,12 +5791,25 @@ export class ArenaRenderer {
     const viewH = this.scene.scale.height || 720;
     const inkQ = Math.round(atm.inkFrameAlpha * 200);
     const crimsonQ = Math.round(atm.crimsonCornerAlpha * 200);
+    const finalStretchFlag = atm.isFinalStretch ? 1 : 0;
     const urgQ = atm.isFinalStretch ? Math.round(atm.bossBarUrgency * 12) : 0;
-    const nextKey = `${viewW}x${viewH}:${inkQ}:${crimsonQ}:${atm.isFinalStretch ? 1 : 0}:${urgQ}`;
-    if (this.endgamePressureVisible && nextKey === this.lastEndgamePressureKey) {
+    if (
+      this.endgamePressureVisible &&
+      viewW === this.lastEndgameViewW &&
+      viewH === this.lastEndgameViewH &&
+      inkQ === this.lastEndgameInkQ &&
+      crimsonQ === this.lastEndgameCrimsonQ &&
+      finalStretchFlag === this.lastEndgameFinalStretch &&
+      urgQ === this.lastEndgameUrgQ
+    ) {
       return;
     }
-    this.lastEndgamePressureKey = nextKey;
+    this.lastEndgameViewW = viewW;
+    this.lastEndgameViewH = viewH;
+    this.lastEndgameInkQ = inkQ;
+    this.lastEndgameCrimsonQ = crimsonQ;
+    this.lastEndgameFinalStretch = finalStretchFlag;
+    this.lastEndgameUrgQ = urgQ;
 
     g.clear();
     if (!this.endgamePressureVisible) {
@@ -12619,9 +12763,25 @@ export class ArenaRenderer {
     const centerTopSafeY = this.onboardingSlipVisible
       ? Math.max(this.wickBarHidden ? 68 : 174, hudBottomScreenY + (this.wickBarHidden ? 52 : 64))
       : Math.max(this.wickBarHidden ? 24 : 124, hudBottomScreenY + 14);
-    const topSafeScreenY = nearCornerHud
+    const baseTopSafeScreenY = nearCornerHud
       ? Math.max(centerTopSafeY, 124)
       : centerTopSafeY;
+    const bossBarTop = this.bossHudActive
+      ? this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104
+      : undefined;
+    const topSafeScreenY = hasCamViewport
+      ? this.getActiveTopBannerClearanceY(
+          labelScreenX,
+          labelHalfScreenW,
+          cam.width,
+          baseTopSafeScreenY,
+          bossBarTop,
+        )
+      : baseTopSafeScreenY;
     const labelHeightWorld = Math.max(24 * invZoom, measuredH);
     const topSafeWorldY = hasCamViewport
       ? viewTop + topSafeScreenY * invZoom
@@ -12639,7 +12799,10 @@ export class ArenaRenderer {
     }
 
     if (hasCamViewport) {
-      const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
+      const bottomSafeScreenY = Math.max(
+        topSafeScreenY + 26,
+        cam.height - CAMERA_BOTTOM_MARGIN_PX,
+      );
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
@@ -12918,9 +13081,25 @@ export class ArenaRenderer {
           hudBottomScreenY + (this.wickBarHidden ? 52 : 64),
         )
       : Math.max(this.wickBarHidden ? 24 : 124, hudBottomScreenY + 14);
-    const topSafeScreenY = nearCornerHud
+    const baseTopSafeScreenY = nearCornerHud
       ? Math.max(centerTopSafeY, 124)
       : centerTopSafeY;
+    const bossBarTop = this.bossHudActive
+      ? this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104
+      : undefined;
+    const topSafeScreenY = hasCamViewport
+      ? this.getActiveTopBannerClearanceY(
+          labelScreenX,
+          labelHalfScreenW,
+          cam.width,
+          baseTopSafeScreenY,
+          bossBarTop,
+        )
+      : baseTopSafeScreenY;
     const labelHeightWorld = Math.max(24 * invZoom, measuredH);
     const topSafeWorldY = hasCamViewport
       ? viewTop + topSafeScreenY * invZoom
@@ -12930,7 +13109,10 @@ export class ArenaRenderer {
 
     let labelY = placeBelow ? y + radius + 12 : candidateAboveY;
     if (hasCamViewport) {
-      const bottomSafeScreenY = Math.max(topSafeScreenY + 26, cam.height - 178);
+      const bottomSafeScreenY = Math.max(
+        topSafeScreenY + 26,
+        cam.height - CAMERA_BOTTOM_MARGIN_PX,
+      );
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
@@ -13169,9 +13351,16 @@ export class ArenaRenderer {
     const centerTopSafeY = this.onboardingSlipVisible
       ? Math.max(this.wickBarHidden ? 68 : 176, hudTopSafeY + 34)
       : hudTopSafeY;
-    const bottomSafeY = Math.max(centerTopSafeY + 60, viewH - 186);
+    const bottomSafeY = Math.max(centerTopSafeY + 60, viewH - CAMERA_BOTTOM_MARGIN_PX);
     const leftSafeX = 82;
     const rightSafeX = Math.max(leftSafeX + 80, viewW - 82);
+    const bossBarTop = this.bossHudActive
+      ? this.externalBossHudTopY !== null
+        ? this.externalBossHudTopY
+        : snapshot.wicks.length > 0
+          ? 134
+          : 104
+      : undefined;
 
     // 1. Compute candidate Breaker & Clearer screen-space slots before drawing/positioning (zero alloc)
     for (let i = 0; i < dual.active.length; i++) {
@@ -13240,9 +13429,16 @@ export class ArenaRenderer {
       if (isOffscreen) {
         const clampedX = clamp(sx, leftSafeX, rightSafeX);
         const nearCornerHud = clampedX < 280 || clampedX > viewW - 340;
-        const slotTopSafeY = nearCornerHud
+        const baseSlotTopSafeY = nearCornerHud
           ? Math.max(centerTopSafeY, 124)
           : centerTopSafeY;
+        const slotTopSafeY = this.getActiveTopBannerClearanceY(
+          clampedX,
+          20,
+          viewW,
+          baseSlotTopSafeY,
+          bossBarTop,
+        );
         const slotBottomSafeY = Math.max(slotTopSafeY + 60, bottomSafeY);
         const cx = halfW;
         const cy = (slotTopSafeY + slotBottomSafeY) * 0.5;
@@ -13260,7 +13456,7 @@ export class ArenaRenderer {
           minXOff <= maxXOff
             ? clamp(clampedX - cos * 18, minXOff, maxXOff)
             : halfW;
-        const labelTopSafeY =
+        const baseLabelTopSafeY =
           nearCornerHud ||
           textOffsetX < 280 ||
           textOffsetX > viewW - 340 ||
@@ -13268,10 +13464,18 @@ export class ArenaRenderer {
           textOffsetX + slotW * 0.5 > viewW - 320
             ? Math.max(slotTopSafeY, 124)
             : slotTopSafeY;
+        const labelTopSafeY = this.getActiveTopBannerClearanceY(
+          textOffsetX,
+          slotW * 0.5,
+          viewW,
+          baseLabelTopSafeY,
+          bossBarTop,
+        );
+        const resolvedBottomSafeY = Math.max(labelTopSafeY + 60, slotBottomSafeY);
         const textOffsetY = clamp(
           clampedY - sin * 14,
           labelTopSafeY + 18,
-          slotBottomSafeY - 12,
+          resolvedBottomSafeY - 12,
         );
 
         slot.active = true;
@@ -13285,7 +13489,7 @@ export class ArenaRenderer {
         slot.alpha = visAlpha;
         slot.offscreen = true;
         slot.topSafeY = labelTopSafeY;
-        slot.bottomSafeY = slotBottomSafeY;
+        slot.bottomSafeY = resolvedBottomSafeY;
         slot.arrowX = clampedX;
         slot.arrowY = clampedY;
         slot.arrowAng = ang;
@@ -13301,9 +13505,16 @@ export class ArenaRenderer {
           lx > viewW - 340 ||
           lx - slotW * 0.5 < 276 ||
           lx + slotW * 0.5 > viewW - 320;
-        const slotTopSafeY = nearCornerHud
+        const baseSlotTopSafeY = nearCornerHud
           ? Math.max(centerTopSafeY, 124)
           : centerTopSafeY;
+        const slotTopSafeY = this.getActiveTopBannerClearanceY(
+          lx,
+          slotW * 0.5,
+          viewW,
+          baseSlotTopSafeY,
+          bossBarTop,
+        );
         const slotBottomSafeY = Math.max(slotTopSafeY + 60, bottomSafeY);
         const placeBelow = sy - screenR - 24 < slotTopSafeY;
         const ly = placeBelow
@@ -18256,22 +18467,14 @@ export class ArenaRenderer {
         : hasWicks
           ? 134
           : 104;
-    const labelHeightWorld = 22 * invZoom;
-    const topSafeScreenY = bossBarTop + 54; // clears 44px Boss bar + 3px shadow + 7px margin
-    const topSafeWorldY = hasCamViewport ? viewTop + topSafeScreenY * invZoom : topSafeScreenY;
-    const placeBelow = bossEntity.y - bossEntity.radius - 28 - labelHeightWorld < topSafeWorldY;
-
+    const measuredW =
+      typeof this.bossExposeLabel.width === 'number' &&
+      Number.isFinite(this.bossExposeLabel.width) &&
+      this.bossExposeLabel.width > 0
+        ? this.bossExposeLabel.width
+        : 0;
     let labelX = bossEntity.x;
-    let labelY = placeBelow
-      ? bossEntity.y + bossEntity.radius + 32
-      : bossEntity.y - bossEntity.radius - 28;
     if (hasCamViewport) {
-      const measuredW =
-        typeof this.bossExposeLabel.width === 'number' &&
-        Number.isFinite(this.bossExposeLabel.width) &&
-        this.bossExposeLabel.width > 0
-          ? this.bossExposeLabel.width
-          : 0;
       const halfPadWorld = Math.max(124 * invZoom, measuredW * 0.5 + 14 * invZoom);
       const viewW = cam.width * invZoom;
       const minX = viewLeft + halfPadWorld;
@@ -18281,7 +18484,35 @@ export class ArenaRenderer {
       } else {
         labelX = viewLeft + viewW * 0.5;
       }
-      const bottomSafeScreenY = Math.max(topSafeScreenY + 28, cam.height - 190); // clears 185px hand dock
+    }
+
+    const labelHeightWorld = 22 * invZoom;
+    const baseTopSafeScreenY = bossBarTop + 54; // clears 44px Boss bar + 3px shadow + 7px margin
+    const labelHalfScreenW = Math.max(
+      40,
+      (measuredW > 0 ? measuredW * 0.5 : 110) * zoom,
+    );
+    const labelScreenX = hasCamViewport ? (labelX - viewLeft) * zoom : labelX;
+    const topSafeScreenY = hasCamViewport
+      ? this.getActiveTopBannerClearanceY(
+          labelScreenX,
+          labelHalfScreenW,
+          cam.width,
+          baseTopSafeScreenY,
+          bossBarTop,
+        )
+      : baseTopSafeScreenY;
+    const topSafeWorldY = hasCamViewport ? viewTop + topSafeScreenY * invZoom : topSafeScreenY;
+    const placeBelow = bossEntity.y - bossEntity.radius - 28 - labelHeightWorld < topSafeWorldY;
+
+    let labelY = placeBelow
+      ? bossEntity.y + bossEntity.radius + 32
+      : bossEntity.y - bossEntity.radius - 28;
+    if (hasCamViewport) {
+      const bottomSafeScreenY = Math.max(
+        topSafeScreenY + 28,
+        cam.height - CAMERA_BOTTOM_MARGIN_PX,
+      ); // clears expanded 216px hand dock
       const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       if (placeBelow) {
         const maxBelowY = Math.max(topSafeWorldY, bottomSafeWorldY - labelHeightWorld);
@@ -18359,8 +18590,6 @@ export class ArenaRenderer {
           : hasWicks
             ? 134
             : 104;
-      const topSafeWorldY = viewTop + (bossBarTop + 60) * invZoom;
-      const bottomSafeWorldY = viewTop + Math.max(bossBarTop + 88, cam.height - 196) * invZoom;
       const measuredW =
         typeof this.bossSealZoneLabel.width === 'number' &&
         Number.isFinite(this.bossSealZoneLabel.width) &&
@@ -18375,6 +18604,24 @@ export class ArenaRenderer {
       } else {
         labelX = (viewLeft + viewRight) * 0.5;
       }
+      const labelHalfScreenW = Math.max(
+        40,
+        (measuredW > 0 ? measuredW * 0.5 : 78) * zoom,
+      );
+      const labelScreenX = (labelX - viewLeft) * zoom;
+      const topSafeScreenY = this.getActiveTopBannerClearanceY(
+        labelScreenX,
+        labelHalfScreenW,
+        cam.width,
+        bossBarTop + 60,
+        bossBarTop,
+      );
+      const bottomSafeScreenY = Math.max(
+        topSafeScreenY + 28,
+        cam.height - CAMERA_BOTTOM_MARGIN_PX,
+      );
+      const topSafeWorldY = viewTop + topSafeScreenY * invZoom;
+      const bottomSafeWorldY = viewTop + bottomSafeScreenY * invZoom;
       labelY = clamp(labelY, topSafeWorldY, Math.max(topSafeWorldY, bottomSafeWorldY));
     }
 

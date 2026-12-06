@@ -8267,7 +8267,7 @@ export class SynthAudio {
    * Ultra-short crisp Xuan-paper card snap rising gently across D-pentatonic steps (1..5),
    * with a delicate fifth shimmer when locking in a made hand or elemental fusion.
    */
-  playCardSelect(selectedCount: number, madeHandOrFusion = false): void {
+  playCardSelect(selectedCount: number, madeHandOrFusion = false, isDeselect = false): void {
     const ctx = this.getReadyContext();
     if (!ctx || !this.masterGain) return;
 
@@ -8281,21 +8281,22 @@ export class SynthAudio {
       return;
     }
     const safeCount = Number.isFinite(selectedCount) ? Math.floor(selectedCount) : 0;
-    const hasShimmer = madeHandOrFusion && safeCount >= 2;
+    const deselect = isDeselect || safeCount <= 0;
+    const hasShimmer = !deselect && madeHandOrFusion && safeCount >= 2;
     if (!this.reserveVoice(now, hasShimmer ? 0.12 : 0.08, true)) return;
     this.lastCardSelectAt = now;
 
-    const isDeselect = safeCount <= 0;
-    const freq = isDeselect
-      ? 493.88
-      : CARD_SELECT_STEPS_HZ[Math.max(0, Math.min(4, safeCount - 1))];
-    const peak = isDeselect ? 0.038 : 0.05;
+    const freq =
+      safeCount <= 0
+        ? 493.88
+        : CARD_SELECT_STEPS_HZ[Math.max(0, Math.min(4, safeCount - 1))];
+    const peak = deselect ? 0.038 : 0.05;
 
     const snap = ctx.createOscillator();
-    snap.type = isDeselect ? 'sine' : 'triangle';
+    snap.type = deselect ? 'sine' : 'triangle';
     snap.frequency.setValueAtTime(freq, now);
     snap.frequency.exponentialRampToValueAtTime(
-      isDeselect ? freq * 0.92 : freq * 1.06,
+      deselect ? freq * 0.92 : freq * 1.06,
       now + 0.05,
     );
 

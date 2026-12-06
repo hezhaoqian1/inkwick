@@ -1523,6 +1523,7 @@ export class ArenaScene extends Phaser.Scene {
   private codexModalUI: CodexModalUI | null = null;
   private handDockEl: HTMLElement | null = null;
   private wickZoneEl: HTMLElement | null = null;
+  private shopBackdropEl: HTMLElement | null = null;
   private cachedCanvasRect: DOMRect | null = null;
   private cachedDockRect: DOMRect | null = null;
   private cachedWickRect: DOMRect | null = null;
@@ -1972,6 +1973,7 @@ export class ArenaScene extends Phaser.Scene {
     this.resetViewportRectCache();
     this.phaseLockoutTimer = 0;
     this.shopOpenDelayTimer = 0;
+    this.shopBackdropEl = null;
     this.lastObservedPhase = 'combat';
     this.replayPlayer = null;
     this.expectedReplayHash = null;
@@ -2833,9 +2835,14 @@ export class ArenaScene extends Phaser.Scene {
 
   private resolveShopBackdropEl(): HTMLElement | null {
     if (this.shopUI === null || !this.uiRoot) {
+      this.shopBackdropEl = null;
       return null;
     }
-    return this.uiRoot.querySelector<HTMLElement>('.iw-shop-backdrop');
+    if (this.shopBackdropEl && this.shopBackdropEl.isConnected) {
+      return this.shopBackdropEl;
+    }
+    this.shopBackdropEl = this.uiRoot.querySelector<HTMLElement>('.iw-shop-backdrop');
+    return this.shopBackdropEl;
   }
 
   private syncCombatLayerVisibility(shouldHide: boolean): void {
@@ -3341,7 +3348,7 @@ export class ArenaScene extends Phaser.Scene {
               preview && (preview.handType !== 'high_card' || preview.isFusion),
             );
             this.audio?.unlock();
-            this.audio?.playCardSelect(nextCount, madeHandOrFusion);
+            this.audio?.playCardSelect(nextCount, madeHandOrFusion, nextCount < prevCount);
           }
         },
       },
@@ -4405,6 +4412,7 @@ export class ArenaScene extends Phaser.Scene {
     ui.mount(this.uiRoot);
     ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
     this.shopUI = ui;
+    this.shopBackdropEl = null;
     this.syncModalKeyboardCapture();
     this.syncCombatLayerVisibility(true);
     this.syncOnboarding(this.sim.getSnapshot(), 0);
@@ -4421,6 +4429,7 @@ export class ArenaScene extends Phaser.Scene {
       this.shopUI.destroy();
       this.shopUI = null;
     }
+    this.shopBackdropEl = null;
     this.activeFirstShopGuide = false;
     this.onboardingN2ShopWicksReordered = false;
     this.shopState = null;
@@ -5091,7 +5100,7 @@ export class ArenaScene extends Phaser.Scene {
         preview &&
           (preview.handType !== 'high_card' || preview.fusionType !== null),
       );
-      this.audio?.playCardSelect(nextIndices.length, madeHandOrFusion);
+      this.audio?.playCardSelect(nextIndices.length, madeHandOrFusion, existing >= 0);
     }
   }
 
@@ -6268,6 +6277,7 @@ export class ArenaScene extends Phaser.Scene {
     this.combatOverlay = null;
     this.handDockEl = null;
     this.wickZoneEl = null;
+    this.shopBackdropEl = null;
     if (this.uiRoot) {
       this.uiRoot.classList.remove('iw-ui-scaled');
       this.uiRoot.style.left = '';
