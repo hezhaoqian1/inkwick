@@ -83,6 +83,15 @@ const PENTATONIC_HZ: readonly number[] = [
   1760.0, // A6
 ] as const;
 
+/** Rising D-major pentatonic steps (D5..B5) for tactile Xuan-paper card selection clicks (1..5 cards). */
+const CARD_SELECT_STEPS_HZ: readonly number[] = [
+  587.33, // 1: D5
+  659.25, // 2: E5
+  739.99, // 3: F#5
+  880.0, // 4: A5
+  987.77, // 5: B5
+] as const;
+
 interface AudioWindow {
   AudioContext?: typeof AudioContext;
   webkitAudioContext?: typeof AudioContext;
@@ -227,6 +236,14 @@ export class SynthAudio {
   private lastReflectChargeWarnAt = -10;
   private lastReflectCounterShotAt = -10;
   private lastPlayerDefeatAt = -10;
+  private lastShopBuyAt = -10;
+  private lastWeaponSynthAt = -10;
+  private lastShopRerollAt = -10;
+  private lastShopCraftAt = -10;
+  private lastShopSellAt = -10;
+  private lastShopUiClickAt = -10;
+  private lastCardSelectAt = -10;
+  private lastNightStartAt = -10;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1734,6 +1751,14 @@ export class SynthAudio {
     this.lastReflectChargeWarnAt = -10;
     this.lastReflectCounterShotAt = -10;
     this.lastPlayerDefeatAt = -10;
+    this.lastShopBuyAt = -10;
+    this.lastWeaponSynthAt = -10;
+    this.lastShopRerollAt = -10;
+    this.lastShopCraftAt = -10;
+    this.lastShopSellAt = -10;
+    this.lastShopUiClickAt = -10;
+    this.lastCardSelectAt = -10;
+    this.lastNightStartAt = -10;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -7732,6 +7757,695 @@ export class SynthAudio {
     fifth.stop(now + 0.4);
   }
 
+  /**
+   * Night Market purchase cue: crisp wooden counter tap + brass-coin clink or warm fifth shimmer.
+   */
+  playShopBuy(
+    kind: 'weapon' | 'item' | 'wick' | 'pack' | 'manual' | 'card' = 'item',
+  ): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShopBuyAt >= 0 &&
+      now >= this.lastShopBuyAt &&
+      now - this.lastShopBuyAt < 0.07
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.17, true)) return;
+    this.lastShopBuyAt = now;
+
+    // 1. Wooden counter tap (D5 -> F#5)
+    const tap = ctx.createOscillator();
+    tap.type = 'triangle';
+    tap.frequency.setValueAtTime(587.33, now);
+    tap.frequency.exponentialRampToValueAtTime(739.99, now + 0.08);
+
+    const tGain = ctx.createGain();
+    tGain.gain.setValueAtTime(0.0001, now);
+    tGain.gain.linearRampToValueAtTime(0.065, now + 0.006);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+
+    tap.connect(tGain);
+    tGain.connect(this.masterGain);
+    tap.start(now);
+    tap.stop(now + 0.11);
+
+    // 2. Brass-coin clink (weapon/item/card) or warm fifth shimmer (wick/manual/pack)
+    const coinStart = now + 0.01;
+    const isWarmShimmer = kind === 'wick' || kind === 'manual' || kind === 'pack';
+    const coin = ctx.createOscillator();
+    coin.type = 'sine';
+    if (isWarmShimmer) {
+      coin.frequency.setValueAtTime(880.0, coinStart);
+      coin.frequency.exponentialRampToValueAtTime(1318.5, coinStart + 0.11);
+    } else {
+      coin.frequency.setValueAtTime(1174.66, coinStart);
+    }
+
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.0001, coinStart);
+    cGain.gain.linearRampToValueAtTime(0.045, coinStart + 0.008);
+    cGain.gain.exponentialRampToValueAtTime(0.0001, coinStart + 0.14);
+
+    coin.connect(cGain);
+    cGain.connect(this.masterGain);
+    coin.start(coinStart);
+    coin.stop(coinStart + 0.15);
+  }
+
+  /**
+   * Resonant bronze-forge anvil chime + rising pentatonic overtone scaled for T2 / T3 / T4 weapon synthesis.
+   */
+  playWeaponSynthesize(tier: WeaponTier): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastWeaponSynthAt >= 0 &&
+      now >= this.lastWeaponSynthAt &&
+      now - this.lastWeaponSynthAt < 0.12
+    ) {
+      return;
+    }
+    const t: 2 | 3 | 4 = tier === 4 ? 4 : tier === 3 ? 3 : 2;
+    const voiceDur = t === 4 ? 0.36 : 0.34;
+    if (!this.reserveVoice(now, voiceDur, true)) return;
+    this.lastWeaponSynthAt = now;
+
+    const baseHz = t === 4 ? 739.99 : t === 3 ? 659.25 : 587.33;
+    const shimmerHz = t === 4 ? 1760.0 : t === 3 ? 1479.98 : 1174.66;
+
+    // 1. Fundamental bronze-forge anvil sweep rising a perfect fifth
+    const anvil = ctx.createOscillator();
+    anvil.type = 'triangle';
+    anvil.frequency.setValueAtTime(baseHz, now);
+    anvil.frequency.exponentialRampToValueAtTime(baseHz * 1.5, now + 0.16);
+
+    const aGain = ctx.createGain();
+    aGain.gain.setValueAtTime(0.0001, now);
+    aGain.gain.linearRampToValueAtTime(0.09, now + 0.008);
+    aGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    anvil.connect(aGain);
+    aGain.connect(this.masterGain);
+    anvil.start(now);
+    anvil.stop(now + 0.25);
+
+    // 2. Shimmering upper pentatonic harmonic
+    const shimmerStart = now + 0.02;
+    const shimmer = ctx.createOscillator();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(shimmerHz, shimmerStart);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, shimmerStart);
+    sGain.gain.linearRampToValueAtTime(0.055, shimmerStart + 0.012);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, shimmerStart + 0.3);
+
+    shimmer.connect(sGain);
+    sGain.connect(this.masterGain);
+    shimmer.start(shimmerStart);
+    shimmer.stop(shimmerStart + 0.31);
+
+    // 3. T4 crystalline upper-octave sparkle
+    if (t === 4) {
+      const sparkleStart = now + 0.055;
+      const sparkle = ctx.createOscillator();
+      sparkle.type = 'sine';
+      sparkle.frequency.setValueAtTime(2349.32, sparkleStart);
+
+      const spGain = ctx.createGain();
+      spGain.gain.setValueAtTime(0.0001, sparkleStart);
+      spGain.gain.linearRampToValueAtTime(0.03, sparkleStart + 0.012);
+      spGain.gain.exponentialRampToValueAtTime(0.0001, sparkleStart + 0.28);
+
+      sparkle.connect(spGain);
+      spGain.connect(this.masterGain);
+      sparkle.start(sparkleStart);
+      sparkle.stop(sparkleStart + 0.29);
+    }
+  }
+
+  /**
+   * Brisk bamboo-slip / parchment shuffle double-tick on Night Market reroll.
+   */
+  playShopReroll(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShopRerollAt >= 0 &&
+      now >= this.lastShopRerollAt &&
+      now - this.lastShopRerollAt < 0.12
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.14, true)) return;
+    this.lastShopRerollAt = now;
+
+    // Tick 1 (A4 -> D5)
+    const tick1 = ctx.createOscillator();
+    tick1.type = 'triangle';
+    tick1.frequency.setValueAtTime(440.0, now);
+    tick1.frequency.exponentialRampToValueAtTime(587.33, now + 0.06);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.055, now + 0.006);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+    tick1.connect(g1);
+    g1.connect(this.masterGain);
+    tick1.start(now);
+    tick1.stop(now + 0.085);
+
+    // Tick 2 staggered 45ms later (C5 -> E5)
+    const t2 = now + 0.045;
+    const tick2 = ctx.createOscillator();
+    tick2.type = 'triangle';
+    tick2.frequency.setValueAtTime(523.25, t2);
+    tick2.frequency.exponentialRampToValueAtTime(659.25, t2 + 0.06);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, t2);
+    g2.gain.linearRampToValueAtTime(0.055, t2 + 0.006);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.075);
+
+    tick2.connect(g2);
+    g2.connect(this.masterGain);
+    tick2.start(t2);
+    tick2.stop(t2 + 0.085);
+  }
+
+  /**
+   * Tactile Night Market deck-crafting & scroll-study micro-tones tailored by craft action kind.
+   */
+  playShopCraft(
+    kind:
+      | 'incinerate'
+      | 'seal'
+      | 'dye'
+      | 'tune'
+      | 'duplicate'
+      | 'pack_pick'
+      | 'manual_learn',
+  ): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShopCraftAt >= 0 &&
+      now >= this.lastShopCraftAt &&
+      now - this.lastShopCraftAt < 0.09
+    ) {
+      return;
+    }
+    const voiceDur =
+      kind === 'manual_learn'
+        ? 0.27
+        : kind === 'duplicate'
+          ? 0.24
+          : kind === 'incinerate' || kind === 'seal'
+            ? 0.18
+            : kind === 'tune'
+              ? 0.12
+              : 0.16;
+    if (!this.reserveVoice(now, voiceDur, true)) return;
+    this.lastShopCraftAt = now;
+
+    switch (kind) {
+      case 'incinerate': {
+        // Warm falling ash ember sweep (392Hz -> 196Hz)
+        const ember = ctx.createOscillator();
+        ember.type = 'triangle';
+        ember.frequency.setValueAtTime(392.0, now);
+        ember.frequency.exponentialRampToValueAtTime(196.0, now + 0.14);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.072, now + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+        ember.connect(g);
+        g.connect(this.masterGain);
+        ember.start(now);
+        ember.stop(now + 0.17);
+        break;
+      }
+      case 'seal': {
+        // Crisp wax-stamp thud + seal ring
+        const thud = ctx.createOscillator();
+        thud.type = 'triangle';
+        thud.frequency.setValueAtTime(293.66, now);
+        thud.frequency.exponentialRampToValueAtTime(220.0, now + 0.075);
+
+        const tGain = ctx.createGain();
+        tGain.gain.setValueAtTime(0.0001, now);
+        tGain.gain.linearRampToValueAtTime(0.075, now + 0.006);
+        tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+
+        thud.connect(tGain);
+        tGain.connect(this.masterGain);
+        thud.start(now);
+        thud.stop(now + 0.11);
+
+        const ringStart = now + 0.012;
+        const ring = ctx.createOscillator();
+        ring.type = 'sine';
+        ring.frequency.setValueAtTime(880.0, ringStart);
+
+        const rGain = ctx.createGain();
+        rGain.gain.setValueAtTime(0.0001, ringStart);
+        rGain.gain.linearRampToValueAtTime(0.042, ringStart + 0.008);
+        rGain.gain.exponentialRampToValueAtTime(0.0001, ringStart + 0.15);
+
+        ring.connect(rGain);
+        rGain.connect(this.masterGain);
+        ring.start(ringStart);
+        ring.stop(ringStart + 0.16);
+        break;
+      }
+      case 'dye': {
+        // Smooth wet brush dip (B4 -> E5)
+        const dip = ctx.createOscillator();
+        dip.type = 'sine';
+        dip.frequency.setValueAtTime(493.88, now);
+        dip.frequency.exponentialRampToValueAtTime(659.25, now + 0.11);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.068, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+        dip.connect(g);
+        g.connect(this.masterGain);
+        dip.start(now);
+        dip.stop(now + 0.15);
+        break;
+      }
+      case 'tune': {
+        // Crisp abacus-bead tick (F#5 -> A5)
+        const bead = ctx.createOscillator();
+        bead.type = 'triangle';
+        bead.frequency.setValueAtTime(739.99, now);
+        bead.frequency.exponentialRampToValueAtTime(880.0, now + 0.075);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.065, now + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+
+        bead.connect(g);
+        g.connect(this.masterGain);
+        bead.start(now);
+        bead.stop(now + 0.11);
+        break;
+      }
+      case 'duplicate': {
+        // Twin-stamp echo (D5 -> A5)
+        const stamp1 = ctx.createOscillator();
+        stamp1.type = 'triangle';
+        stamp1.frequency.setValueAtTime(587.33, now);
+
+        const g1 = ctx.createGain();
+        g1.gain.setValueAtTime(0.0001, now);
+        g1.gain.linearRampToValueAtTime(0.065, now + 0.006);
+        g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+        stamp1.connect(g1);
+        g1.connect(this.masterGain);
+        stamp1.start(now);
+        stamp1.stop(now + 0.14);
+
+        const echoStart = now + 0.055;
+        const stamp2 = ctx.createOscillator();
+        stamp2.type = 'sine';
+        stamp2.frequency.setValueAtTime(880.0, echoStart);
+
+        const g2 = ctx.createGain();
+        g2.gain.setValueAtTime(0.0001, echoStart);
+        g2.gain.linearRampToValueAtTime(0.055, echoStart + 0.008);
+        g2.gain.exponentialRampToValueAtTime(0.0001, echoStart + 0.16);
+
+        stamp2.connect(g2);
+        g2.connect(this.masterGain);
+        stamp2.start(echoStart);
+        stamp2.stop(echoStart + 0.17);
+        break;
+      }
+      case 'pack_pick': {
+        // Silk card draw chime (E5 -> B5)
+        const pick = ctx.createOscillator();
+        pick.type = 'sine';
+        pick.frequency.setValueAtTime(659.25, now);
+        pick.frequency.exponentialRampToValueAtTime(987.77, now + 0.11);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.065, now + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+        pick.connect(g);
+        g.connect(this.masterGain);
+        pick.start(now);
+        pick.stop(now + 0.15);
+        break;
+      }
+      case 'manual_learn':
+      default: {
+        // Warm scroll bell (D5 + D6 octave resonance)
+        const bell = ctx.createOscillator();
+        bell.type = 'sine';
+        bell.frequency.setValueAtTime(587.33, now);
+
+        const bGain = ctx.createGain();
+        bGain.gain.setValueAtTime(0.0001, now);
+        bGain.gain.linearRampToValueAtTime(0.072, now + 0.01);
+        bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+        bell.connect(bGain);
+        bGain.connect(this.masterGain);
+        bell.start(now);
+        bell.stop(now + 0.25);
+
+        const octStart = now + 0.018;
+        const oct = ctx.createOscillator();
+        oct.type = 'sine';
+        oct.frequency.setValueAtTime(1174.66, octStart);
+
+        const oGain = ctx.createGain();
+        oGain.gain.setValueAtTime(0.0001, octStart);
+        oGain.gain.linearRampToValueAtTime(0.042, octStart + 0.01);
+        oGain.gain.exponentialRampToValueAtTime(0.0001, octStart + 0.23);
+
+        oct.connect(oGain);
+        oGain.connect(this.masterGain);
+        oct.start(octStart);
+        oct.stop(octStart + 0.24);
+        break;
+      }
+    }
+  }
+
+  /**
+   * Crisp coin-refund double clink when selling a weapon or wick in the Night Market.
+   */
+  playShopSell(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShopSellAt >= 0 &&
+      now >= this.lastShopSellAt &&
+      now - this.lastShopSellAt < 0.07
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.16, true)) return;
+    this.lastShopSellAt = now;
+
+    // Clink 1 (B5)
+    const c1 = ctx.createOscillator();
+    c1.type = 'sine';
+    c1.frequency.setValueAtTime(987.77, now);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(0.0001, now);
+    g1.gain.linearRampToValueAtTime(0.05, now + 0.006);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+
+    c1.connect(g1);
+    g1.connect(this.masterGain);
+    c1.start(now);
+    c1.stop(now + 0.11);
+
+    // Clink 2 staggered 40ms later (D6)
+    const t2 = now + 0.04;
+    const c2 = ctx.createOscillator();
+    c2.type = 'sine';
+    c2.frequency.setValueAtTime(1174.66, t2);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, t2);
+    g2.gain.linearRampToValueAtTime(0.05, t2 + 0.006);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.1);
+
+    c2.connect(g2);
+    g2.connect(this.masterGain);
+    c2.start(t2);
+    c2.stop(t2 + 0.11);
+  }
+
+  /**
+   * Restrained tactile micro-click for Night Market UI controls (lock latch, wick reorder clack, parchment skip).
+   */
+  playShopUiClick(kind: 'lock' | 'reorder' | 'skip'): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastShopUiClickAt >= 0 &&
+      now >= this.lastShopUiClickAt &&
+      now - this.lastShopUiClickAt < 0.05
+    ) {
+      return;
+    }
+    const decaySec = kind === 'lock' ? 0.06 : kind === 'reorder' ? 0.07 : 0.08;
+    if (!this.reserveVoice(now, decaySec + 0.02, true)) return;
+    this.lastShopUiClickAt = now;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+
+    if (kind === 'lock') {
+      // Crisp brass latch (A5 -> C6)
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(880.0, now);
+      osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.048);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.052, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    } else if (kind === 'reorder') {
+      // Wooden wick-tile clack (A4 -> D5)
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(440.0, now);
+      osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.055);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.052, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+    } else {
+      // Soft parchment fold (G4 -> E4)
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(392.0, now);
+      osc.frequency.exponentialRampToValueAtTime(329.63, now + 0.065);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.048, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+    }
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + decaySec + 0.01);
+  }
+
+  /**
+   * Ultra-short crisp Xuan-paper card snap rising gently across D-pentatonic steps (1..5),
+   * with a delicate fifth shimmer when locking in a made hand or elemental fusion.
+   */
+  playCardSelect(selectedCount: number, madeHandOrFusion = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastCardSelectAt >= 0 &&
+      now >= this.lastCardSelectAt &&
+      now - this.lastCardSelectAt < 0.035
+    ) {
+      return;
+    }
+    const safeCount = Number.isFinite(selectedCount) ? Math.floor(selectedCount) : 0;
+    const hasShimmer = madeHandOrFusion && safeCount >= 2;
+    if (!this.reserveVoice(now, hasShimmer ? 0.12 : 0.08, true)) return;
+    this.lastCardSelectAt = now;
+
+    const isDeselect = safeCount <= 0;
+    const freq = isDeselect
+      ? 493.88
+      : CARD_SELECT_STEPS_HZ[Math.max(0, Math.min(4, safeCount - 1))];
+    const peak = isDeselect ? 0.038 : 0.05;
+
+    const snap = ctx.createOscillator();
+    snap.type = isDeselect ? 'sine' : 'triangle';
+    snap.frequency.setValueAtTime(freq, now);
+    snap.frequency.exponentialRampToValueAtTime(
+      isDeselect ? freq * 0.92 : freq * 1.06,
+      now + 0.05,
+    );
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.linearRampToValueAtTime(peak, now + 0.004);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+
+    snap.connect(sGain);
+    sGain.connect(this.masterGain);
+    snap.start(now);
+    snap.stop(now + 0.075);
+
+    if (hasShimmer) {
+      const shimmerStart = now + 0.008;
+      const shimmer = ctx.createOscillator();
+      shimmer.type = 'sine';
+      shimmer.frequency.setValueAtTime(freq * 1.5, shimmerStart);
+
+      const shGain = ctx.createGain();
+      shGain.gain.setValueAtTime(0.0001, shimmerStart);
+      shGain.gain.linearRampToValueAtTime(0.028, shimmerStart + 0.008);
+      shGain.gain.exponentialRampToValueAtTime(0.0001, shimmerStart + 0.095);
+
+      shimmer.connect(shGain);
+      shGain.connect(this.masterGain);
+      shimmer.start(shimmerStart);
+      shimmer.stop(shimmerStart + 0.105);
+    }
+  }
+
+  /**
+   * Ceremonial watchman woodblock + warm lantern-ignition chime when entering a new combat night
+   * (deepens into solemn temple resonance on Boss nights).
+   */
+  playNightStart(night: number, isBossNight = false): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastNightStartAt >= 0 &&
+      now >= this.lastNightStartAt &&
+      now - this.lastNightStartAt < 0.35
+    ) {
+      return;
+    }
+    const voiceDur = isBossNight ? 0.48 : 0.38;
+    if (!this.reserveVoice(now, voiceDur, true)) return;
+    this.lastNightStartAt = now;
+
+    const safeNight = Number.isFinite(night)
+      ? Math.max(1, Math.min(20, Math.floor(night)))
+      : 1;
+    const bellStart = now + (safeNight >= 14 ? 0.024 : 0.02);
+
+    // 1. Watchman woodblock attack (G4 -> D4)
+    const block = ctx.createOscillator();
+    block.type = 'triangle';
+    block.frequency.setValueAtTime(392.0, now);
+    block.frequency.exponentialRampToValueAtTime(293.66, now + 0.075);
+
+    const wGain = ctx.createGain();
+    wGain.gain.setValueAtTime(0.0001, now);
+    wGain.gain.linearRampToValueAtTime(0.07, now + 0.006);
+    wGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+    block.connect(wGain);
+    wGain.connect(this.masterGain);
+    block.start(now);
+    block.stop(now + 0.1);
+
+    // 2. Lantern-ignition bell (or deeper temple resonance chord on Boss nights)
+    if (isBossNight) {
+      const root = ctx.createOscillator();
+      root.type = 'sine';
+      root.frequency.setValueAtTime(293.66, bellStart);
+
+      const rGain = ctx.createGain();
+      rGain.gain.setValueAtTime(0.0001, bellStart);
+      rGain.gain.linearRampToValueAtTime(0.085, bellStart + 0.014);
+      rGain.gain.exponentialRampToValueAtTime(0.0001, bellStart + 0.42);
+
+      root.connect(rGain);
+      rGain.connect(this.masterGain);
+      root.start(bellStart);
+      root.stop(bellStart + 0.435);
+
+      const fifthStart = bellStart + 0.012;
+      const fifth = ctx.createOscillator();
+      fifth.type = 'sine';
+      fifth.frequency.setValueAtTime(440.0, fifthStart);
+
+      const fGain = ctx.createGain();
+      fGain.gain.setValueAtTime(0.0001, fifthStart);
+      fGain.gain.linearRampToValueAtTime(0.045, fifthStart + 0.014);
+      fGain.gain.exponentialRampToValueAtTime(0.0001, fifthStart + 0.4);
+
+      fifth.connect(fGain);
+      fGain.connect(this.masterGain);
+      fifth.start(fifthStart);
+      fifth.stop(fifthStart + 0.415);
+
+      const upperStart = bellStart + 0.024;
+      const upper = ctx.createOscillator();
+      upper.type = 'sine';
+      upper.frequency.setValueAtTime(880.0, upperStart);
+
+      const uGain = ctx.createGain();
+      uGain.gain.setValueAtTime(0.0001, upperStart);
+      uGain.gain.linearRampToValueAtTime(0.03, upperStart + 0.012);
+      uGain.gain.exponentialRampToValueAtTime(0.0001, upperStart + 0.36);
+
+      upper.connect(uGain);
+      uGain.connect(this.masterGain);
+      upper.start(upperStart);
+      upper.stop(upperStart + 0.375);
+    } else {
+      const bell = ctx.createOscillator();
+      bell.type = 'sine';
+      bell.frequency.setValueAtTime(587.33, bellStart);
+
+      const bGain = ctx.createGain();
+      bGain.gain.setValueAtTime(0.0001, bellStart);
+      bGain.gain.linearRampToValueAtTime(0.065, bellStart + 0.012);
+      bGain.gain.exponentialRampToValueAtTime(0.0001, bellStart + 0.32);
+
+      bell.connect(bGain);
+      bGain.connect(this.masterGain);
+      bell.start(bellStart);
+      bell.stop(bellStart + 0.335);
+
+      const fifthStart = bellStart + 0.014;
+      const fifth = ctx.createOscillator();
+      fifth.type = 'sine';
+      fifth.frequency.setValueAtTime(880.0, fifthStart);
+
+      const fGain = ctx.createGain();
+      fGain.gain.setValueAtTime(0.0001, fifthStart);
+      fGain.gain.linearRampToValueAtTime(0.035, fifthStart + 0.012);
+      fGain.gain.exponentialRampToValueAtTime(0.0001, fifthStart + 0.3);
+
+      fifth.connect(fGain);
+      fGain.connect(this.masterGain);
+      fifth.start(fifthStart);
+      fifth.stop(fifthStart + 0.315);
+    }
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -7800,6 +8514,14 @@ export class SynthAudio {
     this.lastReflectChargeWarnAt = -10;
     this.lastReflectCounterShotAt = -10;
     this.lastPlayerDefeatAt = -10;
+    this.lastShopBuyAt = -10;
+    this.lastWeaponSynthAt = -10;
+    this.lastShopRerollAt = -10;
+    this.lastShopCraftAt = -10;
+    this.lastShopSellAt = -10;
+    this.lastShopUiClickAt = -10;
+    this.lastCardSelectAt = -10;
+    this.lastNightStartAt = -10;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;

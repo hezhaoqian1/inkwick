@@ -868,6 +868,9 @@ export class ArenaRenderer {
   private nightClearDawnTimer = 0;
   private nightClearDawnX = 0;
   private nightClearDawnY = 0;
+  private static readonly NIGHT_START_IGNITE_DURATION = 0.48;
+  private nightStartIgniteTimer = 0;
+  private nightStartIgniteIsBoss = false;
   private static readonly UMBRELLA_BLOCK_FLASH_DURATION = 0.22;
   private readonly umbrellaFacingById = new Map<number, number>();
   private readonly umbrellaBlockFlashTimers = new Map<number, number>();
@@ -1837,6 +1840,14 @@ export class ArenaRenderer {
       if (screenX - safeHalfW < 268 || screenX + safeHalfW > cam.width - 320) {
         topHudInset = Math.max(topHudInset, 124);
       }
+      if (this.nightBannerContainer.visible) {
+        const bannerHalfW =
+          this.lastNightBannerPanelW > 0 ? this.lastNightBannerPanelW * 0.5 : 260;
+        if (Math.abs(screenX - cam.width * 0.5) < bannerHalfW + safeHalfW) {
+          // nightBannerContainer is panelH=56 centered on container.y (depth 36)
+          topHudInset = Math.max(topHudInset, this.nightBannerContainer.y + 38);
+        }
+      }
       const bottomHudInset = 196;
       const camMinY = cam.scrollY + topHudInset;
       const camMaxY = Math.max(
@@ -2571,6 +2582,8 @@ export class ArenaRenderer {
     this.nightClearDawnTimer = 0;
     this.nightClearDawnX = playerX;
     this.nightClearDawnY = playerY;
+    this.nightStartIgniteTimer = 0;
+    this.nightStartIgniteIsBoss = false;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
     this.prevReflectCooldownByEnemyId.clear();
@@ -3635,6 +3648,8 @@ export class ArenaRenderer {
 
         case 'night_started':
           batchHasNightStarted = true;
+          this.nightStartIgniteTimer = ArenaRenderer.NIGHT_START_IGNITE_DURATION;
+          this.nightStartIgniteIsBoss = Boolean(ev.isBossNight);
           break;
 
         case 'card_drawn':
@@ -3974,6 +3989,15 @@ export class ArenaRenderer {
       activeBossEntity,
       snapshot.wicks.length > 0,
     );
+    // Update top-center Boss HUD, Boss Phase Banner & Night Opening Banner BEFORE world label sync
+    // so frame-1 banner visibility/position is exact for callout & world-label top-HUD clearance
+    this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
+    this.updateBossPhaseBanner(
+      activeBoss,
+      snapshot.wicks.length > 0,
+      snapshot.phase === 'combat',
+    );
+    this.updateNightBanner(snapshot);
     this.syncFormationCountLabel();
     this.syncNight1LanternLabel(snapshot);
     this.syncInkWellspringLabel(snapshot);
@@ -3983,19 +4007,12 @@ export class ArenaRenderer {
     if (this.cornerHudVisible) {
       this.updateHud(snapshot, dt);
     }
-    this.updateBossHud(activeBoss, snapshot.wicks.length > 0, dt);
-    this.updateBossPhaseBanner(
-      activeBoss,
-      snapshot.wicks.length > 0,
-      snapshot.phase === 'combat',
-    );
     if (this.wickHudVisible) {
       this.updateWickBarHud(snapshot.wicks, dt);
     }
     if (this.handHudVisible) {
       this.updateHandHud(snapshot, selectedCardIndices, castPreview);
     }
-    this.updateNightBanner(snapshot);
     // Run offscreen compass & top-HUD occlusion pointer AFTER Boss Phase Banner & Night Banner so north clearance is exact on frame 1
     this.updateBossOffscreenIndicator(activeBoss, snapshot.enemies, snapshot.wicks.length > 0);
     this.updateBossPointer(activeBoss, activeBossEntity, snapshot.wicks.length > 0);
@@ -4095,6 +4112,8 @@ export class ArenaRenderer {
     this.nightClearDawnTimer = 0;
     this.nightClearDawnX = 0;
     this.nightClearDawnY = 0;
+    this.nightStartIgniteTimer = 0;
+    this.nightStartIgniteIsBoss = false;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
     this.prevReflectCooldownByEnemyId.clear();
@@ -5444,6 +5463,9 @@ export class ArenaRenderer {
     }
     if (this.nightClearDawnTimer > 0) {
       this.nightClearDawnTimer = Math.max(0, this.nightClearDawnTimer - dt);
+    }
+    if (this.nightStartIgniteTimer > 0) {
+      this.nightStartIgniteTimer = Math.max(0, this.nightStartIgniteTimer - dt);
     }
     if (this.umbrellaBlockFlashTimers.size > 0) {
       for (const [id, rem] of this.umbrellaBlockFlashTimers) {
@@ -10864,6 +10886,11 @@ export class ArenaRenderer {
       this.drawBossVictoryClimaxFx(g);
     }
 
+    // Night-start ceremonial lantern-ignition halo around player (zero earcut, §7-safe warm antique/lantern gold)
+    if (this.nightStartIgniteTimer > 0) {
+      this.drawNightStartIgniteHalo(g, player.x, player.y);
+    }
+
     // Low lantern oil (<30% HP) restrained warm-gold ember ring underfoot (strict §7: zero danger-red stroke, zero earcut)
     if (lowHpFeel?.isLowHp) {
       const reduced = this.isMotionReduced();
@@ -13234,7 +13261,11 @@ export class ArenaRenderer {
             ? clamp(clampedX - cos * 18, minXOff, maxXOff)
             : halfW;
         const labelTopSafeY =
-          nearCornerHud || textOffsetX < 280 || textOffsetX > viewW - 340
+          nearCornerHud ||
+          textOffsetX < 280 ||
+          textOffsetX > viewW - 340 ||
+          textOffsetX - slotW * 0.5 < 276 ||
+          textOffsetX + slotW * 0.5 > viewW - 320
             ? Math.max(slotTopSafeY, 124)
             : slotTopSafeY;
         const textOffsetY = clamp(
@@ -13268,8 +13299,8 @@ export class ArenaRenderer {
           sx > viewW - 340 ||
           lx < 280 ||
           lx > viewW - 340 ||
-          lx - slotW * 0.5 < 268 ||
-          lx + slotW * 0.5 > viewW - 268;
+          lx - slotW * 0.5 < 276 ||
+          lx + slotW * 0.5 > viewW - 320;
         const slotTopSafeY = nearCornerHud
           ? Math.max(centerTopSafeY, 124)
           : centerTopSafeY;
@@ -15181,6 +15212,84 @@ export class ArenaRenderer {
       g.lineBetween(cx, cy + rayIn, cx, cy + rayOut);
       g.lineBetween(cx - rayIn, cy, cx - rayOut, cy);
       g.lineBetween(cx + rayIn, cy, cx + rayOut, cy);
+    }
+  }
+
+  /**
+   * Zero-earcut ceremonial lantern-ignition halo around the player when a new night begins
+   * (strictly §7-safe warm lantern/antique gold, zero danger vermilion, honors motionReduced & low quality).
+   */
+  private drawNightStartIgniteHalo(
+    g: Phaser.GameObjects.Graphics,
+    px: number,
+    py: number,
+  ): void {
+    if (
+      this.nightStartIgniteTimer <= 0 ||
+      !Number.isFinite(px) ||
+      !Number.isFinite(py)
+    ) {
+      return;
+    }
+
+    const t = clamp(
+      1 - this.nightStartIgniteTimer / ArenaRenderer.NIGHT_START_IGNITE_DURATION,
+      0,
+      1,
+    );
+    const fade = Math.sin(t * Math.PI);
+    if (fade <= 0.005) return;
+
+    const isLow = this.graphicsQuality === 'low';
+    const ringLut = isLow ? CIRCLE_LUT_12 : CIRCLE_LUT_24;
+    const reduced = this.isMotionReduced();
+
+    if (reduced) {
+      const curR = 48;
+      g.lineStyle(2.4, PALETTE.lanternWarm, fade * 0.48);
+      this.strokeRingFast(g, px, py, curR, ringLut);
+      if (!isLow && this.nightStartIgniteIsBoss) {
+        g.lineStyle(1.6, 0xc89a3e, fade * 0.42);
+        this.strokeRingFast(g, px, py, curR + 10, ringLut);
+      }
+      return;
+    }
+
+    const invT = 1 - t;
+    const easeOut = 1 - invT * invT * invT;
+    const curR = 26 + easeOut * 66;
+
+    // Primary expanding lantern-warm ignition ring (all quality tiers)
+    g.lineStyle(2.8 * fade + 0.8, PALETTE.lanternWarm, fade * 0.82);
+    this.strokeRingFast(g, px, py, curR, ringLut);
+
+    if (!isLow) {
+      // Inner luminous ivory-gold harmonic ring
+      g.lineStyle(1.6 * fade + 0.5, 0xfff3d6, fade * 0.72);
+      this.strokeRingFast(g, px, py, curR * 0.68, CIRCLE_LUT_16);
+
+      // Subtle antique-gold outer ceremonial ring on Boss nights (strictly §7-safe, zero danger red)
+      if (this.nightStartIgniteIsBoss) {
+        g.lineStyle(2.0 * fade + 0.6, 0xc89a3e, fade * 0.68);
+        this.strokeRingFast(g, px, py, curR * 1.18, ringLut);
+      }
+
+      // 4 cardinal warm-gold ignition ticks
+      const tickRot = t * 0.22;
+      const tickIn = curR * 0.82;
+      const tickOut = curR * 1.14;
+      g.lineStyle(1.8 * fade + 0.4, PALETTE.lanternWarm, fade * 0.78);
+      for (let k = 0; k < 4; k++) {
+        const a = tickRot + k * (Math.PI * 0.5);
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        g.lineBetween(
+          px + cos * tickIn,
+          py + sin * tickIn,
+          px + cos * tickOut,
+          py + sin * tickOut,
+        );
+      }
     }
   }
 

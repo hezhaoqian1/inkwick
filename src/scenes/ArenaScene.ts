@@ -1559,6 +1559,9 @@ export class ArenaScene extends Phaser.Scene {
   private lastOverlayOnboardingHandHidden: boolean | null = null;
   private lastOverlayOnboardingWickHidden: boolean | null = null;
   private lastOverlayRemainingWholeSec = -1;
+  private lastOverlayInActiveCombat: boolean | null = null;
+  private lastOverlayBuildDrawerOpen: boolean | null = null;
+  private lastOverlayHidden: boolean | null = null;
   private shopUI: ShopUI | null = null;
   private shopState: ShopState | null = null;
   private shopPlayer: ShopPlayerSnapshot | null = null;
@@ -1634,6 +1637,7 @@ export class ArenaScene extends Phaser.Scene {
   private cachedTutorialGuidanceValue: Night1TutorialGuidance | null = null;
   private activeFirstShopGuide = false;
   private suppressBuildDrawerSync = false;
+  private suppressCardSelectAudio = false;
 
   // Run session & meta progression state
   private metaSave!: MetaSaveData;
@@ -1692,6 +1696,8 @@ export class ArenaScene extends Phaser.Scene {
 
   /** Brief input lockout after leaving combat to prevent accidental banner dismissal. */
   private phaseLockoutTimer = 0;
+  /** Short dawn-celebration delay before mounting Night Market backdrop on live combat -> shop transition. */
+  private shopOpenDelayTimer = 0;
   private lastObservedPhase: GamePhase = 'combat';
   private lastObservedPlayerHp = 0;
   private lastObservedTick = -1;
@@ -1853,6 +1859,9 @@ export class ArenaScene extends Phaser.Scene {
 
     if (code === 'F9') {
       event.preventDefault();
+      if (this.shopOpenDelayTimer > 0) {
+        return;
+      }
       this.pendingReplayToggle = true;
       return;
     }
@@ -1962,6 +1971,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPreReplayBackup();
     this.resetViewportRectCache();
     this.phaseLockoutTimer = 0;
+    this.shopOpenDelayTimer = 0;
     this.lastObservedPhase = 'combat';
     this.replayPlayer = null;
     this.expectedReplayHash = null;
@@ -1969,6 +1979,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingSlipUI = null;
     this.onboardingHandHidden = false;
     this.suppressBuildDrawerSync = false;
+    this.suppressCardSelectAudio = false;
     this.resetLowHpWarningTrackers();
     this.resetRunTelemetry();
 
@@ -2187,9 +2198,22 @@ export class ArenaScene extends Phaser.Scene {
       this.cancelReplayToLive(true);
     }
 
+    let armedShopOpenDelayThisFrame = false;
     const currentPhase = this.sim.getPhase();
     if (this.lastObservedPhase === 'combat' && currentPhase !== 'combat') {
       this.exitCombatPhase(currentPhase);
+      if (
+        currentPhase === 'shop' &&
+        !this.replayPlayer &&
+        this.uiRoot !== null &&
+        this.shopUI === null &&
+        this.shopOpenDelayTimer <= 0
+      ) {
+        this.shopOpenDelayTimer = this.arenaRenderer?.isMotionReduced?.()
+          ? 0.16
+          : 0.42;
+        armedShopOpenDelayThisFrame = true;
+      }
     } else {
       this.lastObservedPhase = currentPhase;
     }
@@ -2327,7 +2351,11 @@ export class ArenaScene extends Phaser.Scene {
           this.exitCombatPhase(snap.phase);
           if (this.uiRoot !== null) {
             if (snap.phase === 'shop' && this.shopUI === null) {
-              this.openNightMarket();
+              if (!this.replayPlayer && this.shopOpenDelayTimer <= 0) {
+                this.shopOpenDelayTimer = this.arenaRenderer?.isMotionReduced?.()
+                  ? 0.16
+                  : 0.42;
+              }
             } else if (
               (snap.phase === 'defeat' || snap.phase === 'victory') &&
               this.runResultUI === null
@@ -2368,7 +2396,17 @@ export class ArenaScene extends Phaser.Scene {
     if (snap.phase === 'shop') {
       if (this.uiRoot !== null) {
         if (this.shopUI === null) {
-          this.openNightMarket();
+          if (!armedShopOpenDelayThisFrame && this.shopOpenDelayTimer > 0) {
+            if (!auxModalOpen) {
+              this.shopOpenDelayTimer = Math.max(
+                0,
+                this.shopOpenDelayTimer - dt,
+              );
+            }
+          }
+          if (!auxModalOpen && this.shopOpenDelayTimer <= 0) {
+            this.openNightMarket();
+          }
         }
       } else if (this.phaseLockoutTimer > 0) {
         this.phaseLockoutTimer = Math.max(0, this.phaseLockoutTimer - dt);
@@ -2394,7 +2432,7 @@ export class ArenaScene extends Phaser.Scene {
 
     this.renderAndSyncFrame(
       snap,
-      dt,
+      auxModalOpen ? 0 : dt,
       dt,
       auxModalOpen ? 0 : dt,
       EMPTY_INDICES,
@@ -2592,6 +2630,9 @@ export class ArenaScene extends Phaser.Scene {
 
   private exitCombatPhase(nextPhase: GamePhase): void {
     this.phaseLockoutTimer = PHASE_LOCKOUT_SEC;
+    if (nextPhase !== 'shop') {
+      this.shopOpenDelayTimer = 0;
+    }
     this.pendingDash = false;
     this.pendingCast = false;
     this.pendingCastDeferred = false;
@@ -2600,7 +2641,7 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingOverlayCastIds = [];
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.resetHandDockOcclusion();
     this.resetLowHpWarningTrackers();
     this.bgmBossDefeatedNight = null;
@@ -2767,6 +2808,16 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  private clearOverlayHandSelectionSilently(): void {
+    const prev = this.suppressCardSelectAudio;
+    this.suppressCardSelectAudio = true;
+    try {
+      this.combatOverlay?.hand.clearSelection();
+    } finally {
+      this.suppressCardSelectAudio = prev;
+    }
+  }
+
   private isBuildDrawerOpen(): boolean {
     return this.combatOverlay?.hud.isBuildDrawerOpen() ?? false;
   }
@@ -2836,6 +2887,7 @@ export class ArenaScene extends Phaser.Scene {
       hasPendingShopPack;
     const slipSuppressed =
       this.isBuildDrawerOpen() ||
+      (snap.phase === 'shop' && this.shopOpenDelayTimer > 0) ||
       shouldSuppressOnboardingSlipForShopGuide(
         snap.phase,
         snap.night,
@@ -2916,7 +2968,7 @@ export class ArenaScene extends Phaser.Scene {
     this.syncBuildPausePill(snap);
 
     if (view.handJustRevealed) {
-      this.combatOverlay?.hand.clearSelection();
+      this.clearOverlayHandSelectionSilently();
       this.overlaySelectedCount = 0;
       this.selectedCardIds = [];
       this.pendingOverlayCastIds = [];
@@ -3169,6 +3221,9 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.wickLayoutFingerprint = createWickLayoutFingerprint();
     this.lastAppliedOnboardingTopPx = null;
+    this.lastOverlayInActiveCombat = null;
+    this.lastOverlayBuildDrawerOpen = null;
+    this.lastOverlayHidden = null;
     if (this.lastAppliedPausePillTopPx !== null) {
       this.uiRoot?.style.removeProperty('--iw-pause-pill-top');
       this.lastAppliedPausePillTopPx = null;
@@ -3266,11 +3321,27 @@ export class ArenaScene extends Phaser.Scene {
       hand: {
         bindGlobalContextMenu: true,
         onCast: (indices) => this.handleOverlayCast(indices),
-        onSelectionChange: (indices) => {
+        onSelectionChange: (indices, preview) => {
+          const prevCount = this.overlaySelectedCount;
           const nextCount = indices.length;
-          if (nextCount !== this.overlaySelectedCount) {
+          if (nextCount !== prevCount) {
             this.overlaySelectedCount = nextCount;
             this.dockRectDirty = true;
+          }
+          if (
+            !this.suppressCardSelectAudio &&
+            !(nextCount === 0 && this.pendingCast) &&
+            !(prevCount === 0 && nextCount === 0) &&
+            !this.replayPlayer &&
+            !this.hasOpenModal() &&
+            !this.isBuildDrawerOpen() &&
+            this.sim.getPhase() === 'combat'
+          ) {
+            const madeHandOrFusion = Boolean(
+              preview && (preview.handType !== 'high_card' || preview.isFusion),
+            );
+            this.audio?.unlock();
+            this.audio?.playCardSelect(nextCount, madeHandOrFusion);
           }
         },
       },
@@ -3378,7 +3449,9 @@ export class ArenaScene extends Phaser.Scene {
     const castReady = snap.cards.castCooldownRemaining <= 0.001;
     const hpRounded = Math.round(snap.player.hp);
     const maxHpRounded = Math.round(snap.player.maxHp);
-    const remainingWholeSec = Math.ceil(snap.nightTimeRemaining);
+    const remainingWholeSec = Number.isFinite(snap.nightTimeRemaining)
+      ? Math.ceil(snap.nightTimeRemaining)
+      : -1;
 
     const forceSync = frameDt === undefined;
     if (frameDt !== undefined && Number.isFinite(frameDt) && frameDt > 0) {
@@ -3404,7 +3477,10 @@ export class ArenaScene extends Phaser.Scene {
         (snap.formationEnemyCount ?? 0) !== this.lastOverlayFormationEnemies) ||
       this.onboardingHandHidden !== this.lastOverlayOnboardingHandHidden ||
       this.onboardingWickBarHidden !== this.lastOverlayOnboardingWickHidden ||
-      remainingWholeSec !== this.lastOverlayRemainingWholeSec;
+      remainingWholeSec !== this.lastOverlayRemainingWholeSec ||
+      inActiveCombat !== this.lastOverlayInActiveCombat ||
+      buildDrawerOpen !== this.lastOverlayBuildDrawerOpen ||
+      shouldHideCombatLayer !== this.lastOverlayHidden;
 
     const handVisibleInCombat = inActiveCombat && !this.onboardingHandHidden;
     const isBossNight = snap.night === 7 || snap.night === 14 || snap.night === 20;
@@ -3419,6 +3495,16 @@ export class ArenaScene extends Phaser.Scene {
       (handVisibleInCombat && this.dockRectDirty) ||
       (needsWickRect && this.wickRectDirty) ||
       this.dockRevealSettleTimer > 0;
+
+    if (
+      !forceSync &&
+      !discreteChanged &&
+      !rectsDirty &&
+      (shouldHideCombatLayer ||
+        ((!inActiveCombat || buildDrawerOpen) && !this.replayPlayer))
+    ) {
+      return;
+    }
 
     if (
       !shouldSyncCombatOverlayThisFrame({
@@ -3454,6 +3540,9 @@ export class ArenaScene extends Phaser.Scene {
     this.lastOverlayOnboardingHandHidden = this.onboardingHandHidden;
     this.lastOverlayOnboardingWickHidden = this.onboardingWickBarHidden;
     this.lastOverlayRemainingWholeSec = remainingWholeSec;
+    this.lastOverlayInActiveCombat = inActiveCombat;
+    this.lastOverlayBuildDrawerOpen = buildDrawerOpen;
+    this.lastOverlayHidden = shouldHideCombatLayer;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
     const plan = planOverlayRectMeasurements({
@@ -3560,73 +3649,79 @@ export class ArenaScene extends Phaser.Scene {
       this.cachedTutorialGuidanceValue = null;
     }
 
-    this.combatOverlay.update({
-      hud: {
-        night: snap.night,
-        maxNights: MAX_NIGHTS,
-        remainingSeconds: snap.nightTimeRemaining,
-        hp: p.hp,
-        maxHp: p.maxHp,
-        armor: p.stats.armor,
-        dashCharges: p.dashCharges,
-        maxDashCharges: p.maxDashCharges,
-        dashRefillProgress,
-        inkDrops: snap.inkDrops,
-        ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
-        kills: snap.killsThisNight,
-        walkerId: p.walkerId,
-        wicks: snap.wicks,
-        weapons: p.weapons,
-        ownedItemIds: this.sim.getOwnedItemIds(),
-        manualLevels,
-        ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
-        stats: p.stats,
-        showCornerHud: true,
-        interactive: !this.replayPlayer && inActiveCombat,
-      },
-      hand: {
-        hand: snap.cards.hand,
-        handLimit: snap.cards.handLimit,
-        drawPileCount: snap.cards.drawPileCount,
-        discardPileCount: snap.cards.discardPileCount,
-        drawProgress: snap.cards.drawProgress,
-        castCooldownRemaining: snap.cards.castCooldownRemaining,
-        castCooldownTotal: this.sim.getCastCooldownTotal(),
-        wicks: snap.wicks,
-        manualLevels,
-        walkerId: p.walkerId,
-        inkDrops: snap.inkDrops,
-        burnedThisNight,
-        dashesRecently: this.sim.getDashesRecently(),
-        thunderChainsContext: this.sim.getRecentThunderChains(),
-        frozenTargetCount: this.sim.getFrozenTargetCount(),
-        missingHpPct,
-        ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
-        nightNumber: snap.night,
-        isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
-        ...(snap.formationNodes && snap.formationNodes.length > 0
-          ? {
-              activeFormationNodes: snap.formationNodes.length,
-              ...(this.overlaySelectedCount > 0 ||
-              snap.wicks.some((w) => w.id === 'wick_trigram_core')
-                ? { enemiesInsideFormation: snap.formationEnemyCount ?? 0 }
-                : {}),
-            }
-          : {}),
-        deckCards: this.sim.getDeck(),
-        interactive:
-          !this.replayPlayer &&
-          inActiveCombat &&
-          !this.onboardingHandHidden &&
-          !buildDrawerOpen,
-        ...(tutorialGuidance ? { tutorialGuidance } : {}),
-      },
-      wickBar: {
-        wicks: snap.wicks,
-        reorderEnabled: false,
-        inline: false,
-      },
-    });
+    const prevSuppressCardSelect = this.suppressCardSelectAudio;
+    this.suppressCardSelectAudio = true;
+    try {
+      this.combatOverlay.update({
+        hud: {
+          night: snap.night,
+          maxNights: MAX_NIGHTS,
+          remainingSeconds: snap.nightTimeRemaining,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          armor: p.stats.armor,
+          dashCharges: p.dashCharges,
+          maxDashCharges: p.maxDashCharges,
+          dashRefillProgress,
+          inkDrops: snap.inkDrops,
+          ...(maxInterestOverride !== undefined ? { maxInterestOverride } : {}),
+          kills: snap.killsThisNight,
+          walkerId: p.walkerId,
+          wicks: snap.wicks,
+          weapons: p.weapons,
+          ownedItemIds: this.sim.getOwnedItemIds(),
+          manualLevels,
+          ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
+          stats: p.stats,
+          showCornerHud: true,
+          interactive: !this.replayPlayer && inActiveCombat,
+        },
+        hand: {
+          hand: snap.cards.hand,
+          handLimit: snap.cards.handLimit,
+          drawPileCount: snap.cards.drawPileCount,
+          discardPileCount: snap.cards.discardPileCount,
+          drawProgress: snap.cards.drawProgress,
+          castCooldownRemaining: snap.cards.castCooldownRemaining,
+          castCooldownTotal: this.sim.getCastCooldownTotal(),
+          wicks: snap.wicks,
+          manualLevels,
+          walkerId: p.walkerId,
+          inkDrops: snap.inkDrops,
+          burnedThisNight,
+          dashesRecently: this.sim.getDashesRecently(),
+          thunderChainsContext: this.sim.getRecentThunderChains(),
+          frozenTargetCount: this.sim.getFrozenTargetCount(),
+          missingHpPct,
+          ...(allHandBaseMultBonus > 0 ? { allHandBaseMultBonus } : {}),
+          nightNumber: snap.night,
+          isBossNight: snap.night === 7 || snap.night === 14 || snap.night === 20,
+          ...(snap.formationNodes && snap.formationNodes.length > 0
+            ? {
+                activeFormationNodes: snap.formationNodes.length,
+                ...(this.overlaySelectedCount > 0 ||
+                snap.wicks.some((w) => w.id === 'wick_trigram_core')
+                  ? { enemiesInsideFormation: snap.formationEnemyCount ?? 0 }
+                  : {}),
+              }
+            : {}),
+          deckCards: this.sim.getDeck(),
+          interactive:
+            !this.replayPlayer &&
+            inActiveCombat &&
+            !this.onboardingHandHidden &&
+            !buildDrawerOpen,
+          ...(tutorialGuidance ? { tutorialGuidance } : {}),
+        },
+        wickBar: {
+          wicks: snap.wicks,
+          reorderEnabled: false,
+          inline: false,
+        },
+      });
+    } finally {
+      this.suppressCardSelectAudio = prevSuppressCardSelect;
+    }
 
     // Zero-alloc dirty flags: schedule NEXT frame's pre-write read phase if layout inputs changed
     const handSize = snap.cards.hand.length;
@@ -3905,6 +4000,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private openNightMarket(): void {
+    this.shopOpenDelayTimer = 0;
     if (!this.uiRoot || this.shopUI !== null) return;
     this.closeAuxModals();
     this.markViewportRectsDirty();
@@ -3920,7 +4016,7 @@ export class ArenaScene extends Phaser.Scene {
       this.shopRng,
       this.activeShopConfig,
     );
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
@@ -3950,6 +4046,17 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (!res.ok) {
+          this.audio?.playActionUnavailable();
+        } else if (res.mergedToTier) {
+          this.audio?.playWeaponSynthesize(res.mergedToTier);
+        } else {
+          const buyKind =
+            res.purchased.category === 'card_pack'
+              ? 'pack'
+              : res.purchased.category;
+          this.audio?.playShopBuy(buyKind);
+        }
         ui.setToast(
           res.ok
             ? res.mergedToTier
@@ -3966,7 +4073,14 @@ export class ArenaScene extends Phaser.Scene {
       },
       onToggleLock: (slotIndex) => {
         if (!this.shopState || !this.shopPlayer) return;
-        this.shopState = toggleLockSlot(this.shopState, slotIndex);
+        const prevState = this.shopState;
+        const nextState = toggleLockSlot(prevState, slotIndex);
+        this.shopState = nextState;
+        if (nextState !== prevState) {
+          this.audio?.playShopUiClick('lock');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.update(this.shopState, this.shopPlayer, shopUiUpdateOptions);
       },
       onReroll: () => {
@@ -3979,6 +4093,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopReroll();
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `已刷新货架（消耗 ${res.cost} 墨）`
@@ -3991,6 +4110,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = pickCardFromPack(this.shopState, this.shopPlayer, choiceIndex);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('pack_pick');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         const pickedLabel = res.ok
           ? `${ELEMENT_META[res.pickedCard.element]?.name ?? res.pickedCard.element} ${res.pickedCard.rank}`
           : '';
@@ -4009,6 +4133,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = skipCardPack(this.shopState, this.shopPlayer);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopUiClick('skip');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? '已跳过符牌包，保持精简牌组'
@@ -4022,6 +4151,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = pickManualFromPack(this.shopState, this.shopPlayer, choiceIndex);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('manual_learn');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         const handLabel = res.ok
           ? (HAND_BASE_STATS[res.handType]?.name ?? res.handType)
           : '';
@@ -4040,6 +4174,11 @@ export class ArenaScene extends Phaser.Scene {
         const res = skipManualPack(this.shopState, this.shopPlayer);
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopUiClick('skip');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? '已跳过秘籍卷轴'
@@ -4059,6 +4198,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopBuy('card');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `已购入新符牌（消耗 ${res.cost} 墨）`
@@ -4076,6 +4220,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('incinerate');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `已焚化移除 1 张符牌（消耗 ${res.cost} 墨）`
@@ -4094,6 +4243,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('seal');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `封蜡成功（消耗 ${res.cost} 墨）`
@@ -4112,6 +4266,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('dye');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `染墨成功：转为「${ELEMENT_META[targetElement]?.name ?? targetElement}」（消耗 ${res.cost} 墨）`
@@ -4130,6 +4289,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('tune');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `调点成功：点数 ${delta > 0 ? '+1' : '-1'}（消耗 ${res.cost} 墨）`
@@ -4148,6 +4312,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopCraft('duplicate');
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `拓印成功：牌组新增 1 张复制符牌（消耗 ${res.cost} 墨）`
@@ -4159,8 +4328,13 @@ export class ArenaScene extends Phaser.Scene {
         if (!this.shopState || !this.shopPlayer) return;
         const res = reorderWicks(this.shopPlayer, fromIndex, toIndex);
         this.shopPlayer = res.player;
-        if (res.ok && fromIndex !== toIndex) {
-          this.onboardingN2ShopWicksReordered = true;
+        if (res.ok) {
+          if (fromIndex !== toIndex) {
+            this.onboardingN2ShopWicksReordered = true;
+          }
+          this.audio?.playShopUiClick('reorder');
+        } else {
+          this.audio?.playActionUnavailable();
         }
         ui.setToast(
           res.ok
@@ -4180,6 +4354,11 @@ export class ArenaScene extends Phaser.Scene {
         );
         this.shopState = res.state;
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopSell();
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `已售出灯芯，返还 +${res.refund} 墨`
@@ -4196,6 +4375,11 @@ export class ArenaScene extends Phaser.Scene {
           this.activeShopConfig?.weaponCatalog,
         );
         this.shopPlayer = res.player;
+        if (res.ok) {
+          this.audio?.playShopSell();
+        } else {
+          this.audio?.playActionUnavailable();
+        }
         ui.setToast(
           res.ok
             ? `已售出兵刃，返还 +${res.refund} 墨`
@@ -4227,6 +4411,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private closeNightMarket(): void {
+    this.shopOpenDelayTimer = 0;
     if (this.shopUI) {
       // Undock any shop-docked onboarding slip back to uiRoot before destroying shop DOM
       this.onboardingSlipUI?.update(
@@ -4352,7 +4537,7 @@ export class ArenaScene extends Phaser.Scene {
     if (!this.uiRoot || this.walkerSelectUI !== null) return;
     this.closeNightMarket();
     this.closeRunResult();
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
@@ -4578,7 +4763,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
@@ -4588,6 +4773,7 @@ export class ArenaScene extends Phaser.Scene {
     this.cachedWickRect = null;
     this.wickRectDirty = true;
     this.phaseLockoutTimer = 0;
+    this.shopOpenDelayTimer = 0;
 
     const nextSnap = this.sim.getSnapshot();
     this.lastObservedPhase = nextSnap.phase;
@@ -4607,13 +4793,19 @@ export class ArenaScene extends Phaser.Scene {
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
     this.updateDebugPanel(nextSnap, 0);
+    if (!this.replayPlayer && nextSnap.phase === 'combat') {
+      this.audio?.playNightStart(
+        nextSnap.night,
+        nextSnap.night === 7 || nextSnap.night === 14 || nextSnap.night === 20,
+      );
+    }
   }
 
   private openRunResult(snap: ReturnType<CombatSim['getSnapshot']>): void {
     if (!this.uiRoot || this.runResultUI !== null) return;
     this.closeAuxModals();
     this.closeNightMarket();
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
@@ -4810,6 +5002,7 @@ export class ArenaScene extends Phaser.Scene {
     if (!this.shopState || !this.shopPlayer) return;
     if (!canLeaveShop(this.shopState)) {
       this.shopUI?.setToast('请先完成或跳过当前符牌包或秘籍卷轴选择');
+      this.audio?.playActionUnavailable();
       return;
     }
 
@@ -4834,6 +5027,7 @@ export class ArenaScene extends Phaser.Scene {
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
     this.phaseLockoutTimer = 0;
+    this.shopOpenDelayTimer = 0;
 
     const nextSnap = this.sim.getSnapshot();
     this.recordNightStartShopCheckpoint(nextSnap.night);
@@ -4848,6 +5042,12 @@ export class ArenaScene extends Phaser.Scene {
     this.resetOnboardingNightTrackers(nextSnap);
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
+    if (!this.replayPlayer && nextSnap.phase === 'combat') {
+      this.audio?.playNightStart(
+        nextSnap.night,
+        nextSnap.night === 7 || nextSnap.night === 14 || nextSnap.night === 20,
+      );
+    }
   }
 
   // --- Input & Card Selection Helpers ---
@@ -4870,14 +5070,29 @@ export class ArenaScene extends Phaser.Scene {
     const existing = this.selectedCardIds.indexOf(cardId);
     if (existing >= 0) {
       this.selectedCardIds.splice(existing, 1);
-      return;
+    } else {
+      // Prune stale IDs before enforcing MAX_CAST_CARDS = 5 limit
+      this.resolveSelectedIndices(hand);
+      if (this.selectedCardIds.length >= MAX_CAST_CARDS) {
+        return;
+      }
+      this.selectedCardIds.push(cardId);
     }
-    // Prune stale IDs before enforcing MAX_CAST_CARDS = 5 limit
-    this.resolveSelectedIndices(hand);
-    if (this.selectedCardIds.length >= MAX_CAST_CARDS) {
-      return;
+    if (
+      !this.suppressCardSelectAudio &&
+      !this.replayPlayer &&
+      !this.hasOpenModal() &&
+      this.sim.getPhase() === 'combat'
+    ) {
+      const nextIndices = this.resolveSelectedIndices(hand);
+      const preview =
+        nextIndices.length > 0 ? this.sim.previewCast(nextIndices) : null;
+      const madeHandOrFusion = Boolean(
+        preview &&
+          (preview.handType !== 'high_card' || preview.fusionType !== null),
+      );
+      this.audio?.playCardSelect(nextIndices.length, madeHandOrFusion);
     }
-    this.selectedCardIds.push(cardId);
   }
 
   private resolveSelectedIndices(
@@ -4933,14 +5148,18 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
+            const preDrainSnap = this.sim.getSnapshot();
+            this.arenaRenderer.resetTransientVfx(
+              preDrainSnap.player.x,
+              preDrainSnap.player.y,
+            );
+            this.bgmBossDefeatedNight = null;
+            this.audio.resetTransient();
             this.resetLowHpWarningTrackers();
             const nextSnap = this.drainAndDispatchEvents();
             lastSnap = nextSnap;
             phase = nextSnap.phase;
             tick = nextSnap.tick;
-            this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
-            this.bgmBossDefeatedNight = null;
-            this.audio.resetTransient();
           }
         }
 
@@ -4987,11 +5206,15 @@ export class ArenaScene extends Phaser.Scene {
               this.sim.applyShopSnapshot(transition.shopSnapshot);
             }
             this.sim.startNextNight();
-            this.resetLowHpWarningTrackers();
-            postSnap = this.drainAndDispatchEvents();
-            this.arenaRenderer.resetTransientVfx(postSnap.player.x, postSnap.player.y);
+            const preDrainSnap = this.sim.getSnapshot();
+            this.arenaRenderer.resetTransientVfx(
+              preDrainSnap.player.x,
+              preDrainSnap.player.y,
+            );
             this.bgmBossDefeatedNight = null;
             this.audio.resetTransient();
+            this.resetLowHpWarningTrackers();
+            postSnap = this.drainAndDispatchEvents();
           }
         }
         lastSnap = postSnap;
@@ -5178,11 +5401,12 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.resetHandDockOcclusion();
     this.phaseLockoutTimer = 0;
+    this.shopOpenDelayTimer = 0;
 
     const snap = this.sim.getSnapshot();
     if (expectedHash === null) {
@@ -5307,14 +5531,16 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPreReplayBackup();
     this.replayPlayer = null;
     this.expectedReplayHash = null;
+    this.shopOpenDelayTimer = 0;
     this.arenaRenderer.setReplayMode(false);
 
     if (resetRun) {
       this.replayStatus = '';
       const lockedForeignWalker =
         wasExternalReplay && !this.isWalkerUnlocked(this.currentWalkerId);
-      this.resetLiveRun();
-      if (lockedForeignWalker && this.uiRoot !== null) {
+      const willOpenWalkerSelect = lockedForeignWalker && this.uiRoot !== null;
+      this.resetLiveRun(willOpenWalkerSelect);
+      if (willOpenWalkerSelect) {
         this.openWalkerSelect();
       }
       return;
@@ -5408,7 +5634,7 @@ export class ArenaScene extends Phaser.Scene {
     this.syncCombatOverlay(liveSnap);
   }
 
-  private resetLiveRun(): void {
+  private resetLiveRun(suppressNightStartAudio = false): void {
     this.closeNightMarket();
     this.closeRunResult();
     this.closeWalkerSelect();
@@ -5469,7 +5695,7 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
-    this.combatOverlay?.hand.clearSelection();
+    this.clearOverlayHandSelectionSilently();
     this.overlaySelectedCount = 0;
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
@@ -5480,6 +5706,7 @@ export class ArenaScene extends Phaser.Scene {
     this.wickRectDirty = true;
     this.resetLowHpWarningTrackers();
     this.phaseLockoutTimer = 0;
+    this.shopOpenDelayTimer = 0;
     this.replayStatus = '';
     const nextSnap = this.sim.getSnapshot();
     this.recordNightStartShopCheckpoint(nextSnap.night);
@@ -5497,6 +5724,17 @@ export class ArenaScene extends Phaser.Scene {
     this.resetOnboardingNightTrackers(nextSnap);
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
+    if (
+      !suppressNightStartAudio &&
+      !this.replayPlayer &&
+      !this.hasOpenModal() &&
+      nextSnap.phase === 'combat'
+    ) {
+      this.audio?.playNightStart(
+        nextSnap.night,
+        nextSnap.night === 7 || nextSnap.night === 14 || nextSnap.night === 20,
+      );
+    }
   }
 
   // --- Input Wiring, Events & Debug Hooks ---
@@ -6024,6 +6262,8 @@ export class ArenaScene extends Phaser.Scene {
     this.shownN8LanternCounterCueThisRun = false;
     this.onboardingN2ShopWicksReordered = false;
     this.suppressBuildDrawerSync = false;
+    this.suppressCardSelectAudio = false;
+    this.shopOpenDelayTimer = 0;
     this.combatOverlay?.destroy();
     this.combatOverlay = null;
     this.handDockEl = null;
