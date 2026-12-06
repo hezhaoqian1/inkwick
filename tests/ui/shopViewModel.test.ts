@@ -51,6 +51,7 @@ import {
   computeEquippedWickDeckSpotlight,
   computeFirstShopGuidance,
   computeHyperbolicArmorReduction,
+  computeShopDeckBuildHealth,
   computeShopDeckCraftGuidance,
   computeShopShelfDeckSpotlight,
   computeWeaponSellRefund,
@@ -65,6 +66,7 @@ import {
   matchesShopDeckCardFilter,
   previewItemPurchaseStats,
   previewManualPackShelfHover,
+  previewShopDeckBuildHealthAction,
   previewShopEconomyDelta,
   previewWeaponPurchase,
   previewWeaponSellImpact,
@@ -11226,5 +11228,248 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(stdStage2.hintText).toContain('25 墨');
     expect(stdReady.hintText).toContain('25 墨');
     expect(stdReady.hintText).toContain('吃战后利息');
+  });
+
+  it('[RT6-P1-1] computeShopDeckBuildHealth 严格复用 deriveBuildTargetDetails 校验 boundElement / fusionTypes / 伴弃元素绑定', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const mk = (id: string, element: Card['element'], rank: Card['rank']): Card => ({
+      id,
+      element,
+      rank,
+      seal: 'none',
+    });
+
+    // 1. 3 霜 [寒砚, 藏霜袖, 玄冰魄] + 24 张纯烬牌库（0 霜）→ 纯烬同素不得算霜门同素命中
+    const pureEmber24: Card[] = Array.from({ length: 24 }, (_, i) =>
+      mk(`rt6_e_${i}`, 'ember', ((i % 10) + 1) as Card['rank']),
+    );
+    const frost3OnEmber = computeShopDeckBuildHealth(
+      { night: 5 },
+      {
+        ...base,
+        deck: pureEmber24,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+          { id: 'wick_eternal_rime', sect: 'frost', stacks: 0 },
+        ],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(frost3OnEmber).not.toBeNull();
+    expect(frost3OnEmber.targetHitRatePct).toBe(0);
+    expect(frost3OnEmber.healthTier).toBe('scattered');
+
+    // 2. 并蒂·冰火盏（绑定 ember_frost 蒸汽爆）+ 12 雷 + 12 影牌库（0 烬 0 霜）→ 暗雷融合不得算蒸汽爆命中
+    const thunderShadow24: Card[] = [];
+    for (const r of [5, 7, 9, 10] as const) {
+      for (let c = 0; c < 3; c++) {
+        thunderShadow24.push(mk(`rt6_t_${r}_${c}`, 'thunder', r));
+        thunderShadow24.push(mk(`rt6_s_${r}_${c}`, 'shadow', r));
+      }
+    }
+    const steamOnDarkThunder = computeShopDeckBuildHealth(
+      { night: 5 },
+      {
+        ...base,
+        deck: thunderShadow24,
+        wicks: [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(steamOnDarkThunder).not.toBeNull();
+    expect(steamOnDarkThunder.targetHitRatePct).toBe(0);
+    expect(steamOnDarkThunder.healthTier).toBe('scattered');
+
+    // 3. 2 烬 [余烬, 朱砂炉]（绑定 ember 祭牌/两对）+ 24 张纯霜牌库（0 烬）→ 3 张纯霜散牌与纯霜两对均不得算烬门命中
+    const pureFrost24: Card[] = Array.from({ length: 24 }, (_, i) =>
+      mk(`rt6_f_${i}`, 'frost', ((i % 10) + 1) as Card['rank']),
+    );
+    const ember2OnFrost = computeShopDeckBuildHealth(
+      { night: 5 },
+      {
+        ...base,
+        deck: pureFrost24,
+        wicks: [
+          { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+          { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        ],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(ember2OnFrost).not.toBeNull();
+    expect(ember2OnFrost.targetHitRatePct).toBe(0);
+    expect(ember2OnFrost.healthTier).toBe('scattered');
+  });
+
+  it('[RT6-P1-2] collectCandidateIndexSets 第 6 节构造 3–5 张异点散牌候选：纯烬 16 张牌库配燃灰窑/泼墨全收均 100% 命中高分大散牌', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const ranks: readonly Card['rank'][] = [10, 10, 9, 8, 6, 4, 2, 1];
+    const ember16: Card[] = [];
+    for (let rep = 0; rep < 2; rep++) {
+      for (let i = 0; i < ranks.length; i++) {
+        ember16.push({ id: `rt6_hc_${rep}_${i}`, element: 'ember', rank: ranks[i]!, seal: 'none' });
+      }
+    }
+
+    const ashHealth = computeShopDeckBuildHealth(
+      { night: 6 },
+      {
+        ...base,
+        deck: ember16,
+        wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(ashHealth).not.toBeNull();
+    expect(ashHealth.targetHitRatePct).toBe(100);
+    expect(ashHealth.avgSmartScore).toBeGreaterThan(5000);
+
+    const allInHealth = computeShopDeckBuildHealth(
+      { night: 6 },
+      {
+        ...base,
+        deck: ember16,
+        wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(allInHealth).not.toBeNull();
+    expect(allInHealth.targetHitRatePct).toBeGreaterThanOrEqual(94);
+    expect(allInHealth.avgSmartScore).toBeGreaterThan(1800);
+  });
+
+  it('[RT6-P1-3] previewShopDeckBuildHealthAction 过滤不改 handLimit 的器物（守财灯悬停端溪镇纸不误判 downgrade，广袖暗袋正常返回预览）', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 80);
+    const miserPlayer: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 80,
+      wicks: [{ id: 'wick_miser_lamp', sect: 'misc', stacks: 0 }],
+    };
+    const state = openNightShop(4, miserPlayer, [], new SeededRng('rt6-p1-3-item'));
+
+    expect(
+      previewShopDeckBuildHealthAction(
+        state,
+        miserPlayer,
+        { kind: 'buy_item', itemId: 'heavy_inkstone', price: 22 },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      ),
+    ).toBeNull();
+
+    const sleevePreview = previewShopDeckBuildHealthAction(
+      state,
+      miserPlayer,
+      { kind: 'buy_item', itemId: 'double_sleeve', price: 24 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(sleevePreview).not.toBeNull();
+    expect(sleevePreview!.previewTag).toBe('器物预览');
+  });
+
+  it('[RT6-P1-5] canTwoRulesCoTrigger 与 doesRuleImplyCompanionRule 严格校验 fusionOrigin 与 minScoringCards，严守帕累托防倒退', () => {
+    // 场景 A：allowPairFusion:true 且仅常规 >=4 张融合 ×1.68 + 双响（仅对子 +5倍）→ 对子只有 2 张成牌，无法共发，返回 null
+    const onlyRegularFusionDef = {
+      ...WICKS_BY_ID.wick_twin_channel!,
+      id: 'wick_rt6_regular_fusion_only',
+      name: '测试常规融合乘区',
+      ruleModifiers: { allowPairFusion: true },
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: {
+            requiresFusion: true,
+            fusionOrigin: 'regular' as const,
+            minScoringCards: 4,
+          },
+          mulMult: 1.68,
+        },
+      ],
+    };
+    const catalogA = {
+      ...WICKS_BY_ID,
+      [onlyRegularFusionDef.id]: onlyRegularFusionDef,
+    };
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: onlyRegularFusionDef.id, sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+        ],
+        catalogA,
+        5,
+      ),
+    ).toBeNull();
+
+    // 场景 B：[并蒂·暗雷芯, 混合双引(pair +10倍 / regular ×2.0)]：
+    // 常规 2+2 暗雷两对 [T8, T8, S6, S6]（baseMult=3, handPowerMult=1.48）换位后终倍率由 24.864 跌至 18.648（-25%），严禁推荐换位
+    const hybridTwinDef = {
+      ...WICKS_BY_ID.wick_twin_channel!,
+      id: 'wick_rt6_hybrid_twin',
+      name: '测试混合双引',
+      ruleModifiers: { allowPairFusion: true },
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: {
+            requiresFusion: true,
+            fusionOrigin: 'pair' as const,
+          },
+          addMult: 10,
+        },
+        {
+          phase: 'on_score' as const,
+          condition: {
+            requiresFusion: true,
+            fusionOrigin: 'regular' as const,
+            minScoringCards: 4,
+          },
+          mulMult: 2.0,
+        },
+      ],
+    };
+    const catalogB = {
+      ...WICKS_BY_ID,
+      [hybridTwinDef.id]: hybridTwinDef,
+    };
+    const keepWicks: readonly WickState[] = [
+      { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      { id: hybridTwinDef.id, sect: 'misc', stacks: 0 },
+    ];
+    const swapWicks: readonly WickState[] = [keepWicks[1]!, keepWicks[0]!];
+    const twoPairFusionCards: readonly Card[] = [
+      { id: 'rt6_t8a', element: 'thunder', rank: 8, seal: 'none' },
+      { id: 'rt6_t8b', element: 'thunder', rank: 8, seal: 'none' },
+      { id: 'rt6_s6a', element: 'shadow', rank: 6, seal: 'none' },
+      { id: 'rt6_s6b', element: 'shadow', rank: 6, seal: 'none' },
+    ];
+    const evalTwoPair = evaluateHand(
+      twoPairFusionCards,
+      collectHandEvalOptions(keepWicks, catalogB),
+    );
+    expect(evalTwoPair.fusionType).toBe('thunder_shadow');
+    const multKeep = scoreHand(evalTwoPair, {
+      wicks: keepWicks,
+      wickCatalog: catalogB,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('rt6-b-keep'),
+    }).finalMult;
+    const multSwap = scoreHand(evalTwoPair, {
+      wicks: swapWicks,
+      wickCatalog: catalogB,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('rt6-b-swap'),
+    }).finalMult;
+    expect(multKeep).toBeCloseTo(24.864, 3);
+    expect(multSwap).toBeCloseTo(18.648, 3);
+    expect(multSwap).toBeLessThan(multKeep);
+
+    expect(analyzeWickOrderOptimization(keepWicks, catalogB, 5)).toBeNull();
   });
 });

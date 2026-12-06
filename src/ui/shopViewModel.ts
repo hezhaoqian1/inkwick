@@ -97,7 +97,14 @@ import type {
 } from '../sim/shop/types';
 import { getWickPhaseLabels } from './WickBarUI';
 import { getSectColor, UI_THEME } from './styles';
-import { deriveBuildTargetProfile, getBossNightLabel } from './viewModels';
+import {
+  deriveBuildTargetDetails,
+  deriveBuildTargetProfile,
+  getBossNightLabel,
+  matchesAnyPreferredRule,
+  matchesBoundElement,
+  type DerivedBuildTargetDetails,
+} from './viewModels';
 
 export type DeckServiceInteractMode =
   | 'browse'
@@ -3057,6 +3064,25 @@ function canHandTypeTriggerFusion(handType: HandType, evalOptions: HandEvalOptio
   return true;
 }
 
+function maxScoringCardsForHand(handType: HandType, evalOptions: HandEvalOptions): number {
+  if (evalOptions.allCardsScore === true) {
+    return 5;
+  }
+  switch (handType) {
+    case 'high_card':
+      return 1;
+    case 'pair':
+      return 2;
+    case 'three_of_a_kind':
+      return 3;
+    case 'two_pair':
+    case 'four_of_a_kind':
+      return 4;
+    default:
+      return 5;
+  }
+}
+
 function canTwoRulesCoTrigger(
   rMul: WickScoringRule,
   rAdd: WickScoringRule,
@@ -3080,6 +3106,13 @@ function canTwoRulesCoTrigger(
   ) {
     return false;
   }
+  if (
+    c1?.fusionOrigin !== undefined &&
+    c2?.fusionOrigin !== undefined &&
+    c1.fusionOrigin !== c2.fusionOrigin
+  ) {
+    return false;
+  }
 
   // 牌型集合交集检查（扣除 excludeHandTypes，避免互斥峰值/保底规则误判同发）
   const set1 = c1?.handTypes ? new Set<HandType>(c1.handTypes) : new Set<HandType>(HAND_TYPES_ASCENDING);
@@ -3095,28 +3128,47 @@ function canTwoRulesCoTrigger(
     }
   }
   let commonHands = [...set1].filter((h) => set2.has(h));
-  if (
-    evalOptions.allCardsScore !== true &&
-    ((c1?.minScoringCards ?? 0) >= 2 || (c2?.minScoringCards ?? 0) >= 2)
-  ) {
-    commonHands = commonHands.filter((h) => h !== 'high_card');
+  const requiredMinScoring = Math.max(c1?.minScoringCards ?? 0, c2?.minScoringCards ?? 0);
+  if (requiredMinScoring > 0) {
+    commonHands = commonHands.filter(
+      (h) => maxScoringCardsForHand(h, evalOptions) >= requiredMinScoring,
+    );
   }
   if (commonHands.length === 0) {
     return false;
   }
 
-  // 融合类型交集与牌型可融合性检查（requiresFusion: false 与需融合规则严格互斥）
+  // 融合类型交集、fusionOrigin 来源约束与牌型可融合性检查（requiresFusion: false 与需融合规则严格互斥）
   const f1 = c1?.fusionTypes && c1.fusionTypes.length > 0 ? new Set<FusionType>(c1.fusionTypes) : null;
   const f2 = c2?.fusionTypes && c2.fusionTypes.length > 0 ? new Set<FusionType>(c2.fusionTypes) : null;
+  const requiresPairFusion = c1?.fusionOrigin === 'pair' || c2?.fusionOrigin === 'pair';
+  const requiresRegularFusion = c1?.fusionOrigin === 'regular' || c2?.fusionOrigin === 'regular';
   const forbidsFusion = c1?.requiresFusion === false || c2?.requiresFusion === false;
   const requiresFusion = Boolean(
     c1?.requiresFusion === true ||
       c2?.requiresFusion === true ||
+      requiresPairFusion ||
+      requiresRegularFusion ||
       f1 !== null ||
       f2 !== null,
   );
   if (forbidsFusion && requiresFusion) {
     return false;
+  }
+  if (requiresPairFusion) {
+    if (evalOptions.allowPairFusion !== true) {
+      return false;
+    }
+    commonHands = commonHands.filter((h) => h === 'pair');
+    if (commonHands.length === 0) {
+      return false;
+    }
+  }
+  if (requiresRegularFusion) {
+    commonHands = commonHands.filter((h) => maxScoringCardsForHand(h, evalOptions) >= 4);
+    if (commonHands.length === 0) {
+      return false;
+    }
   }
   let allowedFusions: FusionType[] | null = null;
   if (f1 && f2) {
@@ -3159,15 +3211,9 @@ function canTwoRulesCoTrigger(
         return true;
       }
       return fusableHands.some((h) => {
-        const baseFusionCards = h === 'pair' && evalOptions.allowPairFusion ? 2 : 4;
-        const maxScoringCards =
-          evalOptions.allCardsScore === true
-            ? 5
-            : h === 'pair'
-              ? 2
-              : h === 'two_pair' || h === 'four_of_a_kind'
-                ? 4
-                : 5;
+        const baseFusionCards =
+          !requiresRegularFusion && h === 'pair' && evalOptions.allowPairFusion ? 2 : 4;
+        const maxScoringCards = maxScoringCardsForHand(h, evalOptions);
         return baseFusionCards + extraCardsNeeded <= maxScoringCards;
       });
     });
@@ -3414,9 +3460,12 @@ function doesRuleImplyCompanionRule(
   if (cC.spellElements && !isSubset(cT.spellElements, cC.spellElements)) return false;
   if (cC.requiresFusion !== undefined) {
     const tRequiresFusion =
-      cT.requiresFusion === true || (cT.fusionTypes !== undefined && cT.fusionTypes.length > 0);
+      cT.requiresFusion === true ||
+      cT.fusionOrigin !== undefined ||
+      (cT.fusionTypes !== undefined && cT.fusionTypes.length > 0);
     if (cC.requiresFusion ? !tRequiresFusion : cT.requiresFusion !== false) return false;
   }
+  if (cC.fusionOrigin !== undefined && cT.fusionOrigin !== cC.fusionOrigin) return false;
   if (cC.fusionTypes && !isSubset(cT.fusionTypes, cC.fusionTypes)) return false;
   if (
     cC.playedContainsElement !== undefined &&
@@ -6554,6 +6603,85 @@ function collectCandidateIndexSets(
     }
   }
 
+  // 6. 3–5 张异点大散牌候选（燃灰窑伴弃 / 泼墨全收高点散牌，逐张经 evaluateHand 验证合法 high_card，自动避让同素/对子/顺子）
+  if (len >= 3) {
+    const leadPrefSet = new Set<ElementType>(activePreferredEls);
+    // 6a. 伴弃散牌最优：最高点非墨封主牌（优先构筑元素与增益蜡封）+ 最多张低点/墨封异点伴弃牌
+    let leadIdx = 0;
+    let bestLeadScore = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < len; i++) {
+      const c = hand[i]!;
+      const score =
+        c.rank * 10 +
+        (leadPrefSet.has(c.element) ? 35 : 0) +
+        (c.seal === 'cinnabar' || c.seal === 'glaze' || c.seal === 'gold_wax' ? 25 : 0) -
+        (c.seal === 'ink_seal' ? 40 : 0);
+      if (score > bestLeadScore) {
+        bestLeadScore = score;
+        leadIdx = i;
+      }
+    }
+    const companionOthers: number[] = [];
+    for (let i = 0; i < len; i++) {
+      if (i !== leadIdx) companionOthers.push(i);
+    }
+    companionOthers.sort((a, b) => {
+      const ca = hand[a]!;
+      const cb = hand[b]!;
+      const wa =
+        (ca.seal === 'ink_seal' ? 100 : 0) -
+        ca.rank * 3 -
+        (leadPrefSet.has(ca.element) ? 4 : 0);
+      const wb =
+        (cb.seal === 'ink_seal' ? 100 : 0) -
+        cb.rank * 3 -
+        (leadPrefSet.has(cb.element) ? 4 : 0);
+      return wb - wa || a - b;
+    });
+    const chosenCompanion: number[] = [leadIdx];
+    const usedCompanionRanks = new Set<number>([hand[leadIdx]!.rank]);
+    for (let i = 0; i < companionOthers.length && chosenCompanion.length < 5; i++) {
+      const idx = companionOthers[i]!;
+      const c = hand[idx]!;
+      if (usedCompanionRanks.has(c.rank)) continue;
+      const trial = [...chosenCompanion, idx].sort((a, b) => a - b);
+      if (evaluateHand(trial.map((k) => hand[k]!), evalOptions).handType === 'high_card') {
+        chosenCompanion.push(idx);
+        usedCompanionRanks.add(c.rank);
+      }
+    }
+    if (chosenCompanion.length >= 3) {
+      push(chosenCompanion);
+    }
+
+    // 6b. 泼墨全收高点大散牌最优：由高到低贪心挑 3–5 张异点高点牌
+    const highRankOrder = sortedByRank.slice().sort((a, b) => {
+      const wa =
+        a.c.rank * 10 +
+        (a.c.seal === 'cinnabar' || a.c.seal === 'glaze' || a.c.seal === 'gold_wax' ? 15 : 0) +
+        (leadPrefSet.has(a.c.element) ? 5 : 0);
+      const wb =
+        b.c.rank * 10 +
+        (b.c.seal === 'cinnabar' || b.c.seal === 'glaze' || b.c.seal === 'gold_wax' ? 15 : 0) +
+        (leadPrefSet.has(b.c.element) ? 5 : 0);
+      return wb - wa || a.idx - b.idx;
+    });
+    const chosenHigh: number[] = [];
+    const usedHighRanks = new Set<number>();
+    for (let i = 0; i < highRankOrder.length && chosenHigh.length < 5; i++) {
+      const entry = highRankOrder[i]!;
+      if (usedHighRanks.has(entry.c.rank)) continue;
+      const trial = [...chosenHigh, entry.idx].sort((a, b) => a - b);
+      if (evaluateHand(trial.map((k) => hand[k]!), evalOptions).handType === 'high_card') {
+        chosenHigh.push(entry.idx);
+        usedHighRanks.add(entry.c.rank);
+      }
+    }
+    if (chosenHigh.length >= 3) {
+      push(chosenHigh);
+    }
+  }
+
   return out;
 }
 
@@ -7211,34 +7339,37 @@ function countDeckSignatureCopies(
   return count;
 }
 
+type ShopPreviewStateInput = Pick<ShopState, 'night'> &
+  Partial<
+    Pick<
+      ShopState,
+      | 'allHandBaseMultBonus'
+      | 'lampTier'
+      | 'bossHpMult'
+      | 'minDeckSize'
+      | 'incinerateCountThisNight'
+      | 'dyeCountThisNight'
+      | 'tuneCountThisNight'
+      | 'duplicateCountThisNight'
+    >
+  >;
+
+interface ProjectedPreviewActionResult {
+  readonly projectedPlayer: ShopPlayerSnapshot;
+  readonly actionLabel: string;
+}
+
 /**
- * Boss 前夜悬停购/售、开包（秘籍卷轴 / 符牌包）与牌组服务（焚化 / 封蜡 / 染墨 / 调点 / 拓印）战力增减预览器
- * （纯函数、无副作用、零 RNG 影响）：
- * - 在 N6 / N13 / N19 夜市即时投影操作后的 `ShopPlayerSnapshot` 并对比前后 `estimateBossEveReadiness`；
- * - 常规夜或不可执行（已达上限 / 槽位已满 / 不可出售最后兵刃）时返回 `null`，绝不误报虚构收益。
+ * 纯函数单源动作投影器：与 `shopEngine` 真实执行 100% 比特级对齐，
+ * 供 `previewBossEveReadinessAction` 与 `previewShopDeckBuildHealthAction` 共同复用（零重复、零 RNG 副作用）。
  */
-export function previewBossEveReadinessAction(
-  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'> & {
-    readonly minDeckSize?: number;
-    readonly incinerateCountThisNight?: number;
-    readonly dyeCountThisNight?: number;
-    readonly tuneCountThisNight?: number;
-    readonly duplicateCountThisNight?: number;
-  },
+function projectShopPlayerForPreviewAction(
+  state: ShopPreviewStateInput,
   player: ShopPlayerSnapshot,
   action: BossEveReadinessPreviewAction,
-  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
-  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
-  precomputedBefore?: BossEveReadinessViewModel | null,
-): BossEveReadinessDeltaPreview | null {
-  const before =
-    precomputedBefore !== undefined
-      ? precomputedBefore
-      : estimateBossEveReadiness(state, player, wickCatalog);
-  if (!before) {
-    return null;
-  }
-
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>>,
+): ProjectedPreviewActionResult | null {
   let projectedPlayer: ShopPlayerSnapshot;
   let actionLabel: string;
 
@@ -7374,7 +7505,10 @@ export function previewBossEveReadinessAction(
     };
     actionLabel = '预览一键优化灯芯槽序（0 墨）';
   } else if (action.kind === 'pick_manual') {
-    const levels = Math.max(1, Math.floor(Number.isFinite(action.levelsPerPick ?? 1) ? (action.levelsPerPick ?? 1) : 1));
+    const levels = Math.max(
+      1,
+      Math.floor(Number.isFinite(action.levelsPerPick ?? 1) ? (action.levelsPerPick ?? 1) : 1),
+    );
     const currentLv = Math.max(1, Math.floor(player.manualLevels[action.handType] ?? 1));
     const nextLv = currentLv + levels;
     const handName = HAND_BASE_STATS[action.handType]?.name ?? action.handType;
@@ -7497,6 +7631,43 @@ export function previewBossEveReadinessAction(
       deck: nextDeck,
     };
   }
+
+  return { projectedPlayer, actionLabel };
+}
+
+/**
+ * Boss 前夜悬停购/售、开包（秘籍卷轴 / 符牌包）与牌组服务（焚化 / 封蜡 / 染墨 / 调点 / 拓印）战力增减预览器
+ * （纯函数、无副作用、零 RNG 影响）：
+ * - 在 N6 / N13 / N19 夜市即时投影操作后的 `ShopPlayerSnapshot` 并对比前后 `estimateBossEveReadiness`；
+ * - 常规夜或不可执行（已达上限 / 槽位已满 / 不可出售最后兵刃）时返回 `null`，绝不误报虚构收益。
+ */
+export function previewBossEveReadinessAction(
+  state: Pick<ShopState, 'night' | 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'> & {
+    readonly minDeckSize?: number;
+    readonly incinerateCountThisNight?: number;
+    readonly dyeCountThisNight?: number;
+    readonly tuneCountThisNight?: number;
+    readonly duplicateCountThisNight?: number;
+  },
+  player: ShopPlayerSnapshot,
+  action: BossEveReadinessPreviewAction,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
+  precomputedBefore?: BossEveReadinessViewModel | null,
+): BossEveReadinessDeltaPreview | null {
+  const before =
+    precomputedBefore !== undefined
+      ? precomputedBefore
+      : estimateBossEveReadiness(state, player, wickCatalog);
+  if (!before) {
+    return null;
+  }
+
+  const projected = projectShopPlayerForPreviewAction(state, player, action, wickCatalog, itemCatalog);
+  if (!projected) {
+    return null;
+  }
+  const { projectedPlayer, actionLabel } = projected;
 
   const after = estimateBossEveReadiness(state, projectedPlayer, wickCatalog);
   if (!after) {
@@ -7916,6 +8087,414 @@ export function estimateWickOrderGain(
     tooltipText: isRegressive
       ? '当前牌组抽样未见单发正增益，请按主打牌型自行调整灯芯顺序（0 墨免费）'
       : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
+  };
+}
+
+export type ShopDeckHealthTier = 'strong' | 'shaping' | 'scattered';
+
+export interface ShopDeckBuildHealth {
+  readonly buildBadge: string;
+  readonly targetHandLabel: string;
+  readonly targetHitRatePct: number;
+  readonly madeHandRatePct: number;
+  readonly avgSmartScore: number;
+  readonly avgMashScore: number;
+  readonly brainVsMashRatio: number;
+  readonly healthTier: ShopDeckHealthTier;
+  readonly pillText: string;
+  readonly ratioText: string;
+  readonly tooltipText: string;
+}
+
+export interface ShopDeckBuildHealthDelta {
+  readonly actionKind: BossEveReadinessPreviewAction['kind'];
+  readonly before: ShopDeckBuildHealth;
+  readonly after: ShopDeckBuildHealth;
+  readonly hitRateDeltaPct: number;
+  readonly smartScoreDelta: number;
+  readonly smartScoreDeltaPct: number;
+  readonly tone: 'upgrade' | 'downgrade' | 'neutral';
+  readonly previewTag: string;
+  readonly previewText: string;
+}
+
+function formatBuildHealthScore(score: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(score) ? score : 0));
+  return safe >= 100_000 ? formatCompactCnNumber(safe) : safe.toLocaleString('en-US');
+}
+
+function hasUnboundCompanionDiscardWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    if (
+      w.id === 'wick_ash_kiln' ||
+      w.id === 'wick_all_in_ink' ||
+      def?.ruleModifiers?.allCardsScore === true ||
+      (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_non_scoring_card') ?? false)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesBuildHealthTarget(
+  evalRes: ReturnType<typeof evaluateHand>,
+  details: DerivedBuildTargetDetails | null,
+  hasUnboundCompanionWick: boolean,
+): boolean {
+  if (!details) {
+    return evalRes.handType !== 'high_card';
+  }
+  if (details.rules.length > 0 && matchesAnyPreferredRule(evalRes, details.rules)) {
+    return true;
+  }
+  if (
+    details.profile.prefersCompanionDiscard &&
+    evalRes.handType === 'high_card' &&
+    evalRes.playedCards.length >= 3
+  ) {
+    if (hasUnboundCompanionWick) {
+      return true;
+    }
+    const boundElements = details.rules
+      .map((r) => r.boundElement)
+      .filter((el): el is ElementType => el !== null);
+    if (boundElements.length === 0) {
+      return true;
+    }
+    return boundElements.some((el) => matchesBoundElement(evalRes, el));
+  }
+  return false;
+}
+
+/**
+ * 全夜（N1–N20+）夜市「构筑成型度 & 动脑/乱按倍差实时看板」纯函数计算器：
+ * - 100% 复用确定性 16 手 CRN 抽样器、`collectPreferredWickElements`、`collectCandidateIndexSets`、`evaluateHand`、`scoreHand` 与 `deriveBuildTargetDetails`；
+ * - 同一 16 手同时计算「动脑最优出牌」与「乱按最高单张」含连放总分 `finalScore * (1 + extraCasts)`，零 RNG 副作用、全夜可用。
+ */
+export function computeShopDeckBuildHealth(
+  state: Pick<ShopState, 'night'> &
+    Partial<Pick<ShopState, 'allHandBaseMultBonus' | 'lampTier' | 'bossHpMult'>>,
+  player: ShopPlayerSnapshot,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+): ShopDeckBuildHealth | null {
+  if (player.deck.length === 0) {
+    return null;
+  }
+
+  const nightNumber = Math.max(1, Math.floor(Number.isFinite(state.night) ? state.night : 1) + 1);
+  const isBossNight = BOSS_EVE_SPECS[nightNumber] !== undefined;
+  const baseMultBonus =
+    state.allHandBaseMultBonus !== undefined &&
+    Number.isFinite(state.allHandBaseMultBonus) &&
+    state.allHandBaseMultBonus > 0
+      ? Math.floor(state.allHandBaseMultBonus)
+      : 0;
+
+  const evalOptions = collectHandEvalOptions(player.wicks, wickCatalog);
+  const passiveMods = collectPassiveRuleModifiers(player.wicks, wickCatalog);
+  const effectiveHandLimit = Math.max(
+    4,
+    Math.min(
+      12,
+      Math.floor(clampFinite(player.stats.handLimit, 8, 4, 12)) +
+        Math.trunc(passiveMods.maxHandSizeDelta ?? 0),
+    ),
+  );
+  const sampleHandSize = Math.min(player.deck.length, effectiveHandLimit);
+  if (sampleHandSize <= 0) {
+    return null;
+  }
+
+  const details =
+    player.wicks.length > 0 ? deriveBuildTargetDetails(player.wicks, wickCatalog, SECTS) : null;
+  const profile = details?.profile ?? null;
+  const buildBadge = profile ? profile.summaryBadge : '通用成牌';
+  const targetHandLabel = profile ? profile.targetLabel : '成牌';
+  const unboundCompanion = hasUnboundCompanionDiscardWick(player.wicks, wickCatalog);
+  const preferredElements = collectPreferredWickElements(player.wicks, wickCatalog);
+  const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
+
+  let totalSmartScore = 0;
+  let totalMashScore = 0;
+  let targetHitCount = 0;
+  let madeHitCount = 0;
+
+  for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
+    const drawnHand = drawDeterministicSampleHand(player.deck, sampleHandSize, s, nightNumber);
+    const candidates = collectCandidateIndexSets(drawnHand, evalOptions, preferredElements);
+    if (candidates.length === 0) {
+      continue;
+    }
+
+    const formationCtx =
+      player.walkerId === 'formation_master'
+        ? {
+            activeFormationNodes: s % 2 === 0 ? 3 : 2,
+            enemiesInsideFormation: 1,
+          }
+        : undefined;
+
+    let mashScore = 0;
+    let bestScore = -1;
+    let bestEvalRes: ReturnType<typeof evaluateHand> | null = null;
+    let bestHitsTarget = false;
+
+    for (let c = 0; c < candidates.length; c++) {
+      const idxSet = candidates[c]!;
+      const playedIndexSet = new Set<number>(idxSet);
+      const playedCards: Card[] = [];
+      const heldCards: Card[] = [];
+      for (let hi = 0; hi < drawnHand.length; hi++) {
+        if (playedIndexSet.has(hi)) playedCards.push(drawnHand[hi]!);
+        else heldCards.push(drawnHand[hi]!);
+      }
+      const evalRes = evaluateHand(playedCards, evalOptions);
+      const breakdown = scoreHand(evalRes, {
+        wicks: player.wicks,
+        wickCatalog,
+        sectCatalog: SECTS,
+        handStatsTable: HAND_BASE_STATS,
+        handLevels: player.manualLevels,
+        allHandBaseMultBonus: baseMultBonus,
+        maxWickSlots: player.maxWickSlots,
+        maxHandSize: effectiveHandLimit,
+        heldCards,
+        handSizeBeforeCast: drawnHand.length,
+        totalDeckSize: player.deck.length,
+        deckCards: player.deck,
+        nightNumber,
+        isBossNight,
+        walkerId: player.walkerId,
+        inkDrops: safeInkDrops,
+        rng: new SeededRng(`build-health:${nightNumber}:${s}:${c}`),
+        ...(formationCtx ?? {}),
+      });
+      const effectiveScore = breakdown.finalScore * (1 + Math.max(0, breakdown.extraCasts));
+      if (c === 0) {
+        mashScore = effectiveScore;
+      }
+      const hitsTarget = matchesBuildHealthTarget(evalRes, details, unboundCompanion);
+      if (
+        effectiveScore > bestScore ||
+        (effectiveScore === bestScore && hitsTarget && !bestHitsTarget)
+      ) {
+        bestScore = effectiveScore;
+        bestEvalRes = evalRes;
+        bestHitsTarget = hitsTarget;
+      }
+    }
+
+    totalSmartScore += Math.max(0, bestScore);
+    totalMashScore += Math.max(0, mashScore);
+    if (bestEvalRes && bestEvalRes.handType !== 'high_card') {
+      madeHitCount += 1;
+    }
+    if (bestEvalRes && matchesBuildHealthTarget(bestEvalRes, details, unboundCompanion)) {
+      targetHitCount += 1;
+    }
+  }
+
+  const targetHitRatePct = Math.max(
+    0,
+    Math.min(100, Math.round((targetHitCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100)),
+  );
+  const madeHandRatePct = Math.max(
+    0,
+    Math.min(100, Math.round((madeHitCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100)),
+  );
+  const avgSmartScore = Math.round(totalSmartScore / BOSS_ESTIMATE_SAMPLE_COUNT);
+  const avgMashScore = Math.round(totalMashScore / BOSS_ESTIMATE_SAMPLE_COUNT);
+  const brainVsMashRatio = Number((avgSmartScore / Math.max(1, avgMashScore)).toFixed(1));
+  const healthTier: ShopDeckHealthTier =
+    targetHitRatePct >= 65 ? 'strong' : targetHitRatePct >= 38 ? 'shaping' : 'scattered';
+
+  const pillText = profile
+    ? `${targetHandLabel}成型 ${targetHitRatePct}%`
+    : `成牌率 ${targetHitRatePct}%`;
+  const ratioText = `主力均分 ${formatBuildHealthScore(avgSmartScore)} · 动脑 ${brainVsMashRatio.toFixed(1)}×`;
+
+  const tierCn =
+    healthTier === 'strong' ? '已成型' : healthTier === 'shaping' ? '塑形中' : '偏松散';
+  const craftHint = !profile
+    ? '先确立核心灯芯流派，再以焚化杂牌、染墨同色、调点连号与拓印核心牌抬高成型率'
+    : profile.requiresFusion
+      ? '保持双门元素均衡，焚化无关杂牌并拓印高点双色牌，可稳步抬高融合触发率'
+      : profile.prefersCompanionDiscard
+        ? '保留高点主牌与伴弃牌，配合焚化杂牌与拓印高收益牌可进一步放大动脑倍差'
+        : targetHandLabel.includes('同元素')
+          ? '优先染墨同色并焚化异色杂牌，可显著拉升同元素成型率与主力均分'
+          : targetHandLabel.includes('顺子')
+            ? '优先调点补齐中段连号缺口并焚化孤点杂牌，可显著抬高顺子成型率'
+            : targetHandLabel.includes('三条')
+              ? '优先拓印高点核心牌并调点叠同点，可快速提升三条系成型率与爆发'
+              : '善用焚化杂牌、染墨、调点与拓印核心牌，可稳步抬升主力成型率与动脑倍差';
+
+  const tooltipText = [
+    `构筑方向：${buildBadge}（${tierCn}）`,
+    `牌库 ${player.deck.length} 张 · 16 手确定性抽样命中「${targetHandLabel}」${targetHitCount}/${BOSS_ESTIMATE_SAMPLE_COUNT} 手（${targetHitRatePct}%，任意成牌率 ${madeHandRatePct}%）`,
+    `动脑主力均分 ${formatBuildHealthScore(avgSmartScore)} 对比 乱按单张均分 ${formatBuildHealthScore(avgMashScore)}（动脑强 ${brainVsMashRatio.toFixed(1)}×，含连放总分）`,
+    `提纯建议：${craftHint}`,
+  ].join('\n');
+
+  return {
+    buildBadge,
+    targetHandLabel,
+    targetHitRatePct,
+    madeHandRatePct,
+    avgSmartScore,
+    avgMashScore,
+    brainVsMashRatio,
+    healthTier,
+    pillText,
+    ratioText,
+    tooltipText,
+  };
+}
+
+function resolveBuildHealthPreviewTag(action: BossEveReadinessPreviewAction): string {
+  switch (action.kind) {
+    case 'deck_service':
+      switch (action.mode) {
+        case 'dye':
+          return '染墨预览';
+        case 'incinerate':
+          return '焚化预览';
+        case 'tune_up':
+        case 'tune_down':
+          return '调点预览';
+        case 'duplicate':
+          return '拓印预览';
+        case 'apply_seal':
+          return '封蜡预览';
+      }
+    case 'buy_wick':
+      return '购芯预览';
+    case 'sell_wick':
+      return '卖芯预览';
+    case 'optimize_wick_order':
+      return '调序预览';
+    case 'pick_card':
+    case 'pick_manual':
+      return '开包预览';
+    case 'buy_item':
+      return '器物预览';
+    case 'buy_weapon':
+    case 'sell_weapon':
+      return '兵刃预览';
+  }
+}
+
+/**
+ * 全夜悬停动作构筑成型度变动预览器（纯函数、无副作用、零 RNG 影响）：
+ * - 复用 `projectShopPlayerForPreviewAction`（与 `shopEngine` 100% 比特级一致）；
+ * - `buy_weapon` / `sell_weapon` 不影响手牌计分直接返回 `null`；非法操作返回 `null`。
+ */
+export function previewShopDeckBuildHealthAction(
+  state: ShopPreviewStateInput,
+  player: ShopPlayerSnapshot,
+  action: BossEveReadinessPreviewAction,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
+  baseHealth?: ShopDeckBuildHealth | null,
+): ShopDeckBuildHealthDelta | null {
+  if (action.kind === 'buy_weapon' || action.kind === 'sell_weapon') {
+    return null;
+  }
+  if (action.kind === 'buy_item') {
+    const itemDef = itemCatalog[action.itemId] ?? SHOP_ITEMS_BY_ID[action.itemId];
+    if (!itemDef || (itemDef.statModifiers.handLimit ?? 0) === 0) {
+      return null;
+    }
+  }
+
+  const before =
+    baseHealth !== undefined ? baseHealth : computeShopDeckBuildHealth(state, player, wickCatalog);
+  if (!before) {
+    return null;
+  }
+
+  const projected = projectShopPlayerForPreviewAction(state, player, action, wickCatalog, itemCatalog);
+  if (!projected) {
+    return null;
+  }
+
+  const after = computeShopDeckBuildHealth(state, projected.projectedPlayer, wickCatalog);
+  if (!after) {
+    return null;
+  }
+
+  const hitRateDeltaPct = after.targetHitRatePct - before.targetHitRatePct;
+  const smartScoreDelta = after.avgSmartScore - before.avgSmartScore;
+  const smartScoreDeltaPct =
+    before.avgSmartScore > 0
+      ? Math.round((smartScoreDelta / before.avgSmartScore) * 100)
+      : after.avgSmartScore > 0
+        ? 100
+        : 0;
+
+  const sameTargetLabel = before.targetHandLabel === after.targetHandLabel;
+  let tone: 'upgrade' | 'downgrade' | 'neutral' = 'neutral';
+  if (!sameTargetLabel) {
+    if (smartScoreDelta > 0) tone = 'upgrade';
+    else if (smartScoreDelta < 0) tone = 'downgrade';
+  } else if (
+    (smartScoreDelta > 0 && hitRateDeltaPct >= 0) ||
+    (hitRateDeltaPct > 0 && smartScoreDelta >= 0) ||
+    smartScoreDeltaPct >= 3
+  ) {
+    tone = 'upgrade';
+  } else if (
+    (smartScoreDelta < 0 && hitRateDeltaPct <= 0) ||
+    (hitRateDeltaPct < 0 && smartScoreDelta <= 0) ||
+    smartScoreDeltaPct <= -3
+  ) {
+    tone = 'downgrade';
+  } else if (smartScoreDelta > 0 || (smartScoreDelta === 0 && hitRateDeltaPct > 0)) {
+    tone = 'upgrade';
+  } else if (smartScoreDelta < 0 || (smartScoreDelta === 0 && hitRateDeltaPct < 0)) {
+    tone = 'downgrade';
+  }
+
+  const fmtSignedPct = (pct: number): string => (pct > 0 ? `+${pct}%` : `${pct}%`);
+  const fmtScoreDeltaTag = (delta: number, pct: number): string => {
+    if (pct !== 0) return fmtSignedPct(pct);
+    if (delta > 0) return `+${formatBuildHealthScore(delta)}`;
+    if (delta < 0) return `-${formatBuildHealthScore(Math.abs(delta))}`;
+    return '0%';
+  };
+  const previewTag = resolveBuildHealthPreviewTag(action);
+
+  let previewText: string;
+  if (!sameTargetLabel) {
+    previewText = `${after.targetHandLabel} ${after.targetHitRatePct}% · 均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)})（动脑 ${after.brainVsMashRatio.toFixed(1)}×）`;
+  } else if (hitRateDeltaPct !== 0) {
+    const scorePart =
+      smartScoreDelta !== 0
+        ? ` · 均分 ${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}（动脑 ${after.brainVsMashRatio.toFixed(1)}×）`
+        : ` · 动脑 ${after.brainVsMashRatio.toFixed(1)}×`;
+    previewText = `${after.targetHandLabel} ${before.targetHitRatePct}%→${after.targetHitRatePct}% (${fmtSignedPct(hitRateDeltaPct)})${scorePart}`;
+  } else if (smartScoreDelta !== 0) {
+    previewText = `主力均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}) · ${after.targetHandLabel} ${after.targetHitRatePct}%`;
+  } else {
+    previewText = `${after.targetHandLabel} ${after.targetHitRatePct}% · 主力均分 ${formatBuildHealthScore(after.avgSmartScore)}（无显著变动）`;
+  }
+
+  return {
+    actionKind: action.kind,
+    before,
+    after,
+    hitRateDeltaPct,
+    smartScoreDelta,
+    smartScoreDeltaPct,
+    tone,
+    previewTag,
+    previewText,
   };
 }
 

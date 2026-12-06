@@ -2007,4 +2007,31 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     expect(dodgeEntry65.valueText).toBe('60% (顶)');
     expect(dodgeEntry65.tone).toBe('capped');
   });
+
+  it('[RT6-P1-2] Boss 前夜候选集补 3–5 张异点散牌：纯烬 16 张牌库配燃灰窑准确估算伴弃大散牌爆发（> 2500）', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const ranks: readonly Card['rank'][] = [10, 10, 9, 8, 6, 4, 2, 1];
+    const ember16: Card[] = [];
+    for (let rep = 0; rep < 2; rep++) {
+      for (let i = 0; i < ranks.length; i++) {
+        ember16.push({
+          id: `rt6_boss_hc_${rep}_${i}`,
+          element: 'ember',
+          rank: ranks[i]!,
+          seal: 'none',
+        });
+      }
+    }
+
+    const est = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      {
+        ...base,
+        deck: ember16,
+        wicks: [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }],
+      },
+    )!;
+    expect(est).not.toBeNull();
+    expect(est.typicalSpellDamage).toBeGreaterThan(2500);
+  });
 });
