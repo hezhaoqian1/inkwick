@@ -666,7 +666,7 @@ export function formatSectSignatureHands(sect: SectCatalogEntry): string {
   if (!bonus) return '全牌型';
   const names = bonus.handTypes.map((ht) => HAND_BASE_STATS[ht].name);
   if (bonus.requiresFusion) {
-    names.push('元素融合');
+    names.push('2+2常规融合');
   }
   return names.join(' / ');
 }

@@ -2094,4 +2094,53 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(realShearsEntry.liftRatio).toBeLessThan(2.0);
     expect(realShearsEntry.flag).toBe('ok');
   });
+
+  it('[RT6-P2-2] 20 夜加权拆分奇数首领夜 N7（1/20）与偶数首领夜 N14（2/20），奇偶镜像灯芯权重严格 50%/50% 对称', () => {
+    const oddMirrorWick = {
+      id: 'w_test_rt6_odd_only',
+      name: '测试纯奇夜镜像灯芯',
+      sect: 'shadow' as const,
+      rarity: 'rare' as const,
+      category: 'add_mult' as const,
+      price: 22,
+      shortEffect: '奇数夜 +10 倍',
+      description: '单测：仅在奇数夜（含首领奇夜 N7）+10 倍率',
+      flavor: '',
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: { nightParity: 'odd' as const },
+          addMult: 10,
+        },
+      ],
+    };
+    const evenMirrorWick = {
+      id: 'w_test_rt6_even_only',
+      name: '测试纯偶夜镜像灯芯',
+      sect: 'shadow' as const,
+      rarity: 'rare' as const,
+      category: 'add_mult' as const,
+      price: 22,
+      shortEffect: '偶数夜 +10 倍',
+      description: '单测：仅在偶数夜（含首领偶夜 N14/N20）+10 倍率',
+      flavor: '',
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: { nightParity: 'even' as const },
+          addMult: 10,
+        },
+      ],
+    };
+
+    const mirrorScan = runWickPowerScan('rt6-p2-2-parity-symmetry', [
+      oddMirrorWick,
+      evenMirrorWick,
+    ]);
+    const oddEntry = mirrorScan.allWickEntries.find((e) => e.id === 'w_test_rt6_odd_only')!;
+    const evenEntry = mirrorScan.allWickEntries.find((e) => e.id === 'w_test_rt6_even_only')!;
+    expect(oddEntry).toBeDefined();
+    expect(evenEntry).toBeDefined();
+    expect(oddEntry.liftRatio).toBeCloseTo(evenEntry.liftRatio, 3);
+  });
 });
