@@ -2196,4 +2196,30 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(scan.overpoweredWickIds).toHaveLength(0);
     expect(scan.underpoweredWickIds).toHaveLength(0);
   }, 60_000);
+
+  it('formatBuildDifferentiationMarkdown 与越界告警按 nightsPerRun 动态渲染末夜文案（10 夜兼容、20 夜显示第20夜）', () => {
+    const n20Report = runBuildDifferentiationSuite({
+      runsPerArchetype: 1,
+      nightsPerRun: 20,
+      seed: 'dynamic-night-label-20',
+    });
+    const md20 = formatBuildDifferentiationMarkdown(n20Report);
+    expect(md20).toContain('主力牌型分化与第 20 夜强度');
+    expect(md20).toContain('| 第20夜均伤 |');
+    expect(md20).not.toContain('第10夜');
+    expect(md20).not.toContain('第 10 夜');
+    for (const failure of n20Report.guardrails.failures) {
+      expect(failure).not.toContain('第10夜');
+      if (failure.includes('强度越界')) {
+        expect(failure).toContain('第20夜强度越界');
+      }
+    }
+
+    const md10 = formatBuildDifferentiationMarkdown({
+      ...n20Report,
+      nightsPerRun: 10,
+    });
+    expect(md10).toContain('主力牌型分化与第 10 夜强度');
+    expect(md10).toContain('| 第10夜均伤 |');
+  }, 30_000);
 });

@@ -4973,7 +4973,7 @@ export function runBuildDifferentiationSuite(
     }
     if (a.night10RatioVsMedian < 0.55 || a.night10RatioVsMedian > 1.85) {
       failures.push(
-        `${a.name} (${a.id}) 第10夜强度越界：${a.night10RatioVsMedian.toFixed(2)}× (需 0.55×–1.85×)`,
+        `${a.name} (${a.id}) 第${nightsPerRun}夜强度越界：${a.night10RatioVsMedian.toFixed(2)}× (需 0.55×–1.85×)`,
       );
     }
   }
@@ -5034,10 +5034,10 @@ export function formatBuildDifferentiationMarkdown(report: BuildDifferentiationR
     `# 《墨烛牌局》M2 构筑驱动牌型分化验收报告（5 路线 × ${report.nightsPerRun} 夜 × ${report.runsPerArchetype} 局/路线）`,
   );
   lines.push('');
-  lines.push(`## 1. 各路线成型期（第 ${report.matureStartNight}–${report.nightsPerRun} 夜）主力牌型分化与第 10 夜强度`);
+  lines.push(`## 1. 各路线成型期（第 ${report.matureStartNight}–${report.nightsPerRun} 夜）主力牌型分化与第 ${report.nightsPerRun} 夜强度`);
   lines.push('');
   lines.push(
-    '| 构筑路线 | 行者 | 达标 | 主力指标 | 主力占比 | #1 牌型 | 对子占比 | 融合率 | 均张/发 | 均发/夜 | 燃尽率 | 第10夜均伤 | 相对中位 | 主诀Lv | 牌组张 |',
+    `| 构筑路线 | 行者 | 达标 | 主力指标 | 主力占比 | #1 牌型 | 对子占比 | 融合率 | 均张/发 | 均发/夜 | 燃尽率 | 第${report.nightsPerRun}夜均伤 | 相对中位 | 主诀Lv | 牌组张 |`,
   );
   lines.push('|---|---|:---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const a of report.archetypes) {
