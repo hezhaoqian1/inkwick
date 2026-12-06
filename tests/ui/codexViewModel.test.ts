@@ -1073,7 +1073,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       name: ENEMY_DEFS.folding_fan.nameZh,
       debutNight: 2,
       isFlying: isFlyingEnemyKind('folding_fan'),
-      terrainTag: '浮空 · 无视浅滩',
+      terrainTag: '浮空 · 无视地形',
       baseHp: ENEMY_DEFS.folding_fan.baseHp,
       baseSpeed: ENEMY_DEFS.folding_fan.baseSpeed,
       isNewRoster: true,
@@ -1546,7 +1546,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       /\b(paper_kite|lantern_ghost|shadow_umbrella|inkstone_golem|night_watchman|undefined|null|NaN|px)\b/i,
     );
 
-    // 7. 图鉴斗场列表前向兼容未来第 3 张地图「墨竹寒庭」（同时 100% 保留宣纸古庭与曲水墨庭原貌）
+    // 7. 图鉴斗场列表前向兼容未来第 4 张地图（同时 100% 保留宣纸古庭 / 曲水墨庭 / 墨竹寒庭原貌）
     const futureMapId = 'bamboo_court' as unknown as ArenaMapId;
     const mutableMaps = ARENA_MAPS as Record<string, ArenaMapMeta>;
     const mutableIds = ALL_ARENA_MAP_IDS as unknown as ArenaMapId[];

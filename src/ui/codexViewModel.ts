@@ -1442,7 +1442,7 @@ const BOSS_LAMP_BAND_PRESETS: Readonly<
 /**
  * 7. 构建「首领与斗场」速查图鉴（100% 单源复用 src/sim/combat 首领/地形/符灯常量与灯阶修正）：
  * - 支持切换灯阶 1–6 / 7–9 / 10 实时换算三大首领血量、单发 35% 伤害上限与高灯变体真招激活态；
- * - 汇总双斗场地形规则（宣纸古庭 / 曲水墨庭）与局内三大符灯机制。
+ * - 汇总全斗场地形规则（单源适配 ALL_ARENA_MAP_IDS / ARENA_MAPS）与局内三大符灯机制。
  */
 export function buildBossAndArenaCodex(
   lampBand: BossCodexLampBand = 'standard',
@@ -1730,7 +1730,7 @@ export function buildBossAndArenaCodex(
     const debutNight = resolveEnemyDebutNight(id);
     const isFlying = isFlyingEnemyKind(id);
     const terrainTag = isFlying
-      ? '浮空 · 无视浅滩'
+      ? '浮空 · 无视地形'
       : id === 'ink_frog'
         ? '跃扑免疫浅滩'
         : null;

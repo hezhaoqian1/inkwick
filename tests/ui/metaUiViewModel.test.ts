@@ -2117,7 +2117,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       /\b(courtyard|winding_pavilion|bamboo_grove|stone_pillar|shallow_ink|bamboo_clump|frost_glaze)\b/i,
     );
 
-    // 2. 轻量 DOM 验证 WalkerSelectUI 双地图切换 + RunStartPayload 透传 + 每日挑战固定古庭
+    // 2. 轻量 DOM 验证 WalkerSelectUI 全斗场三图切换 + RunStartPayload 透传 + 每日挑战固定古庭
     class MapDomEl {
       id = '';
       tagName: string;
@@ -2261,6 +2261,9 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(metaCss).toMatch(/\.iw-walker-shell\s+\.iw-map-grid\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
       expect(metaCss).toContain('[data-map-id="bamboo_grove"]');
       expect(metaCss).toContain('.iw-result-chip.is-map-featured');
+      expect(metaCss).toContain(
+        '.iw-result-shell .iw-result-chip.is-map-featured[data-map-id="bamboo_grove"]',
+      );
 
       selectUI.update({
         unlockedWalkerIds: new Set(['lantern_bearer', 'formation_master']),
@@ -2419,7 +2422,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       preselectBambooUI.destroy();
     }
 
-    // 3. RunResultUI 顶部元信息条：缺省不追加芯片；传入 winding_pavilion / courtyard 精确回显中文名
+    // 3. RunResultUI 顶部元信息条：缺省不追加芯片；非默认斗场（winding_pavilion / bamboo_grove）亮 featured + dataset.mapId，courtyard 非 featured
     const resultRoot = new MapDomEl(doc, 'div');
     const resultUI = new RunResultUI();
     resultUI.mount(resultRoot as unknown as HTMLElement);
@@ -2450,7 +2453,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       const chipsWithoutMap = resultRoot.findAll((e) => e.classList.contains('iw-result-chip'));
       expect(chipsWithoutMap.some((c) => c.textContent.startsWith('斗场'))).toBe(false);
 
-      // 传入 winding_pavilion -> 渲染带 featured 样式的「斗场 · 曲水墨庭」及规则悬浮提示
+      // 传入 winding_pavilion -> 渲染带 featured 样式与 dataset.mapId 的「斗场 · 曲水墨庭」及规则悬浮提示
       resultUI.update({ ...baseSummary, arenaMapId: 'winding_pavilion' });
       const wpChip = resultRoot.findAll(
         (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
@@ -2458,9 +2461,22 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(wpChip).toBeDefined();
       expect(wpChip!.textContent).toBe('斗场 · 曲水墨庭');
       expect(wpChip!.classList.contains('is-map-featured')).toBe(true);
+      expect(wpChip!.dataset.mapId).toBe('winding_pavilion');
       expect(wpChip!.title).toContain('雕石灯柱');
 
-      // 传入 courtyard -> 渲染常规「斗场 · 宣纸古庭」（非 featured）
+      // 传入 bamboo_grove -> 渲染带 featured 样式与 dataset.mapId 的「斗场 · 墨竹寒庭」及寒竹/霜径规则悬浮提示
+      resultUI.update({ ...baseSummary, arenaMapId: 'bamboo_grove' });
+      const bgChip = resultRoot.findAll(
+        (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
+      )[0];
+      expect(bgChip).toBeDefined();
+      expect(bgChip!.textContent).toBe('斗场 · 墨竹寒庭');
+      expect(bgChip!.classList.contains('is-map-featured')).toBe(true);
+      expect(bgChip!.dataset.mapId).toBe('bamboo_grove');
+      expect(bgChip!.title).toContain('6 簇寒竹掩体');
+      expect(bgChip!.title).toContain(`${Math.round(FROST_GLAZE_SPEED_MULT * 100)}%`);
+
+      // 传入 courtyard -> 渲染常规「斗场 · 宣纸古庭」（非 featured，带 dataset.mapId）
       resultUI.update({ ...baseSummary, arenaMapId: 'courtyard' });
       const cyChip = resultRoot.findAll(
         (e) => e.classList.contains('iw-result-chip') && e.textContent.startsWith('斗场'),
@@ -2468,6 +2484,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(cyChip).toBeDefined();
       expect(cyChip!.textContent).toBe('斗场 · 宣纸古庭');
       expect(cyChip!.classList.contains('is-map-featured')).toBe(false);
+      expect(cyChip!.dataset.mapId).toBe('courtyard');
 
       // 传入未知/非法 arenaMapId -> 安全归一化回非 featured「斗场 · 宣纸古庭」
       resultUI.update({
@@ -2480,6 +2497,7 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       expect(fallbackChip).toBeDefined();
       expect(fallbackChip!.textContent).toBe('斗场 · 宣纸古庭');
       expect(fallbackChip!.classList.contains('is-map-featured')).toBe(false);
+      expect(fallbackChip!.dataset.mapId).toBe('courtyard');
     } finally {
       resultUI.destroy();
     }

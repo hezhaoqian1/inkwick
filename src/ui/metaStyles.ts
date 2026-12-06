@@ -810,6 +810,11 @@ const INKWICK_META_UI_CSS = `
   border: 1px solid rgba(35, 73, 66, 0.38);
   color: #183A34;
 }
+.iw-result-shell .iw-result-chip.is-map-featured[data-map-id="bamboo_grove"] {
+  background: rgba(34, 82, 104, 0.15);
+  border: 1px solid rgba(34, 82, 104, 0.4);
+  color: #16394A;
+}
 
 .iw-metrics-grid {
   display: grid;
