@@ -12983,4 +12983,321 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       ui.destroy();
     }
   });
+
+  it('[UX-POLISH-1] .iw-card.is-build-rec defines warm-gold highlight with burning-soon coexistence and zero forbidden units/colors', () => {
+    class PolishCssEl {
+      tagName: string;
+      textContent = '';
+      className = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: PolishCssEl[] = [];
+      ownerDocument: PolishCssDoc;
+      constructor(doc: PolishCssDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: PolishCssEl): PolishCssEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: PolishCssEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: PolishCssEl[]): void {
+        this.children = [...nodes];
+      }
+      remove(): void {}
+      addEventListener(): void {}
+    }
+    class PolishCssDoc {
+      defaultView = null;
+      head: PolishCssEl;
+      private byId = new Map<string, PolishCssEl>();
+      constructor() {
+        this.head = new PolishCssEl(this, 'head');
+      }
+      getElementById(id: string): PolishCssEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): PolishCssEl {
+        const el = new PolishCssEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new PolishCssDoc();
+    const mountEl = new PolishCssEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+
+      const buildRecRule =
+        css.match(/\.iw-card\.is-build-rec:not\(:hover\):not\(\.is-selected\)\s*\{[^}]*\}/)?.[0] ??
+        '';
+      expect(buildRecRule, 'missing .iw-card.is-build-rec highlight rule').toBeTruthy();
+      expect(buildRecRule).toMatch(/border-color\s*:\s*#A8771E/i);
+      expect(buildRecRule).toMatch(/box-shadow\s*:[^;]*rgba\(\s*217,\s*167,\s*43/i);
+      expect(buildRecRule).toMatch(/transform\s*:[^;]*translateY\(calc\(var\(--fan-y\)\s*-\s*3px\)\)/);
+      expect(buildRecRule).not.toMatch(/#C8412D|#E03A2E|#FF3322/i);
+
+      // 与 .is-burning-soon 共存（保持 -3px 轻抬摇动，不跌落回 0px）
+      const burnCoexistRule =
+        css.match(
+          /\.iw-card\.is-build-rec\.is-burning-soon:not\(:hover\):not\(\.is-selected\)\s*\{[^}]*\}/,
+        )?.[0] ?? '';
+      expect(burnCoexistRule, 'missing .is-build-rec.is-burning-soon coexistence rule').toBeTruthy();
+      expect(burnCoexistRule).toContain('iw-burn-shake-build-rec');
+      expect(css).toContain('@keyframes iw-burn-shake-build-rec');
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('[UX-POLISH-1] all 5 .iw-weapon-preview-banner rules use 100% opaque backgrounds with zero translucent rgba or forbidden red-orange tints', () => {
+    class WeaponCssEl {
+      tagName: string;
+      textContent = '';
+      className = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: WeaponCssEl[] = [];
+      ownerDocument: WeaponCssDoc;
+      constructor(doc: WeaponCssDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: WeaponCssEl): WeaponCssEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: WeaponCssEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: WeaponCssEl[]): void {
+        this.children = [...nodes];
+      }
+      remove(): void {}
+      addEventListener(): void {}
+    }
+    class WeaponCssDoc {
+      defaultView = null;
+      head: WeaponCssEl;
+      private byId = new Map<string, WeaponCssEl>();
+      constructor() {
+        this.head = new WeaponCssEl(this, 'head');
+      }
+      getElementById(id: string): WeaponCssEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): WeaponCssEl {
+        const el = new WeaponCssEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new WeaponCssDoc();
+    const mountEl = new WeaponCssEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+
+      const weaponBannerSelectors = [
+        /\.iw-weapon-preview-banner\s*\{[^}]*\}/,
+        /\.iw-weapon-preview-banner\.is-merge-upgrade\s*\{[^}]*\}/,
+        /\.iw-weapon-preview-banner\.is-caution\s*\{[^}]*\}/,
+        /\.iw-weapon-preview-banner\.is-sell-safe\s*\{[^}]*\}/,
+        /\.iw-weapon-preview-banner\.is-blocked\s*\{[^}]*\}/,
+      ];
+      for (const re of weaponBannerSelectors) {
+        const rule = css.match(re)?.[0] ?? '';
+        expect(rule, `missing rule for ${re}`).toBeTruthy();
+        const bgLine = rule.match(/background\s*:[^;]+;/)?.[0] ?? '';
+        expect(bgLine, `missing background declaration in ${rule}`).toBeTruthy();
+        expect(bgLine, `expected 100% opaque background, got: ${bgLine}`).not.toMatch(/rgba\(/i);
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322|212,\s*118,\s*102/i);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('[UX-POLISH-1] ShopUI toggles .has-boss-eve on Boss-Eve nights (6/13/19) vs normal nights (2/12) and defines compact 720p right-column rules', () => {
+    class BossEveDomEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      private _className = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: BossEveDomEl[] = [];
+      parent: BossEveDomEl | null = null;
+      ownerDocument: BossEveDomDoc;
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: BossEveDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      setAttribute(): void {}
+      removeAttribute(): void {}
+      appendChild(child: BossEveDomEl): BossEveDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: BossEveDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: BossEveDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findByClass(cls: string): BossEveDomEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+    }
+    class BossEveDomDoc {
+      defaultView = null;
+      head: BossEveDomEl;
+      private byId = new Map<string, BossEveDomEl>();
+      constructor() {
+        this.head = new BossEveDomEl(this, 'head');
+      }
+      getElementById(id: string): BossEveDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): BossEveDomEl {
+        const el = new BossEveDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new BossEveDomDoc();
+    const mountEl = new BossEveDomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      const player = createInitialShopPlayer('thunder_disciple', 165);
+      const backdrop = mountEl.findByClass('iw-shop-backdrop')!;
+      expect(backdrop).toBeTruthy();
+
+      // 1. 常规夜（N2 / N12）关闭 .has-boss-eve；Boss 前夜（N6 / N13 / N19）开启 .has-boss-eve
+      const cases: readonly { readonly night: number; readonly expectBossEve: boolean }[] = [
+        { night: 2, expectBossEve: false },
+        { night: 6, expectBossEve: true },
+        { night: 12, expectBossEve: false },
+        { night: 13, expectBossEve: true },
+        { night: 19, expectBossEve: true },
+        { night: 2, expectBossEve: false },
+      ];
+      for (const tc of cases) {
+        const st = openNightShop(tc.night, player, [], new SeededRng(`ux-polish-n${tc.night}`));
+        ui.update(st, player);
+        expect(
+          backdrop.classList.contains('has-boss-eve'),
+          `night ${tc.night} should have has-boss-eve=${tc.expectBossEve}`,
+        ).toBe(tc.expectBossEve);
+      }
+
+      // 2. styles.ts 定义仅限 Boss 前夜生效的右栏紧凑规则，非 Boss 前夜基线样式 100% 保持不动
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const compactRe of [
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-shop-columns\s*>\s*\.iw-shop-col:last-child\s*\{[^}]*\}/,
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-overview-block\s*\{[^}]*\}/,
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-manual-grid\s*\{[^}]*\}/,
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-manual-cell\s*\{[^}]*\}/,
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-stats-grid\s*\{[^}]*\}/,
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-stat-line\s*\{[^}]*\}/,
+      ]) {
+        const rule = css.match(compactRe)?.[0] ?? '';
+        expect(rule, `missing Boss-Eve compact CSS rule for ${compactRe}`).toBeTruthy();
+        expect(rule).not.toMatch(/#C8412D|#E03A2E|#FF3322/i);
+      }
+
+      // 非 Boss 前夜基线样式完好
+      expect(css).toMatch(/\.iw-overview-block\s*\{[^}]*padding:\s*5px 7px;/);
+      expect(css).toMatch(/\.iw-manual-cell\s*\{[^}]*padding:\s*1\.5px 5px;/);
+      expect(css).toMatch(/\.iw-stat-line\s*\{[^}]*padding:\s*0\.5px 4px;/);
+    } finally {
+      ui.destroy();
+    }
+  });
 });

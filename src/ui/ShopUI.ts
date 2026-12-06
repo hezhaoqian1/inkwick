@@ -1615,6 +1615,7 @@ export class ShopUI {
         ? estimateBossEveReadiness(state, player, WICKS_BY_ID)
         : null;
     this.baseBossReadiness = readiness;
+    this.rootEl?.classList.toggle('has-boss-eve', readiness !== null);
     if (!readiness) {
       strip.replaceChildren();
       strip.style.display = 'none';
