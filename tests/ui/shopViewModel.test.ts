@@ -33,10 +33,12 @@ import {
 import { META_SAVE_KEY } from '../../src/sim/meta';
 import type { ShopPlayerSnapshot, ShopState } from '../../src/sim/shop/types';
 import { ShopUI } from '../../src/ui/ShopUI';
+import { SANDBOX_PRESETS } from '../../src/ui/ScoringSandbox';
 import {
   WEAPON_TIER_ACCENT,
   WEAPON_TIER_RARITY,
   analyzeWickOrderOptimization,
+  applyWickOrderMoves,
   buildCardPackChoicesViewModel,
   buildDeckBuildGroupsView,
   buildDeckOverviewViewModel,
@@ -11086,5 +11088,76 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escAfterDestroyPrevent });
     expect(onOpenSettings).toHaveBeenCalledTimes(3);
     expect(escAfterDestroyPrevent).not.toHaveBeenCalled();
+  });
+
+  it('[RT4-P1-1] 多规则灯芯槽内复合仿射判序：[百家灯, 燃灰窑] 真实升分 3686→4611 且检出逆序并将燃灰窑移至左侧，同时 7 套 SANDBOX_PRESETS 全零误报', () => {
+    const wicks: readonly WickState[] = [
+      { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+      { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+    ];
+    const hand: readonly Card[] = [
+      { id: 'rt4_e9', element: 'ember', rank: 9, seal: 'none' },
+      { id: 'rt4_f4', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'rt4_t2', element: 'thunder', rank: 2, seal: 'none' },
+    ];
+    const evalRes = evaluateHand(hand, collectHandEvalOptions(wicks, WICKS_BY_ID));
+    expect(evalRes.handType).toBe('high_card');
+    expect(evalRes.nonScoringCards).toHaveLength(2);
+
+    const scoreBefore = scoreHand(evalRes, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      maxWickSlots: 5,
+      rng: new SeededRng('rt4-p1-1-before'),
+    }).finalScore;
+
+    const swapped: readonly WickState[] = [wicks[1]!, wicks[0]!];
+    const scoreAfter = scoreHand(evalRes, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: swapped,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      maxWickSlots: 5,
+      rng: new SeededRng('rt4-p1-1-after'),
+    }).finalScore;
+
+    expect(scoreBefore).toBe(3686);
+    expect(scoreAfter).toBe(4611);
+    expect(scoreAfter).toBeGreaterThan(scoreBefore);
+
+    // 关键断言：多规则灯芯槽内复合仿射下，[百家灯, 燃灰窑] 严格帕累托占优，必须检出逆序并将燃灰窑移至百家灯左侧
+    const opt = analyzeWickOrderOptimization(wicks, WICKS_BY_ID, 5);
+    expect(opt).not.toBeNull();
+    expect(opt!.tipText).toContain('燃灰窑');
+    expect(opt!.tipText).toContain('百家灯');
+    const reordered = applyWickOrderMoves(wicks, opt!.moves);
+    expect(reordered.map((w) => w.id)).toEqual(['wick_ash_kiln', 'wick_hundred_schools']);
+    expect(analyzeWickOrderOptimization(reordered, WICKS_BY_ID, 5)).toBeNull();
+
+    // 全门派数 d ∈ {3, 4, 5} 下 [百家灯, 燃灰窑, ...] 同样检出逆序且换序后归零
+    const fiveSectWicks: readonly WickState[] = [
+      { id: 'wick_hundred_schools', sect: 'misc', stacks: 0 },
+      { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+    ];
+    const opt5 = analyzeWickOrderOptimization(fiveSectWicks, WICKS_BY_ID, 5);
+    expect(opt5).not.toBeNull();
+    const reordered5 = applyWickOrderMoves(fiveSectWicks, opt5!.moves);
+    expect(reordered5.findIndex((w) => w.id === 'wick_ash_kiln')).toBeLessThan(
+      reordered5.findIndex((w) => w.id === 'wick_hundred_schools'),
+    );
+    expect(analyzeWickOrderOptimization(reordered5, WICKS_BY_ID, 5)).toBeNull();
+
+    // 不回归守卫：全部 7 套内置 SANDBOX_PRESETS 均保持零误报
+    expect(SANDBOX_PRESETS).toHaveLength(7);
+    for (const preset of SANDBOX_PRESETS) {
+      expect(analyzeWickOrderOptimization(preset.wicks, WICKS_BY_ID, 5)).toBeNull();
+    }
   });
 });

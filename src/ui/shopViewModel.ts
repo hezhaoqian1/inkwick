@@ -39,6 +39,14 @@ import type {
   WickRarity,
   WickScoringRule,
 } from '../sim/cards/types';
+import {
+  INK_SEA_LORD_CONTACT_DAMAGE,
+  INK_SEA_LORD_MAX_HP,
+  MAX_EFFECTIVE_DRAW_SPEED,
+  PAPER_JUDGE_MAX_HP,
+  THOUSAND_LANTERNS_MAX_HP,
+  WEAPON_DEFS,
+} from '../sim/combat';
 import { clampLampTier, getCumulativeLampTierModifiers } from '../sim/meta/lampTiers';
 import { SeededRng } from '../sim/core/rng';
 import {
@@ -3257,6 +3265,7 @@ function estimateRuleMultParams(
   wick: WickState,
   distinctSectCount: number,
   emptySlots: number,
+  minNonScoringFloor = 0,
 ): { readonly addMult: number; readonly mulMult: number } {
   let addMult = rule.addMult !== undefined && Number.isFinite(rule.addMult) && rule.addMult > 0 ? rule.addMult : 0;
   let mulMult = rule.mulMult !== undefined && Number.isFinite(rule.mulMult) && rule.mulMult > 0 ? rule.mulMult : 1;
@@ -3278,7 +3287,7 @@ function estimateRuleMultParams(
         units = 4;
         break;
       case 'per_non_scoring_card':
-        units = 2;
+        units = Math.max(2, minNonScoringFloor);
         break;
       case 'per_ink_drops':
         units = 5;
@@ -3301,6 +3310,186 @@ function estimateRuleMultParams(
   return { addMult, mulMult };
 }
 
+/**
+ * 静态蕴含判定：当同枚灯芯、同结算阶段的 `triggerRule` 触发时，`companionRule` 是否必然伴随同发。
+ * - `per_non_scoring_card` 仅在 `triggerRule.condition?.minNonScoringCards >= 1` 时保证非零同发；
+ * - 无条件 `companionRule` 必然同发；有条件 `companionRule` 的全部约束均须被 `triggerRule.condition` 逻辑蕴含。
+ */
+function doesRuleImplyCompanionRule(
+  triggerRule: WickScoringRule,
+  companionRule: WickScoringRule,
+): boolean {
+  if (triggerRule === companionRule) {
+    return true;
+  }
+  const cT = triggerRule.condition;
+  const cC = companionRule.condition;
+
+  if (
+    companionRule.dynamic?.kind === 'per_non_scoring_card' &&
+    (cT?.minNonScoringCards ?? 0) < 1
+  ) {
+    return false;
+  }
+
+  if (!cC) {
+    return true;
+  }
+  if (!cT) {
+    return false;
+  }
+
+  const isSubset = <T>(sub: readonly T[] | undefined, sup: readonly T[] | undefined): boolean => {
+    if (!sup || sup.length === 0) return true;
+    if (!sub || sub.length === 0) return false;
+    const supSet = new Set<T>(sup);
+    return sub.every((item) => supSet.has(item));
+  };
+
+  if (cC.cardElements && !isSubset(cT.cardElements, cC.cardElements)) return false;
+  if (cC.cardParity !== undefined && cT.cardParity !== cC.cardParity) return false;
+  if (cC.cardRanks && !isSubset(cT.cardRanks, cC.cardRanks)) return false;
+  if (cC.cardHasSeal !== undefined) {
+    const tImpliesHasSeal =
+      cT.cardHasSeal === true || (cT.cardSeals !== undefined && cT.cardSeals.length > 0);
+    if (cC.cardHasSeal ? !tImpliesHasSeal : cT.cardHasSeal !== false) return false;
+  }
+  if (cC.cardSeals && !isSubset(cT.cardSeals, cC.cardSeals)) return false;
+
+  if (cC.handTypes || cC.excludeHandTypes) {
+    const setT = cT.handTypes
+      ? new Set<HandType>(cT.handTypes)
+      : new Set<HandType>(HAND_TYPES_ASCENDING);
+    if (cT.excludeHandTypes) {
+      for (const ex of cT.excludeHandTypes) setT.delete(ex);
+    }
+    const setC = cC.handTypes
+      ? new Set<HandType>(cC.handTypes)
+      : new Set<HandType>(HAND_TYPES_ASCENDING);
+    if (cC.excludeHandTypes) {
+      for (const ex of cC.excludeHandTypes) setC.delete(ex);
+    }
+    for (const h of setT) {
+      if (!setC.has(h)) return false;
+    }
+  }
+
+  if (cC.spellElements && !isSubset(cT.spellElements, cC.spellElements)) return false;
+  if (cC.requiresFusion !== undefined) {
+    const tRequiresFusion =
+      cT.requiresFusion === true || (cT.fusionTypes !== undefined && cT.fusionTypes.length > 0);
+    if (cC.requiresFusion ? !tRequiresFusion : cT.requiresFusion !== false) return false;
+  }
+  if (cC.fusionTypes && !isSubset(cT.fusionTypes, cC.fusionTypes)) return false;
+  if (
+    cC.playedContainsElement !== undefined &&
+    cT.playedContainsElement !== cC.playedContainsElement &&
+    cT.scoringContainsElement !== cC.playedContainsElement
+  ) {
+    return false;
+  }
+  if (
+    cC.scoringContainsElement !== undefined &&
+    cT.scoringContainsElement !== cC.scoringContainsElement
+  ) {
+    return false;
+  }
+  if (cC.minScoringCards !== undefined && (cT.minScoringCards ?? 0) < cC.minScoringCards) return false;
+  if (
+    cC.maxScoringCards !== undefined &&
+    (cT.maxScoringCards === undefined || cT.maxScoringCards > cC.maxScoringCards)
+  ) {
+    return false;
+  }
+  if (
+    cC.minNonScoringCards !== undefined &&
+    (cT.minNonScoringCards ?? 0) < cC.minNonScoringCards
+  ) {
+    return false;
+  }
+  if (
+    cC.maxHandSizeBeforeCast !== undefined &&
+    (cT.maxHandSizeBeforeCast === undefined || cT.maxHandSizeBeforeCast > cC.maxHandSizeBeforeCast)
+  ) {
+    return false;
+  }
+  if (
+    cC.minHandSizeAfterCast !== undefined &&
+    (cT.minHandSizeAfterCast ?? 0) < cC.minHandSizeAfterCast
+  ) {
+    return false;
+  }
+  if (
+    cC.maxHandSizeAfterCast !== undefined &&
+    (cT.maxHandSizeAfterCast === undefined || cT.maxHandSizeAfterCast > cC.maxHandSizeAfterCast)
+  ) {
+    return false;
+  }
+  if (
+    cC.minBurnedThisNight !== undefined &&
+    (cT.minBurnedThisNight ?? 0) < cC.minBurnedThisNight
+  ) {
+    return false;
+  }
+  if (
+    cC.minDashesRecently !== undefined &&
+    (cT.minDashesRecently ?? 0) < cC.minDashesRecently
+  ) {
+    return false;
+  }
+  if (cC.minInkDrops !== undefined && (cT.minInkDrops ?? 0) < cC.minInkDrops) return false;
+  if (
+    cC.minUniqueElementsInHand !== undefined &&
+    (cT.minUniqueElementsInHand ?? 0) < cC.minUniqueElementsInHand
+  ) {
+    return false;
+  }
+  if (
+    cC.exactUniqueElementsScored !== undefined &&
+    cT.exactUniqueElementsScored !== cC.exactUniqueElementsScored
+  ) {
+    return false;
+  }
+  if (cC.nightParity !== undefined && cT.nightParity !== cC.nightParity) return false;
+  if (cC.isBossNight !== undefined && cT.isBossNight !== cC.isBossNight) return false;
+  if (
+    cC.minFormationNodes !== undefined &&
+    (cT.minFormationNodes ?? 0) < cC.minFormationNodes
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * 构造同枚灯芯在 `triggerRule` 触发时的槽内真实复合仿射 `M -> mul * M + offset`：
+ * 按灯芯内部 `scoringRules` 声明顺序依次复合所有必然伴随同发规则 `M -> (M + a_i) * m_i`。
+ */
+function estimateComposedWickAffineForTriggerRule(
+  triggerRule: WickScoringRule,
+  phaseRules: readonly WickScoringRule[],
+  wick: WickState,
+  distinctSectCount: number,
+  emptySlots: number,
+): { readonly mul: number; readonly offset: number } {
+  let mul = 1;
+  let offset = 0;
+  const minNonScoring = triggerRule.condition?.minNonScoringCards ?? 0;
+
+  for (let i = 0; i < phaseRules.length; i++) {
+    const rule = phaseRules[i]!;
+    if (!doesRuleImplyCompanionRule(triggerRule, rule)) {
+      continue;
+    }
+    const p = estimateRuleMultParams(rule, wick, distinctSectCount, emptySlots, minNonScoring);
+    offset = (offset + p.addMult) * p.mulMult;
+    mul *= p.mulMult;
+  }
+
+  return { mul, offset };
+}
+
 function isWickPairInvertedInPhase(
   leftWick: WickState,
   leftDef: WickDefinition | undefined,
@@ -3319,7 +3508,7 @@ function isWickPairInvertedInPhase(
   if (leftTier > rightTier) {
     return hasCompatibleMulBeforeAddPair(leftDef, rightDef, phase, evalOptions, emptySlots);
   }
-  // 同为纯 +倍(0) 或纯 ×倍(2) 满足交换律；仅同为 +/×倍(1) 混合型需按精确仿射净增伤 delta = aR*mR*(mL-1) - aL*mL*(mR-1) 判序
+  // 同为纯 +倍(0) 或纯 ×倍(2) 满足交换律；仅同为 +/×倍(1) 混合型需按槽内复合仿射 delta = cR*(mL-1) - cL*(mR-1) 判序
   if (leftTier !== 1 || !leftDef?.scoringRules || !rightDef?.scoringRules) {
     return false;
   }
@@ -3342,14 +3531,26 @@ function isWickPairInvertedInPhase(
   let negLoss = 0;
   for (let i = 0; i < leftRules.length; i++) {
     const rL = leftRules[i]!;
-    const pL = estimateRuleMultParams(rL, leftWick, distinctSectCount, emptySlots);
+    const affL = estimateComposedWickAffineForTriggerRule(
+      rL,
+      leftRules,
+      leftWick,
+      distinctSectCount,
+      emptySlots,
+    );
     for (let j = 0; j < rightRules.length; j++) {
       const rR = rightRules[j]!;
       if (!canTwoRulesCoTrigger(rL, rR, phase, evalOptions)) {
         continue;
       }
-      const pR = estimateRuleMultParams(rR, rightWick, distinctSectCount, emptySlots);
-      const delta = pR.addMult * pR.mulMult * (pL.mulMult - 1) - pL.addMult * pL.mulMult * (pR.mulMult - 1);
+      const affR = estimateComposedWickAffineForTriggerRule(
+        rR,
+        rightRules,
+        rightWick,
+        distinctSectCount,
+        emptySlots,
+      );
+      const delta = affR.offset * (affL.mul - 1) - affL.offset * (affR.mul - 1);
       if (delta > 1e-6) {
         posGain += delta;
       } else if (delta < -1e-6) {
@@ -3420,14 +3621,19 @@ function countSamePhaseOrderInversions(
 export function analyzeWickOrderOptimization(
   wicks: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  maxWickSlots: number = MAX_WICK_SLOTS,
 ): WickOrderOptimization | null {
-  const clamped = wicks.slice(0, MAX_WICK_SLOTS);
+  const safeMaxSlots = Math.max(
+    1,
+    Math.floor(Number.isFinite(maxWickSlots) ? maxWickSlots : MAX_WICK_SLOTS),
+  );
+  const clamped = wicks.slice(0, safeMaxSlots);
   if (clamped.length < 2) {
     return null;
   }
 
   const evalOptions = collectHandEvalOptions(clamped, wickCatalog);
-  const emptySlots = Math.max(0, MAX_WICK_SLOTS - clamped.length);
+  const emptySlots = Math.max(0, safeMaxSlots - clamped.length);
   const distinctSectCount = new Set(clamped.map((w) => w.sect)).size;
   const initialInversions = countSamePhaseOrderInversions(
     clamped,
@@ -5937,8 +6143,9 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   7: {
     night: 7,
     name: '纸面判官',
-    baseHp: 13_500,
-    baseHitDamage: 28,
+    baseHp: PAPER_JUDGE_MAX_HP,
+    // 对齐 src/sim/combat/bosses.ts:149 VERDICT_DAMAGE_P2 = 32（首领最高单击伤害）
+    baseHitDamage: 32,
     baseWindowSec: 50,
     expectedMinWicks: 2,
     requiresMulMult: false,
@@ -5946,8 +6153,9 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   14: {
     night: 14,
     name: '千灯阁',
-    baseHp: 80_000,
-    baseHitDamage: 38,
+    baseHp: THOUSAND_LANTERNS_MAX_HP,
+    // 对齐 src/sim/combat/combatSim.ts:345 LANTERN_CINDER_DMG_P2 = 32（首领最高单击伤害）
+    baseHitDamage: 32,
     baseWindowSec: 50,
     expectedMinWicks: 3,
     requiresMulMult: true,
@@ -5955,25 +6163,31 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   20: {
     night: 20,
     name: '墨海之主',
-    baseHp: 900_000,
-    baseHitDamage: 52,
+    baseHp: INK_SEA_LORD_MAX_HP,
+    // 对齐 src/sim/combat/combatSim.ts:363/416 INK_SEA_LORD_CONTACT_DAMAGE = INK_SURGE_DMG_P3 = 34
+    baseHitDamage: INK_SEA_LORD_CONTACT_DAMAGE,
     baseWindowSec: 52,
     expectedMinWicks: 4,
     requiresMulMult: true,
   },
 };
 
-/** 对齐 CombatSim 真实法术折算系数、暴击/超暴击、摸牌上限、阵图引爆与 Boss 单发 35% 硬上限 */
+/** 对齐 CombatSim 真实法术折算系数、暴击/超暴击、摸牌上限、阵图引爆、5 雷自弹回、香炉烟阵跳数与 Boss 单发 35% 硬上限 */
 const BOSS_ESTIMATE_SPELL_DAMAGE_SCALE = 0.55;
 const BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC = 0.35;
 const BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC = 2.2;
-const BOSS_ESTIMATE_MAX_DRAW_SPEED = 2.0;
+const BOSS_ESTIMATE_MAX_DRAW_SPEED = MAX_EFFECTIVE_DRAW_SPEED;
 const BOSS_ESTIMATE_SPELL_CRIT_MULT = 1.75;
 const BOSS_ESTIMATE_OVERCRIT_RATIO = 1.5;
 const BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW = 1.0;
 const BOSS_ESTIMATE_FORMATION_DETONATE_2NODE = 0.45;
 const BOSS_ESTIMATE_FORMATION_DETONATE_3NODE = 0.72;
 const BOSS_ESTIMATE_FORMATION_DETONATE_CAP = 2.0;
+const BOSS_ESTIMATE_THUNDER_BASE_HOPS = 3;
+const BOSS_ESTIMATE_THUNDER_BOUNCE_DECAY = 0.78;
+const BOSS_ESTIMATE_EMBER_THUNDER_SOLO_SCALE = 0.9;
+// 对齐 combatSim.ts: INCENSE_DURATION_SEC = 4.0, INCENSE_TICK_INTERVAL_SEC = 0.4（首帧即刻出伤共 11 跳）
+const BOSS_ESTIMATE_INCENSE_TICKS_PER_CAST = 11;
 const BOSS_ESTIMATE_SAMPLE_COUNT = 16;
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -6044,9 +6258,31 @@ function drawDeterministicSampleHand(
   return hand;
 }
 
+function collectPreferredWickElements(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): readonly ElementType[] {
+  const counts = new Map<ElementType, number>();
+  const addSect = (sect: SectType | undefined): void => {
+    if (sect && isElementSect(sect)) {
+      counts.set(sect, (counts.get(sect) ?? 0) + 1);
+    }
+  };
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    addSect(w.sect);
+    addSect(w.secondarySect ?? def?.secondarySect);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || ELEMENTS.indexOf(a[0]) - ELEMENTS.indexOf(b[0]))
+    .map(([el]) => el);
+}
+
 function collectCandidateIndexSets(
   hand: readonly Card[],
   evalOptions: HandEvalOptions,
+  preferredElements: readonly ElementType[] = [],
 ): readonly (readonly number[])[] {
   const len = hand.length;
   if (len === 0) return [];
@@ -6119,6 +6355,7 @@ function collectCandidateIndexSets(
     if (list) list.push(entry);
     else byRank.set(entry.c.rank, [entry]);
   }
+  const activePreferredEls = preferredElements.filter((el) => byElement.has(el));
   const rankGroups = [...byRank.values()].sort(
     (a, b) => b.length - a.length || b[0]!.c.rank - a[0]!.c.rank,
   );
@@ -6132,9 +6369,45 @@ function collectCandidateIndexSets(
       const take1 = Math.min(5 - take0, g1.length);
       push([...g0.slice(0, take0).map((x) => x.idx), ...g1.slice(0, take1).map((x) => x.idx)]);
     }
+    // 兼顾已装灯芯优先元素：防止门派/元素绑定被同点数异色牌截断或被非优先高点对子遮蔽
+    if (activePreferredEls.length > 0) {
+      const prefSet = new Set<ElementType>(activePreferredEls);
+      const sortForPref = (group: readonly { c: Card; idx: number }[]) =>
+        group
+          .slice()
+          .sort(
+            (a, b) =>
+              Number(prefSet.has(b.c.element)) - Number(prefSet.has(a.c.element)) ||
+              Number(b.c.seal !== 'none') - Number(a.c.seal !== 'none') ||
+              a.idx - b.idx,
+          );
+      const g0Pref = sortForPref(g0);
+      push(g0Pref.slice(0, Math.min(5, g0Pref.length)).map((x) => x.idx));
+      if (rankGroups.length >= 2 && rankGroups[1]!.length >= 2) {
+        const g1Pref = sortForPref(rankGroups[1]!);
+        const take0 = Math.min(3, g0Pref.length);
+        const take1 = Math.min(5 - take0, g1Pref.length);
+        push([
+          ...g0Pref.slice(0, take0).map((x) => x.idx),
+          ...g1Pref.slice(0, take1).map((x) => x.idx),
+        ]);
+      }
+      if (!g0.some((x) => prefSet.has(x.c.element))) {
+        const prefGroup = rankGroups.find(
+          (g) => g.length >= 2 && g.some((x) => prefSet.has(x.c.element)),
+        );
+        if (prefGroup) {
+          const gp = sortForPref(prefGroup);
+          push(gp.slice(0, Math.min(5, gp.length)).map((x) => x.idx));
+          const take0 = Math.min(3, g0.length);
+          const take1 = Math.min(5 - take0, gp.length);
+          push([...g0.slice(0, take0).map((x) => x.idx), ...gp.slice(0, take1).map((x) => x.idx)]);
+        }
+      }
+    }
   }
 
-  // 5. 顺子与同元素顺子候选（按不重复点数连续窗口扫描，兼容 4 张顺子、缺 1 顺与同色同点优选）
+  // 5. 顺子与同元素顺子候选（按不重复点数连续窗口扫描，兼容 4 张顺子、缺 1 顺与构筑优先元素同点优选）
   const straightMin = Math.max(3, Math.min(5, evalOptions.straightMinCards ?? 5));
   const maxGapSpan = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
   const scanStraightFromEntries = (entries: readonly { rank: number; idx: number }[]): void => {
@@ -6156,14 +6429,76 @@ function collectCandidateIndexSets(
     }
   };
 
+  const sortedRanksDesc = [...byRank.keys()].sort((a, b) => b - a);
   const uniqueRankEntries: { rank: number; idx: number }[] = [];
-  for (const [rank, list] of byRank.entries()) {
+  for (let i = 0; i < sortedRanksDesc.length; i++) {
+    const rank = sortedRanksDesc[i]!;
+    const list = byRank.get(rank)!;
     // 同点数存在多张时优先带蜡封牌，提升顺子候选得分上限
     const bestEntry = list.find((item) => item.c.seal !== 'none') ?? list[0]!;
     uniqueRankEntries.push({ rank, idx: bestEntry.idx });
   }
-  uniqueRankEntries.sort((a, b) => b.rank - a.rank);
   scanStraightFromEntries(uniqueRankEntries);
+
+  // 单优先元素顺子扫描：同点数优先保留构筑优先元素（次优先带蜡封），防异色牌遮蔽门派共鸣/元素灯芯
+  for (let p = 0; p < activePreferredEls.length; p++) {
+    const prefEl = activePreferredEls[p]!;
+    const prefEntries: { rank: number; idx: number }[] = [];
+    for (let i = 0; i < sortedRanksDesc.length; i++) {
+      const rank = sortedRanksDesc[i]!;
+      const list = byRank.get(rank)!;
+      const bestEntry =
+        list.find((item) => item.c.element === prefEl && item.c.seal !== 'none') ??
+        list.find((item) => item.c.element === prefEl) ??
+        list.find((item) => item.c.seal !== 'none') ??
+        list[0]!;
+      prefEntries.push({ rank, idx: bestEntry.idx });
+    }
+    scanStraightFromEntries(prefEntries);
+  }
+
+  // 双优先元素组合顺子扫描：兼顾并蒂/双元素融合顺子（正反双序平局破拆，覆盖 2+2 双色融合顺子）
+  for (let a = 0; a < activePreferredEls.length; a++) {
+    for (let b = a + 1; b < activePreferredEls.length; b++) {
+      const pairs: readonly [ElementType, ElementType][] = [
+        [activePreferredEls[a]!, activePreferredEls[b]!],
+        [activePreferredEls[b]!, activePreferredEls[a]!],
+      ];
+      for (let dir = 0; dir < pairs.length; dir++) {
+        const [elA, elB] = pairs[dir]!;
+        let countA = 0;
+        let countB = 0;
+        const dualEntries: { rank: number; idx: number }[] = [];
+        for (let i = 0; i < sortedRanksDesc.length; i++) {
+          const rank = sortedRanksDesc[i]!;
+          const list = byRank.get(rank)!;
+          const pickEl = (el: ElementType) =>
+            list.find((item) => item.c.element === el && item.c.seal !== 'none') ??
+            list.find((item) => item.c.element === el);
+          const candA = pickEl(elA);
+          const candB = pickEl(elB);
+          let chosen: { c: Card; idx: number };
+          if (candA && candB) {
+            if (countA < countB) {
+              chosen = candA;
+            } else if (countB < countA) {
+              chosen = candB;
+            } else if (candB.c.seal !== 'none' && candA.c.seal === 'none') {
+              chosen = candB;
+            } else {
+              chosen = candA;
+            }
+          } else {
+            chosen = candA ?? candB ?? list.find((item) => item.c.seal !== 'none') ?? list[0]!;
+          }
+          if (chosen.c.element === elA) countA += 1;
+          else if (chosen.c.element === elB) countB += 1;
+          dualEntries.push({ rank, idx: chosen.idx });
+        }
+        scanStraightFromEntries(dualEntries);
+      }
+    }
+  }
 
   // 同元素顺子专用扫描：防止同点数异色牌遮蔽同素顺子
   for (const list of byElement.values()) {
@@ -6318,6 +6653,7 @@ function evaluateDeterministicSampledSpellMetrics(
   let madeCount = 0;
   const handTypeCounts = new Map<HandType, number>();
   const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
+  const preferredElements = collectPreferredWickElements(wicks, wickCatalog);
 
   for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
     const drawnHand = drawDeterministicSampleHand(
@@ -6326,7 +6662,7 @@ function evaluateDeterministicSampledSpellMetrics(
       s,
       options.nightNumber,
     );
-    const candidates = collectCandidateIndexSets(drawnHand, evalOptions);
+    const candidates = collectCandidateIndexSets(drawnHand, evalOptions, preferredElements);
     let bestDamage = 0;
     let bestCardsLen = 1;
     let bestHandType: HandType = 'high_card';
@@ -6393,14 +6729,41 @@ function evaluateDeterministicSampledSpellMetrics(
         BOSS_ESTIMATE_SPELL_CRIT_MULT + overcritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO;
       const castCritMult = 1 + effectiveCritChance * (spellCritMult - 1);
       const triggers = 1 + Math.max(0, breakdown.retriggerCount);
-      const singleTriggerSpellDmg =
-        breakdown.finalScore *
-        BOSS_ESTIMATE_SPELL_DAMAGE_SCALE *
-        metaMult *
-        damagePct *
-        castCritMult;
-      // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，不随 retrigger 复乘）
-      let formationDetonateMult = 0;
+      const spellBaseDmg =
+        breakdown.finalScore * BOSS_ESTIMATE_SPELL_DAMAGE_SCALE * metaMult * damagePct;
+      // 对齐 CombatSim：雷火劫主链单体 0.9×（溅射跳过主目标），5 雷基石单体首领折返自弹回（0.78^h × 递加筹码）
+      const isThunderChainSpell =
+        evalRes.fusionType === 'ember_thunder' ||
+        evalRes.fusionType === 'frost_thunder' ||
+        evalRes.fusionType === 'thunder_shadow' ||
+        (evalRes.fusionType === null && evalRes.primaryElement === 'thunder');
+      let singleTargetSpellScale =
+        evalRes.fusionType === 'ember_thunder' ? BOSS_ESTIMATE_EMBER_THUNDER_SOLO_SCALE : 1;
+      if (isThunderChainSpell && breakdown.spellModifiers.thunderBounceKeystone) {
+        const walkerThunderBonus = WALKERS_BY_ID[player.walkerId]?.thunderChainBonus ?? 0;
+        const maxHops = Math.max(
+          1,
+          Math.floor(
+            BOSS_ESTIMATE_THUNDER_BASE_HOPS +
+              (breakdown.spellModifiers.chainBonus ?? 0) +
+              walkerThunderBonus,
+          ),
+        );
+        const chipsPerChain = Math.max(0, breakdown.spellModifiers.chipsPerChain ?? 0);
+        const finalChipsDenom = Math.max(1, breakdown.finalChips);
+        let bounceTotalMult = 0;
+        let bounceDecay = 1;
+        for (let hop = 0; hop < maxHops; hop++) {
+          if (hop > 0) bounceDecay *= BOSS_ESTIMATE_THUNDER_BOUNCE_DECAY;
+          const chainScale = chipsPerChain > 0 ? 1 + (hop * chipsPerChain) / finalChipsDenom : 1;
+          bounceTotalMult += chainScale * bounceDecay;
+        }
+        singleTargetSpellScale *= bounceTotalMult;
+      }
+      const singleTriggerSpellDmg = spellBaseDmg * singleTargetSpellScale * castCritMult;
+      // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，
+      // 不随 retrigger/雷链折返复乘，且仅吃角色暴击+灯芯暴击与 5 影超暴击，不继承影系自带暴击）
+      let formationDetonateDmg = 0;
       if (
         player.walkerId === 'formation_master' &&
         evalRes.handType !== 'high_card' &&
@@ -6411,9 +6774,26 @@ function evaluateDeterministicSampledSpellMetrics(
             ? BOSS_ESTIMATE_FORMATION_DETONATE_3NODE
             : BOSS_ESTIMATE_FORMATION_DETONATE_2NODE;
         const bonusDet = Math.max(0, breakdown.spellModifiers.formationDetonateBonusMult ?? 0);
-        formationDetonateMult = Math.min(BOSS_ESTIMATE_FORMATION_DETONATE_CAP, baseDet + bonusDet);
+        const formationDetonateMult = Math.min(
+          BOSS_ESTIMATE_FORMATION_DETONATE_CAP,
+          baseDet + bonusDet,
+        );
+        const rawDetCritChance =
+          baseCritChance + (breakdown.spellModifiers.critChanceBonus ?? 0);
+        const effectiveDetCritChance = clampFinite(rawDetCritChance, baseCritChance, 0, 1);
+        const detOvercritOverflow =
+          breakdown.spellModifiers.shadowOvercritKeystone && rawDetCritChance > 1
+            ? Math.min(BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW, Math.max(0, rawDetCritChance - 1))
+            : 0;
+        const detCritMult =
+          1 +
+          effectiveDetCritChance *
+            (BOSS_ESTIMATE_SPELL_CRIT_MULT +
+              detOvercritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO -
+              1);
+        formationDetonateDmg = spellBaseDmg * formationDetonateMult * detCritMult;
       }
-      const totalCastDmg = singleTriggerSpellDmg * (triggers + formationDetonateMult);
+      const totalCastDmg = singleTriggerSpellDmg * triggers + formationDetonateDmg;
       const effectiveDmg = Math.min(options.bossSingleCastCap, Math.max(0, totalCastDmg));
       if (effectiveDmg > bestDamage) {
         bestDamage = effectiveDmg;
@@ -6451,8 +6831,15 @@ function evaluateDeterministicSampledSpellMetrics(
 
   const avgCardsPlayed = Math.max(1.5, totalCardsPlayed / BOSS_ESTIMATE_SAMPLE_COUNT);
   const wickDrawIntervalMult = clampFinite(passiveMods.drawIntervalMult, 1, 0.4, 2.5);
-  const drawIntervalSec =
-    (BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC * wickDrawIntervalMult) / drawSpeed;
+  // 严格对齐 cardEngine.ts:917-920 复合摸速硬上限 MAX_EFFECTIVE_DRAW_SPEED = 2.0
+  const effectiveDrawSpeed = Math.min(
+    BOSS_ESTIMATE_MAX_DRAW_SPEED,
+    drawSpeed / wickDrawIntervalMult,
+  );
+  const drawIntervalSec = Math.max(
+    0.25,
+    BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC / effectiveDrawSpeed,
+  );
   const drawSupplyCasts =
     (sampleHandSize + options.effectiveWindowSec / drawIntervalSec) / avgCardsPlayed;
   const tempoCapCasts = options.effectiveWindowSec / 2.6;
@@ -6512,7 +6899,6 @@ export function estimateBossEveReadiness(
   const damagePct = clampFinite(player.stats.damagePct, 1, 0.25, 5);
   const attackSpeed = clampFinite(player.stats.attackSpeed, 1, 0.3, 4);
   const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
-  const weaponCritMult = 1 + baseCritChance * (BOSS_ESTIMATE_SPELL_CRIT_MULT - 1);
   const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
   const armor = clampFinite(player.stats.armor, 0, -10, 200);
   const dodgeChance = clampFinite(player.stats.dodge, 0, 0, 0.65);
@@ -6534,23 +6920,28 @@ export function estimateBossEveReadiness(
     const wSpec = SHOP_WEAPON_SPECS_BY_ID[wp.id];
     if (!wSpec) continue;
     const tierScale = wSpec.tierDamageScale[wp.tier] ?? 1;
+    const weaponDef = WEAPON_DEFS[wp.id];
+    const perWeaponCritMult =
+      1 + baseCritChance * ((weaponDef?.critMult ?? BOSS_ESTIMATE_SPELL_CRIT_MULT) - 1);
     const multishotScale =
-      wp.id === 'talisman_dart' && wp.tier >= 4
-        ? 3
-        : wp.id === 'talisman_dart' && wp.tier >= 3
-          ? 2
-          : wp.id === 'paper_umbrella' && wp.tier >= 4
-            ? 2.1
-            : wp.id === 'paper_umbrella' && wp.tier >= 2
-              ? 1.5
-              : 1;
+      wp.id === 'incense_burner'
+        ? BOSS_ESTIMATE_INCENSE_TICKS_PER_CAST
+        : wp.id === 'talisman_dart' && wp.tier >= 4
+          ? 3
+          : wp.id === 'talisman_dart' && wp.tier >= 3
+            ? 2
+            : wp.id === 'paper_umbrella' && wp.tier >= 4
+              ? 2.1
+              : wp.id === 'paper_umbrella' && wp.tier >= 2
+                ? 1.5
+                : 1;
     const bossUptime =
       wSpec.roleKind === 'projectile' ? 0.72 : wSpec.roleKind === 'hazard' ? 0.62 : 0.45;
     const rawDps =
       ((wSpec.baseDamage * tierScale * multishotScale) / Math.max(0.15, wSpec.cooldownSec)) *
       attackSpeed *
       damagePct *
-      weaponCritMult *
+      perWeaponCritMult *
       bossUptime;
     if (Number.isFinite(rawDps) && rawDps > 0) {
       totalWeaponDps += rawDps;
@@ -6609,7 +7000,7 @@ export function estimateBossEveReadiness(
 
   // 5. 生成 1 句面向当前夜市的精准补强建议
   const hasMulMult = hasMultiplicativeWick(player.wicks, wickCatalog);
-  const wickOrderOpt = analyzeWickOrderOptimization(player.wicks, wickCatalog);
+  const wickOrderOpt = analyzeWickOrderOptimization(player.wicks, wickCatalog, player.maxWickSlots);
   let adviceText: string;
   if (wickOrderOpt !== null && damageRatio < 1.3) {
     adviceText = '灯芯顺位未优，先在右栏点「一键优化」（+倍放左、×倍放右）免费提伤';
@@ -6931,7 +7322,9 @@ export function previewBossEveReadinessAction(
     };
     actionLabel = `预览出售 T${target.tier}「${spec?.name ?? target.id}」`;
   } else if (action.kind === 'optimize_wick_order') {
-    const opt = action.optimization ?? analyzeWickOrderOptimization(player.wicks, wickCatalog);
+    const opt =
+      action.optimization ??
+      analyzeWickOrderOptimization(player.wicks, wickCatalog, player.maxWickSlots);
     if (!opt || opt.moves.length === 0) {
       return null;
     }

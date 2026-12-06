@@ -31,6 +31,14 @@ import {
   type WickState,
 } from '../contracts';
 import { SeededRng } from '../core/rng';
+import {
+  INK_SEA_LORD_MAX_HP,
+  INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
+  PAPER_JUDGE_MAX_HP,
+  PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
+  THOUSAND_LANTERNS_MAX_HP,
+  THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
+} from '../combat';
 import { createCardEngine, DEFAULT_OPENING_DRAW_COUNT } from './cardEngine';
 import { createInitialDeck, DEFAULT_DRAW_INTERVAL, removeCardsFromDeck } from './deck';
 import { collectHandEvalOptions, evaluateHand } from './handEvaluator';
@@ -1050,8 +1058,12 @@ function buildTailoredScenariosForWick(def: WickDefinition): readonly SampleHand
   ]);
 }
 
+/** 与 CombatSim 保持单一真相的法术计分→伤害折算系数与法术暴击倍率 */
+const SPELL_SCORE_DAMAGE_SCALE = 0.55;
+const SPELL_CRIT_MULT = 1.75;
+
 /** 估算一次施放在实战中的等效期望伤害（包含额外施放次数与法术特效折算） */
-function estimateEffectiveCombatDamage(
+export function estimateEffectiveCombatDamage(
   scoreResult: ReturnType<typeof scoreHand>,
 ): number {
   let effective = scoreResult.finalScore * (1 + scoreResult.extraCasts);
@@ -1060,9 +1072,9 @@ function estimateEffectiveCombatDamage(
   if (mod.frozenTargetDamageMult > 1) {
     effective *= 1 + (mod.frozenTargetDamageMult - 1) * 0.7;
   }
-  // 暴击率提升按 2.0x 暴伤期望折算
+  // 暴击率提升按真实 SPELL_CRIT_MULT (1.75x) 暴伤期望折算
   if (mod.critChanceBonus > 0) {
-    effective *= 1 + mod.critChanceBonus;
+    effective *= 1 + mod.critChanceBonus * (SPELL_CRIT_MULT - 1);
   }
   // 范围与灼烧/连锁按适度战斗等效折算（保守避免虚高）
   if (mod.burnDurationBonus > 0) {
@@ -1255,6 +1267,7 @@ export function runWickPowerScan(
     readonly night: number;
     readonly label: string;
     readonly bossHpAnchor: number | null;
+    readonly bossSingleHitCapFrac: number | null;
     readonly normalMobHpAnchor: number;
     readonly manualLevel: number;
     readonly wicks: readonly WickState[];
@@ -1266,6 +1279,7 @@ export function runWickPowerScan(
       night: 1,
       label: '第 1 夜（起手裸牌/1 普通灯芯）',
       bossHpAnchor: null,
+      bossSingleHitCapFrac: null,
       normalMobHpAnchor: 32,
       manualLevel: 1,
       wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
@@ -1279,7 +1293,8 @@ export function runWickPowerScan(
     {
       night: 7,
       label: '第 7 夜（Boss 纸面判官 · 3 灯芯 + 2 门派）',
-      bossHpAnchor: 5_000,
+      bossHpAnchor: PAPER_JUDGE_MAX_HP,
+      bossSingleHitCapFrac: PAPER_JUDGE_SINGLE_HIT_CAP_FRAC,
       normalMobHpAnchor: 220,
       manualLevel: 3,
       wicks: [
@@ -1306,7 +1321,8 @@ export function runWickPowerScan(
     {
       night: 14,
       label: '第 14 夜（中位常规 · 非空手 / 1 琉璃 + 1 常规蜡封）',
-      bossHpAnchor: 80_000,
+      bossHpAnchor: THOUSAND_LANTERNS_MAX_HP,
+      bossSingleHitCapFrac: THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
       normalMobHpAnchor: 2_100,
       manualLevel: 6,
       wicks: [
@@ -1331,7 +1347,8 @@ export function runWickPowerScan(
     {
       night: 14,
       label: '第 14 夜（高胡天花板 · 断弦清手 + 2 琉璃葫芦）',
-      bossHpAnchor: 80_000,
+      bossHpAnchor: THOUSAND_LANTERNS_MAX_HP,
+      bossSingleHitCapFrac: THOUSAND_LANTERNS_SINGLE_HIT_CAP_FRAC,
       normalMobHpAnchor: 2_100,
       manualLevel: 6,
       wicks: [
@@ -1356,7 +1373,8 @@ export function runWickPowerScan(
     {
       night: 20,
       label: '第 20 夜（Boss 墨海之主 · 5 纯烬满配终局）',
-      bossHpAnchor: 950_000,
+      bossHpAnchor: INK_SEA_LORD_MAX_HP,
+      bossSingleHitCapFrac: INK_SEA_LORD_SINGLE_HIT_CAP_FRAC,
       normalMobHpAnchor: 14_500,
       manualLevel: 10,
       wicks: [
@@ -1414,6 +1432,11 @@ export function runWickPowerScan(
     });
     const avg = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
     const max = Math.max(...scores);
+    const singleHitCapFrac = cp.bossSingleHitCapFrac ?? PAPER_JUDGE_SINGLE_HIT_CAP_FRAC;
+    const cappedBossDamage =
+      cp.bossHpAnchor !== null && avg > 0
+        ? Math.min(cp.bossHpAnchor * singleHitCapFrac, avg * SPELL_SCORE_DAMAGE_SCALE)
+        : 0;
     return {
       night: cp.night,
       label: cp.label,
@@ -1423,8 +1446,8 @@ export function runWickPowerScan(
       avgSingleCastScore: avg,
       maxSingleCastScore: max,
       castsToKillBoss:
-        cp.bossHpAnchor !== null && avg > 0
-          ? Number((cp.bossHpAnchor / avg).toFixed(1))
+        cp.bossHpAnchor !== null && cappedBossDamage > 0
+          ? Number((cp.bossHpAnchor / cappedBossDamage).toFixed(1))
           : null,
     };
   });

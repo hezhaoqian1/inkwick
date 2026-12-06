@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { WICKS_BY_ID } from '../../src/data';
+import { ELEMENT_META, FUSION_META, HAND_BASE_STATS, SECTS, WICKS_BY_ID } from '../../src/data';
+import { evaluateHand, scoreHand, type WickDefinition } from '../../src/sim/cards';
+import { WEAPON_DEFS } from '../../src/sim/combat';
+import type { Card } from '../../src/sim/contracts';
 import { SeededRng } from '../../src/sim/core/rng';
 import { createDefaultMetaSave, createRunSessionSetup } from '../../src/sim/meta';
 import {
@@ -884,12 +887,12 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     expect(sellTempo.detailText).toContain('法术窗口 -');
     expect(sellTempo.detailText).not.toContain('暂不拉低窗口斩杀线');
 
-    // 2. tierDelta < 0 && offensePctDelta > 0：高输出但恰好卡在 4 击承伤线（136 HP / 34 伤 = 4 击），购入扣血加伤器物「百劫丹炉」(-14 HP → 122 HP = 3 击偏脆) 致降档（胜算充裕 → 可堪一战），严格判 downgrade
+    // 2. tierDelta < 0 && offensePctDelta > 0：高输出但恰好卡在 4 击承伤线（N7 灯阶 7 真实重击 round(32*1.2)=38 伤，152 HP / 38 伤 = 4 击），购入扣血加伤器物「百劫丹炉」(-14 HP → 138 HP = 3 击偏脆) 致降档（胜算充裕 → 可堪一战），严格判 downgrade
     const borderlineHpPlayer: ShopPlayerSnapshot = {
       ...cappedPlayer,
       ownedItemIds: [],
-      extraStatModifiers: [{ maxHp: 36 }],
-      stats: { ...cappedPlayer.stats, maxHp: 136, armor: 0, damagePct: 1.8 },
+      extraStatModifiers: [{ maxHp: 52 }],
+      stats: { ...cappedPlayer.stats, maxHp: 152, armor: 0, damagePct: 1.8 },
     };
     const buyFurnace = previewBossEveReadinessAction(
       { night: 6, lampTier: 7, bossHpMult: 1.4 },
@@ -1531,5 +1534,450 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     } finally {
       shopUI.destroy();
     }
+  });
+
+  // =========================================================================
+  // 第 3 轮红队深审（8f3b3c46）先测后修 TDD 复现测试（[P1-1] ~ [P1-4]）
+  // =========================================================================
+
+  it('[RT3-P1-1] Boss 前夜首领重击伤严格对齐斗场最高攻击（N7=32 / N14=32 / N20=34），不误判 N19/N13 偏脆降档', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    // N19 灯阶 1：maxHp=100, armor=4, dodge=0 -> 34 * 15/19 = 27 -> floor(100/27) = 3 击（非偏脆）
+    const n19L1 = estimateBossEveReadiness(
+      { night: 19, lampTier: 1 },
+      { ...base, stats: { ...base.stats, maxHp: 100, armor: 4, dodge: 0 } },
+    )!;
+    expect(n19L1.tooltipText).toContain('重击约 34 伤');
+    expect(n19L1.survivableHits).toBe(3);
+    expect(n19L1.survivalWeak).toBe(false);
+
+    // N19 灯阶 7（bossDamageMult=1.2，偏脆线 <=3）：maxHp=120, armor=10 -> round(34*1.2)=41 -> round(41*15/25)=25 -> floor(120/25)=4 击（稳健）
+    const n19L7 = estimateBossEveReadiness(
+      { night: 19, lampTier: 7 },
+      { ...base, stats: { ...base.stats, maxHp: 120, armor: 10, dodge: 0 } },
+    )!;
+    expect(n19L7.tooltipText).toContain('重击约 41 伤');
+    expect(n19L7.survivableHits).toBe(4);
+    expect(n19L7.survivalWeak).toBe(false);
+
+    // N13 灯阶 1（千灯阁 P2 灰烬阵 32）：maxHp=96, armor=0 -> floor(96/32) = 3 击（非偏脆）
+    const n13L1 = estimateBossEveReadiness(
+      { night: 13, lampTier: 1 },
+      { ...base, stats: { ...base.stats, maxHp: 96, armor: 0, dodge: 0 } },
+    )!;
+    expect(n13L1.tooltipText).toContain('重击约 32 伤');
+    expect(n13L1.survivableHits).toBe(3);
+    expect(n13L1.survivalWeak).toBe(false);
+
+    // N6 灯阶 1（纸面判官 P2 墨判环 32）：maxHp=60, armor=0 -> floor(60/32) = 1 击（旧 28 误算为 2 击）
+    const n6L1 = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      { ...base, stats: { ...base.stats, maxHp: 60, armor: 0, dodge: 0 } },
+    )!;
+    expect(n6L1.tooltipText).toContain('重击约 32 伤');
+    expect(n6L1.survivableHits).toBe(1);
+    expect(n6L1.survivalWeak).toBe(true);
+  });
+
+  it('[RT3-P1-2] Boss 前夜摸牌速率遵守 MAX_EFFECTIVE_DRAW_SPEED=2.0 复合硬上限，满速悬停速摸灯芯零幻影增伤', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const cappedPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [],
+      weapons: [],
+      stats: { ...base.stats, drawSpeed: 2.0, handLimit: 8 },
+    };
+    const withQuickDraw: ShopPlayerSnapshot = {
+      ...cappedPlayer,
+      wicks: [{ id: 'wick_quick_draw', sect: 'thunder', stacks: 0 }],
+    };
+
+    const beforeCap = estimateBossEveReadiness({ night: 6, lampTier: 1 }, cappedPlayer)!;
+    const afterCap = estimateBossEveReadiness({ night: 6, lampTier: 1 }, withQuickDraw)!;
+    // sampleHandSize = 8 > 4 不触发疾风符计分规则，且 drawSpeed 已满 2.0 硬上限 -> 零幻影窗口增伤
+    expect(afterCap.estimatedSpellWindowDamage).toBe(beforeCap.estimatedSpellWindowDamage);
+    expect(afterCap.damageRatio).toBe(beforeCap.damageRatio);
+
+    // 悬停预览购买疾风符同样零幻影增伤
+    const hoverShop = openNightShop(6, cappedPlayer, [], new SeededRng('rt3-draw-cap'));
+    const hoverPreview = previewBossEveReadinessAction(hoverShop, cappedPlayer, {
+      kind: 'buy_wick',
+      slot: {
+        wickId: 'wick_quick_draw',
+        sect: 'thunder',
+        name: WICKS_BY_ID.wick_quick_draw!.name,
+        price: WICKS_BY_ID.wick_quick_draw!.price,
+        isTwin: false,
+      },
+    });
+    expect(hoverPreview).not.toBeNull();
+    expect(hoverPreview!.spellWindowDamageDelta).toBe(0);
+
+    // 未满 2.0 上限时（drawSpeed=1.0），疾风符（0.75× 摸牌间隔 -> 1.333× 摸速）仍正确带来正窗口增伤
+    const uncappedPlayer: ShopPlayerSnapshot = {
+      ...cappedPlayer,
+      stats: { ...cappedPlayer.stats, drawSpeed: 1.0, handLimit: 8 },
+    };
+    const beforeUncapped = estimateBossEveReadiness({ night: 6, lampTier: 1 }, uncappedPlayer)!;
+    const afterUncapped = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      { ...uncappedPlayer, wicks: [{ id: 'wick_quick_draw', sect: 'thunder', stacks: 0 }] },
+    )!;
+    expect(afterUncapped.estimatedSpellWindowDamage).toBeGreaterThan(
+      beforeUncapped.estimatedSpellWindowDamage,
+    );
+  });
+
+  it('[RT3-P1-3] Boss 前夜兵刃 DPS 计入香炉 11 跳烟阵持续伤，并逐武器读取 WEAPON_DEFS[id].critMult', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const makeWeaponPlayer = (
+      weaponId: 'incense_burner' | 'abacus_bead' | 'bronze_bell',
+      critChance: number,
+    ): ShopPlayerSnapshot => ({
+      ...base,
+      wicks: [],
+      weapons: [{ id: weaponId, tier: 1, cooldownRemaining: 0 }],
+      stats: {
+        ...base.stats,
+        attackSpeed: 1,
+        damagePct: 1,
+        critChance,
+      },
+    });
+
+    // T1 香炉：4.0s / 0.4s + 1 = 11 跳，critMult = 1.5，bossUptime = 0.62，N6 窗口 50s -> 约 1075 伤（而非旧 99 伤）
+    const incenseDef = WEAPON_DEFS.incense_burner;
+    const expectedIncense = Math.round(
+      ((incenseDef.baseDamage * 11) / incenseDef.cooldownSec) *
+        (1 + 0.05 * (incenseDef.critMult - 1)) *
+        0.62 *
+        50,
+    );
+    const incenseEst = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      makeWeaponPlayer('incense_burner', 0.05),
+    )!;
+    expect(incenseEst.estimatedWeaponWindowDamage).toBe(expectedIncense);
+    expect(incenseEst.estimatedWeaponWindowDamage).toBeGreaterThan(900);
+
+    // 100% 暴击下：算盘珠按真实 critMult = 1.85（非 1.75），铜铃按真实 critMult = 1.65（非 1.75）
+    const abacusDef = WEAPON_DEFS.abacus_bead;
+    const expectedAbacus = Math.round(
+      (abacusDef.baseDamage / abacusDef.cooldownSec) * abacusDef.critMult * 0.72 * 50,
+    );
+    const abacusEst = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      makeWeaponPlayer('abacus_bead', 1.0),
+    )!;
+    expect(abacusEst.estimatedWeaponWindowDamage).toBe(expectedAbacus);
+
+    const bellDef = WEAPON_DEFS.bronze_bell;
+    const expectedBell = Math.round(
+      (bellDef.baseDamage / bellDef.cooldownSec) * bellDef.critMult * 0.45 * 50,
+    );
+    const bellEst = estimateBossEveReadiness(
+      { night: 6, lampTier: 1 },
+      makeWeaponPlayer('bronze_bell', 1.0),
+    )!;
+    expect(bellEst.estimatedWeaponWindowDamage).toBe(expectedBell);
+  });
+
+  it('[RT3-P1-4] Boss 前夜法术模型精确计入 5 雷折返自弹回+递加筹码、雷火劫 0.9 单体系数，且阵图师引阵不泄漏影系自带暴击', () => {
+    const mk = (id: string, element: Card['element'], rank: Card['rank']): Card => ({
+      id,
+      element,
+      rank,
+      seal: 'none',
+    });
+
+    // 4a. 5 雷基石单体折返自弹回 + 雷链递加筹码 + 雷公徒额外 +2 跳
+    const dummyThunderCatalog: Record<string, WickDefinition> = { ...WICKS_BY_ID };
+    const fiveThunderWicks = [1, 2, 3, 4, 5].map((i) => {
+      const id = `test_plain_thunder_${i}`;
+      dummyThunderCatalog[id] = {
+        id,
+        name: `测试雷芯${i}`,
+        sect: 'thunder',
+        rarity: 'common',
+        category: 'rule_changer',
+        price: 20,
+        shortEffect: '仅提供雷门计数',
+        description: '仅提供雷门计数',
+        flavor: '测试',
+      };
+      return { id, sect: 'thunder' as const, stacks: 0 };
+    });
+    const pureThunderStraightDeck: Card[] = [
+      mk('t1', 'thunder', 2),
+      mk('t2', 'thunder', 3),
+      mk('t3', 'thunder', 4),
+      mk('t4', 'thunder', 5),
+      mk('t5', 'thunder', 6),
+      mk('t6', 'thunder', 8),
+      mk('t7', 'thunder', 9),
+      mk('t8', 'thunder', 10),
+    ];
+    const baseThunder = createInitialShopPlayer('lantern_bearer', 200);
+    const fiveThunderLantern: ShopPlayerSnapshot = {
+      ...baseThunder,
+      deck: pureThunderStraightDeck,
+      wicks: fiveThunderWicks,
+      weapons: [],
+      stats: { ...baseThunder.stats, critChance: 0, damagePct: 1, handLimit: 8 },
+    };
+    const fiveThunderDisciple: ShopPlayerSnapshot = {
+      ...fiveThunderLantern,
+      walkerId: 'thunder_disciple',
+    };
+
+    const lanternEst = estimateBossEveReadiness(
+      { night: 19, lampTier: 1 },
+      fiveThunderLantern,
+      dummyThunderCatalog,
+    )!;
+    const discipleEst = estimateBossEveReadiness(
+      { night: 19, lampTier: 1 },
+      fiveThunderDisciple,
+      dummyThunderCatalog,
+    )!;
+
+    // 计算单发 5 雷顺子理论折返总倍率（8 跳 vs 雷公徒 10 跳）
+    const straightEval = evaluateHand(pureThunderStraightDeck.slice(0, 5));
+    const straightScore = scoreHand(straightEval, {
+      wicks: fiveThunderWicks,
+      wickCatalog: dummyThunderCatalog,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      handLevels: baseThunder.manualLevels,
+      maxWickSlots: baseThunder.maxWickSlots,
+      maxHandSize: 8,
+      heldCards: pureThunderStraightDeck.slice(5),
+      handSizeBeforeCast: 8,
+      totalDeckSize: 8,
+      deckCards: pureThunderStraightDeck,
+      nightNumber: 14,
+      isBossNight: true,
+      walkerId: 'lantern_bearer',
+      inkDrops: 200,
+      rng: new SeededRng('rt3-thunder-check'),
+    });
+    const singleHopDmg =
+      straightScore.finalScore * 0.55 * ELEMENT_META.thunder.spellMultiplier;
+    expect(lanternEst.typicalSpellDamage).toBeGreaterThan(singleHopDmg * 3.5);
+    expect(discipleEst.typicalSpellDamage).toBeGreaterThan(lanternEst.typicalSpellDamage);
+
+    // 4b. 雷火劫（ember_thunder）单体首领主链系数为 0.9（不含副溅射自伤）
+    const emberThunderDeck: Card[] = [
+      mk('et1', 'ember', 5),
+      mk('et2', 'ember', 5),
+      mk('et3', 'thunder', 7),
+      mk('et4', 'thunder', 7),
+      mk('et5', 'ember', 2),
+      mk('et6', 'thunder', 4),
+      mk('et7', 'ember', 9),
+      mk('et8', 'thunder', 10),
+    ];
+    const etPlayer: ShopPlayerSnapshot = {
+      ...baseThunder,
+      deck: emberThunderDeck,
+      wicks: [],
+      weapons: [],
+      stats: { ...baseThunder.stats, critChance: 0, damagePct: 1, handLimit: 8 },
+    };
+    const etEval = evaluateHand(emberThunderDeck.slice(0, 4));
+    expect(etEval.fusionType).toBe('ember_thunder');
+    const etScore = scoreHand(etEval, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      handLevels: etPlayer.manualLevels,
+      maxWickSlots: etPlayer.maxWickSlots,
+      maxHandSize: 8,
+      heldCards: emberThunderDeck.slice(4),
+      handSizeBeforeCast: 8,
+      totalDeckSize: 8,
+      deckCards: emberThunderDeck,
+      nightNumber: 7,
+      isBossNight: true,
+      walkerId: 'lantern_bearer',
+      inkDrops: 200,
+      rng: new SeededRng('rt3-et-check'),
+    });
+    const expectedEtDmg = Math.round(
+      etScore.finalScore * 0.55 * FUSION_META.ember_thunder.spellMultiplier * 0.9,
+    );
+    const etEst = estimateBossEveReadiness({ night: 6, lampTier: 1 }, etPlayer)!;
+    expect(etEst.typicalSpellDamage).toBe(expectedEtDmg);
+
+    // 4c. 阵图师引阵回响不继承影系自带 +25% 暴击（critChance=0 时主法术 1.1875×，引阵 1.0×）
+    const shadowPairDeck: Card[] = [
+      mk('sp1', 'shadow', 5),
+      mk('sp2', 'shadow', 5),
+      mk('sp3', 'ember', 1),
+      mk('sp4', 'frost', 3),
+      mk('sp5', 'thunder', 7),
+      mk('sp6', 'ember', 9),
+      mk('sp7', 'frost', 10),
+      mk('sp8', 'thunder', 2),
+    ];
+    const formationBase = createInitialShopPlayer('formation_master', 200);
+    const formationPlayer: ShopPlayerSnapshot = {
+      ...formationBase,
+      deck: shadowPairDeck,
+      wicks: [],
+      weapons: [],
+      stats: { ...formationBase.stats, critChance: 0, damagePct: 1, handLimit: 8 },
+    };
+    const shadowPairEval = evaluateHand(shadowPairDeck.slice(0, 2));
+    expect(shadowPairEval.handType).toBe('pair');
+    expect(shadowPairEval.primaryElement).toBe('shadow');
+    const shadowPairScore = scoreHand(shadowPairEval, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      handLevels: formationPlayer.manualLevels,
+      maxWickSlots: formationPlayer.maxWickSlots,
+      maxHandSize: 8,
+      heldCards: shadowPairDeck.slice(2),
+      handSizeBeforeCast: 8,
+      totalDeckSize: 8,
+      deckCards: shadowPairDeck,
+      nightNumber: 7,
+      isBossNight: true,
+      walkerId: 'formation_master',
+      inkDrops: 200,
+      rng: new SeededRng('rt3-fm-check'),
+    });
+    const spellBase = shadowPairScore.finalScore * 0.55 * ELEMENT_META.shadow.spellMultiplier;
+    const shadowCritMult = 1 + 0.25 * (1.75 - 1); // 1.1875
+    const dmg3Node = spellBase * shadowCritMult + spellBase * 0.72;
+    const dmg2Node = spellBase * shadowCritMult + spellBase * 0.45;
+    const expectedFmTypical = Math.round((dmg3Node + dmg2Node) / 2);
+    const fmEst = estimateBossEveReadiness({ night: 6, lampTier: 1 }, formationPlayer)!;
+    expect(fmEst.typicalSpellDamage).toBe(expectedFmTypical);
+  });
+
+  it('[RT4-P1-3] Boss 前夜顺子候选扫描按已装灯芯元素优选同点数牌，避免 3 雷构筑被同点异色牌遮蔽导致 4× 低估', () => {
+    const mk = (id: string, element: Card['element'], rank: Card['rank']): Card => ({
+      id,
+      element,
+      rank,
+      seal: 'none',
+    });
+    const base = createInitialShopPlayer('thunder_disciple', 200);
+    // 8 张全牌组：[烬5, 烬6, 霜7, 霜8, 烬9, 雷5, 雷6, 雷2]
+    // 同点数 5/6 同时含烬牌与雷牌；3 雷灯芯要求成牌含雷才触发雷门共鸣与天鼓芯
+    const deck: Card[] = [
+      mk('e5', 'ember', 5),
+      mk('e6', 'ember', 6),
+      mk('f7', 'frost', 7),
+      mk('f8', 'frost', 8),
+      mk('e9', 'ember', 9),
+      mk('t5', 'thunder', 5),
+      mk('t6', 'thunder', 6),
+      mk('t2', 'thunder', 2),
+    ];
+    const player: ShopPlayerSnapshot = {
+      ...base,
+      deck,
+      wicks: [
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        straight: 3,
+      },
+    };
+
+    // N13 Boss 前夜（N14 千灯阁单发 35% 上限 28,000，不触顶）：
+    // 合法含雷顺子 [烬9, 霜8, 霜7, 雷6, 雷5] 真实伤害约 25,096（修复前按哈希序半数样本丢弃雷5/雷6仅估 14,846）
+    const est = estimateBossEveReadiness({ night: 13, lampTier: 1 }, player)!;
+    expect(est).not.toBeNull();
+    expect(est.typicalSpellDamage).toBeGreaterThanOrEqual(24000);
+
+    // 极端遮蔽：若同点烬5/烬6 带蜡封而雷5/雷6 无蜡封，修复前全部 16 样本均被 `seal !== 'none'` 锁定烬5/烬6 跌至 ~6,194（4.05× 低估），
+    // 修复后单优先元素顺子扫描仍稳定检出 [烬9, 霜8, 霜7, 雷6, 雷5] >= 24,000
+    const sealedEmberDeck: Card[] = deck.map((c) =>
+      c.id === 'e5' || c.id === 'e6' ? { ...c, seal: 'gold_wax' as const } : c,
+    );
+    const estSealedEmber = estimateBossEveReadiness(
+      { night: 13, lampTier: 1 },
+      { ...player, deck: sealedEmberDeck },
+    )!;
+    expect(estSealedEmber).not.toBeNull();
+    expect(estSealedEmber.typicalSpellDamage).toBeGreaterThanOrEqual(24000);
+
+    // 双优先元素（并蒂·暗雷芯）顺子扫描：同点数含雷/影双元素时凑出 2+2 暗雷融合顺子 [影9, 雷8, 影7, 雷6, 烬5]
+    const dualDeck: Card[] = [
+      mk('ds9', 'shadow', 9),
+      mk('dt8', 'thunder', 8),
+      mk('ds8', 'shadow', 8),
+      mk('dt7', 'thunder', 7),
+      mk('ds7', 'shadow', 7),
+      mk('dt6', 'thunder', 6),
+      mk('de5', 'ember', 5),
+      mk('df2', 'frost', 2),
+    ];
+    const dualPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: dualDeck,
+      wicks: [
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        straight: 3,
+      },
+    };
+    const dualEst = estimateBossEveReadiness({ night: 13, lampTier: 1 }, dualPlayer)!;
+    expect(dualEst).not.toBeNull();
+    expect(dualEst.typicalHandName).toBe('顺子');
+    // 验算：必须命中 2雷+2影 暗雷融合顺子 [影9, 雷8, 影7, 雷6, 烬5]，伤害严格高于未融合 3雷+1影顺子 [影9, 雷8, 雷7, 雷6, 烬5]
+    const fusionStraightCards = [dualDeck[0]!, dualDeck[1]!, dualDeck[4]!, dualDeck[5]!, dualDeck[6]!];
+    const nonFusionStraightCards = [dualDeck[0]!, dualDeck[1]!, dualDeck[3]!, dualDeck[5]!, dualDeck[6]!];
+    const fusionEval = evaluateHand(fusionStraightCards);
+    const nonFusionEval = evaluateHand(nonFusionStraightCards);
+    expect(fusionEval.fusionType).toBe('thunder_shadow');
+    expect(nonFusionEval.fusionType).toBeNull();
+    const scoreOpts = {
+      wicks: dualPlayer.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      handLevels: dualPlayer.manualLevels,
+      maxWickSlots: dualPlayer.maxWickSlots,
+      maxHandSize: 8,
+      handSizeBeforeCast: 8,
+      totalDeckSize: 8,
+      deckCards: dualDeck,
+      nightNumber: 14,
+      isBossNight: true,
+      walkerId: dualPlayer.walkerId,
+      inkDrops: 200,
+    };
+    const fusionScore = scoreHand(fusionEval, {
+      ...scoreOpts,
+      heldCards: [dualDeck[2]!, dualDeck[3]!, dualDeck[7]!],
+      rng: new SeededRng('rt4-dual-fusion'),
+    });
+    const nonFusionScore = scoreHand(nonFusionEval, {
+      ...scoreOpts,
+      heldCards: [dualDeck[2]!, dualDeck[4]!, dualDeck[7]!],
+      rng: new SeededRng('rt4-dual-nonfusion'),
+    });
+    const expectedNonFusionDmg = Math.round(
+      nonFusionScore.finalScore *
+        0.55 *
+        ELEMENT_META.thunder.spellMultiplier *
+        (1 + dualPlayer.stats.critChance * 0.75) *
+        (1 + nonFusionScore.retriggerCount),
+    );
+    expect(fusionScore.finalScore).toBeGreaterThan(nonFusionScore.finalScore);
+    expect(dualEst.typicalSpellDamage).toBeGreaterThan(expectedNonFusionDmg);
   });
 });
