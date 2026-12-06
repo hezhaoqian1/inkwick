@@ -226,6 +226,8 @@ function isMadeHand(handType: HandType | null): boolean {
   return handType !== null && handType !== 'high_card';
 }
 
+const HIDDEN_VIEW_CACHE: Array<OnboardingViewState | undefined> = new Array(32);
+
 function createHiddenView(
   active: boolean,
   completed: boolean,
@@ -233,19 +235,30 @@ function createHiddenView(
   handJustRevealed = false,
   hideWickBar = false,
 ): OnboardingViewState {
-  return Object.freeze({
-    active,
-    visible: false,
-    stage: null,
-    tag: '',
-    text: '',
-    placement: 'combat-top' as const,
-    offsetForWicks: false,
-    hideHandDock,
-    hideWickBar,
-    handJustRevealed,
-    completed,
-  });
+  const key =
+    (active ? 1 : 0) |
+    (completed ? 2 : 0) |
+    (hideHandDock ? 4 : 0) |
+    (handJustRevealed ? 8 : 0) |
+    (hideWickBar ? 16 : 0);
+  let cached = HIDDEN_VIEW_CACHE[key];
+  if (cached === undefined) {
+    cached = Object.freeze({
+      active,
+      visible: false,
+      stage: null,
+      tag: '',
+      text: '',
+      placement: 'combat-top' as const,
+      offsetForWicks: false,
+      hideHandDock,
+      hideWickBar,
+      handJustRevealed,
+      completed,
+    });
+    HIDDEN_VIEW_CACHE[key] = cached;
+  }
+  return cached;
 }
 
 /** Safely reads `{ completed: boolean }` from persistent storage; never throws. */
@@ -619,9 +632,27 @@ export class OnboardingGuideController {
     );
     const offsetForWicks = copy.placement === 'combat-top' && ctx.hasWicks;
 
+    const visibleNow = ctx.slipSuppressed !== true;
+    const prev = this.lastView;
+    if (
+      prev.active === true &&
+      prev.visible === visibleNow &&
+      prev.stage === this.currentStage &&
+      prev.tag === copy.tag &&
+      prev.text === copy.text &&
+      prev.placement === copy.placement &&
+      prev.offsetForWicks === offsetForWicks &&
+      prev.hideHandDock === hideHandDock &&
+      prev.hideWickBar === hideWickBar &&
+      prev.handJustRevealed === handJustRevealed &&
+      prev.completed === false
+    ) {
+      return prev;
+    }
+
     this.lastView = Object.freeze({
       active: true,
-      visible: ctx.slipSuppressed !== true,
+      visible: visibleNow,
       stage: this.currentStage,
       tag: copy.tag,
       text: copy.text,

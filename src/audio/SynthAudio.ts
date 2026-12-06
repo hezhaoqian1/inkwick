@@ -117,6 +117,9 @@ export class SynthAudio {
   private readonly trackedResilientEliteIds = new Set<number>();
   private readonly activeResilientEliteIds = new Set<number>();
   private readonly activeArmorBrokenResilientIds = new Set<number>();
+  private readonly prevReflectHitCountByEnemyId = new Map<number, number>();
+  private readonly prevReflectCooldownByEnemyId = new Map<number, number>();
+  private readonly activeReflectEnemyIds = new Set<number>();
   private readonly seenGrazedProjectileIds = new Set<number>();
   private readonly activeGrazedProjectileIds = new Set<number>();
   private readonly seenFrozenEnemyIds = new Set<number>();
@@ -221,6 +224,9 @@ export class SynthAudio {
   private lastBambooBlockAt = -1;
   private lastWellspringSpawnAt = -1;
   private lastDualLanternSpawnAt = -1;
+  private lastReflectChargeWarnAt = -10;
+  private lastReflectCounterShotAt = -10;
+  private lastPlayerDefeatAt = -10;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -354,6 +360,7 @@ export class SynthAudio {
     let sawDash = false;
     let sawDodge = false;
     let sawHurt = false;
+    let sawPlayerDied = false;
     let sawClear = false;
     let sawPaperJudgeDefeat = false;
     let sawPavilionDefeat = false;
@@ -444,6 +451,9 @@ export class SynthAudio {
           } else {
             sawHurt = true;
           }
+          break;
+        case 'player_died':
+          sawPlayerDied = true;
           break;
         case 'night_cleared':
           sawClear = true;
@@ -543,7 +553,11 @@ export class SynthAudio {
       this.playCardDraw();
     }
     if (sawDodge) this.playPlayerDodge();
-    if (sawHurt) this.playPlayerHurt();
+    if (sawPlayerDied) {
+      this.playPlayerDefeat();
+    } else if (sawHurt) {
+      this.playPlayerHurt();
+    }
     if (bossPhaseChangedTo > 0) this.playBossPhaseGong(bossPhaseChangedTo);
     if (sawPaperJudgeDefeat || sawPavilionDefeat || sawInkSeaVictory) {
       this.bgm.setClimaxDuck(true);
@@ -1174,7 +1188,8 @@ export class SynthAudio {
 
   /**
    * Zero-alloc edge-triggered audio feedback for Resilient elite armor clinks (non-crit, non-DoT,
-   * non-armor-broken hits) and Splitting elite death fission pops (matching CombatSim `!isSplitChild`).
+   * non-armor-broken hits), Splitting elite death fission pops (matching CombatSim `!isSplitChild`),
+   * and Reflecting elite charge warnings & counter-shot ricochets.
    */
   handleEliteAffixFeedback(
     events?: readonly SimEvent[],
@@ -1189,13 +1204,25 @@ export class SynthAudio {
       if (this.activeArmorBrokenResilientIds.size > 0) {
         this.activeArmorBrokenResilientIds.clear();
       }
+      if (this.prevReflectHitCountByEnemyId.size > 0) {
+        this.prevReflectHitCountByEnemyId.clear();
+      }
+      if (this.prevReflectCooldownByEnemyId.size > 0) {
+        this.prevReflectCooldownByEnemyId.clear();
+      }
+      if (this.activeReflectEnemyIds.size > 0) {
+        this.activeReflectEnemyIds.clear();
+      }
       return;
     }
 
     this.activeSplittingEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.activeReflectEnemyIds.clear();
 
+    let sawReflectChargeWarn = false;
+    let sawReflectCounterShot = false;
     const enemyCount = enemies ? enemies.length : 0;
     if (enemies && enemyCount > 0) {
       for (let i = 0; i < enemyCount; i++) {
@@ -1210,6 +1237,37 @@ export class SynthAudio {
           } else {
             this.activeResilientEliteIds.add(e.id);
           }
+        }
+        if (e.affixes.includes('reflecting')) {
+          this.activeReflectEnemyIds.add(e.id);
+          const prevHits = this.prevReflectHitCountByEnemyId.get(e.id) ?? 0;
+          const curHits = e.reflectHitCount ?? 0;
+          const prevCd = this.prevReflectCooldownByEnemyId.get(e.id) ?? 0;
+          const curCd = e.reflectCooldown ?? 0;
+          const silenced = (e.reflectSilenceTimer ?? 0) > 0;
+          if (!silenced && prevHits < 2 && curHits >= 2) {
+            sawReflectChargeWarn = true;
+          }
+          if (prevCd <= 0 && curCd > 0) {
+            sawReflectCounterShot = true;
+          }
+          this.prevReflectHitCountByEnemyId.set(e.id, curHits);
+          this.prevReflectCooldownByEnemyId.set(e.id, curCd);
+        }
+      }
+    }
+
+    if (this.prevReflectHitCountByEnemyId.size > this.activeReflectEnemyIds.size) {
+      for (const id of this.prevReflectHitCountByEnemyId.keys()) {
+        if (!this.activeReflectEnemyIds.has(id)) {
+          this.prevReflectHitCountByEnemyId.delete(id);
+        }
+      }
+    }
+    if (this.prevReflectCooldownByEnemyId.size > this.activeReflectEnemyIds.size) {
+      for (const id of this.prevReflectCooldownByEnemyId.keys()) {
+        if (!this.activeReflectEnemyIds.has(id)) {
+          this.prevReflectCooldownByEnemyId.delete(id);
         }
       }
     }
@@ -1248,6 +1306,11 @@ export class SynthAudio {
 
     if (sawSplitPop) this.playEliteSplitPop();
     if (sawResilientClink) this.playResilientArmorClink();
+    if (sawReflectCounterShot) {
+      this.playReflectCounterShot();
+    } else if (sawReflectChargeWarn) {
+      this.playReflectChargeWarn();
+    }
   }
 
   /**
@@ -1595,6 +1658,9 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.prevReflectHitCountByEnemyId.clear();
+    this.prevReflectCooldownByEnemyId.clear();
+    this.activeReflectEnemyIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
     this.seenFrozenEnemyIds.clear();
@@ -1633,6 +1699,9 @@ export class SynthAudio {
     this.lastBambooBlockAt = -1;
     this.lastWellspringSpawnAt = -1;
     this.lastDualLanternSpawnAt = -1;
+    this.lastReflectChargeWarnAt = -10;
+    this.lastReflectCounterShotAt = -10;
+    this.lastPlayerDefeatAt = -10;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -7481,6 +7550,156 @@ export class SynthAudio {
     harmonic.stop(now + 0.28);
   }
 
+  /**
+   * Subtle bronze-mirror tension tick when a Reflecting elite reaches 2/3 projectile charge.
+   */
+  playReflectChargeWarn(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastReflectChargeWarnAt >= 0 &&
+      now >= this.lastReflectChargeWarnAt &&
+      now - this.lastReflectChargeWarnAt < 0.24
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.11, false)) return;
+    this.lastReflectChargeWarnAt = now;
+
+    const tick = ctx.createOscillator();
+    tick.type = 'triangle';
+    tick.frequency.setValueAtTime(1046.5, now);
+    tick.frequency.exponentialRampToValueAtTime(1174.66, now + 0.075);
+
+    const tGain = ctx.createGain();
+    tGain.gain.setValueAtTime(0.0001, now);
+    tGain.gain.linearRampToValueAtTime(0.045, now + 0.005);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+    tick.connect(tGain);
+    tGain.connect(this.masterGain);
+    tick.start(now);
+    tick.stop(now + 0.1);
+
+    const harmonic = ctx.createOscillator();
+    harmonic.type = 'sine';
+    harmonic.frequency.setValueAtTime(1567.98, now);
+
+    const hGain = ctx.createGain();
+    hGain.gain.setValueAtTime(0.0001, now);
+    hGain.gain.linearRampToValueAtTime(0.025, now + 0.005);
+    hGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+
+    harmonic.connect(hGain);
+    hGain.connect(this.masterGain);
+    harmonic.start(now);
+    harmonic.stop(now + 0.08);
+  }
+
+  /**
+   * Crisp bronze-mirror ricochet ping + dart whip when a Reflecting elite fires a counter-shot.
+   */
+  playReflectCounterShot(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastReflectCounterShotAt >= 0 &&
+      now >= this.lastReflectCounterShotAt &&
+      now - this.lastReflectCounterShotAt < 0.18
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.18, false)) return;
+    this.lastReflectCounterShotAt = now;
+
+    const ping = ctx.createOscillator();
+    ping.type = 'triangle';
+    ping.frequency.setValueAtTime(1318.5, now);
+    ping.frequency.exponentialRampToValueAtTime(880.0, now + 0.14);
+
+    const pGain = ctx.createGain();
+    pGain.gain.setValueAtTime(0.0001, now);
+    pGain.gain.linearRampToValueAtTime(0.085, now + 0.005);
+    pGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    ping.connect(pGain);
+    pGain.connect(this.masterGain);
+    ping.start(now);
+    ping.stop(now + 0.17);
+
+    const overtone = ctx.createOscillator();
+    overtone.type = 'sine';
+    overtone.frequency.setValueAtTime(1975.5, now);
+    overtone.frequency.exponentialRampToValueAtTime(1480.0, now + 0.095);
+
+    const oGain = ctx.createGain();
+    oGain.gain.setValueAtTime(0.0001, now);
+    oGain.gain.linearRampToValueAtTime(0.045, now + 0.004);
+    oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+    overtone.connect(oGain);
+    oGain.connect(this.masterGain);
+    overtone.start(now);
+    overtone.stop(now + 0.12);
+  }
+
+  /**
+   * Solemn low bronze-bell lantern-extinguish decay when the Lantern Bearer falls.
+   */
+  playPlayerDefeat(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastPlayerDefeatAt >= 0 &&
+      now >= this.lastPlayerDefeatAt &&
+      now - this.lastPlayerDefeatAt < 0.6
+    ) {
+      return;
+    }
+    // Bypass voice-pool hard drop for critical player-defeat bell (matches playPlayerHurt / Boss defeat bells)
+    if (!this.reserveVoice(now, 0.56, true, true)) return;
+    this.lastPlayerDefeatAt = now;
+
+    const bell = ctx.createOscillator();
+    bell.type = 'sine';
+    bell.frequency.setValueAtTime(220.0, now);
+    bell.frequency.exponentialRampToValueAtTime(146.83, now + 0.46);
+
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.0001, now);
+    bGain.gain.linearRampToValueAtTime(0.11, now + 0.015);
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+
+    bell.connect(bGain);
+    bGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.54);
+
+    const fifth = ctx.createOscillator();
+    fifth.type = 'triangle';
+    fifth.frequency.setValueAtTime(293.66, now);
+    fifth.frequency.exponentialRampToValueAtTime(220.0, now + 0.34);
+
+    const fGain = ctx.createGain();
+    fGain.gain.setValueAtTime(0.0001, now);
+    fGain.gain.linearRampToValueAtTime(0.055, now + 0.014);
+    fGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    fifth.connect(fGain);
+    fGain.connect(this.masterGain);
+    fifth.start(now);
+    fifth.stop(now + 0.4);
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -7505,6 +7724,9 @@ export class SynthAudio {
     this.trackedResilientEliteIds.clear();
     this.activeResilientEliteIds.clear();
     this.activeArmorBrokenResilientIds.clear();
+    this.prevReflectHitCountByEnemyId.clear();
+    this.prevReflectCooldownByEnemyId.clear();
+    this.activeReflectEnemyIds.clear();
     this.seenGrazedProjectileIds.clear();
     this.activeGrazedProjectileIds.clear();
     this.seenFrozenEnemyIds.clear();
@@ -7543,6 +7765,9 @@ export class SynthAudio {
     this.lastBambooBlockAt = -1;
     this.lastWellspringSpawnAt = -1;
     this.lastDualLanternSpawnAt = -1;
+    this.lastReflectChargeWarnAt = -10;
+    this.lastReflectCounterShotAt = -10;
+    this.lastPlayerDefeatAt = -10;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
