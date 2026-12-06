@@ -1849,6 +1849,20 @@ const INKWICK_UI_CSS = `
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.iw-superset-upgrade-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(46, 138, 132, 0.15), rgba(182, 132, 34, 0.18));
+  border: 1px solid #2E8A84;
+  color: #164F4A;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .iw-hand-cycle-btn {
   cursor: pointer;
   pointer-events: auto;

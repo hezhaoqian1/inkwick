@@ -162,8 +162,20 @@ export interface BuildReadyHandCue {
   readonly estimatedEffectiveScore?: number;
   /** 若推荐成牌含主动计分蜡封（琉璃 / 朱砂 / 金蜡），附紧凑中文标签（如「含琉璃·朱砂」「含琉璃」） */
   readonly sealHighlightLabel?: string;
+  /** 若当前已齐四条/同元素且手牌未满、牌库仍有 1 抽升级为五条/同元素顺子的活张，给出超集升级目标牌型 */
+  readonly supersetUpgradeTarget?: 'five_of_a_kind' | 'straight_flush';
+  /** 牌库余张（严格扣除当前手牌 ID）中可一步升级为五条/同元素顺子的活张数 */
+  readonly supersetUpgradeOutCount?: number;
+  /** 紧凑中文超集升级轻提示（如「库余 4 张可升【五条】」或「库余 2 张可升【同顺】」） */
+  readonly supersetUpgradeHint?: string;
   /** 手牌中可直接点选组成该构筑主力大牌型的卡牌 ID 列表 */
   readonly recommendedCardIds: readonly string[];
+}
+
+export interface SupersetUpgradeHint {
+  readonly supersetUpgradeTarget: 'five_of_a_kind' | 'straight_flush';
+  readonly supersetUpgradeOutCount: number;
+  readonly supersetUpgradeHint: string;
 }
 
 export interface BuildNearReadyCue {
@@ -1988,6 +2000,216 @@ export function findBetterHandOpportunity(
 }
 
 /**
+ * 战中非满手超集升级轻提示（纯函数）：
+ * 仅当已传入真实 `deckCards` 且手牌未满（严禁诱使满手燃牌），
+ * 且当前推荐成牌为 `four_of_a_kind`（库余同点可升【五条】）或 `flush`
+ * （同元素已含 `targetLen - 1` 连号结构且库余同元素缺口牌可升【同顺】）时返回活张提示。
+ */
+export function computeSupersetUpgradeHint(
+  hand: readonly Card[],
+  resolvedHandType: HandType,
+  evalOptions: HandEvalOptions,
+  previewCtx?: HandPreviewContext,
+  resolved?: Pick<HandEvaluation, 'primaryElement' | 'scoringCards'>,
+): SupersetUpgradeHint | undefined {
+  if (resolvedHandType !== 'four_of_a_kind' && resolvedHandType !== 'flush') {
+    return undefined;
+  }
+  if (previewCtx?.deckCards === undefined) {
+    return undefined;
+  }
+  const maxHandLimit =
+    previewCtx.effectiveMaxHandSize !== undefined &&
+    Number.isFinite(previewCtx.effectiveMaxHandSize)
+      ? Math.min(12, Math.max(1, Math.floor(previewCtx.effectiveMaxHandSize)))
+      : previewCtx.maxHandSize !== undefined && Number.isFinite(previewCtx.maxHandSize)
+        ? Math.min(12, Math.max(1, Math.floor(previewCtx.maxHandSize)))
+        : DEFAULT_HAND_LIMIT;
+  if (hand.length >= maxHandLimit) {
+    return undefined;
+  }
+
+  const handIdSet = new Set<string>();
+  for (let i = 0; i < hand.length; i++) {
+    handIdSet.add(hand[i]!.id);
+  }
+  const remainingDeck = previewCtx.deckCards.filter((c) => !handIdSet.has(c.id));
+  if (remainingDeck.length === 0) {
+    return undefined;
+  }
+
+  if (resolvedHandType === 'four_of_a_kind') {
+    const handRankCounts = new Map<number, number>();
+    for (let i = 0; i < hand.length; i++) {
+      const r = hand[i]!.rank;
+      handRankCounts.set(r, (handRankCounts.get(r) ?? 0) + 1);
+    }
+
+    const candidateRanks: number[] = [];
+    if (resolved?.scoringCards) {
+      const scoringCounts = new Map<number, number>();
+      for (let i = 0; i < resolved.scoringCards.length; i++) {
+        const r = resolved.scoringCards[i]!.rank;
+        scoringCounts.set(r, (scoringCounts.get(r) ?? 0) + 1);
+      }
+      for (const [r, cnt] of scoringCounts.entries()) {
+        if (cnt >= 4 && handRankCounts.get(r) === 4) {
+          candidateRanks.push(r);
+        }
+      }
+    } else {
+      for (const [r, cnt] of handRankCounts.entries()) {
+        if (cnt === 4) {
+          candidateRanks.push(r);
+        }
+      }
+    }
+    if (candidateRanks.length === 0) {
+      return undefined;
+    }
+
+    let bestOutCount = 0;
+    for (let i = 0; i < candidateRanks.length; i++) {
+      const targetRank = candidateRanks[i]!;
+      let outCount = 0;
+      for (let k = 0; k < remainingDeck.length; k++) {
+        if (remainingDeck[k]!.rank === targetRank) {
+          outCount += 1;
+        }
+      }
+      if (outCount > bestOutCount) {
+        bestOutCount = outCount;
+      }
+    }
+    if (bestOutCount >= 1) {
+      return {
+        supersetUpgradeTarget: 'five_of_a_kind',
+        supersetUpgradeOutCount: bestOutCount,
+        supersetUpgradeHint: `库余 ${bestOutCount} 张可升【五条】`,
+      };
+    }
+    return undefined;
+  }
+
+  const flushMin = Math.min(MAX_CAST_CARDS, Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5)));
+  const straightMin = Math.min(
+    MAX_CAST_CARDS,
+    Math.max(2, Math.floor(evalOptions.straightMinCards ?? 5)),
+  );
+  const maxGap = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
+  const targetLen = Math.min(MAX_CAST_CARDS, Math.max(flushMin, straightMin));
+  const needLen = targetLen - 1;
+  if (needLen < 2) {
+    return undefined;
+  }
+
+  const handByEl: Record<ElementType, Card[]> = {
+    ember: [],
+    frost: [],
+    thunder: [],
+    shadow: [],
+  };
+  for (let i = 0; i < hand.length; i++) {
+    const c = hand[i]!;
+    handByEl[c.element].push(c);
+  }
+
+  const candidateElements: ElementType[] = [];
+  if (resolved) {
+    const scoringElCounts: Record<ElementType, number> = {
+      ember: 0,
+      frost: 0,
+      thunder: 0,
+      shadow: 0,
+    };
+    for (let i = 0; i < resolved.scoringCards.length; i++) {
+      scoringElCounts[resolved.scoringCards[i]!.element] += 1;
+    }
+    if (
+      scoringElCounts[resolved.primaryElement] >= flushMin &&
+      handByEl[resolved.primaryElement].length >= flushMin
+    ) {
+      candidateElements.push(resolved.primaryElement);
+    } else {
+      for (let i = 0; i < ALL_ELEMENTS.length; i++) {
+        const el = ALL_ELEMENTS[i]!;
+        if (scoringElCounts[el] >= flushMin && handByEl[el].length >= flushMin) {
+          candidateElements.push(el);
+          break;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < ALL_ELEMENTS.length; i++) {
+      const el = ALL_ELEMENTS[i]!;
+      if (handByEl[el].length >= flushMin) {
+        candidateElements.push(el);
+      }
+    }
+  }
+  if (candidateElements.length === 0) {
+    return undefined;
+  }
+
+  const maxWindowSpan = (targetLen - 1) * (1 + maxGap);
+  let bestOutCount = 0;
+
+  for (let eIdx = 0; eIdx < candidateElements.length; eIdx++) {
+    const el = candidateElements[eIdx]!;
+    const elCards = handByEl[el];
+    const elRankSet = new Set<number>();
+    for (let i = 0; i < elCards.length; i++) {
+      elRankSet.add(elCards[i]!.rank);
+    }
+    const elUniqueRanks = [...elRankSet].sort((a, b) => a - b);
+    if (elUniqueRanks.length < needLen) {
+      continue;
+    }
+    // 守卫：若手里同元素牌已直接构成完整同顺，绝不提示再等摸同顺
+    if (findRankChains(elUniqueRanks, targetLen, maxGap).length > 0) {
+      continue;
+    }
+
+    const unionNeededRanks = new Set<number>();
+    for (let i = 0; i <= elUniqueRanks.length - needLen; i++) {
+      const slice = elUniqueRanks.slice(i, i + needLen);
+      if (slice[slice.length - 1]! - slice[0]! > maxWindowSpan) {
+        continue;
+      }
+      const needed = computeStraightNeededRanks(slice, targetLen, maxGap);
+      for (const r of needed) {
+        if (!elRankSet.has(r)) {
+          unionNeededRanks.add(r);
+        }
+      }
+    }
+    if (unionNeededRanks.size === 0) {
+      continue;
+    }
+
+    let outCount = 0;
+    for (let k = 0; k < remainingDeck.length; k++) {
+      const dc = remainingDeck[k]!;
+      if (dc.element === el && unionNeededRanks.has(dc.rank)) {
+        outCount += 1;
+      }
+    }
+    if (outCount > bestOutCount) {
+      bestOutCount = outCount;
+    }
+  }
+
+  if (bestOutCount >= 1) {
+    return {
+      supersetUpgradeTarget: 'straight_flush',
+      supersetUpgradeOutCount: bestOutCount,
+      supersetUpgradeHint: `库余 ${bestOutCount} 张可升【同顺】`,
+    };
+  }
+  return undefined;
+}
+
+/**
  * 空选态「招牌大牌已齐」轻提示计算器（纯函数）：
  * 仅在 `deriveBuildTargetProfile(wicks)` 非空且当前手牌中已完整凑齐至少 1 套构筑主力大牌型
  * （同素 / 顺子 / 同顺 / 三条 / 葫芦 / 四条 / 五条 / 两对，或融合构筑下真实融合牌型；绝不把随便一对散对子当大牌）
@@ -2009,9 +2231,10 @@ export function computeBuildReadyHandCue(
   }
 
   const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
-  const candidateScorer = previewCtx
-    ? createPreviewScoreEvaluator(hand, wicks, wickCatalog, sectCatalog, previewCtx).scoreCandidate
+  const previewEvaluator = previewCtx
+    ? createPreviewScoreEvaluator(hand, wicks, wickCatalog, sectCatalog, previewCtx)
     : undefined;
+  const candidateScorer = previewEvaluator?.scoreCandidate;
   const sortMode: HandSortMode = previewCtx?.sortMode ?? 'draw_order';
   const best = findBestHandCandidate(hand, evalOptions, 0, details.rules, 1, {
     onlyMatchingRules: true,
@@ -2041,6 +2264,17 @@ export function computeBuildReadyHandCue(
   }
 
   const sealHighlightLabel = buildSealHighlightLabel(resolved.scoringCards);
+  const supersetUpgrade = previewCtx
+    ? computeSupersetUpgradeHint(
+        hand,
+        resolved.handType,
+        evalOptions,
+        previewEvaluator
+          ? { ...previewCtx, effectiveMaxHandSize: previewEvaluator.effectiveMaxHand }
+          : previewCtx,
+        resolved,
+      )
+    : undefined;
 
   return {
     buildBadge: details.profile.summaryBadge,
@@ -2051,6 +2285,7 @@ export function computeBuildReadyHandCue(
     ...(extraCasts !== undefined ? { extraCasts } : {}),
     ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),
     ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
+    ...(supersetUpgrade ?? {}),
     recommendedCardIds: resolved.scoringCards.map((c) => c.id),
   };
 }
@@ -2075,10 +2310,10 @@ export function computeStarterReadyHandCue(
 
   const emptyWicks: readonly WickState[] = [];
   const evalOptions = collectHandEvalOptions(emptyWicks, wickCatalog);
-  const candidateScorer = previewCtx
+  const previewEvaluator = previewCtx
     ? createPreviewScoreEvaluator(hand, emptyWicks, wickCatalog, sectCatalog, previewCtx)
-        .scoreCandidate
     : undefined;
+  const candidateScorer = previewEvaluator?.scoreCandidate;
   const sortMode: HandSortMode = previewCtx?.sortMode ?? 'draw_order';
   const affinityElement: ElementType | null = previewCtx?.walkerId
     ? (WALKERS_BY_ID[previewCtx.walkerId]?.signatureElement ?? null)
@@ -2104,6 +2339,17 @@ export function computeStarterReadyHandCue(
   }
 
   const sealHighlightLabel = buildSealHighlightLabel(resolved.scoringCards);
+  const supersetUpgrade = previewCtx
+    ? computeSupersetUpgradeHint(
+        hand,
+        resolved.handType,
+        evalOptions,
+        previewEvaluator
+          ? { ...previewCtx, effectiveMaxHandSize: previewEvaluator.effectiveMaxHand }
+          : previewCtx,
+        resolved,
+      )
+    : undefined;
   const buildBadge = (previewCtx?.nightNumber ?? 1) <= 1 ? '首夜推荐' : '通用推荐';
 
   return {
@@ -2115,6 +2361,7 @@ export function computeStarterReadyHandCue(
     ...(extraCasts !== undefined ? { extraCasts } : {}),
     ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),
     ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
+    ...(supersetUpgrade ?? {}),
     recommendedCardIds: resolved.scoringCards.map((c) => c.id),
   };
 }
