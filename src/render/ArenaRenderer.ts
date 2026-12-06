@@ -328,14 +328,21 @@ const IMPACT_SPARK_POOL_SIZE = 72;
 const CAST_BURST_POOL_SIZE = 6;
 const MAX_NON_CRIT_SPARKS_PER_BATCH = 12;
 
+const WAVE_STARTS_N20: readonly number[] = [0, 0.13, 0.27];
+const WAVE_STARTS_MID: readonly number[] = [0, 0.16];
+const WAVE_MAXR_N20: readonly number[] = [380, 520, 660];
+const WAVE_MAXR_N14: readonly number[] = [260, 380];
+const WAVE_MAXR_N7: readonly number[] = [220, 320];
+
 export type BossVictoryClimaxKind =
-  | 'ink_sea_lord'
-  | 'thousand_lantern_pavilion';
+  | 'paper_judge'
+  | 'thousand_lantern_pavilion'
+  | 'ink_sea_lord';
 
 export interface EndgameVictoryClimaxState {
   /** Normalized elapsed progress in [0, 1]. */
   readonly progress: number;
-  /** Smoothly receding Ink Sea border inset (px); 0 for N14 Pavilion or once fully cleared. */
+  /** Smoothly receding Ink Sea border inset (px); 0 for N7 Paper Judge / N14 Pavilion or once fully cleared. */
   readonly recedingInset: number;
   /** Warm dawn-gold leading crest intensity [0, 1] along the receding tide edge. */
   readonly tideCrestAlpha: number;
@@ -348,9 +355,10 @@ export interface EndgameVictoryClimaxState {
 }
 
 /**
- * Pure deterministic curve resolver for the Night 20 Ink Sea Lord (1.5s) & Night 14 Pavilion (1.15s)
- * killing-blow climax sequence: smoothly rolls the encroaching Ink Sea outward with a dawn-gold crest
- * instead of hard-snapping `inkSeaInset -> 0` in 1 frame, while honoring `motionReduced` and NaN safety.
+ * Pure deterministic curve resolver for the Night 7 Paper Judge (1.0s), Night 14 Pavilion (1.15s),
+ * & Night 20 Ink Sea Lord (1.5s) killing-blow climax sequences: smoothly rolls the encroaching Ink Sea
+ * outward with a dawn-gold crest on Night 20 instead of hard-snapping `inkSeaInset -> 0` in 1 frame,
+ * while honoring `motionReduced` and NaN safety.
  */
 export function computeEndgameVictoryClimaxState(
   kind: BossVictoryClimaxKind,
@@ -389,9 +397,13 @@ export function computeEndgameVictoryClimaxState(
       ? motionReduced
         ? 0.14
         : 0.22
-      : motionReduced
-        ? 0.07
-        : 0.11;
+      : kind === 'thousand_lantern_pavilion'
+        ? motionReduced
+          ? 0.07
+          : 0.11
+        : motionReduced
+          ? 0.05
+          : 0.085;
   const dawnWashAlpha = washPeak * Math.min(washRise, washTail);
 
   const bannerFadeIn = clamp(progress / 0.14, 0, 1);
@@ -1710,11 +1722,20 @@ export class ArenaRenderer {
       Number.isFinite(cam.scrollX) &&
       Number.isFinite(cam.scrollY)
     ) {
-      const topHudInset = this.onboardingSlipVisible
+      const baseTopHudInset = this.onboardingSlipVisible
         ? 152
         : this.wickBarHidden
           ? 84
           : 122;
+      const bossBarTop =
+        this.externalBossHudTopY !== null
+          ? this.externalBossHudTopY
+          : this.wickBarHidden
+            ? 104
+            : 134;
+      const topHudInset = this.bossHudActive
+        ? Math.max(baseTopHudInset, bossBarTop + 68)
+        : baseTopHudInset;
       const bottomHudInset = 196;
       const camMinX = cam.scrollX + safeHalfW;
       const camMaxX = Math.max(camMinX, cam.scrollX + cam.width - safeHalfW);
@@ -3218,6 +3239,12 @@ export class ArenaRenderer {
             if (ev.kind === 'paper_judge') {
               this.spawnInkBurst(ev.x, ev.y, 16, 0xf3ecdd, 260, 0.92, 22);
               this.spawnInkBurst(ev.x, ev.y, 10, EMBER_CINNABAR_FILL, 235, 0.88, 18);
+              this.bossVictoryClimaxKind = 'paper_judge';
+              this.bossVictoryClimaxDuration = 1.0;
+              this.bossVictoryClimaxTimer = 1.0;
+              this.bossVictoryClimaxX = ev.x;
+              this.bossVictoryClimaxY = ev.y;
+              this.bossVictoryStartInset = 0;
             } else if (ev.kind === 'thousand_lantern_pavilion') {
               this.spawnInkBurst(ev.x, ev.y, 14, EMBER_CINNABAR_FILL, 265, 0.96, 22);
               this.spawnInkBurst(ev.x, ev.y, 12, 0xfff3d6, 240, 0.86, 20);
@@ -5504,7 +5531,8 @@ export class ArenaRenderer {
 
   /**
    * Warm golden sunrise screen veil (`endgameClimaxGraphics`, depth 24.6, scrollFactor 0, zero earcut)
-   * framing the Night 20 Ink Sea Lord 1.5s receding-tide climax and Night 14 Pavilion lantern-clearing climax.
+   * framing the Night 7 Paper Judge 1.0s, Night 14 Pavilion 1.15s, and Night 20 Ink Sea Lord 1.5s
+   * boss-defeat climax sequences.
    */
   private updateEndgameClimaxOverlay(inCombat: boolean): void {
     const g = this.endgameClimaxGraphics;
@@ -8205,6 +8233,46 @@ export class ArenaRenderer {
               );
             }
           }
+          if (this.isWorldPointInCameraView(bossEntity.x, bossEntity.y, 140)) {
+            const cam = this.scene.cameras?.main;
+            const bossBarTop =
+              this.externalBossHudTopY !== null
+                ? this.externalBossHudTopY
+                : this.wickBarHidden
+                  ? 104
+                  : 134;
+            const bossSafeTopWorldY =
+              cam && Number.isFinite(cam.scrollY)
+                ? cam.scrollY + bossBarTop + 72
+                : bossBarTop + 72;
+            const rawTargetY =
+              bossEntity.y - 68 < bossSafeTopWorldY
+                ? bossEntity.y + 76
+                : bossEntity.y - 68;
+            const pos = this.clampCalloutToHudSafeViewport(
+              bossEntity.x,
+              rawTargetY,
+              72,
+            );
+            this.spawnFloatingText(
+              pos.x,
+              pos.y,
+              '灯柱逆旋',
+              '#6B4710',
+              false,
+              1.06,
+              true,
+              {
+                enemyId: -1,
+                amount: 0,
+                isMajor: true,
+                baseAlpha: 1.0,
+                lifeSec: 1.05,
+                vy: -22,
+                strokeColor: '#F8F4EA',
+              },
+            );
+          }
         }
         this.lastPavilionSpinDir = curSpinDir;
       }
@@ -10876,8 +10944,8 @@ export class ArenaRenderer {
   }
 
   /**
-   * Multi-wave golden core shatter & radial calligraphic dawn rays on `fxGraphics` (depth 15)
-   * when Night 20 Ink Sea Lord or Night 14 Thousand Lantern Pavilion falls (zero earcut).
+   * Multi-wave golden core shatter & radial calligraphic dawn/seal rays on `fxGraphics` (depth 15)
+   * when Night 7 Paper Judge, Night 14 Thousand Lantern Pavilion, or Night 20 Ink Sea Lord falls (zero earcut).
    */
   private drawBossVictoryClimaxFx(g: Phaser.GameObjects.Graphics): void {
     const kind = this.bossVictoryClimaxKind;
@@ -10894,13 +10962,18 @@ export class ArenaRenderer {
     const cx = this.bossVictoryClimaxX;
     const cy = this.bossVictoryClimaxY;
     const isFinal = kind === 'ink_sea_lord';
+    const isPaperJudge = kind === 'paper_judge';
     const q = this.graphicsQuality;
     const ringLut = q === 'low' ? CIRCLE_LUT_16 : CIRCLE_LUT_24;
     const reduced = this.isMotionReduced();
 
     // 1. Staggered expanding golden-ivory & ink shockwaves erupting from the Boss core
-    const waveStarts = isFinal ? [0, 0.13, 0.27] : [0, 0.16];
-    const waveMaxR = isFinal ? [380, 520, 660] : [260, 380];
+    const waveStarts = isFinal ? WAVE_STARTS_N20 : WAVE_STARTS_MID;
+    const waveMaxR = isFinal
+      ? WAVE_MAXR_N20
+      : isPaperJudge
+        ? WAVE_MAXR_N7
+        : WAVE_MAXR_N14;
     for (let w = 0; w < waveStarts.length; w++) {
       const localT = clamp((t - waveStarts[w]) / 0.58, 0, 1);
       if (localT <= 0 || localT >= 1) continue;
@@ -10909,7 +10982,10 @@ export class ArenaRenderer {
       const curR = 24 + easeOut * waveMaxR[w];
 
       if (w === 0) {
-        g.fillStyle(PALETTE.lanternWarm, fade * (isFinal ? 0.22 : 0.16));
+        g.fillStyle(
+          PALETTE.lanternWarm,
+          fade * (isFinal ? 0.22 : isPaperJudge ? 0.14 : 0.16),
+        );
         this.fillDiscFast(g, cx, cy, curR * 0.65, CIRCLE_LUT_16);
       }
       g.lineStyle(
@@ -10924,7 +11000,7 @@ export class ArenaRenderer {
       }
     }
 
-    // 2. Radiant calligraphic sunrise rays fanning across the clearing courtyard
+    // 2. Radiant calligraphic sunrise / judicial-seal rays fanning across the clearing courtyard
     const rayFade = Math.sin(clamp(t / 0.82, 0, 1) * Math.PI);
     if (rayFade > 0.03) {
       const rayCount = isFinal
@@ -10936,8 +11012,12 @@ export class ArenaRenderer {
         : q === 'low'
           ? 4
           : 8;
-      const rot = reduced ? 0.18 : t * (isFinal ? 0.42 : 0.28);
-      const reach = (isFinal ? 520 : 320) * (0.28 + 0.72 * Math.min(1, t * 2.2));
+      const rot = reduced
+        ? 0.18
+        : t * (isFinal ? 0.42 : isPaperJudge ? 0.24 : 0.28);
+      const reach =
+        (isFinal ? 520 : isPaperJudge ? 270 : 320) *
+        (0.28 + 0.72 * Math.min(1, t * 2.2));
       for (let k = 0; k < rayCount; k++) {
         const a = rot + (k / rayCount) * Math.PI * 2;
         const cos = Math.cos(a);
@@ -10947,12 +11027,20 @@ export class ArenaRenderer {
         const r1 = reach * (isMajor ? 1.0 : 0.74);
         g.lineStyle(
           (isMajor ? 3.8 : 2.2) * rayFade + 0.6,
-          isMajor ? PALETTE.lanternWarm : 0xfff3d6,
-          rayFade * (isFinal ? 0.82 : 0.68),
+          isMajor
+            ? PALETTE.lanternWarm
+            : isPaperJudge
+              ? 0xc89a3e
+              : 0xfff3d6,
+          rayFade * (isFinal ? 0.82 : isPaperJudge ? 0.64 : 0.68),
         );
         g.lineBetween(cx + cos * r0, cy + sin * r0, cx + cos * r1, cy + sin * r1);
         if (isMajor && q !== 'low') {
-          g.lineStyle(1.4 * rayFade + 0.3, 0xfff8e6, rayFade * 0.86);
+          g.lineStyle(
+            1.4 * rayFade + 0.3,
+            isPaperJudge ? 0xf3ecdd : 0xfff8e6,
+            rayFade * 0.86,
+          );
           g.lineBetween(
             cx + cos * (r0 + 8),
             cy + sin * (r0 + 8),
@@ -10963,14 +11051,14 @@ export class ArenaRenderer {
       }
 
       // Luminous golden dawn core flare at the Boss's death site
-      const coreR = (isFinal ? 46 : 32) * (1 - t * 0.45);
-      g.fillStyle(0xfff3d6, rayFade * (isFinal ? 0.82 : 0.68));
+      const coreR = (isFinal ? 46 : isPaperJudge ? 28 : 32) * (1 - t * 0.45);
+      g.fillStyle(0xfff3d6, rayFade * (isFinal ? 0.82 : isPaperJudge ? 0.62 : 0.68));
       this.fillDiscFast(g, cx, cy, Math.max(8, coreR), CIRCLE_LUT_12);
       this.drawFourPointStar(
         g,
         cx,
         cy,
-        (isFinal ? 68 : 46) * rayFade + 12,
+        (isFinal ? 68 : isPaperJudge ? 40 : 46) * rayFade + 12,
         PALETTE.lanternWarm,
         rayFade * 0.94,
       );
@@ -17047,16 +17135,16 @@ export class ArenaRenderer {
   }
 
   /**
-   * Non-blocking calligraphic phase-transition banner AND endgame Boss killing-blow seal banner
-   * (`「墨海尽退 · 破晓长明」` on Night 20, `「千灯熄尽 · 夜雾初散」` on Night 14), positioned safely
-   * beneath the top wick rack / Boss HP bar (zero earcut).
+   * Non-blocking calligraphic phase-transition banner AND Boss killing-blow seal banner
+   * (`「墨海尽退 · 破晓长明」` on Night 20, `「千灯熄尽 · 夜雾初散」` on Night 14,
+   * `「朱笔折墨 · 判官伏诛」` on Night 7), positioned safely beneath the top wick rack / Boss HP bar (zero earcut).
    */
   private updateBossPhaseBanner(
     boss: BossStateSnapshot | null,
     hasWicks: boolean,
     inCombat = true,
   ): void {
-    // 1. Endgame Boss Killing-Blow Victory Seal Banner (takes over cleanly during the 1.15s–1.50s victory buffer!)
+    // 1. Boss Killing-Blow Victory Seal Banner (takes over cleanly during the 1.00s–1.50s victory buffer!)
     if (
       (!boss || boss.hp <= 0) &&
       inCombat &&
@@ -17076,12 +17164,17 @@ export class ArenaRenderer {
         return;
       }
       const isFinal = this.bossVictoryClimaxKind === 'ink_sea_lord';
+      const isPaperJudge = this.bossVictoryClimaxKind === 'paper_judge';
       const titleStr = isFinal
         ? '「墨海尽退 · 破晓长明」'
-        : '「千灯熄尽 · 夜雾初散」';
+        : isPaperJudge
+          ? '「朱笔折墨 · 判官伏诛」'
+          : '「千灯熄尽 · 夜雾初散」';
       const subStr = isFinal
         ? '墨海之主已伏 · 二十夜长夜破晓'
-        : '四象灯阵已破 · 终夜征途启程';
+        : isPaperJudge
+          ? '初关既破 · 踏入中盘夜局'
+          : '四象灯阵已破 · 终夜征途启程';
 
       if (titleStr !== this.lastBossPhaseBannerTitle) {
         this.lastBossPhaseBannerTitle = titleStr;

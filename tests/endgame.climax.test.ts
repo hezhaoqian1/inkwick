@@ -4,6 +4,8 @@ import {
   DEFAULT_ARENA_CONFIG,
   INK_SEA_LORD_ID,
   INK_SEA_LORD_NIGHT,
+  PAPER_JUDGE_ID,
+  PAPER_JUDGE_NIGHT,
   THOUSAND_LANTERNS_ID,
   THOUSAND_LANTERNS_NIGHT,
   type CombatSnapshot,
@@ -80,10 +82,14 @@ function createStubScene() {
     return g;
   };
 
-  const makeText = (_x: number, _y: number, init: string) => {
+  const makeText = (_x: number, _y: number, init: string, initStyle?: Record<string, unknown>) => {
     const t = {
       text: init,
-      style: { color: '#000', stroke: '#fff', strokeThickness: 2 },
+      style: {
+        color: typeof initStyle?.color === 'string' ? initStyle.color : '#000',
+        stroke: typeof initStyle?.stroke === 'string' ? initStyle.stroke : '#fff',
+        strokeThickness: typeof initStyle?.strokeThickness === 'number' ? initStyle.strokeThickness : 2,
+      },
       visible: true,
       alpha: 1,
       x: 0,
@@ -91,7 +97,12 @@ function createStubScene() {
       width: 240,
       height: 22,
       setText(v: string) { t.text = v; return t; },
-      setColor() { return t; },
+      setColor(c: string) { t.style.color = c; return t; },
+      setStroke(s: string, th?: number) {
+        t.style.stroke = s;
+        if (typeof th === 'number') t.style.strokeThickness = th;
+        return t;
+      },
       setOrigin() { return t; },
       setDepth() { return t; },
       setScrollFactor() { return t; },
@@ -101,7 +112,6 @@ function createStubScene() {
       setAlpha(a: number) { t.alpha = a; return t; },
       setFontSize() { return t; },
       setFontFamily() { return t; },
-      setStroke() { return t; },
       updateText() { return t; },
       setStyle() { return t; },
       setWordWrapWidth() { return t; },
@@ -175,7 +185,7 @@ function createStubScene() {
     add: {
       rectangle: () => makeImage(),
       graphics: () => makeGraphics(),
-      text: (x: number, y: number, txt: string) => makeText(x, y, txt),
+      text: (x: number, y: number, txt: string, st?: Record<string, unknown>) => makeText(x, y, txt, st),
       image: () => makeImage(),
       tileSprite: () => makeImage(),
       container: () => makeContainer(),
@@ -450,5 +460,142 @@ describe('Endgame Boss Killing-Blow Dawn Victory Climax', () => {
     expect(internal.endgamePressureGraphics.visible).toBe(false);
 
     renderer.destroy();
+  });
+
+  it('renders Night 7 Paper Judge 1.0s victory climax banner & seal rays (zero earcut) and fires HUD-safe N14 Lamp 7+ 灯柱逆旋 callout on spin reversal', () => {
+    // 1. Pure curve checks for paper_judge (lighter than N14/N20, reduced-motion capped, NaN-safe)
+    const n7Mid = computeEndgameVictoryClimaxState('paper_judge', 0.4, 1.0, 270, false);
+    const n7Reduced = computeEndgameVictoryClimaxState('paper_judge', 0.4, 1.0, 270, true);
+    const n7Nan = computeEndgameVictoryClimaxState('paper_judge', Number.NaN, 0, Number.NaN, false);
+    expect(n7Mid.recedingInset).toBe(0);
+    expect(n7Mid.escortFadeAlpha).toBe(1);
+    expect(n7Mid.dawnWashAlpha).toBeGreaterThan(0);
+    expect(n7Mid.dawnWashAlpha).toBeLessThanOrEqual(0.085);
+    expect(n7Mid.bannerAlpha).toBe(1);
+    expect(n7Reduced.dawnWashAlpha).toBeLessThanOrEqual(0.05);
+    expect(Number.isFinite(n7Nan.dawnWashAlpha)).toBe(true);
+
+    // 2. Killing N7 Paper Judge activates 1.0s victory climax with zero earcut
+    const scene = createStubScene();
+    const renderer = new ArenaRenderer(scene as unknown as Phaser.Scene, DEFAULT_ARENA_CONFIG);
+    try {
+      const sim7 = new CombatSim({
+        seed: 'n7-paper-judge-climax',
+        night: PAPER_JUDGE_NIGHT,
+        startingWeapons: [],
+        startingStats: { maxHp: 50_000 },
+      });
+      const judge = sim7.spawnBoss(PAPER_JUDGE_ID, 800, 480);
+      renderer.onSimEvents(
+        [{ type: 'enemy_killed', tick: 150, enemyId: judge.id, kind: PAPER_JUDGE_ID, x: 800, y: 480, elite: false }],
+        null,
+      );
+      const postKillSnap: CombatSnapshot = {
+        ...sim7.getSnapshot(),
+        night: PAPER_JUDGE_NIGHT,
+        phase: 'combat',
+        boss: null,
+        enemies: [],
+      };
+      for (let f = 0; f < 16; f++) {
+        renderer.render(postKillSnap, 1 / 60);
+      }
+      const internal = renderer as unknown as {
+        fxGraphics: { ops: { lineBetween: number; fillCircle: number; arc: number } };
+        endgameClimaxGraphics: { visible: boolean };
+        bossPhaseBannerTitleText: { text: string; visible: boolean };
+        bossPhaseBannerSubText: { text: string };
+        floatingNumbers: Array<{ active: boolean; x: number; y: number; text: { text: string } }>;
+      };
+      expect(internal.bossPhaseBannerTitleText.visible).toBe(true);
+      expect(internal.bossPhaseBannerTitleText.text).toBe('「朱笔折墨 · 判官伏诛」');
+      expect(internal.bossPhaseBannerSubText.text).toBe('初关既破 · 踏入中盘夜局');
+      expect(internal.endgameClimaxGraphics.visible).toBe(true);
+      expect(internal.fxGraphics.ops.lineBetween).toBeGreaterThanOrEqual(8);
+      expect(internal.fxGraphics.ops.fillCircle).toBe(0);
+      expect(internal.fxGraphics.ops.arc).toBe(0);
+
+      // Expires cleanly after 1.0s buffer
+      for (let f = 0; f < 60; f++) {
+        renderer.render(postKillSnap, 1 / 60);
+      }
+      expect(internal.endgameClimaxGraphics.visible).toBe(false);
+      expect(internal.bossPhaseBannerTitleText.visible).toBe(false);
+
+      // 3. N14 Thousand Lantern Pavilion Lamp 7+ spin reversal fires HUD-safe '灯柱逆旋' even when showDamageNumbers = false
+      const sim14 = new CombatSim({
+        seed: 'n14-spin-reverse-cue',
+        night: THOUSAND_LANTERNS_NIGHT,
+        startingWeapons: [],
+        startingStats: { maxHp: 50_000 },
+      });
+      const pavBoss = sim14.spawnBoss(THOUSAND_LANTERNS_ID, 800, 360);
+      renderer.resetTransientVfx(800, 560);
+      renderer.setBossHudTopY(112);
+      renderer.setShowDamageNumbers(false);
+      const snap14Base = sim14.getSnapshot();
+      const bossSnap14 = snap14Base.boss!;
+      // Settle camera so Boss sits near top beneath the Boss HP bar
+      for (let f = 0; f < 12; f++) {
+        renderer.render(
+          {
+            ...snap14Base,
+            night: THOUSAND_LANTERNS_NIGHT,
+            player: { ...snap14Base.player, x: 800, y: 560 },
+            boss: { ...bossSnap14, pillarSpinDir: 1 },
+          },
+          1 / 60,
+        );
+      }
+      expect(internal.floatingNumbers.some((f) => f.active && f.text.text === '灯柱逆旋')).toBe(false);
+
+      renderer.render(
+        {
+          ...snap14Base,
+          night: THOUSAND_LANTERNS_NIGHT,
+          player: { ...snap14Base.player, x: 800, y: 560 },
+          boss: { ...bossSnap14, pillarSpinDir: -1 },
+        },
+        1 / 60,
+      );
+      const spinCue = internal.floatingNumbers.find((f) => f.active && f.text.text === '灯柱逆旋') as
+        | { active: boolean; x: number; y: number; text: { text: string; style: { color: string; stroke: string } } }
+        | undefined;
+      expect(spinCue).toBeDefined();
+      const camScrollY = (scene as unknown as { cameras: { main: { scrollY: number } } }).cameras.main.scrollY;
+      // Must clear the opaque depth(38) Boss HP bar (top 112 + height 47 = 159)
+      expect(spinCue!.y - camScrollY).toBeGreaterThanOrEqual(112 + 54);
+      expect(spinCue!.text.style.color).toBe('#6B4710');
+      expect(spinCue!.text.style.stroke).toBe('#F8F4EA');
+      expect(internal.fxGraphics.ops.fillCircle).toBe(0);
+      expect(internal.fxGraphics.ops.arc).toBe(0);
+
+      // 4. Off-camera Boss suppresses '灯柱逆旋' cleanly
+      renderer.resetTransientVfx(200, 200);
+      pavBoss.x = 1580;
+      pavBoss.y = 1120;
+      const offSnap = sim14.getSnapshot();
+      renderer.render(
+        {
+          ...offSnap,
+          night: THOUSAND_LANTERNS_NIGHT,
+          player: { ...offSnap.player, x: 200, y: 200 },
+          boss: { ...offSnap.boss!, pillarSpinDir: 1 },
+        },
+        1 / 60,
+      );
+      renderer.render(
+        {
+          ...offSnap,
+          night: THOUSAND_LANTERNS_NIGHT,
+          player: { ...offSnap.player, x: 200, y: 200 },
+          boss: { ...offSnap.boss!, pillarSpinDir: -1 },
+        },
+        1 / 60,
+      );
+      expect(internal.floatingNumbers.some((f) => f.active && f.text.text === '灯柱逆旋')).toBe(false);
+    } finally {
+      renderer.destroy();
+    }
   });
 });
