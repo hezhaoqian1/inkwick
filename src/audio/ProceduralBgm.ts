@@ -771,8 +771,10 @@ export class ProceduralBgm {
       context.arenaMapId === 'winding_pavilion' || context.arenaMapId === 'bamboo_grove'
         ? context.arenaMapId
         : 'courtyard';
+    const isBossMood =
+      nextMood === 'boss_p1' || nextMood === 'boss_p2' || nextMood === 'boss_p3';
     const nextBossId: BossId | null =
-      context.bossAlive && context.bossId ? context.bossId : null;
+      isBossMood && context.bossId ? context.bossId : null;
     const nextPaused = Boolean(context.paused);
     const nextLowHp = Boolean(context.lowHp);
     const nextClimax = Boolean(context.bossDefeatedClimax);

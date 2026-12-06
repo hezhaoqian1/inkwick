@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type Phaser from 'phaser';
+import { ProceduralBgm } from '../src/audio/ProceduralBgm';
 import {
   CombatSim,
   DEFAULT_ARENA_CONFIG,
@@ -442,5 +443,32 @@ describe('Round 6 Independent Read-Only Quality Audit Reproduction Tests ([R6-01
     // Both ember (2) and frost (2 via secondarySect) resonate -> activeSectResonanceCount === 2, ZERO countEquippedSects calls
     expect(observedCounts[0]).toBe(2);
     expect(countEquippedSectsSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('[R6-04 P2] ProceduralBgm.syncContext preserves bossId when optional bossAlive is omitted and clears bossId on defeat mood', () => {
+    const bgm = new ProceduralBgm();
+
+    bgm.syncContext({
+      phase: 'combat',
+      night: 7,
+      bossId: 'paper_judge',
+      bossPhase: 1,
+      // bossAlive intentionally omitted (optional field in BgmSceneContext)
+    });
+    const combatState = bgm.getDebugState();
+    expect(combatState.mood).toBe('boss_p1');
+    expect(combatState.bossId).toBe('paper_judge');
+
+    bgm.syncContext({
+      phase: 'defeat',
+      night: 7,
+      bossId: 'paper_judge',
+      bossAlive: true,
+    });
+    const defeatState = bgm.getDebugState();
+    expect(defeatState.mood).toBe('defeat');
+    expect(defeatState.bossId).toBeNull();
+
+    bgm.destroy();
   });
 });
