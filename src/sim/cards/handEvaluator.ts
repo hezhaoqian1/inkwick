@@ -267,6 +267,7 @@ export function resolveSpellKind(
           fusion,
           elements,
           primaryElement,
+          isPairFusion: true,
         };
       }
     }

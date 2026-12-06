@@ -28,6 +28,7 @@ import {
   estimateBossEveReadiness,
   estimateWickOrderGain,
   formatBossEvePackImpactBadge,
+  formatPlayerStatsView,
   formatShopLampTierPill,
   getWickOrderMovedIndices,
   previewBossEveReadinessAction,
@@ -1979,5 +1980,31 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     );
     expect(fusionScore.finalScore).toBeGreaterThan(nonFusionScore.finalScore);
     expect(dualEst.typicalSpellDamage).toBeGreaterThan(expectedNonFusionDmg);
+  });
+
+  it('[RT5-P2-5] 闪避上限统一消费 PLAYER_STAT_BOUNDS.maxDodge（0.6），dodge=0.60 与 0.65 估测完全等价且均显示闪避 60%', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const playerDodge60: ShopPlayerSnapshot = {
+      ...base,
+      stats: { ...base.stats, dodge: 0.6 },
+    };
+    const playerDodge65: ShopPlayerSnapshot = {
+      ...base,
+      stats: { ...base.stats, dodge: 0.65 },
+    };
+
+    const est60 = estimateBossEveReadiness({ night: 6, lampTier: 1 }, playerDodge60)!;
+    const est65 = estimateBossEveReadiness({ night: 6, lampTier: 1 }, playerDodge65)!;
+    expect(est60).not.toBeNull();
+    expect(est65).not.toBeNull();
+    expect(est65).toEqual(est60);
+    expect(est60.tooltipText).toContain('闪避 60%');
+    expect(est65.tooltipText).toContain('闪避 60%');
+    expect(est65.tooltipText).not.toContain('闪避 65%');
+
+    // 夜市属性栏同样按 PLAYER_STAT_BOUNDS.maxDodge 截断并标 (顶)，口径零分裂
+    const dodgeEntry65 = formatPlayerStatsView(playerDodge65.stats).find((e) => e.key === 'dodge')!;
+    expect(dodgeEntry65.valueText).toBe('60% (顶)');
+    expect(dodgeEntry65.tone).toBe('capped');
   });
 });

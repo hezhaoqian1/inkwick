@@ -2804,4 +2804,115 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
       detCrossFusionRes.steps.filter((s) => s.sourceId === 'wick_dual_ember_thunder'),
     ).toHaveLength(0);
   });
+
+  it('[RT5-P1-1] 双引 + 泼墨全收 1+1 异色对子融合严禁白嫖双引 ×1.68 与杂家 2/3/5 融合专精，真 2+2 融合与单挂双引均正常分档', () => {
+    const twinAllInWicks: WickState[] = [
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+      { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+    ];
+    const evalOpts = collectHandEvalOptions(twinAllInWicks, WICKS_BY_ID);
+
+    // 1. 复现用例：双引 + 泼墨全收（自动 2 杂），打 4 张 [烬5, 霜5, 雷2, 影9]（仅 1 烬 + 1 霜 + 1 雷 + 1 影）
+    const pairPlusTwoJunk = evaluateHand(
+      [
+        makeCard('rt5_e5', 'ember', 5),
+        makeCard('rt5_f5', 'frost', 5),
+        makeCard('rt5_t2', 'thunder', 2),
+        makeCard('rt5_s9', 'shadow', 9),
+      ],
+      evalOpts,
+    );
+    expect(pairPlusTwoJunk.handType).toBe('pair');
+    expect(pairPlusTwoJunk.scoringCards).toHaveLength(4);
+    expect(pairPlusTwoJunk.fusionType).toBe('ember_frost');
+    expect(pairPlusTwoJunk.spell.mode).toBe('fusion');
+    if (pairPlusTwoJunk.spell.mode === 'fusion') {
+      expect(pairPlusTwoJunk.spell.isPairFusion).toBe(true);
+    }
+
+    const pairJunkRes = scoreHand(pairPlusTwoJunk, {
+      wicks: twinAllInWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt5-p1-1-pair-junk'),
+    });
+    const twinStepsJunk = pairJunkRes.steps.filter((s) => s.sourceId === 'wick_twin_channel');
+    expect(twinStepsJunk).toHaveLength(1);
+    expect(twinStepsJunk[0]!.xMult).toBe(1.2);
+    expect(pairJunkRes.steps.some((s) => s.sourceId === 'misc_specialty')).toBe(false);
+    assertStepsReplayConsistent(pairJunkRes);
+
+    // 1b. 同手牌升级为 3 杂亦严禁白嫖 3 杂融合专精 ×1.55
+    const threeMiscWicks: WickState[] = [
+      ...twinAllInWicks,
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+    ];
+    const pairJunk3MiscRes = scoreHand(pairPlusTwoJunk, {
+      wicks: threeMiscWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt5-p1-1-pair-junk-3misc'),
+    });
+    expect(pairJunk3MiscRes.steps.find((s) => s.sourceId === 'wick_twin_channel')?.xMult).toBe(1.2);
+    expect(pairJunk3MiscRes.steps.some((s) => s.sourceId === 'misc_specialty')).toBe(false);
+    assertStepsReplayConsistent(pairJunk3MiscRes);
+
+    // 2. 对照组 A：同配置打 [烬5, 霜5, 烬2, 霜9]（真 2+2 常规融合）→ 正常命中双引 ×1.68 与 2 杂融合专精 ×1.35
+    const regular2x2Fusion = evaluateHand(
+      [
+        makeCard('rt5_reg_e5', 'ember', 5),
+        makeCard('rt5_reg_f5', 'frost', 5),
+        makeCard('rt5_reg_e2', 'ember', 2),
+        makeCard('rt5_reg_f9', 'frost', 9),
+      ],
+      evalOpts,
+    );
+    expect(regular2x2Fusion.handType).toBe('pair');
+    expect(regular2x2Fusion.scoringCards).toHaveLength(4);
+    expect(regular2x2Fusion.fusionType).toBe('ember_frost');
+    expect(regular2x2Fusion.spell.mode).toBe('fusion');
+    if (regular2x2Fusion.spell.mode === 'fusion') {
+      expect(regular2x2Fusion.spell.isPairFusion).not.toBe(true);
+    }
+
+    const regularRes = scoreHand(regular2x2Fusion, {
+      wicks: twinAllInWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt5-p1-1-regular-2x2'),
+    });
+    const twinStepsReg = regularRes.steps.filter((s) => s.sourceId === 'wick_twin_channel');
+    expect(twinStepsReg).toHaveLength(1);
+    expect(twinStepsReg[0]!.xMult).toBe(1.68);
+    expect(regularRes.steps.find((s) => s.sourceId === 'misc_specialty')?.xMult).toBe(1.35);
+    assertStepsReplayConsistent(regularRes);
+
+    // 3. 对照组 B：单挂双引打 2 张 [烬5, 霜5] → isPairFusion === true，精准命中 ×1.2
+    const soloTwinWicks: WickState[] = [{ id: 'wick_twin_channel', sect: 'misc', stacks: 0 }];
+    const soloEvalOpts = collectHandEvalOptions(soloTwinWicks, WICKS_BY_ID);
+    const soloPair = evaluateHand(
+      [makeCard('rt5_solo_e5', 'ember', 5), makeCard('rt5_solo_f5', 'frost', 5)],
+      soloEvalOpts,
+    );
+    expect(soloPair.fusionType).toBe('ember_frost');
+    expect(soloPair.spell.mode).toBe('fusion');
+    if (soloPair.spell.mode === 'fusion') {
+      expect(soloPair.spell.isPairFusion).toBe(true);
+    }
+
+    const soloRes = scoreHand(soloPair, {
+      wicks: soloTwinWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt5-p1-1-solo-pair'),
+    });
+    const twinStepsSolo = soloRes.steps.filter((s) => s.sourceId === 'wick_twin_channel');
+    expect(twinStepsSolo).toHaveLength(1);
+    expect(twinStepsSolo[0]!.xMult).toBe(1.2);
+    assertStepsReplayConsistent(soloRes);
+  });
 });

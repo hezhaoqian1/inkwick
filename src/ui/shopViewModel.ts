@@ -2285,7 +2285,8 @@ export function formatPlayerStatsView(
 ): readonly StatDisplayEntry[] {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const armorDrPct = Math.round(computeHyperbolicArmorReduction(stats.armor) * 100);
-  const dodgePct = Math.round(stats.dodge * 100);
+  const effectiveDodge = Math.min(PLAYER_STAT_BOUNDS.maxDodge, Math.max(0, stats.dodge));
+  const dodgePct = Math.round(effectiveDodge * 100);
   const critPct = Math.round(stats.critChance * 100);
   const passiveMods =
     wicks && wicks.length > 0 ? collectPassiveRuleModifiers(wicks, WICKS_BY_ID) : null;
@@ -2340,8 +2341,13 @@ export function formatPlayerStatsView(
     {
       key: 'dodge',
       label: '闪避',
-      valueText: stats.dodge >= 0.6 ? `${dodgePct}% (顶)` : `${dodgePct}%`,
-      tone: stats.dodge >= 0.6 ? 'capped' : stats.dodge > BASE_PLAYER_STATS.dodge ? 'positive' : 'neutral',
+      valueText: stats.dodge >= PLAYER_STAT_BOUNDS.maxDodge ? `${dodgePct}% (顶)` : `${dodgePct}%`,
+      tone:
+        stats.dodge >= PLAYER_STAT_BOUNDS.maxDodge
+          ? 'capped'
+          : stats.dodge > BASE_PLAYER_STATS.dodge
+            ? 'positive'
+            : 'neutral',
     },
     {
       key: 'moveSpeed',
@@ -2734,6 +2740,29 @@ export function computeFirstShopGuidance(
 
   const deckColHint = '第 1 夜可先跳过改牌，留墨买灯芯/兵刃';
   const mechanicTips = buildFirstShopMechanicTips(state, player);
+  const inkPerInterest = SHOP_INTEREST_CONFIG.inkPerInterest;
+  const interestCap = computeNightInterest(10_000, player.walkerId, state.maxInterestOverride);
+  const fullInterestInk = inkPerInterest * interestCap;
+  const isCustomInterestCap =
+    interestCap > 0 && interestCap !== SHOP_INTEREST_CONFIG.maxInterest;
+  const readyInterestClause =
+    interestCap <= 0
+      ? '本局无利息，余墨可放心花'
+      : isCustomInterestCap
+        ? `留满 ${inkPerInterest} 墨可吃战后利息，封顶 +${interestCap} / ${fullInterestInk} 墨满`
+        : `留满 ${inkPerInterest} 墨可吃战后利息`;
+  const mergeInterestSuffix =
+    interestCap <= 0
+      ? '本局无利息，余墨可放心投入'
+      : isCustomInterestCap
+        ? `也可留满 ${inkPerInterest} 墨吃战后利息（封顶 +${interestCap}，${fullInterestInk} 墨满）`
+        : `也可留满 ${inkPerInterest} 墨吃战后利息`;
+  const shortInterestClause =
+    interestCap <= 0
+      ? ''
+      : isCustomInterestCap
+        ? `留满 ${inkPerInterest} 墨吃息（封顶 +${interestCap}，${fullInterestInk} 墨满）`
+        : `留满 ${inkPerInterest} 墨吃息`;
 
   // 若玩家先买了符牌包或秘籍卷轴，优先引导完成当前弹窗选牌，避免与弹窗口径打架
   if (state.pendingCardPack !== null || state.pendingManualPack !== null) {
@@ -2843,7 +2872,7 @@ export function computeFirstShopGuidance(
       powerDone,
       readyForNight2: true,
       stepLabel: '初入夜市 · 整备就绪',
-      hintText: '当前余墨已妥善整备（留满 25 墨可吃战后利息），点右上角「继续出战：第 2 夜 →」！',
+      hintText: `当前余墨已妥善整备（${readyInterestClause}），点右上角「继续出战：第 2 夜 →」！`,
       deckColHint,
       mechanicTips,
       recommendedSlotIndices: [],
@@ -2888,14 +2917,22 @@ export function computeFirstShopGuidance(
 
     const hintText =
       chosen.mergePreviewTier !== null
-        ? `已装首枚灯芯（右栏可拖拽调顺位）！左栏同名兵刃可合成 T${chosen.mergePreviewTier}，也可留满 25 墨吃战后利息`
+        ? `已装首枚灯芯（右栏可拖拽调顺位）！左栏同名兵刃可合成 T${chosen.mergePreviewTier}，${mergeInterestSuffix}`
         : chosen.item.category === 'wick'
           ? chosen.synergyMatched
-            ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！左栏带「荐」灯芯可凑同门共鸣，也可留满 25 墨吃息'
-            : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添左栏带「荐」标的灯芯扩充联动，或留满 25 墨吃息'
+            ? interestCap <= 0
+              ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！左栏带「荐」灯芯可凑同门共鸣，本局无利息可放心购入'
+              : `已装首枚灯芯（右栏可拖拽左→右调触发顺位）！左栏带「荐」灯芯可凑同门共鸣，也可${shortInterestClause}`
+            : interestCap <= 0
+              ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添左栏带「荐」标的灯芯扩充联动（本局无利息可放心花）'
+              : `已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添左栏带「荐」标的灯芯扩充联动，或${shortInterestClause}`
           : chosen.item.category === 'manual' || chosen.item.category === 'card_pack'
-            ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可购左栏带「荐」标的秘籍/符牌包强化构筑，或留满 25 墨吃息'
-            : '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物，或留满 25 墨吃息';
+            ? interestCap <= 0
+              ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可购左栏带「荐」标的秘籍/符牌包强化构筑（本局无利息可放心花）'
+              : `已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可购左栏带「荐」标的秘籍/符牌包强化构筑，或${shortInterestClause}`
+            : interestCap <= 0
+              ? '已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物（本局无利息可放心花）'
+              : `已装首枚灯芯（右栏可拖拽左→右调触发顺位）！余墨可再添 1 件带「荐」标的兵刃/器物，或${shortInterestClause}`;
 
     return {
       stage: 'buy_power',
@@ -6901,13 +6938,16 @@ export function estimateBossEveReadiness(
   const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
   const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
   const armor = clampFinite(player.stats.armor, 0, -10, 200);
-  const dodgeChance = clampFinite(player.stats.dodge, 0, 0, 0.65);
+  const dodgeChance = clampFinite(player.stats.dodge, 0, 0, PLAYER_STAT_BOUNDS.maxDodge);
 
   // 1. 有效承伤评估（对齐 src/sim/combat/stats.ts computeMitigatedDamage）
   const armorFactor =
     armor >= 0 ? 15 / (15 + armor) : 1 + Math.min(1, Math.abs(armor) / 15);
   const mitigatedHit = Math.max(1, Math.round(bossHitDamage * armorFactor));
-  const dodgeSurvivalMult = Math.min(1.6, 1 / Math.max(0.35, 1 - dodgeChance));
+  const dodgeSurvivalMult = Math.min(
+    1.6,
+    1 / Math.max(1 - PLAYER_STAT_BOUNDS.maxDodge, 1 - dodgeChance),
+  );
   const survivableHits = Math.max(1, Math.floor((maxHp / mitigatedHit) * dodgeSurvivalMult));
   const survivalWeak = survivableHits <= (lampTier >= 7 ? 3 : 2);
 

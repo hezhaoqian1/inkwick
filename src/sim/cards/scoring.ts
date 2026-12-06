@@ -634,6 +634,18 @@ function matchesCondition(
       return false;
     }
   }
+  if (condition.fusionOrigin !== undefined) {
+    if (evaluation.spell.mode !== 'fusion') {
+      return false;
+    }
+    const isPairFusion = evaluation.spell.isPairFusion === true;
+    if (condition.fusionOrigin === 'pair' && !isPairFusion) {
+      return false;
+    }
+    if (condition.fusionOrigin === 'regular' && isPairFusion) {
+      return false;
+    }
+  }
   if (condition.fusionTypes !== undefined) {
     if (
       evaluation.fusionType === null ||
@@ -1129,11 +1141,14 @@ function matchesSectHandTypeBonus(
   const hasHandTypes = bonus.handTypes.length > 0;
   const matchesHandType = hasHandTypes && bonus.handTypes.includes(evaluation.handType);
   const hasFusion = evaluation.fusionType !== null;
-  const hasQualifiedFusion = hasFusion && evaluation.scoringCards.length >= 4;
+  const hasQualifiedFusion =
+    evaluation.spell.mode === 'fusion' &&
+    evaluation.spell.isPairFusion !== true &&
+    evaluation.scoringCards.length >= 4;
 
   if (bonus.requiresFusion === true) {
-    // 杂家「两对/葫芦/≥4张计分融合」语义：指定牌型或 ≥4 张成牌触发的双元融合均可命中，
-    // 防止双引 2 张异色对子融合白嫖杂家 ×1.35/×1.55/×1.60；若 handTypes 为空则严格要求 ≥4 张计分融合
+    // 杂家「两对/葫芦/≥4张常规融合」语义：指定牌型或 ≥4 张成牌触发的常规 2+2 双元融合均可命中，
+    // 防止双引 1+1 异色对子融合（含叠「泼墨全收」扩充 scoringCards）白嫖杂家 ×1.35/×1.55/×1.60；若 handTypes 为空则严格要求 ≥4 张常规融合
     return hasHandTypes ? matchesHandType || hasQualifiedFusion : hasQualifiedFusion;
   }
   if (bonus.requiresFusion === false) {

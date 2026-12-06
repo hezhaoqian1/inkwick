@@ -11160,4 +11160,71 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(analyzeWickOrderOptimization(preset.wicks, WICKS_BY_ID, 5)).toBeNull();
     }
   });
+
+  it('[RT5-P2-4] computeFirstShopGuidance 利息文案 100% 动态派生自 SHOP_INTEREST_CONFIG 与 maxInterestOverride，杜绝与无息/降顶异象自相矛盾', () => {
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 55);
+    const n1Player: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [],
+      weapons: [{ id: 'brush_edge', tier: 1, cooldownRemaining: 0 }],
+    };
+    const rng = new SeededRng('rt5-p2-4-first-shop-interest');
+    const baseN1Shop = openNightShop(1, n1Player, [], rng, { wickPoolMode: 'full' });
+
+    // 1. 准备 2 个包含利息文案的分支快照：
+    //    (a) 阶段 2/3（已买 1 枚灯芯且仍有可买货品）；
+    //    (b) 阶段 ready（0 灯芯且余墨不足买不起任何货品）。
+    const gInit = computeFirstShopGuidance(baseN1Shop, n1Player)!;
+    expect(gInit.stage).toBe('buy_wick');
+    const boughtWick = buyShelfItem(baseN1Shop, n1Player, gInit.recommendedSlotIndices[0]!, rng, {
+      wickPoolMode: 'full',
+    });
+    expect(boughtWick.ok).toBe(true);
+    if (!boughtWick.ok) throw new Error('buy first wick failed');
+    const stage2State = boughtWick.state;
+    const stage2Player = boughtWick.player;
+    const brokeReadyPlayer: ShopPlayerSnapshot = { ...n1Player, inkDrops: 0 };
+
+    // 2. maxInterestOverride: 0（本局无利息）→ 全部 hintText 不得出现「25 墨 / 吃息 / 吃战后利息」，与 mechanicTips[0] 严格一致
+    const noIntStage2 = computeFirstShopGuidance(
+      { ...stage2State, maxInterestOverride: 0 },
+      stage2Player,
+    )!;
+    const noIntReady = computeFirstShopGuidance(
+      { ...baseN1Shop, maxInterestOverride: 0 },
+      brokeReadyPlayer,
+    )!;
+    expect(noIntStage2.stage).toBe('buy_power');
+    expect(noIntReady.stage).toBe('ready');
+    for (const g of [noIntStage2, noIntReady]) {
+      expect(g.mechanicTips[0]!.summary).toContain('本局无利息');
+      expect(g.hintText).toContain('无利息');
+      expect(g.hintText).not.toContain('25 墨');
+      expect(g.hintText).not.toContain('吃息');
+      expect(g.hintText).not.toContain('吃战后利息');
+    }
+
+    // 3. maxInterestOverride: 2（每日异象「惜墨守财」：每 25 墨 +1 息，封顶 +2 / 50 墨满）→ hintText 动态明示封顶 +2 与 50 墨满，与 mechanicTips[0] 严格同源
+    const cap2Stage2 = computeFirstShopGuidance(
+      { ...stage2State, maxInterestOverride: 2 },
+      stage2Player,
+    )!;
+    const cap2Ready = computeFirstShopGuidance(
+      { ...baseN1Shop, maxInterestOverride: 2 },
+      brokeReadyPlayer,
+    )!;
+    for (const g of [cap2Stage2, cap2Ready]) {
+      expect(g.mechanicTips[0]!.summary).toContain('封顶 +2，50 墨满');
+      expect(g.hintText).toContain('25 墨');
+      expect(g.hintText).toContain('封顶 +2');
+      expect(g.hintText).toContain('50 墨满');
+    }
+
+    // 4. 默认标准局（maxInterestOverride: undefined，封顶 +5）→ 保持「25 墨」吃息指引零回归
+    const stdStage2 = computeFirstShopGuidance(stage2State, stage2Player)!;
+    const stdReady = computeFirstShopGuidance(baseN1Shop, brokeReadyPlayer)!;
+    expect(stdStage2.hintText).toContain('25 墨');
+    expect(stdReady.hintText).toContain('25 墨');
+    expect(stdReady.hintText).toContain('吃战后利息');
+  });
 });

@@ -1172,49 +1172,72 @@ export function runWickPowerScan(
     let baseSum = 0;
     let withSum = 0;
 
+    // [RT5-P1-3] 消除非法矛盾场景 (nightNumber=9, isBossNight=true)：常规扫描采用合法非首领奇夜 (9, false)；
+    // 对含 nightParity 或 isBossNight 条件的灯芯，按 20 夜真实分布（9 常规奇夜 / 8 常规偶夜 / 3 首领夜）加权评估。
+    const usesNightCondition = Boolean(
+      def.scoringRules?.some(
+        (r) => r.condition?.nightParity !== undefined || r.condition?.isBossNight !== undefined,
+      ),
+    );
+    const nightProfiles: readonly {
+      readonly nightNumber: number;
+      readonly isBossNight: boolean;
+      readonly weight: number;
+    }[] = usesNightCondition
+      ? [
+          { nightNumber: 9, isBossNight: false, weight: 9 / 20 },
+          { nightNumber: 10, isBossNight: false, weight: 8 / 20 },
+          { nightNumber: 14, isBossNight: true, weight: 3 / 20 },
+        ]
+      : [{ nightNumber: 9, isBossNight: false, weight: 1 }];
+
     for (let s = 0; s < scenarios.length; s++) {
       const sc = scenarios[s]!;
       const evalBase = evaluateHand(sc.played, evalOptsBase);
       const evalWith = evaluateHand(sc.played, evalOptsWith);
 
       const isFormationWick = Boolean(def.exclusiveWalkerIds?.includes('formation_master'));
-      const commonCtx = {
-        handLevels: midLevels,
-        handStatsTable: HAND_BASE_STATS,
-        wickCatalog: catalog,
-        heldCards: sc.held,
-        handSizeBeforeCast: sc.handSizeBeforeCast ?? sc.played.length + sc.held.length,
-        inkDrops: 120,
-        burnedThisNight: 4,
-        dashesRecently: 2,
-        thunderChainsContext: 4,
-        missingHpPct: 35,
-        nightNumber: 9, // 奇数夜（让奇夜/偶夜类灯芯公平触发）
-        isBossNight: true,
-        ...(isFormationWick
-          ? {
-              walkerId: 'formation_master' as const,
-              activeFormationNodes: 3,
-              enemiesInsideFormation: 4,
-            }
-          : {}),
-        deckCards: standardDeck,
-        totalDeckSize: 40,
-      };
+      for (let p = 0; p < nightProfiles.length; p++) {
+        const profile = nightProfiles[p]!;
+        const commonCtx = {
+          handLevels: midLevels,
+          handStatsTable: HAND_BASE_STATS,
+          wickCatalog: catalog,
+          heldCards: sc.held,
+          handSizeBeforeCast: sc.handSizeBeforeCast ?? sc.played.length + sc.held.length,
+          inkDrops: 120,
+          burnedThisNight: 4,
+          dashesRecently: 2,
+          thunderChainsContext: 4,
+          missingHpPct: 35,
+          nightNumber: profile.nightNumber,
+          isBossNight: profile.isBossNight,
+          ...(isFormationWick
+            ? {
+                walkerId: 'formation_master' as const,
+                activeFormationNodes: 3,
+                enemiesInsideFormation: 4,
+              }
+            : {}),
+          deckCards: standardDeck,
+          totalDeckSize: 40,
+        };
 
-      const rBase = scoreHand(evalBase, {
-        ...commonCtx,
-        wicks: baseWicks,
-        rng: new SeededRng(`${seed}:base:${def.id}:${s}`),
-      });
-      const rWith = scoreHand(evalWith, {
-        ...commonCtx,
-        wicks: withWicks,
-        rng: new SeededRng(`${seed}:with:${def.id}:${s}`),
-      });
+        const rngSuffix = `${def.id}:${s}:${profile.nightNumber}:${profile.isBossNight ? 1 : 0}`;
+        const rBase = scoreHand(evalBase, {
+          ...commonCtx,
+          wicks: baseWicks,
+          rng: new SeededRng(`${seed}:base:${rngSuffix}`),
+        });
+        const rWith = scoreHand(evalWith, {
+          ...commonCtx,
+          wicks: withWicks,
+          rng: new SeededRng(`${seed}:with:${rngSuffix}`),
+        });
 
-      baseSum += estimateEffectiveCombatDamage(rBase);
-      withSum += estimateEffectiveCombatDamage(rWith);
+        baseSum += estimateEffectiveCombatDamage(rBase) * profile.weight;
+        withSum += estimateEffectiveCombatDamage(rWith) * profile.weight;
+      }
     }
 
     const baseAvg = baseSum / scenarios.length;
