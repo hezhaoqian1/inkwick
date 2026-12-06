@@ -48,7 +48,9 @@ import {
   CombatSim,
   DEFAULT_ARENA_MAP_ID,
   ENEMY_HP_NIGHT_BASE,
+  INK_WELLSPRING_CAST_RANGE_PX,
   isValidArenaMapId,
+  MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
   NIGHT1_LANTERN_CAST_RANGE_PX,
   normalizeArenaMapId,
   resolveLampBossModifiers,
@@ -1583,6 +1585,10 @@ export class ArenaScene extends Phaser.Scene {
   private onboardingWickBarHidden = false;
   private onboardingLastLanternActive = false;
   private onboardingLastLanternInCastRange = false;
+  private lastWellspringActive = false;
+  private lastWellspringInCastRange = false;
+  private lastDualLanternActive = false;
+  private lastDualBreakerInCastRange = false;
   private firstEncounterCuesEnabledForRun = false;
   private onboardingN2ShopWicksReordered = false;
   private combatLayerEl: HTMLElement | null = null;
@@ -2688,6 +2694,10 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingLastCastHandType = null;
     this.onboardingLastLanternActive = false;
     this.onboardingLastLanternInCastRange = false;
+    this.lastWellspringActive = false;
+    this.lastWellspringInCastRange = false;
+    this.lastDualLanternActive = false;
+    this.lastDualBreakerInCastRange = false;
   }
 
   private resolveRunOnboardingEnabled(
@@ -2916,19 +2926,77 @@ export class ArenaScene extends Phaser.Scene {
       this.onboardingLastLanternInCastRange = false;
     }
 
+    // Midgame milestone beacon sensory anchors (N5+ Ink Wellspring & N8+ Dual Talisman Lanterns)
+    const rawWellspring =
+      snap.phase === 'combat' && !this.replayPlayer ? snap.inkWellspring : null;
+    const wellspringActiveNow = rawWellspring !== null;
+    if (wellspringActiveNow && !this.lastWellspringActive && !modalOpen) {
+      this.audio?.playWellspringSpawn();
+    }
+    this.lastWellspringActive = wellspringActiveNow;
+    if (rawWellspring !== null) {
+      const wdx = snap.player.x - rawWellspring.x;
+      const wdy = snap.player.y - rawWellspring.y;
+      const inWellCastNow =
+        !rawWellspring.playerInside &&
+        wdx * wdx + wdy * wdy <=
+          INK_WELLSPRING_CAST_RANGE_PX * INK_WELLSPRING_CAST_RANGE_PX;
+      if (inWellCastNow && !this.lastWellspringInCastRange && !modalOpen) {
+        this.audio?.playLanternCastRangeCue();
+      }
+      this.lastWellspringInCastRange = inWellCastNow;
+    } else {
+      this.lastWellspringInCastRange = false;
+    }
+
+    const rawDualActive =
+      snap.phase === 'combat' &&
+      !this.replayPlayer &&
+      snap.midgameDualLanterns &&
+      snap.midgameDualLanterns.active.length > 0
+        ? snap.midgameDualLanterns.active
+        : null;
+    const dualActiveNow = rawDualActive !== null;
+    if (dualActiveNow && !this.lastDualLanternActive && !modalOpen) {
+      this.audio?.playDualLanternSpawn();
+    }
+    this.lastDualLanternActive = dualActiveNow;
+    if (rawDualActive !== null) {
+      let inBreakerCastNow = false;
+      for (let i = 0; i < rawDualActive.length; i++) {
+        const node = rawDualActive[i]!;
+        if (node.kind !== 'breaker' || node.playerInside) continue;
+        const bdx = snap.player.x - node.x;
+        const bdy = snap.player.y - node.y;
+        if (
+          bdx * bdx + bdy * bdy <=
+          MIDGAME_DUAL_LANTERN_CAST_RANGE_PX * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX
+        ) {
+          inBreakerCastNow = true;
+          break;
+        }
+      }
+      if (inBreakerCastNow && !this.lastDualBreakerInCastRange && !modalOpen) {
+        this.audio?.playLanternCastRangeCue();
+      }
+      this.lastDualBreakerInCastRange = inBreakerCastNow;
+    } else {
+      this.lastDualBreakerInCastRange = false;
+    }
+
     this.syncFirstEncounterCues(snap, modalOpen);
   }
 
   /**
-   * Fires one-shot diegetic world threat cues for debuting Nights 2–3 enemies
-   * (paper_kite, folding_fan, talisman_doll split, lantern_ghost fuse) while newcomer guidance
-   * was active for the run — seamlessly bridging Night 3's 10.5s slip graduation before lantern_ghost's 11.04s debut.
+   * Fires one-shot diegetic world threat cues for debuting enemies:
+   * - Nights 2–3: paper_kite, folding_fan, talisman_doll split, lantern_ghost fuse
+   * - Nights 4–6: shadow_umbrella frontal shield & first Elite affix enemy
    */
   private syncFirstEncounterCues(
     snap: ReturnType<CombatSim['getSnapshot']>,
     modalOpen: boolean,
   ): void {
-    if (snap.night >= 4 || snap.phase === 'victory') {
+    if (snap.night >= 7 || snap.phase === 'victory') {
       this.firstEncounterCuesEnabledForRun = false;
       return;
     }
@@ -2937,22 +3005,39 @@ export class ArenaScene extends Phaser.Scene {
       this.replayPlayer !== null ||
       modalOpen ||
       snap.phase !== 'combat' ||
-      (snap.night !== 2 && snap.night !== 3)
+      snap.night < 2
     ) {
       return;
     }
     const enemies = snap.enemies;
-    for (let i = 0; i < enemies.length; i++) {
-      const e = enemies[i];
-      if (e.hp <= 0) continue;
-      if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
-        this.arenaRenderer?.showFirstEncounterCue('paper_kite', e.x, e.y);
-      } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
-        this.arenaRenderer?.showFirstEncounterCue('folding_fan', e.x, e.y);
-      } else if (e.kind === 'talisman_doll' && e.isSplitChild === true) {
-        this.arenaRenderer?.showFirstEncounterCue('talisman_doll', e.x, e.y);
-      } else if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
-        this.arenaRenderer?.showFirstEncounterCue('lantern_ghost', e.x, e.y);
+    if (snap.night === 2 || snap.night === 3) {
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.hp <= 0) continue;
+        if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
+          this.arenaRenderer?.showFirstEncounterCue('paper_kite', e.x, e.y);
+        } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
+          this.arenaRenderer?.showFirstEncounterCue('folding_fan', e.x, e.y);
+        } else if (e.kind === 'talisman_doll' && e.isSplitChild === true) {
+          this.arenaRenderer?.showFirstEncounterCue('talisman_doll', e.x, e.y);
+        } else if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
+          this.arenaRenderer?.showFirstEncounterCue('lantern_ghost', e.x, e.y);
+        }
+      }
+    } else if (snap.night >= 4 && snap.night <= 6) {
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.hp <= 0) continue;
+        const showedUmbrella =
+          e.kind === 'shadow_umbrella' &&
+          (this.arenaRenderer?.showFirstEncounterCue('shadow_umbrella', e.x, e.y) ?? false);
+        if (e.elite && !e.isBoss) {
+          this.arenaRenderer?.showFirstEncounterCue(
+            'first_elite',
+            e.x,
+            showedUmbrella ? e.y - 26 : e.y,
+          );
+        }
       }
     }
   }
@@ -5811,6 +5896,10 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingWickBarHidden = false;
     this.onboardingLastLanternActive = false;
     this.onboardingLastLanternInCastRange = false;
+    this.lastWellspringActive = false;
+    this.lastWellspringInCastRange = false;
+    this.lastDualLanternActive = false;
+    this.lastDualBreakerInCastRange = false;
     this.firstEncounterCuesEnabledForRun = false;
     this.onboardingN2ShopWicksReordered = false;
     this.suppressBuildDrawerSync = false;

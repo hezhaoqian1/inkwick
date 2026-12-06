@@ -150,7 +150,9 @@ export type FirstEncounterCueKind =
   | 'paper_kite'
   | 'folding_fan'
   | 'talisman_doll'
-  | 'lantern_ghost';
+  | 'lantern_ghost'
+  | 'shadow_umbrella'
+  | 'first_elite';
 
 interface UnitCircleLut {
   readonly count: number;
@@ -1649,7 +1651,7 @@ export class ArenaRenderer {
   }
 
   /**
-   * Show one-shot per-run diegetic threat callout above a Night 2–3 new enemy archetype on first encounter.
+   * Show one-shot per-run diegetic threat callout above a Night 2–6 new enemy archetype / first elite on first encounter.
    * Bypasses `showDamageNumbers`, clamps safely inside arena bounds, and uses §7-safe AAA-contrast ink hues
    * with `#F8F4EA` xuan-paper stroke (zero danger vermilion, zero extra Graphics/earcut primitives).
    */
@@ -1683,6 +1685,16 @@ export class ArenaRenderer {
         bit = 1 << 3;
         label = '灯鬼将爆 · 速离红圈！';
         color = '#5E2C12';
+        break;
+      case 'shadow_umbrella':
+        bit = 1 << 4;
+        label = '影伞正挡 · 绕背或法术破盾';
+        color = '#2C3E4A';
+        break;
+      case 'first_elite':
+        bit = 1 << 5;
+        label = '精英现身 · 留心词缀机制';
+        color = '#6B4710';
         break;
       default:
         return false;
@@ -11754,6 +11766,73 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Shared zero-earcut dashed spirit tether connecting the player to a cast-ignition beacon
+   * (Night 1 Guiding Lantern, N5 Ink Wellspring, N8 Breaker Lantern) when within Path B range.
+   * Strictly uses `lineStyle` + `lineBetween` (zero `fillTriangle`, `fillPath`, `arc`, or `*Circle`).
+   */
+  private drawCastIgnitionTether(
+    g: Phaser.GameObjects.Graphics,
+    player: Readonly<PlayerState>,
+    targetX: number,
+    targetY: number,
+    playerDist: number,
+    visAlpha: number,
+    dashColor: number,
+    sparkColor: number,
+  ): void {
+    if (!Number.isFinite(playerDist) || !Number.isFinite(player.radius)) return;
+    const minGap = Math.max(0, player.radius) + 14;
+    if (playerDist <= minGap) return;
+
+    const playerRadius = Math.max(0, player.radius);
+    const invDist = 1 / playerDist;
+    const dirX = (targetX - player.x) * invDist;
+    const dirY = (targetY - player.y) * invDist;
+    const startX = player.x + dirX * playerRadius;
+    const startY = player.y + dirY * playerRadius;
+    const endX = targetX - dirX * 12;
+    const endY = targetY - dirY * 12;
+    const spanX = endX - startX;
+    const spanY = endY - startY;
+    const isLow = this.graphicsQuality === 'low';
+    const dashCount = isLow ? 3 : 5;
+    const dashLen = 1 / (dashCount + (dashCount - 1) * 0.6);
+    const dashStride = dashLen * 1.6;
+    g.lineStyle(isLow ? 1.8 : 2.2, dashColor, (isLow ? 0.68 : 0.84) * visAlpha);
+    for (let k = 0; k < dashCount; k++) {
+      const t0 = k * dashStride;
+      const t1 = Math.min(1, t0 + dashLen);
+      g.lineBetween(
+        startX + spanX * t0,
+        startY + spanY * t0,
+        startX + spanX * t1,
+        startY + spanY * t1,
+      );
+    }
+    if (!isLow) {
+      const motionReduced = this.isMotionReduced();
+      const pulse = 0.5 + 0.5 * Math.sin(this.renderTime * 4.5);
+      const perpX = -dirY * 3.5;
+      const perpY = dirX * 3.5;
+      const sparkAlpha = (motionReduced ? 0.92 : 0.84 + pulse * 0.14) * visAlpha;
+      g.lineStyle(1.8, sparkColor, sparkAlpha);
+      for (let s = 0; s < 2; s++) {
+        const rawU = (this.renderTime * 0.9 + s * 0.5) % 1;
+        const u = motionReduced
+          ? s === 0
+            ? 0.38
+            : 0.62
+          : rawU < 0
+            ? rawU + 1
+            : rawU;
+        const sx = startX + spanX * u;
+        const sy = startY + spanY * u;
+        g.lineBetween(sx - perpX, sy - perpY, sx + perpX, sy + perpY);
+      }
+    }
+  }
+
   private drawNight1GuidingLantern(
     g: Phaser.GameObjects.Graphics,
     lantern: Night1LanternState,
@@ -11798,58 +11877,17 @@ export class ArenaRenderer {
     }
 
     // 1c. Warm antique-gold dashed spirit tether when player is in Path B cast-ignition range (lineBetween only, zero earcut)
-    if (
-      inCastRange &&
-      player &&
-      Number.isFinite(playerDist) &&
-      Number.isFinite(player.radius) &&
-      playerDist > Math.max(0, player.radius) + 14
-    ) {
-      const playerRadius = Math.max(0, player.radius);
-      const invDist = 1 / playerDist;
-      const dirX = (x - player.x) * invDist;
-      const dirY = (y - player.y) * invDist;
-      const startX = player.x + dirX * playerRadius;
-      const startY = player.y + dirY * playerRadius;
-      const endX = x - dirX * 12;
-      const endY = y - dirY * 12;
-      const spanX = endX - startX;
-      const spanY = endY - startY;
-      const isLow = this.graphicsQuality === 'low';
-      const dashCount = isLow ? 3 : 5;
-      const dashLen = 1 / (dashCount + (dashCount - 1) * 0.6);
-      const dashStride = dashLen * 1.6;
-      g.lineStyle(isLow ? 1.8 : 2.2, 0xc98a22, (isLow ? 0.68 : 0.84) * visAlpha);
-      for (let k = 0; k < dashCount; k++) {
-        const t0 = k * dashStride;
-        const t1 = Math.min(1, t0 + dashLen);
-        g.lineBetween(
-          startX + spanX * t0,
-          startY + spanY * t0,
-          startX + spanX * t1,
-          startY + spanY * t1,
-        );
-      }
-      if (!isLow) {
-        const motionReduced = this.isMotionReduced();
-        const perpX = -dirY * 3.5;
-        const perpY = dirX * 3.5;
-        const sparkAlpha = (motionReduced ? 0.92 : 0.84 + pulse * 0.14) * visAlpha;
-        g.lineStyle(1.8, PALETTE.lanternWarm, sparkAlpha);
-        for (let s = 0; s < 2; s++) {
-          const rawU = (this.renderTime * 0.9 + s * 0.5) % 1;
-          const u = motionReduced
-            ? s === 0
-              ? 0.38
-              : 0.62
-            : rawU < 0
-              ? rawU + 1
-              : rawU;
-          const sx = startX + spanX * u;
-          const sy = startY + spanY * u;
-          g.lineBetween(sx - perpX, sy - perpY, sx + perpX, sy + perpY);
-        }
-      }
+    if (inCastRange && player) {
+      this.drawCastIgnitionTether(
+        g,
+        player,
+        x,
+        y,
+        playerDist,
+        visAlpha,
+        0xc98a22,
+        PALETTE.lanternWarm,
+      );
     }
 
     // 2. Crisp dark-ink calligraphy base circle + warm lantern-gold rim (high contrast on xuan-paper)
@@ -12117,6 +12155,20 @@ export class ArenaRenderer {
         y + Math.sin(a0) * INK_WELLSPRING_CAST_RANGE_PX,
         x + Math.cos(a1) * INK_WELLSPRING_CAST_RANGE_PX,
         y + Math.sin(a1) * INK_WELLSPRING_CAST_RANGE_PX,
+      );
+    }
+
+    // 1c. Pine-jade dashed spirit tether when player is in Path B cast-ignition range (lineBetween only, zero earcut)
+    if (inCastRange && player) {
+      this.drawCastIgnitionTether(
+        g,
+        player,
+        x,
+        y,
+        playerDist,
+        visAlpha,
+        WELLSPRING_JADE,
+        PALETTE.lanternWarm,
       );
     }
 
@@ -12413,6 +12465,20 @@ export class ArenaRenderer {
           y + Math.sin(a1) * MIDGAME_DUAL_LANTERN_CAST_RANGE_PX,
         );
       }
+    }
+
+    // 1c. Breaker only: warm antique-gold dashed spirit tether in Path B cast-ignition range (lineBetween only, zero earcut)
+    if (inCastRange && player) {
+      this.drawCastIgnitionTether(
+        g,
+        player,
+        x,
+        y,
+        playerDist,
+        visAlpha,
+        0xc98a22,
+        PALETTE.lanternWarm,
+      );
     }
 
     // 2. Crisp 12-segment outer dashed ritual perimeter + inner dark-ink seal ring

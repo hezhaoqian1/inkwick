@@ -219,6 +219,8 @@ export class SynthAudio {
   private lastLanternRangeAt = -1;
   private lastFrostGlideAt = -1;
   private lastBambooBlockAt = -1;
+  private lastWellspringSpawnAt = -1;
+  private lastDualLanternSpawnAt = -1;
   private lastActionUnavailableAt = -1;
   private trackedPaperJudgeId = -1;
   private trackedPaperJudgeTransitionPhase = 0;
@@ -1629,6 +1631,8 @@ export class SynthAudio {
     this.lastLanternRangeAt = -1;
     this.lastFrostGlideAt = -1;
     this.lastBambooBlockAt = -1;
+    this.lastWellspringSpawnAt = -1;
+    this.lastDualLanternSpawnAt = -1;
     this.lastPickupAt = -1;
     this.lastSpellImpactAt = -1;
     this.lastScoreStepAt = -1;
@@ -7383,6 +7387,100 @@ export class SynthAudio {
     }
   }
 
+  /** Cool pine-jade crystal bell when a Night 5/9/12/16/18 Ink Wellspring activates. */
+  playWellspringSpawn(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastWellspringSpawnAt >= 0 &&
+      now >= this.lastWellspringSpawnAt &&
+      now - this.lastWellspringSpawnAt < 0.45
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.28, false)) return;
+    this.lastWellspringSpawnAt = now;
+
+    const bell = ctx.createOscillator();
+    bell.type = 'sine';
+    bell.frequency.setValueAtTime(659.25, now);
+
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.0001, now);
+    bGain.gain.linearRampToValueAtTime(0.052, now + 0.01);
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
+
+    bell.connect(bGain);
+    bGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.24);
+
+    const shimmerStart = now + 0.035;
+    const shimmer = ctx.createOscillator();
+    shimmer.type = 'triangle';
+    shimmer.frequency.setValueAtTime(987.77, shimmerStart);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0001, shimmerStart);
+    sGain.gain.linearRampToValueAtTime(0.032, shimmerStart + 0.012);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+    shimmer.connect(sGain);
+    sGain.connect(this.masterGain);
+    shimmer.start(shimmerStart);
+    shimmer.stop(now + 0.26);
+  }
+
+  /** Resonant dual-tone ritual bell when Night 8/10/11/13 Dual Talisman Lanterns activate. */
+  playDualLanternSpawn(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now) || now < 0) return;
+    if (
+      this.lastDualLanternSpawnAt >= 0 &&
+      now >= this.lastDualLanternSpawnAt &&
+      now - this.lastDualLanternSpawnAt < 0.45
+    ) {
+      return;
+    }
+    if (!this.reserveVoice(now, 0.3, false)) return;
+    this.lastDualLanternSpawnAt = now;
+
+    const bell = ctx.createOscillator();
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(587.33, now);
+
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.0001, now);
+    bGain.gain.linearRampToValueAtTime(0.056, now + 0.01);
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    bell.connect(bGain);
+    bGain.connect(this.masterGain);
+    bell.start(now);
+    bell.stop(now + 0.25);
+
+    const harmonicStart = now + 0.05;
+    const harmonic = ctx.createOscillator();
+    harmonic.type = 'sine';
+    harmonic.frequency.setValueAtTime(880.0, harmonicStart);
+
+    const hGain = ctx.createGain();
+    hGain.gain.setValueAtTime(0.0001, harmonicStart);
+    hGain.gain.linearRampToValueAtTime(0.044, harmonicStart + 0.012);
+    hGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.27);
+
+    harmonic.connect(hGain);
+    hGain.connect(this.masterGain);
+    harmonic.start(harmonicStart);
+    harmonic.stop(now + 0.28);
+  }
+
   destroy(): void {
     this.bgm.destroy();
     if (this.ctx) {
@@ -7443,6 +7541,8 @@ export class SynthAudio {
     this.lastLanternRangeAt = -1;
     this.lastFrostGlideAt = -1;
     this.lastBambooBlockAt = -1;
+    this.lastWellspringSpawnAt = -1;
+    this.lastDualLanternSpawnAt = -1;
     this.lastHitAt = -1;
     this.lastCritHitAt = -1;
     this.lastKillAt = -1;
