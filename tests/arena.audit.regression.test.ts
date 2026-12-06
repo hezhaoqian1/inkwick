@@ -4984,11 +4984,18 @@ describe('Audit Regression 14: Combat feel, hit feedback, VFX 1:1 radius, hitsto
     bossRenderer.render(simBoss.getSnapshot(), 0.016);
     const bossBody = (
       bossRenderer as unknown as {
-        bossBodySprite: { tintFill: boolean; tint: number; scaleX: number; scaleY: number };
+        bossBodySprite: {
+          tintFill: boolean;
+          isTinted: boolean;
+          tint: number;
+          scaleX: number;
+          scaleY: number;
+        };
       }
     ).bossBodySprite;
-    expect(bossBody.tintFill).toBe(true);
-    expect(bossBody.tint).toBe(0xffffff);
+    expect(bossBody.tintFill).toBe(false);
+    expect(bossBody.isTinted).toBe(true);
+    expect(bossBody.tint).not.toBe(0xffffff);
     expect(bossBody.scaleX / bossBody.scaleY).toBeGreaterThan(1.04);
   });
 

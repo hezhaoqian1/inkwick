@@ -25,6 +25,7 @@ import {
   type MutableLowHpFeelSpec,
 } from '../render';
 import {
+  FIXED_DT,
   MAX_CAST_CARDS,
   MAX_NIGHTS,
   MAX_WEAPON_SLOTS,
@@ -233,6 +234,7 @@ const UI_LOGICAL_WIDTH = 1280;
 const UI_LOGICAL_HEIGHT = 720;
 const CAST_COOLDOWN_EPSILON_SEC = 0.001;
 const PHASE_LOCKOUT_SEC = 0.45;
+const FIRST_ENCOUNTER_CUE_COOLDOWN_SEC = 1.1;
 const HAND_DOCK_OCCLUDE_HEIGHT_PX = 216;
 const HAND_DOCK_OCCLUDE_HALF_WIDTH_PX = 460;
 const HAND_DOCK_THREAT_PAD_PX = 18;
@@ -1009,10 +1011,101 @@ export function shouldTriggerEmptyDashFeedback(
 }
 
 /**
+ * Zero-allocation Liang-Barsky exact intersection test between closed 2D line segment
+ * `(x1, y1) -> (x2, y2)` and closed axis-aligned bounding box `[minX, maxX] x [minY, maxY]`.
+ * Cleanly handles degenerate zero-length segments, axis-aligned segments, inverted bounds,
+ * and non-finite inputs.
+ */
+export function segmentIntersectsAabb(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxY)
+  ) {
+    return false;
+  }
+  if (minX > maxX || minY > maxY) {
+    return false;
+  }
+  if (
+    (x1 < minX && x2 < minX) ||
+    (x1 > maxX && x2 > maxX) ||
+    (y1 < minY && y2 < minY) ||
+    (y1 > maxY && y2 > maxY)
+  ) {
+    return false;
+  }
+
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return false;
+  }
+  if (dx === 0 && dy === 0) {
+    return x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY;
+  }
+
+  let t0 = 0;
+  let t1 = 1;
+
+  if (dx === 0) {
+    if (x1 < minX || x1 > maxX) return false;
+  } else if (dx > 0) {
+    const rEnter = (minX - x1) / dx;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (maxX - x1) / dx;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  } else {
+    const rEnter = (maxX - x1) / dx;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (minX - x1) / dx;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  }
+
+  if (dy === 0) {
+    if (y1 < minY || y1 > maxY) return false;
+  } else if (dy > 0) {
+    const rEnter = (minY - y1) / dy;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (maxY - y1) / dy;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  } else {
+    const rEnter = (maxY - y1) / dy;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (minY - y1) / dy;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  }
+
+  return t0 <= t1;
+}
+
+/**
  * Zero-allocation world-space AABB threat check for `.iw-hand-dock` translucency occlusion.
- * Covers enemies (with telegraph radius), Boss aimLines, Boss floor danger zones
- * (`lantern_cinder_zones` / `ink_tide_surge`), N14 Boss lantern pillars (`pillars`),
- * hostile projectiles, Night-1/Wellspring beacons, and N8/10/11/13 Dual Talisman Lanterns.
+ * Covers enemies (with telegraph radius), Boss aimLines (exact Liang-Barsky segment-vs-AABB),
+ * Boss floor danger zones (`lantern_cinder_zones` / `ink_tide_surge`), N14 Boss lantern pillars
+ * (`pillars`), hostile projectiles, Night-1/Wellspring beacons, and N8/10/11/13 Dual Talisman Lanterns.
  */
 export function hasHandDockThreat(
   snap: CombatSnapshot,
@@ -1041,15 +1134,17 @@ export function hasHandDockThreat(
     const aimLines = snap.boss.aimLines;
     for (let i = 0; i < aimLines.length; i++) {
       const ray = aimLines[i];
-      const minX = Math.min(ray.x1, ray.x2);
-      const maxX = Math.max(ray.x1, ray.x2);
-      const minY = Math.min(ray.y1, ray.y2);
-      const maxY = Math.max(ray.y1, ray.y2);
       if (
-        maxY >= worldTop &&
-        minY <= worldBottom &&
-        maxX >= worldLeft &&
-        minX <= worldRight
+        segmentIntersectsAabb(
+          ray.x1,
+          ray.y1,
+          ray.x2,
+          ray.y2,
+          worldLeft,
+          worldTop,
+          worldRight,
+          worldBottom,
+        )
       ) {
         return true;
       }
@@ -1617,6 +1712,8 @@ export class ArenaScene extends Phaser.Scene {
   private lastDualLanternActive = false;
   private lastDualBreakerInCastRange = false;
   private firstEncounterCuesEnabledForRun = false;
+  private firstEncounterCueCooldownSec = 0;
+  private firstEncounterCueLastTick = -1;
   private shownN8ReflectCueThisRun = false;
   private shownN8LanternCounterCueThisRun = false;
   private onboardingN2ShopWicksReordered = false;
@@ -1757,6 +1854,8 @@ export class ArenaScene extends Phaser.Scene {
     finalStretch: false,
   };
   private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingMetaSaveToFlush: MetaSaveData | null = null;
+  private pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanedUp = false;
 
   private readonly handleWindowPointerDown = (): void => {
@@ -1983,6 +2082,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   create(): void {
+    this.flushPendingMetaSave();
     this.cleanedUp = false;
     this.clearPendingInputs();
     this.selectedCardIds = [];
@@ -2379,11 +2479,6 @@ export class ArenaScene extends Phaser.Scene {
                   ? 0.16
                   : 0.42;
               }
-            } else if (
-              (snap.phase === 'defeat' || snap.phase === 'victory') &&
-              this.runResultUI === null
-            ) {
-              this.openRunResult(snap);
             }
           }
         }
@@ -2442,7 +2537,10 @@ export class ArenaScene extends Phaser.Scene {
         this.closeNightMarket();
       }
       if (this.uiRoot !== null) {
-        if (this.runResultUI === null) {
+        if (
+          (snap.phase === 'victory' || snap.phase === 'defeat') &&
+          this.runResultUI === null
+        ) {
           this.openRunResult(snap);
         }
       } else if (this.phaseLockoutTimer > 0) {
@@ -2468,6 +2566,31 @@ export class ArenaScene extends Phaser.Scene {
       clearTimeout(this.pendingEscSettingsTimer);
       this.pendingEscSettingsTimer = null;
     }
+  }
+
+  private scheduleDeferredMetaSave(save: MetaSaveData): void {
+    this.pendingMetaSaveToFlush = save;
+    if (this.pendingMetaSaveTimer !== null) {
+      clearTimeout(this.pendingMetaSaveTimer);
+      this.pendingMetaSaveTimer = null;
+    }
+    this.pendingMetaSaveTimer = setTimeout(() => {
+      this.pendingMetaSaveTimer = null;
+      this.flushPendingMetaSave();
+    }, 0);
+  }
+
+  private flushPendingMetaSave(): void {
+    if (this.pendingMetaSaveTimer !== null) {
+      clearTimeout(this.pendingMetaSaveTimer);
+      this.pendingMetaSaveTimer = null;
+    }
+    const pending = this.pendingMetaSaveToFlush;
+    if (pending === null) {
+      return;
+    }
+    this.pendingMetaSaveToFlush = null;
+    saveMetaSave(this.getBrowserStorage(), pending);
   }
 
   private hasOpenModal(): boolean {
@@ -2525,6 +2648,11 @@ export class ArenaScene extends Phaser.Scene {
       this.settingsModalUI.setSettings(mergedSettings);
     }
     if (persist) {
+      if (this.pendingMetaSaveTimer !== null) {
+        clearTimeout(this.pendingMetaSaveTimer);
+        this.pendingMetaSaveTimer = null;
+      }
+      this.pendingMetaSaveToFlush = null;
       this.metaSave = {
         ...this.metaSave,
         updatedAt: new Date().toISOString(),
@@ -2766,6 +2894,12 @@ export class ArenaScene extends Phaser.Scene {
     selectedIndices: readonly number[],
     preview: ReturnType<CombatSim['previewCast']>,
   ): void {
+    if (this.runResultUI !== null) {
+      this.syncCombatLayerVisibility(true);
+      this.syncAudioBgm(snap);
+      this.updateDebugPanel(snap, dt);
+      return;
+    }
     // Sync onboarding BEFORE rendering so night-banner suppression & lantern top-HUD clearance apply on the exact same frame
     this.syncOnboarding(snap, onboardingDt);
     this.arenaRenderer.render(snap, visualDt, selectedIndices, preview);
@@ -2790,6 +2924,8 @@ export class ArenaScene extends Phaser.Scene {
     this.lastWellspringInCastRange = false;
     this.lastDualLanternActive = false;
     this.lastDualBreakerInCastRange = false;
+    this.firstEncounterCueCooldownSec = 0;
+    this.firstEncounterCueLastTick = -1;
   }
 
   private resolveRunOnboardingEnabled(
@@ -3122,10 +3258,12 @@ export class ArenaScene extends Phaser.Scene {
       this.lastDualBreakerInCastRange = false;
     }
 
-    this.syncFirstEncounterCues(snap, modalOpen);
+    this.syncFirstEncounterCues(snap, modalOpen, dt);
   }
 
   private resetRunFirstEncounterCues(): void {
+    this.firstEncounterCueCooldownSec = 0;
+    this.firstEncounterCueLastTick = -1;
     this.shownN8ReflectCueThisRun = false;
     this.shownN8LanternCounterCueThisRun = false;
     this.arenaRenderer?.resetFirstEncounterCues();
@@ -3140,6 +3278,7 @@ export class ArenaScene extends Phaser.Scene {
   private syncFirstEncounterCues(
     snap: ReturnType<CombatSim['getSnapshot']>,
     modalOpen: boolean,
+    dt = 0,
   ): void {
     if (snap.night >= 7 || snap.phase === 'victory') {
       this.firstEncounterCuesEnabledForRun = false;
@@ -3159,18 +3298,42 @@ export class ArenaScene extends Phaser.Scene {
     const hasViewCheck = typeof renderer.isWorldPointInCameraView === 'function';
     const enemies = snap.enemies;
     if (this.firstEncounterCuesEnabledForRun && (snap.night === 2 || snap.night === 3)) {
+      if (this.firstEncounterCueCooldownSec > 0) {
+        const stepSec =
+          Number.isFinite(dt) && dt > 0
+            ? dt
+            : this.firstEncounterCueLastTick >= 0 &&
+                snap.tick > this.firstEncounterCueLastTick
+              ? (snap.tick - this.firstEncounterCueLastTick) * FIXED_DT
+              : 0;
+        if (stepSec > 0) {
+          this.firstEncounterCueCooldownSec = Math.max(
+            0,
+            this.firstEncounterCueCooldownSec - stepSec,
+          );
+        }
+      }
+      this.firstEncounterCueLastTick = snap.tick;
+      if (this.firstEncounterCueCooldownSec > 0) {
+        return;
+      }
       for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
         if (e.hp <= 0) continue;
         if (hasViewCheck && !renderer.isWorldPointInCameraView(e.x, e.y, 12)) continue;
+        let fired = false;
         if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
-          renderer.showFirstEncounterCue('paper_kite', e.x, e.y);
+          fired = renderer.showFirstEncounterCue('paper_kite', e.x, e.y) === true;
         } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
-          renderer.showFirstEncounterCue('folding_fan', e.x, e.y);
+          fired = renderer.showFirstEncounterCue('folding_fan', e.x, e.y) === true;
         } else if (e.kind === 'talisman_doll' && e.isSplitChild === true) {
-          renderer.showFirstEncounterCue('talisman_doll', e.x, e.y);
+          fired = renderer.showFirstEncounterCue('talisman_doll', e.x, e.y) === true;
         } else if (e.kind === 'lantern_ghost' && e.aiState === 'fuse') {
-          renderer.showFirstEncounterCue('lantern_ghost', e.x, e.y);
+          fired = renderer.showFirstEncounterCue('lantern_ghost', e.x, e.y) === true;
+        }
+        if (fired) {
+          this.firstEncounterCueCooldownSec = FIRST_ENCOUNTER_CUE_COOLDOWN_SEC;
+          break;
         }
       }
     } else if (this.firstEncounterCuesEnabledForRun && snap.night >= 4 && snap.night <= 6) {
@@ -3249,6 +3412,7 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.wickLayoutFingerprint = createWickLayoutFingerprint();
     this.lastAppliedOnboardingTopPx = null;
+    this.lastOverlayPhase = null;
     this.lastOverlayInActiveCombat = null;
     this.lastOverlayBuildDrawerOpen = null;
     this.lastOverlayHidden = null;
@@ -3262,6 +3426,15 @@ export class ArenaScene extends Phaser.Scene {
     this.viewportRectsDirty = true;
     this.dockRectDirty = true;
     this.wickRectDirty = true;
+  }
+
+  private markOverlayLayoutDirty(): void {
+    if (this.cachedCanvasRect === null) {
+      this.markViewportRectsDirty();
+    } else {
+      this.dockRectDirty = true;
+      this.wickRectDirty = true;
+    }
   }
 
   private applyUiRootViewportTransform(xform: UiRootViewportTransform): void {
@@ -3326,6 +3499,10 @@ export class ArenaScene extends Phaser.Scene {
         onBuildDrawerToggle: () => {
           if (!this.suppressBuildDrawerSync && !this.cleanedUp) {
             const snap = this.sim.getSnapshot();
+            if (snap.phase !== 'combat' || this.hasOpenModal()) {
+              this.closeBuildDrawerSilently();
+              return;
+            }
             if (!this.isBuildDrawerOpen() && snap.phase === 'combat') {
               this.clock.reset();
             }
@@ -3467,8 +3644,24 @@ export class ArenaScene extends Phaser.Scene {
 
     const shouldHideCombatLayer =
       this.walkerSelectUI !== null || snap.phase !== 'combat';
+    const wasCombatLayerHidden = this.combatLayerHidden === true;
     this.syncCombatLayerVisibility(shouldHideCombatLayer);
+    const justRevealedCombatLayer =
+      wasCombatLayerHidden && this.combatLayerHidden === false;
+    if (justRevealedCombatLayer) {
+      this.dockRectDirty = true;
+      this.wickRectDirty = true;
+    }
     this.syncBuildPausePill(snap);
+
+    if (shouldHideCombatLayer && this.lastOverlayPhase !== null) {
+      if (this.handThreatOccluded) {
+        this.resetHandDockOcclusion();
+      }
+      this.lastOverlayPhase = snap.phase;
+      this.lastOverlayHidden = true;
+      return;
+    }
 
     const buildDrawerOpen = !this.replayPlayer && this.isBuildDrawerOpen();
     const inActiveCombat = snap.phase === 'combat' && !this.hasOpenModal();
@@ -3573,58 +3766,64 @@ export class ArenaScene extends Phaser.Scene {
     this.lastOverlayHidden = shouldHideCombatLayer;
 
     // --- 1) STRICT READ PHASE (BEFORE ANY DOM/style writes in this frame) ---
-    const plan = planOverlayRectMeasurements({
-      inActiveCombat,
-      handVisibleInCombat,
-      hasActiveBoss: hasActiveBoss || isBossNight,
-      hasWicks: snap.wicks.length > 0,
-      buildDrawerOpen,
-      wickBarHidden: this.onboardingWickBarHidden,
-      viewportRectsDirty: this.viewportRectsDirty,
-      dockRectDirty: this.dockRectDirty,
-      wickRectDirty: this.wickRectDirty,
-      hasCachedCanvasRect: this.cachedCanvasRect !== null,
-      hasCachedDockRect: this.cachedDockRect !== null,
-      hasCachedWickRect: this.cachedWickRect !== null,
-      dockRevealSettleTimer: this.dockRevealSettleTimer,
-    });
-
+    // If `.iw-layer` just flipped `display: none -> block` above, defer all `getBoundingClientRect()`
+    // reads to the next frame's pre-write read phase so we never trigger a Write-Before-Read FSL.
     let pendingViewportXform: UiRootViewportTransform | null = null;
-    if (plan.syncViewport) {
-      this.viewportRectsDirty = false;
-      if (this.uiRoot && this.game?.canvas) {
-        const measuredCanvas = this.game.canvas.getBoundingClientRect();
-        if (measuredCanvas.width > 0 && measuredCanvas.height > 0) {
-          this.cachedCanvasRect = measuredCanvas;
-          const parentEl = this.uiRoot.offsetParent as HTMLElement | null;
-          const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
-          pendingViewportXform = computeUiRootViewportTransform(
-            measuredCanvas,
-            parentRect,
-          );
-        } else {
-          this.cachedCanvasRect = null;
+    if (!justRevealedCombatLayer) {
+      const plan = planOverlayRectMeasurements({
+        inActiveCombat,
+        handVisibleInCombat,
+        hasActiveBoss: hasActiveBoss || isBossNight,
+        hasWicks: snap.wicks.length > 0,
+        buildDrawerOpen,
+        wickBarHidden: this.onboardingWickBarHidden,
+        viewportRectsDirty: this.viewportRectsDirty,
+        dockRectDirty: this.dockRectDirty,
+        wickRectDirty: this.wickRectDirty,
+        hasCachedCanvasRect: this.cachedCanvasRect !== null,
+        hasCachedDockRect: this.cachedDockRect !== null,
+        hasCachedWickRect: this.cachedWickRect !== null,
+        dockRevealSettleTimer: this.dockRevealSettleTimer,
+      });
+
+      if (plan.syncViewport) {
+        this.viewportRectsDirty = false;
+        if (this.uiRoot && this.game?.canvas) {
+          const measuredCanvas = this.game.canvas.getBoundingClientRect();
+          if (measuredCanvas.width > 0 && measuredCanvas.height > 0) {
+            this.cachedCanvasRect = measuredCanvas;
+            const parentEl = this.uiRoot.offsetParent as HTMLElement | null;
+            const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
+            pendingViewportXform = computeUiRootViewportTransform(
+              measuredCanvas,
+              parentRect,
+            );
+          } else {
+            this.cachedCanvasRect = null;
+          }
         }
+        // Defer dock/wick reads to the next frame's pre-write read phase (0 same-frame forced reflow)
+        this.dockRectDirty = true;
+        this.wickRectDirty = true;
+      } else if (plan.measureCanvas && this.game?.canvas) {
+        this.cachedCanvasRect = this.game.canvas.getBoundingClientRect();
       }
-      // Defer dock/wick reads to the next frame's pre-write read phase (0 same-frame forced reflow)
-      this.dockRectDirty = true;
-      this.wickRectDirty = true;
-    } else if (plan.measureCanvas && this.game?.canvas) {
-      this.cachedCanvasRect = this.game.canvas.getBoundingClientRect();
-    }
 
-    if (plan.clearCachedDock) {
+      if (plan.clearCachedDock) {
+        this.cachedDockRect = null;
+      } else if (plan.measureDock) {
+        this.cachedDockRect =
+          this.resolveHandDockEl()?.getBoundingClientRect() ?? null;
+        this.dockRectDirty = false;
+      }
+
+      if (plan.measureWick) {
+        this.cachedWickRect =
+          this.resolveWickZoneEl()?.getBoundingClientRect() ?? null;
+        this.wickRectDirty = false;
+      }
+    } else if (this.dockRevealSettleTimer > 0) {
       this.cachedDockRect = null;
-    } else if (plan.measureDock) {
-      this.cachedDockRect =
-        this.resolveHandDockEl()?.getBoundingClientRect() ?? null;
-      this.dockRectDirty = false;
-    }
-
-    if (plan.measureWick) {
-      this.cachedWickRect =
-        this.resolveWickZoneEl()?.getBoundingClientRect() ?? null;
-      this.wickRectDirty = false;
     }
 
     const canvasRect = needsCanvasRect ? this.cachedCanvasRect : null;
@@ -4031,7 +4230,7 @@ export class ArenaScene extends Phaser.Scene {
     this.shopOpenDelayTimer = 0;
     if (!this.uiRoot || this.shopUI !== null) return;
     this.closeAuxModals();
-    this.markViewportRectsDirty();
+    this.markOverlayLayoutDirty();
     const snap = this.sim.getSnapshot();
     const playerSnap = this.sim.getShopPlayerSnapshot();
     this.activeShopConfig = this.getActiveShopConfig();
@@ -4455,7 +4654,7 @@ export class ArenaScene extends Phaser.Scene {
     this.onboardingN2ShopWicksReordered = false;
     this.shopState = null;
     this.shopPlayer = null;
-    this.markViewportRectsDirty();
+    this.markOverlayLayoutDirty();
     this.syncModalKeyboardCapture();
   }
 
@@ -4665,6 +4864,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private startRunFromSelection(payload: RunStartPayload): void {
+    this.flushPendingMetaSave();
     this.audio.unlock();
     this.closeAuxModals();
     this.closeWalkerSelect();
@@ -4718,7 +4918,7 @@ export class ArenaScene extends Phaser.Scene {
     this.lockedShopSlots = [];
     this.nightStartShopCheckpoints = [];
     this.clearPreReplayBackup();
-    this.markViewportRectsDirty();
+    this.markOverlayLayoutDirty();
     this.replayPlayer = null;
     this.expectedReplayHash = null;
     this.replayStatus = '';
@@ -4819,7 +5019,6 @@ export class ArenaScene extends Phaser.Scene {
     this.firstEncounterCuesEnabledForRun = this.onboardingGuide.isActive();
     this.resetRunFirstEncounterCues();
     this.resetOnboardingNightTrackers(nextSnap);
-    this.arenaRenderer.render(nextSnap, 0, [], null);
     this.syncOnboarding(nextSnap, 0);
     this.syncCombatOverlay(nextSnap);
     this.updateDebugPanel(nextSnap, 0);
@@ -4833,6 +5032,7 @@ export class ArenaScene extends Phaser.Scene {
 
   private openRunResult(snap: ReturnType<CombatSim['getSnapshot']>): void {
     if (!this.uiRoot || this.runResultUI !== null) return;
+    this.syncCombatLayerVisibility(true);
     this.closeAuxModals();
     this.closeNightMarket();
     this.clearOverlayHandSelectionSilently();
@@ -4840,7 +5040,9 @@ export class ArenaScene extends Phaser.Scene {
     this.dockRevealSettleTimer = 0;
     this.combatOverlay?.scoreAnim.clear();
     this.closeBuildDrawerSilently();
-    this.resetHandDockOcclusion();
+    if (this.handThreatOccluded) {
+      this.resetHandDockOcclusion();
+    }
     this.applyBuildPausePillTop(null);
     this.cachedWickRect = null;
     this.wickRectDirty = true;
@@ -4884,10 +5086,11 @@ export class ArenaScene extends Phaser.Scene {
           isDailyChallenge: this.isDailyChallengeRun,
           ...(this.dailyDateKey ? { dailyDateKey: this.dailyDateKey } : {}),
         },
-        this.getBrowserStorage(),
+        null,
         new Date().toISOString(),
       );
       this.metaSave = fin.save;
+      this.scheduleDeferredMetaSave(fin.save);
 
       for (let i = 0; i < fin.newlyUnlockedAchievements.length; i++) {
         const id = fin.newlyUnlockedAchievements[i];
@@ -5063,7 +5266,7 @@ export class ArenaScene extends Phaser.Scene {
     this.recordNightStartShopCheckpoint(nextSnap.night);
     this.lastObservedPhase = nextSnap.phase;
     this.dockRevealSettleTimer = 0;
-    this.markViewportRectsDirty();
+    this.markOverlayLayoutDirty();
     this.arenaRenderer.resetTransientVfx(nextSnap.player.x, nextSnap.player.y);
     this.bgmBossDefeatedNight = null;
     this.audio.resetTransient();
@@ -5665,6 +5868,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private resetLiveRun(suppressNightStartAudio = false): void {
+    this.flushPendingMetaSave();
     this.closeNightMarket();
     this.closeRunResult();
     this.closeWalkerSelect();
@@ -6222,6 +6426,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private cleanup(): void {
+    this.flushPendingMetaSave();
     if (this.cleanedUp) return;
     this.cleanedUp = true;
 
@@ -6288,6 +6493,8 @@ export class ArenaScene extends Phaser.Scene {
     this.lastDualLanternActive = false;
     this.lastDualBreakerInCastRange = false;
     this.firstEncounterCuesEnabledForRun = false;
+    this.firstEncounterCueCooldownSec = 0;
+    this.firstEncounterCueLastTick = -1;
     this.shownN8ReflectCueThisRun = false;
     this.shownN8LanternCounterCueThisRun = false;
     this.onboardingN2ShopWicksReordered = false;
