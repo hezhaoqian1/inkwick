@@ -1011,10 +1011,101 @@ export function shouldTriggerEmptyDashFeedback(
 }
 
 /**
+ * Zero-allocation Liang-Barsky exact intersection test between closed 2D line segment
+ * `(x1, y1) -> (x2, y2)` and closed axis-aligned bounding box `[minX, maxX] x [minY, maxY]`.
+ * Cleanly handles degenerate zero-length segments, axis-aligned segments, inverted bounds,
+ * and non-finite inputs.
+ */
+export function segmentIntersectsAabb(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxY)
+  ) {
+    return false;
+  }
+  if (minX > maxX || minY > maxY) {
+    return false;
+  }
+  if (
+    (x1 < minX && x2 < minX) ||
+    (x1 > maxX && x2 > maxX) ||
+    (y1 < minY && y2 < minY) ||
+    (y1 > maxY && y2 > maxY)
+  ) {
+    return false;
+  }
+
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return false;
+  }
+  if (dx === 0 && dy === 0) {
+    return x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY;
+  }
+
+  let t0 = 0;
+  let t1 = 1;
+
+  if (dx === 0) {
+    if (x1 < minX || x1 > maxX) return false;
+  } else if (dx > 0) {
+    const rEnter = (minX - x1) / dx;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (maxX - x1) / dx;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  } else {
+    const rEnter = (maxX - x1) / dx;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (minX - x1) / dx;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  }
+
+  if (dy === 0) {
+    if (y1 < minY || y1 > maxY) return false;
+  } else if (dy > 0) {
+    const rEnter = (minY - y1) / dy;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (maxY - y1) / dy;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  } else {
+    const rEnter = (maxY - y1) / dy;
+    if (rEnter > t1) return false;
+    if (rEnter > t0) t0 = rEnter;
+    const rExit = (minY - y1) / dy;
+    if (rExit < t0) return false;
+    if (rExit < t1) t1 = rExit;
+  }
+
+  return t0 <= t1;
+}
+
+/**
  * Zero-allocation world-space AABB threat check for `.iw-hand-dock` translucency occlusion.
- * Covers enemies (with telegraph radius), Boss aimLines, Boss floor danger zones
- * (`lantern_cinder_zones` / `ink_tide_surge`), N14 Boss lantern pillars (`pillars`),
- * hostile projectiles, Night-1/Wellspring beacons, and N8/10/11/13 Dual Talisman Lanterns.
+ * Covers enemies (with telegraph radius), Boss aimLines (exact Liang-Barsky segment-vs-AABB),
+ * Boss floor danger zones (`lantern_cinder_zones` / `ink_tide_surge`), N14 Boss lantern pillars
+ * (`pillars`), hostile projectiles, Night-1/Wellspring beacons, and N8/10/11/13 Dual Talisman Lanterns.
  */
 export function hasHandDockThreat(
   snap: CombatSnapshot,
@@ -1043,15 +1134,17 @@ export function hasHandDockThreat(
     const aimLines = snap.boss.aimLines;
     for (let i = 0; i < aimLines.length; i++) {
       const ray = aimLines[i];
-      const minX = Math.min(ray.x1, ray.x2);
-      const maxX = Math.max(ray.x1, ray.x2);
-      const minY = Math.min(ray.y1, ray.y2);
-      const maxY = Math.max(ray.y1, ray.y2);
       if (
-        maxY >= worldTop &&
-        minY <= worldBottom &&
-        maxX >= worldLeft &&
-        minX <= worldRight
+        segmentIntersectsAabb(
+          ray.x1,
+          ray.y1,
+          ray.x2,
+          ray.y2,
+          worldLeft,
+          worldTop,
+          worldRight,
+          worldBottom,
+        )
       ) {
         return true;
       }

@@ -784,6 +784,9 @@ export class ArenaRenderer {
   private paperJudgeFanLocked = false;
   private paperJudgeCrossLocked = false;
   private paperJudgeLockGlintTimer = 0;
+  private paperJudgeHitRimAlpha = 0;
+  private paperJudgeHitRimHeavy = false;
+  private paperJudgeHitRimRadius = 56;
   private lastPavilionSpinDir: 1 | -1 | 0 = 0;
   private pavilionSpinFlipTimer = 0;
   private readonly pavilionSpinFlipDuration = 0.45;
@@ -802,6 +805,7 @@ export class ArenaRenderer {
   private externalBossHudTopY: number | null = null;
   private bossHudActive = false;
   private lastCameraTopMargin = -1;
+  private lastCameraBottomMargin = -1;
   private lastBossBarRatio = -1;
   private lastBossBarDisplayRatio = -1;
   private lastBossBarInTransition = false;
@@ -2706,6 +2710,7 @@ export class ArenaRenderer {
     this.lastBossPhaseBannerSub = '';
     this.lastBossPhaseBannerDark = null;
     this.lastInkSeaInset = 0;
+    this.lastCameraBottomMargin = -1;
     this.bossVictoryClimaxKind = null;
     this.bossVictoryClimaxTimer = 0;
     this.bossVictoryClimaxDuration = 1.5;
@@ -2734,6 +2739,8 @@ export class ArenaRenderer {
     this.paperJudgeFanLocked = false;
     this.paperJudgeCrossLocked = false;
     this.paperJudgeLockGlintTimer = 0;
+    this.paperJudgeHitRimAlpha = 0;
+    this.paperJudgeHitRimHeavy = false;
     this.lastPavilionSpinDir = 0;
     this.pavilionSpinFlipTimer = 0;
     this.lastPavilionAimMode = 'crossbeams';
@@ -3946,6 +3953,7 @@ export class ArenaRenderer {
     this.camAnchorX = cx;
     this.camAnchorY = cy;
     this.lastCameraTopMargin = -1;
+    this.lastCameraBottomMargin = -1;
 
     if (typeof this.voidBg.setPosition === 'function') {
       this.voidBg.setPosition(cx, cy);
@@ -4276,6 +4284,11 @@ export class ArenaRenderer {
     this.lastEndgameCrimsonQ = -1;
     this.lastEndgameFinalStretch = -1;
     this.lastEndgameUrgQ = -1;
+    this.lastInkSeaInset = 0;
+    this.lastCameraTopMargin = -1;
+    this.lastCameraBottomMargin = -1;
+    this.paperJudgeHitRimAlpha = 0;
+    this.paperJudgeHitRimHeavy = false;
     this.lastSwarmEnemyCount = 0;
     this.nearbyPlayerEnemyCount = 0;
   }
@@ -4556,12 +4569,14 @@ export class ArenaRenderer {
       }
     }
 
-    // Deep Night-Ink margin strictly OUTSIDE wallInset (keeps playable corners crisp & readable!)
+    // Deep Night-Ink margin strictly OUTSIDE wallInset (keeps playable corners crisp & readable;
+    // slightly softened south outer band improves HandUI dock legibility while keeping the 6px wall bold)
     g.fillStyle(PALETTE.nightInk, 0.88);
     g.fillRect(0, 0, width, wallInset);
-    g.fillRect(0, height - wallInset, width, wallInset);
     g.fillRect(0, wallInset, wallInset, height - wallInset * 2);
     g.fillRect(width - wallInset, wallInset, wallInset, height - wallInset * 2);
+    g.fillStyle(PALETTE.nightInk, 0.72);
+    g.fillRect(0, height - wallInset, width, wallInset);
 
     // Bold Ink-Black brushed courtyard boundary walls
     g.lineStyle(6, PALETTE.inkBlack, 0.94);
@@ -5903,7 +5918,8 @@ export class ArenaRenderer {
       this.endgamePressureVisible = true;
     }
 
-    // 1. Soft 3-step feathered deep night-ink perimeter framing (keeps center 100% clear)
+    // 1. Soft 3-step feathered deep night-ink perimeter framing (keeps center 100% clear;
+    // bottom edge strip attenuated to 0.30x so HandUI dock stays crisp under N14-N20 pressure)
     for (let s = 0; s < 3; s++) {
       const frac = (s + 1) / 3;
       const bandH = Math.round(viewH * 0.14 * frac);
@@ -5911,12 +5927,13 @@ export class ArenaRenderer {
       const stepAlpha = atm.inkFrameAlpha * (0.44 - s * 0.12);
       g.fillStyle(PALETTE.nightInk, stepAlpha);
       g.fillRect(0, 0, viewW, bandH);
-      g.fillRect(0, viewH - bandH, viewW, bandH);
       const midH = Math.max(0, viewH - bandH * 2);
       if (midH > 0) {
         g.fillRect(0, bandH, bandW, midH);
         g.fillRect(viewW - bandW, bandH, bandW, midH);
       }
+      g.fillStyle(PALETTE.nightInk, stepAlpha * 0.3);
+      g.fillRect(0, viewH - bandH, viewW, bandH);
     }
 
     // 2. Night 20 P2/P3 subtle crimson-ink corner tension wash & final-stretch gilded brackets
@@ -8570,6 +8587,8 @@ export class ArenaRenderer {
       this.paperJudgeFanLocked = false;
       this.paperJudgeCrossLocked = false;
       this.paperJudgeLockGlintTimer = 0;
+      this.paperJudgeHitRimAlpha = 0;
+      this.paperJudgeHitRimHeavy = false;
       this.lastPavilionSpinDir = 0;
       this.pavilionSpinFlipTimer = 0;
       this.lastPavilionAimMode = 'crossbeams';
@@ -8581,6 +8600,8 @@ export class ArenaRenderer {
     this.hasLastBossPos = true;
 
     if (boss.bossId === 'ink_sea_lord') {
+      this.paperJudgeHitRimAlpha = 0;
+      this.paperJudgeHitRimHeavy = false;
       if (this.bossBodySprite.visible) {
         this.bossBodySprite.setVisible(false).clearTint();
         this.bossBrushSprite.setVisible(false).clearTint();
@@ -8610,6 +8631,8 @@ export class ArenaRenderer {
     }
 
     if (boss.bossId === 'thousand_lantern_pavilion') {
+      this.paperJudgeHitRimAlpha = 0;
+      this.paperJudgeHitRimHeavy = false;
       if (this.bossBodySprite.visible) {
         this.bossBodySprite.setVisible(false).clearTint();
         this.bossBrushSprite.setVisible(false).clearTint();
@@ -9005,38 +9028,51 @@ export class ArenaRenderer {
       .setRotation(tabRot)
       .setAlpha(entAlpha);
 
-    // 4. Shared hit flash / status tint across all 3 parts
-    // Expose/heavy punish flashes incandescent ivory-gold (0xfff3d6); normal hits flash pure white (0xffffff)
+    // 4. Shared silhouette-preserving hit flash / status tint across all 3 parts
+    // Uses multiplicative warm tint (never setTintFill) so #1A1714 ink outlines, hat, 「判」 mask & tablet kanji stay crisp
     const heavyFlashActive =
       this.bossHitIsHeavy && this.bossHitRecoilTimer > recoilDur - 0.068;
     if (heavyFlashActive) {
-      const flashTint = this.bossHitIsExpose ? 0xfff3d6 : 0xffffff;
-      this.bossBodySprite.setTintFill(flashTint);
-      this.bossBrushSprite.setTintFill(flashTint);
-      this.bossTabletSprite.setTintFill(flashTint);
+      this.bossBodySprite.setTint(PALETTE.lanternWarm);
+      this.bossBrushSprite.setTint(PALETTE.lanternWarm);
+      this.bossTabletSprite.setTint(PALETTE.lanternWarm);
+      this.paperJudgeHitRimAlpha = 0.88;
+      this.paperJudgeHitRimHeavy = true;
+      this.paperJudgeHitRimRadius = bossEntity.radius;
     } else if (bossEntity.hitFlashTimer > 0.06) {
-      this.bossBodySprite.setTintFill(0xffffff);
-      this.bossBrushSprite.setTintFill(0xffffff);
-      this.bossTabletSprite.setTintFill(0xffffff);
-    } else if (inTransition) {
-      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
-      this.bossBrushSprite.setTint(PALETTE.lanternWarm);
-      this.bossTabletSprite.setTint(PALETTE.lanternWarm);
-    } else if (bossEntity.frozenTimer > 0) {
-      this.bossBodySprite.setTint(ELEMENT_COLORS.frost);
-      this.bossBrushSprite.setTint(ELEMENT_COLORS.frost);
-      this.bossTabletSprite.setTint(ELEMENT_COLORS.frost);
-    } else if (isExposed) {
-      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
-      this.bossBrushSprite.setTint(PALETTE.lanternWarm);
-      this.bossTabletSprite.setTint(PALETTE.lanternWarm);
+      this.bossBodySprite.setTint(0xffe0a3);
+      this.bossBrushSprite.setTint(0xffe0a3);
+      this.bossTabletSprite.setTint(0xffe0a3);
+      this.paperJudgeHitRimAlpha = clamp(
+        (bossEntity.hitFlashTimer - 0.06) / 0.06,
+        0.45,
+        0.82,
+      );
+      this.paperJudgeHitRimHeavy = false;
+      this.paperJudgeHitRimRadius = bossEntity.radius;
     } else {
-      if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
-      if (this.bossBrushSprite.isTinted) this.bossBrushSprite.clearTint();
-      if (boss.attackKind === 'summon_minions') {
+      this.paperJudgeHitRimAlpha = 0;
+      this.paperJudgeHitRimHeavy = false;
+      if (inTransition) {
+        if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
+        this.bossBrushSprite.setTint(PALETTE.lanternWarm);
         this.bossTabletSprite.setTint(PALETTE.lanternWarm);
-      } else if (this.bossTabletSprite.isTinted) {
-        this.bossTabletSprite.clearTint();
+      } else if (bossEntity.frozenTimer > 0) {
+        this.bossBodySprite.setTint(ELEMENT_COLORS.frost);
+        this.bossBrushSprite.setTint(ELEMENT_COLORS.frost);
+        this.bossTabletSprite.setTint(ELEMENT_COLORS.frost);
+      } else if (isExposed) {
+        if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
+        this.bossBrushSprite.setTint(PALETTE.lanternWarm);
+        this.bossTabletSprite.setTint(PALETTE.lanternWarm);
+      } else {
+        if (this.bossBodySprite.isTinted) this.bossBodySprite.clearTint();
+        if (this.bossBrushSprite.isTinted) this.bossBrushSprite.clearTint();
+        if (boss.attackKind === 'summon_minions') {
+          this.bossTabletSprite.setTint(PALETTE.lanternWarm);
+        } else if (this.bossTabletSprite.isTinted) {
+          this.bossTabletSprite.clearTint();
+        }
       }
     }
   }
@@ -9572,10 +9608,10 @@ export class ArenaRenderer {
       by -= 1.6 * punch;
     }
 
-    const inkFill = heavyFlashActive && this.bossHitIsExpose
-      ? 0xfff3d6
+    const inkFill = heavyFlashActive
+      ? 0x6b4f2b
       : hitFlash
-        ? 0xfffaf0
+        ? 0x4a3d30
         : isFrozen
           ? ELEMENT_COLORS.frost
           : PALETTE.inkBlack;
@@ -9584,20 +9620,26 @@ export class ArenaRenderer {
       : isFrozen
         ? 0xd6f4fa
         : PALETTE.ricePaper;
-    const trimColor = isPhase2 || inTransition ? PALETTE.lanternWarm : PALETTE.ricePaper;
+    const trimColor = hitFlash
+      ? heavyFlashActive && this.bossHitIsExpose
+        ? 0xfff3d6
+        : PALETTE.lanternWarm
+      : isPhase2 || inTransition
+        ? PALETTE.lanternWarm
+        : PALETTE.ricePaper;
     const windowGlow = isPhase2 ? 0xffd27a : PALETTE.lanternWarm;
     const flicker = 0.86 + Math.sin(this.renderTime * 9.5) * 0.14;
 
     // A. Stepped Xuan-Ink Plinth Base
     g.fillStyle(inkFill, 0.96);
     g.fillRect(bx - 52, by + 26, 104, 18);
-    g.lineStyle(1.6, trimColor, isPhase2 ? 0.85 : 0.45);
+    g.lineStyle(hitFlash ? 2.4 : 1.6, trimColor, hitFlash ? 0.95 : isPhase2 ? 0.85 : 0.45);
     g.strokeRect(bx - 52, by + 26, 104, 18);
 
     // B. First Tier Chamber (一重檐阁身) + 3 Warm Lantern Windows
     g.fillStyle(inkFill, 0.97);
     g.fillRect(bx - 42, by - 4, 84, 32);
-    g.lineStyle(1.5, inkStroke, 0.5);
+    g.lineStyle(hitFlash ? 2.4 : 1.5, inkStroke, hitFlash ? 0.95 : 0.5);
     g.strokeRect(bx - 42, by - 4, 84, 32);
 
     for (let w = -1; w <= 1; w++) {
@@ -9616,7 +9658,7 @@ export class ArenaRenderer {
     g.fillTriangle(bx - 52, by - 12, bx - 36, by - 22, bx - 56, by + 3);
     g.fillTriangle(bx + 70, by - 2, bx + 52, by - 12, bx + 56, by + 3);
     g.fillTriangle(bx + 52, by - 12, bx + 36, by - 22, bx + 56, by + 3);
-    g.lineStyle(isPhase2 ? 2.0 : 1.4, trimColor, isPhase2 ? 0.92 : 0.58);
+    g.lineStyle(hitFlash ? 2.6 : isPhase2 ? 2.0 : 1.4, trimColor, hitFlash ? 0.96 : isPhase2 ? 0.92 : 0.58);
     g.lineBetween(bx - 68, by - 2, bx - 36, by - 21);
     g.lineBetween(bx - 36, by - 21, bx + 36, by - 21);
     g.lineBetween(bx + 36, by - 21, bx + 68, by - 2);
@@ -9624,7 +9666,7 @@ export class ArenaRenderer {
     // D. Second Tier Chamber (二重檐阁身) + Central Gilded Sanctuary Lantern
     g.fillStyle(inkFill, 0.98);
     g.fillRect(bx - 28, by - 42, 56, 22);
-    g.lineStyle(1.4, trimColor, isPhase2 ? 0.82 : 0.45);
+    g.lineStyle(hitFlash ? 2.2 : 1.4, trimColor, hitFlash ? 0.94 : isPhase2 ? 0.82 : 0.45);
     g.strokeRect(bx - 28, by - 42, 56, 22);
 
     g.fillStyle(DANGER_VERMILION, (isPhase2 ? 0.92 : 0.72) * flicker);
@@ -9639,7 +9681,7 @@ export class ArenaRenderer {
     g.fillTriangle(bx - 34, by - 50, bx + 38, by - 36, bx - 38, by - 36);
     g.fillTriangle(bx - 52, by - 40, bx - 34, by - 50, bx - 38, by - 36);
     g.fillTriangle(bx + 52, by - 40, bx + 34, by - 50, bx + 38, by - 36);
-    g.lineStyle(isPhase2 ? 2.0 : 1.3, trimColor, isPhase2 ? 0.95 : 0.62);
+    g.lineStyle(hitFlash ? 2.6 : isPhase2 ? 2.0 : 1.3, trimColor, hitFlash ? 0.98 : isPhase2 ? 0.95 : 0.62);
     g.lineBetween(bx - 50, by - 40, bx, by - 65);
     g.lineBetween(bx, by - 65, bx + 50, by - 40);
 
@@ -9713,12 +9755,21 @@ export class ArenaRenderer {
       const baseAlpha = phase >= 3 ? 0.72 : phase === 2 ? 0.66 : 0.58;
 
       // 1. Non-overlapping 4-sided deep night-ink sea strips (uniform alpha, no corner double-fill)
+      // South strip preserves full-alpha 42px shoreline band, then soft-fades behind the bottom HandUI dock
+      const safeMaxY = h - wi - inset;
+      const southShoreH = Math.min(inset, 42);
+      const southDeepH = inset - southShoreH;
       g.fillStyle(PALETTE.nightInk, baseAlpha);
       g.fillRect(wi, wi, innerW, inset);
-      g.fillRect(wi, h - wi - inset, innerW, inset);
+      g.fillRect(wi, safeMaxY, innerW, southShoreH);
       if (midH > 0) {
         g.fillRect(wi, wi + inset, inset, midH);
         g.fillRect(w - wi - inset, wi + inset, inset, midH);
+      }
+      if (southDeepH > 0) {
+        const southDeepAlpha = Math.min(0.32, baseAlpha * 0.36);
+        g.fillStyle(PALETTE.nightInk, southDeepAlpha);
+        g.fillRect(wi, safeMaxY + southShoreH, innerW, southDeepH);
       }
 
       // 2. Soft inner ink-wash tide rim (20px translucent sumi-e wash bleeding inward)
@@ -9726,7 +9777,6 @@ export class ArenaRenderer {
       const safeMinX = wi + inset;
       const safeMaxX = w - wi - inset;
       const safeMinY = wi + inset;
-      const safeMaxY = h - wi - inset;
       const safeW = Math.max(0, safeMaxX - safeMinX);
       const safeH = Math.max(0, safeMaxY - safeMinY);
 
@@ -10120,14 +10170,20 @@ export class ArenaRenderer {
       by -= 1.8 * punch;
     }
 
-    const bodyInk =
-      heavyFlashActive && this.bossHitIsExpose
-        ? 0xfff3d6
-        : hitFlash
-          ? 0xfffaf0
-          : isFrozen
-            ? ELEMENT_COLORS.frost
-            : PALETTE.nightInk;
+    const bodyInk = heavyFlashActive
+      ? 0x6b4f2b
+      : hitFlash
+        ? 0x4a3d30
+        : isFrozen
+          ? ELEMENT_COLORS.frost
+          : PALETTE.nightInk;
+    const lobeInk = heavyFlashActive
+      ? 0x563f22
+      : hitFlash
+        ? 0x382e24
+        : isFrozen
+          ? 0xd6f4fa
+          : PALETTE.inkBlack;
     const rimInk = hitFlash
       ? PALETTE.lanternWarm
       : isFrozen
@@ -10213,13 +10269,25 @@ export class ArenaRenderer {
       const la = -rot * 0.7 + (lobe / lobeCount) * Math.PI * 2;
       const lx = bx + Math.cos(la) * (r * 0.44);
       const ly = by + Math.sin(la) * (r * 0.44);
-      g.fillStyle(rimInk, 0.88);
+      g.fillStyle(lobeInk, 0.88);
       this.fillDiscFast(g, lx, ly, r * 0.48 + Math.sin(t * 3.5 + lobe) * 3.5);
+    }
+    if (hitFlash) {
+      g.lineStyle(
+        heavyFlashActive ? 3.4 : 2.6,
+        heavyFlashActive && this.bossHitIsExpose ? 0xfff3d6 : PALETTE.lanternWarm,
+        0.92,
+      );
+      this.strokeRingFast(g, bx, by, r * 0.92);
     }
 
     // Swirling ink-wash vortex arcs inside body
     const outerSwirls = isLowQ ? 2 : 4;
-    g.lineStyle(2.6, PALETTE.ricePaper, isFrozen ? 0.7 : 0.34);
+    g.lineStyle(
+      hitFlash ? 3.0 : 2.6,
+      hitFlash ? PALETTE.lanternWarm : PALETTE.ricePaper,
+      hitFlash ? 0.88 : isFrozen ? 0.7 : 0.34,
+    );
     for (let s = 0; s < outerSwirls; s++) {
       const a0 = rot + (s / outerSwirls) * Math.PI * 2;
       this.drawArcFast(g, bx, by, r * 0.68, a0, a0 + 0.85, 6);
@@ -11042,6 +11110,47 @@ export class ArenaRenderer {
         // Extra luminous ivory-gold trailing flourish distinguishing Phase 2 second whip
         g.lineStyle(2.0 * fade + 0.5, 0xfff3d6, fade * 0.9);
         this.drawArcFast(g, cx, cy, arcR + 4, a0 + 0.06, a1 - 0.06, 10);
+      }
+    }
+
+    // Brief warm ivory-gold calligraphic impact rim arc on Paper Judge hurt-flash (silhouette-preserving, zero earcut)
+    if (this.paperJudgeHitRimAlpha > 0.01 && this.bossBodySprite.visible) {
+      const rimAlpha = this.paperJudgeHitRimAlpha;
+      const rimR =
+        this.paperJudgeHitRimRadius * (this.paperJudgeHitRimHeavy ? 1.18 : 1.1) + 8;
+      const cx = this.bossBodySprite.x;
+      const cy = this.bossBodySprite.y;
+      const hasDir =
+        this.bossHitRecoilDirX !== 0 || this.bossHitRecoilDirY !== 0;
+      const hitAngle = hasDir
+        ? Math.atan2(-this.bossHitRecoilDirY, -this.bossHitRecoilDirX)
+        : Math.PI * 0.5;
+      const span = this.paperJudgeHitRimHeavy ? 2.15 : 1.75;
+      g.lineStyle(
+        this.paperJudgeHitRimHeavy ? 4.2 : 3.0,
+        this.paperJudgeHitRimHeavy ? PALETTE.lanternWarm : 0xfff3d6,
+        rimAlpha * 0.9,
+      );
+      this.drawArcFast(
+        g,
+        cx,
+        cy,
+        rimR,
+        hitAngle - span * 0.5,
+        hitAngle + span * 0.5,
+        10,
+      );
+      if (this.paperJudgeHitRimHeavy && !isLow) {
+        g.lineStyle(1.8, 0xfff3d6, rimAlpha * 0.85);
+        this.drawArcFast(
+          g,
+          cx,
+          cy,
+          rimR + 5,
+          hitAngle - span * 0.38,
+          hitAngle + span * 0.38,
+          8,
+        );
       }
     }
 
@@ -16926,16 +17035,33 @@ export class ArenaRenderer {
     );
   }
 
+  private getEffectiveCameraBottomMargin(): number {
+    if (!Number.isFinite(this.lastInkSeaInset) || this.lastInkSeaInset <= 0) {
+      return CAMERA_BOTTOM_MARGIN_PX;
+    }
+    return Math.max(
+      24,
+      CAMERA_BOTTOM_MARGIN_PX - Math.round(this.lastInkSeaInset),
+    );
+  }
+
   private syncCameraBounds(): void {
     const topMargin = this.getEffectiveCameraTopMargin();
-    if (topMargin === this.lastCameraTopMargin) return;
+    const bottomMargin = this.getEffectiveCameraBottomMargin();
+    if (
+      topMargin === this.lastCameraTopMargin &&
+      bottomMargin === this.lastCameraBottomMargin
+    ) {
+      return;
+    }
     this.lastCameraTopMargin = topMargin;
+    this.lastCameraBottomMargin = bottomMargin;
     const cam = this.scene.cameras.main;
     cam.setBounds(
       -28,
       -28 - topMargin,
       this.arena.width + 56,
-      this.arena.height + 56 + topMargin + CAMERA_BOTTOM_MARGIN_PX,
+      this.arena.height + 56 + topMargin + bottomMargin,
     );
   }
 
@@ -16955,17 +17081,18 @@ export class ArenaRenderer {
       cx = this.arena.width * 0.5;
     }
     const topMargin = this.getEffectiveCameraTopMargin();
+    const bottomMargin = this.getEffectiveCameraBottomMargin();
     const effectiveArenaH =
-      this.arena.height + topMargin + CAMERA_BOTTOM_MARGIN_PX;
+      this.arena.height + topMargin + bottomMargin;
     if (effectiveArenaH > viewH) {
       cy = clamp(
         cy,
         halfH - topMargin,
-        this.arena.height + CAMERA_BOTTOM_MARGIN_PX - halfH,
+        this.arena.height + bottomMargin - halfH,
       );
     } else {
       cy =
-        (this.arena.height + CAMERA_BOTTOM_MARGIN_PX - topMargin) *
+        (this.arena.height + bottomMargin - topMargin) *
         0.5;
     }
 
