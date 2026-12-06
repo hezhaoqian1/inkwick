@@ -1322,6 +1322,14 @@ describe('M1.2 20-Night Wave Director & Multi-System Determinism', () => {
     expect(s6.minPackSize).toBe(3);
     expect(s6.maxPackSize).toBe(5);
 
+    // Standard Lamp 1-6 dual-affix elites unlock at Night 9 (1-night post-N7 breather on Night 8);
+    // Night 20 Boss escort & Lamp 7+ dualAffixEliteRate (from Night 5) remain intact.
+    const s9 = getNightWaveSpec(9);
+    const s20 = getNightWaveSpec(20);
+    expect(s8.maxAffixes).toBe(1);
+    expect(s9.maxAffixes).toBe(2);
+    expect(s20.maxAffixes).toBe(2);
+
     for (const s of [s4, s5, s6]) {
       const weightSum = s.enemyPool.reduce((acc, e) => acc + e.weight, 0);
       expect(weightSum).toBe(100);
