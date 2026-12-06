@@ -3008,6 +3008,93 @@ export function computeBuildNearReadyCue(
     }
   }
 
+  // 5. 非融合两对构筑（余烬 / 朱砂炉 / 伴弃两对 / 双响单对听牌）：按规则隔离绑定元素并剔除死听
+  // 守卫：至少 5 张手牌（留 3 张核心 + ≥2 张可甩杂牌），避免 ≤4 张短手牌时倒劝拆对子去单甩 0.3× 孤牌
+  if (!profile.requiresFusion && profile.targetHandTypes.includes('two_pair') && hand.length >= 5) {
+    const tpRules = rules.filter(
+      (r) =>
+        r.handTypes.has('two_pair') &&
+        !r.prefersFusion &&
+        (!r.fusionTypes || r.fusionTypes.length === 0),
+    );
+    const tpAllowsAnyElement = tpRules.some((r) => r.boundElement === null);
+    const tpBoundEls = new Set<ElementType>();
+    for (const r of tpRules) {
+      if (r.boundElement) tpBoundEls.add(r.boundElement);
+    }
+
+    const byRank = new Map<number, Card[]>();
+    for (const c of hand) {
+      const arr = byRank.get(c.rank) ?? [];
+      arr.push(c);
+      byRank.set(c.rank, arr);
+    }
+    // 守卫：仅在无三条/四条且恰好只有 1 组对子时触发（若已有 ≥2 组对子，两对已成或仅缺绑定元素，绝不诱导再凑第 3 对）
+    const hasExistingTriple = [...byRank.values()].some((list) => list.length >= 3);
+    const pairEntries = [...byRank.entries()].filter(([, list]) => list.length === 2);
+
+    if (tpRules.length > 0 && !hasExistingTriple && pairEntries.length === 1) {
+      const [pairRank, pairCards] = pairEntries[0]!;
+      const pairHasBound = pairCards.some((c) => tpBoundEls.has(c.element));
+      let bestKicker: Card | null = null;
+      let bestHasBound = false;
+      let bestOutCount: number | undefined;
+      let bestScore = -1;
+
+      for (const [rank, list] of byRank.entries()) {
+        if (rank === pairRank || list.length !== 1) continue;
+        const kicker = list[0]!;
+        const kickerIsBound = tpBoundEls.has(kicker.element);
+        const hasBound = pairHasBound || kickerIsBound;
+        const requiresBoundElForOut =
+          !tpAllowsAnyElement && tpBoundEls.size > 0 && !hasBound;
+        let outCount: number | undefined;
+        if (remainingDeck !== null) {
+          outCount = 0;
+          for (let k = 0; k < remainingDeck.length; k++) {
+            const dc = remainingDeck[k]!;
+            if (dc.rank === kicker.rank && (!requiresBoundElForOut || tpBoundEls.has(dc.element))) {
+              outCount += 1;
+            }
+          }
+          if (outCount === 0) continue;
+        }
+        const isScoringSeal = kicker.seal !== 'none' && kicker.seal !== 'ink_seal';
+        const score =
+          (hasBound ? 100 : 0) +
+          (kickerIsBound ? 10 : 0) +
+          (outCount ?? 0) * 15 +
+          (isScoringSeal ? 20 : 0) +
+          kicker.rank;
+        if (score > bestScore) {
+          bestScore = score;
+          bestKicker = kicker;
+          bestHasBound = hasBound;
+          bestOutCount = outCount;
+        }
+      }
+
+      if (bestKicker) {
+        const needSpecificEl =
+          !tpAllowsAnyElement && tpBoundEls.size > 0 && !bestHasBound
+            ? [...tpBoundEls][0]!
+            : null;
+        const holdCardIds = [...pairCards.map((c) => c.id), bestKicker.id];
+        return {
+          buildBadge: profile.summaryBadge,
+          targetHandName: '两对',
+          missingSummary: needSpecificEl
+            ? `差 1 张「${ELEMENT_META[needSpecificEl].name}${bestKicker.rank}」凑【两对】`
+            : `差 1 张「${bestKicker.rank}点」凑【两对】`,
+          holdCardIds,
+          cycleHint: '留「留」标牌，甩杂牌过牌',
+          ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
+          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, tpBoundEls, evalOptions),
+        };
+      }
+    }
+  }
+
   return null;
 }
 

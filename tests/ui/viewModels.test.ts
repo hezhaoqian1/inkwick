@@ -10445,4 +10445,371 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       handUI.destroy();
     }
   });
+
+  it('[BUILD-UX-2] 非融合两对构筑（余烬/朱砂炉/2烬/双响）单对+单牌听牌引导、死听过滤、绑定元素优先与防拆听零乒乓', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const enumLeakPattern =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|ink_seal|glaze|cinnabar|gold_wax)\b/i;
+
+    // 1. 余烬（单芯非融合 two_pair）持 1 对 [烬8, 霜8] + 单牌 [烬10, 霜3, 雷5, 影2]，牌库余 10 点 -> 精确留 [烬8, 霜8, 烬10] 并甩杂牌过牌
+    const remnantWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+    ];
+    const emberNearHand: readonly Card[] = [
+      mk('tp_e8', 'ember', 8),
+      mk('tp_f8', 'frost', 8),
+      mk('tp_e10', 'ember', 10),
+      mk('tp_f3', 'frost', 3),
+      mk('tp_t5', 'thunder', 5),
+      mk('tp_s2', 'shadow', 2),
+    ];
+    const emberNearDeck: readonly Card[] = [
+      ...emberNearHand,
+      mk('tp_dk_f10', 'frost', 10),
+      mk('tp_dk_t10', 'thunder', 10),
+      mk('tp_dk_s3', 'shadow', 3),
+      mk('tp_dk_f5', 'frost', 5),
+    ];
+    const remnantCue = computeBuildNearReadyCue(
+      emberNearHand,
+      remnantWicks,
+      WICKS_BY_ID,
+      SECTS,
+      emberNearDeck,
+    )!;
+    expect(remnantCue).not.toBeNull();
+    expect(remnantCue.buildBadge).toBe('烬门倾向·推两对');
+    expect(remnantCue.targetHandName).toBe('两对');
+    expect(remnantCue.missingSummary).toBe('差 1 张「10点」凑【两对】');
+    expect(remnantCue.holdCardIds).toEqual(['tp_e8', 'tp_f8', 'tp_e10']);
+    expect(remnantCue.cycleHint).toBe('留「留」标牌，甩杂牌过牌');
+    expect(remnantCue.deckOutCount).toBe(2);
+    expect(remnantCue.cycleCardIds.length).toBeGreaterThan(0);
+    expect(remnantCue.cycleCardIds).toEqual(['tp_s2', 'tp_f3', 'tp_t5']);
+    expect(remnantCue.cycleCardIds.some((id) => remnantCue.holdCardIds.includes(id))).toBe(false);
+    expect(
+      `${remnantCue.buildBadge} ${remnantCue.targetHandName} ${remnantCue.missingSummary} ${remnantCue.cycleHint}`,
+    ).not.toMatch(enumLeakPattern);
+
+    // 朱砂炉单芯 & 双响单芯（无元素绑定）同样覆盖单对听两对
+    const furnaceCue = computeBuildNearReadyCue(
+      emberNearHand,
+      [{ id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 }],
+      WICKS_BY_ID,
+      SECTS,
+      emberNearDeck,
+    )!;
+    expect(furnaceCue).not.toBeNull();
+    expect(furnaceCue.targetHandName).toBe('两对');
+    expect(furnaceCue.holdCardIds).toEqual(['tp_e8', 'tp_f8', 'tp_e10']);
+
+    const doubleEchoHand: readonly Card[] = [
+      mk('de_f8', 'frost', 8),
+      mk('de_t8', 'thunder', 8),
+      mk('de_s9', 'shadow', 9),
+      mk('de_f2', 'frost', 2),
+      mk('de_t4', 'thunder', 4),
+    ];
+    const doubleEchoCue = computeBuildNearReadyCue(
+      doubleEchoHand,
+      [{ id: 'wick_double_echo', sect: 'misc', stacks: 0 }],
+      WICKS_BY_ID,
+      SECTS,
+      [...doubleEchoHand, mk('de_dk_f9', 'frost', 9)],
+    )!;
+    expect(doubleEchoCue).not.toBeNull();
+    expect(doubleEchoCue.targetHandName).toBe('两对');
+    expect(doubleEchoCue.missingSummary).toBe('差 1 张「9点」凑【两对】');
+    expect(doubleEchoCue.holdCardIds).toEqual(['de_f8', 'de_t8', 'de_s9']);
+    expect(doubleEchoCue.deckOutCount).toBe(1);
+    expect(doubleEchoCue.cycleCardIds).toEqual(['de_f2', 'de_t4']);
+
+    // 短手牌守卫（≤4 张手牌仅剩 1 张可甩杂牌，单甩 0.3× 不如直接打对子）-> 返回 null
+    const short4Hand: readonly Card[] = [
+      mk('sh_e8', 'ember', 8),
+      mk('sh_f8', 'frost', 8),
+      mk('sh_e10', 'ember', 10),
+      mk('sh_t4', 'thunder', 4),
+    ];
+    expect(
+      computeBuildNearReadyCue(
+        short4Hand,
+        remnantWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...short4Hand, mk('sh_dk_f10', 'frost', 10)],
+      ),
+    ).toBeNull();
+
+    // 蜡封计分牌（朱砂）优先留核，墨封伴弃牌不被误留核而顺利进入过牌队列
+    const sealVsInkHand: readonly Card[] = [
+      mk('sv_e8', 'ember', 8),
+      mk('sv_f8', 'frost', 8),
+      mk('sv_f4_cin', 'frost', 4, 'cinnabar'),
+      mk('sv_s9_ink', 'shadow', 9, 'ink_seal'),
+      mk('sv_t10', 'thunder', 10),
+    ];
+    const sealVsInkDeck: readonly Card[] = [
+      ...sealVsInkHand,
+      mk('sv_dk_t4', 'thunder', 4),
+      mk('sv_dk_f9', 'frost', 9),
+      mk('sv_dk_s10', 'shadow', 10),
+    ];
+    const sealVsInkCue = computeBuildNearReadyCue(
+      sealVsInkHand,
+      remnantWicks,
+      WICKS_BY_ID,
+      SECTS,
+      sealVsInkDeck,
+    )!;
+    expect(sealVsInkCue).not.toBeNull();
+    expect(sealVsInkCue.holdCardIds).toEqual(['sv_e8', 'sv_f8', 'sv_f4_cin']);
+    expect(sealVsInkCue.cycleCardIds).toContain('sv_s9_ink');
+
+    // 2. 死听过滤：牌库中不存在任何单牌点数的余张 -> 返回 null
+    const deadDeck: readonly Card[] = [
+      ...emberNearHand,
+      mk('tp_dk_e1', 'ember', 1),
+      mk('tp_dk_f4', 'frost', 4),
+      mk('tp_dk_t7', 'thunder', 7),
+      mk('tp_dk_s9', 'shadow', 9),
+    ];
+    expect(
+      computeBuildNearReadyCue(emberNearHand, remnantWicks, WICKS_BY_ID, SECTS, deadDeck),
+    ).toBeNull();
+
+    // 3. 绑定元素约束（2烬共鸣）：
+    const twoEmberWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+    ];
+    // 3a. 现有对子无烬牌 [霜8, 雷8] + 单牌含烬4与霜10 -> 优先留烬4（任意4点即可成含烬两对）
+    const noEmberPairWithEmberKickerHand: readonly Card[] = [
+      mk('be_f8', 'frost', 8),
+      mk('be_t8', 'thunder', 8),
+      mk('be_e4', 'ember', 4),
+      mk('be_f10', 'frost', 10),
+      mk('be_s2', 'shadow', 2),
+    ];
+    const noEmberPairWithEmberKickerDeck: readonly Card[] = [
+      ...noEmberPairWithEmberKickerHand,
+      mk('be_dk_f4', 'frost', 4),
+      mk('be_dk_s4', 'shadow', 4),
+      mk('be_dk_e10', 'ember', 10),
+    ];
+    const emberKickerCue = computeBuildNearReadyCue(
+      noEmberPairWithEmberKickerHand,
+      twoEmberWicks,
+      WICKS_BY_ID,
+      SECTS,
+      noEmberPairWithEmberKickerDeck,
+    )!;
+    expect(emberKickerCue).not.toBeNull();
+    expect(emberKickerCue.targetHandName).toBe('两对');
+    expect(emberKickerCue.holdCardIds).toEqual(['be_f8', 'be_t8', 'be_e4']);
+    expect(emberKickerCue.missingSummary).toBe('差 1 张「4点」凑【两对】');
+    expect(emberKickerCue.deckOutCount).toBe(2);
+
+    // 3b. 现有对子与全部单牌均无烬牌 [霜8, 雷8] + [霜10, 影6, 雷2] -> 仅统计烬牌余张并明示「差 1 张「烬X」凑【两对】」；
+    //     若 10 点牌库仅剩非烬牌（0 烬死听）而 6 点牌库有烬6，则自动跳过死听 10 点改听「烬6」！
+    const zeroEmberHand: readonly Card[] = [
+      mk('ze_f8', 'frost', 8),
+      mk('ze_t8', 'thunder', 8),
+      mk('ze_f10', 'frost', 10),
+      mk('ze_s6', 'shadow', 6),
+      mk('ze_t2', 'thunder', 2),
+    ];
+    const onlyEmber6Deck: readonly Card[] = [
+      ...zeroEmberHand,
+      mk('ze_dk_t10', 'thunder', 10), // 非烬10 -> 不满足2烬绑定元素，跳过
+      mk('ze_dk_s10', 'shadow', 10),
+      mk('ze_dk_e6', 'ember', 6), // 唯一合法烬牌听口
+      mk('ze_dk_f6', 'frost', 6), // 不计入 deckOutCount
+    ];
+    const boundOutCue = computeBuildNearReadyCue(
+      zeroEmberHand,
+      twoEmberWicks,
+      WICKS_BY_ID,
+      SECTS,
+      onlyEmber6Deck,
+    )!;
+    expect(boundOutCue).not.toBeNull();
+    expect(boundOutCue.targetHandName).toBe('两对');
+    expect(boundOutCue.holdCardIds).toEqual(['ze_f8', 'ze_t8', 'ze_s6']);
+    expect(boundOutCue.missingSummary).toBe('差 1 张「烬6」凑【两对】');
+    expect(boundOutCue.deckOutCount).toBe(1);
+
+    // 牌库中完全无任何单牌对应烬牌 -> 绑定元素死听过滤返回 null
+    const zeroEmberDeadDeck: readonly Card[] = [
+      ...zeroEmberHand,
+      mk('ze_dk_t10_dead', 'thunder', 10),
+      mk('ze_dk_f6_dead', 'frost', 6),
+      mk('ze_dk_s2_dead', 'shadow', 2),
+    ];
+    expect(
+      computeBuildNearReadyCue(zeroEmberHand, twoEmberWicks, WICKS_BY_ID, SECTS, zeroEmberDeadDeck),
+    ).toBeNull();
+
+    // 4. 守卫校验：
+    // 4a. 已有 2 组对子（含两对已齐与无烬双对）均不触发听两对
+    const twoPairsReadyHand: readonly Card[] = [
+      mk('r2_e8', 'ember', 8),
+      mk('r2_f8', 'frost', 8),
+      mk('r2_f4', 'frost', 4),
+      mk('r2_t4', 'thunder', 4),
+      mk('r2_s9', 'shadow', 9),
+    ];
+    expect(
+      computeBuildNearReadyCue(
+        twoPairsReadyHand,
+        remnantWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...twoPairsReadyHand, mk('r2_dk_e9', 'ember', 9)],
+      ),
+    ).toBeNull();
+
+    const twoNonEmberPairsHand: readonly Card[] = [
+      mk('ne2_f8', 'frost', 8),
+      mk('ne2_t8', 'thunder', 8),
+      mk('ne2_f4', 'frost', 4),
+      mk('ne2_s4', 'shadow', 4),
+      mk('ne2_e9', 'ember', 9),
+    ];
+    expect(
+      computeBuildNearReadyCue(
+        twoNonEmberPairsHand,
+        twoEmberWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...twoNonEmberPairsHand, mk('ne2_dk_f9', 'frost', 9)],
+      ),
+    ).toBeNull();
+
+    // 4b. 已有三条不拆三条去听两对
+    const existingTripleHand: readonly Card[] = [
+      mk('tr_e7', 'ember', 7),
+      mk('tr_f7', 'frost', 7),
+      mk('tr_t7', 'thunder', 7),
+      mk('tr_e10', 'ember', 10),
+      mk('tr_s2', 'shadow', 2),
+    ];
+    expect(
+      computeBuildNearReadyCue(
+        existingTripleHand,
+        remnantWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...existingTripleHand, mk('tr_dk_f10', 'frost', 10)],
+      ),
+    ).toBeNull();
+
+    // 4c. 融合构筑（并蒂·冰火盏）严格走 Section 4 融合分支，不可落入非融合两对分支
+    const dualWicks: readonly WickState[] = [
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+    ];
+    const dualValidHand: readonly Card[] = [
+      mk('df_e5', 'ember', 5),
+      mk('df_f5', 'frost', 5),
+      mk('df_f8', 'frost', 8),
+      mk('df_s2', 'shadow', 2),
+    ];
+    const dualCue = computeBuildNearReadyCue(
+      dualValidHand,
+      dualWicks,
+      WICKS_BY_ID,
+      SECTS,
+      [...dualValidHand, mk('df_dk_e8', 'ember', 8), mk('df_dk_t2', 'thunder', 2)],
+    )!;
+    expect(dualCue).not.toBeNull();
+    expect(dualCue.targetHandName).toBe('两对·蒸汽爆');
+    const dualImpossibleHand: readonly Card[] = [
+      mk('di_e5', 'ember', 5),
+      mk('di_t5', 'thunder', 5),
+      mk('di_f8', 'frost', 8),
+      mk('di_s2', 'shadow', 2),
+    ];
+    expect(
+      computeBuildNearReadyCue(
+        dualImpossibleHand,
+        dualWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...dualImpossibleHand, mk('di_dk_f8', 'frost', 8), mk('di_dk_e2', 'ember', 2)],
+      ),
+    ).toBeNull();
+
+    // 4d. 混合构筑高阶目标优先（2烬 + 2霜 持 4 霜含对子 -> 同元素优先于两对）
+    const emberFrostWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+    const fourFrostWithPairHand: readonly Card[] = [
+      mk('ef_f8a', 'frost', 8),
+      mk('ef_f8b', 'frost', 8),
+      mk('ef_f3', 'frost', 3),
+      mk('ef_f9', 'frost', 9),
+      mk('ef_e10', 'ember', 10),
+      mk('ef_s2', 'shadow', 2),
+    ];
+    const emberFrostCue = computeBuildNearReadyCue(
+      fourFrostWithPairHand,
+      emberFrostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      [...fourFrostWithPairHand, mk('ef_dk_f1', 'frost', 1), mk('ef_dk_t10', 'thunder', 10)],
+    )!;
+    expect(emberFrostCue).not.toBeNull();
+    expect(emberFrostCue.targetHandName).toBe('同元素');
+
+    // 5. computeHandPreview 拆听联动与零乒乓闭环：
+    // 5a. 选核心踢脚牌 [烬10] 或对子半边 [烬8] -> breaksNearReadyDraw === '两对' 且 betterHandHint === null
+    const breakKickerPreview = computeHandPreview(emberNearHand, [2], {
+      wicks: remnantWicks,
+      deckCards: emberNearDeck,
+    })!;
+    expect(breakKickerPreview.breaksNearReadyDraw).toBe('两对');
+    expect(breakKickerPreview.betterHandHint).toBeNull();
+    expect(breakKickerPreview.nearReadyHoldCardIds).toEqual(['tp_e8', 'tp_f8', 'tp_e10']);
+    expect(breakKickerPreview.nearReadyCycleCardIds).toEqual(['tp_s2', 'tp_f3', 'tp_t5']);
+    expect(breakKickerPreview.nearReadyDeckOutCount).toBe(2);
+
+    const breakPairHalfPreview = computeHandPreview(emberNearHand, [0], {
+      wicks: remnantWicks,
+      deckCards: emberNearDeck,
+    })!;
+    expect(breakPairHalfPreview.breaksNearReadyDraw).toBe('两对');
+    expect(breakPairHalfPreview.betterHandHint).toBeNull();
+
+    // 5b. 选非构筑对子 [烬8, 霜8] -> 同样报 breaksNearReadyDraw === '两对' 且不反向推荐自循环
+    const breakPairPreview = computeHandPreview(emberNearHand, [0, 1], {
+      wicks: remnantWicks,
+      deckCards: emberNearDeck,
+    })!;
+    expect(breakPairPreview.handType).toBe('pair');
+    expect(breakPairPreview.breaksNearReadyDraw).toBe('两对');
+    expect(breakPairPreview.betterHandHint).toBeNull();
+    expect(breakPairPreview.nearReadyCycleCardIds).toEqual(['tp_s2', 'tp_f3', 'tp_t5']);
+
+    // 5c. 选中推荐保核过牌 [影2, 霜3, 雷5] -> breaksNearReadyDraw === null 且 betterHandHint === null（零乒乓！）
+    const cycleIdxs = remnantCue.cycleCardIds.map((id) =>
+      emberNearHand.findIndex((c) => c.id === id),
+    );
+    const safeCyclePreview = computeHandPreview(emberNearHand, cycleIdxs, {
+      wicks: remnantWicks,
+      deckCards: emberNearDeck,
+    })!;
+    expect(safeCyclePreview.breaksNearReadyDraw).toBeNull();
+    expect(safeCyclePreview.betterHandHint).toBeNull();
+    expect(safeCyclePreview.nearReadyHoldCardIds).toEqual(['tp_e8', 'tp_f8', 'tp_e10']);
+    expect(safeCyclePreview.nearReadyDeckOutCount).toBe(2);
+  });
 });
