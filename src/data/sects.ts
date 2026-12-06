@@ -219,13 +219,13 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
     name: '杂家',
     color: INK_PALETTE.miscInk,
     boundElement: null,
-    description: '全牌型通用（无并蒂捷径）：集经济、规则改写与「两对 / 葫芦 / ≥4张计分融合」增幅于一身。',
+    description: '全牌型通用（无并蒂捷径）：集经济、规则改写与「两对 / 葫芦 / 常规 2+2 融合（≥4 张计分）」增幅于一身。',
     tier5KeystoneSummary: '每夜进入夜市获赠 1 次免费刷新，且所有牌型临时等级 +1。',
     tiers: [
       {
         requiredCount: 2,
         label: '2杂 · 夜市行脚',
-        description: '全牌型 +20 筹码、+3 倍率；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.35 倍率',
+        description: '全牌型 +20 筹码、+3 倍率；打出「两对 / 葫芦」或常规 2+2 融合（≥4 张计分）额外 ×1.35 倍率',
         addChips: 20,
         addMult: 3,
         handTypeBonus: {
@@ -237,7 +237,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
       {
         requiredCount: 3,
         label: '3杂 · 诸子杂谈',
-        description: '全牌型 +45 筹码、+6 倍率、×1.2 总倍率；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.55 倍率',
+        description: '全牌型 +45 筹码、+6 倍率、×1.2 总倍率；打出「两对 / 葫芦」或常规 2+2 融合（≥4 张计分）额外 ×1.55 倍率',
         addChips: 45,
         addMult: 6,
         mulMult: 1.2,
@@ -251,7 +251,7 @@ export const SECTS: Readonly<Record<SectType, SectCatalogEntry>> = {
         requiredCount: 5,
         label: '5杂 · 墨海通玄',
         description:
-          '全牌型 +68 筹码、+6 倍率、×1.42 总倍率、范围 ×1.65、+30% 暴击、连锁 +3、吸血 +5%，首刷免费且全牌型 +1 级；打出「两对 / 葫芦」或 ≥4 张计分融合额外 ×1.60 倍率',
+          '全牌型 +68 筹码、+6 倍率、×1.42 总倍率、范围 ×1.65、+30% 暴击、连锁 +3、吸血 +5%，首刷免费且全牌型 +1 级；打出「两对 / 葫芦」或常规 2+2 融合（≥4 张计分）额外 ×1.60 倍率',
         addChips: 68,
         addMult: 6,
         mulMult: 1.42,

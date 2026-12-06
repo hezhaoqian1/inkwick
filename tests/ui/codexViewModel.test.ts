@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SECTS } from '../../src/data/sects';
 import {
   ALL_ARENA_MAP_IDS,
   ALL_ENEMY_AFFIXES,
@@ -114,7 +115,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     expect(bySect.frost).toBe('同元素 / 同元素顺子');
     expect(bySect.thunder).toBe('顺子 / 同元素顺子');
     expect(bySect.shadow).toBe('三条 / 葫芦 / 四条 / 五条');
-    expect(bySect.misc).toBe('两对 / 葫芦 / 元素融合');
+    expect(bySect.misc).toBe('两对 / 葫芦 / 2+2常规融合');
     expect(codex.seals).toHaveLength(4);
     expect(codex.seals.map((s) => s.name)).toEqual(['金蜡', '朱砂', '琉璃', '墨封']);
     expect(codex.dualSectRuleSummary).toContain('最多同时装备 2 个');
@@ -1645,5 +1646,16 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
     const slow = elementalStatuses.find((s) => s.id === 'slow')!;
     expect(slow.tag).toContain('0.45×');
     expect(slow.tag).toContain('0.70×');
+  });
+
+  it('[RT6-P2-1] 杂家融合专精文案与 scoring.ts 排除 1+1 对子融合单源对齐', () => {
+    const miscSig = formatSectSignatureHands(SECTS.misc);
+    expect(miscSig).toContain('2+2常规融合');
+    expect(miscSig).not.toContain('元素融合');
+    expect(SECTS.misc.description).toContain('常规 2+2 融合（≥4 张计分）');
+    expect(SECTS.misc.tiers).toHaveLength(3);
+    for (const tier of SECTS.misc.tiers) {
+      expect(tier.description).toContain('常规 2+2 融合');
+    }
   });
 });

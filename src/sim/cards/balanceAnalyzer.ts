@@ -1172,8 +1172,8 @@ export function runWickPowerScan(
     let baseSum = 0;
     let withSum = 0;
 
-    // [RT5-P1-3] 消除非法矛盾场景 (nightNumber=9, isBossNight=true)：常规扫描采用合法非首领奇夜 (9, false)；
-    // 对含 nightParity 或 isBossNight 条件的灯芯，按 20 夜真实分布（9 常规奇夜 / 8 常规偶夜 / 3 首领夜）加权评估。
+    // [RT5-P1-3 & RT6-P2-2] 消除非法矛盾场景 (nightNumber=9, isBossNight=true)：常规扫描采用合法非首领奇夜 (9, false)；
+    // 对含 nightParity 或 isBossNight 条件的灯芯，按 20 夜真实分布拆分 4 档（9 常规奇夜 / 8 常规偶夜 / 1 奇数首领夜 N7 / 2 偶数首领夜 N14&N20）加权，奇偶各占 50%。
     const usesNightCondition = Boolean(
       def.scoringRules?.some(
         (r) => r.condition?.nightParity !== undefined || r.condition?.isBossNight !== undefined,
@@ -1187,7 +1187,8 @@ export function runWickPowerScan(
       ? [
           { nightNumber: 9, isBossNight: false, weight: 9 / 20 },
           { nightNumber: 10, isBossNight: false, weight: 8 / 20 },
-          { nightNumber: 14, isBossNight: true, weight: 3 / 20 },
+          { nightNumber: 7, isBossNight: true, weight: 1 / 20 },
+          { nightNumber: 14, isBossNight: true, weight: 2 / 20 },
         ]
       : [{ nightNumber: 9, isBossNight: false, weight: 1 }];
 

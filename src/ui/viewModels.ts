@@ -175,6 +175,8 @@ export interface PreferredSectRule {
   readonly prefersFusion: boolean;
   readonly boundElement: ElementType | null;
   readonly fusionTypes?: readonly FusionType[];
+  /** true 表示仅常规 >=4 张 2+2 融合计入命中，排除双引 1+1 对子融合（对齐 scoring.ts 杂家门派专精） */
+  readonly excludesPairFusion?: boolean;
 }
 
 export type PreferredHandPreference =
@@ -553,7 +555,7 @@ function extractBuildSynergyLabels(
   return [...sectLabels, ...wickLabels];
 }
 
-interface DerivedBuildTargetDetails {
+export interface DerivedBuildTargetDetails {
   readonly profile: BuildTargetProfile;
   readonly rules: readonly PreferredSectRule[];
   readonly hasActiveSectSpecialty: boolean;
@@ -572,7 +574,7 @@ function resolveSectTargetLabel(activeTier: SectTierBonus | null): string | null
   return null;
 }
 
-function deriveBuildTargetDetails(
+export function deriveBuildTargetDetails(
   wicks: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
   sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
@@ -654,6 +656,7 @@ function deriveBuildTargetDetails(
         handTypes: ruleHandTypes,
         prefersFusion: sectPrefersFusion,
         boundElement,
+        ...(sectPrefersFusion ? { excludesPairFusion: true } : {}),
       });
     }
 
@@ -706,6 +709,12 @@ function deriveBuildTargetDetails(
       }
     }
     if (isDualSect || hasFusionRule || ruleMods?.allowPairFusion || wick.id === 'wick_twin_channel') {
+      const onlyRegularFusionWick =
+        !ruleMods?.allowPairFusion &&
+        hasFusionRule &&
+        scoringRules.every(
+          (r) => !r.condition?.requiresFusion || r.condition.fusionOrigin === 'regular',
+        );
       requiresFusion = true;
       pushHandType('two_pair');
       pushHandType('full_house');
@@ -714,6 +723,7 @@ function deriveBuildTargetDetails(
         prefersFusion: true,
         boundElement: null,
         ...(fusionTypesFromRules.length > 0 ? { fusionTypes: fusionTypesFromRules } : {}),
+        ...(onlyRegularFusionWick ? { excludesPairFusion: true } : {}),
       });
       pushTargetLabel('两对/融合');
       pushWickBadge('推两对/融合');
@@ -936,7 +946,10 @@ export function deriveBuildTargetProfile(
   return deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog)?.profile ?? null;
 }
 
-function matchesBoundElement(ev: HandEvaluation, boundElement: ElementType | null): boolean {
+export function matchesBoundElement(
+  ev: HandEvaluation,
+  boundElement: ElementType | null,
+): boolean {
   if (boundElement === null) return true;
   return (
     ev.elementCounts[boundElement] > 0 ||
@@ -950,10 +963,17 @@ function matchesSinglePreferredRule(ev: HandEvaluation, rule: PreferredSectRule)
   if (rule.fusionTypes && rule.fusionTypes.length > 0) {
     return ev.fusionType !== null && rule.fusionTypes.includes(ev.fusionType);
   }
-  return rule.handTypes.has(ev.handType) || (rule.prefersFusion && ev.fusionType !== null);
+  const fusionMatched =
+    rule.prefersFusion &&
+    ev.fusionType !== null &&
+    (!rule.excludesPairFusion ||
+      (ev.spell.mode === 'fusion' &&
+        ev.spell.isPairFusion !== true &&
+        ev.scoringCards.length >= 4));
+  return rule.handTypes.has(ev.handType) || fusionMatched;
 }
 
-function matchesAnyPreferredRule(
+export function matchesAnyPreferredRule(
   ev: HandEvaluation,
   rules: readonly PreferredSectRule[],
 ): boolean {
