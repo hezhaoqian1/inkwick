@@ -44,6 +44,7 @@ import {
   buildShopShelfViewModels,
   computeEquippedWickDeckSpotlight,
   computeFirstShopGuidance,
+  computeShopDeckBuildHealth,
   computeShopDeckCraftGuidance,
   computeShopShelfDeckSpotlight,
   computeWeaponSellRefund,
@@ -62,6 +63,7 @@ import {
   previewBossEveReadinessAction,
   previewItemPurchaseStats,
   previewManualPackShelfHover,
+  previewShopDeckBuildHealthAction,
   previewShopEconomyDelta,
   previewWeaponPurchase,
   previewWeaponSellImpact,
@@ -74,6 +76,7 @@ import {
   type DeckServiceInteractMode,
   type FirstShopGuidance,
   type FirstShopMechanicId,
+  type ShopDeckBuildHealth,
   type ShopDeckFilterDimension,
   type ShopDeckFilterState,
   type ShopDeckSealFilter,
@@ -196,10 +199,18 @@ export class ShopUI {
   private bossReadyAdviceTextEl: HTMLSpanElement | null = null;
   private bossReadyHintEl: HTMLSpanElement | null = null;
   private baseBossReadiness: BossEveReadinessViewModel | null = null;
+  private baseDeckBuildHealth: ShopDeckBuildHealth | null = null;
+  private deckHealthSlotEl: HTMLDivElement | null = null;
+  private deckHealthBarEl: HTMLDivElement | null = null;
+  private deckHealthPillEl: HTMLSpanElement | null = null;
+  private deckHealthMetricEl: HTMLSpanElement | null = null;
   private hoveredBossReadinessAction: BossEveReadinessPreviewAction | null = null;
   private packBossContextEl: HTMLDivElement | null = null;
   private packBossContextBaseText = '';
   private packBossContextBaseTier = '';
+  private packHealthContextEl: HTMLDivElement | null = null;
+  private packHealthContextBaseText = '';
+  private packHealthContextBaseTier = '';
   private shelfPhaseEl: HTMLSpanElement | null = null;
   private shelfColBodyEl: HTMLDivElement | null = null;
   private shelfFooterEl: HTMLDivElement | null = null;
@@ -355,8 +366,10 @@ export class ShopUI {
     // 中栏：牌组与封蜡
     const midCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
     const midHead = makeColHead('牌组与蜡封', '加牌 / 焚化 / 染墨调点拓印 / 封蜡');
+    const deckHealthSlot = createEl(doc, 'div', 'iw-deck-health-slot');
+    deckHealthSlot.style.display = 'none';
     const deckBody = createEl(doc, 'div', 'iw-shop-scroll');
-    midCol.append(midHead.head, deckBody);
+    midCol.append(midHead.head, deckHealthSlot, deckBody);
 
     // 右栏：2 秒构筑总览
     const rightCol = createEl(doc, 'div', 'iw-panel iw-shop-col');
@@ -378,6 +391,7 @@ export class ShopUI {
     this.shelfColBodyEl = shelfBody;
     this.shelfFooterEl = shelfFooter;
     this.deckColSubEl = midHead.sub;
+    this.deckHealthSlotEl = deckHealthSlot;
     this.deckColBodyEl = deckBody;
     this.overviewBodyEl = overviewBody;
     this.packModalHostEl = packHost;
@@ -725,6 +739,8 @@ export class ShopUI {
           ? this.activeFirstShopGuide.deckColHint
           : '加牌 / 焚化 / 染墨调点拓印 / 封蜡';
     }
+
+    this.baseDeckBuildHealth = computeShopDeckBuildHealth(state, player, WICKS_BY_ID);
 
     this.renderTopbar(state, player);
     this.renderGuideStrip(state, player);
@@ -1628,6 +1644,129 @@ export class ShopUI {
   private setBossReadinessHoverAction(action: BossEveReadinessPreviewAction | null): void {
     this.hoveredBossReadinessAction = action;
     this.syncBossReadinessHoverPreview();
+    this.syncDeckBuildHealthHoverPreview();
+  }
+
+  private renderDeckBuildHealthSlot(): void {
+    const slot = this.deckHealthSlotEl;
+    if (!slot) return;
+    slot.replaceChildren();
+    this.deckHealthBarEl = null;
+    this.deckHealthPillEl = null;
+    this.deckHealthMetricEl = null;
+
+    if (this.baseDeckBuildHealth === null) {
+      slot.style.display = 'none';
+      return;
+    }
+
+    const doc = slot.ownerDocument;
+    slot.style.display = 'block';
+    const healthBar = createEl(doc, 'div', 'iw-deck-health-bar');
+    const healthPill = createEl(doc, 'span', 'iw-deck-health-pill');
+    const healthMetric = createEl(doc, 'span', 'iw-deck-health-metric');
+    healthBar.append(healthPill, healthMetric);
+    slot.appendChild(healthBar);
+    this.deckHealthBarEl = healthBar;
+    this.deckHealthPillEl = healthPill;
+    this.deckHealthMetricEl = healthMetric;
+    this.syncDeckBuildHealthHoverPreview();
+  }
+
+  private syncDeckBuildHealthHoverPreview(): void {
+    const healthBar = this.deckHealthBarEl;
+    const healthPill = this.deckHealthPillEl;
+    const healthMetric = this.deckHealthMetricEl;
+    const packHealthEl = this.packHealthContextEl;
+    const base = this.baseDeckBuildHealth;
+    if (!base || ((!healthBar || !healthPill || !healthMetric) && !packHealthEl)) {
+      return;
+    }
+
+    const action = this.hoveredBossReadinessAction;
+    const actionAllowed =
+      action !== null &&
+      this.lastState !== null &&
+      (action.kind === 'pick_card' || action.kind === 'pick_manual'
+        ? !canLeaveShop(this.lastState)
+        : canLeaveShop(this.lastState));
+    const delta =
+      action !== null && actionAllowed && this.lastState && this.lastPlayer
+        ? previewShopDeckBuildHealthAction(
+            this.lastState,
+            this.lastPlayer,
+            action,
+            WICKS_BY_ID,
+            SHOP_ITEMS_BY_ID,
+            base,
+          )
+        : null;
+    const previewTitle = delta
+      ? `${delta.previewTag}：${delta.previewText}\n${delta.after.tooltipText}`
+      : base.tooltipText;
+
+    // 同步更新常规夜开包弹窗内联构筑成型度提示栏（弹窗遮罩盖住底层中栏时仍可直视悬停变化）
+    if (packHealthEl) {
+      packHealthEl.classList.remove(
+        'is-strong',
+        'is-shaping',
+        'is-scattered',
+        'is-preview-upgrade',
+        'is-preview-downgrade',
+        'is-preview-neutral',
+      );
+      if (delta && (delta.actionKind === 'pick_card' || delta.actionKind === 'pick_manual')) {
+        packHealthEl.classList.add(`is-${delta.after.healthTier}`, `is-preview-${delta.tone}`);
+        if (packHealthEl.dataset) {
+          packHealthEl.dataset.tier = delta.after.healthTier;
+          packHealthEl.dataset.previewTone = delta.tone;
+        }
+        packHealthEl.textContent = `✦ ${delta.previewTag} · ${delta.previewText}`;
+        packHealthEl.title = previewTitle;
+      } else {
+        if (this.packHealthContextBaseTier) {
+          packHealthEl.classList.add(`is-${this.packHealthContextBaseTier}`);
+        }
+        if (packHealthEl.dataset) {
+          packHealthEl.dataset.tier = base.healthTier;
+          delete packHealthEl.dataset.previewTone;
+        }
+        packHealthEl.textContent = this.packHealthContextBaseText;
+        packHealthEl.title = base.tooltipText;
+      }
+    }
+
+    if (!healthBar || !healthPill || !healthMetric) {
+      return;
+    }
+
+    healthBar.classList.remove(
+      'is-preview-upgrade',
+      'is-preview-downgrade',
+      'is-preview-neutral',
+    );
+    healthPill.classList.remove('is-strong', 'is-shaping', 'is-scattered');
+
+    if (!delta) {
+      if (healthBar.dataset) {
+        healthBar.dataset.tier = base.healthTier;
+        delete healthBar.dataset.previewTone;
+      }
+      healthBar.title = base.tooltipText;
+      healthPill.classList.add(`is-${base.healthTier}`);
+      healthPill.textContent = base.pillText;
+      healthMetric.textContent = base.ratioText;
+      return;
+    }
+
+    healthBar.classList.add(`is-preview-${delta.tone}`);
+    if (healthBar.dataset) {
+      healthBar.dataset.tier = delta.after.healthTier;
+      healthBar.dataset.previewTone = delta.tone;
+    }
+    healthBar.title = previewTitle;
+    healthPill.textContent = delta.previewTag;
+    healthMetric.textContent = delta.previewText;
   }
 
   private bindBossReadinessHover(
@@ -2008,13 +2147,18 @@ export class ShopUI {
         });
       }
 
+      const hasActionPreview =
+        this.baseBossReadiness !== null || this.baseDeckBuildHealth !== null;
+
       if (item.category === 'weapon' && !item.sold) {
         const weaponHoverAction: BossEveReadinessPreviewAction = { kind: 'buy_weapon', slot: item };
         const activateWeaponPreview = () => {
           this.hoveredSellWeaponSlotIndex = null;
           this.hoveredWeaponSlotIndex = item.slotIndex;
           this.syncWeaponHoverPreview();
-          this.setBossReadinessHoverAction(weaponHoverAction);
+          if (this.baseBossReadiness !== null) {
+            this.setBossReadinessHoverAction(weaponHoverAction);
+          }
         };
         const clearWeaponPreview = () => {
           if (this.hoveredWeaponSlotIndex === item.slotIndex) {
@@ -2040,7 +2184,9 @@ export class ShopUI {
           this.hoveredOptimizeWickOrder = false;
           this.hoveredWickSlotIndex = item.slotIndex;
           this.syncWickHoverPreview();
-          this.setBossReadinessHoverAction(wickHoverAction);
+          if (hasActionPreview) {
+            this.setBossReadinessHoverAction(wickHoverAction);
+          }
         };
         const clearWickPreview = () => {
           if (this.hoveredWickSlotIndex === item.slotIndex) {
@@ -2068,7 +2214,9 @@ export class ShopUI {
         const activateItemPreview = () => {
           this.hoveredItemId = item.itemId;
           this.syncItemHoverPreview();
-          this.setBossReadinessHoverAction(itemHoverAction);
+          if (hasActionPreview) {
+            this.setBossReadinessHoverAction(itemHoverAction);
+          }
         };
         const clearItemPreview = () => {
           if (this.hoveredItemId === item.itemId) {
@@ -2233,6 +2381,7 @@ export class ShopUI {
     }
 
     this.deckColBodyEl.replaceChildren();
+    this.renderDeckBuildHealthSlot();
     this.deckCardEls = [];
     this.deckRankPillEls.clear();
     this.deckElementPillEls.clear();
@@ -2877,7 +3026,9 @@ export class ShopUI {
         if (canAffordActiveDeckMode) {
           this.bindEconomyHover(cell, { inkDelta: -activeDeckModePrice }, true);
         }
-        if (this.baseBossReadiness !== null) {
+        const hasActionPreview =
+          this.baseBossReadiness !== null || this.baseDeckBuildHealth !== null;
+        if (hasActionPreview) {
           const deckServiceAction: BossEveReadinessPreviewAction = {
             kind: 'deck_service',
             mode: this.deckMode as ActiveDeckCraftMode,
@@ -3117,6 +3268,8 @@ export class ShopUI {
           '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（不消耗墨滴）');
       orderBar.appendChild(orderText);
 
+      const hasActionPreview =
+        this.baseBossReadiness !== null || this.baseDeckBuildHealth !== null;
       const optimizeAction: BossEveReadinessPreviewAction = { kind: 'optimize_wick_order' };
       const activateOptimizePreview = () => {
         if (hasPending) return;
@@ -3124,7 +3277,9 @@ export class ShopUI {
         this.hoveredSellWickSlotIndex = null;
         this.hoveredOptimizeWickOrder = true;
         this.syncWickHoverPreview();
-        this.setBossReadinessHoverAction(optimizeAction);
+        if (hasActionPreview) {
+          this.setBossReadinessHoverAction(optimizeAction);
+        }
       };
       const clearOptimizePreview = (event?: Event) => {
         const related = (event as MouseEvent | FocusEvent | undefined)?.relatedTarget as
@@ -3207,6 +3362,8 @@ export class ShopUI {
             inkDelta: refundInfo.refund,
             removeWickSlotIndex: idx,
           };
+          const hasActionPreview =
+            this.baseBossReadiness !== null || this.baseDeckBuildHealth !== null;
           const sellWickAction: BossEveReadinessPreviewAction = { kind: 'sell_wick', slotIndex: idx };
           const activateSellPreview = () => {
             this.hoveredWickSlotIndex = null;
@@ -3214,7 +3371,9 @@ export class ShopUI {
             this.hoveredSellWickSlotIndex = idx;
             this.syncWickHoverPreview();
             this.setEconomyHoverPreview(sellEconDelta);
-            this.setBossReadinessHoverAction(sellWickAction);
+            if (hasActionPreview) {
+              this.setBossReadinessHoverAction(sellWickAction);
+            }
           };
           const clearSellPreview = () => {
             if (this.hoveredSellWickSlotIndex === idx) {
@@ -3308,7 +3467,9 @@ export class ShopUI {
               this.hoveredSellWeaponSlotIndex = i;
               this.syncWeaponHoverPreview();
               this.setEconomyHoverPreview(sellWpEconDelta);
-              this.setBossReadinessHoverAction(sellWpAction);
+              if (this.baseBossReadiness !== null) {
+                this.setBossReadinessHoverAction(sellWpAction);
+              }
             };
             const clearWpSell = () => {
               if (this.hoveredSellWeaponSlotIndex === i) {
@@ -3511,6 +3672,9 @@ export class ShopUI {
     this.packBossContextEl = null;
     this.packBossContextBaseText = '';
     this.packBossContextBaseTier = '';
+    this.packHealthContextEl = null;
+    this.packHealthContextBaseText = '';
+    this.packHealthContextBaseTier = '';
 
     const doc = this.packModalHostEl.ownerDocument;
     const bossBase = this.baseBossReadiness;
@@ -3523,6 +3687,25 @@ export class ShopUI {
       this.packBossContextEl = ctxEl;
       this.packBossContextBaseText = baseText;
       this.packBossContextBaseTier = bossBase.tier;
+    };
+    const healthBase = this.baseDeckBuildHealth;
+    const attachHealthContextBar = (hostHead: HTMLElement): void => {
+      if (!healthBase || bossBase !== null) return;
+      const baseText = `${healthBase.pillText} · ${healthBase.ratioText}`;
+      const ctxEl = createEl(
+        doc,
+        'div',
+        `iw-pack-health-context is-${healthBase.healthTier}`,
+        baseText,
+      );
+      if (ctxEl.dataset) {
+        ctxEl.dataset.tier = healthBase.healthTier;
+      }
+      ctxEl.title = healthBase.tooltipText;
+      hostHead.appendChild(ctxEl);
+      this.packHealthContextEl = ctxEl;
+      this.packHealthContextBaseText = baseText;
+      this.packHealthContextBaseTier = healthBase.healthTier;
     };
 
     const pendingCard = state.pendingCardPack;
@@ -3568,6 +3751,7 @@ export class ShopUI {
       deckBar.appendChild(createEl(doc, 'span', undefined, packVm.deckSummaryText));
       head.appendChild(deckBar);
       attachBossContextBar(head);
+      attachHealthContextBar(head);
 
       const choicesEl = createEl(
         doc,
@@ -3625,23 +3809,25 @@ export class ShopUI {
         bottom.appendChild(pickTag);
 
         cardBtn.append(ribbon, topRow, center, bottom);
-        const cardBossAction: BossEveReadinessPreviewAction | null =
-          choice.canPick && bossBase !== null ? { kind: 'pick_card', card } : null;
-        const cardBossDelta = cardBossAction
-          ? previewBossEveReadinessAction(
-              state,
-              player,
-              cardBossAction,
-              WICKS_BY_ID,
-              SHOP_ITEMS_BY_ID,
-              bossBase,
-            )
-          : null;
+        const hasActionPreview = bossBase !== null || this.baseDeckBuildHealth !== null;
+        const cardHoverAction: BossEveReadinessPreviewAction | null =
+          choice.canPick && hasActionPreview ? { kind: 'pick_card', card } : null;
+        const cardBossDelta =
+          cardHoverAction && bossBase !== null
+            ? previewBossEveReadinessAction(
+                state,
+                player,
+                cardHoverAction,
+                WICKS_BY_ID,
+                SHOP_ITEMS_BY_ID,
+                bossBase,
+              )
+            : null;
         const cardBossBadge = formatBossEvePackImpactBadge(cardBossDelta, { compact: true });
         if (choice.canPick) {
           cardBtn.tabIndex = 0;
-          if (cardBossAction) {
-            this.bindBossReadinessHover(cardBtn, cardBossAction, true);
+          if (cardHoverAction) {
+            this.bindBossReadinessHover(cardBtn, cardHoverAction, true);
           }
           cardBtn.addEventListener('click', () => {
             this.setBossReadinessHoverAction(null);
@@ -3780,6 +3966,7 @@ export class ShopUI {
     manualDeckBar.appendChild(createEl(doc, 'span', undefined, manualDeckBarVm.deckSummaryText));
     head.appendChild(manualDeckBar);
     attachBossContextBar(head);
+    attachHealthContextBar(head);
 
     const choicesEl = createEl(
       doc,
@@ -3856,24 +4043,25 @@ export class ShopUI {
           ),
         );
       }
-      const manualBossAction: BossEveReadinessPreviewAction | null =
-        bossBase !== null
-          ? {
-              kind: 'pick_manual',
-              handType: choice.handType,
-              levelsPerPick,
-            }
-          : null;
-      const manualBossDelta = manualBossAction
-        ? previewBossEveReadinessAction(
-            state,
-            player,
-            manualBossAction,
-            WICKS_BY_ID,
-            SHOP_ITEMS_BY_ID,
-            bossBase,
-          )
+      const hasActionPreview = bossBase !== null || this.baseDeckBuildHealth !== null;
+      const manualHoverAction: BossEveReadinessPreviewAction | null = hasActionPreview
+        ? {
+            kind: 'pick_manual',
+            handType: choice.handType,
+            levelsPerPick,
+          }
         : null;
+      const manualBossDelta =
+        manualHoverAction && bossBase !== null
+          ? previewBossEveReadinessAction(
+              state,
+              player,
+              manualHoverAction,
+              WICKS_BY_ID,
+              SHOP_ITEMS_BY_ID,
+              bossBase,
+            )
+          : null;
       const manualBossBadge = formatBossEvePackImpactBadge(manualBossDelta, { compact: false });
       if (manualBossBadge) {
         const bossPill = createEl(
@@ -3886,8 +4074,8 @@ export class ShopUI {
         bossPill.title = manualBossBadge.title;
         cardBtn.appendChild(bossPill);
       }
-      if (manualBossAction) {
-        this.bindBossReadinessHover(cardBtn, manualBossAction, true);
+      if (manualHoverAction) {
+        this.bindBossReadinessHover(cardBtn, manualHoverAction, true);
       }
       cardBtn.append(descEl, ctaEl);
       cardBtn.addEventListener('click', () => {
@@ -3930,10 +4118,18 @@ export class ShopUI {
     this.bossReadyAdviceTextEl = null;
     this.bossReadyHintEl = null;
     this.baseBossReadiness = null;
+    this.baseDeckBuildHealth = null;
+    this.deckHealthSlotEl = null;
+    this.deckHealthBarEl = null;
+    this.deckHealthPillEl = null;
+    this.deckHealthMetricEl = null;
     this.hoveredBossReadinessAction = null;
     this.packBossContextEl = null;
     this.packBossContextBaseText = '';
     this.packBossContextBaseTier = '';
+    this.packHealthContextEl = null;
+    this.packHealthContextBaseText = '';
+    this.packHealthContextBaseTier = '';
     this.shelfPhaseEl = null;
     this.shelfColBodyEl = null;
     this.shelfFooterEl = null;
