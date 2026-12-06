@@ -1727,6 +1727,8 @@ interface FindBestHandCandidateOptions {
   readonly preferMatchingRules?: boolean;
   /** 真实无副作用计分回调：提供时按真实等效总伤（spellDamage * (1 + extraCasts)）择优；未提供时保持原有静态威能择优 100% 兼容 */
   readonly scoreCandidate?: (evaluation: HandEvaluation) => ScoringResult;
+  /** 可选行者亲和元素：仅在实算分伤与规则加权完全平局时，优先选择计分牌中该元素张数更多的组合 */
+  readonly affinityElement?: ElementType | null;
   /** 手牌视觉排序模式（默认 `'draw_order'`），严格复用 `compareCardsForSortMode` 排列候选牌顺序 */
   readonly sortMode?: HandSortMode;
 }
@@ -1776,6 +1778,7 @@ function findBestHandCandidate(
   const allowWhenPowerAtLeastOne = options.allowWhenPowerAtLeastOne === true;
   const preferMatchingRules = options.preferMatchingRules === true;
   const scoreCandidate = options.scoreCandidate;
+  const affinityElement = options.affinityElement ?? null;
   const sortMode: HandSortMode = options.sortMode ?? 'draw_order';
 
   if (
@@ -1808,6 +1811,7 @@ function findBestHandCandidate(
   let bestEffectiveScore = -1;
   let bestMatchedRuleTier = -1;
   let bestPrefBonus = -1;
+  let bestAffinityCount = -1;
   let bestPriority = onlyMatchingRules ? -1 : currentHandPowerMult;
   let bestPower = currentHandPowerMult;
   let bestRank = 0;
@@ -1833,6 +1837,12 @@ function findBestHandCandidate(
     );
     const rank = HAND_TYPE_STRENGTH_RANK[ev.handType];
     const rankSum = sumScoringRanks(ev);
+    let affinityCount = 0;
+    if (affinityElement !== null) {
+      for (let i = 0; i < ev.scoringCards.length; i++) {
+        if (ev.scoringCards[i]!.element === affinityElement) affinityCount += 1;
+      }
+    }
 
     if (scoreCandidate) {
       // 真实算分择优仅评估纯计分成牌子集（零伴随杂牌虚增），确保 recommendedCardIds 与实算结果 1:1 精确一致
@@ -1852,7 +1862,10 @@ function findBestHandCandidate(
                 (effectiveScore === bestEffectiveScore &&
                   (prefBonus > bestPrefBonus + 1e-6 ||
                     (Math.abs(prefBonus - bestPrefBonus) <= 1e-6 &&
-                      (rankSum > bestRankSum || (rankSum === bestRankSum && rank > bestRank)))))))));
+                      (affinityCount > bestAffinityCount ||
+                        (affinityCount === bestAffinityCount &&
+                          (rankSum > bestRankSum ||
+                            (rankSum === bestRankSum && rank > bestRank)))))))))));
       if (isBetter) {
         bestEval = ev;
         bestScoring = scoring;
@@ -1860,6 +1873,7 @@ function findBestHandCandidate(
         bestEffectiveScore = effectiveScore;
         bestMatchedRuleTier = matchedRuleTier;
         bestPrefBonus = prefBonus;
+        bestAffinityCount = affinityCount;
         bestPower = power;
         bestRank = rank;
         bestRankSum = rankSum;
@@ -1879,10 +1893,13 @@ function findBestHandCandidate(
             (rank > bestRank ||
               (rank === bestRank &&
                 (nonScoringCount < bestNonScoringCount ||
-                  (nonScoringCount === bestNonScoringCount && rankSum > bestRankSum)))))));
+                  (nonScoringCount === bestNonScoringCount &&
+                    (rankSum > bestRankSum ||
+                      (rankSum === bestRankSum && affinityCount > bestAffinityCount)))))))));
     if (isBetter) {
       bestEval = ev;
       bestPriority = priority;
+      bestAffinityCount = affinityCount;
       bestPower = power;
       bestRank = rank;
       bestRankSum = rankSum;
@@ -1917,6 +1934,9 @@ function findBestHandCandidate(
     const boundElementSet = new Set<ElementType>();
     for (const r of prefRules) {
       if (r.boundElement !== null) boundElementSet.add(r.boundElement);
+    }
+    if (affinityElement !== null) {
+      boundElementSet.add(affinityElement);
     }
     scanStructuredHandCandidates(hand, evalOptions, [...boundElementSet], consider, sortMode);
   }
@@ -2027,6 +2047,70 @@ export function computeBuildReadyHandCue(
     handType: resolved.handType,
     handName: HAND_BASE_STATS[resolved.handType].name,
     fusionName,
+    ...(estimatedScore !== undefined ? { estimatedScore } : {}),
+    ...(extraCasts !== undefined ? { extraCasts } : {}),
+    ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),
+    ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
+    recommendedCardIds: resolved.scoringCards.map((c) => c.id),
+  };
+}
+
+/**
+ * 0 灯芯空选态「首夜/通用成牌已齐」轻提示计算器（纯函数）：
+ * - 保持 `computeBuildReadyHandCue(hand, [])` 返回 `null` 兼容既有契约；
+ * - 仅评估 `hand.length >= 2` 时的真实成牌（`handType !== 'high_card'`，含对子至五条），
+ *   完全复用 `findBestHandCandidate` + `createPreviewScoreEvaluator` 与 `sortMode` 视觉序；
+ * - 分伤完全平局时优先计分牌中行者亲和元素（`WALKERS_BY_ID[walkerId].signatureElement`）张数更高者；
+ * - `nightNumber <= 1`（或未传）标记「首夜推荐」，否则标记「通用推荐」（如中途卖光灯芯）。
+ */
+export function computeStarterReadyHandCue(
+  hand: readonly Card[],
+  previewCtx?: HandPreviewContext,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
+): BuildReadyHandCue | null {
+  if (hand.length < 2) {
+    return null;
+  }
+
+  const emptyWicks: readonly WickState[] = [];
+  const evalOptions = collectHandEvalOptions(emptyWicks, wickCatalog);
+  const candidateScorer = previewCtx
+    ? createPreviewScoreEvaluator(hand, emptyWicks, wickCatalog, sectCatalog, previewCtx)
+        .scoreCandidate
+    : undefined;
+  const sortMode: HandSortMode = previewCtx?.sortMode ?? 'draw_order';
+  const affinityElement: ElementType | null = previewCtx?.walkerId
+    ? (WALKERS_BY_ID[previewCtx.walkerId]?.signatureElement ?? null)
+    : null;
+  const best = findBestHandCandidate(hand, evalOptions, 0, undefined, 1, {
+    sortMode,
+    ...(affinityElement !== null ? { affinityElement } : {}),
+    ...(candidateScorer ? { scoreCandidate: candidateScorer } : {}),
+  });
+  if (!best || best.evaluation.handType === 'high_card') {
+    return null;
+  }
+
+  const resolved = best.evaluation;
+  let estimatedScore: number | undefined;
+  let extraCasts: number | undefined;
+  let estimatedEffectiveScore: number | undefined;
+  if (candidateScorer) {
+    const res = best.scoringResult ?? candidateScorer(resolved);
+    estimatedScore = res.finalScore;
+    extraCasts = res.extraCasts;
+    estimatedEffectiveScore = res.finalScore * (1 + res.extraCasts);
+  }
+
+  const sealHighlightLabel = buildSealHighlightLabel(resolved.scoringCards);
+  const buildBadge = (previewCtx?.nightNumber ?? 1) <= 1 ? '首夜推荐' : '通用推荐';
+
+  return {
+    buildBadge,
+    handType: resolved.handType,
+    handName: HAND_BASE_STATS[resolved.handType].name,
+    fusionName: null,
     ...(estimatedScore !== undefined ? { estimatedScore } : {}),
     ...(extraCasts !== undefined ? { extraCasts } : {}),
     ...(estimatedEffectiveScore !== undefined ? { estimatedEffectiveScore } : {}),

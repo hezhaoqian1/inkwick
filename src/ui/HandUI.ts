@@ -23,6 +23,7 @@ import {
   computeBuildNearReadyCue,
   computeBuildReadyHandCue,
   computeHandPreview,
+  computeStarterReadyHandCue,
   doesSpellUseAoeRadius,
   formatCombatCardTooltip,
   isNight1TutorialPairSatisfied,
@@ -439,7 +440,8 @@ export class HandUI {
       : '';
 
     // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
-    // 空选态在 wicks.length === 0 && !tutorial 时恒为 'empty' 零分配快路径，仅持有灯芯时才纳入 handSig+wickSig 算 buildReady
+    // 空选态在 wicks.length === 0 && !tutorial 时：手牌 >= 2 走轻量 empty_starter（不遍历 deckCards/wicks）算首夜/通用成牌推荐，
+    // 仅持有灯芯时才纳入 wickSig 与完整战斗上下文算 buildReady / nearReady
     let wickSig = '';
     if (selectedIndices.length > 0 || (!tutorial && wicks.length > 0)) {
       for (let i = 0; i < wicks.length; i++) {
@@ -503,6 +505,19 @@ export class HandUI {
         state.enemiesInsideFormation ?? 0,
         summarizeManualLevels(state.manualLevels),
       ].join('|');
+    } else if (state.hand.length >= 2) {
+      previewKey = [
+        'empty_starter',
+        this.sortMode,
+        burnoutCueMode,
+        handLimit,
+        handSig,
+        state.walkerId ?? '',
+        state.allHandBaseMultBonus ?? 0,
+        state.nightNumber ?? 1,
+        state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
+        summarizeManualLevels(state.manualLevels),
+      ].join('|');
     } else if (burnoutCueMode !== 'none') {
       previewKey = `empty_burnout|${burnoutCueMode}`;
     } else {
@@ -533,10 +548,13 @@ export class HandUI {
       };
       if (selectedIndices.length === 0) {
         this.lastPreview = null;
-        this.lastBuildReady =
-          !tutorial && wicks.length > 0
+        this.lastBuildReady = !tutorial
+          ? wicks.length > 0
             ? computeBuildReadyHandCue(state.hand, wicks, wickCatalog, undefined, previewCtx)
-            : null;
+            : state.hand.length >= 2
+              ? computeStarterReadyHandCue(state.hand, previewCtx, wickCatalog)
+              : null
+          : null;
         this.lastBuildNearReady =
           !tutorial && wicks.length > 0 && this.lastBuildReady === null
             ? computeBuildNearReadyCue(state.hand, wicks, wickCatalog, undefined, state.deckCards)
@@ -878,13 +896,19 @@ export class HandUI {
               ? ` ≈ ${readyDisplayScore.toLocaleString('en-US')}（连放×${1 + readyExtraCasts}）`
               : ` ≈ ${readyDisplayScore.toLocaleString('en-US')}`
             : '';
+        const burnoutSuffix =
+          burnoutCueMode === 'ink_seal'
+            ? ' · 满手墨爆'
+            : burnoutCueMode === 'plain'
+              ? ' · 满手将燃'
+              : '';
         this.previewEl.append(
           createEl(doc, 'span', 'iw-build-ready-badge', buildReady.buildBadge),
           createEl(
             doc,
             'span',
             'iw-build-ready-hint',
-            `手牌已齐【${readyHandLabel}】${scorePart} · 点选带「契」标符牌施放`,
+            `手牌已齐【${readyHandLabel}】${scorePart} · 点选带「契」标符牌施放${burnoutSuffix}`,
           ),
         );
         if (buildReady.sealHighlightLabel) {
@@ -905,7 +929,10 @@ export class HandUI {
             `选中「${readyHandLabel}」`,
           );
           selectBtn.type = 'button';
-          selectBtn.title = '一键选中构筑主力牌查看实算预览（仅选牌，不自动施放）';
+          selectBtn.title =
+            (this.lastState?.wicks?.length ?? 0) === 0
+              ? '一键选中推荐成牌查看实算预览（仅选牌，不自动施放）'
+              : '一键选中构筑主力牌查看实算预览（仅选牌，不自动施放）';
           const readyIds = buildReady.recommendedCardIds;
           selectBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
@@ -1439,6 +1466,7 @@ export class HandUI {
       if (entry.isSelected) cardEl.classList.add('is-selected');
       if (isTutorialCast) cardEl.classList.add('is-tutorial-rec');
       if (isTutorialHold) cardEl.classList.add('is-tutorial-hold');
+      if (isBuildReadyCard) cardEl.classList.add('is-build-rec');
       if (isBuildHoldCard) cardEl.classList.add('is-build-hold');
       if (entry.scoreRole !== 'none') cardEl.classList.add(`is-role-${entry.scoreRole}`);
       if (entry.isOldestBurnCandidate) cardEl.classList.add('is-burning-soon');
@@ -1458,7 +1486,9 @@ export class HandUI {
         buildPip.title =
           this.selectedCardIds.length > 0
             ? '可凑更强牌型，点选或按「改选」对比'
-            : '当前构筑主力大牌已齐，点选即可施放';
+            : (this.lastState?.wicks?.length ?? 0) === 0
+              ? '推荐成牌已齐，点选即可施放'
+              : '当前构筑主力大牌已齐，点选即可施放';
         deferredPip = buildPip;
       } else if (isBuildHoldCard) {
         const holdPip = createEl(doc, 'span', 'iw-card-build-pip is-hold', '留');
