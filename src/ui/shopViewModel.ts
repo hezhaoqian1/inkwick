@@ -8,6 +8,7 @@ import {
   HAND_BASE_STATS,
   MANUAL_PACK_CATALOG,
   MANUAL_PACKS_BY_ID,
+  MAX_MANUAL_LEVEL,
   PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_INTEREST_CONFIG,
@@ -187,6 +188,7 @@ export interface ManualPackChoiceViewModel {
   readonly effectiveNextLevel?: number;
   readonly inheritedFrom?: HandType | null;
   readonly levelsPerPick?: number;
+  readonly actualLevelsGained?: number;
   readonly currentChips: number;
   readonly currentMult: number;
   readonly nextChips: number;
@@ -1355,6 +1357,14 @@ export function buildShopShelfViewModels(
                 : '打开后逐张标出当前构筑主力牌型与真实基础分跃迁';
           }
         }
+        if (
+          !item.sold &&
+          !hasPendingCardPack &&
+          !hasPendingManualPack &&
+          areAllManualLevelsMaxed(player.manualLevels)
+        ) {
+          disabledReason = `全部诀谱已满 Lv.${MAX_MANUAL_LEVEL}`;
+        }
         break;
       }
     }
@@ -1995,6 +2005,19 @@ function evaluateManualDeckFit(
   }
 }
 
+function isManualLevelMaxed(
+  manualLevels: Readonly<Partial<ManualLevelMap>>,
+  handType: HandType,
+): boolean {
+  return resolveEffectiveManualLevel(handType, manualLevels).ownLevel >= MAX_MANUAL_LEVEL;
+}
+
+function areAllManualLevelsMaxed(
+  manualLevels: Readonly<Partial<ManualLevelMap>>,
+): boolean {
+  return HAND_TYPES_ASCENDING.every((ht) => isManualLevelMaxed(manualLevels, ht));
+}
+
 /**
  * 构建秘籍卷轴浮层展示数据（100% 纯中文牌型名与实时等级数值跃迁，支持多选与多级直冲，
  * 并基于 `deriveBuildTargetProfile(wicks)` 与可选当前牌组 `deck` 标出构筑主力、基础分增幅及真实牌组适性）。
@@ -2044,7 +2067,13 @@ export function buildManualPackChoicesViewModel(
     const base = HAND_BASE_STATS[handType];
     const resolvedCurrent = resolveEffectiveManualLevel(handType, manualLevels);
     const currentLevel = resolvedCurrent.ownLevel;
-    const nextLevel = currentLevel + levelsPerPick;
+    const isAlreadyMaxed = currentLevel >= MAX_MANUAL_LEVEL;
+    const nextLevel = isAlreadyMaxed
+      ? currentLevel
+      : Math.min(MAX_MANUAL_LEVEL, currentLevel + levelsPerPick);
+    const actualLevelsGained = nextLevel - currentLevel;
+    const willReachCap = !isAlreadyMaxed && nextLevel >= MAX_MANUAL_LEVEL;
+    const isCappedPartialGain = !isAlreadyMaxed && actualLevelsGained < levelsPerPick;
     const resolvedNext = resolveEffectiveManualLevel(handType, {
       ...manualLevels,
       [handType]: nextLevel,
@@ -2084,13 +2113,19 @@ export function buildManualPackChoicesViewModel(
       isInheritancePlateau
         ? `已承「${inheritedParentName}」Lv.${effectiveCurrentLevel}（本卷暂不增实分）`
         : null;
-    const growthText = isInheritancePlateau
-      ? plateauHint!
-      : inheritedParentName !== null && effectiveLevelGain < levelsPerPick
-        ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（已承「${inheritedParentName}」Lv.${effectiveCurrentLevel}，实增 +${effectiveLevelGain} 级）`
-        : levelsPerPick > 1
-          ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
-          : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
+    const growthText = isAlreadyMaxed
+      ? `已达研习上限 Lv.${MAX_MANUAL_LEVEL}`
+      : isInheritancePlateau
+        ? plateauHint!
+        : inheritedParentName !== null && effectiveLevelGain < actualLevelsGained
+          ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（已承「${inheritedParentName}」Lv.${effectiveCurrentLevel}，实增 +${effectiveLevelGain} 级${willReachCap ? '·满' : ''}）`
+          : isCappedPartialGain
+            ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（实增 +${actualLevelsGained} 级·满）`
+            : actualLevelsGained > 1
+              ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${actualLevelsGained} 级${willReachCap ? '·满' : ''}）`
+              : willReachCap
+                ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（满）`
+                : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
     const isBuildCore = Boolean(coreHandSet?.has(handType));
     const fit =
       hasDeck && rankDist
@@ -2117,6 +2152,7 @@ export function buildManualPackChoicesViewModel(
       effectiveNextLevel,
       inheritedFrom: inheritedParent,
       levelsPerPick,
+      actualLevelsGained,
       currentChips,
       currentMult,
       nextChips,
@@ -7515,7 +7551,7 @@ type ShopPreviewStateInput = Pick<ShopState, 'night'> &
     >
   >;
 
-interface ProjectedPreviewActionResult {
+export interface ProjectedPreviewActionResult {
   readonly projectedPlayer: ShopPlayerSnapshot;
   readonly actionLabel: string;
 }
@@ -7524,12 +7560,12 @@ interface ProjectedPreviewActionResult {
  * 纯函数单源动作投影器：与 `shopEngine` 真实执行 100% 比特级对齐，
  * 供 `previewBossEveReadinessAction` 与 `previewShopDeckBuildHealthAction` 共同复用（零重复、零 RNG 副作用）。
  */
-function projectShopPlayerForPreviewAction(
+export function projectShopPlayerForPreviewAction(
   state: ShopPreviewStateInput,
   player: ShopPlayerSnapshot,
   action: BossEveReadinessPreviewAction,
-  wickCatalog: Readonly<Record<string, WickDefinition>>,
-  itemCatalog: Readonly<Record<string, ShopItemDefinition>>,
+  wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  itemCatalog: Readonly<Record<string, ShopItemDefinition>> = SHOP_ITEMS_BY_ID,
 ): ProjectedPreviewActionResult | null {
   let projectedPlayer: ShopPlayerSnapshot;
   let actionLabel: string;
@@ -7670,8 +7706,12 @@ function projectShopPlayerForPreviewAction(
       1,
       Math.floor(Number.isFinite(action.levelsPerPick ?? 1) ? (action.levelsPerPick ?? 1) : 1),
     );
-    const currentLv = Math.max(1, Math.floor(player.manualLevels[action.handType] ?? 1));
-    const nextLv = currentLv + levels;
+    const currentLv = resolveEffectiveManualLevel(action.handType, player.manualLevels).ownLevel;
+    if (currentLv >= MAX_MANUAL_LEVEL) {
+      return null;
+    }
+    const nextLv = Math.min(MAX_MANUAL_LEVEL, currentLv + levels);
+    const actualGain = nextLv - currentLv;
     const handName = HAND_BASE_STATS[action.handType]?.name ?? action.handType;
     projectedPlayer = {
       ...player,
@@ -7680,7 +7720,10 @@ function projectShopPlayerForPreviewAction(
         [action.handType]: nextLv,
       },
     };
-    actionLabel = `预览研习「${handName}」+${levels} 级`;
+    actionLabel =
+      nextLv >= MAX_MANUAL_LEVEL && actualGain < levels
+        ? `预览研习「${handName}」+${actualGain} 级（满）`
+        : `预览研习「${handName}」+${actualGain} 级`;
   } else if (action.kind === 'pick_card') {
     if (player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
       return null;
@@ -10093,8 +10136,27 @@ export function previewManualPackShelfHover(
   const highHandOnly = Boolean(packDef?.highHandOnly ?? item.packKind === 'high_hand');
   const excludeHighCardUnlessBuild = Boolean(packDef?.excludeHighCardUnlessBuild);
 
+  const unmaxedAll = HAND_TYPES_ASCENDING.filter(
+    (ht) => !isManualLevelMaxed(player.manualLevels, ht),
+  );
+  const maxedCount = HAND_TYPES_ASCENDING.length - unmaxedAll.length;
+  if (unmaxedAll.length === 0) {
+    return {
+      packName,
+      offerCount: 0,
+      pickCount: 0,
+      levelsPerPick,
+      guaranteedAffinityCount: 0,
+      eligibleHandTypes: [],
+      priorityHandTypes: [],
+      excludedHandTypes: HAND_TYPES_ASCENDING.slice(),
+      bannerText: `预览「${packName}」：全部诀谱已满 Lv.${MAX_MANUAL_LEVEL}`,
+      tooltipText: `「${packName}」无可研习牌型：全部 10 种诀谱已达研习上限 Lv.${MAX_MANUAL_LEVEL}`,
+    };
+  }
+
   let fiveOfAKindGated = false;
-  let baseEligible: readonly HandType[] = HAND_TYPES_ASCENDING;
+  let baseEligible: readonly HandType[] = unmaxedAll;
   if (night !== undefined) {
     const rankCounts = new Map<number, number>();
     let hasFiveSameRank = false;
@@ -10107,20 +10169,38 @@ export function previewManualPackShelfHover(
       }
     }
     if (night < 10 && !hasFiveSameRank) {
-      fiveOfAKindGated = true;
-      baseEligible = HAND_TYPES_ASCENDING.filter((ht) => ht !== 'five_of_a_kind');
+      const withoutFive = unmaxedAll.filter((ht) => ht !== 'five_of_a_kind');
+      if (withoutFive.length > 0) {
+        fiveOfAKindGated = true;
+        baseEligible = withoutFive;
+      }
     }
   }
 
   const hasHighCardAffinity = hasManualHighCardBuildAffinity(player, wickCatalog);
   let eligibleHandTypes: readonly HandType[] = baseEligible;
+  let usedPreferredFallback = false;
   if (highHandOnly) {
     const highHands = baseEligible.filter((ht) => MANUAL_PREVIEW_HIGH_HAND_SET.has(ht));
-    eligibleHandTypes = highHands.length >= offerCount ? highHands : baseEligible;
+    if (highHands.length >= offerCount) {
+      eligibleHandTypes = highHands;
+    } else {
+      eligibleHandTypes = baseEligible;
+      usedPreferredFallback = highHands.length < baseEligible.length;
+    }
   } else if (excludeHighCardUnlessBuild && !hasHighCardAffinity) {
     const withoutHighCard = baseEligible.filter((ht) => ht !== 'high_card');
-    eligibleHandTypes = withoutHighCard.length >= offerCount ? withoutHighCard : baseEligible;
+    if (withoutHighCard.length >= offerCount) {
+      eligibleHandTypes = withoutHighCard;
+    } else {
+      eligibleHandTypes = baseEligible;
+      usedPreferredFallback = withoutHighCard.length < baseEligible.length;
+    }
   }
+
+  const effectiveOfferCount = Math.min(offerCount, eligibleHandTypes.length);
+  const effectivePickCount = Math.min(pickCount, effectiveOfferCount);
+  const effectiveGuaranteedCap = Math.min(guaranteedAffinityCount, effectiveOfferCount);
 
   const eligibleSet = new Set<HandType>(eligibleHandTypes);
   const excludedHandTypes = HAND_TYPES_ASCENDING.filter((ht) => !eligibleSet.has(ht));
@@ -10138,7 +10218,7 @@ export function previewManualPackShelfHover(
       return HAND_TYPE_ASC_INDEX[a] - HAND_TYPE_ASC_INDEX[b];
     });
 
-  const effectiveGuaranteed = Math.min(guaranteedAffinityCount, priorityHandTypes.length);
+  const effectiveGuaranteed = Math.min(effectiveGuaranteedCap, priorityHandTypes.length);
   const compactPriorityNames =
     priorityHandTypes.length <= 2
       ? priorityHandTypes.map(formatCompactManualHandName).join('/')
@@ -10146,20 +10226,20 @@ export function previewManualPackShelfHover(
 
   const bannerText =
     effectiveGuaranteed > 0
-      ? `预览「${packName}」：${offerCount}选${pickCount}·+${levelsPerPick}级 · 保底${effectiveGuaranteed}亲和（${compactPriorityNames}）`
-      : `预览「${packName}」：${offerCount}选${pickCount}·+${levelsPerPick}级 · 候选${eligibleHandTypes.length}种牌型`;
+      ? `预览「${packName}」：${effectiveOfferCount}选${effectivePickCount}·+${levelsPerPick}级 · 保底${effectiveGuaranteed}亲和（${compactPriorityNames}）`
+      : `预览「${packName}」：${effectiveOfferCount}选${effectivePickCount}·+${levelsPerPick}级 · 候选${eligibleHandTypes.length}种牌型`;
 
   const pickDesc =
-    pickCount >= 2 && levelsPerPick >= 2
+    effectivePickCount >= 2 && levelsPerPick >= 2
       ? `双选且每本直升 +${levelsPerPick} 级`
-      : pickCount >= 2
-        ? `任选 ${pickCount} 本各升 +${levelsPerPick} 级`
+      : effectivePickCount >= 2
+        ? `任选 ${effectivePickCount} 本各升 +${levelsPerPick} 级`
         : levelsPerPick >= 2
           ? `任选 1 本直升 +${levelsPerPick} 级`
           : `任选 1 本升 +${levelsPerPick} 级`;
 
   const tooltipParts: string[] = [
-    `「${packName}」从 ${eligibleHandTypes.length} 种候选牌型中抽出 ${offerCount} 本不重复诀谱，${pickDesc}`,
+    `「${packName}」从 ${eligibleHandTypes.length} 种候选牌型中抽出 ${effectiveOfferCount} 本不重复诀谱，${pickDesc}`,
   ];
   if (effectiveGuaranteed > 0) {
     const fullPriorityNames = priorityHandTypes.map((ht) => HAND_BASE_STATS[ht].name).join('、');
@@ -10169,16 +10249,20 @@ export function previewManualPackShelfHover(
   }
   if (highHandOnly) {
     tooltipParts.push(
-      fiveOfAKindGated
-        ? '仅含三条及以上大牌，排除散牌、对子、两对（五条需第 10 夜或牌库含 5 张同点解锁）'
-        : '仅含三条及以上大牌，排除散牌、对子、两对',
+      usedPreferredFallback
+        ? '未满级大牌不足，优先出完剩余大牌后以其他未满级牌型补足'
+        : fiveOfAKindGated
+          ? '仅含三条及以上大牌，排除散牌、对子、两对（五条需第 10 夜或牌库含 5 张同点解锁）'
+          : '仅含三条及以上大牌，排除散牌、对子、两对',
     );
   } else if (excludeHighCardUnlessBuild) {
     if (!hasHighCardAffinity) {
       tooltipParts.push(
-        fiveOfAKindGated
-          ? '非散牌构筑时自动排除散牌（五条需第 10 夜或牌库含 5 张同点解锁）'
-          : '非散牌构筑时自动排除散牌',
+        usedPreferredFallback
+          ? '未满级非散牌不足，优先出完后以未满级散牌补足'
+          : fiveOfAKindGated
+            ? '非散牌构筑时自动排除散牌（五条需第 10 夜或牌库含 5 张同点解锁）'
+            : '非散牌构筑时自动排除散牌',
       );
     } else {
       tooltipParts.push(
@@ -10189,16 +10273,19 @@ export function previewManualPackShelfHover(
     }
   } else if (fiveOfAKindGated) {
     tooltipParts.push('第 10 夜或牌库集齐 5 张同点后解锁五条入池');
-  } else {
+  } else if (maxedCount === 0) {
     tooltipParts.push('全 10 种牌型皆可入池');
+  }
+  if (maxedCount > 0) {
+    tooltipParts.push(`已自动排除 ${maxedCount} 种满级（Lv.${MAX_MANUAL_LEVEL}）牌型并转推未满级副牌型`);
   }
 
   return {
     packName,
-    offerCount,
-    pickCount,
+    offerCount: effectiveOfferCount,
+    pickCount: effectivePickCount,
     levelsPerPick,
-    guaranteedAffinityCount,
+    guaranteedAffinityCount: effectiveGuaranteedCap,
     eligibleHandTypes,
     priorityHandTypes,
     excludedHandTypes,

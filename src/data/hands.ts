@@ -1,6 +1,9 @@
 import type { HandType } from '../sim/contracts';
 import type { HandBaseStats } from '../sim/cards/types';
 
+/** 单牌型自身研习等级硬上限（5 杂「墨海通玄」临时 +1 级可正常在其上叠至 Lv.15+1） */
+export const MAX_MANUAL_LEVEL = 15;
+
 export interface HandCatalogEntry extends HandBaseStats {
   /** 牌型终乘威能系数（散牌 1张 0.30 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.20） */
   readonly handPowerMult: number;

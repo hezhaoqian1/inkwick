@@ -26,7 +26,7 @@ import {
   type WeaponTier,
   type WickState,
 } from '../contracts';
-import { HAND_BASE_STATS, HAND_MANUAL_LIST } from '../../data/hands';
+import { HAND_BASE_STATS, HAND_MANUAL_LIST, MAX_MANUAL_LEVEL } from '../../data/hands';
 import { WAX_SEAL_ORDER, WAX_SEALS } from '../../data/seals';
 import { SECTS } from '../../data/sects';
 import {
@@ -1315,10 +1315,34 @@ function generateCardPackSlot(
   };
 }
 
+function sanitizeManualOwnLevel(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+}
+
+function isManualHandMaxed(
+  manualLevels: Readonly<Partial<Record<HandType, number>>>,
+  handType: HandType,
+): boolean {
+  return sanitizeManualOwnLevel(manualLevels[handType]) >= MAX_MANUAL_LEVEL;
+}
+
+function areAllManualsMaxed(
+  manualLevels: Readonly<Partial<Record<HandType, number>>>,
+): boolean {
+  return HAND_MANUAL_LIST.every((entry) => isManualHandMaxed(manualLevels, entry.handType));
+}
+
 function collectEligibleManualHandTypes(
   night: number,
   player: ShopPlayerSnapshot,
 ): HandType[] {
+  const unmaxedAll = HAND_MANUAL_LIST.filter(
+    (entry) => !isManualHandMaxed(player.manualLevels, entry.handType),
+  ).map((entry) => entry.handType);
+  if (unmaxedAll.length === 0) {
+    return [];
+  }
+
   const rankCounts = new Map<number, number>();
   let hasFiveSameRank = false;
   for (let i = 0; i < player.deck.length; i++) {
@@ -1330,11 +1354,12 @@ function collectEligibleManualHandTypes(
     }
   }
 
-  const eligible = HAND_MANUAL_LIST.filter(
-    (entry) => entry.handType !== 'five_of_a_kind' || night >= 10 || hasFiveSameRank,
-  ).map((entry) => entry.handType);
+  const eligible = unmaxedAll.filter(
+    (handType) => handType !== 'five_of_a_kind' || night >= 10 || hasFiveSameRank,
+  );
 
-  return eligible.length > 0 ? eligible : HAND_MANUAL_LIST.map((entry) => entry.handType);
+  // 若前 9 种牌型均已满 Lv.15 且仅剩五条未满级，回退至未满级全集（绝不塞回满级牌型）
+  return eligible.length > 0 ? eligible : unmaxedAll;
 }
 
 /**
@@ -1508,6 +1533,28 @@ interface RollManualPackOptions {
   readonly excludeHighCardUnlessBuild?: boolean;
 }
 
+function partitionManualEligiblePool(
+  eligible: readonly HandType[],
+  player: ShopPlayerSnapshot,
+  wickLookup: Readonly<Record<string, WickDefinition>>,
+  options?: Pick<RollManualPackOptions, 'highHandOnly' | 'excludeHighCardUnlessBuild'>,
+): { readonly preferred: readonly HandType[]; readonly fallback: readonly HandType[] } {
+  const unmaxed = eligible.filter((ht) => !isManualHandMaxed(player.manualLevels, ht));
+  if (options?.highHandOnly) {
+    return {
+      preferred: unmaxed.filter((ht) => HIGH_HAND_MANUAL_SET.has(ht)),
+      fallback: unmaxed.filter((ht) => !HIGH_HAND_MANUAL_SET.has(ht)),
+    };
+  }
+  if (options?.excludeHighCardUnlessBuild && !hasHighCardBuildAffinity(player, wickLookup)) {
+    return {
+      preferred: unmaxed.filter((ht) => ht !== 'high_card'),
+      fallback: unmaxed.filter((ht) => ht === 'high_card'),
+    };
+  }
+  return { preferred: unmaxed, fallback: [] };
+}
+
 function filterManualEligiblePool(
   eligible: readonly HandType[],
   offerCount: number,
@@ -1515,20 +1562,22 @@ function filterManualEligiblePool(
   wickLookup: Readonly<Record<string, WickDefinition>>,
   options?: Pick<RollManualPackOptions, 'highHandOnly' | 'excludeHighCardUnlessBuild'>,
 ): readonly HandType[] {
-  if (options?.highHandOnly) {
-    const highHands = eligible.filter((ht) => HIGH_HAND_MANUAL_SET.has(ht));
-    return highHands.length >= offerCount ? highHands : eligible;
+  const { preferred, fallback } = partitionManualEligiblePool(
+    eligible,
+    player,
+    wickLookup,
+    options,
+  );
+  if (preferred.length >= offerCount) {
+    return preferred;
   }
-  if (options?.excludeHighCardUnlessBuild && !hasHighCardBuildAffinity(player, wickLookup)) {
-    const withoutHighCard = eligible.filter((ht) => ht !== 'high_card');
-    return withoutHighCard.length >= offerCount ? withoutHighCard : eligible;
-  }
-  return eligible;
+  return fallback.length > 0 ? [...preferred, ...fallback] : preferred;
 }
 
 /**
- * 为秘籍卷轴生成不重复的诀谱候选：
- * 按卷轴配置提供 1–2 本构筑亲和诀谱（灯芯牌型倾向 / 门派招牌牌型 / 当前最高等级诀谱），其余从筛选后的合法池随机补齐。
+ * 为秘籍卷轴生成不重复的未满级诀谱候选（自动排除自身 `>= MAX_MANUAL_LEVEL` 的满级牌型）：
+ * 按卷轴配置优先从 `highHandOnly` / 非散牌子集抽取（含 1–2 本构筑亲和诀谱）；
+ * 若优先子集不足 `offerCount`，先用完所有未满级优先牌型，再用其余未满级牌型补足，绝不塞回满级牌型。
  */
 function rollManualPackChoices(
   night: number,
@@ -1543,25 +1592,43 @@ function rollManualPackChoices(
     Math.min(offerCount, Math.floor(options?.guaranteedAffinityCount ?? 1)),
   );
   const eligible = collectEligibleManualHandTypes(night, player);
-  const pool = filterManualEligiblePool(eligible, offerCount, player, wickLookup, options);
-  const affinityWeights = collectManualAffinityWeights(pool, player, wickLookup);
+  if (eligible.length === 0) {
+    return [];
+  }
+  const { preferred, fallback } = partitionManualEligiblePool(
+    eligible,
+    player,
+    wickLookup,
+    options,
+  );
+  const primaryPool = preferred.length > 0 ? preferred : fallback;
+  const secondaryPool = preferred.length > 0 && preferred.length < offerCount ? fallback : [];
 
   const chosen: HandType[] = [];
-  for (let i = 0; i < guaranteedAffinityCount; i++) {
-    const weightedEntries = pool
-      .filter((ht) => !chosen.includes(ht) && (affinityWeights.get(ht) ?? 0) > 0)
-      .map((ht) => ({ value: ht, weight: affinityWeights.get(ht)! }));
-    if (weightedEntries.length === 0) {
-      break;
-    }
-    chosen.push(weightedPick(weightedEntries, rng));
-  }
+  let remainingAffinity = guaranteedAffinityCount;
 
-  while (chosen.length < offerCount && chosen.length < pool.length) {
-    const remaining = pool.filter((ht) => !chosen.includes(ht));
-    if (remaining.length === 0) break;
-    chosen.push(rng.pick(remaining));
-  }
+  const fillFromTier = (tierPool: readonly HandType[]): void => {
+    if (tierPool.length === 0 || chosen.length >= offerCount) return;
+    const affinityWeights = collectManualAffinityWeights(tierPool, player, wickLookup);
+    while (remainingAffinity > 0 && chosen.length < offerCount) {
+      const weightedEntries = tierPool
+        .filter((ht) => !chosen.includes(ht) && (affinityWeights.get(ht) ?? 0) > 0)
+        .map((ht) => ({ value: ht, weight: affinityWeights.get(ht)! }));
+      if (weightedEntries.length === 0) {
+        break;
+      }
+      chosen.push(weightedPick(weightedEntries, rng));
+      remainingAffinity -= 1;
+    }
+    while (chosen.length < offerCount) {
+      const remaining = tierPool.filter((ht) => !chosen.includes(ht));
+      if (remaining.length === 0) break;
+      chosen.push(rng.pick(remaining));
+    }
+  };
+
+  fillFromTier(primaryPool);
+  fillFromTier(secondaryPool);
 
   return chosen;
 }
@@ -3042,6 +3109,14 @@ export function buyShelfItem(
     }
 
     case 'manual': {
+      if (areAllManualsMaxed(player.manualLevels)) {
+        return failAction(
+          'INVALID_PACK_CHOICE',
+          `全部诀谱已满 Lv.${MAX_MANUAL_LEVEL}`,
+          syncedState,
+          player,
+        );
+      }
       const wickLookup = buildWickLookup(config);
       const manualPackPool = resolveManualPackPool(config);
       const packDef = item.packId
@@ -3056,6 +3131,14 @@ export function buyShelfItem(
         highHandOnly: packDef?.highHandOnly,
         excludeHighCardUnlessBuild: packDef?.excludeHighCardUnlessBuild,
       });
+      if (choices.length === 0) {
+        return failAction(
+          'INVALID_PACK_CHOICE',
+          `全部诀谱已满 Lv.${MAX_MANUAL_LEVEL}`,
+          syncedState,
+          player,
+        );
+      }
       const levelsPerPick = Math.max(
         1,
         Math.floor(item.levelsPerPick ?? packDef?.levelsPerPick ?? 1),
@@ -3211,8 +3294,17 @@ export function pickManualFromPack(
   }
 
   const chosenHandType = pending.choices[choiceIndex]!;
+  const currentLevel = sanitizeManualOwnLevel(player.manualLevels[chosenHandType]);
+  if (currentLevel >= MAX_MANUAL_LEVEL) {
+    return failAction(
+      'INVALID_PACK_CHOICE',
+      `「${HAND_BASE_STATS[chosenHandType].name}」已达研习上限 Lv.${MAX_MANUAL_LEVEL}`,
+      state,
+      player,
+    );
+  }
   const levelsPerPick = Math.max(1, Math.floor(pending.levelsPerPick ?? 1));
-  const newLevel = (player.manualLevels[chosenHandType] ?? 1) + levelsPerPick;
+  const newLevel = Math.min(MAX_MANUAL_LEVEL, currentLevel + levelsPerPick);
   const nextManualLevels: ManualLevelMap = {
     ...player.manualLevels,
     [chosenHandType]: newLevel,
