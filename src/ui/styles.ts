@@ -2680,6 +2680,56 @@ const INKWICK_UI_CSS = `
 .iw-sb-field.is-muted {
   opacity: 0.48;
 }
+.iw-sb-field-thunder {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.iw-sb-field-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.iw-sb-ctx-auto {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(46, 138, 132, 0.24);
+  border: 1px solid rgba(143, 212, 203, 0.5);
+  color: #8FD4CB;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.iw-sb-ctx-auto.is-overridden {
+  background: rgba(201, 164, 92, 0.14);
+  border-color: rgba(201, 164, 92, 0.36);
+  color: #BDB19B;
+}
+.iw-sb-field-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.iw-sb-ctx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: #C9BFA9;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.iw-sb-ctx-toggle input[type="checkbox"] {
+  margin: 0;
+  accent-color: #C9A45C;
+  cursor: pointer;
+}
+.iw-sb-input.is-auto {
+  opacity: 0.65;
+}
 .iw-sb-catalog-filters {
   display: flex;
   flex-direction: column;
@@ -3001,7 +3051,7 @@ const INKWICK_UI_CSS = `
 .iw-sb-matrix-top {
   width: 100%;
   display: grid;
-  grid-template-columns: 110px minmax(34px, 1fr) 118px;
+  grid-template-columns: 110px minmax(34px, 1fr) 122px;
   align-items: center;
   gap: 4px;
 }

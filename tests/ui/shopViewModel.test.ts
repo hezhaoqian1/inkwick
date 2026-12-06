@@ -18,6 +18,8 @@ import { scoreHand } from '../../src/sim/cards/scoring';
 import { SeededRng } from '../../src/sim/core/rng';
 import type { Card, PlayerStats, WeaponTier, WickState } from '../../src/sim/contracts';
 import {
+  analyzeHeavyRankCandidates,
+  analyzeStraightScrollWindows,
   buyShelfItem,
   createInitialShopPlayer,
   getCurrentRerollPrice,
@@ -51,6 +53,7 @@ import {
   computeShopShelfDeckSpotlight,
   computeWeaponSellRefund,
   computeWickSellRefund,
+  estimateWickOrderGain,
   formatElementCountSummary,
   formatPlayerStatsView,
   formatShopDeckFilterStatus,
@@ -7421,57 +7424,65 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     );
     expect(disjointNonFusionElements).toBeNull();
 
-    // 5. 红队 P1-1 回归：同为 +/×倍（Tier 1）灯芯之间的精确仿射顺位优化与真实 scoreHand 增伤验算
-    // 5a. [并蒂·雷火炉, 天鼓芯] -> 检出倒挂并将天鼓芯移至左侧；反转后归零，且真打雷对子/雷火两对分数严格提升
-    const furnaceDrumBad: readonly WickState[] = [
+    // 5. 红队 P1-1 & 帕累托严格占优回归：同为 +/×倍（Tier 1）灯芯仅在「至少一分支严格增伤且无任何同发分支倒退」时判逆序
+    // 5a. [并蒂·雷火炉, 天鼓芯] -> 非融合雷顺分支（rL1 +2 ×1.2 vs rR0 ×1.12 重放）调序反而降伤，属互斥权衡，帕累托严格规则下返回 null
+    const furnaceDrumTradeoff: readonly WickState[] = [
       { id: 'wick_dual_ember_thunder', sect: 'ember', secondarySect: 'thunder', stacks: 0 },
       { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
     ];
-    const furnaceDrumOpt = analyzeWickOrderOptimization(furnaceDrumBad);
-    expect(furnaceDrumOpt).not.toBeNull();
-    expect(furnaceDrumOpt!.tipText).toContain('天鼓芯');
-    expect(furnaceDrumOpt!.tipText).toContain('并蒂·雷火炉');
-    expect(furnaceDrumOpt!.tipText).toContain('先加更优');
-    expect(analyzeWickOrderOptimization([furnaceDrumBad[1]!, furnaceDrumBad[0]!])).toBeNull();
+    expect(analyzeWickOrderOptimization(furnaceDrumTradeoff)).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([furnaceDrumTradeoff[1]!, furnaceDrumTradeoff[0]!]),
+    ).toBeNull();
 
-    const thunderPairCards: readonly Card[] = [
-      { id: 't1_t6a', element: 'thunder', rank: 6, seal: 'none' },
-      { id: 't1_t6b', element: 'thunder', rank: 6, seal: 'none' },
-    ];
-    const evalThunderPair = evaluateHand(thunderPairCards);
-    const badFurnaceDrumScore = scoreHand(evalThunderPair, {
-      wicks: furnaceDrumBad,
-      wickCatalog: WICKS_BY_ID,
-      sectCatalog: SECTS,
-      handStatsTable: HAND_BASE_STATS,
-      heldCards: [],
-      rng: new SeededRng('t1-furnace-drum-bad'),
-    }).finalScore;
-    const goodFurnaceDrumScore = scoreHand(evalThunderPair, {
-      wicks: [furnaceDrumBad[1]!, furnaceDrumBad[0]!],
-      wickCatalog: WICKS_BY_ID,
-      sectCatalog: SECTS,
-      handStatsTable: HAND_BASE_STATS,
-      heldCards: [],
-      rng: new SeededRng('t1-furnace-drum-good'),
-    }).finalScore;
-    expect(goodFurnaceDrumScore).toBeGreaterThan(badFurnaceDrumScore);
-
-    // 5b. [泼墨全收, 天鼓芯] -> 严格支配（k=36 > k=13）
+    // 5b. [泼墨全收, 天鼓芯] -> 严格帕累托占优（high_card 与顺子分支互斥，唯一同发分支 delta=+7.36 且零倒退），真实 scoreHand 严格提升
     const inkDrumBad: readonly WickState[] = [
       { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
       { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
     ];
-    expect(analyzeWickOrderOptimization(inkDrumBad)).not.toBeNull();
+    const inkDrumOpt = analyzeWickOrderOptimization(inkDrumBad);
+    expect(inkDrumOpt).not.toBeNull();
+    expect(inkDrumOpt!.tipText).toContain('天鼓芯');
+    expect(inkDrumOpt!.tipText).toContain('泼墨全收');
+    expect(inkDrumOpt!.tipText).toContain('先加更优');
     expect(analyzeWickOrderOptimization([inkDrumBad[1]!, inkDrumBad[0]!])).toBeNull();
 
-    // 5c. [剪灯煞, 天鼓芯] -> Boss ×2 / 奇数夜 ×1.4 净增益压倒偶数夜 +2，检出倒挂且反转归零
-    const shearsDrumBad: readonly WickState[] = [
+    const thunderHighCards: readonly Card[] = [
+      { id: 't1_hc_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 't1_hc_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 't1_hc_s9', element: 'shadow', rank: 9, seal: 'none' },
+    ];
+    const evalInkDrum = evaluateHand(
+      thunderHighCards,
+      collectHandEvalOptions(inkDrumBad, WICKS_BY_ID),
+    );
+    const badInkDrumScore = scoreHand(evalInkDrum, {
+      wicks: inkDrumBad,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('t1-ink-drum-bad'),
+    }).finalScore;
+    const goodInkDrumScore = scoreHand(evalInkDrum, {
+      wicks: [inkDrumBad[1]!, inkDrumBad[0]!],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('t1-ink-drum-good'),
+    }).finalScore;
+    expect(goodInkDrumScore).toBeGreaterThan(badInkDrumScore);
+
+    // 5c. [剪灯煞, 天鼓芯] -> 常规偶数夜剪灯煞为纯 +2 倍，调序会在全部偶数夜倒退，帕累托严格规则下返回 null
+    const shearsDrumTradeoff: readonly WickState[] = [
       { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
       { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
     ];
-    expect(analyzeWickOrderOptimization(shearsDrumBad)).not.toBeNull();
-    expect(analyzeWickOrderOptimization([shearsDrumBad[1]!, shearsDrumBad[0]!])).toBeNull();
+    expect(analyzeWickOrderOptimization(shearsDrumTradeoff)).toBeNull();
+    expect(
+      analyzeWickOrderOptimization([shearsDrumTradeoff[1]!, shearsDrumTradeoff[0]!]),
+    ).toBeNull();
 
     // 5d. [百家灯(5门), 并蒂·霜电铃] -> 5 门百家灯 k=14 < 霜电铃 k=21，检出倒挂且反转归零
     const schoolsFrostThunderBad: readonly WickState[] = [
@@ -9157,7 +9168,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(glazeWarn!.matchedCount).toBe(0);
     expect(glazeWarn!.statusText).toBe('⚠ 青瓷脆：0/40张琉璃（需封蜡）');
 
-    // 4. 显式牌面条件优先于单元素兜底：影门「暗针」定向增益 1–3 点（12/40张，0 张进 warn）；杂家「逆纸」正向奇数牌（20 张）；纯通用杂家（守财灯）返回 null
+    // 4. 显式牌面条件优先于单元素兜底：影门「暗针」含独立三条系+35筹规则（0 张 1–3 点时仍为 synergy 且提示余效仍发）；杂家「逆纸」仅奇数正向规则（0 张奇数进 warn）；纯通用杂家（守财灯）返回 null
     const ghostNeedleSpot = computeShopShelfDeckSpotlight(
       makeWickSlot(2, 'wick_ghost_needle'),
       playerNoCinnabar,
@@ -9174,15 +9185,18 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       ...playerNoCinnabar,
       deck: noCinnabarDeck.filter((c) => c.rank > 3),
     };
-    const ghostNeedleWarn = computeShopShelfDeckSpotlight(
+    const ghostNeedleNoLowRank = computeShopShelfDeckSpotlight(
       makeWickSlot(2, 'wick_ghost_needle'),
       noLowRankPlayer,
       WICKS_BY_ID,
     );
-    expect(ghostNeedleWarn).not.toBeNull();
-    expect(ghostNeedleWarn!.tone).toBe('warn');
-    expect(ghostNeedleWarn!.matchedCount).toBe(0);
-    expect(ghostNeedleWarn!.statusText).toBe(`⚠ 暗针：0/${noLowRankPlayer.deck.length}张1–3点`);
+    expect(ghostNeedleNoLowRank).not.toBeNull();
+    expect(ghostNeedleNoLowRank!.tone).toBe('synergy');
+    expect(ghostNeedleNoLowRank!.matchedCount).toBe(0);
+    expect(ghostNeedleNoLowRank!.statusText).toBe(
+      `货架·暗针：0/${noLowRankPlayer.deck.length}张1–3点(余效仍发)`,
+    );
+    expect(ghostNeedleNoLowRank!.tooltipText).not.toContain('暂时无法触发');
 
     const reversePaperSpot = computeShopShelfDeckSpotlight(
       makeWickSlot(2, 'wick_reverse_paper'),
@@ -9248,8 +9262,9 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       WICKS_BY_ID,
     );
     expect(straightPackSpot).not.toBeNull();
-    expect(straightPackSpot!.matchedCount).toBe(1);
-    expect(straightPackSpot!.statusText).toBe(`货架·连号行云包：稀缺点1/${scarceDeck.length}张`);
+    // 4 点偏薄时 shopEngine 最高权重连段为 2–4 / 3–5 / 4–6（覆盖 2–6 点，共 4+4+1+4+4 = 17 张）
+    expect(straightPackSpot!.matchedCount).toBe(17);
+    expect(straightPackSpot!.statusText).toBe('货架·连号行云包：高权2–6点(17张)');
 
     const stackedDeck: Card[] = [
       ...noCinnabarDeck,
@@ -9265,6 +9280,13 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(heavyPackSpot!.matchedCount).toBe(6);
     expect(heavyPackSpot!.statusText).toBe(`货架·重影叠点包：主点8共6/${stackedDeck.length}张`);
 
+    // 均衡 40 张起始牌库下连号包与重影包权重完全均匀，绝不伪造 8–10 点偏置，返回 null
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_straight_scroll'), playerNoCinnabar, WICKS_BY_ID),
+    ).toBeNull();
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_heavy_rank'), playerNoCinnabar, WICKS_BY_ID),
+    ).toBeNull();
     expect(
       computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_standard'), playerNoCinnabar, WICKS_BY_ID),
     ).toBeNull();
@@ -10429,5 +10451,276 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     } finally {
       ui.destroy();
     }
+  });
+
+  it('红队严审回归 [#2 & #3]：互斥混阶灯芯帕累托防倒退、暗针非强前置余效仍发、连号/重影包 100% 单源对齐 shopEngine', () => {
+    const basePlayer = createInitialShopPlayer('thunder_disciple', 200);
+    const makeWickSlot = (slotIndex: number, wickId: string) => {
+      const def = WICKS_BY_ID[wickId]!;
+      return {
+        slotIndex,
+        category: 'wick' as const,
+        id: `rt_${wickId}`,
+        wickId: def.id,
+        name: def.name,
+        sect: def.sect,
+        ...(def.secondarySect !== undefined ? { secondarySect: def.secondarySect } : {}),
+        rarity: def.rarity,
+        isTwin: def.secondarySect !== undefined,
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold: false,
+        shortEffect: def.shortEffect,
+      };
+    };
+    const makePackSlot = (slotIndex: number, packId: string) => {
+      const def = CARD_PACK_CATALOG.find((p) => p.id === packId)!;
+      return {
+        slotIndex,
+        category: 'card_pack' as const,
+        id: `rt_${packId}`,
+        packId: def.id,
+        packKind: def.kind,
+        name: def.name,
+        rarity: def.rarity,
+        offerCount: def.offerCount,
+        pickCount: def.pickCount,
+        guaranteedSeal: def.guaranteedSeal,
+        synergyTag: def.synergyTag,
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold: false,
+        shortEffect: def.shortEffect,
+      };
+    };
+
+    // 1. Red-Team #2：雷影顺子满槽 [雷鸣, 惊蛰铃, 踏电, 并蒂·暗雷芯, 天鼓芯] 严禁推荐将天鼓芯换到暗雷芯左侧（会直接压低雷影顺子伤害）
+    const thunderShadowStraightWicks: readonly WickState[] = [
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+    ];
+    expect(analyzeWickOrderOptimization(thunderShadowStraightWicks, WICKS_BY_ID)).toBeNull();
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+          { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+        ],
+        WICKS_BY_ID,
+      ),
+    ).toBeNull();
+
+    // 真实 scoreHand 验算：暗雷顺子下，强行把天鼓芯移到暗雷芯左侧会严格降分
+    const darkThunderStraight: readonly Card[] = [
+      { id: 'dts_3', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'dts_4', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'dts_5', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'dts_6', element: 'shadow', rank: 6, seal: 'none' },
+      { id: 'dts_7', element: 'shadow', rank: 7, seal: 'none' },
+    ];
+    const evalDts = evaluateHand(
+      darkThunderStraight,
+      collectHandEvalOptions(thunderShadowStraightWicks, WICKS_BY_ID),
+    );
+    const keepOrderScore = scoreHand(evalDts, {
+      wicks: thunderShadowStraightWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('rt2-keep'),
+    }).finalScore;
+    const swappedWicks: readonly WickState[] = [
+      thunderShadowStraightWicks[0]!,
+      thunderShadowStraightWicks[1]!,
+      thunderShadowStraightWicks[2]!,
+      thunderShadowStraightWicks[4]!,
+      thunderShadowStraightWicks[3]!,
+    ];
+    const swappedOrderScore = scoreHand(evalDts, {
+      wicks: swappedWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      heldCards: [],
+      rng: new SeededRng('rt2-swap'),
+    }).finalScore;
+    expect(swappedOrderScore).toBeLessThan(keepOrderScore);
+
+    // estimateWickOrderGain 诚实守卫：若传入负增益调序，before/after 数值保持诚实且绝不输出正徽标或夸赞文案
+    const regressivePlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      ],
+      deck: basePlayer.deck.map((c) => ({ ...c, element: 'frost' as const, seal: 'none' as const })),
+    };
+    const regressiveShop = openNightShop(5, regressivePlayer, [], new SeededRng('rt2-est'));
+    const regressiveEst = estimateWickOrderGain(
+      regressiveShop,
+      regressivePlayer,
+      {
+        phase: 'on_score',
+        phaseLabel: '总分结算',
+        leftSlotIndex: 0,
+        leftWickName: '冰裂',
+        rightSlotIndex: 1,
+        rightWickName: '断桥雪',
+        tipText: '逆向测试',
+        moves: [{ fromIndex: 1, toIndex: 0 }],
+      },
+      WICKS_BY_ID,
+    )!;
+    expect(regressiveEst).not.toBeNull();
+    expect(regressiveEst.afterAvgDamage).toBeLessThan(regressiveEst.beforeAvgDamage);
+    expect(regressiveEst.damageDelta).toBe(0);
+    expect(regressiveEst.gainPct).toBe(0);
+    expect(regressiveEst.summaryBadge).toBeNull();
+    expect(regressiveEst.toastSuffix).toBe('');
+    expect(regressiveEst.tooltipText).not.toContain('+');
+
+    // 2. Red-Team #3A：暗针（含独立三条系+35筹规则）在 0 张 1–3 点牌时保持 synergy 且绝不误报「暂时无法触发」，货架与已装双侧一致；逆纸（唯一正向奇数规则）在 0 张奇数牌时仍准确 warn
+    const noLowRankPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: basePlayer.deck.filter((c) => c.rank > 3),
+    };
+    const needleShelf = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_ghost_needle'),
+      noLowRankPlayer,
+      WICKS_BY_ID,
+    )!;
+    expect(needleShelf).not.toBeNull();
+    expect(needleShelf.tone).toBe('synergy');
+    expect(needleShelf.matchedCount).toBe(0);
+    expect(needleShelf.statusText).toBe(`货架·暗针：0/${noLowRankPlayer.deck.length}张1–3点(余效仍发)`);
+    expect(needleShelf.statusText.length).toBeLessThanOrEqual(21);
+    expect(needleShelf.tooltipText).not.toContain('暂时无法触发');
+    expect(needleShelf.tooltipText).toContain('其余条件');
+
+    const needleEquipped = computeEquippedWickDeckSpotlight(
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      noLowRankPlayer,
+      WICKS_BY_ID,
+    )!;
+    expect(needleEquipped).not.toBeNull();
+    expect(needleEquipped.tone).toBe('synergy');
+    expect(needleEquipped.statusText).toBe(`已装·暗针：0/${noLowRankPlayer.deck.length}张1–3点(余效仍发)`);
+    expect(needleEquipped.statusText.length).toBeLessThanOrEqual(22);
+    expect(needleEquipped.tooltipText.startsWith('已装「暗针」')).toBe(true);
+    expect(needleEquipped.tooltipText).not.toContain('购入');
+    expect(needleEquipped.tooltipText).not.toContain('暂时无法触发');
+
+    const evenOnlyPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: basePlayer.deck.filter((c) => c.rank % 2 === 0),
+    };
+    const reverseShelfWarn = computeShopShelfDeckSpotlight(
+      makeWickSlot(2, 'wick_reverse_paper'),
+      evenOnlyPlayer,
+      WICKS_BY_ID,
+    )!;
+    expect(reverseShelfWarn).not.toBeNull();
+    expect(reverseShelfWarn.tone).toBe('warn');
+    expect(reverseShelfWarn.matchedCount).toBe(0);
+    expect(reverseShelfWarn.statusText).toBe(`⚠ 逆纸：0/${evenOnlyPlayer.deck.length}张奇数牌`);
+
+    const reverseEquippedWarn = computeEquippedWickDeckSpotlight(
+      { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      evenOnlyPlayer,
+      WICKS_BY_ID,
+    )!;
+    expect(reverseEquippedWarn).not.toBeNull();
+    expect(reverseEquippedWarn.tone).toBe('warn');
+    expect(reverseEquippedWarn.tooltipText).not.toContain('购入');
+
+    // 3. Red-Team #3B (heavy_rank)：均衡 40 张牌库返回 null；9 点有 2 元素满 6 份封顶（uncappedElCount=2<3）而 7 点分散 6 张（uncappedElCount=4>=3）时，跳过封顶 9 点、精准聚光 7 点
+    expect(analyzeHeavyRankCandidates(basePlayer.deck, 3).isUniform).toBe(true);
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_heavy_rank'), basePlayer, WICKS_BY_ID),
+    ).toBeNull();
+
+    const cappedRank9Deck: Card[] = [
+      ...basePlayer.deck.filter((c) => c.rank !== 9 && c.rank !== 7),
+      // 9 点：烬 6 张 + 霜 6 张（均已满 6 份上限）+ 雷 1 张 + 影 1 张 => 共 14 张但仅 2 元素未封顶 (< 3)
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `cap9_e_${i}`,
+        element: 'ember' as const,
+        rank: 9,
+        seal: 'none' as const,
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `cap9_f_${i}`,
+        element: 'frost' as const,
+        rank: 9,
+        seal: 'none' as const,
+      })),
+      { id: 'cap9_t_0', element: 'thunder', rank: 9, seal: 'none' },
+      { id: 'cap9_s_0', element: 'shadow', rank: 9, seal: 'none' },
+      // 7 点：烬 2 + 霜 2 + 雷 1 + 影 1 => 共 6 张且 4 元素均未封顶 (>= 3)
+      { id: 'sp7_e_0', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'sp7_e_1', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'sp7_f_0', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'sp7_f_1', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'sp7_t_0', element: 'thunder', rank: 7, seal: 'none' },
+      { id: 'sp7_s_0', element: 'shadow', rank: 7, seal: 'none' },
+    ];
+    const heavyAnalysis = analyzeHeavyRankCandidates(cappedRank9Deck, 3);
+    expect(heavyAnalysis.isUniform).toBe(false);
+    expect(heavyAnalysis.candidateRanks).toEqual([7]);
+    const heavyCappedSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_heavy_rank'),
+      { ...basePlayer, deck: cappedRank9Deck },
+      WICKS_BY_ID,
+    )!;
+    expect(heavyCappedSpot).not.toBeNull();
+    expect(heavyCappedSpot.matchedCount).toBe(6);
+    expect(heavyCappedSpot.matchedCardIds.every((id) => id.startsWith('sp7_'))).toBe(true);
+    expect(heavyCappedSpot.statusText).toBe(`货架·重影叠点包：主点7共6/${cappedRank9Deck.length}张`);
+    expect(heavyCappedSpot.tooltipText).toContain('已自动排除满6份封顶点数');
+
+    // 4. Red-Team #3B (straight_scroll)：均衡 40 张牌库返回 null；1–8 短卷（缺 9/10 点）精准聚光 shopEngine 最高权重 8–10 点连段
+    expect(analyzeStraightScrollWindows(basePlayer.deck, 3).isUniform).toBe(true);
+    expect(
+      computeShopShelfDeckSpotlight(makePackSlot(6, 'pack_straight_scroll'), basePlayer, WICKS_BY_ID),
+    ).toBeNull();
+
+    const short1To8Deck: Card[] = basePlayer.deck.filter((c) => c.rank <= 8);
+    const straightAnalysis = analyzeStraightScrollWindows(short1To8Deck, 3);
+    expect(straightAnalysis.isUniform).toBe(false);
+    expect(straightAnalysis.topWindows).toHaveLength(1);
+    expect(straightAnalysis.topWindows[0]!.start).toBe(8);
+    expect(straightAnalysis.topWindows[0]!.missingCount).toBe(2);
+
+    const shortStraightSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_straight_scroll'),
+      { ...basePlayer, deck: short1To8Deck },
+      WICKS_BY_ID,
+    )!;
+    expect(shortStraightSpot).not.toBeNull();
+    expect(shortStraightSpot.matchedCount).toBe(4);
+    expect(shortStraightSpot.statusText).toBe('货架·连号行云包：高权8–10点(4张)');
+    expect(shortStraightSpot.statusText.length).toBeLessThanOrEqual(21);
+    expect(shortStraightSpot.tooltipText).toContain('8–10点');
+    const shortDeckById = new Map(short1To8Deck.map((c) => [c.id, c]));
+    expect(shortStraightSpot.matchedCardIds.every((id) => shortDeckById.get(id)?.rank === 8)).toBe(true);
+
+    // 1–7 牌库（8/9/10 点全缺，matchedCount === 0）同样准确提示最高权缺口 8–10 点且长度 <= 21
+    const short1To7Deck: Card[] = basePlayer.deck.filter((c) => c.rank <= 7);
+    const gapStraightSpot = computeShopShelfDeckSpotlight(
+      makePackSlot(6, 'pack_straight_scroll'),
+      { ...basePlayer, deck: short1To7Deck },
+      WICKS_BY_ID,
+    )!;
+    expect(gapStraightSpot).not.toBeNull();
+    expect(gapStraightSpot.matchedCount).toBe(0);
+    expect(gapStraightSpot.statusText.length).toBeLessThanOrEqual(21);
+    expect(gapStraightSpot.tooltipText).toContain('8–10点');
+    expect(gapStraightSpot.tooltipText).toContain('优先补齐该缺口');
   });
 });

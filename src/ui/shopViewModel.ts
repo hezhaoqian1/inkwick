@@ -60,6 +60,8 @@ import {
 } from '../sim/contracts';
 import {
   SHOP_WEAPON_CATALOG,
+  analyzeHeavyRankCandidates,
+  analyzeStraightScrollWindows,
   computeNightInterest,
   getAddCardPrice,
   getApplySealPrice,
@@ -3355,7 +3357,8 @@ function isWickPairInvertedInPhase(
       }
     }
   }
-  return posGain > 1e-6 && posGain > negLoss * 1.5 + 1e-6;
+  // 帕累托严格占优：调序须在至少一条同发分支严格增伤，且对任何同发分支绝不倒退（杜绝互斥双分支灯芯给出负收益换位）
+  return posGain > 1e-6 && negLoss <= 1e-6;
 }
 
 function formatWickTierShort(tier: 0 | 1 | 2): string {
@@ -7306,15 +7309,18 @@ export function estimateWickOrderGain(
   if (bossDelta) {
     const beforeDmg = bossDelta.before.typicalSpellDamage;
     const afterDmg = bossDelta.after.typicalSpellDamage;
-    const damageDelta = Math.max(0, afterDmg - beforeDmg);
+    const isRegressive = afterDmg < beforeDmg;
+    const damageDelta = isRegressive ? 0 : afterDmg - beforeDmg;
     const gainPct =
-      beforeDmg > 0 && damageDelta > 0 ? Math.round((damageDelta / beforeDmg) * 100) : 0;
+      !isRegressive && beforeDmg > 0 && damageDelta > 0
+        ? Math.round((damageDelta / beforeDmg) * 100)
+        : 0;
     const tierUpLabel =
-      bossDelta.tierDelta > 0
+      !isRegressive && bossDelta.tierDelta > 0
         ? `${bossDelta.before.tierLabel}→${bossDelta.after.tierLabel}`
         : null;
     const isAtSingleCastCap =
-      beforeDmg >= Math.round(bossDelta.before.bossSingleCastCap * 0.98);
+      !isRegressive && beforeDmg >= Math.round(bossDelta.before.bossSingleCastCap * 0.98);
 
     if (gainPct >= 1) {
       const pairText = formatDamageTransitionPair(beforeDmg, afterDmg);
@@ -7405,7 +7411,7 @@ export function estimateWickOrderGain(
     return {
       beforeAvgDamage: beforeDmg,
       afterAvgDamage: afterDmg,
-      damageDelta,
+      damageDelta: isRegressive ? 0 : damageDelta,
       gainPct: 0,
       rawUncappedGainPct: 0,
       cappedByBossSingleHitLimit: isAtSingleCastCap,
@@ -7414,7 +7420,9 @@ export function estimateWickOrderGain(
       bossTierUpLabel: null,
       summaryBadge: null,
       toastSuffix: '',
-      tooltipText: '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
+      tooltipText: isRegressive
+        ? '当前牌组抽样未见单发正增益，请按主打牌型自行调整灯芯顺序（0 墨免费）'
+        : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
     };
   }
 
@@ -7435,9 +7443,12 @@ export function estimateWickOrderGain(
 
   const beforeDmg = beforeRes.typicalSpellDamage;
   const afterDmg = afterRes.typicalSpellDamage;
-  const damageDelta = Math.max(0, afterDmg - beforeDmg);
+  const isRegressive = afterDmg < beforeDmg;
+  const damageDelta = isRegressive ? 0 : afterDmg - beforeDmg;
   const gainPct =
-    beforeDmg > 0 && damageDelta > 0 ? Math.round((damageDelta / beforeDmg) * 100) : 0;
+    !isRegressive && beforeDmg > 0 && damageDelta > 0
+      ? Math.round((damageDelta / beforeDmg) * 100)
+      : 0;
 
   if (gainPct >= 1) {
     const pairText = formatDamageTransitionPair(beforeDmg, afterDmg);
@@ -7460,7 +7471,7 @@ export function estimateWickOrderGain(
   return {
     beforeAvgDamage: beforeDmg,
     afterAvgDamage: afterDmg,
-    damageDelta,
+    damageDelta: isRegressive ? 0 : damageDelta,
     gainPct: 0,
     rawUncappedGainPct: 0,
     cappedByBossSingleHitLimit: false,
@@ -7469,7 +7480,9 @@ export function estimateWickOrderGain(
     bossTierUpLabel: null,
     summaryBadge: null,
     toastSuffix: '',
-    tooltipText: '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
+    tooltipText: isRegressive
+      ? '当前牌组抽样未见单发正增益，请按主打牌型自行调整灯芯顺序（0 墨免费）'
+      : '按同结算阶段「+倍放左、×倍放右」自动调整灯芯顺序（0 墨免费）',
   };
 }
 
@@ -7620,6 +7633,22 @@ function formatCompactRankSetLabel(ranks: readonly number[]): string {
     return `${sorted[0]}–${sorted[sorted.length - 1]}点`;
   }
   return `${sorted.join('/')}点`;
+}
+
+function formatCompactRankSpanLabel(ranks: readonly number[]): string {
+  const sorted = [...new Set(ranks)].filter((r) => r >= 1 && r <= 10).sort((a, b) => a - b);
+  if (sorted.length === 0) return '特定点';
+  const spans: Array<[number, number]> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const r = sorted[i]!;
+    const last = spans[spans.length - 1];
+    if (!last || r > last[1] + 1) {
+      spans.push([r, r]);
+    } else {
+      last[1] = r;
+    }
+  }
+  return `${spans.map(([lo, hi]) => (lo === hi ? `${lo}` : `${lo}–${hi}`)).join('/')}点`;
 }
 
 function resolveDominantElementsForCardPack(
@@ -7780,13 +7809,17 @@ export function computeShopShelfDeckSpotlight(
     const paritySet = new Set<'odd' | 'even'>();
     const rankSet = new Set<number>();
     const cardElSet = new Set<ElementType>();
+    let rankRuleCount = 0;
+    let parityRuleCount = 0;
     for (let i = 0; i < positiveRules.length; i++) {
       const cond = positiveRules[i]!.condition;
       if (!cond) continue;
-      if (cond.cardParity) {
+      if (cond.cardParity !== undefined) {
+        parityRuleCount += 1;
         paritySet.add(cond.cardParity);
       }
       if (cond.cardRanks && cond.cardRanks.length > 0) {
+        rankRuleCount += 1;
         for (let r = 0; r < cond.cardRanks.length; r++) {
           rankSet.add(cond.cardRanks[r]!);
         }
@@ -7803,7 +7836,11 @@ export function computeShopShelfDeckSpotlight(
       const matchedCardIds = deck.filter((card) => rankSet.has(card.rank)).map((card) => card.id);
       const matchedCount = matchedCardIds.length;
       const rankLabel = formatCompactRankSetLabel(targetRanks);
-      const isWarn = matchedCount === 0;
+      const isStrictRankPrerequisite =
+        positiveRules.length > 0 &&
+        rankRuleCount === positiveRules.length &&
+        !hasIndependentRuleModifier;
+      const isWarn = matchedCount === 0 && isStrictRankPrerequisite;
       const sectPrefix = isElementSect(primarySect) ? `属${SECTS[primarySect].name}且` : '';
 
       return {
@@ -7815,10 +7852,14 @@ export function computeShopShelfDeckSpotlight(
         targetLabel: `${rankLabel}符牌`,
         statusText: isWarn
           ? `⚠ ${item.name}：0/${totalCards}张${rankLabel}`
-          : `货架·${item.name}：${matchedCount}/${totalCards}张${rankLabel}`,
+          : matchedCount === 0
+            ? `货架·${item.name}：0/${totalCards}张${rankLabel}(余效仍发)`
+            : `货架·${item.name}：${matchedCount}/${totalCards}张${rankLabel}`,
         tooltipText: isWarn
           ? `注意：「${item.name}」${sectPrefix}定向增益 ${rankLabel}成牌，当前牌库尚无 ${rankLabel}符牌（0/${totalCards} 张），购入后暂时无法触发`
-          : `货架「${item.name}」${sectPrefix}定向增益 ${rankLabel}成牌：当前牌库命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`,
+          : matchedCount === 0
+            ? `货架「${item.name}」${sectPrefix}含 ${rankLabel}成牌增益（当前牌库 0/${totalCards} 张），但仍可触发其余条件（如大牌型加成与门派共鸣）`
+            : `货架「${item.name}」${sectPrefix}定向增益 ${rankLabel}成牌：当前牌库命中 ${matchedCount}/${totalCards} 张，中栏已聚光对应符牌`,
         tone: isWarn ? 'warn' : 'synergy',
       };
     }
@@ -7831,7 +7872,12 @@ export function computeShopShelfDeckSpotlight(
       const matchedCount = matchedCardIds.length;
       const parityShort = parity === 'odd' ? '奇数' : '偶数';
       const parityRanksText = parity === 'odd' ? '1/3/5/7/9' : '2/4/6/8/10';
-      const isWarn = matchedCount === 0;
+      const isStrictParityPrerequisite =
+        positiveRules.length > 0 &&
+        parityRuleCount === positiveRules.length &&
+        !hasIndependentRuleModifier;
+      const isWarn = matchedCount === 0 && isStrictParityPrerequisite;
+      const sectPrefix = isElementSect(primarySect) ? `属${SECTS[primarySect].name}且` : '';
 
       return {
         itemName: item.name,
@@ -7842,10 +7888,14 @@ export function computeShopShelfDeckSpotlight(
         targetLabel: `${parityShort}点牌`,
         statusText: isWarn
           ? `⚠ ${item.name}：0/${totalCards}张${parityShort}牌`
-          : `货架·${item.name}：${matchedCount}/${totalCards}张${parityShort}牌`,
+          : matchedCount === 0
+            ? `货架·${item.name}：0/${totalCards}张${parityShort}(余效仍发)`
+            : `货架·${item.name}：${matchedCount}/${totalCards}张${parityShort}牌`,
         tooltipText: isWarn
           ? `注意：当前牌库尚无${parityShort}点（${parityRanksText}）符牌（0/${totalCards} 张），购入「${item.name}」后暂时难以受益`
-          : `货架「${item.name}」增益${parityShort}点（${parityRanksText}）成牌：当前牌库含 ${matchedCount}/${totalCards} 张${parityShort}牌，中栏已聚光对应符牌`,
+          : matchedCount === 0
+            ? `货架「${item.name}」${sectPrefix}含${parityShort}点（${parityRanksText}）成牌增益（当前牌库 0/${totalCards} 张），但仍可触发其余条件`
+            : `货架「${item.name}」增益${parityShort}点（${parityRanksText}）成牌：当前牌库含 ${matchedCount}/${totalCards} 张${parityShort}牌，中栏已聚光对应符牌`,
         tone: isWarn ? 'warn' : 'synergy',
       };
     }
@@ -7966,130 +8016,47 @@ export function computeShopShelfDeckSpotlight(
     };
   }
 
-  if (packKind === 'straight_scroll' || packKind === 'heavy_rank') {
-    const rankCounts: Record<number, number> = {
-      1: 0,
-      2: 0,
-      3: 0,
-      4: 0,
-      5: 0,
-      6: 0,
-      7: 0,
-      8: 0,
-      9: 0,
-      10: 0,
-    };
-    for (let i = 0; i < deck.length; i++) {
-      const r = deck[i]!.rank;
-      if (r >= 1 && r <= 10) {
-        rankCounts[r] = (rankCounts[r] ?? 0) + 1;
-      }
+  if (packKind === 'straight_scroll') {
+    const analysis = analyzeStraightScrollWindows(deck, item.offerCount);
+    if (analysis.isUniform || analysis.topWindows.length === 0) {
+      return null;
     }
-    const activeMaxRank = totalCards > 0 && rankCounts[9] === 0 && rankCounts[10] === 0 ? 8 : 10;
-    let minActiveCount = Number.POSITIVE_INFINITY;
-    let maxActiveCount = 0;
-    for (let r = 1; r <= activeMaxRank; r++) {
-      const c = rankCounts[r] ?? 0;
-      if (c < minActiveCount) minActiveCount = c;
-      if (c > maxActiveCount) maxActiveCount = c;
-    }
-
-    if (packKind === 'straight_scroll') {
-      if (totalCards > 0 && minActiveCount < maxActiveCount) {
-        const scarceRanks: number[] = [];
-        for (let r = 1; r <= activeMaxRank; r++) {
-          const c = rankCounts[r] ?? 0;
-          if (c <= 2 && c < maxActiveCount) {
-            scarceRanks.push(r);
-          }
-        }
-        if (scarceRanks.length === 0) {
-          for (let r = 1; r <= activeMaxRank; r++) {
-            if ((rankCounts[r] ?? 0) === minActiveCount) {
-              scarceRanks.push(r);
-            }
-          }
-        }
-        const scarceSet = new Set(scarceRanks);
-        const matchedCardIds = deck
-          .filter((card) => scarceSet.has(card.rank))
-          .map((card) => card.id);
-        const matchedCount = matchedCardIds.length;
-        const scarceLabel = formatCompactRankSetLabel(scarceRanks);
-
-        return {
-          itemName: item.name,
-          category: 'card_pack',
-          matchedCardIds,
-          matchedCount,
-          totalCards,
-          targetLabel: '稀缺点数牌',
-          statusText:
-            matchedCount === 0
-              ? `货架·${item.name}：缺口0/${totalCards}张`
-              : `货架·${item.name}：稀缺点${matchedCount}/${totalCards}张`,
-          tooltipText: `「${item.name}」出连续点数补顺子缺口：当前 ${scarceLabel} 偏薄（命中 ${matchedCount}/${totalCards} 张），中栏已聚光对应薄弱点数牌`,
-          tone: 'synergy',
-        };
-      }
-
-      const highMinRank = activeMaxRank === 8 ? 6 : 8;
-      const matchedCardIds = deck
-        .filter((card) => card.rank >= highMinRank && card.rank <= activeMaxRank)
-        .map((card) => card.id);
-      const matchedCount = matchedCardIds.length;
-      const rangeLabel = `${highMinRank}–${activeMaxRank}点`;
-
-      return {
-        itemName: item.name,
-        category: 'card_pack',
-        matchedCardIds,
-        matchedCount,
-        totalCards,
-        targetLabel: `${rangeLabel}符牌`,
-        statusText: `货架·${item.name}：${rangeLabel}${matchedCount}/${totalCards}张`,
-        tooltipText: `「${item.name}」出连续点数补强顺子：当前各点数分布均衡，中栏已聚光 ${rangeLabel} 高连段符牌（${matchedCount}/${totalCards} 张）`,
-        tone: 'synergy',
-      };
-    }
-
-    // heavy_rank（重影叠点包）：有明确高峰叠点时聚光高频点，分布均匀时聚光 8–10 点高点牌（短卷 6–8 点）
-    const peakRanks: number[] = [];
-    if (totalCards > 0 && maxActiveCount > minActiveCount) {
-      for (let r = activeMaxRank; r >= 1; r--) {
-        if ((rankCounts[r] ?? 0) === maxActiveCount) {
-          peakRanks.push(r);
+    const topRankSet = new Set<number>();
+    for (let i = 0; i < analysis.topWindows.length; i++) {
+      const start = analysis.topWindows[i]!.start;
+      for (let offset = 0; offset < analysis.windowLen; offset++) {
+        const r = start + offset;
+        if (r >= 1 && r <= 10) {
+          topRankSet.add(r);
         }
       }
     }
-    if (peakRanks.length >= 1 && peakRanks.length <= 3) {
-      const peakSet = new Set(peakRanks);
-      const matchedCardIds = deck.filter((card) => peakSet.has(card.rank)).map((card) => card.id);
-      const matchedCount = matchedCardIds.length;
-      const peakLabel = formatCompactRankSetLabel(peakRanks);
-
-      return {
-        itemName: item.name,
-        category: 'card_pack',
-        matchedCardIds,
-        matchedCount,
-        totalCards,
-        targetLabel: '高频叠点牌',
-        statusText:
-          peakRanks.length === 1
-            ? `货架·${item.name}：主点${peakRanks[0]}共${matchedCount}/${totalCards}张`
-            : `货架·${item.name}：叠点${matchedCount}/${totalCards}张`,
-        tooltipText: `「${item.name}」围绕当前高频点数出 3 张同点牌直推三条/葫芦：当前最高叠点为 ${peakLabel}（共 ${matchedCount}/${totalCards} 张），中栏已聚光对应符牌`,
-        tone: 'synergy',
-      };
+    if (topRankSet.size === 0 || topRankSet.size >= 10) {
+      return null;
     }
 
-    const highMinRank = activeMaxRank === 8 ? 6 : 8;
+    const targetRanks = [...topRankSet].sort((a, b) => a - b);
     const matchedCardIds = deck
-      .filter((card) => card.rank >= highMinRank && card.rank <= activeMaxRank)
+      .filter((card) => topRankSet.has(card.rank))
       .map((card) => card.id);
     const matchedCount = matchedCardIds.length;
-    const rangeLabel = `${highMinRank}–${activeMaxRank}点`;
+    const windowLabel = formatCompactRankSpanLabel(targetRanks);
+
+    let statusText: string;
+    if (matchedCount === 0) {
+      const fullGap = `货架·${item.name}：高权缺口${windowLabel}(0张)`;
+      const shortGap = `货架·${item.name}：缺口${windowLabel}(0张)`;
+      statusText =
+        fullGap.length <= 21
+          ? fullGap
+          : shortGap.length <= 21
+            ? shortGap
+            : `货架·${item.name}：高权缺口(0张)`;
+    } else {
+      const fullHit = `货架·${item.name}：高权${windowLabel}(${matchedCount}张)`;
+      statusText =
+        fullHit.length <= 21 ? fullHit : `货架·${item.name}：高权连段(${matchedCount}张)`;
+    }
 
     return {
       itemName: item.name,
@@ -8097,9 +8064,53 @@ export function computeShopShelfDeckSpotlight(
       matchedCardIds,
       matchedCount,
       totalCards,
-      targetLabel: '高点符牌',
-      statusText: `货架·${item.name}：高点${matchedCount}/${totalCards}张`,
-      tooltipText: `「${item.name}」出同点数符牌推三条/葫芦：当前各点数分布均衡，中栏已聚光 ${rangeLabel} 高点符牌（${matchedCount}/${totalCards} 张）`,
+      targetLabel: `${windowLabel}连段牌`,
+      statusText,
+      tooltipText:
+        matchedCount === 0
+          ? `「${item.name}」按连号窗口权重出牌补顺子缺口：当前最高权重连段为 ${windowLabel}（牌库 0/${totalCards} 张），开包将优先补齐该缺口`
+          : `「${item.name}」按连号窗口权重出牌补顺子缺口：当前最高权重连段为 ${windowLabel}（牌库已有 ${matchedCount}/${totalCards} 张），中栏已聚光对应连段符牌`,
+      tone: 'synergy',
+    };
+  }
+
+  if (packKind === 'heavy_rank') {
+    const analysis = analyzeHeavyRankCandidates(deck, item.offerCount);
+    if (
+      analysis.isUniform ||
+      analysis.candidateRanks.length === 0 ||
+      analysis.candidateRanks.length > 3
+    ) {
+      return null;
+    }
+
+    const candidateSet = new Set(analysis.candidateRanks);
+    const matchedCardIds = deck
+      .filter((card) => candidateSet.has(card.rank))
+      .map((card) => card.id);
+    const matchedCount = matchedCardIds.length;
+    const peakLabel = formatCompactRankSetLabel(analysis.candidateRanks);
+
+    let statusText: string;
+    if (analysis.candidateRanks.length === 1) {
+      statusText = `货架·${item.name}：主点${analysis.candidateRanks[0]}共${matchedCount}/${totalCards}张`;
+    } else {
+      const fullMulti = `货架·${item.name}：候选${peakLabel}(${matchedCount}张)`;
+      statusText =
+        fullMulti.length <= 21
+          ? fullMulti
+          : `货架·${item.name}：候选${analysis.candidateRanks.length}点(${matchedCount}张)`;
+    }
+
+    return {
+      itemName: item.name,
+      category: 'card_pack',
+      matchedCardIds,
+      matchedCount,
+      totalCards,
+      targetLabel: '高频叠点牌',
+      statusText,
+      tooltipText: `「${item.name}」围绕当前最高未封顶点数出 ${item.offerCount} 张不同元素同点牌直推三条/葫芦（已自动排除满6份封顶点数）：当前候选 ${peakLabel}（共 ${matchedCount}/${totalCards} 张），中栏已聚光对应符牌`,
       tone: 'synergy',
     };
   }

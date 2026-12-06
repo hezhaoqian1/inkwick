@@ -1,4 +1,5 @@
 import {
+  BASE_PLAYER_STATS,
   DUAL_SECT_SHOP_CONFIG,
   DUAL_SECT_WICKS,
   ELEMENT_META,
@@ -12,11 +13,12 @@ import {
   WAX_SEALS,
   WICKS,
   WICKS_BY_ID,
+  applyStatModifiers,
 } from '../data';
 import { createInitialDeck } from '../sim/cards/deck';
 import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator';
-import { scoreHand } from '../sim/cards/scoring';
-import type { ScoringResult, WickDefinition } from '../sim/cards/types';
+import { resolveExpectedThunderChains, scoreHand } from '../sim/cards/scoring';
+import type { ScoringContext, ScoringResult, WickDefinition } from '../sim/cards/types';
 import {
   DEFAULT_FORMATION_CONFIG,
   INK_SEA_LORD_MAX_HP,
@@ -82,6 +84,7 @@ export interface SandboxFormationPreview {
 
 export interface SandboxCombatPreview {
   readonly spellCoefficient: number;
+  readonly walkerDamageMult: number;
   readonly triggers: number;
   readonly singleTriggerDamage: number;
   readonly mainCastTotalDamage: number;
@@ -128,7 +131,7 @@ const SANDBOX_BOSS_SPECS: Readonly<Record<number, SandboxBossSpec>> = {
 
 /**
  * 纯函数实战伤害与首领单发上限预估（100% 单源对齐 `CombatSim.ts` 与 `formation.ts`）：
- * - 单次触发实战法术伤害 = `finalScore * 0.55 * spellCoefficient`（100% 伤害倍率基线）；
+ * - 单次触发实战法术伤害 = `finalScore * 0.55 * spellCoefficient * walkerDamageMult`（含行者全局伤害倍率，如焚书生 1.08）；
  * - 阵图师引阵回响每手施法仅触发一次（不随连放 `extraCasts` 复乘），散牌不引阵以保桩；
  * - 灯魇夜（第 7 / 14 / 20 夜）按灯阶 1 基线血量 × `0.35` 展示单次施法（含连放与引阵）共享上限。
  */
@@ -143,9 +146,14 @@ export function computeSandboxCombatPreview(
         ? FUSION_META[result.fusionType].spellMultiplier
         : ELEMENT_META[result.primaryElement].spellMultiplier;
 
+  const walkerDef = WALKERS_BY_ID[options.walkerId];
+  const walkerDamageMult = walkerDef
+    ? applyStatModifiers(BASE_PLAYER_STATS, [walkerDef.statModifiers]).damagePct
+    : BASE_PLAYER_STATS.damagePct;
+
   const rawBaseDamage = Math.max(
     0,
-    result.finalScore * SANDBOX_SPELL_SCORE_DAMAGE_SCALE * spellCoefficient,
+    result.finalScore * SANDBOX_SPELL_SCORE_DAMAGE_SCALE * spellCoefficient * walkerDamageMult,
   );
   const triggers = 1 + Math.max(0, Math.floor(result.extraCasts));
   const singleTriggerDamage = Math.round(rawBaseDamage);
@@ -212,6 +220,7 @@ export function computeSandboxCombatPreview(
 
   return {
     spellCoefficient,
+    walkerDamageMult,
     triggers,
     singleTriggerDamage,
     mainCastTotalDamage,
@@ -278,6 +287,7 @@ export const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     wicks: [
       { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
       { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
       { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
       { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
     ],
@@ -330,10 +340,10 @@ export const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     archetypeTag: '三才引阵',
     walkerId: 'formation_master',
     cards: [
-      { id: 'sb_1', element: 'frost', rank: 2, seal: 'none' },
-      { id: 'sb_2', element: 'frost', rank: 4, seal: 'gold_wax' },
-      { id: 'sb_3', element: 'frost', rank: 6, seal: 'cinnabar' },
-      { id: 'sb_4', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'sb_1', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'sb_2', element: 'frost', rank: 8, seal: 'gold_wax' },
+      { id: 'sb_3', element: 'frost', rank: 8, seal: 'cinnabar' },
+      { id: 'sb_4', element: 'frost', rank: 10, seal: 'none' },
       { id: 'sb_5', element: 'frost', rank: 10, seal: 'glaze' },
     ],
     wicks: [
@@ -362,8 +372,8 @@ export const SANDBOX_PRESETS: readonly SandboxPreset[] = [
     wicks: [
       { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
       { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
-      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
       { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
     ],
     handLevel: 2,
     night: 10,
@@ -413,6 +423,7 @@ export interface SandboxEvalContext {
   readonly heldFrostCount: number;
   readonly inkDrops: number;
   readonly thunderChains: number;
+  readonly overrideThunderChains?: boolean;
   readonly burnedThisNight: number;
   readonly dashesRecently: number;
   readonly missingHpPct: number;
@@ -427,6 +438,8 @@ export interface SandboxHandSnapshot {
   readonly result: ScoringResult;
   readonly preview: SandboxCombatPreview;
   readonly activeWickCount: number;
+  readonly autoThunderChains: number;
+  readonly resolvedThunderChains: number;
 }
 
 export type SandboxCompareTone = 'strong' | 'moderate' | 'weak';
@@ -442,6 +455,7 @@ export interface SandboxBuildMatrixEntry {
   readonly totalBurstDamage: number;
   readonly singleTriggerDamage: number;
   readonly triggers: number;
+  readonly willDetonate: boolean;
   readonly sampleCount: number;
   readonly sampleHands: readonly (readonly Card[])[];
   readonly sampleScores: readonly number[];
@@ -477,6 +491,9 @@ export interface SandboxCurrentVsMash {
   readonly mashScoreStdDev: number;
   readonly damageGain: number;
   readonly ratioVsMash: number;
+  readonly sealCount: number;
+  readonly unsealedBurstDamage: number;
+  readonly unsealedRatioVsMash: number;
   readonly currentActiveWicks: number;
   readonly mashActiveWicks: number;
   readonly totalWicks: number;
@@ -491,6 +508,7 @@ export interface SandboxBuildMatrix {
   readonly mashEntry: SandboxBuildMatrixEntry;
   readonly bestEntry: SandboxBuildMatrixEntry;
   readonly maxBurstDamage: number;
+  readonly assumesEmptyHandAfterCast: boolean;
   readonly currentVsMash: SandboxCurrentVsMash;
 }
 
@@ -860,21 +878,57 @@ function formatCompactStdDev(stdDev: number): string {
   return String(Number(stdDev.toFixed(1)));
 }
 
-function countTriggeredWicks(
+export function countTriggeredWicks(
+  cards: readonly Card[],
+  wicks: readonly WickState[],
   result: ScoringResult,
   preview: SandboxCombatPreview,
-  wicks: readonly WickState[],
 ): number {
-  const triggeredWickIds = new Set<string>();
+  const triggeredIds = new Set<string>();
   for (const step of result.steps) {
     if (step.sourceType === 'wick' && step.sourceId) {
-      triggeredWickIds.add(step.sourceId);
+      triggeredIds.add(step.sourceId);
     }
   }
   const keepNodes = preview.formation?.keepNodesOnDetonate ?? 0;
+  const baseEval = cards.length > 0 ? evaluateHand(cards) : null;
   let active = 0;
   for (const w of wicks) {
-    if (triggeredWickIds.has(w.id) || (w.id === 'wick_bagua_lantern' && keepNodes > 0)) {
+    const def = WICKS_BY_ID[w.id];
+    const mod = def?.ruleModifiers;
+    const activeByStep = triggeredIds.has(w.id);
+    const activeByBaguaKeep = w.id === 'wick_bagua_lantern' && keepNodes > 0;
+    const activeByAllCardsScore =
+      baseEval !== null &&
+      mod?.allCardsScore === true &&
+      result.scoringCardIds.length > baseEval.scoringCards.length;
+    const activeByStraightRule =
+      baseEval !== null &&
+      ((mod?.straightMinCards !== undefined && mod.straightMinCards < 5) ||
+        (mod?.straightMaxGap !== undefined && mod.straightMaxGap > 0)) &&
+      (result.handType === 'straight' || result.handType === 'straight_flush') &&
+      baseEval.handType !== result.handType;
+    const activeByFlushRule =
+      baseEval !== null &&
+      mod?.flushMinCards !== undefined &&
+      mod.flushMinCards < 5 &&
+      (result.handType === 'flush' || result.handType === 'straight_flush') &&
+      baseEval.handType !== result.handType;
+    const activeByPairFusion =
+      baseEval !== null &&
+      mod?.allowPairFusion === true &&
+      result.handType === 'pair' &&
+      result.fusionType !== null &&
+      baseEval.fusionType === null;
+
+    if (
+      activeByStep ||
+      activeByBaguaKeep ||
+      activeByAllCardsScore ||
+      activeByStraightRule ||
+      activeByFlushRule ||
+      activeByPairFusion
+    ) {
       active += 1;
     }
   }
@@ -917,7 +971,8 @@ export function evaluateSandboxHandSnapshot(
   const effectiveFormationEnemies =
     ctx.walkerId === 'formation_master' ? ctx.enemiesInsideFormation : 0;
 
-  const result = scoreHand(evaluation, {
+  const useThunderOverride = ctx.overrideThunderChains === true;
+  const scoringContext: ScoringContext = {
     handLevels: manualLevels,
     handStatsTable: HAND_BASE_STATS,
     wicks: ctx.wicks,
@@ -931,8 +986,12 @@ export function evaluateSandboxHandSnapshot(
     inkDrops: ctx.inkDrops,
     burnedThisNight: ctx.burnedThisNight,
     dashesRecently: ctx.dashesRecently,
-    thunderChainsContext: ctx.thunderChains,
-    overrideThunderChains: true,
+    ...(useThunderOverride
+      ? {
+          thunderChainsContext: ctx.thunderChains,
+          overrideThunderChains: true,
+        }
+      : {}),
     missingHpPct: ctx.missingHpPct,
     activeFormationNodes: effectiveFormationNodes,
     enemiesInsideFormation: effectiveFormationEnemies,
@@ -940,7 +999,15 @@ export function evaluateSandboxHandSnapshot(
     isBossNight,
     spellCoefficient,
     rng: createSandboxRng(seed),
-  });
+  };
+
+  const autoThunderChains = resolveExpectedThunderChains(evaluation, scoringContext);
+  const resolvedThunderChains =
+    useThunderOverride && Number.isFinite(ctx.thunderChains)
+      ? Math.max(0, Math.floor(ctx.thunderChains))
+      : autoThunderChains;
+
+  const result = scoreHand(evaluation, scoringContext);
 
   const preview = computeSandboxCombatPreview(result, {
     walkerId: ctx.walkerId,
@@ -950,13 +1017,15 @@ export function evaluateSandboxHandSnapshot(
     spellCoefficient,
   });
 
-  const activeWickCount = countTriggeredWicks(result, preview, ctx.wicks);
+  const activeWickCount = countTriggeredWicks(cards, ctx.wicks, result, preview);
 
   return {
     cards: cards.map((c) => ({ ...c })),
     result,
     preview,
     activeWickCount,
+    autoThunderChains,
+    resolvedThunderChains,
   };
 }
 
@@ -1086,6 +1155,7 @@ export function computeSandboxBuildMatrix(
       totalBurstDamage: preview.totalBurstDamage,
       singleTriggerDamage: preview.singleTriggerDamage,
       triggers: preview.triggers,
+      willDetonate: preview.formation?.willDetonate ?? false,
       sampleCount: raw.sampleHands.length,
       sampleHands: raw.sampleHands,
       sampleScores: raw.sampleScores,
@@ -1117,10 +1187,34 @@ export function computeSandboxBuildMatrix(
   const damageGain = currentBurstDamage - mashBurstDamage;
   const currentRatioVsMash =
     mashEntry.meanBurst > 0 ? Number((currentBurstDamage / mashEntry.meanBurst).toFixed(2)) : 1;
+
+  const sealCount = currentCards.filter((c) => c.seal !== 'none').length;
+  let unsealedBurstDamage = currentBurstDamage;
+  let unsealedRatioVsMash = currentRatioVsMash;
+  if (sealCount > 0) {
+    const unsealedCards = currentCards.map((c) => ({ ...c, seal: 'none' as const }));
+    const unsealedSnapshot = evaluateSandboxHandSnapshot(unsealedCards, ctx);
+    unsealedBurstDamage = unsealedSnapshot.preview.totalBurstDamage;
+    unsealedRatioVsMash =
+      mashEntry.meanBurst > 0
+        ? Number((unsealedBurstDamage / mashEntry.meanBurst).toFixed(2))
+        : 1;
+  }
+
+  const assumesEmptyHandAfterCast =
+    ctx.heldFrostCount === 0 &&
+    ctx.wicks.some((w) => {
+      const def = WICKS_BY_ID[w.id];
+      return (
+        def?.scoringRules?.some((rule) => rule.condition?.maxHandSizeAfterCast === 0) ?? false
+      );
+    });
+
   const currentActiveWicks = countTriggeredWicks(
+    currentCards,
+    ctx.wicks,
     currentSnapshot.result,
     currentSnapshot.preview,
-    ctx.wicks,
   );
   const mashActiveWicks = mashEntry.activeWickCount;
 
@@ -1146,6 +1240,7 @@ export function computeSandboxBuildMatrix(
     mashEntry,
     bestEntry,
     maxBurstDamage,
+    assumesEmptyHandAfterCast,
     currentVsMash: {
       currentScore,
       currentBurstDamage,
@@ -1160,6 +1255,9 @@ export function computeSandboxBuildMatrix(
       mashScoreStdDev: mashEntry.scoreStdDev,
       damageGain,
       ratioVsMash: currentRatioVsMash,
+      sealCount,
+      unsealedBurstDamage,
+      unsealedRatioVsMash,
       currentActiveWicks,
       mashActiveWicks,
       totalWicks,
@@ -1202,6 +1300,9 @@ export class ScoringSandbox {
   private formationEnemiesFieldEl: HTMLLabelElement | null = null;
   private formationNodesInputEl: HTMLInputElement | null = null;
   private formationEnemiesInputEl: HTMLInputElement | null = null;
+  private overrideThunderCheckboxEl: HTMLInputElement | null = null;
+  private thunderChainsInputEl: HTMLInputElement | null = null;
+  private thunderChainsAutoEl: HTMLSpanElement | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private wickBar = new WickBarUI({
@@ -1220,6 +1321,7 @@ export class ScoringSandbox {
   private heldFrostCount = 1;
   private inkDrops = 120;
   private thunderChains = 3;
+  private overrideThunderChains = false;
   private burnedThisNight = 0;
   private dashesRecently = 0;
   private missingHpPct = 0;
@@ -1398,6 +1500,7 @@ export class ScoringSandbox {
     this.heldFrostCount = preset.heldFrostCount ?? 1;
     this.inkDrops = preset.inkDrops ?? 100;
     this.thunderChains = preset.thunderChains ?? 3;
+    this.overrideThunderChains = false;
     this.burnedThisNight = preset.burnedThisNight ?? 0;
     this.dashesRecently = preset.dashesRecently ?? 0;
     this.missingHpPct = preset.missingHpPct ?? 0;
@@ -1732,6 +1835,63 @@ export class ScoringSandbox {
     this.formationEnemiesInputEl = formationEnemiesField.input;
     this.syncFormationInputs();
 
+    const thunderField = createEl(doc, 'div', 'iw-sb-field iw-sb-field-thunder');
+    const thunderLabelGroup = createEl(doc, 'span', 'iw-sb-field-label-group');
+    thunderLabelGroup.appendChild(createEl(doc, 'span', undefined, '雷连锁次数（雷鸣）'));
+    const thunderAutoEl = createEl(doc, 'span', 'iw-sb-ctx-auto', '自动推导');
+    thunderAutoEl.dataset.ctxAuto = 'thunderChains';
+    thunderLabelGroup.appendChild(thunderAutoEl);
+
+    const thunderControls = createEl(doc, 'span', 'iw-sb-field-controls');
+    const overrideToggle = createEl(doc, 'label', 'iw-sb-ctx-toggle');
+    const overrideCheckbox = createEl(doc, 'input');
+    overrideCheckbox.type = 'checkbox';
+    overrideCheckbox.dataset.ctxField = 'overrideThunderChains';
+    overrideCheckbox.checked = this.overrideThunderChains;
+    overrideToggle.append(overrideCheckbox, createEl(doc, 'span', undefined, '手动覆写'));
+
+    const thunderInput = createEl(
+      doc,
+      'input',
+      `iw-sb-input${this.overrideThunderChains ? '' : ' is-auto'}`,
+    );
+    thunderInput.type = 'number';
+    thunderInput.dataset.ctxField = 'thunderChains';
+    thunderInput.style.width = '54px';
+    thunderInput.min = '0';
+    thunderInput.max = '30';
+    thunderInput.value = String(this.thunderChains);
+
+    overrideCheckbox.addEventListener('change', () => {
+      this.overrideThunderChains = overrideCheckbox.checked;
+      thunderInput.classList.toggle('is-auto', !this.overrideThunderChains);
+      this.clearActivePresetHighlight();
+      this.recomputeAndRenderRightCol();
+    });
+
+    const applyThunderInput = (syncInputValue: boolean) => {
+      const parsed = Math.max(0, Math.min(30, Math.floor(Number(thunderInput.value) || 0)));
+      if (syncInputValue) {
+        thunderInput.value = String(parsed);
+      }
+      this.thunderChains = parsed;
+      if (!this.overrideThunderChains) {
+        this.overrideThunderChains = true;
+        overrideCheckbox.checked = true;
+        thunderInput.classList.remove('is-auto');
+      }
+      this.clearActivePresetHighlight();
+      this.recomputeAndRenderRightCol();
+    };
+    thunderInput.addEventListener('input', () => applyThunderInput(false));
+    thunderInput.addEventListener('change', () => applyThunderInput(true));
+
+    thunderControls.append(overrideToggle, thunderInput);
+    thunderField.append(thunderLabelGroup, thunderControls);
+    this.overrideThunderCheckboxEl = overrideCheckbox;
+    this.thunderChainsInputEl = thunderInput;
+    this.thunderChainsAutoEl = thunderAutoEl;
+
     ctxList.append(
       formationNodesField.row,
       formationEnemiesField.row,
@@ -1747,9 +1907,7 @@ export class ScoringSandbox {
       makeNumberField('持有墨滴（守财灯）', 'inkDrops', this.inkDrops, 0, 400, (v) => {
         this.inkDrops = v;
       }).row,
-      makeNumberField('雷连锁次数（雷鸣）', 'thunderChains', this.thunderChains, 0, 12, (v) => {
-        this.thunderChains = v;
-      }).row,
+      thunderField,
       makeNumberField('本夜燃尽张数（燃灰窑）', 'burnedThisNight', this.burnedThisNight, 0, 20, (v) => {
         this.burnedThisNight = v;
       }).row,
@@ -1922,6 +2080,7 @@ export class ScoringSandbox {
       heldFrostCount: this.heldFrostCount,
       inkDrops: this.inkDrops,
       thunderChains: this.thunderChains,
+      overrideThunderChains: this.overrideThunderChains,
       burnedThisNight: this.burnedThisNight,
       dashesRecently: this.dashesRecently,
       missingHpPct: this.missingHpPct,
@@ -1936,6 +2095,18 @@ export class ScoringSandbox {
     const spellCoefficient = preview.spellCoefficient;
     this.lastResult = result;
     this.lastCombatPreview = preview;
+
+    if (this.thunderChainsAutoEl) {
+      this.thunderChainsAutoEl.textContent =
+        snapshot.autoThunderChains > 0 ? `自动 ${snapshot.autoThunderChains} 跳` : '自动推导';
+      this.thunderChainsAutoEl.classList.toggle('is-overridden', this.overrideThunderChains);
+    }
+    if (this.thunderChainsInputEl) {
+      this.thunderChainsInputEl.classList.toggle('is-auto', !this.overrideThunderChains);
+    }
+    if (this.overrideThunderCheckboxEl) {
+      this.overrideThunderCheckboxEl.checked = this.overrideThunderChains;
+    }
 
     const matrix = computeSandboxBuildMatrix(this.cards, snapshot, evalCtx);
     this.lastBuildMatrix = matrix;
@@ -1970,6 +2141,11 @@ export class ScoringSandbox {
       createEl(doc, 'span', undefined, ' → 实战单发 '),
       createEl(doc, 'strong', undefined, preview.singleTriggerDamage.toLocaleString('en-US')),
     );
+    if (Math.abs(preview.walkerDamageMult - 1) > 1e-4) {
+      const walkerPct = Math.round((preview.walkerDamageMult - 1) * 100);
+      const sign = walkerPct >= 0 ? '+' : '';
+      spellLine.append(createEl(doc, 'span', undefined, `（含行者 ${sign}${walkerPct}%）`));
+    }
     if (preview.triggers > 1) {
       spellLine.append(
         createEl(
@@ -2110,11 +2286,15 @@ export class ScoringSandbox {
     }
 
     head.append(main, toggleBtn);
+    const unsealedNote =
+      cmp.sealCount > 0
+        ? ` · 去蜡封同口径 ${formatCompactRatio(cmp.unsealedRatioVsMash)} 倍（含 ${cmp.sealCount} 蜡封）`
+        : '';
     const reason = createEl(
       doc,
       'div',
       'iw-sb-compare-reason',
-      `${cmp.reasonText} · 乱按分 ${cmp.mashMinScore.toLocaleString('en-US')}–${cmp.mashMaxScore.toLocaleString('en-US')}（σ±${formatCompactStdDev(cmp.mashScoreStdDev)}）`,
+      `${cmp.reasonText}${unsealedNote} · 乱按分 ${cmp.mashMinScore.toLocaleString('en-US')}–${cmp.mashMaxScore.toLocaleString('en-US')}（波动±${formatCompactStdDev(cmp.mashScoreStdDev)}）`,
     );
     this.compareCardEl.append(head, reason);
   }
@@ -2128,9 +2308,12 @@ export class ScoringSandbox {
     this.matrixEl.replaceChildren();
 
     const head = createEl(doc, 'div', 'iw-sb-matrix-head');
+    const hintText = matrix.assumesEmptyHandAfterCast
+      ? '假设清手(留0张) · 条=均伤 · 下行=单发分'
+      : '条=实战均伤 · 下行=单发分与波动方差';
     head.append(
       createEl(doc, 'span', 'iw-sb-matrix-title', '6 牌型 · 5 手真实横评'),
-      createEl(doc, 'span', 'iw-sb-matrix-hint', '条=均伤 · 下行=得分 · 点按试打'),
+      createEl(doc, 'span', 'iw-sb-matrix-hint', hintText),
     );
 
     const list = createEl(doc, 'div', 'iw-sb-matrix-list');
@@ -2156,10 +2339,14 @@ export class ScoringSandbox {
       rowBtn.dataset.scoreMax = String(entry.maxScore);
       rowBtn.dataset.scoreVariance = String(Number(entry.scoreVariance.toFixed(2)));
       rowBtn.dataset.scoreStdDev = String(Number(entry.scoreStdDev.toFixed(2)));
+      const burstExtras: string[] = [];
+      if (entry.triggers > 1) burstExtras.push(`连放 ×${entry.triggers}`);
+      if (entry.willDetonate) burstExtras.push('墨阵引爆');
+      const burstNote = burstExtras.length > 0 ? `（含${burstExtras.join(' + ')}）` : '';
       rowBtn.title =
         `${entry.label}（${entry.sampleCount} 手真实采样）\n` +
-        `得分：区间 ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')} · 均值 ${Math.round(entry.meanScore).toLocaleString('en-US')} · 标准差 ±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${Math.round(entry.scoreVariance).toLocaleString('en-US')}\n` +
-        `实战伤：区间 ${entry.minBurst.toLocaleString('en-US')}–${entry.maxBurst.toLocaleString('en-US')} · 均值 ${Math.round(entry.meanBurst).toLocaleString('en-US')} · 相对乱按均 ${Number(entry.ratioVsMash.toFixed(1))}×`;
+        `实战均伤${burstNote}：均值 ${Math.round(entry.meanBurst).toLocaleString('en-US')} · 区间 ${entry.minBurst.toLocaleString('en-US')}–${entry.maxBurst.toLocaleString('en-US')} · 相对乱按均 ${formatCompactRatio(entry.ratioVsMash)}×\n` +
+        `单发得分（${entry.sampleCount}手样本）：均值 ${Math.round(entry.meanScore).toLocaleString('en-US')} · 区间 ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')} · 波动±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${Math.round(entry.scoreVariance).toLocaleString('en-US')}`;
       rowBtn.addEventListener('click', () => this.applyQuickCompareHand(entry));
 
       // 第一行：牌型 + 真实区间范围条（含均值刻度点）+ 均值实战伤与倍率
@@ -2218,20 +2405,30 @@ export class ScoringSandbox {
 
       topLine.append(labelWrap, barTrack, metrics);
 
-      // 第二行：实际得分区间（min–max）+ 标准差 σ± / 方差
+      // 第二行：单发得分区间（注明连放/引阵关系，消除「伤均 > 单发分」困惑）+ 波动± / 方差
+      const scorePrefixParts: string[] = [];
+      if (entry.triggers > 1) {
+        scorePrefixParts.push(`连放×${entry.triggers}`);
+      }
+      if (entry.willDetonate) {
+        scorePrefixParts.push('引阵');
+      }
+      scorePrefixParts.push('单发分');
+      const scorePrefix = scorePrefixParts.join('·');
+
       const statsLine = createEl(doc, 'span', 'iw-sb-matrix-stats');
       statsLine.append(
         createEl(
           doc,
           'span',
           'iw-sb-matrix-range-text',
-          `分 ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')}`,
+          `${scorePrefix} ${entry.minScore.toLocaleString('en-US')}–${entry.maxScore.toLocaleString('en-US')}`,
         ),
         createEl(
           doc,
           'span',
           'iw-sb-matrix-var-text',
-          `σ±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${formatCompactVariance(entry.scoreVariance)}`,
+          `波动±${formatCompactStdDev(entry.scoreStdDev)} · 方差 ${formatCompactVariance(entry.scoreVariance)}`,
         ),
       );
 
@@ -2293,6 +2490,9 @@ export class ScoringSandbox {
     this.formationEnemiesFieldEl = null;
     this.formationNodesInputEl = null;
     this.formationEnemiesInputEl = null;
+    this.overrideThunderCheckboxEl = null;
+    this.thunderChainsInputEl = null;
+    this.thunderChainsAutoEl = null;
     this.savedPreQuickCards = null;
     this.quickCompareMode = null;
     this.lastResult = null;
