@@ -704,8 +704,8 @@ export function computeNextUnlockGoals(
     clampNonNegInt(lt?.totalFusionsTriggered),
   );
   const lampRank = clampLampRank(summary.lampRank, MAX_LAMP_RANK);
-  const boss7Defeated = Boolean(rp?.bossDefeatedNights?.includes(7)) || nightsCleared >= 7 || summary.victory;
-  const boss14Defeated = Boolean(rp?.bossDefeatedNights?.includes(14)) || nightsCleared >= 14 || summary.victory;
+  const boss7Defeated = Boolean(rp?.bossDefeatedNights?.includes(7));
+  const boss14Defeated = Boolean(rp?.bossDefeatedNights?.includes(14));
 
   interface CandidateGoal {
     readonly item: NextUnlockGoalItem;
@@ -803,27 +803,39 @@ export function computeNextUnlockGoals(
         break;
       }
       case 'ach_defeat_night_7_boss': {
-        current = nightsCleared;
         target = 7;
         if (boss7Defeated) continue;
-        progressText = `已过 ${current} / 7 夜`;
-        remainingHint =
-          current >= 5
-            ? '再闯至第 7 夜击败「纸面判官」即可解锁'
-            : '推进至第 7 夜击败首领「纸面判官」';
-        if (current < 4) bonus -= 0.12;
+        if (nightsCleared >= 7) {
+          current = 6;
+          progressText = '已抵第 7 夜（待击败纸面判官）';
+          remainingHint = '需在第 7 夜内真正击败首领「纸面判官」即可解锁';
+        } else {
+          current = nightsCleared;
+          progressText = `已过 ${current} / 7 夜`;
+          remainingHint =
+            current >= 5
+              ? '再闯至第 7 夜击败「纸面判官」即可解锁'
+              : '推进至第 7 夜击败首领「纸面判官」';
+          if (current < 4) bonus -= 0.12;
+        }
         break;
       }
       case 'ach_defeat_night_14_boss': {
-        current = nightsCleared;
         target = 14;
         if (boss14Defeated) continue;
-        progressText = `已过 ${current} / 14 夜`;
-        remainingHint =
-          current >= 11
-            ? '再闯至第 14 夜击败「千灯阁」即可解锁'
-            : '推进至第 14 夜击败首领「千灯阁」';
-        if (current < 9) bonus -= 0.16;
+        if (nightsCleared >= 14) {
+          current = 13;
+          progressText = '已抵第 14 夜（待击败千灯阁）';
+          remainingHint = '需在第 14 夜内真正击败首领「千灯阁」即可解锁';
+        } else {
+          current = nightsCleared;
+          progressText = `已过 ${current} / 14 夜`;
+          remainingHint =
+            current >= 11
+              ? '再闯至第 14 夜击败「千灯阁」即可解锁'
+              : '推进至第 14 夜击败首领「千灯阁」';
+          if (current < 9) bonus -= 0.16;
+        }
         break;
       }
       case 'ach_burn_12_cards': {

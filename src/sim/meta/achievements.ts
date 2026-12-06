@@ -129,8 +129,7 @@ export const ACHIEVEMENTS: readonly AchievementDefinition[] = [
     reward: {
       walkers: ['faceless_actor'],
     },
-    check: (run) =>
-      Boolean(run.bossDefeatedNights?.includes(7)) || run.nightsCleared >= 7 || run.victory,
+    check: (run) => Boolean(run.bossDefeatedNights?.includes(7)),
   },
   {
     id: 'ach_defeat_night_14_boss',
@@ -140,8 +139,7 @@ export const ACHIEVEMENTS: readonly AchievementDefinition[] = [
     reward: {
       walkers: ['formation_master'],
     },
-    check: (run) =>
-      Boolean(run.bossDefeatedNights?.includes(14)) || run.nightsCleared >= 14 || run.victory,
+    check: (run) => Boolean(run.bossDefeatedNights?.includes(14)),
   },
   {
     id: 'ach_burn_12_cards',
