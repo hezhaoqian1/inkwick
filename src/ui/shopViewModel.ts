@@ -8504,6 +8504,7 @@ function abbreviateBuildHealthTargetLabel(targetHandLabel: string): string {
       return '融合';
     case '两对/葫芦':
       return '两对';
+    case '伴弃/两对':
     case '伴弃换牌':
       return '伴弃';
     case '大散牌':
@@ -8717,7 +8718,10 @@ export function computeShopDeckBuildHealth(
     profile !== null && isEarlyNight
       ? Math.max(
           0,
-          Math.min(100, Math.round((nearReadyCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100)),
+          Math.min(
+            100 - targetHitRatePct,
+            Math.round((nearReadyCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100),
+          ),
         )
       : undefined;
   const avgSmartScore = Math.round(totalSmartScore / BOSS_ESTIMATE_SAMPLE_COUNT);
@@ -8907,6 +8911,7 @@ function resolveBuildHealthDeltaTone(
   hitRateDeltaPct: number,
   smartScoreDelta: number,
   smartScoreDeltaPct: number,
+  nearReadyDeltaPct: number = 0,
 ): 'upgrade' | 'downgrade' | 'neutral' {
   const sameTargetLabel = before.targetHandLabel === after.targetHandLabel;
   if (!sameTargetLabel) {
@@ -8933,6 +8938,9 @@ function resolveBuildHealthDeltaTone(
   }
   if (smartScoreDelta < 0 || (smartScoreDelta === 0 && hitRateDeltaPct < 0)) {
     return 'downgrade';
+  }
+  if (smartScoreDelta === 0 && hitRateDeltaPct === 0 && nearReadyDeltaPct !== 0) {
+    return nearReadyDeltaPct > 0 ? 'upgrade' : 'downgrade';
   }
   return 'neutral';
 }
@@ -9162,6 +9170,10 @@ export function previewShopDeckBuildHealthAction(
   }
 
   const hitRateDeltaPct = after.targetHitRatePct - before.targetHitRatePct;
+  const nearReadyDeltaPct =
+    before.nearReadyRatePct !== undefined && after.nearReadyRatePct !== undefined
+      ? after.nearReadyRatePct - before.nearReadyRatePct
+      : 0;
   const smartScoreDelta = after.avgSmartScore - before.avgSmartScore;
   const smartScoreDeltaPct =
     before.avgSmartScore > 0
@@ -9177,23 +9189,34 @@ export function previewShopDeckBuildHealthAction(
     hitRateDeltaPct,
     smartScoreDelta,
     smartScoreDeltaPct,
+    nearReadyDeltaPct,
   );
 
   const previewTag = resolveBuildHealthPreviewTag(action);
 
   let previewText: string;
+  const afterLeadLabel =
+    after.nearReadyRatePct !== undefined && after.targetHitRatePct < 38
+      ? after.pillText
+      : `${after.targetHandLabel} ${after.targetHitRatePct}%`;
   if (!sameTargetLabel) {
-    previewText = `${after.targetHandLabel} ${after.targetHitRatePct}% · 均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)})（动脑 ${after.brainVsMashRatio.toFixed(1)}×）`;
+    previewText = `${afterLeadLabel} · 均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)})（动脑 ${after.brainVsMashRatio.toFixed(1)}×）`;
   } else if (hitRateDeltaPct !== 0) {
     const scorePart =
       smartScoreDelta !== 0
         ? ` · 均分 ${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}（动脑 ${after.brainVsMashRatio.toFixed(1)}×）`
         : ` · 动脑 ${after.brainVsMashRatio.toFixed(1)}×`;
     previewText = `${after.targetHandLabel} ${before.targetHitRatePct}%→${after.targetHitRatePct}% (${fmtSignedPct(hitRateDeltaPct)})${scorePart}`;
+  } else if (nearReadyDeltaPct !== 0) {
+    const scorePart =
+      smartScoreDelta !== 0
+        ? ` · 均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)})`
+        : ` · 主力均分 ${formatBuildHealthScore(after.avgSmartScore)}`;
+    previewText = `听牌 ${before.nearReadyRatePct}%→${after.nearReadyRatePct}% (${fmtSignedPct(nearReadyDeltaPct)})${scorePart}`;
   } else if (smartScoreDelta !== 0) {
-    previewText = `主力均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}) · ${after.targetHandLabel} ${after.targetHitRatePct}%`;
+    previewText = `主力均分 ${formatBuildHealthScore(before.avgSmartScore)}→${formatBuildHealthScore(after.avgSmartScore)} (${fmtScoreDeltaTag(smartScoreDelta, smartScoreDeltaPct)}) · ${afterLeadLabel}`;
   } else {
-    previewText = `${after.targetHandLabel} ${after.targetHitRatePct}% · 主力均分 ${formatBuildHealthScore(after.avgSmartScore)}（无显著变动）`;
+    previewText = `${afterLeadLabel} · 主力均分 ${formatBuildHealthScore(after.avgSmartScore)}（无显著变动）`;
   }
 
   return {

@@ -2010,6 +2010,9 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(n2Faceless.healthTier).toBe('shaping');
     expect(n2Faceless.pillText).toContain('听牌');
     expect(n2Faceless.tooltipText).toContain('无面伶常规摸牌影牌权重 ×2');
+    expect(n2Faceless.targetHitRatePct + (n2Faceless.nearReadyRatePct ?? 0)).toBeLessThanOrEqual(
+      100,
+    );
     assertPureChineseHealth(n2Faceless);
 
     // 6. N2 1-wick 烬门（余烬 + 40 张起始牌组，两对无 1 牌听牌分支）：可行早期起手展示「两对起步 X% · 待提纯」
@@ -2050,5 +2053,89 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(n6Unpurified.tooltipText).not.toContain('起步中');
     expect(n6Unpurified.tooltipText).not.toContain('1 牌听牌');
     assertPureChineseHealth(n6Unpurified);
+  });
+
+  it('[N1-FEEL-3][RT9-AUDIT] 修复双烬「伴弃/两对」断字、N1-N3 悬停听牌/起步联动与命中+听牌<=100%', () => {
+    // 1. [P2-1] 2-烬共鸣（伴弃/两对·同元素）：低命中早期构筑不得被 .slice(0,4) 截成残词「伴弃/两」
+    const lowPairDeck: Card[] = [
+      ...Array.from({ length: 10 }, (_, i) => mkCard(`rt9_e_${i}`, 'ember', (i + 1) as Card['rank'])),
+      ...Array.from({ length: 10 }, (_, i) => mkCard(`rt9_f_${i}`, 'frost', (i + 1) as Card['rank'])),
+      ...Array.from({ length: 10 }, (_, i) => mkCard(`rt9_t_${i}`, 'thunder', (i + 1) as Card['rank'])),
+      ...Array.from({ length: 10 }, (_, i) => mkCard(`rt9_s_${i}`, 'shadow', (i + 1) as Card['rank'])),
+    ];
+    // 10 点数各 4 张去掉每点 2 张变成 20 张（10 点数各 2 张）保证 2-烬伴弃/两对命中率 < 38% 且有 10 张烬牌
+    const sparseDeck: Card[] = [
+      ...lowPairDeck.slice(0, 10),
+      ...lowPairDeck.slice(10, 20),
+    ];
+    const ember2Player = {
+      ...createInitialShopPlayer('book_burner', 200),
+      deck: sparseDeck,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember' as const, stacks: 0 },
+        { id: 'wick_ember_furnace', sect: 'ember' as const, stacks: 0 },
+      ],
+    };
+    const ember2Health = computeShopDeckBuildHealth({ night: 2 }, ember2Player, WICKS_BY_ID)!;
+    expect(ember2Health.targetHandLabel).toBe('伴弃/两对');
+    expect(ember2Health.targetHitRatePct).toBeLessThan(38);
+    expect(ember2Health.pillText).not.toContain('伴弃/两');
+    expect(ember2Health.pillText).toMatch(/^伴弃/);
+    assertPureChineseHealth(ember2Health);
+
+    // 2. [P2-2b] 0 → 1 芯跨方向悬停（N2 0 芯悬停寒砚）：previewText 用 after.pillText（同素起步 · 霜 10/40）而非裸「同元素 0%」
+    const n2ZeroFrost = createInitialShopPlayer('frost_wanderer', 120);
+    const winterInkDef = WICKS_BY_ID.wick_winter_ink!;
+    const hoverZeroToOne = previewShopDeckBuildHealthAction(
+      { night: 2 },
+      n2ZeroFrost,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: winterInkDef.id,
+          name: winterInkDef.name,
+          sect: winterInkDef.sect,
+          isTwin: false,
+          price: winterInkDef.price,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    )!;
+    expect(hoverZeroToOne).not.toBeNull();
+    expect(hoverZeroToOne.after.pillText).toBe('同素起步 · 霜 10/40');
+    expect(hoverZeroToOne.previewText).toContain('同素起步 · 霜 10/40');
+    expect(hoverZeroToOne.previewText).not.toContain('同元素 0%');
+
+    // 3. [P2-2a] N1-N3 同方向改牌仅抬升 nearReadyRatePct（hitRateDelta===0 & smartScoreDelta===0）时，须返 upgrade 且展示听牌变动而非「无显著变动」
+    const n2Frost1 = {
+      ...createInitialShopPlayer('frost_wanderer', 200),
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost' as const, stacks: 0 }],
+    };
+    const n2ShopFrost1 = openNightShop(2, n2Frost1, [], new SeededRng('rt9-n2-near-dye'));
+    let foundNearOnlyUpgrade = false;
+    for (const card of n2Frost1.deck) {
+      if (card.element === 'frost') continue;
+      const pv = previewShopDeckBuildHealthAction(
+        n2ShopFrost1,
+        n2Frost1,
+        { kind: 'deck_service', mode: 'dye', cardId: card.id, targetElement: 'frost' },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      );
+      if (
+        pv &&
+        pv.hitRateDeltaPct === 0 &&
+        pv.smartScoreDelta === 0 &&
+        (pv.after.nearReadyRatePct ?? 0) > (pv.before.nearReadyRatePct ?? 0)
+      ) {
+        foundNearOnlyUpgrade = true;
+        expect(pv.tone).toBe('upgrade');
+        expect(pv.previewText).toContain('听牌');
+        expect(pv.previewText).not.toContain('无显著变动');
+        break;
+      }
+    }
+    expect(foundNearOnlyUpgrade).toBe(true);
   });
 });
