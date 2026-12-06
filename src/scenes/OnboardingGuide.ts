@@ -1459,6 +1459,9 @@ export class OnboardingSlipUI {
       return;
     }
     if (shouldDock && shopBackdropEl) {
+      if (this.isShopDocked && this.rootEl.parentNode === shopBackdropEl) {
+        return;
+      }
       const colsEl =
         typeof shopBackdropEl.querySelector === 'function'
           ? shopBackdropEl.querySelector<HTMLElement>('.iw-shop-columns')

@@ -5,6 +5,10 @@ import {
   DEFAULT_ARENA_CONFIG,
   type CombatSnapshot,
 } from '../src/sim/combat';
+import {
+  OnboardingSlipUI,
+  type OnboardingViewState,
+} from '../src/scenes/OnboardingGuide';
 
 vi.mock('phaser', () => ({
   default: {
@@ -262,5 +266,94 @@ describe('Round 6 Independent Read-Only Quality Audit Reproduction Tests ([R6-01
     expect(sealScreenTop).toBeGreaterThanOrEqual(internal.bossPointerLabel.y + 9);
 
     renderer.destroy();
+  });
+
+  it('[R6-02 P2] OnboardingSlipUI.syncShopDock does not re-query .iw-shop-columns at 60Hz once docked', () => {
+    const makeEl = (tag: string) => {
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        parentNode: null,
+        children: [] as unknown[],
+        className: '',
+        textContent: '',
+        attributes: {} as Record<string, string>,
+        classList: {
+          add(c: string) { classes.add(c); },
+          remove(c: string) { classes.delete(c); },
+          toggle(c: string, f?: boolean) {
+            if (f ?? !classes.has(c)) classes.add(c);
+            else classes.delete(c);
+          },
+        },
+        setAttribute(k: string, v: string) { (this.attributes as Record<string, string>)[k] = v; },
+        addEventListener() {},
+        append(...nodes: Array<Record<string, unknown>>) {
+          for (const n of nodes) {
+            n.parentNode = el;
+            (el.children as unknown[]).push(n);
+          }
+        },
+        appendChild(n: Record<string, unknown>) {
+          n.parentNode = el;
+          (el.children as unknown[]).push(n);
+          return n;
+        },
+        insertBefore(n: Record<string, unknown>) {
+          n.parentNode = el;
+          (el.children as unknown[]).unshift(n);
+          return n;
+        },
+        replaceChildren(...nodes: unknown[]) {
+          el.children = nodes;
+        },
+        remove() {
+          el.parentNode = null;
+        },
+      };
+      return el;
+    };
+
+    const doc: Record<string, unknown> = {
+      head: makeEl('head'),
+      getElementById: () => null,
+      createElement: (tag: string) => {
+        const e = makeEl(tag);
+        e.ownerDocument = doc;
+        return e;
+      },
+      createTextNode: (t: string) => ({ textContent: t }),
+    };
+
+    const container = makeEl('div');
+    container.ownerDocument = doc;
+    const colsEl = makeEl('div');
+    const shopBackdropEl = makeEl('div');
+    const querySelectorSpy = vi.fn((sel: string) => (sel === '.iw-shop-columns' ? colsEl : null));
+    shopBackdropEl.querySelector = querySelectorSpy;
+
+    const ui = new OnboardingSlipUI();
+    ui.mount(container as unknown as HTMLElement);
+
+    const shopView: OnboardingViewState = {
+      active: true,
+      visible: true,
+      stage: 'n2_shop_wicks',
+      tag: '二夜夜市',
+      text: '购入同门派灯芯',
+      placement: 'shop-bottom',
+      offsetForWicks: false,
+      hideHandDock: false,
+      hideWickBar: false,
+      handJustRevealed: false,
+      completed: false,
+    };
+
+    for (let i = 0; i < 60; i++) {
+      ui.update(shopView, shopBackdropEl as unknown as HTMLElement);
+    }
+
+    expect(querySelectorSpy).toHaveBeenCalledTimes(1);
+    ui.destroy();
   });
 });
