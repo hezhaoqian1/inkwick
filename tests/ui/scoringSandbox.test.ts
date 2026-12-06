@@ -355,7 +355,7 @@ describe('ScoringSandbox · Formation Master & Boss 35% Cap Upgrade', () => {
     expect(p20.bossCap!.singleCastCap).toBe(
       Math.floor(INK_SEA_LORD_MAX_HP * INK_SEA_LORD_SINGLE_HIT_CAP_FRAC),
     );
-    expect(p20.bossCap!.singleCastCap).toBe(315000);
+    expect(p20.bossCap!.singleCastCap).toBe(210000);
 
     const pNormal = computeSandboxCombatPreview(res3, {
       walkerId: 'formation_master',

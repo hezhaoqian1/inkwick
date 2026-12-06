@@ -1995,7 +1995,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       expect(n14.bossHpAnchor).toBe(THOUSAND_LANTERNS_MAX_HP);
     }
     expect(n20.bossHpAnchor).toBe(INK_SEA_LORD_MAX_HP);
-    expect(n20.bossHpAnchor).toBe(900_000);
+    expect(n20.bossHpAnchor).toBe(600_000);
     expect(n7.castsToKillBoss).not.toBeNull();
     expect(n7.castsToKillBoss!).toBeGreaterThanOrEqual(2.8);
     expect(n20.castsToKillBoss).not.toBeNull();
