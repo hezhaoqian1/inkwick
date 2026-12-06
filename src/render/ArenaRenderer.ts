@@ -4049,6 +4049,20 @@ export class ArenaRenderer {
       snapshot.phase,
       this.lowHpFeelScratch,
     );
+    let nearbyPlayerEnemies = 0;
+    const playerX = snapshot.player.x;
+    const playerY = snapshot.player.y;
+    const snapEnemies = snapshot.enemies;
+    for (let i = 0; i < snapEnemies.length; i++) {
+      const e = snapEnemies[i];
+      if (e.isBoss || e.hp <= 0) continue;
+      const pdx = e.x - playerX;
+      const pdy = e.y - playerY;
+      if (pdx * pdx + pdy * pdy <= 19600) {
+        nearbyPlayerEnemies += 1;
+      }
+    }
+    this.nearbyPlayerEnemyCount = nearbyPlayerEnemies;
     this.syncPlayer(snapshot.player, dt, lowHpFeel);
     this.updateBulletGraze(snapshot.projectiles, snapshot.player, snapshot.phase, dt);
     this.updatePillarBlockFlashes(snapshot.shockwaves, dt);
@@ -5286,11 +5300,39 @@ export class ArenaRenderer {
         coalesceTarget.accumulatedAmount += roundedAmount + pending;
         coalesceTarget.mergeAge = 0;
         coalesceTarget.popTimer = DAMAGE_MERGE_POP_SEC;
-        coalesceTarget.life = Math.min(
-          coalesceTarget.maxLife,
-          coalesceTarget.life + 0.14,
-        );
-        coalesceTarget.textDirty = true;
+        if (
+          !crit &&
+          !isTinyDot &&
+          !isBurnDot &&
+          (coalesceTarget.baseAlpha < 1 || (isMajor && !coalesceTarget.isMajor))
+        ) {
+          coalesceTarget.baseAlpha = 1;
+          coalesceTarget.baseScale = Math.max(
+            coalesceTarget.baseScale,
+            isMajor ? 0.94 * 1.08 : 0.94,
+          );
+          coalesceTarget.isMajor = coalesceTarget.isMajor || isMajor;
+          coalesceTarget.maxLife = Math.max(coalesceTarget.maxLife, 0.56);
+          coalesceTarget.life = coalesceTarget.maxLife;
+          coalesceTarget.textFlushCooldown = 0.085;
+          coalesceTarget.textDirty = false;
+          this.applyFloatingTextStyleAndLabel(
+            coalesceTarget,
+            `${coalesceTarget.accumulatedAmount}`,
+            numColor,
+            numColor === ELEMENT_HEX.thunder ? PALETTE_HEX.nightInk : '#F8F4EA',
+            3,
+          );
+          coalesceTarget.text
+            .setScale(coalesceTarget.baseScale * 1.16)
+            .setAlpha(coalesceTarget.baseAlpha);
+        } else {
+          coalesceTarget.life = Math.min(
+            coalesceTarget.maxLife,
+            coalesceTarget.life + 0.14,
+          );
+          coalesceTarget.textDirty = true;
+        }
         return false;
       }
     }
@@ -8123,9 +8165,23 @@ export class ArenaRenderer {
     const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 48 : Infinity;
     let visibleBurningCount = 0;
     let visibleContagiousCount = 0;
+    let visibleFrozenCrystalCount = 0;
     let visibleFrozenGlintCount = 0;
     let visibleChilledCount = 0;
+    let visibleArmorBreakCount = 0;
     let visibleHpBars = 0;
+    const maxRegularFrozenCrystal =
+      this.graphicsQuality === 'high'
+        ? 36
+        : this.graphicsQuality === 'medium'
+          ? 24
+          : 12;
+    const maxRegularArmorBreak =
+      this.graphicsQuality === 'high'
+        ? 36
+        : this.graphicsQuality === 'medium'
+          ? 24
+          : 12;
     const fullHpBarBudget =
       this.graphicsQuality === 'high'
         ? 18
@@ -8151,10 +8207,6 @@ export class ArenaRenderer {
         ).escortFadeAlpha
       : 1;
     let bossEntity: EnemyEntity | null = null;
-    this.nearbyPlayerEnemyCount = 0;
-    let nearbyPlayerEnemies = 0;
-    const playerX = player.x;
-    const playerY = player.y;
 
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -8165,13 +8217,6 @@ export class ArenaRenderer {
           this.enemyRadii.set(e.id, bossR);
         }
         continue;
-      }
-      if (e.hp > 0) {
-        const pdx = e.x - playerX;
-        const pdy = e.y - playerY;
-        if (pdx * pdx + pdy * pdy <= 19600) {
-          nearbyPlayerEnemies += 1;
-        }
       }
       this.seenEnemyIds.add(e.id);
       if (this.enemyRadii.get(e.id) !== e.radius) {
@@ -8323,28 +8368,33 @@ export class ArenaRenderer {
       // Status overlays: Frozen crystal + glints, Chilled rime chevron, and coexisting Burn / Contagious Nether-Ember
       // (strictly zero fillTriangle / zero earcut / zero red stroke rings per §7 & swarm hpBarGraphics budget!)
       if (isFrozen) {
-        visibleFrozenGlintCount += 1;
-        const cr = e.radius + 5;
-        hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.9);
-        hpG.beginPath();
-        hpG.moveTo(e.x, e.y - cr);
-        hpG.lineTo(e.x + cr * 0.85, e.y);
-        hpG.lineTo(e.x, e.y + cr);
-        hpG.lineTo(e.x - cr * 0.85, e.y);
-        hpG.closePath();
-        hpG.strokePath();
-        const frozenGlintBudget =
-          this.graphicsQuality === 'high'
-            ? 16
-            : this.graphicsQuality === 'medium'
-              ? 10
-              : 0;
-        if (visibleFrozenGlintCount <= frozenGlintBudget) {
-          hpG.fillStyle(0xdff6ff, 0.94);
-          hpG.fillRect(e.x - 1.5, e.y - cr - 1.5, 3, 3);
-          hpG.fillRect(e.x + cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
-          hpG.fillRect(e.x - 1.5, e.y + cr - 1.5, 3, 3);
-          hpG.fillRect(e.x - cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+        if (e.elite || visibleFrozenCrystalCount < maxRegularFrozenCrystal) {
+          if (!e.elite) {
+            visibleFrozenCrystalCount += 1;
+          }
+          visibleFrozenGlintCount += 1;
+          const cr = e.radius + 5;
+          hpG.lineStyle(1.8, ELEMENT_COLORS.frost, 0.9);
+          hpG.beginPath();
+          hpG.moveTo(e.x, e.y - cr);
+          hpG.lineTo(e.x + cr * 0.85, e.y);
+          hpG.lineTo(e.x, e.y + cr);
+          hpG.lineTo(e.x - cr * 0.85, e.y);
+          hpG.closePath();
+          hpG.strokePath();
+          const frozenGlintBudget =
+            this.graphicsQuality === 'high'
+              ? 16
+              : this.graphicsQuality === 'medium'
+                ? 10
+                : 0;
+          if (visibleFrozenGlintCount <= frozenGlintBudget) {
+            hpG.fillStyle(0xdff6ff, 0.94);
+            hpG.fillRect(e.x - 1.5, e.y - cr - 1.5, 3, 3);
+            hpG.fillRect(e.x + cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+            hpG.fillRect(e.x - 1.5, e.y + cr - 1.5, 3, 3);
+            hpG.fillRect(e.x - cr * 0.85 - 1.5, e.y - 1.5, 3, 3);
+          }
         }
       } else if (e.slowTimer > 0) {
         visibleChilledCount += 1;
@@ -8430,7 +8480,15 @@ export class ArenaRenderer {
       }
 
       // Breaker Lantern armor-break vulnerability sigil (fractured warm cinnabar-gold diamond on right shoulder; zero earcut)
-      if (e.armorBreakTimer !== undefined && e.armorBreakTimer > 0 && e.hp > 0) {
+      if (
+        e.armorBreakTimer !== undefined &&
+        e.armorBreakTimer > 0 &&
+        e.hp > 0 &&
+        (e.elite || visibleArmorBreakCount < maxRegularArmorBreak)
+      ) {
+        if (!e.elite) {
+          visibleArmorBreakCount += 1;
+        }
         const abAlpha = e.armorBreakTimer < 0.8 ? clamp(e.armorBreakTimer / 0.8, 0.3, 1) : 1;
         const mx = e.x + e.radius + 7;
         const my = e.y - 4;
@@ -8510,8 +8568,6 @@ export class ArenaRenderer {
         label.setPosition(e.x, e.y - yOff);
       }
     }
-
-    this.nearbyPlayerEnemyCount = nearbyPlayerEnemies;
 
     for (const [id, sprite] of this.enemySprites) {
       if (!this.seenEnemyIds.has(id)) {
@@ -18352,7 +18408,7 @@ export class ArenaRenderer {
     const screenX = (bossEntity.x - cam.scrollX - halfViewW) * zoom + halfViewW;
     const screenY = (bossEntity.y - cam.scrollY - halfViewH) * zoom + halfViewH;
 
-    // Safe frame clearing top opaque Boss HUD bar (+44px + 3px shadow + 27px arrowhead tip) and bottom 185px hand dock
+    // Safe frame clearing top opaque Boss HUD bar (+44px + 3px shadow + 27px arrowhead tip) and bottom 216px hand dock (+28px arrowhead tip)
     const bossBarTop =
       this.externalBossHudTopY !== null
         ? this.externalBossHudTopY
@@ -18369,7 +18425,7 @@ export class ArenaRenderer {
         ? Math.min(viewH * 0.45, bossBarTop + 128)
         : Math.min(viewH * 0.42, bossBarTop + 78);
     const safeMinY = northClearanceY;
-    const safeMaxY = Math.max(safeMinY + 40, viewH - 216);
+    const safeMaxY = Math.max(safeMinY + 40, viewH - CAMERA_BOTTOM_MARGIN_PX - 28);
 
     const edgePad = 24;
     const isNearOrOffscreen =
@@ -18553,11 +18609,10 @@ export class ArenaRenderer {
     }
 
     // Outermost visual reach of chevron tip (18px) + diamond radius (3.8px) = 21.8px;
-    // pad safeMinY / safeMaxY by 24px so arrow tip NEVER intrudes into bossHudBottomY or bottom hand dock.
+    // pad safeMinY / safeMaxY by 24px so arrow tip NEVER intrudes into bossHudBottomY or bottom 216px hand dock.
     const tipDistScreen = 18;
     const tipDiamondScreen = 3.8;
     const tipMarginScreen = Math.ceil(tipDistScreen + tipDiamondScreen) + 2; // 24px
-    const bottomSafeY = viewH - 186;
 
     const safeMinX = 48;
     const safeMaxX = Math.max(safeMinX + 40, viewW - 48);
@@ -18567,7 +18622,10 @@ export class ArenaRenderer {
         ? Math.min(viewH * 0.45, bossHudTopY + 128)
         : 0;
     const safeMinY = Math.max(bossHudBottomY + tipMarginScreen, bannerSafeMinY, 146);
-    const safeMaxY = Math.max(safeMinY + 40, Math.min(viewH - 216, bottomSafeY - tipMarginScreen));
+    const safeMaxY = Math.max(
+      safeMinY + 40,
+      viewH - CAMERA_BOTTOM_MARGIN_PX - tipMarginScreen,
+    );
 
     const cx = (safeMinX + safeMaxX) * 0.5;
     const cy = (safeMinY + safeMaxY) * 0.5;
@@ -18784,10 +18842,13 @@ export class ArenaRenderer {
       }
       if (
         this.bossOffscreenVisible &&
-        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28 &&
-        this.bossOffscreenPosY < cam.height * 0.5
+        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28
       ) {
-        topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 34);
+        if (this.bossOffscreenPosY < cam.height * 0.5) {
+          topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 34);
+        } else {
+          bottomSafeScreenY = Math.min(bottomSafeScreenY, this.bossOffscreenPosY - 34);
+        }
       }
       bottomSafeScreenY = Math.max(topSafeScreenY + 28, bottomSafeScreenY);
     }
@@ -18903,7 +18964,7 @@ export class ArenaRenderer {
       );
       let bottomSafeScreenY = Math.max(
         topSafeScreenY + 28,
-        cam.height - CAMERA_BOTTOM_MARGIN_PX,
+        cam.height - CAMERA_BOTTOM_MARGIN_PX - 12,
       );
       if (
         this.bossPointerVisible &&
@@ -18917,10 +18978,13 @@ export class ArenaRenderer {
       }
       if (
         this.bossOffscreenVisible &&
-        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28 &&
-        this.bossOffscreenPosY < cam.height * 0.5
+        Math.abs(labelScreenX - this.bossOffscreenPosX) < labelHalfScreenW + 28
       ) {
-        topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 45);
+        if (this.bossOffscreenPosY < cam.height * 0.5) {
+          topSafeScreenY = Math.max(topSafeScreenY, this.bossOffscreenPosY + 45);
+        } else {
+          bottomSafeScreenY = Math.min(bottomSafeScreenY, this.bossOffscreenPosY - 45);
+        }
       }
       bottomSafeScreenY = Math.max(topSafeScreenY + 24, bottomSafeScreenY);
       const topSafeWorldY = viewTop + topSafeScreenY * invZoom;
