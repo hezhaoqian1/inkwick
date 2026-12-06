@@ -888,6 +888,8 @@ export class ArenaRenderer {
   private graphicsQuality: GraphicsQuality = 'high';
   /** Live enemy count from most recent render() frame, enabling adaptive density under 60+ swarms while keeping normal & Boss waves at 100% full detail. */
   private lastSwarmEnemyCount = 0;
+  /** Live non-boss enemies within 140px of the player on the most recent syncEnemies() frame. */
+  private nearbyPlayerEnemyCount = 0;
   private showDamageNumbers = true;
   private renderTime = 0;
   private walkPhase = 0;
@@ -2427,8 +2429,11 @@ export class ArenaRenderer {
         fn.chainAge = 0;
         fn.popTimer = 0;
         fn.isMajor = false;
+        fn.isCrit = false;
         fn.baseAlpha = 1;
         fn.life = 0;
+        fn.textFlushCooldown = 0;
+        fn.textDirty = false;
         fn.text.setVisible(false);
       }
       this.activeFloatingCount = 0;
@@ -2605,6 +2610,7 @@ export class ArenaRenderer {
       fn.chainAge = 0;
       fn.popTimer = 0;
       fn.isMajor = false;
+      fn.isCrit = false;
       fn.baseAlpha = 1;
       fn.life = 0;
       fn.textFlushCooldown = 0;
@@ -2614,6 +2620,7 @@ export class ArenaRenderer {
     this.activeFloatingCount = 0;
     this.suppressedDotTotals.clear();
     this.lastSwarmEnemyCount = 0;
+    this.nearbyPlayerEnemyCount = 0;
 
     this.castCalloutTimer = 0;
     this.castCalloutText.setVisible(false);
@@ -3400,6 +3407,7 @@ export class ArenaRenderer {
           if (this.showDamageNumbers) {
             const isDirectSpell = ev.isSpell === true && !isBurnDot;
             const isBossTarget = activeBossId >= 0 && ev.enemyId === activeBossId;
+            const isDenseSwarm = this.lastSwarmEnemyCount >= 45;
             const allowCritText = isBossTarget || batchCritTexts < maxBatchCritTexts;
             const allowNewNonCritText =
               isBossTarget ||
@@ -3408,7 +3416,7 @@ export class ArenaRenderer {
                 : this.activeFloatingCount < 16 ||
                   batchNonCritTexts < maxBatchNonCritTexts);
             if (
-              !(ev.crit && !allowCritText) &&
+              (!(ev.crit && !allowCritText) || isDenseSwarm) &&
               this.recordEnemyDamageNumber(
                 ev.enemyId,
                 ev.x,
@@ -3420,6 +3428,7 @@ export class ArenaRenderer {
                 ev.element,
                 isBossTarget,
                 allowNewNonCritText,
+                activeBossId,
               )
             ) {
               if (ev.crit && !isBossTarget) {
@@ -4074,6 +4083,7 @@ export class ArenaRenderer {
       snapshot.player,
       snapshot.night,
       lowHpFeel,
+      snapshot.phase,
     );
     this.updateLowHpVeil(lowHpFeel);
     this.updateEndgamePressureOverlay(snapshot);
@@ -4266,6 +4276,8 @@ export class ArenaRenderer {
     this.lastEndgameCrimsonQ = -1;
     this.lastEndgameFinalStretch = -1;
     this.lastEndgameUrgQ = -1;
+    this.lastSwarmEnemyCount = 0;
+    this.nearbyPlayerEnemyCount = 0;
   }
 
   // --- Static Courtyard & Lantern Setup ---
@@ -5183,6 +5195,7 @@ export class ArenaRenderer {
     element?: ElementType,
     isBossTarget = false,
     allowNewNonCritText = true,
+    activeBossId = -1,
   ): boolean {
     if (
       !isBossTarget &&
@@ -5191,10 +5204,11 @@ export class ArenaRenderer {
     ) {
       return false;
     }
+    const roundedAmount = Math.round(amount);
     const targetRadius = this.enemyRadii.get(enemyId) ?? 17;
     const anchorY = ey - targetRadius - 26;
     const isExemptMajor = crit || isBossTarget;
-    const isMajor = crit || (isDirectSpell && amount > 4);
+    const isMajor = crit || (isDirectSpell && roundedAmount > 4);
     if (!isMajor && !isBossTarget) {
       if (this.graphicsQuality === 'low') {
         return false;
@@ -5202,12 +5216,12 @@ export class ArenaRenderer {
       if (
         (this.graphicsQuality === 'medium' || this.lastSwarmEnemyCount >= 60) &&
         isBurnDot &&
-        amount < 12
+        roundedAmount < 12
       ) {
         return false;
       }
     }
-    const isTinyDot = isBurnDot && !crit && !isDirectSpell && amount < DOT_SUPPRESS_THRESHOLD;
+    const isTinyDot = isBurnDot && !crit && !isDirectSpell && roundedAmount < DOT_SUPPRESS_THRESHOLD;
     const numColor =
       element === 'ember'
         ? EMBER_DAMAGE_NUM_HEX
@@ -5215,18 +5229,84 @@ export class ArenaRenderer {
           ? ELEMENT_HEX[element]
           : PALETTE_HEX.inkBlack;
 
+    // Dense-swarm (>= 45 live enemies) non-boss spatial coalescing & active popup cap (zero alloc)
+    const isDenseSwarmNonBoss = this.lastSwarmEnemyCount >= 45 && !isBossTarget;
+    let activeNonBossCount = 0;
+    let maxActiveNonBoss = 44;
+    if (isDenseSwarmNonBoss) {
+      maxActiveNonBoss =
+        this.graphicsQuality === 'low'
+          ? 8
+          : this.graphicsQuality === 'medium'
+            ? 10
+            : 14;
+      const coalesceR = crit ? 68 : 54;
+      const coalesceRadiusSq = coalesceR * coalesceR;
+      let coalesceTarget: FloatingNumber | null = null;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      if (this.activeFloatingCount > 0) {
+        for (let i = 0; i < this.floatingNumbers.length; i++) {
+          const fn = this.floatingNumbers[i];
+          if (!fn.active || fn.enemyId < 0 || fn.enemyId === activeBossId) {
+            continue;
+          }
+          activeNonBossCount += 1;
+          if (
+            fn.isCrit === crit &&
+            fn.mergeAge <= 0.3 &&
+            fn.chainAge <= 0.9
+          ) {
+            const dx = fn.x - ex;
+            const dy = fn.y - anchorY;
+            const distSq = dx * dx + dy * dy;
+            if (distSq <= coalesceRadiusSq && distSq < bestDistSq) {
+              bestDistSq = distSq;
+              coalesceTarget = fn;
+            }
+          }
+        }
+      }
+      if (coalesceTarget) {
+        const pending = !crit ? this.consumeSuppressedDot(enemyId) : 0;
+        coalesceTarget.accumulatedAmount += roundedAmount + pending;
+        coalesceTarget.mergeAge = 0;
+        coalesceTarget.popTimer = DAMAGE_MERGE_POP_SEC;
+        coalesceTarget.life = Math.min(
+          coalesceTarget.maxLife,
+          coalesceTarget.life + 0.14,
+        );
+        coalesceTarget.textDirty = true;
+        return false;
+      }
+    }
+
     // 1. Crits & Boss hits always pop independently; non-crit AoE spell hits respect swarm batch budget
     if (isMajor && (isExemptMajor || allowNewNonCritText)) {
+      if (
+        isDenseSwarmNonBoss &&
+        (activeNonBossCount >= maxActiveNonBoss || !allowNewNonCritText)
+      ) {
+        return false;
+      }
       const color = crit ? ELEMENT_HEX.thunder : numColor;
+      const compactSwarmCrit = isDenseSwarmNonBoss && crit;
       this.spawnFloatingText(
         ex,
         anchorY,
-        crit ? `${amount}!` : `${amount}`,
+        crit ? `${roundedAmount}!` : `${roundedAmount}`,
         color,
         crit,
-        isDirectSpell && !crit ? 1.08 : 1.0,
+        compactSwarmCrit ? 0.86 : isDirectSpell && !crit ? 1.08 : 1.0,
         false,
-        { enemyId, amount, isMajor: true, baseAlpha: 1.0 },
+        compactSwarmCrit
+          ? {
+              enemyId,
+              amount: roundedAmount,
+              isMajor: true,
+              baseAlpha: 1.0,
+              lifeSec: 0.5,
+            }
+          : { enemyId, amount: roundedAmount, isMajor: true, baseAlpha: 1.0 },
       );
       return !isBossTarget;
     }
@@ -5243,7 +5323,7 @@ export class ArenaRenderer {
           fn.chainAge <= DAMAGE_MERGE_MAX_CHAIN_SEC
         ) {
           const pending = this.consumeSuppressedDot(enemyId);
-          fn.accumulatedAmount += amount + pending;
+          fn.accumulatedAmount += roundedAmount + pending;
           fn.mergeAge = 0;
           fn.life = fn.maxLife;
           fn.popTimer = DAMAGE_MERGE_POP_SEC;
@@ -5293,12 +5373,15 @@ export class ArenaRenderer {
         bucket = { amount: 0, lastTime: this.renderTime };
         this.suppressedDotTotals.set(enemyId, bucket);
       }
-      bucket.amount += amount;
+      bucket.amount += roundedAmount;
       bucket.lastTime = this.renderTime;
       if (bucket.amount < DOT_SUPPRESS_THRESHOLD) {
         return false;
       }
-      if (!isExemptMajor && !allowNewNonCritText) {
+      if (
+        (!isExemptMajor && !allowNewNonCritText) ||
+        (isDenseSwarmNonBoss && activeNonBossCount >= maxActiveNonBoss)
+      ) {
         return false;
       }
       const flushed = bucket.amount;
@@ -5319,10 +5402,13 @@ export class ArenaRenderer {
     }
 
     // 4. Fresh non-major popup (throttled under swarm load to prevent texImage2D spikes; crits & Boss exempt)
-    if (!isExemptMajor && !allowNewNonCritText) {
+    if (
+      (!isExemptMajor && !allowNewNonCritText) ||
+      (isDenseSwarmNonBoss && activeNonBossCount >= maxActiveNonBoss)
+    ) {
       return false;
     }
-    const totalAmount = amount + this.consumeSuppressedDot(enemyId);
+    const totalAmount = roundedAmount + this.consumeSuppressedDot(enemyId);
     if (isBurnDot) {
       const dotSlot = enemyId % 3;
       const dotOffsetX = dotSlot === 0 ? -13 : dotSlot === 1 ? 13 : -8;
@@ -5663,7 +5749,8 @@ export class ArenaRenderer {
 
     if (player.hurtTimer > 0) {
       const blinkOn = Math.floor(this.renderTime * 26) % 2 === 0;
-      this.playerSprite.setAlpha(blinkOn ? 0.5 : 1);
+      const hurtBlinkAlpha = this.nearbyPlayerEnemyCount >= 4 ? 0.72 : 0.5;
+      this.playerSprite.setAlpha(blinkOn ? hurtBlinkAlpha : 1);
       if (blinkOn) {
         this.playerSprite.setTint(ELEMENT_COLORS.ember);
       } else if (this.playerSprite.isTinted) {
@@ -8047,6 +8134,10 @@ export class ArenaRenderer {
         ).escortFadeAlpha
       : 1;
     let bossEntity: EnemyEntity | null = null;
+    this.nearbyPlayerEnemyCount = 0;
+    let nearbyPlayerEnemies = 0;
+    const playerX = player.x;
+    const playerY = player.y;
 
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -8057,6 +8148,13 @@ export class ArenaRenderer {
           this.enemyRadii.set(e.id, bossR);
         }
         continue;
+      }
+      if (e.hp > 0) {
+        const pdx = e.x - playerX;
+        const pdy = e.y - playerY;
+        if (pdx * pdx + pdy * pdy <= 19600) {
+          nearbyPlayerEnemies += 1;
+        }
       }
       this.seenEnemyIds.add(e.id);
       if (this.enemyRadii.get(e.id) !== e.radius) {
@@ -8395,6 +8493,8 @@ export class ArenaRenderer {
         label.setPosition(e.x, e.y - yOff);
       }
     }
+
+    this.nearbyPlayerEnemyCount = nearbyPlayerEnemies;
 
     for (const [id, sprite] of this.enemySprites) {
       if (!this.seenEnemyIds.has(id)) {
@@ -10815,6 +10915,7 @@ export class ArenaRenderer {
     player: Readonly<PlayerState>,
     night = 1,
     lowHpFeel?: LowHpFeelSpec,
+    phase: GamePhase = 'combat',
   ): void {
     const g = this.fxGraphics;
     g.clear();
@@ -11273,6 +11374,44 @@ export class ArenaRenderer {
             }
           }
         }
+      }
+    }
+
+    // High-density "破墨寻位金环" player locator halo above enemies & spell VFX (depth 15 < enemy danger projectiles 15.5; zero earcut, §7-safe)
+    if (
+      phase === 'combat' &&
+      this.nearbyPlayerEnemyCount >= 4 &&
+      player.hp > 0 &&
+      Number.isFinite(player.x) &&
+      Number.isFinite(player.y) &&
+      Number.isFinite(player.radius)
+    ) {
+      const density = Math.min(1, Math.max(0, (this.nearbyPlayerEnemyCount - 3) / 9));
+      const px = player.x;
+      const py = player.y;
+      const outerR = player.radius + 9;
+      const innerR = player.radius + 8;
+
+      const locatorLut = isLow
+        ? CIRCLE_LUT_6
+        : q === 'medium' || this.lastSwarmEnemyCount >= 60
+          ? CIRCLE_LUT_16
+          : CIRCLE_LUT_20;
+
+      g.lineStyle(3.4, PALETTE.nightInk, 0.65 * density);
+      this.strokeRingFast(g, px, py, outerR, locatorLut);
+
+      g.lineStyle(2.2, 0xfff6df, 0.92 * density);
+      this.strokeRingFast(g, px, py, innerR, locatorLut);
+
+      if (!isLow) {
+        const tickIn = innerR + 1;
+        const tickOut = innerR + 5.5;
+        g.lineStyle(1.8, PALETTE.lanternWarm, 0.88 * density);
+        g.lineBetween(px, py - tickIn, px, py - tickOut);
+        g.lineBetween(px, py + tickIn, px, py + tickOut);
+        g.lineBetween(px - tickIn, py, px - tickOut, py);
+        g.lineBetween(px + tickIn, py, px + tickOut, py);
       }
     }
   }
@@ -16539,6 +16678,7 @@ export class ArenaRenderer {
           fn.active = false;
           this.activeFloatingCount = Math.max(0, this.activeFloatingCount - 1);
           fn.enemyId = -1;
+          fn.isCrit = false;
           fn.chainAge = 0;
           fn.textFlushCooldown = 0;
           fn.textDirty = false;
@@ -16555,7 +16695,7 @@ export class ArenaRenderer {
           fn.textFlushCooldown = 0.085;
           this.applyFloatingTextStyleAndLabel(
             fn,
-            `${fn.accumulatedAmount}`,
+            fn.isCrit ? `${fn.accumulatedAmount}!` : `${fn.accumulatedAmount}`,
             fn.lastColor,
             fn.lastStroke,
             fn.lastStrokeThickness,
