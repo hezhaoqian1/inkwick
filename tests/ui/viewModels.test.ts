@@ -9281,4 +9281,62 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     expect(cycleC).toContain('ink_ember_6');
     expect(cycleC).toContain('none_ember_9');
   });
+
+  it('[RT5-P1-2] 泼墨全收 4–5 张无对子 2+2 融合散牌（含 10 张扩手牌）在 buildReady / betterHandHint 中不再被误杀', () => {
+    const mk = (id: string, element: Card['element'], rank: Card['rank']): Card => ({
+      id,
+      element,
+      rank,
+      seal: 'none',
+    });
+    const allInSteamWicks: readonly WickState[] = [
+      { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      { id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 },
+    ];
+    const hand5: readonly Card[] = [
+      mk('rt5_e9', 'ember', 9),
+      mk('rt5_e6', 'ember', 6),
+      mk('rt5_f8', 'frost', 8),
+      mk('rt5_f5', 'frost', 5),
+      mk('rt5_t2', 'thunder', 2),
+    ];
+
+    // 1. 空选态 computeBuildReadyHandCue 必须命中蒸汽爆融合且推荐牌包含 4 张核心牌
+    const readyCue = computeBuildReadyHandCue(hand5, allInSteamWicks, WICKS_BY_ID, SECTS)!;
+    expect(readyCue).not.toBeNull();
+    expect(readyCue.fusionName).toBe('蒸汽爆');
+    for (const coreId of ['rt5_e9', 'rt5_e6', 'rt5_f8', 'rt5_f5']) {
+      expect(readyCue.recommendedCardIds).toContain(coreId);
+    }
+
+    // 2. 选中单张 [4]（雷2）调用 computeHandPreview 必须给出指向蒸汽爆融合的 betterHandHint
+    const singlePreview = computeHandPreview(hand5, [4], { wicks: allInSteamWicks })!;
+    expect(singlePreview).not.toBeNull();
+    expect(singlePreview.betterHandHint).not.toBeNull();
+    expect(singlePreview.betterHandHint!.isFusion).toBe(true);
+    expect(singlePreview.betterHandHint!.fusionName).toBe('蒸汽爆');
+    for (const coreId of ['rt5_e9', 'rt5_e6', 'rt5_f8', 'rt5_f5']) {
+      expect(singlePreview.betterHandHint!.recommendedCardIds).toContain(coreId);
+    }
+
+    // 3. 10 张扩手牌走 scanStructuredHandCandidates 路径：无对子/无顺子/无同素，含 2烬+2霜仍能命中蒸汽爆
+    const hand10: readonly Card[] = [
+      mk('rt5_10_e9', 'ember', 9),
+      mk('rt5_10_e6', 'ember', 6),
+      mk('rt5_10_f8', 'frost', 8),
+      mk('rt5_10_f5', 'frost', 5),
+      mk('rt5_10_t1a', 'thunder', 1),
+      mk('rt5_10_t1b', 'thunder', 1),
+      mk('rt5_10_t4', 'thunder', 4),
+      mk('rt5_10_s2a', 'shadow', 2),
+      mk('rt5_10_s2b', 'shadow', 2),
+      mk('rt5_10_s10', 'shadow', 10),
+    ];
+    const readyCue10 = computeBuildReadyHandCue(hand10, allInSteamWicks, WICKS_BY_ID, SECTS)!;
+    expect(readyCue10).not.toBeNull();
+    expect(readyCue10.fusionName).toBe('蒸汽爆');
+    for (const coreId of ['rt5_10_e9', 'rt5_10_e6', 'rt5_10_f8', 'rt5_10_f5']) {
+      expect(readyCue10.recommendedCardIds).toContain(coreId);
+    }
+  });
 });

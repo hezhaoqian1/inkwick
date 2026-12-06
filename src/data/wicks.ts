@@ -1071,17 +1071,17 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: {
-          handTypes: ['pair'],
-          maxScoringCards: 3,
           requiresFusion: true,
+          fusionOrigin: 'pair',
         },
         mulMult: 1.2,
       },
       {
         phase: 'on_score',
         condition: {
-          minScoringCards: 4,
           requiresFusion: true,
+          fusionOrigin: 'regular',
+          minScoringCards: 4,
         },
         mulMult: 1.68,
       },

@@ -2050,4 +2050,48 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       estimateEffectiveCombatDamage(critScore) / estimateEffectiveCombatDamage(baseScore);
     expect(directRatio).toBeCloseTo(1.3, 5);
   });
+
+  it('[RT5-P1-3] runWickPowerScan 按真实 20 夜分布（9奇/8偶/3Boss）加权评估夜态灯芯，杜绝 (9, true) 矛盾场景', () => {
+    const realShears = WICKS_BY_ID['wick_boss_shears']!;
+    expect(realShears).toBeDefined();
+
+    // 构造两个剪灯煞变体：一个保持原规则，一个大幅拔高占 85% 的常规奇/偶夜规则（×3.0 / +200筹+20倍）
+    const baseShearsVariant = {
+      ...realShears,
+      id: 'w_test_rt5_shears_base',
+    };
+    const boostedRegularNightVariant = {
+      ...realShears,
+      id: 'w_test_rt5_shears_boosted_reg',
+      scoringRules: (realShears.scoringRules ?? []).map((rule) => {
+        if (rule.condition?.isBossNight === false && rule.condition?.nightParity === 'odd') {
+          return { ...rule, mulMult: 3.0 };
+        }
+        if (rule.condition?.isBossNight === false && rule.condition?.nightParity === 'even') {
+          return { ...rule, addChips: 200, addMult: 20 };
+        }
+        return rule;
+      }),
+    };
+
+    const variantScan = runWickPowerScan('rt5-p1-3-night-weight', [
+      baseShearsVariant,
+      boostedRegularNightVariant,
+    ]);
+    const baseEntry = variantScan.allWickEntries.find((e) => e.id === 'w_test_rt5_shears_base')!;
+    const boostedEntry = variantScan.allWickEntries.find(
+      (e) => e.id === 'w_test_rt5_shears_boosted_reg',
+    )!;
+    expect(baseEntry).toBeDefined();
+    expect(boostedEntry).toBeDefined();
+    // 修改常规奇/偶夜规则必须显著拉高 liftRatio（修复前因硬编码 night=9,isBossNight=true 两者完全相等）
+    expect(boostedEntry.liftRatio).toBeGreaterThan(baseEntry.liftRatio + 0.5);
+
+    // 真 wick_boss_shears 按 20 夜真实分布（9奇/8偶/3Boss）加权后的 liftRatio 严格低于纯 Boss 态 ×2.0
+    const fullScan = runWickPowerScan('rt5-p1-3-real-shears');
+    const realShearsEntry = fullScan.allWickEntries.find((e) => e.id === 'wick_boss_shears')!;
+    expect(realShearsEntry).toBeDefined();
+    expect(realShearsEntry.liftRatio).toBeLessThan(2.0);
+    expect(realShearsEntry.flag).toBe('ok');
+  });
 });

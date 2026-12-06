@@ -90,6 +90,8 @@ export type SpellKind =
       readonly fusion: FusionType;
       readonly elements: readonly [ElementType, ElementType];
       readonly primaryElement: ElementType;
+      /** true 表示由 allowPairFusion（如「双引」）触发的 1+1 异色对子融合；常规 2+2 融合省略 */
+      readonly isPairFusion?: boolean;
     };
 
 export interface HandEvalOptions {
@@ -152,6 +154,8 @@ export interface WickCondition {
   /** 主元素或融合包含任一指定元素 */
   readonly spellElements?: readonly ElementType[];
   readonly requiresFusion?: boolean;
+  /** 限定融合来源：'pair' 仅匹配 1+1 对子融合（isPairFusion === true），'regular' 仅匹配常规 2+2 融合 */
+  readonly fusionOrigin?: 'pair' | 'regular';
   /** 精确绑定指定融合技（供专属并蒂灯芯绑定各自单一融合技） */
   readonly fusionTypes?: readonly FusionType[];
   /** 打出牌（含非成牌）包含指定元素 */

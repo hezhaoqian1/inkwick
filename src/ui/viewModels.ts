@@ -15,6 +15,7 @@ import { collectHandEvalOptions, evaluateHand } from '../sim/cards/handEvaluator
 import {
   MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
   countEquippedSects,
+  resolveHandPowerMult,
   scoreHand,
 } from '../sim/cards/scoring';
 import {
@@ -1349,6 +1350,31 @@ function scanStructuredHandCandidates(
       }
     }
   }
+
+  // 4. [RT5-P1-2] 泼墨全收（allCardsScore）9–12 张扩手牌：枚举无对子 2+2 双元素融合候选（4 张与 +1 最高点 5 张）
+  if (evalOptions.allCardsScore === true) {
+    for (const [e1, e2] of ELEMENT_PAIRS) {
+      const a1 = byElement[e1];
+      const a2 = byElement[e2];
+      if (a1.length < 2 || a2.length < 2) continue;
+      const top1 = [...a1].sort((a, b) => b.rank - a.rank);
+      const top2 = [...a2].sort((a, b) => b.rank - a.rank);
+      const core4 = [top1[0]!, top1[1]!, top2[0]!, top2[1]!];
+      consider(core4);
+      const coreIds = new Set(core4.map((c) => c.id));
+      let bestFifth: Card | null = null;
+      for (let i = 0; i < hand.length; i++) {
+        const cand = hand[i]!;
+        if (coreIds.has(cand.id)) continue;
+        if (bestFifth === null || cand.rank > bestFifth.rank) {
+          bestFifth = cand;
+        }
+      }
+      if (bestFifth !== null) {
+        consider([...core4, bestFifth]);
+      }
+    }
+  }
 }
 
 interface BestHandCandidate {
@@ -1367,6 +1393,9 @@ interface FindBestHandCandidateOptions {
 
 function isBuildReadyBigHand(ev: HandEvaluation, allowFusionPair: boolean): boolean {
   if (BIG_BUILD_READY_HAND_TYPES.has(ev.handType)) {
+    return true;
+  }
+  if (ev.handType === 'high_card' && ev.fusionType !== null) {
     return true;
   }
   return allowFusionPair && ev.handType === 'pair' && ev.fusionType !== null;
@@ -1422,13 +1451,21 @@ function findBestHandCandidate(
   const consider = (candidate: readonly Card[]): void => {
     if (candidate.length < 2 || candidate.length > MAX_CAST_CARDS) return;
     const ev = evaluateHand(candidate, evalOptions);
-    if (ev.handType === 'high_card') return;
+    const isAllInFusionHighCard =
+      evalOptions.allCardsScore === true &&
+      ev.handType === 'high_card' &&
+      ev.fusionType !== null;
+    if (ev.handType === 'high_card' && !isAllInFusionHighCard) return;
     if (requireBigHand && !isBuildReadyBigHand(ev, allowFusionPair)) return;
 
     const prefBonus = getPreferredRulePriorityBonus(ev, prefRules);
     if (onlyMatchingRules && prefBonus <= 0) return;
 
-    const power = HAND_BASE_STATS[ev.handType].handPowerMult;
+    const power = resolveHandPowerMult(
+      ev.handType,
+      ev.playedCards.length,
+      HAND_BASE_STATS[ev.handType].handPowerMult,
+    );
     const priority = power + prefBonus;
     const rank = HAND_TYPE_STRENGTH_RANK[ev.handType];
     const rankSum = sumScoringRanks(ev);
