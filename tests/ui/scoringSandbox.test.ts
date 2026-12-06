@@ -34,11 +34,13 @@ import {
   buildCanonicalSandboxSamples,
   computeSandboxBuildMatrix,
   computeSandboxCombatPreview,
+  countTriggeredWicks,
   evaluateSandboxHandSnapshot,
   resolveSandboxBuildElements,
   type SandboxEvalContext,
   type SandboxPreset,
 } from '../../src/ui/ScoringSandbox';
+import { analyzeWickOrderOptimization } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID } from '../../src/ui/styles';
 
 function createDetRng(): Rng {
@@ -74,6 +76,7 @@ class MockSbEl {
   disabled = false;
   draggable = false;
   value = '';
+  checked = false;
   selected = false;
   min = '';
   max = '';
@@ -802,7 +805,7 @@ describe('ScoringSandbox · 7 Archetype Presets & 6-Hand Build Synergy Matrix', 
       const matrixHintText = root
         .collectAll((el) => el.classList.contains('iw-sb-matrix-hint'))[0]!
         .textContent;
-      expect(matrixHintText).toBe('条=均伤 · 下行=得分 · 点按试打');
+      expect(matrixHintText).toBe('条=实战均伤 · 下行=单发分与波动方差');
 
       const matrixRows = root.collectAll((el) => el.classList.contains('iw-sb-matrix-row'));
       expect(matrixRows).toHaveLength(6);
@@ -816,12 +819,13 @@ describe('ScoringSandbox · 7 Archetype Presets & 6-Hand Build Synergy Matrix', 
         preset5StraightRow.collectAll((el) => el.classList.contains('is-fusion')),
       ).toHaveLength(0);
 
-      // Every matrix row renders 伤均, 分 min–max, σ±, 方差, stem + range + mean bars, and complete datasets
+      // Every matrix row renders 伤均, 单发分 min–max, 波动±, 方差 (ZERO raw Greek σ±), stem + range + mean bars, and complete datasets
       for (const row of matrixRows) {
         const rowText = row.collectText();
         expect(rowText).toContain('伤均');
-        expect(rowText).toMatch(/分\s+[\d,]+–[\d,]+/);
-        expect(rowText).toContain('σ±');
+        expect(rowText).toMatch(/单发分\s+[\d,]+–[\d,]+/);
+        expect(rowText).toContain('波动±');
+        expect(rowText).not.toContain('σ±');
         expect(rowText).toContain('方差');
         expect(row.dataset.scoreMin).toBeTruthy();
         expect(row.dataset.scoreMax).toBeTruthy();
@@ -829,6 +833,8 @@ describe('ScoringSandbox · 7 Archetype Presets & 6-Hand Build Synergy Matrix', 
         expect(row.dataset.scoreStdDev).toBeTruthy();
         expect(Number(row.dataset.scoreMax)).toBeGreaterThan(Number(row.dataset.scoreMin));
         expect(Number(row.dataset.scoreVariance)).toBeGreaterThan(0);
+        expect(row.title).toContain('实战均伤');
+        expect(row.title).toContain('单发得分（5手样本）');
         expect(row.title).toContain('方差');
         expect(row.collectAll((el) => el.classList.contains('iw-sb-matrix-bar-stem'))).toHaveLength(1);
         expect(row.collectAll((el) => el.classList.contains('iw-sb-matrix-bar-range'))).toHaveLength(1);
@@ -1015,5 +1021,327 @@ describe('ScoringSandbox · 7 Archetype Presets & 6-Hand Build Synergy Matrix', 
     expect(sandbox.getLastBuildMatrix()).toBeNull();
     expect(doc.winListeners.get('keydown') ?? []).toHaveLength(0);
     expect(root.children).toHaveLength(0);
+  });
+});
+
+describe('ScoringSandbox · Red-Team Audit Regression Suite (#1, #2, #4, #5, #6)', () => {
+  it('Fix #1 (P0): auto-derives real thunder chains (17 on Preset 3, +2 on thunder_disciple), supports manual override toggle without focus loss, and applies walker global damagePct (book_burner 1.08x)', () => {
+    const thunderPreset = SANDBOX_PRESETS[3]!;
+    expect(thunderPreset.id).toBe('thunder_straight');
+
+    // 1. Auto thunder chains by default (overrideThunderChains omitted / false) -> real 17 chains matching scoreHand
+    const autoCtx = buildCtxFromPreset(thunderPreset);
+    const autoSnap = evaluateSandboxHandSnapshot(thunderPreset.cards, autoCtx);
+    expect(autoSnap.autoThunderChains).toBe(17);
+    expect(autoSnap.resolvedThunderChains).toBe(17);
+    expect(autoSnap.result.finalScore).toBeGreaterThan(85000);
+
+    // Verify 1:1 exact match against raw scoreHand without overrideThunderChains
+    const evalOpts = collectHandEvalOptions(thunderPreset.wicks, WICKS_BY_ID);
+    const directEval = evaluateHand(thunderPreset.cards, evalOpts);
+    const directRes = scoreHand(directEval, {
+      handLevels: { [directEval.handType]: thunderPreset.handLevel ?? 1 },
+      handStatsTable: HAND_BASE_STATS,
+      wicks: thunderPreset.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [{ id: 'h0', element: 'frost', rank: 5, seal: 'none' }],
+      walkerId: 'lantern_bearer',
+      inkDrops: thunderPreset.inkDrops ?? 100,
+      dashesRecently: thunderPreset.dashesRecently ?? 0,
+      nightNumber: thunderPreset.night ?? 5,
+      isBossNight: false,
+      rng: createDetRng(),
+    });
+    expect(autoSnap.result.finalScore).toBe(directRes.finalScore);
+
+    // 2. Switching walkerId to thunder_disciple adds +2 real chains (17 -> 19) and raises finalScore
+    const discipleSnap = evaluateSandboxHandSnapshot(thunderPreset.cards, {
+      ...autoCtx,
+      walkerId: 'thunder_disciple',
+    });
+    expect(discipleSnap.autoThunderChains).toBe(19);
+    expect(discipleSnap.resolvedThunderChains).toBe(19);
+    expect(discipleSnap.result.finalScore).toBeGreaterThan(autoSnap.result.finalScore);
+
+    // 3. Explicit manual override (overrideThunderChains: true, thunderChains: 5) clamps deterministically
+    const overrideSnap = evaluateSandboxHandSnapshot(thunderPreset.cards, {
+      ...autoCtx,
+      overrideThunderChains: true,
+      thunderChains: 5,
+    });
+    expect(overrideSnap.autoThunderChains).toBe(17);
+    expect(overrideSnap.resolvedThunderChains).toBe(5);
+    expect(overrideSnap.result.finalScore).toBeLessThan(autoSnap.result.finalScore);
+    expect(overrideSnap.result.finalScore).toBe(60515);
+
+    // 4. Walker global damagePct: book_burner === 1.08x vs lantern_bearer === 1.0x
+    const sampleCards: Card[] = [
+      { id: 'bb_1', element: 'ember', rank: 10, seal: 'none' },
+      { id: 'bb_2', element: 'ember', rank: 10, seal: 'none' },
+    ];
+    const sampleEval = evaluateHand(sampleCards);
+    const baseScoreRes = scoreHand(sampleEval, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      walkerId: 'lantern_bearer',
+      rng: createDetRng(),
+    });
+    // Use an exact-divisible finalScore synthetic copy so 0.55 * 1.0 * 1.08 has zero rounding ambiguity
+    const exactRes = { ...baseScoreRes, finalScore: 10000 };
+    const pLantern = computeSandboxCombatPreview(exactRes, {
+      walkerId: 'lantern_bearer',
+      nightNumber: 5,
+      spellCoefficient: 1.0,
+    });
+    const pBurner = computeSandboxCombatPreview(exactRes, {
+      walkerId: 'book_burner',
+      nightNumber: 5,
+      spellCoefficient: 1.0,
+    });
+    expect(pLantern.walkerDamageMult).toBe(1);
+    expect(pBurner.walkerDamageMult).toBe(1.08);
+    expect(pLantern.singleTriggerDamage).toBe(5500);
+    expect(pBurner.singleTriggerDamage).toBe(Math.round(5500 * 1.08));
+    expect(pBurner.singleTriggerDamage / pLantern.singleTriggerDamage).toBeCloseTo(1.08, 6);
+
+    // 5. DOM test: thunderChains checkbox/readout updates live without rebuilding left column & book_burner badge renders
+    const doc = new MockSbDoc();
+    const root = new MockSbEl(doc, 'div');
+    const sandbox = new ScoringSandbox();
+    sandbox.mount(root as unknown as HTMLElement);
+    try {
+      root.collectAll((el) => el.dataset.presetIndex === '3')[0]!.click();
+      const autoSpan = root.collectAll((el) => el.dataset.ctxAuto === 'thunderChains')[0]!;
+      const overrideBox = root.collectAll(
+        (el) => el.dataset.ctxField === 'overrideThunderChains',
+      )[0]!;
+      const chainsInput = root.collectAll((el) => el.dataset.ctxField === 'thunderChains')[0]!;
+      expect(overrideBox.checked).toBe(false);
+      expect(autoSpan.textContent).toBe('自动 17 跳');
+      expect(sandbox.getLastResult()!.finalScore).toBe(autoSnap.result.finalScore);
+
+      // Typing into thunderChains input auto-enables override WITHOUT rebuilding left column
+      chainsInput.value = '5';
+      chainsInput.dispatch('input');
+      expect(overrideBox.checked).toBe(true);
+      expect(root.collectAll((el) => el.dataset.ctxField === 'thunderChains')[0]).toBe(chainsInput);
+      expect(sandbox.getLastResult()!.finalScore).toBe(60515);
+
+      // Unchecking override immediately returns to auto 17 chains
+      overrideBox.checked = false;
+      overrideBox.dispatch('change');
+      expect(sandbox.getLastResult()!.finalScore).toBe(autoSnap.result.finalScore);
+      expect(autoSpan.textContent).toBe('自动 17 跳');
+
+      // Switching walkerId to thunder_disciple updates readout to 19 chains live
+      const walkerSel = root.collectAll((el) => el.dataset.ctxField === 'walkerId')[0]!;
+      walkerSel.value = 'thunder_disciple';
+      walkerSel.dispatch('change');
+      expect(autoSpan.textContent).toBe('自动 19 跳');
+      expect(sandbox.getLastResult()!.finalScore).toBe(discipleSnap.result.finalScore);
+
+      // Switching walkerId to book_burner displays walker +8% note in .iw-sb-summary-line
+      walkerSel.value = 'book_burner';
+      walkerSel.dispatch('change');
+      const summaryLineText = root
+        .collectAll((el) => el.classList.contains('iw-sb-summary-line'))[0]!
+        .collectText();
+      expect(summaryLineText).toContain('含行者 +8%');
+      expect(sandbox.getLastCombatPreview()!.walkerDamageMult).toBe(1.08);
+
+      // Loading any preset resets overrideThunderChains back to false
+      chainsInput.value = '4';
+      chainsInput.dispatch('input');
+      expect(overrideBox.checked).toBe(true);
+      root.collectAll((el) => el.dataset.presetIndex === '3')[0]!.click();
+      const freshOverrideBox = root.collectAll(
+        (el) => el.dataset.ctxField === 'overrideThunderChains',
+      )[0]!;
+      expect(freshOverrideBox.checked).toBe(false);
+      expect(sandbox.getLastResult()!.finalScore).toBe(autoSnap.result.finalScore);
+    } finally {
+      sandbox.destroy();
+    }
+  });
+
+  it('Fix #2 (Part 2): Preset 5 places wick_double_echo left of wick_boss_shears and ALL 7 SANDBOX_PRESETS pass analyzeWickOrderOptimization === null', () => {
+    const shadowPreset = SANDBOX_PRESETS[5]!;
+    expect(shadowPreset.id).toBe('shadow_full_house');
+    expect(shadowPreset.wicks.map((w) => w.id)).toEqual([
+      'wick_ghost_needle',
+      'wick_paper_mask',
+      'wick_double_echo',
+      'wick_boss_shears',
+    ]);
+
+    for (const preset of SANDBOX_PRESETS) {
+      expect(
+        analyzeWickOrderOptimization(preset.wicks, WICKS_BY_ID),
+        `Preset "${preset.id}" should have zero wick order inversions`,
+      ).toBeNull();
+    }
+  });
+
+  it('Fix #4 (P1): countTriggeredWicks detects active ruleModifiers (wick_all_in_ink on 3-card pair with kicker, wick_step_lightning on 4-card straight with 0 dashes)', () => {
+    // 1. wick_all_in_ink on 3-card pair with kicker -> 1/1 (even though its scoringRule only fires on high_card)
+    const pairWithKicker: Card[] = [
+      { id: 'ai_1', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'ai_2', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'ai_3', element: 'frost', rank: 9, seal: 'cinnabar' },
+    ];
+    const allInCtx: SandboxEvalContext = {
+      wicks: [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }],
+      walkerId: 'lantern_bearer',
+      handLevel: 1,
+      heldFrostCount: 1,
+      inkDrops: 100,
+      thunderChains: 3,
+      burnedThisNight: 0,
+      dashesRecently: 0,
+      missingHpPct: 0,
+      activeFormationNodes: 0,
+      enemiesInsideFormation: 0,
+      nightNumber: 5,
+    };
+    const allInSnap = evaluateSandboxHandSnapshot(pairWithKicker, allInCtx);
+    expect(allInSnap.result.handType).toBe('pair');
+    expect(allInSnap.result.scoringCardIds).toHaveLength(3);
+    expect(allInSnap.activeWickCount).toBe(1);
+    expect(
+      countTriggeredWicks(pairWithKicker, allInCtx.wicks, allInSnap.result, allInSnap.preview),
+    ).toBe(1);
+    const allInMatrix = computeSandboxBuildMatrix(pairWithKicker, allInSnap, allInCtx);
+    expect(allInMatrix.currentVsMash.currentActiveWicks).toBe(1);
+
+    // Without kicker (2-card pair), all cards already score -> all_in_ink ruleModifier had no effect (0/1)
+    const purePair: Card[] = pairWithKicker.slice(0, 2);
+    const purePairSnap = evaluateSandboxHandSnapshot(purePair, allInCtx);
+    expect(purePairSnap.activeWickCount).toBe(0);
+
+    // 2. wick_step_lightning on 4-card straight with dashesRecently === 0 -> 1/1 via straightMinCards: 4
+    const fourCardStraight: Card[] = [
+      { id: 'sl_1', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'sl_2', element: 'thunder', rank: 4, seal: 'none' },
+      { id: 'sl_3', element: 'shadow', rank: 5, seal: 'none' },
+      { id: 'sl_4', element: 'shadow', rank: 6, seal: 'none' },
+    ];
+    const stepCtx: SandboxEvalContext = {
+      ...allInCtx,
+      wicks: [{ id: 'wick_step_lightning', sect: 'thunder', stacks: 0 }],
+      dashesRecently: 0,
+    };
+    const stepSnap = evaluateSandboxHandSnapshot(fourCardStraight, stepCtx);
+    expect(stepSnap.result.handType).toBe('straight');
+    expect(stepSnap.result.steps.some((s) => s.sourceId === 'wick_step_lightning')).toBe(false);
+    expect(stepSnap.activeWickCount).toBe(1);
+    const stepMatrix = computeSandboxBuildMatrix(fourCardStraight, stepSnap, stepCtx);
+    expect(stepMatrix.currentVsMash.currentActiveWicks).toBe(1);
+  });
+
+  it('Fix #5 (P1): ALL 5 core archetype presets match their own matrix ★最优, expose unsealed apples-to-apples ratio, and flag snapped_string empty-hand assumption', () => {
+    const expectedBestByPresetId: readonly [string, string][] = [
+      ['steam_fusion', 'fusion_two_pair'],
+      ['thunder_straight', 'straight'],
+      ['formation_trigram', 'full_house'],
+      ['shadow_full_house', 'full_house'],
+      ['frost_flush', 'flush'],
+    ];
+
+    for (const [presetId, expectedBestId] of expectedBestByPresetId) {
+      const preset = SANDBOX_PRESETS.find((p) => p.id === presetId)!;
+      expect(preset).toBeDefined();
+      const ctx = buildCtxFromPreset(preset);
+      const snap = evaluateSandboxHandSnapshot(preset.cards, ctx);
+      const matrix = computeSandboxBuildMatrix(preset.cards, snap, ctx);
+
+      expect(matrix.bestEntry.id, `Preset "${presetId}" should match its own ★最优`).toBe(
+        expectedBestId,
+      );
+      expect(matrix.assumesEmptyHandAfterCast).toBe(false);
+
+      // Wax-seal apples-to-apples transparency
+      expect(matrix.currentVsMash.sealCount).toBeGreaterThan(0);
+      expect(matrix.currentVsMash.unsealedBurstDamage).toBeGreaterThan(0);
+      expect(matrix.currentVsMash.unsealedBurstDamage).toBeLessThan(
+        matrix.currentVsMash.currentBurstDamage,
+      );
+      expect(matrix.currentVsMash.unsealedRatioVsMash).toBeLessThan(
+        matrix.currentVsMash.ratioVsMash,
+      );
+    }
+
+    // Preset 4 (formation_trigram) plays 5 Frost Full House & activates 3杂 · 诸子杂谈
+    const formationPreset = SANDBOX_PRESETS.find((p) => p.id === 'formation_trigram')!;
+    const formationSnap = evaluateSandboxHandSnapshot(
+      formationPreset.cards,
+      buildCtxFromPreset(formationPreset),
+    );
+    expect(formationSnap.result.handType).toBe('full_house');
+    expect(
+      formationSnap.result.activeSectBonuses.some((b) => b.tier.label === '3杂 · 诸子杂谈'),
+    ).toBe(true);
+
+    // Preset 2 (snapped_string_clear) flags assumesEmptyHandAfterCast === true
+    const snappedPreset = SANDBOX_PRESETS.find((p) => p.id === 'snapped_string_clear')!;
+    const snappedCtx = buildCtxFromPreset(snappedPreset);
+    const snappedSnap = evaluateSandboxHandSnapshot(snappedPreset.cards, snappedCtx);
+    const snappedMatrix = computeSandboxBuildMatrix(snappedPreset.cards, snappedSnap, snappedCtx);
+    expect(snappedMatrix.assumesEmptyHandAfterCast).toBe(true);
+  });
+
+  it('Fix #6 (P2): renders plain Chinese 波动± & 方差, explicit 连放×2·单发分 / 引阵·单发分 labels, wax-seal & empty-hand hints, and ZERO raw Greek σ± across all presets', () => {
+    const doc = new MockSbDoc();
+    const root = new MockSbEl(doc, 'div');
+    const sandbox = new ScoringSandbox();
+    sandbox.mount(root as unknown as HTMLElement);
+
+    try {
+      // 1. Preset 1 (steam_fusion) -> fusion_two_pair row shows 连放×2·单发分 & compare reason shows 去蜡封同口径
+      root.collectAll((el) => el.dataset.presetIndex === '1')[0]!.click();
+      const steamFusionRow = root.collectAll((el) => el.dataset.matrixHand === 'fusion_two_pair')[0]!;
+      expect(steamFusionRow.dataset.isBest).toBe('true');
+      expect(steamFusionRow.collectText()).toContain('连放×2·单发分');
+      expect(steamFusionRow.collectText()).toContain('波动±');
+      expect(steamFusionRow.collectText()).toContain('方差');
+      const steamReason = root
+        .collectAll((el) => el.classList.contains('iw-sb-compare-reason'))[0]!
+        .collectText();
+      expect(steamReason).toContain('去蜡封同口径');
+      expect(steamReason).toContain('含 2 蜡封');
+
+      // 2. Preset 4 (formation_trigram) -> full_house row shows 引阵·单发分
+      root.collectAll((el) => el.dataset.presetIndex === '4')[0]!.click();
+      const formFullHouseRow = root.collectAll((el) => el.dataset.matrixHand === 'full_house')[0]!;
+      expect(formFullHouseRow.dataset.isBest).toBe('true');
+      expect(formFullHouseRow.collectText()).toContain('引阵·单发分');
+      expect(formFullHouseRow.title).toContain('墨阵引爆');
+
+      // 3. Preset 2 (snapped_string_clear) -> matrix header hint explicitly shows 假设清手(留0张)
+      root.collectAll((el) => el.dataset.presetIndex === '2')[0]!.click();
+      const snappedHint = root
+        .collectAll((el) => el.classList.contains('iw-sb-matrix-hint'))[0]!
+        .textContent;
+      expect(snappedHint).toContain('假设清手(留0张)');
+
+      // 4. ZERO raw Greek σ± anywhere in visible sandbox text across all 7 presets
+      for (let i = 0; i < SANDBOX_PRESETS.length; i++) {
+        root.collectAll((el) => el.dataset.presetIndex === String(i))[0]!.click();
+        const visibleText = root.collectText();
+        expect(visibleText).not.toContain('σ±');
+        const rows = root.collectAll((el) => el.classList.contains('iw-sb-matrix-row'));
+        for (const r of rows) {
+          const rt = r.collectText();
+          expect(rt).toContain('波动±');
+          expect(rt).toContain('方差');
+          expect(rt).not.toContain('σ±');
+        }
+      }
+    } finally {
+      sandbox.destroy();
+    }
   });
 });

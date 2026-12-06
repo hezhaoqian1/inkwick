@@ -2348,6 +2348,188 @@ function rollCardWithConstraints(
   };
 }
 
+export interface StraightScrollWindowAnalysis {
+  readonly windowLen: number;
+  readonly poolWindows: readonly {
+    readonly start: number;
+    readonly missingCount: number;
+    readonly totalCopies: number;
+    readonly valid: boolean;
+    readonly weight: number;
+  }[];
+  readonly topWindows: readonly {
+    readonly start: number;
+    readonly missingCount: number;
+    readonly totalCopies: number;
+    readonly valid: boolean;
+    readonly weight: number;
+  }[];
+  readonly isUniform: boolean;
+}
+
+/**
+ * 纯函数单源分析「连号行云包（straight_scroll）」的连续点数窗口权重分布（零副作用、零 RNG 消费）。
+ * 供 `generateCardPackChoices` 与夜市悬停牌库聚光严格同源复用。
+ */
+export function analyzeStraightScrollWindows(
+  deck: readonly Card[],
+  offerCount: number,
+): StraightScrollWindowAnalysis {
+  const safeOfferCount = Math.max(1, Math.floor(Number.isFinite(offerCount) ? offerCount : 1));
+  const windowLen = Math.min(safeOfferCount, 10);
+  const maxStart = 11 - windowLen;
+  const rankCounts = new Array<number>(11).fill(0);
+  for (let i = 0; i < deck.length; i++) {
+    const r = deck[i]!.rank;
+    if (r >= 1 && r <= 10) {
+      rankCounts[r] = (rankCounts[r] ?? 0) + 1;
+    }
+  }
+  const rankHasUncappedElement = (r: number): boolean =>
+    NON_MISC_ELEMENTS.some(
+      (el) => countSameSignatureCopies(deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES,
+    );
+
+  interface RawStraightWindow {
+    readonly start: number;
+    readonly missingCount: number;
+    readonly totalCopies: number;
+    readonly valid: boolean;
+  }
+
+  const allWindows: RawStraightWindow[] = [];
+  for (let start = 1; start <= maxStart; start++) {
+    let missingCount = 0;
+    let totalCopies = 0;
+    let valid = true;
+    for (let offset = 0; offset < windowLen; offset++) {
+      const r = start + offset;
+      const cnt = rankCounts[r] ?? 0;
+      if (cnt === 0) missingCount += 1;
+      totalCopies += cnt;
+      if (!rankHasUncappedElement(r)) {
+        valid = false;
+      }
+    }
+    allWindows.push({ start, missingCount, totalCopies, valid });
+  }
+
+  const validWindows = allWindows.filter((w) => w.valid);
+  const basePool = validWindows.length > 0 ? validWindows : allWindows;
+  let maxCopies = 0;
+  for (let i = 0; i < basePool.length; i++) {
+    if (basePool[i]!.totalCopies > maxCopies) {
+      maxCopies = basePool[i]!.totalCopies;
+    }
+  }
+  const poolWindows = basePool.map((w) => ({
+    start: w.start,
+    missingCount: w.missingCount,
+    totalCopies: w.totalCopies,
+    valid: w.valid,
+    weight: 1 + w.missingCount * 6 + Math.max(0, maxCopies - w.totalCopies) * 2,
+  }));
+
+  let maxWeight = Number.NEGATIVE_INFINITY;
+  let minWeight = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < poolWindows.length; i++) {
+    const wt = poolWindows[i]!.weight;
+    if (wt > maxWeight) maxWeight = wt;
+    if (wt < minWeight) minWeight = wt;
+  }
+  const isUniform = poolWindows.length === 0 || maxWeight === minWeight;
+  const topWindows =
+    poolWindows.length === 0 ? [] : poolWindows.filter((w) => w.weight === maxWeight);
+
+  return {
+    windowLen,
+    poolWindows,
+    topWindows,
+    isUniform,
+  };
+}
+
+export interface HeavyRankCandidateAnalysis {
+  readonly targetDistinctEls: number;
+  readonly candidateRanks: readonly number[];
+  readonly maxDeckCount: number;
+  readonly isUniform: boolean;
+}
+
+/**
+ * 纯函数单源分析「重影叠点包（heavy_rank）」的高频未封顶候选点数池（零副作用、零 RNG 消费）。
+ * 自动过滤同色同点达到 6 份上限导致可用元素数不足的点数，供 `generateCardPackChoices` 与夜市悬停聚光严格同源复用。
+ */
+export function analyzeHeavyRankCandidates(
+  deck: readonly Card[],
+  offerCount: number,
+): HeavyRankCandidateAnalysis {
+  const safeOfferCount = Math.max(1, Math.floor(Number.isFinite(offerCount) ? offerCount : 1));
+  const targetDistinctEls = Math.min(safeOfferCount, NON_MISC_ELEMENTS.length);
+  interface RankCandidate {
+    readonly rank: number;
+    readonly deckCount: number;
+    readonly uncappedElCount: number;
+  }
+  const rankStats: RankCandidate[] = [];
+  for (let r = 1; r <= 10; r++) {
+    let deckCount = 0;
+    for (let i = 0; i < deck.length; i++) {
+      if (deck[i]!.rank === r) deckCount += 1;
+    }
+    let uncappedElCount = 0;
+    for (let eIdx = 0; eIdx < NON_MISC_ELEMENTS.length; eIdx++) {
+      if (
+        countSameSignatureCopies(deck, NON_MISC_ELEMENTS[eIdx]!, r) <
+        MAX_SAME_ELEMENT_RANK_COPIES
+      ) {
+        uncappedElCount += 1;
+      }
+    }
+    rankStats.push({ rank: r, deckCount, uncappedElCount });
+  }
+
+  const qualified = rankStats.filter((entry) => entry.uncappedElCount >= targetDistinctEls);
+  let candidatePool: RankCandidate[];
+  let maxDeckCount = 0;
+  if (qualified.length > 0) {
+    let bestCount = -1;
+    for (let i = 0; i < qualified.length; i++) {
+      if (qualified[i]!.deckCount > bestCount) {
+        bestCount = qualified[i]!.deckCount;
+      }
+    }
+    maxDeckCount = Math.max(0, bestCount);
+    candidatePool = qualified.filter((entry) => entry.deckCount === bestCount);
+  } else {
+    let maxUncapped = -1;
+    for (let i = 0; i < rankStats.length; i++) {
+      if (rankStats[i]!.uncappedElCount > maxUncapped) {
+        maxUncapped = rankStats[i]!.uncappedElCount;
+      }
+    }
+    const bestByCap = rankStats.filter((entry) => entry.uncappedElCount === maxUncapped);
+    let bestCount = -1;
+    for (let i = 0; i < bestByCap.length; i++) {
+      if (bestByCap[i]!.deckCount > bestCount) {
+        bestCount = bestByCap[i]!.deckCount;
+      }
+    }
+    maxDeckCount = Math.max(0, bestCount);
+    candidatePool = bestByCap.filter((entry) => entry.deckCount === bestCount);
+  }
+
+  const candidateRanks = candidatePool.map((entry) => entry.rank);
+  const isUniform = candidateRanks.length === 10;
+
+  return {
+    targetDistinctEls,
+    candidateRanks,
+    maxDeckCount,
+    isUniform,
+  };
+}
+
 function generateCardPackChoices(
   packKind: CardPackKind,
   offerCount: number,
@@ -2442,55 +2624,11 @@ function generateCardPackChoices(
     }
 
     case 'straight_scroll': {
-      const windowLen = Math.min(safeOfferCount, 10);
-      const maxStart = 11 - windowLen;
-      const rankCounts = new Array<number>(11).fill(0);
-      for (let i = 0; i < player.deck.length; i++) {
-        const r = player.deck[i]!.rank;
-        if (r >= 1 && r <= 10) {
-          rankCounts[r] = (rankCounts[r] ?? 0) + 1;
-        }
-      }
-      const rankHasUncappedElement = (r: number): boolean =>
-        NON_MISC_ELEMENTS.some(
-          (el) => countSameSignatureCopies(player.deck, el, r) < MAX_SAME_ELEMENT_RANK_COPIES,
-        );
-
-      interface StraightWindow {
-        readonly start: number;
-        readonly missingCount: number;
-        readonly totalCopies: number;
-        readonly valid: boolean;
-      }
-
-      const allWindows: StraightWindow[] = [];
-      for (let start = 1; start <= maxStart; start++) {
-        let missingCount = 0;
-        let totalCopies = 0;
-        let valid = true;
-        for (let offset = 0; offset < windowLen; offset++) {
-          const r = start + offset;
-          const cnt = rankCounts[r] ?? 0;
-          if (cnt === 0) missingCount += 1;
-          totalCopies += cnt;
-          if (!rankHasUncappedElement(r)) {
-            valid = false;
-          }
-        }
-        allWindows.push({ start, missingCount, totalCopies, valid });
-      }
-
-      const validWindows = allWindows.filter((w) => w.valid);
-      const poolWindows = validWindows.length > 0 ? validWindows : allWindows;
-      let maxCopies = 0;
-      for (let i = 0; i < poolWindows.length; i++) {
-        if (poolWindows[i]!.totalCopies > maxCopies) {
-          maxCopies = poolWindows[i]!.totalCopies;
-        }
-      }
-      const weightedWindows = poolWindows.map((w) => ({
+      const analysis = analyzeStraightScrollWindows(player.deck, safeOfferCount);
+      const windowLen = analysis.windowLen;
+      const weightedWindows = analysis.poolWindows.map((w) => ({
         value: w.start,
-        weight: 1 + w.missingCount * 6 + Math.max(0, maxCopies - w.totalCopies) * 2,
+        weight: w.weight,
       }));
       const chosenStart = weightedPick(weightedWindows, rng);
 
@@ -2524,61 +2662,11 @@ function generateCardPackChoices(
     }
 
     case 'heavy_rank': {
-      const targetDistinctEls = Math.min(safeOfferCount, NON_MISC_ELEMENTS.length);
-      interface RankCandidate {
-        readonly rank: number;
-        readonly deckCount: number;
-        readonly uncappedElCount: number;
-      }
-      const rankStats: RankCandidate[] = [];
-      for (let r = 1; r <= 10; r++) {
-        let deckCount = 0;
-        for (let i = 0; i < player.deck.length; i++) {
-          if (player.deck[i]!.rank === r) deckCount += 1;
-        }
-        let uncappedElCount = 0;
-        for (let eIdx = 0; eIdx < NON_MISC_ELEMENTS.length; eIdx++) {
-          if (
-            countSameSignatureCopies(player.deck, NON_MISC_ELEMENTS[eIdx]!, r) <
-            MAX_SAME_ELEMENT_RANK_COPIES
-          ) {
-            uncappedElCount += 1;
-          }
-        }
-        rankStats.push({ rank: r, deckCount, uncappedElCount });
-      }
-
-      const qualified = rankStats.filter((entry) => entry.uncappedElCount >= targetDistinctEls);
-      let candidatePool: RankCandidate[];
-      if (qualified.length > 0) {
-        let maxDeckCount = -1;
-        for (let i = 0; i < qualified.length; i++) {
-          if (qualified[i]!.deckCount > maxDeckCount) {
-            maxDeckCount = qualified[i]!.deckCount;
-          }
-        }
-        candidatePool = qualified.filter((entry) => entry.deckCount === maxDeckCount);
-      } else {
-        let maxUncapped = -1;
-        for (let i = 0; i < rankStats.length; i++) {
-          if (rankStats[i]!.uncappedElCount > maxUncapped) {
-            maxUncapped = rankStats[i]!.uncappedElCount;
-          }
-        }
-        const bestByCap = rankStats.filter((entry) => entry.uncappedElCount === maxUncapped);
-        let maxDeckCount = -1;
-        for (let i = 0; i < bestByCap.length; i++) {
-          if (bestByCap[i]!.deckCount > maxDeckCount) {
-            maxDeckCount = bestByCap[i]!.deckCount;
-          }
-        }
-        candidatePool = bestByCap.filter((entry) => entry.deckCount === maxDeckCount);
-      }
-
+      const analysis = analyzeHeavyRankCandidates(player.deck, safeOfferCount);
       const chosenRank =
-        candidatePool.length === 1
-          ? candidatePool[0]!.rank
-          : rng.pick(candidatePool).rank;
+        analysis.candidateRanks.length === 1
+          ? analysis.candidateRanks[0]!
+          : rng.pick(analysis.candidateRanks);
 
       const usedElements = new Set<ElementType>();
       for (let i = 0; i < safeOfferCount; i++) {
