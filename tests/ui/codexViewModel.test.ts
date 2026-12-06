@@ -1103,11 +1103,11 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
 
     // 四大精英词缀单源对齐 ALL_ENEMY_AFFIXES、CombatSim 实机数值与战内头标「疾/韧/裂/反」
     expect(std.eliteFirstNight).toBe(4);
-    expect(std.standardDualAffixFirstNight).toBe(8);
+    expect(std.standardDualAffixFirstNight).toBe(9);
     expect(std.eliteAffixes.map((a) => a.id)).toEqual([...ALL_ENEMY_AFFIXES]);
     expect(std.eliteAffixes.map((a) => a.name)).toEqual(['疾行', '坚韧', '分裂', '反弹']);
     expect(std.eliteAffixes.map((a) => a.headGlyph)).toEqual(['疾', '韧', '裂', '反']);
-    expect(std.eliteRuleSummary).toContain('第 8 夜起现双词缀');
+    expect(std.eliteRuleSummary).toContain('第 9 夜起现双词缀');
     expect(std.eliteRuleSummary).toContain('全夜精英率 +10%');
     expect(std.eliteRuleSummary).not.toContain('灯阶 7 起解锁双词缀');
     expect(high.eliteRuleSummary).toContain('全夜精英率 +10%');

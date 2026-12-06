@@ -2258,6 +2258,13 @@ const INKWICK_UI_CSS = `
 .iw-card.is-tutorial-hold:not(:hover):not(.is-selected) {
   border-color: #3D6660;
 }
+.iw-card.is-build-rec:not(:hover):not(.is-selected) {
+  background-color: #FAF3E2;
+  background-image: url("${XUAN_PAPER_GRAIN_URI}"), linear-gradient(170deg, #FCF8EC 0%, #F7EDD2 68%, #EEE0B8 100%);
+  border-color: #A8771E;
+  box-shadow: 0 6px 14px rgba(26, 23, 20, 0.24), 0 0 8px rgba(217, 167, 43, 0.32), inset 0 0 0 1px rgba(217, 167, 43, 0.48);
+  transform: perspective(420px) translateY(calc(var(--fan-y) - 3px)) rotate(var(--fan-rot)) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+}
 .iw-card:hover {
   transform: perspective(420px) translateY(-10px) scale(1.04) rotate(0deg) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
   box-shadow: 0 10px 18px rgba(26, 23, 20, 0.26), 0 0 0 1.5px ${UI_THEME.lanternWarm};
@@ -2283,6 +2290,9 @@ const INKWICK_UI_CSS = `
 }
 .iw-card.is-tutorial-rec.is-burning-soon:not(:hover):not(.is-selected) {
   animation: iw-burn-shake-rec 0.75s ease-in-out infinite;
+}
+.iw-card.is-build-rec.is-burning-soon:not(:hover):not(.is-selected) {
+  animation: iw-burn-shake-build-rec 0.75s ease-in-out infinite;
 }
 .iw-card.is-burning-soon:hover,
 .iw-card.is-burning-soon.is-selected {
@@ -4990,7 +5000,7 @@ const INKWICK_UI_CSS = `
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid rgba(242, 179, 91, 0.55);
-  background: rgba(24, 20, 16, 0.96);
+  background: #181410;
   color: #F5E6C8;
   font-size: 11px;
   font-weight: 700;
@@ -5003,24 +5013,24 @@ const INKWICK_UI_CSS = `
 }
 .iw-weapon-preview-banner.is-merge-upgrade {
   border-color: rgba(242, 179, 91, 0.88);
-  background: linear-gradient(180deg, rgba(46, 34, 18, 0.97), rgba(25, 20, 14, 0.97));
+  background: linear-gradient(180deg, #2E2212, #19140E);
   color: #FFF6DC;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.76), 0 0 12px rgba(242, 179, 91, 0.3);
 }
 .iw-weapon-preview-banner.is-caution {
   border-color: rgba(217, 167, 43, 0.78);
-  background: linear-gradient(180deg, rgba(44, 36, 20, 0.97), rgba(24, 20, 14, 0.97));
+  background: linear-gradient(180deg, #2C2414, #18140E);
   color: #F4E6C5;
 }
 .iw-weapon-preview-banner.is-sell-safe {
   border-color: rgba(114, 175, 165, 0.62);
-  background: linear-gradient(180deg, rgba(25, 42, 39, 0.97), rgba(18, 25, 23, 0.97));
+  background: linear-gradient(180deg, #192A27, #121917);
   color: #E2F4F0;
 }
 .iw-weapon-preview-banner.is-blocked {
-  border-color: rgba(212, 118, 102, 0.72);
-  background: linear-gradient(180deg, rgba(50, 24, 20, 0.97), rgba(28, 18, 16, 0.97));
-  color: #F6CFC8;
+  border-color: rgba(217, 167, 43, 0.68);
+  background: linear-gradient(180deg, #23222C, #16161D);
+  color: #F2E3BF;
 }
 .iw-weapon-preview-detail {
   font-size: 10px;
@@ -5260,6 +5270,47 @@ const INKWICK_UI_CSS = `
 .iw-stat-line.is-preview-danger > span:last-child {
   color: #FAD0C8;
   font-weight: 800;
+}
+/* Boss 前夜（N6/N13/N19）右栏 720p 紧凑间距：抵消顶部备战条高度，确保 13 项属性末行「手牌上限」完整不裁切 */
+.iw-shop-backdrop.has-boss-eve .iw-shop-columns > .iw-shop-col:last-child {
+  padding: 5px 9px;
+  gap: 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-columns > .iw-shop-col:last-child .iw-shop-scroll {
+  gap: 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-overview-block {
+  padding: 4px 7px;
+  gap: 2px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-zone.is-inline {
+  gap: 4px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-bar {
+  padding: 5px 4px 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-slot {
+  height: 50px;
+  padding: 3px 2px 2px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-weapon-slots {
+  gap: 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-weapon-slot {
+  padding: 2px 6px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-manual-grid {
+  gap: 1.5px 4px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-manual-cell {
+  padding: 1px 5px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-stats-grid {
+  gap: 1px 5px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-stat-line {
+  padding: 0 4px;
+  line-height: 1.2;
 }
 .iw-owned-items-wrap {
   display: flex;
@@ -6036,6 +6087,10 @@ const INKWICK_UI_CSS = `
 @keyframes iw-burn-shake-rec {
   0%, 100% { transform: perspective(420px) translateY(calc(var(--fan-y) - 5px)) rotate(var(--fan-rot)); }
   50% { transform: perspective(420px) translateY(calc(var(--fan-y) - 8px)) rotate(var(--fan-rot)); }
+}
+@keyframes iw-burn-shake-build-rec {
+  0%, 100% { transform: perspective(420px) translateY(calc(var(--fan-y) - 3px)) rotate(var(--fan-rot)); }
+  50% { transform: perspective(420px) translateY(calc(var(--fan-y) - 6px)) rotate(var(--fan-rot)); }
 }
 @keyframes iw-final-float-800 {
   0% { opacity: 0; transform: translate(-50%, -22%) scale(0.72); }

@@ -2015,7 +2015,7 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     );
     assertPureChineseHealth(n2Faceless);
 
-    // 6. N2 1-wick 烬门（余烬 + 40 张起始牌组，两对无 1 牌听牌分支）：可行早期起手展示「两对起步 X% · 待提纯」
+    // 6. N2 1-wick 烬门（余烬 + 40 张起始牌组）：[BUILD-UX-2] 补齐非融合两对 1 牌听牌后，实测近半手牌为两对听牌并展示「两对 X% · 听牌 Y%」
     const lanternBase = createInitialShopPlayer('lantern_bearer', 200);
     const n2Ember = computeShopDeckBuildHealth(
       { night: 2 },
@@ -2023,9 +2023,12 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
       WICKS_BY_ID,
     )!;
     expect(n2Ember.targetHitRatePct).toBeLessThan(38);
-    expect(n2Ember.nearReadyRatePct).toBe(0);
+    expect(n2Ember.nearReadyRatePct).toBeGreaterThan(0);
+    expect(n2Ember.targetHitRatePct + (n2Ember.nearReadyRatePct ?? 0)).toBeLessThanOrEqual(100);
     expect(n2Ember.healthTier).toBe('shaping');
-    expect(n2Ember.pillText).toBe(`两对起步 ${n2Ember.targetHitRatePct}% · 待提纯`);
+    expect(n2Ember.pillText).toBe(
+      `两对 ${n2Ember.targetHitRatePct}% · 听牌 ${n2Ember.nearReadyRatePct}%`,
+    );
     assertPureChineseHealth(n2Ember);
 
     // 7. N2 真正错配的坏牌库（寒砚霜门却 0 张霜牌）：绝不放水，必须严格判 scattered（偏松散）

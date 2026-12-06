@@ -1377,7 +1377,7 @@ function resolveStandardDualAffixFirstNight(): number {
       return night;
     }
   }
-  return 8;
+  return 9;
 }
 
 const ELITE_AFFIX_CODEX_METADATA: Readonly<
