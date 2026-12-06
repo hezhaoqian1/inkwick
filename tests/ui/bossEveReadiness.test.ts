@@ -708,7 +708,7 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     // 6. 出售核心灯芯 / 兵刃给出 downgrade 预警；仅剩 1 把兵刃不可出售返回 null
     const sellWick = previewBossEveReadinessAction(n6State, fullWicksPlayer, {
       kind: 'sell_wick',
-      slotIndex: 4, // wick_boss_shears (Boss 夜 ×2.0)
+      slotIndex: 4, // wick_boss_shears (Boss 夜 ×1.45)
     })!;
     expect(sellWick.tone).toBe('downgrade');
     expect(sellWick.offensePctDelta).toBeLessThan(0);

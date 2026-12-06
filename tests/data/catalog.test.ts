@@ -309,7 +309,8 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
     });
     expect(bossShears.scoringRules?.[2]).toMatchObject({
       condition: { isBossNight: true },
-      mulMult: 2,
+      mulMult: 1.45,
+      spellModifier: { critChanceBonus: 0.08 },
     });
     expect(bossShears.scoringRules?.[3]).toMatchObject({
       phase: 'on_score',

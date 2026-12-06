@@ -2177,4 +2177,23 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       shadow.matureHandDist.four_of_a_kind + shadow.matureHandDist.five_of_a_kind,
     ).toBeGreaterThan(0.03);
   }, 30_000);
+
+  it('[BAL-SHADOW-N20] 剪灯煞首领夜单点温和收敛至 ×1.45/+8% 暴击：20 夜全 5 路线回归 0.55×–1.85× 且零超模/零垫底', () => {
+    const n20 = runBuildDifferentiationSuite({
+      runsPerArchetype: 20,
+      nightsPerRun: 20,
+      seed: 'bilateral-diff-n20',
+    });
+    const shadow = n20.archetypes.find((a) => a.id === 'shadow_heavy_rank')!;
+    expect(shadow.night10RatioVsMedian).toBeLessThanOrEqual(1.85);
+    expect(shadow.matureHandDist.five_of_a_kind).toBeGreaterThan(0);
+    expect(n20.guardrails.allPassed).toBe(true);
+
+    const scan = runWickPowerScan('bal-shadow-n20-scan');
+    const shears = scan.allWickEntries.find((e) => e.id === 'wick_boss_shears')!;
+    expect(shears.liftRatio).toBeGreaterThanOrEqual(1.45);
+    expect(shears.liftRatio).toBeLessThanOrEqual(1.85);
+    expect(scan.overpoweredWickIds).toHaveLength(0);
+    expect(scan.underpoweredWickIds).toHaveLength(0);
+  }, 60_000);
 });
