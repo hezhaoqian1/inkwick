@@ -9568,6 +9568,7 @@ export class CombatSim {
         this.inkSeaTickAccum = 0;
       }
       if (isOvertime) {
+        if (this.phase !== 'combat') return false;
         // Sudden-death overtime ink-sea collapse: bypasses armor/dodge/regen stalling once player is swallowed,
         // while keeping the shrinking center sanctuary 100% safe for clutch boss finishes.
         const baseScaled = this.scaleBossDamage(INK_SEA_EROSION_DMG_P3);
@@ -9680,7 +9681,7 @@ export class CombatSim {
       this.inkSealExposeBonusActive = false;
       this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
 
-      this.advanceInkSeaInset(dt);
+      this.advanceInkSeaInset(this.inkSeaOvertimeSec > 0 ? realDt : dt);
 
       const outerMinX = this.arena.wallInset + p.radius;
       const outerMaxX = this.arena.width - this.arena.wallInset - p.radius;
@@ -10603,6 +10604,8 @@ export class CombatSim {
 
     this.nightTimeRemaining = tickDownTimer(this.nightTimeRemaining, dt);
     if (this.nightTimeRemaining > 0) return;
+    // Preserve full 1.5s Ink Sea Lord loot-vacuum & receding-tide climax on overtime clutch kills
+    if (this.night >= MAX_NIGHTS && this.bossKillClearTimer > 0) return;
 
     // Night 20 mandatory final-boss kill ([BAL-03]): never grant a free timeout victory
     // while Ink Sea Lord is still alive. Enter sudden-death ink-sea collapse overtime instead.

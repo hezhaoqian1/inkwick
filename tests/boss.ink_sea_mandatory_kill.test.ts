@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CombatSim,
   INK_SEA_LORD_ID,
@@ -6,8 +6,22 @@ import {
   INK_SEA_LORD_VICTORY_BUFFER_SEC,
   PAPER_JUDGE_ID,
   THOUSAND_LANTERNS_ID,
+  type BossStateSnapshot,
 } from '../src/sim/combat';
 import type { InputFrame } from '../src/sim/contracts';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockScene {},
+    BlendModes: { NORMAL: 0, ADD: 1, MULTIPLY: 2, SCREEN: 3 },
+    Input: { Keyboard: { KeyCodes: {} } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    Scale: { FIT: 3, CENTER_BOTH: 1 },
+    AUTO: 0,
+  },
+}));
+
+import { ArenaRenderer } from '../src/render/ArenaRenderer';
 
 const IDLE: InputFrame = { moveX: 0, moveY: 0, dash: false };
 
@@ -111,12 +125,136 @@ describe('[BAL-03] Night 20 Ink Sea Lord mandatory kill & sudden-death ink-sea c
     const killEvs = sim.events.drain();
     expect(killEvs.some((e) => e.type === 'enemy_killed' && e.kind === INK_SEA_LORD_ID)).toBe(true);
 
-    // Victory loot-vacuum buffer completes cleanly into true victory!
-    const bufferTicks = Math.ceil(INK_SEA_LORD_VICTORY_BUFFER_SEC * 60) + 5;
-    for (let t = 0; t < bufferTicks && sim.getPhase() === 'combat'; t++) {
+    // Full 1.5s INK_SEA_LORD_VICTORY_BUFFER_SEC climax & loot-vacuum must NOT be truncated to 0 frames on overtime kills!
+    expect(sim.getPhase()).toBe('combat');
+    const midTicks = Math.floor(INK_SEA_LORD_VICTORY_BUFFER_SEC * 60 * 0.5);
+    for (let t = 0; t < midTicks; t++) {
+      sim.step(IDLE);
+    }
+    expect(sim.getPhase()).toBe('combat');
+
+    // Victory loot-vacuum buffer completes cleanly into true victory once 1.5s elapses
+    const remainTicks = Math.ceil(INK_SEA_LORD_VICTORY_BUFFER_SEC * 60) - midTicks + 5;
+    for (let t = 0; t < remainTicks && sim.getPhase() === 'combat'; t++) {
       sim.step(IDLE);
     }
     expect(sim.getPhase()).toBe('victory');
+  });
+
+  it('guards overtime collapse damage when phase is already non-combat (no duplicate death events)', () => {
+    const sim = new CombatSim({
+      seed: 'bal03-phase-guard',
+      night: INK_SEA_LORD_NIGHT,
+      nightDurationSec: 1.0,
+      startingWeapons: [],
+      startingStats: { maxHp: 200, armor: 0, dodge: 0, hpRegen: 0 },
+    });
+    const p = sim.getSnapshot().player;
+    sim.spawnBoss(INK_SEA_LORD_ID, p.x + 240, p.y);
+    for (let t = 0; t < 120 && sim.getPhase() === 'combat'; t++) {
+      sim.step(IDLE);
+    }
+    const raw = sim as unknown as {
+      phase: string;
+      inkSeaInset: number;
+      inkSeaTickAccum: number;
+      inkSeaOvertimeSec: number;
+      updateInkSeaBoundaryInteraction(phase: number, dt: number): boolean;
+    };
+    raw.phase = 'defeat';
+    raw.inkSeaInset = 592;
+    raw.inkSeaOvertimeSec = 10;
+    raw.inkSeaTickAccum = 0.5;
+    sim.events.drain();
+
+    const diedAgain = raw.updateInkSeaBoundaryInteraction(3, 1 / 60);
+    const evs = sim.events.drain();
+    expect(diedAgain).toBe(false);
+    expect(evs.some((e) => e.type === 'player_damaged' || e.type === 'player_died')).toBe(false);
+  });
+
+  it('closes ArenaRenderer ink-sea boundary seamlessly to center (0.50 clamp) with no fake-safe sanctuary during overtime', () => {
+    const makeRecorder = () => {
+      const fills: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const strokes: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const lines: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      return {
+        fills,
+        strokes,
+        lines,
+        fillStyle() {
+          return this;
+        },
+        lineStyle() {
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          fills.push({ x, y, w, h });
+          return this;
+        },
+        strokeRect(x: number, y: number, w: number, h: number) {
+          strokes.push({ x, y, w, h });
+          return this;
+        },
+        lineBetween(x0: number, y0: number, x1: number, y1: number) {
+          lines.push({ x0, y0, x1, y1 });
+          return this;
+        },
+      };
+    };
+
+    const bare = Object.create(ArenaRenderer.prototype) as {
+      arena: { width: number; height: number; wallInset: number };
+      renderTime: number;
+      graphicsQuality: 'high' | 'medium' | 'low';
+      bossVictoryClimaxKind: string | null;
+      bossVictoryClimaxTimer: number;
+      bossVictoryClimaxDuration: number;
+      bossVictoryStartInset: number;
+      isMotionReduced(): boolean;
+      drawInkSeaBoundary(g: ReturnType<typeof makeRecorder>, boss: BossStateSnapshot): void;
+      drawRecedingInkSeaTide(g: ReturnType<typeof makeRecorder>): void;
+    };
+    bare.arena = { width: 1600, height: 1200, wallInset: 48 }; // innerW=1504, innerH=1104, half=552
+    bare.renderTime = 1.25;
+    bare.graphicsQuality = 'high';
+    bare.isMotionReduced = () => false;
+
+    const baseBoss = {
+      phase: 3,
+      phaseTransitionTimer: 0,
+      hp: 100_000,
+      maxHp: 600_000,
+      inkSeaInset: 520,
+      inkSeaTargetInset: 592,
+    } as unknown as BossStateSnapshot;
+
+    // 1. Mid-collapse past old 0.45 cap (496.8px): north strip must reach full 520px
+    const midRec = makeRecorder();
+    bare.drawInkSeaBoundary(midRec, baseBoss);
+    expect(midRec.fills[0]?.h).toBeCloseTo(520, 4);
+    expect(midRec.fills[1]?.y).toBeCloseTo(1200 - 48 - 520, 4);
+
+    // 2. Full swallow (552px+): north & south strips meet at cy=600 with NO inner safe-box border
+    const fullRec = makeRecorder();
+    bare.drawInkSeaBoundary(fullRec, { ...baseBoss, inkSeaInset: 592, inkSeaTargetInset: 592 });
+    expect(fullRec.fills[0]?.h).toBeCloseTo(552, 4);
+    expect(fullRec.fills[1]?.y).toBeCloseTo(600, 4);
+    expect(fullRec.strokes).toHaveLength(0);
+    expect(fullRec.lines).toHaveLength(0);
+    for (const r of fullRec.fills) {
+      expect(Number.isFinite(r.w) && r.w >= 0).toBe(true);
+      expect(Number.isFinite(r.h) && r.h >= 0).toBe(true);
+    }
+
+    // 3. Receding victory tide after clutch overtime kill at inset=530 starts at 530 (no snap back to 496.8)
+    bare.bossVictoryClimaxKind = 'ink_sea_lord';
+    bare.bossVictoryClimaxDuration = 1.5;
+    bare.bossVictoryClimaxTimer = 1.5;
+    bare.bossVictoryStartInset = 530;
+    const recTide = makeRecorder();
+    bare.drawRecedingInkSeaTide(recTide);
+    expect(recTide.fills[0]?.h).toBeCloseTo(530, 4);
   });
 
   it('preserves deterministic stateHash sensitivity across overtime and bit-identical replay', () => {
