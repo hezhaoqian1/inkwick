@@ -72,7 +72,7 @@ const NIGHT_WAVE_SPEC_CACHE: Array<NightWaveSpec | undefined> = new Array(
  * - Night 5: + inkstone_golem (patient builds begin feeling genuine survival pressure)
  * - Night 6: + night_watchman haste packs (full 10-species roster before Boss Night 7!)
  * - Nights 7 / 14 / 20: Boss Nights with high-HP barrage-firing Elite Vanguard Commanders
- * - Nights 8–20: tight spawn cadence, dual-affix elites & horde scaling capped <= MAX_ACTIVE_ENEMIES (500)
+ * - Nights 8–20: tight spawn cadence, dual-affix elites (from Night 9 in Lamp 1–6) & horde scaling capped <= MAX_ACTIVE_ENEMIES (500)
  */
 export function getNightWaveSpec(nightInput: number): NightWaveSpec {
   const night = Number.isFinite(nightInput)
@@ -283,7 +283,8 @@ export function getNightWaveSpec(nightInput: number): NightWaveSpec {
       0.16,
       0.32,
     );
-    maxAffixes = night >= 8 || isBossNight ? 2 : 1;
+    // Defer standard dual-affix elites 1 night (N8 -> N9) so players have a fair 1-night ramp after N7 Paper Judge
+    maxAffixes = night >= 9 || isBossNight ? 2 : 1;
   }
 
   // Boss-night Vanguard Commanders (high-HP multi-affix barrage leaders until M2 Bosses arrive)
