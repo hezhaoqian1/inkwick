@@ -4,6 +4,7 @@ import {
   FUSION_META,
   HAND_BASE_STATS,
   isWickAllowedForWalker,
+  resolveEffectiveManualLevel,
   SECTS,
   WALKERS_BY_ID,
   WICKS,
@@ -12,6 +13,7 @@ import {
 } from '../../data';
 import {
   CardEngine,
+  collectHandEvalOptions,
   countTwinWicks,
   createInitialDeck,
   DEFAULT_DRAW_INTERVAL,
@@ -2490,9 +2492,10 @@ export class CombatSim {
     }
     if (selected.length === 0) return null;
 
-    const evalRes = evaluateHand(selected);
-    const stats = HAND_BASE_STATS[evalRes.handType];
-    const level = Math.max(1, this.manualLevels[evalRes.handType] ?? 1);
+    const evalOpts = collectHandEvalOptions(this.wicks, WICKS_BY_ID);
+    const evalRes = evaluateHand(selected, evalOpts);
+    const stats = this.handStatsTable?.[evalRes.handType] ?? HAND_BASE_STATS[evalRes.handType];
+    const level = resolveEffectiveManualLevel(evalRes.handType, this.manualLevels).effectiveLevel;
     const baseChips = stats.baseChips + (level - 1) * stats.chipsPerLevel;
     const baseMult = stats.baseMult + (level - 1) * stats.multPerLevel;
     const rankSum = evalRes.scoringCards.reduce((sum, c) => sum + c.rank, 0);
