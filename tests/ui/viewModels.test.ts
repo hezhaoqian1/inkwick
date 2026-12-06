@@ -21,6 +21,7 @@ import {
   buildSortedHandView,
   computeBuildNearReadyCue,
   computeBuildReadyHandCue,
+  computeStarterReadyHandCue,
   computeFloatingScoreTier,
   computeHandFormationPreview,
   computeHandPreview,
@@ -3077,7 +3078,11 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(rootA.findAllByClass('is-selected')).toHaveLength(2);
       rootA.findByClass('iw-cast-btn')!.click();
       expect(rootA.findAllByClass('is-selected')).toHaveLength(0);
-      expect(rootA.findByClass('iw-preview-ribbon')!.classList.contains('is-empty')).toBe(true);
+      const ribbonA = rootA.findByClass('iw-preview-ribbon')!;
+      expect(ribbonA.findByClass('iw-preview-hand-name')).toBeNull();
+      expect(ribbonA.findByClass('iw-approx-score')).toBeNull();
+      expect(ribbonA.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbonA.allText()).toContain('通用推荐');
       expect(rootA.findByClass('iw-cast-btn')!.disabled).toBe(true);
       expect(selEvents[selEvents.length - 1]).toEqual([]);
     } finally {
@@ -3102,7 +3107,10 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       rootB.findAllByClass('iw-card')[1]!.click();
       rootB.findByClass('iw-cast-btn')!.click();
       expect(rootB.findAllByClass('is-selected')).toHaveLength(0);
-      expect(rootB.findByClass('iw-preview-ribbon')!.classList.contains('is-empty')).toBe(true);
+      const ribbonB = rootB.findByClass('iw-preview-ribbon')!;
+      expect(ribbonB.findByClass('iw-preview-hand-name')).toBeNull();
+      expect(ribbonB.findByClass('iw-approx-score')).toBeNull();
+      expect(ribbonB.classList.contains('is-build-ready')).toBe(true);
     } finally {
       handB.destroy();
     }
@@ -4693,8 +4701,10 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         wicks: [],
         manualLevels: { high_card: 6, pair: 1 },
       });
-      // 无灯芯空选走 'empty' 零分配快路径
-      expect(ribbon.classList.contains('is-empty')).toBe(true);
+      // [N1-FEEL-1] 无灯芯空选含对子 2+2 时走轻量 empty_starter 展示「首夜推荐」
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.allText()).toContain('首夜推荐');
+      expect(ribbon.allText()).toContain('对子');
       hRoot.findAllByClass('iw-card')[0]!.click();
       const fbPreview = computeHandPreview(fallbackHand, [0], {
         manualLevels: { high_card: 6, pair: 1 },
@@ -7037,7 +7047,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       const fullPlainHand: Card[] = [
         { id: 'fp0', element: 'ember', rank: 1, seal: 'none' },
         { id: 'fp1', element: 'frost', rank: 3, seal: 'none' },
-        { id: 'fp2', element: 'thunder', rank: 5, seal: 'none' },
+        { id: 'fp2', element: 'thunder', rank: 8, seal: 'none' },
         { id: 'fp3', element: 'shadow', rank: 7, seal: 'none' },
         { id: 'fp4', element: 'ember', rank: 9, seal: 'none' },
         { id: 'fp5', element: 'frost', rank: 2, seal: 'none' },
@@ -10029,6 +10039,408 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       expect(ribbon.allText()).not.toMatch(
         /\b(ember|frost|thunder|shadow|two_pair|frost_thunder|ember_thunder|glaze|cinnabar|gold_wax|ink_seal|draw_order)\b/i,
       );
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[N1-FEEL-1] 0 灯芯首夜/通用手牌推荐：computeStarterReadyHandCue + 行者亲和元素平局择优 + sortMode 零自推荐 + HandUI 满手燃尽共存', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    // (a) 0 灯芯 Night 1 寒江客：霜2, 霜6, 霜8, 霜9, 烬6, 雷9, 影4, 烬10 -> 推荐两对 (6+6, 9+9) 与「首夜推荐」
+    const n1Hand: readonly Card[] = [
+      mk('n1_f2', 'frost', 2),
+      mk('n1_f6', 'frost', 6),
+      mk('n1_f8', 'frost', 8),
+      mk('n1_f9', 'frost', 9),
+      mk('n1_e6', 'ember', 6),
+      mk('n1_t9', 'thunder', 9),
+      mk('n1_s4', 'shadow', 4),
+      mk('n1_e10', 'ember', 10),
+    ];
+    // 保持 computeBuildReadyHandCue(hand, []) 严格返回 null 兼容既有契约
+    expect(computeBuildReadyHandCue(n1Hand, [])).toBeNull();
+
+    const n1Cue = computeStarterReadyHandCue(n1Hand, {
+      walkerId: 'frost_wanderer',
+      nightNumber: 1,
+      effectiveMaxHandSize: 8,
+    })!;
+    expect(n1Cue).not.toBeNull();
+    expect(n1Cue.buildBadge).toBe('首夜推荐');
+    expect(n1Cue.handType).toBe('two_pair');
+    expect(n1Cue.handName).toBe('两对');
+    expect(n1Cue.fusionName).toBeNull();
+    expect([...n1Cue.recommendedCardIds].sort()).toEqual(['n1_e6', 'n1_f6', 'n1_f9', 'n1_t9']);
+    const n1ExpectedPreview = computeHandPreview(n1Hand, [1, 3, 4, 5], {
+      walkerId: 'frost_wanderer',
+      nightNumber: 1,
+      effectiveMaxHandSize: 8,
+    })!;
+    expect(n1Cue.estimatedScore).toBe(n1ExpectedPreview.estimatedScore);
+    expect(n1Cue.extraCasts).toBe(n1ExpectedPreview.extraCasts);
+    expect(n1Cue.estimatedEffectiveScore).toBe(
+      n1ExpectedPreview.estimatedScore * (1 + n1ExpectedPreview.extraCasts),
+    );
+    expect(n1Cue.estimatedScore).toBeGreaterThan(0);
+
+    // 未传 previewCtx 时仍可按静态威能选出两对并默认「首夜推荐」
+    const staticCue = computeStarterReadyHandCue(n1Hand)!;
+    expect(staticCue.buildBadge).toBe('首夜推荐');
+    expect(staticCue.handType).toBe('two_pair');
+    expect(staticCue.fusionName).toBeNull();
+    expect(staticCue.estimatedScore).toBeUndefined();
+
+    // 同分同法伤平局：按行者亲和元素张数择优（frost_wanderer → frost, thunder_disciple → thunder, book_burner → ember, faceless_actor → shadow）
+    // 3 张烬锁定主元素=烬(×1.05)，tie_t4 故意排在 tie_f4 之前验证 frost_wanderer 不会因入牌序误选雷4
+    const tieFtHand: readonly Card[] = [
+      mk('tie_e2', 'ember', 2),
+      mk('tie_e3', 'ember', 3),
+      mk('tie_t4', 'thunder', 4),
+      mk('tie_f4', 'frost', 4),
+      mk('tie_e5', 'ember', 5),
+      mk('tie_s6', 'shadow', 6),
+    ];
+    const frostTie = computeStarterReadyHandCue(tieFtHand, {
+      walkerId: 'frost_wanderer',
+      nightNumber: 1,
+    })!;
+    const thunderTie = computeStarterReadyHandCue(tieFtHand, {
+      walkerId: 'thunder_disciple',
+      nightNumber: 1,
+    })!;
+    expect(frostTie.handType).toBe('straight');
+    expect(frostTie.recommendedCardIds).toContain('tie_f4');
+    expect(frostTie.recommendedCardIds).not.toContain('tie_t4');
+    expect(thunderTie.handType).toBe('straight');
+    expect(thunderTie.recommendedCardIds).toContain('tie_t4');
+    expect(thunderTie.recommendedCardIds).not.toContain('tie_f4');
+
+    // 3 张雷锁定主元素=雷(×1.0)，tie_e4 排在 tie_s4 之前验证 faceless_actor 择优 shadow、book_burner 择优 ember
+    const tieEsHand: readonly Card[] = [
+      mk('tie_t2', 'thunder', 2),
+      mk('tie_t3', 'thunder', 3),
+      mk('tie_e4', 'ember', 4),
+      mk('tie_s4', 'shadow', 4),
+      mk('tie_t5', 'thunder', 5),
+      mk('tie_f6', 'frost', 6),
+    ];
+    const shadowTie = computeStarterReadyHandCue(tieEsHand, {
+      walkerId: 'faceless_actor',
+      nightNumber: 1,
+    })!;
+    const emberTie = computeStarterReadyHandCue(tieEsHand, {
+      walkerId: 'book_burner',
+      nightNumber: 1,
+    })!;
+    expect(shadowTie.recommendedCardIds).toContain('tie_s4');
+    expect(shadowTie.recommendedCardIds).not.toContain('tie_e4');
+    expect(emberTie.recommendedCardIds).toContain('tie_e4');
+    expect(emberTie.recommendedCardIds).not.toContain('tie_s4');
+
+    // >8 张扩手路径同样覆盖行者亲和元素平局择优
+    const tieFtHand9: readonly Card[] = [
+      ...tieFtHand,
+      mk('tie_pad1', 'shadow', 8),
+      mk('tie_pad2', 'frost', 9),
+      mk('tie_pad3', 'thunder', 10),
+    ];
+    const frostTie9 = computeStarterReadyHandCue(tieFtHand9, {
+      walkerId: 'frost_wanderer',
+      nightNumber: 1,
+      effectiveMaxHandSize: 9,
+    })!;
+    expect(frostTie9.handType).toBe('straight');
+    expect(frostTie9.recommendedCardIds).toContain('tie_f4');
+
+    // (b) 0 灯芯全异点、非顺子、非同素散牌（以及 <2 张手牌）返回 null
+    const allScatter8: readonly Card[] = [
+      mk('sc_e1', 'ember', 1),
+      mk('sc_f2', 'frost', 2),
+      mk('sc_t3', 'thunder', 3),
+      mk('sc_s4', 'shadow', 4),
+      mk('sc_e7', 'ember', 7),
+      mk('sc_f8', 'frost', 8),
+      mk('sc_t9', 'thunder', 9),
+      mk('sc_s10', 'shadow', 10),
+    ];
+    expect(computeStarterReadyHandCue(allScatter8, { nightNumber: 1 })).toBeNull();
+    expect(computeStarterReadyHandCue([mk('solo', 'frost', 9)], { nightNumber: 1 })).toBeNull();
+    expect(computeStarterReadyHandCue([], { nightNumber: 1 })).toBeNull();
+
+    // (c) nightNumber: 4 且 0 灯芯（如中途卖光灯芯）返回 buildBadge: '通用推荐'
+    const n4Cue = computeStarterReadyHandCue(n1Hand, {
+      walkerId: 'frost_wanderer',
+      nightNumber: 4,
+      effectiveMaxHandSize: 8,
+    })!;
+    expect(n4Cue.buildBadge).toBe('通用推荐');
+    expect(n4Cue.handType).toBe('two_pair');
+    expect(n4Cue.estimatedScore).toBe(n1Cue.estimatedScore);
+
+    // (d) sortMode (draw_order / rank / element) 严格单源一致且零无限自推荐（含朱砂/琉璃结算序敏感 <=8 与 >8）
+    const sealFlush5: readonly Card[] = [
+      mk('sf_f2c', 'frost', 2, 'cinnabar'),
+      mk('sf_f4', 'frost', 4),
+      mk('sf_f6', 'frost', 6),
+      mk('sf_f8', 'frost', 8),
+      mk('sf_f10g', 'frost', 10, 'glaze'),
+    ];
+    const sealFlush9: readonly Card[] = [
+      ...sealFlush5,
+      mk('sf_f3', 'frost', 3),
+      mk('sf_e5', 'ember', 5),
+      mk('sf_t7', 'thunder', 7),
+      mk('sf_s9', 'shadow', 9),
+    ];
+    const drawSealCue = computeStarterReadyHandCue(sealFlush5, {
+      nightNumber: 1,
+      sortMode: 'draw_order',
+    })!;
+    expect(drawSealCue.sealHighlightLabel).toBe('含琉璃·朱砂');
+    for (const mode of ['draw_order', 'rank', 'element'] as const) {
+      const cue5 = computeStarterReadyHandCue(sealFlush5, {
+        nightNumber: 1,
+        sortMode: mode,
+      })!;
+      const indices5 = cue5.recommendedCardIds.map((id) =>
+        sealFlush5.findIndex((c) => c.id === id),
+      );
+      const preview5 = computeHandPreview(sealFlush5, indices5, {
+        nightNumber: 1,
+        sortMode: mode,
+      })!;
+      expect(cue5.estimatedScore).toBe(preview5.estimatedScore);
+      expect(preview5.betterHandHint).toBeNull();
+
+      const cue9 = computeStarterReadyHandCue(sealFlush9, {
+        nightNumber: 1,
+        effectiveMaxHandSize: 9,
+        sortMode: mode,
+      })!;
+      const indices9 = cue9.recommendedCardIds.map((id) =>
+        sealFlush9.findIndex((c) => c.id === id),
+      );
+      const preview9 = computeHandPreview(sealFlush9, indices9, {
+        nightNumber: 1,
+        effectiveMaxHandSize: 9,
+        sortMode: mode,
+      })!;
+      expect(cue9.estimatedScore).toBe(preview9.estimatedScore);
+      expect(preview9.betterHandHint).toBeNull();
+
+      const n1SortedCue = computeStarterReadyHandCue(n1Hand, {
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+        sortMode: mode,
+      })!;
+      expect([...n1SortedCue.recommendedCardIds].sort()).toEqual([
+        'n1_e6',
+        'n1_f6',
+        'n1_f9',
+        'n1_t9',
+      ]);
+      expect(n1SortedCue.estimatedScore).toBe(n1Cue.estimatedScore);
+    }
+
+    // (e) HandUI DOM：8/8 满手 0 灯芯首夜同时渲染「首夜推荐」、契标(.is-build-rec)、一键「选中「两对」」、紧凑「· 满手将燃」与最旧牌「即将燃尽」
+    const { doc, root } = createR2Dom();
+    let castCount = 0;
+    const handUI = new HandUI({
+      bindGlobalContextMenu: false,
+      onCast: () => {
+        castCount += 1;
+      },
+    });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: n1Hand,
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+      });
+
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(false);
+      expect(ribbon.classList.contains('is-empty')).toBe(false);
+      expect(ribbon.allText()).toContain('首夜推荐');
+      expect(ribbon.allText()).toContain(
+        `手牌已齐【两对】 ≈ ${n1Cue.estimatedScore!.toLocaleString('en-US')} · 点选带「契」标符牌施放 · 满手将燃`,
+      );
+
+      const selectBtn = root.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(selectBtn).toBeDefined();
+      expect(selectBtn.textContent).toBe('选中「两对」');
+
+      const recCards = root.findAll((el) => el.classList.contains('is-build-rec'));
+      expect(recCards.map((el) => el.dataset.cardId).sort()).toEqual([
+        'n1_e6',
+        'n1_f6',
+        'n1_f9',
+        'n1_t9',
+      ]);
+      const pips = root.findAll((el) => el.classList.contains('iw-card-build-pip'));
+      expect(pips).toHaveLength(4);
+      expect(pips.every((el) => el.textContent === '契')).toBe(true);
+
+      // 最旧牌（n1_f2）保留「即将燃尽」标签与 .is-burning-soon
+      const allCards = root.findAll((el) => el.classList.contains('iw-card'));
+      expect(allCards[0]!.dataset.cardId).toBe('n1_f2');
+      expect(allCards[0]!.classList.contains('is-burning-soon')).toBe(true);
+      expect(allCards[0]!.allText()).toContain('即将燃尽');
+
+      // 最旧牌带墨封时，紧凑提示切为「· 满手墨爆」且保留成牌推荐
+      handUI.update({
+        hand: [{ ...n1Hand[0]!, seal: 'ink_seal' }, ...n1Hand.slice(1)],
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.allText()).toContain('· 满手墨爆');
+
+      // 非满手（7/8）时不附带「满手将燃」后缀；nightNumber: 4 切为「通用推荐」
+      handUI.update({
+        hand: n1Hand.slice(0, 7),
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 4,
+      });
+      expect(ribbon.allText()).toContain('通用推荐');
+      expect(ribbon.allText()).not.toContain('满手将燃');
+
+      // 抽弃堆均空（不可溢出燃尽）的 8/8 手牌同样不附带「满手将燃」
+      handUI.update({
+        hand: n1Hand,
+        handLimit: 8,
+        drawPileCount: 0,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.allText()).not.toContain('满手将燃');
+
+      // 恢复 8/8 可燃尽态并点击「选中「两对」」：仅选牌不施放、实算分严格一致、零自推荐
+      handUI.update({
+        hand: n1Hand,
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+      });
+      root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]!.click();
+      expect(castCount).toBe(0);
+      expect(
+        handUI
+          .getSelectedHandIndices()
+          .map((idx) => n1Hand[idx]!.id)
+          .sort(),
+      ).toEqual(['n1_e6', 'n1_f6', 'n1_f9', 'n1_t9']);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(root.findAll((el) => el.classList.contains('iw-approx-score'))[0]!.textContent).toBe(
+        String(n1Cue.estimatedScore),
+      );
+      expect(root.findAll((el) => el.classList.contains('iw-preview-hint-pill'))).toHaveLength(0);
+
+      // 切回空选 + setSortMode('rank') 对朱砂/琉璃手牌立即刷新预估分且零自推荐
+      handUI.clearSelection();
+      handUI.update({
+        hand: sealFlush5,
+        handLimit: 8,
+        drawPileCount: 16,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+      });
+      const rankSealCue = computeStarterReadyHandCue(sealFlush5, {
+        nightNumber: 1,
+        sortMode: 'rank',
+      })!;
+      handUI.setSortMode('rank');
+      expect(ribbon.allText()).toContain(
+        `≈ ${rankSealCue.estimatedScore!.toLocaleString('en-US')}`,
+      );
+      root.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]!.click();
+      expect(root.findAll((el) => el.classList.contains('iw-approx-score'))[0]!.textContent).toBe(
+        String(rankSealCue.estimatedScore),
+      );
+      expect(root.findAll((el) => el.classList.contains('iw-preview-hint-pill'))).toHaveLength(0);
+
+      // 严格让位第一夜教学指引（即使 0 灯芯已有两对）
+      const tut = computeNight1TutorialGuidance(n1Hand, {
+        pairCast: false,
+        straightCast: false,
+      });
+      handUI.update({
+        hand: n1Hand,
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+        tutorialGuidance: tut,
+      });
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
+      expect(root.findAll((el) => el.classList.contains('is-build-rec'))).toHaveLength(0);
+      expect(root.findAll((el) => el.classList.contains('iw-card-build-pip'))).toHaveLength(0);
+
+      // 安全与样式红线：零动态 innerHTML、零英文枚举泄漏
+      handUI.clearSelection();
+      handUI.update({
+        hand: n1Hand,
+        handLimit: 8,
+        drawPileCount: 24,
+        discardPileCount: 0,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        walkerId: 'frost_wanderer',
+        nightNumber: 1,
+      });
+      expect(ribbon.findAll(() => true).every((el) => el.innerHTML === '')).toBe(true);
+      expect(ribbon.allText()).not.toMatch(
+        /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|frost_wanderer|draw_order)\b/i,
+      );
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
     } finally {
       handUI.destroy();
     }

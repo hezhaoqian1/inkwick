@@ -4825,7 +4825,7 @@ const INKWICK_UI_CSS = `
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid rgba(242, 179, 91, 0.55);
-  background: rgba(24, 20, 16, 0.96);
+  background: #181410;
   color: #F5E6C8;
   font-size: 11px;
   font-weight: 700;
@@ -4838,18 +4838,18 @@ const INKWICK_UI_CSS = `
 }
 .iw-wick-preview-banner.is-tier-unlock {
   border-color: rgba(242, 179, 91, 0.88);
-  background: linear-gradient(180deg, rgba(46, 34, 18, 0.97), rgba(25, 20, 14, 0.97));
+  background: linear-gradient(180deg, #2E2212, #19140E);
   color: #FFF6DC;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.76), 0 0 12px rgba(242, 179, 91, 0.3);
 }
 .iw-wick-preview-banner.is-caution {
   border-color: rgba(217, 167, 43, 0.78);
-  background: linear-gradient(180deg, rgba(44, 36, 20, 0.97), rgba(24, 20, 14, 0.97));
+  background: linear-gradient(180deg, #2C2414, #18140E);
   color: #F4E6C5;
 }
 .iw-wick-preview-banner.is-sell-safe {
   border-color: rgba(114, 175, 165, 0.62);
-  background: linear-gradient(180deg, rgba(25, 42, 39, 0.97), rgba(18, 25, 23, 0.97));
+  background: linear-gradient(180deg, #192A27, #121917);
   color: #E2F4F0;
 }
 .iw-wick-slot.is-wick-sell-target {
@@ -4894,7 +4894,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-wick-preview-banner.is-blocked {
   border-color: rgba(217, 167, 43, 0.68);
-  background: linear-gradient(180deg, rgba(35, 34, 44, 0.97), rgba(22, 22, 29, 0.97));
+  background: linear-gradient(180deg, #23222C, #16161D);
   color: #F2E3BF;
 }
 .iw-wick-preview-swap {
