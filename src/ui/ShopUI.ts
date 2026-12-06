@@ -2086,7 +2086,7 @@ export class ShopUI {
         'iw-shelf-buy-btn',
         item.sold
           ? '已售罄'
-          : vm.disabledReason && !vm.canAfford
+          : vm.disabledReason && !vm.canAfford && vm.disabledReason.startsWith('墨滴不足')
             ? `${item.price} 墨（不足）`
             : vm.disabledReason
               ? vm.disabledReason

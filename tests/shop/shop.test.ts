@@ -4355,5 +4355,50 @@ describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级�
     expect(res.player.inkDrops).toBe(500);
     expect(res.state.slots[7]!.sold).toBe(false);
     expect(res.state.pendingManualPack).toBeNull();
+
+    // [RT8-P2-2] 全 10 满级且墨滴不足时，buyShelfItem 仍优先返回「全部诀谱已满 Lv.15」而非 INSUFFICIENT_INK
+    const brokeAllMaxPlayer = { ...allMaxPlayer, inkDrops: 0 };
+    const brokeRes = buyShelfItem(shop, brokeAllMaxPlayer, 7, new SeededRng('bal03-all-max-broke'));
+    expect(brokeRes.ok).toBe(false);
+    if (!brokeRes.ok) {
+      expect(brokeRes.error).toBe('INVALID_PACK_CHOICE');
+      expect(brokeRes.reason).toBe('全部诀谱已满 Lv.15');
+    }
+    expect(brokeRes.player.inkDrops).toBe(0);
+    expect(brokeRes.state.pendingManualPack).toBeNull();
+  });
+
+  it('[BAL-CARDS-03][RT8-P2-1] 分层补齐时亲和权重基于合并候选池，primary 无亲和时不误烧 remainingAffinity', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const stratPlayer = {
+      ...base,
+      wicks: [],
+      manualLevels: {
+        high_card: 1,
+        pair: 5,
+        two_pair: 1,
+        three_of_a_kind: 15,
+        straight: 15,
+        flush: 15,
+        full_house: 15,
+        four_of_a_kind: 15,
+        straight_flush: 3,
+        five_of_a_kind: 1,
+      },
+    };
+    for (let i = 0; i < 30; i++) {
+      const shop = injectManualSlot(
+        openNightShop(10, stratPlayer, [], new SeededRng(`rt8-p2-1-shop-${i}`)),
+        'manual_high_hand',
+      );
+      const res = buyShelfItem(shop, stratPlayer, 7, new SeededRng(`rt8-p2-1-buy-${i}`));
+      expect(res.ok).toBe(true);
+      const choices = res.state.pendingManualPack!.choices;
+      expect(choices).toHaveLength(3);
+      expect(choices).toContain('straight_flush');
+      expect(choices).toContain('five_of_a_kind');
+      // 合并候选池最高级为 pair(Lv.5)，primaryPool 不应误消耗保底亲和，100% 保底命中 pair
+      expect(choices).toContain('pair');
+    }
   });
 });
