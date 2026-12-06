@@ -12616,4 +12616,371 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       ui.destroy();
     }
   });
+
+  it('[N1-FEEL-2] N1 0-wick shop highlights walker-affinity wicks 1:1 with shopEngine, skips generalists, and stops overriding after equipping 1 wick', () => {
+    const englishEnumRe =
+      /\b(ember|frost|thunder|shadow|misc|lantern_bearer|frost_wanderer|thunder_disciple|book_burner|gambler|faceless_actor|formation_master|gold_wax|cinnabar|glaze|ink_seal)\b/i;
+
+    const makeWickSlot = (
+      slotIndex: number,
+      wickId: string,
+      overrides?: { sold?: boolean },
+    ): ShopState['slots'][number] => {
+      const def = WICKS_BY_ID[wickId]!;
+      return {
+        slotIndex,
+        category: 'wick',
+        id: `n1_feel2_${slotIndex}_${wickId}`,
+        wickId: def.id,
+        sect: def.sect,
+        ...(def.secondarySect !== undefined ? { secondarySect: def.secondarySect } : {}),
+        rarity: def.rarity,
+        isTwin: def.secondarySect !== undefined,
+        name: def.name,
+        basePrice: def.price,
+        price: def.price,
+        locked: false,
+        sold: overrides?.sold ?? false,
+        shortEffect: def.shortEffect,
+      };
+    };
+
+    const buildN1StateWithWicks = (
+      player: ShopPlayerSnapshot,
+      wickSlots: readonly ShopState['slots'][number][],
+    ): ShopState => {
+      const opened = openNightShop(1, player, [], new SeededRng(`n1-feel2-${player.walkerId}`));
+      const slots = [...opened.slots];
+      for (const ws of wickSlots) {
+        slots[ws.slotIndex] = ws;
+      }
+      return { ...opened, slots };
+    };
+
+    // 1. 寒江客（0 灯芯，N1）：寒砚与含霜副门的并蒂亮契合，异门燃灰窑保持 false，已售寒砚回落常规短标
+    const frostPlayer = createInitialShopPlayer('frost_wanderer', 80);
+    const frostState = buildN1StateWithWicks(frostPlayer, [
+      makeWickSlot(2, 'wick_winter_ink'),
+      makeWickSlot(3, 'wick_ash_kiln'),
+    ]);
+    const frostVms = buildShopShelfViewModels(frostState, frostPlayer);
+    expect(frostVms[2]!.synergyMatched).toBe(true);
+    expect(frostVms[2]!.synergyTag).toBe('契合寒江客');
+    expect(frostVms[2]!.fitReason).toContain('寒江客');
+    expect(frostVms[2]!.synergyTag).not.toMatch(englishEnumRe);
+    expect(frostVms[2]!.fitReason).not.toMatch(englishEnumRe);
+
+    expect(frostVms[3]!.synergyMatched).toBe(false);
+    expect(frostVms[3]!.synergyTag).toBe(deriveWickSynergyTag(WICKS_BY_ID.wick_ash_kiln!));
+
+    // 已售出的寒砚不亮幻影契合标
+    const frostSoldVms = buildShopShelfViewModels(
+      buildN1StateWithWicks(frostPlayer, [makeWickSlot(2, 'wick_winter_ink', { sold: true })]),
+      frostPlayer,
+    );
+    expect(frostSoldVms[2]!.synergyMatched).toBe(false);
+    expect(frostSoldVms[2]!.synergyTag).toBe(deriveWickSynergyTag(WICKS_BY_ID.wick_winter_ink!));
+
+    // 副门命中本命元素（并蒂·霜烬）在 0 灯芯时亦与 shopEngine 1:1 匹配
+    const frostTwinVms = buildShopShelfViewModels(
+      buildN1StateWithWicks(frostPlayer, [makeWickSlot(2, 'wick_dual_ember_frost')]),
+      frostPlayer,
+    );
+    expect(frostTwinVms[2]!.synergyMatched).toBe(true);
+    expect(frostTwinVms[2]!.synergyTag).toBe('契合寒江客');
+
+    // 零触发蜡封灯芯（0 张琉璃牌时的青瓷脆）即使同门也不误标起手契合
+    const frostSealVms = buildShopShelfViewModels(
+      buildN1StateWithWicks(frostPlayer, [makeWickSlot(2, 'wick_celadon_glaze')]),
+      frostPlayer,
+    );
+    expect(frostSealVms[2]!.synergyMatched).toBe(false);
+    expect(frostSealVms[2]!.fitReason).toContain('0 张琉璃牌');
+
+    // 2. 雷公徒 / 焚书生 / 无面伶 / 阵图师 全部精准匹配各自起手亲和灯芯，异门/通用杂家不误亮
+    const walkerCases: readonly {
+      walkerId: ShopPlayerSnapshot['walkerId'];
+      matchedWickIds: readonly string[];
+      unmatchedWickIds: readonly string[];
+      expectedTag: string;
+    }[] = [
+      {
+        walkerId: 'thunder_disciple',
+        matchedWickIds: ['wick_copper_bell'],
+        unmatchedWickIds: ['wick_winter_ink'],
+        expectedTag: '契合雷公徒',
+      },
+      {
+        walkerId: 'book_burner',
+        matchedWickIds: ['wick_ash_kiln'],
+        unmatchedWickIds: ['wick_winter_ink'],
+        expectedTag: '契合焚书生',
+      },
+      {
+        walkerId: 'faceless_actor',
+        matchedWickIds: ['wick_ghost_needle'],
+        unmatchedWickIds: ['wick_copper_bell'],
+        expectedTag: '契合无面伶',
+      },
+      {
+        walkerId: 'formation_master',
+        matchedWickIds: ['wick_array_stake', 'wick_trigram_core', 'wick_bagua_lantern'],
+        unmatchedWickIds: ['wick_winter_ink', 'wick_gleaner'],
+        expectedTag: '契合阵图师',
+      },
+    ];
+    for (const tc of walkerCases) {
+      const p = createInitialShopPlayer(tc.walkerId, 80);
+      for (const wickId of tc.matchedWickIds) {
+        const vm = buildShopShelfViewModels(
+          buildN1StateWithWicks(p, [makeWickSlot(2, wickId)]),
+          p,
+        )[2]!;
+        expect(vm.synergyMatched, `${tc.walkerId} should match ${wickId}`).toBe(true);
+        expect(vm.synergyTag).toBe(tc.expectedTag);
+        expect(vm.fitReason).toBeTruthy();
+        expect(vm.fitReason).not.toMatch(englishEnumRe);
+      }
+      for (const wickId of tc.unmatchedWickIds) {
+        const vm = buildShopShelfViewModels(
+          buildN1StateWithWicks(p, [makeWickSlot(2, wickId)]),
+          p,
+        )[2]!;
+        expect(vm.synergyMatched, `${tc.walkerId} should NOT match ${wickId}`).toBe(false);
+        expect(vm.synergyTag).not.toBe(tc.expectedTag);
+      }
+    }
+
+    // 3. 通用行者（提灯人 & 赌客）在寒砚上保持 false，绝不强贴伪亲和标
+    for (const generalistId of ['lantern_bearer', 'gambler'] as const) {
+      const gp = createInitialShopPlayer(generalistId, 80);
+      const vm = buildShopShelfViewModels(
+        buildN1StateWithWicks(gp, [makeWickSlot(2, 'wick_winter_ink')]),
+        gp,
+      )[2]!;
+      expect(vm.synergyMatched, `${generalistId} should NOT match wick_winter_ink`).toBe(false);
+      expect(vm.synergyTag).toBe(deriveWickSynergyTag(WICKS_BY_ID.wick_winter_ink!));
+    }
+
+    // 4. 寒江客装备 1 枚雷门灯芯（铜铃芯转阵）后，起手霜亲和立即让位给真实已装构筑
+    const pivotedFrostPlayer: ShopPlayerSnapshot = {
+      ...frostPlayer,
+      wicks: [{ id: 'wick_copper_bell', sect: 'thunder', stacks: 0 }],
+    };
+    const pivotedVms = buildShopShelfViewModels(
+      buildN1StateWithWicks(pivotedFrostPlayer, [
+        makeWickSlot(2, 'wick_winter_ink'),
+        makeWickSlot(3, 'wick_thunder_roar'),
+      ]),
+      pivotedFrostPlayer,
+    );
+    expect(pivotedVms[2]!.synergyMatched).toBe(false);
+    expect(pivotedVms[2]!.synergyTag).toBe(deriveWickSynergyTag(WICKS_BY_ID.wick_winter_ink!));
+    expect(pivotedVms[3]!.synergyMatched).toBe(true);
+
+    // 5. ShopUI DOM 渲染纯中文 ✦ 契合寒江客 徽标 + .iw-wick-preview-banner 及 4 变体全部 100% 不透明背景
+    class Feel2DomEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      private _className = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: Feel2DomEl[] = [];
+      parent: Feel2DomEl | null = null;
+      ownerDocument: Feel2DomDoc;
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: Feel2DomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      setAttribute(): void {}
+      removeAttribute(): void {}
+      appendChild(child: Feel2DomEl): Feel2DomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: Feel2DomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: Feel2DomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findAll(pred: (el: Feel2DomEl) => boolean): Feel2DomEl[] {
+        const res: Feel2DomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class Feel2DomDoc {
+      defaultView = null;
+      head: Feel2DomEl;
+      private byId = new Map<string, Feel2DomEl>();
+      constructor() {
+        this.head = new Feel2DomEl(this, 'head');
+      }
+      getElementById(id: string): Feel2DomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): Feel2DomEl {
+        const el = new Feel2DomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new Feel2DomDoc();
+    const mountEl = new Feel2DomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      ui.update(frostState, frostPlayer);
+      const shelfCards = mountEl.findAll((el) => el.classList.contains('iw-shelf-card'));
+      const winterCard = shelfCards[2]!;
+      const ashCard = shelfCards[3]!;
+      expect(winterCard.classList.contains('is-synergy-match')).toBe(true);
+      const winterTag = winterCard.findAll((el) => el.classList.contains('iw-shelf-tag'))[0]!;
+      expect(winterTag.classList.contains('is-matched')).toBe(true);
+      expect(winterTag.textContent).toBe('✦ 契合寒江客');
+      expect(winterTag.title).toContain('寒江客');
+      expect(winterCard.allText()).not.toMatch(englishEnumRe);
+
+      expect(ashCard.classList.contains('is-synergy-match')).toBe(false);
+      const ashTag = ashCard.findAll((el) => el.classList.contains('iw-shelf-tag'))[0]!;
+      expect(ashTag.classList.contains('is-matched')).toBe(false);
+      expect(ashTag.textContent).not.toContain('契合寒江客');
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('[N1-FEEL-2] .iw-wick-preview-banner and all variants use 100% opaque backgrounds with zero ghost-text bleed', () => {
+    class CssDocEl {
+      tagName: string;
+      textContent = '';
+      className = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: CssDocEl[] = [];
+      ownerDocument: CssDoc;
+      constructor(doc: CssDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: CssDocEl): CssDocEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: CssDocEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: CssDocEl[]): void {
+        this.children = [...nodes];
+      }
+      remove(): void {}
+      addEventListener(): void {}
+    }
+    class CssDoc {
+      defaultView = null;
+      head: CssDocEl;
+      private byId = new Map<string, CssDocEl>();
+      constructor() {
+        this.head = new CssDocEl(this, 'head');
+      }
+      getElementById(id: string): CssDocEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): CssDocEl {
+        const el = new CssDocEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new CssDoc();
+    const mountEl = new CssDocEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+      const bannerSelectors = [
+        /\.iw-wick-preview-banner\s*\{[^}]*\}/,
+        /\.iw-wick-preview-banner\.is-tier-unlock\s*\{[^}]*\}/,
+        /\.iw-wick-preview-banner\.is-caution\s*\{[^}]*\}/,
+        /\.iw-wick-preview-banner\.is-sell-safe\s*\{[^}]*\}/,
+        /\.iw-wick-preview-banner\.is-blocked\s*\{[^}]*\}/,
+      ];
+      for (const re of bannerSelectors) {
+        const rule = css.match(re)?.[0] ?? '';
+        expect(rule, `missing rule for ${re}`).toBeTruthy();
+        const bgLine = rule.match(/background\s*:[^;]+;/)?.[0] ?? '';
+        expect(bgLine, `missing background declaration in ${rule}`).toBeTruthy();
+        expect(bgLine, `expected 100% opaque background, got: ${bgLine}`).not.toMatch(/rgba\(/i);
+        expect(bgLine).not.toMatch(/#C8412D|#E03A2E|#FF3322/i);
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
 });

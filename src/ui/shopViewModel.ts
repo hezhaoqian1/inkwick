@@ -15,6 +15,7 @@ import {
   SHOP_ITEMS_BY_ID,
   SHOP_WEAPON_SPECS_BY_ID,
   WALKERS_BY_ID,
+  WALKER_SIGNATURE_SECT,
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS_BY_ID,
@@ -1185,11 +1186,31 @@ export function buildShopShelfViewModels(
                 ? '当前牌组 0 张琉璃牌，买后需在中栏封「琉璃」蜡封才会触发'
                 : null
             : null;
+        const effectiveSecondary = item.secondarySect ?? wickDef?.secondarySect;
+        const walkerSignatureSect = WALKER_SIGNATURE_SECT[player.walkerId];
+        const matchesWalkerSignature =
+          walkerSignatureSect !== undefined &&
+          (item.sect === walkerSignatureSect ||
+            (effectiveSecondary !== undefined &&
+              effectiveSecondary !== item.sect &&
+              effectiveSecondary === walkerSignatureSect));
+        const isExclusiveForWalker =
+          wickDef?.exclusiveWalkerIds !== undefined &&
+          wickDef.exclusiveWalkerIds.includes(player.walkerId);
+        const isWalkerStarterAffinity =
+          player.wicks.length === 0 &&
+          !item.sold &&
+          !alreadyEquipped &&
+          !wickConflict &&
+          missingSealPrereq === null &&
+          (matchesWalkerSignature || isExclusiveForWalker);
+        const walkerName = WALKERS_BY_ID[player.walkerId].name;
+        const starterAffinityTag = isWalkerStarterAffinity ? `契合${walkerName}` : undefined;
         hasConflict = wickConflict;
         synergyTag =
           item.sold || alreadyEquipped
             ? fallbackTag
-            : (preview.conflictBadgeLabel ?? preview.badgeLabel ?? fallbackTag);
+            : (preview.conflictBadgeLabel ?? preview.badgeLabel ?? starterAffinityTag ?? fallbackTag);
         synergyMatched =
           !item.sold &&
           !alreadyEquipped &&
@@ -1197,7 +1218,8 @@ export function buildShopShelfViewModels(
           (preview.unlockedTiers.length > 0 ||
             preview.sectDeltas.some((d) => d.beforeCount > 0) ||
             preview.instantDiscountNote !== null ||
-            item.wickId === 'wick_night_peddler');
+            item.wickId === 'wick_night_peddler' ||
+            isWalkerStarterAffinity);
         if (!item.sold && !alreadyEquipped) {
           if (wickConflict && preview.conflictWarning) {
             fitReason = preview.conflictWarning;
@@ -1219,6 +1241,15 @@ export function buildShopShelfViewModels(
                 item.sect === 'misc' && !item.secondarySect
                   ? '通用杂家灯芯，不挑元素，可补功能或凑 2/3 杂共鸣'
                   : `属${formatSectListCn(wickSects)}，与当前已装门派不同色（可双修或留墨刷新）`;
+            } else if (isWalkerStarterAffinity) {
+              const walkerReason = WALKER_BUILD_ELEMENT_HINT[player.walkerId]?.reason;
+              fitReason = isExclusiveForWalker
+                ? player.walkerId === 'formation_master'
+                  ? `契合「${walkerName}」专属落桩引阵体系，可作本局起手核心`
+                  : `「${walkerName}」专属灯芯，可作本局起手核心`
+                : walkerReason && walkerSignatureSect !== undefined
+                  ? `${walkerReason}，可作本局${SECTS[walkerSignatureSect].name}起手核心`
+                  : `契合「${walkerName}」起手方向，后续同门派可凑 2/3/5 共鸣`;
             } else {
               fitReason = `可作本局${SECTS[item.sect].name}起手核心，后续同门派可凑 2/3/5 共鸣`;
             }
