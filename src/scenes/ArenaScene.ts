@@ -1622,6 +1622,34 @@ function formatHex32(value: number): string {
   return `0x${(value >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
+const HIDDEN_COMBAT_GATED_KEYS: ReadonlySet<string> = new Set([
+  'Tab',
+  'e',
+  'E',
+  'q',
+  'Q',
+  '0',
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '-',
+  '=',
+]);
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as Partial<HTMLElement>;
+  if (el.isContentEditable === true) return true;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 export class ArenaScene extends Phaser.Scene {
   private sim!: CombatSim;
   private clock!: FixedStepClock;
@@ -1856,15 +1884,43 @@ export class ArenaScene extends Phaser.Scene {
   private pendingEscSettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingMetaSaveToFlush: MetaSaveData | null = null;
   private pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private hiddenCombatGateWin: Window | null = null;
+  private pageHideListenerWin: Window | null = null;
   private cleanedUp = false;
 
   private readonly handleWindowPointerDown = (): void => {
     this.audio.unlock();
   };
 
+  private readonly handleWindowPageHide = (): void => {
+    this.flushPendingMetaSave();
+  };
+
+  private readonly handleHiddenCombatKeyDown = (event: KeyboardEvent): void => {
+    if (this.cleanedUp || this.combatLayerHidden !== true) return;
+    if (isEditableEventTarget(event.target)) return;
+    if (!HIDDEN_COMBAT_GATED_KEYS.has(event.key)) return;
+    event.stopImmediatePropagation();
+  };
+
+  private readonly handleHiddenCombatContextMenu = (event: MouseEvent): void => {
+    if (this.cleanedUp || this.combatLayerHidden !== true) return;
+    if (isEditableEventTarget(event.target)) return;
+    event.stopImmediatePropagation();
+  };
+
   private readonly handleVisibilityChange = (): void => {
-    if (this.cleanedUp || typeof document === 'undefined') return;
-    this.audio.setBgmTabHidden(document.visibilityState === 'hidden');
+    if (this.cleanedUp) return;
+    const doc =
+      typeof document !== 'undefined'
+        ? document
+        : (this.uiRoot?.ownerDocument ?? null);
+    if (!doc) return;
+    const hidden = doc.visibilityState === 'hidden';
+    this.audio.setBgmTabHidden(hidden);
+    if (hidden) {
+      this.flushPendingMetaSave();
+    }
   };
 
   private readonly handleViewportResize = (): void => {
@@ -1980,7 +2036,12 @@ export class ArenaScene extends Phaser.Scene {
 
     if (code === 'F9') {
       event.preventDefault();
-      if (this.shopOpenDelayTimer > 0) {
+      if (
+        this.shopOpenDelayTimer > 0 ||
+        (this.uiRoot !== null &&
+          !this.replayPlayer &&
+          this.sim.getPhase() !== 'combat')
+      ) {
         return;
       }
       this.pendingReplayToggle = true;
@@ -2311,7 +2372,14 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingConfirm = false;
     this.pendingShopAdvance = false;
 
-    if (replayToggle) {
+    const curPhase = this.sim.getPhase();
+    const dropReplayForPendingRunResult =
+      !this.replayPlayer &&
+      this.uiRoot !== null &&
+      (curPhase === 'victory' || curPhase === 'defeat') &&
+      this.runResultUI === null;
+
+    if (replayToggle && !dropReplayForPendingRunResult) {
       if (this.replayPlayer) {
         this.cancelReplayToLive(false);
       } else {
@@ -3479,6 +3547,37 @@ export class ArenaScene extends Phaser.Scene {
     return this.cachedCanvasRect;
   }
 
+  private resolveOverlayWindow(
+    root: HTMLElement | null = this.uiRoot,
+  ): Window | null {
+    return (
+      root?.ownerDocument?.defaultView ??
+      (typeof globalThis.window !== 'undefined' ? globalThis.window : null)
+    );
+  }
+
+  private registerHiddenCombatInputGate(root: HTMLElement): void {
+    const win = this.resolveOverlayWindow(root);
+    if (!win || typeof win.addEventListener !== 'function') return;
+    if (this.hiddenCombatGateWin === win) return;
+    this.unregisterHiddenCombatInputGate();
+    win.addEventListener('keydown', this.handleHiddenCombatKeyDown);
+    win.addEventListener('contextmenu', this.handleHiddenCombatContextMenu);
+    this.hiddenCombatGateWin = win;
+  }
+
+  private unregisterHiddenCombatInputGate(): void {
+    const win = this.hiddenCombatGateWin ?? this.resolveOverlayWindow();
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('keydown', this.handleHiddenCombatKeyDown);
+      win.removeEventListener(
+        'contextmenu',
+        this.handleHiddenCombatContextMenu,
+      );
+    }
+    this.hiddenCombatGateWin = null;
+  }
+
   private mountExternalUiOverlay(): void {
     if (typeof document === 'undefined') return;
     const uiRoot = document.getElementById('ui-root');
@@ -3491,6 +3590,8 @@ export class ArenaScene extends Phaser.Scene {
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', this.handleViewportResize);
     }
+    // Register hidden-combat input gate strictly BEFORE overlay.mount(uiRoot) so it intercepts ahead of HudUI/HandUI
+    this.registerHiddenCombatInputGate(uiRoot);
 
     const overlay = new InkwickCombatOverlay({
       showCornerHud: true,
@@ -5259,6 +5360,8 @@ export class ArenaScene extends Phaser.Scene {
     this.clearPendingInputs();
     this.selectedCardIds = [];
     this.pendingOverlayCastIds = [];
+    this.clearOverlayHandSelectionSilently();
+    this.overlaySelectedCount = 0;
     this.phaseLockoutTimer = 0;
     this.shopOpenDelayTimer = 0;
 
@@ -5514,6 +5617,7 @@ export class ArenaScene extends Phaser.Scene {
     recording: ReplayRecording,
     expectedHash: number | null,
   ): boolean {
+    this.flushPendingMetaSave();
     if (recording.totalTicks <= 0) return false;
 
     if (expectedHash !== null) {
@@ -6336,8 +6440,28 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   private registerWindowHooks(): void {
-    if (typeof window === 'undefined') return;
-    const win = window as InkwickDebugWindow;
+    const baseWin =
+      typeof globalThis.window !== 'undefined'
+        ? globalThis.window
+        : this.resolveOverlayWindow();
+    if (!baseWin) return;
+    const win = baseWin as InkwickDebugWindow;
+    if (
+      typeof win.addEventListener === 'function' &&
+      this.pageHideListenerWin !== win
+    ) {
+      if (
+        this.pageHideListenerWin &&
+        typeof this.pageHideListenerWin.removeEventListener === 'function'
+      ) {
+        this.pageHideListenerWin.removeEventListener(
+          'pagehide',
+          this.handleWindowPageHide,
+        );
+      }
+      win.addEventListener('pagehide', this.handleWindowPageHide);
+      this.pageHideListenerWin = win;
+    }
 
     win.__INKWICK_DEBUG__ = (): InkwickDebugSnapshot => {
       const snap = this.sim.getSnapshot();
@@ -6458,6 +6582,17 @@ export class ArenaScene extends Phaser.Scene {
     this.moveKeys = null;
     this.runFrozenEnemyIds.clear();
 
+    this.unregisterHiddenCombatInputGate();
+    if (
+      this.pageHideListenerWin &&
+      typeof this.pageHideListenerWin.removeEventListener === 'function'
+    ) {
+      this.pageHideListenerWin.removeEventListener(
+        'pagehide',
+        this.handleWindowPageHide,
+      );
+    }
+    this.pageHideListenerWin = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this.handleWindowPointerDown);
       window.removeEventListener('resize', this.handleViewportResize);
