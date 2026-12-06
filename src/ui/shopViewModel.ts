@@ -20,6 +20,7 @@ import {
   applyStatModifiers,
   deriveWickSynergyTag,
   formatWeaponTierStatSummary,
+  resolveEffectiveManualLevel,
   type SectCatalogEntry,
   type ShopItemDefinition,
   type StatModifierSet,
@@ -182,6 +183,9 @@ export interface ManualPackChoiceViewModel {
   readonly description: string;
   readonly currentLevel: number;
   readonly nextLevel: number;
+  readonly effectiveCurrentLevel?: number;
+  readonly effectiveNextLevel?: number;
+  readonly inheritedFrom?: HandType | null;
   readonly levelsPerPick?: number;
   readonly currentChips: number;
   readonly currentMult: number;
@@ -2038,16 +2042,25 @@ export function buildManualPackChoicesViewModel(
 
   return pending.choices.map((handType, choiceIndex) => {
     const base = HAND_BASE_STATS[handType];
-    const currentLevel = Math.max(1, Math.floor(manualLevels[handType] ?? 1));
+    const resolvedCurrent = resolveEffectiveManualLevel(handType, manualLevels);
+    const currentLevel = resolvedCurrent.ownLevel;
     const nextLevel = currentLevel + levelsPerPick;
-    const effectiveCurrentOffset = currentLevel - 1 + tempLevelBonus;
+    const resolvedNext = resolveEffectiveManualLevel(handType, {
+      ...manualLevels,
+      [handType]: nextLevel,
+    });
+    const effectiveCurrentLevel = resolvedCurrent.effectiveLevel;
+    const effectiveNextLevel = resolvedNext.effectiveLevel;
+    const effectiveCurrentOffset = effectiveCurrentLevel - 1 + tempLevelBonus;
+    const effectiveNextOffset = effectiveNextLevel - 1 + tempLevelBonus;
     const currentChips = base.baseChips + effectiveCurrentOffset * base.chipsPerLevel;
     const currentMult =
       base.baseMult + baseMultBonus + effectiveCurrentOffset * base.multPerLevel;
-    const deltaChips = base.chipsPerLevel * levelsPerPick;
-    const deltaMult = base.multPerLevel * levelsPerPick;
-    const nextChips = currentChips + deltaChips;
-    const nextMult = currentMult + deltaMult;
+    const nextChips = base.baseChips + effectiveNextOffset * base.chipsPerLevel;
+    const nextMult =
+      base.baseMult + baseMultBonus + effectiveNextOffset * base.multPerLevel;
+    const deltaChips = nextChips - currentChips;
+    const deltaMult = nextMult - currentMult;
     const handPowerMult = resolveHandPowerMult(handType, 1, base.handPowerMult);
     const currentBaseScore = Math.round(currentChips * Math.max(1, currentMult * handPowerMult));
     const nextBaseScore = Math.round(nextChips * Math.max(1, nextMult * handPowerMult));
@@ -2062,15 +2075,35 @@ export function buildManualPackChoicesViewModel(
           ? ` · ×${handPowerMult}威能`
           : '';
     const baseScoreJumpText = `基础分 ${currentBaseScore} → ${nextBaseScore}（+${baseScoreGainPct}%${powerNote}）`;
-    const growthText =
-      levelsPerPick > 1
-        ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
-        : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
+    const inheritedParent = resolvedCurrent.inheritedFrom;
+    const inheritedParentName = inheritedParent !== null ? HAND_BASE_STATS[inheritedParent].name : null;
+    const isInheritancePlateau =
+      inheritedParentName !== null && effectiveNextLevel === effectiveCurrentLevel;
+    const effectiveLevelGain = effectiveNextLevel - effectiveCurrentLevel;
+    const plateauHint =
+      isInheritancePlateau
+        ? `已承「${inheritedParentName}」Lv.${effectiveCurrentLevel}（本卷暂不增实分）`
+        : null;
+    const growthText = isInheritancePlateau
+      ? plateauHint!
+      : inheritedParentName !== null && effectiveLevelGain < levelsPerPick
+        ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（已承「${inheritedParentName}」Lv.${effectiveCurrentLevel}，实增 +${effectiveLevelGain} 级）`
+        : levelsPerPick > 1
+          ? `+${deltaChips} 筹码 / +${deltaMult} 倍率（+${levelsPerPick} 级）`
+          : `+${deltaChips} 筹码 / +${deltaMult} 倍率`;
     const isBuildCore = Boolean(coreHandSet?.has(handType));
     const fit =
       hasDeck && rankDist
         ? evaluateManualDeckFit(handType, deck!, evalOpts, rankDist, elementCounts, elRankCounts)
         : null;
+    const deckFitHint =
+      plateauHint !== null
+        ? fit
+          ? `${plateauHint} · ${fit.hint}`
+          : plateauHint
+        : fit?.hint;
+    const deckFitTone: ManualDeckFitTone | undefined =
+      plateauHint !== null ? 'caution' : fit?.tone;
 
     return {
       choiceIndex,
@@ -2080,6 +2113,9 @@ export function buildManualPackChoicesViewModel(
       description: base.description,
       currentLevel,
       nextLevel,
+      effectiveCurrentLevel,
+      effectiveNextLevel,
+      inheritedFrom: inheritedParent,
       levelsPerPick,
       currentChips,
       currentMult,
@@ -2095,7 +2131,7 @@ export function buildManualPackChoicesViewModel(
       handPowerMult,
       tempLevelBonus,
       baseMultBonus,
-      ...(fit ? { deckFitHint: fit.hint, deckFitTone: fit.tone } : {}),
+      ...(deckFitHint !== undefined ? { deckFitHint, deckFitTone: deckFitTone ?? 'neutral' } : {}),
       ...(isBuildCore
         ? { isBuildCore: true, buildBadge: buildProfile!.summaryBadge }
         : {}),

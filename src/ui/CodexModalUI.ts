@@ -1,4 +1,4 @@
-import { WALKERS_BY_ID, WICKS } from '../data';
+import { HAND_BASE_STATS, WALKERS_BY_ID, WICKS } from '../data';
 import type { ManualLevelMap, WalkerId, WeaponTier } from '../sim/contracts';
 import { ACHIEVEMENTS, type LifetimeStats } from '../sim/meta';
 import {
@@ -1630,9 +1630,18 @@ export class CodexModalUI {
       powerPill.style.color = '#FFE8B8';
       const feelPill = createEl(doc, 'span', 'iw-tip-pill', entry.spellFeelBadgeText);
       leftTitle.style.flexWrap = 'wrap';
+      const lvPill = createEl(
+        doc,
+        'span',
+        'iw-tip-pill',
+        entry.inheritedFrom ? `Lv.${entry.level}(承)` : `Lv.${entry.level}`,
+      );
+      if (entry.inheritedFrom) {
+        lvPill.title = `自身 Lv.${entry.ownLevel ?? 1}，继承「${HAND_BASE_STATS[entry.inheritedFrom].name}」Lv.${entry.level}`;
+      }
       leftTitle.append(
         nameEl,
-        createEl(doc, 'span', 'iw-tip-pill', `Lv.${entry.level}`),
+        lvPill,
         createEl(doc, 'span', 'iw-tip-pill', `成牌 ${entry.scoringCardCount} 张`),
         powerPill,
         feelPill,

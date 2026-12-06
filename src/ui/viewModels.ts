@@ -7,6 +7,7 @@ import {
   WAX_SEALS,
   WICKS_BY_ID,
   calculateShopInterest,
+  resolveEffectiveManualLevel,
   resolveFusionType,
   type SectCatalogEntry,
 } from '../data';
@@ -242,6 +243,9 @@ export interface HandPreviewModel {
   readonly handName: string;
   readonly handShortName: string;
   readonly level: number;
+  readonly ownLevel?: number;
+  readonly inheritedFrom?: HandType | null;
+  readonly inheritedLevel?: number;
   readonly baseChips: number;
   readonly baseMult: number;
   /** 经真实无副作用计分引擎结算后的完整预估筹码 / 倍率 / 分数（零心算！） */
@@ -3077,8 +3081,16 @@ export function computeHandPreview(
     (sectCatalog.misc?.tiers.some((t) => t.requiredCount === 5) ?? false)
       ? 1
       : 0;
-  const level =
-    Math.max(1, Math.floor(ctx.manualLevels?.[evaluation.handType] ?? 1)) + miscTier5Bonus;
+  const resolvedLevel = resolveEffectiveManualLevel(evaluation.handType, ctx.manualLevels);
+  const level = resolvedLevel.effectiveLevel + miscTier5Bonus;
+  const levelInheritanceFields =
+    resolvedLevel.inheritedFrom !== null
+      ? {
+          ownLevel: resolvedLevel.ownLevel,
+          inheritedFrom: resolvedLevel.inheritedFrom,
+          inheritedLevel: resolvedLevel.effectiveLevel,
+        }
+      : {};
 
   const spellCoefficient =
     evaluation.fusionType !== null
@@ -3381,6 +3393,7 @@ export function computeHandPreview(
       handName: handStats.name,
       handShortName: handStats.shortName,
       level,
+      ...levelInheritanceFields,
       baseChips,
       baseMult,
       estimatedChips: scoringResult.finalChips,
@@ -3425,6 +3438,7 @@ export function computeHandPreview(
     handName: handStats.name,
     handShortName: handStats.shortName,
     level,
+    ...levelInheritanceFields,
     baseChips,
     baseMult,
     estimatedChips: scoringResult.finalChips,

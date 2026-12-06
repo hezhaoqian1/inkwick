@@ -1,3 +1,4 @@
+import { resolveEffectiveManualLevel } from '../../data/hands';
 import {
   ActiveSectBonus,
   Card,
@@ -1242,10 +1243,11 @@ export function scoreHand(
     countEquippedSects(context.wicks, context.wickCatalog).misc >= 5
       ? 1
       : 0;
-  const rawLevelValue = context.handLevels?.[evaluation.handType];
-  const rawLevel =
-    rawLevelValue !== undefined && Number.isFinite(rawLevelValue) ? rawLevelValue : 1;
-  const levelOffset = Math.max(0, Math.floor(rawLevel) - 1) + miscKeystoneLevelBonus;
+  const { effectiveLevel } = resolveEffectiveManualLevel(
+    evaluation.handType,
+    context.handLevels,
+  );
+  const levelOffset = Math.max(0, effectiveLevel - 1) + miscKeystoneLevelBonus;
   const metrics = deriveMetrics(evaluation, context, equippedDefs);
   const walkerChipMult = resolveWalkerCardChipMult(context);
 

@@ -33,7 +33,11 @@ import type {
   WickState,
 } from '../../src/sim/cards';
 import { ELEMENTS, HAND_TYPES_ASCENDING } from '../../src/sim/contracts';
-import { HAND_BASE_STATS } from '../../src/data/hands';
+import {
+  HAND_BASE_STATS,
+  MANUAL_INHERITANCE_PARENTS,
+  resolveEffectiveManualLevel,
+} from '../../src/data';
 import { SECTS as REAL_SECTS } from '../../src/data/sects';
 import { WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
@@ -2914,5 +2918,226 @@ describe('Track A 深度质检回归：BUG-1 预期雷链 / BUG-3a 烬门祭牌�
     expect(twinStepsSolo).toHaveLength(1);
     expect(twinStepsSolo[0]!.xMult).toBe(1.2);
     assertStepsReplayConsistent(soloRes);
+  });
+});
+
+describe('[BAL-CARDS-02] 同源高阶牌型诀谱保底继承', () => {
+  it('scoreHand: 霜 flush Lv.12 / sf Lv.1 下同元素顺子继承 Lv.12 且严格高于同元素', () => {
+    const sfEval = evaluateHand([
+      makeCard('sf_f10', 'frost', 10),
+      makeCard('sf_f9', 'frost', 9),
+      makeCard('sf_f8', 'frost', 8),
+      makeCard('sf_f7', 'frost', 7),
+      makeCard('sf_f6', 'frost', 6),
+    ]);
+    const flushEval = evaluateHand([
+      makeCard('fl_f10', 'frost', 10),
+      makeCard('fl_f9', 'frost', 9),
+      makeCard('fl_f8', 'frost', 8),
+      makeCard('fl_f7', 'frost', 7),
+      makeCard('fl_f2', 'frost', 2),
+    ]);
+    expect(sfEval.handType).toBe('straight_flush');
+    expect(flushEval.handType).toBe('flush');
+
+    const levels = Object.freeze({ flush: 12, straight_flush: 1 });
+    const sfRes = scoreHand(sfEval, {
+      handLevels: levels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bal-cards-02-flush-sf'),
+    });
+    const flushRes = scoreHand(flushEval, {
+      handLevels: levels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bal-cards-02-flush'),
+    });
+
+    const sfStats = HAND_BASE_STATS.straight_flush;
+    expect(sfRes.baseChips).toBe(sfStats.baseChips + 11 * sfStats.chipsPerLevel);
+    expect(sfRes.baseMult).toBe(sfStats.baseMult + 11 * sfStats.multPerLevel);
+    expect(sfRes.finalScore).toBeGreaterThan(flushRes.finalScore);
+    expect(levels.straight_flush).toBe(1);
+    assertStepsReplayConsistent(sfRes);
+  });
+
+  it('scoreHand: straight Lv.12 / sf Lv.1 下同元素顺子继承 Lv.12 且严格高于顺子', () => {
+    const sfEval = evaluateHand([
+      makeCard('sfs_t10', 'thunder', 10),
+      makeCard('sfs_t9', 'thunder', 9),
+      makeCard('sfs_t8', 'thunder', 8),
+      makeCard('sfs_t7', 'thunder', 7),
+      makeCard('sfs_t6', 'thunder', 6),
+    ]);
+    const stEval = evaluateHand([
+      makeCard('st_t10', 'thunder', 10),
+      makeCard('st_e9', 'ember', 9),
+      makeCard('st_f8', 'frost', 8),
+      makeCard('st_s7', 'shadow', 7),
+      makeCard('st_t6', 'thunder', 6),
+    ]);
+    expect(sfEval.handType).toBe('straight_flush');
+    expect(stEval.handType).toBe('straight');
+
+    const levels = Object.freeze({ straight: 12, straight_flush: 1 });
+    const sfRes = scoreHand(sfEval, {
+      handLevels: levels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bal-cards-02-straight-sf'),
+    });
+    const stRes = scoreHand(stEval, {
+      handLevels: levels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng('bal-cards-02-straight'),
+    });
+
+    const sfStats = HAND_BASE_STATS.straight_flush;
+    expect(sfRes.baseChips).toBe(sfStats.baseChips + 11 * sfStats.chipsPerLevel);
+    expect(sfRes.baseMult).toBe(sfStats.baseMult + 11 * sfStats.multPerLevel);
+    expect(sfRes.finalScore).toBeGreaterThan(stRes.finalScore);
+  });
+
+  it('scoreHand: 影 3oaK Lv.14 / 4oaK Lv.1 / 5oaK Lv.1 下严格满足 five_of_a_kind > four_of_a_kind > three_of_a_kind', () => {
+    const threeEval = evaluateHand([
+      makeCard('s3_10a', 'shadow', 10),
+      makeCard('s3_10b', 'shadow', 10),
+      makeCard('s3_10c', 'shadow', 10),
+    ]);
+    const fourEval = evaluateHand([
+      makeCard('s4_10a', 'shadow', 10),
+      makeCard('s4_10b', 'shadow', 10),
+      makeCard('s4_10c', 'shadow', 10),
+      makeCard('s4_10d', 'shadow', 10),
+    ]);
+    const fiveEval = evaluateHand([
+      makeCard('s5_10a', 'shadow', 10),
+      makeCard('s5_10b', 'shadow', 10),
+      makeCard('s5_10c', 'shadow', 10),
+      makeCard('s5_10d', 'shadow', 10),
+      makeCard('s5_10e', 'shadow', 10),
+    ]);
+    const levels = Object.freeze({
+      three_of_a_kind: 14,
+      four_of_a_kind: 1,
+      five_of_a_kind: 1,
+    });
+    const mkCtx = (seed: string) => ({
+      handLevels: levels,
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: REAL_SECTS,
+      heldCards: [],
+      rng: new SeededRng(seed),
+    });
+
+    const r3 = scoreHand(threeEval, mkCtx('bal-cards-02-3oak'));
+    const r4 = scoreHand(fourEval, mkCtx('bal-cards-02-4oak'));
+    const r5 = scoreHand(fiveEval, mkCtx('bal-cards-02-5oak'));
+
+    expect(r4.baseChips).toBe(
+      HAND_BASE_STATS.four_of_a_kind.baseChips + 13 * HAND_BASE_STATS.four_of_a_kind.chipsPerLevel,
+    );
+    expect(r5.baseChips).toBe(
+      HAND_BASE_STATS.five_of_a_kind.baseChips + 13 * HAND_BASE_STATS.five_of_a_kind.chipsPerLevel,
+    );
+    expect(r5.finalScore).toBeGreaterThan(r4.finalScore);
+    expect(r4.finalScore).toBeGreaterThan(r3.finalScore);
+    expect(levels.four_of_a_kind).toBe(1);
+    expect(levels.five_of_a_kind).toBe(1);
+  });
+
+  it('resolveEffectiveManualLevel: 自身等级更高时不降级、取最高父级、NaN/非法值安全清洗且不修改输入', () => {
+    expect(MANUAL_INHERITANCE_PARENTS).toEqual({
+      four_of_a_kind: ['three_of_a_kind'],
+      five_of_a_kind: ['four_of_a_kind', 'three_of_a_kind'],
+      straight_flush: ['flush', 'straight'],
+    });
+
+    // 自身等级更高或相等时不降级且 inheritedFrom 为 null
+    expect(resolveEffectiveManualLevel('straight_flush', { flush: 5, straight: 8, straight_flush: 11 })).toEqual({
+      ownLevel: 11,
+      effectiveLevel: 11,
+      inheritedFrom: null,
+    });
+    expect(resolveEffectiveManualLevel('straight_flush', { flush: 9, straight_flush: 9 })).toEqual({
+      ownLevel: 9,
+      effectiveLevel: 9,
+      inheritedFrom: null,
+    });
+
+    // 多父级取最高者（同级按声明顺序 flush 优先 / four_of_a_kind 优先）
+    expect(resolveEffectiveManualLevel('straight_flush', { flush: 7, straight: 12, straight_flush: 3 })).toEqual({
+      ownLevel: 3,
+      effectiveLevel: 12,
+      inheritedFrom: 'straight',
+    });
+    expect(resolveEffectiveManualLevel('straight_flush', { flush: 12, straight: 12, straight_flush: 1 })).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 12,
+      inheritedFrom: 'flush',
+    });
+    expect(resolveEffectiveManualLevel('five_of_a_kind', { three_of_a_kind: 14, four_of_a_kind: 6, five_of_a_kind: 1 })).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 14,
+      inheritedFrom: 'three_of_a_kind',
+    });
+    expect(resolveEffectiveManualLevel('five_of_a_kind', { three_of_a_kind: 10, four_of_a_kind: 14, five_of_a_kind: 2 })).toEqual({
+      ownLevel: 2,
+      effectiveLevel: 14,
+      inheritedFrom: 'four_of_a_kind',
+    });
+
+    // 非同源牌型不继承（例如 full_house 不继承 three_of_a_kind，straight 不继承 pair）
+    expect(resolveEffectiveManualLevel('full_house', { three_of_a_kind: 14, pair: 10, full_house: 1 })).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 1,
+      inheritedFrom: null,
+    });
+
+    // NaN / Infinity / 负数 / 0 / 浮点安全清洗 + 严禁修改输入对象
+    const dirty = Object.freeze({
+      flush: Number.NaN,
+      straight: Number.POSITIVE_INFINITY,
+      straight_flush: -4,
+      three_of_a_kind: 8.9,
+      four_of_a_kind: 0,
+      five_of_a_kind: 2.7,
+    });
+    expect(resolveEffectiveManualLevel('straight_flush', dirty)).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 1,
+      inheritedFrom: null,
+    });
+    expect(resolveEffectiveManualLevel('four_of_a_kind', dirty)).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 8,
+      inheritedFrom: 'three_of_a_kind',
+    });
+    expect(resolveEffectiveManualLevel('five_of_a_kind', dirty)).toEqual({
+      ownLevel: 2,
+      effectiveLevel: 8,
+      inheritedFrom: 'three_of_a_kind',
+    });
+    expect(resolveEffectiveManualLevel('straight_flush', undefined)).toEqual({
+      ownLevel: 1,
+      effectiveLevel: 1,
+      inheritedFrom: null,
+    });
   });
 });

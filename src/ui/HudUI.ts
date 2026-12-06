@@ -1,4 +1,11 @@
-import { HAND_BASE_STATS, PLAYER_STAT_BOUNDS, SECTS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import {
+  HAND_BASE_STATS,
+  PLAYER_STAT_BOUNDS,
+  SECTS,
+  WALKERS_BY_ID,
+  WICKS_BY_ID,
+  resolveEffectiveManualLevel,
+} from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import {
@@ -735,7 +742,8 @@ export class HudUI {
     } else {
       for (const h of upgradedHands) {
         const entry = HAND_BASE_STATS[h];
-        const lv = normalizeManualLevel(state.manualLevels?.[h]);
+        const resolved = resolveEffectiveManualLevel(h, state.manualLevels);
+        const lv = resolved.effectiveLevel;
         const effLv = lv + miscTempBonus;
         const chips = entry.baseChips + (effLv - 1) * entry.chipsPerLevel;
         const mult = Math.max(1, entry.baseMult + (effLv - 1) * entry.multPerLevel + baseMultBonus);
@@ -746,13 +754,19 @@ export class HudUI {
             ? `${chips}×${mult}×${powerMult} → ${effectiveBase}`
             : `${chips}×${mult} = ${effectiveBase}`;
         const row = createEl(doc, 'div', 'iw-drawer-row');
+        const inheritSuffix = resolved.inheritedFrom !== null ? '(承)' : '';
+        if (resolved.inheritedFrom !== null) {
+          row.title = `自身 Lv.${resolved.ownLevel}，继承「${HAND_BASE_STATS[resolved.inheritedFrom].name}」Lv.${resolved.effectiveLevel}`;
+        }
         const leftWrap = createEl(doc, 'span', 'iw-drawer-manual-name');
         leftWrap.appendChild(
           createEl(
             doc,
             'span',
             undefined,
-            miscTempBonus > 0 ? `${entry.name} Lv.${lv}+${miscTempBonus}` : `${entry.name} Lv.${lv}`,
+            miscTempBonus > 0
+              ? `${entry.name} Lv.${lv}+${miscTempBonus}${inheritSuffix}`
+              : `${entry.name} Lv.${lv}${inheritSuffix}`,
           ),
         );
         if (coreHandSet?.has(h)) {

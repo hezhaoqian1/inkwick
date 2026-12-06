@@ -6,6 +6,7 @@ import {
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS_BY_ID,
+  resolveEffectiveManualLevel,
 } from '../data';
 import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import type { ActiveWaxSeal } from '../sim/cards/types';
@@ -3577,7 +3578,8 @@ export class ShopUI {
     this.manualCellEls.clear();
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
-      const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
+      const resolved = resolveEffectiveManualLevel(h, player.manualLevels);
+      const lv = resolved.effectiveLevel;
       const effLv = lv + miscTempBonus;
       const meta = HAND_BASE_STATS[h];
       const chips = meta.baseChips + (effLv - 1) * meta.chipsPerLevel;
@@ -3595,13 +3597,21 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
-      const lvTag = miscTempBonus > 0 ? `Lv.${lv}+${miscTempBonus}` : `Lv.${lv}`;
+      const inheritSuffix = resolved.inheritedFrom !== null ? '(承)' : '';
+      const lvTag =
+        miscTempBonus > 0
+          ? `Lv.${lv}+${miscTempBonus}${inheritSuffix}`
+          : `Lv.${lv}${inheritSuffix}`;
+      const inheritHint =
+        resolved.inheritedFrom !== null
+          ? `（自身 Lv.${resolved.ownLevel}，继承「${HAND_BASE_STATS[resolved.inheritedFrom].name}」Lv.${resolved.effectiveLevel}）`
+          : '';
       const powerHint =
         h === 'high_card'
           ? ` × ${powerMult}单张威能（基分 ${baseScore}，保底1×，5张解封×1.0）`
           : ` × ${powerMult}威能（基分 ${baseScore}）`;
       const anomalyHint = allHandBaseMultBonus > 0 ? `（含异象+${allHandBaseMultBonus}倍）` : '';
-      cell.title = `${meta.name} ${lvTag}${miscTempBonus > 0 ? '（墨海通玄）' : ''} · 基础 ${chips}筹 × ${mult}倍${anomalyHint}${powerHint} ｜ ${meta.description}`;
+      cell.title = `${meta.name} ${lvTag}${inheritHint}${miscTempBonus > 0 ? '（墨海通玄）' : ''} · 基础 ${chips}筹 × ${mult}倍${anomalyHint}${powerHint} ｜ ${meta.description}`;
       const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
       nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
       if (isCore) {
@@ -4083,15 +4093,19 @@ export class ShopUI {
         choice.tempLevelBonus > 0
           ? `Lv.${choice.currentLevel}(+${choice.tempLevelBonus}) → Lv.${choice.nextLevel}(+${choice.tempLevelBonus})`
           : `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`;
-      cardHead.append(
-        handGroup,
-        createEl(
-          doc,
-          'span',
-          `iw-manual-scroll-lv${levelsPerPick > 1 ? ' is-double-level' : ''}`,
-          levelJumpLabel,
-        ),
+      const lvJumpEl = createEl(
+        doc,
+        'span',
+        `iw-manual-scroll-lv${levelsPerPick > 1 ? ' is-double-level' : ''}`,
+        levelJumpLabel,
       );
+      if (choice.inheritedFrom) {
+        const parentName = HAND_BASE_STATS[choice.inheritedFrom].name;
+        const effCur = choice.effectiveCurrentLevel ?? choice.currentLevel;
+        const effNext = choice.effectiveNextLevel ?? choice.nextLevel;
+        lvJumpEl.title = `自身 Lv.${choice.currentLevel} → Lv.${choice.nextLevel}，当前继承「${parentName}」Lv.${effCur}（生效 Lv.${effCur} → Lv.${effNext}）`;
+      }
+      cardHead.append(handGroup, lvJumpEl);
 
       const titleEl = createEl(doc, 'div', 'iw-manual-scroll-title', choice.manualName);
 
