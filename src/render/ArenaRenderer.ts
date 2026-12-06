@@ -152,7 +152,9 @@ export type FirstEncounterCueKind =
   | 'talisman_doll'
   | 'lantern_ghost'
   | 'shadow_umbrella'
-  | 'first_elite';
+  | 'first_elite'
+  | 'reflecting_elite_n8'
+  | 'lantern_ghost_counter_n8';
 
 interface UnitCircleLut {
   readonly count: number;
@@ -853,6 +855,9 @@ export class ArenaRenderer {
   private static readonly UMBRELLA_BLOCK_FLASH_DURATION = 0.22;
   private readonly umbrellaFacingById = new Map<number, number>();
   private readonly umbrellaBlockFlashTimers = new Map<number, number>();
+  private readonly prevReflectCooldownByEnemyId = new Map<number, number>();
+  private readonly activeReflectEnemyIds = new Set<number>();
+  private lastReflectBounceCueAt = -10;
   private static readonly CARD_DRAW_GLINT_DURATION = 0.2;
   private cardDrawGlintTimer = 0;
   private cardDrawAccentColor: number = PALETTE.lanternWarm;
@@ -973,6 +978,9 @@ export class ArenaRenderer {
   private readonly dualLanternOffscreenGraphics: Phaser.GameObjects.Graphics;
   private lastDualLanternBreakerLabelStr = '';
   private lastDualLanternClearerLabelStr = '';
+  private readonly seenCounterplayShockwaveIds = new Set<number>();
+  private lastLanternCounterCueAt = -10;
+  private lastReflectSilenceCueAt = -10;
 
   // Night 7 Paper Judge 「收笔露绽」 counter-attack world label (dirty-checked single GPU upload)
   private readonly bossExposeLabel: Phaser.GameObjects.Text;
@@ -990,6 +998,7 @@ export class ArenaRenderer {
   private nightBannerSuppressed = false;
   private onboardingSlipVisible = false;
   private wickBarHidden = false;
+  private readonly calloutClampScratch = { x: 0, y: 0 };
   private lastNightBannerNight = -1;
   private lastNightBannerWidth = -1;
   private lastNightBannerPanelW = -1;
@@ -1639,6 +1648,91 @@ export class ArenaRenderer {
   }
 
   /**
+   * Returns true if world point `(x, y)` lies within the active camera viewport expanded by `marginPx`.
+   * Falls back to `true` if camera dimensions are unavailable (e.g. minimal headless stubs).
+   */
+  isWorldPointInCameraView(x: number, y: number, marginPx = 0): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const cam = this.scene.cameras?.main;
+    if (
+      !cam ||
+      !Number.isFinite(cam.width) ||
+      !Number.isFinite(cam.height) ||
+      cam.width <= 0 ||
+      cam.height <= 0 ||
+      !Number.isFinite(cam.scrollX) ||
+      !Number.isFinite(cam.scrollY)
+    ) {
+      return true;
+    }
+    const safeMargin = Number.isFinite(marginPx) ? marginPx : 0;
+    return (
+      x >= cam.scrollX - safeMargin &&
+      x <= cam.scrollX + cam.width + safeMargin &&
+      y >= cam.scrollY - safeMargin &&
+      y <= cam.scrollY + cam.height + safeMargin
+    );
+  }
+
+  /**
+   * Clamp a world-space callout anchor inside both the arena interior and the active camera's
+   * HUD-safe viewport band (clearing top wick/onboarding HUD and bottom hand dock) with zero allocation.
+   */
+  private clampCalloutToHudSafeViewport(
+    x: number,
+    y: number,
+    halfWidthPx: number,
+  ): { x: number; y: number } {
+    const safeHalfW =
+      Number.isFinite(halfWidthPx) && halfWidthPx > 0 ? halfWidthPx : 0;
+    const safeX = Number.isFinite(x) ? x : this.arena.width * 0.5;
+    const safeY = Number.isFinite(y) ? y : this.arena.height * 0.5;
+    const arenaMinX = this.arena.wallInset + safeHalfW;
+    const arenaMaxX = Math.max(
+      arenaMinX,
+      this.arena.width - this.arena.wallInset - safeHalfW,
+    );
+    const arenaMinY = this.arena.wallInset + 64;
+    const arenaMaxY = Math.max(
+      arenaMinY,
+      this.arena.height - this.arena.wallInset - 72,
+    );
+    let cx = clamp(safeX, arenaMinX, arenaMaxX);
+    let cy = clamp(safeY, arenaMinY, arenaMaxY);
+
+    const cam = this.scene.cameras?.main;
+    if (
+      cam &&
+      Number.isFinite(cam.width) &&
+      Number.isFinite(cam.height) &&
+      cam.width > 0 &&
+      cam.height > 0 &&
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY)
+    ) {
+      const topHudInset = this.onboardingSlipVisible
+        ? 152
+        : this.wickBarHidden
+          ? 84
+          : 122;
+      const bottomHudInset = 196;
+      const camMinX = cam.scrollX + safeHalfW;
+      const camMaxX = Math.max(camMinX, cam.scrollX + cam.width - safeHalfW);
+      const camMinY = cam.scrollY + topHudInset;
+      const camMaxY = Math.max(
+        camMinY,
+        cam.scrollY + cam.height - bottomHudInset,
+      );
+      cx = clamp(cx, camMinX, camMaxX);
+      cy = clamp(cy, camMinY, camMaxY);
+    }
+
+    this.calloutClampScratch.x = cx;
+    this.calloutClampScratch.y = cy;
+    return this.calloutClampScratch;
+  }
+
+  /**
    * Show lightweight onboarding cue above the player when the Night 1 hand dock first unfolds.
    * Intentionally bypasses `showDamageNumbers`, rate-limited to 0.6s, and uses high-contrast
    * dark antique-gold ink (#6B4710) with warm xuan-paper stroke (#F8F4EA) — zero §7 danger red.
@@ -1647,12 +1741,14 @@ export class ArenaRenderer {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (this.handReadyCueCooldown > 0) return;
     this.handReadyCueCooldown = 0.6;
-    this.spawnFloatingText(x, y - 34, '符牌展开 · 凑对施法', '#6B4710', false, 1.0, true);
+    const pos = this.clampCalloutToHudSafeViewport(x, y - 34, 112);
+    this.spawnFloatingText(pos.x, pos.y, '符牌展开 · 凑对施法', '#6B4710', false, 1.0, true);
   }
 
   /**
-   * Show one-shot per-run diegetic threat callout above a Night 2–6 new enemy archetype / first elite on first encounter.
-   * Bypasses `showDamageNumbers`, clamps safely inside arena bounds, and uses §7-safe AAA-contrast ink hues
+   * Show one-shot per-run diegetic threat / counterplay discovery callout above a Night 2–8+
+   * new enemy archetype, first elite, or N8+ counterplay opportunity on first encounter.
+   * Bypasses `showDamageNumbers`, clamps safely inside arena & HUD-safe viewport bounds, and uses §7-safe AAA-contrast ink hues
    * with `#F8F4EA` xuan-paper stroke (zero danger vermilion, zero extra Graphics/earcut primitives).
    */
   showFirstEncounterCue(
@@ -1696,6 +1792,16 @@ export class ArenaRenderer {
         label = '精英现身 · 留心词缀机制';
         color = '#6B4710';
         break;
+      case 'reflecting_elite_n8':
+        bit = 1 << 6;
+        label = '「反」精英 · 成牌可破反';
+        color = '#1B5E53';
+        break;
+      case 'lantern_ghost_counter_n8':
+        bit = 1 << 7;
+        label = '临爆斩灯鬼 · 借火反爆！';
+        color = '#6B4710';
+        break;
       default:
         return false;
     }
@@ -1703,14 +1809,9 @@ export class ArenaRenderer {
     if ((this.seenFirstEncounterCueMask & bit) !== 0) return false;
     this.seenFirstEncounterCueMask |= bit;
 
-    const minX = this.arena.wallInset + 72;
-    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
-    const minY = this.arena.wallInset + 64;
-    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
-    const cx = clamp(x, minX, maxX);
-    const cy = clamp(y - 34, minY, maxY);
+    const pos = this.clampCalloutToHudSafeViewport(x, y - 34, 128);
 
-    this.spawnFloatingText(cx, cy, label, color, false, 1.02, true, {
+    this.spawnFloatingText(pos.x, pos.y, label, color, false, 1.02, true, {
       enemyId: -1,
       amount: 0,
       isMajor: true,
@@ -1731,7 +1832,7 @@ export class ArenaRenderer {
   /**
    * Show one-shot per-night discovery callout above the player when a full 8-card hand burns out
    * its leftmost card (with distinct Ink Seal callout copy/tint). Bypasses `showDamageNumbers`,
-   * clamps safely inside arena bounds, and uses §7-safe AAA ink hues with `#F8F4EA` xuan-paper stroke.
+   * clamps safely inside arena & HUD-safe viewport bounds, and uses §7-safe AAA ink hues with `#F8F4EA` xuan-paper stroke.
    */
   showCardBurnoutDiscoveryCue(
     x: number,
@@ -1742,17 +1843,12 @@ export class ArenaRenderer {
     if (this.shownBurnoutCueThisNight) return false;
     this.shownBurnoutCueThisNight = true;
 
-    const minX = this.arena.wallInset + 72;
-    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
-    const minY = this.arena.wallInset + 64;
-    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
-    const cx = clamp(x, minX, maxX);
-    const cy = clamp(y - 40, minY, maxY);
+    const pos = this.clampCalloutToHudSafeViewport(x, y - 40, 122);
 
     const label = isInkSeal ? '墨封燃尽 · 溢墨增威' : '满手 8 张 · 最左牌燃尽';
     const color = isInkSeal ? '#1F6E78' : '#6B4710';
 
-    this.spawnFloatingText(cx, cy, label, color, false, 1.0, true, {
+    this.spawnFloatingText(pos.x, pos.y, label, color, false, 1.0, true, {
       enemyId: -1,
       amount: 0,
       isMajor: true,
@@ -1766,7 +1862,7 @@ export class ArenaRenderer {
   /**
    * Show one-shot per-run discovery callout above the player on their first dual-element fusion cast.
    * Bypasses `showDamageNumbers`, validates `fusionType` against prototype-chain keys via `isValidFusionType`,
-   * clamps `(x, y - 58)` safely inside arena bounds, and uses §7-safe deep royal-indigo `#2B4A6F`
+   * clamps `(x, y - 58)` safely inside arena & HUD-safe viewport bounds, and uses §7-safe deep royal-indigo `#2B4A6F`
    * with `#F8F4EA` xuan-paper stroke.
    */
   showFirstFusionDiscoveryCue(
@@ -1782,14 +1878,9 @@ export class ArenaRenderer {
     const fusionName = FUSION_META[fusionType].name;
     const label = `双元融合 · 【${fusionName}】`;
 
-    const minX = this.arena.wallInset + 72;
-    const maxX = Math.max(minX, this.arena.width - this.arena.wallInset - 72);
-    const minY = this.arena.wallInset + 64;
-    const maxY = Math.max(minY, this.arena.height - this.arena.wallInset - 72);
-    const cx = clamp(x, minX, maxX);
-    const cy = clamp(y - 58, minY, maxY);
+    const pos = this.clampCalloutToHudSafeViewport(x, y - 58, 128);
 
-    this.spawnFloatingText(cx, cy, label, '#2B4A6F', false, 1.04, true, {
+    this.spawnFloatingText(pos.x, pos.y, label, '#2B4A6F', false, 1.04, true, {
       enemyId: -1,
       amount: 0,
       isMajor: true,
@@ -1846,6 +1937,23 @@ export class ArenaRenderer {
   addTrauma(amount: number): void {
     if (amount <= 0 || this.isMotionReduced()) return;
     this.trauma = clamp(this.trauma + amount, 0, 1);
+  }
+
+  /** Add trauma up to a soft ceiling without reducing any pre-existing higher trauma. */
+  private addTraumaCapped(delta: number, ceiling: number): void {
+    if (
+      !Number.isFinite(delta) ||
+      delta <= 0 ||
+      !Number.isFinite(ceiling) ||
+      ceiling <= 0 ||
+      this.isMotionReduced()
+    ) {
+      return;
+    }
+    const next = Math.min(clamp(ceiling, 0, 1), this.trauma + delta);
+    if (next > this.trauma) {
+      this.trauma = next;
+    }
   }
 
   setShakeScale(scale: number): void {
@@ -2312,6 +2420,9 @@ export class ArenaRenderer {
     this.nightClearDawnY = playerY;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
+    this.prevReflectCooldownByEnemyId.clear();
+    this.activeReflectEnemyIds.clear();
+    this.lastReflectBounceCueAt = -10;
     this.cardDrawGlintTimer = 0;
     this.cardDrawAccentColor = PALETTE.lanternWarm;
     this.cardBurnoutTimer = 0;
@@ -2504,6 +2615,9 @@ export class ArenaRenderer {
     this.dualLanternOffscreenGraphics.clear();
     this.lastDualLanternBreakerLabelStr = '';
     this.lastDualLanternClearerLabelStr = '';
+    this.seenCounterplayShockwaveIds.clear();
+    this.lastLanternCounterCueAt = -10;
+    this.lastReflectSilenceCueAt = -10;
     this.bossExposeLabel.setVisible(false);
     this.lastBossExposeLabelStr = '';
     this.nightBannerContainer.setVisible(false);
@@ -3359,6 +3473,35 @@ export class ArenaRenderer {
           }
           break;
 
+        case 'formation_detonated':
+          batchTrauma += 0.2;
+          if (Number.isFinite(ev.x) && Number.isFinite(ev.y)) {
+            if (this.graphicsQuality !== 'low') {
+              this.spawnInkBurst(ev.x, ev.y, 10, 0x2f8f76, 210, 0.7);
+              this.spawnInkBurst(ev.x, ev.y, 6, PALETTE.lanternWarm, 175, 0.58);
+            }
+            const pos = this.clampCalloutToHudSafeViewport(ev.x, ev.y - 34, 88);
+            this.spawnFloatingText(
+              pos.x,
+              pos.y,
+              '三才阵爆',
+              '#1B5E53',
+              true,
+              1.08,
+              true,
+              {
+                enemyId: -1,
+                amount: 0,
+                isMajor: true,
+                baseAlpha: 1.0,
+                lifeSec: 1.05,
+                vy: -24,
+                strokeColor: '#F8F4EA',
+              },
+            );
+          }
+          break;
+
         case 'night_cleared':
           batchTrauma += 0.14;
           this.nightClearDawnTimer = ArenaRenderer.NIGHT_CLEAR_DAWN_DURATION;
@@ -3767,6 +3910,12 @@ export class ArenaRenderer {
     this.nightClearDawnY = 0;
     this.umbrellaFacingById.clear();
     this.umbrellaBlockFlashTimers.clear();
+    this.prevReflectCooldownByEnemyId.clear();
+    this.activeReflectEnemyIds.clear();
+    this.lastReflectBounceCueAt = -10;
+    this.seenCounterplayShockwaveIds.clear();
+    this.lastLanternCounterCueAt = -10;
+    this.lastReflectSilenceCueAt = -10;
     this.cardDrawGlintTimer = 0;
     this.cardDrawAccentColor = PALETTE.lanternWarm;
     this.cardBurnoutTimer = 0;
@@ -4888,6 +5037,7 @@ export class ArenaRenderer {
       readonly baseAlpha: number;
       readonly lifeSec?: number;
       readonly vy?: number;
+      readonly strokeColor?: string;
     },
   ): void {
     const incomingIsMajor = meta?.isMajor ?? true;
@@ -4954,7 +5104,8 @@ export class ArenaRenderer {
     fn.textDirty = false;
 
     const darkStroke = isCrit || color === ELEMENT_HEX.thunder;
-    const strokeColor = darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA';
+    const strokeColor =
+      meta?.strokeColor ?? (darkStroke ? PALETTE_HEX.nightInk : '#F8F4EA');
     const strokeThickness = isCrit ? 4 : scaleMult < 0.85 ? 2 : 3;
     this.applyFloatingTextStyleAndLabel(
       fn,
@@ -4981,26 +5132,41 @@ export class ArenaRenderer {
     stroke: string,
     strokeThickness: number,
   ): void {
+    const textStyle = fn.text.style;
     let styleChanged = false;
+    let strokeChanged = false;
     if (fn.lastColor !== color) {
       fn.lastColor = color;
-      fn.text.style.color = color;
+      if (textStyle) {
+        textStyle.color = color;
+      } else if (typeof fn.text.setColor === 'function') {
+        fn.text.setColor(color);
+      }
       styleChanged = true;
     }
     if (fn.lastStroke !== stroke) {
       fn.lastStroke = stroke;
-      fn.text.style.stroke = stroke;
+      if (textStyle) {
+        textStyle.stroke = stroke;
+      }
+      strokeChanged = true;
       styleChanged = true;
     }
     if (fn.lastStrokeThickness !== strokeThickness) {
       fn.lastStrokeThickness = strokeThickness;
-      fn.text.style.strokeThickness = strokeThickness;
+      if (textStyle) {
+        textStyle.strokeThickness = strokeThickness;
+      }
+      strokeChanged = true;
       styleChanged = true;
+    }
+    if (strokeChanged && !textStyle && typeof fn.text.setStroke === 'function') {
+      fn.text.setStroke(stroke, strokeThickness);
     }
     if (fn.lastText !== label) {
       fn.lastText = label;
       fn.text.setText(label);
-    } else if (styleChanged) {
+    } else if (styleChanged && typeof fn.text.updateText === 'function') {
       fn.text.updateText();
     }
   }
@@ -5485,12 +5651,46 @@ export class ArenaRenderer {
     const g = this.hazardGraphics;
     g.clear();
 
+    // Camera frustum bounds shared across ground terrain, pillars, hazards & enemy telegraphs (60Hz zero-alloc cull)
+    const cam = this.scene.cameras?.main;
+    const hasCamCull =
+      cam !== undefined &&
+      Number.isFinite(cam.width) &&
+      Number.isFinite(cam.height) &&
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY) &&
+      Number.isFinite(cam.zoom) &&
+      cam.width > 0 &&
+      cam.height > 0 &&
+      cam.zoom > 0;
+    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
+    const viewMinX = hasCamCull ? cam.scrollX - 64 : -Infinity;
+    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 64 : Infinity;
+    const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
+    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
+
     // 00. Subtle animated water-current ripples, drifting leaves & wading rings on Winding Pavilion (zero ops on courtyard; zero earcut)
     if (this.arena.terrainZones && this.arena.terrainZones.length > 0) {
-      this.drawWindingStreamDynamic(g, player, enemies);
+      this.drawWindingStreamDynamic(
+        g,
+        player,
+        enemies,
+        hasCamCull,
+        viewMinX,
+        viewMaxX,
+        viewMinY,
+        viewMaxY,
+      );
     }
     if (this.arena.obstacles && this.arena.obstacles.length > 0) {
-      this.drawWindingPillarDynamic(g);
+      this.drawWindingPillarDynamic(
+        g,
+        hasCamCull,
+        viewMinX,
+        viewMaxX,
+        viewMinY,
+        viewMaxY,
+      );
     }
 
     // 00b. Fifth-watch dawn perimeter shimmer during final 5s of non-Boss combat & night-clear golden ring (zero earcut, §7-safe)
@@ -5538,16 +5738,6 @@ export class ArenaRenderer {
     ) {
       this.drawRecedingInkSeaTide(g);
     }
-
-    // Camera frustum bounds shared across ground hazards & enemy telegraphs (60Hz zero-alloc cull)
-    const cam = this.scene.cameras?.main;
-    const hasCamCull =
-      cam !== undefined && cam.width > 0 && cam.height > 0 && cam.zoom > 0;
-    const invZoom = hasCamCull ? 1 / cam.zoom : 1;
-    const viewMinX = hasCamCull ? cam.scrollX - 64 : -Infinity;
-    const viewMaxX = hasCamCull ? cam.scrollX + cam.width * invZoom + 64 : Infinity;
-    const viewMinY = hasCamCull ? cam.scrollY - 64 : -Infinity;
-    const viewMaxY = hasCamCull ? cam.scrollY + cam.height * invZoom + 64 : Infinity;
 
     // 0d. Boss-specific drifting Sumi-e ambient atmosphere (zero ops on normal nights & low quality; zero earcut)
     if (boss && boss.hp > 0 && this.graphicsQuality !== 'low') {
@@ -5684,6 +5874,7 @@ export class ArenaRenderer {
     const maxWatchmanTelegraphDecor = isLow || enemies.length >= 60 ? 0 : 4;
     let drawnEliteAffixOrnaments = 0;
     this.umbrellaFacingById.clear();
+    this.activeReflectEnemyIds.clear();
     const maxEliteAffixOrnaments = isLow
       ? enemies.length >= 60
         ? 0
@@ -5813,6 +6004,64 @@ export class ArenaRenderer {
         this.umbrellaFacingById.set(e.id, e.facingAngle);
       }
 
+      if (e.hp > 0 && e.affixes.length > 0 && e.affixes.includes('reflecting')) {
+        this.activeReflectEnemyIds.add(e.id);
+        const prevCd = this.prevReflectCooldownByEnemyId.get(e.id) ?? 0;
+        const rawCd = e.reflectCooldown;
+        const curCd =
+          typeof rawCd === 'number' && Number.isFinite(rawCd) && rawCd > 0
+            ? rawCd
+            : 0;
+        if (
+          prevCd <= 0 &&
+          curCd > 0 &&
+          Number.isFinite(e.x) &&
+          Number.isFinite(e.y) &&
+          this.isWorldPointInCameraView(e.x, e.y, 48)
+        ) {
+          if (this.graphicsQuality !== 'low') {
+            this.spawnInkBurst(e.x, e.y, 6, 0xd99b2e, 195, 0.52);
+            const bounceAngle = player
+              ? Math.atan2(player.y - e.y, player.x - e.x)
+              : 0;
+            this.spawnImpactSpark(
+              'spell',
+              e.x,
+              e.y,
+              Number.isFinite(bounceAngle) ? bounceAngle : 0,
+              0xd99b2e,
+              false,
+            );
+          }
+          if (this.renderTime - this.lastReflectBounceCueAt >= 0.35) {
+            this.lastReflectBounceCueAt = this.renderTime;
+            const pos = this.clampCalloutToHudSafeViewport(
+              e.x,
+              e.y - e.radius - 16,
+              48,
+            );
+            this.spawnFloatingText(
+              pos.x,
+              pos.y,
+              '反弹',
+              '#5E2C12',
+              false,
+              0.94,
+              true,
+              {
+                enemyId: -1,
+                amount: 0,
+                isMajor: false,
+                baseAlpha: 1.0,
+                lifeSec: 0.72,
+                vy: -26,
+              },
+            );
+          }
+        }
+        this.prevReflectCooldownByEnemyId.set(e.id, curCd);
+      }
+
       if (hasCamCull) {
         const reach =
           e.telegraphRadius > e.radius
@@ -5849,9 +6098,8 @@ export class ArenaRenderer {
         g.lineStyle(1.8, PALETTE.lanternWarm, 0.92);
         this.strokeRingFast(g, e.x, e.y, er, CIRCLE_LUT_8);
 
-        // N8+ Reflecting elite counterplay ring (3-segment charge telegraph vs jade fractured silence ring; zero earcut)
+        // Reflecting elite ring: 3-segment charge telegraph on ALL nights (N4+), vs N8+ jade fractured silence ring (zero earcut)
         if (
-          night >= MIDGAME_COUNTERPLAY_MIN_NIGHT &&
           e.hp > 0 &&
           e.affixes.length > 0 &&
           e.affixes.includes('reflecting')
@@ -5862,7 +6110,7 @@ export class ArenaRenderer {
           const ringR = e.radius + (hasInnerAffixRing ? 20.5 : 14);
           const motionReduced = this.isMotionReduced();
           const silenceLeft = e.reflectSilenceTimer ?? 0;
-          if (silenceLeft > 0) {
+          if (night >= MIDGAME_COUNTERPLAY_MIN_NIGHT && silenceLeft > 0) {
             const fadeAlpha =
               silenceLeft < 0.6 ? clamp(silenceLeft / 0.6, 0.25, 1) : 1;
             const rot = motionReduced ? 0 : this.renderTime * 0.45;
@@ -6406,6 +6654,18 @@ export class ArenaRenderer {
 
         default:
           break;
+      }
+    }
+
+    if (this.prevReflectCooldownByEnemyId.size > this.activeReflectEnemyIds.size) {
+      if (this.activeReflectEnemyIds.size === 0) {
+        this.prevReflectCooldownByEnemyId.clear();
+      } else {
+        for (const id of this.prevReflectCooldownByEnemyId.keys()) {
+          if (!this.activeReflectEnemyIds.has(id)) {
+            this.prevReflectCooldownByEnemyId.delete(id);
+          }
+        }
       }
     }
 
@@ -12741,6 +13001,16 @@ export class ArenaRenderer {
     }
   }
 
+  private markCounterplayShockwaveSeen(id: number): boolean {
+    if (this.seenCounterplayShockwaveIds.has(id)) return false;
+    this.seenCounterplayShockwaveIds.add(id);
+    if (this.seenCounterplayShockwaveIds.size > 32) {
+      this.seenCounterplayShockwaveIds.clear();
+      this.seenCounterplayShockwaveIds.add(id);
+    }
+    return true;
+  }
+
   private drawShockwave(
     g: Phaser.GameObjects.Graphics,
     sw: ShockwaveEffect,
@@ -12851,7 +13121,39 @@ export class ArenaRenderer {
       }
 
       case 'lantern_counter_blast': {
-        // N8+ Friendly-fire lantern ghost counter-blast: warm lantern-gold outer ring + jade-white inner ring + golden fire rays (zero earcut, zero danger-red)
+        // N8+ Friendly-fire lantern ghost counter-blast: warm lantern-gold outer ring + jade-white inner ring + golden fire rays (zero earcut, zero danger-red, zero trauma)
+        if (this.markCounterplayShockwaveSeen(sw.id)) {
+          if (
+            Number.isFinite(sw.x) &&
+            Number.isFinite(sw.y) &&
+            this.isWorldPointInCameraView(sw.x, sw.y, sw.radius)
+          ) {
+            if (!compactSw && this.graphicsQuality !== 'low') {
+              this.spawnInkBurst(sw.x, sw.y, 10, PALETTE.lanternWarm, 215, 0.68);
+            }
+            if (this.renderTime - this.lastLanternCounterCueAt >= 0.45) {
+              this.lastLanternCounterCueAt = this.renderTime;
+              const pos = this.clampCalloutToHudSafeViewport(sw.x, sw.y - 34, 84);
+              this.spawnFloatingText(
+                pos.x,
+                pos.y,
+                '借火清场',
+                '#6B4710',
+                false,
+                1.05,
+                true,
+                {
+                  enemyId: -1,
+                  amount: 0,
+                  isMajor: true,
+                  baseAlpha: 1.0,
+                  lifeSec: 1.0,
+                  vy: -24,
+                },
+              );
+            }
+          }
+        }
         g.fillStyle(PALETTE.lanternWarm, fade * 0.14);
         this.fillDiscFast(g, sw.x, sw.y, curR * 0.9, swFillLut);
         g.lineStyle(4.8 * fade + 1.4, PALETTE.lanternWarm, fade * 0.96);
@@ -12878,7 +13180,39 @@ export class ArenaRenderer {
       }
 
       case 'reflect_silenced': {
-        // N8+ Reflecting elite silence break: jade-teal + pale-gold fractured ring + outward flying-white shards (zero earcut, zero 32-seg g.arc)
+        // N8+ Reflecting elite silence break: jade-teal + pale-gold fractured ring + outward flying-white shards (zero earcut, zero 32-seg g.arc, zero trauma)
+        if (this.markCounterplayShockwaveSeen(sw.id)) {
+          if (
+            Number.isFinite(sw.x) &&
+            Number.isFinite(sw.y) &&
+            this.isWorldPointInCameraView(sw.x, sw.y, sw.radius)
+          ) {
+            if (!compactSw && this.graphicsQuality !== 'low') {
+              this.spawnInkBurst(sw.x, sw.y, 8, 0x3fb8a8, 190, 0.6);
+            }
+            if (this.renderTime - this.lastReflectSilenceCueAt >= 0.35) {
+              this.lastReflectSilenceCueAt = this.renderTime;
+              const pos = this.clampCalloutToHudSafeViewport(sw.x, sw.y - 34, 84);
+              this.spawnFloatingText(
+                pos.x,
+                pos.y,
+                '成牌破反',
+                '#1B5E53',
+                false,
+                1.02,
+                true,
+                {
+                  enemyId: -1,
+                  amount: 0,
+                  isMajor: true,
+                  baseAlpha: 1.0,
+                  lifeSec: 0.95,
+                  vy: -24,
+                },
+              );
+            }
+          }
+        }
         const rot = t * 0.65;
         g.lineStyle(3.4 * fade + 1.1, 0x3fb8a8, fade * 0.94);
         if (compactSw) {
@@ -12910,6 +13244,34 @@ export class ArenaRenderer {
 
       case 'dual_lantern_breaker': {
         // N8/10/11/13 Breaker Lantern burst: warm cinnabar-gold double ring + 8 armor-piercing diamond rays (zero earcut)
+        if (this.markCounterplayShockwaveSeen(sw.id)) {
+          this.addTraumaCapped(0.28, 0.45);
+          if (Number.isFinite(sw.x) && Number.isFinite(sw.y)) {
+            if (!compactSw && this.graphicsQuality !== 'low') {
+              this.spawnInkBurst(sw.x, sw.y, 14, 0xe38b3c, 235, 0.76);
+              this.spawnInkBurst(sw.x, sw.y, 6, PALETTE.lanternWarm, 180, 0.62);
+            }
+            const pos = this.clampCalloutToHudSafeViewport(sw.x, sw.y - 38, 132);
+            this.spawnFloatingText(
+              pos.x,
+              pos.y,
+              '破军点亮 · 破盾破反',
+              '#6B4710',
+              true,
+              1.14,
+              true,
+              {
+                enemyId: -1,
+                amount: 0,
+                isMajor: true,
+                baseAlpha: 1.0,
+                lifeSec: 1.25,
+                vy: -22,
+                strokeColor: '#F8F4EA',
+              },
+            );
+          }
+        }
         g.fillStyle(0xe38b3c, fade * 0.13);
         this.fillDiscFast(g, sw.x, sw.y, curR * 0.92, swFillLut);
         g.lineStyle(5.2 * fade + 1.4, 0xe38b3c, fade * 0.96);
@@ -12936,6 +13298,34 @@ export class ArenaRenderer {
 
       case 'dual_lantern_clearer': {
         // N8/10/11/13 Clearer Lantern burst: jade-teal + ivory-white cleansing double ring + 6 sweeping wind arcs (zero earcut, zero 32-seg g.arc)
+        if (this.markCounterplayShockwaveSeen(sw.id)) {
+          this.addTraumaCapped(0.22, 0.38);
+          if (Number.isFinite(sw.x) && Number.isFinite(sw.y)) {
+            if (!compactSw && this.graphicsQuality !== 'low') {
+              this.spawnInkBurst(sw.x, sw.y, 14, 0x3fb8a8, 235, 0.74);
+              this.spawnInkBurst(sw.x, sw.y, 6, 0xebf9f5, 185, 0.58);
+            }
+            const pos = this.clampCalloutToHudSafeViewport(sw.x, sw.y - 38, 132);
+            this.spawnFloatingText(
+              pos.x,
+              pos.y,
+              '清街点亮 · 清弹回闪',
+              '#1B5E53',
+              true,
+              1.14,
+              true,
+              {
+                enemyId: -1,
+                amount: 0,
+                isMajor: true,
+                baseAlpha: 1.0,
+                lifeSec: 1.25,
+                vy: -22,
+                strokeColor: '#F8F4EA',
+              },
+            );
+          }
+        }
         g.fillStyle(0x3fb8a8, fade * 0.12);
         this.fillDiscFast(g, sw.x, sw.y, curR * 0.9, swFillLut);
         g.lineStyle(4.8 * fade + 1.4, 0x3fb8a8, fade * 0.95);
@@ -13371,7 +13761,14 @@ export class ArenaRenderer {
   }
 
   /** Warm breathing lantern crowns / drifting bamboo leaves & reactive block-guard flares on cover obstacles (zero earcut). */
-  private drawWindingPillarDynamic(g: Phaser.GameObjects.Graphics): void {
+  private drawWindingPillarDynamic(
+    g: Phaser.GameObjects.Graphics,
+    hasCamCull = false,
+    viewMinX = -Infinity,
+    viewMaxX = Infinity,
+    viewMinY = -Infinity,
+    viewMaxY = Infinity,
+  ): void {
     const obstacles = this.arena.obstacles;
     if (!obstacles || obstacles.length === 0) return;
 
@@ -13379,6 +13776,15 @@ export class ArenaRenderer {
     const motionReduced = this.isMotionReduced();
     for (let i = 0; i < obstacles.length; i++) {
       const obs = obstacles[i]!;
+      if (
+        hasCamCull &&
+        (obs.x + obs.radius + 36 < viewMinX ||
+          obs.x - obs.radius - 36 > viewMaxX ||
+          obs.y + obs.radius + 36 < viewMinY ||
+          obs.y - obs.radius - 36 > viewMaxY)
+      ) {
+        continue;
+      }
       const timer = i < this.pillarFlashTimers.length ? this.pillarFlashTimers[i]! : 0;
       const flash = clamp(timer / ArenaRenderer.PILLAR_BLOCK_FLASH_SEC, 0, 1);
 
@@ -13485,6 +13891,11 @@ export class ArenaRenderer {
     g: Phaser.GameObjects.Graphics,
     player?: Readonly<PlayerState>,
     enemies?: readonly EnemyEntity[],
+    hasCamCull = false,
+    viewMinX = -Infinity,
+    viewMaxX = Infinity,
+    viewMinY = -Infinity,
+    viewMaxY = Infinity,
   ): void {
     const zones = this.arena.terrainZones;
     if (!zones || zones.length === 0) return;
@@ -13502,6 +13913,15 @@ export class ArenaRenderer {
       const dir = i % 2 === 0 ? 1 : -1;
       if (z.kind === 'shallow_ink') {
         hasShallowInk = true;
+        if (
+          hasCamCull &&
+          (z.x + z.width < viewMinX ||
+            z.x > viewMaxX ||
+            z.y + z.height < viewMinY ||
+            z.y > viewMaxY)
+        ) {
+          continue;
+        }
         const span = z.width - 56;
         if (span <= 24) continue;
         g.lineStyle(1.3, 0xd8ebe8, 0.34);
@@ -13536,6 +13956,15 @@ export class ArenaRenderer {
         }
       } else if (z.kind === 'frost_glaze') {
         hasFrostGlaze = true;
+        if (
+          hasCamCull &&
+          (z.x + z.width < viewMinX ||
+            z.x > viewMaxX ||
+            z.y + z.height < viewMinY ||
+            z.y > viewMaxY)
+        ) {
+          continue;
+        }
         if (!isLow) {
           const isVertical = z.height > z.width;
           const streakCount = this.graphicsQuality === 'medium' ? 2 : 3;
@@ -13610,6 +14039,15 @@ export class ArenaRenderer {
         if (e.hp <= 0 || e.isBoss) continue;
         if (isFlyingEnemyKind(e.kind)) continue;
         if (e.kind === 'ink_frog' && e.aiState === 'charge') continue;
+        if (
+          hasCamCull &&
+          (e.x + e.radius + 24 < viewMinX ||
+            e.x - e.radius - 24 > viewMaxX ||
+            e.y + e.radius + 24 < viewMinY ||
+            e.y - e.radius - 24 > viewMaxY)
+        ) {
+          continue;
+        }
         const zone = getTerrainZoneAt(e.x, e.y, this.arena);
         if (!zone) continue;
 
