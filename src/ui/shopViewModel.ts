@@ -103,6 +103,7 @@ import type {
 import { getWickPhaseLabels } from './WickBarUI';
 import { getSectColor, UI_THEME } from './styles';
 import {
+  computeBuildNearReadyCue,
   deriveBuildTargetDetails,
   deriveBuildTargetProfile,
   getBossNightLabel,
@@ -8332,6 +8333,7 @@ export interface ShopDeckBuildHealth {
   readonly targetHandLabel: string;
   readonly targetHitRatePct: number;
   readonly madeHandRatePct: number;
+  readonly nearReadyRatePct?: number;
   readonly avgSmartScore: number;
   readonly avgMashScore: number;
   readonly brainVsMashRatio: number;
@@ -8491,9 +8493,80 @@ function matchesBuildHealthTarget(
   return false;
 }
 
+function abbreviateBuildHealthTargetLabel(targetHandLabel: string): string {
+  const primary = targetHandLabel.split('·')[0] ?? targetHandLabel;
+  switch (primary) {
+    case '同元素':
+      return '同素';
+    case '三条系':
+      return '三条';
+    case '两对/融合':
+      return '融合';
+    case '两对/葫芦':
+      return '两对';
+    case '伴弃换牌':
+      return '伴弃';
+    case '大散牌':
+      return '散牌';
+    case '主力牌型':
+      return '主力';
+    default:
+      return primary.length > 4 ? primary.slice(0, 4) : primary;
+  }
+}
+
+function collectRequiredBuildBoundElements(
+  details: DerivedBuildTargetDetails | null,
+  companionConstraint: CompanionDiscardConstraint,
+): readonly ElementType[] {
+  if (!details) {
+    return [];
+  }
+  if (details.rules.length > 0) {
+    const required = new Set<ElementType>();
+    for (let i = 0; i < details.rules.length; i++) {
+      const rule = details.rules[i]!;
+      const hasFusion = rule.fusionTypes !== undefined && rule.fusionTypes.length > 0;
+      if (rule.boundElement === null && !hasFusion) {
+        return [];
+      }
+      if (rule.boundElement !== null) {
+        required.add(rule.boundElement);
+      }
+      if (hasFusion && rule.fusionTypes) {
+        for (const ft of rule.fusionTypes) {
+          const [a, b] = ft.split('_') as [ElementType, ElementType];
+          if (a) required.add(a);
+          if (b) required.add(b);
+        }
+      }
+    }
+    return [...required];
+  }
+  if (
+    details.profile.prefersCompanionDiscard &&
+    !companionConstraint.allowsAnyElement &&
+    companionConstraint.boundElements.length > 0
+  ) {
+    return companionConstraint.boundElements;
+  }
+  return [];
+}
+
+function resolveEarlyWalkerDrawNote(walkerId: ShopPlayerSnapshot['walkerId']): string | null {
+  if (walkerId === 'frost_wanderer') {
+    return '注：寒江客每夜起手必摸 2 张霜牌，实际开局同素更稳';
+  }
+  if (walkerId === 'faceless_actor') {
+    return '注：无面伶常规摸牌影牌权重 ×2';
+  }
+  return null;
+}
+
 /**
  * 全夜（N1–N20+）夜市「构筑成型度 & 动脑/乱按倍差实时看板」纯函数计算器：
- * - 100% 复用确定性 16 手 CRN 抽样器、`collectPreferredWickElements`、`collectCandidateIndexSets`、`evaluateHand`、`scoreHand` 与 `deriveBuildTargetDetails`；
+ * - 100% 复用确定性 16 手 CRN 抽样器、`collectPreferredWickElements`、`collectCandidateIndexSets`、`evaluateHand`、`scoreHand`、`deriveBuildTargetDetails` 与 `computeBuildNearReadyCue`；
+ * - 保持均匀 CRN 抽样与 `bossEveReadiness` 口径一致（不虚构寒江客全 16 手起手 2 霜），在 N1–N3 诚实呈现 1 牌听牌率与早期起步进度、N4+ 维持严格成型阈值；
  * - 同一 16 手同时计算「动脑最优出牌」与「乱按最高单张」含连放总分 `finalScore * (1 + extraCasts)`，零 RNG 副作用、全夜可用。
  */
 export function computeShopDeckBuildHealth(
@@ -8506,7 +8579,9 @@ export function computeShopDeckBuildHealth(
     return null;
   }
 
-  const nightNumber = Math.max(1, Math.floor(Number.isFinite(state.night) ? state.night : 1) + 1);
+  const safeShopNight = Math.max(1, Math.floor(Number.isFinite(state.night) ? state.night : 1));
+  const nightNumber = safeShopNight + 1;
+  const isEarlyNight = safeShopNight <= 3;
   const isBossNight = BOSS_EVE_SPECS[nightNumber] !== undefined;
   const baseMultBonus =
     state.allHandBaseMultBonus !== undefined &&
@@ -8543,6 +8618,7 @@ export function computeShopDeckBuildHealth(
   let totalMashScore = 0;
   let targetHitCount = 0;
   let madeHitCount = 0;
+  let nearReadyCount = 0;
 
   for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
     const drawnHand = drawDeterministicSampleHand(player.deck, sampleHandSize, s, nightNumber);
@@ -8614,8 +8690,18 @@ export function computeShopDeckBuildHealth(
     if (bestEvalRes && bestEvalRes.handType !== 'high_card') {
       madeHitCount += 1;
     }
-    if (bestEvalRes && matchesBuildHealthTarget(bestEvalRes, details, companionConstraint)) {
+    const hitTarget =
+      bestEvalRes !== null && matchesBuildHealthTarget(bestEvalRes, details, companionConstraint);
+    if (hitTarget) {
       targetHitCount += 1;
+    } else if (profile !== null && isEarlyNight) {
+      const drawnCardSet = new Set<Card>(drawnHand);
+      const drawPile = player.deck.filter((c) => !drawnCardSet.has(c));
+      if (
+        computeBuildNearReadyCue(drawnHand, player.wicks, wickCatalog, undefined, drawPile) !== null
+      ) {
+        nearReadyCount += 1;
+      }
     }
   }
 
@@ -8627,36 +8713,101 @@ export function computeShopDeckBuildHealth(
     0,
     Math.min(100, Math.round((madeHitCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100)),
   );
+  const nearReadyRatePct =
+    profile !== null && isEarlyNight
+      ? Math.max(
+          0,
+          Math.min(100, Math.round((nearReadyCount / BOSS_ESTIMATE_SAMPLE_COUNT) * 100)),
+        )
+      : undefined;
   const avgSmartScore = Math.round(totalSmartScore / BOSS_ESTIMATE_SAMPLE_COUNT);
   const avgMashScore = Math.round(totalMashScore / BOSS_ESTIMATE_SAMPLE_COUNT);
   const brainVsMashRatio = Number((avgSmartScore / Math.max(1, avgMashScore)).toFixed(1));
-  const healthTier: ShopDeckHealthTier =
-    targetHitRatePct >= 65 ? 'strong' : targetHitRatePct >= 38 ? 'shaping' : 'scattered';
 
-  const pillText = profile
-    ? `${targetHandLabel}成型 ${targetHitRatePct}%`
-    : `成牌率 ${targetHitRatePct}%`;
+  const isZeroWickStarter = !profile && player.wicks.length === 0;
+  const isEarlyLowHit = profile !== null && isEarlyNight && targetHitRatePct < 38;
+
+  let healthTier: ShopDeckHealthTier =
+    targetHitRatePct >= 65 ? 'strong' : targetHitRatePct >= 38 ? 'shaping' : 'scattered';
+  let pillText = profile ? `${targetHandLabel}成型 ${targetHitRatePct}%` : `成牌率 ${targetHitRatePct}%`;
+  let tierCn =
+    healthTier === 'strong' ? '已成型' : healthTier === 'shaping' ? '塑形中' : '偏松散';
+  const extraTooltipLines: string[] = [];
+
+  if (isZeroWickStarter) {
+    healthTier = 'shaping';
+    pillText = '待定流派 · 选首芯';
+    tierCn = '待定型';
+  } else if (isEarlyLowHit) {
+    const requiredBoundElements = collectRequiredBuildBoundElements(details, companionConstraint);
+    const elementCounts = new Map<ElementType, number>();
+    for (let i = 0; i < player.deck.length; i++) {
+      const el = player.deck[i]!.element;
+      elementCounts.set(el, (elementCounts.get(el) ?? 0) + 1);
+    }
+    const isViableEarlyDeck =
+      madeHandRatePct >= 50 &&
+      requiredBoundElements.every((el) => (elementCounts.get(el) ?? 0) >= 8);
+    const effectiveNearRate = nearReadyRatePct ?? 0;
+    const hasEarlyProgress =
+      effectiveNearRate > 0
+        ? targetHitRatePct + effectiveNearRate >= 25 || isViableEarlyDeck
+        : isViableEarlyDeck;
+    const shortTarget = abbreviateBuildHealthTargetLabel(targetHandLabel);
+
+    if (hasEarlyProgress) {
+      healthTier = 'shaping';
+      tierCn = '起步中';
+    } else {
+      healthTier = 'scattered';
+      tierCn = '偏松散';
+    }
+
+    if (effectiveNearRate > 0) {
+      pillText = `${shortTarget} ${targetHitRatePct}% · 听牌 ${effectiveNearRate}%`;
+    } else if (isViableEarlyDeck) {
+      if (profile.targetHandTypes.includes('flush') && requiredBoundElements.length === 1) {
+        const boundEl = requiredBoundElements[0]!;
+        const boundCount = elementCounts.get(boundEl) ?? 0;
+        pillText = `${shortTarget}起步 · ${ELEMENT_META[boundEl].name} ${boundCount}/${player.deck.length}`;
+      } else {
+        pillText = `${shortTarget}起步 ${targetHitRatePct}% · 待提纯`;
+      }
+    }
+
+    extraTooltipLines.push(
+      hasEarlyProgress
+        ? `其中 1 牌听牌 ${nearReadyCount}/${BOSS_ESTIMATE_SAMPLE_COUNT} 手（${effectiveNearRate}%，前期属正常起步，染墨/调点/焚化即可快速拉高）`
+        : `其中 1 牌听牌 ${nearReadyCount}/${BOSS_ESTIMATE_SAMPLE_COUNT} 手（${effectiveNearRate}%，当前牌库与流派核心错配，建议尽快染墨/焚化或调整灯芯）`,
+    );
+    const walkerDrawNote = resolveEarlyWalkerDrawNote(player.walkerId);
+    if (walkerDrawNote !== null) {
+      extraTooltipLines.push(walkerDrawNote);
+    }
+  }
+
   const ratioText = `主力均分 ${formatBuildHealthScore(avgSmartScore)} · 动脑 ${brainVsMashRatio.toFixed(1)}×`;
 
-  const tierCn =
-    healthTier === 'strong' ? '已成型' : healthTier === 'shaping' ? '塑形中' : '偏松散';
-  const craftHint = !profile
-    ? '先确立核心灯芯流派，再以焚化杂牌、染墨同色、调点连号与拓印核心牌抬高成型率'
-    : profile.requiresFusion
-      ? '保持双门元素均衡，焚化无关杂牌并拓印高点双色牌，可稳步抬高融合触发率'
-      : profile.prefersCompanionDiscard
-        ? '保留高点主牌与伴弃牌，配合焚化杂牌与拓印高收益牌可进一步放大动脑倍差'
-        : targetHandLabel.includes('同元素')
-          ? '优先染墨同色并焚化异色杂牌，可显著拉升同元素成型率与主力均分'
-          : targetHandLabel.includes('顺子')
-            ? '优先调点补齐中段连号缺口并焚化孤点杂牌，可显著抬高顺子成型率'
-            : targetHandLabel.includes('三条')
-              ? '优先拓印高点核心牌并调点叠同点，可快速提升三条系成型率与爆发'
-              : '善用焚化杂牌、染墨、调点与拓印核心牌，可稳步抬升主力成型率与动脑倍差';
+  const craftHint = isZeroWickStarter
+    ? '先买首枚核心灯芯确立流派，再以焚化杂牌、染墨同色、调点连号与拓印核心牌抬高成型率'
+    : !profile
+      ? '先确立核心灯芯流派，再以焚化杂牌、染墨同色、调点连号与拓印核心牌抬高成型率'
+      : profile.requiresFusion
+        ? '保持双门元素均衡，焚化无关杂牌并拓印高点双色牌，可稳步抬高融合触发率'
+        : profile.prefersCompanionDiscard
+          ? '保留高点主牌与伴弃牌，配合焚化杂牌与拓印高收益牌可进一步放大动脑倍差'
+          : targetHandLabel.includes('同元素')
+            ? '优先染墨同色并焚化异色杂牌，可显著拉升同元素成型率与主力均分'
+            : targetHandLabel.includes('顺子')
+              ? '优先调点补齐中段连号缺口并焚化孤点杂牌，可显著抬高顺子成型率'
+              : targetHandLabel.includes('三条')
+                ? '优先拓印高点核心牌并调点叠同点，可快速提升三条系成型率与爆发'
+                : '善用焚化杂牌、染墨、调点与拓印核心牌，可稳步抬升主力成型率与动脑倍差';
 
   const tooltipText = [
     `构筑方向：${buildBadge}（${tierCn}）`,
     `牌库 ${player.deck.length} 张 · 16 手确定性抽样命中「${targetHandLabel}」${targetHitCount}/${BOSS_ESTIMATE_SAMPLE_COUNT} 手（${targetHitRatePct}%，任意成牌率 ${madeHandRatePct}%）`,
+    ...extraTooltipLines,
     `动脑主力均分 ${formatBuildHealthScore(avgSmartScore)} 对比 乱按单张均分 ${formatBuildHealthScore(avgMashScore)}（动脑强 ${brainVsMashRatio.toFixed(1)}×，含连放总分）`,
     `提纯建议：${craftHint}`,
   ].join('\n');
@@ -8666,6 +8817,7 @@ export function computeShopDeckBuildHealth(
     targetHandLabel,
     targetHitRatePct,
     madeHandRatePct,
+    ...(nearReadyRatePct !== undefined ? { nearReadyRatePct } : {}),
     avgSmartScore,
     avgMashScore,
     brainVsMashRatio,

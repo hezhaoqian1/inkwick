@@ -74,13 +74,9 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
       expect(h1!.brainVsMashRatio).toBe(
         Number((h1!.avgSmartScore / Math.max(1, h1!.avgMashScore)).toFixed(1)),
       );
-      const expectedTier =
-        h1!.targetHitRatePct >= 65
-          ? 'strong'
-          : h1!.targetHitRatePct >= 38
-            ? 'shaping'
-            : 'scattered';
-      expect(h1!.healthTier).toBe(expectedTier);
+      // [N1-FEEL-3] 0-wick 无流派起手统一展示中性 shaping（待定流派 · 选首芯），不误标绿色 strong
+      expect(h1!.healthTier).toBe('shaping');
+      expect(h1!.pillText).toBe('待定流派 · 选首芯');
       assertPureChineseHealth(h1!);
     }
 
@@ -147,7 +143,7 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(thunderHealth.brainVsMashRatio).toBeGreaterThanOrEqual(5);
     assertPureChineseHealth(thunderHealth);
 
-    // 2b. 未提纯散乱 40 张起始牌组配 5 张纯同素灯芯 → 真实低命中率判 scattered
+    // 2b. 未提纯散乱 40 张起始牌组配纯同素灯芯（中后期 N6 严格不放水）→ 真实低命中率判 scattered
     const looseFrostPlayer: ShopPlayerSnapshot = {
       ...base,
       wicks: [
@@ -155,7 +151,7 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
         { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
       ],
     };
-    const looseFrostHealth = computeShopDeckBuildHealth({ night: 2 }, looseFrostPlayer, WICKS_BY_ID)!;
+    const looseFrostHealth = computeShopDeckBuildHealth({ night: 6 }, looseFrostPlayer, WICKS_BY_ID)!;
     expect(looseFrostHealth.targetHandLabel).toContain('同元素');
     expect(looseFrostHealth.targetHitRatePct).toBeLessThan(38);
     expect(looseFrostHealth.healthTier).toBe('scattered');
@@ -235,7 +231,7 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(doubleEchoHealth.targetHandLabel).toContain('两对');
     assertPureChineseHealth(doubleEchoHealth);
 
-    // 6. 无芯新手：回退通用成牌口径
+    // 6. 无芯新手：回退通用成牌口径，以中性 shaping 提示待定流派选首芯（保留真实成牌率遥测）
     const novicePlayer: ShopPlayerSnapshot = {
       ...base,
       wicks: [],
@@ -244,7 +240,8 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(noviceHealth.buildBadge).toBe('通用成牌');
     expect(noviceHealth.targetHandLabel).toBe('成牌');
     expect(noviceHealth.targetHitRatePct).toBe(noviceHealth.madeHandRatePct);
-    expect(noviceHealth.pillText).toBe(`成牌率 ${noviceHealth.targetHitRatePct}%`);
+    expect(noviceHealth.healthTier).toBe('shaping');
+    expect(noviceHealth.pillText).toBe('待定流派 · 选首芯');
     assertPureChineseHealth(noviceHealth);
   });
 
@@ -1889,5 +1886,169 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     expect(tightPreview.swapTargetSlotIndex).toBe(4);
     expect(tightPreview.previewText).toContain('（差 3 墨）');
     assertPureChineseDelta(tightPreview);
+  });
+
+  it('[N1-FEEL-3] N1 无芯待定型 + 首芯购入不误降 + N1-N3 诚实听牌/起步进度 + N2 错配/N6 严格偏松散', () => {
+    // 1. N1 0-wick 寒江客：不得伪装绿色「成牌率 100% / 已成型」，改为中性 shaping「待定流派 · 选首芯」且保留真实成牌率遥测
+    const frostBase = createInitialShopPlayer('frost_wanderer', 200);
+    const n1ZeroA = computeShopDeckBuildHealth({ night: 1 }, frostBase, WICKS_BY_ID)!;
+    const n1ZeroB = computeShopDeckBuildHealth({ night: 1 }, frostBase, WICKS_BY_ID)!;
+    expect(n1ZeroA).not.toBeNull();
+    expect(n1ZeroA).toEqual(n1ZeroB);
+    expect(n1ZeroA.targetHitRatePct).toBe(100);
+    expect(n1ZeroA.madeHandRatePct).toBe(100);
+    expect(n1ZeroA.nearReadyRatePct).toBeUndefined();
+    expect(n1ZeroA.healthTier).toBe('shaping');
+    expect(n1ZeroA.pillText).toBe('待定流派 · 选首芯');
+    expect(n1ZeroA.tooltipText).toContain('构筑方向：通用成牌（待定型）');
+    expect(n1ZeroA.tooltipText).toContain('任意成牌率 100%');
+    expect(n1ZeroA.tooltipText).toContain('先买首枚核心灯芯确立流派');
+    expect(n1ZeroA.tooltipText).not.toContain('已成型');
+    assertPureChineseHealth(n1ZeroA);
+
+    // 2. N1 0-wick 寒江客悬停首枚核心芯「寒砚」：均分显著提升，严格判 upgrade（不得因口径切换误判 downgrade）
+    const winterInkDef = WICKS_BY_ID.wick_winter_ink!;
+    const hoverFirstWick = previewShopDeckBuildHealthAction(
+      { night: 1 },
+      frostBase,
+      {
+        kind: 'buy_wick',
+        slot: {
+          wickId: winterInkDef.id,
+          name: winterInkDef.name,
+          sect: winterInkDef.sect,
+          isTwin: false,
+          price: winterInkDef.price,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+      n1ZeroA,
+    )!;
+    expect(hoverFirstWick).not.toBeNull();
+    expect(hoverFirstWick.tone).toBe('upgrade');
+    expect(hoverFirstWick.smartScoreDelta).toBeGreaterThan(0);
+    expect(hoverFirstWick.after).toEqual(
+      computeShopDeckBuildHealth(
+        { night: 1 },
+        {
+          ...frostBase,
+          inkDrops: frostBase.inkDrops - winterInkDef.price,
+          wicks: [{ id: winterInkDef.id, sect: winterInkDef.sect, stacks: 0 }],
+        },
+        WICKS_BY_ID,
+      ),
+    );
+    assertPureChineseDelta(hoverFirstWick);
+
+    // 3a. N2 1-wick 寒江客（寒砚 + 40 张起始牌组，实测 16 手 0 命中 / 0 张 4 霜听牌）：
+    //     诚实保留 nearReadyRatePct = 0，但作为前期可行起手牌库展示可操作「同素起步 · 霜 10/40」（shaping / 起步中）并注明寒江客开局被动
+    const frost1Wick: ShopPlayerSnapshot = {
+      ...frostBase,
+      wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+    };
+    const n2FrostStarter = computeShopDeckBuildHealth({ night: 2 }, frost1Wick, WICKS_BY_ID)!;
+    expect(n2FrostStarter).toEqual(computeShopDeckBuildHealth({ night: 2 }, frost1Wick, WICKS_BY_ID));
+    expect(n2FrostStarter.targetHitRatePct).toBe(0);
+    expect(n2FrostStarter.nearReadyRatePct).toBe(0);
+    expect(n2FrostStarter.healthTier).toBe('shaping');
+    expect(n2FrostStarter.pillText).toBe('同素起步 · 霜 10/40');
+    expect(n2FrostStarter.tooltipText).toContain('起步中');
+    expect(n2FrostStarter.tooltipText).toContain('1 牌听牌 0/16 手');
+    expect(n2FrostStarter.tooltipText).toContain('起手必摸 2 张霜牌');
+    assertPureChineseHealth(n2FrostStarter);
+
+    // 3b. N2 寒江客染 2 张霜牌（12/40 霜）或配断桥雪后，出现真实 1 牌听牌率 > 0 且胶囊切为「同素 X% · 听牌 Y%」
+    let dyedCount = 0;
+    const dyedFrost12Deck = frostBase.deck.map((c) => {
+      if (c.element !== 'frost' && dyedCount < 2) {
+        dyedCount += 1;
+        return { ...c, element: 'frost' as const };
+      }
+      return c;
+    });
+    const n2FrostDyed = computeShopDeckBuildHealth(
+      { night: 2 },
+      { ...frost1Wick, deck: dyedFrost12Deck },
+      WICKS_BY_ID,
+    )!;
+    expect(n2FrostDyed.nearReadyRatePct).toBeGreaterThan(0);
+    expect(n2FrostDyed.pillText).toContain('听牌');
+    expect(n2FrostDyed.pillText).toBe(
+      `同素 ${n2FrostDyed.targetHitRatePct}% · 听牌 ${n2FrostDyed.nearReadyRatePct}%`,
+    );
+    expect(n2FrostDyed.healthTier).toBe('shaping');
+    expect(n2FrostDyed.tooltipText).toContain('起手必摸 2 张霜牌');
+    assertPureChineseHealth(n2FrostDyed);
+
+    // 4. N2 1-wick 惊雷门徒（惊蛰铃 + 40 张起始牌组）：真实听牌率 > 0，胶囊含「听牌」，hit + near >= 25 升为 shaping（起步中）
+    const thunderBase = createInitialShopPlayer('thunder_disciple', 200);
+    const n2Thunder = computeShopDeckBuildHealth(
+      { night: 2 },
+      { ...thunderBase, wicks: [{ id: 'wick_copper_bell', sect: 'thunder', stacks: 0 }] },
+      WICKS_BY_ID,
+    )!;
+    expect(n2Thunder.targetHitRatePct).toBeLessThan(38);
+    expect(n2Thunder.nearReadyRatePct).toBeGreaterThan(0);
+    expect(n2Thunder.targetHitRatePct + n2Thunder.nearReadyRatePct!).toBeGreaterThanOrEqual(25);
+    expect(n2Thunder.healthTier).toBe('shaping');
+    expect(n2Thunder.pillText).toBe(
+      `顺子 ${n2Thunder.targetHitRatePct}% · 听牌 ${n2Thunder.nearReadyRatePct}%`,
+    );
+    expect(n2Thunder.tooltipText).toContain('起步中');
+    expect(n2Thunder.tooltipText).toContain('1 牌听牌');
+    assertPureChineseHealth(n2Thunder);
+
+    // 5. N2 1-wick 无面伶（暗针 + 40 张起始牌组）：真实听牌率 > 0 且 tooltip 诚实注明影牌权重 ×2
+    const facelessBase = createInitialShopPlayer('faceless_actor', 200);
+    const n2Faceless = computeShopDeckBuildHealth(
+      { night: 2 },
+      { ...facelessBase, wicks: [{ id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 }] },
+      WICKS_BY_ID,
+    )!;
+    expect(n2Faceless.nearReadyRatePct).toBeGreaterThan(0);
+    expect(n2Faceless.healthTier).toBe('shaping');
+    expect(n2Faceless.pillText).toContain('听牌');
+    expect(n2Faceless.tooltipText).toContain('无面伶常规摸牌影牌权重 ×2');
+    assertPureChineseHealth(n2Faceless);
+
+    // 6. N2 1-wick 烬门（余烬 + 40 张起始牌组，两对无 1 牌听牌分支）：可行早期起手展示「两对起步 X% · 待提纯」
+    const lanternBase = createInitialShopPlayer('lantern_bearer', 200);
+    const n2Ember = computeShopDeckBuildHealth(
+      { night: 2 },
+      { ...lanternBase, wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }] },
+      WICKS_BY_ID,
+    )!;
+    expect(n2Ember.targetHitRatePct).toBeLessThan(38);
+    expect(n2Ember.nearReadyRatePct).toBe(0);
+    expect(n2Ember.healthTier).toBe('shaping');
+    expect(n2Ember.pillText).toBe(`两对起步 ${n2Ember.targetHitRatePct}% · 待提纯`);
+    assertPureChineseHealth(n2Ember);
+
+    // 7. N2 真正错配的坏牌库（寒砚霜门却 0 张霜牌）：绝不放水，必须严格判 scattered（偏松散）
+    const pureEmber24 = Array.from({ length: 24 }, (_, i) =>
+      mkCard(`feel3_e_${i}`, 'ember', ((i % 10) + 1) as Card['rank']),
+    );
+    const n2BrokenFrost = computeShopDeckBuildHealth(
+      { night: 2 },
+      { ...frost1Wick, deck: pureEmber24 },
+      WICKS_BY_ID,
+    )!;
+    expect(n2BrokenFrost.targetHitRatePct).toBe(0);
+    expect(n2BrokenFrost.nearReadyRatePct).toBe(0);
+    expect(n2BrokenFrost.healthTier).toBe('scattered');
+    expect(n2BrokenFrost.pillText).toBe('同元素成型 0%');
+    expect(n2BrokenFrost.tooltipText).toContain('偏松散');
+    assertPureChineseHealth(n2BrokenFrost);
+
+    // 8. N6（night >= 4）未提纯 40 张牌配寒砚：中后期严禁放水，严格 scattered（偏松散）且维持「同元素成型 X%」
+    const n6Unpurified = computeShopDeckBuildHealth({ night: 6 }, frost1Wick, WICKS_BY_ID)!;
+    expect(n6Unpurified.nearReadyRatePct).toBeUndefined();
+    expect(n6Unpurified.healthTier).toBe('scattered');
+    expect(n6Unpurified.pillText).toBe(`同元素成型 ${n6Unpurified.targetHitRatePct}%`);
+    expect(n6Unpurified.tooltipText).toContain('偏松散');
+    expect(n6Unpurified.tooltipText).not.toContain('起步中');
+    expect(n6Unpurified.tooltipText).not.toContain('1 牌听牌');
+    assertPureChineseHealth(n6Unpurified);
   });
 });
