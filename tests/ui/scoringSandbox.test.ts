@@ -213,6 +213,7 @@ class MockSbEl {
 class MockSbDoc {
   head: MockSbEl;
   body: MockSbEl;
+  activeElement: MockSbEl | null = null;
   defaultView: {
     addEventListener: (type: string, fn: (ev?: unknown) => void) => void;
     removeEventListener: (type: string, fn: (ev?: unknown) => void) => void;
@@ -1242,9 +1243,9 @@ describe('ScoringSandbox · Red-Team Audit Regression Suite (#1, #2, #4, #5, #6)
     expect(stepMatrix.currentVsMash.currentActiveWicks).toBe(1);
   });
 
-  it('Fix #5 (P1): ALL 5 core archetype presets match their own matrix ★最优, expose unsealed apples-to-apples ratio, and flag snapped_string empty-hand assumption', () => {
+  it('Fix #5 (P1): ALL 5 core archetype presets match their honest matrix ★最优 (including 3+2 steam_fusion full_house), expose unsealed apples-to-apples ratio, and flag snapped_string empty-hand assumption', () => {
     const expectedBestByPresetId: readonly [string, string][] = [
-      ['steam_fusion', 'fusion_two_pair'],
+      ['steam_fusion', 'full_house'],
       ['thunder_straight', 'straight'],
       ['formation_trigram', 'full_house'],
       ['shadow_full_house', 'full_house'],
@@ -1300,10 +1301,12 @@ describe('ScoringSandbox · Red-Team Audit Regression Suite (#1, #2, #4, #5, #6)
     sandbox.mount(root as unknown as HTMLElement);
 
     try {
-      // 1. Preset 1 (steam_fusion) -> fusion_two_pair row shows 连放×2·单发分 & compare reason shows 去蜡封同口径
+      // 1. Preset 1 (steam_fusion) -> fusion_two_pair & full_house both show 连放×2·单发分, 3+2 full_house wins ★最优, & compare reason shows 去蜡封同口径
       root.collectAll((el) => el.dataset.presetIndex === '1')[0]!.click();
       const steamFusionRow = root.collectAll((el) => el.dataset.matrixHand === 'fusion_two_pair')[0]!;
-      expect(steamFusionRow.dataset.isBest).toBe('true');
+      const steamFullHouseRow = root.collectAll((el) => el.dataset.matrixHand === 'full_house')[0]!;
+      expect(steamFullHouseRow.dataset.isBest).toBe('true');
+      expect(steamFullHouseRow.collectText()).toContain('连放×2·单发分');
       expect(steamFusionRow.collectText()).toContain('连放×2·单发分');
       expect(steamFusionRow.collectText()).toContain('波动±');
       expect(steamFusionRow.collectText()).toContain('方差');
@@ -1340,6 +1343,121 @@ describe('ScoringSandbox · Red-Team Audit Regression Suite (#1, #2, #4, #5, #6)
           expect(rt).not.toContain('σ±');
         }
       }
+    } finally {
+      sandbox.destroy();
+    }
+  });
+});
+
+describe('ScoringSandbox · Red-Team Round 4 Regressions ([RT4-P1-2], [RT4-P2-6])', () => {
+  it('[RT4-P1-2A]: multi-element builds generate 3+2 fusion full_house samples; steam_fusion full_house fuses ember_frost, averages > 30,000 burst, and wins ★最优', () => {
+    const steamPreset = SANDBOX_PRESETS[1]!;
+    expect(steamPreset.id).toBe('steam_fusion');
+
+    const ctx = buildCtxFromPreset(steamPreset);
+    const snap = evaluateSandboxHandSnapshot(steamPreset.cards, ctx);
+    const matrix = computeSandboxBuildMatrix(steamPreset.cards, snap, ctx);
+    const fullHouseEntry = matrix.entries.find((e) => e.id === 'full_house')!;
+
+    expect(matrix.elements.hasMultiElementWicks).toBe(true);
+    expect(fullHouseEntry.hasFusion).toBe(true);
+    expect(fullHouseEntry.snapshot.result.fusionType).toBe('ember_frost');
+    expect(fullHouseEntry.meanBurst).toBeGreaterThan(30000);
+    expect(matrix.bestEntry.id).toBe('full_house');
+    expect(fullHouseEntry.isBest).toBe(true);
+
+    // Single-element presets must still keep pure 5-card primary full_house (zero spurious fusion)
+    const shadowPreset = SANDBOX_PRESETS[5]!;
+    const shadowCtx = buildCtxFromPreset(shadowPreset);
+    const shadowSnap = evaluateSandboxHandSnapshot(shadowPreset.cards, shadowCtx);
+    const shadowMatrix = computeSandboxBuildMatrix(shadowPreset.cards, shadowSnap, shadowCtx);
+    const shadowFh = shadowMatrix.entries.find((e) => e.id === 'full_house')!;
+    expect(shadowMatrix.elements.hasMultiElementWicks).toBe(false);
+    expect(shadowFh.snapshot.result.fusionType).toBeNull();
+  });
+
+  it('[RT4-P1-2B]: computeSandboxCombatPreview applies 0.9x solo chain scale for ember_thunder (finalScore 1000 -> 668, matching CombatSim.ts:3557)', () => {
+    const emberThunderCards: Card[] = [
+      { id: 'et_1', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'et_2', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'et_3', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'et_4', element: 'thunder', rank: 5, seal: 'none' },
+    ];
+    const ev = evaluateHand(emberThunderCards);
+    expect(ev.fusionType).toBe('ember_thunder');
+    const baseRes = scoreHand(ev, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      walkerId: 'lantern_bearer',
+      rng: createDetRng(),
+    });
+    const syntheticRes = { ...baseRes, finalScore: 1000, extraCasts: 0 };
+
+    const preview = computeSandboxCombatPreview(syntheticRes, {
+      walkerId: 'lantern_bearer',
+      nightNumber: 5,
+    });
+    expect(preview.spellCoefficient).toBeCloseTo(1.35, 6);
+    expect(preview.singleTriggerDamage).toBe(668);
+    expect(preview.mainCastTotalDamage).toBe(668);
+    expect(preview.totalBurstDamage).toBe(668);
+
+    // Formation Master detonation echo still uses un-scaled baseDamage * detMult (matching CombatSim.ts:4013, 4092)
+    const fmPreview = computeSandboxCombatPreview(syntheticRes, {
+      walkerId: 'formation_master',
+      nightNumber: 5,
+      activeFormationNodes: 3,
+      enemiesInsideFormation: 4,
+    });
+    expect(fmPreview.singleTriggerDamage).toBe(668);
+    expect(fmPreview.formation?.echoDamage).toBe(Math.round(1000 * 0.55 * 1.35 * 0.72));
+  });
+
+  it('[RT4-P2-6]: thunderChains input syncs with autoThunderChains (17 on Preset 3, 19 on thunder_disciple) and starts from 17 rather than 5 when toggling manual override', () => {
+    const doc = new MockSbDoc();
+    const root = new MockSbEl(doc, 'div');
+    const sandbox = new ScoringSandbox();
+    sandbox.mount(root as unknown as HTMLElement);
+
+    try {
+      // Load Preset #4 「雷链顺子」(index 3)
+      root.collectAll((el) => el.dataset.presetIndex === '3')[0]!.click();
+      const autoSpan = root.collectAll((el) => el.dataset.ctxAuto === 'thunderChains')[0]!;
+      const overrideBox = root.collectAll(
+        (el) => el.dataset.ctxField === 'overrideThunderChains',
+      )[0]!;
+      const chainsInput = root.collectAll((el) => el.dataset.ctxField === 'thunderChains')[0]!;
+
+      const autoScore = sandbox.getLastResult()!.finalScore;
+      expect(autoSpan.textContent).toBe('自动 17 跳');
+      expect(overrideBox.checked).toBe(false);
+      expect(chainsInput.value).toBe('17');
+
+      // Toggling manual override on MUST start from current auto 17 chains (NO drop to stale 5!)
+      overrideBox.checked = true;
+      overrideBox.dispatch('change');
+      expect(chainsInput.value).toBe('17');
+      expect(sandbox.getLastResult()!.finalScore).toBe(autoScore);
+
+      // Uncheck back to auto -> switching walker to thunder_disciple updates input value to '19'
+      overrideBox.checked = false;
+      overrideBox.dispatch('change');
+      const walkerSel = root.collectAll((el) => el.dataset.ctxField === 'walkerId')[0]!;
+      walkerSel.value = 'thunder_disciple';
+      walkerSel.dispatch('change');
+      expect(autoSpan.textContent).toBe('自动 19 跳');
+      expect(chainsInput.value).toBe('19');
+
+      // When input currently has focus (doc.activeElement === chainsInput), auto sync must NOT clobber typed text
+      doc.activeElement = chainsInput;
+      chainsInput.value = '12';
+      walkerSel.value = 'lantern_bearer';
+      walkerSel.dispatch('change');
+      expect(chainsInput.value).toBe('12');
+      doc.activeElement = null;
     } finally {
       sandbox.destroy();
     }

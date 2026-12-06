@@ -3265,6 +3265,7 @@ function estimateRuleMultParams(
   wick: WickState,
   distinctSectCount: number,
   emptySlots: number,
+  minNonScoringFloor = 0,
 ): { readonly addMult: number; readonly mulMult: number } {
   let addMult = rule.addMult !== undefined && Number.isFinite(rule.addMult) && rule.addMult > 0 ? rule.addMult : 0;
   let mulMult = rule.mulMult !== undefined && Number.isFinite(rule.mulMult) && rule.mulMult > 0 ? rule.mulMult : 1;
@@ -3286,7 +3287,7 @@ function estimateRuleMultParams(
         units = 4;
         break;
       case 'per_non_scoring_card':
-        units = 2;
+        units = Math.max(2, minNonScoringFloor);
         break;
       case 'per_ink_drops':
         units = 5;
@@ -3309,6 +3310,186 @@ function estimateRuleMultParams(
   return { addMult, mulMult };
 }
 
+/**
+ * 静态蕴含判定：当同枚灯芯、同结算阶段的 `triggerRule` 触发时，`companionRule` 是否必然伴随同发。
+ * - `per_non_scoring_card` 仅在 `triggerRule.condition?.minNonScoringCards >= 1` 时保证非零同发；
+ * - 无条件 `companionRule` 必然同发；有条件 `companionRule` 的全部约束均须被 `triggerRule.condition` 逻辑蕴含。
+ */
+function doesRuleImplyCompanionRule(
+  triggerRule: WickScoringRule,
+  companionRule: WickScoringRule,
+): boolean {
+  if (triggerRule === companionRule) {
+    return true;
+  }
+  const cT = triggerRule.condition;
+  const cC = companionRule.condition;
+
+  if (
+    companionRule.dynamic?.kind === 'per_non_scoring_card' &&
+    (cT?.minNonScoringCards ?? 0) < 1
+  ) {
+    return false;
+  }
+
+  if (!cC) {
+    return true;
+  }
+  if (!cT) {
+    return false;
+  }
+
+  const isSubset = <T>(sub: readonly T[] | undefined, sup: readonly T[] | undefined): boolean => {
+    if (!sup || sup.length === 0) return true;
+    if (!sub || sub.length === 0) return false;
+    const supSet = new Set<T>(sup);
+    return sub.every((item) => supSet.has(item));
+  };
+
+  if (cC.cardElements && !isSubset(cT.cardElements, cC.cardElements)) return false;
+  if (cC.cardParity !== undefined && cT.cardParity !== cC.cardParity) return false;
+  if (cC.cardRanks && !isSubset(cT.cardRanks, cC.cardRanks)) return false;
+  if (cC.cardHasSeal !== undefined) {
+    const tImpliesHasSeal =
+      cT.cardHasSeal === true || (cT.cardSeals !== undefined && cT.cardSeals.length > 0);
+    if (cC.cardHasSeal ? !tImpliesHasSeal : cT.cardHasSeal !== false) return false;
+  }
+  if (cC.cardSeals && !isSubset(cT.cardSeals, cC.cardSeals)) return false;
+
+  if (cC.handTypes || cC.excludeHandTypes) {
+    const setT = cT.handTypes
+      ? new Set<HandType>(cT.handTypes)
+      : new Set<HandType>(HAND_TYPES_ASCENDING);
+    if (cT.excludeHandTypes) {
+      for (const ex of cT.excludeHandTypes) setT.delete(ex);
+    }
+    const setC = cC.handTypes
+      ? new Set<HandType>(cC.handTypes)
+      : new Set<HandType>(HAND_TYPES_ASCENDING);
+    if (cC.excludeHandTypes) {
+      for (const ex of cC.excludeHandTypes) setC.delete(ex);
+    }
+    for (const h of setT) {
+      if (!setC.has(h)) return false;
+    }
+  }
+
+  if (cC.spellElements && !isSubset(cT.spellElements, cC.spellElements)) return false;
+  if (cC.requiresFusion !== undefined) {
+    const tRequiresFusion =
+      cT.requiresFusion === true || (cT.fusionTypes !== undefined && cT.fusionTypes.length > 0);
+    if (cC.requiresFusion ? !tRequiresFusion : cT.requiresFusion !== false) return false;
+  }
+  if (cC.fusionTypes && !isSubset(cT.fusionTypes, cC.fusionTypes)) return false;
+  if (
+    cC.playedContainsElement !== undefined &&
+    cT.playedContainsElement !== cC.playedContainsElement &&
+    cT.scoringContainsElement !== cC.playedContainsElement
+  ) {
+    return false;
+  }
+  if (
+    cC.scoringContainsElement !== undefined &&
+    cT.scoringContainsElement !== cC.scoringContainsElement
+  ) {
+    return false;
+  }
+  if (cC.minScoringCards !== undefined && (cT.minScoringCards ?? 0) < cC.minScoringCards) return false;
+  if (
+    cC.maxScoringCards !== undefined &&
+    (cT.maxScoringCards === undefined || cT.maxScoringCards > cC.maxScoringCards)
+  ) {
+    return false;
+  }
+  if (
+    cC.minNonScoringCards !== undefined &&
+    (cT.minNonScoringCards ?? 0) < cC.minNonScoringCards
+  ) {
+    return false;
+  }
+  if (
+    cC.maxHandSizeBeforeCast !== undefined &&
+    (cT.maxHandSizeBeforeCast === undefined || cT.maxHandSizeBeforeCast > cC.maxHandSizeBeforeCast)
+  ) {
+    return false;
+  }
+  if (
+    cC.minHandSizeAfterCast !== undefined &&
+    (cT.minHandSizeAfterCast ?? 0) < cC.minHandSizeAfterCast
+  ) {
+    return false;
+  }
+  if (
+    cC.maxHandSizeAfterCast !== undefined &&
+    (cT.maxHandSizeAfterCast === undefined || cT.maxHandSizeAfterCast > cC.maxHandSizeAfterCast)
+  ) {
+    return false;
+  }
+  if (
+    cC.minBurnedThisNight !== undefined &&
+    (cT.minBurnedThisNight ?? 0) < cC.minBurnedThisNight
+  ) {
+    return false;
+  }
+  if (
+    cC.minDashesRecently !== undefined &&
+    (cT.minDashesRecently ?? 0) < cC.minDashesRecently
+  ) {
+    return false;
+  }
+  if (cC.minInkDrops !== undefined && (cT.minInkDrops ?? 0) < cC.minInkDrops) return false;
+  if (
+    cC.minUniqueElementsInHand !== undefined &&
+    (cT.minUniqueElementsInHand ?? 0) < cC.minUniqueElementsInHand
+  ) {
+    return false;
+  }
+  if (
+    cC.exactUniqueElementsScored !== undefined &&
+    cT.exactUniqueElementsScored !== cC.exactUniqueElementsScored
+  ) {
+    return false;
+  }
+  if (cC.nightParity !== undefined && cT.nightParity !== cC.nightParity) return false;
+  if (cC.isBossNight !== undefined && cT.isBossNight !== cC.isBossNight) return false;
+  if (
+    cC.minFormationNodes !== undefined &&
+    (cT.minFormationNodes ?? 0) < cC.minFormationNodes
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * 构造同枚灯芯在 `triggerRule` 触发时的槽内真实复合仿射 `M -> mul * M + offset`：
+ * 按灯芯内部 `scoringRules` 声明顺序依次复合所有必然伴随同发规则 `M -> (M + a_i) * m_i`。
+ */
+function estimateComposedWickAffineForTriggerRule(
+  triggerRule: WickScoringRule,
+  phaseRules: readonly WickScoringRule[],
+  wick: WickState,
+  distinctSectCount: number,
+  emptySlots: number,
+): { readonly mul: number; readonly offset: number } {
+  let mul = 1;
+  let offset = 0;
+  const minNonScoring = triggerRule.condition?.minNonScoringCards ?? 0;
+
+  for (let i = 0; i < phaseRules.length; i++) {
+    const rule = phaseRules[i]!;
+    if (!doesRuleImplyCompanionRule(triggerRule, rule)) {
+      continue;
+    }
+    const p = estimateRuleMultParams(rule, wick, distinctSectCount, emptySlots, minNonScoring);
+    offset = (offset + p.addMult) * p.mulMult;
+    mul *= p.mulMult;
+  }
+
+  return { mul, offset };
+}
+
 function isWickPairInvertedInPhase(
   leftWick: WickState,
   leftDef: WickDefinition | undefined,
@@ -3327,7 +3508,7 @@ function isWickPairInvertedInPhase(
   if (leftTier > rightTier) {
     return hasCompatibleMulBeforeAddPair(leftDef, rightDef, phase, evalOptions, emptySlots);
   }
-  // 同为纯 +倍(0) 或纯 ×倍(2) 满足交换律；仅同为 +/×倍(1) 混合型需按精确仿射净增伤 delta = aR*mR*(mL-1) - aL*mL*(mR-1) 判序
+  // 同为纯 +倍(0) 或纯 ×倍(2) 满足交换律；仅同为 +/×倍(1) 混合型需按槽内复合仿射 delta = cR*(mL-1) - cL*(mR-1) 判序
   if (leftTier !== 1 || !leftDef?.scoringRules || !rightDef?.scoringRules) {
     return false;
   }
@@ -3350,14 +3531,26 @@ function isWickPairInvertedInPhase(
   let negLoss = 0;
   for (let i = 0; i < leftRules.length; i++) {
     const rL = leftRules[i]!;
-    const pL = estimateRuleMultParams(rL, leftWick, distinctSectCount, emptySlots);
+    const affL = estimateComposedWickAffineForTriggerRule(
+      rL,
+      leftRules,
+      leftWick,
+      distinctSectCount,
+      emptySlots,
+    );
     for (let j = 0; j < rightRules.length; j++) {
       const rR = rightRules[j]!;
       if (!canTwoRulesCoTrigger(rL, rR, phase, evalOptions)) {
         continue;
       }
-      const pR = estimateRuleMultParams(rR, rightWick, distinctSectCount, emptySlots);
-      const delta = pR.addMult * pR.mulMult * (pL.mulMult - 1) - pL.addMult * pL.mulMult * (pR.mulMult - 1);
+      const affR = estimateComposedWickAffineForTriggerRule(
+        rR,
+        rightRules,
+        rightWick,
+        distinctSectCount,
+        emptySlots,
+      );
+      const delta = affR.offset * (affL.mul - 1) - affL.offset * (affR.mul - 1);
       if (delta > 1e-6) {
         posGain += delta;
       } else if (delta < -1e-6) {
@@ -3428,14 +3621,19 @@ function countSamePhaseOrderInversions(
 export function analyzeWickOrderOptimization(
   wicks: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
+  maxWickSlots: number = MAX_WICK_SLOTS,
 ): WickOrderOptimization | null {
-  const clamped = wicks.slice(0, MAX_WICK_SLOTS);
+  const safeMaxSlots = Math.max(
+    1,
+    Math.floor(Number.isFinite(maxWickSlots) ? maxWickSlots : MAX_WICK_SLOTS),
+  );
+  const clamped = wicks.slice(0, safeMaxSlots);
   if (clamped.length < 2) {
     return null;
   }
 
   const evalOptions = collectHandEvalOptions(clamped, wickCatalog);
-  const emptySlots = Math.max(0, MAX_WICK_SLOTS - clamped.length);
+  const emptySlots = Math.max(0, safeMaxSlots - clamped.length);
   const distinctSectCount = new Set(clamped.map((w) => w.sect)).size;
   const initialInversions = countSamePhaseOrderInversions(
     clamped,
@@ -6060,9 +6258,31 @@ function drawDeterministicSampleHand(
   return hand;
 }
 
+function collectPreferredWickElements(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): readonly ElementType[] {
+  const counts = new Map<ElementType, number>();
+  const addSect = (sect: SectType | undefined): void => {
+    if (sect && isElementSect(sect)) {
+      counts.set(sect, (counts.get(sect) ?? 0) + 1);
+    }
+  };
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    addSect(w.sect);
+    addSect(w.secondarySect ?? def?.secondarySect);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || ELEMENTS.indexOf(a[0]) - ELEMENTS.indexOf(b[0]))
+    .map(([el]) => el);
+}
+
 function collectCandidateIndexSets(
   hand: readonly Card[],
   evalOptions: HandEvalOptions,
+  preferredElements: readonly ElementType[] = [],
 ): readonly (readonly number[])[] {
   const len = hand.length;
   if (len === 0) return [];
@@ -6135,6 +6355,7 @@ function collectCandidateIndexSets(
     if (list) list.push(entry);
     else byRank.set(entry.c.rank, [entry]);
   }
+  const activePreferredEls = preferredElements.filter((el) => byElement.has(el));
   const rankGroups = [...byRank.values()].sort(
     (a, b) => b.length - a.length || b[0]!.c.rank - a[0]!.c.rank,
   );
@@ -6148,9 +6369,45 @@ function collectCandidateIndexSets(
       const take1 = Math.min(5 - take0, g1.length);
       push([...g0.slice(0, take0).map((x) => x.idx), ...g1.slice(0, take1).map((x) => x.idx)]);
     }
+    // 兼顾已装灯芯优先元素：防止门派/元素绑定被同点数异色牌截断或被非优先高点对子遮蔽
+    if (activePreferredEls.length > 0) {
+      const prefSet = new Set<ElementType>(activePreferredEls);
+      const sortForPref = (group: readonly { c: Card; idx: number }[]) =>
+        group
+          .slice()
+          .sort(
+            (a, b) =>
+              Number(prefSet.has(b.c.element)) - Number(prefSet.has(a.c.element)) ||
+              Number(b.c.seal !== 'none') - Number(a.c.seal !== 'none') ||
+              a.idx - b.idx,
+          );
+      const g0Pref = sortForPref(g0);
+      push(g0Pref.slice(0, Math.min(5, g0Pref.length)).map((x) => x.idx));
+      if (rankGroups.length >= 2 && rankGroups[1]!.length >= 2) {
+        const g1Pref = sortForPref(rankGroups[1]!);
+        const take0 = Math.min(3, g0Pref.length);
+        const take1 = Math.min(5 - take0, g1Pref.length);
+        push([
+          ...g0Pref.slice(0, take0).map((x) => x.idx),
+          ...g1Pref.slice(0, take1).map((x) => x.idx),
+        ]);
+      }
+      if (!g0.some((x) => prefSet.has(x.c.element))) {
+        const prefGroup = rankGroups.find(
+          (g) => g.length >= 2 && g.some((x) => prefSet.has(x.c.element)),
+        );
+        if (prefGroup) {
+          const gp = sortForPref(prefGroup);
+          push(gp.slice(0, Math.min(5, gp.length)).map((x) => x.idx));
+          const take0 = Math.min(3, g0.length);
+          const take1 = Math.min(5 - take0, gp.length);
+          push([...g0.slice(0, take0).map((x) => x.idx), ...gp.slice(0, take1).map((x) => x.idx)]);
+        }
+      }
+    }
   }
 
-  // 5. 顺子与同元素顺子候选（按不重复点数连续窗口扫描，兼容 4 张顺子、缺 1 顺与同色同点优选）
+  // 5. 顺子与同元素顺子候选（按不重复点数连续窗口扫描，兼容 4 张顺子、缺 1 顺与构筑优先元素同点优选）
   const straightMin = Math.max(3, Math.min(5, evalOptions.straightMinCards ?? 5));
   const maxGapSpan = Math.max(0, Math.floor(evalOptions.straightMaxGap ?? 0));
   const scanStraightFromEntries = (entries: readonly { rank: number; idx: number }[]): void => {
@@ -6172,14 +6429,76 @@ function collectCandidateIndexSets(
     }
   };
 
+  const sortedRanksDesc = [...byRank.keys()].sort((a, b) => b - a);
   const uniqueRankEntries: { rank: number; idx: number }[] = [];
-  for (const [rank, list] of byRank.entries()) {
+  for (let i = 0; i < sortedRanksDesc.length; i++) {
+    const rank = sortedRanksDesc[i]!;
+    const list = byRank.get(rank)!;
     // 同点数存在多张时优先带蜡封牌，提升顺子候选得分上限
     const bestEntry = list.find((item) => item.c.seal !== 'none') ?? list[0]!;
     uniqueRankEntries.push({ rank, idx: bestEntry.idx });
   }
-  uniqueRankEntries.sort((a, b) => b.rank - a.rank);
   scanStraightFromEntries(uniqueRankEntries);
+
+  // 单优先元素顺子扫描：同点数优先保留构筑优先元素（次优先带蜡封），防异色牌遮蔽门派共鸣/元素灯芯
+  for (let p = 0; p < activePreferredEls.length; p++) {
+    const prefEl = activePreferredEls[p]!;
+    const prefEntries: { rank: number; idx: number }[] = [];
+    for (let i = 0; i < sortedRanksDesc.length; i++) {
+      const rank = sortedRanksDesc[i]!;
+      const list = byRank.get(rank)!;
+      const bestEntry =
+        list.find((item) => item.c.element === prefEl && item.c.seal !== 'none') ??
+        list.find((item) => item.c.element === prefEl) ??
+        list.find((item) => item.c.seal !== 'none') ??
+        list[0]!;
+      prefEntries.push({ rank, idx: bestEntry.idx });
+    }
+    scanStraightFromEntries(prefEntries);
+  }
+
+  // 双优先元素组合顺子扫描：兼顾并蒂/双元素融合顺子（正反双序平局破拆，覆盖 2+2 双色融合顺子）
+  for (let a = 0; a < activePreferredEls.length; a++) {
+    for (let b = a + 1; b < activePreferredEls.length; b++) {
+      const pairs: readonly [ElementType, ElementType][] = [
+        [activePreferredEls[a]!, activePreferredEls[b]!],
+        [activePreferredEls[b]!, activePreferredEls[a]!],
+      ];
+      for (let dir = 0; dir < pairs.length; dir++) {
+        const [elA, elB] = pairs[dir]!;
+        let countA = 0;
+        let countB = 0;
+        const dualEntries: { rank: number; idx: number }[] = [];
+        for (let i = 0; i < sortedRanksDesc.length; i++) {
+          const rank = sortedRanksDesc[i]!;
+          const list = byRank.get(rank)!;
+          const pickEl = (el: ElementType) =>
+            list.find((item) => item.c.element === el && item.c.seal !== 'none') ??
+            list.find((item) => item.c.element === el);
+          const candA = pickEl(elA);
+          const candB = pickEl(elB);
+          let chosen: { c: Card; idx: number };
+          if (candA && candB) {
+            if (countA < countB) {
+              chosen = candA;
+            } else if (countB < countA) {
+              chosen = candB;
+            } else if (candB.c.seal !== 'none' && candA.c.seal === 'none') {
+              chosen = candB;
+            } else {
+              chosen = candA;
+            }
+          } else {
+            chosen = candA ?? candB ?? list.find((item) => item.c.seal !== 'none') ?? list[0]!;
+          }
+          if (chosen.c.element === elA) countA += 1;
+          else if (chosen.c.element === elB) countB += 1;
+          dualEntries.push({ rank, idx: chosen.idx });
+        }
+        scanStraightFromEntries(dualEntries);
+      }
+    }
+  }
 
   // 同元素顺子专用扫描：防止同点数异色牌遮蔽同素顺子
   for (const list of byElement.values()) {
@@ -6334,6 +6653,7 @@ function evaluateDeterministicSampledSpellMetrics(
   let madeCount = 0;
   const handTypeCounts = new Map<HandType, number>();
   const safeInkDrops = Math.max(0, Math.floor(clampFinite(player.inkDrops, 0, 0, 99999)));
+  const preferredElements = collectPreferredWickElements(wicks, wickCatalog);
 
   for (let s = 0; s < BOSS_ESTIMATE_SAMPLE_COUNT; s++) {
     const drawnHand = drawDeterministicSampleHand(
@@ -6342,7 +6662,7 @@ function evaluateDeterministicSampledSpellMetrics(
       s,
       options.nightNumber,
     );
-    const candidates = collectCandidateIndexSets(drawnHand, evalOptions);
+    const candidates = collectCandidateIndexSets(drawnHand, evalOptions, preferredElements);
     let bestDamage = 0;
     let bestCardsLen = 1;
     let bestHandType: HandType = 'high_card';
@@ -6680,7 +7000,7 @@ export function estimateBossEveReadiness(
 
   // 5. 生成 1 句面向当前夜市的精准补强建议
   const hasMulMult = hasMultiplicativeWick(player.wicks, wickCatalog);
-  const wickOrderOpt = analyzeWickOrderOptimization(player.wicks, wickCatalog);
+  const wickOrderOpt = analyzeWickOrderOptimization(player.wicks, wickCatalog, player.maxWickSlots);
   let adviceText: string;
   if (wickOrderOpt !== null && damageRatio < 1.3) {
     adviceText = '灯芯顺位未优，先在右栏点「一键优化」（+倍放左、×倍放右）免费提伤';
@@ -7002,7 +7322,9 @@ export function previewBossEveReadinessAction(
     };
     actionLabel = `预览出售 T${target.tier}「${spec?.name ?? target.id}」`;
   } else if (action.kind === 'optimize_wick_order') {
-    const opt = action.optimization ?? analyzeWickOrderOptimization(player.wicks, wickCatalog);
+    const opt =
+      action.optimization ??
+      analyzeWickOrderOptimization(player.wicks, wickCatalog, player.maxWickSlots);
     if (!opt || opt.moves.length === 0) {
       return null;
     }

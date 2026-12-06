@@ -24,6 +24,7 @@ import {
 } from '../sim/combat/formation';
 import {
   SECT_IDS,
+  type HandEvalOptions,
   type HandEvaluation,
   type ScoringResult,
   type SectTierBonus,
@@ -1680,6 +1681,7 @@ function selectSafeNearReadyCycleCardIds(
   hand: readonly Card[],
   holdCardIds: readonly string[],
   buildBoundElements: ReadonlySet<ElementType>,
+  evalOptions?: HandEvalOptions,
 ): readonly string[] {
   const holdSet = new Set(holdCardIds);
   const nonHold: { readonly card: Card; readonly index: number }[] = [];
@@ -1705,54 +1707,90 @@ function selectSafeNearReadyCycleCardIds(
   });
 
   const maxCount = Math.min(3, pool.length);
+  const hasInkSealInPool = pool.some((entry) => entry.card.seal === 'ink_seal');
+
+  // [RT4-P1-4] 池内含墨封且非「全牌计分」时，用真实 evaluateHand 在前 min(pool.length, 8) 张中搜索 2..maxCount 子集，
+  // 严格最大化真实 nonScoringCards 中的墨封引爆张数，次优先零吞墨封（scoringInkCount 最小）、再优先满过牌与既定池序，
+  // 根治全墨封顶 3 / 双同点墨封成对 / 墨封撞多张同点普通牌导致的吞墨爆。
+  if (hasInkSealInPool && evalOptions?.allCardsScore !== true) {
+    const searchLimit = Math.min(pool.length, 8);
+    let bestCards: Card[] | null = null;
+    let bestNonScoringInk = 0;
+    let bestScoringInk = Number.POSITIVE_INFINITY;
+    let bestLen = 0;
+    let bestIndices: number[] | null = null;
+
+    const pickedCards: Card[] = [];
+    const pickedIndices: number[] = [];
+
+    const isLexSmaller = (a: readonly number[], b: readonly number[]): boolean => {
+      const len = Math.min(a.length, b.length);
+      for (let i = 0; i < len; i++) {
+        if (a[i]! !== b[i]!) return a[i]! < b[i]!;
+      }
+      return a.length < b.length;
+    };
+
+    const considerSubset = (): void => {
+      const ev = evaluateHand(pickedCards, evalOptions);
+      let nonScoringInk = 0;
+      for (let i = 0; i < ev.nonScoringCards.length; i++) {
+        if (ev.nonScoringCards[i]!.seal === 'ink_seal') nonScoringInk += 1;
+      }
+      if (nonScoringInk === 0) return;
+
+      let scoringInk = 0;
+      for (let i = 0; i < ev.scoringCards.length; i++) {
+        if (ev.scoringCards[i]!.seal === 'ink_seal') scoringInk += 1;
+      }
+      const len = pickedCards.length;
+      const better =
+        bestCards === null ||
+        nonScoringInk > bestNonScoringInk ||
+        (nonScoringInk === bestNonScoringInk &&
+          (scoringInk < bestScoringInk ||
+            (scoringInk === bestScoringInk &&
+              (len > bestLen ||
+                (len === bestLen &&
+                  bestIndices !== null &&
+                  isLexSmaller(pickedIndices, bestIndices))))));
+      if (better) {
+        bestCards = pickedCards.slice();
+        bestNonScoringInk = nonScoringInk;
+        bestScoringInk = scoringInk;
+        bestLen = len;
+        bestIndices = pickedIndices.slice();
+      }
+    };
+
+    const dfs = (start: number, targetLen: number): void => {
+      if (pickedCards.length === targetLen) {
+        considerSubset();
+        return;
+      }
+      const need = targetLen - pickedCards.length;
+      for (let i = start; i <= searchLimit - need; i++) {
+        pickedCards.push(pool[i]!.card);
+        pickedIndices.push(i);
+        dfs(i + 1, targetLen);
+        pickedCards.pop();
+        pickedIndices.pop();
+      }
+    };
+
+    for (let k = maxCount; k >= 2; k--) {
+      dfs(0, k);
+    }
+
+    if (bestCards !== null) {
+      return (bestCards as Card[]).map((c) => c.id);
+    }
+  }
+
   const chosen: Card[] = [];
   for (let i = 0; i < maxCount; i++) {
     chosen.push(pool[i]!.card);
   }
-
-  // [R26-P2-2] 若过牌推荐含「墨封」且其点数已是所选最高点（或与普通牌同点成对），会导致墨封落入计分牌无法引爆；
-  // 若非核杂牌池中还有更高点普通杂牌且不与其他选牌撞点成对，顺带 1 张领衔计分，让墨封真正落入伴随弃置引爆。
-  let maxInkRank = 0;
-  const inkRanks = new Set<number>();
-  let maxNonInkRank = 0;
-  let replaceIdx = -1;
-  for (let i = 0; i < chosen.length; i++) {
-    const c = chosen[i]!;
-    if (c.seal === 'ink_seal') {
-      inkRanks.add(c.rank);
-      if (c.rank > maxInkRank) maxInkRank = c.rank;
-    } else {
-      if (c.rank > maxNonInkRank) maxNonInkRank = c.rank;
-      replaceIdx = i;
-    }
-  }
-  if (maxInkRank > 0 && replaceIdx >= 0) {
-    // 若普通牌里恰有与墨封同点撞成对子的牌，优先替换它
-    for (let i = 0; i < chosen.length; i++) {
-      const c = chosen[i]!;
-      if (c.seal !== 'ink_seal' && inkRanks.has(c.rank)) {
-        replaceIdx = i;
-        break;
-      }
-    }
-    const inkWouldScore =
-      maxNonInkRank <= maxInkRank ||
-      chosen.some((c) => c.seal !== 'ink_seal' && inkRanks.has(c.rank));
-    if (inkWouldScore && pool.length > maxCount) {
-      const keptRanks = new Set<number>();
-      for (let i = 0; i < chosen.length; i++) {
-        if (i !== replaceIdx) keptRanks.add(chosen[i]!.rank);
-      }
-      for (let i = maxCount; i < pool.length; i++) {
-        const cand = pool[i]!.card;
-        if (cand.seal !== 'ink_seal' && cand.rank > maxInkRank && !keptRanks.has(cand.rank)) {
-          chosen[replaceIdx] = cand;
-          break;
-        }
-      }
-    }
-  }
-
   return chosen.map((c) => c.id);
 }
 
@@ -1898,7 +1936,7 @@ export function computeBuildNearReadyCue(
           holdCardIds,
           cycleHint: '留「留」标牌，甩杂牌过牌',
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, cycleBoundEls),
+          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, cycleBoundEls, evalOptions),
         };
       }
     }
@@ -1989,7 +2027,7 @@ export function computeBuildNearReadyCue(
           holdCardIds: holdIds,
           cycleHint: '留「留」标牌，甩杂牌过牌',
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdIds, straightBoundEls),
+          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdIds, straightBoundEls, evalOptions),
         };
       }
     }
@@ -2071,7 +2109,7 @@ export function computeBuildNearReadyCue(
             holdCardIds,
             cycleHint: '留「留」标牌，甩杂牌过牌',
             ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls),
+            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls, evalOptions),
           };
         }
       }
@@ -2131,7 +2169,7 @@ export function computeBuildNearReadyCue(
           holdCardIds,
           cycleHint: '留「留」标牌，甩杂牌过牌',
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, tripleBoundEls),
+          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, tripleBoundEls, evalOptions),
         };
       }
     }
@@ -2201,7 +2239,7 @@ export function computeBuildNearReadyCue(
             holdCardIds,
             cycleHint: '留「留」标牌，甩杂牌过牌',
             ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls),
+            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls, evalOptions),
           };
         }
       }
@@ -2315,7 +2353,7 @@ export function computeBuildNearReadyCue(
         holdCardIds: bestHoldIds,
         cycleHint: '留「留」标牌，甩杂牌过牌',
         ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
-        cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestHoldIds, fusionBoundEls),
+        cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestHoldIds, fusionBoundEls, evalOptions),
       };
     }
 
@@ -2381,7 +2419,7 @@ export function computeBuildNearReadyCue(
           holdCardIds: bestAllHold,
           cycleHint: '留「留」标牌，甩杂牌过牌',
           ...(bestAllOutCount !== undefined ? { deckOutCount: bestAllOutCount } : {}),
-          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAllHold, fusionBoundEls),
+          cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAllHold, fusionBoundEls, evalOptions),
         };
       }
     }
@@ -2424,7 +2462,7 @@ export function computeBuildNearReadyCue(
             holdCardIds: bestAnyPairHold,
             cycleHint: '留「留」标牌，甩杂牌过牌',
             ...(bestAnyPairOutCount !== undefined ? { deckOutCount: bestAnyPairOutCount } : {}),
-            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAnyPairHold, fusionBoundEls),
+            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAnyPairHold, fusionBoundEls, evalOptions),
           };
         }
       } else {
@@ -2473,7 +2511,7 @@ export function computeBuildNearReadyCue(
             holdCardIds: bestPairHold,
             cycleHint: '留「留」标牌，甩杂牌过牌',
             ...(bestPairOutCount !== undefined ? { deckOutCount: bestPairOutCount } : {}),
-            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestPairHold, fusionBoundEls),
+            cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestPairHold, fusionBoundEls, evalOptions),
           };
         }
       }

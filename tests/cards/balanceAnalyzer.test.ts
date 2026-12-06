@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILD_ARCHETYPE_BLUEPRINTS,
   collectHandEvalOptions,
+  estimateEffectiveCombatDamage,
   evaluateHand,
   formatBalanceReportMarkdown,
   formatBuildDifferentiationMarkdown,
@@ -18,6 +19,11 @@ import {
 } from '../../src/sim/cards';
 import type { Card, ManualLevelMap, WalkerId, WickState } from '../../src/sim/contracts';
 import { SeededRng } from '../../src/sim/core';
+import {
+  INK_SEA_LORD_MAX_HP,
+  PAPER_JUDGE_MAX_HP,
+  THOUSAND_LANTERNS_MAX_HP,
+} from '../../src/sim/combat';
 import { HAND_BASE_STATS } from '../../src/data/hands';
 import { SECTS } from '../../src/data/sects';
 import { WICKS, WICKS_BY_ID } from '../../src/data/wicks';
@@ -1975,5 +1981,73 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     const floorScan = runWickPowerScan('audit-p1-5-floor-coverage', floorOpCatalog);
     expect(floorScan.overpoweredWickIds).toContain('w_test_op_nonfusion_floor');
     expect(floorScan.overpoweredWickIds).toContain('w_test_op_nonstraight_floor');
+  });
+
+  it('[RT4-P1-5] Boss 血量锚点/35%单发硬上限/0.55法术折算与 1.75x 暴击倍率单源对齐 CombatSim', () => {
+    // 1. N7 / N14 / N20 bossHpAnchor 单源对齐 CombatSim 真实 Boss 血量，且 N7 castsToKillBoss 严守 35% 单发上限（>= 2.8）
+    const scan = runWickPowerScan('rt4-p1-5-boss-anchor');
+    const n7 = scan.nightCheckpoints.find((cp) => cp.night === 7)!;
+    const n14List = scan.nightCheckpoints.filter((cp) => cp.night === 14);
+    const n20 = scan.nightCheckpoints.find((cp) => cp.night === 20)!;
+    expect(n7.bossHpAnchor).toBe(PAPER_JUDGE_MAX_HP);
+    expect(n7.bossHpAnchor).toBe(13_500);
+    for (const n14 of n14List) {
+      expect(n14.bossHpAnchor).toBe(THOUSAND_LANTERNS_MAX_HP);
+    }
+    expect(n20.bossHpAnchor).toBe(INK_SEA_LORD_MAX_HP);
+    expect(n20.bossHpAnchor).toBe(900_000);
+    expect(n7.castsToKillBoss).not.toBeNull();
+    expect(n7.castsToKillBoss!).toBeGreaterThanOrEqual(2.8);
+    expect(n20.castsToKillBoss).not.toBeNull();
+    expect(n20.castsToKillBoss!).toBeGreaterThanOrEqual(2.8);
+
+    // 2. 单枚仅提供 critChanceBonus: 0.4 的测试灯芯经 estimateEffectiveCombatDamage 放大倍率须为 1.30（1 + 0.4 * 0.75）而非 1.40
+    const critOnlyWick = {
+      id: 'w_test_rt4_crit_only',
+      name: '测试纯暴击灯芯',
+      sect: 'shadow' as const,
+      rarity: 'rare' as const,
+      category: 'conditional' as const,
+      price: 20,
+      shortEffect: '测试暴击 +40%',
+      description: '单测：仅提供 0.4 暴击率提升，无任何筹码/倍率加成',
+      flavor: '',
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          spellModifier: { critChanceBonus: 0.4 },
+        },
+      ],
+    };
+    const critScan = runWickPowerScan('rt4-p1-5-crit-mult', [critOnlyWick]);
+    const critEntry = critScan.allWickEntries.find((e) => e.id === 'w_test_rt4_crit_only')!;
+    expect(critEntry).toBeDefined();
+    expect(critEntry.liftRatio).toBeCloseTo(1.3, 2);
+
+    const samplePair = evaluateHand([
+      { id: 'cr_1', element: 'shadow', rank: 6, seal: 'none' },
+      { id: 'cr_2', element: 'ember', rank: 6, seal: 'none' },
+    ]);
+    const baseScore = scoreHand(samplePair, {
+      handLevels: { pair: 1 },
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [],
+      wickCatalog: { ...WICKS_BY_ID, [critOnlyWick.id]: critOnlyWick },
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt4-direct-crit-base'),
+    });
+    const critScore = scoreHand(samplePair, {
+      handLevels: { pair: 1 },
+      handStatsTable: HAND_BASE_STATS,
+      wicks: [{ id: critOnlyWick.id, sect: 'shadow', stacks: 0 }],
+      wickCatalog: { ...WICKS_BY_ID, [critOnlyWick.id]: critOnlyWick },
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng('rt4-direct-crit-with'),
+    });
+    const directRatio =
+      estimateEffectiveCombatDamage(critScore) / estimateEffectiveCombatDamage(baseScore);
+    expect(directRatio).toBeCloseTo(1.3, 5);
   });
 });

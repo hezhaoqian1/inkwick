@@ -61,6 +61,9 @@ type SectFilter = 'all' | SectType;
 /** 对齐 CombatSim.ts (`SPELL_SCORE_DAMAGE_SCALE = 0.55`) 的实战法术伤害折算系数 */
 export const SANDBOX_SPELL_SCORE_DAMAGE_SCALE = 0.55;
 
+/** 对齐 CombatSim.ts (`baseDamage * 0.9`) 与 shopViewModel.ts 的雷火劫单体主链系数 */
+export const SANDBOX_EMBER_THUNDER_SOLO_SCALE = 0.9;
+
 export interface SandboxBossCapInfo {
   readonly night: number;
   readonly bossName: string;
@@ -131,8 +134,9 @@ const SANDBOX_BOSS_SPECS: Readonly<Record<number, SandboxBossSpec>> = {
 
 /**
  * 纯函数实战伤害与首领单发上限预估（100% 单源对齐 `CombatSim.ts` 与 `formation.ts`）：
- * - 单次触发实战法术伤害 = `finalScore * 0.55 * spellCoefficient * walkerDamageMult`（含行者全局伤害倍率，如焚书生 1.08）；
- * - 阵图师引阵回响每手施法仅触发一次（不随连放 `extraCasts` 复乘），散牌不引阵以保桩；
+ * - 单次触发实战法术伤害 = `finalScore * 0.55 * spellCoefficient * walkerDamageMult * singleTargetSpellScale`
+ *   （含行者全局伤害倍率，如焚书生 1.08；雷火劫单体主链乘 `0.9`，对齐 `CombatSim.ts:3557`）；
+ * - 阵图师引阵回响每手施法仅触发一次（基于 `rawBaseDamage * detMult`，不随连放 `extraCasts` 复乘），散牌不引阵以保桩；
  * - 灯魇夜（第 7 / 14 / 20 夜）按灯阶 1 基线血量 × `0.35` 展示单次施法（含连放与引阵）共享上限。
  */
 export function computeSandboxCombatPreview(
@@ -155,8 +159,10 @@ export function computeSandboxCombatPreview(
     0,
     result.finalScore * SANDBOX_SPELL_SCORE_DAMAGE_SCALE * spellCoefficient * walkerDamageMult,
   );
+  const singleTargetSpellScale =
+    result.fusionType === 'ember_thunder' ? SANDBOX_EMBER_THUNDER_SOLO_SCALE : 1;
   const triggers = 1 + Math.max(0, Math.floor(result.extraCasts));
-  const singleTriggerDamage = Math.round(rawBaseDamage);
+  const singleTriggerDamage = Math.round(rawBaseDamage * singleTargetSpellScale);
   const mainCastTotalDamage = singleTriggerDamage * triggers;
 
   let formation: SandboxFormationPreview | null = null;
@@ -791,14 +797,16 @@ export function buildCanonicalSandboxSamples(
         [7, 6],
         [10, 9],
       ];
+      // 双门/并蒂构筑展示 3+2 融合葫芦；纯单门/杂家构筑保持 5 张主元素
+      const pairElement = elements.hasMultiElementWicks ? secondary : primary;
       return {
         representativeIndex: 1,
         samples: rankPairs.map(([r3, r2], sIdx) => [
           { id: `sb_m_fh_${sIdx}_1`, element: primary, rank: r3, seal: 'none' },
           { id: `sb_m_fh_${sIdx}_2`, element: primary, rank: r3, seal: 'none' },
           { id: `sb_m_fh_${sIdx}_3`, element: primary, rank: r3, seal: 'none' },
-          { id: `sb_m_fh_${sIdx}_4`, element: primary, rank: r2, seal: 'none' },
-          { id: `sb_m_fh_${sIdx}_5`, element: primary, rank: r2, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_4`, element: pairElement, rank: r2, seal: 'none' },
+          { id: `sb_m_fh_${sIdx}_5`, element: pairElement, rank: r2, seal: 'none' },
         ]),
       };
     }
@@ -1322,6 +1330,8 @@ export class ScoringSandbox {
   private inkDrops = 120;
   private thunderChains = 3;
   private overrideThunderChains = false;
+  private lastAutoThunderChains = 0;
+  private hasManualThunderChainsEdit = false;
   private burnedThisNight = 0;
   private dashesRecently = 0;
   private missingHpPct = 0;
@@ -1501,6 +1511,8 @@ export class ScoringSandbox {
     this.inkDrops = preset.inkDrops ?? 100;
     this.thunderChains = preset.thunderChains ?? 3;
     this.overrideThunderChains = false;
+    this.lastAutoThunderChains = 0;
+    this.hasManualThunderChainsEdit = false;
     this.burnedThisNight = preset.burnedThisNight ?? 0;
     this.dashesRecently = preset.dashesRecently ?? 0;
     this.missingHpPct = preset.missingHpPct ?? 0;
@@ -1860,10 +1872,19 @@ export class ScoringSandbox {
     thunderInput.style.width = '54px';
     thunderInput.min = '0';
     thunderInput.max = '30';
-    thunderInput.value = String(this.thunderChains);
+    thunderInput.value = String(
+      this.overrideThunderChains ? this.thunderChains : this.lastAutoThunderChains,
+    );
 
     overrideCheckbox.addEventListener('change', () => {
-      this.overrideThunderChains = overrideCheckbox.checked;
+      const nextOverride = overrideCheckbox.checked;
+      if (nextOverride && !this.overrideThunderChains) {
+        if (!this.hasManualThunderChainsEdit) {
+          this.thunderChains = Math.max(0, Math.min(30, Math.floor(this.lastAutoThunderChains)));
+        }
+        thunderInput.value = String(this.thunderChains);
+      }
+      this.overrideThunderChains = nextOverride;
       thunderInput.classList.toggle('is-auto', !this.overrideThunderChains);
       this.clearActivePresetHighlight();
       this.recomputeAndRenderRightCol();
@@ -1875,6 +1896,7 @@ export class ScoringSandbox {
         thunderInput.value = String(parsed);
       }
       this.thunderChains = parsed;
+      this.hasManualThunderChainsEdit = true;
       if (!this.overrideThunderChains) {
         this.overrideThunderChains = true;
         overrideCheckbox.checked = true;
@@ -2095,6 +2117,7 @@ export class ScoringSandbox {
     const spellCoefficient = preview.spellCoefficient;
     this.lastResult = result;
     this.lastCombatPreview = preview;
+    this.lastAutoThunderChains = snapshot.autoThunderChains;
 
     if (this.thunderChainsAutoEl) {
       this.thunderChainsAutoEl.textContent =
@@ -2103,6 +2126,10 @@ export class ScoringSandbox {
     }
     if (this.thunderChainsInputEl) {
       this.thunderChainsInputEl.classList.toggle('is-auto', !this.overrideThunderChains);
+      const activeEl = (doc as { activeElement?: unknown }).activeElement;
+      if (!this.overrideThunderChains && activeEl !== this.thunderChainsInputEl) {
+        this.thunderChainsInputEl.value = String(snapshot.autoThunderChains);
+      }
     }
     if (this.overrideThunderCheckboxEl) {
       this.overrideThunderCheckboxEl.checked = this.overrideThunderChains;
@@ -2498,6 +2525,8 @@ export class ScoringSandbox {
     this.lastResult = null;
     this.lastCombatPreview = null;
     this.lastBuildMatrix = null;
+    this.lastAutoThunderChains = 0;
+    this.hasManualThunderChainsEdit = false;
     this.isOpenState = false;
   }
 }

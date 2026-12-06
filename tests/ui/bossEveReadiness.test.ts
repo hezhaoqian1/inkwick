@@ -1858,4 +1858,126 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     const fmEst = estimateBossEveReadiness({ night: 6, lampTier: 1 }, formationPlayer)!;
     expect(fmEst.typicalSpellDamage).toBe(expectedFmTypical);
   });
+
+  it('[RT4-P1-3] Boss 前夜顺子候选扫描按已装灯芯元素优选同点数牌，避免 3 雷构筑被同点异色牌遮蔽导致 4× 低估', () => {
+    const mk = (id: string, element: Card['element'], rank: Card['rank']): Card => ({
+      id,
+      element,
+      rank,
+      seal: 'none',
+    });
+    const base = createInitialShopPlayer('thunder_disciple', 200);
+    // 8 张全牌组：[烬5, 烬6, 霜7, 霜8, 烬9, 雷5, 雷6, 雷2]
+    // 同点数 5/6 同时含烬牌与雷牌；3 雷灯芯要求成牌含雷才触发雷门共鸣与天鼓芯
+    const deck: Card[] = [
+      mk('e5', 'ember', 5),
+      mk('e6', 'ember', 6),
+      mk('f7', 'frost', 7),
+      mk('f8', 'frost', 8),
+      mk('e9', 'ember', 9),
+      mk('t5', 'thunder', 5),
+      mk('t6', 'thunder', 6),
+      mk('t2', 'thunder', 2),
+    ];
+    const player: ShopPlayerSnapshot = {
+      ...base,
+      deck,
+      wicks: [
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        straight: 3,
+      },
+    };
+
+    // N13 Boss 前夜（N14 千灯阁单发 35% 上限 28,000，不触顶）：
+    // 合法含雷顺子 [烬9, 霜8, 霜7, 雷6, 雷5] 真实伤害约 25,096（修复前按哈希序半数样本丢弃雷5/雷6仅估 14,846）
+    const est = estimateBossEveReadiness({ night: 13, lampTier: 1 }, player)!;
+    expect(est).not.toBeNull();
+    expect(est.typicalSpellDamage).toBeGreaterThanOrEqual(24000);
+
+    // 极端遮蔽：若同点烬5/烬6 带蜡封而雷5/雷6 无蜡封，修复前全部 16 样本均被 `seal !== 'none'` 锁定烬5/烬6 跌至 ~6,194（4.05× 低估），
+    // 修复后单优先元素顺子扫描仍稳定检出 [烬9, 霜8, 霜7, 雷6, 雷5] >= 24,000
+    const sealedEmberDeck: Card[] = deck.map((c) =>
+      c.id === 'e5' || c.id === 'e6' ? { ...c, seal: 'gold_wax' as const } : c,
+    );
+    const estSealedEmber = estimateBossEveReadiness(
+      { night: 13, lampTier: 1 },
+      { ...player, deck: sealedEmberDeck },
+    )!;
+    expect(estSealedEmber).not.toBeNull();
+    expect(estSealedEmber.typicalSpellDamage).toBeGreaterThanOrEqual(24000);
+
+    // 双优先元素（并蒂·暗雷芯）顺子扫描：同点数含雷/影双元素时凑出 2+2 暗雷融合顺子 [影9, 雷8, 影7, 雷6, 烬5]
+    const dualDeck: Card[] = [
+      mk('ds9', 'shadow', 9),
+      mk('dt8', 'thunder', 8),
+      mk('ds8', 'shadow', 8),
+      mk('dt7', 'thunder', 7),
+      mk('ds7', 'shadow', 7),
+      mk('dt6', 'thunder', 6),
+      mk('de5', 'ember', 5),
+      mk('df2', 'frost', 2),
+    ];
+    const dualPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: dualDeck,
+      wicks: [
+        { id: 'wick_dual_thunder_shadow', sect: 'thunder', secondarySect: 'shadow', stacks: 0 },
+        { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        straight: 3,
+      },
+    };
+    const dualEst = estimateBossEveReadiness({ night: 13, lampTier: 1 }, dualPlayer)!;
+    expect(dualEst).not.toBeNull();
+    expect(dualEst.typicalHandName).toBe('顺子');
+    // 验算：必须命中 2雷+2影 暗雷融合顺子 [影9, 雷8, 影7, 雷6, 烬5]，伤害严格高于未融合 3雷+1影顺子 [影9, 雷8, 雷7, 雷6, 烬5]
+    const fusionStraightCards = [dualDeck[0]!, dualDeck[1]!, dualDeck[4]!, dualDeck[5]!, dualDeck[6]!];
+    const nonFusionStraightCards = [dualDeck[0]!, dualDeck[1]!, dualDeck[3]!, dualDeck[5]!, dualDeck[6]!];
+    const fusionEval = evaluateHand(fusionStraightCards);
+    const nonFusionEval = evaluateHand(nonFusionStraightCards);
+    expect(fusionEval.fusionType).toBe('thunder_shadow');
+    expect(nonFusionEval.fusionType).toBeNull();
+    const scoreOpts = {
+      wicks: dualPlayer.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      handStatsTable: HAND_BASE_STATS,
+      handLevels: dualPlayer.manualLevels,
+      maxWickSlots: dualPlayer.maxWickSlots,
+      maxHandSize: 8,
+      handSizeBeforeCast: 8,
+      totalDeckSize: 8,
+      deckCards: dualDeck,
+      nightNumber: 14,
+      isBossNight: true,
+      walkerId: dualPlayer.walkerId,
+      inkDrops: 200,
+    };
+    const fusionScore = scoreHand(fusionEval, {
+      ...scoreOpts,
+      heldCards: [dualDeck[2]!, dualDeck[3]!, dualDeck[7]!],
+      rng: new SeededRng('rt4-dual-fusion'),
+    });
+    const nonFusionScore = scoreHand(nonFusionEval, {
+      ...scoreOpts,
+      heldCards: [dualDeck[2]!, dualDeck[4]!, dualDeck[7]!],
+      rng: new SeededRng('rt4-dual-nonfusion'),
+    });
+    const expectedNonFusionDmg = Math.round(
+      nonFusionScore.finalScore *
+        0.55 *
+        ELEMENT_META.thunder.spellMultiplier *
+        (1 + dualPlayer.stats.critChance * 0.75) *
+        (1 + nonFusionScore.retriggerCount),
+    );
+    expect(fusionScore.finalScore).toBeGreaterThan(nonFusionScore.finalScore);
+    expect(dualEst.typicalSpellDamage).toBeGreaterThan(expectedNonFusionDmg);
+  });
 });

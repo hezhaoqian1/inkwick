@@ -9201,4 +9201,84 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       handUI.destroy();
     }
   });
+
+  it('[RT4-P1-4] 保核过牌 3 种墨封反例（全墨封顶 3 / 双同点墨封 / 1 墨封撞 2 同点普通牌）均保证选中墨封全部落入 nonScoringCards 引爆', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const frostWicks: readonly WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const frostCore: readonly Card[] = [
+      mk('rt4_f1', 'frost', 1),
+      mk('rt4_f2', 'frost', 2),
+      mk('rt4_f8', 'frost', 8),
+      mk('rt4_f10', 'frost', 10),
+    ];
+    const extraFrostOut = mk('rt4_dk_f5', 'frost', 5);
+
+    const assertAllPickedInkExplode = (
+      hand: readonly Card[],
+      minExplodeCount: number,
+    ): readonly string[] => {
+      const cue = computeBuildNearReadyCue(
+        hand,
+        frostWicks,
+        WICKS_BY_ID,
+        SECTS,
+        [...hand, extraFrostOut],
+      )!;
+      expect(cue).not.toBeNull();
+      const pickedCards = cue.cycleCardIds.map((id) => hand.find((c) => c.id === id)!);
+      expect(pickedCards.length).toBeGreaterThan(0);
+      const ev = evaluateHand(pickedCards);
+      const nonScoringIds = new Set(ev.nonScoringCards.map((c) => c.id));
+      const pickedInks = pickedCards.filter((c) => c.seal === 'ink_seal');
+      expect(pickedInks.length).toBeGreaterThanOrEqual(minExplodeCount);
+      for (const inkCard of pickedInks) {
+        expect(nonScoringIds.has(inkCard.id)).toBe(true);
+      }
+      return cue.cycleCardIds;
+    };
+
+    // 反例 A：[ink_ember_3, ink_thunder_5, ink_shadow_7, none_ember_9] -> 不得全选 3 张墨封吞掉 ink_7，须带 none_9 领衔引爆 ≥2 张墨封
+    const handA: readonly Card[] = [
+      ...frostCore,
+      mk('ink_ember_3', 'ember', 3, 'ink_seal'),
+      mk('ink_thunder_5', 'thunder', 5, 'ink_seal'),
+      mk('ink_shadow_7', 'shadow', 7, 'ink_seal'),
+      mk('none_ember_9', 'ember', 9, 'none'),
+    ];
+    const cycleA = assertAllPickedInkExplode(handA, 2);
+    expect(cycleA).toContain('none_ember_9');
+
+    // 反例 B：[ink_ember_4, ink_thunder_4, none_shadow_7, none_ember_9] -> 不得双 4 墨封凑对子导致 0/2 引爆，须引爆 ≥1 张墨封
+    const handB: readonly Card[] = [
+      ...frostCore,
+      mk('ink_ember_4', 'ember', 4, 'ink_seal'),
+      mk('ink_thunder_4', 'thunder', 4, 'ink_seal'),
+      mk('none_shadow_7', 'shadow', 7, 'none'),
+      mk('none_ember_9', 'ember', 9, 'none'),
+    ];
+    const cycleB = assertAllPickedInkExplode(handB, 1);
+    expect(cycleB).toContain('none_ember_9');
+
+    // 反例 C：[ink_ember_6, none_thunder_6, none_shadow_6, none_ember_9] -> 不得凑 6 点对子/三条吞墨封，须精确引爆 ink_ember_6
+    const handC: readonly Card[] = [
+      ...frostCore,
+      mk('ink_ember_6', 'ember', 6, 'ink_seal'),
+      mk('none_thunder_6', 'thunder', 6, 'none'),
+      mk('none_shadow_6', 'shadow', 6, 'none'),
+      mk('none_ember_9', 'ember', 9, 'none'),
+    ];
+    const cycleC = assertAllPickedInkExplode(handC, 1);
+    expect(cycleC).toContain('ink_ember_6');
+    expect(cycleC).toContain('none_ember_9');
+  });
 });
