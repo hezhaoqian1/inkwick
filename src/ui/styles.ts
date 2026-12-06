@@ -183,8 +183,24 @@ export function renderFormationSvg(size = 20): string {
   </svg>`;
 }
 
-/** 斗场地图微型格局 SVG（宣纸古庭：开阔方庭；曲水墨庭：宽卷四灯柱 + 南北曲水与中央石桥） */
+/** 斗场地图微型格局 SVG（宣纸古庭：开阔方庭；曲水墨庭：宽卷四灯柱 + 南北曲水与中央石桥；墨竹寒庭：六簇寒竹 + 四向霜径加速带） */
 export function renderArenaMapSvg(mapId: ArenaMapId, size = 16): string {
+  if (mapId === 'bamboo_grove') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <rect x="1.8" y="3" width="16.4" height="14" rx="2" fill="#142329" stroke="#63B8D6" stroke-width="1.2"/>
+      <rect x="2.8" y="5.6" width="1.6" height="8.8" rx="0.7" fill="#7DD0EC" opacity="0.82"/>
+      <rect x="15.6" y="5.6" width="1.6" height="8.8" rx="0.7" fill="#7DD0EC" opacity="0.82"/>
+      <rect x="6.4" y="4" width="7.2" height="1.5" rx="0.7" fill="#7DD0EC" opacity="0.82"/>
+      <rect x="6.4" y="14.5" width="7.2" height="1.5" rx="0.7" fill="#7DD0EC" opacity="0.82"/>
+      <circle cx="7.2" cy="7.3" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="12.8" cy="7.3" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="5.9" cy="10" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="14.1" cy="10" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="7.2" cy="12.7" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="12.8" cy="12.7" r="1.2" fill="#65C59A" stroke="#10201A" stroke-width="0.65"/>
+      <circle cx="10" cy="10" r="1.05" fill="#F2B35B" opacity="0.9"/>
+    </svg>`;
+  }
   if (mapId === 'winding_pavilion') {
     return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">
       <rect x="1.5" y="3.5" width="17" height="13" rx="2" fill="#1A2926" stroke="#52C4A8" stroke-width="1.2"/>

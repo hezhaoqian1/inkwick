@@ -982,13 +982,13 @@ export const INKWICK_CODEX_CSS = `
 }
 .iw-codex-arena-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 .iw-codex-arena-card {
   position: relative;
   overflow: hidden;
-  padding: 9px 11px 9px 13px;
+  padding: 8px 10px 8px 12px;
   border-radius: 7px;
   background: rgba(233, 225, 207, 0.05);
   border: 1px solid rgba(233, 225, 207, 0.2);
@@ -1008,9 +1008,10 @@ export const INKWICK_CODEX_CSS = `
 }
 .iw-codex-arena-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 5px 6px;
 }
 .iw-codex-arena-name-wrap {
   display: flex;
@@ -1260,7 +1261,7 @@ function injectCodexStyles(doc: Document): void {
  * - 3. 门派 2/3/5 与四大蜡封（含并蒂双门派简明说明）
  * - 4. 灯芯图鉴（支持全部 / 初阶常驻 / 专属并蒂 / 行者专属、门派与关键字筛选）
  * - 5. 夜市图鉴（32 属性器物 + 8 兵刃 T1→T4 + 6 符牌包 + 5 秘籍卷轴 = 51 条，支持分区/品阶/关键字筛选）
- * - 6. 首领敌谱与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 双斗场地形 + 局内三大符灯 + 全 10 种夜域墨灵敌谱 + 四大精英词缀速查）
+ * - 6. 首领敌谱与斗场（三大首领常规/灯阶 7–10 真招与实时血量换算 + 全斗场地形 + 局内三大符灯 + 全 10 种夜域墨灵敌谱 + 四大精英词缀速查）
  * - 7. 成就与卷宗（15 项成就 + 生涯卷宗 + 行者灯阶进度）
  */
 export class CodexModalUI {
@@ -2834,12 +2835,12 @@ export class CodexModalUI {
       bossGrid.appendChild(card);
     }
 
-    // 3. 两大斗场地形格局速查
+    // 3. 斗场地形格局速查（单源适配全部斗场地图）
     const arenaTitle = createEl(
       doc,
       'h3',
       'iw-sb-h3',
-      `两大斗场地形（${data.arenas.length} 张 · 选人页可随时切换，每日挑战固定宣纸古庭）`,
+      `斗场地形格局（${data.arenas.length} 张 · 选人页可随时切换，每日挑战固定宣纸古庭）`,
     );
     const arenaGrid = createEl(doc, 'div', 'iw-codex-arena-grid');
     for (const arena of data.arenas) {

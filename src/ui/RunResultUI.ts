@@ -1,5 +1,5 @@
 import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
-import { normalizeArenaMapId } from '../sim/combat';
+import { DEFAULT_ARENA_MAP_ID, normalizeArenaMapId } from '../sim/combat';
 import { loadMetaSave } from '../sim/meta';
 import type { CodexTabId } from './codexViewModel';
 import { WickBarUI } from './WickBarUI';
@@ -319,9 +319,10 @@ export class RunResultUI {
       const mapChip = createEl(
         doc,
         'span',
-        `iw-result-chip${normalizedMapId === 'winding_pavilion' ? ' is-map-featured' : ''}`,
+        `iw-result-chip${normalizedMapId !== DEFAULT_ARENA_MAP_ID ? ' is-map-featured' : ''}`,
         `斗场 · ${formatArenaMapName(normalizedMapId)}`,
       );
+      mapChip.dataset.mapId = normalizedMapId;
       mapChip.title = getArenaMapTooltip(normalizedMapId);
       metaStrip.appendChild(mapChip);
     }

@@ -56,7 +56,7 @@ export interface RunStartPayload {
   readonly walkerId: WalkerId;
   /** 选定的起始牌组（标准局透传已解锁选择，每日挑战固定 `'standard_40'`） */
   readonly starterDeckId?: StarterDeckId;
-  /** 选定的斗场地图（标准局透传 `'courtyard' | 'winding_pavilion'`，每日挑战固定 `'courtyard'`） */
+  /** 选定的斗场地图（标准局透传 ALL_ARENA_MAP_IDS 任一地图，每日挑战固定 `'courtyard'`） */
   readonly arenaMapId?: ArenaMapId;
   readonly lampRank: number;
   /** null 表示随机种子；每日挑战时自动填入 dailyChallenge.seed */
@@ -779,11 +779,11 @@ export class WalkerSelectUI {
       deckGrid.appendChild(btn);
     }
 
-    // 斗场地图 2 选 1 紧凑胶囊（宣纸古庭 / 曲水墨庭）
+    // 斗场地图紧凑单行选图胶囊（自动适配 ALL_ARENA_MAP_IDS 全部斗场）
     const mapOptions = buildArenaMapSelectOptions(this.selectedArenaMapId);
     const mapRow = createEl(doc, 'div', 'iw-map-row');
     const mapLabel = createEl(doc, 'span', 'iw-map-row-label', '斗场');
-    mapLabel.title = '选择本局斗场地形：宣纸古庭（经典开阔）或 曲水墨庭（灯柱掩体 + 曲水石桥）';
+    mapLabel.title = `选择本局斗场地形：${mapOptions.map((o) => `${o.name}（${o.shortCue}）`).join(' / ')}`;
     const mapGrid = createEl(doc, 'div', 'iw-map-grid');
     for (const mOpt of mapOptions) {
       const mBtn = createEl(
