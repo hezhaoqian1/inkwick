@@ -248,9 +248,9 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     const n19L7 = estimateBossEveReadiness({ night: 19, lampTier: 7 }, player)!;
     const n19L10 = estimateBossEveReadiness({ night: 19, lampTier: 10 }, player)!;
     expect(n19L1.bossName).toBe('墨海之主');
-    expect(n19L1.bossMaxHp).toBe(900_000);
-    expect(n19L7.bossMaxHp).toBe(1_260_000);
-    expect(n19L10.bossMaxHp).toBe(1_395_000);
+    expect(n19L1.bossMaxHp).toBe(600_000);
+    expect(n19L7.bossMaxHp).toBe(840_000);
+    expect(n19L10.bossMaxHp).toBe(930_000);
   });
 
   it('战力估测具备完全确定性、购强严格单调递增、高灯阶下探压线，且严格遵守 35% 首领单发扣血上限', () => {

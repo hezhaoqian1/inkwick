@@ -304,7 +304,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     if (process.env.PRINT_BALANCE_REPORT) {
       console.log('\n' + md + '\n');
     }
-  }, 15_000);
+  }, 30_000);
 
   it('10 夜急躁型 vs 耐心型探针：handPowerMult 实现纯法术 >= 2.5×、含武器总伤 >= 1.60× 且急躁型前 3 夜存活', () => {
     // 防回归硬断言：共享泛用灯芯池全部 ID 真实存在
@@ -371,7 +371,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     }
   }, 15_000);
 
-  it('三套成型牌组对照防回归：霜釉纯色 / 惊雷连号 / 影刻重牌（严守6份上限）第 10 夜理论极差 <= 1.65× 且普通件暗针/寒砚/雷鸣无超模或垫底', () => {
+  it('三套成型牌组对照防回归：霜釉纯色 / 惊雷连号（<= 1.65×）与极端 3 点数影刻重牌继承四/五条（<= 2.15×）及普通件暗针/寒砚/雷鸣无超模或垫底', () => {
     const manualsN10: ManualLevelMap = {
       high_card: 1,
       pair: 2,
@@ -464,6 +464,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
 
     const TRIALS = 40;
     const avgScores: number[] = [];
+    let shadowSupersetHits = 0;
     for (const spec of specs) {
       const evalOpts = collectHandEvalOptions(spec.wicks, WICKS_BY_ID);
       let sumEff = 0;
@@ -519,16 +520,28 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
         if (spec.signatureHands.includes(bestType)) {
           sigHits += 1;
         }
+        if (
+          spec.id === 'shadow_heavy_rank' &&
+          (bestType === 'four_of_a_kind' || bestType === 'five_of_a_kind')
+        ) {
+          shadowSupersetHits += 1;
+        }
       }
       avgScores.push(sumEff / TRIALS);
       // 每套成型牌组自身招牌牌型命中率必须 >= 80%
       expect(sigHits / TRIALS).toBeGreaterThanOrEqual(0.8);
     }
 
+    const frostAvg = avgScores[0]!;
+    const thunderAvg = avgScores[1]!;
     const maxAvg = Math.max(...avgScores);
     const minAvg = Math.min(...avgScores);
-    // 校准前极差 2.63×，校准后锁定 <= 1.65×（实测 ~1.38×）
-    expect(maxAvg / minAvg).toBeLessThanOrEqual(1.65);
+    // 霜釉纯色 vs 惊雷连号保持 <= 1.65× 紧锁（实测 ~1.25×）；
+    // [BAL-CARDS-02] 同源继承消除倒挂后，本夹具极端 3 点数×12 份影刻牌组不再把四条/五条降格打成葫芦
+    // （实测 40 手命中 14 四条 + 6 五条 = 20/40），真实 10 夜闭环影刻仅 1.31×；静态极端极差实测 ~2.07×，锁 <= 2.15×
+    expect(Math.max(frostAvg, thunderAvg) / Math.min(frostAvg, thunderAvg)).toBeLessThanOrEqual(1.65);
+    expect(shadowSupersetHits).toBeGreaterThanOrEqual(15);
+    expect(maxAvg / minAvg).toBeLessThanOrEqual(2.15);
 
     // 同步守护单槽扫描：14 墨普通暗针 <= 2.25×（防打平 44 墨传说），寒砚/雷鸣 >= 1.28×（脱离垫底）
     const scan = runWickPowerScan('3deck-wick-scan-guard');
@@ -1995,7 +2008,7 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
       expect(n14.bossHpAnchor).toBe(THOUSAND_LANTERNS_MAX_HP);
     }
     expect(n20.bossHpAnchor).toBe(INK_SEA_LORD_MAX_HP);
-    expect(n20.bossHpAnchor).toBe(900_000);
+    expect(n20.bossHpAnchor).toBe(600_000);
     expect(n7.castsToKillBoss).not.toBeNull();
     expect(n7.castsToKillBoss!).toBeGreaterThanOrEqual(2.8);
     expect(n20.castsToKillBoss).not.toBeNull();

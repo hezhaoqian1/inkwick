@@ -5107,6 +5107,15 @@ const INKWICK_UI_CSS = `
   background: rgba(242, 179, 91, 0.16);
   border: 1px solid rgba(242, 179, 91, 0.4);
 }
+.iw-manual-cell.is-manual-maxed {
+  color: #FFF4D2;
+  border-color: rgba(242, 179, 91, 0.72);
+  background: rgba(242, 179, 91, 0.2);
+}
+.iw-manual-cell.is-manual-maxed .iw-manual-lv {
+  color: #FFE08A;
+  font-weight: 800;
+}
 .iw-manual-cell.is-just-upgraded {
   border-color: ${UI_THEME.lanternWarm};
   background: rgba(242, 179, 91, 0.22);

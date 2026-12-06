@@ -11,6 +11,7 @@ import {
   WALKERS_BY_ID,
   WICKS_BY_ID,
   formatWeaponTierStatSummary,
+  resolveEffectiveManualLevel,
   type StarterDeckDefinition,
   type StarterDeckId,
   type WalkerDefinition,
@@ -326,6 +327,8 @@ export interface UpgradedManualViewItem {
   readonly handType: HandType;
   readonly name: string;
   readonly level: number;
+  readonly ownLevel?: number;
+  readonly inheritedFrom?: HandType | null;
   readonly effectiveLevel: number;
   readonly tempLevelBonus: number;
   readonly baseChips: number;
@@ -1242,7 +1245,8 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
   const upgradedManuals: UpgradedManualViewItem[] = HAND_TYPES_ASCENDING.filter(
     (h) => normalizeManualLevel(summary.manualLevels[h]) > 1,
   ).map((h) => {
-    const level = normalizeManualLevel(summary.manualLevels[h]);
+    const resolved = resolveEffectiveManualLevel(h, summary.manualLevels);
+    const level = resolved.effectiveLevel;
     const effectiveLevel = level + miscTempBonus;
     const stats = HAND_BASE_STATS[h];
     const baseChips = stats.baseChips + (effectiveLevel - 1) * stats.chipsPerLevel;
@@ -1260,6 +1264,9 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
       handType: h,
       name: stats.name,
       level,
+      ...(resolved.inheritedFrom !== null
+        ? { ownLevel: resolved.ownLevel, inheritedFrom: resolved.inheritedFrom }
+        : {}),
       effectiveLevel,
       tempLevelBonus: miscTempBonus,
       baseChips,
@@ -1350,9 +1357,12 @@ export function formatRunShareText(summary: RunResultSummary): string {
   if (metrics.upgradedManuals.length > 0) {
     gearParts.push(
       `诀谱：${metrics.upgradedManuals
-        .map((m) =>
-          m.tempLevelBonus > 0 ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}` : `${m.name} Lv.${m.level}`,
-        )
+        .map((m) => {
+          const suffix = m.inheritedFrom ? '(承)' : '';
+          return m.tempLevelBonus > 0
+            ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}${suffix}`
+            : `${m.name} Lv.${m.level}${suffix}`;
+        })
         .join(' · ')}`,
     );
   }

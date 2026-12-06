@@ -1,6 +1,9 @@
 import type { HandType } from '../sim/contracts';
 import type { HandBaseStats } from '../sim/cards/types';
 
+/** 单牌型自身研习等级硬上限（5 杂「墨海通玄」临时 +1 级可正常在其上叠至 Lv.15+1） */
+export const MAX_MANUAL_LEVEL = 15;
+
 export interface HandCatalogEntry extends HandBaseStats {
   /** 牌型终乘威能系数（散牌 1张 0.30 随打牌数插值至 5张 1.00，对子 1.10 → 五条 2.20） */
   readonly handPowerMult: number;
@@ -174,3 +177,59 @@ export const HAND_MANUAL_LIST: readonly HandCatalogEntry[] = [
   HAND_BASE_STATS.straight_flush,
   HAND_BASE_STATS.five_of_a_kind,
 ];
+
+/**
+ * 同源高阶牌型诀谱保底继承表（单源真值）：
+ * - `four_of_a_kind` 保底继承 `three_of_a_kind`
+ * - `five_of_a_kind` 保底继承 `four_of_a_kind`、`three_of_a_kind`（传递继承三条）
+ * - `straight_flush` 保底继承 `flush`、`straight`
+ */
+export const MANUAL_INHERITANCE_PARENTS: Readonly<
+  Partial<Record<HandType, readonly HandType[]>>
+> = {
+  four_of_a_kind: ['three_of_a_kind'],
+  five_of_a_kind: ['four_of_a_kind', 'three_of_a_kind'],
+  straight_flush: ['flush', 'straight'],
+};
+
+export interface ResolvedManualLevel {
+  readonly ownLevel: number;
+  readonly effectiveLevel: number;
+  readonly inheritedFrom: HandType | null;
+}
+
+function sanitizeManualLevelValue(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+}
+
+/**
+ * 纯函数解析指定牌型的运行时生效诀谱等级（严禁修改输入 `manualLevels` 对象）：
+ * - 所有等级清洗为 `Number.isFinite(v) ? Math.max(1, Math.floor(v)) : 1`；
+ * - 遍历 `MANUAL_INHERITANCE_PARENTS[handType]`，取 `parentLv > bestLv` 的最高父级；
+ * - 若 `bestLv > ownLevel` 返回 `{ ownLevel, effectiveLevel: bestLv, inheritedFrom: bestParent }`，
+ *   否则返回 `{ ownLevel, effectiveLevel: ownLevel, inheritedFrom: null }`。
+ */
+export function resolveEffectiveManualLevel(
+  handType: HandType,
+  manualLevels?: Readonly<Partial<Record<HandType, number>>>,
+): ResolvedManualLevel {
+  const ownLevel = sanitizeManualLevelValue(manualLevels?.[handType]);
+  const parents = MANUAL_INHERITANCE_PARENTS[handType];
+  if (!parents || parents.length === 0) {
+    return { ownLevel, effectiveLevel: ownLevel, inheritedFrom: null };
+  }
+  let bestLv = ownLevel;
+  let bestParent: HandType | null = null;
+  for (let i = 0; i < parents.length; i++) {
+    const parent = parents[i]!;
+    const parentLv = sanitizeManualLevelValue(manualLevels?.[parent]);
+    if (parentLv > bestLv) {
+      bestLv = parentLv;
+      bestParent = parent;
+    }
+  }
+  if (bestParent !== null && bestLv > ownLevel) {
+    return { ownLevel, effectiveLevel: bestLv, inheritedFrom: bestParent };
+  }
+  return { ownLevel, effectiveLevel: ownLevel, inheritedFrom: null };
+}

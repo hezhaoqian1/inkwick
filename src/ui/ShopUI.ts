@@ -1,11 +1,13 @@
 import {
   ELEMENT_META,
   HAND_BASE_STATS,
+  MAX_MANUAL_LEVEL,
   SHOP_ITEMS_BY_ID,
   WALKERS_BY_ID,
   WAX_SEALS,
   WAX_SEAL_ORDER,
   WICKS_BY_ID,
+  resolveEffectiveManualLevel,
 } from '../data';
 import { countEquippedSects, resolveHandPowerMult } from '../sim/cards/scoring';
 import type { ActiveWaxSeal } from '../sim/cards/types';
@@ -1334,18 +1336,26 @@ export class ShopUI {
         continue;
       }
 
+      const ownLv = this.lastPlayer
+        ? resolveEffectiveManualLevel(handType, this.lastPlayer.manualLevels).ownLevel
+        : 1;
+      const hoverGain = Math.max(0, Math.min(preview.levelsPerPick, MAX_MANUAL_LEVEL - ownLv));
+      const hoverCapTag = ownLv + hoverGain >= MAX_MANUAL_LEVEL ? '·满' : '';
       if (prioritySet.has(handType)) {
         entry.cell.classList.add('is-manual-candidate', 'is-manual-priority');
-        entry.lvEl.textContent = `${entry.baseLvText} +${preview.levelsPerPick}`;
-        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」构筑亲和优先候选（选中 +${preview.levelsPerPick} 级）`;
+        entry.lvEl.textContent = `${entry.baseLvText} +${hoverGain}`;
+        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」构筑亲和优先候选（选中 +${hoverGain} 级${hoverCapTag}）`;
       } else if (eligibleSet.has(handType)) {
         entry.cell.classList.add('is-manual-candidate');
-        entry.lvEl.textContent = `${entry.baseLvText} +${preview.levelsPerPick}`;
-        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」候选池内（选中 +${preview.levelsPerPick} 级）`;
+        entry.lvEl.textContent = `${entry.baseLvText} +${hoverGain}`;
+        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」候选池内（选中 +${hoverGain} 级${hoverCapTag}）`;
       } else {
         entry.cell.classList.add('is-manual-excluded');
         entry.lvEl.textContent = entry.baseLvText;
-        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型`;
+        entry.cell.title =
+          ownLv >= MAX_MANUAL_LEVEL
+            ? `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型（已达研习上限 Lv.${MAX_MANUAL_LEVEL}）`
+            : `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型`;
       }
     }
   }
@@ -3577,8 +3587,10 @@ export class ShopUI {
     this.manualCellEls.clear();
     const manualGrid = createEl(doc, 'div', 'iw-manual-grid');
     for (const h of HAND_TYPES_ASCENDING) {
-      const lv = Math.max(1, Math.floor(player.manualLevels[h] ?? 1));
+      const resolved = resolveEffectiveManualLevel(h, player.manualLevels);
+      const lv = resolved.effectiveLevel;
       const effLv = lv + miscTempBonus;
+      const isOwnMaxed = resolved.ownLevel >= MAX_MANUAL_LEVEL;
       const meta = HAND_BASE_STATS[h];
       const chips = meta.baseChips + (effLv - 1) * meta.chipsPerLevel;
       const mult = meta.baseMult + allHandBaseMultBonus + (effLv - 1) * meta.multPerLevel;
@@ -3588,6 +3600,7 @@ export class ShopUI {
       const cellClass = [
         'iw-manual-cell',
         lv > 1 || miscTempBonus > 0 ? 'is-upgraded' : '',
+        isOwnMaxed ? 'is-manual-maxed' : '',
         isCore ? 'is-build-core' : '',
         this.recentlyUpgradedManuals.has(h) ? 'is-just-upgraded' : '',
       ]
@@ -3595,13 +3608,23 @@ export class ShopUI {
         .join(' ');
       const cell = createEl(doc, 'div', cellClass);
       cell.dataset.handType = h;
-      const lvTag = miscTempBonus > 0 ? `Lv.${lv}+${miscTempBonus}` : `Lv.${lv}`;
+      const inheritSuffix = resolved.inheritedFrom !== null ? '(承)' : '';
+      const maxSuffix = isOwnMaxed ? ' 满' : '';
+      const lvTag =
+        miscTempBonus > 0
+          ? `Lv.${lv}+${miscTempBonus}${inheritSuffix}${maxSuffix}`
+          : `Lv.${lv}${inheritSuffix}${maxSuffix}`;
+      const inheritHint =
+        resolved.inheritedFrom !== null
+          ? `（自身 Lv.${resolved.ownLevel}，继承「${HAND_BASE_STATS[resolved.inheritedFrom].name}」Lv.${resolved.effectiveLevel}）`
+          : '';
+      const maxHint = isOwnMaxed ? `（已达研习上限 Lv.${MAX_MANUAL_LEVEL}）` : '';
       const powerHint =
         h === 'high_card'
           ? ` × ${powerMult}单张威能（基分 ${baseScore}，保底1×，5张解封×1.0）`
           : ` × ${powerMult}威能（基分 ${baseScore}）`;
       const anomalyHint = allHandBaseMultBonus > 0 ? `（含异象+${allHandBaseMultBonus}倍）` : '';
-      cell.title = `${meta.name} ${lvTag}${miscTempBonus > 0 ? '（墨海通玄）' : ''} · 基础 ${chips}筹 × ${mult}倍${anomalyHint}${powerHint} ｜ ${meta.description}`;
+      cell.title = `${meta.name} ${lvTag}${inheritHint}${maxHint}${miscTempBonus > 0 ? '（墨海通玄）' : ''} · 基础 ${chips}筹 × ${mult}倍${anomalyHint}${powerHint} ｜ ${meta.description}`;
       const nameGroup = createEl(doc, 'span', 'iw-manual-name-group');
       nameGroup.appendChild(createEl(doc, 'span', undefined, meta.name));
       if (isCore) {
@@ -4079,19 +4102,26 @@ export class ShopUI {
         }
         handGroup.appendChild(coreTag);
       }
+      const actualGain = Math.max(0, choice.actualLevelsGained ?? choice.nextLevel - choice.currentLevel);
+      const reachedCap = choice.nextLevel >= MAX_MANUAL_LEVEL;
+      const capSuffix = reachedCap ? ' (满)' : '';
       const levelJumpLabel =
         choice.tempLevelBonus > 0
-          ? `Lv.${choice.currentLevel}(+${choice.tempLevelBonus}) → Lv.${choice.nextLevel}(+${choice.tempLevelBonus})`
-          : `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}`;
-      cardHead.append(
-        handGroup,
-        createEl(
-          doc,
-          'span',
-          `iw-manual-scroll-lv${levelsPerPick > 1 ? ' is-double-level' : ''}`,
-          levelJumpLabel,
-        ),
+          ? `Lv.${choice.currentLevel}(+${choice.tempLevelBonus}) → Lv.${choice.nextLevel}(+${choice.tempLevelBonus})${capSuffix}`
+          : `Lv.${choice.currentLevel} → Lv.${choice.nextLevel}${capSuffix}`;
+      const lvJumpEl = createEl(
+        doc,
+        'span',
+        `iw-manual-scroll-lv${actualGain > 1 ? ' is-double-level' : ''}`,
+        levelJumpLabel,
       );
+      if (choice.inheritedFrom) {
+        const parentName = HAND_BASE_STATS[choice.inheritedFrom].name;
+        const effCur = choice.effectiveCurrentLevel ?? choice.currentLevel;
+        const effNext = choice.effectiveNextLevel ?? choice.nextLevel;
+        lvJumpEl.title = `自身 Lv.${choice.currentLevel} → Lv.${choice.nextLevel}，当前继承「${parentName}」Lv.${effCur}（生效 Lv.${effCur} → Lv.${effNext}）`;
+      }
+      cardHead.append(handGroup, lvJumpEl);
 
       const titleEl = createEl(doc, 'div', 'iw-manual-scroll-title', choice.manualName);
 
@@ -4108,7 +4138,13 @@ export class ShopUI {
         doc,
         'div',
         'iw-manual-scroll-cta',
-        levelsPerPick > 1 ? `研习此诀（+${levelsPerPick} 级）` : '研习此诀',
+        actualGain <= 0
+          ? `已满 Lv.${MAX_MANUAL_LEVEL}`
+          : actualGain > 1
+            ? `研习此诀（+${actualGain} 级${reachedCap ? '·满' : ''}）`
+            : reachedCap && levelsPerPick > 1
+              ? '研习此诀（+1 级·满）'
+              : '研习此诀',
       );
 
       cardBtn.append(cardHead, titleEl, mathBox, growthPill);

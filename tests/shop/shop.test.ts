@@ -44,7 +44,7 @@ import {
   toggleLockSlot,
   tryAddOrMergeWeapon,
 } from '../../src/sim/shop';
-import type { Card } from '../../src/sim/contracts';
+import { HAND_TYPES_ASCENDING, type Card, type HandType, type ManualLevelMap } from '../../src/sim/contracts';
 import type {
   CardPackShelfItem,
   ManualShelfItem,
@@ -69,7 +69,7 @@ import {
   WEAPON_SHOP_AFFINITY_CONFIG,
 } from '../../src/data/shop';
 import type { WickDefinition, WickRarity } from '../../src/sim/cards/types';
-import { HAND_BASE_STATS } from '../../src/data/hands';
+import { HAND_BASE_STATS, MAX_MANUAL_LEVEL } from '../../src/data/hands';
 import { PLAYER_STAT_BOUNDS } from '../../src/data/walkers';
 import { DUAL_SECT_WICKS, M1_WICKS, WICKS_BY_ID } from '../../src/data/wicks';
 import { SeededRng } from '../../src/sim/core/rng';
@@ -4098,5 +4098,262 @@ describe('shop — Track A：前两夜灯芯 minNight 门禁、Shop 2 共鸣桥�
     } finally {
       ui.destroy();
     }
+  });
+});
+
+describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级自动转推副牌型', () => {
+  function makeAllManualLevels(lv: number, overrides?: Partial<ManualLevelMap>): ManualLevelMap {
+    const out = {} as Record<HandType, number>;
+    for (const ht of HAND_TYPES_ASCENDING) {
+      out[ht] = lv;
+    }
+    if (overrides) {
+      for (const [k, v] of Object.entries(overrides)) {
+        if (v !== undefined) {
+          out[k as HandType] = v;
+        }
+      }
+    }
+    return out as ManualLevelMap;
+  }
+
+  function injectManualSlot(state: ShopState, packId: string): ShopState {
+    const def = MANUAL_PACKS_BY_ID[packId]!;
+    const slot: ManualShelfItem = {
+      slotIndex: 7,
+      category: 'manual',
+      id: def.id === 'manual_standard' ? 'shop_manual_pack' : def.id,
+      packId: def.id,
+      packKind: def.kind,
+      rarity: def.rarity,
+      levelsPerPick: def.levelsPerPick,
+      synergyTag: def.synergyTag,
+      handType: 'flush',
+      manualName: def.name,
+      name: def.name,
+      basePrice: def.price,
+      price: def.price,
+      locked: false,
+      sold: false,
+      offerCount: def.offerCount,
+      pickCount: def.pickCount,
+      shortEffect: def.shortEffect,
+    };
+    const slots = state.slots.slice();
+    slots[7] = slot;
+    return { ...state, slots };
+  }
+
+  it('flush 满 Lv.15 时连开 30 次各类秘籍包绝不再出现 flush，且自动转推副牌型', () => {
+    expect(MAX_MANUAL_LEVEL).toBe(15);
+    const base = createInitialShopPlayer('frost_wanderer', 5000);
+    const frostPlayer: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_broken_bridge_snow', sect: 'frost', stacks: 0 },
+        { id: 'wick_frost_mirror', sect: 'frost', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        flush: 15,
+        straight: 6,
+      },
+    };
+    const packIds = [
+      'manual_standard',
+      'manual_sect_codex',
+      'manual_high_hand',
+      'manual_double_scroll',
+      'manual_grandmaster_tome',
+    ] as const;
+
+    for (const packId of packIds) {
+      let secondaryRedirectHits = 0;
+      const baseShop = injectManualSlot(
+        openNightShop(12, frostPlayer, [], new SeededRng(`bal03-init-${packId}`)),
+        packId,
+      );
+      for (let i = 0; i < 30; i++) {
+        const res = buyShelfItem(baseShop, frostPlayer, 7, new SeededRng(`bal03-roll-${packId}-${i}`));
+        expect(res.ok).toBe(true);
+        if (!res.ok) continue;
+        const pending = res.state.pendingManualPack!;
+        expect(pending.choices).not.toContain('flush');
+        expect(new Set(pending.choices).size).toBe(pending.choices.length);
+        expect(pending.choices.length).toBe(MANUAL_PACKS_BY_ID[packId]!.offerCount);
+        if (pending.choices.includes('straight') || pending.choices.includes('straight_flush')) {
+          secondaryRedirectHits += 1;
+        }
+      }
+      // 亲和保底自动转推未满级副牌型（straight 最高未满级 / straight_flush 冰霜亲和）
+      expect(secondaryRedirectHits).toBe(30);
+    }
+  });
+
+  it('满级排除后仍优先满足 highHandOnly 与 excludeHighCardUnlessBuild，绝不塞回 Lv.15 牌型', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 5000);
+    // 1. highHandOnly（3 选 1）仅剩 2 个未满级大牌（flush / straight），其余 5 个大牌均 Lv.15
+    const highPartialPlayer: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: makeAllManualLevels(15, {
+        flush: 8,
+        straight: 4,
+        high_card: 1,
+        pair: 1,
+        two_pair: 1,
+      }),
+    };
+    const highShop = injectManualSlot(
+      openNightShop(12, highPartialPlayer, [], new SeededRng('bal03-high-init')),
+      'manual_high_hand',
+    );
+    for (let i = 0; i < 20; i++) {
+      const res = buyShelfItem(highShop, highPartialPlayer, 7, new SeededRng(`bal03-high-${i}`));
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      const choices = res.state.pendingManualPack!.choices;
+      expect(choices).toHaveLength(3);
+      expect(choices).toContain('flush');
+      expect(choices).toContain('straight');
+      for (const ht of choices) {
+        expect(highPartialPlayer.manualLevels[ht]).toBeLessThan(15);
+      }
+    }
+
+    // 2. excludeHighCardUnlessBuild（4 选 2）仅剩 2 个非散牌未满级 + high_card 未满级
+    const exHighCardPlayer: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: makeAllManualLevels(15, {
+        pair: 3,
+        two_pair: 5,
+        high_card: 1,
+      }),
+    };
+    const gmShop = injectManualSlot(
+      openNightShop(12, exHighCardPlayer, [], new SeededRng('bal03-gm-init')),
+      'manual_grandmaster_tome',
+    );
+    const gmRes = buyShelfItem(gmShop, exHighCardPlayer, 7, new SeededRng('bal03-gm-1'));
+    expect(gmRes.ok).toBe(true);
+    if (gmRes.ok) {
+      const pending = gmRes.state.pendingManualPack!;
+      expect(pending.choices).toHaveLength(3);
+      expect(new Set(pending.choices)).toEqual(new Set(['pair', 'two_pair', 'high_card']));
+      expect(pending.remainingPicks).toBe(2);
+    }
+  });
+
+  it('flush: 14 选 +2 级 manual_high_hand 精准夹取至 Lv.15，且已满 Lv.15 禁止升级', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 500);
+    const lv14Player: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: { ...base.manualLevels, flush: 14 },
+    };
+    const shop = openNightShop(10, lv14Player, [], new SeededRng('bal03-cap-14'));
+    const pendingState: ShopState = {
+      ...shop,
+      pendingManualPack: {
+        slotIndex: 7,
+        choices: ['flush', 'straight', 'full_house'],
+        remainingPicks: 1,
+        levelsPerPick: 2,
+        packId: 'manual_high_hand',
+        packName: '大牌秘典',
+      },
+    };
+    const picked = pickManualFromPack(pendingState, lv14Player, 0);
+    expect(picked.ok).toBe(true);
+    if (picked.ok) {
+      expect(picked.handType).toBe('flush');
+      expect(picked.newLevel).toBe(15);
+      expect(picked.player.manualLevels.flush).toBe(15);
+      expect(picked.state.pendingManualPack).toBeNull();
+    }
+
+    // 人为构造含已满 Lv.15 的 pendingManualPack 时拒绝升级且不空耗选择
+    const lv15Player: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: { ...base.manualLevels, flush: 15 },
+    };
+    const blockedState: ShopState = {
+      ...shop,
+      pendingManualPack: {
+        slotIndex: 7,
+        choices: ['flush', 'straight'],
+        remainingPicks: 1,
+        levelsPerPick: 2,
+        packId: 'manual_high_hand',
+        packName: '大牌秘典',
+      },
+    };
+    const blocked = pickManualFromPack(blockedState, lv15Player, 0);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.player.manualLevels.flush).toBe(15);
+    expect(blocked.state.pendingManualPack?.remainingPicks).toBe(1);
+    expect(blocked.state.pendingManualPack?.choices).toEqual(['flush', 'straight']);
+  });
+
+  it('仅剩 1 本未满级时开 manual_grandmaster_tome（4 选 2）安全收敛为 1 选 1', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const oneLeftPlayer: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: makeAllManualLevels(15, { two_pair: 14 }),
+    };
+    const shop = injectManualSlot(
+      openNightShop(12, oneLeftPlayer, [], new SeededRng('bal03-one-left')),
+      'manual_grandmaster_tome',
+    );
+    const bought = buyShelfItem(shop, oneLeftPlayer, 7, new SeededRng('bal03-one-left-buy'));
+    expect(bought.ok).toBe(true);
+    if (bought.ok) {
+      const pending = bought.state.pendingManualPack!;
+      expect(pending.choices).toEqual(['two_pair']);
+      expect(pending.remainingPicks).toBe(1);
+      expect(pending.levelsPerPick).toBe(2);
+
+      const picked = pickManualFromPack(bought.state, bought.player, 0);
+      expect(picked.ok).toBe(true);
+      if (picked.ok) {
+        expect(picked.newLevel).toBe(15);
+        expect(picked.player.manualLevels.two_pair).toBe(15);
+        expect(picked.state.pendingManualPack).toBeNull();
+      }
+    }
+
+    // 第 5 夜无 5 同点但其余 9 牌型全满、仅剩 five_of_a_kind 未满级时，仍安全回退至 five_of_a_kind（1 选 1）
+    const onlyFiveLeft: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: makeAllManualLevels(15, { five_of_a_kind: 1 }),
+    };
+    const n5Shop = injectManualSlot(
+      openNightShop(5, onlyFiveLeft, [], new SeededRng('bal03-five-left')),
+      'manual_grandmaster_tome',
+    );
+    const n5Bought = buyShelfItem(n5Shop, onlyFiveLeft, 7, new SeededRng('bal03-five-left-buy'));
+    expect(n5Bought.ok).toBe(true);
+    if (n5Bought.ok) {
+      expect(n5Bought.state.pendingManualPack!.choices).toEqual(['five_of_a_kind']);
+      expect(n5Bought.state.pendingManualPack!.remainingPicks).toBe(1);
+    }
+  });
+
+  it('全 10 牌型均 Lv.15 时 buyShelfItem 拒绝扣费并返回明确中文原因', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 500);
+    const allMaxPlayer: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: makeAllManualLevels(15),
+    };
+    const shop = injectManualSlot(
+      openNightShop(12, allMaxPlayer, [], new SeededRng('bal03-all-max')),
+      'manual_grandmaster_tome',
+    );
+    const res = buyShelfItem(shop, allMaxPlayer, 7, new SeededRng('bal03-all-max-buy'));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.reason).toBe('全部诀谱已满 Lv.15');
+    }
+    expect(res.player.inkDrops).toBe(500);
+    expect(res.state.slots[7]!.sold).toBe(false);
+    expect(res.state.pendingManualPack).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { ELEMENT_META, WALKERS_BY_ID, WAX_SEALS, WICKS_BY_ID } from '../data';
+import { ELEMENT_META, HAND_BASE_STATS, WALKERS_BY_ID, WAX_SEALS, WICKS_BY_ID } from '../data';
 import { collectPassiveRuleModifiers } from '../sim/cards/cardEngine';
 import {
   DEFAULT_HAND_LIMIT,
@@ -1033,7 +1033,12 @@ export class HandUI {
     this.previewEl.classList.toggle('is-build-miss', isBuildMiss);
 
     const nameSpan = createEl(doc, 'span', 'iw-preview-hand-name', preview.handName);
-    const lvSpan = createEl(doc, 'span', 'iw-preview-lv', `Lv.${preview.level}`);
+    const lvText = preview.inheritedFrom ? `Lv.${preview.level}(承)` : `Lv.${preview.level}`;
+    const lvSpan = createEl(doc, 'span', 'iw-preview-lv', lvText);
+    if (preview.inheritedFrom) {
+      const parentName = HAND_BASE_STATS[preview.inheritedFrom].name;
+      lvSpan.title = `自身 Lv.${preview.ownLevel ?? 1}，继承「${parentName}」Lv.${preview.inheritedLevel ?? preview.level}`;
+    }
     nameSpan.appendChild(lvSpan);
 
     const mathWrap = createEl(doc, 'span', 'iw-preview-math');

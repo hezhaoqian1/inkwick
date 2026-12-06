@@ -9521,7 +9521,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     }
   });
 
-  it('[Track1-T2] 高诀谱实分择优：影刻三条 Lv.14 压过五条 Lv.1，霜流同素 Lv.12 压过顺同素 Lv.1（含 <=8 与 >8 扩手）', () => {
+  it('[Track1-T2] 高诀谱实分择优：同源高阶继承下五条/同素顺子反超，非同源倒挂下三条 Lv.14 压过葫芦 Lv.1（含 <=8 与 >8 扩手）', () => {
     const mk = (
       id: string,
       element: Card['element'],
@@ -9529,7 +9529,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       seal: Card['seal'] = 'none',
     ): Card => ({ id, element, rank, seal });
 
-    // 2a. N14 影刻重牌流：three_of_a_kind Lv.14 vs full_house Lv.6 vs four_of_a_kind Lv.1 vs five_of_a_kind Lv.1
+    // 2a. [BAL-CARDS-02] 同源继承反超：影刻三条 Lv.14 下，five_of_a_kind Lv.1 继承 Lv.14 严格反超三条 Lv.14
     const shadowWicks: readonly WickState[] = [
       { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
       { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
@@ -9548,7 +9548,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     ];
     const shadowLevels = {
       three_of_a_kind: 14,
-      full_house: 6,
+      full_house: 1,
       four_of_a_kind: 1,
       five_of_a_kind: 1,
     } as const;
@@ -9560,8 +9560,13 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     };
 
     const tripsPreview = computeHandPreview(shadowHand7, [0, 1, 2], shadowCtx)!;
+    const quadsPreview = computeHandPreview(shadowHand7, [0, 1, 2, 3], shadowCtx)!;
     const quintsPreview = computeHandPreview(shadowHand7, [0, 1, 2, 3, 4], shadowCtx)!;
-    expect(tripsPreview.estimatedScore).toBeGreaterThan(quintsPreview.estimatedScore * 2);
+    expect(quintsPreview.level).toBe(14);
+    expect(quintsPreview.ownLevel).toBe(1);
+    expect(quintsPreview.inheritedFrom).toBe('three_of_a_kind');
+    expect(quintsPreview.estimatedScore).toBeGreaterThan(quadsPreview.estimatedScore);
+    expect(quadsPreview.estimatedScore).toBeGreaterThan(tripsPreview.estimatedScore);
 
     const shadowCue7 = computeBuildReadyHandCue(
       shadowHand7,
@@ -9571,11 +9576,11 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       shadowCtx,
     )!;
     expect(shadowCue7).not.toBeNull();
-    expect(shadowCue7.handType).toBe('three_of_a_kind');
-    expect(shadowCue7.recommendedCardIds).toHaveLength(3);
-    expect(shadowCue7.estimatedEffectiveScore).toBe(tripsPreview.estimatedScore);
+    expect(shadowCue7.handType).toBe('five_of_a_kind');
+    expect(shadowCue7.recommendedCardIds).toHaveLength(5);
+    expect(shadowCue7.estimatedEffectiveScore).toBe(quintsPreview.estimatedScore);
 
-    // 10 张扩手路径同样选 three_of_a_kind
+    // 10 张扩手路径同样选继承反超后的 five_of_a_kind
     const shadowHand10: readonly Card[] = [
       ...shadowHand7,
       mk('sh_e2', 'ember', 2),
@@ -9587,10 +9592,10 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       effectiveMaxHandSize: 10,
     })!;
     expect(shadowCue10).not.toBeNull();
-    expect(shadowCue10.handType).toBe('three_of_a_kind');
-    expect(shadowCue10.recommendedCardIds).toHaveLength(3);
+    expect(shadowCue10.handType).toBe('five_of_a_kind');
+    expect(shadowCue10.recommendedCardIds).toHaveLength(5);
 
-    // 2b. N14 霜流：flush Lv.12 vs straight_flush Lv.1，手持霜 10-9-8-7-6 + 霜 2
+    // 2b. [BAL-CARDS-02] 同源继承反超：霜流 flush Lv.12 vs straight_flush Lv.1，顺同素继承 Lv.12 严格反超同素
     const frostWicks: readonly WickState[] = [
       { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
       { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
@@ -9615,8 +9620,11 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     const sfPreview = computeHandPreview(frostHand6, [0, 1, 2, 3, 4], frostCtx)!;
     const flushPreview = computeHandPreview(frostHand6, [0, 1, 2, 3, 5], frostCtx)!;
     expect(sfPreview.handType).toBe('straight_flush');
+    expect(sfPreview.level).toBe(12);
+    expect(sfPreview.ownLevel).toBe(1);
+    expect(sfPreview.inheritedFrom).toBe('flush');
     expect(flushPreview.handType).toBe('flush');
-    expect(flushPreview.estimatedScore).toBeGreaterThan(sfPreview.estimatedScore * 2);
+    expect(sfPreview.estimatedScore).toBeGreaterThan(flushPreview.estimatedScore * 2);
 
     const frostCue6 = computeBuildReadyHandCue(
       frostHand6,
@@ -9626,10 +9634,9 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       frostCtx,
     )!;
     expect(frostCue6).not.toBeNull();
-    expect(frostCue6.handType).toBe('flush');
-    expect(frostCue6.estimatedEffectiveScore).toBe(flushPreview.estimatedScore);
+    expect(frostCue6.handType).toBe('straight_flush');
+    expect(frostCue6.estimatedEffectiveScore).toBe(sfPreview.estimatedScore);
 
-    // 10 张扩手路径（走 scanStructuredHandCandidates 同素顺子降档）同样选 flush
     const frostHand10: readonly Card[] = [
       ...frostHand6,
       mk('sf_e3', 'ember', 3),
@@ -9642,8 +9649,51 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       effectiveMaxHandSize: 10,
     })!;
     expect(frostCue10).not.toBeNull();
-    expect(frostCue10.handType).toBe('flush');
-    expect(frostCue10.estimatedEffectiveScore).toBeGreaterThan(sfPreview.estimatedScore * 2);
+    expect(frostCue10.handType).toBe('straight_flush');
+    expect(frostCue10.estimatedEffectiveScore).toBeGreaterThan(flushPreview.estimatedScore * 2);
+
+    // 2c. 真实非同源诀谱倒挂：three_of_a_kind Lv.14 vs full_house Lv.1（葫芦不继承三条），实分择优仍正确推荐三条（含 <=8 与 >8 扩手）
+    const nonLineageHand7: readonly Card[] = [
+      mk('nl_s10a', 'shadow', 10),
+      mk('nl_s10b', 'shadow', 10),
+      mk('nl_s10c', 'shadow', 10),
+      mk('nl_s9a', 'shadow', 9),
+      mk('nl_s9b', 'shadow', 9),
+      mk('nl_e2', 'ember', 2),
+      mk('nl_f4', 'frost', 4),
+    ];
+    const nlTrips = computeHandPreview(nonLineageHand7, [0, 1, 2], shadowCtx)!;
+    const nlFullHouse = computeHandPreview(nonLineageHand7, [0, 1, 2, 3, 4], shadowCtx)!;
+    expect(nlFullHouse.handType).toBe('full_house');
+    expect(nlFullHouse.level).toBe(1);
+    expect(nlFullHouse.inheritedFrom).toBeUndefined();
+    expect(nlTrips.estimatedScore).toBeGreaterThan(nlFullHouse.estimatedScore * 2);
+
+    const nlCue7 = computeBuildReadyHandCue(
+      nonLineageHand7,
+      shadowWicks,
+      WICKS_BY_ID,
+      SECTS,
+      shadowCtx,
+    )!;
+    expect(nlCue7).not.toBeNull();
+    expect(nlCue7.handType).toBe('three_of_a_kind');
+    expect(nlCue7.recommendedCardIds).toHaveLength(3);
+    expect(nlCue7.estimatedEffectiveScore).toBe(nlTrips.estimatedScore);
+
+    const nonLineageHand10: readonly Card[] = [
+      ...nonLineageHand7,
+      mk('nl_t6', 'thunder', 6),
+      mk('nl_e7', 'ember', 7),
+      mk('nl_f8', 'frost', 8),
+    ];
+    const nlCue10 = computeBuildReadyHandCue(nonLineageHand10, shadowWicks, WICKS_BY_ID, SECTS, {
+      ...shadowCtx,
+      effectiveMaxHandSize: 10,
+    })!;
+    expect(nlCue10).not.toBeNull();
+    expect(nlCue10.handType).toBe('three_of_a_kind');
+    expect(nlCue10.recommendedCardIds).toHaveLength(3);
   });
 
   it('[Track1-T3] 选中素纸同素触发「蜡封优化改选」提示（增益>=15%），选中最优蜡封同素后 betterHandHint 为 null', () => {

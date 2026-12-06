@@ -2995,6 +2995,26 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       effectiveBaseScore: 99,
       baseText: '30×3×1.1 → 99',
     });
+
+    // 5. [BAL-CARDS-02] 同源继承：flush Lv.12 + straight_flush 自身 Lv.2 -> 结算与战报按 Lv.12(承) 展示并算分
+    const inheritedSummary: RunResultSummary = {
+      ...baseSummary,
+      allHandBaseMultBonus: 0,
+      manualLevels: { flush: 12, straight_flush: 2 },
+    };
+    const inheritedVm = computeRunMetricsView(inheritedSummary);
+    expect(inheritedVm.upgradedManuals).toHaveLength(2);
+    const sfManual = inheritedVm.upgradedManuals.find((m) => m.handType === 'straight_flush')!;
+    expect(sfManual).toMatchObject({
+      level: 12,
+      ownLevel: 2,
+      inheritedFrom: 'flush',
+      effectiveLevel: 12,
+      baseChips: 710,
+      baseMult: 76,
+      effectiveBaseScore: 107920,
+    });
+    expect(formatRunShareText(inheritedSummary)).toContain('同元素顺子 Lv.12(承)');
   });
 
   it('RunResultUI DOM renders 5-misc temporary level badge (Lv.X+1 + tooltip) and Crimson Moon anomaly header cleanly', () => {

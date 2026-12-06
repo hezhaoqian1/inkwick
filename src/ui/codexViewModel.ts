@@ -23,6 +23,7 @@ import {
   WICKS_BY_ID,
   deriveWickSynergyTag,
   formatWeaponTierStatSummary,
+  resolveEffectiveManualLevel,
   resolveFusionType,
   type CardPackDefinition,
   type ElementMeta,
@@ -170,6 +171,8 @@ export interface HandCodexEntry {
   readonly description: string;
   readonly scoringCardCount: number;
   readonly level: number;
+  readonly ownLevel?: number;
+  readonly inheritedFrom?: HandType | null;
   readonly currentChips: number;
   readonly currentMult: number;
   readonly chipsPerLevel: number;
@@ -511,7 +514,8 @@ export function buildHandCodexEntries(
 ): readonly HandCodexEntry[] {
   return HAND_TYPES_ASCENDING.map((handType) => {
     const base = HAND_BASE_STATS[handType];
-    const level = Math.max(1, Math.floor(manualLevels?.[handType] ?? 1));
+    const resolved = resolveEffectiveManualLevel(handType, manualLevels);
+    const level = resolved.effectiveLevel;
     const currentChips = base.baseChips + (level - 1) * base.chipsPerLevel;
     const currentMult = base.baseMult + (level - 1) * base.multPerLevel;
     const powerNumStr =
@@ -558,6 +562,9 @@ export function buildHandCodexEntries(
       description: base.description,
       scoringCardCount: HAND_SCORING_CARD_COUNT[handType],
       level,
+      ...(resolved.inheritedFrom !== null
+        ? { ownLevel: resolved.ownLevel, inheritedFrom: resolved.inheritedFrom }
+        : {}),
       currentChips,
       currentMult,
       chipsPerLevel: base.chipsPerLevel,

@@ -4,6 +4,7 @@ import {
   CARD_PACK_CATALOG,
   HAND_BASE_STATS,
   MANUAL_PACK_CATALOG,
+  MAX_MANUAL_LEVEL,
   SECTS,
   SHOP_ITEMS_BY_ID,
   SHOP_WEAPON_SPECS,
@@ -16,7 +17,15 @@ import {
 import { collectHandEvalOptions, evaluateHand } from '../../src/sim/cards/handEvaluator';
 import { scoreHand } from '../../src/sim/cards/scoring';
 import { SeededRng } from '../../src/sim/core/rng';
-import type { Card, PlayerStats, WeaponTier, WickState } from '../../src/sim/contracts';
+import {
+  HAND_TYPES_ASCENDING,
+  type Card,
+  type HandType,
+  type ManualLevelMap,
+  type PlayerStats,
+  type WeaponTier,
+  type WickState,
+} from '../../src/sim/contracts';
 import {
   analyzeHeavyRankCandidates,
   analyzeStraightScrollWindows,
@@ -25,6 +34,7 @@ import {
   getCurrentRerollPrice,
   openNightShop,
   pickCardFromPack,
+  pickManualFromPack,
   reorderWicks,
   rerollShop,
   sellWickInShop,
@@ -73,6 +83,7 @@ import {
   previewWeaponSellImpact,
   previewWickPurchaseResonance,
   previewWickSellImpact,
+  projectShopPlayerForPreviewAction,
   sortDeckCards,
 } from '../../src/ui/shopViewModel';
 import { UI_STYLE_ELEMENT_ID, UI_THEME } from '../../src/ui/styles';
@@ -967,14 +978,14 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
 
     const models = buildShopShelfViewModels(customState, player, undefined, SHOP_ITEMS_BY_ID);
 
-    // 1. 凡品（已持 2 件，无上限，流派 thunder/shadow 未命中）
+    // 1. 凡品（已持 2 件，[BAL-CARDS-01] 补齐防具/闪避限持 maxOwned=4，流派 thunder/shadow 未命中）
     expect(models[0]!.rarity).toBe('common');
     expect(models[0]!.isLegendary).toBe(false);
     expect(models[0]!.accentColor).toBe('#7A8E96');
     expect(models[0]!.subtitle).toBe('凡品器物');
     expect(models[0]!.synergyTag).toBe('轻身走位');
     expect(models[0]!.synergyMatched).toBe(false);
-    expect(models[0]!.ownedBadge).toBe('已持 ×2');
+    expect(models[0]!.ownedBadge).toBe('已持 2/4');
     expect(models[0]!.canBuy).toBe(true);
 
     // 2. 良品（未持有，无上限，流派 shadow/misc 未命中）
@@ -2336,12 +2347,27 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       manualName: '《贯虹诀》',
       currentLevel: 1,
       nextLevel: 3,
+      effectiveCurrentLevel: 2,
+      effectiveNextLevel: 3,
+      inheritedFrom: 'flush',
       levelsPerPick: 2,
-      currentChips: 105,
-      currentMult: 10,
+      currentChips: 160,
+      currentMult: 16,
       nextChips: 215,
       nextMult: 22,
-      growthText: '+110 筹码 / +12 倍率（+2 级）',
+      growthText: '+55 筹码 / +6 倍率（已承「同元素」Lv.2，实增 +1 级）',
+    });
+    expect(doubleLvChoices[2]).toMatchObject({
+      choiceIndex: 2,
+      handType: 'full_house',
+      currentLevel: 1,
+      nextLevel: 3,
+      levelsPerPick: 2,
+      currentChips: 62,
+      currentMult: 6,
+      nextChips: 142,
+      nextMult: 14,
+      growthText: '+80 筹码 / +8 倍率（+2 级）',
     });
     for (const c of doubleLvChoices) {
       const visible = `${c.handName} ${c.manualName} ${c.description} ${c.growthText}`;
@@ -11911,5 +11937,609 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(aggT2Hits / 160).toBeGreaterThanOrEqual(0.35);
     expect(aggT2Merged / 160).toBeGreaterThanOrEqual(0.28);
     expect(aggT2Hits).toBeGreaterThanOrEqual((aggT3Total / t3Ids.length) * 3);
+  });
+
+  it('[BAL-CARDS-01] formatPlayerStatsView 对生命回复 >= 15 与护甲 >= 35 准确展示 (顶) 与 capped 态', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0).stats;
+    const entries = formatPlayerStatsView({ ...base, hpRegen: 22, armor: 48, dodge: 0.75 });
+    const regen = entries.find((e) => e.key === 'hpRegen')!;
+    const armor = entries.find((e) => e.key === 'armor')!;
+    const dodge = entries.find((e) => e.key === 'dodge')!;
+    expect(regen.tone).toBe('capped');
+    expect(regen.valueText).toBe('+15/s (顶)');
+    expect(armor.tone).toBe('capped');
+    expect(armor.valueText).toBe('35 (减伤70%) (顶)');
+    expect(dodge.tone).toBe('capped');
+    expect(dodge.valueText).toBe('60% (顶)');
+  });
+
+  it('[BAL-CARDS-02] buildManualPackChoicesViewModel 与 ShopUI 十诀谱表同源继承同步（不虚报假跳幅、展示 (承) 与纯中文 tooltip）', () => {
+    const englishEnumRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind)\b/i;
+
+    // 1. 继承平台期：flush Lv.12 / straight_flush Lv.1 升 +1 级 -> 自身 Lv.1→Lv.2，实效 Lv.12→Lv.12（+0%，绝不虚报假跳幅）
+    const sfChoices = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight_flush', 'flush'], levelsPerPick: 1 },
+      { flush: 12, straight_flush: 1 },
+      [],
+      WICKS_BY_ID,
+    );
+    const sfChoice = sfChoices[0]!;
+    const flushChoice = sfChoices[1]!;
+    expect(sfChoice.currentLevel).toBe(1);
+    expect(sfChoice.nextLevel).toBe(2);
+    expect(sfChoice.effectiveCurrentLevel).toBe(12);
+    expect(sfChoice.effectiveNextLevel).toBe(12);
+    expect(sfChoice.inheritedFrom).toBe('flush');
+    expect(sfChoice.currentChips).toBe(710);
+    expect(sfChoice.currentMult).toBe(76);
+    expect(sfChoice.nextChips).toBe(710);
+    expect(sfChoice.nextMult).toBe(76);
+    expect(sfChoice.currentBaseScore).toBe(107920);
+    expect(sfChoice.nextBaseScore).toBe(107920);
+    expect(sfChoice.baseScoreGainPct).toBe(0);
+    expect(sfChoice.baseScoreJumpText).toContain('基础分 107920 → 107920（+0%');
+    expect(sfChoice.growthText).toBe('已承「同元素」Lv.12（本卷暂不增实分）');
+    expect(sfChoice.deckFitHint).toContain('已承「同元素」Lv.12（本卷暂不增实分）');
+    expect(sfChoice.deckFitTone).toBe('caution');
+    expect(sfChoice.deckFitHint).not.toMatch(englishEnumRe);
+    expect(flushChoice.inheritedFrom).toBeNull();
+    expect(flushChoice.baseScoreGainPct).toBeGreaterThan(0);
+
+    // 2. 传入牌组时，平台期提示保留且位于适性评语前；传递继承 five_of_a_kind ← three_of_a_kind Lv.14 同样 +0%
+    const basePlayer = createInitialShopPlayer('frost_wanderer', 100);
+    const withDeckChoices = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight_flush', 'five_of_a_kind'], levelsPerPick: 1 },
+      { flush: 12, straight_flush: 1, three_of_a_kind: 14, four_of_a_kind: 1, five_of_a_kind: 1 },
+      [],
+      WICKS_BY_ID,
+      basePlayer.deck,
+    );
+    expect(withDeckChoices[0]!.deckFitHint).toContain('已承「同元素」Lv.12（本卷暂不增实分）');
+    expect(withDeckChoices[0]!.deckFitTone).toBe('caution');
+    expect(withDeckChoices[1]!.inheritedFrom).toBe('three_of_a_kind');
+    expect(withDeckChoices[1]!.baseScoreGainPct).toBe(0);
+    expect(withDeckChoices[1]!.deckFitHint).toContain('已承「三条」Lv.14（本卷暂不增实分）');
+
+    // 3. 部分突破继承：flush Lv.2 / straight_flush Lv.1 研习 +2 级 -> 自身 1→3，实效 2→3（按实增 +1 级算分）
+    const breakChoices = buildManualPackChoicesViewModel(
+      { slotIndex: 7, choices: ['straight_flush'], levelsPerPick: 2 },
+      { flush: 2, straight_flush: 1 },
+      [],
+      WICKS_BY_ID,
+    );
+    const br = breakChoices[0]!;
+    expect(br.currentLevel).toBe(1);
+    expect(br.nextLevel).toBe(3);
+    expect(br.effectiveCurrentLevel).toBe(2);
+    expect(br.effectiveNextLevel).toBe(3);
+    expect(br.currentChips).toBe(105 + 55);
+    expect(br.currentMult).toBe(10 + 6);
+    expect(br.nextChips).toBe(105 + 2 * 55);
+    expect(br.nextMult).toBe(10 + 2 * 6);
+    expect(br.growthText).toContain('已承「同元素」Lv.2，实增 +1 级');
+    expect(br.baseScoreGainPct).toBe(Math.round(((br.nextBaseScore - br.currentBaseScore) / br.currentBaseScore) * 100));
+
+    // 4. ShopUI DOM：右栏十牌型诀谱表展示 Lv.12(承) / Lv.12+1(承) 与纯中文 tooltip（零英文枚举泄漏）
+    class InheritDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      children: InheritDomEl[] = [];
+      parent: InheritDomEl | null = null;
+      ownerDocument: InheritDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: InheritDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: InheritDomEl): InheritDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: InheritDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: InheritDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {
+        // noop
+      }
+      findAll(pred: (el: InheritDomEl) => boolean): InheritDomEl[] {
+        const res: InheritDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class InheritDomDoc {
+      defaultView = null;
+      head: InheritDomEl;
+      private byId = new Map<string, InheritDomEl>();
+      constructor() {
+        this.head = new InheritDomEl(this, 'head');
+      }
+      getElementById(id: string): InheritDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): InheritDomEl {
+        const el = new InheritDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const inheritPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      manualLevels: {
+        ...basePlayer.manualLevels,
+        flush: 12,
+        straight_flush: 1,
+        three_of_a_kind: 14,
+        four_of_a_kind: 1,
+        five_of_a_kind: 1,
+      },
+    };
+    const shopState = openNightShop(12, inheritPlayer, [], new SeededRng('bal-cards-02-shop'));
+    const doc = new InheritDomDoc();
+    const mountEl = new InheritDomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      ui.update(shopState, inheritPlayer);
+      const cells = mountEl.findAll((el) => el.classList.contains('iw-manual-cell'));
+      expect(cells).toHaveLength(10);
+      for (const c of cells) {
+        expect(c.allText()).not.toMatch(englishEnumRe);
+        expect(c.title).not.toMatch(englishEnumRe);
+      }
+      const getCell = (ht: string) => cells.find((c) => c.dataset.handType === ht)!;
+      expect(getCell('straight_flush').allText()).toContain('Lv.12(承)');
+      expect(getCell('straight_flush').title).toContain('自身 Lv.1，继承「同元素」Lv.12');
+      expect(getCell('straight_flush').title).toContain('710筹 × 76倍');
+      expect(getCell('straight_flush').title).toContain('基分 107920');
+      expect(getCell('four_of_a_kind').allText()).toContain('Lv.14(承)');
+      expect(getCell('four_of_a_kind').title).toContain('自身 Lv.1，继承「三条」Lv.14');
+      expect(getCell('five_of_a_kind').allText()).toContain('Lv.14(承)');
+      expect(getCell('five_of_a_kind').title).toContain('自身 Lv.1，继承「三条」Lv.14');
+      expect(getCell('flush').allText()).not.toContain('(承)');
+      expect(getCell('full_house').allText()).toContain('Lv.1');
+      expect(getCell('full_house').allText()).not.toContain('(承)');
+
+      // 带 5 杂「墨海通玄」临时 +1 级时显示 Lv.12+1(承)
+      const fiveMiscPlayer: ShopPlayerSnapshot = {
+        ...inheritPlayer,
+        wicks: [
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+          { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+        ],
+      };
+      ui.update(shopState, fiveMiscPlayer);
+      const sfMiscCell = mountEl.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'straight_flush',
+      )[0]!;
+      expect(sfMiscCell.allText()).toContain('Lv.12+1(承)');
+      expect(sfMiscCell.title).toContain('自身 Lv.1，继承「同元素」Lv.12');
+      expect(sfMiscCell.title).not.toMatch(englishEnumRe);
+    } finally {
+      ui.destroy();
+    }
+  });
+
+  it('[BAL-CARDS-03] 满级 Lv.15 夹取预览、全满禁购、悬停转推与 ShopUI 十牌型表/浮层零英文泄漏渲染', () => {
+    const englishEnumRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|manual_standard|manual_sect_codex|manual_high_hand|manual_double_scroll|manual_grandmaster_tome)\b/i;
+
+    const makeAllManualLevels = (lv: number, overrides?: Partial<ManualLevelMap>): ManualLevelMap => {
+      const out = {} as Record<HandType, number>;
+      for (const ht of HAND_TYPES_ASCENDING) out[ht] = lv;
+      if (overrides) {
+        for (const [k, v] of Object.entries(overrides)) {
+          if (v !== undefined) out[k as HandType] = v;
+        }
+      }
+      return out as ManualLevelMap;
+    };
+
+    const base = createInitialShopPlayer('frost_wanderer', 500);
+    const lv14Player: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_broken_bridge_snow', sect: 'frost', stacks: 0 },
+        { id: 'wick_frost_mirror', sect: 'frost', stacks: 0 },
+      ],
+      manualLevels: { ...base.manualLevels, flush: 14 },
+    };
+
+    // 1. buildManualPackChoicesViewModel：flush Lv.14 遇 +2 级大牌秘典精准按 +1 级实增量计算
+    const vms = buildManualPackChoicesViewModel(
+      {
+        slotIndex: 7,
+        choices: ['flush', 'straight'],
+        remainingPicks: 1,
+        levelsPerPick: 2,
+        packId: 'manual_high_hand',
+        packName: '大牌秘典',
+      },
+      lv14Player.manualLevels,
+      lv14Player.wicks,
+      WICKS_BY_ID,
+      lv14Player.deck,
+    );
+    const flushVm = vms[0]!;
+    expect(flushVm.currentLevel).toBe(14);
+    expect(flushVm.nextLevel).toBe(15);
+    expect(flushVm.actualLevelsGained).toBe(1);
+    expect(flushVm.currentChips).toBe(38 + 13 * 32);
+    expect(flushVm.currentMult).toBe(4 + 13 * 3);
+    expect(flushVm.nextChips).toBe(38 + 14 * 32);
+    expect(flushVm.nextMult).toBe(4 + 14 * 3);
+    expect(flushVm.nextBaseScore).toBe(Math.round(486 * 46 * 1.52));
+    expect(flushVm.baseScoreGainPct).toBe(
+      Math.round(((flushVm.nextBaseScore - flushVm.currentBaseScore) / flushVm.currentBaseScore) * 100),
+    );
+    expect(flushVm.growthText).toContain('+32 筹码 / +3 倍率');
+    expect(flushVm.growthText).toContain('+1 级');
+    expect(flushVm.growthText).toContain('满');
+    expect(flushVm.growthText).not.toContain('+2 级');
+    expect(flushVm.growthText).not.toContain('Lv.16');
+
+    // 2. projectShopPlayerForPreviewAction 与 pickManualFromPack 100% 比特级一致；flush: 15 返回 null
+    expect(MAX_MANUAL_LEVEL).toBe(15);
+    const shop14 = openNightShop(10, lv14Player, [], new SeededRng('bal03-vm-14'));
+    const projected14 = projectShopPlayerForPreviewAction(
+      shop14,
+      lv14Player,
+      { kind: 'pick_manual', handType: 'flush', levelsPerPick: 2 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(projected14).not.toBeNull();
+    expect(projected14!.projectedPlayer.manualLevels.flush).toBe(15);
+    expect(projected14!.actionLabel).toContain('+1 级');
+    expect(projected14!.actionLabel).not.toContain('+2 级');
+
+    const deltaPlus2 = previewShopDeckBuildHealthAction(
+      shop14,
+      lv14Player,
+      { kind: 'pick_manual', handType: 'flush', levelsPerPick: 2 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    const deltaPlus1 = previewShopDeckBuildHealthAction(
+      shop14,
+      lv14Player,
+      { kind: 'pick_manual', handType: 'flush', levelsPerPick: 1 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(deltaPlus2).not.toBeNull();
+    expect(deltaPlus1).not.toBeNull();
+    expect(deltaPlus2!.after.avgSmartScore).toBe(deltaPlus1!.after.avgSmartScore);
+    expect(deltaPlus2!.smartScoreDelta).toBe(deltaPlus1!.smartScoreDelta);
+
+    const lv15Player: ShopPlayerSnapshot = {
+      ...lv14Player,
+      manualLevels: { ...lv14Player.manualLevels, flush: 15 },
+    };
+    expect(
+      projectShopPlayerForPreviewAction(
+        shop14,
+        lv15Player,
+        { kind: 'pick_manual', handType: 'flush', levelsPerPick: 2 },
+        WICKS_BY_ID,
+        SHOP_ITEMS_BY_ID,
+      ),
+    ).toBeNull();
+    const deltaAtCap = previewShopDeckBuildHealthAction(
+      shop14,
+      lv15Player,
+      { kind: 'pick_manual', handType: 'flush', levelsPerPick: 2 },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(deltaAtCap).toBeNull();
+
+    // 与 pickManualFromPack 实算后 player 快照及 computeShopDeckBuildHealth 100% 比特级一致
+    const pickedRes = pickManualFromPack(
+      {
+        ...shop14,
+        pendingManualPack: {
+          slotIndex: 7,
+          choices: ['flush'],
+          remainingPicks: 1,
+          levelsPerPick: 2,
+          packId: 'manual_high_hand',
+          packName: '大牌秘典',
+        },
+      },
+      lv14Player,
+      0,
+    );
+    expect(pickedRes.ok).toBe(true);
+    if (pickedRes.ok) {
+      expect(projected14!.projectedPlayer).toEqual(pickedRes.player);
+      const actualAfter = computeShopDeckBuildHealth(pickedRes.state, pickedRes.player, WICKS_BY_ID);
+      expect(deltaPlus2!.after.avgSmartScore).toBe(actualAfter!.avgSmartScore);
+    }
+
+    // 3. 全 10 牌型均 Lv.15 时 buildShopShelfViewModels 禁购秘籍卷轴
+    const allMaxPlayer: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 500,
+      manualLevels: makeAllManualLevels(15),
+    };
+    const allMaxShop = openNightShop(12, allMaxPlayer, [], new SeededRng('bal03-vm-allmax'));
+    const shelfVms = buildShopShelfViewModels(allMaxShop, allMaxPlayer);
+    const manualShelfVm = shelfVms[7]!;
+    expect(manualShelfVm.item.category).toBe('manual');
+    expect(manualShelfVm.canBuy).toBe(false);
+    expect(manualShelfVm.disabledReason).toBe('全部诀谱已满 Lv.15');
+    const brokeAllMaxVm = buildShopShelfViewModels(allMaxShop, { ...allMaxPlayer, inkDrops: 0 })[7]!;
+    expect(brokeAllMaxVm.canBuy).toBe(false);
+    expect(brokeAllMaxVm.disabledReason).toBe('全部诀谱已满 Lv.15');
+
+    // 4. previewManualPackShelfHover 自动排除满级 flush 并转推副牌型
+    const highHandDef = MANUAL_PACK_CATALOG.find((p) => p.id === 'manual_high_hand')!;
+    const highHandSlot = {
+      slotIndex: 7,
+      category: 'manual' as const,
+      id: highHandDef.id,
+      packId: highHandDef.id,
+      packKind: highHandDef.kind,
+      rarity: highHandDef.rarity,
+      levelsPerPick: highHandDef.levelsPerPick,
+      synergyTag: highHandDef.synergyTag,
+      handType: 'flush' as const,
+      manualName: highHandDef.name,
+      name: highHandDef.name,
+      basePrice: highHandDef.price,
+      price: highHandDef.price,
+      locked: false,
+      sold: false,
+      offerCount: highHandDef.offerCount,
+      pickCount: highHandDef.pickCount,
+      shortEffect: highHandDef.shortEffect,
+    };
+    const hoverAfterMax = previewManualPackShelfHover(highHandSlot, lv15Player, WICKS_BY_ID, 12);
+    expect(hoverAfterMax).not.toBeNull();
+    expect(hoverAfterMax!.eligibleHandTypes).not.toContain('flush');
+    expect(hoverAfterMax!.priorityHandTypes).not.toContain('flush');
+    expect(hoverAfterMax!.excludedHandTypes).toContain('flush');
+    expect(hoverAfterMax!.priorityHandTypes).toContain('straight_flush');
+    expect(hoverAfterMax!.bannerText).not.toMatch(englishEnumRe);
+    expect(hoverAfterMax!.tooltipText).not.toMatch(englishEnumRe);
+
+    const hoverAllMax = previewManualPackShelfHover(highHandSlot, allMaxPlayer, WICKS_BY_ID, 12);
+    expect(hoverAllMax).not.toBeNull();
+    expect(hoverAllMax!.eligibleHandTypes).toEqual([]);
+    expect(hoverAllMax!.priorityHandTypes).toEqual([]);
+    expect(hoverAllMax!.excludedHandTypes).toHaveLength(10);
+    expect(hoverAllMax!.bannerText).toContain('全部诀谱已满 Lv.15');
+    expect(hoverAllMax!.bannerText).not.toMatch(englishEnumRe);
+    expect(hoverAllMax!.tooltipText).not.toMatch(englishEnumRe);
+
+    // 5. ShopUI 十牌型表渲染 Lv.15 满、继承不误标满、5 杂 Lv.15+1 满，且浮层 Lv.14 → Lv.15 (满)
+    class CapDomEl {
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      private _className = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: CapDomEl[] = [];
+      parent: CapDomEl | null = null;
+      ownerDocument: CapDomDoc;
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: CapDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: CapDomEl): CapDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: CapDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: CapDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {}
+      findAll(pred: (el: CapDomEl) => boolean): CapDomEl[] {
+        const res: CapDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class CapDomDoc {
+      defaultView = null;
+      head: CapDomEl;
+      private byId = new Map<string, CapDomEl>();
+      constructor() {
+        this.head = new CapDomEl(this, 'head');
+      }
+      getElementById(id: string): CapDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): CapDomEl {
+        const el = new CapDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new CapDomDoc();
+    const mountEl = new CapDomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      const capShop = openNightShop(12, lv15Player, [], new SeededRng('bal03-ui-cap'));
+      ui.update(capShop, lv15Player);
+      const cells = mountEl.findAll((el) => el.classList.contains('iw-manual-cell'));
+      expect(cells).toHaveLength(10);
+      for (const c of cells) {
+        expect(c.allText()).not.toMatch(englishEnumRe);
+        expect(c.title).not.toMatch(englishEnumRe);
+      }
+      const flushCell = cells.find((c) => c.dataset.handType === 'flush')!;
+      expect(flushCell.classList.contains('is-manual-maxed')).toBe(true);
+      expect(flushCell.allText()).toContain('Lv.15 满');
+      expect(flushCell.title).toContain('已达研习上限 Lv.15');
+      const sfCell = cells.find((c) => c.dataset.handType === 'straight_flush')!;
+      expect(sfCell.classList.contains('is-manual-maxed')).toBe(false);
+      expect(sfCell.allText()).toContain('Lv.15(承)');
+      expect(sfCell.allText()).not.toContain('满');
+
+      // 5 杂「墨海通玄」叠加临时 +1 级：Lv.15+1 满（按 16 级实时算分）
+      const fiveMiscMaxPlayer: ShopPlayerSnapshot = {
+        ...lv15Player,
+        wicks: [
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+          { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+          { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+          { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+          { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+        ],
+      };
+      ui.update(capShop, fiveMiscMaxPlayer);
+      const flushMiscCell = mountEl.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'flush',
+      )[0]!;
+      expect(flushMiscCell.allText()).toContain('Lv.15+1 满');
+      expect(flushMiscCell.title).toContain('已达研习上限 Lv.15');
+      expect(flushMiscCell.title).toContain(`${38 + 15 * 32}筹 × ${4 + 15 * 3}倍`);
+      expect(flushMiscCell.title).not.toMatch(englishEnumRe);
+
+      // 开启 +2 级大牌秘典浮层：flush Lv.14 显示 Lv.14 → Lv.15 (满) 与 +1 级，绝不虚报 Lv.16 / +2 级
+      ui.update(
+        {
+          ...shop14,
+          pendingManualPack: {
+            slotIndex: 7,
+            choices: ['flush', 'straight'],
+            remainingPicks: 1,
+            levelsPerPick: 2,
+            packId: 'manual_high_hand',
+            packName: '大牌秘典',
+          },
+        },
+        lv14Player,
+      );
+      const scrollCards = mountEl.findAll((el) => el.classList.contains('iw-manual-scroll-card'));
+      expect(scrollCards).toHaveLength(2);
+      const flushCardText = scrollCards[0]!.allText();
+      expect(flushCardText).toContain('Lv.14 → Lv.15 (满)');
+      expect(flushCardText).toContain('+1 级');
+      expect(flushCardText).not.toContain('Lv.16');
+      expect(flushCardText).not.toContain('+2 级');
+      expect(flushCardText).not.toMatch(englishEnumRe);
+    } finally {
+      ui.destroy();
+    }
   });
 });

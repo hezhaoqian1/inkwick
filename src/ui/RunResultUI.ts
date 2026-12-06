@@ -1,4 +1,4 @@
-import { WALKERS_BY_ID, WICKS_BY_ID } from '../data';
+import { HAND_BASE_STATS, WALKERS_BY_ID, WICKS_BY_ID } from '../data';
 import { DEFAULT_ARENA_MAP_ID, normalizeArenaMapId } from '../sim/combat';
 import { loadMetaSave } from '../sim/meta';
 import type { CodexTabId } from './codexViewModel';
@@ -659,17 +659,28 @@ export class RunResultUI {
     } else {
       for (const m of metrics.upgradedManuals) {
         const row = createEl(doc, 'div', 'iw-drawer-row');
+        const inheritSuffix = m.inheritedFrom ? '(承)' : '';
         const levelText =
           m.tempLevelBonus > 0
-            ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}`
-            : `${m.name} Lv.${m.level}`;
+            ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}${inheritSuffix}`
+            : `${m.name} Lv.${m.level}${inheritSuffix}`;
+        const titleParts: string[] = [];
+        if (m.inheritedFrom) {
+          titleParts.push(
+            `自身 Lv.${m.ownLevel ?? m.level}，继承「${HAND_BASE_STATS[m.inheritedFrom].name}」Lv.${m.level}`,
+          );
+        }
         if (m.tempLevelBonus > 0) {
-          row.title =
+          titleParts.push(
             anomalyMultBonus > 0
               ? `含「5杂 · 墨海通玄」临时 +${m.tempLevelBonus} 级（生效 Lv.${m.effectiveLevel}）与「赤月焚纸」全牌型基础倍率 +${anomalyMultBonus}`
-              : `含「5杂 · 墨海通玄」临时 +${m.tempLevelBonus} 级（生效 Lv.${m.effectiveLevel}）`;
+              : `含「5杂 · 墨海通玄」临时 +${m.tempLevelBonus} 级（生效 Lv.${m.effectiveLevel}）`,
+          );
         } else if (anomalyMultBonus > 0) {
-          row.title = `含「赤月焚纸」全牌型基础倍率 +${anomalyMultBonus}`;
+          titleParts.push(`含「赤月焚纸」全牌型基础倍率 +${anomalyMultBonus}`);
+        }
+        if (titleParts.length > 0) {
+          row.title = titleParts.join('；');
         }
         row.append(
           createEl(doc, 'span', undefined, levelText),
