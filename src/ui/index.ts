@@ -130,11 +130,16 @@ export class InkwickCombatOverlay {
     const prevCatalog = this.latestWickCatalog;
     this.latestWicks = state.wickBar.wicks;
     this.latestWickCatalog = state.wickBar.wickCatalog ?? state.hand.wickCatalog ?? WICKS_BY_ID;
+    const resolvedAllHandBaseMultBonus =
+      state.hud.allHandBaseMultBonus ?? state.hand.allHandBaseMultBonus;
     this.hud.update({
       ...state.hud,
       showCornerHud: state.hud.showCornerHud ?? this.defaultShowCornerHud,
       wicks: state.hud.wicks ?? state.wickBar.wicks,
       manualLevels: state.hud.manualLevels ?? state.hand.manualLevels,
+      ...(resolvedAllHandBaseMultBonus !== undefined
+        ? { allHandBaseMultBonus: resolvedAllHandBaseMultBonus }
+        : {}),
       interactive: state.hud.interactive ?? state.hand.interactive,
     });
     this.wickBar.update(state.wickBar);

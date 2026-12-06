@@ -309,6 +309,7 @@ export class ShopUI {
 
   private lastState: ShopState | null = null;
   private lastPlayer: ShopPlayerSnapshot | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private readonly callbacks: ShopUICallbacks;
 
   constructor(callbacks: ShopUICallbacks = {}) {
@@ -380,6 +381,60 @@ export class ShopUI {
     this.deckColBodyEl = deckBody;
     this.overviewBodyEl = overviewBody;
     this.packModalHostEl = packHost;
+
+    const win = doc.defaultView;
+    if (win && typeof win.addEventListener === 'function') {
+      this.keydownHandler = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return;
+        if (!this.rootEl || this.rootEl.style?.display === 'none') return;
+        if (this.hasHigherModalOpen(doc)) return;
+
+        if (this.deckMode !== 'browse') {
+          e.preventDefault?.();
+          e.stopImmediatePropagation?.();
+          this.deckMode = 'browse';
+          this.setEconomyHoverPreview(null);
+          this.setBossReadinessHoverAction(null);
+          if (this.lastState && this.lastPlayer) {
+            this.renderDeckCol(this.lastState, this.lastPlayer);
+          }
+          return;
+        }
+
+        if (
+          this.lastState?.pendingCardPack != null ||
+          this.lastState?.pendingManualPack != null
+        ) {
+          return;
+        }
+
+        if (this.callbacks.onOpenSettings) {
+          e.preventDefault?.();
+          e.stopImmediatePropagation?.();
+          this.callbacks.onOpenSettings();
+        }
+      };
+      win.addEventListener('keydown', this.keydownHandler);
+    }
+  }
+
+  private hasHigherModalOpen(doc: Document): boolean {
+    if (
+      doc.querySelector?.(
+        '.iw-codex-backdrop.is-open, .iw-settings-backdrop.is-open, .iw-sandbox-backdrop.is-open',
+      )
+    ) {
+      return true;
+    }
+    const settingsShell = doc.querySelector?.('.iw-meta-backdrop .iw-settings-shell');
+    if (settingsShell) {
+      const backdrop = (settingsShell.closest?.('.iw-meta-backdrop') ??
+        settingsShell.parentElement) as HTMLElement | null;
+      if (!backdrop || backdrop.style?.display !== 'none') {
+        return true;
+      }
+    }
+    return false;
   }
 
   setToast(message: string): void {
@@ -3856,6 +3911,11 @@ export class ShopUI {
   }
 
   destroy(): void {
+    const win = this.rootEl?.ownerDocument.defaultView;
+    if (this.keydownHandler && win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('keydown', this.keydownHandler);
+    }
+    this.keydownHandler = null;
     this.wickBar.destroy();
     this.rootEl?.remove();
     this.rootEl = null;

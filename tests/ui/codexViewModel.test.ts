@@ -1058,7 +1058,7 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       name: ENEMY_DEFS.ink_frog.nameZh,
       debutNight: 1,
       isFlying: false,
-      terrainTag: '跃扑免疫浅滩',
+      terrainTag: '跃扑无视地形',
       baseHp: ENEMY_DEFS.ink_frog.baseHp,
       baseSpeed: ENEMY_DEFS.ink_frog.baseSpeed,
       scaledSpeed: ENEMY_DEFS.ink_frog.baseSpeed,
@@ -1605,5 +1605,45 @@ describe('Codex ViewModel (src/ui/codexViewModel.ts)', () => {
       if (idx >= 0) mutableIds.splice(idx, 1);
       delete mutableMaps[futureMapId];
     }
+  });
+
+  it('Round 2 [P2-3] & [Q-09 P2] regression: generalizes ink_frog & flying enemy terrain/cover copy, exposes high_card 1-card thunder -1 chain, and widens slow tag upper bound to 0.70×', () => {
+    const bossArenaCodex = buildBossAndArenaCodex('standard');
+    const enemyById = Object.fromEntries(bossArenaCodex.enemies.map((e) => [e.id, e]));
+
+    // 1. 墨蛙（ink_frog）：跃扑无视地形（含曲水浅滩与墨竹霜径），文案覆盖双图地形与掩体
+    const frog = enemyById.ink_frog!;
+    expect(frog.terrainTag).toBe('跃扑无视地形');
+    expect(frog.behaviorSummary).toContain('浅滩');
+    expect(frog.behaviorSummary).toContain('霜径');
+    expect(frog.behaviorSummary).toContain('灯柱');
+    expect(frog.behaviorSummary).toContain('寒竹');
+    expect(frog.behaviorSummary).not.toContain('曲水墨庭');
+    expect(frog.counterplayTip).toContain('掩体');
+    expect(frog.counterplayTip).toContain('寒竹');
+
+    // 2. 浮空敌（群鸦 / 纸鸢 / 折扇傀）：地形与掩体文案不再局限于曲水浅滩/曲水灯柱/曲水石柱
+    for (const flyingId of ['crow_flock', 'paper_kite', 'folding_fan'] as const) {
+      const entry = enemyById[flyingId]!;
+      expect(entry.behaviorSummary).toContain('浅滩');
+      expect(entry.behaviorSummary).toContain('霜径');
+      expect(entry.behaviorSummary).not.toContain('曲水浅滩');
+      expect(entry.counterplayTip).toContain('掩体');
+      expect(entry.counterplayTip).toContain('寒竹');
+      expect(entry.counterplayTip).not.toContain('曲水灯柱');
+      expect(entry.counterplayTip).not.toContain('曲水石柱');
+    }
+
+    // 3. 散牌 spellFeelBadgeText 单源透出 1 张雷-1跳
+    const hands = buildHandCodexEntries();
+    const highCard = hands.find((h) => h.handType === 'high_card')!;
+    expect(highCard.spellFeelBadgeText).toContain('雷-1跳');
+    expect(highCard.spellFeelBadgeText).toBe('范围 1张0.55×→3张1.0× · 1张雷-1跳 · 1张影吸-6%');
+
+    // 4. 寒霜减速标签覆盖实机上界 0.70×（含阵缚 0.70×）
+    const { elementalStatuses } = buildElementAndFusionCodex();
+    const slow = elementalStatuses.find((s) => s.id === 'slow')!;
+    expect(slow.tag).toContain('0.45×');
+    expect(slow.tag).toContain('0.70×');
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BASE_PLAYER_STATS,
   CARD_PACK_CATALOG,
@@ -10722,5 +10722,369 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(gapStraightSpot.statusText.length).toBeLessThanOrEqual(21);
     expect(gapStraightSpot.tooltipText).toContain('8–10点');
     expect(gapStraightSpot.tooltipText).toContain('优先补齐该缺口');
+  });
+
+  it('Round 2 Red-Team [P2-2]：ShopUI 响应 Escape 键（优先退改牌态 → 避让开包与上层浮窗 → 打开设置，并在 destroy 时卸载监听）', () => {
+    type Listener = (e?: unknown) => void;
+    const matchesCompound = (el: EscDomEl, compound: string): boolean => {
+      const classes = compound
+        .split('.')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return classes.length > 0 && classes.every((c) => el.classList.contains(c));
+    };
+    const matchesBranch = (el: EscDomEl, branch: string): boolean => {
+      const parts = branch.trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return false;
+      if (!matchesCompound(el, parts[parts.length - 1]!)) return false;
+      let cursor = el.parentElement;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (cursor && !matchesCompound(cursor, parts[i]!)) {
+          cursor = cursor.parentElement;
+        }
+        if (!cursor) return false;
+        cursor = cursor.parentElement;
+      }
+      return true;
+    };
+
+    class EscDomEl {
+      tagName: string;
+      ownerDocument: EscDomDoc;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> & { setProperty(k: string, v: string): void } = Object.assign(
+        {} as Record<string, string>,
+        {
+          setProperty(this: Record<string, string>, k: string, v: string) {
+            this[k] = v;
+          },
+        },
+      );
+      children: EscDomEl[] = [];
+      parentElement: EscDomEl | null = null;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: EscDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs.set(k, v);
+      }
+      appendChild(child: EscDomEl): EscDomEl {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: EscDomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: EscDomEl[]): void {
+        for (const c of this.children) c.parentElement = null;
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      }
+      closest(selector: string): EscDomEl | null {
+        const branches = selector.split(',');
+        let cursor: EscDomEl | null = this;
+        while (cursor) {
+          if (branches.some((b) => matchesBranch(cursor!, b))) return cursor;
+          cursor = cursor.parentElement;
+        }
+        return null;
+      }
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        for (const c of this.children) {
+          if (c.contains(node)) return true;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, extra: Record<string, unknown> = {}): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({
+            target: this,
+            stopPropagation: () => {},
+            preventDefault: () => {},
+            ...extra,
+          });
+        }
+      }
+      findAll(pred: (el: EscDomEl) => boolean): EscDomEl[] {
+        const out: EscDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+
+    class EscDomDoc {
+      head: EscDomEl;
+      body: EscDomEl;
+      private byId = new Map<string, EscDomEl>();
+      private winListeners = new Map<string, Listener[]>();
+      defaultView: {
+        localStorage: { getItem: () => null; setItem: () => void };
+        addEventListener: ReturnType<typeof vi.fn>;
+        removeEventListener: ReturnType<typeof vi.fn>;
+        dispatchKeydown: (event: {
+          key: string;
+          preventDefault: ReturnType<typeof vi.fn>;
+          stopImmediatePropagation?: ReturnType<typeof vi.fn>;
+          defaultPrevented?: boolean;
+        }) => void;
+      };
+
+      constructor() {
+        this.head = new EscDomEl(this, 'head');
+        this.body = new EscDomEl(this, 'body');
+        this.defaultView = {
+          localStorage: {
+            getItem: () => null,
+            setItem: () => {},
+          },
+          addEventListener: vi.fn((type: string, fn: Listener) => {
+            const list = this.winListeners.get(type) ?? [];
+            list.push(fn);
+            this.winListeners.set(type, list);
+          }),
+          removeEventListener: vi.fn((type: string, fn: Listener) => {
+            const list = this.winListeners.get(type) ?? [];
+            this.winListeners.set(
+              type,
+              list.filter((l) => l !== fn),
+            );
+          }),
+          dispatchKeydown: (event) => {
+            const list = [...(this.winListeners.get('keydown') ?? [])];
+            let stopped = false;
+            const origStop = event.stopImmediatePropagation;
+            const wrappedEvent = {
+              ...event,
+              stopImmediatePropagation: () => {
+                stopped = true;
+                origStop?.();
+              },
+            };
+            for (const fn of list) {
+              if (stopped) break;
+              fn(wrappedEvent);
+            }
+          },
+        };
+      }
+
+      getElementById(id: string): EscDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+
+      querySelector(selector: string): EscDomEl | null {
+        const branches = selector.split(',');
+        return this.body.findAll((el) => branches.some((b) => matchesBranch(el, b)))[0] ?? null;
+      }
+
+      createElement(tag: string): EscDomEl {
+        const el = new EscDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new EscDomDoc();
+    const root = doc.createElement('div');
+    doc.body.appendChild(root);
+
+    const onOpenSettings = vi.fn();
+    const player = createInitialShopPlayer('lantern_bearer', 120);
+    const state = openNightShop(2, player, [], new SeededRng('shop-esc-p2-2'));
+
+    const ui = new ShopUI({ onOpenSettings });
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(state, player, { showFirstShopGuide: false });
+
+      // 1. 挂载时已绑定 window keydown，且普通状态按非 Escape 键不触发设置
+      expect(doc.defaultView.addEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
+      const enterPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Enter', preventDefault: enterPrevent });
+      expect(onOpenSettings).not.toHaveBeenCalled();
+      expect(enterPrevent).not.toHaveBeenCalled();
+
+      // 2. 正常夜市态按 Escape → 调用 onOpenSettings 一次并 preventDefault
+      const escNormalPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escNormalPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(escNormalPrevent).toHaveBeenCalledTimes(1);
+
+      // 3. 进入牌组改牌子模式（焚化）后按 Escape → 仅优雅退出改牌态回 browse，绝不触发 onOpenSettings
+      const incBtnBefore = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '),
+      )[0]!;
+      expect(incBtnBefore.disabled).toBe(false);
+      incBtnBefore.emit('click');
+
+      const bannersInIncinerate = root.findAll((el) => el.classList.contains('iw-deck-mode-banner'));
+      expect(bannersInIncinerate).toHaveLength(1);
+      expect(
+        root
+          .findAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '))[0]!
+          .classList.contains('is-active'),
+      ).toBe(true);
+
+      const escExitModePrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escExitModePrevent });
+      expect(escExitModePrevent).toHaveBeenCalledTimes(1);
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-mode-banner'))).toHaveLength(0);
+      expect(
+        root
+          .findAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '))[0]!
+          .classList.contains('is-active'),
+      ).toBe(false);
+
+      // 退出改牌态后再次按 Escape → 可正常打开设置
+      const escAfterExitPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escAfterExitPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(2);
+      expect(escAfterExitPrevent).toHaveBeenCalledTimes(1);
+
+      // 4. 符牌包或秘籍卷轴开包弹窗打开期间按 Escape → 不打开设置（防弹窗叠层）
+      ui.update(
+        {
+          ...state,
+          pendingCardPack: {
+            sourceSlotIndex: 6,
+            packName: '夜市符牌包',
+            remainingPicks: 1,
+            choices: [player.deck[0]!, player.deck[1]!, player.deck[2]!],
+          },
+        },
+        player,
+        { showFirstShopGuide: false },
+      );
+      const escCardPackPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escCardPackPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(2);
+      expect(escCardPackPrevent).not.toHaveBeenCalled();
+
+      ui.update(
+        {
+          ...state,
+          pendingCardPack: null,
+          pendingManualPack: {
+            slotIndex: 7,
+            choices: ['pair', 'two_pair', 'flush'],
+          },
+        },
+        player,
+        { showFirstShopGuide: false },
+      );
+      const escManualPackPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escManualPackPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(2);
+      expect(escManualPackPrevent).not.toHaveBeenCalled();
+
+      // 恢复无开包正常态
+      ui.update(state, player, { showFirstShopGuide: false });
+
+      // 5. 上层浮窗（图鉴 / 设置 / 演算沙盒）已打开时按 Escape → 避让不触发 onOpenSettings
+      for (const modalClass of [
+        'iw-codex-backdrop is-open',
+        'iw-settings-backdrop is-open',
+        'iw-sandbox-backdrop is-open',
+      ]) {
+        const modalEl = doc.createElement('div');
+        modalEl.className = modalClass;
+        doc.body.appendChild(modalEl);
+        const escModalPrevent = vi.fn();
+        doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escModalPrevent });
+        expect(onOpenSettings).toHaveBeenCalledTimes(2);
+        expect(escModalPrevent).not.toHaveBeenCalled();
+        modalEl.remove();
+      }
+
+      // 真实 SettingsModalUI DOM 形态（.iw-meta-backdrop 内含 .iw-settings-shell，flex=开 / none=关）同样精确避让
+      const realSettingsBackdrop = doc.createElement('div');
+      realSettingsBackdrop.className = 'iw-meta-backdrop';
+      realSettingsBackdrop.style.display = 'flex';
+      const realSettingsShell = doc.createElement('div');
+      realSettingsShell.className = 'iw-panel iw-settings-shell';
+      realSettingsBackdrop.appendChild(realSettingsShell);
+      doc.body.appendChild(realSettingsBackdrop);
+
+      const escRealSettingsOpenPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escRealSettingsOpenPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(2);
+      expect(escRealSettingsOpenPrevent).not.toHaveBeenCalled();
+
+      // SettingsModalUI 关闭后（display: none），Escape 可重新打开设置
+      realSettingsBackdrop.style.display = 'none';
+      const escRealSettingsClosedPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escRealSettingsClosedPrevent });
+      expect(onOpenSettings).toHaveBeenCalledTimes(3);
+      expect(escRealSettingsClosedPrevent).toHaveBeenCalledTimes(1);
+      realSettingsBackdrop.remove();
+
+      // 若前置 window 监听已处理该次 Escape（defaultPrevented = true），ShopUI 不重复触发
+      const escHandledPrevent = vi.fn();
+      doc.defaultView.dispatchKeydown({
+        key: 'Escape',
+        defaultPrevented: true,
+        preventDefault: escHandledPrevent,
+      });
+      expect(onOpenSettings).toHaveBeenCalledTimes(3);
+      expect(escHandledPrevent).not.toHaveBeenCalled();
+    } finally {
+      // 6. destroy() 干净解绑 keydown 监听，后续 Escape 不再触发
+      ui.destroy();
+    }
+
+    expect(doc.defaultView.removeEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
+    const escAfterDestroyPrevent = vi.fn();
+    doc.defaultView.dispatchKeydown({ key: 'Escape', preventDefault: escAfterDestroyPrevent });
+    expect(onOpenSettings).toHaveBeenCalledTimes(3);
+    expect(escAfterDestroyPrevent).not.toHaveBeenCalled();
   });
 });

@@ -1269,10 +1269,16 @@ export function scoreHand(
     multAfter: mult,
   });
 
+  type WickScoreStep = ScoreStep & {
+    readonly wickSlotIndex?: number;
+    readonly extraCasts?: number;
+  };
+
   const applyWickRule = (
     rule: WickScoringRule,
     wickState: WickState,
     wickDef: WickDefinition,
+    slotIndex: number,
   ): void => {
     const dyn = resolveDynamicScaling(
       rule.dynamic,
@@ -1327,10 +1333,11 @@ export function scoreHand(
     }
 
     if (hasEffect) {
-      const wickStep: ScoreStep & { readonly extraCasts?: number } = {
+      const wickStep: WickScoreStep = {
         sourceType: 'wick',
         sourceId: wickDef.id,
         label: wickDef.name,
+        wickSlotIndex: slotIndex,
         ...(totalDeltaChips !== 0 ? { chipsDelta: totalDeltaChips } : {}),
         ...(totalDeltaMult !== 0 ? { multDelta: totalDeltaMult } : {}),
         ...(totalMulMult !== 1 ? { xMult: totalMulMult } : {}),
@@ -1348,7 +1355,7 @@ export function scoreHand(
 
     // 先收集该牌的额外重触发次数（带安全上限防死循环，且饱和后不再记录多余空步）
     let extraRetriggers = 0;
-    const retriggerWickDefs: WickDefinition[] = [];
+    const retriggerWickEntries: { readonly def: WickDefinition; readonly slotIndex: number }[] = [];
     for (let sIdx = 0; sIdx < context.wicks.length; sIdx++) {
       const def = equippedDefs[sIdx];
       if (!def?.scoringRules) {
@@ -1368,7 +1375,7 @@ export function scoreHand(
             const nextRetriggers = Math.min(MAX_CARD_RETRIGGERS, extraRetriggers + added);
             if (nextRetriggers > extraRetriggers) {
               extraRetriggers = nextRetriggers;
-              retriggerWickDefs.push(def);
+              retriggerWickEntries.push({ def, slotIndex: sIdx });
             }
           }
         }
@@ -1378,16 +1385,18 @@ export function scoreHand(
 
     for (let trigger = 0; trigger < totalTriggers; trigger++) {
       // 在首轮重触发开始前记录触发本次重触发的灯芯步（如「烙印」），供计分流水与灯芯槽位脉冲可视化
-      if (trigger === 1 && retriggerWickDefs.length > 0) {
-        for (let rtIdx = 0; rtIdx < retriggerWickDefs.length; rtIdx++) {
-          const rtDef = retriggerWickDefs[rtIdx]!;
-          steps.push({
+      if (trigger === 1 && retriggerWickEntries.length > 0) {
+        for (let rtIdx = 0; rtIdx < retriggerWickEntries.length; rtIdx++) {
+          const rtEntry = retriggerWickEntries[rtIdx]!;
+          const retriggerStep: WickScoreStep = {
             sourceType: 'wick',
-            sourceId: rtDef.id,
-            label: rtDef.name,
+            sourceId: rtEntry.def.id,
+            label: rtEntry.def.name,
+            wickSlotIndex: rtEntry.slotIndex,
             chipsAfter: chips,
             multAfter: mult,
-          });
+          };
+          steps.push(retriggerStep);
         }
       }
 
@@ -1467,7 +1476,7 @@ export function scoreHand(
             rule.phase === 'on_card_scored' &&
             matchesCondition(rule.condition, evaluation, context, metrics, card)
           ) {
-            applyWickRule(rule, wick, def);
+            applyWickRule(rule, wick, def, sIdx);
           }
         }
       }
@@ -1577,7 +1586,7 @@ export function scoreHand(
         }
         if (matchesCondition(rule.condition, evaluation, context, metrics, heldCard)) {
           ruleTriggerCounts[rIdx] = ruleTriggerCounts[rIdx]! + 1;
-          applyWickRule(rule, wick, def);
+          applyWickRule(rule, wick, def, sIdx);
         }
       }
     }
@@ -1596,7 +1605,7 @@ export function scoreHand(
         rule.phase === 'on_score' &&
         matchesCondition(rule.condition, evaluation, context, metrics)
       ) {
-        applyWickRule(rule, wick, def);
+        applyWickRule(rule, wick, def, sIdx);
       }
     }
   }

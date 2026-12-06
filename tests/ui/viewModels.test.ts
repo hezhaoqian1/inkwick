@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SECTS, WICKS_BY_ID } from '../../src/data';
-import { NIGHT1_TUTORIAL_OPENING_CARD_IDS, createInitialDeck } from '../../src/sim/cards';
+import {
+  MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
+  NIGHT1_TUTORIAL_OPENING_CARD_IDS,
+  createInitialDeck,
+  evaluateHand,
+  scoreHand,
+  type WickDefinition,
+} from '../../src/sim/cards';
 import { DEFAULT_FORMATION_CONFIG } from '../../src/sim/combat/formation';
-import type { Card, ScoreBreakdown, WalkerId, WickState } from '../../src/sim/contracts';
+import type { Card, Rng, ScoreBreakdown, WalkerId, WickState } from '../../src/sim/contracts';
 import { InkwickCombatOverlay } from '../../src/ui';
 import { HandUI } from '../../src/ui/HandUI';
 import { HudUI } from '../../src/ui/HudUI';
@@ -7806,5 +7813,622 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     } finally {
       handUI.destroy();
     }
+  });
+});
+
+describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
+  type R2Listener = (ev?: unknown) => void;
+
+  function createR2Dom() {
+    class R2El {
+      readonly tagName: string;
+      readonly ownerDocument: R2Doc;
+      id = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      textContent = '';
+      innerHTML = '';
+      parentElement: R2El | null = null;
+      children: R2El[] = [];
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> & {
+        setProperty: (k: string, v: string) => void;
+        removeProperty: (k: string) => void;
+      } = {
+        display: '',
+        transform: '',
+        color: '',
+        fontWeight: '',
+        borderColor: '',
+        alignItems: '',
+        gap: '',
+        setProperty(k: string, v: string) {
+          this[k] = v;
+        },
+        removeProperty(k: string) {
+          delete this[k];
+        },
+      };
+      private classes = new Set<string>();
+      private listeners = new Map<string, R2Listener[]>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => c && this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: R2Doc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: R2El): R2El {
+        if (child.parentElement) {
+          child.remove();
+        }
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: R2El[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: R2El[]): void {
+        for (const c of this.children) {
+          c.parentElement = null;
+        }
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) {
+          this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+      }
+      blur(): void {}
+      closest(_sel: string): R2El | null {
+        return null;
+      }
+      querySelector(_sel: string): R2El | null {
+        return null;
+      }
+      addEventListener(type: string, fn: R2Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: R2Listener): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      click(): void {
+        for (const fn of this.listeners.get('click') ?? []) {
+          fn({ stopPropagation: () => {} });
+        }
+      }
+      findAll(pred: (el: R2El) => boolean): R2El[] {
+        const out: R2El[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())]
+          .filter(Boolean)
+          .join(' ');
+      }
+    }
+
+    class R2Doc {
+      defaultView = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+      head: R2El;
+      private byId = new Map<string, R2El>();
+      constructor() {
+        this.head = new R2El(this, 'head');
+      }
+      getElementById(id: string): R2El | null {
+        return this.byId.get(id) ?? null;
+      }
+      querySelector(_sel: string): R2El | null {
+        return null;
+      }
+      createElement(tag: string): R2El {
+        const el = new R2El(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new R2Doc();
+    const root = new R2El(doc, 'div');
+    return { doc, root };
+  }
+
+  it('[P1-1] WickBarUI stack update preserves active pulse and updates badge/cap in-place, while structural changes rebuild slots', () => {
+    const { root } = createR2Dom();
+    const clicked: { slotIndex: number; stacks: number | null }[] = [];
+    const wickBar = new WickBarUI({
+      onSlotClick: (slotIndex, wick) => {
+        clicked.push({ slotIndex, stacks: wick ? wick.stacks : null });
+      },
+    });
+    wickBar.mount(root as unknown as HTMLElement);
+    try {
+      wickBar.update({
+        wicks: [{ id: 'wick_bagua_lantern', sect: 'misc', stacks: 1 }],
+      });
+      const slot0 = root.findAll((el) => el.classList.contains('iw-wick-slot'))[0]!;
+      expect(slot0).toBeDefined();
+      const initialBadge = slot0.findAll((el) => el.classList.contains('iw-wick-stack-badge'))[0]!;
+      expect(initialBadge.textContent).toBe('×1');
+      expect(initialBadge.classList.contains('is-capped')).toBe(false);
+
+      // Start an active pulse on slot 0
+      wickBar.pulseSlot(0, '×1.08', 'mul_mult');
+      expect(slot0.classList.contains('is-pulsing')).toBe(true);
+      expect(slot0.findAll((el) => el.classList.contains('iw-wick-pulse-float'))).toHaveLength(1);
+
+      // Update stacks 1 -> 2 while pulsing: slot DOM node & active pulse MUST survive, badge updates in-place
+      wickBar.update({
+        wicks: [{ id: 'wick_bagua_lantern', sect: 'misc', stacks: 2 }],
+      });
+      const slot0After = root.findAll((el) => el.classList.contains('iw-wick-slot'))[0]!;
+      expect(slot0After).toBe(slot0);
+      expect(slot0After.classList.contains('is-pulsing')).toBe(true);
+      const floats = slot0After.findAll((el) => el.classList.contains('iw-wick-pulse-float'));
+      expect(floats).toHaveLength(1);
+      expect(floats[0]!.textContent).toBe('×1.08');
+      const badgeAfter = slot0After.findAll((el) => el.classList.contains('iw-wick-stack-badge'))[0]!;
+      expect(badgeAfter.textContent).toBe('×2');
+      expect(badgeAfter.classList.contains('is-capped')).toBe(false);
+
+      // Click after in-place stack update passes fresh WickState (stacks === 2)
+      slot0After.click();
+      expect(clicked).toEqual([{ slotIndex: 0, stacks: 2 }]);
+
+      // Reach maxStacks cap for wick_bagua_lantern (14 * 0.08 = 1.12 >= max 1.12): in-place capped class & title
+      wickBar.update({
+        wicks: [{ id: 'wick_bagua_lantern', sect: 'misc', stacks: 14 }],
+      });
+      expect(slot0After.classList.contains('is-pulsing')).toBe(true);
+      expect(badgeAfter.textContent).toBe('×14 满');
+      expect(badgeAfter.classList.contains('is-capped')).toBe(true);
+      expect(badgeAfter.title).toBe('层数收益已达上限');
+
+      // Transition stacks >0 -> 0 -> >0 preserves pulse cleanly
+      wickBar.update({
+        wicks: [{ id: 'wick_bagua_lantern', sect: 'misc', stacks: 0 }],
+      });
+      expect(slot0After.classList.contains('is-pulsing')).toBe(true);
+      expect(slot0After.findAll((el) => el.classList.contains('iw-wick-stack-badge'))).toHaveLength(0);
+
+      wickBar.update({
+        wicks: [{ id: 'wick_bagua_lantern', sect: 'misc', stacks: 3 }],
+      });
+      expect(slot0After.classList.contains('is-pulsing')).toBe(true);
+      const recreatedBadge = slot0After.findAll((el) =>
+        el.classList.contains('iw-wick-stack-badge'),
+      )[0]!;
+      expect(recreatedBadge.textContent).toBe('×3');
+      expect(recreatedBadge.classList.contains('is-capped')).toBe(false);
+
+      // Changing wick ID / order MUST still rebuild slots
+      wickBar.update({
+        wicks: [
+          { id: 'wick_gleaner', sect: 'misc', stacks: 5 },
+          { id: 'wick_bagua_lantern', sect: 'misc', stacks: 3 },
+        ],
+      });
+      const rebuiltSlots = root.findAll((el) => el.classList.contains('iw-wick-slot'));
+      expect(rebuiltSlots[0]).not.toBe(slot0);
+      expect(rebuiltSlots[0]!.findAll((el) => el.classList.contains('iw-wick-name'))[0]!.textContent).toBe(
+        WICKS_BY_ID.wick_gleaner!.name,
+      );
+      expect(rebuiltSlots[1]!.findAll((el) => el.classList.contains('iw-wick-name'))[0]!.textContent).toBe(
+        WICKS_BY_ID.wick_bagua_lantern!.name,
+      );
+    } finally {
+      wickBar.destroy();
+    }
+  });
+
+  it('[P1-2] computeScoreAnimationPlan keeps fusion frame and maps duplicate/inactive wicks via real wickSlotIndex', () => {
+    const fixedRng: Rng = {
+      next: () => 0.5,
+      nextInt: (min: number, _max: number) => min,
+      nextFloat: (min: number, _max: number) => min,
+      chance: () => false,
+      pick: <T>(items: readonly T[]) => items[0]!,
+      shuffle: <T>(items: T[]) => items,
+      getState: () => 0,
+      setState: () => undefined,
+    };
+
+    // 2a. 2-ember + 2-frost two_pair triggers ember_frost fusion frame in computeScoreAnimationPlan
+    const fusionCards: readonly Card[] = [
+      { id: 'f_e6a', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'f_e6b', element: 'ember', rank: 6, seal: 'none' },
+      { id: 'f_f8a', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'f_f8b', element: 'frost', rank: 8, seal: 'none' },
+    ];
+    const fusionEval = evaluateHand(fusionCards);
+    expect(fusionEval.fusionType).toBe('ember_frost');
+    const fusionRes = scoreHand(fusionEval, {
+      wicks: [],
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: fixedRng,
+    });
+    const fusionPlan = computeScoreAnimationPlan(fusionRes);
+    expect(
+      fusionPlan.frames.some(
+        (f) => f.step.sourceType === 'fusion' && f.badgeText === '融合触发',
+      ),
+    ).toBe(true);
+
+    // 2b. Duplicate wick_frozen_sleeve at slots 0 & 1 + 2 held frost cards => [0, 0, 1, 1] (NOT [0, 1, 0, 1])
+    const dupSleeveWicks: readonly WickState[] = [
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+    const pairEval = evaluateHand([
+      { id: 'p_e5a', element: 'ember', rank: 5, seal: 'none' },
+      { id: 'p_e5b', element: 'ember', rank: 5, seal: 'none' },
+    ]);
+    const heldFrost: readonly Card[] = [
+      { id: 'h_f3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'h_f7', element: 'frost', rank: 7, seal: 'none' },
+    ];
+    const dupSleeveRes = scoreHand(pairEval, {
+      wicks: dupSleeveWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: heldFrost,
+      rng: fixedRng,
+    });
+    const sleeveSteps = dupSleeveRes.steps.filter((s) => s.sourceId === 'wick_frozen_sleeve');
+    expect(sleeveSteps.map((s) => (s as { wickSlotIndex?: number }).wickSlotIndex)).toEqual([
+      0, 0, 1, 1,
+    ]);
+    const dupSleevePlan = computeScoreAnimationPlan(dupSleeveRes, dupSleeveWicks);
+    const sleeveFrames = dupSleevePlan.frames.filter(
+      (f) => f.step.sourceId === 'wick_frozen_sleeve',
+    );
+    expect(sleeveFrames.map((f) => f.wickSlotIndex)).toEqual([0, 0, 1, 1]);
+
+    // 2c. Duplicate wick_crimson_lotus: slot 0 (stacks: 0, inactive) + slot 1 (stacks: 10, active) => ONLY slot 1!
+    const dupLotusWicks: readonly WickState[] = [
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 0 },
+      { id: 'wick_crimson_lotus', sect: 'ember', stacks: 10 },
+    ];
+    const dupLotusRes = scoreHand(pairEval, {
+      wicks: dupLotusWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: fixedRng,
+    });
+    const lotusSteps = dupLotusRes.steps.filter((s) => s.sourceId === 'wick_crimson_lotus');
+    expect(lotusSteps).toHaveLength(1);
+    expect((lotusSteps[0] as { wickSlotIndex?: number }).wickSlotIndex).toBe(1);
+    const dupLotusPlan = computeScoreAnimationPlan(dupLotusRes, dupLotusWicks);
+    const lotusFrames = dupLotusPlan.frames.filter(
+      (f) => f.step.sourceId === 'wick_crimson_lotus',
+    );
+    expect(lotusFrames).toHaveLength(1);
+    expect(lotusFrames[0]!.wickSlotIndex).toBe(1);
+
+    // 2d. Retrigger wick (wick_scorch_seal) at slot 1 also carries exact wickSlotIndex === 1
+    const scorchWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+    ];
+    const cinnabarPairEval = evaluateHand([
+      { id: 'cp_e5a', element: 'ember', rank: 5, seal: 'cinnabar' },
+      { id: 'cp_e5b', element: 'ember', rank: 5, seal: 'none' },
+    ]);
+    const scorchRes = scoreHand(cinnabarPairEval, {
+      wicks: scorchWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: fixedRng,
+    });
+    const scorchSteps = scorchRes.steps.filter((s) => s.sourceId === 'wick_scorch_seal');
+    expect(scorchSteps).toHaveLength(1);
+    expect((scorchSteps[0] as { wickSlotIndex?: number }).wickSlotIndex).toBe(1);
+    const scorchPlan = computeScoreAnimationPlan(scorchRes, scorchWicks);
+    const scorchFrames = scorchPlan.frames.filter((f) => f.step.sourceId === 'wick_scorch_seal');
+    expect(scorchFrames).toHaveLength(1);
+    expect(scorchFrames[0]!.wickSlotIndex).toBe(1);
+  });
+
+  it('[P1-3] betterHandHint & computeBuildReadyHandCue align judgment, ratio, and HandUI rendering with extraCasts', () => {
+    // 3a. Selected hand has extraCasts: 1 (effective = 2×) vs candidate flush (extraCasts: 0):
+    //     naive flush / pair >= 2.0, yet real flush / (pair * 2) < 1.5
+    const testPairEchoWick: WickDefinition = {
+      id: 'wick_test_pair_echo',
+      name: '回响试芯',
+      sect: 'misc',
+      rarity: 'uncommon',
+      category: 'rule_changer',
+      price: 20,
+      shortEffect: '对子连放 +1',
+      description: '测试用：打出对子时额外再施放 1 次。',
+      flavor: '测试用灯芯',
+      scoringRules: [
+        {
+          phase: 'on_score',
+          condition: { handTypes: ['pair'] },
+          extraCasts: 1,
+        },
+      ],
+    };
+    const customCatalog: Readonly<Record<string, WickDefinition>> = {
+      ...WICKS_BY_ID,
+      [testPairEchoWick.id]: testPairEchoWick,
+    };
+    const frostPlusEchoWicks: readonly WickState[] = [
+      { id: testPairEchoWick.id, sect: 'misc', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const frostEchoHand: readonly Card[] = [
+      { id: 'fe_f8a', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'fe_f8b', element: 'frost', rank: 8, seal: 'none' },
+      { id: 'fe_f2', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'fe_f3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'fe_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'fe_e4', element: 'ember', rank: 4, seal: 'none' },
+    ];
+    const pairWithEchoPreview = computeHandPreview(frostEchoHand, [0, 1], {
+      wicks: frostPlusEchoWicks,
+      wickCatalog: customCatalog,
+      manualLevels: { pair: 10 },
+    })!;
+    expect(pairWithEchoPreview.extraCasts).toBe(1);
+    expect(pairWithEchoPreview.isBuildMismatch).toBe(true);
+    expect(pairWithEchoPreview.betterHandHint).not.toBeNull();
+    const hintA = pairWithEchoPreview.betterHandHint!;
+    const currentEffectiveA =
+      pairWithEchoPreview.estimatedScore * (1 + pairWithEchoPreview.extraCasts);
+    const bestEffectiveA = hintA.estimatedBestScore!;
+    // Confirm naive single-cast ratio would have been >= 2.0 while real effective ratio is < 1.5
+    expect(bestEffectiveA / pairWithEchoPreview.estimatedScore).toBeGreaterThanOrEqual(2.0);
+    expect(bestEffectiveA / currentEffectiveA).toBeGreaterThan(1.0);
+    expect(bestEffectiveA / currentEffectiveA).toBeLessThan(1.5);
+    expect(hintA.scoreRatioVsCurrent).toBe(
+      Number((bestEffectiveA / Math.max(1, currentEffectiveA)).toFixed(1)),
+    );
+
+    // 3b. Real wick_heaven_drum (straight extraCasts: 1): Lv.2 thunder pair single-cast (820) > Lv.1 straight single-cast (798),
+    //     yet straight ×2 effective (1596) beats pair by >= 1.5×!
+    const drumWicks: readonly WickState[] = [
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+      { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+    ];
+    const drumHand: readonly Card[] = [
+      { id: 'dh_t2a', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'dh_t2b', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'dh_t6', element: 'thunder', rank: 6, seal: 'none' },
+      { id: 'dh_e7', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'dh_s8', element: 'shadow', rank: 8, seal: 'none' },
+      { id: 'dh_f9', element: 'frost', rank: 9, seal: 'none' },
+      { id: 'dh_e10', element: 'ember', rank: 10, seal: 'none' },
+    ];
+    const drumPairPreview = computeHandPreview(drumHand, [0, 1], {
+      wicks: drumWicks,
+      manualLevels: { pair: 2 },
+    })!;
+    expect(drumPairPreview.isBuildMismatch).toBe(true);
+    expect(drumPairPreview.betterHandHint).not.toBeNull();
+    const hintB = drumPairPreview.betterHandHint!;
+    expect(hintB.handType).toBe('straight');
+    expect(hintB.estimatedBestScore!).toBeLessThan(drumPairPreview.estimatedScore);
+    expect(hintB.estimatedBestExtraCasts).toBe(1);
+    expect(hintB.estimatedBestEffectiveScore).toBe(hintB.estimatedBestScore! * 2);
+    expect(hintB.scoreRatioVsCurrent).toBe(
+      Number((hintB.estimatedBestEffectiveScore! / drumPairPreview.estimatedScore).toFixed(1)),
+    );
+    expect(hintB.scoreRatioVsCurrent).toBeGreaterThanOrEqual(1.5);
+
+    // 3c. isMashHighCard with real wick_double_echo (two_pair extraCasts: 1) also uses effective output
+    const echoWicks: readonly WickState[] = [
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+    ];
+    const echoHand: readonly Card[] = [
+      { id: 'ec_e4', element: 'ember', rank: 4, seal: 'none' },
+      { id: 'ec_f4', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'ec_t7', element: 'thunder', rank: 7, seal: 'none' },
+      { id: 'ec_s7', element: 'shadow', rank: 7, seal: 'none' },
+      { id: 'ec_e2', element: 'ember', rank: 2, seal: 'none' },
+    ];
+    const mashEchoPreview = computeHandPreview(echoHand, [4], { wicks: echoWicks })!;
+    expect(mashEchoPreview.betterHandHint?.handType).toBe('two_pair');
+    expect(mashEchoPreview.betterHandHint?.estimatedBestExtraCasts).toBe(1);
+    expect(mashEchoPreview.betterHandHint?.estimatedBestEffectiveScore).toBe(
+      mashEchoPreview.betterHandHint!.estimatedBestScore! * 2,
+    );
+    expect(mashEchoPreview.betterHandHint?.scoreRatioVsCurrent).toBe(
+      Number(
+        (
+          mashEchoPreview.betterHandHint!.estimatedBestEffectiveScore! /
+          Math.max(1, mashEchoPreview.estimatedScore)
+        ).toFixed(1),
+      ),
+    );
+
+    // 3d. Idle computeBuildReadyHandCue + HandUI rendering for wick_heaven_drum ready straight
+    const readyCue = computeBuildReadyHandCue(drumHand, drumWicks, WICKS_BY_ID, SECTS, {
+      wicks: drumWicks,
+      manualLevels: { pair: 2 },
+    })!;
+    expect(readyCue).not.toBeNull();
+    expect(readyCue.handType).toBe('straight');
+    expect(readyCue.extraCasts).toBe(1);
+    expect(readyCue.estimatedEffectiveScore).toBe(readyCue.estimatedScore! * 2);
+
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: drumHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: drumWicks,
+        manualLevels: { pair: 2 },
+      });
+      // Idle ribbon renders effective score + 连放×2
+      const readyHintEl = root.findAll((el) => el.classList.contains('iw-build-ready-hint'))[0]!;
+      expect(readyHintEl).toBeDefined();
+      expect(readyHintEl.textContent).toContain('连放×2');
+      expect(readyHintEl.textContent).toContain(
+        readyCue.estimatedEffectiveScore!.toLocaleString('en-US'),
+      );
+
+      // Select Lv.2 thunder pair [0, 1]: hint pill renders effective retrigger output & ratio
+      const cards = root.findAll((el) => el.classList.contains('iw-card'));
+      cards[0]!.click();
+      cards[1]!.click();
+      const hintPill = root.findAll((el) => el.classList.contains('iw-preview-hint-pill'))[0]!;
+      expect(hintPill).toBeDefined();
+      expect(hintPill.textContent).toContain(
+        `≈${hintB.estimatedBestEffectiveScore}（连放×2，${hintB.scoreRatioVsCurrent}×分）`,
+      );
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[P1-4] InkwickCombatOverlay forwards allHandBaseMultBonus from state.hand to HudUI [Tab] drawer', () => {
+    const { root } = createR2Dom();
+    const overlay = new InkwickCombatOverlay();
+    overlay.mount(root as unknown as HTMLElement);
+    try {
+      overlay.update({
+        hud: {
+          night: 2,
+          remainingSeconds: 45,
+          hp: 90,
+          maxHp: 100,
+          dashCharges: 2,
+          inkDrops: 25,
+          walkerId: 'lantern_bearer',
+          manualLevels: { pair: 2 },
+        },
+        hand: {
+          hand: SAMPLE_HAND.slice(0, 5),
+          drawPileCount: 20,
+          discardPileCount: 0,
+          drawProgress: 0.2,
+          castCooldownRemaining: 0,
+          allHandBaseMultBonus: 1,
+        },
+        wickBar: { wicks: [] },
+      });
+
+      overlay.hud.toggleBuildDrawer(true);
+      const drawer = root.findAll((el) => el.classList.contains('iw-build-drawer'))[0]!;
+      expect(drawer).toBeDefined();
+      const text = drawer.allText();
+      expect(text).toContain('赤月焚纸');
+      expect(text).toContain('30×4');
+      expect(text).toContain('132');
+
+      // Explicit hud.allHandBaseMultBonus: 0 still overrides hand.allHandBaseMultBonus: 1
+      overlay.update({
+        hud: {
+          night: 2,
+          remainingSeconds: 44,
+          hp: 90,
+          maxHp: 100,
+          dashCharges: 2,
+          inkDrops: 25,
+          walkerId: 'lantern_bearer',
+          manualLevels: { pair: 2 },
+          allHandBaseMultBonus: 0,
+        },
+        hand: {
+          hand: SAMPLE_HAND.slice(0, 5),
+          drawPileCount: 20,
+          discardPileCount: 0,
+          drawProgress: 0.2,
+          castCooldownRemaining: 0,
+          allHandBaseMultBonus: 1,
+        },
+        wickBar: { wicks: [] },
+      });
+      const textOverride = drawer.allText();
+      expect(textOverride).not.toContain('赤月焚纸');
+      expect(textOverride).toContain('30×3');
+      expect(textOverride).toContain('99');
+    } finally {
+      overlay.destroy();
+    }
+  });
+
+  it('[P2-1] computeHandPreview hasGlazeRisk respects MIN_DECK_SIZE_FOR_GLAZE_SHATTER (5)', () => {
+    expect(MIN_DECK_SIZE_FOR_GLAZE_SHATTER).toBe(5);
+    const glazeHand: readonly Card[] = [
+      { id: 'gz_e7a', element: 'ember', rank: 7, seal: 'glaze' },
+      { id: 'gz_e7b', element: 'ember', rank: 7, seal: 'none' },
+      { id: 'gz_f3', element: 'frost', rank: 3, seal: 'none' },
+      { id: 'gz_t5', element: 'thunder', rank: 5, seal: 'none' },
+      { id: 'gz_s9', element: 'shadow', rank: 9, seal: 'none' },
+    ];
+    const deck5 = glazeHand.slice(0, 5);
+    const deck4 = glazeHand.slice(0, 4);
+    const deck6: readonly Card[] = [
+      ...glazeHand,
+      { id: 'gz_e2', element: 'ember', rank: 2, seal: 'none' },
+    ];
+
+    const previewDeck5 = computeHandPreview(glazeHand, [0, 1], { deckCards: deck5 })!;
+    expect(previewDeck5.hasGlazeRisk).toBe(false);
+
+    const previewDeck4 = computeHandPreview(glazeHand, [0, 1], { deckCards: deck4 })!;
+    expect(previewDeck4.hasGlazeRisk).toBe(false);
+
+    const previewDeck6 = computeHandPreview(glazeHand, [0, 1], { deckCards: deck6 })!;
+    expect(previewDeck6.hasGlazeRisk).toBe(true);
+
+    // Omitting deckCards keeps backward-compatible risk warning
+    const previewNoDeck = computeHandPreview(glazeHand, [0, 1])!;
+    expect(previewNoDeck.hasGlazeRisk).toBe(true);
   });
 });
