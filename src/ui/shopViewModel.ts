@@ -10178,25 +10178,24 @@ export function previewManualPackShelfHover(
   }
 
   const hasHighCardAffinity = hasManualHighCardBuildAffinity(player, wickCatalog);
-  let eligibleHandTypes: readonly HandType[] = baseEligible;
-  let usedPreferredFallback = false;
+  let preferredPool: readonly HandType[] = baseEligible;
+  let fallbackPool: readonly HandType[] = [];
   if (highHandOnly) {
-    const highHands = baseEligible.filter((ht) => MANUAL_PREVIEW_HIGH_HAND_SET.has(ht));
-    if (highHands.length >= offerCount) {
-      eligibleHandTypes = highHands;
-    } else {
-      eligibleHandTypes = baseEligible;
-      usedPreferredFallback = highHands.length < baseEligible.length;
-    }
+    preferredPool = baseEligible.filter((ht) => MANUAL_PREVIEW_HIGH_HAND_SET.has(ht));
+    fallbackPool = baseEligible.filter((ht) => !MANUAL_PREVIEW_HIGH_HAND_SET.has(ht));
   } else if (excludeHighCardUnlessBuild && !hasHighCardAffinity) {
-    const withoutHighCard = baseEligible.filter((ht) => ht !== 'high_card');
-    if (withoutHighCard.length >= offerCount) {
-      eligibleHandTypes = withoutHighCard;
-    } else {
-      eligibleHandTypes = baseEligible;
-      usedPreferredFallback = withoutHighCard.length < baseEligible.length;
-    }
+    preferredPool = baseEligible.filter((ht) => ht !== 'high_card');
+    fallbackPool = baseEligible.filter((ht) => ht === 'high_card');
   }
+  const primaryPool = preferredPool.length > 0 ? preferredPool : fallbackPool;
+  const secondaryPool =
+    preferredPool.length > 0 && preferredPool.length < offerCount ? fallbackPool : [];
+  const eligibleHandTypes: readonly HandType[] =
+    secondaryPool.length > 0 ? baseEligible : primaryPool;
+  const usedPreferredFallback =
+    (highHandOnly || (excludeHighCardUnlessBuild && !hasHighCardAffinity)) &&
+    preferredPool.length < offerCount &&
+    preferredPool.length < baseEligible.length;
 
   const effectiveOfferCount = Math.min(offerCount, eligibleHandTypes.length);
   const effectivePickCount = Math.min(pickCount, effectiveOfferCount);
@@ -10210,7 +10209,16 @@ export function previewManualPackShelfHover(
     player,
     wickCatalog,
   );
-  const priorityHandTypes = eligibleHandTypes
+  const primaryAffinityCount = primaryPool.filter((ht) => (affinityWeights.get(ht) ?? 0) > 0).length;
+  const secondaryAffinityCount = secondaryPool.filter(
+    (ht) => (affinityWeights.get(ht) ?? 0) > 0,
+  ).length;
+  const secondarySlots = Math.max(0, effectiveOfferCount - primaryPool.length);
+  const secondaryGetsAffinity =
+    secondaryPool.length > 0 && secondarySlots > 0 && primaryAffinityCount < effectiveGuaranteedCap;
+  const activeAffinityPool =
+    secondaryPool.length === 0 || secondaryGetsAffinity ? eligibleHandTypes : primaryPool;
+  const priorityHandTypes = activeAffinityPool
     .filter((ht) => (affinityWeights.get(ht) ?? 0) > 0)
     .sort((a, b) => {
       const weightDiff = (affinityWeights.get(b) ?? 0) - (affinityWeights.get(a) ?? 0);
@@ -10218,7 +10226,13 @@ export function previewManualPackShelfHover(
       return HAND_TYPE_ASC_INDEX[a] - HAND_TYPE_ASC_INDEX[b];
     });
 
-  const effectiveGuaranteed = Math.min(effectiveGuaranteedCap, priorityHandTypes.length);
+  const effectiveGuaranteed =
+    secondaryPool.length > 0
+      ? Math.min(
+          effectiveGuaranteedCap,
+          primaryAffinityCount + Math.min(secondarySlots, secondaryAffinityCount),
+        )
+      : Math.min(effectiveGuaranteedCap, priorityHandTypes.length);
   const compactPriorityNames =
     priorityHandTypes.length <= 2
       ? priorityHandTypes.map(formatCompactManualHandName).join('/')

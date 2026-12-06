@@ -1603,13 +1603,14 @@ function rollManualPackChoices(
   );
   const primaryPool = preferred.length > 0 ? preferred : fallback;
   const secondaryPool = preferred.length > 0 && preferred.length < offerCount ? fallback : [];
+  const combinedPool = secondaryPool.length > 0 ? [...primaryPool, ...secondaryPool] : primaryPool;
+  const affinityWeights = collectManualAffinityWeights(combinedPool, player, wickLookup);
 
   const chosen: HandType[] = [];
   let remainingAffinity = guaranteedAffinityCount;
 
   const fillFromTier = (tierPool: readonly HandType[]): void => {
     if (tierPool.length === 0 || chosen.length >= offerCount) return;
-    const affinityWeights = collectManualAffinityWeights(tierPool, player, wickLookup);
     while (remainingAffinity > 0 && chosen.length < offerCount) {
       const weightedEntries = tierPool
         .filter((ht) => !chosen.includes(ht) && (affinityWeights.get(ht) ?? 0) > 0)
@@ -2902,6 +2903,9 @@ export function buyShelfItem(
   const item = syncedState.slots[slotIndex]!;
   if (item.sold) {
     return failAction('ALREADY_SOLD', '该商品已售罄', syncedState, player);
+  }
+  if (item.category === 'manual' && areAllManualsMaxed(player.manualLevels)) {
+    return failAction('INVALID_PACK_CHOICE', '全部诀谱已满 Lv.15', syncedState, player);
   }
   if (player.inkDrops < item.price) {
     return failAction(

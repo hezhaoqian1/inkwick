@@ -12375,6 +12375,72 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(hoverAllMax!.bannerText).not.toMatch(englishEnumRe);
     expect(hoverAllMax!.tooltipText).not.toMatch(englishEnumRe);
 
+    // [RT8-P2-1] 分层补齐时预览亲和优先池必须与 rollManualPackChoices 100% 同源：
+    // Case A：0 灯芯、pair:5、primaryPool 仅剩 straight_flush:3 & five_of_a_kind:1 → 仅 pair 有亲和权重，保底 1 亲和（对子）
+    const stratLevels = {
+      high_card: 1,
+      pair: 5,
+      two_pair: 1,
+      three_of_a_kind: 15,
+      straight: 15,
+      flush: 15,
+      full_house: 15,
+      four_of_a_kind: 15,
+      straight_flush: 3,
+      five_of_a_kind: 1,
+    };
+    const stratNoWickHover = previewManualPackShelfHover(
+      highHandSlot,
+      { ...base, wicks: [], manualLevels: stratLevels },
+      WICKS_BY_ID,
+      10,
+    )!;
+    expect(stratNoWickHover.priorityHandTypes).toEqual(['pair']);
+    expect(stratNoWickHover.bannerText).toContain('保底1亲和（对子）');
+
+    // Case B：带寒砚（wick_winter_ink 给 straight_flush 亲和权重 1）+ pair:5，guaranteedAffinityCount=1：
+    // primaryPool 的 straight_flush 必出且已吃满 1 格保底，secondaryPool 退回均匀随机，绝不虚标 pair 在优先池内
+    const stratFrostHover = previewManualPackShelfHover(
+      highHandSlot,
+      {
+        ...base,
+        wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+        manualLevels: stratLevels,
+      },
+      WICKS_BY_ID,
+      10,
+    )!;
+    expect(stratFrostHover.priorityHandTypes).toEqual(['straight_flush']);
+    expect(stratFrostHover.bannerText).toContain('保底1亲和（同顺）');
+    expect(stratFrostHover.priorityHandTypes).not.toContain('pair');
+
+    // Case C：宗师秘典（4 选 2，guaranteedAffinityCount=2）时 primaryPool 吃掉 1 格后剩余 1 格传给 secondaryPool，pair 与 straight_flush 均入优先池
+    const grandmasterDef = MANUAL_PACK_CATALOG.find((p) => p.id === 'manual_grandmaster_tome')!;
+    const grandmasterSlot = {
+      ...highHandSlot,
+      id: grandmasterDef.id,
+      packId: grandmasterDef.id,
+      packKind: grandmasterDef.kind,
+      rarity: grandmasterDef.rarity,
+      levelsPerPick: grandmasterDef.levelsPerPick,
+      manualName: grandmasterDef.name,
+      name: grandmasterDef.name,
+      offerCount: grandmasterDef.offerCount,
+      pickCount: grandmasterDef.pickCount,
+    };
+    const stratGrandHover = previewManualPackShelfHover(
+      grandmasterSlot,
+      {
+        ...base,
+        wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+        manualLevels: stratLevels,
+      },
+      WICKS_BY_ID,
+      10,
+    )!;
+    expect(stratGrandHover.priorityHandTypes).toContain('straight_flush');
+    expect(stratGrandHover.priorityHandTypes).toContain('pair');
+
     // 5. ShopUI 十牌型表渲染 Lv.15 满、继承不误标满、5 杂 Lv.15+1 满，且浮层 Lv.14 → Lv.15 (满)
     class CapDomEl {
       tagName: string;
@@ -12538,6 +12604,14 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(flushCardText).not.toContain('Lv.16');
       expect(flushCardText).not.toContain('+2 级');
       expect(flushCardText).not.toMatch(englishEnumRe);
+
+      // [RT8-P2-2] 全 10 满级且墨滴为 0 时，货架购买按钮文案与 title 均显示「全部诀谱已满 Lv.15」，不误导为「不足」
+      ui.update(allMaxShop, { ...allMaxPlayer, inkDrops: 0 });
+      const shelfBtns = mountEl.findAll((el) => el.classList.contains('iw-shelf-buy-btn'));
+      const manualBuyBtn = shelfBtns[7]!;
+      expect(manualBuyBtn.disabled).toBe(true);
+      expect(manualBuyBtn.textContent).toBe('全部诀谱已满 Lv.15');
+      expect(manualBuyBtn.title).toBe('全部诀谱已满 Lv.15');
     } finally {
       ui.destroy();
     }
